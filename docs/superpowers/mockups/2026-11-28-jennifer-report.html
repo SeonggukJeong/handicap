@@ -70,6 +70,8 @@ tbody tr{cursor:pointer}
 tbody tr:hover{background:var(--accent-soft)}
 tbody tr[aria-selected="true"]{background:var(--accent-soft)}
 td.note{color:var(--muted);text-align:left}
+.vals{display:flex;flex-wrap:wrap;gap:0 12px;font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap}
+.wrap[data-sync="2"] .vals{min-height:36px}
 .hint{font-size:12px;color:var(--muted);margin:6px 0 0}
 .linkbtn{font:inherit;font-size:12px;background:none;border:0;color:var(--accent);cursor:pointer;padding:0;text-decoration:underline}
 </style>
@@ -111,7 +113,8 @@ td.note{color:var(--muted);text-align:left}
       <span class="lbl">마우스를 올렸을 때 값</span>
       <div class="seg" id="segSync">
         <button type="button" data-sync="0" aria-pressed="true">올린 그래프만</button>
-        <button type="button" data-sync="1" aria-pressed="false">모든 그래프에</button>
+        <button type="button" data-sync="1" aria-pressed="false">모든 그래프에 상자로</button>
+        <button type="button" data-sync="2" aria-pressed="false">모든 그래프 아래 한 줄로</button>
       </div>
     </div>
   </section>
@@ -206,9 +209,9 @@ function chart(host,cfg){
   cfg.lines.forEach(function(l){s+='<path d="'+path(l.data,Y,X)+'" fill="none" stroke="'+l.color+'" stroke-width="1.6" stroke-linejoin="round"/>'});
   s+='<path d="'+path(cfg.mean,Y,X)+'" fill="none" stroke="'+(cfg.meanColor||"var(--mean)")+'" stroke-width="2" stroke-linejoin="round"/>';
   s+='<line class="xh" x1="0" x2="0" y1="'+MT+'" y2="'+(MT+PH)+'" stroke="var(--muted)" stroke-width="1" visibility="hidden"/>';
-  s+='<rect class="hit" x="'+ML+'" y="'+MT+'" width="'+PW+'" height="'+PH+'" fill="transparent"/></svg><div class="tip" hidden></div>';
+  s+='<rect class="hit" x="'+ML+'" y="'+MT+'" width="'+PW+'" height="'+PH+'" fill="transparent"/></svg><div class="tip" hidden></div><div class="vals"></div>';
   host.innerHTML='<h3>'+cfg.title+' <span>'+cfg.unit+'</span></h3>'+s;
-  var svg=host.querySelector("svg"),tip=host.querySelector(".tip");svg.querySelector(".xh")._x=X;
+  var svg=host.querySelector("svg"),tip=host.querySelector(".tip"),vals=host.querySelector(".vals");svg.querySelector(".xh")._x=X;
   function move(e){
     var r=svg.getBoundingClientRect(),px=(e.clientX-r.left)/r.width*W;
     var i=Math.max(0,Math.min(T-1,Math.round((px-ML)/PW*(T-1))));
@@ -216,15 +219,17 @@ function chart(host,cfg){
     if(state.sync)document.querySelectorAll(".chart").forEach(function(c){if(c._show)c._show(i)});else show(i);
   }
   function show(i){
-    var h='<b>'+fmtT(i)+'</b> · '+(Math.floor(i/PER)+1)+'단<br>';
-    h+='<span class="sw ln" style="background:'+(cfg.meanColor||"var(--mean)")+'"></span>'+cfg.meanLabel+' <b>'+fmtN(cfg.mean[i],cfg.digits)+'</b><br>';
-    if(cfg.band)h+='<span class="sw" style="background:var(--band)"></span>최소~최대 <b>'+fmtN(cfg.band.lo[i],cfg.digits)+' ~ '+fmtN(cfg.band.hi[i],cfg.digits)+'</b><br>';
-    cfg.lines.forEach(function(l){h+='<span class="sw ln" style="background:'+l.color+'"></span>'+l.name.slice(-5)+' <b>'+fmtN(l.data[i],cfg.digits)+'</b><br>'});
-    tip.innerHTML=h;tip.hidden=false;
+    var mc=cfg.meanColor||"var(--mean)",P=[];
+    P.push('<b>'+fmtT(i)+'</b> · '+(Math.floor(i/PER)+1)+'단');
+    P.push('<span class="sw ln" style="background:'+mc+'"></span>'+cfg.meanLabel+' <b>'+fmtN(cfg.mean[i],cfg.digits)+'</b>');
+    if(cfg.band)P.push('<span class="sw" style="background:var(--band)"></span>최소~최대 <b>'+fmtN(cfg.band.lo[i],cfg.digits)+' ~ '+fmtN(cfg.band.hi[i],cfg.digits)+'</b>');
+    cfg.lines.forEach(function(l){P.push('<span class="sw ln" style="background:'+l.color+'"></span>'+l.name.slice(-5)+' <b>'+fmtN(l.data[i],cfg.digits)+'</b>')});
+    if(state.sync===2){vals.innerHTML=P.map(function(x){return '<span>'+x+'</span>'}).join("");tip.hidden=true;return}
+    tip.innerHTML=P.join("<br>");tip.hidden=false;
     var hostW=host.clientWidth,xpx=X(i)/W*hostW;
     if(xpx>hostW/2){tip.style.left="auto";tip.style.right=(hostW-xpx+10)+"px"}else{tip.style.right="auto";tip.style.left=(xpx+10)+"px"}
   }
-  host._show=show;host._hide=function(){tip.hidden=true};
+  host._show=show;host._hide=function(){tip.hidden=true;vals.innerHTML=""};
   svg.addEventListener("pointermove",move);svg.addEventListener("pointerdown",move);
   svg.addEventListener("pointerleave",function(){document.querySelectorAll(".chart").forEach(function(c){if(c._hide)c._hide()});setCross(-1)});
 }
@@ -236,7 +241,7 @@ function setCross(i){
 }
 
 /* ---------- 상태 ---------- */
-var state={n:3,by:"cpu",sync:false,metrics:{tps:true,cpu:true,heap:true,mem:true}};
+var state={n:3,by:"cpu",sync:0,metrics:{tps:true,cpu:true,heap:true,mem:true}};
 var METRICS=[{k:"tps",title:"TPS",unit:"도메인 합계",sum:true},{k:"cpu",title:"CPU",unit:"% · pod별",max:100,digits:1},
   {k:"heap",title:"힙 사용",unit:"MB · pod별"},{k:"mem",title:"메모리",unit:"MB · pod별"},
   {k:"rt",title:"응답 시간",unit:"ms · pod별"},{k:"users",title:"동시 사용자",unit:"도메인 합계",sum:true}];
@@ -292,8 +297,8 @@ var box=document.getElementById("domains");
 domains.forEach(function(d){var s=document.createElement("section");s.className="card";s.id="d"+d.id;box.appendChild(s)});
 chart(document.getElementById("load"),{title:"보낸 요청",unit:"초당",mean:load,meanLabel:"보낸 요청",meanColor:"var(--accent)",lines:[],stageLabels:true,w:1100});
 function seg(id,attr,key,conv){var root=document.getElementById(id);root.addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;
-  state[key]=conv(b.dataset[attr]);root.querySelectorAll("button").forEach(function(x){x.setAttribute("aria-pressed",String(x===b))});renderAll()})}
-seg("segN","n","n",Number);seg("segBy","by","by",String);seg("segSync","sync","sync",function(v){return v==="1"});
+  state[key]=conv(b.dataset[attr]);document.querySelector(".wrap").dataset.sync=state.sync;root.querySelectorAll("button").forEach(function(x){x.setAttribute("aria-pressed",String(x===b))});renderAll()})}
+seg("segN","n","n",Number);seg("segBy","by","by",String);seg("segSync","sync","sync",Number);
 var segM=document.getElementById("segM");
 METRICS.forEach(function(m){var b=document.createElement("button");b.type="button";b.textContent=m.title;b.setAttribute("aria-pressed",String(on(m)));
   b.addEventListener("click",function(){state.metrics[m.k]=!state.metrics[m.k];b.setAttribute("aria-pressed",String(on(m)));renderAll()});segM.appendChild(b)});
