@@ -101,8 +101,18 @@ td.note{color:var(--muted);text-align:left}
       <div class="seg" id="segBy">
         <button type="button" data-by="cpu" aria-pressed="true">CPU 최고</button>
         <button type="button" data-by="heap" aria-pressed="false">힙 최고</button>
+        <button type="button" data-by="mem" aria-pressed="false">메모리 최고</button>
       </div>
       <span class="lbl">pod 표에서 행을 누르면 그 pod를 직접 골라 볼 수 있습니다 (도메인마다 3개까지)</span>
+    </div>
+    <div class="row">
+      <span class="lbl">보일 지표</span>
+      <div class="seg" id="segM"></div>
+      <span class="lbl">마우스를 올렸을 때 값</span>
+      <div class="seg" id="segSync">
+        <button type="button" data-sync="0" aria-pressed="true">올린 그래프만</button>
+        <button type="button" data-sync="1" aria-pressed="false">모든 그래프에</button>
+      </div>
     </div>
   </section>
 
@@ -145,7 +155,10 @@ function mkDomain(id,name,dep,share,nPods,opts){
     pods.push({name:dep+"-"+rs+"-"+hash(5),cpu:cpu2,heap:heap2,tps:tps2,note:"6분 10초에 나타남"});
   }
   pods.forEach(function(p){
-    p.cpuMax=mx(p.cpu);p.cpuAvg=av(p.cpu);p.heapMax=mx(p.heap);p.tpsAvg=av(p.tps);
+    p.mem=p.heap.map(function(v,i){return v==null?null:v*0.9+420+i*1.2+noise(10)});
+    p.rt=p.cpu.map(function(v){return v==null?null:Math.max(5,25+Math.pow(v/100,3)*400+noise(6))});
+    p.users=p.tps.map(function(v){return v==null?null:v*1.8+noise(2)});
+    p.cpuMax=mx(p.cpu);p.cpuAvg=av(p.cpu);p.heapMax=mx(p.heap);p.memMax=mx(p.mem);p.tpsAvg=av(p.tps);
   });
   return {id:id,name:name,pods:pods,sort:{key:"cpuMax",dir:-1},picked:[]};
 }
@@ -163,7 +176,7 @@ function agg(d,key){
     var s=v.reduce(function(a,b){return a+b},0);sum.push(s);mean.push(s/v.length);lo.push(Math.min.apply(null,v));hi.push(Math.max.apply(null,v))}
   return {mean:mean,lo:lo,hi:hi,sum:sum};
 }
-domains.forEach(function(d){d.a={cpu:agg(d,"cpu"),heap:agg(d,"heap"),tps:agg(d,"tps")}});
+domains.forEach(function(d){d.a={};["tps","cpu","heap","mem","rt","users"].forEach(function(k){d.a[k]=agg(d,k)})});
 
 /* ---------- 그리기 ---------- */
 var H=168,ML=40,MR=8,MT=14,MB=22,PH=H-MT-MB;
@@ -200,6 +213,9 @@ function chart(host,cfg){
     var r=svg.getBoundingClientRect(),px=(e.clientX-r.left)/r.width*W;
     var i=Math.max(0,Math.min(T-1,Math.round((px-ML)/PW*(T-1))));
     setCross(i);
+    if(state.sync)document.querySelectorAll(".chart").forEach(function(c){if(c._show)c._show(i)});else show(i);
+  }
+  function show(i){
     var h='<b>'+fmtT(i)+'</b> · '+(Math.floor(i/PER)+1)+'단<br>';
     h+='<span class="sw ln" style="background:'+(cfg.meanColor||"var(--mean)")+'"></span>'+cfg.meanLabel+' <b>'+fmtN(cfg.mean[i],cfg.digits)+'</b><br>';
     if(cfg.band)h+='<span class="sw" style="background:var(--band)"></span>최소~최대 <b>'+fmtN(cfg.band.lo[i],cfg.digits)+' ~ '+fmtN(cfg.band.hi[i],cfg.digits)+'</b><br>';
@@ -208,8 +224,9 @@ function chart(host,cfg){
     var hostW=host.clientWidth,xpx=X(i)/W*hostW;
     if(xpx>hostW/2){tip.style.left="auto";tip.style.right=(hostW-xpx+10)+"px"}else{tip.style.right="auto";tip.style.left=(xpx+10)+"px"}
   }
+  host._show=show;host._hide=function(){tip.hidden=true};
   svg.addEventListener("pointermove",move);svg.addEventListener("pointerdown",move);
-  svg.addEventListener("pointerleave",function(){tip.hidden=true;setCross(-1)});
+  svg.addEventListener("pointerleave",function(){document.querySelectorAll(".chart").forEach(function(c){if(c._hide)c._hide()});setCross(-1)});
 }
 function setCross(i){
   document.querySelectorAll(".xh").forEach(function(l){
@@ -219,23 +236,27 @@ function setCross(i){
 }
 
 /* ---------- 상태 ---------- */
-var state={n:3,by:"cpu"};
+var state={n:3,by:"cpu",sync:false,metrics:{tps:true,cpu:true,heap:true,mem:true}};
+var METRICS=[{k:"tps",title:"TPS",unit:"도메인 합계",sum:true},{k:"cpu",title:"CPU",unit:"% · pod별",max:100,digits:1},
+  {k:"heap",title:"힙 사용",unit:"MB · pod별"},{k:"mem",title:"메모리",unit:"MB · pod별"},
+  {k:"rt",title:"응답 시간",unit:"ms · pod별"},{k:"users",title:"동시 사용자",unit:"도메인 합계",sum:true}];
+function on(m){return !!state.metrics[m.k]}
 function shown(d){
   if(d.picked.length)return d.picked.map(function(o){return {pod:o.pod,color:COLORS[o.slot]}});
   if(!state.n)return [];
-  var key=state.by==="cpu"?"cpuMax":"heapMax";
+  var key=state.by+"Max";
   return d.pods.slice().sort(function(a,b){return b[key]-a[key]}).slice(0,state.n).map(function(p,ix){return {pod:p,color:COLORS[ix]}});
 }
 function spark(a){var m=100,s="",pen=false;for(var i=0;i<T;i+=2){if(a[i]==null){pen=false;continue}s+=(pen?"L":"M")+(i/(T-1)*80).toFixed(1)+" "+(17-a[i]/m*16).toFixed(1);pen=true}
   return '<svg width="80" height="18" viewBox="0 0 80 18" aria-hidden="true"><path d="'+s+'" fill="none" stroke="var(--mean)" stroke-width="1.2"/></svg>'}
 
-var COLS=[["name","pod 이름"],["cpuMax","최고 CPU"],["cpuAvg","평균 CPU"],["heapMax","최고 힙"],["tpsAvg","평균 TPS"]];
+var COLS=[["name","pod 이름"],["cpuMax","최고 CPU"],["cpuAvg","평균 CPU"],["heapMax","최고 힙"],["memMax","최고 메모리"],["tpsAvg","평균 TPS"]];
 function renderDomain(d){
   var el=document.getElementById("d"+d.id),sh=shown(d),open=el.querySelector("details")?el.querySelector("details").open:false;
   var peakTps=mx(d.a.tps.sum),peakCpu=mx(d.a.cpu.hi),peakHeap=mx(d.a.heap.hi);
   var h='<div class="row"><h2 class="grow">'+d.name+' <span class="lbl">도메인 '+d.id+' · pod '+d.pods.length+'개</span></h2>'+
     '<div class="kpis"><span>최고 TPS 합계 <b>'+fmtN(peakTps)+'</b></span><span>pod 최고 CPU <b>'+fmtN(peakCpu,1)+'%</b></span><span>pod 최고 힙 <b>'+fmtN(peakHeap)+' MB</b></span></div></div>';
-  h+='<div class="charts"><div class="chart" data-c="tps"></div><div class="chart" data-c="cpu"></div><div class="chart" data-c="heap"></div></div>';
+  h+='<div class="charts">'+METRICS.filter(on).map(function(m){return '<div class="chart" data-c="'+m.k+'"></div>'}).join("")+'</div>';
   h+='<div class="legend"><span><span class="sw ln" style="background:var(--mean)"></span>pod 평균</span><span><span class="sw" style="background:var(--band)"></span>pod 최소~최대</span>';
   sh.forEach(function(o){h+='<span><span class="sw ln" style="background:'+o.color+'"></span><span class="name">'+o.pod.name+'</span></span>'});
   if(d.picked.length)h+='<button type="button" class="linkbtn" data-clear>직접 고른 pod 해제</button>';
@@ -245,14 +266,13 @@ function renderDomain(d){
   h+='<th style="cursor:default;text-align:left">CPU 흐름</th><th style="cursor:default;text-align:left">비고</th></tr></thead><tbody>';
   var rows=d.pods.slice().sort(function(a,b){var k=d.sort.key;return k==="name"?d.sort.dir*a.name.localeCompare(b.name):d.sort.dir*(a[k]-b[k])});
   rows.forEach(function(p){var o=sh.filter(function(x){return x.pod===p})[0];
-    h+='<tr tabindex="0" data-p="'+p.name+'" aria-selected="'+(!!o)+'"><td class="name">'+(o?'<span class="sw" style="background:'+o.color+'"></span>':'')+p.name+'</td><td>'+fmtN(p.cpuMax,1)+'%</td><td>'+fmtN(p.cpuAvg,1)+'%</td><td>'+fmtN(p.heapMax)+' MB</td><td>'+fmtN(p.tpsAvg,1)+'</td><td style="text-align:left">'+spark(p.cpu)+'</td><td class="note">'+p.note+'</td></tr>'});
+    h+='<tr tabindex="0" data-p="'+p.name+'" aria-selected="'+(!!o)+'"><td class="name">'+(o?'<span class="sw" style="background:'+o.color+'"></span>':'')+p.name+'</td><td>'+fmtN(p.cpuMax,1)+'%</td><td>'+fmtN(p.cpuAvg,1)+'%</td><td>'+fmtN(p.heapMax)+' MB</td><td>'+fmtN(p.memMax)+' MB</td><td>'+fmtN(p.tpsAvg,1)+'</td><td style="text-align:left">'+spark(p.cpu)+'</td><td class="note">'+p.note+'</td></tr>'});
   h+='</tbody></table></div><p class="hint">머리 칸을 누르면 정렬됩니다. 행을 누르면 그 pod의 선이 위 그래프에 겹쳐집니다.</p></details>';
   el.innerHTML=h;
-  chart(el.querySelector('[data-c="tps"]'),{title:"TPS",unit:"도메인 합계",mean:d.a.tps.sum,meanLabel:"합계",meanColor:"var(--accent)",lines:[]});
-  chart(el.querySelector('[data-c="cpu"]'),{title:"CPU",unit:"% · pod별",max:100,band:d.a.cpu,mean:d.a.cpu.mean,meanLabel:"pod 평균",digits:1,
-    lines:sh.map(function(o){return {name:o.pod.name,data:o.pod.cpu,color:o.color}})});
-  chart(el.querySelector('[data-c="heap"]'),{title:"힙 사용",unit:"MB · pod별",band:d.a.heap,mean:d.a.heap.mean,meanLabel:"pod 평균",
-    lines:sh.map(function(o){return {name:o.pod.name,data:o.pod.heap,color:o.color}})});
+  METRICS.filter(on).forEach(function(m){var a=d.a[m.k],host=el.querySelector('[data-c="'+m.k+'"]');
+    if(m.sum)chart(host,{title:m.title,unit:m.unit,mean:a.sum,meanLabel:"합계",meanColor:"var(--accent)",lines:[]});
+    else chart(host,{title:m.title,unit:m.unit,max:m.max,band:a,mean:a.mean,meanLabel:"pod 평균",digits:m.digits,
+      lines:sh.map(function(o){return {name:o.pod.name,data:o.pod[m.k],color:o.color}})});});
   el.querySelectorAll("th[data-k]").forEach(function(th){function go(){var k=th.dataset.k;if(d.sort.key===k)d.sort.dir=-d.sort.dir;else d.sort={key:k,dir:k==="name"?1:-1};renderDomain(d)}
     th.addEventListener("click",go);th.addEventListener("keydown",function(e){if(e.key==="Enter"||e.key===" "){e.preventDefault();go()}})});
   el.querySelectorAll("tr[data-p]").forEach(function(tr){function go(){
@@ -273,7 +293,10 @@ domains.forEach(function(d){var s=document.createElement("section");s.className=
 chart(document.getElementById("load"),{title:"보낸 요청",unit:"초당",mean:load,meanLabel:"보낸 요청",meanColor:"var(--accent)",lines:[],stageLabels:true,w:1100});
 function seg(id,attr,key,conv){var root=document.getElementById(id);root.addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;
   state[key]=conv(b.dataset[attr]);root.querySelectorAll("button").forEach(function(x){x.setAttribute("aria-pressed",String(x===b))});renderAll()})}
-seg("segN","n","n",Number);seg("segBy","by","by",String);
+seg("segN","n","n",Number);seg("segBy","by","by",String);seg("segSync","sync","sync",function(v){return v==="1"});
+var segM=document.getElementById("segM");
+METRICS.forEach(function(m){var b=document.createElement("button");b.type="button";b.textContent=m.title;b.setAttribute("aria-pressed",String(on(m)));
+  b.addEventListener("click",function(){state.metrics[m.k]=!state.metrics[m.k];b.setAttribute("aria-pressed",String(on(m)));renderAll()});segM.appendChild(b)});
 renderAll();
 })();
 </script>
