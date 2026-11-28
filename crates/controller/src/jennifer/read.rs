@@ -39,6 +39,52 @@ struct PodItem {
     response_time: Option<f64>,
 }
 
+/// 항목의 키. 글자를 만들지 않고 `visit_str`/`visit_bytes`로 바로 가른다.
+enum Field {
+    InstanceName,
+    Tps,
+    ConcurrentUser,
+    ProcCpu,
+    HeapUsed,
+    ProcMemory,
+    ResponseTime,
+    Other,
+}
+
+impl Field {
+    fn of(s: &str) -> Self {
+        match s {
+            "instanceName" => Self::InstanceName,
+            "tps" => Self::Tps,
+            "concurrentUser" => Self::ConcurrentUser,
+            "procCPU" => Self::ProcCpu,
+            "heapUsed" => Self::HeapUsed,
+            "procMemory" => Self::ProcMemory,
+            "responseTime" => Self::ResponseTime,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Field {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = Field;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("키 글자")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Field, E> {
+                Ok(Field::of(s))
+            }
+            fn visit_bytes<E>(self, b: &[u8]) -> Result<Field, E> {
+                Ok(std::str::from_utf8(b).map_or(Field::Other, Field::of))
+            }
+        }
+        d.deserialize_identifier(V)
+    }
+}
+
 fn number(v: Value) -> Option<f64> {
     v.as_f64().filter(|f| f.is_finite())
 }
@@ -53,21 +99,21 @@ impl<'de> serde::Deserialize<'de> for PodItem {
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<PodItem, A::Error> {
                 let mut item = PodItem::default();
-                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-                    match key.as_ref() {
-                        "instanceName" => {
+                while let Some(key) = map.next_key::<Field>()? {
+                    match key {
+                        Field::InstanceName => {
                             item.name = match map.next_value::<Value>()? {
                                 Value::String(s) => Some(s),
                                 _ => None,
                             };
                         }
-                        "tps" => item.tps = number(map.next_value()?),
-                        "concurrentUser" => item.concurrent_user = number(map.next_value()?),
-                        "procCPU" => item.proc_cpu = number(map.next_value()?),
-                        "heapUsed" => item.heap_used = number(map.next_value()?),
-                        "procMemory" => item.proc_memory = number(map.next_value()?),
-                        "responseTime" => item.response_time = number(map.next_value()?),
-                        _ => {
+                        Field::Tps => item.tps = number(map.next_value()?),
+                        Field::ConcurrentUser => item.concurrent_user = number(map.next_value()?),
+                        Field::ProcCpu => item.proc_cpu = number(map.next_value()?),
+                        Field::HeapUsed => item.heap_used = number(map.next_value()?),
+                        Field::ProcMemory => item.proc_memory = number(map.next_value()?),
+                        Field::ResponseTime => item.response_time = number(map.next_value()?),
+                        Field::Other => {
                             map.next_value::<IgnoredAny>()?;
                         }
                     }
@@ -143,11 +189,16 @@ impl StatAcc {
 
 /// gzip 풀기(8 MiB 상한)·JSON 읽기·`result` 배열 찾기 중 하나라도 실패하면 `None`.
 pub fn decode_slot(gz: &[u8]) -> Option<SlotValues> {
+    decode_slot_with_hint(gz, 0)
+}
+
+/// `pods_hint` = 이름 집합의 처음 크기(지금까지 본 가장 큰 pod 수).
+fn decode_slot_with_hint(gz: &[u8], pods_hint: usize) -> Option<SlotValues> {
     let raw = gunzip_capped(gz, MAX_BODY_BYTES)?;
     let items: ResultField<PodItem> = serde_json::from_slice(&raw).ok()?;
     drop(raw);
 
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::with_capacity(pods_hint);
     let (mut tps, mut tps_any) = (0.0, false);
     let (mut cu, mut cu_any) = (0.0, false);
     let mut cpu = StatAcc::default();
@@ -277,7 +328,10 @@ impl DomainBuilder {
         let d = &mut self.d;
         d.t_ms.push(row.recv_ms - self.t0_ms);
         let slot = if row.ok {
-            row.body_gz.as_deref().and_then(decode_slot)
+            let hint = d.pod_count;
+            row.body_gz
+                .as_deref()
+                .and_then(|g| decode_slot_with_hint(g, hint))
         } else {
             None
         };
@@ -329,6 +383,7 @@ pub fn tps_sum(d: &DomainSeries) -> Vec<(usize, f64)> {
         .filter_map(|(i, v)| v.map(|v| (i, v)))
         .collect()
 }
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Elapsed {
     pub min: i64,
@@ -585,6 +640,7 @@ mod tests {
             .collect();
         assert_eq!(lag_seconds(&load, &alternating), None);
     }
+
     #[test]
     fn build_negative_t_ms_is_kept() {
         let d = build_domain(
@@ -752,7 +808,10 @@ mod tests {
                 0,
                 3100,
                 true,
-                Some(slot_body(&[pj("a", r#""tps":1"#), pj("b", r#""tps":2"#)])),
+                Some(slot_body(&[
+                    pj("a", r#""tps":1,"procCPU":0.25"#),
+                    pj("b", r#""tps":2,"procCPU":0.75"#),
+                ])),
             ),
             row(1, 8103, false, None),
             row(
@@ -760,9 +819,9 @@ mod tests {
                 13101,
                 true,
                 Some(slot_body(&[
-                    pj("a", r#""tps":1"#),
-                    pj("b", r#""tps":1"#),
-                    pj("c", r#""tps":2"#),
+                    pj("a", r#""tps":1,"procCPU":0.5"#),
+                    pj("b", r#""tps":1,"procCPU":0.5"#),
+                    pj("c", r#""tps":2,"procCPU":0.5"#),
                 ])),
             ),
             row(3, 18000, true, Some(b"junk".to_vec())),
@@ -777,6 +836,9 @@ mod tests {
         assert_eq!(d.ok, vec![true, false, true, false]);
         let m = &d.metrics;
         assert_eq!(m.tps.sum, vec![Some(3.0), None, Some(4.0), None]);
+        assert_eq!(m.proc_cpu.mean, vec![Some(0.5), None, Some(0.5), None]);
+        assert_eq!(m.proc_cpu.lo, vec![Some(0.25), None, Some(0.5), None]);
+        assert_eq!(m.proc_cpu.hi, vec![Some(0.75), None, Some(0.5), None]);
         let lens = [
             m.concurrent_user.sum.len(),
             m.proc_cpu.mean.len(),
@@ -799,6 +861,39 @@ mod tests {
         assert_eq!(m.proc_cpu.hi[3], None);
         assert_eq!(d.pod_count, 3);
         assert_eq!(d.sent_recv_ok, vec![(3000, 3100), (13001, 13101)]);
+    }
+
+    #[test]
+    fn build_pod_count_is_max_not_last_or_distinct() {
+        let rows = vec![
+            row(
+                0,
+                1000,
+                true,
+                Some(slot_body(&[
+                    pj("a", r#""tps":1"#),
+                    pj("b", r#""tps":1"#),
+                    pj("c", r#""tps":1"#),
+                ])),
+            ),
+            row(
+                1,
+                2000,
+                true,
+                Some(slot_body(&[pj("d", r#""tps":1"#), pj("e", r#""tps":1"#)])),
+            ),
+        ];
+        let d = build_domain(rows, 0);
+        assert_eq!(d.ok, vec![true, true]);
+        assert_eq!(d.pod_count, 3);
+    }
+
+    #[test]
+    fn slot_drops_non_object_items() {
+        let g = gz(r#"{"result":[5,null,[1],"x",true,1.5,{"instanceName":"a","tps":1}]}"#);
+        let v = decode_slot(&g).unwrap();
+        assert_eq!(v.pods, 1);
+        assert_eq!(v.tps, Some(1.0));
     }
 
     #[test]
