@@ -291,6 +291,35 @@ describe("DomainCard pod 선", () => {
     expect(screen.getByText(n)).toBeInTheDocument();
   });
 
+  it("다른 run으로 바뀌면 받는 동안 앞 run의 선을 그리지 않는다", async () => {
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) => podsOf(d));
+    let release: () => void = () => {};
+    vi.mocked(postRunJenniferPodSeries).mockImplementation((r, d, names) =>
+      r === "R2"
+        ? new Promise<JenniferPodSeries>((res) => {
+            release = () => res(seriesOf(d, names));
+          })
+        : Promise.resolve(seriesOf(d, names)),
+    );
+    const { container, rerender } = render(cards([{ runId: "R1" }]));
+    await waitFor(() => expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(12));
+    rerender(cards([{ runId: "R2" }]));
+    await waitFor(() =>
+      expect(postRunJenniferPodSeries).toHaveBeenCalledWith(
+        "R2",
+        1001,
+        sorted([nm(1001, 3), nm(1001, 1), nm(1001, 2)]),
+        expect.anything(),
+      ),
+    );
+    await flush();
+    expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(0);
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(12));
+  });
+
   it("collecting이면 부르지 않는다", async () => {
     wire();
     render(cards([{ collecting: true }]));

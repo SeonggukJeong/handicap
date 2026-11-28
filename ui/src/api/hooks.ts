@@ -260,12 +260,20 @@ export function useRunMetrics(id: string | undefined, paused: boolean) {
   });
 }
 
-/** 기준 전환 중에는 같은 run의 이전 기준 리포트만 남긴다. run이 바뀌면 비운다. */
-export function sameRunPlaceholder(id: string | undefined) {
+/** 이전 쿼리 키의 종류 다음 자리들이 `parts`와 모두 같을 때만 이전 데이터를 남긴다 — 다른 run·도메인의 값을 보여 주지 않는다. */
+export function sameKeyPlaceholder(...parts: unknown[]) {
   return <T>(
     prev: T | undefined,
     prevQuery: { queryKey: readonly unknown[] } | undefined,
-  ): T | undefined => (prevQuery?.queryKey[1] === id ? prev : undefined);
+  ): T | undefined =>
+    prevQuery !== undefined && parts.every((p, i) => prevQuery.queryKey[i + 1] === p)
+      ? prev
+      : undefined;
+}
+
+/** 기준 전환 중에는 같은 run의 이전 기준 리포트만 남긴다. run이 바뀌면 비운다. */
+export function sameRunPlaceholder(id: string | undefined) {
+  return sameKeyPlaceholder(id);
 }
 
 export function useRunReport(
@@ -626,8 +634,9 @@ export function useRunJenniferPodSeries(
           })
         : postRunJenniferPodSeries(runId, domainId, sorted, signal),
     enabled: opts.enabled,
-    // 다른 pod를 받는 동안 옛 선을 쥐고 있는다 — 그리는 쪽이 지금 그릴 이름만 골라 쓰므로 남는 pod의 선만 그대로 보인다.
-    placeholderData: keepPreviousData,
+    // 같은 run·도메인에서 다른 pod를 받는 동안 옛 선을 쥐고 있는다 — 그리는 쪽이 지금 그릴 이름만 골라 쓰므로
+    // 남는 pod의 선만 그대로 보인다. run·도메인이 바뀌면 쥐지 않는다.
+    placeholderData: sameKeyPlaceholder(runId, domainId),
     staleTime: Infinity,
     retry: false,
   });

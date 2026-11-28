@@ -837,6 +837,38 @@ describe("JenniferReportSection", () => {
     expect(linePath.mock.calls.length).toBe(before);
   });
 
+  it("다른 run으로 바뀌면 직접 고른 pod와 펼친 pod 목록이 남지 않는다", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) => podsFor(d));
+    vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d, names) => ({
+      domain_id: d,
+      slots: 3,
+      series: names.map((name) => ({
+        name,
+        proc_cpu: [0.1, 0.2, 0.1],
+        heap_used: [1000, 1010, 1020],
+        proc_memory: [1100, 1200, 1300],
+        response_time: [11, 12, 13],
+      })),
+    }));
+    openPrefs();
+    mockHook(data());
+    const client = new QueryClient();
+    const at = (runId: string) => (
+      <QueryClientProvider client={client}>
+        <JenniferReportSection runId={runId} />
+      </QueryClientProvider>
+    );
+    const { rerender } = rtlRender(at("R1"));
+    await user.click(screen.getAllByText(/^pod 목록/, { selector: "summary" })[0]);
+    await user.click(await screen.findByRole("row", { name: /sample-pod-1001-bbbbb/ }));
+    expect(await screen.findByRole("button", { name: T.podClearPicked })).toBeInTheDocument();
+    expect(document.querySelectorAll("tbody tr")).toHaveLength(2);
+    rerender(at("R2"));
+    expect(screen.queryByRole("button", { name: T.podClearPicked })).toBeNull();
+    expect(document.querySelectorAll("tbody tr")).toHaveLength(0);
+  });
+
   it("펼친 카드의 요약 호출은 기다리는 다른 카드보다 앞으로 간다", async () => {
     const user = userEvent.setup();
     const held: { d: number; release: () => void }[] = [];

@@ -144,7 +144,8 @@ export function JenniferReportSection({ runId }: { runId: string }): JSX.Element
       </section>
     );
   }
-  return <Loaded runId={runId} data={d} snapshot={d.snapshot} />;
+  // run마다 새로 마운트한다 — 직접 고른 pod·펼친 목록·호출 줄이 다른 run으로 넘어가지 않게.
+  return <Loaded key={runId} runId={runId} data={d} snapshot={d.snapshot} />;
 }
 
 type Snapshot = NonNullable<RunJennifer["snapshot"]>;
