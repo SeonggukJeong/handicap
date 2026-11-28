@@ -27,16 +27,15 @@ import { putJenniferBaselines, type JenniferConnection } from "../../api/jennife
 import {
   JenniferCollectFields,
   initialJenniferValue,
-  jenniferConfigOf,
   jenniferErrors,
   type JenniferFieldsValue,
 } from "../jennifer/JenniferCollectFields";
+import { useJenniferFieldsState } from "../jennifer/useJenniferFieldsState";
 import {
   configHint,
   readRememberedSelection,
   selectionFromConfig,
   selectionHint,
-  selectionToConfig,
   writeRememberedSelection,
 } from "../../jennifer/selection";
 import type { PresetInput } from "../../api/presets";
@@ -249,18 +248,9 @@ export function RunDialog({
     }
     return initialJenniferValue(undefined, regConn);
   });
-  const [jenRaw, setJenValue] = useState<JenniferFieldsValue>(jenInit);
-  // 값을 만든 연결 번호. 열려 있는 동안 연결이 바뀌거나 지워지면 고른 값을 새 번호로
-  // 조용히 옮기지 않고, 처음 번호 그대로의 「연결 없는 설정」으로 보여 준다.
-  const [boundConnId, setBoundConnId] = useState<number | undefined>(regConn?.id);
-  const reboundConfig =
-    jenRaw.kind === "selection" && boundConnId !== undefined && regConn?.id !== boundConnId
-      ? selectionToConfig(jenRaw.selection, boundConnId)
-      : undefined;
-  const jenValue: JenniferFieldsValue =
-    reboundConfig !== undefined ? { kind: "orphan", config: reboundConfig } : jenRaw;
+  const jen = useJenniferFieldsState(regConn, jenInit);
+  const jenValue = jen.value;
   const [jenOpen, setJenOpen] = useState(() => jenniferHasValue(jenInit));
-  const [jenKey, setJenKey] = useState(0);
   const [jenSaveError, setJenSaveError] = useState<string | null>(null);
   const [savingBaselines, setSavingBaselines] = useState(false);
   const mounted = useRef(true);
@@ -396,9 +386,7 @@ export function RunDialog({
         );
       }
       const jv = initialJenniferValue(prof.jennifer, regConn);
-      setJenValue(jv);
-      setBoundConnId(regConn?.id);
-      setJenKey((k) => k + 1);
+      jen.reset(jv);
       setJenSaveError(null);
       if (jenniferHasValue(jv)) setJenOpen(true);
       setRampDown(prof.ramp_down ?? "graceful");
@@ -632,7 +620,7 @@ export function RunDialog({
       applyScenarioThink,
       scenarioHasThink: scHasThink,
       connectTimeout,
-      jennifer: jenniferConfigOf(jenValue, regConn?.id),
+      jennifer: jen.config,
     });
   }
 
@@ -641,7 +629,7 @@ export function RunDialog({
   async function startRun(profile: Profile, force = false) {
     if (jenErrors.length > 0) return;
     setJenSaveError(null);
-    const edits = jenValue.kind === "selection" ? jenValue.baselineEdits : {};
+    const edits = jen.baselineEdits;
     if (Object.keys(edits).length > 0) {
       setSavingBaselines(true);
       try {
@@ -655,7 +643,7 @@ export function RunDialog({
       }
       if (!mounted.current) return;
       setSavingBaselines(false);
-      setJenValue((v) => (v.kind === "selection" ? { ...v, baselineEdits: {} } : v));
+      jen.clearBaselineEdits();
       void qc.invalidateQueries({ queryKey: queryKeys.jenniferConnection() });
     }
     mutation.mutate(
@@ -669,7 +657,7 @@ export function RunDialog({
       {
         onSuccess: (run) => {
           if (regConn && jenValue.kind === "selection") {
-            writeRememberedSelection(jenniferConfigOf(jenValue, regConn.id) ?? "none");
+            writeRememberedSelection(jen.config ?? "none");
           }
           onCreated(run.id);
         },
@@ -1194,10 +1182,10 @@ export function RunDialog({
           }
         >
           <JenniferCollectFields
-            key={jenKey}
+            key={jen.resetKey}
             connection={regConn}
             value={jenValue}
-            onChange={setJenValue}
+            onChange={jen.onChange}
             saveNoteKey="run"
           />
         </Section>

@@ -149,6 +149,7 @@ export function JenniferConnectionSection() {
         setConfirmRemove(false);
       },
       onError: (e: Error) => {
+        focusAfter.current = "remove";
         setConfirmRemove(false);
         setSaveError(e.message);
       },
@@ -177,7 +178,7 @@ export function JenniferConnectionSection() {
           aria-controls={open && data ? bodyId : undefined}
           className="inline-flex items-center gap-2 py-2.5 text-sm font-semibold text-slate-700"
         >
-          <span aria-hidden="true" className="text-base font-normal leading-none text-slate-500">
+          <span aria-hidden="true" className="font-normal text-slate-500">
             {open ? "▾" : "▸"}
           </span>
           {ko.jennifer.settingsTitle}
@@ -332,7 +333,7 @@ export function JenniferConnectionSection() {
               {ko.jennifer.checkOk(check.count)}
             </div>
           )}
-          {check?.kind === "error" && check.reason !== "" && (
+          {check?.kind === "error" && (
             <Callout variant="error" role="alert" className="mt-2">
               {ko.jennifer.checkFailed(check.reason)}
             </Callout>

@@ -5,7 +5,13 @@ const BASE = "/api";
 export async function errorMessage(res: Response): Promise<string> {
   try {
     const body = (await res.json()) as unknown;
-    if (body && typeof body === "object" && "error" in body && typeof body.error === "string") {
+    if (
+      body &&
+      typeof body === "object" &&
+      "error" in body &&
+      typeof body.error === "string" &&
+      body.error !== ""
+    ) {
       return body.error;
     }
   } catch {

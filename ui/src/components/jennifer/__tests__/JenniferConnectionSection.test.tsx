@@ -356,12 +356,38 @@ describe("JenniferConnectionSection", () => {
     expect(document.getElementById(id as string)).not.toBeNull();
   });
 
-  it("url_input_is_full_width_and_caret_is_text_base", async () => {
+  it("url_input_is_full_width_and_caret_inherits_the_header_size", async () => {
     route(REGISTERED);
     const user = userEvent.setup();
     renderSection();
     await expand(user);
     expect(screen.getByLabelText(ko.jennifer.urlLabel).parentElement).not.toHaveClass("max-w-md");
-    expect(toggle().querySelector("[aria-hidden=true]")).toHaveClass("text-base");
+    const caret = toggle().querySelector("[aria-hidden=true]") as HTMLElement;
+    expect(caret.className).not.toMatch(/(^|\s)text-(xs|sm|base|lg|xl|\d?xl|\[)/);
+  });
+
+  it("check_failure_with_empty_server_message_falls_back_to_the_status", async () => {
+    route(REGISTERED, {
+      "GET /api/jennifer/domains": () => jsonResponse({ error: "" }, 502),
+    });
+    const user = userEvent.setup();
+    renderSection();
+    await expand(user);
+    await user.click(screen.getByRole("button", { name: ko.jennifer.check }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(ko.jennifer.checkFailed("HTTP 502"));
+  });
+
+  it("failed_delete_returns_focus_to_the_remove_button", async () => {
+    route(REGISTERED, {
+      "DELETE /api/jennifer/connection": () => jsonResponse({ error: "지우지 못했습니다" }, 500),
+    });
+    const user = userEvent.setup();
+    renderSection();
+    await expand(user);
+    await user.click(screen.getByRole("button", { name: ko.jennifer.remove }));
+    const group = screen.getByRole("group", { name: ko.jennifer.remove });
+    await user.click(within(group).getByRole("button", { name: ko.jennifer.removeYes }));
+    expect(await screen.findByText("지우지 못했습니다")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: ko.jennifer.remove })).toHaveFocus();
   });
 });

@@ -517,22 +517,25 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
   });
 
   describe("connection changes while the dialog is open", () => {
-    function renderRerenderable() {
+    function renderRerenderable(
+      opts: { initial?: RunPrefill | null; connection?: JenniferConnection } = {},
+    ) {
       const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const initial = opts.initial === undefined ? prefillWith(cfgSelected(101)) : opts.initial;
       const ui = (conn: JenniferConnection) => (
         <QueryClientProvider client={qc}>
           <RunDialog
             scenarioId="S1"
             hasLoop={false}
             scenario={null}
-            initial={prefillWith(cfgSelected(101))}
+            initial={initial ?? undefined}
             jenniferConnection={conn}
             onCreated={vi.fn()}
             onCancel={vi.fn()}
           />
         </QueryClientProvider>
       );
-      const utils = render(ui(CONN));
+      const utils = render(ui(opts.connection ?? CONN));
       return { ...utils, again: (conn: JenniferConnection) => utils.rerender(ui(conn)) };
     }
 
@@ -558,6 +561,53 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
       await user.click(runButton());
       await waitFor(() => expect(runPostCalls()).toHaveLength(1));
       expect(lastRunProfile().jennifer).toEqual(cfgSelected(101));
+    });
+
+    const CONN_2 = { ...(CONN as Extract<JenniferConnection, { registered: true }>), id: 2 };
+
+    it("removing_the_orphan_rebinds_the_next_choice_to_the_live_connection", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable();
+      await box("테스트서비스A");
+      again(CONN_2);
+      expect(await screen.findByText(ko.jennifer.orphan)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: ko.jennifer.orphanRemove }));
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeAll }));
+      expect(screen.queryByText(ko.jennifer.orphan)).toBeNull();
+      await user.click(runButton());
+      await waitFor(() => expect(runPostCalls()).toHaveLength(1));
+      expect(lastRunProfile().jennifer).toEqual({
+        targets: [{ connection_id: 2, mode: "all" }],
+      });
+    });
+
+    it("none_chosen_under_the_old_connection_binds_the_next_choice_to_the_new_one", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable({ initial: null });
+      await openSection(user);
+      again(CONN_2);
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeAll }));
+      expect(screen.queryByText(ko.jennifer.orphan)).toBeNull();
+      await user.click(runButton());
+      await waitFor(() => expect(runPostCalls()).toHaveLength(1));
+      expect(lastRunProfile().jennifer).toEqual({
+        targets: [{ connection_id: 2, mode: "all" }],
+      });
+    });
+
+    it("mounted_unregistered_then_registered_binds_the_choice_to_that_id", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable({ initial: null, connection: UNREGISTERED });
+      again(CONN);
+      await openSection(user);
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeAll }));
+      again(CONN_2);
+      expect(await screen.findByText(ko.jennifer.orphan)).toBeInTheDocument();
+      await user.click(runButton());
+      await waitFor(() => expect(runPostCalls()).toHaveLength(1));
+      expect(lastRunProfile().jennifer).toEqual({
+        targets: [{ connection_id: 1, mode: "all" }],
+      });
     });
 
     it("same_connection_id_keeps_selection_and_unsaved_edit", async () => {

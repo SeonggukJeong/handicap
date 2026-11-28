@@ -526,6 +526,8 @@ describe("JenniferCollectFields — 버려진 편집·목록 실패·입력 검�
     expect(within(summary).getByText("메모리")).toHaveClass("text-slate-500");
     expect(within(summary).getByText("CPU")).toHaveClass("text-slate-500");
     expect(within(summary).getByText(ko.jennifer.summarySuffix)).toHaveClass("text-slate-500");
+    expect(summary.textContent).toMatch(/\d/);
+    expect(summary).not.toHaveClass("text-slate-500");
   });
 });
 
