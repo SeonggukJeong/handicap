@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use serde::Serialize;
 use serde::de::{
@@ -223,8 +223,10 @@ fn for_each_pod(gz: &[u8], buf: &mut String, f: &mut dyn FnMut(PodValues<'_>)) -
 }
 
 /// 고른 pod(이름 1–3개) 하나하나의 자리별 값. 값이 없거나 읽지 못한 자리는 `None`.
-#[derive(Debug, Default, Serialize, PartialEq)]
+/// 이름은 응답에서 객체 키가 아니라 칸이다 — 받는 쪽이 pod 이름을 객체 키로 쓰지 않게.
+#[derive(Debug, Serialize, PartialEq)]
 pub struct PodSeries {
+    pub name: String,
     pub proc_cpu: Vec<Option<f64>>,
     pub heap_used: Vec<Option<f64>>,
     pub proc_memory: Vec<Option<f64>>,
@@ -232,6 +234,16 @@ pub struct PodSeries {
 }
 
 impl PodSeries {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            proc_cpu: Vec::new(),
+            heap_used: Vec::new(),
+            proc_memory: Vec::new(),
+            response_time: Vec::new(),
+        }
+    }
+
     fn push_empty(&mut self) {
         self.proc_cpu.push(None);
         self.heap_used.push(None);
@@ -255,7 +267,6 @@ impl PodSeries {
 }
 
 pub struct PodSeriesBuilder {
-    names: Vec<String>,
     series: Vec<PodSeries>,
     seen: Vec<bool>,
     name_buf: String,
@@ -266,8 +277,7 @@ impl PodSeriesBuilder {
     /// `names`: 1–3개, 겹치지 않음(호출하는 쪽이 검증한다).
     pub fn new(names: &[String]) -> Self {
         Self {
-            names: names.to_vec(),
-            series: names.iter().map(|_| PodSeries::default()).collect(),
+            series: names.iter().map(|n| PodSeries::new(n)).collect(),
             seen: vec![false; names.len()],
             name_buf: String::new(),
             slots: 0,
@@ -289,7 +299,7 @@ impl PodSeriesBuilder {
         self.seen.fill(false);
         let ok = for_each_pod(gz, &mut self.name_buf, &mut |v| {
             let Some(name) = v.name else { return };
-            let Some(i) = self.names.iter().position(|n| n == name) else {
+            let Some(i) = self.series.iter().position(|s| s.name == name) else {
                 return;
             };
             if !self.seen[i] {
@@ -304,12 +314,9 @@ impl PodSeriesBuilder {
         }
     }
 
-    /// (자리 수, 이름 → 선). 준 이름은 한 번도 없었어도 모두 `None`인 배열로 들어 있다.
-    pub fn finish(self) -> (usize, BTreeMap<String, PodSeries>) {
-        (
-            self.slots,
-            self.names.into_iter().zip(self.series).collect(),
-        )
+    /// (자리 수, 선). 선은 준 이름 순서대로 하나씩이고, 한 번도 없었던 이름은 모두 `None`인 배열이다.
+    pub fn finish(self) -> (usize, Vec<PodSeries>) {
+        (self.slots, self.series)
     }
 }
 

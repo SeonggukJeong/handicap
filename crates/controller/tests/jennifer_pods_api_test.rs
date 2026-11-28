@@ -361,17 +361,76 @@ async fn series_returns_arrays() {
     );
     assert_eq!(v["domain_id"], DOMAIN);
     assert_eq!(v["slots"], 5);
-    assert_eq!(key_set(&v["series"]), BTreeSet::from(["a", "nope"]));
-    let a = &v["series"]["a"];
-    assert_eq!(
-        key_set(a),
-        BTreeSet::from(["proc_cpu", "heap_used", "proc_memory", "response_time"])
-    );
+    let lines = v["series"].as_array().expect("series는 배열");
+    assert_eq!(lines.len(), 2);
+    for line in lines {
+        assert_eq!(
+            key_set(line),
+            BTreeSet::from([
+                "name",
+                "proc_cpu",
+                "heap_used",
+                "proc_memory",
+                "response_time"
+            ])
+        );
+    }
+    let a = &lines[0];
+    assert_eq!(a["name"], "a");
     assert_eq!(a["proc_cpu"], json!([null, 0.1, 0.2, 0.4, 5.0]));
-    let nope = &v["series"]["nope"];
+    let nope = &lines[1];
+    assert_eq!(nope["name"], "nope");
     for key in ["proc_cpu", "heap_used", "proc_memory", "response_time"] {
         assert_eq!(nope[key], json!([null, null, null, null, null]), "{key}");
     }
+}
+
+/// pod 이름은 응답에서 객체 키가 되지 않는다 — `__proto__`라는 pod도 이름 그대로 오간다.
+#[tokio::test]
+async fn proto_named_pod_round_trips() {
+    let (app, id, db) = seeded(Some(T0 + 40_000)).await;
+    let b = body(&[("__proto__", r#""procCPU":9.0,"heapUsed":50,"tps":1"#)]);
+    sample(&db, &id, DOMAIN, 5, T0 + 30_000, Some(&b)).await;
+
+    let (s, t) = get(&app, &pods_uri(&id, DOMAIN)).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    let v = parse(&t);
+    assert_eq!(v["top"]["proc_cpu"], json!(["__proto__", "d", "a"]));
+    assert!(names_of(&v).contains(&"__proto__"));
+
+    let (s, t) = post(
+        &app,
+        &series_uri(&id),
+        json!({"domain_id": DOMAIN, "names": ["__proto__", "a"]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    let v = parse(&t);
+    let lines = v["series"].as_array().expect("series는 배열");
+    assert_eq!(lines[0]["name"], "__proto__");
+    assert_eq!(
+        lines[0]["proc_cpu"],
+        json!([null, null, null, null, null, 9.0])
+    );
+    assert_eq!(
+        lines[0]["heap_used"],
+        json!([null, null, null, null, null, 50.0])
+    );
+    assert_eq!(lines[1]["name"], "a");
+}
+
+#[tokio::test]
+async fn series_body_over_16_kib_is_rejected() {
+    let (app, id, _db) = seeded(Some(T0 + 20_000)).await;
+    let ok = json!({"domain_id": DOMAIN, "names": ["a"]});
+    let (s, t) = post(&app, &series_uri(&id), ok).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    // 이름 칸 검증보다 먼저 막히는지 보려고, 크기만 큰 올바른 JSON을 보낸다.
+    let filler = "x".repeat(17 * 1024);
+    let big = json!({"domain_id": DOMAIN, "names": ["a"], "pad": filler});
+    assert!(big.to_string().len() > 16 * 1024);
+    let (s, t) = post(&app, &series_uri(&id), big).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "{t}");
 }
 
 #[tokio::test]

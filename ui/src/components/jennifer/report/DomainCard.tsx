@@ -215,7 +215,8 @@ export function DomainCard(p: Props): JSX.Element {
     const lines: Record<PodMetricId, ChartLine[]> = { cpu: [], heap: [], mem: [], rt: [] };
     const present: Picked[] = [];
     for (const dp of drawn) {
-      const l = sr[dp.name];
+      // 이름 비교로 찾는다(선은 3개 이하) — pod 이름을 객체 키로 쓰지 않는다.
+      const l = sr.find((x) => x.name === dp.name);
       if (!l) continue;
       present.push(dp);
       const meta = {

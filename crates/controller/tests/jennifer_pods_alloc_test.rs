@@ -101,6 +101,20 @@ fn one_huge_name_body(escaped: bool) -> String {
     s
 }
 
+/// 이름 칸이 글자가 아니라 본문을 거의 다 채우는 깊은 배열(`[[[…]]]`)이다.
+fn deep_array_name_body() -> String {
+    let head = r#"{"result":[{"instanceName":"#;
+    let tail = r#"}]}"#;
+    let depth = (MAX_BODY_BYTES - head.len() - tail.len()) / 2;
+    let mut s = String::with_capacity(MAX_BODY_BYTES);
+    s.push_str(head);
+    s.push_str(&"[".repeat(depth));
+    s.push_str(&"]".repeat(depth));
+    s.push_str(tail);
+    assert!(s.len() <= MAX_BODY_BYTES && s.len() + 2 > MAX_BODY_BYTES);
+    s
+}
+
 fn row(seq: i64, json: &str) -> SampleRow {
     SampleRow {
         seq,
@@ -120,6 +134,8 @@ fn build_rows() -> Vec<SampleRow> {
         row(1, &b),
         row(2, &one_huge_name_body(false)),
         row(3, &one_huge_name_body(true)),
+        // pod 맵이 이미 가득 찬 뒤에 온다.
+        row(4, &deep_array_name_body()),
     ]
 }
 
@@ -145,12 +161,12 @@ fn pod_read_paths_stay_under_cap() {
         }
         b.finish()
     });
-    assert_eq!(series.0, 4);
-    assert_eq!(series.1[&three_names[0]].proc_cpu[0], Some(0.5));
-    assert_eq!(
-        series.1[&three_names[1]].proc_cpu,
-        vec![None, Some(0.5), None, None]
-    );
+    let (slots, lines) = series;
+    assert_eq!(slots, 5);
+    let names: Vec<&str> = lines.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, three_names);
+    assert_eq!(lines[0].proc_cpu[0], Some(0.5));
+    assert_eq!(lines[1].proc_cpu, vec![None, Some(0.5), None, None, None]);
 
     eprintln!("최대 추가 바이트: summary {peak_summary}, series {peak_series}");
     assert!(peak_summary <= PEAK_MAX, "summary peak {peak_summary}");

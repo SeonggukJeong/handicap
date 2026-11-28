@@ -429,7 +429,7 @@ pub struct PodSeriesRequest {
 pub struct PodSeriesResponse {
     domain_id: i64,
     slots: usize,
-    series: std::collections::BTreeMap<String, PodSeries>,
+    series: Vec<PodSeries>,
 }
 
 const MAX_SERIES_NAMES: usize = 3;

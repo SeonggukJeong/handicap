@@ -732,7 +732,7 @@ describe("JenniferReportSection", () => {
       })),
     );
     vi.mocked(postRunJenniferPodSeries).mockImplementation((_r, d) =>
-      track(() => ({ domain_id: d, slots: 1, series: {} })),
+      track(() => ({ domain_id: d, slots: 1, series: [] })),
     );
     openPrefs();
     mockHook(
@@ -814,17 +814,13 @@ describe("JenniferReportSection", () => {
     vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d, names) => ({
       domain_id: d,
       slots: 2,
-      series: Object.fromEntries(
-        names.map((n) => [
-          n,
-          {
-            proc_cpu: [0.1, 0.2, 0.1],
-            heap_used: [1000, 1010, 1020],
-            proc_memory: [1100, 1200, 1300],
-            response_time: [11, 12, 13],
-          },
-        ]),
-      ),
+      series: names.map((name) => ({
+        name,
+        proc_cpu: [0.1, 0.2, 0.1],
+        heap_used: [1000, 1010, 1020],
+        proc_memory: [1100, 1200, 1300],
+        response_time: [11, 12, 13],
+      })),
     }));
     openPrefs();
     mockHook(data());
@@ -853,7 +849,7 @@ describe("JenniferReportSection", () => {
     vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d) => ({
       domain_id: d,
       slots: 1,
-      series: {},
+      series: [],
     }));
     openPrefs();
     mockHook(threeDomains());
@@ -880,7 +876,7 @@ describe("JenniferReportSection", () => {
     vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d) => ({
       domain_id: d,
       slots: 1,
-      series: {},
+      series: [],
     }));
     openPrefs();
     mockHook(threeDomains());

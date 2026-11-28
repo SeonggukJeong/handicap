@@ -5,6 +5,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import {
   getRunJenniferPods,
+  JenniferPodSeriesSchema,
   postRunJenniferPodSeries,
   type JenniferPod,
   type JenniferPods,
@@ -112,17 +113,13 @@ function seriesOf(domainId: number, names: string[], cpu = 0.21): JenniferPodSer
   return {
     domain_id: domainId,
     slots: 23,
-    series: Object.fromEntries(
-      names.map((n) => [
-        n,
-        {
-          proc_cpu: [cpu, cpu, cpu],
-          heap_used: [1000, 1010, 1020],
-          proc_memory: [1100, 1200, 1300],
-          response_time: [11, 12, 13],
-        },
-      ]),
-    ),
+    series: names.map((name) => ({
+      name,
+      proc_cpu: [cpu, cpu, cpu],
+      heap_used: [1000, 1010, 1020],
+      proc_memory: [1100, 1200, 1300],
+      response_time: [11, 12, 13],
+    })),
   };
 }
 
@@ -282,6 +279,41 @@ describe("DomainCard pod 선", () => {
     await waitFor(() => expect(postRunJenniferPodSeries).toHaveBeenCalled());
     await flush();
     expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(0);
+  });
+
+  it("pod 이름이 __proto__·constructor여도 카드가 그려지고, 응답에 없는 이름은 그리지 않는다", async () => {
+    const proto = "__proto__";
+    const ctor = "constructor";
+    const third = nm(1001, 3);
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) =>
+      podsOf(d, { top: { proc_cpu: [proto, ctor, third], heap_used: [], proc_memory: [] } }),
+    );
+    // 선 응답은 실제 와이어처럼 글자를 스키마로 읽는다. constructor는 응답에 없다.
+    vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d, names) =>
+      JenniferPodSeriesSchema.parse(
+        JSON.parse(
+          JSON.stringify(
+            seriesOf(
+              d,
+              names.filter((n) => n !== ctor),
+            ),
+          ),
+        ),
+      ),
+    );
+    const { container } = render(cards());
+    await waitFor(() => expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(8));
+    expect(postRunJenniferPodSeries).toHaveBeenCalledWith(
+      "R1",
+      1001,
+      sorted([proto, ctor, third]),
+      expect.anything(),
+    );
+    for (const id of ["cpu", "heap", "mem", "rt"] as const) {
+      expect(chart(container, T.metric[id]).querySelectorAll("[data-pod-line]")).toHaveLength(2);
+    }
+    expect(screen.getByText(proto)).toBeInTheDocument();
+    expect(screen.queryByText(ctor)).toBeNull();
   });
 
   it("기준을 바꾸면 아직 보내지 않은 옛 선 호출은 나가지 않는다", async () => {

@@ -36,6 +36,8 @@ pub struct AppState {
 
 /// 데이터셋 업로드 본문 상한(8b). 행 수 제한은 run-create 게이트(8c)에서 — 여기선 넉넉한 메모리 천장만.
 const DATASET_UPLOAD_BODY_LIMIT: usize = 256 * 1024 * 1024; // 256 MiB
+/// pod 선 요청은 이름 3개(512바이트씩)와 도메인 번호뿐이다.
+const POD_SERIES_BODY_LIMIT: usize = 16 * 1024;
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
@@ -86,7 +88,7 @@ pub fn router(state: AppState) -> Router {
         .route("/runs/{id}/jennifer/pods", get(jennifer_api::run_pods))
         .route(
             "/runs/{id}/jennifer/pods/series",
-            post(jennifer_api::run_pod_series),
+            post(jennifer_api::run_pod_series).layer(DefaultBodyLimit::max(POD_SERIES_BODY_LIMIT)),
         )
         .route(
             "/datasets",

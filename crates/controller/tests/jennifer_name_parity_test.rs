@@ -33,7 +33,10 @@ fn outcomes(name_value: &[u8]) -> (bool, bool, bool) {
     let summary = !sum.finish().pods.is_empty();
     let mut ser = PodSeriesBuilder::new(&["a".to_owned()]);
     ser.push(row(body));
-    let series = ser.finish().1["a"].proc_cpu[0].is_some();
+    let (_, lines) = ser.finish();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].name, "a");
+    let series = lines[0].proc_cpu[0].is_some();
     (b1, summary, series)
 }
 

@@ -43,15 +43,36 @@ describe("pod 응답 스키마", () => {
     expect(() => JenniferPodsSchema.parse({ ...PODS, pods: [{ ...POD, extra: 1 }] })).toThrow();
   });
 
-  it("series 응답을 읽는다", () => {
+  const LINE = { proc_cpu: [null, 1], heap_used: [1, 2], proc_memory: [], response_time: [null] };
+
+  it("series 응답을 읽는다 — 준 이름 순서의 배열", () => {
     const out = JenniferPodSeriesSchema.parse({
       domain_id: 10000,
       slots: 2,
-      series: {
-        a: { proc_cpu: [null, 1], heap_used: [1, 2], proc_memory: [], response_time: [null] },
-      },
+      series: [
+        { name: "b", ...LINE },
+        { name: "a", ...LINE, proc_cpu: [0.5, null] },
+      ],
     });
-    expect(out.series.a.proc_cpu).toEqual([null, 1]);
+    expect(out.series.map((l) => l.name)).toEqual(["b", "a"]);
+    expect(out.series[1].proc_cpu).toEqual([0.5, null]);
+  });
+
+  it("series 선의 이름이 __proto__여도 그대로 읽는다", () => {
+    const wire = `{"domain_id":1,"slots":2,"series":[{"name":"__proto__","proc_cpu":[0.1,null],"heap_used":[],"proc_memory":[],"response_time":[]}]}`;
+    const out = JenniferPodSeriesSchema.parse(JSON.parse(wire));
+    expect(out.series).toHaveLength(1);
+    expect(out.series[0].name).toBe("__proto__");
+    expect(out.series[0].proc_cpu).toEqual([0.1, null]);
+  });
+
+  it("series 선에 모르는 키가 있거나 이름이 없으면 거부한다", () => {
+    const base = { domain_id: 1, slots: 2 };
+    expect(() =>
+      JenniferPodSeriesSchema.parse({ ...base, series: [{ name: "a", ...LINE, extra: 1 }] }),
+    ).toThrow();
+    expect(() => JenniferPodSeriesSchema.parse({ ...base, series: [LINE] })).toThrow();
+    expect(() => JenniferPodSeriesSchema.parse({ ...base, series: { a: LINE } })).toThrow();
   });
 });
 
@@ -70,7 +91,7 @@ describe("pod 불러오기", () => {
     const f = vi
       .fn()
       .mockResolvedValue(
-        new Response(JSON.stringify({ domain_id: 10000, slots: 1, series: {} }), { status: 200 }),
+        new Response(JSON.stringify({ domain_id: 10000, slots: 1, series: [] }), { status: 200 }),
       );
     vi.stubGlobal("fetch", f);
     await postRunJenniferPodSeries("r1", 10000, ["a", "b"]);

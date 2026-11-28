@@ -201,28 +201,29 @@ export const JenniferPodsSchema = z
   })
   .strict();
 
+// 선은 준 이름 순서의 배열이다 — pod 이름이 객체 키가 되면 `__proto__`·`constructor` 같은 이름에서 깨진다.
+export const JenniferPodLineSchema = z
+  .object({
+    name: z.string(),
+    proc_cpu: NullableNums,
+    heap_used: NullableNums,
+    proc_memory: NullableNums,
+    response_time: NullableNums,
+  })
+  .strict();
+
 export const JenniferPodSeriesSchema = z
   .object({
     domain_id: z.number().int(),
     slots: z.number().int(),
-    series: z.record(
-      z.string(),
-      z
-        .object({
-          proc_cpu: NullableNums,
-          heap_used: NullableNums,
-          proc_memory: NullableNums,
-          response_time: NullableNums,
-        })
-        .strict(),
-    ),
+    series: z.array(JenniferPodLineSchema),
   })
   .strict();
 
 export type JenniferPod = z.infer<typeof JenniferPodSchema>;
 export type JenniferPods = z.infer<typeof JenniferPodsSchema>;
 export type JenniferPodSeries = z.infer<typeof JenniferPodSeriesSchema>;
-export type PodLine = JenniferPodSeries["series"][string];
+export type PodLine = z.infer<typeof JenniferPodLineSchema>;
 
 export async function getRunJenniferPods(
   runId: string,

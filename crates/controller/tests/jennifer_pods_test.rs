@@ -4,7 +4,6 @@ use handicap_controller::jennifer::pods::{
     PodSummaryBuilder, spark_bucket_of, spark_buckets,
 };
 use handicap_controller::store::jennifer::SampleRow;
-use std::collections::BTreeMap;
 
 fn body(items: &[(&str, &str)]) -> Vec<u8> {
     let parts: Vec<String> = items
@@ -438,13 +437,30 @@ fn new_pod_repeated_in_first_slot_keeps_first_occurrence() {
     );
 }
 
-fn series(rows: Vec<SampleRow>, names: &[&str]) -> (usize, BTreeMap<String, PodSeries>) {
+/// 이름으로 찾는 선 목록. 응답은 준 이름 순서의 배열이다.
+struct Lines(Vec<PodSeries>);
+
+impl std::ops::Index<&str> for Lines {
+    type Output = PodSeries;
+    fn index(&self, name: &str) -> &PodSeries {
+        let found: Vec<&PodSeries> = self.0.iter().filter(|s| s.name == name).collect();
+        assert_eq!(found.len(), 1, "{name}은 정확히 한 번 들어 있어야 한다");
+        found[0]
+    }
+}
+
+fn series(rows: Vec<SampleRow>, names: &[&str]) -> (usize, Lines) {
     let owned: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
     let mut b = PodSeriesBuilder::new(&owned);
     for r in rows {
         b.push(r);
     }
-    b.finish()
+    let (slots, lines) = b.finish();
+    (slots, Lines(lines))
+}
+
+fn order(m: &Lines) -> Vec<&str> {
+    m.0.iter().map(|s| s.name.as_str()).collect()
 }
 
 #[test]
@@ -466,7 +482,14 @@ fn series_exact_values() {
     assert_eq!(m["a"].response_time, vec![None; 5]);
     assert_eq!(m["nope"].proc_cpu, vec![None; 5]);
     assert_eq!(m["nope"].response_time, vec![None; 5]);
-    assert_eq!(m.len(), 2);
+    assert_eq!(order(&m), ["a", "nope"]);
+}
+
+#[test]
+fn series_follows_request_order() {
+    let (_, m) = series(fixture_rows(), &["nope", "b", "a"]);
+    assert_eq!(order(&m), ["nope", "b", "a"]);
+    assert_eq!(m["b"].proc_cpu[1], Some(0.30));
 }
 
 #[test]
