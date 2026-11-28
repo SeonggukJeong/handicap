@@ -2684,7 +2684,7 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
 - **(4) 못 한 검증**: 60초를 넘긴 응답이 있는 run의 캡션(단위 테스트만) · Windows 글꼴 PC 인쇄(`letter-spacing: 0.12em` 주입으로 대신 — 넘침 없음) · 실제 프린터 출력(헤드리스 Chrome PDF로 대신).
 - **(5) 다음 릴리즈 노트 줄**: 「비교 보고서 인쇄(표준판)의 「시간에 따른 변화 — 겹쳐 보기」 절에 이전·이후 평균 응답 시간 그림이 더해졌습니다(한쪽에 값이 없으면 그 쪽은 선 대신 글로 알립니다). 인쇄 보고서의 응답 시간 그림에서 앞뒤가 모두 실패해 한 칸만 값이 있는 구간이 점 대신 그 칸 폭만큼의 선으로 그려집니다(전에는 p95 점이 인쇄에서 빠질 수 있었습니다).」
 
-### B105. Jennifer 지표 남기기 조각 A — 연결·고르기·수집·저장 (jennifer-metrics A, 2026-11-28, 코드 `f242cdcd`..`6cae0972`, spec `docs/superpowers/specs/2026-11-28-jennifer-metrics-design.md` §5·§6, plan `docs/superpowers/plans/2026-11-28-jennifer-metrics-a.md`, 목업 `docs/superpowers/mockups/2026-11-28-jennifer-settings-run.html` ① 안 A · ② 안 C, ADR-0066) 판단·연기 — **조각 A 구현·task 리뷰·최종 리뷰·보안 리뷰·라이브 끝 · 컨트롤러(새 모듈·마이그레이션 0031·REST)와 UI만(엔진·워커·proto 변화 없음) · 조각 B1·B2와 사이 릴리즈 금지 · master 머지는 사용자 지시 대기**
+### B105. Jennifer 지표 남기기 조각 A — 연결·고르기·수집·저장 (jennifer-metrics A, 2026-11-28, 코드 `f242cdcd`..`6cae0972`, spec `docs/superpowers/specs/2026-11-28-jennifer-metrics-design.md` §5·§6, plan `docs/superpowers/plans/2026-11-28-jennifer-metrics-a.md`, 목업 `docs/superpowers/mockups/2026-11-28-jennifer-settings-run.html` ① 안 A · ② 안 C, ADR-0066) 판단·연기 — **조각 A 구현·task 리뷰·최종 리뷰·보안 리뷰·라이브 끝 · 컨트롤러(새 모듈·마이그레이션 0031·REST)와 UI만(엔진·워커·proto 변화 없음) · 조각 B1·B2와 사이 릴리즈 금지 · 사용자 지시로 master에 머지(2026-11-28, → `a90f5097`, push 안 함)**
 
 구현 결과·라이브 실측 값은 build-log.
 
