@@ -78,6 +78,32 @@ pub async fn get_connection_by_id(db: &Db, id: i64) -> sqlx::Result<Option<Conne
     row.as_ref().map(connection_from_row).transpose()
 }
 
+/// 수집 차례마다 다시 읽는 두 칸(R27). `Debug`는 둘 다 가린다.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ConnectionEndpoint {
+    pub base_url: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for ConnectionEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionEndpoint")
+            .field("base_url", &"***")
+            .field("token", &"***")
+            .finish()
+    }
+}
+
+/// 주소와 토큰만 읽는다(기준선 JSON을 풀지 않는다).
+pub async fn get_connection_endpoint(db: &Db, id: i64) -> sqlx::Result<Option<ConnectionEndpoint>> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT base_url, token FROM jennifer_connections WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    Ok(row.map(|(base_url, token)| ConnectionEndpoint { base_url, token }))
+}
+
 /// 토큰 없이는 저장할 수 없는 경우(처음 등록, 또는 저장된 주소와 다른 주소).
 #[derive(Debug, PartialEq, Eq)]
 pub struct TokenRequired;
@@ -317,13 +343,19 @@ pub async fn insert_sample(db: &Db, s: &SampleInsert<'_>) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// 지워진 run에 늦게 쓰인 표본을 치운다(시나리오 삭제 연쇄가 지난 뒤 끝난 요청의 행).
-pub async fn delete_samples(db: &Db, run_id: &str) -> sqlx::Result<()> {
+/// run 행이 없어진 뒤 남은 그 run의 수집 기록(`run_jennifer` 행·표본)을 지운다 — 표에 FK가 없어
+/// 시나리오 삭제 연쇄가 지난 뒤 쓰인 행은 저절로 지워지지 않는다.
+pub async fn delete_run_records(db: &Db, run_id: &str) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
     sqlx::query("DELETE FROM run_jennifer_samples WHERE run_id = ?")
         .bind(run_id)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    sqlx::query("DELETE FROM run_jennifer WHERE run_id = ?")
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
 pub async fn count_samples(db: &Db, run_id: &str) -> sqlx::Result<i64> {
@@ -520,8 +552,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delete_samples_removes_only_that_run() {
+    async fn endpoint_reads_url_and_token_despite_corrupt_baselines() {
         let db = store::connect("sqlite::memory:").await.unwrap();
+        let row = upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE jennifer_connections SET baselines_json = 'not json'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(get_connection_by_id(&db, row.id).await.is_err());
+        let ep = get_connection_endpoint(&db, row.id).await.unwrap().unwrap();
+        assert_eq!(ep.base_url, "http://j1.test");
+        assert_eq!(ep.token, "tok-test-1");
+        assert!(
+            get_connection_endpoint(&db, row.id + 1)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let s = format!("{ep:?}");
+        assert!(!s.contains("tok-test-1"), "{s}");
+        assert!(!s.contains("j1.test"), "{s}");
+    }
+
+    #[tokio::test]
+    async fn delete_run_records_removes_only_that_run() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        insert_run(&db, "R1", None, 1, None, None).await.unwrap();
+        insert_run(&db, "R2", None, 1, None, None).await.unwrap();
         let a = SampleInsert {
             run_id: "R1",
             connection_id: 1,
@@ -537,9 +596,11 @@ mod tests {
         let b = SampleInsert { run_id: "R2", ..a };
         insert_sample(&db, &a).await.unwrap();
         insert_sample(&db, &b).await.unwrap();
-        delete_samples(&db, "R1").await.unwrap();
+        delete_run_records(&db, "R1").await.unwrap();
         assert_eq!(count_samples(&db, "R1").await.unwrap(), 0);
+        assert!(get_run(&db, "R1").await.unwrap().is_none());
         assert_eq!(count_samples(&db, "R2").await.unwrap(), 1);
+        assert!(get_run(&db, "R2").await.unwrap().is_some());
     }
 
     #[tokio::test]

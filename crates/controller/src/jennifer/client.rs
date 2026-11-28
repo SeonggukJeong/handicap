@@ -79,6 +79,21 @@ impl FetchError {
     }
 }
 
+/// 2xx 응답: 받은 상태 코드와 본문 원문. `Debug`는 본문 대신 길이만 보인다.
+pub struct Fetched {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl fmt::Debug for Fetched {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Fetched")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DomainInfo {
     pub domain_id: i64,
@@ -169,9 +184,9 @@ impl JenniferClient {
     }
 
     pub async fn list_domains(&self, timeout: Duration) -> Result<Vec<DomainInfo>, FetchError> {
-        let body = self.get("/api/domain", timeout).await?;
-        let list: ResultField<RawDomain> =
-            serde_json::from_slice(&body).map_err(|_| FetchError::of(FetchErrorKind::BadBody))?;
+        let fetched = self.get("/api/domain", timeout).await?;
+        let list: ResultField<RawDomain> = serde_json::from_slice(&fetched.body)
+            .map_err(|_| FetchError::of(FetchErrorKind::BadBody))?;
         Ok(list
             .0
             .into_iter()
@@ -184,24 +199,24 @@ impl JenniferClient {
             .collect())
     }
 
-    /// 응답 본문 원문(검증: JSON 객체 + `result` 배열).
+    /// 받은 상태 코드와 응답 본문 원문(검증: JSON 객체 + `result` 배열).
     pub async fn fetch_instances(
         &self,
         domain_id: i64,
         timeout: Duration,
-    ) -> Result<Vec<u8>, FetchError> {
-        let body = self
+    ) -> Result<Fetched, FetchError> {
+        let fetched = self
             .get(
                 &format!("/api/realtime/instance?domain_id={domain_id}"),
                 timeout,
             )
             .await?;
-        serde_json::from_slice::<ResultField<serde::de::IgnoredAny>>(&body)
+        serde_json::from_slice::<ResultField<serde::de::IgnoredAny>>(&fetched.body)
             .map_err(|_| FetchError::of(FetchErrorKind::BadBody))?;
-        Ok(body)
+        Ok(fetched)
     }
 
-    async fn get(&self, path_and_query: &str, timeout: Duration) -> Result<Vec<u8>, FetchError> {
+    async fn get(&self, path_and_query: &str, timeout: Duration) -> Result<Fetched, FetchError> {
         let url = format!("{}{}", self.base_url, path_and_query);
         let fut = async {
             let mut resp = self
@@ -230,7 +245,12 @@ impl JenniferClient {
                         }
                         body.extend_from_slice(&chunk);
                     }
-                    Ok(None) => return Ok(body),
+                    Ok(None) => {
+                        return Ok(Fetched {
+                            status: status.as_u16(),
+                            body,
+                        });
+                    }
                     Err(e) => {
                         return Err(FetchError::of(if e.is_timeout() {
                             FetchErrorKind::Timeout

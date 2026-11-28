@@ -19,7 +19,7 @@ use handicap_controller::jennifer::config::{
 };
 use handicap_controller::jennifer::{
     NOTE_CONNECTION_CHANGED, NOTE_LIFETIME_CAP, NOTE_NEVER_POLLED, NOTE_NO_CONNECTION,
-    NOTE_NO_DOMAIN_LIST,
+    NOTE_NO_DOMAIN_LIST, NOTE_STATUS_READ_FAILED,
 };
 use handicap_controller::store::{self, jennifer as js, runs, scenarios};
 use runs::RunStatus;
@@ -61,12 +61,13 @@ struct Req {
 #[derive(Default)]
 struct FakeState {
     instance_delay_ms: AtomicU64,
-    list_delay_ms: AtomicU64,
     /// 0이면 200.
     instance_status: AtomicU16,
     /// 앞에서부터 하나씩 쓰고, 비면 `instance_status`.
     instance_statuses: Mutex<VecDeque<u16>>,
     list_failures_left: Mutex<u32>,
+    /// 있으면 목록 요청은 이것이 풀릴 때까지 응답하지 않는다.
+    list_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     domains: Mutex<Vec<(i64, String)>>,
     log: Mutex<Vec<Req>>,
     /// 도메인별 (지금 진행 중, 최댓값).
@@ -168,9 +169,9 @@ async fn domain_handler(
     headers: HeaderMap,
 ) -> (StatusCode, String) {
     s.record(DOMAIN_PATH, None, &headers);
-    let delay = s.list_delay_ms.load(Ordering::SeqCst);
-    if delay > 0 {
-        tokio::time::sleep(Duration::from_millis(delay)).await;
+    let gate = s.list_gate.lock().unwrap().clone();
+    if let Some(gate) = gate {
+        gate.notified().await;
     }
     let fail = {
         let mut left = s.list_failures_left.lock().unwrap();
@@ -508,6 +509,11 @@ async fn running_run_is_polled_each_interval() {
         assert_eq!(r.domain_id, DOMAIN_A);
         assert_eq!(r.ok, 1);
         assert_eq!(r.error_kind, None);
+        assert_eq!(
+            r.http_status,
+            Some(200),
+            "성공 행은 받은 상태 코드를 남긴다"
+        );
         let body = gunzip(r.body_gz.as_deref().expect("body_gz")).unwrap();
         assert_eq!(body, INSTANCE_BODY.as_bytes());
     }
@@ -739,7 +745,18 @@ async fn terminal_then_one_more_poll() {
         hook(move || async move { set_completed(&db, &run_id).await }),
     );
     set_running(&h).await;
-    let handle = start(&h, selected(h.conn_id, &[DOMAIN_A]));
+    // 둘째 요청(훅·응답·행 쓰기)이 다음 차례 전에 끝나야 마지막 차례가 그 도메인을 건너뛰지 않는다.
+    let t = Timing {
+        interval: Duration::from_millis(500),
+        request_timeout: Duration::from_millis(400),
+        ..timing()
+    };
+    let handle = start_with(
+        &h,
+        selected(h.conn_id, &[DOMAIN_A]),
+        Duration::from_secs(60),
+        t,
+    );
     wait_until!("ended_ms", ended(&h).await);
     assert_eq!(
         h.fake.instance_requests_after_hook().len(),
@@ -951,10 +968,113 @@ async fn lifetime_cap_stops() {
 async fn status_read_failure_stops() {
     let h = setup(true).await;
     set_running(&h).await;
-    let handle = start(&h, selected(h.conn_id, &[DOMAIN_A]));
+    let handle = start_with(
+        &h,
+        selected(h.conn_id, &[DOMAIN_A]),
+        Duration::from_secs(60),
+        timing(),
+    );
     wait_until!("표본 1개", samples(&h).await >= 1);
     h.db.close().await;
+    tokio::time::timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("DB를 닫은 뒤 1초 안에 수집 작업이 끝나야 한다")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn status_read_failure_writes_note() {
+    let h = setup(true).await;
+    let db = h.db.clone();
+    h.fake.set_hook(
+        2,
+        hook(move || async move {
+            sqlx::query("ALTER TABLE runs RENAME TO runs_x")
+                .execute(&db)
+                .await
+                .unwrap();
+        }),
+    );
+    set_running(&h).await;
+    let handle = start_with(
+        &h,
+        selected(h.conn_id, &[DOMAIN_A]),
+        Duration::from_secs(60),
+        timing(),
+    );
+    wait_until!("ended_ms", ended(&h).await);
     join(handle).await;
+    let r = jrow(&h).await.unwrap();
+    assert_eq!(r.note.as_deref(), Some(NOTE_STATUS_READ_FAILED));
+    assert!(r.ended_ms.is_some());
+    assert!(
+        h.fake.instance_requests_after_hook().is_empty(),
+        "상태를 못 읽은 뒤에는 Jennifer를 부르지 않는다"
+    );
+    assert_eq!(samples(&h).await, 2, "진행 중이던 요청의 행은 쓴다");
+}
+
+#[tokio::test]
+async fn corrupt_baselines_midrun_keeps_polling() {
+    let h = setup(true).await;
+    set_running(&h).await;
+    let handle = start(&h, selected(h.conn_id, &[DOMAIN_A]));
+    wait_until!("표본 1개", samples(&h).await >= 1);
+    sqlx::query("UPDATE jennifer_connections SET baselines_json = 'not json'")
+        .execute(&h.db)
+        .await
+        .unwrap();
+    let n = samples(&h).await;
+    wait_until!("기준선이 깨진 뒤 표본 2개 더", samples(&h).await >= n + 2);
+    finish(&h, handle).await;
+    assert_eq!(jrow(&h).await.unwrap().note, None);
+}
+
+#[tokio::test]
+async fn run_row_missing_at_start_leaves_no_record() {
+    for register in [true, false] {
+        let h = setup(register).await;
+        let id = if register { h.conn_id } else { 1 };
+        let missing = "01JMISSINGRUN0000000000000";
+        join(start_run(
+            &h,
+            missing,
+            selected(id, &[DOMAIN_A]),
+            true,
+            Duration::from_secs(60),
+            timing(),
+        ))
+        .await;
+        assert!(
+            js::get_run(&h.db, missing).await.unwrap().is_none(),
+            "register={register}: run 행이 없으면 run_jennifer 행을 남기지 않는다"
+        );
+        assert_eq!(js::count_samples(&h.db, missing).await.unwrap(), 0);
+        assert_eq!(h.fake.total_requests(), 0);
+    }
+}
+
+#[tokio::test]
+async fn run_row_deleted_midrun_removes_record() {
+    let h = setup(true).await;
+    let (db, run_id) = (h.db.clone(), h.run_id.clone());
+    h.fake.set_hook(
+        2,
+        hook(move || async move {
+            sqlx::query("DELETE FROM runs WHERE id = ?")
+                .bind(&run_id)
+                .execute(&db)
+                .await
+                .unwrap();
+        }),
+    );
+    set_running(&h).await;
+    let handle = start(&h, selected(h.conn_id, &[DOMAIN_A]));
+    wait_until!("hook", h.fake.hook_done_at().is_some());
+    join(handle).await;
+    assert!(h.fake.instance_requests_after_hook().is_empty());
+    assert!(jrow(&h).await.is_none(), "run_jennifer 행도 치운다");
+    assert_eq!(samples(&h).await, 0);
 }
 
 #[tokio::test]
@@ -1009,25 +1129,29 @@ async fn sample_insert_failure_continues() {
 #[tokio::test]
 async fn slow_domain_list_does_not_block_polling() {
     let h = setup(true).await;
-    h.fake.list_delay_ms.store(1000, Ordering::SeqCst);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.fake.list_gate.lock().unwrap() = Some(gate.clone());
     set_running(&h).await;
     let t = Timing {
-        domain_list_timeout: Duration::from_secs(2),
+        domain_list_timeout: Duration::from_secs(30),
         ..timing()
     };
     let handle = start_with(
         &h,
         selected(h.conn_id, &[DOMAIN_A]),
-        Duration::from_secs(5),
+        Duration::from_secs(60),
         t,
     );
     wait_until!("표본 3개", samples(&h).await >= 3);
     assert_eq!(
         jrow(&h).await.unwrap().domains_json,
         None,
-        "목록이 오기 전(1초 안)에 표본 3개"
+        "목록 요청이 응답하지 않는 동안 표본 3개"
     );
+    wait_until!("목록 요청", !h.fake.requests(DOMAIN_PATH).is_empty());
     assert_eq!(h.fake.requests(DOMAIN_PATH).len(), 1);
+    assert_eq!(jrow(&h).await.unwrap().domains_json, None);
+    gate.notify_one();
     finish(&h, handle).await;
     assert!(jrow(&h).await.unwrap().domains_json.is_some());
 }

@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DOMAIN_IDS: usize = 64;
+/// 연결의 수집 간격(초) 범위.
+pub const POLL_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=60;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

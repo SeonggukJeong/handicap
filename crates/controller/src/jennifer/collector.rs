@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use super::client::{self, DomainInfo, JenniferClient};
-use super::config::{Baselines, JenniferRunConfig, TargetMode};
+use super::config::{Baselines, JenniferRunConfig, POLL_SECONDS_RANGE, TargetMode};
 use super::{
     NOTE_CONNECTION_CHANGED, NOTE_LIFETIME_CAP, NOTE_NEVER_POLLED, NOTE_NO_CONNECTION,
     NOTE_NO_DOMAIN_LIST, NOTE_STATUS_READ_FAILED,
@@ -31,8 +31,8 @@ impl Timing {
     /// 차례 간격 = `poll_seconds`, 요청 제한 시간 = `poll_seconds − 1`(주기보다 늘 짧다), 목록 10초.
     /// 저장 범위(5–60) 밖의 값은 범위 끝으로 붙인다 — 간격 0은 `tokio::time::interval`이 받지 않는다.
     pub fn from_poll_seconds(poll_seconds: u32) -> Self {
-        let range = crate::api::jennifer::POLL_SECONDS_RANGE;
-        let p = u64::from(poll_seconds.clamp(*range.start(), *range.end()));
+        let p =
+            u64::from(poll_seconds.clamp(*POLL_SECONDS_RANGE.start(), *POLL_SECONDS_RANGE.end()));
         Self {
             interval: Duration::from_secs(p),
             request_timeout: Duration::from_secs(p - 1),
@@ -121,6 +121,7 @@ pub async fn run_collector(args: StartArgs, timing_override: Option<Timing>) {
         {
             tracing::warn!(run_id = %run_id, "jennifer run record write failed");
         }
+        remove_if_run_gone(&db, &run_id).await;
         return;
     };
     let timing = timing_override.unwrap_or_else(|| Timing::from_poll_seconds(conn.poll_seconds));
@@ -168,6 +169,18 @@ pub async fn run_collector(args: StartArgs, timing_override: Option<Timing>) {
     .await;
 }
 
+/// run 행이 없으면 그 run의 수집 기록(`run_jennifer` 행·표본)을 지우고 `true`.
+/// 시나리오 삭제 연쇄가 이 작업의 쓰기보다 먼저 지나가면 그 뒤에 쓴 행은 연쇄가 지우지 못한다.
+async fn remove_if_run_gone(db: &Db, run_id: &str) -> bool {
+    if !matches!(runs::status_of(db, run_id).await, Ok(None)) {
+        return false;
+    }
+    if js::delete_run_records(db, run_id).await.is_err() {
+        tracing::warn!(run_id = %run_id, "jennifer orphan record delete failed");
+    }
+    true
+}
+
 enum List {
     /// 아직 못 받았고 요청도 없다 — Jennifer를 부르는 다음 차례에 띄운다.
     Wanted,
@@ -185,7 +198,7 @@ enum Stop {
 enum Tick {
     Continue,
     Stop(Stop),
-    /// run 행이 없어졌다(시나리오 삭제) — 연쇄 삭제로 `run_jennifer` 행도 이미 없다.
+    /// run 행이 없어졌다(시나리오 삭제).
     RunGone,
 }
 
@@ -226,7 +239,7 @@ impl Collector {
                     if let List::Fetching(h) = std::mem::replace(&mut self.list, List::Wanted) {
                         let _ = h.await;
                     }
-                    self.delete_orphan_samples().await;
+                    remove_if_run_gone(&self.db, &self.run_id).await;
                     return;
                 }
             }
@@ -244,13 +257,13 @@ impl Collector {
             Err(_) => return Tick::Stop(Stop::StatusReadFailed),
         };
         let run_ended = !matches!(status, RunStatus::Pending | RunStatus::Running);
-        match js::get_connection_by_id(&self.db, self.connection_id).await {
-            Ok(Some(c)) if c.base_url == self.base_url => {
-                if c.token != self.token {
-                    match JenniferClient::new(&c.base_url, &c.token) {
+        match js::get_connection_endpoint(&self.db, self.connection_id).await {
+            Ok(Some(ep)) if ep.base_url == self.base_url => {
+                if ep.token != self.token {
+                    match JenniferClient::new(&ep.base_url, &ep.token) {
                         Ok(client) => {
                             self.client = Arc::new(client);
-                            self.token = c.token;
+                            self.token = ep.token;
                         }
                         Err(_) => return Tick::Stop(Stop::ConnectionChanged),
                     }
@@ -410,16 +423,7 @@ impl Collector {
         {
             tracing::warn!(run_id = %self.run_id, "jennifer run end write failed");
         }
-        if matches!(runs::status_of(&self.db, &self.run_id).await, Ok(None)) {
-            self.delete_orphan_samples().await;
-        }
-    }
-
-    /// run이 지워진 뒤 끝난 요청의 표본은 연쇄 삭제가 지나간 뒤에 쓰였다 — 고아 행을 치운다.
-    async fn delete_orphan_samples(&self) {
-        if js::delete_samples(&self.db, &self.run_id).await.is_err() {
-            tracing::warn!(run_id = %self.run_id, "jennifer orphan sample delete failed");
-        }
+        remove_if_run_gone(&self.db, &self.run_id).await;
     }
 }
 
@@ -444,18 +448,20 @@ impl PollJob {
         let recv_ms = store::now_ms();
         let (error_kind, http_status, body_gz) = match result {
             // 본문은 8 MiB까지 올 수 있어 압축을 블로킹 스레드에서 한다(비동기 실행기를 붙잡지 않게).
-            Ok(body) => match tokio::task::spawn_blocking(move || client::gzip(&body)).await {
-                Ok(gz) => (None, None, Some(gz)),
-                Err(_) => {
-                    tracing::warn!(
-                        run_id = %self.run_id,
-                        domain_id = self.domain_id,
-                        seq = self.seq,
-                        "jennifer sample compress failed"
-                    );
-                    return;
+            Ok(client::Fetched { status, body }) => {
+                match tokio::task::spawn_blocking(move || client::gzip(&body)).await {
+                    Ok(gz) => (None, Some(status), Some(gz)),
+                    Err(_) => {
+                        tracing::warn!(
+                            run_id = %self.run_id,
+                            domain_id = self.domain_id,
+                            seq = self.seq,
+                            "jennifer sample compress failed"
+                        );
+                        return;
+                    }
                 }
-            },
+            }
             Err(e) => (Some(e.kind.as_str()), e.http_status(), None),
         };
         let row = js::SampleInsert {

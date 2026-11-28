@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use handicap_controller::jennifer::client::{
-    DomainInfo, FetchError, FetchErrorKind, JenniferClient, MAX_BODY_BYTES, gunzip, gzip,
+    DomainInfo, FetchError, FetchErrorKind, Fetched, JenniferClient, MAX_BODY_BYTES, gunzip, gzip,
 };
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -70,7 +70,31 @@ async fn fetch_instances_returns_raw_body() {
         .mount(&server)
         .await;
     let got = client(&server).fetch_instances(10000, T).await.unwrap();
-    assert_eq!(got, raw);
+    assert_eq!(got.status, 200);
+    assert_eq!(got.body, raw);
+}
+
+#[tokio::test]
+async fn fetch_keeps_received_2xx_status() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(203).set_body_string(r#"{"result":[]}"#))
+        .mount(&server)
+        .await;
+    let got = client(&server).fetch_instances(1, T).await.unwrap();
+    assert_eq!(got.status, 203);
+}
+
+#[test]
+fn fetched_debug_has_no_body() {
+    let f = Fetched {
+        status: 200,
+        body: br#"{"result":["app-7b7c7946df-aaaaa"]}"#.to_vec(),
+    };
+    let dbg = format!("{f:?}");
+    assert!(!dbg.contains("app-7b7c7946df-aaaaa"), "{dbg}");
+    assert!(!dbg.contains("result"), "{dbg}");
+    assert!(dbg.contains("200"), "{dbg}");
 }
 
 #[tokio::test]
@@ -125,7 +149,7 @@ async fn fetch_exactly_8mib_is_ok() {
     let body = valid_body_of_len(MAX_BODY_BYTES);
     let server = instance_server(body.clone()).await;
     let got = client(&server).fetch_instances(1, T).await.unwrap();
-    assert_eq!(got, body);
+    assert_eq!(got.body, body);
 }
 
 #[tokio::test]
