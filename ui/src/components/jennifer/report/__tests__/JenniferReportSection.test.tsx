@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { useRunJennifer } from "../../../../api/hooks";
@@ -6,6 +6,20 @@ import type { JenniferDomainSeries, RunJennifer } from "../../../../api/jennifer
 import { ko } from "../../../../i18n/ko";
 import * as curve from "../../../../jennifer/report/curve";
 import { JenniferReportSection } from "../JenniferReportSection";
+import { C } from "../tokens";
+
+const cardRenders = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("../DomainCard", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../DomainCard")>();
+  return {
+    ...real,
+    DomainCard: (p: Parameters<typeof real.DomainCard>[0]) => {
+      cardRenders.count++;
+      return real.DomainCard(p);
+    },
+  };
+});
 
 vi.mock("../../../../api/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../../api/hooks")>()),
@@ -180,6 +194,7 @@ describe("JenniferReportSection", () => {
     ).toBeInTheDocument();
     const btn = screen.getByRole("button", { name: "Jennifer 지표 펼치기" });
     expect(btn).toHaveAttribute("aria-expanded", "false");
+    expect(btn).not.toHaveAttribute("aria-controls");
     expect(screen.queryByRole("img")).toBeNull();
     expect(screen.queryByText(T.loadTitle)).toBeNull();
     expect(
@@ -346,6 +361,110 @@ describe("JenniferReportSection", () => {
     expect(screen.queryByText(T.metricsLabel)).toBeNull();
     expect(screen.queryByText(T.lagHint)).toBeNull();
     expect(screen.queryByText(T.loadTitle)).toBeNull();
+  });
+
+  it("stops at the note when there are no domains, even with a start time", () => {
+    openPrefs();
+    mockHook(
+      data({
+        note: "모은 값이 없습니다",
+        timing: { polls: 0, failed: 0, skipped: 0, elapsed_ms: null },
+        domains: [],
+      }),
+    );
+    render(<JenniferReportSection runId="R1" />);
+    expect(timingLine().textContent).toContain(T.timingLead);
+    expect(within(section()).getByRole("note")).toHaveTextContent("모은 값이 없습니다");
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByText(T.metricsLabel)).toBeNull();
+    expect(screen.queryByText(T.lagHint)).toBeNull();
+    expect(screen.queryByText(T.loadTitle)).toBeNull();
+  });
+
+  it("stops at the note when there is no start time, even with a domain", () => {
+    openPrefs();
+    mockHook(
+      data({
+        note: "모은 값이 없습니다",
+        t0_ms: null,
+        domains: [domain()],
+      }),
+    );
+    render(<JenniferReportSection runId="R1" />);
+    expect(timingLine().textContent).toContain(T.timingLead);
+    expect(within(section()).getByRole("note")).toHaveTextContent("모은 값이 없습니다");
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByText(T.metricsLabel)).toBeNull();
+    expect(screen.queryByText(T.lagHint)).toBeNull();
+    expect(screen.queryByText(T.loadTitle)).toBeNull();
+  });
+
+  it("chart titles are level-5 headings under the card's level-4 heading", () => {
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    for (const name of ["로그인", "배당률 조회"]) {
+      const c = card(name);
+      expect(within(c).getAllByRole("heading", { level: 5 })).toHaveLength(4);
+      expect(within(c).queryAllByRole("heading", { level: 3 })).toHaveLength(0);
+    }
+  });
+
+  it("focus outline colour comes from the accent token", () => {
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    expect(section().style.getPropertyValue("--jn-focus")).toBe(C.accent);
+    const btn = screen.getByRole("button", { name: "Jennifer 지표 접기" });
+    expect(btn.className).toContain("focus-visible:outline-[color:var(--jn-focus)]");
+    expect(btn.className).not.toContain("#4f46e5");
+  });
+
+  it("hover clock uses a load sample inside the drawn range", () => {
+    openPrefs();
+    mockHook(
+      data({
+        load: { t_ms: [-4000, 5000, 12000], rps: [1, 2, 3] },
+      }),
+    );
+    render(<JenniferReportSection runId="R1" />);
+    const svgs = Array.from(section().querySelectorAll("svg"));
+    fireEvent.pointerMove(svgs[0], { clientX: 40 });
+    expect(screen.getByText("시각 0분 05초 · 요청 2/초")).toBeInTheDocument();
+  });
+
+  it("an identical pointer move does not render the cards again", () => {
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    const svgs = Array.from(section().querySelectorAll("svg"));
+    fireEvent.pointerMove(svgs[1], { clientX: 196 });
+    const after = cardRenders.count;
+    fireEvent.pointerMove(svgs[1], { clientX: 196 });
+    expect(cardRenders.count).toBe(after);
+    fireEvent.pointerMove(svgs[1], { clientX: 217.84 });
+    expect(cardRenders.count).toBeGreaterThan(after);
+    fireEvent.pointerMove(svgs[0], { clientX: 196 });
+    const afterLoad = cardRenders.count;
+    fireEvent.pointerMove(svgs[0], { clientX: 196 });
+    expect(cardRenders.count).toBe(afterLoad);
+  });
+
+  it("two preference updates in one tick both apply", () => {
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    const rt = screen.getByRole("button", { name: "응답 시간", pressed: false });
+    const tps = screen.getByRole("button", { name: "TPS", pressed: true });
+    act(() => {
+      rt.click();
+      tps.click();
+    });
+    const saved = JSON.parse(window.localStorage.getItem(KEY) ?? "{}") as {
+      metrics: Record<string, boolean>;
+    };
+    expect(saved.metrics.rt).toBe(true);
+    expect(saved.metrics.tps).toBe(false);
   });
 
   it("collecting status", () => {

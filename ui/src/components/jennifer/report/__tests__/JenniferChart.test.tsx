@@ -217,6 +217,47 @@ describe("JenniferChart", () => {
     expect(container.querySelector("[data-crosshair]")?.getAttribute("x1")).toBe("258.4");
   });
 
+  it("value display picks among samples inside the drawn range", () => {
+    render(
+      <JenniferChart
+        {...props({
+          tMs: [-4000, 5000, 12000],
+          endMs: 10000,
+          hoverMs: 0,
+          showValues: "box",
+          line: { label: "합계", color: C.accent, width: 2, values: [1, 2, 3] },
+        })}
+      />,
+    );
+    const tip = screen.getByRole("tooltip");
+    expect(tip).toHaveTextContent("0분 05초");
+    expect(tip).not.toHaveTextContent("0분 00초");
+    expect(tip).toHaveTextContent("합계 2.00");
+  });
+
+  it("no sample inside the drawn range shows the failed state", () => {
+    const { container } = render(
+      <JenniferChart
+        {...props({
+          tMs: [-4000, 12000],
+          endMs: 10000,
+          hoverMs: 3000,
+          showValues: "line",
+          line: { label: "합계", color: C.accent, width: 2, values: [1, 3] },
+        })}
+      />,
+    );
+    const vals = container.querySelector("[data-chart-values]");
+    expect(vals).toHaveTextContent(FAILED);
+    expect(vals).not.toHaveTextContent("합계");
+  });
+
+  it("chart title is a level-5 heading", () => {
+    render(<JenniferChart {...props()} />);
+    expect(screen.getByRole("heading", { level: 5, name: /TPS/ })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 3 })).toBeNull();
+  });
+
   it("non-finite values are gaps", () => {
     const { container } = render(
       <JenniferChart

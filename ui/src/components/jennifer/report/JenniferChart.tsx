@@ -10,7 +10,7 @@ import {
 } from "react";
 import { ko } from "../../../i18n/ko";
 import { bandPath, linePath, type Pt } from "../../../jennifer/report/curve";
-import { nearestIndex, stageAt } from "../../../jennifer/report/domainCalc";
+import { nearestIndexWithin, stageAt } from "../../../jennifer/report/domainCalc";
 import {
   digitsFor,
   fmtClock,
@@ -50,8 +50,8 @@ const T = ko.jennifer.report;
 
 const S = {
   wrap: { position: "relative", minWidth: 0 },
-  h3: { fontSize: 13, fontWeight: 600, margin: "0 0 2px", color: C.fg },
-  h3Unit: { fontWeight: 400, color: C.muted },
+  title: { fontSize: 13, fontWeight: 600, margin: "0 0 2px", color: C.fg },
+  titleUnit: { fontWeight: 400, color: C.muted },
   svg: {
     display: "block",
     width: "100%",
@@ -271,10 +271,10 @@ export function JenniferChart(props: ChartProps): JSX.Element {
 
   const rows: JSX.Element[] = [];
   if (inRange && showValues !== "none") {
-    const idx = nearestIndex(tMs, hoverMs);
+    const idx = nearestIndexWithin(tMs, hoverMs, 0, endMs);
     // 시각·단은 값을 꺼낸 표본의 시각으로 — 숫자와 시각이 같은 자리를 가리킨다.
     const at = idx >= 0 ? tMs[idx] : hoverMs;
-    const { m, s } = fmtClock(Math.max(0, at));
+    const { m, s } = fmtClock(at);
     const stage = stageAt(stairBoundsMs, at);
     const v = idx >= 0 ? finite(line.values[idx]) : null;
     rows.push(
@@ -324,9 +324,9 @@ export function JenniferChart(props: ChartProps): JSX.Element {
 
   return (
     <div ref={wrapRef} style={S.wrap}>
-      <h3 style={S.h3}>
-        {props.title} <span style={S.h3Unit}>{props.unit}</span>
-      </h3>
+      <h5 style={S.title}>
+        {props.title} <span style={S.titleUnit}>{props.unit}</span>
+      </h5>
       <svg
         viewBox={`0 0 ${w} ${H}`}
         role="img"

@@ -2,7 +2,7 @@ import { useCallback, useId, useMemo, useState, type CSSProperties } from "react
 import { useRunJennifer } from "../../../api/hooks";
 import type { RunJennifer } from "../../../api/jennifer";
 import { ko } from "../../../i18n/ko";
-import { METRIC_IDS, nearestIndex, stageAt } from "../../../jennifer/report/domainCalc";
+import { METRIC_IDS, nearestIndexWithin, stageAt } from "../../../jennifer/report/domainCalc";
 import { fmtClock, fmtValue } from "../../../jennifer/report/format";
 import {
   loadPrefs,
@@ -78,7 +78,7 @@ const S = {
 } satisfies Record<string, CSSProperties>;
 
 const FOCUS =
-  "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4f46e5]";
+  "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--jn-focus)]";
 
 function segBtnStyle(pressed: boolean, i: number, n: number): CSSProperties {
   return {
@@ -134,9 +134,12 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
   const metricsLblId = useId();
   const hoverLblId = useId();
 
-  const update = (next: ViewPrefs) => {
-    setPrefs(next);
-    savePrefs(next);
+  const update = (change: (prev: ViewPrefs) => ViewPrefs) => {
+    setPrefs((prev) => {
+      const next = change(prev);
+      savePrefs(next);
+      return next;
+    });
   };
 
   const loadT = data.load?.t_ms ?? EMPTY;
@@ -145,7 +148,14 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
     [data.load],
   );
   const onLoadHover = useCallback(
-    (ms: number | null) => setHover(ms === null ? null : { ms, chartId: LOAD_ID }),
+    (ms: number | null) =>
+      setHover((prev) =>
+        ms === null
+          ? null
+          : prev !== null && prev.ms === ms && prev.chartId === LOAD_ID
+            ? prev
+            : { ms, chartId: LOAD_ID },
+      ),
     [],
   );
 
@@ -163,10 +173,10 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
   const hasSamples = data.t0_ms !== null && endMs !== null && data.domains.length > 0;
 
   let clock: string = T.hoverIdle;
-  if (hover !== null) {
-    const idx = nearestIndex(loadT, hover.ms);
+  if (hover !== null && endMs !== null) {
+    const idx = nearestIndexWithin(loadT, hover.ms, 0, endMs);
     const at = idx >= 0 ? loadT[idx] : hover.ms;
-    const { m, s } = fmtClock(Math.max(0, at));
+    const { m, s } = fmtClock(at);
     clock = T.hoverClock(
       T.time(m, s),
       stageAt(data.stair_bounds_ms, at),
@@ -175,15 +185,19 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
   }
 
   return (
-    <section aria-label={T.title} className="mb-6">
+    <section
+      aria-label={T.title}
+      className="mb-6"
+      style={{ "--jn-focus": C.accent } as CSSProperties}
+    >
       <div style={S.fold}>
         <h3 style={S.foldH3}>
           <button
             type="button"
             aria-expanded={open}
-            aria-controls={bodyId}
+            aria-controls={open ? bodyId : undefined}
             aria-label={T.toggleAria(open)}
-            onClick={() => update({ ...prefs, open: !open })}
+            onClick={() => update((p) => ({ ...p, open: !p.open }))}
             className={`rounded-[4px] after:absolute after:inset-0 after:content-[''] ${FOCUS}`}
             style={S.foldBtn}
           >
@@ -281,7 +295,10 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
                           type="button"
                           aria-pressed={on}
                           onClick={() =>
-                            update({ ...prefs, metrics: { ...prefs.metrics, [id]: !on } })
+                            update((p) => ({
+                              ...p,
+                              metrics: { ...p.metrics, [id]: !p.metrics[id] },
+                            }))
                           }
                           className={`focus-visible:relative focus-visible:z-10 ${FOCUS}`}
                           style={segBtnStyle(on, i, METRIC_IDS.length)}
@@ -302,7 +319,7 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
                           key={mode}
                           type="button"
                           aria-pressed={on}
-                          onClick={() => update({ ...prefs, hover: mode })}
+                          onClick={() => update((p) => ({ ...p, hover: mode }))}
                           className={`focus-visible:relative focus-visible:z-10 ${FOCUS}`}
                           style={segBtnStyle(on, i, HOVER_MODES.length)}
                         >

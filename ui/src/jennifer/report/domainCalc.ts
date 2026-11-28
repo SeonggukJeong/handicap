@@ -31,6 +31,21 @@ export function nearestIndex(tMs: number[], t: number): number {
   return best;
 }
 
+/** `[lo, hi]` 안에 든 표본만 대상으로 가장 가까운 자리. 안에 든 표본이 없으면 -1. */
+export function nearestIndexWithin(tMs: number[], t: number, lo: number, hi: number): number {
+  let best = -1;
+  let bestDist = Infinity;
+  for (let i = 0; i < tMs.length; i++) {
+    if (tMs[i] < lo || tMs[i] > hi) continue;
+    const dist = Math.abs(tMs[i] - t);
+    if (dist < bestDist) {
+      best = i;
+      bestDist = dist;
+    }
+  }
+  return best;
+}
+
 export function stageAt(boundsMs: number[], t: number): number | null {
   let n = 0;
   for (const b of boundsMs) if (b <= t) n++;

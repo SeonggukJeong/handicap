@@ -16,7 +16,6 @@ const T = ko.jennifer.report;
 
 /** 올린 시각과 올린 그래프. 절 하나에 하나. */
 export type Hover = { ms: number; chartId: string };
-
 type Props = {
   domain: JenniferDomainSeries;
   nodeCores: number | null;
@@ -116,7 +115,15 @@ export function DomainCard(p: Props): JSX.Element {
       METRIC_IDS.map((id) => {
         const m = view.metrics[id];
         const chartId = `${key}:${id}`;
-        const onHover = (ms: number | null) => setHover(ms === null ? null : { ms, chartId });
+        // 같은 시각·같은 그래프면 이전 값 그대로 — 절이 다시 그려지지 않는다.
+        const onHover = (ms: number | null) =>
+          setHover((prev) =>
+            ms === null
+              ? null
+              : prev !== null && prev.ms === ms && prev.chartId === chartId
+                ? prev
+                : { ms, chartId },
+          );
         const unit =
           id === "cpu"
             ? nodeCores !== null

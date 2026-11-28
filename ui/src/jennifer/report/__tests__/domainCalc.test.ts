@@ -5,6 +5,7 @@ import {
   cpuScale,
   METRIC_IDS,
   nearestIndex,
+  nearestIndexWithin,
   scale,
   seriesMax,
   stageAt,
@@ -58,6 +59,21 @@ describe("nearestIndex", () => {
     expect(nearestIndex([2100, 7103, 12101], 9000)).toBe(1);
     expect(nearestIndex([2100, 7103, 12101], 4601.5)).toBe(0);
     expect(nearestIndex([], 5)).toBe(-1);
+  });
+});
+
+describe("nearestIndexWithin", () => {
+  it("ignores samples outside [lo, hi]", () => {
+    expect(nearestIndexWithin([-4000, 5000, 12000], 0, 0, 10000)).toBe(1);
+    expect(nearestIndexWithin([-4000, 5000, 12000], 11000, 0, 10000)).toBe(1);
+    expect(nearestIndexWithin([-4000, 12000], 3000, 0, 10000)).toBe(-1);
+    expect(nearestIndexWithin([], 5, 0, 10)).toBe(-1);
+  });
+
+  it("includes both ends and breaks ties toward the earlier sample", () => {
+    expect(nearestIndexWithin([0, 10000], 0, 0, 10000)).toBe(0);
+    expect(nearestIndexWithin([0, 10000], 10000, 0, 10000)).toBe(1);
+    expect(nearestIndexWithin([0, 10], 5, 0, 10)).toBe(0);
   });
 });
 
