@@ -28,13 +28,13 @@ clap.workspace = true
 csv.workspace = true
 encoding_rs.workspace = true
 rust_xlsxwriter.workspace = true
+flate2.workspace = true
 futures.workspace = true
 k8s-openapi.workspace = true
 kube.workspace = true
-# reqwest is used by the e2e_kind_driver bin (src/bin/e2e_kind_driver.rs).
-# Cargo bins only see [dependencies], not [dev-dependencies], so this must
-# live here even though no other production code in this crate uses it.
-flate2.workspace = true
+# reqwest is used by the e2e_kind_driver bin (src/bin/e2e_kind_driver.rs) and
+# by jennifer/client.rs. Cargo bins only see [dependencies], not
+# [dev-dependencies], so it must live here.
 reqwest = { workspace = true, default-features = false, features = ["rustls-tls", "json"] }
 serde.workspace = true
 serde_json.workspace = true

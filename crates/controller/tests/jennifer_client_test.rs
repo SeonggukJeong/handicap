@@ -87,18 +87,86 @@ async fn fetch_non_2xx_is_http_status() {
 
 #[tokio::test]
 async fn fetch_not_json_object_is_bad_body() {
-    for body in ["[]", "hello", r#"{"x":1}"#, r#"{"result":3}"#] {
+    for body in [
+        "[]",
+        "[[]]",
+        "[[1,2]]",
+        "hello",
+        r#"{"x":1}"#,
+        r#"{"result":3}"#,
+    ] {
         let server = instance_server(body.as_bytes().to_vec()).await;
         let err = client(&server).fetch_instances(1, T).await.unwrap_err();
         assert_eq!(err.kind, FetchErrorKind::BadBody, "body {body}");
     }
 }
 
+fn valid_body_of_len(len: usize) -> Vec<u8> {
+    let head = br#"{"result":["#;
+    let tail = b"]}";
+    let mut body = head.to_vec();
+    body.resize(len - tail.len(), b' ');
+    body.extend_from_slice(tail);
+    assert_eq!(body.len(), len);
+    body
+}
+
 #[tokio::test]
 async fn fetch_over_8mib_is_bad_body() {
-    let server = instance_server(vec![b' '; MAX_BODY_BYTES + 1]).await;
+    let body = valid_body_of_len(MAX_BODY_BYTES + 1);
+    serde_json::from_slice::<serde_json::Value>(&body).expect("본문 자체는 올바른 JSON");
+    let server = instance_server(body).await;
     let err = client(&server).fetch_instances(1, T).await.unwrap_err();
     assert_eq!(err.kind, FetchErrorKind::BadBody);
+}
+
+#[tokio::test]
+async fn fetch_exactly_8mib_is_ok() {
+    let body = valid_body_of_len(MAX_BODY_BYTES);
+    let server = instance_server(body.clone()).await;
+    let got = client(&server).fetch_instances(1, T).await.unwrap();
+    assert_eq!(got, body);
+}
+
+#[tokio::test]
+async fn list_domains_top_level_array_is_bad_body() {
+    let body = format!(
+        "[{}]",
+        r#"[{"domainId":10000,"name":"테스트서비스A","instanceCount":{"total":24,"live":24}}]"#
+    );
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/domain"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+    let err = client(&server).list_domains(T).await.unwrap_err();
+    assert_eq!(err.kind, FetchErrorKind::BadBody);
+}
+
+#[tokio::test]
+async fn fetch_body_stalling_after_headers_is_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = sock.read(&mut buf).await;
+        sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"result\"")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    let c = JenniferClient::new(&uri, TOKEN).unwrap();
+    let started = std::time::Instant::now();
+    let err = c
+        .fetch_instances(1, Duration::from_millis(300))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, FetchErrorKind::Timeout);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_clean(&err, &uri);
 }
 
 #[tokio::test]
@@ -173,6 +241,22 @@ async fn errors_never_contain_token_or_url() {
     assert_clean(&client(&s).list_domains(T).await.unwrap_err(), &s.uri());
 
     let s = instance_server(b"hello".to_vec()).await;
+    assert_clean(
+        &client(&s).fetch_instances(1, T).await.unwrap_err(),
+        &s.uri(),
+    );
+
+    let s = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "http://127.0.0.1:1/x"))
+        .mount(&s)
+        .await;
+    assert_clean(
+        &client(&s).fetch_instances(1, T).await.unwrap_err(),
+        &s.uri(),
+    );
+
+    let s = instance_server(valid_body_of_len(MAX_BODY_BYTES + 1)).await;
     assert_clean(
         &client(&s).fetch_instances(1, T).await.unwrap_err(),
         &s.uri(),

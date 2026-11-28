@@ -84,9 +84,36 @@ pub struct DomainInfo {
     pub instances_live: u32,
 }
 
-#[derive(Deserialize)]
-struct DomainList {
-    result: Vec<RawDomain>,
+/// JSON 객체이면서 `result` 배열을 가진 본문만 받는다(최상위 배열은 거절).
+struct ResultField<T>(Vec<T>);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ResultField<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for V<T> {
+            type Value = ResultField<T>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("`result` 배열을 가진 JSON 객체")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut found = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if key == "result" {
+                        found = Some(map.next_value::<Vec<T>>()?);
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                found
+                    .map(ResultField)
+                    .ok_or_else(|| serde::de::Error::missing_field("result"))
+            }
+        }
+        d.deserialize_map(V(std::marker::PhantomData))
+    }
 }
 
 #[derive(Deserialize)]
@@ -102,12 +129,6 @@ struct RawDomain {
 struct RawInstanceCount {
     total: u32,
     live: u32,
-}
-
-#[derive(Deserialize)]
-struct ResultArray {
-    #[serde(rename = "result")]
-    _result: Vec<serde::de::IgnoredAny>,
 }
 
 pub struct JenniferClient {
@@ -146,10 +167,10 @@ impl JenniferClient {
 
     pub async fn list_domains(&self, timeout: Duration) -> Result<Vec<DomainInfo>, FetchError> {
         let body = self.get("/api/domain", timeout).await?;
-        let list: DomainList =
+        let list: ResultField<RawDomain> =
             serde_json::from_slice(&body).map_err(|_| FetchError::of(FetchErrorKind::BadBody))?;
         Ok(list
-            .result
+            .0
             .into_iter()
             .map(|d| DomainInfo {
                 domain_id: d.domain_id,
@@ -172,7 +193,7 @@ impl JenniferClient {
                 timeout,
             )
             .await?;
-        serde_json::from_slice::<ResultArray>(&body)
+        serde_json::from_slice::<ResultField<serde::de::IgnoredAny>>(&body)
             .map_err(|_| FetchError::of(FetchErrorKind::BadBody))?;
         Ok(body)
     }
