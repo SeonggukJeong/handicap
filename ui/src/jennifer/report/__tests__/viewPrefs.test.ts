@@ -14,6 +14,8 @@ describe("viewPrefs", () => {
       open: false,
       metrics: { tps: true, cpu: true, heap: true, mem: true, rt: false, users: false },
       hover: "one",
+      hot: "top3",
+      by: "cpu",
     });
   });
 
@@ -22,9 +24,27 @@ describe("viewPrefs", () => {
       open: true,
       metrics: { tps: false, cpu: true, heap: false, mem: true, rt: true, users: true },
       hover: "line" as const,
+      hot: "off" as const,
+      by: "mem" as const,
     };
     savePrefs(p);
     expect(loadPrefs()).toEqual(p);
+  });
+
+  it("옛 저장값에는 hot·by 처음 값을 채운다", () => {
+    window.localStorage.setItem(KEY, '{"open":true,"hover":"box"}');
+    const p = loadPrefs();
+    expect(p.hot).toBe("top3");
+    expect(p.by).toBe("cpu");
+    expect(p.open).toBe(true);
+    expect(p.hover).toBe("box");
+  });
+
+  it("hot·by가 이상한 값이면 처음 값", () => {
+    window.localStorage.setItem(KEY, '{"hot":"x","by":1}');
+    const p = loadPrefs();
+    expect(p.hot).toBe("top3");
+    expect(p.by).toBe("cpu");
   });
 
   it("broken JSON gives defaults", () => {

@@ -3,12 +3,22 @@ import { METRIC_IDS, type MetricId } from "./domainCalc";
 const KEY = "handicap:report:jennifer-view:v1";
 
 export type HoverMode = "one" | "box" | "line";
-export type ViewPrefs = { open: boolean; metrics: Record<MetricId, boolean>; hover: HoverMode };
+export type HotMode = "off" | "top3";
+export type HotBy = "cpu" | "heap" | "mem";
+export type ViewPrefs = {
+  open: boolean;
+  metrics: Record<MetricId, boolean>;
+  hover: HoverMode;
+  hot: HotMode;
+  by: HotBy;
+};
 
 export const DEFAULT_PREFS: ViewPrefs = {
   open: false,
   metrics: { tps: true, cpu: true, heap: true, mem: true, rt: false, users: false },
   hover: "one",
+  hot: "top3",
+  by: "cpu",
 };
 
 function clonedDefaults(): ViewPrefs {
@@ -25,6 +35,8 @@ export function loadPrefs(): ViewPrefs {
     const o = j as Record<string, unknown>;
     if (typeof o.open === "boolean") out.open = o.open;
     if (o.hover === "one" || o.hover === "box" || o.hover === "line") out.hover = o.hover;
+    if (o.hot === "off" || o.hot === "top3") out.hot = o.hot;
+    if (o.by === "cpu" || o.by === "heap" || o.by === "mem") out.by = o.by;
     if (typeof o.metrics === "object" && o.metrics !== null) {
       const m = o.metrics as Record<string, unknown>;
       for (const id of METRIC_IDS) {

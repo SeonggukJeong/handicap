@@ -73,6 +73,9 @@ export const queryKeys = {
   jenniferConnection: () => ["jennifer", "connection"] as const,
   jenniferDomains: () => ["jennifer", "domains"] as const,
   runJennifer: (id: string) => ["run-jennifer", id] as const,
+  runJenniferPods: (id: string, domainId: number) => ["run-jennifer-pods", id, domainId] as const,
+  runJenniferPodSeries: (id: string, domainId: number, names: string[]) =>
+    ["run-jennifer-pod-series", id, domainId, ...names] as const,
   version: () => ["version"] as const,
 };
 

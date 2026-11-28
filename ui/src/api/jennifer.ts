@@ -167,6 +167,92 @@ export async function getRunJennifer(
   return RunJenniferSchema.parse(await r.json());
 }
 
+const NullableNums = z.array(z.number().nullable());
+
+export const JenniferPodSchema = z
+  .object({
+    name: z.string(),
+    cpu_max: z.number().nullable(),
+    cpu_avg: z.number().nullable(),
+    heap_max: z.number().nullable(),
+    mem_max: z.number().nullable(),
+    tps_avg: z.number().nullable(),
+    first_ms: z.number().int(),
+    last_ms: z.number().int(),
+    appeared: z.boolean(),
+    gone: z.boolean(),
+    cpu_spark: NullableNums,
+  })
+  .strict();
+
+export const JenniferPodsSchema = z
+  .object({
+    domain_id: z.number().int(),
+    slots: z.number().int(),
+    truncated: z.boolean(),
+    pods: z.array(JenniferPodSchema),
+    top: z
+      .object({
+        proc_cpu: z.array(z.string()),
+        heap_used: z.array(z.string()),
+        proc_memory: z.array(z.string()),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const JenniferPodSeriesSchema = z
+  .object({
+    domain_id: z.number().int(),
+    slots: z.number().int(),
+    series: z.record(
+      z.string(),
+      z
+        .object({
+          proc_cpu: NullableNums,
+          heap_used: NullableNums,
+          proc_memory: NullableNums,
+          response_time: NullableNums,
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+export type JenniferPod = z.infer<typeof JenniferPodSchema>;
+export type JenniferPods = z.infer<typeof JenniferPodsSchema>;
+export type JenniferPodSeries = z.infer<typeof JenniferPodSeriesSchema>;
+export type PodLine = JenniferPodSeries["series"][string];
+
+export async function getRunJenniferPods(
+  runId: string,
+  domainId: number,
+  signal?: AbortSignal,
+): Promise<JenniferPods> {
+  const r = await fetch(
+    `/api/runs/${encodeURIComponent(runId)}/jennifer/pods?domain_id=${domainId}`,
+    { signal },
+  );
+  if (!r.ok) throw new Error(await errorMessage(r));
+  return JenniferPodsSchema.parse(await r.json());
+}
+
+export async function postRunJenniferPodSeries(
+  runId: string,
+  domainId: number,
+  names: string[],
+  signal?: AbortSignal,
+): Promise<JenniferPodSeries> {
+  const r = await fetch(`/api/runs/${encodeURIComponent(runId)}/jennifer/pods/series`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ domain_id: domainId, names }),
+    signal,
+  });
+  if (!r.ok) throw new Error(await errorMessage(r));
+  return JenniferPodSeriesSchema.parse(await r.json());
+}
+
 export async function getJenniferDomains(): Promise<JenniferDomain[]> {
   const r = await fetch(`${BASE}/domains`);
   if (!r.ok) throw new Error(await errorMessage(r));
