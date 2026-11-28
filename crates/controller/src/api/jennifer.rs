@@ -1,8 +1,9 @@
 //! Jennifer 연결·기준선·도메인 목록 REST. 토큰은 어떤 응답에도 싣지 않는다.
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::app::AppState;
@@ -12,10 +13,15 @@ use crate::jennifer::client::{
     validate_token,
 };
 use crate::jennifer::config::{Baseline, Baselines, POLL_SECONDS_RANGE};
+use crate::jennifer::read::{
+    self, DomainBuilder, DomainMetrics, Elapsed, StoredSnapshot, collecting, lag_seconds, tps_sum,
+};
+use crate::store::jennifer::SampleRow;
 use crate::store::jennifer::{
     self as store_jennifer, ConnectionRow, TokenRequired, TooManyBaselines,
 };
-use crate::store::now_ms;
+use crate::store::runs::{self, RunStatus};
+use crate::store::{metrics as store_metrics, now_ms, open_loop};
 
 const NODE_CORES_RANGE: std::ops::RangeInclusive<u32> = 1..=1024;
 const TOKEN_REQUIRED_MESSAGE: &str = "처음 등록하거나 주소를 바꿀 때는 토큰을 함께 보내야 합니다";
@@ -185,6 +191,229 @@ fn upstream_message(e: &FetchError) -> String {
         }
         FetchErrorKind::BadBody => "Jennifer 응답을 읽지 못했습니다".to_string(),
     }
+}
+
+#[derive(Serialize)]
+pub struct RunJennifer {
+    collecting: bool,
+    note: Option<String>,
+    snapshot: Option<StoredSnapshot>,
+    timing: Option<TimingOut>,
+    t0_ms: Option<i64>,
+    end_ms: Option<i64>,
+    load: Option<LoadOut>,
+    stair_bounds_ms: Vec<i64>,
+    clock_note: bool,
+    domains: Vec<DomainOut>,
+}
+
+#[derive(Serialize)]
+pub struct TimingOut {
+    polls: usize,
+    failed: usize,
+    skipped: i64,
+    elapsed_ms: Option<Elapsed>,
+}
+
+#[derive(Serialize)]
+pub struct LoadOut {
+    t_ms: Vec<i64>,
+    rps: Vec<i64>,
+}
+
+#[derive(Serialize)]
+pub struct DomainOut {
+    connection_id: i64,
+    domain_id: i64,
+    name: Option<String>,
+    t_ms: Vec<i64>,
+    ok: Vec<bool>,
+    lag_seconds: Option<u32>,
+    pod_count: usize,
+    metrics: DomainMetrics,
+}
+
+#[derive(Deserialize)]
+struct StoredDomain {
+    domain_id: i64,
+    name: Option<String>,
+}
+
+const CHANNEL_ROWS: usize = 8;
+
+fn internal(msg: &str) -> ApiError {
+    ApiError::Internal(anyhow::anyhow!("{msg}"))
+}
+
+pub async fn run_metrics(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<RunJennifer>, ApiError> {
+    let db = &state.db;
+    let run = runs::get(db, &id).await?.ok_or(ApiError::NotFound)?;
+    let rec = store_jennifer::get_run(db, &id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let Some(snapshot_json) = rec.snapshot_json.as_deref() else {
+        return Ok(Json(RunJennifer {
+            collecting: false,
+            note: rec.note,
+            snapshot: None,
+            timing: None,
+            t0_ms: None,
+            end_ms: None,
+            load: None,
+            stair_bounds_ms: Vec::new(),
+            clock_note: false,
+            domains: Vec::new(),
+        }));
+    };
+    let snapshot: StoredSnapshot = serde_json::from_str(snapshot_json)
+        .map_err(|_| internal("저장된 Jennifer 수집 설정을 읽지 못했습니다"))?;
+    let terminal = matches!(
+        run.status,
+        RunStatus::Completed | RunStatus::Failed | RunStatus::Aborted
+    );
+    let collecting = collecting(
+        rec.ended_ms,
+        terminal,
+        run.ended_at,
+        snapshot.poll_seconds,
+        now_ms(),
+    );
+    let clock_note = !snapshot.workers_local;
+    let Some(t0) = run.started_at else {
+        return Ok(Json(RunJennifer {
+            collecting,
+            note: rec.note,
+            snapshot: Some(snapshot),
+            timing: Some(TimingOut {
+                polls: 0,
+                failed: 0,
+                skipped: rec.skipped,
+                elapsed_ms: None,
+            }),
+            t0_ms: None,
+            end_ms: None,
+            load: None,
+            stair_bounds_ms: Vec::new(),
+            clock_note,
+            domains: Vec::new(),
+        }));
+    };
+
+    let names: std::collections::HashMap<i64, Option<String>> = rec
+        .domains_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str::<Vec<StoredDomain>>(j).ok())
+        .map(|v| v.into_iter().map(|d| (d.domain_id, d.name)).collect())
+        .unwrap_or_default();
+
+    let load_rows = store_metrics::requests_by_second(db, &id).await?;
+    let load = LoadOut {
+        t_ms: load_rows.iter().map(|(ts, _)| ts * 1000 - t0).collect(),
+        rps: load_rows.iter().map(|(_, n)| *n).collect(),
+    };
+    let load_secs: Vec<(i64, i64)> = load_rows
+        .iter()
+        .map(|(ts, n)| ((ts * 1000 - t0).div_euclid(1000), *n))
+        .collect();
+
+    let mut stair_bounds_ms = Vec::new();
+    if let Some(stair) = &run.profile.stair {
+        let starts = open_loop::worker_starts(db, &id).await?;
+        if let Some(first) = starts.iter().map(|s| s.started_at_ms).min() {
+            let step_ms = i64::from(stair.ramp_seconds + stair.hold_seconds) * 1000;
+            stair_bounds_ms = (0..stair.targets.len())
+                .map(|i| first - t0 + i as i64 * step_ms)
+                .collect();
+        }
+    }
+
+    let mut domains = Vec::new();
+    let mut polls = 0;
+    let mut failed = 0;
+    let mut sent_recv_ok = Vec::new();
+    let mut latest_t_ms: i64 = 0;
+    for (connection_id, domain_id) in store_jennifer::sample_domains(db, &id).await? {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<SampleRow>(CHANNEL_ROWS);
+        let handle = tokio::task::spawn_blocking(move || {
+            let mut builder = DomainBuilder::new(t0);
+            while let Some(row) = rx.blocking_recv() {
+                builder.push(row);
+            }
+            builder.finish()
+        });
+        let mut stream = std::pin::pin!(store_jennifer::samples_stream(
+            db,
+            &id,
+            connection_id,
+            domain_id
+        ));
+        let mut read_failed = false;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(row) => {
+                    if tx.send(row).await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    read_failed = true;
+                    break;
+                }
+            }
+        }
+        drop(tx);
+        if read_failed {
+            return Err(internal("Jennifer 표본을 읽지 못했습니다"));
+        }
+        let series = handle
+            .await
+            .map_err(|_| internal("Jennifer 표본 계산이 중단되었습니다"))?;
+
+        polls += series.ok.len();
+        failed += series.ok.iter().filter(|ok| !**ok).count();
+        latest_t_ms = latest_t_ms.max(series.t_ms.iter().copied().max().unwrap_or(0));
+        let jennifer: Vec<(i64, f64)> = tps_sum(&series)
+            .into_iter()
+            .map(|(i, v)| (series.t_ms[i].div_euclid(1000), v))
+            .collect();
+        let lag = lag_seconds(&load_secs, &jennifer);
+        sent_recv_ok.extend_from_slice(&series.sent_recv_ok);
+        domains.push(DomainOut {
+            connection_id,
+            domain_id,
+            name: names.get(&domain_id).cloned().flatten(),
+            t_ms: series.t_ms,
+            ok: series.ok,
+            lag_seconds: lag,
+            pod_count: series.pod_count,
+            metrics: series.metrics,
+        });
+    }
+
+    let end_ms = match run.ended_at {
+        Some(ended) => ended - t0,
+        None => latest_t_ms.max(0),
+    };
+    Ok(Json(RunJennifer {
+        collecting,
+        note: rec.note,
+        snapshot: Some(snapshot),
+        timing: Some(TimingOut {
+            polls,
+            failed,
+            skipped: rec.skipped,
+            elapsed_ms: read::elapsed(&sent_recv_ok),
+        }),
+        t0_ms: Some(t0),
+        end_ms: Some(end_ms),
+        load: Some(load),
+        stair_bounds_ms,
+        clock_note,
+        domains,
+    }))
 }
 
 #[cfg(test)]

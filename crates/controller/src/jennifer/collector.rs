@@ -539,6 +539,45 @@ mod tests {
     }
 
     #[test]
+    fn collector_snapshot_reads_back() {
+        use crate::jennifer::config::Baseline;
+        use crate::jennifer::read::StoredSnapshot;
+        let mut baselines = Baselines::new();
+        baselines.insert(
+            10000,
+            Baseline {
+                mem_request_mb: Some(2048),
+                cpu_limit_m: Some(500),
+                ..Baseline::default()
+            },
+        );
+        let json = serde_json::to_string(&Snapshot {
+            connection_id: 7,
+            connection_name: "Jennifer",
+            poll_seconds: 5,
+            node_cores: Some(8),
+            mode: TargetMode::Selected,
+            domain_ids: &[10000, 10001],
+            baselines: &baselines,
+            workers_local: false,
+        })
+        .unwrap();
+        let read: StoredSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            read,
+            StoredSnapshot {
+                connection_id: 7,
+                connection_name: "Jennifer".into(),
+                poll_seconds: 5,
+                node_cores: Some(8),
+                mode: TargetMode::Selected,
+                baselines,
+                workers_local: false,
+            }
+        );
+    }
+
+    #[test]
     fn timing_out_of_range_is_clamped() {
         assert_eq!(Timing::from_poll_seconds(0), Timing::from_poll_seconds(5));
         assert_eq!(

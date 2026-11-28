@@ -1,11 +1,24 @@
 use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
 use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::client::{MAX_BODY_BYTES, ResultField, gunzip_capped};
+use super::config::{Baselines, TargetMode};
 use crate::store::jennifer::SampleRow;
+
+/// `run_jennifer.snapshot_json`에서 읽는 칸(수집기의 `Snapshot`이 쓴다). 모르는 칸 `domain_ids`는 무시한다.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredSnapshot {
+    pub connection_id: i64,
+    pub connection_name: String,
+    pub poll_seconds: u32,
+    pub node_cores: Option<u32>,
+    pub mode: TargetMode,
+    pub baselines: Baselines,
+    pub workers_local: bool,
+}
 
 /// 한 자리의 pod 평균·최소·최대.
 #[derive(Debug, Clone, Copy, PartialEq)]
