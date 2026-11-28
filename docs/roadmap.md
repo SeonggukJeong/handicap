@@ -295,7 +295,18 @@
   - 조각 나누기(Claude 제안, 사용자 반대 없음): 첫 조각 = 수집·저장·끝난 뒤 리포트. run 도는 중의 화면 표시는 둘째 조각.
   - 시각 어긋남: handicap이 받은 시각을 값의 시각으로 쓰고, 갱신 간격(값이 바뀐 순간)과 지연(부하가 오르는 순간 handicap 초당 요청 수 대 Jennifer `tps`)을 재서 리포트에 밝힌다. 자동 보정 여부는 실측 뒤 결정.
   - 미정: requests·limits 기준선(Jennifer 응답에 없음 — 손 입력 / Cocktail·Prometheus / 쿠버네티스용 Jennifer의 다른 API. 사용자가 그 API가 있는지 확인하기로 함) · 「필요한 사람만」의 구현 방식(Claude 첫 의견은 위).
-- **진행 단계**: 브레인스토밍 중(US 초안 전). 실제 응답 샘플로 확인할 것 = 값이 몇 초마다 바뀌는지 · `procCPU`·`procMemory` 단위 · pod가 바뀔 때 `instanceId`.
+- **샘플에서 본 것(2026-11-28, 사용자가 보낸 응답 5개 + Cocktail 엑셀 — ID·IP·포트는 가짜 값)**:
+  - 사용자가 알려 준 것: 쿠버네티스용 API는 없다 · `/api/metric`은 지표 이름 목록일 뿐 그 값을 주는 API는 없다 · `/api/domain`(도메인 이름·`instanceCount.total/live/stopped`)으로 목록을 얻고 `/api/realtime/instance?domain_id=`로 값을 받는다 · `procCPU`는 노드 전체 기준 · Cocktail 엑셀은 분 단위(시트 하나 「메모리 사용률 (%)」, `Time` + 노드 이름 열, 값은 `"40.45 %"` 글자) — Cocktail Open API 접근은 물어봐야 함, 분 단위라 가치 낮음.
+  - Claude가 샘플 숫자에서 읽은 것(추정 — 부하 중 값으로 확인 전): `procCPU` 값이 모두 `k/N × 100`(k = 0·1·2, N = 782–794) 꼴 → 「약 1초 동안 그 프로세스가 쓴 CPU 틱 ÷ 노드 8코어 전체 틱(초당 800)」, 즉 `procCPU × 80 = 밀리코어`이고 한 칸이 10m(0.127% ≈ 10m, 0.253% ≈ 20m — 한가할 때 13m와 어긋나지 않는다) · `tps`는 0.2의 배수(5초 창), `arrivalRate`는 1/30의 배수(30초 창) · `procMemory`·`heapUsed`·`heapCommitted`·`nonHeapUsed`는 MB · `instanceOid`가 pod마다 다른 번호(`instanceId`는 가려져 모름) · 응답에 시각 없음(확인) · 한가할 때 `responseTime`은 0.
+- **샘플을 본 뒤 정한 것(사용자 2026-11-28)**:
+  - 사용자가 알려 준 사실: `/api/realtime/instance` 응답이 **1초 넘게 걸린다** · 한 도메인 안의 pod는 requests·limits가 모두 같다 · 사용자 PC는 Windows(측정 명령은 PowerShell로).
+  - 수집: 기본 주기 5초(실측 뒤 확정) · 도메인 여러 개는 동시에 부른다 · 앞 요청이 안 끝났으면 그 차례를 건너뛰고 횟수를 리포트에 적는다 · 보낸 시각·받은 시각을 둘 다 저장, 그래프는 받은 시각.
+  - CPU: `procCPU`는 그대로 저장. 연결 설정에 「노드 코어 수」를 적으면 밀리코어로, 안 적으면 「노드 대비 %」로 보인다(환산식은 부하 중 Cocktail 값과 맞대어 확정).
+  - 기준선: **첫 조각에 넣는다**(Claude가 처음엔 빼자고 했으나 이유가 약해 바꿈). 도메인마다 메모리 requests·limits(MB)·CPU requests·limits(m)를 손으로 적는 선택 칸 — 비우면 선 없음, 연결 설정에 도메인별로 기억, run을 만들 때 값을 run에 저장, 리포트에 「손으로 적은 값」 표시, CPU 선은 밀리코어로 보일 때만.
+  - Cocktail 엑셀·Open API는 이번 범위 밖.
+- **1초 간격 30회 측정에서 본 것(사용자 2026-11-28, 한가한 때 · 도메인 하나 pod 24개 · 분석 = 스크래치 스크립트)**: 응답 한 번에 1,237–1,855 ms(30회) · `tps`·`procCPU`는 약 2.5초 뒤 다음 응답에서 거의 모든 pod가 다른 값(갱신 간격은 2.5초 이하 — 더 촘촘히는 못 쟀다) · `procMemory`는 75초 동안 24개 pod 모두 한 번도 안 바뀜 · `hitDay`는 가끔 한꺼번에 바뀜(쓰지 않는다) · `tps` 값은 0·0.2·0.4·0.6·0.8뿐(5초 창 추정 유지) · `procCPU`는 여전히 0·1·2틱뿐이라 **밀리코어 환산은 아직 미확정**(부하 중 값 필요) · `responseTime`은 pod별 한 자리 수(ms로 추정) — 도메인 평균은 pod 단순 평균이 아니라 `tps`로 가중해야 한다 · `domainId`·`instanceId`·`instanceOid`가 모두 온다(`instanceId` ≠ `instanceOid`). **설계가 달라진 것 없음**(주기 5초 유지).
+- **US 초안 승인(사용자 2026-11-28)**: US1 끝난 run 리포트에서 도메인별 그래프 · US2 실행 창에서 도메인 고르기(안 함/전체/선택, 프리셋·예약에 따라감) · US3 pod 평균·띠·튀는 pod·pod 표·바뀐 pod · US4 requests·limits 기준선과 밀리코어 · US5 시각 어긋남 정보. 내보내기·인쇄·비교는 첫 조각 밖(사용자 동의). 컨트롤러가 수집한다(방화벽 때문에 컨트롤러 PC만 Jennifer에 닿는다 — 사용자 확인).
+- **진행 단계**: 설계 문서 작성 중. 실제 응답 샘플로 확인할 것 = 값이 몇 초마다 바뀌는지 · `procCPU`·`procMemory` 단위 · pod가 바뀔 때 `instanceId`.
 
 ## B. 슬라이스에서 의도적으로 연기한 자잘한 항목
 
