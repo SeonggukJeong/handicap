@@ -101,6 +101,10 @@ button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid
 .dname{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px}
 .dpods{font-size:12px;color:var(--a-sub);white-space:nowrap;font-variant-numeric:tabular-nums}
 .bset{font-size:12px;color:var(--a-ok);white-space:nowrap}
+.bsum{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding-left:24px;font-size:12px;color:#334155;font-variant-numeric:tabular-nums}
+.bsum .k{color:var(--a-sub)}
+.bsum .none{color:var(--a-faint)}
+.drow.off .bsum{display:none}
 .bform{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:6px 10px;padding:2px 0 4px 24px}
 .bform .fld span{font-size:12px;color:var(--a-sub)}
 .tblwrap{border:1px solid var(--a-line);border-radius:6px;overflow:auto;max-height:300px}
@@ -125,16 +129,17 @@ tr:last-child td{border-bottom:0}
   <!-- ====================== ① 설정 화면 ====================== -->
   <section class="block" id="s1">
     <h2>① 설정 화면의 「Jennifer 연동」 칸</h2>
+    <p class="why">메뉴와 화면 이름을 「운영 상한」에서 「설정」으로 바꾸고, 지금 있는 줄들은 그 안의 「운영 상한」 묶음이 됩니다.</p>
     <div class="tabs" role="tablist" aria-label="설정 화면 안">
       <button type="button" role="tab" aria-selected="true" data-t="s1a">안 A · 기존 줄 모양 그대로</button>
       <button type="button" role="tab" aria-selected="false" data-t="s1b">안 B · 두 줄 격자</button>
     </div>
 
     <div data-p="s1a" class="block">
-      <p class="why">지금 「운영 상한」 화면의 줄 모양(이름 → 설명 → 입력칸 → 범위)을 그대로 씁니다. 화면이 한 가지 모양으로 읽히지만 세로로 깁니다.</p>
+      <p class="why">지금 「운영 상한」 줄 모양(이름 → 설명 → 입력칸 → 범위)을 그대로 씁니다. 화면이 한 가지 모양으로 읽히지만 세로로 깁니다.</p>
       <div class="app">
-        <h3>운영 상한</h3>
-        <h4>공통</h4>
+        <h3>설정</h3>
+        <h4>운영 상한</h4>
         <div class="rows"><div class="rowi dim"><span class="lbl" style="color:inherit">워커당 VU 수용량 · 반복 바인딩 데이터셋 최대 행 수 · … (지금 있는 줄들)</span></div></div>
         <h4>외부 연동</h4>
         <details class="disc" open>
@@ -172,8 +177,8 @@ tr:last-child td{border-bottom:0}
     <div data-p="s1b" class="block" hidden>
       <p class="why">입력칸을 격자로 모아 한눈에 들어오게 합니다. 설명은 입력칸 아래 한 줄로 줄였습니다. 좁은 창에서는 한 줄로 쌓입니다.</p>
       <div class="app">
-        <h3>운영 상한</h3>
-        <h4>공통</h4>
+        <h3>설정</h3>
+        <h4>운영 상한</h4>
         <div class="rows"><div class="rowi dim"><span class="lbl" style="color:inherit">워커당 VU 수용량 · 반복 바인딩 데이터셋 최대 행 수 · … (지금 있는 줄들)</span></div></div>
         <h4>외부 연동</h4>
         <details class="disc" open>
@@ -208,6 +213,7 @@ tr:last-child td{border-bottom:0}
     <div class="tabs" role="tablist" aria-label="실행 창 안">
       <button type="button" role="tab" aria-selected="true" data-t="s2a">안 A · 목록 + 펼치는 기준선</button>
       <button type="button" role="tab" aria-selected="false" data-t="s2b">안 B · 표에 기준선 칸</button>
+      <button type="button" role="tab" aria-selected="false" data-t="s2c">안 C · 목록 + 기준선 요약</button>
     </div>
 
     <div data-p="s2a" class="block">
@@ -251,6 +257,30 @@ tr:last-child td{border-bottom:0}
             <p class="tiny" data-when="b:sel">3개 고름 · pod 54개 <button type="button" class="link">목록 다시 불러오기</button></p>
             <div class="tblwrap" data-when="b:all b:sel"><table id="tblB"></table></div>
             <p class="tiny" data-when="b:all b:sel">requests·limits는 선택 칸입니다. 적으면 리포트 그래프에 기준선으로 그려집니다. 「실행」을 누를 때 저장됩니다.</p>
+          </div>
+        </div>
+        <div class="foot"><button type="button" class="btn sec">취소</button><button type="button" class="btn">실행</button></div>
+      </div>
+    </div>
+
+    <div data-p="s2c" class="block" hidden>
+      <p class="why">고른 도메인 줄에 기준선 값이 읽기 전용 요약으로 늘 보입니다(없으면 「기준선 없음」). 입력칸은 「고치기」를 눌렀을 때만 펼쳐집니다. 고르지 않은 도메인 줄에는 기준선이 보이지 않습니다.</p>
+      <div class="app modal">
+        <h3>실행 설정 <span class="tiny" style="font-weight:400">— 상세 보기</span></h3>
+        <div class="sec"><span class="sechead"><span class="num">5</span><span class="eyebrow">판정·고급</span><span class="badge opt">선택</span><span class="sechint">▸ 접혀 있음</span></span></div>
+        <div class="sec">
+          <button type="button" class="sechead" aria-expanded="true"><span aria-hidden="true">▾</span><span class="num">6</span><span class="eyebrow">JENNIFER 지표 수집</span><span class="badge opt">선택</span></button>
+          <div class="secbody">
+            <div class="seg" role="radiogroup" aria-label="Jennifer 지표 수집" data-seg="c">
+              <button type="button" role="radio" aria-checked="false" data-m="none">수집 안 함</button>
+              <button type="button" role="radio" aria-checked="false" data-m="all">전체 도메인</button>
+              <button type="button" role="radio" aria-checked="true" data-m="sel">도메인 선택</button>
+            </div>
+            <p class="tiny" data-when="c:none" hidden>이 run에서는 Jennifer 지표를 모으지 않습니다.</p>
+            <p class="tiny" data-when="c:all" hidden>run이 시작할 때 Jennifer에 있는 모든 도메인(지금 12개 · pod 91개)을 모읍니다.</p>
+            <p class="tiny" data-when="c:sel"><span id="cCount">3개 고름 · 기준선 없는 도메인 1개</span> <button type="button" class="link">목록 다시 불러오기</button></p>
+            <div class="dlist" data-when="c:all c:sel" id="listC"></div>
+            <p class="tiny" data-when="c:all c:sel">requests·limits는 선택 칸입니다. 적으면 리포트 그래프에 기준선으로 그려집니다. 「실행」을 누를 때 저장됩니다.</p>
           </div>
         </div>
         <div class="foot"><button type="button" class="btn sec">취소</button><button type="button" class="btn">실행</button></div>
@@ -307,6 +337,24 @@ D.forEach(function(d,i){var b=d[3]||{};
     ["mr","ml","cr","cl"].map(function(k){return '<td class="num2"><input type="number" id="b-'+k+i+'" aria-label="'+esc(d[0])+' '+k+'" value="'+n(b[k])+'" placeholder="–"></td>'}).join("")+'</tr>'});
 document.getElementById("tblB").innerHTML=t+'</tbody>';
 
+/* 안 C: 목록 + 요약 */
+var lc=document.getElementById("listC"),hc="";
+function num(v){return v==null?"–":v.toLocaleString("ko-KR")}
+function sumHtml(b){
+  if(!b)return '<span class="none">기준선 없음</span>';
+  var o=[];
+  if(b.mr!=null||b.ml!=null)o.push('<span><span class="k">메모리</span> '+num(b.mr)+' / '+num(b.ml)+' MB</span>');
+  if(b.cr!=null||b.cl!=null)o.push('<span><span class="k">CPU</span> '+num(b.cr)+' / '+num(b.cl)+' m</span>');
+  return o.join("")+' <span class="k">(requests / limits)</span>';
+}
+D.forEach(function(d,i){var b=d[3];
+  hc+='<div class="drow'+(d[2]?"":" off")+'"><div class="dmain"><label><input type="checkbox" id="c-d'+i+'"'+(d[2]?" checked":"")+'><span class="dname" title="'+esc(d[0])+'">'+esc(d[0])+'</span></label><span class="dpods">pod '+d[1]+'개</span></div>'+
+      '<div class="bsum">'+sumHtml(b)+' <button type="button" class="link" aria-expanded="false" data-c="'+i+'">'+(b?"고치기":"적기")+'</button></div>'+
+      '<div class="bform" id="cf'+i+'" hidden>'+fld("c-mr"+i,"메모리 requests (MB)",b&&b.mr)+fld("c-ml"+i,"메모리 limits (MB)",b&&b.ml)+fld("c-cr"+i,"CPU requests (m)",b&&b.cr)+fld("c-cl"+i,"CPU limits (m)",b&&b.cl)+'</div></div>'});
+lc.innerHTML=hc;
+lc.addEventListener("click",function(e){var b=e.target.closest("[data-c]");if(!b)return;var f=document.getElementById("cf"+b.dataset.c);f.hidden=!f.hidden;b.setAttribute("aria-expanded",String(!f.hidden))});
+lc.addEventListener("change",function(e){if(e.target.type!=="checkbox")return;var r=e.target.closest(".drow");r.classList.toggle("off",!e.target.checked);if(!e.target.checked)r.querySelector(".bform").hidden=true});
+
 /* 안 전환 */
 document.querySelectorAll(".tabs").forEach(function(tabs){
   tabs.addEventListener("click",function(e){var b=e.target.closest("button");if(!b)return;
@@ -320,6 +368,6 @@ document.querySelectorAll("[data-seg]").forEach(function(seg){
     var key=k+":"+b.dataset.m;
     document.querySelectorAll('[data-when^="'+k+':"]').forEach(function(el){el.hidden=el.dataset.when.split(" ").indexOf(key)<0});
     var all=b.dataset.m==="all";
-    document.querySelectorAll(k==="a"?"#listA input[type=checkbox]":"#tblB input[type=checkbox]").forEach(function(c){c.disabled=all;if(all)c.checked=true})})});
+    document.querySelectorAll((k==="a"?"#listA":k==="b"?"#tblB":"#listC")+" input[type=checkbox]").forEach(function(c){c.disabled=all;if(all){c.checked=true;var r=c.closest(".drow");if(r)r.classList.remove("off")}})})});
 })();
 </script>
