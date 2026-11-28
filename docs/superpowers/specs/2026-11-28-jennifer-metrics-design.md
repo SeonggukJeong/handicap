@@ -35,10 +35,11 @@
 - run이 도는 중의 화면 표시(roadmap §A19의 「둘째 조각」).
 - CSV·XLSX 내보내기, 인쇄 보고서, run 비교에 Jennifer 지표 넣기(사용자 동의 2026-11-28).
 - Jennifer에서 내려받은 리포트 파일 올리기, Cocktail(Prometheus) 연동.
-- 일반(쿠버네티스가 아닌) Jennifer, Jennifer 서버 여러 대, 판정 기준(SLO)에 Jennifer 값 쓰기.
+- 일반(쿠버네티스가 아닌) Jennifer, 판정 기준(SLO)에 Jennifer 값 쓰기.
+- **Jennifer 서버 둘 이상을 등록하는 화면과 합쳐 보기.** 사용자 설명(2026-11-28): 기존 시스템은 같은 서비스를 물리 서버 2대에 나눠 올리고 Jennifer를 각각 설치했다 — 그때는 「기본은 합쳐서 보고 세부를 따로」 보고 싶다. 지금 시험할 시스템은 1대라 화면·동작은 1대 기준으로 만들고, **저장 모양만 여러 대를 받게** 해 둔다(§5). 나중 방향(roadmap에 기록): 이름이 같은 도메인은 한 카드로 합치고 펼치면 서버별, 이름이 다르면 따로.
 - 시각 어긋남 자동 보정(재서 밝히기만 한다).
 - run이 끝난 뒤의 회복 구간 수집, run이 시작되기 전 구간을 그래프에 그리기.
-- **Jennifer 값의 갱신 간격 재기.** roadmap §A19의 브레인스토밍 메모와 목업 머리말(「갱신 간격 1초(이 run에서 잰 값)」)에 있었으나 뺀다. 이유: 사용자 측정에서 값은 2.5초 간격 호출마다 이미 바뀌어 있었고, 5초 주기 수집으로는 그보다 짧은 간격을 잴 수 없다. 대신 수집 주기·요청 걸린 시간·지연 추정을 밝힌다(US5, 승인된 문구). 목업 머리말은 §9에서 고친다.
+- Jennifer가 값을 갱신하는 간격 자체를 재기(5초 주기 수집으로는 그보다 짧은 간격을 잴 수 없다). 대신 **「이 run에서 값이 바뀐 간격」**을 지표마다 보인다(R45a — 사용자 요청 2026-11-28: 「처음 쓰는 사람은 왜 안 변하는지 모르잖아」). 목업 머리말의 「갱신 간격 1초(이 run에서 잰 값)」는 §9에서 고친다.
 
 **하면 안 되는 것**
 
@@ -87,12 +88,14 @@
 
 마이그레이션 0031 하나에 새 표 셋(`CREATE TABLE IF NOT EXISTS`).
 
-### 5.1 연결 (`jennifer_connection`)
+### 5.1 연결 (`jennifer_connections`)
 
-Jennifer 서버는 하나만 등록한다(행 하나, `id = 1` 고정).
+지금은 행을 하나만 둔다: `PUT`(R2)은 행이 없으면 만들고, 있으면 그 행을 고친다(`id` 유지 — `base_url`을 바꿔도 같은 번호라서, 그 연결을 가리키던 프리셋·예약은 새 주소의 서버를 본다). 표는 여러 행을 받는 모양이다 — 서버가 둘 이상 필요해질 때 표를 옮기지 않으려는 것이다. `run_jennifer`(§5.3)는 run당 연결 하나 모양 그대로이고, 여러 대를 만들 때 바꾼다.
 
 | 칸 | 뜻 |
 |---|---|
+| `id` (PK) | `INTEGER PRIMARY KEY AUTOINCREMENT` — 지운 번호를 다시 쓰지 않는다(지우고 다시 등록하면 번호가 달라져, 옛 프리셋·예약이 새 연결을 조용히 가리키지 않는다. `AUTOINCREMENT`가 없으면 SQLite는 빈 표에서 1을 다시 준다). 실행 설정·run 기록이 이 번호로 연결을 가리킨다 |
+| `name` | 연결 이름(1–40자), 기본 「Jennifer」. 지금 화면에는 보이지 않는다 |
 | `base_url` | 주소(R6 검증) |
 | `token` | `Authorization` 헤더에 그대로 넣을 글자. DB에는 평문(R18) |
 | `node_cores` | 노드 코어 수(정수 1–1024) 또는 NULL |
@@ -107,9 +110,11 @@ Jennifer 서버는 하나만 등록한다(행 하나, `id = 1` 고정).
 `Profile.jennifer: Option<JenniferRunConfig>` — `#[serde(default, skip_serializing_if = "Option::is_none")]`. `runs.profile_json`·프리셋·예약이 모두 `Profile`을 그대로 저장하므로 run 표 마이그레이션이 없고 프리셋·예약에 따라간다. 칸이 없으면 지금과 바이트까지 같다. proto로는 나가지 않는다(부하기는 이 값을 모른다).
 
 ```yaml
-jennifer:
-  mode: all            # all | selected  (수집 안 함 = jennifer 칸 자체가 없음)
-  domain_ids: [10000]  # mode가 selected일 때만. 정수(i64), 1개 이상 64개 이하, 겹치지 않게
+jennifer:               # 수집 안 함 = jennifer 칸 자체가 없음
+  targets:              # 지금은 정확히 1개(연결이 하나뿐이라). 연결마다 한 항목
+    - connection_id: 1
+      mode: all            # all | selected
+      domain_ids: [10000]  # mode가 selected일 때만. 정수(i64), 1개 이상 64개 이하, 겹치지 않게
 ```
 
 ### 5.3 run별 수집 기록
@@ -119,7 +124,7 @@ jennifer:
 | 칸 | 뜻 |
 |---|---|
 | `run_id` (PK) | |
-| `snapshot_json` | **수집 작업이 시작한 순간**의 `poll_seconds`·`node_cores`·`mode`·`domain_ids`·연결에 저장된 기준선 전부. 그 뒤 연결을 고쳐도 바뀌지 않는다. 토큰·주소는 넣지 않는다. 연결이 없어 수집하지 못한 run은 NULL |
+| `snapshot_json` | **수집 작업이 시작한 순간**의 연결 `id`·`name`·`poll_seconds`·`node_cores`·`mode`·`domain_ids`·연결에 저장된 기준선 전부. 그 뒤 연결을 고쳐도 바뀌지 않는다. 토큰·주소는 넣지 않는다. 연결이 없어 수집하지 못한 run은 NULL |
 | `domains_json` | 수집 대상 도메인의 `domain_id`·이름. 도메인 목록을 받은 때 쓴다(그 전에는 NULL — 이름 대신 id로 보인다) |
 | `started_ms`·`ended_ms` | 수집 시작·끝(끝나기 전에는 `ended_ms` NULL) |
 | `skipped` | 건너뛴 차례 수(R24) |
@@ -129,7 +134,7 @@ jennifer:
 
 | 칸 | 뜻 |
 |---|---|
-| `run_id`·`domain_id`·`seq` (PK) | `seq` = 그 run의 차례 번호(0부터, 모든 도메인이 같은 번호를 쓴다) |
+| `run_id`·`connection_id`·`domain_id`·`seq` (PK) | `seq` = 그 run의 차례 번호(0부터, 모든 도메인이 같은 번호를 쓴다) |
 | `sent_ms`·`recv_ms` | 보낸 시각·결과를 안 시각(성공 = 본문을 다 받은 때, 실패 = 실패를 안 때). 컨트롤러 시계, 밀리초 |
 | `ok` | 1 = 본문 저장됨, 0 = 실패 |
 | `error_kind` | 실패 종류 고정 낱말(`timeout`·`connect`·`http_status`·`bad_body`) — 성공이면 NULL |
@@ -144,7 +149,7 @@ jennifer:
 
 ### 6.1 연결 API·설정 화면
 
-- **R1** `GET /api/jennifer/connection` → 등록이 없으면 `{ "registered": false }`. 있으면 `{ registered: true, base_url, node_cores, poll_seconds, baselines }`(`node_cores`는 없으면 `null`). **토큰 글자는 어떤 응답에도 없다.**
+- **R1** `GET /api/jennifer/connection` → 등록이 없으면 `{ "registered": false }`. 있으면 `{ registered: true, id, name, base_url, node_cores, poll_seconds, baselines }`(`node_cores`는 없으면 `null`). **토큰 글자는 어떤 응답에도 없다.**
 - **R2** `PUT /api/jennifer/connection` — 본문 `{ base_url, token?, node_cores, poll_seconds }`. `node_cores`(`null` 허용)와 `poll_seconds`는 늘 보낸 값으로 바뀐다. `token`은 **처음 등록이거나 `base_url`이 저장된 값과 다르면 필수**(없으면 400), `base_url`이 같을 때만 생략할 수 있고 그러면 저장된 토큰을 둔다. 기준선은 이 요청으로 바뀌지 않는다. 검증 실패는 400(한국어 사유).
 - **R3** `PUT /api/jennifer/baselines` — 본문 `{ "<domain_id>": { mem_request_mb?, mem_limit_mb?, cpu_request_m?, cpu_limit_m? } }`. 적힌 도메인의 기준선만 통째로 바꾼다(네 값이 모두 없으면 그 도메인 항목을 지운다). 적히지 않은 도메인은 그대로. 연결이 없으면 404.
 - **R4** `DELETE /api/jennifer/connection` → 행을 지운다(기준선도 함께). 이미 저장된 run의 수집 기록은 남는다.
@@ -158,15 +163,15 @@ jennifer:
 - **R9** 연결이 등록된 경우에만 실행 창(`RunDialog`, 「상세」 보기)과 예약 폼(`ScheduleForm`)에 기본 접힌 칸 「Jennifer 지표 수집」이 그려진다. 등록이 없고 불러온 설정에도 `jennifer`가 없으면 DOM에 없다.
 - **R10** 칸 안: 「수집 안 함 / 전체 도메인 / 도메인 선택」 셋 중 하나(처음 값 = 수집 안 함). 「도메인 선택」이면 R5로 불러온 목록(이름·pod 수)에서 체크로 고른다. 목록을 못 불러오면 사유와 「다시 불러오기」를 보인다. 접힌 채 값이 있으면 제목 옆에 「전체 도메인」 또는 「도메인 N개」가 보인다. 값이 있는 설정을 열면 실행 창은 「상세」 보기로 열리고 칸이 펼쳐진다.
 - **R11** 도메인마다 기준선 네 값(메모리 requests·limits MB, CPU requests·limits m)을 적는 접힌 줄이 있다. 처음 값은 연결에 저장된 기준선이다. **「실행」(예약 폼은 「저장」)을 누를 때** 바뀐 도메인만 R3으로 저장하고, 그 저장이 끝난 뒤 run을 만든다. 취소하면 저장하지 않는다. 프리셋 저장은 기준선을 저장하지 않는다(프리셋에는 선택만 들어간다). 기준선 저장이 실패하면 run을 만들지 않고 사유를 보인다. 비우면 그 선은 없다.
-- **R12** 불러온 설정(프리셋·「다시 실행」·예약 수정)에 `jennifer`가 있는데 연결이 없으면, 칸 자리에 안내 한 줄과 「수집 설정 빼기」 단추만 보인다: 「이 설정에는 Jennifer 지표 수집이 들어 있지만, 연결이 등록되어 있지 않아 수집되지 않습니다.」 빼지 않으면 값은 그대로 나간다.
+- **R12** 불러온 설정(프리셋·「다시 실행」·예약 수정)에 `jennifer`가 있는데 그 `connection_id`의 연결이 없으면, 칸 자리에 안내 한 줄과 「수집 설정 빼기」 단추만 보인다: 「이 설정에는 Jennifer 지표 수집이 들어 있지만, 연결이 등록되어 있지 않아 수집되지 않습니다.」 빼지 않으면 값은 그대로 나간다.
 - **R13** 선택은 `profile.jennifer`로 나간다(§5.2). 「수집 안 함」이면 칸을 보내지 않는다. UI `ProfileSchema`에 `jennifer`를 선택 칸으로 더한다 — 더하지 않으면 `normalizeProfile`(`ProfileSchema.parse`)이 모르는 키를 지워 프리셋·「다시 실행」·예약 수정에서 값이 사라진다. 프리셋 불러오기(`loadPreset`)의 다시 채우기 목록에도 넣는다.
-- **R14** 새 실행 창을 빈 채로 열면 그 브라우저에서 마지막으로 「실행」을 누른 선택이 채워져 나온다(브라우저 저장소, 키 `handicap:run:jennifer-selection:v1`, 값 = `profile.jennifer` 모양 또는 「수집 안 함」). 프리셋·「다시 실행」으로 열면 그쪽 값이 이긴다. 연결이 없으면 저장된 선택을 채우지 않는다. 예약 폼은 이 기억을 쓰지 않는다. **채워진 값이 「수집 안 함」이 아니면 실행 창은 「상세」 보기로 열리고 칸이 펼쳐진다** — 보이지 않는 값이 나가지 않게, `opensDetailed`가 `jennifer`를 센다(불러온 설정이든 기억에서 채운 값이든 같다).
-- **R15** 서버 검증(`validate_run_config` — run 생성·프리셋 저장·예약 저장·예약 발사가 함께 쓴다): `mode: selected`인데 `domain_ids`가 비었거나 64개를 넘거나 겹치면 400. `mode: all`인데 `domain_ids`가 있으면 400. **연결이 없어도 거부하지 않는다**(R17).
+- **R14** 새 실행 창을 빈 채로 열면 그 브라우저에서 마지막으로 「실행」을 누른 선택이 채워져 나온다(브라우저 저장소, 키 `handicap:run:jennifer-selection:v1`, 값 = `profile.jennifer` 모양 또는 「수집 안 함」). 프리셋·「다시 실행」으로 열면 그쪽 값이 이긴다. 연결이 없거나 저장된 선택의 `connection_id`가 지금 연결과 다르면 채우지 않는다. 예약 폼은 이 기억을 쓰지 않는다. **채워진 값이 「수집 안 함」이 아니면 실행 창은 「상세」 보기로 열리고 칸이 펼쳐진다** — 보이지 않는 값이 나가지 않게, `opensDetailed`가 `jennifer`를 센다(불러온 설정이든 기억에서 채운 값이든 같다).
+- **R15** 서버 검증(`validate_run_config` — run 생성·프리셋 저장·예약 저장·예약 발사가 함께 쓴다): `mode: selected`인데 `domain_ids`가 비었거나 64개를 넘거나 겹치면 400. `mode: all`인데 `domain_ids`가 있으면 400. `targets`가 정확히 1개가 아니면 400. **`connection_id`가 가리키는 연결이 없어도 거부하지 않는다**(R17).
 
 ### 6.3 수집
 
 - **R16** 수집 작업은 `spawn_run` **안에서**, run 행을 넣은 직후 한 곳에서 띄운다(REST run 생성과 예약 발사가 `spawn_run`을 함께 쓰므로 둘 다 걸린다). `profile.jennifer`가 없으면 아무것도 하지 않는다. `spawn_run`은 수집 작업을 기다리지 않는다. 수집 작업은 자기 HTTP 클라이언트와 DB 핸들만 쥔다 — `AppState`에 칸을 더하지 않는다.
-- **R17** `profile.jennifer`가 있는데 연결이 없으면 run은 그대로 돌고, `run_jennifer`에 `snapshot_json` NULL과 `note` = 「Jennifer 연결이 등록되어 있지 않아 수집하지 않았습니다」, `started_ms` = `ended_ms` = 그 순간을 남긴다.
+- **R17** `profile.jennifer`가 있는데 그 `connection_id`의 연결이 없으면(지웠거나, 지우고 다시 등록해 번호가 바뀌었다) run은 그대로 돌고, `run_jennifer`에 `snapshot_json` NULL과 `note` = 「Jennifer 연결이 등록되어 있지 않아 수집하지 않았습니다」, `started_ms` = `ended_ms` = 그 순간을 남긴다.
 - **R18** 토큰은 DB에 평문으로 저장한다(받아들인 위험 — SQLite 파일을 읽을 수 있는 사람은 토큰을 읽는다. 환경 값·데이터셋도 같은 파일에 평문이다). 토큰은 R7의 헤더로만 나가고, 로그·`note`·`error_kind`·API 응답·`snapshot_json`에 들어가지 않는다. 토큰을 쥔 구조체는 `Debug`에서 토큰을 가린다.
 - **R19** 시작: `run_jennifer` 행을 쓴다(`snapshot_json`, `started_ms`). `snapshot_json`에는 `workers_local`도 넣는다 — 부하기가 컨트롤러와 같은 PC에서 뜨는 방식(subprocess)이면 `true`, 풀·K8s면 `false`(R44가 쓴다. 나중에 컨트롤러 모드가 바뀌어도 그 run의 값은 남는다). 그다음 차례를 돈다. 차례는 `poll_seconds`마다 고정 간격이다(앞 차례가 끝난 때가 아니라 시작한 때 기준).
 - **R20** 차례마다 먼저 run 상태를 DB에서 읽는다.
@@ -181,7 +186,7 @@ jennifer:
 - **R24** 「진행 중」 = 요청을 보낸 때부터 그 결과 행을 DB에 쓴 때까지. 어떤 도메인의 앞 요청이 진행 중이면 그 도메인의 이번 차례는 보내지 않고 `skipped`를 1 올린다.
 - **R25** 요청마다 결과를 한 행으로 저장한다(성공 = 본문 gzip, 실패 = `error_kind`). 2xx가 아니면 `http_status`. 본문이 JSON 객체가 아니거나 `result` 배열이 없거나 8 MiB를 넘으면 `bad_body`(넘는 순간 읽기를 멈춘다).
 - **R26** 수집의 어떤 실패도 run 상태·판정·메트릭을 바꾸지 않는다. 표본 행 쓰기가 실패하면 경고 로그(토큰·주소·본문 없음)만 남기고 다음 차례로 간다.
-- **R27** 차례마다 연결을 DB에서 다시 읽는다. 연결이 지워졌거나 `base_url`이 시작 때와 다르면 멈추고 `note` = 「수집 도중 Jennifer 연결이 바뀌어 멈췄습니다」를 쓴다. 토큰만 바뀌었으면 새 토큰으로 이어 간다. `poll_seconds`·`node_cores`·기준선의 변경은 이 run에 반영하지 않는다(시작 때 값).
+- **R27** 차례마다 연결을 DB에서 다시 읽는다. 그 `connection_id`의 행이 없거나 `base_url`이 시작 때와 다르면 멈추고 `note` = 「수집 도중 Jennifer 연결이 바뀌어 멈췄습니다」를 쓴다. 토큰만 바뀌었으면 새 토큰으로 이어 간다. `poll_seconds`·`node_cores`·기준선의 변경은 이 run에 반영하지 않는다(시작 때 값).
 - **R28** 컨트롤러가 run 도중 다시 뜨면 그 run의 수집은 이어지지 않는다(run 자체가 `failed`로 정리된다 — 지금 동작). 그 run의 `ended_ms`는 NULL로 남는다(R30이 다룬다).
 
 ## 7. 요구사항 — 조각 B1 (읽기 API와 계산)
@@ -194,7 +199,7 @@ jennifer:
 {
   "collecting": false,
   "note": null,
-  "snapshot": { "poll_seconds": 5, "node_cores": 8, "mode": "selected", "workers_local": true,
+  "snapshot": { "connection_id": 1, "connection_name": "Jennifer", "poll_seconds": 5, "node_cores": 8, "mode": "selected", "workers_local": true,
                 "baselines": { "10000": { "mem_request_mb": 2048, "mem_limit_mb": 4096 } } },
   "timing": { "polls": 720, "failed": 3, "skipped": 1,
               "elapsed_ms": { "min": 1237, "median": 1500, "max": 1855 } },
@@ -204,6 +209,7 @@ jennifer:
   "stair_bounds_ms": [0, 600000],
   "clock_note": false,
   "domains": [{
+    "connection_id": 1,
     "domain_id": 10000,
     "name": "마권서비스",
     "t_ms": [2100, 7103, 12101],
@@ -258,7 +264,8 @@ jennifer:
 - **R46** 절 머리에 시각 정보 한 줄: 「값의 시각 = handicap이 받은 시각 · 수집 주기 N초 · 요청 걸린 시간 중앙 X ms(최소 A ~ 최대 B) · 실패 F회 · 건너뜀 S회」(`elapsed_ms`가 `null`이면 그 자리는 「요청 걸린 시간 –」)와 도메인별 「지연 추정 L초」 또는 「지연 추정 불가」(+ R44). `note`가 있으면 안내 상자로 보인다.
 - **R47** 맨 위에 handicap의 초당 요청 수 그래프(`load`)를 둔다. 계단 run이면 `stair_bounds_ms`로 단 경계와 「n단」 표시를 넣는다(도메인 그래프의 단 경계선도 같은 값).
 - **R48** 절 안의 모든 그래프는 가로축이 `[0, end_ms]`로 같다(맨 위 handicap 그래프 포함). 범위 밖의 점(run이 끝난 뒤의 마지막 차례)은 그리지 않되, 범위 안 마지막 점에서 그 점으로 가는 선은 오른쪽 끝에서 잘려 보인다.
-- **R49** 도메인마다 카드 하나: 제목(도메인 이름·id·pod 수), 요약 숫자(최고 TPS 합계·pod 최고 CPU·pod 최고 힙), 켜진 지표의 작은 그래프들, 범례. 합계 지표는 합계 선 하나, pod별 지표는 평균선 + 최소~최대 띠.
+- **R49** 도메인마다 카드 하나: 제목(도메인 이름·id·pod 수), 요약 숫자(최고 TPS 합계·pod 최고 CPU·pod 최고 힙), 켜진 지표의 작은 그래프들, 범례. 합계 지표는 합계 선 하나, pod별 지표는 평균선 + 최소~최대 띠. **점과 점은 값을 넘어 튀지 않는 부드러운 곡선으로 잇는다** — x에 대한 단조 3차 보간(Fritsch–Carlson, d3 `curveMonotoneX`와 같은 식. `TimeSeriesChart`·`LatencyTimeSeriesChart`의 Recharts `type="monotone"`과 같은 모양). 절 안의 모든 선에 적용한다: 합계 선·평균선·띠의 위아래 가장자리·pod 선·맨 위 handicap 그래프·pod 표의 작은 선. 계단 모양으로 그리지 않는다. 선이 끊기는 것은 `null` 자리뿐이다(R33).
+- **R45a** 값이 바뀐 간격(화면 계산, 순수 함수): 도메인·지표마다, 모든 pod에서 「값이 둘 다 있는 연속 두 자리」 쌍을 모아 값이 달라진 쌍의 수 C와 쌍들의 시간 간격 합 T를 센다. 쌍이 없으면 표시하지 않는다. C가 0이면 「이 run에서 바뀌지 않음」. 달라진 쌍의 비율이 0.9 이상이면 「수집할 때마다 바뀜」. 그 밖에는 「N초마다 바뀜」(N = `Math.round(T ÷ C ÷ 1000)`, T는 ms). 그래프 제목 옆에 적는다(자리는 §9 목업). 값이 실제로 그대로였던 것과 Jennifer가 갱신하지 않은 것은 구분하지 못하므로 「갱신 간격」이라고 적지 않는다.
 - **R50** 조작 줄(B1 몫): 보일 지표(TPS·CPU·힙·메모리·응답 시간·동시 사용자 — 처음엔 앞 넷) · 마우스를 올렸을 때 값(올린 그래프만 / 모든 그래프에 상자로 / 모든 그래프 아래 한 줄로). 마우스를 올리면 절 안의 모든 그래프에 같은 시각의 세로선이 생기고, 맨 위 줄에 그 시각·단·보낸 요청 수가 적힌다.
 - **R51** 그래프는 목업처럼 직접 그리는 SVG로 만든다(Recharts를 쓰지 않는다). 이유: 그래프 수십 개에 같은 세로선과 값 표시 세 방식을 맞춰야 하고, 띠 그래프와 그래프 간 세로선 맞춤이 지금 UI에 없다. 직접 그리는 SVG 선례는 `ui/src/components/run/LoadShapePreview.tsx`와 `ui/src/print/`.
 - **R52** 조작 줄의 선택은 브라우저 저장소 키 하나(`handicap:report:jennifer-view:v1`, JSON)에 기억한다. 문구는 모두 `ko.ts`의 새 `jennifer` 묶음을 거친다.
@@ -280,7 +287,7 @@ jennifer:
 
 1. (조각 A) 설정 화면의 「Jennifer 연동」 칸(R8).
 2. (조각 A) 실행 창·예약 폼의 「Jennifer 지표 수집」 칸, 기준선 입력 줄, 연결 없음 안내(R9–R12).
-3. (조각 B1) 리포트 목업 고치기: 머리말을 시각 정보 줄로(R46 — 「갱신 간격」 문구 빼기), `note` 상자, 끊긴 구간, 리포트 안에서 절이 놓일 자리(R45).
+3. (조각 B1) 리포트 목업 고치기: 선을 곡선으로(R49), 머리말을 시각 정보 줄로(R46 — 「갱신 간격 1초」 문구를 빼고 지표별 「값이 바뀐 간격」(R45a)을 그래프 제목 옆에), `note` 상자, 끊긴 구간, 리포트 안에서 절이 놓일 자리(R45).
 4. (조각 B2) 리포트 목업에 기준선(R56)·밀리코어 표기(R41) 더하기.
 
 ## 10. 확인 대기·내 판단
@@ -290,9 +297,15 @@ jennifer:
 - 수집이 Jennifer 서버에 주는 부담(사용자 질문 2026-11-28): 도메인 하나를 2.5초 간격으로 30번 부른 측정에서는 걸린 시간이 늘지 않았으나, 도메인 여러 개를 동시에 부르는 경우는 재지 않았다. 대비 = 주기 조절(5–60초)·건너뛰기(R24)·리포트의 걸린 시간과 건너뜀(R46). 첫 실제 시험에서 그 숫자를 본다.
 - 밀리코어 환산(§3 추정)을 부하 중 값과 Cocktail 값으로 맞대어 보기. 확인 전에는 R41 문구에 「추정」을 붙인다.
 
+**사용자가 정한 것(2026-11-28, 설계 문서를 본 뒤)**
+
+- 「값이 바뀐 간격」을 보인다(R45a). 그래프는 계단이 아니라 곡선으로 잇는다(R49).
+- Jennifer 서버가 2대인 시스템은 「기본은 합쳐서, 세부는 따로」 — 지금은 1대 기준으로 만들고 저장 모양만 준비한다(§2·§5). 여러 시스템의 부하를 동시에 재는 일은 없다고 본다.
+
 **내가 정한 것(사용자가 정하지 않은 것 — 틀리면 바꾼다)**
 
-- Jennifer 서버는 하나만 등록한다.
+- 여러 대 준비는 저장 모양까지만: 연결 표의 `id`·`name`, 실행 설정의 `targets[]`, 표본 표의 `connection_id`. REST 경로는 지금 단수(`/api/jennifer/connection`)로 두고 여러 대를 만들 때 바꾼다.
+
 - 기준선은 연결 설정에 도메인별로 기억하고, 실행 창에서 「실행」을 누를 때 저장하며(R11), 수집이 시작한 때의 값을 그 run에 남긴다(§5.3).
 - 「다음 실행 때 채워져 나온다」는 브라우저 저장소로 한다(R14). 다른 PC·브라우저에서는 채워지지 않는다.
 - 연결이 없는데 `profile.jennifer`가 있는 run은 막지 않고 수집만 건너뛰며, 실행 창과 리포트에 그 사실을 알린다(R12·R17).
@@ -302,7 +315,6 @@ jennifer:
 - 시스템 프록시를 쓰지 않는다(R7). 사내 Jennifer에 프록시를 거쳐야만 닿는 환경이면 동작하지 않는다.
 - 저장은 응답 원문을 gzip으로(§5.3) — 화면이 쓰는 여덟 값만 API가 꺼낸다(R34).
 - 그래프는 직접 그리는 SVG(R51).
-- 갱신 간격 재기를 뺐다(§2).
 - 조각을 셋으로 나눴다(§4).
 
 **알려 둘 위험**
