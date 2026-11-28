@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-REVIEW-GATE: 고쳐 쓰는 중 — 다시 검토받기 전
+REVIEW-GATE: APPROVED
 
-(처음 판은 spec-plan-reviewer 4회 뒤 clean APPROVE, 2026-11-28. **그 뒤 구현 중 고침(같은 날)**: 사용자가 「큰 서비스는 pod가 1,000개를 넘는다」고 알려 「안 A — 도메인 값은 컨트롤러가 계산」으로 정했다(spec R29 정정). Task 1·2·3·9는 처음 판대로 구현·리뷰가 끝났고(`2b9e6eb3`..`0aa8a945`), **Task 10을 더하고 Task 4·5·6·8과 Global Constraints·Review Focus·라이브 표를 고쳤다**. 실행 순서 = 10 → 4 → 5 → 6 → 7 → 8. 고친 판은 다시 검토받은 뒤에만 승인 표지를 단다.)
+(고친 판 — spec-plan-reviewer 5회, 4회 APPROVE-WITH-FIXES 뒤 clean APPROVE, 2026-11-28. 처음 판은 spec-plan-reviewer 4회 뒤 clean APPROVE, 2026-11-28. **그 뒤 구현 중 고침(같은 날)**: 사용자가 「큰 서비스는 pod가 1,000개를 넘는다」고 알려 「안 A — 도메인 값은 컨트롤러가 계산」으로 정했다(spec R29 정정). Task 1·2·3·9는 처음 판대로 구현·리뷰가 끝났고(`2b9e6eb3`..`0aa8a945`), **Task 10을 더하고 Task 4·5·6·8과 Global Constraints·Review Focus·라이브 표를 고쳤다**. 실행 순서 = 10 → 4 → 5 → 6 → 7 → 8.)
 
 **Goal:** 끝난 run의 리포트에 「Jennifer 지표」 절을 더한다 — 조각 A가 저장한 응답 원문을 읽는 API(`GET /api/runs/{id}/jennifer`)와, 도메인별 TPS·CPU·힙·메모리·응답 시간·동시 사용자 그래프(합계 선 / pod 평균선 + 최소~최대 띠), 시각 어긋남 정보.
 
-**Architecture:** 컨트롤러는 `run_jennifer_samples`의 gzip 원문을 도메인 하나씩, 한 행씩 풀어 **그 자리의 도메인 값(합계·평균·최소·최대·가중 평균)만 계산한** 시계열 JSON을 만든다(순수 함수 모듈 `jennifer/read.rs` + 얇은 REST 처리기) — 응답 크기와 메모리가 pod 수와 무관하다. 화면은 그 값을 단위만 바꿔(CPU 밀리코어) 직접 그리는 SVG 그래프(Recharts 아님)로 그린다. 엔진·워커·proto·DB 표는 바뀌지 않는다.
+**Architecture:** 컨트롤러는 `run_jennifer_samples`의 gzip 원문을 도메인 하나씩, 한 행씩 풀어 **그 자리의 도메인 값(합계·평균·최소·최대·가중 평균)만 계산한** 시계열 JSON을 만든다(순수 함수 모듈 `jennifer/read.rs` + 얇은 REST 처리기) — 응답 크기와 컨트롤러가 쥐는 결과가 pod 수와 무관하다(읽는 동안 쥐는 것은 DB 행 최악 60개 — Task 4). 화면은 그 값을 단위만 바꿔(CPU 밀리코어) 직접 그리는 SVG 그래프(Recharts 아님)로 그린다. 엔진·워커·proto·DB 표는 바뀌지 않는다.
 
 **Tech Stack:** Rust(axum·sqlx·serde·flate2 — 모두 조각 A에서 이미 의존), TypeScript/React(Zod·React Query·직접 그리는 SVG), 가짜 서버 `scripts/fake-jennifer.py`.
 
@@ -82,6 +82,8 @@ REVIEW-GATE: 고쳐 쓰는 중 — 다시 검토받기 전
 ---
 
 ### Task 1: 저장소 읽기 함수
+
+> **끝난 task(`2b9e6eb3`) — 아래는 그때의 글이다.** `samples_for_domain`과 그 테스트는 Task 10이 한 행씩 주는 `samples_stream`으로 바꾼다. `SampleRow`·`sample_domains`·`requests_by_second`는 그대로 남는다.
 
 **Files:**
 - Modify: `crates/controller/src/store/jennifer.rs`(끝의 `count_samples` 아래, 테스트는 같은 파일 `mod tests`)
@@ -212,7 +214,7 @@ REVIEW-GATE: 고쳐 쓰는 중 — 다시 검토받기 전
   pub fn samples_stream<'a>(db: &'a Db, run_id: &'a str, connection_id: i64, domain_id: i64)
       -> impl futures::Stream<Item = sqlx::Result<SampleRow>> + 'a;
   ```
-  (`sqlx::query(..).fetch(db)`에 행 → `SampleRow` 변환을 `map`으로 붙인다. `futures`는 이미 컨트롤러 의존이다 — `grep -n '^futures' crates/controller/Cargo.toml` → `futures.workspace = true`. 새 의존을 더하지 않는다.)
+  (`sqlx::query(..).fetch(db)`에 행 → `SampleRow` 변환을 `map`으로 붙인다. 칸은 `try_get`으로 읽어 읽기 실패가 스트림의 `Err`가 되게 한다 — Task 1의 `r.get`은 실패하면 패닉한다. `futures`는 이미 컨트롤러 의존이다 — `grep -n '^futures' crates/controller/Cargo.toml` → `futures.workspace = true`. 새 의존을 더하지 않는다.)
 - Produces(`read.rs`) — 한 행씩 받는 조립기:
   ```rust
   pub struct DomainBuilder { /* t0_ms + 아래 DomainSeries의 벡터들 */ }
@@ -254,9 +256,9 @@ REVIEW-GATE: 고쳐 쓰는 중 — 다시 검토받기 전
   - `slot_response_time_none_when_no_pod_has_tps`: 모든 pod `tps` 0 → `response_time` `None`, `tps` `Some(0.0)`. `tps`가 없고 `responseTime` 999인 pod와 `tps` 2·`responseTime` 50인 pod → `Stat{50.0, 50.0, 50.0}`(`tps`가 없는 pod의 999는 빠진다).
   - `slot_bad_inputs_are_none`: gzip이 아닌 바이트 · gzip한 `not json` · `{"result":5}` · `[1]` · `[[]]` → 모두 `None`(맨 위가 배열인 본문을 받아들이지 않는다).
   - `slot_name_with_json_escape`: `"instanceName":"a\"b"`(tps 1)와 `"instanceName":"aA"`(tps 2) → `pods` 2, `tps` `Some(3.0)`.
-  - `slot_over_cap_is_none`: 풀면 `MAX_BODY_BYTES + 1`바이트인 **올바른 JSON**(`{"result":[],"pad":"aaa…"}`의 `pad` 길이로 맞춘다) → `None`. 풀면 정확히 `MAX_BODY_BYTES`바이트인 같은 모양 → `Some`(`pods` 0).
+  - `slot_over_cap_is_none`: 풀면 `MAX_BODY_BYTES + 1`바이트인 **올바른 JSON**(`{"result":[],"pad":"aaa…"}` — 빈 `pad`일 때 22바이트라 `pad`가 `a` 8,388,587개) → `None`. 풀면 정확히 `MAX_BODY_BYTES`(8,388,608)바이트인 같은 모양(`a` 8,388,586개) → `Some`(`pods` 0). 테스트는 만든 본문의 길이도 단언한다.
   - `samples_stream_orders_by_seq_and_keeps_failures`(`store/jennifer.rs` — 옛 `samples_for_domain` 테스트와 같은 픽스처·단언, 스트림을 끝까지 모아서).
-  - `builder_matches_build_domain`: `build_series_with_failures`의 행을 `DomainBuilder`에 하나씩 `push`한 결과 == `build_domain`의 결과.
+  - (`DomainBuilder`는 따로 테스트하지 않는다 — `build_domain`이 `push`·`finish`를 부르는 얇은 함수라 위 `build_*` 테스트가 조립기를 지나간다.)
   - `slot_non_numeric_and_missing_are_skipped`: pod A `{"tps":"NaN","procCPU":null}`(`heapUsed` 없음), pod B `{tps 2, procCPU 0.5, heapUsed 1000}` → `pods` 2, `tps` `Some(2.0)`, `proc_cpu` `Stat{0.5,0.5,0.5}`, `heap_used` `Stat{1000.0,1000.0,1000.0}`.
   - `slot_duplicate_name_counts_once`: 같은 `instanceName` 둘(tps 1.0, 2.0) → `pods` 1, `tps` `Some(1.0)`.
   - `slot_drops_items_without_string_name`: `instanceName`이 숫자인 항목(tps 9)과 정상 항목(tps 1) → `pods` 1, `tps` `Some(1.0)`.
@@ -268,7 +270,7 @@ REVIEW-GATE: 고쳐 쓰는 중 — 다시 검토받기 전
   - `build_empty_rows`: 빈 입력 → 모든 배열 빈 것, `pod_count` 0.
   - `tps_sum_skips_null_slots`: 위 시계열 → `[(0, 3.0), (2, 4.0)]`.
   - `metrics_serialize_names_in_order`: `DomainMetrics`를 `serde_json::to_string` → 글자가 정확히 `{"tps":{"sum":[]},"concurrent_user":{"sum":[]},"proc_cpu":{"mean":[],"lo":[],"hi":[]},"heap_used":{"mean":[],"lo":[],"hi":[]},"proc_memory":{"mean":[],"lo":[],"hi":[]},"response_time":{"mean":[],"lo":[],"hi":[]}}`.
-- [ ] **Step 2:** `cargo nextest run -p handicap-controller jennifer::read` → 컴파일 실패(새 타입 없음).
+- [ ] **Step 2:** `cargo nextest run -p handicap-controller jennifer::read samples_stream` → 컴파일 실패(새 타입·함수 없음). Step 4도 같은 필터(`store::jennifer`의 스트림 테스트가 같이 돈다).
 - [ ] **Step 3:** 구현 + 옛 pod 타입·함수·테스트 삭제. 한 행의 JSON은 필요한 칸만 읽는다 — `serde_json::Value` 나무 전체를 만들어도 되지만, pod 1,000개 × 720행을 읽는 경로라 필요한 일곱 칸(`instanceName` + 여섯 값)만 읽는 쪽이 낫다(어느 쪽이든 위 규칙 테스트가 동작을 고정한다. 고른 방식을 보고서에 적는다).
 - [ ] **Step 4:** PASS(Task 3의 테스트 포함 — `jennifer::read` 전체) + `cargo clippy -p handicap-controller --all-targets -- -D warnings`. `grep -rn 'MAX_PODS_PER_DOMAIN\|PodSeries\|PodMetricSeries\|PodValues\|PodAcc\|decode_body\|first_index\|samples_for_domain' crates/controller/` → 0건(바꾸기 전에는 같은 명령이 1건 이상 — 먼저 돌려 수를 보고서에 적는다).
 - [ ] **Step 5: 되돌려 확인** — ① 이름 중복 검사를 빼면 `slot_duplicate_name_counts_once`가 RED ② `response_time`에서 `tps > 0` 조건을 빼면 `slot_values_exact`가 RED(C의 999가 `hi`가 된다) ③ 실패 자리를 건너뛰게(배열에 넣지 않게) 바꾸면 `build_series_with_failures`가 RED → 모두 원복.
@@ -294,7 +296,12 @@ REVIEW-GATE: 고쳐 쓰는 중 — 다시 검토받기 전
 - `domains_json`을 못 읽으면 500이 아니라 모든 `name`을 `null`로 낸다(이름은 꾸밈이다).
 - `load` = `requests_by_second` → `t_ms[i] = ts_second × 1000 − t0_ms`, `rps[i] = 요청 수`.
 - `stair_bounds_ms`: `profile.stair`가 있고 `worker_starts`가 비지 않으면 `i = 0..targets.len()`마다 `min(started_at_ms) − t0_ms + i × (ramp_seconds + hold_seconds) × 1000`(`stair.rs` `measure_window`와 같은 단 길이). 아니면 `[]`.
-- `domains`: `sample_domains` 순서대로 도메인 하나씩 — `samples_stream`(Task 10)이 주는 행을 **용량 8짜리 `tokio::sync::mpsc` 채널**로 **`tokio::task::spawn_blocking`** 안의 `DomainBuilder`에 넘긴다(받는 쪽은 `blocking_recv`로 한 행씩 `push`, 채널이 닫히면 `finish`). 행을 한꺼번에 읽지 않고(R37), 풀기·읽기가 비동기 실행기를 막지 않는다. 스트림이 오류를 내면 채널을 닫고 500. `name` = `domains_json`에서 그 `domain_id`의 이름(없으면 `null`). 도메인 객체의 칸 = `connection_id`·`domain_id`·`name`·`t_ms`·`ok`·`lag_seconds`·`pod_count`·`metrics`(spec R29 — `pods` 배열은 없다). `lag_seconds` = `lag_seconds(load를 초로 — (ts_second×1000 − t0_ms).div_euclid(1000), tps_sum의 자리 → t_ms.div_euclid(1000))`.
+- `domains`: `sample_domains` 순서대로 도메인 하나씩 — `samples_stream`(Task 10)이 주는 행을 **용량 8짜리 `tokio::sync::mpsc` 채널**로 **`tokio::task::spawn_blocking`** 안의 `DomainBuilder`에 넘긴다(받는 쪽은 `blocking_recv`로 한 행씩 `push`, 채널이 닫히면 `finish`). 행을 한꺼번에 읽지 않고(R37), 풀기·읽기가 비동기 실행기를 막지 않는다. 배선 순서(어기면 교착·패닉):
+  - 스트림을 다 읽었거나 멈췄으면 **`drop(tx)`를 먼저** 하고 그 뒤에 `spawn_blocking` 핸들을 `await`한다(핸들을 먼저 기다리면 받는 쪽이 `blocking_recv`에서 영영 기다린다).
+  - `tx.send(row).await`가 `Err`면(받는 쪽이 끝났다) 읽기를 멈추고 핸들을 `await`한다. 핸들의 `JoinError`는 `unwrap`하지 않고 500으로 낸다.
+  - 스트림이 `Err`를 내면 `drop(tx)` 뒤 500(받는 쪽은 채널이 닫혀 스스로 끝난다 — 버리는 일은 8행 이하).
+  - 동시에 살아 있는 행은 최악 60개: 채널 8 + 보내려고 쥔 1 + 처리 중 1 + sqlx-sqlite 드라이버 버퍼 50(`row_channel_size` 기본값). 행 하나의 크기는 pod 수에 비례하지만 행이 쌓이지는 않는다.
+- 도메인 객체: `name` = `domains_json`에서 그 `domain_id`의 이름(없으면 `null`). 도메인 객체의 칸 = `connection_id`·`domain_id`·`name`·`t_ms`·`ok`·`lag_seconds`·`pod_count`·`metrics`(spec R29 — `pods` 배열은 없다). `lag_seconds` = `lag_seconds(load를 초로 — (ts_second×1000 − t0_ms).div_euclid(1000), tps_sum의 자리 → t_ms.div_euclid(1000))`.
 - `timing` = 모든 도메인을 합쳐 `polls` = 자리 수 합, `failed` = `ok`가 거짓인 자리 수(DB의 `ok = 0` 행 + 원문을 못 읽은 행 — R36이 그 자리를 실패로 낸다. 못 읽은 행의 걸린 시간은 `elapsed_ms`에 넣지 않는다), `skipped` = `run_jennifer.skipped`, `elapsed_ms` = 모든 도메인의 `sent_recv_ok`를 합친 `elapsed`.
 - `clock_note` = `!snapshot.workers_local`. `collecting` = Task 3 `collecting`(run 끝난 상태 = `completed`·`failed`·`aborted`).
 
@@ -306,6 +313,7 @@ REVIEW-GATE: 고쳐 쓰는 중 — 다시 검토받기 전
   - `never_started_run`: 스냅샷은 있고 `started_at` NULL → `t0_ms`·`end_ms`·`load` null, `timing` == `{"polls":0,"failed":0,"skipped":0,"elapsed_ms":null}`, `domains` == `[]`.
   - `normal_run_series`: `started_at` 1_000_000, `ended_at` 1_020_000, 도메인 10000(이름 「로그인」)에 자리 0(sent 1_001_000, recv 1_002_100, pod `auth-api-a` tps 0.2)·자리 1(실패, sent 1_006_000, recv 1_007_103)·자리 2(sent 1_011_000, recv 1_012_500, 같은 pod tps 0.4), `run_metrics` ts 1000(count 120)·1001(count 131) → `t0_ms` 1_000_000, `end_ms` 20_000, `load` == `{"t_ms":[0,1000],"rps":[120,131]}`, 도메인 `t_ms` `[2100,7103,12500]`·`ok` `[true,false,true]`·`name` 「로그인」·`lag_seconds` null(점 12개 미만), `pod_count` 1, `metrics.tps.sum` `[0.2,null,0.4]`, `metrics.proc_cpu` == `{"mean":[null,null,null],"lo":[null,null,null],"hi":[null,null,null]}`(픽스처 pod에 `procCPU`가 없다), 도메인 객체에 `pods` 키가 없다, `timing` == `{"polls":3,"failed":1,"skipped":0,"elapsed_ms":{"min":1100,"median":1100,"max":1500}}`, `clock_note` == `!workers_local`, `collecting` false(`finish_run` 호출). 응답 글자(`send_raw`)에 `token`·`base_url`·`http://`·`auth-api-a`(pod 이름)가 없다.
   - `many_rows_stream_through`: 한 도메인에 표본 40행(채널 용량 8의 다섯 배 — 각 행 pod 하나 tps = 자리 번호) → `t_ms` 길이 40, `metrics.tps.sum[i]` == i(순서가 섞이거나 빠지지 않는다).
+  - `unreadable_row_is_500`: 표본 한 행의 `sent_ms`에 글자 값을 넣는다(`sqlx::query("UPDATE run_jennifer_samples SET sent_ms = 'x' WHERE …")` — 표가 STRICT가 아니라 들어간다) → 500. 요청을 `tokio::time::timeout(Duration::from_secs(10), …)`으로 감싸 제때 돌아옴을 단언한다(처리기가 교착하면 테스트가 영영 멈추는 대신 실패한다 — 이 repo에는 nextest 시간 제한 설정이 없다). `many_rows_stream_through`도 같은 제한으로 감싼다.
   - `corrupt_row_is_failed_slot`: ok 행의 `body_gz`가 `b"junk"` → 그 자리 `ok` false, `timing.failed` 1, 나머지 자리 정상(R36).
   - `domain_without_name_is_null`: `set_domains` 안 함 → `name` null.
   - `stair_bounds`: `started_at` 1_000_000, `profile.stair` = targets `[100,200,300]`·hold 60·ramp 5·discard 10, `run_worker_starts`에 started_at_ms 1_000_500·1_000_800(`store::open_loop::insert_worker_start`) → `stair_bounds_ms` == `[500, 65_500, 130_500]`. 계단이 아닌 run → `[]`. 계단인데 `run_worker_starts` 행이 없음 → `[]`.
@@ -313,7 +321,7 @@ REVIEW-GATE: 고쳐 쓰는 중 — 다시 검토받기 전
 - [ ] **Step 2:** `cargo nextest run -p handicap-controller --test jennifer_read_test` → 404(경로 없음)로 실패.
 - [ ] **Step 3:** 처리기·응답 구조체(`#[derive(Serialize)]`, `Option` 칸에 `skip_serializing_if` 없음)·경로 구현.
 - [ ] **Step 4:** PASS. `cargo build --workspace` + clippy + `cargo nextest run -p handicap-controller`(전체).
-- [ ] **Step 5: 되돌려 확인** — `stair_bounds`의 `min`을 `max`로 바꿔 RED(`[800, …]`) 확인 → 원복. `corrupt_row_is_failed_slot`의 `decode_slot` 실패 처리를 「자리를 건너뜀」으로 바꿔 RED 확인 → 원복.
+- [ ] **Step 5: 되돌려 확인** — `stair_bounds`의 `min`을 `max`로 바꿔 RED(`[800, …]`) 확인 → 원복. `corrupt_row_is_failed_slot`의 `decode_slot` 실패 처리를 「자리를 건너뜀」으로 바꿔 RED 확인 → 원복. 핸들을 `await`하는 동안 `tx`가 살아 있게 바꾼다(`drop(tx)`를 `await` 뒤로 옮기거나 `await` 직전에 `let _hold = tx.clone();`) → **이 테스트 하나만** 돌려 10초 제한으로 RED인지 확인: `cargo nextest run -p handicap-controller --test jennifer_read_test many_rows_stream_through` → 원복. (이 변이에서는 도메인을 읽는 다른 테스트가 모두 멈춘다 — 파일 전체를 돌리지 않는다.)
 - [ ] **Step 6: Commit** `feat(controller): GET /api/runs/{id}/jennifer — 수집한 Jennifer 지표 읽기`
 
 ### Task 5: UI — 응답 스키마·불러오기
@@ -559,7 +567,7 @@ US5 라이브(「가짜 서버가 `tps`를 실제 받은 요청보다 K초 늦�
 
 ## 구현 뒤 (orchestrator)
 
-**최종 리뷰**: `handicap-reviewer`(와이어 1:1 — Rust 응답 구조체 ↔ `RunJenniferSchema`, R29–R52 추적). **`security-reviewer`도 돌린다** — 저장된 원문(DB)이 새 API 응답으로 나간다(값이 새 sink로 옮겨짐, `docs/dev/working-rules.md` §3). 초점: 응답에 토큰·주소가 없는가, 깨진·거대한 `body_gz`가 처리기를 죽이거나 메모리를 터뜨리지 않는가(읽을 때도 `gunzip_capped`로 8 MiB 상한 — Task 2. pod 수가 아주 많은 응답에서 메모리가 자리 수에만 비례하는가 — Task 10), 응답에 pod 이름이 없는가.
+**최종 리뷰**: `handicap-reviewer`(와이어 1:1 — Rust 응답 구조체 ↔ `RunJenniferSchema`, R29–R52 추적). **`security-reviewer`도 돌린다** — 저장된 원문(DB)이 새 API 응답으로 나간다(값이 새 sink로 옮겨짐, `docs/dev/working-rules.md` §3). 초점: 응답에 토큰·주소가 없는가, 깨진·거대한 `body_gz`가 처리기를 죽이거나 메모리를 터뜨리지 않는가(읽을 때도 `gunzip_capped`로 8 MiB 상한 — Task 2. pod 수가 아주 많은 도메인에서 행을 한꺼번에 읽지 않고(최악 60행) 남는 결과가 자리 수에만 비례하는가 — Task 10·Task 4), 응답에 pod 이름이 없는가.
 
 **라이브 검증**(`/live-verify`, 워크트리 자체 바이너리, 가짜 서버):
 
@@ -569,7 +577,7 @@ US5 라이브(「가짜 서버가 `tps`를 실제 받은 요청보다 K초 늦�
 | US5 | `--delay-ms 1500 --fail-every 7 --tps-lag 8` 계단 run | 시각 정보 줄의 숫자 = DB에서 센 값(`SELECT COUNT(*), SUM(ok = 0) FROM run_jennifer_samples WHERE run_id = ?`, `run_jennifer.skipped`, `recv_ms − sent_ms`의 최소·중앙·최대) · 지연 추정 3초 이상 13초 이하 · 실패 자리에서 선이 끊긴다(스크린샷) |
 | R45 | 연결 없이 `profile.jennifer`만 든 run · Jennifer 수집 안 한 run | 앞은 제목 + 안내 상자만, 뒤는 절 없음(리포트가 이 조각 전과 같다) |
 | R57 | 가짜 서버 `--domains 12 --pod-counts 24,16,12,10,8,8,6,6,4,2,2,2 --long-pod-names`(합 100)로 짧은 run을 돌린 뒤 컨트롤러를 내리고 `scripts/seed-jennifer-run.py`로 720자리를 넣는다(같은 옵션) → 컨트롤러를 다시 띄워 리포트 · 창 폭 390·768·1280 | 가로 스크롤 없음 · 글자 겹침·잘림 없음(rect 교차·`scrollWidth > clientWidth` 실측) · 절을 펼친 뒤 처음 그려질 때까지 2,000 ms 이하(`performance.now()`로 응답 받은 뒤부터) · 마우스를 올려 움직일 때 끊기지 않는다 |
-| R57 큰 도메인 | 가짜 서버 `--domains 1 --pod-counts 1000 --long-pod-names`로 짧은 run → 컨트롤러를 내리고 `scripts/seed-jennifer-run.py --domains 1 --pod-counts 1000 --long-pod-names --slots 720` → **`cargo build --release -p handicap-controller -p handicap-worker`로 만든 `./target/release/controller`**를 다시 띄워, 부르기 직전 `ps -o rss= -p <pid>` → `curl -s -o <파일> -w '%{time_total} %{size_download}\n' …/api/runs/<id>/jennifer` → 직후 `ps -o rss= -p <pid>`, 그리고 리포트(창 폭 1280) | `domains[0]`의 키가 정확히 `connection_id`·`domain_id`·`name`·`t_ms`·`ok`·`lag_seconds`·`pod_count`·`metrics` · `pod_count` == 1000 · `metrics` 아래 배열 14개의 길이가 모두 720 · `grep -c 'app-' <파일>` == 0(가짜 서버의 긴 pod 이름 머리글자 — 응답에 pod 이름이 없다) · 절이 2,000 ms 이하로 그려진다 · `time_total`을 build-log에 적는다(10초를 넘으면 roadmap §B에 후속) · RSS가 는 양(직후 − 직전) ≤ 32 MiB(행을 한꺼번에 읽으면 압축 원문 52,816,551 B만으로 넘는다) |
+| R57 큰 도메인 | 가짜 서버 `--domains 1 --pod-counts 1000 --long-pod-names`로 짧은 run → 컨트롤러를 내리고 `scripts/seed-jennifer-run.py --domains 1 --pod-counts 1000 --long-pod-names --slots 720` → **`cargo build --release -p handicap-controller -p handicap-worker`로 만든 `./target/release/controller`**를 다시 띄워, **리포트 화면을 열기 전에**: 부르기 직전 `ps -o rss= -p <pid>`(단위 KiB) → `curl -s -o <파일> -w '%{time_total} %{size_download}\n' …/api/runs/<id>/jennifer`를 돌리는 동안 50 ms마다 `ps -o rss= -p <pid>`를 찍어 최댓값을 얻는다(스크립트 파일로 — curl을 백그라운드로 띄우고 그 PID가 살아 있는 동안 도는 루프). 그 뒤 리포트(창 폭 1280) | `domains[0]`의 키가 정확히 `connection_id`·`domain_id`·`name`·`t_ms`·`ok`·`lag_seconds`·`pod_count`·`metrics` · `pod_count` == 1000 · `metrics` 아래 배열 14개의 길이가 모두 720 · `grep -c 'app-' <파일>` == 0(가짜 서버의 긴 pod 이름 머리글자 — 응답에 pod 이름이 없다) · 절이 2,000 ms 이하로 그려진다 · `time_total`을 build-log에 적는다(10초를 넘으면 roadmap §B에 후속) · RSS가 는 양(호출 중 최댓값 − 직전) ≤ 32,768 KiB(행을 한꺼번에 읽으면 압축 원문 52,816,551 B만으로 넘는다) |
 | S-D | 실제 응답을 파일로 받아 `RunJenniferSchema.safeParse` | 성공 |
 
 리포트 진입 화면은 `RunDetailPage` 하나다(`grep -rn 'ReportView' ui/src --include='*.tsx' -l`에서 테스트를 뺀 결과: `ReportView.tsx`·`VerdictPanel.tsx`(타입만)·`RunDetailPage.tsx`).
@@ -592,3 +600,7 @@ US5 라이브(「가짜 서버가 `tps`를 실제 받은 요청보다 K초 늦�
 | 리포트에서 활성 VU 그래프 다음이 `WorkerBreakdownTable` | `grep -n 'ActiveVuChart\|WorkerBreakdownTable' ui/src/components/report/ReportView.tsx` |
 | 페이지 바탕 `bg-slate-50` | `grep -n '<body' ui/index.html` |
 | 가짜 서버의 지금 옵션 | `grep -n 'add_argument' scripts/fake-jennifer.py` |
+| 가짜 서버 pod 1,000개 · 720자리 한 도메인: 압축 원문 합 52,816,551 B, 풀면 256,500,803 B | 스크래치 Python — `scripts/fake-jennifer.py`를 `importlib`로 읽어 `build_parser().parse_args(["--domains","1","--pod-counts","1000","--long-pod-names"])`로 `State`(시계 주입)를 만들고, `seq = 0..720`마다 시계를 `seq × 5`초로 두고 `json.dumps({"result": state.instances(BASE_DOMAIN_ID)}, ensure_ascii=False)`의 UTF-8 길이와 `gzip.compress(.., 6)` 길이를 더한다(`scripts/seed-jennifer-run.py`가 본문을 만드는 방식과 같다). 2026-11-28에 두 번 돌려 같은 값 |
+| sqlx-sqlite의 행 버퍼 기본 50 | `grep -n 'row_channel_size' ~/.cargo/registry/src/*/sqlx-sqlite-0.8.6/src/options/mod.rs` → `row_channel_size: 50` |
+| `futures`가 컨트롤러 의존에 있다 | `grep -n '^futures' crates/controller/Cargo.toml` |
+| `samples_for_domain`을 부르는 곳이 정의·테스트뿐 | `grep -rn 'samples_for_domain' crates/` |
