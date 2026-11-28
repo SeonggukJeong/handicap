@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-REVIEW-GATE: APPROVED
+REVIEW-GATE: 고쳐 쓰는 중 — 다시 검토받기 전
 
-(spec-plan-reviewer 4회 — 3회 APPROVE-WITH-FIXES 뒤 clean APPROVE, 2026-11-28. 구현자가 알아 둘 것: Task 9 테스트 ⑧에서 손으로 넣는 `run_jennifer` 행은 `started_ms`가 NOT NULL이다.)
+(처음 판은 spec-plan-reviewer 4회 뒤 clean APPROVE, 2026-11-28. **그 뒤 구현 중 고침(같은 날)**: 사용자가 「큰 서비스는 pod가 1,000개를 넘는다」고 알려 「안 A — 도메인 값은 컨트롤러가 계산」으로 정했다(spec R29 정정). Task 1·2·3·9는 처음 판대로 구현·리뷰가 끝났고(`2b9e6eb3`..`0aa8a945`), **Task 10을 더하고 Task 4·5·6·8과 Global Constraints·Review Focus·라이브 표를 고쳤다**. 실행 순서 = 10 → 4 → 5 → 6 → 7 → 8. 고친 판은 다시 검토받은 뒤에만 승인 표지를 단다.)
 
 **Goal:** 끝난 run의 리포트에 「Jennifer 지표」 절을 더한다 — 조각 A가 저장한 응답 원문을 읽는 API(`GET /api/runs/{id}/jennifer`)와, 도메인별 TPS·CPU·힙·메모리·응답 시간·동시 사용자 그래프(합계 선 / pod 평균선 + 최소~최대 띠), 시각 어긋남 정보.
 
-**Architecture:** 컨트롤러는 `run_jennifer_samples`의 gzip 원문을 도메인 하나씩 풀어 여덟 값만 꺼낸 시계열 JSON을 만든다(순수 함수 모듈 `jennifer/read.rs` + 얇은 REST 처리기). 화면은 그 JSON에서 도메인 값(합계·평균·최소·최대·가중 평균)을 순수 함수로 계산하고, 직접 그리는 SVG 그래프(Recharts 아님)로 그린다. 엔진·워커·proto·DB 표는 바뀌지 않는다.
+**Architecture:** 컨트롤러는 `run_jennifer_samples`의 gzip 원문을 도메인 하나씩, 한 행씩 풀어 **그 자리의 도메인 값(합계·평균·최소·최대·가중 평균)만 계산한** 시계열 JSON을 만든다(순수 함수 모듈 `jennifer/read.rs` + 얇은 REST 처리기) — 응답 크기와 메모리가 pod 수와 무관하다. 화면은 그 값을 단위만 바꿔(CPU 밀리코어) 직접 그리는 SVG 그래프(Recharts 아님)로 그린다. 엔진·워커·proto·DB 표는 바뀌지 않는다.
 
 **Tech Stack:** Rust(axum·sqlx·serde·flate2 — 모두 조각 A에서 이미 의존), TypeScript/React(Zod·React Query·직접 그리는 SVG), 가짜 서버 `scripts/fake-jennifer.py`.
 
@@ -23,7 +23,8 @@ REVIEW-GATE: APPROVED
 - 화면 문구는 모두 `ui/src/i18n/ko.ts`의 `jennifer.report` 묶음을 거친다(aria-label 포함). 문구는 아래 「화면 문구」 표 그대로(byte-exact).
 - 그래프는 직접 그리는 SVG. Recharts를 쓰지 않는다(R51).
 - 선은 x에 대한 단조 3차 보간(Fritsch–Carlson). 선이 끊기는 것은 `null` 자리뿐(R49).
-- B2 몫은 만들지 않는다: 「튀는 pod 표시」·「기준」 조작, pod 표, pod 선, 기준선(R53–R56). 목업의 조작 줄 첫 줄과 `<details>` pod 표는 B1 화면에 없다.
+- pod 수에 상한을 두지 않는다. 읽기 경로는 pod별 값을 자리를 넘겨 쥐지 않는다(R37) — 응답에 pod 이름·pod별 시계열이 없다.
+- B2 몫은 만들지 않는다: 「튀는 pod 표시」·「기준」 조작, pod 표, pod 선, 기준선(R53–R56), pod용 읽기 API. 목업의 조작 줄 첫 줄과 `<details>` pod 표는 B1 화면에 없다.
 - 공개 리포: 픽스처에는 가짜 도메인·pod 이름만(`auth-api-…`, 「로그인」 등 목업·`scripts/fake-jennifer.py`의 이름).
 - 놀라운 동작을 변호하는 주석 금지(`docs/dev/working-rules.md` §7). 사실(불변식·순서)만 적는다.
 - Rust는 clippy `-D warnings` 깨끗하게. UI 커밋 전 `pnpm lint && pnpm test && pnpm build`.
@@ -71,11 +72,12 @@ REVIEW-GATE: APPROVED
 
 ## Review Focus
 
-1. **한 응답에 같은 `instanceName`이 둘** — 첫 번째만 쓴다(값이 덮이거나 배열 길이가 어긋나지 않는다) → Task 2 테스트.
-2. **숫자가 아닌 값·없는 칸**(`"tps": "NaN"`, `null`, 칸 없음) — 그 자리만 `null`, 응답 전체는 성공 → Task 2 테스트.
-3. **`started_at`보다 이른 표본·음수 `t_ms`**(시계가 뒤로 간 경우) — 패닉 없이 그대로 내고 화면은 `[0, end_ms]` 밖을 그리지 않는다 → Task 2(`build_negative_t_ms_is_kept`)·Task 7(`negative and beyond-end points`) 테스트.
-4. **모든 pod의 `tps`가 0인 자리의 응답 시간** — 0으로 나누지 않고 값 없음(선 끊김) → Task 6 테스트.
+1. **한 응답에 같은 `instanceName`이 둘** — 첫 번째만 쓴다(합계·pod 수에 두 번 세지 않는다) → Task 10 테스트.
+2. **숫자가 아닌 값·없는 칸**(`"tps": "NaN"`, `null`, 칸 없음) — 그 pod의 그 값만 빼고 계산, 응답 전체는 성공 → Task 10 테스트.
+3. **`started_at`보다 이른 표본·음수 `t_ms`**(시계가 뒤로 간 경우) — 패닉 없이 그대로 내고 화면은 `[0, end_ms]` 밖을 그리지 않는다 → Task 10(`build_negative_t_ms_is_kept`)·Task 7(`negative and beyond-end points`) 테스트.
+4. **모든 pod의 `tps`가 0인 자리의 응답 시간** — 0으로 나누지 않고 값 없음(선 끊김) → Task 10 테스트.
 5. **성공한 자리가 하나뿐인 도메인**(선분을 만들 점이 1개) — 그래프가 NaN 없이 점 하나로 그려진다 → Task 6·7 테스트.
+6. **pod가 1,000개인 응답** — 상한에 걸리지 않고, 그 자리의 배열 원소는 pod 10개일 때와 같이 하나다 → Task 10 테스트·라이브 R57.
 
 ---
 
@@ -110,6 +112,8 @@ REVIEW-GATE: APPROVED
 - [ ] **Step 5: Commit** `feat(controller): Jennifer 표본·초별 요청 수 읽기 함수`
 
 ### Task 2: 원문 풀기와 도메인 시계열 (순수 함수)
+
+> **끝난 task(`7f94f7cd`·`4f3db600`) — 아래는 그때의 글이다.** 이 task가 만든 pod별 타입·함수(`METRICS`·`PodValues`·`decode_body`·`PodSeries`·`PodMetricSeries`·`DomainSeries.pods`, 수정 때 더한 `MAX_PODS_PER_DOMAIN`)는 Task 10이 바꾼다. 남는 것: `client::gunzip_capped`, `tests/jennifer_read_test.rs`, `build_domain`·`tps_sum`의 이름.
 
 **Files:**
 - Create: `crates/controller/src/jennifer/read.rs`
@@ -192,6 +196,84 @@ REVIEW-GATE: APPROVED
 - [ ] **Step 4:** PASS + clippy.
 - [ ] **Step 5: Commit** `feat(controller): Jennifer 수집 시각 정보·지연 추정 계산`
 
+### Task 10: 원문에서 그 자리의 도메인 값만 계산하기 (Task 2의 pod별 시계열을 바꾼다 — Task 4보다 먼저)
+
+**Files:**
+- Modify: `crates/controller/src/jennifer/read.rs`(Task 2·3이 만든 파일 — Task 3의 `elapsed`·`collecting`·`lag_seconds`와 그 테스트는 건드리지 않는다)
+- Modify: `crates/controller/src/store/jennifer.rs`(Task 1의 `samples_for_domain`을 한 행씩 주는 `samples_stream`으로 바꾼다)
+
+**왜:** Task 2는 모든 pod의 여덟 값 시계열(`pod 수 × 8 × 자리 수`)을 만들었다. pod가 1,000개를 넘는 도메인에서 응답·메모리가 버티지 못한다(spec R29 정정, 사용자 결정 「안 A」). 한 행을 풀 때 그 자리의 도메인 값만 계산하고 pod별 값은 버린다.
+
+**Interfaces:**
+- 없앤다: `METRICS`(8칸), `MAX_PODS_PER_DOMAIN`, `PodValues`, `decode_body`, `PodMetricSeries`, `PodSeries`, `DomainSeries.pods`와 그 테스트(`decode_*`·`build_series_with_failure_and_pod_change`·`build_over_pod_cap_slot_fails`·`metric_api_names_match_serialized_keys`·`empty_result_array_is_ok_slot_without_pods`·`out_of_range_number_makes_whole_body_none`·`tps_sum_*` — 아래 새 테스트가 같은 규칙을 새 모양으로 다시 고정한다). 비공개 `PodAcc`와 테스트 도우미 `sample_series`·`many_pods_body`도 같이 없앤다(쓰는 곳이 없어지면 clippy `--all-targets -D warnings`가 실패한다 — 새 테스트가 쓰는 도우미만 남긴다). `store::jennifer::samples_for_domain`과 그 테스트(`samples_for_domain_orders_by_seq_and_keeps_failures`)는 `samples_stream`과 같은 단언의 새 테스트로 바꾼다. `client::gunzip_capped`와 그 테스트는 그대로.
+- Produces(`store/jennifer.rs`):
+  ```rust
+  /// 한 도메인의 표본을 seq 오름차순으로 한 행씩 준다(행을 한꺼번에 읽지 않는다 — R37).
+  pub fn samples_stream<'a>(db: &'a Db, run_id: &'a str, connection_id: i64, domain_id: i64)
+      -> impl futures::Stream<Item = sqlx::Result<SampleRow>> + 'a;
+  ```
+  (`sqlx::query(..).fetch(db)`에 행 → `SampleRow` 변환을 `map`으로 붙인다. `futures`는 이미 컨트롤러 의존이다 — `grep -n '^futures' crates/controller/Cargo.toml` → `futures.workspace = true`. 새 의존을 더하지 않는다.)
+- Produces(`read.rs`) — 한 행씩 받는 조립기:
+  ```rust
+  pub struct DomainBuilder { /* t0_ms + 아래 DomainSeries의 벡터들 */ }
+  impl DomainBuilder { pub fn new(t0_ms: i64) -> Self; pub fn push(&mut self, row: SampleRow); pub fn finish(self) -> DomainSeries; }
+  ```
+  `build_domain(rows, t0_ms)`은 `DomainBuilder`에 차례로 `push`하고 `finish`하는 얇은 함수로 남긴다(테스트와 작은 입력용).
+- Produces:
+  ```rust
+  /// 한 자리의 pod 평균·최소·최대.
+  #[derive(Debug, Clone, Copy, PartialEq)] pub struct Stat { pub mean: f64, pub lo: f64, pub hi: f64 }
+  /// 한 응답(한 자리)의 도메인 값. `pods` = 이름이 문자열인 항목 수(같은 이름은 한 번).
+  #[derive(Debug, Clone, PartialEq)]
+  pub struct SlotValues { pub pods: usize, pub tps: Option<f64>, pub concurrent_user: Option<f64>,
+      pub proc_cpu: Option<Stat>, pub heap_used: Option<Stat>, pub proc_memory: Option<Stat>, pub response_time: Option<Stat> }
+  /// gzip 풀기(8 MiB 상한)·JSON 읽기·`result` 배열 찾기 중 하나라도 실패하면 None(R36).
+  pub fn decode_slot(gz: &[u8]) -> Option<SlotValues>;
+  #[derive(Debug, Serialize, PartialEq)] pub struct SumSeries { pub sum: Vec<Option<f64>> }
+  #[derive(Debug, Serialize, PartialEq)] pub struct BandSeries { pub mean: Vec<Option<f64>>, pub lo: Vec<Option<f64>>, pub hi: Vec<Option<f64>> }
+  /// 직렬화한 칸 이름·순서 = tps, concurrent_user, proc_cpu, heap_used, proc_memory, response_time.
+  #[derive(Debug, Serialize, PartialEq)]
+  pub struct DomainMetrics { pub tps: SumSeries, pub concurrent_user: SumSeries, pub proc_cpu: BandSeries, pub heap_used: BandSeries, pub proc_memory: BandSeries, pub response_time: BandSeries }
+  #[derive(Debug, PartialEq)]
+  pub struct DomainSeries { pub t_ms: Vec<i64>, pub ok: Vec<bool>, pub sent_recv_ok: Vec<(i64, i64)>, pub pod_count: usize, pub metrics: DomainMetrics }
+  /// 한 도메인의 표본(seq 순)을 시계열로. 행마다 `decode_slot` → 그 자리 값만 옮긴다. 모든 배열 길이 = 행 수.
+  pub fn build_domain(rows: Vec<SampleRow>, t0_ms: i64) -> DomainSeries;
+  /// `metrics.tps.sum`이 None이 아닌 자리마다 (자리 번호, 값).
+  pub fn tps_sum(d: &DomainSeries) -> Vec<(usize, f64)>;
+  ```
+
+규칙(테스트가 고정, spec R34·R38–R40):
+- 값은 JSON 숫자이고 유한할 때만 쓴다(문자열·`null`·없는 칸 → 그 pod의 그 값은 없는 것). `instanceName`이 문자열이 아닌 항목은 버린다. 같은 이름이 둘이면 첫 번째만(이름 비교는 그 응답 안에서만 — 해시 집합. 이름을 자리를 넘겨 쥐지 않는다. 필요한 칸만 읽는 타입으로 읽을 때 이름을 `&str`로 빌리면 JSON 이스케이프가 든 이름에서 본문 전체가 실패한다 — `Cow<str>`로 받거나 `serde_json::Value`를 쓴다).
+- `tps`·`concurrent_user` = 값이 있는 pod의 합, 없으면 `None`. `proc_cpu`(`procCPU`)·`heap_used`(`heapUsed`)·`proc_memory`(`procMemory`) = 값이 있는 pod의 단순 평균·최소·최대, 없으면 `None`.
+- `response_time` = `tps > 0`이고 `responseTime`이 있는 pod만: `mean = Σ tps×rt ÷ Σ tps`, `lo`·`hi` = 그 pod들의 최소·최대. 그런 pod가 없으면 `None`.
+- `build_domain`: `ok[i]` = 행의 `ok`가 참이고 `decode_slot`이 `Some`. 실패 자리에서 `metrics`의 모든 배열 값은 `None`, `sent_recv_ok`에 넣지 않는다. `pod_count` = 성공한 자리의 `pods` 최댓값(없으면 0). pod 수 상한 없음.
+- 한 행의 풀어 놓은 본문과 pod 값은 그 행을 처리한 뒤 남기지 않는다(자리당 남는 것은 `Option<f64>` 14개).
+
+- [ ] **Step 1: 실패하는 테스트**(`read.rs` `mod tests` — 옛 pod 테스트를 지우기 전에 새 테스트를 먼저 더한다. 본문은 `client::gzip`):
+  - `slot_values_exact`: pod 셋 — A `{tps 3, responseTime 100, procCPU 0.25, heapUsed 1100, procMemory 2200, concurrentUser 1}`, B `{tps 1, responseTime 200, procCPU 0.5, heapUsed 1130, procMemory 2300, concurrentUser 2}`, C `{tps 0, responseTime 999, procCPU 0.75, heapUsed 1115, procMemory 2250, concurrentUser 0.5}` → `pods` 3, `tps` `Some(4.0)`, `concurrent_user` `Some(3.5)`, `proc_cpu` `Stat{mean 0.5, lo 0.25, hi 0.75}`, `heap_used` `Stat{1115.0, 1100.0, 1130.0}`, `proc_memory` `Stat{2250.0, 2200.0, 2300.0}`, `response_time` `Stat{mean 125.0, lo 100.0, hi 200.0}`(C는 `tps` 0이라 빠진다).
+  - `slot_response_time_none_when_no_pod_has_tps`: 모든 pod `tps` 0 → `response_time` `None`, `tps` `Some(0.0)`. `tps`가 없고 `responseTime` 999인 pod와 `tps` 2·`responseTime` 50인 pod → `Stat{50.0, 50.0, 50.0}`(`tps`가 없는 pod의 999는 빠진다).
+  - `slot_bad_inputs_are_none`: gzip이 아닌 바이트 · gzip한 `not json` · `{"result":5}` · `[1]` · `[[]]` → 모두 `None`(맨 위가 배열인 본문을 받아들이지 않는다).
+  - `slot_name_with_json_escape`: `"instanceName":"a\"b"`(tps 1)와 `"instanceName":"aA"`(tps 2) → `pods` 2, `tps` `Some(3.0)`.
+  - `slot_over_cap_is_none`: 풀면 `MAX_BODY_BYTES + 1`바이트인 **올바른 JSON**(`{"result":[],"pad":"aaa…"}`의 `pad` 길이로 맞춘다) → `None`. 풀면 정확히 `MAX_BODY_BYTES`바이트인 같은 모양 → `Some`(`pods` 0).
+  - `samples_stream_orders_by_seq_and_keeps_failures`(`store/jennifer.rs` — 옛 `samples_for_domain` 테스트와 같은 픽스처·단언, 스트림을 끝까지 모아서).
+  - `builder_matches_build_domain`: `build_series_with_failures`의 행을 `DomainBuilder`에 하나씩 `push`한 결과 == `build_domain`의 결과.
+  - `slot_non_numeric_and_missing_are_skipped`: pod A `{"tps":"NaN","procCPU":null}`(`heapUsed` 없음), pod B `{tps 2, procCPU 0.5, heapUsed 1000}` → `pods` 2, `tps` `Some(2.0)`, `proc_cpu` `Stat{0.5,0.5,0.5}`, `heap_used` `Stat{1000.0,1000.0,1000.0}`.
+  - `slot_duplicate_name_counts_once`: 같은 `instanceName` 둘(tps 1.0, 2.0) → `pods` 1, `tps` `Some(1.0)`.
+  - `slot_drops_items_without_string_name`: `instanceName`이 숫자인 항목(tps 9)과 정상 항목(tps 1) → `pods` 1, `tps` `Some(1.0)`.
+  - `slot_empty_result_is_some_with_no_values`: `{"result":[]}` → `Some`, `pods` 0, 여섯 값 모두 `None`.
+  - `slot_out_of_range_number_fails_whole_body`: `"tps":1e400` → `decode_slot`이 `None`(R36 — JSON 읽기 실패. 쓰는 여섯 칸 가운데 하나가 범위를 넘으면 어떤 읽기 방식에서도 serde_json이 거부한다).
+  - `slot_thousand_pods_no_cap`: 이름이 서로 다른 pod 1,000개(각 tps 1) → `pods` 1000, `tps` `Some(1000.0)`.
+  - `build_series_with_failures`: `t0_ms` 1000, 자리 0(recv 3100, pod 둘 tps 1·2), 자리 1(실패 행, recv 8103), 자리 2(recv 13101, pod 셋 tps 1·1·2), 자리 3(ok 행인데 본문 `b"junk"`, recv 18000) → `t_ms` `[2100,7103,12101,17000]`, `ok` `[true,false,true,false]`, `metrics.tps.sum` `[Some(3.0),None,Some(4.0),None]`, 다른 다섯 지표의 모든 배열 길이 4이고 자리 1·3이 `None`, `pod_count` 3, `sent_recv_ok` 길이 2(값도 단언).
+  - `build_negative_t_ms_is_kept`(그대로): `t0_ms` 5000, recv 4000 → `t_ms` `[-1000]`.
+  - `build_empty_rows`: 빈 입력 → 모든 배열 빈 것, `pod_count` 0.
+  - `tps_sum_skips_null_slots`: 위 시계열 → `[(0, 3.0), (2, 4.0)]`.
+  - `metrics_serialize_names_in_order`: `DomainMetrics`를 `serde_json::to_string` → 글자가 정확히 `{"tps":{"sum":[]},"concurrent_user":{"sum":[]},"proc_cpu":{"mean":[],"lo":[],"hi":[]},"heap_used":{"mean":[],"lo":[],"hi":[]},"proc_memory":{"mean":[],"lo":[],"hi":[]},"response_time":{"mean":[],"lo":[],"hi":[]}}`.
+- [ ] **Step 2:** `cargo nextest run -p handicap-controller jennifer::read` → 컴파일 실패(새 타입 없음).
+- [ ] **Step 3:** 구현 + 옛 pod 타입·함수·테스트 삭제. 한 행의 JSON은 필요한 칸만 읽는다 — `serde_json::Value` 나무 전체를 만들어도 되지만, pod 1,000개 × 720행을 읽는 경로라 필요한 일곱 칸(`instanceName` + 여섯 값)만 읽는 쪽이 낫다(어느 쪽이든 위 규칙 테스트가 동작을 고정한다. 고른 방식을 보고서에 적는다).
+- [ ] **Step 4:** PASS(Task 3의 테스트 포함 — `jennifer::read` 전체) + `cargo clippy -p handicap-controller --all-targets -- -D warnings`. `grep -rn 'MAX_PODS_PER_DOMAIN\|PodSeries\|PodMetricSeries\|PodValues\|PodAcc\|decode_body\|first_index\|samples_for_domain' crates/controller/` → 0건(바꾸기 전에는 같은 명령이 1건 이상 — 먼저 돌려 수를 보고서에 적는다).
+- [ ] **Step 5: 되돌려 확인** — ① 이름 중복 검사를 빼면 `slot_duplicate_name_counts_once`가 RED ② `response_time`에서 `tps > 0` 조건을 빼면 `slot_values_exact`가 RED(C의 999가 `hi`가 된다) ③ 실패 자리를 건너뛰게(배열에 넣지 않게) 바꾸면 `build_series_with_failures`가 RED → 모두 원복.
+- [ ] **Step 6: Commit** `refactor(controller): Jennifer 원문 읽기 — pod별 시계열 대신 자리마다 도메인 값만 계산`
+
 ### Task 4: `GET /api/runs/{id}/jennifer`
 
 **Files:**
@@ -200,7 +282,7 @@ REVIEW-GATE: APPROVED
 
 **Interfaces:**
 - Produces(`read.rs`): `#[derive(Debug, PartialEq, Deserialize)] pub struct StoredSnapshot { pub connection_id: i64, pub connection_name: String, pub poll_seconds: u32, pub node_cores: Option<u32>, pub mode: TargetMode, pub baselines: Baselines, pub workers_local: bool }`(모르는 칸 `domain_ids`는 무시) — 처리기가 `snapshot_json`을 이 타입으로 읽는다.
-- Consumes: Task 1–3의 함수, `store::runs::get`(`RunRow.started_at`·`ended_at`·`status`·`profile.stair`), `store::open_loop::worker_starts`, `store::jennifer::get_run`.
+- Consumes: Task 1·3·10의 함수(`build_domain`은 Task 10의 모양 — `DomainSeries { t_ms, ok, sent_recv_ok, pod_count, metrics }`), `store::runs::get`(`RunRow.started_at`·`ended_at`·`status`·`profile.stair`), `store::open_loop::worker_starts`, `store::jennifer::get_run`.
 - Produces: 응답 JSON — spec R29의 모양 그대로. 칸은 늘 직렬화한다.
 
 조립 규칙:
@@ -212,7 +294,7 @@ REVIEW-GATE: APPROVED
 - `domains_json`을 못 읽으면 500이 아니라 모든 `name`을 `null`로 낸다(이름은 꾸밈이다).
 - `load` = `requests_by_second` → `t_ms[i] = ts_second × 1000 − t0_ms`, `rps[i] = 요청 수`.
 - `stair_bounds_ms`: `profile.stair`가 있고 `worker_starts`가 비지 않으면 `i = 0..targets.len()`마다 `min(started_at_ms) − t0_ms + i × (ramp_seconds + hold_seconds) × 1000`(`stair.rs` `measure_window`와 같은 단 길이). 아니면 `[]`.
-- `domains`: `sample_domains` 순서대로 `samples_for_domain` → **`tokio::task::spawn_blocking`** 안에서 `build_domain`(도메인 하나씩 — 풀어 놓은 본문을 여러 도메인 치 쥐지 않는다). `name` = `domains_json`에서 그 `domain_id`의 이름(없으면 `null`). `lag_seconds` = `lag_seconds(load를 초로 — (ts_second×1000 − t0_ms).div_euclid(1000), tps_sum의 자리 → t_ms.div_euclid(1000))`.
+- `domains`: `sample_domains` 순서대로 도메인 하나씩 — `samples_stream`(Task 10)이 주는 행을 **용량 8짜리 `tokio::sync::mpsc` 채널**로 **`tokio::task::spawn_blocking`** 안의 `DomainBuilder`에 넘긴다(받는 쪽은 `blocking_recv`로 한 행씩 `push`, 채널이 닫히면 `finish`). 행을 한꺼번에 읽지 않고(R37), 풀기·읽기가 비동기 실행기를 막지 않는다. 스트림이 오류를 내면 채널을 닫고 500. `name` = `domains_json`에서 그 `domain_id`의 이름(없으면 `null`). 도메인 객체의 칸 = `connection_id`·`domain_id`·`name`·`t_ms`·`ok`·`lag_seconds`·`pod_count`·`metrics`(spec R29 — `pods` 배열은 없다). `lag_seconds` = `lag_seconds(load를 초로 — (ts_second×1000 − t0_ms).div_euclid(1000), tps_sum의 자리 → t_ms.div_euclid(1000))`.
 - `timing` = 모든 도메인을 합쳐 `polls` = 자리 수 합, `failed` = `ok`가 거짓인 자리 수(DB의 `ok = 0` 행 + 원문을 못 읽은 행 — R36이 그 자리를 실패로 낸다. 못 읽은 행의 걸린 시간은 `elapsed_ms`에 넣지 않는다), `skipped` = `run_jennifer.skipped`, `elapsed_ms` = 모든 도메인의 `sent_recv_ok`를 합친 `elapsed`.
 - `clock_note` = `!snapshot.workers_local`. `collecting` = Task 3 `collecting`(run 끝난 상태 = `completed`·`failed`·`aborted`).
 
@@ -222,7 +304,8 @@ REVIEW-GATE: APPROVED
   - `corrupt_domains_json_gives_null_names`: `set_domains(.., "not json")` → 200, `name` null.
   - `uncollected_run_exact_shape`: `insert_run(.., None, t, Some(t), Some(NOTE_NO_CONNECTION))` → 본문이 위 R31 JSON과 `serde_json::Value`로 같다(칸 10개 모두 있음).
   - `never_started_run`: 스냅샷은 있고 `started_at` NULL → `t0_ms`·`end_ms`·`load` null, `timing` == `{"polls":0,"failed":0,"skipped":0,"elapsed_ms":null}`, `domains` == `[]`.
-  - `normal_run_series`: `started_at` 1_000_000, `ended_at` 1_020_000, 도메인 10000(이름 「로그인」)에 자리 0(sent 1_001_000, recv 1_002_100, pod `auth-api-a` tps 0.2)·자리 1(실패, sent 1_006_000, recv 1_007_103)·자리 2(sent 1_011_000, recv 1_012_500, 같은 pod tps 0.4), `run_metrics` ts 1000(count 120)·1001(count 131) → `t0_ms` 1_000_000, `end_ms` 20_000, `load` == `{"t_ms":[0,1000],"rps":[120,131]}`, 도메인 `t_ms` `[2100,7103,12500]`·`ok` `[true,false,true]`·`name` 「로그인」·`lag_seconds` null(점 12개 미만), pod `series.tps` `[0.2,null,0.4]`·`first_index` 0·`last_index` 2, `timing` == `{"polls":3,"failed":1,"skipped":0,"elapsed_ms":{"min":1100,"median":1100,"max":1500}}`, `clock_note` == `!workers_local`, `collecting` false(`finish_run` 호출). 응답 글자(`send_raw`)에 `token`·`base_url`·`http://`이 없다.
+  - `normal_run_series`: `started_at` 1_000_000, `ended_at` 1_020_000, 도메인 10000(이름 「로그인」)에 자리 0(sent 1_001_000, recv 1_002_100, pod `auth-api-a` tps 0.2)·자리 1(실패, sent 1_006_000, recv 1_007_103)·자리 2(sent 1_011_000, recv 1_012_500, 같은 pod tps 0.4), `run_metrics` ts 1000(count 120)·1001(count 131) → `t0_ms` 1_000_000, `end_ms` 20_000, `load` == `{"t_ms":[0,1000],"rps":[120,131]}`, 도메인 `t_ms` `[2100,7103,12500]`·`ok` `[true,false,true]`·`name` 「로그인」·`lag_seconds` null(점 12개 미만), `pod_count` 1, `metrics.tps.sum` `[0.2,null,0.4]`, `metrics.proc_cpu` == `{"mean":[null,null,null],"lo":[null,null,null],"hi":[null,null,null]}`(픽스처 pod에 `procCPU`가 없다), 도메인 객체에 `pods` 키가 없다, `timing` == `{"polls":3,"failed":1,"skipped":0,"elapsed_ms":{"min":1100,"median":1100,"max":1500}}`, `clock_note` == `!workers_local`, `collecting` false(`finish_run` 호출). 응답 글자(`send_raw`)에 `token`·`base_url`·`http://`·`auth-api-a`(pod 이름)가 없다.
+  - `many_rows_stream_through`: 한 도메인에 표본 40행(채널 용량 8의 다섯 배 — 각 행 pod 하나 tps = 자리 번호) → `t_ms` 길이 40, `metrics.tps.sum[i]` == i(순서가 섞이거나 빠지지 않는다).
   - `corrupt_row_is_failed_slot`: ok 행의 `body_gz`가 `b"junk"` → 그 자리 `ok` false, `timing.failed` 1, 나머지 자리 정상(R36).
   - `domain_without_name_is_null`: `set_domains` 안 함 → `name` null.
   - `stair_bounds`: `started_at` 1_000_000, `profile.stair` = targets `[100,200,300]`·hold 60·ramp 5·discard 10, `run_worker_starts`에 started_at_ms 1_000_500·1_000_800(`store::open_loop::insert_worker_start`) → `stair_bounds_ms` == `[500, 65_500, 130_500]`. 계단이 아닌 run → `[]`. 계단인데 `run_worker_starts` 행이 없음 → `[]`.
@@ -230,7 +313,7 @@ REVIEW-GATE: APPROVED
 - [ ] **Step 2:** `cargo nextest run -p handicap-controller --test jennifer_read_test` → 404(경로 없음)로 실패.
 - [ ] **Step 3:** 처리기·응답 구조체(`#[derive(Serialize)]`, `Option` 칸에 `skip_serializing_if` 없음)·경로 구현.
 - [ ] **Step 4:** PASS. `cargo build --workspace` + clippy + `cargo nextest run -p handicap-controller`(전체).
-- [ ] **Step 5: 되돌려 확인** — `stair_bounds`의 `min`을 `max`로 바꿔 RED(`[800, …]`) 확인 → 원복. `corrupt_row_is_failed_slot`의 `decode_body` 실패 처리를 「자리를 건너뜀」으로 바꿔 RED 확인 → 원복.
+- [ ] **Step 5: 되돌려 확인** — `stair_bounds`의 `min`을 `max`로 바꿔 RED(`[800, …]`) 확인 → 원복. `corrupt_row_is_failed_slot`의 `decode_slot` 실패 처리를 「자리를 건너뜀」으로 바꿔 RED 확인 → 원복.
 - [ ] **Step 6: Commit** `feat(controller): GET /api/runs/{id}/jennifer — 수집한 Jennifer 지표 읽기`
 
 ### Task 5: UI — 응답 스키마·불러오기
@@ -248,9 +331,11 @@ REVIEW-GATE: APPROVED
     timing: { polls: number; failed: number; skipped: number; elapsed_ms: { min: number; median: number; max: number } | null } | null;
     t0_ms: number | null; end_ms: number | null; load: { t_ms: number[]; rps: number[] } | null;
     stair_bounds_ms: number[]; clock_note: boolean; domains: JenniferDomainSeries[] };
-  export type MetricKey = "tps" | "proc_cpu" | "proc_memory" | "heap_used" | "heap_committed" | "response_time" | "concurrent_user" | "active_service";
-  export type JenniferPod = { name: string; first_index: number; last_index: number; series: Record<MetricKey, (number | null)[]> };
-  export type JenniferDomainSeries = { connection_id: number; domain_id: number; name: string | null; t_ms: number[]; ok: boolean[]; lag_seconds: number | null; pods: JenniferPod[] };
+  export type Series = (number | null)[];
+  export type SumSeries = { sum: Series };
+  export type BandSeries = { mean: Series; lo: Series; hi: Series };
+  export type JenniferDomainMetrics = { tps: SumSeries; concurrent_user: SumSeries; proc_cpu: BandSeries; heap_used: BandSeries; proc_memory: BandSeries; response_time: BandSeries };
+  export type JenniferDomainSeries = { connection_id: number; domain_id: number; name: string | null; t_ms: number[]; ok: boolean[]; lag_seconds: number | null; pod_count: number; metrics: JenniferDomainMetrics };
   /** 404 → null(그 run에는 수집 기록이 없다). 그 밖의 실패는 throw. */
   export async function getRunJennifer(runId: string): Promise<RunJennifer | null>;
   // hooks.ts — queryKey ["run-jennifer", runId](["runs", id] 접두사 밖 — 라벨 수정의 invalidate가 큰 응답을 다시 받지 않게);
@@ -259,7 +344,8 @@ REVIEW-GATE: APPROVED
   ```
 
 - [ ] **Step 1: 실패하는 테스트**(테스트 파일 먼저 — tdd-guard):
-  - `parses server shape with nulls`: Task 4 `normal_run_series`의 응답을 그대로 적은 리터럴(`name` 있음, `lag_seconds: null`, `series.tps: [0.2, null, 0.4]`, `node_cores: null`) → 파싱 성공.
+  - `parses server shape with nulls`: Task 4 `normal_run_series`의 응답을 그대로 적은 리터럴(`name` 있음, `lag_seconds: null`, `pod_count: 1`, `metrics.tps.sum: [0.2, null, 0.4]`, 띠 지표는 `[null, null, null]` 셋, `node_cores: null`) → 파싱 성공. 리터럴은 Task 4 테스트가 실제로 받은 응답에서 옮긴다(`cargo nextest run -p handicap-controller --test jennifer_read_test normal_run_series --no-capture`에 응답을 찍거나 테스트의 단언 값에서 — 손으로 지어내지 않는다).
+  - `rejects pods key`: 도메인 객체에 `pods: []`를 더하면 throw(`.strict()` — 옛 모양을 받지 않는다).
   - `parses uncollected run`: R31의 정확한 JSON 리터럴 → 성공, `snapshot === null`.
   - `rejects absent nullable key`: 위 리터럴에서 `note` 키를 지우면 throw(서버는 늘 직렬화 — absent를 받지 않는다).
   - `404 is null`: `fetch` 목이 404 → `null`. 500 → throw.
@@ -280,11 +366,9 @@ REVIEW-GATE: APPROVED
 - Produces:
   ```ts
   // domainCalc.ts
-  export type Series = (number | null)[];
-  export type Band = { mean: Series; lo: Series; hi: Series };
-  export function sumSeries(pods: JenniferPod[], key: MetricKey, n: number): Series;        // R38 — 값이 있는 pod만, 하나도 없으면 null
-  export function podBand(pods: JenniferPod[], key: MetricKey, n: number): Band;            // R39 — 단순 평균·최소·최대, 없으면 null
-  export function responseTimeBand(pods: JenniferPod[], n: number): Band;                   // R40 — mean = Σtps×rt ÷ Σtps(Σtps가 0이면 null), lo/hi = tps > 0인 pod의 최소·최대
+  // 합계·평균·최소·최대·가중 평균은 컨트롤러가 계산해 보낸다(Task 10, spec R38–R40) — 화면은 다시 계산하지 않는다.
+  export type { Series } from "../../api/jennifer";
+  export type Band = BandSeries;                                                            // Task 5의 { mean, lo, hi }
   export function cpuScale(nodeCores: number | null): { factor: number; milli: boolean };  // R41 — 있으면 {factor: cores × 10, milli: true}, 없으면 {factor: 1, milli: false}
   export function scale(s: Series, factor: number): Series;
   export function seriesMax(s: Series): number | null;
@@ -294,7 +378,7 @@ REVIEW-GATE: APPROVED
   export const METRIC_IDS: MetricId[];                                                      // 이 순서로 그린다
   export type DomainView = { metrics: Record<MetricId, { kind: "sum"; line: Series } | { kind: "band"; band: Band }>; peakTps: number | null; peakCpu: number | null; peakHeap: number | null };
   export function buildDomainView(d: JenniferDomainSeries, nodeCores: number | null): DomainView;
-  // tps→tps 합, cpu→proc_cpu 띠(×factor), heap→heap_used 띠, mem→proc_memory 띠, rt→responseTimeBand, users→concurrent_user 합
+  // tps→metrics.tps.sum, cpu→metrics.proc_cpu 띠(mean·lo·hi 각각 ×factor), heap→metrics.heap_used, mem→metrics.proc_memory, rt→metrics.response_time, users→metrics.concurrent_user.sum
   // peakTps = tps 합의 최대, peakCpu = cpu 띠 hi의 최대(환산 뒤), peakHeap = heap 띠 hi의 최대
 
   // curve.ts — 점은 [x, y] (픽셀), null은 끊김
@@ -323,13 +407,10 @@ REVIEW-GATE: APPROVED
 `curve.ts`의 곡선 = 목업 `segs()`와 같은 식: 기울기 `d_k`, 접선 `m_0 = d_0`, `m_k = d_{k−1}·d_k ≤ 0 ? 0 : (d_{k−1} + d_k)/2`, `m_n = d_{n−1}`, `d_k = 0`이면 양 끝 접선 0, `a² + b² > 9`이면 `3/√(a²+b²)`로 줄임, 제어점 = `(x_k + h/3, y_k + m_k·h/3)`·`(x_{k+1} − h/3, y_{k+1} − m_{k+1}·h/3)`. 좌표는 소수 한 자리(`toFixed(1)`).
 
 - [ ] **Step 1: 실패하는 테스트**(정확한 값):
-  - `sumSeries`: pod A tps `[1, null, 3]`, B `[2, null, null]` → `[3, null, 3]`.
-  - `podBand`: A `[10, null]`, B `[30, null]`, C `[20, null]` → mean `[20, null]`, lo `[10, null]`, hi `[30, null]`.
-  - `responseTimeBand`: A tps 3·rt 100, B tps 1·rt 200, C tps 0·rt 999 → mean `125`, lo `100`, hi `200`. 모든 tps 0 → mean·lo·hi 모두 `null`. tps가 `null`인 pod는 뺀다.
   - `cpuScale(8)` → `{factor: 80, milli: true}`; `scale([0.127, null], 80)` → `[10.16, null]`(toBeCloseTo). `cpuScale(null)` → `{factor: 1, milli: false}`.
   - `nearestIndex([2100, 7103, 12101], 9000)` → 1; `(…, 4601.5)` → 0(같은 거리면 앞); `([], 5)` → −1.
   - `stageAt([500, 65500, 130500], 499)` → null; `500` → 1; `65500` → 2; `999999` → 3; `([], 0)` → null.
-  - `buildDomainView`: pod 둘·자리 둘 픽스처로 `metrics.tps.kind === "sum"`, `metrics.cpu.kind === "band"`, `peakTps`·`peakCpu`(코어 8 환산)·`peakHeap`이 손으로 계산한 값.
+  - `buildDomainView`: 자리 둘 픽스처 — `metrics.tps.sum` `[3, 5]`, `concurrent_user.sum` `[1, null]`, `proc_cpu` `{mean [0.25, 0.5], lo [0.125, 0.25], hi [0.5, 0.75]}`, `heap_used` `{mean [1000, 1100], lo [900, 1000], hi [1100, 1200]}`, `proc_memory`·`response_time`은 모두 `[null, null]`. `nodeCores` 8 → `metrics.tps` == `{kind: "sum", line: [3, 5]}`, `metrics.cpu` == `{kind: "band", band: {mean [20, 40], lo [10, 20], hi [40, 60]}}`, `metrics.rt.kind === "band"`이고 값이 모두 null, `peakTps` 5, `peakCpu` 60, `peakHeap` 1200. `nodeCores` null → `metrics.cpu.band.hi` `[0.5, 0.75]`, `peakCpu` 0.75. 둘째 픽스처 — 여섯 지표의 값이 모두 `[null, null]` → `peakTps`·`peakCpu`·`peakHeap` 모두 `null`.
   - `linePath`: `[[0,0],[10,10],[20,0]]` → `"M0.0 0.0C3.3 3.3 6.7 10.0 10.0 10.0C13.3 10.0 16.7 3.3 20.0 0.0"`(봉우리에서 접선 0 — 값을 넘지 않는다). `[[0,0],null,[20,5]]` → `"M0.0 0.0h0.01M20.0 5.0h0.01"`. 직선 세 점 `[[0,0],[10,10],[20,20]]` → `"M0.0 0.0C3.3 3.3 6.7 6.7 10.0 10.0C13.3 13.3 16.7 16.7 20.0 20.0"`. 빈 배열 → `""`. 어떤 입력에도 `NaN`이 없다.
   - **값을 넘지 않음(성질)**: 비대칭 봉우리 `[[0,0],[10,100],[20,90]]`의 path에 든 모든 y가 `[0,100]` 안(「부호가 바뀌면 접선 0」을 지우면 둘째 구간 첫 제어점 y가 109.76이 된다 — 대칭 봉우리나 평평한 꼭대기는 그 규칙이 없어도 통과해 가드가 못 된다).
   - `tickLabels(600_000)` → 분 `["0","2","4","6","8","10"]`; `tickLabels(720_000)` → `["0","2.4","4.8","7.2","9.6","12"]`; `tickLabels(90_000)` → 초 `["0","18","36","54","72","90"]`.
@@ -424,7 +505,7 @@ REVIEW-GATE: APPROVED
 - 그 밖: 제목 줄은 접기 단추 하나(`<button aria-expanded aria-controls aria-label={toggleAria(open)}>` — 보이는 글자 `▸`/`▾`(aria-hidden) + 「Jennifer 지표」, 목업 `.fold`의 모양) + 형제로 `foldSummary`(단추 밖 — 단추 접근명에 섞지 않는다). `open`은 `loadPrefs().open`에서 시작하고 바꿀 때 `savePrefs`. **접힌 동안 본문(그래프)은 DOM에 없다.**
 - 펼친 본문 순서(목업 순서): ① 시각 정보 줄(조각 키를 이어 붙이고 숫자만 `<b>` — `elapsed_ms`가 null이면 `elapsedNone` 조각) ② `note`가 있으면 상자 ③ `collecting`이면 `role="status"`로 `collecting` ④ **`t0_ms`가 null이거나 도메인이 없으면 여기서 끝**(R32·목업 「그 밖의 상태」: 시각 정보 줄과 안내 상자만) ⑤ `lagHint` 줄(+ `clock_note`면 뒤에 한 칸 띄고 `clockNote`) — 목업에서는 안내 상자 위다: ①과 ② 사이에 그린다(표본이 있을 때만) ⑥ 부하 카드(제목 `loadTitle` + `loadSub`, 오른쪽에 `hoverIdle` 또는 `hoverClock`, `JenniferChart` `fallbackWidth` 1100·`stageLabels`·선 색 `C.accent`) ⑦ 조작 카드(「보일 지표」 여섯 단추 `aria-pressed` — 여러 개 켤 수 있다, 「마우스를 올렸을 때 값」 세 단추 중 하나) ⑧ 도메인 카드들.
 - `hoverClock`의 `rps` = `load`에서 올린 시각에 가장 가까운 초의 값, `stage` = `stageAt(stair_bounds_ms, hoverMs)`.
-- `DomainCard`: 제목 `<h4>`(도메인 이름, 없으면 `ko.jennifer.domainIdOnly(id)`) + 형제 `domainSub`(이름이 없으면 `domainSubNoName`)와 지연 추정 칩(`lag`/`lagNone`, 목업 `.lag`) + 요약 숫자 셋(`kpi*` — CPU는 밀리코어면 `1,016 m`, 아니면 `0.13%`; 힙 `… MB`; 값 없으면 「–」) + 켜진 지표의 그래프 격자(넓으면 3열, 860px 미만 1열 — 목업 `.charts`) + 범례(`legendMean`·`legendBand`). 합계 지표는 선 색 `C.accent`·굵기 2, 띠 지표는 평균선 `C.mean`·굵기 2 + 띠. pod 수 = `pods.length`.
+- `DomainCard`: 제목 `<h4>`(도메인 이름, 없으면 `ko.jennifer.domainIdOnly(id)`) + 형제 `domainSub`(이름이 없으면 `domainSubNoName`)와 지연 추정 칩(`lag`/`lagNone`, 목업 `.lag`) + 요약 숫자 셋(`kpi*` — CPU는 밀리코어면 `1,016 m`, 아니면 `0.13%`; 힙 `… MB`; 값 없으면 「–」) + 켜진 지표의 그래프 격자(넓으면 3열, 860px 미만 1열 — 목업 `.charts`) + 범례(`legendMean`·`legendBand`). 합계 지표는 선 색 `C.accent`·굵기 2, 띠 지표는 평균선 `C.mean`·굵기 2 + 띠. pod 수 = 그 도메인의 `pod_count`. 접힌 요약의 pod 수 = 모든 도메인 `pod_count`의 합.
 - 그래프마다 `showValues`: hover `"one"` → 올린 그래프만 `"box"`·나머지 `"none"`; `"box"` → 모두 `"box"`; `"line"` → 모두 `"line"`. 「올린 그래프」는 절이 `hoveredChartId` 상태로 안다(각 그래프의 `onHover`를 감싼다).
 - `buildDomainView`는 도메인마다 `useMemo`(데이터·`node_cores`가 같으면 다시 계산하지 않는다). 올린 시각 상태는 절에 하나.
 - 색·간격·글자 크기는 목업 CSS 값을 Tailwind 임의값/인라인 스타일로 옮긴다(카드 = 흰 바탕·테두리 `C.line`·둥근 8px·안쪽 여백 14px 16px, 칩 = 둥근 999px·12px, 안내 상자 = 왼쪽 3px 띠 `C.warnFg`·바탕 `C.warnBg`). 실제 페이지 바탕은 `bg-slate-50`(`ui/index.html`)이라 목업의 흰 카드 전제와 맞는다.
@@ -432,14 +513,14 @@ REVIEW-GATE: APPROVED
 - [ ] **Step 1: 실패하는 테스트**(`useRunJennifer`는 `vi.mock("../../../../api/hooks", importOriginal 펼침 + 그 훅만 vi.fn())`; 파일 `beforeEach`에서 `localStorage.clear()`; hover 테스트는 Task 7과 같은 `PointerEvent` 폴리필·rect 스파이):
   - `renders nothing for 404`: 훅 data `null` → 컨테이너가 비었다.
   - `note only when snapshot is null`: R31 데이터 → 제목과 「Jennifer 연결이 등록되어 있지 않아 수집하지 않았습니다」, 단추 없음, 그래프 없음.
-  - `collapsed by default with summary`: 도메인 2개(pod 3 + 2)·`poll_seconds` 5·`failed` 3·`skipped` 1 → 「도메인 2개 · pod 5개 · 갱신 주기 5초 · 실패 3회 · 건너뜀 1회」(리터럴로 단언), `aria-expanded="false"`, `role="img"` 없음.
+  - `collapsed by default with summary`: 도메인 2개(`pod_count` 3과 2)·`poll_seconds` 5·`failed` 3·`skipped` 1 → 「도메인 2개 · pod 5개 · 갱신 주기 5초 · 실패 3회 · 건너뜀 1회」(리터럴로 단언), `aria-expanded="false"`, `role="img"` 없음.
   - `expands and remembers`: 단추를 누르면 그래프가 보이고 `localStorage`의 `handicap:report:jennifer-view:v1`에 `"open":true`; 다시 마운트하면 펼쳐진 채.
   - `timing line literal`: `elapsed_ms` `{min:1237, median:1500, max:1855}` → 그 줄의 `textContent`가 정확히 「값의 시각 = handicap이 받은 시각 · 갱신 주기 5초 · 요청 걸린 시간 중앙 1,500 ms(최소 1,237 ~ 최대 1,855) · 실패 3회 · 건너뜀 1회」이고 `<b>`의 글자가 순서대로 `["5초","1,500 ms","3회","1회"]`; `elapsed_ms` null → 「값의 시각 = handicap이 받은 시각 · 갱신 주기 5초 · 요청 걸린 시간 – · 실패 3회 · 건너뜀 1회」.
   - `lag chips`: 도메인 `lag_seconds` 5·null → 「지연 추정 5초」·「지연 추정 불가」가 각 카드 안(`within(카드)`).
   - `clock note only when flagged`: `clock_note` true → 「부하기 PC와 컨트롤러 PC의 시계 차이가 포함됩니다」, false → 없음.
   - `metric toggles`: 처음 도메인 카드마다 그래프 4개(TPS·CPU·힙 사용·메모리); 「응답 시간」을 켜면 5개; 「TPS」를 끄면 그 그래프가 없다; 선택이 저장소에 남는다.
   - `cpu unit follows node_cores`: `node_cores` 8 → 그래프 단위 「m · pod별 · 노드 8코어 기준 환산(추정)」, null → 「노드 대비 % · pod별」.
-  - `domain name fallback`: `name` null·`domain_id` 10000·pod 2개 → 제목 「도메인 10000」, 그 옆 글자는 「pod 2개」(「도메인 10000」이 카드 안에 한 번만).
+  - `domain name fallback`: `name` null·`domain_id` 10000·`pod_count` 2 → 제목 「도메인 10000」, 그 옆 글자는 「pod 2개」(「도메인 10000」이 카드 안에 한 번만).
   - `no samples`: `t0_ms` null·`note` 「run이 수집을 시작하기 전에 끝나 모은 값이 없습니다」 → 시각 정보 줄과 안내 상자만, 그래프·조작 줄·`lagHint` 없음.
   - `hover syncs every chart`: 한 그래프에서 `pointerMove` → 절 안 모든 `svg`에 세로선(`[data-crosshair]`)이 하나씩, 부하 카드에 「시각 …」 글자; `pointerLeave` → 모두 없어지고 `hoverIdle` 글자.
   - `hover modes`: 「모든 그래프 아래 한 줄로」를 누르고 올리면 `role="tooltip"`이 없고 모든 그래프 아래에 값 줄; 「올린 그래프만」이면 `role="tooltip"`이 정확히 1개.
@@ -478,7 +559,7 @@ US5 라이브(「가짜 서버가 `tps`를 실제 받은 요청보다 K초 늦�
 
 ## 구현 뒤 (orchestrator)
 
-**최종 리뷰**: `handicap-reviewer`(와이어 1:1 — Rust 응답 구조체 ↔ `RunJenniferSchema`, R29–R52 추적). **`security-reviewer`도 돌린다** — 저장된 원문(DB)이 새 API 응답으로 나간다(값이 새 sink로 옮겨짐, `docs/dev/working-rules.md` §3). 초점: 응답에 토큰·주소가 없는가, 깨진·거대한 `body_gz`가 처리기를 죽이거나 메모리를 터뜨리지 않는가(읽을 때도 `gunzip_capped`로 8 MiB 상한 — Task 2), pod 이름이 화면에 글자로만 들어가는가.
+**최종 리뷰**: `handicap-reviewer`(와이어 1:1 — Rust 응답 구조체 ↔ `RunJenniferSchema`, R29–R52 추적). **`security-reviewer`도 돌린다** — 저장된 원문(DB)이 새 API 응답으로 나간다(값이 새 sink로 옮겨짐, `docs/dev/working-rules.md` §3). 초점: 응답에 토큰·주소가 없는가, 깨진·거대한 `body_gz`가 처리기를 죽이거나 메모리를 터뜨리지 않는가(읽을 때도 `gunzip_capped`로 8 MiB 상한 — Task 2. pod 수가 아주 많은 응답에서 메모리가 자리 수에만 비례하는가 — Task 10), 응답에 pod 이름이 없는가.
 
 **라이브 검증**(`/live-verify`, 워크트리 자체 바이너리, 가짜 서버):
 
@@ -488,6 +569,7 @@ US5 라이브(「가짜 서버가 `tps`를 실제 받은 요청보다 K초 늦�
 | US5 | `--delay-ms 1500 --fail-every 7 --tps-lag 8` 계단 run | 시각 정보 줄의 숫자 = DB에서 센 값(`SELECT COUNT(*), SUM(ok = 0) FROM run_jennifer_samples WHERE run_id = ?`, `run_jennifer.skipped`, `recv_ms − sent_ms`의 최소·중앙·최대) · 지연 추정 3초 이상 13초 이하 · 실패 자리에서 선이 끊긴다(스크린샷) |
 | R45 | 연결 없이 `profile.jennifer`만 든 run · Jennifer 수집 안 한 run | 앞은 제목 + 안내 상자만, 뒤는 절 없음(리포트가 이 조각 전과 같다) |
 | R57 | 가짜 서버 `--domains 12 --pod-counts 24,16,12,10,8,8,6,6,4,2,2,2 --long-pod-names`(합 100)로 짧은 run을 돌린 뒤 컨트롤러를 내리고 `scripts/seed-jennifer-run.py`로 720자리를 넣는다(같은 옵션) → 컨트롤러를 다시 띄워 리포트 · 창 폭 390·768·1280 | 가로 스크롤 없음 · 글자 겹침·잘림 없음(rect 교차·`scrollWidth > clientWidth` 실측) · 절을 펼친 뒤 처음 그려질 때까지 2,000 ms 이하(`performance.now()`로 응답 받은 뒤부터) · 마우스를 올려 움직일 때 끊기지 않는다 |
+| R57 큰 도메인 | 가짜 서버 `--domains 1 --pod-counts 1000 --long-pod-names`로 짧은 run → 컨트롤러를 내리고 `scripts/seed-jennifer-run.py --domains 1 --pod-counts 1000 --long-pod-names --slots 720` → **`cargo build --release -p handicap-controller -p handicap-worker`로 만든 `./target/release/controller`**를 다시 띄워, 부르기 직전 `ps -o rss= -p <pid>` → `curl -s -o <파일> -w '%{time_total} %{size_download}\n' …/api/runs/<id>/jennifer` → 직후 `ps -o rss= -p <pid>`, 그리고 리포트(창 폭 1280) | `domains[0]`의 키가 정확히 `connection_id`·`domain_id`·`name`·`t_ms`·`ok`·`lag_seconds`·`pod_count`·`metrics` · `pod_count` == 1000 · `metrics` 아래 배열 14개의 길이가 모두 720 · `grep -c 'app-' <파일>` == 0(가짜 서버의 긴 pod 이름 머리글자 — 응답에 pod 이름이 없다) · 절이 2,000 ms 이하로 그려진다 · `time_total`을 build-log에 적는다(10초를 넘으면 roadmap §B에 후속) · RSS가 는 양(직후 − 직전) ≤ 32 MiB(행을 한꺼번에 읽으면 압축 원문 52,816,551 B만으로 넘는다) |
 | S-D | 실제 응답을 파일로 받아 `RunJenniferSchema.safeParse` | 성공 |
 
 리포트 진입 화면은 `RunDetailPage` 하나다(`grep -rn 'ReportView' ui/src --include='*.tsx' -l`에서 테스트를 뺀 결과: `ReportView.tsx`·`VerdictPanel.tsx`(타입만)·`RunDetailPage.tsx`).
