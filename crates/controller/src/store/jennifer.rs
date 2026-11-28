@@ -38,6 +38,10 @@ fn decode_baselines(raw: &str) -> sqlx::Result<Baselines> {
     serde_json::from_str(raw).map_err(|e| sqlx::Error::Decode(Box::new(e)))
 }
 
+fn decode_u32(n: i64) -> sqlx::Result<u32> {
+    u32::try_from(n).map_err(|e| sqlx::Error::Decode(Box::new(e)))
+}
+
 fn connection_from_row(r: &SqliteRow) -> sqlx::Result<ConnectionRow> {
     let node_cores: Option<i64> = r.try_get("node_cores")?;
     let poll_seconds: i64 = r.try_get("poll_seconds")?;
@@ -47,8 +51,8 @@ fn connection_from_row(r: &SqliteRow) -> sqlx::Result<ConnectionRow> {
         name: r.try_get("name")?,
         base_url: r.try_get("base_url")?,
         token: r.try_get("token")?,
-        node_cores: node_cores.map(|n| n as u32),
-        poll_seconds: poll_seconds as u32,
+        node_cores: node_cores.map(decode_u32).transpose()?,
+        poll_seconds: decode_u32(poll_seconds)?,
         baselines: decode_baselines(&baselines_json)?,
         updated_at: r.try_get("updated_at")?,
     })
@@ -74,7 +78,8 @@ pub async fn get_connection_by_id(db: &Db, id: i64) -> sqlx::Result<Option<Conne
     row.as_ref().map(connection_from_row).transpose()
 }
 
-/// 행이 없으면 만들고(name = "Jennifer") 있으면 그 행을 고친다(id 유지). token None = 그대로.
+/// 행이 없으면 만들고(name = "Jennifer") 있으면 그 행을 고친다(id 유지).
+/// token None = 저장된 토큰을 그대로 둔다. 저장된 행이 없을 때 None이면 오류(`RowNotFound`)이고 행을 만들지 않는다.
 pub async fn upsert_connection(
     db: &Db,
     base_url: &str,
@@ -111,7 +116,7 @@ pub async fn upsert_connection(
                  VALUES ('Jennifer', ?, ?, ?, ?, ?)",
         )
         .bind(base_url)
-        .bind(token.unwrap_or(""))
+        .bind(token.ok_or(sqlx::Error::RowNotFound)?)
         .bind(node_cores.map(i64::from))
         .bind(i64::from(poll_seconds))
         .bind(now_ms)
@@ -498,12 +503,38 @@ mod tests {
             upsert_connection(&db, "http://a.test", Some("tok-test-1"), None, 5, 1),
             upsert_connection(&db, "http://b.test", Some("tok-test-1"), None, 5, 2),
         );
-        a.unwrap();
-        b.unwrap();
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_eq!(a.id, b.id);
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jennifer_connections")
             .fetch_one(&db)
             .await
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn first_upsert_without_token_is_error() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let r = upsert_connection(&db, "http://j1.test", None, None, 5, 1).await;
+        assert!(r.is_err());
+        assert!(get_connection(&db).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn out_of_range_row_is_decode_error() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE jennifer_connections SET poll_seconds = -1")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(get_connection(&db).await.is_err());
+        sqlx::query("UPDATE jennifer_connections SET poll_seconds = 5, node_cores = 4294967296")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(get_connection(&db).await.is_err());
     }
 }

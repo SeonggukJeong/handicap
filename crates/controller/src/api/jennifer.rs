@@ -1,0 +1,212 @@
+//! Jennifer 연결·기준선·도메인 목록 REST. 토큰은 어떤 응답에도 싣지 않는다.
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+
+use crate::app::AppState;
+use crate::error::ApiError;
+use crate::jennifer::client::{
+    DOMAIN_LIST_TIMEOUT, DomainInfo, FetchError, FetchErrorKind, JenniferClient, validate_base_url,
+    validate_token,
+};
+use crate::jennifer::config::{Baseline, Baselines};
+use crate::store::jennifer::{self as store_jennifer, ConnectionRow};
+use crate::store::now_ms;
+
+const POLL_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=60;
+const NODE_CORES_RANGE: std::ops::RangeInclusive<u32> = 1..=1024;
+const BASELINE_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000_000;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum ConnectionResponse {
+    Registered(Registered),
+    Unregistered { registered: bool },
+}
+
+#[derive(Serialize)]
+pub struct Registered {
+    registered: bool,
+    id: i64,
+    name: String,
+    base_url: String,
+    node_cores: Option<u32>,
+    poll_seconds: u32,
+    baselines: Baselines,
+}
+
+fn registered(row: ConnectionRow) -> Registered {
+    Registered {
+        registered: true,
+        id: row.id,
+        name: row.name,
+        base_url: row.base_url,
+        node_cores: row.node_cores,
+        poll_seconds: row.poll_seconds,
+        baselines: row.baselines,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PutConnection {
+    base_url: String,
+    token: Option<String>,
+    node_cores: Option<u32>,
+    poll_seconds: u32,
+}
+
+#[derive(Serialize)]
+pub struct BaselinesResponse {
+    baselines: Baselines,
+}
+
+#[derive(Serialize)]
+pub struct DomainsResponse {
+    domains: Vec<DomainInfo>,
+}
+
+pub async fn get_connection(
+    State(state): State<AppState>,
+) -> Result<Json<ConnectionResponse>, ApiError> {
+    let row = store_jennifer::get_connection(&state.db).await?;
+    Ok(Json(match row {
+        Some(row) => ConnectionResponse::Registered(registered(row)),
+        None => ConnectionResponse::Unregistered { registered: false },
+    }))
+}
+
+pub async fn put_connection(
+    State(state): State<AppState>,
+    Json(req): Json<PutConnection>,
+) -> Result<Json<Registered>, ApiError> {
+    let base_url = validate_base_url(&req.base_url).map_err(ApiError::BadRequest)?;
+    if !POLL_SECONDS_RANGE.contains(&req.poll_seconds) {
+        return Err(ApiError::BadRequest("수집 간격은 5–60초여야 합니다".into()));
+    }
+    if req
+        .node_cores
+        .is_some_and(|n| !NODE_CORES_RANGE.contains(&n))
+    {
+        return Err(ApiError::BadRequest(
+            "노드 코어 수는 1–1024여야 합니다".into(),
+        ));
+    }
+    if let Some(token) = &req.token {
+        validate_token(token).map_err(ApiError::BadRequest)?;
+    }
+    let existing = store_jennifer::get_connection(&state.db).await?;
+    let token_required = existing.as_ref().is_none_or(|row| row.base_url != base_url);
+    if token_required && req.token.is_none() {
+        return Err(ApiError::BadRequest(
+            "처음 등록하거나 주소를 바꿀 때는 토큰을 함께 보내야 합니다".into(),
+        ));
+    }
+    let row = store_jennifer::upsert_connection(
+        &state.db,
+        &base_url,
+        req.token.as_deref(),
+        req.node_cores,
+        req.poll_seconds,
+        now_ms(),
+    )
+    .await?;
+    Ok(Json(registered(row)))
+}
+
+pub async fn put_baselines(
+    State(state): State<AppState>,
+    Json(raw): Json<std::collections::BTreeMap<String, Baseline>>,
+) -> Result<Json<BaselinesResponse>, ApiError> {
+    let mut patch = Baselines::new();
+    for (key, b) in raw {
+        let domain_id: i64 = key
+            .parse()
+            .map_err(|_| ApiError::Unprocessable("도메인 번호는 정수여야 합니다".into()))?;
+        validate_baseline(&b)?;
+        patch.insert(domain_id, b);
+    }
+    let merged = store_jennifer::patch_baselines(&state.db, &patch, now_ms())
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(BaselinesResponse { baselines: merged }))
+}
+
+fn validate_baseline(b: &Baseline) -> Result<(), ApiError> {
+    let values = [
+        b.mem_request_mb,
+        b.mem_limit_mb,
+        b.cpu_request_m,
+        b.cpu_limit_m,
+    ];
+    if values.iter().flatten().any(|v| !BASELINE_RANGE.contains(v)) {
+        return Err(ApiError::BadRequest(
+            "기준선 값은 1–10,000,000이어야 합니다".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub async fn delete_connection(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    store_jennifer::delete_connection(&state.db).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_domains(
+    State(state): State<AppState>,
+) -> Result<Json<DomainsResponse>, ApiError> {
+    let row = store_jennifer::get_connection(&state.db)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let client = JenniferClient::new(&row.base_url, &row.token).map_err(|_| {
+        ApiError::Internal(anyhow::anyhow!("저장된 Jennifer 연결을 쓸 수 없습니다"))
+    })?;
+    let domains = client
+        .list_domains(DOMAIN_LIST_TIMEOUT)
+        .await
+        .map_err(|e| ApiError::BadGateway(upstream_message(&e)))?;
+    Ok(Json(DomainsResponse { domains }))
+}
+
+fn upstream_message(e: &FetchError) -> String {
+    match e.kind {
+        FetchErrorKind::Timeout => "Jennifer가 응답하지 않았습니다(10초)".to_string(),
+        FetchErrorKind::Connect => "Jennifer에 연결하지 못했습니다".to_string(),
+        FetchErrorKind::HttpStatus => match e.http_status {
+            Some(status) => format!("Jennifer가 {status}로 답했습니다"),
+            None => "Jennifer가 오류로 답했습니다".to_string(),
+        },
+        FetchErrorKind::BadBody => "Jennifer 응답을 읽지 못했습니다".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn err(kind: FetchErrorKind, http_status: Option<u16>) -> FetchError {
+        FetchError { kind, http_status }
+    }
+
+    #[test]
+    fn upstream_message_four_kinds_verbatim() {
+        assert_eq!(
+            upstream_message(&err(FetchErrorKind::Timeout, None)),
+            "Jennifer가 응답하지 않았습니다(10초)"
+        );
+        assert_eq!(
+            upstream_message(&err(FetchErrorKind::Connect, None)),
+            "Jennifer에 연결하지 못했습니다"
+        );
+        assert_eq!(
+            upstream_message(&err(FetchErrorKind::HttpStatus, Some(503))),
+            "Jennifer가 503로 답했습니다"
+        );
+        assert_eq!(
+            upstream_message(&err(FetchErrorKind::BadBody, None)),
+            "Jennifer 응답을 읽지 못했습니다"
+        );
+    }
+}

@@ -6,7 +6,7 @@ use axum::routing::{get, post, put};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::api::{
-    datasets as datasets_api, environments as environments_api,
+    datasets as datasets_api, environments as environments_api, jennifer as jennifer_api,
     monitor_boards as monitor_boards_api, monitor_transfer as monitor_transfer_api,
     pool as pool_api, presets as presets_api, runs as runs_api,
     scenario_groups as scenario_groups_api, scenarios as scenarios_api, schedules as schedules_api,
@@ -184,6 +184,14 @@ pub fn router(state: AppState) -> Router {
                 .put(step_templates_api::update)
                 .delete(step_templates_api::delete),
         )
+        .route(
+            "/jennifer/connection",
+            get(jennifer_api::get_connection)
+                .put(jennifer_api::put_connection)
+                .delete(jennifer_api::delete_connection),
+        )
+        .route("/jennifer/baselines", put(jennifer_api::put_baselines))
+        .route("/jennifer/domains", get(jennifer_api::list_domains))
         .route("/settings", get(settings_api::list))
         .route(
             "/settings/{key}",

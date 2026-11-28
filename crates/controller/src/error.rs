@@ -21,6 +21,9 @@ pub enum ApiError {
     /// {error}). Used by the dataset-delete soft guard to list referencing presets.
     #[error("conflict")]
     ConflictJson(serde_json::Value),
+    /// 502 — 외부 서비스 실패. 문구는 호출자가 비밀 없이 만든다.
+    #[error("bad gateway: {0}")]
+    BadGateway(String),
     #[error("db: {0}")]
     Db(#[from] sqlx::Error),
     #[error("scenario: {0}")]
@@ -41,6 +44,7 @@ impl IntoResponse for ApiError {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
             ApiError::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m.clone()),
             ApiError::UnsupportedMediaType(m) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, m.clone()),
+            ApiError::BadGateway(m) => (StatusCode::BAD_GATEWAY, m.clone()),
             ApiError::Scenario(e) => (StatusCode::BAD_REQUEST, e.to_string()),
             ApiError::Db(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             ApiError::Internal(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),

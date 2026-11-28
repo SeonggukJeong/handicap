@@ -1,5 +1,6 @@
 pub mod datasets;
 pub mod environments;
+pub mod jennifer;
 pub mod monitor_boards;
 pub mod monitor_transfer;
 pub mod pool;
