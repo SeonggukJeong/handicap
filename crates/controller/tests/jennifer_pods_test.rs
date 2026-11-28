@@ -239,11 +239,47 @@ fn name_with_escape_is_decoded() {
     assert_eq!(names(&s), ["a\"b"]);
 }
 
+/// JSON 이스케이프 `A`(글자 `A`) — 6바이트.
+fn esc_a() -> String {
+    format!("{}u0041", '\\')
+}
+
+#[test]
+fn name_over_the_raw_bound_is_truncated_not_kept() {
+    let over = esc_a().repeat(MAX_POD_NAME_BYTES) + "z";
+    assert_eq!(over.len(), 6 * MAX_POD_NAME_BYTES + 1);
+    let json = format!(r#"{{"result":[{{"instanceName":"{over}","procCPU":0.5}}]}}"#);
+    let s = run(
+        0,
+        10_000,
+        5,
+        vec![row(0, 1_000, true, Some(gzip(json.as_bytes())))],
+    );
+    assert!(s.pods.is_empty());
+    assert!(s.truncated);
+}
+
+#[test]
+fn name_exactly_at_the_raw_bound_is_kept() {
+    let at = esc_a().repeat(MAX_POD_NAME_BYTES);
+    assert_eq!(at.len(), 6 * MAX_POD_NAME_BYTES);
+    let json = format!(r#"{{"result":[{{"instanceName":"{at}","procCPU":0.5}}]}}"#);
+    let s = run(
+        0,
+        10_000,
+        5,
+        vec![row(0, 1_000, true, Some(gzip(json.as_bytes())))],
+    );
+    assert_eq!(s.pods.len(), 1);
+    assert_eq!(s.pods[0].name, "A".repeat(MAX_POD_NAME_BYTES));
+    assert!(!s.truncated);
+}
+
 #[test]
 fn escaped_names_are_measured_after_decoding() {
     let fits = format!("{}z", r"\n".repeat(MAX_POD_NAME_BYTES - 1));
     let decoded_too_long = r"\n".repeat(MAX_POD_NAME_BYTES + 1);
-    let raw_too_long = r"A".repeat(MAX_POD_NAME_BYTES + 1);
+    let raw_too_long = esc_a().repeat(MAX_POD_NAME_BYTES + 1);
     let json = format!(
         r#"{{"result":[{{"instanceName":"{fits}","procCPU":0.5}},{{"instanceName":"{decoded_too_long}","procCPU":0.5}},{{"instanceName":"{raw_too_long}","procCPU":0.5}}]}}"#
     );

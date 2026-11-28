@@ -1,16 +1,13 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 
-use serde::Deserialize;
 use serde::Serialize;
 use serde::de::{
     DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor,
 };
-use serde_json::value::RawValue;
-use std::borrow::Cow;
 
 use super::client::{MAX_BODY_BYTES, gunzip_capped};
-use super::read::{Field, Number, ResultSeed, skip_seq};
+use super::read::{Field, NameRaw, Number, ResultSeed, skip_seq};
 use crate::store::jennifer::SampleRow;
 
 pub const MAX_PODS: usize = 10_000;
@@ -80,10 +77,7 @@ enum NameState {
     Set,
 }
 
-/// 이스케이프 하나(`\uXXXX` 6바이트)가 복호하면 가장 짧아져 1바이트가 된다.
-const MAX_ESCAPE_EXPANSION: usize = 6;
-
-/// `instanceName` 값: 원문을 풀기 전에 길이부터 보고, 512바이트 이하일 때만 재사용 버퍼에 복사한다.
+/// `instanceName` 값: 512바이트 이하일 때만 재사용 버퍼에 복사한다(읽는 규칙은 `read::NameRaw` 하나).
 struct NameSeed<'a> {
     buf: &'a mut String,
 }
@@ -91,21 +85,17 @@ struct NameSeed<'a> {
 impl<'de> DeserializeSeed<'de> for NameSeed<'_> {
     type Value = NameState;
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<NameState, D::Error> {
-        let raw: &'de RawValue = <&RawValue>::deserialize(d)?;
-        let text = raw.get();
-        let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
+        let Some(name) = NameRaw::read(d)? else {
             return Ok(NameState::Absent);
         };
-        if inner.len() > MAX_POD_NAME_BYTES * MAX_ESCAPE_EXPANSION {
-            return Ok(NameState::TooLong);
-        }
-        let decoded: Cow<'_, str> = serde_json::from_str(text).map_err(D::Error::custom)?;
-        if decoded.len() > MAX_POD_NAME_BYTES {
-            return Ok(NameState::TooLong);
-        }
-        self.buf.clear();
-        self.buf.push_str(&decoded);
-        Ok(NameState::Set)
+        let fits = name
+            .copy_if_fits(self.buf, MAX_POD_NAME_BYTES)
+            .map_err(D::Error::custom)?;
+        Ok(if fits {
+            NameState::Set
+        } else {
+            NameState::TooLong
+        })
     }
 }
 
@@ -233,7 +223,7 @@ fn for_each_pod(gz: &[u8], buf: &mut String, f: &mut dyn FnMut(PodValues<'_>)) -
 }
 
 /// 고른 pod(이름 1–3개) 하나하나의 자리별 값. 값이 없거나 읽지 못한 자리는 `None`.
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Default, Serialize, PartialEq)]
 pub struct PodSeries {
     pub proc_cpu: Vec<Option<f64>>,
     pub heap_used: Vec<Option<f64>>,
@@ -242,15 +232,6 @@ pub struct PodSeries {
 }
 
 impl PodSeries {
-    fn new() -> Self {
-        Self {
-            proc_cpu: Vec::new(),
-            heap_used: Vec::new(),
-            proc_memory: Vec::new(),
-            response_time: Vec::new(),
-        }
-    }
-
     fn push_empty(&mut self) {
         self.proc_cpu.push(None);
         self.heap_used.push(None);
@@ -286,7 +267,7 @@ impl PodSeriesBuilder {
     pub fn new(names: &[String]) -> Self {
         Self {
             names: names.to_vec(),
-            series: names.iter().map(|_| PodSeries::new()).collect(),
+            series: names.iter().map(|_| PodSeries::default()).collect(),
             seen: vec![false; names.len()],
             name_buf: String::new(),
             slots: 0,

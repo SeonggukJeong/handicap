@@ -284,9 +284,12 @@ pub fn gunzip(gz: &[u8]) -> std::io::Result<Vec<u8>> {
 
 /// 풀어 놓은 크기가 `max`를 넘거나 gzip이 깨졌으면 `None`.
 pub fn gunzip_capped(gz: &[u8], max: usize) -> Option<Vec<u8>> {
-    let isize_hint = gz
-        .last_chunk::<4>()
-        .map_or(0, |t| u32::from_le_bytes(*t) as usize);
+    let isize_hint = match gz.last_chunk::<4>() {
+        Some(t) if gz.len() >= 18 && gz.starts_with(&[0x1f, 0x8b]) => {
+            u32::from_le_bytes(*t) as usize
+        }
+        _ => 0,
+    };
     let mut out = Vec::with_capacity(isize_hint.min(max).saturating_add(1));
     GzDecoder::new(gz)
         .take((max as u64).saturating_add(1))

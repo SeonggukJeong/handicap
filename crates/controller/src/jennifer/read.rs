@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use super::client::{MAX_BODY_BYTES, gunzip_capped};
 use super::config::{Baselines, TargetMode};
@@ -148,46 +149,140 @@ impl<'de> Deserialize<'de> for Number {
     }
 }
 
+/// 이름 원문 한 글자가 복호하면 가장 짧아지는 경우(`\uXXXX`)의 원문 바이트 수.
+pub(super) const MAX_RAW_BYTES_PER_DECODED_BYTE: usize = 6;
+
+/// `instanceName` 값의 원문. 글자(JSON 문자열)가 아니면 만들어지지 않는다.
+/// pod 요약·선과 B1이 이름을 읽는 규칙은 이것 하나다.
+pub(super) struct NameRaw<'a> {
+    /// 따옴표를 포함한 원문.
+    text: &'a str,
+    /// 따옴표 안쪽 원문.
+    inner: &'a str,
+    escaped: bool,
+}
+
+impl<'de> NameRaw<'de> {
+    /// 값 하나를 풀지 않고 원문으로 잡는다. 문법·제어 문자·UTF-8은 이 단계에서 검사된다.
+    pub(super) fn read<D: serde::Deserializer<'de>>(d: D) -> Result<Option<Self>, D::Error> {
+        let raw: &'de RawValue = <&RawValue>::deserialize(d)?;
+        let text = raw.get();
+        Ok(text
+            .strip_prefix('"')
+            .and_then(|t| t.strip_suffix('"'))
+            .map(|inner| Self {
+                text,
+                inner,
+                escaped: inner.contains('\\'),
+            }))
+    }
+
+    /// 이스케이프를 푼 글자.
+    pub(super) fn to_decoded(&self) -> Result<String, serde_json::Error> {
+        if self.escaped {
+            serde_json::from_str(self.text)
+        } else {
+            Ok(self.inner.to_owned())
+        }
+    }
+
+    /// 푼 글자가 `max` 바이트 이하이면 `buf`에 복사하고 `true`. 넘으면 `false`(`buf`는 비운다).
+    /// 이름이 길면 풀지 않고 원문 길이로 가른다 — 풀 수 있는지는 짝 맞지 않는 서로게이트로만 갈린다.
+    pub(super) fn copy_if_fits(
+        &self,
+        buf: &mut String,
+        max: usize,
+    ) -> Result<bool, serde_json::Error> {
+        buf.clear();
+        if !self.escaped {
+            if self.inner.len() > max {
+                return Ok(false);
+            }
+            buf.push_str(self.inner);
+            return Ok(true);
+        }
+        if self.inner.len() > max.saturating_mul(MAX_RAW_BYTES_PER_DECODED_BYTE) {
+            return if surrogates_paired(self.inner.as_bytes()) {
+                Ok(false)
+            } else {
+                Err(<serde_json::Error as serde::de::Error>::custom(
+                    "짝이 맞지 않는 서로게이트",
+                ))
+            };
+        }
+        serde::Deserializer::deserialize_str(
+            &mut serde_json::Deserializer::from_str(self.text),
+            CopyIfFits { buf, max },
+        )
+    }
+}
+
+struct CopyIfFits<'a> {
+    buf: &'a mut String,
+    max: usize,
+}
+
+impl Visitor<'_> for CopyIfFits<'_> {
+    type Value = bool;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("글자")
+    }
+    fn visit_str<E>(self, s: &str) -> Result<bool, E> {
+        if s.len() > self.max {
+            return Ok(false);
+        }
+        self.buf.push_str(s);
+        Ok(true)
+    }
+}
+
+/// 문법이 이미 맞는 원문에서, 높은 서로게이트 `\uD800`–`\uDBFF` 바로 뒤에 낮은 서로게이트
+/// `\uDC00`–`\uDFFF`가 오고 낮은 서로게이트가 홀로 없는지. 글자로 푸는 쪽의 규칙과 같다.
+fn surrogates_paired(s: &[u8]) -> bool {
+    fn hex4(b: &[u8]) -> Option<u32> {
+        let t = std::str::from_utf8(b.get(..4)?).ok()?;
+        u32::from_str_radix(t, 16).ok()
+    }
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        if s.get(i + 1) != Some(&b'u') {
+            i += 2;
+            continue;
+        }
+        let Some(n) = s.get(i + 2..).and_then(hex4) else {
+            return false;
+        };
+        i += 6;
+        match n {
+            0xD800..=0xDBFF => {
+                let low = (s.get(i..i + 2) == Some(br"\u"))
+                    .then(|| s.get(i + 2..).and_then(hex4))
+                    .flatten();
+                if !low.is_some_and(|l| (0xDC00..=0xDFFF).contains(&l)) {
+                    return false;
+                }
+                i += 6;
+            }
+            0xDC00..=0xDFFF => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// JSON 글자면 `Some`(이스케이프를 푼 글자). 다른 값은 건너뛰고 `None`.
 struct Name(Option<String>);
 
 impl<'de> Deserialize<'de> for Name {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Name;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("JSON 값")
-            }
-            fn visit_str<E>(self, s: &str) -> Result<Name, E> {
-                Ok(Name(Some(s.to_owned())))
-            }
-            fn visit_string<E>(self, s: String) -> Result<Name, E> {
-                Ok(Name(Some(s)))
-            }
-            fn visit_f64<E>(self, _: f64) -> Result<Name, E> {
-                Ok(Name(None))
-            }
-            fn visit_i64<E>(self, _: i64) -> Result<Name, E> {
-                Ok(Name(None))
-            }
-            fn visit_u64<E>(self, _: u64) -> Result<Name, E> {
-                Ok(Name(None))
-            }
-            fn visit_bool<E>(self, _: bool) -> Result<Name, E> {
-                Ok(Name(None))
-            }
-            fn visit_unit<E>(self) -> Result<Name, E> {
-                Ok(Name(None))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Name, A::Error> {
-                skip_seq(seq).map(|()| Name(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Name, A::Error> {
-                skip_map(map).map(|()| Name(None))
-            }
-        }
-        d.deserialize_any(V)
+        NameRaw::read(d)?
+            .map(|n| n.to_decoded().map_err(D::Error::custom))
+            .transpose()
+            .map(Name)
     }
 }
 
