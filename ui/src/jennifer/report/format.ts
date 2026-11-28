@@ -47,6 +47,7 @@ export function pxToMs(
 ): number | null {
   const plotW = viewW - ml - mr;
   if (!(rectWidth > 0) || !(plotW > 0)) return null;
+  // 곱셈을 나눗셈보다 먼저 한다: 나눗셈을 먼저 하면 폭 720에서 4999.999999999999가 나온다.
   const frac = Math.min(
     1,
     Math.max(0, ((clientX - rectLeft) * viewW - ml * rectWidth) / (plotW * rectWidth)),

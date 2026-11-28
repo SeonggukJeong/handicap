@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "../viewPrefs";
 
 const KEY = "handicap:report:jennifer-view:v1";
@@ -43,5 +43,29 @@ describe("viewPrefs", () => {
   it("non-object JSON gives defaults", () => {
     window.localStorage.setItem(KEY, "null");
     expect(loadPrefs()).toEqual(DEFAULT_PREFS);
+  });
+
+  it("savePrefs does not throw when setItem throws", () => {
+    const spy = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
+    try {
+      expect(() => savePrefs({ ...DEFAULT_PREFS, open: true })).not.toThrow();
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("loadPrefs gives defaults when getItem throws", () => {
+    const spy = vi.spyOn(window.localStorage, "getItem").mockImplementation(() => {
+      throw new Error("denied");
+    });
+    try {
+      expect(loadPrefs()).toEqual(DEFAULT_PREFS);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

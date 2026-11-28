@@ -53,6 +53,9 @@ describe("pxToMs", () => {
   it("scales with the rendered width", () => {
     expect(pxToMs(392, 0, 720, 360, 40, 8, 10_000)).toBe(5000);
   });
+  it("subtracts a non-zero rectLeft", () => {
+    expect(pxToMs(296, 100, 360, 360, 40, 8, 10_000)).toBe(5000);
+  });
   it("unknown width gives null", () => {
     expect(pxToMs(100, 0, 0, 360, 40, 8, 10_000)).toBeNull();
   });

@@ -88,4 +88,35 @@ describe("bandPath", () => {
     expect(bandPath([[0, 0]], [[0, 10]])).toBe("");
     expect(bandPath([[0, 0], null, [20, 0]], [[0, 10], null, [20, 10]])).toBe("");
   });
+
+  it("lo null with hi present splits the band at that index", () => {
+    expect(
+      bandPath(
+        [
+          [0, 0],
+          [10, 0],
+          [20, 0],
+          [30, 0],
+          [40, 0],
+        ],
+        [[0, 10], [10, 10], null, [30, 10], [40, 10]],
+      ),
+    ).toBe(
+      "M0.0 0.0C3.3 0.0 6.7 0.0 10.0 0.0L10.0 10.0C6.7 10.0 3.3 10.0 0.0 10.0Z" +
+        "M30.0 0.0C33.3 0.0 36.7 0.0 40.0 0.0L40.0 10.0C36.7 10.0 33.3 10.0 30.0 10.0Z",
+    );
+  });
+
+  it("two runs give two closed sub-paths", () => {
+    const d = bandPath(
+      [[0, 0], [10, 0], null, [30, 5], [40, 5]],
+      [[0, 10], [10, 10], null, [30, 15], [40, 15]],
+    );
+    expect(d).toBe(
+      "M0.0 0.0C3.3 0.0 6.7 0.0 10.0 0.0L10.0 10.0C6.7 10.0 3.3 10.0 0.0 10.0Z" +
+        "M30.0 5.0C33.3 5.0 36.7 5.0 40.0 5.0L40.0 15.0C36.7 15.0 33.3 15.0 30.0 15.0Z",
+    );
+    expect(d.match(/M/g)).toHaveLength(2);
+    expect(d.match(/Z/g)).toHaveLength(2);
+  });
 });

@@ -86,7 +86,7 @@ export function linePath(points: (Pt | null)[]): string {
   return runs(points).map(fwd).join("");
 }
 
-/** hi·lo는 같은 자리에서 같이 끊긴다고 본다(hi 기준으로 구간을 나눈다). 점 하나짜리 구간은 그리지 않는다. */
+/** hi나 lo 어느 한쪽이라도 null인 자리에서 구간을 나눈다. 점 하나짜리 구간은 그리지 않는다. */
 export function bandPath(hi: (Pt | null)[], lo: (Pt | null)[]): string {
   let out = "";
   let cur: { h: Pt[]; l: Pt[] } | null = null;
