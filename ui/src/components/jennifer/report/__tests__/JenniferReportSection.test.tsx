@@ -1,0 +1,429 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { useRunJennifer } from "../../../../api/hooks";
+import type { JenniferDomainSeries, RunJennifer } from "../../../../api/jennifer";
+import { ko } from "../../../../i18n/ko";
+import * as curve from "../../../../jennifer/report/curve";
+import { JenniferReportSection } from "../JenniferReportSection";
+
+vi.mock("../../../../api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../api/hooks")>()),
+  useRunJennifer: vi.fn(),
+}));
+
+vi.mock("../../../../jennifer/report/curve", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../../../jennifer/report/curve")>();
+  return { ...real, linePath: vi.fn(real.linePath), bandPath: vi.fn(real.bandPath) };
+});
+
+if (typeof window.PointerEvent === "undefined") {
+  class PointerEventPolyfill extends MouseEvent {}
+  (window as unknown as { PointerEvent: unknown }).PointerEvent = PointerEventPolyfill;
+  (globalThis as unknown as { PointerEvent: unknown }).PointerEvent = PointerEventPolyfill;
+}
+
+const KEY = "handicap:report:jennifer-view:v1";
+const T = ko.jennifer.report;
+
+let rectSpy: MockInstance<() => DOMRect>;
+
+beforeEach(() => {
+  window.localStorage.clear();
+  rectSpy = vi.spyOn(SVGElement.prototype, "getBoundingClientRect");
+  rectSpy.mockReturnValue({
+    left: 0,
+    top: 0,
+    right: 360,
+    bottom: 168,
+    width: 360,
+    height: 168,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  } as DOMRect);
+});
+
+afterEach(() => {
+  rectSpy.mockRestore();
+});
+
+function domain(over: Partial<JenniferDomainSeries> = {}): JenniferDomainSeries {
+  return {
+    connection_id: 1,
+    domain_id: 1001,
+    name: "로그인",
+    t_ms: [0, 5000, 10000],
+    ok: [true, true, true],
+    lag_seconds: 5,
+    pod_count: 3,
+    metrics: {
+      tps: { sum: [10, 20, 30] },
+      concurrent_user: { sum: [2, 3, 4] },
+      proc_cpu: { mean: [0.1, 0.12, 0.11], lo: [0.05, 0.1, 0.1], hi: [0.12, 0.127, 0.12] },
+      heap_used: { mean: [1100, 1110, 1120], lo: [1000, 1000, 1000], hi: [1130, 1133, 1131] },
+      proc_memory: { mean: [2200, 2210, 2220], lo: [2100, 2100, 2100], hi: [2300, 2300, 2300] },
+      response_time: { mean: [12.5, 14, 13], lo: [10, 11, 10], hi: [20, 22, 21] },
+    },
+    ...over,
+  };
+}
+
+function data(over: Partial<RunJennifer> = {}): RunJennifer {
+  return {
+    collecting: false,
+    note: null,
+    snapshot: {
+      connection_id: 1,
+      connection_name: "Jennifer",
+      poll_seconds: 5,
+      node_cores: null,
+      mode: "selected",
+      workers_local: true,
+      baselines: {},
+    },
+    timing: {
+      polls: 3,
+      failed: 3,
+      skipped: 1,
+      elapsed_ms: { min: 1237, median: 1500, max: 1855 },
+    },
+    t0_ms: 1795000000000,
+    end_ms: 10000,
+    load: {
+      t_ms: [0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000],
+      rps: [100, 110, 120, 125, 128, 130, 131, 129, 127, 126, 120],
+    },
+    stair_bounds_ms: [],
+    clock_note: false,
+    domains: [
+      domain(),
+      domain({ domain_id: 1002, name: "배당률 조회", pod_count: 2, lag_seconds: null }),
+    ],
+    ...over,
+  };
+}
+
+function mockHook(d: RunJennifer | null | undefined, extra: Record<string, unknown> = {}) {
+  vi.mocked(useRunJennifer).mockReturnValue({
+    data: d,
+    isError: false,
+    ...extra,
+  } as unknown as ReturnType<typeof useRunJennifer>);
+}
+
+function openPrefs(over: Record<string, unknown> = {}) {
+  window.localStorage.setItem(KEY, JSON.stringify({ open: true, ...over }));
+}
+
+function section(): HTMLElement {
+  return screen.getByRole("region", { name: "Jennifer 지표" });
+}
+
+function card(name: string): HTMLElement {
+  return screen.getByRole("region", { name });
+}
+
+function timingLine(): HTMLElement {
+  return screen.getByText(
+    (_, el) => el?.tagName === "P" && el.textContent?.startsWith(T.timingLead) === true,
+  );
+}
+
+describe("JenniferReportSection", () => {
+  it("renders nothing for 404", () => {
+    mockHook(null);
+    const { container } = render(<JenniferReportSection runId="R1" />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("renders nothing while loading", () => {
+    mockHook(undefined);
+    const { container } = render(<JenniferReportSection runId="R1" />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("load error alert", () => {
+    mockHook(undefined, { isError: true });
+    render(<JenniferReportSection runId="R1" />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Jennifer 지표를 불러오지 못했습니다");
+  });
+
+  it("note only when snapshot is null", () => {
+    mockHook({
+      collecting: false,
+      note: "Jennifer 연결이 등록되어 있지 않아 수집하지 않았습니다",
+      snapshot: null,
+      timing: null,
+      t0_ms: null,
+      end_ms: null,
+      load: null,
+      stair_bounds_ms: [],
+      clock_note: false,
+      domains: [],
+    });
+    render(<JenniferReportSection runId="R1" />);
+    const s = section();
+    expect(within(s).getByRole("heading", { name: "Jennifer 지표" })).toBeInTheDocument();
+    expect(within(s).getByRole("note")).toHaveTextContent(
+      "Jennifer 연결이 등록되어 있지 않아 수집하지 않았습니다",
+    );
+    expect(within(s).queryByRole("button")).toBeNull();
+    expect(within(s).queryByRole("img")).toBeNull();
+  });
+
+  it("collapsed by default with summary", () => {
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    expect(
+      screen.getByText("도메인 2개 · pod 5개 · 갱신 주기 5초 · 실패 3회 · 건너뜀 1회"),
+    ).toBeInTheDocument();
+    const btn = screen.getByRole("button", { name: "Jennifer 지표 펼치기" });
+    expect(btn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByText(T.loadTitle)).toBeNull();
+    expect(
+      screen.queryByText((_, el) => el?.textContent?.startsWith(T.timingLead) === true),
+    ).toBeNull();
+  });
+
+  it("expands and remembers", async () => {
+    const user = userEvent.setup();
+    mockHook(data());
+    const { unmount } = render(<JenniferReportSection runId="R1" />);
+    await user.click(screen.getByRole("button", { name: "Jennifer 지표 펼치기" }));
+    const btn = screen.getByRole("button", { name: "Jennifer 지표 접기" });
+    expect(btn).toHaveAttribute("aria-expanded", "true");
+    const body = document.getElementById(btn.getAttribute("aria-controls") ?? "");
+    expect(body).not.toBeNull();
+    expect(within(body as HTMLElement).getAllByRole("img").length).toBeGreaterThan(0);
+    expect(window.localStorage.getItem(KEY)).toContain('"open":true');
+    unmount();
+    render(<JenniferReportSection runId="R1" />);
+    expect(screen.getByRole("button", { name: "Jennifer 지표 접기" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getAllByRole("img").length).toBeGreaterThan(0);
+  });
+
+  it("timing line literal", () => {
+    openPrefs();
+    mockHook(data());
+    const { unmount } = render(<JenniferReportSection runId="R1" />);
+    const p = timingLine();
+    expect(p.textContent).toBe(
+      "값의 시각 = handicap이 받은 시각 · 갱신 주기 5초 · 요청 걸린 시간 중앙 1,500 ms(최소 1,237 ~ 최대 1,855) · 실패 3회 · 건너뜀 1회",
+    );
+    expect(Array.from(p.querySelectorAll("b")).map((b) => b.textContent)).toEqual([
+      "5초",
+      "1,500 ms",
+      "3회",
+      "1회",
+    ]);
+    unmount();
+    mockHook(data({ timing: { polls: 3, failed: 3, skipped: 1, elapsed_ms: null } }));
+    render(<JenniferReportSection runId="R1" />);
+    expect(timingLine().textContent).toBe(
+      "값의 시각 = handicap이 받은 시각 · 갱신 주기 5초 · 요청 걸린 시간 – · 실패 3회 · 건너뜀 1회",
+    );
+  });
+
+  it("lag chips", () => {
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    expect(within(card("로그인")).getByText("지연 추정 5초")).toBeInTheDocument();
+    expect(within(card("배당률 조회")).getByText("지연 추정 불가")).toBeInTheDocument();
+    expect(within(card("로그인")).queryByText("지연 추정 불가")).toBeNull();
+    expect(screen.getByText(T.lagHint)).toBeInTheDocument();
+  });
+
+  it("clock note only when flagged", () => {
+    openPrefs();
+    mockHook(data({ clock_note: true }));
+    const { unmount } = render(<JenniferReportSection runId="R1" />);
+    expect(
+      screen.getByText("부하기 PC와 컨트롤러 PC의 시계 차이가 포함됩니다"),
+    ).toBeInTheDocument();
+    unmount();
+    mockHook(data({ clock_note: false }));
+    render(<JenniferReportSection runId="R1" />);
+    expect(screen.queryByText("부하기 PC와 컨트롤러 PC의 시계 차이가 포함됩니다")).toBeNull();
+  });
+
+  it("metric toggles", async () => {
+    const user = userEvent.setup();
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    for (const name of ["로그인", "배당률 조회"]) {
+      expect(
+        within(card(name))
+          .getAllByRole("img")
+          .map((el) => el.getAttribute("aria-label")),
+      ).toEqual(["TPS", "CPU", "힙 사용", "메모리"]);
+    }
+    await user.click(screen.getByRole("button", { name: "응답 시간", pressed: false }));
+    expect(within(card("로그인")).getAllByRole("img")).toHaveLength(5);
+    expect(screen.getByRole("button", { name: "응답 시간" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.click(screen.getByRole("button", { name: "TPS", pressed: true }));
+    expect(within(card("로그인")).queryByRole("img", { name: "TPS" })).toBeNull();
+    expect(within(card("로그인")).getAllByRole("img")).toHaveLength(4);
+    const saved = JSON.parse(window.localStorage.getItem(KEY) ?? "{}") as {
+      metrics: Record<string, boolean>;
+    };
+    expect(saved.metrics).toEqual({
+      tps: false,
+      cpu: true,
+      heap: true,
+      mem: true,
+      rt: true,
+      users: false,
+    });
+  });
+
+  it("cpu unit follows node_cores", () => {
+    openPrefs();
+    const base = data();
+    mockHook({ ...base, snapshot: { ...base.snapshot!, node_cores: 8 } });
+    const { unmount } = render(<JenniferReportSection runId="R1" />);
+    expect(
+      within(card("로그인")).getByText("m · pod별 · 노드 8코어 기준 환산(추정)"),
+    ).toBeInTheDocument();
+    // 0.127 × 8 × 10 = 10.16 → 정수
+    expect(within(card("로그인")).getByText("10 m")).toBeInTheDocument();
+    unmount();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    expect(within(card("로그인")).getByText("노드 대비 % · pod별")).toBeInTheDocument();
+    expect(within(card("로그인")).getByText("0.13%")).toBeInTheDocument();
+    expect(within(card("로그인")).getByText("1,133 MB")).toBeInTheDocument();
+  });
+
+  it("domain name fallback", () => {
+    openPrefs();
+    mockHook(data({ domains: [domain({ name: null, domain_id: 10000, pod_count: 2 })] }));
+    render(<JenniferReportSection runId="R1" />);
+    const c = card("도메인 10000");
+    const h = within(c).getByRole("heading", { level: 4, name: "도메인 10000" });
+    expect(h.nextElementSibling?.textContent).toBe("pod 2개");
+    expect((c.textContent ?? "").split("도메인 10000")).toHaveLength(2);
+  });
+
+  it("named domain shows id and pods beside the title", () => {
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    const h = within(card("로그인")).getByRole("heading", { level: 4, name: "로그인" });
+    expect(h.nextElementSibling?.textContent).toBe("도메인 1001 · pod 3개");
+  });
+
+  it("no samples", () => {
+    openPrefs();
+    mockHook(
+      data({
+        note: "run이 수집을 시작하기 전에 끝나 모은 값이 없습니다",
+        timing: { polls: 0, failed: 0, skipped: 0, elapsed_ms: null },
+        t0_ms: null,
+        end_ms: null,
+        load: null,
+        stair_bounds_ms: [],
+        domains: [],
+      }),
+    );
+    render(<JenniferReportSection runId="R1" />);
+    expect(timingLine().textContent).toBe(
+      "값의 시각 = handicap이 받은 시각 · 갱신 주기 5초 · 요청 걸린 시간 – · 실패 0회 · 건너뜀 0회",
+    );
+    expect(within(section()).getByRole("note")).toHaveTextContent(
+      "run이 수집을 시작하기 전에 끝나 모은 값이 없습니다",
+    );
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByText(T.metricsLabel)).toBeNull();
+    expect(screen.queryByText(T.lagHint)).toBeNull();
+    expect(screen.queryByText(T.loadTitle)).toBeNull();
+  });
+
+  it("collecting status", () => {
+    openPrefs();
+    mockHook(data({ collecting: true }));
+    render(<JenniferReportSection runId="R1" />);
+    expect(screen.getByRole("status")).toHaveTextContent("수집을 마무리하는 중입니다…");
+  });
+
+  it("hover syncs every chart", () => {
+    openPrefs();
+    mockHook(data({ stair_bounds_ms: [0, 4000] }));
+    render(<JenniferReportSection runId="R1" />);
+    const s = section();
+    expect(screen.getByText(T.hoverIdle)).toBeInTheDocument();
+    const svgs = Array.from(s.querySelectorAll("svg"));
+    // 부하 1 + 도메인 2 × 4
+    expect(svgs).toHaveLength(9);
+    fireEvent.pointerMove(svgs[1], { clientX: 196 });
+    for (const svg of svgs) expect(svg.querySelectorAll("[data-crosshair]")).toHaveLength(1);
+    expect(screen.getByText("시각 0분 05초 · 2단 · 요청 130/초")).toBeInTheDocument();
+    expect(screen.queryByText(T.hoverIdle)).toBeNull();
+    fireEvent.pointerLeave(svgs[1]);
+    expect(s.querySelectorAll("[data-crosshair]")).toHaveLength(0);
+    expect(screen.getByText(T.hoverIdle)).toBeInTheDocument();
+  });
+
+  it("hover clock shows the nearest load second's own time", () => {
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    const svgs = Array.from(section().querySelectorAll("svg"));
+    // 360 폭 그래프에서 clientX 217.84 → (217.84 - 40) / 312 × 10000 = 5700 ms → 가장 가까운 초 6000
+    fireEvent.pointerMove(svgs[1], { clientX: 217.84 });
+    expect(screen.getByText("시각 0분 06초 · 요청 131/초")).toBeInTheDocument();
+  });
+
+  it("hover modes", async () => {
+    const user = userEvent.setup();
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    const s = section();
+    const svgs = () => Array.from(s.querySelectorAll("svg"));
+
+    await user.click(screen.getByRole("button", { name: "모든 그래프 아래 한 줄로" }));
+    fireEvent.pointerMove(svgs()[1], { clientX: 196 });
+    expect(screen.queryAllByRole("tooltip")).toHaveLength(0);
+    expect(s.querySelectorAll("[data-chart-values]")).toHaveLength(svgs().length);
+    for (const v of s.querySelectorAll("[data-chart-values]")) expect(v.textContent).not.toBe("");
+
+    await user.click(screen.getByRole("button", { name: "모든 그래프에 상자로" }));
+    fireEvent.pointerMove(svgs()[1], { clientX: 196 });
+    expect(screen.getAllByRole("tooltip")).toHaveLength(svgs().length);
+
+    await user.click(screen.getByRole("button", { name: "올린 그래프만" }));
+    expect(screen.getByRole("button", { name: "올린 그래프만" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.pointerMove(svgs()[2], { clientX: 196 });
+    const tips = screen.getAllByRole("tooltip");
+    expect(tips).toHaveLength(1);
+    expect(svgs()[2].parentElement?.contains(tips[0])).toBe(true);
+    const saved = JSON.parse(window.localStorage.getItem(KEY) ?? "{}") as { hover: string };
+    expect(saved.hover).toBe("one");
+  });
+
+  it("hover does not redraw the static layers", () => {
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    const linePath = vi.mocked(curve.linePath);
+    const before = linePath.mock.calls.length;
+    expect(before).toBeGreaterThan(0);
+    const svgs = Array.from(section().querySelectorAll("svg"));
+    fireEvent.pointerMove(svgs[1], { clientX: 120 });
+    fireEvent.pointerMove(svgs[3], { clientX: 250 });
+    expect(linePath.mock.calls.length).toBe(before);
+  });
+});

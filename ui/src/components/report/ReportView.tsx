@@ -40,6 +40,7 @@ import { LoopExitSummary } from "./LoopExitSummary";
 import { LoopExitPanel } from "./LoopExitPanel";
 import { buildLoopExitViews, retriedStepIdSet } from "./loopExitView";
 import { WorkerBreakdownTable } from "./WorkerBreakdownTable";
+import { JenniferReportSection } from "../jennifer/report/JenniferReportSection";
 import { PercentileCurveChart } from "./PercentileCurveChart";
 import { LatencyHistogramChart } from "./LatencyHistogramChart";
 import { ReportHeadline } from "./ReportHeadline";
@@ -374,6 +375,7 @@ export function ReportView({
             byWorker={report.active_vu_by_worker ?? []}
           />
         ) : null}
+        <JenniferReportSection runId={report.run.id} />
         <WorkerBreakdownTable
           breakdown={report.worker_breakdown ?? []}
           sample={sample}

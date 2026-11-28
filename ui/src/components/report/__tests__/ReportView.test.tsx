@@ -21,6 +21,10 @@ vi.mock("../../../api/downloadJson", () => ({
 }));
 import { downloadJson } from "../../../api/downloadJson";
 vi.mock("../../../api/download", () => ({ downloadFile: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("../../../api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../api/hooks")>()),
+  useRunJennifer: () => ({ data: null, isError: false }),
+}));
 import { downloadFile } from "../../../api/download";
 
 const STEP_ID = "01HX0000000000000000000001"; // valid ULID (26 chars, Crockford set)

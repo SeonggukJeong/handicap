@@ -11,6 +11,10 @@ vi.mock("../../../api/download", () => ({
   downloadFile: vi.fn(() => Promise.resolve()),
   downloadJson: vi.fn(() => Promise.resolve()),
 }));
+vi.mock("../../../api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../api/hooks")>()),
+  useRunJennifer: () => ({ data: null, isError: false }),
+}));
 
 const STEP_ID = "01HX0000000000000000000001";
 const BADGE = "전체 구간";

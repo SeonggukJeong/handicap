@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import nodePath from "node:path";
@@ -8,6 +8,11 @@ import { StairResultSection } from "../StairResultSection";
 import { formatMs, headlineText, stateLabel, floorPct1, clockText } from "../stairFormat";
 import { ReportView } from "../../ReportView";
 import { ko } from "../../../../i18n/ko";
+
+vi.mock("../../../../api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../api/hooks")>()),
+  useRunJennifer: () => ({ data: null, isError: false }),
+}));
 
 const golden = StairReportSchema.parse(
   JSON.parse(
