@@ -202,7 +202,57 @@ describe("JenniferChart", () => {
       <JenniferChart {...props({ stairBoundsMs: [0, 5000], hoverMs: 6000, showValues: "box" })} />,
     );
     const tip = screen.getByRole("tooltip");
-    expect(tip).toHaveTextContent("0분 06초 · 2단");
+    expect(tip).toHaveTextContent("0분 05초 · 2단");
+  });
+
+  it("value display shows the sample's own time and stage", () => {
+    const { container } = render(
+      <JenniferChart {...props({ stairBoundsMs: [0, 6000], hoverMs: 7000, showValues: "box" })} />,
+    );
+    const tip = screen.getByRole("tooltip");
+    expect(tip).toHaveTextContent("0분 05초 · 1단");
+    expect(tip).not.toHaveTextContent("0분 07초");
+    expect(tip).toHaveTextContent("합계 2.00");
+    // 세로선은 올린 시각 그대로: X(7000) = 40 + 0.7 × 312 = 258.4
+    expect(container.querySelector("[data-crosshair]")?.getAttribute("x1")).toBe("258.4");
+  });
+
+  it("non-finite values are gaps", () => {
+    const { container } = render(
+      <JenniferChart
+        {...props({
+          hoverMs: 5000,
+          showValues: "line",
+          line: { label: "합계", color: C.accent, width: 2, values: [1, NaN, 3] },
+          band: { label: "최소~최대", lo: [0, Infinity, 1], hi: [2, -Infinity, 4] },
+        })}
+      />,
+    );
+    const d = linePathEl(container).getAttribute("d") ?? "";
+    expect(d.match(/M/g)).toHaveLength(2);
+    expect(container.innerHTML).not.toContain("NaN");
+    expect(container.innerHTML).not.toContain("Infinity");
+    expect(container.querySelector("[data-chart-values]")).toHaveTextContent(FAILED);
+  });
+
+  it("each chart has its own clip id", () => {
+    const { container } = render(
+      <>
+        <JenniferChart {...props()} />
+        <JenniferChart {...props()} />
+      </>,
+    );
+    const clips = Array.from(container.querySelectorAll("clipPath"));
+    expect(clips).toHaveLength(2);
+    const ids = clips.map((c) => c.id);
+    expect(ids[0]).not.toBe(ids[1]);
+    const svgs = Array.from(container.querySelectorAll("svg"));
+    expect(svgs).toHaveLength(2);
+    svgs.forEach((svg, i) => {
+      const g = svg.querySelector("g[clip-path]");
+      expect(g?.getAttribute("clip-path")).toBe(`url(#${ids[i]})`);
+      expect(svg.querySelector("clipPath")?.id).toBe(ids[i]);
+    });
   });
 
   it("shows failed text at null slot", () => {

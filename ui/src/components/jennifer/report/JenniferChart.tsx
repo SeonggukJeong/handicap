@@ -114,6 +114,11 @@ function yOf(v: number, top: number): number {
   return MT + PH - (v / top) * PH;
 }
 
+/** 숫자가 아닌 값(NaN·±Infinity)은 값 없음(null)으로 — 선이 끊긴다. */
+function finite(v: number | null | undefined): number | null {
+  return v !== null && v !== undefined && Number.isFinite(v) ? v : null;
+}
+
 function maxOf(...arrs: ((number | null)[] | undefined)[]): number {
   let m = 0;
   for (const a of arrs) {
@@ -146,7 +151,7 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
   const Y = (v: number) => yOf(v, p.top);
   const toPts = (vals: (number | null)[]): (Pt | null)[] =>
     p.tMs.map((t, i) => {
-      const v = vals[i] ?? null;
+      const v = finite(vals[i]);
       return v === null ? null : [X(t), Y(v)];
     });
   const ticks = tickLabels(p.endMs);
@@ -266,10 +271,12 @@ export function JenniferChart(props: ChartProps): JSX.Element {
 
   const rows: JSX.Element[] = [];
   if (inRange && showValues !== "none") {
-    const { m, s } = fmtClock(hoverMs);
-    const stage = stageAt(stairBoundsMs, hoverMs);
     const idx = nearestIndex(tMs, hoverMs);
-    const v = idx >= 0 ? (line.values[idx] ?? null) : null;
+    // 시각·단은 값을 꺼낸 표본의 시각으로 — 숫자와 시각이 같은 자리를 가리킨다.
+    const at = idx >= 0 ? tMs[idx] : hoverMs;
+    const { m, s } = fmtClock(Math.max(0, at));
+    const stage = stageAt(stairBoundsMs, at);
+    const v = idx >= 0 ? finite(line.values[idx]) : null;
     rows.push(
       <span key="time">
         <b style={S.b}>{T.time(m, s)}</b>
@@ -286,8 +293,8 @@ export function JenniferChart(props: ChartProps): JSX.Element {
         </span>,
       );
       if (band) {
-        const lo = band.lo[idx] ?? null;
-        const hi = band.hi[idx] ?? null;
+        const lo = finite(band.lo[idx]);
+        const hi = finite(band.hi[idx]);
         rows.push(
           <span key="band">
             <span style={{ ...S.sw, background: C.band }} />
