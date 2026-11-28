@@ -191,6 +191,8 @@ def main():
     args = p.parse_args()
 
     state = State(args)
+    # 기본 대기열(5)로는 도메인 수십 개를 한 차례에 동시에 부를 때 연결이 거부된다.
+    ThreadingHTTPServer.request_queue_size = 256
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
     server.daemon_threads = True
     print(
