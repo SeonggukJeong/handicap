@@ -14,6 +14,7 @@ import { METRIC_IDS, nearestIndexWithin, stageAt } from "../../../jennifer/repor
 import { fmtClock, fmtValue } from "../../../jennifer/report/format";
 import { nextHover, type Hover } from "../../../jennifer/report/hover";
 import { createPodQueue } from "../../../jennifer/report/podQueue";
+import { PodQueueContext } from "../../../jennifer/report/podQueueContext";
 import {
   loadPrefs,
   savePrefs,
@@ -25,7 +26,6 @@ import {
 import { DomainCard } from "./DomainCard";
 import { JenniferChart, type ChartLine } from "./JenniferChart";
 import { PodListStyle } from "./PodList";
-import { PodQueueContext } from "./podQueueContext";
 import { C, WRAP } from "./tokens";
 
 const T = ko.jennifer.report;

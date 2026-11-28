@@ -14,8 +14,8 @@ import {
 } from "../../../../api/jennifer";
 import { ko } from "../../../../i18n/ko";
 import { createPodQueue } from "../../../../jennifer/report/podQueue";
+import { PodQueueContext } from "../../../../jennifer/report/podQueueContext";
 import { DomainCard } from "../DomainCard";
-import { PodQueueContext } from "../podQueueContext";
 
 vi.mock("../../../../api/jennifer", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../../api/jennifer")>()),
@@ -109,10 +109,11 @@ function podsOf(base: number, over: Partial<JenniferPods> = {}): JenniferPods {
   };
 }
 
+// 자리 수는 도메인 그래프의 자리 수(`t_ms` 3개)와 같다.
 function seriesOf(domainId: number, names: string[], cpu = 0.21): JenniferPodSeries {
   return {
     domain_id: domainId,
-    slots: 23,
+    slots: 3,
     series: names.map((name) => ({
       name,
       proc_cpu: [cpu, cpu, cpu],
@@ -214,6 +215,80 @@ describe("DomainCard pod 선", () => {
     const tip = within(chart(container, T.metric.cpu)).getByRole("tooltip");
     const short = nm(1001, 3).slice(-5);
     expect(tip.textContent).toContain(`${short} 17`);
+  });
+
+  it("값 표시의 짧은 이름은 끝 5글자를 코드 포인트 단위로 자른다", async () => {
+    const a = String.fromCodePoint(0x1f600);
+    const name = `sample-pod-${a}${a}${a}`;
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) =>
+      podsOf(d, { top: { proc_cpu: [name], heap_used: [], proc_memory: [] } }),
+    );
+    vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d, names) =>
+      seriesOf(d, names),
+    );
+    const hover = { ms: 5000, chartId: "1:1001:cpu" };
+    const { container } = render(
+      cards([{ nodeCores: 8, domain: domain(1001, 2.0), hoverMode: "box", hover }]),
+    );
+    await waitFor(() => expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(4));
+    const tip = within(chart(container, T.metric.cpu)).getByRole("tooltip");
+    expect(tip.textContent).toContain(`d-${a}${a}${a} 17`);
+  });
+
+  it("범례의 pod 이름은 좁은 카드에서 줄을 바꾼다", async () => {
+    wire();
+    const { container } = render(cards());
+    await waitFor(() => expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(12));
+    const name = screen.getByText(nm(1001, 3));
+    expect(name.style.overflowWrap).toBe("anywhere");
+    expect(name.style.wordBreak).toBe("keep-all");
+    const item = name.parentElement!;
+    expect(item.style.minWidth).toMatch(/^0(px)?$/);
+    expect(item.style.maxWidth).toBe("100%");
+  });
+
+  it("선 응답의 자리 수가 도메인 그래프와 다르면 pod 선을 그리지 않는다", async () => {
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) => podsOf(d));
+    vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d, names) => ({
+      ...seriesOf(d, names),
+      slots: 4,
+    }));
+    const { container } = render(cards());
+    await waitFor(() => expect(postRunJenniferPodSeries).toHaveBeenCalled());
+    await flush();
+    expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(0);
+    expect(screen.queryByText(nm(1001, 3))).toBeNull();
+  });
+
+  it("다른 pod로 바꾸는 동안 남는 pod의 선은 그대로, 새 pod의 선은 받은 뒤에 그린다", async () => {
+    const [a, b, c, n] = [nm(1001, 3), nm(1001, 1), nm(1001, 2), nm(1001, 10)];
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) =>
+      podsOf(d, { top: { proc_cpu: [a, b, c], heap_used: [a, b, n], proc_memory: [] } }),
+    );
+    let release: () => void = () => {};
+    vi.mocked(postRunJenniferPodSeries).mockImplementation((_r, d, names) =>
+      names.includes(n)
+        ? new Promise<JenniferPodSeries>((res) => {
+            release = () => res(seriesOf(d, names));
+          })
+        : Promise.resolve(seriesOf(d, names)),
+    );
+    const { container, rerender } = render(cards());
+    await waitFor(() => expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(12));
+    rerender(cards([{ by: "heap" }]));
+    await waitFor(() => expect(postRunJenniferPodSeries).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(chart(container, T.metric.cpu).querySelectorAll("[data-pod-line]")).toHaveLength(2);
+    expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(8);
+    expect(screen.getByText(a)).toBeInTheDocument();
+    expect(screen.getByText(b)).toBeInTheDocument();
+    expect(screen.queryByText(c)).toBeNull();
+    expect(screen.queryByText(n)).toBeNull();
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(12));
+    expect(screen.getByText(n)).toBeInTheDocument();
   });
 
   it("collecting이면 부르지 않는다", async () => {

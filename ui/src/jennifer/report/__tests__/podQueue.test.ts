@@ -71,6 +71,48 @@ describe("createPodQueue", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
+  it("끊긴 것을 건너뛴 뒤에도 줄이 이어진다", async () => {
+    const q = createPodQueue();
+    const gate = deferred();
+    const first = q.run(() => gate.promise, { signal: live(), front: false });
+    const ac = new AbortController();
+    const skipped = q.run(async () => "no", { signal: ac.signal, front: false });
+    const rejected = expect(skipped).rejects.toMatchObject({ name: "AbortError" });
+    const after = vi.fn(async () => "after");
+    const third = q.run(after, { signal: live(), front: false });
+    ac.abort();
+    gate.resolve();
+    await first;
+    await rejected;
+    await expect(third).resolves.toBe("after");
+    expect(after).toHaveBeenCalledTimes(1);
+  });
+
+  it("task가 곧바로(동기로) throw해도 줄이 멈추지 않는다", async () => {
+    const q = createPodQueue();
+    const bad = q.run(
+      () => {
+        throw new Error("sync");
+      },
+      { signal: live(), front: false },
+    );
+    const good = q.run(async () => "ok", { signal: live(), front: false });
+    await expect(bad).rejects.toThrow("sync");
+    await expect(good).resolves.toBe("ok");
+  });
+
+  it("넣을 때 이미 끊긴 첫 호출은 부르지 않고 다음 것이 돈다", async () => {
+    const q = createPodQueue();
+    const ac = new AbortController();
+    ac.abort();
+    const spy = vi.fn(async () => 1);
+    const first = q.run(spy, { signal: ac.signal, front: false });
+    const second = q.run(async () => 2, { signal: live(), front: false });
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await expect(second).resolves.toBe(2);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it("task는 자기 signal을 받는다", async () => {
     const q = createPodQueue();
     const ac = new AbortController();

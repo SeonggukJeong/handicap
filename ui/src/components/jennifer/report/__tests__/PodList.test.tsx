@@ -221,6 +221,15 @@ describe("PodList", () => {
     expect(svg.querySelector("path")?.getAttribute("d")).toMatch(/^M/);
   });
 
+  it("CPU 흐름에서 홀로 남은 칸은 점으로, 이웃이 있으면 점이 없다", () => {
+    const { unmount } = setup({ pods: [pod("pod-a", { cpu_spark: [null, 0.3, null] })] });
+    const svg = () => bodyRows()[0].querySelector("svg") as SVGElement;
+    expect(svg().querySelectorAll("[data-spark-lone-point]")).toHaveLength(1);
+    unmount();
+    setup({ pods: [pod("pod-a", { cpu_spark: [0.1, 0.2] })] });
+    expect(svg().querySelectorAll("[data-spark-lone-point]")).toHaveLength(0);
+  });
+
   it("truncated면 안내가 보인다", () => {
     const { unmount } = setup({ truncated: true });
     expect(
@@ -238,7 +247,9 @@ describe("PodList", () => {
         "머리 칸을 누르면 정렬됩니다. 행을 누르면 그 pod의 선이 위 그래프에 겹쳐집니다.",
       ),
     ).toBeInTheDocument();
-    expect(document.querySelector("table")!.parentElement).toHaveAttribute("tabindex", "0");
+    const box = document.querySelector("table")!.parentElement!;
+    expect(box).toHaveAttribute("tabindex", "0");
+    expect(box).toHaveAttribute("aria-label", "pod 목록");
   });
 
   it("찾기 칸은 친 글자를 그대로 두고, 거를 때만 앞뒤 빈칸을 뺀다", async () => {

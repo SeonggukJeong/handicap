@@ -1,7 +1,7 @@
 import { memo, useMemo, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { Baseline, JenniferPod } from "../../../api/jennifer";
 import { ko } from "../../../i18n/ko";
-import { linePath, type Pt } from "../../../jennifer/report/curve";
+import { linePath, loneDotsOf, type Pt } from "../../../jennifer/report/curve";
 import { cpuScale } from "../../../jennifer/report/domainCalc";
 import { fmtAuto, fmtClock, fmtValue } from "../../../jennifer/report/format";
 import {
@@ -16,6 +16,7 @@ import {
   type PodSort,
   type PodSortKey,
 } from "../../../jennifer/report/podCalc";
+import { Dots } from "./JenniferChart";
 import { C, POD_COLORS } from "./tokens";
 
 const T = ko.jennifer.report;
@@ -136,6 +137,13 @@ function Spark(p: { values: (number | null)[]; top: number }): JSX.Element {
   return (
     <svg width={80} height={18} viewBox="0 0 80 18" aria-hidden="true">
       <path d={linePath(pts)} fill="none" stroke={C.mean} strokeWidth={1.2} />
+      <Dots
+        pts={loneDotsOf(pts)}
+        color={C.mean}
+        keyPrefix="sp"
+        mark="data-spark-lone-point"
+        r={1.5}
+      />
     </svg>
   );
 }
@@ -165,7 +173,7 @@ const PodRow = memo(function PodRow(p: RowProps): JSX.Element {
   const { pod, slot, factor, milli } = p;
   const cpuMax = pod.cpu_max === null ? null : pod.cpu_max * factor;
   const cpuText = (v: number | null): string =>
-    v === null ? "–" : milli ? `${fmtValue(v, 0)} m` : `${fmtAuto(v)}%`;
+    v === null ? T.none : milli ? T.kpiCpuMilli(fmtValue(v, 0)) : T.kpiCpuPct(fmtAuto(v));
   const go = () => p.onPick(pod.name);
   const onKey = (e: KeyboardEvent<HTMLTableRowElement>) => {
     if (e.target !== e.currentTarget) return;
@@ -185,12 +193,12 @@ const PodRow = memo(function PodRow(p: RowProps): JSX.Element {
         {milli && <Pct n={pctOfLimit(cpuMax, p.cpuLimit)} />}
       </td>
       <td>{cpuText(pod.cpu_avg === null ? null : pod.cpu_avg * factor)}</td>
-      <td>{pod.heap_max === null ? "–" : `${fmtValue(pod.heap_max, 0)} MB`}</td>
+      <td>{pod.heap_max === null ? T.none : T.kpiMb(fmtValue(pod.heap_max, 0))}</td>
       <td>
-        {pod.mem_max === null ? "–" : `${fmtValue(pod.mem_max, 0)} MB`}
+        {pod.mem_max === null ? T.none : T.kpiMb(fmtValue(pod.mem_max, 0))}
         <Pct n={pctOfLimit(pod.mem_max, p.memLimit)} />
       </td>
-      <td>{pod.tps_avg === null ? "–" : fmtValue(pod.tps_avg, 1)}</td>
+      <td>{pod.tps_avg === null ? T.none : fmtValue(pod.tps_avg, 1)}</td>
       <td className="jpl-spark">
         <Spark values={pod.cpu_spark} top={p.top} />
       </td>
@@ -248,7 +256,7 @@ export const PodList = memo(function PodList(p: Props): JSX.Element {
           </span>
         </div>
       )}
-      <div className="jpl-tbl" tabIndex={0}>
+      <div className="jpl-tbl" tabIndex={0} aria-label={T.podList}>
         <table>
           <thead>
             <tr>

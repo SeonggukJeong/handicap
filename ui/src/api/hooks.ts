@@ -46,7 +46,7 @@ import {
   putJenniferConnection,
 } from "./jennifer";
 import { useContext, useEffect } from "react";
-import { PodQueueContext } from "../components/jennifer/report/podQueueContext";
+import { PodQueueContext } from "../jennifer/report/podQueueContext";
 import { listPoolWorkers, patchPoolWorker, excludePoolWorker } from "./pool";
 import type { Profile, ReportSampleName, RunStatus } from "./schemas";
 import { markRunCreated } from "../onboarding/state";
@@ -626,6 +626,8 @@ export function useRunJenniferPodSeries(
           })
         : postRunJenniferPodSeries(runId, domainId, sorted, signal),
     enabled: opts.enabled,
+    // 다른 pod를 받는 동안 옛 선을 쥐고 있는다 — 그리는 쪽이 지금 그릴 이름만 골라 쓰므로 남는 pod의 선만 그대로 보인다.
+    placeholderData: keepPreviousData,
     staleTime: Infinity,
     retry: false,
   });

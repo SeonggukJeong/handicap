@@ -115,7 +115,9 @@ const S = {
   mono: {
     fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
     fontSize: 11.5,
+    ...WRAP,
   },
+  legendItem: { minWidth: 0, maxWidth: "100%" },
   linkbtn: {
     font: "inherit",
     fontSize: 12,
@@ -210,18 +212,20 @@ export function DomainCard(p: Props): JSX.Element {
   });
   const factor = cpuScale(nodeCores).factor;
   const podLines = useMemo(() => {
-    const sr = seriesQ.data?.series;
-    if (!sr) return null;
+    const sr = seriesQ.data;
+    // 자리 수가 도메인 그래프와 다르면 시각이 어긋나므로 그리지 않는다.
+    if (!sr || sr.slots !== d.t_ms.length) return null;
     const lines: Record<PodMetricId, ChartLine[]> = { cpu: [], heap: [], mem: [], rt: [] };
     const present: Picked[] = [];
     for (const dp of drawn) {
       // 이름 비교로 찾는다(선은 3개 이하) — pod 이름을 객체 키로 쓰지 않는다.
-      const l = sr.find((x) => x.name === dp.name);
+      const l = sr.series.find((x) => x.name === dp.name);
       if (!l) continue;
       present.push(dp);
       const meta = {
         label: dp.name,
-        short: dp.name.slice(-5),
+        // 코드 포인트로 센다 — 서로게이트 쌍을 가르지 않는다.
+        short: Array.from(dp.name).slice(-5).join(""),
         color: POD_COLORS[dp.slot],
         width: 1.6,
       };
@@ -231,7 +235,7 @@ export function DomainCard(p: Props): JSX.Element {
       lines.rt.push({ ...meta, values: l.response_time });
     }
     return { lines, present };
-  }, [seriesQ.data, drawn, factor]);
+  }, [seriesQ.data, drawn, factor, d.t_ms.length]);
 
   const view = useMemo(() => buildDomainView(d, nodeCores, p.endMs), [d, nodeCores, p.endMs]);
 
@@ -293,7 +297,8 @@ export function DomainCard(p: Props): JSX.Element {
   const shown = charts.filter((c) => p.metrics[c.id]);
   const hasBand = shown.some((c) => c.band !== undefined);
   const hasRefs = shown.some((c) => (c.refs?.length ?? 0) > 0);
-  const cpuRefsHidden = cpuBaselineHidden(baseline, milli);
+  // requests·limits 범례처럼 CPU 그래프를 켰을 때만 이유를 적는다.
+  const cpuRefsHidden = p.metrics.cpu && cpuBaselineHidden(baseline, milli);
   const cpuPct = milli ? pctOfLimit(view.peakCpu, baseline?.cpu_limit_m) : null;
   const memPct = pctOfLimit(view.peakMem, baseline?.mem_limit_mb);
 
@@ -398,7 +403,7 @@ export function DomainCard(p: Props): JSX.Element {
             </>
           )}
           {legendPods.map((x) => (
-            <span key={x.name}>
+            <span key={x.name} style={S.legendItem}>
               <span aria-hidden="true" style={{ ...S.swLn, background: POD_COLORS[x.slot] }} />
               <span style={S.mono}>{x.name}</span>
             </span>

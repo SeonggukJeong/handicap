@@ -164,11 +164,16 @@ describe("DomainCard baselines", () => {
     expect(screen.getByText(T.legendCpuBaselineNeedsCores)).toBeInTheDocument();
   });
 
-  it("띠 그래프가 하나도 안 켜져 있어도 CPU 기준선 이유 줄은 보인다", () => {
-    render(ui({ nodeCores: null, baseline: FULL, metrics: { ...NONE, tps: true } }));
+  it("CPU 기준선 이유 줄은 CPU 그래프를 켰을 때만 — requests·limits 범례와 같다", () => {
+    const { rerender } = render(
+      ui({ nodeCores: null, baseline: FULL, metrics: { ...NONE, tps: true, mem: true } }),
+    );
+    expect(screen.getByText(T.legendBaseline)).toBeInTheDocument();
+    expect(screen.queryByText(T.legendCpuBaselineNeedsCores)).toBeNull();
+    rerender(ui({ nodeCores: null, baseline: FULL, metrics: { ...NONE, tps: true } }));
+    expect(screen.queryByText(T.legendCpuBaselineNeedsCores)).toBeNull();
+    rerender(ui({ nodeCores: null, baseline: FULL, metrics: { ...NONE, cpu: true } }));
     expect(screen.getByText(T.legendCpuBaselineNeedsCores)).toBeInTheDocument();
-    expect(screen.queryByText(T.legendMean)).toBeNull();
-    expect(screen.queryByText(T.legendBaseline)).toBeNull();
   });
 
   it("범례 점선 견본은 requests·limits 색이다", () => {

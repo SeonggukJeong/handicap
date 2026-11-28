@@ -110,3 +110,18 @@ export function bandPath(hi: (Pt | null)[], lo: (Pt | null)[]): string {
   flush();
   return out;
 }
+
+/** 양옆 자리가 모두 비었거나 없는 자리 — 선·띠로는 보이지 않는 점. */
+export function isLone(has: (i: number) => boolean, i: number, n: number): boolean {
+  return has(i) && !(i > 0 && has(i - 1)) && !(i < n - 1 && has(i + 1));
+}
+
+/** 선(`linePath`)으로는 보이지 않는 홀로 선 표본의 점 좌표. */
+export function loneDotsOf(pts: (Pt | null)[]): Pt[] {
+  const out: Pt[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const pt = pts[i];
+    if (pt !== null && isLone((k) => pts[k] !== null, i, pts.length)) out.push(pt);
+  }
+  return out;
+}

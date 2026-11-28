@@ -107,8 +107,9 @@ class HotPodTest(unittest.TestCase):
         # 같은 시각의 옵션 없는 서버와 같은 pod를 맞댄다 (pod마다 값이 달라 둘째 pod와는 못 맞댄다)
         base = make_state(["--domains", "2"], now=lambda: 3.0).instances(fake.BASE_DOMAIN_ID)
         hot = make_state(["--domains", "2", "--hot-pod"], now=lambda: 3.0).instances(fake.BASE_DOMAIN_ID)
-        self.assertAlmostEqual(hot[0]["procCPU"], base[0]["procCPU"] * 1.5, delta=0.001)
-        self.assertGreater(base[0]["procCPU"], 1.0)
+        # 시작 시각(경과 0초)의 물결 0.5: 보통 0.2 + 3.0 × 0.5 = 1.7, 튀는 pod는 그 1.5배를 셋째 자리에서 반올림한 2.55
+        self.assertEqual(base[0]["procCPU"], 1.7)
+        self.assertEqual(hot[0]["procCPU"], 2.55)
         self.assertEqual(hot[1:], base[1:])
         self.assertEqual({k: v for k, v in hot[0].items() if k != "procCPU"},
                          {k: v for k, v in base[0].items() if k != "procCPU"})
@@ -143,10 +144,13 @@ class HotPodTest(unittest.TestCase):
         rows = conn.execute(
             "SELECT seq, body_gz FROM run_jennifer_samples WHERE run_id = 'r1' ORDER BY seq"
         ).fetchall()
-        names = [json.loads(gzip.decompress(b))["result"][0]["instanceName"] for _, b in rows]
+        firsts = [json.loads(gzip.decompress(b))["result"][0] for _, b in rows]
+        names = [p["instanceName"] for p in firsts]
         self.assertEqual(names[0], names[1])
         self.assertEqual(names[2], names[3])
         self.assertNotEqual(names[1], names[2])
+        # 자리 seq의 시각 5·seq초, 물결 0.5 + 0.5·sin(t/7): 바꾸기 전은 튀는 pod(1.5배), 뒤의 새 pod는 보통 값
+        self.assertEqual([p["procCPU"] for p in firsts], [2.55, 4.024, 3.185, 2.961])
         plain = seed_mod.build_parser().parse_args(["--db", "x", "--run-id", "r1", "--domains", "1", "--slots", "4"])
         self.assertFalse(plain.hot_pod)
         self.assertIsNone(plain.swap_at_slot)

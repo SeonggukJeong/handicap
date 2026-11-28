@@ -40,6 +40,13 @@ describe("viewPrefs", () => {
     expect(p.hover).toBe("box");
   });
 
+  it("by가 heap으로 저장돼 있으면 heap", () => {
+    window.localStorage.setItem(KEY, '{"by":"heap"}');
+    const p = loadPrefs();
+    expect(p.by).toBe("heap");
+    expect(p.hot).toBe("top3");
+  });
+
   it("hot·by가 이상한 값이면 처음 값", () => {
     window.localStorage.setItem(KEY, '{"hot":"x","by":1}');
     const p = loadPrefs();

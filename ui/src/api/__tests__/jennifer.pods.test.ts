@@ -99,7 +99,6 @@ describe("pod 불러오기", () => {
     expect(url).toBe("/api/runs/r1/jennifer/pods/series");
     expect(init.method).toBe("POST");
     expect(init.headers).toEqual({ "content-type": "application/json" });
-    expect(JSON.parse(init.body as string)).toEqual({ domain_id: 10000, names: ["a", "b"] });
     expect(init.body).toBe('{"domain_id":10000,"names":["a","b"]}');
   });
 

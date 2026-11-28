@@ -9,7 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { ko } from "../../../i18n/ko";
-import { bandPath, linePath, type Pt } from "../../../jennifer/report/curve";
+import { bandPath, isLone, linePath, loneDotsOf, type Pt } from "../../../jennifer/report/curve";
 import { nearestIndexWithin, stageAt } from "../../../jennifer/report/domainCalc";
 import {
   digitsFor,
@@ -164,33 +164,27 @@ function labelWidth(s: string): number {
   return w;
 }
 
-/** 양옆 자리가 모두 비었거나 없는 자리 — 선·띠로는 보이지 않는 점. */
-function isLone(has: (i: number) => boolean, i: number, n: number): boolean {
-  return has(i) && !(i > 0 && has(i - 1)) && !(i < n - 1 && has(i + 1));
-}
-
 const f1 = (v: number) => v.toFixed(1);
 
-/** 선으로는 보이지 않는 홀로 선 표본의 점 좌표. */
-function loneDotsOf(pts: (Pt | null)[]): Pt[] {
-  const out: Pt[] = [];
-  for (let i = 0; i < pts.length; i++) {
-    const pt = pts[i];
-    if (pt !== null && isLone((k) => pts[k] !== null, i, pts.length)) out.push(pt);
-  }
-  return out;
-}
+type DotMark = "data-lone-point" | "data-pod-lone-point" | "data-spark-lone-point";
 
-function Dots(p: { pts: Pt[]; color: string; keyPrefix: string; pod?: boolean }) {
+/** `linePath`로는 보이지 않는 홀로 선 표본(`loneDotsOf`)을 원으로 그린다. */
+export function Dots(p: {
+  pts: Pt[];
+  color: string;
+  keyPrefix: string;
+  mark: DotMark;
+  r?: number;
+}) {
   return (
     <>
       {p.pts.map((d, i) => (
         <circle
           key={`${p.keyPrefix}${i}`}
-          {...(p.pod ? { "data-pod-lone-point": true } : { "data-lone-point": true })}
+          {...{ [p.mark]: true }}
           cx={f1(d[0])}
           cy={f1(d[1])}
-          r={2.5}
+          r={p.r ?? 2.5}
           fill={p.color}
         />
       ))}
@@ -359,7 +353,12 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
               strokeLinejoin="round"
               strokeLinecap="round"
             />
-            <Dots pts={loneDotsOf(l.pts)} color={l.color} keyPrefix="pd" pod />
+            <Dots
+              pts={loneDotsOf(l.pts)}
+              color={l.color}
+              keyPrefix="pd"
+              mark="data-pod-lone-point"
+            />
           </g>
         ))}
         <path
@@ -370,7 +369,7 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
           strokeLinejoin="round"
           strokeLinecap="round"
         />
-        <Dots pts={loneDots} color={p.color} keyPrefix="lp" />
+        <Dots pts={loneDots} color={p.color} keyPrefix="lp" mark="data-lone-point" />
       </g>
       {refs.map((r, i) => (
         <text

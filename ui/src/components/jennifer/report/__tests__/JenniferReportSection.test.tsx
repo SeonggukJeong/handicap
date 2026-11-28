@@ -813,7 +813,7 @@ describe("JenniferReportSection", () => {
     vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) => podsFor(d));
     vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d, names) => ({
       domain_id: d,
-      slots: 2,
+      slots: 3,
       series: names.map((name) => ({
         name,
         proc_cpu: [0.1, 0.2, 0.1],
@@ -888,14 +888,12 @@ describe("JenniferReportSection", () => {
     await waitFor(() => expect(held.length).toBeGreaterThan(0));
     await user.click(screen.getAllByText(T.podList)[2]);
     const first = held.length;
-    const live = held.find((h) => h.d === 1001)!;
+    // StrictMode가 끊은 첫 시도가 줄을 쥐고 있다 — 그것을 풀어야 다음 차례가 나간다.
+    const running = held.find((h) => h.d === 1001)!;
     await act(async () => {
-      live.release();
+      running.release();
     });
-    await waitFor(() => expect(held.length).toBeGreaterThan(first - 1));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-    });
+    await waitFor(() => expect(held.length).toBeGreaterThan(first));
     const next = held.slice(first).map((h) => h.d);
     expect(next[0]).toBe(1003);
   });
