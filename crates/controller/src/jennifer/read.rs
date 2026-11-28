@@ -298,7 +298,7 @@ const NAME_SET_HINT_MAX: usize = 4096;
 
 /// 한 응답의 pod 값을 항목 하나씩 받아 모은다.
 struct SlotAcc {
-    seen: HashSet<String>,
+    seen: HashSet<Box<str>>,
     tps: f64,
     tps_any: bool,
     cu: f64,
@@ -332,7 +332,7 @@ impl SlotAcc {
         let Some(name) = item.name else {
             return;
         };
-        if !self.seen.insert(name) {
+        if !self.seen.insert(name.into_boxed_str()) {
             return;
         }
         if let Some(v) = item.tps {

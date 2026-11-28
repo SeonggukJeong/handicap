@@ -78,6 +78,40 @@ fn zeros_body(prefix: &str, suffix: &str) -> String {
     s
 }
 
+/// `{"result":[{"instanceName":"<base36>"},…]}` — 본문이 `MAX_BODY_BYTES` 이하인 한 최대한 많은 서로 다른 짧은 이름.
+fn names_body() -> String {
+    fn base36(mut n: u64) -> String {
+        const D: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        let mut out = Vec::new();
+        loop {
+            out.push(D[(n % 36) as usize]);
+            n /= 36;
+            if n == 0 {
+                break;
+            }
+        }
+        out.reverse();
+        String::from_utf8(out).unwrap()
+    }
+    let mut s = String::with_capacity(MAX_BODY_BYTES);
+    s.push_str(r#"{"result":["#);
+    let mut i = 0u64;
+    loop {
+        let item = format!(r#"{{"instanceName":"{}"}}"#, base36(i));
+        let sep = usize::from(i > 0);
+        if s.len() + sep + item.len() + 2 > MAX_BODY_BYTES {
+            break;
+        }
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(&item);
+        i += 1;
+    }
+    s.push_str("]}");
+    s
+}
+
 fn row(seq: i64, body_gz: Vec<u8>) -> SampleRow {
     SampleRow {
         seq,
@@ -90,7 +124,7 @@ fn row(seq: i64, body_gz: Vec<u8>) -> SampleRow {
 
 #[test]
 fn decode_peak_does_not_grow_with_item_count() {
-    // 세 경우의 최대 추가 바이트를 모두 잰 뒤 한꺼번에 단언한다(실패 글에 셋이 함께 보인다).
+    // 네 경우의 최대 추가 바이트를 모두 잰 뒤 한꺼번에 단언한다(실패 글에 넷이 함께 보인다).
     let mut peaks = Vec::new();
 
     // (a) 항목 4,194,298개 — 모두 숫자 0(객체가 아니라 버리는 항목).
@@ -113,6 +147,18 @@ fn decode_peak_does_not_grow_with_item_count() {
     assert_eq!(v.pods, 1);
     assert_eq!(v.tps, None);
     peaks.push(("tps 배열", peak, DECODE_PEAK_MAX));
+    drop(gz);
+
+    // (d) 이름이 서로 다른 pod 항목을 본문 한도까지 채운 본문.
+    let json = names_body();
+    assert!(json.len() <= MAX_BODY_BYTES);
+    assert_eq!(json.matches("instanceName").count(), 351_524);
+    let gz = gzip(json.as_bytes());
+    drop(json);
+    let (v, peak) = measure(|| decode_slot(&gz));
+    let v = v.expect("올바른 본문");
+    assert_eq!(v.pods, 351_524);
+    peaks.push(("서로 다른 이름 항목", peak, DECODE_PEAK_MAX));
     drop(gz);
 
     // (c) pod 200,000개 행 뒤의 pod 1개 행 — 이름 집합의 처음 크기가 앞 행의 pod 수를 따라가지 않는다.

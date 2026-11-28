@@ -103,7 +103,7 @@ pub struct DomainInfo {
 }
 
 /// JSON 객체이면서 `result` 배열을 가진 본문만 받는다(최상위 배열은 거절).
-pub(super) struct ResultField<T>(pub(super) Vec<T>);
+struct ResultField<T>(Vec<T>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for ResultField<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -120,6 +120,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ResultField<T> {
                 let mut found = None;
                 while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
                     if key == "result" {
+                        if found.is_some() {
+                            return Err(serde::de::Error::duplicate_field("result"));
+                        }
                         found = Some(map.next_value::<Vec<T>>()?);
                     } else {
                         map.next_value::<serde::de::IgnoredAny>()?;
@@ -357,5 +360,21 @@ mod tests {
             assert!(validate_token(bad).is_err(), "{bad:?}");
         }
         assert!(validate_token(&"a".repeat(4097)).is_err());
+    }
+
+    #[test]
+    fn result_field_rejects_duplicate_and_non_array_result() {
+        type R = ResultField<serde::de::IgnoredAny>;
+        assert!(serde_json::from_slice::<R>(br#"{"result":[]}"#).is_ok());
+        assert!(serde_json::from_slice::<R>(br#"{"x":1,"result":[1,2]}"#).is_ok());
+        assert!(serde_json::from_slice::<R>(br#"{"result":{}}"#).is_err());
+        assert!(serde_json::from_slice::<R>(br#"{}"#).is_err());
+        let dup = serde_json::from_slice::<R>(br#"{"result":[],"result":[]}"#)
+            .err()
+            .expect("두 번째 result 키는 거절");
+        assert!(
+            dup.to_string().contains("duplicate field `result`"),
+            "{dup}"
+        );
     }
 }
