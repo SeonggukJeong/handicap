@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use super::client::{MAX_BODY_BYTES, ResultField, gunzip_capped};
+use super::client::{MAX_BODY_BYTES, gunzip_capped};
 use super::config::{Baselines, TargetMode};
 use crate::store::jennifer::SampleRow;
 
@@ -98,8 +97,102 @@ impl<'de> serde::Deserialize<'de> for Field {
     }
 }
 
-fn number(v: Value) -> Option<f64> {
-    v.as_f64().filter(|f| f.is_finite())
+/// 배열·객체 값을 `IgnoredAny`로 끝까지 읽어 버린다(값을 만들지 않는다).
+fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn skip_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+/// JSON 숫자이고 유한하면 `Some`. 다른 값(글자·참거짓·null·배열·객체)은 건너뛰고 `None`.
+struct Number(Option<f64>);
+
+impl<'de> Deserialize<'de> for Number {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Number;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON 값")
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Number, E> {
+                Ok(Number(Some(v).filter(|f| f.is_finite())))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Number, E> {
+                Ok(Number(Some(v as f64)))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Number, E> {
+                Ok(Number(Some(v as f64)))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Number, E> {
+                Ok(Number(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Number, E> {
+                Ok(Number(None))
+            }
+            fn visit_unit<E>(self) -> Result<Number, E> {
+                Ok(Number(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Number, A::Error> {
+                skip_seq(seq).map(|()| Number(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Number, A::Error> {
+                skip_map(map).map(|()| Number(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// JSON 글자면 `Some`(이스케이프를 푼 글자). 다른 값은 건너뛰고 `None`.
+struct Name(Option<String>);
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Name;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON 값")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<Name, E> {
+                Ok(Name(Some(s.to_owned())))
+            }
+            fn visit_string<E>(self, s: String) -> Result<Name, E> {
+                Ok(Name(Some(s)))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Name, E> {
+                Ok(Name(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Name, E> {
+                Ok(Name(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Name, E> {
+                Ok(Name(None))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Name, E> {
+                Ok(Name(None))
+            }
+            fn visit_unit<E>(self) -> Result<Name, E> {
+                Ok(Name(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Name, A::Error> {
+                skip_seq(seq).map(|()| Name(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Name, A::Error> {
+                skip_map(map).map(|()| Name(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn number<'de, A: MapAccess<'de>>(map: &mut A) -> Result<Option<f64>, A::Error> {
+    map.next_value::<Number>().map(|n| n.0)
 }
 
 impl<'de> serde::Deserialize<'de> for PodItem {
@@ -114,18 +207,13 @@ impl<'de> serde::Deserialize<'de> for PodItem {
                 let mut item = PodItem::default();
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
-                        Field::InstanceName => {
-                            item.name = match map.next_value::<Value>()? {
-                                Value::String(s) => Some(s),
-                                _ => None,
-                            };
-                        }
-                        Field::Tps => item.tps = number(map.next_value()?),
-                        Field::ConcurrentUser => item.concurrent_user = number(map.next_value()?),
-                        Field::ProcCpu => item.proc_cpu = number(map.next_value()?),
-                        Field::HeapUsed => item.heap_used = number(map.next_value()?),
-                        Field::ProcMemory => item.proc_memory = number(map.next_value()?),
-                        Field::ResponseTime => item.response_time = number(map.next_value()?),
+                        Field::InstanceName => item.name = map.next_value::<Name>()?.0,
+                        Field::Tps => item.tps = number(&mut map)?,
+                        Field::ConcurrentUser => item.concurrent_user = number(&mut map)?,
+                        Field::ProcCpu => item.proc_cpu = number(&mut map)?,
+                        Field::HeapUsed => item.heap_used = number(&mut map)?,
+                        Field::ProcMemory => item.proc_memory = number(&mut map)?,
+                        Field::ResponseTime => item.response_time = number(&mut map)?,
                         Field::Other => {
                             map.next_value::<IgnoredAny>()?;
                         }
@@ -205,59 +293,187 @@ pub fn decode_slot(gz: &[u8]) -> Option<SlotValues> {
     decode_slot_with_hint(gz, 0)
 }
 
-/// `pods_hint` = 이름 집합의 처음 크기(지금까지 본 가장 큰 pod 수).
-fn decode_slot_with_hint(gz: &[u8], pods_hint: usize) -> Option<SlotValues> {
-    let raw = gunzip_capped(gz, MAX_BODY_BYTES)?;
-    let items: ResultField<PodItem> = serde_json::from_slice(&raw).ok()?;
-    drop(raw);
+/// 이름 집합의 처음 크기 상한(집합은 그 뒤 필요한 만큼 자란다).
+const NAME_SET_HINT_MAX: usize = 4096;
 
-    let mut seen: HashSet<String> = HashSet::with_capacity(pods_hint);
-    let (mut tps, mut tps_any) = (0.0, false);
-    let (mut cu, mut cu_any) = (0.0, false);
-    let mut cpu = StatAcc::default();
-    let mut heap = StatAcc::default();
-    let mut mem = StatAcc::default();
-    let mut rt = StatAcc::default();
-    let mut weighted = 0.0;
-    let mut weight = 0.0;
-    for item in items.0 {
+/// 한 응답의 pod 값을 항목 하나씩 받아 모은다.
+struct SlotAcc {
+    seen: HashSet<String>,
+    tps: f64,
+    tps_any: bool,
+    cu: f64,
+    cu_any: bool,
+    cpu: StatAcc,
+    heap: StatAcc,
+    mem: StatAcc,
+    rt: StatAcc,
+    weighted: f64,
+    weight: f64,
+}
+
+impl SlotAcc {
+    fn new(pods_hint: usize) -> Self {
+        Self {
+            seen: HashSet::with_capacity(pods_hint.min(NAME_SET_HINT_MAX)),
+            tps: 0.0,
+            tps_any: false,
+            cu: 0.0,
+            cu_any: false,
+            cpu: StatAcc::default(),
+            heap: StatAcc::default(),
+            mem: StatAcc::default(),
+            rt: StatAcc::default(),
+            weighted: 0.0,
+            weight: 0.0,
+        }
+    }
+
+    fn add(&mut self, item: PodItem) {
         let Some(name) = item.name else {
-            continue;
+            return;
         };
-        if !seen.insert(name) {
-            continue;
+        if !self.seen.insert(name) {
+            return;
         }
         if let Some(v) = item.tps {
-            tps += v;
-            tps_any = true;
+            self.tps += v;
+            self.tps_any = true;
         }
         if let Some(v) = item.concurrent_user {
-            cu += v;
-            cu_any = true;
+            self.cu += v;
+            self.cu_any = true;
         }
-        cpu.add_opt(item.proc_cpu);
-        heap.add_opt(item.heap_used);
-        mem.add_opt(item.proc_memory);
+        self.cpu.add_opt(item.proc_cpu);
+        self.heap.add_opt(item.heap_used);
+        self.mem.add_opt(item.proc_memory);
         if let (Some(t), Some(r)) = (item.tps, item.response_time)
             && t > 0.0
         {
-            rt.add(r);
-            weighted += t * r;
-            weight += t;
+            self.rt.add(r);
+            self.weighted += t * r;
+            self.weight += t;
         }
     }
-    Some(SlotValues {
-        pods: seen.len(),
-        tps: tps_any.then_some(tps),
-        concurrent_user: cu_any.then_some(cu),
-        proc_cpu: cpu.finish(),
-        heap_used: heap.finish(),
-        proc_memory: mem.finish(),
-        response_time: rt.finish().map(|s| Stat {
-            mean: weighted / weight,
-            ..s
-        }),
-    })
+
+    fn finish(self) -> SlotValues {
+        let (weighted, weight) = (self.weighted, self.weight);
+        SlotValues {
+            pods: self.seen.len(),
+            tps: self.tps_any.then_some(self.tps),
+            concurrent_user: self.cu_any.then_some(self.cu),
+            proc_cpu: self.cpu.finish(),
+            heap_used: self.heap.finish(),
+            proc_memory: self.mem.finish(),
+            response_time: self.rt.finish().map(|s| Stat {
+                mean: weighted / weight,
+                ..s
+            }),
+        }
+    }
+}
+
+/// 본문 맨 위: `result` 배열을 가진 JSON 객체(다른 키는 건너뛴다). `result`가 없거나 둘이면 실패.
+struct SlotSeed {
+    pods_hint: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for SlotSeed {
+    type Value = SlotValues;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<SlotValues, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for SlotSeed {
+    type Value = SlotValues;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("`result` 배열을 가진 JSON 객체")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SlotValues, A::Error> {
+        let mut acc = None;
+        while let Some(key) = map.next_key::<TopKey>()? {
+            match key {
+                TopKey::Result => {
+                    if acc.is_some() {
+                        return Err(serde::de::Error::duplicate_field("result"));
+                    }
+                    let mut a = SlotAcc::new(self.pods_hint);
+                    map.next_value_seed(ItemsSeed(&mut a))?;
+                    acc = Some(a);
+                }
+                TopKey::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        acc.map(SlotAcc::finish)
+            .ok_or_else(|| serde::de::Error::missing_field("result"))
+    }
+}
+
+/// 맨 위 객체의 키. 글자를 만들지 않고 가른다.
+enum TopKey {
+    Result,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for TopKey {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl Visitor<'_> for V {
+            type Value = TopKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("키 글자")
+            }
+            fn visit_str<E>(self, s: &str) -> Result<TopKey, E> {
+                Ok(if s == "result" {
+                    TopKey::Result
+                } else {
+                    TopKey::Other
+                })
+            }
+            fn visit_bytes<E>(self, b: &[u8]) -> Result<TopKey, E> {
+                Ok(if b == b"result" {
+                    TopKey::Result
+                } else {
+                    TopKey::Other
+                })
+            }
+        }
+        d.deserialize_identifier(V)
+    }
+}
+
+/// `result` 배열: 항목을 하나씩 읽어 곧바로 `SlotAcc`에 더한다(살아 있는 `PodItem`은 하나뿐).
+struct ItemsSeed<'a>(&'a mut SlotAcc);
+
+impl<'de> DeserializeSeed<'de> for ItemsSeed<'_> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ItemsSeed<'_> {
+    type Value = ();
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON 배열")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while let Some(item) = seq.next_element::<PodItem>()? {
+            self.0.add(item);
+        }
+        Ok(())
+    }
+}
+
+/// `pods_hint` = 이름 집합의 처음 크기(지금까지 본 가장 큰 pod 수, `NAME_SET_HINT_MAX`까지).
+fn decode_slot_with_hint(gz: &[u8], pods_hint: usize) -> Option<SlotValues> {
+    let raw = gunzip_capped(gz, MAX_BODY_BYTES)?;
+    let mut de = serde_json::Deserializer::from_slice(&raw);
+    let v = SlotSeed { pods_hint }.deserialize(&mut de).ok()?;
+    de.end().ok()?;
+    Some(v)
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -339,7 +555,7 @@ impl DomainBuilder {
 
     pub fn push(&mut self, row: SampleRow) {
         let d = &mut self.d;
-        d.t_ms.push(row.recv_ms - self.t0_ms);
+        d.t_ms.push(row.recv_ms.saturating_sub(self.t0_ms));
         let slot = if row.ok {
             let hint = d.pod_count;
             row.body_gz
@@ -377,7 +593,7 @@ impl DomainBuilder {
     }
 }
 
-/// 한 도메인의 표본(seq 순)을 시계열로. `t_ms[i] = recv_ms − t0_ms`. 모든 배열 길이 = 행 수.
+/// 한 도메인의 표본(seq 순)을 시계열로. `t_ms[i] = recv_ms − t0_ms`(i64 범위에서 포화). 모든 배열 길이 = 행 수.
 pub fn build_domain(rows: Vec<SampleRow>, t0_ms: i64) -> DomainSeries {
     let mut b = DomainBuilder::new(t0_ms);
     for row in rows {
@@ -406,7 +622,10 @@ pub struct Elapsed {
 
 /// 성공한 요청의 `recv − sent`. 비었으면 None. 중앙 = 정렬한 뒤 `(n − 1) / 2`번째(짝수면 가운데 둘 중 작은 값).
 pub fn elapsed(sent_recv_ok: &[(i64, i64)]) -> Option<Elapsed> {
-    let mut v: Vec<i64> = sent_recv_ok.iter().map(|(s, r)| r - s).collect();
+    let mut v: Vec<i64> = sent_recv_ok
+        .iter()
+        .map(|(s, r)| r.saturating_sub(*s))
+        .collect();
     if v.is_empty() {
         return None;
     }
@@ -903,10 +1122,83 @@ mod tests {
 
     #[test]
     fn slot_drops_non_object_items() {
-        let g = gz(r#"{"result":[5,null,[1],"x",true,1.5,{"instanceName":"a","tps":1}]}"#);
+        let g = gz(r#"{"result":[5,-1,null,[1],"x",true,1.5,{"instanceName":"a","tps":1}]}"#);
         let v = decode_slot(&g).unwrap();
         assert_eq!(v.pods, 1);
         assert_eq!(v.tps, Some(1.0));
+    }
+
+    #[test]
+    fn slot_second_result_key_is_none() {
+        let g = gz(r#"{"result":[{"instanceName":"a","tps":1}],"result":[]}"#);
+        assert!(decode_slot(&g).is_none());
+        let g = gz(r#"{"result":[],"x":1,"result":[{"instanceName":"a","tps":1}]}"#);
+        assert!(decode_slot(&g).is_none());
+    }
+
+    #[test]
+    fn slot_non_number_fields_are_skipped_without_building_them() {
+        let g = gz(
+            r#"{"result":[{"tps":[1,2,3],"procCPU":{"a":1},"heapUsed":"x","instanceName":"a"}]}"#,
+        );
+        let v = decode_slot(&g).unwrap();
+        assert_eq!(v.pods, 1);
+        assert_eq!(v.tps, None);
+        assert_eq!(v.proc_cpu, None);
+        assert_eq!(v.heap_used, None);
+    }
+
+    #[test]
+    fn slot_result_key_order_and_other_keys() {
+        let g = gz(r#"{"x":{"result":5},"result":[{"instanceName":"a","tps":-2}],"y":[1]}"#);
+        let v = decode_slot(&g).unwrap();
+        assert_eq!(v.pods, 1);
+        assert_eq!(v.tps, Some(-2.0));
+        assert!(decode_slot(&gz(r#"{"x":1}"#)).is_none());
+        assert!(decode_slot(&gz(r#"{"result":{"instanceName":"a"}}"#)).is_none());
+        assert!(decode_slot(&gz(r#"{"result":[]} x"#)).is_none());
+    }
+
+    #[test]
+    fn slot_after_large_row_decodes_small_row() {
+        let items: Vec<String> = (0..10_000)
+            .map(|i| pj(&format!("p{i}"), r#""tps":1"#))
+            .collect();
+        let small = slot_body(&[pj("a", r#""tps":1"#)]);
+        let d = build_domain(
+            vec![
+                row(0, 1000, true, Some(slot_body(&items))),
+                row(1, 2000, true, Some(small.clone())),
+            ],
+            0,
+        );
+        assert_eq!(d.ok, vec![true, true]);
+        assert_eq!(d.metrics.tps.sum, vec![Some(10_000.0), Some(1.0)]);
+        assert_eq!(d.pod_count, 10_000);
+        assert_eq!(decode_slot_with_hint(&small, 10_000).unwrap().pods, 1);
+        assert_eq!(decode_slot_with_hint(&small, usize::MAX).unwrap().pods, 1);
+    }
+
+    #[test]
+    fn build_extreme_timestamps_do_not_panic() {
+        let d = build_domain(
+            vec![row(
+                0,
+                i64::MAX,
+                true,
+                Some(slot_body(&[pj("a", r#""tps":1"#)])),
+            )],
+            i64::MIN,
+        );
+        assert_eq!(d.t_ms, vec![i64::MAX]);
+        assert_eq!(
+            elapsed(&[(i64::MIN, i64::MAX)]),
+            Some(Elapsed {
+                min: i64::MAX,
+                median: i64::MAX,
+                max: i64::MAX
+            })
+        );
     }
 
     #[test]

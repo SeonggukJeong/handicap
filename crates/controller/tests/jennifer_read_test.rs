@@ -524,6 +524,91 @@ async fn stair_bounds() {
     assert_eq!(v["stair_bounds_ms"], json!([]));
 }
 
+/// 초 `s`(run 시작 기준)의 요청 수: 0–39초 10, 40–79초 40, 80–119초 20, 그 밖 0.
+fn step_count(s: i64) -> i64 {
+    match s {
+        0..=39 => 10,
+        40..=79 => 40,
+        80..=119 => 20,
+        _ => 0,
+    }
+}
+
+/// 초 `s − 4 … s`의 요청 수 합 ÷ 5.
+fn five_second_avg(s: i64) -> f64 {
+    (s - 4..=s).map(step_count).sum::<i64>() as f64 / 5.0
+}
+
+fn pearson(a: &[f64], b: &[f64]) -> Option<f64> {
+    let n = a.len() as f64;
+    let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
+    let cov: f64 = a.iter().zip(b).map(|(x, y)| (x - ma) * (y - mb)).sum();
+    let va: f64 = a.iter().map(|x| (x - ma).powi(2)).sum();
+    let vb: f64 = b.iter().map(|y| (y - mb).powi(2)).sum();
+    (va > 0.0 && vb > 0.0).then(|| cov / (va * vb).sqrt())
+}
+
+#[tokio::test]
+async fn lag_through_api() {
+    use handicap_controller::jennifer::read::{LAG_MAX_SECONDS, lag_seconds};
+    const LAG: i64 = 7;
+    let times: Vec<i64> = (0..22).map(|i| 10 + 5 * i).collect();
+    assert_eq!((times[0], times[21]), (10, 115));
+    let tps: Vec<f64> = times.iter().map(|&t| five_second_avg(t - LAG)).collect();
+
+    // 같은 입력에서 순수 함수가 7을 고르고, 7의 상관이 다른 모든 L보다 크다.
+    let load: Vec<(i64, i64)> = (0..120).map(|s| (s, step_count(s))).collect();
+    let jen: Vec<(i64, f64)> = times.iter().copied().zip(tps.iter().copied()).collect();
+    assert_eq!(lag_seconds(&load, &jen), Some(7));
+    let r_at = |l: i64| {
+        let h: Vec<f64> = times.iter().map(|&t| five_second_avg(t - l)).collect();
+        pearson(&tps, &h)
+    };
+    let best = r_at(LAG).unwrap();
+    for l in (0..=i64::from(LAG_MAX_SECONDS)).filter(|&l| l != LAG) {
+        if let Some(r) = r_at(l) {
+            assert!(r < best, "L = {l}: {r} ≥ {best}");
+        }
+    }
+
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = started_run(&db, Some(T0 + 120_000), true).await;
+    for (seq, (&t, &v)) in times.iter().zip(&tps).enumerate() {
+        let recv = T0 + t * 1000;
+        sample(
+            &db,
+            &id,
+            seq as i64,
+            (recv - 100, recv),
+            Some(&pod_body("auth-api-a", v)),
+        )
+        .await;
+    }
+    for s in 0..120_i64 {
+        sqlx::query(
+            "INSERT INTO run_metrics(run_id,ts_second,step_id,worker_id,count,error_count,hdr_histogram,status_counts) \
+             VALUES(?,?,?,?,?,?,?,?)",
+        )
+        .bind(&id)
+        .bind(T0 / 1000 + s)
+        .bind("s")
+        .bind("w")
+        .bind(step_count(s))
+        .bind(0_i64)
+        .bind(Vec::<u8>::new())
+        .bind("{}")
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let app = make_app(db);
+    let (s, v, _) = get_json(&app, &id).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["load"]["rps"].as_array().unwrap().len(), 120);
+    assert_eq!(v["domains"][0]["ok"].as_array().unwrap().len(), 22);
+    assert_eq!(v["domains"][0]["lag_seconds"], json!(7));
+}
+
 #[tokio::test]
 async fn collecting_true_while_run_running() {
     let db = store::connect("sqlite::memory:").await.unwrap();

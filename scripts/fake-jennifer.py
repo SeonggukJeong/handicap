@@ -71,7 +71,7 @@ class State:
         self.hits = {}
 
     def pod_count(self, index):
-        return pod_count(index, getattr(self.args, "pod_counts", None))
+        return pod_count(index, self.args.pod_counts)
 
     def record_hit(self, now):
         key = int(now)
@@ -122,7 +122,7 @@ class State:
             and t >= self.args.pod_swap_after
         )
         followed = None
-        if getattr(self.args, "follow_load", False):
+        if self.args.follow_load:
             now = self.now()
             lag = self.args.tps_lag
             hits = self.hits_between(now - lag - HIT_TPS_WINDOW, now - lag)
