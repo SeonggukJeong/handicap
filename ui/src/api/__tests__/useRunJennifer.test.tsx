@@ -74,6 +74,17 @@ describe("useRunJennifer", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("passes React Query's abort signal to fetch", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(body(false))));
+    renderHook(() => useRunJennifer("sig"), { wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const init = fetchMock.mock.calls[0][1] as RequestInit | undefined;
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+  });
+
   it("finished run is never stale", async () => {
     fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(body(false))));
     const { result } = renderHook(() => useRunJennifer("done"), { wrapper });

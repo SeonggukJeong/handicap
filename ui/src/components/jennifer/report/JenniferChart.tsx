@@ -36,6 +36,10 @@ export type ChartProps = {
   onHover: (ms: number | null) => void;
   showValues: "none" | "box" | "line";
   failedText: string;
+  /** 자리마다 수집 성공 여부(`tMs`와 같은 길이). 없으면 모두 성공. */
+  ok?: boolean[];
+  /** 수집은 성공했지만 그 자리 값이 없을 때의 글자. */
+  noValueText: string;
 };
 
 const H = 168;
@@ -119,14 +123,38 @@ function finite(v: number | null | undefined): number | null {
   return v !== null && v !== undefined && Number.isFinite(v) ? v : null;
 }
 
-function maxOf(...arrs: ((number | null)[] | undefined)[]): number {
+/** 그려진 범위 `[0, endMs]` 안 자리의 유한한 값 중 최댓값(없으면 0). */
+function maxInRange(
+  tMs: number[],
+  endMs: number,
+  ...arrs: ((number | null)[] | undefined)[]
+): number {
   let m = 0;
   for (const a of arrs) {
     if (!a) continue;
-    for (const v of a) if (v !== null && Number.isFinite(v) && v > m) m = v;
+    for (let i = 0; i < a.length; i++) {
+      const t = tMs[i];
+      if (t === undefined || t < 0 || t > endMs) continue;
+      const v = a[i];
+      if (v !== null && Number.isFinite(v) && v > m) m = v;
+    }
   }
   return m;
 }
+
+/** 단 이름표의 폭 추정(10px 글자): 숫자 6px, 그 밖의 글자(한글) 10px. */
+function labelWidth(s: string): number {
+  let w = 0;
+  for (const ch of s) w += ch >= "0" && ch <= "9" ? 6 : 10;
+  return w;
+}
+
+/** 양옆 자리가 모두 비었거나 없는 자리 — 선·띠로는 보이지 않는 점. */
+function isLone(has: (i: number) => boolean, i: number, n: number): boolean {
+  return has(i) && !(i > 0 && has(i - 1)) && !(i < n - 1 && has(i + 1));
+}
+
+const f1 = (v: number) => v.toFixed(1);
 
 type StaticProps = {
   w: number;
@@ -156,6 +184,26 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
     });
   const ticks = tickLabels(p.endMs);
   const bounds = p.stairBoundsMs;
+  const linePts = toPts(p.values);
+  const hiPts = p.lo && p.hi ? toPts(p.hi) : null;
+  const loPts = p.lo && p.hi ? toPts(p.lo) : null;
+  const n = p.tMs.length;
+  const loneDots: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const pt = linePts[i];
+    if (pt !== null && isLone((k) => linePts[k] !== null, i, n)) loneDots.push(pt);
+  }
+  // 띠는 hi·lo 어느 쪽이든 비면 끊긴다(`bandPath`와 같은 규칙).
+  const loneBars: { x: number; lo: number; hi: number }[] = [];
+  if (hiPts && loPts) {
+    const both = (k: number) => hiPts[k] !== null && loPts[k] !== null;
+    for (let i = 0; i < n; i++) {
+      const h = hiPts[i];
+      const l = loPts[i];
+      if (h !== null && l !== null && isLone(both, i, n))
+        loneBars.push({ x: h[0], lo: l[1], hi: h[1] });
+    }
+  }
   return (
     <>
       <defs>
@@ -206,35 +254,58 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
           const start = Math.max(0, b);
           const end = Math.min(p.endMs, bounds[i + 1] ?? p.endMs);
           if (!(end > start)) return null;
+          const label = T.stage(i + 1);
+          const lw = labelWidth(label);
+          // 단 폭이 이름표 + 4px보다 좁으면 그리지 않는다(단은 값 표시에 나온다).
+          if (X(end) - X(start) < lw + 4) return null;
           return (
             <text
               key={`stage${i}`}
-              x={X((start + end) / 2)}
+              data-stage-label
+              x={Math.max(X((start + end) / 2), ML + 2 + lw / 2)}
               y={MT - 4}
               textAnchor="middle"
               fill={C.muted}
             >
-              {T.stage(i + 1)}
+              {label}
             </text>
           );
         })}
       <g clipPath={`url(#${p.clipId})`}>
-        {p.lo && p.hi && (
-          <path
-            d={bandPath(toPts(p.hi), toPts(p.lo))}
-            fill={C.band}
-            fillOpacity={0.55}
-            stroke="none"
-          />
+        {hiPts && loPts && (
+          <path d={bandPath(hiPts, loPts)} fill={C.band} fillOpacity={0.55} stroke="none" />
         )}
+        {loneBars.map((b, i) => (
+          <line
+            key={`lb${i}`}
+            data-lone-band
+            x1={f1(b.x)}
+            x2={f1(b.x)}
+            y1={f1(b.lo)}
+            y2={f1(b.hi)}
+            stroke={C.band}
+            strokeWidth={4}
+            strokeOpacity={0.55}
+          />
+        ))}
         <path
-          d={linePath(toPts(p.values))}
+          d={linePath(linePts)}
           fill="none"
           stroke={p.color}
           strokeWidth={p.width}
           strokeLinejoin="round"
           strokeLinecap="round"
         />
+        {loneDots.map((d, i) => (
+          <circle
+            key={`lp${i}`}
+            data-lone-point
+            cx={f1(d[0])}
+            cy={f1(d[1])}
+            r={2.5}
+            fill={p.color}
+          />
+        ))}
       </g>
     </>
   );
@@ -257,7 +328,10 @@ export function JenniferChart(props: ChartProps): JSX.Element {
 
   const w = measured > 0 ? Math.max(MIN_W, measured) : (props.fallbackWidth ?? 360);
   const pw = w - ML - MR;
-  const top = useMemo(() => niceTop(maxOf(line.values, band?.hi, band?.lo)), [line.values, band]);
+  const top = useMemo(
+    () => niceTop(maxInRange(tMs, endMs, line.values, band?.hi, band?.lo)),
+    [tMs, endMs, line.values, band],
+  );
   const digits = digitsFor(top);
 
   const inRange = hoverMs !== null && hoverMs >= 0 && hoverMs <= endMs;
@@ -277,14 +351,19 @@ export function JenniferChart(props: ChartProps): JSX.Element {
     const { m, s } = fmtClock(at);
     const stage = stageAt(stairBoundsMs, at);
     const v = idx >= 0 ? finite(line.values[idx]) : null;
+    const timeText = T.time(m, s);
+    const timeLine = stage !== null ? T.timeWithStage(timeText, T.stage(stage)) : timeText;
     rows.push(
+      // `timeWithStage`는 시각으로 시작한다 — 굵은 글자는 시각만(목업 `.tip` 첫 줄).
       <span key="time">
-        <b style={S.b}>{T.time(m, s)}</b>
-        {stage !== null ? ` · ${T.stage(stage)}` : ""}
+        <b style={S.b}>{timeText}</b>
+        {timeLine.slice(timeText.length)}
       </span>,
     );
     if (v === null) {
-      rows.push(<span key="failed">{props.failedText}</span>);
+      // 표본이 없거나 그 자리 수집이 실패했으면 failedText, 수집은 성공했지만 값이 없으면 noValueText.
+      const collected = idx >= 0 && props.ok?.[idx] !== false;
+      rows.push(<span key="empty">{collected ? props.noValueText : props.failedText}</span>);
     } else {
       rows.push(
         <span key="line">

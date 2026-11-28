@@ -8,14 +8,16 @@ import {
   type MetricId,
 } from "../../../jennifer/report/domainCalc";
 import { digitsFor, fmtValue, niceTop } from "../../../jennifer/report/format";
+import { nextHover, type Hover } from "../../../jennifer/report/hover";
 import type { HoverMode } from "../../../jennifer/report/viewPrefs";
 import { JenniferChart, type ChartProps } from "./JenniferChart";
 import { C } from "./tokens";
 
 const T = ko.jennifer.report;
 
-/** 올린 시각과 올린 그래프. 절 하나에 하나. */
-export type Hover = { ms: number; chartId: string };
+/** 한글 낱말 안에서 줄을 바꾸지 않는다. 끊을 곳이 없는 긴 글자는 아무 데서나 끊는다. */
+const WRAP = { wordBreak: "keep-all", overflowWrap: "anywhere" } satisfies CSSProperties;
+
 type Props = {
   domain: JenniferDomainSeries;
   nodeCores: number | null;
@@ -44,9 +46,9 @@ const S = {
     gap: "8px 16px",
     alignItems: "center",
   },
-  titleWrap: { flex: "1 1 auto", minWidth: 0, fontSize: 15, color: C.fg },
+  titleWrap: { flex: "1 1 auto", minWidth: 0, fontSize: 15, color: C.fg, ...WRAP },
   h4: { display: "inline", fontSize: 15, fontWeight: 700, margin: 0 },
-  lbl: { fontSize: 13, color: C.muted, fontWeight: 400 },
+  lbl: { fontSize: 13, color: C.muted, fontWeight: 400, ...WRAP },
   lag: {
     fontSize: 12,
     fontWeight: 400,
@@ -63,6 +65,7 @@ const S = {
     fontSize: 13,
     color: C.muted,
     fontVariantNumeric: "tabular-nums",
+    ...WRAP,
   },
   kpiB: { color: C.fg, fontWeight: 600 },
   legend: {
@@ -107,7 +110,7 @@ export function DomainCard(p: Props): JSX.Element {
   const sub = d.name === null ? T.domainSubNoName(pods) : T.domainSub(d.domain_id, pods);
   const milli = cpuScale(nodeCores).milli;
 
-  const view = useMemo(() => buildDomainView(d, nodeCores), [d, nodeCores]);
+  const view = useMemo(() => buildDomainView(d, nodeCores, p.endMs), [d, nodeCores, p.endMs]);
 
   // 그래프에 넘기는 값(선·띠·콜백)은 올린 시각이 바뀌어도 같은 참조를 유지한다 — 그래프의 정적 층이 다시 그려지지 않는다.
   const charts = useMemo<ChartConf[]>(
@@ -115,15 +118,7 @@ export function DomainCard(p: Props): JSX.Element {
       METRIC_IDS.map((id) => {
         const m = view.metrics[id];
         const chartId = `${key}:${id}`;
-        // 같은 시각·같은 그래프면 이전 값 그대로 — 절이 다시 그려지지 않는다.
-        const onHover = (ms: number | null) =>
-          setHover((prev) =>
-            ms === null
-              ? null
-              : prev !== null && prev.ms === ms && prev.chartId === chartId
-                ? prev
-                : { ms, chartId },
-          );
+        const onHover = (ms: number | null) => setHover((prev) => nextHover(prev, ms, chartId));
         const unit =
           id === "cpu"
             ? nodeCores !== null
@@ -150,7 +145,13 @@ export function DomainCard(p: Props): JSX.Element {
           title: T.metric[id],
           unit,
           onHover,
-          line: { label: T.seriesMean, color: C.mean, width: 2, values: m.band.mean },
+          // 응답 시간의 선은 서버가 요청 수로 가중한 평균(Σ tps×rt ÷ Σ tps, R40)이다.
+          line: {
+            label: id === "rt" ? T.seriesWeighted : T.seriesMean,
+            color: C.mean,
+            width: 2,
+            values: m.band.mean,
+          },
           band: { label: T.seriesBand, lo: m.band.lo, hi: m.band.hi },
         };
       }),
@@ -162,10 +163,10 @@ export function DomainCard(p: Props): JSX.Element {
 
   const cpuText =
     view.peakCpu === null
-      ? "–"
+      ? T.none
       : milli
-        ? `${fmtValue(view.peakCpu, 0)} m`
-        : `${fmtAuto(view.peakCpu)}%`;
+        ? T.kpiCpuMilli(fmtValue(view.peakCpu, 0))
+        : T.kpiCpuPct(fmtAuto(view.peakCpu));
 
   return (
     <section aria-label={title} style={S.card}>
@@ -176,7 +177,8 @@ export function DomainCard(p: Props): JSX.Element {
         </div>
         <div style={S.kpis}>
           <span>
-            {T.kpiTps} <b style={S.kpiB}>{view.peakTps === null ? "–" : fmtAuto(view.peakTps)}</b>
+            {T.kpiTps}{" "}
+            <b style={S.kpiB}>{view.peakTps === null ? T.none : fmtAuto(view.peakTps)}</b>
           </span>
           <span>
             {T.kpiCpu} <b style={S.kpiB}>{cpuText}</b>
@@ -184,7 +186,7 @@ export function DomainCard(p: Props): JSX.Element {
           <span>
             {T.kpiHeap}{" "}
             <b style={S.kpiB}>
-              {view.peakHeap === null ? "–" : `${fmtValue(view.peakHeap, 0)} MB`}
+              {view.peakHeap === null ? T.none : T.kpiMb(fmtValue(view.peakHeap, 0))}
             </b>
           </span>
         </div>
@@ -211,6 +213,8 @@ export function DomainCard(p: Props): JSX.Element {
                   : p.hoverMode
               }
               failedText={T.failedSlot}
+              ok={d.ok}
+              noValueText={T.noValue}
             />
           ))}
         </div>

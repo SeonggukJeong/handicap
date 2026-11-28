@@ -18,6 +18,18 @@ export function seriesMax(s: Series): number | null {
   return best;
 }
 
+/** `tMs[i]`가 `[lo, hi]` 안인 자리만 대상으로 한 최댓값(`nearestIndexWithin`과 같은 범위 규칙). 없으면 null. */
+export function seriesMaxWithin(s: Series, tMs: number[], lo: number, hi: number): number | null {
+  let best: number | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const v = s[i];
+    const t = tMs[i];
+    if (v === null || t === undefined || t < lo || t > hi) continue;
+    if (best === null || v > best) best = v;
+  }
+  return best;
+}
+
 export function nearestIndex(tMs: number[], t: number): number {
   let best = -1;
   let bestDist = Infinity;
@@ -66,10 +78,16 @@ function scaleBand(b: BandSeries, factor: number): Band {
   return { mean: scale(b.mean, factor), lo: scale(b.lo, factor), hi: scale(b.hi, factor) };
 }
 
-export function buildDomainView(d: JenniferDomainSeries, nodeCores: number | null): DomainView {
+/** 최고값은 그려진 범위 `[0, endMs]` 안의 자리만으로 정한다. */
+export function buildDomainView(
+  d: JenniferDomainSeries,
+  nodeCores: number | null,
+  endMs: number,
+): DomainView {
   const { factor } = cpuScale(nodeCores);
   const m = d.metrics;
   const cpu = scaleBand(m.proc_cpu, factor);
+  const peak = (s: Series) => seriesMaxWithin(s, d.t_ms, 0, endMs);
   return {
     metrics: {
       tps: { kind: "sum", line: m.tps.sum },
@@ -79,8 +97,8 @@ export function buildDomainView(d: JenniferDomainSeries, nodeCores: number | nul
       rt: { kind: "band", band: m.response_time },
       users: { kind: "sum", line: m.concurrent_user.sum },
     },
-    peakTps: seriesMax(m.tps.sum),
-    peakCpu: seriesMax(cpu.hi),
-    peakHeap: seriesMax(m.heap_used.hi),
+    peakTps: peak(m.tps.sum),
+    peakCpu: peak(cpu.hi),
+    peakHeap: peak(m.heap_used.hi),
   };
 }

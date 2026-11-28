@@ -172,6 +172,34 @@ describe("getRunJennifer", () => {
     );
     await expect(getRunJennifer("r1")).rejects.toThrow("boom");
   });
+
+  it("passes the abort signal to fetch", async () => {
+    const fn = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        }),
+    );
+    vi.stubGlobal("fetch", fn);
+    const ac = new AbortController();
+    const p = getRunJennifer("r1", ac.signal);
+    expect(fn.mock.calls[0][1]?.signal).toBe(ac.signal);
+    ac.abort();
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("404 is null with a signal too", async () => {
+    const fn = vi.fn(
+      async (_url: string, _init?: RequestInit) => new Response(null, { status: 404 }),
+    );
+    vi.stubGlobal("fetch", fn);
+    const ac = new AbortController();
+    expect(await getRunJennifer("r1", ac.signal)).toBeNull();
+    expect(fn.mock.calls[0][0]).toBe("/api/runs/r1/jennifer");
+    expect(fn.mock.calls[0][1]?.signal).toBe(ac.signal);
+  });
 });
 
 describe("jennifer fetch", () => {

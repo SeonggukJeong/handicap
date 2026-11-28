@@ -533,6 +533,110 @@ describe("JenniferReportSection", () => {
     expect(saved.hover).toBe("one");
   });
 
+  it("a successful slot without a value is not called a failed collection", async () => {
+    const user = userEvent.setup();
+    openPrefs({ hover: "line" });
+    const n3 = [null, null, null];
+    mockHook(
+      data({
+        domains: [
+          domain({
+            ok: [true, true, true],
+            metrics: { ...domain().metrics, response_time: { mean: n3, lo: n3, hi: n3 } },
+          }),
+        ],
+      }),
+    );
+    render(<JenniferReportSection runId="R1" />);
+    await user.click(screen.getByRole("button", { name: "응답 시간", pressed: false }));
+    const s = section();
+    fireEvent.pointerMove(s.querySelectorAll("svg")[1], { clientX: 196 });
+    const rt = within(card("로그인")).getByRole("img", { name: "응답 시간" }).parentElement;
+    expect(rt?.querySelector("[data-chart-values]")).toHaveTextContent(T.noValue);
+    expect(s.textContent).not.toContain("수집 실패");
+  });
+
+  it("response time value is labelled as a weighted mean", async () => {
+    const user = userEvent.setup();
+    openPrefs({ hover: "box" });
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    await user.click(screen.getByRole("button", { name: "응답 시간", pressed: false }));
+    fireEvent.pointerMove(section().querySelectorAll("svg")[1], { clientX: 196 });
+    const c = card("로그인");
+    const tipOf = (name: string) =>
+      within(within(c).getByRole("img", { name }).parentElement as HTMLElement).getByRole(
+        "tooltip",
+      );
+    expect(tipOf("응답 시간")).toHaveTextContent("가중 평균");
+    expect(tipOf("응답 시간")).not.toHaveTextContent("pod 평균");
+    expect(tipOf("힙 사용")).toHaveTextContent("pod 평균");
+    // 카드 아래 범례는 그대로
+    expect(
+      within(c)
+        .getAllByText(T.legendMean)
+        .filter((el) => el.closest('[role="tooltip"]') === null),
+    ).toHaveLength(1);
+  });
+
+  it("does not write the view preferences on mount", () => {
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    expect(window.localStorage.getItem(KEY)).toBeNull();
+  });
+
+  it("summary numbers without values show a dash", () => {
+    openPrefs();
+    const n3 = [null, null, null];
+    const nb = { mean: n3, lo: n3, hi: n3 };
+    mockHook(
+      data({
+        domains: [
+          domain({
+            metrics: {
+              ...domain().metrics,
+              tps: { sum: n3 },
+              proc_cpu: nb,
+              heap_used: nb,
+            },
+          }),
+        ],
+      }),
+    );
+    render(<JenniferReportSection runId="R1" />);
+    const bs = Array.from(card("로그인").querySelectorAll("b")).map((b) => b.textContent);
+    expect(bs).toEqual(["–", "–", "–"]);
+  });
+
+  it("text wraps between words and controls keep their labels on one line", () => {
+    openPrefs();
+    mockHook(data({ clock_note: true, note: "일부 표본이 비었습니다" }));
+    render(<JenniferReportSection runId="R1" />);
+    const s = section();
+    for (const g of within(s).getAllByRole("group")) {
+      expect(g.style.flexWrap).toBe("wrap");
+      for (const b of within(g).getAllByRole("button")) expect(b.style.whiteSpace).toBe("nowrap");
+    }
+    expect(within(s).getAllByRole("group")).toHaveLength(2);
+    const c = card("로그인");
+    const h4 = within(c).getByRole("heading", { level: 4, name: "로그인" });
+    const kpiRow = within(c).getByText(T.kpiTps).parentElement as HTMLElement;
+    const textBlocks: HTMLElement[] = [
+      screen.getByText("도메인 2개 · pod 5개 · 갱신 주기 5초 · 실패 3회 · 건너뜀 1회"),
+      timingLine(),
+      screen.getByText(T.lagHint),
+      within(s).getByRole("note"),
+      screen.getByText(T.hoverIdle),
+      h4.parentElement as HTMLElement,
+      h4.nextElementSibling as HTMLElement,
+      kpiRow,
+    ];
+    for (const el of textBlocks) {
+      expect(el.style.wordBreak).toBe("keep-all");
+      expect(el.style.overflowWrap).toBe("anywhere");
+    }
+  });
+
   it("hover does not redraw the static layers", () => {
     openPrefs();
     mockHook(data());

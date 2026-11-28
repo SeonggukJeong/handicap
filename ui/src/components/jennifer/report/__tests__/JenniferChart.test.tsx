@@ -42,6 +42,7 @@ afterEach(() => {
 });
 
 const FAILED = ko.jennifer.report.failedSlot;
+const NO_VALUE = ko.jennifer.report.noValue;
 
 function props(over: Partial<ChartProps> = {}): ChartProps {
   return {
@@ -55,8 +56,13 @@ function props(over: Partial<ChartProps> = {}): ChartProps {
     onHover: () => {},
     showValues: "none",
     failedText: FAILED,
+    noValueText: NO_VALUE,
     ...over,
   };
+}
+
+function gridLabels(container: HTMLElement): (string | null)[] {
+  return Array.from(container.querySelectorAll("text[data-grid-label]")).map((t) => t.textContent);
 }
 
 function svgOf(container: HTMLElement): SVGSVGElement {
@@ -175,10 +181,35 @@ describe("JenniferChart", () => {
     const d = linePathEl(container).getAttribute("d") ?? "";
     expect(d).not.toContain("NaN");
     expect(d.match(/C/g)).toHaveLength(2);
-    // X(-1000) = 40 - 0.1 × 312 = 8.8, Y(1) = 14 + 132 - 1/5 × 132 = 119.6 (top = niceTop(3) = 5)
-    expect(d.startsWith("M8.8 119.6")).toBe(true);
-    // X(12000) = 40 + 1.2 × 312 = 414.4, Y(3) = 146 - 3/5 × 132 = 66.8
-    expect(d.endsWith("414.4 66.8")).toBe(true);
+    // 세로축은 그려진 범위 안의 값(5000 ms의 2)만으로: top = niceTop(2) = 2.5
+    // X(-1000) = 40 - 0.1 × 312 = 8.8, Y(1) = 14 + 132 - 1/2.5 × 132 = 93.2
+    expect(d.startsWith("M8.8 93.2")).toBe(true);
+    // X(12000) = 40 + 1.2 × 312 = 414.4, Y(3) = 146 - 3/2.5 × 132 = -12.4
+    expect(d.endsWith("414.4 -12.4")).toBe(true);
+  });
+
+  it("y axis uses only values inside the drawn range", () => {
+    const { container, rerender } = render(
+      <JenniferChart
+        {...props({
+          tMs: [-4000, 5000, 12000],
+          line: { label: "합계", color: C.accent, width: 2, values: [900, 5, 800] },
+          band: { label: "최소~최대", lo: [800, 4, 700], hi: [1000, 6, 900] },
+        })}
+      />,
+    );
+    // 범위 안 최댓값 6 → top = niceTop(6) = 10 → 소수 한 자리
+    expect(gridLabels(container)).toEqual(["0.0", "5.0", "10.0"]);
+    rerender(
+      <JenniferChart
+        {...props({
+          tMs: [-4000, -1000, 12000],
+          line: { label: "합계", color: C.accent, width: 2, values: [900, 5, 800] },
+        })}
+      />,
+    );
+    // 범위 안 표본 없음 → top = 1
+    expect(gridLabels(container)).toEqual(["0.00", "0.50", "1.00"]);
   });
 
   it("zero endMs", () => {
@@ -203,6 +234,9 @@ describe("JenniferChart", () => {
     );
     const tip = screen.getByRole("tooltip");
     expect(tip).toHaveTextContent("0분 05초 · 2단");
+    // 굵은 글자는 시각만(목업 `.tip` 첫 줄)
+    expect(tip.firstElementChild?.textContent).toBe("0분 05초 · 2단");
+    expect(tip.querySelector("b")?.textContent).toBe("0분 05초");
   });
 
   it("value display shows the sample's own time and stage", () => {
@@ -273,7 +307,10 @@ describe("JenniferChart", () => {
     expect(d.match(/M/g)).toHaveLength(2);
     expect(container.innerHTML).not.toContain("NaN");
     expect(container.innerHTML).not.toContain("Infinity");
-    expect(container.querySelector("[data-chart-values]")).toHaveTextContent(FAILED);
+    // 수집은 성공한 자리(ok 없음 = 모두 성공)라 「값 없음」
+    const vals = container.querySelector("[data-chart-values]");
+    expect(vals).toHaveTextContent(NO_VALUE);
+    expect(vals).not.toHaveTextContent(FAILED);
   });
 
   it("each chart has its own clip id", () => {
@@ -302,6 +339,7 @@ describe("JenniferChart", () => {
         {...props({
           showValues: "line",
           hoverMs: 5000,
+          ok: [true, false, true],
           line: { label: "합계", color: C.accent, width: 2, values: [1, null, 3] },
         })}
       />,
@@ -309,6 +347,104 @@ describe("JenniferChart", () => {
     const vals = container.querySelector("[data-chart-values]");
     expect(vals).toHaveTextContent(FAILED);
     expect(vals).not.toHaveTextContent("합계");
+  });
+
+  it("a successful slot without a value says no value, a failed slot says failed", () => {
+    const line = { label: "합계", color: C.accent, width: 2, values: [1, null, 3] };
+    const { container, rerender } = render(
+      <JenniferChart
+        {...props({ showValues: "line", hoverMs: 5000, ok: [true, true, true], line })}
+      />,
+    );
+    const vals = () => container.querySelector("[data-chart-values]");
+    expect(vals()?.textContent).toBe(`0분 05초${NO_VALUE}`);
+    expect(vals()).not.toHaveTextContent("수집 실패");
+    rerender(
+      <JenniferChart
+        {...props({ showValues: "line", hoverMs: 5000, ok: [true, false, true], line })}
+      />,
+    );
+    expect(vals()?.textContent).toBe("0분 05초수집 실패 — 값 없음");
+  });
+
+  it("draws a dot at each lone sample", () => {
+    const { container, rerender } = render(
+      <JenniferChart
+        {...props({ line: { label: "합계", color: C.accent, width: 2, values: [1, null, 3] } })}
+      />,
+    );
+    const dots = () =>
+      Array.from(container.querySelectorAll("circle[data-lone-point]")).map((c) => [
+        c.getAttribute("cx"),
+        c.getAttribute("cy"),
+        c.getAttribute("r"),
+        c.getAttribute("fill"),
+      ]);
+    // top = niceTop(3) = 5; X(0) = 40, Y(1) = 146 - 1/5 × 132 = 119.6; X(10000) = 352, Y(3) = 146 - 3/5 × 132 = 66.8
+    expect(dots()).toEqual([
+      ["40.0", "119.6", "2.5", C.accent],
+      ["352.0", "66.8", "2.5", C.accent],
+    ]);
+    const dot = container.querySelector("circle[data-lone-point]");
+    expect(dot?.closest("g[clip-path]")).not.toBeNull();
+    rerender(
+      <JenniferChart
+        {...props({
+          tMs: [0, 2000, 4000, 8000],
+          line: { label: "합계", color: C.mean, width: 2, values: [1, 2, null, 4] },
+        })}
+      />,
+    );
+    // top = niceTop(4) = 5; X(8000) = 40 + 0.8 × 312 = 289.6, Y(4) = 146 - 4/5 × 132 = 40.4
+    expect(dots()).toEqual([["289.6", "40.4", "2.5", C.mean]]);
+    rerender(
+      <JenniferChart
+        {...props({ tMs: [0], line: { label: "합계", color: C.accent, width: 2, values: [5] } })}
+      />,
+    );
+    expect(dots()).toHaveLength(1);
+  });
+
+  it("draws a bar at each lone band sample", () => {
+    const { container } = render(
+      <JenniferChart
+        {...props({
+          tMs: [0, 2000, 4000, 8000],
+          line: { label: "pod 평균", color: C.mean, width: 2, values: [1.5, 2, null, 3] },
+          // 2번 자리는 lo만 비었다 — 띠는 hi·lo 어느 쪽이든 비면 끊긴다
+          band: { label: "최소~최대", lo: [1, 1, null, 2], hi: [2, 3, 3.5, 4] },
+        })}
+      />,
+    );
+    const bars = Array.from(container.querySelectorAll("line[data-lone-band]"));
+    expect(bars).toHaveLength(1);
+    const b = bars[0];
+    // top = niceTop(4) = 5; X(8000) = 289.6, Y(lo 2) = 146 - 2/5 × 132 = 93.2, Y(hi 4) = 40.4
+    expect([b.getAttribute("x1"), b.getAttribute("x2")]).toEqual(["289.6", "289.6"]);
+    expect([b.getAttribute("y1"), b.getAttribute("y2")]).toEqual(["93.2", "40.4"]);
+    expect(b.getAttribute("stroke")).toBe(C.band);
+    expect(b.getAttribute("stroke-width")).toBe("4");
+    expect(b.getAttribute("stroke-opacity")).toBe("0.55");
+    expect(b.closest("g[clip-path]")).not.toBeNull();
+    // 선의 혼자 남은 점은 3번 자리 하나: Y(3) = 146 - 3/5 × 132 = 66.8
+    const dots = Array.from(container.querySelectorAll("circle[data-lone-point]"));
+    expect(dots.map((c) => [c.getAttribute("cx"), c.getAttribute("cy")])).toEqual([
+      ["289.6", "66.8"],
+    ]);
+  });
+
+  it("stage labels appear only where the stage is wide enough", () => {
+    const labels = (c: HTMLElement) =>
+      Array.from(c.querySelectorAll("text[data-stage-label]")).map((t) => t.textContent);
+    const { container, rerender } = render(
+      <JenniferChart {...props({ stairBoundsMs: [0, 5000], stageLabels: true })} />,
+    );
+    expect(labels(container)).toEqual(["1단", "2단"]);
+    // 1·2단은 0.01 × 312 = 3.12 px — 이름표(10 + 6 = 16 px) + 4보다 좁다
+    rerender(<JenniferChart {...props({ stairBoundsMs: [0, 100, 200], stageLabels: true })} />);
+    expect(labels(container)).toEqual(["3단"]);
+    // 3단 가운데 = X((200 + 10000) / 2) = 40 + 0.51 × 312 = 199.12
+    expect(container.querySelector("text[data-stage-label]")?.getAttribute("x")).toBe("199.12");
   });
 
   it("box and line modes", () => {

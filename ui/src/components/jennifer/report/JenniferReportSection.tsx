@@ -1,16 +1,25 @@
-import { useCallback, useId, useMemo, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { useRunJennifer } from "../../../api/hooks";
 import type { RunJennifer } from "../../../api/jennifer";
 import { ko } from "../../../i18n/ko";
 import { METRIC_IDS, nearestIndexWithin, stageAt } from "../../../jennifer/report/domainCalc";
 import { fmtClock, fmtValue } from "../../../jennifer/report/format";
+import { nextHover, type Hover } from "../../../jennifer/report/hover";
 import {
   loadPrefs,
   savePrefs,
   type HoverMode,
   type ViewPrefs,
 } from "../../../jennifer/report/viewPrefs";
-import { DomainCard, type Hover } from "./DomainCard";
+import { DomainCard } from "./DomainCard";
 import { JenniferChart, type ChartLine } from "./JenniferChart";
 import { C } from "./tokens";
 
@@ -18,6 +27,9 @@ const T = ko.jennifer.report;
 const HOVER_MODES: HoverMode[] = ["one", "box", "line"];
 const LOAD_ID = "load";
 const EMPTY: number[] = [];
+
+/** 한글 낱말 안에서 줄을 바꾸지 않는다. 끊을 곳이 없는 긴 글자는 아무 데서나 끊는다. */
+const WRAP = { wordBreak: "keep-all", overflowWrap: "anywhere" } satisfies CSSProperties;
 
 const S = {
   sect: { display: "flex", flexDirection: "column", gap: 6 },
@@ -48,6 +60,7 @@ const S = {
     color: C.muted,
     margin: 0,
     fontVariantNumeric: "tabular-nums",
+    ...WRAP,
   },
   timingB: { color: C.fg, fontWeight: 600 },
   note: {
@@ -59,6 +72,7 @@ const S = {
     padding: "8px 12px",
     fontSize: 13,
     margin: 0,
+    ...WRAP,
   },
   card: {
     background: C.surface,
@@ -71,10 +85,12 @@ const S = {
     minWidth: 0,
   },
   row: { display: "flex", flexWrap: "wrap", gap: "8px 16px", alignItems: "center" },
-  titleWrap: { flex: "1 1 auto", minWidth: 0, fontSize: 15, color: C.fg },
+  titleWrap: { flex: "1 1 auto", minWidth: 0, fontSize: 15, color: C.fg, ...WRAP },
   h4: { display: "inline", fontSize: 15, fontWeight: 700, margin: 0 },
-  lbl: { fontSize: 13, color: C.muted },
-  seg: { display: "inline-flex", border: `1px solid ${C.line}`, borderRadius: 6 },
+  lbl: { fontSize: 13, color: C.muted, ...WRAP },
+  // 단추마다 제 테두리를 갖고 -1px로 겹친다 — 여러 줄로 감겨도 줄 사이·단추 사이 테두리가 한 줄이다.
+  // 안쪽 여백 1px은 겹친 만큼을 되돌린다(한 줄일 때 크기 = 바깥 테두리 하나짜리 묶음과 같다).
+  seg: { display: "inline-flex", flexWrap: "wrap", paddingTop: 1, paddingLeft: 1 },
 } satisfies Record<string, CSSProperties>;
 
 const FOCUS =
@@ -86,11 +102,13 @@ function segBtnStyle(pressed: boolean, i: number, n: number): CSSProperties {
     fontSize: 13,
     background: pressed ? C.accent : C.surface,
     color: pressed ? "#fff" : C.fg,
-    border: 0,
-    borderLeft: i > 0 ? `1px solid ${C.line}` : 0,
+    border: `1px solid ${C.line}`,
+    marginTop: -1,
+    marginLeft: -1,
     padding: "4px 10px",
     cursor: "pointer",
-    borderRadius: n === 1 ? 5 : i === 0 ? "5px 0 0 5px" : i === n - 1 ? "0 5px 5px 0" : 0,
+    whiteSpace: "nowrap",
+    borderRadius: n === 1 ? 6 : i === 0 ? "6px 0 0 6px" : i === n - 1 ? "0 6px 6px 0" : 0,
   };
 }
 
@@ -134,13 +152,13 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
   const metricsLblId = useId();
   const hoverLblId = useId();
 
-  const update = (change: (prev: ViewPrefs) => ViewPrefs) => {
-    setPrefs((prev) => {
-      const next = change(prev);
-      savePrefs(next);
-      return next;
-    });
-  };
+  // 불러온 그대로인 동안(처음 마운트)은 저장하지 않는다 — 바뀐 뒤의 값만 쓴다.
+  const loaded = useRef(prefs);
+  useEffect(() => {
+    if (prefs !== loaded.current) savePrefs(prefs);
+  }, [prefs]);
+
+  const update = (change: (prev: ViewPrefs) => ViewPrefs) => setPrefs(change);
 
   const loadT = data.load?.t_ms ?? EMPTY;
   const loadLine = useMemo<ChartLine>(
@@ -148,14 +166,7 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
     [data.load],
   );
   const onLoadHover = useCallback(
-    (ms: number | null) =>
-      setHover((prev) =>
-        ms === null
-          ? null
-          : prev !== null && prev.ms === ms && prev.chartId === LOAD_ID
-            ? prev
-            : { ms, chartId: LOAD_ID },
-      ),
+    (ms: number | null) => setHover((prev) => nextHover(prev, ms, LOAD_ID)),
     [],
   );
 
@@ -279,6 +290,7 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
                       : prefs.hover
                   }
                   failedText={T.failedSlot}
+                  noValueText={T.noValue}
                 />
               </section>
               <div style={S.card}>

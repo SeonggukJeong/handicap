@@ -567,7 +567,7 @@ export function useJenniferDomains(enabled: boolean) {
 export function useRunJennifer(runId: string) {
   return useQuery({
     queryKey: queryKeys.runJennifer(runId),
-    queryFn: () => getRunJennifer(runId),
+    queryFn: ({ signal }) => getRunJennifer(runId, signal),
     refetchInterval: (q) => (q.state.data?.collecting ? 5000 : false),
     staleTime: (q) => (q.state.data?.collecting ? 0 : Infinity),
   });

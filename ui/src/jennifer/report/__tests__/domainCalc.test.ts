@@ -8,6 +8,7 @@ import {
   nearestIndexWithin,
   scale,
   seriesMax,
+  seriesMaxWithin,
   stageAt,
 } from "../domainCalc";
 
@@ -51,6 +52,14 @@ describe("cpuScale / scale", () => {
     expect(seriesMax([1, null, 5, 3])).toBe(5);
     expect(seriesMax([null, null])).toBeNull();
     expect(seriesMax([])).toBeNull();
+  });
+
+  it("seriesMaxWithin counts only samples with t in [lo, hi]", () => {
+    expect(seriesMaxWithin([900, 5, 800], [-4000, 5000, 12000], 0, 10000)).toBe(5);
+    expect(seriesMaxWithin([1, 2], [0, 10000], 0, 10000)).toBe(2);
+    expect(seriesMaxWithin([900, 800], [-4000, 12000], 0, 10000)).toBeNull();
+    expect(seriesMaxWithin([null, 3], [1000, 2000], 0, 10000)).toBe(3);
+    expect(seriesMaxWithin([], [], 0, 10000)).toBeNull();
   });
 });
 
@@ -97,7 +106,7 @@ describe("buildDomainView", () => {
   });
 
   it("rescales CPU with node cores", () => {
-    const v = buildDomainView(d, 8);
+    const v = buildDomainView(d, 8, 10000);
     expect(v.metrics.tps).toEqual({ kind: "sum", line: [3, 5] });
     expect(v.metrics.cpu).toEqual({
       kind: "band",
@@ -111,14 +120,35 @@ describe("buildDomainView", () => {
   });
 
   it("leaves CPU untouched without node cores", () => {
-    const v = buildDomainView(d, null);
+    const v = buildDomainView(d, null, 10000);
     if (v.metrics.cpu.kind !== "band") throw new Error("band expected");
     expect(v.metrics.cpu.band.hi).toEqual([0.5, 0.75]);
     expect(v.peakCpu).toBe(0.75);
   });
 
+  it("peaks count only samples inside the drawn range", () => {
+    const band = (v: (number | null)[]) => ({ mean: v, lo: v, hi: v });
+    const out = {
+      ...domain({
+        tps: { sum: [900, 5, 800] },
+        proc_cpu: band([0.9, 0.05, 0.8]),
+        heap_used: band([900, 5, 800]),
+      }),
+      t_ms: [-4000, 5000, 12000],
+    };
+    const v = buildDomainView(out, null, 10000);
+    expect(v.peakTps).toBe(5);
+    expect(v.peakCpu).toBe(0.05);
+    expect(v.peakHeap).toBe(5);
+    // 그려진 범위 [0, 10000] 안에 표본이 하나도 없다
+    const none = buildDomainView({ ...out, t_ms: [-4000, -1000, 12000] }, null, 10000);
+    expect(none.peakTps).toBeNull();
+    expect(none.peakCpu).toBeNull();
+    expect(none.peakHeap).toBeNull();
+  });
+
   it("all-null domain has null peaks", () => {
-    const v = buildDomainView(domain({}), 8);
+    const v = buildDomainView(domain({}), 8, 10000);
     expect(v.peakTps).toBeNull();
     expect(v.peakCpu).toBeNull();
     expect(v.peakHeap).toBeNull();

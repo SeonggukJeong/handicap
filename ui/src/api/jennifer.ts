@@ -156,9 +156,12 @@ export async function deleteJenniferConnection(): Promise<void> {
   if (!r.ok && r.status !== 204) throw new Error(await errorMessage(r));
 }
 
-/** 404 → null(그 run에는 수집 기록이 없다). 그 밖의 실패는 throw. */
-export async function getRunJennifer(runId: string): Promise<RunJennifer | null> {
-  const r = await fetch(`/api/runs/${encodeURIComponent(runId)}/jennifer`);
+/** 404 → null(그 run에는 수집 기록이 없다). 그 밖의 실패는 throw. `signal`이 끊기면 fetch가 AbortError로 거부한다. */
+export async function getRunJennifer(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<RunJennifer | null> {
+  const r = await fetch(`/api/runs/${encodeURIComponent(runId)}/jennifer`, { signal });
   if (r.status === 404) return null;
   if (!r.ok) throw new Error(await errorMessage(r));
   return RunJenniferSchema.parse(await r.json());
