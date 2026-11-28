@@ -7,6 +7,11 @@ import { ko } from "../../i18n/ko";
 import { runShortLabel } from "../../compare/runLabel";
 import { ScenarioRunsPage } from "../ScenarioRunsPage";
 
+vi.mock("../../api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/hooks")>()),
+  useJenniferConnection: () => ({ data: { registered: false }, isLoading: false }),
+}));
+
 const fetchMock = vi.fn();
 beforeEach(() => {
   window.localStorage.clear();

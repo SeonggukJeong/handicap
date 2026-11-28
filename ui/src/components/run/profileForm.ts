@@ -1,4 +1,4 @@
-import type { Criteria, DataBinding, Profile } from "../../api/schemas";
+import type { Criteria, DataBinding, JenniferRunConfig, Profile } from "../../api/schemas";
 import { buildLoadProfile, type LoadModelState } from "./loadModel";
 import { parsePercentileMetric, percentileMetricName } from "../../api/percentileName";
 import { ko } from "../../i18n/ko";
@@ -277,6 +277,8 @@ export type ProfileFormInput = {
    * RunDialog·ScheduleForm 둘 다 입력을 소유한다(timeout-knob-ui).
    */
   connectTimeout?: string;
+  /** Jennifer 지표 수집 선택. 없으면 `jennifer` 키 자체를 싣지 않는다. */
+  jennifer?: JenniferRunConfig;
 };
 
 export function buildProfile(i: ProfileFormInput): Profile {
@@ -299,6 +301,7 @@ export function buildProfile(i: ProfileFormInput): Profile {
     ...(i.connectTimeout && i.connectTimeout.trim() !== ""
       ? { connect_timeout_seconds: Number(i.connectTimeout) }
       : {}),
+    ...(i.jennifer ? { jennifer: i.jennifer } : {}),
   };
 }
 

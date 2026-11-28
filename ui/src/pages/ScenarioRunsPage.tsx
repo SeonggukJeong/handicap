@@ -2,7 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { downloadFile } from "../api/download";
-import { useCreateRun, useScenario, useScenarioRuns, useUpdateRunLabel } from "../api/hooks";
+import {
+  useCreateRun,
+  useJenniferConnection,
+  useScenario,
+  useScenarioRuns,
+  useUpdateRunLabel,
+} from "../api/hooks";
 import { formatDurationKo } from "../i18n/duration";
 import { useNow } from "../hooks/useNow";
 import {
@@ -55,6 +61,7 @@ export function ScenarioRunsPage() {
   const scenario = useScenario(id);
   const runs = useScenarioRuns(id);
   const createRun = useCreateRun();
+  const jenniferQ = useJenniferConnection();
   const updateLabel = useUpdateRunLabel();
   const [showDialog, setShowDialog] = useState(false);
   const [prefillState, setPrefillState] = useState<PrefillState | null>(null);
@@ -199,7 +206,7 @@ export function ScenarioRunsPage() {
         )}
       </div>
 
-      {showDialog && (
+      {showDialog && !jenniferQ.isLoading && (
         <div className="mb-6">
           <RunDialog
             key={prefillState ? prefillState.runId : "new"}
@@ -208,6 +215,7 @@ export function ScenarioRunsPage() {
             scenario={parsedScenario}
             initial={prefillState?.prefill}
             scenarioChangedWarning={scenarioChanged}
+            jenniferConnection={jenniferQ.data ?? { registered: false }}
             onCreated={(runId) => {
               setShowDialog(false);
               setPrefillState(null);

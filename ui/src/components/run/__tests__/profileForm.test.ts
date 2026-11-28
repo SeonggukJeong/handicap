@@ -258,6 +258,17 @@ describe("buildProfile apply_scenario_think_time", () => {
   });
 });
 
+describe("buildProfile jennifer", () => {
+  it("jennifer 설정을 그대로 싣는다", () => {
+    const cfg = { targets: [{ connection_id: 1, mode: "all" as const }] };
+    expect(base(closedLoad, { jennifer: cfg }).jennifer).toEqual(cfg);
+  });
+
+  it("jennifer가 없으면 키 자체가 없다", () => {
+    expect(base(closedLoad)).not.toHaveProperty("jennifer");
+  });
+});
+
 describe("buildProfile connectTimeout (E3)", () => {
   it("connectTimeout 미전달이면 connect_timeout_seconds 키를 생략한다", () => {
     const p = base(closedLoad);

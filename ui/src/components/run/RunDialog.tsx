@@ -23,6 +23,20 @@ import { Button } from "../Button";
 import type { RunPrefill } from "../../api/runPrefill";
 import { envValueToRecord, normalizeProfile, seedBindingsFrom } from "../../api/runPrefill";
 import { getPreset } from "../../api/presets";
+import { putJenniferBaselines, type JenniferConnection } from "../../api/jennifer";
+import {
+  JenniferCollectFields,
+  initialJenniferValue,
+  jenniferConfigOf,
+  jenniferErrors,
+  type JenniferFieldsValue,
+} from "../jennifer/JenniferCollectFields";
+import {
+  readRememberedSelection,
+  selectionFromConfig,
+  selectionHint,
+  writeRememberedSelection,
+} from "../../jennifer/selection";
 import type { PresetInput } from "../../api/presets";
 import { EnvironmentPicker } from "./EnvironmentPicker";
 import { resolveEnv, type EnvEntry } from "../../api/envOverlay";
@@ -91,9 +105,17 @@ type Props = {
   /** True when `initial` came from a run whose scenario snapshot differs from the
    *  current live scenario — renders a drift warning. */
   scenarioChangedWarning?: boolean;
+  /** 페이지가 읽어 내려준 Jennifer 연결. 이 창은 연결을 직접 읽지 않는다. */
+  jenniferConnection?: JenniferConnection;
   onCreated: (runId: string) => void;
   onCancel: () => void;
 };
+
+const NO_JENNIFER: JenniferConnection = { registered: false };
+
+function jenniferHasValue(v: JenniferFieldsValue): boolean {
+  return v.kind === "orphan" || v.selection.mode !== "none";
+}
 
 export function RunDialog({
   scenarioId,
@@ -101,9 +123,11 @@ export function RunDialog({
   scenario,
   initial,
   scenarioChangedWarning = false,
+  jenniferConnection = NO_JENNIFER,
   onCreated,
   onCancel,
 }: Props) {
+  const regConn = jenniferConnection.registered ? jenniferConnection : null;
   // Load model: "closed" = closed-loop (VUs), "open" = open-loop (arrival rate).
   // deriveLoadMode is the single source of truth for reverse-derivation (RunDialog init /
   // RunDialog loadPreset / ScheduleForm init).
@@ -206,15 +230,39 @@ export function RunDialog({
       profile.steady?.target != null ||
       Number(profile.worker_count ?? 1) > 1 ||
       Object.keys(env).length > 0 ||
-      seedBindingsFrom(profile).length > 0
+      seedBindingsFrom(profile).length > 0 ||
+      profile.jennifer != null
     );
   }
   // '판정·고급' 단일 토글(SLO·페이싱·진단 통합, spec §6.1). 시드된 비기본값이 접힌
   // 그룹에 숨지 않게, 하나라도 있으면 펼친 채 시작.
   const [advancedOpen, setAdvancedOpen] = useState(() => advancedPrefill(initial));
   // 간단/상세 모드. 시드된 값이 상세-전용이면 상세로 시작.
+  const [jenInit] = useState<JenniferFieldsValue>(() => {
+    if (initial) return initialJenniferValue(initial.profile.jennifer, regConn);
+    const remembered = regConn ? readRememberedSelection() : null;
+    if (regConn && remembered !== null && remembered !== "none") {
+      const r = selectionFromConfig(remembered, regConn.id);
+      if (r.kind === "selection") return initialJenniferValue(remembered, regConn);
+    }
+    return initialJenniferValue(undefined, regConn);
+  });
+  const [jenValue, setJenValue] = useState<JenniferFieldsValue>(jenInit);
+  const [jenOpen, setJenOpen] = useState(() => jenniferHasValue(jenInit));
+  const [jenKey, setJenKey] = useState(0);
+  const [jenSaveError, setJenSaveError] = useState<string | null>(null);
+  const [savingBaselines, setSavingBaselines] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [mode, setMode] = useState<"simple" | "detailed">(() =>
-    initial != null && opensDetailed(initial.profile, initial.env) ? "detailed" : "simple",
+    (initial != null ? opensDetailed(initial.profile, initial.env) : jenniferHasValue(jenInit))
+      ? "detailed"
+      : "simple",
   );
   // 다중 데이터 바인딩. 레거시 단일 data_binding은 한 카드로 복원(읽기 호환).
   const [bindings, setBindings] = useState<DataBinding[]>(seedBindingsFrom(initial?.profile));
@@ -336,6 +384,11 @@ export function RunDialog({
           })),
         );
       }
+      const jv = initialJenniferValue(prof.jennifer, regConn);
+      setJenValue(jv);
+      setJenKey((k) => k + 1);
+      setJenSaveError(null);
+      if (jenniferHasValue(jv)) setJenOpen(true);
       setRampDown(prof.ramp_down ?? "graceful");
       setGracefulCap(
         prof.graceful_ramp_down_seconds != null ? String(prof.graceful_ramp_down_seconds) : "",
@@ -439,7 +492,8 @@ export function RunDialog({
       ? 1
       : 0) +
     // Fix-1c: 데이터 바인딩이 활성 상태면 카운트에 포함 (간단 모드에선 패널이 숨겨짐).
-    (bindings.length > 0 ? 1 : 0);
+    (bindings.length > 0 ? 1 : 0) +
+    (jenniferHasValue(jenValue) ? 1 : 0);
   // 이 시나리오에 think time이 있는가(§B21 ② 게이트) — 없으면 무시 토글 자체가 미렌더.
   const scHasThink = scenario ? scenarioHasThink(scenario) : false;
   // 모드 state를 모아 순수 헬퍼에 위임(필드 형태·검증). 나머지 state는 RunDialog 소유.
@@ -477,9 +531,13 @@ export function RunDialog({
         Number.isFinite(s.target) && Number.isFinite(s.duration_seconds) && s.duration_seconds > 0,
     );
   const criteriaInvalid = hasCriteriaErrors(criteriaErrs);
+  const jenErrors = jenniferErrors(jenValue);
+  const jenShown = regConn !== null || jenValue.kind === "orphan";
   const canSubmit =
     !poolConflict &&
     !criteriaInvalid &&
+    jenErrors.length === 0 &&
+    !savingBaselines &&
     (loadModel === "open"
       ? rateMode === "stair"
         ? !loadErrs.stairInvalid &&
@@ -562,7 +620,49 @@ export function RunDialog({
       applyScenarioThink,
       scenarioHasThink: scHasThink,
       connectTimeout,
+      jennifer: jenniferConfigOf(jenValue, regConn?.id),
     });
+  }
+
+  // 오류 검사 → 고친 기준선 저장 → run 생성. 저장이 실패하면 run을 만들지 않는다.
+  // 기준선은 저장에 성공하면 비우므로 풀 용량 부족 뒤의 다시 제출은 두 번 저장하지 않는다.
+  async function startRun(profile: Profile, force = false) {
+    if (jenErrors.length > 0) return;
+    setJenSaveError(null);
+    const edits = jenValue.kind === "selection" ? jenValue.baselineEdits : {};
+    if (Object.keys(edits).length > 0) {
+      setSavingBaselines(true);
+      try {
+        await putJenniferBaselines(edits);
+      } catch (e) {
+        if (mounted.current) {
+          setJenSaveError(ko.jennifer.baselineSaveFailed((e as Error).message));
+          setSavingBaselines(false);
+        }
+        return;
+      }
+      if (!mounted.current) return;
+      setSavingBaselines(false);
+      setJenValue((v) => (v.kind === "selection" ? { ...v, baselineEdits: {} } : v));
+      void qc.invalidateQueries({ queryKey: queryKeys.jenniferConnection() });
+    }
+    mutation.mutate(
+      {
+        scenarioId,
+        profile,
+        env,
+        ...(force ? { force: true } : {}),
+        ...(label.trim() ? { label: label.trim() } : {}),
+      },
+      {
+        onSuccess: (run) => {
+          if (regConn && jenValue.kind === "selection") {
+            writeRememberedSelection(jenniferConfigOf(jenValue, regConn.id) ?? "none");
+          }
+          onCreated(run.id);
+        },
+      },
+    );
   }
 
   function currentInput(): PresetInput {
@@ -1065,10 +1165,32 @@ export function RunDialog({
         </Section>
       )}
 
-      {/* 그룹 6: 이 설정 저장 — 상세-only, 본문 최하단 (R7) */}
-      {mode === "detailed" && (
+      {/* 그룹 6: Jennifer 지표 수집 — 연결이 있거나 불러온 값이 있을 때만 */}
+      {mode === "detailed" && jenShown && (
         <Section
           index={6}
+          divider
+          title={<span className={eyebrowCls}>{ko.jennifer.sectionTitle}</span>}
+          badge={<Badge tone="optional">{ko.common.optional}</Badge>}
+          collapsible
+          open={jenOpen}
+          onToggle={() => setJenOpen((v) => !v)}
+          hint={jenValue.kind === "selection" ? selectionHint(jenValue.selection) : undefined}
+        >
+          <JenniferCollectFields
+            key={jenKey}
+            connection={regConn}
+            value={jenValue}
+            onChange={setJenValue}
+            saveNoteKey="run"
+          />
+        </Section>
+      )}
+
+      {/* 그룹 6/7: 이 설정 저장 — 상세-only, 본문 최하단 (R7) */}
+      {mode === "detailed" && (
+        <Section
+          index={jenShown ? 7 : 6}
           divider
           title={<span className={eyebrowCls}>{ko.runDialog.sectionSaveTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}
@@ -1119,6 +1241,12 @@ export function RunDialog({
         </Section>
       )}
 
+      {jenSaveError && (
+        <Callout variant="error" role="alert" className="mb-3">
+          {jenSaveError}
+        </Callout>
+      )}
+
       {mutation.error && !(mutation.error instanceof PoolCapacityError) && (
         <Callout variant="error" role="alert" className="mb-3">
           {(mutation.error as Error).message}
@@ -1160,6 +1288,7 @@ export function RunDialog({
           ...((mode === "simple" || !advancedOpen) && loadModel === "closed" && thinkInvalid
             ? [ko.validation.think]
             : []),
+          ...(mode === "simple" || !jenOpen ? jenErrors : []),
           ...(mode === "simple" && loadModel === "open" && loadErrs.workerCountInvalid
             ? [ko.validation.workerCount]
             : []),
@@ -1275,15 +1404,7 @@ export function RunDialog({
                           : { ...built, vus: poolConflict.achievable };
                       setPoolConflict(null);
                       mutation.reset();
-                      mutation.mutate(
-                        {
-                          scenarioId,
-                          profile: clamped,
-                          env,
-                          ...(label.trim() ? { label: label.trim() } : {}),
-                        },
-                        { onSuccess: (run) => onCreated(run.id) },
-                      );
+                      void startRun(clamped);
                     }}
                   >
                     {isCurve
@@ -1296,16 +1417,7 @@ export function RunDialog({
                     onClick={() => {
                       setPoolConflict(null);
                       mutation.reset();
-                      mutation.mutate(
-                        {
-                          scenarioId,
-                          profile: buildProfile(),
-                          env,
-                          force: true,
-                          ...(label.trim() ? { label: label.trim() } : {}),
-                        },
-                        { onSuccess: (run) => onCreated(run.id) },
-                      );
+                      void startRun(buildProfile(), true);
                     }}
                   >
                     {ko.capacityGuard.force}
@@ -1366,21 +1478,8 @@ export function RunDialog({
         </div>
         {/* 우측: Run/취소 */}
         <div className="flex gap-2 shrink-0">
-          <Button
-            onClick={() =>
-              mutation.mutate(
-                {
-                  scenarioId,
-                  profile: buildProfile(),
-                  env,
-                  ...(label.trim() ? { label: label.trim() } : {}),
-                },
-                { onSuccess: (run) => onCreated(run.id) },
-              )
-            }
-            disabled={!canSubmit}
-          >
-            {mutation.isPending ? ko.runDialog.running : ko.runDialog.run}
+          <Button onClick={() => void startRun(buildProfile())} disabled={!canSubmit}>
+            {mutation.isPending || savingBaselines ? ko.runDialog.running : ko.runDialog.run}
           </Button>
           <Button variant="secondary" onClick={onCancel}>
             {ko.runDialog.cancel}
