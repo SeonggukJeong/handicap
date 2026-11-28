@@ -123,6 +123,7 @@ class HitEndpointTest(unittest.TestCase):
 class SeedTest(unittest.TestCase):
     def test_seed(self):
         conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
         conn.executescript((ROOT / "crates/controller/src/store/migrations/0031_jennifer.sql").read_text())
         conn.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, started_at INTEGER, ended_at INTEGER)")
         conn.execute("INSERT INTO runs (id, started_at, ended_at) VALUES ('r1', 1000000, 1001000)")
@@ -156,6 +157,7 @@ class SeedTest(unittest.TestCase):
 
     def test_missing_snapshot_errors(self):
         conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
         conn.executescript((ROOT / "crates/controller/src/store/migrations/0031_jennifer.sql").read_text())
         conn.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, started_at INTEGER, ended_at INTEGER)")
         conn.execute("INSERT INTO runs VALUES ('r1', 1000000, 1001000)")

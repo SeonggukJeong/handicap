@@ -76,9 +76,11 @@ class State:
     def record_hit(self, now):
         key = int(now)
         with self.lock:
-            self.hits[key] = self.hits.get(key, 0) + 1
-            for old in [k for k in self.hits if k < key - HIT_KEEP_SECONDS]:
-                del self.hits[old]
+            if key not in self.hits:
+                for old in [k for k in self.hits if k < key - HIT_KEEP_SECONDS]:
+                    del self.hits[old]
+                self.hits[key] = 0
+            self.hits[key] += 1
 
     def hits_between(self, lo, hi):
         with self.lock:
@@ -126,6 +128,7 @@ class State:
             hits = self.hits_between(now - lag - HIT_TPS_WINDOW, now - lag)
             pods = self.pod_count(index)
             followed = round(hits / HIT_TPS_WINDOW / self.args.domains / pods, 2)
+        long_names = self.args.long_pod_names
         out = []
         for n in range(self.pod_count(index)):
             generation = 1 if (swapped and n == 0) else 0
@@ -139,7 +142,7 @@ class State:
                     "domainId": domain_id,
                     "instanceId": 1000 + n + generation * 100,
                     "instanceOid": 500000 + index * 100 + n + generation * 50,
-                    "instanceName": pod_name(domain_id, n, generation, getattr(self.args, "long_pod_names", False)),
+                    "instanceName": pod_name(domain_id, n, generation, long_names),
                     "tps": tps,
                     "arrivalRate": round(tps * 0.98, 3),
                     "procCPU": round(0.2 + 3.0 * wave, 3),
