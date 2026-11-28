@@ -1,9 +1,10 @@
 use handicap_controller::jennifer::client::gzip;
 use handicap_controller::jennifer::pods::{
-    MAX_POD_NAME_BYTES, MAX_PODS, PodStat, PodSummary, PodSummaryBuilder, spark_bucket_of,
-    spark_buckets,
+    MAX_POD_NAME_BYTES, MAX_PODS, PodSeries, PodSeriesBuilder, PodStat, PodSummary,
+    PodSummaryBuilder, spark_bucket_of, spark_buckets,
 };
 use handicap_controller::store::jennifer::SampleRow;
+use std::collections::BTreeMap;
 
 fn body(items: &[(&str, &str)]) -> Vec<u8> {
     let parts: Vec<String> = items
@@ -239,6 +240,25 @@ fn name_with_escape_is_decoded() {
 }
 
 #[test]
+fn escaped_names_are_measured_after_decoding() {
+    let fits = format!("{}z", r"\n".repeat(MAX_POD_NAME_BYTES - 1));
+    let decoded_too_long = r"\n".repeat(MAX_POD_NAME_BYTES + 1);
+    let raw_too_long = r"A".repeat(MAX_POD_NAME_BYTES + 1);
+    let json = format!(
+        r#"{{"result":[{{"instanceName":"{fits}","procCPU":0.5}},{{"instanceName":"{decoded_too_long}","procCPU":0.5}},{{"instanceName":"{raw_too_long}","procCPU":0.5}}]}}"#
+    );
+    let s = run(
+        0,
+        10_000,
+        5,
+        vec![row(0, 1_000, true, Some(gzip(json.as_bytes())))],
+    );
+    assert_eq!(s.pods.len(), 1);
+    assert_eq!(s.pods[0].name.len(), MAX_POD_NAME_BYTES);
+    assert!(s.truncated);
+}
+
+#[test]
 fn broken_row_is_failed_slot() {
     let s = run(
         0,
@@ -380,4 +400,106 @@ fn new_pod_repeated_in_first_slot_keeps_first_occurrence() {
         (a.cpu_max, a.cpu_avg, a.tps_avg),
         (Some(0.1), Some(0.1), None)
     );
+}
+
+fn series(rows: Vec<SampleRow>, names: &[&str]) -> (usize, BTreeMap<String, PodSeries>) {
+    let owned: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    let mut b = PodSeriesBuilder::new(&owned);
+    for r in rows {
+        b.push(r);
+    }
+    b.finish()
+}
+
+#[test]
+fn series_exact_values() {
+    let (slots, m) = series(fixture_rows(), &["a", "nope"]);
+    assert_eq!(slots, 5);
+    assert_eq!(
+        m["a"].proc_cpu,
+        vec![None, Some(0.10), Some(0.20), Some(0.40), Some(5.0)]
+    );
+    assert_eq!(
+        m["a"].heap_used,
+        vec![None, Some(100.0), Some(110.0), Some(105.0), None]
+    );
+    assert_eq!(
+        m["a"].proc_memory,
+        vec![None, Some(200.0), Some(220.0), Some(230.0), None]
+    );
+    assert_eq!(m["a"].response_time, vec![None; 5]);
+    assert_eq!(m["nope"].proc_cpu, vec![None; 5]);
+    assert_eq!(m["nope"].response_time, vec![None; 5]);
+    assert_eq!(m.len(), 2);
+}
+
+#[test]
+fn series_response_time_needs_tps() {
+    let (_, m) = series(
+        vec![
+            row(
+                0,
+                1_000,
+                true,
+                Some(body(&[("a", r#""tps":0,"responseTime":9"#)])),
+            ),
+            row(
+                1,
+                6_000,
+                true,
+                Some(body(&[("a", r#""tps":2,"responseTime":9"#)])),
+            ),
+            row(2, 11_000, true, Some(body(&[("a", r#""responseTime":9"#)]))),
+        ],
+        &["a"],
+    );
+    assert_eq!(m["a"].response_time, vec![None, Some(9.0), None]);
+}
+
+#[test]
+fn series_body_failing_after_a_valid_item_leaves_slot_empty() {
+    let (slots, m) = series(
+        vec![
+            row(
+                0,
+                1_000,
+                true,
+                Some(body(&[(
+                    "a",
+                    r#""procCPU":0.5,"tps":1,"responseTime":3"#,
+                )])),
+            ),
+            row(
+                1,
+                6_000,
+                true,
+                Some(gzip(
+                    br#"{"result":[{"instanceName":"a","procCPU":9.9,"heapUsed":8,"procMemory":7,"tps":1,"responseTime":6},{"instanceName":"b","procCPU":1e400}]}"#,
+                )),
+            ),
+            row(2, 11_000, true, Some(body(&[("b", r#""procCPU":0.2"#)]))),
+        ],
+        &["a", "b"],
+    );
+    assert_eq!(slots, 3);
+    assert_eq!(m["a"].proc_cpu, vec![Some(0.5), None, None]);
+    assert_eq!(m["a"].heap_used, vec![None, None, None]);
+    assert_eq!(m["a"].proc_memory, vec![None, None, None]);
+    assert_eq!(m["a"].response_time, vec![Some(3.0), None, None]);
+    assert_eq!(m["b"].proc_cpu, vec![None, None, Some(0.2)]);
+}
+
+#[test]
+fn series_failed_and_non_gzip_rows_are_empty_slots() {
+    let (slots, m) = series(
+        vec![
+            row(0, 1_000, false, Some(body(&[("a", r#""procCPU":0.5"#)]))),
+            row(1, 6_000, true, None),
+            row(2, 11_000, true, Some(b"not gzip".to_vec())),
+            row(3, 16_000, true, Some(body(&[("a", r#""procCPU":0.7"#)]))),
+        ],
+        &["a"],
+    );
+    assert_eq!(slots, 4);
+    assert_eq!(m["a"].proc_cpu, vec![None, None, None, Some(0.7)]);
 }

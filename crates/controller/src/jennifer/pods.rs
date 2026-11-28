@@ -1,11 +1,16 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use serde::Deserialize;
 use serde::Serialize;
-use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{
+    DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor,
+};
+use serde_json::value::RawValue;
+use std::borrow::Cow;
 
 use super::client::{MAX_BODY_BYTES, gunzip_capped};
-use super::read::{Field, Number, ResultSeed, skip_map, skip_seq};
+use super::read::{Field, Number, ResultSeed, skip_seq};
 use crate::store::jennifer::SampleRow;
 
 pub const MAX_PODS: usize = 10_000;
@@ -66,7 +71,6 @@ pub(crate) struct PodValues<'a> {
     pub proc_cpu: Option<f64>,
     pub heap_used: Option<f64>,
     pub proc_memory: Option<f64>,
-    #[expect(dead_code, reason = "Task 2에서 사용")]
     pub response_time: Option<f64>,
 }
 
@@ -76,60 +80,32 @@ enum NameState {
     Set,
 }
 
-/// `instanceName` 값: 512바이트 이하일 때만 재사용 버퍼에 복사한다.
+/// 이스케이프 하나(`\uXXXX` 6바이트)가 복호하면 가장 짧아져 1바이트가 된다.
+const MAX_ESCAPE_EXPANSION: usize = 6;
+
+/// `instanceName` 값: 원문을 풀기 전에 길이부터 보고, 512바이트 이하일 때만 재사용 버퍼에 복사한다.
 struct NameSeed<'a> {
     buf: &'a mut String,
-}
-
-impl NameSeed<'_> {
-    fn take(&mut self, s: &str) -> NameState {
-        if s.len() > MAX_POD_NAME_BYTES {
-            return NameState::TooLong;
-        }
-        self.buf.clear();
-        self.buf.push_str(s);
-        NameState::Set
-    }
 }
 
 impl<'de> DeserializeSeed<'de> for NameSeed<'_> {
     type Value = NameState;
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<NameState, D::Error> {
-        d.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for NameSeed<'_> {
-    type Value = NameState;
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("JSON 값")
-    }
-    fn visit_str<E>(mut self, s: &str) -> Result<NameState, E> {
-        Ok(self.take(s))
-    }
-    fn visit_string<E>(mut self, s: String) -> Result<NameState, E> {
-        Ok(self.take(&s))
-    }
-    fn visit_f64<E>(self, _: f64) -> Result<NameState, E> {
-        Ok(NameState::Absent)
-    }
-    fn visit_i64<E>(self, _: i64) -> Result<NameState, E> {
-        Ok(NameState::Absent)
-    }
-    fn visit_u64<E>(self, _: u64) -> Result<NameState, E> {
-        Ok(NameState::Absent)
-    }
-    fn visit_bool<E>(self, _: bool) -> Result<NameState, E> {
-        Ok(NameState::Absent)
-    }
-    fn visit_unit<E>(self) -> Result<NameState, E> {
-        Ok(NameState::Absent)
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<NameState, A::Error> {
-        skip_seq(seq).map(|()| NameState::Absent)
-    }
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<NameState, A::Error> {
-        skip_map(map).map(|()| NameState::Absent)
+        let raw: &'de RawValue = <&RawValue>::deserialize(d)?;
+        let text = raw.get();
+        let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
+            return Ok(NameState::Absent);
+        };
+        if inner.len() > MAX_POD_NAME_BYTES * MAX_ESCAPE_EXPANSION {
+            return Ok(NameState::TooLong);
+        }
+        let decoded: Cow<'_, str> = serde_json::from_str(text).map_err(D::Error::custom)?;
+        if decoded.len() > MAX_POD_NAME_BYTES {
+            return Ok(NameState::TooLong);
+        }
+        self.buf.clear();
+        self.buf.push_str(&decoded);
+        Ok(NameState::Set)
     }
 }
 
@@ -251,10 +227,109 @@ fn for_each_pod_raw(raw: &[u8], buf: &mut String, f: &mut dyn FnMut(PodValues<'_
 }
 
 /// 한 응답의 항목을 하나씩 `f`에 넘긴다. 풀기·본문 규칙 실패는 `None`.
-#[expect(dead_code, reason = "Task 2에서 사용")]
-pub(crate) fn for_each_pod(gz: &[u8], f: &mut dyn FnMut(PodValues<'_>)) -> Option<()> {
+fn for_each_pod(gz: &[u8], buf: &mut String, f: &mut dyn FnMut(PodValues<'_>)) -> Option<()> {
     let raw = gunzip_capped(gz, MAX_BODY_BYTES)?;
-    for_each_pod_raw(&raw, &mut String::new(), f)
+    for_each_pod_raw(&raw, buf, f)
+}
+
+/// 고른 pod(이름 1–3개) 하나하나의 자리별 값. 값이 없거나 읽지 못한 자리는 `None`.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct PodSeries {
+    pub proc_cpu: Vec<Option<f64>>,
+    pub heap_used: Vec<Option<f64>>,
+    pub proc_memory: Vec<Option<f64>>,
+    pub response_time: Vec<Option<f64>>,
+}
+
+impl PodSeries {
+    fn new() -> Self {
+        Self {
+            proc_cpu: Vec::new(),
+            heap_used: Vec::new(),
+            proc_memory: Vec::new(),
+            response_time: Vec::new(),
+        }
+    }
+
+    fn push_empty(&mut self) {
+        self.proc_cpu.push(None);
+        self.heap_used.push(None);
+        self.proc_memory.push(None);
+        self.response_time.push(None);
+    }
+
+    fn set(&mut self, slot: usize, v: &PodValues<'_>) {
+        self.proc_cpu[slot] = v.proc_cpu;
+        self.heap_used[slot] = v.heap_used;
+        self.proc_memory[slot] = v.proc_memory;
+        self.response_time[slot] = v.response_time.filter(|_| v.tps.is_some_and(|t| t > 0.0));
+    }
+
+    fn clear(&mut self, slot: usize) {
+        self.proc_cpu[slot] = None;
+        self.heap_used[slot] = None;
+        self.proc_memory[slot] = None;
+        self.response_time[slot] = None;
+    }
+}
+
+pub struct PodSeriesBuilder {
+    names: Vec<String>,
+    series: Vec<PodSeries>,
+    seen: Vec<bool>,
+    name_buf: String,
+    slots: usize,
+}
+
+impl PodSeriesBuilder {
+    /// `names`: 1–3개, 겹치지 않음(호출하는 쪽이 검증한다).
+    pub fn new(names: &[String]) -> Self {
+        Self {
+            names: names.to_vec(),
+            series: names.iter().map(|_| PodSeries::new()).collect(),
+            seen: vec![false; names.len()],
+            name_buf: String::new(),
+            slots: 0,
+        }
+    }
+
+    pub fn push(&mut self, row: SampleRow) {
+        let slot = self.slots;
+        self.slots += 1;
+        for s in &mut self.series {
+            s.push_empty();
+        }
+        if !row.ok {
+            return;
+        }
+        let Some(gz) = row.body_gz.as_deref() else {
+            return;
+        };
+        self.seen.fill(false);
+        let ok = for_each_pod(gz, &mut self.name_buf, &mut |v| {
+            let Some(name) = v.name else { return };
+            let Some(i) = self.names.iter().position(|n| n == name) else {
+                return;
+            };
+            if !self.seen[i] {
+                self.seen[i] = true;
+                self.series[i].set(slot, &v);
+            }
+        });
+        if ok.is_none() {
+            for s in &mut self.series {
+                s.clear(slot);
+            }
+        }
+    }
+
+    /// (자리 수, 이름 → 선). 준 이름은 한 번도 없었어도 모두 `None`인 배열로 들어 있다.
+    pub fn finish(self) -> (usize, BTreeMap<String, PodSeries>) {
+        (
+            self.slots,
+            self.names.into_iter().zip(self.series).collect(),
+        )
+    }
 }
 
 struct PodAcc {
