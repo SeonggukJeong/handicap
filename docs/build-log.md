@@ -1629,3 +1629,27 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
   - task 리뷰가 잡은 공허한 테스트 셋 — 빈칸만으로 채운 「상한 초과」 본문(상한이 없어도 실패) · 수명 상한 5초가 대신 끝내 준 「상태 읽기 실패 시 멈춤」 · fetch 호출 순서만 비교한 「기준선 저장이 run 생성보다 먼저」(순서를 바꿔도 통과 — PUT을 붙잡아 두고 POST가 없는지 봐야 한다).
   - serde 구조체는 JSON 배열도 받는다 · `Json<BTreeMap<i64,_>>`의 키 실패는 400 · wiremock 서버를 drop해도 닫힌 포트가 아니다 → `crates/controller/CLAUDE.md` 「Jennifer 수집」.
   - 수정이 수정을 낳았다: 「열려 있는 동안 연결이 바뀜」 처리가 세 번에 걸쳐 다듬어졌다(고아로 바꾸기 → 사용자가 고치면 새 연결로 다시 묶기 → 빈 선택은 고아가 아니다 → 연결이 사라지면 빈 선택은 「수집 안 함」). 연결·값·화면 상태가 얽힌 규칙은 처음에 「값은 고른 연결에 묶인다」는 한 문장으로 정하고 훅 하나에 모았어야 했다.
+
+## jennifer-metrics 조각 B1 — 읽기 API와 리포트의 「Jennifer 지표」 절 (2026-11-28, `2b9e6eb3`..`9082f639`, spec `docs/superpowers/specs/2026-11-28-jennifer-metrics-design.md` §7·§8, plan `docs/superpowers/plans/2026-11-28-jennifer-metrics-b1.md`)
+
+- **무엇**: Jennifer 지표를 모은 run의 리포트에 접힌 절 「Jennifer 지표」가 생긴다. 펼치면 handicap 부하 그래프와, 도메인마다 TPS 합계·CPU·힙·메모리·응답 시간·동시 사용자 그래프가 같은 시간축·단 경계로 놓이고, 수집 주기·걸린 시간·실패·건너뜀·지연 추정이 적힌다. pod별 보기와 기준선은 조각 B2(사이 릴리즈 금지). 판단·연기 = roadmap §B106.
+- **파이프라인**: plan 전에 리포트 목업을 고쳐 사용자와 자리(안 B 접힘)·지연 추정 위치를 정함 → spec·plan `spec-plan-reviewer` 통과 → SDD. 구현 도중 사용자가 「큰 서비스는 pod가 1,000개를 넘는다」고 알려 주어 설계를 「안 A」(도메인 값은 컨트롤러가 계산, pod 상한 없음)로 바꾸고 spec·plan을 고쳐 다시 리뷰(5회 뒤 통과), Task 10을 더함. task 순서 1·2·3·9·10·4·5·6·7·8, task마다 구현 subagent → 리뷰 → 수정 → 범위 재리뷰. 최종 `handicap-reviewer`(APPROVE-WITH-FIXES, Important 2) + `security-reviewer`(CHANGES-REQUESTED, 고칠 것 1) + 라이브에서 찾은 3건 → 수정 한 묶음(`db8df44d`·`f0cd7c83`) → 재리뷰(보안 APPROVE · 전체 APPROVE-WITH-FIXES, 남은 거짓 문구 1 + 작은 것 넷) → 둘째 수정(`764c5e7a`·`9082f639`, 재리뷰 없이 diff 읽기 + 브라우저 확인 — §B106 (2)).
+- **만든 것**
+  - 컨트롤러: `jennifer/read.rs`(`decode_slot` — 저장된 원문 한 자리를 읽으면서 도메인 값만 남김, `DomainBuilder`, `elapsed`·`collecting`·`lag_seconds`) · `store/jennifer.rs::samples_stream` · `GET /api/runs/{id}/jennifer`(`api/jennifer.rs::run_metrics` — 행 스트림 → 채널(8) → `spawn_blocking`). 응답에 pod별 값·pod 이름 없음.
+  - UI: `api/jennifer.ts`(`RunJenniferSchema`)·`useRunJennifer`(수집 중이면 5초마다) · `jennifer/report/{domainCalc,curve,viewPrefs,format,hover}.ts` · `components/jennifer/report/{JenniferChart,DomainCard,JenniferReportSection}.tsx`(손으로 그린 SVG, 넘지 않는 곡선) · `ReportView`의 `ActiveVuChart` 아래 · `ko.jennifer.report` · 브라우저 기억 키 `handicap:report:jennifer-view:v1`.
+  - `scripts/fake-jennifer.py`에 `--pod-counts`·`--follow-load`·`--tps-lag`, `scripts/seed-jennifer-run.py`(큰 run을 DB에 바로 넣음).
+- **라이브 검증**(워크트리 자체 릴리즈 바이너리 `--rest 127.0.0.1:8099`, 격리 DB, 가짜 Jennifer 7900, Playwright)
+  - 목업 대조(1280px, 계단 3단 run, 도메인 3): 카드·칩·조작 줄·그래프 배치·범례·값 상자가 목업과 맞음. 그래프 13개의 시각 선이 같은 비율 자리.
+  - US5(가짜 지연 1,500 ms·7번에 한 번 실패·TPS 8초 밀림): 화면 시각 정보 = DB에서 센 값(39회·실패 5·건너뜀 0·걸린 시간 최소 1,503/중앙 1,505/최대 1,508 ms), 지연 추정 9초·9초·불가(실패가 몰린 도메인), 실패 자리에서 선이 끊김.
+  - R45: 수집 안 한 run → API 404·절 없음. 연결을 지운 뒤 수집 설정만 든 run → 제목 + 안내 상자만.
+  - R57: 도메인 12·pod 합 100·720자리 → 창 폭 390·768·1280 가로 스크롤 없음, 그래프 49개, 펼친 뒤 다 그려질 때까지 81·90·87 ms. pod 1,000 × 720자리(압축 원문 52,816,551 B) → 호출 중 RSS 증가 10,608 KiB(수정 뒤 10,496, 호출 직후 기준 10,768; 기준 ≤ 32,768), 호출 1.00초(수정 뒤 0.68초), 응답 121,284 B, 응답에 pod 이름 0건.
+  - 수정 뒤: 세 run의 API 응답이 수정 전과 `cmp`로 같음(121,284 B·1,219,152 B·7,615 B) · 390px에서 조작 단추 글자 쪼개짐·낱말 중간 줄바꿈 없음 · 혼자 남은 점 원 16·세로 막대 12 · 좁은 단 run에서 글자 겹침 0 · 「가중 평균」/「pod 평균」 · 오류 알림·콘솔 오류 0.
+  - 둘째 수정 뒤(390px): 그래프 제목 `word-break: keep-all`, 그림 영역 clip `y` 12·높이 136, 가로 스크롤 없음, 오류 알림 0.
+  - 라이브로 본 US: US1(도메인 그래프·같은 시간축)·US5(시각 정보·지연 추정·실패 자리). 조각 A에서 본 US2는 그대로. 못 한 것: US3·US4(B2), 실제 Jennifer(§B105 (4)), 진행 중 run의 폴링(테스트만).
+- **함정**
+  - **「도메인당 pod 수」 같은 규모 가정은 spec을 쓰기 전에 사용자에게 물어야 했다.** pod별 시계열을 통째로 보내는 첫 설계는 pod 100개에 맞춰져 있었고, 512 상한으로 막으려던 판단은 사용자의 실제 환경(1,000개 이상)에서 전부 실패 자리가 되는 것이었다 → working-rules §11.
+  - **serde로 `Vec<T>`를 만든 뒤 접으면 본문 크기 상한이 메모리 상한이 아니다**: 8 MiB 본문의 `0,` 4백만 개가 120 B짜리 항목 4백만 개(약 520 MB)가 됐다. 정상 run의 RSS 측정(+10 MiB)은 이걸 못 본다 — 보안 리뷰어가 같은 코드를 떼어 실측해 찾았다 → `crates/controller/CLAUDE.md`.
+  - **값이 `null`인 이유는 둘이다**(수집 실패 / 성공했지만 그 칸 값 없음). 화면이 `null`만 보고 「수집 실패」라고 적어 거짓말을 했다 — `ok[]`를 같이 넘겨야 한다. 최종 리뷰가 찾음.
+  - **라이브가 잡은 것**: 한글 낱말 중간 줄바꿈·단추 글자 세로 쪼개짐(390px — `word-break: keep-all` + `overflow-wrap: anywhere`, 단추 `nowrap`) · 점 하나짜리 구간이 안 보임 · 좁은 단의 이름표 겹침. jsdom 테스트는 셋 다 통과했다 → `ui/CLAUDE.md`.
+  - 스크린샷 직전에 화면이 스크롤 중이면 마우스를 올린 세로선이 사라져 보인다(도구 탓) — `scrollIntoView({block:'center'})` 뒤 300 ms.
+  - 보안 표면 grep은 매치 없음이었지만(읽기 전용 API) 저장된 외부 응답을 다시 읽는 경로라 판단으로 `security-reviewer`를 돌렸고, 거기서 가장 큰 결함이 나왔다.
