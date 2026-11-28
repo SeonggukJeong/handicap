@@ -319,27 +319,17 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
           );
         })}
       {refs.map((r, i) => (
-        <g key={`ref${i}`}>
-          <line
-            data-ref={r.kind}
-            x1={ML}
-            x2={p.w - MR}
-            y1={r.y}
-            y2={r.y}
-            stroke={C[r.kind]}
-            strokeWidth={1.2}
-            strokeDasharray="6 3"
-          />
-          <text
-            data-ref={r.kind}
-            x={ML + 4}
-            y={below === r.kind ? r.y + 11 : r.y - 3}
-            textAnchor="start"
-            fill={C[r.kind]}
-          >
-            {r.label}
-          </text>
-        </g>
+        <line
+          key={`refline${i}`}
+          data-ref={r.kind}
+          x1={ML}
+          x2={p.w - MR}
+          y1={r.y}
+          y2={r.y}
+          stroke={C[r.kind]}
+          strokeWidth={1.2}
+          strokeDasharray="6 3"
+        />
       ))}
       <g clipPath={`url(#${p.clipId})`}>
         {hiPts && loPts && (
@@ -382,6 +372,22 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
         />
         <Dots pts={loneDots} color={p.color} keyPrefix="lp" />
       </g>
+      {refs.map((r, i) => (
+        <text
+          key={`reflabel${i}`}
+          data-ref={r.kind}
+          x={ML + 4}
+          y={below === r.kind ? r.y + 11 : r.y - 3}
+          textAnchor="start"
+          fill={C[r.kind]}
+          stroke={C.surface}
+          strokeWidth={3}
+          strokeLinejoin="round"
+          paintOrder="stroke"
+        >
+          {r.label}
+        </text>
+      ))}
     </>
   );
 });

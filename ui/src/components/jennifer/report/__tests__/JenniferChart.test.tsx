@@ -634,6 +634,40 @@ describe("JenniferChart", () => {
       expect(topNum).toBeLessThan(9999);
     });
 
+    it("reference labels are drawn above the data while the dashed lines stay below", () => {
+      const { container } = render(
+        <JenniferChart {...props({ lines: [pod([1, 2, 3])], refs: [RQ, LM] })} />,
+      );
+      const before = (a: Element, b: Element) =>
+        Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const main = linePathEl(container);
+      const podPath = container.querySelector("path[data-pod-line]") as Element;
+      const refLines = Array.from(container.querySelectorAll("line[data-ref]"));
+      const refTexts = Array.from(container.querySelectorAll("text[data-ref]"));
+      expect(refLines).toHaveLength(2);
+      expect(refTexts).toHaveLength(2);
+      for (const l of refLines) {
+        expect(before(l, main)).toBe(true);
+        expect(before(l, podPath)).toBe(true);
+      }
+      for (const t of refTexts) {
+        expect(before(main, t)).toBe(true);
+        expect(before(podPath, t)).toBe(true);
+      }
+    });
+
+    it("reference labels carry a background halo", () => {
+      const { container } = render(<JenniferChart {...props({ refs: [RQ, LM] })} />);
+      const texts = Array.from(container.querySelectorAll("text[data-ref]"));
+      expect(texts).toHaveLength(2);
+      for (const t of texts) {
+        expect(t.getAttribute("paint-order")).toBe("stroke");
+        expect(t.getAttribute("stroke")).toBe(C.surface);
+        expect(t.getAttribute("stroke-width")).toBe("3");
+        expect(t.getAttribute("stroke-linejoin")).toBe("round");
+      }
+    });
+
     it("the lower of two close reference lines puts its label below the line", () => {
       const same = [
         { ...RQ, value: 1500 },
