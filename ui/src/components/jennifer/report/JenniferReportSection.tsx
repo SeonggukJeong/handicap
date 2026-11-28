@@ -21,15 +21,12 @@ import {
 } from "../../../jennifer/report/viewPrefs";
 import { DomainCard } from "./DomainCard";
 import { JenniferChart, type ChartLine } from "./JenniferChart";
-import { C } from "./tokens";
+import { C, WRAP } from "./tokens";
 
 const T = ko.jennifer.report;
 const HOVER_MODES: HoverMode[] = ["one", "box", "line"];
 const LOAD_ID = "load";
 const EMPTY: number[] = [];
-
-/** 한글 낱말 안에서 줄을 바꾸지 않는다. 끊을 곳이 없는 긴 글자는 아무 데서나 끊는다. */
-const WRAP = { wordBreak: "keep-all", overflowWrap: "anywhere" } satisfies CSSProperties;
 
 const S = {
   sect: { display: "flex", flexDirection: "column", gap: 6 },

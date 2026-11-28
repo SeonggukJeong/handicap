@@ -19,7 +19,7 @@ import {
   pxToMs,
   tickLabels,
 } from "../../../jennifer/report/format";
-import { C } from "./tokens";
+import { C, WRAP } from "./tokens";
 
 export type ChartLine = { label: string; color: string; width: number; values: (number | null)[] };
 export type ChartProps = {
@@ -54,7 +54,7 @@ const T = ko.jennifer.report;
 
 const S = {
   wrap: { position: "relative", minWidth: 0 },
-  title: { fontSize: 13, fontWeight: 600, margin: "0 0 2px", color: C.fg },
+  title: { fontSize: 13, fontWeight: 600, margin: "0 0 2px", color: C.fg, ...WRAP },
   titleUnit: { fontWeight: 400, color: C.muted },
   svg: {
     display: "block",
@@ -208,7 +208,7 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
     <>
       <defs>
         <clipPath id={p.clipId}>
-          <rect x={ML} y={0} width={pw} height={H} />
+          <rect x={ML} y={MT - 2} width={pw} height={PH + 4} />
         </clipPath>
       </defs>
       {[0, 1, 2].map((g) => {
@@ -361,8 +361,8 @@ export function JenniferChart(props: ChartProps): JSX.Element {
       </span>,
     );
     if (v === null) {
-      // 표본이 없거나 그 자리 수집이 실패했으면 failedText, 수집은 성공했지만 값이 없으면 noValueText.
-      const collected = idx >= 0 && props.ok?.[idx] !== false;
+      // failedText는 그 자리 표본의 수집이 실패했을 때만. 그린 범위 안에 표본이 없거나 값만 없으면 noValueText.
+      const collected = idx < 0 || props.ok?.[idx] !== false;
       rows.push(<span key="empty">{collected ? props.noValueText : props.failedText}</span>);
     } else {
       rows.push(

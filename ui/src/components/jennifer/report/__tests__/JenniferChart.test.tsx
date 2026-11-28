@@ -133,6 +133,15 @@ describe("JenniferChart", () => {
     const rect = clip?.querySelector("rect");
     expect(rect?.getAttribute("x")).toBe("40");
     expect(rect?.getAttribute("width")).toBe("312");
+    expect(rect?.getAttribute("y")).toBe("12");
+    expect(rect?.getAttribute("height")).toBe("136");
+  });
+
+  it("chart title does not break inside a word", () => {
+    render(<JenniferChart {...props()} />);
+    const h = screen.getByRole("heading", { level: 5 });
+    expect(h.style.wordBreak).toBe("keep-all");
+    expect(h.style.overflowWrap).toBe("anywhere");
   });
 
   it("stage bounds", () => {
@@ -269,7 +278,7 @@ describe("JenniferChart", () => {
     expect(tip).toHaveTextContent("합계 2.00");
   });
 
-  it("no sample inside the drawn range shows the failed state", () => {
+  it("no sample inside the drawn range shows the no-value text, not the failed state", () => {
     const { container } = render(
       <JenniferChart
         {...props({
@@ -282,7 +291,8 @@ describe("JenniferChart", () => {
       />,
     );
     const vals = container.querySelector("[data-chart-values]");
-    expect(vals).toHaveTextContent(FAILED);
+    expect(vals).toHaveTextContent(NO_VALUE);
+    expect(vals).not.toHaveTextContent(FAILED);
     expect(vals).not.toHaveTextContent("합계");
   });
 
@@ -498,7 +508,8 @@ describe("JenniferChart", () => {
     }).not.toThrow();
     expect(linePathEl(container).getAttribute("d")).toBe("");
     expect(container.innerHTML).not.toContain("NaN");
-    expect(screen.getByRole("tooltip")).toHaveTextContent(FAILED);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(NO_VALUE);
+    expect(screen.getByRole("tooltip")).not.toHaveTextContent(FAILED);
   });
 
   it("pointerleave clears", () => {
