@@ -3919,5 +3919,12 @@ export const ko = {
     baselineBlank: "비움",
     unlistedDomain: (id: number) => `도메인 ${id} (지금 목록에 없음)`,
     domainIdOnly: (id: number) => `도메인 ${id}`,
+    report: {
+      stage: (n: number) => `${n}단`,
+      tickMinutes: (n: string | number) => `${n}분`,
+      tickSeconds: (n: string | number) => `${n}초`,
+      failedSlot: "수집 실패 — 값 없음",
+      time: (m: number, s: number) => `${m}분 ${String(s).padStart(2, "0")}초`,
+    },
   },
 } as const;
