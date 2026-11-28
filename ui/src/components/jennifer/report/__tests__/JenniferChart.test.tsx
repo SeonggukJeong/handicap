@@ -555,4 +555,159 @@ describe("JenniferChart", () => {
     rerender(<JenniferChart {...base} endMs={20000} hoverMs={6000} />);
     expect(linePath.mock.calls.length).toBeGreaterThan(lineCalls);
   });
+
+  describe("pod lines, reference lines and percent", () => {
+    const RQ = { kind: "rq", value: 1024, label: "requests 1,024 MB" } as const;
+    const LM = { kind: "lm", value: 2048, label: "limits 2,048 MB" } as const;
+    const pod = (values: (number | null)[], label = "x2k4q") => ({
+      label,
+      color: C.s1,
+      width: 1.6,
+      values,
+    });
+    const valueRows = (container: HTMLElement) =>
+      Array.from(container.querySelector("[data-chart-values]")?.children ?? []).map(
+        (c) => c.textContent,
+      );
+
+    it("lines, refs and pctOf absent means no data-pod-line or data-ref elements", () => {
+      const { container } = render(<JenniferChart {...props()} />);
+      expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(0);
+      expect(container.querySelectorAll("[data-ref]")).toHaveLength(0);
+    });
+
+    it("draws as many pod lines as given", () => {
+      const lines = [
+        { ...pod([1, 2, 3], "a"), color: C.s1 },
+        { ...pod([2, 3, 4], "b"), color: C.s2 },
+        { ...pod([3, 4, 5], "c"), color: C.s3 },
+      ];
+      const { container } = render(<JenniferChart {...props({ lines })} />);
+      const els = Array.from(container.querySelectorAll("path[data-pod-line]"));
+      expect(els.map((e) => e.getAttribute("stroke"))).toEqual([C.s1, C.s2, C.s3]);
+      expect(els.map((e) => e.getAttribute("stroke-width"))).toEqual(["1.6", "1.6", "1.6"]);
+    });
+
+    it("draws reference lines dashed with their label", () => {
+      const { container } = render(<JenniferChart {...props({ refs: [RQ, LM] })} />);
+      const lines = Array.from(container.querySelectorAll("line[data-ref]"));
+      expect(lines.map((l) => l.getAttribute("data-ref"))).toEqual(["rq", "lm"]);
+      expect(lines.map((l) => l.getAttribute("stroke"))).toEqual([C.rq, C.lm]);
+      expect(lines[0].getAttribute("stroke-dasharray")).toBe("6 3");
+      expect(lines[0].getAttribute("stroke-width")).toBe("1.2");
+      const texts = Array.from(container.querySelectorAll("text[data-ref]"));
+      expect(texts.map((t) => t.textContent)).toEqual(["requests 1,024 MB", "limits 2,048 MB"]);
+      expect(texts[0].getAttribute("x")).toBe("44");
+    });
+
+    it("y axis holds the reference lines", () => {
+      const { container } = render(
+        <JenniferChart
+          {...props({
+            line: { label: "합계", color: C.accent, width: 2, values: [10, 50, 100] },
+            refs: [RQ, LM],
+          })}
+        />,
+      );
+      const labels = gridLabels(container);
+      const topNum = Number((labels[2] ?? "").replace(/,/g, ""));
+      expect(topNum).toBeGreaterThanOrEqual(2048);
+    });
+
+    it("y axis ignores pod values outside the drawn range", () => {
+      const { container } = render(
+        <JenniferChart
+          {...props({
+            tMs: [0, 5000, 12000],
+            line: { label: "합계", color: C.accent, width: 2, values: [1, 2, 3] },
+            lines: [pod([1, 2, 9999])],
+          })}
+        />,
+      );
+      const topNum = Number((gridLabels(container)[2] ?? "").replace(/,/g, ""));
+      expect(topNum).toBeLessThan(9999);
+    });
+
+    it("the lower of two close reference lines puts its label below the line", () => {
+      const same = [
+        { ...RQ, value: 1500 },
+        { ...LM, value: 1500 },
+      ];
+      const { container } = render(<JenniferChart {...props({ refs: same })} />);
+      const y = (sel: string) => Number(container.querySelector(sel)?.getAttribute("y"));
+      const lineY = Number(container.querySelector('line[data-ref="rq"]')?.getAttribute("y1"));
+      expect(y('text[data-ref="rq"]')).toBeGreaterThan(lineY);
+      expect(y('text[data-ref="lm"]')).toBeLessThan(lineY);
+    });
+
+    it("value display adds pod rows and the percent of limits", () => {
+      const { container } = render(
+        <JenniferChart
+          {...props({
+            tMs: [0, 5000, 10000],
+            line: { label: "평균", color: C.accent, width: 2, values: [1000, 1200, 1300] },
+            band: { label: "최소~최대", lo: [500, 577, 600], hi: [900, 993, 1000] },
+            lines: [pod([1500, 1681, 1700])],
+            pctOf: 2000,
+            hoverMs: 5000,
+            showValues: "line",
+          })}
+        />,
+      );
+      const rows = valueRows(container);
+      expect(rows).toContain("x2k4q 1,681 · limits의 84%");
+      expect(rows).toContain("평균 1,200 · limits의 60%");
+      expect(rows).toContain("최대 993 · limits의 50%");
+      expect(rows).toContain("최소 577 · limits의 29%");
+      expect(rows.some((r) => r?.includes("최소~최대"))).toBe(false);
+    });
+
+    it("without pctOf there is no percent and the band is one min-max row", () => {
+      const { container } = render(
+        <JenniferChart
+          {...props({
+            band: { label: "최소~최대", lo: [1, 2, 3], hi: [2, 3, 4] },
+            lines: [pod([1, 2, 3])],
+            hoverMs: 5000,
+            showValues: "line",
+          })}
+        />,
+      );
+      const rows = valueRows(container);
+      expect(rows.some((r) => r?.includes("limits의"))).toBe(false);
+      expect(rows.some((r) => r?.startsWith("최소~최대"))).toBe(true);
+    });
+
+    it("a slot without the pod value shows a dash", () => {
+      const { container } = render(
+        <JenniferChart
+          {...props({ lines: [pod([1, null, 3])], pctOf: 2000, hoverMs: 5000, showValues: "line" })}
+        />,
+      );
+      expect(valueRows(container)).toContain("x2k4q –");
+    });
+
+    it("pod labels use short when given", () => {
+      const { container } = render(
+        <JenniferChart
+          {...props({
+            lines: [{ ...pod([1, 2, 3], "app-5d9f8-x2k4q"), short: "x2k4q" }],
+            hoverMs: 5000,
+            showValues: "line",
+          })}
+        />,
+      );
+      expect(valueRows(container).some((r) => r?.startsWith("x2k4q "))).toBe(true);
+    });
+
+    it("hover move does not redraw pod lines or refs", () => {
+      const linePath = vi.mocked(curve.linePath);
+      const base = props({ lines: [pod([1, 2, 3])], refs: [RQ, LM], pctOf: 2000 });
+      const { rerender } = render(<JenniferChart {...base} hoverMs={null} />);
+      const calls = linePath.mock.calls.length;
+      rerender(<JenniferChart {...base} hoverMs={5000} showValues="box" />);
+      rerender(<JenniferChart {...base} hoverMs={6000} showValues="box" />);
+      expect(linePath.mock.calls.length).toBe(calls);
+    });
+  });
 });

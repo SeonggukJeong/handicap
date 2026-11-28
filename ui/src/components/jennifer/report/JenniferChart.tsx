@@ -19,9 +19,17 @@ import {
   pxToMs,
   tickLabels,
 } from "../../../jennifer/report/format";
+import { pctOfLimit, refLabelBelow, type RefLine } from "../../../jennifer/report/podCalc";
 import { C, WRAP } from "./tokens";
 
-export type ChartLine = { label: string; color: string; width: number; values: (number | null)[] };
+export type ChartLine = {
+  label: string;
+  color: string;
+  width: number;
+  values: (number | null)[];
+  /** 값 표시에서 `label` 대신 쓰는 짧은 이름. */
+  short?: string;
+};
 export type ChartProps = {
   title: string;
   unit: string;
@@ -40,6 +48,12 @@ export type ChartProps = {
   ok?: boolean[];
   /** 수집은 성공했지만 그 자리 값이 없을 때의 글자. */
   noValueText: string;
+  /** pod 선(평균선 아래·띠 위). 참조가 같으면 같은 그림이다. */
+  lines?: ChartLine[];
+  /** 가로 기준선(requests·limits). 참조가 같으면 같은 그림이다. */
+  refs?: RefLine[];
+  /** 있으면 값 표시의 숫자 뒤에 이 값 대비 %를 붙인다(띠는 최대·최소 두 줄). */
+  pctOf?: number;
 };
 
 const H = 168;
@@ -92,6 +106,7 @@ const S = {
     color: C.fg,
   },
   b: { fontWeight: 600 },
+  pct: { color: C.muted, fontWeight: 400 },
   sw: {
     display: "inline-block",
     width: 10,
@@ -156,6 +171,33 @@ function isLone(has: (i: number) => boolean, i: number, n: number): boolean {
 
 const f1 = (v: number) => v.toFixed(1);
 
+/** 선으로는 보이지 않는 홀로 선 표본의 점 좌표. */
+function loneDotsOf(pts: (Pt | null)[]): Pt[] {
+  const out: Pt[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const pt = pts[i];
+    if (pt !== null && isLone((k) => pts[k] !== null, i, pts.length)) out.push(pt);
+  }
+  return out;
+}
+
+function Dots(p: { pts: Pt[]; color: string; keyPrefix: string }) {
+  return (
+    <>
+      {p.pts.map((d, i) => (
+        <circle
+          key={`${p.keyPrefix}${i}`}
+          data-lone-point
+          cx={f1(d[0])}
+          cy={f1(d[1])}
+          r={2.5}
+          fill={p.color}
+        />
+      ))}
+    </>
+  );
+}
+
 type StaticProps = {
   w: number;
   endMs: number;
@@ -170,6 +212,8 @@ type StaticProps = {
   stairBoundsMs: number[];
   stageLabels: boolean;
   clipId: string;
+  lines: ChartLine[] | undefined;
+  refs: RefLine[] | undefined;
 };
 
 /** 눈금·단 경계·띠·선. 올린 시각이 바뀌어도 다시 그리지 않는다. */
@@ -182,17 +226,20 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
       const v = finite(vals[i]);
       return v === null ? null : [X(t), Y(v)];
     });
+  const podLines = (p.lines ?? []).map((l) => ({
+    color: l.color,
+    width: l.width,
+    pts: toPts(l.values),
+  }));
+  const refs = (p.refs ?? []).map((r) => ({ ...r, y: Y(r.value) }));
+  const below = refLabelBelow(refs);
   const ticks = tickLabels(p.endMs);
   const bounds = p.stairBoundsMs;
   const linePts = toPts(p.values);
   const hiPts = p.lo && p.hi ? toPts(p.hi) : null;
   const loPts = p.lo && p.hi ? toPts(p.lo) : null;
   const n = p.tMs.length;
-  const loneDots: Pt[] = [];
-  for (let i = 0; i < n; i++) {
-    const pt = linePts[i];
-    if (pt !== null && isLone((k) => linePts[k] !== null, i, n)) loneDots.push(pt);
-  }
+  const loneDots = loneDotsOf(linePts);
   // 띠는 hi·lo 어느 쪽이든 비면 끊긴다(`bandPath`와 같은 규칙).
   const loneBars: { x: number; lo: number; hi: number }[] = [];
   if (hiPts && loPts) {
@@ -271,6 +318,29 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
             </text>
           );
         })}
+      {refs.map((r, i) => (
+        <g key={`ref${i}`}>
+          <line
+            data-ref={r.kind}
+            x1={ML}
+            x2={p.w - MR}
+            y1={r.y}
+            y2={r.y}
+            stroke={C[r.kind]}
+            strokeWidth={1.2}
+            strokeDasharray="6 3"
+          />
+          <text
+            data-ref={r.kind}
+            x={ML + 4}
+            y={below === r.kind ? r.y + 11 : r.y - 3}
+            textAnchor="start"
+            fill={C[r.kind]}
+          >
+            {r.label}
+          </text>
+        </g>
+      ))}
       <g clipPath={`url(#${p.clipId})`}>
         {hiPts && loPts && (
           <path d={bandPath(hiPts, loPts)} fill={C.band} fillOpacity={0.55} stroke="none" />
@@ -288,6 +358,20 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
             strokeOpacity={0.55}
           />
         ))}
+        {podLines.map((l, i) => (
+          <g key={`pod${i}`}>
+            <path
+              data-pod-line
+              d={linePath(l.pts)}
+              fill="none"
+              stroke={l.color}
+              strokeWidth={l.width}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+            />
+            <Dots pts={loneDotsOf(l.pts)} color={l.color} keyPrefix="pd" />
+          </g>
+        ))}
         <path
           d={linePath(linePts)}
           fill="none"
@@ -296,16 +380,7 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
           strokeLinejoin="round"
           strokeLinecap="round"
         />
-        {loneDots.map((d, i) => (
-          <circle
-            key={`lp${i}`}
-            data-lone-point
-            cx={f1(d[0])}
-            cy={f1(d[1])}
-            r={2.5}
-            fill={p.color}
-          />
-        ))}
+        <Dots pts={loneDots} color={p.color} keyPrefix="lp" />
       </g>
     </>
   );
@@ -328,10 +403,20 @@ export function JenniferChart(props: ChartProps): JSX.Element {
 
   const w = measured > 0 ? Math.max(MIN_W, measured) : (props.fallbackWidth ?? 360);
   const pw = w - ML - MR;
-  const top = useMemo(
-    () => niceTop(maxInRange(tMs, endMs, line.values, band?.hi, band?.lo)),
-    [tMs, endMs, line.values, band],
-  );
+  const top = useMemo(() => {
+    const m = maxInRange(
+      tMs,
+      endMs,
+      line.values,
+      band?.hi,
+      band?.lo,
+      ...(props.lines ?? []).map((l) => l.values),
+    );
+    let refMax = 0;
+    for (const r of props.refs ?? [])
+      if (Number.isFinite(r.value) && r.value > refMax) refMax = r.value;
+    return niceTop(Math.max(m, refMax));
+  }, [tMs, endMs, line.values, band, props.lines, props.refs]);
   const digits = digitsFor(top);
 
   const inRange = hoverMs !== null && hoverMs >= 0 && hoverMs <= endMs;
@@ -365,25 +450,56 @@ export function JenniferChart(props: ChartProps): JSX.Element {
       const collected = idx < 0 || props.ok?.[idx] !== false;
       rows.push(<span key="empty">{collected ? props.noValueText : props.failedText}</span>);
     } else {
+      // 값 칸: 숫자만, 또는 limits 대비 %를 흐린 글자로 덧붙인다.
+      const val = (x: number | null) => {
+        const n = pctOfLimit(x, props.pctOf);
+        return (
+          <b style={S.b}>
+            {fmtValue(x, digits)}
+            {n !== null && <span style={S.pct}>{` · ${T.pctOfLimit(n)}`}</span>}
+          </b>
+        );
+      };
       rows.push(
         <span key="line">
           <span style={{ ...S.swLn, background: line.color }} />
-          {line.label} <b style={S.b}>{fmtValue(v, digits)}</b>
+          {line.label} {val(v)}
         </span>,
       );
       if (band) {
         const lo = finite(band.lo[idx]);
         const hi = finite(band.hi[idx]);
+        if (props.pctOf !== undefined) {
+          rows.push(
+            <span key="bandMax">
+              <span style={{ ...S.sw, background: C.band }} />
+              {T.seriesBandMax} {val(hi)}
+            </span>,
+            <span key="bandMin">
+              <span style={{ ...S.sw, background: C.band }} />
+              {T.seriesBandMin} {val(lo)}
+            </span>,
+          );
+        } else {
+          rows.push(
+            <span key="band">
+              <span style={{ ...S.sw, background: C.band }} />
+              {band.label}{" "}
+              <b style={S.b}>
+                {fmtValue(lo, digits)} ~ {fmtValue(hi, digits)}
+              </b>
+            </span>,
+          );
+        }
+      }
+      (props.lines ?? []).forEach((l, i) => {
         rows.push(
-          <span key="band">
-            <span style={{ ...S.sw, background: C.band }} />
-            {band.label}{" "}
-            <b style={S.b}>
-              {fmtValue(lo, digits)} ~ {fmtValue(hi, digits)}
-            </b>
+          <span key={`pod${i}`}>
+            <span style={{ ...S.swLn, background: l.color }} />
+            {l.short ?? l.label} {val(finite(l.values[idx]))}
           </span>,
         );
-      }
+      });
     }
   }
 
@@ -429,6 +545,8 @@ export function JenniferChart(props: ChartProps): JSX.Element {
           stairBoundsMs={stairBoundsMs}
           stageLabels={props.stageLabels ?? false}
           clipId={clipId}
+          lines={props.lines}
+          refs={props.refs}
         />
         {hoverX !== null && (
           <line
