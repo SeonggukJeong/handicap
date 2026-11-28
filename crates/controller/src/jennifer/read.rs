@@ -246,7 +246,7 @@ pub fn collecting(
         return true;
     }
     match run_ended_at {
-        Some(end) => now_ms - end < (2 * i64::from(poll_seconds) + 10) * 1000,
+        Some(end) => now_ms.saturating_sub(end) < (2 * i64::from(poll_seconds) + 10) * 1000,
         None => false,
     }
 }
@@ -255,6 +255,7 @@ pub const LAG_MAX_SECONDS: u32 = 30;
 pub const LAG_MIN_POINTS: usize = 12;
 pub const LAG_MIN_CORRELATION: f64 = 0.5;
 
+/// `load`는 초마다 한 항목(같은 초가 둘이면 뒤의 것이 앞의 것을 덮는다).
 /// `load` = (run 시작 기준 초, 그 초의 요청 수), `jennifer` = (run 시작 기준 초, 그 도메인 tps 합).
 /// `h(s)` = 초 `s−4 … s`의 요청 수 합 ÷ 5. `L = 0..=LAG_MAX_SECONDS`마다 `(v_k, h(t_k − L))`의
 /// 피어슨 상관이 가장 큰 `L`(같으면 작은 `L`). 점이 모자라거나 분산이 0이거나 상관이 낮으면 None.
@@ -553,6 +554,11 @@ mod tests {
         assert!(!collecting(None, true, None, 5, 0));
     }
 
+    #[test]
+    fn collecting_saturates_on_extreme_clock_values() {
+        assert!(!collecting(None, true, Some(i64::MIN), 5, i64::MAX));
+    }
+
     fn step_load() -> Vec<(i64, i64)> {
         (0..=119).map(|s| (s, 100 * (s / 40 + 1))).collect()
     }
@@ -588,6 +594,53 @@ mod tests {
             .map(|t| (t, h(&load, t)))
             .collect();
         assert_eq!(lag_seconds(&load, &jen), Some(0));
+    }
+
+    #[test]
+    fn lag_skips_lags_whose_load_side_is_flat() {
+        // 계단 부하: 초 40..=79는 200. t = 44..=77이면 L = 0의 창(40..=77)이 전부 200이라 h가 평평하다.
+        // 값 = h(t − 30). L = 1..=30은 계단을 지나므로 상관이 있고 L = 30이 1.0(L = 29는 0.990011).
+        let load = step_load();
+        let jen: Vec<(i64, f64)> = (0..12)
+            .map(|i| 44 + 3 * i)
+            .map(|t| (t, h(&load, t - 30)))
+            .collect();
+        assert_eq!(lag_seconds(&load, &jen), Some(30));
+    }
+
+    #[test]
+    fn lag_tie_takes_smaller_lag() {
+        // 주기 10의 부하(0..5초 100, 5..10초 300)라 h의 주기도 10 — L = 0, 10, 20, 30이 같은 열을 만든다.
+        let load: Vec<(i64, i64)> = (0..120)
+            .map(|s| (s, if s % 10 < 5 { 100 } else { 300 }))
+            .collect();
+        let jen: Vec<(i64, f64)> = (0..12)
+            .map(|i| 40 + 3 * i)
+            .map(|t| (t, h(&load, t)))
+            .collect();
+        assert_eq!(lag_seconds(&load, &jen), Some(0));
+    }
+
+    #[test]
+    fn lag_counts_missing_seconds_as_zero() {
+        // 짝수 초에만 요청 100건. 창 5초에 짝수 초가 3개(끝 초가 짝수)면 h = 60, 2개면 h = 40.
+        // 값은 그 숫자를 그대로 쓴다. 없는 초를 세지 않고 있는 초로 나누면 h가 늘 100이라 후보가 없다.
+        let load: Vec<(i64, i64)> = (0..=60).step_by(2).map(|s| (s, 100)).collect();
+        let jen: Vec<(i64, f64)> = (40..52)
+            .map(|t| (t, if t % 2 == 0 { 60.0 } else { 40.0 }))
+            .collect();
+        assert_eq!(lag_seconds(&load, &jen), Some(0));
+    }
+
+    #[test]
+    fn lag_at_exactly_min_points() {
+        let load = step_load();
+        let jen: Vec<(i64, f64)> = (0..LAG_MIN_POINTS as i64)
+            .map(|i| 10 + 5 * i)
+            .map(|t| (t, h(&load, t - 7)))
+            .collect();
+        assert_eq!(jen.len(), 12);
+        assert_eq!(lag_seconds(&load, &jen), Some(7));
     }
 
     #[test]
