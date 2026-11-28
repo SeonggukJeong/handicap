@@ -45,7 +45,7 @@ pub fn validate_token(raw: &str) -> Result<(), String> {
 pub enum FetchErrorKind {
     Timeout,
     Connect,
-    HttpStatus,
+    HttpStatus(u16),
     BadBody,
 }
 
@@ -54,7 +54,7 @@ impl FetchErrorKind {
         match self {
             Self::Timeout => "timeout",
             Self::Connect => "connect",
-            Self::HttpStatus => "http_status",
+            Self::HttpStatus(_) => "http_status",
             Self::BadBody => "bad_body",
         }
     }
@@ -64,14 +64,17 @@ impl FetchErrorKind {
 #[derive(Debug)]
 pub struct FetchError {
     pub kind: FetchErrorKind,
-    pub http_status: Option<u16>,
 }
 
 impl FetchError {
     fn of(kind: FetchErrorKind) -> Self {
-        Self {
-            kind,
-            http_status: None,
+        Self { kind }
+    }
+
+    pub fn http_status(&self) -> Option<u16> {
+        match self.kind {
+            FetchErrorKind::HttpStatus(status) => Some(status),
+            _ => None,
         }
     }
 }
@@ -216,10 +219,7 @@ impl JenniferClient {
                 })?;
             let status = resp.status();
             if !status.is_success() {
-                return Err(FetchError {
-                    kind: FetchErrorKind::HttpStatus,
-                    http_status: Some(status.as_u16()),
-                });
+                return Err(FetchError::of(FetchErrorKind::HttpStatus(status.as_u16())));
             }
             let mut body = Vec::new();
             loop {
@@ -262,6 +262,15 @@ pub fn gunzip(gz: &[u8]) -> std::io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_status_kind_carries_status() {
+        let e = FetchError::of(FetchErrorKind::HttpStatus(503));
+        assert_eq!(e.kind.as_str(), "http_status");
+        assert_eq!(e.http_status(), Some(503));
+        assert_eq!(FetchError::of(FetchErrorKind::Timeout).http_status(), None);
+        assert_eq!(format!("{e:?}"), "FetchError { kind: HttpStatus(503) }");
+    }
 
     #[test]
     fn base_url_ok() {

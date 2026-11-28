@@ -12,11 +12,12 @@ use crate::jennifer::client::{
     validate_token,
 };
 use crate::jennifer::config::{Baseline, Baselines};
-use crate::store::jennifer::{self as store_jennifer, ConnectionRow};
+use crate::store::jennifer::{self as store_jennifer, ConnectionRow, TokenRequired};
 use crate::store::now_ms;
 
 const POLL_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=60;
 const NODE_CORES_RANGE: std::ops::RangeInclusive<u32> = 1..=1024;
+const TOKEN_REQUIRED_MESSAGE: &str = "처음 등록하거나 주소를 바꿀 때는 토큰을 함께 보내야 합니다";
 const BASELINE_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000_000;
 
 #[derive(Serialize)]
@@ -100,9 +101,7 @@ pub async fn put_connection(
     let existing = store_jennifer::get_connection(&state.db).await?;
     let token_required = existing.as_ref().is_none_or(|row| row.base_url != base_url);
     if token_required && req.token.is_none() {
-        return Err(ApiError::BadRequest(
-            "처음 등록하거나 주소를 바꿀 때는 토큰을 함께 보내야 합니다".into(),
-        ));
+        return Err(ApiError::BadRequest(TOKEN_REQUIRED_MESSAGE.into()));
     }
     let row = store_jennifer::upsert_connection(
         &state.db,
@@ -112,7 +111,8 @@ pub async fn put_connection(
         req.poll_seconds,
         now_ms(),
     )
-    .await?;
+    .await?
+    .map_err(|TokenRequired| ApiError::BadRequest(TOKEN_REQUIRED_MESSAGE.into()))?;
     Ok(Json(registered(row)))
 }
 
@@ -124,7 +124,9 @@ pub async fn put_baselines(
     for (key, b) in raw {
         let domain_id: i64 = key
             .parse()
-            .map_err(|_| ApiError::Unprocessable("도메인 번호는 정수여야 합니다".into()))?;
+            .ok()
+            .filter(|n: &i64| n.to_string() == key)
+            .ok_or_else(|| ApiError::Unprocessable("도메인 번호는 정수여야 합니다".into()))?;
         validate_baseline(&b)?;
         patch.insert(domain_id, b);
     }
@@ -174,10 +176,7 @@ fn upstream_message(e: &FetchError) -> String {
     match e.kind {
         FetchErrorKind::Timeout => "Jennifer가 응답하지 않았습니다(10초)".to_string(),
         FetchErrorKind::Connect => "Jennifer에 연결하지 못했습니다".to_string(),
-        FetchErrorKind::HttpStatus => match e.http_status {
-            Some(status) => format!("Jennifer가 {status}로 답했습니다"),
-            None => "Jennifer가 오류로 답했습니다".to_string(),
-        },
+        FetchErrorKind::HttpStatus(status) => format!("Jennifer가 {status}로 답했습니다"),
         FetchErrorKind::BadBody => "Jennifer 응답을 읽지 못했습니다".to_string(),
     }
 }
@@ -186,26 +185,26 @@ fn upstream_message(e: &FetchError) -> String {
 mod tests {
     use super::*;
 
-    fn err(kind: FetchErrorKind, http_status: Option<u16>) -> FetchError {
-        FetchError { kind, http_status }
+    fn err(kind: FetchErrorKind) -> FetchError {
+        FetchError { kind }
     }
 
     #[test]
     fn upstream_message_four_kinds_verbatim() {
         assert_eq!(
-            upstream_message(&err(FetchErrorKind::Timeout, None)),
+            upstream_message(&err(FetchErrorKind::Timeout)),
             "Jennifer가 응답하지 않았습니다(10초)"
         );
         assert_eq!(
-            upstream_message(&err(FetchErrorKind::Connect, None)),
+            upstream_message(&err(FetchErrorKind::Connect)),
             "Jennifer에 연결하지 못했습니다"
         );
         assert_eq!(
-            upstream_message(&err(FetchErrorKind::HttpStatus, Some(503))),
+            upstream_message(&err(FetchErrorKind::HttpStatus(503))),
             "Jennifer가 503로 답했습니다"
         );
         assert_eq!(
-            upstream_message(&err(FetchErrorKind::BadBody, None)),
+            upstream_message(&err(FetchErrorKind::BadBody)),
             "Jennifer 응답을 읽지 못했습니다"
         );
     }

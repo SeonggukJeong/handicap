@@ -81,8 +81,8 @@ async fn fetch_non_2xx_is_http_status() {
         .mount(&server)
         .await;
     let err = client(&server).fetch_instances(1, T).await.unwrap_err();
-    assert_eq!(err.kind, FetchErrorKind::HttpStatus);
-    assert_eq!(err.http_status, Some(401));
+    assert_eq!(err.kind, FetchErrorKind::HttpStatus(401));
+    assert_eq!(err.http_status(), Some(401));
 }
 
 #[tokio::test]
@@ -214,8 +214,8 @@ async fn redirect_is_not_followed() {
         .mount(&server)
         .await;
     let err = client(&server).fetch_instances(1, T).await.unwrap_err();
-    assert_eq!(err.kind, FetchErrorKind::HttpStatus);
-    assert_eq!(err.http_status, Some(302));
+    assert_eq!(err.kind, FetchErrorKind::HttpStatus(302));
+    assert_eq!(err.http_status(), Some(302));
     assert!(other.received_requests().await.unwrap().is_empty());
 }
 

@@ -122,6 +122,40 @@ async fn put_creates_and_get_returns_without_token() {
 }
 
 #[tokio::test]
+async fn first_put_response_text_has_no_token() {
+    let app = new_app().await;
+    let (s, text) = send_raw(
+        &app,
+        Method::PUT,
+        "/api/jennifer/connection",
+        Some(put_body("http://j1.test:7900", Some("tok-test-1"))),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!text.contains("tok-test-1"), "{text}");
+}
+
+#[tokio::test]
+async fn put_connection_keeps_baselines() {
+    let app = new_app().await;
+    put_conn(&app, put_body("http://j1.test:7900", Some("tok-test-1"))).await;
+    send(
+        &app,
+        Method::PUT,
+        "/api/jennifer/baselines",
+        Some(json!({"10000": {"mem_request_mb": 2048}})),
+    )
+    .await;
+    let mut b = put_body("http://j1.test:7900", None);
+    b["poll_seconds"] = json!(30);
+    let (s, v) = put_conn(&app, b).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["baselines"], json!({"10000": {"mem_request_mb": 2048}}));
+    let (_, g) = send(&app, Method::GET, "/api/jennifer/connection", None).await;
+    assert_eq!(g["baselines"], json!({"10000": {"mem_request_mb": 2048}}));
+}
+
+#[tokio::test]
 async fn put_first_time_requires_token() {
     let app = new_app().await;
     let (s, v) = put_conn(&app, put_body("http://j1.test:7900", None)).await;
@@ -194,6 +228,10 @@ async fn put_validates() {
     cases.push(put_body("http://j1.test:7900/path", Some("tok-test-1")));
     cases.push(put_body("http://j1.test:7900", Some("")));
     cases.push(put_body("http://j1.test:7900", Some("토큰")));
+    cases.push(put_body("http://j1.test:7900", Some(&"a".repeat(4097))));
+    cases.push(put_body("http://j1.test:7900", Some("tok\u{7f}x")));
+    cases.push(put_body("http://j1.test:7900", Some("tok\u{1}x")));
+    cases.push(put_body("http://j1.test:7900", Some("tok\nx")));
     for b in cases {
         let (s, v) = put_conn(&app, b.clone()).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
@@ -269,6 +307,11 @@ async fn baselines_put_merges_and_validates() {
     }
     for bad in [
         json!({"abc": {"mem_request_mb": 1}}),
+        json!({"+10000": {"mem_request_mb": 1}}),
+        json!({"010000": {"mem_request_mb": 1}}),
+        json!({"01": {"mem_request_mb": 1}}),
+        json!({"-0": {"mem_request_mb": 1}}),
+        json!({" 1": {"mem_request_mb": 1}}),
         json!({"10000": {"mem_request_mb": "x"}}),
         json!({"10000": {"nope": 1}}),
     ] {

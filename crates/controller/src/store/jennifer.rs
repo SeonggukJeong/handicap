@@ -78,8 +78,14 @@ pub async fn get_connection_by_id(db: &Db, id: i64) -> sqlx::Result<Option<Conne
     row.as_ref().map(connection_from_row).transpose()
 }
 
+/// 토큰 없이는 저장할 수 없는 경우(처음 등록, 또는 저장된 주소와 다른 주소).
+#[derive(Debug, PartialEq, Eq)]
+pub struct TokenRequired;
+
 /// 행이 없으면 만들고(name = "Jennifer") 있으면 그 행을 고친다(id 유지).
-/// token None = 저장된 토큰을 그대로 둔다. 저장된 행이 없을 때 None이면 오류(`RowNotFound`)이고 행을 만들지 않는다.
+/// token None = 저장된 토큰을 그대로 둔다. 단 행이 없거나 저장된 주소와 `base_url`이 다르면
+/// 토큰이 다른 주소로 가지 않도록 `Err(TokenRequired)`를 돌려주고 아무것도 쓰지 않는다.
+/// 이 검사는 쓰기와 같은 트랜잭션 안에서 한다.
 pub async fn upsert_connection(
     db: &Db,
     base_url: &str,
@@ -87,21 +93,26 @@ pub async fn upsert_connection(
     node_cores: Option<u32>,
     poll_seconds: u32,
     now_ms: i64,
-) -> sqlx::Result<ConnectionRow> {
+) -> sqlx::Result<Result<ConnectionRow, TokenRequired>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    let existing: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, token FROM jennifer_connections ORDER BY id LIMIT 1")
+    let existing: Option<(i64, String, String)> =
+        sqlx::query_as("SELECT id, base_url, token FROM jennifer_connections ORDER BY id LIMIT 1")
             .fetch_optional(&mut *tx)
             .await?;
     let id = match existing {
-        Some((id, old_token)) => {
+        Some((id, old_url, old_token)) => {
+            let token = match token {
+                Some(t) => t,
+                None if old_url == base_url => old_token.as_str(),
+                None => return Ok(Err(TokenRequired)),
+            };
             sqlx::query(
                 "UPDATE jennifer_connections \
                  SET base_url = ?, token = ?, node_cores = ?, poll_seconds = ?, updated_at = ? \
                  WHERE id = ?",
             )
             .bind(base_url)
-            .bind(token.unwrap_or(&old_token))
+            .bind(token)
             .bind(node_cores.map(i64::from))
             .bind(i64::from(poll_seconds))
             .bind(now_ms)
@@ -110,19 +121,24 @@ pub async fn upsert_connection(
             .await?;
             id
         }
-        None => sqlx::query(
-            "INSERT INTO jennifer_connections \
+        None => {
+            let Some(token) = token else {
+                return Ok(Err(TokenRequired));
+            };
+            sqlx::query(
+                "INSERT INTO jennifer_connections \
                  (name, base_url, token, node_cores, poll_seconds, updated_at) \
                  VALUES ('Jennifer', ?, ?, ?, ?, ?)",
-        )
-        .bind(base_url)
-        .bind(token.ok_or(sqlx::Error::RowNotFound)?)
-        .bind(node_cores.map(i64::from))
-        .bind(i64::from(poll_seconds))
-        .bind(now_ms)
-        .execute(&mut *tx)
-        .await?
-        .last_insert_rowid(),
+            )
+            .bind(base_url)
+            .bind(token)
+            .bind(node_cores.map(i64::from))
+            .bind(i64::from(poll_seconds))
+            .bind(now_ms)
+            .execute(&mut *tx)
+            .await?
+            .last_insert_rowid()
+        }
     };
     let row = sqlx::query(&format!(
         "SELECT {CONNECTION_COLUMNS} FROM jennifer_connections WHERE id = ?"
@@ -132,7 +148,7 @@ pub async fn upsert_connection(
     .await?;
     let out = connection_from_row(&row)?;
     tx.commit().await?;
-    Ok(out)
+    Ok(Ok(out))
 }
 
 /// patch에 적힌 도메인만 통째로 바꾼다. is_empty()면 그 도메인을 지운다. 연결이 없으면 Ok(None).
@@ -314,6 +330,19 @@ mod tests {
     use crate::jennifer::config::{Baseline, Baselines};
     use crate::store;
 
+    async fn upsert_connection(
+        db: &Db,
+        base_url: &str,
+        token: Option<&str>,
+        node_cores: Option<u32>,
+        poll_seconds: u32,
+        now_ms: i64,
+    ) -> sqlx::Result<ConnectionRow> {
+        super::upsert_connection(db, base_url, token, node_cores, poll_seconds, now_ms)
+            .await
+            .map(|r| r.expect("token required"))
+    }
+
     fn bl(mem: Option<u32>, cpu: Option<u32>) -> Baseline {
         Baseline {
             mem_request_mb: mem,
@@ -345,7 +374,7 @@ mod tests {
         upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
             .await
             .unwrap();
-        let b = upsert_connection(&db, "http://j2.test", None, None, 5, 2)
+        let b = upsert_connection(&db, "http://j1.test", None, None, 5, 2)
             .await
             .unwrap();
         assert_eq!(b.token, "tok-test-1");
@@ -515,9 +544,28 @@ mod tests {
     #[tokio::test]
     async fn first_upsert_without_token_is_error() {
         let db = store::connect("sqlite::memory:").await.unwrap();
-        let r = upsert_connection(&db, "http://j1.test", None, None, 5, 1).await;
-        assert!(r.is_err());
+        let r = super::upsert_connection(&db, "http://j1.test", None, None, 5, 1)
+            .await
+            .unwrap();
+        assert!(matches!(r, Err(TokenRequired)));
         assert!(get_connection(&db).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn upsert_without_token_to_different_url_is_refused() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        upsert_connection(&db, "http://a.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        let r = super::upsert_connection(&db, "http://b.test", None, Some(2), 9, 2)
+            .await
+            .unwrap();
+        assert!(matches!(r, Err(TokenRequired)));
+        let got = get_connection(&db).await.unwrap().unwrap();
+        assert_eq!(got.base_url, "http://a.test");
+        assert_eq!(got.token, "tok-test-1");
+        assert_eq!(got.poll_seconds, 5);
+        assert_eq!(got.node_cores, None);
     }
 
     #[tokio::test]
@@ -530,11 +578,17 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        assert!(get_connection(&db).await.is_err());
+        assert!(matches!(
+            get_connection(&db).await,
+            Err(sqlx::Error::Decode(_))
+        ));
         sqlx::query("UPDATE jennifer_connections SET poll_seconds = 5, node_cores = 4294967296")
             .execute(&db)
             .await
             .unwrap();
-        assert!(get_connection(&db).await.is_err());
+        assert!(matches!(
+            get_connection(&db).await,
+            Err(sqlx::Error::Decode(_))
+        ));
     }
 }
