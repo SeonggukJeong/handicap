@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { StrictMode, type ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { useRunJennifer } from "../../../../api/hooks";
@@ -866,5 +866,41 @@ describe("JenniferReportSection", () => {
     });
     await waitFor(() => expect(held).toHaveLength(2));
     expect(held[1].d).toBe(1003);
+  });
+
+  it("StrictMode처럼 마운트가 되풀이돼도 펼친 카드의 요약 호출이 앞으로 간다", async () => {
+    const user = userEvent.setup();
+    const held: { d: number; release: () => void }[] = [];
+    vi.mocked(getRunJenniferPods).mockImplementation(
+      (_r, d) =>
+        new Promise((res) => {
+          held.push({ d, release: () => res(podsFor(d)) });
+        }),
+    );
+    vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d) => ({
+      domain_id: d,
+      slots: 1,
+      series: {},
+    }));
+    openPrefs();
+    mockHook(threeDomains());
+    render(
+      <StrictMode>
+        <JenniferReportSection runId="R1" />
+      </StrictMode>,
+    );
+    await waitFor(() => expect(held.length).toBeGreaterThan(0));
+    await user.click(screen.getAllByText(T.podList)[2]);
+    const first = held.length;
+    const live = held.find((h) => h.d === 1001)!;
+    await act(async () => {
+      live.release();
+    });
+    await waitFor(() => expect(held.length).toBeGreaterThan(first - 1));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const next = held.slice(first).map((h) => h.d);
+    expect(next[0]).toBe(1003);
   });
 });

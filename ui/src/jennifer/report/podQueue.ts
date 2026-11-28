@@ -65,7 +65,8 @@ export function createPodQueue(): PodQueue {
       });
     },
     promote(key: string): void {
-      const i = back.findIndex((e) => e.key === key);
+      // 끊긴 같은 키 호출은 차례가 올 때까지 뒷줄에 남아 있으므로, 살아 있는 호출만 올린다.
+      const i = back.findIndex((e) => e.key === key && !e.signal.aborted);
       if (i >= 0) front.push(...back.splice(i, 1));
     },
   };

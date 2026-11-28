@@ -128,4 +128,28 @@ describe("createPodQueue", () => {
     await Promise.all(ps);
     expect(order).toEqual(["A", "B"]);
   });
+
+  it("promote — 끊긴 같은 키 호출이 앞에 있어도 살아 있는 호출을 올린다", async () => {
+    const q = createPodQueue();
+    const order: string[] = [];
+    const gate = deferred();
+    const dead = new AbortController();
+    const job = (n: string) => async () => {
+      order.push(n);
+      if (n === "A") await gate.promise;
+    };
+    const ps = [
+      q.run(job("A"), { signal: live(), front: false, key: "A" }),
+      q.run(job("dead"), { signal: dead.signal, front: false, key: "K" }),
+      q.run(job("B"), { signal: live(), front: false, key: "B" }),
+      q.run(job("K"), { signal: live(), front: false, key: "K" }),
+    ];
+    ps[1].catch(() => {});
+    await flush();
+    dead.abort();
+    q.promote("K");
+    gate.resolve();
+    await Promise.allSettled(ps);
+    expect(order).toEqual(["A", "K", "B"]);
+  });
 });
