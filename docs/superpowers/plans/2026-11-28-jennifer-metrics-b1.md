@@ -19,7 +19,7 @@ REVIEW-GATE: APPROVED
 - 엔진·워커·proto·마이그레이션은 건드리지 않는다. 새 DB 표·칸 없음.
 - 토큰·Jennifer 주소는 이 API 응답에 없다(`snapshot_json`에 원래 없다 — 응답에 `base_url`·`token` 글자가 없음을 테스트로 고정).
 - 이 API가 새로 만드는 응답 칸은 **늘 직렬화**한다(`skip_serializing_if` 없음) → UI Zod는 `.nullable()`(`.optional()`·`.default()` 금지, `ui/CLAUDE.md` S-D 함정). 예외 하나: `snapshot.baselines`의 안쪽 네 값은 조각 A의 `Baseline`이 빈 값을 빼고 직렬화하므로(`jennifer/config.rs`) 기존 `BaselineSchema`(`.optional()`)를 그대로 쓴다.
-- 목업과 다르게 가는 곳(이 plan이 정한 것 — 마무리 때 roadmap §B에 「사용자 확인 대기」로 적는다): CPU 그래프 세로축은 0–100 고정이 아니라 자동(실제 값이 「노드 대비 %」라 0.1 안팎이다) · 부하 그래프의 이름은 「보낸 요청」이 아니라 「요청 수」(spec R47의 낱말).
+- 목업과 다르게 가는 곳 — **셋 다 사용자 승인(2026-11-28, 다시 묻지 않는다)**: CPU 그래프 세로축은 0–100 고정이 아니라 자동(실제 값이 「노드 대비 %」라 0.1 안팎이다 — 「좋아」) · 부하 그래프의 이름은 「보낸 요청」이 아니라 「요청 수」(「오케이」) · 그래프는 놓인 칸의 실제 폭에 맞춰 그린다(「원하던 거야」).
 - 화면 문구는 모두 `ui/src/i18n/ko.ts`의 `jennifer.report` 묶음을 거친다(aria-label 포함). 문구는 아래 「화면 문구」 표 그대로(byte-exact).
 - 그래프는 직접 그리는 SVG. Recharts를 쓰지 않는다(R51).
 - 선은 x에 대한 단조 3차 보간(Fritsch–Carlson). 선이 끊기는 것은 `null` 자리뿐(R49).
