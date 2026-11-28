@@ -1,6 +1,7 @@
 pub mod client;
 pub mod collector;
 pub mod config;
+pub mod read;
 
 /// `run_jennifer.note`에 쓰는 고정 문구(spec R17·R20·R21·R22·R27).
 pub const NOTE_NO_CONNECTION: &str = "Jennifer 연결이 등록되어 있지 않아 수집하지 않았습니다";
