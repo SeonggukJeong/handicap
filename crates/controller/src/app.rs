@@ -83,6 +83,11 @@ pub fn router(state: AppState) -> Router {
         .route("/runs/{id}/abort", post(runs_api::abort_run))
         .route("/runs/{id}/label", put(runs_api::update_label))
         .route("/runs/{id}/jennifer", get(jennifer_api::run_metrics))
+        .route("/runs/{id}/jennifer/pods", get(jennifer_api::run_pods))
+        .route(
+            "/runs/{id}/jennifer/pods/series",
+            post(jennifer_api::run_pod_series),
+        )
         .route(
             "/datasets",
             post(datasets_api::upload)

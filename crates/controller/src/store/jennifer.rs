@@ -398,6 +398,14 @@ pub async fn sample_domains(db: &Db, run_id: &str) -> sqlx::Result<Vec<(i64, i64
         .collect())
 }
 
+/// 그 run의 모든 표본 행(어느 도메인이든) 가운데 가장 늦은 `recv_ms`. 행이 없으면 `None`.
+pub async fn latest_recv_ms(db: &Db, run_id: &str) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar("SELECT MAX(recv_ms) FROM run_jennifer_samples WHERE run_id = ?")
+        .bind(run_id)
+        .fetch_one(db)
+        .await
+}
+
 /// 한 도메인의 표본을 seq 오름차순으로 한 행씩 준다(행을 한꺼번에 읽지 않는다 — R37).
 pub fn samples_stream<'a>(
     db: &'a Db,

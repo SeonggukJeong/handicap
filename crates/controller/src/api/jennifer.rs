@@ -1,7 +1,7 @@
 //! Jennifer 연결·기준선·도메인 목록 REST. 토큰은 어떤 응답에도 싣지 않는다.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,9 @@ use crate::jennifer::client::{
     validate_token,
 };
 use crate::jennifer::config::{Baseline, Baselines, POLL_SECONDS_RANGE};
+use crate::jennifer::pods::{
+    MAX_POD_NAME_BYTES, PodSeries, PodSeriesBuilder, PodSummary, PodSummaryBuilder,
+};
 use crate::jennifer::read::{
     self, DomainBuilder, DomainMetrics, Elapsed, StoredSnapshot, collecting, lag_seconds, tps_sum,
 };
@@ -430,6 +433,194 @@ pub async fn run_metrics(
         stair_bounds_ms,
         clock_note,
         domains,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct PodsQuery {
+    domain_id: i64,
+}
+
+#[derive(Serialize)]
+pub struct PodsResponse {
+    domain_id: i64,
+    #[serde(flatten)]
+    summary: PodSummary,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PodSeriesRequest {
+    domain_id: i64,
+    names: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct PodSeriesResponse {
+    domain_id: i64,
+    slots: usize,
+    series: std::collections::BTreeMap<String, PodSeries>,
+}
+
+const MAX_SERIES_NAMES: usize = 3;
+const NAMES_COUNT_MESSAGE: &str = "pod 이름은 1개 이상 3개 이하로 보내야 합니다";
+const NAME_SIZE_MESSAGE: &str = "pod 이름은 1바이트 이상 512바이트 이하여야 합니다";
+const NAME_DUPLICATE_MESSAGE: &str = "같은 pod 이름을 두 번 보낼 수 없습니다";
+
+fn validate_pod_names(names: &[String]) -> Result<(), ApiError> {
+    if names.is_empty() || names.len() > MAX_SERIES_NAMES {
+        return Err(ApiError::BadRequest(NAMES_COUNT_MESSAGE.into()));
+    }
+    if names
+        .iter()
+        .any(|n| n.is_empty() || n.len() > MAX_POD_NAME_BYTES)
+    {
+        return Err(ApiError::BadRequest(NAME_SIZE_MESSAGE.into()));
+    }
+    let distinct: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+    if distinct.len() != names.len() {
+        return Err(ApiError::BadRequest(NAME_DUPLICATE_MESSAGE.into()));
+    }
+    Ok(())
+}
+
+struct PodTarget {
+    t0: i64,
+    end_ms: i64,
+    poll_seconds: u32,
+    connection_id: i64,
+}
+
+/// pod 읽기 두 처리기의 404 판정과 읽기 범위. run·수집 기록·snapshot·시작 시각·그 도메인의 표본 중
+/// 하나라도 없으면 `NotFound`.
+async fn pod_target(
+    db: &crate::store::Db,
+    run_id: &str,
+    domain_id: i64,
+) -> Result<PodTarget, ApiError> {
+    let run = runs::get(db, run_id).await?.ok_or(ApiError::NotFound)?;
+    let rec = store_jennifer::get_run(db, run_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let snapshot_json = rec.snapshot_json.as_deref().ok_or(ApiError::NotFound)?;
+    let t0 = run.started_at.ok_or(ApiError::NotFound)?;
+    let snapshot: StoredSnapshot = serde_json::from_str(snapshot_json).map_err(|e| {
+        tracing::warn!(run_id = %run_id, error = %e, "stored jennifer snapshot unreadable");
+        internal("저장된 Jennifer 수집 설정을 읽지 못했습니다")
+    })?;
+    let connection_id = store_jennifer::sample_domains(db, run_id)
+        .await?
+        .into_iter()
+        .find(|(_, d)| *d == domain_id)
+        .map(|(c, _)| c)
+        .ok_or(ApiError::NotFound)?;
+    let end_ms = match run.ended_at {
+        Some(ended) => ended.saturating_sub(t0),
+        None => store_jennifer::latest_recv_ms(db, run_id)
+            .await?
+            .map_or(0, |latest| latest.saturating_sub(t0).max(0)),
+    };
+    Ok(PodTarget {
+        t0,
+        end_ms,
+        poll_seconds: snapshot.poll_seconds,
+        connection_id,
+    })
+}
+
+/// 한 도메인의 표본 행을 한 행씩 `consume`이 도는 blocking 쪽으로 흘린다.
+async fn feed_rows<T, F>(
+    db: &crate::store::Db,
+    run_id: &str,
+    connection_id: i64,
+    domain_id: i64,
+    consume: F,
+) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(tokio::sync::mpsc::Receiver<SampleRow>) -> T + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel::<SampleRow>(CHANNEL_ROWS);
+    let handle = tokio::task::spawn_blocking(move || consume(rx));
+    let mut stream = std::pin::pin!(store_jennifer::samples_stream(
+        db,
+        run_id,
+        connection_id,
+        domain_id
+    ));
+    let mut read_failed = false;
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(row) => {
+                if tx.send(row).await.is_err() {
+                    break;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(run_id = %run_id, error = %e, "jennifer sample stream failed");
+                read_failed = true;
+                break;
+            }
+        }
+    }
+    drop(tx);
+    if read_failed {
+        return Err(internal("Jennifer 표본을 읽지 못했습니다"));
+    }
+    handle.await.map_err(|e| {
+        tracing::warn!(run_id = %run_id, error = %e, "jennifer sample task failed");
+        internal("Jennifer 표본 계산이 중단되었습니다")
+    })
+}
+
+pub async fn run_pods(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<PodsQuery>,
+) -> Result<Json<PodsResponse>, ApiError> {
+    let db = &state.db;
+    let target = pod_target(db, &id, q.domain_id).await?;
+    let summary = feed_rows(db, &id, target.connection_id, q.domain_id, move |mut rx| {
+        let mut builder = PodSummaryBuilder::new(target.t0, target.end_ms, target.poll_seconds);
+        while let Some(row) = rx.blocking_recv() {
+            builder.push(row);
+        }
+        builder.finish()
+    })
+    .await?;
+    Ok(Json(PodsResponse {
+        domain_id: q.domain_id,
+        summary,
+    }))
+}
+
+pub async fn run_pod_series(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<PodSeriesRequest>,
+) -> Result<Json<PodSeriesResponse>, ApiError> {
+    validate_pod_names(&req.names)?;
+    let db = &state.db;
+    let target = pod_target(db, &id, req.domain_id).await?;
+    let names = req.names;
+    let (slots, series) = feed_rows(
+        db,
+        &id,
+        target.connection_id,
+        req.domain_id,
+        move |mut rx| {
+            let mut builder = PodSeriesBuilder::new(&names);
+            while let Some(row) = rx.blocking_recv() {
+                builder.push(row);
+            }
+            builder.finish()
+        },
+    )
+    .await?;
+    Ok(Json(PodSeriesResponse {
+        domain_id: req.domain_id,
+        slots,
+        series,
     }))
 }
 
