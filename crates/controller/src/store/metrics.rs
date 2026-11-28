@@ -559,6 +559,21 @@ pub async fn active_vu_series(db: &Db, run_id: &str) -> sqlx::Result<Vec<ActiveV
         .collect())
 }
 
+/// 초별 요청 수(모든 워커·스텝 합) — ts_second 오름차순. (ts_second, count)
+pub async fn requests_by_second(db: &Db, run_id: &str) -> sqlx::Result<Vec<(i64, i64)>> {
+    let rows = sqlx::query(
+        "SELECT ts_second, SUM(count) AS n FROM run_metrics \
+         WHERE run_id = ? GROUP BY ts_second ORDER BY ts_second",
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get("ts_second"), r.get("n")))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -635,6 +650,67 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(nulls, 1, "빈 벡터는 NULL이 아니라 길이 0 BLOB이다");
+    }
+
+    #[tokio::test]
+    async fn requests_by_second_sums_workers_and_steps() {
+        let db = pool().await;
+        for (sid, rid) in [("S-q1", "R-q1"), ("S-q2", "R-q2")] {
+            sqlx::query(
+                "INSERT INTO scenarios(id, name, yaml, created_at, updated_at, version) \
+                 VALUES(?,?,?,?,?,?)",
+            )
+            .bind(sid)
+            .bind("test")
+            .bind("version: 1\nname: test\nsteps: []\n")
+            .bind(1_i64)
+            .bind(1_i64)
+            .bind(1_i64)
+            .execute(&db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO runs(id, scenario_id, scenario_yaml, profile_json, env_json, status, created_at) \
+                 VALUES(?,?,?,?,?,?,?)",
+            )
+            .bind(rid)
+            .bind(sid)
+            .bind("version: 1\nname: test\nsteps: []\n")
+            .bind("{}")
+            .bind("{}")
+            .bind("completed")
+            .bind(1_i64)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let mk = |run: &str, ts: i64, worker: &str, step: &str, count: i64| MetricRow {
+            run_id: run.into(),
+            ts_second: ts,
+            step_id: step.into(),
+            worker_id: worker.into(),
+            count,
+            error_count: 0,
+            hdr_histogram: vec![9],
+            status_counts: "{}".into(),
+            failed_hdr_histogram: None,
+        };
+        insert_batch(
+            &db,
+            &[
+                mk("R-q1", 100, "w1", "a", 3),
+                mk("R-q1", 100, "w2", "a", 4),
+                mk("R-q1", 100, "w1", "b", 5),
+                mk("R-q1", 102, "w1", "a", 7),
+                mk("R-q2", 100, "w1", "a", 100),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            requests_by_second(&db, "R-q1").await.unwrap(),
+            vec![(100, 12), (102, 7)]
+        );
     }
 
     #[tokio::test]

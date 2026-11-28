@@ -374,6 +374,58 @@ pub async fn count_samples(db: &Db, run_id: &str) -> sqlx::Result<i64> {
         .await
 }
 
+#[derive(Debug, Clone)]
+pub struct SampleRow {
+    pub seq: i64,
+    pub sent_ms: i64,
+    pub recv_ms: i64,
+    pub ok: bool,
+    pub body_gz: Option<Vec<u8>>,
+}
+
+/// 그 run에 표본이 있는 (connection_id, domain_id) — connection_id, domain_id 오름차순.
+pub async fn sample_domains(db: &Db, run_id: &str) -> sqlx::Result<Vec<(i64, i64)>> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT connection_id, domain_id FROM run_jennifer_samples \
+         WHERE run_id = ? ORDER BY connection_id, domain_id",
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get("connection_id"), r.get("domain_id")))
+        .collect())
+}
+
+/// 한 도메인의 표본 — seq 오름차순.
+pub async fn samples_for_domain(
+    db: &Db,
+    run_id: &str,
+    connection_id: i64,
+    domain_id: i64,
+) -> sqlx::Result<Vec<SampleRow>> {
+    let rows = sqlx::query(
+        "SELECT seq, sent_ms, recv_ms, ok, body_gz FROM run_jennifer_samples \
+         WHERE run_id = ? AND connection_id = ? AND domain_id = ? ORDER BY seq",
+    )
+    .bind(run_id)
+    .bind(connection_id)
+    .bind(domain_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| SampleRow {
+            seq: r.get("seq"),
+            sent_ms: r.get("sent_ms"),
+            recv_ms: r.get("recv_ms"),
+            ok: r.get::<i64, _>("ok") != 0,
+            body_gz: r.get("body_gz"),
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,6 +641,85 @@ mod tests {
         insert_sample(&db, &bad).await.unwrap();
         assert_eq!(count_samples(&db, "R1").await.unwrap(), 2);
         assert_eq!(count_samples(&db, "R2").await.unwrap(), 0);
+    }
+
+    fn sample<'a>(run_id: &'a str, domain_id: i64, seq: i64) -> SampleInsert<'a> {
+        SampleInsert {
+            run_id,
+            connection_id: 1,
+            domain_id,
+            seq,
+            sent_ms: 1,
+            recv_ms: 2,
+            ok: true,
+            error_kind: None,
+            http_status: Some(200),
+            body_gz: Some(b"x"),
+        }
+    }
+
+    #[tokio::test]
+    async fn sample_domains_are_distinct_and_sorted() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        for s in [
+            sample("r1", 10001, 0),
+            sample("r1", 10000, 0),
+            sample("r1", 10000, 1),
+            sample("r2", 10002, 0),
+        ] {
+            insert_sample(&db, &s).await.unwrap();
+        }
+        assert_eq!(
+            sample_domains(&db, "r1").await.unwrap(),
+            vec![(1, 10000), (1, 10001)]
+        );
+    }
+
+    #[tokio::test]
+    async fn samples_for_domain_orders_by_seq_and_keeps_failures() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let s2 = SampleInsert {
+            sent_ms: 30,
+            recv_ms: 31,
+            body_gz: Some(b"x"),
+            ..sample("r1", 10000, 2)
+        };
+        let s0 = SampleInsert {
+            sent_ms: 10,
+            recv_ms: 11,
+            body_gz: Some(b"y"),
+            ..sample("r1", 10000, 0)
+        };
+        let s1 = SampleInsert {
+            sent_ms: 20,
+            recv_ms: 21,
+            ok: false,
+            error_kind: Some("timeout"),
+            http_status: None,
+            body_gz: None,
+            ..sample("r1", 10000, 1)
+        };
+        for s in [s2, s0, s1, sample("r1", 10001, 0)] {
+            insert_sample(&db, &s).await.unwrap();
+        }
+        let got = samples_for_domain(&db, "r1", 1, 10000).await.unwrap();
+        assert_eq!(got.iter().map(|r| r.seq).collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(
+            got.iter().map(|r| r.ok).collect::<Vec<_>>(),
+            [true, false, true]
+        );
+        assert_eq!(
+            got.iter().map(|r| r.body_gz.clone()).collect::<Vec<_>>(),
+            [Some(b"y".to_vec()), None, Some(b"x".to_vec())]
+        );
+        assert_eq!(
+            got.iter().map(|r| r.sent_ms).collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
+        assert_eq!(
+            got.iter().map(|r| r.recv_ms).collect::<Vec<_>>(),
+            [11, 21, 31]
+        );
     }
 
     #[tokio::test]
