@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 BASE_DOMAIN_ID = 10000
-# 첫 이름은 63자(극단값 확인용), 나머지는 짧다.
+# 첫 이름은 「테스트서비스A」, 둘째 이름은 63자(극단값 확인용), 나머지는 짧다.
 LONG_NAME = "테스트서비스A-" + "아주긴이름" * 11
 SHORT_NAMES = [
     "테스트서비스B", "테스트서비스C", "주문", "결제", "회원", "검색",

@@ -329,6 +329,76 @@ async fn baselines_put_merges_and_validates() {
 }
 
 #[tokio::test]
+async fn baselines_put_rejects_non_positive_keys() {
+    let app = new_app().await;
+    put_conn(&app, put_body("http://j1.test:7900", Some("tok-test-1"))).await;
+    for key in ["0", "-5"] {
+        let (s, _) = send(
+            &app,
+            Method::PUT,
+            "/api/jennifer/baselines",
+            Some(json!({ key: {"mem_request_mb": 1} })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{key}");
+    }
+    let (_, g) = send(&app, Method::GET, "/api/jennifer/connection", None).await;
+    assert_eq!(g["baselines"], json!({}));
+}
+
+#[tokio::test]
+async fn baselines_put_caps_domain_count() {
+    let app = new_app().await;
+    put_conn(&app, put_body("http://j1.test:7900", Some("tok-test-1"))).await;
+    let full: serde_json::Map<String, Value> = (1..=1024)
+        .map(|i| (i.to_string(), json!({"mem_request_mb": 1})))
+        .collect();
+    let (s, _) = send(
+        &app,
+        Method::PUT,
+        "/api/jennifer/baselines",
+        Some(Value::Object(full)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, before) = send(&app, Method::GET, "/api/jennifer/connection", None).await;
+    assert_eq!(before["baselines"].as_object().unwrap().len(), 1024);
+
+    let (s, v) = send(
+        &app,
+        Method::PUT,
+        "/api/jennifer/baselines",
+        Some(json!({"1025": {"mem_request_mb": 1}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(v["error"], "기준선은 도메인 1,024개까지 저장할 수 있습니다");
+    let (_, g) = send(&app, Method::GET, "/api/jennifer/connection", None).await;
+    assert_eq!(g["baselines"], before["baselines"]);
+
+    let (s, v) = send(
+        &app,
+        Method::PUT,
+        "/api/jennifer/baselines",
+        Some(json!({"1": {"cpu_limit_m": 500}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "있는 도메인 바꾸기");
+    assert_eq!(v["baselines"]["1"], json!({"cpu_limit_m": 500}));
+    assert_eq!(v["baselines"].as_object().unwrap().len(), 1024);
+
+    let (s, v) = send(
+        &app,
+        Method::PUT,
+        "/api/jennifer/baselines",
+        Some(json!({"2": {}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "도메인 지우기");
+    assert_eq!(v["baselines"].as_object().unwrap().len(), 1023);
+}
+
+#[tokio::test]
 async fn baselines_put_without_connection_404() {
     let app = new_app().await;
     let (s, _) = send(
@@ -396,7 +466,10 @@ async fn domains_upstream_failure_is_502_without_secrets() {
         assert!(!text.contains(secret), "{secret} leaked: {text}");
     }
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["error"], "Jennifer가 401로 답했습니다");
+    assert_eq!(
+        v["error"],
+        "Jennifer가 오류 응답을 보냈습니다(상태 코드 401)"
+    );
 
     // 닫힌 포트
     let closed = {

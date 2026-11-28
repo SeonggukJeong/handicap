@@ -232,4 +232,6 @@
 - **`Json<BTreeMap<i64, _>>`의 키 파싱 실패는 422가 아니라 400** (Task 4): serde_json이 맵 키 실패를 문법 오류로 낸다 — 키를 `String`으로 받아 핸들러에서 표준 꼴(`n.to_string() == key`)만 통과시키고 직접 422를 낸다(`"+1"`·`"01"` 거부).
 - **「읽고 판단한 뒤 store가 쓴다」는 규칙은 store 트랜잭션 안에서 다시 지켜야 한다** (Task 4): 핸들러가 읽은 행으로 「같은 주소면 토큰 생략 가능」을 판단하고 store가 `token None = 그대로`로 쓰면, PUT 둘이 엇갈릴 때 다른 주소의 토큰이 남는다 — `upsert_connection`이 `BEGIN IMMEDIATE` 안에서 주소를 비교해 `TokenRequired`로 거부한다.
 - **수집 작업 테스트의 수명 상한 기본값이 멈춤 동작을 가린다** (Task 5): 상한 5초 + 기다림 5초면 「상태 읽기 실패 시 멈춤」을 지워도 상한이 대신 끝내 통과했다(5.058초) — 멈춤을 재는 테스트는 상한을 60초로 두고 1초 안에 끝나는지 본다.
+- **`mode: all`도 `MAX_DOMAIN_IDS`로 자른다** (최종 리뷰): 「64개까지」 검증은 `selected`의 `domain_ids`에만 걸려 `all`은 Jennifer 목록 길이만큼 차례마다 동시 요청·표본 행이 생겼다 — 목록이 크면 run 메트릭 쓰기와 SQLite 쓰기를 다툰다. 겹침을 뺀 뒤 앞 64개만 부르고 `domains_json`에도 그만큼, 잘렸으면 `NOTE_DOMAINS_CAPPED`(멈춤 사유가 있으면 그쪽이 이긴다). 사용자 입력이 아니라 바깥 응답이 크기를 정하는 목록에는 상한을 따로 건다.
+- **기준선 맵 상한(`MAX_BASELINE_DOMAINS` 1024)은 핸들러가 아니라 `patch_baselines` 트랜잭션 안에서 합친 뒤에 잰다** (최종 리뷰): 핸들러에서 patch 길이만 보면 여러 번 나눈 PUT으로 넘고, 읽고-재고-쓰기를 트랜잭션 밖에서 하면 동시 PUT 둘이 함께 넘는다. 맵은 run마다 `snapshot_json`에 통째로 복사되므로 상한이 곧 run 행 크기 상한이다.
 - **커밋 게이트 도중 다른 cargo 명령이 워커 바이너리를 다시 빌드하면 e2e가 `worker … No such file`로 실패한다** (이 슬라이스 3회 — `multi_worker_fanout_e2e`): 게이트 전에 `cargo build -p handicap-worker`를 끝내고, 게이트가 도는 동안 cargo를 돌리지 않는다.

@@ -2,7 +2,7 @@ use sqlx::Row;
 use sqlx::sqlite::SqliteRow;
 
 use super::Db;
-use crate::jennifer::config::Baselines;
+use crate::jennifer::config::{Baselines, MAX_BASELINE_DOMAINS};
 
 #[derive(Clone)]
 pub struct ConnectionRow {
@@ -177,12 +177,18 @@ pub async fn upsert_connection(
     Ok(Ok(out))
 }
 
+/// 합친 기준선이 `MAX_BASELINE_DOMAINS`개를 넘는 경우.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TooManyBaselines;
+
 /// patch에 적힌 도메인만 통째로 바꾼다. is_empty()면 그 도메인을 지운다. 연결이 없으면 Ok(None).
+/// 합친 결과가 `MAX_BASELINE_DOMAINS`개를 넘으면 `Err(TooManyBaselines)`를 돌려주고 아무것도 쓰지 않는다.
+/// 이 검사는 쓰기와 같은 트랜잭션 안에서 한다.
 pub async fn patch_baselines(
     db: &Db,
     patch: &Baselines,
     now_ms: i64,
-) -> sqlx::Result<Option<Baselines>> {
+) -> sqlx::Result<Option<Result<Baselines, TooManyBaselines>>> {
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let existing: Option<(i64, String)> =
         sqlx::query_as("SELECT id, baselines_json FROM jennifer_connections ORDER BY id LIMIT 1")
@@ -199,6 +205,9 @@ pub async fn patch_baselines(
             merged.insert(*domain_id, b.clone());
         }
     }
+    if merged.len() > MAX_BASELINE_DOMAINS {
+        return Ok(Some(Err(TooManyBaselines)));
+    }
     let json = serde_json::to_string(&merged).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
     sqlx::query("UPDATE jennifer_connections SET baselines_json = ?, updated_at = ? WHERE id = ?")
         .bind(json)
@@ -207,7 +216,7 @@ pub async fn patch_baselines(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Some(merged))
+    Ok(Some(Ok(merged)))
 }
 
 pub async fn delete_connection(db: &Db) -> sqlx::Result<()> {
@@ -450,7 +459,11 @@ mod tests {
         patch_baselines(&db, &p1, 2).await.unwrap();
         let mut p2 = Baselines::new();
         p2.insert(2, bl(None, Some(500)));
-        let out = patch_baselines(&db, &p2, 3).await.unwrap().unwrap();
+        let out = patch_baselines(&db, &p2, 3)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!(out[&1].mem_request_mb, Some(2048));
         assert_eq!(out[&2].cpu_request_m, Some(500));
@@ -476,9 +489,36 @@ mod tests {
         patch_baselines(&db, &p1, 2).await.unwrap();
         let mut p2 = Baselines::new();
         p2.insert(1, Baseline::default());
-        let out = patch_baselines(&db, &p2, 3).await.unwrap().unwrap();
+        let out = patch_baselines(&db, &p2, 3)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert!(!out.contains_key(&1));
         assert!(out.contains_key(&2));
+    }
+
+    #[tokio::test]
+    async fn patch_baselines_over_cap_is_rejected_without_writing() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        let full: Baselines = (1..=MAX_BASELINE_DOMAINS as i64)
+            .map(|i| (i, bl(Some(1), None)))
+            .collect();
+        patch_baselines(&db, &full, 2)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let mut extra = Baselines::new();
+        extra.insert(MAX_BASELINE_DOMAINS as i64 + 1, bl(Some(1), None));
+        let r = patch_baselines(&db, &extra, 3).await.unwrap().unwrap();
+        assert_eq!(r, Err(TooManyBaselines));
+        let got = get_connection(&db).await.unwrap().unwrap();
+        assert_eq!(got.baselines, full);
+        assert_eq!(got.updated_at, 2);
     }
 
     #[tokio::test]

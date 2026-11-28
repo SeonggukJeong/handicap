@@ -12,11 +12,15 @@ use crate::jennifer::client::{
     validate_token,
 };
 use crate::jennifer::config::{Baseline, Baselines, POLL_SECONDS_RANGE};
-use crate::store::jennifer::{self as store_jennifer, ConnectionRow, TokenRequired};
+use crate::store::jennifer::{
+    self as store_jennifer, ConnectionRow, TokenRequired, TooManyBaselines,
+};
 use crate::store::now_ms;
 
 const NODE_CORES_RANGE: std::ops::RangeInclusive<u32> = 1..=1024;
 const TOKEN_REQUIRED_MESSAGE: &str = "처음 등록하거나 주소를 바꿀 때는 토큰을 함께 보내야 합니다";
+/// 숫자는 `MAX_BASELINE_DOMAINS`(1024).
+const TOO_MANY_BASELINES_MESSAGE: &str = "기준선은 도메인 1,024개까지 저장할 수 있습니다";
 const BASELINE_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000_000;
 
 #[derive(Serialize)]
@@ -124,14 +128,15 @@ pub async fn put_baselines(
         let domain_id: i64 = key
             .parse()
             .ok()
-            .filter(|n: &i64| n.to_string() == key)
-            .ok_or_else(|| ApiError::Unprocessable("도메인 번호는 정수여야 합니다".into()))?;
+            .filter(|n: &i64| *n > 0 && n.to_string() == key)
+            .ok_or_else(|| ApiError::Unprocessable("도메인 번호는 양의 정수여야 합니다".into()))?;
         validate_baseline(&b)?;
         patch.insert(domain_id, b);
     }
     let merged = store_jennifer::patch_baselines(&state.db, &patch, now_ms())
         .await?
-        .ok_or(ApiError::NotFound)?;
+        .ok_or(ApiError::NotFound)?
+        .map_err(|TooManyBaselines| ApiError::BadRequest(TOO_MANY_BASELINES_MESSAGE.into()))?;
     Ok(Json(BaselinesResponse { baselines: merged }))
 }
 
@@ -175,7 +180,9 @@ fn upstream_message(e: &FetchError) -> String {
     match e.kind {
         FetchErrorKind::Timeout => "Jennifer가 응답하지 않았습니다(10초)".to_string(),
         FetchErrorKind::Connect => "Jennifer에 연결하지 못했습니다".to_string(),
-        FetchErrorKind::HttpStatus(status) => format!("Jennifer가 {status}로 답했습니다"),
+        FetchErrorKind::HttpStatus(status) => {
+            format!("Jennifer가 오류 응답을 보냈습니다(상태 코드 {status})")
+        }
         FetchErrorKind::BadBody => "Jennifer 응답을 읽지 못했습니다".to_string(),
     }
 }
@@ -186,6 +193,12 @@ mod tests {
 
     fn err(kind: FetchErrorKind) -> FetchError {
         FetchError { kind }
+    }
+
+    #[test]
+    fn too_many_baselines_message_matches_cap() {
+        assert_eq!(crate::jennifer::config::MAX_BASELINE_DOMAINS, 1024);
+        assert!(TOO_MANY_BASELINES_MESSAGE.contains("1,024개"));
     }
 
     #[test]
@@ -200,7 +213,7 @@ mod tests {
         );
         assert_eq!(
             upstream_message(&err(FetchErrorKind::HttpStatus(503))),
-            "Jennifer가 503로 답했습니다"
+            "Jennifer가 오류 응답을 보냈습니다(상태 코드 503)"
         );
         assert_eq!(
             upstream_message(&err(FetchErrorKind::BadBody)),

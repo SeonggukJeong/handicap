@@ -9,3 +9,4 @@ pub const NOTE_NO_DOMAIN_LIST: &str = "Jennifer 도메인 목록을 받지 못�
 pub const NOTE_LIFETIME_CAP: &str = "수집 시간이 상한을 넘어 멈췄습니다";
 pub const NOTE_CONNECTION_CHANGED: &str = "수집 도중 Jennifer 연결이 바뀌어 멈췄습니다";
 pub const NOTE_STATUS_READ_FAILED: &str = "run 상태를 읽지 못해 수집을 멈췄습니다";
+pub const NOTE_DOMAINS_CAPPED: &str = "도메인이 64개를 넘어 앞의 64개만 모았습니다";

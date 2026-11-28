@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DOMAIN_IDS: usize = 64;
+/// 연결 하나에 저장할 수 있는 기준선 도메인 수. 기준선 맵은 run마다 `snapshot_json`에 통째로 복사된다.
+pub const MAX_BASELINE_DOMAINS: usize = 1024;
 /// 연결의 수집 간격(초) 범위.
 pub const POLL_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=60;
 

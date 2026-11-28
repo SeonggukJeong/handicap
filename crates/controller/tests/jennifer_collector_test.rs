@@ -18,8 +18,8 @@ use handicap_controller::jennifer::config::{
     Baseline, Baselines, JenniferRunConfig, JenniferTarget, TargetMode,
 };
 use handicap_controller::jennifer::{
-    NOTE_CONNECTION_CHANGED, NOTE_LIFETIME_CAP, NOTE_NEVER_POLLED, NOTE_NO_CONNECTION,
-    NOTE_NO_DOMAIN_LIST, NOTE_STATUS_READ_FAILED,
+    NOTE_CONNECTION_CHANGED, NOTE_DOMAINS_CAPPED, NOTE_LIFETIME_CAP, NOTE_NEVER_POLLED,
+    NOTE_NO_CONNECTION, NOTE_NO_DOMAIN_LIST, NOTE_STATUS_READ_FAILED,
 };
 use handicap_controller::store::{self, jennifer as js, runs, scenarios};
 use runs::RunStatus;
@@ -564,7 +564,11 @@ async fn snapshot_written_at_start() {
             ..Default::default()
         },
     );
-    js::patch_baselines(&h.db, &b, 3).await.unwrap().unwrap();
+    js::patch_baselines(&h.db, &b, 3)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     for workers_local in [true, false] {
         let run_id = insert_run(&h.db, &h.scenario_id).await;
         let handle = start_run(
@@ -628,7 +632,11 @@ async fn snapshot_not_changed_by_later_edit() {
             ..Default::default()
         },
     );
-    js::patch_baselines(&h.db, &b, 10).await.unwrap().unwrap();
+    js::patch_baselines(&h.db, &b, 10)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     let n = samples(&h).await;
     wait_until!("고친 뒤 표본 2개 더", samples(&h).await >= n + 2);
     assert_eq!(jrow(&h).await.unwrap().snapshot_json, before);
@@ -734,6 +742,97 @@ async fn all_mode_collects_every_domain() {
         )
     );
     assert_eq!(jrow(&h).await.unwrap().note, None);
+}
+
+/// 목록에 도메인 `n`개(10000부터)를 둔다. `dup`이면 둘째 자리에 첫 도메인을 한 번 더 넣는다.
+fn set_domain_list(h: &H, n: i64, dup: bool) {
+    let mut d = h.fake.domains.lock().unwrap();
+    d.clear();
+    for i in 0..n {
+        d.push((DOMAIN_A + i, format!("테스트서비스{i}")));
+        if dup && i == 0 {
+            d.push((DOMAIN_A, "테스트서비스0".into()));
+        }
+    }
+}
+
+fn domains_json_ids(r: &js::RunJenniferRow) -> Vec<i64> {
+    let v: serde_json::Value = serde_json::from_str(r.domains_json.as_deref().unwrap()).unwrap();
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["domain_id"].as_i64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn all_mode_caps_domains_at_64() {
+    let h = setup(true).await;
+    set_domain_list(&h, 70, true);
+    set_running(&h).await;
+    let handle = start(&h, all(h.conn_id));
+    wait_until!("둘째 차례까지 수집", {
+        let rows = sample_rows(&h).await;
+        rows.iter().any(|r| r.seq >= 2)
+    });
+    finish(&h, handle).await;
+    let expected: Vec<i64> = (0..64).map(|i| DOMAIN_A + i).collect();
+    let rows = sample_rows(&h).await;
+    let sampled: HashSet<i64> = rows.iter().map(|r| r.domain_id).collect();
+    assert_eq!(sampled, expected.iter().copied().collect::<HashSet<_>>());
+    let mut per_seq: HashMap<i64, usize> = HashMap::new();
+    for r in &rows {
+        *per_seq.entry(r.seq).or_default() += 1;
+    }
+    assert!(per_seq.values().all(|&n| n <= 64), "{per_seq:?}");
+    let asked: HashSet<i64> = h
+        .fake
+        .requests(INSTANCE_PATH)
+        .iter()
+        .filter_map(|r| r.domain_id)
+        .collect();
+    assert_eq!(asked, sampled, "앞의 64개만 불렀다");
+    let r = jrow(&h).await.unwrap();
+    assert_eq!(domains_json_ids(&r), expected);
+    assert_eq!(r.note.as_deref(), Some(NOTE_DOMAINS_CAPPED));
+}
+
+#[tokio::test]
+async fn all_mode_exactly_64_domains_has_no_note() {
+    let h = setup(true).await;
+    set_domain_list(&h, 64, false);
+    set_running(&h).await;
+    let handle = start(&h, all(h.conn_id));
+    wait_until!(
+        "도메인 64개 표본",
+        sample_rows(&h)
+            .await
+            .iter()
+            .map(|r| r.domain_id)
+            .collect::<HashSet<_>>()
+            .len()
+            == 64
+    );
+    finish(&h, handle).await;
+    let r = jrow(&h).await.unwrap();
+    assert_eq!(domains_json_ids(&r).len(), 64);
+    assert_eq!(r.note, None);
+}
+
+#[tokio::test]
+async fn all_mode_capped_then_stop_note_wins() {
+    let h = setup(true).await;
+    set_domain_list(&h, 70, false);
+    set_running(&h).await;
+    let handle = start(&h, all(h.conn_id));
+    wait_until!(
+        "표본",
+        jrow(&h).await.is_some_and(|r| r.domains_json.is_some()) && samples(&h).await > 0
+    );
+    js::delete_connection(&h.db).await.unwrap();
+    join(handle).await;
+    let r = jrow(&h).await.unwrap();
+    assert_eq!(r.note.as_deref(), Some(NOTE_CONNECTION_CHANGED));
 }
 
 #[tokio::test]

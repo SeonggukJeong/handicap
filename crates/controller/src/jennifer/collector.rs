@@ -12,10 +12,10 @@ use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use super::client::{self, DomainInfo, JenniferClient};
-use super::config::{Baselines, JenniferRunConfig, POLL_SECONDS_RANGE, TargetMode};
+use super::config::{Baselines, JenniferRunConfig, MAX_DOMAIN_IDS, POLL_SECONDS_RANGE, TargetMode};
 use super::{
-    NOTE_CONNECTION_CHANGED, NOTE_LIFETIME_CAP, NOTE_NEVER_POLLED, NOTE_NO_CONNECTION,
-    NOTE_NO_DOMAIN_LIST, NOTE_STATUS_READ_FAILED,
+    NOTE_CONNECTION_CHANGED, NOTE_DOMAINS_CAPPED, NOTE_LIFETIME_CAP, NOTE_NEVER_POLLED,
+    NOTE_NO_CONNECTION, NOTE_NO_DOMAIN_LIST, NOTE_STATUS_READ_FAILED,
 };
 use crate::store::runs::{self, Profile, RunStatus};
 use crate::store::{self, Db, jennifer as js};
@@ -159,6 +159,7 @@ pub async fn run_collector(args: StartArgs, timing_override: Option<Timing>) {
         lifetime_cap,
         started,
         domains,
+        capped: false,
         list: List::Wanted,
         in_flight: HashMap::new(),
         seq: 0,
@@ -213,8 +214,10 @@ struct Collector {
     timing: Timing,
     lifetime_cap: Duration,
     started: Instant,
-    /// 이번 차례에 부를 도메인. `all`은 목록을 받기 전까지 비어 있다.
+    /// 이번 차례에 부를 도메인. `all`은 목록을 받기 전까지 비어 있고, 목록의 앞 `MAX_DOMAIN_IDS`개까지만 든다.
     domains: Vec<i64>,
+    /// `all`에서 받은 목록이 `MAX_DOMAIN_IDS`개를 넘어 뒤를 잘랐다.
+    capped: bool,
     list: List,
     /// 도메인별 진행 중 요청(보낸 때부터 결과 행을 쓴 때까지, R24).
     in_flight: HashMap<i64, JoinHandle<()>>,
@@ -328,11 +331,12 @@ impl Collector {
             .collect();
         if self.mode == TargetMode::All {
             let mut seen = HashSet::new();
-            self.domains = list
+            let mut ids = list
                 .iter()
                 .map(|d| d.domain_id)
-                .filter(|id| seen.insert(*id))
-                .collect();
+                .filter(|id| seen.insert(*id));
+            self.domains = ids.by_ref().take(MAX_DOMAIN_IDS).collect();
+            self.capped = ids.next().is_some();
         }
         let entries: Vec<DomainName> = self
             .domains
@@ -402,6 +406,7 @@ impl Collector {
             Stop::LifetimeCap => Some(NOTE_LIFETIME_CAP),
             Stop::ConnectionChanged => Some(NOTE_CONNECTION_CHANGED),
             Stop::StatusReadFailed => Some(NOTE_STATUS_READ_FAILED),
+            Stop::RunEnded if self.polled && self.capped => Some(NOTE_DOMAINS_CAPPED),
             Stop::RunEnded if self.polled => None,
             Stop::RunEnded
                 if self.mode == TargetMode::All
