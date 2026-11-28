@@ -102,6 +102,12 @@ fn name_rule_is_the_same_in_b1_and_pods() {
         ),
         ("array name valid", br#"["a"]"#.to_vec(), true),
         ("number name", b"12".to_vec(), true),
+        ("number name out of range", b"1e400".to_vec(), true),
+        (
+            "negative number name out of range",
+            b"-1e400".to_vec(),
+            true,
+        ),
         ("null name", b"null".to_vec(), true),
     ];
     let mut bad = Vec::new();

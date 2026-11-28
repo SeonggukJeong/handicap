@@ -150,7 +150,7 @@ impl<'de> Deserialize<'de> for Number {
 }
 
 /// 이름 원문 한 글자가 복호하면 가장 짧아지는 경우(`\uXXXX`)의 원문 바이트 수.
-pub(super) const MAX_RAW_BYTES_PER_DECODED_BYTE: usize = 6;
+const MAX_RAW_BYTES_PER_DECODED_BYTE: usize = 6;
 
 /// `instanceName` 값의 원문. 글자(JSON 문자열)가 아니면 만들어지지 않는다.
 /// pod 요약·선과 B1이 이름을 읽는 규칙은 이것 하나다.
