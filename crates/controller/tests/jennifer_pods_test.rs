@@ -302,3 +302,50 @@ fn empty_rows() {
     assert!(s.top.proc_memory.is_empty());
     assert!(!s.truncated);
 }
+
+#[test]
+fn failed_last_slot_does_not_make_earlier_pods_gone() {
+    let s = run(
+        0,
+        20_000,
+        5,
+        vec![
+            row(
+                0,
+                2_000,
+                true,
+                Some(body(&[
+                    ("a", r#""procCPU":0.5"#),
+                    ("b", r#""procCPU":0.5"#),
+                ])),
+            ),
+            row(1, 7_000, true, Some(body(&[("a", r#""procCPU":0.5"#)]))),
+            row(2, 12_000, true, Some(b"not gzip".to_vec())),
+        ],
+    );
+    assert!(!pod(&s, "a").gone);
+    assert!(pod(&s, "b").gone);
+}
+
+#[test]
+fn new_pod_repeated_in_first_slot_keeps_first_occurrence() {
+    let s = run(
+        0,
+        10_000,
+        5,
+        vec![row(
+            0,
+            1_000,
+            true,
+            Some(body(&[
+                ("a", r#""procCPU":0.1"#),
+                ("a", r#""procCPU":0.9,"tps":5"#),
+            ])),
+        )],
+    );
+    let a = pod(&s, "a");
+    assert_eq!(
+        (a.cpu_max, a.cpu_avg, a.tps_avg),
+        (Some(0.1), Some(0.1), None)
+    );
+}

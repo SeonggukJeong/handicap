@@ -372,42 +372,43 @@ impl SlotAcc {
     }
 }
 
-/// 본문 맨 위: `result` 배열을 가진 JSON 객체(다른 키는 건너뛴다). `result`가 없거나 둘이면 실패.
-struct SlotSeed {
-    pods_hint: usize,
-}
+/// 본문 맨 위: `result` 값을 `S`에 넘기는 JSON 객체(다른 키는 건너뛴다). `result`가 없거나 둘이면 실패.
+pub(super) struct ResultSeed<S>(pub(super) S);
 
-impl<'de> DeserializeSeed<'de> for SlotSeed {
-    type Value = SlotValues;
-    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<SlotValues, D::Error> {
+impl<'de, S: DeserializeSeed<'de, Value = ()>> DeserializeSeed<'de> for ResultSeed<S> {
+    type Value = ();
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
         d.deserialize_map(self)
     }
 }
 
-impl<'de> Visitor<'de> for SlotSeed {
-    type Value = SlotValues;
+impl<'de, S: DeserializeSeed<'de, Value = ()>> Visitor<'de> for ResultSeed<S> {
+    type Value = ();
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("`result` 배열을 가진 JSON 객체")
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SlotValues, A::Error> {
-        let mut acc = None;
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut seed = Some(self.0);
+        let mut done = false;
         while let Some(key) = map.next_key::<TopKey>()? {
             match key {
                 TopKey::Result => {
-                    if acc.is_some() {
+                    let Some(s) = seed.take() else {
                         return Err(serde::de::Error::duplicate_field("result"));
-                    }
-                    let mut a = SlotAcc::new(self.pods_hint);
-                    map.next_value_seed(ItemsSeed(&mut a))?;
-                    acc = Some(a);
+                    };
+                    map.next_value_seed(s)?;
+                    done = true;
                 }
                 TopKey::Other => {
                     map.next_value::<IgnoredAny>()?;
                 }
             }
         }
-        acc.map(SlotAcc::finish)
-            .ok_or_else(|| serde::de::Error::missing_field("result"))
+        if done {
+            Ok(())
+        } else {
+            Err(serde::de::Error::missing_field("result"))
+        }
     }
 }
 
@@ -471,9 +472,10 @@ impl<'de> Visitor<'de> for ItemsSeed<'_> {
 fn decode_slot_with_hint(gz: &[u8], pods_hint: usize) -> Option<SlotValues> {
     let raw = gunzip_capped(gz, MAX_BODY_BYTES)?;
     let mut de = serde_json::Deserializer::from_slice(&raw);
-    let v = SlotSeed { pods_hint }.deserialize(&mut de).ok()?;
+    let mut acc = SlotAcc::new(pods_hint);
+    ResultSeed(ItemsSeed(&mut acc)).deserialize(&mut de).ok()?;
     de.end().ok()?;
-    Some(v)
+    Some(acc.finish())
 }
 
 #[derive(Debug, Serialize, PartialEq)]

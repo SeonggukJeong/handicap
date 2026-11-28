@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use super::client::{MAX_BODY_BYTES, gunzip_capped};
-use super::read::{Field, Number, TopKey, skip_map, skip_seq};
+use super::read::{Field, Number, ResultSeed, skip_map, skip_seq};
 use crate::store::jennifer::SampleRow;
 
 pub const MAX_PODS: usize = 10_000;
@@ -66,7 +66,7 @@ pub(crate) struct PodValues<'a> {
     pub proc_cpu: Option<f64>,
     pub heap_used: Option<f64>,
     pub proc_memory: Option<f64>,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Task 2에서 사용")]
     pub response_time: Option<f64>,
 }
 
@@ -242,65 +242,45 @@ impl<'de> Visitor<'de> for ItemsSeed<'_> {
     }
 }
 
-/// 본문 맨 위: `result` 배열을 가진 JSON 객체. `result`가 없거나 둘이면 실패.
-struct TopSeed<'a> {
-    buf: &'a mut String,
-    f: &'a mut dyn FnMut(PodValues<'_>),
-}
+/// 항목을 읽지 않고 배열 끝까지 건너뛴다(항목은 어떤 JSON 값이든 받는다 — B1과 같다).
+struct SkipItems;
 
-impl<'de> DeserializeSeed<'de> for TopSeed<'_> {
+impl<'de> DeserializeSeed<'de> for SkipItems {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        d.deserialize_map(self)
+        d.deserialize_seq(self)
     }
 }
 
-impl<'de> Visitor<'de> for TopSeed<'_> {
+impl<'de> Visitor<'de> for SkipItems {
     type Value = ();
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("`result` 배열을 가진 JSON 객체")
+        f.write_str("JSON 배열")
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let mut seen = false;
-        while let Some(key) = map.next_key::<TopKey>()? {
-            match key {
-                TopKey::Result => {
-                    if seen {
-                        return Err(serde::de::Error::duplicate_field("result"));
-                    }
-                    seen = true;
-                    map.next_value_seed(ItemsSeed {
-                        buf: &mut *self.buf,
-                        f: &mut *self.f,
-                    })?;
-                }
-                TopKey::Other => {
-                    map.next_value::<IgnoredAny>()?;
-                }
-            }
-        }
-        if seen {
-            Ok(())
-        } else {
-            Err(serde::de::Error::missing_field("result"))
-        }
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<(), A::Error> {
+        skip_seq(seq)
     }
+}
+
+/// 본문이 읽기 규칙(`result` 키 하나·배열·끝에 다른 글자 없음)을 지키는지만 본다.
+fn body_is_valid(raw: &[u8]) -> bool {
+    let mut de = serde_json::Deserializer::from_slice(raw);
+    ResultSeed(SkipItems).deserialize(&mut de).is_ok() && de.end().is_ok()
 }
 
 /// 풀어 놓은 본문을 읽으며 항목을 하나씩 `f`에 넘긴다. 읽기 규칙 실패는 `None`(콜백은 그 전에 불렸을 수 있다).
-fn for_each_pod_raw(raw: &[u8], f: &mut dyn FnMut(PodValues<'_>)) -> Option<()> {
-    let mut buf = String::new();
+fn for_each_pod_raw(raw: &[u8], buf: &mut String, f: &mut dyn FnMut(PodValues<'_>)) -> Option<()> {
     let mut de = serde_json::Deserializer::from_slice(raw);
-    TopSeed { buf: &mut buf, f }.deserialize(&mut de).ok()?;
+    ResultSeed(ItemsSeed { buf, f }).deserialize(&mut de).ok()?;
     de.end().ok()?;
     Some(())
 }
 
 /// 한 응답의 항목을 하나씩 `f`에 넘긴다. 풀기·본문 규칙 실패는 `None`.
-#[allow(dead_code)]
+#[expect(dead_code, reason = "Task 2에서 사용")]
 pub(crate) fn for_each_pod(gz: &[u8], f: &mut dyn FnMut(PodValues<'_>)) -> Option<()> {
     let raw = gunzip_capped(gz, MAX_BODY_BYTES)?;
-    for_each_pod_raw(&raw, f)
+    for_each_pod_raw(&raw, &mut String::new(), f)
 }
 
 struct PodAcc {
@@ -334,6 +314,7 @@ pub struct PodSummaryBuilder {
     truncated: bool,
     first_ok: Option<usize>,
     last_ok: Option<usize>,
+    name_buf: String,
     pods: HashMap<Box<str>, PodAcc>,
 }
 
@@ -347,6 +328,7 @@ impl PodSummaryBuilder {
             truncated: false,
             first_ok: None,
             last_ok: None,
+            name_buf: String::new(),
             pods: HashMap::new(),
         }
     }
@@ -365,13 +347,15 @@ impl PodSummaryBuilder {
         else {
             return;
         };
-        if for_each_pod_raw(&raw, &mut |_| {}).is_none() {
+        if !body_is_valid(&raw) {
             return;
         }
         self.first_ok.get_or_insert(slot);
         self.last_ok = Some(slot);
         let bucket = spark_bucket_of(t_ms, self.end_ms, self.buckets);
-        for_each_pod_raw(&raw, &mut |v| self.add(slot, t_ms, bucket, v));
+        let mut buf = std::mem::take(&mut self.name_buf);
+        for_each_pod_raw(&raw, &mut buf, &mut |v| self.add(slot, t_ms, bucket, v));
+        self.name_buf = buf;
     }
 
     fn add(&mut self, slot: usize, t_ms: i64, bucket: usize, v: PodValues<'_>) {
@@ -381,14 +365,14 @@ impl PodSummaryBuilder {
             }
             return;
         };
-        if !self.pods.contains_key(name) {
-            if self.pods.len() >= MAX_PODS {
-                self.truncated = true;
-                return;
-            }
-            self.pods.insert(
-                name.into(),
-                PodAcc {
+        let p = match self.pods.get_mut(name) {
+            Some(p) => p,
+            None => {
+                if self.pods.len() >= MAX_PODS {
+                    self.truncated = true;
+                    return;
+                }
+                self.pods.entry(name.into()).or_insert(PodAcc {
                     cpu_max: None,
                     cpu_sum: 0.0,
                     cpu_n: 0,
@@ -401,11 +385,8 @@ impl PodSummaryBuilder {
                     first_ms: t_ms,
                     last_ms: t_ms,
                     spark: vec![None; self.buckets],
-                },
-            );
-        }
-        let Some(p) = self.pods.get_mut(name) else {
-            return;
+                })
+            }
         };
         if p.last_slot == slot {
             return;
