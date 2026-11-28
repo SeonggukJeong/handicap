@@ -328,6 +328,38 @@ fn failed_last_slot_does_not_make_earlier_pods_gone() {
 }
 
 #[test]
+fn body_failing_after_a_valid_item_contributes_nothing() {
+    let s = run(
+        0,
+        20_000,
+        5,
+        vec![
+            row(
+                0,
+                2_000,
+                true,
+                Some(body(&[
+                    ("a", r#""procCPU":0.5"#),
+                    ("b", r#""procCPU":0.5"#),
+                ])),
+            ),
+            row(
+                1,
+                7_000,
+                true,
+                Some(gzip(
+                    br#"{"result":[{"instanceName":"a","procCPU":9.9},{"instanceName":"x","procCPU":1e400}]}"#,
+                )),
+            ),
+        ],
+    );
+    assert_eq!(names(&s), ["a", "b"]);
+    assert_eq!(pod(&s, "a").cpu_max, Some(0.5));
+    assert_eq!(pod(&s, "a").last_ms, 2_000);
+    assert!(!pod(&s, "b").gone);
+}
+
+#[test]
 fn new_pod_repeated_in_first_slot_keeps_first_occurrence() {
     let s = run(
         0,

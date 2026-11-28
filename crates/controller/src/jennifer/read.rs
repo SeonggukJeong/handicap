@@ -446,7 +446,11 @@ impl<'de> Deserialize<'de> for TopKey {
 }
 
 /// `result` 배열: 항목을 하나씩 읽어 곧바로 `SlotAcc`에 더한다(살아 있는 `PodItem`은 하나뿐).
-struct ItemsSeed<'a>(&'a mut SlotAcc);
+/// `SlotAcc`는 배열이 시작될 때 `pods_hint`로 만들어 `out`에 둔다.
+struct ItemsSeed<'a> {
+    pods_hint: usize,
+    out: &'a mut Option<SlotAcc>,
+}
 
 impl<'de> DeserializeSeed<'de> for ItemsSeed<'_> {
     type Value = ();
@@ -461,8 +465,9 @@ impl<'de> Visitor<'de> for ItemsSeed<'_> {
         f.write_str("JSON 배열")
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        let acc = self.out.insert(SlotAcc::new(self.pods_hint));
         while let Some(item) = seq.next_element::<PodItem>()? {
-            self.0.add(item);
+            acc.add(item);
         }
         Ok(())
     }
@@ -472,10 +477,15 @@ impl<'de> Visitor<'de> for ItemsSeed<'_> {
 fn decode_slot_with_hint(gz: &[u8], pods_hint: usize) -> Option<SlotValues> {
     let raw = gunzip_capped(gz, MAX_BODY_BYTES)?;
     let mut de = serde_json::Deserializer::from_slice(&raw);
-    let mut acc = SlotAcc::new(pods_hint);
-    ResultSeed(ItemsSeed(&mut acc)).deserialize(&mut de).ok()?;
+    let mut acc = None;
+    ResultSeed(ItemsSeed {
+        pods_hint,
+        out: &mut acc,
+    })
+    .deserialize(&mut de)
+    .ok()?;
     de.end().ok()?;
-    Some(acc.finish())
+    acc.map(SlotAcc::finish)
 }
 
 #[derive(Debug, Serialize, PartialEq)]

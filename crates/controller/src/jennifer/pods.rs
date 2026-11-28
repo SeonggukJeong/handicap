@@ -242,32 +242,6 @@ impl<'de> Visitor<'de> for ItemsSeed<'_> {
     }
 }
 
-/// 항목을 읽지 않고 배열 끝까지 건너뛴다(항목은 어떤 JSON 값이든 받는다 — B1과 같다).
-struct SkipItems;
-
-impl<'de> DeserializeSeed<'de> for SkipItems {
-    type Value = ();
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        d.deserialize_seq(self)
-    }
-}
-
-impl<'de> Visitor<'de> for SkipItems {
-    type Value = ();
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("JSON 배열")
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<(), A::Error> {
-        skip_seq(seq)
-    }
-}
-
-/// 본문이 읽기 규칙(`result` 키 하나·배열·끝에 다른 글자 없음)을 지키는지만 본다.
-fn body_is_valid(raw: &[u8]) -> bool {
-    let mut de = serde_json::Deserializer::from_slice(raw);
-    ResultSeed(SkipItems).deserialize(&mut de).is_ok() && de.end().is_ok()
-}
-
 /// 풀어 놓은 본문을 읽으며 항목을 하나씩 `f`에 넘긴다. 읽기 규칙 실패는 `None`(콜백은 그 전에 불렸을 수 있다).
 fn for_each_pod_raw(raw: &[u8], buf: &mut String, f: &mut dyn FnMut(PodValues<'_>)) -> Option<()> {
     let mut de = serde_json::Deserializer::from_slice(raw);
@@ -347,14 +321,20 @@ impl PodSummaryBuilder {
         else {
             return;
         };
-        if !body_is_valid(&raw) {
-            return;
-        }
-        self.first_ok.get_or_insert(slot);
-        self.last_ok = Some(slot);
-        let bucket = spark_bucket_of(t_ms, self.end_ms, self.buckets);
         let mut buf = std::mem::take(&mut self.name_buf);
-        for_each_pod_raw(&raw, &mut buf, &mut |v| self.add(slot, t_ms, bucket, v));
+        let valid = for_each_pod_raw(&raw, &mut buf, &mut |_| {}).is_some();
+        if valid {
+            self.first_ok.get_or_insert(slot);
+            self.last_ok = Some(slot);
+            let bucket = spark_bucket_of(t_ms, self.end_ms, self.buckets);
+            let applied = for_each_pod_raw(&raw, &mut buf, &mut |v| {
+                self.add(slot, t_ms, bucket, v);
+            });
+            debug_assert!(
+                applied.is_some(),
+                "검사 때와 같은 본문은 다시 읽어도 성공한다"
+            );
+        }
         self.name_buf = buf;
     }
 
