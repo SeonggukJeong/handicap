@@ -2759,6 +2759,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
         runs::insert(
             db,
@@ -2898,6 +2899,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady,
+            jennifer: None,
         };
         let run_id = runs::insert(
             &db,
@@ -3009,6 +3011,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
         let run_id = runs::insert(
             &db,
@@ -3110,6 +3113,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
         let row = runs::insert(
             db,

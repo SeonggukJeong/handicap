@@ -114,6 +114,7 @@ mod tests {
             apply_scenario_think_time: false,
             stair: None,
             steady: None,
+            jennifer: None,
         }
     }
 
@@ -244,6 +245,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
         let expected = pb::Profile {
             vus: 0,

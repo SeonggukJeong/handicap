@@ -298,6 +298,9 @@ pub(crate) async fn validate_run_config(
     state: &AppState,
     profile: &Profile,
 ) -> Result<Vec<datasets::DatasetMeta>, ApiError> {
+    if let Some(j) = &profile.jennifer {
+        crate::jennifer::config::validate(j).map_err(ApiError::BadRequest)?;
+    }
     // ── ramp_down은 VU 곡선 전용 노브 (spec §3.2 ⑨) ──
     if !profile.is_vu_curve() && profile.ramp_down.is_some() {
         return Err(ApiError::BadRequest(
@@ -2074,6 +2077,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         }
     }
 
@@ -2361,6 +2365,7 @@ steps:
                 apply_scenario_think_time: true,
                 stair: None,
                 steady: None,
+                jennifer: None,
             }
         }
         let mk = |target: &str| {
@@ -2436,6 +2441,7 @@ steps:
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
         let err = validate_run_config(&state, &p).await.unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(_)), "0 must be rejected");
@@ -2490,6 +2496,7 @@ steps:
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         }
     }
 
@@ -2547,6 +2554,7 @@ steps:
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         }
     }
 
@@ -3336,6 +3344,7 @@ steps:
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         }
     }
 
@@ -4473,6 +4482,7 @@ steps:
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         }
     }
 

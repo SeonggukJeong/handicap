@@ -206,6 +206,9 @@ pub struct Profile {
     /// 유지 구간 설정(controller-only). 있으면 `normalize_steady`가 저장 모양을 맞춘다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steady: Option<crate::steady::SteadyConfig>,
+    /// Jennifer 지표 수집 설정(controller-only, proto로 나가지 않는다).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jennifer: Option<crate::jennifer::config::JenniferRunConfig>,
 }
 
 impl Profile {
@@ -730,6 +733,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
         f(&mut p);
         p
@@ -859,6 +863,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
 
         // Labeled insert -> get round-trip.
@@ -945,6 +950,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
         let run = insert(&db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1002,6 +1008,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
         insert(db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1276,6 +1283,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         };
         let s = serde_json::to_string(&p).unwrap();
         let back: Profile = serde_json::from_str(&s).unwrap();

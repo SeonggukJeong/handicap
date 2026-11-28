@@ -129,6 +129,7 @@ fn run_row() -> RunRow {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         },
         env: serde_json::Value::Object(serde_json::Map::new()),
         status: RunStatus::Completed,

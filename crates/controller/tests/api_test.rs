@@ -1275,3 +1275,37 @@ async fn run_create_rejects_steady_with_stair() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.to_string().contains("steady"), "{body}");
 }
+
+#[tokio::test]
+async fn run_create_rejects_bad_jennifer_config() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let sid = create_scenario(&app, STEADY_YAML).await;
+    let (status, body) = post_run_status(
+        &app,
+        &sid,
+        json!({
+            "vus": 1, "duration_seconds": 5,
+            "jennifer": { "targets": [{ "connection_id": 1, "mode": "selected", "domain_ids": [] }] }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+}
+
+#[tokio::test]
+async fn run_create_accepts_jennifer_without_connection() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let sid = create_scenario(&app, STEADY_YAML).await;
+    let (status, body) = post_run_status(
+        &app,
+        &sid,
+        json!({
+            "vus": 1, "duration_seconds": 5,
+            "jennifer": { "targets": [{ "connection_id": 999, "mode": "selected", "domain_ids": [10000] }] }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body:?}");
+}

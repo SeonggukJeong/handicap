@@ -73,6 +73,7 @@ async fn seed_pending_run(db: &Db) -> String {
         apply_scenario_think_time: true,
         stair: None,
         steady: None,
+        jennifer: None,
     };
     runs::insert(db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
         .await

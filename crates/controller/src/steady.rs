@@ -325,6 +325,7 @@ mod tests {
             apply_scenario_think_time: true,
             stair: None,
             steady: None,
+            jennifer: None,
         }
     }
 
