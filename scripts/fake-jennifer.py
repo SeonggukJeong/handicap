@@ -9,6 +9,7 @@ handicap 컨트롤러가 부르는 두 경로만 흉내 낸다:
 예:
   python3 scripts/fake-jennifer.py --port 7900 --token tok-test-1
   python3 scripts/fake-jennifer.py --port 7900 --token tok-test-1 --delay-ms 200 --fail-every 3
+  python3 scripts/fake-jennifer.py --follow-load --tps-lag 8   # GET /hit 를 부하 대상으로 쓴다
 """
 
 import argparse
@@ -42,21 +43,46 @@ def domain_name(index):
     )
 
 
-def pod_count(index):
-    return POD_COUNTS[index % len(POD_COUNTS)]
+def pod_count(index, counts=None):
+    counts = counts or POD_COUNTS
+    return counts[index % len(counts)]
 
 
-def pod_name(domain_id, n, generation=0):
-    digest = hashlib.sha1(f"{domain_id}-{n}-{generation}".encode()).hexdigest()
+def pod_name(domain_id, n, generation=0, long_name=False):
+    seed = f"{domain_id}-{n}-{generation}"
+    digest = hashlib.sha1(seed.encode()).hexdigest()
+    if long_name:
+        digest += hashlib.sha1((seed + "-tail").encode()).hexdigest()
+        return "app-" + digest[:59]
     return f"app-{digest[:10]}-{digest[10:15]}"
 
 
+HIT_KEEP_SECONDS = 120
+HIT_TPS_WINDOW = 5
+
+
 class State:
-    def __init__(self, args):
+    def __init__(self, args, now=time.monotonic):
         self.args = args
-        self.started = time.monotonic()
+        self.now = now
+        self.started = now()
         self.lock = threading.Lock()
         self.requests = 0
+        self.hits = {}
+
+    def pod_count(self, index):
+        return pod_count(index, getattr(self.args, "pod_counts", None))
+
+    def record_hit(self, now):
+        key = int(now)
+        with self.lock:
+            self.hits[key] = self.hits.get(key, 0) + 1
+            for old in [k for k in self.hits if k < key - HIT_KEEP_SECONDS]:
+                del self.hits[old]
+
+    def hits_between(self, lo, hi):
+        with self.lock:
+            return sum(v for k, v in self.hits.items() if lo <= k < hi)
 
     def next_request_number(self):
         with self.lock:
@@ -64,7 +90,7 @@ class State:
             return self.requests
 
     def elapsed(self):
-        return time.monotonic() - self.started
+        return self.now() - self.started
 
     def domains(self):
         return [
@@ -74,8 +100,8 @@ class State:
                 "description": "",
                 "groupHierarchy": [],
                 "instanceCount": {
-                    "total": pod_count(i),
-                    "live": pod_count(i),
+                    "total": self.pod_count(i),
+                    "live": self.pod_count(i),
                     "stopped": 0,
                     "unlicensed": 0,
                 },
@@ -93,18 +119,27 @@ class State:
             and index == 0
             and t >= self.args.pod_swap_after
         )
+        followed = None
+        if getattr(self.args, "follow_load", False):
+            now = self.now()
+            lag = self.args.tps_lag
+            hits = self.hits_between(now - lag - HIT_TPS_WINDOW, now - lag)
+            pods = self.pod_count(index)
+            followed = round(hits / HIT_TPS_WINDOW / self.args.domains / pods, 2)
         out = []
-        for n in range(pod_count(index)):
+        for n in range(self.pod_count(index)):
             generation = 1 if (swapped and n == 0) else 0
             phase = n * 0.7 + index
             wave = 0.5 + 0.5 * math.sin(t / 7.0 + phase)
             tps = round(round((20 + 60 * wave) * 5) / 5, 1)  # 0.2의 배수
+            if followed is not None:
+                tps = followed
             out.append(
                 {
                     "domainId": domain_id,
                     "instanceId": 1000 + n + generation * 100,
                     "instanceOid": 500000 + index * 100 + n + generation * 50,
-                    "instanceName": pod_name(domain_id, n, generation),
+                    "instanceName": pod_name(domain_id, n, generation, getattr(self.args, "long_pod_names", False)),
                     "tps": tps,
                     "arrivalRate": round(tps * 0.98, 3),
                     "procCPU": round(0.2 + 3.0 * wave, 3),
@@ -138,6 +173,15 @@ def make_handler(state):
             self.wfile.write(body)
 
         def do_GET(self):
+            if urlparse(self.path).path == "/hit":
+                state.record_hit(state.now())
+                body = b"ok"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             number = state.next_request_number()
             url = urlparse(self.path)
             auth_ok = self.headers.get("Authorization") == state.args.token
@@ -178,7 +222,14 @@ def make_handler(state):
     return Handler
 
 
-def main():
+def parse_pod_counts(text):
+    counts = [int(x) for x in text.split(",") if x.strip()]
+    if not counts or any(c < 1 for c in counts):
+        raise argparse.ArgumentTypeError("pod 수는 1 이상의 정수를 쉼표로 나열한다")
+    return counts
+
+
+def build_parser():
     p = argparse.ArgumentParser(description="라이브 검증용 가짜 Jennifer 서버")
     p.add_argument("--port", type=int, default=7900)
     p.add_argument("--token", default="tok-test-1", help="Authorization 헤더가 이 값과 다르면 401")
@@ -188,7 +239,18 @@ def main():
     p.add_argument("--pod-swap-after", type=float, default=None,
                    help="S초 뒤 첫 도메인의 pod 하나를 새 이름으로 바꾼다")
     p.add_argument("--redirect", action="store_true", help="모든 요청에 302")
-    args = p.parse_args()
+    p.add_argument("--follow-load", action="store_true",
+                   help="tps를 GET /hit 로 받은 요청 수에서 낸다")
+    p.add_argument("--tps-lag", type=float, default=0,
+                   help="--follow-load일 때 tps가 실제 요청보다 늦는 초")
+    p.add_argument("--pod-counts", type=parse_pod_counts, default=None,
+                   help="도메인 순서대로 pod 수 (예: 20,10)")
+    p.add_argument("--long-pod-names", action="store_true", help="pod 이름을 63자로")
+    return p
+
+
+def main():
+    args = build_parser().parse_args()
 
     state = State(args)
     # 기본 대기열(5)로는 도메인 수십 개를 한 차례에 동시에 부를 때 연결이 거부된다.
