@@ -73,16 +73,57 @@ td.note{color:var(--muted);text-align:left}
 .vals{display:flex;flex-wrap:wrap;gap:0 12px;font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums;white-space:nowrap}
 .wrap[data-sync="2"] .vals{min-height:36px}
 .hint{font-size:12px;color:var(--muted);margin:6px 0 0}
+.timing{font-size:13px;color:var(--muted);margin:0;font-variant-numeric:tabular-nums}
+.timing b{color:var(--fg);font-weight:600}
+.note{border:1px solid var(--line);border-left:3px solid var(--warn-fg);background:var(--warn-bg);color:var(--warn-fg);border-radius:6px;padding:8px 12px;font-size:13px}
+.lag{font-size:12px;font-weight:400;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:1px 8px;white-space:nowrap}
+.place{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media (max-width:860px){.place{grid-template-columns:minmax(0,1fr)}}
+.opt{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.opt h3{font-size:13px;font-weight:700;margin:0}
+.opt ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
+.opt li{border:1px solid var(--grid);border-radius:4px;padding:2px 8px}
+.opt li.j{border-color:var(--accent);background:var(--accent-soft);color:var(--fg);font-weight:600}
+.opt li.j small{display:block;font-weight:400;color:var(--muted)}
+.opt p{font-size:12px;margin:0;color:var(--muted)}
+.sect{display:flex;flex-direction:column;gap:6px}
+.sect>h2{font-size:18px}
+.fold{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:10px 14px}
+.fold b{color:var(--accent);font-size:15px}
 .linkbtn{font:inherit;font-size:12px;background:none;border:0;color:var(--accent);cursor:pointer;padding:0;text-decoration:underline}
 </style>
 
 <div class="wrap">
-  <div class="mock">목업입니다. 숫자는 모두 지어낸 값이고 pod 66개 규모로 그렸습니다. CPU·메모리 단위는 실제 응답을 확인한 뒤 정합니다.</div>
+  <div class="mock">목업입니다(조각 B1용으로 고침, spec §9-3). 숫자는 모두 지어낸 값이고 pod 66개 규모로 그렸습니다. 「튀는 pod」·pod 표·기준선은 조각 B2 몫이라 B1에는 없습니다.</div>
 
   <header>
     <h1>계단 시험 5단 · 리포트의 「Jennifer 지표」 절</h1>
-    <p class="sub">Jennifer 값의 시각 = handicap이 받은 시각 · 갱신 간격 1초(이 run에서 잰 값) · CPU·메모리는 Jennifer가 본 프로세스 값</p>
+    <p class="sub">고친 것: ① 절이 놓일 자리(안 셋 — 고를 것) ② 머리말을 시각 정보 줄로 ③ 선을 곡선으로 ④ 수집이 끊긴 구간(3분 20초~3분 30초 모든 도메인, 7분 35초 배당률 조회)은 선이 끊김 ⑤ 안내 상자</p>
   </header>
+
+  <section class="card">
+    <h2>① 리포트 안에서 절이 놓일 자리 <span class="lbl">파란 줄이 「Jennifer 지표」 절 — 나머지는 지금 리포트의 순서 그대로</span></h2>
+    <div class="place">
+      <div class="opt"><h3>안 A — 시간 그래프 바로 아래, 펼친 채</h3>
+        <ol><li>판정·인사이트·요약</li><li>초당 요청 수 · 응답 시간 · 스텝별 · 초당 에러 · 활성 VU 그래프</li><li class="j">Jennifer 지표<small>모든 도메인 카드가 바로 보임</small></li><li>워커별 분해 · 지연 · 상태 코드 · 오류 · 스텝 표 …</li><li>시나리오 스냅샷</li></ol>
+        <p>handicap 시간 그래프와 붙어 있어 비교하기 쉽다. 도메인이 많으면 아래 표들이 멀리 밀린다.</p></div>
+      <div class="opt"><h3>안 B — 같은 자리, 처음엔 접힘 ✔ 사용자 선택(2026-11-28)</h3>
+        <ol><li>판정·인사이트·요약</li><li>초당 요청 수 · 응답 시간 · 스텝별 · 초당 에러 · 활성 VU 그래프</li><li class="j">▸ Jennifer 지표<small>도메인 3개 · pod 66개 · 실패 10회 — 누르면 펼침, 펼친 상태를 이 브라우저가 기억</small></li><li>워커별 분해 · 지연 · 상태 코드 · 오류 · 스텝 표 …</li><li>시나리오 스냅샷</li></ol>
+        <p>리포트 길이가 지금과 거의 같다. 한 번 펼치면 다음 리포트부터 펼쳐져 나온다. 처음 한 번은 눌러야 한다.</p></div>
+      <div class="opt"><h3>안 C — 리포트 맨 아래, 펼친 채</h3>
+        <ol><li>판정·인사이트·요약</li><li>초당 요청 수 · 응답 시간 · 스텝별 · 초당 에러 · 활성 VU 그래프</li><li>워커별 분해 · 지연 · 상태 코드 · 오류 · 스텝 표 …</li><li class="j">Jennifer 지표<small>모든 도메인 카드가 바로 보임</small></li><li>시나리오 스냅샷</li></ol>
+        <p>지금 리포트는 손대지 않는다. Jennifer를 보려면 끝까지 내려야 한다(절 안 맨 위에 handicap 요청 수 그래프가 다시 있어 비교는 된다).</p></div>
+    </div>
+    <p class="lbl" style="margin:0">안 B의 접힌 모습:</p>
+    <div class="fold"><b>▸ Jennifer 지표</b><span class="lbl">도메인 3개 · pod 66개 · 갱신 주기 5초 · 실패 10회 · 건너뜀 1회</span></div>
+  </section>
+
+  <div class="sect">
+    <h2>Jennifer 지표</h2>
+    <p class="timing">값의 시각 = handicap이 받은 시각 · 갱신 주기 <b>5초</b> · 요청 걸린 시간 중앙 <b>1,500 ms</b>(최소 1,237 ~ 최대 1,855) · 실패 <b>10회</b> · 건너뜀 <b>1회</b></p>
+    <p class="timing">지연 추정은 도메인 제목 옆에 있습니다(handicap 요청 수와 Jennifer TPS가 가장 잘 맞는 밀림 — 값을 보정하지는 않습니다).</p>
+    <div class="note" role="note">수집 도중 Jennifer 연결이 바뀌어 멈췄습니다 <span style="opacity:.75">← 안내가 있는 run에만 보이는 상자(예시)</span></div>
+  </div>
 
   <section class="card">
     <div class="row">
@@ -120,6 +161,14 @@ td.note{color:var(--muted);text-align:left}
   </section>
 
   <div id="domains" style="display:flex;flex-direction:column;gap:16px"></div>
+
+  <section class="card">
+    <h2>그 밖의 상태 <span class="lbl">그래프 없이 안내만 보이는 run</span></h2>
+    <div class="sect"><h2>Jennifer 지표</h2><div class="note" role="note">Jennifer 연결이 등록되어 있지 않아 수집하지 않았습니다</div></div>
+    <div class="sect"><h2>Jennifer 지표</h2>
+      <p class="timing">값의 시각 = handicap이 받은 시각 · 갱신 주기 <b>5초</b> · 요청 걸린 시간 – · 실패 <b>0회</b> · 건너뜀 <b>0회</b></p>
+      <div class="note" role="note">run이 수집을 시작하기 전에 끝나 모은 값이 없습니다</div></div>
+  </section>
 </div>
 
 <script>
@@ -132,8 +181,9 @@ function noise(a){return (rnd()-0.5)*2*a}
 function lf(i){var s=Math.floor(i/PER),k=i%PER;var prev=s/STAGES,cur=(s+1)/STAGES;return k<2?prev+(cur-prev)*(k+1)/3:cur}
 var load=[];for(var i=0;i<T;i++)load.push(Math.max(0,3000*lf(i)+noise(40)));
 function hash(n){var s="";var c="bcdfghjklmnpqrstvwxz2456789";for(var j=0;j<n;j++)s+=c[Math.floor(rnd()*c.length)];return s}
+var FAIL_ALL={40:1,41:1,42:1};
 function mkDomain(id,name,dep,share,nPods,opts){
-  var rs=hash(9),pods=[];
+  var rs=hash(9),pods=[];function failed(i){return FAIL_ALL[i]||(opts.fail&&opts.fail[i])}
   for(var p=0;p<nPods;p++){
     var k=0.8+rnd()*0.3, period=10+Math.floor(rnd()*14), base=380+rnd()*80, from=0,to=T-1,leak=0,note="";
     if(opts.hot===p){k=1.5;note=""}
@@ -158,24 +208,26 @@ function mkDomain(id,name,dep,share,nPods,opts){
     pods.push({name:dep+"-"+rs+"-"+hash(5),cpu:cpu2,heap:heap2,tps:tps2,note:"6분 10초에 나타남"});
   }
   pods.forEach(function(p){
+    for(var i=0;i<T;i++)if(failed(i)){p.cpu[i]=null;p.heap[i]=null;p.tps[i]=null}
     p.mem=p.heap.map(function(v,i){return v==null?null:v*0.9+420+i*1.2+noise(10)});
     p.rt=p.cpu.map(function(v){return v==null?null:Math.max(5,25+Math.pow(v/100,3)*400+noise(6))});
     p.users=p.tps.map(function(v){return v==null?null:v*1.8+noise(2)});
     p.cpuMax=mx(p.cpu);p.cpuAvg=av(p.cpu);p.heapMax=mx(p.heap);p.memMax=mx(p.mem);p.tpsAvg=av(p.tps);
   });
-  return {id:id,name:name,pods:pods,sort:{key:"cpuMax",dir:-1},picked:[]};
+  return {id:id,name:name,pods:pods,sort:{key:"cpuMax",dir:-1},picked:[],lag:opts.lag};
 }
 function vals(a){return a.filter(function(v){return v!=null})}
 function mx(a){return Math.max.apply(null,vals(a))}
 function av(a){var v=vals(a);return v.reduce(function(s,x){return s+x},0)/v.length}
 var domains=[
-  mkDomain(1001,"로그인","auth-api",0.2,12,{}),
-  mkDomain(1002,"배당률 조회","odds-api",0.5,30,{dies:7,leak:19}),
-  mkDomain(1003,"마권 구매","ticket-api",0.3,23,{hot:4})
+  mkDomain(1001,"로그인","auth-api",0.2,12,{lag:5}),
+  mkDomain(1002,"배당률 조회","odds-api",0.5,30,{dies:7,leak:19,fail:{91:1},lag:6}),
+  mkDomain(1003,"마권 구매","ticket-api",0.3,23,{hot:4,lag:null})
 ];
 function agg(d,key){
   var mean=[],lo=[],hi=[],sum=[];
   for(var i=0;i<T;i++){var v=[];d.pods.forEach(function(p){if(p[key][i]!=null)v.push(p[key][i])});
+    if(!v.length){sum.push(null);mean.push(null);lo.push(null);hi.push(null);continue}
     var s=v.reduce(function(a,b){return a+b},0);sum.push(s);mean.push(s/v.length);lo.push(Math.min.apply(null,v));hi.push(Math.max.apply(null,v))}
   return {mean:mean,lo:lo,hi:hi,sum:sum};
 }
@@ -186,7 +238,19 @@ var H=168,ML=40,MR=8,MT=14,MB=22,PH=H-MT-MB;
 function fmtT(i){var s=i*STEP;return Math.floor(s/60)+"분 "+(s%60<10?"0":"")+(s%60)+"초"}
 function fmtN(v,dg){return v==null?"–":v.toLocaleString("ko-KR",{maximumFractionDigits:dg||0,minimumFractionDigits:dg||0})}
 function nice(m){var e=Math.pow(10,Math.floor(Math.log10(m))),f=m/e;var n=f<=1?1:f<=2?2:f<=2.5?2.5:f<=5?5:10;return n*e}
-function path(a,Y,X){var s="",pen=false;for(var i=0;i<T;i++){if(a[i]==null){pen=false;continue}s+=(pen?"L":"M")+X(i).toFixed(1)+" "+Y(a[i]).toFixed(1);pen=true}return s}
+/* 단조 3차 보간(Fritsch–Carlson) — 값을 넘어 튀지 않는 곡선. null 자리에서 끊는다. */
+function runs(a,step){var out=[],cur=null;for(var i=0;i<a.length;i+=(step||1)){if(a[i]==null){cur=null;continue}if(!cur){cur=[];out.push(cur)}cur.push(i)}return out}
+function segs(P){var n=P.length,d=[],m=[],out=[];if(n<2)return out;
+  for(var k=0;k<n-1;k++)d.push((P[k+1][1]-P[k][1])/(P[k+1][0]-P[k][0]));
+  m.push(d[0]);for(var k=1;k<n-1;k++)m.push(d[k-1]*d[k]<=0?0:(d[k-1]+d[k])/2);m.push(d[n-2]);
+  for(var k=0;k<n-1;k++){if(d[k]===0){m[k]=0;m[k+1]=0;continue}var a=m[k]/d[k],b=m[k+1]/d[k],q=a*a+b*b;if(q>9){var t=3/Math.sqrt(q);m[k]=t*a*d[k];m[k+1]=t*b*d[k]}}
+  for(var k=0;k<n-1;k++){var h=(P[k+1][0]-P[k][0])/3;out.push([P[k],[P[k][0]+h,P[k][1]+m[k]*h],[P[k+1][0]-h,P[k+1][1]-m[k+1]*h],P[k+1]])}
+  return out}
+function pt(p){return p[0].toFixed(1)+" "+p[1].toFixed(1)}
+function fwd(P){if(P.length===1)return "M"+pt(P[0])+"h0.01";return "M"+pt(P[0])+segs(P).map(function(s){return "C"+pt(s[1])+" "+pt(s[2])+" "+pt(s[3])}).join("")}
+function back(P){return segs(P).reverse().map(function(s){return "C"+pt(s[2])+" "+pt(s[1])+" "+pt(s[0])}).join("")}
+function pts(a,r,X,Y){return r.map(function(i){return [X(i),Y(a[i])]})}
+function path(a,Y,X){return runs(a).map(function(r){return fwd(pts(a,r,X,Y))}).join("")}
 var COLORS=["var(--s1)","var(--s2)","var(--s3)"];
 /* cfg: {title, unit, max?, band:{lo,hi}, mean:[], meanLabel, lines:[{name,data,color}], digits, stageLabels} */
 function chart(host,cfg){
@@ -203,11 +267,11 @@ function chart(host,cfg){
     if(st>0&&st<STAGES)s+='<line x1="'+x+'" x2="'+x+'" y1="'+MT+'" y2="'+(MT+PH)+'" stroke="var(--line)" stroke-width="1" stroke-dasharray="2 3"/>';
     s+='<text x="'+x+'" y="'+(H-7)+'" text-anchor="'+(st===0?"start":st===STAGES?"end":"middle")+'">'+(st*PER*STEP/60)+'분</text>';
     if(cfg.stageLabels&&st<STAGES)s+='<text x="'+(X(st*PER)+PW/STAGES/2)+'" y="'+(MT-4)+'" text-anchor="middle">'+(st+1)+'단</text>'}
-  if(cfg.band){var up="",dn="";for(var i=0;i<T;i++){up+=(i?"L":"M")+X(i).toFixed(1)+" "+Y(cfg.band.hi[i]).toFixed(1)}
-    for(var i=T-1;i>=0;i--){dn+="L"+X(i).toFixed(1)+" "+Y(cfg.band.lo[i]).toFixed(1)}
-    s+='<path d="'+up+dn+'Z" fill="var(--band)" fill-opacity="0.55" stroke="none"/>'}
-  cfg.lines.forEach(function(l){s+='<path d="'+path(l.data,Y,X)+'" fill="none" stroke="'+l.color+'" stroke-width="1.6" stroke-linejoin="round"/>'});
-  s+='<path d="'+path(cfg.mean,Y,X)+'" fill="none" stroke="'+(cfg.meanColor||"var(--mean)")+'" stroke-width="2" stroke-linejoin="round"/>';
+  if(cfg.band){var bd="";runs(cfg.band.hi).forEach(function(r){if(r.length<2)return;var hi=pts(cfg.band.hi,r,X,Y),lo=pts(cfg.band.lo,r,X,Y);
+      bd+=fwd(hi)+"L"+pt(lo[lo.length-1])+back(lo)+"Z"});
+    s+='<path d="'+bd+'" fill="var(--band)" fill-opacity="0.55" stroke="none"/>'}
+  cfg.lines.forEach(function(l){s+='<path d="'+path(l.data,Y,X)+'" fill="none" stroke="'+l.color+'" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>'});
+  s+='<path d="'+path(cfg.mean,Y,X)+'" fill="none" stroke="'+(cfg.meanColor||"var(--mean)")+'" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>';
   s+='<line class="xh" x1="0" x2="0" y1="'+MT+'" y2="'+(MT+PH)+'" stroke="var(--muted)" stroke-width="1" visibility="hidden"/>';
   s+='<rect class="hit" x="'+ML+'" y="'+MT+'" width="'+PW+'" height="'+PH+'" fill="transparent"/></svg><div class="tip" hidden></div><div class="vals"></div>';
   host.innerHTML='<h3>'+cfg.title+' <span>'+cfg.unit+'</span></h3>'+s;
@@ -221,6 +285,8 @@ function chart(host,cfg){
   function show(i){
     var mc=cfg.meanColor||"var(--mean)",P=[];
     P.push('<b>'+fmtT(i)+'</b> · '+(Math.floor(i/PER)+1)+'단');
+    if(cfg.mean[i]==null){P.push('수집 실패 — 값 없음');if(state.sync===2){vals.innerHTML='<span>'+P.join('</span><span>')+'</span>';tip.hidden=true;return}
+      tip.innerHTML=P.join("<br>");tip.hidden=false;var hw=host.clientWidth,xp=X(i)/W*hw;if(xp>hw/2){tip.style.left="auto";tip.style.right=(hw-xp+10)+"px"}else{tip.style.right="auto";tip.style.left=(xp+10)+"px"}return}
     P.push('<span class="sw ln" style="background:'+mc+'"></span>'+cfg.meanLabel+' <b>'+fmtN(cfg.mean[i],cfg.digits)+'</b>');
     if(cfg.band)P.push('<span class="sw" style="background:var(--band)"></span>최소~최대 <b>'+fmtN(cfg.band.lo[i],cfg.digits)+' ~ '+fmtN(cfg.band.hi[i],cfg.digits)+'</b>');
     cfg.lines.forEach(function(l){P.push('<span class="sw ln" style="background:'+l.color+'"></span>'+l.name.slice(-5)+' <b>'+fmtN(l.data[i],cfg.digits)+'</b>')});
@@ -252,14 +318,14 @@ function shown(d){
   var key=state.by+"Max";
   return d.pods.slice().sort(function(a,b){return b[key]-a[key]}).slice(0,state.n).map(function(p,ix){return {pod:p,color:COLORS[ix]}});
 }
-function spark(a){var m=100,s="",pen=false;for(var i=0;i<T;i+=2){if(a[i]==null){pen=false;continue}s+=(pen?"L":"M")+(i/(T-1)*80).toFixed(1)+" "+(17-a[i]/m*16).toFixed(1);pen=true}
+function spark(a){var m=100,s=runs(a,2).map(function(r){return fwd(r.map(function(i){return [i/(T-1)*80,17-a[i]/m*16]}))}).join("");
   return '<svg width="80" height="18" viewBox="0 0 80 18" aria-hidden="true"><path d="'+s+'" fill="none" stroke="var(--mean)" stroke-width="1.2"/></svg>'}
 
 var COLS=[["name","pod 이름"],["cpuMax","최고 CPU"],["cpuAvg","평균 CPU"],["heapMax","최고 힙"],["memMax","최고 메모리"],["tpsAvg","평균 TPS"]];
 function renderDomain(d){
   var el=document.getElementById("d"+d.id),sh=shown(d),open=el.querySelector("details")?el.querySelector("details").open:false;
   var peakTps=mx(d.a.tps.sum),peakCpu=mx(d.a.cpu.hi),peakHeap=mx(d.a.heap.hi);
-  var h='<div class="row"><h2 class="grow">'+d.name+' <span class="lbl">도메인 '+d.id+' · pod '+d.pods.length+'개</span></h2>'+
+  var h='<div class="row"><h2 class="grow">'+d.name+' <span class="lbl">도메인 '+d.id+' · pod '+d.pods.length+'개</span> <span class="lag">'+(d.lag==null?'지연 추정 불가':'지연 추정 '+d.lag+'초')+'</span></h2>'+
     '<div class="kpis"><span>최고 TPS 합계 <b>'+fmtN(peakTps)+'</b></span><span>pod 최고 CPU <b>'+fmtN(peakCpu,1)+'%</b></span><span>pod 최고 힙 <b>'+fmtN(peakHeap)+' MB</b></span></div></div>';
   h+='<div class="charts">'+METRICS.filter(on).map(function(m){return '<div class="chart" data-c="'+m.k+'"></div>'}).join("")+'</div>';
   h+='<div class="legend"><span><span class="sw ln" style="background:var(--mean)"></span>pod 평균</span><span><span class="sw" style="background:var(--band)"></span>pod 최소~최대</span>';
