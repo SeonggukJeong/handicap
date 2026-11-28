@@ -247,7 +247,8 @@ function chart(host,cfg){
     if(cfg.mean[i]==null)P.push('수집 실패 — 값 없음');
     else{
       P.push('<span class="sw ln" style="background:'+(cfg.meanColor||"var(--mean)")+'"></span>'+cfg.meanLabel+' <b>'+val(cfg.mean[i])+'</b>');
-      if(cfg.band)P.push('<span class="sw" style="background:var(--band)"></span>최소~최대 <b>'+fmtN(cfg.band.lo[i],cfg.digits)+' ~ '+fmtN(cfg.band.hi[i],cfg.digits)+'</b>');
+      if(cfg.band&&cfg.pctOf){P.push('<span class="sw" style="background:var(--band)"></span>최대 <b>'+val(cfg.band.hi[i])+'</b>');P.push('<span class="sw" style="background:var(--band)"></span>최소 <b>'+val(cfg.band.lo[i])+'</b>')}
+      else if(cfg.band)P.push('<span class="sw" style="background:var(--band)"></span>최소~최대 <b>'+fmtN(cfg.band.lo[i],cfg.digits)+' ~ '+fmtN(cfg.band.hi[i],cfg.digits)+'</b>');
       cfg.lines.forEach(function(l){P.push('<span class="sw ln" style="background:'+l.color+'"></span>'+l.name.slice(-5)+' <b>'+(l.data[i]==null?"–":val(l.data[i]))+'</b>')});
     }
     tip.innerHTML=P.join("<br>");tip.hidden=false;

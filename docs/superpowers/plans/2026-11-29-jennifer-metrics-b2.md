@@ -8,14 +8,16 @@
 
 **Tech Stack:** Rust(axum 0.8, serde 스트리밍 방문자, sqlx-sqlite, flate2) · TypeScript/React(직접 그리는 SVG, React Query v5, Zod, vitest).
 
+REVIEW-GATE: APPROVED
+
 **Spec:** `docs/superpowers/specs/2026-11-28-jennifer-metrics-design.md` — §7.4(R58–R66), §8 조각 B2(R53–R56·R67–R70), R57의 B2 문장, §11 US3·US4 행. **시각 기준:** `docs/superpowers/mockups/2026-11-28-jennifer-report-b2.html`(① 안 B, ② 안 B) — 이 파일의 CSS·마크업이 화면의 기준이다(구조만이 아니라 색·굵기·간격·칩 모양까지).
 
 ## 사용자 스토리 (US) — spec에서 옮김(원문은 spec 머리)
 
-- **US3**: QA가 도메인 안에서 어느 pod가 유독 튀는지, pod가 죽고 새로 떴는지 알려 한다 — 성공하면 도메인 그래프에서 pod 평균선과 최소~최대 띠, 튀는 pod 3개의 선을 보고, 접힌 pod 표에서 다른 pod를 눌러 그 선을 더하며, 바뀐 pod는 선이 끊기고 표 비고에 적힌 것을 본다.
+- **US3**: QA가 도메인 안에서 어느 pod가 유독 튀는지, pod가 죽고 새로 떴는지 알려 한다 — 성공하면 도메인 그래프에서 pod 평균선과 최소~최대 띠, 튀는 pod 3개의 선을 보고, 접힌 pod 목록에서 다른 pod를 눌러 그 pod의 선으로 바꿔 보며, 바뀐 pod는 선이 끊기고 표 비고에 적힌 것을 본다.
 - **US4**: QA가 메모리·CPU가 requests·limits에 얼마나 가까운지 판단하려 한다 — 성공하면 도메인마다 적어 둔 requests·limits가 그래프에 기준선으로 그려지고 「손으로 적은 값」이라고 표시된 것을 보며, 노드 코어 수를 적었으면 CPU가 밀리코어로 보인다.
 
-(US3의 「그 선을 더하며」는 사용자 확인 대기다 — spec §10. 이 plan은 목업대로 「직접 고르면 튀는 pod 대신 고른 pod의 선」으로 만든다.)
+(US3의 「바꿔 보며」는 사용자 결정이다(2026-11-29) — 직접 고르면 튀는 pod 대신 고른 pod의 선을 그린다.)
 
 ## Global Constraints
 
@@ -58,6 +60,7 @@
 | `legendCpuBaselineNeedsCores` | `CPU 기준선은 노드 코어 수를 적어야 그려집니다` |
 | `kpiMem` | `pod 최고 메모리` |
 | `pctOfLimit(n)` | `` `limits의 ${n}%` `` |
+| `seriesBandMax` · `seriesBandMin` | `최대` · `최소` |
 | `pctCell(n)` | `` `· ${n}%` `` |
 
 개수(`n`·`m`·`total`·`k`)는 넘기는 쪽이 `toLocaleString("ko-KR")`한 글자를 준다.
@@ -418,11 +421,13 @@ it("실패해도 다음 것이 돈다")
 export type ChartLine = { label: string; color: string; width: number; values: (number | null)[]; short?: string };
 lines?: ChartLine[];          // pod 선(폭 1.6). 평균선 아래·띠 위에 그린다. 값 표시에 한 줄씩: short ?? label
 refs?: RefLine[];             // 가로 점선(stroke-dasharray "6 3", 폭 1.2) + 선 왼쪽 끝(x = ML + 4) 글자
-pctOf?: number;               // 있으면 값 표시의 선·띠 최댓값·pod 선 뒤에 「 · limits의 n%」(ko pctOfLimit)
+pctOf?: number;               // 있으면 값 표시의 선·pod 선 뒤에 「 · limits의 n%」(ko pctOfLimit), 띠 줄은 「최소~최대 a ~ b」 한 줄 대신 「최대 b · limits의 n%」「최소 a · limits의 n%」 두 줄(ko seriesBandMax·seriesBandMin, 최대 먼저 — 목업 b2). 없으면 띠 줄은 B1의 한 줄 그대로
 // tokens.ts C에 더한다(목업 b2 :root의 밝은 값)
 s1: "#257de0", s2: "#f47230", s3: "#00b894", rq: "#9a6200", lm: "#c0362c"
 export const POD_COLORS = [C.s1, C.s2, C.s3] as const;
 ```
+
+목업과 다른 한 가지: 목업의 마우스 값은 숫자 뒤에 단위(「993 m」)를 붙이지만, 구현은 B1대로 단위 없이 숫자만 쓴다(단위는 그래프 제목에 있다).
 
 규칙: 세로축 최댓값(`niceTop`)은 그려진 범위 안의 선·띠·**pod 선**·**기준선 값**을 모두 넣어 잡는다. 기준선 글자는 기본이 선 위(`y − 3`), `refLabelBelow`가 고른 선만 선 아래(`y + 11`). pod 선도 R49의 곡선·끊김·clip을 그대로 쓴다(`StaticLayer`가 그린다 — 올린 시각이 바뀌어도 다시 그려지지 않게 `lines`·`refs`는 참조가 같으면 같은 결과). 기준선 요소에는 `data-ref="rq"|"lm"`, pod 선 경로에는 `data-pod-line`.
 
@@ -435,8 +440,8 @@ it("기준선을 점선과 글자로 그린다")                               /
 it("세로축이 기준선을 담는다")                                    // 값 최대 100, limits 2048 → 맨 위 눈금 글자가 2,048 이상인 수
 it("세로축이 범위 밖 pod 값은 무시한다")                          // t > endMs 자리에만 9999인 pod 선 → 맨 위 눈금이 9999보다 작다
 it("가까운 두 기준선은 아래쪽 선의 글자를 선 아래에 둔다")        // 같은 값 둘 → requests 글자의 y > 선의 y, limits 글자의 y < 선의 y
-it("값 표시에 pod 줄과 %가 붙는다")                              // showValues "line", hoverMs를 표본 시각에 → "x2k4q 1,681 · limits의 84%" 글자, 띠 줄의 최댓값 뒤에도 %
-it("pctOf가 없으면 %가 없다")
+it("값 표시에 pod 줄과 %가 붙는다")                              // showValues "line", hoverMs를 표본 시각에 → "x2k4q 1,681 · limits의 84%" 글자; 띠는 두 줄 — 띠 hi 993·lo 577, pctOf 2000 → "최대 993 · limits의 50%"와 "최소 577 · limits의 29%", "최소~최대" 글자는 없다
+it("pctOf가 없으면 %가 없고 띠는 「최소~최대」 한 줄")
 it("pod 값이 없는 자리는 –")                                     // 그 자리 pod 선 값 null → "x2k4q –"
 ```
 
@@ -617,7 +622,7 @@ it("pod 호출은 한 번에 하나만 나간다")                              
    - 큰 도메인: `seed-jennifer-run.py`로 pod 1,000개 · 720자리 run을 넣고 `--release` 컨트롤러에서 R58·R63 응답 시간, 각 호출의 RSS 증가(≤ 32 MiB), 도메인 12개 run에서 절을 펼쳐 모든 pod 호출이 끝날 때까지의 RSS 증가(≤ 32 MiB), pod 1,000개 목록의 「더 보기」·찾기 글자 하나·정렬 뒤 다시 그려질 때까지의 시간(각 ≤ 200 ms)을 재서 build-log에 적는다.
    - 진입 화면: 「Jennifer 지표」 절이 그려지는 곳을 `grep -rn 'JenniferReportSection' ui/src --include='*.tsx'`로 열거해 각각에서 본다.
    - S-D: 실제 응답 둘을 파일로 받아 `JenniferPodsSchema`·`JenniferPodSeriesSchema`로 읽는다(화면이 오류 없이 그리면 그것으로 갈음해도 된다 — 어느 쪽으로 했는지 build-log에).
-5. **마무리**(`/finish-slice`): build-log 한 단락, roadmap §B 새 블록(번호는 `grep -n '^### B' docs/roadmap.md`의 마지막 + 1) — 사용자 결정(매번 계산·저장은 뒤로, % 안 B, 목록 안 B + 높이 고정), 확인 대기(US3 문구, spec §10 「B2 설계에서 내가 정한 것」), 후보(계산 결과 저장, 서버 쪽 동시 호출 묶기), §A19 상태 줄, 릴리즈 노트 줄. US3 문구가 정해지면 spec의 US3 또는 R54를 고친다.
+5. **마무리**(`/finish-slice`): build-log 한 단락, roadmap §B 새 블록(번호는 `grep -n '^### B' docs/roadmap.md`의 마지막 + 1) — 사용자 결정(매번 계산·저장은 뒤로, % 안 B, 목록 안 B + 높이 고정, US3 「바꾸기」), 확인 대기(spec §10 「B2 설계에서 내가 정한 것」), 후보(계산 결과 저장, 서버 쪽 동시 호출 묶기), §A19 상태 줄, 릴리즈 노트 줄.
 
 ## 사실 주장과 그 명령
 
