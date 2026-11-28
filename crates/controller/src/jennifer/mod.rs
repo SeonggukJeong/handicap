@@ -1,6 +1,7 @@
 pub mod client;
 pub mod collector;
 pub mod config;
+pub mod pods;
 pub mod read;
 
 /// `run_jennifer.note`에 쓰는 고정 문구(spec R17·R20·R21·R22·R27).

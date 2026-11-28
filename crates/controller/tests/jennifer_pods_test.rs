@@ -1,0 +1,304 @@
+use handicap_controller::jennifer::client::gzip;
+use handicap_controller::jennifer::pods::{
+    MAX_POD_NAME_BYTES, MAX_PODS, PodStat, PodSummary, PodSummaryBuilder, spark_bucket_of,
+    spark_buckets,
+};
+use handicap_controller::store::jennifer::SampleRow;
+
+fn body(items: &[(&str, &str)]) -> Vec<u8> {
+    let parts: Vec<String> = items
+        .iter()
+        .map(|(name, rest)| {
+            if rest.is_empty() {
+                format!(r#"{{"instanceName":"{name}"}}"#)
+            } else {
+                format!(r#"{{"instanceName":"{name}",{rest}}}"#)
+            }
+        })
+        .collect();
+    gzip(format!(r#"{{"result":[{}]}}"#, parts.join(",")).as_bytes())
+}
+
+fn row(seq: i64, recv_ms: i64, ok: bool, body_gz: Option<Vec<u8>>) -> SampleRow {
+    SampleRow {
+        seq,
+        sent_ms: recv_ms - 100,
+        recv_ms,
+        ok,
+        body_gz,
+    }
+}
+
+fn run(t0: i64, end_ms: i64, poll: u32, rows: Vec<SampleRow>) -> PodSummary {
+    let mut b = PodSummaryBuilder::new(t0, end_ms, poll);
+    for r in rows {
+        b.push(r);
+    }
+    b.finish()
+}
+
+fn fixture_rows() -> Vec<SampleRow> {
+    vec![
+        row(0, 2_000, false, None),
+        row(
+            1,
+            7_000,
+            true,
+            Some(body(&[
+                (
+                    "a",
+                    r#""procCPU":0.10,"heapUsed":100,"procMemory":200,"tps":2"#,
+                ),
+                (
+                    "b",
+                    r#""procCPU":0.30,"heapUsed":90,"procMemory":210,"tps":4"#,
+                ),
+            ])),
+        ),
+        row(
+            2,
+            12_000,
+            true,
+            Some(body(&[
+                (
+                    "a",
+                    r#""procCPU":0.20,"heapUsed":110,"procMemory":220,"tps":4"#,
+                ),
+                ("b", r#""procCPU":0.10,"heapUsed":95,"procMemory":205"#),
+                ("a", r#""procCPU":9.9"#),
+            ])),
+        ),
+        row(
+            3,
+            17_000,
+            true,
+            Some(body(&[
+                (
+                    "a",
+                    r#""procCPU":0.40,"heapUsed":105,"procMemory":230,"tps":6"#,
+                ),
+                (
+                    "c",
+                    r#""procCPU":0.05,"heapUsed":200,"procMemory":60,"tps":1"#,
+                ),
+            ])),
+        ),
+        row(
+            4,
+            22_000,
+            true,
+            Some(body(&[
+                ("a", r#""procCPU":5.0"#),
+                ("d", r#""procCPU":7.0"#),
+            ])),
+        ),
+    ]
+}
+
+fn build_f() -> PodSummary {
+    run(0, 20_000, 5, fixture_rows())
+}
+
+fn names(s: &PodSummary) -> Vec<&str> {
+    s.pods.iter().map(|p| p.name.as_str()).collect()
+}
+
+fn pod<'a>(s: &'a PodSummary, name: &str) -> &'a PodStat {
+    s.pods.iter().find(|p| p.name == name).unwrap()
+}
+
+#[test]
+fn summary_exact_values() {
+    let s = build_f();
+    assert_eq!(s.slots, 5);
+    assert!(!s.truncated);
+    assert_eq!(names(&s), ["a", "b", "c"]);
+    let a = pod(&s, "a");
+    assert_eq!(
+        (a.cpu_max, a.heap_max, a.mem_max),
+        (Some(0.40), Some(110.0), Some(230.0))
+    );
+    assert_eq!(a.cpu_avg, Some((0.10 + 0.20 + 0.40) / 3.0));
+    assert_eq!(a.tps_avg, Some(4.0));
+    assert_eq!(
+        (a.first_ms, a.last_ms, a.appeared, a.gone),
+        (7_000, 17_000, false, false)
+    );
+    assert_eq!(a.cpu_spark, vec![None, Some(0.10), Some(0.20), Some(0.40)]);
+    let b = pod(&s, "b");
+    assert_eq!(b.tps_avg, Some(4.0));
+    assert_eq!(
+        (b.first_ms, b.last_ms, b.appeared, b.gone),
+        (7_000, 12_000, false, true)
+    );
+    assert_eq!(b.cpu_spark, vec![None, Some(0.30), Some(0.10), None]);
+    let c = pod(&s, "c");
+    assert_eq!(
+        (c.first_ms, c.last_ms, c.appeared, c.gone),
+        (17_000, 17_000, true, false)
+    );
+    assert_eq!(s.top.proc_cpu, ["a", "b", "c"]);
+    assert_eq!(s.top.heap_used, ["c", "a", "b"]);
+    assert_eq!(s.top.proc_memory, ["a", "b", "c"]);
+}
+
+#[test]
+fn appeared_uses_first_ok_slot() {
+    let s = build_f();
+    assert!(!pod(&s, "a").appeared);
+    assert!(!pod(&s, "b").appeared);
+    assert!(pod(&s, "c").appeared);
+}
+
+#[test]
+fn top_ties_by_name_and_skips_none() {
+    let s = run(
+        0,
+        10_000,
+        5,
+        vec![row(
+            0,
+            1_000,
+            true,
+            Some(body(&[
+                ("a", r#""procCPU":0.1"#),
+                ("w", r#""procCPU":0.9"#),
+                ("x", r#""procCPU":0.5"#),
+                ("y", r#""procCPU":0.5"#),
+                ("q", r#""heapUsed":1"#),
+            ])),
+        )],
+    );
+    assert_eq!(s.top.proc_cpu, ["w", "x", "y"]);
+    assert_eq!(s.top.heap_used, ["q"]);
+}
+
+#[test]
+fn spark_bucket_math() {
+    assert_eq!(spark_buckets(20_000, 5), 4);
+    assert_eq!(spark_buckets(0, 5), 1);
+    assert_eq!(spark_buckets(3_600_000, 5), 40);
+    assert_eq!(spark_buckets(20_000, 60), 1);
+    assert_eq!(spark_bucket_of(0, 20_000, 4), 0);
+    assert_eq!(spark_bucket_of(20_000, 20_000, 4), 3);
+    assert_eq!(spark_bucket_of(5_000, 20_000, 4), 0);
+    assert_eq!(spark_bucket_of(5_001, 20_000, 4), 1);
+}
+
+#[test]
+fn cap_sets_truncated() {
+    let owned: Vec<String> = (0..=MAX_PODS).map(|i| format!("p{i:05}")).collect();
+    let items: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|n| (n.as_str(), r#""procCPU":0.5"#))
+        .collect();
+    let s = run(0, 10_000, 5, vec![row(0, 1_000, true, Some(body(&items)))]);
+    assert_eq!(s.pods.len(), MAX_PODS);
+    assert!(s.truncated);
+}
+
+#[test]
+fn long_name_sets_truncated() {
+    let long = "x".repeat(MAX_POD_NAME_BYTES + 1);
+    let ok = "y".repeat(MAX_POD_NAME_BYTES);
+    let s = run(
+        0,
+        10_000,
+        5,
+        vec![row(
+            0,
+            1_000,
+            true,
+            Some(body(&[
+                (&long, r#""procCPU":0.5"#),
+                (&ok, r#""procCPU":0.5"#),
+            ])),
+        )],
+    );
+    assert_eq!(s.pods.len(), 1);
+    assert_eq!(s.pods[0].name, ok);
+    assert!(s.truncated);
+}
+
+#[test]
+fn name_with_escape_is_decoded() {
+    let s = run(
+        0,
+        10_000,
+        5,
+        vec![row(
+            0,
+            1_000,
+            true,
+            Some(gzip(
+                br#"{"result":[{"instanceName":"a\"b","procCPU":0.5}]}"#,
+            )),
+        )],
+    );
+    assert_eq!(names(&s), ["a\"b"]);
+}
+
+#[test]
+fn broken_row_is_failed_slot() {
+    let s = run(
+        0,
+        20_000,
+        5,
+        vec![
+            row(0, 2_000, true, Some(b"not gzip".to_vec())),
+            row(
+                1,
+                7_000,
+                true,
+                Some(gzip(
+                    br#"{"result":[{"instanceName":"z","procCPU":0.9}]} x"#,
+                )),
+            ),
+            row(2, 12_000, true, Some(body(&[("a", r#""procCPU":0.5"#)]))),
+            row(
+                3,
+                17_000,
+                true,
+                Some(body(&[
+                    ("a", r#""procCPU":0.5"#),
+                    ("b", r#""procCPU":0.5"#),
+                ])),
+            ),
+        ],
+    );
+    assert_eq!(s.slots, 4);
+    assert_eq!(names(&s), ["a", "b"]);
+    assert!(!pod(&s, "a").appeared);
+    assert!(pod(&s, "b").appeared);
+}
+
+#[test]
+fn out_of_range_only_pod_does_not_take_a_place() {
+    let owned: Vec<String> = (0..MAX_PODS).map(|i| format!("p{i:05}")).collect();
+    let items: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|n| (n.as_str(), r#""procCPU":0.5"#))
+        .collect();
+    let s = run(
+        0,
+        10_000,
+        5,
+        vec![
+            row(0, 20_000, true, Some(body(&items))),
+            row(1, 1_000, true, Some(body(&[("only", r#""procCPU":0.5"#)]))),
+        ],
+    );
+    assert_eq!(names(&s), ["only"]);
+    assert!(!s.truncated);
+}
+
+#[test]
+fn empty_rows() {
+    let s = run(0, 10_000, 5, vec![]);
+    assert_eq!(s.slots, 0);
+    assert!(s.pods.is_empty());
+    assert!(s.top.proc_cpu.is_empty());
+    assert!(s.top.heap_used.is_empty());
+    assert!(s.top.proc_memory.is_empty());
+    assert!(!s.truncated);
+}

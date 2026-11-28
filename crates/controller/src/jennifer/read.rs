@@ -52,7 +52,7 @@ struct PodItem {
 }
 
 /// 항목의 키. 글자를 만들지 않고 `visit_str`/`visit_bytes`로 바로 가른다.
-enum Field {
+pub(super) enum Field {
     InstanceName,
     Tps,
     ConcurrentUser,
@@ -98,18 +98,18 @@ impl<'de> serde::Deserialize<'de> for Field {
 }
 
 /// 배열·객체 값을 `IgnoredAny`로 끝까지 읽어 버린다(값을 만들지 않는다).
-fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+pub(super) fn skip_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
     while seq.next_element::<IgnoredAny>()?.is_some() {}
     Ok(())
 }
 
-fn skip_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+pub(super) fn skip_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
     while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
     Ok(())
 }
 
 /// JSON 숫자이고 유한하면 `Some`. 다른 값(글자·참거짓·null·배열·객체)은 건너뛰고 `None`.
-struct Number(Option<f64>);
+pub(super) struct Number(pub(super) Option<f64>);
 
 impl<'de> Deserialize<'de> for Number {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -412,7 +412,7 @@ impl<'de> Visitor<'de> for SlotSeed {
 }
 
 /// 맨 위 객체의 키. 글자를 만들지 않고 가른다.
-enum TopKey {
+pub(super) enum TopKey {
     Result,
     Other,
 }
