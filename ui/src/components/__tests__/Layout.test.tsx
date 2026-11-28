@@ -99,7 +99,7 @@ describe("Layout 메뉴 묶음 (사용자 요청 2026-11-20)", () => {
       "스케줄",
       "모니터",
       "워커",
-      "운영 상한",
+      "설정",
     ]);
   });
 
@@ -113,7 +113,7 @@ describe("Layout 메뉴 묶음 (사용자 요청 2026-11-20)", () => {
     ]);
     expect(navLinkNames(groups[0])).toEqual(["시나리오", "스텝 템플릿", "데이터셋", "환경"]);
     expect(navLinkNames(groups[1])).toEqual(["스케줄", "모니터"]);
-    expect(navLinkNames(groups[2])).toEqual(["워커", "운영 상한"]);
+    expect(navLinkNames(groups[2])).toEqual(["워커", "설정"]);
   });
 
   it("묶음 사이에만 구분선이 하나씩 있다 (묶음 안에는 없다)", () => {
@@ -145,7 +145,7 @@ describe("Layout 메뉴 묶음 (사용자 요청 2026-11-20)", () => {
     const ops = within(screen.getByRole("navigation")).getByRole("group", {
       name: "부하기·설정",
     });
-    expect(navLinkNames(ops)).toEqual(["워커", "운영 상한", "모드 전환", "서버 · 부하기 2대"]);
+    expect(navLinkNames(ops)).toEqual(["워커", "설정", "모드 전환", "서버 · 부하기 2대"]);
   });
 });
 

@@ -307,6 +307,18 @@ export const SteadyConfigSchema = z
   .strict();
 export type SteadyConfig = z.infer<typeof SteadyConfigSchema>;
 
+export const JenniferTargetSchema = z
+  .object({
+    connection_id: z.number().int(),
+    mode: z.enum(["all", "selected"]),
+    domain_ids: z.array(z.number().int()).optional(),
+  })
+  .strict();
+export const JenniferRunConfigSchema = z
+  .object({ targets: z.array(JenniferTargetSchema) })
+  .strict();
+export type JenniferRunConfig = z.infer<typeof JenniferRunConfigSchema>;
+
 export const ProfileSchema = z.object({
   vus: z.number().int().nonnegative(),
   ramp_up_seconds: z.number().int().nonnegative().default(0),
@@ -351,6 +363,8 @@ export const ProfileSchema = z.object({
   stair: StairConfigSchema.optional(),
   // 상승·버림이 있는 고정 부하. 서버 skip_serializing_if → absent → .optional()
   steady: SteadyConfigSchema.optional(),
+  // Jennifer 지표 수집 설정. 서버 skip_serializing_if → absent → .optional()
+  jennifer: JenniferRunConfigSchema.optional(),
 });
 export type Profile = z.infer<typeof ProfileSchema>;
 

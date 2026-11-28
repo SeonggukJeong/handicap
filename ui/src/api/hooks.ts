@@ -36,6 +36,12 @@ import {
   type StepTemplateInput,
 } from "./stepTemplates";
 import { deleteSetting, getSettings, putSetting } from "./settings";
+import {
+  deleteJenniferConnection,
+  getJenniferConnection,
+  getJenniferDomains,
+  putJenniferConnection,
+} from "./jennifer";
 import { listPoolWorkers, patchPoolWorker, excludePoolWorker } from "./pool";
 import type { Profile, ReportSampleName, RunStatus } from "./schemas";
 import { markRunCreated } from "../onboarding/state";
@@ -63,6 +69,8 @@ export const queryKeys = {
   stepTemplate: (id: string) => ["step-templates", id] as const,
   settings: () => ["settings"] as const,
   poolWorkers: () => ["pool", "workers"] as const,
+  jenniferConnection: () => ["jennifer", "connection"] as const,
+  jenniferDomains: () => ["jennifer", "domains"] as const,
   version: () => ["version"] as const,
 };
 
@@ -520,6 +528,36 @@ export function usePutSetting() {
   return useMutation({
     mutationFn: ({ key, value }: { key: string; value: number }) => putSetting(key, value),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.settings() }),
+  });
+}
+
+export function useJenniferConnection() {
+  return useQuery({ queryKey: queryKeys.jenniferConnection(), queryFn: getJenniferConnection });
+}
+
+export function usePutJenniferConnection() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: putJenniferConnection,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["jennifer"] }),
+  });
+}
+
+export function useDeleteJenniferConnection() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: deleteJenniferConnection,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["jennifer"] }),
+  });
+}
+
+export function useJenniferDomains(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.jenniferDomains(),
+    queryFn: getJenniferDomains,
+    enabled,
+    retry: false,
+    staleTime: 0,
   });
 }
 
