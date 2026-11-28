@@ -209,6 +209,97 @@ pub fn tps_sum(d: &DomainSeries) -> Vec<(usize, f64)> {
     out
 }
 
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Elapsed {
+    pub min: i64,
+    pub median: i64,
+    pub max: i64,
+}
+
+/// 성공한 요청의 `recv − sent`. 비었으면 None. 중앙 = 정렬한 뒤 `(n − 1) / 2`번째(짝수면 가운데 둘 중 작은 값).
+pub fn elapsed(sent_recv_ok: &[(i64, i64)]) -> Option<Elapsed> {
+    let mut v: Vec<i64> = sent_recv_ok.iter().map(|(s, r)| r - s).collect();
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_unstable();
+    Some(Elapsed {
+        min: v[0],
+        median: v[(v.len() - 1) / 2],
+        max: v[v.len() - 1],
+    })
+}
+
+/// 수집이 아직 이어지는 중인가. `run_ended_at`은 runs.ended_at(ms).
+/// 끝난 run은 `2 × poll_seconds + 10`초 동안만 이어지는 것으로 본다.
+pub fn collecting(
+    jennifer_ended_ms: Option<i64>,
+    run_terminal: bool,
+    run_ended_at: Option<i64>,
+    poll_seconds: u32,
+    now_ms: i64,
+) -> bool {
+    if jennifer_ended_ms.is_some() {
+        return false;
+    }
+    if !run_terminal {
+        return true;
+    }
+    match run_ended_at {
+        Some(end) => now_ms - end < (2 * i64::from(poll_seconds) + 10) * 1000,
+        None => false,
+    }
+}
+
+pub const LAG_MAX_SECONDS: u32 = 30;
+pub const LAG_MIN_POINTS: usize = 12;
+pub const LAG_MIN_CORRELATION: f64 = 0.5;
+
+/// `load` = (run 시작 기준 초, 그 초의 요청 수), `jennifer` = (run 시작 기준 초, 그 도메인 tps 합).
+/// `h(s)` = 초 `s−4 … s`의 요청 수 합 ÷ 5. `L = 0..=LAG_MAX_SECONDS`마다 `(v_k, h(t_k − L))`의
+/// 피어슨 상관이 가장 큰 `L`(같으면 작은 `L`). 점이 모자라거나 분산이 0이거나 상관이 낮으면 None.
+pub fn lag_seconds(load: &[(i64, i64)], jennifer: &[(i64, f64)]) -> Option<u32> {
+    if jennifer.len() < LAG_MIN_POINTS {
+        return None;
+    }
+    let first = jennifer[0].1;
+    if jennifer.iter().all(|&(_, v)| v == first) {
+        return None;
+    }
+    let per_second: HashMap<i64, i64> = load.iter().copied().collect();
+    let h = |s: i64| -> f64 {
+        let sum: i64 = (s - 4..=s).filter_map(|x| per_second.get(&x)).sum();
+        sum as f64 / 5.0
+    };
+    let n = jennifer.len() as f64;
+    let mean_v = jennifer.iter().map(|&(_, v)| v).sum::<f64>() / n;
+    let var_v: f64 = jennifer.iter().map(|&(_, v)| (v - mean_v).powi(2)).sum();
+
+    let mut best: Option<(u32, f64)> = None;
+    for lag in 0..=LAG_MAX_SECONDS {
+        let hs: Vec<f64> = jennifer
+            .iter()
+            .map(|&(t, _)| h(t - i64::from(lag)))
+            .collect();
+        if hs.iter().all(|&x| x == hs[0]) {
+            continue;
+        }
+        let mean_h = hs.iter().sum::<f64>() / n;
+        let var_h: f64 = hs.iter().map(|&x| (x - mean_h).powi(2)).sum();
+        let cov: f64 = jennifer
+            .iter()
+            .zip(&hs)
+            .map(|(&(_, v), &x)| (v - mean_v) * (x - mean_h))
+            .sum();
+        let r = cov / (var_v * var_h).sqrt();
+        if best.is_none_or(|(_, b)| r > b) {
+            best = Some((lag, r));
+        }
+    }
+    best.filter(|&(_, r)| r >= LAG_MIN_CORRELATION)
+        .map(|(lag, _)| lag)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,5 +520,98 @@ mod tests {
     #[test]
     fn tps_sum_skips_failed() {
         assert_eq!(tps_sum(&sample_series()), vec![(0, 3.5), (2, 4.25)]);
+    }
+
+    #[test]
+    fn elapsed_even_takes_lower_middle() {
+        let e = elapsed(&[(0, 1500), (0, 1237), (0, 1855), (0, 1600)]).unwrap();
+        assert_eq!(
+            e,
+            Elapsed {
+                min: 1237,
+                median: 1500,
+                max: 1855
+            }
+        );
+        assert_eq!(elapsed(&[]), None);
+        assert_eq!(
+            elapsed(&[(10, 30)]),
+            Some(Elapsed {
+                min: 20,
+                median: 20,
+                max: 20
+            })
+        );
+    }
+
+    #[test]
+    fn collecting_cases() {
+        assert!(!collecting(Some(1), false, None, 5, 0));
+        assert!(collecting(None, false, None, 5, 0));
+        assert!(collecting(None, true, Some(1_000_000), 5, 1_019_999));
+        assert!(!collecting(None, true, Some(1_000_000), 5, 1_020_000));
+        assert!(!collecting(None, true, None, 5, 0));
+    }
+
+    fn step_load() -> Vec<(i64, i64)> {
+        (0..=119).map(|s| (s, 100 * (s / 40 + 1))).collect()
+    }
+
+    fn h(load: &[(i64, i64)], s: i64) -> f64 {
+        let sum: i64 = load
+            .iter()
+            .filter(|(t, _)| *t >= s - 4 && *t <= s)
+            .map(|(_, n)| n)
+            .sum();
+        sum as f64 / 5.0
+    }
+
+    fn jennifer_times() -> Vec<i64> {
+        (0..22).map(|i| 10 + 5 * i).collect()
+    }
+
+    #[test]
+    fn lag_recovers_known_shift() {
+        let load = step_load();
+        let jen: Vec<(i64, f64)> = jennifer_times()
+            .into_iter()
+            .map(|t| (t, h(&load, t - 7)))
+            .collect();
+        assert_eq!(lag_seconds(&load, &jen), Some(7));
+    }
+
+    #[test]
+    fn lag_zero_when_aligned() {
+        let load = step_load();
+        let jen: Vec<(i64, f64)> = jennifer_times()
+            .into_iter()
+            .map(|t| (t, h(&load, t)))
+            .collect();
+        assert_eq!(lag_seconds(&load, &jen), Some(0));
+    }
+
+    #[test]
+    fn lag_none_cases() {
+        let load = step_load();
+        let few: Vec<(i64, f64)> = jennifer_times()
+            .into_iter()
+            .take(11)
+            .map(|t| (t, h(&load, t)))
+            .collect();
+        assert_eq!(lag_seconds(&load, &few), None);
+
+        let flat: Vec<(i64, f64)> = jennifer_times().into_iter().map(|t| (t, 0.1)).collect();
+        assert_eq!(lag_seconds(&load, &flat), None);
+
+        let const_load: Vec<(i64, i64)> = (0..=119).map(|s| (s, 100)).collect();
+        let varied: Vec<(i64, f64)> = (0..22).map(|i| (40 + 5 * i, i as f64)).collect();
+        assert_eq!(lag_seconds(&const_load, &varied), None);
+
+        let alternating: Vec<(i64, f64)> = jennifer_times()
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| (t, if i % 2 == 0 { 1.0 } else { -1.0 }))
+            .collect();
+        assert_eq!(lag_seconds(&load, &alternating), None);
     }
 }
