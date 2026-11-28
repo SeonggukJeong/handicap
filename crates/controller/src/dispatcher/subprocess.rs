@@ -105,6 +105,10 @@ impl WorkerDispatcher for SubprocessDispatcher {
         // Nothing to clean up explicitly.
         Ok(())
     }
+
+    fn workers_local(&self) -> bool {
+        true
+    }
 }
 
 /// worker spawn 인자열을 만든다: [leading…] ++ --controller URL --run-id ID --worker-id WID.
@@ -142,6 +146,16 @@ mod tests {
                 "w1"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn only_subprocess_workers_are_local() {
+        use crate::dispatcher::{NoopDispatcher, WorkerDispatcher};
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let addr: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let sub = super::SubprocessDispatcher::new("/usr/bin/true".into(), addr, db);
+        assert!(sub.workers_local());
+        assert!(!NoopDispatcher.workers_local());
     }
 
     #[test]

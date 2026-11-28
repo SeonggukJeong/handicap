@@ -23,6 +23,12 @@ pub trait WorkerDispatcher: Send + Sync {
     /// the run. MUST be idempotent — the controller calls `cleanup` from
     /// multiple paths (run completion, abort, controller restart).
     async fn cleanup(&self, run_id: &str) -> anyhow::Result<()>;
+
+    /// 부하기가 컨트롤러와 같은 PC에서 뜨는가(subprocess). Jennifer 수집 기록의
+    /// `workers_local`이 쓴다(spec R19).
+    fn workers_local(&self) -> bool {
+        false
+    }
 }
 
 /// Shared handle held by `AppState`.

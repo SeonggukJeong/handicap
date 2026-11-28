@@ -21,7 +21,7 @@ impl std::fmt::Debug for ConnectionRow {
         f.debug_struct("ConnectionRow")
             .field("id", &self.id)
             .field("name", &self.name)
-            .field("base_url", &self.base_url)
+            .field("base_url", &"***")
             .field("token", &"***")
             .field("node_cores", &self.node_cores)
             .field("poll_seconds", &self.poll_seconds)
@@ -317,6 +317,15 @@ pub async fn insert_sample(db: &Db, s: &SampleInsert<'_>) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// 지워진 run에 늦게 쓰인 표본을 치운다(시나리오 삭제 연쇄가 지난 뒤 끝난 요청의 행).
+pub async fn delete_samples(db: &Db, run_id: &str) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM run_jennifer_samples WHERE run_id = ?")
+        .bind(run_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn count_samples(db: &Db, run_id: &str) -> sqlx::Result<i64> {
     sqlx::query_scalar("SELECT COUNT(*) FROM run_jennifer_samples WHERE run_id = ?")
         .bind(run_id)
@@ -456,6 +465,7 @@ mod tests {
             .unwrap();
         let s = format!("{row:?}");
         assert!(!s.contains("tok-test-1"), "{s}");
+        assert!(!s.contains("j1.test"), "{s}");
         assert!(s.contains("***"), "{s}");
     }
 
@@ -507,6 +517,29 @@ mod tests {
         insert_sample(&db, &bad).await.unwrap();
         assert_eq!(count_samples(&db, "R1").await.unwrap(), 2);
         assert_eq!(count_samples(&db, "R2").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn delete_samples_removes_only_that_run() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let a = SampleInsert {
+            run_id: "R1",
+            connection_id: 1,
+            domain_id: 10000,
+            seq: 0,
+            sent_ms: 1,
+            recv_ms: 2,
+            ok: false,
+            error_kind: Some("timeout"),
+            http_status: None,
+            body_gz: None,
+        };
+        let b = SampleInsert { run_id: "R2", ..a };
+        insert_sample(&db, &a).await.unwrap();
+        insert_sample(&db, &b).await.unwrap();
+        delete_samples(&db, "R1").await.unwrap();
+        assert_eq!(count_samples(&db, "R1").await.unwrap(), 0);
+        assert_eq!(count_samples(&db, "R2").await.unwrap(), 1);
     }
 
     #[tokio::test]

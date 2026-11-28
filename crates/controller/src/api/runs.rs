@@ -826,6 +826,19 @@ pub(crate) async fn spawn_run(
         label,
     )
     .await?;
+    if let Some(cfg) = &profile.jennifer {
+        crate::jennifer::collector::start(crate::jennifer::collector::StartArgs {
+            db: state.db.clone(),
+            run_id: row.id.clone(),
+            config: cfg.clone(),
+            workers_local: state.dispatcher.workers_local() && !state.coord.is_pool_mode(),
+            lifetime_cap: crate::jennifer::collector::lifetime_cap(
+                profile,
+                state.settings.run_startup_grace_seconds(),
+                state.settings.run_backstop_grace_seconds(),
+            ),
+        });
+    }
 
     // Resolve each binding for the workers (spec §4/§7): proto policy, a
     // deterministic seed folded from the run id, and the sliced row count.
@@ -3747,6 +3760,71 @@ steps:
             None,
         )
         .await
+    }
+
+    fn jennifer_profile() -> Profile {
+        let mut p = plain_profile(1);
+        p.jennifer = Some(crate::jennifer::config::JenniferRunConfig {
+            targets: vec![crate::jennifer::config::JenniferTarget {
+                connection_id: 1,
+                mode: crate::jennifer::config::TargetMode::All,
+                domain_ids: vec![],
+            }],
+        });
+        p
+    }
+
+    #[tokio::test]
+    async fn spawn_run_starts_collector_when_profile_has_jennifer() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let scenario = plain_scenario(&db).await;
+        let (state, _) = state_with_counting(db.clone(), 100).await;
+        let row = super::spawn_run(
+            &state,
+            &scenario,
+            &jennifer_profile(),
+            vec![],
+            &std::collections::HashMap::new(),
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let got = loop {
+            if let Some(r) = crate::store::jennifer::get_run(&db, &row.id).await.unwrap() {
+                break r;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "200ms 안에 run_jennifer 행이 없다"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        assert_eq!(
+            got.note.as_deref(),
+            Some(crate::jennifer::NOTE_NO_CONNECTION)
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_run_without_jennifer_writes_no_row() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let scenario = plain_scenario(&db).await;
+        let (state, _) = state_with_counting(db.clone(), 100).await;
+        let row = call_spawn_run(&state, &scenario, 1, false).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            crate::store::jennifer::get_run(&db, &row.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_jennifer")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[tokio::test]

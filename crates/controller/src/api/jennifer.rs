@@ -15,7 +15,7 @@ use crate::jennifer::config::{Baseline, Baselines};
 use crate::store::jennifer::{self as store_jennifer, ConnectionRow, TokenRequired};
 use crate::store::now_ms;
 
-const POLL_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=60;
+pub(crate) const POLL_SECONDS_RANGE: std::ops::RangeInclusive<u32> = 5..=60;
 const NODE_CORES_RANGE: std::ops::RangeInclusive<u32> = 1..=1024;
 const TOKEN_REQUIRED_MESSAGE: &str = "처음 등록하거나 주소를 바꿀 때는 토큰을 함께 보내야 합니다";
 const BASELINE_RANGE: std::ops::RangeInclusive<u32> = 1..=10_000_000;
