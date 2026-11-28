@@ -441,7 +441,7 @@ async fn corrupt_row_is_failed_slot() {
         Some(&pod_body("a", 0.5)),
     )
     .await;
-    sample(&db, &id, 1, (T0 + 6000, T0 + 7000), Some(b"junk")).await;
+    sample(&db, &id, 1, (T0 + 6000, T0 + 11_000), Some(b"junk")).await;
     sample(
         &db,
         &id,
@@ -457,6 +457,33 @@ async fn corrupt_row_is_failed_slot() {
     assert_eq!(d["metrics"]["tps"]["sum"], json!([0.5, null, 0.7]));
     assert_eq!(v["timing"]["failed"], json!(1));
     assert_eq!(v["timing"]["polls"], json!(3));
+    assert_eq!(
+        v["timing"]["elapsed_ms"],
+        json!({"min": 1000, "median": 1000, "max": 1000})
+    );
+}
+
+#[tokio::test]
+async fn finished_run_past_grace_is_not_collecting() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = make_run(&db, json!({})).await;
+    finish_run_row(&db, &id, T0, store::now_ms() - 60_000).await;
+    js::insert_run(&db, &id, Some(&snapshot_json(true)), T0, None, None)
+        .await
+        .unwrap();
+    let app = make_app(db);
+    let (_, v, _) = get_json(&app, &id).await;
+    assert_eq!(v["collecting"], json!(false));
+}
+
+#[tokio::test]
+async fn timing_skipped_comes_from_record() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = started_run(&db, Some(T0 + 20_000), true).await;
+    js::add_skipped(&db, &id, 2).await.unwrap();
+    let app = make_app(db);
+    let (_, v, _) = get_json(&app, &id).await;
+    assert_eq!(v["timing"]["skipped"], json!(2));
 }
 
 #[tokio::test]

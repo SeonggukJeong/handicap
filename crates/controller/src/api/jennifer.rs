@@ -268,8 +268,10 @@ pub async fn run_metrics(
             domains: Vec::new(),
         }));
     };
-    let snapshot: StoredSnapshot = serde_json::from_str(snapshot_json)
-        .map_err(|_| internal("저장된 Jennifer 수집 설정을 읽지 못했습니다"))?;
+    let snapshot: StoredSnapshot = serde_json::from_str(snapshot_json).map_err(|e| {
+        tracing::warn!(run_id = %id, error = %e, "stored jennifer snapshot unreadable");
+        internal("저장된 Jennifer 수집 설정을 읽지 못했습니다")
+    })?;
     let terminal = matches!(
         run.status,
         RunStatus::Completed | RunStatus::Failed | RunStatus::Aborted
@@ -311,12 +313,20 @@ pub async fn run_metrics(
 
     let load_rows = store_metrics::requests_by_second(db, &id).await?;
     let load = LoadOut {
-        t_ms: load_rows.iter().map(|(ts, _)| ts * 1000 - t0).collect(),
+        t_ms: load_rows
+            .iter()
+            .map(|(ts, _)| ts.saturating_mul(1000).saturating_sub(t0))
+            .collect(),
         rps: load_rows.iter().map(|(_, n)| *n).collect(),
     };
     let load_secs: Vec<(i64, i64)> = load_rows
         .iter()
-        .map(|(ts, n)| ((ts * 1000 - t0).div_euclid(1000), *n))
+        .map(|(ts, n)| {
+            (
+                ts.saturating_mul(1000).saturating_sub(t0).div_euclid(1000),
+                *n,
+            )
+        })
         .collect();
 
     let mut stair_bounds_ms = Vec::new();
@@ -325,7 +335,11 @@ pub async fn run_metrics(
         if let Some(first) = starts.iter().map(|s| s.started_at_ms).min() {
             let step_ms = i64::from(stair.ramp_seconds + stair.hold_seconds) * 1000;
             stair_bounds_ms = (0..stair.targets.len())
-                .map(|i| first - t0 + i as i64 * step_ms)
+                .map(|i| {
+                    first
+                        .saturating_sub(t0)
+                        .saturating_add((i as i64).saturating_mul(step_ms))
+                })
                 .collect();
         }
     }
@@ -358,19 +372,22 @@ pub async fn run_metrics(
                         break;
                     }
                 }
-                Err(_) => {
+                Err(e) => {
+                    tracing::warn!(run_id = %id, error = %e, "jennifer sample stream failed");
                     read_failed = true;
                     break;
                 }
             }
         }
+        // 수신 쪽 `blocking_recv`는 송신자가 모두 drop돼야 끝난다.
         drop(tx);
         if read_failed {
             return Err(internal("Jennifer 표본을 읽지 못했습니다"));
         }
-        let series = handle
-            .await
-            .map_err(|_| internal("Jennifer 표본 계산이 중단되었습니다"))?;
+        let series = handle.await.map_err(|e| {
+            tracing::warn!(run_id = %id, error = %e, "jennifer sample task failed");
+            internal("Jennifer 표본 계산이 중단되었습니다")
+        })?;
 
         polls += series.ok.len();
         failed += series.ok.iter().filter(|ok| !**ok).count();
@@ -394,7 +411,7 @@ pub async fn run_metrics(
     }
 
     let end_ms = match run.ended_at {
-        Some(ended) => ended - t0,
+        Some(ended) => ended.saturating_sub(t0),
         None => latest_t_ms.max(0),
     };
     Ok(Json(RunJennifer {
