@@ -32,7 +32,8 @@ type Props = {
 
 const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 
-// 목업 2026-11-28-jennifer-report-b2.html의 표 CSS. 호버·선택·포커스는 인라인으로 못 쓰는 의사 클래스라 한 번만 깐다.
+// 목업 2026-11-28-jennifer-report-b2.html의 표 CSS. 호버·선택·포커스는 인라인으로 못 쓰는 의사 클래스라 클래스로 쓴다.
+// 이 규칙은 `PodListStyle`이 낸다 — PodList는 내지 않으므로 표를 그리는 쪽(절)이 한 번 둔다.
 const CSS = `
 .jpl-tbl{overflow:auto;max-height:340px;border:1px solid ${C.line};border-radius:6px;margin-top:8px}
 .jpl-tbl table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
@@ -51,6 +52,10 @@ const CSS = `
 .jpl-tbl td.jpl-emptytd{text-align:left;color:${C.muted}}
 .jpl-tbl:focus-visible,.jpl-tbl th:focus-visible,.jpl-tbl tr:focus-visible,.jpl-find:focus-visible,.jpl-more:focus-visible{outline:2px solid ${C.accent};outline-offset:2px}
 `;
+
+export function PodListStyle(): JSX.Element {
+  return <style>{CSS}</style>;
+}
 
 const S = {
   row: { display: "flex", flexWrap: "wrap", gap: "8px 16px", alignItems: "center", marginTop: 8 },
@@ -201,7 +206,9 @@ export function PodList(p: Props): JSX.Element {
   const [count, setCount] = useState(POD_PAGE);
   const { factor, milli } = cpuScale(nodeCores);
 
-  const rows = useMemo(() => filterPods(sortPods(pods, sort), query), [pods, sort, query]);
+  // 칸에는 친 글자 그대로 두고, 거르고 「찾는 중인가」를 정할 때만 앞뒤 빈칸을 뺀다.
+  const needle = query.trim();
+  const rows = useMemo(() => filterPods(sortPods(pods, sort), needle), [pods, sort, needle]);
   const top = useMemo(() => sparkTop(pods), [pods]);
   const slots = useMemo(() => new Map(p.shown.map((s) => [s.name, s.slot])), [p.shown]);
 
@@ -216,7 +223,6 @@ export function PodList(p: Props): JSX.Element {
 
   return (
     <div>
-      <style>{CSS}</style>
       {p.truncated && (
         <p role="note" style={S.note}>
           {T.podsTruncated}
@@ -232,12 +238,12 @@ export function PodList(p: Props): JSX.Element {
             aria-label={T.podFind}
             value={query}
             onChange={(e) => {
-              setQuery(e.target.value.trim());
+              setQuery(e.target.value);
               setCount(POD_PAGE);
             }}
           />
           <span style={S.lbl}>
-            {query !== "" && T.podFound(N(rows.length))}
+            {needle !== "" && T.podFound(N(rows.length))}
             {T.podShowing(N(rows.length), N(view.length))}
           </span>
         </div>

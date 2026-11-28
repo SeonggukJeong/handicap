@@ -240,4 +240,20 @@ describe("PodList", () => {
     ).toBeInTheDocument();
     expect(document.querySelector("table")!.parentElement).toHaveAttribute("tabindex", "0");
   });
+
+  it("찾기 칸은 친 글자를 그대로 두고, 거를 때만 앞뒤 빈칸을 뺀다", async () => {
+    const user = userEvent.setup();
+    setup({ pods: many(60) });
+    const input = screen.getByRole("searchbox");
+    await user.type(input, "a b");
+    expect(input).toHaveValue("a b");
+    await user.clear(input);
+    await user.type(input, "  pod-005");
+    expect(input).toHaveValue("  pod-005");
+    expect(screen.getByText("10개 찾음 · 10개 가운데 10개 보는 중")).toBeInTheDocument();
+    await user.clear(input);
+    await user.type(input, "  ");
+    expect(input).toHaveValue("  ");
+    expect(screen.getByText("60개 가운데 50개 보는 중")).toBeInTheDocument();
+  });
 });

@@ -1,11 +1,23 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import type { Baseline, JenniferDomainSeries } from "../../../../api/jennifer";
+import {
+  getRunJenniferPods,
+  postRunJenniferPodSeries,
+  type Baseline,
+  type JenniferDomainSeries,
+} from "../../../../api/jennifer";
 import { ko } from "../../../../i18n/ko";
 import * as podCalc from "../../../../jennifer/report/podCalc";
 import { DomainCard } from "../DomainCard";
 import { C } from "../tokens";
+
+vi.mock("../../../../api/jennifer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../api/jennifer")>()),
+  getRunJenniferPods: vi.fn(),
+  postRunJenniferPodSeries: vi.fn(),
+}));
 
 vi.mock("../../../../jennifer/report/podCalc", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../../jennifer/report/podCalc")>();
@@ -16,7 +28,15 @@ const T = ko.jennifer.report;
 
 let rectSpy: MockInstance<() => DOMRect>;
 
+const client = new QueryClient();
+
 beforeEach(() => {
+  vi.mocked(getRunJenniferPods)
+    .mockReset()
+    .mockImplementation(() => new Promise(() => {}));
+  vi.mocked(postRunJenniferPodSeries)
+    .mockReset()
+    .mockImplementation(() => new Promise(() => {}));
   rectSpy = vi.spyOn(SVGElement.prototype, "getBoundingClientRect");
   rectSpy.mockReturnValue({
     left: 0,
@@ -65,18 +85,24 @@ const setHover = vi.fn();
 
 function ui(over: Partial<ComponentProps<typeof DomainCard>> = {}) {
   return (
-    <DomainCard
-      domain={DOMAIN}
-      nodeCores={null}
-      endMs={10000}
-      stairBoundsMs={STAIRS}
-      metrics={ALL}
-      hover={null}
-      hoverMode="one"
-      setHover={setHover}
-      baseline={undefined}
-      {...over}
-    />
+    <QueryClientProvider client={client}>
+      <DomainCard
+        runId="R1"
+        collecting={false}
+        hot="off"
+        by="cpu"
+        domain={DOMAIN}
+        nodeCores={null}
+        endMs={10000}
+        stairBoundsMs={STAIRS}
+        metrics={ALL}
+        hover={null}
+        hoverMode="one"
+        setHover={setHover}
+        baseline={undefined}
+        {...over}
+      />
+    </QueryClientProvider>
   );
 }
 

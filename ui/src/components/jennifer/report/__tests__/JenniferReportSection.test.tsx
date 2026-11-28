@@ -1,8 +1,22 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render as rtlRender,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { useRunJennifer } from "../../../../api/hooks";
-import type { JenniferDomainSeries, RunJennifer } from "../../../../api/jennifer";
+import {
+  getRunJenniferPods,
+  postRunJenniferPodSeries,
+  type JenniferDomainSeries,
+  type RunJennifer,
+} from "../../../../api/jennifer";
 import { ko } from "../../../../i18n/ko";
 import * as curve from "../../../../jennifer/report/curve";
 import { JenniferReportSection } from "../JenniferReportSection";
@@ -26,6 +40,12 @@ vi.mock("../../../../api/hooks", async (importOriginal) => ({
   useRunJennifer: vi.fn(),
 }));
 
+vi.mock("../../../../api/jennifer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../api/jennifer")>()),
+  getRunJenniferPods: vi.fn(),
+  postRunJenniferPodSeries: vi.fn(),
+}));
+
 vi.mock("../../../../jennifer/report/curve", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../../jennifer/report/curve")>();
   return { ...real, linePath: vi.fn(real.linePath), bandPath: vi.fn(real.bandPath) };
@@ -37,6 +57,11 @@ if (typeof window.PointerEvent === "undefined") {
   (globalThis as unknown as { PointerEvent: unknown }).PointerEvent = PointerEventPolyfill;
 }
 
+function render(ui: ReactElement) {
+  const client = new QueryClient();
+  return rtlRender(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+}
+
 const KEY = "handicap:report:jennifer-view:v1";
 const T = ko.jennifer.report;
 
@@ -44,6 +69,12 @@ let rectSpy: MockInstance<() => DOMRect>;
 
 beforeEach(() => {
   window.localStorage.clear();
+  vi.mocked(getRunJenniferPods)
+    .mockReset()
+    .mockImplementation(() => new Promise(() => {}));
+  vi.mocked(postRunJenniferPodSeries)
+    .mockReset()
+    .mockImplementation(() => new Promise(() => {}));
   rectSpy = vi.spyOn(SVGElement.prototype, "getBoundingClientRect");
   rectSpy.mockReturnValue({
     left: 0,
@@ -614,11 +645,15 @@ describe("JenniferReportSection", () => {
     mockHook(data({ clock_note: true, note: "일부 표본이 비었습니다" }));
     render(<JenniferReportSection runId="R1" />);
     const s = section();
-    for (const g of within(s).getAllByRole("group")) {
+    // 도메인 카드의 pod 목록(`<details>`)도 group 역할이라 단추 묶음만 가린다.
+    const segs = within(s)
+      .getAllByRole("group")
+      .filter((el) => el.tagName !== "DETAILS");
+    for (const g of segs) {
       expect(g.style.flexWrap).toBe("wrap");
       for (const b of within(g).getAllByRole("button")) expect(b.style.whiteSpace).toBe("nowrap");
     }
-    expect(within(s).getAllByRole("group")).toHaveLength(2);
+    expect(segs).toHaveLength(4);
     const c = card("로그인");
     const h4 = within(c).getByRole("heading", { level: 4, name: "로그인" });
     const kpiRow = within(c).getByText(T.kpiTps).parentElement as HTMLElement;
@@ -649,5 +684,88 @@ describe("JenniferReportSection", () => {
     fireEvent.pointerMove(svgs[1], { clientX: 120 });
     fireEvent.pointerMove(svgs[3], { clientX: 250 });
     expect(linePath.mock.calls.length).toBe(before);
+  });
+
+  it("조작 줄에 튀는 pod·기준 단추가 있고 고르면 저장된다", async () => {
+    const user = userEvent.setup();
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    const hot = within(screen.getByRole("group", { name: T.hotLabel }));
+    const by = within(screen.getByRole("group", { name: T.byLabel }));
+    expect(hot.getByRole("button", { name: T.hotModes.top3 })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(by.getByRole("button", { name: T.byModes.cpu })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(T.pickHint)).toBeInTheDocument();
+    await user.click(hot.getByRole("button", { name: T.hotModes.off }));
+    await user.click(by.getByRole("button", { name: T.byModes.heap }));
+    const saved = JSON.parse(window.localStorage.getItem(KEY) ?? "{}");
+    expect(saved.hot).toBe("off");
+    expect(saved.by).toBe("heap");
+    expect(hot.getByRole("button", { name: T.hotModes.off })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("pod 호출은 한 번에 하나만 나간다", async () => {
+    let inflight = 0;
+    let peak = 0;
+    let calls = 0;
+    const track = async <R,>(make: () => R): Promise<R> => {
+      calls++;
+      inflight++;
+      peak = Math.max(peak, inflight);
+      await new Promise((r) => setTimeout(r, 5));
+      inflight--;
+      return make();
+    };
+    vi.mocked(getRunJenniferPods).mockImplementation((_r, d) =>
+      track(() => ({
+        domain_id: d,
+        slots: 1,
+        truncated: false,
+        pods: [],
+        top: { proc_cpu: [`sample-pod-${d}`], heap_used: [], proc_memory: [] },
+      })),
+    );
+    vi.mocked(postRunJenniferPodSeries).mockImplementation((_r, d) =>
+      track(() => ({ domain_id: d, slots: 1, series: {} })),
+    );
+    openPrefs();
+    mockHook(
+      data({
+        domains: [
+          domain({ domain_id: 1001 }),
+          domain({ domain_id: 1002 }),
+          domain({ domain_id: 1003 }),
+        ],
+      }),
+    );
+    render(<JenniferReportSection runId="R1" />);
+    await waitFor(() => expect(calls).toBe(6));
+    await waitFor(() => expect(inflight).toBe(0));
+    expect(peak).toBe(1);
+  });
+
+  it("pod 목록의 표 모양은 카드가 여럿이어도 한 번만 깐다", async () => {
+    openPrefs({ hot: "off" });
+    mockHook(
+      data({
+        domains: [
+          domain({ domain_id: 1001 }),
+          domain({ domain_id: 1002 }),
+          domain({ domain_id: 1003 }),
+        ],
+      }),
+    );
+    render(<JenniferReportSection runId="R1" />);
+    const styles = Array.from(document.querySelectorAll("style")).filter((el) =>
+      el.textContent?.includes(".jpl-tbl"),
+    );
+    expect(screen.getAllByText(T.podList)).toHaveLength(3);
+    expect(styles).toHaveLength(1);
   });
 });

@@ -1,22 +1,36 @@
-import { useMemo, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { useMemo, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import { useRunJenniferPods, useRunJenniferPodSeries } from "../../../api/hooks";
 import type { Baseline, JenniferDomainSeries } from "../../../api/jennifer";
 import { ko } from "../../../i18n/ko";
 import {
   buildDomainView,
   cpuScale,
   METRIC_IDS,
+  scale,
   type MetricId,
 } from "../../../jennifer/report/domainCalc";
 import { fmtAuto, fmtValue } from "../../../jennifer/report/format";
 import { nextHover, type Hover } from "../../../jennifer/report/hover";
-import { baselineRefs, cpuBaselineHidden, pctOfLimit } from "../../../jennifer/report/podCalc";
-import type { HoverMode } from "../../../jennifer/report/viewPrefs";
-import { JenniferChart, type ChartProps } from "./JenniferChart";
-import { C, WRAP } from "./tokens";
+import {
+  baselineRefs,
+  cpuBaselineHidden,
+  pctOfLimit,
+  shownPods,
+  togglePick,
+  type Picked,
+} from "../../../jennifer/report/podCalc";
+import type { HotBy, HotMode, HoverMode } from "../../../jennifer/report/viewPrefs";
+import { JenniferChart, type ChartLine, type ChartProps } from "./JenniferChart";
+import { PodList } from "./PodList";
+import { C, POD_COLORS, WRAP } from "./tokens";
 
 const T = ko.jennifer.report;
 
 type Props = {
+  runId: string;
+  collecting: boolean;
+  hot: HotMode;
+  by: HotBy;
   domain: JenniferDomainSeries;
   nodeCores: number | null;
   endMs: number;
@@ -91,6 +105,55 @@ const S = {
     marginRight: 5,
     verticalAlign: 3,
   },
+  mono: {
+    fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+    fontSize: 11.5,
+  },
+  linkbtn: {
+    font: "inherit",
+    fontSize: 12,
+    background: "none",
+    border: 0,
+    color: C.accent,
+    cursor: "pointer",
+    padding: 0,
+    textDecoration: "underline",
+  },
+  summary: {
+    cursor: "pointer",
+    fontSize: 13,
+    fontWeight: 600,
+    color: C.accent,
+    width: "max-content",
+    maxWidth: "100%",
+  },
+  hint: { fontSize: 12, color: C.muted, margin: "6px 0 0" },
+  note: {
+    border: `1px solid ${C.line}`,
+    borderLeft: `3px solid ${C.warnFg}`,
+    background: C.warnBg,
+    color: C.warnFg,
+    borderRadius: 6,
+    padding: "8px 12px",
+    fontSize: 13,
+    margin: 0,
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "4px 12px",
+    alignItems: "center",
+    ...WRAP,
+  },
+  retry: {
+    font: "inherit",
+    fontSize: 13,
+    background: C.surface,
+    color: C.accent,
+    border: `1px solid ${C.line}`,
+    borderRadius: 6,
+    padding: "3px 10px",
+    cursor: "pointer",
+    whiteSpace: "nowrap",
+  },
   swLn: {
     display: "inline-block",
     width: 10,
@@ -103,11 +166,15 @@ const S = {
 
 type ChartConf = Pick<
   ChartProps,
-  "title" | "unit" | "line" | "band" | "onHover" | "refs" | "pctOf"
+  "title" | "unit" | "line" | "band" | "onHover" | "refs" | "pctOf" | "lines"
 > & {
   id: MetricId;
   chartId: string;
 };
+
+const TOP_KEY = { cpu: "proc_cpu", heap: "heap_used", mem: "proc_memory" } as const;
+const NO_NAMES: string[] = [];
+type PodMetricId = "cpu" | "heap" | "mem" | "rt";
 
 export function DomainCard(p: Props): JSX.Element {
   const { domain: d, nodeCores, setHover, baseline } = p;
@@ -116,6 +183,45 @@ export function DomainCard(p: Props): JSX.Element {
   const pods = d.pod_count.toLocaleString("ko-KR");
   const sub = d.name === null ? T.domainSubNoName(pods) : T.domainSub(d.domain_id, pods);
   const milli = cpuScale(nodeCores).milli;
+
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<Picked[]>([]);
+
+  const podsQ = useRunJenniferPods(p.runId, d.domain_id, {
+    enabled: !p.collecting && (p.hot === "top3" || open),
+    front: open,
+  });
+  const topNames = podsQ.data?.top[TOP_KEY[p.by]] ?? NO_NAMES;
+  const drawn = useMemo(() => shownPods(picked, p.hot, topNames), [picked, p.hot, topNames]);
+  const drawnNames = useMemo(() => drawn.map((x) => x.name).sort(), [drawn]);
+  // 선 호출은 늘 앞줄 — 직접 고르기·기준 바꾸기로 생긴 호출이 줄에 남은 다른 카드의 요약보다 먼저 나간다.
+  const seriesQ = useRunJenniferPodSeries(p.runId, d.domain_id, drawnNames, {
+    enabled: !p.collecting && drawnNames.length >= 1,
+    front: true,
+  });
+  const factor = cpuScale(nodeCores).factor;
+  const podLines = useMemo(() => {
+    const sr = seriesQ.data?.series;
+    if (!sr) return null;
+    const lines: Record<PodMetricId, ChartLine[]> = { cpu: [], heap: [], mem: [], rt: [] };
+    const present: Picked[] = [];
+    for (const dp of drawn) {
+      const l = sr[dp.name];
+      if (!l) continue;
+      present.push(dp);
+      const meta = {
+        label: dp.name,
+        short: dp.name.slice(-5),
+        color: POD_COLORS[dp.slot],
+        width: 1.6,
+      };
+      lines.cpu.push({ ...meta, values: scale(l.proc_cpu, factor) });
+      lines.heap.push({ ...meta, values: l.heap_used });
+      lines.mem.push({ ...meta, values: l.proc_memory });
+      lines.rt.push({ ...meta, values: l.response_time });
+    }
+    return { lines, present };
+  }, [seriesQ.data, drawn, factor]);
 
   const view = useMemo(() => buildDomainView(d, nodeCores, p.endMs), [d, nodeCores, p.endMs]);
 
@@ -160,6 +266,7 @@ export function DomainCard(p: Props): JSX.Element {
             values: m.band.mean,
           },
           band: { label: T.seriesBand, lo: m.band.lo, hi: m.band.hi },
+          lines: podLines?.lines[id as PodMetricId],
           ...(id === "mem"
             ? { refs: baselineRefs(baseline, "mem", milli), pctOf: baseline?.mem_limit_mb }
             : id === "cpu"
@@ -170,7 +277,7 @@ export function DomainCard(p: Props): JSX.Element {
               : {}),
         };
       }),
-    [view, nodeCores, milli, key, setHover, baseline],
+    [view, nodeCores, milli, key, setHover, baseline, podLines],
   );
 
   const shown = charts.filter((c) => p.metrics[c.id]);
@@ -179,6 +286,20 @@ export function DomainCard(p: Props): JSX.Element {
   const cpuRefsHidden = cpuBaselineHidden(baseline, milli);
   const cpuPct = milli ? pctOfLimit(view.peakCpu, baseline?.cpu_limit_m) : null;
   const memPct = pctOfLimit(view.peakMem, baseline?.mem_limit_mb);
+
+  const legendPods = podLines?.present ?? [];
+  const failed = podsQ.isError || seriesQ.isError;
+  const retry = () => {
+    if (podsQ.isError) void podsQ.refetch();
+    if (seriesQ.isError) void seriesQ.refetch();
+  };
+  const podsTotal = podsQ.data?.pods.length;
+  const listTitle =
+    podsTotal === undefined
+      ? T.podList
+      : podsTotal > d.pod_count
+        ? T.podListCountMax(podsTotal.toLocaleString("ko-KR"), pods)
+        : T.podListCount(podsTotal.toLocaleString("ko-KR"));
 
   const cpuText =
     view.peakCpu === null
@@ -234,6 +355,7 @@ export function DomainCard(p: Props): JSX.Element {
               onHover={c.onHover}
               refs={c.refs}
               pctOf={c.pctOf}
+              lines={c.lines}
               showValues={
                 p.hoverMode === "one"
                   ? p.hover?.chartId === c.chartId
@@ -248,7 +370,7 @@ export function DomainCard(p: Props): JSX.Element {
           ))}
         </div>
       )}
-      {(hasBand || hasRefs || cpuRefsHidden) && (
+      {(hasBand || hasRefs || cpuRefsHidden || legendPods.length > 0 || picked.length > 0) && (
         <div style={S.legend}>
           {hasBand && (
             <>
@@ -278,8 +400,53 @@ export function DomainCard(p: Props): JSX.Element {
             </span>
           )}
           {cpuRefsHidden && <span>{T.legendCpuBaselineNeedsCores}</span>}
+          {legendPods.map((x) => (
+            <span key={x.name}>
+              <span aria-hidden="true" style={{ ...S.swLn, background: POD_COLORS[x.slot] }} />
+              <span style={S.mono}>{x.name}</span>
+            </span>
+          ))}
+          {picked.length > 0 && (
+            <button type="button" style={S.linkbtn} onClick={() => setPicked([])}>
+              {T.podClearPicked}
+            </button>
+          )}
         </div>
       )}
+      {failed && (
+        <p role="alert" style={S.note}>
+          <span>{T.podsFailed}</span>
+          <button type="button" style={S.retry} onClick={retry}>
+            {T.podsRetry}
+          </button>
+        </p>
+      )}
+      <details open={open}>
+        <summary
+          style={S.summary}
+          onClick={(e) => {
+            e.preventDefault();
+            setOpen((v) => !v);
+          }}
+        >
+          {listTitle}
+        </summary>
+        {open && podsQ.data && (
+          <>
+            <PodList
+              pods={podsQ.data.pods}
+              truncated={podsQ.data.truncated}
+              shown={drawn}
+              onPick={(name) => setPicked((prev) => togglePick(prev, name))}
+              nodeCores={nodeCores}
+              baseline={baseline}
+            />
+            {podsTotal !== undefined && podsTotal > d.pod_count && (
+              <p style={S.hint}>{T.podCountNote}</p>
+            )}
+          </>
+        )}
+      </details>
     </section>
   );
 }

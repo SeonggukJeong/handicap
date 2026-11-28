@@ -13,18 +13,25 @@ import { ko } from "../../../i18n/ko";
 import { METRIC_IDS, nearestIndexWithin, stageAt } from "../../../jennifer/report/domainCalc";
 import { fmtClock, fmtValue } from "../../../jennifer/report/format";
 import { nextHover, type Hover } from "../../../jennifer/report/hover";
+import { createPodQueue } from "../../../jennifer/report/podQueue";
 import {
   loadPrefs,
   savePrefs,
+  type HotBy,
+  type HotMode,
   type HoverMode,
   type ViewPrefs,
 } from "../../../jennifer/report/viewPrefs";
 import { DomainCard } from "./DomainCard";
 import { JenniferChart, type ChartLine } from "./JenniferChart";
+import { PodListStyle } from "./PodList";
+import { PodQueueContext } from "./podQueueContext";
 import { C, WRAP } from "./tokens";
 
 const T = ko.jennifer.report;
 const HOVER_MODES: HoverMode[] = ["one", "box", "line"];
+const HOT_MODES: HotMode[] = ["off", "top3"];
+const BY_MODES: HotBy[] = ["cpu", "heap", "mem"];
 const LOAD_ID = "load";
 const EMPTY: number[] = [];
 
@@ -137,17 +144,29 @@ export function JenniferReportSection({ runId }: { runId: string }): JSX.Element
       </section>
     );
   }
-  return <Loaded data={d} snapshot={d.snapshot} />;
+  return <Loaded runId={runId} data={d} snapshot={d.snapshot} />;
 }
 
 type Snapshot = NonNullable<RunJennifer["snapshot"]>;
 
-function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): JSX.Element {
+function Loaded({
+  runId,
+  data,
+  snapshot,
+}: {
+  runId: string;
+  data: RunJennifer;
+  snapshot: Snapshot;
+}): JSX.Element {
   const [prefs, setPrefs] = useState<ViewPrefs>(loadPrefs);
   const [hover, setHover] = useState<Hover | null>(null);
   const bodyId = useId();
   const metricsLblId = useId();
   const hoverLblId = useId();
+  const hotLblId = useId();
+  const byLblId = useId();
+  // 모든 카드가 이 줄 하나를 나눠 쓴다 — pod 호출은 한 번에 하나만 나간다.
+  const [podQueue] = useState(() => createPodQueue());
 
   // 불러온 그대로인 동안(처음 마운트)은 저장하지 않는다 — 바뀐 뒤의 값만 쓴다.
   const loaded = useRef(prefs);
@@ -193,170 +212,220 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
   }
 
   return (
-    <section
-      aria-label={T.title}
-      className="mb-6"
-      style={{ "--jn-focus": C.accent } as CSSProperties}
-    >
-      <div style={S.fold}>
-        <h3 style={S.foldH3}>
-          <button
-            type="button"
-            aria-expanded={open}
-            aria-controls={open ? bodyId : undefined}
-            aria-label={T.toggleAria(open)}
-            onClick={() => update((p) => ({ ...p, open: !p.open }))}
-            className={`rounded-[4px] after:absolute after:inset-0 after:content-[''] ${FOCUS}`}
-            style={S.foldBtn}
-          >
-            <span aria-hidden="true">{open ? "▾ " : "▸ "}</span>
-            {T.title}
-          </button>
-        </h3>
-        <span style={S.lbl}>{summary}</span>
-      </div>
-      {open && (
-        <div id={bodyId} style={S.body}>
-          <div style={S.sect}>
-            {timing !== null && (
-              <p style={S.timing}>
-                {T.timingLead}
-                <b style={S.timingB}>{T.pollUnit(n(snapshot.poll_seconds))}</b>
-                {timing.elapsed_ms !== null ? (
-                  <>
-                    {T.elapsedLead}
-                    <b style={S.timingB}>{T.elapsedMs(n(timing.elapsed_ms.median))}</b>
-                    {T.elapsedRange(n(timing.elapsed_ms.min), n(timing.elapsed_ms.max))}
-                  </>
-                ) : (
-                  T.elapsedNone
-                )}
-                {T.failedLead}
-                <b style={S.timingB}>{T.times(n(timing.failed))}</b>
-                {T.skippedLead}
-                <b style={S.timingB}>{T.times(n(timing.skipped))}</b>
-              </p>
-            )}
-            {hasSamples && (
-              <p style={S.timing}>
-                {T.lagHint}
-                {data.clock_note && (
-                  <>
-                    {" "}
-                    <span>{T.clockNote}</span>
-                  </>
-                )}
-              </p>
-            )}
-            {data.note !== null && (
-              <div role="note" style={S.note}>
-                {data.note}
-              </div>
-            )}
-            {data.collecting && (
-              <p role="status" style={S.timing}>
-                {T.collecting}
-              </p>
+    <PodQueueContext.Provider value={podQueue}>
+      <section
+        aria-label={T.title}
+        className="mb-6"
+        style={{ "--jn-focus": C.accent } as CSSProperties}
+      >
+        <div style={S.fold}>
+          <h3 style={S.foldH3}>
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={open ? bodyId : undefined}
+              aria-label={T.toggleAria(open)}
+              onClick={() => update((p) => ({ ...p, open: !p.open }))}
+              className={`rounded-[4px] after:absolute after:inset-0 after:content-[''] ${FOCUS}`}
+              style={S.foldBtn}
+            >
+              <span aria-hidden="true">{open ? "▾ " : "▸ "}</span>
+              {T.title}
+            </button>
+          </h3>
+          <span style={S.lbl}>{summary}</span>
+        </div>
+        {open && (
+          <div id={bodyId} style={S.body}>
+            <PodListStyle />
+            <div style={S.sect}>
+              {timing !== null && (
+                <p style={S.timing}>
+                  {T.timingLead}
+                  <b style={S.timingB}>{T.pollUnit(n(snapshot.poll_seconds))}</b>
+                  {timing.elapsed_ms !== null ? (
+                    <>
+                      {T.elapsedLead}
+                      <b style={S.timingB}>{T.elapsedMs(n(timing.elapsed_ms.median))}</b>
+                      {T.elapsedRange(n(timing.elapsed_ms.min), n(timing.elapsed_ms.max))}
+                    </>
+                  ) : (
+                    T.elapsedNone
+                  )}
+                  {T.failedLead}
+                  <b style={S.timingB}>{T.times(n(timing.failed))}</b>
+                  {T.skippedLead}
+                  <b style={S.timingB}>{T.times(n(timing.skipped))}</b>
+                </p>
+              )}
+              {hasSamples && (
+                <p style={S.timing}>
+                  {T.lagHint}
+                  {data.clock_note && (
+                    <>
+                      {" "}
+                      <span>{T.clockNote}</span>
+                    </>
+                  )}
+                </p>
+              )}
+              {data.note !== null && (
+                <div role="note" style={S.note}>
+                  {data.note}
+                </div>
+              )}
+              {data.collecting && (
+                <p role="status" style={S.timing}>
+                  {T.collecting}
+                </p>
+              )}
+            </div>
+            {hasSamples && endMs !== null && (
+              <>
+                <section aria-label={T.loadTitle} style={S.card}>
+                  <div style={S.row}>
+                    <div style={S.titleWrap}>
+                      <h4 style={S.h4}>{T.loadTitle}</h4> <span style={S.lbl}>{T.loadSub}</span>
+                    </div>
+                    <span style={S.lbl}>{clock}</span>
+                  </div>
+                  <JenniferChart
+                    title={T.loadChartTitle}
+                    unit={T.loadChartUnit}
+                    tMs={loadT}
+                    endMs={endMs}
+                    line={loadLine}
+                    stairBoundsMs={data.stair_bounds_ms}
+                    stageLabels
+                    fallbackWidth={1100}
+                    hoverMs={hover?.ms ?? null}
+                    onHover={onLoadHover}
+                    showValues={
+                      prefs.hover === "one"
+                        ? hover?.chartId === LOAD_ID
+                          ? "box"
+                          : "none"
+                        : prefs.hover
+                    }
+                    failedText={T.failedSlot}
+                    noValueText={T.noValue}
+                  />
+                </section>
+                <div style={S.card}>
+                  <div style={S.row}>
+                    <span id={hotLblId} style={S.lbl}>
+                      {T.hotLabel}
+                    </span>
+                    <div role="group" aria-labelledby={hotLblId} style={S.seg}>
+                      {HOT_MODES.map((mode, i) => {
+                        const on = prefs.hot === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => update((p) => ({ ...p, hot: mode }))}
+                            className={`focus-visible:relative focus-visible:z-10 ${FOCUS}`}
+                            style={segBtnStyle(on, i, HOT_MODES.length)}
+                          >
+                            {T.hotModes[mode]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span id={byLblId} style={S.lbl}>
+                      {T.byLabel}
+                    </span>
+                    <div role="group" aria-labelledby={byLblId} style={S.seg}>
+                      {BY_MODES.map((mode, i) => {
+                        const on = prefs.by === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => update((p) => ({ ...p, by: mode }))}
+                            className={`focus-visible:relative focus-visible:z-10 ${FOCUS}`}
+                            style={segBtnStyle(on, i, BY_MODES.length)}
+                          >
+                            {T.byModes[mode]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <p style={{ ...S.timing, margin: 0, fontSize: 12 }}>{T.pickHint}</p>
+                  <div style={S.row}>
+                    <span id={metricsLblId} style={S.lbl}>
+                      {T.metricsLabel}
+                    </span>
+                    <div role="group" aria-labelledby={metricsLblId} style={S.seg}>
+                      {METRIC_IDS.map((id, i) => {
+                        const on = prefs.metrics[id];
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() =>
+                              update((p) => ({
+                                ...p,
+                                metrics: { ...p.metrics, [id]: !p.metrics[id] },
+                              }))
+                            }
+                            className={`focus-visible:relative focus-visible:z-10 ${FOCUS}`}
+                            style={segBtnStyle(on, i, METRIC_IDS.length)}
+                          >
+                            {T.metric[id]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span id={hoverLblId} style={S.lbl}>
+                      {T.hoverLabel}
+                    </span>
+                    <div role="group" aria-labelledby={hoverLblId} style={S.seg}>
+                      {HOVER_MODES.map((mode, i) => {
+                        const on = prefs.hover === mode;
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => update((p) => ({ ...p, hover: mode }))}
+                            className={`focus-visible:relative focus-visible:z-10 ${FOCUS}`}
+                            style={segBtnStyle(on, i, HOVER_MODES.length)}
+                          >
+                            {T.hoverModes[mode]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+                {data.domains.map((dom) => (
+                  <DomainCard
+                    key={`${dom.connection_id}:${dom.domain_id}`}
+                    runId={runId}
+                    collecting={data.collecting}
+                    hot={prefs.hot}
+                    by={prefs.by}
+                    domain={dom}
+                    nodeCores={snapshot.node_cores}
+                    baseline={snapshot.baselines[String(dom.domain_id)]}
+                    endMs={endMs}
+                    stairBoundsMs={data.stair_bounds_ms}
+                    metrics={prefs.metrics}
+                    hover={hover}
+                    hoverMode={prefs.hover}
+                    setHover={setHover}
+                  />
+                ))}
+              </>
             )}
           </div>
-          {hasSamples && endMs !== null && (
-            <>
-              <section aria-label={T.loadTitle} style={S.card}>
-                <div style={S.row}>
-                  <div style={S.titleWrap}>
-                    <h4 style={S.h4}>{T.loadTitle}</h4> <span style={S.lbl}>{T.loadSub}</span>
-                  </div>
-                  <span style={S.lbl}>{clock}</span>
-                </div>
-                <JenniferChart
-                  title={T.loadChartTitle}
-                  unit={T.loadChartUnit}
-                  tMs={loadT}
-                  endMs={endMs}
-                  line={loadLine}
-                  stairBoundsMs={data.stair_bounds_ms}
-                  stageLabels
-                  fallbackWidth={1100}
-                  hoverMs={hover?.ms ?? null}
-                  onHover={onLoadHover}
-                  showValues={
-                    prefs.hover === "one"
-                      ? hover?.chartId === LOAD_ID
-                        ? "box"
-                        : "none"
-                      : prefs.hover
-                  }
-                  failedText={T.failedSlot}
-                  noValueText={T.noValue}
-                />
-              </section>
-              <div style={S.card}>
-                <div style={S.row}>
-                  <span id={metricsLblId} style={S.lbl}>
-                    {T.metricsLabel}
-                  </span>
-                  <div role="group" aria-labelledby={metricsLblId} style={S.seg}>
-                    {METRIC_IDS.map((id, i) => {
-                      const on = prefs.metrics[id];
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          aria-pressed={on}
-                          onClick={() =>
-                            update((p) => ({
-                              ...p,
-                              metrics: { ...p.metrics, [id]: !p.metrics[id] },
-                            }))
-                          }
-                          className={`focus-visible:relative focus-visible:z-10 ${FOCUS}`}
-                          style={segBtnStyle(on, i, METRIC_IDS.length)}
-                        >
-                          {T.metric[id]}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <span id={hoverLblId} style={S.lbl}>
-                    {T.hoverLabel}
-                  </span>
-                  <div role="group" aria-labelledby={hoverLblId} style={S.seg}>
-                    {HOVER_MODES.map((mode, i) => {
-                      const on = prefs.hover === mode;
-                      return (
-                        <button
-                          key={mode}
-                          type="button"
-                          aria-pressed={on}
-                          onClick={() => update((p) => ({ ...p, hover: mode }))}
-                          className={`focus-visible:relative focus-visible:z-10 ${FOCUS}`}
-                          style={segBtnStyle(on, i, HOVER_MODES.length)}
-                        >
-                          {T.hoverModes[mode]}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-              {data.domains.map((dom) => (
-                <DomainCard
-                  key={`${dom.connection_id}:${dom.domain_id}`}
-                  domain={dom}
-                  nodeCores={snapshot.node_cores}
-                  baseline={snapshot.baselines[String(dom.domain_id)]}
-                  endMs={endMs}
-                  stairBoundsMs={data.stair_bounds_ms}
-                  metrics={prefs.metrics}
-                  hover={hover}
-                  hoverMode={prefs.hover}
-                  setHover={setHover}
-                />
-              ))}
-            </>
-          )}
-        </div>
-      )}
-    </section>
+        )}
+      </section>
+    </PodQueueContext.Provider>
   );
 }

@@ -41,8 +41,12 @@ import {
   getJenniferConnection,
   getJenniferDomains,
   getRunJennifer,
+  getRunJenniferPods,
+  postRunJenniferPodSeries,
   putJenniferConnection,
 } from "./jennifer";
+import { useContext } from "react";
+import { PodQueueContext } from "../components/jennifer/report/podQueueContext";
 import { listPoolWorkers, patchPoolWorker, excludePoolWorker } from "./pool";
 import type { Profile, ReportSampleName, RunStatus } from "./schemas";
 import { markRunCreated } from "../onboarding/state";
@@ -573,6 +577,48 @@ export function useRunJennifer(runId: string) {
     queryFn: ({ signal }) => getRunJennifer(runId, signal),
     refetchInterval: (q) => (q.state.data?.collecting ? 5000 : false),
     staleTime: (q) => (q.state.data?.collecting ? 0 : Infinity),
+  });
+}
+
+/** 한 번에 하나만 나가는 줄(`PodQueueContext`)을 거친다 — 쿼리가 취소되면 신호가 줄에 닿아 아직 안 나간 호출은 건너뛴다. */
+export function useRunJenniferPods(
+  runId: string,
+  domainId: number,
+  opts: { enabled: boolean; front: boolean },
+) {
+  const queue = useContext(PodQueueContext);
+  return useQuery({
+    queryKey: queryKeys.runJenniferPods(runId, domainId),
+    queryFn: ({ signal }) =>
+      queue
+        ? queue.run((s) => getRunJenniferPods(runId, domainId, s), { signal, front: opts.front })
+        : getRunJenniferPods(runId, domainId, signal),
+    enabled: opts.enabled,
+    staleTime: Infinity,
+    retry: false,
+  });
+}
+
+export function useRunJenniferPodSeries(
+  runId: string,
+  domainId: number,
+  names: string[],
+  opts: { enabled: boolean; front: boolean },
+) {
+  const queue = useContext(PodQueueContext);
+  const sorted = [...names].sort();
+  return useQuery({
+    queryKey: queryKeys.runJenniferPodSeries(runId, domainId, sorted),
+    queryFn: ({ signal }) =>
+      queue
+        ? queue.run((s) => postRunJenniferPodSeries(runId, domainId, sorted, s), {
+            signal,
+            front: opts.front,
+          })
+        : postRunJenniferPodSeries(runId, domainId, sorted, signal),
+    enabled: opts.enabled,
+    staleTime: Infinity,
+    retry: false,
   });
 }
 
