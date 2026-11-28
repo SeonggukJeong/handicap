@@ -227,13 +227,13 @@ jennifer:               # 수집 안 함 = jennifer 칸 자체가 없음
 }
 ```
 
-- **R30** `collecting` = `ended_ms`가 NULL이고, (run이 끝난 상태가 아니거나 run이 끝난 지 `2 × poll_seconds + 10`초가 안 됐다). `ended_ms`가 있으면 늘 `false`(R17의 행 포함). UI는 `collecting`이 `true`인 동안 5초마다 다시 받고, `false`가 되면 더 받지 않는다(리포트 화면은 run이 끝난 뒤에만 이 API를 부른다).
+- **R30** `collecting` = `ended_ms`가 NULL이고, (run이 끝난 상태가 아니거나 run이 끝난 지 `2 × poll_seconds + 10`초가 안 됐다). `ended_ms`가 있으면 늘 `false`(R17의 행 포함). 끝난 run인데 `ended_at`이 없으면 `false`(화면이 끝없이 다시 받지 않게 — B1 plan에서 더함). UI는 `collecting`이 `true`인 동안 5초마다 다시 받고, `false`가 되면 더 받지 않는다(리포트 화면은 run이 끝난 뒤에만 이 API를 부른다).
 - **R31** 수집하지 못한 run(R17)의 응답은 정확히 `{ "collecting": false, "note": "…", "snapshot": null, "timing": null, "t0_ms": null, "end_ms": null, "load": null, "stair_bounds_ms": [], "clock_note": false, "domains": [] }`이고 UI는 `note`만 보인다. 그 밖의 run에서 `snapshot`·`timing`은 늘 객체다. 도메인 `name`은 `domains_json`에 없으면 `null`(화면은 「도메인 <id>」).
-- **R32** 시간축: `t0_ms` = run의 `started_at`, `end_ms` = `ended_at − started_at`. `started_at`이 NULL인 run은 표본이 없다(R20) → `t0_ms`·`end_ms`·`load`는 `null`, `domains`·`stair_bounds_ms`는 빈 배열, `timing`은 `{ polls: 0, failed: 0, skipped: 0, elapsed_ms: null }`. 표본이 하나도 없는 run은 화면이 `note`와 시각 정보 줄만 보인다.
+- **R32** 시간축: `t0_ms` = run의 `started_at`, `end_ms` = `ended_at − started_at`. `started_at`이 NULL인 run은 표본이 없다(R20) → `t0_ms`·`end_ms`·`load`는 `null`, `domains`·`stair_bounds_ms`는 빈 배열, `timing`은 `{ polls: 0, failed: 0, skipped: <run_jennifer.skipped>, elapsed_ms: null }`. 표본이 하나도 없는 run은 화면이 `note`와 시각 정보 줄만 보인다. `started_at`은 있는데 `ended_at`이 NULL이면(아직 도는 run을 API로 직접 부른 경우) `end_ms` = `max(0, 가장 늦은 recv_ms − started_at)`(B1 plan에서 더함).
 - **R33** 도메인마다 배열들은 **그 도메인이 시도한 모든 요청**을 `seq` 순으로 담는다. `t_ms[i]` = `recv_ms − t0_ms`. `ok[i]` = 성공 여부. 실패한 요청의 자리에서는 모든 pod의 값이 `null`이다(선이 끊긴다 — 수집이 끊긴 구간을 선으로 잇지 않는다). 어떤 pod가 성공한 응답에 없으면 그 pod의 그 자리만 `null`.
 - **R34** pod는 `instanceName`으로 구분한다. `first_index`·`last_index` = 그 pod가 응답에 있던 첫·마지막 자리. 응답의 숫자 칸 가운데 여덟(`tps`·`procCPU`·`procMemory`·`heapUsed`·`heapCommitted`·`responseTime`·`concurrentUser`·`activeService`)만 꺼내 준다. 나머지는 DB 원문에 남아 있다.
 - **R35** `load` = handicap의 초별 요청 수(`run_metrics`를 모든 워커·스텝에 대해 `ts_second`별로 합한 값). `t_ms` = `ts_second × 1000 − t0_ms`. `stair_bounds_ms` = 계단 run이면 각 단이 시작하는 시각(가장 이른 부하기 시작 시각 `run_worker_starts.started_at_ms`의 최솟값 − `t0_ms` + 그 단의 시작 오프셋), 계단 run이 아니거나 `run_worker_starts`에 그 run의 행이 없으면 빈 배열(경계선을 그리지 않는다).
-- **R36** 원문 한 행이 gzip 풀기나 JSON 읽기에 실패하면 그 자리를 실패(`ok` false)로 내고 나머지는 정상으로 낸다.
+- **R36** 원문 한 행이 gzip 풀기나 JSON 읽기에 실패하면 그 자리를 실패(`ok` false)로 내고 나머지는 정상으로 낸다. 풀어 놓은 크기가 8 MiB를 넘는 행도 같다. 이런 자리는 `timing.failed`에 세고 `elapsed_ms`에는 넣지 않는다.
 - **R37** 원문은 한 행씩 풀어 필요한 여덟 값만 꺼내고 버린다(풀어 놓은 본문을 모두 쥐지 않는다). 풀기·읽기는 비동기 실행기를 막지 않는 곳에서 한다.
 
 ### 7.2 도메인 값 계산(화면에서 — 순수 함수)
@@ -241,7 +241,7 @@ jennifer:               # 수집 안 함 = jennifer 칸 자체가 없음
 - **R38** 합계 지표(TPS·동시 사용자): 그 자리 pod 값의 합(값이 있는 pod만).
 - **R39** pod별 지표(CPU·힙·메모리): pod 평균(단순 평균), 최소, 최대.
 - **R40** 응답 시간: 도메인 평균은 `tps`로 가중한 평균(`Σ tps×rt ÷ Σ tps`). 그 자리 `Σ tps`가 0이면 값 없음. 띠는 `tps > 0`인 pod의 최소·최대.
-- **R41** CPU 표기: `snapshot.node_cores`가 있으면 밀리코어(`proc_cpu × node_cores × 10`), 없으면 「노드 대비 %」(받은 값 그대로). 밀리코어일 때 그래프 제목 옆에 「노드 N코어 기준 환산」을 적는다(§10 확인 전에는 「환산(추정)」).
+- **R41** CPU 표기: `snapshot.node_cores`가 있으면 밀리코어(`proc_cpu × node_cores × 10`), 없으면 「노드 대비 %」(받은 값 그대로). 밀리코어일 때 그래프 제목 옆에 「노드 N코어 기준 환산」을 적는다(§10 확인 전에는 「환산(추정)」). CPU 그래프의 세로축은 다른 지표처럼 값에 맞춰 잡는다(목업의 0–100 고정은 따르지 않는다 — 「노드 대비 %」는 0.1 안팎이다. 사용자 확인 대기).
 
 ### 7.3 시각 어긋남 정보(US5)
 
@@ -250,7 +250,7 @@ jennifer:               # 수집 안 함 = jennifer 칸 자체가 없음
   - handicap 쪽: `load`의 초별 요청 수를 뒤쪽 5초 평균으로 고른다(그 초와 앞 4초 — Jennifer `tps`의 5초 창 추정에 맞춘다. 없는 초는 0).
   - Jennifer 쪽: 성공한 자리마다 그 도메인의 `tps` 합, 시각은 `t_ms`를 초로 내림한 값.
   - 밀림 L = 0, 1, …, 30초마다 「Jennifer 값(시각 t)」과 「handicap 값(시각 t − L)」 쌍의 피어슨 상관을 구해, 상관이 가장 큰 L(같으면 작은 L).
-  - 다음이면 `null`(추정 불가): 성공한 자리가 12개 미만 · 어느 한쪽의 분산이 0 · 가장 큰 상관이 0.5 미만.
+  - 다음이면 `null`(추정 불가): 성공한 자리가 12개 미만 · Jennifer 쪽 분산이 0 · handicap 쪽 분산이 0이 아닌 밀림이 하나도 없음(분산이 0인 밀림은 후보에서 뺀다 — 상관을 정의할 수 없다) · 가장 큰 상관이 0.5 미만. (「어느 한쪽의 분산이 0」을 밀림별로 풀어 적음, B1 plan.)
   - 값을 보정하는 데 쓰지 않는다. 화면에는 「추정」이라고 적는다.
 - **R44** `clock_note` = `snapshot.workers_local`이 `false`면 `true`(부하기가 다른 PC·pod에서 돌았다). handicap의 초는 부하기 PC 시계, Jennifer 값의 시각은 컨트롤러 PC 시계라서 두 PC의 시계 차이가 지연 추정에 섞인다. 화면은 `true`일 때 「부하기 PC와 컨트롤러 PC의 시계 차이가 포함됩니다」를 붙인다.
 
