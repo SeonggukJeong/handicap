@@ -48,9 +48,13 @@ export function useJenniferFieldsState(
 
   const orphaned =
     raw.kind === "selection" && holdsSelection(raw) && boundId !== undefined && boundId !== liveId;
+  const emptyWithoutConnection =
+    liveId === undefined && raw.kind === "selection" && !holdsSelection(raw);
   const value: JenniferFieldsValue = orphaned
     ? { kind: "orphan", config: selectionToConfig(raw.selection, boundId) as JenniferRunConfig }
-    : raw;
+    : emptyWithoutConnection
+      ? { kind: "selection", selection: { mode: "none" }, baselineEdits: {} }
+      : raw;
 
   const onChange = (next: JenniferFieldsValue) =>
     setState((s) => {

@@ -260,6 +260,36 @@ describe("ScheduleForm — Jennifer 지표 수집 칸", () => {
     expect(submitted(onSubmit).input.profile.jennifer).toEqual(cfg);
   });
 
+  it("empty_selected_value_with_unregistered_connection_is_none_and_does_not_block_save", async () => {
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onSubmit = vi.fn();
+    const mk = (connection: JenniferConnection) => (
+      <QueryClientProvider client={qc}>
+        <ScheduleForm
+          scenarioOptions={[{ id: "s1", name: "scn" }]}
+          onSubmit={onSubmit}
+          submitting={false}
+          initial={initialWith()}
+          jenniferConnection={connection}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(mk(CONN));
+    await user.click(sectionToggle()!);
+    await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+    await screen.findByRole("checkbox", { name: "테스트서비스A" });
+    rerender(mk({ registered: false }));
+    expect(screen.queryByText(ko.jennifer.sectionTitle)).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: ko.jennifer.modeLabel })).toBeNull();
+    expect(screen.queryByText(ko.jennifer.selectedNeedsOne)).toBeNull();
+    expect(saveButton()).toBeEnabled();
+    await user.click(saveButton());
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(submitted(onSubmit).input.profile).not.toHaveProperty("jennifer");
+    expect(submitted(onSubmit).extras).toEqual({ jenniferBaselines: {} });
+  });
+
   it("removing_the_orphan_moves_focus_to_the_none_radio", async () => {
     const user = userEvent.setup();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

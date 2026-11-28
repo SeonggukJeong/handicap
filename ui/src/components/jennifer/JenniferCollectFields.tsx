@@ -105,17 +105,18 @@ function textOf(n: number | undefined): string {
 
 const fieldKey = (id: number, key: BaselineField) => `${id}:${key}`;
 
-export function JenniferCollectFields({
-  connection,
-  value,
-  onChange,
-  saveNoteKey,
-}: {
+type FieldsProps = {
   connection: Registered | null;
   value: JenniferFieldsValue;
   onChange: (v: JenniferFieldsValue) => void;
   saveNoteKey: "run" | "schedule";
-}) {
+};
+
+export function JenniferCollectFields(props: FieldsProps) {
+  return <JenniferCollectFieldsBody key={props.connection?.id ?? "none"} {...props} />;
+}
+
+function JenniferCollectFieldsBody({ connection, value, onChange, saveNoteKey }: FieldsProps) {
   const idBase = useId();
   const mode = value.kind === "selection" ? value.selection.mode : "none";
   const domainsQ = useJenniferDomains(connection !== null && mode !== "none");

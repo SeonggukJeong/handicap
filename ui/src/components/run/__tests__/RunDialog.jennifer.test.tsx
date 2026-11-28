@@ -616,6 +616,50 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
       });
     });
 
+    it("empty_selected_value_with_unregistered_connection_is_none_and_does_not_block_submit", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable({ initial: null });
+      await openSection(user);
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+      await box("테스트서비스A");
+      again(UNREGISTERED);
+      expect(screen.queryByText(ko.jennifer.sectionTitle)).toBeNull();
+      expect(screen.queryByRole("radiogroup", { name: ko.jennifer.modeLabel })).toBeNull();
+      expect(screen.queryByText(ko.jennifer.selectedNeedsOne)).toBeNull();
+      expect(runButton()).toBeEnabled();
+      await user.click(runButton());
+      await waitFor(() => expect(runPostCalls()).toHaveLength(1));
+      expect(lastRunProfile()).not.toHaveProperty("jennifer");
+      expect(baselinePuts()).toHaveLength(0);
+    });
+
+    it("picked_domains_are_restored_after_none_under_the_same_connection", async () => {
+      const user = userEvent.setup();
+      renderRerenderable({ initial: null });
+      await openSection(user);
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+      await user.click(await box("테스트서비스A"));
+      await user.click(await box("테스트서비스B"));
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeNone }));
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+      expect(await box("테스트서비스A")).toBeChecked();
+      expect(await box("테스트서비스B")).toBeChecked();
+    });
+
+    it("picked_domains_are_not_restored_under_a_different_connection", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable({ initial: null });
+      await openSection(user);
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+      await user.click(await box("테스트서비스A"));
+      await user.click(await box("테스트서비스B"));
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeNone }));
+      again(CONN_2);
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+      expect(await box("테스트서비스A")).not.toBeChecked();
+      expect(await box("테스트서비스B")).not.toBeChecked();
+    });
+
     it("none_chosen_under_the_old_connection_binds_the_next_choice_to_the_new_one", async () => {
       const user = userEvent.setup();
       const { again } = renderRerenderable({ initial: null });
