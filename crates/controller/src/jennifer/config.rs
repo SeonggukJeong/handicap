@@ -26,6 +26,32 @@ pub enum TargetMode {
     Selected,
 }
 
+/// 도메인 하나의 파드 자원 기준선(요청·한도). 비어 있는 값은 「모름」.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Baseline {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_request_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_limit_mb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_request_m: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_limit_m: Option<u32>,
+}
+
+impl Baseline {
+    pub fn is_empty(&self) -> bool {
+        self.mem_request_mb.is_none()
+            && self.mem_limit_mb.is_none()
+            && self.cpu_request_m.is_none()
+            && self.cpu_limit_m.is_none()
+    }
+}
+
+/// 도메인 번호별 기준선. JSON 키는 문자열("10000").
+pub type Baselines = std::collections::BTreeMap<i64, Baseline>;
+
 /// 실패하면 사용자에게 보일 한국어 사유.
 pub fn validate(cfg: &JenniferRunConfig) -> Result<(), String> {
     let [target] = cfg.targets.as_slice() else {
@@ -134,6 +160,27 @@ mod tests {
         assert_eq!(p.jennifer, Some(cfg(TargetMode::Selected, vec![10000])));
         let out = serde_json::to_value(&p).unwrap();
         assert_eq!(out["jennifer"], v["jennifer"]);
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        let mut v = base_profile();
+        v["jennifer"] = serde_json::json!({"targets":[{"connection_id":1,"mode":"all","extra":1}]});
+        assert!(serde_json::from_value::<Profile>(v).is_err());
+        let mut v = base_profile();
+        v["jennifer"] = serde_json::json!({"targets":[{"connection_id":1,"mode":"all"}],"extra":1});
+        assert!(serde_json::from_value::<Profile>(v).is_err());
+    }
+
+    #[test]
+    fn baseline_is_empty_and_rejects_unknown_key() {
+        assert!(Baseline::default().is_empty());
+        let b = Baseline {
+            cpu_limit_m: Some(1),
+            ..Default::default()
+        };
+        assert!(!b.is_empty());
+        assert!(serde_json::from_str::<Baseline>(r#"{"mem":1}"#).is_err());
     }
 
     #[test]

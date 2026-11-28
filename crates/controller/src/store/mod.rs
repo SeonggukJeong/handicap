@@ -1,5 +1,6 @@
 pub mod datasets;
 pub mod environments;
+pub mod jennifer;
 pub mod metrics;
 pub mod monitor_boards;
 pub mod open_loop;
@@ -47,6 +48,7 @@ const MIGRATION_SQL_0022: &str = include_str!("migrations/0022_monitor_boards.sq
 const MIGRATION_SQL_0023: &str = include_str!("migrations/0023_run_loop_exit_metrics.sql");
 const MIGRATION_SQL_0024: &str = include_str!("migrations/0024_run_open_loop_seconds.sql");
 const MIGRATION_SQL_0027: &str = include_str!("migrations/0027_run_section_metrics.sql");
+const MIGRATION_SQL_0031: &str = include_str!("migrations/0031_jennifer.sql");
 // Inline literal (no migrations/*.sql file) — single trivial statement; grep MIGRATION_SQL_0017 to find it.
 const MIGRATION_SQL_0017: &str = "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)";
 
@@ -100,6 +102,7 @@ pub async fn connect(db_url: &str) -> anyhow::Result<Db> {
     ensure_run_metrics_failed_hdr(&pool).await?; // migration 0028 (Rust-guarded; see fn)
     ensure_runs_status_rule(&pool).await?; // migration 0029 (Rust-guarded; see fn)
     ensure_runs_latency_rule(&pool).await?; // migration 0030 (Rust-guarded; see fn)
+    sqlx::query(MIGRATION_SQL_0031).execute(&pool).await?; // migration 0031: jennifer
     Ok(pool)
 }
 

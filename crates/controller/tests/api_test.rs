@@ -1291,6 +1291,10 @@ async fn run_create_rejects_bad_jennifer_config() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+    assert!(
+        body.to_string().contains("도메인을 하나 이상 골라야"),
+        "{body:?}"
+    );
 }
 
 #[tokio::test]

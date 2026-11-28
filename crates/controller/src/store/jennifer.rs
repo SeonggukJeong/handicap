@@ -1,0 +1,509 @@
+use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
+
+use super::Db;
+use crate::jennifer::config::Baselines;
+
+#[derive(Clone)]
+pub struct ConnectionRow {
+    pub id: i64,
+    pub name: String,
+    pub base_url: String,
+    pub token: String,
+    pub node_cores: Option<u32>,
+    pub poll_seconds: u32,
+    pub baselines: Baselines,
+    pub updated_at: i64,
+}
+
+impl std::fmt::Debug for ConnectionRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionRow")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("base_url", &self.base_url)
+            .field("token", &"***")
+            .field("node_cores", &self.node_cores)
+            .field("poll_seconds", &self.poll_seconds)
+            .field("baselines", &self.baselines)
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
+const CONNECTION_COLUMNS: &str =
+    "id, name, base_url, token, node_cores, poll_seconds, baselines_json, updated_at";
+
+fn decode_baselines(raw: &str) -> sqlx::Result<Baselines> {
+    serde_json::from_str(raw).map_err(|e| sqlx::Error::Decode(Box::new(e)))
+}
+
+fn connection_from_row(r: &SqliteRow) -> sqlx::Result<ConnectionRow> {
+    let node_cores: Option<i64> = r.try_get("node_cores")?;
+    let poll_seconds: i64 = r.try_get("poll_seconds")?;
+    let baselines_json: String = r.try_get("baselines_json")?;
+    Ok(ConnectionRow {
+        id: r.try_get("id")?,
+        name: r.try_get("name")?,
+        base_url: r.try_get("base_url")?,
+        token: r.try_get("token")?,
+        node_cores: node_cores.map(|n| n as u32),
+        poll_seconds: poll_seconds as u32,
+        baselines: decode_baselines(&baselines_json)?,
+        updated_at: r.try_get("updated_at")?,
+    })
+}
+
+/// 행 하나(가장 작은 id).
+pub async fn get_connection(db: &Db) -> sqlx::Result<Option<ConnectionRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {CONNECTION_COLUMNS} FROM jennifer_connections ORDER BY id LIMIT 1"
+    ))
+    .fetch_optional(db)
+    .await?;
+    row.as_ref().map(connection_from_row).transpose()
+}
+
+pub async fn get_connection_by_id(db: &Db, id: i64) -> sqlx::Result<Option<ConnectionRow>> {
+    let row = sqlx::query(&format!(
+        "SELECT {CONNECTION_COLUMNS} FROM jennifer_connections WHERE id = ?"
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    row.as_ref().map(connection_from_row).transpose()
+}
+
+/// 행이 없으면 만들고(name = "Jennifer") 있으면 그 행을 고친다(id 유지). token None = 그대로.
+pub async fn upsert_connection(
+    db: &Db,
+    base_url: &str,
+    token: Option<&str>,
+    node_cores: Option<u32>,
+    poll_seconds: u32,
+    now_ms: i64,
+) -> sqlx::Result<ConnectionRow> {
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let existing: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, token FROM jennifer_connections ORDER BY id LIMIT 1")
+            .fetch_optional(&mut *tx)
+            .await?;
+    let id = match existing {
+        Some((id, old_token)) => {
+            sqlx::query(
+                "UPDATE jennifer_connections \
+                 SET base_url = ?, token = ?, node_cores = ?, poll_seconds = ?, updated_at = ? \
+                 WHERE id = ?",
+            )
+            .bind(base_url)
+            .bind(token.unwrap_or(&old_token))
+            .bind(node_cores.map(i64::from))
+            .bind(i64::from(poll_seconds))
+            .bind(now_ms)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            id
+        }
+        None => sqlx::query(
+            "INSERT INTO jennifer_connections \
+                 (name, base_url, token, node_cores, poll_seconds, updated_at) \
+                 VALUES ('Jennifer', ?, ?, ?, ?, ?)",
+        )
+        .bind(base_url)
+        .bind(token.unwrap_or(""))
+        .bind(node_cores.map(i64::from))
+        .bind(i64::from(poll_seconds))
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_rowid(),
+    };
+    let row = sqlx::query(&format!(
+        "SELECT {CONNECTION_COLUMNS} FROM jennifer_connections WHERE id = ?"
+    ))
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let out = connection_from_row(&row)?;
+    tx.commit().await?;
+    Ok(out)
+}
+
+/// patch에 적힌 도메인만 통째로 바꾼다. is_empty()면 그 도메인을 지운다. 연결이 없으면 Ok(None).
+pub async fn patch_baselines(
+    db: &Db,
+    patch: &Baselines,
+    now_ms: i64,
+) -> sqlx::Result<Option<Baselines>> {
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let existing: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, baselines_json FROM jennifer_connections ORDER BY id LIMIT 1")
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((id, raw)) = existing else {
+        return Ok(None);
+    };
+    let mut merged = decode_baselines(&raw)?;
+    for (domain_id, b) in patch {
+        if b.is_empty() {
+            merged.remove(domain_id);
+        } else {
+            merged.insert(*domain_id, b.clone());
+        }
+    }
+    let json = serde_json::to_string(&merged).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    sqlx::query("UPDATE jennifer_connections SET baselines_json = ?, updated_at = ? WHERE id = ?")
+        .bind(json)
+        .bind(now_ms)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(merged))
+}
+
+pub async fn delete_connection(db: &Db) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM jennifer_connections")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct RunJenniferRow {
+    pub run_id: String,
+    pub snapshot_json: Option<String>,
+    pub domains_json: Option<String>,
+    pub started_ms: i64,
+    pub ended_ms: Option<i64>,
+    pub skipped: i64,
+    pub note: Option<String>,
+}
+
+pub async fn insert_run(
+    db: &Db,
+    run_id: &str,
+    snapshot_json: Option<&str>,
+    started_ms: i64,
+    ended_ms: Option<i64>,
+    note: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO run_jennifer (run_id, snapshot_json, started_ms, ended_ms, note) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(run_id)
+    .bind(snapshot_json)
+    .bind(started_ms)
+    .bind(ended_ms)
+    .bind(note)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn set_domains(db: &Db, run_id: &str, domains_json: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE run_jennifer SET domains_json = ? WHERE run_id = ?")
+        .bind(domains_json)
+        .bind(run_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn add_skipped(db: &Db, run_id: &str, n: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE run_jennifer SET skipped = skipped + ? WHERE run_id = ?")
+        .bind(n)
+        .bind(run_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_note(db: &Db, run_id: &str, note: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE run_jennifer SET note = ? WHERE run_id = ?")
+        .bind(note)
+        .bind(run_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn finish_run(db: &Db, run_id: &str, ended_ms: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE run_jennifer SET ended_ms = ? WHERE run_id = ?")
+        .bind(ended_ms)
+        .bind(run_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn get_run(db: &Db, run_id: &str) -> sqlx::Result<Option<RunJenniferRow>> {
+    let row = sqlx::query(
+        "SELECT run_id, snapshot_json, domains_json, started_ms, ended_ms, skipped, note \
+         FROM run_jennifer WHERE run_id = ?",
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await?;
+    row.map(|r| {
+        Ok(RunJenniferRow {
+            run_id: r.try_get("run_id")?,
+            snapshot_json: r.try_get("snapshot_json")?,
+            domains_json: r.try_get("domains_json")?,
+            started_ms: r.try_get("started_ms")?,
+            ended_ms: r.try_get("ended_ms")?,
+            skipped: r.try_get("skipped")?,
+            note: r.try_get("note")?,
+        })
+    })
+    .transpose()
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SampleInsert<'a> {
+    pub run_id: &'a str,
+    pub connection_id: i64,
+    pub domain_id: i64,
+    pub seq: i64,
+    pub sent_ms: i64,
+    pub recv_ms: i64,
+    pub ok: bool,
+    pub error_kind: Option<&'a str>,
+    pub http_status: Option<u16>,
+    pub body_gz: Option<&'a [u8]>,
+}
+
+pub async fn insert_sample(db: &Db, s: &SampleInsert<'_>) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO run_jennifer_samples \
+         (run_id, connection_id, domain_id, seq, sent_ms, recv_ms, ok, error_kind, http_status, body_gz) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(s.run_id)
+    .bind(s.connection_id)
+    .bind(s.domain_id)
+    .bind(s.seq)
+    .bind(s.sent_ms)
+    .bind(s.recv_ms)
+    .bind(i64::from(s.ok))
+    .bind(s.error_kind)
+    .bind(s.http_status.map(i64::from))
+    .bind(s.body_gz)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn count_samples(db: &Db, run_id: &str) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM run_jennifer_samples WHERE run_id = ?")
+        .bind(run_id)
+        .fetch_one(db)
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jennifer::config::{Baseline, Baselines};
+    use crate::store;
+
+    fn bl(mem: Option<u32>, cpu: Option<u32>) -> Baseline {
+        Baseline {
+            mem_request_mb: mem,
+            cpu_request_m: cpu,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn upsert_creates_then_updates_same_id() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let a = upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        let b = upsert_connection(&db, "http://j2.test", Some("tok-test-1"), Some(4), 10, 2)
+            .await
+            .unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.name, "Jennifer");
+        assert_eq!(b.base_url, "http://j2.test");
+        assert_eq!(b.node_cores, Some(4));
+        assert_eq!(b.poll_seconds, 10);
+        assert_eq!(b.updated_at, 2);
+    }
+
+    #[tokio::test]
+    async fn upsert_without_token_keeps_token() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        let b = upsert_connection(&db, "http://j2.test", None, None, 5, 2)
+            .await
+            .unwrap();
+        assert_eq!(b.token, "tok-test-1");
+        let got = get_connection(&db).await.unwrap().unwrap();
+        assert_eq!(got.token, "tok-test-1");
+    }
+
+    #[tokio::test]
+    async fn delete_then_register_gives_new_id() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let a = upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        delete_connection(&db).await.unwrap();
+        assert!(get_connection(&db).await.unwrap().is_none());
+        let b = upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 2)
+            .await
+            .unwrap();
+        assert!(b.id > a.id);
+        assert!(get_connection_by_id(&db, a.id).await.unwrap().is_none());
+        assert!(get_connection_by_id(&db, b.id).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn patch_baselines_replaces_only_named() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        let mut p1 = Baselines::new();
+        p1.insert(1, bl(Some(2048), None));
+        patch_baselines(&db, &p1, 2).await.unwrap();
+        let mut p2 = Baselines::new();
+        p2.insert(2, bl(None, Some(500)));
+        let out = patch_baselines(&db, &p2, 3).await.unwrap().unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[&1].mem_request_mb, Some(2048));
+        assert_eq!(out[&2].cpu_request_m, Some(500));
+        let raw: String = sqlx::query_scalar("SELECT baselines_json FROM jennifer_connections")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            raw,
+            r#"{"1":{"mem_request_mb":2048},"2":{"cpu_request_m":500}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_baselines_empty_entry_removes() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        let mut p1 = Baselines::new();
+        p1.insert(1, bl(Some(2048), None));
+        p1.insert(2, bl(Some(1), None));
+        patch_baselines(&db, &p1, 2).await.unwrap();
+        let mut p2 = Baselines::new();
+        p2.insert(1, Baseline::default());
+        let out = patch_baselines(&db, &p2, 3).await.unwrap().unwrap();
+        assert!(!out.contains_key(&1));
+        assert!(out.contains_key(&2));
+    }
+
+    #[tokio::test]
+    async fn patch_baselines_without_connection_is_none() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let mut p = Baselines::new();
+        p.insert(1, bl(Some(1), None));
+        assert!(patch_baselines(&db, &p, 1).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn connection_debug_hides_token() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let row = upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        let s = format!("{row:?}");
+        assert!(!s.contains("tok-test-1"), "{s}");
+        assert!(s.contains("***"), "{s}");
+    }
+
+    #[tokio::test]
+    async fn run_row_lifecycle() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        insert_run(&db, "R1", Some("{\"a\":1}"), 100, None, None)
+            .await
+            .unwrap();
+        set_domains(&db, "R1", "[1,2]").await.unwrap();
+        add_skipped(&db, "R1", 2).await.unwrap();
+        add_skipped(&db, "R1", 1).await.unwrap();
+        set_note(&db, "R1", "메모").await.unwrap();
+        finish_run(&db, "R1", 900).await.unwrap();
+        let r = get_run(&db, "R1").await.unwrap().unwrap();
+        assert_eq!(r.snapshot_json.as_deref(), Some("{\"a\":1}"));
+        assert_eq!(r.domains_json.as_deref(), Some("[1,2]"));
+        assert_eq!(r.started_ms, 100);
+        assert_eq!(r.ended_ms, Some(900));
+        assert_eq!(r.skipped, 3);
+        assert_eq!(r.note.as_deref(), Some("메모"));
+        assert!(get_run(&db, "nope").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn sample_insert_and_count() {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let ok = SampleInsert {
+            run_id: "R1",
+            connection_id: 1,
+            domain_id: 10000,
+            seq: 0,
+            sent_ms: 1,
+            recv_ms: 2,
+            ok: true,
+            error_kind: None,
+            http_status: Some(200),
+            body_gz: Some(&[1, 2, 3]),
+        };
+        let bad = SampleInsert {
+            seq: 1,
+            ok: false,
+            error_kind: Some("timeout"),
+            http_status: None,
+            body_gz: None,
+            ..ok
+        };
+        insert_sample(&db, &ok).await.unwrap();
+        insert_sample(&db, &bad).await.unwrap();
+        assert_eq!(count_samples(&db, "R1").await.unwrap(), 2);
+        assert_eq!(count_samples(&db, "R2").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn migration_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("t.db").display());
+        let db = store::connect(&url).await.unwrap();
+        upsert_connection(&db, "http://j1.test", Some("tok-test-1"), None, 5, 1)
+            .await
+            .unwrap();
+        db.close().await;
+        let db2 = store::connect(&url).await.unwrap();
+        let got = get_connection(&db2).await.unwrap().unwrap();
+        assert_eq!(got.base_url, "http://j1.test");
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_upserts_make_one_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("t.db").display());
+        let db = store::connect(&url).await.unwrap();
+        let (a, b) = tokio::join!(
+            upsert_connection(&db, "http://a.test", Some("tok-test-1"), None, 5, 1),
+            upsert_connection(&db, "http://b.test", Some("tok-test-1"), None, 5, 2),
+        );
+        a.unwrap();
+        b.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jennifer_connections")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+}

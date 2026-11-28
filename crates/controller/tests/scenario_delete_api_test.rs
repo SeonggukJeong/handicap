@@ -192,6 +192,44 @@ async fn delete_cascade_removes_full_graph_and_spares_other_scenarios() {
 }
 
 #[tokio::test]
+async fn delete_cascades_jennifer_tables() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db.clone());
+    let sid = create_scenario(&app, "victim").await;
+    let other = create_scenario(&app, "bystander").await;
+    seed_run(&db, &sid, "R1", "completed").await;
+    seed_run(&db, &other, "R2", "completed").await;
+    for run in ["R1", "R2"] {
+        store::jennifer::insert_run(&db, run, None, 1, None, None)
+            .await
+            .unwrap();
+        store::jennifer::insert_sample(
+            &db,
+            &store::jennifer::SampleInsert {
+                run_id: run,
+                connection_id: 1,
+                domain_id: 10000,
+                seq: 0,
+                sent_ms: 1,
+                recv_ms: 2,
+                ok: true,
+                error_kind: None,
+                http_status: Some(200),
+                body_gz: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let outcome = store::scenarios::delete_cascade(&db, &sid).await.unwrap();
+    assert_eq!(outcome, store::scenarios::DeleteOutcome::Deleted);
+    for t in ["run_jennifer", "run_jennifer_samples"] {
+        assert_eq!(count(&db, t, "run_id", "R1").await, 0, "{t} orphan");
+        assert_eq!(count(&db, t, "run_id", "R2").await, 1, "{t} bystander");
+    }
+}
+
+#[tokio::test]
 async fn scenario_delete_removes_section_rows() {
     let db = store::connect("sqlite::memory:").await.unwrap();
     let app = make_app(db.clone());
