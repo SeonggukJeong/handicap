@@ -443,6 +443,25 @@ async fn series_needs_json_content_type() {
 }
 
 #[tokio::test]
+async fn series_rejects_unknown_keys() {
+    let (app, id, _db) = seeded(Some(T0 + 20_000)).await;
+    let (s, _) = post(
+        &app,
+        &series_uri(&id),
+        json!({"domain_id": DOMAIN, "names": ["a"]}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, t) = post(
+        &app,
+        &series_uri(&id),
+        json!({"domain_id": DOMAIN, "names": ["a"], "extra": 1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{t}");
+}
+
+#[tokio::test]
 async fn b1_response_unchanged() {
     let (app, id, _db) = seeded(Some(T0 + 20_000)).await;
     let (s, t) = get(&app, &format!("/api/runs/{id}/jennifer")).await;

@@ -353,44 +353,14 @@ pub async fn run_metrics(
     let mut sent_recv_ok = Vec::new();
     let mut latest_t_ms: i64 = 0;
     for (connection_id, domain_id) in store_jennifer::sample_domains(db, &id).await? {
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<SampleRow>(CHANNEL_ROWS);
-        let handle = tokio::task::spawn_blocking(move || {
+        let series = feed_rows(db, &id, connection_id, domain_id, move |mut rx| {
             let mut builder = DomainBuilder::new(t0);
             while let Some(row) = rx.blocking_recv() {
                 builder.push(row);
             }
             builder.finish()
-        });
-        let mut stream = std::pin::pin!(store_jennifer::samples_stream(
-            db,
-            &id,
-            connection_id,
-            domain_id
-        ));
-        let mut read_failed = false;
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(row) => {
-                    if tx.send(row).await.is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(run_id = %id, error = %e, "jennifer sample stream failed");
-                    read_failed = true;
-                    break;
-                }
-            }
-        }
-        // 수신 쪽 `blocking_recv`는 송신자가 모두 drop돼야 끝난다.
-        drop(tx);
-        if read_failed {
-            return Err(internal("Jennifer 표본을 읽지 못했습니다"));
-        }
-        let series = handle.await.map_err(|e| {
-            tracing::warn!(run_id = %id, error = %e, "jennifer sample task failed");
-            internal("Jennifer 표본 계산이 중단되었습니다")
-        })?;
+        })
+        .await?;
 
         polls += series.ok.len();
         failed += series.ok.iter().filter(|ok| !**ok).count();
@@ -563,6 +533,7 @@ where
             }
         }
     }
+    // 수신 쪽 `blocking_recv`는 송신자가 모두 drop돼야 끝난다.
     drop(tx);
     if read_failed {
         return Err(internal("Jennifer 표본을 읽지 못했습니다"));
