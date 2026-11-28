@@ -111,6 +111,17 @@ describe("JenniferConnectionSection", () => {
     expect(screen.getByLabelText(ko.jennifer.tokenLabel)).toHaveAttribute("type", "password");
   });
 
+  it("token_input_is_not_autofilled", async () => {
+    route(UNREGISTERED);
+    const user = userEvent.setup();
+    renderSection();
+    await expand(user);
+    expect(screen.getByLabelText(ko.jennifer.tokenLabel)).toHaveAttribute(
+      "autocomplete",
+      "new-password",
+    );
+  });
+
   it("token_hidden_after_save", async () => {
     route(REGISTERED);
     const user = userEvent.setup();
@@ -234,14 +245,14 @@ describe("JenniferConnectionSection", () => {
   it("check_failure_shows_server_reason", async () => {
     route(REGISTERED, {
       "GET /api/jennifer/domains": () =>
-        jsonResponse({ error: "Jennifer가 401로 답했습니다" }, 502),
+        jsonResponse({ error: "Jennifer가 오류 응답을 보냈습니다(상태 코드 401)" }, 502),
     });
     const user = userEvent.setup();
     renderSection();
     await expand(user);
     await user.click(screen.getByRole("button", { name: ko.jennifer.check }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      ko.jennifer.checkFailed("Jennifer가 401로 답했습니다"),
+      ko.jennifer.checkFailed("Jennifer가 오류 응답을 보냈습니다(상태 코드 401)"),
     );
   });
 

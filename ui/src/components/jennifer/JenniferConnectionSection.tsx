@@ -225,7 +225,7 @@ export function JenniferConnectionSection() {
                   <Input
                     id={tokenId}
                     type="password"
-                    autoComplete="off"
+                    autoComplete="new-password"
                     value={token}
                     placeholder={ko.jennifer.tokenPlaceholder}
                     aria-invalid={tokenError ? true : undefined}

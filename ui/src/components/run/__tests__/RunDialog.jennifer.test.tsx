@@ -581,6 +581,41 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
       });
     });
 
+    it("removing_the_orphan_moves_focus_to_the_none_radio", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable();
+      await box("테스트서비스A");
+      again(CONN_2);
+      expect(await screen.findByText(ko.jennifer.orphan)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: ko.jennifer.orphanRemove }));
+      const none = screen.getByRole("radio", { name: ko.jennifer.modeNone });
+      expect(none).toHaveAttribute("aria-checked", "true");
+      expect(document.activeElement).toBe(none);
+    });
+
+    it("empty_selected_value_rebinds_instead_of_becoming_orphan", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable({ initial: null });
+      await openSection(user);
+      await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+      await box("테스트서비스A");
+      again(CONN_2);
+      expect(screen.queryByText(ko.jennifer.orphan)).toBeNull();
+      expect(screen.getByRole("radio", { name: ko.jennifer.modeSelected })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
+      expect(screen.getByText(ko.jennifer.selectedNeedsOne)).toBeInTheDocument();
+      await user.click(runButton());
+      expect(runPostCalls()).toHaveLength(0);
+      await user.click(await box("테스트서비스A"));
+      await user.click(runButton());
+      await waitFor(() => expect(runPostCalls()).toHaveLength(1));
+      expect(lastRunProfile().jennifer).toEqual({
+        targets: [{ connection_id: 2, mode: "selected", domain_ids: [101] }],
+      });
+    });
+
     it("none_chosen_under_the_old_connection_binds_the_next_choice_to_the_new_one", async () => {
       const user = userEvent.setup();
       const { again } = renderRerenderable({ initial: null });
@@ -673,6 +708,37 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
     expect(screen.getByText(ko.jennifer.selectedNeedsOne)).toBeInTheDocument();
     await user.click(runButton());
     expect(runPostCalls()).toHaveLength(0);
+  });
+
+  it("invalid_baseline_text_survives_collapse_and_mode_switch", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await openSection(user);
+    await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+    await user.click(await box("테스트서비스A"));
+    await editMem(user, "테스트서비스A", "12a");
+    expect(within(sectionBox()).getByText(ko.jennifer.baselineRange)).toBeInTheDocument();
+
+    const reopenInput = async () => {
+      const row = within((await box("테스트서비스A")).closest("li") as HTMLElement);
+      await user.click(row.getByRole("button", { name: /^수정 — / }));
+      return row.getByLabelText(`${ko.jennifer.memRequest} 테스트서비스A`) as HTMLInputElement;
+    };
+
+    await user.click(sectionToggle());
+    await user.click(sectionToggle());
+    expect((await reopenInput()).value).toBe("12a");
+    expect(within(sectionBox()).getByText(ko.jennifer.baselineRange)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("radio", { name: ko.runDialog.modeSimple }));
+    await toDetailed(user);
+    expect((await reopenInput()).value).toBe("12a");
+    expect(within(sectionBox()).getByText(ko.jennifer.baselineRange)).toBeInTheDocument();
+    expect(screen.queryByDisplayValue("NaN")).toBeNull();
+
+    await user.click(runButton());
+    expect(runPostCalls()).toHaveLength(0);
+    expect(baselinePuts()).toHaveLength(0);
   });
 
   it("invalid_hidden_selection_is_listed_in_simple_mode", async () => {

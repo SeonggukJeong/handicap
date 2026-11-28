@@ -260,6 +260,29 @@ describe("ScheduleForm — Jennifer 지표 수집 칸", () => {
     expect(submitted(onSubmit).input.profile.jennifer).toEqual(cfg);
   });
 
+  it("removing_the_orphan_moves_focus_to_the_none_radio", async () => {
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const mk = (connection: JenniferConnection) => (
+      <QueryClientProvider client={qc}>
+        <ScheduleForm
+          scenarioOptions={[{ id: "s1", name: "scn" }]}
+          onSubmit={vi.fn()}
+          submitting={false}
+          initial={initialWith(cfgSelected(1, 101))}
+          jenniferConnection={connection}
+        />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(mk(CONN));
+    await screen.findByRole("checkbox", { name: "테스트서비스A" });
+    rerender(mk(OTHER_CONN));
+    await user.click(screen.getByRole("button", { name: ko.jennifer.orphanRemove }));
+    const none = screen.getByRole("radio", { name: ko.jennifer.modeNone });
+    expect(none).toHaveAttribute("aria-checked", "true");
+    expect(document.activeElement).toBe(none);
+  });
+
   it("does_not_fetch_domains_while_collapsed_unregistered", () => {
     renderForm();
     expect(fetchedUrls).not.toContain("/api/jennifer/domains");

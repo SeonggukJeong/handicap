@@ -22,14 +22,17 @@ export type JenniferFieldsState = {
   resetKey: number;
 };
 
-function isNone(v: JenniferFieldsValue): boolean {
-  return v.kind === "selection" && v.selection.mode === "none";
+/** 실제로 고른 것이 있는 값(전체, 또는 도메인 1개 이상). */
+function holdsSelection(v: JenniferFieldsValue): boolean {
+  if (v.kind !== "selection") return false;
+  const s = v.selection;
+  return s.mode === "all" || (s.mode === "selected" && s.domainIds.length > 0);
 }
 
 /**
- * 값은 고를 때의 연결 번호에 묶인다. 지금 연결이 묶인 번호와 다르고 값이 「수집 안 함」이
- * 아니면 묶인 번호로 만든 연결 없는 설정으로 보이고 제출된다. 연결 없는 설정을 빼거나 값이
- * 「수집 안 함」일 때 바뀌는 값은 지금 연결에 다시 묶인다.
+ * 값은 고를 때의 연결 번호에 묶인다. 지금 연결이 묶인 번호와 다르고 값이 고른 것을 담고
+ * 있으면 묶인 번호로 만든 연결 없는 설정으로 보이고 제출된다. 연결 없는 설정을 빼거나 값이
+ * 고른 것을 담지 않을 때(「수집 안 함」, 도메인 0개) 바뀌는 값은 지금 연결에 다시 묶인다.
  */
 export function useJenniferFieldsState(
   connection: Registered | null,
@@ -44,7 +47,7 @@ export function useJenniferFieldsState(
   const { raw, boundId } = state;
 
   const orphaned =
-    raw.kind === "selection" && !isNone(raw) && boundId !== undefined && boundId !== liveId;
+    raw.kind === "selection" && holdsSelection(raw) && boundId !== undefined && boundId !== liveId;
   const value: JenniferFieldsValue = orphaned
     ? { kind: "orphan", config: selectionToConfig(raw.selection, boundId) as JenniferRunConfig }
     : raw;
@@ -53,16 +56,9 @@ export function useJenniferFieldsState(
     setState((s) => {
       const wasOrphan =
         s.raw.kind === "orphan" ||
-        (s.raw.kind === "selection" &&
-          !isNone(s.raw) &&
-          s.boundId !== undefined &&
-          s.boundId !== liveId);
-      const rebind = wasOrphan || isNone(s.raw) || isNone(next);
-      return {
-        raw: next,
-        boundId: rebind ? liveId : s.boundId,
-        resetKey: wasOrphan ? s.resetKey + 1 : s.resetKey,
-      };
+        (holdsSelection(s.raw) && s.boundId !== undefined && s.boundId !== liveId);
+      const rebind = wasOrphan || !holdsSelection(s.raw) || !holdsSelection(next);
+      return { ...s, raw: next, boundId: rebind ? liveId : s.boundId };
     });
 
   const reset = (v: JenniferFieldsValue) =>
@@ -70,7 +66,9 @@ export function useJenniferFieldsState(
 
   const clearBaselineEdits = () =>
     setState((s) =>
-      s.raw.kind === "selection" ? { ...s, raw: { ...s.raw, baselineEdits: {} } } : s,
+      s.raw.kind === "selection"
+        ? { ...s, raw: { kind: "selection", selection: s.raw.selection, baselineEdits: {} } }
+        : s,
     );
 
   return {

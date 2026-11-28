@@ -17,7 +17,13 @@ import { Segmented } from "../ui/Segmented";
 type Registered = Extract<JenniferConnection, { registered: true }>;
 
 export type JenniferFieldsValue =
-  | { kind: "selection"; selection: JenniferSelection; baselineEdits: Baselines }
+  | {
+      kind: "selection";
+      selection: JenniferSelection;
+      baselineEdits: Baselines;
+      /** 숫자가 아니어서 `baselineEdits`에 NaN으로 든 칸의 적은 글자. 키는 `${도메인}:${칸}`. */
+      invalidText?: Record<string, string>;
+    }
   | { kind: "orphan"; config: JenniferRunConfig };
 
 const MAX_DOMAINS = 64;
@@ -94,8 +100,10 @@ const LINK = "text-xs leading-[18px] text-accent-600 underline";
 const NOTE = "text-xs leading-[18px] text-slate-500";
 
 function textOf(n: number | undefined): string {
-  return n === undefined ? "" : String(n);
+  return n === undefined || Number.isNaN(n) ? "" : String(n);
 }
+
+const fieldKey = (id: number, key: BaselineField) => `${id}:${key}`;
 
 export function JenniferCollectFields({
   connection,
@@ -139,6 +147,9 @@ export function JenniferCollectFields({
           className={LINK}
           onClick={() => {
             focusModeAfterRemove.current = connection !== null;
+            lastIds.current = [];
+            setDrafts({});
+            setOpenRows(new Set());
             onChange(NONE_VALUE);
           }}
         >
@@ -149,14 +160,31 @@ export function JenniferCollectFields({
   }
   if (connection === null && mode === "none") return null;
 
-  const { selection, baselineEdits } = value;
+  const { selection, baselineEdits, invalidText = {} } = value;
   const ids = selection.mode === "selected" ? selection.domainIds : [];
   const domains = domainsQ.data;
   const effective = (id: number): Baseline =>
     baselineEdits[String(id)] ?? connection?.baselines[String(id)] ?? {};
 
-  const emit = (selectionNext: JenniferSelection, edits: Baselines) =>
-    onChange({ kind: "selection", selection: selectionNext, baselineEdits: edits });
+  /** 적은 글자는 그 칸이 아직 NaN으로 남아 있을 때만 둔다. */
+  const emit = (
+    selectionNext: JenniferSelection,
+    edits: Baselines,
+    invalid: Record<string, string> = invalidText,
+  ) => {
+    const kept = Object.fromEntries(
+      Object.entries(invalid).filter(([k]) => {
+        const [id, key] = k.split(":");
+        return Number.isNaN(edits[id]?.[key as BaselineField]);
+      }),
+    );
+    onChange({
+      kind: "selection",
+      selection: selectionNext,
+      baselineEdits: edits,
+      ...(Object.keys(kept).length > 0 ? { invalidText: kept } : {}),
+    });
+  };
 
   const pruneEdits = (edits: Baselines, keep: (id: number) => boolean): Baselines =>
     Object.fromEntries(Object.entries(edits).filter(([k]) => keep(Number(k))));
@@ -206,20 +234,27 @@ export function JenniferCollectFields({
     });
 
   const fieldText = (id: number, key: BaselineField): string =>
-    drafts[`${id}:${key}`] ?? textOf(effective(id)[key]);
+    drafts[fieldKey(id, key)] ?? invalidText[fieldKey(id, key)] ?? textOf(effective(id)[key]);
 
   const editField = (id: number, key: BaselineField, text: string) => {
-    setDrafts((d) => ({ ...d, [`${id}:${key}`]: text }));
+    setDrafts((d) => ({ ...d, [fieldKey(id, key)]: text }));
     const entry: Baseline = {};
+    const invalid = { ...invalidText };
     for (const f of FIELDS) {
       const t = f.key === key ? text : fieldText(id, f.key);
       const parsed = parseBaselineText(t);
       if (parsed !== undefined) entry[f.key] = parsed;
+      if (Number.isNaN(parsed)) invalid[fieldKey(id, f.key)] = t;
+      else delete invalid[fieldKey(id, f.key)];
     }
     const original = connection?.baselines[String(id)] ?? {};
     const rest = { ...baselineEdits };
     delete rest[String(id)];
-    emit(selection, sameBaseline(entry, original) ? rest : { ...rest, [String(id)]: entry });
+    emit(
+      selection,
+      sameBaseline(entry, original) ? rest : { ...rest, [String(id)]: entry },
+      invalid,
+    );
   };
 
   const listed = domains?.map((d) => d.domain_id) ?? [];
@@ -387,7 +422,13 @@ export function JenniferCollectFields({
       {showList && (
         <ul className="max-h-[300px] overflow-auto rounded-md border border-slate-200">
           {domains?.map((d) => renderRow(d.domain_id, d.name, d.instances_total))}
-          {unlisted.map((id) => renderRow(id, ko.jennifer.unlistedDomain(id), null))}
+          {unlisted.map((id) =>
+            renderRow(
+              id,
+              listFailed ? ko.jennifer.domainIdOnly(id) : ko.jennifer.unlistedDomain(id),
+              null,
+            ),
+          )}
         </ul>
       )}
       {selectionErrors.map((e) => (

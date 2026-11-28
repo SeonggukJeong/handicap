@@ -3902,7 +3902,7 @@ export const ko = {
     selectedTooMany: "도메인은 64개까지 고를 수 있습니다.",
     orphan:
       "이 설정에는 Jennifer 지표 수집이 들어 있지만, 연결이 등록되어 있지 않아 수집되지 않습니다.",
-    orphanRemove: "수집 설정 빼기",
+    orphanRemove: "수집 설정 제거",
     baselineSaveFailed: (reason: string) =>
       `기준선을 저장하지 못해 실행하지 않았습니다 — ${reason}`,
     baselineSaveFailedSchedule: (reason: string) =>
@@ -3918,5 +3918,6 @@ export const ko = {
     checkFailed: (reason: string) => `연결하지 못했습니다 — ${reason}`,
     baselineBlank: "비움",
     unlistedDomain: (id: number) => `도메인 ${id} (지금 목록에 없음)`,
+    domainIdOnly: (id: number) => `도메인 ${id}`,
   },
 } as const;

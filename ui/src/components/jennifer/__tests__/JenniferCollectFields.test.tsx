@@ -155,7 +155,7 @@ describe("JenniferCollectFields", () => {
       initial: { kind: "orphan", config },
     });
     expect(screen.getByText(ko.jennifer.orphan)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: ko.jennifer.orphanRemove }));
+    await user.click(screen.getByRole("button", { name: "수집 설정 제거" }));
     expect(onChange).toHaveBeenLastCalledWith({
       kind: "selection",
       selection: { mode: "none" },
@@ -439,9 +439,10 @@ describe("JenniferCollectFields — 버려진 편집·목록 실패·입력 검�
     const { onChange } = renderFields({ initial: selected(101, 102) });
     await screen.findByRole("alert");
     expect(screen.getByText(ko.jennifer.pickedCount(2))).toBeInTheDocument();
-    const a = screen.getByRole("checkbox", { name: ko.jennifer.unlistedDomain(101) });
+    const a = screen.getByRole("checkbox", { name: ko.jennifer.domainIdOnly(101) });
     expect(a).toBeChecked();
-    expect(screen.getByTitle(ko.jennifer.unlistedDomain(102))).toBeInTheDocument();
+    expect(screen.getByTitle("도메인 102")).toBeInTheDocument();
+    expect(screen.queryByText(/지금 목록에 없음/)).toBeNull();
     await user.click(a);
     expect(lastValue(onChange).selection).toEqual({ mode: "selected", domainIds: [102] });
     expect(screen.getByText(ko.jennifer.pickedCount(1))).toBeInTheDocument();
@@ -457,6 +458,7 @@ describe("JenniferCollectFields — 버려진 편집·목록 실패·입력 검�
         .closest("li") as HTMLElement,
     );
     expect(screen.getByTitle(ko.jennifer.unlistedDomain(999))).toBeInTheDocument();
+    expect(screen.getByTitle("도메인 999 (지금 목록에 없음)")).toBeInTheDocument();
     expect(row.getByText(ko.jennifer.baselineNone)).toBeInTheDocument();
     expect(
       row.getByRole("button", { name: `수정 — ${ko.jennifer.unlistedDomain(999)}` }),
