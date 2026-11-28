@@ -103,7 +103,7 @@ pub struct DomainInfo {
 }
 
 /// JSON 객체이면서 `result` 배열을 가진 본문만 받는다(최상위 배열은 거절).
-struct ResultField<T>(Vec<T>);
+pub(super) struct ResultField<T>(pub(super) Vec<T>);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for ResultField<T> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {

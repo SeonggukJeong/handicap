@@ -398,32 +398,32 @@ pub async fn sample_domains(db: &Db, run_id: &str) -> sqlx::Result<Vec<(i64, i64
         .collect())
 }
 
-/// 한 도메인의 표본 — seq 오름차순.
-pub async fn samples_for_domain(
-    db: &Db,
-    run_id: &str,
+/// 한 도메인의 표본을 seq 오름차순으로 한 행씩 준다(행을 한꺼번에 읽지 않는다 — R37).
+pub fn samples_stream<'a>(
+    db: &'a Db,
+    run_id: &'a str,
     connection_id: i64,
     domain_id: i64,
-) -> sqlx::Result<Vec<SampleRow>> {
-    let rows = sqlx::query(
+) -> impl futures::Stream<Item = sqlx::Result<SampleRow>> + 'a {
+    use futures::StreamExt;
+    sqlx::query(
         "SELECT seq, sent_ms, recv_ms, ok, body_gz FROM run_jennifer_samples \
          WHERE run_id = ? AND connection_id = ? AND domain_id = ? ORDER BY seq",
     )
     .bind(run_id)
     .bind(connection_id)
     .bind(domain_id)
-    .fetch_all(db)
-    .await?;
-    Ok(rows
-        .iter()
-        .map(|r| SampleRow {
-            seq: r.get("seq"),
-            sent_ms: r.get("sent_ms"),
-            recv_ms: r.get("recv_ms"),
-            ok: r.get::<i64, _>("ok") != 0,
-            body_gz: r.get("body_gz"),
+    .fetch(db)
+    .map(|r| {
+        let r = r?;
+        Ok(SampleRow {
+            seq: r.try_get("seq")?,
+            sent_ms: r.try_get("sent_ms")?,
+            recv_ms: r.try_get("recv_ms")?,
+            ok: r.try_get::<i64, _>("ok")? != 0,
+            body_gz: r.try_get("body_gz")?,
         })
-        .collect())
+    })
 }
 
 #[cfg(test)]
@@ -676,7 +676,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn samples_for_domain_orders_by_seq_and_keeps_failures() {
+    async fn samples_stream_orders_by_seq_and_keeps_failures() {
         let db = store::connect("sqlite::memory:").await.unwrap();
         let s2 = SampleInsert {
             sent_ms: 30,
@@ -702,7 +702,11 @@ mod tests {
         for s in [s2, s0, s1, sample("r1", 10001, 0)] {
             insert_sample(&db, &s).await.unwrap();
         }
-        let got = samples_for_domain(&db, "r1", 1, 10000).await.unwrap();
+        use futures::TryStreamExt;
+        let got: Vec<SampleRow> = samples_stream(&db, "r1", 1, 10000)
+            .try_collect()
+            .await
+            .unwrap();
         assert_eq!(got.iter().map(|r| r.seq).collect::<Vec<_>>(), [0, 1, 2]);
         assert_eq!(
             got.iter().map(|r| r.ok).collect::<Vec<_>>(),

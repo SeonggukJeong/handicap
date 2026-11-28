@@ -1,82 +1,222 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 
-use super::client::{MAX_BODY_BYTES, gunzip_capped};
+use super::client::{MAX_BODY_BYTES, ResultField, gunzip_capped};
 use crate::store::jennifer::SampleRow;
 
-/// (Jennifer 응답의 칸 이름, API의 칸 이름) — 이 순서가 `PodSeries.series`의 순서.
-pub const METRICS: [(&str, &str); 8] = [
-    ("tps", "tps"),
-    ("procCPU", "proc_cpu"),
-    ("procMemory", "proc_memory"),
-    ("heapUsed", "heap_used"),
-    ("heapCommitted", "heap_committed"),
-    ("responseTime", "response_time"),
-    ("concurrentUser", "concurrent_user"),
-    ("activeService", "active_service"),
-];
-
-/// 한 도메인의 시계열이 가질 수 있는 서로 다른 pod 이름 수의 상한.
-/// 한 응답이 이 수를 넘는 pod를 담거나, 한 자리가 더해 이 수를 넘기면 그 자리는 실패 자리다.
-pub const MAX_PODS_PER_DOMAIN: usize = 512;
-
-pub struct PodValues {
-    pub name: String,
-    pub values: [Option<f64>; 8],
+/// 한 자리의 pod 평균·최소·최대.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stat {
+    pub mean: f64,
+    pub lo: f64,
+    pub hi: f64,
 }
 
-/// gzip 풀기·JSON 읽기·`result` 배열 찾기 중 하나라도 실패하면 `None`.
-pub fn decode_body(gz: &[u8]) -> Option<Vec<PodValues>> {
+/// 한 응답(한 자리)의 도메인 값. `pods` = 이름이 문자열인 항목 수(같은 이름은 한 번).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotValues {
+    pub pods: usize,
+    pub tps: Option<f64>,
+    pub concurrent_user: Option<f64>,
+    pub proc_cpu: Option<Stat>,
+    pub heap_used: Option<Stat>,
+    pub proc_memory: Option<Stat>,
+    pub response_time: Option<Stat>,
+}
+
+/// 응답 한 항목에서 읽는 일곱 칸. `name`이 없으면(문자열이 아니면) 항목은 버린다.
+#[derive(Default)]
+struct PodItem {
+    name: Option<String>,
+    tps: Option<f64>,
+    concurrent_user: Option<f64>,
+    proc_cpu: Option<f64>,
+    heap_used: Option<f64>,
+    proc_memory: Option<f64>,
+    response_time: Option<f64>,
+}
+
+fn number(v: Value) -> Option<f64> {
+    v.as_f64().filter(|f| f.is_finite())
+}
+
+impl<'de> serde::Deserialize<'de> for PodItem {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = PodItem;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON 값")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<PodItem, A::Error> {
+                let mut item = PodItem::default();
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "instanceName" => {
+                            item.name = match map.next_value::<Value>()? {
+                                Value::String(s) => Some(s),
+                                _ => None,
+                            };
+                        }
+                        "tps" => item.tps = number(map.next_value()?),
+                        "concurrentUser" => item.concurrent_user = number(map.next_value()?),
+                        "procCPU" => item.proc_cpu = number(map.next_value()?),
+                        "heapUsed" => item.heap_used = number(map.next_value()?),
+                        "procMemory" => item.proc_memory = number(map.next_value()?),
+                        "responseTime" => item.response_time = number(map.next_value()?),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(item)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<PodItem, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(PodItem::default())
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<PodItem, E> {
+                Ok(PodItem::default())
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<PodItem, E> {
+                Ok(PodItem::default())
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<PodItem, E> {
+                Ok(PodItem::default())
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<PodItem, E> {
+                Ok(PodItem::default())
+            }
+            fn visit_str<E>(self, _: &str) -> Result<PodItem, E> {
+                Ok(PodItem::default())
+            }
+            fn visit_unit<E>(self) -> Result<PodItem, E> {
+                Ok(PodItem::default())
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// 값이 있는 pod의 평균·최소·최대를 모으는 누적기.
+#[derive(Default)]
+struct StatAcc {
+    sum: f64,
+    n: usize,
+    lo: f64,
+    hi: f64,
+}
+
+impl StatAcc {
+    fn add(&mut self, v: f64) {
+        if self.n == 0 {
+            self.lo = v;
+            self.hi = v;
+        } else {
+            self.lo = self.lo.min(v);
+            self.hi = self.hi.max(v);
+        }
+        self.sum += v;
+        self.n += 1;
+    }
+
+    fn add_opt(&mut self, v: Option<f64>) {
+        if let Some(v) = v {
+            self.add(v);
+        }
+    }
+
+    fn finish(&self) -> Option<Stat> {
+        (self.n > 0).then(|| Stat {
+            mean: self.sum / self.n as f64,
+            lo: self.lo,
+            hi: self.hi,
+        })
+    }
+}
+
+/// gzip 풀기(8 MiB 상한)·JSON 읽기·`result` 배열 찾기 중 하나라도 실패하면 `None`.
+pub fn decode_slot(gz: &[u8]) -> Option<SlotValues> {
     let raw = gunzip_capped(gz, MAX_BODY_BYTES)?;
-    let v: Value = serde_json::from_slice(&raw).ok()?;
-    let items = v.get("result")?.as_array()?;
-    let mut pods: Vec<PodValues> = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
-    for item in items {
-        let Some(name) = item.get("instanceName").and_then(Value::as_str) else {
+    let items: ResultField<PodItem> = serde_json::from_slice(&raw).ok()?;
+    drop(raw);
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let (mut tps, mut tps_any) = (0.0, false);
+    let (mut cu, mut cu_any) = (0.0, false);
+    let mut cpu = StatAcc::default();
+    let mut heap = StatAcc::default();
+    let mut mem = StatAcc::default();
+    let mut rt = StatAcc::default();
+    let mut weighted = 0.0;
+    let mut weight = 0.0;
+    for item in items.0 {
+        let Some(name) = item.name else {
             continue;
         };
         if !seen.insert(name) {
             continue;
         }
-        if seen.len() > MAX_PODS_PER_DOMAIN {
-            return None;
+        if let Some(v) = item.tps {
+            tps += v;
+            tps_any = true;
         }
-        let mut values = [None; 8];
-        for (slot, (key, _)) in values.iter_mut().zip(METRICS.iter()) {
-            *slot = item
-                .get(*key)
-                .and_then(Value::as_f64)
-                .filter(|f| f.is_finite());
+        if let Some(v) = item.concurrent_user {
+            cu += v;
+            cu_any = true;
         }
-        pods.push(PodValues {
-            name: name.to_string(),
-            values,
-        });
+        cpu.add_opt(item.proc_cpu);
+        heap.add_opt(item.heap_used);
+        mem.add_opt(item.proc_memory);
+        if let (Some(t), Some(r)) = (item.tps, item.response_time)
+            && t > 0.0
+        {
+            rt.add(r);
+            weighted += t * r;
+            weight += t;
+        }
     }
-    Some(pods)
+    Some(SlotValues {
+        pods: seen.len(),
+        tps: tps_any.then_some(tps),
+        concurrent_user: cu_any.then_some(cu),
+        proc_cpu: cpu.finish(),
+        heap_used: heap.finish(),
+        proc_memory: mem.finish(),
+        response_time: rt.finish().map(|s| Stat {
+            mean: weighted / weight,
+            ..s
+        }),
+    })
 }
 
 #[derive(Debug, Serialize, PartialEq)]
-pub struct PodMetricSeries {
-    pub tps: Vec<Option<f64>>,
-    pub proc_cpu: Vec<Option<f64>>,
-    pub proc_memory: Vec<Option<f64>>,
-    pub heap_used: Vec<Option<f64>>,
-    pub heap_committed: Vec<Option<f64>>,
-    pub response_time: Vec<Option<f64>>,
-    pub concurrent_user: Vec<Option<f64>>,
-    pub active_service: Vec<Option<f64>>,
+pub struct SumSeries {
+    pub sum: Vec<Option<f64>>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
-pub struct PodSeries {
-    pub name: String,
-    pub first_index: usize,
-    pub last_index: usize,
-    pub series: PodMetricSeries,
+pub struct BandSeries {
+    pub mean: Vec<Option<f64>>,
+    pub lo: Vec<Option<f64>>,
+    pub hi: Vec<Option<f64>>,
+}
+
+/// 직렬화한 칸 이름·순서 = tps, concurrent_user, proc_cpu, heap_used, proc_memory, response_time.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DomainMetrics {
+    pub tps: SumSeries,
+    pub concurrent_user: SumSeries,
+    pub proc_cpu: BandSeries,
+    pub heap_used: BandSeries,
+    pub proc_memory: BandSeries,
+    pub response_time: BandSeries,
 }
 
 #[derive(Debug, PartialEq)]
@@ -85,130 +225,110 @@ pub struct DomainSeries {
     pub ok: Vec<bool>,
     /// 성공한 요청의 (sent_ms, recv_ms).
     pub sent_recv_ok: Vec<(i64, i64)>,
-    pub pods: Vec<PodSeries>,
+    /// 성공한 자리 가운데 한 응답에 든 pod 수의 최댓값.
+    pub pod_count: usize,
+    pub metrics: DomainMetrics,
 }
 
-struct PodAcc {
-    name: String,
-    first: usize,
-    last: usize,
-    cols: [Vec<Option<f64>>; 8],
+impl BandSeries {
+    fn new() -> Self {
+        Self {
+            mean: Vec::new(),
+            lo: Vec::new(),
+            hi: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, s: Option<Stat>) {
+        self.mean.push(s.map(|s| s.mean));
+        self.lo.push(s.map(|s| s.lo));
+        self.hi.push(s.map(|s| s.hi));
+    }
 }
 
-/// 한 도메인의 표본(seq 순)을 시계열로. `t_ms[i] = recv_ms − t0_ms`.
-/// 풀어 놓은 본문은 한 행씩 쓰고 버린다.
-pub fn build_domain(rows: Vec<SampleRow>, t0_ms: i64) -> DomainSeries {
-    let n = rows.len();
-    let mut t_ms = Vec::with_capacity(n);
-    let mut ok = Vec::with_capacity(n);
-    let mut sent_recv_ok = Vec::new();
-    let mut accs: Vec<PodAcc> = Vec::new();
-    let mut index: HashMap<String, usize> = HashMap::new();
+/// 한 행씩 받아 도메인 시계열을 만든다. 한 행의 풀어 놓은 본문과 pod 값은 `push`가 끝나면 남지 않는다.
+pub struct DomainBuilder {
+    t0_ms: i64,
+    d: DomainSeries,
+}
 
-    for (i, row) in rows.into_iter().enumerate() {
-        t_ms.push(row.recv_ms - t0_ms);
-        let decoded = if row.ok {
-            row.body_gz.as_deref().and_then(decode_body)
+impl DomainBuilder {
+    pub fn new(t0_ms: i64) -> Self {
+        Self {
+            t0_ms,
+            d: DomainSeries {
+                t_ms: Vec::new(),
+                ok: Vec::new(),
+                sent_recv_ok: Vec::new(),
+                pod_count: 0,
+                metrics: DomainMetrics {
+                    tps: SumSeries { sum: Vec::new() },
+                    concurrent_user: SumSeries { sum: Vec::new() },
+                    proc_cpu: BandSeries::new(),
+                    heap_used: BandSeries::new(),
+                    proc_memory: BandSeries::new(),
+                    response_time: BandSeries::new(),
+                },
+            },
+        }
+    }
+
+    pub fn push(&mut self, row: SampleRow) {
+        let d = &mut self.d;
+        d.t_ms.push(row.recv_ms - self.t0_ms);
+        let slot = if row.ok {
+            row.body_gz.as_deref().and_then(decode_slot)
         } else {
             None
         };
-        let pods = decoded.filter(|pods| {
-            let new = pods.iter().filter(|p| !index.contains_key(&p.name)).count();
-            index.len() + new <= MAX_PODS_PER_DOMAIN
-        });
-        ok.push(pods.is_some());
-        let Some(pods) = pods else {
-            continue;
-        };
-        sent_recv_ok.push((row.sent_ms, row.recv_ms));
-        for p in pods {
-            let slot = match index.get(&p.name) {
-                Some(&slot) => slot,
-                None => {
-                    let slot = accs.len();
-                    index.insert(p.name.clone(), slot);
-                    accs.push(PodAcc {
-                        name: p.name,
-                        first: i,
-                        last: i,
-                        cols: std::array::from_fn(|_| vec![None; i]),
-                    });
-                    slot
-                }
-            };
-            let acc = &mut accs[slot];
-            acc.last = i;
-            for (col, v) in acc.cols.iter_mut().zip(p.values) {
-                col.resize(i, None);
-                col.push(v);
+        d.ok.push(slot.is_some());
+        let m = &mut d.metrics;
+        match slot {
+            Some(v) => {
+                d.sent_recv_ok.push((row.sent_ms, row.recv_ms));
+                d.pod_count = d.pod_count.max(v.pods);
+                m.tps.sum.push(v.tps);
+                m.concurrent_user.sum.push(v.concurrent_user);
+                m.proc_cpu.push(v.proc_cpu);
+                m.heap_used.push(v.heap_used);
+                m.proc_memory.push(v.proc_memory);
+                m.response_time.push(v.response_time);
+            }
+            None => {
+                m.tps.sum.push(None);
+                m.concurrent_user.sum.push(None);
+                m.proc_cpu.push(None);
+                m.heap_used.push(None);
+                m.proc_memory.push(None);
+                m.response_time.push(None);
             }
         }
     }
 
-    let pods = accs
-        .into_iter()
-        .map(|mut a| {
-            for col in a.cols.iter_mut() {
-                col.resize(n, None);
-            }
-            let [
-                tps,
-                proc_cpu,
-                proc_memory,
-                heap_used,
-                heap_committed,
-                response_time,
-                concurrent_user,
-                active_service,
-            ] = a.cols;
-            PodSeries {
-                name: a.name,
-                first_index: a.first,
-                last_index: a.last,
-                series: PodMetricSeries {
-                    tps,
-                    proc_cpu,
-                    proc_memory,
-                    heap_used,
-                    heap_committed,
-                    response_time,
-                    concurrent_user,
-                    active_service,
-                },
-            }
-        })
-        .collect();
-
-    DomainSeries {
-        t_ms,
-        ok,
-        sent_recv_ok,
-        pods,
+    pub fn finish(self) -> DomainSeries {
+        self.d
     }
 }
 
-/// 성공한 자리마다 (그 자리 번호, 값이 있는 pod의 tps 합). 값이 있는 pod가 없으면 그 자리는 뺀다.
+/// 한 도메인의 표본(seq 순)을 시계열로. `t_ms[i] = recv_ms − t0_ms`. 모든 배열 길이 = 행 수.
+pub fn build_domain(rows: Vec<SampleRow>, t0_ms: i64) -> DomainSeries {
+    let mut b = DomainBuilder::new(t0_ms);
+    for row in rows {
+        b.push(row);
+    }
+    b.finish()
+}
+
+/// `metrics.tps.sum`이 None이 아닌 자리마다 (자리 번호, 값).
 pub fn tps_sum(d: &DomainSeries) -> Vec<(usize, f64)> {
-    let mut out = Vec::new();
-    for (i, &ok) in d.ok.iter().enumerate() {
-        if !ok {
-            continue;
-        }
-        let mut sum = 0.0;
-        let mut any = false;
-        for p in &d.pods {
-            if let Some(v) = p.series.tps.get(i).copied().flatten() {
-                sum += v;
-                any = true;
-            }
-        }
-        if any {
-            out.push((i, sum));
-        }
-    }
-    out
+    d.metrics
+        .tps
+        .sum
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| v.map(|v| (i, v)))
+        .collect()
 }
-
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Elapsed {
     pub min: i64,
@@ -311,17 +431,6 @@ mod tests {
         gzip(json.as_bytes())
     }
 
-    fn pod(name: &str, tps: f64) -> String {
-        format!(
-            r#"{{"instanceName":"{name}","tps":{tps},"procCPU":0.5,"procMemory":100.0,"heapUsed":10.0,"heapCommitted":20.0,"responseTime":3.0,"concurrentUser":1.0,"activeService":2}}"#
-        )
-    }
-
-    fn body(pods: &[(&str, f64)]) -> Vec<u8> {
-        let items: Vec<String> = pods.iter().map(|(n, t)| pod(n, *t)).collect();
-        gz(&format!(r#"{{"result":[{}]}}"#, items.join(",")))
-    }
-
     fn row(seq: i64, recv_ms: i64, ok: bool, body_gz: Option<Vec<u8>>) -> SampleRow {
         SampleRow {
             seq,
@@ -330,197 +439,6 @@ mod tests {
             ok,
             body_gz,
         }
-    }
-
-    #[test]
-    fn decode_reads_eight_values() {
-        let g = gz(
-            r#"{"result":[{"instanceName":"auth-api-a","tps":0.2,"procCPU":0.127,"procMemory":2255.6,"heapUsed":1115.0,"heapCommitted":1570.0,"responseTime":0.0,"concurrentUser":0.99,"activeService":0,"arrivalRate":9.9}]}"#,
-        );
-        let pods = decode_body(&g).unwrap();
-        assert_eq!(pods.len(), 1);
-        assert_eq!(pods[0].name, "auth-api-a");
-        assert_eq!(
-            pods[0].values,
-            [
-                Some(0.2),
-                Some(0.127),
-                Some(2255.6),
-                Some(1115.0),
-                Some(1570.0),
-                Some(0.0),
-                Some(0.99),
-                Some(0.0)
-            ]
-        );
-    }
-
-    #[test]
-    fn decode_bad_inputs_are_none() {
-        assert!(decode_body(b"not gzip").is_none());
-        assert!(decode_body(&gz("not json")).is_none());
-        assert!(decode_body(&gz(r#"{"result":5}"#)).is_none());
-        assert!(decode_body(&gz("[1]")).is_none());
-    }
-
-    #[test]
-    fn decode_non_numeric_and_missing_are_none_values() {
-        let g = gz(
-            r#"{"result":[{"instanceName":"a","tps":"NaN","procCPU":null,"procMemory":2.0,"heapCommitted":3.0,"responseTime":4.0,"concurrentUser":5.0,"activeService":6}]}"#,
-        );
-        let pods = decode_body(&g).unwrap();
-        assert_eq!(
-            pods[0].values,
-            [
-                None,
-                None,
-                Some(2.0),
-                None,
-                Some(3.0),
-                Some(4.0),
-                Some(5.0),
-                Some(6.0)
-            ]
-        );
-    }
-
-    #[test]
-    fn decode_duplicate_name_keeps_first() {
-        let g = body(&[("a", 1.0), ("a", 2.0)]);
-        let pods = decode_body(&g).unwrap();
-        assert_eq!(pods.len(), 1);
-        assert_eq!(pods[0].values[0], Some(1.0));
-    }
-
-    #[test]
-    fn decode_drops_items_without_string_name() {
-        let g = gz(
-            r#"{"result":[{"instanceName":5,"tps":1.0},{"tps":2.0},{"instanceName":"a","tps":3.0}]}"#,
-        );
-        let pods = decode_body(&g).unwrap();
-        assert_eq!(pods.len(), 1);
-        assert_eq!(pods[0].name, "a");
-    }
-
-    fn sample_series() -> DomainSeries {
-        let rows = vec![
-            row(0, 3100, true, Some(body(&[("a", 1.5), ("b", 2.0)]))),
-            row(1, 8103, false, None),
-            row(2, 13101, true, Some(body(&[("b", 4.0), ("c", 0.25)]))),
-            row(3, 18000, true, Some(gz("not json"))),
-        ];
-        build_domain(rows, 1000)
-    }
-
-    #[test]
-    fn build_series_with_failure_and_pod_change() {
-        let d = sample_series();
-        assert_eq!(d.t_ms, vec![2100, 7103, 12101, 17000]);
-        assert_eq!(d.ok, vec![true, false, true, false]);
-        let names: Vec<&str> = d.pods.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["a", "b", "c"]);
-        let (a, b, c) = (&d.pods[0], &d.pods[1], &d.pods[2]);
-        assert_eq!((a.first_index, a.last_index), (0, 0));
-        assert_eq!(a.series.tps, vec![Some(1.5), None, None, None]);
-        assert_eq!((b.first_index, b.last_index), (0, 2));
-        assert_eq!(b.series.tps, vec![Some(2.0), None, Some(4.0), None]);
-        assert_eq!((c.first_index, c.last_index), (2, 2));
-        assert_eq!(c.series.tps, vec![None, None, Some(0.25), None]);
-        assert_eq!(c.series.active_service, vec![None, None, Some(2.0), None]);
-        assert_eq!(d.sent_recv_ok, vec![(3000, 3100), (13001, 13101)]);
-    }
-
-    #[test]
-    fn build_negative_t_ms_is_kept() {
-        let d = build_domain(vec![row(0, 4000, true, Some(body(&[("a", 1.0)])))], 5000);
-        assert_eq!(d.t_ms, vec![-1000]);
-    }
-
-    fn many_pods_body(names: std::ops::Range<usize>) -> Vec<u8> {
-        let items: Vec<String> = names.map(|i| pod(&format!("p{i}"), 1.0)).collect();
-        gz(&format!(r#"{{"result":[{}]}}"#, items.join(",")))
-    }
-
-    #[test]
-    fn decode_many_distinct_names_with_one_duplicate_keeps_first() {
-        let mut items: Vec<String> = (0..500).map(|i| pod(&format!("p{i}"), 1.0)).collect();
-        items.push(pod("p0", 9.0));
-        let g = gz(&format!(r#"{{"result":[{}]}}"#, items.join(",")));
-        let pods = decode_body(&g).unwrap();
-        assert_eq!(pods.len(), 500);
-        assert_eq!(pods[0].values[0], Some(1.0));
-    }
-
-    #[test]
-    fn decode_too_many_pods_is_none() {
-        assert!(decode_body(&many_pods_body(0..513)).is_none());
-        assert_eq!(decode_body(&many_pods_body(0..512)).unwrap().len(), 512);
-    }
-
-    #[test]
-    fn build_over_pod_cap_slot_fails() {
-        let rows = vec![
-            row(0, 1000, true, Some(many_pods_body(0..512))),
-            row(1, 2000, true, Some(body(&[("p0", 7.0), ("new", 8.0)]))),
-            row(2, 3000, true, Some(body(&[("p0", 5.0)]))),
-        ];
-        let d = build_domain(rows, 0);
-        assert_eq!(d.ok, vec![true, false, true]);
-        assert_eq!(d.pods.len(), 512);
-        assert_eq!(d.pods[0].series.tps, vec![Some(1.0), None, Some(5.0)]);
-        assert_eq!(d.sent_recv_ok.len(), 2);
-        assert!(d.pods.iter().all(|p| p.name != "new"));
-    }
-
-    #[test]
-    fn metric_api_names_match_serialized_keys() {
-        let empty = PodMetricSeries {
-            tps: vec![],
-            proc_cpu: vec![],
-            proc_memory: vec![],
-            heap_used: vec![],
-            heap_committed: vec![],
-            response_time: vec![],
-            concurrent_user: vec![],
-            active_service: vec![],
-        };
-        let expected = METRICS
-            .iter()
-            .map(|m| format!(r#""{}":[]"#, m.1))
-            .collect::<Vec<_>>()
-            .join(",");
-        assert_eq!(
-            serde_json::to_string(&empty).unwrap(),
-            format!("{{{expected}}}")
-        );
-    }
-
-    #[test]
-    fn empty_result_array_is_ok_slot_without_pods() {
-        let g = gz(r#"{"result":[]}"#);
-        assert_eq!(decode_body(&g).map(|v| v.len()), Some(0));
-        let d = build_domain(vec![row(0, 1000, true, Some(g))], 0);
-        assert_eq!(d.ok, vec![true]);
-        assert!(d.pods.is_empty());
-        assert!(tps_sum(&d).is_empty());
-    }
-
-    #[test]
-    fn out_of_range_number_makes_whole_body_none() {
-        let g = gz(r#"{"result":[{"instanceName":"a","tps":1e400,"procCPU":1.0}]}"#);
-        assert!(decode_body(&g).is_none());
-    }
-
-    #[test]
-    fn tps_sum_tolerates_short_series() {
-        let mut d = sample_series();
-        d.pods[0].series.tps.clear();
-        assert_eq!(tps_sum(&d), vec![(0, 2.0), (2, 4.25)]);
-    }
-
-    #[test]
-    fn tps_sum_skips_failed() {
-        assert_eq!(tps_sum(&sample_series()), vec![(0, 3.5), (2, 4.25)]);
     }
 
     #[test]
@@ -666,5 +584,258 @@ mod tests {
             .map(|(i, t)| (t, if i % 2 == 0 { 1.0 } else { -1.0 }))
             .collect();
         assert_eq!(lag_seconds(&load, &alternating), None);
+    }
+    #[test]
+    fn build_negative_t_ms_is_kept() {
+        let d = build_domain(
+            vec![row(
+                0,
+                4000,
+                true,
+                Some(slot_body(&[pj("a", r#""tps":1"#)])),
+            )],
+            5000,
+        );
+        assert_eq!(d.t_ms, vec![-1000]);
+    }
+
+    fn pj(name: &str, fields: &str) -> String {
+        format!(r#"{{"instanceName":"{name}",{fields}}}"#)
+    }
+
+    fn slot_body(items: &[String]) -> Vec<u8> {
+        gz(&format!(r#"{{"result":[{}]}}"#, items.join(",")))
+    }
+
+    fn stat(mean: f64, lo: f64, hi: f64) -> Option<Stat> {
+        Some(Stat { mean, lo, hi })
+    }
+
+    #[test]
+    fn slot_values_exact() {
+        let g = slot_body(&[
+            pj(
+                "A",
+                r#""tps":3,"responseTime":100,"procCPU":0.25,"heapUsed":1100,"procMemory":2200,"concurrentUser":1"#,
+            ),
+            pj(
+                "B",
+                r#""tps":1,"responseTime":200,"procCPU":0.5,"heapUsed":1130,"procMemory":2300,"concurrentUser":2"#,
+            ),
+            pj(
+                "C",
+                r#""tps":0,"responseTime":999,"procCPU":0.75,"heapUsed":1115,"procMemory":2250,"concurrentUser":0.5"#,
+            ),
+        ]);
+        let v = decode_slot(&g).unwrap();
+        assert_eq!(v.pods, 3);
+        assert_eq!(v.tps, Some(4.0));
+        assert_eq!(v.concurrent_user, Some(3.5));
+        assert_eq!(v.proc_cpu, stat(0.5, 0.25, 0.75));
+        assert_eq!(v.heap_used, stat(1115.0, 1100.0, 1130.0));
+        assert_eq!(v.proc_memory, stat(2250.0, 2200.0, 2300.0));
+        assert_eq!(v.response_time, stat(125.0, 100.0, 200.0));
+    }
+
+    #[test]
+    fn slot_response_time_none_when_no_pod_has_tps() {
+        let g = slot_body(&[
+            pj("a", r#""tps":0,"responseTime":5"#),
+            pj("b", r#""tps":0,"responseTime":7"#),
+        ]);
+        let v = decode_slot(&g).unwrap();
+        assert_eq!(v.response_time, None);
+        assert_eq!(v.tps, Some(0.0));
+
+        let g = slot_body(&[
+            pj("a", r#""responseTime":999"#),
+            pj("b", r#""tps":2,"responseTime":50"#),
+        ]);
+        assert_eq!(
+            decode_slot(&g).unwrap().response_time,
+            stat(50.0, 50.0, 50.0)
+        );
+    }
+
+    #[test]
+    fn slot_bad_inputs_are_none() {
+        assert!(decode_slot(b"not gzip").is_none());
+        assert!(decode_slot(&gz("not json")).is_none());
+        assert!(decode_slot(&gz(r#"{"result":5}"#)).is_none());
+        assert!(decode_slot(&gz("[1]")).is_none());
+        assert!(decode_slot(&gz("[[]]")).is_none());
+    }
+
+    #[test]
+    fn slot_name_with_json_escape() {
+        let g = gz(r#"{"result":[{"instanceName":"a\"b","tps":1},{"instanceName":"aA","tps":2}]}"#);
+        let v = decode_slot(&g).unwrap();
+        assert_eq!(v.pods, 2);
+        assert_eq!(v.tps, Some(3.0));
+    }
+
+    #[test]
+    fn slot_over_cap_is_none() {
+        let at = |pad: usize| {
+            let json = format!(r#"{{"result":[],"pad":"{}"}}"#, "a".repeat(pad));
+            assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
+            json
+        };
+        let over = at(8_388_587);
+        assert_eq!(over.len(), MAX_BODY_BYTES + 1);
+        assert!(decode_slot(&gz(&over)).is_none());
+        let exact = at(8_388_586);
+        assert_eq!(exact.len(), MAX_BODY_BYTES);
+        assert_eq!(decode_slot(&gz(&exact)).unwrap().pods, 0);
+    }
+
+    #[test]
+    fn slot_non_numeric_and_missing_are_skipped() {
+        let g = slot_body(&[
+            pj("A", r#""tps":"NaN","procCPU":null"#),
+            pj("B", r#""tps":2,"procCPU":0.5,"heapUsed":1000"#),
+        ]);
+        let v = decode_slot(&g).unwrap();
+        assert_eq!(v.pods, 2);
+        assert_eq!(v.tps, Some(2.0));
+        assert_eq!(v.proc_cpu, stat(0.5, 0.5, 0.5));
+        assert_eq!(v.heap_used, stat(1000.0, 1000.0, 1000.0));
+    }
+
+    #[test]
+    fn slot_duplicate_name_counts_once() {
+        let g = slot_body(&[pj("a", r#""tps":1.0"#), pj("a", r#""tps":2.0"#)]);
+        let v = decode_slot(&g).unwrap();
+        assert_eq!(v.pods, 1);
+        assert_eq!(v.tps, Some(1.0));
+    }
+
+    #[test]
+    fn slot_drops_items_without_string_name() {
+        let g = gz(r#"{"result":[{"instanceName":5,"tps":9},{"instanceName":"a","tps":1}]}"#);
+        let v = decode_slot(&g).unwrap();
+        assert_eq!(v.pods, 1);
+        assert_eq!(v.tps, Some(1.0));
+    }
+
+    #[test]
+    fn slot_empty_result_is_some_with_no_values() {
+        let v = decode_slot(&gz(r#"{"result":[]}"#)).unwrap();
+        assert_eq!(v.pods, 0);
+        assert_eq!(v.tps, None);
+        assert_eq!(v.concurrent_user, None);
+        assert_eq!(v.proc_cpu, None);
+        assert_eq!(v.heap_used, None);
+        assert_eq!(v.proc_memory, None);
+        assert_eq!(v.response_time, None);
+    }
+
+    #[test]
+    fn slot_out_of_range_number_fails_whole_body() {
+        let g = gz(r#"{"result":[{"instanceName":"a","tps":1e400}]}"#);
+        assert!(decode_slot(&g).is_none());
+    }
+
+    #[test]
+    fn slot_thousand_pods_no_cap() {
+        let items: Vec<String> = (0..1000)
+            .map(|i| pj(&format!("p{i}"), r#""tps":1"#))
+            .collect();
+        let v = decode_slot(&slot_body(&items)).unwrap();
+        assert_eq!(v.pods, 1000);
+        assert_eq!(v.tps, Some(1000.0));
+    }
+
+    fn failure_series() -> DomainSeries {
+        let rows = vec![
+            row(
+                0,
+                3100,
+                true,
+                Some(slot_body(&[pj("a", r#""tps":1"#), pj("b", r#""tps":2"#)])),
+            ),
+            row(1, 8103, false, None),
+            row(
+                2,
+                13101,
+                true,
+                Some(slot_body(&[
+                    pj("a", r#""tps":1"#),
+                    pj("b", r#""tps":1"#),
+                    pj("c", r#""tps":2"#),
+                ])),
+            ),
+            row(3, 18000, true, Some(b"junk".to_vec())),
+        ];
+        build_domain(rows, 1000)
+    }
+
+    #[test]
+    fn build_series_with_failures() {
+        let d = failure_series();
+        assert_eq!(d.t_ms, vec![2100, 7103, 12101, 17000]);
+        assert_eq!(d.ok, vec![true, false, true, false]);
+        let m = &d.metrics;
+        assert_eq!(m.tps.sum, vec![Some(3.0), None, Some(4.0), None]);
+        let lens = [
+            m.concurrent_user.sum.len(),
+            m.proc_cpu.mean.len(),
+            m.proc_cpu.lo.len(),
+            m.proc_cpu.hi.len(),
+            m.heap_used.mean.len(),
+            m.heap_used.lo.len(),
+            m.heap_used.hi.len(),
+            m.proc_memory.mean.len(),
+            m.proc_memory.lo.len(),
+            m.proc_memory.hi.len(),
+            m.response_time.mean.len(),
+            m.response_time.lo.len(),
+            m.response_time.hi.len(),
+        ];
+        assert!(lens.iter().all(|&n| n == 4));
+        assert_eq!(m.response_time.mean[1], None);
+        assert_eq!(m.response_time.mean[3], None);
+        assert_eq!(m.concurrent_user.sum[1], None);
+        assert_eq!(m.proc_cpu.hi[3], None);
+        assert_eq!(d.pod_count, 3);
+        assert_eq!(d.sent_recv_ok, vec![(3000, 3100), (13001, 13101)]);
+    }
+
+    #[test]
+    fn build_empty_rows() {
+        let d = build_domain(vec![], 0);
+        assert!(d.t_ms.is_empty());
+        assert!(d.ok.is_empty());
+        assert!(d.sent_recv_ok.is_empty());
+        assert!(d.metrics.tps.sum.is_empty());
+        assert!(d.metrics.response_time.hi.is_empty());
+        assert_eq!(d.pod_count, 0);
+    }
+
+    #[test]
+    fn tps_sum_skips_null_slots() {
+        assert_eq!(tps_sum(&failure_series()), vec![(0, 3.0), (2, 4.0)]);
+    }
+
+    #[test]
+    fn metrics_serialize_names_in_order() {
+        let empty_sum = || SumSeries { sum: vec![] };
+        let empty_band = || BandSeries {
+            mean: vec![],
+            lo: vec![],
+            hi: vec![],
+        };
+        let m = DomainMetrics {
+            tps: empty_sum(),
+            concurrent_user: empty_sum(),
+            proc_cpu: empty_band(),
+            heap_used: empty_band(),
+            proc_memory: empty_band(),
+            response_time: empty_band(),
+        };
+        assert_eq!(
+            serde_json::to_string(&m).unwrap(),
+            r#"{"tps":{"sum":[]},"concurrent_user":{"sum":[]},"proc_cpu":{"mean":[],"lo":[],"hi":[]},"heap_used":{"mean":[],"lo":[],"hi":[]},"proc_memory":{"mean":[],"lo":[],"hi":[]},"response_time":{"mean":[],"lo":[],"hi":[]}}"#
+        );
     }
 }
