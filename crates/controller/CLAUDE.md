@@ -223,3 +223,13 @@
 - **마이크로벤치에서 미리 만든 입력을 시간 재는 구간 안에서 drop하면 그 해제 비용이 최댓값으로 찍힌다** (stage-auto-stop Task 18): `StairMonitor` 배치 비용 max ≈20 ms가 결정적으로 나왔는데 원인은 감시가 아니라 소비된 배치 벡터 해제였다 — 입력은 구간 밖에서 `clone`하고 재는 구간엔 대상 호출만. `#[ignore]` 성능 테스트 `monitor_batch_cost_*`.
 - **부하기 프로세스 CPU를 `pgrep -f worker`로 잡으면 컨트롤러도 잡힌다** (stage-auto-stop Task 19): 컨트롤러 명령줄에 `--worker-bin …/worker`가 있어 이중 계산 — subprocess 부하기는 `pgrep -P <컨트롤러 PID>`로. `ps %cpu`는 감쇠 평균이라 구간 CPU는 누적 `ps -o time=` 차이 ÷ 경과 시간(`scripts/bench-throughput.sh`).
 - **계단 종단 A/B 응답기는 keep-alive여야 한다** (stage-live-panel): HTTP/1.0 응답기(옛 live-verify `responder.py`)는 초당 1천여 건부터(1440 req/s에서 오류 1.2%·p99 14.7 s 실측) 연결 수립 병목으로 무너진다 → 켬 갈래가 자동 정지해 run 길이가 달라져 비교 불성립. b의 측정 응답기는 기록이 없었다 — 측정 기록엔 응답기·용량 측정(전 계단 all_ok 상한)을 함께 남길 것.
+
+## Jennifer 수집 (`jennifer/`, `store/jennifer.rs`, `api/jennifer.rs`, ADR-0066) (jennifer-metrics A)
+
+- **serde가 만든 구조체 `Deserialize`는 JSON 배열도 받는다** (Task 3): `struct { result: Vec<_> }`에 `[[]]`를 주면 `Ok`(자리 순서로 채운다) — 「JSON 객체 + `result` 배열」 검증이 최상위 배열을 통과시켰다. 객체만 받아야 하면 `visit_map`만 구현한 `Deserialize`를 쓴다(`client.rs::ResultField`).
+- **「상한을 넘으면 실패」 테스트의 본문은 상한이 없어도 실패하는 값이면 안 된다** (Task 3): 빈칸만 8 MiB + 1 바이트는 상한 검사를 지워도 JSON 읽기 실패로 같은 `BadBody`가 난다 — 상한을 넘는 *올바른* JSON과 정확히 상한인 본문(성공) 두 개로 잰다.
+- **wiremock 서버를 drop해도 그 포트는 「닫힌 포트」가 아니다** (Task 3): wiremock이 서버를 풀에서 재사용해 여전히 답한다 — 연결 거부는 `std::net::TcpListener`를 묶었다 drop한 포트로.
+- **`Json<BTreeMap<i64, _>>`의 키 파싱 실패는 422가 아니라 400** (Task 4): serde_json이 맵 키 실패를 문법 오류로 낸다 — 키를 `String`으로 받아 핸들러에서 표준 꼴(`n.to_string() == key`)만 통과시키고 직접 422를 낸다(`"+1"`·`"01"` 거부).
+- **「읽고 판단한 뒤 store가 쓴다」는 규칙은 store 트랜잭션 안에서 다시 지켜야 한다** (Task 4): 핸들러가 읽은 행으로 「같은 주소면 토큰 생략 가능」을 판단하고 store가 `token None = 그대로`로 쓰면, PUT 둘이 엇갈릴 때 다른 주소의 토큰이 남는다 — `upsert_connection`이 `BEGIN IMMEDIATE` 안에서 주소를 비교해 `TokenRequired`로 거부한다.
+- **수집 작업 테스트의 수명 상한 기본값이 멈춤 동작을 가린다** (Task 5): 상한 5초 + 기다림 5초면 「상태 읽기 실패 시 멈춤」을 지워도 상한이 대신 끝내 통과했다(5.058초) — 멈춤을 재는 테스트는 상한을 60초로 두고 1초 안에 끝나는지 본다.
+- **커밋 게이트 도중 다른 cargo 명령이 워커 바이너리를 다시 빌드하면 e2e가 `worker … No such file`로 실패한다** (이 슬라이스 3회 — `multi_worker_fanout_e2e`): 게이트 전에 `cargo build -p handicap-worker`를 끝내고, 게이트가 도는 동안 cargo를 돌리지 않는다.
