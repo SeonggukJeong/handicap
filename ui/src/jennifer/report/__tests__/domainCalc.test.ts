@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+import type { JenniferDomainSeries } from "../../../api/jennifer";
+import {
+  buildDomainView,
+  cpuScale,
+  METRIC_IDS,
+  nearestIndex,
+  scale,
+  seriesMax,
+  stageAt,
+} from "../domainCalc";
+
+const nulls = [null, null];
+const emptyBand = { mean: nulls, lo: nulls, hi: nulls };
+
+function domain(over: Partial<JenniferDomainSeries["metrics"]>): JenniferDomainSeries {
+  return {
+    connection_id: 1,
+    domain_id: 7,
+    name: "auth-api",
+    t_ms: [2100, 7103],
+    ok: [true, true],
+    lag_seconds: null,
+    pod_count: 2,
+    metrics: {
+      tps: { sum: nulls },
+      concurrent_user: { sum: nulls },
+      proc_cpu: emptyBand,
+      heap_used: emptyBand,
+      proc_memory: emptyBand,
+      response_time: emptyBand,
+      ...over,
+    },
+  };
+}
+
+describe("cpuScale / scale", () => {
+  it("scales by node cores x 10 into milli units", () => {
+    expect(cpuScale(8)).toEqual({ factor: 80, milli: true });
+    expect(cpuScale(null)).toEqual({ factor: 1, milli: false });
+  });
+
+  it("scale keeps nulls", () => {
+    const s = scale([0.127, null], 80);
+    expect(s[0]).toBeCloseTo(10.16);
+    expect(s[1]).toBeNull();
+  });
+
+  it("seriesMax", () => {
+    expect(seriesMax([1, null, 5, 3])).toBe(5);
+    expect(seriesMax([null, null])).toBeNull();
+    expect(seriesMax([])).toBeNull();
+  });
+});
+
+describe("nearestIndex", () => {
+  it("picks the closest slot, ties go to the earlier one", () => {
+    expect(nearestIndex([2100, 7103, 12101], 9000)).toBe(1);
+    expect(nearestIndex([2100, 7103, 12101], 4601.5)).toBe(0);
+    expect(nearestIndex([], 5)).toBe(-1);
+  });
+});
+
+describe("stageAt", () => {
+  it("counts boundaries reached, 1-based", () => {
+    const b = [500, 65500, 130500];
+    expect(stageAt(b, 499)).toBeNull();
+    expect(stageAt(b, 500)).toBe(1);
+    expect(stageAt(b, 65500)).toBe(2);
+    expect(stageAt(b, 999999)).toBe(3);
+    expect(stageAt([], 0)).toBeNull();
+  });
+});
+
+describe("buildDomainView", () => {
+  const d = domain({
+    tps: { sum: [3, 5] },
+    concurrent_user: { sum: [1, null] },
+    proc_cpu: { mean: [0.25, 0.5], lo: [0.125, 0.25], hi: [0.5, 0.75] },
+    heap_used: { mean: [1000, 1100], lo: [900, 1000], hi: [1100, 1200] },
+  });
+
+  it("rescales CPU with node cores", () => {
+    const v = buildDomainView(d, 8);
+    expect(v.metrics.tps).toEqual({ kind: "sum", line: [3, 5] });
+    expect(v.metrics.cpu).toEqual({
+      kind: "band",
+      band: { mean: [20, 40], lo: [10, 20], hi: [40, 60] },
+    });
+    expect(v.metrics.rt.kind).toBe("band");
+    if (v.metrics.rt.kind === "band") expect(v.metrics.rt.band.mean).toEqual(nulls);
+    expect(v.peakTps).toBe(5);
+    expect(v.peakCpu).toBe(60);
+    expect(v.peakHeap).toBe(1200);
+  });
+
+  it("leaves CPU untouched without node cores", () => {
+    const v = buildDomainView(d, null);
+    if (v.metrics.cpu.kind !== "band") throw new Error("band expected");
+    expect(v.metrics.cpu.band.hi).toEqual([0.5, 0.75]);
+    expect(v.peakCpu).toBe(0.75);
+  });
+
+  it("all-null domain has null peaks", () => {
+    const v = buildDomainView(domain({}), 8);
+    expect(v.peakTps).toBeNull();
+    expect(v.peakCpu).toBeNull();
+    expect(v.peakHeap).toBeNull();
+    expect(METRIC_IDS).toEqual(["tps", "cpu", "heap", "mem", "rt", "users"]);
+    for (const id of METRIC_IDS) expect(v.metrics[id]).toBeDefined();
+  });
+});
