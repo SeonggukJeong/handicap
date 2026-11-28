@@ -283,7 +283,7 @@ pub fn gunzip(gz: &[u8]) -> std::io::Result<Vec<u8>> {
 pub fn gunzip_capped(gz: &[u8], max: usize) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     GzDecoder::new(gz)
-        .take(max as u64 + 1)
+        .take((max as u64).saturating_add(1))
         .read_to_end(&mut out)
         .ok()?;
     (out.len() <= max).then_some(out)
@@ -299,6 +299,7 @@ mod tests {
         assert_eq!(gunzip_capped(&gz, 100).map(|v| v.len()), Some(100));
         assert_eq!(gunzip_capped(&gz, 99), None);
         assert_eq!(gunzip_capped(b"not gzip", 100), None);
+        assert_eq!(gunzip_capped(&gz, usize::MAX).map(|v| v.len()), Some(100));
     }
 
     #[test]

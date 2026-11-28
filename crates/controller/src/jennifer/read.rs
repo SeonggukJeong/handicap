@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -18,6 +18,10 @@ pub const METRICS: [(&str, &str); 8] = [
     ("activeService", "active_service"),
 ];
 
+/// 한 도메인의 시계열이 가질 수 있는 서로 다른 pod 이름 수의 상한.
+/// 한 응답이 이 수를 넘는 pod를 담거나, 한 자리가 더해 이 수를 넘기면 그 자리는 실패 자리다.
+pub const MAX_PODS_PER_DOMAIN: usize = 512;
+
 pub struct PodValues {
     pub name: String,
     pub values: [Option<f64>; 8],
@@ -29,12 +33,16 @@ pub fn decode_body(gz: &[u8]) -> Option<Vec<PodValues>> {
     let v: Value = serde_json::from_slice(&raw).ok()?;
     let items = v.get("result")?.as_array()?;
     let mut pods: Vec<PodValues> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for item in items {
         let Some(name) = item.get("instanceName").and_then(Value::as_str) else {
             continue;
         };
-        if pods.iter().any(|p| p.name == name) {
+        if !seen.insert(name) {
             continue;
+        }
+        if seen.len() > MAX_PODS_PER_DOMAIN {
+            return None;
         }
         let mut values = [None; 8];
         for (slot, (key, _)) in values.iter_mut().zip(METRICS.iter()) {
@@ -104,21 +112,30 @@ pub fn build_domain(rows: Vec<SampleRow>, t0_ms: i64) -> DomainSeries {
         } else {
             None
         };
-        ok.push(decoded.is_some());
-        let Some(pods) = decoded else {
+        let pods = decoded.filter(|pods| {
+            let new = pods.iter().filter(|p| !index.contains_key(&p.name)).count();
+            index.len() + new <= MAX_PODS_PER_DOMAIN
+        });
+        ok.push(pods.is_some());
+        let Some(pods) = pods else {
             continue;
         };
         sent_recv_ok.push((row.sent_ms, row.recv_ms));
         for p in pods {
-            let slot = *index.entry(p.name.clone()).or_insert_with(|| {
-                accs.push(PodAcc {
-                    name: p.name.clone(),
-                    first: i,
-                    last: i,
-                    cols: std::array::from_fn(|_| vec![None; i]),
-                });
-                accs.len() - 1
-            });
+            let slot = match index.get(&p.name) {
+                Some(&slot) => slot,
+                None => {
+                    let slot = accs.len();
+                    index.insert(p.name.clone(), slot);
+                    accs.push(PodAcc {
+                        name: p.name,
+                        first: i,
+                        last: i,
+                        cols: std::array::from_fn(|_| vec![None; i]),
+                    });
+                    slot
+                }
+            };
             let acc = &mut accs[slot];
             acc.last = i;
             for (col, v) in acc.cols.iter_mut().zip(p.values) {
@@ -180,7 +197,7 @@ pub fn tps_sum(d: &DomainSeries) -> Vec<(usize, f64)> {
         let mut sum = 0.0;
         let mut any = false;
         for p in &d.pods {
-            if let Some(v) = p.series.tps[i] {
+            if let Some(v) = p.series.tps.get(i).copied().flatten() {
                 sum += v;
                 any = true;
             }
@@ -325,6 +342,88 @@ mod tests {
     fn build_negative_t_ms_is_kept() {
         let d = build_domain(vec![row(0, 4000, true, Some(body(&[("a", 1.0)])))], 5000);
         assert_eq!(d.t_ms, vec![-1000]);
+    }
+
+    fn many_pods_body(names: std::ops::Range<usize>) -> Vec<u8> {
+        let items: Vec<String> = names.map(|i| pod(&format!("p{i}"), 1.0)).collect();
+        gz(&format!(r#"{{"result":[{}]}}"#, items.join(",")))
+    }
+
+    #[test]
+    fn decode_many_distinct_names_with_one_duplicate_keeps_first() {
+        let mut items: Vec<String> = (0..500).map(|i| pod(&format!("p{i}"), 1.0)).collect();
+        items.push(pod("p0", 9.0));
+        let g = gz(&format!(r#"{{"result":[{}]}}"#, items.join(",")));
+        let pods = decode_body(&g).unwrap();
+        assert_eq!(pods.len(), 500);
+        assert_eq!(pods[0].values[0], Some(1.0));
+    }
+
+    #[test]
+    fn decode_too_many_pods_is_none() {
+        assert!(decode_body(&many_pods_body(0..513)).is_none());
+        assert_eq!(decode_body(&many_pods_body(0..512)).unwrap().len(), 512);
+    }
+
+    #[test]
+    fn build_over_pod_cap_slot_fails() {
+        let rows = vec![
+            row(0, 1000, true, Some(many_pods_body(0..512))),
+            row(1, 2000, true, Some(body(&[("p0", 7.0), ("new", 8.0)]))),
+            row(2, 3000, true, Some(body(&[("p0", 5.0)]))),
+        ];
+        let d = build_domain(rows, 0);
+        assert_eq!(d.ok, vec![true, false, true]);
+        assert_eq!(d.pods.len(), 512);
+        assert_eq!(d.pods[0].series.tps, vec![Some(1.0), None, Some(5.0)]);
+        assert_eq!(d.sent_recv_ok.len(), 2);
+        assert!(d.pods.iter().all(|p| p.name != "new"));
+    }
+
+    #[test]
+    fn metric_api_names_match_serialized_keys() {
+        let empty = PodMetricSeries {
+            tps: vec![],
+            proc_cpu: vec![],
+            proc_memory: vec![],
+            heap_used: vec![],
+            heap_committed: vec![],
+            response_time: vec![],
+            concurrent_user: vec![],
+            active_service: vec![],
+        };
+        let expected = METRICS
+            .iter()
+            .map(|m| format!(r#""{}":[]"#, m.1))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            serde_json::to_string(&empty).unwrap(),
+            format!("{{{expected}}}")
+        );
+    }
+
+    #[test]
+    fn empty_result_array_is_ok_slot_without_pods() {
+        let g = gz(r#"{"result":[]}"#);
+        assert_eq!(decode_body(&g).map(|v| v.len()), Some(0));
+        let d = build_domain(vec![row(0, 1000, true, Some(g))], 0);
+        assert_eq!(d.ok, vec![true]);
+        assert!(d.pods.is_empty());
+        assert!(tps_sum(&d).is_empty());
+    }
+
+    #[test]
+    fn out_of_range_number_makes_whole_body_none() {
+        let g = gz(r#"{"result":[{"instanceName":"a","tps":1e400,"procCPU":1.0}]}"#);
+        assert!(decode_body(&g).is_none());
+    }
+
+    #[test]
+    fn tps_sum_tolerates_short_series() {
+        let mut d = sample_series();
+        d.pods[0].series.tps.clear();
+        assert_eq!(tps_sum(&d), vec![(0, 2.0), (2, 4.25)]);
     }
 
     #[test]
