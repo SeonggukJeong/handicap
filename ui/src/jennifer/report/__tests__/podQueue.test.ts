@@ -85,4 +85,47 @@ describe("createPodQueue", () => {
     await expect(bad).rejects.toThrow("x");
     await expect(good).resolves.toBe("ok");
   });
+
+  it("promote — 기다리는 back을 다른 back 앞, 이미 기다리던 front 뒤로 올린다", async () => {
+    const q = createPodQueue();
+    const order: string[] = [];
+    const gate = deferred();
+    const job = (n: string) => async () => {
+      order.push(n);
+      if (n === "A") await gate.promise;
+    };
+    const ps = [
+      q.run(job("A"), { signal: live(), front: false, key: "A" }),
+      q.run(job("B"), { signal: live(), front: false, key: "B" }),
+      q.run(job("C"), { signal: live(), front: false, key: "C" }),
+      q.run(job("F"), { signal: live(), front: true, key: "F" }),
+    ];
+    await flush();
+    q.promote("C");
+    gate.resolve();
+    await Promise.all(ps);
+    expect(order).toEqual(["A", "F", "C", "B"]);
+  });
+
+  it("promote — 돌고 있는 것·없는 키는 아무 일도 없다", async () => {
+    const q = createPodQueue();
+    const order: string[] = [];
+    const gate = deferred();
+    const ps = [
+      q.run(
+        async () => {
+          order.push("A");
+          await gate.promise;
+        },
+        { signal: live(), front: false, key: "A" },
+      ),
+      q.run(async () => void order.push("B"), { signal: live(), front: false, key: "B" }),
+    ];
+    await flush();
+    q.promote("A");
+    q.promote("nope");
+    gate.resolve();
+    await Promise.all(ps);
+    expect(order).toEqual(["A", "B"]);
+  });
 });

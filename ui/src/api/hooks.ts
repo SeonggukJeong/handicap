@@ -45,7 +45,7 @@ import {
   postRunJenniferPodSeries,
   putJenniferConnection,
 } from "./jennifer";
-import { useContext } from "react";
+import { useContext, useEffect } from "react";
 import { PodQueueContext } from "../components/jennifer/report/podQueueContext";
 import { listPoolWorkers, patchPoolWorker, excludePoolWorker } from "./pool";
 import type { Profile, ReportSampleName, RunStatus } from "./schemas";
@@ -587,11 +587,20 @@ export function useRunJenniferPods(
   opts: { enabled: boolean; front: boolean },
 ) {
   const queue = useContext(PodQueueContext);
+  const key = `pods:${runId}:${domainId}`;
+  // 앞줄로 보낼 때(목록을 펼침) 이미 뒷줄에서 기다리는 같은 호출을 올린다.
+  useEffect(() => {
+    if (opts.front) queue?.promote(key);
+  }, [opts.front, queue, key]);
   return useQuery({
     queryKey: queryKeys.runJenniferPods(runId, domainId),
     queryFn: ({ signal }) =>
       queue
-        ? queue.run((s) => getRunJenniferPods(runId, domainId, s), { signal, front: opts.front })
+        ? queue.run((s) => getRunJenniferPods(runId, domainId, s), {
+            signal,
+            front: opts.front,
+            key,
+          })
         : getRunJenniferPods(runId, domainId, signal),
     enabled: opts.enabled,
     staleTime: Infinity,

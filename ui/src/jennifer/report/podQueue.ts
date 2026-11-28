@@ -1,11 +1,14 @@
 export type PodQueue = {
   run<T>(
     task: (signal: AbortSignal) => Promise<T>,
-    opts: { signal: AbortSignal; front: boolean },
+    opts: { signal: AbortSignal; front: boolean; key?: string },
   ): Promise<T>;
+  /** 아직 차례가 오지 않고 기다리는 `key` 호출을 앞줄 맨 뒤로 올린다. 돌고 있거나 없는 키는 그대로. */
+  promote(key: string): void;
 };
 
 type Entry = {
+  key: string | undefined;
   signal: AbortSignal;
   start: () => Promise<void>;
   skip: () => void;
@@ -42,10 +45,11 @@ export function createPodQueue(): PodQueue {
   return {
     run<T>(
       task: (signal: AbortSignal) => Promise<T>,
-      opts: { signal: AbortSignal; front: boolean },
+      opts: { signal: AbortSignal; front: boolean; key?: string },
     ): Promise<T> {
       return new Promise<T>((resolve, reject) => {
         const entry: Entry = {
+          key: opts.key,
           signal: opts.signal,
           skip: () => reject(abortError()),
           start: async () => {
@@ -59,6 +63,10 @@ export function createPodQueue(): PodQueue {
         (opts.front ? front : back).push(entry);
         void pump();
       });
+    },
+    promote(key: string): void {
+      const i = back.findIndex((e) => e.key === key);
+      if (i >= 0) front.push(...back.splice(i, 1));
     },
   };
 }

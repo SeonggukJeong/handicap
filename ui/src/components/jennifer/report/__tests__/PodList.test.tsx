@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Baseline, JenniferPod } from "../../../../api/jennifer";
-import { PodList } from "../PodList";
+import { PodList, PodListStyle } from "../PodList";
 
 function pod(name: string, over: Partial<JenniferPod> = {}): JenniferPod {
   return {
@@ -255,5 +255,23 @@ describe("PodList", () => {
     await user.type(input, "  ");
     expect(input).toHaveValue("  ");
     expect(screen.getByText("60개 가운데 50개 보는 중")).toBeInTheDocument();
+  });
+
+  it("표 글자색은 토큰 --fg(#1b1e2b)다 — 페이지에서 물려받지 않는다", () => {
+    render(
+      <>
+        <PodListStyle />
+        <PodList
+          pods={[pod("pod-a")]}
+          truncated={false}
+          shown={[]}
+          onPick={vi.fn()}
+          nodeCores={null}
+          baseline={undefined}
+        />
+      </>,
+    );
+    const td = document.querySelector("tbody td") as HTMLElement;
+    expect(getComputedStyle(td).color).toBe("rgb(27, 30, 43)");
   });
 });

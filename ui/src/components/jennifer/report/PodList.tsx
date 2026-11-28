@@ -36,7 +36,7 @@ const MONO = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 // 이 규칙은 `PodListStyle`이 낸다 — PodList는 내지 않으므로 표를 그리는 쪽(절)이 한 번 둔다.
 const CSS = `
 .jpl-tbl{overflow:auto;max-height:340px;border:1px solid ${C.line};border-radius:6px;margin-top:8px}
-.jpl-tbl table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
+.jpl-tbl table{border-collapse:collapse;width:100%;color:${C.fg};font-size:12.5px;font-variant-numeric:tabular-nums}
 .jpl-tbl th,.jpl-tbl td{padding:5px 10px;text-align:right;white-space:nowrap;border-bottom:1px solid ${C.grid}}
 .jpl-tbl th:first-child,.jpl-tbl td:first-child{text-align:left}
 .jpl-tbl th{position:sticky;top:0;background:${C.surface};font-weight:600;color:${C.muted};cursor:pointer;user-select:none}
@@ -199,7 +199,7 @@ const PodRow = memo(function PodRow(p: RowProps): JSX.Element {
   );
 });
 
-export function PodList(p: Props): JSX.Element {
+export const PodList = memo(function PodList(p: Props): JSX.Element {
   const { pods, nodeCores, baseline, onPick } = p;
   const [sort, setSort] = useState<PodSort>(DEFAULT_POD_SORT);
   const [query, setQuery] = useState("");
@@ -316,4 +316,4 @@ export function PodList(p: Props): JSX.Element {
       <p style={S.hint}>{T.podListHint}</p>
     </div>
   );
-}
+});

@@ -1,4 +1,11 @@
-import { useMemo, useState, type CSSProperties, type Dispatch, type SetStateAction } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { useRunJenniferPods, useRunJenniferPodSeries } from "../../../api/hooks";
 import type { Baseline, JenniferDomainSeries } from "../../../api/jennifer";
 import { ko } from "../../../i18n/ko";
@@ -186,6 +193,8 @@ export function DomainCard(p: Props): JSX.Element {
 
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<Picked[]>([]);
+  // 올린 시각이 바뀔 때마다 카드가 다시 그려져도 PodList의 행이 다시 그려지지 않도록 참조를 지킨다.
+  const onPick = useCallback((name: string) => setPicked((prev) => togglePick(prev, name)), []);
 
   const podsQ = useRunJenniferPods(p.runId, d.domain_id, {
     enabled: !p.collecting && (p.hot === "top3" || open),
@@ -193,7 +202,7 @@ export function DomainCard(p: Props): JSX.Element {
   });
   const topNames = podsQ.data?.top[TOP_KEY[p.by]] ?? NO_NAMES;
   const drawn = useMemo(() => shownPods(picked, p.hot, topNames), [picked, p.hot, topNames]);
-  const drawnNames = useMemo(() => drawn.map((x) => x.name).sort(), [drawn]);
+  const drawnNames = useMemo(() => drawn.map((x) => x.name), [drawn]);
   // 선 호출은 늘 앞줄 — 직접 고르기·기준 바꾸기로 생긴 호출이 줄에 남은 다른 카드의 요약보다 먼저 나간다.
   const seriesQ = useRunJenniferPodSeries(p.runId, d.domain_id, drawnNames, {
     enabled: !p.collecting && drawnNames.length >= 1,
@@ -288,10 +297,13 @@ export function DomainCard(p: Props): JSX.Element {
   const memPct = pctOfLimit(view.peakMem, baseline?.mem_limit_mb);
 
   const legendPods = podLines?.present ?? [];
-  const failed = podsQ.isError || seriesQ.isError;
+  // 아무도 찾지 않는 데이터의 실패는 알리지 않는다.
+  const podsFailed = podsQ.isError && (p.hot === "top3" || open);
+  const seriesFailed = seriesQ.isError && drawnNames.length > 0;
+  const failed = podsFailed || seriesFailed;
   const retry = () => {
-    if (podsQ.isError) void podsQ.refetch();
-    if (seriesQ.isError) void seriesQ.refetch();
+    if (podsFailed) void podsQ.refetch();
+    if (seriesFailed) void seriesQ.refetch();
   };
   const podsTotal = podsQ.data?.pods.length;
   const listTitle =
@@ -384,6 +396,12 @@ export function DomainCard(p: Props): JSX.Element {
               </span>
             </>
           )}
+          {legendPods.map((x) => (
+            <span key={x.name}>
+              <span aria-hidden="true" style={{ ...S.swLn, background: POD_COLORS[x.slot] }} />
+              <span style={S.mono}>{x.name}</span>
+            </span>
+          ))}
           {hasRefs && (
             <span>
               <span
@@ -400,12 +418,6 @@ export function DomainCard(p: Props): JSX.Element {
             </span>
           )}
           {cpuRefsHidden && <span>{T.legendCpuBaselineNeedsCores}</span>}
-          {legendPods.map((x) => (
-            <span key={x.name}>
-              <span aria-hidden="true" style={{ ...S.swLn, background: POD_COLORS[x.slot] }} />
-              <span style={S.mono}>{x.name}</span>
-            </span>
-          ))}
           {picked.length > 0 && (
             <button type="button" style={S.linkbtn} onClick={() => setPicked([])}>
               {T.podClearPicked}
@@ -437,7 +449,7 @@ export function DomainCard(p: Props): JSX.Element {
               pods={podsQ.data.pods}
               truncated={podsQ.data.truncated}
               shown={drawn}
-              onPick={(name) => setPicked((prev) => togglePick(prev, name))}
+              onPick={onPick}
               nodeCores={nodeCores}
               baseline={baseline}
             />

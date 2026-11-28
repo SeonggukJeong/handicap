@@ -750,22 +750,121 @@ describe("JenniferReportSection", () => {
     expect(peak).toBe(1);
   });
 
+  const podOf = (name: string) => ({
+    name,
+    cpu_max: 0.2,
+    cpu_avg: 0.1,
+    heap_max: 1100,
+    mem_max: 1200,
+    tps_avg: 5,
+    first_ms: 0,
+    last_ms: 10000,
+    appeared: false,
+    gone: false,
+    cpu_spark: [0.1, 0.2, 0.1],
+  });
+  const podsFor = (d: number) => ({
+    domain_id: d,
+    slots: 2,
+    truncated: false,
+    pods: [podOf(`sample-pod-${d}-aaaaa`), podOf(`sample-pod-${d}-bbbbb`)],
+    top: { proc_cpu: [`sample-pod-${d}-aaaaa`], heap_used: [], proc_memory: [] },
+  });
+  const threeDomains = () =>
+    data({
+      domains: [
+        domain({ domain_id: 1001 }),
+        domain({ domain_id: 1002 }),
+        domain({ domain_id: 1003 }),
+      ],
+    });
+
   it("pod 목록의 표 모양은 카드가 여럿이어도 한 번만 깐다", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) => podsFor(d));
     openPrefs({ hot: "off" });
-    mockHook(
-      data({
-        domains: [
-          domain({ domain_id: 1001 }),
-          domain({ domain_id: 1002 }),
-          domain({ domain_id: 1003 }),
-        ],
-      }),
-    );
+    mockHook(threeDomains());
     render(<JenniferReportSection runId="R1" />);
+    for (const t of screen.getAllByText(T.podList)) await user.click(t);
+    await waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(6));
     const styles = Array.from(document.querySelectorAll("style")).filter((el) =>
       el.textContent?.includes(".jpl-tbl"),
     );
-    expect(screen.getAllByText(T.podList)).toHaveLength(3);
     expect(styles).toHaveLength(1);
+  });
+
+  it("올린 시각이 바뀌어도 펼친 pod 목록의 행을 다시 그리지 않는다", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) => podsFor(d));
+    openPrefs({ hot: "off" });
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    await user.click(screen.getAllByText(T.podList)[0]);
+    await waitFor(() => expect(document.querySelectorAll("tbody tr")).toHaveLength(2));
+    const linePath = vi.mocked(curve.linePath);
+    const before = linePath.mock.calls.length;
+    const svgs = Array.from(section().querySelectorAll("svg"));
+    fireEvent.pointerMove(svgs[1], { clientX: 120 });
+    expect(screen.queryByText(T.hoverIdle)).toBeNull();
+    expect(linePath.mock.calls.length).toBe(before);
+  });
+
+  it("pod 선이 그려진 채로 올려도 정적 층을 다시 그리지 않는다", async () => {
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) => podsFor(d));
+    vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d, names) => ({
+      domain_id: d,
+      slots: 2,
+      series: Object.fromEntries(
+        names.map((n) => [
+          n,
+          {
+            proc_cpu: [0.1, 0.2, 0.1],
+            heap_used: [1000, 1010, 1020],
+            proc_memory: [1100, 1200, 1300],
+            response_time: [11, 12, 13],
+          },
+        ]),
+      ),
+    }));
+    openPrefs();
+    mockHook(data());
+    render(<JenniferReportSection runId="R1" />);
+    await waitFor(() =>
+      expect(section().querySelectorAll("[data-pod-line]").length).toBeGreaterThan(0),
+    );
+    const linePath = vi.mocked(curve.linePath);
+    const before = linePath.mock.calls.length;
+    const svgs = Array.from(section().querySelectorAll("svg"));
+    fireEvent.pointerMove(svgs[1], { clientX: 120 });
+    fireEvent.pointerMove(svgs[3], { clientX: 250 });
+    expect(screen.queryByText(T.hoverIdle)).toBeNull();
+    expect(linePath.mock.calls.length).toBe(before);
+  });
+
+  it("펼친 카드의 요약 호출은 기다리는 다른 카드보다 앞으로 간다", async () => {
+    const user = userEvent.setup();
+    const held: { d: number; release: () => void }[] = [];
+    vi.mocked(getRunJenniferPods).mockImplementation(
+      (_r, d) =>
+        new Promise((res) => {
+          held.push({ d, release: () => res(podsFor(d)) });
+        }),
+    );
+    vi.mocked(postRunJenniferPodSeries).mockImplementation(async (_r, d) => ({
+      domain_id: d,
+      slots: 1,
+      series: {},
+    }));
+    openPrefs();
+    mockHook(threeDomains());
+    render(<JenniferReportSection runId="R1" />);
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(held[0].d).toBe(1001);
+    await user.click(screen.getAllByText(T.podList)[2]);
+    await act(async () => {
+      held[0].release();
+    });
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(held[1].d).toBe(1003);
   });
 });

@@ -26,9 +26,11 @@ const T = ko.jennifer.report;
 
 let rectSpy: MockInstance<() => DOMRect>;
 let client: QueryClient;
+let queue = createPodQueue();
 
 beforeEach(() => {
   client = new QueryClient();
+  queue = createPodQueue();
   vi.mocked(getRunJenniferPods).mockReset();
   vi.mocked(postRunJenniferPodSeries).mockReset();
   rectSpy = vi.spyOn(SVGElement.prototype, "getBoundingClientRect");
@@ -132,7 +134,6 @@ function wire() {
 }
 
 function cards(over: Partial<ComponentProps<typeof DomainCard>>[] = [{}]) {
-  const queue = createPodQueue();
   return (
     <QueryClientProvider client={client}>
       <PodQueueContext.Provider value={queue}>
@@ -296,7 +297,6 @@ describe("DomainCard pod 선", () => {
       }
       return Promise.resolve(seriesOf(d, names));
     });
-    const queue = createPodQueue();
     const mk = (by: "cpu" | "heap") => (
       <QueryClientProvider client={client}>
         <PodQueueContext.Provider value={queue}>
@@ -366,5 +366,45 @@ describe("DomainCard pod 선", () => {
     render(cards([{ hot: "off" }]));
     await user.click(screen.getByText(T.podList));
     expect(await screen.findByText(T.podsTruncated)).toBeInTheDocument();
+  });
+
+  it("범례 순서는 목업과 같다 — 평균·띠, pod 이름, requests·limits, 직접 고른 pod 해제", async () => {
+    wire();
+    const user = userEvent.setup();
+    const { container } = render(
+      cards([{ baseline: { mem_request_mb: 1000, mem_limit_mb: 2048 } }]),
+    );
+    await waitFor(() => expect(container.querySelectorAll("[data-pod-line]")).toHaveLength(12));
+    const at = (el: Element) => Array.from(el.parentElement!.children).indexOf(el);
+    const item = (text: string) => screen.getByText(text).closest("div > span") as HTMLElement;
+    const names = [nm(1001, 3), nm(1001, 1), nm(1001, 2)].map((n) =>
+      screen.getByText(n).closest("div > span"),
+    ) as HTMLElement[];
+    const order = [item(T.legendMean), item(T.legendBand), ...names, item(T.legendBaseline)].map(
+      at,
+    );
+    expect(order).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(screen.queryByRole("button", { name: T.podClearPicked })).toBeNull();
+    await user.click(screen.getByText(T.podList, { exact: false }));
+    await user.click(await screen.findByRole("row", { name: new RegExp(nm(1001, 15)) }));
+    const clear = await screen.findByRole("button", { name: T.podClearPicked });
+    expect(at(clear)).toBe(at(item(T.legendBaseline)) + 1);
+  });
+
+  it("쓰지 않는 요약·선의 실패 안내는 거두어진다", async () => {
+    vi.mocked(getRunJenniferPods).mockRejectedValue(new Error("boom"));
+    const { rerender } = render(cards());
+    expect(await screen.findByText(T.podsFailed)).toBeInTheDocument();
+    rerender(cards([{ hot: "off" }]));
+    expect(screen.queryByText(T.podsFailed)).toBeNull();
+
+    vi.mocked(getRunJenniferPods).mockImplementation(async (_r, d) => podsOf(d));
+    vi.mocked(postRunJenniferPodSeries).mockRejectedValue(new Error("boom"));
+    client = new QueryClient();
+    queue = createPodQueue();
+    const second = render(cards([{ domain: domain(2001) }]));
+    expect(await screen.findByText(T.podsFailed)).toBeInTheDocument();
+    second.rerender(cards([{ domain: domain(2001), hot: "off" }]));
+    expect(screen.queryByText(T.podsFailed)).toBeNull();
   });
 });
