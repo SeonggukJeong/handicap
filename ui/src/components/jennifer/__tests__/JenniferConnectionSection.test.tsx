@@ -191,7 +191,7 @@ describe("JenniferConnectionSection", () => {
     expect(token).toHaveAttribute("type", "password");
     await user.click(screen.getByRole("button", { name: ko.jennifer.save }));
     expect(puts(calls)).toHaveLength(0);
-    expect(await screen.findByRole("alert")).toHaveTextContent(ko.jennifer.tokenPlaceholder);
+    expect(await screen.findByRole("alert")).toHaveTextContent(ko.jennifer.tokenRequired);
     expect(token).toHaveAttribute("aria-invalid", "true");
   });
 
@@ -240,7 +240,9 @@ describe("JenniferConnectionSection", () => {
     renderSection();
     await expand(user);
     await user.click(screen.getByRole("button", { name: ko.jennifer.check }));
-    expect(await screen.findByText("Jennifer가 401로 답했습니다")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      ko.jennifer.checkFailed("Jennifer가 401로 답했습니다"),
+    );
   });
 
   it("check_disabled_when_dirty", async () => {
@@ -292,5 +294,74 @@ describe("JenniferConnectionSection", () => {
     await user.type(cores, "4");
     await user.click(screen.getByRole("button", { name: ko.jennifer.save }));
     expect(await screen.findByRole("alert")).toHaveTextContent("주소가 올바르지 않습니다");
+  });
+  it("token_cleared_when_its_field_hides_again", async () => {
+    route(REGISTERED);
+    const user = userEvent.setup();
+    renderSection();
+    await expand(user);
+    const url = screen.getByLabelText(ko.jennifer.urlLabel);
+    await user.clear(url);
+    await user.type(url, "http://10.0.0.11:7900");
+    await user.type(screen.getByLabelText(ko.jennifer.tokenLabel), "tok-test-2");
+    await user.clear(url);
+    await user.type(url, "http://10.0.0.10:7900");
+    expect(screen.queryByLabelText(ko.jennifer.tokenLabel)).toBeNull();
+    expect(screen.queryByText(ko.jennifer.checkNeedsSave)).toBeNull();
+    expect(screen.getByRole("button", { name: ko.jennifer.check })).toBeInTheDocument();
+    await user.clear(url);
+    await user.type(url, "http://10.0.0.11:7900");
+    expect(screen.getByLabelText(ko.jennifer.tokenLabel)).toHaveValue("");
+  });
+
+  it("focus_moves_into_confirm_and_back_on_cancel", async () => {
+    route(REGISTERED);
+    const user = userEvent.setup();
+    renderSection();
+    await expand(user);
+    await user.click(screen.getByRole("button", { name: ko.jennifer.remove }));
+    const group = screen.getByRole("group", { name: ko.jennifer.remove });
+    expect(within(group).getByRole("button", { name: ko.jennifer.removeYes })).toHaveFocus();
+    await user.click(within(group).getByRole("button", { name: ko.common.cancel }));
+    expect(screen.getByRole("button", { name: ko.jennifer.remove })).toHaveFocus();
+  });
+
+  it("whole_header_row_toggles_with_one_tab_stop", async () => {
+    route(REGISTERED);
+    const user = userEvent.setup();
+    renderSection();
+    await screen.findByText(ko.jennifer.registered);
+    await user.click(screen.getByText(ko.jennifer.registered));
+    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+    await user.click(screen.getByText(ko.jennifer.settingsHint));
+    expect(toggle()).toHaveAttribute("aria-expanded", "false");
+    const row = toggle().parentElement as HTMLElement;
+    expect(row).toHaveClass("cursor-pointer");
+    expect(row.querySelectorAll("button")).toHaveLength(1);
+    await user.click(toggle());
+    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("aria_controls_only_when_body_rendered", async () => {
+    let release: (r: Response) => void = () => {};
+    fetchMock.mockImplementation(() => new Promise<Response>((resolve) => (release = resolve)));
+    const user = userEvent.setup();
+    renderSection();
+    await user.click(await screen.findByRole("button", { name: ko.jennifer.settingsTitle }));
+    expect(toggle()).not.toHaveAttribute("aria-controls");
+    release(jsonResponse(REGISTERED));
+    await screen.findByLabelText(ko.jennifer.urlLabel);
+    const id = toggle().getAttribute("aria-controls");
+    expect(id).toBeTruthy();
+    expect(document.getElementById(id as string)).not.toBeNull();
+  });
+
+  it("url_input_is_full_width_and_caret_is_text_base", async () => {
+    route(REGISTERED);
+    const user = userEvent.setup();
+    renderSection();
+    await expand(user);
+    expect(screen.getByLabelText(ko.jennifer.urlLabel).parentElement).not.toHaveClass("max-w-md");
+    expect(toggle().querySelector("[aria-hidden=true]")).toHaveClass("text-base");
   });
 });

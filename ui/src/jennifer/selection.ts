@@ -42,17 +42,38 @@ function fmt(n: number | undefined): string {
   return n === undefined ? "–" : n.toLocaleString("en-US");
 }
 
-export function baselineSummary(b: Baseline | undefined): string | null {
+export type SummaryPart = { label: string; value: string };
+
+export function baselineSummaryParts(b: Baseline | undefined): SummaryPart[] | null {
   if (!b) return null;
-  const parts: string[] = [];
+  const parts: SummaryPart[] = [];
   if (b.mem_request_mb !== undefined || b.mem_limit_mb !== undefined) {
-    parts.push(ko.jennifer.summaryMem(fmt(b.mem_request_mb), fmt(b.mem_limit_mb)));
+    parts.push({
+      label: ko.jennifer.summaryMemLabel,
+      value: ko.jennifer.summaryMemValue(fmt(b.mem_request_mb), fmt(b.mem_limit_mb)),
+    });
   }
   if (b.cpu_request_m !== undefined || b.cpu_limit_m !== undefined) {
-    parts.push(ko.jennifer.summaryCpu(fmt(b.cpu_request_m), fmt(b.cpu_limit_m)));
+    parts.push({
+      label: ko.jennifer.summaryCpuLabel,
+      value: ko.jennifer.summaryCpuValue(fmt(b.cpu_request_m), fmt(b.cpu_limit_m)),
+    });
   }
-  if (parts.length === 0) return null;
-  return `${parts.join(" · ")} ${ko.jennifer.summarySuffix}`;
+  return parts.length === 0 ? null : parts;
+}
+
+export function baselineSummary(b: Baseline | undefined): string | null {
+  const parts = baselineSummaryParts(b);
+  if (parts === null) return null;
+  return `${parts.map((p) => `${p.label} ${p.value}`).join(" · ")} ${ko.jennifer.summarySuffix}`;
+}
+
+export function configHint(cfg: JenniferRunConfig): string | undefined {
+  if (cfg.targets.length !== 1) return undefined;
+  const t = cfg.targets[0];
+  return t.mode === "all"
+    ? ko.jennifer.hintAll
+    : ko.jennifer.hintSelected(t.domain_ids?.length ?? 0);
 }
 
 export function readRememberedSelection(): JenniferRunConfig | "none" | null {

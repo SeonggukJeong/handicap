@@ -215,9 +215,11 @@ describe("JenniferCollectFields", () => {
     await screen.findAllByRole("checkbox");
     const off = within(rowOf("테스트서비스B"));
     expect(off.queryByText(ko.jennifer.baselineNone)).toBeNull();
-    expect(off.queryByRole("button", { name: /고치기|적기/ })).toBeNull();
+    expect(off.queryByRole("button", { name: /^수정/ })).toBeNull();
     expect(off.queryByText(/requests \/ limits/)).toBeNull();
-    expect(within(rowOf("테스트서비스A")).getByRole("button", { name: "고치기" })).toBeVisible();
+    expect(
+      within(rowOf("테스트서비스A")).getByRole("button", { name: "수정 — 테스트서비스A" }),
+    ).toBeVisible();
   });
 
   it("checked_row_shows_summary_or_none", async () => {
@@ -225,13 +227,13 @@ describe("JenniferCollectFields", () => {
     renderFields({ initial: selected(101, 103) });
     await screen.findAllByRole("checkbox");
     const withBaseline = within(rowOf("테스트서비스A"));
-    expect(
-      withBaseline.getByText(/메모리 2,048 \/ 4,096 MB · CPU 500 \/ 2,000 m/),
-    ).toBeInTheDocument();
-    expect(withBaseline.getByRole("button", { name: ko.jennifer.baselineEdit })).toBeVisible();
+    expect(screen.getByTestId("baseline-summary-101")).toHaveTextContent(
+      /^메모리 2,048 \/ 4,096 MB · CPU 500 \/ 2,000 m \(requests \/ limits\)$/,
+    );
+    expect(withBaseline.getByRole("button", { name: "수정 — 테스트서비스A" })).toBeVisible();
     const without = within(rowOf("테스트서비스C"));
     expect(without.getByText(ko.jennifer.baselineNone)).toBeInTheDocument();
-    expect(without.getByRole("button", { name: ko.jennifer.baselineAdd })).toBeVisible();
+    expect(without.getByRole("button", { name: "수정 — 테스트서비스C" })).toBeVisible();
   });
 
   it("edit_opens_four_inputs_and_reports_edit", async () => {
@@ -240,7 +242,7 @@ describe("JenniferCollectFields", () => {
     const { onChange } = renderFields({ initial: selected(101) });
     await screen.findAllByRole("checkbox");
     const row = within(rowOf("테스트서비스A"));
-    const toggle = row.getByRole("button", { name: ko.jennifer.baselineEdit });
+    const toggle = row.getByRole("button", { name: "수정 — 테스트서비스A" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(row.queryByLabelText(/requests|limits/)).toBeNull();
     await user.click(toggle);
@@ -272,7 +274,7 @@ describe("JenniferCollectFields", () => {
     const { onChange } = renderFields({ initial: selected(102) });
     await screen.findAllByRole("checkbox");
     const row = within(rowOf("테스트서비스B"));
-    await user.click(row.getByRole("button", { name: ko.jennifer.baselineEdit }));
+    await user.click(row.getByRole("button", { name: "수정 — 테스트서비스B" }));
     await user.clear(row.getByLabelText(`${ko.jennifer.memRequest} 테스트서비스B`));
     await user.clear(row.getByLabelText(`${ko.jennifer.memLimit} 테스트서비스B`));
     expect(lastValue(onChange).baselineEdits["102"]).toEqual({});
@@ -285,7 +287,7 @@ describe("JenniferCollectFields", () => {
     const { onChange } = renderFields({ initial: selected(101) });
     await screen.findAllByRole("checkbox");
     const row = within(rowOf("테스트서비스A"));
-    await user.click(row.getByRole("button", { name: ko.jennifer.baselineEdit }));
+    await user.click(row.getByRole("button", { name: "수정 — 테스트서비스A" }));
     const mem = row.getByLabelText(`${ko.jennifer.memRequest} 테스트서비스A`);
     for (const bad of ["0", "10000001", "1.5"]) {
       await user.clear(mem);
@@ -308,7 +310,7 @@ describe("JenniferCollectFields", () => {
       expect(b).toBeChecked();
       expect(b).toBeDisabled();
     }
-    expect(screen.getAllByRole("button", { name: /^(고치기|적기)$/ })).toHaveLength(12);
+    expect(screen.getAllByRole("button", { name: /^수정 — / })).toHaveLength(12);
     expect(screen.getByText(ko.jennifer.allNote(12, 91))).toBeInTheDocument();
   });
 
@@ -354,7 +356,7 @@ describe("JenniferCollectFields", () => {
     const { onChange } = renderFields({ initial: selected(101, 102) });
     await screen.findAllByRole("checkbox");
     const row = within(rowOf("테스트서비스A"));
-    await user.click(row.getByRole("button", { name: ko.jennifer.baselineEdit }));
+    await user.click(row.getByRole("button", { name: "수정 — 테스트서비스A" }));
     const mem = row.getByLabelText(`${ko.jennifer.memRequest} 테스트서비스A`);
     await user.clear(mem);
     await user.type(mem, "3000");
@@ -369,7 +371,7 @@ describe("JenniferCollectFields", () => {
     const { onChange } = renderFields({ initial: selected(101) });
     await screen.findAllByRole("checkbox");
     const row = within(rowOf("테스트서비스A"));
-    await user.click(row.getByRole("button", { name: ko.jennifer.baselineEdit }));
+    await user.click(row.getByRole("button", { name: "수정 — 테스트서비스A" }));
     const mem = row.getByLabelText(`${ko.jennifer.memRequest} 테스트서비스A`);
     await user.clear(mem);
     await user.type(mem, "3000");
@@ -379,6 +381,151 @@ describe("JenniferCollectFields", () => {
       selection: { mode: "none" },
       baselineEdits: {},
     });
+  });
+});
+
+const memInput = (name: string) =>
+  within(rowOf(name)).getByLabelText(`${ko.jennifer.memRequest} ${name}`) as HTMLInputElement;
+const openEdit = async (user: ReturnType<typeof userEvent.setup>, name: string) =>
+  user.click(within(rowOf(name)).getByRole("button", { name: `수정 — ${name}` }));
+
+describe("JenniferCollectFields — 버려진 편집·목록 실패·입력 검증", () => {
+  it("none_then_selected_forgets_open_form_and_draft", async () => {
+    routeDomains();
+    const user = userEvent.setup();
+    const { onChange } = renderFields({ initial: selected(101) });
+    await screen.findAllByRole("checkbox");
+    await openEdit(user, "테스트서비스A");
+    await user.clear(memInput("테스트서비스A"));
+    await user.type(memInput("테스트서비스A"), "3000");
+    await user.click(screen.getByRole("radio", { name: ko.jennifer.modeNone }));
+    await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+    await screen.findAllByRole("checkbox");
+    expect(lastValue(onChange).baselineEdits).toEqual({});
+    expect(within(rowOf("테스트서비스A")).queryByLabelText(/requests/)).toBeNull();
+    await openEdit(user, "테스트서비스A");
+    expect(memInput("테스트서비스A").value).toBe("2048");
+  });
+
+  it("all_then_selected_forgets_pruned_rows", async () => {
+    routeDomains();
+    const user = userEvent.setup();
+    renderFields({ initial: selected(101) });
+    await screen.findAllByRole("checkbox");
+    await user.click(screen.getByRole("radio", { name: ko.jennifer.modeAll }));
+    await openEdit(user, "테스트서비스E");
+    await user.type(memInput("테스트서비스E"), "3000");
+    await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+    await user.click(screen.getByRole("checkbox", { name: "테스트서비스E" }));
+    expect(within(rowOf("테스트서비스E")).queryByLabelText(/requests/)).toBeNull();
+    await openEdit(user, "테스트서비스E");
+    expect(memInput("테스트서비스E").value).toBe("");
+  });
+
+  it("list_failure_shows_picked_rows", async () => {
+    routeDomains(502);
+    const user = userEvent.setup();
+    const { onChange } = renderFields({ initial: selected(101, 102) });
+    await screen.findByRole("alert");
+    expect(screen.getByText(ko.jennifer.pickedCount(2))).toBeInTheDocument();
+    const a = screen.getByRole("checkbox", { name: ko.jennifer.unlistedDomain(101) });
+    expect(a).toBeChecked();
+    expect(screen.getByTitle(ko.jennifer.unlistedDomain(102))).toBeInTheDocument();
+    await user.click(a);
+    expect(lastValue(onChange).selection).toEqual({ mode: "selected", domainIds: [102] });
+    expect(screen.getByText(ko.jennifer.pickedCount(1))).toBeInTheDocument();
+  });
+
+  it("unlisted_id_shows_name_and_missing_count_matches_rows", async () => {
+    routeDomains();
+    renderFields({ initial: selected(101, 999) });
+    await screen.findAllByRole("checkbox");
+    const row = within(
+      screen
+        .getByRole("checkbox", { name: ko.jennifer.unlistedDomain(999) })
+        .closest("li") as HTMLElement,
+    );
+    expect(screen.getByTitle(ko.jennifer.unlistedDomain(999))).toBeInTheDocument();
+    expect(row.getByText(ko.jennifer.baselineNone)).toBeInTheDocument();
+    expect(
+      row.getByRole("button", { name: `수정 — ${ko.jennifer.unlistedDomain(999)}` }),
+    ).toBeVisible();
+    expect(
+      screen.getByText(`${ko.jennifer.pickedCount(2)} · ${ko.jennifer.missingBaselines(1)}`),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(ko.jennifer.baselineNone)).toHaveLength(1);
+  });
+
+  it.each(["1e", "1.5", "-1", " 5", "0", "10000001"])("invalid_text_%s_is_error", async (bad) => {
+    routeDomains();
+    const user = userEvent.setup();
+    const { onChange } = renderFields({ initial: selected(101) });
+    await screen.findAllByRole("checkbox");
+    await openEdit(user, "테스트서비스A");
+    const mem = memInput("테스트서비스A");
+    expect(mem).toHaveAttribute("type", "text");
+    expect(mem).toHaveAttribute("inputmode", "numeric");
+    await user.clear(mem);
+    await user.type(mem, bad);
+    expect(within(rowOf("테스트서비스A")).getByRole("alert")).toHaveTextContent(
+      ko.jennifer.baselineRange,
+    );
+    expect(jenniferErrors(lastValue(onChange))).toContain(ko.jennifer.baselineRange);
+  });
+
+  it("blank_field_means_no_value_not_error", async () => {
+    routeDomains();
+    const user = userEvent.setup();
+    const { onChange } = renderFields({ initial: selected(101) });
+    await screen.findAllByRole("checkbox");
+    await openEdit(user, "테스트서비스A");
+    await user.clear(memInput("테스트서비스A"));
+    expect(within(rowOf("테스트서비스A")).queryByRole("alert")).toBeNull();
+    expect(jenniferErrors(lastValue(onChange))).toEqual([]);
+    expect(lastValue(onChange).baselineEdits["101"]).toEqual({
+      mem_limit_mb: 4096,
+      cpu_request_m: 500,
+      cpu_limit_m: 2000,
+    });
+  });
+
+  it("aria_controls_only_while_form_rendered", async () => {
+    routeDomains();
+    const user = userEvent.setup();
+    renderFields({ initial: selected(101) });
+    await screen.findAllByRole("checkbox");
+    const btn = within(rowOf("테스트서비스A")).getByRole("button", {
+      name: "수정 — 테스트서비스A",
+    });
+    expect(btn).not.toHaveAttribute("aria-controls");
+    await user.click(btn);
+    const id = btn.getAttribute("aria-controls");
+    expect(id).toBeTruthy();
+    expect(document.getElementById(id as string)).not.toBeNull();
+  });
+
+  it("inputs_have_blank_placeholder_and_summary_is_styled", async () => {
+    routeDomains();
+    const user = userEvent.setup();
+    renderFields({ initial: selected(101) });
+    await screen.findAllByRole("checkbox");
+    await openEdit(user, "테스트서비스A");
+    for (const label of [
+      ko.jennifer.memRequest,
+      ko.jennifer.memLimit,
+      ko.jennifer.cpuRequest,
+      ko.jennifer.cpuLimit,
+    ]) {
+      expect(screen.getByLabelText(`${label} 테스트서비스A`)).toHaveAttribute(
+        "placeholder",
+        ko.jennifer.baselineBlank,
+      );
+    }
+    const summary = screen.getByTestId("baseline-summary-101");
+    expect(summary).toHaveClass("leading-[18px]");
+    expect(within(summary).getByText("메모리")).toHaveClass("text-slate-500");
+    expect(within(summary).getByText("CPU")).toHaveClass("text-slate-500");
+    expect(within(summary).getByText(ko.jennifer.summarySuffix)).toHaveClass("text-slate-500");
   });
 });
 

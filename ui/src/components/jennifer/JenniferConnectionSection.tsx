@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   useDeleteJenniferConnection,
   useJenniferConnection,
@@ -16,6 +16,8 @@ const POLL_MIN = 5;
 const POLL_MAX = 60;
 const CORES_MIN = 1;
 const CORES_MAX = 1024;
+const GREEN_BADGE =
+  "inline-flex items-center rounded border border-green-200 bg-green-50 px-1.5 py-0.5 text-xs text-green-700";
 
 type Drafts = { url?: string; cores?: string; poll?: string };
 type CheckResult = { kind: "ok"; count: number } | { kind: "error"; reason: string };
@@ -54,6 +56,15 @@ export function JenniferConnectionSection() {
   const [check, setCheck] = useState<CheckResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const removeRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLDivElement>(null);
+  const focusAfter = useRef<"confirm" | "remove" | null>(null);
+
+  useEffect(() => {
+    if (focusAfter.current === "confirm") confirmRef.current?.querySelector("button")?.focus();
+    if (focusAfter.current === "remove") removeRef.current?.focus();
+    focusAfter.current = null;
+  }, [confirmRemove]);
 
   const data = conn.data;
   const registered = data?.registered === true;
@@ -74,9 +85,18 @@ export function JenniferConnectionSection() {
     (urlChanged ||
       cores !== (server.node_cores != null ? String(server.node_cores) : "") ||
       poll !== String(server.poll_seconds) ||
-      token !== "");
+      (tokenShown && token !== ""));
 
   const edit = (patch: Drafts) => {
+    if (
+      patch.url !== undefined &&
+      server !== null &&
+      !tokenEditing &&
+      patch.url.trim() === server.base_url
+    ) {
+      setToken("");
+      setTokenError(false);
+    }
     setDrafts((d) => ({ ...d, ...patch }));
     setCheck(null);
     setSaveError(null);
@@ -118,11 +138,8 @@ export function JenniferConnectionSection() {
     setCheck(null);
     const r = await domainsQ.refetch();
     setChecking(false);
-    setCheck(
-      r.error || !r.data
-        ? { kind: "error", reason: r.error?.message ?? "" }
-        : { kind: "ok", count: r.data.length },
-    );
+    if (r.error) setCheck({ kind: "error", reason: r.error.message });
+    else if (r.data) setCheck({ kind: "ok", count: r.data.length });
   };
 
   const onRemove = () => {
@@ -151,25 +168,21 @@ export function JenniferConnectionSection() {
   return (
     <div className="border border-slate-200 rounded-md bg-white">
       <div
-        className={`flex flex-wrap items-center gap-x-2 px-4 ${open ? "border-b border-slate-100" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        className={`flex cursor-pointer flex-wrap items-center gap-x-2 px-4 ${open ? "border-b border-slate-100" : ""}`}
       >
         <button
           type="button"
           aria-expanded={open}
-          aria-controls={bodyId}
-          onClick={() => setOpen((o) => !o)}
+          aria-controls={open && data ? bodyId : undefined}
           className="inline-flex items-center gap-2 py-2.5 text-sm font-semibold text-slate-700"
         >
-          <span aria-hidden="true" className="font-normal text-slate-500">
+          <span aria-hidden="true" className="text-base font-normal leading-none text-slate-500">
             {open ? "▾" : "▸"}
           </span>
           {ko.jennifer.settingsTitle}
         </button>
-        {registered && (
-          <span className="inline-flex items-center rounded border border-green-200 bg-green-50 px-1.5 py-0.5 text-xs text-green-700">
-            {ko.jennifer.registered}
-          </span>
-        )}
+        {registered && <span className={GREEN_BADGE}>{ko.jennifer.registered}</span>}
         {data && (
           <span className="text-xs font-normal text-slate-500">
             {registered ? ko.jennifer.settingsHint : ko.jennifer.notRegistered}
@@ -189,7 +202,7 @@ export function JenniferConnectionSection() {
                 {ko.jennifer.urlLabel}
               </label>
               <p className="text-xs text-slate-500">{ko.jennifer.urlDesc}</p>
-              <div className="mt-1 max-w-md">
+              <div className="mt-1">
                 <Input
                   id={urlId}
                   type="text"
@@ -225,9 +238,7 @@ export function JenniferConnectionSection() {
                 </div>
               ) : (
                 <div className="mt-1 flex items-center gap-2">
-                  <span className="inline-flex items-center rounded border border-green-200 bg-green-50 px-1.5 py-0.5 text-xs text-green-700">
-                    {ko.jennifer.tokenSaved}
-                  </span>
+                  <span className={GREEN_BADGE}>{ko.jennifer.tokenSaved}</span>
                   <button
                     type="button"
                     onClick={() => setTokenEditing(true)}
@@ -239,7 +250,7 @@ export function JenniferConnectionSection() {
               )}
               {tokenError && (
                 <p id={tokenErrId} role="alert" className="text-xs text-red-600">
-                  {ko.jennifer.tokenPlaceholder}
+                  {ko.jennifer.tokenRequired}
                 </p>
               )}
             </Row>
@@ -321,9 +332,9 @@ export function JenniferConnectionSection() {
               {ko.jennifer.checkOk(check.count)}
             </div>
           )}
-          {check?.kind === "error" && (
+          {check?.kind === "error" && check.reason !== "" && (
             <Callout variant="error" role="alert" className="mt-2">
-              {check.reason}
+              {ko.jennifer.checkFailed(check.reason)}
             </Callout>
           )}
           {saveError && (
@@ -358,9 +369,13 @@ export function JenniferConnectionSection() {
             <span className="grow" />
             {registered && !confirmRemove && (
               <button
+                ref={removeRef}
                 type="button"
                 disabled={busy}
-                onClick={() => setConfirmRemove(true)}
+                onClick={() => {
+                  focusAfter.current = "confirm";
+                  setConfirmRemove(true);
+                }}
                 className="inline-flex items-center justify-center rounded-md border border-red-200 bg-white px-3 py-1.5 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50"
               >
                 {ko.jennifer.remove}
@@ -369,6 +384,7 @@ export function JenniferConnectionSection() {
           </div>
           {registered && confirmRemove && (
             <div
+              ref={confirmRef}
               role="group"
               aria-label={ko.jennifer.remove}
               className="mt-3 flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700"
@@ -381,7 +397,10 @@ export function JenniferConnectionSection() {
                 variant="secondary"
                 size="sm"
                 type="button"
-                onClick={() => setConfirmRemove(false)}
+                onClick={() => {
+                  focusAfter.current = "remove";
+                  setConfirmRemove(false);
+                }}
               >
                 {ko.common.cancel}
               </Button>

@@ -32,9 +32,11 @@ import {
   type JenniferFieldsValue,
 } from "../jennifer/JenniferCollectFields";
 import {
+  configHint,
   readRememberedSelection,
   selectionFromConfig,
   selectionHint,
+  selectionToConfig,
   writeRememberedSelection,
 } from "../../jennifer/selection";
 import type { PresetInput } from "../../api/presets";
@@ -247,7 +249,16 @@ export function RunDialog({
     }
     return initialJenniferValue(undefined, regConn);
   });
-  const [jenValue, setJenValue] = useState<JenniferFieldsValue>(jenInit);
+  const [jenRaw, setJenValue] = useState<JenniferFieldsValue>(jenInit);
+  // 값을 만든 연결 번호. 열려 있는 동안 연결이 바뀌거나 지워지면 고른 값을 새 번호로
+  // 조용히 옮기지 않고, 처음 번호 그대로의 「연결 없는 설정」으로 보여 준다.
+  const [boundConnId, setBoundConnId] = useState<number | undefined>(regConn?.id);
+  const reboundConfig =
+    jenRaw.kind === "selection" && boundConnId !== undefined && regConn?.id !== boundConnId
+      ? selectionToConfig(jenRaw.selection, boundConnId)
+      : undefined;
+  const jenValue: JenniferFieldsValue =
+    reboundConfig !== undefined ? { kind: "orphan", config: reboundConfig } : jenRaw;
   const [jenOpen, setJenOpen] = useState(() => jenniferHasValue(jenInit));
   const [jenKey, setJenKey] = useState(0);
   const [jenSaveError, setJenSaveError] = useState<string | null>(null);
@@ -386,6 +397,7 @@ export function RunDialog({
       }
       const jv = initialJenniferValue(prof.jennifer, regConn);
       setJenValue(jv);
+      setBoundConnId(regConn?.id);
       setJenKey((k) => k + 1);
       setJenSaveError(null);
       if (jenniferHasValue(jv)) setJenOpen(true);
@@ -1175,7 +1187,11 @@ export function RunDialog({
           collapsible
           open={jenOpen}
           onToggle={() => setJenOpen((v) => !v)}
-          hint={jenValue.kind === "selection" ? selectionHint(jenValue.selection) : undefined}
+          hint={
+            jenValue.kind === "selection"
+              ? selectionHint(jenValue.selection)
+              : configHint(jenValue.config)
+          }
         >
           <JenniferCollectFields
             key={jenKey}

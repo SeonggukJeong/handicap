@@ -1,9 +1,10 @@
-import { useId, useRef, useState } from "react";
+import { Fragment, useId, useRef, useState } from "react";
 import { useJenniferDomains } from "../../api/hooks";
 import type { Baseline, Baselines, JenniferConnection } from "../../api/jennifer";
 import type { JenniferRunConfig } from "../../api/schemas";
 import {
   baselineSummary,
+  baselineSummaryParts,
   selectionFromConfig,
   selectionToConfig,
   type JenniferSelection,
@@ -39,6 +40,12 @@ const NONE_VALUE: JenniferFieldsValue = {
 
 function baselineValueValid(n: number | undefined): boolean {
   return n === undefined || (Number.isInteger(n) && n >= BASELINE_MIN && n <= BASELINE_MAX);
+}
+
+/** 빈 칸 = 값 없음(undefined), 숫자 아닌 글자 = NaN(오류), 그 밖에는 숫자. */
+function parseBaselineText(text: string): number | undefined {
+  if (text === "") return undefined;
+  return /^[0-9]+$/.test(text) ? Number(text) : NaN;
 }
 
 function entryInvalid(b: Baseline): boolean {
@@ -83,7 +90,8 @@ export function jenniferConfigOf(
   return selectionToConfig(v.selection, connectionId);
 }
 
-const LINK = "text-xs text-accent-600 underline";
+const LINK = "text-xs leading-[18px] text-accent-600 underline";
+const NOTE = "text-xs leading-[18px] text-slate-500";
 
 function textOf(n: number | undefined): string {
   return n === undefined ? "" : String(n);
@@ -135,13 +143,22 @@ export function JenniferCollectFields({
   const pruneEdits = (edits: Baselines, keep: (id: number) => boolean): Baselines =>
     Object.fromEntries(Object.entries(edits).filter(([k]) => keep(Number(k))));
 
+  const forgetRows = (keep: (id: number) => boolean) => {
+    setDrafts((d) =>
+      Object.fromEntries(Object.entries(d).filter(([k]) => keep(Number(k.split(":")[0])))),
+    );
+    setOpenRows((s) => new Set([...s].filter(keep)));
+  };
+
   const changeMode = (m: JenniferSelection["mode"]) => {
     if (m === "none") {
+      forgetRows(() => false);
       emit({ mode: "none" }, {});
     } else if (m === "all") {
       emit({ mode: "all" }, baselineEdits);
     } else {
       const next = lastIds.current;
+      forgetRows((id) => next.includes(id));
       emit(
         { mode: "selected", domainIds: next },
         pruneEdits(baselineEdits, (id) => next.includes(id)),
@@ -149,12 +166,7 @@ export function JenniferCollectFields({
     }
   };
 
-  const forgetRow = (id: number) => {
-    setDrafts((d) =>
-      Object.fromEntries(Object.entries(d).filter(([k]) => !k.startsWith(`${id}:`))),
-    );
-    setOpenRows((s) => new Set([...s].filter((x) => x !== id)));
-  };
+  const forgetRow = (id: number) => forgetRows((x) => x !== id);
 
   const toggleDomain = (id: number) => {
     const has = ids.includes(id);
@@ -183,7 +195,8 @@ export function JenniferCollectFields({
     const entry: Baseline = {};
     for (const f of FIELDS) {
       const t = f.key === key ? text : fieldText(id, f.key);
-      if (t.trim() !== "") entry[f.key] = Number(t);
+      const parsed = parseBaselineText(t);
+      if (parsed !== undefined) entry[f.key] = parsed;
     }
     const original = connection?.baselines[String(id)] ?? {};
     const rest = { ...baselineEdits };
@@ -192,24 +205,33 @@ export function JenniferCollectFields({
   };
 
   const listed = domains?.map((d) => d.domain_id) ?? [];
-  const unlisted = domains ? ids.filter((id) => !listed.includes(id)) : [];
-  const missing = ids.filter((id) => baselineSummary(effective(id)) === null).length;
+  const unlisted = ids.filter((id) => !listed.includes(id));
+  const listFailed = domains === undefined && domainsQ.isError;
+  const showList = mode !== "none" && (domains !== undefined || (listFailed && ids.length > 0));
+  const showCount = mode === "selected" && (domains !== undefined || listFailed);
+  const savedPart = (id: number): Baseline =>
+    Object.fromEntries(
+      Object.entries(effective(id)).filter(([, v]) => Number.isFinite(v)),
+    ) as Baseline;
+  const missing = ids.filter((id) => baselineSummary(savedPart(id)) === null).length;
   const podTotal = domains?.reduce((sum, d) => sum + d.instances_total, 0) ?? 0;
   const selectionErrors = jenniferErrors(value).filter((e) => e !== ko.jennifer.baselineRange);
   const saveNote =
     saveNoteKey === "run" ? ko.jennifer.baselineSaveOnRun : ko.jennifer.baselineSaveOnSchedule;
 
   const renderSummary = (id: number) => {
-    const text = baselineSummary(effective(id));
-    if (text === null) return <span className="text-slate-400">{ko.jennifer.baselineNone}</span>;
-    const suffix = ` ${ko.jennifer.summarySuffix}`;
-    return text.endsWith(suffix) ? (
-      <>
-        <span>{text.slice(0, -suffix.length)}</span>
+    const parts = baselineSummaryParts(savedPart(id));
+    if (parts === null) return <span className="text-slate-400">{ko.jennifer.baselineNone}</span>;
+    return (
+      <span data-testid={`baseline-summary-${id}`} className="leading-[18px]">
+        {parts.map((p, i) => (
+          <Fragment key={p.label}>
+            {i > 0 && " · "}
+            <span className="text-slate-500">{p.label}</span> {p.value}
+          </Fragment>
+        ))}{" "}
         <span className="text-slate-500">{ko.jennifer.summarySuffix}</span>
-      </>
-    ) : (
-      <span>{text}</span>
+      </span>
     );
   };
 
@@ -218,7 +240,8 @@ export function JenniferCollectFields({
     const open = openRows.has(id);
     const edit = baselineEdits[String(id)];
     const formId = `${idBase}-form-${id}`;
-    const summaryNone = baselineSummary(effective(id)) === null;
+    const summaryNone = baselineSummary(savedPart(id)) === null;
+    const buttonLabel = summaryNone ? ko.jennifer.baselineAdd : ko.jennifer.baselineEdit;
     return (
       <li
         key={id}
@@ -237,23 +260,24 @@ export function JenniferCollectFields({
             </span>
           </label>
           {pods !== null && (
-            <span className="whitespace-nowrap text-xs tabular-nums text-slate-500">
+            <span className="whitespace-nowrap text-xs leading-[18px] tabular-nums text-slate-500">
               {ko.jennifer.pods(pods)}
             </span>
           )}
         </div>
-        {checked && pods !== null && (
+        {checked && (
           <>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-6 text-xs tabular-nums text-slate-700">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pl-6 text-xs leading-[18px] tabular-nums text-slate-700">
               {renderSummary(id)}
               <button
                 type="button"
                 className={LINK}
+                aria-label={ko.jennifer.baselineButtonAria(buttonLabel, name)}
                 aria-expanded={open}
-                aria-controls={formId}
+                aria-controls={open ? formId : undefined}
                 onClick={() => toggleRow(id)}
               >
-                {summaryNone ? ko.jennifer.baselineAdd : ko.jennifer.baselineEdit}
+                {buttonLabel}
               </button>
             </div>
             {open && (
@@ -266,7 +290,9 @@ export function JenniferCollectFields({
                   <label key={f.key} className="flex min-w-0 flex-col gap-[3px]">
                     <span className="text-xs text-slate-500">{f.label}</span>
                     <Input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder={ko.jennifer.baselineBlank}
                       numeric
                       aria-label={`${f.label} ${name}`}
                       aria-invalid={
@@ -302,21 +328,26 @@ export function JenniferCollectFields({
           { value: "selected", label: ko.jennifer.modeSelected },
         ]}
       />
-      {mode === "none" && <p className="text-xs text-slate-500">{ko.jennifer.noneNote}</p>}
+      {mode === "none" && <p className={NOTE}>{ko.jennifer.noneNote}</p>}
       {mode === "all" && (
-        <p className="text-xs text-slate-500">
+        <p className={NOTE}>
           {domains ? ko.jennifer.allNote(domains.length, podTotal) : ko.jennifer.allNoteNoList}
         </p>
       )}
-      {mode === "selected" && domains && (
-        <p className="text-xs text-slate-500">
+      {showCount && (
+        <p className={NOTE}>
           <span>
             {ko.jennifer.pickedCount(ids.length)}
             {missing > 0 ? ` · ${ko.jennifer.missingBaselines(missing)}` : ""}
-          </span>{" "}
-          <button type="button" className={LINK} onClick={() => void domainsQ.refetch()}>
-            {ko.jennifer.reload}
-          </button>
+          </span>
+          {domains && (
+            <>
+              {" "}
+              <button type="button" className={LINK} onClick={() => void domainsQ.refetch()}>
+                {ko.jennifer.reload}
+              </button>
+            </>
+          )}
         </p>
       )}
       {mode !== "none" && domainsQ.isError && (
@@ -335,10 +366,10 @@ export function JenniferCollectFields({
           {ko.common.loading}
         </p>
       )}
-      {mode !== "none" && domains && (
+      {showList && (
         <ul className="max-h-[300px] overflow-auto rounded-md border border-slate-200">
-          {domains.map((d) => renderRow(d.domain_id, d.name, d.instances_total))}
-          {unlisted.map((id) => renderRow(id, String(id), null))}
+          {domains?.map((d) => renderRow(d.domain_id, d.name, d.instances_total))}
+          {unlisted.map((id) => renderRow(id, ko.jennifer.unlistedDomain(id), null))}
         </ul>
       )}
       {selectionErrors.map((e) => (
@@ -346,8 +377,8 @@ export function JenniferCollectFields({
           {e}
         </p>
       ))}
-      {mode !== "none" && domains && (
-        <p className="text-xs text-slate-500">
+      {showList && (
+        <p className={NOTE}>
           {ko.jennifer.baselineNote} {saveNote}
         </p>
       )}

@@ -97,7 +97,7 @@ beforeEach(() => {
           : jsonResponse({ error: "boom" }, baselinesStatus),
       );
     }
-    if (method === "POST" && u === "/api/runs") {
+    if (method === "POST" && (u === "/api/runs" || u === "/api/runs?force=true")) {
       runPosts += 1;
       if (runConflictFirst && runPosts === 1) {
         return Promise.resolve(
@@ -182,7 +182,8 @@ const sectionToggle = () =>
 const sectionBox = () => screen.getByText(ko.jennifer.sectionTitle).closest("fieldset")!;
 const saveBox = () => screen.getByText(ko.runDialog.sectionSaveTitle).closest("fieldset")!;
 const runButton = () => screen.getByRole("button", { name: ko.runDialog.run });
-const runPostCalls = () => calls.filter((c) => c.method === "POST" && c.url === "/api/runs");
+const runPostCalls = () =>
+  calls.filter((c) => c.method === "POST" && c.url.startsWith("/api/runs"));
 const baselinePuts = () => calls.filter((c) => c.method === "PUT" && c.url.endsWith("/baselines"));
 const lastRunProfile = () =>
   (runPostCalls()[runPostCalls().length - 1].body as { profile: Record<string, unknown> }).profile;
@@ -195,7 +196,7 @@ async function openSection(user: ReturnType<typeof userEvent.setup>) {
 
 async function editMem(user: ReturnType<typeof userEvent.setup>, name: string, value: string) {
   const row = within((await box(name)).closest("li") as HTMLElement);
-  await user.click(row.getByRole("button", { name: /^(고치기|적기)$/ }));
+  await user.click(row.getByRole("button", { name: /^수정 — / }));
   const input = row.getByLabelText(`${ko.jennifer.memRequest} ${name}`);
   await user.clear(input);
   await user.type(input, value);
@@ -444,7 +445,132 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
     await waitFor(() => expect(onCreated).toHaveBeenCalled());
     expect(runPostCalls()).toHaveLength(2);
     expect(baselinePuts()).toHaveLength(1);
+    expect(runPostCalls()[1].body).toMatchObject({ profile: { jennifer: cfgSelected(101) } });
     expect(JSON.parse(window.localStorage.getItem(REMEMBER_KEY)!)).toEqual(cfgSelected(101));
+  });
+
+  it("pool_conflict_force_resubmit_carries_jennifer_without_second_save", async () => {
+    runConflictFirst = true;
+    const user = userEvent.setup();
+    const { onCreated } = renderDialog({ initial: prefillWith(cfgSelected(101)) });
+    await editMem(user, "테스트서비스A", "3000");
+    await user.click(runButton());
+    await screen.findByRole("alertdialog", { name: ko.capacityGuard.dialogTitle });
+    await user.click(screen.getByRole("button", { name: ko.capacityGuard.force }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(runPostCalls()).toHaveLength(2);
+    expect(runPostCalls()[1].url).toBe("/api/runs?force=true");
+    expect(runPostCalls()[1].body).toMatchObject({ profile: { jennifer: cfgSelected(101) } });
+    expect(baselinePuts()).toHaveLength(1);
+  });
+
+  it("none_then_selected_does_not_resurrect_discarded_edit", async () => {
+    const user = userEvent.setup();
+    renderDialog({ initial: prefillWith(cfgSelected(101)) });
+    await editMem(user, "테스트서비스A", "3000");
+    await user.click(screen.getByRole("radio", { name: ko.jennifer.modeNone }));
+    await user.click(screen.getByRole("radio", { name: ko.jennifer.modeSelected }));
+    const row = within((await box("테스트서비스A")).closest("li") as HTMLElement);
+    expect(row.queryByLabelText(`${ko.jennifer.memRequest} 테스트서비스A`)).toBeNull();
+    await user.click(runButton());
+    await waitFor(() => expect(runPostCalls()).toHaveLength(1));
+    expect(baselinePuts()).toHaveLength(0);
+  });
+
+  it("orphan_collapsed_hint_comes_from_its_config", async () => {
+    const user = userEvent.setup();
+    renderDialog({
+      connection: UNREGISTERED,
+      initial: prefillWith({
+        targets: [{ connection_id: 9, mode: "selected", domain_ids: [1, 2] }],
+      }),
+    });
+    await user.click(sectionToggle());
+    expect(sectionToggle()).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("도메인 2개")).toBeInTheDocument();
+  });
+
+  it("registered_connection_with_other_config_connection_shows_orphan", () => {
+    renderDialog({ initial: prefillWith({ targets: [{ connection_id: 9, mode: "all" }] }) });
+    expect(screen.getByText(ko.jennifer.orphan)).toBeInTheDocument();
+  });
+
+  it("remembered_selection_with_unregistered_connection_stays_simple", () => {
+    window.localStorage.setItem(REMEMBER_KEY, JSON.stringify(cfgSelected(101)));
+    const { container } = renderDialog({ connection: UNREGISTERED });
+    expect(screen.getByRole("radio", { name: ko.runDialog.modeSimple })).toBeChecked();
+    expect(container.textContent).not.toContain("Jennifer");
+  });
+
+  it("saving_preset_after_baseline_edit_sends_no_baseline_put", async () => {
+    const user = userEvent.setup();
+    renderDialog({ initial: prefillWith(cfgSelected(101)) });
+    await editMem(user, "테스트서비스A", "3000");
+    await user.type(screen.getByLabelText(ko.runDialog.presetNameAria), "내 설정");
+    await user.click(screen.getByRole("button", { name: "프리셋으로 저장" }));
+    await waitFor(() =>
+      expect(
+        calls.some((c) => c.method === "POST" && c.url.endsWith("/api/scenarios/S1/presets")),
+      ).toBe(true),
+    );
+    expect(baselinePuts()).toHaveLength(0);
+  });
+
+  describe("connection changes while the dialog is open", () => {
+    function renderRerenderable() {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const ui = (conn: JenniferConnection) => (
+        <QueryClientProvider client={qc}>
+          <RunDialog
+            scenarioId="S1"
+            hasLoop={false}
+            scenario={null}
+            initial={prefillWith(cfgSelected(101))}
+            jenniferConnection={conn}
+            onCreated={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        </QueryClientProvider>
+      );
+      const utils = render(ui(CONN));
+      return { ...utils, again: (conn: JenniferConnection) => utils.rerender(ui(conn)) };
+    }
+
+    it("new_connection_id_turns_selection_into_orphan_and_keeps_original_id", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable();
+      await box("테스트서비스A");
+      again({ ...(CONN as Extract<JenniferConnection, { registered: true }>), id: 2 });
+      expect(await screen.findByText(ko.jennifer.orphan)).toBeInTheDocument();
+      expect(screen.queryByRole("checkbox", { name: "테스트서비스A" })).toBeNull();
+      await user.click(runButton());
+      await waitFor(() => expect(runPostCalls()).toHaveLength(1));
+      expect(lastRunProfile().jennifer).toEqual(cfgSelected(101));
+      expect(baselinePuts()).toHaveLength(0);
+    });
+
+    it("unregistered_connection_turns_selection_into_orphan", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable();
+      await box("테스트서비스A");
+      again(UNREGISTERED);
+      expect(await screen.findByText(ko.jennifer.orphan)).toBeInTheDocument();
+      await user.click(runButton());
+      await waitFor(() => expect(runPostCalls()).toHaveLength(1));
+      expect(lastRunProfile().jennifer).toEqual(cfgSelected(101));
+    });
+
+    it("same_connection_id_keeps_selection_and_unsaved_edit", async () => {
+      const user = userEvent.setup();
+      const { again } = renderRerenderable();
+      await editMem(user, "테스트서비스A", "3000");
+      again({ ...(CONN as Extract<JenniferConnection, { registered: true }>) });
+      expect(screen.queryByText(ko.jennifer.orphan)).toBeNull();
+      expect(
+        (screen.getByLabelText(`${ko.jennifer.memRequest} 테스트서비스A`) as HTMLInputElement)
+          .value,
+      ).toBe("3000");
+    });
   });
 
   it("load_preset_opens_section_and_drops_edits", async () => {
