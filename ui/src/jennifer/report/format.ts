@@ -54,3 +54,7 @@ export function pxToMs(
   );
   return frac * endMs;
 }
+
+export function fmtAuto(v: number): string {
+  return fmtValue(v, digitsFor(niceTop(v)));
+}

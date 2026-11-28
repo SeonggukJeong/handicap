@@ -72,6 +72,7 @@ export type DomainView = {
   peakTps: number | null;
   peakCpu: number | null;
   peakHeap: number | null;
+  peakMem: number | null;
 };
 
 function scaleBand(b: BandSeries, factor: number): Band {
@@ -100,5 +101,6 @@ export function buildDomainView(
     peakTps: peak(m.tps.sum),
     peakCpu: peak(cpu.hi),
     peakHeap: peak(m.heap_used.hi),
+    peakMem: peak(m.proc_memory.hi),
   };
 }

@@ -344,6 +344,7 @@ function Loaded({ data, snapshot }: { data: RunJennifer; snapshot: Snapshot }): 
                   key={`${dom.connection_id}:${dom.domain_id}`}
                   domain={dom}
                   nodeCores={snapshot.node_cores}
+                  baseline={snapshot.baselines[String(dom.domain_id)]}
                   endMs={endMs}
                   stairBoundsMs={data.stair_bounds_ms}
                   metrics={prefs.metrics}

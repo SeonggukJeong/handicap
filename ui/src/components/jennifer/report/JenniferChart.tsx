@@ -181,13 +181,13 @@ function loneDotsOf(pts: (Pt | null)[]): Pt[] {
   return out;
 }
 
-function Dots(p: { pts: Pt[]; color: string; keyPrefix: string }) {
+function Dots(p: { pts: Pt[]; color: string; keyPrefix: string; pod?: boolean }) {
   return (
     <>
       {p.pts.map((d, i) => (
         <circle
           key={`${p.keyPrefix}${i}`}
-          data-lone-point
+          {...(p.pod ? { "data-pod-lone-point": true } : { "data-lone-point": true })}
           cx={f1(d[0])}
           cy={f1(d[1])}
           r={2.5}
@@ -369,7 +369,7 @@ const StaticLayer = memo(function StaticLayer(p: StaticProps) {
               strokeLinejoin="round"
               strokeLinecap="round"
             />
-            <Dots pts={loneDotsOf(l.pts)} color={l.color} keyPrefix="pd" />
+            <Dots pts={loneDotsOf(l.pts)} color={l.color} keyPrefix="pd" pod />
           </g>
         ))}
         <path

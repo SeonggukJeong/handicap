@@ -598,6 +598,7 @@ describe("JenniferReportSection", () => {
               tps: { sum: n3 },
               proc_cpu: nb,
               heap_used: nb,
+              proc_memory: nb,
             },
           }),
         ],
@@ -605,7 +606,7 @@ describe("JenniferReportSection", () => {
     );
     render(<JenniferReportSection runId="R1" />);
     const bs = Array.from(card("로그인").querySelectorAll("b")).map((b) => b.textContent);
-    expect(bs).toEqual(["–", "–", "–"]);
+    expect(bs).toEqual(["–", "–", "–", "–"]);
   });
 
   it("text wraps between words and controls keep their labels on one line", () => {

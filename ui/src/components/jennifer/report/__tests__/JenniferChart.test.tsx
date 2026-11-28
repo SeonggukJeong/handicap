@@ -2,12 +2,18 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { ko } from "../../../../i18n/ko";
 import * as curve from "../../../../jennifer/report/curve";
+import * as podCalc from "../../../../jennifer/report/podCalc";
 import { JenniferChart, type ChartProps } from "../JenniferChart";
 import { C } from "../tokens";
 
 vi.mock("../../../../jennifer/report/curve", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../../jennifer/report/curve")>();
   return { ...real, linePath: vi.fn(real.linePath), bandPath: vi.fn(real.bandPath) };
+});
+
+vi.mock("../../../../jennifer/report/podCalc", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../../../jennifer/report/podCalc")>();
+  return { ...real, refLabelBelow: vi.fn(real.refLabelBelow) };
 });
 
 if (typeof window.PointerEvent === "undefined") {
@@ -702,12 +708,44 @@ describe("JenniferChart", () => {
 
     it("hover move does not redraw pod lines or refs", () => {
       const linePath = vi.mocked(curve.linePath);
+      const refLabel = vi.mocked(podCalc.refLabelBelow);
       const base = props({ lines: [pod([1, 2, 3])], refs: [RQ, LM], pctOf: 2000 });
       const { rerender } = render(<JenniferChart {...base} hoverMs={null} />);
       const calls = linePath.mock.calls.length;
+      const refCalls = refLabel.mock.calls.length;
+      expect(refCalls).toBeGreaterThan(0);
       rerender(<JenniferChart {...base} hoverMs={5000} showValues="box" />);
       rerender(<JenniferChart {...base} hoverMs={6000} showValues="box" />);
       expect(linePath.mock.calls.length).toBe(calls);
+      expect(refLabel.mock.calls.length).toBe(refCalls);
+    });
+
+    it("box mode lists the pod row with its percent inside the tooltip", () => {
+      render(
+        <JenniferChart
+          {...props({
+            lines: [pod([1500, 1681, 1700])],
+            pctOf: 2000,
+            hoverMs: 5000,
+            showValues: "box",
+          })}
+        />,
+      );
+      const rows = Array.from(screen.getByRole("tooltip").children).map((c) => c.textContent);
+      expect(rows).toContain("x2k4q 1,681 · limits의 84%");
+    });
+
+    it("a lone pod sample gets a pod dot, not the main line's dot attribute", () => {
+      const { container } = render(
+        <JenniferChart
+          {...props({
+            line: { label: "합계", color: C.accent, width: 2, values: [1, 2, 3] },
+            lines: [pod([null, 2, null])],
+          })}
+        />,
+      );
+      expect(container.querySelectorAll("circle[data-pod-lone-point]")).toHaveLength(1);
+      expect(container.querySelectorAll("circle[data-lone-point]")).toHaveLength(0);
     });
   });
 });

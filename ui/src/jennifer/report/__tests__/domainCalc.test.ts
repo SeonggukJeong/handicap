@@ -147,6 +147,17 @@ describe("buildDomainView", () => {
     expect(none.peakHeap).toBeNull();
   });
 
+  it("peakMem ignores memory values outside the drawn range", () => {
+    const band = (v: (number | null)[]) => ({ mean: v, lo: v, hi: v });
+    const out = {
+      ...domain({ proc_memory: band([1000, 1441, 9999]) }),
+      t_ms: [0, 5000, 12000],
+    };
+    expect(buildDomainView(out, null, 10000).peakMem).toBe(1441);
+    const none = buildDomainView({ ...out, t_ms: [-4000, -1000, 12000] }, null, 10000);
+    expect(none.peakMem).toBeNull();
+  });
+
   it("all-null domain has null peaks", () => {
     const v = buildDomainView(domain({}), 8, 10000);
     expect(v.peakTps).toBeNull();

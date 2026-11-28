@@ -1,5 +1,5 @@
 import { useMemo, type CSSProperties, type Dispatch, type SetStateAction } from "react";
-import type { JenniferDomainSeries } from "../../../api/jennifer";
+import type { Baseline, JenniferDomainSeries } from "../../../api/jennifer";
 import { ko } from "../../../i18n/ko";
 import {
   buildDomainView,
@@ -7,8 +7,9 @@ import {
   METRIC_IDS,
   type MetricId,
 } from "../../../jennifer/report/domainCalc";
-import { digitsFor, fmtValue, niceTop } from "../../../jennifer/report/format";
+import { fmtAuto, fmtValue } from "../../../jennifer/report/format";
 import { nextHover, type Hover } from "../../../jennifer/report/hover";
+import { baselineRefs, cpuBaselineHidden, pctOfLimit } from "../../../jennifer/report/podCalc";
 import type { HoverMode } from "../../../jennifer/report/viewPrefs";
 import { JenniferChart, type ChartProps } from "./JenniferChart";
 import { C, WRAP } from "./tokens";
@@ -24,6 +25,7 @@ type Props = {
   hover: Hover | null;
   hoverMode: HoverMode;
   setHover: Dispatch<SetStateAction<Hover | null>>;
+  baseline: Baseline | undefined;
 };
 
 const S = {
@@ -65,6 +67,7 @@ const S = {
     ...WRAP,
   },
   kpiB: { color: C.fg, fontWeight: 600 },
+  pct: { color: C.muted, fontWeight: 400 },
   legend: {
     display: "flex",
     flexWrap: "wrap",
@@ -80,6 +83,14 @@ const S = {
     marginRight: 5,
     verticalAlign: -1,
   },
+  swDash: {
+    display: "inline-block",
+    width: 14,
+    height: 0,
+    borderTop: "2px dashed",
+    marginRight: 5,
+    verticalAlign: 3,
+  },
   swLn: {
     display: "inline-block",
     width: 10,
@@ -90,17 +101,16 @@ const S = {
   },
 } satisfies Record<string, CSSProperties>;
 
-function fmtAuto(v: number): string {
-  return fmtValue(v, digitsFor(niceTop(v)));
-}
-
-type ChartConf = Pick<ChartProps, "title" | "unit" | "line" | "band" | "onHover"> & {
+type ChartConf = Pick<
+  ChartProps,
+  "title" | "unit" | "line" | "band" | "onHover" | "refs" | "pctOf"
+> & {
   id: MetricId;
   chartId: string;
 };
 
 export function DomainCard(p: Props): JSX.Element {
-  const { domain: d, nodeCores, setHover } = p;
+  const { domain: d, nodeCores, setHover, baseline } = p;
   const key = `${d.connection_id}:${d.domain_id}`;
   const title = d.name ?? ko.jennifer.domainIdOnly(d.domain_id);
   const pods = d.pod_count.toLocaleString("ko-KR");
@@ -150,13 +160,25 @@ export function DomainCard(p: Props): JSX.Element {
             values: m.band.mean,
           },
           band: { label: T.seriesBand, lo: m.band.lo, hi: m.band.hi },
+          ...(id === "mem"
+            ? { refs: baselineRefs(baseline, "mem", milli), pctOf: baseline?.mem_limit_mb }
+            : id === "cpu"
+              ? {
+                  refs: baselineRefs(baseline, "cpu", milli),
+                  pctOf: milli ? baseline?.cpu_limit_m : undefined,
+                }
+              : {}),
         };
       }),
-    [view, nodeCores, key, setHover],
+    [view, nodeCores, milli, key, setHover, baseline],
   );
 
   const shown = charts.filter((c) => p.metrics[c.id]);
   const hasBand = shown.some((c) => c.band !== undefined);
+  const hasRefs = shown.some((c) => (c.refs?.length ?? 0) > 0);
+  const cpuRefsHidden = cpuBaselineHidden(baseline, milli);
+  const cpuPct = milli ? pctOfLimit(view.peakCpu, baseline?.cpu_limit_m) : null;
+  const memPct = pctOfLimit(view.peakMem, baseline?.mem_limit_mb);
 
   const cpuText =
     view.peakCpu === null
@@ -179,12 +201,20 @@ export function DomainCard(p: Props): JSX.Element {
           </span>
           <span>
             {T.kpiCpu} <b style={S.kpiB}>{cpuText}</b>
+            {cpuPct !== null && <span style={S.pct}> ({T.pctOfLimit(cpuPct)})</span>}
           </span>
           <span>
             {T.kpiHeap}{" "}
             <b style={S.kpiB}>
               {view.peakHeap === null ? T.none : T.kpiMb(fmtValue(view.peakHeap, 0))}
             </b>
+          </span>
+          <span>
+            {T.kpiMem}{" "}
+            <b style={S.kpiB}>
+              {view.peakMem === null ? T.none : T.kpiMb(fmtValue(view.peakMem, 0))}
+            </b>
+            {memPct !== null && <span style={S.pct}> ({T.pctOfLimit(memPct)})</span>}
           </span>
         </div>
       </div>
@@ -202,6 +232,8 @@ export function DomainCard(p: Props): JSX.Element {
               stairBoundsMs={p.stairBoundsMs}
               hoverMs={p.hover?.ms ?? null}
               onHover={c.onHover}
+              refs={c.refs}
+              pctOf={c.pctOf}
               showValues={
                 p.hoverMode === "one"
                   ? p.hover?.chartId === c.chartId
@@ -216,16 +248,36 @@ export function DomainCard(p: Props): JSX.Element {
           ))}
         </div>
       )}
-      {hasBand && (
+      {(hasBand || hasRefs || cpuRefsHidden) && (
         <div style={S.legend}>
-          <span>
-            <span aria-hidden="true" style={{ ...S.swLn, background: C.mean }} />
-            {T.legendMean}
-          </span>
-          <span>
-            <span aria-hidden="true" style={{ ...S.sw, background: C.band }} />
-            {T.legendBand}
-          </span>
+          {hasBand && (
+            <>
+              <span>
+                <span aria-hidden="true" style={{ ...S.swLn, background: C.mean }} />
+                {T.legendMean}
+              </span>
+              <span>
+                <span aria-hidden="true" style={{ ...S.sw, background: C.band }} />
+                {T.legendBand}
+              </span>
+            </>
+          )}
+          {hasRefs && (
+            <span>
+              <span
+                aria-hidden="true"
+                data-legend-dash
+                style={{ ...S.swDash, borderTopColor: C.rq }}
+              />
+              <span
+                aria-hidden="true"
+                data-legend-dash
+                style={{ ...S.swDash, borderTopColor: C.lm }}
+              />
+              {T.legendBaseline}
+            </span>
+          )}
+          {cpuRefsHidden && <span>{T.legendCpuBaselineNeedsCores}</span>}
         </div>
       )}
     </section>
