@@ -137,6 +137,9 @@ class State:
             tps = round(round((20 + 60 * wave) * 5) / 5, 1)  # 0.2의 배수
             if followed is not None:
                 tps = followed
+            cpu = 0.2 + 3.0 * wave
+            if self.args.hot_pod and index == 0 and n == 0 and generation == 0:
+                cpu *= 1.5
             out.append(
                 {
                     "domainId": domain_id,
@@ -145,7 +148,7 @@ class State:
                     "instanceName": pod_name(domain_id, n, generation, long_names),
                     "tps": tps,
                     "arrivalRate": round(tps * 0.98, 3),
-                    "procCPU": round(0.2 + 3.0 * wave, 3),
+                    "procCPU": round(cpu, 3),
                     "procMemory": round(2000 + 400 * wave + n * 3, 1),
                     "heapUsed": round(900 + 500 * wave, 1),
                     "heapCommitted": 1570.0,
@@ -249,6 +252,8 @@ def build_parser():
     p.add_argument("--pod-counts", type=parse_pod_counts, default=None,
                    help="도메인 순서대로 pod 수 (예: 20,10)")
     p.add_argument("--long-pod-names", action="store_true", help="pod 이름을 63자로")
+    p.add_argument("--hot-pod", action="store_true",
+                   help="첫 도메인 첫 pod의 procCPU를 1.5배로 낸다 (--pod-swap-after면 바뀌는 pod가 이 pod, 새 pod는 보통 값)")
     return p
 
 

@@ -34,6 +34,9 @@ def build_parser():
     p.add_argument("--domains", type=int, default=12)
     p.add_argument("--pod-counts", default=None, help="도메인 순서대로 pod 수 (예: 20,10)")
     p.add_argument("--long-pod-names", action="store_true")
+    p.add_argument("--hot-pod", action="store_true", help="첫 도메인 첫 pod의 procCPU를 1.5배로")
+    p.add_argument("--swap-at-slot", type=int, default=None,
+                   help="N번째 자리부터 첫 도메인 첫 pod를 새 이름으로 바꾼다 (--hot-pod면 그 튀는 pod)")
     p.add_argument("--slots", type=int, default=720)
     p.add_argument("--poll-seconds", type=int, default=5)
     return p
@@ -57,6 +60,10 @@ def seed(conn, run_id, args):
         argv += ["--pod-counts", args.pod_counts]
     if args.long_pod_names:
         argv.append("--long-pod-names")
+    if args.hot_pod:
+        argv.append("--hot-pod")
+    if args.swap_at_slot is not None:
+        argv += ["--pod-swap-after", str(args.swap_at_slot * args.poll_seconds)]
     fake_args = fake.build_parser().parse_args(argv)
     clock = [0.0]
     state = fake.State(fake_args, now=lambda: clock[0])

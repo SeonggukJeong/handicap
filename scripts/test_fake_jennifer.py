@@ -102,6 +102,56 @@ class PodOptionsTest(unittest.TestCase):
         self.assertTrue(all(len(n) == 20 for n in names))
 
 
+class HotPodTest(unittest.TestCase):
+    def test_hot_pod_cpu_is_one_and_a_half_times(self):
+        # 같은 시각의 옵션 없는 서버와 같은 pod를 맞댄다 (pod마다 값이 달라 둘째 pod와는 못 맞댄다)
+        base = make_state(["--domains", "2"], now=lambda: 3.0).instances(fake.BASE_DOMAIN_ID)
+        hot = make_state(["--domains", "2", "--hot-pod"], now=lambda: 3.0).instances(fake.BASE_DOMAIN_ID)
+        self.assertAlmostEqual(hot[0]["procCPU"], base[0]["procCPU"] * 1.5, delta=0.001)
+        self.assertGreater(base[0]["procCPU"], 1.0)
+        self.assertEqual(hot[1:], base[1:])
+        self.assertEqual({k: v for k, v in hot[0].items() if k != "procCPU"},
+                         {k: v for k, v in base[0].items() if k != "procCPU"})
+        other = make_state(["--domains", "2", "--hot-pod"], now=lambda: 3.0).instances(fake.BASE_DOMAIN_ID + 1)
+        self.assertEqual(other, make_state(["--domains", "2"], now=lambda: 3.0).instances(fake.BASE_DOMAIN_ID + 1))
+
+    def test_hot_pod_is_the_swapped_pod(self):
+        clock = [0.0]
+        s = make_state(["--domains", "2", "--hot-pod", "--pod-swap-after", "20"], now=lambda: clock[0])
+        before = [p["instanceName"] for p in s.instances(fake.BASE_DOMAIN_ID)]
+        clock[0] = 25.0
+        after = [p["instanceName"] for p in s.instances(fake.BASE_DOMAIN_ID)]
+        self.assertNotIn(before[0], after)
+        self.assertNotEqual(after[0], before[0])
+        self.assertEqual(after[1:], before[1:])
+
+    def test_seed_hot_pod_and_swap_slot(self):
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.executescript((ROOT / "crates/controller/src/store/migrations/0031_jennifer.sql").read_text())
+        conn.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, started_at INTEGER, ended_at INTEGER)")
+        conn.execute("INSERT INTO runs (id, started_at, ended_at) VALUES ('r1', 1000000, 1001000)")
+        conn.execute(
+            "INSERT INTO run_jennifer (run_id, snapshot_json, started_ms) VALUES ('r1', ?, 1000000)",
+            (json.dumps({"connection_id": 1}),),
+        )
+        args = seed_mod.build_parser().parse_args(
+            ["--db", "x", "--run-id", "r1", "--domains", "1", "--slots", "4",
+             "--hot-pod", "--swap-at-slot", "2"]
+        )
+        seed_mod.seed(conn, "r1", args)
+        rows = conn.execute(
+            "SELECT seq, body_gz FROM run_jennifer_samples WHERE run_id = 'r1' ORDER BY seq"
+        ).fetchall()
+        names = [json.loads(gzip.decompress(b))["result"][0]["instanceName"] for _, b in rows]
+        self.assertEqual(names[0], names[1])
+        self.assertEqual(names[2], names[3])
+        self.assertNotEqual(names[1], names[2])
+        plain = seed_mod.build_parser().parse_args(["--db", "x", "--run-id", "r1", "--domains", "1", "--slots", "4"])
+        self.assertFalse(plain.hot_pod)
+        self.assertIsNone(plain.swap_at_slot)
+
+
 class HitEndpointTest(unittest.TestCase):
     def test_hit_does_not_count_as_request(self):
         s = make_state([])
