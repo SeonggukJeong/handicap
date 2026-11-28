@@ -40,6 +40,7 @@ import {
   deleteJenniferConnection,
   getJenniferConnection,
   getJenniferDomains,
+  getRunJennifer,
   putJenniferConnection,
 } from "./jennifer";
 import { listPoolWorkers, patchPoolWorker, excludePoolWorker } from "./pool";
@@ -71,6 +72,7 @@ export const queryKeys = {
   poolWorkers: () => ["pool", "workers"] as const,
   jenniferConnection: () => ["jennifer", "connection"] as const,
   jenniferDomains: () => ["jennifer", "domains"] as const,
+  runJennifer: (id: string) => ["run-jennifer", id] as const,
   version: () => ["version"] as const,
 };
 
@@ -559,6 +561,15 @@ export function useJenniferDomains(enabled: boolean) {
     enabled,
     retry: false,
     staleTime: 0,
+  });
+}
+
+export function useRunJennifer(runId: string) {
+  return useQuery({
+    queryKey: queryKeys.runJennifer(runId),
+    queryFn: () => getRunJennifer(runId),
+    refetchInterval: (q) => (q.state.data?.collecting ? 5000 : false),
+    staleTime: (q) => (q.state.data?.collecting ? 0 : Infinity),
   });
 }
 

@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProfileSchema } from "../schemas";
 import {
   JenniferConnectionSchema,
+  RunJenniferSchema,
   deleteJenniferConnection,
   getJenniferConnection,
   getJenniferDomains,
+  getRunJennifer,
   putJenniferBaselines,
   putJenniferConnection,
 } from "../jennifer";
@@ -53,6 +55,108 @@ describe("JenniferConnectionSchema", () => {
         token: "tok-test-1",
       }).success,
     ).toBe(false);
+  });
+});
+
+const NULLS = [null, null, null];
+const NORMAL_RUN = {
+  collecting: false,
+  note: null,
+  snapshot: {
+    connection_id: 1,
+    connection_name: "Jennifer",
+    poll_seconds: 5,
+    node_cores: null,
+    mode: "selected",
+    baselines: { "10000": { mem_request_mb: 2048 } },
+    workers_local: true,
+  },
+  timing: {
+    polls: 3,
+    failed: 1,
+    skipped: 0,
+    elapsed_ms: { min: 1100, median: 1100, max: 1500 },
+  },
+  t0_ms: 1000000,
+  end_ms: 20000,
+  load: { t_ms: [0, 1000], rps: [120, 131] },
+  stair_bounds_ms: [],
+  clock_note: false,
+  domains: [
+    {
+      connection_id: 1,
+      domain_id: 10000,
+      name: "로그인",
+      t_ms: [2100, 7103, 12500],
+      ok: [true, false, true],
+      lag_seconds: null,
+      pod_count: 1,
+      metrics: {
+        tps: { sum: [0.2, null, 0.4] },
+        concurrent_user: { sum: NULLS },
+        proc_cpu: { mean: NULLS, lo: NULLS, hi: NULLS },
+        heap_used: { mean: NULLS, lo: NULLS, hi: NULLS },
+        proc_memory: { mean: NULLS, lo: NULLS, hi: NULLS },
+        response_time: { mean: NULLS, lo: NULLS, hi: NULLS },
+      },
+    },
+  ],
+};
+const UNCOLLECTED_RUN = {
+  collecting: false,
+  note: "Jennifer 연결이 등록되어 있지 않아 수집하지 않았습니다",
+  snapshot: null,
+  timing: null,
+  t0_ms: null,
+  end_ms: null,
+  load: null,
+  stair_bounds_ms: [],
+  clock_note: false,
+  domains: [],
+};
+
+describe("RunJenniferSchema", () => {
+  it("parses server shape with nulls", () => {
+    const v = RunJenniferSchema.parse(NORMAL_RUN);
+    expect(v.domains[0].lag_seconds).toBeNull();
+    expect(v.domains[0].metrics.tps.sum).toEqual([0.2, null, 0.4]);
+    expect(v.snapshot?.node_cores).toBeNull();
+  });
+  it("rejects pods key", () => {
+    const bad = { ...NORMAL_RUN, domains: [{ ...NORMAL_RUN.domains[0], pods: [] }] };
+    expect(RunJenniferSchema.safeParse(bad).success).toBe(false);
+  });
+  it("parses uncollected run", () => {
+    const v = RunJenniferSchema.parse(UNCOLLECTED_RUN);
+    expect(v.snapshot).toBeNull();
+  });
+  it("rejects absent nullable key", () => {
+    const rest: Record<string, unknown> = { ...UNCOLLECTED_RUN };
+    delete rest.note;
+    expect(RunJenniferSchema.safeParse(rest).success).toBe(false);
+  });
+});
+
+describe("getRunJennifer", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("404 is null, 500 throws", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 404 })),
+    );
+    expect(await getRunJennifer("r1")).toBeNull();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: "boom" }), {
+            status: 500,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+    await expect(getRunJennifer("r1")).rejects.toThrow("boom");
   });
 });
 

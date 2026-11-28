@@ -40,6 +40,83 @@ export const JenniferDomainSchema = z
   .strict();
 export type JenniferDomain = z.infer<typeof JenniferDomainSchema>;
 
+const SeriesSchema = z.array(z.number().nullable());
+const SumSeriesSchema = z.object({ sum: SeriesSchema }).strict();
+const BandSeriesSchema = z
+  .object({ mean: SeriesSchema, lo: SeriesSchema, hi: SeriesSchema })
+  .strict();
+
+export const JenniferDomainMetricsSchema = z
+  .object({
+    tps: SumSeriesSchema,
+    concurrent_user: SumSeriesSchema,
+    proc_cpu: BandSeriesSchema,
+    heap_used: BandSeriesSchema,
+    proc_memory: BandSeriesSchema,
+    response_time: BandSeriesSchema,
+  })
+  .strict();
+
+export const JenniferDomainSeriesSchema = z
+  .object({
+    connection_id: z.number().int(),
+    domain_id: z.number().int(),
+    name: z.string().nullable(),
+    t_ms: z.array(z.number().int()),
+    ok: z.array(z.boolean()),
+    lag_seconds: z.number().int().nullable(),
+    pod_count: z.number().int(),
+    metrics: JenniferDomainMetricsSchema,
+  })
+  .strict();
+
+export const RunJenniferSchema = z
+  .object({
+    collecting: z.boolean(),
+    note: z.string().nullable(),
+    snapshot: z
+      .object({
+        connection_id: z.number().int(),
+        connection_name: z.string(),
+        poll_seconds: z.number().int(),
+        node_cores: z.number().int().nullable(),
+        mode: z.enum(["all", "selected"]),
+        workers_local: z.boolean(),
+        baselines: z.record(z.string(), BaselineSchema),
+      })
+      .strict()
+      .nullable(),
+    timing: z
+      .object({
+        polls: z.number().int(),
+        failed: z.number().int(),
+        skipped: z.number().int(),
+        elapsed_ms: z
+          .object({ min: z.number(), median: z.number(), max: z.number() })
+          .strict()
+          .nullable(),
+      })
+      .strict()
+      .nullable(),
+    t0_ms: z.number().int().nullable(),
+    end_ms: z.number().int().nullable(),
+    load: z
+      .object({ t_ms: z.array(z.number().int()), rps: z.array(z.number().int()) })
+      .strict()
+      .nullable(),
+    stair_bounds_ms: z.array(z.number().int()),
+    clock_note: z.boolean(),
+    domains: z.array(JenniferDomainSeriesSchema),
+  })
+  .strict();
+
+export type Series = (number | null)[];
+export type SumSeries = { sum: Series };
+export type BandSeries = { mean: Series; lo: Series; hi: Series };
+export type JenniferDomainMetrics = z.infer<typeof JenniferDomainMetricsSchema>;
+export type JenniferDomainSeries = z.infer<typeof JenniferDomainSeriesSchema>;
+export type RunJennifer = z.infer<typeof RunJenniferSchema>;
+
 const BaselinesResponse = z.object({ baselines: z.record(z.string(), BaselineSchema) }).strict();
 const DomainsResponse = z.object({ domains: z.array(JenniferDomainSchema) }).strict();
 
@@ -77,6 +154,14 @@ export async function putJenniferBaselines(patch: Baselines): Promise<Baselines>
 export async function deleteJenniferConnection(): Promise<void> {
   const r = await fetch(`${BASE}/connection`, { method: "DELETE" });
   if (!r.ok && r.status !== 204) throw new Error(await errorMessage(r));
+}
+
+/** 404 → null(그 run에는 수집 기록이 없다). 그 밖의 실패는 throw. */
+export async function getRunJennifer(runId: string): Promise<RunJennifer | null> {
+  const r = await fetch(`/api/runs/${encodeURIComponent(runId)}/jennifer`);
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(await errorMessage(r));
+  return RunJenniferSchema.parse(await r.json());
 }
 
 export async function getJenniferDomains(): Promise<JenniferDomain[]> {
