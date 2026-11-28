@@ -66,7 +66,7 @@ const NORMAL_RUN = {
     connection_id: 1,
     connection_name: "Jennifer",
     poll_seconds: 5,
-    node_cores: null,
+    node_cores: 8,
     mode: "selected",
     baselines: { "10000": { mem_request_mb: 2048 } },
     workers_local: true,
@@ -120,7 +120,21 @@ describe("RunJenniferSchema", () => {
     const v = RunJenniferSchema.parse(NORMAL_RUN);
     expect(v.domains[0].lag_seconds).toBeNull();
     expect(v.domains[0].metrics.tps.sum).toEqual([0.2, null, 0.4]);
+    expect(v.snapshot?.node_cores).toBe(8);
+  });
+  it("parses snapshot with null node_cores", () => {
+    const v = RunJenniferSchema.parse({
+      ...NORMAL_RUN,
+      snapshot: { ...NORMAL_RUN.snapshot, node_cores: null },
+    });
     expect(v.snapshot?.node_cores).toBeNull();
+  });
+  it("rejects fractional elapsed_ms", () => {
+    const bad = {
+      ...NORMAL_RUN,
+      timing: { ...NORMAL_RUN.timing, elapsed_ms: { min: 1100.5, median: 1100, max: 1500 } },
+    };
+    expect(RunJenniferSchema.safeParse(bad).success).toBe(false);
   });
   it("rejects pods key", () => {
     const bad = { ...NORMAL_RUN, domains: [{ ...NORMAL_RUN.domains[0], pods: [] }] };

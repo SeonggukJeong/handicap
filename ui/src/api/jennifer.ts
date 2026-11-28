@@ -92,7 +92,7 @@ export const RunJenniferSchema = z
         failed: z.number().int(),
         skipped: z.number().int(),
         elapsed_ms: z
-          .object({ min: z.number(), median: z.number(), max: z.number() })
+          .object({ min: z.number().int(), median: z.number().int(), max: z.number().int() })
           .strict()
           .nullable(),
       })
@@ -110,9 +110,9 @@ export const RunJenniferSchema = z
   })
   .strict();
 
-export type Series = (number | null)[];
-export type SumSeries = { sum: Series };
-export type BandSeries = { mean: Series; lo: Series; hi: Series };
+export type Series = z.infer<typeof SeriesSchema>;
+export type SumSeries = z.infer<typeof SumSeriesSchema>;
+export type BandSeries = z.infer<typeof BandSeriesSchema>;
 export type JenniferDomainMetrics = z.infer<typeof JenniferDomainMetricsSchema>;
 export type JenniferDomainSeries = z.infer<typeof JenniferDomainSeriesSchema>;
 export type RunJennifer = z.infer<typeof RunJenniferSchema>;

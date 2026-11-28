@@ -58,7 +58,11 @@ describe("useRunJennifer", () => {
     expect(result.current.data?.collecting).toBe(true);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(4999);
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -68,5 +72,35 @@ describe("useRunJennifer", () => {
       await vi.advanceTimersByTimeAsync(10000);
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("finished run is never stale", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(body(false))));
+    const { result } = renderHook(() => useRunJennifer("done"), { wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.data?.collecting).toBe(false);
+    expect(
+      qc
+        .getQueryCache()
+        .find({ queryKey: ["run-jennifer", "done"] })
+        ?.isStale(),
+    ).toBe(false);
+  });
+
+  it("collecting run is stale", async () => {
+    fetchMock.mockImplementation(() => Promise.resolve(jsonResponse(body(true))));
+    const { result } = renderHook(() => useRunJennifer("live"), { wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.data?.collecting).toBe(true);
+    expect(
+      qc
+        .getQueryCache()
+        .find({ queryKey: ["run-jennifer", "live"] })
+        ?.isStale(),
+    ).toBe(true);
   });
 });
