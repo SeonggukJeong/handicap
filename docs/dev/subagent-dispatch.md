@@ -96,3 +96,7 @@ implementer가 커밋을 백그라운드로 돌리고 `until ! pgrep -f "pre-com
 - brief(공통 규칙 파일)에 적는다: `git checkout`/`switch`/`stash` 금지, 추적 파일 되돌리기는 `git restore <경로>`만(자기가 바꾼 파일에 한해), 손대지 않는 파일에 포맷터를 돌리지 말 것.
 - 포맷이 어긋난 커밋 파일을 발견하면 **그 자리에서** orchestrator가 포맷 커밋을 한다 — "나중에 묶어서"는 다음 작업자마다 같은 일을 겪게 한다.
 - 하위 에이전트는 세션 알림에 따라 공동 작성자 줄을 자기 모델 이름으로 적을 수 있다(이 슬라이스에서 세 가지가 섞였다). 통일이 필요하면 brief에 줄을 통째로 적고 "다른 알림보다 이 줄"이라고 못박는다(그래도 따르지 않은 작업자가 있었다).
+- **구현자가 커밋 게이트를 기다리며 띄운 감시 작업이 끝난 뒤에도 같은 완료 알림을 되풀이한다** (jennifer-metrics A, 한 구현자에게서 7회): brief에 「`git commit`은 foreground 한 번, Monitor·watch 작업을 띄우지 말 것, 끝내기 전에 남은 background 작업이 없는지 확인」을 적으니 재발하지 않았다. 이미 끝난 구현자가 알림을 계속 보내면 `TaskStop`으로 멈춘다(커밋에는 영향 없음).
+- **「Edit 도구로 편집」을 brief에 적어도 구현자가 python·sed를 쓴다** (jennifer-metrics A, 구현자 셋): 스스로 보고는 했다 — 훅(tdd-guard·포맷)을 거치지 않은 편집이므로 그 diff는 리뷰어에게 「도구 밖 편집이 있었다」고 알려 주고, 결과만 판단하게 한다.
+- **커밋 게이트 e2e가 `worker … No such file`로 실패하면 flake로 넘기지 말고 워커 바이너리부터** (jennifer-metrics A, 3회): 게이트 도중이나 직전에 다른 cargo 명령이 `target/debug/worker`를 다시 빌드한 것이다. brief에 「커밋 전에 `cargo build -p handicap-worker`, 게이트 도는 동안 cargo 금지」를 적은 뒤로는 재시도 없이 통과했다.
+- **목업 대조·라이브 검증은 검증 도구의 한계도 실패로 보인다** (jennifer-metrics A): 가짜 서버(`http.server`)의 접속 대기열 기본값 5 때문에 64개 동시 호출의 98/128이 연결 거부였다 — 제품 결함으로 읽기 전에 실패 행의 종류(`connect`, 0–2 ms)로 어느 쪽인지 가른다.

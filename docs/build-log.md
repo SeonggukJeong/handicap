@@ -1604,3 +1604,28 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
   - 라이브가 잡은 것 — 앞뒤가 다 실패해 한 칸만 값이 있는 「홀로 남은 점」이 인쇄 PDF에서 안 보였다. 시험 SVG로 좁힌 사실: **점선 경로에 조각이 둘 이상일 때의 길이 0 조각만** 빠진다(조각 하나짜리 점선·실선은 점으로 그려진다). 처음에는 「길이 0 점선은 안 그려진다」로 넓게 적었다가 실측으로 고쳤다 — 원인 글은 재현한 조건까지만.
   - 최종 리뷰가 잡은 것 — 「초가 없던 묶음은 건너뛰어 잇는다」 테스트가 그 필터를 지워도 통과했다(값 있는 묶음 사이에 초 없는 묶음이 든 픽스처가 없었다). 그리고 한 그림에서 고친 규칙이 같은 방식으로 그리는 단일 run 인쇄 그림에는 남아 있었다.
   - vitest는 통과하는데 `tsc`만 잡는 오류(`flatMap` 반환 타입 추론)가 또 나왔다 — `pnpm build`가 게이트.
+
+## jennifer-metrics 조각 A — Jennifer 연결·고르기·수집·저장 (2026-11-28, `f242cdcd`..`6cae0972`, spec `docs/superpowers/specs/2026-11-28-jennifer-metrics-design.md` §5·§6, ADR-0066)
+
+- **무엇**: Jennifer 연결(주소·토큰·노드 코어 수·갱신 주기)을 설정 화면에 등록하면, 실행 창(상세 보기)·예약 폼에 「Jennifer 지표 수집」 칸이 생기고, run이 도는 동안 컨트롤러가 Jennifer를 주기적으로 불러 응답 원문(gzip)을 run과 함께 저장한다. 리포트 화면은 조각 B1·B2(사이 릴리즈 금지). 판단·연기 = roadmap §B105.
+- **파이프라인**: spec·plan은 앞 세션에서 `spec-plan-reviewer` 통과. 구현은 SDD — task 10개, task마다 구현 subagent → 리뷰어 한 명의 두 판정(spec·품질) → 수정 → 범위 재리뷰. 최종 `handicap-reviewer`(APPROVE-WITH-FIXES, Critical·Important 없음) + `security-reviewer`(APPROVE-WITH-FIXES, Medium 1 → 고침) → 최종 수정 한 묶음 → 재리뷰 → 표적 수정 1회 → 재리뷰 통과.
+- **만든 것**
+  - 컨트롤러: `jennifer/{config,client,collector}.rs` · `store/jennifer.rs` · `api/jennifer.rs` · 마이그레이션 0031(표 셋: `jennifer_connections`·`run_jennifer`·`run_jennifer_samples`) · `Profile.jennifer`(선택 칸, 없으면 저장 바이트 그대로) · `spawn_run`이 run 행을 넣은 직후 수집 작업을 띄움 · `Dispatcher::workers_local()` · `ApiError::BadGateway`. 시나리오 삭제 연쇄에 두 표.
+  - REST: `GET/PUT/DELETE /api/jennifer/connection` · `PUT /api/jennifer/baselines` · `GET /api/jennifer/domains`.
+  - UI: 메뉴·화면 제목 「운영 상한」 → 「설정」(묶음 「운영 상한」·「외부 연동」) · `JenniferConnectionSection` · `JenniferCollectFields` + 공용 훅 `useJenniferFieldsState`(실행 창·예약 폼이 함께 씀) · `jennifer/selection.ts`(브라우저 기억 키 `handicap:run:jennifer-selection:v1`) · `ko.ts`의 `jennifer` 묶음.
+  - `scripts/fake-jennifer.py`(지연·주기 실패·pod 바뀜·리다이렉트·도메인 수, 토큰 값은 찍지 않음).
+- **라이브 검증**(워크트리 자체 바이너리 `--rest 127.0.0.1:8099`, 격리 DB, 가짜 Jennifer 7900, 응답기 7901, Playwright)
+  - 등록 전: 실행 창 간단 보기에 Jennifer 글자 없음. 등록: 「연결됨 — 도메인 12개를 찾았습니다.」, `GET /api/jennifer/connection`에 `token` 키 없음.
+  - 고르기 + 수집(20초 run, 도메인 3개 + 기준선): `PUT /api/jennifer/baselines`가 `POST /api/runs`보다 먼저 · `profile.jennifer` 그대로 · 도메인당 표본 5행 `ok=1`·`http_status=200` · 걸린 시간 301–309 ms(가짜 지연 300) · `ended_ms` 있음 · `snapshot_json`에 토큰·주소 없음, `workers_local: true` · `domains_json`에 이름 셋.
+  - 예약(once) 발사: 그 run에 표본 3행.
+  - 실패: `--fail-every 3` + run 도중 가짜 서버 종료 → run `completed`, 행 = 200 / `http_status` 500 / `connect`, 리포트 `count 192193 · errors 0`. `--redirect` → `http_status` 302 두 행. 연결 삭제 뒤 run → `note` = 「Jennifer 연결이 등록되어 있지 않아 수집하지 않았습니다」, `snapshot_json` NULL.
+  - 다시 등록 → 연결 번호 1 → 2. 빈 실행 창은 옛 기억(번호 1)을 무시하고 간단 보기 · 「다시 실행」과 예약 편집은 상세 + 칸 펼침 + 연결 없음 안내.
+  - 최종 수정 뒤: 도메인 70개 + 「전체 도메인」 → 64개(10000..10063)만, `note` = 「도메인이 64개를 넘어 앞의 64개만 모았습니다」, 128행 모두 성공, 리포트 `count 106389 · errors 0` · 기준선 키 `0`·`-5` → 422 · 502 = 「Jennifer가 오류 응답을 보냈습니다(상태 코드 401)」 · 「수집 설정 제거」 뒤 포커스 = 「수집 안 함」 라디오 · `12a`를 적고 칸을 접었다 펴도 `12a`·오류·실행 비활성.
+  - 토큰 grep: 컨트롤러 로그 0건, DB 덤프(연결 표 제외) 0건, 주소(`127.0.0.1:7900`)도 0건.
+  - 극단값: 도메인 12개 전부·이름 63자·390px → 페이지 가로 스크롤 없음(`scrollWidth` 379 = `clientWidth` 379), 목록 줄 안 글자 겹침 0건(rect 교차). 목업 대조: 설정 칸·실행 창을 목업과 나란히 봄 — 다른 점은 §B105 (0-3)·(0-6).
+  - 라이브로 본 US: US2(등록 전·후, 고르기, 프리셋·예약에 따라감, 빈 창 기억, 예약으로 뜬 run의 표본) + US1·US5의 「값이 저장된다」. 못 한 것: 실제 Jennifer 연결(§B105 (4)), 프리셋 저장→불러오기는 RTL 테스트만.
+- **함정**
+  - 라이브가 잡은 것 — ① 「수집 설정 제거」 뒤 포커스가 사라졌다. 컴포넌트 단독 테스트는 통과했는데, 실행 창에서는 공용 훅이 `resetKey`로 칸을 다시 마운트해 포커스 표시가 날아갔다(컴포넌트 단독 테스트는 그 컴포넌트를 실제로 감싸는 부모의 다시 마운트를 못 본다). ② 「전체 도메인」 64개 동시 호출에서 표본 128행 중 98행이 `connect` 실패 — 컨트롤러가 아니라 가짜 서버의 접속 대기열(http.server 기본 5)이었다. 검증 도구의 한계도 실패로 보인다.
+  - task 리뷰가 잡은 공허한 테스트 셋 — 빈칸만으로 채운 「상한 초과」 본문(상한이 없어도 실패) · 수명 상한 5초가 대신 끝내 준 「상태 읽기 실패 시 멈춤」 · fetch 호출 순서만 비교한 「기준선 저장이 run 생성보다 먼저」(순서를 바꿔도 통과 — PUT을 붙잡아 두고 POST가 없는지 봐야 한다).
+  - serde 구조체는 JSON 배열도 받는다 · `Json<BTreeMap<i64,_>>`의 키 실패는 400 · wiremock 서버를 drop해도 닫힌 포트가 아니다 → `crates/controller/CLAUDE.md` 「Jennifer 수집」.
+  - 수정이 수정을 낳았다: 「열려 있는 동안 연결이 바뀜」 처리가 세 번에 걸쳐 다듬어졌다(고아로 바꾸기 → 사용자가 고치면 새 연결로 다시 묶기 → 빈 선택은 고아가 아니다 → 연결이 사라지면 빈 선택은 「수집 안 함」). 연결·값·화면 상태가 얽힌 규칙은 처음에 「값은 고른 연결에 묶인다」는 한 문장으로 정하고 훅 하나에 모았어야 했다.
