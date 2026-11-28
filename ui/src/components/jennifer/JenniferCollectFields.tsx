@@ -1,4 +1,4 @@
-import { Fragment, useId, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { useJenniferDomains } from "../../api/hooks";
 import type { Baseline, Baselines, JenniferConnection } from "../../api/jennifer";
 import type { JenniferRunConfig } from "../../api/schemas";
@@ -119,11 +119,29 @@ export function JenniferCollectFields({
       : [],
   );
 
+  const root = useRef<HTMLDivElement>(null);
+  const focusModeAfterRemove = useRef(false);
+  const isSelection = value.kind === "selection";
+  useEffect(() => {
+    if (!focusModeAfterRemove.current || !isSelection) return;
+    focusModeAfterRemove.current = false;
+    const radios = root.current?.querySelectorAll<HTMLElement>('[role="radio"]');
+    const target = Array.from(radios ?? []).find((r) => r.getAttribute("aria-checked") === "true");
+    (target ?? radios?.[0])?.focus();
+  }, [isSelection]);
+
   if (value.kind === "orphan") {
     return (
       <Callout variant="warn">
         {ko.jennifer.orphan}{" "}
-        <button type="button" className={LINK} onClick={() => onChange(NONE_VALUE)}>
+        <button
+          type="button"
+          className={LINK}
+          onClick={() => {
+            focusModeAfterRemove.current = connection !== null;
+            onChange(NONE_VALUE);
+          }}
+        >
           {ko.jennifer.orphanRemove}
         </button>
       </Callout>
@@ -317,7 +335,7 @@ export function JenniferCollectFields({
   };
 
   return (
-    <div className="flex flex-col gap-2.5">
+    <div ref={root} className="flex flex-col gap-2.5">
       <Segmented<JenniferSelection["mode"]>
         ariaLabel={ko.jennifer.modeLabel}
         value={mode}

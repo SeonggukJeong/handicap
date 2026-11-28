@@ -44,14 +44,25 @@ import { Section } from "../ui/Section";
 import { Callout } from "../ui/Callout";
 import { ko } from "../../i18n/ko";
 import { ScenarioOptions } from "../scenario-groups/ScenarioOptions";
+import type { Baselines, JenniferConnection } from "../../api/jennifer";
+import {
+  JenniferCollectFields,
+  initialJenniferValue,
+  jenniferErrors,
+  type JenniferFieldsValue,
+} from "../jennifer/JenniferCollectFields";
+import { useJenniferFieldsState } from "../jennifer/useJenniferFieldsState";
+import { configHint, selectionHint } from "../../jennifer/selection";
 
 export type ScenarioOption = { id: string; name: string; group?: string | null };
 
 type StageRow = { target: string; duration_seconds: string };
 
+export type ScheduleSubmitExtras = { jenniferBaselines: Baselines };
+
 type Props = {
   scenarioOptions: ScenarioOption[];
-  onSubmit: (input: ScheduleInput) => void;
+  onSubmit: (input: ScheduleInput, extras: ScheduleSubmitExtras) => void;
   submitting: boolean;
   initial?: {
     name: string;
@@ -62,9 +73,25 @@ type Props = {
     enabled: boolean;
   };
   onCancel?: () => void;
+  /** 페이지가 읽어 내려준 Jennifer 연결. 이 폼은 연결을 직접 읽지 않는다. */
+  jenniferConnection?: JenniferConnection;
 };
 
-export function ScheduleForm({ scenarioOptions, onSubmit, submitting, initial, onCancel }: Props) {
+const NO_JENNIFER: JenniferConnection = { registered: false };
+
+function jenniferHasValue(v: JenniferFieldsValue): boolean {
+  return v.kind === "orphan" || v.selection.mode !== "none";
+}
+
+export function ScheduleForm({
+  scenarioOptions,
+  onSubmit,
+  submitting,
+  initial,
+  onCancel,
+  jenniferConnection = NO_JENNIFER,
+}: Props) {
+  const regConn = jenniferConnection.registered ? jenniferConnection : null;
   const init = initial ? normalizeProfile(initial.profile) : undefined;
 
   const [name, setName] = useState(initial?.name ?? "");
@@ -161,6 +188,16 @@ export function ScheduleForm({ scenarioOptions, onSubmit, submitting, initial, o
     });
   };
 
+  // ── Jennifer 지표 수집 ────────────────────────────────────────────────────
+  const [jenInit] = useState<JenniferFieldsValue>(() =>
+    initialJenniferValue(init?.jennifer, regConn),
+  );
+  const jen = useJenniferFieldsState(regConn, jenInit);
+  const jenValue = jen.value;
+  const [jenOpen, setJenOpen] = useState(() => jenniferHasValue(jenInit));
+  const jenShown = regConn !== null || jenValue.kind === "orphan";
+  const jenErrs = jenniferErrors(jenValue);
+
   // ── measure phases (진단/고급) ───────────────────────────────────────────
   const [measurePhases, setMeasurePhases] = useState(init?.measure_phases ?? false);
   const [advancedOpen, setAdvancedOpen] = useState(() => init?.measure_phases ?? false);
@@ -230,6 +267,7 @@ export function ScheduleForm({ scenarioOptions, onSubmit, submitting, initial, o
     !loopCapInvalid &&
     !httpTimeoutInvalid &&
     !connectTimeoutInvalid &&
+    jenErrs.length === 0 &&
     (loadModel === "open"
       ? rateMode === "stair"
         ? !loadErrs.stairInvalid && !loadErrs.maxInFlightInvalid && !loadErrs.workerCountInvalid
@@ -254,19 +292,23 @@ export function ScheduleForm({ scenarioOptions, onSubmit, submitting, initial, o
       criteria,
       measurePhases,
       connectTimeout,
+      jennifer: jen.config,
     });
   }
 
   const submit = () => {
     if (!canSubmit || !trigger) return;
-    onSubmit({
-      name: name.trim(),
-      scenario_id: scenarioId,
-      profile: buildProfile(),
-      env,
-      trigger,
-      enabled,
-    });
+    onSubmit(
+      {
+        name: name.trim(),
+        scenario_id: scenarioId,
+        profile: buildProfile(),
+        env,
+        trigger,
+        enabled,
+      },
+      { jenniferBaselines: jen.baselineEdits },
+    );
   };
 
   const sloActiveCount = criteriaActiveCount(criteria);
@@ -426,6 +468,30 @@ export function ScheduleForm({ scenarioOptions, onSubmit, submitting, initial, o
         />
       </Section>
 
+      {/* Jennifer 지표 수집 (선택) — 연결이 있거나 불러온 값이 있을 때만 */}
+      {jenShown && (
+        <Section
+          title={ko.jennifer.sectionTitle}
+          collapsible
+          open={jenOpen}
+          onToggle={() => setJenOpen((v) => !v)}
+          divider
+          hint={
+            jenValue.kind === "selection"
+              ? selectionHint(jenValue.selection)
+              : configHint(jenValue.config)
+          }
+        >
+          <JenniferCollectFields
+            key={jen.resetKey}
+            connection={regConn}
+            value={jenValue}
+            onChange={jen.onChange}
+            saveNoteKey="schedule"
+          />
+        </Section>
+      )}
+
       {/* 진단/고급 (선택) */}
       <Section
         title="진단/고급 (선택)"
@@ -480,6 +546,7 @@ export function ScheduleForm({ scenarioOptions, onSubmit, submitting, initial, o
             ? bindingBlock.reasons.map((r) => ko.runDialog.bindingReasonPrefix + r)
             : []),
           ...(!sloOpen && criteriaInvalid ? [ko.validation.criteria] : []),
+          ...(!jenOpen ? jenErrs : []),
           ...(httpTimeoutInvalid ? [ko.validation.httpTimeout] : []),
           ...(connectTimeoutInvalid ? [ko.validation.connectTimeout] : []),
           ...(loopCapInvalid ? [ko.validation.loopCap] : []),

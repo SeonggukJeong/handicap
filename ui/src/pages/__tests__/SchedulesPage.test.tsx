@@ -6,6 +6,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SchedulesPage } from "../SchedulesPage";
 import { ko } from "../../i18n/ko";
 
+vi.mock("../../api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/hooks")>()),
+  useJenniferConnection: () => ({ data: { registered: false }, isLoading: false }),
+}));
+
 function wrap(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(

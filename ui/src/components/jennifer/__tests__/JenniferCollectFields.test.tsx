@@ -164,6 +164,17 @@ describe("JenniferCollectFields", () => {
     expect(screen.queryByText(ko.jennifer.orphan)).toBeNull();
   });
 
+  it("moves_focus_to_selected_radio_after_removing_orphan", async () => {
+    routeDomains();
+    const user = userEvent.setup();
+    const config = { targets: [{ connection_id: 9, mode: "all" as const }] };
+    renderFields({ connection: CONN, initial: { kind: "orphan", config } });
+    await user.click(screen.getByRole("button", { name: ko.jennifer.orphanRemove }));
+    const group = screen.getByRole("radiogroup", { name: ko.jennifer.modeLabel });
+    const checked = within(group).getByRole("radio", { checked: true });
+    expect(document.activeElement).toBe(checked);
+  });
+
   it("three_modes_radiogroup", () => {
     routeDomains();
     renderFields();
@@ -528,6 +539,10 @@ describe("JenniferCollectFields — 버려진 편집·목록 실패·입력 검�
     expect(within(summary).getByText(ko.jennifer.summarySuffix)).toHaveClass("text-slate-500");
     expect(summary.textContent).toMatch(/\d/);
     expect(summary).not.toHaveClass("text-slate-500");
+    expect(summary.closest(".text-slate-500")).toBeNull();
+    const muted = summary.querySelectorAll(".text-slate-500");
+    expect(muted.length).toBeGreaterThan(0);
+    for (const el of Array.from(muted)) expect(el.textContent).not.toMatch(/\d/);
   });
 });
 

@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   queryKeys,
+  useJenniferConnection,
   useSchedules,
   useScenarios,
   useCreateSchedule,
@@ -10,7 +11,12 @@ import {
 } from "../api/hooks";
 import { getSchedule, type ScheduleInput } from "../api/schedules";
 import { describeTrigger } from "../components/run/triggerCron";
-import { ScheduleForm, type ScenarioOption } from "../components/run/ScheduleForm";
+import {
+  ScheduleForm,
+  type ScenarioOption,
+  type ScheduleSubmitExtras,
+} from "../components/run/ScheduleForm";
+import { putJenniferBaselines } from "../api/jennifer";
 import { ScheduleEventTimeline } from "../components/run/ScheduleEventTimeline";
 import { Button } from "../components/Button";
 import { Callout } from "../components/ui/Callout";
@@ -39,6 +45,9 @@ export function SchedulesPage() {
   const [editInitial, setEditInitial] = useState<ScheduleFormInitial | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [delError, setDelError] = useState<string | null>(null);
+  const [savingBaselines, setSavingBaselines] = useState(false);
+  const formSession = useRef(0);
+  const jenniferQ = useJenniferConnection();
 
   // useScenarios() returns {scenarios:[…]} wrapper — unwrap .scenarios (CRITICAL).
   const scenarioOptions: ScenarioOption[] = (scenarios.data?.scenarios ?? []).map((s) => ({
@@ -47,7 +56,13 @@ export function SchedulesPage() {
     group: s.group,
   }));
 
+  function closeForm() {
+    formSession.current += 1;
+    setMode("none");
+  }
+
   function startNew() {
+    formSession.current += 1;
     setMode("new");
     setEditingId(null);
     setEditInitial(null);
@@ -70,6 +85,7 @@ export function SchedulesPage() {
         trigger: s.trigger,
         enabled: s.enabled,
       });
+      formSession.current += 1;
       setEditingId(id);
       setMode("edit");
     } catch (e) {
@@ -77,8 +93,25 @@ export function SchedulesPage() {
     }
   };
 
-  function handleSubmit(input: ScheduleInput) {
+  async function handleSubmit(input: ScheduleInput, extras: ScheduleSubmitExtras) {
+    if (savingBaselines) return;
     setFormError(null);
+    const session = formSession.current;
+    if (Object.keys(extras.jenniferBaselines).length > 0) {
+      setSavingBaselines(true);
+      try {
+        await putJenniferBaselines(extras.jenniferBaselines);
+      } catch (e) {
+        setSavingBaselines(false);
+        if (session === formSession.current) {
+          setFormError(ko.jennifer.baselineSaveFailedSchedule((e as Error).message));
+        }
+        return;
+      }
+      setSavingBaselines(false);
+      void qc.invalidateQueries({ queryKey: queryKeys.jenniferConnection() });
+      if (session !== formSession.current) return;
+    }
     const done = {
       onSuccess: () => setMode("none"),
       onError: (e: Error) => setFormError(e.message),
@@ -117,7 +150,7 @@ export function SchedulesPage() {
     deleteSchedule.mutate(id, { onError: (e) => setDelError((e as Error).message) });
   }
 
-  const submitting = createSchedule.isPending || updateSchedule.isPending;
+  const submitting = createSchedule.isPending || updateSchedule.isPending || savingBaselines;
 
   return (
     <div>
@@ -139,14 +172,17 @@ export function SchedulesPage() {
               {formError}
             </Callout>
           )}
-          <ScheduleForm
-            key={editingId ?? "new"}
-            scenarioOptions={scenarioOptions}
-            onSubmit={handleSubmit}
-            submitting={submitting}
-            initial={mode === "edit" && editInitial ? editInitial : undefined}
-            onCancel={() => setMode("none")}
-          />
+          {!jenniferQ.isLoading && (
+            <ScheduleForm
+              key={editingId ?? "new"}
+              scenarioOptions={scenarioOptions}
+              onSubmit={(input, extras) => void handleSubmit(input, extras)}
+              submitting={submitting}
+              initial={mode === "edit" && editInitial ? editInitial : undefined}
+              onCancel={closeForm}
+              jenniferConnection={jenniferQ.data ?? { registered: false }}
+            />
+          )}
           {mode === "edit" && editingId && <ScheduleEventTimeline scheduleId={editingId} />}
         </section>
       )}
