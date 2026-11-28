@@ -539,6 +539,7 @@ export function usePutJenniferConnection() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: putJenniferConnection,
+    gcTime: 0,
     onSuccess: () => qc.invalidateQueries({ queryKey: ["jennifer"] }),
   });
 }

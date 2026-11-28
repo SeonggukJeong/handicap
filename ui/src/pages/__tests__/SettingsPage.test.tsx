@@ -11,6 +11,7 @@ import { usePoolWorkers } from "../../api/hooks";
 vi.mock("../../api/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/hooks")>()),
   usePoolWorkers: vi.fn(),
+  useJenniferConnection: () => ({ data: { registered: false }, isSuccess: true }),
 }));
 
 // `usePoolWorkers` returns a full React-Query result; we only need isSuccess/data.
@@ -421,8 +422,8 @@ describe("SettingsPage", () => {
 
     // R1: common group is rendered before the pool group (DOM order)
     const regions = screen.getAllByRole("region");
-    expect(regions[0]).toBe(commonRegion);
-    expect(regions[1]).toBe(poolRegion);
+    expect(regions.indexOf(commonRegion)).toBeGreaterThanOrEqual(0);
+    expect(regions.indexOf(commonRegion)).toBeLessThan(regions.indexOf(poolRegion));
   });
 
   it("shows the pool group note (R4)", async () => {
@@ -479,6 +480,23 @@ describe("SettingsPage", () => {
     renderPage();
     expect(
       await screen.findByRole("region", { name: ko.opsSettings.groupCommon }),
+    ).toBeInTheDocument();
+  });
+  it("groups the page under 설정 with 운영 상한 then 외부 연동", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(SETTINGS_RESPONSE));
+    renderPage();
+    expect(
+      screen.getByRole("heading", { level: 2, name: ko.opsSettings.title }),
+    ).toBeInTheDocument();
+    const h3s = (await screen.findAllByRole("heading", { level: 3 })).map((h) => h.textContent);
+    expect(h3s).toEqual([ko.opsSettings.groupLimits, ko.opsSettings.groupIntegrations]);
+  });
+
+  it("shows the Jennifer section even when the settings list fails to load", async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: "boom" }, 500));
+    renderPage();
+    expect(
+      await screen.findByRole("button", { name: ko.jennifer.settingsTitle }),
     ).toBeInTheDocument();
   });
 });

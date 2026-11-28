@@ -5,6 +5,7 @@ import { HelpTip } from "../components/HelpTip";
 import { Input } from "../components/ui/Input";
 import { Callout } from "../components/ui/Callout";
 import { Badge } from "../components/ui/Badge";
+import { JenniferConnectionSection } from "../components/jennifer/JenniferConnectionSection";
 import { ko } from "../i18n/ko";
 import type { Setting } from "../api/settings";
 import { STARTUP_STALL_MS, MIDRUN_STALL_MS } from "../api/runStall";
@@ -281,7 +282,7 @@ export function SettingsPage() {
   };
 
   const subHeader = (text: string) => (
-    <h4 className="text-sm font-semibold text-slate-600 mb-2 mt-4 first:mt-0">{text}</h4>
+    <h5 className="text-sm font-semibold text-slate-600 mb-2 mt-4 first:mt-0">{text}</h5>
   );
 
   const commonMutable = groupMutable("common");
@@ -295,66 +296,76 @@ export function SettingsPage() {
         <h2 className="text-lg font-semibold">{ko.opsSettings.title}</h2>
       </div>
 
-      {/* apply-note banner */}
-      <Callout variant="warn" className="mb-6">
-        {ko.opsSettings.applyNote}
-      </Callout>
-
-      {isLoading && <p className="text-slate-500">{ko.common.loading}</p>}
-      {error && (
-        <Callout variant="error" role="alert">
-          불러오기 실패: {(error as Error).message}
+      <section aria-label={ko.opsSettings.groupLimits} className="mb-8">
+        <h3 className="text-md font-semibold text-slate-700 mb-3">{ko.opsSettings.groupLimits}</h3>
+        {/* apply-note banner */}
+        <Callout variant="warn" className="mb-6">
+          {ko.opsSettings.applyNote}
         </Callout>
-      )}
 
-      {settings && (
-        <>
-          {/* 모든 배포 공통 */}
-          {(commonMutable.length > 0 || commonReadonly.length > 0) && (
-            <section aria-label={ko.opsSettings.groupCommon} className="mb-8">
-              <h3 className="text-md font-semibold text-slate-700 mb-3">
-                {ko.opsSettings.groupCommon}
-              </h3>
-              {commonMutable.length > 0 && (
-                <>
-                  {subHeader(ko.opsSettings.subMutable)}
-                  {renderMutableList(commonMutable)}
-                </>
-              )}
-              {commonReadonly.length > 0 && (
-                <>
-                  {subHeader(ko.opsSettings.subReadonly)}
-                  {renderReadonlyList(commonReadonly)}
-                </>
-              )}
-            </section>
-          )}
+        {isLoading && <p className="text-slate-500">{ko.common.loading}</p>}
+        {error && (
+          <Callout variant="error" role="alert">
+            불러오기 실패: {(error as Error).message}
+          </Callout>
+        )}
 
-          {/* 분산 워커 풀(LAN) 전용 */}
-          {(poolMutable.length > 0 || poolReadonly.length > 0) && (
-            <section aria-label={ko.opsSettings.groupPool} className="mb-8">
-              <h3 className="text-md font-semibold text-slate-700 mb-1">
-                {ko.opsSettings.groupPool}
-              </h3>
-              <p className="text-xs text-slate-500 mb-2">{ko.opsSettings.poolGroupNote}</p>
-              {modeBanner()}
-              {poolMutable.length > 0 && (
-                <>
-                  {subHeader(ko.opsSettings.subMutable)}
-                  {renderMutableList(poolMutable)}
-                  {heartbeatNote()}
-                </>
-              )}
-              {poolReadonly.length > 0 && (
-                <>
-                  {subHeader(ko.opsSettings.subReadonly)}
-                  {renderReadonlyList(poolReadonly)}
-                </>
-              )}
-            </section>
-          )}
-        </>
-      )}
+        {settings && (
+          <>
+            {/* 모든 배포 공통 */}
+            {(commonMutable.length > 0 || commonReadonly.length > 0) && (
+              <section aria-label={ko.opsSettings.groupCommon} className="mb-8">
+                <h4 className="text-md font-semibold text-slate-700 mb-3">
+                  {ko.opsSettings.groupCommon}
+                </h4>
+                {commonMutable.length > 0 && (
+                  <>
+                    {subHeader(ko.opsSettings.subMutable)}
+                    {renderMutableList(commonMutable)}
+                  </>
+                )}
+                {commonReadonly.length > 0 && (
+                  <>
+                    {subHeader(ko.opsSettings.subReadonly)}
+                    {renderReadonlyList(commonReadonly)}
+                  </>
+                )}
+              </section>
+            )}
+
+            {/* 분산 워커 풀(LAN) 전용 */}
+            {(poolMutable.length > 0 || poolReadonly.length > 0) && (
+              <section aria-label={ko.opsSettings.groupPool} className="mb-8">
+                <h4 className="text-md font-semibold text-slate-700 mb-1">
+                  {ko.opsSettings.groupPool}
+                </h4>
+                <p className="text-xs text-slate-500 mb-2">{ko.opsSettings.poolGroupNote}</p>
+                {modeBanner()}
+                {poolMutable.length > 0 && (
+                  <>
+                    {subHeader(ko.opsSettings.subMutable)}
+                    {renderMutableList(poolMutable)}
+                    {heartbeatNote()}
+                  </>
+                )}
+                {poolReadonly.length > 0 && (
+                  <>
+                    {subHeader(ko.opsSettings.subReadonly)}
+                    {renderReadonlyList(poolReadonly)}
+                  </>
+                )}
+              </section>
+            )}
+          </>
+        )}
+      </section>
+
+      <section aria-label={ko.opsSettings.groupIntegrations}>
+        <h3 className="text-md font-semibold text-slate-700 mb-3">
+          {ko.opsSettings.groupIntegrations}
+        </h3>
+        <JenniferConnectionSection />
+      </section>
     </div>
   );
 }
