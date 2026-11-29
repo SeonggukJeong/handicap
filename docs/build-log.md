@@ -1653,3 +1653,28 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
   - **라이브가 잡은 것**: 한글 낱말 중간 줄바꿈·단추 글자 세로 쪼개짐(390px — `word-break: keep-all` + `overflow-wrap: anywhere`, 단추 `nowrap`) · 점 하나짜리 구간이 안 보임 · 좁은 단의 이름표 겹침. jsdom 테스트는 셋 다 통과했다 → `ui/CLAUDE.md`.
   - 스크린샷 직전에 화면이 스크롤 중이면 마우스를 올린 세로선이 사라져 보인다(도구 탓) — `scrollIntoView({block:'center'})` 뒤 300 ms.
   - 보안 표면 grep은 매치 없음이었지만(읽기 전용 API) 저장된 외부 응답을 다시 읽는 경로라 판단으로 `security-reviewer`를 돌렸고, 거기서 가장 큰 결함이 나왔다.
+
+## jennifer-metrics 조각 B2 — pod용 읽기 API, 「pod 목록」, 튀는 pod 선, 기준선 (2026-11-29, `5189ab77`..`ad8b25b3`, spec `docs/superpowers/specs/2026-11-28-jennifer-metrics-design.md` §7.4·§8, plan `docs/superpowers/plans/2026-11-29-jennifer-metrics-b2.md`, 목업 `docs/superpowers/mockups/2026-11-28-jennifer-report-b2.html`)
+
+- **무엇**: 「Jennifer 지표」 절의 도메인 카드에 ① CPU·힙·메모리 가운데 고른 기준으로 가장 높은 pod 3개의 선(「튀는 pod 표시」), ② 접힌 「pod 목록」(정렬·찾기·50개씩 더 보기·CPU 흐름·나타남/사라짐 비고 — 행을 누르면 그 pod의 선으로 바뀐다, 3개까지), ③ 손으로 적은 requests·limits 기준선(점선 + 글자)과 「limits의 n%」(요약 줄·목록 칸·마우스 값), ④ 요약 줄의 「pod 최고 메모리」가 생겼다. 판단·연기 = roadmap §B107.
+- **파이프라인**: spec·plan·목업은 앞 세션에서 `spec-plan-reviewer` 통과 → 이 세션은 SDD 10 task(task마다 구현자 + 리뷰어, 컨트롤러 읽기·와이어는 Opus 리뷰) → 전체 게이트 → `handicap-reviewer` 최종 리뷰 + `security-reviewer`(보안 표면 grep은 매치 없음 — 저장된 외부 응답을 다시 읽는 경로라 판단으로 돌림, spec §10) → 수정 물결 한 번(+ 그 수정이 만든 결함 1건) → 게이트 재실행 → 라이브 → 두 리뷰어 최종 확인.
+- **만든 것**
+  - 컨트롤러: `jennifer/pods.rs`(`PodSummaryBuilder` — 자리마다 검사 뒤 적용, `PodSeriesBuilder`, `spark_buckets`) · `jennifer/read.rs`에 B1과 함께 쓰는 본문 규칙 `ResultSeed`·이름 규칙 `NameRaw`(`RawValue`로 잡아 512바이트 넘는 이름은 복사하지 않고 버림) · `client.rs::gunzip_capped`(gzip 꼬리의 크기로 미리 잡음, 상한 + 1까지) · `GET /api/runs/{id}/jennifer/pods?domain_id=` · `POST /api/runs/{id}/jennifer/pods/series`(본문 16 KiB 한도, `series`는 **배열**) · B1 처리기와 함께 쓰는 `feed_rows`. 할당 상한 테스트 `jennifer_pods_alloc_test.rs`(요약 26,618,398 B · 선 12,595,073 B < 33,554,432 B), B1↔pod 이름 일치 테스트 `jennifer_name_parity_test.rs`.
+  - UI: `api/jennifer.ts`(pod 스키마 셋, strict) · `jennifer/report/{podCalc,podQueue,podQueueContext}.ts`(호출 줄 — 한 번에 하나, 방금 한 조작이 앞, 끊긴 호출은 건너뜀, `promote`) · `JenniferChart`(pod 선·기준선·%) · `DomainCard` · `PodList` · 절의 조작 줄 한 줄. 문구는 모두 `ko.jennifer.report`.
+  - `scripts/fake-jennifer.py --hot-pod`, `scripts/seed-jennifer-run.py --hot-pod --swap-at-slot N`.
+- **라이브 검증**(워크트리 자체 바이너리 `--rest 127.0.0.1:8099`, 격리 DB, 가짜 Jennifer 7900, Playwright. 콘솔 오류·경고 0)
+  - 목업 대조 두 번(Task 7·9 직후): 점선 색·굵기·무늬, 괄호 %의 흐린 색, 범례 견본, 표의 글자 크기·여백·테두리·고른 행 바탕이 실측값으로 목업과 같음. 다른 점은 고침(범례 순서, 표 글자색) — 기준선 글자가 선에 가려 읽히지 않던 것은 목업에 없던 결함이라 글자만 데이터 위로 올리고 배경색 테두리를 둘렀다.
+  - US3(`--hot-pod --pod-swap-after`, 80초 run): 튀는 pod 384 m · 다음 256 m(1.5배). 그 pod의 선은 39,398 ms에서 끝나고 바뀐 pod의 선은 44,403 ms부터. 비고 「0분 39초에 사라짐」·「0분 44초에 나타남」. 제목 「pod 목록 (7개 — 동시에 가장 많았을 때 6개)」. 행 누르기·Enter·해제. DB 원문에서 따로 센 값과 API가 같음(pod 7 × 칸 9, 차이 0).
+  - US4(코어 8, 기준선 500/2,000 m·1,024/2,048 MB): 요약·목록·마우스 값(세 방식)의 % 26개가 `round(값/limit×100)`과 같음(예 251.28/2,000 → 13%, 2,407.1/2,048 → 118%). 코어 수를 지운 run → CPU는 %, 기준선 없음, 범례에 이유. 기준선 둘이 같은 값 → 글자가 위아래로 놓여 겹치지 않음. limits가 값의 10배 → 겹침·잘림 없음.
+  - R57(도메인 12 · pod 합 100 · 720자리 · 이름 63자, 1440·390px, 글자 간격 0.12em도): 넘치는 것은 목록의 스크롤 상자뿐(허용), 쪽 가로 넘침 없음(1429/379), 범례 항목 겹침 없음, 행 높이 29.75px.
+  - 큰 도메인(pod 1,000 × 720자리, `--release`): 요약 696.1/695.3/696.0 ms · 선 474.3/476.8/476.1 ms(이름 63자: 829.2/827.2/831.8 · 594.4/595.0/597.2 ms). 호출 하나의 RSS 증가 최대 10,208 KiB(기준 ≤ 32,768). 도메인 12개 절을 펼쳐 pod 호출 24개가 끝날 때까지 16,064 KiB, 동시에 나간 pod 호출 최대 1. 목록 더 보기·찾기 한 글자·정렬 14.3–17.2 ms(기준 ≤ 200), 1,000행을 다 편 채 그래프에 마우스를 올려도 가장 긴 프레임 10.4 ms.
+  - 진입 화면: 절은 `ReportView`(← `RunDetailPage`) 한 곳에만 있다(인쇄·비교에는 없음 — spec §2). run에서 run으로 옮겨도 앞 run의 선·고른 pod·펼친 목록이 남지 않음. `__proto__`·`constructor`라는 이름의 pod도 목록·선에 나옴.
+  - S-D: 실제 응답 둘을 파일로 받았고(모양 확인), 화면이 오류 없이 그리는 것으로 갈음.
+  - 라이브로 본 US: US3·US4. 못 한 것: 실제 Jennifer(§B105 (4)), Windows 글꼴(글자 간격으로 흉내만).
+- **함정**
+  - **이름을 키로 쓰는 응답은 `__proto__`에서 깨진다**: Zod의 record는 `__proto__` 키를 버리고, `obj["__proto__"]`는 `Object.prototype`(참)을 돌려준다 → 렌더 중 예외, ErrorBoundary가 없어 빈 화면. 바깥에서 온 이름은 배열로 싣는다. 보안 리뷰가 찾음 → `ui/CLAUDE.md`.
+  - **`keepPreviousData`는 run이 바뀌어도 앞 데이터를 넘긴다**: run 화면이 `runs/:id` 한 요소라 컴포넌트가 그대로 살아 있다. 「받는 동안 선 유지」를 넣자 앞 run의 선이 새 run에 그려질 수 있게 됐다 — 수정이 만든 결함을 수정 재검토가 찾음 → `ui/CLAUDE.md`.
+  - **호출 줄에 넣은 「앞으로 당기기」가 끊긴 같은 키 항목을 당겼다**: StrictMode의 마운트 두 번이 끊긴 항목을 앞에 남긴다. 줄을 따로 둔 테스트만으로는 안 보이고 StrictMode로 감싼 절 테스트가 재현했다.
+  - **`IgnoredAny`는 숫자 범위를 검사하지 않는다**(`1e400` 통과). 「검사만 하는 가벼운 패스」를 권한 리뷰 지적을 그대로 따랐다가 검사는 통과하고 적용은 실패하는 본문이 생겼다 — 검사와 적용은 같은 방문자를 써야 한다 → `crates/controller/CLAUDE.md`.
+  - **plan의 사실 주장 둘이 틀렸다**: 「튀는 pod는 같은 응답의 둘째 pod의 1.5배」(가짜 서버는 pod마다 위상이 다르다), 조작 줄 안내 글의 여백(목업은 인라인 `margin:0`). 뒤쪽은 내 지적이 틀린 것 — 구현자가 목업 줄을 대조해 바로잡았다.
+  - **목업은 데이터가 얌전하다**: 값이 기준선 근처를 지나는 run에서만 글자가 가려졌다. 대조용 run은 목업보다 못된 값으로.
