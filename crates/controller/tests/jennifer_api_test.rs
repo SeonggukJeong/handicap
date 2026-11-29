@@ -170,7 +170,7 @@ async fn put_same_url_without_token_keeps_token() {
     let jen = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/domain"))
-        .and(header("Authorization", "tok-test-1"))
+        .and(header("Authorization", "Bearer tok-test-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(domain_list()))
         .mount(&jen)
         .await;

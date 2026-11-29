@@ -1033,9 +1033,9 @@ async fn token_changed_midrun_continues() {
         h.fake.hook_done_at().is_some() && h.fake.instance_requests_after_hook().len() >= 2
     );
     let first = &h.fake.requests(INSTANCE_PATH)[0];
-    assert_eq!(first.auth.as_deref(), Some(TOKEN));
+    assert_eq!(first.auth.as_deref(), Some("Bearer tok-test-1"));
     for r in h.fake.instance_requests_after_hook() {
-        assert_eq!(r.auth.as_deref(), Some(TOKEN_2));
+        assert_eq!(r.auth.as_deref(), Some("Bearer tok-test-2"));
     }
     assert!(!ended(&h).await);
     finish(&h, handle).await;

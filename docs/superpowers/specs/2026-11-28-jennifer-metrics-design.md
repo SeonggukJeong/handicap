@@ -58,7 +58,7 @@
 | 응답에 시각 | 없음 | 샘플 |
 | 응답 걸린 시간 | 30회 1,237–1,855 ms (pod 24개 도메인) | `poll.txt` |
 | 응답 크기 | 20,221–20,330 바이트(pod 24개), gzip(6단계) 2,222–2,350 바이트 | 스크래치 `size.py` |
-| 토큰 | `Authorization` 헤더에 토큰 글자 그대로 | 사용자 설명 |
+| 토큰 | `Authorization: Bearer <토큰>` (정정 2026-11-29 — 처음엔 「토큰 글자 그대로」로 알았으나 실제 Jennifer가 401, v0.18.0) | 사용자 확인 |
 | 도메인 안 pod의 requests·limits | 모두 같다 | 사용자 설명 |
 | `responseTime`의 단위 | ms | 사용자 확인(2026-11-28) |
 | Jennifer에 닿는 곳 | 컨트롤러가 도는 PC뿐(방화벽) | 사용자 설명 |
@@ -97,7 +97,7 @@
 | `id` (PK) | `INTEGER PRIMARY KEY AUTOINCREMENT` — 지운 번호를 다시 쓰지 않는다(지우고 다시 등록하면 번호가 달라져, 옛 프리셋·예약이 새 연결을 조용히 가리키지 않는다. `AUTOINCREMENT`가 없으면 SQLite는 빈 표에서 1을 다시 준다). 실행 설정·run 기록이 이 번호로 연결을 가리킨다 |
 | `name` | 연결 이름(1–40자), 기본 「Jennifer」. 지금 화면에는 보이지 않는다 |
 | `base_url` | 주소(R6 검증) |
-| `token` | `Authorization` 헤더에 그대로 넣을 글자. DB에는 평문(R18) |
+| `token` | 토큰 글자(「Bearer」 없이 — 같이 붙여 넣은 맨 앞 「Bearer 」는 보낼 때 뗀다). 헤더에는 `Bearer <토큰>`으로 나간다. DB에는 평문(R18) |
 | `node_cores` | 노드 코어 수(정수 1–1024) 또는 NULL |
 | `poll_seconds` | Jennifer를 부르는 간격(정수 5–60초), 기본 5. 화면 이름은 「갱신 주기」 |
 | `baselines_json` | 도메인별 기준선: `{ "<domain_id>": { mem_request_mb, mem_limit_mb, cpu_request_m, cpu_limit_m } }` — 네 값 모두 선택, 각 정수 1–10,000,000 |

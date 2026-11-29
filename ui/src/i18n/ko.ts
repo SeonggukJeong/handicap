@@ -3851,7 +3851,7 @@ export const ko = {
     urlDesc: "컨트롤러가 도는 PC에서 닿는 주소를 적습니다. 예: http://10.0.0.10:7900",
     tokenLabel: "토큰",
     tokenDesc:
-      "Jennifer Open API 토큰. 저장한 뒤에는 다시 보이지 않습니다. 주소를 바꾸면 토큰도 다시 적어야 합니다.",
+      "Jennifer Open API 토큰. 「Bearer」 없이 토큰만 적습니다. 저장한 뒤에는 다시 보이지 않습니다. 주소를 바꾸면 토큰도 다시 적어야 합니다.",
     tokenSaved: "저장됨",
     tokenChange: "토큰 바꾸기",
     tokenPlaceholder: "토큰을 붙여 넣으세요",

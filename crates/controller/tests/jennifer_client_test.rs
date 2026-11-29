@@ -50,7 +50,7 @@ async fn list_domains_sends_token_header() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/domain"))
-        .and(header("authorization", TOKEN))
+        .and(header("authorization", "Bearer tok-test-1"))
         .respond_with(ResponseTemplate::new(200).set_body_string(DOMAIN_BODY))
         .expect(1)
         .mount(&server)

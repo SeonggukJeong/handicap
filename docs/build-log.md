@@ -1678,3 +1678,9 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
   - **`IgnoredAny`는 숫자 범위를 검사하지 않는다**(`1e400` 통과). 「검사만 하는 가벼운 패스」를 권한 리뷰 지적을 그대로 따랐다가 검사는 통과하고 적용은 실패하는 본문이 생겼다 — 검사와 적용은 같은 방문자를 써야 한다 → `crates/controller/CLAUDE.md`.
   - **plan의 사실 주장 둘이 틀렸다**: 「튀는 pod는 같은 응답의 둘째 pod의 1.5배」(가짜 서버는 pod마다 위상이 다르다), 조작 줄 안내 글의 여백(목업은 인라인 `margin:0`). 뒤쪽은 내 지적이 틀린 것 — 구현자가 목업 줄을 대조해 바로잡았다.
   - **목업은 데이터가 얌전하다**: 값이 기준선 근처를 지나는 run에서만 글자가 가려졌다. 대조용 run은 목업보다 못된 값으로.
+
+## jennifer-bearer — Jennifer 토큰을 `Bearer <토큰>`으로 보낸다 (2026-11-29, 사용자 요청 소형 수정 — spec/plan 없음)
+
+- **무엇**: v0.18.0 스모크 테스트에서 실제 Jennifer가 연결 확인에 401을 냈다. handicap은 `Authorization` 헤더에 토큰 글자만 실었는데(spec의 「사용자 설명」 가정) 실제로는 `Bearer <토큰>`이어야 했다. `jennifer/client.rs`가 늘 `Bearer `를 붙이고, 같이 붙여 넣은 맨 앞 「Bearer 」(대소문자 무관)와 앞뒤 공백은 떼어 한 번만 붙는다. 「Bearer」만 적은 토큰은 거부. 화면 안내에 「Bearer 없이 토큰만」. 가짜 서버(`scripts/fake-jennifer.py`)도 `Bearer <토큰>`을 기대한다. DB·와이어·엔진 무접촉 — 이미 저장한 토큰은 그대로 두고 보낼 때만 바뀐다.
+- **확인**: 단위 테스트(`authorization_value_adds_bearer_once`·`token_rules`) + wiremock 통합 테스트 3파일의 헤더 기대값. 되돌려 확인 — 접두어를 빼면 `put_same_url_without_token_keeps_token`이 실패. 실제 Jennifer 확인은 사용자 몫(다음 릴리즈).
+- **교훈**: 가짜 서버와 클라이언트를 같은 가정으로 만들면 인증 방식 같은 바깥 사실은 테스트가 못 잡는다 — 바깥 API의 가정은 spec에 「확인 안 함」으로 표시하고 첫 실사용에서 curl로 먼저 본다.

@@ -38,7 +38,32 @@ pub fn validate_token(raw: &str) -> Result<(), String> {
     if !raw.chars().all(|c| ('\u{20}'..='\u{7E}').contains(&c)) {
         return Err("토큰에는 영문·숫자·기호와 공백만 쓸 수 있습니다".into());
     }
+    if bare_token(raw).is_empty() {
+        return Err("토큰을 적어 주세요(「Bearer」는 적지 않아도 됩니다)".into());
+    }
     Ok(())
+}
+
+/// 앞뒤 공백과, 같이 붙여 넣은 맨 앞 「Bearer 」(대소문자 무관)를 뗀 토큰 글자.
+fn bare_token(raw: &str) -> &str {
+    let t = raw.trim_matches(' ');
+    match t.get(..6) {
+        Some(head) if head.eq_ignore_ascii_case("bearer") => {
+            let rest = &t[6..];
+            if rest.is_empty() || rest.starts_with(' ') {
+                rest.trim_start_matches(' ')
+            } else {
+                t
+            }
+        }
+        _ => t,
+    }
+}
+
+/// `Authorization` 헤더 값. Jennifer Open API는 `Bearer <토큰>`을 받는다
+/// (실제 Jennifer에서 토큰만 보내면 401 — v0.18.0 사용자 확인).
+fn authorization_value(raw: &str) -> String {
+    format!("Bearer {}", bare_token(raw))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +196,7 @@ impl JenniferClient {
     pub fn new(base_url: &str, token: &str) -> Result<Self, String> {
         let base_url = validate_base_url(base_url)?;
         validate_token(token)?;
-        let mut token = HeaderValue::from_str(token)
+        let mut token = HeaderValue::from_str(&authorization_value(token))
             .map_err(|_| "토큰에는 영문·숫자·기호와 공백만 쓸 수 있습니다".to_string())?;
         token.set_sensitive(true);
         let http = reqwest::Client::builder()
@@ -366,6 +391,27 @@ mod tests {
             assert!(validate_token(bad).is_err(), "{bad:?}");
         }
         assert!(validate_token(&"a".repeat(4097)).is_err());
+        // 「Bearer 」만 적은 것은 토큰이 없는 것이다.
+        for bad in ["Bearer", "Bearer ", "bearer   "] {
+            assert!(validate_token(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// 나가는 헤더는 늘 `Bearer <토큰>` — 「Bearer 」를 같이 붙여 넣었어도 한 번만.
+    #[test]
+    fn authorization_value_adds_bearer_once() {
+        for (raw, want) in [
+            ("tok-test-1", "Bearer tok-test-1"),
+            ("Bearer tok-test-1", "Bearer tok-test-1"),
+            ("bearer tok-test-1", "Bearer tok-test-1"),
+            ("BEARER   tok-test-1", "Bearer tok-test-1"),
+            ("  tok-test-1  ", "Bearer tok-test-1"),
+            // 「Bearer」로 시작하는 토큰 글자는 접두어가 아니다(뒤에 공백이 없다).
+            ("Bearerabc", "Bearer Bearerabc"),
+            ("abc def", "Bearer abc def"),
+        ] {
+            assert_eq!(authorization_value(raw), want, "{raw:?}");
+        }
     }
 
     #[test]

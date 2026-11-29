@@ -190,7 +190,7 @@ def make_handler(state):
                 return
             number = state.next_request_number()
             url = urlparse(self.path)
-            auth_ok = self.headers.get("Authorization") == state.args.token
+            auth_ok = self.headers.get("Authorization") == "Bearer " + state.args.token
             status = self._handle(url, auth_ok, number)
             print(
                 f"{time.strftime('%H:%M:%S')} #{number} {url.path}"
@@ -238,7 +238,7 @@ def parse_pod_counts(text):
 def build_parser():
     p = argparse.ArgumentParser(description="라이브 검증용 가짜 Jennifer 서버")
     p.add_argument("--port", type=int, default=7900)
-    p.add_argument("--token", default="tok-test-1", help="Authorization 헤더가 이 값과 다르면 401")
+    p.add_argument("--token", default="tok-test-1", help="Authorization 헤더가 「Bearer <이 값>」과 다르면 401")
     p.add_argument("--delay-ms", type=int, default=1500, help="응답 지연(ms)")
     p.add_argument("--domains", type=int, default=12, help="도메인 수")
     p.add_argument("--fail-every", type=int, default=0, help="N번째 요청마다 500 (0 = 끔)")
