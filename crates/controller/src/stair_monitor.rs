@@ -842,6 +842,8 @@ mod tests {
                     hdr_histogram: hdr(p99),
                     status_counts: Default::default(),
                     failed_hdr_histogram: None,
+                    body_hdr_histogram: None,
+                    body_failed_hdr_histogram: None,
                 })
                 .collect(),
             open_loop_seconds: ol
@@ -1455,6 +1457,8 @@ mod tests {
                             hdr_histogram: h.clone(),
                             status_counts: Default::default(),
                             failed_hdr_histogram: failed.clone(),
+                            body_hdr_histogram: None,
+                            body_failed_hdr_histogram: None,
                         });
                         rows.push(WindowWithHdr {
                             failed_hdr_histogram: failed,
@@ -1662,6 +1666,8 @@ mod tests {
                     hdr_histogram: h.clone(),
                     status_counts: Default::default(),
                     failed_hdr_histogram: None,
+                    body_hdr_histogram: None,
+                    body_failed_hdr_histogram: None,
                 });
                 rows.push(WindowWithHdr {
                     failed_hdr_histogram: None,
@@ -2547,6 +2553,8 @@ mod perf {
                             hdr_histogram: all.clone(),
                             status_counts: Default::default(),
                             failed_hdr_histogram: failed.clone(),
+                            body_hdr_histogram: None,
+                            body_failed_hdr_histogram: None,
                         });
                     }
                 }

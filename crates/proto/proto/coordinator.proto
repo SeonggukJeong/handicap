@@ -26,6 +26,7 @@ message Register {
   string token = 4;         // shared preshared key (LAN L1); "" = unset
   string hostname = 5;      // worker machine hostname (LAN L2 display); "" = unset
   bool stable_id = 6;       // worker_id is operator-assigned (--worker-id) → durable control (LAN ops); false = ephemeral random ULID
+  bool records_body = 7;    // 본문까지 응답 시간 분포를 보낸다; false = 옛 부하기
 }
 
 message Pong {
@@ -132,6 +133,10 @@ message MetricWindow {
   map<string, uint64> status_counts = 6;
   // 실패한 요청의 응답 시간 분포(hdrhistogram V2). 없음 = 옛 부하기, 빈 값 = 실패 없음.
   optional bytes failed_hdr_histogram = 7;
+  // 본문 다 받을 때까지의 응답 시간 분포(hdrhistogram V2). 없음 = 옛 부하기.
+  optional bytes body_hdr_histogram = 8;
+  // 본문까지 기준 실패 요청 분포. 없음 = 옛 부하기, 빈 값 = 실패 없음.
+  optional bytes body_failed_hdr_histogram = 9;
 }
 
 message RunStatus {
@@ -198,6 +203,7 @@ message Profile {
   bool ramp_down_immediate = 13;       // VU-curve ramp-down: false = graceful (default)
   optional uint32 graceful_ramp_down_seconds = 14;  // VU-curve graceful ramp-down 상한(초); 부재 = 무상한
   optional uint32 connect_timeout_seconds = 15;  // E3: connect 단계 전용 타임아웃(초); 부재 = 미설정
+  uint32 latency_basis = 16;       // 응답 시간 기준: 0 = 헤더까지, 1 = 본문까지
 }
 
 message AbortRun {

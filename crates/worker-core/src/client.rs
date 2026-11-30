@@ -169,6 +169,26 @@ pub struct RegisterOpts<'a> {
     pub on_accepted: Option<&'a (dyn Fn() + Send + Sync)>,
 }
 
+/// 등록 메시지. 이 워커는 본문까지 응답 시간 분포를 보내므로 `records_body`는 늘 true.
+fn register_message(
+    worker_id: &str,
+    run_id: &str,
+    capacity_vus: u32,
+    token: &str,
+    hostname: &str,
+    stable: bool,
+) -> Register {
+    Register {
+        worker_id: worker_id.to_string(),
+        run_id: run_id.to_string(),
+        capacity_vus,
+        token: token.to_string(),
+        hostname: hostname.to_string(),
+        stable_id: stable,
+        records_body: true,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn connect_and_register(
     controller_url: &str,
@@ -221,14 +241,14 @@ pub async fn connect_and_register_opts(
 
         // Send Register.
         tx.send(WorkerMessage {
-            payload: Some(WorkerPayload::Register(Register {
-                worker_id: worker_id.to_string(),
-                run_id: run_id.to_string(),
+            payload: Some(WorkerPayload::Register(register_message(
+                worker_id,
+                run_id,
                 capacity_vus,
-                token: token.to_string(),
-                hostname: hostname.to_string(),
-                stable_id: stable,
-            })),
+                token,
+                hostname,
+                stable,
+            ))),
         })
         .await
         .map_err(|_| WorkerError::SendFailed)?;
@@ -563,6 +583,23 @@ mod forward_tests {
             cancel.is_cancelled(),
             "Disconnect must cancel the process token"
         );
+    }
+}
+
+#[cfg(test)]
+mod register_tests {
+    use super::*;
+
+    #[test]
+    fn register_says_it_records_body() {
+        let r = register_message("w", "r", 7, "tok", "host", true);
+        assert!(r.records_body);
+        assert_eq!(r.worker_id, "w");
+        assert_eq!(r.run_id, "r");
+        assert_eq!(r.capacity_vus, 7);
+        assert_eq!(r.token, "tok");
+        assert_eq!(r.hostname, "host");
+        assert!(r.stable_id);
     }
 }
 

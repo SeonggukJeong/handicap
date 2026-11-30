@@ -270,6 +270,7 @@ async fn raw_register(
             token: TOKEN.into(),
             hostname: "raw".into(),
             stable_id: false,
+            records_body: false,
         })),
     })
     .await

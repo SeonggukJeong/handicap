@@ -48,6 +48,7 @@ pub(crate) fn to_proto_profile(p: &Profile) -> pb::Profile {
         ramp_down_immediate: matches!(p.ramp_down, Some(handicap_engine::RampDown::Immediate)),
         graceful_ramp_down_seconds: p.graceful_ramp_down_seconds,
         connect_timeout_seconds: p.connect_timeout_seconds,
+        latency_basis: 0,
     }
 }
 
@@ -158,6 +159,7 @@ mod tests {
             ramp_down_immediate: false,
             graceful_ramp_down_seconds: Some(188),
             connect_timeout_seconds: Some(199),
+            latency_basis: 0,
         };
         assert_eq!(to_proto_profile(&c1_profile()), expected);
     }
@@ -263,6 +265,7 @@ mod tests {
             ramp_down_immediate: false,
             graceful_ramp_down_seconds: None,
             connect_timeout_seconds: None,
+            latency_basis: 0,
         };
         assert_eq!(to_proto_profile(&p), expected);
     }

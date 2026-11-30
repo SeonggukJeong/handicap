@@ -795,7 +795,10 @@ fn to_run_plan(
         graceful_ramp_down: proto_graceful_ramp_down(profile),
         // E3: connect 단계 전용 타임아웃. 부재/0 = None = 빌더 호출 없음(byte-identical).
         connect_timeout: proto_connect_timeout(profile),
-        latency_basis: handicap_engine::LatencyBasis::Header,
+        latency_basis: match profile.latency_basis {
+            1 => handicap_engine::LatencyBasis::Body,
+            _ => handicap_engine::LatencyBasis::Header,
+        },
     }
 }
 
@@ -821,6 +824,8 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
         .filter_map(|w| {
             let hdr = w.serialize_histogram().ok()?;
             let failed_hdr = w.serialize_failed_histogram().ok()?;
+            let body_hdr = w.serialize_body_histogram().ok()?;
+            let body_failed_hdr = w.serialize_body_failed_histogram().ok()?;
             let status_counts = w
                 .status_counts
                 .into_iter()
@@ -834,6 +839,8 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
                 hdr_histogram: hdr,
                 status_counts,
                 failed_hdr_histogram: Some(failed_hdr),
+                body_hdr_histogram: Some(body_hdr),
+                body_failed_hdr_histogram: Some(body_failed_hdr),
             })
         })
         .collect();
@@ -1236,6 +1243,8 @@ mod tests {
                 hdr_histogram: vec![],
                 status_counts: [("200".to_string(), 2u64)].into_iter().collect(),
                 failed_hdr_histogram: None,
+                body_hdr_histogram: None,
+                body_failed_hdr_histogram: None,
             }],
             dropped: 1,
             section_step_stats: vec![],
@@ -1247,6 +1256,85 @@ mod tests {
             3, 50, 48, 48, 16, 2, 48, 1,
         ];
         assert_eq!(b.encode_to_vec(), before);
+    }
+
+    fn one_window() -> handicap_engine::StepWindow {
+        handicap_engine::StepWindow {
+            step_id: "s".into(),
+            ts_second: 5,
+            count: 0,
+            error_count: 0,
+            status_counts: Default::default(),
+            histogram: hdrhistogram::Histogram::<u64>::new_with_bounds(1, 60_000_000, 3).unwrap(),
+            failed_histogram: None,
+            body_histogram: hdrhistogram::Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
+                .unwrap(),
+            body_failed_histogram: None,
+        }
+    }
+
+    #[test]
+    fn batch_carries_body_histograms() {
+        let mut w = one_window();
+        w.record(10_000, 300_000, 200, false);
+        let mut f = empty_flush();
+        f.windows = vec![w];
+        let batch = flush_to_batch(f, "R", "W").unwrap();
+        let w = &batch.windows[0];
+        assert!(!w.body_hdr_histogram.as_ref().unwrap().is_empty());
+        assert_eq!(w.body_failed_hdr_histogram.as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn batch_carries_body_failed_histogram_when_failed() {
+        let mut w = one_window();
+        w.record(10_000, 300_000, 500, true);
+        let mut f = empty_flush();
+        f.windows = vec![w];
+        let batch = flush_to_batch(f, "R", "W").unwrap();
+        assert!(
+            !batch.windows[0]
+                .body_failed_hdr_histogram
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn plan_takes_basis_from_profile() {
+        let plan_of = |basis: u32| {
+            let p = pb::Profile {
+                latency_basis: basis,
+                ..Default::default()
+            };
+            to_run_plan(&p, 1, 0, BTreeMap::new(), vec![])
+        };
+        assert_eq!(
+            plan_of(1).latency_basis,
+            handicap_engine::LatencyBasis::Body
+        );
+        assert_eq!(
+            plan_of(0).latency_basis,
+            handicap_engine::LatencyBasis::Header
+        );
+        assert_eq!(
+            plan_of(7).latency_basis,
+            handicap_engine::LatencyBasis::Header
+        );
+    }
+
+    /// 칸 8·9의 번호·타입 고정: 손으로 만든 바이트가 풀린다.
+    #[test]
+    fn hand_built_bytes_pin_body_histogram_fields() {
+        use prost::Message;
+        let bytes: Vec<u8> = vec![66, 2, 1, 2, 74, 0];
+        let w = MetricWindow::decode(bytes.as_slice()).unwrap();
+        assert_eq!(w.body_hdr_histogram.as_deref(), Some(&[1u8, 2][..]));
+        assert_eq!(w.body_failed_hdr_histogram.as_deref(), Some(&[][..]));
+        assert_eq!(w.encode_to_vec(), bytes);
+        let old = MetricWindow::decode(&[][..]).unwrap();
+        assert!(old.body_hdr_histogram.is_none() && old.body_failed_hdr_histogram.is_none());
     }
 
     #[test]
@@ -1845,6 +1933,7 @@ mod tests {
             ramp_down_immediate: false,
             graceful_ramp_down_seconds: Some(188),
             connect_timeout_seconds: Some(199),
+            latency_basis: 0,
         }
     }
 
@@ -1982,6 +2071,7 @@ mod tests {
             ramp_down_immediate: false,
             graceful_ramp_down_seconds: None,
             connect_timeout_seconds: None,
+            latency_basis: 0,
         };
         let plan = to_run_plan(&p, 0, 0, BTreeMap::new(), vec![]);
 

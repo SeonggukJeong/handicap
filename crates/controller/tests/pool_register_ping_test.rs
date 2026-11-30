@@ -48,6 +48,7 @@ async fn first_message(token: &str) -> ServerMessage {
             hostname: "h".into(),
             stable_id: false,
             token: token.into(),
+            records_body: false,
         })),
     })
     .await

@@ -3076,6 +3076,7 @@ mod tests {
                 ramp_down_immediate: false,
                 graceful_ramp_down_seconds: None,
                 connect_timeout_seconds: None,
+                latency_basis: 0,
             },
             env: HashMap::new(),
             data_bindings: vec![],
@@ -3654,6 +3655,8 @@ mod tests {
                 hdr_histogram: blob,
                 status_counts: Default::default(),
                 failed_hdr_histogram: None,
+                body_hdr_histogram: None,
+                body_failed_hdr_histogram: None,
             }],
             loop_stats: vec![],
             branch_stats: vec![],
@@ -4113,6 +4116,7 @@ mod tests {
                 hostname: "h".into(),
                 stable_id: false,
                 token: "t".into(),
+                records_body: false,
             })),
         })
         .await
@@ -4177,6 +4181,7 @@ mod tests {
                 hostname: "h".into(),
                 stable_id: false,
                 token: String::new(),
+                records_body: false,
             })),
         })
         .await
@@ -6689,6 +6694,7 @@ mod tests {
                 hostname: "h".into(),
                 stable_id: false,
                 token: token.into(),
+                records_body: false,
             })),
         })
         .await
@@ -6847,6 +6853,8 @@ mod tests {
                     hdr_histogram: hdr_bytes(2000),
                     status_counts: Default::default(),
                     failed_hdr_histogram: None,
+                    body_hdr_histogram: None,
+                    body_failed_hdr_histogram: None,
                 })
                 .collect(),
             open_loop_seconds: (from..=to)
@@ -7324,6 +7332,7 @@ mod tests {
                 hostname: "h".into(),
                 stable_id: false,
                 token: "t".into(),
+                records_body: false,
             })),
         })
         .await
@@ -7554,6 +7563,8 @@ mod tests {
                 hdr_histogram: hdr_bytes(2000),
                 status_counts: Default::default(),
                 failed_hdr_histogram: None,
+                body_hdr_histogram: None,
+                body_failed_hdr_histogram: None,
             }],
             ..Default::default()
         }
