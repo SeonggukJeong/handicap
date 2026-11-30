@@ -45,6 +45,7 @@ steps:
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let (tx, _rx) = mpsc::channel::<MetricFlush>(64);
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -102,6 +103,7 @@ steps:
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let (tx, _rx) = mpsc::channel::<MetricFlush>(64);
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -175,6 +177,7 @@ steps:
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let (tx, _rx) = mpsc::channel::<MetricFlush>(64);
     let cancel = tokio_util::sync::CancellationToken::new();

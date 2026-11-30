@@ -37,6 +37,7 @@ async fn run_with_offset(target: &str, vu_offset: u32, vus: u32) {
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(16);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });

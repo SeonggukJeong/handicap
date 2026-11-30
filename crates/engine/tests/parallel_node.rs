@@ -31,6 +31,7 @@ fn plan(base: &str, secs: u64) -> RunPlan {
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     }
 }
 

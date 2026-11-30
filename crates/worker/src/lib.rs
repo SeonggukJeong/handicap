@@ -795,6 +795,7 @@ fn to_run_plan(
         graceful_ramp_down: proto_graceful_ramp_down(profile),
         // E3: connect 단계 전용 타임아웃. 부재/0 = None = 빌더 호출 없음(byte-identical).
         connect_timeout: proto_connect_timeout(profile),
+        latency_basis: handicap_engine::LatencyBasis::Header,
     }
 }
 
@@ -1894,6 +1895,7 @@ mod tests {
             ramp_down,
             graceful_ramp_down,
             connect_timeout,
+            latency_basis,
         } = plan;
 
         assert_eq!(
@@ -1948,6 +1950,11 @@ mod tests {
             connect_timeout,
             Some(Duration::from_secs(199)),
             "connect_timeout"
+        );
+        assert_eq!(
+            latency_basis,
+            handicap_engine::LatencyBasis::Header,
+            "latency_basis"
         );
     }
 

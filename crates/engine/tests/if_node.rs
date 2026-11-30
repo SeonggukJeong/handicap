@@ -51,6 +51,7 @@ async fn run_and_count(yaml: &str) -> HashMap<String, u64> {
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move { run_scenario(scenario, plan, tx, cancel).await });
@@ -286,6 +287,7 @@ steps:
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move { run_scenario(scenario, plan, tx, cancel).await });
@@ -453,6 +455,7 @@ async fn run_and_branches(yaml: &str) -> HashMap<(String, String), u64> {
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move { run_scenario(scenario, plan, tx, cancel).await });

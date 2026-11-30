@@ -23,13 +23,14 @@ use crate::error::{EngineError, Result, safe_cause};
 use crate::error_kind::ErrorKind;
 use crate::executor::{ExtractMode, VuClient, execute_step_with};
 use crate::extract::fill_missing_extracts;
+use crate::latency_basis::LatencyBasis;
 use crate::open_loop_counters::{CountKind, OpenLoopCounters};
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
 use crate::reqgen::{ReqGen, RequestGenPlan};
 use crate::scenario::{Scenario, Step};
 use crate::section::{
-    Section, SectionOutcome, SectionRun, SectionStepStat, SharedSectionStats, VuSetup,
-    drain_shared, run_section,
+    Section, SectionOutcome, SectionRun, SectionStats, SectionStepStat, SharedSectionStats,
+    VuSetup, drain_shared, run_section,
 };
 use crate::template::TemplateContext;
 
@@ -93,6 +94,8 @@ pub struct RunPlan {
     /// download phase via `Aggregator::record_phase`. `false` → byte-identical (no
     /// phase channel touched). Default false at every absent boundary.
     pub measure_phases: bool,
+    /// run의 응답 시간 기준. 집계·조건 반복 나눔·준비 구간이 이 기준의 값을 쓴다.
+    pub latency_basis: LatencyBasis,
     /// Closed-loop VU curve (spec §3.1): `Some(non-empty)` → the worker selects
     /// `run_scenario_vu_curve` (park-gate). `None` → fixed closed / open-loop
     /// (byte-identical). The worker sets `duration == sum(stage durations)`
@@ -180,7 +183,10 @@ pub async fn run_scenario(
     out: mpsc::Sender<MetricFlush>,
     cancel: CancellationToken,
 ) -> Result<()> {
-    let agg = Arc::new(Mutex::new(Aggregator::new(plan.loop_breakdown_cap)));
+    let agg = Arc::new(Mutex::new(Aggregator::with_basis(
+        plan.loop_breakdown_cap,
+        plan.latency_basis,
+    )));
     let started_at = Instant::now();
     let started_at_ms = epoch_millis();
     let deadline = started_at + plan.duration;
@@ -207,7 +213,9 @@ pub async fn run_scenario(
     let section_stats: Option<SharedSectionStats> = if scenario.setup_steps().is_empty() {
         None
     } else {
-        Some(SharedSectionStats::default())
+        Some(Arc::new(std::sync::Mutex::new(SectionStats::with_basis(
+            plan.latency_basis,
+        ))))
     };
 
     let mut set = JoinSet::new();
@@ -816,9 +824,10 @@ async fn execute_steps(
                     }
                     blank_guard::note_step(blanked, &http.id, &outcome.extracted, &filled.blanked);
                     iter_vars.extend(outcome.extracted.clone());
+                    let basis_us;
                     {
                         let mut a = agg.lock().await;
-                        a.record(
+                        basis_us = a.record(
                             &outcome.step_id,
                             outcome.latency.as_micros().min(u64::MAX as u128) as u64,
                             outcome.total.as_micros().min(u64::MAX as u128) as u64,
@@ -866,8 +875,7 @@ async fn execute_steps(
                         if g.samples.len() < LOOP_SPLIT_PASS_SAMPLE_CAP {
                             g.samples.push(PassSample {
                                 step_id: std::mem::take(&mut outcome.step_id),
-                                latency_us: outcome.latency.as_micros().min(u64::MAX as u128)
-                                    as u64,
+                                latency_us: basis_us,
                                 is_error: outcome.error.is_some(),
                             });
                         }
@@ -1347,7 +1355,10 @@ pub async fn run_scenario_vu_curve(
         .clone()
         .expect("worker selects this path only when vu_stages is non-empty");
     let max_vus: u32 = stages.iter().map(|s| s.target).max().unwrap_or(0);
-    let agg = Arc::new(Mutex::new(Aggregator::new(plan.loop_breakdown_cap)));
+    let agg = Arc::new(Mutex::new(Aggregator::with_basis(
+        plan.loop_breakdown_cap,
+        plan.latency_basis,
+    )));
     let started_at = Instant::now();
     let deadline = started_at + plan.duration;
     let failed = Arc::new(AtomicU32::new(0));
@@ -1369,7 +1380,9 @@ pub async fn run_scenario_vu_curve(
     let section_stats: Option<SharedSectionStats> = if scenario.setup_steps().is_empty() {
         None
     } else {
-        Some(SharedSectionStats::default())
+        Some(Arc::new(std::sync::Mutex::new(SectionStats::with_basis(
+            plan.latency_basis,
+        ))))
     };
 
     // Desired active-VU count, broadcast to every VU task. VU `i` is active iff
@@ -2010,7 +2023,10 @@ pub async fn run_scenario_open_loop(
 ) -> Result<()> {
     let max_in_flight = plan.max_in_flight.unwrap_or(1).max(1) as usize;
     let target_rps = plan.target_rps.unwrap_or(1).max(1);
-    let agg = Arc::new(Mutex::new(Aggregator::new(plan.loop_breakdown_cap)));
+    let agg = Arc::new(Mutex::new(Aggregator::with_basis(
+        plan.loop_breakdown_cap,
+        plan.latency_basis,
+    )));
     let started_at = Instant::now();
     // 스케줄 t=0(`started_at`, 고정 간격 첫 도착·`ArrivalSchedule` 시각의 기준)의 epoch ms.
     // 계단 경계의 기준이라 모든 open-loop flush에 싣는다(계단 시험 a).
@@ -2065,7 +2081,9 @@ pub async fn run_scenario_open_loop(
         None
     } else {
         Some(Arc::new(OpenSetup {
-            stats: SharedSectionStats::default(),
+            stats: Arc::new(std::sync::Mutex::new(SectionStats::with_basis(
+                plan.latency_basis,
+            ))),
             retired: AtomicUsize::new(0),
             ready: AtomicUsize::new(0),
             cause: OnceLock::new(),

@@ -55,6 +55,7 @@ async fn count_all(
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     tweak(&mut plan);
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
@@ -270,6 +271,7 @@ async fn count_requests(plan_think: Option<ThinkTime>, dur_ms: u64) -> u64 {
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let cancel = CancellationToken::new();
@@ -344,6 +346,7 @@ async fn per_step_think_time_reduces_requests() {
             ramp_down: RampDown::Graceful,
             graceful_ramp_down: None,
             connect_timeout: None,
+            latency_basis: handicap_engine::LatencyBasis::Header,
         };
         let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
         let h = tokio::spawn(run_scenario(scenario, plan, tx, CancellationToken::new()));

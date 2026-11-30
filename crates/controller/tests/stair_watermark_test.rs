@@ -57,6 +57,7 @@ async fn watermark_implies_windows_arrived() {
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(256);
     let h = tokio::spawn(run_scenario_open_loop(

@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{EngineError, Result};
 use crate::error_kind::ErrorKind;
 use crate::executor::{ErrorClass, ExtractMode, VuClient, execute_step_with};
+use crate::latency_basis::LatencyBasis;
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
 use crate::reqgen::ReqGen;
 use crate::scenario::Step;
@@ -99,6 +100,7 @@ struct OutcomeAcc {
 /// 본 `Aggregator`와 별도의 누적기. 준비가 있는 run만 만든다.
 #[derive(Default)]
 pub struct SectionStats {
+    basis: LatencyBasis,
     steps: HashMap<(Section, String), SectionStepStat>,
     outcomes: HashMap<Section, OutcomeAcc>,
 }
@@ -106,6 +108,14 @@ pub struct SectionStats {
 pub type SharedSectionStats = Arc<Mutex<SectionStats>>;
 
 impl SectionStats {
+    pub fn with_basis(basis: LatencyBasis) -> Self {
+        Self {
+            basis,
+            steps: HashMap::new(),
+            outcomes: HashMap::new(),
+        }
+    }
+
     fn step(&mut self, section: Section, step_id: &str) -> &mut SectionStepStat {
         self.steps
             .entry((section, step_id.to_string()))
@@ -117,10 +127,15 @@ impl SectionStats {
         section: Section,
         step_id: &str,
         status: u16,
-        latency: Duration,
+        header: Duration,
+        total: Duration,
         is_error: bool,
     ) {
-        let us = (latency.as_micros().min(u64::MAX as u128) as u64).clamp(1, 60_000_000);
+        let micros = |d: Duration| d.as_micros().min(u64::MAX as u128) as u64;
+        let us = self
+            .basis
+            .pick(micros(header), micros(total))
+            .clamp(1, 60_000_000);
         let s = self.step(section, step_id);
         let _ = s.histogram.record(us);
         s.count += 1;
@@ -348,6 +363,7 @@ pub(crate) async fn run_section(
                     &outcome.step_id,
                     outcome.status,
                     outcome.latency,
+                    outcome.total,
                     failure.is_some(),
                 );
                 if let Some(f) = failure {
@@ -501,8 +517,22 @@ mod tests {
     #[test]
     fn drain_is_delta() {
         let mut s = SectionStats::default();
-        s.record_request(Section::Setup, ID_A, 200, Duration::from_millis(5), false);
-        s.record_request(Section::Setup, ID_A, 0, Duration::from_millis(7), true);
+        s.record_request(
+            Section::Setup,
+            ID_A,
+            200,
+            Duration::from_millis(5),
+            Duration::from_millis(5),
+            false,
+        );
+        s.record_request(
+            Section::Setup,
+            ID_A,
+            0,
+            Duration::from_millis(7),
+            Duration::from_millis(7),
+            true,
+        );
         s.record_failure_kind(Section::Setup, ID_A, "dns");
         s.record_ok(Section::Setup, 10);
         s.record_failed(Section::Setup);
@@ -534,7 +564,14 @@ mod tests {
     #[test]
     fn no_outcome_when_all_zero() {
         let mut s = SectionStats::default();
-        s.record_request(Section::Setup, ID_A, 200, Duration::from_millis(1), false);
+        s.record_request(
+            Section::Setup,
+            ID_A,
+            200,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            false,
+        );
         let (steps, outcomes) = s.drain();
         assert_eq!(steps.len(), 1);
         assert!(outcomes.is_empty());

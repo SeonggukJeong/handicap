@@ -70,6 +70,7 @@ steps:
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
         connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
     };
     let cancel = CancellationToken::new();
     let cancel_clone = cancel.clone();
