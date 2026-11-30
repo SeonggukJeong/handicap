@@ -399,3 +399,40 @@ async fn stored_verdict_follows_run_basis() {
     assert!(!body.verdict.expect("body verdict").passed);
     assert!(header.verdict.expect("header verdict").passed);
 }
+
+/// (8) 블록을 건너뛴 리포트는 `latency_basis`만 `None`이고 판정을 포함한 나머지는 붙인 리포트와 같다.
+#[tokio::test]
+async fn skipping_the_block_changes_only_the_block() {
+    use handicap_controller::api::runs::{BasisBlock, build_reports_for_run_with};
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = seed(
+        &db,
+        Seed {
+            steady: true,
+            criteria: Some(serde_json::json!({"max_p95_ms": 100})),
+            ..Seed::new(Some("body"))
+        },
+    )
+    .await;
+    let (attached, attached_other) =
+        build_reports_for_run_with(&db, &id, None, None, BasisBlock::Attach)
+            .await
+            .unwrap();
+    let (skipped, skipped_other) =
+        build_reports_for_run_with(&db, &id, None, None, BasisBlock::Skip)
+            .await
+            .unwrap();
+    let attached_other = attached_other.expect("steady run has a second report");
+    let skipped_other = skipped_other.expect("steady run has a second report");
+
+    let pairs = [(attached, skipped), (attached_other, skipped_other)];
+    for (a, s) in pairs {
+        assert!(a.latency_basis.is_some());
+        assert!(s.latency_basis.is_none());
+        assert!(!s.verdict.as_ref().expect("verdict").passed);
+        let mut a = serde_json::to_value(&a).unwrap();
+        let s = serde_json::to_value(&s).unwrap();
+        assert!(a.as_object_mut().unwrap().remove("latency_basis").is_some());
+        assert_eq!(a, s);
+    }
+}

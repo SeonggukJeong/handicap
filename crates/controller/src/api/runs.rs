@@ -1301,7 +1301,26 @@ pub async fn build_report_for_run(
     basis: Option<crate::steady::Basis>,
     sample: Option<crate::sample::Sample>,
 ) -> Result<crate::report::ReportJson, ApiError> {
-    build_reports_for_run(db, run_id, basis, sample)
+    build_report_for_run_with(db, run_id, basis, sample, BasisBlock::Attach).await
+}
+
+/// 리포트에 `latency_basis` 블록(스텝별 두 기준 통계를 위해 창 행을 한 번 더 읽는다)을 붙일지.
+/// `Skip`이면 그 필드만 `None`이고 나머지 필드(판정 포함)는 `Attach`와 같다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasisBlock {
+    Attach,
+    Skip,
+}
+
+/// `build_report_for_run`에 블록 붙임 여부를 고를 수 있게 한 것.
+pub async fn build_report_for_run_with(
+    db: &crate::store::Db,
+    run_id: &str,
+    basis: Option<crate::steady::Basis>,
+    sample: Option<crate::sample::Sample>,
+    block: BasisBlock,
+) -> Result<crate::report::ReportJson, ApiError> {
+    build_reports_for_run_with(db, run_id, basis, sample, block)
         .await
         .map(|(r, _)| r)
 }
@@ -1315,9 +1334,25 @@ pub async fn build_reports_for_run(
     basis: Option<crate::steady::Basis>,
     sample: Option<crate::sample::Sample>,
 ) -> Result<(crate::report::ReportJson, Option<crate::report::ReportJson>), ApiError> {
+    build_reports_for_run_with(db, run_id, basis, sample, BasisBlock::Attach).await
+}
+
+/// `build_reports_for_run`에 블록 붙임 여부를 고를 수 있게 한 것.
+pub async fn build_reports_for_run_with(
+    db: &crate::store::Db,
+    run_id: &str,
+    basis: Option<crate::steady::Basis>,
+    sample: Option<crate::sample::Sample>,
+    block: BasisBlock,
+) -> Result<(crate::report::ReportJson, Option<crate::report::ReportJson>), ApiError> {
     let row = runs::get(db, run_id).await?.ok_or(ApiError::NotFound)?;
     let (first, second, steady_range) = build_reports_from_row(db, &row, basis, sample).await?;
-    attach_latency_basis(db, run_id, &row.profile, first, second, steady_range).await
+    match block {
+        BasisBlock::Attach => {
+            attach_latency_basis(db, run_id, &row.profile, first, second, steady_range).await
+        }
+        BasisBlock::Skip => Ok((first, second)),
+    }
 }
 
 /// 리포트(들)에 `latency_basis` 블록을 붙인다(R13·R14). 기준이 적히지 않았고 본문까지 행도 없으면
@@ -1798,7 +1833,7 @@ async fn resolve_comparison(
             )));
         }
         ensure_terminal(&row)?;
-        reports.push(build_report_for_run(&state.db, id, None, None).await?);
+        reports.push(build_report_for_run_with(&state.db, id, None, None, BasisBlock::Skip).await?);
     }
     Ok((reports, baseline_idx))
 }
