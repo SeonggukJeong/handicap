@@ -1704,3 +1704,9 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
   - **값을 넣은 칸이 값의 출처를 말한다**: 기대값 0을 「정답 서버」 칸에, 정답 서버가 센 수를 「Handicap」 칸에 넣은 행이 있었다. 남에게 건네는 보고서에서는 항목마다 출처를 데이터로 싣고 그 칸에서 그린다(라벨 글자 맞추기로 찾지 않는다).
   - **릴리즈 누락 경고의 무늬가 새 에셋에도 맞았다**: `windows-x86_64.zip`은 TUI zip과 verify zip 둘 다에 맞아, 하나가 빠져도 경고가 안 난다. 에셋을 더할 때 옛 무늬를 함께 본다.
   - 격리 세션에서 복합 git 명령이 거부되면 뒤의 명령(리뷰 꾸러미 만들기·파일 복사)이 말없이 안 돈다 — 한 번은 옛 화면을 재고 리뷰어에게 메시지까지 보냈다. 거부 뒤에는 산출물의 시각·커밋 범위를 확인한다.
+
+## readme-measurement — 측정 결과 보관 + README(측정 검증·Jennifer 연동) (2026-11-30, 사용자 요청 소형 문서 작업 — spec/plan 없음)
+
+- **무엇**: ① `docs/measurement/2026-11-30-macos/`에 최종 코드(`3016c71c`) 전체 판 결과 `report.html`·`raw.json`(138 / 138 항목 일치)을 넣고, 보관 규칙을 `docs/measurement/README.md`에. ② README §4에 「그 숫자를 어떻게 믿나 — 측정 검증」(보고서 화면 `docs/images/verify-report.png` + 보관한 원본 링크 + `just verify-measurement`). ③ README §8에 「서버 쪽 지표도 같은 리포트에 — Jennifer 연동」과 화면 `docs/images/jennifer-report.png`(README에 Jennifer가 처음 들어감). ④ 문서 지도 두 줄, ADR 건수 59 → 66.
+- **확인**: 보관한 두 파일에 `/Users`·`/tmp`·`127.0.0.1`·`192.168` 0건, `report.html`에 외부 자원(`http`·`src=`·`href=`) 0건. production diff 0 — 라이브 검증 대상 없음, 보안 표면 무관(N/A).
+- **Jennifer 화면 촬영 요령**: `scripts/fake-jennifer.py --port <p> --token <t> --follow-load --domains 1 --pod-counts 8 --hot-pod` + 시나리오 한 스텝이 `http://127.0.0.1:<p>/hit`을 부른다(TPS가 실제 부하를 따라간다) → `PUT /api/jennifer/connection`(`node_cores` 8, `poll_seconds` 5) → **`PUT /api/jennifer/baselines`를 run보다 먼저**(기준선은 run 시작 때의 값이 run에 저장된다 — 뒤에 넣으면 그 run에는 점선이 없다) → run `vus 8·ramp_up 40·duration 150` + `jennifer.targets[{connection_id, mode: "selected", domain_ids: [10000]}]`. 1440×1330에서 「Jennifer 지표」와 「pod 목록」을 펼쳐 찍는다. 도메인 하나만 고른 까닭: 둘째 도메인 이름이 극단값 확인용 63자다.
