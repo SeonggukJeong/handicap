@@ -94,7 +94,8 @@ pub struct RunPlan {
     /// download phase via `Aggregator::record_phase`. `false` → byte-identical (no
     /// phase channel touched). Default false at every absent boundary.
     pub measure_phases: bool,
-    /// run의 응답 시간 기준. 집계·조건 반복 나눔·준비 구간이 이 기준의 값을 쓴다.
+    /// run의 응답 시간 기준. 초별 창은 기준과 무관하게 늘 두 값을 기록하고,
+    /// 조건 반복 나눔·준비 구간 통계만 이 기준의 값을 쓴다.
     pub latency_basis: LatencyBasis,
     /// Closed-loop VU curve (spec §3.1): `Some(non-empty)` → the worker selects
     /// `run_scenario_vu_curve` (park-gate). `None` → fixed closed / open-loop
@@ -213,9 +214,7 @@ pub async fn run_scenario(
     let section_stats: Option<SharedSectionStats> = if scenario.setup_steps().is_empty() {
         None
     } else {
-        Some(Arc::new(std::sync::Mutex::new(SectionStats::with_basis(
-            plan.latency_basis,
-        ))))
+        Some(SectionStats::shared(plan.latency_basis))
     };
 
     let mut set = JoinSet::new();
@@ -1380,9 +1379,7 @@ pub async fn run_scenario_vu_curve(
     let section_stats: Option<SharedSectionStats> = if scenario.setup_steps().is_empty() {
         None
     } else {
-        Some(Arc::new(std::sync::Mutex::new(SectionStats::with_basis(
-            plan.latency_basis,
-        ))))
+        Some(SectionStats::shared(plan.latency_basis))
     };
 
     // Desired active-VU count, broadcast to every VU task. VU `i` is active iff
@@ -2081,9 +2078,7 @@ pub async fn run_scenario_open_loop(
         None
     } else {
         Some(Arc::new(OpenSetup {
-            stats: Arc::new(std::sync::Mutex::new(SectionStats::with_basis(
-                plan.latency_basis,
-            ))),
+            stats: SectionStats::shared(plan.latency_basis),
             retired: AtomicUsize::new(0),
             ready: AtomicUsize::new(0),
             cause: OnceLock::new(),

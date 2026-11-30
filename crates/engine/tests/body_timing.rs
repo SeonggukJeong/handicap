@@ -123,9 +123,9 @@ fn merged(hs: impl Iterator<Item = Histogram<u64>>) -> Histogram<u64> {
     all
 }
 
-async fn both_bases(mode: Mode) {
+async fn both_bases(mode: Mode, basis: LatencyBasis) {
     let addr = support::spawn_slow_body(ms(10), 32 * 1024, ms(200)).await;
-    let flushes = run(mode, &main_yaml(addr), LatencyBasis::Header, 2000).await;
+    let flushes = run(mode, &main_yaml(addr), basis, 2000).await;
     let windows: Vec<_> = flushes
         .iter()
         .flat_map(|f| f.windows.iter())
@@ -144,15 +144,18 @@ async fn both_bases(mode: Mode) {
 
 #[tokio::test]
 async fn closed_records_both_bases() {
-    both_bases(Mode::Closed).await
+    both_bases(Mode::Closed, LatencyBasis::Header).await;
+    both_bases(Mode::Closed, LatencyBasis::Body).await;
 }
 #[tokio::test]
 async fn curve_records_both_bases() {
-    both_bases(Mode::Curve).await
+    both_bases(Mode::Curve, LatencyBasis::Header).await;
+    both_bases(Mode::Curve, LatencyBasis::Body).await;
 }
 #[tokio::test]
 async fn open_records_both_bases() {
-    both_bases(Mode::Open).await
+    both_bases(Mode::Open, LatencyBasis::Header).await;
+    both_bases(Mode::Open, LatencyBasis::Body).await;
 }
 
 fn loop_final_max(flushes: &[MetricFlush]) -> (u64, u64) {
@@ -224,7 +227,7 @@ async fn setup_stats_follow_basis_open() {
 }
 
 #[tokio::test]
-async fn cut_body_counts_match_in_both_bases() {
+async fn cut_body_failed_counts_match_in_both_distributions() {
     let addr = support::spawn_cut_body(64 * 1024).await;
     let flushes = run(Mode::Closed, &main_yaml(addr), LatencyBasis::Body, 1500).await;
     let windows: Vec<_> = flushes

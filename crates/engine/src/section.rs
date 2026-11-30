@@ -111,9 +111,12 @@ impl SectionStats {
     pub fn with_basis(basis: LatencyBasis) -> Self {
         Self {
             basis,
-            steps: HashMap::new(),
-            outcomes: HashMap::new(),
+            ..Default::default()
         }
+    }
+
+    pub fn shared(basis: LatencyBasis) -> SharedSectionStats {
+        Arc::new(Mutex::new(Self::with_basis(basis)))
     }
 
     fn step(&mut self, section: Section, step_id: &str) -> &mut SectionStepStat {
@@ -512,6 +515,26 @@ mod tests {
     - {{ from: body, var: token, path: "$.token" }}
 "#
         )
+    }
+
+    fn max_us_under(basis: LatencyBasis) -> u64 {
+        let mut s = SectionStats::with_basis(basis);
+        s.record_request(
+            Section::Setup,
+            ID_A,
+            200,
+            Duration::from_millis(5),
+            Duration::from_millis(300),
+            false,
+        );
+        let (steps, _) = s.drain();
+        steps[0].histogram.max()
+    }
+
+    #[test]
+    fn record_request_follows_basis() {
+        assert!(max_us_under(LatencyBasis::Body) >= 300_000);
+        assert!(max_us_under(LatencyBasis::Header) < 10_000);
     }
 
     #[test]
