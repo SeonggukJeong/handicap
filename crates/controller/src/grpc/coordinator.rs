@@ -1564,7 +1564,8 @@ impl CoordinatorState {
     /// 때까지」 and the worker does not (`records_body == false`), fail the run with
     /// `old_worker_message` (the `fail_run_hung` teardown, after the runs lock is
     /// released) and return `true` — the caller sends the worker an AbortRun instead
-    /// of registering it. Otherwise (no such run included) do nothing and return `false`.
+    /// of registering it. Otherwise (no such run, or a run the user aborted — `register`'s
+    /// `Aborted` arm handles that one) do nothing and return `false`.
     pub async fn reject_old_worker(
         &self,
         run_id: &str,
@@ -1577,7 +1578,8 @@ impl CoordinatorState {
         let body = {
             let g = self.runs.lock().await;
             g.get(run_id).is_some_and(|rw| {
-                LatencyBasis::from_wire(rw.base.profile.latency_basis) == LatencyBasis::Body
+                !rw.external_abort
+                    && LatencyBasis::from_wire(rw.base.profile.latency_basis) == LatencyBasis::Body
             })
         };
         if !body {
@@ -1854,8 +1856,6 @@ fn reduce_pool_profile(
     }
 }
 
-/// Free-form failure reasons persisted to `runs.message` (engine errors can be
-/// long). Bound length so the DB column / UI row stays sane.
 /// 「본문까지」 run에 본문까지를 재지 못하는 옛 부하기가 꼈을 때의 실패 글 — 풀 배정·등록·받는 자리가
 /// 모두 이 글을 쓴다.
 pub fn old_worker_message(worker_ids: &[String]) -> String {
@@ -1865,6 +1865,8 @@ pub fn old_worker_message(worker_ids: &[String]) -> String {
     )
 }
 
+/// Free-form failure reasons persisted to `runs.message` (engine errors can be
+/// long). Bound length so the DB column / UI row stays sane.
 const MESSAGE_MAX_CHARS: usize = 1000;
 
 /// Char-boundary-safe truncation. Appends `…` ONLY when truncated; returns the
@@ -2058,7 +2060,6 @@ impl Coordinator for CoordinatorService {
                             continue;
                         }
                         run_id = Some(reg.run_id.clone());
-                        info!(worker_id = %reg.worker_id, run_id = %reg.run_id, "worker registered");
 
                         if state
                             .reject_old_worker(&reg.run_id, &reg.worker_id, reg.records_body)
@@ -2077,6 +2078,7 @@ impl Coordinator for CoordinatorService {
                                 .await;
                             break;
                         }
+                        info!(worker_id = %reg.worker_id, run_id = %reg.run_id, "worker registered");
 
                         let outcome = state
                             .register(&reg.run_id, &reg.worker_id, tx.clone())
@@ -2433,15 +2435,20 @@ async fn ingest_sections(state: &CoordinatorState, batch: &pb::MetricBatch, now_
     }
 }
 
-/// 메모리 표를 떠난 run의 기준을 DB 행에서 읽는다. 행이 없거나 읽지 못하면 헤더까지.
-async fn stored_basis(db: &Db, run_id: &str) -> LatencyBasis {
-    match runs::get(db, run_id).await {
-        Ok(Some(row)) => LatencyBasis::of(&row.profile),
-        Ok(None) => LatencyBasis::Header,
-        Err(e) => {
-            warn!(%run_id, error = %e, "run read failed while checking latency basis");
-            LatencyBasis::Header
-        }
+/// 메모리 표를 떠난 run의 기준을 DB 행에서 읽는다. `Ok(None)` = run 행 없음.
+async fn stored_basis(db: &Db, run_id: &str) -> sqlx::Result<Option<LatencyBasis>> {
+    Ok(runs::get(db, run_id)
+        .await?
+        .map(|row| LatencyBasis::of(&row.profile)))
+}
+
+/// 메모리 표에 없는 run에 온, 본문까지 칸 없는 창이 든 묶음을 버릴지. 본문까지 run이면 버리고,
+/// 기준을 읽지 못했으면(`Err`) 기준을 모르므로 버린다. run 행이 없으면(`Ok(None)`) 헤더까지로 본다.
+fn drop_late_batch_without_body<E>(stored: &Result<Option<LatencyBasis>, E>) -> bool {
+    match stored {
+        Ok(Some(basis)) => *basis == LatencyBasis::Body,
+        Ok(None) => false,
+        Err(_) => true,
     }
 }
 
@@ -2450,11 +2457,9 @@ async fn ingest_metrics(
     state: &CoordinatorState,
     batch: &pb::MetricBatch,
 ) -> Option<MonitorHandle> {
-    // First batch from this run's workers = the engine flusher produced output =
-    // not hung at startup. Cancel first_load (idempotent — no-op after the first).
-    // ~1-2 batches/sec/worker, so the per-batch runs lock is not contention.
     // A window without a body histogram comes from an older worker: a `Body`-basis run
     // stores nothing from that batch (and fails, if still active).
+    // ~1-2 batches/sec/worker, so the per-batch runs lock is not contention.
     let missing_body = batch.windows.iter().any(|w| w.body_hdr_histogram.is_none());
     let (monitor, live_basis) = {
         let g = state.runs.lock().await;
@@ -2464,6 +2469,9 @@ async fn ingest_metrics(
                 if missing_body && basis == LatencyBasis::Body {
                     (None, Some(basis))
                 } else {
+                    // First batch from this run's workers = the engine flusher produced
+                    // output = not hung at startup. Cancel first_load (idempotent — no-op
+                    // after the first).
                     rw.first_load.cancel();
                     (rw.monitor.clone(), Some(basis))
                 }
@@ -2472,16 +2480,22 @@ async fn ingest_metrics(
         }
     };
     if missing_body {
-        let basis = match live_basis {
-            Some(b) => b,
-            None => stored_basis(&state.db, &batch.run_id).await,
-        };
-        if basis == LatencyBasis::Body {
-            if live_basis.is_some() {
+        match live_basis {
+            Some(LatencyBasis::Body) => {
                 let msg = old_worker_message(std::slice::from_ref(&batch.worker_id));
                 state.fail_run_hung(&batch.run_id, &msg, &msg).await;
+                return None;
             }
-            return None;
+            Some(LatencyBasis::Header) => {}
+            None => {
+                let stored = stored_basis(&state.db, &batch.run_id).await;
+                if let Err(e) = &stored {
+                    warn!(run_id = %batch.run_id, error = %e, "run read failed while checking latency basis; dropping batch without body histograms");
+                }
+                if drop_late_batch_without_body(&stored) {
+                    return None;
+                }
+            }
         }
     }
     let rows: Vec<crate::store::metrics::MetricRow> = batch
@@ -8179,6 +8193,39 @@ mod tests {
         assert!(coord.runs.lock().await.get(&header_run).is_some());
 
         assert!(!coord.reject_old_worker("no-such-run", "w", false).await);
+    }
+
+    /// 사용자가 중단한 본문까지 run은 옛 부하기 검사가 건드리지 않는다 — 그 등록은 `register`의
+    /// `Aborted` 가지(기존 중단 정리 경로)로 간다.
+    #[tokio::test]
+    async fn reject_old_worker_leaves_aborted_run_alone() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = basis_run(&db, Some("body")).await;
+        let (tx0, _r0) = fake_tx();
+        coord.register(&run_id, "w0", tx0).await;
+        assert!(matches!(
+            coord.abort(&run_id).await,
+            AbortOutcome::Marked { .. }
+        ));
+        assert!(!coord.reject_old_worker(&run_id, "w", false).await);
+        assert!(coord.runs.lock().await.get(&run_id).is_some());
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_ne!(row.status, RunStatus::Failed);
+    }
+
+    /// 메모리 표에 없는 run의 본문 칸 없는 묶음: 본문까지 = 버림, 헤더까지 = 저장,
+    /// 행 없음 = 저장(헤더까지로 봄), DB 읽기 실패 = 버림(기준을 모른다).
+    #[test]
+    fn drop_late_batch_without_body_table() {
+        let cases: [(Result<Option<LatencyBasis>, &str>, bool); 4] = [
+            (Ok(Some(LatencyBasis::Body)), true),
+            (Ok(Some(LatencyBasis::Header)), false),
+            (Ok(None), false),
+            (Err("db closed"), true),
+        ];
+        for (stored, want) in cases {
+            assert_eq!(drop_late_batch_without_body(&stored), want, "{stored:?}");
+        }
     }
 
     /// (c) 스트림 처리기: 옛 부하기가 본문까지 run에 등록하면 AbortRun만 받는다.
