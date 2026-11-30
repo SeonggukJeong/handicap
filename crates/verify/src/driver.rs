@@ -18,6 +18,9 @@ const SETTLE_WITHIN: Duration = Duration::from_secs(5);
 const POLL_EVERY: Duration = Duration::from_millis(250);
 const HEALTH_LIMIT: Duration = Duration::from_secs(30);
 const RUN_EXTRA_SECS: u64 = 120;
+const POLL_FAILURES_MAX: u32 = 3;
+const STOP_BOUND: Duration = Duration::from_secs(30);
+const SPAWN_ATTEMPTS: u32 = 3;
 
 pub struct Target {
     pub base: String,
@@ -81,6 +84,8 @@ async fn post_json(c: &reqwest::Client, url: &str, body: &Value) -> Result<Value
         .map_err(rest_error_text)?;
     let status = resp.status();
     if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        eprintln!("POST 응답 HTTP {}: {body}", status.as_u16());
         return Err(format!("HTTP {}", status.as_u16()));
     }
     resp.json::<Value>().await.map_err(rest_error_text)
@@ -130,6 +135,31 @@ impl Target {
             dir: Some(dir.clone()),
         };
 
+        let mut last_err = anyhow!("컨트롤러를 띄우지 못함");
+        for _ in 0..SPAWN_ATTEMPTS {
+            match target.start_once(controller, worker, &dir).await {
+                Ok(()) => {
+                    target.version = read_version(&target.base).await?;
+                    return Ok(target);
+                }
+                Err(e) => {
+                    if let Some(mut child) = target.child.take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    last_err = e;
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    async fn start_once(
+        &mut self,
+        controller: &Path,
+        worker: &Path,
+        dir: &Path,
+    ) -> anyhow::Result<()> {
         let l1 = std::net::TcpListener::bind("127.0.0.1:0")?;
         let l2 = std::net::TcpListener::bind("127.0.0.1:0")?;
         let rest_port = l1.local_addr()?.port();
@@ -148,22 +178,30 @@ impl Target {
             .arg("--worker-bin")
             .arg(worker)
             .args(["--worker-mode", "subprocess"])
+            .stdin(std::process::Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
             .spawn()
             .context("컨트롤러를 띄우지 못함")?;
-        target.child = Some(child);
-        target.base = format!("http://127.0.0.1:{rest_port}");
+        self.child = Some(child);
+        self.base = format!("http://127.0.0.1:{rest_port}");
 
-        let c = client();
+        let c = reqwest::Client::builder()
+            .timeout(Duration::from_secs(1))
+            .build()
+            .expect("reqwest client");
         let deadline = Instant::now() + HEALTH_LIMIT;
         loop {
-            if let Ok(r) = c.get(format!("{}/api/health", target.base)).send().await
+            if let Ok(r) = c.get(format!("{}/api/health", self.base)).send().await
                 && r.status().is_success()
+                && self
+                    .child
+                    .as_mut()
+                    .is_some_and(|ch| matches!(ch.try_wait(), Ok(None)))
             {
-                break;
+                return Ok(());
             }
-            let exited = target
+            let exited = self
                 .child
                 .as_mut()
                 .and_then(|ch| ch.try_wait().ok().flatten());
@@ -175,8 +213,6 @@ impl Target {
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        target.version = read_version(&target.base).await?;
-        Ok(target)
     }
 
     pub async fn attach(base_url: &str) -> anyhow::Result<Target> {
@@ -203,10 +239,17 @@ pub enum WaitOutcome {
 pub async fn wait_run(base: &str, id: &str, limit: Duration) -> WaitOutcome {
     let c = client();
     let deadline = Instant::now() + limit;
+    let mut failures = 0;
     loop {
         match get_json(&c, &format!("{base}/api/runs/{id}")).await {
-            Err(e) => return WaitOutcome::RestError(e),
+            Err(e) => {
+                failures += 1;
+                if failures >= POLL_FAILURES_MAX {
+                    return WaitOutcome::RestError(e);
+                }
+            }
             Ok(v) => {
+                failures = 0;
                 if let Some(s) = v.get("status").and_then(Value::as_str)
                     && matches!(s, "completed" | "failed" | "aborted")
                 {
@@ -218,6 +261,32 @@ pub async fn wait_run(base: &str, id: &str, limit: Duration) -> WaitOutcome {
             return WaitOutcome::LimitExceeded;
         }
         tokio::time::sleep(POLL_EVERY).await;
+    }
+}
+
+/// 끝나지 않은 run에 중단을 요청하고 끝난 상태가 확인될 때까지 `bound` 동안 본다.
+pub async fn stop_run(base: &str, id: &str, bound: Duration) -> bool {
+    let _ = client()
+        .post(format!("{base}/api/runs/{id}/abort"))
+        .send()
+        .await;
+    matches!(wait_run(base, id, bound).await, WaitOutcome::Terminal(_))
+}
+
+pub const HALTED_REASON: &str = "앞 시험의 run을 멈추지 못해 돌리지 않음";
+
+pub struct Bounds {
+    /// None이면 시험 길이에 `RUN_EXTRA_SECS`를 더한 값.
+    pub run_limit: Option<Duration>,
+    pub stop: Duration,
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Bounds {
+            run_limit: None,
+            stop: STOP_BOUND,
+        }
     }
 }
 
@@ -251,6 +320,13 @@ struct Executed {
     reports: BTreeMap<String, Value>,
 }
 
+struct Failure {
+    run_id: Option<String>,
+    reason: String,
+    /// run이 끝나지 않았고 멈춘 것도 확인하지 못함.
+    still_running: bool,
+}
+
 /// 실패하면 (run id, 사유).
 async fn execute(
     c: &reqwest::Client,
@@ -258,8 +334,13 @@ async fn execute(
     server: &TruthServer,
     spec: &CaseSpec,
     stamp: &str,
-) -> Result<Executed, (Option<String>, String)> {
-    let fail = |run: Option<&String>, m: String| (run.cloned(), m);
+    bounds: &Bounds,
+) -> Result<Executed, Failure> {
+    let fail = |run: Option<&String>, m: String| Failure {
+        run_id: run.cloned(),
+        reason: m,
+        still_running: false,
+    };
     server.register(spec.id, spec.behavior.clone());
     let yaml = scenario_yaml(spec, server.addr(), stamp);
     let sc = post_json(
@@ -286,7 +367,17 @@ async fn execute(
         .ok_or_else(|| fail(None, "run 응답에 id가 없음".to_string()))?
         .to_string();
 
-    let limit = Duration::from_secs(spec.duration_secs + RUN_EXTRA_SECS);
+    let limit = bounds
+        .run_limit
+        .unwrap_or(Duration::from_secs(spec.duration_secs + RUN_EXTRA_SECS));
+    let unfinished = |reason: String| async {
+        let stopped = stop_run(&target.base, &run_id, bounds.stop).await;
+        Failure {
+            run_id: Some(run_id.clone()),
+            reason,
+            still_running: !stopped,
+        }
+    };
     match wait_run(&target.base, &run_id, limit).await {
         WaitOutcome::Terminal(s) if s == "completed" => {}
         WaitOutcome::Terminal(s) => {
@@ -300,10 +391,10 @@ async fn execute(
             return Err(fail(Some(&run_id), format!("run이 {s}로 끝남")));
         }
         WaitOutcome::LimitExceeded => {
-            return Err(fail(Some(&run_id), "run이 끝나지 않음".to_string()));
+            return Err(unfinished("run이 끝나지 않음".to_string()).await);
         }
         WaitOutcome::RestError(e) => {
-            return Err(fail(Some(&run_id), format!("run 상태를 읽지 못함: {e}")));
+            return Err(unfinished(format!("run 상태를 읽지 못함: {e}")).await);
         }
     }
 
@@ -340,6 +431,15 @@ pub async fn run_suite(
     kind: Suite,
     keep_records: bool,
 ) -> anyhow::Result<SuiteResult> {
+    run_suite_with(target, kind, keep_records, &Bounds::default()).await
+}
+
+pub async fn run_suite_with(
+    target: &Target,
+    kind: Suite,
+    keep_records: bool,
+    bounds: &Bounds,
+) -> anyhow::Result<SuiteResult> {
     let started = Instant::now();
     let stamp = chrono::Utc::now()
         .format("%Y-%m-%d %H:%M:%S UTC")
@@ -351,19 +451,31 @@ pub async fn run_suite(
         .context("정답 서버를 띄우지 못함")?;
     let c = client();
     let mut cases = Vec::new();
+    let mut halted = false;
     for spec in suite(kind) {
-        let result = execute(&c, target, &server, &spec, &stamp).await;
+        let result = if halted {
+            Err(Failure {
+                run_id: None,
+                reason: HALTED_REASON.to_string(),
+                still_running: false,
+            })
+        } else {
+            execute(&c, target, &server, &spec, &stamp, bounds).await
+        };
         let (run_id, log, reports, outcome) = match result {
             Ok(e) => {
                 let outcome = compare_case(&spec, &e.log, &e.reports, &tol);
                 (Some(e.run_id), e.log, e.reports, outcome)
             }
-            Err((run, m)) => (
-                run,
-                CaseLog::default(),
-                BTreeMap::new(),
-                CaseOutcome::ExecFailed(m),
-            ),
+            Err(f) => {
+                halted |= f.still_running;
+                (
+                    f.run_id,
+                    CaseLog::default(),
+                    BTreeMap::new(),
+                    CaseOutcome::ExecFailed(f.reason),
+                )
+            }
         };
         let count = |e: Ending| log.records.iter().filter(|r| r.ending == e).count() as u64;
         let endings = [

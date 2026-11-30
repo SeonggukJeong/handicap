@@ -54,31 +54,11 @@ async fn short_suite_matches_truth() {
     drop(target);
     let r = result.unwrap();
 
-    if std::env::var("VERIFY_PRINT_ITEMS").is_ok() {
-        for c in &r.cases {
-            println!("== {} ({})", c.id, c.condition);
-            for (name, rep) in &c.reports {
-                println!(
-                    "표본 '{name}' → sample.selected = {}",
-                    rep["sample"]["selected"]
-                );
-            }
-            if let CaseOutcome::Compared(items) = &c.outcome {
-                for it in items {
-                    println!(
-                        "{} | 정답 {} | 측정 {} | 차이 {} | {:?}",
-                        it.label,
-                        it.truth,
-                        it.measured,
-                        it.measured - it.truth,
-                        it.verdict
-                    );
-                }
-            }
-        }
-    }
+    let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
+    assert_eq!(ids, ["fixed", "errors", "timeout"]);
 
     for c in &r.cases {
+        assert!(!compared(c).is_empty(), "{}: 항목이 없음", c.id);
         for it in compared(c) {
             assert_eq!(
                 it.verdict,
