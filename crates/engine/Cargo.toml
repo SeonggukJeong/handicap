@@ -28,6 +28,7 @@ tracing.workspace = true
 ulid.workspace = true
 
 [dev-dependencies]
+flate2.workspace = true
 proptest.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
 tracing-test.workspace = true

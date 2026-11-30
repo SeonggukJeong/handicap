@@ -1492,6 +1492,7 @@ dependencies = [
  "bytes",
  "chrono",
  "chrono-tz",
+ "flate2",
  "futures",
  "hdrhistogram",
  "proptest",
