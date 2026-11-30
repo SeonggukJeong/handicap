@@ -68,6 +68,17 @@ async fn bytes_until_close(stream: &mut TcpStream) -> usize {
     }
 }
 
+async fn wait_until(what: &str, mut pred: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !pred() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "5초 안에 충족되지 않았다: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 async fn take_when_nonempty(server: &TruthServer, case: &str, within: Duration) -> CaseLog {
     let deadline = tokio::time::Instant::now() + within;
     loop {
@@ -294,7 +305,7 @@ async fn malformed_case(case: &str, raw: &[u8]) -> (CaseLog, usize) {
     s.write_all(raw).await.unwrap();
     let extra = bytes_until_close(&mut s).await;
     (
-        server.take_settled(case, Duration::from_secs(2)).await,
+        server.take_settled(case, Duration::from_secs(2)).await.log,
         extra,
     )
 }
@@ -355,9 +366,14 @@ async fn take_settled_waits_for_in_flight_records() {
                 .unwrap();
             conns.push(s);
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        wait_until("요청 20건이 서버에 들어옴", || {
+            server.in_flight(&id) == 20
+        })
+        .await;
         drop(conns);
-        let log = server.take_settled(&id, Duration::from_secs(2)).await;
+        let settled = server.take_settled(&id, Duration::from_secs(2)).await;
+        assert_eq!(settled.unsettled, 0, "round {round}");
+        let log = settled.log;
         assert_eq!(log.records.len(), 20, "round {round}");
         assert!(
             log.records
@@ -384,12 +400,11 @@ async fn in_flight_counts_held_request() {
     s.write_all(b"GET /t/q HTTP/1.1\r\nHost: x\r\n\r\n")
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(server.in_flight("q"), 1);
+    wait_until("in_flight 1", || server.in_flight("q") == 1).await;
     read_response(&mut s).await;
-    let log = server.take_settled("q", Duration::from_secs(2)).await;
+    wait_until("in_flight 0", || server.in_flight("q") == 0).await;
+    let log = server.take_settled("q", Duration::from_secs(2)).await.log;
     assert_eq!(log.records.len(), 1);
-    assert_eq!(server.in_flight("q"), 0);
 }
 
 #[tokio::test]
@@ -400,7 +415,7 @@ async fn zero_delay_head_is_not_held() {
     for _ in 0..200 {
         get(&mut s, "/t/z").await;
     }
-    let log = server.take_settled("z", Duration::from_secs(2)).await;
+    let log = server.take_settled("z", Duration::from_secs(2)).await.log;
     let mut us: Vec<u64> = log.records.iter().map(|r| r.head_us().unwrap()).collect();
     assert_eq!(us.len(), 200);
     us.sort_unstable();
@@ -422,25 +437,77 @@ async fn short_body_spreads_over_full_window() {
     let mut s = TcpStream::connect(server.addr()).await.unwrap();
     let (_, body) = get(&mut s, "/t/w").await;
     assert_eq!(body.len(), 4);
-    let log = server.take_settled("w", Duration::from_secs(2)).await;
+    let log = server.take_settled("w", Duration::from_secs(2)).await.log;
     assert!(log.records[0].body_us().unwrap() >= 150_000);
+}
+
+#[tokio::test]
+async fn single_byte_body_spreads_over_window() {
+    let server = TruthServer::start().await.unwrap();
+    server.register(
+        "u",
+        fixed(Behavior {
+            body_bytes: 1,
+            body_spread: Duration::from_millis(160),
+            ..behavior()
+        }),
+    );
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    let (_, body) = get(&mut s, "/t/u").await;
+    assert_eq!(body.len(), 1);
+    let log = server.take_settled("u", Duration::from_secs(2)).await.log;
+    assert!(log.records[0].body_us().unwrap() >= 150_000);
+}
+
+#[tokio::test]
+async fn take_settled_reports_unsettled_on_timeout() {
+    let server = TruthServer::start().await.unwrap();
+    server.register(
+        "h",
+        fixed(Behavior {
+            head_delay: Duration::from_secs(3),
+            ..behavior()
+        }),
+    );
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    s.write_all(b"GET /t/h HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    wait_until("in_flight 1", || server.in_flight("h") == 1).await;
+    let settled = server.take_settled("h", Duration::from_millis(100)).await;
+    assert_eq!(settled.unsettled, 1);
+    assert_eq!(settled.log.records.len(), 0);
 }
 
 #[tokio::test]
 async fn dropping_server_stops_accepting() {
     let server = TruthServer::start().await.unwrap();
     let addr = server.addr();
+    let id = format!(
+        "dropped-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    server.register(&id, fixed(behavior()));
     drop(server);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let refused = match tokio::time::timeout(Duration::from_secs(1), TcpStream::connect(addr)).await
-    {
-        Ok(Ok(mut s)) => {
-            s.write_all(b"GET /t/x HTTP/1.1\r\nHost: x\r\n\r\n")
-                .await
-                .ok();
-            bytes_until_close(&mut s).await == 0
-        }
-        _ => true,
+    let Ok(Ok(mut s)) =
+        tokio::time::timeout(Duration::from_secs(1), TcpStream::connect(addr)).await
+    else {
+        return;
     };
-    assert!(refused);
+    let req = format!("GET /t/{id} HTTP/1.1\r\nHost: x\r\n\r\n");
+    if s.write_all(req.as_bytes()).await.is_err() {
+        return;
+    }
+    let mut tmp = [0u8; 256];
+    match tokio::time::timeout(Duration::from_secs(1), s.read(&mut tmp)).await {
+        Ok(Ok(n)) if n > 0 => {
+            let head = String::from_utf8_lossy(&tmp[..n]);
+            assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        }
+        _ => {}
+    }
 }

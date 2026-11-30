@@ -25,6 +25,12 @@ pub struct Behavior {
 /// 인자 = 그 시험의 순번(0부터).
 pub type BehaviorFn = Arc<dyn Fn(u64) -> Behavior + Send + Sync>;
 
+pub struct Settled {
+    pub log: CaseLog,
+    /// 기록이 아직 들어오지 않은 진행 중 요청 수. 0이면 완전한 기록.
+    pub unsettled: u64,
+}
+
 pub const RECORD_CAP: usize = 2_000_000;
 
 const BODY_CHUNKS: u64 = 16;
@@ -113,12 +119,28 @@ impl TruthServer {
     }
 
     /// 진행 중인 요청이 모두 기록될 때까지(최대 `within`) 기다린 뒤 `take`한다.
-    pub async fn take_settled(&self, case_id: &str, within: Duration) -> CaseLog {
+    /// `unsettled`는 꺼낸 시점에 기록이 아직 들어오지 않은 요청 수(0이면 완전).
+    pub async fn take_settled(&self, case_id: &str, within: Duration) -> Settled {
+        let case = self.shared.cases.lock().unwrap().get(case_id).cloned();
+        let Some(case) = case else {
+            return Settled {
+                log: CaseLog::default(),
+                unsettled: 0,
+            };
+        };
         let deadline = tokio::time::Instant::now() + within;
-        while self.in_flight(case_id) > 0 && tokio::time::Instant::now() < deadline {
+        while case.in_flight.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
-        self.take(case_id)
+        let mut log = case.log.lock().unwrap();
+        let unsettled = case.in_flight.load(Ordering::SeqCst);
+        let mut taken = std::mem::take(&mut *log);
+        drop(log);
+        taken.records.sort_by_key(|r| r.seq);
+        Settled {
+            log: taken,
+            unsettled,
+        }
     }
 
     /// 기록을 순번 순서로 꺼내고 비운다.
@@ -242,14 +264,6 @@ impl Outcome {
     }
 }
 
-struct InFlight(Arc<Case>);
-
-impl Drop for InFlight {
-    fn drop(&mut self) {
-        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
 async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
     let mut buf: Vec<u8> = Vec::new();
     let mut first_on_conn = true;
@@ -284,9 +298,8 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
             }
         }
         let t_read = Instant::now();
-        let seq = case.next_seq.fetch_add(1, Ordering::SeqCst);
         case.in_flight.fetch_add(1, Ordering::SeqCst);
-        let in_flight = InFlight(case.clone());
+        let seq = case.next_seq.fetch_add(1, Ordering::SeqCst);
 
         let outcome = match &head {
             Some(head) if !head.chunked && buf.len() <= total => {
@@ -312,8 +325,8 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
             } else {
                 log.records.push(record);
             }
+            case.in_flight.fetch_sub(1, Ordering::SeqCst);
         }
-        drop(in_flight);
 
         if !outcome.keep_alive {
             return;
@@ -396,7 +409,7 @@ fn chunk_offset(spread: Duration, i: u64, count: u64) -> Duration {
         return spread / BODY_CHUNKS as u32 * i as u32;
     }
     if count <= 1 {
-        return Duration::ZERO;
+        return spread / 16 * 15;
     }
     let nanos = spread.as_nanos() * 15 * u128::from(i) / (16 * u128::from(count - 1));
     Duration::from_nanos(nanos as u64)
