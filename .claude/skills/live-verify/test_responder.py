@@ -29,6 +29,7 @@ def start(*args):
         except OSError:
             time.sleep(0.05)
     proc.terminate()
+    proc.wait()
     raise RuntimeError("responder did not start")
 
 
@@ -105,6 +106,16 @@ class ResponderTest(unittest.TestCase):
         self.assertEqual(content_length(head), 1048576)
         self.assertEqual(len(body), 1048576)
         self.assertEqual(body[:3], b"xxx")
+
+    def test_body_spread_uneven_split_sizes(self):
+        for n in (5, 3, 0):
+            with self.subTest(body_bytes=n):
+                head, body, _, _ = self.get(
+                    "0", "--body-bytes", str(n), "--body-spread-ms", "20")
+                self.assertEqual(content_length(head), n)
+                self.assertEqual(body, b"x" * n)
+                self.proc.terminate()
+                self.proc.wait(timeout=5)
 
     def test_body_spread_delays_body_not_headers(self):
         head, body, t_head, t_done = self.get(

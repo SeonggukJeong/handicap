@@ -25,7 +25,7 @@ to kern.ipc.somaxconn (128 by default), so close mode still hits a small accept
 queue at high rates.
 
 Any method is answered 200 text/plain `ok` (HEAD gets the headers only, with
-Content-Length: 2); request bodies (Content-Length) are read and discarded; a
+Content-Length: 2; `--body-bytes N` answers N `x` bytes instead); request bodies (Content-Length) are read and discarded; a
 request with `Transfer-Encoding: chunked` is not parsed, so the connection is
 closed. Nothing is logged.
 """
