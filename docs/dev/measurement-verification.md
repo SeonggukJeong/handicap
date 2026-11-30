@@ -79,6 +79,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 - 짧은 판: `./target/debug/handicap-verify --spawn "$(pwd)/target/debug/controller" --worker-bin "$(pwd)/target/debug/worker" --suite short --out /tmp/measurement-truth-short-<n>`을 n = 1..10으로 10번(디버그 빌드 — CI와 같은 빌드).
 - 차이를 모아 상수를 정하는 명령: `python3 scripts/measurement-tolerances.py /tmp/measurement-truth-full-{1,2,3,4,5}/raw.json`(짧은 판은 `--short`를 붙이고 `/tmp/measurement-truth-short-{1,2,3,4,5,6,7,8,9,10}/raw.json`). 위쪽을 판정하지 않는 칸(모든 `Max`, `timeout`·`conn_close` 전부)은 값 열에 「판정 안 함」이 나온다. 표준 라이브러리만 쓴다. 아래 한계(lower)를 깬 항목이나 건수 불일치·실행 실패가 있으면 표준 오류에 적고 종료 코드 1을 낸다.
 - 실측하는 동안 다른 무거운 프로세스는 돌리지 않았다.
+- 짧은 판의 허용 폭(`fixed`·`errors`의 `a_us(P50)`)도 이 조건, 즉 다른 무거운 프로세스가 없는 상태에서 잰 값이다. 커밋 게이트는 짧은 판 테스트(`crates/controller/tests/measurement_truth_test.rs`)를 나머지 테스트와 함께 돌리므로 CPU를 다른 테스트와 나누어 쓴다. 게이트 조건에서의 응답 시간 차이는 따로 재지 않았다(확인 못 함). 이 테스트를 넣은 뒤의 게이트 실행은 모두 통과했다.
 
 ### 규칙
 

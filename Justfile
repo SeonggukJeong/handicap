@@ -75,9 +75,12 @@ kind-down:
 bench-throughput vus='200' duration='30':
     VUS={{vus}} DURATION={{duration}} ./scripts/bench-throughput.sh
 
+# handicap-verify가 다른 handicap- 크레이트에 기대지 않는지(cargo tree가 실패하면 이 검사도 실패).
+verify-measurement-deps:
+    deps="$(cargo tree -p handicap-verify --prefix none)" && ! printf '%s\n' "$deps" | grep -v '^handicap-verify ' | grep '^handicap-'
+
 # 측정 검증 전체 판. 뒤에 붙인 인자는 handicap-verify로 넘어간다(예: just verify-measurement --dump-requests).
-verify-measurement *ARGS:
-    ! cargo tree -p handicap-verify --prefix none | grep -v '^handicap-verify ' | grep '^handicap-'
+verify-measurement *ARGS: verify-measurement-deps
     cargo build --release -p handicap-controller -p handicap-worker -p handicap-verify
     ./target/release/handicap-verify --spawn "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" {{ARGS}}
 
