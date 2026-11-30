@@ -92,7 +92,7 @@ async fn cut_body_reports_time_until_failure() {
     let o = run_one(support::spawn_cut_body(64 * 1024).await).await;
     assert_eq!(o.error_class, Some(ErrorClass::ReadBody));
     assert!(o.download.is_none());
-    assert!(o.total >= o.latency);
+    assert!(o.total >= o.latency + ms(80), "본문까지 {:?} 헤더까지 {:?}", o.total, o.latency);
 }
 #[tokio::test]
 async fn send_failure_total_equals_latency() {   // 닫힌 포트
