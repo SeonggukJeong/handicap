@@ -210,10 +210,15 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// 고정 파일과 맞댄다. `UPDATE_OLD_RUN_FIXTURES`가 있으면 다시 쓰고, 없을 때 파일이 없으면 실패한다.
+/// `UPDATE_OLD_RUN_FIXTURES`가 정확히 `"1"`일 때만 갱신 모드다.
+fn update_mode() -> bool {
+    std::env::var("UPDATE_OLD_RUN_FIXTURES").is_ok_and(|v| v == "1")
+}
+
+/// 고정 파일과 맞댄다. 갱신 모드면 다시 쓰고, 아니면 파일이 없거나 다를 때 실패한다.
 fn check(name: &str, actual: &[u8]) {
     let path = fixture_path(name);
-    if std::env::var_os("UPDATE_OLD_RUN_FIXTURES").is_some() {
+    if update_mode() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, actual).unwrap();
         return;
@@ -237,6 +242,7 @@ fn xlsx_dump(bytes: &[u8]) -> Vec<u8> {
     for name in wb.sheet_names() {
         out.push_str(&format!("## {name}\n"));
         let range = wb.worksheet_range(&name).unwrap();
+        out.push_str(&format!("start\t{:?}\n", range.start()));
         for (r, row) in range.rows().enumerate() {
             let cells: Vec<String> = row
                 .iter()
@@ -259,6 +265,32 @@ async fn old_run_outputs_are_pinned() {
     check(
         "plain.report.json",
         &get(&app, &format!("/api/runs/{RUN_PLAIN}/report")).await,
+    );
+    for (name, q) in [
+        ("plain.sample-failed.report.json", "sample=failed"),
+        ("plain.basis-whole.report.json", "basis=whole"),
+        ("plain.basis-steady.report.json", "basis=steady"),
+    ] {
+        check(
+            name,
+            &get(&app, &format!("/api/runs/{RUN_PLAIN}/report?{q}")).await,
+        );
+    }
+    check(
+        "steady.basis-whole.sample-failed.report.json",
+        &get(
+            &app,
+            &format!("/api/runs/{RUN_STEADY}/report?basis=whole&sample=failed"),
+        )
+        .await,
+    );
+    check(
+        "steady.basis-whole.report-insights.csv",
+        &get(
+            &app,
+            &format!("/api/runs/{RUN_STEADY}/report-insights.csv?basis=whole"),
+        )
+        .await,
     );
 
     // steady run: 유지 구간에 닿았는지(고정이 전체 구간 고정과 같아지지 않게)
@@ -349,5 +381,10 @@ async fn old_run_outputs_are_pinned() {
     check(
         "compare.xlsx.txt",
         &xlsx_dump(&get(&app, &format!("{base}/compare.xlsx?{q}")).await),
+    );
+
+    assert!(
+        !update_mode(),
+        "고정 파일을 다시 썼다 — UPDATE_OLD_RUN_FIXTURES 없이 다시 돌려 확인할 것"
     );
 }

@@ -1,4 +1,5 @@
 ## Summary
+start	Some((0, 0))
 0	String("count")	Float(77.0)
 1	String("errors")	Float(5.0)
 2	String("rps")	Float(6.416666666666667)
@@ -24,11 +25,13 @@
 22	String("basis_measured_seconds")	Float(4.0)
 23	String("latency_sample")	String("passed")
 ## Steps
+start	Some((0, 0))
 0	String("step_id")	String("count")	String("error_count")	String("min_ms")	String("mean_ms")	String("p50_ms")	String("p90_ms")	String("p95_ms")	String("p99_ms")	String("max_ms")	String("stdev_ms")	String("capped")
 1	String("stepA")	Float(37.0)	Float(1.0)	Float(12.0)	Float(16.252)	Float(15.007)	Float(19.007)	Float(19.007)	Float(19.007)	Float(19.007)	Float(2.186)	Bool(false)
 2	String("stepB")	Float(40.0)	Float(4.0)	Float(34.976)	Float(39.251)	Float(38.015)	Float(42.015)	Float(42.015)	Float(42.015)	Float(42.015)	Float(2.187)	Bool(false)
 3	String("*")	Float(77.0)	Float(5.0)	Float(12.0)	Float(27.751)	Float(19.007)	Float(42.015)	Float(42.015)	Float(42.015)	Float(42.015)	Float(11.705)	Bool(false)
 ## Windows
+start	Some((0, 0))
 0	String("ts_second")	String("step_id")	String("count")	String("error_count")	String("p50_ms")	String("p95_ms")	String("p99_ms")	String("mean_ms")	String("capped")
 1	Float(100.0)	String("stepA")	Float(3.0)	Float(0.0)	Float(15.0)	Float(19.0)	Float(19.0)	Float(15.336)	Bool(false)
 2	Float(100.0)	String("stepB")	Float(3.0)	Float(0.0)	Float(38.0)	Float(42.0)	Float(42.0)	Float(38.331)	Bool(false)
@@ -55,16 +58,19 @@
 23	Float(111.0)	String("stepA")	Float(3.0)	Float(0.0)	Float(17.0)	Float(19.0)	Float(19.0)	Float(17.167)	Bool(false)
 24	Float(111.0)	String("stepB")	Float(4.0)	Float(1.0)	Float(40.0)	Float(42.0)	Float(42.0)	Float(40.165)	Bool(false)
 ## Status
+start	Some((0, 0))
 0	String("status")	String("count")
 1	String("200")	Float(72.0)
 2	String("503")	Float(5.0)
 ## Insights
+start	Some((0, 0))
 0	String("kind")	String("severity")	String("step_id")	String("metric")	String("value")	String("pct")	String("count")	String("status_class")	String("window_seconds")	String("recommended")	String("cause")	String("recommended_workers")	String("onset_second")	String("achieved_per_sec")	String("target_per_sec")	String("runner_up_ms")	String("error_kind")	String("typical_in_flight")	String("max_in_flight")	String("drop_seconds")	String("measured_seconds")
 1	String("slo_failure")	String("critical")					Float(1.0)														
 2	String("status_class")	String("critical")				Float(0.06493506493506493)	Float(5.0)	String("5xx")													
 3	String("error_hotspot")	String("warning")	String("stepB")			Float(0.8)	Float(4.0)														
 4	String("slowest_step")	String("info")	String("stepB")	String("p95_ms")	Float(42.0)											Float(19.0)					
 ## Other basis
+start	Some((0, 0))
 0	String("basis")	String("steady")										
 1	String("count")	Float(26.0)										
 2	String("errors")	Float(2.0)										

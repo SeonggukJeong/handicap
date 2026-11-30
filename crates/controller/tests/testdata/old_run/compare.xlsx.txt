@@ -1,4 +1,5 @@
 ## Summary
+start	Some((0, 0))
 0	String("metric")	String("01OLDRUN000000000000PLAIN0 (base)")	String("01OLDRUN00000000000STEADY0")	String("Δ% 01OLDRUN00000000000STEADY0")
 1	String("p50_ms")	Float(19.007)	Float(19.007)	String("+0.0%")
 2	String("p90_ms")	Float(39.007)	Float(42.015)	String("▲ +7.7%")
@@ -11,10 +12,12 @@
 9	String("rps")	Float(8.0)	Float(6.5)	String("▼ -18.8%")
 10	String("error_rate")	Float(0.03125)	Float(0.07692307692307693)	String("▲ +146.2%")
 ## Steps
+start	Some((0, 0))
 0	String("step_id")	String("01OLDRUN000000000000PLAIN0")	String("01OLDRUN00000000000STEADY0")	String("Δ% 01OLDRUN00000000000STEADY0")
 1	String("stepA")	Float(19.007)	Float(19.007)	String("+0.0%")
 2	String("stepB")	Float(39.007)	Float(42.015)	String("▲ +7.7%")
 ## Step stats
+start	Some((0, 0))
 0	String("step_id")	String("metric")	String("01OLDRUN000000000000PLAIN0 (base)")	String("01OLDRUN00000000000STEADY0")	String("Δ% 01OLDRUN00000000000STEADY0")
 1	String("stepA")	String("p95_ms")	Float(19.007)	Float(19.007)	String("+0.0%")
 2	String("stepA")	String("mean_ms")	Float(14.503)	Float(16.085)	String("▲ +10.9%")
@@ -29,10 +32,12 @@
 11	String("stepB")	String("stdev_ms")	Float(2.867)	Float(2.11)	String("▼ -26.4%")
 12	String("stepB")	String("p90_ms")	Float(39.007)	Float(42.015)	String("▲ +7.7%")
 ## Runs
+start	Some((0, 0))
 0	String("run_id")	String("label")	String("status")	String("started_at")	String("ended_at")	String("count")	String("basis")	String("latency_sample")
 1	String("01OLDRUN000000000000PLAIN0")		String("completed")	Float(100000.0)	Float(104000.0)	Float(32.0)	String("whole")	String("all")
 2	String("01OLDRUN00000000000STEADY0")		String("completed")	Float(100000.0)	Float(112000.0)	Float(26.0)	String("steady")	String("passed")
 ## Insights
+start	Some((0, 0))
 0	String("run_id")	String("kind")	String("severity")	String("step_id")	String("metric")	String("value")	String("pct")	String("count")	String("status_class")	String("window_seconds")	String("recommended")	String("cause")	String("recommended_workers")	String("onset_second")	String("achieved_per_sec")	String("target_per_sec")	String("runner_up_ms")	String("error_kind")	String("typical_in_flight")	String("max_in_flight")	String("drop_seconds")	String("measured_seconds")
 1	String("01OLDRUN000000000000PLAIN0")	String("status_class")	String("critical")				Float(0.03125)	Float(1.0)	String("5xx")													
 2	String("01OLDRUN000000000000PLAIN0")	String("error_hotspot")	String("warning")	String("stepB")			Float(1.0)	Float(1.0)														
