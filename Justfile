@@ -75,6 +75,12 @@ kind-down:
 bench-throughput vus='200' duration='30':
     VUS={{vus}} DURATION={{duration}} ./scripts/bench-throughput.sh
 
+# 측정 검증 전체 판. 뒤에 붙인 인자는 handicap-verify로 넘어간다(예: just verify-measurement --dump-requests).
+verify-measurement *ARGS:
+    ! cargo tree -p handicap-verify --prefix none | grep -v '^handicap-verify ' | grep '^handicap-'
+    cargo build --release -p handicap-controller -p handicap-worker -p handicap-verify
+    ./target/release/handicap-verify --spawn "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" {{ARGS}}
+
 # 릴리즈 버전 bump: 사람이 맞추는 3개 파일 + 생성물 락 2개 + 정합 검사(R7).
 # 커밋·태그·push는 하지 않는다(사람이 확인 후 수행).
 bump-version ver:

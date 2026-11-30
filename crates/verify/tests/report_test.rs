@@ -1,0 +1,558 @@
+use std::collections::BTreeMap;
+
+use handicap_verify::compare::{CaseOutcome, Item, Unit, Verdict};
+use handicap_verify::driver::{CaseResult, SuiteResult};
+use handicap_verify::record::{CaseLog, Ending, Record};
+use handicap_verify::report::{fmt_diff, fmt_value, raw_json, render_html, requests_csv};
+use serde_json::json;
+
+#[allow(clippy::too_many_arguments)]
+fn item(
+    label: &str,
+    unit: Unit,
+    truth: f64,
+    measured: f64,
+    lower: Option<f64>,
+    upper: Option<f64>,
+    verdict: Verdict,
+    note: Option<&str>,
+) -> Item {
+    Item {
+        label: label.to_string(),
+        unit,
+        truth,
+        measured,
+        lower,
+        upper,
+        verdict,
+        note: note.map(str::to_string),
+    }
+}
+
+fn count(label: &str, truth: f64, measured: f64) -> Item {
+    let verdict = if truth == measured {
+        Verdict::Match
+    } else {
+        Verdict::Mismatch
+    };
+    item(
+        label,
+        Unit::Count,
+        truth,
+        measured,
+        Some(0.0),
+        Some(0.0),
+        verdict,
+        None,
+    )
+}
+
+fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResult {
+    CaseResult {
+        id,
+        title,
+        condition: "20ms 고정 · VU 20 · 30초".to_string(),
+        run_id: None,
+        new_conn_requests: 20,
+        endings: [29_412, 0, 0, 0],
+        outcome,
+        log: None,
+        reports: BTreeMap::new(),
+    }
+}
+
+fn suite(cases: Vec<CaseResult>) -> SuiteResult {
+    SuiteResult {
+        version: "0.19.0".to_string(),
+        started_utc: "2026-12-02 14:20:00 UTC".to_string(),
+        os: "macos",
+        cores: 8,
+        elapsed_secs: 372,
+        tolerances_measured_here: true,
+        cases,
+    }
+}
+
+fn simple() -> SuiteResult {
+    suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 29_412.0, 29_412.0)]),
+    )])
+}
+
+/// `<td>label</td>`로 시작하는 줄 하나.
+fn row<'a>(html: &'a str, label: &str) -> &'a str {
+    let key = format!("<td>{label}</td>");
+    let at = html
+        .find(&key)
+        .unwrap_or_else(|| panic!("{label} 줄이 없음"));
+    let start = html[..at].rfind("<tr").unwrap();
+    let end = at + html[at..].find("</tr>").unwrap();
+    &html[start..end]
+}
+
+fn gauge_case(diff_measured: f64, upper: Option<f64>, verdict: Verdict) -> String {
+    let r = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![item(
+            "평균",
+            Unit::Micros,
+            1_000.0,
+            diff_measured,
+            Some(-2_000.0),
+            upper,
+            verdict,
+            upper
+                .is_none()
+                .then_some("위쪽은 판정하지 않음(새 연결 요청 포함)"),
+        )]),
+    )]);
+    render_html(&r)
+}
+
+#[test]
+fn format_values() {
+    assert_eq!(fmt_value(1_234_567.0, Unit::Count), "1,234,567");
+    assert_eq!(fmt_value(86.0, Unit::Micros), "86µs");
+    assert_eq!(fmt_value(20_118.0, Unit::Micros), "20.118ms");
+    assert_eq!(fmt_value(59_950_000.0, Unit::Micros), "59,950.000ms");
+    assert_eq!(fmt_value(300.2, Unit::Millis), "300.2ms");
+    assert_eq!(fmt_value(199.87, Unit::PerSec), "199.87/초");
+    assert_eq!(fmt_diff(279.0, Unit::Micros), "+0.279ms");
+    assert_eq!(fmt_diff(-3.0, Unit::Count), "−3");
+    assert_eq!(fmt_diff(0.0, Unit::Count), "0");
+    assert_eq!(fmt_diff(0.0, Unit::Micros), "0");
+    assert_eq!(fmt_diff(86.0, Unit::Micros), "+0.086ms");
+}
+
+#[test]
+fn nan_renders_as_missing_value() {
+    assert_eq!(fmt_value(f64::NAN, Unit::Count), "값 없음");
+    assert_eq!(fmt_diff(f64::NAN, Unit::Micros), "값 없음");
+    let r = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![item(
+            "평균",
+            Unit::Micros,
+            1_000.0,
+            f64::NAN,
+            Some(-2_000.0),
+            Some(2_000.0),
+            Verdict::Mismatch,
+            None,
+        )]),
+    )]);
+    let html = render_html(&r);
+    assert!(!html.contains("NaN"));
+    let line = row(&html, "평균");
+    assert!(line.contains("값 없음"));
+    assert!(!line.contains("gauge"), "{line}");
+    let raw = raw_json(&r);
+    assert!(raw["cases"][0]["items"][0]["measured"].is_null());
+    assert!(!raw.to_string().contains("NaN"));
+}
+
+#[test]
+fn html_has_all_sections() {
+    let html = render_html(&simple());
+    let pos: Vec<usize> = [
+        "<h3>시험별 요약</h3>",
+        "<h3>시험별 상세</h3>",
+        "<h3>측정 정의</h3>",
+        "<h3>결과 해석의 범위와 한계</h3>",
+    ]
+    .iter()
+    .map(|h| html.find(h).unwrap_or_else(|| panic!("{h} 없음")))
+    .collect();
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+    assert!(html.contains("Handicap 측정 검증 결과 보고서"));
+    assert!(html.contains(
+        "Handicap 0.19.0 · 2026-12-02 14:20:00 UTC · macos · 논리 코어 8 · 소요 6분 12초"
+    ));
+}
+
+#[test]
+fn html_is_self_contained() {
+    let html = render_html(&simple());
+    for banned in ["http://", "https://", "<script", "<link", "@import", "url("] {
+        assert!(!html.contains(banned), "{banned}");
+    }
+}
+
+#[test]
+fn html_has_no_details() {
+    assert!(!render_html(&simple()).contains("<details"));
+}
+
+#[test]
+fn html_mismatch_is_named() {
+    let mut items: Vec<Item> = (0..41)
+        .map(|i| count(&format!("항목 {i}"), 5.0, 5.0))
+        .collect();
+    items.push(count("오류 수", 2_134.0, 2_131.0));
+    let r = suite(vec![case(
+        "errors",
+        "오류 응답 혼합",
+        CaseOutcome::Compared(items),
+    )]);
+    let html = render_html(&r);
+    assert!(html.contains("41 / 42 항목 일치"));
+    assert!(html.contains("불일치 1건"));
+    assert!(html.contains("오류 응답 혼합 · 오류 수"));
+    let line = row(&html, "오류 수");
+    assert!(line.contains("class=\"fail\""));
+    assert!(line.contains("−3"));
+}
+
+#[test]
+fn html_exec_failure_row() {
+    let r = suite(vec![
+        case(
+            "fixed",
+            "고정 지연",
+            CaseOutcome::Compared(vec![count("요청 수", 1.0, 1.0)]),
+        ),
+        case(
+            "timeout",
+            "타임아웃",
+            CaseOutcome::ExecFailed("run이 failed로 끝남".to_string()),
+        ),
+    ]);
+    let html = render_html(&r);
+    assert!(html.contains("run이 failed로 끝남"));
+    assert!(html.contains("실행 실패"));
+    assert!(html.contains("실행 실패 1건"));
+    assert!(html.contains("1 / 1 항목 일치"));
+}
+
+#[test]
+fn html_unmeasured_os_notice() {
+    let mut r = simple();
+    assert!(!render_html(&r).contains("근거 실측이 없어"));
+    r.tolerances_measured_here = false;
+    assert!(
+        render_html(&r)
+            .contains("이 운영체제에서는 허용 폭의 근거 실측이 없어 macOS에서 잰 값을 썼다")
+    );
+}
+
+#[test]
+fn gauge_width() {
+    let html = gauge_case(1_500.0, Some(1_000.0), Verdict::Match);
+    let line = row(&html, "평균");
+    assert!(line.contains("class=\"gauge\""), "{line}");
+    assert!(line.contains("width:50%"), "{line}");
+
+    let html = gauge_case(1_500.0, None, Verdict::Match);
+    let line = row(&html, "평균");
+    assert!(!line.contains("class=\"gauge"), "{line}");
+    assert!(line.contains("위쪽은 판정하지 않음(새 연결 요청 포함)"));
+
+    let html = gauge_case(3_000.0, Some(1_000.0), Verdict::Mismatch);
+    let line = row(&html, "평균");
+    assert!(line.contains("width:100%"), "{line}");
+    assert!(line.contains("class=\"gauge bad\""), "{line}");
+    assert!(line.contains("class=\"fail\""), "{line}");
+
+    let html = gauge_case(1_000.0, Some(1_000.0), Verdict::Match);
+    assert!(row(&html, "평균").contains("width:0%"));
+}
+
+#[test]
+fn gauge_uses_the_side_the_difference_lies_on() {
+    let html = gauge_case(500.0, Some(1_000.0), Verdict::Match);
+    let line = row(&html, "평균");
+    assert!(line.contains("width:25%"), "{line}");
+    assert!(line.contains("−2.000ms"), "{line}");
+    let r = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![item(
+            "최소",
+            Unit::Micros,
+            1_000.0,
+            500.0,
+            Some(-1_000.0),
+            None,
+            Verdict::Match,
+            Some("위쪽은 판정하지 않음(이 판의 판정 대상이 아님)"),
+        )]),
+    )]);
+    let html = render_html(&r);
+    let line = row(&html, "최소");
+    assert!(line.contains("width:50%"), "{line}");
+    assert!(line.contains("−1.000ms"), "{line}");
+}
+
+#[test]
+fn count_rows_have_zero_bound_and_no_gauge() {
+    let html = render_html(&simple());
+    let line = row(&html, "요청 수");
+    assert!(!line.contains("gauge"));
+    assert!(line.contains("<td>0</td>"));
+}
+
+#[test]
+fn identity_rows_tag_the_truth_cell() {
+    let r = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![
+            count("상태 코드 합계 = 요청 수", 100.0, 100.0),
+            count("초별 합계 = 요청 수", 100.0, 100.0),
+            count("요청 수", 100.0, 100.0),
+        ]),
+    )]);
+    let html = render_html(&r);
+    assert!(row(&html, "상태 코드 합계 = 요청 수").contains("Handicap 요청 수"));
+    assert!(row(&html, "초별 합계 = 요청 수").contains("Handicap 요청 수"));
+    assert!(!row(&html, "요청 수").contains("Handicap 요청 수"));
+    assert!(html.contains("Handicap이 낸 값끼리"));
+}
+
+#[test]
+fn attach_mode_shows_run_id() {
+    let mut r = simple();
+    r.cases[0].run_id = Some("01HZZZZZZZZZZZZZZZZZZZZZZZ".to_string());
+    let html = render_html(&r);
+    assert!(html.contains("01HZZZZZZZZZZZZZZZZZZZZZZZ"));
+    let raw = raw_json(&r);
+    assert_eq!(raw["cases"][0]["run_id"], "01HZZZZZZZZZZZZZZZZZZZZZZZ");
+}
+
+#[test]
+fn html_escapes_dynamic_text() {
+    let mut r = simple();
+    r.cases[0].condition = "<b>\"x\" & y</b>".to_string();
+    let html = render_html(&r);
+    assert!(!html.contains("<b>\"x\""));
+    assert!(html.contains("&lt;b&gt;&quot;x&quot; &amp; y&lt;/b&gt;"));
+}
+
+#[test]
+fn no_identifying_values() {
+    let cwd = std::env::current_dir().unwrap().display().to_string();
+    let mut failed = case(
+        "timeout",
+        "타임아웃",
+        CaseOutcome::ExecFailed("run이 failed로 끝남".to_string()),
+    );
+    // 리포트 원문에는 시나리오 주소와 경로가 들어 있다. 어느 출력에도 새면 안 된다.
+    failed.reports.insert(
+        String::new(),
+        json!({
+            "scenario_yaml": "url: http://127.0.0.1:41234/t/fixed",
+            "path": format!("{cwd}/secret/dir"),
+        }),
+    );
+    let mut ok = case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 1.0, 1.0)]),
+    );
+    ok.reports.insert(
+        "passed".to_string(),
+        json!({ "scenario_yaml": "http://127.0.0.1:1/t/fixed", "p": "/Users/x/y" }),
+    );
+    let r = suite(vec![ok, failed]);
+    let html = render_html(&r);
+    let raw = raw_json(&r).to_string();
+    for (name, text) in [("html", &html), ("raw", &raw)] {
+        assert!(!text.contains("127.0.0.1"), "{name}");
+        assert!(!text.contains(&cwd), "{name}");
+        assert!(!text.contains("/Users/"), "{name}");
+        assert!(!text.contains("secret/dir"), "{name}");
+        // 짧은 사용자 이름(root 등)은 `:root` 같은 일반 글자와 겹치므로 4글자 이상만 본다.
+        if let Ok(user) = std::env::var("USER")
+            && user.chars().count() >= 4
+        {
+            assert!(!text.contains(&user), "{name}: {user}");
+        }
+    }
+}
+
+#[test]
+fn raw_json_shape() {
+    let r = suite(vec![
+        case(
+            "fixed",
+            "고정 지연",
+            CaseOutcome::Compared(vec![item(
+                "최대",
+                Unit::Micros,
+                21_902.0,
+                24_640.0,
+                Some(-22.0),
+                None,
+                Verdict::Match,
+                Some("위쪽은 판정하지 않음(새 연결 요청 포함)"),
+            )]),
+        ),
+        case(
+            "timeout",
+            "타임아웃",
+            CaseOutcome::ExecFailed("run이 끝나지 않음".to_string()),
+        ),
+    ]);
+    let v = raw_json(&r);
+    let c = &v["cases"][0];
+    assert_eq!(c["id"], "fixed");
+    assert_eq!(c["condition"], "20ms 고정 · VU 20 · 30초");
+    assert_eq!(c["items"][0]["label"], "최대");
+    assert_eq!(c["items"][0]["truth"], 21_902.0);
+    assert_eq!(c["items"][0]["measured"], 24_640.0);
+    assert_eq!(c["items"][0]["lower"], -22.0);
+    assert!(c["items"][0]["upper"].is_null());
+    assert_eq!(c["items"][0]["verdict"], "일치");
+    assert_eq!(
+        c["items"][0]["note"],
+        "위쪽은 판정하지 않음(새 연결 요청 포함)"
+    );
+    assert_eq!(c["endings"]["responded"], 29_412);
+    assert_eq!(c["new_conn_requests"], 20);
+    assert!(c.get("run_id").is_none());
+    assert!(c.get("reports").is_none());
+    assert_eq!(v["cases"][1]["verdict"], "실행 실패");
+    assert_eq!(v["cases"][1]["reason"], "run이 끝나지 않음");
+    assert_eq!(v["version"], "0.19.0");
+    assert_eq!(v["cores"], 8);
+}
+
+#[test]
+fn csv_header() {
+    let csv = requests_csv(&CaseLog::default());
+    assert_eq!(
+        csv,
+        "seq,first_on_conn,head_us,body_us,status,body_bytes,ending\n"
+    );
+}
+
+#[test]
+fn csv_rows() {
+    let t0 = std::time::Instant::now();
+    let log = CaseLog {
+        records: vec![
+            Record {
+                seq: 0,
+                first_on_conn: true,
+                t_read: t0,
+                t_head: Some(t0 + std::time::Duration::from_micros(20_100)),
+                t_last: Some(t0 + std::time::Duration::from_micros(20_400)),
+                status: 200,
+                body_bytes: 2,
+                ending: Ending::Responded,
+            },
+            Record {
+                seq: 1,
+                first_on_conn: false,
+                t_read: t0,
+                t_head: None,
+                t_last: None,
+                status: 0,
+                body_bytes: 0,
+                ending: Ending::ClosedBeforeResponse,
+            },
+        ],
+        overflowed: false,
+    };
+    let csv = requests_csv(&log);
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines[1], "0,true,20100,300,200,2,responded");
+    assert_eq!(lines[2], "1,false,,,0,0,closed_before_response");
+}
+
+/// 보고서 모양을 눈으로 확인할 표본을 쓴다: `cargo test -p handicap-verify --test report_test -- --ignored`.
+#[test]
+#[ignore]
+fn write_extreme_sample() {
+    let longest = "헤더 10ms 뒤 본문 1MiB를 300ms에 걸쳐 나눠 보내는 응답을 VU 10개가 30초 동안 연속으로 받는 조건 · 새 연결 요청이 섞이는 모든 경우를 포함한 아주 긴 조건 설명 글".to_string();
+    let mut big = case(
+        "slow_body",
+        "큰 본문 지연 전송",
+        CaseOutcome::Compared(vec![
+            count("요청 수", 1_234_567.0, 1_234_567.0),
+            count("오류 수", 2_134.0, 2_131.0),
+            count("상태 코드 합계 = 요청 수", 1_234_567.0, 1_234_567.0),
+            count("초별 합계 = 요청 수", 1_234_567.0, 1_234_567.0),
+            item(
+                "모든 요청 평균",
+                Unit::Micros,
+                59_950_000.0,
+                59_950_300.0,
+                Some(-59_951.0),
+                Some(61_950.0),
+                Verdict::Match,
+                None,
+            ),
+            item(
+                "모든 요청 최대",
+                Unit::Micros,
+                21_902.0,
+                24_640.0,
+                Some(-22.0),
+                None,
+                Verdict::Match,
+                Some("위쪽은 판정하지 않음(새 연결 요청 포함)"),
+            ),
+            item(
+                "모든 요청 p99",
+                Unit::Micros,
+                21_902.0,
+                24_640.0,
+                Some(-22.0),
+                None,
+                Verdict::Match,
+                Some("위쪽은 판정하지 않음(이 판의 판정 대상이 아님)"),
+            ),
+            item(
+                "모든 요청 p95",
+                Unit::Micros,
+                20_000.0,
+                35_000.0,
+                Some(-21.0),
+                Some(2_020.0),
+                Verdict::Mismatch,
+                None,
+            ),
+            item(
+                "본문 p50",
+                Unit::Millis,
+                300.2,
+                f64::NAN,
+                Some(-6.0),
+                Some(6.0),
+                Verdict::Mismatch,
+                None,
+            ),
+            item(
+                "초당 요청 수",
+                Unit::PerSec,
+                199.87,
+                200.01,
+                Some(-4.0),
+                Some(4.0),
+                Verdict::Match,
+                None,
+            ),
+        ]),
+    );
+    big.condition = longest;
+    big.run_id = Some("01HZZZZZZZZZZZZZZZZZZZZZZZ".to_string());
+    let failed = case(
+        "timeout",
+        "타임아웃",
+        CaseOutcome::ExecFailed("정답 서버 기록이 정착하지 않음".to_string()),
+    );
+    let mut r = suite(vec![big, failed]);
+    r.tolerances_measured_here = false;
+    r.elapsed_secs = 3_725;
+    std::fs::create_dir_all("/tmp/measurement-truth-extreme").unwrap();
+    std::fs::write(
+        "/tmp/measurement-truth-extreme/report.html",
+        render_html(&r),
+    )
+    .unwrap();
+}

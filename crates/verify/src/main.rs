@@ -1,1 +1,140 @@
-fn main() {}
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, ValueEnum};
+use handicap_verify::cases::{Suite, suite};
+use handicap_verify::compare::{CaseOutcome, Verdict};
+use handicap_verify::driver::{SuiteResult, Target, run_suite};
+use handicap_verify::report::{raw_json, render_html, requests_csv};
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SuiteArg {
+    Full,
+    Short,
+}
+
+/// Handicap의 측정값을 정답 서버가 직접 기록한 값과 맞대어 보고서를 만든다.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// 컨트롤러 실행 파일(띄우기 방식). --worker-bin과 함께 쓴다.
+    #[arg(long, requires = "worker_bin", conflicts_with = "controller")]
+    spawn: Option<PathBuf>,
+    /// 워커 실행 파일의 절대 경로(띄우기 방식).
+    #[arg(long, requires = "spawn")]
+    worker_bin: Option<PathBuf>,
+    /// 이미 돌고 있는 Handicap의 REST 주소(붙기 방식).
+    #[arg(long)]
+    controller: Option<String>,
+    /// 시험 묶음.
+    #[arg(long, value_enum, default_value = "full")]
+    suite: SuiteArg,
+    /// 결과 폴더. 기본은 verify-report/<UTC yyyyMMdd-HHmmss>.
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// 시험별 요청 기록을 requests-<시험 id>.csv로 함께 쓴다.
+    #[arg(long)]
+    dump_requests: bool,
+}
+
+const USAGE_EXIT: u8 = 2;
+
+fn summary_line(r: &SuiteResult) -> String {
+    let mut total = 0;
+    let mut matched = 0;
+    let mut failed = 0;
+    for c in &r.cases {
+        match &c.outcome {
+            CaseOutcome::Compared(items) => {
+                total += items.len();
+                matched += items.iter().filter(|i| i.verdict == Verdict::Match).count();
+            }
+            CaseOutcome::ExecFailed(_) => failed += 1,
+        }
+    }
+    format!("{matched} / {total} 항목 일치, 실행 실패 {failed}건")
+}
+
+fn all_pass(r: &SuiteResult) -> bool {
+    r.cases.iter().all(|c| match &c.outcome {
+        CaseOutcome::Compared(items) => items.iter().all(|i| i.verdict == Verdict::Match),
+        CaseOutcome::ExecFailed(_) => false,
+    })
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args = Args::parse();
+    let kind = match args.suite {
+        SuiteArg::Full => Suite::Full,
+        SuiteArg::Short => Suite::Short,
+    };
+
+    let target = match (&args.spawn, &args.worker_bin, &args.controller) {
+        (Some(controller), Some(worker), None) => Target::spawn(controller, worker).await,
+        (None, None, Some(base)) => {
+            let n = suite(kind).len();
+            eprintln!("붙을 대상: {base} — 시나리오 {n}개와 run {n}개를 만든다(지우지 않는다).");
+            Target::attach(base).await
+        }
+        _ => {
+            eprintln!(
+                "--spawn <컨트롤러> --worker-bin <워커> 또는 --controller <주소> 중 하나를 준다."
+            );
+            return ExitCode::from(USAGE_EXIT);
+        }
+    };
+    let target = match target {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("대상에 붙지 못함: {e:#}");
+            return ExitCode::from(USAGE_EXIT);
+        }
+    };
+
+    let mut result = match run_suite(&target, kind, args.dump_requests).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("시험을 돌리지 못함: {e:#}");
+            return ExitCode::from(USAGE_EXIT);
+        }
+    };
+    drop(target);
+
+    let out = args.out.unwrap_or_else(|| {
+        PathBuf::from("verify-report").join(chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string())
+    });
+    if let Err(e) = write_outputs(&out, &mut result) {
+        eprintln!("결과를 쓰지 못함: {e:#}");
+        return ExitCode::from(USAGE_EXIT);
+    }
+    println!(
+        "{} — 보고서: {}",
+        summary_line(&result),
+        out.join("report.html").display()
+    );
+    if all_pass(&result) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+fn write_outputs(out: &std::path::Path, result: &mut SuiteResult) -> anyhow::Result<()> {
+    std::fs::create_dir_all(out)?;
+    for c in &mut result.cases {
+        if let Some(log) = c.log.take() {
+            std::fs::write(
+                out.join(format!("requests-{}.csv", c.id)),
+                requests_csv(&log),
+            )?;
+        }
+        c.reports.clear();
+    }
+    std::fs::write(out.join("report.html"), render_html(result))?;
+    std::fs::write(
+        out.join("raw.json"),
+        serde_json::to_string_pretty(&raw_json(result))?,
+    )?;
+    Ok(())
+}

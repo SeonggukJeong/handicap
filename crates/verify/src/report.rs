@@ -1,0 +1,552 @@
+use std::fmt::Write as _;
+
+use serde_json::{Value, json};
+
+use crate::compare::{CaseOutcome, Item, Unit, Verdict};
+use crate::driver::{CaseResult, SuiteResult};
+use crate::record::{CaseLog, Ending};
+
+const MISSING: &str = "값 없음";
+const MINUS: char = '−';
+const IDENTITY_LABELS: [&str; 2] = ["상태 코드 합계 = 요청 수", "초별 합계 = 요청 수"];
+
+fn group_thousands(int_part: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in int_part.chars().enumerate() {
+        if i > 0 && (int_part.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// 소수 자릿수를 정해 쓰고 정수부에 천 단위 쉼표를 넣는다. 부호는 호출한 쪽이 붙인다.
+fn grouped(abs: f64, decimals: usize) -> String {
+    let s = format!("{abs:.decimals$}");
+    match s.split_once('.') {
+        Some((i, d)) => format!("{}.{d}", group_thousands(i)),
+        None => group_thousands(&s),
+    }
+}
+
+fn abs_text(abs: f64, unit: Unit) -> String {
+    match unit {
+        Unit::Count => grouped(abs.round(), 0),
+        Unit::Micros => {
+            if abs.round() < 1_000.0 {
+                format!("{}µs", abs.round())
+            } else {
+                format!("{}ms", grouped(abs / 1_000.0, 3))
+            }
+        }
+        Unit::Millis => format!("{}ms", grouped(abs, 1)),
+        Unit::PerSec => format!("{}/초", grouped(abs, 2)),
+    }
+}
+
+pub fn fmt_value(v: f64, unit: Unit) -> String {
+    if v.is_nan() {
+        return MISSING.to_string();
+    }
+    let sign = if v < 0.0 {
+        MINUS.to_string()
+    } else {
+        String::new()
+    };
+    format!("{sign}{}", abs_text(v.abs(), unit))
+}
+
+pub fn fmt_diff(v: f64, unit: Unit) -> String {
+    if v.is_nan() {
+        return MISSING.to_string();
+    }
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if v > 0.0 { '+' } else { MINUS };
+    // 차이·한계는 1ms 미만도 ms로 적어 한 열에서 단위가 섞이지 않게 한다.
+    let text = match unit {
+        Unit::Micros => format!("{}ms", grouped(v.abs() / 1_000.0, 3)),
+        _ => abs_text(v.abs(), unit),
+    };
+    format!("{sign}{text}")
+}
+
+fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn fmt_elapsed(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    if h > 0 {
+        format!("{h}시간 {m}분 {s}초")
+    } else if m > 0 {
+        format!("{m}분 {s}초")
+    } else {
+        format!("{s}초")
+    }
+}
+
+fn diff_of(item: &Item) -> f64 {
+    item.measured - item.truth
+}
+
+/// 차이가 놓인 쪽의 한계. 차이가 0이면 판정하는 쪽(위쪽 먼저), 값이 없으면 위쪽 먼저.
+fn side_bound(item: &Item) -> Option<f64> {
+    let diff = diff_of(item);
+    if diff > 0.0 {
+        item.upper
+    } else if diff < 0.0 {
+        item.lower
+    } else {
+        item.upper.or(item.lower)
+    }
+}
+
+/// (폭 퍼센트, 한계를 넘었는지). 건수·값 없음·그쪽 한계를 판정하지 않는 칸은 None.
+fn gauge(item: &Item) -> Option<(u32, bool)> {
+    let diff = diff_of(item);
+    if item.unit == Unit::Count || diff.is_nan() {
+        return None;
+    }
+    let bound = side_bound(item)?;
+    let pct = if diff == 0.0 {
+        0.0
+    } else if bound == 0.0 {
+        100.0
+    } else {
+        (diff.abs() / bound.abs() * 100.0).round().min(100.0)
+    };
+    Some((pct as u32, diff.abs() > bound.abs()))
+}
+
+fn item_row(item: &Item) -> String {
+    let diff = diff_of(item);
+    let bad = item.verdict == Verdict::Mismatch;
+    let identity = IDENTITY_LABELS.contains(&item.label.as_str());
+    let mut truth = esc(&fmt_value(item.truth, item.unit));
+    if identity {
+        truth.push_str(" <span class=\"meta\">Handicap 요청 수</span>");
+    }
+    let bound_cells = match side_bound(item) {
+        Some(b) => {
+            let g = match gauge(item) {
+                Some((pct, over)) => {
+                    let cls = if over { "gauge bad" } else { "gauge" };
+                    format!("<div class=\"{cls}\"><i style=\"width:{pct}%\"></i></div>")
+                }
+                None => String::new(),
+            };
+            format!("<td>{}</td><td>{g}</td>", esc(&fmt_diff(b, item.unit)))
+        }
+        None => format!(
+            "<td class=\"l\" colspan=\"2\" style=\"color:var(--sub)\">{}</td>",
+            esc(item.note.as_deref().unwrap_or("판정하지 않음"))
+        ),
+    };
+    let (tr, diff_cls, verdict_cell) = if bad {
+        (
+            "<tr class=\"fail\">",
+            " class=\"bad\"",
+            "<td class=\"bad\">불일치</td>",
+        )
+    } else {
+        ("<tr>", "", "<td class=\"ok\">일치</td>")
+    };
+    format!(
+        "{tr}<td>{}</td><td>{truth}</td><td>{}</td><td{diff_cls}>{}</td>{bound_cells}{verdict_cell}</tr>",
+        esc(&item.label),
+        esc(&fmt_value(item.measured, item.unit)),
+        esc(&fmt_diff(diff, item.unit)),
+    )
+}
+
+enum State {
+    Match,
+    Mismatch,
+    Failed,
+}
+
+fn state(c: &CaseResult) -> State {
+    match &c.outcome {
+        CaseOutcome::ExecFailed(_) => State::Failed,
+        CaseOutcome::Compared(items) => {
+            if items.iter().any(|i| i.verdict == Verdict::Mismatch) {
+                State::Mismatch
+            } else {
+                State::Match
+            }
+        }
+    }
+}
+
+fn chip(s: &State) -> &'static str {
+    match s {
+        State::Match => "<span class=\"chip ok\">일치</span>",
+        State::Mismatch => "<span class=\"chip bad\">불일치</span>",
+        State::Failed => "<span class=\"chip bad\">실행 실패</span>",
+    }
+}
+
+/// 요약 표의 「건수 차이」: 어긋난 첫 건수 항목의 차이, 어긋난 것이 없으면 0.
+fn count_diff_text(items: &[Item]) -> String {
+    let counts: Vec<&Item> = items.iter().filter(|i| i.unit == Unit::Count).collect();
+    if counts.is_empty() {
+        return "–".to_string();
+    }
+    counts
+        .iter()
+        .find(|i| diff_of(i) != 0.0)
+        .map_or("0".to_string(), |i| fmt_diff(diff_of(i), Unit::Count))
+}
+
+/// 요약 표의 「응답 시간 최대 차이」: 시간 항목 가운데 |차이|가 가장 큰 것.
+fn latency_diff_text(items: &[Item]) -> String {
+    let micros = |i: &Item| match i.unit {
+        Unit::Micros => diff_of(i).abs(),
+        _ => diff_of(i).abs() * 1_000.0,
+    };
+    items
+        .iter()
+        .filter(|i| matches!(i.unit, Unit::Micros | Unit::Millis) && !diff_of(i).is_nan())
+        .max_by(|a, b| micros(a).total_cmp(&micros(b)))
+        .map_or("–".to_string(), |i| fmt_diff(diff_of(i), i.unit))
+}
+
+const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; --bg:#f4f6fa; --card:#fff;
+          --ok:#1a7f4b; --okbg:#e7f5ec; --bad:#b42318; --badbg:#fdecea; --accent:#4f46e5; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font: 14px/1.55 -apple-system, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+  .sheet { max-width:980px; margin:40px auto; background:var(--card); border:1px solid var(--line);
+           border-radius:8px; padding:28px 32px; }
+  h2 { font-size:20px; margin:0 0 4px; }
+  h3 { font-size:15px; margin:28px 0 8px; padding-bottom:6px; border-bottom:2px solid var(--ink); }
+  .meta { color:var(--sub); font-size:13px; }
+  .verdict { display:flex; gap:20px; align-items:center; margin:18px 0; padding:16px 20px;
+             border-radius:8px; background:var(--okbg); border:1px solid #b7e0c6; }
+  .verdict .big { font-size:26px; font-weight:700; color:var(--ok); white-space:nowrap; }
+  .verdict .txt { font-size:13.5px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  th { font-size:12.5px; color:var(--sub); font-weight:600; background:#fafbfd; }
+  th:first-child, td:first-child { text-align:left; }
+  td.l, th.l { text-align:left; white-space:normal; }
+  .ok { color:var(--ok); font-weight:600; } .bad { color:var(--bad); font-weight:700; }
+  tr.fail td { background:var(--badbg); }
+  .chip { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .chip.ok { background:var(--okbg); } .chip.bad { background:var(--badbg); }
+  .kv { display:grid; grid-template-columns: 150px 1fr; gap:4px 14px; font-size:13.5px; }
+  .kv dt { color:var(--sub); } .kv dd { margin:0; }
+  ul.plain { margin:6px 0 0; padding-left:18px; } ul.plain li { margin:3px 0; }
+  .gauge { position:relative; height:10px; background:#eef1f6; border-radius:5px; }
+  .gauge i { position:absolute; left:0; top:0; bottom:0; border-radius:5px; background:var(--ok); }
+  .gauge.bad i { background:var(--bad); }
+  .gauge::after { content:""; position:absolute; right:0; top:-3px; bottom:-3px; width:2px; background:var(--ink); }
+  .legend { font-size:12.5px; color:var(--sub); margin:8px 0 14px; }
+  @media (max-width:760px) { .sheet { padding:18px 16px; } }
+  @page { size:A4 portrait; margin:12mm; }
+  @media print {
+    body { background:#fff; }
+    .sheet { border:0; margin:0; padding:0; max-width:none; }
+    table { font-size:11px; }
+    th, td { white-space:normal; padding:4px 6px; }
+    tr, .verdict { break-inside:avoid; }
+    h3, h4 { break-after:avoid; }
+  }"#;
+
+pub fn render_html(r: &SuiteResult) -> String {
+    let mut total = 0usize;
+    let mut matched = 0usize;
+    let mut mismatches: Vec<String> = Vec::new();
+    let mut failures: Vec<&str> = Vec::new();
+    for c in &r.cases {
+        match &c.outcome {
+            CaseOutcome::Compared(items) => {
+                total += items.len();
+                for i in items {
+                    if i.verdict == Verdict::Match {
+                        matched += 1;
+                    } else {
+                        mismatches.push(format!("{} · {}", c.title, i.label));
+                    }
+                }
+            }
+            CaseOutcome::ExecFailed(_) => failures.push(c.title),
+        }
+    }
+
+    let mut h = String::new();
+    h.push_str("<!doctype html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"utf-8\">\n");
+    h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    h.push_str("<title>Handicap 측정 검증 결과 보고서</title>\n<style>\n");
+    h.push_str(STYLE);
+    h.push_str("\n</style>\n</head>\n<body>\n<div class=\"sheet\">\n");
+    h.push_str("  <h2>Handicap 측정 검증 결과 보고서</h2>\n");
+    let _ = writeln!(
+        h,
+        "  <div class=\"meta\">Handicap {} · {} · {} · 논리 코어 {} · 소요 {}</div>",
+        esc(&r.version),
+        esc(&r.started_utc),
+        esc(r.os),
+        r.cores,
+        fmt_elapsed(r.elapsed_secs)
+    );
+
+    let mut txt = String::from(
+        "정답 서버가 직접 기록한 값과 Handicap 리포트의 값을 항목별로 비교하였다. 건수 항목은 차이 0일 때만 일치로 판정하고, 응답 시간 항목은 허용 폭 이내일 때 일치로 판정한다.",
+    );
+    if !mismatches.is_empty() {
+        let list: Vec<String> = mismatches
+            .iter()
+            .map(|m| format!("「{}」", esc(m)))
+            .collect();
+        let _ = write!(
+            txt,
+            " <b class=\"bad\">불일치 {}건</b>: {}.",
+            mismatches.len(),
+            list.join(", ")
+        );
+    }
+    if !failures.is_empty() {
+        let list: Vec<String> = failures.iter().map(|m| format!("「{}」", esc(m))).collect();
+        let _ = write!(
+            txt,
+            " <b class=\"bad\">실행 실패 {}건</b>: {}.",
+            failures.len(),
+            list.join(", ")
+        );
+    }
+    let _ = write!(
+        h,
+        "\n  <div class=\"verdict\">\n    <div class=\"big\">{matched} / {total} 항목 일치</div>\n    <div class=\"txt\">{txt}</div>\n  </div>\n"
+    );
+
+    h.push_str("\n  <h3>시험별 요약</h3>\n  <table>\n");
+    h.push_str("    <tr><th>시험</th><th class=\"l\">조건</th><th>비교 항목</th><th>건수 차이</th><th>응답 시간 최대 차이</th><th>판정</th></tr>\n");
+    for (n, c) in r.cases.iter().enumerate() {
+        let st = state(c);
+        let (tr, items): (&str, &[Item]) = match (&st, &c.outcome) {
+            (State::Match, CaseOutcome::Compared(i)) => ("<tr>", i),
+            (_, CaseOutcome::Compared(i)) => ("<tr class=\"fail\">", i),
+            (_, CaseOutcome::ExecFailed(_)) => ("<tr class=\"fail\">", &[]),
+        };
+        let (n_items, counts, lat) = if matches!(st, State::Failed) {
+            ("–".to_string(), "–".to_string(), "–".to_string())
+        } else {
+            (
+                items.len().to_string(),
+                count_diff_text(items),
+                latency_diff_text(items),
+            )
+        };
+        let counts_cell = if counts == "0" || counts == "–" {
+            format!("<td>{counts}</td>")
+        } else {
+            format!("<td class=\"bad\">{}</td>", esc(&counts))
+        };
+        let _ = writeln!(
+            h,
+            "    {tr}<td>{}. {}</td><td class=\"l\">{}</td><td>{n_items}</td>{counts_cell}<td>{}</td><td>{}</td></tr>",
+            n + 1,
+            esc(c.title),
+            esc(&c.condition),
+            esc(&lat),
+            chip(&st)
+        );
+    }
+    h.push_str("  </table>\n");
+
+    h.push_str("\n  <h3>시험별 상세</h3>\n");
+    h.push_str("  <p class=\"legend\">「허용 폭 대비」 막대 = 차이가 허용 폭에서 차지하는 비율(오른쪽 끝 세로선이 허용 폭). 건수 항목은 차이 0이어야 일치이므로 막대가 없다.</p>\n");
+    for (n, c) in r.cases.iter().enumerate() {
+        let st = state(c);
+        let mut extra = format!("· {}", esc(&c.condition));
+        if let Some(id) = &c.run_id {
+            let _ = write!(extra, " · run {}", esc(id));
+        }
+        if !matches!(st, State::Failed) {
+            let _ = write!(
+                extra,
+                " · 새 연결 요청 {}건",
+                grouped(c.new_conn_requests as f64, 0)
+            );
+        }
+        let _ = writeln!(
+            h,
+            "\n  <h4 style=\"margin:16px 0 6px\">{}. {} {} <span class=\"meta\" style=\"font-weight:400\">{extra}</span></h4>",
+            n + 1,
+            esc(c.title),
+            chip(&st)
+        );
+        match &c.outcome {
+            CaseOutcome::ExecFailed(reason) => {
+                let _ = writeln!(
+                    h,
+                    "  <p class=\"bad\" style=\"margin:6px 0\">실행 실패 사유: {}</p>",
+                    esc(reason)
+                );
+            }
+            CaseOutcome::Compared(items) => {
+                h.push_str("  <table>\n    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style=\"width:150px\">허용 폭 대비</th><th>판정</th></tr>\n");
+                for i in items {
+                    let _ = writeln!(h, "    {}", item_row(i));
+                }
+                h.push_str("  </table>\n");
+            }
+        }
+    }
+
+    h.push_str("\n  <h3>측정 정의</h3>\n  <dl class=\"kv\">\n");
+    let mut defs: Vec<(&str, String)> = vec![
+        ("정답 서버의 응답 시간", "요청을 끝까지 읽은 시각부터 응답 헤더를 내보내기 직전 시각까지. 설정한 지연 값이 아니라 실제로 걸린 시간이다. 요청마다 기록하고 백분위는 전체 기록을 정렬한 뒤 순위(올림한 q × 건수 번째)로 구하며, 평균은 합 ÷ 건수이다.".to_string()),
+        ("Handicap의 응답 시간", "요청을 보내기 시작한 시각부터 응답 헤더를 받은 시각까지. 본문을 받는 시간은 포함하지 않는다.".to_string()),
+        ("본문 시간", "정답 서버는 응답 헤더를 내보낸 시각부터 본문 마지막 조각을 내보내기 직전 시각까지를 기록한다. Handicap은 리포트 스텝의 본문 구간 값을 쓴다.".to_string()),
+        ("차이", "Handicap 값 − 정답 서버 값. 요청과 응답이 오가는 시간만큼 Handicap 값이 항상 조금 크다. 아래쪽 한계는 −(정답 값 × 0.1% + 1µs)이다.".to_string()),
+        ("새 연결 요청", "새 연결로 나간 요청의 Handicap 값에는 연결을 맺는 시간이 들어가고 정답 서버는 그 시간을 볼 수 없다. 그래서 최대값의 위쪽은 판정하지 않으며, 백분위는 새 연결 요청이 그 순위에 몰릴 수 있을 때 위쪽을 판정하지 않는다. 아래쪽은 언제나 판정한다.".to_string()),
+        ("처리량", "정답 서버는 요청 수 ÷ (마지막 요청을 읽은 시각 − 첫 요청을 읽은 시각)을 쓰고, Handicap은 리포트의 초당 요청 수(run 시작부터 종료까지의 시간 기준)를 쓴다. 두 값의 분모 정의가 다르다.".to_string()),
+        ("합계 항등식", "「상태 코드 합계 = 요청 수」와 「초별 합계 = 요청 수」 두 행은 정답 서버와의 비교가 아니라 Handicap이 낸 값끼리 맞대는 검사이다. 이 두 행의 「정답 서버」 칸에는 Handicap의 요청 수를 적고 「Handicap 요청 수」 표시를 붙였다.".to_string()),
+        ("허용 폭의 근거", "허용 폭 상수는 운영체제별 표로 두며, 값마다 측정 방법과 횟수·결과를 저장소의 docs/dev/measurement-verification.md에 적었다.".to_string()),
+    ];
+    if !r.tolerances_measured_here {
+        defs.push((
+            "이 운영체제의 허용 폭",
+            "이 운영체제에서는 허용 폭의 근거 실측이 없어 macOS에서 잰 값을 썼다.".to_string(),
+        ));
+    }
+    for (k, v) in &defs {
+        let _ = writeln!(h, "    <dt>{}</dt><dd>{}</dd>", esc(k), esc(v));
+    }
+    h.push_str("  </dl>\n");
+
+    h.push_str("\n  <h3>결과 해석의 범위와 한계</h3>\n  <ul class=\"plain\">\n");
+    let limits = [
+        "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)을 허용 폭 이내로 잰다.",
+        "이 결과만으로 판단할 수 없는 것: 응답 시간 정의를 고르는 설정과 본문을 다 받을 때까지의 시간 집계, 여러 스텝·반복·분기·parallel이 있는 시나리오의 집계, 부하기 여러 대의 합산, 초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차, 리다이렉트를 따라가는 요청의 건수 정의.",
+        "새 연결 요청에는 연결을 맺는 시간이 들어가 최대값의 위쪽은 판정하지 않는다.",
+        "정답 서버와 부하기가 같은 PC에 있으면 서로 CPU를 나누어 쓴다. 부하기가 정답 서버와 다른 PC에 있는 구성은 이 검사의 범위 밖이다.",
+    ];
+    for l in limits {
+        let _ = writeln!(h, "    <li>{}</li>", esc(l));
+    }
+    h.push_str("  </ul>\n</div>\n</body>\n</html>\n");
+    h
+}
+
+fn unit_name(u: Unit) -> &'static str {
+    match u {
+        Unit::Count => "count",
+        Unit::Micros => "micros",
+        Unit::Millis => "millis",
+        Unit::PerSec => "per_sec",
+    }
+}
+
+fn verdict_word(v: Verdict) -> &'static str {
+    match v {
+        Verdict::Match => "일치",
+        Verdict::Mismatch => "불일치",
+    }
+}
+
+fn case_json(c: &CaseResult) -> Value {
+    let mut v = json!({
+        "id": c.id,
+        "title": c.title,
+        "condition": c.condition,
+        "endings": {
+            "responded": c.endings[0],
+            "closed_before_response": c.endings[1],
+            "closed_during_body": c.endings[2],
+            "out_of_protocol": c.endings[3],
+        },
+        "new_conn_requests": c.new_conn_requests,
+    });
+    let obj = v.as_object_mut().expect("object");
+    if let Some(id) = &c.run_id {
+        obj.insert("run_id".to_string(), json!(id));
+    }
+    match &c.outcome {
+        CaseOutcome::ExecFailed(reason) => {
+            obj.insert("verdict".to_string(), json!("실행 실패"));
+            obj.insert("reason".to_string(), json!(reason));
+            obj.insert("items".to_string(), json!([]));
+        }
+        CaseOutcome::Compared(items) => {
+            let all_match = items.iter().all(|i| i.verdict == Verdict::Match);
+            obj.insert(
+                "verdict".to_string(),
+                json!(if all_match { "일치" } else { "불일치" }),
+            );
+            // 값이 없는 칸(NaN)은 json!이 null로 적는다.
+            let rows: Vec<Value> = items
+                .iter()
+                .map(|i| {
+                    json!({
+                        "label": i.label,
+                        "unit": unit_name(i.unit),
+                        "truth": i.truth,
+                        "measured": i.measured,
+                        "lower": i.lower,
+                        "upper": i.upper,
+                        "verdict": verdict_word(i.verdict),
+                        "note": i.note,
+                    })
+                })
+                .collect();
+            obj.insert("items".to_string(), Value::Array(rows));
+        }
+    }
+    v
+}
+
+pub fn raw_json(r: &SuiteResult) -> Value {
+    json!({
+        "version": r.version,
+        "started_utc": r.started_utc,
+        "os": r.os,
+        "cores": r.cores,
+        "elapsed_secs": r.elapsed_secs,
+        "tolerances_measured_here": r.tolerances_measured_here,
+        "cases": r.cases.iter().map(case_json).collect::<Vec<_>>(),
+    })
+}
+
+fn ending_name(e: Ending) -> &'static str {
+    match e {
+        Ending::Responded => "responded",
+        Ending::ClosedBeforeResponse => "closed_before_response",
+        Ending::ClosedDuringBody => "closed_during_body",
+        Ending::OutOfProtocol => "out_of_protocol",
+    }
+}
+
+pub fn requests_csv(log: &CaseLog) -> String {
+    let mut out = String::from("seq,first_on_conn,head_us,body_us,status,body_bytes,ending\n");
+    let opt = |v: Option<u64>| v.map_or(String::new(), |x| x.to_string());
+    for r in &log.records {
+        let _ = writeln!(
+            out,
+            "{},{},{},{},{},{},{}",
+            r.seq,
+            r.first_on_conn,
+            opt(r.head_us()),
+            opt(r.body_us()),
+            r.status,
+            r.body_bytes,
+            ending_name(r.ending)
+        );
+    }
+    out
+}
