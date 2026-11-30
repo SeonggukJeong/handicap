@@ -47,6 +47,130 @@ pub fn rest_error_text(e: reqwest::Error) -> String {
     e.without_url().to_string()
 }
 
+/// 대상이 돌려주는 응답 본문의 상한(바이트, 압축을 푼 뒤).
+pub const MAX_BODY: usize = 16 * 1024 * 1024;
+const TOO_LARGE: &str = "응답이 너무 큼";
+const ECHO_MAX: usize = 2_048;
+const BAD_ID: &str = "대상이 돌려준 id가 올바르지 않음";
+const BAD_VERSION: &str = "버전 글자를 읽지 못함";
+
+/// 응답 본문을 조각으로 읽되 `MAX_BODY`를 넘으면 멈춘다.
+async fn read_body(mut resp: reqwest::Response) -> Result<Vec<u8>, String> {
+    if resp.content_length().is_some_and(|n| n > MAX_BODY as u64) {
+        return Err(TOO_LARGE.to_string());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(rest_error_text)? {
+        if body.len() + chunk.len() > MAX_BODY {
+            return Err(TOO_LARGE.to_string());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn read_json(resp: reqwest::Response) -> Result<Value, String> {
+    let body = read_body(resp).await?;
+    serde_json::from_slice(&body).map_err(|e| format!("JSON을 읽지 못함: {e}"))
+}
+
+/// 표준 오류에 되풀이할 응답 본문. 2,048바이트(글자 경계)에서 자르고 `\n`·`\t`가 아닌 제어 문자는 바꾼다.
+pub fn echo_text(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let mut end = text.len().min(ECHO_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out: String = text[..end]
+        .chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if end < text.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// 버전 글자: 전체가 `[0-9A-Za-z.+-]` 1–64자이고 앞부분이 `major.minor.patch`.
+fn checked_version(s: &str) -> Option<(u64, u64, u64)> {
+    let charset_ok = (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'));
+    if !charset_ok {
+        return None;
+    }
+    parse_version(s)
+}
+
+/// 26자 Crockford base32(대소문자 무관, `I`·`L`·`O`·`U` 없음).
+fn valid_id(s: &str) -> bool {
+    s.len() == 26
+        && s.bytes().all(|b| {
+            let u = b.to_ascii_uppercase();
+            u.is_ascii_digit()
+                || (u.is_ascii_uppercase() && !matches!(u, b'I' | b'L' | b'O' | b'U'))
+        })
+}
+
+/// 붙을 주소 검사. 사용자 정보가 든 주소는 늘 거부하고, 루프백이 아닌 호스트는
+/// `allow_remote`일 때만 받는다. 오류 글에 주소를 되풀이하지 않는다.
+pub fn check_controller_url(url: &str, allow_remote: bool) -> Result<(), String> {
+    let parsed =
+        reqwest::Url::parse(url).map_err(|_| "--controller 주소를 읽지 못함".to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("--controller 주소에 사용자 정보(user:pass@)가 있어 거부함".to_string());
+    }
+    let host = parsed.host_str().unwrap_or("");
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = match bare.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host.eq_ignore_ascii_case("localhost"),
+    };
+    if loopback || allow_remote {
+        Ok(())
+    } else {
+        Err("--controller 주소가 이 PC(127.0.0.0/8, ::1, localhost)가 아니어서 거부함. 정답 서버는 이 PC의 127.0.0.1에만 붙으므로 대상의 부하기도 이 PC에 있어야 한다. 그래도 붙으려면 --allow-remote-controller를 준다.".to_string())
+    }
+}
+
+/// 붙기 방식의 안전 검사를 끄는 선택.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct AttachOptions {
+    /// 루프백이 아닌 `--controller` 주소를 받는다.
+    pub allow_remote: bool,
+    /// 풀 모드 Handicap에도 붙는다.
+    pub allow_pool: bool,
+}
+
+const POOL_REFUSED: &str = "대상 Handicap이 풀 모드여서 거부함. 풀 모드의 run은 다른 PC의 부하기에 맡겨질 수 있고, 그 부하기는 이 PC의 정답 서버에 닿지 못한다. 그래도 붙으려면 --allow-pool을 준다.";
+
+/// `GET /api/pool/workers`의 `pool_mode`. 이 길이 없으면(404) 풀 모드가 아니다.
+async fn read_pool_mode(base: &str) -> Result<bool, String> {
+    let resp = client()
+        .get(format!("{base}/api/pool/workers"))
+        .send()
+        .await
+        .map_err(rest_error_text)?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    read_json(resp)
+        .await?
+        .get("pool_mode")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "응답에 pool_mode가 없음".to_string())
+}
+
 pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     let core = s.split(['-', '+']).next()?;
     let mut parts = core.split('.');
@@ -59,11 +183,16 @@ pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-fn client() -> reqwest::Client {
+fn client_with_timeout(timeout: Duration) -> reqwest::Client {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("reqwest client")
+}
+
+fn client() -> reqwest::Client {
+    client_with_timeout(Duration::from_secs(30))
 }
 
 async fn get_json(c: &reqwest::Client, url: &str) -> Result<Value, String> {
@@ -72,7 +201,7 @@ async fn get_json(c: &reqwest::Client, url: &str) -> Result<Value, String> {
     if !status.is_success() {
         return Err(format!("HTTP {}", status.as_u16()));
     }
-    resp.json::<Value>().await.map_err(rest_error_text)
+    read_json(resp).await
 }
 
 async fn post_json(c: &reqwest::Client, url: &str, body: &Value) -> Result<Value, String> {
@@ -84,11 +213,11 @@ async fn post_json(c: &reqwest::Client, url: &str, body: &Value) -> Result<Value
         .map_err(rest_error_text)?;
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        eprintln!("POST 응답 HTTP {}: {body}", status.as_u16());
+        let body = read_body(resp).await.unwrap_or_default();
+        eprintln!("POST 응답 HTTP {}: {}", status.as_u16(), echo_text(&body));
         return Err(format!("HTTP {}", status.as_u16()));
     }
-    resp.json::<Value>().await.map_err(rest_error_text)
+    read_json(resp).await
 }
 
 async fn read_version(base: &str) -> anyhow::Result<String> {
@@ -100,8 +229,7 @@ async fn read_version(base: &str) -> anyhow::Result<String> {
         .and_then(Value::as_str)
         .ok_or_else(|| anyhow!("버전 응답에 version이 없음"))?
         .to_string();
-    let parsed =
-        parse_version(&version).ok_or_else(|| anyhow!("알 수 없는 버전 글자: {version}"))?;
+    let parsed = checked_version(&version).ok_or_else(|| anyhow!(BAD_VERSION))?;
     if parsed < MIN_VERSION {
         return Err(anyhow!(
             "Handicap {version}은 지원하지 않음 (최소 {}.{}.{})",
@@ -186,10 +314,7 @@ impl Target {
         self.child = Some(child);
         self.base = format!("http://127.0.0.1:{rest_port}");
 
-        let c = reqwest::Client::builder()
-            .timeout(Duration::from_secs(1))
-            .build()
-            .expect("reqwest client");
+        let c = client_with_timeout(Duration::from_secs(1));
         let deadline = Instant::now() + HEALTH_LIMIT;
         loop {
             if let Ok(r) = c.get(format!("{}/api/health", self.base)).send().await
@@ -215,9 +340,22 @@ impl Target {
         }
     }
 
+    /// 안전 검사를 모두 켠 채 붙는다.
     pub async fn attach(base_url: &str) -> anyhow::Result<Target> {
+        Self::attach_with(base_url, AttachOptions::default()).await
+    }
+
+    /// 주소 검사 → 버전 확인 → 풀 모드 확인. 주소 검사는 어떤 연결보다 먼저다.
+    pub async fn attach_with(base_url: &str, opts: AttachOptions) -> anyhow::Result<Target> {
+        check_controller_url(base_url, opts.allow_remote).map_err(|e| anyhow!(e))?;
         let base = base_url.trim_end_matches('/').to_string();
         let version = read_version(&base).await?;
+        let pool = read_pool_mode(&base)
+            .await
+            .map_err(|e| anyhow!("풀 모드 여부를 읽지 못함: {e}"))?;
+        if pool && !opts.allow_pool {
+            return Err(anyhow!(POOL_REFUSED));
+        }
         Ok(Target {
             base,
             version,
@@ -355,6 +493,9 @@ async fn execute(
         .get("id")
         .and_then(Value::as_str)
         .ok_or_else(|| fail(None, "시나리오 응답에 id가 없음".to_string()))?;
+    if !valid_id(scenario_id) {
+        return Err(fail(None, BAD_ID.to_string()));
+    }
     let run = post_json(
         c,
         &format!("{}/api/runs", target.base),
@@ -367,6 +508,14 @@ async fn execute(
         .and_then(Value::as_str)
         .ok_or_else(|| fail(None, "run 응답에 id가 없음".to_string()))?
         .to_string();
+    if !valid_id(&run_id) {
+        // run은 만들어졌지만 그 id로는 멈출 수 없으므로 돌고 있는 것으로 본다.
+        return Err(Failure {
+            run_id: None,
+            reason: BAD_ID.to_string(),
+            still_running: true,
+        });
+    }
 
     let limit = bounds
         .run_limit

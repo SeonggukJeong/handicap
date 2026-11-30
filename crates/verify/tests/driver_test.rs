@@ -5,8 +5,8 @@ use std::time::Duration;
 use handicap_verify::cases::Suite;
 use handicap_verify::compare::CaseOutcome;
 use handicap_verify::driver::{
-    Bounds, HALTED_REASON, Target, WaitOutcome, parse_version, rest_error_text, run_suite_with,
-    stop_run, wait_run,
+    AttachOptions, Bounds, HALTED_REASON, MAX_BODY, Target, WaitOutcome, check_controller_url,
+    echo_text, parse_version, rest_error_text, run_suite_with, stop_run, wait_run,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -51,7 +51,7 @@ async fn version_floor_rejects_old() {
 
 #[tokio::test]
 async fn attach_accepts_current_version() {
-    let base = json_server(r#"{"version":"0.17.0"}"#).await;
+    let base = json_server(r#"{"version":"0.17.0","pool_mode":false}"#).await;
     let t = Target::attach(&base).await.unwrap();
     assert!(t.attached);
     assert_eq!(t.version, "0.17.0");
@@ -146,11 +146,51 @@ struct RunStub {
     abort_seen: Arc<AtomicBool>,
     scenario_posts: Arc<AtomicUsize>,
     run_posts: Arc<AtomicUsize>,
+    gets: Arc<AtomicUsize>,
+}
+
+const SCENARIO_ID: &str = "01HX0000000000000000000002";
+const RUN_ID: &str = "01HX0000000000000000000003";
+
+#[derive(Clone, Copy)]
+enum PoolReply {
+    Mode(bool),
+    NotFound,
+}
+
+#[derive(Clone, Copy)]
+struct StubCfg {
+    fail_gets: usize,
+    normal: &'static str,
+    abort_works: bool,
+    scenario_id: &'static str,
+    run_id: &'static str,
+    pool: PoolReply,
+}
+
+fn cfg(fail_gets: usize, normal: &'static str, abort_works: bool) -> StubCfg {
+    StubCfg {
+        fail_gets,
+        normal,
+        abort_works,
+        scenario_id: SCENARIO_ID,
+        run_id: RUN_ID,
+        pool: PoolReply::Mode(false),
+    }
+}
+
+async fn reply_status(s: &mut tokio::net::TcpStream, code: u16) {
+    let resp = format!("HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = s.write_all(resp.as_bytes()).await;
 }
 
 /// 상태 조회가 앞의 `fail_gets`번은 연결을 끊고, 그 뒤로는 `normal`을 답한다.
 /// 중단 요청이 오면 `abort_works`일 때만 이후 `aborted`를 답한다.
 async fn run_stub(fail_gets: usize, normal: &'static str, abort_works: bool) -> RunStub {
+    run_stub_with(cfg(fail_gets, normal, abort_works)).await
+}
+
+async fn run_stub_with(c: StubCfg) -> RunStub {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let abort_seen = Arc::new(AtomicBool::new(false));
@@ -178,20 +218,27 @@ async fn run_stub(fail_gets: usize, normal: &'static str, abort_works: bool) -> 
                     reply(&mut s, "").await;
                 } else if line.starts_with("POST /api/scenarios") {
                     sp.fetch_add(1, Ordering::SeqCst);
-                    reply(&mut s, r#"{"id":"S"}"#).await;
+                    reply(&mut s, &format!(r#"{{"id":"{}"}}"#, c.scenario_id)).await;
                 } else if line.starts_with("POST /api/runs") {
                     rp.fetch_add(1, Ordering::SeqCst);
-                    reply(&mut s, r#"{"id":"R"}"#).await;
+                    reply(&mut s, &format!(r#"{{"id":"{}"}}"#, c.run_id)).await;
                 } else if line.starts_with("GET /api/version") {
                     reply(&mut s, r#"{"version":"0.17.0"}"#).await;
+                } else if line.starts_with("GET /api/pool/workers") {
+                    match c.pool {
+                        PoolReply::Mode(m) => {
+                            reply(&mut s, &format!(r#"{{"pool_mode":{m},"workers":[]}}"#)).await
+                        }
+                        PoolReply::NotFound => reply_status(&mut s, 404).await,
+                    }
                 } else if line.starts_with("GET /api/runs/") {
-                    if g.fetch_add(1, Ordering::SeqCst) < fail_gets {
+                    if g.fetch_add(1, Ordering::SeqCst) < c.fail_gets {
                         return;
                     }
-                    let status = if abort_works && a.load(Ordering::SeqCst) {
+                    let status = if c.abort_works && a.load(Ordering::SeqCst) {
                         "aborted"
                     } else {
-                        normal
+                        c.normal
                     };
                     reply(&mut s, &format!(r#"{{"status":"{status}"}}"#)).await;
                 }
@@ -203,6 +250,7 @@ async fn run_stub(fail_gets: usize, normal: &'static str, abort_works: bool) -> 
         abort_seen,
         scenario_posts,
         run_posts,
+        gets,
     }
 }
 
@@ -293,4 +341,350 @@ async fn confirmed_stop_continues_with_next_case() {
         "첫 시험 결과가 다름"
     );
     assert_eq!(stub.run_posts.load(Ordering::SeqCst), 3);
+}
+
+// ---- 붙기 방식의 안전 검사 ----
+
+#[test]
+fn controller_url_host_must_be_loopback() {
+    for ok in [
+        "http://127.0.0.1:8080",
+        "http://127.5.6.7:1/",
+        "http://[::1]:8080",
+        "http://localhost:8080",
+        "http://LOCALHOST:8080",
+    ] {
+        assert!(check_controller_url(ok, false).is_ok(), "{ok}");
+    }
+    for bad in [
+        "http://192.0.2.1:1",
+        "http://0.0.0.0:8080",
+        "http://[::]:8080",
+        "http://example.invalid:8080",
+        "http://localhost.example.invalid:8080",
+    ] {
+        let e = check_controller_url(bad, false).expect_err(bad);
+        assert!(e.contains("--allow-remote-controller"), "{bad}: {e}");
+        assert!(check_controller_url(bad, true).is_ok(), "{bad}");
+    }
+    assert!(check_controller_url("이건 주소가 아님", true).is_err());
+}
+
+#[test]
+fn controller_url_with_userinfo_is_refused_and_not_echoed() {
+    for url in [
+        "http://user:secret-pw@127.0.0.1:8080",
+        "http://secret-user@127.0.0.1:8080",
+        "http://user:secret-pw@192.0.2.1:1",
+    ] {
+        for allow in [false, true] {
+            let e = check_controller_url(url, allow).expect_err(url);
+            assert!(!e.contains("secret"), "{e}");
+            assert!(!e.contains("127.0.0.1"), "{e}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn non_loopback_attach_is_refused_before_connecting() {
+    let started = std::time::Instant::now();
+    let r = tokio::time::timeout(
+        Duration::from_secs(1),
+        Target::attach_with("http://192.0.2.1:1", AttachOptions::default()),
+    )
+    .await
+    .expect("1초 안에 거부해야 함");
+    let e = r.err().expect("Err여야 함").to_string();
+    assert!(e.contains("--allow-remote-controller"), "{e}");
+    assert!(
+        started.elapsed() < Duration::from_millis(200),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn userinfo_attach_is_refused() {
+    let stub = run_stub(0, "completed", true).await;
+    let url = stub.base.replace("http://", "http://user:secret-pw@");
+    let e = Target::attach_with(&url, AttachOptions::default())
+        .await
+        .err()
+        .expect("Err여야 함")
+        .to_string();
+    assert!(!e.contains("secret"), "{e}");
+    assert_eq!(stub.gets.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn pool_mode_target_is_refused() {
+    let stub = run_stub_with(StubCfg {
+        pool: PoolReply::Mode(true),
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let e = Target::attach_with(&stub.base, AttachOptions::default())
+        .await
+        .err()
+        .expect("Err여야 함")
+        .to_string();
+    assert!(e.contains("풀 모드"), "{e}");
+    assert!(e.contains("--allow-pool"), "{e}");
+    assert_eq!(stub.scenario_posts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn pool_mode_target_is_accepted_with_flag() {
+    let stub = run_stub_with(StubCfg {
+        pool: PoolReply::Mode(true),
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let t = Target::attach_with(
+        &stub.base,
+        AttachOptions {
+            allow_remote: false,
+            allow_pool: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(t.attached);
+}
+
+#[tokio::test]
+async fn missing_pool_endpoint_is_not_pool_mode() {
+    let stub = run_stub_with(StubCfg {
+        pool: PoolReply::NotFound,
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let t = Target::attach_with(&stub.base, AttachOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(t.version, "0.17.0");
+}
+
+#[tokio::test]
+async fn pool_endpoint_error_is_refused() {
+    let base = json_server(r#"{"version":"0.17.0"}"#).await;
+    let e = Target::attach(&base)
+        .await
+        .err()
+        .expect("Err여야 함")
+        .to_string();
+    assert!(e.contains("pool_mode"), "{e}");
+}
+
+// ---- 응답 크기 상한 ----
+
+/// 머리 뒤에 상한보다 큰 본문을 Content-Length 없이 흘려 보낸다.
+async fn huge_body_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let _ = read_request(&mut s).await;
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+                if s.write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+                let chunk = vec![b' '; 1 << 20];
+                for _ in 0..(MAX_BODY / chunk.len() + 4) {
+                    if s.write_all(&chunk).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = s.write_all(b"{}").await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn oversized_body_is_refused() {
+    assert_eq!(MAX_BODY, 16 * 1024 * 1024);
+    let base = huge_body_server().await;
+    let e = Target::attach(&base)
+        .await
+        .err()
+        .expect("Err여야 함")
+        .to_string();
+    assert!(e.contains("응답이 너무 큼"), "{e}");
+}
+
+#[test]
+fn echo_text_truncates_and_strips_controls() {
+    let long = "a".repeat(3_000);
+    let out = echo_text(long.as_bytes());
+    assert!(out.len() <= 2_048 + "…".len(), "{}", out.len());
+    assert!(out.starts_with(&"a".repeat(2_048)));
+    // 경계가 글자 중간이면 그 글자 앞에서 자른다.
+    let edge = format!("{}가나", "a".repeat(2_047));
+    let out = echo_text(edge.as_bytes());
+    assert!(out.starts_with(&"a".repeat(2_047)));
+    assert!(!out.contains('가'), "{out}");
+    let out = echo_text("x\u{1b}[31my\r\n\tz\u{7}".as_bytes());
+    assert!(!out.contains('\u{1b}'), "{out:?}");
+    assert!(!out.contains('\r'), "{out:?}");
+    assert!(!out.contains('\u{7}'), "{out:?}");
+    assert!(out.contains("\n\tz"), "{out:?}");
+    assert_eq!(echo_text(b"short"), "short");
+}
+
+// ---- 리다이렉트 ----
+
+#[tokio::test]
+async fn redirects_are_not_followed() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let second = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    return;
+                };
+                h.fetch_add(1, Ordering::SeqCst);
+                let _ = read_request(&mut s).await;
+                reply(&mut s, r#"{"version":"0.17.0","pool_mode":false}"#).await;
+            }
+        });
+        format!("http://{addr}")
+    };
+    let first = {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else {
+                    return;
+                };
+                let to = second.clone();
+                tokio::spawn(async move {
+                    let _ = read_request(&mut s).await;
+                    let resp = format!(
+                        "HTTP/1.1 307 X\r\nLocation: {to}/api/version\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    };
+    let e = Target::attach(&first)
+        .await
+        .err()
+        .expect("Err여야 함")
+        .to_string();
+    assert!(e.contains("HTTP 307"), "{e}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+// ---- 대상이 돌려준 글자 ----
+
+#[tokio::test]
+async fn bad_version_text_is_refused() {
+    for body in [
+        r#"{"version":"0.17.0\u001b[31m"}"#,
+        r#"{"version":"<b>0.17.0</b>"}"#,
+        r#"{"version":"0.17.0 rc"}"#,
+        r#"{"version":""}"#,
+        r#"{"version":"abc"}"#,
+    ] {
+        let base = json_server(body).await;
+        let e = Target::attach(&base).await.err().expect(body).to_string();
+        assert!(e.contains("버전 글자를 읽지 못함"), "{body}: {e}");
+        assert!(!e.contains('\u{1b}') && !e.contains("<b>"), "{e}");
+    }
+    let long = format!(r#"{{"version":"0.17.0+{}"}}"#, "a".repeat(58));
+    let base = json_server(Box::leak(long.into_boxed_str())).await;
+    let e = Target::attach(&base).await.err().expect("65자").to_string();
+    assert!(e.contains("버전 글자를 읽지 못함"), "{e}");
+    let ok = format!(
+        r#"{{"version":"0.17.0+{}","pool_mode":false}}"#,
+        "a".repeat(57)
+    );
+    let base = json_server(Box::leak(ok.into_boxed_str())).await;
+    assert!(Target::attach(&base).await.is_ok(), "64자는 받아야 함");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_scenario_id_requests_nothing_with_it() {
+    let stub = run_stub_with(StubCfg {
+        scenario_id: "../../api/x",
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let r = run_suite_with(&target, Suite::Short, false, &Bounds::default())
+        .await
+        .unwrap();
+    for c in &r.cases {
+        assert!(
+            matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == "대상이 돌려준 id가 올바르지 않음"),
+            "{}",
+            c.id
+        );
+    }
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_run_id_requests_nothing_with_it() {
+    for bad in [
+        "01HX000000000000000000000I",
+        "01HX00000000000000000000",
+        "01HX0000000000000000000003/abort",
+    ] {
+        let stub = run_stub_with(StubCfg {
+            run_id: bad,
+            ..cfg(0, "completed", true)
+        })
+        .await;
+        let target = Target::attach(&stub.base).await.unwrap();
+        let r = run_suite_with(&target, Suite::Short, false, &Bounds::default())
+            .await
+            .unwrap();
+        assert!(
+            matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "대상이 돌려준 id가 올바르지 않음"),
+            "{bad}"
+        );
+        assert!(r.cases[0].run_id.is_none(), "{bad}");
+        for c in &r.cases[1..] {
+            assert!(
+                matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == HALTED_REASON),
+                "{bad}: {}",
+                c.id
+            );
+        }
+        assert_eq!(stub.run_posts.load(Ordering::SeqCst), 1, "{bad}");
+        assert_eq!(stub.gets.load(Ordering::SeqCst), 0, "{bad}");
+        assert!(!stub.abort_seen.load(Ordering::SeqCst), "{bad}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lowercase_ulid_is_accepted() {
+    let stub = run_stub_with(StubCfg {
+        run_id: "01hx0000000000000000000003",
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let r = run_suite_with(&target, Suite::Short, false, &Bounds::default())
+        .await
+        .unwrap();
+    assert!(
+        !matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "대상이 돌려준 id가 올바르지 않음"),
+        "소문자 ULID를 거부함"
+    );
+    assert!(stub.gets.load(Ordering::SeqCst) > 0);
 }

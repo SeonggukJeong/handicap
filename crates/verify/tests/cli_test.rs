@@ -1,0 +1,117 @@
+//! 실제 바이너리의 종료 코드.
+
+use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_handicap-verify"))
+}
+
+fn out_dir(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("handicap-verify-cli-{name}-{}", std::process::id()))
+}
+
+async fn run(mut cmd: Command) -> Output {
+    tokio::task::spawn_blocking(move || cmd.output().expect("바이너리 실행"))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn help_exits_0() {
+    let mut cmd = bin();
+    cmd.arg("--help");
+    let out = run(cmd).await;
+    assert_eq!(out.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("--allow-remote-controller"), "{text}");
+    assert!(text.contains("--allow-pool"), "{text}");
+}
+
+#[tokio::test]
+async fn attach_unreachable_exits_2() {
+    let dir = out_dir("unreachable");
+    let mut cmd = bin();
+    cmd.args(["--controller", "http://127.0.0.1:9", "--out"])
+        .arg(&dir);
+    let out = run(cmd).await;
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
+async fn non_loopback_controller_exits_2() {
+    let dir = out_dir("remote");
+    let started = Instant::now();
+    let mut cmd = bin();
+    cmd.args(["--controller", "http://192.0.2.1:1", "--out"])
+        .arg(&dir);
+    let out = run(cmd).await;
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--allow-remote-controller"), "{err}");
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
+async fn userinfo_controller_exits_2_without_echo() {
+    let mut cmd = bin();
+    cmd.args(["--controller", "http://user:secret-pw@127.0.0.1:9"]);
+    let out = run(cmd).await;
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!all.contains("secret"), "{all}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn version_floor_exits_2() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let posts = Arc::new(AtomicUsize::new(0));
+    let p = posts.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            let p = p.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                if buf[..n].starts_with(b"POST") {
+                    p.fetch_add(1, Ordering::SeqCst);
+                }
+                let body = r#"{"version":"0.16.3","pool_mode":false}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let dir = out_dir("floor");
+    let mut cmd = bin();
+    cmd.args(["--controller", &format!("http://{addr}"), "--out"])
+        .arg(&dir);
+    let out = run(cmd).await;
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("0.17.0"), "{err}");
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+    assert!(!dir.exists());
+}

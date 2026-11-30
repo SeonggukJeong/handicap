@@ -4,7 +4,9 @@ use std::process::ExitCode;
 use clap::{Parser, ValueEnum};
 use handicap_verify::cases::{Suite, suite};
 use handicap_verify::compare::{CaseOutcome, Verdict};
-use handicap_verify::driver::{SuiteResult, Target, run_suite};
+use handicap_verify::driver::{
+    AttachOptions, SuiteResult, Target, check_controller_url, run_suite,
+};
 use handicap_verify::report::{raw_json, render_html, requests_csv};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -23,9 +25,15 @@ struct Args {
     /// 워커 실행 파일의 절대 경로(띄우기 방식).
     #[arg(long, requires = "spawn")]
     worker_bin: Option<PathBuf>,
-    /// 이미 돌고 있는 Handicap의 REST 주소(붙기 방식).
+    /// 이미 돌고 있는 Handicap의 REST 주소(붙기 방식). 이 PC(루프백) 주소만 받는다.
     #[arg(long)]
     controller: Option<String>,
+    /// 루프백이 아닌 --controller 주소도 받는다. run이 다른 PC의 부하기에서 돌 수 있다.
+    #[arg(long, requires = "controller")]
+    allow_remote_controller: bool,
+    /// 풀 모드 Handicap에도 붙는다. run이 다른 PC의 부하기에 맡겨질 수 있다.
+    #[arg(long, requires = "controller")]
+    allow_pool: bool,
     /// 시험 묶음.
     #[arg(long, value_enum, default_value = "full")]
     suite: SuiteArg,
@@ -73,9 +81,27 @@ async fn main() -> ExitCode {
     let target = match (&args.spawn, &args.worker_bin, &args.controller) {
         (Some(controller), Some(worker), None) => Target::spawn(controller, worker).await,
         (None, None, Some(base)) => {
+            if let Err(e) = check_controller_url(base, args.allow_remote_controller) {
+                eprintln!("{e}");
+                return ExitCode::from(USAGE_EXIT);
+            }
+            if args.allow_remote_controller {
+                eprintln!(
+                    "--allow-remote-controller: 이 PC가 아닌 Handicap에도 붙는다. run이 다른 PC의 부하기에서 돌 수 있고, 그 run의 결과는 이 검사의 범위 밖이다."
+                );
+            }
+            if args.allow_pool {
+                eprintln!(
+                    "--allow-pool: 풀 모드 Handicap에도 붙는다. run이 다른 PC의 부하기에 맡겨질 수 있고, 그 run의 결과는 이 검사의 범위 밖이다."
+                );
+            }
             let n = suite(kind).len();
             eprintln!("붙을 대상: {base} — 시나리오 {n}개와 run {n}개를 만든다(지우지 않는다).");
-            Target::attach(base).await
+            let opts = AttachOptions {
+                allow_remote: args.allow_remote_controller,
+                allow_pool: args.allow_pool,
+            };
+            Target::attach_with(base, opts).await
         }
         _ => {
             eprintln!(
