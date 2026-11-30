@@ -26,6 +26,8 @@ Options:
   --port-shift N    add N to every port (defaults: responder 19997, base 18099/18098,
                     head 18199/18198)
   --skip-build      reuse binaries from the previous invocation as they are
+  --responder-args S  extra arguments appended to the responder command (shlex-split),
+                    e.g. "--body-bytes 1048576 --body-spread-ms 200"
   --allow-errors    do not treat `errors` or non-200 statuses as a problem (a failed run
                     or zero requests still is); for measuring the cost of failure paths
 
@@ -36,6 +38,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -76,6 +79,10 @@ def run(cmd, **kw):
 
 def out(cmd, cwd):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def responder_cmd(port, extra=""):
+    return [sys.executable, RESPONDER, str(port), "0"] + shlex.split(extra or "")
 
 
 def http(method, url, body=None):
@@ -210,6 +217,7 @@ def main():
     ap.add_argument("--work")
     ap.add_argument("--port-shift", type=int, default=0)
     ap.add_argument("--skip-build", action="store_true")
+    ap.add_argument("--responder-args", default="")
     ap.add_argument("--allow-errors", action="store_true")
     a = ap.parse_args()
     if sys.platform != "darwin":
@@ -254,7 +262,7 @@ def main():
 
     procs, dirty_runs = [], []
     try:
-        procs.append(subprocess.Popen([sys.executable, RESPONDER, str(ports["responder"]), "0"],
+        procs.append(subprocess.Popen(responder_cmd(ports["responder"], a.responder_args),
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         for s in sides.values():
             s.start(work)

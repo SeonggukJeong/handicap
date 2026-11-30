@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Latency-configurable 200 responder for handicap live verification (asyncio, HTTP/1.1).
 
-Usage: python3 responder.py [port] [delay_ms] [close]
+Usage: python3 responder.py [port] [delay_ms] [close] [--body-bytes N] [--body-spread-ms M]
   port      default 9999
   delay_ms  default 50  -- a non-zero delay makes report p50_ms > 0, so
             sizing / latency-phase / test-run-measure paths don't hit their
@@ -12,6 +12,11 @@ Usage: python3 responder.py [port] [delay_ms] [close]
             closes the connection after it (mode=close): one new TCP connection
             per request, for connection-timing / reuse-ratio checks
             (connections_opened == requests_total, reuse_ratio = 0).
+  --body-bytes N      answer with an N-byte body (`x` repeated, Content-Length: N)
+                      instead of `ok`. Default: the 2-byte `ok` body.
+  --body-spread-ms M  write that body in 4 pieces, sleeping M/4 ms before each, so
+                      the full body arrives M ms after the headers (the headers are
+                      flushed first; delay_ms still applies before them). Default 0.
 
 A one-connection-per-request responder collapses from about a thousand req/s
 (measured at 1440 req/s: 1.2% errors, p99 14.7 s) and looks like SUT
@@ -24,16 +29,26 @@ Content-Length: 2); request bodies (Content-Length) are read and discarded; a
 request with `Transfer-Encoding: chunked` is not parsed, so the connection is
 closed. Nothing is logged.
 """
+import argparse
 import asyncio
 import sys
 
-PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 9999
-DELAY_S = (int(sys.argv[2]) if len(sys.argv) > 2 else 50) / 1000.0
-CLOSE = len(sys.argv) > 3 and sys.argv[3] == "close"
+_ap = argparse.ArgumentParser(add_help=False)
+_ap.add_argument("--body-bytes", type=int, default=None)
+_ap.add_argument("--body-spread-ms", type=int, default=0)
+_opts, _pos = _ap.parse_known_args(sys.argv[1:])
 
-HEAD = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n"
+PORT = int(_pos[0]) if len(_pos) > 0 else 9999
+DELAY_S = (int(_pos[1]) if len(_pos) > 1 else 50) / 1000.0
+CLOSE = len(_pos) > 2 and _pos[2] == "close"
+BODY_BYTES = _opts.body_bytes
+SPREAD_S = _opts.body_spread_ms / 1000.0
+
+BODY = b"ok" if BODY_BYTES is None else b"x" * BODY_BYTES
+HEAD = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n" % len(BODY)
 RESP_HEAD = HEAD + (b"Connection: close\r\n" if CLOSE else b"") + b"\r\n"
-RESP = RESP_HEAD + b"ok"
+RESP = RESP_HEAD + BODY
+PIECE = (len(BODY) + 3) // 4
 
 
 async def handle(reader, writer):
@@ -56,7 +71,17 @@ async def handle(reader, writer):
                 await reader.readexactly(n)
             if DELAY_S:
                 await asyncio.sleep(DELAY_S)
-            writer.write(RESP_HEAD if is_head else RESP)
+            if is_head:
+                writer.write(RESP_HEAD)
+            elif SPREAD_S:
+                writer.write(RESP_HEAD)
+                await writer.drain()
+                for i in range(4):
+                    await asyncio.sleep(SPREAD_S / 4)
+                    writer.write(BODY[i * PIECE:(i + 1) * PIECE])
+                    await writer.drain()
+            else:
+                writer.write(RESP)
             await writer.drain()
             if CLOSE or b"connection: close" in head.lower():
                 break
@@ -69,7 +94,7 @@ async def handle(reader, writer):
 async def main():
     srv = await asyncio.start_server(handle, "127.0.0.1", PORT, backlog=4096)
     mode = "close" if CLOSE else "keepalive"
-    print(f"responder on 127.0.0.1:{PORT} delay={DELAY_S*1000:.0f}ms mode={mode}", flush=True)
+    print(f"responder on 127.0.0.1:{PORT} delay={DELAY_S*1000:.0f}ms mode={mode} body={len(BODY)}B spread={SPREAD_S*1000:.0f}ms", flush=True)
     async with srv:
         await srv.serve_forever()
 
