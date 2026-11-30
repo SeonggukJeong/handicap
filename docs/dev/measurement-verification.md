@@ -47,13 +47,13 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 
 조건과 버전:
 
-- 정답 서버는 `127.0.0.1`에만 붙으므로 대상 Handicap의 부하기(워커)가 같은 PC에서 돌아야 한다. 부하기가 다른 PC에 있는 Handicap(서버 역할 앱에 다른 PC의 부하기가 연결된 경우)은 정답 서버에 닿지 못하고, 각 시험이 「실행 실패: 부하기가 정답 서버에 닿지 않음」으로 끝난다(`crates/verify/src/compare.rs`의 그 문구). 그때는 부하기가 같은 PC에 있는 Handicap에 붙거나 띄우기 방식을 쓴다.
+- 정답 서버는 `127.0.0.1`에만 붙으므로 대상 Handicap의 부하기(워커)가 같은 PC에서 돌아야 한다. 「실행 실패: 부하기가 정답 서버에 닿지 않음」은 요청이 정답 서버에 하나도 닿지 않았을 때 나온다(`crates/verify/src/compare.rs` 319–320줄의 `log.records.is_empty()`). 부하의 일부만 닿으면(예: 이 PC의 부하기와 다른 PC의 부하기가 한 run을 나눠 맡는 경우) 건수 「불일치」가 나오고, 그 설정에서 건수 「불일치」는 Handicap 결함의 증거가 아니라 이 검사가 다루는 범위 밖의 설정이라는 뜻이다. 풀 run이 여러 부하기로 나뉘는지는 확인 못 함. 그러므로 부하기가 같은 PC에만 있는 Handicap에 붙거나 띄우기 방식을 쓴다.
 - 대상 Handicap이 0.17.0 미만이면 붙기를 거부하고 「Handicap <버전>은 지원하지 않음 (최소 0.17.0)」이라고 적는다(`crates/verify/src/driver.rs`의 `MIN_VERSION`).
 
 데스크톱 앱의 REST 주소 — 코드에서 확인한 사실만 적는다. 컨트롤러를 띄우는 역할은 둘이다.
 
 - 로컬 역할(기본): 컨트롤러를 앱 안에서 띄우며 `InProcessConfig::default()`를 쓴다. REST는 `127.0.0.1` 포트 0(운영체제가 빈 포트를 고름)이다(`desktop/src-tauri/src/role.rs`의 `Role::Local` 분기, `crates/controller/src/in_process.rs`의 `Default`). 워커는 앱 자신을 하위 프로세스로 띄우는 방식(`InProcessWorkerMode::Subprocess`)이라 부하기가 같은 PC에 있다.
-- 서버 역할: REST는 `127.0.0.1` 포트 0으로 묶고(`role.rs`의 `rest: SocketAddr::from(([127, 0, 0, 1], 0))`), 워커 연결 문(gRPC)만 `0.0.0.0`에 연다. 부하기는 풀 방식(`InProcessWorkerMode::Pool`)이다. 「이 PC 부하기」를 켠 경우에만 같은 PC의 부하기가 있고, 다른 PC의 부하기가 run을 받으면 위 「실행 실패」가 난다. 어느 부하기가 run을 받을지는 확인 못 함.
+- 서버 역할: REST는 `127.0.0.1` 포트 0으로 묶고(`role.rs`의 `rest: SocketAddr::from(([127, 0, 0, 1], 0))`), 워커 연결 문(gRPC)만 `0.0.0.0`에 연다. 부하기는 풀 방식(`InProcessWorkerMode::Pool`)이다. 「이 PC도 부하 내기」(`desktop/src/role.html` 140줄)를 켠 경우에만 같은 PC의 부하기가 있고, 다른 PC의 부하기가 run을 받으면 위 조건의 「실행 실패」나 건수 「불일치」가 난다. 어느 부하기가 run을 받을지는 확인 못 함.
 - 부하기 역할: 컨트롤러를 띄우지 않으므로 붙을 REST 주소가 없다(`Role::Worker` 분기).
 - 컨트롤러를 띄우는 두 역할 모두 앱 창이 여는 주소는 `http://127.0.0.1:<그 포트>/`다(`desktop/src-tauri/src/launch.rs`의 `base_url`). 그래서 `--controller`에 넘길 주소는 `http://127.0.0.1:<포트>`이고, 포트는 실행마다 달라질 수 있다.
 - 앱 화면에서 이 포트를 어디서 읽는지는 확인 못 함(앱 상태 응답의 `app_url`에 들어 있다는 것까지만 `desktop/src-tauri/src/commands.rs`에서 확인했다. 역할 화면 `desktop/src/role.html`은 `app_url`을 화면에 글자로 보이는 곳을 찾지 못했고 이동에만 쓴다).
