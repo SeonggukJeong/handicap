@@ -821,6 +821,7 @@ async fn execute_steps(
                         a.record(
                             &outcome.step_id,
                             outcome.latency.as_micros().min(u64::MAX as u128) as u64,
+                            outcome.total.as_micros().min(u64::MAX as u128) as u64,
                             outcome.status,
                             outcome.error.is_some(),
                             loop_index,

@@ -6,6 +6,7 @@ use hdrhistogram::serialization::{Serializer, V2Serializer};
 
 use crate::error::{EngineError, Result};
 use crate::error_kind::ErrorKind;
+use crate::latency_basis::LatencyBasis;
 
 /// Overflow bucket key: any loop_index >= cap is folded here.
 pub const LOOP_OVERFLOW: u32 = u32::MAX;
@@ -187,6 +188,10 @@ pub struct StepWindow {
     pub histogram: Histogram<u64>,
     /// 실패한 요청(`is_error`)의 응답 시간만 모은 분포. 실패가 없으면 `None`.
     pub failed_histogram: Option<Histogram<u64>>,
+    /// 보내기 시작부터 본문을 다 받을 때까지의 응답 시간 분포(`histogram`과 같은 요청 집합).
+    pub body_histogram: Histogram<u64>,
+    /// 실패한 요청의 본문까지 응답 시간 분포. 실패가 없으면 `None`.
+    pub body_failed_histogram: Option<Histogram<u64>>,
 }
 
 impl StepWindow {
@@ -199,14 +204,18 @@ impl StepWindow {
             count: 0,
             error_count: 0,
             status_counts: HashMap::new(),
-            histogram: h,
+            histogram: h.clone(),
             failed_histogram: None,
+            body_histogram: h,
+            body_failed_histogram: None,
         }
     }
 
-    pub fn record(&mut self, latency_us: u64, status: u16, is_error: bool) {
-        let v = latency_us.clamp(1, 60_000_000);
+    pub fn record(&mut self, header_us: u64, body_us: u64, status: u16, is_error: bool) {
+        let v = header_us.clamp(1, 60_000_000);
+        let b = body_us.clamp(1, 60_000_000);
         let _ = self.histogram.record(v);
+        let _ = self.body_histogram.record(b);
         self.count += 1;
         if is_error {
             self.error_count += 1;
@@ -214,6 +223,10 @@ impl StepWindow {
                 Histogram::<u64>::new_with_bounds(1, 60_000_000, 3).expect("valid bounds")
             });
             let _ = f.record(v);
+            let bf = self.body_failed_histogram.get_or_insert_with(|| {
+                Histogram::<u64>::new_with_bounds(1, 60_000_000, 3).expect("valid bounds")
+            });
+            let _ = bf.record(b);
         }
         *self.status_counts.entry(status).or_insert(0) += 1;
     }
@@ -236,6 +249,26 @@ impl StepWindow {
     pub fn serialize_failed_histogram(&self) -> Result<Vec<u8>> {
         let mut buf = Vec::new();
         if let Some(f) = &self.failed_histogram {
+            let mut ser = V2Serializer::new();
+            ser.serialize(f, &mut buf)
+                .map_err(|e| EngineError::Histogram(e.to_string()))?;
+        }
+        Ok(buf)
+    }
+
+    /// 본문까지 응답 시간 분포 V2 직렬화.
+    pub fn serialize_body_histogram(&self) -> Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        let mut ser = V2Serializer::new();
+        ser.serialize(&self.body_histogram, &mut buf)
+            .map_err(|e| EngineError::Histogram(e.to_string()))?;
+        Ok(buf)
+    }
+
+    /// 실패한 요청의 본문까지 분포 V2 직렬화. 실패가 없으면 빈 벡터.
+    pub fn serialize_body_failed_histogram(&self) -> Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        if let Some(f) = &self.body_failed_histogram {
             let mut ser = V2Serializer::new();
             ser.serialize(f, &mut buf)
                 .map_err(|e| EngineError::Histogram(e.to_string()))?;
@@ -266,11 +299,18 @@ pub struct Aggregator {
     /// per-second active-VU gauge samples (curve only): ts_second -> (desired, actual).
     /// One entry per second; BTreeMap keeps drain order by ts_second.
     active_vu: BTreeMap<i64, (u32, u32)>,
+    /// `record`가 돌려주는 값을 고르는 응답 시간 기준.
+    basis: LatencyBasis,
 }
 
 impl Aggregator {
     pub fn new(loop_breakdown_cap: u32) -> Self {
+        Self::with_basis(loop_breakdown_cap, LatencyBasis::Header)
+    }
+
+    pub fn with_basis(loop_breakdown_cap: u32, basis: LatencyBasis) -> Self {
         Self {
+            basis,
             windows: HashMap::new(),
             loop_counts: HashMap::new(),
             loop_cap: loop_breakdown_cap,
@@ -286,19 +326,21 @@ impl Aggregator {
     pub fn record(
         &mut self,
         step_id: &str,
-        latency_us: u64,
+        header_us: u64,
+        body_us: u64,
         status: u16,
         is_error: bool,
         loop_index: Option<u32>,
-    ) {
+    ) -> u64 {
         let ts = current_second();
         let key = (step_id.to_string(), ts);
         let w = self
             .windows
             .entry(key)
             .or_insert_with(|| StepWindow::new(step_id.to_string(), ts));
-        w.record(latency_us, status, is_error);
+        w.record(header_us, body_us, status, is_error);
         self.count_loop(step_id, loop_index, is_error);
+        self.basis.pick(header_us, body_us)
     }
 
     /// 보내지 않은 요청 1건(비워진 값 주소 차단): 현재 초 창에 count+1·error_count+1,
@@ -565,10 +607,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn window_records_both_bases_with_equal_counts() {
+        let mut a = Aggregator::new(0);
+        a.record("s", 10_000, 310_000, 200, false, None);
+        a.record("s", 12_000, 12_500, 500, true, None);
+        a.record("s", 11_000, 200_000, 0, true, None);
+        a.record_not_sent("s", None);
+        let w = a.drain_all().into_iter().next().unwrap();
+        assert_eq!(w.count, 4);
+        assert_eq!(w.histogram.len(), 3);
+        assert_eq!(w.body_histogram.len(), 3);
+        assert_eq!(w.failed_histogram.as_ref().unwrap().len(), 2);
+        assert_eq!(w.body_failed_histogram.as_ref().unwrap().len(), 2);
+        assert!(w.body_histogram.max() >= 309_000);
+        assert!(w.histogram.max() < 13_000);
+    }
+
+    #[test]
+    fn body_failed_histogram_absent_without_failures() {
+        let mut a = Aggregator::new(0);
+        a.record("s", 10_000, 20_000, 200, false, None);
+        let w = a.drain_all().into_iter().next().unwrap();
+        assert!(w.body_failed_histogram.is_none());
+        assert!(w.serialize_body_failed_histogram().unwrap().is_empty());
+        assert!(!w.serialize_body_histogram().unwrap().is_empty());
+    }
+
+    #[test]
+    fn record_returns_value_of_the_basis() {
+        let mut h = Aggregator::with_basis(0, LatencyBasis::Header);
+        let mut b = Aggregator::with_basis(0, LatencyBasis::Body);
+        assert_eq!(h.record("s", 10, 99, 200, false, None), 10);
+        assert_eq!(b.record("s", 10, 99, 200, false, None), 99);
+    }
+
+    #[test]
     fn failed_histogram_absent_when_no_errors() {
         let mut w = StepWindow::new("s".into(), 1);
-        w.record(1_000, 200, false);
-        w.record(2_000, 200, false);
+        w.record(1_000, 1_000, 200, false);
+        w.record(2_000, 2_000, 200, false);
         assert!(w.failed_histogram.is_none());
         assert_eq!(w.serialize_failed_histogram().unwrap(), Vec::<u8>::new());
         assert_eq!(w.histogram.len(), 2);
@@ -577,9 +654,9 @@ mod tests {
     #[test]
     fn failed_histogram_holds_only_error_samples() {
         let mut w = StepWindow::new("s".into(), 1);
-        w.record(40_000, 200, false);
-        w.record(2_000, 500, true);
-        w.record(90_000_000, 0, true); // 60초로 잘린다
+        w.record(40_000, 40_000, 200, false);
+        w.record(2_000, 2_000, 500, true);
+        w.record(90_000_000, 90_000_000, 0, true); // 60초로 잘린다
         w.record_not_sent(); // 표본 없음
         let f = w.failed_histogram.as_ref().expect("first error creates it");
         assert_eq!(f.len(), 2);
@@ -592,9 +669,9 @@ mod tests {
     #[test]
     fn records_and_serializes() {
         let mut a = Aggregator::new(256);
-        a.record("step1", 1_000, 200, false, None);
-        a.record("step1", 2_000, 200, false, None);
-        a.record("step1", 50_000, 500, true, None);
+        a.record("step1", 1_000, 1_000, 200, false, None);
+        a.record("step1", 2_000, 2_000, 200, false, None);
+        a.record("step1", 50_000, 50_000, 500, true, None);
         let mut all = a.drain_all();
         assert_eq!(all.len(), 1);
         let w = all.pop().unwrap();
@@ -612,9 +689,9 @@ mod tests {
         let mut a = Aggregator::new(256);
         // Manually insert two windows at different seconds to be deterministic.
         let mut old = StepWindow::new("s".into(), 1_000);
-        old.record(500, 200, false);
+        old.record(500, 500, 200, false);
         let mut new_w = StepWindow::new("s".into(), 1_001);
-        new_w.record(500, 200, false);
+        new_w.record(500, 500, 200, false);
         a.windows.insert(("s".into(), 1_000), old);
         a.windows.insert(("s".into(), 1_001), new_w);
 
@@ -659,7 +736,7 @@ mod tests {
     #[test]
     fn not_sent_mixed_with_real() {
         let mut a = Aggregator::new(8);
-        a.record("s", 5_000, 200, false, None);
+        a.record("s", 5_000, 5_000, 200, false, None);
         a.record_not_sent("s", None);
         let ws = a.drain_all();
         assert_eq!(ws.iter().map(|w| w.count).sum::<u64>(), 2);
@@ -675,9 +752,9 @@ mod tests {
     #[test]
     fn loop_counts_by_index_within_cap() {
         let mut a = Aggregator::new(256);
-        a.record("s", 1_000, 200, false, Some(0));
-        a.record("s", 1_000, 200, false, Some(0));
-        a.record("s", 1_000, 500, true, Some(1));
+        a.record("s", 1_000, 1_000, 200, false, Some(0));
+        a.record("s", 1_000, 1_000, 200, false, Some(0));
+        a.record("s", 1_000, 1_000, 500, true, Some(1));
         let deltas = a.drain_loop_deltas();
         let mut m: std::collections::HashMap<(String, u32), (u64, u64)> = Default::default();
         for d in deltas {
@@ -690,9 +767,9 @@ mod tests {
     #[test]
     fn loop_index_at_or_above_cap_folds_into_overflow_sentinel() {
         let mut a = Aggregator::new(4);
-        a.record("s", 1_000, 200, false, Some(4)); // == cap -> overflow
-        a.record("s", 1_000, 200, false, Some(99)); // > cap  -> overflow
-        a.record("s", 1_000, 200, false, Some(3)); // < cap  -> own bucket
+        a.record("s", 1_000, 1_000, 200, false, Some(4)); // == cap -> overflow
+        a.record("s", 1_000, 1_000, 200, false, Some(99)); // > cap  -> overflow
+        a.record("s", 1_000, 1_000, 200, false, Some(3)); // < cap  -> own bucket
         let deltas = a.drain_loop_deltas();
         let by: std::collections::HashMap<u32, u64> = deltas
             .into_iter()
@@ -705,8 +782,8 @@ mod tests {
     #[test]
     fn cap_zero_disables_breakdown() {
         let mut a = Aggregator::new(0);
-        a.record("s", 1_000, 200, false, Some(0));
-        a.record("s", 1_000, 200, false, Some(5));
+        a.record("s", 1_000, 1_000, 200, false, Some(0));
+        a.record("s", 1_000, 1_000, 200, false, Some(5));
         assert!(
             a.drain_loop_deltas().is_empty(),
             "cap=0 records no loop stats"
@@ -716,14 +793,14 @@ mod tests {
     #[test]
     fn none_loop_index_records_no_breakdown() {
         let mut a = Aggregator::new(256);
-        a.record("s", 1_000, 200, false, None);
+        a.record("s", 1_000, 1_000, 200, false, None);
         assert!(a.drain_loop_deltas().is_empty());
     }
 
     #[test]
     fn drain_loop_deltas_resets_between_drains() {
         let mut a = Aggregator::new(256);
-        a.record("s", 1_000, 200, false, Some(0));
+        a.record("s", 1_000, 1_000, 200, false, Some(0));
         assert_eq!(a.drain_loop_deltas().len(), 1);
         assert!(
             a.drain_loop_deltas().is_empty(),

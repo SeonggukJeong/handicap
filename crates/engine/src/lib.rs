@@ -10,6 +10,7 @@ pub mod executor;
 pub mod extract;
 mod genvars;
 pub mod json_unwrap;
+pub mod latency_basis;
 mod open_loop_counters;
 pub mod pacing;
 pub mod percentiles;
@@ -44,6 +45,7 @@ pub use genvars::{
     GenSpec, PICK_ARRAY_MAX_LEN, POSITIONS_MAX_CHARS, PickArrayGen, RandomIntGen, RandomStringGen,
     Refresh, VarDecl, parse_positions, seed_iter_vars,
 };
+pub use latency_basis::LatencyBasis;
 pub use pacing::{PaceOutcome, ThinkTime, pace};
 pub use runner::{
     MetricFlush, OpenLoopSecond, RampDown, RunPlan, Stage, run_scenario, run_scenario_open_loop,

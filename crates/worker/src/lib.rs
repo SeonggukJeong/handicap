@@ -1201,8 +1201,10 @@ mod tests {
             count: 3,
             error_count: 1,
             status_counts: [(200u16, 2u64)].into_iter().collect(),
+            body_histogram: histogram.clone(),
             histogram,
             failed_histogram: None,
+            body_failed_histogram: None,
         }];
         f.dropped = 1;
         let bytes = flush_to_batch(f, "r", "w").unwrap().encode_to_vec();
@@ -1256,6 +1258,9 @@ mod tests {
             status_counts: Default::default(),
             histogram: hdrhistogram::Histogram::<u64>::new_with_bounds(1, 60_000_000, 3).unwrap(),
             failed_histogram: None,
+            body_histogram: hdrhistogram::Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
+                .unwrap(),
+            body_failed_histogram: None,
         };
         ok.histogram.record(1_000).unwrap();
         let mut bad = handicap_engine::StepWindow {
@@ -1266,8 +1271,11 @@ mod tests {
             status_counts: Default::default(),
             histogram: hdrhistogram::Histogram::<u64>::new_with_bounds(1, 60_000_000, 3).unwrap(),
             failed_histogram: None,
+            body_histogram: hdrhistogram::Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
+                .unwrap(),
+            body_failed_histogram: None,
         };
-        bad.record(2_000, 500, true);
+        bad.record(2_000, 2_000, 500, true);
         let mut f = empty_flush();
         f.windows = vec![ok, bad];
         let batch = flush_to_batch(f, "r", "w").unwrap();
