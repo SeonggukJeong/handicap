@@ -1,0 +1,467 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use crate::cases::{CaseSpec, LatencyMode};
+use crate::record::{CaseLog, Ending, Record};
+use crate::stats::{TruthStats, truth_stats};
+use crate::tolerance::{Stat, Tolerances};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unit {
+    Count,
+    Micros,
+    Millis,
+    PerSec,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    Match,
+    Mismatch,
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub label: String,
+    pub unit: Unit,
+    pub truth: f64,
+    /// 리포트에 값이 없으면 NaN.
+    pub measured: f64,
+    pub lower: Option<f64>,
+    pub upper: Option<f64>,
+    pub verdict: Verdict,
+    pub note: Option<String>,
+}
+
+pub enum CaseOutcome {
+    Compared(Vec<Item>),
+    ExecFailed(String),
+}
+
+const NO_UPPER_NOTE: &str = "위쪽은 판정하지 않음(새 연결 요청 포함)";
+
+fn judge(
+    label: String,
+    unit: Unit,
+    truth: f64,
+    measured: f64,
+    lower: Option<f64>,
+    upper: Option<f64>,
+    note: Option<String>,
+) -> Item {
+    let diff = measured - truth;
+    let lower_ok = lower.is_none_or(|l| diff >= l);
+    let upper_ok = upper.is_none_or(|u| diff <= u);
+    Item {
+        label,
+        unit,
+        truth,
+        measured,
+        lower,
+        upper,
+        verdict: if lower_ok && upper_ok {
+            Verdict::Match
+        } else {
+            Verdict::Mismatch
+        },
+        note,
+    }
+}
+
+fn count_item(label: &str, truth: u64, measured: f64) -> Item {
+    judge(
+        label.to_string(),
+        Unit::Count,
+        truth as f64,
+        measured,
+        Some(0.0),
+        Some(0.0),
+        None,
+    )
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().unwrap_or(f64::NAN)
+}
+
+fn non_null<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.get(key).filter(|x| !x.is_null())
+}
+
+fn status_label(code: u16) -> String {
+    if code == 0 {
+        "응답 없음(상태 0)".to_string()
+    } else {
+        format!("상태 코드 {code}")
+    }
+}
+
+fn sample_prefix(name: &str, multiple: bool) -> &'static str {
+    if !multiple {
+        return "";
+    }
+    match name {
+        "passed" => "통과한 요청 ",
+        "failed" => "실패한 요청 ",
+        _ => "모든 요청 ",
+    }
+}
+
+fn subset<'a>(log: &'a CaseLog, name: &str) -> Vec<&'a Record> {
+    log.records
+        .iter()
+        .filter(|r| r.head_us().is_some())
+        .filter(|r| match name {
+            "passed" => r.status < 400,
+            "failed" => r.status >= 400,
+            _ => true,
+        })
+        .collect()
+}
+
+const STATS: [Stat; 7] = [
+    Stat::Min,
+    Stat::Mean,
+    Stat::P50,
+    Stat::P90,
+    Stat::P95,
+    Stat::P99,
+    Stat::Max,
+];
+
+fn stat_label(s: Stat) -> &'static str {
+    match s {
+        Stat::Min => "최소",
+        Stat::Mean => "평균",
+        Stat::P50 => "p50",
+        Stat::P90 => "p90",
+        Stat::P95 => "p95",
+        Stat::P99 => "p99",
+        Stat::Max => "최대",
+    }
+}
+
+fn stat_truth(t: &TruthStats, s: Stat) -> u64 {
+    match s {
+        Stat::Min => t.min_us,
+        Stat::Mean => t.mean_us,
+        Stat::P50 => t.p50_us,
+        Stat::P90 => t.p90_us,
+        Stat::P95 => t.p95_us,
+        Stat::P99 => t.p99_us,
+        Stat::Max => t.max_us,
+    }
+}
+
+fn stat_key(s: Stat) -> &'static str {
+    match s {
+        Stat::Min => "min_us",
+        Stat::Mean => "mean_us",
+        Stat::P50 => "p50_us",
+        Stat::P90 => "p90_us",
+        Stat::P95 => "p95_us",
+        Stat::P99 => "p99_us",
+        Stat::Max => "max_us",
+    }
+}
+
+/// 백분위 칸의 q(천분율). 최소·평균·최대는 이 규칙을 타지 않는다.
+fn q_milli(s: Stat) -> Option<u64> {
+    match s {
+        Stat::P50 => Some(500),
+        Stat::P90 => Some(900),
+        Stat::P95 => Some(950),
+        Stat::P99 => Some(990),
+        Stat::Min | Stat::Mean | Stat::Max => None,
+    }
+}
+
+fn latency_items(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    tol: &Tolerances,
+    out: &mut Vec<Item>,
+) {
+    let multiple = spec.samples.len() > 1;
+    for &name in spec.samples {
+        let report = reports.get(name).unwrap_or(&Value::Null);
+        let resolved = if name.is_empty() {
+            report
+                .get("sample")
+                .and_then(|s| s.get("selected"))
+                .and_then(Value::as_str)
+                .unwrap_or("all")
+        } else {
+            name
+        };
+        let prefix = sample_prefix(name, multiple);
+        let records = subset(log, resolved);
+        let n = records.len() as u64;
+        let k = records.iter().filter(|r| r.first_on_conn).count() as u64;
+        let truth = truth_stats(records.iter().filter_map(|r| r.head_us()).collect());
+        let measured = report
+            .get("summary")
+            .and_then(|s| non_null(s, "stats"))
+            .filter(|s| s.is_object());
+        let Some(truth) = truth else {
+            if measured.is_some() {
+                out.push(judge(
+                    format!("{prefix}요청 수"),
+                    Unit::Count,
+                    0.0,
+                    1.0,
+                    Some(0.0),
+                    Some(0.0),
+                    Some("정답 표본은 비었는데 리포트에는 응답 시간 통계가 있음".to_string()),
+                ));
+            }
+            continue;
+        };
+        let Some(measured) = measured else {
+            out.push(judge(
+                format!("{prefix}요청 수"),
+                Unit::Count,
+                n as f64,
+                0.0,
+                Some(0.0),
+                Some(0.0),
+                Some("리포트에 응답 시간 통계가 없음".to_string()),
+            ));
+            continue;
+        };
+        for stat in STATS {
+            let t = stat_truth(&truth, stat) as f64;
+            let m = measured.get(stat_key(stat)).map_or(f64::NAN, num);
+            let lower = -(t * 0.001 + 1.0);
+            let gated = q_milli(stat).is_some_and(|q| 2 * k * 1000 >= n * (1000 - q));
+            let a = if spec.latency == LatencyMode::LowerOnly || stat == Stat::Max || gated {
+                None
+            } else {
+                tol.a_us(spec.id, stat)
+            };
+            let upper = a.map(|a| a as f64 + t * 0.001);
+            let note = upper.is_none().then(|| NO_UPPER_NOTE.to_string());
+            out.push(judge(
+                format!("{prefix}{}", stat_label(stat)),
+                Unit::Micros,
+                t,
+                m,
+                Some(lower),
+                upper,
+                note,
+            ));
+        }
+    }
+}
+
+/// (본문 구간 요청 수 항목, 본문 p50·p95·최대 항목).
+fn download_items(log: &CaseLog, report: &Value, tol: &Tolerances) -> (Item, Vec<Item>) {
+    let mut out = Vec::new();
+    let responded_200: Vec<&Record> = log
+        .records
+        .iter()
+        .filter(|r| r.ending == Ending::Responded && r.status == 200)
+        .collect();
+    let download = report
+        .get("steps")
+        .and_then(|s| s.get(0))
+        .and_then(|s| non_null(s, "download"));
+    let measured_count = download.and_then(|d| d.get("count")).map_or(f64::NAN, num);
+    let count = count_item(
+        "본문 구간 요청 수",
+        responded_200.len() as u64,
+        measured_count,
+    );
+    let truth = truth_stats(responded_200.iter().filter_map(|r| r.body_us()).collect());
+    let band = (tol.b_ms() + 1) as f64;
+    let pairs: [(&str, &str, Option<u64>); 3] = [
+        ("본문 p50", "p50_ms", truth.as_ref().map(|t| t.p50_us)),
+        ("본문 p95", "p95_ms", truth.as_ref().map(|t| t.p95_us)),
+        ("본문 최대", "max_ms", truth.as_ref().map(|t| t.max_us)),
+    ];
+    for (label, key, t_us) in pairs {
+        let Some(t_us) = t_us else { continue };
+        let m = download.and_then(|d| d.get(key)).map_or(f64::NAN, num);
+        out.push(judge(
+            label.to_string(),
+            Unit::Millis,
+            t_us as f64 / 1000.0,
+            m,
+            Some(-band),
+            Some(band),
+            None,
+        ));
+    }
+    (count, out)
+}
+
+/// 항목 순서: 건수(요청 수, 상태 코드별, 오류 수, 본문 도중 끊김, 상태 코드 합계, 초별 합계,
+/// 보내지 못한 도착, 본문 구간 요청 수), 응답 시간(표본 순서대로 최소·평균·p50·p90·p95·p99·최대),
+/// 본문(p50·p95·최대), 처리량.
+pub fn compare_case(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    tol: &Tolerances,
+) -> CaseOutcome {
+    if log.overflowed {
+        return CaseOutcome::ExecFailed("정답 서버 기록 상한 초과".to_string());
+    }
+    if log.records.is_empty() {
+        return CaseOutcome::ExecFailed("부하기가 정답 서버에 닿지 않음".to_string());
+    }
+    if log
+        .records
+        .iter()
+        .any(|r| r.ending == Ending::OutOfProtocol)
+    {
+        return CaseOutcome::ExecFailed("정답 서버가 다루지 않는 요청을 받음".to_string());
+    }
+
+    let report = spec
+        .samples
+        .first()
+        .and_then(|n| reports.get(*n))
+        .unwrap_or(&Value::Null);
+    let summary = report.get("summary").unwrap_or(&Value::Null);
+    let mut out = Vec::new();
+
+    let total = log.records.len() as u64;
+    let summary_count = summary.get("count").map_or(f64::NAN, num);
+    out.push(count_item("요청 수", total, summary_count));
+
+    let mut truth_codes: BTreeMap<u16, u64> = BTreeMap::new();
+    for r in &log.records {
+        match r.ending {
+            Ending::Responded => *truth_codes.entry(r.status).or_default() += 1,
+            Ending::ClosedBeforeResponse => *truth_codes.entry(0).or_default() += 1,
+            Ending::ClosedDuringBody | Ending::OutOfProtocol => {}
+        }
+    }
+    let dist = report.get("status_distribution").and_then(Value::as_object);
+    let mut codes: BTreeSet<u16> = truth_codes.keys().copied().collect();
+    if let Some(d) = dist {
+        codes.extend(d.keys().filter_map(|k| k.parse::<u16>().ok()));
+    }
+    let mut codes: Vec<u16> = codes.into_iter().collect();
+    codes.sort_by_key(|&c| if c == 0 { u32::MAX } else { u32::from(c) });
+    for code in codes {
+        let measured = dist.and_then(|d| d.get(&code.to_string())).map_or(0.0, num);
+        let truth = truth_codes.get(&code).copied().unwrap_or(0);
+        out.push(count_item(&status_label(code), truth, measured));
+    }
+
+    let truth_errors = log
+        .records
+        .iter()
+        .filter(|r| match r.ending {
+            Ending::Responded => r.status >= 400,
+            Ending::ClosedBeforeResponse => true,
+            Ending::ClosedDuringBody | Ending::OutOfProtocol => false,
+        })
+        .count() as u64;
+    out.push(count_item(
+        "오류 수",
+        truth_errors,
+        summary.get("errors").map_or(f64::NAN, num),
+    ));
+
+    let mid_body = log
+        .records
+        .iter()
+        .filter(|r| r.ending == Ending::ClosedDuringBody)
+        .count() as u64;
+    out.push(judge(
+        "본문 도중 끊김".to_string(),
+        Unit::Count,
+        0.0,
+        mid_body as f64,
+        Some(0.0),
+        Some(0.0),
+        None,
+    ));
+
+    let dist_sum = dist.map_or(f64::NAN, |d| d.values().map(num).sum::<f64>());
+    out.push(judge(
+        "상태 코드 합계 = 요청 수".to_string(),
+        Unit::Count,
+        summary_count,
+        dist_sum,
+        Some(0.0),
+        Some(0.0),
+        None,
+    ));
+    let windows_sum = report
+        .get("windows")
+        .and_then(Value::as_array)
+        .map_or(f64::NAN, |w| {
+            w.iter()
+                .map(|x| x.get("count").map_or(f64::NAN, num))
+                .sum::<f64>()
+        });
+    out.push(judge(
+        "초별 합계 = 요청 수".to_string(),
+        Unit::Count,
+        summary_count,
+        windows_sum,
+        Some(0.0),
+        Some(0.0),
+        None,
+    ));
+
+    if spec.check_dropped {
+        out.push(count_item(
+            "보내지 못한 도착",
+            0,
+            report.get("dropped").map_or(f64::NAN, num),
+        ));
+    }
+    let download = spec
+        .check_download
+        .then(|| download_items(log, report, tol));
+    if let Some((count, _)) = &download {
+        out.push(count.clone());
+    }
+    latency_items(spec, log, reports, tol, &mut out);
+    if let Some((_, bands)) = download {
+        out.extend(bands);
+    }
+
+    if spec.check_rate {
+        let first = log.records.iter().map(|r| r.t_read).min();
+        let last = log.records.iter().map(|r| r.t_read).max();
+        let measured = summary.get("rps").map_or(f64::NAN, num);
+        let span = first
+            .zip(last)
+            .map(|(f, l)| l.duration_since(f).as_secs_f64());
+        match span {
+            Some(s) if s > 0.0 => {
+                let truth = total as f64 / s;
+                let band = truth * tol.rate_rel();
+                out.push(judge(
+                    "초당 요청 수".to_string(),
+                    Unit::PerSec,
+                    truth,
+                    measured,
+                    Some(-band),
+                    Some(band),
+                    None,
+                ));
+            }
+            _ => out.push(Item {
+                label: "초당 요청 수".to_string(),
+                unit: Unit::PerSec,
+                truth: 0.0,
+                measured,
+                lower: None,
+                upper: None,
+                verdict: Verdict::Mismatch,
+                note: Some("정답 처리량을 계산할 수 없음(요청을 읽은 시각이 하나뿐)".to_string()),
+            }),
+        }
+    }
+
+    CaseOutcome::Compared(out)
+}
