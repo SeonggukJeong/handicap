@@ -1273,6 +1273,14 @@ mod tests {
         }
     }
 
+    /// 와이어 바이트(HDR V2)를 풀어 최댓값(µs)을 돌려준다.
+    fn wire_max(bytes: &[u8]) -> u64 {
+        let h: hdrhistogram::Histogram<u64> = hdrhistogram::serialization::Deserializer::new()
+            .deserialize(&mut &bytes[..])
+            .unwrap();
+        h.max()
+    }
+
     #[test]
     fn batch_carries_body_histograms() {
         let mut w = one_window();
@@ -1281,7 +1289,10 @@ mod tests {
         f.windows = vec![w];
         let batch = flush_to_batch(f, "R", "W").unwrap();
         let w = &batch.windows[0];
-        assert!(!w.body_hdr_histogram.as_ref().unwrap().is_empty());
+        let body = wire_max(w.body_hdr_histogram.as_ref().unwrap());
+        assert!((299_000..=301_000).contains(&body), "본문까지 max={body}");
+        let header = wire_max(&w.hdr_histogram);
+        assert!((9_990..=10_010).contains(&header), "헤더까지 max={header}");
         assert_eq!(w.body_failed_hdr_histogram.as_deref(), Some(&[][..]));
     }
 
@@ -1292,12 +1303,16 @@ mod tests {
         let mut f = empty_flush();
         f.windows = vec![w];
         let batch = flush_to_batch(f, "R", "W").unwrap();
+        let w = &batch.windows[0];
+        let body_failed = wire_max(w.body_failed_hdr_histogram.as_ref().unwrap());
         assert!(
-            !batch.windows[0]
-                .body_failed_hdr_histogram
-                .as_ref()
-                .unwrap()
-                .is_empty()
+            (299_000..=301_000).contains(&body_failed),
+            "본문까지 실패 max={body_failed}"
+        );
+        let failed = wire_max(w.failed_hdr_histogram.as_ref().unwrap());
+        assert!(
+            (9_990..=10_010).contains(&failed),
+            "헤더까지 실패 max={failed}"
         );
     }
 
@@ -1892,7 +1907,7 @@ mod tests {
     /// 값으로 골랐다(가독성 규약일 뿐 크로스-크레이트로 강제되지 않는다 —
     /// 드리프트해도 양쪽 테스트는 각자 옳다). 필드마다 다르다.
     ///
-    /// ⚠ `..Default::default()` 금지 — 15필드 전부 명시하는 것이 목적이다
+    /// ⚠ `..Default::default()` 금지 — 16필드 전부 명시하는 것이 목적이다
     /// (proto 필드 추가 시 여기서 컴파일 에러가 나야 한다).
     ///
     /// ⚠ `target_rps` + `stages` + `vu_stages`를 **동시에** 채운 것은 **의도**다.
@@ -1933,7 +1948,7 @@ mod tests {
             ramp_down_immediate: false,
             graceful_ramp_down_seconds: Some(188),
             connect_timeout_seconds: Some(199),
-            latency_basis: 0,
+            latency_basis: 1,
         }
     }
 
@@ -2042,7 +2057,7 @@ mod tests {
         );
         assert_eq!(
             latency_basis,
-            handicap_engine::LatencyBasis::Header,
+            handicap_engine::LatencyBasis::Body,
             "latency_basis"
         );
     }
