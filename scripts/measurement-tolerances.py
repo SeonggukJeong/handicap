@@ -8,6 +8,7 @@
   1) 항목별 차이: 시험, 항목, 단위, 실행 수, 차이 최솟값, 차이 최댓값, 최대 |차이|
      (단위 micros는 마이크로초, millis는 밀리초, per_sec는 초당 요청 수, count는 건)
   2) 상수 도출: 상수, 시험·통계, 단위, 실측 최대 차이, 규칙, 값
+  위쪽을 판정하지 않는 칸(모든 Max, timeout·conn_close 전부)의 값 열은 「판정 안 함」이다.
 표준 오류: 아래 한계를 깬 항목(응답 시간 항목은 lower, 건수 항목은 0이 아닌 차이)과
   실행 실패·판정 불일치한 건수 항목. 하나라도 있으면 종료 코드 1.
 
@@ -136,7 +137,10 @@ def main(argv):
             v = max(ceil_to(10 * mx, 1000), 1000)
             print(f"a_us(P50)\t{cid} {st}\tmicros\t{fmt(mx)}\t10배를 1000µs 단위 올림\t{v}")
         else:
-            v = max(ceil_to(3 * mx, 100), 300)
+            if st == "Max" or cid in ("timeout", "conn_close"):
+                v = "판정 안 함"
+            else:
+                v = max(ceil_to(3 * mx, 100), 300)
             print(f"a_us\t{cid} {st}\tmicros\t{fmt(mx)}\t3배를 100µs 단위 올림(최소 300)\t{v}")
     if not short:
         body = [abs(d) for (c, l), r in rows.items() if r["unit"] == "millis" for d in r["diffs"]]
@@ -148,7 +152,7 @@ def main(argv):
         if rel:
             mx = max(rel)
             v = max(ceil_to(3 * mx, Fraction(1, 1000)), Fraction(5, 1000))
-            print(f"rate_rel\t초당 요청 수 상대 차이\t비율\t{float(mx):.6f}\t3배를 소수 셋째 자리로 올림(최소 0.005)\t{float(v):.3f}")
+            print(f"rate_rel\t초당 요청 수 상대 차이\t비율\t{mx} = {float(mx)!r}\t3배를 소수 셋째 자리로 올림(최소 0.005)\t{float(v):.3f}")
 
     if problems:
         for line in problems:

@@ -25,7 +25,7 @@ just verify-measurement
 ```
 just verify-measurement --out /tmp/내-결과           # 결과 폴더 지정
 just verify-measurement --dump-requests              # 시험별 요청 기록(requests-<시험>.csv)도 씀
-just verify-measurement --suite short                # 짧은 판(릴리즈 빌드로 돌리므로 CI의 디버그 빌드 판과 값이 조금 다르다)
+just verify-measurement --suite short                # 짧은 판(릴리즈 빌드로 돌린다. 짧은 판의 상수는 디버그 빌드로만 쟀고 릴리즈 빌드 값의 차이는 재지 않았다)
 ```
 
 짧은 판을 CI와 같은 디버그 빌드로 돌릴 때:
@@ -45,22 +45,28 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 
 이 방식은 대상에 시나리오 8개와 run 8개를 만들고 지우지 않는다.
 
-데스크톱 앱의 REST 주소: 코드에서 확인한 사실만 적는다.
+조건과 버전:
 
-- 서버 역할로 시작하는 데스크톱 앱은 컨트롤러를 앱 안에서 띄우며 REST를 `127.0.0.1` 포트 0(운영체제가 빈 포트를 골라 줌)에 묶는다(`desktop/src-tauri/src/role.rs`의 `run_in_process`에 넘기는 `rest: SocketAddr::from(([127, 0, 0, 1], 0))`).
-- 앱 창이 여는 주소는 `http://127.0.0.1:<그 포트>/`다(`desktop/src-tauri/src/launch.rs`의 `base_url`).
-- 그래서 `--controller`에 넘길 주소는 그 포트를 쓴 `http://127.0.0.1:<포트>`이다. 매 실행마다 포트가 달라질 수 있다.
-- 앱 화면에서 이 포트를 어디서 읽는지는 확인 못 함(코드에서 포트를 화면에 보이는 자리를 찾지 못했다. 앱 상태 응답에 `app_url`이 들어 있다는 것까지만 `desktop/src-tauri/src/commands.rs`에서 확인했다).
+- 정답 서버는 `127.0.0.1`에만 붙으므로 대상 Handicap의 부하기(워커)가 같은 PC에서 돌아야 한다. 부하기가 다른 PC에 있는 Handicap(서버 역할 앱에 다른 PC의 부하기가 연결된 경우)은 정답 서버에 닿지 못하고, 각 시험이 「실행 실패: 부하기가 정답 서버에 닿지 않음」으로 끝난다(`crates/verify/src/compare.rs`의 그 문구). 그때는 부하기가 같은 PC에 있는 Handicap에 붙거나 띄우기 방식을 쓴다.
+- 대상 Handicap이 0.17.0 미만이면 붙기를 거부하고 「Handicap <버전>은 지원하지 않음 (최소 0.17.0)」이라고 적는다(`crates/verify/src/driver.rs`의 `MIN_VERSION`).
+
+데스크톱 앱의 REST 주소 — 코드에서 확인한 사실만 적는다. 컨트롤러를 띄우는 역할은 둘이다.
+
+- 로컬 역할(기본): 컨트롤러를 앱 안에서 띄우며 `InProcessConfig::default()`를 쓴다. REST는 `127.0.0.1` 포트 0(운영체제가 빈 포트를 고름)이다(`desktop/src-tauri/src/role.rs`의 `Role::Local` 분기, `crates/controller/src/in_process.rs`의 `Default`). 워커는 앱 자신을 하위 프로세스로 띄우는 방식(`InProcessWorkerMode::Subprocess`)이라 부하기가 같은 PC에 있다.
+- 서버 역할: REST는 `127.0.0.1` 포트 0으로 묶고(`role.rs`의 `rest: SocketAddr::from(([127, 0, 0, 1], 0))`), 워커 연결 문(gRPC)만 `0.0.0.0`에 연다. 부하기는 풀 방식(`InProcessWorkerMode::Pool`)이다. 「이 PC 부하기」를 켠 경우에만 같은 PC의 부하기가 있고, 다른 PC의 부하기가 run을 받으면 위 「실행 실패」가 난다. 어느 부하기가 run을 받을지는 확인 못 함.
+- 부하기 역할: 컨트롤러를 띄우지 않으므로 붙을 REST 주소가 없다(`Role::Worker` 분기).
+- 컨트롤러를 띄우는 두 역할 모두 앱 창이 여는 주소는 `http://127.0.0.1:<그 포트>/`다(`desktop/src-tauri/src/launch.rs`의 `base_url`). 그래서 `--controller`에 넘길 주소는 `http://127.0.0.1:<포트>`이고, 포트는 실행마다 달라질 수 있다.
+- 앱 화면에서 이 포트를 어디서 읽는지는 확인 못 함(앱 상태 응답의 `app_url`에 들어 있다는 것까지만 `desktop/src-tauri/src/commands.rs`에서 확인했다. 역할 화면 `desktop/src/role.html`은 `app_url`을 화면에 글자로 보이는 곳을 찾지 못했고 이동에만 쓴다).
 
 ## 3. 허용 폭의 근거
 
 ### 실측 조건
 
 - 운영체제: macOS 27.2.1 (빌드 26B131), 칩 Apple M4 Pro, 논리 코어 12개.
-- Handicap 버전: 0.18.0 작업 트리(브랜치 `worktree-measurement-truth`).
+- Handicap 버전: 0.18.0(`raw.json`의 `version`). 측정한 바이너리는 커밋 `59acea66`(허용 폭 표를 실측 상수로 바꾸기 직전 커밋)에서 빌드했다.
 - 전체 판: `just verify-measurement --dump-requests --out /tmp/measurement-truth-full-<n>`을 n = 1..5로 5번(릴리즈 빌드). 한 번의 길이는 216초(보고서의 `elapsed_secs`).
 - 짧은 판: `./target/debug/handicap-verify --spawn "$(pwd)/target/debug/controller" --worker-bin "$(pwd)/target/debug/worker" --suite short --out /tmp/measurement-truth-short-<n>`을 n = 1..10으로 10번(디버그 빌드 — CI와 같은 빌드).
-- 차이를 모아 상수를 정하는 명령: `python3 scripts/measurement-tolerances.py /tmp/measurement-truth-full-*/raw.json`(짧은 판은 `--short`를 붙이고 `/tmp/measurement-truth-short-*/raw.json`). 표준 라이브러리만 쓴다. 아래 한계(lower)를 깬 항목이나 건수 불일치·실행 실패가 있으면 표준 오류에 적고 종료 코드 1을 낸다.
+- 차이를 모아 상수를 정하는 명령: `python3 scripts/measurement-tolerances.py /tmp/measurement-truth-full-{1,2,3,4,5}/raw.json`(짧은 판은 `--short`를 붙이고 `/tmp/measurement-truth-short-{1,2,3,4,5,6,7,8,9,10}/raw.json`). 위쪽을 판정하지 않는 칸(모든 `Max`, `timeout`·`conn_close` 전부)은 값 열에 「판정 안 함」이 나온다. 표준 라이브러리만 쓴다. 아래 한계(lower)를 깬 항목이나 건수 불일치·실행 실패가 있으면 표준 오류에 적고 종료 코드 1을 낸다.
 - 실측하는 동안 다른 무거운 프로세스는 돌리지 않았다.
 
 ### 규칙
@@ -135,7 +141,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 | 상수 | 측정 대상 | 실측 최대 | 규칙 | 정한 값 |
 |---|---|---|---|---|
 | b_ms | slow_body 본문 |차이|(p50·p95·최대 중 최대) | 6.372 ms | 3배 올림(최소 2) | 20 ms |
-| rate_rel | arrival 초당 요청 수 상대 차이 | 0.000666 | 3배를 소수 셋째 자리로 올림(최소 0.005) | 0.005 |
+| rate_rel | arrival 초당 요청 수 상대 차이 | 13328781287407/20002667800477172 = 0.0006663501799039544 | 3배를 소수 셋째 자리로 올림(최소 0.005) | 0.005 |
 | a_us(P50), 짧은 판 | fixed 짧은 판 10회 | 1530 µs | 10배를 1,000µs 단위로 올림 | 16000 µs |
 | a_us(P50), 짧은 판 | errors 짧은 판 10회(표본 셋 중 최대) | 1316 µs | 10배를 1,000µs 단위로 올림 | 14000 µs |
 
@@ -296,58 +302,58 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 | a_us | arrival P90 | micros | 560 | 3배를 100µs 단위 올림(최소 300) | 1700 |
 | a_us | arrival P95 | micros | 568 | 3배를 100µs 단위 올림(최소 300) | 1800 |
 | a_us | arrival P99 | micros | 1474 | 3배를 100µs 단위 올림(최소 300) | 4500 |
-| a_us | arrival Max | micros | 3438 | 3배를 100µs 단위 올림(최소 300) | 10400 |
-| a_us | conn_close Min | micros | 527 | 3배를 100µs 단위 올림(최소 300) | 1600 |
-| a_us | conn_close Mean | micros | 974 | 3배를 100µs 단위 올림(최소 300) | 3000 |
-| a_us | conn_close P50 | micros | 791 | 3배를 100µs 단위 올림(최소 300) | 2400 |
-| a_us | conn_close P90 | micros | 1388 | 3배를 100µs 단위 올림(최소 300) | 4200 |
-| a_us | conn_close P95 | micros | 1584 | 3배를 100µs 단위 올림(최소 300) | 4800 |
-| a_us | conn_close P99 | micros | 2784 | 3배를 100µs 단위 올림(최소 300) | 8400 |
-| a_us | conn_close Max | micros | 11845 | 3배를 100µs 단위 올림(최소 300) | 35600 |
+| a_us | arrival Max | micros | 3438 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | conn_close Min | micros | 527 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | conn_close Mean | micros | 974 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | conn_close P50 | micros | 791 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | conn_close P90 | micros | 1388 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | conn_close P95 | micros | 1584 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | conn_close P99 | micros | 2784 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | conn_close Max | micros | 11845 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
 | a_us | errors Min | micros | 253 | 3배를 100µs 단위 올림(최소 300) | 800 |
 | a_us | errors Mean | micros | 740 | 3배를 100µs 단위 올림(최소 300) | 2300 |
 | a_us | errors P50 | micros | 649 | 3배를 100µs 단위 올림(최소 300) | 2000 |
 | a_us | errors P90 | micros | 1094 | 3배를 100µs 단위 올림(최소 300) | 3300 |
 | a_us | errors P95 | micros | 1364 | 3배를 100µs 단위 올림(최소 300) | 4100 |
 | a_us | errors P99 | micros | 2625 | 3배를 100µs 단위 올림(최소 300) | 7900 |
-| a_us | errors Max | micros | 4368 | 3배를 100µs 단위 올림(최소 300) | 13200 |
+| a_us | errors Max | micros | 4368 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
 | a_us | fixed Min | micros | 323 | 3배를 100µs 단위 올림(최소 300) | 1000 |
 | a_us | fixed Mean | micros | 943 | 3배를 100µs 단위 올림(최소 300) | 2900 |
 | a_us | fixed P50 | micros | 876 | 3배를 100µs 단위 올림(최소 300) | 2700 |
 | a_us | fixed P90 | micros | 1393 | 3배를 100µs 단위 올림(최소 300) | 4200 |
 | a_us | fixed P95 | micros | 1754 | 3배를 100µs 단위 올림(최소 300) | 5300 |
 | a_us | fixed P99 | micros | 2958 | 3배를 100µs 단위 올림(최소 300) | 8900 |
-| a_us | fixed Max | micros | 5713 | 3배를 100µs 단위 올림(최소 300) | 17200 |
+| a_us | fixed Max | micros | 5713 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
 | a_us | mixed Min | micros | 180 | 3배를 100µs 단위 올림(최소 300) | 600 |
 | a_us | mixed Mean | micros | 414 | 3배를 100µs 단위 올림(최소 300) | 1300 |
 | a_us | mixed P50 | micros | 460 | 3배를 100µs 단위 올림(최소 300) | 1400 |
 | a_us | mixed P90 | micros | 409 | 3배를 100µs 단위 올림(최소 300) | 1300 |
 | a_us | mixed P95 | micros | 423 | 3배를 100µs 단위 올림(최소 300) | 1300 |
 | a_us | mixed P99 | micros | 540 | 3배를 100µs 단위 올림(최소 300) | 1700 |
-| a_us | mixed Max | micros | 8001 | 3배를 100µs 단위 올림(최소 300) | 24100 |
+| a_us | mixed Max | micros | 8001 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
 | a_us | slow_body Min | micros | 452 | 3배를 100µs 단위 올림(최소 300) | 1400 |
 | a_us | slow_body Mean | micros | 961 | 3배를 100µs 단위 올림(최소 300) | 2900 |
 | a_us | slow_body P50 | micros | 872 | 3배를 100µs 단위 올림(최소 300) | 2700 |
 | a_us | slow_body P90 | micros | 1594 | 3배를 100µs 단위 올림(최소 300) | 4800 |
 | a_us | slow_body P95 | micros | 1901 | 3배를 100µs 단위 올림(최소 300) | 5800 |
 | a_us | slow_body P99 | micros | 3320 | 3배를 100µs 단위 올림(최소 300) | 10000 |
-| a_us | slow_body Max | micros | 4092 | 3배를 100µs 단위 올림(최소 300) | 12300 |
+| a_us | slow_body Max | micros | 4092 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
 | a_us | submilli Min | micros | 74 | 3배를 100µs 단위 올림(최소 300) | 300 |
 | a_us | submilli Mean | micros | 311 | 3배를 100µs 단위 올림(최소 300) | 1000 |
 | a_us | submilli P50 | micros | 247 | 3배를 100µs 단위 올림(최소 300) | 800 |
 | a_us | submilli P90 | micros | 474 | 3배를 100µs 단위 올림(최소 300) | 1500 |
 | a_us | submilli P95 | micros | 641 | 3배를 100µs 단위 올림(최소 300) | 2000 |
 | a_us | submilli P99 | micros | 1522 | 3배를 100µs 단위 올림(최소 300) | 4600 |
-| a_us | submilli Max | micros | 16299 | 3배를 100µs 단위 올림(최소 300) | 48900 |
-| a_us | timeout Min | micros | 283 | 3배를 100µs 단위 올림(최소 300) | 900 |
-| a_us | timeout Mean | micros | 504 | 3배를 100µs 단위 올림(최소 300) | 1600 |
-| a_us | timeout P50 | micros | 363 | 3배를 100µs 단위 올림(최소 300) | 1100 |
-| a_us | timeout P90 | micros | 814 | 3배를 100µs 단위 올림(최소 300) | 2500 |
-| a_us | timeout P95 | micros | 974 | 3배를 100µs 단위 올림(최소 300) | 3000 |
-| a_us | timeout P99 | micros | 1762 | 3배를 100µs 단위 올림(최소 300) | 5300 |
-| a_us | timeout Max | micros | 5411 | 3배를 100µs 단위 올림(최소 300) | 16300 |
+| a_us | submilli Max | micros | 16299 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | timeout Min | micros | 283 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | timeout Mean | micros | 504 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | timeout P50 | micros | 363 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | timeout P90 | micros | 814 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | timeout P95 | micros | 974 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | timeout P99 | micros | 1762 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us | timeout Max | micros | 5411 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
 | b_ms | 본문 |차이| | millis | 6.372 | 3배 올림(최소 2) | 20 |
-| rate_rel | 초당 요청 수 상대 차이 | 비율 | 0.000666 | 3배를 소수 셋째 자리로 올림(최소 0.005) | 0.005 |
+| rate_rel | 초당 요청 수 상대 차이 | 비율 | 13328781287407/20002667800477172 = 0.0006663501799039544 | 3배를 소수 셋째 자리로 올림(최소 0.005) | 0.005 |
 
 짧은 판 10번(`/tmp/measurement-truth-tolerances-short.tsv`의 내용).
 
@@ -435,7 +441,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 | timeout | 288 | 2575–2579 |
 | conn_close | 2588–2674 | k = n |
 
-- 위쪽을 판정하는 칸(표의 36칸)의 A는 모두 이런 k건이 섞인 실측에서 나온 값이므로, 그 요청들이 만든 몫을 포함한다. 새 연결 요청이 위쪽 꼬리에 들 수 있는 칸이 p99와 p95이고(예: `fixed` p99는 상위 1% 약 260건 안에 첫 요청 20건이 들 수 있다), 평균에는 k ÷ n만큼 연결 시간이 평균에 섞인다. 최소·p50은 새 연결 요청이 순위를 좌우하지 않는다고 설계했으나 이를 따로 재지는 않았다.
+- 위쪽을 판정하는 칸(표의 36칸)의 A는 모두 이런 k건이 섞인 실측에서 나온 값이므로, 그 요청들이 만든 몫을 포함한다. 새 연결 요청은 어느 백분위 칸의 위쪽 꼬리에도 들 수 있고(어느 칸에 실제로 들었는지는 재지 않았다: 확인 못 함)(예: `fixed`는 5번 중 응답 시간 표본 수 n이 26121–26540이고, 상위 1%는 n − ⌈0.99 × n⌉ + 1건으로 계산하면 262–266건이다. 그 안에 첫 요청 20건이 들 수 있다), 평균에는 k ÷ n만큼 연결 시간이 평균에 섞인다. 최소·p50은 새 연결 요청이 순위를 좌우하지 않는다고 설계했으나 이를 따로 재지는 않았다.
 - 연결을 맺는 시간 자체의 크기는 따로 재지 않았다(확인 못 함). 위 A들은 연결 시간이 얼마인지가 아니라 「이 시험의 k건을 포함한 상태에서 5번 나온 최대 차이의 3배」라는 사실만 말한다.
 - 판정을 건너뛰는 칸(백분위 q가 k ÷ n ≥ (1 − q) ÷ 2인 경우)은 실행 때마다 코드가 정한다. 5번의 전체 판에서 이 규칙에 걸린 칸은 `slow_body`의 p99뿐이었다(k = 10, n = 1010–1020). 이 칸도 상수 값은 정해 두었다(`slow_body P99` = 10000µs).
 
