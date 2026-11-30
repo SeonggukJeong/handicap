@@ -1,0 +1,6 @@
+kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds
+slo_failure,critical,,,,,1,,,,,,,,,,,,,,
+status_class,critical,,,,0.07692307692307693,2,5xx,,,,,,,,,,,,,
+error_hotspot,warning,stepA,,,0.5,1,,,,,,,,,,,,,,
+status_temporal,warning,,,,,,5xx,2,,,,,,,,,,,,
+slowest_step,info,stepB,p95_ms,42,,,,,,,,,,,19,,,,,
