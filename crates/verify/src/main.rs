@@ -104,15 +104,12 @@ async fn main() -> ExitCode {
     let out = args.out.unwrap_or_else(|| {
         PathBuf::from("verify-report").join(chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string())
     });
+    println!("{}", summary_line(&result));
     if let Err(e) = write_outputs(&out, &mut result) {
         eprintln!("결과를 쓰지 못함: {e:#}");
         return ExitCode::from(USAGE_EXIT);
     }
-    println!(
-        "{} — 보고서: {}",
-        summary_line(&result),
-        out.join("report.html").display()
-    );
+    println!("보고서: {}", out.join("report.html").display());
     if all_pass(&result) {
         ExitCode::SUCCESS
     } else {

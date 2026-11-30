@@ -698,6 +698,51 @@ fn suite_shapes() {
 }
 
 #[test]
+fn condition_texts() {
+    let full: Vec<(&str, String)> = suite(Suite::Full)
+        .into_iter()
+        .map(|s| (s.id, s.condition))
+        .collect();
+    let want = [
+        ("fixed", "20ms 고정 · VU 20 · 30초"),
+        ("mixed", "8건 중 7건 5ms, 1건 200ms · VU 20 · 30초"),
+        (
+            "errors",
+            "20건 중 1건 500, 1건 404, 나머지 200(30ms) · VU 20 · 30초",
+        ),
+        (
+            "slow_body",
+            "헤더 10ms, 본문 1MiB를 300ms에 걸쳐 전송 · VU 10 · 30초",
+        ),
+        ("arrival", "10ms 고정 · 초당 200회 · 슬롯 20 · 30초"),
+        ("submilli", "지연 없음 · 초당 500회 · 슬롯 20 · 20초"),
+        (
+            "timeout",
+            "10건 중 1건은 3초 붙잡아 응답 없음(스텝 타임아웃 1초), 나머지 5ms · VU 10 · 30초",
+        ),
+        ("conn_close", "5ms 고정 · 요청마다 새 연결 · VU 2 · 10초"),
+    ];
+    assert_eq!(full.len(), want.len());
+    for ((id, got), (wid, text)) in full.iter().zip(want) {
+        assert_eq!(*id, wid);
+        assert_eq!(got, text, "{id}");
+    }
+    let short: Vec<(&str, String)> = suite(Suite::Short)
+        .into_iter()
+        .map(|s| (s.id, s.condition))
+        .collect();
+    assert_eq!(short[0].1, "20ms 고정 · VU 5 · 3초");
+    assert_eq!(
+        short[1].1,
+        "20건 중 1건 500, 1건 404, 나머지 200(30ms) · VU 5 · 3초"
+    );
+    assert_eq!(
+        short[2].1,
+        "10건 중 1건은 3초 붙잡아 응답 없음(스텝 타임아웃 1초), 나머지 5ms · VU 5 · 3초"
+    );
+}
+
+#[test]
 fn scenario_yaml_shape() {
     let addr: std::net::SocketAddr = "127.0.0.1:4567".parse().unwrap();
     let y = scenario_yaml(&spec("fixed"), addr, "2026-11-30T00:00:00Z");

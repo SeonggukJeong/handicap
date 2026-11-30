@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use handicap_verify::compare::{CaseOutcome, Item, Unit, Verdict};
 use handicap_verify::driver::{CaseResult, SuiteResult};
 use handicap_verify::record::{CaseLog, Ending, Record};
-use handicap_verify::report::{fmt_diff, fmt_value, raw_json, render_html, requests_csv};
+use handicap_verify::report::{
+    fmt_diff, fmt_diff_in_row, fmt_value, raw_json, render_html, requests_csv,
+};
 use serde_json::json;
 
 #[allow(clippy::too_many_arguments)]
@@ -225,7 +227,178 @@ fn html_exec_failure_row() {
     assert!(html.contains("run이 failed로 끝남"));
     assert!(html.contains("실행 실패"));
     assert!(html.contains("실행 실패 1건"));
-    assert!(html.contains("1 / 1 항목 일치"));
+    assert!(html.contains("1 / 1 항목 일치 · 실행 실패 1건"));
+    assert!(
+        verdict_box_tag(&html).contains("bad"),
+        "{}",
+        verdict_box_tag(&html)
+    );
+}
+
+/// 종합 상자 여는 태그 하나.
+fn verdict_box_tag(html: &str) -> &str {
+    let at = html.find("<div class=\"verdict").expect("종합 상자");
+    &html[at..at + html[at..].find('>').unwrap()]
+}
+
+#[test]
+fn verdict_box_is_bad_on_mismatch() {
+    let r = suite(vec![case(
+        "errors",
+        "오류 응답 혼합",
+        CaseOutcome::Compared(vec![count("오류 수", 10.0, 9.0)]),
+    )]);
+    let html = render_html(&r);
+    assert!(
+        verdict_box_tag(&html).contains("verdict bad"),
+        "{}",
+        verdict_box_tag(&html)
+    );
+    assert!(html.contains("0 / 1 항목 일치"));
+    assert!(!html.contains("실행 실패 0건"));
+}
+
+#[test]
+fn verdict_box_is_ok_when_all_match() {
+    let html = render_html(&simple());
+    let tag = verdict_box_tag(&html);
+    assert!(!tag.contains("bad"), "{tag}");
+    assert!(html.contains("1 / 1 항목 일치</div>"));
+}
+
+#[test]
+fn sub_millisecond_rows_use_microseconds() {
+    assert_eq!(fmt_diff_in_row(314.0, Unit::Micros, 86.0, 400.0), "+314µs");
+    assert_eq!(fmt_diff_in_row(-21.0, Unit::Micros, 86.0, 65.0), "−21µs");
+    assert_eq!(fmt_diff_in_row(0.0, Unit::Micros, 86.0, 86.0), "0");
+    assert_eq!(
+        fmt_diff_in_row(279.0, Unit::Micros, 20_000.0, 20_279.0),
+        "+0.279ms"
+    );
+    assert_eq!(
+        fmt_diff_in_row(314.0, Unit::Micros, 986.0, 1_300.0),
+        "+0.314ms"
+    );
+    let r = suite(vec![case(
+        "submilli",
+        "1ms 미만 응답",
+        CaseOutcome::Compared(vec![item(
+            "평균",
+            Unit::Micros,
+            86.0,
+            400.0,
+            Some(-1.0),
+            Some(300.0),
+            Verdict::Mismatch,
+            None,
+        )]),
+    )]);
+    let html = render_html(&r);
+    let line = row(&html, "평균");
+    assert!(line.contains("<td>86µs</td>"), "{line}");
+    assert!(line.contains("+314µs"), "{line}");
+    assert!(line.contains("+300µs"), "{line}");
+    assert!(!line.contains("0.314ms"), "{line}");
+    let summary = row(&html, "1. 1ms 미만 응답");
+    assert!(summary.contains("+314µs"), "{summary}");
+}
+
+#[test]
+fn ms_rows_keep_milliseconds() {
+    let html = gauge_case(1_500.0, Some(1_000.0), Verdict::Match);
+    let line = row(&html, "평균");
+    assert!(line.contains("+0.500ms"), "{line}");
+    assert!(line.contains("+1.000ms"), "{line}");
+}
+
+#[test]
+fn millis_differences_use_three_decimals() {
+    assert_eq!(fmt_diff(0.031, Unit::Millis), "+0.031ms");
+    assert_eq!(fmt_diff(6.0, Unit::Millis), "+6.000ms");
+    assert_eq!(fmt_value(300.2, Unit::Millis), "300.2ms");
+    let r = suite(vec![case(
+        "slow_body",
+        "큰 본문 지연 전송",
+        CaseOutcome::Compared(vec![item(
+            "본문 p50",
+            Unit::Millis,
+            300.2,
+            300.231,
+            Some(-6.0),
+            Some(6.0),
+            Verdict::Match,
+            None,
+        )]),
+    )]);
+    let html = render_html(&r);
+    let line = row(&html, "본문 p50");
+    assert!(line.contains("<td>300.2ms</td>"), "{line}");
+    assert!(line.contains("+0.031ms"), "{line}");
+    assert!(line.contains("+6.000ms"), "{line}");
+    assert!(!line.contains("+0.0ms"), "{line}");
+}
+
+#[test]
+fn count_diff_summary_states() {
+    let none = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 5.0, 5.0), count("오류 수", 1.0, 1.0)]),
+    )]);
+    assert!(row(&render_html(&none), "1. 고정 지연").contains("<td>0</td>"));
+    let one = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 5.0, 5.0), count("오류 수", 3.0, 1.0)]),
+    )]);
+    assert!(row(&render_html(&one), "1. 고정 지연").contains("<td class=\"bad\">−2</td>"));
+    let two = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 5.0, 4.0), count("오류 수", 3.0, 1.0)]),
+    )]);
+    let line = row(&render_html(&two), "1. 고정 지연").to_string();
+    assert!(line.contains("<td class=\"bad\">2개 항목</td>"), "{line}");
+}
+
+#[test]
+fn infinity_renders_as_missing_value() {
+    assert_eq!(fmt_value(f64::INFINITY, Unit::Micros), "값 없음");
+    assert_eq!(fmt_value(f64::NEG_INFINITY, Unit::Count), "값 없음");
+    assert_eq!(fmt_diff(f64::INFINITY, Unit::Micros), "값 없음");
+    assert_eq!(
+        fmt_diff_in_row(f64::INFINITY, Unit::Micros, 1.0, f64::INFINITY),
+        "값 없음"
+    );
+    let r = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![item(
+            "평균",
+            Unit::Micros,
+            1_000.0,
+            f64::INFINITY,
+            Some(-2_000.0),
+            Some(2_000.0),
+            Verdict::Mismatch,
+            None,
+        )]),
+    )]);
+    let html = render_html(&r);
+    assert!(!html.contains("inf"));
+    let line = row(&html, "평균");
+    assert!(line.contains("값 없음"), "{line}");
+    assert!(!line.contains("gauge"), "{line}");
+}
+
+#[test]
+fn print_css_keeps_chips_and_tags_small() {
+    let html = render_html(&simple());
+    assert!(html.contains(".chip { display:inline-block; white-space:nowrap;"));
+    assert!(html.contains("td.v { white-space:nowrap; }"));
+    assert!(html.contains("td .meta { font-size:0.85em; }"));
+    let print = &html[html.find("@media print").unwrap()..];
+    assert!(!print.contains(".meta {"));
 }
 
 #[test]
@@ -546,13 +719,31 @@ fn write_extreme_sample() {
         "타임아웃",
         CaseOutcome::ExecFailed("정답 서버 기록이 정착하지 않음".to_string()),
     );
-    let mut r = suite(vec![big, failed]);
+    let submilli = case(
+        "submilli",
+        "1ms 미만 응답",
+        CaseOutcome::Compared(vec![
+            count("요청 수", 10_000.0, 9_990.0),
+            count("오류 수", 0.0, 4.0),
+            item(
+                "모든 요청 평균",
+                Unit::Micros,
+                86.0,
+                172.0,
+                Some(-1.0),
+                Some(300.0),
+                Verdict::Match,
+                None,
+            ),
+        ]),
+    );
+    let mut r = suite(vec![big, submilli, failed]);
     r.tolerances_measured_here = false;
     r.elapsed_secs = 3_725;
-    std::fs::create_dir_all("/tmp/measurement-truth-extreme").unwrap();
-    std::fs::write(
-        "/tmp/measurement-truth-extreme/report.html",
-        render_html(&r),
-    )
-    .unwrap();
+    let dir = std::env::var_os("VERIFY_SAMPLE_OUT").map_or_else(
+        || std::env::temp_dir().join("handicap-verify-sample"),
+        std::path::PathBuf::from,
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("report.html"), render_html(&r)).unwrap();
 }

@@ -45,8 +45,27 @@ fn abs_text(abs: f64, unit: Unit) -> String {
     }
 }
 
+fn diff_abs_text(abs: f64, unit: Unit) -> String {
+    match unit {
+        Unit::Micros => format!("{}ms", grouped(abs / 1_000.0, 3)),
+        Unit::Millis => format!("{}ms", grouped(abs, 3)),
+        _ => abs_text(abs, unit),
+    }
+}
+
+fn signed(v: f64, text: impl FnOnce(f64) -> String) -> String {
+    if !v.is_finite() {
+        return MISSING.to_string();
+    }
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    let sign = if v > 0.0 { '+' } else { MINUS };
+    format!("{sign}{}", text(v.abs()))
+}
+
 pub fn fmt_value(v: f64, unit: Unit) -> String {
-    if v.is_nan() {
+    if !v.is_finite() {
         return MISSING.to_string();
     }
     let sign = if v < 0.0 {
@@ -58,19 +77,25 @@ pub fn fmt_value(v: f64, unit: Unit) -> String {
 }
 
 pub fn fmt_diff(v: f64, unit: Unit) -> String {
-    if v.is_nan() {
-        return MISSING.to_string();
+    signed(v, |abs| diff_abs_text(abs, unit))
+}
+
+/// 표의 차이·허용 폭 칸. 정답·측정값이 둘 다 1ms 미만인 시간 줄은 정수 µs로 적는다.
+pub fn fmt_diff_in_row(diff: f64, unit: Unit, truth: f64, measured: f64) -> String {
+    let sub_ms = unit == Unit::Micros
+        && truth.is_finite()
+        && measured.is_finite()
+        && truth < 1_000.0
+        && measured < 1_000.0;
+    if sub_ms {
+        signed(diff, |abs| format!("{}µs", grouped(abs.round(), 0)))
+    } else {
+        fmt_diff(diff, unit)
     }
-    if v == 0.0 {
-        return "0".to_string();
-    }
-    let sign = if v > 0.0 { '+' } else { MINUS };
-    // 차이·한계는 1ms 미만도 ms로 적어 한 열에서 단위가 섞이지 않게 한다.
-    let text = match unit {
-        Unit::Micros => format!("{}ms", grouped(v.abs() / 1_000.0, 3)),
-        _ => abs_text(v.abs(), unit),
-    };
-    format!("{sign}{text}")
+}
+
+fn item_diff(v: f64, item: &Item) -> String {
+    fmt_diff_in_row(v, item.unit, item.truth, item.measured)
 }
 
 fn esc(s: &str) -> String {
@@ -117,7 +142,7 @@ fn side_bound(item: &Item) -> Option<f64> {
 /// (폭 퍼센트, 한계를 넘었는지). 건수·값 없음·그쪽 한계를 판정하지 않는 칸은 None.
 fn gauge(item: &Item) -> Option<(u32, bool)> {
     let diff = diff_of(item);
-    if item.unit == Unit::Count || diff.is_nan() {
+    if item.unit == Unit::Count || !diff.is_finite() {
         return None;
     }
     let bound = side_bound(item)?;
@@ -148,7 +173,7 @@ fn item_row(item: &Item) -> String {
                 }
                 None => String::new(),
             };
-            format!("<td>{}</td><td>{g}</td>", esc(&fmt_diff(b, item.unit)))
+            format!("<td>{}</td><td>{g}</td>", esc(&item_diff(b, item)))
         }
         None => format!(
             "<td class=\"l\" colspan=\"2\" style=\"color:var(--sub)\">{}</td>",
@@ -159,16 +184,16 @@ fn item_row(item: &Item) -> String {
         (
             "<tr class=\"fail\">",
             " class=\"bad\"",
-            "<td class=\"bad\">불일치</td>",
+            "<td class=\"bad v\">불일치</td>",
         )
     } else {
-        ("<tr>", "", "<td class=\"ok\">일치</td>")
+        ("<tr>", "", "<td class=\"ok v\">일치</td>")
     };
     format!(
         "{tr}<td>{}</td><td>{truth}</td><td>{}</td><td{diff_cls}>{}</td>{bound_cells}{verdict_cell}</tr>",
         esc(&item.label),
         esc(&fmt_value(item.measured, item.unit)),
-        esc(&fmt_diff(diff, item.unit)),
+        esc(&item_diff(diff, item)),
     )
 }
 
@@ -199,16 +224,18 @@ fn chip(s: &State) -> &'static str {
     }
 }
 
-/// 요약 표의 「건수 차이」: 어긋난 첫 건수 항목의 차이, 어긋난 것이 없으면 0.
+/// 요약 표의 「건수 차이」: 어긋난 건수 항목이 없으면 0, 하나면 그 차이, 둘 이상이면 개수.
 fn count_diff_text(items: &[Item]) -> String {
     let counts: Vec<&Item> = items.iter().filter(|i| i.unit == Unit::Count).collect();
     if counts.is_empty() {
         return "–".to_string();
     }
-    counts
-        .iter()
-        .find(|i| diff_of(i) != 0.0)
-        .map_or("0".to_string(), |i| fmt_diff(diff_of(i), Unit::Count))
+    let off: Vec<&&Item> = counts.iter().filter(|i| diff_of(i) != 0.0).collect();
+    match off.as_slice() {
+        [] => "0".to_string(),
+        [one] => fmt_diff(diff_of(one), Unit::Count),
+        many => format!("{}개 항목", many.len()),
+    }
 }
 
 /// 요약 표의 「응답 시간 최대 차이」: 시간 항목 가운데 |차이|가 가장 큰 것.
@@ -219,9 +246,9 @@ fn latency_diff_text(items: &[Item]) -> String {
     };
     items
         .iter()
-        .filter(|i| matches!(i.unit, Unit::Micros | Unit::Millis) && !diff_of(i).is_nan())
+        .filter(|i| matches!(i.unit, Unit::Micros | Unit::Millis) && diff_of(i).is_finite())
         .max_by(|a, b| micros(a).total_cmp(&micros(b)))
-        .map_or("–".to_string(), |i| fmt_diff(diff_of(i), i.unit))
+        .map_or("–".to_string(), |i| item_diff(diff_of(i), i))
 }
 
 const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; --bg:#f4f6fa; --card:#fff;
@@ -234,8 +261,11 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
   h2 { font-size:20px; margin:0 0 4px; }
   h3 { font-size:15px; margin:28px 0 8px; padding-bottom:6px; border-bottom:2px solid var(--ink); }
   .meta { color:var(--sub); font-size:13px; }
+  td .meta { font-size:0.85em; }
   .verdict { display:flex; gap:20px; align-items:center; margin:18px 0; padding:16px 20px;
              border-radius:8px; background:var(--okbg); border:1px solid #b7e0c6; }
+  .verdict.bad { background:var(--badbg); border-color:var(--bad); }
+  .verdict.bad .big { color:var(--bad); }
   .verdict .big { font-size:26px; font-weight:700; color:var(--ok); white-space:nowrap; }
   .verdict .txt { font-size:13.5px; }
   table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
@@ -245,7 +275,8 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
   td.l, th.l { text-align:left; white-space:normal; }
   .ok { color:var(--ok); font-weight:600; } .bad { color:var(--bad); font-weight:700; }
   tr.fail td { background:var(--badbg); }
-  .chip { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .chip { display:inline-block; white-space:nowrap; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  td.v { white-space:nowrap; }
   .chip.ok { background:var(--okbg); } .chip.bad { background:var(--badbg); }
   .kv { display:grid; grid-template-columns: 150px 1fr; gap:4px 14px; font-size:13.5px; }
   .kv dt { color:var(--sub); } .kv dd { margin:0; }
@@ -328,9 +359,19 @@ pub fn render_html(r: &SuiteResult) -> String {
             list.join(", ")
         );
     }
+    let box_class = if mismatches.is_empty() && failures.is_empty() {
+        "verdict"
+    } else {
+        "verdict bad"
+    };
+    let failed_note = if failures.is_empty() {
+        String::new()
+    } else {
+        format!(" · 실행 실패 {}건", failures.len())
+    };
     let _ = write!(
         h,
-        "\n  <div class=\"verdict\">\n    <div class=\"big\">{matched} / {total} 항목 일치</div>\n    <div class=\"txt\">{txt}</div>\n  </div>\n"
+        "\n  <div class=\"{box_class}\">\n    <div class=\"big\">{matched} / {total} 항목 일치{failed_note}</div>\n    <div class=\"txt\">{txt}</div>\n  </div>\n"
     );
 
     h.push_str("\n  <h3>시험별 요약</h3>\n  <table>\n");
@@ -358,7 +399,7 @@ pub fn render_html(r: &SuiteResult) -> String {
         };
         let _ = writeln!(
             h,
-            "    {tr}<td>{}. {}</td><td class=\"l\">{}</td><td>{n_items}</td>{counts_cell}<td>{}</td><td>{}</td></tr>",
+            "    {tr}<td>{}. {}</td><td class=\"l\">{}</td><td>{n_items}</td>{counts_cell}<td>{}</td><td class=\"v\">{}</td></tr>",
             n + 1,
             esc(c.title),
             esc(&c.condition),
