@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use handicap_verify::cases::{CaseSpec, Suite, scenario_yaml, suite};
-use handicap_verify::compare::{CaseOutcome, Item, Unit, Verdict, compare_case};
+use handicap_verify::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict, compare_case};
 use handicap_verify::record::{CaseLog, Ending, Record};
 use handicap_verify::tolerance::{Stat, Tolerances};
 use serde_json::{Value, json};
@@ -498,17 +498,54 @@ fn stats_absent_and_truth_empty_is_match() {
     assert!(v.iter().all(|i| i.label != "최소"));
 }
 
+/// 표본 수가 맞아도 통계가 없으면 응답 시간을 하나도 판정하지 않은 것이므로 불일치다.
 #[test]
 fn stats_absent_but_truth_has_samples_is_mismatch() {
     let log = log_of(100, 20_000, 200);
-    let r = report(100, 0, json!({ "200": 100 }), None);
-    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
-    let c = find(&v, "응답 시간 표본 수");
+    let absent = report(100, 0, json!({ "200": 100 }), None);
+    let mut null = report(100, 0, json!({ "200": 100 }), None);
+    null["summary"]["stats"] = Value::Null;
+    for mut r in [absent, null] {
+        set_n(&mut r, 100);
+        let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+        let c = find(&v, "응답 시간 표본 수");
+        assert_eq!(
+            (c.truth, c.measured, c.verdict),
+            (100.0, 100.0, Verdict::Match)
+        );
+        let s = find(&v, "응답 시간 통계");
+        assert_eq!(s.unit, Unit::Micros);
+        assert_eq!(s.truth, 20_000.0);
+        assert!(s.measured.is_nan());
+        assert_eq!(s.verdict, Verdict::Mismatch);
+        assert_eq!(s.note.as_deref(), Some("리포트에 응답 시간 통계가 없음"));
+        assert!(v.iter().all(|i| i.label != "최소"));
+    }
+}
+
+#[test]
+fn stats_absent_in_one_sample_names_that_sample() {
+    let base = Instant::now();
+    let records: Vec<Record> = (0..10).map(|i| rec(base, i, 30_000, 200)).collect();
+    let log = CaseLog {
+        records,
+        overflowed: false,
+    };
+    let mut reports = BTreeMap::new();
+    for name in ["passed", "failed", "all"] {
+        let stats = (name != "passed").then(|| stats_all(30_000));
+        let mut r = report(10, 0, json!({ "200": 10 }), stats);
+        set_n(&mut r, if name == "failed" { 0 } else { 10 });
+        reports.insert(name.to_string(), r);
+    }
+    let v = items(compare_case(&spec("errors"), &log, &reports, &tol()));
     assert_eq!(
-        (c.truth, c.measured, c.verdict),
-        (100.0, 0.0, Verdict::Mismatch)
+        find(&v, "통과한 요청 응답 시간 통계").verdict,
+        Verdict::Mismatch
     );
-    assert!(v.iter().all(|i| i.label != "최소"));
+    assert!(v.iter().all(|i| i.label != "실패한 요청 응답 시간 통계"));
+    assert!(v.iter().all(|i| i.label != "모든 요청 응답 시간 통계"));
+    assert_eq!(find(&v, "모든 요청 p50").verdict, Verdict::Match);
 }
 
 #[test]
@@ -827,4 +864,100 @@ fn measured_constants_are_pinned() {
     assert_eq!(short.a_us("errors", Stat::P50), Some(14_000));
     assert_eq!(short.b_ms(), 20);
     assert_eq!(short.rate_rel(), 0.005);
+}
+
+fn arrival_log(total: u64) -> CaseLog {
+    let base = Instant::now();
+    CaseLog {
+        records: (0..total).map(|i| rec(base, i * 5, 10_000, 200)).collect(),
+        overflowed: false,
+    }
+}
+
+#[test]
+fn special_rows_carry_reference_and_source() {
+    let log = arrival_log(201);
+    let mut r = report(201, 0, json!({ "200": 201 }), Some(stats_all(10_000)));
+    r["summary"]["rps"] = json!(201.0);
+    let v = items(compare_case(&spec("arrival"), &log, &one(r), &tol()));
+    for label in ["상태 코드 합계 = 요청 수", "초별 합계 = 요청 수"] {
+        let it = find(&v, label);
+        assert_eq!(
+            (it.reference, it.measured_by),
+            (Reference::HandicapTotal, Source::Handicap),
+            "{label}"
+        );
+    }
+    let mid = find(&v, "본문 도중 끊김");
+    assert_eq!(
+        (mid.reference, mid.measured_by),
+        (Reference::Expected, Source::TruthServer)
+    );
+    assert_eq!(
+        (mid.truth, mid.measured, mid.verdict),
+        (0.0, 0.0, Verdict::Match)
+    );
+    let dropped = find(&v, "보내지 못한 도착");
+    assert_eq!(
+        (dropped.reference, dropped.measured_by),
+        (Reference::Expected, Source::Handicap)
+    );
+    assert_eq!((dropped.truth, dropped.measured), (0.0, 0.0));
+    for label in [
+        "요청 수",
+        "상태 코드 200",
+        "오류 수",
+        "응답 시간 표본 수",
+        "p50",
+        "초당 요청 수",
+    ] {
+        let it = find(&v, label);
+        assert_eq!(
+            (it.reference, it.measured_by),
+            (Reference::TruthServer, Source::Handicap),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn mid_body_close_count_is_mismatch() {
+    let mut log = log_of(10, 20_000, 200);
+    log.records[4].ending = Ending::ClosedDuringBody;
+    let r = report(10, 0, json!({ "200": 9 }), Some(stats_all(20_000)));
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let mid = find(&v, "본문 도중 끊김");
+    assert_eq!(
+        (mid.truth, mid.measured, mid.verdict),
+        (0.0, 1.0, Verdict::Mismatch)
+    );
+    assert_eq!(mid.measured_by, Source::TruthServer);
+}
+
+#[test]
+fn absent_status_distribution_reads_as_missing() {
+    let log = log_of(10, 20_000, 200);
+    let mut absent = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));
+    absent
+        .as_object_mut()
+        .unwrap()
+        .remove("status_distribution");
+    let null = report(10, 0, Value::Null, Some(stats_all(20_000)));
+    for r in [absent, null] {
+        let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+        let c = find(&v, "상태 코드 200");
+        assert!(c.measured.is_nan());
+        assert_eq!(c.verdict, Verdict::Mismatch);
+    }
+
+    // 있는 분포에 없는 코드는 0건으로 센다.
+    let mut log = log_of(10, 20_000, 200);
+    log.records[0].status = 500;
+    let r = report(10, 1, json!({ "200": 10 }), Some(stats_all(20_000)));
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "상태 코드 500");
+    assert_eq!(
+        (c.truth, c.measured, c.verdict),
+        (1.0, 0.0, Verdict::Mismatch)
+    );
 }

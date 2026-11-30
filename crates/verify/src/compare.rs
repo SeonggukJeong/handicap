@@ -21,6 +21,24 @@ pub enum Verdict {
     Mismatch,
 }
 
+/// 기준값(`truth`)이 어디서 왔는가.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reference {
+    /// 정답 서버 기록에서 계산한 값.
+    TruthServer,
+    /// Handicap 리포트의 요청 수(합계 항등식).
+    HandicapTotal,
+    /// 정해 둔 기대값.
+    Expected,
+}
+
+/// 기준값과 맞대는 값(`measured`)을 누가 냈는가.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Handicap,
+    TruthServer,
+}
+
 #[derive(Clone, Debug)]
 pub struct Item {
     pub label: String,
@@ -32,6 +50,8 @@ pub struct Item {
     pub upper: Option<f64>,
     pub verdict: Verdict,
     pub note: Option<String>,
+    pub reference: Reference,
+    pub measured_by: Source,
 }
 
 pub enum CaseOutcome {
@@ -67,7 +87,15 @@ fn judge(
             Verdict::Mismatch
         },
         note,
+        reference: Reference::TruthServer,
+        measured_by: Source::Handicap,
     }
+}
+
+fn sourced(mut item: Item, reference: Reference, measured_by: Source) -> Item {
+    item.reference = reference;
+    item.measured_by = measured_by;
+    item
 }
 
 fn count_item(label: &str, truth: u64, measured: f64) -> Item {
@@ -226,7 +254,22 @@ fn latency_items(
             .get("summary")
             .and_then(|s| non_null(s, "stats"))
             .filter(|s| s.is_object());
-        let (Some(truth), Some(measured)) = (truth, measured) else {
+        let Some(truth) = truth else {
+            continue;
+        };
+        let Some(measured) = measured else {
+            out.push(Item {
+                label: format!("{prefix}응답 시간 통계"),
+                unit: Unit::Micros,
+                truth: truth.p50_us as f64,
+                measured: f64::NAN,
+                lower: None,
+                upper: None,
+                verdict: Verdict::Mismatch,
+                note: Some("리포트에 응답 시간 통계가 없음".to_string()),
+                reference: Reference::TruthServer,
+                measured_by: Source::Handicap,
+            });
             continue;
         };
         for stat in STATS {
@@ -305,7 +348,7 @@ fn download_items(log: &CaseLog, report: &Value, tol: &Tolerances) -> (Item, Vec
 
 /// 항목 순서: 건수(요청 수, 상태 코드별, 오류 수, 본문 도중 끊김, 상태 코드 합계, 초별 합계,
 /// 보내지 못한 도착, 본문 구간 요청 수), 응답 시간(표본 순서대로 표본 수, 이어서 통계가 양쪽에
-/// 있으면 최소·평균·p50·p90·p95·p99·최대),
+/// 있으면 최소·평균·p50·p90·p95·p99·최대, 정답 쪽에만 있으면 「응답 시간 통계」 불일치 한 줄),
 /// 본문(p50·p95·최대), 처리량.
 pub fn compare_case(
     spec: &CaseSpec,
@@ -374,7 +417,7 @@ pub fn compare_case(
     let mut codes: Vec<u16> = codes.into_iter().collect();
     codes.sort_by_key(|&c| if c == 0 { u32::MAX } else { u32::from(c) });
     for code in codes {
-        let measured = dist.and_then(|d| d.get(&code.to_string())).map_or(0.0, num);
+        let measured = dist.map_or(f64::NAN, |d| d.get(&code.to_string()).map_or(0.0, num));
         let truth = truth_codes.get(&code).copied().unwrap_or(0);
         out.push(count_item(&status_label(code), truth, measured));
     }
@@ -403,26 +446,29 @@ pub fn compare_case(
         .iter()
         .filter(|r| r.ending == Ending::ClosedDuringBody)
         .count() as u64;
-    out.push(judge(
-        "본문 도중 끊김".to_string(),
-        Unit::Count,
-        0.0,
-        mid_body as f64,
-        Some(0.0),
-        Some(0.0),
-        None,
+    out.push(sourced(
+        count_item("본문 도중 끊김", 0, mid_body as f64),
+        Reference::Expected,
+        Source::TruthServer,
     ));
 
     let dist_sum = dist.map_or(f64::NAN, |d| d.values().map(num).sum::<f64>());
-    out.push(judge(
-        "상태 코드 합계 = 요청 수".to_string(),
-        Unit::Count,
-        summary_count,
-        dist_sum,
-        Some(0.0),
-        Some(0.0),
-        None,
-    ));
+    let identity = |label: &str, measured: f64| {
+        sourced(
+            judge(
+                label.to_string(),
+                Unit::Count,
+                summary_count,
+                measured,
+                Some(0.0),
+                Some(0.0),
+                None,
+            ),
+            Reference::HandicapTotal,
+            Source::Handicap,
+        )
+    };
+    out.push(identity("상태 코드 합계 = 요청 수", dist_sum));
     let windows_sum = report
         .get("windows")
         .and_then(Value::as_array)
@@ -431,21 +477,17 @@ pub fn compare_case(
                 .map(|x| x.get("count").map_or(f64::NAN, num))
                 .sum::<f64>()
         });
-    out.push(judge(
-        "초별 합계 = 요청 수".to_string(),
-        Unit::Count,
-        summary_count,
-        windows_sum,
-        Some(0.0),
-        Some(0.0),
-        None,
-    ));
+    out.push(identity("초별 합계 = 요청 수", windows_sum));
 
     if spec.check_dropped {
-        out.push(count_item(
-            "보내지 못한 도착",
-            0,
-            report.get("dropped").map_or(f64::NAN, num),
+        out.push(sourced(
+            count_item(
+                "보내지 못한 도착",
+                0,
+                report.get("dropped").map_or(f64::NAN, num),
+            ),
+            Reference::Expected,
+            Source::Handicap,
         ));
     }
     let download = spec

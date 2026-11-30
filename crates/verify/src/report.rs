@@ -2,13 +2,12 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
-use crate::compare::{CaseOutcome, Item, Unit, Verdict};
+use crate::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict};
 use crate::driver::{CaseResult, SuiteResult};
 use crate::record::{CaseLog, Ending};
 
 const MISSING: &str = "값 없음";
 const MINUS: char = '−';
-const IDENTITY_LABELS: [&str; 2] = ["상태 코드 합계 = 요청 수", "초별 합계 = 요청 수"];
 
 fn group_thousands(int_part: &str) -> String {
     let mut out = String::new();
@@ -159,11 +158,27 @@ fn gauge(item: &Item) -> Option<(u32, bool)> {
 fn item_row(item: &Item) -> String {
     let diff = diff_of(item);
     let bad = item.verdict == Verdict::Mismatch;
-    let identity = IDENTITY_LABELS.contains(&item.label.as_str());
-    let mut truth = esc(&fmt_value(item.truth, item.unit));
-    if identity {
-        truth.push_str(" <span class=\"meta\">Handicap 요청 수</span>");
-    }
+    let truth_value = esc(&fmt_value(item.truth, item.unit));
+    let (truth, handicap) = match (item.reference, item.measured_by) {
+        (Reference::Expected, Source::TruthServer) => (
+            format!(
+                "{} <span class=\"meta\">기대값 {truth_value}</span>",
+                esc(&fmt_value(item.measured, item.unit))
+            ),
+            "<span class=\"meta\">해당 없음</span>".to_string(),
+        ),
+        (reference, _) => {
+            let tag = match reference {
+                Reference::TruthServer => "",
+                Reference::HandicapTotal => " <span class=\"meta\">Handicap 요청 수</span>",
+                Reference::Expected => " <span class=\"meta\">기대값</span>",
+            };
+            (
+                format!("{truth_value}{tag}"),
+                esc(&fmt_value(item.measured, item.unit)),
+            )
+        }
+    };
     let bound_cells = match side_bound(item) {
         Some(b) => {
             let g = match gauge(item) {
@@ -190,9 +205,8 @@ fn item_row(item: &Item) -> String {
         ("<tr>", "", "<td class=\"ok v\">일치</td>")
     };
     format!(
-        "{tr}<td>{}</td><td>{truth}</td><td>{}</td><td{diff_cls}>{}</td>{bound_cells}{verdict_cell}</tr>",
+        "{tr}<td>{}</td><td>{truth}</td><td>{handicap}</td><td{diff_cls}>{}</td>{bound_cells}{verdict_cell}</tr>",
         esc(&item.label),
-        esc(&fmt_value(item.measured, item.unit)),
         esc(&item_diff(diff, item)),
     )
 }
@@ -459,6 +473,7 @@ pub fn render_html(r: &SuiteResult) -> String {
         ("새 연결 요청", "새 연결로 나간 요청의 Handicap 값에는 연결을 맺는 시간이 들어가고 정답 서버는 그 시간을 볼 수 없다. 그래서 최대값의 위쪽은 판정하지 않으며, 백분위는 새 연결 요청이 그 순위에 몰릴 수 있을 때 위쪽을 판정하지 않는다. 아래쪽은 언제나 판정한다.".to_string()),
         ("처리량", "정답 서버는 요청 수 ÷ (마지막 요청을 읽은 시각 − 첫 요청을 읽은 시각)을 쓰고, Handicap은 리포트의 초당 요청 수(run 시작부터 종료까지의 시간 기준)를 쓴다. 두 값의 분모 정의가 다르다.".to_string()),
         ("합계 항등식", "「상태 코드 합계 = 요청 수」와 「초별 합계 = 요청 수」 두 행은 정답 서버와의 비교가 아니라 Handicap이 낸 값끼리 맞대는 검사이다. 이 두 행의 「정답 서버」 칸에는 Handicap의 요청 수를 적고 「Handicap 요청 수」 표시를 붙였다.".to_string()),
+        ("기대값과 맞대는 행", "「본문 도중 끊김」은 정답 서버가 센 본문 도중 끊긴 응답 수를 기대값 0과 맞대는 검사이며 Handicap 값은 쓰지 않는다. 이 행의 「정답 서버」 칸에는 정답 서버가 센 수와 「기대값 0」 표시를 적고, 「Handicap」 칸에는 「해당 없음」을 적었다. 「보내지 못한 도착」은 Handicap 리포트의 값을 기대값 0과 맞대는 검사이며, 정답 서버는 보내지 못한 도착을 볼 수 없다. 이 행의 「정답 서버」 칸의 0은 기대값이며 「기대값」 표시를 붙였다.".to_string()),
         ("허용 폭의 근거", "허용 폭 상수는 운영체제별 표로 두며, 값마다 측정 방법과 횟수·결과를 저장소의 docs/dev/measurement-verification.md에 적었다.".to_string()),
     ];
     if !r.tolerances_measured_here {
@@ -492,6 +507,21 @@ fn unit_name(u: Unit) -> &'static str {
         Unit::Micros => "micros",
         Unit::Millis => "millis",
         Unit::PerSec => "per_sec",
+    }
+}
+
+fn reference_name(r: Reference) -> &'static str {
+    match r {
+        Reference::TruthServer => "truth_server",
+        Reference::HandicapTotal => "handicap_total",
+        Reference::Expected => "expected",
+    }
+}
+
+fn source_name(s: Source) -> &'static str {
+    match s {
+        Source::Handicap => "handicap",
+        Source::TruthServer => "truth_server",
     }
 }
 
@@ -544,6 +574,8 @@ fn case_json(c: &CaseResult) -> Value {
                         "upper": i.upper,
                         "verdict": verdict_word(i.verdict),
                         "note": i.note,
+                        "reference": reference_name(i.reference),
+                        "measured_by": source_name(i.measured_by),
                     })
                 })
                 .collect();

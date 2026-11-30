@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
-use handicap_verify::compare::{CaseOutcome, Item, Unit, Verdict};
+use handicap_verify::cases::{Suite, suite as suite_specs};
+use handicap_verify::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict, compare_case};
 use handicap_verify::driver::{CaseResult, SuiteResult};
 use handicap_verify::record::{CaseLog, Ending, Record};
 use handicap_verify::report::{
     fmt_diff, fmt_diff_in_row, fmt_value, raw_json, render_html, requests_csv,
 };
-use serde_json::json;
+use handicap_verify::tolerance::Tolerances;
+use serde_json::{Value, json};
 
 #[allow(clippy::too_many_arguments)]
 fn item(
@@ -28,6 +31,8 @@ fn item(
         upper,
         verdict,
         note: note.map(str::to_string),
+        reference: Reference::TruthServer,
+        measured_by: Source::Handicap,
     }
 }
 
@@ -471,22 +476,145 @@ fn count_rows_have_zero_bound_and_no_gauge() {
     assert!(line.contains("<td>0</td>"));
 }
 
+fn with_reference(mut i: Item, reference: Reference, measured_by: Source) -> Item {
+    i.reference = reference;
+    i.measured_by = measured_by;
+    i
+}
+
+/// 표시는 행 이름이 아니라 항목의 기준값 출처를 따른다.
 #[test]
 fn identity_rows_tag_the_truth_cell() {
     let r = suite(vec![case(
         "fixed",
         "고정 지연",
         CaseOutcome::Compared(vec![
+            with_reference(
+                count("Handicap 합계 A", 100.0, 100.0),
+                Reference::HandicapTotal,
+                Source::Handicap,
+            ),
             count("상태 코드 합계 = 요청 수", 100.0, 100.0),
-            count("초별 합계 = 요청 수", 100.0, 100.0),
             count("요청 수", 100.0, 100.0),
         ]),
     )]);
     let html = render_html(&r);
-    assert!(row(&html, "상태 코드 합계 = 요청 수").contains("Handicap 요청 수"));
-    assert!(row(&html, "초별 합계 = 요청 수").contains("Handicap 요청 수"));
+    assert!(row(&html, "Handicap 합계 A").contains("Handicap 요청 수"));
+    assert!(!row(&html, "상태 코드 합계 = 요청 수").contains("Handicap 요청 수"));
     assert!(!row(&html, "요청 수").contains("Handicap 요청 수"));
     assert!(html.contains("Handicap이 낸 값끼리"));
+    assert!(html.contains("<dt>기대값과 맞대는 행</dt>"));
+}
+
+fn arrival_rec(base: Instant, i: u64, ending: Ending) -> Record {
+    let t_read = base + Duration::from_millis(i * 5);
+    let t_head = t_read + Duration::from_micros(10_000);
+    Record {
+        seq: i,
+        first_on_conn: false,
+        t_read,
+        t_head: Some(t_head),
+        t_last: Some(t_head),
+        status: 200,
+        body_bytes: 0,
+        ending,
+    }
+}
+
+/// `arrival` 시험의 기록과 리포트를 만들어 실제 `compare_case` 결과로 보고서를 그린다.
+fn rendered_arrival(mid_body: bool) -> SuiteResult {
+    let spec = suite_specs(Suite::Full)
+        .into_iter()
+        .find(|s| s.id == "arrival")
+        .unwrap();
+    let base = Instant::now();
+    let mut records: Vec<Record> = (0..201)
+        .map(|i| arrival_rec(base, i, Ending::Responded))
+        .collect();
+    if mid_body {
+        records.push(arrival_rec(base, 100, Ending::ClosedDuringBody));
+        records.last_mut().unwrap().seq = 201;
+    }
+    let total = records.len() as u64;
+    let log = CaseLog {
+        records,
+        overflowed: false,
+    };
+    let stats = json!({
+        "min_us": 10_000, "mean_us": 10_000, "p50_us": 10_000, "p90_us": 10_000,
+        "p95_us": 10_000, "p99_us": 10_000, "max_us": 10_000, "stdev_us": 0, "capped": false
+    });
+    let report: Value = json!({
+        "summary": { "count": total, "errors": 0, "rps": total as f64, "stats": stats },
+        "windows": [{ "count": total, "n": total }],
+        "status_distribution": { "200": 201 },
+        "steps": [{ "download": null }],
+        "dropped": 0,
+        "sample": { "selected": "all", "default": "all", "split": false }
+    });
+    let reports = BTreeMap::from([(String::new(), report)]);
+    let outcome = compare_case(&spec, &log, &reports, &Tolerances::uniform(2_000, 5, 0.02));
+    suite(vec![case("arrival", "초당 도착 수 고정", outcome)])
+}
+
+#[test]
+fn real_compare_output_renders_reference_tags() {
+    let r = rendered_arrival(false);
+    let html = render_html(&r);
+    for label in ["상태 코드 합계 = 요청 수", "초별 합계 = 요청 수"] {
+        assert!(
+            row(&html, label).contains("<span class=\"meta\">Handicap 요청 수</span>"),
+            "{label}"
+        );
+    }
+    let dropped = row(&html, "보내지 못한 도착");
+    assert!(
+        dropped.contains("<td>0 <span class=\"meta\">기대값</span></td><td>0</td>"),
+        "{dropped}"
+    );
+    let mid = row(&html, "본문 도중 끊김");
+    assert!(
+        mid.contains(
+            "<td>0 <span class=\"meta\">기대값 0</span></td><td><span class=\"meta\">해당 없음</span></td>"
+        ),
+        "{mid}"
+    );
+    assert!(!row(&html, "요청 수").contains("class=\"meta\""));
+
+    let raw = raw_json(&r);
+    let items = raw["cases"][0]["items"].as_array().unwrap();
+    let field = |label: &str, key: &str| {
+        items
+            .iter()
+            .find(|i| i["label"] == label)
+            .unwrap_or_else(|| panic!("{label} 없음"))[key]
+            .clone()
+    };
+    assert_eq!(field("본문 도중 끊김", "reference"), "expected");
+    assert_eq!(field("본문 도중 끊김", "measured_by"), "truth_server");
+    assert_eq!(field("보내지 못한 도착", "reference"), "expected");
+    assert_eq!(field("보내지 못한 도착", "measured_by"), "handicap");
+    assert_eq!(field("초별 합계 = 요청 수", "reference"), "handicap_total");
+    assert_eq!(field("요청 수", "reference"), "truth_server");
+    assert!(
+        items
+            .iter()
+            .all(|i| i["reference"].is_string() && i["measured_by"].is_string())
+    );
+}
+
+#[test]
+fn mid_body_count_renders_under_truth_server_as_mismatch() {
+    let html = render_html(&rendered_arrival(true));
+    let mid = row(&html, "본문 도중 끊김");
+    assert!(mid.contains("class=\"fail\""), "{mid}");
+    assert!(mid.contains("불일치"), "{mid}");
+    assert!(
+        mid.contains(
+            "<td>1 <span class=\"meta\">기대값 0</span></td><td><span class=\"meta\">해당 없음</span></td>"
+        ),
+        "{mid}"
+    );
 }
 
 #[test]
@@ -587,6 +715,8 @@ fn raw_json_shape() {
         c["items"][0]["note"],
         "위쪽은 판정하지 않음(새 연결 요청 포함)"
     );
+    assert_eq!(c["items"][0]["reference"], "truth_server");
+    assert_eq!(c["items"][0]["measured_by"], "handicap");
     assert_eq!(c["endings"]["responded"], 29_412);
     assert_eq!(c["new_conn_requests"], 20);
     assert!(c.get("run_id").is_none());
