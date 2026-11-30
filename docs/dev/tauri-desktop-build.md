@@ -76,6 +76,10 @@ git push origin v<ver>
 
 **주의**: bump가 이제 루트 `Cargo.toml`/`Cargo.lock`도 건드리므로(과거엔 `desktop/src-tauri/`만 건드려 루트 pre-commit cargo 게이트를 안 탔다) 이 커밋은 **cargo-영향 경로 커밋**이라 전체 게이트(fmt/build/clippy/nextest/doctest, 수 분)를 돈다 — 루트 `CLAUDE.md`의 "매 커밋 일상 규칙"대로 `git commit`을 단일 FOREGROUND 호출로 돌릴 것.
 
+### 측정 검증 보고서(릴리즈 때)
+
+릴리즈 때 측정 검증 전체 판을 돌려 `report.html` 한 파일만 릴리즈에 붙인다. 절차는 `docs/dev/measurement-verification.md` §6.
+
 ### 릴리즈 노트
 
 `docs/release-notes/v<ver>.md`가 있으면 `publish` 잡이 그 본문으로 릴리즈를 발행하고, **없으면 자동 초안(`--generate-notes`/`generate-notes` API)으로 채운다 — 빈 본문 발행은 불가능**하다. 노트 파일은 **bump 커밋과 같은 커밋에 넣는 것을 권장**(태그가 그 커밋을 가리키므로, CI가 체크아웃하는 트리에 노트가 이미 존재하게 된다). 선례: `docs/release-notes/v0.6.0.md`(소급 작성). 기존 릴리즈에 소급 적용은 수동이다: `gh release edit v0.6.0 --notes-file docs/release-notes/v0.6.0.md`

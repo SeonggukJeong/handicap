@@ -271,7 +271,7 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
   td.nw { white-space:nowrap; }
   table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
   th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
-  th { font-size:12.5px; color:var(--sub); font-weight:600; background:#fafbfd; }
+  th { font-size:12.5px; color:var(--sub); font-weight:600; background:#fafbfd; word-break:keep-all; }
   th:first-child, td:first-child { text-align:left; }
   td.l, th.l { text-align:left; white-space:normal; }
   .ok { color:var(--ok); font-weight:600; } .bad { color:var(--bad); font-weight:700; }

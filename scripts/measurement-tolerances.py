@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""handicap-verify가 쓴 raw.json 여러 개에서 항목별 차이(measured - truth)를 모아
+허용 폭 상수의 근거 표를 만든다. 표준 라이브러리만 쓴다.
+
+사용: python3 scripts/measurement-tolerances.py [--short] raw.json [raw.json ...]
+
+표준 출력: 탭으로 구분한 두 표.
+  1) 항목별 차이: 시험, 항목, 단위, 실행 수, 차이 최솟값, 차이 최댓값, 최대 |차이|
+     (단위 micros는 마이크로초, millis는 밀리초, per_sec는 초당 요청 수, count는 건)
+  2) 상수 도출: 상수, 시험·통계, 단위, 실측 최대 차이, 규칙, 값
+표준 오류: 아래 한계를 깬 항목(응답 시간 항목은 lower, 건수 항목은 0이 아닌 차이)과
+  실행 실패·판정 불일치한 건수 항목. 하나라도 있으면 종료 코드 1.
+
+도출 규칙(전체 판): a_us = 그 칸 최대 차이의 3배를 100µs 단위로 올림(최소 300),
+  b_ms = 본문 |차이| 최댓값의 3배 올림(최소 2),
+  rate_rel = 처리량 상대 차이 최댓값의 3배를 소수 셋째 자리로 올림(최소 0.005).
+짧은 판(--short): a_us(P50) = 최대 차이의 10배를 1,000µs 단위로 올림(fixed·errors만).
+errors의 표본 셋(통과한·실패한·모든 요청)은 한 칸으로 보고 가장 큰 차이를 쓴다.
+"""
+import json
+import math
+import sys
+from fractions import Fraction
+
+STAT_LABELS = {
+    "최소": "Min",
+    "평균": "Mean",
+    "p50": "P50",
+    "p90": "P90",
+    "p95": "P95",
+    "p99": "P99",
+    "최대": "Max",
+}
+SAMPLE_PREFIXES = ("통과한 요청 ", "실패한 요청 ", "모든 요청 ")
+
+
+def fnum(v):
+    return Fraction(repr(v)) if v is not None else None
+
+
+def fmt(x):
+    if x is None:
+        return ""
+    f = float(x)
+    return str(int(f)) if f == int(f) else repr(f)
+
+
+def ceil_to(x, unit):
+    """Fraction x를 unit 단위로 올림(정수)."""
+    return math.ceil(x / unit) * unit
+
+
+def stat_of(label):
+    base = label
+    for p in SAMPLE_PREFIXES:
+        if base.startswith(p):
+            base = base[len(p):]
+    return STAT_LABELS.get(base)
+
+
+def main(argv):
+    short = False
+    paths = []
+    for a in argv:
+        if a == "--short":
+            short = True
+        else:
+            paths.append(a)
+    if not paths:
+        print(__doc__, file=sys.stderr)
+        return 2
+
+    rows = {}  # (case, label) -> {unit, diffs[], rel[]}
+    order = []
+    problems = []
+    for p in paths:
+        data = json.load(open(p, encoding="utf-8"))
+        for case in data["cases"]:
+            cid = case["id"]
+            if case.get("verdict") == "실행 실패":
+                problems.append(f"{p}: {cid}: 실행 실패: {case.get('reason')}")
+                continue
+            for it in case["items"]:
+                key = (cid, it["label"])
+                if key not in rows:
+                    rows[key] = {"unit": it["unit"], "diffs": [], "rel": []}
+                    order.append(key)
+                t, m = it["truth"], it["measured"]
+                if m is None or t is None:
+                    problems.append(f"{p}: {cid}: {it['label']}: 측정값 없음")
+                    continue
+                d = fnum(m) - fnum(t)
+                rows[key]["diffs"].append(d)
+                if it["unit"] == "per_sec" and t:
+                    rows[key]["rel"].append(abs(d) / fnum(t))
+                lo = it.get("lower")
+                if it["unit"] == "count":
+                    if d != 0 or it["verdict"] != "일치":
+                        problems.append(
+                            f"{p}: {cid}: {it['label']}: 건수 불일치 truth={fmt(t)} measured={fmt(m)}"
+                        )
+                elif it["unit"] == "micros" and lo is not None and d < fnum(lo):
+                    problems.append(
+                        f"{p}: {cid}: {it['label']}: 한계(lower) 깸 차이={fmt(d)} lower={fmt(lo)}"
+                    )
+
+    print("# 1) 항목별 차이 (measured - truth)")
+    print("시험\t항목\t단위\t실행 수\t차이 최솟값\t차이 최댓값\t최대 |차이|")
+    for key in order:
+        r = rows[key]
+        if not r["diffs"]:
+            continue
+        mn, mx = min(r["diffs"]), max(r["diffs"])
+        print(
+            f"{key[0]}\t{key[1]}\t{r['unit']}\t{len(r['diffs'])}\t{fmt(mn)}\t{fmt(mx)}\t{fmt(max(abs(mn), abs(mx)))}"
+        )
+
+    print()
+    print("# 2) 상수 도출")
+    print("상수\t시험·통계\t단위\t실측 최대 차이\t규칙\t값")
+    # 칸별 최대 차이(micros)
+    cells = {}
+    for (cid, label), r in rows.items():
+        if r["unit"] != "micros" or not r["diffs"]:
+            continue
+        st = stat_of(label)
+        if st is None:
+            continue
+        cells[(cid, st)] = max(cells.get((cid, st), max(r["diffs"])), max(r["diffs"]))
+    stat_order = list(STAT_LABELS.values())
+    for (cid, st) in sorted(cells, key=lambda k: (k[0], stat_order.index(k[1]))):
+        mx = cells[(cid, st)]
+        if short:
+            if st != "P50" or cid not in ("fixed", "errors"):
+                continue
+            v = max(ceil_to(10 * mx, 1000), 1000)
+            print(f"a_us(P50)\t{cid} {st}\tmicros\t{fmt(mx)}\t10배를 1000µs 단위 올림\t{v}")
+        else:
+            v = max(ceil_to(3 * mx, 100), 300)
+            print(f"a_us\t{cid} {st}\tmicros\t{fmt(mx)}\t3배를 100µs 단위 올림(최소 300)\t{v}")
+    if not short:
+        body = [abs(d) for (c, l), r in rows.items() if r["unit"] == "millis" for d in r["diffs"]]
+        if body:
+            mx = max(body)
+            v = max(math.ceil(3 * mx), 2)
+            print(f"b_ms\t본문 |차이|\tmillis\t{fmt(mx)}\t3배 올림(최소 2)\t{v}")
+        rel = [x for r in rows.values() for x in r["rel"]]
+        if rel:
+            mx = max(rel)
+            v = max(ceil_to(3 * mx, Fraction(1, 1000)), Fraction(5, 1000))
+            print(f"rate_rel\t초당 요청 수 상대 차이\t비율\t{float(mx):.6f}\t3배를 소수 셋째 자리로 올림(최소 0.005)\t{float(v):.3f}")
+
+    if problems:
+        for line in problems:
+            print(line, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

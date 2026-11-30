@@ -634,8 +634,8 @@ fn tables() {
             }
         }
     }
-    assert_eq!(full.b_ms(), 5);
-    assert_eq!(full.rate_rel(), 0.02);
+    assert_eq!(full.b_ms(), 20);
+    assert_eq!(full.rate_rel(), 0.005);
     assert!(!Tolerances::for_os("windows", Suite::Full).measured_here());
 }
 
@@ -786,4 +786,45 @@ fn zero_span_rate_is_exec_failure() {
         CaseOutcome::ExecFailed(m) => assert_eq!(m, "처리량을 계산할 요청이 부족함"),
         CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
     }
+}
+
+/// Task 6 실측(docs/dev/measurement-verification.md)에서 정한 값. 표가 조용히 바뀌지 않게 못박는다.
+#[test]
+fn measured_constants_are_pinned() {
+    let full = Tolerances::for_os("macos", Suite::Full);
+    let stats = [
+        Stat::Min,
+        Stat::Mean,
+        Stat::P50,
+        Stat::P90,
+        Stat::P95,
+        Stat::P99,
+    ];
+    let rows: [(&str, [u64; 6]); 6] = [
+        ("fixed", [1000, 2900, 2700, 4200, 5300, 8900]),
+        ("mixed", [600, 1300, 1400, 1300, 1300, 1700]),
+        ("errors", [800, 2300, 2000, 3300, 4100, 7900]),
+        ("slow_body", [1400, 2900, 2700, 4800, 5800, 10000]),
+        ("arrival", [800, 1400, 1300, 1700, 1800, 4500]),
+        ("submilli", [300, 1000, 800, 1500, 2000, 4600]),
+    ];
+    for (id, want) in rows {
+        for (st, w) in stats.iter().zip(want) {
+            assert_eq!(full.a_us(id, *st), Some(w), "{id} {st:?}");
+        }
+        assert_eq!(full.a_us(id, Stat::Max), None, "{id} Max");
+    }
+    for id in ["timeout", "conn_close"] {
+        for st in stats {
+            assert_eq!(full.a_us(id, st), None, "{id} {st:?}");
+        }
+    }
+    assert_eq!(full.b_ms(), 20);
+    assert_eq!(full.rate_rel(), 0.005);
+
+    let short = Tolerances::for_os("macos", Suite::Short);
+    assert_eq!(short.a_us("fixed", Stat::P50), Some(16_000));
+    assert_eq!(short.a_us("errors", Stat::P50), Some(14_000));
+    assert_eq!(short.b_ms(), 20);
+    assert_eq!(short.rate_rel(), 0.005);
 }

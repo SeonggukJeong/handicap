@@ -803,3 +803,10 @@ fn nowrap_cell_class_survives_print_wrapping() {
     let html = render_html(&simple());
     assert!(css_rule(&html, "td.nw").contains("white-space:nowrap"));
 }
+
+#[test]
+fn table_header_breaks_only_at_spaces() {
+    let html = render_html(&simple());
+    let rule = css_rule(&html, "th");
+    assert!(rule.contains("word-break:keep-all"), "{rule}");
+}
