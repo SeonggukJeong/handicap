@@ -20,6 +20,9 @@ const REPORT_GROWTH: usize = 4 * MIB;
 const N_S: i64 = 300;
 const STAIR_ABS: usize = 32 * MIB;
 const STAIR_GROWTH: usize = 8 * MIB;
+const N_B: i64 = 240;
+const BASIS_ABS: usize = 32 * MIB;
+const BASIS_GROWTH: usize = MIB / 4;
 
 static CUR: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -233,6 +236,72 @@ fn report_peak(rows: &[WindowWithHdr]) -> usize {
     })
 }
 
+/// `latency_basis` 블록의 두 기준 통계 읽기(`basis_step_stats`) — 행을 스트림으로 합치므로 run 길이에 비례하지 않는다.
+/// DB에는 `report_rows`의 행을 헤더까지·본문까지 두 표에 넣는다. 재는 구간은 읽기 호출 하나.
+fn basis_peak(rt: &tokio::runtime::Runtime, secs: i64) -> usize {
+    use handicap_controller::store::metrics::{BodyMetricRow, MetricRow, insert_batch_with_body};
+    let rows = report_rows(secs);
+    let db = rt.block_on(async {
+        let db = handicap_controller::store::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let yaml = "version: 1\nname: x\nsteps: []\n";
+        let sc: handicap_engine::Scenario = serde_yaml::from_str(yaml).unwrap();
+        let scenario = handicap_controller::store::scenarios::insert(&db, &sc, yaml)
+            .await
+            .unwrap();
+        let run = handicap_controller::store::runs::insert(
+            &db,
+            &scenario.id,
+            yaml,
+            &run_row().profile,
+            &serde_json::json!({}),
+            None,
+        )
+        .await
+        .unwrap();
+        let metric: Vec<MetricRow> = rows
+            .iter()
+            .map(|r| MetricRow {
+                run_id: run.id.clone(),
+                ts_second: r.ts_second,
+                step_id: r.step_id.clone(),
+                worker_id: r.worker_id.clone(),
+                count: r.count,
+                error_count: r.error_count,
+                hdr_histogram: r.hdr_histogram.clone(),
+                status_counts: r.status_counts.clone(),
+                failed_hdr_histogram: r.failed_hdr_histogram.clone(),
+            })
+            .collect();
+        let body: Vec<BodyMetricRow> = rows
+            .iter()
+            .map(|r| BodyMetricRow {
+                run_id: run.id.clone(),
+                ts_second: r.ts_second,
+                step_id: r.step_id.clone(),
+                worker_id: r.worker_id.clone(),
+                hdr_histogram: r.hdr_histogram.clone(),
+                failed_hdr_histogram: r.failed_hdr_histogram.clone(),
+            })
+            .collect();
+        insert_batch_with_body(&db, &metric, &body).await.unwrap();
+        (db, run.id)
+    });
+    drop(rows);
+    let (db, run_id) = db;
+    let scopes = [None, Some((secs / 4, secs * 3 / 4))];
+    measure(|| {
+        rt.block_on(handicap_controller::latency_basis::basis_step_stats(
+            &db,
+            &run_id,
+            &scopes,
+            handicap_controller::sample::Sample::Passed,
+        ))
+        .unwrap()
+    })
+}
+
 fn stair_peak(secs: i64) -> usize {
     let profile = stair_profile();
     let (rows, inp) = stair_inputs(secs);
@@ -255,5 +324,16 @@ fn report_memory_does_not_scale_with_run_length() {
     assert!(
         s2 <= STAIR_ABS && s2.saturating_sub(s1) <= STAIR_GROWTH,
         "stair report peak grew with run length: N={s1} B, 2N={s2} B"
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let b1 = basis_peak(&rt, N_B);
+    let b2 = basis_peak(&rt, 2 * N_B);
+    eprintln!("BASIS peak N={N_B}: {b1} B, 2N: {b2} B");
+    assert!(
+        b2 <= BASIS_ABS && b2.saturating_sub(b1) <= BASIS_GROWTH,
+        "latency_basis step stats peak grew with run length: N={b1} B, 2N={b2} B"
     );
 }

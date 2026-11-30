@@ -77,6 +77,9 @@ pub struct ReportJson {
     /// 응답 시간 숫자가 어느 표본으로 계산됐는지.
     #[serde(default)]
     pub sample: SampleBlock,
+    /// 응답 시간 기준과 스텝별 두 기준 통계(R13). `build_reports_for_run`이 붙인다 — 옛 run은 키 없음.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_basis: Option<crate::latency_basis::LatencyBasisBlock>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1852,6 +1855,7 @@ pub fn build_report(
             default: default_sample,
             split,
         },
+        latency_basis: None,
     }
 }
 

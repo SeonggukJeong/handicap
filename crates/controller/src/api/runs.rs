@@ -1316,6 +1316,77 @@ pub async fn build_reports_for_run(
     sample: Option<crate::sample::Sample>,
 ) -> Result<(crate::report::ReportJson, Option<crate::report::ReportJson>), ApiError> {
     let row = runs::get(db, run_id).await?.ok_or(ApiError::NotFound)?;
+    let (first, second, steady_range) = build_reports_from_row(db, &row, basis, sample).await?;
+    attach_latency_basis(db, run_id, &row.profile, first, second, steady_range).await
+}
+
+/// 리포트(들)에 `latency_basis` 블록을 붙인다(R13·R14). 기준이 적히지 않았고 본문까지 행도 없으면
+/// 아무것도 붙이지 않는다(옛 run). 스텝별 두 기준 통계는 모든 창 행에 본문까지 분포가 있을 때만,
+/// 두 리포트의 구간(전체·유지)을 한 번의 읽기로 함께 낸다. 표본은 리포트가 고른 것(`sample.selected`) —
+/// 두 리포트는 같은 행·같은 표본 인자로 만들어져 같은 값이다.
+async fn attach_latency_basis(
+    db: &crate::store::Db,
+    run_id: &str,
+    profile: &Profile,
+    mut first: crate::report::ReportJson,
+    mut second: Option<crate::report::ReportJson>,
+    steady_range: Option<(i64, i64)>,
+) -> Result<(crate::report::ReportJson, Option<crate::report::ReportJson>), ApiError> {
+    use crate::latency_basis::{LatencyBasis, LatencyBasisBlock};
+    use crate::store::metrics::BodyCoverage;
+    let coverage = crate::store::metrics::body_coverage(db, run_id).await?;
+    if profile.latency_basis.is_none() && coverage == BodyCoverage::None {
+        return Ok((first, second));
+    }
+    let selected = LatencyBasis::of(profile);
+    let mut per_scope: Vec<Option<_>> = if coverage == BodyCoverage::Full {
+        let scopes = [None, steady_range];
+        let n = if steady_range.is_some() { 2 } else { 1 };
+        crate::latency_basis::basis_step_stats(db, run_id, &scopes[..n], first.sample.selected)
+            .await?
+            .into_iter()
+            .map(Some)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // 유지 구간 리포트(`basis.selected == Steady`)는 둘째 구간, 나머지는 전체 구간.
+    let mut take = |r: &crate::report::ReportJson| {
+        let steady = r
+            .basis
+            .as_ref()
+            .is_some_and(|b| b.selected == crate::steady::Basis::Steady);
+        let idx = usize::from(steady && steady_range.is_some());
+        per_scope.get_mut(idx).and_then(Option::take)
+    };
+    first.latency_basis = Some(LatencyBasisBlock {
+        selected,
+        steps: take(&first),
+    });
+    if let Some(s) = second.as_mut() {
+        s.latency_basis = Some(LatencyBasisBlock {
+            selected,
+            steps: take(s),
+        });
+    }
+    Ok((first, second))
+}
+
+/// 블록 없는 리포트(들)와 유지 구간 창(`[lo, hi)` 초 — 유지 구간 리포트가 있을 때만).
+async fn build_reports_from_row(
+    db: &crate::store::Db,
+    row: &runs::RunRow,
+    basis: Option<crate::steady::Basis>,
+    sample: Option<crate::sample::Sample>,
+) -> Result<
+    (
+        crate::report::ReportJson,
+        Option<crate::report::ReportJson>,
+        Option<(i64, i64)>,
+    ),
+    ApiError,
+> {
+    let run_id = row.id.as_str();
     let rows = crate::store::metrics::windows_with_hdr(
         db,
         run_id,
@@ -1390,7 +1461,7 @@ pub async fn build_reports_for_run(
         crate::report::build_setup_report(setup_steps, &section_steps, &section_outcomes);
     let build = |scope: Option<&crate::report::SteadyScope<'_>>| {
         crate::report::build_report(
-            &row,
+            row,
             &scenario_yaml,
             &rows,
             &loops,
@@ -1410,7 +1481,7 @@ pub async fn build_reports_for_run(
     };
     let whole = build(None);
     let Some((cfg, starts, open_loop_rows)) = steady_inputs else {
-        return Ok((whole, None));
+        return Ok((whole, None, None));
     };
 
     use crate::steady::{Basis, BasisBlock, BasisOther, BasisWindow};
@@ -1518,7 +1589,7 @@ pub async fn build_reports_for_run(
     let Some(mut steady) = steady_report else {
         let mut whole = whole;
         whole.basis = Some(block(selected, None));
-        return Ok((whole, None));
+        return Ok((whole, None, None));
     };
     let mut whole = whole;
     let steady_other = other_of(&steady.summary);
@@ -1526,8 +1597,8 @@ pub async fn build_reports_for_run(
     steady.basis = Some(block(Basis::Steady, Some(whole_other)));
     whole.basis = Some(block(Basis::Whole, Some(steady_other)));
     Ok(match selected {
-        Basis::Steady => (steady, Some(whole)),
-        Basis::Whole => (whole, Some(steady)),
+        Basis::Steady => (steady, Some(whole), w.range),
+        Basis::Whole => (whole, Some(steady), w.range),
     })
 }
 
