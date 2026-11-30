@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>측정 검증 결과 보고서 — 목업 (안 A · 안 B)</title>
+<style>
+  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; --bg:#f4f6fa; --card:#fff;
+          --ok:#1a7f4b; --okbg:#e7f5ec; --bad:#b42318; --badbg:#fdecea; --accent:#4f46e5; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font: 14px/1.55 -apple-system, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+  .pick { position:sticky; top:0; background:#1f2430; color:#fff; padding:10px 16px; z-index:5; }
+  .pick a { color:#c7d2fe; margin-right:16px; }
+  .note { max-width:980px; margin:16px auto 0; padding:0 16px; color:var(--sub); }
+  h1.opt { max-width:980px; margin:36px auto 8px; padding:0 16px; font-size:18px; color:var(--accent); }
+  .sheet { max-width:980px; margin:0 auto 40px; background:var(--card); border:1px solid var(--line);
+           border-radius:8px; padding:28px 32px; }
+  h2 { font-size:20px; margin:0 0 4px; }
+  h3 { font-size:15px; margin:28px 0 8px; padding-bottom:6px; border-bottom:2px solid var(--ink); }
+  .meta { color:var(--sub); font-size:13px; }
+  .verdict { display:flex; gap:20px; align-items:center; margin:18px 0; padding:16px 20px;
+             border-radius:8px; background:var(--okbg); border:1px solid #b7e0c6; }
+  .verdict .big { font-size:26px; font-weight:700; color:var(--ok); white-space:nowrap; }
+  .verdict .txt { font-size:13.5px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  th { font-size:12.5px; color:var(--sub); font-weight:600; background:#fafbfd; }
+  th:first-child, td:first-child { text-align:left; }
+  td.l, th.l { text-align:left; white-space:normal; }
+  .ok { color:var(--ok); font-weight:600; } .bad { color:var(--bad); font-weight:700; }
+  tr.fail td { background:var(--badbg); }
+  .chip { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .chip.ok { background:var(--okbg); } .chip.bad { background:var(--badbg); }
+  details { border:1px solid var(--line); border-radius:6px; margin:8px 0; }
+  details > summary { cursor:pointer; padding:9px 12px; font-weight:600; display:flex; gap:10px; align-items:center; }
+  details > summary .cond { color:var(--sub); font-weight:400; font-size:13px; flex:1; }
+  details .in { padding:0 12px 12px; }
+  .kv { display:grid; grid-template-columns: 150px 1fr; gap:4px 14px; font-size:13.5px; }
+  .kv dt { color:var(--sub); } .kv dd { margin:0; }
+  ul.plain { margin:6px 0 0; padding-left:18px; } ul.plain li { margin:3px 0; }
+  /* 안 B */
+  .cards { display:grid; grid-template-columns: 1fr 1fr; gap:14px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:14px 16px; }
+  .card h4 { margin:0; font-size:14.5px; display:flex; justify-content:space-between; align-items:center; }
+  .card .cond { color:var(--sub); font-size:12.5px; margin:2px 0 10px; }
+  .row { display:grid; grid-template-columns: 74px 1fr 92px; gap:8px; align-items:center; font-size:13px; margin:5px 0;
+         font-variant-numeric: tabular-nums; }
+  .gauge { position:relative; height:10px; background:#eef1f6; border-radius:5px; }
+  .gauge i { position:absolute; left:0; top:0; bottom:0; border-radius:5px; background:var(--ok); }
+  .gauge.bad i { background:var(--bad); }
+  .gauge::after { content:""; position:absolute; right:0; top:-3px; bottom:-3px; width:2px; background:var(--ink); }
+  .row .v { text-align:right; color:var(--sub); }
+  .exact { font-size:13px; margin:5px 0; display:flex; justify-content:space-between; font-variant-numeric: tabular-nums; }
+  .legend { font-size:12.5px; color:var(--sub); margin:8px 0 14px; }
+  @media (max-width:760px) { .cards { grid-template-columns:1fr; } .sheet { padding:18px 16px; } }
+  @media print { .pick, .note, h1.opt { display:none; } body { background:#fff; } .sheet { border:0; } details { break-inside:avoid; } }
+</style>
+</head>
+<body>
+<div class="pick">목업 — <a href="#c">합친 안 (결정)</a> · 처음 두 안: <a href="#a">안 A · 표 중심</a><a href="#b">안 B · 카드 + 막대</a></div>
+<p class="note">숫자는 모양을 보여 주려고 넣은 예시입니다(실제 측정값 아님). 두 안은 같은 내용을 담고, 요약과 시험별 결과를 보여 주는 방식만 다릅니다. 「측정 정의」·「결과 해석의 범위와 한계」 절은 두 안이 같아서 안 A에만 그렸습니다. 실패가 있을 때의 모양은 각 안의 「오류 응답 혼합」 시험에 한 줄 넣어 두었습니다. 실제 보고서에서는 시험별 상세 표를 접지 않고 모두 펼쳐 둡니다(접힌 것은 인쇄되지 않기 때문) — 안 A의 「(접힌 상태)」 줄은 목업 길이를 줄이려고 줄인 것입니다. 허용 폭의 근거 글도 실제로는 저장소 문서의 실측값을 가리킵니다.</p>
+
+<!-- ============================ 합친 안 ============================ -->
+<h1 class="opt" id="c">합친 안 (사용자 결정 2026-11-30) — 안 A의 표에 안 B의 막대를 한 칸으로 넣음</h1>
+<div class="sheet">
+  <h2>Handicap 측정 검증 결과 보고서</h2>
+  <div class="meta">Handicap 0.19.0 · 2026-12-02 14:20 · windows · 논리 코어 8 · 소요 6분 12초</div>
+
+  <div class="verdict">
+    <div class="big">41 / 42 항목 일치</div>
+    <div class="txt">정답 서버가 직접 기록한 값과 Handicap 리포트의 값을 항목별로 비교하였다. 건수 항목은 차이 0일 때만 일치로 판정하고, 응답 시간 항목은 허용 폭 이내일 때 일치로 판정한다. <b class="bad">불일치 1건</b>: 「3. 오류 응답 혼합」의 오류 수.</div>
+  </div>
+
+  <h3>시험별 요약</h3>
+  <table>
+    <tr><th>시험</th><th class="l">조건</th><th>비교 항목</th><th>건수 차이</th><th>응답 시간 최대 차이</th><th>판정</th></tr>
+    <tr><td>1. 고정 지연</td><td class="l">20ms 고정 · VU 20 · 30초</td><td>10</td><td>0</td><td>+0.311ms</td><td><span class="chip ok ok">일치</span></td></tr>
+    <tr><td>2. 지연 혼합</td><td class="l">8건 중 7건 5ms, 1건 200ms · VU 20 · 30초</td><td>10</td><td>0</td><td>+0.420ms</td><td><span class="chip ok ok">일치</span></td></tr>
+    <tr class="fail"><td>3. 오류 응답 혼합</td><td class="l">20건 중 1건 500, 1건 404 · VU 20 · 30초</td><td>12</td><td class="bad">−3</td><td>+0.280ms</td><td><span class="chip bad bad">불일치</span></td></tr>
+    <tr><td>4. 큰 본문 지연 전송</td><td class="l">헤더 10ms, 본문 1MiB를 300ms에 걸쳐 전송 · VU 10 · 30초</td><td>10</td><td>0</td><td>+0.370ms</td><td><span class="chip ok ok">일치</span></td></tr>
+    <tr><td colspan="6" class="l" style="color:var(--sub)">(5–8번 시험 줄 생략)</td></tr>
+  </table>
+
+  <h3>시험별 상세</h3>
+  <p class="legend">「허용 폭 대비」 막대 = 차이가 허용 폭에서 차지하는 비율(오른쪽 끝 세로선이 허용 폭). 건수 항목은 차이 0이어야 일치이므로 막대가 없다.</p>
+
+  <h4 style="margin:16px 0 6px">1. 고정 지연 <span class="chip ok ok">일치</span> <span class="meta" style="font-weight:400">· 20ms 고정 · VU 20 · 30초 · 새 연결 요청 20건</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>29,412</td><td>29,412</td><td>0</td><td>0</td><td></td><td class="ok">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>29,412</td><td>29,412</td><td>0</td><td>0</td><td></td><td class="ok">일치</td></tr>
+    <tr><td>평균</td><td>20.118ms</td><td>20.397ms</td><td>+0.279ms</td><td>+1.000ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok">일치</td></tr>
+    <tr><td>p50</td><td>20.104ms</td><td>20.383ms</td><td>+0.279ms</td><td>+1.000ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok">일치</td></tr>
+    <tr><td>p95</td><td>20.291ms</td><td>20.591ms</td><td>+0.300ms</td><td>+1.000ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok">일치</td></tr>
+    <tr><td>p99</td><td>20.488ms</td><td>20.799ms</td><td>+0.311ms</td><td>+1.000ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok">일치</td></tr>
+    <tr><td>최대</td><td>21.902ms</td><td>24.640ms</td><td>+2.738ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok">일치</td></tr>
+  </table>
+
+  <h4 style="margin:22px 0 6px">3. 오류 응답 혼합 <span class="chip bad bad">불일치</span> <span class="meta" style="font-weight:400">· 20건 중 1건 500, 1건 404 · VU 20 · 30초</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>21,340</td><td>21,340</td><td>0</td><td>0</td><td></td><td class="ok">일치</td></tr>
+    <tr class="fail"><td>오류 수</td><td>2,134</td><td>2,131</td><td class="bad">−3</td><td>0</td><td></td><td class="bad">불일치</td></tr>
+    <tr><td>상태 코드 500</td><td>1,067</td><td>1,067</td><td>0</td><td>0</td><td></td><td class="ok">일치</td></tr>
+    <tr><td>통과한 요청 p95</td><td>30.214ms</td><td>30.494ms</td><td>+0.280ms</td><td>+1.000ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok">일치</td></tr>
+    <tr><td>실패한 요청 p95</td><td>2.104ms</td><td>2.391ms</td><td>+0.287ms</td><td>+1.000ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok">일치</td></tr>
+  </table>
+  <p class="meta" style="margin-top:14px">(나머지 시험 표와 「측정 정의」·「결과 해석의 범위와 한계」 절은 아래 안 A와 같은 모양.)</p>
+</div>
+
+<!-- ============================ 안 A ============================ -->
+<h1 class="opt" id="a">안 A · 표 중심 — 요약 표 한 장, 시험별 상세는 접어 둠</h1>
+<div class="sheet">
+  <h2>Handicap 측정 검증 결과 보고서</h2>
+  <div class="meta">Handicap 0.19.0 · 2026-12-02 14:20 · Windows 11 · 8코어 · 정답 서버와 부하기가 같은 PC(127.0.0.1) · 소요 6분 12초</div>
+
+  <div class="verdict">
+    <div class="big">41 / 42 항목 일치</div>
+    <div class="txt">정답 서버가 직접 기록한 값과 Handicap 리포트의 값을 항목별로 비교하였다. 건수 항목은 차이 0일 때만 일치로 판정하고, 응답 시간 항목은 허용 폭 이내일 때 일치로 판정한다. <b class="bad">불일치 1건</b>은 아래 표에 표시하였다.</div>
+  </div>
+
+  <h3>시험별 요약</h3>
+  <table>
+    <tr><th>시험</th><th class="l">조건</th><th>비교 항목</th><th>건수 차이</th><th>응답 시간 최대 차이</th><th>허용 폭</th><th>판정</th></tr>
+    <tr><td>1. 고정 지연</td><td class="l">20ms 고정 · VU 20 · 30초</td><td>8</td><td>0</td><td>+0.31ms</td><td>+1.00ms</td><td><span class="chip ok ok">일치</span></td></tr>
+    <tr><td>2. 지연 혼합</td><td class="l">10건 중 9건 5ms, 1건 200ms · VU 20 · 30초</td><td>8</td><td>0</td><td>+0.42ms</td><td>+1.00ms</td><td><span class="chip ok ok">일치</span></td></tr>
+    <tr class="fail"><td>3. 오류 응답 혼합</td><td class="l">20건 중 1건 500, 1건 404 · VU 20 · 30초</td><td>9</td><td class="bad">−3</td><td>+0.28ms</td><td>+1.00ms</td><td><span class="chip bad bad">불일치</span></td></tr>
+    <tr><td>4. 큰 본문 지연 전송</td><td class="l">헤더 10ms, 본문 1MB를 300ms에 걸쳐 전송 · VU 10 · 30초</td><td>6</td><td>0</td><td>+0.37ms</td><td>+1.00ms</td><td><span class="chip ok ok">일치</span></td></tr>
+    <tr><td>5. 초당 도착 수 고정</td><td class="l">초당 200회 · 30초 · 슬롯 100</td><td>5</td><td>0</td><td>+0.33ms</td><td>+1.00ms</td><td><span class="chip ok ok">일치</span></td></tr>
+    <tr><td>6. 1ms 미만 응답</td><td class="l">지연 없음 · VU 4 · 20초</td><td>6</td><td>0</td><td>+86µs</td><td>+300µs</td><td><span class="chip ok ok">일치</span></td></tr>
+  </table>
+
+  <h3>시험별 상세</h3>
+  <details open>
+    <summary>1. 고정 지연 <span class="cond">20ms 고정 · VU 20 · 30초</span><span class="chip ok ok">일치</span></summary>
+    <div class="in">
+      <table>
+        <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th>판정</th></tr>
+        <tr><td>요청 수</td><td>29,412</td><td>29,412</td><td>0</td><td>0</td><td class="ok">일치</td></tr>
+        <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td class="ok">일치</td></tr>
+        <tr><td>상태 코드 200</td><td>29,412</td><td>29,412</td><td>0</td><td>0</td><td class="ok">일치</td></tr>
+        <tr><td>평균</td><td>20.118ms</td><td>20.397ms</td><td>+0.279ms</td><td>+1.000ms</td><td class="ok">일치</td></tr>
+        <tr><td>p50</td><td>20.104ms</td><td>20.383ms</td><td>+0.279ms</td><td>+1.000ms</td><td class="ok">일치</td></tr>
+        <tr><td>p95</td><td>20.291ms</td><td>20.591ms</td><td>+0.300ms</td><td>+1.000ms</td><td class="ok">일치</td></tr>
+        <tr><td>p99</td><td>20.488ms</td><td>20.799ms</td><td>+0.311ms</td><td>+1.000ms</td><td class="ok">일치</td></tr>
+        <tr><td>최대</td><td>21.902ms</td><td>22.207ms</td><td>+0.305ms</td><td>+1.000ms</td><td class="ok">일치</td></tr>
+      </table>
+    </div>
+  </details>
+  <details>
+    <summary>2. 지연 혼합 <span class="cond">10건 중 9건 5ms, 1건 200ms · VU 20 · 30초</span><span class="chip ok ok">일치</span></summary>
+    <div class="in">(접힌 상태 — 펼치면 1번과 같은 표)</div>
+  </details>
+  <details open>
+    <summary>3. 오류 응답 혼합 <span class="cond">20건 중 1건 500, 1건 404 · VU 20 · 30초</span><span class="chip bad bad">불일치</span></summary>
+    <div class="in">
+      <table>
+        <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th>판정</th></tr>
+        <tr><td>요청 수</td><td>21,340</td><td>21,340</td><td>0</td><td>0</td><td class="ok">일치</td></tr>
+        <tr class="fail"><td>오류 수</td><td>2,134</td><td>2,131</td><td class="bad">−3</td><td>0</td><td class="bad">불일치</td></tr>
+        <tr><td>상태 코드 500</td><td>1,067</td><td>1,067</td><td>0</td><td>0</td><td class="ok">일치</td></tr>
+        <tr><td>통과한 요청 p95</td><td>30.214ms</td><td>30.494ms</td><td>+0.280ms</td><td>+1.000ms</td><td class="ok">일치</td></tr>
+      </table>
+    </div>
+  </details>
+  <details><summary>4. 큰 본문 지연 전송 <span class="cond">헤더 10ms, 본문 1MB를 300ms에 걸쳐 전송</span><span class="chip ok ok">일치</span></summary><div class="in">(접힌 상태)</div></details>
+  <details><summary>5. 초당 도착 수 고정 <span class="cond">초당 200회 · 30초</span><span class="chip ok ok">일치</span></summary><div class="in">(접힌 상태)</div></details>
+  <details><summary>6. 1ms 미만 응답 <span class="cond">지연 없음 · VU 4 · 20초</span><span class="chip ok ok">일치</span></summary><div class="in">(접힌 상태)</div></details>
+
+  <h3>측정 정의</h3>
+  <dl class="kv">
+    <dt>정답 서버의 응답 시간</dt><dd>요청을 끝까지 읽은 시각부터 응답 헤더를 내보낸 시각까지. 요청마다 기록하고 백분위는 전체 기록을 정렬하여 구한다.</dd>
+    <dt>Handicap의 응답 시간</dt><dd>요청을 보내기 시작한 시각부터 응답 헤더를 받은 시각까지. 본문을 받는 시간은 포함하지 않는다.</dd>
+    <dt>차이</dt><dd>Handicap 값 − 정답 서버 값. 요청과 응답이 오가는 시간만큼 Handicap 값이 항상 조금 크다.</dd>
+    <dt>허용 폭의 근거</dt><dd>같은 PC에서 지연 없는 응답을 20,000회 잰 차이의 최댓값(0.41ms)에 여유를 둔 값. 측정 기록은 이 보고서와 함께 저장된 <code>raw.json</code>에 있다.</dd>
+  </dl>
+
+  <h3>결과 해석의 범위와 한계</h3>
+  <ul class="plain">
+    <li>이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 허용 폭 이내로 잰다.</li>
+    <li>이 결과만으로 판단할 수 없는 것: 부하기 PC가 과부하일 때의 측정 오차, 부하기 여러 대를 쓸 때의 합산, 여러 스텝·반복·분기가 있는 시나리오의 집계.</li>
+    <li>정답 서버와 부하기가 같은 PC에 있으면 서로 CPU를 나누어 쓴다. 다른 PC에 두면 차이에 네트워크 시간이 더해진다.</li>
+  </ul>
+</div>
+
+<!-- ============================ 안 B ============================ -->
+<h1 class="opt" id="b">안 B · 카드 + 막대 — 시험마다 카드 한 장, 차이가 허용 폭의 어디까지 왔는지 막대로</h1>
+<div class="sheet">
+  <h2>Handicap 측정 검증 결과 보고서</h2>
+  <div class="meta">Handicap 0.19.0 · 2026-12-02 14:20 · Windows 11 · 8코어 · 정답 서버와 부하기가 같은 PC(127.0.0.1) · 소요 6분 12초</div>
+
+  <div class="verdict">
+    <div class="big">41 / 42 항목 일치</div>
+    <div class="txt">정답 서버가 직접 기록한 값과 Handicap 리포트의 값을 항목별로 비교하였다. <b class="bad">불일치 1건</b>: 「3. 오류 응답 혼합」의 오류 수.</div>
+  </div>
+
+  <h3>시험별 결과</h3>
+  <div class="legend">막대 = 차이가 허용 폭에서 차지하는 비율(오른쪽 끝 세로선이 허용 폭). 건수 항목은 막대 없이 숫자로만 적는다(차이 0이어야 일치).</div>
+  <div class="cards">
+    <div class="card">
+      <h4>1. 고정 지연 <span class="chip ok ok">일치</span></h4>
+      <div class="cond">20ms 고정 · VU 20 · 30초</div>
+      <div class="exact"><span>요청 수</span><span>29,412 = 29,412</span></div>
+      <div class="exact"><span>오류 수</span><span>0 = 0</span></div>
+      <div class="row"><span>p50</span><div class="gauge"><i style="width:28%"></i></div><span class="v">+0.279ms</span></div>
+      <div class="row"><span>p95</span><div class="gauge"><i style="width:30%"></i></div><span class="v">+0.300ms</span></div>
+      <div class="row"><span>p99</span><div class="gauge"><i style="width:31%"></i></div><span class="v">+0.311ms</span></div>
+      <div class="row"><span>최대</span><div class="gauge"><i style="width:31%"></i></div><span class="v">+0.305ms</span></div>
+    </div>
+    <div class="card">
+      <h4>2. 지연 혼합 <span class="chip ok ok">일치</span></h4>
+      <div class="cond">10건 중 9건 5ms, 1건 200ms · VU 20 · 30초</div>
+      <div class="exact"><span>요청 수</span><span>61,880 = 61,880</span></div>
+      <div class="exact"><span>오류 수</span><span>0 = 0</span></div>
+      <div class="row"><span>p50</span><div class="gauge"><i style="width:26%"></i></div><span class="v">+0.262ms</span></div>
+      <div class="row"><span>p95</span><div class="gauge"><i style="width:42%"></i></div><span class="v">+0.420ms</span></div>
+      <div class="row"><span>p99</span><div class="gauge"><i style="width:38%"></i></div><span class="v">+0.377ms</span></div>
+      <div class="row"><span>최대</span><div class="gauge"><i style="width:35%"></i></div><span class="v">+0.351ms</span></div>
+    </div>
+    <div class="card" style="border-color:#f2b8b5">
+      <h4>3. 오류 응답 혼합 <span class="chip bad bad">불일치</span></h4>
+      <div class="cond">20건 중 1건 500, 1건 404 · VU 20 · 30초</div>
+      <div class="exact"><span>요청 수</span><span>21,340 = 21,340</span></div>
+      <div class="exact bad"><span>오류 수</span><span>정답 2,134 · Handicap 2,131 (−3)</span></div>
+      <div class="exact"><span>상태 코드 500</span><span>1,067 = 1,067</span></div>
+      <div class="row"><span>통과 p95</span><div class="gauge"><i style="width:28%"></i></div><span class="v">+0.280ms</span></div>
+    </div>
+    <div class="card">
+      <h4>4. 큰 본문 지연 전송 <span class="chip ok ok">일치</span></h4>
+      <div class="cond">헤더 10ms, 본문 1MB를 300ms에 걸쳐 전송 · VU 10 · 30초</div>
+      <div class="exact"><span>요청 수</span><span>968 = 968</span></div>
+      <div class="row"><span>헤더까지 p95</span><div class="gauge"><i style="width:37%"></i></div><span class="v">+0.370ms</span></div>
+      <div class="row"><span>본문 p95</span><div class="gauge"><i style="width:22%"></i></div><span class="v">+0.440ms</span></div>
+    </div>
+  </div>
+  <p class="meta" style="margin-top:14px">(5·6번 카드와 「측정 정의」·「결과 해석의 범위와 한계」 절은 안 A와 같아 생략. 항목별 정답·측정값 전체 표는 카드 아래 「전체 표 보기」를 눌러 펼친다.)</p>
+</div>
+</body>
+</html>
