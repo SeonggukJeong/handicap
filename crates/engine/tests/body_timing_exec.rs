@@ -77,7 +77,12 @@ async fn cut_body_reports_time_until_failure() {
     let o = run_one(support::spawn_cut_body(64 * 1024).await).await;
     assert_eq!(o.error_class, Some(ErrorClass::ReadBody));
     assert!(o.download.is_none());
-    assert!(o.total >= o.latency);
+    assert!(
+        o.total >= o.latency + ms(80),
+        "total={:?} latency={:?}",
+        o.total,
+        o.latency
+    );
 }
 
 #[tokio::test]

@@ -67,8 +67,8 @@ REVIEW-GATE: APPROVED
 - Produces(테스트 지원): `support::spawn_slow_body(head_delay: Duration, body_bytes: usize, body_spread: Duration) -> std::net::SocketAddr`, `support::spawn_cut_body(body_bytes: usize) -> std::net::SocketAddr`.
 
 - [ ] **Step 1: 시험 서버를 쓴다** — `crates/engine/tests/support/mod.rs`. `tokio::net::TcpListener`(`127.0.0.1:0`) 위에 HTTP/1.1을 손으로 구현한다(연결 유지, 연결마다 태스크).
-  - `spawn_slow_body`: 요청 머리를 `\r\n\r\n`까지 읽는다 → `head_delay` 기다림 → `HTTP/1.1 200 OK\r\nContent-Length: {body_bytes}\r\n\r\n`을 쓰고 flush → `body_spread`를 4등분해 본문을 4조각으로 나눠 쓴다(조각 사이에 sleep, `body_bytes == 0`이면 본문 없음) → 다음 요청을 기다린다.
-  - `spawn_cut_body`: 머리와 `Content-Length: {body_bytes}`를 쓰고 본문의 절반만 쓴 뒤 소켓을 닫는다.
+  - `spawn_slow_body`: 요청 머리를 `\r\n\r\n`까지 읽는다 → `head_delay` 기다림 → `HTTP/1.1 200 OK\r\nContent-Length: {body_bytes}\r\n\r\n`을 쓰고 flush → 본문을 4조각으로 나눠 쓰되 조각마다 `body_spread / 4`를 쉬고 쓴다(쉬는 시간의 합 = `body_spread`, `body_bytes == 0`이면 본문 없음) → 다음 요청을 기다린다.
+  - `spawn_cut_body`: 머리와 `Content-Length: {body_bytes}`를 쓰고 본문의 절반만 쓰고 100ms를 쉰 뒤 소켓을 닫는다(끊긴 시각이 헤더 시각보다 뚜렷이 늦어야 「실패한 시각까지」를 단언할 수 있다 — `cut_body_reports_time_until_failure`는 `total >= latency + 80ms`).
   - 파일 머리에 `#![allow(dead_code)]`(테스트 파일마다 쓰는 함수가 다르다).
 
 - [ ] **Step 2: 실패하는 테스트를 쓴다** — `crates/engine/tests/body_timing_exec.rs`. `mod support;`. 스텝·컨텍스트·클라이언트를 만드는 법은 `crates/engine/tests/assertions.rs`의 `execute_step` + `ctx` 헬퍼를 따른다.

@@ -23,6 +23,7 @@ async fn read_request_head(sock: &mut TcpStream, buf: &mut Vec<u8>) -> bool {
 }
 
 /// 머리는 `head_delay` 뒤에 보내고, 본문(`body_bytes`)은 4조각으로 나눠, 조각마다 `body_spread / 4`를 쉬고 보내 `body_spread` 전체가 걸리게 한다.
+/// 요청 본문은 읽지 않는다(본문 없는 요청 전용).
 pub async fn spawn_slow_body(
     head_delay: Duration,
     body_bytes: usize,
@@ -68,7 +69,10 @@ pub async fn spawn_slow_body(
     addr
 }
 
-/// 머리와 `Content-Length: {body_bytes}`를 보내고 본문의 절반만 쓴 뒤 소켓을 닫는다.
+/// `spawn_cut_body`가 본문 절반을 쓴 뒤 소켓을 닫기까지 쉬는 시간.
+pub const CUT_BODY_PAUSE: Duration = Duration::from_millis(100);
+
+/// 머리와 `Content-Length: {body_bytes}`를 보내고 본문의 절반만 쓴 뒤 `CUT_BODY_PAUSE`(100ms) 뒤에 소켓을 닫는다.
 pub async fn spawn_cut_body(body_bytes: usize) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -86,6 +90,7 @@ pub async fn spawn_cut_body(body_bytes: usize) -> SocketAddr {
                 let _ = sock.write_all(head.as_bytes()).await;
                 let _ = sock.write_all(&vec![b'x'; body_bytes / 2]).await;
                 let _ = sock.flush().await;
+                tokio::time::sleep(CUT_BODY_PAUSE).await;
                 let _ = sock.shutdown().await;
             });
         }
