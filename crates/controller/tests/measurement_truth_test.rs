@@ -56,6 +56,7 @@ async fn short_suite_matches_truth() {
 
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
     assert_eq!(ids, ["fixed", "errors", "timeout"]);
+    assert_eq!(r.suite, Suite::Short);
 
     for c in &r.cases {
         assert!(!compared(c).is_empty(), "{}: 항목이 없음", c.id);

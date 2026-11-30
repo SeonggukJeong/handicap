@@ -311,6 +311,7 @@ pub struct SuiteResult {
     pub cores: usize,
     pub elapsed_secs: u64,
     pub tolerances_measured_here: bool,
+    pub suite: Suite,
     pub cases: Vec<CaseResult>,
 }
 
@@ -508,6 +509,7 @@ pub async fn run_suite_with(
         cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
         elapsed_secs: started.elapsed().as_secs(),
         tolerances_measured_here: tol.measured_here(),
+        suite: kind,
         cases,
     })
 }

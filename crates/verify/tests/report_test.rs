@@ -76,6 +76,7 @@ fn suite(cases: Vec<CaseResult>) -> SuiteResult {
         cores: 8,
         elapsed_secs: 372,
         tolerances_measured_here: true,
+        suite: Suite::Full,
         cases,
     }
 }
@@ -177,8 +178,84 @@ fn html_has_all_sections() {
     assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
     assert!(html.contains("Handicap 측정 검증 결과 보고서"));
     assert!(html.contains(
-        "Handicap 0.19.0 · 2026-12-02 14:20:00 UTC · macos · 논리 코어 8 · 소요 6분 12초"
+        "Handicap 0.19.0 · 전체 판 · 2026-12-02 14:20:00 UTC · macos · 논리 코어 8 · 소요 6분 12초"
     ));
+    let mut short = simple();
+    short.suite = Suite::Short;
+    assert!(render_html(&short).contains("Handicap 0.19.0 · 짧은 판 · "));
+}
+
+/// 「결과 해석의 범위와 한계」의 첫 줄.
+fn first_limit(html: &str) -> &str {
+    let at = html.find("<ul class=\"plain\">").expect("한계 목록");
+    let start = at + html[at..].find("<li>").unwrap() + 4;
+    &html[start..start + html[start..].find("</li>").unwrap()]
+}
+
+const FULL_CONFIRMED: &str = "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)을 허용 폭 이내로 잰다.";
+
+#[test]
+fn confirmed_sentence_full_suite_all_match() {
+    let html = render_html(&simple());
+    assert_eq!(first_limit(&html), FULL_CONFIRMED);
+}
+
+#[test]
+fn confirmed_sentence_short_suite_all_match() {
+    let mut r = simple();
+    r.suite = Suite::Short;
+    let html = render_html(&r);
+    assert_eq!(
+        first_limit(&html),
+        "이 결과로 확인된 것(짧은 판): 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)의 차이가 모든 칸에서 아래쪽 한계 이상이다. 위쪽 한계를 둔 칸은 「고정 지연」과 「오류 응답 혼합」의 p50뿐이며(새 연결 요청이 몰린 칸은 제외), 위쪽을 판정한 칸은 모두 허용 폭 이내이다. 응답 시간을 허용 폭 이내로 잰다는 판단의 근거는 전체 판의 결과이다."
+    );
+    assert!(!html.contains(FULL_CONFIRMED));
+}
+
+#[test]
+fn no_confirmed_sentence_when_anything_fails() {
+    for suite_kind in [Suite::Full, Suite::Short] {
+        let mut r = suite(vec![
+            case(
+                "errors",
+                "오류 응답 혼합",
+                CaseOutcome::Compared(vec![
+                    count("요청 수", 10.0, 10.0),
+                    count("오류 수", 10.0, 9.0),
+                ]),
+            ),
+            case(
+                "timeout",
+                "응답 없음",
+                CaseOutcome::ExecFailed("run이 failed로 끝남".to_string()),
+            ),
+        ]);
+        r.suite = suite_kind;
+        let html = render_html(&r);
+        assert_eq!(
+            first_limit(&html),
+            "이 결과로는 확인되지 않은 것: 불일치 「오류 응답 혼합 · 오류 수」, 실행 실패 「응답 없음」. 그 밖의 항목 1개는 일치하였다."
+        );
+        assert!(!html.contains("빠짐없이 세고"), "{suite_kind:?}");
+        assert!(!html.contains("이 결과로 확인된 것"), "{suite_kind:?}");
+    }
+
+    let only_failed = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::ExecFailed("run이 failed로 끝남".to_string()),
+    )]);
+    assert_eq!(
+        first_limit(&render_html(&only_failed)),
+        "이 결과로는 확인되지 않은 것: 실행 실패 「고정 지연」. 일치한 항목은 없다."
+    );
+}
+
+#[test]
+fn difference_definition_says_usually_larger() {
+    let html = render_html(&simple());
+    assert!(html.contains("Handicap 값이 보통 조금 크다"));
+    assert!(!html.contains("항상 조금 크다"));
 }
 
 #[test]
@@ -724,6 +801,10 @@ fn raw_json_shape() {
     assert_eq!(v["cases"][1]["verdict"], "실행 실패");
     assert_eq!(v["cases"][1]["reason"], "run이 끝나지 않음");
     assert_eq!(v["version"], "0.19.0");
+    assert_eq!(v["suite"], "full");
+    let mut short = simple();
+    short.suite = Suite::Short;
+    assert_eq!(raw_json(&short)["suite"], "short");
     assert_eq!(v["cores"], 8);
 }
 

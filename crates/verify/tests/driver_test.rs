@@ -254,6 +254,7 @@ async fn unconfirmed_stop_skips_remaining_cases() {
         .unwrap();
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
     assert_eq!(ids, ["fixed", "errors", "timeout"]);
+    assert_eq!(r.suite, Suite::Short);
     assert!(
         matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
         "첫 시험 결과가 다름"

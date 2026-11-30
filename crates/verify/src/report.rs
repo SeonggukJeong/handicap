@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
+use crate::cases::Suite;
 use crate::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict};
 use crate::driver::{CaseResult, SuiteResult};
 use crate::record::{CaseLog, Ending};
@@ -312,6 +313,44 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
     h3, h4 { break-after:avoid; }
   }"#;
 
+fn suite_title(s: Suite) -> &'static str {
+    match s {
+        Suite::Full => "전체 판",
+        Suite::Short => "짧은 판",
+    }
+}
+
+/// 「결과 해석의 범위와 한계」의 첫 줄. 불일치나 실행 실패가 있으면 확인된 것을 말하지 않는다.
+fn confirmed_text(
+    suite: Suite,
+    matched: usize,
+    mismatches: &[String],
+    failures: &[&str],
+) -> String {
+    if mismatches.is_empty() && failures.is_empty() {
+        return match suite {
+            Suite::Full => "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)을 허용 폭 이내로 잰다.",
+            Suite::Short => "이 결과로 확인된 것(짧은 판): 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)의 차이가 모든 칸에서 아래쪽 한계 이상이다. 위쪽 한계를 둔 칸은 「고정 지연」과 「오류 응답 혼합」의 p50뿐이며(새 연결 요청이 몰린 칸은 제외), 위쪽을 판정한 칸은 모두 허용 폭 이내이다. 응답 시간을 허용 폭 이내로 잰다는 판단의 근거는 전체 판의 결과이다.",
+        }
+        .to_string();
+    }
+    let mut parts = Vec::new();
+    if !mismatches.is_empty() {
+        let list: Vec<String> = mismatches.iter().map(|m| format!("「{m}」")).collect();
+        parts.push(format!("불일치 {}", list.join(", ")));
+    }
+    if !failures.is_empty() {
+        let list: Vec<String> = failures.iter().map(|m| format!("「{m}」")).collect();
+        parts.push(format!("실행 실패 {}", list.join(", ")));
+    }
+    let rest = if matched == 0 {
+        "일치한 항목은 없다.".to_string()
+    } else {
+        format!("그 밖의 항목 {matched}개는 일치하였다.")
+    };
+    format!("이 결과로는 확인되지 않은 것: {}. {rest}", parts.join(", "))
+}
+
 pub fn render_html(r: &SuiteResult) -> String {
     let mut total = 0usize;
     let mut matched = 0usize;
@@ -342,8 +381,9 @@ pub fn render_html(r: &SuiteResult) -> String {
     h.push_str("  <h2>Handicap 측정 검증 결과 보고서</h2>\n");
     let _ = writeln!(
         h,
-        "  <div class=\"meta\">Handicap {} · {} · {} · 논리 코어 {} · 소요 {}</div>",
+        "  <div class=\"meta\">Handicap {} · {} · {} · {} · 논리 코어 {} · 소요 {}</div>",
         esc(&r.version),
+        suite_title(r.suite),
         esc(&r.started_utc),
         esc(r.os),
         r.cores,
@@ -469,7 +509,7 @@ pub fn render_html(r: &SuiteResult) -> String {
         ("정답 서버의 응답 시간", "요청을 끝까지 읽은 시각부터 응답 헤더를 내보내기 직전 시각까지. 설정한 지연 값이 아니라 실제로 걸린 시간이다. 요청마다 기록하고 백분위는 전체 기록을 정렬한 뒤 순위(올림한 q × 건수 번째)로 구하며, 평균은 합 ÷ 건수이다.".to_string()),
         ("Handicap의 응답 시간", "요청을 보내기 시작한 시각부터 응답 헤더를 받은 시각까지. 본문을 받는 시간은 포함하지 않는다.".to_string()),
         ("본문 시간", "정답 서버는 응답 헤더를 내보낸 시각부터 본문 마지막 조각을 내보내기 직전 시각까지를 기록한다. Handicap은 리포트 스텝의 본문 구간 값을 쓴다.".to_string()),
-        ("차이", "Handicap 값 − 정답 서버 값. 요청과 응답이 오가는 시간만큼 Handicap 값이 항상 조금 크다. 아래쪽 한계는 −(정답 값 × 0.1% + 1µs)이다.".to_string()),
+        ("차이", "Handicap 값 − 정답 서버 값. 요청과 응답이 오가는 시간만큼 Handicap 값이 보통 조금 크다. 아래쪽 한계는 −(정답 값 × 0.1% + 1µs)이다.".to_string()),
         ("새 연결 요청", "새 연결로 나간 요청의 Handicap 값에는 연결을 맺는 시간이 들어가고 정답 서버는 그 시간을 볼 수 없다. 그래서 최대값의 위쪽은 판정하지 않으며, 백분위는 새 연결 요청이 그 순위에 몰릴 수 있을 때 위쪽을 판정하지 않는다. 아래쪽은 언제나 판정한다.".to_string()),
         ("처리량", "정답 서버는 요청 수 ÷ (마지막 요청을 읽은 시각 − 첫 요청을 읽은 시각)을 쓰고, Handicap은 리포트의 초당 요청 수(run 시작부터 종료까지의 시간 기준)를 쓴다. 두 값의 분모 정의가 다르다.".to_string()),
         ("합계 항등식", "「상태 코드 합계 = 요청 수」와 「초별 합계 = 요청 수」 두 행은 정답 서버와의 비교가 아니라 Handicap이 낸 값끼리 맞대는 검사이다. 이 두 행의 「정답 서버」 칸에는 Handicap의 요청 수를 적고 「Handicap 요청 수」 표시를 붙였다.".to_string()),
@@ -488,8 +528,9 @@ pub fn render_html(r: &SuiteResult) -> String {
     h.push_str("  </dl>\n");
 
     h.push_str("\n  <h3>결과 해석의 범위와 한계</h3>\n  <ul class=\"plain\">\n");
+    let confirmed = confirmed_text(r.suite, matched, &mismatches, &failures);
     let limits = [
-        "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)을 허용 폭 이내로 잰다.",
+        confirmed.as_str(),
         "이 결과만으로 판단할 수 없는 것: 응답 시간 정의를 고르는 설정과 본문을 다 받을 때까지의 시간 집계, 여러 스텝·반복·분기·parallel이 있는 시나리오의 집계, 부하기 여러 대의 합산, 초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차, 리다이렉트를 따라가는 요청의 건수 정의.",
         "새 연결 요청에는 연결을 맺는 시간이 들어가 최대값의 위쪽은 판정하지 않는다.",
         "정답 서버와 부하기가 같은 PC에 있으면 서로 CPU를 나누어 쓴다. 부하기가 정답 서버와 다른 PC에 있는 구성은 이 검사의 범위 밖이다.",
@@ -593,6 +634,10 @@ pub fn raw_json(r: &SuiteResult) -> Value {
         "cores": r.cores,
         "elapsed_secs": r.elapsed_secs,
         "tolerances_measured_here": r.tolerances_measured_here,
+        "suite": match r.suite {
+            Suite::Full => "full",
+            Suite::Short => "short",
+        },
         "cases": r.cases.iter().map(case_json).collect::<Vec<_>>(),
     })
 }
