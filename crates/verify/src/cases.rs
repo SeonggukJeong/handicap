@@ -152,7 +152,7 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
     let mut slow_body = base(
         "slow_body",
         "큰 본문 지연 전송",
-        "헤더 10ms, 본문 1MiB를 300ms에 걸쳐 전송 · VU 10 · 30초".to_string(),
+        "헤더 10ms, 본문 1MiB를 300ms에 걸쳐 전송 · VU 10 · 30초 · 단계별 시간 측정 켬".to_string(),
         Arc::new(|_| Behavior {
             head_delay: ms(10),
             status: 200,

@@ -262,12 +262,13 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
   h3 { font-size:15px; margin:28px 0 8px; padding-bottom:6px; border-bottom:2px solid var(--ink); }
   .meta { color:var(--sub); font-size:13px; }
   td .meta { font-size:0.85em; }
-  .verdict { display:flex; gap:20px; align-items:center; margin:18px 0; padding:16px 20px;
+  .verdict { display:flex; flex-wrap:wrap; gap:8px 20px; align-items:center; margin:18px 0; padding:16px 20px;
              border-radius:8px; background:var(--okbg); border:1px solid #b7e0c6; }
-  .verdict.bad { background:var(--badbg); border-color:var(--bad); }
+  .verdict.bad { background:var(--badbg); border-color:var(--bad); color:var(--ink); font-weight:400; }
   .verdict.bad .big { color:var(--bad); }
   .verdict .big { font-size:26px; font-weight:700; color:var(--ok); white-space:nowrap; }
-  .verdict .txt { font-size:13.5px; }
+  .verdict .txt { font-size:13.5px; flex:1 1 280px; min-width:0; }
+  td.nw { white-space:nowrap; }
   table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
   th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
   th { font-size:12.5px; color:var(--sub); font-weight:600; background:#fafbfd; }
@@ -395,7 +396,7 @@ pub fn render_html(r: &SuiteResult) -> String {
         let counts_cell = if counts == "0" || counts == "–" {
             format!("<td>{counts}</td>")
         } else {
-            format!("<td class=\"bad\">{}</td>", esc(&counts))
+            format!("<td class=\"bad nw\">{}</td>", esc(&counts))
         };
         let _ = writeln!(
             h,

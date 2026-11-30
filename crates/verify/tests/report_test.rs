@@ -351,14 +351,17 @@ fn count_diff_summary_states() {
         "고정 지연",
         CaseOutcome::Compared(vec![count("요청 수", 5.0, 5.0), count("오류 수", 3.0, 1.0)]),
     )]);
-    assert!(row(&render_html(&one), "1. 고정 지연").contains("<td class=\"bad\">−2</td>"));
+    assert!(row(&render_html(&one), "1. 고정 지연").contains("<td class=\"bad nw\">−2</td>"));
     let two = suite(vec![case(
         "fixed",
         "고정 지연",
         CaseOutcome::Compared(vec![count("요청 수", 5.0, 4.0), count("오류 수", 3.0, 1.0)]),
     )]);
     let line = row(&render_html(&two), "1. 고정 지연").to_string();
-    assert!(line.contains("<td class=\"bad\">2개 항목</td>"), "{line}");
+    assert!(
+        line.contains("<td class=\"bad nw\">2개 항목</td>"),
+        "{line}"
+    );
 }
 
 #[test]
@@ -385,8 +388,8 @@ fn infinity_renders_as_missing_value() {
         )]),
     )]);
     let html = render_html(&r);
-    assert!(!html.contains("inf"));
     let line = row(&html, "평균");
+    assert!(!line.contains("inf"), "{line}");
     assert!(line.contains("값 없음"), "{line}");
     assert!(!line.contains("gauge"), "{line}");
 }
@@ -746,4 +749,57 @@ fn write_extreme_sample() {
     );
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("report.html"), render_html(&r)).unwrap();
+}
+
+/// `selector { … }` 규칙 본문 하나.
+fn css_rule<'a>(html: &'a str, selector: &str) -> &'a str {
+    let key = format!("{selector} {{");
+    let at = html
+        .find(&key)
+        .unwrap_or_else(|| panic!("{selector} 규칙이 없음"));
+    let body = at + key.len();
+    &html[body..body + html[body..].find('}').unwrap()]
+}
+
+#[test]
+fn failed_box_description_uses_body_text_style() {
+    let html = render_html(&simple());
+    assert!(!html.contains(".verdict.bad .txt"));
+    let rule = css_rule(&html, ".verdict.bad");
+    assert!(rule.contains("color:var(--ink)"), "{rule}");
+    assert!(rule.contains("font-weight:400"), "{rule}");
+    assert!(css_rule(&html, ".verdict.bad .big").contains("color:var(--bad)"));
+}
+
+#[test]
+fn failure_labels_are_bold_bad_and_item_names_are_not() {
+    let r = suite(vec![
+        case(
+            "errors",
+            "오류 응답 혼합",
+            CaseOutcome::Compared(vec![count("오류 수", 10.0, 9.0)]),
+        ),
+        case(
+            "fixed",
+            "고정 지연",
+            CaseOutcome::ExecFailed("run이 failed로 끝남".to_string()),
+        ),
+    ]);
+    let html = render_html(&r);
+    assert!(html.contains("<b class=\"bad\">불일치 1건</b>: 「오류 응답 혼합 · 오류 수」."));
+    assert!(html.contains("<b class=\"bad\">실행 실패 1건</b>: 「고정 지연」."));
+}
+
+#[test]
+fn verdict_box_wraps_and_keeps_headline_on_one_line() {
+    let html = render_html(&simple());
+    assert!(css_rule(&html, ".verdict").contains("flex-wrap:wrap"));
+    assert!(css_rule(&html, ".verdict .txt").contains("flex:1 1 280px"));
+    assert!(css_rule(&html, ".verdict .big").contains("white-space:nowrap"));
+}
+
+#[test]
+fn nowrap_cell_class_survives_print_wrapping() {
+    let html = render_html(&simple());
+    assert!(css_rule(&html, "td.nw").contains("white-space:nowrap"));
 }
