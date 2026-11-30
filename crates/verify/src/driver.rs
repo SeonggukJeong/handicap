@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
@@ -22,12 +23,27 @@ const POLL_FAILURES_MAX: u32 = 3;
 const STOP_BOUND: Duration = Duration::from_secs(30);
 const SPAWN_ATTEMPTS: u32 = 3;
 
+/// 지금 돌고 있는 run의 id. 시험이 run을 만든 뒤부터 그 시험이 끝날 때까지 채워진다.
+#[derive(Clone, Default, Debug)]
+pub struct RunSlot(Arc<Mutex<Option<String>>>);
+
+impl RunSlot {
+    pub fn get(&self) -> Option<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn set(&self, id: Option<String>) {
+        *self.0.lock().unwrap() = id;
+    }
+}
+
 pub struct Target {
     pub base: String,
     pub version: String,
     pub attached: bool,
     child: Option<std::process::Child>,
     dir: Option<PathBuf>,
+    in_flight: RunSlot,
 }
 
 impl Drop for Target {
@@ -241,6 +257,72 @@ async fn read_version(base: &str) -> anyhow::Result<String> {
     Ok(version)
 }
 
+/// `parent` 아래에 `stem`, `stem-1`, `stem-2` 순서로 새 폴더를 만든다. 이미 있는 이름은 쓰지 않는다.
+/// Unix에서는 모드 0700.
+pub fn create_private_dir(parent: &Path, stem: &str) -> std::io::Result<PathBuf> {
+    let mut last = std::io::Error::other("임시 폴더 이름이 모두 쓰이고 있음");
+    for attempt in 0..3 {
+        let name = if attempt == 0 {
+            stem.to_string()
+        } else {
+            format!("{stem}-{attempt}")
+        };
+        let dir = parent.join(name);
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
+}
+
+/// 글자에서 ANSI 색 코드(`ESC [ … 끝 글자`)를 뺀다.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.next() == Some('[') {
+                for d in chars.by_ref() {
+                    if ('@'..='~').contains(&d) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// 컨트롤러 로그에 `addr=<addr>`가 붙은 `REST listening` 줄이 있는가.
+pub fn log_has_rest_listening(log: &str, addr: &str) -> bool {
+    let key = format!("addr={addr}");
+    strip_ansi(log).lines().any(|line| {
+        line.contains("REST listening")
+            && line.match_indices(&key).any(|(at, _)| {
+                !line[at + key.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit())
+            })
+    })
+}
+
+fn child_alive(child: &mut Option<std::process::Child>) -> bool {
+    child
+        .as_mut()
+        .is_some_and(|ch| matches!(ch.try_wait(), Ok(None)))
+}
+
 fn log_tail(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
@@ -252,24 +334,35 @@ impl Target {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("handicap-verify-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).context("임시 폴더를 만들지 못함")?;
+        let dir = create_private_dir(
+            &std::env::temp_dir(),
+            &format!("handicap-verify-{}-{nanos}", std::process::id()),
+        )
+        .context("임시 폴더를 만들지 못함")?;
         let mut target = Target {
             base: String::new(),
             version: String::new(),
             attached: false,
             child: None,
             dir: Some(dir.clone()),
+            in_flight: RunSlot::default(),
         };
 
         let mut last_err = anyhow!("컨트롤러를 띄우지 못함");
         for _ in 0..SPAWN_ATTEMPTS {
-            match target.start_once(controller, worker, &dir).await {
+            let started = match target.start_once(controller, worker, &dir).await {
                 Ok(()) => {
                     target.version = read_version(&target.base).await?;
-                    return Ok(target);
+                    if child_alive(&mut target.child) {
+                        Ok(())
+                    } else {
+                        Err(anyhow!("버전을 읽은 뒤 컨트롤러가 끝남"))
+                    }
                 }
+                Err(e) => Err(e),
+            };
+            match started {
+                Ok(()) => return Ok(target),
                 Err(e) => {
                     if let Some(mut child) = target.child.take() {
                         let _ = child.kill();
@@ -296,11 +389,12 @@ impl Target {
 
         let log_path = dir.join("controller.log");
         let log = std::fs::File::create(&log_path)?;
+        let rest_addr = format!("127.0.0.1:{rest_port}");
         let child = std::process::Command::new(controller)
             .arg("--db")
             .arg(dir.join("verify.db"))
             .arg("--rest")
-            .arg(format!("127.0.0.1:{rest_port}"))
+            .arg(&rest_addr)
             .arg("--grpc")
             .arg(format!("127.0.0.1:{grpc_port}"))
             .arg("--worker-bin")
@@ -312,17 +406,21 @@ impl Target {
             .spawn()
             .context("컨트롤러를 띄우지 못함")?;
         self.child = Some(child);
-        self.base = format!("http://127.0.0.1:{rest_port}");
+        self.base = format!("http://{rest_addr}");
 
         let c = client_with_timeout(Duration::from_secs(1));
         let deadline = Instant::now() + HEALTH_LIMIT;
         loop {
+            // 우리가 띄운 컨트롤러가 살아 있고, 그 로그에 우리가 준 주소의 `REST listening` 줄이
+            // 있어야 받는다. 그 줄은 REST를 묶기 직전에 찍히고, 묶지 못하면 컨트롤러가 끝나므로
+            // `spawn`이 버전을 읽은 뒤 한 번 더 살아 있는지 본다.
             if let Ok(r) = c.get(format!("{}/api/health", self.base)).send().await
                 && r.status().is_success()
-                && self
-                    .child
-                    .as_mut()
-                    .is_some_and(|ch| matches!(ch.try_wait(), Ok(None)))
+                && child_alive(&mut self.child)
+                && log_has_rest_listening(
+                    &std::fs::read_to_string(&log_path).unwrap_or_default(),
+                    &rest_addr,
+                )
             {
                 return Ok(());
             }
@@ -362,7 +460,23 @@ impl Target {
             attached: true,
             child: None,
             dir: None,
+            in_flight: RunSlot::default(),
         })
+    }
+
+    /// 진행 중인 run을 가리키는 자리(복제본은 같은 자리를 본다).
+    pub fn in_flight(&self) -> RunSlot {
+        self.in_flight.clone()
+    }
+
+    /// 붙기 방식에서 진행 중인 run이 있으면 중단을 요청하고 끝난 상태를 `STOP_BOUND`까지 본다.
+    /// 멈출 run이 없거나 띄우기 방식이면 None(띄우기 방식은 `Target`을 버리면 컨트롤러가 끝난다).
+    pub async fn stop_in_flight(&self) -> Option<bool> {
+        if !self.attached {
+            return None;
+        }
+        let id = self.in_flight.get()?;
+        Some(stop_run(&self.base, &id, STOP_BOUND).await)
     }
 }
 
@@ -466,7 +580,7 @@ struct Failure {
     still_running: bool,
 }
 
-/// 실패하면 (run id, 사유).
+/// 실패하면 `Failure`(만든 run의 id, 사유, run이 아직 돌 수 있는지).
 async fn execute(
     c: &reqwest::Client,
     target: &Target,
@@ -516,6 +630,8 @@ async fn execute(
             still_running: true,
         });
     }
+
+    target.in_flight.set(Some(run_id.clone()));
 
     let limit = bounds
         .run_limit
@@ -610,7 +726,9 @@ pub async fn run_suite_with(
                 still_running: false,
             })
         } else {
-            execute(&c, target, &server, &spec, &stamp, bounds).await
+            let r = execute(&c, target, &server, &spec, &stamp, bounds).await;
+            target.in_flight.set(None);
+            r
         };
         let (run_id, log, reports, outcome) = match result {
             Ok(e) => {

@@ -46,6 +46,7 @@ struct Args {
 }
 
 const USAGE_EXIT: u8 = 2;
+const INTERRUPTED_EXIT: u8 = 130;
 
 fn summary_line(r: &SuiteResult) -> String {
     let mut total = 0;
@@ -118,7 +119,23 @@ async fn main() -> ExitCode {
         }
     };
 
-    let mut result = match run_suite(&target, kind, args.dump_requests).await {
+    // select!가 끝나면 진 쪽 future(target을 빌린 시험 묶음)는 이미 버려져 있다.
+    let finished = tokio::select! {
+        r = run_suite(&target, kind, args.dump_requests) => Some(r),
+        _ = tokio::signal::ctrl_c() => None,
+    };
+    let Some(result) = finished else {
+        if let Some(stopped) = target.stop_in_flight().await
+            && !stopped
+        {
+            eprintln!("진행 중인 run을 멈추지 못함(대상에서 확인 필요)");
+        }
+        // 띄우기 방식은 여기서 컨트롤러를 끝내고 임시 폴더를 지운다.
+        drop(target);
+        eprintln!("중단됨");
+        return ExitCode::from(INTERRUPTED_EXIT);
+    };
+    let mut result = match result {
         Ok(r) => r,
         Err(e) => {
             eprintln!("시험을 돌리지 못함: {e:#}");

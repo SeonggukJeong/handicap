@@ -511,3 +511,98 @@ async fn dropping_server_stops_accepting() {
         _ => {}
     }
 }
+
+// ---- 요청 크기 상한 ----
+
+#[tokio::test]
+async fn oversized_head_without_blank_line_is_out_of_protocol() {
+    let server = TruthServer::start().await.unwrap();
+    server.register("big", fixed(behavior()));
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    let mut raw = b"GET /t/big HTTP/1.1\r\nX-Pad: ".to_vec();
+    raw.resize(70_000, b'a');
+    let _ = s.write_all(&raw).await;
+    assert_eq!(bytes_until_close(&mut s).await, 0);
+    let log = server.take_settled("big", Duration::from_secs(2)).await.log;
+    assert_eq!(log.records.len(), 1);
+    assert_eq!(log.records[0].ending, Ending::OutOfProtocol);
+}
+
+#[tokio::test]
+async fn oversized_head_without_request_line_leaves_no_record() {
+    let server = TruthServer::start().await.unwrap();
+    server.register("nl", fixed(behavior()));
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    let mut raw = b"GET /t/nl HTTP/1.1".to_vec();
+    raw.resize(70_000, b'a');
+    let _ = s.write_all(&raw).await;
+    assert_eq!(bytes_until_close(&mut s).await, 0);
+    assert_eq!(
+        server
+            .take_settled("nl", Duration::from_secs(1))
+            .await
+            .log
+            .records
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn huge_content_length_is_out_of_protocol() {
+    let (log, extra) = malformed_case(
+        "cl",
+        b"POST /t/cl HTTP/1.1\r\nContent-Length: 2000000\r\n\r\n",
+    )
+    .await;
+    assert_eq!(log.records.len(), 1);
+    assert_eq!(log.records[0].ending, Ending::OutOfProtocol);
+    assert_eq!(extra, 0);
+}
+
+#[tokio::test]
+async fn content_length_at_cap_is_read() {
+    let server = TruthServer::start().await.unwrap();
+    server.register("cap", fixed(behavior()));
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    let mut raw = b"POST /t/cap HTTP/1.1\r\nContent-Length: 1048576\r\n\r\n".to_vec();
+    raw.resize(raw.len() + 1_048_576, b'b');
+    s.write_all(&raw).await.unwrap();
+    let (head, _) = read_response(&mut s).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+}
+
+#[tokio::test]
+async fn large_head_with_blank_line_still_works() {
+    let server = TruthServer::start().await.unwrap();
+    server.register("lh", fixed(behavior()));
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    let mut raw = b"GET /t/lh HTTP/1.1\r\nX-Pad: ".to_vec();
+    raw.resize(60_000, b'a');
+    raw.extend_from_slice(b"\r\n\r\n");
+    s.write_all(&raw).await.unwrap();
+    let (head, _) = read_response(&mut s).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    // 같은 연결의 다음 요청도 그대로 받는다.
+    assert_eq!(get(&mut s, "/t/lh").await.0, 200);
+    let log = server.take_settled("lh", Duration::from_secs(2)).await.log;
+    assert_eq!(log.records.len(), 2);
+    assert!(log.records.iter().all(|r| r.ending == Ending::Responded));
+}
+
+/// 머리가 여러 조각으로 오고 빈 줄이 조각 경계에 걸려도 찾는다.
+#[tokio::test]
+async fn blank_line_split_across_reads_is_found() {
+    let server = TruthServer::start().await.unwrap();
+    server.register("sp", fixed(behavior()));
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    for part in [&b"GET /t/sp HTTP/1.1\r\nHost: x\r"[..], b"\n", b"\r", b"\n"] {
+        s.write_all(part).await.unwrap();
+        s.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let (head, _) = tokio::time::timeout(Duration::from_secs(2), read_response(&mut s))
+        .await
+        .expect("2초 안에 응답이 와야 함");
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+}

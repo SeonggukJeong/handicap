@@ -6,7 +6,8 @@ use handicap_verify::cases::Suite;
 use handicap_verify::compare::CaseOutcome;
 use handicap_verify::driver::{
     AttachOptions, Bounds, HALTED_REASON, MAX_BODY, Target, WaitOutcome, check_controller_url,
-    echo_text, parse_version, rest_error_text, run_suite_with, stop_run, wait_run,
+    create_private_dir, echo_text, log_has_rest_listening, parse_version, rest_error_text,
+    run_suite_with, stop_run, wait_run,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -687,4 +688,118 @@ async fn lowercase_ulid_is_accepted() {
         "소문자 ULID를 거부함"
     );
     assert!(stub.gets.load(Ordering::SeqCst) > 0);
+}
+
+// ---- 임시 폴더 ----
+
+fn scratch_parent(name: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!(
+        "handicap-verify-test-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&p).unwrap();
+    p
+}
+
+#[test]
+fn private_dir_skips_existing_paths() {
+    let parent = scratch_parent("skip");
+    std::fs::create_dir(parent.join("d")).unwrap();
+    std::fs::write(parent.join("d-1"), b"x").unwrap();
+    let made = create_private_dir(&parent, "d").unwrap();
+    assert_eq!(made, parent.join("d-2"));
+    assert!(
+        std::fs::read_dir(parent.join("d"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(
+        create_private_dir(&parent, "d").is_err(),
+        "세 이름이 모두 있으면 실패해야 함"
+    );
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn private_dir_mode_is_0700() {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = scratch_parent("mode");
+    let made = create_private_dir(&parent, "m").unwrap();
+    let mode = std::fs::metadata(&made).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "{mode:o}");
+    std::fs::remove_dir_all(&parent).unwrap();
+}
+
+// ---- 띄운 컨트롤러의 주소 확인 ----
+
+/// `controller --rest 127.0.0.1:18085`를 띄워 받은 로그 줄 그대로(기본은 색 있음, `NO_COLOR=1`은 색 없음).
+const LOG_PLAIN: &str =
+    "2026-11-30T06:34:23.545415Z  INFO controller: REST listening addr=127.0.0.1:18085\n";
+const LOG_ANSI: &str = "\u{1b}[2m2026-11-30T06:34:12.764305Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m \u{1b}[2mcontroller\u{1b}[0m\u{1b}[2m:\u{1b}[0m REST listening \u{1b}[3maddr\u{1b}[0m\u{1b}[2m=\u{1b}[0m127.0.0.1:18085\n";
+
+#[test]
+fn rest_listening_line_matches_our_address_only() {
+    for log in [LOG_PLAIN, LOG_ANSI] {
+        assert!(log_has_rest_listening(log, "127.0.0.1:18085"), "{log:?}");
+        assert!(!log_has_rest_listening(log, "127.0.0.1:1808"), "{log:?}");
+        assert!(!log_has_rest_listening(log, "127.0.0.1:18086"), "{log:?}");
+    }
+    let grpc = "2026-11-30T09:12:01Z  INFO controller: gRPC listening addr=127.0.0.1:18085\n";
+    assert!(!log_has_rest_listening(grpc, "127.0.0.1:18085"));
+    assert!(!log_has_rest_listening("", "127.0.0.1:18085"));
+}
+
+// ---- 진행 중인 run 자리 ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_flight_slot_holds_run_while_polling_and_clears_after() {
+    let stub = run_stub(0, "running", true).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let slot = target.in_flight();
+    assert_eq!(slot.get(), None);
+    let bounds = Bounds {
+        run_limit: Some(Duration::from_secs(30)),
+        stop: Duration::from_secs(5),
+    };
+    let watcher = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(id) = slot.get() {
+                // 중단 처리와 같은 길: 진행 중인 run을 멈춘다.
+                let stopped = target.stop_in_flight().await;
+                return (Some(id), stopped);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return (None, None);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (r, (seen, stopped)) = tokio::join!(
+        run_suite_with(&target, Suite::Short, false, &bounds),
+        watcher
+    );
+    let r = r.unwrap();
+    assert_eq!(seen.as_deref(), Some(RUN_ID));
+    assert_eq!(stopped, Some(true));
+    assert!(stub.abort_seen.load(Ordering::SeqCst));
+    assert!(
+        matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "run이 aborted로 끝남"),
+        "첫 시험 결과가 다름"
+    );
+    assert_eq!(slot.get(), None);
+}
+
+#[tokio::test]
+async fn stop_in_flight_without_run_does_nothing() {
+    let stub = run_stub(0, "running", true).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    assert_eq!(target.stop_in_flight().await, None);
+    assert!(!stub.abort_seen.load(Ordering::SeqCst));
 }

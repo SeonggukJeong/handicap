@@ -35,6 +35,10 @@ pub struct Settled {
 pub const RECORD_CAP: usize = 2_000_000;
 
 const BODY_CHUNKS: u64 = 16;
+/// 빈 줄 없이 이보다 길어진 요청 머리는 깨진 머리로 본다.
+pub const MAX_HEAD_BYTES: usize = 64 * 1024;
+/// 이보다 큰 `Content-Length`는 본문을 읽지 않고 깨진 요청으로 본다.
+pub const MAX_REQUEST_BODY: usize = 1024 * 1024;
 
 struct Case {
     behavior: BehaviorFn,
@@ -168,18 +172,33 @@ enum ParsedHead {
     Malformed(Option<String>),
 }
 
+/// 요청줄(`METHOD PATH VERSION`)에서 경로.
+fn request_path(line: &[u8]) -> Option<&str> {
+    let line = std::str::from_utf8(line).ok()?;
+    let mut parts = line.split(' ');
+    let (Some(_method), Some(path), Some(_version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    Some(path)
+}
+
+/// 빈 줄 없이 상한을 넘은 머리. 요청줄이 끝까지 왔으면 그 경로를 돌려준다.
+fn oversized_head(raw: &[u8]) -> ParsedHead {
+    let path = raw
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .and_then(|p| request_path(&raw[..p]));
+    ParsedHead::Malformed(path.map(str::to_string))
+}
+
 fn parse_head(raw: &[u8], len: usize) -> ParsedHead {
     let line_end = raw.windows(2).position(|w| w == b"\r\n");
     let (line, rest) = match line_end {
         Some(p) => (&raw[..p], &raw[p + 2..]),
         None => (raw, &raw[raw.len()..]),
     };
-    let Ok(line) = std::str::from_utf8(line) else {
-        return ParsedHead::Malformed(None);
-    };
-    let mut parts = line.split(' ');
-    let (Some(_method), Some(path), Some(_version)) = (parts.next(), parts.next(), parts.next())
-    else {
+    let Some(path) = request_path(line) else {
         return ParsedHead::Malformed(None);
     };
     let malformed = || ParsedHead::Malformed(Some(path.to_string()));
@@ -196,9 +215,12 @@ fn parse_head(raw: &[u8], len: usize) -> ParsedHead {
             let name = name.trim();
             let value = value.trim();
             if name.eq_ignore_ascii_case("content-length") {
-                let Ok(n) = value.parse() else {
+                let Ok(n) = value.parse::<usize>() else {
                     return malformed();
                 };
+                if n > MAX_REQUEST_BODY {
+                    return malformed();
+                }
                 content_length = n;
             } else if name.eq_ignore_ascii_case("transfer-encoding")
                 && value.to_ascii_lowercase().contains("chunked")
@@ -217,12 +239,20 @@ fn parse_head(raw: &[u8], len: usize) -> ParsedHead {
     })
 }
 
-/// 요청 머리를 `\r\n\r\n`까지 읽는다. 머리 중간에 끝나면 None.
+/// 요청 머리를 `\r\n\r\n`까지 읽는다. 머리 중간에 끝나면 None. 빈 줄 없이
+/// `MAX_HEAD_BYTES`를 넘으면 깨진 머리. 새로 들어온 바이트(와 그 앞 3바이트)만 찾는다.
 async fn read_head(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Option<ParsedHead> {
     let mut tmp = [0u8; 8192];
+    let mut searched = 0usize;
     loop {
-        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        let from = searched.saturating_sub(3);
+        if let Some(p) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            let p = from + p;
             return Some(parse_head(&buf[..p], p + 4));
+        }
+        searched = buf.len();
+        if buf.len() > MAX_HEAD_BYTES {
+            return Some(oversized_head(buf));
         }
         match stream.read(&mut tmp).await {
             Ok(n) if n > 0 => buf.extend_from_slice(&tmp[..n]),
