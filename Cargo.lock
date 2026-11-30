@@ -1546,6 +1546,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "handicap-verify"
+version = "0.18.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "handicap-worker"
 version = "0.18.0"
 dependencies = [
