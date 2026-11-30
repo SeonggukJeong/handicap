@@ -22,6 +22,7 @@ use crate::auto_stop::{AutoStopRecord, StopInfo, StopKind};
 use crate::binding::Mapping;
 use crate::dispatcher::SharedDispatcher;
 use crate::grpc::shard::{self, shard_split};
+use crate::latency_basis::LatencyBasis;
 use crate::stair::BandKind;
 use crate::stair_live::LiveState;
 use crate::stair_monitor::{MonitorHandle, MonitorMsg, StairMonitor, run_monitor};
@@ -143,6 +144,9 @@ struct PoolEntry {
     /// Set by `record_phase`, cleared on re-register and on reservation;
     /// `pool_stream_closed` keeps the entry instead of removing it when this is set.
     finished_part: bool,
+    /// `Register.records_body`: the worker measures 「본문 다 받을 때까지」. `false` = an
+    /// older worker build; a `Body`-basis run that reserves it fails before load.
+    records_body: bool,
 }
 
 /// Everything the pool lock guards: the entries and the 「제외」 tombstones, so an
@@ -539,6 +543,7 @@ impl CoordinatorState {
     /// reuse). Operator control fields (drained/capacity_override/label) are preserved
     /// across reconnects so operator settings survive transient disconnections. (R2)
     /// A 「제외」 tombstone for `worker_id` wins: it is consumed and nothing is inserted.
+    /// The worker is treated as a current build (`records_body = true`).
     pub async fn pool_register_idle(
         &self,
         worker_id: &str,
@@ -546,6 +551,20 @@ impl CoordinatorState {
         capacity_vus: u32,
         hostname: String,
         stable: bool,
+    ) -> IdleRegister {
+        self.pool_register_idle_with(worker_id, tx, capacity_vus, hostname, stable, true)
+            .await
+    }
+
+    /// `pool_register_idle` with the worker's `Register.records_body`.
+    pub async fn pool_register_idle_with(
+        &self,
+        worker_id: &str,
+        tx: WorkerTx,
+        capacity_vus: u32,
+        hostname: String,
+        stable: bool,
+        records_body: bool,
     ) -> IdleRegister {
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
@@ -581,6 +600,7 @@ impl CoordinatorState {
                 e.finished_part = false;
                 e.last_seen = tokio::time::Instant::now();
                 e.stable = stable;
+                e.records_body = records_body;
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
             None => {
@@ -603,11 +623,26 @@ impl CoordinatorState {
                         stable,
                         awaiting_reregister: false,
                         finished_part: false,
+                        records_body,
                     },
                 );
             }
         }
         IdleRegister::Registered { generation }
+    }
+
+    /// Of the given pool worker ids, those registered without `records_body`, sorted.
+    /// Ids not in the pool are skipped.
+    pub async fn pool_workers_without_body(&self, ids: &[String]) -> Vec<String> {
+        let g = self.pool.lock().await;
+        let mut out: Vec<String> = ids
+            .iter()
+            .filter(|id| g.entries.get(*id).is_some_and(|e| !e.records_body))
+            .cloned()
+            .collect();
+        drop(g);
+        out.sort();
+        out
     }
 
     /// Test/observability helper: count idle (unassigned) pool workers.
@@ -1524,6 +1559,34 @@ impl CoordinatorState {
         self.cleanup_dispatcher(run_id).await;
     }
 
+    /// A per-run worker registering for `run_id`: when the run measures 「본문 다 받을
+    /// 때까지」 and the worker does not (`records_body == false`), fail the run with
+    /// `old_worker_message` (the `fail_run_hung` teardown, after the runs lock is
+    /// released) and return `true` — the caller sends the worker an AbortRun instead
+    /// of registering it. Otherwise (no such run included) do nothing and return `false`.
+    pub async fn reject_old_worker(
+        &self,
+        run_id: &str,
+        worker_id: &str,
+        records_body: bool,
+    ) -> bool {
+        if records_body {
+            return false;
+        }
+        let body = {
+            let g = self.runs.lock().await;
+            g.get(run_id).is_some_and(|rw| {
+                LatencyBasis::from_wire(rw.base.profile.latency_basis) == LatencyBasis::Body
+            })
+        };
+        if !body {
+            return false;
+        }
+        let msg = old_worker_message(&[worker_id.to_string()]);
+        self.fail_run_hung(run_id, &msg, &msg).await;
+        true
+    }
+
     /// Registration deadline expired: if the run is still active and fewer than
     /// `expected` workers registered, fail it fast + abort whoever did register.
     /// (Spec §8.2 third bullet, §8.3.)
@@ -1792,6 +1855,15 @@ fn reduce_pool_profile(
 
 /// Free-form failure reasons persisted to `runs.message` (engine errors can be
 /// long). Bound length so the DB column / UI row stays sane.
+/// 「본문까지」 run에 본문까지를 재지 못하는 옛 부하기가 꼈을 때의 실패 글 — 풀 배정·등록·받는 자리가
+/// 모두 이 글을 쓴다.
+pub fn old_worker_message(worker_ids: &[String]) -> String {
+    format!(
+        "부하기 {}이(가) 옛 버전이라 『본문 다 받을 때까지』를 잴 수 없습니다 — 그 부하기를 새 버전으로 올리거나 응답 시간 기준을 『헤더까지』로 실행하세요",
+        worker_ids.join(", ")
+    )
+}
+
 const MESSAGE_MAX_CHARS: usize = 1000;
 
 /// Char-boundary-safe truncation. Appends `…` ONLY when truncated; returns the
@@ -1951,12 +2023,13 @@ impl Coordinator for CoordinatorService {
                         if reg.run_id.is_empty() {
                             // Pool mode: register idle, wait for push assignment from assign_pool_workers (Task 3).
                             let registered = state
-                                .pool_register_idle(
+                                .pool_register_idle_with(
                                     &reg.worker_id,
                                     tx.clone(),
                                     reg.capacity_vus,
                                     reg.hostname.clone(),
                                     reg.stable_id,
+                                    reg.records_body,
                                 )
                                 .await;
                             match registered {
@@ -1985,6 +2058,24 @@ impl Coordinator for CoordinatorService {
                         }
                         run_id = Some(reg.run_id.clone());
                         info!(worker_id = %reg.worker_id, run_id = %reg.run_id, "worker registered");
+
+                        if state
+                            .reject_old_worker(&reg.run_id, &reg.worker_id, reg.records_body)
+                            .await
+                        {
+                            warn!(run_id = %reg.run_id, worker_id = %reg.worker_id, "rejecting old worker for a body-basis run");
+                            let _ = tx
+                                .send(Ok(ServerMessage {
+                                    payload: Some(ServerPayload::Abort(AbortRun {
+                                        run_id: reg.run_id.clone(),
+                                        reason: old_worker_message(std::slice::from_ref(
+                                            &reg.worker_id,
+                                        )),
+                                    })),
+                                }))
+                                .await;
+                            break;
+                        }
 
                         let outcome = state
                             .register(&reg.run_id, &reg.worker_id, tx.clone())
@@ -2341,6 +2432,18 @@ async fn ingest_sections(state: &CoordinatorState, batch: &pb::MetricBatch, now_
     }
 }
 
+/// 메모리 표를 떠난 run의 기준을 DB 행에서 읽는다. 행이 없거나 읽지 못하면 헤더까지.
+async fn stored_basis(db: &Db, run_id: &str) -> LatencyBasis {
+    match runs::get(db, run_id).await {
+        Ok(Some(row)) => LatencyBasis::of(&row.profile),
+        Ok(None) => LatencyBasis::Header,
+        Err(e) => {
+            warn!(%run_id, error = %e, "run read failed while checking latency basis");
+            LatencyBasis::Header
+        }
+    }
+}
+
 /// 반환 = 이 run의 계단 감시 송신자(있으면) — 이미 잡는 잠금 블록에서 꺼낸다(추가 잠금 0).
 async fn ingest_metrics(
     state: &CoordinatorState,
@@ -2349,13 +2452,37 @@ async fn ingest_metrics(
     // First batch from this run's workers = the engine flusher produced output =
     // not hung at startup. Cancel first_load (idempotent — no-op after the first).
     // ~1-2 batches/sec/worker, so the per-batch runs lock is not contention.
-    let monitor = {
+    // A window without a body histogram comes from an older worker: a `Body`-basis run
+    // stores nothing from that batch (and fails, if still active).
+    let missing_body = batch.windows.iter().any(|w| w.body_hdr_histogram.is_none());
+    let (monitor, live_basis) = {
         let g = state.runs.lock().await;
-        g.get(&batch.run_id).and_then(|rw| {
-            rw.first_load.cancel();
-            rw.monitor.clone()
-        })
+        match g.get(&batch.run_id) {
+            Some(rw) => {
+                let basis = LatencyBasis::from_wire(rw.base.profile.latency_basis);
+                if missing_body && basis == LatencyBasis::Body {
+                    (None, Some(basis))
+                } else {
+                    rw.first_load.cancel();
+                    (rw.monitor.clone(), Some(basis))
+                }
+            }
+            None => (None, None),
+        }
     };
+    if missing_body {
+        let basis = match live_basis {
+            Some(b) => b,
+            None => stored_basis(&state.db, &batch.run_id).await,
+        };
+        if basis == LatencyBasis::Body {
+            if live_basis.is_some() {
+                let msg = old_worker_message(std::slice::from_ref(&batch.worker_id));
+                state.fail_run_hung(&batch.run_id, &msg, &msg).await;
+            }
+            return None;
+        }
+    }
     let rows: Vec<crate::store::metrics::MetricRow> = batch
         .windows
         .iter()
@@ -5928,6 +6055,7 @@ mod tests {
             stable: false,
             awaiting_reregister: false,
             finished_part: false,
+            records_body: true,
         };
         assert_eq!(e.effective_capacity_vus(), 25);
         let e2 = PoolEntry {
@@ -7876,5 +8004,256 @@ mod tests {
             coord.monitor_handle(&run_id).await.is_none(),
             "정지 뒤 ingest는 감시에 배치를 보내지 않는다"
         );
+    }
+
+    // ---- Task 8: 옛 부하기 막기(본문까지 run) ----
+
+    /// DB 행 기준 = `basis`, 메모리 표의 와이어 기준도 같게 enqueue한다.
+    async fn basis_run(db: &Db, basis: Option<&str>) -> (CoordinatorState, String) {
+        let scenario_yaml = "version: 1\nname: t\nsteps: []\n";
+        let sc: handicap_engine::Scenario = serde_yaml::from_str(scenario_yaml).unwrap();
+        let scenario = crate::store::scenarios::insert(db, &sc, scenario_yaml)
+            .await
+            .unwrap();
+        let mut p = serde_json::json!({ "vus": 4, "duration_seconds": 1 });
+        if let Some(b) = basis {
+            p["latency_basis"] = serde_json::json!(b);
+        }
+        let profile: runs::Profile = serde_json::from_value(p).unwrap();
+        let row = runs::insert(
+            db,
+            &scenario.id,
+            scenario_yaml,
+            &profile,
+            &serde_json::json!({}),
+            None,
+        )
+        .await
+        .unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        let mut a = base_assignment();
+        a.profile.latency_basis = LatencyBasis::of(&profile).to_wire();
+        coord
+            .enqueue(row.id.clone(), a, 1, 4, None, LONG, LONG)
+            .await;
+        (coord, row.id)
+    }
+
+    fn one_window_batch(run_id: &str, worker_id: &str, body: bool) -> pb::MetricBatch {
+        pb::MetricBatch {
+            run_id: run_id.into(),
+            worker_id: worker_id.into(),
+            windows: vec![pb::MetricWindow {
+                ts_second: 100,
+                step_id: "_all".into(),
+                count: 1,
+                error_count: 0,
+                hdr_histogram: hdr_bytes(2000),
+                status_counts: Default::default(),
+                failed_hdr_histogram: Some(vec![]),
+                body_hdr_histogram: body.then(|| hdr_bytes(3000)),
+                body_failed_hdr_histogram: body.then(Vec::new),
+            }],
+            dropped: 5,
+            ..Default::default()
+        }
+    }
+
+    async fn count_rows(db: &Db, table: &str, run_id: &str) -> i64 {
+        sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE run_id = ?"))
+            .bind(run_id)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    async fn dropped_of(db: &Db, run_id: &str) -> i64 {
+        sqlx::query_scalar("SELECT dropped FROM runs WHERE id = ?")
+            .bind(run_id)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    #[test]
+    fn old_worker_message_joins_ids() {
+        assert_eq!(
+            old_worker_message(&["a".to_string(), "b".to_string()]),
+            "부하기 a, b이(가) 옛 버전이라 『본문 다 받을 때까지』를 잴 수 없습니다 — 그 부하기를 새 버전으로 올리거나 응답 시간 기준을 『헤더까지』로 실행하세요"
+        );
+    }
+
+    #[tokio::test]
+    async fn pool_workers_without_body_lists_only_old_ones() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db);
+        let (t1, _r1) = fake_tx();
+        let (t2, _r2) = fake_tx();
+        let (t3, _r3) = fake_tx();
+        coord
+            .pool_register_idle_with("old-b", t1, 10, "h".into(), false, false)
+            .await;
+        coord
+            .pool_register_idle_with("new", t2, 10, "h".into(), false, true)
+            .await;
+        // 기존 함수 = 지금 버전 부하기.
+        coord
+            .pool_register_idle("plain", t3, 10, "h".into(), false)
+            .await;
+        let ids: Vec<String> = ["old-b", "new", "plain", "gone"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(coord.pool_workers_without_body(&ids).await, vec!["old-b"]);
+    }
+
+    /// (c) run마다 띄우는 모드: 본문까지 run + 옛 부하기 = 실패, 헤더까지 run = 그대로.
+    #[tokio::test]
+    async fn reject_old_worker_fails_body_run_only() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, body_run) = basis_run(&db, Some("body")).await;
+        assert!(!coord.reject_old_worker(&body_run, "w", true).await);
+        assert!(coord.reject_old_worker(&body_run, "w", false).await);
+        let row = runs::get(&db, &body_run).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Failed);
+        assert_eq!(
+            row.message.as_deref(),
+            Some(old_worker_message(&["w".to_string()]).as_str())
+        );
+        assert!(coord.runs.lock().await.get(&body_run).is_none());
+
+        let (coord, header_run) = basis_run(&db, None).await;
+        assert!(!coord.reject_old_worker(&header_run, "w", false).await);
+        let row = runs::get(&db, &header_run).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Pending);
+        assert!(coord.runs.lock().await.get(&header_run).is_some());
+
+        assert!(!coord.reject_old_worker("no-such-run", "w", false).await);
+    }
+
+    /// (c) 스트림 처리기: 옛 부하기가 본문까지 run에 등록하면 AbortRun만 받는다.
+    #[tokio::test]
+    async fn old_worker_register_on_body_run_gets_abort_not_assignment() {
+        use pb::coordinator_client::CoordinatorClient;
+        use pb::coordinator_server::CoordinatorServer;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, Some("body")).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let svc = CoordinatorService { state: st.clone() };
+        tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_service(CoordinatorServer::new(svc))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await
+        });
+        let mut client = CoordinatorClient::connect(format!("http://{addr}"))
+            .await
+            .unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w-old".into(),
+                run_id: run_id.clone(),
+                capacity_vus: 0,
+                hostname: String::new(),
+                stable_id: false,
+                token: String::new(),
+                records_body: false,
+            })),
+        })
+        .await
+        .unwrap();
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        let want = old_worker_message(&["w-old".to_string()]);
+        let mut got = Vec::new();
+        while let Ok(Ok(Some(m))) =
+            tokio::time::timeout(Duration::from_secs(5), stream.message()).await
+        {
+            got.push(m.payload);
+        }
+        assert_eq!(got.len(), 1, "{got:?}");
+        let Some(ServerPayload::Abort(a)) = &got[0] else {
+            panic!("expected Abort, got {:?}", got[0]);
+        };
+        assert_eq!(a.run_id, run_id);
+        assert_eq!(a.reason, want);
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Failed);
+        assert_eq!(row.message.as_deref(), Some(want.as_str()));
+        drop(tx);
+    }
+
+    /// (d) 받는 자리 + (e) 늦은 묶음.
+    #[tokio::test]
+    async fn body_run_batch_without_body_is_dropped_and_fails_run() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = basis_run(&db, Some("body")).await;
+        let (tx0, mut r0) = fake_tx();
+        coord.register(&run_id, "w0", tx0).await;
+        let (handle, mut mon_rx) = MonitorHandle::new();
+        coord.set_monitor_for_test(&run_id, handle).await;
+
+        ingest_and_forward(&coord, one_window_batch(&run_id, "w0", false)).await;
+        assert_eq!(count_rows(&db, "run_metrics", &run_id).await, 0);
+        assert_eq!(count_rows(&db, "run_metrics_body", &run_id).await, 0);
+        assert_eq!(
+            dropped_of(&db, &run_id).await,
+            0,
+            "묶음의 다른 값도 저장 안 함"
+        );
+        let want = old_worker_message(&["w0".to_string()]);
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Failed);
+        assert_eq!(row.message.as_deref(), Some(want.as_str()));
+        while let Ok(m) = mon_rx.try_recv() {
+            assert!(!matches!(m, MonitorMsg::Batch(_)), "계단 감시에 전달됨");
+        }
+        let Ok(Ok(ServerMessage {
+            payload: Some(ServerPayload::Abort(_)),
+        })) = r0.try_recv()
+        else {
+            panic!("부하기가 AbortRun을 받아야 한다");
+        };
+
+        // (e) run은 이미 메모리 표에 없다.
+        assert!(coord.runs.lock().await.get(&run_id).is_none());
+        let late = ingest_metrics(&coord, &one_window_batch(&run_id, "w0", false)).await;
+        assert!(late.is_none());
+        assert_eq!(count_rows(&db, "run_metrics", &run_id).await, 0);
+        assert_eq!(dropped_of(&db, &run_id).await, 0);
+    }
+
+    /// (f) 헤더까지 run에 본문 칸 없는 묶음 = 정상 저장.
+    #[tokio::test]
+    async fn header_run_batch_without_body_is_stored() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = basis_run(&db, None).await;
+        let (tx0, _r0) = fake_tx();
+        coord.register(&run_id, "w0", tx0).await;
+        ingest_metrics(&coord, &one_window_batch(&run_id, "w0", false)).await;
+        assert_eq!(count_rows(&db, "run_metrics", &run_id).await, 1);
+        assert_eq!(count_rows(&db, "run_metrics_body", &run_id).await, 0);
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_ne!(row.status, RunStatus::Failed);
+    }
+
+    /// (g) 본문까지 run에 본문 칸 있는 묶음 = 두 표에 1행씩.
+    #[tokio::test]
+    async fn body_run_batch_with_body_is_stored_in_both_tables() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = basis_run(&db, Some("body")).await;
+        let (tx0, _r0) = fake_tx();
+        coord.register(&run_id, "w0", tx0).await;
+        ingest_metrics(&coord, &one_window_batch(&run_id, "w0", true)).await;
+        assert_eq!(count_rows(&db, "run_metrics", &run_id).await, 1);
+        assert_eq!(count_rows(&db, "run_metrics_body", &run_id).await, 1);
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_ne!(row.status, RunStatus::Failed);
+        assert!(coord.runs.lock().await.get(&run_id).is_some());
     }
 }

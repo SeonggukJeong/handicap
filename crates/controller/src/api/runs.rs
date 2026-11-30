@@ -644,6 +644,22 @@ fn pool_unique_floor_violation(
     })
 }
 
+/// Pool 경로 두 분기 공통 — 「본문까지」 run이 옛 부하기(본문까지를 재지 못함)를 예약했으면
+/// 실패 글. unique floor 검사 뒤·enqueue *전* 호출. 「헤더까지」 run은 풀을 보지 않는다.
+async fn pool_old_worker_violation(
+    coord: &crate::grpc::coordinator::CoordinatorState,
+    profile: &Profile,
+    reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
+) -> Option<String> {
+    use crate::latency_basis::LatencyBasis;
+    if LatencyBasis::of(profile) != LatencyBasis::Body {
+        return None;
+    }
+    let ids: Vec<String> = reserved.iter().map(|(id, _)| id.clone()).collect();
+    let old = coord.pool_workers_without_body(&ids).await;
+    (!old.is_empty()).then(|| crate::grpc::coordinator::old_worker_message(&old))
+}
+
 const STARTUP_MARGIN: u64 = 15;
 
 /// Leading consecutive zero-load stages (delayed start): open-loop `stages` or
@@ -1008,6 +1024,20 @@ pub(crate) async fn spawn_run(
                         )
                         .await;
                     }
+                    if let Some(msg) =
+                        pool_old_worker_violation(&state.coord, profile, &workers).await
+                    {
+                        state.coord.release_pool_reservation(&workers).await;
+                        return fail_run_start(
+                            &state.coord,
+                            &state.db,
+                            &row.id,
+                            &msg,
+                            ApiError::BadRequest(msg.clone()),
+                            StartFailedAt::BeforeEnqueue,
+                        )
+                        .await;
+                    }
                     state
                         .coord
                         .enqueue(
@@ -1075,6 +1105,18 @@ pub(crate) async fn spawn_run(
                 let msg = format!(
                     "unique 데이터셋 행 수가 풀 워커 수보다 적습니다: rows={rows} < workers={n}"
                 );
+                state.coord.release_pool_reservation(&reserved).await;
+                return fail_run_start(
+                    &state.coord,
+                    &state.db,
+                    &row.id,
+                    &msg,
+                    ApiError::BadRequest(msg.clone()),
+                    StartFailedAt::BeforeEnqueue,
+                )
+                .await;
+            }
+            if let Some(msg) = pool_old_worker_violation(&state.coord, profile, &reserved).await {
                 state.coord.release_pool_reservation(&reserved).await;
                 return fail_run_start(
                     &state.coord,
