@@ -370,8 +370,10 @@ async fn partial_body_rows_block_without_steps() {
 }
 
 /// (7) 완료 때 저장되는 판정의 원천: p95 100ms 기준이 body run은 실패, header run은 통과.
+/// 판정을 저장하는 `persist_verdict`와 같은 길(블록을 건너뛰는 빌드)로 만든다.
 #[tokio::test]
 async fn stored_verdict_follows_run_basis() {
+    use handicap_controller::api::runs::{BasisBlock, build_report_for_run_with};
     let db = store::connect("sqlite::memory:").await.unwrap();
     let criteria = serde_json::json!({"max_p95_ms": 100});
     let body_id = seed(
@@ -390,12 +392,13 @@ async fn stored_verdict_follows_run_basis() {
         },
     )
     .await;
-    let body = handicap_controller::api::runs::build_report_for_run(&db, &body_id, None, None)
+    let body = build_report_for_run_with(&db, &body_id, None, None, BasisBlock::Skip)
         .await
         .unwrap();
-    let header = handicap_controller::api::runs::build_report_for_run(&db, &header_id, None, None)
+    let header = build_report_for_run_with(&db, &header_id, None, None, BasisBlock::Skip)
         .await
         .unwrap();
+    assert!(body.latency_basis.is_none() && header.latency_basis.is_none());
     assert!(!body.verdict.expect("body verdict").passed);
     assert!(header.verdict.expect("header verdict").passed);
 }

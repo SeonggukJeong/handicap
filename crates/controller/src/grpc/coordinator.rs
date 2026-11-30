@@ -1866,12 +1866,32 @@ fn reduce_pool_profile(
 
 /// 「본문까지」 run에 본문까지를 재지 못하는 옛 부하기가 꼈을 때의 실패 글 — 풀 배정·등록·받는 자리가
 /// 모두 이 글을 쓴다.
+/// 이름은 앞에서부터 `OLD_WORKER_IDS_SHOWN`개까지 싣고 나머지는 「외 K개」로 센다. 이름 하나는
+/// `OLD_WORKER_ID_MAX_CHARS`자에서 자르고 `…`를 붙인다 — 글 전체가 `MESSAGE_MAX_CHARS` 안에 든다.
 pub fn old_worker_message(worker_ids: &[String]) -> String {
+    let shown: Vec<String> = worker_ids
+        .iter()
+        .take(OLD_WORKER_IDS_SHOWN)
+        .map(|id| match id.char_indices().nth(OLD_WORKER_ID_MAX_CHARS) {
+            Some((byte_idx, _)) => format!("{}…", &id[..byte_idx]),
+            None => id.clone(),
+        })
+        .collect();
+    let rest = worker_ids.len().saturating_sub(OLD_WORKER_IDS_SHOWN);
+    let subject = if rest == 0 {
+        format!("{}이(가)", shown.join(", "))
+    } else {
+        format!("{} 외 {rest}개가", shown.join(", "))
+    };
     format!(
-        "부하기 {}이(가) 옛 버전이라 『본문 다 받을 때까지』를 잴 수 없습니다 — 그 부하기를 새 버전으로 올리거나 응답 시간 기준을 『헤더까지』로 실행하세요",
-        worker_ids.join(", ")
+        "부하기 {subject} 옛 버전이라 『본문 다 받을 때까지』를 잴 수 없습니다 — 그 부하기를 새 버전으로 올리거나 응답 시간 기준을 『헤더까지』로 실행하세요"
     )
 }
+
+/// 옛 부하기 실패 글에 이름을 싣는 부하기 수.
+const OLD_WORKER_IDS_SHOWN: usize = 5;
+/// 옛 부하기 실패 글에 싣는 부하기 이름 하나의 글자 수 상한.
+const OLD_WORKER_ID_MAX_CHARS: usize = 64;
 
 /// Free-form failure reasons persisted to `runs.message` (engine errors can be
 /// long). Bound length so the DB column / UI row stays sane.
@@ -2191,10 +2211,22 @@ impl Coordinator for CoordinatorService {
                         }
                     }
                     Some(WorkerPayload::MetricBatch(batch)) => {
-                        // A3b: run_metrics is keyed by worker_id (per-worker rows, read-time
-                        // merge). loop/if metrics accumulate (count + excluded), so N-worker
-                        // sums are correct without per-worker keying.
-                        ingest_and_forward(&state, batch).await;
+                        // 이 스트림이 등록한 부하기 이름을 단 묶음만 받는다. 부하기는 스트림마다
+                        // Register를 먼저 보내고 등록한 이름으로 묶음을 싣는다(worker-core
+                        // `connect_and_register_opts`, worker `execute_assignment`).
+                        if worker_id.as_deref() == Some(batch.worker_id.as_str()) {
+                            // A3b: run_metrics is keyed by worker_id (per-worker rows, read-time
+                            // merge). loop/if metrics accumulate (count + excluded), so N-worker
+                            // sums are correct without per-worker keying.
+                            ingest_and_forward(&state, batch).await;
+                        } else {
+                            warn!(
+                                registered = ?worker_id,
+                                batch_worker_id = ?batch.worker_id,
+                                run_id = ?batch.run_id,
+                                "dropping metric batch: not from the worker registered on this stream"
+                            );
+                        }
                     }
                     Some(WorkerPayload::RunStatus(s)) => {
                         info!(run_id = %s.run_id, phase = ?s.phase, "worker run status");
@@ -2469,29 +2501,39 @@ async fn ingest_metrics(
     // stores nothing from that batch (and fails, if still active).
     // ~1-2 batches/sec/worker, so the per-batch runs lock is not contention.
     let missing_body = batch.windows.iter().any(|w| w.body_hdr_histogram.is_none());
-    let (monitor, live_basis) = {
+    let (monitor, live_basis, member) = {
         let g = state.runs.lock().await;
         match g.get(&batch.run_id) {
             Some(rw) => {
                 let basis = LatencyBasis::from_wire(rw.base.profile.latency_basis);
+                let member = rw.workers.contains_key(&batch.worker_id);
                 if missing_body && basis == LatencyBasis::Body {
-                    (None, Some(basis))
+                    (None, Some(basis), member)
                 } else {
                     // First batch from this run's workers = the engine flusher produced
                     // output = not hung at startup. Cancel first_load (idempotent — no-op
                     // after the first).
                     rw.first_load.cancel();
-                    (rw.monitor.clone(), Some(basis))
+                    (rw.monitor.clone(), Some(basis), member)
                 }
             }
-            None => (None, None),
+            None => (None, None, false),
         }
     };
     if missing_body {
         match live_basis {
             Some(LatencyBasis::Body) => {
-                let msg = old_worker_message(std::slice::from_ref(&batch.worker_id));
-                state.fail_run_hung(&batch.run_id, &msg, &msg).await;
+                // run을 실패시키는 것은 이 run에 등록한 부하기의 묶음뿐이다.
+                if member {
+                    let msg = old_worker_message(std::slice::from_ref(&batch.worker_id));
+                    state.fail_run_hung(&batch.run_id, &msg, &msg).await;
+                } else {
+                    warn!(
+                        run_id = %batch.run_id,
+                        worker_id = ?batch.worker_id,
+                        "dropping batch without body histograms from a worker not registered on this run"
+                    );
+                }
                 return None;
             }
             Some(LatencyBasis::Header) => {}
@@ -8153,6 +8195,184 @@ mod tests {
             old_worker_message(&["a".to_string(), "b".to_string()]),
             "부하기 a, b이(가) 옛 버전이라 『본문 다 받을 때까지』를 잴 수 없습니다 — 그 부하기를 새 버전으로 올리거나 응답 시간 기준을 『헤더까지』로 실행하세요"
         );
+    }
+
+    const OLD_WORKER_TAIL: &str = " 옛 버전이라 『본문 다 받을 때까지』를 잴 수 없습니다 — 그 부하기를 새 버전으로 올리거나 응답 시간 기준을 『헤더까지』로 실행하세요";
+
+    #[test]
+    fn old_worker_message_names_first_five_and_counts_rest() {
+        let ids: Vec<String> = (1..=7).map(|i| format!("w{i}")).collect();
+        assert_eq!(
+            old_worker_message(&ids),
+            format!("부하기 w1, w2, w3, w4, w5 외 2개가{OLD_WORKER_TAIL}")
+        );
+        let five: Vec<String> = (1..=5).map(|i| format!("w{i}")).collect();
+        assert_eq!(
+            old_worker_message(&five),
+            format!("부하기 w1, w2, w3, w4, w5이(가){OLD_WORKER_TAIL}")
+        );
+    }
+
+    #[test]
+    fn old_worker_message_clips_long_and_multibyte_ids() {
+        let long = "x".repeat(65);
+        let multi = "가".repeat(65);
+        let exact = "y".repeat(64);
+        let got = old_worker_message(&[long, multi, exact.clone()]);
+        assert_eq!(
+            got,
+            format!(
+                "부하기 {}…, {}…, {exact}이(가){OLD_WORKER_TAIL}",
+                "x".repeat(64),
+                "가".repeat(64)
+            )
+        );
+    }
+
+    #[test]
+    fn old_worker_message_stays_under_message_cap() {
+        let ids: Vec<String> = (0..10_000)
+            .map(|i| format!("{i}{}", "가".repeat(500)))
+            .collect();
+        let got = old_worker_message(&ids);
+        assert!(
+            got.ends_with(&format!(" 외 9995개가{OLD_WORKER_TAIL}")),
+            "{got}"
+        );
+        // "부하기 "(4) + 이름 5×65 + ", " 4×2 + " 외 9995개가"(9) + 꼬리
+        let want = 4 + 5 * 65 + 4 * 2 + 9 + OLD_WORKER_TAIL.chars().count();
+        assert_eq!(got.chars().count(), want);
+        assert!(want <= MESSAGE_MAX_CHARS);
+    }
+
+    /// 이 run의 구성원이 아닌 부하기 이름으로 온 본문 칸 없는 묶음은 run을 실패시키지 않고 버린다.
+    #[tokio::test]
+    async fn body_run_batch_without_body_from_non_member_does_not_fail_run() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = basis_run(&db, Some("body")).await;
+        let (tx0, mut r0) = fake_tx();
+        coord.register(&run_id, "w0", tx0).await;
+
+        ingest_and_forward(&coord, one_window_batch(&run_id, "intruder", false)).await;
+        assert_eq!(count_rows(&db, "run_metrics", &run_id).await, 0);
+        assert_eq!(count_rows(&db, "run_metrics_body", &run_id).await, 0);
+        assert_eq!(dropped_of(&db, &run_id).await, 0);
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Pending);
+        assert!(coord.runs.lock().await.get(&run_id).is_some());
+        assert!(r0.try_recv().is_err(), "구성원에게 AbortRun이 가면 안 된다");
+    }
+
+    async fn serve_coordinator(st: CoordinatorState) -> String {
+        use pb::coordinator_server::CoordinatorServer;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let svc = CoordinatorService { state: st };
+        tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_service(CoordinatorServer::new(svc))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await
+        });
+        format!("http://{addr}")
+    }
+
+    /// 등록하지 않은 스트림의 묶음은 받지 않는다 — 구성원 이름을 달고 와도 run을 실패시키지 못한다.
+    #[tokio::test]
+    async fn unregistered_stream_batch_is_ignored() {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, Some("body")).await;
+        let (tx0, _r0) = fake_tx();
+        st.register(&run_id, "w0", tx0).await;
+        let url = serve_coordinator(st.clone()).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::MetricBatch(one_window_batch(
+                &run_id, "w0", false,
+            ))),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        // 처리기가 입력 끝을 보고 끝나면 응답 스트림도 닫힌다 = 묶음 처리가 끝났다.
+        while let Ok(Ok(Some(_))) =
+            tokio::time::timeout(Duration::from_secs(5), stream.message()).await
+        {}
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Pending);
+        assert!(st.runs.lock().await.get(&run_id).is_some());
+        assert_eq!(count_rows(&db, "run_metrics", &run_id).await, 0);
+    }
+
+    async fn rows_of_worker(db: &Db, run_id: &str, worker_id: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM run_metrics WHERE run_id = ? AND worker_id = ?")
+            .bind(run_id)
+            .bind(worker_id)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    /// 등록한 스트림이라도 다른 부하기 이름을 단 묶음은 받지 않는다.
+    #[tokio::test]
+    async fn registered_stream_batch_for_other_worker_is_ignored() {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, None).await;
+        let url = serve_coordinator(st.clone()).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w-a".into(),
+                run_id: run_id.clone(),
+                capacity_vus: 0,
+                hostname: String::new(),
+                stable_id: false,
+                token: String::new(),
+                records_body: true,
+            })),
+        })
+        .await
+        .unwrap();
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(first.payload, Some(ServerPayload::Assignment(_))));
+        for w in ["w-b", "w-a"] {
+            tx.send(WorkerMessage {
+                payload: Some(WorkerPayload::MetricBatch(one_window_batch(
+                    &run_id, w, false,
+                ))),
+            })
+            .await
+            .unwrap();
+        }
+        // 같은 스트림의 메시지는 차례대로 처리된다 — w-a 행이 보이면 w-b 묶음도 처리가 끝났다.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while rows_of_worker(&db, &run_id, "w-a").await == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "w-a 묶음이 저장되지 않음"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(rows_of_worker(&db, &run_id, "w-b").await, 0);
+        drop(tx);
     }
 
     #[tokio::test]
