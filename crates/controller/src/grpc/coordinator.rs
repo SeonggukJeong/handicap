@@ -2375,7 +2375,25 @@ async fn ingest_metrics(
             }
         })
         .collect();
-    if let Err(e) = crate::store::metrics::insert_batch(&state.db, &rows).await {
+    let body_rows: Vec<crate::store::metrics::BodyMetricRow> = batch
+        .windows
+        .iter()
+        .filter_map(|w| {
+            w.body_hdr_histogram
+                .as_ref()
+                .map(|h| crate::store::metrics::BodyMetricRow {
+                    run_id: batch.run_id.clone(),
+                    ts_second: w.ts_second,
+                    step_id: w.step_id.clone(),
+                    worker_id: batch.worker_id.clone(),
+                    hdr_histogram: h.clone(),
+                    failed_hdr_histogram: w.body_failed_hdr_histogram.clone(),
+                })
+        })
+        .collect();
+    if let Err(e) =
+        crate::store::metrics::insert_batch_with_body(&state.db, &rows, &body_rows).await
+    {
         warn!(run_id = %batch.run_id, error = %e, "failed to insert metric batch");
     }
     // 계단 리포트는 이 시각들로 계단 구간을 잡는다. 시계에서 하루 넘게 벗어난 값은
@@ -3681,6 +3699,68 @@ mod tests {
         assert_eq!(starts.len(), 1);
         assert_eq!(starts[0].worker_id, "w0");
         assert_eq!(starts[0].started_at_ms, now_ms);
+    }
+
+    #[tokio::test]
+    async fn ingest_stores_body_rows_only_for_windows_with_body_histogram() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let win = |ts: i64, body: Option<Vec<u8>>, bfailed: Option<Vec<u8>>| pb::MetricWindow {
+            ts_second: ts,
+            step_id: "_all".to_string(),
+            count: 1,
+            error_count: 0,
+            hdr_histogram: vec![1],
+            status_counts: Default::default(),
+            failed_hdr_histogram: None,
+            body_hdr_histogram: body,
+            body_failed_hdr_histogram: bfailed,
+        };
+        let batch = pb::MetricBatch {
+            section_step_stats: vec![],
+            section_outcomes: vec![],
+            run_id: run_id.clone(),
+            worker_id: "w0".to_string(),
+            windows: vec![
+                win(10, Some(vec![5, 5]), Some(vec![])),
+                win(11, None, None),
+                win(12, Some(vec![6]), Some(vec![7])),
+            ],
+            loop_stats: vec![],
+            branch_stats: vec![],
+            group_stats: vec![],
+            phase_stats: vec![],
+            active_vu_samples: vec![],
+            error_kind_stats: vec![],
+            loop_exit_stats: vec![],
+            open_loop_seconds: vec![],
+            open_loop_started_at_ms: 0,
+            dropped: 0,
+        };
+        ingest_metrics(&coord, &batch).await;
+        type BodyRow = (i64, String, Vec<u8>, Option<Vec<u8>>);
+        let rows: Vec<BodyRow> = sqlx::query_as(
+            "SELECT ts_second, worker_id, hdr_histogram, failed_hdr_histogram \
+             FROM run_metrics_body WHERE run_id = ? ORDER BY ts_second",
+        )
+        .bind(&run_id)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (10, "w0".to_string(), vec![5, 5], Some(vec![])),
+                (12, "w0".to_string(), vec![6], Some(vec![7])),
+            ]
+        );
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_metrics WHERE run_id = ?")
+            .bind(&run_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 3);
     }
 
     #[tokio::test]

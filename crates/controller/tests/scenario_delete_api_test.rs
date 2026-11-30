@@ -426,3 +426,27 @@ async fn soft_409_fires_for_schedules_only() {
     assert_eq!(v["presets"], 0);
     assert_eq!(v["schedules"], 1);
 }
+
+#[tokio::test]
+async fn scenario_delete_removes_body_metric_rows() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db.clone());
+    let sid = create_scenario(&app, "victim").await;
+    let other = create_scenario(&app, "bystander").await;
+    seed_run(&db, &sid, "R1", "completed").await;
+    seed_run(&db, &other, "R2", "completed").await;
+    for run in ["R1", "R2"] {
+        sqlx::query(
+            "INSERT INTO run_metrics_body(run_id,ts_second,step_id,worker_id,hdr_histogram,failed_hdr_histogram) \
+             VALUES(?,1,'S','w0',x'00',NULL)",
+        )
+        .bind(run)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let outcome = store::scenarios::delete_cascade(&db, &sid).await.unwrap();
+    assert_eq!(outcome, store::scenarios::DeleteOutcome::Deleted);
+    assert_eq!(count(&db, "run_metrics_body", "run_id", "R1").await, 0);
+    assert_eq!(count(&db, "run_metrics_body", "run_id", "R2").await, 1);
+}

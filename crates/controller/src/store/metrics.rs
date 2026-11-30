@@ -18,8 +18,27 @@ pub struct MetricRow {
     pub failed_hdr_histogram: Option<Vec<u8>>,
 }
 
+/// 창마다 한 행 — `run_metrics`와 같은 열쇠. 본문까지 응답 시간 분포(와이어 `body_hdr_histogram`).
+pub struct BodyMetricRow {
+    pub run_id: String,
+    pub ts_second: i64,
+    pub step_id: String,
+    pub worker_id: String,
+    pub hdr_histogram: Vec<u8>,
+    /// None = 칸 NULL, Some(빈 벡터) = 실패 없음, Some(bytes) = V2 직렬화.
+    pub failed_hdr_histogram: Option<Vec<u8>>,
+}
+
 pub async fn insert_batch(db: &Db, rows: &[MetricRow]) -> sqlx::Result<()> {
-    if rows.is_empty() {
+    insert_batch_with_body(db, rows, &[]).await
+}
+
+pub async fn insert_batch_with_body(
+    db: &Db,
+    rows: &[MetricRow],
+    body_rows: &[BodyMetricRow],
+) -> sqlx::Result<()> {
+    if rows.is_empty() && body_rows.is_empty() {
         return Ok(());
     }
     // Each window is a complete per-second snapshot emitted once per worker. A duplicate
@@ -44,6 +63,21 @@ pub async fn insert_batch(db: &Db, rows: &[MetricRow]) -> sqlx::Result<()> {
         .bind(&r.hdr_histogram)
         .bind(&r.status_counts)
         .bind(r.failed_hdr_histogram.as_deref())
+        .execute(&mut *tx)
+        .await?;
+    }
+    for b in body_rows {
+        sqlx::query(
+            "INSERT INTO run_metrics_body(run_id,ts_second,step_id,worker_id,hdr_histogram,failed_hdr_histogram) \
+             VALUES(?,?,?,?,?,?) \
+             ON CONFLICT(run_id,ts_second,step_id,worker_id) DO NOTHING",
+        )
+        .bind(&b.run_id)
+        .bind(b.ts_second)
+        .bind(&b.step_id)
+        .bind(&b.worker_id)
+        .bind(&b.hdr_histogram)
+        .bind(b.failed_hdr_histogram.as_deref())
         .execute(&mut *tx)
         .await?;
     }
@@ -120,7 +154,15 @@ pub struct WindowWithHdr {
     pub failed_hdr_histogram: Option<Vec<u8>>,
 }
 
-pub async fn windows_with_hdr(db: &Db, run_id: &str) -> sqlx::Result<Vec<WindowWithHdr>> {
+pub async fn windows_with_hdr(
+    db: &Db,
+    run_id: &str,
+    basis: crate::latency_basis::LatencyBasis,
+) -> sqlx::Result<Vec<WindowWithHdr>> {
+    use crate::latency_basis::LatencyBasis;
+    if basis == LatencyBasis::Body {
+        return windows_with_body_hdr(db, run_id).await;
+    }
     let rows = sqlx::query(
         "SELECT ts_second, step_id, worker_id, count, error_count, status_counts, hdr_histogram, failed_hdr_histogram \
          FROM run_metrics WHERE run_id = ? ORDER BY ts_second, step_id, worker_id",
@@ -141,6 +183,80 @@ pub async fn windows_with_hdr(db: &Db, run_id: &str) -> sqlx::Result<Vec<WindowW
             failed_hdr_histogram: r.get("failed_hdr_histogram"),
         })
         .collect())
+}
+
+/// 본문까지 기준: 건수·상태 코드는 `run_metrics`, 분포 둘은 `run_metrics_body`. 본문까지 행이 없는 창은
+/// 빈 분포 + 빈 실패 분포(옛 워커 행이 아님)로 돌려주고 호출당 한 번 경고한다.
+async fn windows_with_body_hdr(db: &Db, run_id: &str) -> sqlx::Result<Vec<WindowWithHdr>> {
+    let rows = sqlx::query(
+        "SELECT m.ts_second AS ts_second, m.step_id AS step_id, m.worker_id AS worker_id, \
+                m.count AS count, m.error_count AS error_count, m.status_counts AS status_counts, \
+                b.hdr_histogram AS body_hdr, b.failed_hdr_histogram AS body_failed, \
+                (b.run_id IS NOT NULL) AS has_body \
+         FROM run_metrics m LEFT JOIN run_metrics_body b \
+           ON b.run_id = m.run_id AND b.ts_second = m.ts_second \
+          AND b.step_id = m.step_id AND b.worker_id = m.worker_id \
+         WHERE m.run_id = ? ORDER BY m.ts_second, m.step_id, m.worker_id",
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await?;
+    let mut missing = 0usize;
+    let out: Vec<WindowWithHdr> = rows
+        .into_iter()
+        .map(|r| {
+            let has_body: bool = r.get("has_body");
+            let (hdr, failed) = if has_body {
+                (r.get("body_hdr"), r.get("body_failed"))
+            } else {
+                missing += 1;
+                (Vec::new(), Some(Vec::new()))
+            };
+            WindowWithHdr {
+                ts_second: r.get("ts_second"),
+                step_id: r.get("step_id"),
+                worker_id: r.get("worker_id"),
+                count: r.get("count"),
+                error_count: r.get("error_count"),
+                status_counts: r.get("status_counts"),
+                hdr_histogram: hdr,
+                failed_hdr_histogram: failed,
+            }
+        })
+        .collect();
+    if missing > 0 {
+        tracing::warn!(
+            run_id,
+            missing,
+            "본문까지 분포가 없는 창이 있어 빈 분포로 읽는다"
+        );
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyCoverage {
+    None,
+    Partial,
+    Full,
+}
+
+/// `run_metrics_body` 행 수와 `run_metrics` 행 수 비교(행은 읽어 오지 않는다).
+pub async fn body_coverage(db: &Db, run_id: &str) -> sqlx::Result<BodyCoverage> {
+    let (body, all): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM run_metrics_body WHERE run_id = ?1), \
+                (SELECT COUNT(*) FROM run_metrics WHERE run_id = ?1)",
+    )
+    .bind(run_id)
+    .fetch_one(db)
+    .await?;
+    Ok(if body == 0 {
+        BodyCoverage::None
+    } else if body == all {
+        BodyCoverage::Full
+    } else {
+        BodyCoverage::Partial
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -638,7 +754,9 @@ mod tests {
         .await
         .unwrap();
 
-        let got = windows_with_hdr(&db, "R-f").await.unwrap();
+        let got = windows_with_hdr(&db, "R-f", crate::latency_basis::LatencyBasis::Header)
+            .await
+            .unwrap();
         assert_eq!(got.len(), 3);
         assert_eq!(got[0].failed_hdr_histogram, None);
         assert_eq!(got[1].failed_hdr_histogram, Some(vec![]));
@@ -792,7 +910,9 @@ mod tests {
         insert_batch(&db, &rows).await.unwrap();
 
         // 4) windows_with_hdr returns sorted by (ts_second, step_id) with hdr bytes intact.
-        let got = windows_with_hdr(&db, "R1").await.unwrap();
+        let got = windows_with_hdr(&db, "R1", crate::latency_basis::LatencyBasis::Header)
+            .await
+            .unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].ts_second, 100);
         assert_eq!(got[0].hdr_histogram, vec![5, 6, 7, 8]);
@@ -803,7 +923,9 @@ mod tests {
     #[tokio::test]
     async fn windows_with_hdr_returns_empty_for_unknown_run() {
         let db = pool().await;
-        let got = windows_with_hdr(&db, "NOPE").await.unwrap();
+        let got = windows_with_hdr(&db, "NOPE", crate::latency_basis::LatencyBasis::Header)
+            .await
+            .unwrap();
         assert!(got.is_empty());
     }
 
@@ -1485,5 +1607,172 @@ mod tests {
             .collect();
         assert_eq!(got, vec![(2, 0, 5, 10), (21, 2, 1, 40)]);
         assert!(loop_exit_breakdown(&db, "r2").await.unwrap().is_empty());
+    }
+
+    async fn seed_run_row(db: &Db, run_id: &str) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO scenarios(id, name, yaml, created_at, updated_at, version) \
+             VALUES('S1','t','version: 1\nname: t\nsteps: []\n',1,1,1)",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runs(id, scenario_id, scenario_yaml, profile_json, env_json, status, created_at) \
+             VALUES(?,'S1','y','{}','{}','completed',1)",
+        )
+        .bind(run_id)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    fn body_mk(run: &str, ts: i64, hdr: Vec<u8>, failed: Option<Vec<u8>>) -> BodyMetricRow {
+        BodyMetricRow {
+            run_id: run.into(),
+            ts_second: ts,
+            step_id: "a".into(),
+            worker_id: "w".into(),
+            hdr_histogram: hdr,
+            failed_hdr_histogram: failed,
+        }
+    }
+
+    fn hdr_mk(run: &str, ts: i64) -> MetricRow {
+        MetricRow {
+            run_id: run.into(),
+            ts_second: ts,
+            step_id: "a".into(),
+            worker_id: "w".into(),
+            count: 4 + ts,
+            error_count: 1,
+            hdr_histogram: vec![1, 1, ts as u8],
+            status_counts: r#"{"200":3,"500":1}"#.into(),
+            failed_hdr_histogram: Some(vec![7, ts as u8]),
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_with_hdr_reads_header_or_body_by_basis() {
+        use crate::latency_basis::LatencyBasis;
+        let db = pool().await;
+        seed_run_row(&db, "RB").await;
+        insert_batch_with_body(
+            &db,
+            &[hdr_mk("RB", 10), hdr_mk("RB", 11)],
+            &[
+                body_mk("RB", 10, vec![9, 9, 10], Some(vec![8, 10])),
+                body_mk("RB", 11, vec![9, 9, 11], Some(vec![])),
+            ],
+        )
+        .await
+        .unwrap();
+        let h = windows_with_hdr(&db, "RB", LatencyBasis::Header)
+            .await
+            .unwrap();
+        assert_eq!(h[0].hdr_histogram, vec![1, 1, 10]);
+        assert_eq!(h[0].failed_hdr_histogram, Some(vec![7, 10]));
+        let b = windows_with_hdr(&db, "RB", LatencyBasis::Body)
+            .await
+            .unwrap();
+        assert_eq!(b.len(), 2);
+        assert_eq!(b[0].ts_second, 10);
+        assert_eq!(b[0].hdr_histogram, vec![9, 9, 10]);
+        assert_eq!(b[0].failed_hdr_histogram, Some(vec![8, 10]));
+        assert_eq!(b[1].hdr_histogram, vec![9, 9, 11]);
+        assert_eq!(b[1].failed_hdr_histogram, Some(vec![]));
+        assert_eq!(b[0].count, 14);
+        assert_eq!(b[0].status_counts, r#"{"200":3,"500":1}"#);
+        assert_eq!(b[0].error_count, 1);
+    }
+
+    #[tokio::test]
+    async fn body_basis_missing_row_reads_as_old_worker_row_and_coverage() {
+        use crate::latency_basis::LatencyBasis;
+        let db = pool().await;
+        for r in ["RP", "RN", "RF", "RZ"] {
+            seed_run_row(&db, r).await;
+        }
+        insert_batch_with_body(
+            &db,
+            &[hdr_mk("RP", 10), hdr_mk("RP", 11)],
+            &[body_mk("RP", 10, vec![9], None)],
+        )
+        .await
+        .unwrap();
+        insert_batch(&db, &[hdr_mk("RN", 10), hdr_mk("RN", 11)])
+            .await
+            .unwrap();
+        insert_batch_with_body(
+            &db,
+            &[hdr_mk("RF", 10), hdr_mk("RF", 11)],
+            &[
+                body_mk("RF", 10, vec![9], None),
+                body_mk("RF", 11, vec![9], None),
+            ],
+        )
+        .await
+        .unwrap();
+        let b = windows_with_hdr(&db, "RP", LatencyBasis::Body)
+            .await
+            .unwrap();
+        assert_eq!(b[0].hdr_histogram, vec![9]);
+        assert!(b[1].hdr_histogram.is_empty());
+        assert_eq!(b[1].failed_hdr_histogram, Some(vec![]));
+        assert_eq!(
+            body_coverage(&db, "RP").await.unwrap(),
+            BodyCoverage::Partial
+        );
+        assert_eq!(body_coverage(&db, "RN").await.unwrap(), BodyCoverage::None);
+        assert_eq!(body_coverage(&db, "RF").await.unwrap(), BodyCoverage::Full);
+        assert_eq!(body_coverage(&db, "RZ").await.unwrap(), BodyCoverage::None);
+    }
+
+    #[tokio::test]
+    async fn body_rows_insert_is_idempotent() {
+        let db = pool().await;
+        seed_run_row(&db, "RI").await;
+        for hdr in [vec![1], vec![2]] {
+            insert_batch_with_body(&db, &[hdr_mk("RI", 10)], &[body_mk("RI", 10, hdr, None)])
+                .await
+                .unwrap();
+        }
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_metrics_body")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn insert_batch_with_body_is_one_transaction() {
+        let db = pool().await;
+        seed_run_row(&db, "RT").await;
+        let r = insert_batch_with_body(
+            &db,
+            &[hdr_mk("RT", 10)],
+            &[body_mk("NO-SUCH-RUN", 10, vec![9], None)],
+        )
+        .await;
+        assert!(r.is_err());
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_metrics")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn migration_0032_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("m.db").display());
+        drop(store::connect(&url).await.unwrap());
+        let db = store::connect(&url).await.expect("second connect");
+        let n: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('run_metrics_body')")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!(n, 6);
     }
 }

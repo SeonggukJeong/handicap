@@ -1274,7 +1274,12 @@ pub async fn build_reports_for_run(
     sample: Option<crate::sample::Sample>,
 ) -> Result<(crate::report::ReportJson, Option<crate::report::ReportJson>), ApiError> {
     let row = runs::get(db, run_id).await?.ok_or(ApiError::NotFound)?;
-    let rows = crate::store::metrics::windows_with_hdr(db, run_id).await?;
+    let rows = crate::store::metrics::windows_with_hdr(
+        db,
+        run_id,
+        crate::latency_basis::LatencyBasis::of(&row.profile),
+    )
+    .await?;
     let loops = crate::store::metrics::loop_breakdown(db, run_id).await?;
     let branches = crate::store::metrics::if_breakdown(db, run_id).await?;
     let groups = crate::store::metrics::group_breakdown(db, run_id).await?;

@@ -49,6 +49,7 @@ const MIGRATION_SQL_0023: &str = include_str!("migrations/0023_run_loop_exit_met
 const MIGRATION_SQL_0024: &str = include_str!("migrations/0024_run_open_loop_seconds.sql");
 const MIGRATION_SQL_0027: &str = include_str!("migrations/0027_run_section_metrics.sql");
 const MIGRATION_SQL_0031: &str = include_str!("migrations/0031_jennifer.sql");
+const MIGRATION_SQL_0032: &str = include_str!("migrations/0032_run_metrics_body.sql");
 // Inline literal (no migrations/*.sql file) — single trivial statement; grep MIGRATION_SQL_0017 to find it.
 const MIGRATION_SQL_0017: &str = "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)";
 
@@ -103,6 +104,7 @@ pub async fn connect(db_url: &str) -> anyhow::Result<Db> {
     ensure_runs_status_rule(&pool).await?; // migration 0029 (Rust-guarded; see fn)
     ensure_runs_latency_rule(&pool).await?; // migration 0030 (Rust-guarded; see fn)
     sqlx::query(MIGRATION_SQL_0031).execute(&pool).await?; // migration 0031: jennifer
+    sqlx::query(MIGRATION_SQL_0032).execute(&pool).await?; // migration 0032: run_metrics_body
     Ok(pool)
 }
 

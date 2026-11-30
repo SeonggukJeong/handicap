@@ -240,6 +240,7 @@ pub async fn delete_cascade(db: &Db, id: &str) -> sqlx::Result<DeleteOutcome> {
     // 자식 → 부모 순서 (foreign_keys=ON이 순서 오류를 즉시 거부).
     // 메트릭 테이블 일부는 FK 없이 run_id만 가지므로 아래 목록을 전수 명시 삭제.
     for table in [
+        "run_metrics_body",
         "run_metrics",
         "run_loop_metrics",
         "run_if_metrics",
