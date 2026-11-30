@@ -71,6 +71,9 @@ pub struct ExecOutcome {
     pub step_id: String,
     pub status: u16,
     pub latency: Duration,
+    /// 보내기 시작부터 본문을 다 받은 직후(또는 실패한 시각)까지. 헤더까지(`latency`)와
+    /// 같은 시계 하나로 잰다. 보내기 실패면 `latency`와 같다.
+    pub total: Duration,
     /// Body-download time (headers-received → body-complete). `Some` only on the
     /// success path (`bytes().await` reached); `None` on transport failure. TTFB is
     /// `latency` (measured at `send().await`, before body). Phase-breakdown (B7-C).
@@ -290,13 +293,16 @@ pub async fn execute_step_with(
                 .filter_map(|v| v.to_str().ok().map(String::from))
                 .collect();
             let dl_start = Instant::now();
-            let body_bytes = match resp.bytes().await {
+            let body_result = resp.bytes().await;
+            let total = started.elapsed();
+            let body_bytes = match body_result {
                 Ok(b) => b,
                 Err(e) => {
                     return Ok(ExecOutcome {
                         step_id: step.id.clone(),
                         status,
                         latency,
+                        total,
                         download: None, // body read failed → no clean download sample
                         dns,
                         connect,
@@ -358,6 +364,7 @@ pub async fn execute_step_with(
                 step_id: step.id.clone(),
                 status,
                 latency,
+                total,
                 download,
                 dns,
                 connect,
@@ -376,6 +383,7 @@ pub async fn execute_step_with(
                 step_id: step.id.clone(),
                 status: 0,
                 latency,
+                total: latency,
                 download: None,
                 dns: None,
                 connect: None,
