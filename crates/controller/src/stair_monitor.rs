@@ -18,6 +18,7 @@ use crate::auto_stop::{
     EmergencyHit, EmergencyStats, EmergencyTracker, StopInfo, StopKind, saturation_stop,
 };
 use crate::grpc::coordinator::{CoordinatorState, plausible_second, plausible_start};
+use crate::latency_basis::LatencyBasis;
 use crate::sample::window_hist_per_window;
 use crate::stair::{
     BandKind, Bound, Judgement, SaturationStopMode, StairAccumulator, StairConfig, judge,
@@ -224,6 +225,8 @@ pub struct StairMonitor {
     stop_record: Option<StopInfo>,
     /// 직전에 만든 요약의 키.
     last_key: Option<LiveKey>,
+    /// 판정에 쓰는 응답 시간 분포의 기준.
+    basis: LatencyBasis,
     /// metric window HDR 해석 횟수.
     #[cfg(test)]
     decodes: usize,
@@ -281,9 +284,17 @@ impl StairMonitor {
             suspended_total: 0,
             stop_record: None,
             last_key: None,
+            basis: LatencyBasis::Header,
             #[cfg(test)]
             decodes: 0,
         }
+    }
+
+    /// 응답 시간 기준을 고른다(기본은 헤더까지).
+    #[must_use]
+    pub fn with_basis(mut self, basis: LatencyBasis) -> Self {
+        self.basis = basis;
+        self
     }
 
     /// coordinator가 `stopped_at_ms`를 채운 정지 기록을 보관한다(요약의 정지 줄·정지 뒤 칩).
@@ -689,8 +700,14 @@ impl StairMonitor {
             {
                 self.decodes += 1;
             }
-            let hist =
-                window_hist_per_window(&win.hdr_histogram, win.failed_hdr_histogram.as_deref());
+            let hist = match self.basis {
+                LatencyBasis::Header => {
+                    window_hist_per_window(&win.hdr_histogram, win.failed_hdr_histogram.as_deref())
+                }
+                LatencyBasis::Body => win.body_hdr_histogram.as_deref().and_then(|all| {
+                    window_hist_per_window(all, win.body_failed_hdr_histogram.as_deref())
+                }),
+            };
             if to_secs {
                 let sec = self.secs.entry(win.ts_second).or_default();
                 sec.count = sec.count.saturating_add(win.count);
@@ -2299,6 +2316,73 @@ mod tests {
             .emergency_now
             .unwrap();
         assert_eq!((e.bad_streak, e.held), (0, false));
+    }
+
+    /// 계단 0·1 구간 창을 헤더까지 10 ms·본문까지 800 ms로 채운 묶음(`body`가 false면 본문까지 칸 없음).
+    fn basis_span(body: bool) -> MonitorMsg {
+        let MonitorMsg::Batch(mut b) = span("w", T0MS, T0, end(1), |_| OK) else {
+            unreachable!()
+        };
+        for w in &mut b.windows {
+            w.hdr_histogram = hdr(10_000);
+            if body {
+                w.body_hdr_histogram = Some(hdr(800_000));
+            }
+        }
+        MonitorMsg::Batch(b)
+    }
+
+    fn cap500() -> StairConfig {
+        let mut c = cfg5(None);
+        c.p99_cap_ms = Some(500);
+        c
+    }
+
+    #[test]
+    fn body_basis_judges_on_body_distribution() {
+        let c = cap500();
+        let mut body = StairMonitor::new(&c, 1).with_basis(LatencyBasis::Body);
+        body.on_msg(basis_span(true), NOW2);
+        let nb = body.judged_numbers();
+        assert_eq!(nb.len(), 2);
+        assert!(nb[0].p99_us >= 790_000, "{}", nb[0].p99_us);
+        assert_ne!(judge(&nb, &c).states[0], crate::stair::StepState::Ok);
+
+        let mut header = StairMonitor::new(&c, 1);
+        header.on_msg(basis_span(true), NOW2);
+        let nh = header.judged_numbers();
+        assert!(nh[0].p99_us < 20_000, "{}", nh[0].p99_us);
+        assert_eq!(judge(&nh, &c).states[0], crate::stair::StepState::Ok);
+    }
+
+    #[test]
+    fn body_basis_without_body_column_has_no_sample() {
+        let c = cap500();
+        let mut m = StairMonitor::new(&c, 1).with_basis(LatencyBasis::Body);
+        m.on_msg(basis_span(false), NOW2);
+        let n = m.judged_numbers();
+        assert_eq!(n.len(), 2);
+        assert_eq!(n[0].p99_us, 0, "헤더까지 분포로 대신하지 않는다");
+    }
+
+    #[test]
+    fn body_basis_failed_column_splits_like_header() {
+        let c = cap500();
+        let mut m = StairMonitor::new(&c, 1).with_basis(LatencyBasis::Body);
+        let MonitorMsg::Batch(mut b) = basis_span(true) else {
+            unreachable!()
+        };
+        for w in &mut b.windows {
+            w.body_hdr_histogram = Some(hdr_of(&[800_000, 30_000_000]));
+            w.body_failed_hdr_histogram = Some(hdr(30_000_000));
+        }
+        m.on_msg(MonitorMsg::Batch(b), NOW2);
+        let n = m.judged_numbers();
+        assert!(
+            n[0].p99_us >= 790_000 && n[0].p99_us < 1_000_000,
+            "{}",
+            n[0].p99_us
+        );
     }
 
     #[test]

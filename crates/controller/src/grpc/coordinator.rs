@@ -1053,7 +1053,8 @@ impl CoordinatorState {
         let done = CancellationToken::new();
         let monitor = base.stair.as_ref().map(|c| {
             let (handle, rx) = MonitorHandle::new();
-            let mon = StairMonitor::new(c, expected);
+            let mon = StairMonitor::new(c, expected)
+                .with_basis(LatencyBasis::from_wire(base.profile.latency_basis));
             let (live_tx, live_rx) = watch::channel(mon.live());
             (handle, rx, mon, live_tx, live_rx)
         });
@@ -7646,6 +7647,55 @@ mod tests {
         })
         .await
         .expect("done 취소 뒤 감시 작업이 끝남");
+    }
+
+    /// 헤더까지 10 ms·본문까지 800 ms인 창으로 계단 0·1을 보낸 뒤 계단 0의 실행 중 판정.
+    async fn live_step0_with_basis(basis: u32) -> crate::stair_live::LiveStepState {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let mut cfg = stair_cfg(two_fails());
+        cfg.p99_cap_ms = Some(500);
+        let mut a = stair_assignment(cfg);
+        a.profile.latency_basis = basis;
+        coord
+            .enqueue(run_id.clone(), a, 1, 0, None, LONG, LONG)
+            .await;
+        let _r0 = register_with_share(&coord, &run_id, "w0").await;
+        let t0_s = crate::store::now_ms().div_euclid(1000) - 200;
+        let mut b = stair_batch(
+            &run_id,
+            "w0",
+            t0_s * 1000,
+            t0_s,
+            t0_s + STEP_S * 2 - 1,
+            |_| 0,
+        );
+        for w in &mut b.windows {
+            w.hdr_histogram = hdr_bytes(10_000);
+            w.body_hdr_histogram = Some(hdr_bytes(800_000));
+        }
+        ingest_and_forward(&coord, b).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let l = coord.live_of(&run_id).await.expect("요약");
+                if l.step_states[0] != crate::stair_live::LiveStepState::Pending
+                    && l.step_states[0] != crate::stair_live::LiveStepState::Measuring
+                {
+                    return l.step_states[0];
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("계단 0 판정")
+    }
+
+    #[tokio::test]
+    async fn stair_monitor_follows_profile_latency_basis() {
+        use crate::stair_live::LiveStepState;
+        assert_eq!(live_step0_with_basis(0).await, LiveStepState::Ok);
+        assert_ne!(live_step0_with_basis(1).await, LiveStepState::Ok);
     }
 
     #[tokio::test]
