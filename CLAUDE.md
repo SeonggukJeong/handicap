@@ -6,7 +6,7 @@
 
 > **작업 규칙 정본(cloud 세션 포함 — 자동메모리를 못 읽는 세션도 지켜야 할 것)** → **[`docs/dev/working-rules.md`](docs/dev/working-rules.md)**: cloud↔로컬 머지 절차·§B 번호(`grep -n '^### B'`로 마지막+1)·판단 비용 기록·공용 개념 범위 질문·보안 grep은 하한선·극단값/모든 진입 화면 라이브·소형 수정 경로·UI 접힘 선호·TUI 사용자 결정(칸 1–9 검증 등). 세션 시작 시 한 번 읽을 것.
 
-**상태: MVP 1단계(슬라이스 1–9) 완료 + post-MVP1 영역 A(프리셋·멀티워커 fan-out·Parallel·리포트 export/insights)·B(환경·SLO criteria·리포트 깊이)·C(에디터 test-run)·D(부하모델·페이싱: 타임아웃/think-time/open-loop/stages/VU 곡선) + Run 스케줄러 + 영역 U(UX, ADR-0035) + 운영 모니터 모드 ①a·①b(ADR-0053) + 후속 다수까지 구현·머지 완료. 최신 = jennifer-metrics B2(2026-11-29, `5189ab77`..`ad8b25b3`, §B107). 그 전 = B1·compare-export-fixes·verdict-stats ④b·report-memory·④a·③c·③b·③a(ADR-0065)·http-error ②a·②b·sample-switch·준비 스텝·steady-window·stall-saturation·scenario-nested-json·stage-live-reasons·stage-live-panel(계단 시험 c)·stage-auto-stop(b)·조건 반복(v0.15.0). 판단·연기 roadmap §B58–§B107). 완료 이력·구현 결과·함정 출처 → `docs/build-log.md`(단일 소스), 다음 작업 → `docs/roadmap-status.md`(현황판), 후보·연기 상세 → `docs/roadmap.md`, 결정 → [알아둘 결정들](#알아둘-결정들)·`docs/adr/`, 설계 → `docs/superpowers/specs/`(MVP1 = `2026-05-27-handicap-mvp1-design.md`), 계획 → `docs/superpowers/plans/`.**
+**상태: MVP 1단계(슬라이스 1–9) 완료 + post-MVP1 영역 A(프리셋·멀티워커 fan-out·Parallel·리포트 export/insights)·B(환경·SLO criteria·리포트 깊이)·C(에디터 test-run)·D(부하모델·페이싱: 타임아웃/think-time/open-loop/stages/VU 곡선) + Run 스케줄러 + 영역 U(UX, ADR-0035) + 운영 모니터 모드 ①a·①b(ADR-0053) + 후속 다수까지 구현·머지 완료. 최신 = measurement-truth(2026-11-30, `ea875497`..`3016c71c`, §B108). 그 전 = jennifer B2·B1·compare-export-fixes·verdict-stats ④b·report-memory·④a·③c·③b·③a(ADR-0065)·http-error ②a·②b·sample-switch·준비 스텝·steady-window·stall-saturation·scenario-nested-json·stage-live-reasons·stage-live-panel(계단 시험 c)·조건 반복(v0.15.0). 판단·연기 roadmap §B58–§B108). 완료 이력·구현 결과·함정 출처 → `docs/build-log.md`(단일 소스), 다음 작업 → `docs/roadmap-status.md`(현황판), 후보·연기 상세 → `docs/roadmap.md`, 결정 → [알아둘 결정들](#알아둘-결정들)·`docs/adr/`, 설계 → `docs/superpowers/specs/`(MVP1 = `2026-05-27-handicap-mvp1-design.md`), 계획 → `docs/superpowers/plans/`.**
 
 ## 한 줄 아키텍처
 
@@ -68,6 +68,7 @@ crates/
   worker/        Rust 바이너리, 컨트롤러 지시로 시나리오 실행
   worker-core/   Rust 라이브러리, 재연결/backoff/시그널 (단위 테스트용) — 함정: crates/worker-core/CLAUDE.md
   tui/           Rust 바이너리 `handicap-tui`, 터미널 운영 모니터 (컨트롤러 in-process, ADR-0055)
+  verify/        Rust 바이너리 `handicap-verify`, 측정 검증(정답 서버 대조) — 함정: crates/verify/CLAUDE.md
   proto/         gRPC 정의 (controller↔worker)
 ui/              TypeScript/React 웹앱 (Vite + Monaco + dnd-kit; 에디터=FlowOutline 아웃라인, ADR-0044) — 함정: ui/CLAUDE.md
 deploy/
@@ -93,6 +94,7 @@ docs/
 | `ui/CLAUDE.md` | pnpm build 게이트·Zod default 누출, FlowOutline 아웃라인·dnd-kit 드래그(구 React Flow 제거 ADR-0044)·Monaco/Zustand, yaml Document API 양방향 sync·dirty-flag, React Query·multipart client, jsdom·blob 다운로드, 폼 UX·resolveForDisplay, CSP 오프라인; 하위 6개 문서 목록은 ui/CLAUDE.md 머리 |
 | `deploy/CLAUDE.md` | Helm fullname/PVC/snapshot, Dockerfile no-CMD·Node OOM, port-forward 함정 4종, K8s 테스트 격리 |
 | `desktop/CLAUDE.md` | Tauri v2 셸: 자체 빈 `[workspace]`(cargo 중첩 패키지), `externalBin`이 `cargo build`도 바이너리 요구, `NO_COLOR` 파이프 무력→`parse_rest_port` ANSI strip, `.dmg` GUI 세션 필요·`.app` headless, desktop 테스트 게이트 밖, lib명 `desktop_lib`·창 label "main"=capability |
+| `crates/verify/CLAUDE.md` | `handicap-*`·`hyper`·`hdrhistogram` 의존 금지, 허용 폭은 실측으로만(덮지 말고 멈춰 보고), 값의 출처를 항목에 싣기, 띄운 컨트롤러의 `RUST_LOG`·로그 줄은 묶기 전, 보고서에 식별 값 금지 |
 | `crates/tui/CLAUDE.md` | 좁은 화면 통째 축약, SIGHUP tty 막힘·감시견, 테스트 신호 처리기 격리, tmux 라이브 검증, 와이어 거울 `deny_unknown_fields`, 편집 키 계약(적용 뒤 버퍼)·값 Debug 가림·YAML 글자 교체 가드 |
 
 ## 로컬 dev 실행 함정 (크로스커팅)

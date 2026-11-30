@@ -1684,3 +1684,23 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 - **무엇**: v0.18.0 스모크 테스트에서 실제 Jennifer가 연결 확인에 401을 냈다. handicap은 `Authorization` 헤더에 토큰 글자만 실었는데(spec의 「사용자 설명」 가정) 실제로는 `Bearer <토큰>`이어야 했다. `jennifer/client.rs`가 늘 `Bearer `를 붙이고, 같이 붙여 넣은 맨 앞 「Bearer 」(대소문자 무관)와 앞뒤 공백은 떼어 한 번만 붙는다. 「Bearer」만 적은 토큰은 거부. 화면 안내에 「Bearer 없이 토큰만」. 가짜 서버(`scripts/fake-jennifer.py`)도 `Bearer <토큰>`을 기대한다. DB·와이어·엔진 무접촉 — 이미 저장한 토큰은 그대로 두고 보낼 때만 바뀐다.
 - **확인**: 단위 테스트(`authorization_value_adds_bearer_once`·`token_rules`) + wiremock 통합 테스트 3파일의 헤더 기대값. 되돌려 확인 — 접두어를 빼면 `put_same_url_without_token_keeps_token`이 실패. 실제 Jennifer 확인은 사용자 몫(다음 릴리즈).
 - **교훈**: 가짜 서버와 클라이언트를 같은 가정으로 만들면 인증 방식 같은 바깥 사실은 테스트가 못 잡는다 — 바깥 API의 가정은 spec에 「확인 안 함」으로 표시하고 첫 실사용에서 curl로 먼저 본다.
+
+## measurement-truth — 측정값 신뢰 ① 정답 서버 대조, 검증 도구 `handicap-verify` (2026-11-30, `ea875497`..`3016c71c`, spec `docs/superpowers/specs/2026-11-30-measurement-truth-design.md`, plan `docs/superpowers/plans/2026-11-30-measurement-truth.md`, 목업 `docs/superpowers/mockups/2026-11-30-measurement-truth-report.html`)
+
+- **무엇**: 새 크레이트 `crates/verify`(실행 파일 `handicap-verify`). 손으로 쓴 HTTP/1.1 정답 서버(`127.0.0.1`에만 붙음)가 요청마다 읽은 시각·응답 헤더를 내보내기 직전 시각·마지막 본문 조각 시각·상태·끝난 모양을 직접 기록하고, Handicap은 같은 시험을 평소처럼 run으로 돌린다. 도구가 리포트의 요청 수·상태 코드·오류 수·응답 시간(최소·평균·백분위)·본문 구간·처리량을 그 기록에서 계산한 값과 항목별로 맞대어 `report.html`·`raw.json`(·`--dump-requests`면 요청별 CSV)을 쓴다. 이 크레이트는 `handicap-*`·`hyper`·`hdrhistogram`에 기대지 않는다(테스트와 `just verify-measurement-deps`가 지킨다). 엔진·워커·proto·DB·UI는 건드리지 않았다 — 컨트롤러는 dev-dependency 한 줄과 테스트 하나.
+- **시험**: 전체 판 8개(고정 지연 · 섞인 지연 · 오류 응답 혼합 · 큰 본문 지연 전송 · 도착률 · 1ms 미만 응답 · 타임아웃 · 요청마다 새 연결), 짧은 판 3개(고정·오류·타임아웃, VU 5·3초). 판정: 건수 항목은 차이 0, 응답 시간은 아래쪽 −(정답 × 0.1% + 1µs)·위쪽은 시험×통계마다 실측으로 정한 여유. 최대값과 새 연결이 섞일 수 있는 백분위의 위쪽은 판정하지 않는다(정답 서버가 연결 맺는 시간을 볼 수 없다).
+- **쓰는 길**: `just verify-measurement`(릴리즈 빌드 + 전체 판) · 붙기 방식 `handicap-verify --controller http://127.0.0.1:<포트>`(루프백이 아닌 주소·풀 모드는 플래그 없이는 거부) · 커밋 게이트의 짧은 판 `crates/controller/tests/measurement_truth_test.rs`(되돌려 확인 셋: 정답 건수 +1 · 정답 응답 시간 ×10 · 리포트 p50 ×10이 각각 「불일치」) · `release.yml`의 선택 job `windows-verify`. 종료 코드 0(모두 일치)·1(불일치나 실행 실패)·2(대상에 붙지 못함)·130(중단).
+- **허용 폭 실측**(macOS 27.2.1, Apple M4 Pro): 전체 판 5번·짧은 판 10번·확인 3번, 18번 모두 건수 항목 일치. Handicap 응답 시간은 늘 정답보다 컸다(고정 지연 p50 +0.64–0.88ms, p99 +1.9–3.0ms, 1ms 미만 시험 p50 +0.23–0.25ms). 표와 만든 명령은 `docs/dev/measurement-verification.md`, 다시 만드는 스크립트 `scripts/measurement-tolerances.py`.
+- **파이프라인**: task 7개(구현 Sonnet, task별 리뷰) → 최종 `handicap-reviewer` NEEDS-FIXES(Important 3 — 값의 출처와 칸이 어긋난 행 · 통계가 빠진 리포트가 「일치」 · 「확인된 것」 문장이 결과와 무관) → 수정 6커밋 → 재검토가 새 Important 1(`RUST_LOG`) → 수정 1커밋 → READY-TO-MERGE. `security-reviewer`: finish-slice §0 grep은 매치 없음(N/A)이었지만 붙기 방식이 남의 Handicap에 run을 만들고 정답 서버가 소켓을 열므로 판단으로 돌렸다 — APPROVE-WITH-FIXES(붙기 방식이 다른 PC 부하기로 부하를 보낼 수 있음 · 응답 크기 상한 없음 · 리다이렉트 따라감) → 수정 → APPROVE.
+- **라이브**(최종 코드 `3016c71c`):
+  - 전체 판 `just verify-measurement`: 「138 / 138 항목 일치, 실행 실패 0건」, 종료 코드 0. 예: 고정 지연 요청 수 26,203 = 26,203, p50 21.756ms ↔ 22.543ms; 1ms 미만 시험 10,000 = 10,000; 타임아웃 2,864 = 2,864. 보고서·`raw.json`에 `127.0.0.1` 0건.
+  - 붙기 방식: 이 워크트리 컨트롤러(`--rest 127.0.0.1:8099`)에 짧은 판 — 61 / 61 일치. 보고서의 run id를 화면에서 열어 대조: 총 요청 640·에러 0·평균 23ms·p50 22ms ↔ `raw.json` 640·0·22,951µs·22,863µs. `--controller http://192.0.2.1:1`은 연결 전에 거부(종료 코드 2, 결과 폴더 없음).
+  - `RUST_LOG=warn`에서 띄우기 방식: 고치기 전 「컨트롤러가 뜨지 않음」(종료 코드 2) 재현 → 고친 뒤 61 / 61, 남은 프로세스 없음.
+  - 보고서 모양: 실제 그리기 경로에 불일치 7건·실행 실패 1건·긴 조건 글·큰 수를 넣은 결과를 인쇄 폭 718px에서 — 넘친 칸 0, 문서 가로 넘침 0. 「허용 폭 0으로 준 실제 실행」은 하지 않았다(§B108 (1)).
+  - **US**: US1(보고서 한 장) PROVEN · US3(짧은 판이 게이트에서 돌고 틀리면 실패) PROVEN(되돌려 확인 셋) · US4(측정 정의·허용 폭 근거·보증하지 않는 것) PROVEN(보고서 글) · US2(회사 PC에서 다시 확인)는 **이 맥에서만** — Windows 실행·릴리즈 job은 못 봄(§B108 (1)).
+- **함정**
+  - **「INFO 로그 줄이 보이면 떴다」는 부른 쪽 환경에 기댄다**: 자식 프로세스가 `RUST_LOG`를 물려받아 `warn`이면 줄이 없다. 로그 줄에 기대는 확인은 자식의 로그 수준을 직접 정해야 한다. 컨트롤러는 `REST listening`을 묶기 **전에** 찍는다 — 줄만으로는 묶기에 성공했다는 증거가 아니다.
+  - **건수 검사를 더 엄격하게 넣다가 명시적 불일치 규칙을 빠뜨렸다**: 표본 수 행이 맞으면 통계가 통째로 없어도 「일치」. 「판정한 항목이 모두 일치」와 「판정할 것을 다 판정했다」는 다른 조건이다.
+  - **값을 넣은 칸이 값의 출처를 말한다**: 기대값 0을 「정답 서버」 칸에, 정답 서버가 센 수를 「Handicap」 칸에 넣은 행이 있었다. 남에게 건네는 보고서에서는 항목마다 출처를 데이터로 싣고 그 칸에서 그린다(라벨 글자 맞추기로 찾지 않는다).
+  - **릴리즈 누락 경고의 무늬가 새 에셋에도 맞았다**: `windows-x86_64.zip`은 TUI zip과 verify zip 둘 다에 맞아, 하나가 빠져도 경고가 안 난다. 에셋을 더할 때 옛 무늬를 함께 본다.
+  - 격리 세션에서 복합 git 명령이 거부되면 뒤의 명령(리뷰 꾸러미 만들기·파일 복사)이 말없이 안 돈다 — 한 번은 옛 화면을 재고 리뷰어에게 메시지까지 보냈다. 거부 뒤에는 산출물의 시각·커밋 범위를 확인한다.
