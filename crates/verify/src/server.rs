@@ -25,6 +25,7 @@ pub struct Behavior {
 /// 인자 = 그 시험의 순번(0부터).
 pub type BehaviorFn = Arc<dyn Fn(u64) -> Behavior + Send + Sync>;
 
+#[derive(Debug)]
 pub struct Settled {
     pub log: CaseLog,
     /// 기록이 아직 들어오지 않은 진행 중 요청 수. 0이면 완전한 기록.
@@ -108,7 +109,7 @@ impl TruthServer {
             .insert(case_id.to_string(), case);
     }
 
-    /// 순번을 받았지만 아직 기록이 들어가지 않은 요청 수.
+    /// 끝까지 읽었지만 아직 기록이 들어가지 않은 요청 수.
     pub fn in_flight(&self, case_id: &str) -> u64 {
         self.shared
             .cases

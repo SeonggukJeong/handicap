@@ -1445,6 +1445,7 @@ dependencies = [
  "futures",
  "handicap-engine",
  "handicap-proto",
+ "handicap-verify",
  "handicap-worker",
  "hdrhistogram",
  "k8s-openapi",

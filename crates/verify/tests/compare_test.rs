@@ -537,10 +537,23 @@ fn missing_sample_selected_is_exec_failure() {
             Some(v) => r["sample"]["selected"] = v,
         }
         match compare_case(&spec("fixed"), &log, &one(r), &tol()) {
-            CaseOutcome::ExecFailed(m) => assert_eq!(m, "리포트에 응답 시간 표본 표시가 없음"),
+            CaseOutcome::ExecFailed(m) => {
+                assert_eq!(m, "리포트의 응답 시간 표본 표시가 없거나 알 수 없음")
+            }
             CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
         }
     }
+}
+
+#[test]
+fn window_without_n_is_mismatch_not_zero() {
+    let log = log_of(100, 20_000, 200);
+    let mut r = report(100, 0, json!({ "200": 100 }), Some(stats_all(20_000)));
+    r["windows"][0].as_object_mut().unwrap().remove("n");
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "응답 시간 표본 수");
+    assert_eq!(c.verdict, Verdict::Mismatch);
+    assert!(c.measured.is_nan());
 }
 
 #[test]

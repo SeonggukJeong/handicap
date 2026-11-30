@@ -195,7 +195,7 @@ fn latency_items(
                 .and_then(Value::as_str)
             {
                 Some(s @ ("passed" | "failed" | "all")) => s,
-                _ => return Err("리포트에 응답 시간 표본 표시가 없음".to_string()),
+                _ => return Err("리포트의 응답 시간 표본 표시가 없거나 알 수 없음".to_string()),
             }
         } else {
             name
@@ -210,7 +210,11 @@ fn latency_items(
             .and_then(Value::as_array)
             .map_or(f64::NAN, |w| {
                 w.iter()
-                    .map(|x| x.get("n").and_then(Value::as_u64).unwrap_or(0) as f64)
+                    .map(|x| {
+                        x.get("n")
+                            .and_then(Value::as_u64)
+                            .map_or(f64::NAN, |n| n as f64)
+                    })
                     .sum::<f64>()
             });
         out.push(count_item(

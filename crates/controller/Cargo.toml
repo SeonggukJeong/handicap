@@ -71,3 +71,4 @@ tempfile = "3"
 # `test-util` enables `#[tokio::test(start_paused = true)]` — NOT in `full`.
 tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true
+handicap-verify = { path = "../verify" }
