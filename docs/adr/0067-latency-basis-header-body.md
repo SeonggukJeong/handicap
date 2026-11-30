@@ -16,7 +16,7 @@
 3. **새 run의 기본은 본문까지다(D1).** 서버가 빠진 칸을 채우지 않고, 설정 화면의 「새 run의 기본 응답 시간 기준」과 실행 창이 값을 적어 보낸다(화면은 조각 A2).
 4. **본문까지 분포는 새 표 `run_metrics_body`에 저장한다**(마이그레이션 0032). 열쇠는 `run_metrics`와 같고 `run_metrics`의 열·뜻은 바뀌지 않는다. 본문까지 칸이 없는 창(옛 부하기)은 행을 만들지 않는다. 시나리오 삭제의 표 목록에 더한다(ADR-0045).
 5. **기준 고르기는 분포를 읽는 두 자리뿐이다.** 저장된 창을 읽는 `store::metrics::windows_with_hdr(db, run_id, basis)`와 계단 감시가 와이어 창을 푸는 `StairMonitor::with_basis`. 그 아래의 계산(요약·스텝 표·그래프·분포·판정·계단·유지 구간·표본 고르기)은 고치지 않는다. 리포트 JSON의 `latency_basis` 블록(`selected` + 스텝별 두 기준 통계)은 `latency_basis::basis_step_stats`가 읽으면서 스텝별로 합쳐 낸다 — 옛 run은 키가 없고 바이트가 같다.
-6. **옛 부하기는 부하 전에 막고, 받는 자리에서 한 번 더 막는다.** 와이어 `Register.records_body`가 거짓인 부하기가 기준이 `body`인 run에 배정되면 run을 실패로 끝낸다(`message`에 부하기 이름과 해소법). 막는 자리는 셋이다: 부하기 등록 때 `reject_old_worker`(run마다 띄우는 모드), 풀 모드 예약 때 `pool_workers_without_body`(`pool_old_worker_violation`이 부른다), 창 묶음을 받는 `ingest_metrics`(본문까지 칸 없는 창이 있으면 저장·계단 감시 전달 없이 같은 글로 실패시킴). 그래서 `body` run에 저장된 창 행은 모두 본문까지 분포를 가진다. 기준이 `header`인 run은 옛 부하기도 그대로 돈다.
+6. **옛 부하기는 부하 전에 막고, 받는 자리에서 한 번 더 막는다.** 와이어 `Register.records_body`가 거짓인 부하기가 기준이 `body`인 run에 배정되면 run을 실패로 끝낸다(`message`에 부하기 이름과 해소법). 막는 자리는 셋이다: 부하기 등록 때 `reject_old_worker`(run마다 띄우는 모드), 풀 모드 예약 때 `pool_workers_without_body`(`pool_old_worker_violation`이 부른다), 창 묶음을 받는 `ingest_metrics`(본문까지 칸 없는 창이 있으면 저장·계단 감시 전달 없이 버리고, 보낸 부하기가 그 run에 등록한 부하기면 같은 글로 실패시킴 — 묶음은 그 스트림이 Register한 이름을 단 것만 받는다). 그래서 `body` run에 저장된 창 행은 모두 본문까지 분포를 가진다. 기준이 `header`인 run은 옛 부하기도 그대로 돈다.
 7. **범위는 부하 run만이다(D2).** 에디터 test-run과 운영 모니터(GUI·TUI)는 헤더까지 그대로이고 roadmap에 연기로 남긴다. 끝난 run의 기준을 바꿔 다시 보기는 만들지 않는다(D4) — 자료는 이번부터 남는다.
 
 ## 대안 (기각)
@@ -32,7 +32,7 @@
 - **부하기 성능**: `/perf-ab master`로 요청당 워커 CPU를 기준 `277659b0e6b7`(master) 대비 작업 `04ba9d87913a`로 쟀다(macOS 12코어, VU 50 · 20초 · 워밍업 1 · 측정 6회, run 설정에 `latency_basis`를 주지 않아 판정 기준은 헤더까지이고 작업 쪽 워커는 두 값을 모두 기록한다). 판정은 둘 다 「변화 없음」(두 범위가 겹침)이다.
   - (가) 본문 2바이트: 기준 26.54 µs/요청(최소 26.32, 최대 26.71, 흔들림 1.5%), 작업 26.05 µs(최소 25.66, 최대 26.65, 흔들림 3.8%), 요청당 CPU -1.8%, 초당 요청 수 +1.1%.
   - (나) 본문 262,144바이트(`--responder-args "--body-bytes 262144"`): 기준 56.26 µs(최소 56.08, 최대 56.61, 흔들림 0.9%), 작업 56.28 µs(최소 56.10, 최대 56.38, 흔들림 0.5%), 요청당 CPU +0.0%, 초당 요청 수 -0.3%. 스크립트가 「machine is busy」 경고를 냈다((가)를 끝낸 직후에 이어 돌려 실행 전 1분 load 평균이 5.49였다).
-- 새 칸 둘(`MetricWindow` 본문까지 분포 둘, `Profile` 기준, `Register.records_body`)은 선택 칸이라 옛 부하기 + 새 컨트롤러는 헤더까지 run이 그대로 돌고, 새 부하기 + 옛 컨트롤러는 새 칸이 무시된다.
+- 새 proto 칸 넷(`MetricWindow.body_hdr_histogram` 8·`body_failed_hdr_histogram` 9, `Profile.latency_basis` 16, `Register.records_body` 7)은 선택 칸이라 옛 부하기 + 새 컨트롤러는 헤더까지 run이 그대로 돌고, 새 부하기 + 옛 컨트롤러는 새 칸이 무시된다.
 - 옛 컨트롤러(v0.18.0)는 run 설정의 `latency_basis`를 무시하고 헤더까지로 돌며 리포트에 블록이 없다(`git grep -n deny_unknown_fields v0.18.0 -- crates/controller/src crates/engine/src`에 run 설정 형이 없다).
-- 옛 부하기가 하나라도 섞인 풀에서는 본문까지 run이 막힌다. 그 부하기를 올리거나 run을 헤더까지로 실행해야 한다.
+- 풀 모드에서 본문까지 run은 그 run에 예약된 부하기 가운데 옛 부하기가 하나라도 있으면 막힌다(`pool_old_worker_violation` → `pool_workers_without_body`가 예약된 부하기만 본다 — 예약되지 않은 옛 부하기는 풀에 있어도 막지 않는다). 그 부하기를 올리거나 run을 헤더까지로 실행해야 한다.
 - 새로 옮겨지는 값은 시간과 기준 이름뿐이다 — 요청·응답 내용은 새 자리로 가지 않는다(R27).
