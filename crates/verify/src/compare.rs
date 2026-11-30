@@ -266,7 +266,7 @@ fn latency_items(
                 lower: None,
                 upper: None,
                 verdict: Verdict::Mismatch,
-                note: Some("리포트에 응답 시간 통계가 없음".to_string()),
+                note: Some("리포트에 응답 시간 통계가 없음(정답 서버 칸은 p50)".to_string()),
                 reference: Reference::TruthServer,
                 measured_by: Source::Handicap,
             });
@@ -346,6 +346,8 @@ fn download_items(log: &CaseLog, report: &Value, tol: &Tolerances) -> (Item, Vec
     (count, out)
 }
 
+pub const UNREACHABLE_REASON: &str = "부하기가 정답 서버에 닿지 않음";
+
 /// 항목 순서: 건수(요청 수, 상태 코드별, 오류 수, 본문 도중 끊김, 상태 코드 합계, 초별 합계,
 /// 보내지 못한 도착, 본문 구간 요청 수), 응답 시간(표본 순서대로 표본 수, 이어서 통계가 양쪽에
 /// 있으면 최소·평균·p50·p90·p95·p99·최대, 정답 쪽에만 있으면 「응답 시간 통계」 불일치 한 줄),
@@ -360,7 +362,7 @@ pub fn compare_case(
         return CaseOutcome::ExecFailed("정답 서버 기록 상한 초과".to_string());
     }
     if log.records.is_empty() {
-        return CaseOutcome::ExecFailed("부하기가 정답 서버에 닿지 않음".to_string());
+        return CaseOutcome::ExecFailed(UNREACHABLE_REASON.to_string());
     }
     if log
         .records

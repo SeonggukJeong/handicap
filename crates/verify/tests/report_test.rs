@@ -207,7 +207,7 @@ fn confirmed_sentence_short_suite_all_match() {
     let html = render_html(&r);
     assert_eq!(
         first_limit(&html),
-        "이 결과로 확인된 것(짧은 판): 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)의 차이가 모든 칸에서 아래쪽 한계 이상이다. 위쪽 한계를 둔 칸은 「고정 지연」과 「오류 응답 혼합」의 p50뿐이며(새 연결 요청이 몰린 칸은 제외), 위쪽을 판정한 칸은 모두 허용 폭 이내이다. 응답 시간을 허용 폭 이내로 잰다는 판단의 근거는 전체 판의 결과이다."
+        "이 결과로 확인된 것(짧은 판): 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)의 차이가 모든 칸에서 아래쪽 한계 이상이다. 위쪽 한계를 둔 칸은 「고정 지연」과 「오류 응답 혼합」의 p50뿐이며(새 연결 요청이 몰린 칸은 제외), 위쪽을 판정한 칸은 모두 허용 폭 이내이다. 응답 시간 허용 폭의 근거는 저장소의 docs/dev/measurement-verification.md에 있는 전체 판 실측이다."
     );
     assert!(!html.contains(FULL_CONFIRMED));
 }
@@ -581,6 +581,7 @@ fn identity_rows_tag_the_truth_cell() {
     assert!(!row(&html, "요청 수").contains("Handicap 요청 수"));
     assert!(html.contains("Handicap이 낸 값끼리"));
     assert!(html.contains("<dt>기대값과 맞대는 행</dt>"));
+    assert!(html.contains("「차이」 칸은 정답 서버가 센 수에서 기대값 0을 뺀 값이다"));
 }
 
 fn arrival_rec(base: Instant, i: u64, ending: Ending) -> Record {
@@ -890,7 +891,7 @@ fn write_extreme_sample() {
                 None,
                 None,
                 Verdict::Mismatch,
-                Some("리포트에 응답 시간 통계가 없음"),
+                Some("리포트에 응답 시간 통계가 없음(정답 서버 칸은 p50)"),
             ),
             item(
                 "모든 요청 평균",

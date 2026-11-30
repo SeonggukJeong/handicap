@@ -5,7 +5,7 @@ use clap::{Parser, ValueEnum};
 use handicap_verify::cases::{Suite, suite};
 use handicap_verify::compare::{CaseOutcome, Verdict};
 use handicap_verify::driver::{
-    AttachOptions, SuiteResult, Target, check_controller_url, run_suite,
+    AttachOptions, SlotState, SuiteResult, Target, check_controller_url, run_suite,
 };
 use handicap_verify::report::{raw_json, render_html, requests_csv};
 
@@ -125,10 +125,15 @@ async fn main() -> ExitCode {
         _ = tokio::signal::ctrl_c() => None,
     };
     let Some(result) = finished else {
+        let slot = target.in_flight();
+        let may_exist = slot.unaccounted() || slot.state() == SlotState::Creating;
         if let Some(stopped) = target.stop_in_flight().await
             && !stopped
         {
             eprintln!("진행 중인 run을 멈추지 못함(대상에서 확인 필요)");
+        }
+        if may_exist && target.attached {
+            eprintln!("run이 만들어졌을 수 있음 — 대상에서 직접 확인");
         }
         // 띄우기 방식은 여기서 컨트롤러를 끝내고 임시 폴더를 지운다.
         drop(target);

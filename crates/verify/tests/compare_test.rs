@@ -518,7 +518,10 @@ fn stats_absent_but_truth_has_samples_is_mismatch() {
         assert_eq!(s.truth, 20_000.0);
         assert!(s.measured.is_nan());
         assert_eq!(s.verdict, Verdict::Mismatch);
-        assert_eq!(s.note.as_deref(), Some("리포트에 응답 시간 통계가 없음"));
+        assert_eq!(
+            s.note.as_deref(),
+            Some("리포트에 응답 시간 통계가 없음(정답 서버 칸은 p50)")
+        );
         assert!(v.iter().all(|i| i.label != "최소"));
     }
 }

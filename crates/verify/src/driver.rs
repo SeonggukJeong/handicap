@@ -7,7 +7,7 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use crate::cases::{CaseSpec, Suite, scenario_yaml, suite};
-use crate::compare::{CaseOutcome, compare_case};
+use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_case};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::Tolerances;
@@ -22,18 +22,56 @@ const RUN_EXTRA_SECS: u64 = 120;
 const POLL_FAILURES_MAX: u32 = 3;
 const STOP_BOUND: Duration = Duration::from_secs(30);
 const SPAWN_ATTEMPTS: u32 = 3;
+const BIND_SETTLE: Duration = Duration::from_millis(300);
 
-/// 지금 돌고 있는 run의 id. 시험이 run을 만든 뒤부터 그 시험이 끝날 때까지 채워진다.
+/// 진행 중인 run의 상태.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub enum SlotState {
+    #[default]
+    Idle,
+    /// run 생성 요청을 보냈고 응답을 아직 받지 못함.
+    Creating,
+    Running {
+        base: String,
+        id: String,
+    },
+}
+
+#[derive(Default, Debug)]
+struct SlotInner {
+    state: SlotState,
+    unaccounted: bool,
+}
+
+/// 지금 돌고 있는 run의 자리. 시험이 run 생성 요청을 보내기 직전부터 그 시험이 끝날 때까지 채워지고,
+/// 멈추지 못했거나 id가 올바르지 않았던 앞 시험의 run은 따로 기억한다.
 #[derive(Clone, Default, Debug)]
-pub struct RunSlot(Arc<Mutex<Option<String>>>);
+pub struct RunSlot(Arc<Mutex<SlotInner>>);
 
 impl RunSlot {
-    pub fn get(&self) -> Option<String> {
-        self.0.lock().unwrap().clone()
+    pub fn state(&self) -> SlotState {
+        self.0.lock().unwrap().state.clone()
     }
 
-    fn set(&self, id: Option<String>) {
-        *self.0.lock().unwrap() = id;
+    /// 돌고 있는 run의 id(`Running`일 때만).
+    pub fn get(&self) -> Option<String> {
+        match self.state() {
+            SlotState::Running { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// 이 묶음의 앞 시험에서 멈추지 못했거나 id가 올바르지 않았던 run이 있는가.
+    pub fn unaccounted(&self) -> bool {
+        self.0.lock().unwrap().unaccounted
+    }
+
+    fn set(&self, state: SlotState) {
+        self.0.lock().unwrap().state = state;
+    }
+
+    fn remember_unaccounted(&self) {
+        self.0.lock().unwrap().unaccounted = true;
     }
 }
 
@@ -69,6 +107,22 @@ const TOO_LARGE: &str = "응답이 너무 큼";
 const ECHO_MAX: usize = 2_048;
 const BAD_ID: &str = "대상이 돌려준 id가 올바르지 않음";
 const BAD_VERSION: &str = "버전 글자를 읽지 못함";
+
+/// 띄운 컨트롤러의 `RUST_LOG`. 호출한 쪽의 값이 INFO를 가려도 `REST listening` 줄이 찍히게 한다.
+pub fn controller_rust_log(caller: Option<&str>) -> String {
+    match caller {
+        Some(v) if !v.is_empty() => format!("{v},controller=info"),
+        _ => "info".to_string(),
+    }
+}
+
+/// run이 `completed`가 아니게 끝났을 때 표준 오류에 적는 줄. 대상이 준 `message`는 `echo_text`를 거친다.
+pub fn run_end_line(case_id: &str, status: &str, message: &str) -> String {
+    format!(
+        "[{case_id}] run이 {status}로 끝남: {}",
+        echo_text(message.as_bytes())
+    )
+}
 
 /// 응답 본문을 조각으로 읽되 `MAX_BODY`를 넘으면 멈춘다.
 async fn read_body(mut resp: reqwest::Response) -> Result<Vec<u8>, String> {
@@ -353,6 +407,7 @@ impl Target {
             let started = match target.start_once(controller, worker, &dir).await {
                 Ok(()) => {
                     target.version = read_version(&target.base).await?;
+                    tokio::time::sleep(BIND_SETTLE).await;
                     if child_alive(&mut target.child) {
                         Ok(())
                     } else {
@@ -400,6 +455,10 @@ impl Target {
             .arg("--worker-bin")
             .arg(worker)
             .args(["--worker-mode", "subprocess"])
+            .env(
+                "RUST_LOG",
+                controller_rust_log(std::env::var("RUST_LOG").ok().as_deref()),
+            )
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -411,9 +470,8 @@ impl Target {
         let c = client_with_timeout(Duration::from_secs(1));
         let deadline = Instant::now() + HEALTH_LIMIT;
         loop {
-            // 우리가 띄운 컨트롤러가 살아 있고, 그 로그에 우리가 준 주소의 `REST listening` 줄이
-            // 있어야 받는다. 그 줄은 REST를 묶기 직전에 찍히고, 묶지 못하면 컨트롤러가 끝나므로
-            // `spawn`이 버전을 읽은 뒤 한 번 더 살아 있는지 본다.
+            // 컨트롤러는 REST를 묶기 전에 `REST listening` 줄을 찍으므로 그 줄만으로는
+            // 묶기가 성공했다는 증거가 아니다.
             if let Ok(r) = c.get(format!("{}/api/health", self.base)).send().await
                 && r.status().is_success()
                 && child_alive(&mut self.child)
@@ -476,6 +534,7 @@ impl Target {
             return None;
         }
         let id = self.in_flight.get()?;
+        eprintln!("run을 멈추는 중(최대 60초)");
         Some(stop_run(&self.base, &id, STOP_BOUND).await)
     }
 }
@@ -526,6 +585,7 @@ pub async fn stop_run(base: &str, id: &str, bound: Duration) -> bool {
 }
 
 pub const HALTED_REASON: &str = "앞 시험의 run을 멈추지 못해 돌리지 않음";
+pub const NOT_REACHED_REASON: &str = "앞 시험에서 부하기가 정답 서버에 닿지 않아 돌리지 않음";
 
 pub struct Bounds {
     /// None이면 시험 길이에 `RUN_EXTRA_SECS`를 더한 값.
@@ -610,6 +670,7 @@ async fn execute(
     if !valid_id(scenario_id) {
         return Err(fail(None, BAD_ID.to_string()));
     }
+    target.in_flight.set(SlotState::Creating);
     let run = post_json(
         c,
         &format!("{}/api/runs", target.base),
@@ -631,7 +692,10 @@ async fn execute(
         });
     }
 
-    target.in_flight.set(Some(run_id.clone()));
+    target.in_flight.set(SlotState::Running {
+        base: target.base.clone(),
+        id: run_id.clone(),
+    });
 
     let limit = bounds
         .run_limit
@@ -649,9 +713,12 @@ async fn execute(
         WaitOutcome::Terminal(s) => {
             if let Ok(v) = get_json(c, &format!("{}/api/runs/{run_id}", target.base)).await {
                 eprintln!(
-                    "[{}] run이 {s}로 끝남: {}",
-                    spec.id,
-                    v.get("message").and_then(Value::as_str).unwrap_or("")
+                    "{}",
+                    run_end_line(
+                        spec.id,
+                        &s,
+                        v.get("message").and_then(Value::as_str).unwrap_or("")
+                    )
                 );
             }
             return Err(fail(Some(&run_id), format!("run이 {s}로 끝남")));
@@ -718,25 +785,36 @@ pub async fn run_suite_with(
     let c = client();
     let mut cases = Vec::new();
     let mut halted = false;
+    let mut not_reached = false;
     for spec in suite(kind) {
-        let result = if halted {
+        let result = if halted || not_reached {
             Err(Failure {
                 run_id: None,
-                reason: HALTED_REASON.to_string(),
+                reason: if halted {
+                    HALTED_REASON
+                } else {
+                    NOT_REACHED_REASON
+                }
+                .to_string(),
                 still_running: false,
             })
         } else {
             let r = execute(&c, target, &server, &spec, &stamp, bounds).await;
-            target.in_flight.set(None);
+            target.in_flight.set(SlotState::Idle);
             r
         };
         let (run_id, log, reports, outcome) = match result {
             Ok(e) => {
                 let outcome = compare_case(&spec, &e.log, &e.reports, &tol);
+                not_reached |=
+                    matches!(&outcome, CaseOutcome::ExecFailed(m) if m == UNREACHABLE_REASON);
                 (Some(e.run_id), e.log, e.reports, outcome)
             }
             Err(f) => {
-                halted |= f.still_running;
+                if f.still_running {
+                    halted = true;
+                    target.in_flight.remember_unaccounted();
+                }
                 (
                     f.run_id,
                     CaseLog::default(),

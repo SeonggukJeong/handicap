@@ -5,9 +5,10 @@ use std::time::Duration;
 use handicap_verify::cases::Suite;
 use handicap_verify::compare::CaseOutcome;
 use handicap_verify::driver::{
-    AttachOptions, Bounds, HALTED_REASON, MAX_BODY, Target, WaitOutcome, check_controller_url,
-    create_private_dir, echo_text, log_has_rest_listening, parse_version, rest_error_text,
-    run_suite_with, stop_run, wait_run,
+    AttachOptions, Bounds, HALTED_REASON, MAX_BODY, NOT_REACHED_REASON, SlotState, Target,
+    WaitOutcome, check_controller_url, controller_rust_log, create_private_dir, echo_text,
+    log_has_rest_listening, parse_version, rest_error_text, run_end_line, run_suite_with, stop_run,
+    wait_run,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -167,6 +168,7 @@ struct StubCfg {
     scenario_id: &'static str,
     run_id: &'static str,
     pool: PoolReply,
+    run_post_delay_ms: u64,
 }
 
 fn cfg(fail_gets: usize, normal: &'static str, abort_works: bool) -> StubCfg {
@@ -177,6 +179,7 @@ fn cfg(fail_gets: usize, normal: &'static str, abort_works: bool) -> StubCfg {
         scenario_id: SCENARIO_ID,
         run_id: RUN_ID,
         pool: PoolReply::Mode(false),
+        run_post_delay_ms: 0,
     }
 }
 
@@ -222,6 +225,7 @@ async fn run_stub_with(c: StubCfg) -> RunStub {
                     reply(&mut s, &format!(r#"{{"id":"{}"}}"#, c.scenario_id)).await;
                 } else if line.starts_with("POST /api/runs") {
                     rp.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(c.run_post_delay_ms)).await;
                     reply(&mut s, &format!(r#"{{"id":"{}"}}"#, c.run_id)).await;
                 } else if line.starts_with("GET /api/version") {
                     reply(&mut s, r#"{"version":"0.17.0"}"#).await;
@@ -802,4 +806,127 @@ async fn stop_in_flight_without_run_does_nothing() {
     let target = Target::attach(&stub.base).await.unwrap();
     assert_eq!(target.stop_in_flight().await, None);
     assert!(!stub.abort_seen.load(Ordering::SeqCst));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slot_reads_creating_then_running_then_cleared() {
+    let stub = run_stub_with(StubCfg {
+        run_post_delay_ms: 600,
+        ..cfg(0, "running", true)
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let slot = target.in_flight();
+    assert_eq!(slot.state(), SlotState::Idle);
+    let bounds = Bounds {
+        run_limit: Some(Duration::from_secs(1)),
+        stop: Duration::from_secs(5),
+    };
+    let watcher = async {
+        let mut seen: Vec<SlotState> = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            let st = slot.state();
+            if seen.last() != Some(&st) {
+                seen.push(st.clone());
+            }
+            if matches!(st, SlotState::Idle) && seen.len() > 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        seen
+    };
+    let (r, seen) = tokio::join!(
+        run_suite_with(&target, Suite::Short, false, &bounds),
+        watcher
+    );
+    r.unwrap();
+    assert_eq!(
+        seen[..3],
+        [
+            SlotState::Idle,
+            SlotState::Creating,
+            SlotState::Running {
+                base: stub.base.clone(),
+                id: RUN_ID.to_string()
+            },
+        ]
+    );
+    assert_eq!(seen.last(), Some(&SlotState::Idle));
+    assert_eq!(slot.state(), SlotState::Idle);
+    assert!(!slot.unaccounted());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unstopped_or_invalid_run_is_remembered() {
+    let stub = run_stub(0, "running", false).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let bounds = Bounds {
+        run_limit: Some(Duration::from_secs(1)),
+        stop: Duration::from_secs(1),
+    };
+    run_suite_with(&target, Suite::Short, false, &bounds)
+        .await
+        .unwrap();
+    assert!(target.in_flight().unaccounted());
+    assert_eq!(target.in_flight().state(), SlotState::Idle);
+
+    let stub = run_stub_with(StubCfg {
+        run_id: "01HX000000000000000000000I",
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    run_suite_with(&target, Suite::Short, false, &Bounds::default())
+        .await
+        .unwrap();
+    assert!(target.in_flight().unaccounted());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreachable_truth_server_stops_remaining_cases() {
+    let stub = run_stub(0, "completed", true).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let r = run_suite_with(&target, Suite::Short, false, &Bounds::default())
+        .await
+        .unwrap();
+    assert!(
+        matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "부하기가 정답 서버에 닿지 않음"),
+        "첫 시험 사유가 다름"
+    );
+    for c in &r.cases[1..] {
+        assert!(
+            matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == NOT_REACHED_REASON),
+            "{}: 사유가 다름",
+            c.id
+        );
+    }
+    assert_eq!(
+        NOT_REACHED_REASON,
+        "앞 시험에서 부하기가 정답 서버에 닿지 않아 돌리지 않음"
+    );
+    assert_eq!(stub.scenario_posts.load(Ordering::SeqCst), 1);
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn child_rust_log_is_composed_with_info_for_our_line() {
+    assert_eq!(controller_rust_log(None), "info");
+    assert_eq!(controller_rust_log(Some("")), "info");
+    assert_eq!(controller_rust_log(Some("warn")), "warn,controller=info");
+    assert_eq!(
+        controller_rust_log(Some("handicap_controller=debug")),
+        "handicap_controller=debug,controller=info"
+    );
+}
+
+#[test]
+fn run_end_line_echoes_message_through_echo_text() {
+    let line = run_end_line("fixed", "failed", "\u{1b}[31m붉은\u{7}글자");
+    assert!(!line.contains('\u{1b}'), "{line:?}");
+    assert!(!line.contains('\u{7}'), "{line:?}");
+    assert_eq!(line, "[fixed] run이 failed로 끝남: ?[31m붉은?글자");
+    let long = run_end_line("fixed", "failed", &"가".repeat(5_000));
+    assert!(long.ends_with('…'), "{}", long.len());
 }
