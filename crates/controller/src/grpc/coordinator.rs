@@ -2760,6 +2760,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
         runs::insert(
             db,
@@ -2900,6 +2901,7 @@ mod tests {
             stair: None,
             steady,
             jennifer: None,
+            latency_basis: None,
         };
         let run_id = runs::insert(
             &db,
@@ -3012,6 +3014,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
         let run_id = runs::insert(
             &db,
@@ -3115,6 +3118,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
         let row = runs::insert(
             db,

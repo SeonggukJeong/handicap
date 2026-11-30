@@ -6,7 +6,7 @@ use handicap_proto::v1 as pb;
 
 /// `spawn_run`이 워커에 보낼 `PendingAssignment.profile`을 만든다.
 ///
-/// store 20필드 중 15개가 와이어로 간다. 의도적 미매핑 5개:
+/// store 21필드 중 16개가 와이어로 간다. 의도적 미매핑 5개:
 /// `data_binding`/`data_bindings`(→ `PendingDataBinding` 경유) ·
 /// `criteria`(컨트롤러측 SLO 판정) · `worker_count`(컨트롤러가 register 시
 /// 분할) · `apply_scenario_think_time`(워커는 strip된 YAML을 받는다).
@@ -48,7 +48,7 @@ pub(crate) fn to_proto_profile(p: &Profile) -> pb::Profile {
         ramp_down_immediate: matches!(p.ramp_down, Some(handicap_engine::RampDown::Immediate)),
         graceful_ramp_down_seconds: p.graceful_ramp_down_seconds,
         connect_timeout_seconds: p.connect_timeout_seconds,
-        latency_basis: 0,
+        latency_basis: crate::latency_basis::LatencyBasis::of(p).to_wire(),
     }
 }
 
@@ -116,6 +116,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: Some("body".into()),
         }
     }
 
@@ -159,7 +160,7 @@ mod tests {
             ramp_down_immediate: false,
             graceful_ramp_down_seconds: Some(188),
             connect_timeout_seconds: Some(199),
-            latency_basis: 0,
+            latency_basis: 1,
         };
         assert_eq!(to_proto_profile(&c1_profile()), expected);
     }
@@ -217,6 +218,7 @@ mod tests {
             Some(199),
             "connect_timeout_seconds"
         );
+        assert_eq!(got.latency_basis, 1, "latency_basis");
     }
 
     /// C2: 전부 부재/기본 — 변환 규칙의 반대 방향.
@@ -248,6 +250,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
         let expected = pb::Profile {
             vus: 0,

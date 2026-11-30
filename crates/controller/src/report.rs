@@ -1900,6 +1900,7 @@ mod tests {
                 stair: None,
                 steady: None,
                 jennifer: None,
+                latency_basis: None,
             },
             env: serde_json::Value::Object(serde_json::Map::new()),
             status: RunStatus::Completed,

@@ -301,6 +301,13 @@ pub(crate) async fn validate_run_config(
     if let Some(j) = &profile.jennifer {
         crate::jennifer::config::validate(j).map_err(ApiError::BadRequest)?;
     }
+    if let Some(s) = &profile.latency_basis
+        && crate::latency_basis::LatencyBasis::parse(s).is_none()
+    {
+        return Err(ApiError::BadRequest(
+            "latency_basis must be \"header\" or \"body\"".into(),
+        ));
+    }
     // ── ramp_down은 VU 곡선 전용 노브 (spec §3.2 ⑨) ──
     if !profile.is_vu_curve() && profile.ramp_down.is_some() {
         return Err(ApiError::BadRequest(
@@ -2091,6 +2098,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         }
     }
 
@@ -2379,6 +2387,7 @@ steps:
                 stair: None,
                 steady: None,
                 jennifer: None,
+                latency_basis: None,
             }
         }
         let mk = |target: &str| {
@@ -2455,6 +2464,7 @@ steps:
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
         let err = validate_run_config(&state, &p).await.unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(_)), "0 must be rejected");
@@ -2510,6 +2520,7 @@ steps:
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         }
     }
 
@@ -2568,6 +2579,7 @@ steps:
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         }
     }
 
@@ -3358,6 +3370,7 @@ steps:
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         }
     }
 
@@ -4561,6 +4574,7 @@ steps:
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         }
     }
 

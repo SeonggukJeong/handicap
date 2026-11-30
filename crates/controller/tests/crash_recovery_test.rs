@@ -49,6 +49,7 @@ fn profile() -> Profile {
         stair: None,
         steady: None,
         jennifer: None,
+        latency_basis: None,
     }
 }
 

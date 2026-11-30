@@ -96,6 +96,7 @@ async fn seed_run_with_stair(
         stair,
         steady: None,
         jennifer: None,
+        latency_basis: None,
     };
     let row = store::runs::insert(db, "S-export-test", yaml, &profile, &env, None)
         .await
@@ -243,6 +244,7 @@ async fn export_of_nonterminal_run_is_rejected() {
         stair: None,
         steady: None,
         jennifer: None,
+        latency_basis: None,
     };
     let row = store::runs::insert(
         &db,
@@ -330,6 +332,7 @@ async fn seed_two_runs(db: &handicap_controller::store::Db) -> (String, String, 
         stair: None,
         steady: None,
         jennifer: None,
+        latency_basis: None,
     };
 
     // Run A

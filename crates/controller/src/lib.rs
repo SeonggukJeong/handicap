@@ -13,6 +13,7 @@ pub mod grpc;
 pub mod in_process;
 pub mod insights;
 pub mod jennifer;
+pub mod latency_basis;
 pub mod latency_stats;
 pub mod launch;
 pub mod monitor;

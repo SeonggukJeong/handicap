@@ -209,6 +209,10 @@ pub struct Profile {
     /// Jennifer 지표 수집 설정(controller-only, proto로 나가지 않는다).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jennifer: Option<crate::jennifer::config::JenniferRunConfig>,
+    /// 응답 시간 기준: `"header"`(헤더까지) | `"body"`(본문 다 받을 때까지). 없음 = 헤더까지.
+    /// 글자 칸으로 받아 `validate_run_config`가 검사한다(serde enum이면 모르는 값이 422).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_basis: Option<String>,
 }
 
 impl Profile {
@@ -734,6 +738,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
         f(&mut p);
         p
@@ -864,6 +869,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
 
         // Labeled insert -> get round-trip.
@@ -951,6 +957,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
         let run = insert(&db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1009,6 +1016,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
         insert(db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1284,6 +1292,7 @@ mod tests {
             stair: None,
             steady: None,
             jennifer: None,
+            latency_basis: None,
         };
         let s = serde_json::to_string(&p).unwrap();
         let back: Profile = serde_json::from_str(&s).unwrap();
