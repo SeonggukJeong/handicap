@@ -54,7 +54,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 
 - 정답 서버는 `127.0.0.1`에만 붙으므로 대상 Handicap의 부하기(워커)가 같은 PC에서 돌아야 한다. 「실행 실패: 부하기가 정답 서버에 닿지 않음」은 요청이 정답 서버에 하나도 닿지 않았을 때 나온다(`crates/verify/src/compare.rs`의 `compare_case` 첫머리 `log.records.is_empty()`). 부하의 일부만 닿으면(예: 이 PC의 부하기와 다른 PC의 부하기가 한 run을 나눠 맡는 경우) 건수 「불일치」가 나오고, 그 설정에서 건수 「불일치」는 Handicap 결함의 증거가 아니라 이 검사가 다루는 범위 밖의 설정이라는 뜻이다. 풀 run이 여러 부하기로 나뉘는지는 확인 못 함. 그러므로 부하기가 같은 PC에만 있는 Handicap에 붙거나 띄우기 방식을 쓴다.
 - 포트 포워딩이나 SSH 터널로 다른 PC의 컨트롤러에 닿아 그 부하기가 다른 곳에서 도는 경우는 주소가 루프백이어도 이 검사의 범위 밖이며, 이때 첫 시험이 「부하기가 정답 서버에 닿지 않음」으로 끝나고 도구는 남은 시험을 돌리지 않는다. 이 멈춤은 첫 시험에만 걸리는 것이 아니다 — 어느 시험이든 그렇게 끝나면 그 뒤 시험은 「앞 시험에서 부하기가 정답 서버에 닿지 않아 돌리지 않음」으로 적힌다. 앞 시험들은 닿았는데 뒤의 한 시험만 닿지 않았다면 설정이 아니라 Handicap 쪽을 의심할 일이고, 묶음을 다시 돌려 같은 시험에서 되풀이되는지 본다(시험 하나만 고르는 옵션은 없다).
-- 대상 Handicap이 0.17.0 미만이면 붙기를 거부하고 「Handicap <버전>은 지원하지 않음 (최소 0.17.0)」이라고 적는다(`crates/verify/src/driver.rs`의 `MIN_VERSION`). 버전 글자가 `[0-9A-Za-z.+-]` 1–64자가 아니면 「버전 글자를 읽지 못함」으로 거부한다. 버전이 0.17.0 이상이어도 응답 시간 기준(`latency_basis`)을 모르는 Handicap이면 시험이 「실행 실패」로 끝난다 — 리포트에 스텝별 두 기준 통계가 없으면 「리포트에 스텝별 두 기준 응답 시간(latency_basis.steps)이 없음」. 그런 Handicap이 run 설정의 이 칸을 무시하는지 거부하는지는 확인 못 함.
+- 대상 Handicap이 0.17.0 미만이면 붙기를 거부하고 「Handicap <버전>은 지원하지 않음 (최소 0.17.0)」이라고 적는다(`crates/verify/src/driver.rs`의 `MIN_VERSION`). 버전 글자가 `[0-9A-Za-z.+-]` 1–64자가 아니면 「버전 글자를 읽지 못함」으로 거부한다. 버전이 0.17.0 이상이어도 응답 시간 기준(`latency_basis`)을 모르는 Handicap이면 시험이 「실행 실패」로 끝난다 — 리포트에 스텝별 두 기준 통계가 없으면 「리포트에 스텝별 두 기준 응답 시간(latency_basis.steps)이 없음」. 그런 Handicap은 run 설정의 이 칸을 무시한다 — 헤더까지로 돌고, 리포트에 `latency_basis` 블록이 없어 모든 시험이 「실행 실패」로 끝난다(`git grep -n deny_unknown_fields v0.18.0 -- crates/controller/src crates/engine/src`에 run 설정 형(`store/runs.rs`의 `Profile`·`api/runs.rs`의 `CreateRunRequest`)이 없다).
 
 붙기 전에 하는 두 거부(어느 쪽이든 아무것도 만들지 않고 종료 코드 2):
 
@@ -708,12 +708,14 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 | timeout | 본문까지 p50 | micros | 10 | 554 | 939 | 939 |
 | timeout | 헤더까지 p50 | micros | 10 | 502 | 907 | 907 |
 
-| 상수 | 시험·통계 | 단위 | 실측 최대 차이 | 규칙 | 값 |
-|---|---|---|---|---|---|
-| a_us(P50) | errors P50 | micros | 1251 | 10배를 1000µs 단위 올림 | 13000 |
-| a_us(P50) | fixed P50 | micros | 1458 | 10배를 1000µs 단위 올림 | 15000 |
-| a_us_body(P50) | errors P50 | micros | 1315 | 10배를 1000µs 단위 올림 | 14000 |
-| a_us_body(P50) | fixed P50 | micros | 1618 | 10배를 1000µs 단위 올림 | 17000 |
+| 상수 | 시험·통계 | 단위 | 실측 최대 차이 | 규칙 | 이번 스크립트 출력 | 코드가 쓰는 값 |
+|---|---|---|---|---|---|---|
+| a_us(P50) (헤더까지) | errors P50 | micros | 1251 | 10배를 1000µs 단위 올림 | 13000 | 14000 (바꾸지 않음, `short_p50_a_us`) |
+| a_us(P50) (헤더까지) | fixed P50 | micros | 1458 | 10배를 1000µs 단위 올림 | 15000 | 16000 (바꾸지 않음, `short_p50_a_us`) |
+| a_us_body(P50) (본문까지) | errors P50 | micros | 1315 | 10배를 1000µs 단위 올림 | 14000 | 14000 (`short_body_p50_a_us`) |
+| a_us_body(P50) (본문까지) | fixed P50 | micros | 1618 | 10배를 1000µs 단위 올림 | 17000 | 17000 (`short_body_p50_a_us`) |
+
+헤더까지 두 줄의 13000·15000은 이번 10번 측정을 규칙에 넣은 출력일 뿐 쓰는 상수가 아니다. 헤더까지 짧은 판 상수는 위 「그 밖의 상수」 표의 14000·16000 그대로다(지금 행의 허용 폭은 바꾸지 않는다는 R24).
 
 ## 4. 판정하지 않는 칸과 이유
 

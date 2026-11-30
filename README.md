@@ -95,13 +95,13 @@ UI 기본 언어는 한국어입니다. 번역기를 돌린 게 아니라 **한�
 
 ![측정 검증 결과 보고서 — 138 / 138 항목 일치, 시험별 요약과 고정 지연 시험의 항목별 정답 서버 값·Handicap 값·차이·허용 폭](docs/images/verify-report.png)
 
-위 화면은 2026-11-30에 macOS(Apple Silicon)에서 전체 판을 돌린 결과입니다 — 138개 항목 모두 일치. 예를 들어 고정 지연 시험은 요청 26,203건이 양쪽에서 같았고, p50은 정답 서버 21.756 ms · Handicap 22.543 ms였습니다(Handicap은 요청을 보내고 응답이 돌아오는 시간까지 재므로 조금 큽니다). **[보고서 원본](docs/measurement/2026-11-30-macos/report.html)(내려받아 브라우저로 엽니다)과 [원자료](docs/measurement/2026-11-30-macos/raw.json)를 저장소에 두었고**, 같은 검사를 직접 다시 돌릴 수 있습니다:
+가장 최근 결과는 2026-11-30에 macOS(Apple Silicon)에서 전체 판을 돌린 것으로, 응답 시간을 두 기준(본문 다 받을 때까지·헤더까지)으로 맞대어 238개 항목 모두 일치했습니다(위 화면은 두 기준을 들이기 전 138 / 138 결과입니다). 예를 들어 고정 지연 시험은 요청 26,092건이 양쪽에서 같았고, 본문까지 p50은 정답 서버 21.663 ms · Handicap 22.623 ms였습니다(Handicap은 요청을 보내고 응답이 돌아오는 시간까지 재므로 조금 큽니다). **[보고서 원본](docs/measurement/2026-11-30-macos-body/report.html)(내려받아 브라우저로 엽니다)과 [원자료](docs/measurement/2026-11-30-macos-body/raw.json)를 저장소에 두었고**(두 기준을 들이기 전 결과는 [`2026-11-30-macos/`](docs/measurement/2026-11-30-macos/report.html)에 남아 있습니다), 같은 검사를 직접 다시 돌릴 수 있습니다:
 
 ```bash
 just verify-measurement        # 릴리즈 빌드 + 전체 판(4분 안팎) → verify-report/<시각>/report.html
 ```
 
-무엇을 맞대는지, 이 검사가 보증하지 않는 것(본문을 다 받을 때까지의 시간, 여러 스텝 시나리오의 집계 등)은 [측정 검증 문서](docs/dev/measurement-verification.md)에 있습니다.
+무엇을 맞대는지, 이 검사가 보증하지 않는 것(여러 스텝 시나리오의 집계 등)은 [측정 검증 문서](docs/dev/measurement-verification.md)에 있습니다.
 
 ### 5. 전문 도구 수준의 부하 모델
 
