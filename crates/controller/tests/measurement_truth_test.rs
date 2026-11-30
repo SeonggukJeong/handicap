@@ -60,6 +60,22 @@ async fn short_suite_matches_truth() {
 
     for c in &r.cases {
         assert!(!compared(c).is_empty(), "{}: 항목이 없음", c.id);
+        let prefixes: &[&str] = if c.id == "errors" {
+            &["통과한 요청 ", "실패한 요청 ", "모든 요청 "]
+        } else {
+            &[""]
+        };
+        for p in prefixes {
+            for label in [
+                "본문까지 표본 수",
+                "헤더까지 표본 수",
+                "본문까지 p50",
+                "헤더까지 p50",
+                "본문까지 스텝 통계 = 요약 통계",
+            ] {
+                item(compared(c), &format!("{p}{label}"));
+            }
+        }
         for it in compared(c) {
             assert_eq!(
                 it.verdict,
@@ -95,7 +111,7 @@ async fn short_suite_matches_truth() {
     };
     assert_eq!(item(&v, "요청 수").verdict, Verdict::Mismatch);
 
-    // 아래 한계: 정답을 10배로.
+    // 아래 한계(헤더까지): 정답 헤더 시각을 10배로.
     let mut slow = CaseLog {
         records: log.records.clone(),
         overflowed: log.overflowed,
@@ -108,9 +124,26 @@ async fn short_suite_matches_truth() {
     let CaseOutcome::Compared(v) = compare_case(&spec, &slow, &fixed.reports, &tol) else {
         panic!("실행 실패")
     };
-    assert_eq!(item(&v, "p50").verdict, Verdict::Mismatch);
+    assert_eq!(item(&v, "헤더까지 p50").verdict, Verdict::Mismatch);
+    assert_eq!(item(&v, "본문까지 p50").verdict, Verdict::Match);
 
-    // 위 한계: 리포트의 p50을 10배로.
+    // 아래 한계(본문까지): 정답 본문 마지막 조각 시각을 10배로.
+    let mut slow = CaseLog {
+        records: log.records.clone(),
+        overflowed: log.overflowed,
+    };
+    for rec in &mut slow.records {
+        if let Some(l) = rec.t_last {
+            rec.t_last = Some(rec.t_read + 10 * l.duration_since(rec.t_read));
+        }
+    }
+    let CaseOutcome::Compared(v) = compare_case(&spec, &slow, &fixed.reports, &tol) else {
+        panic!("실행 실패")
+    };
+    assert_eq!(item(&v, "본문까지 p50").verdict, Verdict::Mismatch);
+    assert_eq!(item(&v, "헤더까지 p50").verdict, Verdict::Match);
+
+    // 위 한계(본문까지): 리포트 요약의 p50을 10배로.
     let mut reports = fixed.reports.clone();
     let rep = reports.get_mut("").expect("fixed는 표본 이름이 빈 리포트");
     let p50 = rep["summary"]["stats"]["p50_us"].as_f64().unwrap();
@@ -118,5 +151,21 @@ async fn short_suite_matches_truth() {
     let CaseOutcome::Compared(v) = compare_case(&spec, log, &reports, &tol) else {
         panic!("실행 실패")
     };
-    assert_eq!(item(&v, "p50").verdict, Verdict::Mismatch);
+    assert_eq!(item(&v, "본문까지 p50").verdict, Verdict::Mismatch);
+    assert_eq!(
+        item(&v, "본문까지 스텝 통계 = 요약 통계").verdict,
+        Verdict::Mismatch
+    );
+
+    // 위 한계(헤더까지): 리포트 스텝별 헤더까지 p50을 10배로.
+    let mut reports = fixed.reports.clone();
+    let rep = reports.get_mut("").expect("fixed는 표본 이름이 빈 리포트");
+    let header = &mut rep["latency_basis"]["steps"][0]["header"];
+    let p50 = header["p50_us"].as_f64().unwrap();
+    header["p50_us"] = serde_json::json!(p50 * 10.0);
+    let CaseOutcome::Compared(v) = compare_case(&spec, log, &reports, &tol) else {
+        panic!("실행 실패")
+    };
+    assert_eq!(item(&v, "헤더까지 p50").verdict, Verdict::Mismatch);
+    assert_eq!(item(&v, "본문까지 p50").verdict, Verdict::Match);
 }

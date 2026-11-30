@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::cases::{CaseSpec, LatencyMode};
+use crate::cases::{CaseSpec, LatencyMode, STEP_ID};
 use crate::record::{CaseLog, Ending, Record};
 use crate::stats::{TruthStats, truth_stats};
 use crate::tolerance::{Stat, Tolerances};
@@ -206,6 +206,148 @@ fn q_milli(s: Stat) -> Option<u64> {
     }
 }
 
+/// 응답 시간 기준 하나(헤더까지 | 본문까지)의 맞대기 재료.
+struct BasisSide<'a> {
+    /// 「헤더까지」 | 「본문까지」.
+    name: &'static str,
+    /// 정답 서버 기록의 그 기준 값(µs). 값이 없는 기록은 빠진다.
+    truth: Vec<u64>,
+    /// 리포트의 그 기준 통계. None = 리포트에 없음.
+    measured: Option<&'a Value>,
+    /// 통계가 없을 때의 불일치 행 설명.
+    missing_note: &'static str,
+    a_us: fn(&Tolerances, &str, Stat) -> Option<u64>,
+}
+
+const NO_BASIS_STEPS: &str = "리포트에 스텝별 두 기준 응답 시간(latency_basis.steps)이 없음";
+const NOT_BODY_BASIS: &str = "리포트의 응답 시간 기준이 본문까지가 아님";
+
+/// t_last − t_read (마이크로초).
+fn last_us(r: &Record) -> Option<u64> {
+    r.t_last
+        .map(|l| u64::try_from(l.duration_since(r.t_read).as_micros()).unwrap_or(u64::MAX))
+}
+
+/// 리포트의 `latency_basis.steps`에서 이 시나리오 스텝의 줄. 블록이 없으면 Err.
+fn basis_step(report: &Value) -> Result<Option<&Value>, String> {
+    let block = non_null(report, "latency_basis").ok_or(NO_BASIS_STEPS)?;
+    if block.get("selected").and_then(Value::as_str) != Some("body") {
+        return Err(NOT_BODY_BASIS.to_string());
+    }
+    let steps = non_null(block, "steps")
+        .and_then(Value::as_array)
+        .ok_or(NO_BASIS_STEPS)?;
+    Ok(steps
+        .iter()
+        .find(|s| s.get("step_id").and_then(Value::as_str) == Some(STEP_ID)))
+}
+
+/// 스텝 줄 한쪽의 표본 수. 스텝 줄이 없으면 NaN, 그쪽이 null(표본 없음)이면 0.
+fn side_count(step: Option<&Value>, side: &str) -> f64 {
+    match step.map(|s| s.get(side).unwrap_or(&Value::Null)) {
+        None => f64::NAN,
+        Some(Value::Null) => 0.0,
+        Some(v) => v.get("count").map_or(f64::NAN, num),
+    }
+}
+
+/// 일곱 통계 행(또는 통계가 없다는 불일치 한 줄).
+fn stat_items(
+    spec: &CaseSpec,
+    prefix: &str,
+    side: &BasisSide,
+    k: u64,
+    tol: &Tolerances,
+    out: &mut Vec<Item>,
+) {
+    let n = side.truth.len() as u64;
+    let Some(truth) = truth_stats(side.truth.clone()) else {
+        return;
+    };
+    let Some(measured) = side.measured else {
+        out.push(Item {
+            label: format!("{prefix}{} 응답 시간 통계", side.name),
+            unit: Unit::Micros,
+            truth: truth.p50_us as f64,
+            measured: f64::NAN,
+            lower: None,
+            upper: None,
+            verdict: Verdict::Mismatch,
+            note: Some(side.missing_note.to_string()),
+            reference: Reference::TruthServer,
+            measured_by: Source::Handicap,
+        });
+        return;
+    };
+    for stat in STATS {
+        let t = stat_truth(&truth, stat) as f64;
+        let m = measured.get(stat_key(stat)).map_or(f64::NAN, num);
+        let lower = -(t * 0.001 + 1.0);
+        let gated = q_milli(stat).is_some_and(|q| 2 * k * 1000 >= n * (1000 - q));
+        let skipped = spec.latency == LatencyMode::LowerOnly || stat == Stat::Max || gated;
+        let a = if skipped {
+            None
+        } else {
+            (side.a_us)(tol, spec.id, stat)
+        };
+        let upper = a.map(|a| a as f64 + t * 0.001);
+        let note = if skipped {
+            Some(NO_UPPER_NOTE.to_string())
+        } else if upper.is_none() {
+            Some(NO_TABLE_NOTE.to_string())
+        } else {
+            None
+        };
+        out.push(judge(
+            format!("{prefix}{} {}", side.name, stat_label(stat)),
+            Unit::Micros,
+            t,
+            m,
+            Some(lower),
+            upper,
+            note,
+        ));
+    }
+}
+
+/// 스텝별 본문까지 통계와 요약 통계의 일곱 칸 가운데 다른 칸 수(기대값 0).
+/// 한쪽만 없으면 값 없음, 둘 다 없으면 0.
+fn same_as_summary_item(prefix: &str, step_body: Option<&Value>, summary: Option<&Value>) -> Item {
+    let (measured, note) = match (step_body, summary) {
+        (None, None) => (0.0, None),
+        (Some(b), Some(s)) => {
+            let differ: Vec<&str> = STATS
+                .iter()
+                .filter(|&&st| {
+                    let key = stat_key(st);
+                    // 값이 없으면 NaN이라 다른 칸으로 센다.
+                    b.get(key).map_or(f64::NAN, num) != s.get(key).map_or(f64::NAN, num)
+                })
+                .map(|&st| stat_label(st))
+                .collect();
+            let note = (!differ.is_empty()).then(|| format!("다른 칸: {}", differ.join(", ")));
+            (differ.len() as f64, note)
+        }
+        _ => (f64::NAN, None),
+    };
+    sourced(
+        judge(
+            format!("{prefix}본문까지 스텝 통계 = 요약 통계"),
+            Unit::Count,
+            0.0,
+            measured,
+            Some(0.0),
+            Some(0.0),
+            note,
+        ),
+        Reference::Expected,
+        Source::Handicap,
+    )
+}
+
+/// 표본마다: 응답 시간 표본 수, 두 기준 표본 수(본문까지·헤더까지), 본문까지 일곱 통계
+/// (값 = 리포트 요약, 정답 = t_last − t_read), 헤더까지 일곱 통계(값 = 스텝별 헤더까지,
+/// 정답 = t_head − t_read), 스텝별 본문까지 = 요약.
 fn latency_items(
     spec: &CaseSpec,
     log: &CaseLog,
@@ -228,11 +370,11 @@ fn latency_items(
         } else {
             name
         };
+        let step = basis_step(report)?;
         let prefix = sample_prefix(name, multiple);
         let records = subset(log, resolved);
         let n = records.len() as u64;
         let k = records.iter().filter(|r| r.first_on_conn).count() as u64;
-        let truth = truth_stats(records.iter().filter_map(|r| r.head_us()).collect());
         let measured_n = report
             .get("windows")
             .and_then(Value::as_array)
@@ -250,57 +392,39 @@ fn latency_items(
             n,
             measured_n,
         ));
-        let measured = report
+
+        let summary = report
             .get("summary")
             .and_then(|s| non_null(s, "stats"))
             .filter(|s| s.is_object());
-        let Some(truth) = truth else {
-            continue;
+        let step_side = |side: &str| {
+            step.and_then(|s| non_null(s, side))
+                .filter(|s| s.is_object())
         };
-        let Some(measured) = measured else {
-            out.push(Item {
-                label: format!("{prefix}응답 시간 통계"),
-                unit: Unit::Micros,
-                truth: truth.p50_us as f64,
-                measured: f64::NAN,
-                lower: None,
-                upper: None,
-                verdict: Verdict::Mismatch,
-                note: Some("리포트에 응답 시간 통계가 없음(정답 서버 칸은 p50)".to_string()),
-                reference: Reference::TruthServer,
-                measured_by: Source::Handicap,
-            });
-            continue;
+        let body = BasisSide {
+            name: "본문까지",
+            truth: records.iter().filter_map(|r| last_us(r)).collect(),
+            measured: summary,
+            missing_note: "리포트에 응답 시간 통계가 없음(정답 서버 칸은 p50)",
+            a_us: Tolerances::body_a_us,
         };
-        for stat in STATS {
-            let t = stat_truth(&truth, stat) as f64;
-            let m = measured.get(stat_key(stat)).map_or(f64::NAN, num);
-            let lower = -(t * 0.001 + 1.0);
-            let gated = q_milli(stat).is_some_and(|q| 2 * k * 1000 >= n * (1000 - q));
-            let skipped = spec.latency == LatencyMode::LowerOnly || stat == Stat::Max || gated;
-            let a = if skipped {
-                None
-            } else {
-                tol.a_us(spec.id, stat)
-            };
-            let upper = a.map(|a| a as f64 + t * 0.001);
-            let note = if skipped {
-                Some(NO_UPPER_NOTE.to_string())
-            } else if upper.is_none() {
-                Some(NO_TABLE_NOTE.to_string())
-            } else {
-                None
-            };
-            out.push(judge(
-                format!("{prefix}{}", stat_label(stat)),
-                Unit::Micros,
-                t,
-                m,
-                Some(lower),
-                upper,
-                note,
+        let header = BasisSide {
+            name: "헤더까지",
+            truth: records.iter().filter_map(|r| r.head_us()).collect(),
+            measured: step_side("header"),
+            missing_note: "리포트에 스텝별 헤더까지 통계가 없음(정답 서버 칸은 p50)",
+            a_us: Tolerances::a_us,
+        };
+        for (side, key) in [(&body, "body"), (&header, "header")] {
+            out.push(count_item(
+                &format!("{prefix}{} 표본 수", side.name),
+                side.truth.len() as u64,
+                side_count(step, key),
             ));
         }
+        stat_items(spec, prefix, &body, k, tol, out);
+        stat_items(spec, prefix, &header, k, tol, out);
+        out.push(same_as_summary_item(prefix, step_side("body"), summary));
     }
     Ok(())
 }
@@ -349,9 +473,10 @@ fn download_items(log: &CaseLog, report: &Value, tol: &Tolerances) -> (Item, Vec
 pub const UNREACHABLE_REASON: &str = "부하기가 정답 서버에 닿지 않음";
 
 /// 항목 순서: 건수(요청 수, 상태 코드별, 오류 수, 본문 도중 끊김, 상태 코드 합계, 초별 합계,
-/// 보내지 못한 도착, 본문 구간 요청 수), 응답 시간(표본 순서대로 표본 수, 이어서 통계가 양쪽에
-/// 있으면 최소·평균·p50·p90·p95·p99·최대, 정답 쪽에만 있으면 「응답 시간 통계」 불일치 한 줄),
-/// 본문(p50·p95·최대), 처리량.
+/// 보내지 못한 도착, 본문 구간 요청 수), 응답 시간(표본 순서대로: 표본 수, 본문까지·헤더까지 표본 수,
+/// 본문까지 통계, 헤더까지 통계 — 기준마다 통계가 양쪽에 있으면 최소·평균·p50·p90·p95·p99·최대,
+/// 정답 쪽에만 있으면 「<기준> 응답 시간 통계」 불일치 한 줄 — 이어서 「본문까지 스텝 통계 = 요약 통계」),
+/// 본문(p50·p95·최대), 처리량. 리포트에 스텝별 두 기준 통계 블록이 없거나 기준이 본문까지가 아니면 실행 실패.
 pub fn compare_case(
     spec: &CaseSpec,
     log: &CaseLog,

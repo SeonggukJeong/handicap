@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use handicap_verify::cases::{Suite, suite as suite_specs};
+use handicap_verify::cases::{STEP_ID, Suite, suite as suite_specs};
 use handicap_verify::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict, compare_case};
 use handicap_verify::driver::{CaseResult, SuiteResult};
 use handicap_verify::record::{CaseLog, Ending, Record};
@@ -192,7 +192,7 @@ fn first_limit(html: &str) -> &str {
     &html[start..start + html[start..].find("</li>").unwrap()]
 }
 
-const FULL_CONFIRMED: &str = "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)을 허용 폭 이내로 잰다.";
+const FULL_CONFIRMED: &str = "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다.";
 
 #[test]
 fn confirmed_sentence_full_suite_all_match() {
@@ -207,7 +207,7 @@ fn confirmed_sentence_short_suite_all_match() {
     let html = render_html(&r);
     assert_eq!(
         first_limit(&html),
-        "이 결과로 확인된 것(짧은 판): 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간(응답 헤더까지)의 차이가 모든 칸에서 아래쪽 한계 이상이다. 위쪽 한계를 둔 칸은 「고정 지연」과 「오류 응답 혼합」의 p50뿐이며(새 연결 요청이 몰린 칸은 제외), 위쪽을 판정한 칸은 모두 허용 폭 이내이다. 응답 시간 허용 폭의 근거는 저장소의 docs/dev/measurement-verification.md에 있는 전체 판 실측이다."
+        "이 결과로 확인된 것(짧은 판): 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 두 기준(응답 헤더까지, 본문을 다 받을 때까지)의 응답 시간 차이가 모든 칸에서 아래쪽 한계 이상이다. 위쪽 한계를 둔 칸은 「고정 지연」과 「오류 응답 혼합」의 두 기준 p50뿐이며(새 연결 요청이 몰린 칸은 제외), 위쪽을 판정한 칸은 모두 허용 폭 이내이다. 응답 시간 허용 폭의 근거는 저장소의 docs/dev/measurement-verification.md에 있는 전체 판 실측이다."
     );
     assert!(!html.contains(FULL_CONFIRMED));
 }
@@ -249,6 +249,23 @@ fn no_confirmed_sentence_when_anything_fails() {
         first_limit(&render_html(&only_failed)),
         "이 결과로는 확인되지 않은 것: 실행 실패 「고정 지연」. 일치한 항목은 없다."
     );
+}
+
+#[test]
+fn definitions_cover_both_bases() {
+    let html = render_html(&simple());
+    for dt in [
+        "<dt>정답 서버의 응답 시간</dt>",
+        "<dt>Handicap의 응답 시간</dt>",
+        "<dt>두 기준 맞대기</dt>",
+    ] {
+        assert!(html.contains(dt), "{dt}");
+    }
+    assert!(html.contains("본문 마지막 조각을 내보내기 직전 시각까지"));
+    assert!(html.contains("응답 본문을 다 받은 시각까지"));
+    assert!(html.contains("「본문까지 스텝 통계 = 요약 통계」"));
+    assert!(!html.contains("본문을 받는 시간은 포함하지 않는다"));
+    assert!(!html.contains("본문을 다 받을 때까지의 시간 집계"));
 }
 
 #[test]
@@ -622,13 +639,19 @@ fn rendered_arrival(mid_body: bool) -> SuiteResult {
         "min_us": 10_000, "mean_us": 10_000, "p50_us": 10_000, "p90_us": 10_000,
         "p95_us": 10_000, "p99_us": 10_000, "max_us": 10_000, "stdev_us": 0, "capped": false
     });
+    let mut side = stats.clone();
+    side["count"] = json!(total);
     let report: Value = json!({
         "summary": { "count": total, "errors": 0, "rps": total as f64, "stats": stats },
         "windows": [{ "count": total, "n": total }],
         "status_distribution": { "200": 201 },
         "steps": [{ "download": null }],
         "dropped": 0,
-        "sample": { "selected": "all", "default": "all", "split": false }
+        "sample": { "selected": "all", "default": "all", "split": false },
+        "latency_basis": {
+            "selected": "body",
+            "steps": [{ "step_id": STEP_ID, "header": side, "body": side }]
+        }
     });
     let reports = BTreeMap::from([(String::new(), report)]);
     let outcome = compare_case(&spec, &log, &reports, &Tolerances::uniform(2_000, 5, 0.02));
@@ -658,6 +681,11 @@ fn real_compare_output_renders_reference_tags() {
         "{mid}"
     );
     assert!(!row(&html, "요청 수").contains("class=\"meta\""));
+    let same = row(&html, "본문까지 스텝 통계 = 요약 통계");
+    assert!(
+        same.contains("<td>0 <span class=\"meta\">기대값</span></td><td>0</td>"),
+        "{same}"
+    );
 
     let raw = raw_json(&r);
     let items = raw["cases"][0]["items"].as_array().unwrap();

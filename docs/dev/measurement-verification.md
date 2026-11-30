@@ -7,7 +7,12 @@
 - 정답 서버(`127.0.0.1`에만 붙는 작은 HTTP 서버)가 요청마다 받은 시각, 응답 머리를 내보낸 시각, 본문을 다 보낸 시각을 기록한다. 부하기와 컨트롤러는 이 기록을 보지 않는다.
 - Handicap은 같은 시험을 평소처럼 run으로 돌리고 리포트를 만든다. 검증 도구는 리포트의 요청 수·상태 코드 분포·오류 수·응답 시간 통계·본문 구간 시간·처리량을 정답 서버 기록에서 계산한 값과 맞댄다.
 - 건수 항목(요청 수, 상태 코드별 수, 오류 수, 응답 시간 표본 수 등)은 허용 폭이 0이다. 하나라도 어긋나면 「불일치」다.
-- 응답 시간은 「요청을 보낸 뒤 응답 머리를 받을 때까지」를 잰다(본문을 받는 시간은 제외). 차이는 **Handicap 값 − 정답 값**이다. 정답 서버는 연결을 맺는 시간을 볼 수 없으므로 Handicap 값이 보통 더 크다.
+- 응답 시간은 두 기준으로 잰다. 모든 시험을 run 설정 `"latency_basis": "body"`(본문까지)로 돌린다(`crates/verify/src/cases.rs`).
+  - **본문까지**: Handicap 값 = 리포트 요약의 `summary.stats`(요약·판정이 쓰는 값), 정답 = `t_last − t_read`(요청을 끝까지 읽은 시각 → 본문 마지막 조각을 내보내기 직전). 본문을 나눠 보내지 않는 응답은 헤더와 본문을 한 번에 쓰므로 `t_last = t_head`다. 행 이름 「본문까지 <통계>」.
+  - **헤더까지**: Handicap 값 = 리포트 `latency_basis.steps[]`의 `header`, 정답 = `t_head − t_read`. 행 이름 「헤더까지 <통계>」. 이 칸의 허용 폭은 본문까지 기준을 들이기 전(`a_us`)과 같다.
+  - 「본문까지 표본 수」·「헤더까지 표본 수」: `steps[].body.count`·`steps[].header.count`를 정답 표본 수와 맞댄다(차이 0). 「본문까지 스텝 통계 = 요약 통계」: `steps[].body`의 일곱 값과 `summary.stats`의 같은 값 가운데 다른 칸 수(기대값 0).
+  - 리포트에 `latency_basis.steps`가 없거나 `selected`가 `body`가 아니면 그 시험은 「실행 실패」다.
+  - 차이는 **Handicap 값 − 정답 값**이다. 정답 서버는 연결을 맺는 시간을 볼 수 없으므로 Handicap 값이 보통 더 크다. 본문까지 값에는 정답 서버가 시각을 적은 뒤 마지막 조각을 보내고 받는 시간이 Handicap 쪽에만 들어간다.
 - 시험 묶음은 전체 판(시험 8개, 5번 실측에서 한 번에 216초)과 짧은 판(시험 3개, CI·커밋 게이트용)이다.
 
 ## 2. 쓰는 법
@@ -49,7 +54,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 
 - 정답 서버는 `127.0.0.1`에만 붙으므로 대상 Handicap의 부하기(워커)가 같은 PC에서 돌아야 한다. 「실행 실패: 부하기가 정답 서버에 닿지 않음」은 요청이 정답 서버에 하나도 닿지 않았을 때 나온다(`crates/verify/src/compare.rs`의 `compare_case` 첫머리 `log.records.is_empty()`). 부하의 일부만 닿으면(예: 이 PC의 부하기와 다른 PC의 부하기가 한 run을 나눠 맡는 경우) 건수 「불일치」가 나오고, 그 설정에서 건수 「불일치」는 Handicap 결함의 증거가 아니라 이 검사가 다루는 범위 밖의 설정이라는 뜻이다. 풀 run이 여러 부하기로 나뉘는지는 확인 못 함. 그러므로 부하기가 같은 PC에만 있는 Handicap에 붙거나 띄우기 방식을 쓴다.
 - 포트 포워딩이나 SSH 터널로 다른 PC의 컨트롤러에 닿아 그 부하기가 다른 곳에서 도는 경우는 주소가 루프백이어도 이 검사의 범위 밖이며, 이때 첫 시험이 「부하기가 정답 서버에 닿지 않음」으로 끝나고 도구는 남은 시험을 돌리지 않는다. 이 멈춤은 첫 시험에만 걸리는 것이 아니다 — 어느 시험이든 그렇게 끝나면 그 뒤 시험은 「앞 시험에서 부하기가 정답 서버에 닿지 않아 돌리지 않음」으로 적힌다. 앞 시험들은 닿았는데 뒤의 한 시험만 닿지 않았다면 설정이 아니라 Handicap 쪽을 의심할 일이고, 묶음을 다시 돌려 같은 시험에서 되풀이되는지 본다(시험 하나만 고르는 옵션은 없다).
-- 대상 Handicap이 0.17.0 미만이면 붙기를 거부하고 「Handicap <버전>은 지원하지 않음 (최소 0.17.0)」이라고 적는다(`crates/verify/src/driver.rs`의 `MIN_VERSION`). 버전 글자가 `[0-9A-Za-z.+-]` 1–64자가 아니면 「버전 글자를 읽지 못함」으로 거부한다.
+- 대상 Handicap이 0.17.0 미만이면 붙기를 거부하고 「Handicap <버전>은 지원하지 않음 (최소 0.17.0)」이라고 적는다(`crates/verify/src/driver.rs`의 `MIN_VERSION`). 버전 글자가 `[0-9A-Za-z.+-]` 1–64자가 아니면 「버전 글자를 읽지 못함」으로 거부한다. 버전이 0.17.0 이상이어도 응답 시간 기준(`latency_basis`)을 모르는 Handicap이면 시험이 「실행 실패」로 끝난다 — 리포트에 스텝별 두 기준 통계가 없으면 「리포트에 스텝별 두 기준 응답 시간(latency_basis.steps)이 없음」. 그런 Handicap이 run 설정의 이 칸을 무시하는지 거부하는지는 확인 못 함.
 
 붙기 전에 하는 두 거부(어느 쪽이든 아무것도 만들지 않고 종료 코드 2):
 
@@ -458,13 +463,265 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 - 연결을 맺는 시간 자체의 크기는 따로 재지 않았다(확인 못 함). 위 A들은 연결 시간이 얼마인지가 아니라 「이 시험의 k건을 포함한 상태에서 5번 나온 최대 차이의 3배」라는 사실만 말한다.
 - 판정을 건너뛰는 칸(백분위 q가 k ÷ n ≥ (1 − q) ÷ 2인 경우)은 실행 때마다 코드가 정한다. 5번의 전체 판에서 이 규칙에 걸린 칸은 `slow_body`의 p99뿐이었다(k = 10, n = 1010–1020). 이 칸도 상수 값은 정해 두었다(`slow_body P99` = 10000µs).
 
+### 본문까지 기준의 허용 폭(body-timing)
+
+모든 시험을 `"latency_basis": "body"`로 돌리게 바꾸면서 「본문까지 <통계>」 행이 새로 생겼다. 이 행의 위쪽 여유(`a_us_body`, 코드 `crates/verify/src/tolerance.rs`의 `full_body_a_us`·`short_body_p50_a_us`)를 위와 같은 규칙으로 정했다. 「헤더까지 <통계>」 행의 상수(`a_us`)와 `b_ms`·`rate_rel`·짧은 판 `a_us(P50)`은 바꾸지 않았다.
+
+실측 조건:
+
+- 운영체제·칩·코어 수는 위 「실측 조건」과 같다. Handicap 버전 0.18.0, 바이너리는 브랜치 `worktree-body-timing`의 커밋 `f636600c` 위에 이 변경(상수 표는 비어 있어 본문까지 행의 위쪽은 판정하지 않는 상태)을 얹어 빌드했다.
+- 전체 판: `just verify-measurement --dump-requests --out <스크래치 폴더>/bt-full-<n>`을 n = 1..5로 5번(릴리즈 빌드). 5번 모두 길이 216초, 「238 / 238 항목 일치, 실행 실패 0건」, 종료 코드 0.
+- 짧은 판: `./target/debug/handicap-verify --spawn "$(pwd)/target/debug/controller" --worker-bin "$(pwd)/target/debug/worker" --suite short --out <스크래치 폴더>/bt-short-<n>`을 n = 1..10으로 10번(디버그 빌드). 10번 모두 「111 / 111 항목 일치, 실행 실패 0건」, 종료 코드 0.
+- 상수를 내는 명령: `python3 scripts/measurement-tolerances.py <스크래치 폴더>/bt-full-{1,2,3,4,5}/raw.json`(짧은 판은 `--short`와 `bt-short-{1,...,10}/raw.json`). 두 명령 모두 종료 코드 0(아래 한계를 깬 항목·건수 불일치·실행 실패 없음). 스크립트는 「본문까지 <통계>」를 `a_us_body`로, 「헤더까지 <통계>」와 기준 이름이 없는 옛 라벨을 `a_us`로 모은다.
+- 실측하는 동안 다른 무거운 프로세스는 돌리지 않았다.
+
+규칙은 헤더까지와 같다: 전체 판은 5번 중 최대 차이의 3배를 100µs 단위로 올림(최소 300), 짧은 판은 10번 중 최대 차이의 10배를 1,000µs 단위로 올림(`fixed`·`errors`의 p50만). 판정하지 않는 칸(모든 `Max`, `timeout`·`conn_close` 전부, 새 연결 요청이 몰린 백분위 칸)도 헤더까지와 같다.
+
+정한 값:
+
+| 시험 | 최소 | 평균 | p50 | p90 | p95 | p99 |
+|---|---|---|---|---|---|---|
+| fixed | 1200 | 3100 | 2900 | 4700 | 5900 | 8700 |
+| mixed | 600 | 1200 | 1500 | 1300 | 1400 | 1800 |
+| errors | 800 | 2400 | 2200 | 3500 | 4500 | 8000 |
+| slow_body | 3900 | 6300 | 6500 | 9000 | 10600 | 14400 |
+| arrival | 900 | 1400 | 1300 | 1500 | 1600 | 4200 |
+| submilli | 300 | 900 | 800 | 1300 | 1800 | 4300 |
+
+짧은 판 `a_us_body(P50)`: `fixed` 17000µs(10번 중 최대 차이 1618µs), `errors` 14000µs(표본 셋 중 최대 1315µs). `fixed`는 160,000µs 미만이다.
+
+`slow_body`의 본문까지 칸이 다른 시험보다 큰 것은 정답 서버가 마지막 조각을 쓰기 직전에 시각을 적고 그 조각을 보내고 받는 시간이 Handicap 값에만 들어가는 것과 맞는다(p50 차이 5번 범위: 본문까지 1767–2142µs, 헤더까지 566–868µs). 이 원인을 따로 재지는 않았다(확인 못 함). 본문이 0바이트인 시험은 본문까지 차이가 헤더까지 차이와 거의 같다(예: `fixed` p50 956µs ↔ 924µs).
+
+헤더까지 칸은 이 5번에서 모두 지금 상수 안이었다(A 대비 최대 43.6%, `slow_body` Min). 두 기준 건수 행(「본문까지 표본 수」·「헤더까지 표본 수」)과 「본문까지 스텝 통계 = 요약 통계」는 전체 판 5번·짧은 판 10번 모두 차이 0이었다.
+
+상수를 넣은 뒤 확인: `just verify-measurement --out <스크래치 폴더>/bt-confirm-<n>`을 n = 1..3으로 3번 돌렸다. 3번 모두 종료 코드 0, 「238 / 238 항목 일치, 실행 실패 0건」이었다(길이 216초·216초·216초). 1번 결과를 `docs/measurement/2026-11-30-macos-body/`에 두었다.
+
+본문까지 상수 도출(전체 판 5번, 판정하지 않는 칸 포함):
+
+| 상수 | 시험·통계 | 단위 | 실측 최대 차이 | 규칙 | 값 |
+|---|---|---|---|---|---|
+| a_us_body | arrival Min | micros | 271 | 3배를 100µs 단위 올림(최소 300) | 900 |
+| a_us_body | arrival Mean | micros | 434 | 3배를 100µs 단위 올림(최소 300) | 1400 |
+| a_us_body | arrival P50 | micros | 411 | 3배를 100µs 단위 올림(최소 300) | 1300 |
+| a_us_body | arrival P90 | micros | 496 | 3배를 100µs 단위 올림(최소 300) | 1500 |
+| a_us_body | arrival P95 | micros | 522 | 3배를 100µs 단위 올림(최소 300) | 1600 |
+| a_us_body | arrival P99 | micros | 1392 | 3배를 100µs 단위 올림(최소 300) | 4200 |
+| a_us_body | arrival Max | micros | 8562 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | conn_close Min | micros | 759 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | conn_close Mean | micros | 993 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | conn_close P50 | micros | 792 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | conn_close P90 | micros | 1565 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | conn_close P95 | micros | 1859 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | conn_close P99 | micros | 2442 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | conn_close Max | micros | 10565 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | errors Min | micros | 252 | 3배를 100µs 단위 올림(최소 300) | 800 |
+| a_us_body | errors Mean | micros | 777 | 3배를 100µs 단위 올림(최소 300) | 2400 |
+| a_us_body | errors P50 | micros | 711 | 3배를 100µs 단위 올림(최소 300) | 2200 |
+| a_us_body | errors P90 | micros | 1148 | 3배를 100µs 단위 올림(최소 300) | 3500 |
+| a_us_body | errors P95 | micros | 1487 | 3배를 100µs 단위 올림(최소 300) | 4500 |
+| a_us_body | errors P99 | micros | 2648 | 3배를 100µs 단위 올림(최소 300) | 8000 |
+| a_us_body | errors Max | micros | 11247 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | fixed Min | micros | 391 | 3배를 100µs 단위 올림(최소 300) | 1200 |
+| a_us_body | fixed Mean | micros | 1008 | 3배를 100µs 단위 올림(최소 300) | 3100 |
+| a_us_body | fixed P50 | micros | 956 | 3배를 100µs 단위 올림(최소 300) | 2900 |
+| a_us_body | fixed P90 | micros | 1563 | 3배를 100µs 단위 올림(최소 300) | 4700 |
+| a_us_body | fixed P95 | micros | 1947 | 3배를 100µs 단위 올림(최소 300) | 5900 |
+| a_us_body | fixed P99 | micros | 2878 | 3배를 100µs 단위 올림(최소 300) | 8700 |
+| a_us_body | fixed Max | micros | 8814 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | mixed Min | micros | 182 | 3배를 100µs 단위 올림(최소 300) | 600 |
+| a_us_body | mixed Mean | micros | 397 | 3배를 100µs 단위 올림(최소 300) | 1200 |
+| a_us_body | mixed P50 | micros | 476 | 3배를 100µs 단위 올림(최소 300) | 1500 |
+| a_us_body | mixed P90 | micros | 412 | 3배를 100µs 단위 올림(최소 300) | 1300 |
+| a_us_body | mixed P95 | micros | 449 | 3배를 100µs 단위 올림(최소 300) | 1400 |
+| a_us_body | mixed P99 | micros | 568 | 3배를 100µs 단위 올림(최소 300) | 1800 |
+| a_us_body | mixed Max | micros | 2122 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | slow_body Min | micros | 1293 | 3배를 100µs 단위 올림(최소 300) | 3900 |
+| a_us_body | slow_body Mean | micros | 2089 | 3배를 100µs 단위 올림(최소 300) | 6300 |
+| a_us_body | slow_body P50 | micros | 2142 | 3배를 100µs 단위 올림(최소 300) | 6500 |
+| a_us_body | slow_body P90 | micros | 2990 | 3배를 100µs 단위 올림(최소 300) | 9000 |
+| a_us_body | slow_body P95 | micros | 3505 | 3배를 100µs 단위 올림(최소 300) | 10600 |
+| a_us_body | slow_body P99 | micros | 4770 | 3배를 100µs 단위 올림(최소 300) | 14400 |
+| a_us_body | slow_body Max | micros | 7407 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | submilli Min | micros | 71 | 3배를 100µs 단위 올림(최소 300) | 300 |
+| a_us_body | submilli Mean | micros | 284 | 3배를 100µs 단위 올림(최소 300) | 900 |
+| a_us_body | submilli P50 | micros | 259 | 3배를 100µs 단위 올림(최소 300) | 800 |
+| a_us_body | submilli P90 | micros | 427 | 3배를 100µs 단위 올림(최소 300) | 1300 |
+| a_us_body | submilli P95 | micros | 576 | 3배를 100µs 단위 올림(최소 300) | 1800 |
+| a_us_body | submilli P99 | micros | 1414 | 3배를 100µs 단위 올림(최소 300) | 4300 |
+| a_us_body | submilli Max | micros | 10736 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | timeout Min | micros | 339 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | timeout Mean | micros | 531 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | timeout P50 | micros | 367 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | timeout P90 | micros | 828 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | timeout P95 | micros | 1012 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | timeout P99 | micros | 1482 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+| a_us_body | timeout Max | micros | 3131 | 3배를 100µs 단위 올림(최소 300) | 판정 안 함 |
+
+헤더까지 칸(지금 상수 그대로)의 이번 5번 최대 차이와 지금 상수:
+
+| 시험·통계 | 이번 5번 최대 차이(µs) | 지금 상수 A(µs) | A 대비 |
+|---|---|---|---|
+| arrival Min | 271 | 800 | 33.9% |
+| arrival Mean | 426 | 1400 | 30.4% |
+| arrival P50 | 403 | 1300 | 31.0% |
+| arrival P90 | 488 | 1700 | 28.7% |
+| arrival P95 | 514 | 1800 | 28.6% |
+| arrival P99 | 1392 | 4500 | 30.9% |
+| errors Min | 248 | 800 | 31.0% |
+| errors Mean | 750 | 2300 | 32.6% |
+| errors P50 | 695 | 2000 | 34.8% |
+| errors P90 | 1116 | 3300 | 33.8% |
+| errors P95 | 1423 | 4100 | 34.7% |
+| errors P99 | 2584 | 7900 | 32.7% |
+| fixed Min | 391 | 1000 | 39.1% |
+| fixed Mean | 980 | 2900 | 33.8% |
+| fixed P50 | 924 | 2700 | 34.2% |
+| fixed P90 | 1515 | 4200 | 36.1% |
+| fixed P95 | 1899 | 5300 | 35.8% |
+| fixed P99 | 2814 | 8900 | 31.6% |
+| mixed Min | 178 | 600 | 29.7% |
+| mixed Mean | 388 | 1300 | 29.8% |
+| mixed P50 | 468 | 1400 | 33.4% |
+| mixed P90 | 412 | 1300 | 31.7% |
+| mixed P95 | 449 | 1300 | 34.5% |
+| mixed P99 | 568 | 1700 | 33.4% |
+| slow_body Min | 610 | 1400 | 43.6% |
+| slow_body Mean | 1021 | 2900 | 35.2% |
+| slow_body P50 | 868 | 2700 | 32.1% |
+| slow_body P90 | 1557 | 4800 | 32.4% |
+| slow_body P95 | 2206 | 5800 | 38.0% |
+| slow_body P99 | 3633 | 10000 | 36.3% |
+| submilli Min | 69 | 300 | 23.0% |
+| submilli Mean | 280 | 1000 | 28.0% |
+| submilli P50 | 257 | 800 | 32.1% |
+| submilli P90 | 424 | 1500 | 28.3% |
+| submilli P95 | 570 | 2000 | 28.5% |
+| submilli P99 | 1399 | 4600 | 30.4% |
+
+본문까지 행과 두 기준 건수 행의 항목별 차이(전체 판 5번):
+
+| 시험 | 항목 | 단위 | 실행 수 | 차이 최솟값 | 차이 최댓값 | 최대 \|차이\| |
+|---|---|---|---|---|---|---|
+| fixed | 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| fixed | 본문까지 최소 | micros | 5 | 188 | 391 | 391 |
+| fixed | 본문까지 평균 | micros | 5 | 809 | 1008 | 1008 |
+| fixed | 본문까지 p50 | micros | 5 | 768 | 956 | 956 |
+| fixed | 본문까지 p90 | micros | 5 | 1066 | 1563 | 1563 |
+| fixed | 본문까지 p95 | micros | 5 | 1305 | 1947 | 1947 |
+| fixed | 본문까지 p99 | micros | 5 | 1928 | 2878 | 2878 |
+| fixed | 본문까지 최대 | micros | 5 | 2262 | 8814 | 8814 |
+| fixed | 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+| mixed | 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| mixed | 본문까지 최소 | micros | 5 | 105 | 182 | 182 |
+| mixed | 본문까지 평균 | micros | 5 | 322 | 397 | 397 |
+| mixed | 본문까지 p50 | micros | 5 | 386 | 476 | 476 |
+| mixed | 본문까지 p90 | micros | 5 | 371 | 412 | 412 |
+| mixed | 본문까지 p95 | micros | 5 | 297 | 449 | 449 |
+| mixed | 본문까지 p99 | micros | 5 | 432 | 568 | 568 |
+| mixed | 본문까지 최대 | micros | 5 | 694 | 2122 | 2122 |
+| mixed | 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+| errors | 통과한 요청 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| errors | 통과한 요청 본문까지 최소 | micros | 5 | 108 | 232 | 232 |
+| errors | 통과한 요청 본문까지 평균 | micros | 5 | 606 | 777 | 777 |
+| errors | 통과한 요청 본문까지 p50 | micros | 5 | 567 | 711 | 711 |
+| errors | 통과한 요청 본문까지 p90 | micros | 5 | 820 | 1148 | 1148 |
+| errors | 통과한 요청 본문까지 p95 | micros | 5 | 912 | 1487 | 1487 |
+| errors | 통과한 요청 본문까지 p99 | micros | 5 | 1170 | 2648 | 2648 |
+| errors | 통과한 요청 본문까지 최대 | micros | 5 | 287 | 11247 | 11247 |
+| errors | 통과한 요청 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+| errors | 실패한 요청 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| errors | 실패한 요청 본문까지 최소 | micros | 5 | 154 | 252 | 252 |
+| errors | 실패한 요청 본문까지 평균 | micros | 5 | 422 | 474 | 474 |
+| errors | 실패한 요청 본문까지 p50 | micros | 5 | 304 | 353 | 353 |
+| errors | 실패한 요청 본문까지 p90 | micros | 5 | 495 | 591 | 591 |
+| errors | 실패한 요청 본문까지 p95 | micros | 5 | 608 | 863 | 863 |
+| errors | 실패한 요청 본문까지 p99 | micros | 5 | 920 | 2084 | 2084 |
+| errors | 실패한 요청 본문까지 최대 | micros | 5 | 468 | 3566 | 3566 |
+| errors | 실패한 요청 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+| errors | 모든 요청 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| errors | 모든 요청 본문까지 최소 | micros | 5 | 154 | 252 | 252 |
+| errors | 모든 요청 본문까지 평균 | micros | 5 | 588 | 746 | 746 |
+| errors | 모든 요청 본문까지 p50 | micros | 5 | 559 | 685 | 685 |
+| errors | 모든 요청 본문까지 p90 | micros | 5 | 826 | 1123 | 1123 |
+| errors | 모든 요청 본문까지 p95 | micros | 5 | 908 | 1422 | 1422 |
+| errors | 모든 요청 본문까지 p99 | micros | 5 | 1156 | 2581 | 2581 |
+| errors | 모든 요청 본문까지 최대 | micros | 5 | 287 | 11247 | 11247 |
+| errors | 모든 요청 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+| slow_body | 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| slow_body | 본문까지 최소 | micros | 5 | 802 | 1293 | 1293 |
+| slow_body | 본문까지 평균 | micros | 5 | 1718 | 2089 | 2089 |
+| slow_body | 본문까지 p50 | micros | 5 | 1767 | 2142 | 2142 |
+| slow_body | 본문까지 p90 | micros | 5 | 2333 | 2990 | 2990 |
+| slow_body | 본문까지 p95 | micros | 5 | 2685 | 3505 | 3505 |
+| slow_body | 본문까지 p99 | micros | 5 | 3748 | 4770 | 4770 |
+| slow_body | 본문까지 최대 | micros | 5 | 3629 | 7407 | 7407 |
+| slow_body | 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+| arrival | 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| arrival | 본문까지 최소 | micros | 5 | 208 | 271 | 271 |
+| arrival | 본문까지 평균 | micros | 5 | 390 | 434 | 434 |
+| arrival | 본문까지 p50 | micros | 5 | 382 | 411 | 411 |
+| arrival | 본문까지 p90 | micros | 5 | 415 | 496 | 496 |
+| arrival | 본문까지 p95 | micros | 5 | 444 | 522 | 522 |
+| arrival | 본문까지 p99 | micros | 5 | 548 | 1392 | 1392 |
+| arrival | 본문까지 최대 | micros | 5 | 1203 | 8562 | 8562 |
+| arrival | 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+| submilli | 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| submilli | 본문까지 최소 | micros | 5 | 60 | 71 | 71 |
+| submilli | 본문까지 평균 | micros | 5 | 254 | 284 | 284 |
+| submilli | 본문까지 p50 | micros | 5 | 205 | 259 | 259 |
+| submilli | 본문까지 p90 | micros | 5 | 384 | 427 | 427 |
+| submilli | 본문까지 p95 | micros | 5 | 460 | 576 | 576 |
+| submilli | 본문까지 p99 | micros | 5 | 722 | 1414 | 1414 |
+| submilli | 본문까지 최대 | micros | 5 | 4077 | 10736 | 10736 |
+| submilli | 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+| timeout | 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| timeout | 본문까지 최소 | micros | 5 | 238 | 339 | 339 |
+| timeout | 본문까지 평균 | micros | 5 | 421 | 531 | 531 |
+| timeout | 본문까지 p50 | micros | 5 | 234 | 367 | 367 |
+| timeout | 본문까지 p90 | micros | 5 | 552 | 828 | 828 |
+| timeout | 본문까지 p95 | micros | 5 | 769 | 1012 | 1012 |
+| timeout | 본문까지 p99 | micros | 5 | 980 | 1482 | 1482 |
+| timeout | 본문까지 최대 | micros | 5 | 494 | 3131 | 3131 |
+| timeout | 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+| conn_close | 본문까지 표본 수 | count | 5 | 0 | 0 | 0 |
+| conn_close | 본문까지 최소 | micros | 5 | 369 | 759 | 759 |
+| conn_close | 본문까지 평균 | micros | 5 | 883 | 993 | 993 |
+| conn_close | 본문까지 p50 | micros | 5 | 712 | 792 | 792 |
+| conn_close | 본문까지 p90 | micros | 5 | 1183 | 1565 | 1565 |
+| conn_close | 본문까지 p95 | micros | 5 | 1294 | 1859 | 1859 |
+| conn_close | 본문까지 p99 | micros | 5 | 1689 | 2442 | 2442 |
+| conn_close | 본문까지 최대 | micros | 5 | 2469 | 10565 | 10565 |
+| conn_close | 본문까지 스텝 통계 = 요약 통계 | count | 5 | 0 | 0 | 0 |
+
+짧은 판 10번(두 기준 p50과 상수):
+
+| 시험 | 항목 | 단위 | 실행 수 | 차이 최솟값 | 차이 최댓값 | 최대 \|차이\| |
+|---|---|---|---|---|---|---|
+| fixed | 본문까지 p50 | micros | 10 | 1280 | 1618 | 1618 |
+| fixed | 헤더까지 p50 | micros | 10 | 1184 | 1458 | 1458 |
+| errors | 통과한 요청 본문까지 p50 | micros | 10 | 960 | 1315 | 1315 |
+| errors | 통과한 요청 헤더까지 p50 | micros | 10 | 912 | 1251 | 1251 |
+| errors | 실패한 요청 본문까지 p50 | micros | 10 | 706 | 963 | 963 |
+| errors | 실패한 요청 헤더까지 p50 | micros | 10 | 686 | 935 | 935 |
+| errors | 모든 요청 본문까지 p50 | micros | 10 | 991 | 1269 | 1269 |
+| errors | 모든 요청 헤더까지 p50 | micros | 10 | 927 | 1221 | 1221 |
+| timeout | 본문까지 p50 | micros | 10 | 554 | 939 | 939 |
+| timeout | 헤더까지 p50 | micros | 10 | 502 | 907 | 907 |
+
+| 상수 | 시험·통계 | 단위 | 실측 최대 차이 | 규칙 | 값 |
+|---|---|---|---|---|---|
+| a_us(P50) | errors P50 | micros | 1251 | 10배를 1000µs 단위 올림 | 13000 |
+| a_us(P50) | fixed P50 | micros | 1458 | 10배를 1000µs 단위 올림 | 15000 |
+| a_us_body(P50) | errors P50 | micros | 1315 | 10배를 1000µs 단위 올림 | 14000 |
+| a_us_body(P50) | fixed P50 | micros | 1618 | 10배를 1000µs 단위 올림 | 17000 |
+
 ## 4. 판정하지 않는 칸과 이유
 
 - **최대의 위쪽**: 어느 시험이든 최대는 아래쪽만 판정한다. 새 연결 요청의 연결 시간이 최대 자리에 들어가도 정답 쪽이 볼 수 없다(spec R13). 시험마다 5번 중 최대 차이는 위 「상수 도출 표」의 `Max` 줄에 있다.
 - **`timeout`·`conn_close`의 위쪽 전부**: 요청 대부분(`conn_close`는 전부)이 새 연결이다. 아래쪽 한계만 판정한다.
 - **새 연결이 백분위 자리에 몰릴 때**: 위 규칙(k ÷ n ≥ (1 − q) ÷ 2)이면 그 실행에서 그 칸의 위쪽은 판정하지 않고 보고서에 「위쪽은 판정하지 않음(새 연결 요청 포함)」이라 적는다.
-- **짧은 판의 위쪽**: `fixed`·`errors`의 p50을 뺀 모든 응답 시간 칸은 아래쪽만 판정한다.
-- **정답 서버가 볼 수 없는 것**: Handicap이 요청을 만들기까지의 시간, 클라이언트 쪽 큐 대기, 본문을 다 받을 때까지의 시간(본문 구간은 `slow_body`에서만 맞댄다)은 이 검사가 보증하지 않는다. 처리량의 분모도 다르다(리포트는 run 시작–종료 시각, 정답 쪽은 첫 요청–마지막 요청을 읽은 시각).
+- **짧은 판의 위쪽**: `fixed`·`errors`의 두 기준 p50을 뺀 모든 응답 시간 칸은 아래쪽만 판정한다.
+- **정답 서버가 볼 수 없는 것**: Handicap이 요청을 만들기까지의 시간, 클라이언트 쪽 큐 대기는 이 검사가 보증하지 않는다. 헤더까지 기준을 고른 run의 요약·판정 값은 직접 맞대지 않는다(헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다). 처리량의 분모도 다르다(리포트는 run 시작–종료 시각, 정답 쪽은 첫 요청–마지막 요청을 읽은 시각).
 
 그 밖의 운영체제: 근거 실측이 있는 것은 위의 macOS 한 대뿐이다. Windows·Linux에서는 이 값을 그대로 쓰고 보고서의 「측정 정의」에 그 사실이 적힌다.
 
@@ -475,7 +732,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 1. 결과 폴더(`report.html`, `raw.json`)를 지우지 말고 보존한다.
 2. `--dump-requests`를 붙여 같은 명령으로 다시 돌려 재현되는지 본다. `requests-<시험>.csv`에 요청별 기록이 있다.
 3. 재현되면 Handicap의 결함인지, 측정 정의의 차이인지(예: 연결을 맺는 시간, 분모의 정의) 가려서 사람에게 보고한다. 한 번만 넘고 재현되지 않으면 그 사실과 값을 함께 보고한다.
-4. 새 실측으로 상수를 바꿀 때는 이 문서의 표와 `tolerance.rs`와 `compare_test.rs`의 `measured_constants_are_pinned` 테스트를 같은 커밋에서 바꾸고, 어느 운영체제에서 몇 번 돌렸는지 적는다.
+4. 새 실측으로 상수를 바꿀 때는 이 문서의 표와 `tolerance.rs`(헤더까지 `full_a_us`·`short_p50_a_us`, 본문까지 `full_body_a_us`·`short_body_p50_a_us`)와 `compare_test.rs`의 `measured_constants_are_pinned` 테스트를 같은 커밋에서 바꾸고, 어느 운영체제에서 몇 번 돌렸는지 적는다.
 
 ## 6. 릴리즈 때
 

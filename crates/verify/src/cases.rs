@@ -33,7 +33,8 @@ pub struct CaseSpec {
     pub check_rate: bool,
 }
 
-const STEP_ID: &str = "01HX0000000000000000000001";
+/// 시나리오의 유일한 스텝 id. 리포트의 스텝별 두 기준 통계에서 이 줄을 읽는다.
+pub const STEP_ID: &str = "01HX0000000000000000000001";
 
 fn ms(v: u64) -> Duration {
     Duration::from_millis(v)
@@ -50,11 +51,13 @@ fn plain(delay: Duration, status: u16) -> Behavior {
 }
 
 fn closed_loop(vus: u32, secs: u64) -> Value {
-    json!({ "vus": vus, "duration_seconds": secs })
+    json!({ "vus": vus, "duration_seconds": secs, "latency_basis": "body" })
 }
 
 fn open_loop(rps: u32, secs: u64) -> Value {
-    json!({ "target_rps": rps, "max_in_flight": 20, "duration_seconds": secs })
+    json!({
+        "target_rps": rps, "max_in_flight": 20, "duration_seconds": secs, "latency_basis": "body"
+    })
 }
 
 fn base(
@@ -160,7 +163,9 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
             body_spread: ms(300),
             close: false,
         }),
-        json!({ "vus": 10, "duration_seconds": 30, "measure_phases": true }),
+        json!({
+            "vus": 10, "duration_seconds": 30, "measure_phases": true, "latency_basis": "body"
+        }),
         30,
     );
     slow_body.check_download = true;

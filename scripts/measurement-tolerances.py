@@ -9,6 +9,8 @@
      (단위 micros는 마이크로초, millis는 밀리초, per_sec는 초당 요청 수, count는 건)
   2) 상수 도출: 상수, 시험·통계, 단위, 실측 최대 차이, 규칙, 값
   위쪽을 판정하지 않는 칸(모든 Max, timeout·conn_close 전부)의 값 열은 「판정 안 함」이다.
+  응답 시간 행은 기준마다 따로 모은다: 「헤더까지 <통계>」(기준 이름이 없는 옛 raw.json의
+  「<통계>」도 헤더까지)는 a_us, 「본문까지 <통계>」는 a_us_body.
 표준 오류: 아래 한계를 깬 항목(응답 시간 항목은 lower, 건수 항목은 0이 아닌 차이)과
   실행 실패·판정 불일치한 건수 항목. 하나라도 있으면 종료 코드 1.
 
@@ -33,6 +35,8 @@ STAT_LABELS = {
     "최대": "Max",
 }
 SAMPLE_PREFIXES = ("통과한 요청 ", "실패한 요청 ", "모든 요청 ")
+# 기준 이름 -> 상수 이름. 기준 이름이 없는 라벨(옛 raw.json)은 헤더까지.
+BASES = (("본문까지 ", "a_us_body"), ("헤더까지 ", "a_us"))
 
 
 def fnum(v):
@@ -52,11 +56,19 @@ def ceil_to(x, unit):
 
 
 def stat_of(label):
+    """(상수 이름, 통계) 또는 None."""
     base = label
     for p in SAMPLE_PREFIXES:
         if base.startswith(p):
             base = base[len(p):]
-    return STAT_LABELS.get(base)
+    const = "a_us"
+    for prefix, name in BASES:
+        if base.startswith(prefix):
+            base = base[len(prefix):]
+            const = name
+            break
+    st = STAT_LABELS.get(base)
+    return (const, st) if st else None
 
 
 def main(argv):
@@ -124,24 +136,29 @@ def main(argv):
     for (cid, label), r in rows.items():
         if r["unit"] != "micros" or not r["diffs"]:
             continue
-        st = stat_of(label)
-        if st is None:
+        cs = stat_of(label)
+        if cs is None:
             continue
-        cells[(cid, st)] = max(cells.get((cid, st), max(r["diffs"])), max(r["diffs"]))
+        const, st = cs
+        key = (const, cid, st)
+        cells[key] = max(cells.get(key, max(r["diffs"])), max(r["diffs"]))
     stat_order = list(STAT_LABELS.values())
-    for (cid, st) in sorted(cells, key=lambda k: (k[0], stat_order.index(k[1]))):
-        mx = cells[(cid, st)]
+    const_order = [name for _, name in reversed(BASES)]
+    for (const, cid, st) in sorted(
+        cells, key=lambda k: (const_order.index(k[0]), k[1], stat_order.index(k[2]))
+    ):
+        mx = cells[(const, cid, st)]
         if short:
             if st != "P50" or cid not in ("fixed", "errors"):
                 continue
             v = max(ceil_to(10 * mx, 1000), 1000)
-            print(f"a_us(P50)\t{cid} {st}\tmicros\t{fmt(mx)}\t10배를 1000µs 단위 올림\t{v}")
+            print(f"{const}(P50)\t{cid} {st}\tmicros\t{fmt(mx)}\t10배를 1000µs 단위 올림\t{v}")
         else:
             if st == "Max" or cid in ("timeout", "conn_close"):
                 v = "판정 안 함"
             else:
                 v = max(ceil_to(3 * mx, 100), 300)
-            print(f"a_us\t{cid} {st}\tmicros\t{fmt(mx)}\t3배를 100µs 단위 올림(최소 300)\t{v}")
+            print(f"{const}\t{cid} {st}\tmicros\t{fmt(mx)}\t3배를 100µs 단위 올림(최소 300)\t{v}")
     if not short:
         body = [abs(d) for (c, l), r in rows.items() if r["unit"] == "millis" for d in r["diffs"]]
         if body:

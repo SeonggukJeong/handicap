@@ -41,22 +41,50 @@ fn full_a_us(case_id: &str, stat: Stat) -> Option<u64> {
         "submilli" => [300, 1_000, 800, 1_500, 2_000, 4_600],
         _ => return None,
     };
-    let at = match stat {
-        Stat::Min => 0,
-        Stat::Mean => 1,
-        Stat::P50 => 2,
-        Stat::P90 => 3,
-        Stat::P95 => 4,
-        Stat::P99 => 5,
-        Stat::Max => return None,
-    };
-    Some(row[at])
+    stat_at(stat).map(|at| row[at])
 }
 
 /// 짧은 판 p50 위쪽 여유 A(µs).
 fn short_p50_a_us(case_id: &str) -> Option<u64> {
     match case_id {
         "fixed" => Some(16_000),
+        "errors" => Some(14_000),
+        _ => None,
+    }
+}
+
+/// 통계 순서(최소·평균·p50·p90·p95·p99)의 자리. 최대는 위쪽을 판정하지 않는다.
+fn stat_at(stat: Stat) -> Option<usize> {
+    match stat {
+        Stat::Min => Some(0),
+        Stat::Mean => Some(1),
+        Stat::P50 => Some(2),
+        Stat::P90 => Some(3),
+        Stat::P95 => Some(4),
+        Stat::P99 => Some(5),
+        Stat::Max => None,
+    }
+}
+
+// 본문까지 행의 값은 같은 macOS(Apple M4 Pro)에서 전체 판 5번·짧은 판 10번을 재어 정했다(body-timing).
+/// 전체 판 본문까지 행의 위쪽 여유 A(µs). 통계 순서 = 최소·평균·p50·p90·p95·p99.
+fn full_body_a_us(case_id: &str, stat: Stat) -> Option<u64> {
+    let row = match case_id {
+        "fixed" => [1_200, 3_100, 2_900, 4_700, 5_900, 8_700],
+        "mixed" => [600, 1_200, 1_500, 1_300, 1_400, 1_800],
+        "errors" => [800, 2_400, 2_200, 3_500, 4_500, 8_000],
+        "slow_body" => [3_900, 6_300, 6_500, 9_000, 10_600, 14_400],
+        "arrival" => [900, 1_400, 1_300, 1_500, 1_600, 4_200],
+        "submilli" => [300, 900, 800, 1_300, 1_800, 4_300],
+        _ => return None,
+    };
+    stat_at(stat).map(|at| row[at])
+}
+
+/// 짧은 판 본문까지 p50 위쪽 여유 A(µs).
+fn short_body_p50_a_us(case_id: &str) -> Option<u64> {
+    match case_id {
+        "fixed" => Some(17_000),
         "errors" => Some(14_000),
         _ => None,
     }
@@ -92,6 +120,21 @@ impl Tolerances {
             Table::Short => {
                 if stat == Stat::P50 {
                     short_p50_a_us(case_id)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// 본문까지 행의 위쪽 여유 A(마이크로초). None = 이 칸의 위쪽은 판정하지 않음.
+    pub fn body_a_us(&self, case_id: &str, stat: Stat) -> Option<u64> {
+        match self.table {
+            Table::Uniform(a) => Some(a),
+            Table::Full => full_body_a_us(case_id, stat),
+            Table::Short => {
+                if stat == Stat::P50 {
+                    short_body_p50_a_us(case_id)
                 } else {
                     None
                 }

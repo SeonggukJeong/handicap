@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use handicap_verify::cases::{CaseSpec, Suite, scenario_yaml, suite};
+use handicap_verify::cases::{CaseSpec, STEP_ID, Suite, scenario_yaml, suite};
 use handicap_verify::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict, compare_case};
 use handicap_verify::record::{CaseLog, Ending, Record};
 use handicap_verify::tolerance::{Stat, Tolerances};
@@ -61,31 +61,52 @@ fn stats_all(v: u64) -> Value {
     })
 }
 
+/// 스텝별 두 기준 통계 한쪽(`latency_basis.steps[].header|body`). 통계가 없으면 null.
+fn basis_side(stats: Option<&Value>, count: u64) -> Value {
+    match stats {
+        Some(s) => {
+            let mut b = s.clone();
+            b["count"] = json!(count);
+            b
+        }
+        None => Value::Null,
+    }
+}
+
+/// 요약·스텝별 두 기준이 모두 `stats`인 리포트(헤더까지 = 본문까지 = 요약).
 fn report(count: u64, errors: u64, dist: Value, stats: Option<Value>) -> Value {
     let mut summary = json!({
         "count": count, "errors": errors, "rps": 100.0, "duration_seconds": 30,
         "mean_ms": 0, "p50_ms": 0, "p95_ms": 0, "p99_ms": 0
     });
+    let n = if stats.is_some() { count } else { 0 };
+    let side = basis_side(stats.as_ref(), n);
     if let Some(s) = stats {
         summary["stats"] = s;
     }
-    let n = if summary.get("stats").is_some() {
-        count
-    } else {
-        0
-    };
     json!({
         "summary": summary,
         "windows": [{ "count": count, "n": n }],
         "status_distribution": dist,
         "steps": [{ "download": null }],
         "dropped": 0,
-        "sample": { "selected": "all", "default": "all", "split": false }
+        "sample": { "selected": "all", "default": "all", "split": false },
+        "latency_basis": {
+            "selected": "body",
+            "steps": [{ "step_id": STEP_ID, "header": side, "body": side }]
+        }
     })
 }
 
+/// 초별 창의 표본 수와 스텝별 두 기준의 표본 수를 함께 `n`으로.
 fn set_n(r: &mut Value, n: u64) {
     r["windows"][0]["n"] = json!(n);
+    for side in ["header", "body"] {
+        let s = &mut r["latency_basis"]["steps"][0][side];
+        if s.is_object() {
+            s["count"] = json!(n);
+        }
+    }
 }
 
 fn one(r: Value) -> BTreeMap<String, Value> {
@@ -174,11 +195,11 @@ fn errors_formula() {
 fn lower_bound_catches_smaller_measured() {
     let log = log_of(100, 20_000, 200);
     let v = run_fixed(&log, 100, stats_all(2_000));
-    let p50 = find(&v, "p50");
+    let p50 = find(&v, "본문까지 p50");
     assert_eq!(p50.truth, 20_000.0);
     assert_eq!(p50.verdict, Verdict::Mismatch);
     let v = run_fixed(&log, 100, stats_all(19_990));
-    let p50 = find(&v, "p50");
+    let p50 = find(&v, "본문까지 p50");
     assert_eq!(p50.lower, Some(-21.0));
     assert_eq!(p50.verdict, Verdict::Match);
 }
@@ -187,9 +208,9 @@ fn lower_bound_catches_smaller_measured() {
 fn upper_bound_catches_10x() {
     let log = log_of(100, 20_000, 200);
     let v = run_fixed(&log, 100, stats_all(200_000));
-    assert_eq!(find(&v, "p50").verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "본문까지 p50").verdict, Verdict::Mismatch);
     let v = run_fixed(&log, 100, stats_all(21_000));
-    let p50 = find(&v, "p50");
+    let p50 = find(&v, "본문까지 p50");
     assert_eq!(p50.upper, Some(2_020.0));
     assert_eq!(p50.verdict, Verdict::Match);
 }
@@ -200,7 +221,7 @@ fn max_is_lower_only() {
     let mut s = stats_all(20_000);
     s["max_us"] = json!(100_000);
     let v = run_fixed(&log, 100, s);
-    let max = find(&v, "최대");
+    let max = find(&v, "본문까지 최대");
     assert_eq!(max.verdict, Verdict::Match);
     assert_eq!(max.upper, None);
     assert_eq!(
@@ -210,7 +231,7 @@ fn max_is_lower_only() {
     let mut s = stats_all(20_000);
     s["max_us"] = json!(10_000);
     let v = run_fixed(&log, 100, s);
-    assert_eq!(find(&v, "최대").verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "본문까지 최대").verdict, Verdict::Mismatch);
 }
 
 #[test]
@@ -228,11 +249,11 @@ fn first_conn_share_gates_upper() {
         overflowed: false,
     };
     let v = run_fixed(&log, 1_000, stats_all(20_000));
-    assert_eq!(find(&v, "p99").upper, None);
-    assert!(find(&v, "p95").upper.is_some());
-    assert!(find(&v, "p50").upper.is_some());
-    assert!(find(&v, "최소").upper.is_some());
-    assert!(find(&v, "평균").upper.is_some());
+    assert_eq!(find(&v, "본문까지 p99").upper, None);
+    assert!(find(&v, "본문까지 p95").upper.is_some());
+    assert!(find(&v, "본문까지 p50").upper.is_some());
+    assert!(find(&v, "본문까지 최소").upper.is_some());
+    assert!(find(&v, "본문까지 평균").upper.is_some());
 }
 
 // 통과 표본: n = 30, 부분집합 안 새 연결 k = 0 -> 2·0·1000 = 0 < 30·(1000 − 500) = 15000 (판정함).
@@ -265,9 +286,9 @@ fn sample_subsets() {
         reports.insert(name.to_string(), r);
     }
     let v = items(compare_case(&spec("errors"), &log, &reports, &tol()));
-    let passed = find(&v, "통과한 요청 p50");
-    let failed = find(&v, "실패한 요청 p50");
-    let all = find(&v, "모든 요청 p50");
+    let passed = find(&v, "통과한 요청 본문까지 p50");
+    let failed = find(&v, "실패한 요청 본문까지 p50");
+    let all = find(&v, "모든 요청 본문까지 p50");
     assert_eq!(passed.truth, 30_000.0);
     assert_eq!(failed.truth, 2_000.0);
     assert_eq!(all.truth, 30_000.0);
@@ -391,8 +412,8 @@ fn default_sample_follows_selected() {
     );
     r["sample"]["selected"] = json!("passed");
     let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
-    assert_eq!(find(&v, "최대").truth, 20_000.0);
-    assert_eq!(find(&v, "최대").verdict, Verdict::Match);
+    assert_eq!(find(&v, "본문까지 최대").truth, 20_000.0);
+    assert_eq!(find(&v, "본문까지 최대").verdict, Verdict::Match);
 
     let mut r = report(
         10,
@@ -402,8 +423,8 @@ fn default_sample_follows_selected() {
     );
     r["sample"]["selected"] = json!("all");
     let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
-    assert_eq!(find(&v, "최대").truth, 900_000.0);
-    assert_eq!(find(&v, "최대").verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "본문까지 최대").truth, 900_000.0);
+    assert_eq!(find(&v, "본문까지 최대").verdict, Verdict::Mismatch);
 }
 
 #[test]
@@ -413,7 +434,7 @@ fn none_a_means_upper_unjudged() {
     assert_eq!(t.a_us("fixed", Stat::P90), None);
     let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(2_000_000)));
     let v = items(compare_case(&spec("fixed"), &log, &one(r), &t));
-    let p90 = find(&v, "p90");
+    let p90 = find(&v, "본문까지 p90");
     assert_eq!(p90.verdict, Verdict::Match);
     assert_eq!(p90.upper, None);
     assert_eq!(
@@ -440,7 +461,7 @@ fn gate_reason_wins_over_table_reason() {
     let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(20_000)));
     let v = items(compare_case(&spec("fixed"), &log, &one(r), &t));
     assert_eq!(
-        find(&v, "p90").note.as_deref(),
+        find(&v, "본문까지 p90").note.as_deref(),
         Some("위쪽은 판정하지 않음(새 연결 요청 포함)")
     );
 }
@@ -450,7 +471,7 @@ fn lower_only_case_keeps_first_connection_note() {
     let log = log_of(100, 20_000, 200);
     let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(2_000_000)));
     let v = items(compare_case(&spec("timeout"), &log, &one(r), &tol()));
-    let p50 = find(&v, "p50");
+    let p50 = find(&v, "본문까지 p50");
     assert_eq!(p50.upper, None);
     assert_eq!(
         p50.note.as_deref(),
@@ -478,7 +499,7 @@ fn sample_count_item_always_present() {
     );
     assert_eq!((c.lower, c.upper), (Some(0.0), Some(0.0)));
     let pos = |l: &str| v.iter().position(|i| i.label == l).unwrap();
-    assert!(pos("응답 시간 표본 수") < pos("최소"));
+    assert!(pos("응답 시간 표본 수") < pos("본문까지 최소"));
 
     let mut r = report(100, 0, json!({ "200": 100 }), Some(stats_all(20_000)));
     set_n(&mut r, 99);
@@ -495,7 +516,7 @@ fn stats_absent_and_truth_empty_is_match() {
     let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
     let c = find(&v, "응답 시간 표본 수");
     assert_eq!((c.truth, c.measured, c.verdict), (0.0, 0.0, Verdict::Match));
-    assert!(v.iter().all(|i| i.label != "최소"));
+    assert!(v.iter().all(|i| i.label != "본문까지 최소"));
 }
 
 /// 표본 수가 맞아도 통계가 없으면 응답 시간을 하나도 판정하지 않은 것이므로 불일치다.
@@ -513,7 +534,7 @@ fn stats_absent_but_truth_has_samples_is_mismatch() {
             (c.truth, c.measured, c.verdict),
             (100.0, 100.0, Verdict::Match)
         );
-        let s = find(&v, "응답 시간 통계");
+        let s = find(&v, "본문까지 응답 시간 통계");
         assert_eq!(s.unit, Unit::Micros);
         assert_eq!(s.truth, 20_000.0);
         assert!(s.measured.is_nan());
@@ -522,7 +543,7 @@ fn stats_absent_but_truth_has_samples_is_mismatch() {
             s.note.as_deref(),
             Some("리포트에 응답 시간 통계가 없음(정답 서버 칸은 p50)")
         );
-        assert!(v.iter().all(|i| i.label != "최소"));
+        assert!(v.iter().all(|i| i.label != "본문까지 최소"));
     }
 }
 
@@ -543,12 +564,18 @@ fn stats_absent_in_one_sample_names_that_sample() {
     }
     let v = items(compare_case(&spec("errors"), &log, &reports, &tol()));
     assert_eq!(
-        find(&v, "통과한 요청 응답 시간 통계").verdict,
+        find(&v, "통과한 요청 본문까지 응답 시간 통계").verdict,
         Verdict::Mismatch
     );
-    assert!(v.iter().all(|i| i.label != "실패한 요청 응답 시간 통계"));
-    assert!(v.iter().all(|i| i.label != "모든 요청 응답 시간 통계"));
-    assert_eq!(find(&v, "모든 요청 p50").verdict, Verdict::Match);
+    assert!(
+        v.iter()
+            .all(|i| i.label != "실패한 요청 본문까지 응답 시간 통계")
+    );
+    assert!(
+        v.iter()
+            .all(|i| i.label != "모든 요청 본문까지 응답 시간 통계")
+    );
+    assert_eq!(find(&v, "모든 요청 본문까지 p50").verdict, Verdict::Match);
 }
 
 #[test]
@@ -562,7 +589,7 @@ fn stats_present_but_truth_empty_is_mismatch() {
         (c.truth, c.measured, c.verdict),
         (0.0, 5.0, Verdict::Mismatch)
     );
-    assert!(v.iter().all(|i| i.label != "최소"));
+    assert!(v.iter().all(|i| i.label != "본문까지 최소"));
 }
 
 #[test]
@@ -679,6 +706,44 @@ fn tables() {
     assert!(!Tolerances::for_os("windows", Suite::Full).measured_here());
 }
 
+/// 본문까지 표는 헤더까지 표와 같은 칸에 값이 있다(최대·timeout·conn_close는 없음, 짧은 판은 fixed·errors의 p50만).
+#[test]
+fn body_tables() {
+    let all_stats = [
+        Stat::Min,
+        Stat::Mean,
+        Stat::P50,
+        Stat::P90,
+        Stat::P95,
+        Stat::P99,
+        Stat::Max,
+    ];
+    let full = Tolerances::for_os("macos", Suite::Full);
+    for s in suite(Suite::Full) {
+        for st in all_stats {
+            assert_eq!(
+                full.body_a_us(s.id, st).is_some(),
+                full.a_us(s.id, st).is_some(),
+                "{} {st:?}",
+                s.id
+            );
+            if let Some(a) = full.body_a_us(s.id, st) {
+                assert!((300..=100_000).contains(&a), "{} {st:?}", s.id);
+            }
+        }
+    }
+    let short = Tolerances::for_os("macos", Suite::Short);
+    for id in ["fixed", "errors", "timeout"] {
+        for st in all_stats {
+            let want = st == Stat::P50 && id != "timeout";
+            assert_eq!(short.body_a_us(id, st).is_some(), want, "{id} {st:?}");
+        }
+    }
+    assert!(short.body_a_us("fixed", Stat::P50).unwrap() < 160_000);
+    let uniform = Tolerances::uniform(2_000, 5, 0.02);
+    assert_eq!(uniform.body_a_us("fixed", Stat::Max), Some(2_000));
+}
+
 #[test]
 fn suite_shapes() {
     let ids: Vec<&str> = suite(Suite::Full).iter().map(|s| s.id).collect();
@@ -704,6 +769,9 @@ fn suite_shapes() {
         assert_eq!(s.duration_secs, 3);
         assert_eq!(s.profile["vus"], 5);
         assert_eq!(s.profile["duration_seconds"], 3);
+    }
+    for s in suite(Suite::Full).iter().chain(&short) {
+        assert_eq!(s.profile["latency_basis"], "body", "{}", s.id);
     }
 
     let mixed = spec("mixed");
@@ -862,9 +930,32 @@ fn measured_constants_are_pinned() {
     assert_eq!(full.b_ms(), 20);
     assert_eq!(full.rate_rel(), 0.005);
 
+    // 본문까지 표(body-timing 실측, 같은 문서의 「본문까지 기준의 허용 폭」).
+    let body_rows: [(&str, [u64; 6]); 6] = [
+        ("fixed", [1200, 3100, 2900, 4700, 5900, 8700]),
+        ("mixed", [600, 1200, 1500, 1300, 1400, 1800]),
+        ("errors", [800, 2400, 2200, 3500, 4500, 8000]),
+        ("slow_body", [3900, 6300, 6500, 9000, 10600, 14400]),
+        ("arrival", [900, 1400, 1300, 1500, 1600, 4200]),
+        ("submilli", [300, 900, 800, 1300, 1800, 4300]),
+    ];
+    for (id, want) in body_rows {
+        for (st, w) in stats.iter().zip(want) {
+            assert_eq!(full.body_a_us(id, *st), Some(w), "body {id} {st:?}");
+        }
+        assert_eq!(full.body_a_us(id, Stat::Max), None, "body {id} Max");
+    }
+    for id in ["timeout", "conn_close"] {
+        for st in stats {
+            assert_eq!(full.body_a_us(id, st), None, "body {id} {st:?}");
+        }
+    }
+
     let short = Tolerances::for_os("macos", Suite::Short);
     assert_eq!(short.a_us("fixed", Stat::P50), Some(16_000));
     assert_eq!(short.a_us("errors", Stat::P50), Some(14_000));
+    assert_eq!(short.body_a_us("fixed", Stat::P50), Some(17_000));
+    assert_eq!(short.body_a_us("errors", Stat::P50), Some(14_000));
     assert_eq!(short.b_ms(), 20);
     assert_eq!(short.rate_rel(), 0.005);
 }
@@ -911,7 +1002,10 @@ fn special_rows_carry_reference_and_source() {
         "상태 코드 200",
         "오류 수",
         "응답 시간 표본 수",
-        "p50",
+        "본문까지 표본 수",
+        "헤더까지 표본 수",
+        "본문까지 p50",
+        "헤더까지 p50",
         "초당 요청 수",
     ] {
         let it = find(&v, label);
@@ -921,6 +1015,16 @@ fn special_rows_carry_reference_and_source() {
             "{label}"
         );
     }
+    let same = find(&v, "본문까지 스텝 통계 = 요약 통계");
+    assert_eq!(
+        (same.reference, same.measured_by),
+        (Reference::Expected, Source::Handicap)
+    );
+    assert_eq!(same.unit, Unit::Count);
+    assert_eq!(
+        (same.truth, same.measured, same.verdict),
+        (0.0, 0.0, Verdict::Match)
+    );
 }
 
 #[test]
@@ -963,4 +1067,454 @@ fn absent_status_distribution_reads_as_missing() {
         (c.truth, c.measured, c.verdict),
         (1.0, 0.0, Verdict::Mismatch)
     );
+}
+
+const STAT_LABELS: [&str; 7] = ["최소", "평균", "p50", "p90", "p95", "p99", "최대"];
+
+/// 헤더까지 `head_us`, 본문 마지막 조각까지 `head_us + body_us`인 요청 `n`개.
+fn two_basis_log(n: u64, head_us: u64, body_us: u64) -> CaseLog {
+    let base = Instant::now();
+    let records = (0..n)
+        .map(|i| {
+            let mut r = rec(base, i, head_us, 200);
+            r.t_last = r.t_head.map(|h| h + Duration::from_micros(body_us));
+            r
+        })
+        .collect();
+    CaseLog {
+        records,
+        overflowed: false,
+    }
+}
+
+/// 요약 통계 = `summary`, 스텝별 헤더까지 = `header`, 스텝별 본문까지 = `body_step`.
+fn two_basis_report(n: u64, header: Value, summary: Value, body_step: Value) -> Value {
+    let mut r = report(n, 0, json!({ "200": n }), Some(summary));
+    r["latency_basis"]["steps"][0]["header"] = basis_side(Some(&header), n);
+    r["latency_basis"]["steps"][0]["body"] = basis_side(Some(&body_step), n);
+    r
+}
+
+#[test]
+fn body_rows_read_summary_and_header_rows_read_steps() {
+    let log = two_basis_log(100, 10_000, 300_000);
+    let r = two_basis_report(
+        100,
+        stats_all(10_000),
+        stats_all(310_000),
+        stats_all(310_000),
+    );
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    for st in STAT_LABELS {
+        let b = find(&v, &format!("본문까지 {st}"));
+        assert_eq!(
+            (b.truth, b.measured, b.verdict),
+            (310_000.0, 310_000.0, Verdict::Match),
+            "본문까지 {st}"
+        );
+        assert_eq!(b.unit, Unit::Micros);
+        assert_eq!(
+            (b.reference, b.measured_by),
+            (Reference::TruthServer, Source::Handicap)
+        );
+        let h = find(&v, &format!("헤더까지 {st}"));
+        assert_eq!(
+            (h.truth, h.measured, h.verdict),
+            (10_000.0, 10_000.0, Verdict::Match),
+            "헤더까지 {st}"
+        );
+        assert_eq!(
+            (h.reference, h.measured_by),
+            (Reference::TruthServer, Source::Handicap)
+        );
+    }
+    let b = find(&v, "본문까지 p50");
+    assert_eq!(b.lower, Some(-311.0));
+    assert_eq!(b.upper, Some(2_310.0));
+    let h = find(&v, "헤더까지 p50");
+    assert_eq!(h.lower, Some(-11.0));
+    assert_eq!(h.upper, Some(2_010.0));
+
+    // 요약이 헤더까지 값이면 본문까지 행이 아래 한계에 걸리고, 스텝 본문까지와 요약이 일곱 칸 모두 다르다.
+    let r = two_basis_report(
+        100,
+        stats_all(10_000),
+        stats_all(10_000),
+        stats_all(310_000),
+    );
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    assert_eq!(find(&v, "본문까지 p50").verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "본문까지 p50").measured, 10_000.0);
+    assert_eq!(find(&v, "헤더까지 p50").verdict, Verdict::Match);
+    let same = find(&v, "본문까지 스텝 통계 = 요약 통계");
+    assert_eq!(
+        (same.truth, same.measured, same.verdict),
+        (0.0, 7.0, Verdict::Mismatch)
+    );
+
+    // 스텝별 헤더까지가 본문까지 값이면 헤더까지 행이 위 한계에 걸린다.
+    let r = two_basis_report(
+        100,
+        stats_all(310_000),
+        stats_all(310_000),
+        stats_all(310_000),
+    );
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    assert_eq!(find(&v, "헤더까지 p50").verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "헤더까지 p50").measured, 310_000.0);
+    assert_eq!(find(&v, "본문까지 p50").verdict, Verdict::Match);
+}
+
+#[test]
+fn basis_rows_order() {
+    let log = two_basis_log(100, 10_000, 300_000);
+    let r = two_basis_report(
+        100,
+        stats_all(10_000),
+        stats_all(310_000),
+        stats_all(310_000),
+    );
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let pos = |l: &str| v.iter().position(|i| i.label == l).unwrap();
+    let order = [
+        "응답 시간 표본 수",
+        "본문까지 표본 수",
+        "헤더까지 표본 수",
+        "본문까지 최소",
+        "본문까지 최대",
+        "헤더까지 최소",
+        "헤더까지 최대",
+        "본문까지 스텝 통계 = 요약 통계",
+    ];
+    for w in order.windows(2) {
+        assert!(pos(w[0]) < pos(w[1]), "{} < {}", w[0], w[1]);
+    }
+}
+
+#[test]
+fn basis_counts_each_match_truth() {
+    let log = two_basis_log(100, 10_000, 300_000);
+    let base = two_basis_report(
+        100,
+        stats_all(10_000),
+        stats_all(310_000),
+        stats_all(310_000),
+    );
+    let v = items(compare_case(
+        &spec("fixed"),
+        &log,
+        &one(base.clone()),
+        &tol(),
+    ));
+    for label in ["본문까지 표본 수", "헤더까지 표본 수"] {
+        let c = find(&v, label);
+        assert_eq!(c.unit, Unit::Count);
+        assert_eq!((c.lower, c.upper), (Some(0.0), Some(0.0)));
+        assert_eq!(
+            (c.truth, c.measured, c.verdict),
+            (100.0, 100.0, Verdict::Match),
+            "{label}"
+        );
+    }
+
+    let mut r = base.clone();
+    r["latency_basis"]["steps"][0]["body"]["count"] = json!(99);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "본문까지 표본 수");
+    assert_eq!(
+        (c.truth, c.measured, c.verdict),
+        (100.0, 99.0, Verdict::Mismatch)
+    );
+    assert_eq!(find(&v, "헤더까지 표본 수").verdict, Verdict::Match);
+
+    let mut r = base;
+    r["latency_basis"]["steps"][0]["header"]["count"] = json!(101);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "헤더까지 표본 수");
+    assert_eq!(
+        (c.truth, c.measured, c.verdict),
+        (100.0, 101.0, Verdict::Mismatch)
+    );
+    assert_eq!(find(&v, "본문까지 표본 수").verdict, Verdict::Match);
+}
+
+/// 정답 본문까지 표본은 `t_last`가 있는 기록만.
+#[test]
+fn body_truth_needs_t_last() {
+    let mut log = two_basis_log(100, 10_000, 300_000);
+    log.records[0].t_last = None;
+    let r = two_basis_report(
+        100,
+        stats_all(10_000),
+        stats_all(310_000),
+        stats_all(310_000),
+    );
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "본문까지 표본 수");
+    assert_eq!(
+        (c.truth, c.measured, c.verdict),
+        (99.0, 100.0, Verdict::Mismatch)
+    );
+    assert_eq!(find(&v, "헤더까지 표본 수").truth, 100.0);
+}
+
+#[test]
+fn missing_basis_steps_is_exec_failure() {
+    let log = log_of(10, 20_000, 200);
+    let base = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));
+    let mut no_block = base.clone();
+    no_block.as_object_mut().unwrap().remove("latency_basis");
+    let mut null_block = base.clone();
+    null_block["latency_basis"] = Value::Null;
+    let mut no_steps = base.clone();
+    no_steps["latency_basis"]
+        .as_object_mut()
+        .unwrap()
+        .remove("steps");
+    let mut null_steps = base.clone();
+    null_steps["latency_basis"]["steps"] = Value::Null;
+    for r in [no_block, null_block, no_steps, null_steps] {
+        match compare_case(&spec("fixed"), &log, &one(r), &tol()) {
+            CaseOutcome::ExecFailed(m) => {
+                assert_eq!(
+                    m,
+                    "리포트에 스텝별 두 기준 응답 시간(latency_basis.steps)이 없음"
+                )
+            }
+            CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+        }
+    }
+
+    let mut header_run = base;
+    header_run["latency_basis"]["selected"] = json!("header");
+    match compare_case(&spec("fixed"), &log, &one(header_run), &tol()) {
+        CaseOutcome::ExecFailed(m) => assert_eq!(m, "리포트의 응답 시간 기준이 본문까지가 아님"),
+        CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+    }
+}
+
+/// 한 표본에만 블록이 없어도 실행 실패다.
+#[test]
+fn missing_basis_steps_in_one_sample_is_exec_failure() {
+    let log = log_of(10, 30_000, 200);
+    let mut reports = BTreeMap::new();
+    for name in ["passed", "failed", "all"] {
+        let mut r = report(10, 0, json!({ "200": 10 }), Some(stats_all(30_000)));
+        if name == "failed" {
+            set_n(&mut r, 0);
+            r.as_object_mut().unwrap().remove("latency_basis");
+        }
+        reports.insert(name.to_string(), r);
+    }
+    match compare_case(&spec("errors"), &log, &reports, &tol()) {
+        CaseOutcome::ExecFailed(m) => {
+            assert_eq!(
+                m,
+                "리포트에 스텝별 두 기준 응답 시간(latency_basis.steps)이 없음"
+            )
+        }
+        CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+    }
+}
+
+/// 스텝 줄이 없으면 두 기준 행이 값 없음(NaN)으로 불일치다.
+#[test]
+fn basis_step_absent_reads_as_missing() {
+    let log = log_of(10, 20_000, 200);
+    let mut empty = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));
+    empty["latency_basis"]["steps"] = json!([]);
+    let mut other_step = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));
+    other_step["latency_basis"]["steps"][0]["step_id"] = json!("01HX0000000000000000000002");
+    for r in [empty, other_step] {
+        let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+        for label in ["본문까지 표본 수", "헤더까지 표본 수"] {
+            let c = find(&v, label);
+            assert!(c.measured.is_nan(), "{label}");
+            assert_eq!(c.verdict, Verdict::Mismatch, "{label}");
+        }
+        let h = find(&v, "헤더까지 응답 시간 통계");
+        assert!(h.measured.is_nan());
+        assert_eq!(h.verdict, Verdict::Mismatch);
+        assert_eq!(
+            h.note.as_deref(),
+            Some("리포트에 스텝별 헤더까지 통계가 없음(정답 서버 칸은 p50)")
+        );
+        assert!(v.iter().all(|i| i.label != "헤더까지 최소"));
+        assert_eq!(find(&v, "본문까지 p50").verdict, Verdict::Match);
+        let same = find(&v, "본문까지 스텝 통계 = 요약 통계");
+        assert!(same.measured.is_nan());
+        assert_eq!(same.verdict, Verdict::Mismatch);
+    }
+}
+
+/// 한쪽이 null(표본 없음)이면 그쪽 표본 수는 0으로 읽는다.
+#[test]
+fn null_basis_side_counts_zero() {
+    let log = log_of(10, 20_000, 200);
+    let mut r = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));
+    r["latency_basis"]["steps"][0]["header"] = Value::Null;
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "헤더까지 표본 수");
+    assert_eq!(
+        (c.truth, c.measured, c.verdict),
+        (10.0, 0.0, Verdict::Mismatch)
+    );
+    assert_eq!(
+        find(&v, "헤더까지 응답 시간 통계").verdict,
+        Verdict::Mismatch
+    );
+
+    // 정답 표본도 없으면 일치이고 통계 행은 없다.
+    let log = closed_log(10);
+    let r = report(10, 10, json!({ "0": 10 }), None);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    for label in ["본문까지 표본 수", "헤더까지 표본 수"] {
+        let c = find(&v, label);
+        assert_eq!((c.truth, c.measured, c.verdict), (0.0, 0.0, Verdict::Match));
+    }
+    assert!(
+        v.iter()
+            .all(|i| i.label != "헤더까지 응답 시간 통계" && i.label != "헤더까지 최소")
+    );
+    let same = find(&v, "본문까지 스텝 통계 = 요약 통계");
+    assert_eq!((same.measured, same.verdict), (0.0, Verdict::Match));
+}
+
+#[test]
+fn body_step_must_equal_summary() {
+    let log = log_of(10, 20_000, 200);
+    let mut r = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));
+    r["latency_basis"]["steps"][0]["body"]["p99_us"] = json!(20_001);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let same = find(&v, "본문까지 스텝 통계 = 요약 통계");
+    assert_eq!(
+        (same.truth, same.measured, same.verdict),
+        (0.0, 1.0, Verdict::Mismatch)
+    );
+    assert_eq!(same.note.as_deref(), Some("다른 칸: p99"));
+
+    // 한쪽에 칸이 없으면 다른 칸으로 센다.
+    let mut r = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));
+    r["latency_basis"]["steps"][0]["body"]
+        .as_object_mut()
+        .unwrap()
+        .remove("max_us");
+    r["summary"]["stats"]["min_us"] = json!(19_000);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let same = find(&v, "본문까지 스텝 통계 = 요약 통계");
+    assert_eq!((same.measured, same.verdict), (2.0, Verdict::Mismatch));
+    assert_eq!(same.note.as_deref(), Some("다른 칸: 최소, 최대"));
+
+    // 스텝 본문까지만 null이면 값 없음.
+    let mut r = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));
+    r["latency_basis"]["steps"][0]["body"] = Value::Null;
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let same = find(&v, "본문까지 스텝 통계 = 요약 통계");
+    assert!(same.measured.is_nan());
+    assert_eq!(same.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn body_rows_follow_gating_and_lower_only() {
+    let base = Instant::now();
+    let records: Vec<Record> = (0..100)
+        .map(|i| {
+            let mut r = rec(base, i, 20_000, 200);
+            r.first_on_conn = true;
+            r
+        })
+        .collect();
+    let log = CaseLog {
+        records,
+        overflowed: false,
+    };
+    let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(20_000)));
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    for basis in ["본문까지", "헤더까지"] {
+        let p90 = find(&v, &format!("{basis} p90"));
+        assert_eq!(p90.upper, None, "{basis}");
+        assert_eq!(
+            p90.note.as_deref(),
+            Some("위쪽은 판정하지 않음(새 연결 요청 포함)")
+        );
+        assert_eq!(find(&v, &format!("{basis} 최대")).upper, None);
+    }
+
+    let log = log_of(100, 20_000, 200);
+    let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(2_000_000)));
+    let v = items(compare_case(&spec("timeout"), &log, &one(r), &tol()));
+    for basis in ["본문까지", "헤더까지"] {
+        let p50 = find(&v, &format!("{basis} p50"));
+        assert_eq!(p50.upper, None, "{basis}");
+        assert_eq!(p50.verdict, Verdict::Match, "{basis}");
+    }
+    let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(19_000)));
+    let v = items(compare_case(&spec("timeout"), &log, &one(r), &tol()));
+    for basis in ["본문까지", "헤더까지"] {
+        assert_eq!(
+            find(&v, &format!("{basis} p50")).verdict,
+            Verdict::Mismatch,
+            "{basis}"
+        );
+    }
+}
+
+/// 본문까지 행의 위쪽은 본문까지 표(`body_a_us`)를 쓴다.
+#[test]
+fn body_rows_use_body_table() {
+    let log = log_of(100, 20_000, 200);
+    let short = Tolerances::for_os("macos", Suite::Short);
+    let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(20_000)));
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &short));
+    let b = find(&v, "본문까지 p50");
+    let h = find(&v, "헤더까지 p50");
+    assert_eq!(
+        b.upper,
+        Some(short.body_a_us("fixed", Stat::P50).unwrap() as f64 + 20.0)
+    );
+    assert_eq!(
+        h.upper,
+        Some(short.a_us("fixed", Stat::P50).unwrap() as f64 + 20.0)
+    );
+}
+
+#[test]
+fn sample_prefixes_apply_to_basis_rows() {
+    let base = Instant::now();
+    let mut records = Vec::new();
+    for i in 0..30 {
+        records.push(rec(base, i, 30_000, 200));
+    }
+    for i in 30..40 {
+        records.push(rec(base, i, 2_000, 500));
+    }
+    let log = CaseLog {
+        records,
+        overflowed: false,
+    };
+    let mut reports = BTreeMap::new();
+    for (name, v, n) in [
+        ("passed", 30_000, 30),
+        ("failed", 2_000, 10),
+        ("all", 30_000, 40),
+    ] {
+        let mut r = report(40, 10, json!({ "200": 30, "500": 10 }), Some(stats_all(v)));
+        set_n(&mut r, n);
+        reports.insert(name.to_string(), r);
+    }
+    let v = items(compare_case(&spec("errors"), &log, &reports, &tol()));
+    for (prefix, truth, n) in [
+        ("통과한 요청 ", 30_000.0, 30.0),
+        ("실패한 요청 ", 2_000.0, 10.0),
+        ("모든 요청 ", 30_000.0, 40.0),
+    ] {
+        for basis in ["본문까지", "헤더까지"] {
+            let p = find(&v, &format!("{prefix}{basis} p50"));
+            assert_eq!((p.truth, p.verdict), (truth, Verdict::Match));
+            let c = find(&v, &format!("{prefix}{basis} 표본 수"));
+            assert_eq!((c.truth, c.measured, c.verdict), (n, n, Verdict::Match));
+        }
+        let same = find(&v, &format!("{prefix}본문까지 스텝 통계 = 요약 통계"));
+        assert_eq!(same.verdict, Verdict::Match);
+    }
 }
