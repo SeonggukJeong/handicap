@@ -1330,7 +1330,7 @@ closed-loop VU 곡선(`vu_stages`, UI·API 둘 다)은 정상(0→5 VU/6s = 265 
   - **(0-5) 「이 결과로 확인된 것」 문장은 결과에 따라 세 가지**(전체 판 모두 일치 / 짧은 판 모두 일치 / 불일치·실행 실패가 있으면 「확인되지 않은 것」 목록). 머리 줄에 「전체 판」·「짧은 판」을 적는다.
   - **(0-6) 붙기 방식의 두 거부와 끄는 플래그**: 루프백이 아닌 `--controller` 주소와 풀 모드 Handicap은 거부하고 `--allow-remote-controller`·`--allow-pool`로만 연다(잠금이 아니라 허용 + 경고, working-rules §5). 틀렸을 때의 값: 플래그 하나.
 - **(1) 확인 못 한 것**
-  - **Windows에서의 실행**(이 맥에서 불가): 허용 폭 표는 macOS(Apple M4 Pro) 실측뿐이다. Windows에서는 보고서가 「이 운영체제에서는 허용 폭의 근거 실측이 없어 macOS에서 잰 값을 썼다」고 적는다. 사용자가 회사 PC에서 돌려 `raw.json`을 주면 `scripts/measurement-tolerances.py`로 Windows 표를 만든다. Ctrl-C 처리도 Windows에서 못 봤다.
+  - **Windows에서의 실행**(이 맥에서 불가) — **사용자 결정(2026-11-30): 큰 의미가 없어 보이니 나중에 하고 싶을 때 한다. 먼저 꺼내거나 다음 작업으로 추천하지 않는다.** 허용 폭 표는 macOS(Apple M4 Pro) 실측뿐이다. Windows에서는 보고서가 「이 운영체제에서는 허용 폭의 근거 실측이 없어 macOS에서 잰 값을 썼다」고 적는다. 사용자가 회사 PC에서 돌려 `raw.json`을 주면 `scripts/measurement-tolerances.py`로 Windows 표를 만든다. Ctrl-C 처리도 Windows에서 못 봤다.
   - **`release.yml`의 `windows-verify` job**: 실제 태그 push 전에는 돌려 볼 수 없다. `windows-tui`와 같은 배선(`publish.needs`에는 있고 `publish.if`에는 없음)이라 실패해도 릴리즈는 막히지 않는다. 다음 릴리즈에서 에셋 `handicap-verify_<버전>_windows-x86_64.zip`이 붙었는지 본다.
   - **데스크톱 앱의 REST 포트를 화면에서 읽는 곳**(US2의 붙기 방식): 앱은 `127.0.0.1` 포트 0으로 띄워 실행마다 포트가 다르고, 화면에 주소를 글자로 보이는 곳을 찾지 못했다(`docs/dev/measurement-verification.md`에 「확인 못 함」으로 적음). 회사 PC에서는 띄우기 방식(`--spawn`)이 기본 경로다. 해소 후보: 앱 「설정」에 REST 주소 한 줄, 또는 `handicap-verify`가 데스크톱 실행 파일을 직접 띄우는 옵션.
   - **불일치 모양을 「허용 폭 0으로 준 실제 실행」으로는 보지 않았다**(spec §9): 대신 실제 그리기 경로에 손으로 만든 결과(불일치 7건·실행 실패 1건·긴 조건 글·1,234,567 같은 큰 수)를 넣어 인쇄 폭 718px에서 넘침 0을 쟀고, 「정말 잡는지」는 짧은 판 통합 테스트의 되돌려 확인 셋(정답 건수 +1 · 정답 응답 시간 ×10 · 리포트 p50 ×10)이 지킨다.
