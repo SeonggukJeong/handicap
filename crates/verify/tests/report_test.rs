@@ -862,8 +862,36 @@ fn write_extreme_sample() {
         CaseOutcome::Compared(vec![
             count("요청 수", 1_234_567.0, 1_234_567.0),
             count("오류 수", 2_134.0, 2_131.0),
-            count("상태 코드 합계 = 요청 수", 1_234_567.0, 1_234_567.0),
-            count("초별 합계 = 요청 수", 1_234_567.0, 1_234_567.0),
+            with_reference(
+                count("본문 도중 끊김", 0.0, 3.0),
+                Reference::Expected,
+                Source::TruthServer,
+            ),
+            with_reference(
+                count("상태 코드 합계 = 요청 수", 1_234_567.0, 1_234_567.0),
+                Reference::HandicapTotal,
+                Source::Handicap,
+            ),
+            with_reference(
+                count("초별 합계 = 요청 수", 1_234_567.0, 1_234_567.0),
+                Reference::HandicapTotal,
+                Source::Handicap,
+            ),
+            with_reference(
+                count("보내지 못한 도착", 0.0, 0.0),
+                Reference::Expected,
+                Source::Handicap,
+            ),
+            item(
+                "통과한 요청 응답 시간 통계",
+                Unit::Micros,
+                20_118.0,
+                f64::NAN,
+                None,
+                None,
+                Verdict::Mismatch,
+                Some("리포트에 응답 시간 통계가 없음"),
+            ),
             item(
                 "모든 요청 평균",
                 Unit::Micros,
@@ -960,6 +988,42 @@ fn write_extreme_sample() {
     );
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("report.html"), render_html(&r)).unwrap();
+
+    // 짧은 판이 모두 일치한 경우: 「이 결과로 확인된 것(짧은 판)」 문장을 보려고.
+    let short_case = |id: &'static str, title: &'static str| {
+        case(
+            id,
+            title,
+            CaseOutcome::Compared(vec![
+                count("요청 수", 742.0, 742.0),
+                with_reference(
+                    count("본문 도중 끊김", 0.0, 0.0),
+                    Reference::Expected,
+                    Source::TruthServer,
+                ),
+                item(
+                    "p50",
+                    Unit::Micros,
+                    20_118.0,
+                    21_530.0,
+                    Some(-21.0),
+                    Some(16_020.0),
+                    Verdict::Match,
+                    None,
+                ),
+            ]),
+        )
+    };
+    let mut ok = suite(vec![
+        short_case("fixed", "고정 지연"),
+        short_case("errors", "오류 응답 혼합"),
+        short_case("timeout", "응답 없음"),
+    ]);
+    ok.suite = Suite::Short;
+    ok.elapsed_secs = 11;
+    std::fs::write(dir.join("report-short-ok.html"), render_html(&ok)).unwrap();
+    ok.suite = Suite::Full;
+    std::fs::write(dir.join("report-full-ok.html"), render_html(&ok)).unwrap();
 }
 
 /// `selector { … }` 규칙 본문 하나.
