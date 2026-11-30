@@ -56,6 +56,18 @@ async fn get(stream: &mut TcpStream, path: &str) -> (u16, Vec<u8>) {
     (status, body)
 }
 
+async fn bytes_until_close(stream: &mut TcpStream) -> usize {
+    let mut total = 0;
+    let mut tmp = [0u8; 4096];
+    loop {
+        match tokio::time::timeout(Duration::from_secs(2), stream.read(&mut tmp)).await {
+            Ok(Ok(n)) if n > 0 => total += n,
+            Ok(_) => return total,
+            Err(_) => panic!("연결이 2초 안에 닫히지 않았다"),
+        }
+    }
+}
+
 async fn take_when_nonempty(server: &TruthServer, case: &str, within: Duration) -> CaseLog {
     let deadline = tokio::time::Instant::now() + within;
     loop {
@@ -178,6 +190,7 @@ async fn bytes_during_hold_is_out_of_protocol() {
     let log = take_when_nonempty(&server, "b", Duration::from_secs(2)).await;
     assert_eq!(log.records.len(), 1);
     assert_eq!(log.records[0].ending, Ending::OutOfProtocol);
+    assert_eq!(bytes_until_close(&mut s).await, 0);
 }
 
 #[tokio::test]
@@ -191,6 +204,7 @@ async fn chunked_request_is_out_of_protocol() {
     let log = take_when_nonempty(&server, "k", Duration::from_secs(2)).await;
     assert_eq!(log.records.len(), 1);
     assert_eq!(log.records[0].ending, Ending::OutOfProtocol);
+    assert_eq!(bytes_until_close(&mut s).await, 0);
 }
 
 #[tokio::test]
@@ -254,4 +268,179 @@ async fn take_clears() {
     get(&mut s, "/t/t").await;
     assert_eq!(server.take("t").records.len(), 1);
     assert_eq!(server.take("t").records.len(), 0);
+}
+
+#[tokio::test]
+async fn one_shot_body_has_equal_head_and_last() {
+    let server = TruthServer::start().await.unwrap();
+    server.register(
+        "o",
+        fixed(Behavior {
+            body_bytes: 1000,
+            ..behavior()
+        }),
+    );
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    get(&mut s, "/t/o").await;
+    let log = server.take("o");
+    assert_eq!(log.records.len(), 1);
+    assert_eq!(log.records[0].t_last, log.records[0].t_head);
+}
+
+async fn malformed_case(case: &str, raw: &[u8]) -> (CaseLog, usize) {
+    let server = TruthServer::start().await.unwrap();
+    server.register(case, fixed(behavior()));
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    s.write_all(raw).await.unwrap();
+    let extra = bytes_until_close(&mut s).await;
+    (
+        server.take_settled(case, Duration::from_secs(2)).await,
+        extra,
+    )
+}
+
+#[tokio::test]
+async fn bad_content_length_is_out_of_protocol() {
+    let (log, extra) =
+        malformed_case("m", b"POST /t/m HTTP/1.1\r\nContent-Length: abc\r\n\r\n").await;
+    assert_eq!(log.records.len(), 1);
+    assert_eq!(log.records[0].ending, Ending::OutOfProtocol);
+    assert_eq!(extra, 0);
+}
+
+#[tokio::test]
+async fn header_without_colon_is_out_of_protocol() {
+    let (log, extra) = malformed_case("n", b"GET /t/n HTTP/1.1\r\nno colon here\r\n\r\n").await;
+    assert_eq!(log.records.len(), 1);
+    assert_eq!(log.records[0].ending, Ending::OutOfProtocol);
+    assert_eq!(extra, 0);
+}
+
+#[tokio::test]
+async fn overflowing_content_length_is_out_of_protocol() {
+    let raw = format!(
+        "POST /t/v HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+        usize::MAX
+    );
+    let (log, extra) = malformed_case("v", raw.as_bytes()).await;
+    assert_eq!(log.records.len(), 1);
+    assert_eq!(log.records[0].ending, Ending::OutOfProtocol);
+    assert_eq!(extra, 0);
+}
+
+#[tokio::test]
+async fn garbage_request_line_leaves_no_record() {
+    let (log, extra) = malformed_case("g", b"garbage\r\n\r\n").await;
+    assert_eq!(log.records.len(), 0);
+    assert_eq!(extra, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn take_settled_waits_for_in_flight_records() {
+    let server = TruthServer::start().await.unwrap();
+    for round in 0..20 {
+        let id = format!("settle{round}");
+        server.register(
+            &id,
+            fixed(Behavior {
+                head_delay: Duration::from_secs(3),
+                ..behavior()
+            }),
+        );
+        let mut conns = Vec::new();
+        for _ in 0..20 {
+            let mut s = TcpStream::connect(server.addr()).await.unwrap();
+            s.write_all(format!("GET /t/{id} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            conns.push(s);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(conns);
+        let log = server.take_settled(&id, Duration::from_secs(2)).await;
+        assert_eq!(log.records.len(), 20, "round {round}");
+        assert!(
+            log.records
+                .iter()
+                .all(|r| r.ending == Ending::ClosedBeforeResponse),
+            "round {round}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn in_flight_counts_held_request() {
+    let server = TruthServer::start().await.unwrap();
+    server.register(
+        "q",
+        fixed(Behavior {
+            head_delay: Duration::from_millis(300),
+            ..behavior()
+        }),
+    );
+    assert_eq!(server.in_flight("q"), 0);
+    assert_eq!(server.in_flight("unknown"), 0);
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    s.write_all(b"GET /t/q HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(server.in_flight("q"), 1);
+    read_response(&mut s).await;
+    let log = server.take_settled("q", Duration::from_secs(2)).await;
+    assert_eq!(log.records.len(), 1);
+    assert_eq!(server.in_flight("q"), 0);
+}
+
+#[tokio::test]
+async fn zero_delay_head_is_not_held() {
+    let server = TruthServer::start().await.unwrap();
+    server.register("z", fixed(behavior()));
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    for _ in 0..200 {
+        get(&mut s, "/t/z").await;
+    }
+    let log = server.take_settled("z", Duration::from_secs(2)).await;
+    let mut us: Vec<u64> = log.records.iter().map(|r| r.head_us().unwrap()).collect();
+    assert_eq!(us.len(), 200);
+    us.sort_unstable();
+    let median = us[us.len() / 2];
+    assert!(median < 500, "중앙값 {median}us");
+}
+
+#[tokio::test]
+async fn short_body_spreads_over_full_window() {
+    let server = TruthServer::start().await.unwrap();
+    server.register(
+        "w",
+        fixed(Behavior {
+            body_bytes: 4,
+            body_spread: Duration::from_millis(160),
+            ..behavior()
+        }),
+    );
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    let (_, body) = get(&mut s, "/t/w").await;
+    assert_eq!(body.len(), 4);
+    let log = server.take_settled("w", Duration::from_secs(2)).await;
+    assert!(log.records[0].body_us().unwrap() >= 150_000);
+}
+
+#[tokio::test]
+async fn dropping_server_stops_accepting() {
+    let server = TruthServer::start().await.unwrap();
+    let addr = server.addr();
+    drop(server);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let refused = match tokio::time::timeout(Duration::from_secs(1), TcpStream::connect(addr)).await
+    {
+        Ok(Ok(mut s)) => {
+            s.write_all(b"GET /t/x HTTP/1.1\r\nHost: x\r\n\r\n")
+                .await
+                .ok();
+            bytes_until_close(&mut s).await == 0
+        }
+        _ => true,
+    };
+    assert!(refused);
 }

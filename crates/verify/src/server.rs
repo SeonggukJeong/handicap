@@ -32,6 +32,7 @@ const BODY_CHUNKS: u64 = 16;
 struct Case {
     behavior: BehaviorFn,
     next_seq: AtomicU64,
+    in_flight: AtomicU64,
     log: Mutex<CaseLog>,
 }
 
@@ -43,6 +44,13 @@ struct Shared {
 pub struct TruthServer {
     addr: SocketAddr,
     shared: Arc<Shared>,
+    accept_task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for TruthServer {
+    fn drop(&mut self) {
+        self.accept_task.abort();
+    }
 }
 
 impl TruthServer {
@@ -58,16 +66,21 @@ impl TruthServer {
             cap,
         });
         let accept_shared = shared.clone();
-        tokio::spawn(async move {
+        let accept_task = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
                 let _ = stream.set_nodelay(true);
                 tokio::spawn(serve_connection(stream, accept_shared.clone()));
             }
         });
-        Ok(TruthServer { addr, shared })
+        Ok(TruthServer {
+            addr,
+            shared,
+            accept_task,
+        })
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -79,6 +92,7 @@ impl TruthServer {
         let case = Arc::new(Case {
             behavior: f,
             next_seq: AtomicU64::new(0),
+            in_flight: AtomicU64::new(0),
             log: Mutex::new(CaseLog::default()),
         });
         self.shared
@@ -86,6 +100,25 @@ impl TruthServer {
             .lock()
             .unwrap()
             .insert(case_id.to_string(), case);
+    }
+
+    /// 순번을 받았지만 아직 기록이 들어가지 않은 요청 수.
+    pub fn in_flight(&self, case_id: &str) -> u64 {
+        self.shared
+            .cases
+            .lock()
+            .unwrap()
+            .get(case_id)
+            .map_or(0, |c| c.in_flight.load(Ordering::SeqCst))
+    }
+
+    /// 진행 중인 요청이 모두 기록될 때까지(최대 `within`) 기다린 뒤 `take`한다.
+    pub async fn take_settled(&self, case_id: &str, within: Duration) -> CaseLog {
+        let deadline = tokio::time::Instant::now() + within;
+        while self.in_flight(case_id) > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        self.take(case_id)
     }
 
     /// 기록을 순번 순서로 꺼내고 비운다.
@@ -102,53 +135,62 @@ impl TruthServer {
 
 struct Head {
     path: String,
-    content_length: usize,
     chunked: bool,
-    len: usize,
+    total: usize,
 }
 
 enum ParsedHead {
     Complete(Head),
-    Malformed,
+    /// 요청줄에서 경로를 알아낸 경우 그 경로. 모르면 None.
+    Malformed(Option<String>),
 }
 
 fn parse_head(raw: &[u8], len: usize) -> ParsedHead {
-    let Ok(text) = std::str::from_utf8(raw) else {
-        return ParsedHead::Malformed;
+    let line_end = raw.windows(2).position(|w| w == b"\r\n");
+    let (line, rest) = match line_end {
+        Some(p) => (&raw[..p], &raw[p + 2..]),
+        None => (raw, &raw[raw.len()..]),
     };
-    let mut lines = text.split("\r\n");
-    let mut request_line = lines.next().unwrap_or("").split(' ');
-    let (Some(_method), Some(path), Some(_version)) = (
-        request_line.next(),
-        request_line.next(),
-        request_line.next(),
-    ) else {
-        return ParsedHead::Malformed;
+    let Ok(line) = std::str::from_utf8(line) else {
+        return ParsedHead::Malformed(None);
+    };
+    let mut parts = line.split(' ');
+    let (Some(_method), Some(path), Some(_version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return ParsedHead::Malformed(None);
+    };
+    let malformed = || ParsedHead::Malformed(Some(path.to_string()));
+    let Ok(rest) = std::str::from_utf8(rest) else {
+        return malformed();
     };
     let mut content_length = 0usize;
     let mut chunked = false;
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        let name = name.trim();
-        let value = value.trim();
-        if name.eq_ignore_ascii_case("content-length") {
-            let Ok(n) = value.parse() else {
-                return ParsedHead::Malformed;
+    if !rest.is_empty() {
+        for line in rest.split("\r\n") {
+            let Some((name, value)) = line.split_once(':') else {
+                return malformed();
             };
-            content_length = n;
-        } else if name.eq_ignore_ascii_case("transfer-encoding")
-            && value.to_ascii_lowercase().contains("chunked")
-        {
-            chunked = true;
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("content-length") {
+                let Ok(n) = value.parse() else {
+                    return malformed();
+                };
+                content_length = n;
+            } else if name.eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
+            }
         }
     }
+    let Some(total) = len.checked_add(content_length) else {
+        return malformed();
+    };
     ParsedHead::Complete(Head {
         path: path.to_string(),
-        content_length,
         chunked,
-        len,
+        total,
     })
 }
 
@@ -200,37 +242,57 @@ impl Outcome {
     }
 }
 
+struct InFlight(Arc<Case>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
     let mut buf: Vec<u8> = Vec::new();
     let mut first_on_conn = true;
     loop {
-        let Some(ParsedHead::Complete(head)) = read_head(&mut stream, &mut buf).await else {
+        let Some(parsed) = read_head(&mut stream, &mut buf).await else {
             return;
         };
-        let case = head
-            .path
-            .strip_prefix("/t/")
+        let (path, head) = match parsed {
+            ParsedHead::Complete(head) => (Some(head.path.clone()), Some(head)),
+            ParsedHead::Malformed(path) => (path, None),
+        };
+        let case = path
+            .as_deref()
+            .and_then(|p| p.strip_prefix("/t/"))
             .and_then(|id| shared.cases.lock().unwrap().get(id).cloned());
         let Some(case) = case else {
-            let _ = stream
-                .write_all(b"HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .await;
+            if path.is_some() {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
             return;
         };
 
-        let chunked = head.chunked;
-        let total = head.len + head.content_length;
-        if !chunked && !read_body(&mut stream, &mut buf, total).await {
-            return;
+        let mut total = 0;
+        if let Some(head) = &head
+            && !head.chunked
+        {
+            total = head.total;
+            if !read_body(&mut stream, &mut buf, total).await {
+                return;
+            }
         }
         let t_read = Instant::now();
         let seq = case.next_seq.fetch_add(1, Ordering::SeqCst);
-        let behavior = (case.behavior)(seq);
+        case.in_flight.fetch_add(1, Ordering::SeqCst);
+        let in_flight = InFlight(case.clone());
 
-        let outcome = if chunked || buf.len() > total {
-            Outcome::ended(Ending::OutOfProtocol)
-        } else {
-            respond(&mut stream, &behavior).await
+        let outcome = match &head {
+            Some(head) if !head.chunked && buf.len() <= total => {
+                respond(&mut stream, &(case.behavior)(seq)).await
+            }
+            _ => Outcome::ended(Ending::OutOfProtocol),
         };
 
         let record = Record {
@@ -251,6 +313,7 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                 log.records.push(record);
             }
         }
+        drop(in_flight);
 
         if !outcome.keep_alive {
             return;
@@ -262,16 +325,18 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
 
 /// 붙잡기 → 헤더 → 본문. 어떻게 끝나든 Outcome 하나를 돌려준다.
 async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
-    let mut probe = [0u8; 1];
-    let held = tokio::select! {
-        biased;
-        _ = tokio::time::sleep(b.head_delay) => None,
-        r = stream.read(&mut probe) => Some(r),
-    };
-    match held {
-        Some(Ok(n)) if n > 0 => return Outcome::ended(Ending::OutOfProtocol),
-        Some(_) => return Outcome::ended(Ending::ClosedBeforeResponse),
-        None => {}
+    if !b.head_delay.is_zero() {
+        let mut probe = [0u8; 1];
+        let held = tokio::select! {
+            biased;
+            _ = tokio::time::sleep(b.head_delay) => None,
+            r = stream.read(&mut probe) => Some(r),
+        };
+        match held {
+            Some(Ok(n)) if n > 0 => return Outcome::ended(Ending::OutOfProtocol),
+            Some(_) => return Outcome::ended(Ending::ClosedBeforeResponse),
+            None => {}
+        }
     }
 
     let mut header = format!(
@@ -310,7 +375,7 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
     let extra = b.body_bytes % count;
     let mut written = 0u64;
     for i in 0..count {
-        let at = t_head + b.body_spread / BODY_CHUNKS as u32 * i as u32;
+        let at = t_head + chunk_offset(b.body_spread, i, count);
         tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
         let size = base + u64::from(i < extra);
         outcome.t_last = Some(Instant::now());
@@ -323,4 +388,16 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
         written += size;
     }
     outcome
+}
+
+/// 조각 `i`를 쓸 시각의 `t_head`로부터의 간격. 마지막 조각은 `spread × 15/16` 자리.
+fn chunk_offset(spread: Duration, i: u64, count: u64) -> Duration {
+    if count == BODY_CHUNKS {
+        return spread / BODY_CHUNKS as u32 * i as u32;
+    }
+    if count <= 1 {
+        return Duration::ZERO;
+    }
+    let nanos = spread.as_nanos() * 15 * u128::from(i) / (16 * u128::from(count - 1));
+    Duration::from_nanos(nanos as u64)
 }
