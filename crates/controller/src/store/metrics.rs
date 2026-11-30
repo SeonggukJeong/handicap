@@ -1667,6 +1667,20 @@ mod tests {
         )
         .await
         .unwrap();
+        let mut multi_h = [hdr_mk("RB", 12), hdr_mk("RB", 12)];
+        multi_h[0].worker_id = String::new();
+        multi_h[0].hdr_histogram = vec![1, 2, 3];
+        multi_h[1].worker_id = "w2".into();
+        multi_h[1].hdr_histogram = vec![4, 5, 6];
+        let mut multi_b = [
+            body_mk("RB", 12, vec![7, 7, 7], Some(vec![])),
+            body_mk("RB", 12, vec![8, 8, 8], Some(vec![5])),
+        ];
+        multi_b[0].worker_id = String::new();
+        multi_b[1].worker_id = "w2".into();
+        insert_batch_with_body(&db, &multi_h, &multi_b)
+            .await
+            .unwrap();
         let h = windows_with_hdr(&db, "RB", LatencyBasis::Header)
             .await
             .unwrap();
@@ -1675,7 +1689,22 @@ mod tests {
         let b = windows_with_hdr(&db, "RB", LatencyBasis::Body)
             .await
             .unwrap();
-        assert_eq!(b.len(), 2);
+        assert_eq!(b.len(), 4);
+        assert_eq!(b.len(), h.len());
+        for (hr, br) in h.iter().zip(b.iter()) {
+            assert_eq!(
+                (hr.ts_second, &hr.step_id, &hr.worker_id),
+                (br.ts_second, &br.step_id, &br.worker_id)
+            );
+        }
+        assert_eq!(b[2].worker_id, "");
+        assert_eq!(b[2].hdr_histogram, vec![7, 7, 7]);
+        assert_eq!(b[2].failed_hdr_histogram, Some(vec![]));
+        assert_eq!(b[3].worker_id, "w2");
+        assert_eq!(b[3].hdr_histogram, vec![8, 8, 8]);
+        assert_eq!(b[3].failed_hdr_histogram, Some(vec![5]));
+        assert_eq!(h[2].hdr_histogram, vec![1, 2, 3]);
+        assert_eq!(h[3].hdr_histogram, vec![4, 5, 6]);
         assert_eq!(b[0].ts_second, 10);
         assert_eq!(b[0].hdr_histogram, vec![9, 9, 10]);
         assert_eq!(b[0].failed_hdr_histogram, Some(vec![8, 10]));
@@ -1687,7 +1716,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn body_basis_missing_row_reads_as_old_worker_row_and_coverage() {
+    async fn body_basis_missing_row_reads_as_empty_split_row_and_coverage() {
         use crate::latency_basis::LatencyBasis;
         let db = pool().await;
         for r in ["RP", "RN", "RF", "RZ"] {
