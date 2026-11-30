@@ -69,14 +69,23 @@ fn report(count: u64, errors: u64, dist: Value, stats: Option<Value>) -> Value {
     if let Some(s) = stats {
         summary["stats"] = s;
     }
+    let n = if summary.get("stats").is_some() {
+        count
+    } else {
+        0
+    };
     json!({
         "summary": summary,
-        "windows": [{ "count": count }],
+        "windows": [{ "count": count, "n": n }],
         "status_distribution": dist,
         "steps": [{ "download": null }],
         "dropped": 0,
         "sample": { "selected": "all", "default": "all", "split": false }
     })
+}
+
+fn set_n(r: &mut Value, n: u64) {
+    r["windows"][0]["n"] = json!(n);
 }
 
 fn one(r: Value) -> BTreeMap<String, Value> {
@@ -226,18 +235,19 @@ fn first_conn_share_gates_upper() {
     assert!(find(&v, "평균").upper.is_some());
 }
 
+// 통과 표본: n = 30, 부분집합 안 새 연결 k = 0 -> 2·0·1000 = 0 < 30·(1000 − 500) = 15000 (판정함).
+// 로그 전체 k = 8로 세면 2·8·1000 = 16000 >= 15000 (판정하지 않음).
+// 실패 표본: n = 10, k = 8 -> 16000 >= 10·500 = 5000 (판정하지 않음).
 #[test]
 fn sample_subsets() {
     let base = Instant::now();
     let mut records = Vec::new();
     for i in 0..30 {
-        let mut r = rec(base, i, 30_000, 200);
-        r.first_on_conn = i < 3;
-        records.push(r);
+        records.push(rec(base, i, 30_000, 200));
     }
     for i in 30..40 {
         let mut r = rec(base, i, 2_000, 500);
-        r.first_on_conn = i < 33;
+        r.first_on_conn = i < 38;
         records.push(r);
     }
     let log = CaseLog {
@@ -245,33 +255,15 @@ fn sample_subsets() {
         overflowed: false,
     };
     let mut reports = BTreeMap::new();
-    reports.insert(
-        "passed".to_string(),
-        report(
-            40,
-            10,
-            json!({ "200": 30, "500": 10 }),
-            Some(stats_all(30_000)),
-        ),
-    );
-    reports.insert(
-        "failed".to_string(),
-        report(
-            40,
-            10,
-            json!({ "200": 30, "500": 10 }),
-            Some(stats_all(2_000)),
-        ),
-    );
-    reports.insert(
-        "all".to_string(),
-        report(
-            40,
-            10,
-            json!({ "200": 30, "500": 10 }),
-            Some(stats_all(30_000)),
-        ),
-    );
+    for (name, v, n) in [
+        ("passed", 30_000, 30),
+        ("failed", 2_000, 10),
+        ("all", 30_000, 40),
+    ] {
+        let mut r = report(40, 10, json!({ "200": 30, "500": 10 }), Some(stats_all(v)));
+        set_n(&mut r, n);
+        reports.insert(name.to_string(), r);
+    }
     let v = items(compare_case(&spec("errors"), &log, &reports, &tol()));
     let passed = find(&v, "통과한 요청 p50");
     let failed = find(&v, "실패한 요청 p50");
@@ -285,6 +277,17 @@ fn sample_subsets() {
     assert_eq!(passed.verdict, Verdict::Match);
     assert_eq!(failed.verdict, Verdict::Match);
     assert_eq!(all.verdict, Verdict::Match);
+    for (label, truth) in [
+        ("통과한 요청 응답 시간 표본 수", 30.0),
+        ("실패한 요청 응답 시간 표본 수", 10.0),
+        ("모든 요청 응답 시간 표본 수", 40.0),
+    ] {
+        let c = find(&v, label);
+        assert_eq!(
+            (c.truth, c.measured, c.verdict),
+            (truth, truth, Verdict::Match)
+        );
+    }
 }
 
 #[test]
@@ -406,14 +409,175 @@ fn default_sample_follows_selected() {
 #[test]
 fn none_a_means_upper_unjudged() {
     let log = log_of(100, 20_000, 200);
-    let t = Tolerances::for_os("macos", Suite::Full);
-    assert_eq!(t.a_us("timeout", Stat::P50), None);
+    let t = Tolerances::for_os("macos", Suite::Short);
+    assert_eq!(t.a_us("fixed", Stat::P90), None);
     let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(2_000_000)));
-    let v = items(compare_case(&spec("timeout"), &log, &one(r), &t));
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &t));
+    let p90 = find(&v, "p90");
+    assert_eq!(p90.verdict, Verdict::Match);
+    assert_eq!(p90.upper, None);
+    assert_eq!(
+        p90.note.as_deref(),
+        Some("위쪽은 판정하지 않음(이 판의 판정 대상이 아님)")
+    );
+}
+
+#[test]
+fn gate_reason_wins_over_table_reason() {
+    let base = Instant::now();
+    let records: Vec<Record> = (0..100)
+        .map(|i| {
+            let mut r = rec(base, i, 20_000, 200);
+            r.first_on_conn = true;
+            r
+        })
+        .collect();
+    let log = CaseLog {
+        records,
+        overflowed: false,
+    };
+    let t = Tolerances::for_os("macos", Suite::Short);
+    let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(20_000)));
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &t));
+    assert_eq!(
+        find(&v, "p90").note.as_deref(),
+        Some("위쪽은 판정하지 않음(새 연결 요청 포함)")
+    );
+}
+
+#[test]
+fn lower_only_case_keeps_first_connection_note() {
+    let log = log_of(100, 20_000, 200);
+    let r = report(100, 0, json!({ "200": 100 }), Some(stats_all(2_000_000)));
+    let v = items(compare_case(&spec("timeout"), &log, &one(r), &tol()));
     let p50 = find(&v, "p50");
-    assert_eq!(p50.verdict, Verdict::Match);
     assert_eq!(p50.upper, None);
-    assert!(p50.note.is_some());
+    assert_eq!(
+        p50.note.as_deref(),
+        Some("위쪽은 판정하지 않음(새 연결 요청 포함)")
+    );
+}
+
+fn closed_log(n: u64) -> CaseLog {
+    let base = Instant::now();
+    CaseLog {
+        records: (0..n).map(|i| closed_before(base, i)).collect(),
+        overflowed: false,
+    }
+}
+
+#[test]
+fn sample_count_item_always_present() {
+    let log = log_of(100, 20_000, 200);
+    let v = run_fixed(&log, 100, stats_all(20_000));
+    let c = find(&v, "응답 시간 표본 수");
+    assert_eq!(c.unit, Unit::Count);
+    assert_eq!(
+        (c.truth, c.measured, c.verdict),
+        (100.0, 100.0, Verdict::Match)
+    );
+    assert_eq!((c.lower, c.upper), (Some(0.0), Some(0.0)));
+    let pos = |l: &str| v.iter().position(|i| i.label == l).unwrap();
+    assert!(pos("응답 시간 표본 수") < pos("최소"));
+
+    let mut r = report(100, 0, json!({ "200": 100 }), Some(stats_all(20_000)));
+    set_n(&mut r, 99);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "응답 시간 표본 수");
+    assert_eq!(c.verdict, Verdict::Mismatch);
+    assert_eq!(c.measured - c.truth, -1.0);
+}
+
+#[test]
+fn stats_absent_and_truth_empty_is_match() {
+    let log = closed_log(10);
+    let r = report(10, 10, json!({ "0": 10 }), None);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "응답 시간 표본 수");
+    assert_eq!((c.truth, c.measured, c.verdict), (0.0, 0.0, Verdict::Match));
+    assert!(v.iter().all(|i| i.label != "최소"));
+}
+
+#[test]
+fn stats_absent_but_truth_has_samples_is_mismatch() {
+    let log = log_of(100, 20_000, 200);
+    let r = report(100, 0, json!({ "200": 100 }), None);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "응답 시간 표본 수");
+    assert_eq!(
+        (c.truth, c.measured, c.verdict),
+        (100.0, 0.0, Verdict::Mismatch)
+    );
+    assert!(v.iter().all(|i| i.label != "최소"));
+}
+
+#[test]
+fn stats_present_but_truth_empty_is_mismatch() {
+    let log = closed_log(10);
+    let mut r = report(10, 10, json!({ "0": 10 }), Some(stats_all(1_000)));
+    set_n(&mut r, 5);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "응답 시간 표본 수");
+    assert_eq!(
+        (c.truth, c.measured, c.verdict),
+        (0.0, 5.0, Verdict::Mismatch)
+    );
+    assert!(v.iter().all(|i| i.label != "최소"));
+}
+
+#[test]
+fn missing_sample_selected_is_exec_failure() {
+    let log = log_of(10, 20_000, 200);
+    for bad in [None, Some(json!("weird")), Some(json!(3))] {
+        let mut r = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));
+        match bad {
+            None => {
+                r["sample"].as_object_mut().unwrap().remove("selected");
+            }
+            Some(v) => r["sample"]["selected"] = v,
+        }
+        match compare_case(&spec("fixed"), &log, &one(r), &tol()) {
+            CaseOutcome::ExecFailed(m) => assert_eq!(m, "리포트에 응답 시간 표본 표시가 없음"),
+            CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+        }
+    }
+}
+
+#[test]
+fn non_numeric_status_key_is_mismatch() {
+    let log = log_of(10, 20_000, 200);
+    let r = report(
+        10,
+        0,
+        json!({ "200": 10, "abc": 3 }),
+        Some(stats_all(20_000)),
+    );
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let c = find(&v, "상태 코드 abc");
+    assert_eq!(c.unit, Unit::Count);
+    assert_eq!(
+        (c.truth, c.measured, c.verdict),
+        (0.0, 3.0, Verdict::Mismatch)
+    );
+    assert_eq!((c.lower, c.upper), (Some(0.0), Some(0.0)));
+}
+
+#[test]
+fn download_key_absent_or_null_reads_as_missing() {
+    let log = body_log(10, 300_000);
+    let mut absent = download_report(10, 300);
+    absent["steps"] = json!([{}]);
+    let mut null = download_report(10, 300);
+    null["steps"] = json!([{ "download": null }]);
+    for r in [absent, null] {
+        let v = items(compare_case(&spec("slow_body"), &log, &one(r), &tol()));
+        let c = find(&v, "본문 구간 요청 수");
+        assert!(c.measured.is_nan());
+        assert_eq!(c.verdict, Verdict::Mismatch);
+        let p50 = find(&v, "본문 p50");
+        assert!(p50.measured.is_nan());
+        assert_eq!(p50.verdict, Verdict::Mismatch);
+    }
 }
 
 #[test]
@@ -551,14 +715,17 @@ fn rate_uses_read_span() {
     let v = items(compare_case(&spec("arrival"), &log, &one(r), &tol()));
     let rate = find(&v, "초당 요청 수");
     assert_eq!(rate.unit, Unit::PerSec);
-    assert!((rate.truth - 201.0).abs() < 1e-9);
+    assert_eq!(rate.truth, 201.0);
     assert_eq!(rate.verdict, Verdict::Match);
     assert_eq!(find(&v, "보내지 못한 도착").verdict, Verdict::Match);
+}
 
+#[test]
+fn zero_span_rate_is_exec_failure() {
     let log1 = log_of(1, 10_000, 200);
     let r = report(1, 0, json!({ "200": 1 }), Some(stats_all(10_000)));
-    let v = items(compare_case(&spec("arrival"), &log1, &one(r), &tol()));
-    let rate = find(&v, "초당 요청 수");
-    assert_eq!(rate.verdict, Verdict::Mismatch);
-    assert!(rate.note.is_some());
+    match compare_case(&spec("arrival"), &log1, &one(r), &tol()) {
+        CaseOutcome::ExecFailed(m) => assert_eq!(m, "처리량을 계산할 요청이 부족함"),
+        CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+    }
 }
