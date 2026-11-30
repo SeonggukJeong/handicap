@@ -188,7 +188,8 @@ pub struct StepWindow {
     pub histogram: Histogram<u64>,
     /// 실패한 요청(`is_error`)의 응답 시간만 모은 분포. 실패가 없으면 `None`.
     pub failed_histogram: Option<Histogram<u64>>,
-    /// 보내기 시작부터 본문을 다 받을 때까지의 응답 시간 분포(`histogram`과 같은 요청 집합).
+    /// 보내기 시작부터 본문을 다 받거나 실패할 때까지의 응답 시간 분포(`histogram`과 같은
+    /// 요청 집합). 본문이 끊긴 요청은 실패한 시각까지가 기록된다.
     pub body_histogram: Histogram<u64>,
     /// 실패한 요청의 본문까지 응답 시간 분포. 실패가 없으면 `None`.
     pub body_failed_histogram: Option<Histogram<u64>>,
@@ -237,43 +238,35 @@ impl StepWindow {
         self.error_count += 1;
     }
 
-    pub fn serialize_histogram(&self) -> Result<Vec<u8>> {
+    fn serialize_v2(h: &Histogram<u64>) -> Result<Vec<u8>> {
         let mut buf = Vec::new();
-        let mut ser = V2Serializer::new();
-        ser.serialize(&self.histogram, &mut buf)
+        V2Serializer::new()
+            .serialize(h, &mut buf)
             .map_err(|e| EngineError::Histogram(e.to_string()))?;
         Ok(buf)
+    }
+
+    pub fn serialize_histogram(&self) -> Result<Vec<u8>> {
+        Self::serialize_v2(&self.histogram)
     }
 
     /// 실패한 요청의 분포 V2 직렬화. 실패가 없으면 빈 벡터.
     pub fn serialize_failed_histogram(&self) -> Result<Vec<u8>> {
-        let mut buf = Vec::new();
-        if let Some(f) = &self.failed_histogram {
-            let mut ser = V2Serializer::new();
-            ser.serialize(f, &mut buf)
-                .map_err(|e| EngineError::Histogram(e.to_string()))?;
-        }
-        Ok(buf)
+        self.failed_histogram
+            .as_ref()
+            .map_or_else(|| Ok(Vec::new()), Self::serialize_v2)
     }
 
     /// 본문까지 응답 시간 분포 V2 직렬화.
     pub fn serialize_body_histogram(&self) -> Result<Vec<u8>> {
-        let mut buf = Vec::new();
-        let mut ser = V2Serializer::new();
-        ser.serialize(&self.body_histogram, &mut buf)
-            .map_err(|e| EngineError::Histogram(e.to_string()))?;
-        Ok(buf)
+        Self::serialize_v2(&self.body_histogram)
     }
 
     /// 실패한 요청의 본문까지 분포 V2 직렬화. 실패가 없으면 빈 벡터.
     pub fn serialize_body_failed_histogram(&self) -> Result<Vec<u8>> {
-        let mut buf = Vec::new();
-        if let Some(f) = &self.body_failed_histogram {
-            let mut ser = V2Serializer::new();
-            ser.serialize(f, &mut buf)
-                .map_err(|e| EngineError::Histogram(e.to_string()))?;
-        }
-        Ok(buf)
+        self.body_failed_histogram
+            .as_ref()
+            .map_or_else(|| Ok(Vec::new()), Self::serialize_v2)
     }
 }
 
@@ -613,24 +606,57 @@ mod tests {
         a.record("s", 12_000, 12_500, 500, true, None);
         a.record("s", 11_000, 200_000, 0, true, None);
         a.record_not_sent("s", None);
-        let w = a.drain_all().into_iter().next().unwrap();
-        assert_eq!(w.count, 4);
-        assert_eq!(w.histogram.len(), 3);
-        assert_eq!(w.body_histogram.len(), 3);
-        assert_eq!(w.failed_histogram.as_ref().unwrap().len(), 2);
-        assert_eq!(w.body_failed_histogram.as_ref().unwrap().len(), 2);
-        assert!(w.body_histogram.max() >= 309_000);
-        assert!(w.histogram.max() < 13_000);
+        let ws = a.drain_all();
+        assert_eq!(ws.iter().map(|w| w.count).sum::<u64>(), 4);
+        assert_eq!(ws.iter().map(|w| w.histogram.len()).sum::<u64>(), 3);
+        assert_eq!(ws.iter().map(|w| w.body_histogram.len()).sum::<u64>(), 3);
+        let failed_len = |f: &Option<Histogram<u64>>| f.as_ref().map_or(0, |h| h.len());
+        assert_eq!(
+            ws.iter()
+                .map(|w| failed_len(&w.failed_histogram))
+                .sum::<u64>(),
+            2
+        );
+        assert_eq!(
+            ws.iter()
+                .map(|w| failed_len(&w.body_failed_histogram))
+                .sum::<u64>(),
+            2
+        );
+        assert!(ws.iter().map(|w| w.body_histogram.max()).max().unwrap() >= 309_000);
+        assert!(ws.iter().map(|w| w.histogram.max()).max().unwrap() < 13_000);
     }
 
     #[test]
     fn body_failed_histogram_absent_without_failures() {
         let mut a = Aggregator::new(0);
         a.record("s", 10_000, 20_000, 200, false, None);
-        let w = a.drain_all().into_iter().next().unwrap();
-        assert!(w.body_failed_histogram.is_none());
-        assert!(w.serialize_body_failed_histogram().unwrap().is_empty());
-        assert!(!w.serialize_body_histogram().unwrap().is_empty());
+        let ws = a.drain_all();
+        assert!(!ws.is_empty());
+        for w in &ws {
+            assert!(w.body_failed_histogram.is_none());
+            assert!(w.serialize_body_failed_histogram().unwrap().is_empty());
+            assert!(!w.serialize_body_histogram().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn four_serializers_round_trip_counts() {
+        use hdrhistogram::serialization::Deserializer;
+        let mut w = StepWindow::new("s".into(), 1);
+        w.record(1_000, 5_000, 200, false);
+        w.record(2_000, 6_000, 500, true);
+        w.record(3_000, 7_000, 500, true);
+        let len = |b: Vec<u8>| -> u64 {
+            Deserializer::new()
+                .deserialize::<u64, _>(&mut b.as_slice())
+                .unwrap()
+                .len()
+        };
+        assert_eq!(len(w.serialize_histogram().unwrap()), 3);
+        assert_eq!(len(w.serialize_failed_histogram().unwrap()), 2);
+        assert_eq!(len(w.serialize_body_histogram().unwrap()), 3);
+        assert_eq!(len(w.serialize_body_failed_histogram().unwrap()), 2);
     }
 
     #[test]
