@@ -60,6 +60,24 @@ mod tests {
     }
 
     #[test]
+    fn of_reads_profile_field_unknown_or_absent_is_header() {
+        let base: Profile = serde_json::from_value(serde_json::json!({})).unwrap();
+        let cases: [(Option<&str>, LatencyBasis); 4] = [
+            (None, LatencyBasis::Header),
+            (Some("header"), LatencyBasis::Header),
+            (Some("body"), LatencyBasis::Body),
+            (Some("ttfb"), LatencyBasis::Header),
+        ];
+        for (field, want) in cases {
+            let p = Profile {
+                latency_basis: field.map(str::to_string),
+                ..base.clone()
+            };
+            assert_eq!(LatencyBasis::of(&p), want, "latency_basis = {field:?}");
+        }
+    }
+
+    #[test]
     fn wire_round_trip() {
         for b in [LatencyBasis::Header, LatencyBasis::Body] {
             assert_eq!(LatencyBasis::from_wire(b.to_wire()), b);
