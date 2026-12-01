@@ -24,7 +24,7 @@ export const SettingSchema = z
   .object({
     key: z.string(),
     label: z.string(),
-    group: z.enum(["limits", "test_run", "scheduler"]),
+    group: z.enum(["limits", "test_run", "scheduler", "run_defaults"]),
     value: z.number(),
     default: z.number(),
     min: z.number(),

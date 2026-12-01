@@ -197,3 +197,26 @@ async fn schedule_save_rejects_unknown_basis_with_400() {
     assert_eq!(st, StatusCode::CREATED, "{v}");
     assert_eq!(v["profile"]["latency_basis"], "body");
 }
+
+#[tokio::test]
+async fn default_latency_basis_not_applied_by_server() {
+    let (app, db, sid) = setup().await;
+    for value in [0, 1] {
+        let (st, _) = send(
+            &app,
+            Method::PUT,
+            "/api/settings/default_latency_basis",
+            Some(json!({ "value": value })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, v) = create_run(&app, &sid, None).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let raw = stored_profile_json(&db, v["id"].as_str().unwrap()).await;
+        let stored: Value = serde_json::from_str(&raw).unwrap();
+        assert!(
+            !stored.as_object().unwrap().contains_key("latency_basis"),
+            "{raw}"
+        );
+    }
+}

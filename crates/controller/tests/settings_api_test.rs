@@ -429,3 +429,55 @@ async fn delete_revert_creating_violation_400() {
     .await;
     assert_eq!(s3, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn default_latency_basis_row() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let (status, body) = send(&app, Method::GET, "/api/settings", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let row = body["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["key"] == "default_latency_basis")
+        .expect("default_latency_basis present");
+    assert_eq!(row["value"], 1);
+    assert_eq!(row["default"], 1);
+    assert_eq!(row["min"], 0);
+    assert_eq!(row["max"], 1);
+    assert_eq!(row["mutable"], true);
+    assert_eq!(row["group"], "run_defaults");
+    assert_eq!(row["source"], "default");
+}
+
+#[tokio::test]
+async fn default_latency_basis_put_range() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let (status, _) = send(
+        &app,
+        Method::PUT,
+        "/api/settings/default_latency_basis",
+        Some(json!({ "value": 0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = send(&app, Method::GET, "/api/settings", None).await;
+    let row = body["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["key"] == "default_latency_basis")
+        .unwrap();
+    assert_eq!(row["value"], 0);
+    assert_eq!(row["source"], "override");
+    let (status, _) = send(
+        &app,
+        Method::PUT,
+        "/api/settings/default_latency_basis",
+        Some(json!({ "value": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

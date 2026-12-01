@@ -11,6 +11,7 @@ pub enum Group {
     Limits,
     TestRun,
     Scheduler,
+    RunDefaults,
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +130,16 @@ pub static SETTINGS: &[SettingDef] = &[
         unit: "초",
         mutable: true,
         default: 120,
+    },
+    SettingDef {
+        key: "default_latency_basis",
+        label: "새 run의 기본 응답 시간 기준",
+        group: Group::RunDefaults,
+        min: 0,
+        max: 1,
+        unit: "",
+        mutable: true,
+        default: 1,
     },
     // 읽기전용 표시(배포 변경). spec §3.5/§4.2.
     SettingDef {
@@ -544,5 +555,17 @@ mod tests {
         db.insert("run_backstop_grace_seconds".to_string(), 99999);
         let s = SettingsState::build(&db, &[]);
         assert_eq!(s.run_backstop_grace_seconds(), 120);
+    }
+
+    #[test]
+    fn default_latency_basis_default_is_body_wire() {
+        let d = def("default_latency_basis").expect("row");
+        assert_eq!(
+            d.default,
+            i64::from(crate::latency_basis::LatencyBasis::Body.to_wire())
+        );
+        assert_eq!(d.min, 0);
+        assert_eq!(d.max, 1);
+        assert!(d.mutable);
     }
 }
