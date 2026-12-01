@@ -1,5 +1,6 @@
 //! CSV/XLSX serialization of reports (single-run + N-run comparison).
 //! Pure functions over `ReportJson` (built via build_report_for_run).
+use crate::latency_basis::LatencyBasis;
 use crate::latency_stats::{CAP_US, LatencyStats};
 use crate::report::{ReportJson, SetupReport};
 use crate::sample::{Sample, SampleBlock};
@@ -404,7 +405,7 @@ pub fn report_to_insights_csv(report: &ReportJson) -> Vec<u8> {
     for ins in &report.insights {
         w.write_record(insight_csv_cells(ins)).expect("csv row");
     }
-    w.into_inner().expect("csv flush")
+    append_latency_basis_block(w.into_inner().expect("csv flush"), report)
 }
 
 /// 비교 인사이트 CSV = long-format, (run, insight)당 1행, 선두 `run_id` 열.
@@ -421,6 +422,20 @@ pub fn comparison_to_insights_csv(reports: &[ReportJson]) -> Vec<u8> {
             w.write_record(&rec).expect("row");
         }
     }
+    let mut out = w.into_inner().expect("flush");
+    if !reports.iter().any(|r| r.latency_basis.is_some()) {
+        return out;
+    }
+    out.push(b'\n');
+    let mut w = csv::Writer::from_writer(out);
+    w.write_record(["run_id", "latency_basis"]).expect("hdr");
+    for r in reports {
+        w.write_record([
+            r.run.id.as_str(),
+            latency_basis_label(r).unwrap_or("header"),
+        ])
+        .expect("row");
+    }
     w.into_inner().expect("flush")
 }
 
@@ -430,6 +445,26 @@ fn basis_label(r: &ReportJson) -> &'static str {
         Some(Basis::Steady) => "steady",
         _ => "whole",
     }
+}
+
+/// 응답 시간 기준 글자. `latency_basis` 블록이 없는 run(옛 run)은 `None`.
+fn latency_basis_label(r: &ReportJson) -> Option<&'static str> {
+    r.latency_basis.as_ref().map(|b| match b.selected {
+        LatencyBasis::Header => "header",
+        LatencyBasis::Body => "body",
+    })
+}
+
+/// 단일 run CSV 끝에 빈 줄과 `latency_basis,<값>` 줄을 붙인다. 블록이 없으면 그대로 돌려준다.
+/// 위쪽 표와 칸 수가 달라 새 writer로 쓴다.
+fn append_latency_basis_block(mut out: Vec<u8>, r: &ReportJson) -> Vec<u8> {
+    let Some(label) = latency_basis_label(r) else {
+        return out;
+    };
+    out.push(b'\n');
+    let mut w = csv::Writer::from_writer(out);
+    w.write_record(["latency_basis", label]).expect("csv row");
+    w.into_inner().expect("csv flush")
 }
 
 fn basis_state_label(s: BasisState) -> &'static str {
@@ -651,6 +686,16 @@ pub fn comparison_to_csv(reports: &[ReportJson], baseline_idx: usize) -> Vec<u8>
         rec.extend((1..reports.len()).map(|_| String::new()));
         w.write_record(&rec).expect("basis row");
     }
+    if reports.iter().any(|r| r.latency_basis.is_some()) {
+        let mut rec = vec!["latency_basis".to_string()];
+        rec.extend(
+            reports
+                .iter()
+                .map(|r| latency_basis_label(r).unwrap_or("header").to_string()),
+        );
+        rec.extend((1..reports.len()).map(|_| String::new()));
+        w.write_record(&rec).expect("latency_basis row");
+    }
     w.into_inner().expect("flush")
 }
 
@@ -837,7 +882,7 @@ pub fn report_to_csv(report: &ReportJson) -> Vec<u8> {
     w.write_record(&rec).expect("csv row");
     let mut out = w.into_inner().expect("csv flush");
     let Some(s) = &report.setup else {
-        return out;
+        return append_latency_basis_block(out, report);
     };
     out.push(b'\n');
     let mut w = csv::Writer::from_writer(out);
@@ -876,7 +921,7 @@ pub fn report_to_csv(report: &ReportJson) -> Vec<u8> {
         ])
         .expect("csv row");
     }
-    w.into_inner().expect("csv flush")
+    append_latency_basis_block(w.into_inner().expect("csv flush"), report)
 }
 
 /// Multi-run comparison XLSX: Summary + Steps + Runs sheets.
@@ -1138,8 +1183,20 @@ pub fn comparison_to_xlsx(reports: &[ReportJson], baseline_idx: usize) -> Vec<u8
     }
     let sample_col: u16 = if mark_basis { 7 } else { 6 };
     put_text(ws, 0, sample_col, "latency_sample");
+    let mark_latency_basis = reports.iter().any(|r| r.latency_basis.is_some());
+    if mark_latency_basis {
+        put_text(ws, 0, sample_col + 1, "latency_basis");
+    }
     for (i, r) in reports.iter().enumerate() {
         let row = (i + 1) as u32;
+        if mark_latency_basis {
+            put_text(
+                ws,
+                row,
+                sample_col + 1,
+                latency_basis_label(r).unwrap_or("header"),
+            );
+        }
         if mark_basis {
             put_text(ws, row, 6, basis_label(r));
         }
@@ -1228,6 +1285,10 @@ pub fn report_to_xlsx(report: &ReportJson, other: Option<&ReportJson>) -> Vec<u8
     }
     put_text(ws, next_row, 0, "latency_sample");
     put_text(ws, next_row, 1, sample_label(report.sample.default));
+    if let Some(label) = latency_basis_label(report) {
+        put_text(ws, next_row + 1, 0, "latency_basis");
+        put_text(ws, next_row + 1, 1, label);
+    }
 
     // --- Steps sheet ---
     let ws = wb.add_worksheet();
@@ -1729,7 +1790,8 @@ fn stair_rate(r: f64) -> String {
 
 /// 계단 표 CSV: 머리말 줄마다 한 행(칸 하나, `stair_headline_lines` — 화면 판정 상자와 같은
 /// 줄·순서 + 안내 줄), 빈 줄 하나, 그다음 머리글+표. 머리말 줄 수는 run마다 다르니 읽는 쪽은
-/// 첫 빈 줄까지 건너뛴다. 측정 안 된 계단의 숫자 칸은 빈 칸. 계단 run이 아니면 `None`.
+/// 첫 빈 줄까지 건너뛴다. 측정 안 된 계단의 숫자 칸은 빈 칸. 응답 시간 기준 블록이 있는 run은
+/// 표 뒤에 빈 줄과 `latency_basis,<값>` 줄이 더 붙는다. 계단 run이 아니면 `None`.
 pub fn report_to_stairs_csv(report: &ReportJson) -> Option<Vec<u8>> {
     let st = report.stair.as_ref()?;
     let mut head = csv::Writer::from_writer(Vec::new());
@@ -1763,7 +1825,10 @@ pub fn report_to_stairs_csv(report: &ReportJson) -> Option<Vec<u8>> {
         ])
         .expect("csv row");
     }
-    Some(w.into_inner().expect("csv flush"))
+    Some(append_latency_basis_block(
+        w.into_inner().expect("csv flush"),
+        report,
+    ))
 }
 
 /// `Stairs` 시트: 머리말 줄들(CSV와 같은 `stair_headline_lines`) → 빈 행 → 머리글 → 표.
@@ -5549,5 +5614,172 @@ steps:
         assert!(blank(ws.get_value((1, 3))));
         assert!(blank(ws.get_value((1, 5))));
         assert!(!blank(ws.get_value((1, 4))));
+    }
+
+    fn with_basis(mut r: ReportJson, b: crate::latency_basis::LatencyBasis) -> ReportJson {
+        r.latency_basis = Some(crate::latency_basis::LatencyBasisBlock {
+            selected: b,
+            steps: None,
+        });
+        r
+    }
+
+    #[test]
+    fn latency_basis_csv_block_is_last() {
+        use crate::latency_basis::LatencyBasis;
+        let plain = report_with_steps(vec![]);
+        let base = String::from_utf8(report_to_csv(&plain)).unwrap();
+        let got = String::from_utf8(report_to_csv(&with_basis(plain, LatencyBasis::Body))).unwrap();
+        assert_eq!(got, format!("{base}\nlatency_basis,body\n"));
+    }
+
+    #[test]
+    fn latency_basis_csv_block_follows_setup_block() {
+        use crate::latency_basis::LatencyBasis;
+        let plain = report_with_setup();
+        let base = String::from_utf8(report_to_csv(&plain)).unwrap();
+        let got =
+            String::from_utf8(report_to_csv(&with_basis(plain, LatencyBasis::Header))).unwrap();
+        assert_eq!(got, format!("{base}\nlatency_basis,header\n"));
+    }
+
+    #[test]
+    fn latency_basis_stairs_and_insights_csv_blocks_are_last() {
+        use crate::latency_basis::LatencyBasis;
+        let mut plain = report_with_steps(vec![step("a", 10, 50)]);
+        plain.stair = Some(saturated_sample());
+        let base = String::from_utf8(report_to_stairs_csv(&plain).unwrap()).unwrap();
+        let got = String::from_utf8(
+            report_to_stairs_csv(&with_basis(plain, LatencyBasis::Body)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(got, format!("{base}\nlatency_basis,body\n"));
+        assert!(
+            report_to_stairs_csv(&with_basis(report_with_steps(vec![]), LatencyBasis::Body))
+                .is_none()
+        );
+
+        let mut with_ins = report_with_steps(vec![step("a", 10, 50)]);
+        with_ins.insights = vec![crate::insights::Insight {
+            step_id: Some("a".into()),
+            metric: Some("p95_ms".into()),
+            value: Some(50.0),
+            ..insight("slowest_step", "info")
+        }];
+        for r in [with_ins, report_with_steps(vec![])] {
+            let base = String::from_utf8(report_to_insights_csv(&r)).unwrap();
+            let got = String::from_utf8(report_to_insights_csv(&with_basis(r, LatencyBasis::Body)))
+                .unwrap();
+            assert_eq!(got, format!("{base}\nlatency_basis,body\n"));
+        }
+    }
+
+    #[test]
+    fn latency_basis_xlsx_summary_row_follows_latency_sample() {
+        use crate::latency_basis::LatencyBasis;
+        use calamine::{Data, Reader};
+        let plain = report_with_steps(vec![]);
+        let mut wb = read_xlsx(report_to_xlsx(&plain, None));
+        let ws = wb.worksheet_range("Summary").unwrap();
+        let r = (0..=ws.end().unwrap().0)
+            .find(|&r| ws.get_value((r, 0)) == Some(&Data::String("latency_sample".into())))
+            .unwrap();
+        assert!(is_blank(ws.get_value((r + 1, 0))));
+
+        let mut wb = read_xlsx(report_to_xlsx(&with_basis(plain, LatencyBasis::Body), None));
+        let ws = wb.worksheet_range("Summary").unwrap();
+        let r = (0..=ws.end().unwrap().0)
+            .find(|&r| ws.get_value((r, 0)) == Some(&Data::String("latency_sample".into())))
+            .unwrap();
+        assert_eq!(
+            ws.get_value((r + 1, 0)),
+            Some(&Data::String("latency_basis".into()))
+        );
+        assert_eq!(ws.get_value((r + 1, 1)), Some(&Data::String("body".into())));
+        assert!(is_blank(ws.get_value((r + 2, 0))));
+    }
+
+    fn lb_trio() -> Vec<ReportJson> {
+        use crate::latency_basis::LatencyBasis;
+        let mut a = report_with_steps(vec![]);
+        a.run.id = "A".into();
+        let mut b = report_with_steps(vec![]);
+        b.run.id = "B".into();
+        let mut c = report_with_steps(vec![]);
+        c.run.id = "C".into();
+        vec![
+            a,
+            with_basis(b, LatencyBasis::Body),
+            with_basis(c, LatencyBasis::Header),
+        ]
+    }
+
+    #[test]
+    fn latency_basis_comparison_exports() {
+        use calamine::{Data, Reader};
+        let reports = lb_trio();
+        let csv = String::from_utf8(comparison_to_csv(&reports, 0)).unwrap();
+        assert_eq!(
+            csv.lines().last(),
+            Some("latency_basis,header,body,header,,")
+        );
+        let mut wb = read_xlsx(comparison_to_xlsx(&reports, 0));
+        let runs = wb.worksheet_range("Runs").unwrap();
+        let c = (0..20u32)
+            .find(|&c| runs.get_value((0, c)) == Some(&Data::String("latency_sample".into())))
+            .unwrap();
+        assert_eq!(
+            runs.get_value((0, c + 1)),
+            Some(&Data::String("latency_basis".into()))
+        );
+        for (row, want) in [(1, "header"), (2, "body"), (3, "header")] {
+            assert_eq!(
+                runs.get_value((row, c + 1)),
+                Some(&Data::String(want.into()))
+            );
+        }
+        let ins = String::from_utf8(comparison_to_insights_csv(&reports)).unwrap();
+        assert!(ins.ends_with("\nrun_id,latency_basis\nA,header\nB,body\nC,header\n"));
+
+        let plain: Vec<ReportJson> = reports
+            .into_iter()
+            .map(|mut r| {
+                r.latency_basis = None;
+                r
+            })
+            .collect();
+        assert!(
+            !String::from_utf8(comparison_to_csv(&plain, 0))
+                .unwrap()
+                .contains("latency_basis")
+        );
+        assert!(
+            !String::from_utf8(comparison_to_insights_csv(&plain))
+                .unwrap()
+                .contains("latency_basis")
+        );
+        let mut wb = read_xlsx(comparison_to_xlsx(&plain, 0));
+        let runs = wb.worksheet_range("Runs").unwrap();
+        assert!(is_blank(runs.get_value((0, c + 1))));
+    }
+
+    #[test]
+    fn latency_basis_comparison_row_follows_steady_basis_row() {
+        use calamine::{Data, Reader};
+        let mut reports = lb_trio();
+        reports[0].basis = Some(basis_block(
+            crate::steady::Basis::Steady,
+            crate::steady::BasisState::Measured,
+            None,
+        ));
+        let csv = String::from_utf8(comparison_to_csv(&reports, 0)).unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert!(lines[lines.len() - 2].starts_with("basis,"));
+        assert!(lines[lines.len() - 1].starts_with("latency_basis,"));
+        let mut wb = read_xlsx(comparison_to_xlsx(&reports, 0));
+        let runs = wb.worksheet_range("Runs").unwrap();
+        for (c, h) in [(6, "basis"), (7, "latency_sample"), (8, "latency_basis")] {
+            assert_eq!(runs.get_value((0, c)), Some(&Data::String(h.into())));
+        }
     }
 }

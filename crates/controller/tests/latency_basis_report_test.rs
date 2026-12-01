@@ -493,3 +493,48 @@ async fn name_only_block_has_selected_without_steps() {
         assert_eq!(a, serde_json::to_value(&skipped).unwrap(), "{id}");
     }
 }
+
+#[tokio::test]
+async fn latency_basis_in_compare_csv_route() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let old = seed(
+        &db,
+        Seed {
+            body: BodyRows::None,
+            ..Seed::new(None)
+        },
+    )
+    .await;
+    let body = seed(&db, Seed::new(Some("body"))).await;
+    let csv = String::from_utf8(
+        get_bytes(
+            &db,
+            &format!("/api/scenarios/S-lb/runs/compare.csv?run_ids={old},{body}&baseline={old}"),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(csv.lines().last(), Some("latency_basis,header,body,"));
+}
+
+#[tokio::test]
+async fn latency_basis_in_single_csv_route() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let body = seed(&db, Seed::new(Some("body"))).await;
+    let old = seed(
+        &db,
+        Seed {
+            body: BodyRows::None,
+            ..Seed::new(None)
+        },
+    )
+    .await;
+    let get = |id: String| {
+        let db = db.clone();
+        async move {
+            String::from_utf8(get_bytes(&db, &format!("/api/runs/{id}/report.csv")).await).unwrap()
+        }
+    };
+    assert!(get(body).await.ends_with("\nlatency_basis,body\n"));
+    assert!(!get(old).await.contains("latency_basis"));
+}

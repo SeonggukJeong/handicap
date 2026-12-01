@@ -388,3 +388,81 @@ async fn old_run_outputs_are_pinned() {
         "고정 파일을 다시 썼다 — UPDATE_OLD_RUN_FIXTURES 없이 다시 돌려 확인할 것"
     );
 }
+
+/// 응답 머리 `content-disposition` 값.
+async fn disposition(app: &axum::Router, uri: &str) -> String {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+    resp.headers()
+        .get("content-disposition")
+        .unwrap_or_else(|| panic!("content-disposition 없음: {uri}"))
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn export_file_names_are_pinned() {
+    let (app, _db) = seeded_app().await;
+    let q = format!("run_ids={RUN_PLAIN},{RUN_STEADY}&baseline={RUN_PLAIN}");
+    let base = format!("/api/scenarios/{SCENARIO_ID}/runs");
+    let cases = [
+        (
+            format!("/api/runs/{RUN_PLAIN}/report.csv"),
+            format!("run-{RUN_PLAIN}-report.csv"),
+        ),
+        (
+            format!("/api/runs/{RUN_PLAIN}/report.xlsx"),
+            format!("run-{RUN_PLAIN}-report.xlsx"),
+        ),
+        (
+            format!("/api/runs/{RUN_PLAIN}/report-insights.csv"),
+            format!("run-{RUN_PLAIN}-insights.csv"),
+        ),
+        (
+            format!("/api/runs/{RUN_STEADY}/report.csv"),
+            format!("run-{RUN_STEADY}-report-steady.csv"),
+        ),
+        (
+            format!("/api/runs/{RUN_STEADY}/report.csv?basis=whole"),
+            format!("run-{RUN_STEADY}-report-whole.csv"),
+        ),
+        (
+            format!("/api/runs/{RUN_STEADY}/report.xlsx?basis=whole"),
+            format!("run-{RUN_STEADY}-report-whole.xlsx"),
+        ),
+        (
+            format!("/api/runs/{RUN_STEADY}/report-insights.csv?basis=whole"),
+            format!("run-{RUN_STEADY}-insights-whole.csv"),
+        ),
+        (
+            format!("{base}/compare.csv?{q}"),
+            "comparison.csv".to_string(),
+        ),
+        (
+            format!("{base}/compare.xlsx?{q}"),
+            "comparison.xlsx".to_string(),
+        ),
+        (
+            format!("{base}/compare-insights.csv?{q}"),
+            "comparison-insights.csv".to_string(),
+        ),
+    ];
+    for (uri, name) in cases {
+        assert_eq!(
+            disposition(&app, &uri).await,
+            format!("attachment; filename=\"{name}\""),
+            "{uri}"
+        );
+    }
+}
