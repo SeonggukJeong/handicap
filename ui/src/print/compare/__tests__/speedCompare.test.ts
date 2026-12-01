@@ -107,7 +107,7 @@ describe("buildSpeedCompare", () => {
     expect(m.rows[0].boundary).toBe("3초 기준");
     expect(m.rows[1].boundary).toBe("2초 기준");
     expect(m.warn).toContain("기준이 달라");
-    expect(m.warn).toBe("▲ 두 측정의 응답 시간 기준이 달라 구간을 그대로 비교할 수 없습니다.");
+    expect(m.warn).toBe("▲ 두 측정의 응답 시간 판정 기준이 달라 구간을 그대로 비교할 수 없습니다.");
     expect(m.head.over).toBe(ko.print.speed.headOverMixed);
     expect(m.head.within).toBe("1초–기준");
     expectClean(m);

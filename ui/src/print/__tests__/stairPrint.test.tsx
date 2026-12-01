@@ -451,7 +451,7 @@ describe("계단 사용 피드백 (stair-feedback §B101)", () => {
     expect(build().lines.map((l) => l.kind)).toEqual(["fallback"]);
   });
 
-  it("지표 칸이 계단 값이면 처리량·응답 시간 기준은 「그 밖의 기준」 표로 간다", () => {
+  it("지표 칸이 계단 값이면 처리량·응답 시간 판정 기준은 「그 밖의 기준」 표로 간다", () => {
     const spec = { metric: "rps", op: "min" as const, threshold: 5, target: null };
     const row = { metric: "rps", threshold: 5, actual: 1, passed: false };
     const matched = [{ spec, row }] as unknown as Parameters<typeof otherCriteriaRows>[0];

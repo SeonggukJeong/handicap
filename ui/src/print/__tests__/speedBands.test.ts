@@ -258,7 +258,7 @@ describe("buildSpeedModel", () => {
     expect(m.legend[2].text).toBe("3초 초과");
     expect(m.notes[0]).toEqual([{ text: SP.noteDefault }]);
     expect(SP.noteDefault).toBe(
-      "※ 이 측정에는 응답 시간 기준이 없어 1초·3초로 나눠 보였습니다(판정과 무관).",
+      "※ 이 측정에는 응답 시간 판정 기준이 없어 1초·3초로 나눠 보였습니다(판정과 무관).",
     );
   });
 
