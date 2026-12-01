@@ -53,14 +53,19 @@ describe("LatencyBasisNote", () => {
       name: "run별 응답 시간 기준 — 헤더까지 1개 · 본문 다 받을 때까지 2개",
     });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).not.toHaveAttribute("aria-controls");
     expect(screen.queryByText("run-bb")).not.toBeInTheDocument();
     expect(screen.queryByText("run-cc")).not.toBeInTheDocument();
     expect(screen.queryByText("run-dd")).not.toBeInTheDocument();
 
     await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    const list = document.getElementById(toggle.getAttribute("aria-controls") as string) as HTMLElement;
-    const names = within(list).getAllByText(/^run-/).map((e) => e.textContent);
+    const list = document.getElementById(
+      toggle.getAttribute("aria-controls") as string,
+    ) as HTMLElement;
+    const names = within(list)
+      .getAllByText(/^run-/)
+      .map((e) => e.textContent);
     expect(names).toEqual(["run-bb", "run-cc", "run-dd"]);
     const cRow = screen.getByText("run-cc").parentElement as HTMLElement;
     expect(cRow.textContent).toContain("기준 run");

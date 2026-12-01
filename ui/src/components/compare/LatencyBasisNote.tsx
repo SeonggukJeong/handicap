@@ -42,7 +42,7 @@ export function LatencyBasisNote({
           <button
             type="button"
             aria-expanded={open}
-            aria-controls={listId}
+            aria-controls={open ? listId : undefined}
             className="text-left text-[13px] text-slate-600 hover:text-slate-900"
             onClick={() => setOpen((v) => !v)}
           >
