@@ -19,6 +19,10 @@ function RuleLine({ text }: { text: string | null }) {
   return text === null ? null : <div className="p-cmp-sample p-cmp-rule">{text}</div>;
 }
 
+function LatencyBasisLine({ text }: { text: string | null }) {
+  return text === null ? null : <div className="p-cmp-sample p-cmp-latency-basis">{text}</div>;
+}
+
 function SampleLine({ text }: { text: string | null }) {
   return text === null ? null : <div className="p-cmp-sample">{text}</div>;
 }
@@ -42,6 +46,7 @@ export function FairCards({
         <StatusLines lines={fairness.statusLines} />
         <SampleLine text={fairness.sampleLine} />
         <RuleLine text={fairness.ruleLine} />
+        <LatencyBasisLine text={fairness.latencyBasisLine} />
       </section>
     );
   }
@@ -61,6 +66,7 @@ export function FairCards({
       <StatusLines lines={fairness.statusLines} />
       <SampleLine text={fairness.sampleLine} />
       <RuleLine text={fairness.ruleLine} />
+      <LatencyBasisLine text={fairness.latencyBasisLine} />
     </section>
   );
 }

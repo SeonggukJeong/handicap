@@ -296,6 +296,22 @@ describe("CompareDocument 표준판", () => {
     expect(same.container.querySelector(".p-cmp-sample")).toBeNull();
   });
 
+  it("응답 시간 기준이 다르면 표준판·요약판 모두 안내 한 줄이 있고 같으면 없다", async () => {
+    const doc = makeDoc({}, { latencyBasis: "body" });
+    for (const kind of ["standard", "summary"] as const) {
+      const { root, container } = renderDoc(doc, kind);
+      await ready(root);
+      const notes = [...container.querySelectorAll(".p-cmp-latency-basis")];
+      expect(notes.length, kind).toBe(1);
+      expect(notes[0].textContent).toBe(
+        "응답 시간 기준이 다릅니다 — 이전 측정은 「헤더까지」, 이후 측정은 「본문 다 받을 때까지」입니다. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.",
+      );
+    }
+    const same = renderDoc(makeDoc({ latencyBasis: "body" }, { latencyBasis: "body" }));
+    await ready(same.root);
+    expect(same.container.querySelector(".p-cmp-latency-basis")).toBeNull();
+  });
+
   it("공정 비교 카드 넷의 제목이 글로 있다", async () => {
     const doc = makeDoc();
     const { root, container } = renderDoc(doc);
@@ -523,7 +539,7 @@ describe("CompareDocument 표준판", () => {
   });
 
   it("조건 대조 표가 쪽을 넘으면 (이어짐) 제목이 붙고 서명란은 한 번", async () => {
-    spyHeights((id) => (id.startsWith("cmp:cond:row:") ? 60 : 5));
+    spyHeights((id) => (id.startsWith("cmp:cond:row:") ? 50 : 5));
     const { root, container } = renderDoc(makeDoc());
     await ready(root);
     expect(container.querySelectorAll(".p-page").length).toBeGreaterThan(1);

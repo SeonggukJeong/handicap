@@ -699,6 +699,12 @@ describe("cmpSummaryLines 4번 줄·비교 불가", () => {
     expect(s.byId(4) ?? "").toContain("오류 집계 규칙");
   });
 
+  it("응답 시간 기준만 다른 두 run은 큰 글이 참고용이고 4번 줄에 응답 시간 기준이 있다", () => {
+    const s = scene({ summary: BEFORE }, { summary: AFTER_GOOD, latencyBasis: "body" });
+    expect(s.headline.word).toBe("참고용");
+    expect(s.byId(4) ?? "").toContain("응답 시간 기준");
+  });
+
   it("두 규칙이 다 다르고 부하 크기도 다르면 4번 줄에 판정 규칙과 부하 이름이 함께 보인다", () => {
     const s = scene(
       { summary: BEFORE, statusRule: 1, latencyRule: 1 },

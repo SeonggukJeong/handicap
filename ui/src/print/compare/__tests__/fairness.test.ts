@@ -21,6 +21,7 @@ type Opts = {
   sample?: Report["sample"];
   statusRule?: 1 | 2;
   latencyRule?: 1 | 2;
+  latencyBasis?: "header" | "body";
 };
 
 function model(id: string, o: Opts = {}): RunModel {
@@ -39,6 +40,7 @@ function model(id: string, o: Opts = {}): RunModel {
     statusRule: o.statusRule,
     latencyRule: o.latencyRule,
   });
+  if (o.latencyBasis) report.latency_basis = { selected: o.latencyBasis };
   expect(ReportSchema.safeParse(report).success).toBe(true);
   return buildRunModel(mkMeta(id, { status: o.status ?? "completed", ...o.meta }), report);
 }
@@ -692,7 +694,7 @@ describe("규칙 차이를 다른 조건으로 (R26 보강)", () => {
     expect(f.anyDiff).toBe(true);
     expect(f.cards.every((c) => c.same)).toBe(true);
     expect(f.ruleLine).not.toBeNull();
-    expect(f.condRows[f.condRows.length - 1]).toEqual({
+    expect(f.condRows.find((r) => r.label === "오류 집계 규칙")).toEqual({
       label: "오류 집계 규칙",
       before: "검사 없는 스텝은 모두 통과",
       after: "검사 없는 스텝은 400 이상이 오류",
@@ -702,7 +704,7 @@ describe("규칙 차이를 다른 조건으로 (R26 보강)", () => {
   it("순서를 뒤집으면 칸 글이 바뀐다", () => {
     const f = fair({ statusRule: 2 }, { statusRule: 1 });
     expect(f.diffNames).toContain("오류 집계 규칙");
-    expect(f.condRows[f.condRows.length - 1]).toMatchObject({
+    expect(f.condRows.find((r) => r.label === "오류 집계 규칙")).toMatchObject({
       before: "검사 없는 스텝은 400 이상이 오류",
       after: "검사 없는 스텝은 모두 통과",
     });
@@ -889,5 +891,65 @@ describe("집계 기준 줄", () => {
     const b = steadyBasis({ config: { ramp_seconds: 0, hold_seconds: 270, discard_seconds: 5 } });
     const f = fair({ basis: b }, { basis: b });
     expect(row(f, "집계 기준")?.before).toBe("유지 구간(버림 5초 제외)");
+  });
+});
+
+describe("응답 시간 기준 행과 안내", () => {
+  const LINE =
+    "응답 시간 기준이 다릅니다 — 이전 측정은 「헤더까지」, 이후 측정은 「본문 다 받을 때까지」입니다. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.";
+  const last = (f: Fairness) => f.condRows[f.condRows.length - 1];
+
+  it("(a) 이전은 블록 없음, 이후는 body면 행이 다름이고 안내가 있다", () => {
+    const f = fair({}, { latencyBasis: "body" });
+    expect(last(f)).toEqual({
+      label: "응답 시간 기준",
+      before: "헤더까지",
+      after: "본문 다 받을 때까지",
+      differs: true,
+    });
+    expect(f.diffNames[0]).toBe("응답 시간 기준");
+    expect(f.anyDiff).toBe(true);
+    expect(f.latencyBasisLine).toBe(LINE);
+  });
+  it("(b) 둘 다 body면 같은 행이고 안내 없고 이름 목록은 그대로", () => {
+    const before = fair({}, {});
+    const f = fair({ latencyBasis: "body" }, { latencyBasis: "body" });
+    expect(last(f)).toEqual({
+      label: "응답 시간 기준",
+      before: "본문 다 받을 때까지",
+      after: "본문 다 받을 때까지",
+      differs: false,
+    });
+    expect(f.latencyBasisLine).toBeNull();
+    expect(f.diffNames).toEqual(before.diffNames);
+  });
+  it("(c) 둘 다 블록 없음이면 헤더까지로 같고 안내 없음", () => {
+    const f = fair();
+    expect(last(f)).toMatchObject({ before: "헤더까지", after: "헤더까지", differs: false });
+    expect(f.latencyBasisLine).toBeNull();
+  });
+  it("(d) 한쪽 프로필을 읽을 수 없어도 기준이 다르면 행이 다름이다", () => {
+    const f = fair({}, { profile: { vus: "x" }, latencyBasis: "body" });
+    const r = f.condRows.find((x) => x.label === "응답 시간 기준");
+    expect(r).toMatchObject({ differs: true });
+    expect(f.condRows[f.condRows.length - 1]).toBe(r);
+  });
+  it("(e) 프로필 키만 있고 둘 다 헤더까지면 그 밖의 설정은 같다", () => {
+    const f = fair(
+      { profile: prof({}) },
+      { profile: prof({ latency_basis: "header" }), latencyBasis: "header" },
+    );
+    expect(card(f, "load").same).toBe(true);
+    expect(f.condRows.some((r) => r.label === ko.print.cmp.fair.other)).toBe(false);
+    expect(f.diffNames).toEqual([]);
+    expect(f.latencyBasisLine).toBeNull();
+  });
+  it("(f) 이후만 body면 그 밖의 설정 행 없이 응답 시간 기준 행만 다르다", () => {
+    const f = fair(
+      { profile: prof({}) },
+      { profile: prof({ latency_basis: "body" }), latencyBasis: "body" },
+    );
+    expect(f.condRows.some((r) => r.label === ko.print.cmp.fair.other)).toBe(false);
+    expect(f.condRows.filter((r) => r.differs).map((r) => r.label)).toEqual(["응답 시간 기준"]);
   });
 });

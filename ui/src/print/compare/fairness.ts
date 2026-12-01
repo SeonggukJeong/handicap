@@ -2,6 +2,7 @@ import { sampleNotice } from "../../compare/sampleNotice";
 import { ruleNotice } from "../../compare/statusRuleNotice";
 import { ko } from "../../i18n/ko";
 import { formatDurationKo } from "../../i18n/duration";
+import { reportLatencyBasis } from "../../api/latencyBasis";
 import { reportLatencyRule, reportStatusRule, type Profile } from "../../api/schemas";
 import { profileDurationSeconds, seedBindingsFrom } from "../../api/runPrefill";
 import { deriveLoadMode, fixedTarget } from "../../components/run/loadModel";
@@ -25,6 +26,8 @@ export type Fairness = {
   /** 두 측정의 응답 시간 표본이 달라 숫자를 그대로 비교하기 어렵다는 안내. */
   sampleLine: string | null;
   ruleLine: string | null;
+  /** 두 측정의 응답 시간 기준이 다를 때의 안내. */
+  latencyBasisLine: string | null;
 };
 
 const F = ko.print.cmp.fair;
@@ -118,6 +121,7 @@ const ITEM_ORDER: ItemKey[] = [
 ];
 
 const NAMED_PROFILE_KEYS = [
+  "latency_basis",
   "vus",
   "target_rps",
   "stages",
@@ -579,6 +583,12 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
           ? F.latencyRuleName
           : null;
   if (ruleName) diffNames.unshift(ruleName);
+  const basisNames = {
+    before: ko.latencyBasis.name[reportLatencyBasis(before.report)],
+    after: ko.latencyBasis.name[reportLatencyBasis(after.report)],
+  };
+  const basisDiffers = basisNames.before !== basisNames.after;
+  if (basisDiffers) diffNames.unshift(ko.latencyBasis.title);
 
   const condRows: CondRow[] = [];
   const addRow = (
@@ -666,6 +676,7 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
       false,
     );
   }
+  addRow(ko.latencyBasis.title, basisNames.before, basisNames.after, basisDiffers, false);
 
   const same = cards.filter((c) => c.same).map((c) => c.title);
   const diff = cards.filter((c) => !c.same).map((c) => c.title);
@@ -679,5 +690,6 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
     condRows,
     sampleLine: sampleNotice([before.report, after.report]),
     ruleLine: ruleNotice([before.report, after.report]),
+    latencyBasisLine: basisDiffers ? F.latencyBasisLine(basisNames.before, basisNames.after) : null,
   };
 }

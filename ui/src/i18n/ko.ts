@@ -2962,6 +2962,8 @@ export const ko = {
         statusName: "측정 상태",
         statusRuleName: "오류 집계 규칙",
         latencyRuleName: "응답 시간 판정 규칙",
+        latencyBasisLine: (before: string, after: string) =>
+          `응답 시간 기준이 다릅니다 — 이전 측정은 「${before}」, 이후 측정은 「${after}」입니다. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.`,
         rulesName: "판정 규칙",
         checkModeNames: {
           legacyNone: "검사 없음",
