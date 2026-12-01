@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { reportLatencyBasis } from "../../api/latencyBasis";
 import type { LatencyBasisBlock, ReportSampleName } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
@@ -14,6 +14,10 @@ const PCTS: { value: Pct; label: string }[] = [
   { value: "p99", label: "p99" },
 ];
 
+function fillClass(selected: boolean): string {
+  return selected ? "bg-accent-600" : "bg-slate-400";
+}
+
 function Track({
   label,
   us,
@@ -25,7 +29,7 @@ function Track({
   max: number;
   selected: boolean;
 }) {
-  const fill = selected ? "bg-accent-600" : "bg-slate-400";
+  const fill = fillClass(selected);
   return (
     <div className="grid grid-cols-[64px_minmax(0,1fr)_84px] items-center gap-2 text-xs">
       <span className="text-slate-500">{label}</span>
@@ -55,6 +59,7 @@ export function LatencyBasisCompare({
   stepMeta: Map<string, Meta>;
   sample: ReportSampleName;
 }) {
+  const bodyId = useId();
   const [open, setOpen] = useState(false);
   const [pct, setPct] = useState<Pct>("p50");
   if (!block?.steps || block.steps.length === 0) return null;
@@ -65,15 +70,14 @@ export function LatencyBasisCompare({
   const hasNull = rows.some((r) => r.header === null || r.body === null);
   const legend = (side: "header" | "body") =>
     selected === side ? t.legendSelected(t.name[side]) : t.name[side];
-  const swatch = (side: "header" | "body") =>
-    selected === side ? "bg-accent-600" : "bg-slate-400";
 
   return (
-    <section aria-label={t.compareTitle} className="mb-6 rounded-md border border-slate-200">
+    <section aria-label={t.compareTitle} className="mb-6 rounded-md border border-slate-200 bg-white">
       <div className="flex items-center gap-2 px-3 py-2.5 text-[13px] font-medium text-slate-900">
         <button
           type="button"
           aria-expanded={open}
+          aria-controls={bodyId}
           onClick={() => setOpen((o) => !o)}
           className="flex items-center gap-2"
         >
@@ -93,13 +97,13 @@ export function LatencyBasisCompare({
         )}
       </div>
       {open && (
-        <div className="flex flex-col gap-2 border-t border-slate-200 p-3">
+        <div id={bodyId} className="flex flex-col gap-2 border-t border-slate-200 p-3">
           <div className="mb-2.5 flex gap-4 text-xs text-slate-500">
             {(["header", "body"] as const).map((side) => (
               <span key={side}>
                 <span
                   aria-hidden="true"
-                  className={`mr-[5px] inline-block h-2.5 w-2.5 rounded-sm align-[-1px] ${swatch(side)}`}
+                  className={`mr-[5px] inline-block h-2.5 w-2.5 rounded-sm align-[-1px] ${fillClass(selected === side)}`}
                 />
                 {legend(side)}
               </span>
@@ -111,7 +115,7 @@ export function LatencyBasisCompare({
               return (
                 <div key={r.stepId} className="contents">
                   {i > 0 && <div className="col-span-full my-1 border-t border-slate-100" />}
-                  <div className="min-w-0 font-medium text-slate-900 [overflow-wrap:anywhere]">
+                  <div className="min-w-0 text-sm font-medium text-slate-900 [overflow-wrap:anywhere]">
                     {m?.name ?? r.stepId}
                     {m && (m.method || m.url) && (
                       <small className="block font-mono text-[11.5px] font-normal text-slate-500 [overflow-wrap:anywhere]">

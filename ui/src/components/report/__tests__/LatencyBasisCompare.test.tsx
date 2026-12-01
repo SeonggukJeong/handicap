@@ -133,7 +133,7 @@ describe("LatencyBasisCompare", () => {
     open();
     const names = screen.getAllByText(/^step-\d+$/);
     expect(names).toHaveLength(50);
-    expect(names[0]).toHaveClass("[overflow-wrap:anywhere]", "min-w-0");
+    expect(names[0]).toHaveClass("[overflow-wrap:anywhere]", "min-w-0", "text-sm");
     expect(
       container.querySelector(".grid-cols-\\[minmax\\(120px\\,1\\.1fr\\)_minmax\\(0\\,3fr\\)\\]"),
     ).not.toBeNull();
@@ -146,6 +146,20 @@ describe("LatencyBasisCompare", () => {
     const fills = container.querySelectorAll<HTMLElement>("[style*='width']");
     expect(fills[0]).toHaveStyle({ width: "50%" });
     expect(fills[1]).toHaveStyle({ width: "100%" });
+  });
+
+  it("절은 흰 카드 바탕이다", () => {
+    view(block());
+    expect(screen.getByRole("region", { name: t.compareTitle })).toHaveClass("bg-white");
+  });
+
+  it("머리 단추의 aria-controls가 펼친 본문의 id를 가리킨다", () => {
+    view(block());
+    open();
+    const btn = screen.getByRole("button", { name: new RegExp(t.compareTitle) });
+    const id = btn.getAttribute("aria-controls");
+    expect(id).toBeTruthy();
+    expect(document.getElementById(id!)).toContainElement(screen.getByText("로그인"));
   });
 
   it("접힌 머리에는 절 이름이 있고 region으로 잡힌다", () => {
