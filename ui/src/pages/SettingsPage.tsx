@@ -4,12 +4,19 @@ import { Button } from "../components/Button";
 import { HelpTip } from "../components/HelpTip";
 import { Input } from "../components/ui/Input";
 import { Callout } from "../components/ui/Callout";
+import { Segmented } from "../components/ui/Segmented";
 import { Badge } from "../components/ui/Badge";
 import { JenniferConnectionSection } from "../components/jennifer/JenniferConnectionSection";
 import { ko } from "../i18n/ko";
 import type { Setting } from "../api/settings";
 import { STARTUP_STALL_MS, MIDRUN_STALL_MS } from "../api/runStall";
 import { scopeOf, ENV_NOTE_KEY } from "../settings/settingsEnv";
+import {
+  LATENCY_BASIS_SETTING_KEY,
+  basisFromSettingValue,
+  settingValueOf,
+  type LatencyBasis,
+} from "../api/latencyBasis";
 
 /** Split the effect string on \n and render each line as a block span (multiline HelpTip). */
 const effectBlocks = (key: string) => {
@@ -147,7 +154,9 @@ export function SettingsPage() {
       return next;
     });
 
-  const mutable = settings?.filter((s) => s.mutable) ?? [];
+  const basisRow = settings?.find((s) => s.key === LATENCY_BASIS_SETTING_KEY);
+  const mutable =
+    settings?.filter((s) => s.mutable && s.key !== LATENCY_BASIS_SETTING_KEY) ?? [];
   // C(클라 stall advisory) 임계값 — 단일소스 = runStall.ts. /settings엔 읽기전용 표시만.
   const clientReadonly: Setting[] = [
     {
@@ -295,6 +304,43 @@ export function SettingsPage() {
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-lg font-semibold">{ko.opsSettings.title}</h2>
       </div>
+
+      {basisRow && (
+        <section aria-label={ko.latencyBasis.settingSection} className="mb-8">
+          <h3 className="text-md font-semibold text-slate-700 mb-3">
+            {ko.latencyBasis.settingSection}
+          </h3>
+          <div className="border border-slate-200 rounded-md bg-white px-4 py-4">
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[13px] font-medium text-slate-900">
+                {ko.latencyBasis.settingLabel}
+              </span>
+              <Segmented<LatencyBasis>
+                ariaLabel={ko.latencyBasis.settingLabel}
+                value={basisFromSettingValue(basisRow.value)}
+                busy={putM.isPending && putM.variables?.key === LATENCY_BASIS_SETTING_KEY}
+                options={[
+                  { value: "body", label: ko.latencyBasis.name.body },
+                  { value: "header", label: ko.latencyBasis.name.header },
+                ]}
+                onChange={(b) => {
+                  clearRowError(LATENCY_BASIS_SETTING_KEY);
+                  putM.mutate(
+                    { key: LATENCY_BASIS_SETTING_KEY, value: settingValueOf(b) },
+                    { onError: (e: Error) => setRowError(LATENCY_BASIS_SETTING_KEY, e.message) },
+                  );
+                }}
+              />
+              <p className="text-xs text-slate-500">{ko.latencyBasis.settingHint}</p>
+              {rowErrors[LATENCY_BASIS_SETTING_KEY] && (
+                <p role="alert" className="text-xs text-red-600">
+                  {rowErrors[LATENCY_BASIS_SETTING_KEY]}
+                </p>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       <section aria-label={ko.opsSettings.groupLimits} className="mb-8">
         <h3 className="text-md font-semibold text-slate-700 mb-3">{ko.opsSettings.groupLimits}</h3>
