@@ -319,7 +319,11 @@ export const JenniferRunConfigSchema = z
   .strict();
 export type JenniferRunConfig = z.infer<typeof JenniferRunConfigSchema>;
 
+export const LatencyBasisNameSchema = z.enum(["header", "body"]);
+
 export const ProfileSchema = z.object({
+  // 서버 skip_serializing_if → 옛 설정은 키 없음. .default()를 달면 옛 run이 다른 기준으로 다시 실행된다.
+  latency_basis: LatencyBasisNameSchema.optional(),
   vus: z.number().int().nonnegative(),
   ramp_up_seconds: z.number().int().nonnegative().default(0),
   duration_seconds: z.number().int().nonnegative(),
@@ -593,6 +597,30 @@ export const LatencyStatsSchema = z
   })
   .strict();
 export type LatencyStats = z.infer<typeof LatencyStatsSchema>;
+
+export const BasisStatsSchema = LatencyStatsSchema.extend({
+  count: z.number().int().nonnegative(),
+}).strict();
+export type BasisStats = z.infer<typeof BasisStatsSchema>;
+
+// 스텝의 header/body는 서버 plain Option → 표본이 없으면 null.
+export const LatencyBasisStepSchema = z
+  .object({
+    step_id: z.string(),
+    header: BasisStatsSchema.nullable(),
+    body: BasisStatsSchema.nullable(),
+  })
+  .strict();
+export type LatencyBasisStep = z.infer<typeof LatencyBasisStepSchema>;
+
+// steps는 서버 skip_serializing_if → 없으면 키 없음.
+export const LatencyBasisBlockSchema = z
+  .object({
+    selected: LatencyBasisNameSchema,
+    steps: z.array(LatencyBasisStepSchema).optional(),
+  })
+  .strict();
+export type LatencyBasisBlock = z.infer<typeof LatencyBasisBlockSchema>;
 
 export const ReportStepSchema = z
   .object({
@@ -949,6 +977,8 @@ export const ReportSchema = z
     setup: ReportSetupSchema.optional(),
     // 새 서버는 항상 보낸다. 옛 JSON·캐시에는 없다 → .optional()
     sample: ReportSampleSchema.optional(),
+    // 옛 run은 키 없음. 서버 skip_serializing_if → .optional()
+    latency_basis: LatencyBasisBlockSchema.optional(),
   })
   .strict();
 

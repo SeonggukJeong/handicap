@@ -37,6 +37,11 @@ import {
 } from "./stepTemplates";
 import { deleteSetting, getSettings, putSetting } from "./settings";
 import {
+  LATENCY_BASIS_SETTING_KEY,
+  basisFromSettingValue,
+  type LatencyBasis,
+} from "./latencyBasis";
+import {
   deleteJenniferConnection,
   getJenniferConnection,
   getJenniferDomains,
@@ -538,6 +543,12 @@ export function useDeleteStepTemplate() {
 
 export function useSettings() {
   return useQuery({ queryKey: queryKeys.settings(), queryFn: getSettings });
+}
+
+export function useDefaultLatencyBasis(): { basis: LatencyBasis; ready: boolean } {
+  const query = useSettings();
+  const row = query.data?.find((s) => s.key === LATENCY_BASIS_SETTING_KEY);
+  return { basis: basisFromSettingValue(row?.value), ready: !query.isPending };
 }
 
 export function usePutSetting() {
