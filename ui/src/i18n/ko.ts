@@ -4033,4 +4033,28 @@ export const ko = {
       pctCell: (n: number) => `· ${n}%`,
     },
   },
+  latencyBasis: {
+    title: "응답 시간 기준",
+    name: { header: "헤더까지", body: "본문 다 받을 때까지" },
+    short: { header: "헤더까지", body: "본문까지" },
+    changed: "기본값에서 바꿈",
+    fieldHint:
+      "요약·그래프·판정에 쓸 응답 시간입니다. 다른 쪽 값도 스텝별로 함께 남습니다. 실행한 뒤에는 바꿀 수 없습니다.",
+    reportHint: {
+      body: "요청을 보낸 뒤 응답 본문을 끝까지 받은 시각까지 잰 값입니다. 요약·그래프·판정이 이 값을 씁니다.",
+      header:
+        "응답 헤더를 받은 시각까지 잰 값입니다(본문을 받는 시간 제외). 요약·그래프·판정이 이 값을 씁니다.",
+    },
+    settingSection: "새 run의 기본값",
+    settingLabel: "응답 시간 기준 (새 run의 기본값)",
+    settingHint:
+      "실행 창과 새 스케줄이 이 값으로 열립니다. 이미 끝난 run과 저장된 프리셋·스케줄은 바뀌지 않습니다.",
+    compareTitle: "헤더까지 · 본문까지 비교",
+    percentileAria: "비교할 백분위",
+    legendSelected: (name: string) => `${name} (이 run의 기준)`,
+    sameScope: (sample: string) =>
+      `두 값 모두 위 스텝 표와 같은 집계 구간·같은 표본(${sample})으로 계산합니다.`,
+    noValue: "없음",
+    noValueNote: "없음: 이 표본에 든 요청이 없거나 기록을 읽지 못해 값을 낼 수 없습니다.",
+  },
 } as const;

@@ -49,6 +49,7 @@ import { bySecond } from "../../report/bySecond";
 import { Callout } from "../ui/Callout";
 import { PageSection } from "../ui/PageSection";
 import { BasisBar } from "./BasisBar";
+import { LatencyBasisBar } from "./LatencyBasisBar";
 import { SampleBar } from "./SampleBar";
 import { noLatencyWord, sampleView } from "../../report/sampleView";
 import { SampleTag } from "./SampleTag";
@@ -198,6 +199,7 @@ export function ReportView({
         pending={pending}
         onSelect={onSelectSample}
       />
+      <LatencyBasisBar report={report} />
       <div className={pending ? "opacity-60 transition-opacity" : "transition-opacity"}>
         <ReportHeadline
           summary={report.summary}

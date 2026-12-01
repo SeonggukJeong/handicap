@@ -128,6 +128,18 @@ describe("ReportView", () => {
     );
   });
 
+  it("응답 시간 기준 표지 줄은 표본 줄 뒤에 온다", () => {
+    render(
+      <ReportView
+        report={{ ...FIXTURE, latency_basis: { selected: "body" } }}
+        profile={TEST_PROFILE}
+      />,
+    );
+    const sample = screen.getByText(ko.report.sample.barLabel);
+    const basis = screen.getByText(ko.latencyBasis.title);
+    expect(sample.compareDocumentPosition(basis) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("표본을 바꿔 본 리포트도 인쇄 링크 주소에 sample이 없다 (R13)", () => {
     const switched: Report = {
       ...FIXTURE,
