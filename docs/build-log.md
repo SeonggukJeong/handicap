@@ -1710,3 +1710,21 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 - **무엇**: ① `docs/measurement/2026-11-30-macos/`에 최종 코드(`3016c71c`) 전체 판 결과 `report.html`·`raw.json`(138 / 138 항목 일치)을 넣고, 보관 규칙을 `docs/measurement/README.md`에. ② README §4에 「그 숫자를 어떻게 믿나 — 측정 검증」(보고서 화면 `docs/images/verify-report.png` + 보관한 원본 링크 + `just verify-measurement`). ③ README §8에 「서버 쪽 지표도 같은 리포트에 — Jennifer 연동」과 화면 `docs/images/jennifer-report.png`(README에 Jennifer가 처음 들어감). ④ 문서 지도 두 줄, ADR 건수 59 → 66.
 - **확인**: 보관한 두 파일에 `/Users`·`/tmp`·`127.0.0.1`·`192.168` 0건, `report.html`에 외부 자원(`http`·`src=`·`href=`) 0건. production diff 0 — 라이브 검증 대상 없음, 보안 표면 무관(N/A).
 - **Jennifer 화면 촬영 요령**: `scripts/fake-jennifer.py --port <p> --token <t> --follow-load --domains 1 --pod-counts 8 --hot-pod` + 시나리오 한 스텝이 `http://127.0.0.1:<p>/hit`을 부른다(TPS가 실제 부하를 따라간다) → `PUT /api/jennifer/connection`(`node_cores` 8, `poll_seconds` 5) → **`PUT /api/jennifer/baselines`를 run보다 먼저**(기준선은 run 시작 때의 값이 run에 저장된다 — 뒤에 넣으면 그 run에는 점선이 없다) → run `vus 8·ramp_up 40·duration 150` + `jennifer.targets[{connection_id, mode: "selected", domain_ids: [10000]}]`. 1440×1330에서 「Jennifer 지표」와 「pod 목록」을 펼쳐 찍는다. 도메인 하나만 고른 까닭: 둘째 도메인 이름이 극단값 확인용 63자다.
+
+## body-timing — 측정값 신뢰 ② 응답 시간 「헤더까지」·「본문 다 받을 때까지」 (2026-12-01, `bfa7a159`..`262037a2`, spec `docs/superpowers/specs/2026-11-30-body-timing-design.md`, plan 셋 `docs/superpowers/plans/2026-11-30-body-timing-a1.md`·`2026-12-01-body-timing-a2.md`·`2026-12-01-body-timing-b.md`, 목업 `docs/superpowers/mockups/2026-11-30-body-timing.html`·`2026-12-01-body-timing-print.html`, ADR-0067)
+
+한 브랜치에서 조각 셋(A1 뒤쪽 → A2 화면 → B 비교·내보내기·인쇄)으로 나눠 만들었다. 조각마다 판단·연기·라이브 실측은 roadmap §B109(A1)·§B110(A2)·§B111(B)에 있다 — 여기는 전체 모습과 조각 B의 결과.
+
+- **무엇**
+  - **A1(`bfa7a159`..`7ec98a9d`)**: 부하기가 요청마다 헤더까지 시간과 본문까지 시간을 함께 재서 초마다 두 분포를 보낸다. 컨트롤러는 본문까지 분포를 `run_metrics_body`(마이그레이션 0032)에 따로 두고, run의 `latency_basis`(`header`|`body`, 없음 = 헤더까지)로 요약·스텝 표·그래프·판정이 읽을 분포를 고른다. 리포트에 `latency_basis` 블록(고른 기준 + 스텝별 두 기준 통계). 본문까지를 기록하지 못하는 옛 부하기는 부하 전에 막는다. 검증 도구 `handicap-verify`가 두 기준을 모두 맞댄다.
+  - **A2(`460d1764`..`379c8e04`)**: 설정 화면의 새 run 기본 기준, 실행 창·스케줄 폼의 기준 절, 리포트 표지 줄의 기준 이름, 스텝 표 아래 접힌 「헤더까지 ↔ 본문까지」 막대 절, 다시 실행·프리셋·스케줄이 기준을 잃지 않게.
+  - **B(`492febcf`..`262037a2`)**: ① 비교 화면 — 고른 run의 기준이 다르면 amber 안내 + run마다 `이름 · 기준 배지`(run 셋 이상은 접힌 목록). ② 내보내기 일곱 곳에 기준(`header`/`body`) — CSV 넷은 맨 끝 블록, `report.xlsx` `Summary`의 `latency_sample` 다음 행, `compare.csv` 맨 끝 행, `compare.xlsx` `Runs`의 `latency_sample` 오른쪽 열. 블록 없는 run(옛 run)의 파일은 바이트가 같다(고정 파일 무변경). 내보내기용 리포트는 기준 이름만 붙이는 길(`BasisBlock::NameOnly`)로 만든다. ③ 단독 인쇄 머리에 「응답 시간 기준」 줄(늘), 비교 인쇄 조건 대조 표에 행(늘) + 다르면 ▲·안내 줄·「※ 참고」. ④ 합격선 뜻으로 쓰던 「응답 시간 기준」 글 다섯과 README 한 문장을 「응답 시간 판정 기준」으로. ⑤ 내보내기 파일 이름 고정 테스트.
+- **파이프라인(조각 B)**: task 6개(구현 Sonnet, task마다 리뷰 — 내보내기 task만 Opus) → 최종 `handicap-reviewer` READY(Critical·Important 0, Minor 4) → 수정 한 묶음 2커밋(run 목록 접기 · 「(이어짐)」 테스트 · 본문 행 존재만 묻는 조회 · 내보내기 경로 테스트) → 재검토 APPROVED → nit 1커밋(`aria-controls`). 보안 표면: `finish-slice` §0 grep 매치 없음(N/A) — 새 자리로 옮기는 값은 `header`/`body`와 그 파일 본문에 이미 있던 run id이고, XLSX 글자 칸은 `put_text`, CSV는 csv writer를 거친다(최종 리뷰가 확인). A1은 그 조각에서 `security-reviewer`를 거쳤다(§B109).
+- **라이브(조각 B, 코드 `262037a2`, 이 워크트리 바이너리·응답기 50ms)**: 값과 하지 못한 것은 §B111 첫 항목. 요약 — 비교 화면 안내(둘·셋·기준 run 바꾸기·기준 같을 때 없음·run 50개 × 이름 200자), 내보내기 여섯 파일 × run 네 종류 + 비교 셋, 단독·비교 인쇄(전체판·요약판, PDF 쪽 수 = 화면 쪽 수), 콘솔 오류 0. `just verify-measurement` 전체 판 「238 / 238 항목 일치, 실행 실패 0건」.
+  - **US**: US4(옛 run은 「헤더까지」로 표시되고, 기준이 다른 두 run을 비교하면 「응답 시간 기준이 다릅니다」 안내가 보인다) PROVEN — 앞 절반은 A2(§B110), 뒤 절반(비교 안내·내보내기·인쇄)은 이번. US1–US3은 A2 라이브(§B110)에서 PROVEN. 못 본 것: 계단 run의 `report-stairs.csv` · Windows 글꼴의 인쇄 폭.
+- **README**: 검증 보고서 그림을 두 기준 결과(238 / 238)로 다시 찍었다.
+- **함정**
+  - **「늘 그리는 행」을 더하면 행 수에 묶인 쪽 나눔 테스트가 깨진다**: 가짜 행 높이 60에서 표가 세 쪽이 되어 `getByRole`이 제목 둘에 걸렸다. 높이를 줄여 맞추면 다음 행에서 또 깨진다 — 제목을 「하나 이상」으로 센다.
+  - **극단값에서 넘침·겹침이 0이어도 통과가 아니다**: run 50개 × 이름 200자에서 안내의 run 목록이 3,609px로 표를 네 화면 아래로 밀었다. rect 교차와 함께 블록 높이도 잰다.
+  - **CSS 폭 계산의 전제를 실제 CSS에서 확인한다**: plan은 인쇄 머리 라벨 폭을 `letter-spacing: 0.12em`을 넣어 21mm로 셈했는데 그 `span`에는 letter-spacing이 없다(실제 글자 폭 15.1mm). 넘치지는 않아 그대로 두고 §B111 (0)에 적었다.
+  - **fail-fast로 멈춘 실행에서 「안 돈 테스트」를 「실패했을 테스트」로 읽지 말 것**: 되돌려 확인에서 「17개 중 7개 실패, 18번째는 안 돎」이라 보고됐지만 여덟째 테스트는 그 변이에서 통과하는 테스트였다(순서만 봄). 변이마다 어떤 테스트가 실패해야 하는지 이름으로 맞댄다.

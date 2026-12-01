@@ -6,7 +6,7 @@
 
 > **작업 규칙 정본(cloud 세션 포함 — 자동메모리를 못 읽는 세션도 지켜야 할 것)** → **[`docs/dev/working-rules.md`](docs/dev/working-rules.md)**: cloud↔로컬 머지 절차·§B 번호(`grep -n '^### B'`로 마지막+1)·판단 비용 기록·공용 개념 범위 질문·보안 grep은 하한선·극단값/모든 진입 화면 라이브·소형 수정 경로·UI 접힘 선호·TUI 사용자 결정(칸 1–9 검증 등). 세션 시작 시 한 번 읽을 것.
 
-**상태: MVP 1단계(슬라이스 1–9) 완료 + post-MVP1 영역 A(프리셋·멀티워커 fan-out·Parallel·리포트 export/insights)·B(환경·SLO criteria·리포트 깊이)·C(에디터 test-run)·D(부하모델·페이싱: 타임아웃/think-time/open-loop/stages/VU 곡선) + Run 스케줄러 + 영역 U(UX, ADR-0035) + 운영 모니터 모드 ①a·①b(ADR-0053) + 후속 다수까지 구현·머지 완료. 최신 = measurement-truth(2026-11-30, `ea875497`..`3016c71c`, §B108). 그 전 = jennifer B2·B1·compare-export-fixes·verdict-stats ④b·report-memory·④a·③c·③b·③a(ADR-0065)·http-error ②a·②b·sample-switch·준비 스텝·steady-window·stall-saturation·scenario-nested-json·stage-live-reasons·stage-live-panel(계단 시험 c)·조건 반복(v0.15.0). 판단·연기 roadmap §B58–§B108). 완료 이력·구현 결과·함정 출처 → `docs/build-log.md`(단일 소스), 다음 작업 → `docs/roadmap-status.md`(현황판), 후보·연기 상세 → `docs/roadmap.md`, 결정 → [알아둘 결정들](#알아둘-결정들)·`docs/adr/`, 설계 → `docs/superpowers/specs/`(MVP1 = `2026-05-27-handicap-mvp1-design.md`), 계획 → `docs/superpowers/plans/`.**
+**상태: MVP 1단계(슬라이스 1–9) 완료 + post-MVP1 영역 A(프리셋·멀티워커 fan-out·Parallel·리포트 export/insights)·B(환경·SLO criteria·리포트 깊이)·C(에디터 test-run)·D(부하모델·페이싱: 타임아웃/think-time/open-loop/stages/VU 곡선) + Run 스케줄러 + 영역 U(UX, ADR-0035) + 운영 모니터 모드 ①a·①b(ADR-0053) + 후속 다수까지 구현·머지 완료. 최신 = body-timing(2026-12-01, `bfa7a159`..`262037a2`, §B109–§B111). 그 전 = jennifer B2·B1·compare-export-fixes·verdict-stats ④b·report-memory·④a·③c·③b·③a(ADR-0065)·http-error ②a·②b·sample-switch·준비 스텝·steady-window·stall-saturation·scenario-nested-json·stage-live-reasons·stage-live-panel(계단 시험 c)·조건 반복(v0.15.0). 판단·연기 roadmap §B58–§B111). 완료 이력·구현 결과·함정 출처 → `docs/build-log.md`(단일 소스), 다음 작업 → `docs/roadmap-status.md`(현황판), 후보·연기 상세 → `docs/roadmap.md`, 결정 → [알아둘 결정들](#알아둘-결정들)·`docs/adr/`, 설계 → `docs/superpowers/specs/`(MVP1 = `2026-05-27-handicap-mvp1-design.md`), 계획 → `docs/superpowers/plans/`.**
 
 ## 한 줄 아키텍처
 
@@ -51,7 +51,7 @@ just build && just lint && just test
 
 `.githooks/pre-commit` **층상 게이트**: ⓪ conflict-marker 가드 → ① `ui/`(non-`.md`) staged면 UI 게이트(`pnpm lint && pnpm test && pnpm build`) → ② cargo-영향 경로(`crates/`·`Cargo.*`·`.proto`·`.sql`·`rust-toolchain.toml`·`.cargo/`; `.md` 제외) staged면 cargo 게이트(`fmt --check`·build·`clippy -D warnings`·`nextest`·doctest). cargo-영향 경로가 없으면 cargo 통째 skip, 주석/공백-only `.rs` diff면 nextest/doctest만 skip.
 
-**매 커밋 일상 규칙:** ① cargo-영향 커밋은 수 분 → `git commit`을 `run_in_background`, 그동안 다른 `cargo` 금지(`target/` 락). ② **커밋·게이트에 `| tail`/`| head` 파이프 금지**(종료코드 마스킹, git-guard deny) — 판정은 `; echo exit=$?`, 커밋 후 `git log -1`로 landed 확인. ③ **`--no-verify` 금지**(사용자 명시 요청 없이는). ④ 커밋 전 `git diff --cached --name-only`로 staged 확인 — 빈-staged는 full 게이트 후 'nothing to commit', macOS에서 케이스 틀린 `git add`(`justfile`↔`Justfile`)는 조용히 0건. ⑤ **워크트리-격리 세션은 "검증 불가" 형태의 git/gh/python을 거부** — `$VAR` 경로·`cd … && git …`·`;`/`|` 복합·`--jq '…|…'`·`git` 든 heredoc·문자열 `.github`·`PATH=…:$PATH`·인자 속 `$(…)`. 단독 호출·리터럴 경로로(스크립트는 Write 도구로 파일에, 커밋 메시지는 `-F <파일>`, 문서 스플라이스는 Edit).
+**매 커밋 일상 규칙:** ① cargo-영향 커밋은 수 분 → `git commit`을 `run_in_background`, 그동안 다른 `cargo` 금지(`target/` 락). ② **커밋·게이트에 `| tail`/`| head` 파이프 금지**(종료코드 마스킹, git-guard deny) — 판정은 `; echo exit=$?`(격리 세션은 ⑤로 `;`가 거부되니 단독 호출), 커밋 후 `git log -1`로 landed 확인. ③ **`--no-verify` 금지**(사용자 명시 요청 없이는). ④ 커밋 전 `git diff --cached --name-only`로 staged 확인 — 빈-staged는 full 게이트 후 'nothing to commit', macOS에서 케이스 틀린 `git add`(`justfile`↔`Justfile`)는 조용히 0건. ⑤ **워크트리-격리 세션은 "검증 불가" 형태의 git/gh/python을 거부** — `$VAR` 경로·`cd … && git …`·`;`/`|` 복합·`--jq '…|…'`·`git` 든 heredoc·문자열 `.github`·`PATH=…:$PATH`·인자 속 `$(…)`. 단독 호출·리터럴 경로로(스크립트는 Write 도구로 파일에, 커밋 메시지는 `-F <파일>`, 문서 스플라이스는 Edit).
 
 **Claude PreToolUse 훅 4종**(`.claude/hooks/`): `tdd-guard.sh`(src 편집 시 pending test 없으면 차단 — 인라인 `#[cfg(test)]`/`it.todo` stub로 unblock), `git-guard.sh`(파이프 커밋·`--no-verify` deny, `checkout/switch/stash` ask), `controller-bin-guard.sh`(`--bin` 없는 `cargo run -p handicap-controller` deny), `spec-review-guard.sh`(브랜치 plan에 EOL-앵커 `REVIEW-GATE: APPROVED` 없으면 `crates/*/src`·`ui/src` 편집 deny — 브랜치에 추가된 `plans/*.md` **전부**가 plan이므로 동반 문서는 `specs/`에). 스킬: `/start-slice`·`/finish-slice`·`/new-migration`·`/live-verify`·`/perf-ab`(워커 요청당 CPU, 기준 ref 대비).
 
@@ -239,7 +239,7 @@ worktree 슬라이스의 고정 순서. **어느 단계도 "작아서/dogfood라
 - **0064** 상태 코드 기본 규칙: 검사 없으면 400 이상 오류 + `[200,409]`·`any` + run별 `status_rule`(옛 run 옛 규칙)
 - **0065** 응답 시간 경계 비교: run별 `latency_rule`(새 run µs 비교) + 평균·최대·임의 백분위 판정 + µs `stats`(정수 ms 칸 불변)
 - **0066** Jennifer 지표 수집: 컨트롤러가 run 중 외부 APM을 불러 원문 저장 + 연결 등록으로 노출 (플러그인·브라우저 수집 기각)
-- **0067** 응답 시간 기준: 헤더까지·본문까지를 초마다 함께 기록 + run별 `latency_basis`(없음=헤더까지) + 옛 부하기는 부하 전에 막음
+- **0067** 응답 시간 기준: 헤더까지·본문까지를 초마다 기록 + run별 `latency_basis`(없음=헤더까지) + 옛 부하기는 부하 전에 막음
 
 ## 코딩 컨벤션
 
