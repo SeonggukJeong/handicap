@@ -410,6 +410,8 @@ pub fn report_to_insights_csv(report: &ReportJson) -> Vec<u8> {
 
 /// 비교 인사이트 CSV = long-format, (run, insight)당 1행, 선두 `run_id` 열.
 /// 헤더는 항상 기록(R11). baseline 무관(인사이트엔 run간 delta 의미가 없음).
+/// run 중 하나라도 응답 시간 기준 블록이 있으면 표 뒤에 빈 줄, `run_id,latency_basis` 머리글,
+/// run마다(고른 순서) 한 행이 더 붙는다(블록 없는 run은 `header`). 모두 없으면 붙지 않는다.
 pub fn comparison_to_insights_csv(reports: &[ReportJson]) -> Vec<u8> {
     let mut w = csv::Writer::from_writer(Vec::new());
     let mut header = vec!["run_id"];
@@ -430,11 +432,8 @@ pub fn comparison_to_insights_csv(reports: &[ReportJson]) -> Vec<u8> {
     let mut w = csv::Writer::from_writer(out);
     w.write_record(["run_id", "latency_basis"]).expect("hdr");
     for r in reports {
-        w.write_record([
-            r.run.id.as_str(),
-            latency_basis_label(r).unwrap_or("header"),
-        ])
-        .expect("row");
+        w.write_record([r.run.id.as_str(), comparison_latency_basis_label(r)])
+            .expect("row");
     }
     w.into_inner().expect("flush")
 }
@@ -453,6 +452,11 @@ fn latency_basis_label(r: &ReportJson) -> Option<&'static str> {
         LatencyBasis::Header => "header",
         LatencyBasis::Body => "body",
     })
+}
+
+/// 비교 내보내기의 응답 시간 기준 글자. `latency_basis` 블록이 없는 run은 `header`로 적는다.
+fn comparison_latency_basis_label(r: &ReportJson) -> &'static str {
+    latency_basis_label(r).unwrap_or("header")
 }
 
 /// 단일 run CSV 끝에 빈 줄과 `latency_basis,<값>` 줄을 붙인다. 블록이 없으면 그대로 돌려준다.
@@ -691,7 +695,7 @@ pub fn comparison_to_csv(reports: &[ReportJson], baseline_idx: usize) -> Vec<u8>
         rec.extend(
             reports
                 .iter()
-                .map(|r| latency_basis_label(r).unwrap_or("header").to_string()),
+                .map(|r| comparison_latency_basis_label(r).to_string()),
         );
         rec.extend((1..reports.len()).map(|_| String::new()));
         w.write_record(&rec).expect("latency_basis row");
@@ -1190,12 +1194,7 @@ pub fn comparison_to_xlsx(reports: &[ReportJson], baseline_idx: usize) -> Vec<u8
     for (i, r) in reports.iter().enumerate() {
         let row = (i + 1) as u32;
         if mark_latency_basis {
-            put_text(
-                ws,
-                row,
-                sample_col + 1,
-                latency_basis_label(r).unwrap_or("header"),
-            );
+            put_text(ws, row, sample_col + 1, comparison_latency_basis_label(r));
         }
         if mark_basis {
             put_text(ws, row, 6, basis_label(r));
