@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust(axum·rust_xlsxwriter·csv), TypeScript/React(vitest·RTL).
 
-**Spec:** `docs/superpowers/specs/2026-11-30-body-timing-design.md` — R20·R22(2026-12-01 정정 포함), US4. 목업 `docs/superpowers/mockups/2026-11-30-body-timing.html` ④(시각 기준). 앞 조각의 기록: `docs/roadmap.md` §B109·§B110.
+**Spec:** `docs/superpowers/specs/2026-11-30-body-timing-design.md` — R20·R22(2026-12-01 정정 포함), US4. 목업(시각 기준) `docs/superpowers/mockups/2026-11-30-body-timing.html` ④(비교 화면)와 `docs/superpowers/mockups/2026-12-01-body-timing-print.html`(인쇄 — 사용자가 2026-12-01에 ①은 「안 가」, ②는 「그린 대로」를 골랐다. 다시 묻지 않는다). 앞 조각의 기록: `docs/roadmap.md` §B109·§B110.
 
 ## Global Constraints
 
@@ -28,9 +28,9 @@
 | P3 | 비교에 블록 없는 run이 섞이면 그 run은 `header`로 적는다(행·열·블록은 한 run이라도 블록이 있을 때만 생김) | 옛 run = 헤더까지(spec C2). `basis` 행의 `whole` 채움과 같은 규칙 | — |
 | P4 | 비교 화면 안내 글: run이 둘이면 목업 글 그대로(「기준 run은 …, 비교 run은 …」), 셋 이상이면 「아래 run마다 적힌 기준을 확인하세요」. 그 아래에 목업처럼 run마다 `이름 · [기준 배지]` 줄 | 목업 ④는 두 run만 그렸고 비교는 50개까지 고른다(`MAX_COMPARE_RUNS`) | 사용자 확인 대기로 §B에 |
 | P5 | 비교 화면 안내 색은 목업 `.callout`(amber) = `Callout variant="warn"` | 목업이 시각 기준(working-rules §4). 이웃 안내 셋은 `info`(indigo)라 이 줄만 색이 다르다 | 사용자 확인 대기로 §B에 |
-| P6 | 단독 인쇄는 머리(`ReportHeader`)의 전체 폭 줄에 「응답 시간 기준 · 이름」을 늘 찍는다(옛 run은 「헤더까지」). 「측정 조건」 표에는 넣지 않는다 | 머리는 전체판·요약판 모두에 나온다(요약판에는 「측정 조건」이 없다). 한 곳에만 적는다. spec R18(리포트 표지)과 같은 규칙 | 사용자 확인 대기로 §B에(머리 높이가 한 줄 늘어나고, 라벨 폭을 15mm → 21mm로 넓혀 기존 「집계 기준」·「참고」 줄의 값 시작 x가 6mm 오른쪽으로 옮겨진다) |
-| P7 | 비교 인쇄: 조건 대조 표 맨 끝에 「응답 시간 기준」 행을 늘 찍고, 다르면 「다름」 표시 + 다른 조건 이름 목록 맨 앞에 넣고 + 안내 한 줄. 그 결과 기준이 다르면 머리 판정 옆 「※ 참고」와 요약 줄의 조건 이름에도 「응답 시간 기준」이 든다 | 기준이 다르면 응답 시간 비교가 공정하지 않다 — 판정 규칙이 다를 때와 같은 대우 | 사용자 확인 대기로 §B에 |
-| P8 | 인쇄에 새 목업을 만들지 않는다 | 목업 파일 끝의 글 「이 목업 밖: CSV·XLSX·인쇄 보고서에는 기준 이름을 글자 한 줄로 적습니다(새 그림 없음)」(사용자가 본 것). 머리 줄은 이미 있는 「집계 기준」 줄(`.p-meta-basis`)과 같은 모양, 비교 인쇄는 기존 표의 행과 기존 안내 줄 모양(`p-cmp-sample`) | 사용자가 머리 줄 모양을 다시 정하고 싶어 하면 목업부터 |
+| P6 | 단독 인쇄는 머리(`ReportHeader`)의 전체 폭 줄에 「응답 시간 기준 · 이름」을 늘 찍는다(옛 run은 「헤더까지」). 「측정 조건」 표에는 넣지 않는다 | 머리는 전체판·요약판 모두에 나온다(요약판에는 「측정 조건」이 없다). 한 곳에만 적는다. spec R18(리포트 표지)과 같은 규칙 | 사용자가 목업에서 고름(2026-12-01) — 머리 높이가 한 줄 늘어나고, 라벨 폭을 15mm → 21mm로 넓혀 기존 「집계 기준」·「참고」 줄의 값 시작 x가 6mm 오른쪽으로 옮겨지는 것까지 목업에 그렸다 |
+| P7 | 비교 인쇄: 조건 대조 표 맨 끝에 「응답 시간 기준」 행을 늘 찍고, 다르면 「다름」 표시 + 다른 조건 이름 목록 맨 앞에 넣고 + 안내 한 줄. 그 결과 기준이 다르면 머리 판정 옆 「※ 참고」와 요약 줄의 조건 이름에도 「응답 시간 기준」이 든다 | 기준이 다르면 응답 시간 비교가 공정하지 않다 — 판정 규칙이 다를 때와 같은 대우 | 사용자가 목업에서 고름(2026-12-01) |
+| P8 | 인쇄 목업 = `docs/superpowers/mockups/2026-12-01-body-timing-print.html`. P6은 그 ①「안 가」, P7은 ②(사용자가 고름, 2026-12-01) | 처음에는 목업 없이 가려 했으나 사용자가 목업을 먼저 보자고 했다 | — |
 | P9 | 단일 run 내보내기 처리기 넷도 `NameOnly`로 리포트를 만든다 | 내보내기는 기준 이름만 쓴다 — 스텝별 두 기준 통계를 위해 창 행을 한 번 더 읽지 않는다(working-rules §10) | 처리기의 인자 하나 |
 
 연기(§B에 적는다): 기준이 다른 두 측정의 비교 인쇄 「응답 속도 구간」 표는 헤더까지 분포와 본문까지 분포를 견준다 — 그 표의 ▲ 안내(`speed.warn`)는 구간 경계가 다를 때만 뜨고, 이번에는 조건 대조 표의 행과 안내 줄(P7)로만 알린다. 운영 모니터·TUI의 「응답 시간 기준 스텝」(어느 스텝의 응답 시간을 볼지 고르는 설정)은 같은 낱말을 다른 뜻으로 쓴다 — 이번에 바꾸지 않는다.
@@ -345,6 +345,7 @@ expect(latencyBasisNotice([bodyB, bodyC, headerD], "c")).toEqual({
 - Produces:
   - `PrintDoc.meta.latencyBasis: string` — 필수 칸. 값 = `ko.latencyBasis.name[reportLatencyBasis(report)]`(옛 run = 「헤더까지」, P6).
   - `ko.print.doc.metaLatencyBasis` = `응답 시간 기준`
+  - 시각 기준: 인쇄 목업 ①「안 가」(그 파일의 CSS는 `print.css`에서 옮긴 값이고, 새 줄의 옅은 남색 바탕은 목업 표시일 뿐 실제에는 없다).
   - `ReportHeader`: `.p-meta` 격자 바로 아래에 `<div className="p-meta-basis">`를 **늘** 그리고, 그 첫 줄이 `<div><span>{D.metaLatencyBasis}</span><div className="p-meta-basis-value">{doc.meta.latencyBasis}</div></div>`다. 지금의 「집계 기준」·「참고」 줄(`doc.meta.basis`가 있을 때)은 같은 `.p-meta-basis` 묶음 안에서 그 뒤 줄로 온다(줄 사이 선은 기존 CSS `div + div`가 그린다). `p-meta-sample`·준비 구간 줄은 그대로.
   - `print.css`: `.p-root .p-meta-basis span`의 `min-width`를 `15mm`에서 `21mm`로(「응답 시간 기준」이 「집계 기준」보다 길어, 세 라벨의 값 시작 x를 맞춘다). 21mm는 계산값이다 — 7.5pt(2.646mm) 글자에서 한글 6자 × 1em + 빈칸 2개 × 0.3em + 글자 사이 0.12em × 8 = 20.0mm를 올림한 뒤 1mm 여유. 이 `span`은 `white-space: nowrap`·`flex-shrink: 0`이라 글자가 21mm를 넘으면 넘치지 않고 `span`이 넓어져 값 시작 x가 어긋난다. 그래서 라이브 L3에서 `letter-spacing: 0.12em`을 넣은 채, 세 줄(응답 시간 기준·집계 기준·참고)이 다 있는 run에서 ① 세 라벨 `span`의 `getBoundingClientRect().width`가 모두 21mm의 px 값과 같고 ② 세 값 칸(`.p-meta-basis-value`)의 `left`가 모두 같은지 재서 확정한다(「응답 시간 기준」 라벨이 더 넓으면 그 폭을 mm로 올림한 값으로 고친다).
 
@@ -391,6 +392,7 @@ expect(latencyBasisNotice([bodyB, bodyC, headerD], "c")).toEqual({
   - `Fairness.latencyBasisLine: string | null` — 두 측정의 기준이 다르면 위 글(`before`·`after` = `ko.latencyBasis.name[…]`), 같으면 `null`.
   - `condRows`: 표의 **맨 끝**(「응답 시간 판정 규칙」 행을 넣는 자리 뒤)에 `{ label: ko.latencyBasis.title, before: 이름, after: 이름, differs }` 행을 늘 넣는다. 프로필을 읽지 못한 측정이어도 넣는다(기준은 리포트의 블록에서 읽는다).
   - 기준이 다르면 `diffNames`의 맨 앞에 `ko.latencyBasis.title`을 넣는다(판정 규칙 이름을 넣는 `unshift` 뒤에 실행 — 그래서 기준 이름이 가장 앞). 같으면 `diffNames`·`anyDiff`·`oneLine`·카드는 지금과 같다.
+  - 시각 기준: 인쇄 목업 ②(행의 ▲ 표시·「이후」 칸 강조·안내 줄 모양 — 옅은 남색 바탕은 목업 표시일 뿐).
   - `FairCards`: `<RuleLine … />` 바로 아래(두 자리 모두)에 `latencyBasisLine`이 `null`이 아니면 `<div className="p-cmp-sample p-cmp-latency-basis">`로 그린다(`RuleLine`의 `p-cmp-rule`처럼 구별용 클래스 하나 — 새 CSS 규칙 없음).
 
 - [ ] **Step 1: 기존 단언 둘을 먼저 고친다** — `fairness.test.ts`의 「규칙 차이를 다른 조건으로 (R26 보강)」 묶음에서 `f.condRows[f.condRows.length - 1]`로 「오류 집계 규칙」 행을 집는 단언 둘(`grep -n 'condRows\[f.condRows.length - 1\]' ui/src/print/compare/__tests__/fairness.test.ts` → 2줄)을 `f.condRows.find((r) => r.label === "오류 집계 규칙")`로 바꾼다. 기대값은 그대로. 이 변경만으로는 테스트가 통과한다(준비 리팩터).
@@ -426,7 +428,7 @@ expect(latencyBasisNotice([bodyB, bodyC, headerD], "c")).toEqual({
 
 ## 마무리 (orchestrator — subagent task 아님)
 
-1. **화면이 처음 그려진 직후 대조**(working-rules §4): Task 4가 끝나면 컨트롤러를 띄워 비교 화면의 안내를 목업 ④와 나란히 본다(스크린샷 둘). Task 5가 끝나면 인쇄 머리 줄을 한 번 본다.
+1. **화면이 처음 그려진 직후 대조**(working-rules §4): Task 4가 끝나면 컨트롤러를 띄워 비교 화면의 안내를 목업 ④와 나란히 본다(스크린샷 둘). Task 5·6이 끝나면 인쇄 머리 줄과 비교 인쇄의 행·안내 줄을 인쇄 목업과 나란히 본다.
 2. **최종 리뷰**: `handicap-reviewer`(이 plan의 커밋 범위 — 와이어 표 1:1, 옛 run 고정 파일 무변경, §B109·§B110이 plan B에 넘긴 항목이 다 닫혔는지). 조각 A1·A2·B를 합친 브랜치 전체 리뷰도 머지 전에 한 번(`git diff $(git merge-base master HEAD)..HEAD`).
 3. **보안**: `finish-slice` §0 grep을 직접 돌린다. 이 조각이 새 자리로 옮기는 값은 기준 이름(`header`/`body`)과, `compare-insights.csv` 끝 블록의 run id(이미 그 파일 본문에 있는 값)다(spec R27) — grep이 걸리면 `security-reviewer`.
 4. **라이브(`/live-verify`, 이 워크트리 바이너리, 지연 본문 응답기)** — 관람 없이.
@@ -436,7 +438,7 @@ expect(latencyBasisNotice([bodyB, bodyC, headerD], "c")).toEqual({
    - L4 (쪽 넘침): 머리 줄이 가장 많은 run(유지 구간 + 「참고」 줄 + 표본 안내 + 준비 구간 줄)과 요약판의 가장 빽빽한 단계에서 첫 쪽이 본문 한계를 넘지 않는지 — 헤드리스 Chrome `--print-to-pdf` + `pdfinfo` 쪽 수 == 화면 `.p-page` 수, master 바이너리로 찍은 같은 run의 쪽 수와 견준다(늘었으면 어느 블록이 밀렸는지 적는다).
    - L5: 비교 인쇄 — 기준이 다른 두 run(조건 대조 표의 행·「다름」 표시·안내 줄·머리 「※ 참고」·쪽 수), 같은 두 run(행만, 안내 없음), 옛 run + 헤더까지를 적은 새 run(「그 밖의 설정」 행이 없는지). 한 줄 요약 모드(`line`)와 카드 모드 둘 다.
 5. **`just verify-measurement`** 전체 판 — 이 조각은 엔진을 건드리지 않으므로 238 / 238 그대로여야 한다.
-6. **기록**: roadmap에 새 §B(번호는 `grep -n '^### B' docs/roadmap.md`의 마지막 + 1)로 위 「이 plan이 정한 것」 표·사용자 확인 대기(P4·P5·P6·P7)·연기 둘을 옮기고, §B109·§B110의 「plan B가 이어받을 것」에 닫힌 것을 표시한다. 닫지 않고 남기는 것(이 plan 범위 밖 — §B110 (1)): 프리셋·설정 응답이 엇갈릴 때 자세히 보기 전환, `StepStatsTable`의 `latencyBasis` 필수화, 막대 절의 `p50/p95/p99` 글자, 실행 중 차트의 기준 이름.
+6. **기록**: roadmap에 새 §B(번호는 `grep -n '^### B' docs/roadmap.md`의 마지막 + 1)로 위 「이 plan이 정한 것」 표·사용자 확인 대기(P4·P5)·사용자 결정(P6·P7 — 목업에서 고름)·연기 둘을 옮기고, §B109·§B110의 「plan B가 이어받을 것」에 닫힌 것을 표시한다. 닫지 않고 남기는 것(이 plan 범위 밖 — §B110 (1)): 프리셋·설정 응답이 엇갈릴 때 자세히 보기 전환, `StepStatsTable`의 `latencyBasis` 필수화, 막대 절의 `p50/p95/p99` 글자, 실행 중 차트의 기준 이름.
 7. **앞 조각이 「마무리 때」로 넘긴 것**(§B109): `crates/controller/CLAUDE.md`의 옛 줄(Slice 7-1, 「prost 구조체에 `..Default::default()`가 안 된다」)을 코드로 확인해 틀린 쪽을 고친다 · 루트 `CLAUDE.md` 일상 규칙 ②에 격리 세션 예외(`; echo exit=$?`를 쓸 수 없음)를 적는다.
 8. **머지 전 할 것**(§B109): README 검증 보고서 그림 다시 찍기 · build-log 한 단락(조각 셋을 한 번에) · 머지는 사용자 승인 뒤. `MIN_VERSION`은 릴리즈 때.
 
