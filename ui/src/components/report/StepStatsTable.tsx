@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import type { ReportSampleName, ReportStep, ReportSummary } from "../../api/schemas";
+import type { LatencyBasis } from "../../api/latencyBasis";
 import { hasLatency, stepCounts } from "../../report/hasLatency";
 import { ko } from "../../i18n/ko";
 import {
@@ -36,6 +37,8 @@ type Props = {
   summary?: ReportSummary;
   /** 바깥 구역이 제목을 이미 달았을 때 — 제목·구역 없이 표만 그린다. */
   embedded?: boolean;
+  /** 응답 시간 기준 — 단계 분해 안내 문장을 고른다. */
+  latencyBasis?: LatencyBasis;
 };
 
 const STAT_BG = "bg-slate-50";
@@ -74,6 +77,7 @@ export function StepStatsTable({
   sampleTag,
   summary,
   embedded = false,
+  latencyBasis = "header",
 }: Props) {
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [statsOpen, setStatsOpen] = useState(false);
@@ -183,7 +187,9 @@ export function StepStatsTable({
   );
   const body = (
     <>
-      {anyDownload && <p className="mb-2 text-xs text-slate-500">{ko.report.phaseCaveat}</p>}
+      {anyDownload && (
+        <p className="mb-2 text-xs text-slate-500">{ko.report.phaseCaveat(latencyBasis)}</p>
+      )}
       <div className="overflow-x-auto">
         <table className={`min-w-full text-sm${statsOpen ? " whitespace-nowrap" : ""}`}>
           <thead className="border-b border-slate-200 text-left text-slate-600">

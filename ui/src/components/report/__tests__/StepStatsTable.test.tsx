@@ -175,6 +175,28 @@ describe("StepStatsTable", () => {
     expect(screen.getByText("다운로드 p99 ms")).toBeInTheDocument();
   });
 
+  it("다운로드가 있는 스텝: 기준을 주지 않으면 헤더까지 안내, latencyBasis=body면 본문까지 안내", () => {
+    const steps = [
+      {
+        step_id: "s1",
+        count: 1,
+        error_count: 0,
+        status_counts: {},
+        p50_ms: 5,
+        p95_ms: 9,
+        p99_ms: 9,
+        download: { count: 1, p50_ms: 3, p95_ms: 7, p99_ms: 7, max_ms: 8 },
+      },
+    ];
+    const { rerender } = render(<StepStatsTable steps={steps} meta={new Map()} />);
+    expect(screen.getByText(ko.report.phaseCaveat("header"))).toBeInTheDocument();
+    rerender(<StepStatsTable steps={steps} meta={new Map()} latencyBasis="body" />);
+    expect(screen.getByText(ko.report.phaseCaveat("body"))).toBeInTheDocument();
+    expect(screen.queryByText(ko.report.phaseCaveat("header"))).toBeNull();
+    expect(ko.report.phaseCaveat("body")).toContain("다운로드를 포함합니다");
+    expect(ko.report.phaseCaveat("header")).toContain("응답 시간(헤더까지)");
+  });
+
   it("표 헤더가 한국어이고 p50/p95/p99에 용어 도움말이 있다", async () => {
     const user = userEvent.setup();
     const meta = new Map([

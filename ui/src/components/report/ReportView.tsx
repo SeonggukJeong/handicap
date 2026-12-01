@@ -49,6 +49,7 @@ import { bySecond } from "../../report/bySecond";
 import { Callout } from "../ui/Callout";
 import { PageSection } from "../ui/PageSection";
 import { BasisBar } from "./BasisBar";
+import { reportLatencyBasis } from "../../api/latencyBasis";
 import { LatencyBasisBar } from "./LatencyBasisBar";
 import { SampleBar } from "./SampleBar";
 import { LatencyBasisCompare } from "./LatencyBasisCompare";
@@ -417,6 +418,7 @@ export function ReportView({
           mixedSample={mixedSample}
           sampleTag={view.tag}
           summary={report.summary}
+          latencyBasis={reportLatencyBasis(report)}
         />
         <LatencyBasisCompare
           block={report.latency_basis}

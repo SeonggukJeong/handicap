@@ -5,7 +5,7 @@ description: Use when a handicap change touches the worker's per-request path (e
 
 # perf-ab — 기준 ref 대 작업 트리 워커 CPU 비교
 
-부하 run의 지연(p50 등)은 본문을 받기 *전*에 재므로 파싱·추출·집계 비용이 안 보인다. 그래서 **워커가 CPU 한계인 포화 상태에서 요청당 워커 CPU(user+sys ÷ 요청 수)** 를 기준 ref와 작업 트리 사이에서 잰다. 준비·측정·판독을 `perf_ab.py` 하나가 한다 — 매번 도구를 새로 만들지 말 것.
+부하 run의 응답 시간(p50 등)은 「헤더까지」든 「본문 다 받을 때까지」든 추출·판정·집계 *전*에 재므로 파싱·추출·집계 비용이 안 보인다. 그래서 **워커가 CPU 한계인 포화 상태에서 요청당 워커 CPU(user+sys ÷ 요청 수)** 를 기준 ref와 작업 트리 사이에서 잰다. 준비·측정·판독을 `perf_ab.py` 하나가 한다 — 매번 도구를 새로 만들지 말 것.
 
 ## 실행 (변경이 있는 체크아웃/워크트리 root에서, 단독 명령으로)
 

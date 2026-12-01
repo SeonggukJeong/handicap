@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import type { LoopSplit, ReportSampleName, ReportStep, ReportSummary } from "../../api/schemas";
+import type { LatencyBasis } from "../../api/latencyBasis";
 import { ko } from "../../i18n/ko";
 import { HelpTip } from "../HelpTip";
 import { RetryBadge } from "./LoopExitSummary";
@@ -22,6 +23,8 @@ type Props = {
   sampleTag?: string | null;
   /** 보여 주는 summary — 표(StepStatsTable)의 「모든 스텝」 행에 그대로 넘긴다. */
   summary?: ReportSummary;
+  /** 응답 시간 기준 — 표(StepStatsTable)에 그대로 넘긴다. */
+  latencyBasis?: LatencyBasis;
 };
 type View = "waterfall" | "chips";
 
@@ -68,6 +71,7 @@ export function StepPhaseBreakdown({
   mixedSample,
   sampleTag,
   summary,
+  latencyBasis,
 }: Props) {
   const [view, setView] = useState<View>("waterfall");
   const anyPhase = steps.some((s) => s.wait != null || s.download != null);
@@ -83,6 +87,7 @@ export function StepPhaseBreakdown({
         mixedSample={mixedSample}
         sampleTag={sampleTag}
         summary={summary}
+        latencyBasis={latencyBasis}
       />
     );
   }
@@ -128,6 +133,7 @@ export function StepPhaseBreakdown({
           mixedSample={mixedSample}
           sampleTag={sampleTag}
           summary={summary}
+          latencyBasis={latencyBasis}
         />
       ) : (
         <div>

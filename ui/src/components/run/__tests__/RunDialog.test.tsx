@@ -2202,6 +2202,7 @@ describe("RunDialog — 프리셋 동선·측정·진단 (T7 R5·R6·R7·R9·R18
     await user.click(screen.getByRole("button", { name: ko.runDialog.measureTitle }));
     const note = await screen.findByRole("note");
     expect(note).toHaveTextContent("처리량은 더 오르지 않습니다"); // 심화 문구 식별 구절
+    expect(note).toHaveTextContent("들어 있지 않고"); // 응답 시간 기준별 다운로드 포함 여부 문장
     expect(note.textContent).not.toBe(ko.runDialog.measureDesc); // 한 줄 요약과 다름
   });
 
