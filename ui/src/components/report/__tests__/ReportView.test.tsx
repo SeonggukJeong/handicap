@@ -140,6 +140,30 @@ describe("ReportView", () => {
     expect(sample.compareDocumentPosition(basis) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("헤더·본문 비교 절은 스텝 표 구역 뒤에 온다", () => {
+    render(
+      <ReportView
+        report={{
+          ...FIXTURE,
+          latency_basis: {
+            selected: "body",
+            steps: [
+              {
+                step_id: STEP_ID,
+                header: null,
+                body: null,
+              },
+            ],
+          },
+        }}
+        profile={TEST_PROFILE}
+      />,
+    );
+    const table = screen.getByRole("region", { name: ko.report.perStepStatsLabel });
+    const compare = screen.getByRole("region", { name: ko.latencyBasis.compareTitle });
+    expect(table.compareDocumentPosition(compare) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("표본을 바꿔 본 리포트도 인쇄 링크 주소에 sample이 없다 (R13)", () => {
     const switched: Report = {
       ...FIXTURE,

@@ -51,6 +51,7 @@ import { PageSection } from "../ui/PageSection";
 import { BasisBar } from "./BasisBar";
 import { LatencyBasisBar } from "./LatencyBasisBar";
 import { SampleBar } from "./SampleBar";
+import { LatencyBasisCompare } from "./LatencyBasisCompare";
 import { noLatencyWord, sampleView } from "../../report/sampleView";
 import { SampleTag } from "./SampleTag";
 import { steadyMarks } from "./steadyMarks";
@@ -416,6 +417,12 @@ export function ReportView({
           mixedSample={mixedSample}
           sampleTag={view.tag}
           summary={report.summary}
+        />
+        <LatencyBasisCompare
+          block={report.latency_basis}
+          reportSteps={report.steps}
+          stepMeta={stepMeta}
+          sample={sample}
         />
         {report.setup && (
           <SetupSection

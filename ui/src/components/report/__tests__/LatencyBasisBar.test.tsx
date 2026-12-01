@@ -13,7 +13,21 @@ function bar(over: Partial<Pick<Report, "latency_basis" | "windows">>) {
 
 describe("LatencyBasisBar", () => {
   it("본문 기준: 이름 칸이 강조색이고 본문 안내가 보인다", () => {
-    bar({ latency_basis: { selected: "body" } });
+    const stat = {
+      min_us: 1,
+      mean_us: 2,
+      max_us: 3,
+      stdev_us: 0,
+      p50_us: 2,
+      p90_us: 3,
+      p95_us: 3,
+      p99_us: 3,
+      capped: false,
+      count: 1,
+    };
+    bar({
+      latency_basis: { selected: "body", steps: [{ step_id: "s1", header: stat, body: stat }] },
+    });
     expect(screen.getByText(t.title)).toBeInTheDocument();
     const name = screen.getByText(t.name.body);
     expect(name).toHaveClass("bg-accent-50", "text-accent-800", "rounded-full");
