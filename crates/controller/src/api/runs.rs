@@ -1355,12 +1355,7 @@ pub async fn build_reports_for_run_with(
         }
         BasisBlock::NameOnly => {
             use crate::latency_basis::{LatencyBasis, LatencyBasisBlock};
-            let has_block = row.profile.latency_basis.is_some()
-                || has_basis_block(
-                    &row.profile,
-                    crate::store::metrics::body_coverage(db, run_id).await?,
-                );
-            if !has_block {
+            if !basis_block_wanted(db, run_id, &row.profile).await? {
                 return Ok((first, second));
             }
             let named = |mut r: crate::report::ReportJson| {
@@ -1377,8 +1372,16 @@ pub async fn build_reports_for_run_with(
 }
 
 /// 리포트에 `latency_basis` 블록을 붙이는가 — 기준이 적히지 않았고 본문까지 행도 없으면(옛 run) 붙이지 않는다.
-fn has_basis_block(profile: &Profile, coverage: crate::store::metrics::BodyCoverage) -> bool {
-    profile.latency_basis.is_some() || coverage != crate::store::metrics::BodyCoverage::None
+/// 기준이 적힌 run은 행을 읽지 않는다.
+async fn basis_block_wanted(
+    db: &crate::store::Db,
+    run_id: &str,
+    profile: &Profile,
+) -> Result<bool, ApiError> {
+    if profile.latency_basis.is_some() {
+        return Ok(true);
+    }
+    Ok(crate::store::metrics::has_body_rows(db, run_id).await?)
 }
 
 /// 리포트(들)에 `latency_basis` 블록을 붙인다(R13·R14). 기준이 적히지 않았고 본문까지 행도 없으면
@@ -1395,10 +1398,10 @@ async fn attach_latency_basis(
 ) -> Result<(crate::report::ReportJson, Option<crate::report::ReportJson>), ApiError> {
     use crate::latency_basis::{LatencyBasis, LatencyBasisBlock};
     use crate::store::metrics::BodyCoverage;
-    let coverage = crate::store::metrics::body_coverage(db, run_id).await?;
-    if !has_basis_block(profile, coverage) {
+    if !basis_block_wanted(db, run_id, profile).await? {
         return Ok((first, second));
     }
+    let coverage = crate::store::metrics::body_coverage(db, run_id).await?;
     let selected = LatencyBasis::of(profile);
     let mut per_scope: Vec<Option<_>> = if coverage == BodyCoverage::Full {
         let scopes = [None, steady_range];

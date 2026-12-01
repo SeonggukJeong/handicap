@@ -259,6 +259,14 @@ pub async fn body_coverage(db: &Db, run_id: &str) -> sqlx::Result<BodyCoverage> 
     })
 }
 
+/// 그 run에 `run_metrics_body` 행이 하나라도 있는가(`body_coverage`가 `None`이 아닌 것과 같다).
+pub async fn has_body_rows(db: &Db, run_id: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_metrics_body WHERE run_id = ?1)")
+        .bind(run_id)
+        .fetch_one(db)
+        .await
+}
+
 #[derive(Debug, Clone)]
 pub struct LoopMetricRow {
     pub run_id: String,
@@ -699,6 +707,53 @@ mod tests {
         store::connect("sqlite::memory:")
             .await
             .expect("in-memory pool")
+    }
+
+    #[tokio::test]
+    async fn has_body_rows_is_true_only_when_the_run_has_a_body_row() {
+        let db = pool().await;
+        sqlx::query(
+            "INSERT INTO scenarios(id, name, yaml, created_at, updated_at, version) \
+             VALUES('S-h','t','version: 1\nname: t\nsteps: []\n',1,1,1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for id in ["R-with", "R-without"] {
+            sqlx::query(
+                "INSERT INTO runs(id, scenario_id, scenario_yaml, profile_json, env_json, status, created_at) \
+                 VALUES(?,'S-h','y','{}','{}','completed',1)",
+            )
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let row = |run: &str| MetricRow {
+            run_id: run.into(),
+            ts_second: 100,
+            step_id: "s".into(),
+            worker_id: "".into(),
+            count: 1,
+            error_count: 0,
+            hdr_histogram: vec![9],
+            status_counts: "{}".into(),
+            failed_hdr_histogram: None,
+        };
+        let body = BodyMetricRow {
+            run_id: "R-with".into(),
+            ts_second: 100,
+            step_id: "s".into(),
+            worker_id: "".into(),
+            hdr_histogram: vec![9],
+            failed_hdr_histogram: None,
+        };
+        insert_batch_with_body(&db, &[row("R-with"), row("R-without")], &[body])
+            .await
+            .unwrap();
+        assert!(has_body_rows(&db, "R-with").await.unwrap());
+        assert!(!has_body_rows(&db, "R-without").await.unwrap());
+        assert!(!has_body_rows(&db, "R-absent").await.unwrap());
     }
 
     #[tokio::test]

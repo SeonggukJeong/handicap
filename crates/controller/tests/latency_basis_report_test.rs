@@ -538,3 +538,45 @@ async fn latency_basis_in_single_csv_route() {
     assert!(get(body).await.ends_with("\nlatency_basis,body\n"));
     assert!(!get(old).await.contains("latency_basis"));
 }
+
+/// 단일 run 내보내기 나머지 경로(`report-insights.csv`·`report.xlsx`)도 기준 이름을 적고,
+/// 옛 run에는 적지 않는다.
+#[tokio::test]
+async fn latency_basis_in_insights_csv_and_xlsx_routes() {
+    use calamine::{Data, Reader, Xlsx, open_workbook_from_rs};
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let body = seed(&db, Seed::new(Some("body"))).await;
+    let old = seed(
+        &db,
+        Seed {
+            body: BodyRows::None,
+            ..Seed::new(None)
+        },
+    )
+    .await;
+
+    let csv = |id: String| {
+        let db = db.clone();
+        async move {
+            String::from_utf8(get_bytes(&db, &format!("/api/runs/{id}/report-insights.csv")).await)
+                .unwrap()
+        }
+    };
+    assert!(csv(body.clone()).await.ends_with("\nlatency_basis,body\n"));
+    assert!(!csv(old.clone()).await.contains("latency_basis"));
+
+    let summary_basis = |id: String| {
+        let db = db.clone();
+        async move {
+            let bytes = get_bytes(&db, &format!("/api/runs/{id}/report.xlsx")).await;
+            let mut wb: Xlsx<_> = open_workbook_from_rs(std::io::Cursor::new(bytes)).unwrap();
+            let range = wb.worksheet_range("Summary").unwrap();
+            range
+                .rows()
+                .find(|r| matches!(r.first(), Some(Data::String(s)) if s == "latency_basis"))
+                .map(|r| r.get(1).map(|c| c.to_string()))
+        }
+    };
+    assert_eq!(summary_basis(body).await, Some(Some("body".to_string())));
+    assert_eq!(summary_basis(old).await, None);
+}
