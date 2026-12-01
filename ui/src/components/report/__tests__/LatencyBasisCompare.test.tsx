@@ -162,6 +162,12 @@ describe("LatencyBasisCompare", () => {
     expect(document.getElementById(id!)).toContainElement(screen.getByText("로그인"));
   });
 
+  it("접힌 머리 단추에는 aria-controls가 없다(없는 요소를 가리키지 않는다)", () => {
+    view(block());
+    const btn = screen.getByRole("button", { name: new RegExp(t.compareTitle) });
+    expect(btn).not.toHaveAttribute("aria-controls");
+  });
+
   it("접힌 머리에는 절 이름이 있고 region으로 잡힌다", () => {
     view(block());
     const region = screen.getByRole("region", { name: t.compareTitle });

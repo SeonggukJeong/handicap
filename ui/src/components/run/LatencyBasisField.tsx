@@ -15,6 +15,7 @@ export function LatencyBasisField({
 }) {
   const [open, setOpen] = useState(false);
   const bodyId = useId();
+  const valueId = useId();
   const T = ko.latencyBasis;
   const right = value !== defaultBasis ? `${T.name[value]} · ${T.changed}` : T.name[value];
   return (
@@ -23,14 +24,17 @@ export function LatencyBasisField({
         <button
           type="button"
           aria-expanded={open}
-          aria-controls={bodyId}
+          aria-controls={open ? bodyId : undefined}
+          aria-describedby={valueId}
           onClick={() => setOpen((o) => !o)}
           className="flex items-center gap-2"
         >
           <span aria-hidden="true">{open ? "▾" : "▸"}</span>
           {T.title}
         </button>
-        <span className="ml-auto font-normal text-slate-500">{right}</span>
+        <span id={valueId} className="ml-auto font-normal text-slate-500">
+          {right}
+        </span>
       </div>
       {open && (
         <div id={bodyId} className="flex flex-col items-start gap-2 border-t border-slate-200 p-3">

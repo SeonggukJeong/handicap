@@ -42,4 +42,31 @@ describe("LatencyBasisField", () => {
     await user.click(screen.getByRole("radio", { name: ko.latencyBasis.name.header }));
     expect(onChange).toHaveBeenCalledWith("header");
   });
+
+  it("접힌 머리 단추에는 aria-controls가 없고, 펼치면 본문 id를 가리킨다", async () => {
+    const user = userEvent.setup();
+    setup("body", "body");
+    const head = screen.getByRole("button", { name: ko.latencyBasis.title });
+    expect(head).not.toHaveAttribute("aria-controls");
+    await user.click(head);
+    const id = head.getAttribute("aria-controls");
+    expect(id).toBeTruthy();
+    expect(document.getElementById(id!)).toContainElement(
+      screen.getByRole("radiogroup", { name: ko.latencyBasis.title }),
+    );
+  });
+
+  it("머리 단추의 설명에 현재 값이 실린다(이름은 제목 그대로)", () => {
+    setup("body", "body");
+    const head = screen.getByRole("button", { name: ko.latencyBasis.title });
+    expect(head).toHaveAccessibleDescription(ko.latencyBasis.name.body);
+  });
+
+  it("값이 기본값과 다르면 설명에 「기본값에서 바꿈」도 실린다", () => {
+    setup("header", "body");
+    const head = screen.getByRole("button", { name: ko.latencyBasis.title });
+    expect(head).toHaveAccessibleDescription(
+      `${ko.latencyBasis.name.header} · ${ko.latencyBasis.changed}`,
+    );
+  });
 });

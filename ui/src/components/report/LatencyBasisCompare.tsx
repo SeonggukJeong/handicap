@@ -72,12 +72,15 @@ export function LatencyBasisCompare({
     selected === side ? t.legendSelected(t.name[side]) : t.name[side];
 
   return (
-    <section aria-label={t.compareTitle} className="mb-6 rounded-md border border-slate-200 bg-white">
+    <section
+      aria-label={t.compareTitle}
+      className="mb-6 rounded-md border border-slate-200 bg-white"
+    >
       <div className="flex items-center gap-2 px-3 py-2.5 text-[13px] font-medium text-slate-900">
         <button
           type="button"
           aria-expanded={open}
-          aria-controls={bodyId}
+          aria-controls={open ? bodyId : undefined}
           onClick={() => setOpen((o) => !o)}
           className="flex items-center gap-2"
         >

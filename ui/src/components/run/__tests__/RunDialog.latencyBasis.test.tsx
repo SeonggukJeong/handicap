@@ -308,4 +308,22 @@ describe("RunDialog — 응답 시간 기준 절", () => {
     expect(screen.getByText(ko.runDialog.appliedDetail(0))).toBeInTheDocument();
     expect((await runAndGetProfile(user, onCreated)).latency_basis).toBe("body");
   });
+
+  it("12. 새 창에서 설정이 오기 전에 body 프리셋을 불러오고 기본이 header로 오면 상세로 바뀐다", async () => {
+    const be = mockBackend("hold", { ...baseProfile, latency_basis: "body" });
+    const user = userEvent.setup();
+    const { onCreated } = renderDialog();
+    expect(screen.getByRole("radio", { name: "간단" })).toHaveAttribute("aria-checked", "true");
+    await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "PX");
+    await flush();
+    expect(screen.getByRole("radio", { name: "간단" })).toHaveAttribute("aria-checked", "true");
+    await act(async () => {
+      be.release(0);
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("radio", { name: "상세" })).toHaveAttribute("aria-checked", "true"),
+    );
+    expect(screen.getByText(`${T.name.body} · ${T.changed}`)).toBeInTheDocument();
+    expect((await runAndGetProfile(user, onCreated)).latency_basis).toBe("body");
+  });
 });

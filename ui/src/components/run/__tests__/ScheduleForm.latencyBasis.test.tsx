@@ -29,11 +29,12 @@ function settingRow(value: number) {
   };
 }
 
-function stubBackend(basisSetting: number) {
+function stubBackend(basisSetting: number | "fail") {
   vi.stubGlobal(
     "fetch",
     vi.fn().mockImplementation((url: string) => {
       if (String(url).endsWith("/api/settings")) {
+        if (basisSetting === "fail") return Promise.resolve(jsonResponse({ error: "x" }, 500));
         return Promise.resolve(jsonResponse({ settings: [settingRow(basisSetting)] }));
       }
       return Promise.resolve(jsonResponse({ scenarios: [], datasets: [] }));
@@ -100,8 +101,8 @@ describe("ScheduleForm — 응답 시간 기준 절", () => {
     expect(profile.latency_basis).toBe("header");
   });
 
-  it("새 스케줄은 설정 기본값 1이면 body를 보낸다", async () => {
-    stubBackend(1);
+  it("새 스케줄은 설정 읽기가 실패하면 body를 보낸다", async () => {
+    stubBackend("fail");
     const onSubmit = renderForm();
     await screen.findByText(ko.latencyBasis.name.body);
     const profile = await fillAndSave(onSubmit, true);

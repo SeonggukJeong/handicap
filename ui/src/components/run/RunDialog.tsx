@@ -276,10 +276,11 @@ export function RunDialog({
   );
   // 설정이 mount 뒤에 도착하면 지금 값과 진짜 기본값을 그때 견준다(상세로만 단방향).
   const basisChecked = useRef(false);
+  const basisSeeded = useRef(false);
   useEffect(() => {
     if (!defaultReady || basisChecked.current) return;
     basisChecked.current = true;
-    if (initial && latencyBasis !== defaultBasis) setMode("detailed");
+    if ((initial || basisSeeded.current) && latencyBasis !== defaultBasis) setMode("detailed");
   }, [defaultReady, defaultBasis, latencyBasis, initial]);
   // 다중 데이터 바인딩. 레거시 단일 data_binding은 한 카드로 복원(읽기 호환).
   const [bindings, setBindings] = useState<DataBinding[]>(seedBindingsFrom(initial?.profile));
@@ -340,6 +341,7 @@ export function RunDialog({
         queryFn: () => getPreset(id),
       });
       const prof = normalizeProfile(p.profile);
+      basisSeeded.current = true;
       setBasisChoice(profileBasis(prof));
       setVus(prof.vus);
       const pseed = steadyFormSeed(prof);
