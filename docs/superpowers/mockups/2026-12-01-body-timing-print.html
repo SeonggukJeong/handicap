@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>body-timing 조각 B — 인쇄 보고서의 「응답 시간 기준」 목업</title>
+<style>
+  body{margin:0;background:#f1f5f9;color:#0f172a;font-family:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans KR",sans-serif;font-size:14px;line-height:1.55}
+  .wrap{max-width:230mm;margin:0 auto;padding:24px 16px 80px}
+  h1{font-size:20px;margin:0 0 6px}
+  h2{font-size:17px;margin:36px 0 6px;padding-top:14px;border-top:2px solid #cbd5e1}
+  h3{font-size:14px;margin:22px 0 6px}
+  .why{color:#475569;margin:0 0 10px;font-size:13px}
+  .tag{display:inline-block;font-size:12px;font-weight:600;border-radius:9999px;padding:1px 10px;margin-right:8px;background:#e2e8f0;color:#334155}
+  .tag.rec{background:#e0e7ff;color:#3730a3}
+  .cap{font-size:12px;color:#64748b;margin:10px 0 4px}
+  .note{background:#fffbeb;border:1px solid #fcd34d;color:#92400e;border-radius:6px;padding:8px 12px;font-size:13px;margin-top:10px}
+  ul.pc{margin:6px 0 0;padding-left:18px;font-size:13px;color:#334155}
+
+  /* ── 아래는 ui/src/print/print.css에서 옮긴 값(인쇄 실제 치수 mm·pt) ── */
+  .p-root{--ink:#1a1d24;--sub:#5b6170;--line:#c9ccd3;--faint:#eef0f3;--warn:#a15c00;--warnbg:#fff3df;color:var(--ink)}
+  .p-root *{box-sizing:border-box}
+  .sheet{width:210mm;padding:8mm 15mm;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.18);font-size:9.5pt;line-height:1.45;margin:0 auto 4px}
+  .p-head-top{display:flex;justify-content:space-between;align-items:flex-end;gap:4mm}
+  .p-kicker{font-size:8pt;color:var(--sub)}
+  .p-h1{font-size:17pt;font-weight:800;margin:0 0 1mm}
+  .p-head-right{font-size:8pt;color:var(--sub);text-align:right;white-space:nowrap}
+  .p-meta{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);font-size:8.5pt;margin-top:3mm}
+  .p-meta>div{padding:1.5mm 2mm;border-right:1px solid var(--line);min-width:0;overflow-wrap:anywhere}
+  .p-meta>div:last-child{border-right:0}
+  .p-meta span{display:block;color:var(--sub);font-size:7.5pt}
+  .p-meta-basis{border:1px solid var(--line);border-top:0;font-size:8.5pt}
+  .p-meta-basis>div{display:flex;gap:3mm;padding:1.5mm 2mm;min-width:0;overflow-wrap:anywhere}
+  .p-meta-basis>div+div{border-top:1px solid var(--line)}
+  .p-meta-basis span{flex-shrink:0;min-width:15mm;white-space:nowrap;color:var(--sub);font-size:7.5pt}
+  .w21 .p-meta-basis span{min-width:21mm}
+  .p-meta-basis-value{flex:1;min-width:0}
+  .p-h2{font-size:11pt;font-weight:700;margin:0 0 2mm;padding-bottom:1mm;border-bottom:1.5px solid var(--ink)}
+  .p-table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:8.3pt}
+  .p-table th,.p-table td{border:1px solid var(--line);padding:1.3mm 1.8mm;text-align:center;vertical-align:middle;overflow-wrap:anywhere}
+  .p-table th{background:var(--faint);font-weight:700}
+  .p-table .p-l{text-align:left}
+  .p-cmp-warn{font-weight:700;color:var(--warn)}
+  .p-cmp-fair{display:grid;grid-template-columns:repeat(4,1fr);gap:2mm;font-size:7.8pt}
+  .p-cmp-fair>div{min-width:0;word-break:keep-all;border:1px solid var(--line);border-radius:1.5mm;padding:1.3mm 2mm}
+  .p-cmp-fair>div small{display:block;color:var(--sub)}
+  .p-cmp-ok{font-weight:700;color:#1f7a4d}
+  .p-cmp-sample{margin-top:1.5mm;font-size:7.8pt;overflow-wrap:anywhere}
+  .new{background:#eef2ff}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>인쇄 보고서의 「응답 시간 기준」 — 목업</h1>
+  <p class="why">body-timing 조각 B. 숫자·이름은 지어낸 값입니다. 치수(mm·pt)·선·색은 지금 인쇄 CSS(<code>ui/src/print/print.css</code>) 그대로라 화면에서 실제 인쇄 크기로 보입니다. 새로 생기는 자리는 옅은 남색 바탕으로 표시했습니다(실제 인쇄에는 그 바탕이 없습니다). <b>고를 것은 ①의 가·나·다 중 하나</b>이고, ②는 한 가지 안입니다.</p>
+
+  <!-- ───────────── ① 단독 인쇄 머리 ───────────── -->
+  <h2>① 단독 인쇄 보고서 — 머리</h2>
+  <p class="why">머리는 전체판·요약판 모두 첫 쪽 맨 위에 나옵니다. 아래 각 안을 「유지 구간이 없는 run」과 「유지 구간이 있는 run(집계 기준·참고 줄이 이미 있음)」 두 경우로 그렸습니다.</p>
+
+  <h3><span class="tag">지금</span>기준 이름 없음</h3>
+  <div class="p-root">
+    <div class="cap">유지 구간이 있는 run</div>
+    <div class="sheet">
+      <div class="p-head-top"><div><div class="p-kicker">성능 측정 결과 보고서</div><h1 class="p-h1">주문 조회 야간 시험</h1></div><div class="p-head-right"><div>문서번호: ____________</div><div>작성일 2026-12-01</div></div></div>
+      <div class="p-meta"><div><span>대상 시스템</span>api.example.test</div><div><span>측정 일시</span>2026-12-01 02:00–02:05</div><div><span>부하 조건</span>동시 사용자 50명 · 5분</div><div><span>측정 식별</span>야간 1차 · #A1B2C3</div></div>
+      <div class="p-meta-basis">
+        <div><span>집계 기준</span><div class="p-meta-basis-value">유지 구간 · 02:00:40–02:04:55 (255초) · 상승 30초와 앞 10초 제외</div></div>
+        <div><span>참고</span><div class="p-meta-basis-value">전체 구간으로는 요청 61,204건 · p95 412 ms</div></div>
+      </div>
+    </div>
+  </div>
+
+  <h3><span class="tag rec">안 가 · 추천</span>격자 아래 전체 폭 줄 「응답 시간 기준」(맨 위 줄)</h3>
+  <div class="p-root w21">
+    <div class="cap">유지 구간이 없는 run — 머리가 한 줄(5.6mm쯤) 늘어납니다</div>
+    <div class="sheet">
+      <div class="p-head-top"><div><div class="p-kicker">성능 측정 결과 보고서</div><h1 class="p-h1">주문 조회 야간 시험</h1></div><div class="p-head-right"><div>문서번호: ____________</div><div>작성일 2026-12-01</div></div></div>
+      <div class="p-meta"><div><span>대상 시스템</span>api.example.test</div><div><span>측정 일시</span>2026-12-01 02:00–02:05</div><div><span>부하 조건</span>동시 사용자 50명 · 5분</div><div><span>측정 식별</span>야간 1차 · #A1B2C3</div></div>
+      <div class="p-meta-basis">
+        <div class="new"><span>응답 시간 기준</span><div class="p-meta-basis-value">본문 다 받을 때까지</div></div>
+      </div>
+    </div>
+    <div class="cap">유지 구간이 있는 run — 세 줄. 라벨 칸을 15mm → 21mm로 넓혀 「집계 기준」·「참고」의 값 시작 위치가 6mm 오른쪽으로 옮겨집니다</div>
+    <div class="sheet">
+      <div class="p-head-top"><div><div class="p-kicker">성능 측정 결과 보고서</div><h1 class="p-h1">주문 조회 야간 시험</h1></div><div class="p-head-right"><div>문서번호: ____________</div><div>작성일 2026-12-01</div></div></div>
+      <div class="p-meta"><div><span>대상 시스템</span>api.example.test</div><div><span>측정 일시</span>2026-12-01 02:00–02:05</div><div><span>부하 조건</span>동시 사용자 50명 · 5분</div><div><span>측정 식별</span>야간 1차 · #A1B2C3</div></div>
+      <div class="p-meta-basis">
+        <div class="new"><span>응답 시간 기준</span><div class="p-meta-basis-value">본문 다 받을 때까지</div></div>
+        <div><span>집계 기준</span><div class="p-meta-basis-value">유지 구간 · 02:00:40–02:04:55 (255초) · 상승 30초와 앞 10초 제외</div></div>
+        <div><span>참고</span><div class="p-meta-basis-value">전체 구간으로는 요청 61,204건 · p95 412 ms</div></div>
+      </div>
+    </div>
+    <ul class="pc"><li>좋은 점: 눈에 가장 잘 띄고, 「집계 기준」과 같은 모양이라 낯설지 않습니다.</li><li>값: 모든 인쇄본의 머리가 한 줄 늘어납니다 — 첫 쪽이 빽빽한 run은 아래 블록이 다음 쪽으로 밀릴 수 있습니다(구현 뒤 쪽 수를 master와 견줍니다).</li></ul>
+  </div>
+
+  <h3><span class="tag">안 나</span>네 칸 격자의 「부하 조건」 칸에 덧붙이기</h3>
+  <div class="p-root">
+    <div class="cap">유지 구간이 없는 run — 머리 높이가 그대로입니다(값이 길면 그 칸만 두 줄)</div>
+    <div class="sheet">
+      <div class="p-head-top"><div><div class="p-kicker">성능 측정 결과 보고서</div><h1 class="p-h1">주문 조회 야간 시험</h1></div><div class="p-head-right"><div>문서번호: ____________</div><div>작성일 2026-12-01</div></div></div>
+      <div class="p-meta"><div><span>대상 시스템</span>api.example.test</div><div><span>측정 일시</span>2026-12-01 02:00–02:05</div><div><span>부하 조건</span>동시 사용자 50명 · 5분<span class="new" style="color:var(--ink);font-size:8.5pt">응답 시간: 본문 다 받을 때까지</span></div><div><span>측정 식별</span>야간 1차 · #A1B2C3</div></div>
+    </div>
+    <div class="cap">유지 구간이 있는 run</div>
+    <div class="sheet">
+      <div class="p-head-top"><div><div class="p-kicker">성능 측정 결과 보고서</div><h1 class="p-h1">주문 조회 야간 시험</h1></div><div class="p-head-right"><div>문서번호: ____________</div><div>작성일 2026-12-01</div></div></div>
+      <div class="p-meta"><div><span>대상 시스템</span>api.example.test</div><div><span>측정 일시</span>2026-12-01 02:00–02:05</div><div><span>부하 조건</span>동시 사용자 50명 · 5분<span class="new" style="color:var(--ink);font-size:8.5pt">응답 시간: 본문 다 받을 때까지</span></div><div><span>측정 식별</span>야간 1차 · #A1B2C3</div></div>
+      <div class="p-meta-basis">
+        <div><span>집계 기준</span><div class="p-meta-basis-value">유지 구간 · 02:00:40–02:04:55 (255초) · 상승 30초와 앞 10초 제외</div></div>
+        <div><span>참고</span><div class="p-meta-basis-value">전체 구간으로는 요청 61,204건 · p95 412 ms</div></div>
+      </div>
+    </div>
+    <ul class="pc"><li>좋은 점: 줄이 늘지 않고 기존 줄의 위치도 그대로입니다.</li><li>값: 「부하 조건」 칸이 한 줄(4mm쯤) 높아져 격자 전체가 그만큼 높아지고, 라벨이 없어 「응답 시간:」이라는 말을 값 안에 넣어야 합니다. 곡선·계단 run은 부하 조건 글이 이미 길어 세 줄이 될 수 있습니다.</li></ul>
+  </div>
+
+  <h3><span class="tag">안 다</span>머리 오른쪽 위(문서번호·작성일 아래)에 작은 글자</h3>
+  <div class="p-root">
+    <div class="cap">유지 구간이 없는 run — 머리 높이가 거의 그대로입니다(오른쪽 글이 두 줄 → 세 줄)</div>
+    <div class="sheet">
+      <div class="p-head-top"><div><div class="p-kicker">성능 측정 결과 보고서</div><h1 class="p-h1">주문 조회 야간 시험</h1></div><div class="p-head-right"><div>문서번호: ____________</div><div>작성일 2026-12-01</div><div class="new">응답 시간 기준: 본문 다 받을 때까지</div></div></div>
+      <div class="p-meta"><div><span>대상 시스템</span>api.example.test</div><div><span>측정 일시</span>2026-12-01 02:00–02:05</div><div><span>부하 조건</span>동시 사용자 50명 · 5분</div><div><span>측정 식별</span>야간 1차 · #A1B2C3</div></div>
+    </div>
+    <div class="cap">유지 구간이 있는 run</div>
+    <div class="sheet">
+      <div class="p-head-top"><div><div class="p-kicker">성능 측정 결과 보고서</div><h1 class="p-h1">주문 조회 야간 시험</h1></div><div class="p-head-right"><div>문서번호: ____________</div><div>작성일 2026-12-01</div><div class="new">응답 시간 기준: 본문 다 받을 때까지</div></div></div>
+      <div class="p-meta"><div><span>대상 시스템</span>api.example.test</div><div><span>측정 일시</span>2026-12-01 02:00–02:05</div><div><span>부하 조건</span>동시 사용자 50명 · 5분</div><div><span>측정 식별</span>야간 1차 · #A1B2C3</div></div>
+      <div class="p-meta-basis">
+        <div><span>집계 기준</span><div class="p-meta-basis-value">유지 구간 · 02:00:40–02:04:55 (255초) · 상승 30초와 앞 10초 제외</div></div>
+        <div><span>참고</span><div class="p-meta-basis-value">전체 구간으로는 요청 61,204건 · p95 412 ms</div></div>
+      </div>
+    </div>
+    <ul class="pc"><li>좋은 점: 격자와 기존 줄을 건드리지 않고, 제목이 한 줄이면 머리 높이가 늘지 않습니다.</li><li>값: 8pt 회색 글자라 눈에 덜 띕니다. 제목이 아주 길어 두 줄이 되면 오른쪽 글과 높이를 다툽니다.</li></ul>
+  </div>
+
+  <!-- ───────────── ② 비교 인쇄 ───────────── -->
+  <h2>② 비교 인쇄 보고서 — 조건 대조 표와 안내 줄</h2>
+  <p class="why">「조건 대조」 표의 맨 끝에 「응답 시간 기준」 행을 늘 찍습니다. 두 측정의 기준이 다르면 그 행에 ▲ 표시를 하고, 첫 쪽 공정 비교 카드 아래에 안내 한 줄을 더합니다(「표본이 다르다」 안내와 같은 모양).</p>
+
+  <div class="p-root">
+    <div class="cap">기준이 다른 두 측정 — 첫 쪽 공정 비교 카드 아래</div>
+    <div class="sheet">
+      <div class="p-cmp-fair">
+        <div><span class="p-cmp-ok">✓</span> 부하 조건 같음<small>동시 사용자 50명 · 5분</small></div>
+        <div><span class="p-cmp-ok">✓</span> 환경 변수 같음<small>3개</small></div>
+        <div><span class="p-cmp-ok">✓</span> 시나리오 내용 같음<small>스텝 4개</small></div>
+        <div><span class="p-cmp-ok">✓</span> 판정 기준 같음<small>2건</small></div>
+      </div>
+      <div class="p-cmp-sample new">응답 시간 기준이 다릅니다 — 이전 측정은 「헤더까지」, 이후 측정은 「본문 다 받을 때까지」입니다. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.</div>
+    </div>
+
+    <div class="cap">기준이 다른 두 측정 — 「조건 대조」 표의 끝</div>
+    <div class="sheet">
+      <div class="p-h2">5. 조건 대조</div>
+      <table class="p-table"><colgroup><col style="width:60mm"><col style="width:60mm"><col style="width:60mm"></colgroup>
+        <thead><tr><th class="p-l">항목</th><th>이전</th><th>이후</th></tr></thead>
+        <tbody>
+          <tr><td class="p-l">부하 모델</td><td>동시 사용자 고정</td><td>동시 사용자 고정</td></tr>
+          <tr><td class="p-l">동시 사용자</td><td>50명</td><td>50명</td></tr>
+          <tr><td class="p-l">실행 시간</td><td>5분</td><td>5분</td></tr>
+          <tr><td class="p-l">요청 제한 시간</td><td>30초</td><td>30초</td></tr>
+          <tr><td class="p-l">환경 변수 수</td><td>3개</td><td>3개</td></tr>
+          <tr><td class="p-l">판정 기준 수</td><td>2건</td><td>2건</td></tr>
+          <tr class="new"><td class="p-l"><span class="p-cmp-warn">▲ </span>응답 시간 기준</td><td>헤더까지</td><td class="p-cmp-warn">본문 다 받을 때까지</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="cap">기준이 같은 두 측정 — 행만 있고 표시·안내 줄은 없습니다</div>
+    <div class="sheet">
+      <table class="p-table"><colgroup><col style="width:60mm"><col style="width:60mm"><col style="width:60mm"></colgroup>
+        <thead><tr><th class="p-l">항목</th><th>이전</th><th>이후</th></tr></thead>
+        <tbody>
+          <tr><td class="p-l">판정 기준 수</td><td>2건</td><td>2건</td></tr>
+          <tr class="new"><td class="p-l">응답 시간 기준</td><td>본문 다 받을 때까지</td><td>본문 다 받을 때까지</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="note">기준이 다르면 비교 인쇄 머리의 「※ 참고」 표시와 요약의 「다른 조건」 이름 목록에도 「응답 시간 기준」이 들어갑니다(판정 규칙이 다를 때와 같은 대우). 그 자리의 모양은 지금과 같아 따로 그리지 않았습니다.</div>
+</div>
+</body>
+</html>
