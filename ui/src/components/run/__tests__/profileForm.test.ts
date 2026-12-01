@@ -51,6 +51,25 @@ describe("buildCriteria", () => {
   });
 });
 
+describe("buildProfile — latency_basis", () => {
+  const base = {
+    hasLoop: false,
+    loopCap: 256,
+    httpTimeout: 30,
+    bindings: [],
+    loadState: closedLoad,
+    criteria: EMPTY_CRITERIA,
+    measurePhases: false,
+  };
+  it("latencyBasis를 주지 않으면 latency_basis 키가 없다", () => {
+    expect(buildProfile(base)).not.toHaveProperty("latency_basis");
+  });
+  it("latencyBasis를 주면 그대로 싣는다", () => {
+    expect(buildProfile({ ...base, latencyBasis: "header" }).latency_basis).toBe("header");
+    expect(buildProfile({ ...base, latencyBasis: "body" }).latency_basis).toBe("body");
+  });
+});
+
 describe("buildProfile", () => {
   it("composes load profile + criteria + loop/http/binding", () => {
     const p = buildProfile({

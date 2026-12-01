@@ -4,6 +4,7 @@ import {
   useCreatePreset,
   useCreateRun,
   useDeletePreset,
+  useDefaultLatencyBasis,
   useEnvironment,
   usePoolWorkers,
   usePresets,
@@ -70,6 +71,8 @@ import {
   criteriaActiveCount,
   isConnectTimeoutDraftInvalid,
 } from "./profileForm";
+import { profileBasis, type LatencyBasis } from "../../api/latencyBasis";
+import { LatencyBasisField } from "./LatencyBasisField";
 import { CriteriaFields } from "./CriteriaFields";
 import { StepCriteriaFields, type StepOption } from "./StepCriteriaFields";
 import { ko } from "../../i18n/ko";
@@ -220,6 +223,11 @@ export function RunDialog({
         init.profile.loop_breakdown_cap !== 256)
     );
   }
+  const { basis: defaultBasis, ready: defaultReady } = useDefaultLatencyBasis();
+  const [basisChoice, setBasisChoice] = useState<LatencyBasis | null>(
+    initial ? profileBasis(initial.profile) : null,
+  );
+  const latencyBasis = basisChoice ?? defaultBasis;
   // 상세 모드를 열어야 하는지 판단 — profile + env 기준. loadPreset과 mode 초기값에서 공유.
   // 단방향 전환(상세→간단은 이 술어로 강제하지 않음).
   function opensDetailed(profile: Profile, env: Record<string, string>): boolean {
@@ -232,7 +240,8 @@ export function RunDialog({
       Number(profile.worker_count ?? 1) > 1 ||
       Object.keys(env).length > 0 ||
       seedBindingsFrom(profile).length > 0 ||
-      profile.jennifer != null
+      profile.jennifer != null ||
+      profileBasis(profile) !== defaultBasis
     );
   }
   // '판정·고급' 단일 토글(SLO·페이싱·진단 통합, spec §6.1). 시드된 비기본값이 접힌
@@ -265,6 +274,13 @@ export function RunDialog({
       ? "detailed"
       : "simple",
   );
+  // 설정이 mount 뒤에 도착하면 prefill 값과 진짜 기본값을 그때 견준다(상세로만 단방향).
+  const basisChecked = useRef(false);
+  useEffect(() => {
+    if (!defaultReady || basisChecked.current) return;
+    basisChecked.current = true;
+    if (initial && profileBasis(initial.profile) !== defaultBasis) setMode("detailed");
+  }, [defaultReady, defaultBasis, initial]);
   // 다중 데이터 바인딩. 레거시 단일 data_binding은 한 카드로 복원(읽기 호환).
   const [bindings, setBindings] = useState<DataBinding[]>(seedBindingsFrom(initial?.profile));
   // DataBindingPanel 막힘 사유(ok + reasons). 패널의 emit effect deps에 onValidityChange가
@@ -324,6 +340,7 @@ export function RunDialog({
         queryFn: () => getPreset(id),
       });
       const prof = normalizeProfile(p.profile);
+      setBasisChoice(profileBasis(prof));
       setVus(prof.vus);
       const pseed = steadyFormSeed(prof);
       setDuration(pseed.duration);
@@ -493,7 +510,8 @@ export function RunDialog({
       : 0) +
     // Fix-1c: 데이터 바인딩이 활성 상태면 카운트에 포함 (간단 모드에선 패널이 숨겨짐).
     (bindings.length > 0 ? 1 : 0) +
-    (jenniferHasValue(jenValue) ? 1 : 0);
+    (jenniferHasValue(jenValue) ? 1 : 0) +
+    (latencyBasis !== defaultBasis ? 1 : 0);
   // 이 시나리오에 think time이 있는가(§B21 ② 게이트) — 없으면 무시 토글 자체가 미렌더.
   const scHasThink = scenario ? scenarioHasThink(scenario) : false;
   // 모드 state를 모아 순수 헬퍼에 위임(필드 형태·검증). 나머지 state는 RunDialog 소유.
@@ -621,6 +639,7 @@ export function RunDialog({
       scenarioHasThink: scHasThink,
       connectTimeout,
       jennifer: jen.config,
+      latencyBasis,
     });
   }
 
@@ -995,6 +1014,13 @@ export function RunDialog({
               </span>
               <span className="text-xs text-slate-500">{ko.runDialog.measureDesc}</span>
             </span>
+          </div>
+          <div className="mt-3">
+            <LatencyBasisField
+              value={latencyBasis}
+              defaultBasis={defaultBasis}
+              onChange={setBasisChoice}
+            />
           </div>
         </Section>
       )}

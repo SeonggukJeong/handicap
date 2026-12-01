@@ -95,6 +95,7 @@ describe("RunDialog — 간단/상세 모드 토글 (T6)", () => {
     loop_breakdown_cap: 256,
     http_timeout_seconds: 30,
     measure_phases: false,
+    latency_basis: "body",
     vus: 2,
     duration_seconds: 5,
     ramp_up_seconds: 0,
@@ -210,6 +211,7 @@ describe("RunDialog — 간단/상세 모드 토글 (T6)", () => {
         measure_phases: false,
         data_binding: null,
         data_bindings: [{ dataset_id: "DS1", policy: "per_vu", mappings: [] }],
+        latency_basis: "body",
       },
       env: {},
     });
@@ -2144,6 +2146,7 @@ describe("RunDialog — 프리셋 동선·측정·진단 (T7 R5·R6·R7·R9·R18
         measure_phases: false,
         data_binding: null,
         criteria: { max_p95_ms: 500 },
+        latency_basis: "body",
       },
       env: {},
     });
@@ -2311,6 +2314,7 @@ describe("RunDialog — U1b 재구성 불변식", () => {
         loop_breakdown_cap: 256,
         http_timeout_seconds: 30,
         measure_phases: false,
+        latency_basis: "body",
       },
       env: {},
     });

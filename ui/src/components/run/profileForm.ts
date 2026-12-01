@@ -1,4 +1,5 @@
 import type { Criteria, DataBinding, JenniferRunConfig, Profile } from "../../api/schemas";
+import type { LatencyBasis } from "../../api/latencyBasis";
 import { buildLoadProfile, type LoadModelState } from "./loadModel";
 import { parsePercentileMetric, percentileMetricName } from "../../api/percentileName";
 import { ko } from "../../i18n/ko";
@@ -279,6 +280,8 @@ export type ProfileFormInput = {
   connectTimeout?: string;
   /** Jennifer 지표 수집 선택. 없으면 `jennifer` 키 자체를 싣지 않는다. */
   jennifer?: JenniferRunConfig;
+  /** 응답 시간 기준. 없으면 `latency_basis` 키 자체를 싣지 않는다. */
+  latencyBasis?: LatencyBasis;
 };
 
 export function buildProfile(i: ProfileFormInput): Profile {
@@ -302,6 +305,7 @@ export function buildProfile(i: ProfileFormInput): Profile {
       ? { connect_timeout_seconds: Number(i.connectTimeout) }
       : {}),
     ...(i.jennifer ? { jennifer: i.jennifer } : {}),
+    ...(i.latencyBasis ? { latency_basis: i.latencyBasis } : {}),
   };
 }
 
