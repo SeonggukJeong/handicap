@@ -3627,6 +3627,7 @@ export const ko = {
       metaWindow: "측정 일시",
       metaLoad: "부하 조건",
       metaIdent: "측정 식별",
+      metaLatencyBasis: "응답 시간 기준",
       metaBasis: "집계 기준",
       metaBasisOther: "참고",
       sampleNotePassed: "응답 시간 표본: 통과한 요청",

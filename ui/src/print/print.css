@@ -138,7 +138,7 @@
 }
 .p-root .p-meta-basis span {
   flex-shrink: 0;
-  min-width: 15mm;
+  min-width: 21mm;
   white-space: nowrap;
   color: var(--sub);
   font-size: 7.5pt;

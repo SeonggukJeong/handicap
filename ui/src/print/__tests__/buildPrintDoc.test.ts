@@ -611,9 +611,24 @@ describe("buildPrintDoc — 집계 기준", () => {
 
   const range = (a: number, b: number): number[] => Array.from({ length: b - a }, (_, i) => a + i);
 
-  it("basis 없는 리포트의 meta는 네 키 그대로", () => {
+  it("basis 없는 리포트의 meta는 네 키와 latencyBasis", () => {
     const doc = build(mkRun(), mkReport());
-    expect(Object.keys(doc.meta).sort()).toEqual(["ident", "load", "targets", "window"]);
+    expect(Object.keys(doc.meta).sort()).toEqual([
+      "ident",
+      "latencyBasis",
+      "load",
+      "targets",
+      "window",
+    ]);
+  });
+
+  it("latency_basis 블록 { selected: body }인 리포트: meta.latencyBasis가 본문 다 받을 때까지", () => {
+    const report = { ...mkReport(), latency_basis: { selected: "body" } } as unknown as Report;
+    expect(build(mkRun(), report).meta.latencyBasis).toBe("본문 다 받을 때까지");
+  });
+
+  it("latency_basis 블록 없는 리포트: meta.latencyBasis가 헤더까지", () => {
+    expect(build(mkRun(), mkReport()).meta.latencyBasis).toBe("헤더까지");
   });
 
   it("steady 기준 리포트: meta.basis가 화면 기준 줄과 같은 글자, meta.basisOther가 참고 줄", () => {

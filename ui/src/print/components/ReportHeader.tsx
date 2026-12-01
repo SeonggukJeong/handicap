@@ -30,20 +30,24 @@ export function ReportHeader({ doc }: { doc: PrintDoc }) {
           </div>
         ))}
       </div>
-      {doc.meta.basis && (
-        <div className="p-meta-basis">
+      <div className="p-meta-basis">
+        <div>
+          <span>{D.metaLatencyBasis}</span>
+          <div className="p-meta-basis-value">{doc.meta.latencyBasis}</div>
+        </div>
+        {doc.meta.basis && (
           <div>
             <span>{D.metaBasis}</span>
             <div className="p-meta-basis-value">{doc.meta.basis}</div>
           </div>
-          {doc.meta.basisOther && (
-            <div>
-              <span>{D.metaBasisOther}</span>
-              <div className="p-meta-basis-value">{doc.meta.basisOther}</div>
-            </div>
-          )}
-        </div>
-      )}
+        )}
+        {doc.meta.basis && doc.meta.basisOther && (
+          <div>
+            <span>{D.metaBasisOther}</span>
+            <div className="p-meta-basis-value">{doc.meta.basisOther}</div>
+          </div>
+        )}
+      </div>
       {doc.meta.sampleNote && (
         <div className="p-meta-sample">
           <div>{doc.meta.sampleNote}</div>

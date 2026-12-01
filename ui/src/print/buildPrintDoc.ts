@@ -1,6 +1,7 @@
 // 보고서 뷰 모델 · 블록 목록 (순수). spec §5·§5.1·§5.2·§9.
 
 import { ko } from "../i18n/ko";
+import { reportLatencyBasis } from "../api/latencyBasis";
 import {
   ProfileSchema,
   reportSample,
@@ -74,6 +75,8 @@ export type PrintDoc = {
     window: string;
     load: string;
     ident: string;
+    /** 응답 시간 기준 이름 — 옛 run(블록 없음)은 헤더까지. */
+    latencyBasis: string;
     basis?: string;
     basisOther?: string;
     /** 준비 스텝이 있는 run의 머리 한 줄 안내. */
@@ -246,6 +249,7 @@ export function buildPrintDoc(a: {
       window: measuredWindow(run.started_at, run.ended_at, run.status),
       load: parsed.success ? loadConditionLine(parsed.data) : ko.print.fmt.noTarget,
       ident: label ? D.identLabeled(shortId, label) : shortId,
+      latencyBasis: ko.latencyBasis.name[reportLatencyBasis(report)],
       ...(basis ? { basis: basisLine(basis) } : {}),
       ...(basisOther !== null ? { basisOther } : {}),
       ...(report.setup ? { setupNote: ko.report.setup.summaryLine } : {}),

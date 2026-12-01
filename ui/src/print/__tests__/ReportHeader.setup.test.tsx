@@ -11,7 +11,7 @@ function docWith(meta: Partial<PrintDoc["meta"]>): PrintDoc {
     title: "t",
     shortId: "abc",
     createdDate: "2026-01-01",
-    meta: { targets: "a", window: "b", load: "c", ident: "d", ...meta },
+    meta: { targets: "a", window: "b", load: "c", ident: "d", latencyBasis: "헤더까지", ...meta },
   } as PrintDoc;
 }
 

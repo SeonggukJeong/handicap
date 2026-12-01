@@ -242,9 +242,10 @@ describe("RunPrintPage — 머리 격자와 집계 기준 줄", () => {
       expect(document.querySelectorAll(".p-meta-basis").length).toBeGreaterThan(0);
     });
     for (const block of document.querySelectorAll(".p-meta-basis")) {
-      expect(rowLabels(block)).toEqual(["집계 기준", "참고"]);
-      expect(block.children[0].textContent).toMatch(/^집계 기준유지 구간 · /);
-      expect(block.children[1].textContent).toMatch(/^참고전체 구간: 초당 요청 40\.5/);
+      expect(rowLabels(block)).toEqual(["응답 시간 기준", "집계 기준", "참고"]);
+      expect(block.children[0].textContent).toBe("응답 시간 기준헤더까지");
+      expect(block.children[1].textContent).toMatch(/^집계 기준유지 구간 · /);
+      expect(block.children[2].textContent).toMatch(/^참고전체 구간: 초당 요청 40\.5/);
     }
   });
 
@@ -269,11 +270,11 @@ describe("RunPrintPage — 머리 격자와 집계 기준 줄", () => {
       return css.slice(i, css.indexOf("}", i));
     };
     expect(rule(".p-root .p-meta-basis span")).toContain("white-space: nowrap");
-    expect(rule(".p-root .p-meta-basis span")).toContain("min-width: 15mm");
+    expect(rule(".p-root .p-meta-basis span")).toContain("min-width: 21mm");
     expect(rule(".p-root .p-meta-basis-value")).toContain("min-width: 0");
   });
 
-  it("whole(not_reached) 리포트: 참고 줄 없이 한 줄", async () => {
+  it("whole(not_reached) 리포트: 참고 줄 없이 두 줄", async () => {
     getReport.mockImplementation((() =>
       Promise.resolve(
         reportOf(basisOf("whole", { state: "not_reached", window: null, other: null })),
@@ -283,11 +284,11 @@ describe("RunPrintPage — 머리 격자와 집계 기준 줄", () => {
       expect(document.querySelectorAll(".p-meta-basis").length).toBeGreaterThan(0);
     });
     for (const block of document.querySelectorAll(".p-meta-basis")) {
-      expect(rowLabels(block)).toEqual(["집계 기준"]);
+      expect(rowLabels(block)).toEqual(["응답 시간 기준", "집계 기준"]);
     }
   });
 
-  it("basis 블록이 없는 리포트: p-meta-basis가 없다", async () => {
+  it("basis 블록이 없는 리포트: 응답 시간 기준 한 줄만", async () => {
     getReport.mockImplementation((() => {
       const r: Record<string, unknown> = { ...reportOf(basisOf("steady")) };
       delete r.basis;
@@ -295,8 +296,25 @@ describe("RunPrintPage — 머리 격자와 집계 기준 줄", () => {
     }) as never);
     renderPage("/runs/R1/print");
     await waitFor(() => {
-      expect(document.querySelectorAll(".p-meta").length).toBeGreaterThan(0);
+      expect(document.querySelectorAll(".p-meta-basis").length).toBeGreaterThan(0);
     });
-    expect(document.querySelectorAll(".p-meta-basis")).toHaveLength(0);
+    for (const block of document.querySelectorAll(".p-meta-basis")) {
+      expect(rowLabels(block)).toEqual(["응답 시간 기준"]);
+    }
+  });
+
+  it("latency_basis가 body인 리포트: 첫 줄이 본문 다 받을 때까지", async () => {
+    getReport.mockImplementation((() =>
+      Promise.resolve({
+        ...reportOf(basisOf("steady")),
+        latency_basis: { selected: "body" },
+      })) as never);
+    renderPage("/runs/R1/print?basis=steady");
+    await waitFor(() => {
+      expect(document.querySelectorAll(".p-meta-basis").length).toBeGreaterThan(0);
+    });
+    for (const block of document.querySelectorAll(".p-meta-basis")) {
+      expect(block.children[0].textContent).toBe("응답 시간 기준본문 다 받을 때까지");
+    }
   });
 });
