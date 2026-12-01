@@ -3,7 +3,9 @@ import type { Dispatch, SetStateAction } from "react";
 import type { DataBinding, Profile } from "../../api/schemas";
 import { DEFAULT_HTTP_TIMEOUT_SECONDS } from "../../api/schemas";
 import type { ScheduleInput, TriggerInput } from "../../api/schedules";
-import { useEnvironment, useScenario } from "../../api/hooks";
+import { useDefaultLatencyBasis, useEnvironment, useScenario } from "../../api/hooks";
+import { profileBasis, type LatencyBasis } from "../../api/latencyBasis";
+import { LatencyBasisField } from "./LatencyBasisField";
 import { normalizeProfile, seedBindingsFrom } from "../../api/runPrefill";
 import { resolveEnv, type EnvEntry } from "../../api/envOverlay";
 import { parseScenarioDoc } from "../../scenario/yamlDoc";
@@ -199,6 +201,11 @@ export function ScheduleForm({
   const jenErrs = jenniferErrors(jenValue);
 
   // ── measure phases (진단/고급) ───────────────────────────────────────────
+  const { basis: defaultBasis } = useDefaultLatencyBasis();
+  const [basisChoice, setBasisChoice] = useState<LatencyBasis | null>(
+    init ? profileBasis(init) : null,
+  );
+  const latencyBasis = basisChoice ?? defaultBasis;
   const [measurePhases, setMeasurePhases] = useState(init?.measure_phases ?? false);
   const [advancedOpen, setAdvancedOpen] = useState(() => init?.measure_phases ?? false);
 
@@ -293,6 +300,7 @@ export function ScheduleForm({
       measurePhases,
       connectTimeout,
       jennifer: jen.config,
+      latencyBasis,
     });
   }
 
@@ -510,6 +518,14 @@ export function ScheduleForm({
           측정: 레이턴시 단계 분해(TTFB/다운로드)
         </label>
       </Section>
+
+      <div className="mb-4">
+        <LatencyBasisField
+          value={latencyBasis}
+          defaultBasis={defaultBasis}
+          onChange={setBasisChoice}
+        />
+      </div>
 
       {/* 환경 */}
       <EnvironmentPicker
