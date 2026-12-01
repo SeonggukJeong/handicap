@@ -311,7 +311,7 @@ export function SettingsPage() {
             {ko.latencyBasis.settingSection}
           </h3>
           <div className="border border-slate-200 rounded-md bg-white px-4 py-4">
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col items-start gap-1.5">
               <span className="text-[13px] font-medium text-slate-900">
                 {ko.latencyBasis.settingLabel}
               </span>

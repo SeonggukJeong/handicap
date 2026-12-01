@@ -95,6 +95,13 @@ describe("SettingsPage 응답 시간 기준 칸", () => {
     );
   });
 
+  it("고르기가 칸 폭 전체로 늘어나지 않도록 칸 컨테이너가 items-start다", async () => {
+    serve([OTHER_ROW, BASIS_ROW]);
+    renderPage();
+    const group = await screen.findByRole("radiogroup", { name: ko.latencyBasis.settingLabel });
+    expect(group.parentElement).toHaveClass("flex", "flex-col", "items-start");
+  });
+
   it("숫자 칸 목록에는 이 키가 없다", async () => {
     serve([OTHER_ROW, BASIS_ROW]);
     const { container } = renderPage();
