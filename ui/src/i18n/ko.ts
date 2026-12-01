@@ -2298,6 +2298,12 @@ export const ko = {
   },
   compare: {
     basisMismatch: (parts: string) => `집계 기준이 다릅니다 — ${parts}`,
+    latencyBasisPair: (base: string, other: string) =>
+      `응답 시간 기준이 다릅니다 — 기준 run은 「${base}」, 비교 run은 「${other}」입니다. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.`,
+    latencyBasisMany:
+      "응답 시간 기준이 다릅니다 — 아래 run마다 적힌 기준을 확인하세요. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.",
+    latencyBasisBaseRun: "기준 run",
+    latencyBasisOtherRun: "비교 run",
     sampleNotice:
       "고른 run 중 일부는 실패한 요청을 포함해 응답 시간을 계산했습니다. 응답 시간을 그대로 비교하기 어렵습니다.",
     statusRuleNotice:
@@ -3760,7 +3766,8 @@ export const ko = {
             ]),
       ],
       stepRulesRest: (n: number) => `그 밖의 단계 기준 ${n}건은 「그 밖의 기준」 표를 보십시오.`,
-      noteDefault: "※ 이 측정에는 응답 시간 판정 기준이 없어 1초·3초로 나눠 보였습니다(판정과 무관).",
+      noteDefault:
+        "※ 이 측정에는 응답 시간 판정 기준이 없어 1초·3초로 나눠 보였습니다(판정과 무관).",
       noteDefaultMixed:
         "※ 응답 시간 판정 기준이 없는 단계와 모든 단계 합계는 1초·3초로 나눠 보였습니다(판정과 무관).",
       noteBars: "※ 막대에는 실패한 응답의 시간도 들어 있습니다.",

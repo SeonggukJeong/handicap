@@ -11,6 +11,8 @@ import { CompareOverlaySection } from "../components/compare/CompareOverlaySecti
 import { InsightCompareMatrix } from "../components/compare/InsightCompareMatrix";
 import { runDisplayLabel } from "../compare/runLabel";
 import { basisNotice } from "../compare/basisNotice";
+import { latencyBasisNotice } from "../compare/latencyBasisNotice";
+import { LatencyBasisNote } from "../components/compare/LatencyBasisNote";
 import { sampleNotice } from "../compare/sampleNotice";
 import { ruleNotice } from "../compare/statusRuleNotice";
 import { profileSummary } from "../runs/profileSummary";
@@ -189,6 +191,10 @@ function ScenarioCompareInner({
   }, [runIds, reports]);
 
   const notice = useMemo(() => basisNotice(reports, runLabels), [reports, runLabels]);
+  const latencyBasisNote = useMemo(
+    () => latencyBasisNotice(reports, baseline),
+    [reports, baseline],
+  );
   const sampleNote = useMemo(() => sampleNotice(reports), [reports]);
   const ruleNote = useMemo(() => ruleNotice(reports), [reports]);
 
@@ -290,6 +296,8 @@ function ScenarioCompareInner({
           {notice}
         </Callout>
       )}
+
+      {latencyBasisNote && <LatencyBasisNote notice={latencyBasisNote} labels={runLabels} />}
 
       {sampleNote && (
         <Callout variant="info" role="status" className="mb-4">

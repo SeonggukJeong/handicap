@@ -134,6 +134,41 @@ describe("ScenarioComparePage", () => {
     expect(notice?.textContent).toContain("전체 구간");
   });
 
+  it("집계 기준도 응답 시간 기준도 다르면 집계 기준 안내 다음에 응답 시간 기준 안내 묶음이 온다", async () => {
+    const a = { ...baseReport, basis: { selected: "steady" } };
+    const b = { ...reportB, latency_basis: { selected: "body" } };
+    vi.spyOn(api, "getRunReport").mockImplementation((id: string) =>
+      Promise.resolve((id === "A" ? a : b) as never),
+    );
+    renderPage("/scenarios/S1/compare?runs=A,B&baseline=A");
+    await screen.findByText("p95_ms");
+    const first = screen.getByText(/집계 기준이 다릅니다/).closest('[role="status"]');
+    const group = first?.nextElementSibling as HTMLElement;
+    expect(group).not.toBeNull();
+    const inner = within(group).getByRole("status");
+    expect(inner.textContent?.startsWith("응답 시간 기준이 다릅니다")).toBe(true);
+  });
+
+  it("응답 시간 기준만 다르면 그 안내가 하나 있다", async () => {
+    const b = { ...reportB, latency_basis: { selected: "body" } };
+    vi.spyOn(api, "getRunReport").mockImplementation((id: string) =>
+      Promise.resolve((id === "A" ? baseReport : b) as never),
+    );
+    renderPage("/scenarios/S1/compare?runs=A,B&baseline=A");
+    await screen.findByText("p95_ms");
+    expect(screen.getAllByText(/^응답 시간 기준이 다릅니다/)).toHaveLength(1);
+    expect(screen.queryByText(/집계 기준이 다릅니다/)).not.toBeInTheDocument();
+  });
+
+  it("응답 시간 기준이 같으면(둘 다 블록 없음) 그 안내가 없다", async () => {
+    vi.spyOn(api, "getRunReport").mockImplementation((id: string) =>
+      Promise.resolve(id === "A" ? baseReport : reportB),
+    );
+    renderPage("/scenarios/S1/compare?runs=A,B&baseline=A");
+    await screen.findByText("p95_ms");
+    expect(screen.queryByText(/응답 시간 기준이 다릅니다/)).not.toBeInTheDocument();
+  });
+
   it("응답 시간 표본이 섞인 run을 비교하면 안내가 보이고, 통과한 요청 없는 칸은 「—」", async () => {
     const passedA = {
       ...baseReport,
