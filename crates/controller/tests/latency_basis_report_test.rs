@@ -439,3 +439,57 @@ async fn skipping_the_block_changes_only_the_block() {
         assert_eq!(a, s);
     }
 }
+
+#[tokio::test]
+async fn name_only_block_has_selected_without_steps() {
+    use handicap_controller::api::runs::{BasisBlock, build_reports_for_run_with};
+    use handicap_controller::latency_basis::LatencyBasis;
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    // (a) 본문까지 run  (b) 헤더까지를 적은 run  (c) 기준을 적지 않았지만 본문까지 행이 있는 run
+    // (d) 옛 run: 기준 없음 + 본문까지 행 없음
+    let cases = [
+        (
+            Seed {
+                steady: true,
+                ..Seed::new(Some("body"))
+            },
+            Some(LatencyBasis::Body),
+        ),
+        (
+            Seed {
+                body: BodyRows::None,
+                ..Seed::new(Some("header"))
+            },
+            Some(LatencyBasis::Header),
+        ),
+        (Seed::new(None), Some(LatencyBasis::Header)),
+        (
+            Seed {
+                body: BodyRows::None,
+                ..Seed::new(None)
+            },
+            None,
+        ),
+    ];
+    for (s, want) in cases {
+        let id = seed(&db, s).await;
+        let (named, named_other) =
+            build_reports_for_run_with(&db, &id, None, None, BasisBlock::NameOnly)
+                .await
+                .unwrap();
+        let (skipped, _) = build_reports_for_run_with(&db, &id, None, None, BasisBlock::Skip)
+            .await
+            .unwrap();
+        for r in std::iter::once(&named).chain(named_other.as_ref()) {
+            assert_eq!(r.latency_basis.as_ref().map(|b| b.selected), want, "{id}");
+            assert!(
+                r.latency_basis.as_ref().is_none_or(|b| b.steps.is_none()),
+                "{id}"
+            );
+        }
+        // 블록 말고는 Skip과 같다
+        let mut a = serde_json::to_value(&named).unwrap();
+        a.as_object_mut().unwrap().remove("latency_basis");
+        assert_eq!(a, serde_json::to_value(&skipped).unwrap(), "{id}");
+    }
+}

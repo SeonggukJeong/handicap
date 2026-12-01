@@ -1309,6 +1309,8 @@ pub async fn build_report_for_run(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BasisBlock {
     Attach,
+    /// 기준 이름만 붙인다 — 스텝별 통계를 위한 창 읽기는 하지 않는다.
+    NameOnly,
     Skip,
 }
 
@@ -1351,8 +1353,32 @@ pub async fn build_reports_for_run_with(
         BasisBlock::Attach => {
             attach_latency_basis(db, run_id, &row.profile, first, second, steady_range).await
         }
+        BasisBlock::NameOnly => {
+            use crate::latency_basis::{LatencyBasis, LatencyBasisBlock};
+            let has_block = row.profile.latency_basis.is_some()
+                || has_basis_block(
+                    &row.profile,
+                    crate::store::metrics::body_coverage(db, run_id).await?,
+                );
+            if !has_block {
+                return Ok((first, second));
+            }
+            let named = |mut r: crate::report::ReportJson| {
+                r.latency_basis = Some(LatencyBasisBlock {
+                    selected: LatencyBasis::of(&row.profile),
+                    steps: None,
+                });
+                r
+            };
+            Ok((named(first), second.map(named)))
+        }
         BasisBlock::Skip => Ok((first, second)),
     }
+}
+
+/// 리포트에 `latency_basis` 블록을 붙이는가 — 기준이 적히지 않았고 본문까지 행도 없으면(옛 run) 붙이지 않는다.
+fn has_basis_block(profile: &Profile, coverage: crate::store::metrics::BodyCoverage) -> bool {
+    profile.latency_basis.is_some() || coverage != crate::store::metrics::BodyCoverage::None
 }
 
 /// 리포트(들)에 `latency_basis` 블록을 붙인다(R13·R14). 기준이 적히지 않았고 본문까지 행도 없으면
@@ -1370,7 +1396,7 @@ async fn attach_latency_basis(
     use crate::latency_basis::{LatencyBasis, LatencyBasisBlock};
     use crate::store::metrics::BodyCoverage;
     let coverage = crate::store::metrics::body_coverage(db, run_id).await?;
-    if profile.latency_basis.is_none() && coverage == BodyCoverage::None {
+    if !has_basis_block(profile, coverage) {
         return Ok((first, second));
     }
     let selected = LatencyBasis::of(profile);
@@ -1727,7 +1753,8 @@ pub async fn report_csv(
     let basis = parse_basis(params.basis.as_deref())?;
     let row = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
     ensure_terminal(&row)?;
-    let report = build_report_for_run(&state.db, &id, basis, None).await?;
+    let report =
+        build_report_for_run_with(&state.db, &id, basis, None, BasisBlock::NameOnly).await?;
     let bytes = crate::export::report_to_csv(&report);
     Ok(file_response(
         "text/csv; charset=utf-8",
@@ -1744,7 +1771,8 @@ pub async fn report_xlsx(
     let basis = parse_basis(params.basis.as_deref())?;
     let row = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
     ensure_terminal(&row)?;
-    let (report, other) = build_reports_for_run(&state.db, &id, basis, None).await?;
+    let (report, other) =
+        build_reports_for_run_with(&state.db, &id, basis, None, BasisBlock::NameOnly).await?;
     let bytes = crate::export::report_to_xlsx(&report, other.as_ref());
     Ok(file_response(
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1761,7 +1789,8 @@ pub async fn report_insights_csv(
     let basis = parse_basis(params.basis.as_deref())?;
     let row = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
     ensure_terminal(&row)?;
-    let report = build_report_for_run(&state.db, &id, basis, None).await?;
+    let report =
+        build_report_for_run_with(&state.db, &id, basis, None, BasisBlock::NameOnly).await?;
     let bytes = crate::export::report_to_insights_csv(&report);
     Ok(file_response(
         "text/csv; charset=utf-8",
@@ -1776,7 +1805,8 @@ pub async fn report_stairs_csv(
 ) -> Result<axum::response::Response, ApiError> {
     let row = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
     ensure_terminal(&row)?;
-    let report = build_report_for_run(&state.db, &id, None, None).await?;
+    let report =
+        build_report_for_run_with(&state.db, &id, None, None, BasisBlock::NameOnly).await?;
     let bytes = crate::export::report_to_stairs_csv(&report).ok_or(ApiError::NotFound)?;
     Ok(file_response(
         "text/csv; charset=utf-8",
@@ -1833,7 +1863,9 @@ async fn resolve_comparison(
             )));
         }
         ensure_terminal(&row)?;
-        reports.push(build_report_for_run_with(&state.db, id, None, None, BasisBlock::Skip).await?);
+        reports.push(
+            build_report_for_run_with(&state.db, id, None, None, BasisBlock::NameOnly).await?,
+        );
     }
     Ok((reports, baseline_idx))
 }
