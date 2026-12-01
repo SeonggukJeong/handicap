@@ -2301,7 +2301,9 @@ export const ko = {
     latencyBasisPair: (base: string, other: string) =>
       `응답 시간 기준이 다릅니다 — 기준 run은 「${base}」, 비교 run은 「${other}」입니다. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.`,
     latencyBasisMany:
-      "응답 시간 기준이 다릅니다 — 아래 run마다 적힌 기준을 확인하세요. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.",
+      "응답 시간 기준이 다릅니다 — 아래에서 run마다 적힌 기준을 펼쳐 확인하세요. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.",
+    latencyBasisListToggle: (header: number, body: number) =>
+      `run별 응답 시간 기준 — 헤더까지 ${header}개 · 본문 다 받을 때까지 ${body}개`,
     latencyBasisBaseRun: "기준 run",
     latencyBasisOtherRun: "비교 run",
     sampleNotice:

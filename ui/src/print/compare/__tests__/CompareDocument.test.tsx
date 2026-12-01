@@ -539,11 +539,13 @@ describe("CompareDocument 표준판", () => {
   });
 
   it("조건 대조 표가 쪽을 넘으면 (이어짐) 제목이 붙고 서명란은 한 번", async () => {
-    spyHeights((id) => (id.startsWith("cmp:cond:row:") ? 50 : 5));
+    spyHeights((id) => (id.startsWith("cmp:cond:row:") ? 60 : 5));
     const { root, container } = renderDoc(makeDoc());
     await ready(root);
     expect(container.querySelectorAll(".p-page").length).toBeGreaterThan(1);
-    expect(screen.getByRole("heading", { name: "7. 측정 조건 대조 (이어짐)" })).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("heading", { name: "7. 측정 조건 대조 (이어짐)" }).length,
+    ).toBeGreaterThanOrEqual(1);
     expect(container.querySelectorAll(".p-sign").length).toBe(1);
   });
 

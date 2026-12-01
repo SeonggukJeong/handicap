@@ -191,7 +191,7 @@ function ScenarioCompareInner({
   }, [runIds, reports]);
 
   const notice = useMemo(() => basisNotice(reports, runLabels), [reports, runLabels]);
-  const latencyBasisNote = useMemo(
+  const latencyBasisMismatch = useMemo(
     () => latencyBasisNotice(reports, baseline),
     [reports, baseline],
   );
@@ -297,7 +297,7 @@ function ScenarioCompareInner({
         </Callout>
       )}
 
-      {latencyBasisNote && <LatencyBasisNote notice={latencyBasisNote} labels={runLabels} />}
+      {latencyBasisMismatch && <LatencyBasisNote notice={latencyBasisMismatch} labels={runLabels} />}
 
       {sampleNote && (
         <Callout variant="info" role="status" className="mb-4">

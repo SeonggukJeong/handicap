@@ -35,7 +35,7 @@ describe("latencyBasisNotice", () => {
     expect(
       latencyBasisNotice([rep("b", "body"), rep("c", "body"), rep("d", "header")], "c"),
     ).toEqual({
-      text: `응답 시간 기준이 다릅니다 — 아래 run마다 적힌 기준을 확인하세요. ${TAIL}`,
+      text: `응답 시간 기준이 다릅니다 — 아래에서 run마다 적힌 기준을 펼쳐 확인하세요. ${TAIL}`,
       runs: [
         { id: "b", basis: "body", baseline: false },
         { id: "c", basis: "body", baseline: true },
