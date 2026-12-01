@@ -206,10 +206,14 @@ describe("RunDialog — 응답 시간 기준 절", () => {
     expect((await runAndGetProfile(user, onCreated)).latency_basis).toBe("header");
   });
 
-  it("5. 기준 없는 옛 run prefill·기본 1 → 상세로 열리고 header", async () => {
-    mockBackend(1);
+  it("5. 기준 없는 옛 run prefill·기본 1 → 설정이 오기 전에도 상세로 열리고 header", async () => {
+    const be = mockBackend("hold");
     const user = userEvent.setup();
     const { onCreated } = renderDialog({ profile: baseProfile, env: {} });
+    expect(screen.getByRole("radio", { name: "상세" })).toHaveAttribute("aria-checked", "true");
+    await act(async () => {
+      be.release(1);
+    });
     await flush();
     expect(screen.getByRole("radio", { name: "상세" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByText(`${T.name.header} · ${T.changed}`)).toBeInTheDocument();
@@ -285,6 +289,23 @@ describe("RunDialog — 응답 시간 기준 절", () => {
       expect(screen.getByRole("radio", { name: "상세" })).toHaveAttribute("aria-checked", "true"),
     );
     expect(screen.getByText(`${T.name.body} · ${T.changed}`)).toBeInTheDocument();
+    expect((await runAndGetProfile(user, onCreated)).latency_basis).toBe("body");
+  });
+
+  it("11. 설정이 오기 전에 값을 기본값과 같게 바꿔 간단으로 돌아가면 그대로 간단", async () => {
+    const be = mockBackend("hold");
+    const user = userEvent.setup();
+    const { onCreated } = renderDialog({ profile: baseProfile, env: {} });
+    expect(screen.getByRole("radio", { name: "상세" })).toHaveAttribute("aria-checked", "true");
+    await user.click(screen.getByRole("button", { name: T.title }));
+    await user.click(screen.getByRole("radio", { name: T.name.body }));
+    await user.click(screen.getByRole("radio", { name: "간단" }));
+    await act(async () => {
+      be.release(1);
+    });
+    await flush();
+    expect(screen.getByRole("radio", { name: "간단" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText(ko.runDialog.appliedDetail(0))).toBeInTheDocument();
     expect((await runAndGetProfile(user, onCreated)).latency_basis).toBe("body");
   });
 });

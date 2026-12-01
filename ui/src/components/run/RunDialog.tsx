@@ -274,13 +274,13 @@ export function RunDialog({
       ? "detailed"
       : "simple",
   );
-  // 설정이 mount 뒤에 도착하면 prefill 값과 진짜 기본값을 그때 견준다(상세로만 단방향).
+  // 설정이 mount 뒤에 도착하면 지금 값과 진짜 기본값을 그때 견준다(상세로만 단방향).
   const basisChecked = useRef(false);
   useEffect(() => {
     if (!defaultReady || basisChecked.current) return;
     basisChecked.current = true;
-    if (initial && profileBasis(initial.profile) !== defaultBasis) setMode("detailed");
-  }, [defaultReady, defaultBasis, initial]);
+    if (initial && latencyBasis !== defaultBasis) setMode("detailed");
+  }, [defaultReady, defaultBasis, latencyBasis, initial]);
   // 다중 데이터 바인딩. 레거시 단일 data_binding은 한 카드로 복원(읽기 호환).
   const [bindings, setBindings] = useState<DataBinding[]>(seedBindingsFrom(initial?.profile));
   // DataBindingPanel 막힘 사유(ok + reasons). 패널의 emit effect deps에 onValidityChange가

@@ -103,6 +103,7 @@ const openRampStored = {
   http_timeout_seconds: 30,
   measure_phases: false,
   data_binding: null,
+  latency_basis: "body",
 };
 
 async function openFixedDetailed(user: ReturnType<typeof userEvent.setup>) {

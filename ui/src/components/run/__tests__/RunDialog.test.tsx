@@ -159,6 +159,7 @@ describe("RunDialog — 간단/상세 모드 토글 (T6)", () => {
         http_timeout_seconds: 30,
         measure_phases: false,
         data_binding: null,
+        latency_basis: "body",
         criteria: { max_p95_ms: 500 },
       },
       env: {},
@@ -176,6 +177,7 @@ describe("RunDialog — 간단/상세 모드 토글 (T6)", () => {
         http_timeout_seconds: 30,
         measure_phases: false,
         data_binding: null,
+        latency_basis: "body",
       },
       env: { BASE_URL: "x" },
     });
@@ -192,6 +194,7 @@ describe("RunDialog — 간단/상세 모드 토글 (T6)", () => {
         http_timeout_seconds: 30,
         measure_phases: false,
         data_binding: null,
+        latency_basis: "body",
         data_bindings: [{ dataset_id: "DS1", policy: "per_vu", mappings: [] }],
       },
       env: {},
@@ -860,6 +863,7 @@ describe("RunDialog — load preset (A2)", () => {
               ramp_up_seconds: 0,
               loop_breakdown_cap: 256,
               data_binding: null,
+              latency_basis: "body",
               data_bindings: [{ dataset_id: "DS1", policy: "per_vu", mappings: [] }],
             },
             env: {},
@@ -2263,6 +2267,7 @@ describe("RunDialog — 프리셋 동선·측정·진단 (T7 R5·R6·R7·R9·R18
         http_timeout_seconds: 30,
         measure_phases: false,
         data_binding: null,
+        latency_basis: "body",
       },
       env: { BASE_URL: "x" },
     });
@@ -3160,6 +3165,7 @@ describe("RunDialog — 곡선 읽기전용 카드 (R17·T8)", () => {
           { target: 50, duration_seconds: 30 },
           { target: 100, duration_seconds: 60 },
         ],
+        latency_basis: "body",
       },
       env: {},
     });
@@ -3205,6 +3211,7 @@ describe("RunDialog — 곡선 읽기전용 카드 (R17·T8)", () => {
         http_timeout_seconds: 30,
         measure_phases: false,
         data_binding: null,
+        latency_basis: "body",
         max_in_flight: 50,
         stages: [{ target: 100, duration_seconds: 10 }],
       },
@@ -3803,6 +3810,7 @@ describe("RunDialog — 계단 탭", () => {
     http_timeout_seconds: 30,
     measure_phases: false,
     data_binding: null,
+    latency_basis: "body",
     max_in_flight: 50,
     stair: {
       targets: [100, 200, 300, 400, 500, 600, 700, 800],
