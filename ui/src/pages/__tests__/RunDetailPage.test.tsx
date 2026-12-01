@@ -287,7 +287,7 @@ describe("RunDetailPage — step metadata", () => {
 });
 
 describe("RunDetailPage — retry (A1)", () => {
-  function mockTerminalRun() {
+  function mockTerminalRun(profileExtra: Record<string, unknown> = {}) {
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (url.endsWith("/api/runs/R1") && (!init || init.method !== "POST")) {
         return Promise.resolve(
@@ -296,7 +296,13 @@ describe("RunDetailPage — retry (A1)", () => {
             scenario_id: "S1",
             scenario_yaml: "version: 1\nname: x\nsteps: []\n",
             status: "completed",
-            profile: { vus: 6, ramp_up_seconds: 0, duration_seconds: 5, loop_breakdown_cap: 256 },
+            profile: {
+              vus: 6,
+              ramp_up_seconds: 0,
+              duration_seconds: 5,
+              loop_breakdown_cap: 256,
+              ...profileExtra,
+            },
             env: { TOKEN: "abc" },
             started_at: 1,
             ended_at: 2,
@@ -362,6 +368,28 @@ describe("RunDetailPage — retry (A1)", () => {
       // fold-in (Task 6 리뷰): 즉시재실행 승계 — 원본 run의 label이 페이로드에 실린다.
       expect(body.label).toBe("이전 라벨");
     });
+  });
+
+  it("'동일 설정 즉시 재실행'은 응답 시간 기준을 적어 보낸다 — 기준 없는 run은 header, body인 run은 body", async () => {
+    for (const [basis, expected] of [
+      [undefined, "header"],
+      ["body", "body"],
+    ] as const) {
+      const user = userEvent.setup();
+      fetchMock.mockReset();
+      mockTerminalRun(basis ? { latency_basis: basis } : {});
+      const { unmount } = renderWithRouter("R1");
+      await user.click(await screen.findByRole("button", { name: "동일 설정 즉시 재실행" }));
+      await waitFor(() => {
+        const posted = fetchMock.mock.calls.find(
+          ([u, i]) => String(u).endsWith("/api/runs") && (i as RequestInit)?.method === "POST",
+        );
+        expect(posted).toBeTruthy();
+        const body = JSON.parse((posted![1] as RequestInit).body as string);
+        expect(body.profile.latency_basis).toBe(expected);
+      });
+      unmount();
+    }
   });
 
   it("좁은 화면에서 머리 줄이 줄바꿈된다 — 표지·버튼 묶음이 화면 밖으로 밀리지 않게", async () => {

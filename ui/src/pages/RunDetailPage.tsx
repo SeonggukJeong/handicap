@@ -11,6 +11,7 @@ import {
   useUpdateRunLabel,
 } from "../api/hooks";
 import { useNow } from "../hooks/useNow";
+import { withExplicitBasis } from "../api/latencyBasis";
 import { computeRunStall } from "../api/runStall";
 import { formatDurationKo } from "../i18n/duration";
 import {
@@ -226,7 +227,7 @@ export function RunDetailPage() {
                   createRun.mutate(
                     {
                       scenarioId: r.scenario_id,
-                      profile: normalizeProfile(r.profile),
+                      profile: withExplicitBasis(normalizeProfile(r.profile)),
                       env: envValueToRecord(r.env),
                       ...(r.label ? { label: r.label } : {}),
                     },

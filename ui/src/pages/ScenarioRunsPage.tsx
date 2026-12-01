@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
+import { withExplicitBasis } from "../api/latencyBasis";
 import { downloadFile } from "../api/download";
 import {
   useCreateRun,
@@ -502,7 +503,7 @@ export function ScenarioRunsPage() {
                                   createRun.mutate(
                                     {
                                       scenarioId: r.scenario_id,
-                                      profile: normalised,
+                                      profile: withExplicitBasis(normalised),
                                       env,
                                       ...(r.label ? { label: r.label } : {}),
                                     },

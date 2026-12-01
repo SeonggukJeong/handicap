@@ -305,7 +305,13 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
   });
 
   it("load_preset_with_jennifer_switches_simple_to_detailed", async () => {
-    presetProfile = { vus: 2, duration_seconds: 5, ramp_up_seconds: 0, jennifer: cfgSelected(102), latency_basis: "body" };
+    presetProfile = {
+      vus: 2,
+      duration_seconds: 5,
+      ramp_up_seconds: 0,
+      jennifer: cfgSelected(102),
+      latency_basis: "body",
+    };
     const user = userEvent.setup();
     renderDialog();
     expect(screen.getByRole("radio", { name: ko.runDialog.modeSimple })).toBeChecked();

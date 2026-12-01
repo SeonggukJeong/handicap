@@ -119,6 +119,37 @@ describe("ScenarioRunsPage — retry (A1)", () => {
     });
   });
 
+  it("'즉시 재실행'은 응답 시간 기준을 적어 보낸다 — 기준 없는 run은 header, body인 run은 body", async () => {
+    for (const [over, expected] of [
+      [{}, "header"],
+      [
+        {
+          profile: {
+            vus: 4,
+            ramp_up_seconds: 1,
+            duration_seconds: 8,
+            loop_breakdown_cap: 256,
+            latency_basis: "body",
+          },
+        },
+        "body",
+      ],
+    ] as const) {
+      const user = userEvent.setup();
+      fetchMock.mockReset();
+      mockApi(over);
+      const { unmount } = renderPage();
+      await user.click(await screen.findByRole("button", { name: "즉시 재실행" }));
+      await waitFor(() => expect(screen.getByText("run page")).toBeInTheDocument());
+      const posted = fetchMock.mock.calls.find(
+        ([u, i]) => String(u).endsWith("/api/runs") && (i as RequestInit)?.method === "POST",
+      );
+      const body = JSON.parse((posted![1] as RequestInit).body as string);
+      expect(body.profile.latency_basis).toBe(expected);
+      unmount();
+    }
+  });
+
   it("'즉시 재실행' 라벨 승계: 라벨 있는 run 행의 즉시 재실행 POST 페이로드에 label이 실린다 (run-identity Task 6)", async () => {
     const user = userEvent.setup();
     mockApi({ label: "이전 라벨" });
