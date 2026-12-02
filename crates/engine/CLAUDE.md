@@ -58,6 +58,7 @@
 
 ## 오픈루프 (`run_scenario_open_loop`, S-C)
 
+- **도착 태스크는 스케줄러 루프 머리에서 거둔다 — `JoinSet`은 join 전까지 끝난 태스크 칸을 쥔다** (open-loop-memory): `set.try_join_next()`를 `None`까지 부르는 묶음을 빼면 메모리가 누적 도착 수만큼 는다(릴리즈 반복당 약 4.1KB — 초당 2,000 · 120초에 902MB). 회귀 가드 `tests/open_loop_memory.rs`(세는 할당기, 반복당 바이트 < 60). 디버그 빌드는 tokio가 2,048바이트 넘는 future를 따로 상자에 넣어 반복당 약 184바이트만 남으므로, 실제 크기는 릴리즈로 `scripts/open-loop-mem.sh`를 돌려 잰다.
 - **closed-loop와 격리된 별도 함수** (S-C): `run_scenario`/`run_vu` 무변경(byte-identical 구조적 보장). `run_arrival`은 `run_vu` iteration-body의 의도된 복제(run-level think time 제외). `target_rps` 미지정 → `run_scenario`(기존) 호출 — open-loop 파일을 건드려도 closed-loop 회귀 0.
 - **슬롯 풀 = `Vec<Arc<VuClient>>` + 사전 적재 mpsc free-index 큐** (S-C): bare `Semaphore`는 permit에 인덱스가 없어 "슬롯=vu_id" 정체성을 못 만들어 기각. 큐가 permit *겸* 슬롯 식별자라 별도 세마포어 불필요. 각 `Arc<VuClient>`는 자체 cookie jar를 슬롯 수명 내내 유지(ADR-0018 일관).
 - **`dropped` run-total은 final flush 한 번에만 실림** (S-C): periodic flush는 `dropped=0`이라 워커 forwarder의 빈-배치 스킵 가드에 `&& flush.dropped == 0` 조건이 필수 — 이게 없으면 dropped만 실린 final flush가 "빈 배치"로 오인돼 유실된다. closed-loop `run_scenario`의 `MetricFlush{}` 리터럴 2곳(`runner.rs:169`, `:203`)에도 `dropped: 0` 명시 필요(additive, 컴파일러 강제).

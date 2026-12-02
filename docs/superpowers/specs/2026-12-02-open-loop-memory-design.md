@@ -2,6 +2,7 @@
 
 - 날짜: 2026-12-02
 - 유형: `correctness-bug`
+- 상태: 구현·리뷰·라이브 끝(2026-12-02, 코드 `17076d91`). 연기·남은 것은 roadmap §B112.
 - 범위: 엔진 `crates/engine/src/runner.rs`의 `run_scenario_open_loop` 한 함수 + 테스트 하나 + 측정 스크립트. 와이어·proto·DB·컨트롤러·UI 변화 없음.
 
 ## 사용자 스토리 (US)
