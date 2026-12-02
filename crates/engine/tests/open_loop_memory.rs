@@ -147,11 +147,11 @@ const WINDOW_SERVED: u64 = 20_000;
 /// 측정에는 계단 모양 흔들림이 있다: 초별 집계 창 하나가 278,528바이트(분포 둘 × 139,264)이고
 /// 0.5초마다 비워지므로, 두 시점에 살아 있는 창 수가 하나 다르면 278,528 ÷ 20,000 = 13.9바이트만큼
 /// 값이 움직인다. 상한 60은 그 계단 넷을 넘는 값이다.
-/// 고치기 전 실측(디버그 빌드, 맥)과 고친 뒤 실측은 plan Task 1에서 여기에 적는다.
+/// 실측(디버그 빌드, 맥, 5회): 고치기 전 반복당 184 · 184 · 179 · 186 · 183바이트,
+/// 고친 뒤 -10 · -13 · 0 · -4 · 0바이트.
 const GROWTH_LIMIT_BYTES_PER_ARRIVAL: isize = 60;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "고치기 전에는 실패한다 — plan 2026-12-02-open-loop-memory Task 1에서 뗀다"]
 async fn open_loop_memory_does_not_grow_with_arrivals() {
     let addr = spawn_responder().await;
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(32);

@@ -2202,6 +2202,13 @@ pub async fn run_scenario_open_loop(
         Some(s) => curve_time(s, 0),
     };
     loop {
+        // 끝난 도착 태스크를 그때그때 거둔다. `JoinSet`은 join할 때까지 끝난 태스크의 칸을 쥐고
+        // 있어, 여기서 거두지 않으면 메모리가 지금까지 시작한 도착 수만큼 는다.
+        while let Some(res) = set.try_join_next() {
+            if let Err(e) = res {
+                warn!(error = %e, "arrival join error");
+            }
+        }
         if cancel.is_cancelled() || exhausted.load(Ordering::Relaxed) || Instant::now() >= deadline
         {
             break;
