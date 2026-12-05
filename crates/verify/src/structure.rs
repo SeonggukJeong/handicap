@@ -114,7 +114,7 @@ pub fn loop_index_counts(records: &[&Record]) -> BTreeMap<u32, u64> {
     m
 }
 
-/// 시험 모양별 기대 순서(R7). Parallel은 쓰지 않는다.
+/// 시험 모양별 기대 순서(R7). Parallel은 R7을 두지 않으므로 빈 줄이다.
 pub fn expected_order(s: &Structure) -> Box<ExpectedFn> {
     let names: Vec<&'static str> = s.steps.iter().map(|d| d.name).collect();
     match s.shape {
@@ -140,7 +140,8 @@ pub fn expected_order(s: &Structure) -> Box<ExpectedFn> {
             }
             w
         }),
-        Shape::Parallel | Shape::Setup => Box::new(move |_, _, _| vec![("m", None)]),
+        Shape::Setup => Box::new(move |_, _, _| vec![("m", None)]),
+        Shape::Parallel => Box::new(|_, _, _| Vec::new()),
     }
 }
 

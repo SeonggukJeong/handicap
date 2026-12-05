@@ -142,6 +142,22 @@ impl Tolerances {
         }
     }
 
+    /// 구조 시험의 본문까지 위쪽 여유 A(µs). step이 빈 글자면 run 전체 줄.
+    pub fn step_a_us(&self, _case_id: &str, _step: &str, _stat: Stat) -> Option<u64> {
+        match self.table {
+            Table::Uniform(a) => Some(a),
+            Table::Full | Table::Short => None,
+        }
+    }
+
+    /// parallel 묶음 시간의 위쪽 여유(ms).
+    pub fn group_a_ms(&self, _case_id: &str, _stat: Stat) -> Option<u64> {
+        match self.table {
+            Table::Uniform(a) => Some(a.div_ceil(1000)),
+            Table::Full | Table::Short => None,
+        }
+    }
+
     pub fn b_ms(&self) -> u64 {
         self.b_ms
     }

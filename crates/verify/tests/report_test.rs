@@ -33,6 +33,8 @@ fn item(
         note: note.map(str::to_string),
         reference: Reference::TruthServer,
         measured_by: Source::Handicap,
+        section: None,
+        band: None,
     }
 }
 

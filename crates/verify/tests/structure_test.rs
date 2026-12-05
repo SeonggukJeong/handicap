@@ -421,3 +421,51 @@ fn setup_truth_m_before_s() {
     assert_eq!(t.m_before_s, 1);
     assert_eq!(t.wrong_k, 0);
 }
+
+#[test]
+fn expected_order_parallel_is_empty() {
+    let want = expected_order(&structure("parallel"));
+    assert!(want(1, 0, &[]).is_empty());
+}
+
+#[test]
+fn checks_sort_by_seq_not_vec_position() {
+    let t0 = Instant::now();
+    // 순번 순서로는 a(0–5ms) → b(6–26ms)라 겹침·순서 위반이 없다. Vec에는 b가 먼저 놓인다.
+    let l = log(vec![
+        rec(t0, 1, "b", 1, 0, None, 6, 20),
+        rec(t0, 0, "a", 1, 0, None, 0, 5),
+    ]);
+    assert_eq!(vu_overlaps(&refs(&l)), 0);
+    assert_eq!(
+        order_violations(&refs(&l), &*expected_order(&structure("steps"))),
+        0
+    );
+}
+
+#[test]
+fn tag_problem_missing_i() {
+    let t0 = Instant::now();
+    let mut r = iter_log(t0, 1, 0, &[("a", None), ("b", None), ("c", None)]);
+    r[1].tags.i = None;
+    assert!(tag_problem(&structure("steps"), &log(r)));
+}
+
+#[test]
+fn setup_truth_s_without_head_counts_m_before_s() {
+    let mut l = setup_log(&S, &[(1, "t1"), (2, "t2")]);
+    let s = l
+        .records
+        .iter_mut()
+        .find(|r| r.tags.step == "s" && r.tags.v == Some(1))
+        .unwrap();
+    s.t_head = None;
+    assert_eq!(setup_truth(&l).m_before_s, 1);
+}
+
+#[test]
+fn setup_truth_m_from_vu_without_s() {
+    let t = setup_truth(&setup_log(&S, &[(1, "t1"), (7, "t7")]));
+    assert_eq!(t.m_from_failed_vu, 1);
+    assert_eq!(t.wrong_k, 0);
+}

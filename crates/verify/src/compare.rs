@@ -2,9 +2,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::cases::{CaseSpec, LatencyMode, STEP_ID};
+use crate::cases::{
+    CaseSpec, LatencyMode, MARK_DONE, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, STEP_ID, Shape,
+    Structure,
+};
 use crate::record::{CaseLog, Ending, Record};
-use crate::stats::{TruthStats, truth_stats};
+use crate::stats::{TruthStats, nearest_rank, truth_stats};
+use crate::structure::{
+    TAG_PROBLEM_REASON, distinct_vus, expected_order, iter_gap_vus, loop_index_counts,
+    order_violations, parallel_groups, setup_truth, tag_problem, vu_overlaps,
+};
 use crate::tolerance::{Stat, Tolerances};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -52,6 +59,10 @@ pub struct Item {
     pub note: Option<String>,
     pub reference: Reference,
     pub measured_by: Source,
+    /// 보고서의 소제목. None = 소제목 없음(기존 시험).
+    pub section: Option<String>,
+    /// 띠로 판정하는 항목의 (아래 한계, 위 한계). Some이면 truth = 아래 한계.
+    pub band: Option<(f64, f64)>,
 }
 
 pub enum CaseOutcome {
@@ -89,6 +100,8 @@ fn judge(
         note,
         reference: Reference::TruthServer,
         measured_by: Source::Handicap,
+        section: None,
+        band: None,
     }
 }
 
@@ -137,9 +150,10 @@ fn sample_prefix(name: &str, multiple: bool) -> &'static str {
     }
 }
 
-fn subset<'a>(log: &'a CaseLog, name: &str) -> Vec<&'a Record> {
-    log.records
+fn subset_of<'a>(records: &[&'a Record], name: &str) -> Vec<&'a Record> {
+    records
         .iter()
+        .copied()
         .filter(|r| r.head_us().is_some())
         .filter(|r| match name {
             "passed" => r.status < 400,
@@ -147,6 +161,11 @@ fn subset<'a>(log: &'a CaseLog, name: &str) -> Vec<&'a Record> {
             _ => true,
         })
         .collect()
+}
+
+fn subset<'a>(log: &'a CaseLog, name: &str) -> Vec<&'a Record> {
+    let all: Vec<&Record> = log.records.iter().collect();
+    subset_of(&all, name)
 }
 
 const STATS: [Stat; 7] = [
@@ -158,6 +177,9 @@ const STATS: [Stat; 7] = [
     Stat::P99,
     Stat::Max,
 ];
+
+/// 구조 시험이 맞대는 본문까지 통계(spec R10).
+const STRUCTURE_STATS: [Stat; 5] = [Stat::Min, Stat::Mean, Stat::P50, Stat::P95, Stat::P99];
 
 fn stat_label(s: Stat) -> &'static str {
     match s {
@@ -216,11 +238,15 @@ struct BasisSide<'a> {
     measured: Option<&'a Value>,
     /// 통계가 없을 때의 불일치 행 설명.
     missing_note: &'static str,
-    a_us: fn(&Tolerances, &str, Stat) -> Option<u64>,
+    a_us: &'a dyn Fn(&Tolerances, Stat) -> Option<u64>,
 }
 
 const NO_BASIS_STEPS: &str = "리포트에 스텝별 두 기준 응답 시간(latency_basis.steps)이 없음";
 const NOT_BODY_BASIS: &str = "리포트의 응답 시간 기준이 본문까지가 아님";
+const NO_SUMMARY_STATS: &str = "리포트에 응답 시간 통계가 없음(정답 서버 칸은 p50)";
+const NO_STEP_BODY_STATS: &str = "리포트에 이 스텝의 본문까지 통계가 없음(정답 서버 칸은 p50)";
+const NO_SAMPLE: &str = "리포트의 응답 시간 표본 표시가 없거나 알 수 없음";
+const NO_UPPER_SETUP_NOTE: &str = "위쪽은 판정하지 않음(준비 스텝은 아래쪽만 본다)";
 
 /// t_last − t_read (마이크로초).
 fn last_us(r: &Record) -> Option<u64> {
@@ -228,18 +254,49 @@ fn last_us(r: &Record) -> Option<u64> {
         .map(|l| u64::try_from(l.duration_since(r.t_read).as_micros()).unwrap_or(u64::MAX))
 }
 
-/// 리포트의 `latency_basis.steps`에서 이 시나리오 스텝의 줄. 블록이 없으면 Err.
-fn basis_step(report: &Value) -> Result<Option<&Value>, String> {
+/// 리포트의 `latency_basis.steps` 배열. 블록이 없거나 기준이 본문까지가 아니면 Err.
+fn basis_steps(report: &Value) -> Result<&Vec<Value>, String> {
     let block = non_null(report, "latency_basis").ok_or(NO_BASIS_STEPS)?;
     if block.get("selected").and_then(Value::as_str) != Some("body") {
         return Err(NOT_BODY_BASIS.to_string());
     }
-    let steps = non_null(block, "steps")
+    Ok(non_null(block, "steps")
         .and_then(Value::as_array)
-        .ok_or(NO_BASIS_STEPS)?;
-    Ok(steps
+        .ok_or(NO_BASIS_STEPS)?)
+}
+
+/// `step_id`가 id인 줄.
+fn row_by_id<'a>(rows: Option<&'a Vec<Value>>, id: &str) -> Option<&'a Value> {
+    rows?
         .iter()
-        .find(|s| s.get("step_id").and_then(Value::as_str) == Some(STEP_ID)))
+        .find(|s| s.get("step_id").and_then(Value::as_str) == Some(id))
+}
+
+/// 리포트의 `latency_basis.steps`에서 스텝 id의 줄. 블록이 없으면 Err.
+fn basis_step_of<'a>(report: &'a Value, step_id: &str) -> Result<Option<&'a Value>, String> {
+    Ok(row_by_id(Some(basis_steps(report)?), step_id))
+}
+
+/// 리포트의 `latency_basis.steps`에서 이 시나리오 스텝의 줄. 블록이 없으면 Err.
+fn basis_step(report: &Value) -> Result<Option<&Value>, String> {
+    basis_step_of(report, STEP_ID)
+}
+
+/// 표본 이름. 빈 글자면 리포트의 `sample.selected`를 따른다.
+fn resolve_sample(name: &'static str, report: &Value) -> Result<&'static str, String> {
+    if !name.is_empty() {
+        return Ok(name);
+    }
+    match report
+        .get("sample")
+        .and_then(|s| s.get("selected"))
+        .and_then(Value::as_str)
+    {
+        Some("passed") => Ok("passed"),
+        Some("failed") => Ok("failed"),
+        Some("all") => Ok("all"),
+        _ => Err(NO_SAMPLE.to_string()),
+    }
 }
 
 /// 스텝 줄 한쪽의 표본 수. 스텝 줄이 없으면 NaN, 그쪽이 null(표본 없음)이면 0.
@@ -251,13 +308,14 @@ fn side_count(step: Option<&Value>, side: &str) -> f64 {
     }
 }
 
-/// 일곱 통계 행(또는 통계가 없다는 불일치 한 줄).
+/// stats의 통계 행(또는 통계가 없다는 불일치 한 줄).
 fn stat_items(
     spec: &CaseSpec,
     prefix: &str,
     side: &BasisSide,
     k: u64,
     tol: &Tolerances,
+    stats: &[Stat],
     out: &mut Vec<Item>,
 ) {
     let n = side.truth.len() as u64;
@@ -276,10 +334,12 @@ fn stat_items(
             note: Some(side.missing_note.to_string()),
             reference: Reference::TruthServer,
             measured_by: Source::Handicap,
+            section: None,
+            band: None,
         });
         return;
     };
-    for stat in STATS {
+    for &stat in stats {
         let t = stat_truth(&truth, stat) as f64;
         let m = measured.get(stat_key(stat)).map_or(f64::NAN, num);
         let lower = -(t * 0.001 + 1.0);
@@ -288,7 +348,7 @@ fn stat_items(
         let a = if skipped {
             None
         } else {
-            (side.a_us)(tol, spec.id, stat)
+            (side.a_us)(tol, stat)
         };
         let upper = a.map(|a| a as f64 + t * 0.001);
         let note = if skipped {
@@ -358,18 +418,7 @@ fn latency_items(
     let multiple = spec.samples.len() > 1;
     for &name in spec.samples {
         let report = reports.get(name).unwrap_or(&Value::Null);
-        let resolved = if name.is_empty() {
-            match report
-                .get("sample")
-                .and_then(|s| s.get("selected"))
-                .and_then(Value::as_str)
-            {
-                Some(s @ ("passed" | "failed" | "all")) => s,
-                _ => return Err("리포트의 응답 시간 표본 표시가 없거나 알 수 없음".to_string()),
-            }
-        } else {
-            name
-        };
+        let resolved = resolve_sample(name, report)?;
         let step = basis_step(report)?;
         let prefix = sample_prefix(name, multiple);
         let records = subset(log, resolved);
@@ -405,15 +454,15 @@ fn latency_items(
             name: "본문까지",
             truth: records.iter().filter_map(|r| last_us(r)).collect(),
             measured: summary,
-            missing_note: "리포트에 응답 시간 통계가 없음(정답 서버 칸은 p50)",
-            a_us: Tolerances::body_a_us,
+            missing_note: NO_SUMMARY_STATS,
+            a_us: &|t, st| t.body_a_us(spec.id, st),
         };
         let header = BasisSide {
             name: "헤더까지",
             truth: records.iter().filter_map(|r| r.head_us()).collect(),
             measured: step_side("header"),
             missing_note: "리포트에 스텝별 헤더까지 통계가 없음(정답 서버 칸은 p50)",
-            a_us: Tolerances::a_us,
+            a_us: &|t, st| t.a_us(spec.id, st),
         };
         for (side, key) in [(&body, "body"), (&header, "header")] {
             out.push(count_item(
@@ -422,8 +471,8 @@ fn latency_items(
                 side_count(step, key),
             ));
         }
-        stat_items(spec, prefix, &body, k, tol, out);
-        stat_items(spec, prefix, &header, k, tol, out);
+        stat_items(spec, prefix, &body, k, tol, &STATS, out);
+        stat_items(spec, prefix, &header, k, tol, &STATS, out);
         out.push(same_as_summary_item(prefix, step_side("body"), summary));
     }
     Ok(())
@@ -470,6 +519,149 @@ fn download_items(log: &CaseLog, report: &Value, tol: &Tolerances) -> (Item, Vec
     (count, out)
 }
 
+/// 비교할 수 없는 기록이면 그 사유.
+fn log_failure(log: &CaseLog) -> Option<String> {
+    if log.overflowed {
+        return Some("정답 서버 기록 상한 초과".to_string());
+    }
+    if log.records.is_empty() {
+        return Some(UNREACHABLE_REASON.to_string());
+    }
+    if log
+        .records
+        .iter()
+        .any(|r| r.ending == Ending::OutOfProtocol)
+    {
+        return Some("정답 서버가 다루지 않는 요청을 받음".to_string());
+    }
+    None
+}
+
+/// 응답을 끝낸 상태 코드별 수. 응답 전에 끊긴 요청은 0.
+fn truth_codes(records: &[&Record]) -> BTreeMap<u16, u64> {
+    let mut m: BTreeMap<u16, u64> = BTreeMap::new();
+    for r in records {
+        match r.ending {
+            Ending::Responded => *m.entry(r.status).or_default() += 1,
+            Ending::ClosedBeforeResponse => *m.entry(0).or_default() += 1,
+            Ending::ClosedDuringBody | Ending::OutOfProtocol => {}
+        }
+    }
+    m
+}
+
+/// 400 이상으로 응답한 수 + 응답 전에 끊긴 수.
+fn error_count(records: &[&Record]) -> u64 {
+    records
+        .iter()
+        .filter(|r| match r.ending {
+            Ending::Responded => r.status >= 400,
+            Ending::ClosedBeforeResponse => true,
+            Ending::ClosedDuringBody | Ending::OutOfProtocol => false,
+        })
+        .count() as u64
+}
+
+/// 상태 코드별 행. 코드 = 정답과 리포트에 나온 코드의 합집합(0은 맨 뒤), 이어서 숫자가 아닌 리포트 키.
+/// 리포트 맵이 없으면 값은 NaN, 맵에 코드가 없으면 0.
+fn status_items(
+    prefix: &str,
+    truth: &BTreeMap<u16, u64>,
+    dist: Option<&serde_json::Map<String, Value>>,
+    out: &mut Vec<Item>,
+) {
+    let mut codes: BTreeSet<u16> = truth.keys().copied().collect();
+    let mut odd_keys: Vec<&String> = Vec::new();
+    if let Some(d) = dist {
+        for k in d.keys() {
+            match k.parse::<u16>() {
+                Ok(c) => {
+                    codes.insert(c);
+                }
+                Err(_) => odd_keys.push(k),
+            }
+        }
+    }
+    let mut codes: Vec<u16> = codes.into_iter().collect();
+    codes.sort_by_key(|&c| if c == 0 { u32::MAX } else { u32::from(c) });
+    for code in codes {
+        let measured = dist.map_or(f64::NAN, |d| d.get(&code.to_string()).map_or(0.0, num));
+        let t = truth.get(&code).copied().unwrap_or(0);
+        out.push(count_item(
+            &format!("{prefix}{}", status_label(code)),
+            t,
+            measured,
+        ));
+    }
+    for key in odd_keys {
+        let measured = dist.and_then(|d| d.get(key)).map_or(f64::NAN, num);
+        out.push(count_item(&format!("{prefix}상태 코드 {key}"), 0, measured));
+    }
+}
+
+/// 기준값이 리포트의 요청 수인 항등식 행.
+fn identity_item(label: &str, summary_count: f64, measured: f64) -> Item {
+    sourced(
+        judge(
+            label.to_string(),
+            Unit::Count,
+            summary_count,
+            measured,
+            Some(0.0),
+            Some(0.0),
+            None,
+        ),
+        Reference::HandicapTotal,
+        Source::Handicap,
+    )
+}
+
+/// run 전체 건수 묶음: 요청 수, 상태 코드별, 오류 수, 본문 도중 끊김, 상태 코드 합계, 초별 합계.
+fn run_count_items(records: &[&Record], report: &Value, out: &mut Vec<Item>) {
+    let summary = report.get("summary").unwrap_or(&Value::Null);
+    let summary_count = summary.get("count").map_or(f64::NAN, num);
+    out.push(count_item("요청 수", records.len() as u64, summary_count));
+
+    let dist = report.get("status_distribution").and_then(Value::as_object);
+    status_items("", &truth_codes(records), dist, out);
+
+    out.push(count_item(
+        "오류 수",
+        error_count(records),
+        summary.get("errors").map_or(f64::NAN, num),
+    ));
+
+    let mid_body = records
+        .iter()
+        .filter(|r| r.ending == Ending::ClosedDuringBody)
+        .count() as u64;
+    out.push(sourced(
+        count_item("본문 도중 끊김", 0, mid_body as f64),
+        Reference::Expected,
+        Source::TruthServer,
+    ));
+
+    let dist_sum = dist.map_or(f64::NAN, |d| d.values().map(num).sum::<f64>());
+    out.push(identity_item(
+        "상태 코드 합계 = 요청 수",
+        summary_count,
+        dist_sum,
+    ));
+    let windows_sum = report
+        .get("windows")
+        .and_then(Value::as_array)
+        .map_or(f64::NAN, |w| {
+            w.iter()
+                .map(|x| x.get("count").map_or(f64::NAN, num))
+                .sum::<f64>()
+        });
+    out.push(identity_item(
+        "초별 합계 = 요청 수",
+        summary_count,
+        windows_sum,
+    ));
+}
+
 pub const UNREACHABLE_REASON: &str = "부하기가 정답 서버에 닿지 않음";
 
 /// 항목 순서: 건수(요청 수, 상태 코드별, 오류 수, 본문 도중 끊김, 상태 코드 합계, 초별 합계,
@@ -483,18 +675,8 @@ pub fn compare_case(
     reports: &BTreeMap<String, Value>,
     tol: &Tolerances,
 ) -> CaseOutcome {
-    if log.overflowed {
-        return CaseOutcome::ExecFailed("정답 서버 기록 상한 초과".to_string());
-    }
-    if log.records.is_empty() {
-        return CaseOutcome::ExecFailed(UNREACHABLE_REASON.to_string());
-    }
-    if log
-        .records
-        .iter()
-        .any(|r| r.ending == Ending::OutOfProtocol)
-    {
-        return CaseOutcome::ExecFailed("정답 서버가 다루지 않는 요청을 받음".to_string());
+    if let Some(m) = log_failure(log) {
+        return CaseOutcome::ExecFailed(m);
     }
 
     let rate_span = spec.check_rate.then(|| {
@@ -517,94 +699,8 @@ pub fn compare_case(
     let mut out = Vec::new();
 
     let total = log.records.len() as u64;
-    let summary_count = summary.get("count").map_or(f64::NAN, num);
-    out.push(count_item("요청 수", total, summary_count));
-
-    let mut truth_codes: BTreeMap<u16, u64> = BTreeMap::new();
-    for r in &log.records {
-        match r.ending {
-            Ending::Responded => *truth_codes.entry(r.status).or_default() += 1,
-            Ending::ClosedBeforeResponse => *truth_codes.entry(0).or_default() += 1,
-            Ending::ClosedDuringBody | Ending::OutOfProtocol => {}
-        }
-    }
-    let dist = report.get("status_distribution").and_then(Value::as_object);
-    let mut codes: BTreeSet<u16> = truth_codes.keys().copied().collect();
-    let mut odd_keys: Vec<&String> = Vec::new();
-    if let Some(d) = dist {
-        for k in d.keys() {
-            match k.parse::<u16>() {
-                Ok(c) => {
-                    codes.insert(c);
-                }
-                Err(_) => odd_keys.push(k),
-            }
-        }
-    }
-    let mut codes: Vec<u16> = codes.into_iter().collect();
-    codes.sort_by_key(|&c| if c == 0 { u32::MAX } else { u32::from(c) });
-    for code in codes {
-        let measured = dist.map_or(f64::NAN, |d| d.get(&code.to_string()).map_or(0.0, num));
-        let truth = truth_codes.get(&code).copied().unwrap_or(0);
-        out.push(count_item(&status_label(code), truth, measured));
-    }
-    for key in odd_keys {
-        let measured = dist.and_then(|d| d.get(key)).map_or(f64::NAN, num);
-        out.push(count_item(&format!("상태 코드 {key}"), 0, measured));
-    }
-
-    let truth_errors = log
-        .records
-        .iter()
-        .filter(|r| match r.ending {
-            Ending::Responded => r.status >= 400,
-            Ending::ClosedBeforeResponse => true,
-            Ending::ClosedDuringBody | Ending::OutOfProtocol => false,
-        })
-        .count() as u64;
-    out.push(count_item(
-        "오류 수",
-        truth_errors,
-        summary.get("errors").map_or(f64::NAN, num),
-    ));
-
-    let mid_body = log
-        .records
-        .iter()
-        .filter(|r| r.ending == Ending::ClosedDuringBody)
-        .count() as u64;
-    out.push(sourced(
-        count_item("본문 도중 끊김", 0, mid_body as f64),
-        Reference::Expected,
-        Source::TruthServer,
-    ));
-
-    let dist_sum = dist.map_or(f64::NAN, |d| d.values().map(num).sum::<f64>());
-    let identity = |label: &str, measured: f64| {
-        sourced(
-            judge(
-                label.to_string(),
-                Unit::Count,
-                summary_count,
-                measured,
-                Some(0.0),
-                Some(0.0),
-                None,
-            ),
-            Reference::HandicapTotal,
-            Source::Handicap,
-        )
-    };
-    out.push(identity("상태 코드 합계 = 요청 수", dist_sum));
-    let windows_sum = report
-        .get("windows")
-        .and_then(Value::as_array)
-        .map_or(f64::NAN, |w| {
-            w.iter()
-                .map(|x| x.get("count").map_or(f64::NAN, num))
-                .sum::<f64>()
-        });
-    out.push(identity("초별 합계 = 요청 수", windows_sum));
+    let all: Vec<&Record> = log.records.iter().collect();
+    run_count_items(&all, report, &mut out);
 
     if spec.check_dropped {
         out.push(sourced(
@@ -646,4 +742,568 @@ pub fn compare_case(
     }
 
     CaseOutcome::Compared(out)
+}
+
+/// 줄의 칸 값. 줄이 없거나 칸이 없으면 NaN.
+fn field(row: Option<&Value>, key: &str) -> f64 {
+    row.map_or(f64::NAN, |r| r.get(key).map_or(f64::NAN, num))
+}
+
+/// 리포트 최상위 배열 key에서 노드 id의 줄.
+fn node_block<'a>(report: &'a Value, key: &str, node: Option<&str>) -> Option<&'a Value> {
+    row_by_id(report.get(key).and_then(Value::as_array), node?)
+}
+
+fn records_of<'a>(records: &[&'a Record], step: &str) -> Vec<&'a Record> {
+    records
+        .iter()
+        .copied()
+        .filter(|r| r.tags.step == step)
+        .collect()
+}
+
+fn first_conn(records: &[&Record]) -> u64 {
+    records.iter().filter(|r| r.first_on_conn).count() as u64
+}
+
+fn with_section(section: &str, items: Vec<Item>, out: &mut Vec<Item>) {
+    out.extend(items.into_iter().map(|mut i| {
+        i.section = Some(section.to_string());
+        i
+    }));
+}
+
+/// 기대값 0, 값은 정답 서버 기록에서 센 수.
+fn truth_server_zero(label: &str, measured: u64) -> Item {
+    sourced(
+        count_item(label, 0, measured as f64),
+        Reference::Expected,
+        Source::TruthServer,
+    )
+}
+
+/// 기대값 0, 값은 리포트의 수.
+fn handicap_zero(label: &str, measured: f64) -> Item {
+    sourced(
+        count_item(label, 0, measured),
+        Reference::Expected,
+        Source::Handicap,
+    )
+}
+
+/// 기대값(없으면 NaN), 값은 정답 서버 기록에서 센 수.
+fn expected_vs_truth_server(label: &str, expected: Option<u64>, measured: u64) -> Item {
+    sourced(
+        judge(
+            label.to_string(),
+            Unit::Count,
+            expected.map_or(f64::NAN, |e| e as f64),
+            measured as f64,
+            Some(0.0),
+            Some(0.0),
+            None,
+        ),
+        Reference::Expected,
+        Source::TruthServer,
+    )
+}
+
+/// 아래 한계 ≤ 값 ≤ 위 한계면 「일치」(spec R14). 값이 NaN이거나 lo > hi면 「불일치」.
+fn band_item(label: &str, lo: u64, hi: u64, measured: f64) -> Item {
+    let (lo, hi) = (lo as f64, hi as f64);
+    let ok = measured >= lo && measured <= hi;
+    Item {
+        label: label.to_string(),
+        unit: Unit::Count,
+        truth: lo,
+        measured,
+        lower: Some(0.0),
+        upper: Some(hi - lo),
+        verdict: if ok {
+            Verdict::Match
+        } else {
+            Verdict::Mismatch
+        },
+        note: None,
+        reference: Reference::TruthServer,
+        measured_by: Source::Handicap,
+        section: None,
+        band: Some((lo, hi)),
+    }
+}
+
+/// spec.structure가 있으면 compare_structured, 없으면 compare_case.
+pub fn compare_any(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    tol: &Tolerances,
+) -> CaseOutcome {
+    if spec.structure.is_some() {
+        compare_structured(spec, log, reports, tol)
+    } else {
+        compare_case(spec, log, reports, tol)
+    }
+}
+
+/// 구조 시험(spec.structure가 Some)의 비교. structure가 없으면 compare_case.
+///
+/// 소제목 순서: `run 전체`(본 스텝 기록의 건수 묶음, 스텝 합계, 리포트에만 있는 스텝, 본문까지 통계),
+/// `스텝 <이름>`(본 스텝 정의 순서로 요청 수, 상태 코드별, 오류 수, 본문까지 통계), `구조`(모양별).
+/// 실행 실패 순서: 기록 상한 초과·기록 0건·다루지 않는 요청 → 꼬리표 문제 → 응답 시간 기준 블록 →
+/// 응답 시간 표본 표시.
+pub fn compare_structured(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    tol: &Tolerances,
+) -> CaseOutcome {
+    let Some(s) = &spec.structure else {
+        return compare_case(spec, log, reports, tol);
+    };
+    if let Some(m) = log_failure(log) {
+        return CaseOutcome::ExecFailed(m);
+    }
+    if tag_problem(s, log) {
+        return CaseOutcome::ExecFailed(TAG_PROBLEM_REASON.to_string());
+    }
+    let name = spec.samples.first().copied().unwrap_or("");
+    let report = spec
+        .samples
+        .first()
+        .and_then(|n| reports.get(*n))
+        .unwrap_or(&Value::Null);
+    let basis_rows = match basis_steps(report) {
+        Ok(b) => b,
+        Err(m) => return CaseOutcome::ExecFailed(m),
+    };
+    let sample = match resolve_sample(name, report) {
+        Ok(x) => x,
+        Err(m) => return CaseOutcome::ExecFailed(m),
+    };
+
+    let setup_names: Vec<&str> = s.steps.iter().filter(|d| d.setup).map(|d| d.name).collect();
+    let main: Vec<&Record> = log
+        .records
+        .iter()
+        .filter(|r| !setup_names.contains(&r.tags.step.as_str()))
+        .collect();
+    let steps = report.get("steps").and_then(Value::as_array);
+    let summary = report.get("summary").unwrap_or(&Value::Null);
+    let mut out = Vec::new();
+
+    let mut part = Vec::new();
+    run_count_items(&main, report, &mut part);
+    let step_sum = steps.map_or(f64::NAN, |a| {
+        a.iter()
+            .map(|x| x.get("count").map_or(f64::NAN, num))
+            .sum::<f64>()
+    });
+    part.push(identity_item(
+        "스텝 합계 = 요청 수",
+        summary.get("count").map_or(f64::NAN, num),
+        step_sum,
+    ));
+    let unknown = steps.map_or(f64::NAN, |a| {
+        a.iter()
+            .filter(|x| {
+                let id = x.get("step_id").and_then(Value::as_str);
+                !s.steps.iter().any(|d| Some(d.id) == id)
+            })
+            .count() as f64
+    });
+    part.push(handicap_zero("리포트에만 있는 스텝 수", unknown));
+    let sub = subset_of(&main, sample);
+    let body = BasisSide {
+        name: "본문까지",
+        truth: sub.iter().filter_map(|r| last_us(r)).collect(),
+        measured: non_null(summary, "stats").filter(|x| x.is_object()),
+        missing_note: NO_SUMMARY_STATS,
+        a_us: &|t, st| t.step_a_us(spec.id, "", st),
+    };
+    stat_items(
+        spec,
+        "",
+        &body,
+        first_conn(&sub),
+        tol,
+        &STRUCTURE_STATS,
+        &mut part,
+    );
+    with_section("run 전체", part, &mut out);
+
+    for d in s.steps.iter().filter(|d| !d.setup) {
+        let recs = records_of(&main, d.name);
+        let row = row_by_id(steps, d.id);
+        let mut part = Vec::new();
+        part.push(count_item(
+            "요청 수",
+            recs.len() as u64,
+            field(row, "count"),
+        ));
+        let dist = row
+            .and_then(|r| r.get("status_counts"))
+            .and_then(Value::as_object);
+        status_items("", &truth_codes(&recs), dist, &mut part);
+        part.push(count_item(
+            "오류 수",
+            error_count(&recs),
+            field(row, "error_count"),
+        ));
+        let sub = subset_of(&recs, sample);
+        let side = BasisSide {
+            name: "본문까지",
+            truth: sub.iter().filter_map(|r| last_us(r)).collect(),
+            measured: row_by_id(Some(basis_rows), d.id)
+                .and_then(|b| non_null(b, "body"))
+                .filter(|b| b.is_object()),
+            missing_note: NO_STEP_BODY_STATS,
+            a_us: &|t, st| t.step_a_us(spec.id, d.name, st),
+        };
+        stat_items(
+            spec,
+            "",
+            &side,
+            first_conn(&sub),
+            tol,
+            &STRUCTURE_STATS,
+            &mut part,
+        );
+        with_section(&format!("스텝 {}", d.name), part, &mut out);
+    }
+
+    let mut part = Vec::new();
+    structure_items(spec, s, log, &main, report, tol, &mut part);
+    with_section("구조", part, &mut out);
+    CaseOutcome::Compared(out)
+}
+
+/// 소제목 `구조`의 행. 모양마다 다르다.
+fn structure_items(
+    spec: &CaseSpec,
+    s: &Structure,
+    log: &CaseLog,
+    main: &[&Record],
+    report: &Value,
+    tol: &Tolerances,
+    out: &mut Vec<Item>,
+) {
+    if s.shape != Shape::Parallel {
+        out.push(truth_server_zero("VU 번호 겹침", vu_overlaps(main)));
+        out.push(truth_server_zero(
+            "스텝 순서가 어긋난 반복",
+            order_violations(main, &*expected_order(s)),
+        ));
+    }
+    out.push(truth_server_zero("반복 번호가 빠진 VU", iter_gap_vus(main)));
+    let steps = report.get("steps").and_then(Value::as_array);
+    match s.shape {
+        Shape::Steps => {}
+        Shape::Loop { repeat } => loop_items(s, main, steps, Some(repeat), out),
+        Shape::LoopWhile { .. } => {
+            loop_items(s, main, steps, None, out);
+            while_items(s, main, report, out);
+        }
+        Shape::Branch => branch_items(s, main, report, out),
+        Shape::Parallel => parallel_items(spec, s, log, report, tol, out),
+        Shape::Setup => setup_items(spec, s, log, report, out),
+    }
+}
+
+/// 반복 본문 스텝의 회차별 요청 수(spec R11). 스텝 줄이 없으면 값은 NaN,
+/// `loop_breakdown`이 없거나 비면 회차 줄 값은 0.
+fn loop_items(
+    s: &Structure,
+    main: &[&Record],
+    steps: Option<&Vec<Value>>,
+    repeat: Option<u32>,
+    out: &mut Vec<Item>,
+) {
+    let Some(body) = s.steps.iter().find(|d| d.in_loop) else {
+        return;
+    };
+    let truth: BTreeMap<u64, u64> = loop_index_counts(&records_of(main, body.name))
+        .into_iter()
+        .map(|(k, c)| (u64::from(k), c))
+        .collect();
+    let rows: Option<Vec<&Value>> = row_by_id(steps, body.id).map(|r| {
+        r.get("loop_breakdown")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default()
+    });
+    let index = |x: &Value| x.get("loop_index").and_then(Value::as_u64);
+    let mut ks: BTreeSet<u64> = truth.keys().copied().collect();
+    if let Some(rows) = &rows {
+        ks.extend(rows.iter().filter_map(|x| index(x)));
+    }
+    for k in ks {
+        let measured = rows.as_ref().map_or(f64::NAN, |rows| {
+            rows.iter()
+                .find(|x| index(x) == Some(k))
+                .map_or(0.0, |x| x.get("count").map_or(f64::NAN, num))
+        });
+        out.push(count_item(
+            &format!("회차 {} 요청 수", k.saturating_add(1)),
+            truth.get(&k).copied().unwrap_or(0),
+            measured,
+        ));
+    }
+    let overflow = rows.as_ref().map_or(f64::NAN, |rows| {
+        rows.iter().filter(|x| index(x).is_none()).count() as f64
+    });
+    out.push(handicap_zero("상한을 넘은 회차 줄", overflow));
+    if let Some(repeat) = repeat {
+        let n = rows.as_ref().map_or(f64::NAN, |r| r.len() as f64);
+        out.push(sourced(
+            count_item("회차 줄 수", u64::from(repeat), n),
+            Reference::Expected,
+            Source::Handicap,
+        ));
+    }
+}
+
+/// 조건 반복의 회차별 종료 수와 진입·회차 띠(spec R12).
+fn while_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<Item>) {
+    let Some(body) = s.steps.iter().find(|d| d.in_loop) else {
+        return;
+    };
+    let w = records_of(main, body.name);
+    let total = w.len() as u64;
+    let first = w.iter().filter(|r| r.tags.l == Some(0)).count() as u64;
+    let vus = distinct_vus(&w);
+    let mut done: BTreeMap<u64, u64> = BTreeMap::new();
+    for r in &w {
+        if r.mark == MARK_DONE && r.ending == Ending::Responded {
+            if let Some(l) = r.tags.l {
+                *done.entry(u64::from(l) + 1).or_default() += 1;
+            }
+        }
+    }
+    let exits = node_block(report, "loop_exits", s.node_id);
+    let buckets = exits
+        .and_then(|b| b.get("buckets"))
+        .and_then(Value::as_array);
+    let pass = |x: &Value| x.get("pass").and_then(Value::as_u64);
+    let mut ks: BTreeSet<u64> = BTreeSet::from([1, 2, 3]);
+    ks.extend(done.keys().copied());
+    if let Some(b) = buckets {
+        ks.extend(b.iter().filter_map(pass));
+    }
+    for k in ks {
+        let measured = buckets.map_or(f64::NAN, |b| {
+            b.iter()
+                .find(|x| pass(x) == Some(k))
+                .map_or(0.0, |x| x.get("completed").map_or(f64::NAN, num))
+        });
+        out.push(count_item(
+            &format!("{k}회차에서 끝난 반복 수"),
+            done.get(&k).copied().unwrap_or(0),
+            measured,
+        ));
+    }
+    let overflow = buckets.map_or(f64::NAN, |b| {
+        b.iter().filter(|x| pass(x).is_none()).count() as f64
+    });
+    out.push(handicap_zero("회차 칸을 넘은 종료 줄", overflow));
+    out.push(band_item(
+        "시작한 회차 수",
+        total,
+        total + vus,
+        field(exits, "passes"),
+    ));
+    out.push(band_item(
+        "반복 진입 수",
+        first,
+        first + vus,
+        field(exits, "entered"),
+    ));
+    out.push(handicap_zero(
+        "최대 횟수에 닿은 반복 수",
+        field(exits, "exhausted"),
+    ));
+    out.push(band_item(
+        "마치지 못한 반복 수",
+        0,
+        vus,
+        field(exits, "truncated"),
+    ));
+}
+
+/// (리포트 분기 이름, kind, 분기 스텝, d의 응답 종류 표시).
+const BRANCHES: [(&str, &str, &str, u8); 3] = [
+    ("then", "a", "ta", MARK_KIND_A),
+    ("elif_0", "b", "tb", MARK_KIND_B),
+    ("else", "c", "tc", MARK_KIND_C),
+];
+
+/// 분기 결정 수(spec R13). 결정 블록이 없으면 값은 NaN, 블록 안에 그 분기 줄이 없으면 0.
+fn branch_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<Item>) {
+    let branches = node_block(report, "if_breakdown", s.node_id)
+        .and_then(|b| b.get("branches"))
+        .and_then(Value::as_array);
+    fn name_of(x: &Value) -> Option<&str> {
+        x.get("branch").and_then(Value::as_str)
+    }
+    let count_of = |name: &str| {
+        branches.map_or(f64::NAN, |a| {
+            a.iter()
+                .find(|x| name_of(x) == Some(name))
+                .map_or(0.0, |x| x.get("count").map_or(f64::NAN, num))
+        })
+    };
+    for (branch, kind, step, mark) in BRANCHES {
+        let lo = records_of(main, step).len() as u64;
+        let hi = main
+            .iter()
+            .filter(|r| r.tags.step == "d" && r.mark == mark && r.ending == Ending::Responded)
+            .count() as u64;
+        out.push(band_item(
+            &format!("분기 결정 수 {branch} (kind = {kind})"),
+            lo,
+            hi,
+            count_of(branch),
+        ));
+    }
+    out.push(handicap_zero("분기 결정 수 none", count_of("none")));
+    let unknown = branches.map_or(f64::NAN, |a| {
+        a.iter()
+            .filter(|x| {
+                !name_of(x).is_some_and(|n| matches!(n, "then" | "elif_0" | "else" | "none"))
+            })
+            .map(|x| x.get("count").map_or(f64::NAN, num))
+            .sum::<f64>()
+    });
+    out.push(handicap_zero("모르는 분기 이름의 결정 수", unknown));
+}
+
+/// 동시 분기 묶음(spec R15).
+fn parallel_items(
+    spec: &CaseSpec,
+    s: &Structure,
+    log: &CaseLog,
+    report: &Value,
+    tol: &Tolerances,
+    out: &mut Vec<Item>,
+) {
+    let g = parallel_groups(log);
+    let lat = node_block(report, "group_latency", s.node_id);
+    out.push(count_item(
+        "동시 분기 묶음 수",
+        g.complete,
+        field(lat, "count"),
+    ));
+    out.push(truth_server_zero(
+        "p1·p2가 겹치지 않은 묶음",
+        g.not_concurrent,
+    ));
+    out.push(truth_server_zero(
+        "p3이 p2보다 먼저 나간 묶음",
+        g.p3_before_p2,
+    ));
+    out.push(truth_server_zero(
+        "z가 묶음보다 먼저 나간 반복",
+        g.z_before_group,
+    ));
+    let mut d = g.durations_us;
+    if d.is_empty() {
+        return;
+    }
+    d.sort_unstable();
+    for (stat, label, key, q) in [
+        (Stat::P50, "묶음 시간 p50", "p50_ms", 500),
+        (Stat::P95, "묶음 시간 p95", "p95_ms", 950),
+    ] {
+        let t = nearest_rank(&d, q) as f64 / 1000.0;
+        let upper = tol.group_a_ms(spec.id, stat).map(|a| a as f64);
+        out.push(judge(
+            label.to_string(),
+            Unit::Millis,
+            t,
+            field(lat, key),
+            Some(-(t * 0.001 + 1.0)),
+            upper,
+            upper.is_none().then(|| NO_TABLE_NOTE.to_string()),
+        ));
+    }
+}
+
+/// 준비 스텝(spec R16). `setup` 블록이나 그 스텝 줄이 없으면 그 값은 NaN.
+fn setup_items(spec: &CaseSpec, s: &Structure, log: &CaseLog, report: &Value, out: &mut Vec<Item>) {
+    let Some(sd) = s.steps.iter().find(|d| d.setup) else {
+        return;
+    };
+    let t = setup_truth(log);
+    let all: Vec<&Record> = log.records.iter().collect();
+    let s_recs = records_of(&all, sd.name);
+    let block = non_null(report, "setup");
+    let row = row_by_id(
+        block.and_then(|b| b.get("steps")).and_then(Value::as_array),
+        sd.id,
+    );
+    out.push(count_item("준비 요청 수", t.s_total, field(row, "count")));
+    out.push(count_item("준비 오류 수", t.s_failed, field(row, "errors")));
+    let dist = row
+        .and_then(|r| r.get("status_counts"))
+        .and_then(Value::as_object);
+    status_items("준비 ", &truth_codes(&s_recs), dist, out);
+    let kinds = row
+        .and_then(|r| r.get("failure_kinds"))
+        .and_then(Value::as_object);
+    out.push(count_item(
+        "준비 실패 종류 http_status",
+        t.s_failed,
+        kinds.map_or(f64::NAN, |k| k.get("http_status").map_or(0.0, num)),
+    ));
+    out.push(count_item("준비 성공 VU", t.s_ok, field(block, "ok")));
+    out.push(count_item(
+        "준비 실패 VU",
+        t.s_failed,
+        field(block, "failed"),
+    ));
+    out.push(handicap_zero("준비 중단 VU", field(block, "interrupted")));
+    let vus = spec.profile.get("vus").and_then(Value::as_u64);
+    out.push(expected_vs_truth_server(
+        "준비 요청을 보낸 VU 수",
+        vus,
+        t.s_vus,
+    ));
+    let mixed = report
+        .get("steps")
+        .and_then(Value::as_array)
+        .map_or(f64::NAN, |a| {
+            a.iter()
+                .filter(|x| {
+                    let id = x.get("step_id").and_then(Value::as_str);
+                    s.steps.iter().any(|d| d.setup && Some(d.id) == id)
+                })
+                .count() as f64
+        });
+    out.push(handicap_zero("본 스텝 줄에 섞인 준비 스텝", mixed));
+    out.push(truth_server_zero(
+        "준비에 실패한 VU가 보낸 본 요청",
+        t.m_from_failed_vu,
+    ));
+    out.push(expected_vs_truth_server(
+        "본 요청을 보낸 VU 수",
+        vus.map(|v| v - v.div_ceil(5)),
+        t.m_vus,
+    ));
+    out.push(truth_server_zero("넘겨받은 값이 다른 요청", t.wrong_k));
+    out.push(truth_server_zero(
+        "준비보다 먼저 나간 본 요청의 VU",
+        t.m_before_s,
+    ));
+    if let Some(ts) = truth_stats(s_recs.iter().filter_map(|r| last_us(r)).collect()) {
+        let tv = ts.p50_us as f64 / 1000.0;
+        out.push(judge(
+            "준비 응답 시간 p50".to_string(),
+            Unit::Millis,
+            tv,
+            field(row, "p50_ms"),
+            Some(-(tv * 0.001 + 1.0)),
+            None,
+            Some(NO_UPPER_SETUP_NOTE.to_string()),
+        ));
+    }
 }
