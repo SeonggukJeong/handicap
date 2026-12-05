@@ -1767,3 +1767,11 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
   - **tokio 1.54는 받은 소켓을 처음부터 쓰기 가능으로 둔다 — 요청을 읽지 않고 답하는 테스트 가짜 서버는 응답이 요청보다 먼저 도착해 깨진다**: 커밋 게이트에서 `trace_scenario::timed_out_on_body_read_timeout`이 `error sending request`(11ms)로 실패했다. 혼자 40번은 다 통과, 테스트 바이너리를 48개씩 동시에 2,000번 돌리면 tokio 1.52.3은 실패 0(두 번 = 4,000번 중 0), 1.54.1은 1,315·1,377·1,316번 실패. 가짜 서버가 `accept` 뒤 요청을 `read`하고 답하게 고치자 1.54.1에서 2,000번 중 실패 0. 「hyper가 요청보다 먼저 온 응답을 연결 오류로 본다」는 것은 이 결과에서 미룬 설명이고 hyper 안을 직접 확인하지는 않았다. `accept` 뒤 `read` 없이 `write_all`하는 가짜 서버는 이것 하나였다(`grep -rn -A8 "accept()" crates --include='*.rs'`). 첫 커밋 `ff845a42`의 게이트는 통과했지만 같은 경합을 운으로 지났을 수 있다(확인 안 함).
 - **측정 검증**: `just verify-measurement` 238 / 238 일치, 실행 실패 0건 — 첫 커밋의 락·최종 락 각각(올리기 전 master도 238 / 238 — error-kind-detail 기록).
 - **확인 안 한 것**: 데스크톱 앱은 락 파일만 올렸고 빌드·실행해 보지 않았다(데스크톱 테스트는 커밋 게이트 밖). Windows 빌드는 CI가 본다.
+
+## release-v0.19.0 — v0.19.0 릴리즈 (2026-12-05, 사용자 승인)
+
+- **무엇**: 릴리즈 커밋 `8fa2c17f`(버전 0.19.0 · 노트 `docs/release-notes/v0.19.0.md` · `crates/verify` `MIN_VERSION` 0.17.0 → 0.19.0과 그 테스트·문서) → master push → 그 커밋의 master CI 녹색 → 태그 `v0.19.0` push → `release.yml` 8잡 모두 성공. 에셋 9개(Windows 설치판 `setup.exe`·`msi`·포터블 exe, macOS dmg, Ubuntu `.deb`·`.AppImage`, 터미널 모니터 2종, `handicap-verify` Windows판) + 손으로 붙인 측정 검증 `report.html`.
+- **실린 것**(`git log v0.18.0..e54dd5f1` 110개 커밋을 훑어 노트를 씀): body-timing(§B109–§B111) · measurement-truth(§B108) · error-kind-detail(§B113) · open-loop-memory(§B112) · Jennifer `Bearer` 수정(`ef0f9423`) · 인사이트 CSV `error_kind` 가드(`67d23a90`) · tokio 1.54.1 · release.yml Ubuntu 에셋 수정(`932e4c30`).
+- **측정 검증**: 버전을 올린 트리(커밋 전, 내용은 `8fa2c17f`와 같음)에서 `just verify-measurement` — 238 / 238 항목 일치, 실행 실패 0건, 216초. 결과는 `docs/measurement/2026-12-05-macos-v0.19.0/`에도 둠.
+- **확인 안 한 것**: 게시된 설치판·포터블 exe·dmg를 내려받아 실행해 보지 않았다. Windows에서 전송 실패의 새 종류가 어떻게 찍히는지(§B113 (0))와 실제 Jennifer 확인(§B105 (4))은 사용자가 회사 PC에서.
+- **함정**: `MIN_VERSION`을 올리면 `crates/verify/tests`의 통과 쪽 버전 글자(`0.17.0` 14곳)와 거부 쪽 글자(`0.16.3` 2곳)도 함께 바꿔야 한다 — 거부 쪽은 바로 아래 판(`0.18.0`)으로 두어 경계를 본다.
