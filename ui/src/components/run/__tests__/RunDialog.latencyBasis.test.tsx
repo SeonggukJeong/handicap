@@ -155,6 +155,7 @@ const baseProfile = {
   ramp_up_seconds: 0,
   loop_breakdown_cap: 256,
   http_timeout_seconds: 30,
+  connect_timeout_seconds: 10,
   measure_phases: false,
 };
 

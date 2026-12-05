@@ -232,6 +232,7 @@ describe("RunDialog — steady 칸 (상승·버림)", () => {
         ramp_up_seconds: 10,
         steady: { ramp_seconds: 10, hold_seconds: 50, discard_seconds: 0 },
         latency_basis: "body",
+        connect_timeout_seconds: 10,
       }),
       env: {},
     });

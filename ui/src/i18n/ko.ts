@@ -353,8 +353,8 @@ export const ko = {
     httpTimeout: "HTTP 타임아웃(초)",
     connectTimeout: "연결 수립 타임아웃(초)",
     connectTimeoutHint:
-      "비워두면 미설정 · connect 단계 정지를 요청 타임아웃과 구분해 분류합니다 · HTTP 타임아웃보다 작게 설정해야 합니다",
-    connectTimeoutPlaceholder: "비워두면 미설정",
+      "처음 값은 10초(HTTP 타임아웃이 10초 이하면 그보다 1초 짧게) · 비워두면 미설정 — HTTP 타임아웃이나 운영체제 한계까지 기다립니다 · connect 단계 정지를 HTTP 타임아웃과 구분해 분류합니다",
+    connectTimeoutPlaceholder: "미설정",
     loopCap: "루프 집계 상한",
     loopCapHint: "0 = 끄기 · 루프 스텝의 loop_index별 집계 상한",
     thinkMin: "think 최소(ms)",

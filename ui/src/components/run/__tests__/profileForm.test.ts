@@ -9,6 +9,8 @@ import {
   criteriaErrors,
   hasCriteriaErrors,
   isConnectTimeoutDraftInvalid,
+  defaultConnectTimeout,
+  connectDiffersFromDefault,
   EMPTY_CRITERIA,
   type CriteriaState,
   type ProfileFormInput,
@@ -497,5 +499,30 @@ describe("새 판정 항목", () => {
       expect(hasCriteriaErrors(criteriaErrors(EMPTY_CRITERIA))).toBe(false);
       expect(hasCriteriaErrors(err({ maxMax: "-1" }))).toBe(true);
     });
+  });
+});
+
+describe("defaultConnectTimeout / connectDiffersFromDefault", () => {
+  it.each([
+    [30, "10"],
+    [11, "10"],
+    [10, "9"],
+    [5, "4"],
+    [2, "1"],
+    [1, ""],
+    [0, ""],
+    [-3, ""],
+    [NaN, ""],
+    [600, "10"],
+  ])("defaultConnectTimeout(%s) === %j", (http, want) => {
+    expect(defaultConnectTimeout(http)).toBe(want);
+  });
+
+  it("connectDiffersFromDefault는 기본값과 다른 글자만 true", () => {
+    expect(connectDiffersFromDefault("", 30)).toBe(true);
+    expect(connectDiffersFromDefault("10", 30)).toBe(false);
+    expect(connectDiffersFromDefault(" 10 ", 30)).toBe(false);
+    expect(connectDiffersFromDefault("5", 30)).toBe(true);
+    expect(connectDiffersFromDefault("", 1)).toBe(false);
   });
 });

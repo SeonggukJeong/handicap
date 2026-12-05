@@ -31,6 +31,7 @@ import {
   criteriaHasValue,
   criteriaActiveCount,
   isConnectTimeoutDraftInvalid,
+  defaultConnectTimeout,
   type CriteriaState,
   type StringCriteriaKey,
 } from "./profileForm";
@@ -146,10 +147,16 @@ export function ScheduleForm({
   const [httpTimeout, setHttpTimeout] = useState(
     init?.http_timeout_seconds ?? DEFAULT_HTTP_TIMEOUT_SECONDS,
   );
-  // connect timeout 입력 draft. 빈 문자열 = 미설정(buildProfile이 키를 생략 — US2 해제 경로).
-  const [connectTimeout, setConnectTimeout] = useState(
-    init?.connect_timeout_seconds != null ? String(init.connect_timeout_seconds) : "",
+  // connect timeout 입력. null = 기본값을 따름(새 스케줄), 글자 = 고른 값("" = 미설정 —
+  // buildProfile이 키를 생략). 저장된 스케줄은 가진 값 그대로(키 없음 = "").
+  const [connectChoice, setConnectChoice] = useState<string | null>(
+    init
+      ? init.connect_timeout_seconds != null
+        ? String(init.connect_timeout_seconds)
+        : ""
+      : null,
   );
+  const connectTimeout = connectChoice ?? defaultConnectTimeout(httpTimeout);
   const connectHintId = useId();
   const loopCapHintId = useId();
 
@@ -408,7 +415,7 @@ export function ScheduleForm({
         </label>
       </div>
 
-      {/* Connect timeout (opt-in — 빈 칸 = 미설정) */}
+      {/* Connect timeout (새 스케줄은 기본값이 채워짐 — 빈 칸 = 미설정) */}
       <div className="mb-3 max-w-xs">
         <label className="block text-sm">
           <span className="text-slate-600">{ko.loadModel.connectTimeout}</span>
@@ -419,7 +426,7 @@ export function ScheduleForm({
             aria-label={ko.loadModel.connectTimeout}
             placeholder={ko.loadModel.connectTimeoutPlaceholder}
             value={connectTimeout}
-            onChange={(e) => setConnectTimeout(e.target.value)}
+            onChange={(e) => setConnectChoice(e.target.value)}
             className="mt-1"
             aria-invalid={connectTimeoutInvalid}
             aria-describedby={connectHintId}

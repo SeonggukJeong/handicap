@@ -345,6 +345,8 @@ describe("ScheduleForm", () => {
     await user.type(screen.getByLabelText(/이름/), "nightly");
     await user.selectOptions(screen.getByLabelText(/시나리오/), "s1");
     // 트리거: 기본 daily 02:00 → trigger != null (기존 :54-59 저장 케이스와 동일 전제)
+    // 새 스케줄은 기본값 10이 이미 든 채로 열리므로 비우고 5를 입력한다.
+    await user.clear(screen.getByLabelText(ko.loadModel.connectTimeout));
     await user.type(screen.getByLabelText(ko.loadModel.connectTimeout), "5");
     await user.click(screen.getByRole("button", { name: /저장/ }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
@@ -747,5 +749,105 @@ describe("ScheduleForm — 새 판정 항목 막기", () => {
     expect(reasonsBox()).toHaveTextContent(ko.validation.criteria);
     await user.click(screen.getByRole("button", { name: /SLO 기준/ })); // 펼치기
     expect(screen.queryByText(ko.validation.criteria)).not.toBeInTheDocument();
+  });
+});
+
+describe("ScheduleForm — 연결 수립 타임아웃 기본값 (error-kind-detail)", () => {
+  const baseInit = (extra: Record<string, unknown>) => ({
+    name: "n",
+    scenario_id: "s1",
+    profile: {
+      vus: 1,
+      duration_seconds: 5,
+      ramp_up_seconds: 0,
+      loop_breakdown_cap: 256,
+      http_timeout_seconds: 30,
+      ...extra,
+    } as Profile,
+    env: {},
+    trigger: { kind: "cron" as const, cron_expr: "0 2 * * *" },
+    enabled: true,
+  });
+
+  async function fillNew(user: ReturnType<typeof userEvent.setup>) {
+    await user.type(screen.getByLabelText(/이름/), "nightly");
+    await user.selectOptions(screen.getByLabelText(/시나리오/), "s1");
+  }
+
+  function renderNew() {
+    const onSubmit = vi.fn();
+    wrap(
+      <ScheduleForm
+        scenarioOptions={[{ id: "s1", name: "scn" }]}
+        onSubmit={onSubmit}
+        submitting={false}
+      />,
+    );
+    return onSubmit;
+  }
+
+  it("새 스케줄은 연결 제한 시간 10을 싣는다", async () => {
+    const user = userEvent.setup();
+    const onSubmit = renderNew();
+    await fillNew(user);
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(10);
+    await user.click(screen.getByRole("button", { name: /저장/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].profile.connect_timeout_seconds).toBe(10);
+  });
+
+  it("기존 스케줄(키 없음)을 편집해도 키가 없는 채", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    wrap(
+      <ScheduleForm
+        scenarioOptions={[{ id: "s1", name: "scn" }]}
+        onSubmit={onSubmit}
+        submitting={false}
+        initial={baseInit({})}
+      />,
+    );
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(null);
+    await user.click(screen.getByRole("button", { name: /저장/ }));
+    expect(onSubmit.mock.calls[0][0].profile).not.toHaveProperty("connect_timeout_seconds");
+  });
+
+  it("기존 스케줄(3)은 3을 유지한다", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    wrap(
+      <ScheduleForm
+        scenarioOptions={[{ id: "s1", name: "scn" }]}
+        onSubmit={onSubmit}
+        submitting={false}
+        initial={baseInit({ connect_timeout_seconds: 3 })}
+      />,
+    );
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(3);
+    await user.click(screen.getByRole("button", { name: /저장/ }));
+    expect(onSubmit.mock.calls[0][0].profile.connect_timeout_seconds).toBe(3);
+  });
+
+  it("새 스케줄에서 HTTP 타임아웃 5 → 칸 4, 본문 4", async () => {
+    const user = userEvent.setup();
+    const onSubmit = renderNew();
+    await fillNew(user);
+    const http = screen.getByLabelText(ko.loadModel.httpTimeout);
+    await user.clear(http);
+    await user.type(http, "5");
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(4);
+    await user.click(screen.getByRole("button", { name: /저장/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].profile.connect_timeout_seconds).toBe(4);
+  });
+
+  it("새 스케줄에서 칸을 비우면 키가 없다", async () => {
+    const user = userEvent.setup();
+    const onSubmit = renderNew();
+    await fillNew(user);
+    await user.clear(screen.getByLabelText(ko.loadModel.connectTimeout));
+    await user.click(screen.getByRole("button", { name: /저장/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].profile).not.toHaveProperty("connect_timeout_seconds");
   });
 });

@@ -171,7 +171,13 @@ function renderDialog(opts: { connection?: JenniferConnection; initial?: RunPref
 }
 
 const prefillWith = (jennifer: JenniferRunConfig): RunPrefill => ({
-  profile: normalizeProfile({ vus: 2, duration_seconds: 5, jennifer, latency_basis: "body" }),
+  profile: normalizeProfile({
+    vus: 2,
+    duration_seconds: 5,
+    jennifer,
+    latency_basis: "body",
+    connect_timeout_seconds: 10,
+  }),
   env: {},
 });
 

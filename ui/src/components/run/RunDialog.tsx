@@ -70,6 +70,8 @@ import {
   criteriaHasValue,
   criteriaActiveCount,
   isConnectTimeoutDraftInvalid,
+  defaultConnectTimeout,
+  connectDiffersFromDefault,
 } from "./profileForm";
 import { profileBasis, type LatencyBasis } from "../../api/latencyBasis";
 import { LatencyBasisField } from "./LatencyBasisField";
@@ -159,11 +161,14 @@ export function RunDialog({
       ? String(initial.profile.graceful_ramp_down_seconds)
       : "",
   );
-  // 연결 수립 타임아웃(초, E3). string draft — 빈칸 = 미설정.
-  const [connectTimeout, setConnectTimeout] = useState(
-    initial?.profile.connect_timeout_seconds != null
-      ? String(initial.profile.connect_timeout_seconds)
-      : "",
+  // 연결 수립 타임아웃(초, E3). null = 기본값을 따름(새 run), 글자 = 고른 값("" = 미설정).
+  // 프리필은 프로필이 가진 값 그대로(키 없음 = "").
+  const [connectChoice, setConnectChoice] = useState<string | null>(
+    initial
+      ? initial.profile.connect_timeout_seconds != null
+        ? String(initial.profile.connect_timeout_seconds)
+        : ""
+      : null,
   );
   const [stages, setStages] = useState<{ target: string; duration_seconds: string }[]>(
     (initial?.profile.vu_stages?.length ? initial.profile.vu_stages : initial?.profile.stages)?.map(
@@ -184,6 +189,7 @@ export function RunDialog({
   const [httpTimeout, setHttpTimeout] = useState(
     initial?.profile.http_timeout_seconds ?? DEFAULT_HTTP_TIMEOUT_SECONDS,
   );
+  const connectTimeout = connectChoice ?? defaultConnectTimeout(httpTimeout);
   const initC = initial?.profile.criteria ?? undefined;
   const initCriteria = criteriaStateFrom(initC);
   const [criteria, setCriteriaState] = useState<CriteriaState>(initCriteria);
@@ -217,7 +223,13 @@ export function RunDialog({
       (init?.profile.measure_phases ?? false) ||
       (init?.profile.http_timeout_seconds != null &&
         init.profile.http_timeout_seconds !== DEFAULT_HTTP_TIMEOUT_SECONDS) ||
-      init?.profile.connect_timeout_seconds != null ||
+      (init != null &&
+        connectDiffersFromDefault(
+          init.profile.connect_timeout_seconds != null
+            ? String(init.profile.connect_timeout_seconds)
+            : "",
+          init.profile.http_timeout_seconds ?? DEFAULT_HTTP_TIMEOUT_SECONDS,
+        )) ||
       (hasLoop &&
         init?.profile.loop_breakdown_cap != null &&
         init.profile.loop_breakdown_cap !== 256)
@@ -351,9 +363,9 @@ export function RunDialog({
       setDiscard(pseed.discard);
       setLoopCap(prof.loop_breakdown_cap);
       setHttpTimeout(prof.http_timeout_seconds);
-      setConnectTimeout(
-        prof.connect_timeout_seconds != null ? String(prof.connect_timeout_seconds) : "",
-      );
+      const presetConnect =
+        prof.connect_timeout_seconds != null ? String(prof.connect_timeout_seconds) : "";
+      setConnectChoice(presetConnect);
       setEnvEntries(
         Object.entries(envValueToRecord(p.env)).map(([key, value]) => ({ key, value })),
       );
@@ -380,7 +392,7 @@ export function RunDialog({
         ptt != null ||
         prof.think_seed != null ||
         prof.http_timeout_seconds !== DEFAULT_HTTP_TIMEOUT_SECONDS ||
-        prof.connect_timeout_seconds != null ||
+        connectDiffersFromDefault(presetConnect, prof.http_timeout_seconds) ||
         (hasLoop && prof.loop_breakdown_cap !== 256)
       ) {
         setAdvancedOpen(true);
@@ -493,15 +505,15 @@ export function RunDialog({
   const collapseHintCount =
     sloActiveCount +
     (loadModel === "closed" ? pacingActiveCount : 0) +
-    // E3: opt-in·기본 빈칸이라 httpTimeout/loopCap의 "항상 값 있음" 제외 근거가 안 통한다.
-    (connectTimeout.trim() !== "" ? 1 : 0);
+    // 연결 수립 타임아웃은 기본값(HTTP 타임아웃에서 도출)과 글자가 다를 때만 센다.
+    (connectDiffersFromDefault(connectTimeout, httpTimeout) ? 1 : 0);
   // 간단 모드에서 숨겨진 상세 설정 수 (R6). measure는 advancedActiveCount 경유로만 — 이중 계수 금지.
   const detailedAppliedCount =
     advancedActiveCount +
     (rateMode === "curve" || rateMode === "stair" ? 1 : 0) +
     (Number(workerCount) > 1 ? 1 : 0) +
     (httpTimeout !== DEFAULT_HTTP_TIMEOUT_SECONDS ? 1 : 0) +
-    (connectTimeout.trim() !== "" ? 1 : 0) +
+    (connectDiffersFromDefault(connectTimeout, httpTimeout) ? 1 : 0) +
     (hasLoop && loopCap !== 256 ? 1 : 0) +
     (loadModel === "closed" && rateMode === "curve" && rampDown !== "graceful" ? 1 : 0) +
     (loadModel === "closed" &&
@@ -1138,7 +1150,7 @@ export function RunDialog({
                   min={1}
                   max={600}
                   value={connectTimeout}
-                  onChange={(e) => setConnectTimeout(e.target.value)}
+                  onChange={(e) => setConnectChoice(e.target.value)}
                   placeholder={ko.loadModel.connectTimeoutPlaceholder}
                   aria-invalid={connectTimeoutInvalid}
                   aria-describedby={

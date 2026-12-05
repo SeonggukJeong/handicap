@@ -309,6 +309,18 @@ export function buildProfile(i: ProfileFormInput): Profile {
   };
 }
 
+/** 새 run의 연결 수립 타임아웃 기본값(글자). HTTP 타임아웃이 유한하고 2 이상이면
+ *  min(10, 내림한 HTTP 타임아웃 − 1), 아니면 "" (키를 싣지 않음). */
+export function defaultConnectTimeout(httpTimeout: number): string {
+  if (!Number.isFinite(httpTimeout) || httpTimeout < 2) return "";
+  return String(Math.min(10, Math.floor(httpTimeout) - 1));
+}
+
+/** 입력 글자가 현재 기본값과 다른가 — 상세 설정 개수·접힘 힌트·프리필 펼침 판정에 쓴다. */
+export function connectDiffersFromDefault(draft: string, httpTimeout: number): boolean {
+  return draft.trim() !== defaultConnectTimeout(httpTimeout);
+}
+
 /** connect timeout draft(문자열)의 폼-레벨 유효성 — RunDialog·ScheduleForm 공유(spec §3-2).
  *  빈/공백 문자열 = 미설정(유효 — buildProfile이 키를 생략한다). 서버
  *  validate_run_config(1..=600 ∧ < http_timeout)와 lockstep. true = invalid. */

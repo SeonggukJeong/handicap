@@ -96,6 +96,7 @@ describe("RunDialog — 간단/상세 모드 토글 (T6)", () => {
     http_timeout_seconds: 30,
     measure_phases: false,
     latency_basis: "body",
+    connect_timeout_seconds: 10,
     vus: 2,
     duration_seconds: 5,
     ramp_up_seconds: 0,
@@ -215,6 +216,7 @@ describe("RunDialog — 간단/상세 모드 토글 (T6)", () => {
         data_binding: null,
         data_bindings: [{ dataset_id: "DS1", policy: "per_vu", mappings: [] }],
         latency_basis: "body",
+        connect_timeout_seconds: 10,
       },
       env: {},
     });
@@ -2151,6 +2153,7 @@ describe("RunDialog — 프리셋 동선·측정·진단 (T7 R5·R6·R7·R9·R18
         data_binding: null,
         criteria: { max_p95_ms: 500 },
         latency_basis: "body",
+        connect_timeout_seconds: 10,
       },
       env: {},
     });
@@ -2321,6 +2324,7 @@ describe("RunDialog — U1b 재구성 불변식", () => {
         http_timeout_seconds: 30,
         measure_phases: false,
         latency_basis: "body",
+        connect_timeout_seconds: 10,
       },
       env: {},
     });
@@ -3394,6 +3398,8 @@ describe("RunDialog — 연결 수립 타임아웃 (E3)", () => {
     const { onCreated } = renderDialog();
     await toDetailed(user);
     await user.click(screen.getByRole("button", { name: /판정·고급/ }));
+    // 새 run은 기본값 10이 든 채로 열리므로 비우고 입력한다.
+    await user.clear(screen.getByLabelText(ko.loadModel.connectTimeout));
     await user.type(screen.getByLabelText(ko.loadModel.connectTimeout), "3");
     await user.click(screen.getByRole("button", { name: ko.runDialog.run }));
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("R1"));
@@ -3413,6 +3419,7 @@ describe("RunDialog — 연결 수립 타임아웃 (E3)", () => {
     renderDialog();
     await toDetailed(user);
     await user.click(screen.getByRole("button", { name: /판정·고급/ }));
+    await user.clear(screen.getByLabelText(ko.loadModel.connectTimeout));
     await user.type(screen.getByLabelText(ko.loadModel.connectTimeout), "30"); // 기본 http_timeout=30
     // 펼친 상태이므로 인라인 p 하나만 — Callout 중복 없음(:1021-1031 가드).
     expect(screen.getByText(ko.validation.connectTimeout)).toBeInTheDocument();
@@ -3436,6 +3443,7 @@ describe("RunDialog — 연결 수립 타임아웃 (E3)", () => {
     renderDialog();
     await toDetailed(user);
     await user.click(screen.getByRole("button", { name: /판정·고급/ }));
+    await user.clear(screen.getByLabelText(ko.loadModel.connectTimeout));
     await user.type(screen.getByLabelText(ko.loadModel.connectTimeout), "3");
     await user.click(screen.getByRole("radio", { name: /간단/ }));
     expect(screen.getByText(ko.runDialog.appliedDetail(1))).toBeInTheDocument();
@@ -3451,6 +3459,7 @@ describe("RunDialog — 연결 수립 타임아웃 (E3)", () => {
     renderDialog();
     await toDetailed(user);
     await user.click(screen.getByRole("button", { name: /판정·고급/ }));
+    await user.clear(screen.getByLabelText(ko.loadModel.connectTimeout));
     await user.type(screen.getByLabelText(ko.loadModel.connectTimeout), "3");
     await user.click(screen.getByRole("button", { name: /판정·고급/ })); // 재조회 후 접기
     expect(screen.getByText(ko.runDialog.advancedSetHint(1))).toBeInTheDocument();
@@ -3478,7 +3487,7 @@ describe("RunDialog — 연결 수립 타임아웃 (E3)", () => {
     renderDialog();
     await toDetailed(user);
     await user.click(screen.getByRole("button", { name: /판정·고급/ }));
-    expect(screen.getByText(/HTTP 타임아웃보다 작게/)).toBeInTheDocument();
+    expect(screen.getByText(/HTTP 타임아웃이 10초 이하면 그보다 1초 짧게/)).toBeInTheDocument();
   });
 });
 
@@ -3508,6 +3517,7 @@ describe("hint SR 연결 (rundialog-hint-sr)", () => {
     renderDialog();
     await openDiag(user);
     const input = screen.getByLabelText(ko.loadModel.connectTimeout);
+    await user.clear(input);
     await user.type(input, "60"); // http 기본 30 → connect 60 = invalid
     expect(input).toHaveValue(60); // 착지 확인 — sanitize가 지웠으면 아래가 공허해진다
     expect(input).toHaveAccessibleDescription(
@@ -4392,7 +4402,13 @@ describe("RunDialog — 새 판정 항목 막기", () => {
             id: "P1",
             scenario_id: "S1",
             name: "p",
-            profile: { vus: 5, duration_seconds: 6, ramp_up_seconds: 0, loop_breakdown_cap: 256 },
+            profile: {
+              vus: 5,
+              duration_seconds: 6,
+              ramp_up_seconds: 0,
+              loop_breakdown_cap: 256,
+              connect_timeout_seconds: 10,
+            },
             env: {},
             created_at: 1,
             updated_at: 1,
@@ -4449,5 +4465,205 @@ describe("RunDialog — 새 판정 항목 막기", () => {
     await user.click(screen.getByRole("radio", { name: "간단" }));
     expect(reasonsBox()).toHaveTextContent(ko.validation.criteria);
     expect(screen.getByRole("button", { name: "실행하기" })).toBeDisabled();
+  });
+});
+
+describe("RunDialog — 연결 수립 타임아웃 기본값 (error-kind-detail)", () => {
+  const CREATED_RUN = {
+    id: "RC1",
+    scenario_id: "S1",
+    scenario_yaml: "version: 1\nname: t\nsteps: []\n",
+    status: "pending",
+    profile: { vus: 2, ramp_up_seconds: 0, duration_seconds: 5 },
+    env: {},
+    started_at: null,
+    ended_at: null,
+    created_at: 1,
+  };
+
+  function mockCreate() {
+    fetchMock.mockImplementation(() => jsonResponse(CREATED_RUN));
+  }
+
+  function postedProfile(): Record<string, unknown> {
+    const call = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        typeof url === "string" &&
+        url.endsWith("/api/runs") &&
+        (init as RequestInit | undefined)?.method === "POST",
+    );
+    expect(call).toBeDefined();
+    return JSON.parse((call![1] as RequestInit).body as string).profile;
+  }
+
+  async function openAdvanced(user: ReturnType<typeof userEvent.setup>) {
+    const toggle = screen.getByRole("button", { name: /판정·고급/ });
+    if (toggle.getAttribute("aria-expanded") === "false") await user.click(toggle);
+  }
+
+  async function setHttpTimeout(user: ReturnType<typeof userEvent.setup>, value: string) {
+    const input = screen.getByLabelText(/HTTP 타임아웃/);
+    await user.clear(input);
+    await user.type(input, value);
+  }
+
+  const baseProfile = {
+    vus: 2,
+    duration_seconds: 5,
+    ramp_up_seconds: 0,
+    loop_breakdown_cap: 256,
+    http_timeout_seconds: 30,
+    measure_phases: false,
+    data_binding: null,
+  };
+
+  it("new_run_follows_http_timeout", async () => {
+    mockCreate();
+    const user = userEvent.setup();
+    renderDialog();
+    await toDetailed(user);
+    await openAdvanced(user);
+    await setHttpTimeout(user, "5");
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(4);
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile().connect_timeout_seconds).toBe(4));
+  });
+
+  it("new_run_http_1_sends_no_key", async () => {
+    mockCreate();
+    const user = userEvent.setup();
+    renderDialog();
+    await toDetailed(user);
+    await openAdvanced(user);
+    await setHttpTimeout(user, "1");
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(null);
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile()).not.toHaveProperty("connect_timeout_seconds"));
+  });
+
+  it("cleared_field_sends_no_key", async () => {
+    mockCreate();
+    const user = userEvent.setup();
+    renderDialog();
+    await toDetailed(user);
+    await openAdvanced(user);
+    const input = screen.getByLabelText(ko.loadModel.connectTimeout);
+    expect(input).toHaveValue(10);
+    await user.clear(input);
+    await setHttpTimeout(user, "20");
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(null);
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile()).not.toHaveProperty("connect_timeout_seconds"));
+  });
+
+  it("typed_value_does_not_track", async () => {
+    mockCreate();
+    const user = userEvent.setup();
+    renderDialog();
+    await toDetailed(user);
+    await openAdvanced(user);
+    const input = screen.getByLabelText(ko.loadModel.connectTimeout);
+    await user.clear(input);
+    await user.type(input, "7");
+    await setHttpTimeout(user, "20");
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(7);
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile().connect_timeout_seconds).toBe(7));
+  });
+
+  it("prefill_without_key_sends_no_key", async () => {
+    mockCreate();
+    const user = userEvent.setup();
+    renderWithInitial({ profile: { ...baseProfile } as RunPrefill["profile"], env: {} });
+    expect(screen.getByRole("radio", { name: "상세" })).toBeChecked();
+    expect(screen.getByRole("button", { name: /판정·고급/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(null);
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile()).not.toHaveProperty("connect_timeout_seconds"));
+  });
+
+  it("prefill_with_key_keeps_value", async () => {
+    mockCreate();
+    const user = userEvent.setup();
+    renderWithInitial({
+      profile: { ...baseProfile, connect_timeout_seconds: 3 } as RunPrefill["profile"],
+      env: {},
+    });
+    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveValue(3);
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile().connect_timeout_seconds).toBe(3));
+  });
+
+  it("preset_without_key_sends_no_key", async () => {
+    const user = userEvent.setup();
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/scenarios/S1/presets") && (!init || init.method === "GET")) {
+        return Promise.resolve(
+          jsonResponse({
+            presets: [
+              {
+                id: "PN",
+                name: "no-connect",
+                vus: 2,
+                duration_seconds: 5,
+                created_at: 1,
+                updated_at: 1,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith("/api/presets/PN")) {
+        return Promise.resolve(
+          jsonResponse({
+            id: "PN",
+            scenario_id: "S1",
+            name: "no-connect",
+            profile: {
+              vus: 2,
+              duration_seconds: 5,
+              ramp_up_seconds: 0,
+              loop_breakdown_cap: 256,
+              http_timeout_seconds: 30,
+              data_binding: null,
+            },
+            env: {},
+            created_at: 1,
+            updated_at: 1,
+          }),
+        );
+      }
+      if (url.endsWith("/api/runs") && init?.method === "POST") {
+        return Promise.resolve(jsonResponse(CREATED_RUN));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+    renderDialog();
+    await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "PN");
+    expect(screen.getByRole("radio", { name: "상세" })).toBeChecked();
+    expect(await screen.findByLabelText(ko.loadModel.connectTimeout)).toHaveValue(null);
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile()).not.toHaveProperty("connect_timeout_seconds"));
+  });
+
+  it("default_is_not_counted", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    expect(screen.getByText(ko.runDialog.appliedDetail(0))).toBeInTheDocument();
+    await toDetailed(user);
+    expect(screen.getByRole("button", { name: /판정·고급/ })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.queryByText(ko.runDialog.advancedSetHint(1))).not.toBeInTheDocument();
+    await openAdvanced(user);
+    await user.clear(screen.getByLabelText(ko.loadModel.connectTimeout));
+    await user.click(screen.getByRole("button", { name: /판정·고급/ }));
+    expect(screen.getByText(ko.runDialog.advancedSetHint(1))).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "간단" }));
+    expect(screen.getByText(ko.runDialog.appliedDetail(1))).toBeInTheDocument();
   });
 });
