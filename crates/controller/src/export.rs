@@ -315,7 +315,10 @@ fn insight_csv_cells(ins: &crate::insights::Insight) -> Vec<String> {
         f(ins.achieved_per_sec),
         f(ins.target_per_sec),
         f(ins.runner_up_ms),
-        ins.error_kind.clone().unwrap_or_default(),
+        ins.error_kind
+            .as_deref()
+            .map(|v| csv_text(v).into_owned())
+            .unwrap_or_default(),
         ins.typical_in_flight
             .map(|x| x.to_string())
             .unwrap_or_default(),
@@ -3025,6 +3028,28 @@ mod tests {
         let bare_cells = insight_csv_cells(&bare);
         assert_eq!(bare_cells.len(), 21);
         assert_eq!(bare_cells[16], "", "None → 빈 문자열");
+    }
+
+    #[test]
+    fn insight_error_kind_cell_is_guarded() {
+        // 지금 이 칸에는 `insights.rs`가 고른 고정 글자만 온다. 다른 글자가 오더라도
+        // 수식으로 시작하면 `'`를 붙인다(옆 `step_id` 칸과 같은 규칙).
+        let mut ins = insight("midrun_error_onset", "critical");
+        ins.error_kind = Some("=HYPERLINK(\"http://x\")".to_string());
+        assert_eq!(insight_csv_cells(&ins)[16], "'=HYPERLINK(\"http://x\")");
+
+        let mut r = report_with_steps(vec![]);
+        r.insights = vec![ins];
+        let single = String::from_utf8(report_to_insights_csv(&r)).unwrap();
+        assert!(
+            single.contains(",\"'=HYPERLINK(\"\"http://x\"\")\","),
+            "{single}"
+        );
+        let compare = String::from_utf8(comparison_to_insights_csv(&[r])).unwrap();
+        assert!(
+            compare.contains(",\"'=HYPERLINK(\"\"http://x\"\")\","),
+            "{compare}"
+        );
     }
 
     fn stall_insight() -> crate::insights::Insight {
