@@ -5,4 +5,5 @@ pub mod record;
 pub mod report;
 pub mod server;
 pub mod stats;
+pub mod structure;
 pub mod tolerance;

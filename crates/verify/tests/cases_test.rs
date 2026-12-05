@@ -1,6 +1,9 @@
 use std::net::SocketAddr;
 
-use handicap_verify::cases::{Shape, Suite, scenario_yaml, steps_case, structure_cases, suite};
+use handicap_verify::cases::{
+    MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, Shape, Suite, scenario_yaml, steps_case,
+    structure_cases, suite,
+};
 use handicap_verify::server::{MAX_JSON_BODY, Req};
 
 fn addr() -> SocketAddr {
@@ -141,6 +144,10 @@ fn behaviors_follow_the_table() {
             "{\"kind\":\"c\"}"
         ]
     );
+    let marks: Vec<u8> = (0..4)
+        .map(|n| (br.behavior)(&req("d", n, 0, 0, None)).mark)
+        .collect();
+    assert_eq!(marks, [MARK_KIND_A, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C]);
 
     let su = get("setup");
     assert_eq!((su.behavior)(&req("s", 0, 5, 0, None)).status, 500);
