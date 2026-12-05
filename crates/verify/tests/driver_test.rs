@@ -306,7 +306,7 @@ async fn unconfirmed_stop_skips_remaining_cases() {
         .await
         .unwrap();
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
-    assert_eq!(ids, ["fixed", "errors", "timeout"]);
+    assert_eq!(ids, ["fixed", "errors", "timeout", "steps"]);
     assert_eq!(r.suite, Suite::Short);
     assert!(
         matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
@@ -345,7 +345,7 @@ async fn confirmed_stop_continues_with_next_case() {
         matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
         "첫 시험 결과가 다름"
     );
-    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 3);
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 4);
 }
 
 // ---- 붙기 방식의 안전 검사 ----

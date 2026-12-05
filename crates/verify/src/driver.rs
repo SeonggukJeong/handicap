@@ -7,7 +7,7 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use crate::cases::{CaseSpec, Suite, scenario_yaml, suite};
-use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_case};
+use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_any};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::Tolerances;
@@ -841,7 +841,7 @@ pub async fn run_suite_with(
         };
         let (run_id, log, reports, outcome) = match result {
             Ok(e) => {
-                let outcome = compare_case(&spec, &e.log, &e.reports, &tol);
+                let outcome = compare_any(&spec, &e.log, &e.reports, &tol);
                 not_reached |=
                     matches!(&outcome, CaseOutcome::ExecFailed(m) if m == UNREACHABLE_REASON);
                 (Some(e.run_id), e.log, e.reports, outcome)

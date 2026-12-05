@@ -173,3 +173,29 @@ fn short_steps_case_condition() {
     );
     assert_eq!(c.duration_secs, 3);
 }
+
+#[test]
+fn suites_include_structure_cases() {
+    let full: Vec<&str> = suite(Suite::Full).iter().map(|c| c.id).collect();
+    assert_eq!(
+        full,
+        [
+            "fixed",
+            "mixed",
+            "errors",
+            "slow_body",
+            "arrival",
+            "submilli",
+            "timeout",
+            "conn_close",
+            "steps",
+            "loop",
+            "loop_while",
+            "branch",
+            "parallel",
+            "setup"
+        ]
+    );
+    let short: Vec<&str> = suite(Suite::Short).iter().map(|c| c.id).collect();
+    assert_eq!(short, ["fixed", "errors", "timeout", "steps"]);
+}

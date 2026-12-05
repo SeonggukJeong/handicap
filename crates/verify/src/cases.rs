@@ -176,7 +176,7 @@ fn timeout(vus: u32, secs: u64) -> CaseSpec {
 
 pub fn suite(kind: Suite) -> Vec<CaseSpec> {
     if kind == Suite::Short {
-        return vec![fixed(5, 3), errors(5, 3), timeout(5, 3)];
+        return vec![fixed(5, 3), errors(5, 3), timeout(5, 3), steps_case(5, 3)];
     }
     let mixed = base(
         "mixed",
@@ -242,7 +242,7 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
         10,
     );
     conn_close.latency = LatencyMode::LowerOnly;
-    vec![
+    let mut cases = vec![
         fixed(20, 30),
         mixed,
         errors(20, 30),
@@ -251,7 +251,9 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
         submilli,
         timeout(10, 30),
         conn_close,
-    ]
+    ];
+    cases.extend(structure_cases());
+    cases
 }
 
 fn def(name: &'static str, id: &'static str) -> StepDef {

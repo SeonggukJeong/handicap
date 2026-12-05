@@ -17,7 +17,7 @@ fn structure_yaml_parses_in_engine() {
 }
 
 use handicap_verify::cases::{Suite, suite};
-use handicap_verify::compare::{CaseOutcome, Item, Verdict, compare_case};
+use handicap_verify::compare::{CaseOutcome, Item, Verdict, compare_any, compare_case};
 use handicap_verify::driver::{CaseResult, Target, run_suite};
 use handicap_verify::record::CaseLog;
 use handicap_verify::tolerance::Tolerances;
@@ -59,6 +59,17 @@ fn item<'a>(items: &'a [Item], label: &str) -> &'a Item {
         .unwrap_or_else(|| panic!("항목 {label} 없음"))
 }
 
+fn item_in<'a>(items: &'a [Item], section: &str, label: &str) -> &'a Item {
+    items
+        .iter()
+        .find(|i| i.section.as_deref() == Some(section) && i.label == label)
+        .unwrap_or_else(|| panic!("항목 {section} / {label} 없음"))
+}
+
+fn tol_short() -> Tolerances {
+    Tolerances::for_os(std::env::consts::OS, Suite::Short)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn short_suite_matches_truth() {
     let controller = PathBuf::from(env!("CARGO_BIN_EXE_controller"));
@@ -69,17 +80,28 @@ async fn short_suite_matches_truth() {
     let r = result.unwrap();
 
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
-    assert_eq!(ids, ["fixed", "errors", "timeout"]);
+    assert_eq!(ids, ["fixed", "errors", "timeout", "steps"]);
     assert_eq!(r.suite, Suite::Short);
 
     for c in &r.cases {
         assert!(!compared(c).is_empty(), "{}: 항목이 없음", c.id);
+        if c.id == "steps" {
+            for section in ["스텝 a", "스텝 b", "스텝 c", "구조"] {
+                assert!(
+                    compared(c)
+                        .iter()
+                        .any(|i| i.section.as_deref() == Some(section)),
+                    "steps: 소제목 {section} 항목이 없음"
+                );
+            }
+            assert!(item_in(compared(c), "스텝 a", "요청 수").truth > 0.0);
+        }
         let prefixes: &[&str] = if c.id == "errors" {
             &["통과한 요청 ", "실패한 요청 ", "모든 요청 "]
         } else {
             &[""]
         };
-        for p in prefixes {
+        for p in prefixes.iter().filter(|_| c.id != "steps") {
             for label in [
                 "본문까지 표본 수",
                 "헤더까지 표본 수",
@@ -182,4 +204,69 @@ async fn short_suite_matches_truth() {
     };
     assert_eq!(item(&v, "헤더까지 p50").verdict, Verdict::Mismatch);
     assert_eq!(item(&v, "본문까지 p50").verdict, Verdict::Match);
+
+    // 되돌려 확인(구조): steps의 기록·리포트를 어긋나게 해 같은 비교 길을 다시 탄다.
+    let spec = suite(Suite::Short)
+        .into_iter()
+        .find(|s| s.id == "steps")
+        .unwrap();
+    let steps = r.cases.iter().find(|c| c.id == "steps").unwrap();
+    let log = steps.log.as_ref().expect("keep_records");
+    let sample = spec.samples.first().copied().unwrap_or("");
+
+    // 스텝 b 기록 하나를 복제해 순번만 올린다.
+    let mut more = CaseLog {
+        records: log.records.clone(),
+        overflowed: log.overflowed,
+    };
+    let mut extra = more
+        .records
+        .iter()
+        .find(|rec| rec.tags.step == "b")
+        .expect("스텝 b 기록")
+        .clone();
+    extra.seq = more.records.iter().map(|rec| rec.seq).max().unwrap() + 1;
+    more.records.push(extra);
+    let CaseOutcome::Compared(v) = compare_any(&spec, &more, &steps.reports, &tol_short()) else {
+        panic!("실행 실패")
+    };
+    assert_eq!(item_in(&v, "스텝 b", "요청 수").verdict, Verdict::Mismatch);
+
+    // 리포트 steps[]에서 스텝 b 줄의 count를 1 올린다.
+    let mut reports = steps.reports.clone();
+    let rep = reports.get_mut(sample).expect("steps 리포트");
+    let row = rep["steps"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|x| x["step_id"] == "01HX0000000000000000000012")
+        .expect("스텝 b 줄");
+    let n = row["count"].as_f64().unwrap();
+    row["count"] = serde_json::json!(n + 1.0);
+    let CaseOutcome::Compared(v) = compare_any(&spec, log, &reports, &tol_short()) else {
+        panic!("실행 실패")
+    };
+    assert_eq!(item_in(&v, "스텝 b", "요청 수").verdict, Verdict::Mismatch);
+    assert_eq!(item_in(&v, "스텝 a", "요청 수").verdict, Verdict::Match);
+
+    // 한 VU의 기록 둘의 읽은 시각을 같게 해 겹치게 한다.
+    let mut overlap = CaseLog {
+        records: log.records.clone(),
+        overflowed: log.overflowed,
+    };
+    let vu = overlap.records[0].tags.v.expect("v 꼬리표");
+    let mut same: Vec<usize> = (0..overlap.records.len())
+        .filter(|&k| overlap.records[k].tags.v == Some(vu))
+        .collect();
+    same.sort_by_key(|&k| overlap.records[k].t_read);
+    let t = overlap.records[same[0]].t_read;
+    overlap.records[same[1]].t_read = t;
+    let CaseOutcome::Compared(v) = compare_any(&spec, &overlap, &steps.reports, &tol_short())
+    else {
+        panic!("실행 실패")
+    };
+    assert_eq!(
+        item_in(&v, "구조", "VU 번호 겹침").verdict,
+        Verdict::Mismatch
+    );
 }

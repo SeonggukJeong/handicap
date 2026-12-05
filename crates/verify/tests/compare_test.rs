@@ -697,7 +697,10 @@ fn tables() {
 
     let full = Tolerances::for_os("macos", Suite::Full);
     assert!(full.measured_here());
-    for s in suite(Suite::Full) {
+    for s in suite(Suite::Full)
+        .into_iter()
+        .filter(|s| s.structure.is_none())
+    {
         for st in [
             Stat::Min,
             Stat::Mean,
@@ -773,13 +776,19 @@ fn suite_shapes() {
             "arrival",
             "submilli",
             "timeout",
-            "conn_close"
+            "conn_close",
+            "steps",
+            "loop",
+            "loop_while",
+            "branch",
+            "parallel",
+            "setup"
         ]
     );
     let short: Vec<CaseSpec> = suite(Suite::Short);
     assert_eq!(
         short.iter().map(|s| s.id).collect::<Vec<_>>(),
-        ["fixed", "errors", "timeout"]
+        ["fixed", "errors", "timeout", "steps"]
     );
     for s in &short {
         assert_eq!(s.duration_secs, 3);
@@ -857,6 +866,27 @@ fn condition_texts() {
             "10건 중 1건은 3초 붙잡아 응답 없음(스텝 타임아웃 1초), 나머지 5ms · VU 10 · 30초",
         ),
         ("conn_close", "5ms 고정 · 요청마다 새 연결 · VU 2 · 10초"),
+        (
+            "steps",
+            "스텝 a 5ms → b 20ms → c 40ms(10건 중 1건 500) · VU 10 · 20초",
+        ),
+        ("loop", "반복 3회(l 10ms) 뒤 t 5ms · VU 10 · 20초"),
+        (
+            "loop_while",
+            "응답이 끝내라고 할 때까지 반복(w 10ms, 1–3회) 뒤 t 5ms · VU 10 · 20초",
+        ),
+        (
+            "branch",
+            "스텝 d의 응답이 정하는 세 갈래(a 2 : b 1 : c 1) · VU 10 · 20초",
+        ),
+        (
+            "parallel",
+            "두 갈래 동시(p1 20ms / p2 30ms → p3 5ms) 뒤 z · VU 10 · 20초",
+        ),
+        (
+            "setup",
+            "준비 s 20ms(VU 10 중 2는 500) 뒤 본 스텝 m 10ms · VU 10 · 20초",
+        ),
     ];
     assert_eq!(full.len(), want.len());
     for ((id, got), (wid, text)) in full.iter().zip(want) {
