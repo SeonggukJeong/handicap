@@ -2,6 +2,20 @@
 
 use std::path::PathBuf;
 
+#[test]
+fn structure_yaml_parses_in_engine() {
+    use handicap_verify::cases::{scenario_yaml, structure_cases};
+    let addr: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
+    for c in structure_cases() {
+        let y = scenario_yaml(&c, addr, "S");
+        let sc = handicap_engine::Scenario::from_yaml(&y)
+            .unwrap_or_else(|e| panic!("{}: {e}\n{y}", c.id));
+        let s = c.structure.as_ref().unwrap();
+        let has_setup = s.steps.iter().any(|st| st.setup);
+        assert_eq!(sc.setup.is_some(), has_setup, "{}", c.id);
+    }
+}
+
 use handicap_verify::cases::{Suite, suite};
 use handicap_verify::compare::{CaseOutcome, Item, Verdict, compare_case};
 use handicap_verify::driver::{CaseResult, Target, run_suite};
