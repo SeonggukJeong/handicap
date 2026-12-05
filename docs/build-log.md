@@ -1758,3 +1758,10 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 - **보안 리뷰(`security-reviewer`)**: 통과. 리뷰가 찾은 것 — roadmap §B113 (1)이 적은 노출은 실제로는 닿지 않았다(`dominant_error_kind`가 고정 네 글자만 돌려준다). 그래서 이 수정은 뚫린 구멍을 막은 것이 아니라 나중을 위한 가드이고, §B113 (1)을 그렇게 고쳐 적었다. `export.rs`의 다른 CSV 칸에 남은 구멍 없음.
 - **라이브 검증 없음**: 지금 어떤 run도 이 칸에 수식 글자를 넣을 수 없어 라이브로 달라지는 것을 볼 수 없다(정상 글자 `connection_reset` 등은 `csv_text`가 그대로 통과 — 테스트 `insight_error_kind_column_round_trips`).
 - **함정**: **보안 리뷰 finding의 「공격 경로」도 가설이다** — 앞 슬라이스 보안 리뷰 S1은 값이 고르는 함수(`dominant_error_kind`)의 허용 목록을 보지 않고 「부하기 글자가 CSV 칸에 간다」고 적었고, 그대로 roadmap에 옮겨졌다. 연기 항목에 노출을 적을 때는 값이 sink에 닿는 길을 대입 지점 전수 grep으로 확인할 것.
+
+## tokio-bump — tokio 1.52.3 → 1.54.1 (2026-12-05, 사용자 승인 소형 작업 — spec/plan 없음)
+
+- **무엇**: `Cargo.lock`과 `desktop/src-tauri/Cargo.lock`의 tokio만 1.54.1로(`cargo update -p tokio --precise 1.54.1`, 다른 크레이트 판 변화 없음). 코드 변경 없음. tokio 1.54.0이 MSRV를 1.85로 올렸고 워크스페이스 MSRV(1.85)와 같다.
+- **성능(`/perf-ab`, 기준 `67d23a90` 대 작업 트리, VU 50 · 20초 · 6회)**: 요청당 워커 CPU 기준 평균 26.50µs(25.89–27.11) · 올린 쪽 평균 26.73µs(26.44–27.23) — 범위 겹침, 변화 없음(측정 한계 안).
+- **측정 검증**: `just verify-measurement` 238 / 238 일치, 실행 실패 0건(올리기 전 master도 238 / 238 — error-kind-detail 기록).
+- **확인 안 한 것**: 데스크톱 앱은 락 파일만 올렸고 빌드·실행해 보지 않았다(데스크톱 테스트는 커밋 게이트 밖). Windows 빌드는 CI가 본다.
