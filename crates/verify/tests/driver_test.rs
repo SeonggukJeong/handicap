@@ -39,24 +39,24 @@ async fn json_server(body: &'static str) -> String {
 
 #[test]
 fn parse_version_cases() {
-    assert_eq!(parse_version("0.17.0"), Some((0, 17, 0)));
+    assert_eq!(parse_version("0.19.0"), Some((0, 19, 0)));
     assert_eq!(parse_version("0.18.0-rc1"), Some((0, 18, 0)));
     assert_eq!(parse_version("x"), None);
 }
 
 #[tokio::test]
 async fn version_floor_rejects_old() {
-    let base = json_server(r#"{"version":"0.16.3"}"#).await;
+    let base = json_server(r#"{"version":"0.18.0"}"#).await;
     let err = Target::attach(&base).await.err().expect("Err여야 함");
-    assert!(err.to_string().contains("0.17.0"), "{err}");
+    assert!(err.to_string().contains("0.19.0"), "{err}");
 }
 
 #[tokio::test]
 async fn attach_accepts_current_version() {
-    let base = json_server(r#"{"version":"0.17.0","pool_mode":false}"#).await;
+    let base = json_server(r#"{"version":"0.19.0","pool_mode":false}"#).await;
     let t = Target::attach(&base).await.unwrap();
     assert!(t.attached);
-    assert_eq!(t.version, "0.17.0");
+    assert_eq!(t.version, "0.19.0");
     assert_eq!(t.base, base);
 }
 
@@ -228,7 +228,7 @@ async fn run_stub_with(c: StubCfg) -> RunStub {
                     tokio::time::sleep(Duration::from_millis(c.run_post_delay_ms)).await;
                     reply(&mut s, &format!(r#"{{"id":"{}"}}"#, c.run_id)).await;
                 } else if line.starts_with("GET /api/version") {
-                    reply(&mut s, r#"{"version":"0.17.0"}"#).await;
+                    reply(&mut s, r#"{"version":"0.19.0"}"#).await;
                 } else if line.starts_with("GET /api/pool/workers") {
                     match c.pool {
                         PoolReply::Mode(m) => {
@@ -467,12 +467,12 @@ async fn missing_pool_endpoint_is_not_pool_mode() {
     let t = Target::attach_with(&stub.base, AttachOptions::default())
         .await
         .unwrap();
-    assert_eq!(t.version, "0.17.0");
+    assert_eq!(t.version, "0.19.0");
 }
 
 #[tokio::test]
 async fn pool_endpoint_error_is_refused() {
-    let base = json_server(r#"{"version":"0.17.0"}"#).await;
+    let base = json_server(r#"{"version":"0.19.0"}"#).await;
     let e = Target::attach(&base)
         .await
         .err()
@@ -558,7 +558,7 @@ async fn redirects_are_not_followed() {
                 };
                 h.fetch_add(1, Ordering::SeqCst);
                 let _ = read_request(&mut s).await;
-                reply(&mut s, r#"{"version":"0.17.0","pool_mode":false}"#).await;
+                reply(&mut s, r#"{"version":"0.19.0","pool_mode":false}"#).await;
             }
         });
         format!("http://{addr}")
@@ -598,9 +598,9 @@ async fn redirects_are_not_followed() {
 #[tokio::test]
 async fn bad_version_text_is_refused() {
     for body in [
-        r#"{"version":"0.17.0\u001b[31m"}"#,
-        r#"{"version":"<b>0.17.0</b>"}"#,
-        r#"{"version":"0.17.0 rc"}"#,
+        r#"{"version":"0.19.0\u001b[31m"}"#,
+        r#"{"version":"<b>0.19.0</b>"}"#,
+        r#"{"version":"0.19.0 rc"}"#,
         r#"{"version":""}"#,
         r#"{"version":"abc"}"#,
     ] {
@@ -609,12 +609,12 @@ async fn bad_version_text_is_refused() {
         assert!(e.contains("버전 글자를 읽지 못함"), "{body}: {e}");
         assert!(!e.contains('\u{1b}') && !e.contains("<b>"), "{e}");
     }
-    let long = format!(r#"{{"version":"0.17.0+{}"}}"#, "a".repeat(58));
+    let long = format!(r#"{{"version":"0.19.0+{}"}}"#, "a".repeat(58));
     let base = json_server(Box::leak(long.into_boxed_str())).await;
     let e = Target::attach(&base).await.err().expect("65자").to_string();
     assert!(e.contains("버전 글자를 읽지 못함"), "{e}");
     let ok = format!(
-        r#"{{"version":"0.17.0+{}","pool_mode":false}}"#,
+        r#"{{"version":"0.19.0+{}","pool_mode":false}}"#,
         "a".repeat(57)
     );
     let base = json_server(Box::leak(ok.into_boxed_str())).await;

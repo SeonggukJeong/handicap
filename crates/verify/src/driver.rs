@@ -12,7 +12,7 @@ use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::Tolerances;
 
-pub const MIN_VERSION: (u64, u64, u64) = (0, 17, 0);
+pub const MIN_VERSION: (u64, u64, u64) = (0, 19, 0);
 
 const SETTLE_SLEEP: Duration = Duration::from_millis(500);
 const SETTLE_WITHIN: Duration = Duration::from_secs(5);
