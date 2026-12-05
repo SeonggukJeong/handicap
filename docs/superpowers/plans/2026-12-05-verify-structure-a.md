@@ -1,6 +1,6 @@
 # verify-structure 조각 A 구현 계획 — 구조 시험 여섯 + 짧은 판 `steps`
 
-REVIEW-GATE: PENDING
+REVIEW-GATE: APPROVED
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -829,7 +829,7 @@ impl Tolerances {
 | Setup | `준비 요청을 보낸 VU 수` | VU 수(프로파일의 `vus`, Expected) | `s_vus` — TruthServer | 0 |
 | Setup | `본 스텝 줄에 섞인 준비 스텝` | 0(Expected) | `steps[]`에 `s`의 id가 있으면 1 | 0 |
 | Setup | `준비에 실패한 VU가 보낸 본 요청` | 0(Expected) | `m_from_failed_vu` — TruthServer | 0 |
-| Setup | `본 요청을 보낸 VU 수` | 프로파일의 `vus` − `vus / 5`(Expected — 10이면 8; 준비가 실패하게 만든 VU를 뺀 수) | `m_vus` — TruthServer | 0 |
+| Setup | `본 요청을 보낸 VU 수` | 프로파일의 `vus` − `vus.div_ceil(5)`(Expected — 10이면 8; 준비가 실패하게 만든 VU를 뺀 수) | `m_vus` — TruthServer | 0 |
 | Setup | `넘겨받은 값이 다른 요청` | 0(Expected) | `wrong_k` — TruthServer | 0 |
 | Setup | `준비보다 먼저 나간 본 요청의 VU` | 0(Expected) | `m_before_s` — TruthServer | 0 |
 | Setup | `준비 응답 시간 p50`(`Unit::Millis`) | `s` 기록 `t_last − t_read`의 p50 ÷ 1000 | `setup.steps[s].p50_ms` | 아래 한계 −(정답 × 0.001 + 1)ms만(위쪽은 판정하지 않음) |
@@ -1120,7 +1120,7 @@ Expected: 새 시험 여섯의 건수·구조 항목이 모두 「일치」(응�
 - [ ] **Step 2: 부하기가 과부하가 아닌지 본다** — 새 시험이 도는 동안 부하기 프로세스의 CPU를 본다(`pgrep -P <컨트롤러 PID>`로 부하기 PID를 찾고 `ps -o time= -p <PID>`의 차이 ÷ 경과 시간; `ps %cpu`는 쓰지 않는다). 코어 하나의 70%를 넘으면 그 시험의 VU를 줄인다(10 → 5): **먼저** `cases_test.rs`·`compare_test.rs`의 condition 기대 글자를 고치고(tdd-guard), 그다음 `cases.rs`와 spec §3.3 표를 고친 뒤 Step 1부터 다시.
 
 - [ ] **Step 3: `scripts/measurement-tolerances.py`가 소제목과 띠를 읽게 한다** — 네 곳을 고친다(`section`이 없는 옛 `raw.json`과 기존 시험의 출력은 지금 그대로여야 한다 — 고치기 전후에 `docs/measurement/`에 보관된 옛 `raw.json`으로 돌려 출력이 같은지 `diff`로 본다):
-  1. **줄의 열쇠에 소제목을 넣는다** — 지금 `(시험 id, 라벨)`인 열쇠를 `(시험 id, section 또는 빈 글자, 라벨)`로. 그러지 않으면 스텝마다 있는 `요청 수`·`본문까지 p50`이 한 줄로 합쳐진다. 칸의 이름은 「시험 / 소제목 / 통계」.
+  1. **줄의 열쇠에 소제목을 넣는다** — 지금 `(시험 id, 라벨)`인 열쇠를 `(시험 id, section 또는 빈 글자, 라벨)`로. 그러지 않으면 스텝마다 있는 `요청 수`·`본문까지 p50`이 한 줄로 합쳐진다. 칸의 이름은 「시험 / 소제목 / 통계」. 통계 칸을 모으는 표(`cells`)의 열쇠에도 소제목을 넣는다. 소제목 칸은 빈 글자가 아닐 때만 찍는다(옛 출력과 같아야 하므로).
   2. **띠 항목은 차이로 판정하지 않는다** — `band_lower`가 null이 아닌 항목은 `d != 0`을 보지 않고 `verdict`가 「일치」인지만 본다(띠 안의 값은 정답 칸과 달라도 일치다). 지금 건수 검사(`if it["unit"] == "count": if d != 0 or …`)에 그 갈래를 더한다.
   3. **`b_ms`(다운로드 시간 여유)에 새 millis 줄을 섞지 않는다** — 지금은 단위가 millis인 줄을 모두 모은다. 라벨이 `묶음 시간 `으로 시작하거나 `준비 응답 시간 `으로 시작하는 줄은 뺀다. 묶음 시간은 따로 모아 `group_a_ms` 표로 낸다.
   4. **`--short`에 `steps`를 넣는다** — 지금 `cid not in ("fixed", "errors")`로 거르는 곳에 `steps`를 더하고, `steps`는 소제목마다(run 전체·스텝 a·b·c) p50 줄을 낸다.
