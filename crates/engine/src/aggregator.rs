@@ -40,7 +40,7 @@ pub struct BranchStat {
 
 /// A per-(step_id, kind) transport-send-failure count delta since the last drain
 /// (spec 2026-08-01 §3.3). counts-only, `branch_counts` 동형 — no cap (kind set is
-/// finite: the 8-variant `ErrorKind` taxonomy).
+/// finite: the fixed `ErrorKind` variants plus `other_os_<n>`, n in 1..=99,999).
 #[derive(Debug, Clone)]
 pub struct ErrorKindStat {
     pub step_id: String,

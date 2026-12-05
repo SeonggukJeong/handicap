@@ -4276,6 +4276,18 @@ mod tests {
         engine_kinds.extend(handicap_engine::SECTION_FIXED_FAILURE_KINDS);
         let mut sent: Vec<(&str, u64)> = engine_kinds.iter().map(|k| (*k, 1)).collect();
         sent.push(("not-a-kind", 1));
+        sent.push(("other_os_10055", 1));
+        let rejected_wire = [
+            "other_os_",
+            "other_os_0",
+            "other_os_012",
+            "other_os_100000",
+            "other_os_1x",
+            "other_os_+1",
+        ];
+        for r in rejected_wire {
+            sent.push((r, 1));
+        }
         let batch = pb::MetricBatch {
             run_id: run_id.clone(),
             worker_id: "w0".to_string(),
@@ -4289,8 +4301,13 @@ mod tests {
         let kinds: std::collections::BTreeMap<String, u64> =
             serde_json::from_str(&steps[0].failure_kinds).unwrap();
         let got: std::collections::BTreeSet<&str> = kinds.keys().map(String::as_str).collect();
-        let want: std::collections::BTreeSet<&str> = engine_kinds.iter().copied().collect();
+        let mut want: std::collections::BTreeSet<&str> = engine_kinds.iter().copied().collect();
+        want.insert("other_os_10055");
         assert_eq!(got, want);
+        assert!(got.contains("other_os_10055"));
+        for r in rejected_wire {
+            assert!(!got.contains(r), "{r}");
+        }
     }
 
     #[tokio::test]

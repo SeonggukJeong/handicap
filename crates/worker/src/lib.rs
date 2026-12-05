@@ -988,7 +988,7 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
 }
 
 /// send-실패 분류 delta counts (E1): engine `ErrorKindStat` → proto wire
-/// (`kind` becomes the 9-way lowercase_snake string via `ErrorKind::as_str()`).
+/// (`kind` becomes the lowercase_snake string (fixed kinds or `other_os_<n>`) via `ErrorKind::as_str()`).
 fn error_kind_stats_to_proto(stats: Vec<handicap_engine::ErrorKindStat>) -> Vec<ErrorKindStat> {
     stats
         .into_iter()

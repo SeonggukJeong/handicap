@@ -264,7 +264,9 @@ pub const SECTION_FIXED_FAILURE_KINDS: [&str; 7] = [
 
 /// 구간 통계의 `failure_kinds`에 실릴 수 있는 글자인가: 전송 실패 kind 전부 + 고정 분류 일곱.
 pub fn is_section_failure_kind(k: &str) -> bool {
-    SECTION_FIXED_FAILURE_KINDS.contains(&k) || ErrorKind::ALL.iter().any(|e| e.as_str() == k)
+    SECTION_FIXED_FAILURE_KINDS.contains(&k)
+        || ErrorKind::ALL.iter().any(|e| e.as_str() == k)
+        || crate::error_kind::is_other_os_wire(k)
 }
 
 /// 렌더 단계 엔진 오류 중 준비 실패로 분류하는 것: (종류, 변수 이름). 나머지는 `None`.
