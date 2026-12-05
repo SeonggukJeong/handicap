@@ -1761,7 +1761,9 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 
 ## tokio-bump — tokio 1.52.3 → 1.54.1 (2026-12-05, 사용자 승인 소형 작업 — spec/plan 없음)
 
-- **무엇**: `Cargo.lock`과 `desktop/src-tauri/Cargo.lock`의 tokio만 1.54.1로(`cargo update -p tokio --precise 1.54.1`, 다른 크레이트 판 변화 없음). 코드 변경 없음. tokio 1.54.0이 MSRV를 1.85로 올렸고 워크스페이스 MSRV(1.85)와 같다.
-- **성능(`/perf-ab`, 기준 `67d23a90` 대 작업 트리, VU 50 · 20초 · 6회)**: 요청당 워커 CPU 기준 평균 26.50µs(25.89–27.11) · 올린 쪽 평균 26.73µs(26.44–27.23) — 범위 겹침, 변화 없음(측정 한계 안).
-- **측정 검증**: `just verify-measurement` 238 / 238 일치, 실행 실패 0건(올리기 전 master도 238 / 238 — error-kind-detail 기록).
+- **무엇**: `Cargo.lock`과 `desktop/src-tauri/Cargo.lock`의 tokio 판·체크섬 두 줄씩만 1.54.1로. 코드 변경 없음. **첫 커밋 `ff845a42`는 `cargo update -p tokio --precise 1.54.1`의 결과를 그대로 넣어, tokio 말고도 다른 크레이트 일곱 개의 의존 연결이 옛 판 쪽으로 바뀌어 있었다**(hyper-util·quinn·quinn-udp의 `socket2 0.6.3 → 0.5.10`, errno·rustix·tempfile·winapi-util의 `windows-sys 0.61.2 → 0.52.0`·`0.48.0`; 데스크톱 락도 같은 꼴) — 머지 뒤 락 diff를 읽다 발견했고, 다음 커밋에서 옛 락에 tokio 두 줄만 손으로 바꾼 락으로 되돌렸다(`cargo metadata --locked`가 두 락 모두 그대로 받아들임). tokio 1.54.0이 MSRV를 1.85로 올렸고 워크스페이스 MSRV(1.85)와 같다.
+- **성능(`/perf-ab`, 기준 `67d23a90` 대 작업 트리, VU 50 · 20초 · 6회)**: 최종 락(두 줄만 바꾼 것)으로 요청당 워커 CPU 기준 평균 26.58µs(26.07–26.86) · 올린 쪽 평균 26.22µs(25.86–26.58) — 범위 겹침, 변화 없음(측정 한계 안). 첫 커밋의 락으로도 범위 겹침이었다(기준 26.50µs(25.89–27.11) · 올린 쪽 26.73µs(26.44–27.23)).
+- **함정**: **`cargo update -p <크레이트>`는 그 크레이트만 바꾸지 않는다** — 이 리포의 락은 지금 cargo(1.99.1)가 스스로 고르는 연결과 달라서, 판을 그대로 두는 `cargo update -p tokio --precise 1.52.3`만 돌려도 같은 일곱 연결이 바뀐다(실측). 명령 출력은 `Updating tokio` 한 줄뿐이라 드러나지 않는다. 락을 건드린 커밋은 `git diff -- Cargo.lock`의 `^[+-]` 줄을 다 읽고, 뜻한 것만 바뀌었는지 확인할 것.
+  - **tokio 1.54는 받은 소켓을 처음부터 쓰기 가능으로 둔다 — 요청을 읽지 않고 답하는 테스트 가짜 서버는 응답이 요청보다 먼저 도착해 깨진다**: 커밋 게이트에서 `trace_scenario::timed_out_on_body_read_timeout`이 `error sending request`(11ms)로 실패했다. 혼자 40번은 다 통과, 테스트 바이너리를 48개씩 동시에 2,000번 돌리면 tokio 1.52.3은 실패 0(두 번 = 4,000번 중 0), 1.54.1은 1,315·1,377·1,316번 실패. 가짜 서버가 `accept` 뒤 요청을 `read`하고 답하게 고치자 1.54.1에서 2,000번 중 실패 0. 「hyper가 요청보다 먼저 온 응답을 연결 오류로 본다」는 것은 이 결과에서 미룬 설명이고 hyper 안을 직접 확인하지는 않았다. `accept` 뒤 `read` 없이 `write_all`하는 가짜 서버는 이것 하나였다(`grep -rn -A8 "accept()" crates --include='*.rs'`). 첫 커밋 `ff845a42`의 게이트는 통과했지만 같은 경합을 운으로 지났을 수 있다(확인 안 함).
+- **측정 검증**: `just verify-measurement` 238 / 238 일치, 실행 실패 0건 — 첫 커밋의 락·최종 락 각각(올리기 전 master도 238 / 238 — error-kind-detail 기록).
 - **확인 안 한 것**: 데스크톱 앱은 락 파일만 올렸고 빌드·실행해 보지 않았다(데스크톱 테스트는 커밋 게이트 밖). Windows 빌드는 CI가 본다.

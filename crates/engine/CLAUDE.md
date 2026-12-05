@@ -105,6 +105,7 @@
 
 ## 테스트
 
+- **손으로 짠 가짜 서버는 `accept` 뒤 요청을 `read`하고 나서 응답을 쓸 것** (tokio-bump): tokio 1.54부터 받은 소켓이 처음부터 쓰기 가능이라, 읽지 않고 `write_all`하면 응답이 요청보다 먼저 도착해 클라이언트가 `error sending request`로 실패한다(부하가 걸릴 때만 — 48개 동시 2,000번 중 약 1,300번, 혼자 돌리면 통과).
 - **Ramp-up 테스트의 flakiness 한계** (Slice 4): 1초 윈도우 단위에서 "first window count < later window count" 검증은 환경 부하에 민감. 매 초마다 정확히 `floor(target/ramp)` VU spawn을 검사하지 말고 monotonic non-decreasing trend만 검사.
 - **plan/fixture 의 placeholder ULID `01HX000000000000000000000L` 은 INVALID** (Slice 7): ULID 는 Crockford base32(`[0-9A-HJKMNP-TV-Z]`)라 `I`/`L`/`O`/`U` 를 제외한다. spec/plan 의 `01HX...` 자리표시자를 그대로 테스트 fixture 에 박으면 ULID 파서가 거부한다. 테스트용 ULID 는 이 네 글자를 피해서 적을 것(`...0010` 등).
 - **성능 회귀 테스트는 고정 시간 상한 금지 — 같은 입력의 작은 기준선 대비 비율로** (genvar-per-request): `reqgen::build_is_linear_…`는 N=1 기준선 대비 `full < 30×`(측정 linear ~1.3×/quadratic ~700×, 3회 min). 고정 상한은 느린 CI 러너에서 터지면 그 머신의 이후 cargo 커밋 전부를 거부한다.

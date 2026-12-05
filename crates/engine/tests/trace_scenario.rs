@@ -567,11 +567,14 @@ async fn timed_out_on_send_timeout() {
 
 #[tokio::test]
 async fn timed_out_on_body_read_timeout() {
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
+        // 요청을 받은 뒤에 답한다 — 요청보다 먼저 온 응답은 hyper가 연결 오류로 본다.
+        let mut buf = [0u8; 1024];
+        let _ = sock.read(&mut buf).await;
         let _ = sock
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
             .await;
