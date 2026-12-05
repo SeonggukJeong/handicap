@@ -123,6 +123,12 @@ fn count_item(label: &str, truth: u64, measured: f64) -> Item {
     )
 }
 
+/// 줄들의 값을 더할 때 쓴다. 빈 줄의 합이 +0.0이 되도록 `fold(0.0, add)`로 부른다
+/// (`Iterator::sum::<f64>()`은 빈 줄에서 -0.0을 돌려주고 그 값이 raw.json에 `-0.0`으로 찍힌다).
+fn add(a: f64, b: f64) -> f64 {
+    a + b
+}
+
 fn num(v: &Value) -> f64 {
     v.as_f64().unwrap_or(f64::NAN)
 }
@@ -897,7 +903,7 @@ pub fn compare_structured(
     let step_sum = steps.map_or(f64::NAN, |a| {
         a.iter()
             .map(|x| x.get("count").map_or(f64::NAN, num))
-            .sum::<f64>()
+            .fold(0.0, add)
     });
     part.push(identity_item(
         "스텝 합계 = 요청 수",
@@ -1042,7 +1048,7 @@ fn loop_items(
             rows.iter()
                 .filter(|x| index(x) == Some(k))
                 .map(|x| x.get("count").map_or(f64::NAN, num))
-                .sum::<f64>()
+                .fold(0.0, add)
         });
         out.push(count_item(
             &format!("회차 {} 요청 수", k.saturating_add(1)),
@@ -1096,7 +1102,7 @@ fn while_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<It
             b.iter()
                 .filter(|x| pass(x) == Some(k))
                 .map(|x| x.get("completed").map_or(f64::NAN, num))
-                .sum::<f64>()
+                .fold(0.0, add)
         });
         out.push(count_item(
             &format!("{k}회차에서 끝난 반복 수"),
@@ -1152,7 +1158,7 @@ fn branch_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<I
             a.iter()
                 .filter(|x| name_of(x) == Some(name))
                 .map(|x| x.get("count").map_or(f64::NAN, num))
-                .sum::<f64>()
+                .fold(0.0, add)
         })
     };
     for (branch, kind, step, mark) in BRANCHES {
@@ -1175,7 +1181,7 @@ fn branch_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<I
                 !name_of(x).is_some_and(|n| matches!(n, "then" | "elif_0" | "else" | "none"))
             })
             .map(|x| x.get("count").map_or(f64::NAN, num))
-            .sum::<f64>()
+            .fold(0.0, add)
     });
     out.push(handicap_zero("모르는 분기 이름의 결정 수", unknown));
 }

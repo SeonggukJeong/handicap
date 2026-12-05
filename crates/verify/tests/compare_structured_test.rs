@@ -775,6 +775,19 @@ fn branch_none_row_must_be_absent_or_zero() {
     );
 }
 
+#[test]
+fn absent_branch_rows_measure_positive_zero() {
+    let sp = spec("branch");
+    let l = branch_log(&[MARK_KIND_A, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C], false);
+    let b = json!([branch("then", 2), branch("elif_0", 1), branch("else", 1)]);
+    let v = run(&sp, &l, branch_report(&sp, &l, b));
+    for label in ["분기 결정 수 none", "모르는 분기 이름의 결정 수"] {
+        let it = find(&v, "구조", label);
+        assert_eq!(it.verdict, Verdict::Match, "{label}");
+        assert_eq!(it.measured.to_bits(), 0.0_f64.to_bits(), "{label}");
+    }
+}
+
 // ── parallel ──
 
 /// v1의 반복마다 (스텝, 반복 안 시작 ms, 걸린 ms).
@@ -1147,4 +1160,66 @@ fn missing_group_latency_block_is_mismatch() {
     let it = find(&v, "구조", "동시 분기 묶음 수");
     assert!(it.measured.is_nan());
     assert_eq!(it.verdict, Verdict::Mismatch);
+}
+
+// ── 실측한 허용 폭 표 ──
+
+#[test]
+fn full_table_has_measured_values() {
+    use handicap_verify::tolerance::Stat;
+    const STATS: [Stat; 5] = [Stat::Min, Stat::Mean, Stat::P50, Stat::P95, Stat::P99];
+
+    let full = Tolerances::for_os("macos", Suite::Full);
+    for c in structure_cases() {
+        let s = c.structure.as_ref().unwrap();
+        let mut names = vec![""];
+        names.extend(s.steps.iter().filter(|d| !d.setup).map(|d| d.name));
+        for name in names {
+            for st in STATS {
+                let a = full.step_a_us(c.id, name, st);
+                assert!(
+                    a.is_some_and(|a| a >= 300),
+                    "{} {name:?} {st:?}: {a:?}",
+                    c.id
+                );
+            }
+        }
+    }
+    assert!(full.group_a_ms("parallel", Stat::P50).is_some());
+    assert!(full.group_a_ms("parallel", Stat::P95).is_some());
+    assert_eq!(full.group_a_ms("steps", Stat::P50), None);
+    assert_eq!(full.step_a_us("fixed", "", Stat::P50), None);
+
+    let short = Tolerances::for_os("macos", Suite::Short);
+    for name in ["", "a", "b", "c"] {
+        assert!(
+            short.step_a_us("steps", name, Stat::P50).is_some(),
+            "{name:?}"
+        );
+        for st in [Stat::Min, Stat::Mean, Stat::P95, Stat::P99] {
+            assert_eq!(short.step_a_us("steps", name, st), None, "{name:?} {st:?}");
+        }
+    }
+    assert_eq!(short.group_a_ms("parallel", Stat::P50), None);
+}
+
+#[test]
+fn structure_constants_are_pinned() {
+    use handicap_verify::tolerance::Stat;
+    let full = Tolerances::for_os("macos", Suite::Full);
+    assert_eq!(full.step_a_us("steps", "", Stat::P50), Some(1_500));
+    assert_eq!(full.step_a_us("steps", "c", Stat::P99), Some(2_400));
+    assert_eq!(full.step_a_us("loop", "t", Stat::P50), Some(1_000));
+    assert_eq!(full.step_a_us("loop_while", "w", Stat::Min), Some(1_000));
+    assert_eq!(full.step_a_us("branch", "d", Stat::Mean), Some(1_300));
+    assert_eq!(full.step_a_us("parallel", "p1", Stat::P99), Some(2_600));
+    assert_eq!(full.step_a_us("setup", "m", Stat::P95), Some(1_500));
+    assert_eq!(full.step_a_us("setup", "s", Stat::P50), None);
+    assert_eq!(full.step_a_us("steps", "a", Stat::P90), None);
+    assert_eq!(full.step_a_us("steps", "a", Stat::Max), None);
+    assert_eq!(full.group_a_ms("parallel", Stat::P50), Some(2));
+    assert_eq!(full.group_a_ms("parallel", Stat::P95), Some(2));
+    let short = Tolerances::for_os("macos", Suite::Short);
+    assert_eq!(short.step_a_us("steps", "", Stat::P50), Some(11_000));
+    assert_eq!(short.step_a_us("steps", "c", Stat::P50), Some(13_000));
 }

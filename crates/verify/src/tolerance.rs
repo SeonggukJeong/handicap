@@ -90,6 +90,64 @@ fn short_body_p50_a_us(case_id: &str) -> Option<u64> {
     }
 }
 
+// 구조 시험의 값은 같은 macOS(Apple M4 Pro)에서 2026-12-06에 전체 판 5번(릴리즈 빌드)·
+// 짧은 판 10번(디버그 빌드)을 재어 정했다(verify-structure).
+/// 전체 판 구조 시험의 본문까지 위쪽 여유 A(µs). step이 빈 글자면 run 전체 줄.
+/// 통계 순서 = 최소·평균·p50·p95·p99(구조 시험은 p90 행을 내지 않는다).
+fn full_step_a_us(case_id: &str, step: &str, stat: Stat) -> Option<u64> {
+    let row = match (case_id, step) {
+        ("steps", "") => [1_100, 1_300, 1_500, 1_600, 1_800],
+        ("steps", "a") => [1_100, 1_200, 1_400, 1_600, 2_000],
+        ("steps", "b") => [1_600, 1_300, 1_500, 1_600, 1_900],
+        ("steps", "c") => [1_400, 1_500, 1_500, 1_800, 2_400],
+        ("loop", "") => [1_100, 1_300, 1_300, 1_600, 1_700],
+        ("loop", "l") => [1_000, 1_300, 1_400, 1_600, 1_700],
+        ("loop", "t") => [1_100, 1_200, 1_000, 1_600, 1_800],
+        ("loop_while", "") => [900, 1_200, 1_100, 1_500, 1_900],
+        ("loop_while", "t") => [900, 1_100, 1_100, 1_500, 1_900],
+        ("loop_while", "w") => [1_000, 1_200, 1_300, 1_600, 1_900],
+        ("branch", "") => [800, 1_200, 1_400, 1_500, 1_700],
+        ("branch", "d") => [1_400, 1_300, 1_500, 1_600, 1_800],
+        ("branch", "ta") => [900, 1_200, 1_300, 1_500, 1_900],
+        ("branch", "tb") => [1_200, 1_200, 1_300, 1_400, 1_700],
+        ("branch", "tc") => [1_100, 1_200, 1_300, 1_400, 1_800],
+        ("parallel", "") => [900, 1_400, 1_700, 1_600, 2_000],
+        ("parallel", "p1") => [1_300, 1_600, 1_700, 2_100, 2_600],
+        ("parallel", "p2") => [1_200, 1_500, 1_600, 1_900, 2_200],
+        ("parallel", "p3") => [900, 1_300, 1_000, 1_700, 2_300],
+        ("parallel", "z") => [1_100, 1_300, 1_200, 1_600, 2_300],
+        ("setup", "") => [800, 1_100, 1_100, 1_500, 1_600],
+        ("setup", "m") => [800, 1_100, 1_100, 1_500, 1_600],
+        _ => return None,
+    };
+    let at = match stat {
+        Stat::Min => 0,
+        Stat::Mean => 1,
+        Stat::P50 => 2,
+        Stat::P95 => 3,
+        Stat::P99 => 4,
+        Stat::P90 | Stat::Max => return None,
+    };
+    Some(row[at])
+}
+
+/// 짧은 판 구조 시험의 본문까지 p50 위쪽 여유 A(µs).
+fn short_step_p50_a_us(case_id: &str, step: &str) -> Option<u64> {
+    match (case_id, step) {
+        ("steps", "") | ("steps", "a") | ("steps", "b") => Some(11_000),
+        ("steps", "c") => Some(13_000),
+        _ => None,
+    }
+}
+
+/// 전체 판 parallel 묶음 시간의 위쪽 여유(ms).
+fn full_group_a_ms(case_id: &str, stat: Stat) -> Option<u64> {
+    match (case_id, stat) {
+        ("parallel", Stat::P50) | ("parallel", Stat::P95) => Some(2),
+        _ => None,
+    }
+}
+
 impl Tolerances {
     pub fn for_os(os: &str, kind: Suite) -> Tolerances {
         Tolerances {
@@ -143,18 +201,26 @@ impl Tolerances {
     }
 
     /// 구조 시험의 본문까지 위쪽 여유 A(µs). step이 빈 글자면 run 전체 줄.
-    pub fn step_a_us(&self, _case_id: &str, _step: &str, _stat: Stat) -> Option<u64> {
+    pub fn step_a_us(&self, case_id: &str, step: &str, stat: Stat) -> Option<u64> {
         match self.table {
             Table::Uniform(a) => Some(a),
-            Table::Full | Table::Short => None,
+            Table::Full => full_step_a_us(case_id, step, stat),
+            Table::Short => {
+                if stat == Stat::P50 {
+                    short_step_p50_a_us(case_id, step)
+                } else {
+                    None
+                }
+            }
         }
     }
 
     /// parallel 묶음 시간의 위쪽 여유(ms).
-    pub fn group_a_ms(&self, _case_id: &str, _stat: Stat) -> Option<u64> {
+    pub fn group_a_ms(&self, case_id: &str, stat: Stat) -> Option<u64> {
         match self.table {
             Table::Uniform(a) => Some(a.div_ceil(1000)),
-            Table::Full | Table::Short => None,
+            Table::Full => full_group_a_ms(case_id, stat),
+            Table::Short => None,
         }
     }
 

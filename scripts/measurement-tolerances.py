@@ -17,8 +17,15 @@
 도출 규칙(전체 판): a_us = 그 칸 최대 차이의 3배를 100µs 단위로 올림(최소 300),
   b_ms = 본문 |차이| 최댓값의 3배 올림(최소 2),
   rate_rel = 처리량 상대 차이 최댓값의 3배를 소수 셋째 자리로 올림(최소 0.005).
-짧은 판(--short): a_us(P50) = 최대 차이의 10배를 1,000µs 단위로 올림(fixed·errors만).
+짧은 판(--short): a_us(P50) = 최대 차이의 10배를 1,000µs 단위로 올림(fixed·errors·steps만).
 errors의 표본 셋(통과한·실패한·모든 요청)은 한 칸으로 보고 가장 큰 차이를 쓴다.
+
+구조 시험(항목에 소제목 section이 있는 raw.json): 같은 라벨이 소제목마다 있으므로 줄을
+(시험, 소제목, 라벨)로 나누고 항목 칸에 「소제목 / 라벨」을 찍는다. 응답 시간 칸은
+step_a_us(시험 / 소제목 / 통계)로 따로 낸다(규칙은 a_us와 같다).
+아래–위 한계로 판정하는 항목(band_lower가 있는 항목)은 차이가 아니라 판정이 「일치」인지만 본다.
+「묶음 시간 」 줄은 b_ms에 섞지 않고 group_a_ms로 낸다: 최대 차이의 3배를 1ms 단위로 올림(최소 2).
+「준비 응답 시간 」 줄은 위쪽을 판정하지 않으므로 상수를 내지 않는다. 두 줄 모두 아래 한계는 본다.
 """
 import json
 import math
@@ -37,6 +44,8 @@ STAT_LABELS = {
 SAMPLE_PREFIXES = ("통과한 요청 ", "실패한 요청 ", "모든 요청 ")
 # 기준 이름 -> 상수 이름. 기준 이름이 없는 라벨(옛 raw.json)은 헤더까지.
 BASES = (("본문까지 ", "a_us_body"), ("헤더까지 ", "a_us"))
+GROUP_PREFIX = "묶음 시간 "
+SETUP_TIME_PREFIX = "준비 응답 시간 "
 
 
 def fnum(v):
@@ -83,8 +92,9 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
 
-    rows = {}  # (case, label) -> {unit, diffs[], rel[]}
+    rows = {}  # (case, section, label) -> {unit, diffs[], rel[]}
     order = []
+    sections = []  # 소제목이 처음 나온 순서
     problems = []
     for p in paths:
         data = json.load(open(p, encoding="utf-8"))
@@ -94,27 +104,39 @@ def main(argv):
                 problems.append(f"{p}: {cid}: 실행 실패: {case.get('reason')}")
                 continue
             for it in case["items"]:
-                key = (cid, it["label"])
+                sec = it.get("section") or ""
+                if sec not in sections:
+                    sections.append(sec)
+                name = f"{sec} / {it['label']}" if sec else it["label"]
+                key = (cid, sec, it["label"])
                 if key not in rows:
                     rows[key] = {"unit": it["unit"], "diffs": [], "rel": []}
                     order.append(key)
                 t, m = it["truth"], it["measured"]
                 if m is None or t is None:
-                    problems.append(f"{p}: {cid}: {it['label']}: 측정값 없음")
+                    problems.append(f"{p}: {cid}: {name}: 측정값 없음")
                     continue
                 d = fnum(m) - fnum(t)
                 rows[key]["diffs"].append(d)
                 if it["unit"] == "per_sec" and t:
                     rows[key]["rel"].append(abs(d) / fnum(t))
                 lo = it.get("lower")
-                if it["unit"] == "count":
+                if it.get("band_lower") is not None:
+                    if it["verdict"] != "일치":
+                        problems.append(
+                            f"{p}: {cid}: {name}: 한계 밖 아래={fmt(it['band_lower'])} 위={fmt(it['band_upper'])} measured={fmt(m)}"
+                        )
+                elif it["unit"] == "count":
                     if d != 0 or it["verdict"] != "일치":
                         problems.append(
-                            f"{p}: {cid}: {it['label']}: 건수 불일치 truth={fmt(t)} measured={fmt(m)}"
+                            f"{p}: {cid}: {name}: 건수 불일치 truth={fmt(t)} measured={fmt(m)}"
                         )
-                elif it["unit"] == "micros" and lo is not None and d < fnum(lo):
+                elif lo is not None and d < fnum(lo) and (
+                    it["unit"] == "micros"
+                    or it["label"].startswith((GROUP_PREFIX, SETUP_TIME_PREFIX))
+                ):
                     problems.append(
-                        f"{p}: {cid}: {it['label']}: 한계(lower) 깸 차이={fmt(d)} lower={fmt(lo)}"
+                        f"{p}: {cid}: {name}: 한계(lower) 깸 차이={fmt(d)} lower={fmt(lo)}"
                     )
 
     print("# 1) 항목별 차이 (measured - truth)")
@@ -124,8 +146,9 @@ def main(argv):
         if not r["diffs"]:
             continue
         mn, mx = min(r["diffs"]), max(r["diffs"])
+        item = f"{key[1]} / {key[2]}" if key[1] else key[2]
         print(
-            f"{key[0]}\t{key[1]}\t{r['unit']}\t{len(r['diffs'])}\t{fmt(mn)}\t{fmt(mx)}\t{fmt(max(abs(mn), abs(mx)))}"
+            f"{key[0]}\t{item}\t{r['unit']}\t{len(r['diffs'])}\t{fmt(mn)}\t{fmt(mx)}\t{fmt(max(abs(mn), abs(mx)))}"
         )
 
     print()
@@ -133,34 +156,49 @@ def main(argv):
     print("상수\t시험·통계\t단위\t실측 최대 차이\t규칙\t값")
     # 칸별 최대 차이(micros)
     cells = {}
-    for (cid, label), r in rows.items():
+    for (cid, sec, label), r in rows.items():
         if r["unit"] != "micros" or not r["diffs"]:
             continue
         cs = stat_of(label)
         if cs is None:
             continue
         const, st = cs
-        key = (const, cid, st)
+        if sec:
+            const = "step_a_us"
+        key = (const, cid, sec, st)
         cells[key] = max(cells.get(key, max(r["diffs"])), max(r["diffs"]))
     stat_order = list(STAT_LABELS.values())
-    const_order = [name for _, name in reversed(BASES)]
-    for (const, cid, st) in sorted(
-        cells, key=lambda k: (const_order.index(k[0]), k[1], stat_order.index(k[2]))
+    const_order = [name for _, name in reversed(BASES)] + ["step_a_us"]
+    for (const, cid, sec, st) in sorted(
+        cells,
+        key=lambda k: (const_order.index(k[0]), k[1], sections.index(k[2]), stat_order.index(k[3])),
     ):
-        mx = cells[(const, cid, st)]
+        mx = cells[(const, cid, sec, st)]
+        where = f"{cid} / {sec} / {st}" if sec else f"{cid} {st}"
         if short:
-            if st != "P50" or cid not in ("fixed", "errors"):
+            if st != "P50" or cid not in ("fixed", "errors", "steps"):
                 continue
             v = max(ceil_to(10 * mx, 1000), 1000)
-            print(f"{const}(P50)\t{cid} {st}\tmicros\t{fmt(mx)}\t10배를 1000µs 단위 올림\t{v}")
+            print(f"{const}(P50)\t{where}\tmicros\t{fmt(mx)}\t10배를 1000µs 단위 올림\t{v}")
         else:
             if st == "Max" or cid in ("timeout", "conn_close"):
                 v = "판정 안 함"
             else:
                 v = max(ceil_to(3 * mx, 100), 300)
-            print(f"{const}\t{cid} {st}\tmicros\t{fmt(mx)}\t3배를 100µs 단위 올림(최소 300)\t{v}")
+            print(f"{const}\t{where}\tmicros\t{fmt(mx)}\t3배를 100µs 단위 올림(최소 300)\t{v}")
     if not short:
-        body = [abs(d) for (c, l), r in rows.items() if r["unit"] == "millis" for d in r["diffs"]]
+        for (cid, sec, label), r in rows.items():
+            if r["unit"] != "millis" or not label.startswith(GROUP_PREFIX) or not r["diffs"]:
+                continue
+            mx = max(r["diffs"])
+            v = max(math.ceil(3 * mx), 2)
+            print(f"group_a_ms\t{cid} {label[len(GROUP_PREFIX):]}\tmillis\t{fmt(mx)}\t3배를 1ms 단위 올림(최소 2)\t{v}")
+        body = [
+            abs(d)
+            for (c, sec, l), r in rows.items()
+            if r["unit"] == "millis" and not l.startswith((GROUP_PREFIX, SETUP_TIME_PREFIX))
+            for d in r["diffs"]
+        ]
         if body:
             mx = max(body)
             v = max(math.ceil(3 * mx), 2)
