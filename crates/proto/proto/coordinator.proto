@@ -48,7 +48,7 @@ message BranchStat {
 
 message ErrorKindStat {
   string step_id = 1;
-  string kind = 2;      // "connect_refused"|"connection_reset"|"connect_timeout"|"timeout"|"dns"|"tls"|"local_port_exhaustion"|"other"|"blank_var"
+  string kind = 2;      // "connect_refused"|"connection_reset"|"connect_timeout"|"timeout"|"dns"|"tls"|"local_port_exhaustion"|"connection_aborted"|"network_unreachable"|"permission_denied"|"too_many_open_files"|"canceled"|"other"|"other_os_<n>" (n = 1..=99999)|"blank_var"
   uint64 count = 3;     // delta since last flush
 }
 

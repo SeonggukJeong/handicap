@@ -3473,10 +3473,11 @@ describe("RunDialog — 연결 수립 타임아웃 (E3)", () => {
     renderDialog();
     await toDetailed(user);
     await user.click(screen.getByRole("button", { name: /판정·고급/ }));
-    expect(screen.getByLabelText(ko.loadModel.connectTimeout)).toHaveAttribute(
-      "placeholder",
-      ko.loadModel.connectTimeoutPlaceholder,
-    );
+    const field = screen.getByLabelText(ko.loadModel.connectTimeout);
+    await user.clear(field);
+    expect(field).toHaveValue(null);
+    expect(field).toHaveAttribute("placeholder", ko.loadModel.connectTimeoutPlaceholder);
+    expect(ko.loadModel.connectTimeoutPlaceholder).toBe("미설정");
   });
 
   // final-fix-wave N3: 힌트가 발행 전엔 "HTTP 타임아웃보다 작아야 한다"는 교차-필드
@@ -3487,7 +3488,8 @@ describe("RunDialog — 연결 수립 타임아웃 (E3)", () => {
     renderDialog();
     await toDetailed(user);
     await user.click(screen.getByRole("button", { name: /판정·고급/ }));
-    expect(screen.getByText(/HTTP 타임아웃이 10초 이하면 그보다 1초 짧게/)).toBeInTheDocument();
+    expect(screen.getByText(/HTTP 타임아웃보다 작아야 합니다/)).toBeInTheDocument();
+    expect(screen.getByText(/새 run은 10초로 시작/)).toBeInTheDocument();
   });
 });
 
@@ -4643,7 +4645,7 @@ describe("RunDialog — 연결 수립 타임아웃 기본값 (error-kind-detail)
     });
     renderDialog();
     await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "PN");
-    expect(screen.getByRole("radio", { name: "상세" })).toBeChecked();
+    await waitFor(() => expect(screen.getByRole("radio", { name: "상세" })).toBeChecked());
     expect(await screen.findByLabelText(ko.loadModel.connectTimeout)).toHaveValue(null);
     await user.click(screen.getByRole("button", { name: "실행하기" }));
     await waitFor(() => expect(postedProfile()).not.toHaveProperty("connect_timeout_seconds"));
