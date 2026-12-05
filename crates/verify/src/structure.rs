@@ -155,6 +155,8 @@ pub struct Groups {
     pub p3_before_p2: u64,
     /// z가 있는데 묶음이 다 끝나지 않았거나 z의 t_read가 p1·p3의 t_head보다 이른 반복 수.
     pub z_before_group: u64,
+    /// p1·p2·p3·z 가운데 같은 스텝 이름의 기록이 둘 이상인 반복 수.
+    pub duplicate_step: u64,
     /// 끝난 묶음의 시간(가장 늦은 t_head − 가장 이른 t_read, µs).
     pub durations_us: Vec<u64>,
 }
@@ -165,10 +167,17 @@ pub fn parallel_groups(log: &CaseLog) -> Groups {
         not_concurrent: 0,
         p3_before_p2: 0,
         z_before_group: 0,
+        duplicate_step: 0,
         durations_us: Vec::new(),
     };
     let all: Vec<&Record> = log.records.iter().collect();
     for rs in by_iteration(&all).values() {
+        let twice = ["p1", "p2", "p3", "z"]
+            .iter()
+            .any(|&name| rs.iter().filter(|r| r.tags.step == name).count() > 1);
+        if twice {
+            g.duplicate_step += 1;
+        }
         let first = |name: &str| rs.iter().copied().find(|r| r.tags.step == name);
         let done = |name: &str| {
             first(name).and_then(|r| match (r.ending, r.t_head) {
@@ -214,6 +223,7 @@ pub struct SetupTruth {
     pub s_ok: u64,             // 200
     pub s_failed: u64,         // 400 이상
     pub s_vus: u64,            // s를 보낸 서로 다른 v
+    pub s_ok_vus: u64,         // s에 200을 받은 서로 다른 v
     pub m_vus: u64,            // m을 보낸 서로 다른 v
     pub m_from_failed_vu: u64, // s에 200을 받지 않은 v가 보낸 m 수
     pub wrong_k: u64,          // k != "t<v>"인 m 수
@@ -247,6 +257,7 @@ pub fn setup_truth(log: &CaseLog) -> SetupTruth {
         s_ok: s.iter().filter(|r| r.status == 200).count() as u64,
         s_failed: s.iter().filter(|r| r.status >= 400).count() as u64,
         s_vus: distinct_vus(s),
+        s_ok_vus: ok_vus.len() as u64,
         m_vus: distinct_vus(m),
         m_from_failed_vu: m
             .iter()

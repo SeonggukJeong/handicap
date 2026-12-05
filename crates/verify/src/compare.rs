@@ -129,6 +129,23 @@ fn add(a: f64, b: f64) -> f64 {
     a + b
 }
 
+/// 줄들을 한 번 훑어 열쇠마다 `value` 칸의 합을 낸다. 열쇠가 없는 줄은 빠지고,
+/// 값 칸이 없는 줄은 그 열쇠의 합에 NaN을 더한다. 합은 0.0에서 시작해 줄 순서대로 더한다.
+fn sums_by_key<'a, K: Ord>(
+    rows: impl IntoIterator<Item = &'a Value>,
+    key: impl Fn(&'a Value) -> Option<K>,
+    value: &str,
+) -> BTreeMap<K, f64> {
+    let mut m: BTreeMap<K, f64> = BTreeMap::new();
+    for x in rows {
+        if let Some(k) = key(x) {
+            let e = m.entry(k).or_insert(0.0);
+            *e = add(*e, x.get(value).map_or(f64::NAN, num));
+        }
+    }
+    m
+}
+
 fn num(v: &Value) -> f64 {
     v.as_f64().unwrap_or(f64::NAN)
 }
@@ -440,7 +457,7 @@ fn latency_items(
                             .and_then(Value::as_u64)
                             .map_or(f64::NAN, |n| n as f64)
                     })
-                    .sum::<f64>()
+                    .fold(0.0, add)
             });
         out.push(count_item(
             &format!("{prefix}응답 시간 표본 수"),
@@ -601,8 +618,20 @@ fn status_items(
     }
     for key in odd_keys {
         let measured = dist.and_then(|d| d.get(key)).map_or(f64::NAN, num);
-        out.push(count_item(&format!("{prefix}상태 코드 {key}"), 0, measured));
+        out.push(count_item(
+            &format!("{prefix}상태 코드 {}", report_text_label(key)),
+            0,
+            measured,
+        ));
     }
+}
+
+/// 리포트가 준 글을 라벨에 넣을 때: 앞 16글자만 남기고 제어 글자는 `?`로 바꾼다.
+fn report_text_label(text: &str) -> String {
+    text.chars()
+        .take(16)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 /// 기준값이 리포트의 요청 수인 항등식 행.
@@ -647,7 +676,7 @@ fn run_count_items(records: &[&Record], report: &Value, out: &mut Vec<Item>) {
         Source::TruthServer,
     ));
 
-    let dist_sum = dist.map_or(f64::NAN, |d| d.values().map(num).sum::<f64>());
+    let dist_sum = dist.map_or(f64::NAN, |d| d.values().map(num).fold(0.0, add));
     out.push(identity_item(
         "상태 코드 합계 = 요청 수",
         summary_count,
@@ -659,7 +688,7 @@ fn run_count_items(records: &[&Record], report: &Value, out: &mut Vec<Item>) {
         .map_or(f64::NAN, |w| {
             w.iter()
                 .map(|x| x.get("count").map_or(f64::NAN, num))
-                .sum::<f64>()
+                .fold(0.0, add)
         });
     out.push(identity_item(
         "초별 합계 = 요청 수",
@@ -810,6 +839,15 @@ fn expected_vs_truth_server(label: &str, expected: Option<u64>, measured: u64) -
             None,
         ),
         Reference::Expected,
+        Source::TruthServer,
+    )
+}
+
+/// 기준값과 값 모두 정답 서버 기록에서 센 수.
+fn truth_server_vs_truth_server(label: &str, truth: u64, measured: u64) -> Item {
+    sourced(
+        count_item(label, truth, measured as f64),
+        Reference::TruthServer,
         Source::TruthServer,
     )
 }
@@ -1039,17 +1077,17 @@ fn loop_items(
             .unwrap_or_default()
     });
     let index = |x: &Value| x.get("loop_index").and_then(Value::as_u64);
+    let sums = rows
+        .as_ref()
+        .map(|rows| sums_by_key(rows.iter().copied(), index, "count"));
     let mut ks: BTreeSet<u64> = truth.keys().copied().collect();
-    if let Some(rows) = &rows {
-        ks.extend(rows.iter().filter_map(|x| index(x)));
+    if let Some(sums) = &sums {
+        ks.extend(sums.keys().copied());
     }
     for k in ks {
-        let measured = rows.as_ref().map_or(f64::NAN, |rows| {
-            rows.iter()
-                .filter(|x| index(x) == Some(k))
-                .map(|x| x.get("count").map_or(f64::NAN, num))
-                .fold(0.0, add)
-        });
+        let measured = sums
+            .as_ref()
+            .map_or(f64::NAN, |m| m.get(&k).copied().unwrap_or(0.0));
         out.push(count_item(
             &format!("회차 {} 요청 수", k.saturating_add(1)),
             truth.get(&k).copied().unwrap_or(0),
@@ -1092,18 +1130,16 @@ fn while_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<It
         .and_then(|b| b.get("buckets"))
         .and_then(Value::as_array);
     let pass = |x: &Value| x.get("pass").and_then(Value::as_u64);
+    let sums = buckets.map(|b| sums_by_key(b, pass, "completed"));
     let mut ks: BTreeSet<u64> = BTreeSet::from([1, 2, 3]);
     ks.extend(done.keys().copied());
-    if let Some(b) = buckets {
-        ks.extend(b.iter().filter_map(pass));
+    if let Some(sums) = &sums {
+        ks.extend(sums.keys().copied());
     }
     for k in ks {
-        let measured = buckets.map_or(f64::NAN, |b| {
-            b.iter()
-                .filter(|x| pass(x) == Some(k))
-                .map(|x| x.get("completed").map_or(f64::NAN, num))
-                .fold(0.0, add)
-        });
+        let measured = sums
+            .as_ref()
+            .map_or(f64::NAN, |m| m.get(&k).copied().unwrap_or(0.0));
         out.push(count_item(
             &format!("{k}회차에서 끝난 반복 수"),
             done.get(&k).copied().unwrap_or(0),
@@ -1153,13 +1189,10 @@ fn branch_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<I
     fn name_of(x: &Value) -> Option<&str> {
         x.get("branch").and_then(Value::as_str)
     }
+    let sums = branches.map(|a| sums_by_key(a, name_of, "count"));
     let count_of = |name: &str| {
-        branches.map_or(f64::NAN, |a| {
-            a.iter()
-                .filter(|x| name_of(x) == Some(name))
-                .map(|x| x.get("count").map_or(f64::NAN, num))
-                .fold(0.0, add)
-        })
+        sums.as_ref()
+            .map_or(f64::NAN, |m| m.get(name).copied().unwrap_or(0.0))
     };
     for (branch, kind, step, mark) in BRANCHES {
         let lo = records_of(main, step).len() as u64;
@@ -1213,6 +1246,10 @@ fn parallel_items(
     out.push(truth_server_zero(
         "z가 묶음보다 먼저 나간 반복",
         g.z_before_group,
+    ));
+    out.push(truth_server_zero(
+        "같은 스텝이 두 번 온 반복",
+        g.duplicate_step,
     ));
     let mut d = g.durations_us;
     if d.is_empty() {
@@ -1293,9 +1330,9 @@ fn setup_items(spec: &CaseSpec, s: &Structure, log: &CaseLog, report: &Value, ou
         "준비에 실패한 VU가 보낸 본 요청",
         t.m_from_failed_vu,
     ));
-    out.push(expected_vs_truth_server(
+    out.push(truth_server_vs_truth_server(
         "본 요청을 보낸 VU 수",
-        vus.map(|v| v - v.div_ceil(5)),
+        t.s_ok_vus,
         t.m_vus,
     ));
     out.push(truth_server_zero("넘겨받은 값이 다른 요청", t.wrong_k));

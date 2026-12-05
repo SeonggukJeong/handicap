@@ -500,6 +500,7 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
     }
 
     if let Some(json) = &b.json {
+        debug_assert!(json.len() <= MAX_JSON_BODY);
         let close = if b.close { "Connection: close\r\n" } else { "" };
         let out = format!(
             "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{close}\r\n{json}",

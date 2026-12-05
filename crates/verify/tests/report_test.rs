@@ -69,6 +69,7 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         reports: BTreeMap::new(),
         step_new_conn: Vec::new(),
         tag_summary: None,
+        has_setup: false,
     }
 }
 
@@ -1187,7 +1188,9 @@ fn band_item(label: &str, lo: f64, hi: f64, measured: f64, verdict: Verdict) -> 
 }
 
 fn structure_case(items: Vec<Item>) -> CaseResult {
-    case("parallel", "동시 분기", CaseOutcome::Compared(items))
+    let mut c = case("parallel", "동시 분기", CaseOutcome::Compared(items));
+    c.tag_summary = Some((1, 1));
+    c
 }
 
 fn four_sections() -> Vec<Item> {
@@ -1282,8 +1285,15 @@ fn band_in_range_is_not_a_count_diff() {
 #[test]
 fn definitions_added_only_with_structure() {
     let with = render_html(&suite(vec![structure_case(four_sections())]));
-    for dt in ["요청 꼬리표", "아래–위 한계로 판정하는 행", "준비 스텝"] {
+    for dt in ["요청 꼬리표", "아래–위 한계로 판정하는 행"] {
         assert!(with.contains(&format!("<dt>{dt}</dt>")), "{dt}");
+    }
+    assert!(!with.contains("<dt>준비 스텝</dt>"));
+    let mut setup = structure_case(four_sections());
+    setup.has_setup = true;
+    let with_setup = render_html(&suite(vec![setup]));
+    for dt in ["요청 꼬리표", "아래–위 한계로 판정하는 행", "준비 스텝"] {
+        assert!(with_setup.contains(&format!("<dt>{dt}</dt>")), "{dt}");
     }
     let without = render_html(&simple());
     for dt in ["요청 꼬리표", "아래–위 한계로 판정하는 행", "준비 스텝"] {
@@ -1291,6 +1301,52 @@ fn definitions_added_only_with_structure() {
     }
     assert!(with.contains("「아래–위 한계」 칸은 Handicap 값이 정답 서버 기록이 정한 두 한계 사이에 있으면 일치다.</p>"));
     assert!(!without.contains("「아래–위 한계」 칸은"));
+}
+
+#[test]
+fn definitions_kept_when_every_structure_case_failed() {
+    let mut failed = case(
+        "steps",
+        "여러 스텝",
+        CaseOutcome::ExecFailed("요청 꼬리표를 읽지 못함".to_string()),
+    );
+    failed.tag_summary = Some((0, 0));
+    let html = render_html(&suite(vec![failed]));
+    for dt in ["요청 꼬리표", "아래–위 한계로 판정하는 행"] {
+        assert!(html.contains(&format!("<dt>{dt}</dt>")), "{dt}");
+    }
+    assert!(!html.contains("<dt>준비 스텝</dt>"));
+    assert!(html.contains("「아래–위 한계」 칸은"));
+    assert!(!html.contains("여러 스텝·반복·분기·parallel이 있는 시나리오의 집계"));
+}
+
+#[test]
+fn truth_server_both_sides_row_has_no_handicap_value() {
+    let it = in_section(
+        with_reference(
+            count("본 요청을 보낸 VU 수", 7.0, 8.0),
+            Reference::TruthServer,
+            Source::TruthServer,
+        ),
+        "구조",
+    );
+    let mut c = structure_case(vec![it]);
+    c.has_setup = true;
+    let html = render_html(&suite(vec![c]));
+    let line = row(&html, "본 요청을 보낸 VU 수");
+    assert!(
+        line.contains(
+            "<td>8 <span class=\"meta\">기준 7</span></td><td><span class=\"meta\">해당 없음</span></td>"
+        ),
+        "{line}"
+    );
+    assert!(html.contains("「Handicap」 칸에는 「해당 없음」을 적었다.</dd>"));
+}
+
+#[test]
+fn band_definition_lists_unfinished_loops() {
+    let html = render_html(&suite(vec![structure_case(four_sections())]));
+    assert!(html.contains("<dd>분기 결정 수, 조건 반복의 진입 수·시작한 회차 수·마치지 못한 반복 수는 요청으로 곧바로 드러나지 않는다. 실행 시간이 끝나면"));
 }
 
 #[test]

@@ -197,10 +197,15 @@ fn item_row(item: &Item) -> String {
     let bad = item.verdict == Verdict::Mismatch;
     let truth_value = esc(&fmt_value(item.truth, item.unit));
     let (truth, handicap) = match (item.reference, item.measured_by) {
-        (Reference::Expected, Source::TruthServer) => (
+        (reference @ (Reference::Expected | Reference::TruthServer), Source::TruthServer) => (
             format!(
-                "{} <span class=\"meta\">기대값 {truth_value}</span>",
-                esc(&fmt_value(item.measured, item.unit))
+                "{} <span class=\"meta\">{} {truth_value}</span>",
+                esc(&fmt_value(item.measured, item.unit)),
+                if reference == Reference::Expected {
+                    "기대값"
+                } else {
+                    "기준"
+                }
             ),
             "<span class=\"meta\">해당 없음</span>".to_string(),
         ),
@@ -412,10 +417,8 @@ pub fn render_html(r: &SuiteResult) -> String {
         }
     }
 
-    let has_structure = r.cases.iter().any(|c| match &c.outcome {
-        CaseOutcome::Compared(items) => items.iter().any(|i| i.section.is_some()),
-        CaseOutcome::ExecFailed(_) => false,
-    });
+    let has_structure = r.cases.iter().any(|c| c.tag_summary.is_some());
+    let has_setup = r.cases.iter().any(|c| c.has_setup);
     let mut h = String::new();
     h.push_str("<!doctype html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"utf-8\">\n");
     h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
@@ -588,8 +591,10 @@ pub fn render_html(r: &SuiteResult) -> String {
     ];
     if has_structure {
         defs.push(("요청 꼬리표", "스텝이 여러 개인 시험에서는 시나리오의 요청 주소에 VU 번호·반복 번호·반복 안 회차를 실어 보내고, 정답 서버가 요청마다 그 값과 스텝 이름(경로)을 기록한다. 꼬리표는 Handicap이 실어 보낸 값이므로 그것만 믿지 않고, 정답 서버가 직접 본 도착 순서와 시각으로 따로 확인한다: 같은 VU 번호의 요청이 겹치지 않는지(「VU 번호 겹침」), 한 반복의 스텝이 시나리오 순서대로 왔는지(「스텝 순서가 어긋난 반복」), 반복 번호가 0부터 빠짐없이 이어지는지(「반복 번호가 빠진 VU」). 이 세 행은 정답 서버가 센 수를 기대값 0과 맞댄다.".to_string()));
-        defs.push(("아래–위 한계로 판정하는 행", "분기 결정 수, 조건 반복의 진입 수·시작한 회차 수는 요청으로 곧바로 드러나지 않는다. 실행 시간이 끝나면 결정이나 진입은 기록되었는데 그 뒤 요청은 나가지 않은 반복이 VU마다 하나까지 생길 수 있기 때문이다. 이 행들은 정답 서버 기록에서 센 두 값(아래 한계와 위 한계) 사이에 Handicap 값이 있으면 일치로 판정하고, 「정답 서버」 칸에 두 한계를 함께 적었다.".to_string()));
-        defs.push(("준비 스텝", "준비 스텝의 요청은 Handicap의 본 집계(요청 수·응답 시간)에 들지 않는다. 그래서 「run 전체」의 정답 쪽 값은 본 스텝 요청만으로 구하고, 준비 요청은 「구조」의 준비 행에서 따로 맞댄다.".to_string()));
+        defs.push(("아래–위 한계로 판정하는 행", "분기 결정 수, 조건 반복의 진입 수·시작한 회차 수·마치지 못한 반복 수는 요청으로 곧바로 드러나지 않는다. 실행 시간이 끝나면 결정이나 진입은 기록되었는데 그 뒤 요청은 나가지 않은 반복이 VU마다 하나까지 생길 수 있기 때문이다. 이 행들은 정답 서버 기록에서 센 두 값(아래 한계와 위 한계) 사이에 Handicap 값이 있으면 일치로 판정하고, 「정답 서버」 칸에 두 한계를 함께 적었다.".to_string()));
+    }
+    if has_setup {
+        defs.push(("준비 스텝", "준비 스텝의 요청은 Handicap의 본 집계(요청 수·응답 시간)에 들지 않는다. 그래서 「run 전체」의 정답 쪽 값은 본 스텝 요청만으로 구하고, 준비 요청은 「구조」의 준비 행에서 따로 맞댄다. 「본 요청을 보낸 VU 수」는 정답 서버가 센 본 요청을 보낸 VU 수를 정답 서버가 센 준비에 200을 받은 VU 수와 맞대는 검사이며 Handicap 값은 쓰지 않는다. 이 행의 「정답 서버」 칸에는 본 요청을 보낸 VU 수와 「기준」 표시를 붙인 준비에 200을 받은 VU 수를 적고, 「Handicap」 칸에는 「해당 없음」을 적었다.".to_string()));
     }
     if !r.tolerances_measured_here {
         defs.push((

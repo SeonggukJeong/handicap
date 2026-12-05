@@ -1100,6 +1100,47 @@ fn mid_body_close_count_is_mismatch() {
 }
 
 #[test]
+fn empty_sums_are_positive_zero() {
+    let log = log_of(10, 20_000, 200);
+    let mut r = report(10, 0, json!({}), Some(stats_all(20_000)));
+    r["windows"] = json!([]);
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    for label in [
+        "상태 코드 합계 = 요청 수",
+        "초별 합계 = 요청 수",
+        "응답 시간 표본 수",
+    ] {
+        let it = find(&v, label);
+        assert_eq!(it.measured.to_bits(), 0.0_f64.to_bits(), "{label}");
+        assert_eq!(it.verdict, Verdict::Mismatch, "{label}");
+    }
+}
+
+#[test]
+fn long_non_numeric_status_key_label_is_cut_and_cleaned() {
+    let log = log_of(10, 20_000, 200);
+    let long = format!("{}{}\n", "가".repeat(20), "x".repeat(20));
+    let mut dist = serde_json::Map::new();
+    dist.insert("200".to_string(), json!(10));
+    dist.insert(long, json!(3));
+    dist.insert("ab\ncd\te".to_string(), json!(1));
+    let r = report(10, 0, Value::Object(dist), Some(stats_all(20_000)));
+    let v = items(compare_case(&spec("fixed"), &log, &one(r), &tol()));
+    let it = find(&v, &format!("상태 코드 {}", "가".repeat(16)));
+    assert_eq!(
+        (it.truth, it.measured, it.verdict),
+        (0.0, 3.0, Verdict::Mismatch)
+    );
+    let it = find(&v, "상태 코드 ab?cd?e");
+    assert_eq!(
+        (it.truth, it.measured, it.verdict),
+        (0.0, 1.0, Verdict::Mismatch)
+    );
+    assert!(v.iter().all(|i| !i.label.chars().any(char::is_control)));
+    assert_eq!(find(&v, "상태 코드 200").verdict, Verdict::Match);
+}
+
+#[test]
 fn absent_status_distribution_reads_as_missing() {
     let log = log_of(10, 20_000, 200);
     let mut absent = report(10, 0, json!({ "200": 10 }), Some(stats_all(20_000)));

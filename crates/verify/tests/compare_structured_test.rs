@@ -877,6 +877,43 @@ fn parallel_has_no_overlap_or_order_rows() {
 }
 
 #[test]
+fn parallel_duplicate_step_row() {
+    let sp = spec("parallel");
+    let label = "같은 스텝이 두 번 온 반복";
+    let l = parallel_log(&[GROUP, GROUP]);
+    let v = run(&sp, &l, parallel_report(&sp, &l, 2));
+    assert_all_match(&v);
+    let it = find(&v, "구조", label);
+    assert_eq!((it.truth, it.measured), (0.0, 0.0));
+    assert_eq!(
+        (it.reference, it.measured_by),
+        (Reference::Expected, Source::TruthServer)
+    );
+    let labels: Vec<&str> = v
+        .iter()
+        .filter(|i| i.section.as_deref() == Some("구조"))
+        .map(|i| i.label.as_str())
+        .collect();
+    let at = |x: &str| labels.iter().position(|l| *l == x).unwrap();
+    assert_eq!(at(label), at("z가 묶음보다 먼저 나간 반복") + 1);
+    assert_eq!(at("묶음 시간 p50"), at(label) + 1);
+
+    let twice: &[(&str, u64, u64)] = &[
+        ("p1", 0, 10),
+        ("p2", 0, 30),
+        ("p3", 31, 5),
+        ("p1", 37, 2),
+        ("z", 40, 5),
+    ];
+    let l = parallel_log(&[GROUP, twice]);
+    let v = run(&sp, &l, parallel_report(&sp, &l, 2));
+    let it = find(&v, "구조", label);
+    assert_eq!(it.measured, 1.0);
+    assert_eq!(it.verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "스텝 p1", "요청 수").verdict, Verdict::Match);
+}
+
+#[test]
 fn group_time_lower_bound() {
     let sp = spec("parallel");
     let l = parallel_log(&[GROUP]);
@@ -956,6 +993,35 @@ fn setup_counts_match() {
     assert_eq!(find(&v, "구조", "본 요청을 보낸 VU 수").truth, 8.0);
     assert_eq!(find(&v, "구조", "준비 요청을 보낸 VU 수").truth, 10.0);
     assert_eq!(sections(&v), vec!["run 전체", "스텝 m", "구조"]);
+}
+
+#[test]
+fn main_vus_compared_to_setup_ok_vus() {
+    let sp = spec("setup");
+    let l = setup_log();
+    let v = run(&sp, &l, setup_report(&sp, &l));
+    let it = find(&v, "구조", "본 요청을 보낸 VU 수");
+    assert_eq!(
+        (it.reference, it.measured_by),
+        (Reference::TruthServer, Source::TruthServer)
+    );
+
+    // s에 200을 받은 VU는 7인데 m을 보낸 VU는 8.
+    let mut l = setup_log();
+    let s1 = l
+        .records
+        .iter_mut()
+        .find(|r| r.tags.step == "s" && r.tags.v == Some(1))
+        .unwrap();
+    s1.status = 500;
+    let v = run(&sp, &l, setup_report(&sp, &l));
+    let it = find(&v, "구조", "본 요청을 보낸 VU 수");
+    assert_eq!((it.truth, it.measured), (7.0, 8.0));
+    assert_eq!(it.verdict, Verdict::Mismatch);
+    assert_eq!(
+        (it.reference, it.measured_by),
+        (Reference::TruthServer, Source::TruthServer)
+    );
 }
 
 #[test]

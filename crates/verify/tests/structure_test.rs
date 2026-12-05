@@ -337,6 +337,52 @@ fn parallel_groups_z_early() {
 }
 
 #[test]
+fn parallel_groups_duplicate_step() {
+    let normal = parallel_groups(&group_log(&[
+        ("p1", 0, 10),
+        ("p2", 0, 30),
+        ("p3", 31, 5),
+        ("z", 40, 5),
+    ]));
+    assert_eq!(normal.duplicate_step, 0);
+    let twice = parallel_groups(&group_log(&[
+        ("p1", 0, 10),
+        ("p2", 0, 30),
+        ("p3", 31, 5),
+        ("p1", 37, 2),
+        ("z", 40, 5),
+    ]));
+    assert_eq!(twice.duplicate_step, 1);
+    let z_twice = parallel_groups(&group_log(&[
+        ("p1", 0, 10),
+        ("p2", 0, 30),
+        ("p3", 31, 5),
+        ("z", 40, 5),
+        ("z", 50, 5),
+    ]));
+    assert_eq!(z_twice.duplicate_step, 1);
+    // 한 반복에 두 스텝이 겹쳐 와도 반복 하나로 센다.
+    let both = parallel_groups(&group_log(&[
+        ("p1", 0, 10),
+        ("p2", 0, 30),
+        ("p2", 1, 30),
+        ("p3", 31, 5),
+        ("p3", 32, 5),
+    ]));
+    assert_eq!(both.duplicate_step, 1);
+}
+
+#[test]
+fn setup_truth_s_ok_vus() {
+    // v1은 s에 두 번 200을 받아도 한 VU다. v0은 500.
+    let t = setup_truth(&setup_log(&[(0, 500), (1, 200), (1, 200), (2, 200)], &[]));
+    assert_eq!(t.s_ok_vus, 2);
+    assert_eq!(t.s_ok, 3);
+    let none = setup_truth(&setup_log(&[(0, 500)], &[]));
+    assert_eq!(none.s_ok_vus, 0);
+}
+
+#[test]
 fn parallel_groups_z_without_group() {
     let g = parallel_groups(&group_log(&[("p1", 0, 10), ("p2", 0, 30), ("z", 40, 5)]));
     assert_eq!(g.complete, 0);

@@ -650,6 +650,8 @@ pub struct CaseResult {
     pub step_new_conn: Vec<(String, u64, u64)>,
     /// 구조 시험만: (VU 수, 반복 수).
     pub tag_summary: Option<(u64, u64)>,
+    /// 시험 정의에 준비 스텝이 있다.
+    pub has_setup: bool,
 }
 
 pub struct SuiteResult {
@@ -884,6 +886,10 @@ pub async fn run_suite_with(
             },
             step_new_conn,
             tag_summary,
+            has_setup: spec
+                .structure
+                .as_ref()
+                .is_some_and(|s| s.steps.iter().any(|d| d.setup)),
         });
     }
     Ok(SuiteResult {
