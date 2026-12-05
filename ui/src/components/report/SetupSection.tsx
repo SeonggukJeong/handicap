@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ReportSetup } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
+import { errorKindLabel } from "../../report/errorKindLabel";
 import { MixedSampleBadge } from "./MixedSampleBadge";
 
 type Props = {
@@ -14,12 +15,6 @@ type Props = {
 };
 
 const fmt = (n: number) => n.toLocaleString("en-US");
-
-/** 실패 종류 글자 → 한국어 이름. 표에 없는 글자(프로토타입 이름 포함)는 그대로. */
-function kindLabel(k: string): string {
-  const labels: Record<string, string> = ko.report.errorKinds.labels;
-  return Object.hasOwn(labels, k) ? labels[k] : k;
-}
 
 export function SetupSection({ setup, stepMeta, loadModel, steadyNote, mixedSample }: Props) {
   const t = ko.report.setup;
@@ -98,7 +93,7 @@ export function SetupSection({ setup, stepMeta, loadModel, steadyNote, mixedSamp
               <h4 className="mb-1 text-sm font-semibold text-slate-700">{t.failureKinds}</h4>
               <ul className="list-disc space-y-0.5 pl-5 text-sm">
                 {[...kinds].map(([k, n]) => (
-                  <li key={k}>{`${kindLabel(k)}: ${n}`}</li>
+                  <li key={k}>{`${errorKindLabel(k)}: ${n}`}</li>
                 ))}
               </ul>
             </div>

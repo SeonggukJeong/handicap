@@ -19,6 +19,11 @@ describe("ErrorKindTable", () => {
     expect(screen.getByText("요청 타임아웃")).toBeInTheDocument();
   });
 
+  it("운영체제 오류 번호 종류는 「기타 (운영체제 오류 n)」로 보인다", () => {
+    render(<ErrorKindTable kinds={[{ kind: "other_os_10055", count: 4 }]} />);
+    expect(screen.getByText("기타 (운영체제 오류 10055)")).toBeInTheDocument();
+  });
+
   it("renders nothing when empty (byte-identical axis)", () => {
     const { container } = render(<ErrorKindTable kinds={[]} />);
     expect(container).toBeEmptyDOMElement();

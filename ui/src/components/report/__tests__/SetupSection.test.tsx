@@ -116,6 +116,13 @@ describe("SetupSection", () => {
     expect(screen.getByText("constructor: 1")).toBeInTheDocument();
   });
 
+  it("운영체제 오류 번호 종류는 「기타 (운영체제 오류 n)」로 보인다", async () => {
+    const base = mk();
+    renderIt(mk({ steps: [{ ...base.steps[0], failure_kinds: { other_os_10055: 2 } }] }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /준비 스텝/ }));
+    expect(screen.getByText("기타 (운영체제 오류 10055): 2")).toBeInTheDocument();
+  });
+
   it("steadyNote 문구", async () => {
     renderIt(mk(), { steadyNote: true });
     await userEvent.setup().click(screen.getByRole("button", { name: /준비 스텝/ }));

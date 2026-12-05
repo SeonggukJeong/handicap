@@ -1,5 +1,6 @@
 import type { ErrorKindCount } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
+import { errorKindLabel } from "../../report/errorKindLabel";
 import { PageSection } from "../ui/PageSection";
 import { WholeRunBadge } from "./WholeRunBadge";
 
@@ -27,7 +28,7 @@ export function ErrorKindTable({ kinds, wholeRunBadge }: Props) {
         <tbody>
           {kinds.map((k) => (
             <tr key={k.kind} className="border-b border-slate-100">
-              <td className="py-2 pr-4">{t.labels[k.kind] ?? k.kind}</td>
+              <td className="py-2 pr-4">{errorKindLabel(k.kind)}</td>
               <td className="py-2 pr-4 tabular-nums">{k.count.toLocaleString("en-US")}</td>
               <td className="py-2 tabular-nums">
                 {total > 0 ? `${((k.count / total) * 100).toFixed(1)}%` : "—"}

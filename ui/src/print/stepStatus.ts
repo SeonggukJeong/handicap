@@ -1,6 +1,7 @@
 import { ko } from "../i18n/ko";
 import type { Criteria, LatencyStats, Report, Verdict } from "../api/schemas";
 import { CAP_US } from "../components/report/format";
+import { errorKindLabel } from "../report/errorKindLabel";
 import { fmtCount, fmtPct } from "./format";
 import type { StepRow, StepTableModel } from "./stepTable";
 
@@ -257,11 +258,7 @@ export function glossary(
   const kl = (errorKinds ?? []).filter((k) => k.count > 0);
   const errorKindLine =
     (hasNone || hasNotSent) && kl.length > 0
-      ? G.errorKindLine(
-          kl
-            .map((k) => `${ko.report.errorKinds.labels[k.kind] ?? k.kind} ${fmtCount(k.count)}`)
-            .join(" · "),
-        )
+      ? G.errorKindLine(kl.map((k) => `${errorKindLabel(k.kind)} ${fmtCount(k.count)}`).join(" · "))
       : null;
   return { entries, errorKindLine };
 }

@@ -3,6 +3,7 @@
 import { ko } from "../i18n/ko";
 import { joinParts, plain, strong, type LinePart } from "../i18n/lineParts";
 import type { ReportSetup } from "../api/schemas";
+import { errorKindLabel } from "../report/errorKindLabel";
 import { fmtCount } from "./format";
 import { requestLine } from "./redact";
 import type { StepFacts } from "./scenarioFacts";
@@ -71,12 +72,9 @@ function kindsLineOf(s: ReportSetup): string | null {
     }
   }
   if (total.size === 0) return null;
-  const labels = ko.report.errorKinds.labels;
   const parts = Array.from(total.keys())
     .sort()
-    .map((kind) =>
-      K.kindCount(Object.hasOwn(labels, kind) ? labels[kind] : kind, fmtCount(total.get(kind)!)),
-    );
+    .map((kind) => K.kindCount(errorKindLabel(kind), fmtCount(total.get(kind)!)));
   return `${K.kindsLead}${parts.join(K.kindsSep)}`;
 }
 

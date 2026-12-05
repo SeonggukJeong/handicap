@@ -159,6 +159,15 @@ describe("buildSetupModel 실패 종류 줄", () => {
     expect(m.kindsLine).toBe("실패 종류: constructor 1 · zzz_new 2");
   });
 
+  it("운영체제 오류 번호 종류는 「기타 (운영체제 오류 n)」로", () => {
+    const m = buildSetupModel({
+      setup: setupOf(1, 1, 0, [{ step_id: "A", failure_kinds: { other_os_10055: 2 } }]),
+      facts: [],
+      open: false,
+    });
+    expect(m.kindsLine).toBe("실패 종류: 기타 (운영체제 오류 10055) 2");
+  });
+
   it("종류가 없으면 null", () => {
     const m = buildSetupModel({
       setup: setupOf(50, 0, 0, [{ step_id: "A" }]),

@@ -454,6 +454,11 @@ describe("glossary_only_present", () => {
     expect(g.entries.find((e) => e.term === "401")?.text).toBe("인증 필요");
     expect(g.errorKindLine).toBe("응답 없음 내역: 요청 타임아웃 3 · 연결 거부 2");
   });
+  it("응답 없음 내역에 운영체제 오류 번호 종류는 「기타 (운영체제 오류 n)」로", () => {
+    const m = model([col("none", "none", "응답 없음", [0])], []);
+    const g = glossary(m, [], [{ kind: "other_os_10055", count: 4 }]);
+    expect(g.errorKindLine).toBe("응답 없음 내역: 기타 (운영체제 오류 10055) 4");
+  });
   it("both 2xx and 3xx present -> one combined entry", () => {
     const m = model(
       [col("2xx", "class2xx", "2xx", [200]), col("3xx", "class3xx", "3xx", [302])],
