@@ -1040,8 +1040,9 @@ fn loop_items(
     for k in ks {
         let measured = rows.as_ref().map_or(f64::NAN, |rows| {
             rows.iter()
-                .find(|x| index(x) == Some(k))
-                .map_or(0.0, |x| x.get("count").map_or(f64::NAN, num))
+                .filter(|x| index(x) == Some(k))
+                .map(|x| x.get("count").map_or(f64::NAN, num))
+                .sum::<f64>()
         });
         out.push(count_item(
             &format!("회차 {} 요청 수", k.saturating_add(1)),
@@ -1093,8 +1094,9 @@ fn while_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<It
     for k in ks {
         let measured = buckets.map_or(f64::NAN, |b| {
             b.iter()
-                .find(|x| pass(x) == Some(k))
-                .map_or(0.0, |x| x.get("completed").map_or(f64::NAN, num))
+                .filter(|x| pass(x) == Some(k))
+                .map(|x| x.get("completed").map_or(f64::NAN, num))
+                .sum::<f64>()
         });
         out.push(count_item(
             &format!("{k}회차에서 끝난 반복 수"),
@@ -1148,8 +1150,9 @@ fn branch_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<I
     let count_of = |name: &str| {
         branches.map_or(f64::NAN, |a| {
             a.iter()
-                .find(|x| name_of(x) == Some(name))
-                .map_or(0.0, |x| x.get("count").map_or(f64::NAN, num))
+                .filter(|x| name_of(x) == Some(name))
+                .map(|x| x.get("count").map_or(f64::NAN, num))
+                .sum::<f64>()
         })
     };
     for (branch, kind, step, mark) in BRANCHES {

@@ -1075,3 +1075,76 @@ fn missing_step_basis_row_is_one_mismatch() {
     assert!(it.measured.is_nan());
     assert_eq!(it.verdict, Verdict::Mismatch);
 }
+
+// ── 같은 열쇠의 줄이 둘 · 블록 없음 ──
+
+#[test]
+fn while_duplicate_bucket_is_mismatch() {
+    let sp = spec("loop_while");
+    let l = while_log(&[0, 1, 2]);
+    let mut b = three_buckets();
+    b.as_array_mut().unwrap().push(bucket(json!(2), 1));
+    let v = run(&sp, &l, while_report(&sp, &l, 3, 6, b));
+    let it = find(&v, "구조", "2회차에서 끝난 반복 수");
+    assert_eq!(it.measured, 2.0);
+    assert_eq!(it.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn loop_duplicate_index_row_is_mismatch() {
+    let sp = spec("loop");
+    let l = loop_log();
+    let mut report = loop_report(&sp, &l);
+    step_row(&mut report, step_id(&sp, "l"))["loop_breakdown"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "loop_index": 1, "count": 4, "error_count": 0 }));
+    let v = run(&sp, &l, report);
+    let it = find(&v, "구조", "회차 2 요청 수");
+    assert_eq!(it.measured, 8.0);
+    assert_eq!(it.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn branch_duplicate_entry_is_mismatch() {
+    let sp = spec("branch");
+    let l = branch_log(&[MARK_KIND_A; 4], true);
+    let b = json!([branch("then", 4), branch("then", 1)]);
+    let v = run(&sp, &l, branch_report(&sp, &l, b));
+    let it = find(&v, "구조", "분기 결정 수 then (kind = a)");
+    assert_eq!(it.band, Some((3.0, 4.0)));
+    assert_eq!(it.measured, 5.0);
+    assert_eq!(it.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn missing_if_breakdown_block_is_mismatch() {
+    let sp = spec("branch");
+    // c로 답한 반복이 없어 else 띠는 [0, 0]이다.
+    let l = branch_log(&[MARK_KIND_A, MARK_KIND_A, MARK_KIND_B], false);
+    let v = run(&sp, &l, matching_report(&sp, &l));
+    assert_eq!(
+        find(&v, "구조", "분기 결정 수 else (kind = c)").band,
+        Some((0.0, 0.0))
+    );
+    for label in [
+        "분기 결정 수 then (kind = a)",
+        "분기 결정 수 elif_0 (kind = b)",
+        "분기 결정 수 else (kind = c)",
+        "분기 결정 수 none",
+    ] {
+        let it = find(&v, "구조", label);
+        assert!(it.measured.is_nan(), "{label}");
+        assert_eq!(it.verdict, Verdict::Mismatch, "{label}");
+    }
+}
+
+#[test]
+fn missing_group_latency_block_is_mismatch() {
+    let sp = spec("parallel");
+    let l = parallel_log(&[GROUP, GROUP]);
+    let v = run(&sp, &l, matching_report(&sp, &l));
+    let it = find(&v, "구조", "동시 분기 묶음 수");
+    assert!(it.measured.is_nan());
+    assert_eq!(it.verdict, Verdict::Mismatch);
+}
