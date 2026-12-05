@@ -1340,7 +1340,9 @@ fn truth_server_both_sides_row_has_no_handicap_value() {
         ),
         "{line}"
     );
-    assert!(html.contains("「Handicap」 칸에는 「해당 없음」을 적었다.</dd>"));
+    assert!(html.contains(
+        "「Handicap」 칸에는 「해당 없음」을 적었다. 이 행의 「차이」 칸은 본 요청을 보낸 VU 수에서 준비에 200을 받은 VU 수를 뺀 값이다.</dd>"
+    ));
 }
 
 #[test]

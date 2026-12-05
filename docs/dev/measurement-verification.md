@@ -795,9 +795,11 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 
 묶음 시간의 Handicap 값(`group_latency[].p50_ms`·`p95_ms`)은 정수 ms이고 정답 값은 µs를 1000으로 나눈 값이다. 「준비 응답 시간 p50」은 아래쪽만 판정한다(5번의 차이 범위 −0.087ms – 0.397ms). 기존 시험 8개의 상수(`a_us`·`a_us_body`·`b_ms`·`rate_rel`·짧은 판 `fixed`·`errors`의 p50)는 바꾸지 않았다. 같은 10번의 짧은 판을 규칙에 넣으면 `fixed`·`errors`가 10000–12000으로 나오지만 쓰는 상수는 지금 값(14000–17000) 그대로다.
 
-상수를 넣은 뒤 확인: `just verify-measurement --out <스크래치 폴더>/verify-structure-final` 한 번 — 종료 코드 0, 「505 / 505 항목 일치, 실행 실패 0건」, 길이 341초. 그 `report.html`을 인쇄 규칙(`@media print`)을 입힌 폭 718px 창에서 쟀다: 칸 3,705개 가운데 `scrollWidth > clientWidth`인 칸 0개, 보고서 판 오른쪽을 넘는 요소 0개(표 15개, 행이 가장 많은 표 63행).
+상수를 넣은 뒤 확인(커밋 `cc8c8b05`): `just verify-measurement --out <스크래치 폴더>/verify-structure-final` 한 번 — 종료 코드 0, 「505 / 505 항목 일치, 실행 실패 0건」, 길이 341초. 그 `report.html`을 인쇄 규칙(`@media print`)을 입힌 폭 718px 창에서 쟀다: 칸 3,705개 가운데 `scrollWidth > clientWidth`인 칸 0개, 보고서 판 오른쪽을 넘는 요소 0개(표 15개, 행이 가장 많은 표 63행).
 
-붙기 방식도 한 번 돌렸다: 같은 릴리즈 빌드의 컨트롤러를 `--rest 127.0.0.1:8099 --grpc 127.0.0.1:8098`로 따로 띄우고 `./target/release/handicap-verify --controller http://127.0.0.1:8099`로 붙었다 — 「505 / 505 항목 일치, 실행 실패 0건」, 종료 코드 0.
+붙기 방식도 한 번 돌렸다: 같은 릴리즈 빌드의 컨트롤러를 `--rest 127.0.0.1:8099 --grpc 127.0.0.1:8098`로 따로 띄우고 `./target/release/handicap-verify --controller http://127.0.0.1:8099`로 붙었다(커밋 `cc8c8b05`) — 「505 / 505 항목 일치, 실행 실패 0건」, 종료 코드 0.
+
+위의 505는 커밋 `cc8c8b05`까지의 항목 수다. 그 뒤 커밋 `90ea7bd3`이 `parallel`에 「같은 스텝이 두 번 온 반복」 행을 더하고 `setup`의 「본 요청을 보낸 VU 수」를 정답 서버 기록끼리 맞대게 바꿔 전체 판은 506항목이다. `90ea7bd3`에서 `just verify-measurement --out <스크래치 폴더>/verify-structure-fix`를 한 번 돌렸다 — 종료 코드 0, 「506 / 506 항목 일치, 실행 실패 0건」, 길이 340초. 새 행은 「0 기대값 0」, 「본 요청을 보낸 VU 수」는 「8 기준 8」이었다. 그 `report.html`을 같은 방법(인쇄 규칙, 폭 718px)으로 쟀다: 칸 3,712개 가운데 넘친 칸 0개, 보고서 판 오른쪽을 넘는 요소 0개(표 15개, 행이 가장 많은 표 63행). 허용 폭 상수는 이 커밋에서 바꾸지 않았다.
 
 짧은 판 테스트의 길이: `cargo nextest run -p handicap-controller --test measurement_truth_test`의 `short_suite_matches_truth`가 `steps`를 더하기 전 18.850초, 더한 뒤 20.847초·20.896초였다. `--stress-count 20`은 20번 모두 통과했다(318.09초).
 
