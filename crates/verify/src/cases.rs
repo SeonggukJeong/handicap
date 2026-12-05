@@ -47,6 +47,8 @@ fn plain(delay: Duration, status: u16) -> Behavior {
         body_bytes: 0,
         body_spread: Duration::ZERO,
         close: false,
+        json: None,
+        mark: 0,
     }
 }
 
@@ -100,7 +102,7 @@ fn errors(vus: u32, secs: u64) -> CaseSpec {
         "errors",
         "오류 응답 혼합",
         format!("20건 중 1건 500, 1건 404, 나머지 200(30ms) · VU {vus} · {secs}초"),
-        Arc::new(|seq| match seq % 20 {
+        Arc::new(|r| match r.seq % 20 {
             0 => plain(ms(2), 500),
             1 => plain(ms(2), 404),
             _ => plain(ms(30), 200),
@@ -119,8 +121,8 @@ fn timeout(vus: u32, secs: u64) -> CaseSpec {
         format!(
             "10건 중 1건은 3초 붙잡아 응답 없음(스텝 타임아웃 1초), 나머지 5ms · VU {vus} · {secs}초"
         ),
-        Arc::new(|seq| {
-            if seq % 10 == 0 {
+        Arc::new(|r| {
+            if r.seq % 10 == 0 {
                 plain(Duration::from_secs(3), 200)
             } else {
                 plain(ms(5), 200)
@@ -142,8 +144,8 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
         "mixed",
         "지연 혼합",
         "8건 중 7건 5ms, 1건 200ms · VU 20 · 30초".to_string(),
-        Arc::new(|seq| {
-            if seq % 8 == 0 {
+        Arc::new(|r| {
+            if r.seq % 8 == 0 {
                 plain(ms(200), 200)
             } else {
                 plain(ms(5), 200)
@@ -162,6 +164,8 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
             body_bytes: 1 << 20,
             body_spread: ms(300),
             close: false,
+            json: None,
+            mark: 0,
         }),
         json!({
             "vus": 10, "duration_seconds": 30, "measure_phases": true, "latency_basis": "body"

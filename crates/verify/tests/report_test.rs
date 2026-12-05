@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use handicap_verify::cases::{STEP_ID, Suite, suite as suite_specs};
 use handicap_verify::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict, compare_case};
 use handicap_verify::driver::{CaseResult, SuiteResult};
-use handicap_verify::record::{CaseLog, Ending, Record};
+use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::report::{
     fmt_diff, fmt_diff_in_row, fmt_value, raw_json, render_html, requests_csv,
 };
@@ -613,6 +613,8 @@ fn arrival_rec(base: Instant, i: u64, ending: Ending) -> Record {
         status: 200,
         body_bytes: 0,
         ending,
+        tags: Tags::default(),
+        mark: 0,
     }
 }
 
@@ -860,6 +862,8 @@ fn csv_rows() {
                 status: 200,
                 body_bytes: 2,
                 ending: Ending::Responded,
+                tags: Tags::default(),
+                mark: 0,
             },
             Record {
                 seq: 1,
@@ -870,6 +874,8 @@ fn csv_rows() {
                 status: 0,
                 body_bytes: 0,
                 ending: Ending::ClosedBeforeResponse,
+                tags: Tags::default(),
+                mark: 0,
             },
         ],
         overflowed: false,

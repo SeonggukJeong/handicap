@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use handicap_verify::record::{CaseLog, Ending};
-use handicap_verify::server::{Behavior, BehaviorFn, TruthServer};
+use handicap_verify::record::{CaseLog, Ending, Tags};
+use handicap_verify::server::{Behavior, BehaviorFn, TruthServer, parse_target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -13,6 +13,8 @@ fn behavior() -> Behavior {
         body_bytes: 0,
         body_spread: Duration::ZERO,
         close: false,
+        json: None,
+        mark: 0,
     }
 }
 
@@ -95,8 +97,8 @@ async fn seq_drives_behavior() {
     let server = TruthServer::start().await.unwrap();
     server.register(
         "seq",
-        Arc::new(|seq| Behavior {
-            status: if seq % 2 == 0 { 200 } else { 500 },
+        Arc::new(|r| Behavior {
+            status: if r.seq % 2 == 0 { 200 } else { 500 },
             ..behavior()
         }),
     );
@@ -605,4 +607,121 @@ async fn blank_line_split_across_reads_is_found() {
         .await
         .expect("2초 안에 응답이 와야 함");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+}
+
+fn tags(path: &str) -> Tags {
+    parse_target(path).expect("target").1
+}
+
+#[test]
+fn parse_target_plain_case_has_no_tags() {
+    let (id, t) = parse_target("/t/fixed").unwrap();
+    assert_eq!(id, "fixed");
+    assert_eq!(t, Tags::default());
+}
+
+#[test]
+fn parse_target_step_and_tags() {
+    let (id, t) = parse_target("/t/loop/l?v=7&i=12&l=2&k=t7&zz=1&junk").unwrap();
+    assert_eq!(id, "loop");
+    assert_eq!(t.step, "l");
+    assert_eq!((t.v, t.i, t.l), (Some(7), Some(12), Some(2)));
+    assert_eq!(t.k.as_deref(), Some("t7"));
+    assert!(!t.broken);
+}
+
+#[test]
+fn parse_target_broken_values() {
+    for p in [
+        "/t/x/a?v=+1",
+        "/t/x/a?v=",
+        "/t/x/a?v=1a",
+        "/t/x/a?i=4294967296",
+        "/t/x/a?v=1&v=2",
+        "/t/x/A",
+        "/t/x/a-b",
+        "/t/x/abcdefghijklmnopq",
+        "/t/x/a/b",
+        "/t/x/",
+    ] {
+        assert!(tags(p).broken, "{p}");
+    }
+    assert_eq!(tags("/t/x/abcdefghijklmnop").step, "abcdefghijklmnop");
+    assert_eq!(tags("/t/x/a?i=4294967295").i, Some(u32::MAX));
+}
+
+#[test]
+fn parse_target_k_is_cut_at_64_chars() {
+    let long = "가".repeat(70);
+    let t = tags(&format!("/t/x/a?k={long}"));
+    assert_eq!(t.k.unwrap().chars().count(), 64);
+    assert!(!t.broken);
+}
+
+#[test]
+fn parse_target_rejects_other_prefix() {
+    assert!(parse_target("/x/fixed").is_none());
+    assert!(parse_target("/t/").is_none());
+}
+
+type Seen = (String, u64, u64, Option<u32>, Option<u32>, Option<u32>);
+
+#[tokio::test]
+async fn records_step_tags_and_step_seq() {
+    let server = TruthServer::start().await.unwrap();
+    let seen: Arc<std::sync::Mutex<Vec<Seen>>> = Arc::default();
+    let sink = seen.clone();
+    server.register(
+        "x",
+        Arc::new(move |r| {
+            sink.lock()
+                .unwrap()
+                .push((r.step.to_string(), r.seq, r.step_seq, r.v, r.i, r.l));
+            behavior()
+        }),
+    );
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    get(&mut s, "/t/x/a?v=1&i=0").await;
+    get(&mut s, "/t/x/b?v=1&i=0").await;
+    get(&mut s, "/t/x/a?v=1&i=1&l=3").await;
+    let a = |step: &str, seq, step_seq, i, l| -> Seen {
+        (step.to_string(), seq, step_seq, Some(1), Some(i), l)
+    };
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            a("a", 0, 0, 0, None),
+            a("b", 1, 0, 0, None),
+            a("a", 2, 1, 1, Some(3))
+        ]
+    );
+    let log = server.take("x");
+    let steps: Vec<&str> = log.records.iter().map(|r| r.tags.step.as_str()).collect();
+    assert_eq!(steps, ["a", "b", "a"]);
+    assert_eq!(log.records[2].tags.l, Some(3));
+}
+
+#[tokio::test]
+async fn json_body_and_mark() {
+    let server = TruthServer::start().await.unwrap();
+    server.register(
+        "j",
+        fixed(Behavior {
+            json: Some("{\"kind\":\"a\"}".to_string()),
+            mark: 2,
+            ..behavior()
+        }),
+    );
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    s.write_all(b"GET /t/j HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    let (head, body) = read_response(&mut s).await;
+    assert!(head.contains("Content-Type: application/json"), "{head}");
+    assert!(head.contains("Content-Length: 12"), "{head}");
+    assert_eq!(body, b"{\"kind\":\"a\"}");
+    let log = server.take("j");
+    assert_eq!(log.records.len(), 1);
+    let r = &log.records[0];
+    assert_eq!((r.mark, r.body_bytes, r.ending), (2, 12, Ending::Responded));
 }

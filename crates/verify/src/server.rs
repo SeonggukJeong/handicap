@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::record::{CaseLog, Ending, Record};
+use crate::record::{CaseLog, Ending, Record, Tags};
 
 #[derive(Clone, Debug)]
 pub struct Behavior {
@@ -20,10 +20,98 @@ pub struct Behavior {
     pub body_spread: Duration,
     /// true면 `Connection: close` 후 닫음.
     pub close: bool,
+    /// Some이면 본문은 이 글자(`Content-Type: application/json`). `body_bytes`·`body_spread`는 쓰지 않는다.
+    pub json: Option<String>,
+    /// 기록의 mark로 옮겨 적는다(시험이 응답 종류를 표시).
+    pub mark: u8,
 }
 
-/// 인자 = 그 시험의 순번(0부터).
-pub type BehaviorFn = Arc<dyn Fn(u64) -> Behavior + Send + Sync>;
+pub struct Req<'a> {
+    pub step: &'a str,
+    /// 그 시험의 순번(0부터).
+    pub seq: u64,
+    /// 그 스텝 안의 순번(0부터).
+    pub step_seq: u64,
+    pub v: Option<u32>,
+    pub i: Option<u32>,
+    pub l: Option<u32>,
+}
+
+pub type BehaviorFn = Arc<dyn Fn(&Req) -> Behavior + Send + Sync>;
+
+pub const MAX_JSON_BODY: usize = 256;
+pub const MAX_STEP_NAME: usize = 16;
+pub const MAX_K_CHARS: usize = 64;
+/// 스텝별 순번을 따로 세는 이름 종류의 상한.
+const MAX_STEP_KINDS: usize = 64;
+
+fn parse_num(value: &str) -> Option<u32> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok()
+}
+
+/// `/t/<id>[/<step>][?query]` → (시험 id, 꼬리표). `/t/`로 시작하지 않거나 id가 비면 None.
+pub fn parse_target(path: &str) -> Option<(String, Tags)> {
+    let (path, query) = match path.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path, None),
+    };
+    let rest = path.strip_prefix("/t/")?;
+    let mut parts = rest.split('/');
+    let id = parts.next().unwrap_or("");
+    if id.is_empty() {
+        return None;
+    }
+    let mut tags = Tags::default();
+    match (parts.next(), parts.next()) {
+        (None, _) => {}
+        (Some(step), None) => {
+            let ok = !step.is_empty()
+                && step.len() <= MAX_STEP_NAME
+                && step
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+            if ok {
+                tags.step = step.to_string();
+            } else {
+                tags.broken = true;
+            }
+        }
+        (Some(_), Some(_)) => tags.broken = true,
+    }
+    if let Some(query) = query {
+        let (mut seen_v, mut seen_i, mut seen_l) = (false, false, false);
+        for pair in query.split('&') {
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let (slot, seen) = match key {
+                "v" => (&mut tags.v, &mut seen_v),
+                "i" => (&mut tags.i, &mut seen_i),
+                "l" => (&mut tags.l, &mut seen_l),
+                "k" => {
+                    if tags.k.is_none() {
+                        tags.k = Some(value.chars().take(MAX_K_CHARS).collect());
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if *seen {
+                tags.broken = true;
+                continue;
+            }
+            *seen = true;
+            match parse_num(value) {
+                Some(n) => *slot = Some(n),
+                None => tags.broken = true,
+            }
+        }
+    }
+    Some((id.to_string(), tags))
+}
 
 #[derive(Debug)]
 pub struct Settled {
@@ -43,6 +131,7 @@ pub const MAX_REQUEST_BODY: usize = 1024 * 1024;
 struct Case {
     behavior: BehaviorFn,
     next_seq: AtomicU64,
+    step_seq: Mutex<HashMap<String, u64>>,
     in_flight: AtomicU64,
     log: Mutex<CaseLog>,
 }
@@ -103,6 +192,7 @@ impl TruthServer {
         let case = Arc::new(Case {
             behavior: f,
             next_seq: AtomicU64::new(0),
+            step_seq: Mutex::new(HashMap::new()),
             in_flight: AtomicU64::new(0),
             log: Mutex::new(CaseLog::default()),
         });
@@ -306,10 +396,10 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
             ParsedHead::Complete(head) => (Some(head.path.clone()), Some(head)),
             ParsedHead::Malformed(path) => (path, None),
         };
-        let case = path
-            .as_deref()
-            .and_then(|p| p.strip_prefix("/t/"))
-            .and_then(|id| shared.cases.lock().unwrap().get(id).cloned());
+        let target = path.as_deref().and_then(parse_target);
+        let case = target
+            .as_ref()
+            .and_then(|(id, _)| shared.cases.lock().unwrap().get(id).cloned());
         let Some(case) = case else {
             if path.is_some() {
                 let _ = stream
@@ -331,10 +421,34 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
         let t_read = Instant::now();
         case.in_flight.fetch_add(1, Ordering::SeqCst);
         let seq = case.next_seq.fetch_add(1, Ordering::SeqCst);
+        let tags = target.map(|(_, t)| t).unwrap_or_default();
+        let step_seq = {
+            let mut map = case.step_seq.lock().unwrap();
+            if let Some(n) = map.get_mut(&tags.step) {
+                let cur = *n;
+                *n += 1;
+                cur
+            } else {
+                if map.len() < MAX_STEP_KINDS {
+                    map.insert(tags.step.clone(), 1);
+                }
+                0
+            }
+        };
 
+        let mut mark = 0;
         let outcome = match &head {
             Some(head) if !head.chunked && buf.len() <= total => {
-                respond(&mut stream, &(case.behavior)(seq)).await
+                let b = (case.behavior)(&Req {
+                    step: &tags.step,
+                    seq,
+                    step_seq,
+                    v: tags.v,
+                    i: tags.i,
+                    l: tags.l,
+                });
+                mark = b.mark;
+                respond(&mut stream, &b).await
             }
             _ => Outcome::ended(Ending::OutOfProtocol),
         };
@@ -348,6 +462,8 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
             status: outcome.status,
             body_bytes: outcome.body_bytes,
             ending: outcome.ending,
+            tags,
+            mark,
         };
         {
             let mut log = case.log.lock().unwrap();
@@ -381,6 +497,27 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
             Some(_) => return Outcome::ended(Ending::ClosedBeforeResponse),
             None => {}
         }
+    }
+
+    if let Some(json) = &b.json {
+        let close = if b.close { "Connection: close\r\n" } else { "" };
+        let out = format!(
+            "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{close}\r\n{json}",
+            b.status,
+            json.len()
+        );
+        let t_head = Instant::now();
+        if stream.write_all(out.as_bytes()).await.is_err() {
+            return Outcome::ended(Ending::ClosedBeforeResponse);
+        }
+        return Outcome {
+            ending: Ending::Responded,
+            status: b.status,
+            t_head: Some(t_head),
+            t_last: Some(t_head),
+            body_bytes: json.len() as u64,
+            keep_alive: !b.close,
+        };
     }
 
     let mut header = format!(

@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use handicap_verify::cases::{CaseSpec, STEP_ID, Suite, scenario_yaml, suite};
 use handicap_verify::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict, compare_case};
-use handicap_verify::record::{CaseLog, Ending, Record};
+use handicap_verify::record::{CaseLog, Ending, Record, Tags};
+use handicap_verify::server::Req;
 use handicap_verify::tolerance::{Stat, Tolerances};
 use serde_json::{Value, json};
 
@@ -18,6 +19,17 @@ fn tol() -> Tolerances {
     Tolerances::uniform(2_000, 5, 0.02)
 }
 
+fn req(seq: u64) -> Req<'static> {
+    Req {
+        step: "",
+        seq,
+        step_seq: seq,
+        v: None,
+        i: None,
+        l: None,
+    }
+}
+
 fn rec(base: Instant, i: u64, head_us: u64, status: u16) -> Record {
     let t_read = base + Duration::from_millis(i);
     let t_head = t_read + Duration::from_micros(head_us);
@@ -30,6 +42,8 @@ fn rec(base: Instant, i: u64, head_us: u64, status: u16) -> Record {
         status,
         body_bytes: 0,
         ending: Ending::Responded,
+        tags: Tags::default(),
+        mark: 0,
     }
 }
 
@@ -51,6 +65,8 @@ fn closed_before(base: Instant, i: u64) -> Record {
         status: 0,
         body_bytes: 0,
         ending: Ending::ClosedBeforeResponse,
+        tags: Tags::default(),
+        mark: 0,
     }
 }
 
@@ -776,19 +792,31 @@ fn suite_shapes() {
 
     let mixed = spec("mixed");
     for seq in [0u64, 8, 16] {
-        assert_eq!((mixed.behavior)(seq).head_delay, Duration::from_millis(200));
+        assert_eq!(
+            (mixed.behavior)(&req(seq)).head_delay,
+            Duration::from_millis(200)
+        );
     }
     for seq in 1..8u64 {
-        assert_eq!((mixed.behavior)(seq).head_delay, Duration::from_millis(5));
+        assert_eq!(
+            (mixed.behavior)(&req(seq)).head_delay,
+            Duration::from_millis(5)
+        );
     }
     let timeout = spec("timeout");
-    assert_eq!((timeout.behavior)(0).head_delay, Duration::from_secs(3));
-    assert_eq!((timeout.behavior)(1).head_delay, Duration::from_millis(5));
+    assert_eq!(
+        (timeout.behavior)(&req(0)).head_delay,
+        Duration::from_secs(3)
+    );
+    assert_eq!(
+        (timeout.behavior)(&req(1)).head_delay,
+        Duration::from_millis(5)
+    );
     assert_eq!(timeout.step_timeout_secs, Some(1));
 
     let slow = spec("slow_body");
     assert_eq!(slow.profile["measure_phases"], true);
-    let b = (slow.behavior)(0);
+    let b = (slow.behavior)(&req(0));
     assert_eq!(b.body_bytes, 1 << 20);
     assert_eq!(b.body_spread, Duration::from_millis(300));
     let arrival = spec("arrival");
@@ -796,13 +824,13 @@ fn suite_shapes() {
     assert_eq!(arrival.profile["max_in_flight"], 20);
     assert!(arrival.check_dropped && arrival.check_rate);
     assert!(spec("conn_close").latency == handicap_verify::cases::LatencyMode::LowerOnly);
-    assert!((spec("conn_close").behavior)(0).close);
+    assert!((spec("conn_close").behavior)(&req(0)).close);
     let errors = spec("errors");
     assert_eq!(errors.samples, ["passed", "failed", "all"]);
-    assert_eq!((errors.behavior)(0).status, 500);
-    assert_eq!((errors.behavior)(1).status, 404);
-    assert_eq!((errors.behavior)(2).status, 200);
-    assert_eq!((errors.behavior)(20).status, 500);
+    assert_eq!((errors.behavior)(&req(0)).status, 500);
+    assert_eq!((errors.behavior)(&req(1)).status, 404);
+    assert_eq!((errors.behavior)(&req(2)).status, 200);
+    assert_eq!((errors.behavior)(&req(20)).status, 500);
 }
 
 #[test]

@@ -8,6 +8,19 @@ pub enum Ending {
     OutOfProtocol,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tags {
+    /// 경로의 스텝 이름. 없으면 빈 글자.
+    pub step: String,
+    pub v: Option<u32>,
+    pub i: Option<u32>,
+    pub l: Option<u32>,
+    /// 64자까지.
+    pub k: Option<String>,
+    /// 경로·쿼리를 규칙대로 읽지 못함.
+    pub broken: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Record {
     pub seq: u64,
@@ -21,6 +34,9 @@ pub struct Record {
     pub status: u16,
     pub body_bytes: u64,
     pub ending: Ending,
+    pub tags: Tags,
+    /// 동작이 정한 응답 종류 표시.
+    pub mark: u8,
 }
 
 impl Record {
