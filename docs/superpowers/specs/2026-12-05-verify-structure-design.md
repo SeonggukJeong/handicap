@@ -29,13 +29,14 @@
 | F7 | 부하기 수는 VU 고정 run이 `ceil(VU ÷ 부하기당 VU 용량)`, 도착률 run이 run 설정의 `worker_count`(없으면 1)다. | `grep -n 'fn fanout_worker_count' -A 8 crates/controller/src/api/runs.rs`, `grep -n 'pub fn worker_count' -A 3 crates/controller/src/grpc/shard.rs` |
 | F8 | 부하기당 VU 용량(`worker_capacity_vus`)은 돌고 있는 컨트롤러에서 설정 API로 바꿀 수 있다. | `grep -n 'route("/settings' -A 3 crates/controller/src/app.rs`, `grep -n 'key: "worker_capacity_vus"' -A 8 crates/controller/src/settings.rs`(`mutable: true`) |
 | F9 | 리포트에는 스텝별 줄(`steps[]`: `step_id`·`count`·`error_count`·`status_counts`·`stats`·`loop_breakdown[{loop_index,count,error_count}]`), 분기 결정 수(`if_breakdown[{step_id,branches[{branch,count}]}]`), 조건 반복 진입·회차(`loop_exits[{step_id,entered,passes,exhausted,truncated,buckets[{pass,completed,exhausted,truncated}]}]`), parallel 묶음 시간(`group_latency[{step_id,count,p50_ms,p95_ms,…}]`), 준비 구간(`setup{ok,failed,interrupted,steps[{step_id,count,errors,status_counts,failure_kinds,…}]}`), 부하기별 줄(`worker_breakdown[{worker_id,count,errors,…}]`)이 있다. 키는 모두 시나리오의 스텝·노드 id다. | `grep -n 'pub struct ReportStep\|pub struct IfBreakdown\|pub struct LoopExit\b\|pub struct LoopExitBucket\|pub struct GroupLatency\|pub struct SetupReport\|pub struct SetupStepReport\|pub struct WorkerBreakdown\|pub struct LoopBucket' crates/controller/src/report.rs` → 294·258·274·286·371·86·94·415·245 |
-| F10 | 실행 시간이 끝났는지는 스텝을 시작하기 전마다 본다. 보낸 요청은 끝까지 기다린다. 그래서 run 끝에 반복이 중간에서 잘린다 — 분기는 정했는데 그 분기의 스텝은 보내지 않은 반복이 VU마다 하나까지 있을 수 있다. | `grep -n 'Instant::now() >= deadline' crates/engine/src/runner.rs` → 752·905·1016, `grep -n 'record_branch' crates/engine/src/runner.rs` → 1067 |
+| F10 | 실행 시간이 끝났는지는 스텝을 시작하기 전마다 본다. 보낸 요청은 끝까지 기다린다. 그래서 run 끝에 반복이 중간에서 잘린다 — 분기는 정했는데 그 분기의 스텝은 보내지 않은 반복이 VU마다 하나까지 있을 수 있다. | `grep -n 'Instant::now() >= deadline' crates/engine/src/runner.rs` → 752·905·1016(VU 고정 run의 스텝 실행)·1794·1814(VU 곡선 run), `grep -n 'record_branch' crates/engine/src/runner.rs` → 1063(주석)·1067 |
 | F11 | parallel 묶음 시간은 잘리지 않은 묶음만 기록한다. | `grep -n 'if !aborted && !deadline_hit && !end_iteration' crates/engine/src/runner.rs` → 1193 |
 | F12 | 리다이렉트는 기본으로 따라간다(엔진에 리다이렉트 정책 설정이 없고, reqwest 기본은 10번까지 따라가기). 돌려서 확인하지는 않았다. | `grep -rn 'redirect' crates/engine/src crates/worker/src` → 0줄, ①spec F12 |
 | F13 | 짧은 판은 `crates/controller/tests/measurement_truth_test.rs`의 `short_suite_matches_truth`가 돌린다. | `grep -n 'short_suite_matches_truth' crates/controller/tests/measurement_truth_test.rs` |
 | F14 | 조건 반복: 본문이 끝난 뒤 회차 수를 올리고 곧바로 조건을 본다(그 사이에 실행 시간 검사가 없다). 조건이 거짓이면 「조건으로 끝남」을 그 회차 수(1부터)로 기록한다. 회차 수가 0이면(본문을 시작하기 전에 끊김) 아무것도 기록하지 않는다. | `sed -n 960,1000p crates/engine/src/runner.rs`, `sed -n 421,436p crates/engine/src/aggregator.rs` |
 | F15 | 분기 결정의 `none` 줄은 else가 비어 있을 때만 생긴다. | `sed -n 2620,2630p crates/engine/src/runner.rs` |
 | F16 | 준비 스텝이 실패한 VU는 본 스텝을 돌지 않는다(그 VU만 끝난다). 검사 없는 스텝의 400 이상 응답은 실패다(종류 `http_status`). | `sed -n 590,597p crates/engine/src/runner.rs`, `grep -n 'KIND_HTTP_STATUS' crates/engine/src/section.rs` → 248·258·356 |
+| F18 | 준비 구간은 VU의 첫 반복에서 돌고 그때 `iter_id`는 0이다. VU 일부만 실패한 run은 실패가 아니다(모든 VU가 실패해야 run 실패). | `sed -n 568,572p crates/engine/src/runner.rs`(`run_section`에 `iter_id`를 넘김), `sed -n 457,465p crates/engine/src/runner.rs`(`failed_count >= plan.vus`) |
 | F17 | `worker_breakdown`은 줄이 있는 부하기가 둘 이상일 때만 나온다. | `sed -n 1153,1157p crates/controller/src/report.rs` |
 
 F1·F2가 이 슬라이스가 메우는 구멍이다.
@@ -77,11 +78,11 @@ A가 master에 머지된 뒤 B의 plan을 쓴다. B의 요구사항(R17·R18)은
 ### 3.1 정답 서버
 
 - **R1 경로와 꼬리표** — 경로는 `/t/<시험 id>` 또는 `/t/<시험 id>/<스텝 이름>`이다. 스텝 이름은 `[a-z0-9_]` 1–16자. 쿼리의 `v`(VU 번호)·`i`(반복 번호)·`l`(회차)·`k`(넘겨받은 값)를 읽어 기록에 싣는다. `v`·`i`·`l`은 십진 정수(`u32` 범위)여야 하고, 아니면 그 요청의 기록에 「꼬리표 깨짐」을 표시한다. 모르는 쿼리 키는 무시한다. 기존 시험 8개는 경로·쿼리가 그대로라 기록에 스텝 이름·꼬리표가 비어 있다.
-- **R2 기록** — ①R5의 기록에 스텝 이름, `v`·`i`·`l`(각각 없음/값), `k`(없음/글자 64자까지), 「꼬리표 깨짐」을 더한다. 순번은 지금처럼 시험 안에서 하나로 센다(요청을 끝까지 읽은 순서).
+- **R2 기록** — ①R5의 기록에 스텝 이름, `v`·`i`·`l`(각각 없음/값), `k`(없음/글자 64자까지), 「꼬리표 깨짐」, 그리고 **응답 종류 표시**(작은 정수 — 동작 함수가 그 응답에 붙인 값. 예: 어느 `kind`로 답했는지, `done`이 참이었는지)를 더한다. R7·R12·R13은 정답 서버가 무엇으로 답했는지를 이 표시에서 읽는다(순번에서 다시 계산하지 않는다 — 동시에 온 요청의 스텝 안 순번은 기록 순서로 되짚을 수 없다). 순번은 지금처럼 시험 안에서 하나로 센다(요청을 끝까지 읽은 순서).
 - **R3 동작** — 동작 함수의 입력을 순번 하나에서 「스텝 이름, 시험 순번, 그 스텝 안의 순번, `v`·`i`·`l`」로 넓힌다. 난수는 쓰지 않는다(①R4). 응답에 더하는 것 둘:
   - 작은 JSON 본문(256바이트까지) — 분기·조건 반복·준비 스텝의 값 추출용. 시험마다 고정된 틀이고, 틀에 넣는 값은 동작 함수의 입력(정수)에서만 나온다.
   - `Location` 헤더 — 리다이렉트 시험용(조각 B). 값은 같은 정답 서버의 경로만.
-- **R4 꼬리표가 깨진 시험** — 꼬리표를 쓰는 시험에서 「꼬리표 깨짐」이 있거나, 그 스텝이 실어야 하는 꼬리표(§3.3의 표 아래 「스텝마다 싣는 꼬리표」)가 없는 요청이 1건이라도 있으면 그 시험은 「실행 실패: 요청 꼬리표를 읽지 못함」이다(조용히 넘기지 않는다). 시험 정의에 없는 스텝 이름으로 온 요청도 같다.
+- **R4 꼬리표가 깨진 시험** — 꼬리표를 쓰는 시험에서 「꼬리표 깨짐」이 있거나, 그 스텝이 실어야 하는 꼬리표(§3.3의 표 아래 「스텝마다 싣는 꼬리표」)가 없는 요청이 1건이라도 있으면 그 시험은 「실행 실패: 요청 꼬리표를 읽지 못함」이다(조용히 넘기지 않는다). 시험 정의에 없는 스텝 이름으로 온 요청도 같다 — 정답 서버는 경로의 시험 id만으로 시험을 찾고, 스텝 이름이 무엇이든 기록을 남긴다(모르는 스텝 이름에는 404로 답한다).
 - **R5 독립성** — ①R1·①R2 그대로. 부하기 구간 규칙(F6)과 시나리오를 걷는 규칙(R7)은 `crates/verify` 안에 따로 구현하고 `tests/deps_test.rs`가 지금처럼 지킨다.
 
 ### 3.2 꼬리표를 믿어도 되는지
@@ -100,7 +101,7 @@ A가 master에 머지된 뒤 B의 plan을 쓴다. B의 요구사항(R17·R18)은
 | A | `loop` | 횟수 반복 | `loop repeat 3 { l }` → `t` | `l` 10ms, `t` 5ms | VU 10 · 20초 |
 | A | `loop_while` | 조건 반복 | `loop while { w }`(본문 `w`가 `done`을 추출, `done == false`인 동안, 최대 5회) → `t` | `w`는 `l` == `i` % 3이면 `{"done":true}`, 아니면 `{"done":false}`. 10ms. `t` 5ms | VU 10 · 20초 |
 | A | `branch` | 분기 | `d`(본문에서 `kind` 추출) → `if kind == a { ta } elif kind == b { tb } else { tc }` | `d`는 그 스텝 순번 % 4가 0·1이면 `{"kind":"a"}`, 2면 `b`, 3이면 `c`. 모두 10ms | VU 10 · 20초 |
-| A | `parallel` | 동시 분기 | `parallel { x: p1 ; y: p2 → p3 }` → `z` | `p1` 10ms, `p2` 30ms, `p3` 5ms, `z` 5ms | VU 10 · 20초 |
+| A | `parallel` | 동시 분기 | `parallel { x: p1 ; y: p2 → p3 }` → `z` | `p1` 20ms, `p2` 30ms, `p3` 5ms, `z` 5ms(`p1`을 20ms로 둔 것은 `p2`가 새 연결을 맺느라 늦어도 둘이 겹치게 하려는 여유다) | VU 10 · 20초 |
 | A | `setup` | 준비 스텝 | 준비 `s`(본문에서 `token` 추출) → 본 스텝 `m`(주소에 `&k={{token}}`) | `s`는 `v` % 5 == 0이면 500, 아니면 `{"token":"t<v>"}`. 20ms. `m` 10ms | VU 10 · 20초 |
 | B | `redirect` | 리다이렉트 | `hop` | `hop`은 302 + `Location: /t/redirect/land?v=…&i=…`(받은 정수 꼬리표로 다시 만든다), `land`는 10ms 뒤 200 | VU 5 · 10초 |
 | B | `fanout_vu` | 부하기 3대(VU 고정) | `a` → `b` | `a` 10ms, `b` 20ms | VU 10 · 20초 · 부하기당 VU 용량 4 → 부하기 3대(4·3·3) |
@@ -108,7 +109,7 @@ A가 master에 머지된 뒤 B의 plan을 쓴다. B의 요구사항(R17·R18)은
 
 **스텝·노드 id** — 시험 정의가 스텝 이름마다, 그리고 loop·if·parallel 노드마다 고정 ULID를 준다. 리포트의 키는 모두 그 id이고(F9) 비교는 시험 정의의 「이름 ↔ id」 표로 찾는다. 리포트에 표에 없는 스텝 id가 있거나 표의 스텝이 리포트에 없으면 불일치다(요청이 0건이어야 하는 스텝은 없다).
 
-**스텝마다 싣는 꼬리표** — 모든 http 스텝의 주소는 `…/t/<시험>/<스텝>?v=${vu_id}&i=${iter_id}`다(준비 스텝 `s`도 — 준비 구간의 `i`는 0이다. 구현 중 실측 확정). 반복 본문의 스텝(`l`·`w`)만 `&l=${loop_index}`를 더한다(F3 — 반복 밖에서 쓰면 VU가 죽는다). `m`만 `&k={{token}}`을 더한다.
+**스텝마다 싣는 꼬리표** — 모든 http 스텝의 주소는 `…/t/<시험>/<스텝>?v=${vu_id}&i=${iter_id}`다(준비 스텝 `s`도 — 준비 구간의 `i`는 0이다, F18). 반복 본문의 스텝(`l`·`w`)만 `&l=${loop_index}`를 더한다(F3 — 반복 밖에서 쓰면 VU가 죽는다). `m`만 `&k={{token}}`을 더한다.
 
 **기존 ①항목 가운데 새 시험에서 돌리는 것**
 
@@ -125,10 +126,10 @@ A가 master에 머지된 뒤 B의 plan을 쓴다. B의 요구사항(R17·R18)은
   - 상태 코드별 수: `steps[스텝].status_counts`의 코드마다 = 정답 서버가 그 스텝에 그 코드로 응답을 끝낸 수.
   - 오류 수: `steps[스텝].error_count` = 정답 서버 기준 그 스텝의 (400 이상으로 응답한 수) + (응답 전에 상대가 끊은 수).
   - 합계: 위 표의 run 전체 묶음, 더해서 `Σ steps[].count` = `summary.count`.
-- **R10 스텝별 응답 시간** — 스텝마다 리포트 `latency_basis.steps[스텝]`의 본문까지 통계 가운데 `min_us`·`mean_us`·`p50_us`·`p95_us`·`p99_us`를 그 스텝 기록에서 ①R2로 구한 정답 값과 맞댄다. 한계 규칙은 ①R11·①R13 그대로이고(새 연결 요청 수 k도 스텝 안에서 센다), 위쪽 여유 A는 (시험, 스텝, 통계)마다 실측으로 확정한다(R19).
+- **R10 스텝별 응답 시간** — 스텝마다 리포트 `latency_basis.steps[스텝]`의 본문까지 통계 가운데 `min_us`·`mean_us`·`p50_us`·`p95_us`·`p99_us`를 그 스텝 기록에서 ①R2로 구한 정답 값과 맞댄다. 정답 쪽 표본은 기존 시험과 같이 리포트의 `sample.selected`를 따른다(기본은 통과한 요청 — `steps` 시험의 `c`는 500으로 답한 요청을 뺀다). run 전체 응답 시간 줄도 같다. 한계 규칙은 ①R11·①R13 그대로이고(새 연결 요청 수 k도 스텝 안에서 센다), 위쪽 여유 A는 (시험, 스텝, 통계)마다 실측으로 확정한다(R19).
 - **R11 횟수 반복(`loop`)** — `steps[l].loop_breakdown`의 `loop_index` k 줄의 `count` = 정답 서버가 `l=k`로 받은 요청 수(k = 0·1·2, 차이 0). 회차 줄이 정확히 셋이다(`loop_index`가 없는 넘침 줄 없음).
 - **R12 조건 반복(`loop_while`)** — 한 반복의 기대 순서(R7)는 `w`(l=0) … `w`(l=`i` % 3) → `t`다. 리포트의 `pass`는 1부터, 꼬리표 `l`은 0부터 센다(F14). 정답 서버가 본 `w` 요청 수를 W, 그 가운데 `l=0`인 수를 W₀, `w`를 보낸 서로 다른 `v`의 수를 V라 하면 `loop_exits[반복 노드]`에서:
-  - `buckets[pass=k].completed` = 정답 서버가 `l = k−1`에서 `{"done":true}`로 응답을 끝낸 수(k = 1·2·3, **차이 0**). 근거: 보낸 요청은 끝까지 기다리고, 응답 뒤 조건 판정까지 실행 시간 검사가 없다(F10·F14).
+  - `buckets[pass=k].completed` = 정답 서버가 `l = k−1`에서 `{"done":true}`로 응답을 끝낸 수(k = 1·2·3, **차이 0**). 리포트에 `pass=k` 줄이 없으면 0으로 본다(값이 모두 0인 줄은 리포트가 빼기 때문). `pass`가 없는(넘침) 줄이 있으면 불일치다. 근거: 보낸 요청은 끝까지 기다리고, 응답 뒤 조건 판정까지 실행 시간 검사가 없다(F10·F14).
   - `passes`: W ≤ 값 ≤ W + V(R14의 띠). 근거: 본문을 시작했지만 `w`를 보내기 전에 run이 끝난 회차가 VU마다 하나까지 있다.
   - `entered`: W₀ ≤ 값 ≤ W₀ + V(R14의 띠). 같은 근거.
   - `exhausted` = 0(이 시험에서 최대 5회에 닿지 않는다). `truncated` ≤ V.
@@ -152,7 +153,7 @@ A가 master에 머지된 뒤 B의 plan을 쓴다. B의 요구사항(R17·R18)은
   - 순서: VU마다 `s`의 `t_head`가 그 VU의 첫 `m`의 `t_read`보다 앞이다. 어긋난 VU 수 = 0.
   - 준비 스텝 응답 시간: `setup.steps[s].p50_ms` ≥ 정답 쪽 `s`의 p50(ms 내림) — 아래쪽 한계만 본다(준비 통계는 표본 10개이고 `latency_basis.steps`에 없다).
   - R6·R7(기대 순서 `m`)·R8은 `m` 요청으로 본다.
-  - run 상태는 `completed`여야 한다(VU 일부의 준비 실패는 run 실패가 아니다). 다르면 구현 중 실측에서 멈춰 보고한다.
+  - run 상태는 `completed`여야 한다(VU 일부의 준비 실패는 run 실패가 아니다, F18).
 - **R17 리다이렉트(`redirect`, 조각 B)** — 정답 서버는 `hop` H건과 `land` L건을 본다.
   - 기대(F12): Handicap은 리다이렉트를 따라가고, 스텝 실행 하나를 요청 하나로 센다 → `summary.count` = H, `status_distribution`은 `200`만 = L, 오류 0, L = H. 이 시험에서는 ①R9의 run 전체 묶음을 정답 서버의 전체 기록(H + L건, 302 포함)과 그대로 맞대지 않고 이 절의 식으로 맞댄다.
   - 보고서에 「Handicap 요청 수」(H와 맞댐)와 **「정답 서버가 받은 요청 수(리다이렉트 포함)」 = H + L**을 따로 적고, 「측정 정의」에 「리다이렉트를 따라간 요청은 스텝 실행 하나로 센다. 정답 서버는 두 번 받는다」를 적는다(①R10 ⓑ — 정의 차이를 숨기지 않는다).
@@ -184,7 +185,7 @@ A가 master에 머지된 뒤 B의 plan을 쓴다. B의 요구사항(R17·R18)은
 
 - **R23** 구동(①R16–①R18)·결과물(①R21–①R25)·종료 코드는 그대로다. `raw.json`의 시험 요약에 스텝별 건수와 꼬리표 요약(VU 수·반복 수)을 더한다. `--dump-requests`의 CSV에 스텝 이름·`v`·`i`·`l` 칸을 더한다(`k`는 넣지 않는다). 「돌리지 않음」(조각 B)은 판정이 아니므로 종료 코드에 영향을 주지 않는다 — 나머지가 모두 「일치」면 0이다.
 - **R24** 붙기 방식의 최소 버전은 0.19.0 그대로다(F3 — 꼬리표 변수와 F9의 리포트 칸이 v0.19.0에 있다. 구현 때 `git grep`으로 칸마다 다시 확인한다).
-- **R25** 전체 판의 실행 시간 합은 지금 216초에서 조각 A가 120초(6 × 20초), 조각 B가 50초(20 + 20 + 10초)를 더한다. 시험 사이 정착 시간을 더한 실측 길이를 문서와 보고서 머리에 적는다.
+- **R25** 전체 판의 지금 실측 길이는 216초다(`docs/dev/measurement-verification.md`). 조각 A가 run 시간 120초(6 × 20초), 조각 B가 50초(20 + 20 + 10초)를 더하고, 시험마다 정착 시간이 더 붙는다. 새 실측 길이를 문서에 적는다.
 
 ## 5. 보고서
 
@@ -224,7 +225,7 @@ A가 master에 머지된 뒤 B의 plan을 쓴다. B의 요구사항(R17·R18)은
 
 ## 9. 구현 중 확정하는 것 (저작 시점에 확인하지 못한 것)
 
-- 준비 스텝 주소의 `${iter_id}` 값(0으로 기대)과, VU 일부의 준비가 실패한 run의 상태(`completed`로 기대) — R16.
+- 준비 스텝 주소의 `i`가 0이고 VU 일부의 준비가 실패한 run이 `completed`로 끝나는 것(F18 — 코드로 확인했고 첫 실측에서 다시 본다).
 - 조건 반복 시험의 YAML(`while`·최대 횟수·추출) 정확한 모양 — `docs/adr/0056-*.md`와 엔진 테스트를 읽어 맞춘다.
 - 새 시험의 허용 폭 상수와 전체 판·짧은 판의 길이(R19·R21·R25).
 - 띠 항목(R12 `passes`·`entered`, R13)의 Handicap 값이 띠 안에 드는지 — 밖이면 R20.
