@@ -602,6 +602,38 @@ impl Default for Bounds {
     }
 }
 
+type StructureSummary = (Vec<(String, u64, u64)>, Option<(u64, u64)>);
+
+/// 구조 시험의 스텝별 (요청 수, 새 연결 요청 수)와 (VU 수, 반복 수). VU·반복은 본 스텝 기록 기준.
+fn structure_summary(spec: &crate::cases::CaseSpec, log: &CaseLog) -> StructureSummary {
+    let Some(st) = &spec.structure else {
+        return (Vec::new(), None);
+    };
+    let steps = st
+        .steps
+        .iter()
+        .map(|d| {
+            let of = || log.records.iter().filter(|r| r.tags.step == d.name);
+            (
+                d.name.to_string(),
+                of().count() as u64,
+                of().filter(|r| r.first_on_conn).count() as u64,
+            )
+        })
+        .collect();
+    let main: Vec<&crate::record::Record> = log
+        .records
+        .iter()
+        .filter(|r| st.steps.iter().any(|d| !d.setup && d.name == r.tags.step))
+        .collect();
+    let vus: std::collections::BTreeSet<u32> = main.iter().filter_map(|r| r.tags.v).collect();
+    let iters: std::collections::BTreeSet<(u32, u32)> = main
+        .iter()
+        .filter_map(|r| Some((r.tags.v?, r.tags.i?)))
+        .collect();
+    (steps, Some((vus.len() as u64, iters.len() as u64)))
+}
+
 pub struct CaseResult {
     pub id: &'static str,
     pub title: &'static str,
@@ -614,6 +646,10 @@ pub struct CaseResult {
     pub outcome: CaseOutcome,
     pub log: Option<CaseLog>,
     pub reports: BTreeMap<String, Value>,
+    /// 구조 시험만: (스텝 이름, 요청 수, 새 연결 요청 수), 시험 정의의 스텝 순서.
+    pub step_new_conn: Vec<(String, u64, u64)>,
+    /// 구조 시험만: (VU 수, 반복 수).
+    pub tag_summary: Option<(u64, u64)>,
 }
 
 pub struct SuiteResult {
@@ -831,6 +867,7 @@ pub async fn run_suite_with(
             count(Ending::OutOfProtocol),
         ];
         let new_conn_requests = log.records.iter().filter(|r| r.first_on_conn).count() as u64;
+        let (step_new_conn, tag_summary) = structure_summary(&spec, &log);
         cases.push(CaseResult {
             id: spec.id,
             title: spec.title,
@@ -845,6 +882,8 @@ pub async fn run_suite_with(
             } else {
                 BTreeMap::new()
             },
+            step_new_conn,
+            tag_summary,
         });
     }
     Ok(SuiteResult {

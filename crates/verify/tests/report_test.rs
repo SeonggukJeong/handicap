@@ -67,6 +67,8 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         outcome,
         log: None,
         reports: BTreeMap::new(),
+        step_new_conn: Vec::new(),
+        tag_summary: None,
     }
 }
 
@@ -846,7 +848,7 @@ fn csv_header() {
     let csv = requests_csv(&CaseLog::default());
     assert_eq!(
         csv,
-        "seq,first_on_conn,head_us,body_us,status,body_bytes,ending\n"
+        "seq,first_on_conn,head_us,body_us,status,body_bytes,ending,step,v,i,l\n"
     );
 }
 
@@ -884,8 +886,8 @@ fn csv_rows() {
     };
     let csv = requests_csv(&log);
     let lines: Vec<&str> = csv.lines().collect();
-    assert_eq!(lines[1], "0,true,20100,300,200,2,responded");
-    assert_eq!(lines[2], "1,false,,,0,0,closed_before_response");
+    assert_eq!(lines[1], "0,true,20100,300,200,2,responded,,,,");
+    assert_eq!(lines[2], "1,false,,,0,0,closed_before_response,,,,");
 }
 
 /// 보고서 모양을 눈으로 확인할 표본을 쓴다: `cargo test -p handicap-verify --test report_test -- --ignored`.
@@ -1061,6 +1063,47 @@ fn write_extreme_sample() {
     std::fs::write(dir.join("report-short-ok.html"), render_html(&ok)).unwrap();
     ok.suite = Suite::Full;
     std::fs::write(dir.join("report-full-ok.html"), render_html(&ok)).unwrap();
+
+    // 구조 시험: 스텝 이름 하나가 16자, 띠 항목 하나는 안, 하나는 밖.
+    let long = "abcdefghijklmnop";
+    let step = |n: &str| format!("스텝 {n}");
+    let mut st = structure_case(vec![
+        in_section(count("요청 수", 4_000.0, 4_000.0), "run 전체"),
+        in_section(count("요청 수", 1_000.0, 1_000.0), &step("a")),
+        in_section(count("요청 수", 1_000.0, 1_000.0), &step("b")),
+        in_section(count("요청 수", 1_000.0, 1_000.0), &step("c")),
+        in_section(count("요청 수", 1_000.0, 1_000.0), &step(long)),
+        in_section(count("VU 번호 겹침", 0.0, 0.0), "구조"),
+        in_section(
+            band_item(
+                "분기 결정 수 then",
+                3_999.0,
+                4_000.0,
+                3_999.0,
+                Verdict::Match,
+            ),
+            "구조",
+        ),
+        in_section(
+            band_item(
+                "분기 결정 수 else",
+                1_997.0,
+                2_000.0,
+                2_001.0,
+                Verdict::Mismatch,
+            ),
+            "구조",
+        ),
+    ]);
+    st.step_new_conn = vec![
+        ("a".to_string(), 1_000, 10),
+        ("b".to_string(), 1_000, 0),
+        ("c".to_string(), 1_000, 0),
+        (long.to_string(), 1_000, 3),
+    ];
+    st.tag_summary = Some((20, 1_000));
+    let sample = suite(vec![st]);
+    std::fs::write(dir.join("report-structure.html"), render_html(&sample)).unwrap();
 }
 
 /// `selector { … }` 규칙 본문 하나.
@@ -1121,4 +1164,226 @@ fn table_header_breaks_only_at_spaces() {
     let html = render_html(&simple());
     let rule = css_rule(&html, "th");
     assert!(rule.contains("word-break:keep-all"), "{rule}");
+}
+
+fn in_section(mut i: Item, section: &str) -> Item {
+    i.section = Some(section.to_string());
+    i
+}
+
+fn band_item(label: &str, lo: f64, hi: f64, measured: f64, verdict: Verdict) -> Item {
+    let mut i = item(
+        label,
+        Unit::Count,
+        lo,
+        measured,
+        Some(0.0),
+        Some(hi - lo),
+        verdict,
+        None,
+    );
+    i.band = Some((lo, hi));
+    i
+}
+
+fn structure_case(items: Vec<Item>) -> CaseResult {
+    case("parallel", "동시 분기", CaseOutcome::Compared(items))
+}
+
+fn four_sections() -> Vec<Item> {
+    vec![
+        in_section(count("요청 수", 5.0, 5.0), "run 전체"),
+        in_section(count("요청 수 a", 5.0, 5.0), "스텝 a"),
+        in_section(count("오류 수 a", 0.0, 0.0), "스텝 a"),
+        in_section(count("VU 번호 겹침", 0.0, 0.0), "구조"),
+    ]
+}
+
+#[test]
+fn section_rows_render_once_per_section() {
+    let html = render_html(&suite(vec![structure_case(four_sections())]));
+    assert_eq!(html.matches("<tr class=\"sub\">").count(), 3);
+    assert_eq!(
+        html.matches("<tr class=\"sub\"><td colspan=\"7\">스텝 a")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn step_section_shows_new_conn_requests() {
+    let mut c = structure_case(four_sections());
+    c.step_new_conn = vec![("a".to_string(), 100, 10)];
+    let html = render_html(&suite(vec![c]));
+    assert!(html.contains("스텝 a <span class=\"meta\">· 새 연결 요청 10건</span>"));
+    let mut c = structure_case(four_sections());
+    c.step_new_conn = vec![("a".to_string(), 100, 0)];
+    let html = render_html(&suite(vec![c]));
+    assert!(html.contains("<td colspan=\"7\">스텝 a</td>"));
+    assert!(!html.contains("· 새 연결 요청 0건"));
+}
+
+#[test]
+fn band_row_cells() {
+    let html = render_html(&suite(vec![structure_case(vec![in_section(
+        band_item(
+            "분기 결정 수 then",
+            3_999.0,
+            4_000.0,
+            3_999.0,
+            Verdict::Match,
+        ),
+        "구조",
+    )])]));
+    let line = row(&html, "분기 결정 수 then");
+    assert!(line.contains("<td>3,999–4,000 <span class=\"meta\">아래–위 한계</span></td><td>3,999</td><td><span class=\"meta\">한계 안</span></td><td>3,999–4,000</td><td></td><td class=\"ok v\">일치</td>"), "{line}");
+}
+
+#[test]
+fn band_row_outside() {
+    let html = render_html(&suite(vec![structure_case(vec![in_section(
+        band_item(
+            "분기 결정 수 then",
+            3_999.0,
+            4_000.0,
+            4_001.0,
+            Verdict::Mismatch,
+        ),
+        "구조",
+    )])]));
+    let line = row(&html, "분기 결정 수 then");
+    assert!(line.starts_with("<tr class=\"fail\">"), "{line}");
+    assert!(line.contains("<td class=\"bad\">한계 밖</td>"), "{line}");
+    assert!(line.contains("불일치"));
+    let nan = render_html(&suite(vec![structure_case(vec![band_item(
+        "x",
+        1.0,
+        2.0,
+        f64::NAN,
+        Verdict::Mismatch,
+    )])]));
+    let line = row(&nan, "x");
+    assert!(line.contains("<td>값 없음</td>"), "{line}");
+    assert!(line.contains("한계 밖"), "{line}");
+}
+
+#[test]
+fn band_in_range_is_not_a_count_diff() {
+    let html = render_html(&suite(vec![structure_case(vec![band_item(
+        "분기 결정 수 then",
+        3_999.0,
+        4_000.0,
+        3_999.0,
+        Verdict::Match,
+    )])]));
+    assert!(row(&html, "1. 동시 분기").contains("<td>0</td>"));
+}
+
+#[test]
+fn definitions_added_only_with_structure() {
+    let with = render_html(&suite(vec![structure_case(four_sections())]));
+    for dt in ["요청 꼬리표", "아래–위 한계로 판정하는 행", "준비 스텝"] {
+        assert!(with.contains(&format!("<dt>{dt}</dt>")), "{dt}");
+    }
+    let without = render_html(&simple());
+    for dt in ["요청 꼬리표", "아래–위 한계로 판정하는 행", "준비 스텝"] {
+        assert!(!without.contains(&format!("<dt>{dt}</dt>")), "{dt}");
+    }
+    assert!(with.contains("「아래–위 한계」 칸은 Handicap 값이 정답 서버 기록이 정한 두 한계 사이에 있으면 일치다.</p>"));
+    assert!(!without.contains("「아래–위 한계」 칸은"));
+}
+
+#[test]
+fn limits_text_short_with_steps() {
+    let mut r = suite(vec![structure_case(four_sections())]);
+    r.suite = Suite::Short;
+    assert!(render_html(&r).contains("반복·분기·parallel·준비 스텝이 있는 시나리오의 집계"));
+    let mut plain = simple();
+    plain.suite = Suite::Short;
+    let html = render_html(&plain);
+    assert!(html.contains("여러 스텝·반복·분기·parallel이 있는 시나리오의 집계"));
+    assert!(!html.contains("준비 스텝이 있는 시나리오의 집계"));
+}
+
+#[test]
+fn limits_text_full_drops_structure_phrase() {
+    let html = render_html(&suite(vec![structure_case(four_sections())]));
+    assert!(!html.contains("여러 스텝·반복·분기·parallel이 있는 시나리오의 집계"));
+    assert!(html.contains("스텝이 여러 개인 시나리오(반복·분기·동시 분기·준비 스텝 포함)에서도 스텝별 건수와 회차·분기·묶음 수가 정답 서버 기록과 맞는다."));
+    let plain = render_html(&simple());
+    assert!(plain.contains("여러 스텝·반복·분기·parallel이 있는 시나리오의 집계"));
+    assert!(!plain.contains("스텝별 건수와 회차·분기·묶음 수가"));
+}
+
+#[test]
+fn raw_json_has_section_and_band() {
+    let mut c = structure_case(vec![
+        in_section(count("요청 수 a", 5.0, 5.0), "스텝 a"),
+        in_section(band_item("분기", 3.0, 4.0, 3.0, Verdict::Match), "구조"),
+    ]);
+    c.step_new_conn = vec![("a".to_string(), 100, 10)];
+    c.tag_summary = Some((20, 150));
+    let v = raw_json(&suite(vec![c]));
+    let c = &v["cases"][0];
+    assert_eq!(c["items"][0]["section"], "스텝 a");
+    assert!(c["items"][0]["band_lower"].is_null());
+    assert_eq!(c["items"][1]["band_lower"], 3.0);
+    assert_eq!(c["items"][1]["band_upper"], 4.0);
+    assert_eq!(c["steps"][0]["name"], "a");
+    assert_eq!(c["steps"][0]["requests"], 100);
+    assert_eq!(c["steps"][0]["new_conn_requests"], 10);
+    assert_eq!(c["tags"]["vus"], 20);
+    assert_eq!(c["tags"]["iterations"], 150);
+}
+
+#[test]
+fn raw_json_plain_case_has_no_steps_key() {
+    let v = raw_json(&simple());
+    let c = &v["cases"][0];
+    assert!(c.get("steps").is_none());
+    assert!(c.get("tags").is_none());
+    assert!(c["items"][0]["section"].is_null());
+}
+
+#[test]
+fn csv_has_tag_columns_without_k() {
+    let t0 = std::time::Instant::now();
+    let log = CaseLog {
+        records: vec![Record {
+            seq: 3,
+            first_on_conn: false,
+            t_read: t0,
+            t_head: Some(t0 + std::time::Duration::from_micros(100)),
+            t_last: Some(t0 + std::time::Duration::from_micros(100)),
+            status: 200,
+            body_bytes: 2,
+            ending: Ending::Responded,
+            tags: Tags {
+                step: "a".to_string(),
+                v: Some(4),
+                i: Some(5),
+                l: Some(6),
+                k: Some("t7".to_string()),
+                broken: false,
+            },
+            mark: 0,
+        }],
+        overflowed: false,
+    };
+    let csv = requests_csv(&log);
+    assert!(
+        csv.starts_with("seq,first_on_conn,head_us,body_us,status,body_bytes,ending,step,v,i,l\n")
+    );
+    assert_eq!(
+        csv.lines().nth(1).unwrap(),
+        "3,false,100,0,200,2,responded,a,4,5,6"
+    );
+    assert!(!csv.contains("t7"));
+}
+
+#[test]
+fn style_has_sub_row_rule() {
+    let html = render_html(&simple());
+    assert!(html.contains("tr.sub td { background:#f1f3f8; font-weight:600; text-align:left; border-top:2px solid var(--line); }"));
+    assert!(html.contains("tr.sub td .meta { font-weight:400; }"));
 }

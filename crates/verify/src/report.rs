@@ -124,6 +124,18 @@ fn fmt_elapsed(secs: u64) -> String {
 }
 
 fn diff_of(item: &Item) -> f64 {
+    if let Some((lo, hi)) = item.band {
+        let v = item.measured;
+        return if v < lo {
+            v - lo
+        } else if v > hi {
+            v - hi
+        } else if v.is_finite() {
+            0.0
+        } else {
+            v
+        };
+    }
     item.measured - item.truth
 }
 
@@ -156,7 +168,31 @@ fn gauge(item: &Item) -> Option<(u32, bool)> {
     Some((pct as u32, diff.abs() > bound.abs()))
 }
 
+fn band_row(item: &Item, lo: f64, hi: f64) -> String {
+    let inside = item.measured.is_finite() && (lo..=hi).contains(&item.measured);
+    let bad = item.verdict == Verdict::Mismatch;
+    let (tr, verdict_cell) = if bad {
+        ("<tr class=\"fail\">", "<td class=\"bad v\">불일치</td>")
+    } else {
+        ("<tr>", "<td class=\"ok v\">일치</td>")
+    };
+    let diff_cell = if inside {
+        "<td><span class=\"meta\">한계 안</span></td>"
+    } else {
+        "<td class=\"bad\">한계 밖</td>"
+    };
+    let (lo_t, hi_t) = (fmt_value(lo, Unit::Count), fmt_value(hi, Unit::Count));
+    format!(
+        "{tr}<td>{}</td><td>{lo_t}–{hi_t} <span class=\"meta\">아래–위 한계</span></td><td>{}</td>{diff_cell}<td>{lo_t}–{hi_t}</td><td></td>{verdict_cell}</tr>",
+        esc(&item.label),
+        esc(&fmt_value(item.measured, Unit::Count)),
+    )
+}
+
 fn item_row(item: &Item) -> String {
+    if let Some((lo, hi)) = item.band {
+        return band_row(item, lo, hi);
+    }
     let diff = diff_of(item);
     let bad = item.verdict == Verdict::Mismatch;
     let truth_value = esc(&fmt_value(item.truth, item.unit));
@@ -301,6 +337,8 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
   .gauge i { position:absolute; left:0; top:0; bottom:0; border-radius:5px; background:var(--ok); }
   .gauge.bad i { background:var(--bad); }
   .gauge::after { content:""; position:absolute; right:0; top:-3px; bottom:-3px; width:2px; background:var(--ink); }
+  tr.sub td { background:#f1f3f8; font-weight:600; text-align:left; border-top:2px solid var(--line); }
+  tr.sub td .meta { font-weight:400; }
   .legend { font-size:12.5px; color:var(--sub); margin:8px 0 14px; }
   @media (max-width:760px) { .sheet { padding:18px 16px; } }
   @page { size:A4 portrait; margin:12mm; }
@@ -326,9 +364,11 @@ fn confirmed_text(
     matched: usize,
     mismatches: &[String],
     failures: &[&str],
+    has_structure: bool,
 ) -> String {
     if mismatches.is_empty() && failures.is_empty() {
         return match suite {
+            Suite::Full if has_structure => "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다. 스텝이 여러 개인 시나리오(반복·분기·동시 분기·준비 스텝 포함)에서도 스텝별 건수와 회차·분기·묶음 수가 정답 서버 기록과 맞는다.",
             Suite::Full => "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다.",
             Suite::Short => "이 결과로 확인된 것(짧은 판): 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 두 기준(응답 헤더까지, 본문을 다 받을 때까지)의 응답 시간 차이가 모든 칸에서 아래쪽 한계 이상이다. 위쪽 한계를 둔 칸은 「고정 지연」과 「오류 응답 혼합」의 두 기준 p50뿐이며(새 연결 요청이 몰린 칸은 제외), 위쪽을 판정한 칸은 모두 허용 폭 이내이다. 응답 시간 허용 폭의 근거는 저장소의 docs/dev/measurement-verification.md에 있는 전체 판 실측이다.",
         }
@@ -372,6 +412,10 @@ pub fn render_html(r: &SuiteResult) -> String {
         }
     }
 
+    let has_structure = r.cases.iter().any(|c| match &c.outcome {
+        CaseOutcome::Compared(items) => items.iter().any(|i| i.section.is_some()),
+        CaseOutcome::ExecFailed(_) => false,
+    });
     let mut h = String::new();
     h.push_str("<!doctype html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"utf-8\">\n");
     h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
@@ -465,7 +509,11 @@ pub fn render_html(r: &SuiteResult) -> String {
     h.push_str("  </table>\n");
 
     h.push_str("\n  <h3>시험별 상세</h3>\n");
-    h.push_str("  <p class=\"legend\">「허용 폭 대비」 막대 = 차이가 허용 폭에서 차지하는 비율(오른쪽 끝 세로선이 허용 폭). 건수 항목은 차이 0이어야 일치이므로 막대가 없다.</p>\n");
+    h.push_str("  <p class=\"legend\">「허용 폭 대비」 막대 = 차이가 허용 폭에서 차지하는 비율(오른쪽 끝 세로선이 허용 폭). 건수 항목은 차이 0이어야 일치이므로 막대가 없다.");
+    if has_structure {
+        h.push_str(" 「아래–위 한계」 칸은 Handicap 값이 정답 서버 기록이 정한 두 한계 사이에 있으면 일치다.");
+    }
+    h.push_str("</p>\n");
     for (n, c) in r.cases.iter().enumerate() {
         let st = state(c);
         let mut extra = format!("· {}", esc(&c.condition));
@@ -496,7 +544,28 @@ pub fn render_html(r: &SuiteResult) -> String {
             }
             CaseOutcome::Compared(items) => {
                 h.push_str("  <table>\n    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style=\"width:150px\">허용 폭 대비</th><th>판정</th></tr>\n");
+                let mut prev: Option<&str> = None;
                 for i in items {
+                    if let Some(sec) = i.section.as_deref()
+                        && prev != Some(sec)
+                    {
+                        let note = sec
+                            .strip_prefix("스텝 ")
+                            .and_then(|name| c.step_new_conn.iter().find(|s| s.0 == name))
+                            .filter(|s| s.2 > 0)
+                            .map_or(String::new(), |s| {
+                                format!(
+                                    " <span class=\"meta\">· 새 연결 요청 {}건</span>",
+                                    grouped(s.2 as f64, 0)
+                                )
+                            });
+                        let _ = writeln!(
+                            h,
+                            "    <tr class=\"sub\"><td colspan=\"7\">{}{note}</td></tr>",
+                            esc(sec)
+                        );
+                    }
+                    prev = i.section.as_deref();
                     let _ = writeln!(h, "    {}", item_row(i));
                 }
                 h.push_str("  </table>\n");
@@ -517,6 +586,11 @@ pub fn render_html(r: &SuiteResult) -> String {
         ("기대값과 맞대는 행", "「본문 도중 끊김」은 정답 서버가 센 본문 도중 끊긴 응답 수를 기대값 0과 맞대는 검사이며 Handicap 값은 쓰지 않는다. 이 행의 「정답 서버」 칸에는 정답 서버가 센 수와 「기대값 0」 표시를 적고, 「Handicap」 칸에는 「해당 없음」을 적었다. 「본문 도중 끊김」 행의 「차이」 칸은 정답 서버가 센 수에서 기대값 0을 뺀 값이다(Handicap 값에서 정답 서버 값을 뺀 값이 아니다). 「보내지 못한 도착」은 Handicap 리포트의 값을 기대값 0과 맞대는 검사이며, 정답 서버는 보내지 못한 도착을 볼 수 없다. 이 행의 「정답 서버」 칸의 0은 기대값이며 「기대값」 표시를 붙였다.".to_string()),
         ("허용 폭의 근거", "허용 폭 상수는 운영체제별 표로 두며, 값마다 측정 방법과 횟수·결과를 저장소의 docs/dev/measurement-verification.md에 적었다.".to_string()),
     ];
+    if has_structure {
+        defs.push(("요청 꼬리표", "스텝이 여러 개인 시험에서는 시나리오의 요청 주소에 VU 번호·반복 번호·반복 안 회차를 실어 보내고, 정답 서버가 요청마다 그 값과 스텝 이름(경로)을 기록한다. 꼬리표는 Handicap이 실어 보낸 값이므로 그것만 믿지 않고, 정답 서버가 직접 본 도착 순서와 시각으로 따로 확인한다: 같은 VU 번호의 요청이 겹치지 않는지(「VU 번호 겹침」), 한 반복의 스텝이 시나리오 순서대로 왔는지(「스텝 순서가 어긋난 반복」), 반복 번호가 0부터 빠짐없이 이어지는지(「반복 번호가 빠진 VU」). 이 세 행은 정답 서버가 센 수를 기대값 0과 맞댄다.".to_string()));
+        defs.push(("아래–위 한계로 판정하는 행", "분기 결정 수, 조건 반복의 진입 수·시작한 회차 수는 요청으로 곧바로 드러나지 않는다. 실행 시간이 끝나면 결정이나 진입은 기록되었는데 그 뒤 요청은 나가지 않은 반복이 VU마다 하나까지 생길 수 있기 때문이다. 이 행들은 정답 서버 기록에서 센 두 값(아래 한계와 위 한계) 사이에 Handicap 값이 있으면 일치로 판정하고, 「정답 서버」 칸에 두 한계를 함께 적었다.".to_string()));
+        defs.push(("준비 스텝", "준비 스텝의 요청은 Handicap의 본 집계(요청 수·응답 시간)에 들지 않는다. 그래서 「run 전체」의 정답 쪽 값은 본 스텝 요청만으로 구하고, 준비 요청은 「구조」의 준비 행에서 따로 맞댄다.".to_string()));
+    }
     if !r.tolerances_measured_here {
         defs.push((
             "이 운영체제의 허용 폭",
@@ -529,10 +603,20 @@ pub fn render_html(r: &SuiteResult) -> String {
     h.push_str("  </dl>\n");
 
     h.push_str("\n  <h3>결과 해석의 범위와 한계</h3>\n  <ul class=\"plain\">\n");
-    let confirmed = confirmed_text(r.suite, matched, &mismatches, &failures);
+    let confirmed = confirmed_text(r.suite, matched, &mismatches, &failures, has_structure);
+    let steps_phrase = if !has_structure {
+        "여러 스텝·반복·분기·parallel이 있는 시나리오의 집계, "
+    } else if r.suite == Suite::Short {
+        "반복·분기·parallel·준비 스텝이 있는 시나리오의 집계, "
+    } else {
+        ""
+    };
+    let cannot = format!(
+        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}부하기 여러 대의 합산, 초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차, 리다이렉트를 따라가는 요청의 건수 정의."
+    );
     let limits = [
         confirmed.as_str(),
-        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), 여러 스텝·반복·분기·parallel이 있는 시나리오의 집계, 부하기 여러 대의 합산, 초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차, 리다이렉트를 따라가는 요청의 건수 정의.",
+        cannot.as_str(),
         "새 연결 요청에는 연결을 맺는 시간이 들어가 최대값의 위쪽은 판정하지 않는다.",
         "정답 서버와 부하기가 같은 PC에 있으면 서로 CPU를 나누어 쓴다. 부하기가 정답 서버와 다른 PC에 있는 구성은 이 검사의 범위 밖이다.",
     ];
@@ -591,6 +675,20 @@ fn case_json(c: &CaseResult) -> Value {
     if let Some(id) = &c.run_id {
         obj.insert("run_id".to_string(), json!(id));
     }
+    if let Some((vus, iterations)) = c.tag_summary {
+        let steps: Vec<Value> = c
+            .step_new_conn
+            .iter()
+            .map(|(name, requests, new_conn)| {
+                json!({"name": name, "requests": requests, "new_conn_requests": new_conn})
+            })
+            .collect();
+        obj.insert("steps".to_string(), Value::Array(steps));
+        obj.insert(
+            "tags".to_string(),
+            json!({"vus": vus, "iterations": iterations}),
+        );
+    }
     match &c.outcome {
         CaseOutcome::ExecFailed(reason) => {
             obj.insert("verdict".to_string(), json!("실행 실패"));
@@ -618,6 +716,9 @@ fn case_json(c: &CaseResult) -> Value {
                         "note": i.note,
                         "reference": reference_name(i.reference),
                         "measured_by": source_name(i.measured_by),
+                        "section": i.section,
+                        "band_lower": i.band.map(|b| b.0),
+                        "band_upper": i.band.map(|b| b.1),
                     })
                 })
                 .collect();
@@ -653,19 +754,24 @@ fn ending_name(e: Ending) -> &'static str {
 }
 
 pub fn requests_csv(log: &CaseLog) -> String {
-    let mut out = String::from("seq,first_on_conn,head_us,body_us,status,body_bytes,ending\n");
+    let mut out =
+        String::from("seq,first_on_conn,head_us,body_us,status,body_bytes,ending,step,v,i,l\n");
     let opt = |v: Option<u64>| v.map_or(String::new(), |x| x.to_string());
     for r in &log.records {
         let _ = writeln!(
             out,
-            "{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{}",
             r.seq,
             r.first_on_conn,
             opt(r.head_us()),
             opt(r.body_us()),
             r.status,
             r.body_bytes,
-            ending_name(r.ending)
+            ending_name(r.ending),
+            r.tags.step,
+            opt(r.tags.v.map(u64::from)),
+            opt(r.tags.i.map(u64::from)),
+            opt(r.tags.l.map(u64::from)),
         );
     }
     out
