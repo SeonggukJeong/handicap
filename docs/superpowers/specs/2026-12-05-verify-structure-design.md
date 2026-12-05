@@ -2,7 +2,7 @@
 
 - 유형: `platform`
 - 날짜: 2026-12-05
-- 상태: 설계
+- 상태: 조각 A 구현·리뷰·보안 리뷰·라이브 끝(2026-12-06, 코드 `738e7f39`..`e717ff11`, 판단·연기 roadmap §B114). 조각 B(리다이렉트·부하기 여러 대·「돌리지 않음」)는 남음.
 - 출처: roadmap §A20 ③ 「집계 다시 계산」. 사용자 결정(2026-12-05): ③을 셋으로 나눈다(③a 시나리오 구조·부하기 여러 대 → ③b 시간축·통계 → ③c 내보내기 일치) · US 초안 승인(「진행하자」) · 방법 「나」(요청 주소에 VU 번호·회차를 싣기) + US3 고침 승인(「너가 아는 한 없다면 이대로 고쳐서 진행하자」).
 - 앞 단계: ① `docs/superpowers/specs/2026-11-30-measurement-truth-design.md`(아래에서 「①spec」), ② `docs/superpowers/specs/2026-11-30-body-timing-design.md`. 이 문서는 ①spec의 요구사항(R1–R27)을 그대로 이어받고, 새로 더하는 것만 적는다.
 - 엔진·워커·proto·DB·UI 변화 없음. `crates/verify`, 컨트롤러 테스트 하나(`crates/controller/tests/measurement_truth_test.rs`), 문서.
