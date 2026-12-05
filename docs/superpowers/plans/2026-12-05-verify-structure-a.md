@@ -16,7 +16,7 @@ REVIEW-GATE: PENDING
 
 - `crates/verify`는 `handicap-`으로 시작하는 크레이트·`hyper`·`hdrhistogram`에 기대지 않는다(`tests/deps_test.rs`).
 - 엔진·워커·proto·DB·`ui/`를 고치지 않는다. `crates/controller`는 `tests/measurement_truth_test.rs`만 건드린다.
-- 기존 시험 8개(`fixed`·`mixed`·`errors`·`slow_body`·`arrival`·`submilli`·`timeout`·`conn_close`)의 주소·항목·라벨·허용 폭은 바뀌지 않는다. `crates/verify/tests/compare_test.rs`의 기존 테스트는 기대값을 고치지 않고 통과해야 한다(구조체 리터럴에 새 칸을 채우는 것만 허용).
+- 기존 시험 8개(`fixed`·`mixed`·`errors`·`slow_body`·`arrival`·`submilli`·`timeout`·`conn_close`)의 주소·항목·라벨·허용 폭은 바뀌지 않는다. 기존 테스트(`compare_test.rs`·`driver_test.rs`·`report_test.rs`·`server_test.rs`)의 기대값은 고치지 않는다. 허용하는 변화는 셋뿐이다: ① 구조체 리터럴에 새 칸 채우기 ② 동작 함수를 부르는 꼴 바꾸기(Task 1 — `(x.behavior)(seq)` → `(x.behavior)(&req(seq))`, `|seq|` → `|r| … r.seq`) ③ 묶음에 든 시험 목록·개수를 단언하는 줄(Task 6이 이름을 적은 다섯 곳)과 CSV 머리줄(Task 5).
 - 건수 항목의 허용 폭은 0이다. 구현·실측에서 건수가 어긋나거나 값이 띠 밖이거나 응답 시간이 허용 폭을 넘으면 **허용 폭·띠를 넓히거나 시험 조건을 바꿔 덮지 말고 멈춰서** 재현 명령·`--dump-requests` 결과와 함께 사용자에게 보고한다(spec R14·R20).
 - 보고서·`raw.json`에 호스트 이름·사용자 이름·IP·파일 경로를 넣지 않는다. `k` 꼬리표는 보고서·`raw.json`·CSV에 쓰지 않는다(spec §7).
 - 보고서 글은 보고서 문체, 판정 낱말은 「일치」·「불일치」·「실행 실패」. 저장소가 공개다.
@@ -27,7 +27,8 @@ REVIEW-GATE: PENDING
 
 - **tdd-guard**: `crates/*/src/*.rs`를 고치기 전에 테스트 파일(`crates/*/tests/*.rs`)이 워킹 트리에서 바뀌어 있어야 한다. 그래서 **모든 task의 Step 1이 테스트 파일 편집**이다. 순서를 바꾸지 않는다.
 - **git 명령은 하나씩, 리터럴 경로로**: `cd … && git …`, `;`·`|`·`&&` 복합, `$VAR` 경로, 인자 속 `$(…)`, `git`이 든 heredoc을 쓰지 않는다. 작업 디렉토리는 이미 워크트리 루트(`/Users/sgj/develop/handicap/.claude/worktrees/verify-structure`)다 — `cd` 없이 상대 경로로 부른다.
-- **커밋**: 메시지는 Write 도구로 스크래치패드 파일에 쓰고 `git commit -F <그 파일>`. 순서 = `git add <경로들>`(단독 호출) → `git diff --cached --name-only`(단독 호출, staged 확인) → `git commit -F <파일>`(단독 호출, FOREGROUND, timeout 600000) → `git log -1 --oneline`(단독 호출). `| tail`·`| head`·`--no-verify` 금지. 커밋 게이트(cargo fmt·build·clippy·nextest)가 수 분 걸리고, 그동안 다른 `cargo`를 돌리지 않는다.
+- **커밋 전에 `cargo fmt --all`**(단독 호출)을 돌린다 — 게이트가 `fmt --check`를 한다. 이 plan의 코드 조각은 rustfmt를 거치지 않은 글이므로 그대로 붙여도 fmt가 줄을 바꾼다(그것이 정상이다).
+- **커밋**: 메시지는 Write 도구로 스크래치패드 파일에 쓰고 `git commit -F <그 파일>`. 순서 = `cargo fmt --all` → `git add <경로들>`(단독 호출) → `git diff --cached --name-only`(단독 호출, staged 확인) → `git commit -F <파일>`(단독 호출, FOREGROUND, timeout 600000) → `git log -1 --oneline`(단독 호출). `| tail`·`| head`·`--no-verify` 금지. 커밋 게이트(cargo fmt·build·clippy·nextest)가 수 분 걸리고, 그동안 다른 `cargo`를 돌리지 않는다.
 - **커밋 전에 `cargo build -p handicap-worker`를 끝내 둔다**(게이트의 e2e가 워커 바이너리를 쓴다). 게이트 도중 다른 cargo 명령 금지.
 - **게이트 출력 판정**: 종료 코드로 한다. `cargo …` 뒤에 파이프를 붙이지 않는다. 출력이 길면 `cargo nextest run -p handicap-verify`처럼 범위를 좁힌다.
 - **스크립트·임시 파일**은 Write 도구로 스크래치패드에 쓴 뒤 `python3 <절대 경로>`처럼 단독 호출.
@@ -39,7 +40,7 @@ REVIEW-GATE: PENDING
 1. 꼬리표가 깨졌거나 없는 요청이 1건이라도 있으면 「불일치」가 아니라 「실행 실패: 요청 꼬리표를 읽지 못함」(Task 3 `tag_problem_*`).
 2. 리포트에 스텝 줄이 통째로 없으면 건너뛰지 않고 「불일치」 행(값 없음)이 나온다(Task 4 `missing_step_row_is_mismatch`).
 3. 띠 항목은 아래·위 한계에 딱 닿은 값이 「일치」, 1 벗어난 값이 「불일치」(Task 4 `band_edges`).
-4. 기존 시험 8개의 보고서 표·`raw.json` 항목이 바뀌지 않는다(Task 5 — 기존 `report_test.rs` 기대값 무수정).
+4. 기존 시험 8개의 보고서 표가 바뀌지 않고, `raw.json`은 항목마다 값이 null인 새 키 셋(`section`·`band_lower`·`band_upper`)만 더해진다(Task 5 — 기존 `report_test.rs` 기대값 무수정).
 5. 인쇄 폭(718px)에서 행이 가장 많은 `parallel` 표와 16자 스텝 이름이 넘치지 않는다(Task 5·7 실측).
 
 ## 파일 구조
@@ -69,7 +70,7 @@ spec R1·R2·R3.
 
 **Files:**
 - Test: `crates/verify/tests/server_test.rs`
-- Modify: `crates/verify/src/record.rs`, `crates/verify/src/server.rs`, `crates/verify/src/cases.rs`(클로저 시그니처만), `crates/verify/tests/compare_test.rs`·`crates/verify/tests/report_test.rs`(구조체 리터럴에 새 칸만)
+- Modify: `crates/verify/src/record.rs`, `crates/verify/src/server.rs`, `crates/verify/src/cases.rs`(클로저 시그니처만), `crates/verify/tests/compare_test.rs`·`crates/verify/tests/report_test.rs`(구조체 리터럴에 새 칸 + 동작 함수 부르는 꼴)
 
 **Interfaces (이 task가 만드는 것 — 뒤 task가 그대로 쓴다):**
 
@@ -193,6 +194,16 @@ Run: `cargo test -p handicap-verify --test server_test --no-run`
 Expected: `parse_target`·`Tags`·`json`·`mark`가 없다는 컴파일 오류.
 
 - [ ] **Step 3: 구현한다** — 위 Interfaces대로 `record.rs`·`server.rs`를 고친다. `BehaviorFn`의 인자가 바뀌므로 `cases.rs`의 클로저를 고친다: `|_|`는 그대로, `|seq|`는 `|r| … r.seq …`로. `Behavior { … }` 리터럴(`cases.rs`의 `plain`과 리터럴 둘, `server_test.rs`의 리터럴들)에 `json: None, mark: 0`을 더한다. `Record { … }` 리터럴(`server.rs` 1곳, `compare_test.rs`·`report_test.rs`의 도우미)에 `tags: Tags::default(), mark: 0`을 더한다. 리터럴 자리는 `cargo build -p handicap-verify --tests`의 오류가 알려 준다.
+
+동작 함수를 `u64`로 부르던 테스트도 고친다(기대값은 그대로): `compare_test.rs`의 `suite_shapes`가 `(mixed.behavior)(seq)`·`(timeout.behavior)(0)`·`(slow.behavior)(0)`·`(spec("conn_close").behavior)(0)`·`(errors.behavior)(n)`으로 부르는 줄들(`grep -n 'behavior)(' crates/verify/tests/compare_test.rs`로 전부 찾는다)과 `server_test.rs`의 `seq_drives_behavior`의 `|seq|` 클로저. 테스트 파일마다 도우미를 둔다:
+
+```rust
+fn req(seq: u64) -> Req<'static> {
+    Req { step: "", seq, step_seq: seq, v: None, i: None, l: None }
+}
+```
+
+`(mixed.behavior)(seq)` → `(mixed.behavior)(&req(seq))`, `|seq| Behavior { status: if seq % 2 == 0 … }` → `|r| Behavior { status: if r.seq % 2 == 0 … }`. `crates/controller/tests/measurement_truth_test.rs`는 동작 함수·`Record`·`Behavior` 리터럴을 쓰지 않는다(`grep -n 'Record {\|Behavior {\|behavior)(' crates/controller/tests/measurement_truth_test.rs` → 0줄인지 구현 때 확인하고, 있으면 같은 식으로 고친다).
 
 - [ ] **Step 4: 통과를 확인한다**
 
@@ -480,7 +491,9 @@ fn behaviors_follow_the_table() {
     assert_eq!((su.behavior)(&req("s", 0, 5, 0, None)).status, 500);
     let ok = (su.behavior)(&req("s", 0, 7, 0, None));
     assert_eq!((ok.status, ok.json.as_deref()), (200, Some("{\"token\":\"t7\"}")));
-    assert!((su.behavior)(&req("s", 0, u32::MAX, 0, None)).json.is_none_or(|j| j.len() <= MAX_JSON_BODY));
+    let big = (su.behavior)(&req("s", 0, u32::MAX - 1, 0, None)).json.unwrap();
+    assert_eq!(big, "{\"token\":\"t4294967294\"}");
+    assert!(big.len() <= MAX_JSON_BODY);
 }
 
 #[test]
@@ -749,7 +762,12 @@ impl Tolerances {
 }
 ```
 
-**기존 코드에서 떼어 함께 쓰는 것(동작을 바꾸지 않는 추출)** — `compare_case` 안의 「요청 수 … 초별 합계 = 요청 수」 블록(`grep -n 'out.push(count_item("요청 수"' crates/verify/src/compare.rs`부터 `identity("초별 합계 = 요청 수"` 줄까지)을 `fn run_count_items(records: &[&Record], report: &Value, out: &mut Vec<Item>)`로 뗀다. `compare_case`는 `log.records.iter().collect::<Vec<_>>()`를 넘겨 부른다. `stat_items`는 통계 목록을 인자로 받게 한다(`stats: &[Stat]` — 기존 호출은 `&STATS`).
+**기존 코드에서 떼어 함께 쓰는 것(동작을 바꾸지 않는 추출)** — `compare_case` 안의 「요청 수 … 초별 합계 = 요청 수」 블록(`grep -n 'out.push(count_item("요청 수"' crates/verify/src/compare.rs`부터 `identity("초별 합계 = 요청 수"` 줄까지)을 `fn run_count_items(records: &[&Record], report: &Value, out: &mut Vec<Item>)`로 뗀다. `compare_case`는 `log.records.iter().collect::<Vec<_>>()`를 넘겨 부른다. `stat_items`는 통계 목록을 인자로 받게 한다(`stats: &[Stat]` — 기존 호출은 `&STATS`). 같은 종류의 추출 셋을 더 한다(모두 기존 호출의 결과가 바뀌지 않게):
+- `BasisSide.a_us`(지금 `fn(&Tolerances, &str, Stat) -> Option<u64>`)를 `&'a dyn Fn(&Tolerances, Stat) -> Option<u64>`로 바꾼다. 기존 두 호출은 `&|t, st| t.a_us(spec.id, st)`·`&|t, st| t.body_a_us(spec.id, st)`, 구조 시험은 `&|t, st| t.step_a_us(spec.id, step, st)`.
+- `subset(log, name)`의 거름을 `fn subset_of<'a>(records: &[&'a Record], name: &str) -> Vec<&'a Record>`로 떼고 `subset`은 그것을 부른다.
+- `basis_step(report)`를 `basis_step_of(report, step_id)`로 떼고 `basis_step`은 `STEP_ID`로 그것을 부른다.
+
+`step_a_us`·`group_a_ms`는 이 task에서 표가 비어 있어 인자를 쓰지 않는다 — `_case_id`·`_step`·`_stat`으로 이름 붙이고(clippy), Task 7이 표를 넣을 때 밑줄을 뗀다.
 
 **실행 실패로 끝나는 경우(순서대로)** — 기록 상한 초과·기록 0건·`OutOfProtocol`(기존 세 가지, 같은 글자) → `tag_problem` → `TAG_PROBLEM_REASON` → 리포트에 `latency_basis` 블록이 없거나 기준이 `body`가 아님(기존 `basis_step`의 두 글자).
 
@@ -785,16 +803,17 @@ impl Tolerances {
 | Loop·LoopWhile | `회차 <k+1> 요청 수`(k = 0…) | `loop_index_counts[k]` | 반복 본문 스텝의 `steps[id].loop_breakdown`에서 `loop_index == k`인 줄의 `count`(없으면 0) | 0. k의 범위 = 정답·리포트에 나온 `loop_index`의 합집합 |
 | Loop·LoopWhile | `상한을 넘은 회차 줄` | 0(Expected) | `loop_breakdown`에서 `loop_index`가 null인 줄의 수 | 0 |
 | Loop | `회차 줄 수` | `repeat`(Expected) | `loop_breakdown`의 줄 수 | 0 |
-| LoopWhile | `<k>회차에서 끝난 반복 수`(k = 1·2·3) | `w` 기록 가운데 `l == k−1`이고 `mark == MARK_DONE`이고 「응답함」인 수 | `loop_exits[node].buckets`에서 `pass == k`인 줄의 `completed`(없으면 0) | 0 |
+| LoopWhile | `<k>회차에서 끝난 반복 수` | `w` 기록 가운데 `l == k−1`이고 `mark == MARK_DONE`이고 「응답함」인 수 | `loop_exits[node].buckets`에서 `pass == k`인 줄의 `completed`(없으면 0) | 0. k의 범위 = 1·2·3과, 정답·리포트에 나온 회차의 합집합(리포트에 `pass = 4` 줄이 있으면 그 줄도 판정한다) |
 | LoopWhile | `회차 칸을 넘은 종료 줄` | 0(Expected) | `loop_exits[node].buckets`에서 `pass`가 null인 줄의 수 | 0 |
 | LoopWhile | `시작한 회차 수` | 띠 [W, W + V] | `loop_exits[node].passes` | 띠 |
 | LoopWhile | `반복 진입 수` | 띠 [W₀, W₀ + V] | `loop_exits[node].entered` | 띠 |
 | LoopWhile | `최대 횟수에 닿은 반복 수` | 0(Expected) | `loop_exits[node].exhausted` | 0 |
 | LoopWhile | `마치지 못한 반복 수` | 띠 [0, V] | `loop_exits[node].truncated` | 띠 |
-| Branch | `분기 결정 수 then (kind = a)` | 띠 [`ta` 기록 수, `d`가 `MARK_KIND_A`로 응답한 수] | `if_breakdown[node].branches`의 `then` | 띠 |
+| Branch | `분기 결정 수 then (kind = a)` | 띠 [`ta` 기록 수, `d`가 `MARK_KIND_A`로 답하고 「응답함」으로 끝난 수] | `if_breakdown[node].branches`의 `then` | 띠 |
 | Branch | `분기 결정 수 elif_0 (kind = b)` | 띠 [`tb`, `MARK_KIND_B`] | `elif_0` | 띠 |
 | Branch | `분기 결정 수 else (kind = c)` | 띠 [`tc`, `MARK_KIND_C`] | `else` | 띠 |
 | Branch | `분기 결정 수 none` | 0(Expected) | `none` 줄의 `count`(줄이 없으면 0) | 0 |
+| Branch | `모르는 분기 이름의 결정 수` | 0(Expected) | `branches`에서 이름이 `then`·`elif_0`·`else`·`none`이 아닌 줄의 `count` 합 | 0 |
 | Parallel | `동시 분기 묶음 수` | `groups.complete` | `group_latency[node].count` | 0 |
 | Parallel | `p1·p2가 겹치지 않은 묶음` | 0(Expected) | `groups.not_concurrent` — TruthServer | 0 |
 | Parallel | `p3이 p2보다 먼저 나간 묶음` | 0(Expected) | `groups.p3_before_p2` — TruthServer | 0 |
@@ -810,12 +829,14 @@ impl Tolerances {
 | Setup | `준비 요청을 보낸 VU 수` | VU 수(프로파일의 `vus`, Expected) | `s_vus` — TruthServer | 0 |
 | Setup | `본 스텝 줄에 섞인 준비 스텝` | 0(Expected) | `steps[]`에 `s`의 id가 있으면 1 | 0 |
 | Setup | `준비에 실패한 VU가 보낸 본 요청` | 0(Expected) | `m_from_failed_vu` — TruthServer | 0 |
-| Setup | `본 요청을 보낸 VU 수` | `s_ok`(TruthServer) | `m_vus` — TruthServer | 0 |
+| Setup | `본 요청을 보낸 VU 수` | 프로파일의 `vus` − `vus / 5`(Expected — 10이면 8; 준비가 실패하게 만든 VU를 뺀 수) | `m_vus` — TruthServer | 0 |
 | Setup | `넘겨받은 값이 다른 요청` | 0(Expected) | `wrong_k` — TruthServer | 0 |
 | Setup | `준비보다 먼저 나간 본 요청의 VU` | 0(Expected) | `m_before_s` — TruthServer | 0 |
 | Setup | `준비 응답 시간 p50`(`Unit::Millis`) | `s` 기록 `t_last − t_read`의 p50 ÷ 1000 | `setup.steps[s].p50_ms` | 아래 한계 −(정답 × 0.001 + 1)ms만(위쪽은 판정하지 않음) |
 
 W = `w` 기록 수, W₀ = 그 가운데 `l == 0`인 수, V = `w`를 보낸 서로 다른 `v`의 수.
+
+**리포트에 구조 블록이 통째로 없을 때** — `loop_exits`·`if_breakdown`·`group_latency`·`setup`에서 그 노드(`step_id`)의 줄을 찾지 못하면 그 블록에서 읽는 값은 모두 NaN이다(→ 「불일치」; 띠 항목도). 「없으면 0」은 블록 줄은 있는데 그 안의 칸(`pass = k` 줄, `none` 줄, 상태 코드 키)이 없을 때만이다. `steps[id].loop_breakdown`이 없거나 빈 배열이면 회차 줄의 Handicap 값은 0이다(스텝 줄 자체가 없으면 NaN).
 
 띠 항목 만들기:
 
@@ -844,7 +865,7 @@ fn band_item(label: &str, lo: u64, hi: u64, measured: f64) -> Item {
 
 소제목은 항목을 만든 뒤 `item.section = Some(…)`으로 채운다. 기존 `judge`·`Item` 리터럴은 `section: None, band: None`.
 
-- [ ] **Step 1: 실패하는 테스트를 쓴다** — `crates/verify/tests/compare_structured_test.rs`. `structure_test.rs`의 `rec`·`log` 도우미를 이 파일에도 둔다(테스트 파일끼리는 모듈을 나누지 않는다). 리포트는 `serde_json::json!`으로 만든다 — 기록에서 「맞는 리포트」를 만드는 도우미 `matching_report(spec, &log) -> Value`를 테스트 파일에 두고(스텝별 `count`·`status_counts`·`error_count`, `summary`, `status_distribution`, `windows: [{count, n}]` 한 줄, `sample: {selected: "passed"}`, `latency_basis: {selected: "body", steps: [{step_id, header: null, body: {count, min_us, mean_us, p50_us, p90_us, p95_us, p99_us, max_us}}]}` — 통계 값은 `handicap_verify::stats::truth_stats`로 구한 정답과 같은 값), 구조 칸(`loop_breakdown`·`loop_exits`·`if_breakdown`·`group_latency`·`setup`)은 테스트마다 채운다. 허용 폭은 `Tolerances::uniform(5_000, 20, 0.005)`.
+- [ ] **Step 1: 실패하는 테스트를 쓴다** — `crates/verify/tests/compare_structured_test.rs`. `structure_test.rs`의 `rec`·`log` 도우미를 이 파일에도 둔다(테스트 파일끼리는 모듈을 나누지 않는다). 리포트는 `serde_json::json!`으로 만든다 — 기록에서 「맞는 리포트」를 만드는 도우미 `matching_report(spec, &log) -> Value`를 테스트 파일에 두고(스텝별 `count`·`status_counts`·`error_count`, `summary`, `status_distribution`, `windows: [{count, n}]` 한 줄, `sample: {selected: "passed"}`, `latency_basis: {selected: "body", steps: [{step_id, header: null, body: {count, min_us, mean_us, p50_us, p90_us, p95_us, p99_us, max_us}}]}` — 통계 값은 `handicap_verify::stats::truth_stats`로 구한 정답과 같은 값. **시험 정의의 본 스텝마다 줄을 낸다 — 기록이 0건인 스텝도 `count: 0`·`error_count: 0`·`status_counts: {}` 줄과 `latency_basis`의 `body: null` 줄을 낸다**), 구조 칸(`loop_breakdown`·`loop_exits`·`if_breakdown`·`group_latency`·`setup`)은 테스트마다 채운다. 허용 폭은 `Tolerances::uniform(5_000, 20, 0.005)`.
 
 찾는 도우미:
 
@@ -862,7 +883,7 @@ fn find<'a>(items: &'a [Item], section: &str, label: &str) -> &'a Item {
 | 테스트 | 내용 | 단언 |
 |---|---|---|
 | `steps_all_match` | `steps` 시험, 2 VU × 3 반복(c의 첫 요청은 500), 맞는 리포트 | 모든 항목 「일치」, 소제목 순서 = `run 전체`, `스텝 a`, `스텝 b`, `스텝 c`, `구조`, `find("스텝 c","상태 코드 500").truth == 1.0` |
-| `step_count_off_by_one_is_mismatch` | 위에서 `b` 기록 하나 더(같은 v, 새 i — 순서 검사에 걸리지 않게 a도 함께 더하지 않는다) | `find("스텝 b","요청 수")` 「불일치」, `find("run 전체","요청 수")` 「불일치」 |
+| `step_count_off_by_one_is_mismatch` | 위에서 `b` 기록 하나 더(같은 v, 새 i) | `find("스텝 b","요청 수")` 「불일치」, `find("run 전체","요청 수")` 「불일치」 |
 | `missing_step_row_is_mismatch` | 리포트 `steps[]`에서 `c` 줄을 지움 | `find("스텝 c","요청 수").measured.is_nan()`이고 「불일치」, `find("run 전체","스텝 합계 = 요청 수")` 「불일치」 |
 | `extra_report_step_is_mismatch` | 리포트 `steps[]`에 모르는 id 줄 추가 | `find("run 전체","리포트에만 있는 스텝 수")` 「불일치」 |
 | `tag_problem_is_exec_failure` | 기록 하나의 `tags.broken = true` | `CaseOutcome::ExecFailed`이고 사유 == `TAG_PROBLEM_REASON` |
@@ -873,9 +894,12 @@ fn find<'a>(items: &'a [Item], section: &str, label: &str) -> &'a Item {
 | `loop_counts_match` | `loop`: 2 VU × 2 반복, `loop_breakdown` = 회차 0·1·2 각 4 | `회차 1 요청 수`·`2`·`3` 「일치」, `회차 줄 수` 「일치」 |
 | `loop_moved_tag_is_mismatch` | 위에서 `l=2` 기록 하나의 `l`을 1로(순서 검사도 함께 어긋난다) | `회차 2 요청 수`·`회차 3 요청 수` 「불일치」 |
 | `loop_overflow_row_is_mismatch` | `loop_breakdown`에 `loop_index: null` 줄 | `상한을 넘은 회차 줄` 「불일치」 |
-| `while_completed_exact` | `loop_while`: v1의 i=0(w0 done) · i=1(w0, w1 done) · i=2(w0, w1, w2 done), `loop_exits` = `{entered 3, passes 6, exhausted 0, truncated 0, buckets [{pass 1, completed 1}, {pass 2, completed 1}, {pass 3, completed 1}]}` | 모두 「일치」 |
+| `while_completed_exact` | `loop_while`: v1의 i=0(w0 done, t) · i=1(w0, w1 done, t) · i=2(w0, w1, w2 done, t), `loop_breakdown` = 회차 0·1·2에 3·2·1, `loop_exits` = `{entered 3, passes 6, exhausted 0, truncated 0, buckets [{pass 1, completed 1}, {pass 2, completed 1}, {pass 3, completed 1}]}` | 모두 「일치」 |
 | `while_completed_off_is_mismatch` | `buckets[pass=2].completed = 2` | `2회차에서 끝난 반복 수` 「불일치」 |
 | `while_missing_bucket_is_zero` | 3회차에서 끝난 반복이 없는 입력 + `buckets`에 `pass=3` 줄 없음 | `3회차에서 끝난 반복 수` 「일치」(정답 0, Handicap 0) |
+| `while_extra_pass_bucket_is_judged` | `buckets`에 `{pass: 4, completed: 1}` | `4회차에서 끝난 반복 수` 줄이 있고 「불일치」 |
+| `missing_loop_exits_block_is_mismatch` | 리포트에 `loop_exits` 없음 | `시작한 회차 수`·`1회차에서 끝난 반복 수`가 NaN이고 「불일치」 |
+| `branch_unknown_label_is_mismatch` | `branches`에 `{branch: "elif_1", count: 1}` | `모르는 분기 이름의 결정 수` 「불일치」 |
 | `while_null_pass_bucket_is_mismatch` | `buckets`에 `{pass: null, completed: 1}` | `회차 칸을 넘은 종료 줄` 「불일치」 |
 | `band_edges` | 위 입력(W = 6, W₀ = 3, V = 1)에서 `passes`를 5·6·7·8로, `entered`를 2·3·4·5로 | 5 「불일치」, 6·7 「일치」, 8 「불일치」 / 2 「불일치」, 3·4 「일치」, 5 「불일치」. `find(…).band == Some((6.0, 7.0))` |
 | `branch_band_both_sides` | `branch`: d가 a로 답한 반복 4개 가운데 `ta` 기록은 3개(run 끝에 잘린 모양) | `then` 값 3·4 「일치」, 2·5 「불일치」 |
@@ -919,15 +943,14 @@ spec §5, R23. 시각 기준은 목업(`docs/superpowers/mockups/2026-12-05-veri
 
 **바꾸는 것:**
 
-1. **CSS** — `STYLE`에 목업의 세 규칙을 그대로 더한다(목업 `<style>`의 끝에서 `h1.opt` 줄 앞 세 줄):
+1. **CSS** — `STYLE`에 목업의 규칙 가운데 아래 둘을 그대로 더한다(`grep -n 'tr.sub' docs/superpowers/mockups/2026-12-05-verify-structure-report.html`):
 
 ```css
   tr.sub td { background:#f1f3f8; font-weight:600; text-align:left; border-top:2px solid var(--line); }
   tr.sub td .meta { font-weight:400; }
-  .note { font-size:12.5px; color:var(--sub); margin:6px 0 0; }
 ```
 
-(`.chip.skip`은 조각 B의 것이라 넣지 않는다.)
+(`.chip.skip`·`.note`는 조각 B의 것이라 넣지 않는다.)
 
 2. **소제목 줄** — 상세 표에서 항목의 `section`이 앞 항목과 달라질 때(그리고 `Some`일 때) 그 항목 앞에 `<tr class="sub"><td colspan="7">{소제목}{덧글}</td></tr>`을 낸다. 덧글: 소제목이 `스텝 <이름>`이면 ` <span class="meta">· 새 연결 요청 {n}건</span>`(n = 그 스텝의 새 연결 요청 수, 0이면 덧글 없음). 그 수는 `CaseResult.step_new_conn`에서 읽는다.
 
@@ -948,7 +971,7 @@ spec §5, R23. 시각 기준은 목업(`docs/superpowers/mockups/2026-12-05-veri
 | `아래–위 한계로 판정하는 행` | `분기 결정 수, 조건 반복의 진입 수·시작한 회차 수는 요청으로 곧바로 드러나지 않는다. 실행 시간이 끝나면 결정이나 진입은 기록되었는데 그 뒤 요청은 나가지 않은 반복이 VU마다 하나까지 생길 수 있기 때문이다. 이 행들은 정답 서버 기록에서 센 두 값(아래 한계와 위 한계) 사이에 Handicap 값이 있으면 일치로 판정하고, 「정답 서버」 칸에 두 한계를 함께 적었다.` |
 | `준비 스텝` | `준비 스텝의 요청은 Handicap의 본 집계(요청 수·응답 시간)에 들지 않는다. 그래서 「run 전체」의 정답 쪽 값은 본 스텝 요청만으로 구하고, 준비 요청은 「구조」의 준비 행에서 따로 맞댄다.` |
 
-6. **결과 해석의 범위와 한계** — 둘째 줄(「이 결과만으로 판단할 수 없는 것」)에서 `여러 스텝·반복·분기·parallel이 있는 시나리오의 집계, `를 뗀다 — 전체 판일 때만. 짧은 판은 `여러 스텝·반복·분기·parallel이 있는 시나리오의 집계`를 `반복·분기·parallel·준비 스텝이 있는 시나리오의 집계`로 바꾼다. 전체 판의 「확인된 것」 글(`confirmed_text`의 `Suite::Full`) 끝에 ` 스텝이 여러 개인 시나리오(반복·분기·동시 분기·준비 스텝 포함)에서도 스텝별 건수와 회차·분기·묶음 수가 정답 서버 기록과 맞는다.`를 더한다 — `r.cases`에 구조 시험이 있을 때만(그래야 기존 표본·테스트의 글이 그대로다). 이를 위해 `confirmed_text`에 `has_structure: bool` 인자를 더한다.
+6. **결과 해석의 범위와 한계** — 둘째 줄(「이 결과만으로 판단할 수 없는 것」)은 `r.cases`에 구조 시험이 있을 때만 바뀐다(없으면 지금 글 그대로): 전체 판이면 `여러 스텝·반복·분기·parallel이 있는 시나리오의 집계, `를 떼고, 짧은 판이면 `여러 스텝·반복·분기·parallel이 있는 시나리오의 집계`를 `반복·분기·parallel·준비 스텝이 있는 시나리오의 집계`로 바꾼다. 전체 판의 「확인된 것」 글(`confirmed_text`의 `Suite::Full`) 끝에 ` 스텝이 여러 개인 시나리오(반복·분기·동시 분기·준비 스텝 포함)에서도 스텝별 건수와 회차·분기·묶음 수가 정답 서버 기록과 맞는다.`를 더한다 — `r.cases`에 구조 시험이 있을 때만(그래야 기존 표본·테스트의 글이 그대로다). 이를 위해 `confirmed_text`에 `has_structure: bool` 인자를 더한다.
 
 7. **상세 표 머리의 설명**(`<p class="legend">`) 끝에, 구조 시험이 있을 때만 ` 「아래–위 한계」 칸은 Handicap 값이 정답 서버 기록이 정한 두 한계 사이에 있으면 일치다.`를 더한다.
 
@@ -968,6 +991,7 @@ spec §5, R23. 시각 기준은 목업(`docs/superpowers/mockups/2026-12-05-veri
 | `band_row_outside` | 값 4001, 「불일치」 → `한계 밖`, 그 줄이 `<tr class="fail">` |
 | `band_in_range_is_not_a_count_diff` | 띠 안 항목 하나만 있는 시험 → 요약 표의 「건수 차이」 칸이 `0` |
 | `definitions_added_only_with_structure` | 구조 시험이 있으면 `<dt>요청 꼬리표</dt>`·`<dt>아래–위 한계로 판정하는 행</dt>`·`<dt>준비 스텝</dt>`가 있고, 없으면 셋 다 없다 |
+| `limits_text_short_with_steps` | 짧은 판 + 구조 시험 → `반복·분기·parallel·준비 스텝이 있는 시나리오의 집계`가 있다. 구조 시험이 없는 짧은 판 → 옛 글 그대로 |
 | `limits_text_full_drops_structure_phrase` | 전체 판 + 구조 시험 → `여러 스텝·반복·분기·parallel이 있는 시나리오의 집계`가 없다. 구조 시험이 없는 전체 판 → 그대로 있다 |
 | `raw_json_has_section_and_band` | 항목의 `section`·`band_lower`·`band_upper`, 시험의 `steps`·`tags` |
 | `raw_json_plain_case_has_no_steps_key` | 구조 시험이 아니면 `steps`·`tags` 키가 없고 항목의 `section`은 null |
@@ -1005,8 +1029,10 @@ Run: `VERIFY_SAMPLE_OUT=/private/tmp/claude-501/verify-structure-sample cargo te
 spec R21·R22·R25.
 
 **Files:**
-- Test: `crates/controller/tests/measurement_truth_test.rs`, `crates/verify/tests/cases_test.rs`
+- Test: `crates/controller/tests/measurement_truth_test.rs`, `crates/verify/tests/cases_test.rs`, `crates/verify/tests/compare_test.rs`, `crates/verify/tests/driver_test.rs`
 - Modify: `crates/verify/src/cases.rs`(`suite`), `crates/verify/src/driver.rs`(`compare_case` → `compare_any`)
+
+붙기 방식의 최소 버전(`MIN_VERSION`)은 0.19.0 그대로다(spec R24 — 새 시험이 읽는 리포트 칸과 꼬리표 변수가 v0.19.0에 있다). 고치지 않는다.
 
 - [ ] **Step 1: 테스트를 고친다(먼저)**
 
@@ -1027,6 +1053,18 @@ fn suites_include_structure_cases() {
     assert_eq!(short, ["fixed", "errors", "timeout", "steps"]);
 }
 ```
+
+묶음의 시험 목록·개수를 단언하는 기존 줄 다섯 곳을 새 목록에 맞춘다(이 다섯 곳만 — 줄 번호는 `grep -n`으로 다시 찾는다):
+
+| 파일 · 테스트 | 찾는 명령 | 바꾸는 것 |
+|---|---|---|
+| `compare_test.rs` `suite_shapes` | `grep -n '"conn_close"' crates/verify/tests/compare_test.rs` | 전체 판 id 목록 끝에 `"steps", "loop", "loop_while", "branch", "parallel", "setup"`. 짧은 판 목록 → `["fixed", "errors", "timeout", "steps"]`(짧은 판의 `duration_secs`·`vus` 루프는 `steps`에도 그대로 맞는다) |
+| `compare_test.rs` `condition_texts` | `grep -n 'fn condition_texts' -A40 crates/verify/tests/compare_test.rs` | 기대 목록(`want`)에 새 시험 여섯의 (id, condition) 줄을 Task 2의 condition 표 글자 그대로 더한다(`steps`는 `VU 10 · 20초`) |
+| `compare_test.rs`의 허용 폭 표 테스트(`full.a_us(s.id, st)` 루프) | `grep -n 'for s in suite(Suite::Full)' crates/verify/tests/compare_test.rs` | 루프를 `suite(Suite::Full).into_iter().filter(|s| s.structure.is_none())`로(구조 시험은 `step_a_us`를 쓰고 `a_us`는 None이다) |
+| `driver_test.rs` | `grep -n '\["fixed", "errors", "timeout"\]' crates/verify/tests/driver_test.rs` | → `["fixed", "errors", "timeout", "steps"]` |
+| `driver_test.rs` | `grep -n 'run_posts.load' crates/verify/tests/driver_test.rs` | `3` → `4` |
+
+`driver_test.rs`의 가짜 컨트롤러가 구조 시험의 리포트를 어떻게 돌려주는지에 따라 `steps`의 결과가 「실행 실패」나 「불일치」로 나올 수 있다 — 그 테스트들이 `steps`의 판정을 단언하지 않으면 그대로 두고, 단언하면(`grep -n 'c.id' crates/verify/tests/driver_test.rs`) 그 단언이 무엇을 지키는지 보고에 적은 뒤 기대를 새 시험에 맞게 좁힌다.
 
 `crates/controller/tests/measurement_truth_test.rs`의 `short_suite_matches_truth`:
 - `assert_eq!(ids, ["fixed", "errors", "timeout"])` → `["fixed", "errors", "timeout", "steps"]`.
@@ -1079,9 +1117,14 @@ Run: `just verify-measurement --out /private/tmp/claude-501/verify-structure-run
 
 Expected: 새 시험 여섯의 건수·구조 항목이 모두 「일치」(응답 시간 위쪽은 아직 「판정하지 않음」). **건수가 어긋나거나 값이 띠 밖이면 여기서 멈춘다** — 재현(같은 명령 3번), 어긋난 항목의 정답·Handicap 값, CSV에서 그 스텝·VU·반복의 줄을 모아 사용자에게 보고한다. 띠를 넓히거나 시험 조건을 바꾸지 않는다. 특히 볼 것(spec §9): 준비 스텝 주소의 `i`가 0인지, `setup` run이 `completed`로 끝나는지, 띠 항목이 띠 안인지.
 
-- [ ] **Step 2: 부하기가 과부하가 아닌지 본다** — 새 시험이 도는 동안 부하기 프로세스의 CPU를 본다(`pgrep -P <컨트롤러 PID>`로 부하기 PID를 찾고 `ps -o time= -p <PID>`의 차이 ÷ 경과 시간; `ps %cpu`는 쓰지 않는다). 코어 하나의 70%를 넘으면 그 시험의 VU를 줄이고(10 → 5) spec §3.3 표와 `cases.rs`·`condition` 글자를 함께 고친 뒤 Step 1부터 다시.
+- [ ] **Step 2: 부하기가 과부하가 아닌지 본다** — 새 시험이 도는 동안 부하기 프로세스의 CPU를 본다(`pgrep -P <컨트롤러 PID>`로 부하기 PID를 찾고 `ps -o time= -p <PID>`의 차이 ÷ 경과 시간; `ps %cpu`는 쓰지 않는다). 코어 하나의 70%를 넘으면 그 시험의 VU를 줄인다(10 → 5): **먼저** `cases_test.rs`·`compare_test.rs`의 condition 기대 글자를 고치고(tdd-guard), 그다음 `cases.rs`와 spec §3.3 표를 고친 뒤 Step 1부터 다시.
 
-- [ ] **Step 3: `scripts/measurement-tolerances.py`가 소제목을 읽게 한다** — 항목의 `section`이 있으면 칸의 이름을 「시험 / 소제목 / 통계」로 삼는다(`section`이 null인 옛 `raw.json`과 기존 시험은 지금 그대로). 도출 규칙은 그대로다(전체 판: 최대 차이의 3배를 100µs 단위로 올림, 최소 300; 짧은 판 p50: 10배를 1,000µs 단위로 올림). 묶음 시간(단위 millis, 라벨 `묶음 시간 p50`·`p95`)은 최대 차이의 3배를 1ms 단위로 올림(최소 2). 표준 라이브러리만 쓴다. 스크립트 머리 설명도 고친다.
+- [ ] **Step 3: `scripts/measurement-tolerances.py`가 소제목과 띠를 읽게 한다** — 네 곳을 고친다(`section`이 없는 옛 `raw.json`과 기존 시험의 출력은 지금 그대로여야 한다 — 고치기 전후에 `docs/measurement/`에 보관된 옛 `raw.json`으로 돌려 출력이 같은지 `diff`로 본다):
+  1. **줄의 열쇠에 소제목을 넣는다** — 지금 `(시험 id, 라벨)`인 열쇠를 `(시험 id, section 또는 빈 글자, 라벨)`로. 그러지 않으면 스텝마다 있는 `요청 수`·`본문까지 p50`이 한 줄로 합쳐진다. 칸의 이름은 「시험 / 소제목 / 통계」.
+  2. **띠 항목은 차이로 판정하지 않는다** — `band_lower`가 null이 아닌 항목은 `d != 0`을 보지 않고 `verdict`가 「일치」인지만 본다(띠 안의 값은 정답 칸과 달라도 일치다). 지금 건수 검사(`if it["unit"] == "count": if d != 0 or …`)에 그 갈래를 더한다.
+  3. **`b_ms`(다운로드 시간 여유)에 새 millis 줄을 섞지 않는다** — 지금은 단위가 millis인 줄을 모두 모은다. 라벨이 `묶음 시간 `으로 시작하거나 `준비 응답 시간 `으로 시작하는 줄은 뺀다. 묶음 시간은 따로 모아 `group_a_ms` 표로 낸다.
+  4. **`--short`에 `steps`를 넣는다** — 지금 `cid not in ("fixed", "errors")`로 거르는 곳에 `steps`를 더하고, `steps`는 소제목마다(run 전체·스텝 a·b·c) p50 줄을 낸다.
+ 도출 규칙은 그대로다(전체 판: 최대 차이의 3배를 100µs 단위로 올림, 최소 300; 짧은 판 p50: 10배를 1,000µs 단위로 올림). 묶음 시간(단위 millis, 라벨 `묶음 시간 p50`·`p95`)은 최대 차이의 3배를 1ms 단위로 올림(최소 2). 표준 라이브러리만 쓴다. 스크립트 머리 설명도 고친다.
 
 - [ ] **Step 4: 전체 판 5번 · 짧은 판 10번을 재고 표를 뽑는다**
 
@@ -1091,7 +1134,7 @@ Expected: 새 시험 여섯의 건수·구조 항목이 모두 「일치」(응�
 
 스크립트가 종료 코드 1(아래 한계를 깬 항목·건수 불일치)을 내면 멈춰 보고한다.
 
-- [ ] **Step 5: 실패하는 테스트를 쓴다** — `compare_structured_test.rs`에 `full_table_has_measured_values`: `Tolerances::for_os("macos", Suite::Full)`에서 여섯 시험의 (run 전체 + 스텝마다) × (최소·평균·p50·p95·p99)의 `step_a_us`가 모두 `Some`이고 300 이상, `group_a_ms("parallel", P50)`·`P95`가 `Some`. `Suite::Short`에서 `step_a_us("steps", "", P50)`와 스텝 a·b·c의 P50이 `Some`, 다른 통계는 `None`.
+- [ ] **Step 5: 실패하는 테스트를 쓴다(`tolerance.rs`를 고치기 전에)** — `compare_structured_test.rs`에 `full_table_has_measured_values`: `Tolerances::for_os("macos", Suite::Full)`에서 여섯 시험의 (run 전체 + 스텝마다) × (최소·평균·p50·p95·p99)의 `step_a_us`가 모두 `Some`이고 300 이상, `group_a_ms("parallel", P50)`·`P95`가 `Some`. `Suite::Short`에서 `step_a_us("steps", "", P50)`와 스텝 a·b·c의 P50이 `Some`, 다른 통계는 `None`.
 
 - [ ] **Step 6: `tolerance.rs`에 표를 넣는다** — Step 4의 표 값 그대로(손으로 올리거나 내리지 않는다). 표 위 주석에 잰 날짜·기기·횟수를 적는다(기존 주석과 같은 꼴).
 

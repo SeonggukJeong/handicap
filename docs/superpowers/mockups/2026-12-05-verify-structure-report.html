@@ -65,7 +65,7 @@
     <tr><td>8. 요청마다 새 연결</td><td class="l">5ms 고정 · 요청마다 새 연결 · VU 2 · 10초</td><td>24</td><td>0</td><td>+6.269ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
     <tr><td>9. 여러 스텝</td><td class="l">스텝 a 5ms → b 20ms → c 40ms(10건 중 1건 500) · VU 10 · 20초</td><td>34</td><td>0</td><td>+1.710ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
     <tr><td>12. 분기</td><td class="l">스텝 d의 응답이 정하는 세 갈래(a 2 : b 1 : c 1) · VU 10 · 20초</td><td>43</td><td>0</td><td>+1.710ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
-    <tr><td>13. 동시 분기</td><td class="l">두 갈래 동시(p1 10ms / p2 30ms → p3 5ms) 뒤 z · VU 10 · 20초</td><td>43</td><td>0</td><td>+1.710ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>13. 동시 분기</td><td class="l">두 갈래 동시(p1 20ms / p2 30ms → p3 5ms) 뒤 z · VU 10 · 20초</td><td>43</td><td>0</td><td>+1.710ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
     <tr><td>16. 부하기 3대(VU 고정)</td><td class="l">스텝 a → b · VU 10 · 부하기당 VU 4 · 20초</td><td>—</td><td>—</td><td>—</td><td class="v"><span class="chip skip">돌리지 않음</span></td></tr>
     <tr><td>17. 부하기 2대(도착률)</td><td class="l">10ms 고정 · 초당 200회 · 슬롯 20 · 부하기 2대 · 20초</td><td>12</td><td>0</td><td>+0.354ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
   </table>
@@ -120,12 +120,12 @@
     <tr><td>분기 결정 수 then (kind = a)</td><td>3,999–4,000 <span class="meta">아래–위 한계</span></td><td>3,999</td><td><span class="meta">한계 안</span></td><td>3,999–4,000</td><td></td><td class="ok v">일치</td></tr>
     <tr><td>분기 결정 수 elif_0 (kind = b)</td><td>1,998–2,000 <span class="meta">아래–위 한계</span></td><td>1,998</td><td><span class="meta">한계 안</span></td><td>1,998–2,000</td><td></td><td class="ok v">일치</td></tr>
     <tr><td>분기 결정 수 else (kind = c)</td><td>1,997–2,000 <span class="meta">아래–위 한계</span></td><td>1,997</td><td><span class="meta">한계 안</span></td><td>1,997–2,000</td><td></td><td class="ok v">일치</td></tr>
-    <tr><td>분기 결정 수 none</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>분기 결정 수 none</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
     <tr><td>VU 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
     <tr><td>스텝 순서가 어긋난 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
     <tr><td>반복 번호가 빠진 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
   </table>
-  <h4 style="margin:22px 0 6px">13. 동시 분기 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 두 갈래 동시(p1 10ms / p2 30ms → p3 5ms) 뒤 z · VU 10 · 20초</span></h4>
+  <h4 style="margin:22px 0 6px">13. 동시 분기 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 두 갈래 동시(p1 20ms / p2 30ms → p3 5ms) 뒤 z · VU 10 · 20초</span></h4>
   <table>
     <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
     <tr class="sub"><td colspan="7">run 전체</td></tr>
