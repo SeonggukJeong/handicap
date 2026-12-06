@@ -11,6 +11,7 @@ use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_any};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::Tolerances;
+use crate::wake::{WakeDelay, WakeProbe};
 
 pub const MIN_VERSION: (u64, u64, u64) = (0, 19, 0);
 
@@ -652,6 +653,8 @@ pub struct CaseResult {
     pub tag_summary: Option<(u64, u64)>,
     /// 시험 정의에 준비 스텝이 있다.
     pub has_setup: bool,
+    /// 이 시험이 도는 동안 잰 깨어남 지연. 돌리지 않은 시험은 None.
+    pub wake: Option<WakeDelay>,
 }
 
 pub struct SuiteResult {
@@ -825,6 +828,7 @@ pub async fn run_suite_with(
     let mut halted = false;
     let mut not_reached = false;
     for spec in suite(kind) {
+        let mut wake = None;
         let result = if halted || not_reached {
             Err(Failure {
                 run_id: None,
@@ -837,7 +841,9 @@ pub async fn run_suite_with(
                 still_running: false,
             })
         } else {
+            let probe = WakeProbe::start();
             let r = execute(&c, target, &server, &spec, &stamp, bounds).await;
+            wake = probe.finish();
             target.in_flight.set(SlotState::Idle);
             r
         };
@@ -890,6 +896,7 @@ pub async fn run_suite_with(
                 .structure
                 .as_ref()
                 .is_some_and(|s| s.steps.iter().any(|d| d.setup)),
+            wake,
         });
     }
     Ok(SuiteResult {

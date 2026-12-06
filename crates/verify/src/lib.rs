@@ -7,3 +7,4 @@ pub mod server;
 pub mod stats;
 pub mod structure;
 pub mod tolerance;
+pub mod wake;

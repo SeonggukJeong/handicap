@@ -6,6 +6,7 @@ use crate::cases::Suite;
 use crate::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict};
 use crate::driver::{CaseResult, SuiteResult};
 use crate::record::{CaseLog, Ending};
+use crate::wake::busy_p999_us;
 
 const MISSING: &str = "값 없음";
 const MINUS: char = '−';
@@ -345,6 +346,7 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
   tr.sub td { background:#f1f3f8; font-weight:600; text-align:left; border-top:2px solid var(--line); }
   tr.sub td .meta { font-weight:400; }
   .legend { font-size:12.5px; color:var(--sub); margin:8px 0 14px; }
+  .pcnote { font-size:12.5px; margin:6px 0; padding:6px 10px; border-left:3px solid #b7791f; background:#fdf6e3; }
   @media (max-width:760px) { .sheet { padding:18px 16px; } }
   @page { size:A4 portrait; margin:12mm; }
   @media print {
@@ -510,6 +512,20 @@ pub fn render_html(r: &SuiteResult) -> String {
         );
     }
     h.push_str("  </table>\n");
+    let busy: Vec<String> = r
+        .cases
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.wake.as_ref().and_then(|w| w.busy(r.os)) == Some(true))
+        .map(|(n, _)| (n + 1).to_string())
+        .collect();
+    if !busy.is_empty() {
+        let _ = writeln!(
+            h,
+            "  <p class=\"legend\">PC가 바빴던 시험: {}. 값은 시험별 상세에 있다.</p>",
+            busy.join(", ")
+        );
+    }
 
     h.push_str("\n  <h3>시험별 상세</h3>\n");
     h.push_str("  <p class=\"legend\">「허용 폭 대비」 막대 = 차이가 허용 폭에서 차지하는 비율(오른쪽 끝 세로선이 허용 폭). 건수 항목은 차이 0이어야 일치이므로 막대가 없다.");
@@ -530,6 +546,13 @@ pub fn render_html(r: &SuiteResult) -> String {
                 grouped(c.new_conn_requests as f64, 0)
             );
         }
+        if let Some(w) = &c.wake {
+            let _ = write!(
+                extra,
+                " · 깨어남 지연 p99.9 {}",
+                fmt_value(w.p999_us as f64, Unit::Micros)
+            );
+        }
         let _ = writeln!(
             h,
             "\n  <h4 style=\"margin:16px 0 6px\">{}. {} {} <span class=\"meta\" style=\"font-weight:400\">{extra}</span></h4>",
@@ -537,6 +560,14 @@ pub fn render_html(r: &SuiteResult) -> String {
             esc(c.title),
             chip(&st)
         );
+        if let Some(w) = c.wake.as_ref().filter(|w| w.busy(r.os) == Some(true)) {
+            let _ = writeln!(
+                h,
+                "  <p class=\"pcnote\">이 시험이 도는 동안 PC가 바빴다: 1ms 잠들기가 1,000번에 1번은 {} 넘게, 가장 늦을 때는 {} 늦게 깨어났다. 응답 시간 차이에 PC 상태가 섞였을 수 있다. 판정은 바꾸지 않았다.</p>",
+                fmt_value(w.p999_us as f64, Unit::Micros),
+                fmt_value(w.max_us as f64, Unit::Micros)
+            );
+        }
         match &c.outcome {
             CaseOutcome::ExecFailed(reason) => {
                 let _ = writeln!(
@@ -589,6 +620,15 @@ pub fn render_html(r: &SuiteResult) -> String {
         ("기대값과 맞대는 행", "「본문 도중 끊김」은 정답 서버가 센 본문 도중 끊긴 응답 수를 기대값 0과 맞대는 검사이며 Handicap 값은 쓰지 않는다. 이 행의 「정답 서버」 칸에는 정답 서버가 센 수와 「기대값 0」 표시를 적고, 「Handicap」 칸에는 「해당 없음」을 적었다. 「본문 도중 끊김」 행의 「차이」 칸은 정답 서버가 센 수에서 기대값 0을 뺀 값이다(Handicap 값에서 정답 서버 값을 뺀 값이 아니다). 「보내지 못한 도착」은 Handicap 리포트의 값을 기대값 0과 맞대는 검사이며, 정답 서버는 보내지 못한 도착을 볼 수 없다. 이 행의 「정답 서버」 칸의 0은 기대값이며 「기대값」 표시를 붙였다.".to_string()),
         ("허용 폭의 근거", "허용 폭 상수는 운영체제별 표로 두며, 값마다 측정 방법과 횟수·결과를 저장소의 docs/dev/measurement-verification.md에 적었다.".to_string()),
     ];
+    let busy_rule = match busy_p999_us(r.os) {
+        Some(limit) => format!(
+            "시험별 상세의 「깨어남 지연 p99.9」가 {} 이상이면 「PC가 바빴다」고 적는다.",
+            fmt_value(limit as f64, Unit::Micros)
+        ),
+        None => "이 운영체제에서는 기준을 잰 적이 없어 「PC가 바빴다」는 표시를 하지 않는다."
+            .to_string(),
+    };
+    defs.push(("PC 상태(깨어남 지연)", format!("시험이 도는 동안 검증 도구의 스레드 하나가 1ms 잠들기를 되풀이하며, 깨어나야 할 시각보다 얼마나 늦게 깨어났는지를 잰다. 이 PC의 CPU가 다른 일로 밀리면 값이 커지고, 그때는 부하기가 응답을 늦게 받아 Handicap 값만 길어질 수 있다. {busy_rule} 이 값은 판정에 쓰지 않는다.")));
     if has_structure {
         defs.push(("요청 꼬리표", "스텝이 여러 개인 시험에서는 시나리오의 요청 주소에 VU 번호·반복 번호·반복 안 회차를 실어 보내고, 정답 서버가 요청마다 그 값과 스텝 이름(경로)을 기록한다. 꼬리표는 Handicap이 실어 보낸 값이므로 그것만 믿지 않고, 정답 서버가 직접 본 도착 순서와 시각으로 따로 확인한다: 같은 VU 번호의 요청이 겹치지 않는지(「VU 번호 겹침」), 한 반복의 스텝이 시나리오 순서대로 왔는지(「스텝 순서가 어긋난 반복」), 반복 번호가 0부터 빠짐없이 이어지는지(「반복 번호가 빠진 VU」). 이 세 행은 정답 서버가 센 수를 기대값 0과 맞댄다.".to_string()));
         defs.push(("아래–위 한계로 판정하는 행", "분기 결정 수, 조건 반복의 진입 수·시작한 회차 수·마치지 못한 반복 수는 요청으로 곧바로 드러나지 않는다. 실행 시간이 끝나면 결정이나 진입은 기록되었는데 그 뒤 요청은 나가지 않은 반복이 VU마다 하나까지 생길 수 있기 때문이다. 이 행들은 정답 서버 기록에서 센 두 값(아래 한계와 위 한계) 사이에 Handicap 값이 있으면 일치로 판정하고, 「정답 서버」 칸에 두 한계를 함께 적었다.".to_string()));
@@ -663,7 +703,7 @@ fn verdict_word(v: Verdict) -> &'static str {
     }
 }
 
-fn case_json(c: &CaseResult) -> Value {
+fn case_json(c: &CaseResult, c_os: &str) -> Value {
     let mut v = json!({
         "id": c.id,
         "title": c.title,
@@ -679,6 +719,19 @@ fn case_json(c: &CaseResult) -> Value {
     let obj = v.as_object_mut().expect("object");
     if let Some(id) = &c.run_id {
         obj.insert("run_id".to_string(), json!(id));
+    }
+    if let Some(w) = &c.wake {
+        obj.insert(
+            "wake_delay".to_string(),
+            json!({
+                "samples": w.n,
+                "p50_us": w.p50_us,
+                "p99_us": w.p99_us,
+                "p999_us": w.p999_us,
+                "max_us": w.max_us,
+                "busy": w.busy(c_os),
+            }),
+        );
     }
     if let Some((vus, iterations)) = c.tag_summary {
         let steps: Vec<Value> = c
@@ -745,7 +798,7 @@ pub fn raw_json(r: &SuiteResult) -> Value {
             Suite::Full => "full",
             Suite::Short => "short",
         },
-        "cases": r.cases.iter().map(case_json).collect::<Vec<_>>(),
+        "cases": r.cases.iter().map(|c| case_json(c, r.os)).collect::<Vec<_>>(),
     })
 }
 

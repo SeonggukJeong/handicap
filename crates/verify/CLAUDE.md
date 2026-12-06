@@ -11,4 +11,5 @@
 - **붙기 방식은 남의 Handicap에 run을 만든다** — 루프백이 아닌 주소·풀 모드는 플래그 없이는 거부, 응답 본문은 `MAX_BODY`까지만, 리다이렉트는 따라가지 않는다(클라이언트는 `client_with_timeout` 한 곳에서만 만든다). (measurement-truth 보안 리뷰)
 - **구조 시험의 리포트 값은 `step_id`로 찾고, 띠(아래–위 한계)는 넓히지 않는다** — 띠의 두 한계는 정답 서버 기록에서 센 값이라 실측 상수가 아니다. 값이 띠 밖이면 멈춰 보고한다. 리포트에 블록이 통째로 없으면 NaN, 블록은 있는데 그 열쇠의 줄이 없을 때만 0, 같은 열쇠의 줄이 둘이면 모두 더한다. 빈 줄의 합은 `fold(0.0, add)`로(`sum::<f64>()`은 -0.0을 내 `raw.json`에 찍힌다). (verify-structure)
 - **지연이 다른 스텝을 섞는 시험은 run 전체 백분위의 순번이 무리 경계에 놓이지 않게 조건을 정한다** — `parallel`의 5ms 스텝이 요청의 절반이던 때, 네 스텝 건수가 같은 실행에서 p50 순번이 5ms 무리의 최댓값에 떨어져 5.7ms 어긋났다(11번에 1번). 판정하는 백분위(p50·p95·p99)마다 순번이 어느 무리 안인지 따진다. (verify-structure)
+- **불일치가 나면 그 시험의 「깨어남 지연」부터 본다** — PC의 CPU가 밀리면 건수는 맞고 Handicap의 위쪽 백분위만 커진다(CPU를 태운 전체 판 483 / 506). `wake.rs`의 값은 판정에 쓰지 않고 싣기만 한다. 「바빴다」 기준(`busy_p999_us`)도 실측으로만 바꾸고, 실측 없는 운영체제는 None으로 둔다. (verify-pc-load)
 - 보고서 모양의 기준은 목업 `docs/superpowers/mockups/2026-11-30-measurement-truth-report.html` 「합친 안」. 모양 확인은 `VERIFY_SAMPLE_OUT=<폴더> cargo test -p handicap-verify --test report_test -- --ignored`로 만든 표본을 인쇄 폭(718px)에서 넘침을 재서 한다. (measurement-truth)

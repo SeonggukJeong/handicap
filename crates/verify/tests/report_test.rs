@@ -9,6 +9,7 @@ use handicap_verify::report::{
     fmt_diff, fmt_diff_in_row, fmt_value, raw_json, render_html, requests_csv,
 };
 use handicap_verify::tolerance::Tolerances;
+use handicap_verify::wake::{WakeDelay, busy_p999_us};
 use serde_json::{Value, json};
 
 #[allow(clippy::too_many_arguments)]
@@ -70,6 +71,7 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         step_new_conn: Vec::new(),
         tag_summary: None,
         has_setup: false,
+        wake: None,
     }
 }
 
@@ -1444,4 +1446,93 @@ fn style_has_sub_row_rule() {
     let html = render_html(&simple());
     assert!(html.contains("tr.sub td { background:#f1f3f8; font-weight:600; text-align:left; border-top:2px solid var(--line); }"));
     assert!(html.contains("tr.sub td .meta { font-weight:400; }"));
+}
+
+fn wake(p999_us: u64) -> WakeDelay {
+    WakeDelay {
+        n: 23_000,
+        p50_us: 256,
+        p99_us: 266,
+        p999_us,
+        max_us: p999_us + 4_000,
+    }
+}
+
+fn two_cases() -> SuiteResult {
+    suite(vec![
+        case(
+            "fixed",
+            "고정 지연",
+            CaseOutcome::Compared(vec![count("요청 수", 29_412.0, 29_412.0)]),
+        ),
+        case(
+            "steps",
+            "스텝 둘",
+            CaseOutcome::Compared(vec![count("요청 수", 10.0, 11.0)]),
+        ),
+    ])
+}
+
+#[test]
+fn quiet_case_shows_wake_delay_without_busy_note() {
+    let mut r = simple();
+    r.cases[0].wake = Some(wake(287));
+    let html = render_html(&r);
+    assert!(html.contains(" · 깨어남 지연 p99.9 287µs</span></h4>"));
+    assert!(!html.contains("이 시험이 도는 동안 PC가 바빴다"));
+    assert!(!html.contains("PC가 바빴던 시험"));
+    let v = raw_json(&r);
+    assert_eq!(
+        v["cases"][0]["wake_delay"],
+        json!({"samples": 23_000, "p50_us": 256, "p99_us": 266, "p999_us": 287, "max_us": 4_287, "busy": false})
+    );
+}
+
+#[test]
+fn busy_case_gets_note_and_keeps_verdict() {
+    let mut r = two_cases();
+    let limit = busy_p999_us("macos").expect("macOS는 실측이 있다");
+    r.cases[0].wake = Some(wake(limit - 1));
+    r.cases[1].wake = Some(wake(3_510));
+    let html = render_html(&r);
+    assert_eq!(html.matches("이 시험이 도는 동안 PC가 바빴다").count(), 1);
+    assert!(html.contains(
+        "<p class=\"pcnote\">이 시험이 도는 동안 PC가 바빴다: 1ms 잠들기가 1,000번에 1번은 3.510ms 넘게, 가장 늦을 때는 7.510ms 늦게 깨어났다. 응답 시간 차이에 PC 상태가 섞였을 수 있다. 판정은 바꾸지 않았다.</p>"
+    ));
+    assert!(html.contains("<p class=\"legend\">PC가 바빴던 시험: 2. 값은 시험별 상세에 있다.</p>"));
+    let v = raw_json(&r);
+    assert_eq!(v["cases"][1]["wake_delay"]["busy"], json!(true));
+    assert_eq!(v["cases"][1]["verdict"], json!("불일치"));
+}
+
+#[test]
+fn os_without_threshold_shows_value_only() {
+    let mut r = two_cases();
+    r.os = "windows";
+    r.tolerances_measured_here = false;
+    r.cases[1].wake = Some(wake(50_000));
+    let html = render_html(&r);
+    assert!(html.contains(" · 깨어남 지연 p99.9 50.000ms</span></h4>"));
+    assert!(!html.contains("이 시험이 도는 동안 PC가 바빴다"));
+    assert!(!html.contains("PC가 바빴던 시험"));
+    assert!(
+        html.contains(
+            "이 운영체제에서는 기준을 잰 적이 없어 「PC가 바빴다」는 표시를 하지 않는다."
+        )
+    );
+    assert_eq!(raw_json(&r)["cases"][1]["wake_delay"]["busy"], Value::Null);
+}
+
+#[test]
+fn case_without_wake_delay_has_no_key() {
+    let v = raw_json(&simple());
+    assert!(v["cases"][0].get("wake_delay").is_none());
+    assert!(!render_html(&simple()).contains(" · 깨어남 지연 p99.9 "));
+}
+
+#[test]
+fn definitions_explain_wake_delay() {
+    let html = render_html(&simple());
+    assert!(html.contains("<dt>PC 상태(깨어남 지연)</dt>"));
+    assert!(html.contains("「깨어남 지연 p99.9」가 1.700ms 이상이면 「PC가 바빴다」고 적는다."));
 }
