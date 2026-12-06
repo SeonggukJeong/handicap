@@ -313,7 +313,7 @@
 - **조각 B1 계획(2026-11-28)**: 리포트 목업을 고쳤고(spec §9-3) 사용자가 골랐다 — 절 자리 = 안 B(활성 VU 그래프 아래·처음엔 접힘), 지연 추정 = 도메인 제목 옆 칩. 구현 계획 `docs/superpowers/plans/2026-11-28-jennifer-metrics-b1.md`가 검토를 통과했다(4회, REVIEW-GATE 있음, 워크트리 `jennifer-metrics-b1`, 작업 9개). **다음 = 새 세션에서 `/start-slice` → 조각 B1 구현.**
 - **후보 — CPU·메모리를 requests·limits 대비 %로 보기(사용자 2026-11-28: 「일단 로드맵에 넣어두자」)**: 지금 설계의 CPU 축은 노드 코어 수를 적으면 밀리코어, 안 적으면 「노드 대비 %」(Jennifer `procCPU` 그대로 — 8코어 노드에서 코어 1개를 다 써도 12.5%라 값이 작다)이고, requests·limits는 B2에서 가로 점선으로만 그린다(R56). 「limits(또는 requests) 대비 몇 %」로 바꿔 보는 표시는 없다. 하려면: 조작 줄에 단위 고르기(밀리코어·MB / requests 대비 % / limits 대비 %)를 더하고, 기준선을 적은 도메인에서만 켜진다(CPU는 노드 코어 수도 필요). 자리 = **조각 B2의 기준선 작업(R56)과 같이 설계**하거나 그 바로 뒤 후속 — B2 plan 전 목업(spec §9-4)에서 안을 그려 정한다. 밀리코어 환산(spec §3 추정)이 부하 중 값으로 확인된 뒤여야 숫자를 믿을 수 있다.
 
-### A20. 측정값 신뢰 묶음 — 「왜 이 도구의 숫자를 믿나」에 내밀 근거 — **진행 중: ① 정답 서버 대조 ✅(2026-11-30, measurement-truth `ea875497`..`3016c71c`, §B108) · ② 응답 시간 두 기준 ✅(2026-12-01, body-timing `bfa7a159`..`262037a2`, §B109–§B111, ADR-0067) · ③a 조각 A 시나리오 구조 ✅(2026-12-06, verify-structure `738e7f39`..`e717ff11`, §B114) → 다음 ③a 조각 B**
+### A20. 측정값 신뢰 묶음 — 「왜 이 도구의 숫자를 믿나」에 내밀 근거 — **진행 중: ① 정답 서버 대조 ✅(2026-11-30, measurement-truth `ea875497`..`3016c71c`, §B108) · ② 응답 시간 두 기준 ✅(2026-12-01, body-timing `bfa7a159`..`262037a2`, §B109–§B111, ADR-0067) · ③a 조각 A 시나리오 구조 ✅(2026-12-06, verify-structure `738e7f39`..`a3156a89`, §B114) → 다음 ③a 조각 B**
 
 - **왜(사용자 2026-11-30)**: 「내가 이 측정기의 측정값을 믿을 수 있나?」, 「다른 사람한테도 근거를 보여줘야 해. 그 테스터를 어떻게 믿고 LoadRunner를 대체해? 라고 물어왔을 때 내가 할 말이 없어.」
 - **사용자 결정(2026-11-30, 다시 묻지 않는다)**: A18 항목 3 「시나리오 섞기」보다 먼저 한다 · 순서는 아래 ①–⑥ · 건수가 어긋나거나 허용 폭을 넘으면 덮지 말고 멈춰 보고(Handicap 결함인지 정의 차이인지 재현).
@@ -323,7 +323,7 @@
     - **사용자 결정(2026-11-30, 다시 묻지 않는다)**: 새 run의 기본 기준 = 「본문 다 받을 때까지」(설정 화면에서 기본값을 바꾸고 실행 창에서 run마다 고름, 옛 run은 「헤더까지」 그대로) · 이번 범위는 부하 run만 · 두 값을 모두 초마다 저장(저장량은 걱정하지 않는다, 부하기 성능은 잰다) · 리포트에서 두 값은 스텝 표 아래 접힌 막대 절(목업 「안 가」, 써 보다 불편하면 다시 본다) · 기준이 안 적힌 옛 프리셋·스케줄·「다시 실행」은 「헤더까지」 그대로(말없이 바뀌지 않는다). spec `docs/superpowers/specs/2026-11-30-body-timing-design.md`.
     - **연기(공용 개념을 한 경로에만 적용 — 사용자 승인 2026-11-30)**: 에디터 test-run과 운영 모니터 보드(GUI·TUI)의 응답 시간·「느림」 판정은 「헤더까지」 그대로 둔다. 연기 조건: 모니터의 「느림」 기준을 바꾸면 기존 보드의 판정이 달라지고 TUI까지 건드린다. 해소: 모니터·test-run이 같은 기준 설정을 따르게 하는 별도 슬라이스(trace에는 이미 헤더까지·본문 시간이 따로 있다 — `crates/engine/src/executor.rs`의 `execute_step_traced`).
   - ③ 집계 다시 계산 — 여러 스텝·반복·분기·parallel·부하기 여러 대·초별 창·유지 구간·표준편차·60초 초과·CSV/XLSX/인쇄 숫자. 사용자 결정(2026-12-05): 셋으로 나눈다 — ③a 시나리오 구조·부하기 여러 대 → ③b 시간축·통계 → ③c 내보내기 일치. spec `docs/superpowers/specs/2026-12-05-verify-structure-design.md`.
-    - ✅ **③a 조각 A**(2026-12-06, `738e7f39`..`e717ff11`, §B114) — 구조 시험 여섯(여러 스텝·반복·조건 반복·분기·동시 분기·준비 스텝)을 전체 판에, `steps`를 짧은 판에. 전체 판 506 / 506.
+    - ✅ **③a 조각 A**(2026-12-06, `738e7f39`..`a3156a89`, §B114) — 구조 시험 여섯(여러 스텝·반복·조건 반복·분기·동시 분기·준비 스텝)을 전체 판에, `steps`를 짧은 판에. 전체 판 506 / 506.
     - **③a 조각 B(남음)** — 리다이렉트 시험, 부하기 여러 대 합산, 「돌리지 않음」 표시(spec §3.0).
   - ④ k6·oha와 나란히 돌리기.
   - ⑤ 부하기가 과부하일 때의 표시.
@@ -3030,7 +3030,7 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
 - **(5) 테스트 공백·작은 것**: `UNMAPPED_OS` 테스트 상수는 unix·windows 밖 플랫폼 값이 없다(그런 빌드 대상 없음) · 리눅스 `ENOBUFS` = 105는 맥에서 돌려 보지 못했다(CI가 확인 — 틀리면 `os_code_rule`이 실패한다) · `RunDialog.test.tsx`의 제약 문구 단언 `/HTTP 타임아웃보다 작아야 합니다/`는 검증 오류 문구(`ko.validation.connectTimeout`)와도 맞는다 — 지금은 칸이 유효한 10이라 안내 글만 맞지만, 그 테스트에서 검증 오류가 그려지게 바뀌면 안내 글 요소로 좁혀야 한다 · `ScheduleForm.test.tsx`의 편집 테스트 둘은 `onSubmit.mock.calls[0]`를 `waitFor` 없이 읽는다(제출이 동기라 지금은 맞다) · `errorKindLabel.ts`의 `Object.hasOwn` 가드에는 주석이 없고 `__proto__`·`constructor` 테스트가 지킨다.
 - **(6) 다음 릴리즈 노트 줄**: 「전송 실패 『기타』를 더 잘게 나눕니다 — 연결 중단, 네트워크 도달 불가, 연결 차단됨(권한), 테스터 파일 핸들 부족, 요청 취소됨(연결 닫힘), 그리고 이름 없는 실패는 『기타 (운영체제 오류 번호)』로 남깁니다. 화면에서 만드는 새 run과 새 스케줄은 연결 수립 타임아웃이 기본 10초입니다(HTTP 타임아웃이 10초 이하면 그보다 1초 짧게) — 대상이 연결 요청에 답하지 않을 때 일찍 『연결 수립 타임아웃』으로 드러납니다. 옛 프리셋·옛 스케줄·옛 run의 다시 실행은 그대로이고, 칸을 비우면 예전 동작입니다. 여러 PC 부하기를 쓰면 부하기도 새 판으로 올려야 새 종류가 찍힙니다.」
 
-### B114. 측정값 신뢰 ③a 조각 A — 시나리오 구조 시험 여섯 (verify-structure A, 2026-12-06, 코드 `738e7f39`..`e717ff11`, spec `docs/superpowers/specs/2026-12-05-verify-structure-design.md`, plan `docs/superpowers/plans/2026-12-05-verify-structure-a.md`, 목업 `docs/superpowers/mockups/2026-12-05-verify-structure-report.html`) 판단·연기 — **구현·task 리뷰·브랜치 전체 리뷰·보안 리뷰·라이브 끝 · `crates/verify`와 컨트롤러 테스트 하나(`measurement_truth_test.rs`), `scripts/measurement-tolerances.py`, 문서만 — 엔진·워커·proto·DB·UI·`crates/controller/src` 변화 없음 · 머지는 사용자 승인 뒤**
+### B114. 측정값 신뢰 ③a 조각 A — 시나리오 구조 시험 여섯 (verify-structure A, 2026-12-06, 코드 `738e7f39`..`a3156a89`, spec `docs/superpowers/specs/2026-12-05-verify-structure-design.md`, plan `docs/superpowers/plans/2026-12-05-verify-structure-a.md`, 목업 `docs/superpowers/mockups/2026-12-05-verify-structure-report.html`) 판단·연기 — **구현·task 리뷰·브랜치 전체 리뷰·보안 리뷰·라이브 끝 · `crates/verify`와 컨트롤러 테스트 하나(`measurement_truth_test.rs`), `scripts/measurement-tolerances.py`, 문서만 — 엔진·워커·proto·DB·UI·`crates/controller/src` 변화 없음 · 머지는 사용자 승인 뒤**
 
 - **(0) 사용자 확인 대기(승인 아님 — 써 보며 판단)**
   - ~~**결과 보고서를 `docs/measurement/`에 보관할지**~~ ✅ 사용자 결정(2026-12-06): 넣는다 — `docs/measurement/2026-12-06-macos-structure/`.
