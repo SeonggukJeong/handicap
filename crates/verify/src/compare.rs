@@ -3,14 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::cases::{
-    CaseSpec, LatencyMode, MARK_DONE, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, STEP_ID, Shape,
-    Structure,
+    CaseSpec, Fanout, LatencyMode, MARK_DONE, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, STEP_ID,
+    Shape, Structure,
 };
 use crate::record::{CaseLog, Ending, Record};
 use crate::stats::{TruthStats, nearest_rank, truth_stats};
 use crate::structure::{
-    TAG_PROBLEM_REASON, distinct_vus, expected_order, iter_gap_vus, loop_index_counts,
-    order_violations, parallel_groups, setup_truth, tag_problem, vu_overlaps,
+    TAG_PROBLEM_REASON, by_range, distinct_vus, expected_order, iter_duplicates, iter_gap_vus,
+    iter_holes_before_tail, loop_index_counts, order_violations, out_of_range, parallel_groups,
+    setup_truth, shard_ranges, tag_problem, vu_overlaps,
 };
 use crate::tolerance::{Stat, Tolerances};
 
@@ -71,6 +72,7 @@ pub enum CaseOutcome {
 }
 
 const NO_UPPER_NOTE: &str = "위쪽은 판정하지 않음(새 연결 요청 포함)";
+const REDIRECT_NOTE: &str = "위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)";
 const NO_TABLE_NOTE: &str = "위쪽은 판정하지 않음(이 판의 판정 대상이 아님)";
 
 fn judge(
@@ -652,21 +654,23 @@ fn identity_item(label: &str, summary_count: f64, measured: f64) -> Item {
 }
 
 /// run 전체 건수 묶음: 요청 수, 상태 코드별, 오류 수, 본문 도중 끊김, 상태 코드 합계, 초별 합계.
-fn run_count_items(records: &[&Record], report: &Value, out: &mut Vec<Item>) {
+/// 요청 수는 `counted`(Handicap이 요청으로 세는 기록)에서, 상태 코드·오류 수·본문 도중 끊김은
+/// `answered`(마지막 응답의 기록)에서 센다.
+fn run_count_items(counted: &[&Record], answered: &[&Record], report: &Value, out: &mut Vec<Item>) {
     let summary = report.get("summary").unwrap_or(&Value::Null);
     let summary_count = summary.get("count").map_or(f64::NAN, num);
-    out.push(count_item("요청 수", records.len() as u64, summary_count));
+    out.push(count_item("요청 수", counted.len() as u64, summary_count));
 
     let dist = report.get("status_distribution").and_then(Value::as_object);
-    status_items("", &truth_codes(records), dist, out);
+    status_items("", &truth_codes(answered), dist, out);
 
     out.push(count_item(
         "오류 수",
-        error_count(records),
+        error_count(answered),
         summary.get("errors").map_or(f64::NAN, num),
     ));
 
-    let mid_body = records
+    let mid_body = answered
         .iter()
         .filter(|r| r.ending == Ending::ClosedDuringBody)
         .count() as u64;
@@ -697,6 +701,44 @@ fn run_count_items(records: &[&Record], report: &Value, out: &mut Vec<Item>) {
     ));
 }
 
+/// 「보내지 못한 도착」: 기대값 0, 값은 리포트의 `dropped`.
+fn dropped_item(report: &Value) -> Item {
+    sourced(
+        count_item(
+            "보내지 못한 도착",
+            0,
+            report.get("dropped").map_or(f64::NAN, num),
+        ),
+        Reference::Expected,
+        Source::Handicap,
+    )
+}
+
+/// 「초당 요청 수」: 정답 = 요청 수 ÷ 첫 요청부터 마지막 요청까지의 초, 허용 폭은 정답 × 상대 폭 양쪽.
+fn rate_item(count: usize, span_secs: f64, summary: &Value, tol: &Tolerances) -> Item {
+    let measured = summary.get("rps").map_or(f64::NAN, num);
+    let truth = count as f64 / span_secs;
+    let band = truth * tol.rate_rel();
+    judge(
+        "초당 요청 수".to_string(),
+        Unit::PerSec,
+        truth,
+        measured,
+        Some(-band),
+        Some(band),
+        None,
+    )
+}
+
+/// 기록의 가장 이른 `t_read`부터 가장 늦은 `t_read`까지의 초. 기록이 없으면 0.
+fn read_span_secs(records: &[&Record]) -> f64 {
+    let first = records.iter().map(|r| r.t_read).min();
+    let last = records.iter().map(|r| r.t_read).max();
+    first
+        .zip(last)
+        .map_or(0.0, |(f, l)| l.duration_since(f).as_secs_f64())
+}
+
 pub const UNREACHABLE_REASON: &str = "부하기가 정답 서버에 닿지 않음";
 
 /// 항목 순서: 건수(요청 수, 상태 코드별, 오류 수, 본문 도중 끊김, 상태 코드 합계, 초별 합계,
@@ -714,13 +756,8 @@ pub fn compare_case(
         return CaseOutcome::ExecFailed(m);
     }
 
-    let rate_span = spec.check_rate.then(|| {
-        let first = log.records.iter().map(|r| r.t_read).min();
-        let last = log.records.iter().map(|r| r.t_read).max();
-        first
-            .zip(last)
-            .map_or(0.0, |(f, l)| l.duration_since(f).as_secs_f64())
-    });
+    let all: Vec<&Record> = log.records.iter().collect();
+    let rate_span = spec.check_rate.then(|| read_span_secs(&all));
     if rate_span.is_some_and(|s| s <= 0.0) {
         return CaseOutcome::ExecFailed("처리량을 계산할 요청이 부족함".to_string());
     }
@@ -733,20 +770,10 @@ pub fn compare_case(
     let summary = report.get("summary").unwrap_or(&Value::Null);
     let mut out = Vec::new();
 
-    let total = log.records.len() as u64;
-    let all: Vec<&Record> = log.records.iter().collect();
-    run_count_items(&all, report, &mut out);
+    run_count_items(&all, &all, report, &mut out);
 
     if spec.check_dropped {
-        out.push(sourced(
-            count_item(
-                "보내지 못한 도착",
-                0,
-                report.get("dropped").map_or(f64::NAN, num),
-            ),
-            Reference::Expected,
-            Source::Handicap,
-        ));
+        out.push(dropped_item(report));
     }
     let download = spec
         .check_download
@@ -762,18 +789,7 @@ pub fn compare_case(
     }
 
     if let Some(span) = rate_span {
-        let measured = summary.get("rps").map_or(f64::NAN, num);
-        let truth = total as f64 / span;
-        let band = truth * tol.rate_rel();
-        out.push(judge(
-            "초당 요청 수".to_string(),
-            Unit::PerSec,
-            truth,
-            measured,
-            Some(-band),
-            Some(band),
-            None,
-        ));
+        out.push(rate_item(all.len(), span, summary, tol));
     }
 
     CaseOutcome::Compared(out)
@@ -911,6 +927,38 @@ pub fn compare_structured(
     if tag_problem(s, log) {
         return CaseOutcome::ExecFailed(TAG_PROBLEM_REASON.to_string());
     }
+    let setup_names: Vec<&str> = s.steps.iter().filter(|d| d.setup).map(|d| d.name).collect();
+    let followed_names: Vec<&str> = s
+        .steps
+        .iter()
+        .filter(|d| d.followed)
+        .map(|d| d.name)
+        .collect();
+    let main: Vec<&Record> = log
+        .records
+        .iter()
+        .filter(|r| !setup_names.contains(&r.tags.step.as_str()))
+        .collect();
+    let counted: Vec<&Record> = main
+        .iter()
+        .copied()
+        .filter(|r| !followed_names.contains(&r.tags.step.as_str()))
+        .collect();
+    let answered: Vec<&Record> = if s.shape == Shape::Redirect {
+        main.iter()
+            .copied()
+            .filter(|r| {
+                followed_names.contains(&r.tags.step.as_str())
+                    || !(r.status == 302 && r.ending == Ending::Responded)
+            })
+            .collect()
+    } else {
+        counted.clone()
+    };
+    let rate_span = spec.check_rate.then(|| read_span_secs(&counted));
+    if rate_span.is_some_and(|x| x <= 0.0) {
+        return CaseOutcome::ExecFailed("처리량을 계산할 요청이 부족함".to_string());
+    }
     let name = spec.samples.first().copied().unwrap_or("");
     let report = spec
         .samples
@@ -926,18 +974,12 @@ pub fn compare_structured(
         Err(m) => return CaseOutcome::ExecFailed(m),
     };
 
-    let setup_names: Vec<&str> = s.steps.iter().filter(|d| d.setup).map(|d| d.name).collect();
-    let main: Vec<&Record> = log
-        .records
-        .iter()
-        .filter(|r| !setup_names.contains(&r.tags.step.as_str()))
-        .collect();
     let steps = report.get("steps").and_then(Value::as_array);
     let summary = report.get("summary").unwrap_or(&Value::Null);
     let mut out = Vec::new();
 
     let mut part = Vec::new();
-    run_count_items(&main, report, &mut part);
+    run_count_items(&counted, &answered, report, &mut part);
     let step_sum = steps.map_or(f64::NAN, |a| {
         a.iter()
             .map(|x| x.get("count").map_or(f64::NAN, num))
@@ -957,7 +999,10 @@ pub fn compare_structured(
             .count() as f64
     });
     part.push(handicap_zero("리포트에만 있는 스텝 수", unknown));
-    let sub = subset_of(&main, sample);
+    if spec.check_dropped {
+        part.push(dropped_item(report));
+    }
+    let sub = subset_of(&answered, sample);
     let body = BasisSide {
         name: "본문까지",
         truth: sub.iter().filter_map(|r| last_us(r)).collect(),
@@ -974,10 +1019,18 @@ pub fn compare_structured(
         &STRUCTURE_STATS,
         &mut part,
     );
+    if let Some(span) = rate_span {
+        part.push(rate_item(counted.len(), span, summary, tol));
+    }
     with_section("run 전체", part, &mut out);
 
-    for d in s.steps.iter().filter(|d| !d.setup) {
-        let recs = records_of(&main, d.name);
+    for d in s.steps.iter().filter(|d| !d.setup && !d.followed) {
+        let recs = records_of(&counted, d.name);
+        let last_response: &[&Record] = if s.shape == Shape::Redirect {
+            &answered
+        } else {
+            &recs
+        };
         let row = row_by_id(steps, d.id);
         let mut part = Vec::new();
         part.push(count_item(
@@ -988,13 +1041,13 @@ pub fn compare_structured(
         let dist = row
             .and_then(|r| r.get("status_counts"))
             .and_then(Value::as_object);
-        status_items("", &truth_codes(&recs), dist, &mut part);
+        status_items("", &truth_codes(last_response), dist, &mut part);
         part.push(count_item(
             "오류 수",
-            error_count(&recs),
+            error_count(last_response),
             field(row, "error_count"),
         ));
-        let sub = subset_of(&recs, sample);
+        let sub = subset_of(last_response, sample);
         let side = BasisSide {
             name: "본문까지",
             truth: sub.iter().filter_map(|r| last_us(r)).collect(),
@@ -1017,17 +1070,24 @@ pub fn compare_structured(
     }
 
     let mut part = Vec::new();
-    structure_items(spec, s, log, &main, report, tol, &mut part);
+    structure_items(spec, s, log, &main, &counted, report, tol, &mut part);
     with_section("구조", part, &mut out);
+    if s.shape == Shape::Redirect {
+        for item in out.iter_mut().filter(|i| i.unit == Unit::Micros) {
+            item.note = Some(REDIRECT_NOTE.to_string());
+        }
+    }
     CaseOutcome::Compared(out)
 }
 
 /// 소제목 `구조`의 행. 모양마다 다르다.
+#[allow(clippy::too_many_arguments)]
 fn structure_items(
     spec: &CaseSpec,
     s: &Structure,
     log: &CaseLog,
     main: &[&Record],
+    counted: &[&Record],
     report: &Value,
     tol: &Tolerances,
     out: &mut Vec<Item>,
@@ -1039,10 +1099,21 @@ fn structure_items(
             order_violations(main, &*expected_order(s)),
         ));
     }
-    out.push(truth_server_zero("반복 번호가 빠진 VU", iter_gap_vus(main)));
+    if !s.fanout.is_some_and(|f| f.by_rate) {
+        out.push(truth_server_zero("반복 번호가 빠진 VU", iter_gap_vus(main)));
+    }
     let steps = report.get("steps").and_then(Value::as_array);
     match s.shape {
-        Shape::Steps | Shape::Redirect => {}
+        Shape::Steps => {}
+        Shape::Redirect => {
+            let hops = counted.len() as u64;
+            let landings = (main.len() - counted.len()) as u64;
+            out.push(expected_vs_truth_server(
+                "정답 서버가 받은 요청 수(리다이렉트 포함)",
+                Some(2 * hops),
+                hops + landings,
+            ));
+        }
         Shape::Loop { repeat } => loop_items(s, main, steps, Some(repeat), out),
         Shape::LoopWhile { .. } => {
             loop_items(s, main, steps, None, out);
@@ -1051,6 +1122,127 @@ fn structure_items(
         Shape::Branch => branch_items(s, main, report, out),
         Shape::Parallel => parallel_items(spec, s, log, report, tol, out),
         Shape::Setup => setup_items(spec, s, log, report, out),
+    }
+    if let Some(f) = &s.fanout {
+        fanout_items(f, main, report, out);
+    }
+}
+
+/// 번호 글자: 0부터 ①…⑳, 그 뒤는 `(21)`부터.
+fn ordinal_label(k: usize) -> String {
+    match u32::try_from(k)
+        .ok()
+        .filter(|k| *k < 20)
+        .and_then(|k| char::from_u32(0x2460 + k))
+    {
+        Some(c) => c.to_string(),
+        None => format!("({})", k + 1),
+    }
+}
+
+/// 요청 수가 큰 것부터, 같으면 오류 수가 큰 것부터. 요청 수가 NaN인 쌍은 맨 뒤.
+fn worker_pair_order(a: &(f64, f64), b: &(f64, f64)) -> std::cmp::Ordering {
+    match (a.0.is_nan(), b.0.is_nan()) {
+        (true, true) => b.1.total_cmp(&a.1),
+        (true, false) => std::cmp::Ordering::Greater,
+        (false, true) => std::cmp::Ordering::Less,
+        (false, false) => b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1)),
+    }
+}
+
+/// 부하기 여러 대 시험의 행(spec R18). 리포트 `worker_breakdown`이 없거나 배열이 아니면 값은 NaN.
+fn fanout_items(f: &Fanout, main: &[&Record], report: &Value, out: &mut Vec<Item>) {
+    let ranges = shard_ranges(f.total, f.workers);
+    let groups = by_range(main, &ranges);
+    let rows = report.get("worker_breakdown").and_then(Value::as_array);
+
+    out.push(sourced(
+        count_item(
+            "부하기 수",
+            u64::from(f.workers),
+            rows.map_or(f64::NAN, |r| r.len() as f64),
+        ),
+        Reference::Expected,
+        Source::Handicap,
+    ));
+    if !f.by_rate {
+        out.push(expected_vs_truth_server(
+            "VU 번호 수",
+            Some(u64::from(f.total)),
+            distinct_vus(main),
+        ));
+    }
+    out.push(truth_server_zero(
+        "범위 밖 VU 번호의 요청",
+        out_of_range(main, f.total),
+    ));
+
+    let mut truth_pairs: Vec<(u64, u64)> = groups
+        .iter()
+        .map(|g| (g.len() as u64, error_count(g)))
+        .collect();
+    truth_pairs.sort_by(|a, b| b.cmp(a));
+    let mut measured_pairs: Option<Vec<(f64, f64)>> = rows.map(|rows| {
+        rows.iter()
+            .map(|x| {
+                (
+                    x.get("count").map_or(f64::NAN, num),
+                    x.get("errors").map_or(f64::NAN, num),
+                )
+            })
+            .collect()
+    });
+    if let Some(pairs) = &mut measured_pairs {
+        pairs.sort_by(worker_pair_order);
+    }
+    let n = (f.workers as usize).max(rows.map_or(0, Vec::len));
+    let at = |k: usize| {
+        let truth = truth_pairs.get(k).copied().unwrap_or((0, 0));
+        let measured = measured_pairs
+            .as_ref()
+            .and_then(|p| p.get(k).copied())
+            .unwrap_or((f64::NAN, f64::NAN));
+        (truth, measured)
+    };
+    for k in 0..n {
+        let ((truth, _), (measured, _)) = at(k);
+        out.push(count_item(
+            &format!("부하기별 요청 수 {}", ordinal_label(k)),
+            truth,
+            measured,
+        ));
+    }
+    for k in 0..n {
+        let ((_, truth), (_, measured)) = at(k);
+        out.push(count_item(
+            &format!("부하기별 오류 수 {}", ordinal_label(k)),
+            truth,
+            measured,
+        ));
+    }
+    let summary_count = report
+        .get("summary")
+        .and_then(|s| s.get("count"))
+        .map_or(f64::NAN, num);
+    let sum = rows.map_or(f64::NAN, |rows| {
+        rows.iter()
+            .map(|x| x.get("count").map_or(f64::NAN, num))
+            .fold(0.0, add)
+    });
+    out.push(identity_item("부하기별 합계 = 요청 수", summary_count, sum));
+
+    if f.by_rate {
+        let duplicates: u64 = groups.iter().map(|g| iter_duplicates(g)).sum();
+        let holes: u64 = groups
+            .iter()
+            .zip(&ranges)
+            .map(|(g, (_, slots))| iter_holes_before_tail(g, *slots))
+            .sum();
+        out.push(truth_server_zero("반복 번호 겹침", duplicates));
+        out.push(truth_server_zero(
+            "run 끝이 아닌 자리의 빠진 반복 번호",
+            holes,
+        ));
     }
 }
 

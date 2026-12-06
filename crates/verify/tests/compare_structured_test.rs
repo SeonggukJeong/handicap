@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use handicap_verify::cases::{
-    CaseSpec, MARK_DONE, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, STEP_ID, Suite, structure_cases,
-    suite,
+    CaseSpec, MARK_DONE, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, STEP_ID, Shape, Suite,
+    piece_b_cases, structure_cases, suite,
 };
 use handicap_verify::compare::{
     CaseOutcome, Item, Reference, Source, Verdict, compare_any, compare_structured,
@@ -59,6 +59,7 @@ fn log(records: Vec<Record>) -> CaseLog {
 fn spec(id: &str) -> CaseSpec {
     structure_cases()
         .into_iter()
+        .chain(piece_b_cases())
         .find(|c| c.id == id)
         .unwrap_or_else(|| panic!("시험 {id} 없음"))
 }
@@ -163,40 +164,76 @@ fn passed(rs: &[&Record]) -> Vec<u64> {
 }
 
 /// 기록에 맞는 리포트. 시험 정의의 본 스텝마다 줄을 낸다(기록 0건 스텝 포함). 구조 칸은 비어 있다.
+/// 리다이렉트 시험은 요청 수를 처음 요청(hop)에서, 상태 코드·통계를 마지막 응답에서 만든다.
 fn matching_report(spec: &CaseSpec, l: &CaseLog) -> Value {
     let s = spec.structure.as_ref().unwrap();
+    let redirect = s.shape == Shape::Redirect;
     let setup: Vec<&str> = s.steps.iter().filter(|d| d.setup).map(|d| d.name).collect();
+    let followed: Vec<&str> = s
+        .steps
+        .iter()
+        .filter(|d| d.followed)
+        .map(|d| d.name)
+        .collect();
     let main: Vec<&Record> = l
         .records
         .iter()
         .filter(|r| !setup.contains(&r.tags.step.as_str()))
         .collect();
+    let counted: Vec<&Record> = main
+        .iter()
+        .copied()
+        .filter(|r| !followed.contains(&r.tags.step.as_str()))
+        .collect();
+    let answered: Vec<&Record> = if redirect {
+        main.iter()
+            .copied()
+            .filter(|r| followed.contains(&r.tags.step.as_str()) || r.status != 302)
+            .collect()
+    } else {
+        counted.clone()
+    };
     let mut steps = Vec::new();
     let mut basis = Vec::new();
-    for d in s.steps.iter().filter(|d| !d.setup) {
-        let rs: Vec<&Record> = main
+    for d in s.steps.iter().filter(|d| !d.setup && !d.followed) {
+        let rs: Vec<&Record> = counted
             .iter()
             .copied()
             .filter(|r| r.tags.step == d.name)
             .collect();
+        let ans: &[&Record] = if redirect { &answered } else { &rs };
         steps.push(json!({
-            "step_id": d.id, "count": rs.len(), "error_count": errors(&rs),
-            "status_counts": codes(&rs), "loop_breakdown": []
+            "step_id": d.id, "count": rs.len(), "error_count": errors(ans),
+            "status_counts": codes(ans), "loop_breakdown": []
         }));
-        basis.push(json!({ "step_id": d.id, "header": null, "body": stats_json(passed(&rs)) }));
+        basis.push(json!({ "step_id": d.id, "header": null, "body": stats_json(passed(ans)) }));
     }
-    let all = passed(&main);
+    let all = passed(&answered);
     json!({
         "summary": {
-            "count": main.len(), "errors": errors(&main), "rps": 0.0,
+            "count": counted.len(), "errors": errors(&answered), "rps": 0.0,
             "stats": stats_json(all.clone())
         },
-        "status_distribution": codes(&main),
-        "windows": [{ "count": main.len(), "n": all.len() }],
+        "status_distribution": codes(&answered),
+        "windows": [{ "count": counted.len(), "n": all.len() }],
         "steps": steps,
         "sample": { "selected": "passed", "default": "passed", "split": false },
         "latency_basis": { "selected": "body", "steps": basis }
     })
+}
+
+/// 리포트의 `worker_breakdown`에 (요청 수, 오류 수) 줄을 차례로 넣는다.
+fn with_workers(mut report: Value, rows: &[(u64, u64)]) -> Value {
+    report["worker_breakdown"] = json!(
+        rows.iter()
+            .enumerate()
+            .map(|(k, (count, errors))| json!({
+                "worker_id": format!("W{k}"), "count": count, "errors": errors,
+                "p50_ms": 0, "p95_ms": 0, "p99_ms": 0
+            }))
+            .collect::<Vec<_>>()
+    );
+    report
 }
 
 fn step_row<'a>(r: &'a mut Value, id: &str) -> &'a mut Value {
@@ -1290,4 +1327,514 @@ fn structure_constants_are_pinned() {
     let short = Tolerances::for_os("macos", Suite::Short);
     assert_eq!(short.step_a_us("steps", "", Stat::P50), Some(11_000));
     assert_eq!(short.step_a_us("steps", "c", Stat::P50), Some(13_000));
+}
+
+// ── 리다이렉트 ──
+
+/// (v, i)마다 hop(302, 1ms) 뒤 land(200, 10ms)가 겹치지 않게 이어진다.
+fn redirect_log(n_vus: u32, n_iters: u32) -> CaseLog {
+    let t0 = Instant::now();
+    let mut out = Vec::new();
+    for v in 0..n_vus {
+        for i in 0..n_iters {
+            let start = u64::from(v) * 10_000 + u64::from(i) * 100;
+            let mut hop = rec(t0, out.len() as u64, "hop", v, i, None, start, 1);
+            hop.status = 302;
+            out.push(hop);
+            out.push(rec(t0, out.len() as u64, "land", v, i, None, start + 2, 10));
+        }
+    }
+    log(out)
+}
+
+const RAW_LABEL: &str = "정답 서버가 받은 요청 수(리다이렉트 포함)";
+const REDIRECT_NOTE: &str = "위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)";
+
+fn remove_where(l: &mut CaseLog, f: impl Fn(&Record) -> bool) {
+    let pos = l.records.iter().position(f).expect("지울 기록");
+    l.records.remove(pos);
+}
+
+#[test]
+fn redirect_all_match() {
+    let sp = spec("redirect");
+    let l = redirect_log(5, 4);
+    let v = run(&sp, &l, matching_report(&sp, &l));
+    assert_all_match(&v);
+    assert_eq!(find(&v, "run 전체", "요청 수").truth, 20.0);
+    assert_eq!(find(&v, "run 전체", "상태 코드 200").truth, 20.0);
+    assert!(v.iter().all(|i| i.label != "상태 코드 302"));
+    let raw = find(&v, "구조", RAW_LABEL);
+    assert_eq!((raw.measured, raw.truth), (40.0, 40.0));
+    assert_eq!(raw.measured_by, Source::TruthServer);
+    assert_eq!(sections(&v), vec!["run 전체", "스텝 hop", "구조"]);
+}
+
+#[test]
+fn redirect_missing_land_is_mismatch() {
+    let sp = spec("redirect");
+    let mut l = redirect_log(5, 4);
+    let report = matching_report(&sp, &l);
+    remove_where(&mut l, |r| r.tags.step == "land");
+    let v = run(&sp, &l, report);
+    let raw = find(&v, "구조", RAW_LABEL);
+    assert_eq!((raw.measured, raw.truth), (39.0, 40.0));
+    assert_eq!(raw.verdict, Verdict::Mismatch);
+    let c200 = find(&v, "run 전체", "상태 코드 200");
+    assert_eq!((c200.measured, c200.truth), (20.0, 19.0));
+    assert_eq!(c200.verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "run 전체", "요청 수").verdict, Verdict::Match);
+}
+
+#[test]
+fn redirect_count_follows_hop_not_total() {
+    let sp = spec("redirect");
+    let l = redirect_log(5, 4);
+    let mut report = matching_report(&sp, &l);
+    report["summary"]["count"] = json!(40);
+    step_row(&mut report, step_id(&sp, "hop"))["count"] = json!(40);
+    let v = run(&sp, &l, report);
+    assert_eq!(find(&v, "run 전체", "요청 수").verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "스텝 hop", "요청 수").verdict, Verdict::Mismatch);
+}
+
+fn scale_stats(stats: &mut Value, f: impl Fn(u64) -> u64) {
+    for k in ["min_us", "mean_us", "p50_us", "p95_us", "p99_us"] {
+        let x = stats[k].as_u64().unwrap();
+        stats[k] = json!(f(x));
+    }
+}
+
+#[test]
+fn redirect_latency_is_lower_only() {
+    use handicap_verify::compare::Unit;
+    let sp = spec("redirect");
+    let l = redirect_log(5, 4);
+    let hop = step_id(&sp, "hop");
+    let scaled = |f: &dyn Fn(u64) -> u64| {
+        let mut r = matching_report(&sp, &l);
+        scale_stats(&mut r["summary"]["stats"], f);
+        let row = r["latency_basis"]["steps"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|x| x["step_id"] == hop)
+            .unwrap();
+        scale_stats(&mut row["body"], f);
+        run(&sp, &l, r)
+    };
+    let v = scaled(&|x| x * 100);
+    let micros: Vec<&Item> = v.iter().filter(|i| i.unit == Unit::Micros).collect();
+    assert_eq!(micros.len(), 10);
+    for i in micros {
+        assert_eq!(i.verdict, Verdict::Match, "{}", i.label);
+        assert_eq!(i.upper, None);
+        assert_eq!(i.note.as_deref(), Some(REDIRECT_NOTE));
+    }
+    let v = scaled(&|x| x / 2);
+    assert!(
+        v.iter()
+            .filter(|i| i.unit == Unit::Micros)
+            .any(|i| i.verdict == Verdict::Mismatch)
+    );
+}
+
+#[test]
+fn redirect_hop_404_counts_as_last_response() {
+    use handicap_verify::compare::Unit;
+    let sp = spec("redirect");
+    let mut l = redirect_log(5, 4);
+    let first_hop = l.records.iter().position(|r| r.tags.step == "hop").unwrap();
+    l.records[first_hop].status = 404;
+    let (v0, i0) = (l.records[first_hop].tags.v, l.records[first_hop].tags.i);
+    l.records
+        .retain(|r| !(r.tags.step == "land" && r.tags.v == v0 && r.tags.i == i0));
+    let report = matching_report(&sp, &l);
+    assert_eq!(report["summary"]["count"], 20);
+    assert_eq!(report["status_distribution"]["200"], 19);
+    assert_eq!(report["status_distribution"]["404"], 1);
+    assert_eq!(report["summary"]["errors"], 1);
+    let v = run(&sp, &l, report);
+    for i in v
+        .iter()
+        .filter(|i| i.unit == Unit::Count)
+        .filter(|i| i.section.as_deref() != Some("구조"))
+    {
+        assert_eq!(i.verdict, Verdict::Match, "{:?} / {}", i.section, i.label);
+    }
+    let raw = find(&v, "구조", RAW_LABEL);
+    assert_eq!((raw.measured, raw.truth), (39.0, 40.0));
+    assert_eq!(raw.verdict, Verdict::Mismatch);
+}
+
+// ── 부하기 여러 대 ──
+
+/// v 0..10 × i 0..3, 반복마다 a·b·c(200)가 이어진다. 구간 합 36·27·27.
+fn fanout_vu_log() -> CaseLog {
+    let t0 = Instant::now();
+    let mut out = Vec::new();
+    for v in 0..10u32 {
+        for i in 0..3u32 {
+            for (n, (step, dur)) in [("a", 5), ("b", 20), ("c", 40)].into_iter().enumerate() {
+                let start = u64::from(v) * 10_000 + u64::from(i) * 300 + n as u64 * 100;
+                out.push(rec(t0, out.len() as u64, step, v, i, None, start, dur));
+            }
+        }
+    }
+    log(out)
+}
+
+fn labels_of(v: &[Item], section: &str) -> Vec<String> {
+    v.iter()
+        .filter(|i| i.section.as_deref() == Some(section))
+        .map(|i| i.label.clone())
+        .collect()
+}
+
+const VU_WORKERS: &[(u64, u64)] = &[(27, 0), (36, 0), (27, 0)];
+
+#[test]
+fn fanout_vu_all_match() {
+    let sp = spec("fanout_vu");
+    let l = fanout_vu_log();
+    let v = run(&sp, &l, with_workers(matching_report(&sp, &l), VU_WORKERS));
+    assert_all_match(&v);
+    assert_eq!(
+        labels_of(&v, "구조"),
+        vec![
+            "VU 번호 겹침",
+            "스텝 순서가 어긋난 반복",
+            "반복 번호가 빠진 VU",
+            "부하기 수",
+            "VU 번호 수",
+            "범위 밖 VU 번호의 요청",
+            "부하기별 요청 수 ①",
+            "부하기별 요청 수 ②",
+            "부하기별 요청 수 ③",
+            "부하기별 오류 수 ①",
+            "부하기별 오류 수 ②",
+            "부하기별 오류 수 ③",
+            "부하기별 합계 = 요청 수",
+        ]
+    );
+    assert_eq!(find(&v, "구조", "부하기별 요청 수 ①").truth, 36.0);
+}
+
+#[test]
+fn fanout_moved_vu_is_mismatch() {
+    let sp = spec("fanout_vu");
+    let mut l = fanout_vu_log();
+    let report = with_workers(matching_report(&sp, &l), VU_WORKERS);
+    for r in l.records.iter_mut().filter(|r| r.tags.v == Some(9)) {
+        r.tags.v = Some(0);
+    }
+    let v = run(&sp, &l, report);
+    let first = find(&v, "구조", "부하기별 요청 수 ①");
+    assert_eq!((first.truth, first.measured), (45.0, 36.0));
+    assert_eq!(first.verdict, Verdict::Mismatch);
+    let third = find(&v, "구조", "부하기별 요청 수 ③");
+    assert_eq!((third.truth, third.measured), (18.0, 27.0));
+    assert_eq!(third.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn fanout_moved_vu_to_smaller_range_is_caught_by_vu_count() {
+    let sp = spec("fanout_vu");
+    let mut l = fanout_vu_log();
+    let report = with_workers(matching_report(&sp, &l), VU_WORKERS);
+    for r in l.records.iter_mut().filter(|r| r.tags.v == Some(3)) {
+        r.tags.v = Some(4);
+    }
+    let v = run(&sp, &l, report);
+    for label in [
+        "부하기별 요청 수 ①",
+        "부하기별 요청 수 ②",
+        "부하기별 요청 수 ③",
+    ] {
+        assert_eq!(find(&v, "구조", label).verdict, Verdict::Match, "{label}");
+    }
+    let vus = find(&v, "구조", "VU 번호 수");
+    assert_eq!((vus.truth, vus.measured), (10.0, 9.0));
+    assert_eq!(vus.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn fanout_total_identity_is_mismatch() {
+    let sp = spec("fanout_vu");
+    let l = fanout_vu_log();
+    let v = run(
+        &sp,
+        &l,
+        with_workers(matching_report(&sp, &l), &[(36, 0), (27, 0), (28, 0)]),
+    );
+    let it = find(&v, "구조", "부하기별 합계 = 요청 수");
+    assert_eq!((it.truth, it.measured), (90.0, 91.0));
+    assert_eq!(it.verdict, Verdict::Mismatch);
+}
+
+fn fanout_log_with_failed_c() -> CaseLog {
+    let mut l = fanout_vu_log();
+    let r = l
+        .records
+        .iter_mut()
+        .find(|r| r.tags.v == Some(5) && r.tags.step == "c")
+        .unwrap();
+    r.status = 500;
+    l
+}
+
+#[test]
+fn fanout_worker_error_is_mismatch() {
+    let sp = spec("fanout_vu");
+    let l = fanout_log_with_failed_c();
+    let report = with_workers(
+        matching_report(&sp, &fanout_vu_log()),
+        &[(36, 0), (27, 0), (27, 0)],
+    );
+    let v = run(&sp, &l, report);
+    let it = find(&v, "구조", "부하기별 오류 수 ②");
+    assert_eq!((it.truth, it.measured), (1.0, 0.0));
+    assert_eq!(it.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn fanout_missing_worker_row_is_mismatch() {
+    let sp = spec("fanout_vu");
+    let l = fanout_vu_log();
+    let v = run(
+        &sp,
+        &l,
+        with_workers(matching_report(&sp, &l), &[(36, 0), (27, 0)]),
+    );
+    let n = find(&v, "구조", "부하기 수");
+    assert_eq!((n.truth, n.measured), (3.0, 2.0));
+    assert_eq!(n.verdict, Verdict::Mismatch);
+    let third = find(&v, "구조", "부하기별 요청 수 ③");
+    assert!(third.measured.is_nan());
+    assert_eq!(third.verdict, Verdict::Mismatch);
+    assert_eq!(
+        find(&v, "구조", "부하기별 합계 = 요청 수").verdict,
+        Verdict::Mismatch
+    );
+}
+
+#[test]
+fn fanout_extra_worker_row_is_mismatch() {
+    let sp = spec("fanout_vu");
+    let l = fanout_vu_log();
+    let v = run(
+        &sp,
+        &l,
+        with_workers(
+            matching_report(&sp, &l),
+            &[(36, 0), (27, 0), (27, 0), (0, 0)],
+        ),
+    );
+    assert_eq!(find(&v, "구조", "부하기 수").verdict, Verdict::Mismatch);
+    let fourth = find(&v, "구조", "부하기별 요청 수 ④");
+    assert_eq!((fourth.truth, fourth.measured), (0.0, 0.0));
+    assert_eq!(fourth.verdict, Verdict::Match);
+}
+
+#[test]
+fn fanout_without_breakdown_is_mismatch() {
+    let sp = spec("fanout_vu");
+    let l = fanout_vu_log();
+    let v = run(&sp, &l, matching_report(&sp, &l));
+    for label in [
+        "부하기 수",
+        "부하기별 요청 수 ①",
+        "부하기별 요청 수 ②",
+        "부하기별 요청 수 ③",
+        "부하기별 오류 수 ①",
+        "부하기별 오류 수 ②",
+        "부하기별 오류 수 ③",
+        "부하기별 합계 = 요청 수",
+    ] {
+        let it = find(&v, "구조", label);
+        assert!(it.measured.is_nan(), "{label}");
+        assert_eq!(it.verdict, Verdict::Mismatch, "{label}");
+    }
+}
+
+#[test]
+fn fanout_worker_errors_follow_their_worker() {
+    let sp = spec("fanout_vu");
+    let l = fanout_log_with_failed_c();
+    let v = run(
+        &sp,
+        &l,
+        with_workers(matching_report(&sp, &l), &[(27, 0), (36, 0), (27, 1)]),
+    );
+    assert_all_match(&v);
+    assert_eq!(find(&v, "구조", "부하기별 오류 수 ②").truth, 1.0);
+    assert_eq!(find(&v, "구조", "부하기별 오류 수 ①").truth, 0.0);
+    assert_eq!(find(&v, "구조", "부하기별 오류 수 ③").truth, 0.0);
+}
+
+#[test]
+fn fanout_out_of_range_vu() {
+    let sp = spec("fanout_vu");
+    let mut l = fanout_vu_log();
+    let report = with_workers(matching_report(&sp, &l), VU_WORKERS);
+    l.records[0].tags.v = Some(10);
+    let v = run(&sp, &l, report);
+    let it = find(&v, "구조", "범위 밖 VU 번호의 요청");
+    assert_eq!(it.measured, 1.0);
+    assert_eq!(it.verdict, Verdict::Mismatch);
+}
+
+// ── 부하기 여러 대(도착률) ──
+
+/// v 0..20. 구간 0–9는 i 0..40, 구간 10–19는 i 0..38을 구간 안의 v에 돌아가며 나눈 a 기록.
+fn fanout_rate_log() -> CaseLog {
+    let t0 = Instant::now();
+    let mut out = Vec::new();
+    for (range, n) in [(0u32, 40u32), (1, 38)] {
+        for i in 0..n {
+            let v = range * 10 + i % 10;
+            let start = u64::from(i) * 20;
+            out.push(rec(t0, out.len() as u64, "a", v, i, None, start, 10));
+        }
+    }
+    log(out)
+}
+
+fn rate_report(sp: &CaseSpec, l: &CaseLog, workers: &[(u64, u64)]) -> Value {
+    let first = l.records.iter().map(|r| r.t_read).min().unwrap();
+    let last = l.records.iter().map(|r| r.t_read).max().unwrap();
+    let mut r = matching_report(sp, l);
+    r["summary"]["rps"] = json!(l.records.len() as f64 / last.duration_since(first).as_secs_f64());
+    r["dropped"] = json!(0);
+    with_workers(r, workers)
+}
+
+const RATE_WORKERS: &[(u64, u64)] = &[(38, 0), (40, 0)];
+
+fn in_first_range(r: &Record) -> bool {
+    r.tags.v.is_some_and(|v| v < 10)
+}
+
+#[test]
+fn fanout_rate_all_match() {
+    let sp = spec("fanout_rate");
+    let l = fanout_rate_log();
+    let v = run(&sp, &l, rate_report(&sp, &l, RATE_WORKERS));
+    assert_all_match(&v);
+    let rows = labels_of(&v, "구조");
+    assert!(!rows.contains(&"반복 번호가 빠진 VU".to_string()));
+    assert!(!rows.contains(&"VU 번호 수".to_string()));
+    assert!(rows.contains(&"반복 번호 겹침".to_string()));
+    assert!(rows.contains(&"run 끝이 아닌 자리의 빠진 반복 번호".to_string()));
+    let all = labels_of(&v, "run 전체");
+    assert!(all.contains(&"보내지 못한 도착".to_string()));
+    assert!(all.contains(&"초당 요청 수".to_string()));
+}
+
+#[test]
+fn fanout_rate_duplicate_iter_is_mismatch() {
+    let sp = spec("fanout_rate");
+    let mut l = fanout_rate_log();
+    let report = rate_report(&sp, &l, RATE_WORKERS);
+    let r = l
+        .records
+        .iter_mut()
+        .find(|r| in_first_range(r) && r.tags.i == Some(6))
+        .unwrap();
+    r.tags.i = Some(5);
+    let v = run(&sp, &l, report);
+    assert_eq!(
+        find(&v, "구조", "반복 번호 겹침").verdict,
+        Verdict::Mismatch
+    );
+}
+
+#[test]
+fn fanout_rate_hole_in_middle_is_mismatch() {
+    let sp = spec("fanout_rate");
+    let mut l = fanout_rate_log();
+    remove_where(&mut l, |r| in_first_range(r) && r.tags.i == Some(5));
+    let v = run(&sp, &l, rate_report(&sp, &l, &[(38, 0), (39, 0)]));
+    let it = find(&v, "구조", "run 끝이 아닌 자리의 빠진 반복 번호");
+    assert_eq!(it.measured, 1.0);
+    assert_eq!(it.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn fanout_rate_hole_at_tail_is_match() {
+    let sp = spec("fanout_rate");
+    let mut l = fanout_rate_log();
+    remove_where(&mut l, |r| in_first_range(r) && r.tags.i == Some(35));
+    let v = run(&sp, &l, rate_report(&sp, &l, &[(38, 0), (39, 0)]));
+    let it = find(&v, "구조", "run 끝이 아닌 자리의 빠진 반복 번호");
+    assert_eq!(it.verdict, Verdict::Match);
+    let first = find(&v, "구조", "부하기별 요청 수 ①");
+    assert_eq!(first.truth, 39.0);
+    assert_eq!(first.verdict, Verdict::Match);
+}
+
+#[test]
+fn fanout_rate_same_i_in_two_ranges_is_fine() {
+    let sp = spec("fanout_rate");
+    let l = fanout_rate_log();
+    let v = run(&sp, &l, rate_report(&sp, &l, RATE_WORKERS));
+    let it = find(&v, "구조", "반복 번호 겹침");
+    assert_eq!((it.measured, it.verdict), (0.0, Verdict::Match));
+}
+
+#[test]
+fn fanout_rate_dropped_is_mismatch() {
+    let sp = spec("fanout_rate");
+    let l = fanout_rate_log();
+    let mut report = rate_report(&sp, &l, RATE_WORKERS);
+    report["dropped"] = json!(3);
+    let v = run(&sp, &l, report);
+    assert_eq!(
+        find(&v, "run 전체", "보내지 못한 도착").verdict,
+        Verdict::Mismatch
+    );
+}
+
+#[test]
+fn existing_structure_cases_unchanged() {
+    type MakeReport = Box<dyn Fn(&CaseSpec, &CaseLog) -> Value>;
+    let new_labels = [
+        RAW_LABEL,
+        "부하기 수",
+        "VU 번호 수",
+        "범위 밖 VU 번호의 요청",
+        "부하기별 요청 수 ①",
+        "부하기별 오류 수 ①",
+        "부하기별 합계 = 요청 수",
+        "반복 번호 겹침",
+        "run 끝이 아닌 자리의 빠진 반복 번호",
+    ];
+    let cases: Vec<(&str, CaseLog, MakeReport)> = vec![
+        ("steps", steps_log(), Box::new(matching_report)),
+        ("loop", loop_log(), Box::new(loop_report)),
+        (
+            "loop_while",
+            while_log(&[0, 1, 2]),
+            Box::new(|s, l| while_report(s, l, 3, 6, three_buckets())),
+        ),
+        (
+            "branch",
+            branch_log(&[MARK_KIND_A, MARK_KIND_B], false),
+            Box::new(|s, l| branch_report(s, l, json!([branch("then", 1), branch("elif_0", 1)]))),
+        ),
+        (
+            "parallel",
+            parallel_log(&[GROUP, GROUP]),
+            Box::new(|s, l| parallel_report(s, l, 2)),
+        ),
+        ("setup", setup_log(), Box::new(setup_report)),
+    ];
+    assert_eq!(cases.len(), 6);
+    for (id, l, make) in cases {
+        let sp = spec(id);
+        let v = run(&sp, &l, make(&sp, &l));
+        for i in &v {
+            assert!(!new_labels.contains(&i.label.as_str()), "{id}: {}", i.label);
+        }
+    }
 }
