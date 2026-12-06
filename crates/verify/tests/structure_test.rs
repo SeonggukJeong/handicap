@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use handicap_verify::cases::{MARK_KIND_A, MARK_KIND_B, structure_cases};
+use handicap_verify::cases::{MARK_KIND_A, MARK_KIND_B, piece_b_cases, structure_cases};
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::structure::*;
 
@@ -54,6 +54,7 @@ fn refs(l: &CaseLog) -> Vec<&Record> {
 fn structure(id: &str) -> handicap_verify::cases::Structure {
     structure_cases()
         .into_iter()
+        .chain(piece_b_cases())
         .find(|c| c.id == id)
         .unwrap()
         .structure
@@ -514,4 +515,96 @@ fn setup_truth_m_from_vu_without_s() {
     let t = setup_truth(&setup_log(&S, &[(1, "t1"), (7, "t7")]));
     assert_eq!(t.m_from_failed_vu, 1);
     assert_eq!(t.wrong_k, 0);
+}
+
+#[test]
+fn shard_ranges_hand_table() {
+    assert_eq!(shard_ranges(10, 3), [(0, 4), (4, 3), (7, 3)]);
+    assert_eq!(shard_ranges(5, 3), [(0, 2), (2, 2), (4, 1)]);
+    assert_eq!(shard_ranges(20, 2), [(0, 10), (10, 10)]);
+    assert_eq!(shard_ranges(7, 3), [(0, 3), (3, 2), (5, 2)]);
+    assert_eq!(shard_ranges(2, 3), [(0, 1), (1, 1), (2, 0)]);
+    assert_eq!(shard_ranges(4, 1), [(0, 4)]);
+    assert!(shard_ranges(4, 0).is_empty());
+}
+
+/// v가 0·3·4·9·12인 기록 다섯과 v가 없는 기록 하나.
+fn v_log() -> CaseLog {
+    let t0 = Instant::now();
+    let mut records: Vec<Record> = [0u32, 3, 4, 9, 12]
+        .iter()
+        .enumerate()
+        .map(|(n, v)| rec(t0, n as u64, "a", *v, 0, None, n as u64 * 100, 5))
+        .collect();
+    let mut no_v = rec(t0, 5, "a", 0, 0, None, 500, 5);
+    no_v.tags.v = None;
+    records.push(no_v);
+    log(records)
+}
+
+#[test]
+fn by_range_groups_by_v() {
+    let l = v_log();
+    let groups = by_range(&refs(&l), &shard_ranges(10, 3));
+    let lens: Vec<usize> = groups.iter().map(|g| g.len()).collect();
+    assert_eq!(lens, [2, 1, 1]);
+}
+
+#[test]
+fn out_of_range_counts() {
+    let l = v_log();
+    assert_eq!(out_of_range(&refs(&l), 10), 1);
+    assert_eq!(out_of_range(&refs(&l), 13), 0);
+}
+
+/// i 번호들을 가진 기록(순번은 줄 순서).
+fn i_log(numbers: &[u32]) -> CaseLog {
+    let t0 = Instant::now();
+    log(numbers
+        .iter()
+        .enumerate()
+        .map(|(n, i)| rec(t0, n as u64, "a", 0, *i, None, n as u64 * 100, 5))
+        .collect())
+}
+
+#[test]
+fn iter_duplicates_counts_numbers_not_records() {
+    let l = i_log(&[0, 1, 1, 1, 2, 3, 3]);
+    assert_eq!(iter_duplicates(&refs(&l)), 2);
+}
+
+#[test]
+fn iter_holes_before_tail_cases() {
+    let with_holes: Vec<u32> = (0..=20).filter(|i| *i != 5 && *i != 19).collect();
+    let l = i_log(&with_holes);
+    assert_eq!(iter_holes_before_tail(&refs(&l), 3), 1);
+    assert_eq!(iter_holes_before_tail(&refs(&l), 16), 0);
+    assert_eq!(iter_holes_before_tail(&refs(&l), 15), 1);
+    let full: Vec<u32> = (0..=20).collect();
+    let l = i_log(&full);
+    assert_eq!(iter_holes_before_tail(&refs(&l), 3), 0);
+    let l = i_log(&[]);
+    assert_eq!(iter_holes_before_tail(&refs(&l), 3), 0);
+    let l = i_log(&[7]);
+    assert_eq!(iter_holes_before_tail(&refs(&l), 3), 5);
+}
+
+#[test]
+fn order_redirect() {
+    let id = "redirect";
+    assert_eq!(order_count(id, 0, &[("hop", None), ("land", None)]), 0);
+    assert_eq!(order_count(id, 0, &[("hop", None)]), 0);
+    assert_eq!(order_count(id, 0, &[("land", None), ("hop", None)]), 1);
+    assert_eq!(order_count(id, 0, &[("hop", None), ("hop", None)]), 1);
+}
+
+#[test]
+fn tag_problem_redirect_land_is_known_step() {
+    let t0 = Instant::now();
+    let s = structure("redirect");
+    let ok = log(iter_log(t0, 1, 0, &[("hop", None), ("land", None)]));
+    assert!(!tag_problem(&s, &ok));
+    let mut r = iter_log(t0, 1, 0, &[("hop", None), ("land", None)]);
+    r[1].tags.v = None;
+    assert!(tag_problem(&s, &log(r)));
 }

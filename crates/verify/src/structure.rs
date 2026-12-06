@@ -96,6 +96,67 @@ pub fn iter_gap_vus(records: &[&Record]) -> u64 {
         .count() as u64
 }
 
+/// 번호 0..total을 n대에 이어진 구간으로 나눈다: 몫 total / n, 앞쪽 total % n대가 하나씩 더.
+/// 돌려주는 값은 (시작 번호, 개수)이고 길이는 n. n이 0이면 빈 벡터.
+pub fn shard_ranges(total: u32, n: u32) -> Vec<(u32, u32)> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let (base, extra) = (total / n, total % n);
+    let mut start = 0;
+    (0..n)
+        .map(|k| {
+            let count = base + u32::from(k < extra);
+            let range = (start, count);
+            start += count;
+            range
+        })
+        .collect()
+}
+
+/// 구간마다 v가 그 구간에 든 기록(순번 순서). v가 없거나 어느 구간에도 들지 않는 기록은 빠진다.
+pub fn by_range<'a>(records: &[&'a Record], ranges: &[(u32, u32)]) -> Vec<Vec<&'a Record>> {
+    let mut groups: Vec<Vec<&Record>> = vec![Vec::new(); ranges.len()];
+    for r in sorted(records) {
+        let Some(v) = r.tags.v else { continue };
+        let found = ranges
+            .iter()
+            .position(|(start, count)| v >= *start && v - *start < *count);
+        if let Some(k) = found {
+            groups[k].push(r);
+        }
+    }
+    groups
+}
+
+/// v가 total 이상인 기록 수.
+pub fn out_of_range(records: &[&Record], total: u32) -> u64 {
+    records
+        .iter()
+        .filter(|r| r.tags.v.is_some_and(|v| v >= total))
+        .count() as u64
+}
+
+/// 같은 i가 둘 이상인 i의 수.
+pub fn iter_duplicates(records: &[&Record]) -> u64 {
+    let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
+    for i in records.iter().filter_map(|r| r.tags.i) {
+        *counts.entry(i).or_insert(0) += 1;
+    }
+    counts.values().filter(|c| **c >= 2).count() as u64
+}
+
+/// 가장 큰 i를 M이라 할 때 0..=M 가운데 기록에 없는 k로서 k + slots <= M인 것의 수. 기록에 i가 하나도 없으면 0.
+pub fn iter_holes_before_tail(records: &[&Record], slots: u32) -> u64 {
+    let present: BTreeSet<u32> = records.iter().filter_map(|r| r.tags.i).collect();
+    let Some(max) = present.last().copied() else {
+        return 0;
+    };
+    (0..=max)
+        .filter(|k| !present.contains(k) && u64::from(*k) + u64::from(slots) <= u64::from(max))
+        .count() as u64
+}
+
 /// 서로 다른 v의 수.
 pub fn distinct_vus(records: &[&Record]) -> u64 {
     records
@@ -118,9 +179,8 @@ pub fn loop_index_counts(records: &[&Record]) -> BTreeMap<u32, u64> {
 pub fn expected_order(s: &Structure) -> Box<ExpectedFn> {
     let names: Vec<&'static str> = s.steps.iter().map(|d| d.name).collect();
     match s.shape {
-        Shape::Steps | Shape::Redirect => {
-            Box::new(move |_, _, _| names.iter().map(|n| (*n, None)).collect())
-        }
+        Shape::Steps => Box::new(move |_, _, _| names.iter().map(|n| (*n, None)).collect()),
+        Shape::Redirect => Box::new(|_, _, _| vec![("hop", None), ("land", None)]),
         Shape::Loop { repeat } => Box::new(move |_, _, _| {
             let mut w: Vec<Line> = (0..repeat).map(|l| ("l", Some(l))).collect();
             w.push(("t", None));
