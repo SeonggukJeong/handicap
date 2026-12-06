@@ -69,6 +69,8 @@ pub struct Item {
 pub enum CaseOutcome {
     Compared(Vec<Item>),
     ExecFailed(String),
+    /// 시험 조건을 이 대상에서 만들 수 없어 돌리지 않았다. 판정이 아니다.
+    Skipped(String),
 }
 
 const NO_UPPER_NOTE: &str = "위쪽은 판정하지 않음(새 연결 요청 포함)";

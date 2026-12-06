@@ -133,6 +133,7 @@ fn items(o: CaseOutcome) -> Vec<Item> {
     match o {
         CaseOutcome::Compared(v) => v,
         CaseOutcome::ExecFailed(m) => panic!("ExecFailed: {m}"),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 
@@ -334,6 +335,7 @@ fn zero_requests_is_exec_failure() {
     match compare_case(&spec("fixed"), &log, &one(r), &tol()) {
         CaseOutcome::ExecFailed(m) => assert_eq!(m, "부하기가 정답 서버에 닿지 않음"),
         CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 
@@ -345,6 +347,7 @@ fn overflow_is_exec_failure() {
     match compare_case(&spec("fixed"), &log, &one(r), &tol()) {
         CaseOutcome::ExecFailed(m) => assert_eq!(m, "정답 서버 기록 상한 초과"),
         CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 
@@ -358,6 +361,7 @@ fn out_of_protocol_is_exec_failure() {
             assert_eq!(m, "정답 서버가 다루지 않는 요청을 받음")
         }
         CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 
@@ -624,6 +628,7 @@ fn missing_sample_selected_is_exec_failure() {
                 assert_eq!(m, "리포트의 응답 시간 표본 표시가 없거나 알 수 없음")
             }
             CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+            CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
         }
     }
 }
@@ -951,6 +956,7 @@ fn zero_span_rate_is_exec_failure() {
     match compare_case(&spec("arrival"), &log1, &one(r), &tol()) {
         CaseOutcome::ExecFailed(m) => assert_eq!(m, "처리량을 계산할 요청이 부족함"),
         CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 
@@ -1381,6 +1387,7 @@ fn missing_basis_steps_is_exec_failure() {
                 )
             }
             CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+            CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
         }
     }
 
@@ -1389,6 +1396,7 @@ fn missing_basis_steps_is_exec_failure() {
     match compare_case(&spec("fixed"), &log, &one(header_run), &tol()) {
         CaseOutcome::ExecFailed(m) => assert_eq!(m, "리포트의 응답 시간 기준이 본문까지가 아님"),
         CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 
@@ -1413,6 +1421,7 @@ fn missing_basis_steps_in_one_sample_is_exec_failure() {
             )
         }
         CaseOutcome::Compared(_) => panic!("실행 실패여야 함"),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 

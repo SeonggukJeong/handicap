@@ -3,11 +3,10 @@ use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
 use handicap_verify::cases::{Suite, suite};
-use handicap_verify::compare::{CaseOutcome, Verdict};
 use handicap_verify::driver::{
     AttachOptions, SlotState, SuiteResult, Target, check_controller_url, run_suite,
 };
-use handicap_verify::report::{raw_json, render_html, requests_csv};
+use handicap_verify::report::{all_pass, raw_json, render_html, requests_csv, summary_line};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum SuiteArg {
@@ -47,29 +46,6 @@ struct Args {
 
 const USAGE_EXIT: u8 = 2;
 const INTERRUPTED_EXIT: u8 = 130;
-
-fn summary_line(r: &SuiteResult) -> String {
-    let mut total = 0;
-    let mut matched = 0;
-    let mut failed = 0;
-    for c in &r.cases {
-        match &c.outcome {
-            CaseOutcome::Compared(items) => {
-                total += items.len();
-                matched += items.iter().filter(|i| i.verdict == Verdict::Match).count();
-            }
-            CaseOutcome::ExecFailed(_) => failed += 1,
-        }
-    }
-    format!("{matched} / {total} 항목 일치, 실행 실패 {failed}건")
-}
-
-fn all_pass(r: &SuiteResult) -> bool {
-    r.cases.iter().all(|c| match &c.outcome {
-        CaseOutcome::Compared(items) => items.iter().all(|i| i.verdict == Verdict::Match),
-        CaseOutcome::ExecFailed(_) => false,
-    })
-}
 
 #[tokio::main]
 async fn main() -> ExitCode {

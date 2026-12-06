@@ -6,7 +6,8 @@ use handicap_verify::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdi
 use handicap_verify::driver::{CaseResult, SuiteResult};
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::report::{
-    fmt_diff, fmt_diff_in_row, fmt_value, raw_json, render_html, requests_csv,
+    all_pass, fmt_diff, fmt_diff_in_row, fmt_value, raw_json, render_html, requests_csv,
+    summary_line,
 };
 use handicap_verify::tolerance::Tolerances;
 use handicap_verify::wake::{WakeDelay, busy_p999_us};
@@ -72,6 +73,8 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         tag_summary: None,
         has_setup: false,
         wake: None,
+        fanout: false,
+        redirect: false,
     }
 }
 
@@ -1105,7 +1108,55 @@ fn write_extreme_sample() {
         (long.to_string(), 1_000, 3),
     ];
     st.tag_summary = Some((20, 1_000));
-    let sample = suite(vec![st]);
+    let mut fan = case(
+        "fanout_vu",
+        "부하기 3대(VU 고정)",
+        CaseOutcome::Compared(vec![
+            in_section(count("요청 수", 1_234_567.0, 1_234_567.0), "run 전체"),
+            in_section(count("부하기 수", 3.0, 3.0), "구조"),
+            in_section(count("VU 번호 수", 9_999_999.0, 9_999_999.0), "구조"),
+            in_section(count("범위 밖 VU 번호의 요청", 0.0, 0.0), "구조"),
+            in_section(
+                count("부하기별 요청 수 ①", 9_876_543.0, 9_876_543.0),
+                "구조",
+            ),
+            in_section(
+                count("부하기별 요청 수 ②", 8_765_432.0, 8_765_432.0),
+                "구조",
+            ),
+            in_section(
+                count("부하기별 요청 수 ③", 7_654_321.0, 7_654_321.0),
+                "구조",
+            ),
+            in_section(count("부하기별 오류 수 ①", 987_654.0, 987_654.0), "구조"),
+            in_section(count("부하기별 오류 수 ②", 876_543.0, 876_543.0), "구조"),
+            in_section(count("부하기별 오류 수 ③", 765_432.0, 765_432.0), "구조"),
+            in_section(
+                count("부하기별 합계 = 요청 수", 26_296_296.0, 26_296_296.0),
+                "구조",
+            ),
+            in_section(
+                count(
+                    "정답 서버가 받은 요청 수(리다이렉트 포함)",
+                    2_469_134.0,
+                    2_469_134.0,
+                ),
+                "구조",
+            ),
+        ]),
+    );
+    fan.tag_summary = Some((9_999_999, 1_000));
+    fan.fanout = true;
+    let mut skipped = case(
+        "fanout_rate",
+        "부하기 2대(도착률)",
+        CaseOutcome::Skipped(
+            "대상 설정(열린 루프 워커 수 상한 9223372036854775807)이 부하기 9223372036854775807대를 허용하지 않는다"
+                .to_string(),
+        ),
+    );
+    skipped.fanout = true;
+    let sample = suite(vec![st, fan, skipped]);
     std::fs::write(dir.join("report-structure.html"), render_html(&sample)).unwrap();
 }
 
@@ -1535,4 +1586,287 @@ fn definitions_explain_wake_delay() {
     let html = render_html(&simple());
     assert!(html.contains("<dt>PC 상태(깨어남 지연)</dt>"));
     assert!(html.contains("「깨어남 지연 p99.9」가 1.700ms 이상이면 「PC가 바빴다」고 적는다."));
+}
+const SKIP_A: &str = "대상 설정(열린 루프 워커 수 상한 2)이 부하기 3대를 허용하지 않는다";
+const SKIP_B: &str =
+    "풀 모드 대상은 붙어 있는 부하기를 모두 쓰므로 부하기 수를 시험이 정할 수 없다";
+
+fn skipped_case(id: &'static str, title: &'static str, reason: &str) -> CaseResult {
+    let mut c = case(id, title, CaseOutcome::Skipped(reason.to_string()));
+    c.fanout = true;
+    c
+}
+
+fn fixed_case() -> CaseResult {
+    case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 29_412.0, 29_412.0)]),
+    )
+}
+
+fn fanout_vu_skipped() -> SuiteResult {
+    suite(vec![
+        fixed_case(),
+        skipped_case("fanout_vu", "부하기 3대(VU 고정)", SKIP_A),
+    ])
+}
+
+fn big_text(html: &str) -> &str {
+    let open = "<div class=\"big\">";
+    let at = html.find(open).expect("큰 글자") + open.len();
+    &html[at..at + html[at..].find("</div>").unwrap()]
+}
+
+#[test]
+fn skipped_row_and_reason() {
+    let html = render_html(&fanout_vu_skipped());
+    let row = row(&html, "2. 부하기 3대(VU 고정)");
+    assert!(row.starts_with("<tr><td>"), "{row}");
+    assert!(!row.contains("class=\"fail\""), "{row}");
+    assert!(row.contains("<td>—</td><td>—</td><td>—</td>"), "{row}");
+    assert!(
+        row.contains("<span class=\"chip skip\">돌리지 않음</span>"),
+        "{row}"
+    );
+    assert!(html.contains(&format!(
+        "<p class=\"note\">「돌리지 않음」은 판정이 아니다. 2번: {SKIP_A}.</p>"
+    )));
+    let detail = format!("<p class=\"note\">돌리지 않은 이유: {SKIP_A}</p>");
+    let at = html.find(&detail).expect("상세 사유");
+    let head = html[..at].rfind("<h4").unwrap();
+    let title_line = &html[head..at];
+    assert!(title_line.contains("부하기 3대(VU 고정)"));
+    assert!(title_line.contains("chip skip"));
+    assert!(!title_line.contains("<table>"));
+    assert!(!title_line.contains("새 연결 요청"));
+    assert!(!title_line.contains("깨어남 지연"));
+    assert!(!title_line.contains("run "));
+    let after = &html[at..];
+    let next = after.find("<h3>").unwrap();
+    assert!(!after[..next].contains("<table>"));
+}
+
+#[test]
+fn skipped_is_not_counted() {
+    let html = render_html(&fanout_vu_skipped());
+    assert_eq!(big_text(&html), "1 / 1 항목 일치 · 돌리지 않음 1건");
+    assert_eq!(verdict_box_tag(&html), "<div class=\"verdict\"");
+}
+
+#[test]
+fn skipped_with_failure_keeps_order() {
+    let r = suite(vec![
+        fixed_case(),
+        case(
+            "timeout",
+            "응답 없음",
+            CaseOutcome::ExecFailed("run이 끝나지 않음".to_string()),
+        ),
+        skipped_case("fanout_vu", "부하기 3대(VU 고정)", SKIP_A),
+    ]);
+    let html = render_html(&r);
+    assert_eq!(
+        big_text(&html),
+        "1 / 1 항목 일치 · 실행 실패 1건 · 돌리지 않음 1건"
+    );
+    assert_eq!(verdict_box_tag(&html), "<div class=\"verdict bad\"");
+}
+
+#[test]
+fn two_skipped_reasons_are_joined() {
+    let r = suite(vec![
+        fixed_case(),
+        skipped_case("fanout_vu", "부하기 3대(VU 고정)", SKIP_A),
+        skipped_case("fanout_rate", "부하기 2대(도착률)", SKIP_B),
+    ]);
+    let html = render_html(&r);
+    assert!(html.contains(&format!(
+        "<p class=\"note\">「돌리지 않음」은 판정이 아니다. 2번: {SKIP_A}. 3번: {SKIP_B}.</p>"
+    )));
+    assert_eq!(big_text(&html), "1 / 1 항목 일치 · 돌리지 않음 2건");
+}
+
+#[test]
+fn skipped_only_says_nothing_confirmed() {
+    let r = suite(vec![skipped_case(
+        "fanout_vu",
+        "부하기 3대(VU 고정)",
+        SKIP_A,
+    )]);
+    let html = render_html(&r);
+    assert_eq!(big_text(&html), "0 / 0 항목 일치 · 돌리지 않음 1건");
+    assert_eq!(
+        first_limit(&html),
+        "이 결과로 확인된 것은 없다: 판정한 항목이 없다."
+    );
+}
+
+#[test]
+fn skip_note_sits_before_the_busy_legend() {
+    let mut r = fanout_vu_skipped();
+    r.cases[0].wake = Some(WakeDelay {
+        n: 1_000,
+        p50_us: 1_100,
+        p99_us: 1_300,
+        p999_us: 2_500,
+        max_us: 9_000,
+    });
+    let html = render_html(&r);
+    let note = html.find("「돌리지 않음」은 판정이 아니다.").unwrap();
+    let busy = html.find("PC가 바빴던 시험").unwrap();
+    assert!(note < busy);
+}
+
+#[test]
+fn skip_css_rules_present() {
+    let html = render_html(&simple());
+    assert!(html.contains(".chip.skip { background:#eef1f6; color:var(--sub); }"));
+    assert!(html.contains(".note { font-size:12.5px; color:var(--sub); margin:6px 0 0; }"));
+}
+
+#[test]
+fn skipped_reason_is_escaped() {
+    let r = suite(vec![skipped_case(
+        "fanout_vu",
+        "부하기 3대(VU 고정)",
+        "<b>x</b>",
+    )]);
+    let html = render_html(&r);
+    assert!(html.contains("돌리지 않은 이유: &lt;b&gt;x&lt;/b&gt;"));
+    assert!(!html.contains("<b>x</b>"));
+}
+
+#[test]
+fn raw_json_skipped_shape() {
+    let v = raw_json(&fanout_vu_skipped());
+    let c = &v["cases"][1];
+    assert_eq!(c["verdict"], "돌리지 않음");
+    assert_eq!(c["reason"], SKIP_A);
+    assert_eq!(c["items"], json!([]));
+}
+
+fn compared_case(
+    id: &'static str,
+    title: &'static str,
+    fanout: bool,
+    redirect: bool,
+) -> CaseResult {
+    let mut c = case(
+        id,
+        title,
+        CaseOutcome::Compared(vec![count("요청 수", 10.0, 10.0)]),
+    );
+    c.fanout = fanout;
+    c.redirect = redirect;
+    c
+}
+
+const FANOUT_CANNOT: &str = "부하기 여러 대의 합산";
+const FANOUT_SCOPE: &str = "부하기 여러 대 시험의 부하기는 모두 이 PC에서 도는 프로세스이다.";
+const REDIRECT_CANNOT: &str = "리다이렉트를 따라가는 요청의 건수 정의";
+
+#[test]
+fn fanout_and_redirect_definitions_follow_outcome() {
+    let done = render_html(&suite(vec![compared_case(
+        "fanout_vu",
+        "부하기 3대(VU 고정)",
+        true,
+        false,
+    )]));
+    assert!(done.contains("<dt>부하기별 건수</dt>"));
+    assert!(done.contains(FANOUT_SCOPE));
+    assert!(!done.contains(FANOUT_CANNOT));
+    assert!(!done.contains("<dt>리다이렉트</dt>"));
+    assert!(done.contains(REDIRECT_CANNOT));
+
+    let skipped = render_html(&fanout_vu_skipped());
+    assert!(!skipped.contains("<dt>부하기별 건수</dt>"));
+    assert!(!skipped.contains(FANOUT_SCOPE));
+    assert!(skipped.contains(FANOUT_CANNOT));
+
+    let mixed = render_html(&suite(vec![
+        compared_case("fanout_vu", "부하기 3대(VU 고정)", true, false),
+        skipped_case("fanout_rate", "부하기 2대(도착률)", SKIP_A),
+    ]));
+    assert!(mixed.contains("<dt>부하기별 건수</dt>"));
+    assert!(mixed.contains(FANOUT_SCOPE));
+    assert!(mixed.contains(FANOUT_CANNOT));
+    assert!(!mixed.contains("부하기 여러 대로 나눈 run에서도"));
+
+    let redirect = render_html(&suite(vec![compared_case(
+        "redirect",
+        "리다이렉트",
+        false,
+        true,
+    )]));
+    assert!(redirect.contains("<dt>리다이렉트</dt>"));
+    assert!(!redirect.contains(REDIRECT_CANNOT));
+    assert!(redirect.contains(FANOUT_CANNOT));
+    assert!(!redirect.contains("<dt>부하기별 건수</dt>"));
+
+    let mut skipped_redirect = case(
+        "redirect",
+        "리다이렉트",
+        CaseOutcome::Skipped("사유".to_string()),
+    );
+    skipped_redirect.redirect = true;
+    let none = render_html(&suite(vec![skipped_redirect]));
+    assert!(!none.contains("<dt>리다이렉트</dt>"));
+    assert!(none.contains(REDIRECT_CANNOT));
+
+    let mut failed_redirect = case(
+        "redirect",
+        "리다이렉트",
+        CaseOutcome::ExecFailed("run이 끝나지 않음".to_string()),
+    );
+    failed_redirect.redirect = true;
+    let failed = render_html(&suite(vec![failed_redirect]));
+    assert!(!failed.contains("<dt>리다이렉트</dt>"));
+    assert!(failed.contains(REDIRECT_CANNOT));
+}
+
+#[test]
+fn confirmed_sentence_mentions_fanout_and_redirect() {
+    let html = render_html(&suite(vec![
+        compared_case("redirect", "리다이렉트", false, true),
+        compared_case("fanout_vu", "부하기 3대(VU 고정)", true, false),
+    ]));
+    assert_eq!(
+        first_limit(&html),
+        format!(
+            "{FULL_CONFIRMED} 리다이렉트를 따라간 요청은 한 건으로 센다. 부하기 여러 대로 나눈 run에서도 합계와 부하기별 건수가 정답 서버 기록과 맞는다."
+        )
+    );
+    let mut short = suite(vec![compared_case("redirect", "리다이렉트", false, true)]);
+    short.suite = Suite::Short;
+    assert!(
+        first_limit(&render_html(&short)).ends_with(" 리다이렉트를 따라간 요청은 한 건으로 센다.")
+    );
+    assert_eq!(first_limit(&render_html(&simple())), FULL_CONFIRMED);
+}
+
+#[test]
+fn summary_line_and_all_pass() {
+    let ok = suite(vec![fixed_case()]);
+    assert_eq!(summary_line(&ok), "1 / 1 항목 일치, 실행 실패 0건");
+    assert!(all_pass(&ok));
+    let with_skip = fanout_vu_skipped();
+    assert_eq!(
+        summary_line(&with_skip),
+        "1 / 1 항목 일치, 실행 실패 0건, 돌리지 않음 1건"
+    );
+    assert!(all_pass(&with_skip));
+    let bad = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 10.0, 9.0)]),
+    )]);
+    assert!(!all_pass(&bad));
+    let failed = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::ExecFailed("x".to_string()),
+    )]);
+    assert!(!all_pass(&failed));
 }

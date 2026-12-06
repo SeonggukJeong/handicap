@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
-use crate::cases::{CaseSpec, Suite, scenario_yaml, suite};
+use crate::cases::{CaseSpec, Shape, Suite, scenario_yaml, suite};
 use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_any};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
@@ -653,6 +653,10 @@ pub struct CaseResult {
     pub tag_summary: Option<(u64, u64)>,
     /// 시험 정의에 준비 스텝이 있다.
     pub has_setup: bool,
+    /// 시험 정의에 부하기 구성이 있다.
+    pub fanout: bool,
+    /// 시험 정의의 모양이 리다이렉트다.
+    pub redirect: bool,
     /// 이 시험이 도는 동안 잰 깨어남 지연. 돌리지 않은 시험은 None.
     pub wake: Option<WakeDelay>,
 }
@@ -896,6 +900,11 @@ pub async fn run_suite_with(
                 .structure
                 .as_ref()
                 .is_some_and(|s| s.steps.iter().any(|d| d.setup)),
+            fanout: spec.structure.as_ref().is_some_and(|s| s.fanout.is_some()),
+            redirect: spec
+                .structure
+                .as_ref()
+                .is_some_and(|s| s.shape == Shape::Redirect),
             wake,
         });
     }

@@ -91,6 +91,7 @@ fn items(o: CaseOutcome) -> Vec<Item> {
     match o {
         CaseOutcome::Compared(v) => v,
         CaseOutcome::ExecFailed(m) => panic!("ExecFailed: {m}"),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 
@@ -376,6 +377,7 @@ fn tag_problem_is_exec_failure() {
     match compare_structured(&sp, &l, &one(report), &tol()) {
         CaseOutcome::ExecFailed(m) => assert_eq!(m, TAG_PROBLEM_REASON),
         CaseOutcome::Compared(_) => panic!("실행 실패여야 한다"),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 

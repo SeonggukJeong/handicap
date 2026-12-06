@@ -49,6 +49,7 @@ fn compared(c: &CaseResult) -> &[Item] {
     match &c.outcome {
         CaseOutcome::Compared(items) => items,
         CaseOutcome::ExecFailed(m) => panic!("{}: 실행 실패 — {m}", c.id),
+        CaseOutcome::Skipped(m) => panic!("돌리지 않음 — {m}"),
     }
 }
 

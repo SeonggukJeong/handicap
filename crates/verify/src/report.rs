@@ -258,11 +258,13 @@ enum State {
     Match,
     Mismatch,
     Failed,
+    Skipped,
 }
 
 fn state(c: &CaseResult) -> State {
     match &c.outcome {
         CaseOutcome::ExecFailed(_) => State::Failed,
+        CaseOutcome::Skipped(_) => State::Skipped,
         CaseOutcome::Compared(items) => {
             if items.iter().any(|i| i.verdict == Verdict::Mismatch) {
                 State::Mismatch
@@ -278,6 +280,7 @@ fn chip(s: &State) -> &'static str {
         State::Match => "<span class=\"chip ok\">일치</span>",
         State::Mismatch => "<span class=\"chip bad\">불일치</span>",
         State::Failed => "<span class=\"chip bad\">실행 실패</span>",
+        State::Skipped => "<span class=\"chip skip\">돌리지 않음</span>",
     }
 }
 
@@ -336,6 +339,8 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
   .chip { display:inline-block; white-space:nowrap; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
   td.v { white-space:nowrap; }
   .chip.ok { background:var(--okbg); } .chip.bad { background:var(--badbg); }
+  .chip.skip { background:#eef1f6; color:var(--sub); }
+  .note { font-size:12.5px; color:var(--sub); margin:6px 0 0; }
   .kv { display:grid; grid-template-columns: 150px 1fr; gap:4px 14px; font-size:13.5px; }
   .kv dt { color:var(--sub); } .kv dd { margin:0; }
   ul.plain { margin:6px 0 0; padding-left:18px; } ul.plain li { margin:3px 0; }
@@ -372,14 +377,25 @@ fn confirmed_text(
     mismatches: &[String],
     failures: &[&str],
     has_structure: bool,
+    total: usize,
+    extra: &str,
 ) -> String {
     if mismatches.is_empty() && failures.is_empty() {
-        return match suite {
-            Suite::Full if has_structure => "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다. 스텝이 여러 개인 시나리오(반복·분기·동시 분기·준비 스텝 포함)에서도 스텝별 건수와 회차·분기·묶음 수가 정답 서버 기록과 맞는다.",
-            Suite::Full => "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다.",
-            Suite::Short => "이 결과로 확인된 것(짧은 판): 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 두 기준(응답 헤더까지, 본문을 다 받을 때까지)의 응답 시간 차이가 모든 칸에서 아래쪽 한계 이상이다. 위쪽 한계를 둔 칸은 「고정 지연」과 「오류 응답 혼합」의 두 기준 p50뿐이며(새 연결 요청이 몰린 칸은 제외), 위쪽을 판정한 칸은 모두 허용 폭 이내이다. 응답 시간 허용 폭의 근거는 저장소의 docs/dev/measurement-verification.md에 있는 전체 판 실측이다.",
+        if total == 0 {
+            return "이 결과로 확인된 것은 없다: 판정한 항목이 없다.".to_string();
         }
-        .to_string();
+        let sentence = match suite {
+            Suite::Full if has_structure => {
+                "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다. 스텝이 여러 개인 시나리오(반복·분기·동시 분기·준비 스텝 포함)에서도 스텝별 건수와 회차·분기·묶음 수가 정답 서버 기록과 맞는다."
+            }
+            Suite::Full => {
+                "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다."
+            }
+            Suite::Short => {
+                "이 결과로 확인된 것(짧은 판): 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 두 기준(응답 헤더까지, 본문을 다 받을 때까지)의 응답 시간 차이가 모든 칸에서 아래쪽 한계 이상이다. 위쪽 한계를 둔 칸은 「고정 지연」과 「오류 응답 혼합」의 두 기준 p50뿐이며(새 연결 요청이 몰린 칸은 제외), 위쪽을 판정한 칸은 모두 허용 폭 이내이다. 응답 시간 허용 폭의 근거는 저장소의 docs/dev/measurement-verification.md에 있는 전체 판 실측이다."
+            }
+        };
+        return format!("{sentence}{extra}");
     }
     let mut parts = Vec::new();
     if !mismatches.is_empty() {
@@ -403,7 +419,8 @@ pub fn render_html(r: &SuiteResult) -> String {
     let mut matched = 0usize;
     let mut mismatches: Vec<String> = Vec::new();
     let mut failures: Vec<&str> = Vec::new();
-    for c in &r.cases {
+    let mut skipped: Vec<(usize, &str)> = Vec::new();
+    for (n, c) in r.cases.iter().enumerate() {
         match &c.outcome {
             CaseOutcome::Compared(items) => {
                 total += items.len();
@@ -416,8 +433,16 @@ pub fn render_html(r: &SuiteResult) -> String {
                 }
             }
             CaseOutcome::ExecFailed(_) => failures.push(c.title),
+            CaseOutcome::Skipped(reason) => skipped.push((n + 1, reason)),
         }
     }
+    let compared = |c: &CaseResult| matches!(c.outcome, CaseOutcome::Compared(_));
+    let fanout_cases: Vec<&CaseResult> = r.cases.iter().filter(|c| c.fanout).collect();
+    let redirect_cases: Vec<&CaseResult> = r.cases.iter().filter(|c| c.redirect).collect();
+    let fanout_any = fanout_cases.iter().any(|c| compared(c));
+    let fanout_all = !fanout_cases.is_empty() && fanout_cases.iter().all(|c| compared(c));
+    let redirect_any = redirect_cases.iter().any(|c| compared(c));
+    let redirect_all = !redirect_cases.is_empty() && redirect_cases.iter().all(|c| compared(c));
 
     let has_structure = r.cases.iter().any(|c| c.tag_summary.is_some());
     let has_setup = r.cases.iter().any(|c| c.has_setup);
@@ -473,19 +498,37 @@ pub fn render_html(r: &SuiteResult) -> String {
     } else {
         format!(" · 실행 실패 {}건", failures.len())
     };
+    let skipped_note = if skipped.is_empty() {
+        String::new()
+    } else {
+        format!(" · 돌리지 않음 {}건", skipped.len())
+    };
     let _ = write!(
         h,
-        "\n  <div class=\"{box_class}\">\n    <div class=\"big\">{matched} / {total} 항목 일치{failed_note}</div>\n    <div class=\"txt\">{txt}</div>\n  </div>\n"
+        "\n  <div class=\"{box_class}\">\n    <div class=\"big\">{matched} / {total} 항목 일치{failed_note}{skipped_note}</div>\n    <div class=\"txt\">{txt}</div>\n  </div>\n"
     );
 
     h.push_str("\n  <h3>시험별 요약</h3>\n  <table>\n");
     h.push_str("    <tr><th>시험</th><th class=\"l\">조건</th><th>비교 항목</th><th>건수 차이</th><th>응답 시간 최대 차이</th><th>판정</th></tr>\n");
     for (n, c) in r.cases.iter().enumerate() {
         let st = state(c);
+        if matches!(st, State::Skipped) {
+            let _ = writeln!(
+                h,
+                "    <tr><td>{}. {}</td><td class=\"l\">{}</td><td>—</td><td>—</td><td>—</td><td class=\"v\">{}</td></tr>",
+                n + 1,
+                esc(c.title),
+                esc(&c.condition),
+                chip(&st)
+            );
+            continue;
+        }
         let (tr, items): (&str, &[Item]) = match (&st, &c.outcome) {
             (State::Match, CaseOutcome::Compared(i)) => ("<tr>", i),
             (_, CaseOutcome::Compared(i)) => ("<tr class=\"fail\">", i),
-            (_, CaseOutcome::ExecFailed(_)) => ("<tr class=\"fail\">", &[]),
+            (_, CaseOutcome::ExecFailed(_) | CaseOutcome::Skipped(_)) => {
+                ("<tr class=\"fail\">", &[])
+            }
         };
         let (n_items, counts, lat) = if matches!(st, State::Failed) {
             ("–".to_string(), "–".to_string(), "–".to_string())
@@ -512,6 +555,17 @@ pub fn render_html(r: &SuiteResult) -> String {
         );
     }
     h.push_str("  </table>\n");
+    if !skipped.is_empty() {
+        let list: Vec<String> = skipped
+            .iter()
+            .map(|(n, reason)| format!("{n}번: {}.", esc(reason)))
+            .collect();
+        let _ = writeln!(
+            h,
+            "  <p class=\"note\">「돌리지 않음」은 판정이 아니다. {}</p>",
+            list.join(" ")
+        );
+    }
     let busy: Vec<String> = r
         .cases
         .iter()
@@ -536,17 +590,17 @@ pub fn render_html(r: &SuiteResult) -> String {
     for (n, c) in r.cases.iter().enumerate() {
         let st = state(c);
         let mut extra = format!("· {}", esc(&c.condition));
-        if let Some(id) = &c.run_id {
+        if let Some(id) = c.run_id.as_ref().filter(|_| !matches!(st, State::Skipped)) {
             let _ = write!(extra, " · run {}", esc(id));
         }
-        if !matches!(st, State::Failed) {
+        if !matches!(st, State::Failed | State::Skipped) {
             let _ = write!(
                 extra,
                 " · 새 연결 요청 {}건",
                 grouped(c.new_conn_requests as f64, 0)
             );
         }
-        if let Some(w) = &c.wake {
+        if let Some(w) = c.wake.as_ref().filter(|_| !matches!(st, State::Skipped)) {
             let _ = write!(
                 extra,
                 " · 깨어남 지연 p99.9 {}",
@@ -573,6 +627,13 @@ pub fn render_html(r: &SuiteResult) -> String {
                 let _ = writeln!(
                     h,
                     "  <p class=\"bad\" style=\"margin:6px 0\">실행 실패 사유: {}</p>",
+                    esc(reason)
+                );
+            }
+            CaseOutcome::Skipped(reason) => {
+                let _ = writeln!(
+                    h,
+                    "  <p class=\"note\">돌리지 않은 이유: {}</p>",
                     esc(reason)
                 );
             }
@@ -633,6 +694,12 @@ pub fn render_html(r: &SuiteResult) -> String {
         defs.push(("요청 꼬리표", "스텝이 여러 개인 시험에서는 시나리오의 요청 주소에 VU 번호·반복 번호·반복 안 회차를 실어 보내고, 정답 서버가 요청마다 그 값과 스텝 이름(경로)을 기록한다. 꼬리표는 Handicap이 실어 보낸 값이므로 그것만 믿지 않고, 정답 서버가 직접 본 도착 순서와 시각으로 따로 확인한다: 같은 VU 번호의 요청이 겹치지 않는지(「VU 번호 겹침」), 한 반복의 스텝이 시나리오 순서대로 왔는지(「스텝 순서가 어긋난 반복」), 반복 번호가 0부터 빠짐없이 이어지는지(「반복 번호가 빠진 VU」). 이 세 행은 정답 서버가 센 수를 기대값 0과 맞댄다.".to_string()));
         defs.push(("아래–위 한계로 판정하는 행", "분기 결정 수, 조건 반복의 진입 수·시작한 회차 수·마치지 못한 반복 수는 요청으로 곧바로 드러나지 않는다. 실행 시간이 끝나면 결정이나 진입은 기록되었는데 그 뒤 요청은 나가지 않은 반복이 VU마다 하나까지 생길 수 있기 때문이다. 이 행들은 정답 서버 기록에서 센 두 값(아래 한계와 위 한계) 사이에 Handicap 값이 있으면 일치로 판정하고, 「정답 서버」 칸에 두 한계를 함께 적었다.".to_string()));
     }
+    if redirect_any {
+        defs.push(("리다이렉트", "리다이렉트 응답(302)을 받으면 Handicap은 알려 준 주소로 다시 보내고, 그 스텝 실행 하나를 요청 하나로 센다. 정답 서버는 처음 요청과 다시 보낸 요청을 따로 받으므로 두 번 받는다. 그래서 「요청 수」는 정답 서버가 처음 주소로 받은 요청 수와 맞대고, 상태 코드·오류 수·응답 시간은 다시 보낸 요청의 기록과 맞댄다. 「정답 서버가 받은 요청 수(리다이렉트 포함)」는 정답 서버가 받은 모든 요청 수를 기대값(처음 주소로 받은 요청 수의 두 배)과 맞대는 검사이며 Handicap 값은 쓰지 않는다. 응답 시간은 Handicap 값에 처음 요청이 오가는 시간이 더 들어 있어 아래쪽만 판정한다.".to_string()));
+    }
+    if fanout_any {
+        defs.push(("부하기별 건수", "부하기 여러 대로 나눈 run에서 Handicap은 VU 번호(도착률 run은 슬롯 번호)를 0부터 이어진 구간으로 부하기에 나눈다. 정답 서버는 요청 주소에 실려 온 VU 번호로 요청을 같은 구간에 묶어 구간별 요청 수·오류 수를 센다. 리포트의 부하기 이름은 무작위 글자이므로 두 쪽을 각각 요청 수가 큰 것부터(같으면 오류 수가 큰 것부터) 늘어놓아 차례대로 맞댄다(①이 가장 큰 쪽이고, 같은 번호의 요청 수 행과 오류 수 행은 같은 부하기다). 이 행들이 확인하는 것은 부하기별 합의 묶음이 같다는 것까지이다. 크기가 같은 두 구간이 서로 바뀐 것과 VU 하나가 자기 구간보다 VU가 하나 적은 구간으로 옮겨 간 것은 이 행으로 보이지 않으며, 「VU 번호 겹침」·「VU 번호 수」·「범위 밖 VU 번호의 요청」이 그것을 본다. 구간 규칙은 검증 도구가 따로 구현한 것이다. 도착률 run의 반복 번호는 부하기마다 따로 센 도착 순번이어서, 구간마다 같은 번호가 두 번 오지 않았는지와 run 끝이 아닌 자리에 빠진 번호가 없는지를 본다. 뒤쪽 검사는 도착이 실행 순서를 받기까지 걸린 시간이 100ms보다 짧다고 가정하므로, PC가 바빴다고 표시된 시험에서 이 행이 어긋났다면 그 표시를 먼저 본다.".to_string()));
+    }
     if has_setup {
         defs.push(("준비 스텝", "준비 스텝의 요청은 Handicap의 본 집계(요청 수·응답 시간)에 들지 않는다. 그래서 「run 전체」의 정답 쪽 값은 본 스텝 요청만으로 구하고, 준비 요청은 「구조」의 준비 행에서 따로 맞댄다. 「본 요청을 보낸 VU 수」는 정답 서버가 센 본 요청을 보낸 VU 수를 정답 서버가 센 준비에 200을 받은 VU 수와 맞대는 검사이며 Handicap 값은 쓰지 않는다. 이 행의 「정답 서버」 칸에는 본 요청을 보낸 VU 수와 「기준」 표시를 붙인 준비에 200을 받은 VU 수를 적고, 「Handicap」 칸에는 「해당 없음」을 적었다. 이 행의 「차이」 칸은 본 요청을 보낸 VU 수에서 준비에 200을 받은 VU 수를 뺀 값이다.".to_string()));
     }
@@ -648,7 +715,24 @@ pub fn render_html(r: &SuiteResult) -> String {
     h.push_str("  </dl>\n");
 
     h.push_str("\n  <h3>결과 해석의 범위와 한계</h3>\n  <ul class=\"plain\">\n");
-    let confirmed = confirmed_text(r.suite, matched, &mismatches, &failures, has_structure);
+    let mut confirmed_extra = String::new();
+    if redirect_all {
+        confirmed_extra.push_str(" 리다이렉트를 따라간 요청은 한 건으로 센다.");
+    }
+    if fanout_all {
+        confirmed_extra.push_str(
+            " 부하기 여러 대로 나눈 run에서도 합계와 부하기별 건수가 정답 서버 기록과 맞는다.",
+        );
+    }
+    let confirmed = confirmed_text(
+        r.suite,
+        matched,
+        &mismatches,
+        &failures,
+        has_structure,
+        total,
+        &confirmed_extra,
+    );
     let steps_phrase = if !has_structure {
         "여러 스텝·반복·분기·parallel이 있는 시나리오의 집계, "
     } else if r.suite == Suite::Short {
@@ -656,15 +740,30 @@ pub fn render_html(r: &SuiteResult) -> String {
     } else {
         ""
     };
+    let fanout_phrase = if fanout_all {
+        ""
+    } else {
+        "부하기 여러 대의 합산, "
+    };
+    let redirect_tail = if redirect_all {
+        ""
+    } else {
+        ", 리다이렉트를 따라가는 요청의 건수 정의"
+    };
     let cannot = format!(
-        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}부하기 여러 대의 합산, 초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차, 리다이렉트를 따라가는 요청의 건수 정의."
+        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}{fanout_phrase}초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차{redirect_tail}."
     );
-    let limits = [
+    let mut limits = vec![
         confirmed.as_str(),
         cannot.as_str(),
         "새 연결 요청에는 연결을 맺는 시간이 들어가 최대값의 위쪽은 판정하지 않는다.",
         "정답 서버와 부하기가 같은 PC에 있으면 서로 CPU를 나누어 쓴다. 부하기가 정답 서버와 다른 PC에 있는 구성은 이 검사의 범위 밖이다.",
     ];
+    if fanout_any {
+        limits.push(
+            "부하기 여러 대 시험의 부하기는 모두 이 PC에서 도는 프로세스이다. 부하기가 다른 PC에 있을 때의 합산은 이 검사의 범위 밖이다.",
+        );
+    }
     for l in limits {
         let _ = writeln!(h, "    <li>{}</li>", esc(l));
     }
@@ -753,6 +852,11 @@ fn case_json(c: &CaseResult, c_os: &str) -> Value {
             obj.insert("reason".to_string(), json!(reason));
             obj.insert("items".to_string(), json!([]));
         }
+        CaseOutcome::Skipped(reason) => {
+            obj.insert("verdict".to_string(), json!("돌리지 않음"));
+            obj.insert("reason".to_string(), json!(reason));
+            obj.insert("items".to_string(), json!([]));
+        }
         CaseOutcome::Compared(items) => {
             let all_match = items.iter().all(|i| i.verdict == Verdict::Match);
             obj.insert(
@@ -799,6 +903,39 @@ pub fn raw_json(r: &SuiteResult) -> Value {
             Suite::Short => "short",
         },
         "cases": r.cases.iter().map(|c| case_json(c, r.os)).collect::<Vec<_>>(),
+    })
+}
+
+/// 터미널에 찍는 한 줄 요약.
+pub fn summary_line(r: &SuiteResult) -> String {
+    let mut total = 0;
+    let mut matched = 0;
+    let mut failed = 0;
+    let mut skipped = 0;
+    for c in &r.cases {
+        match &c.outcome {
+            CaseOutcome::Compared(items) => {
+                total += items.len();
+                matched += items.iter().filter(|i| i.verdict == Verdict::Match).count();
+            }
+            CaseOutcome::ExecFailed(_) => failed += 1,
+            CaseOutcome::Skipped(_) => skipped += 1,
+        }
+    }
+    let skipped_note = if skipped > 0 {
+        format!(", 돌리지 않음 {skipped}건")
+    } else {
+        String::new()
+    };
+    format!("{matched} / {total} 항목 일치, 실행 실패 {failed}건{skipped_note}")
+}
+
+/// 종료 코드 0 여부. 돌리지 않은 시험은 판정이 아니므로 통과로 센다.
+pub fn all_pass(r: &SuiteResult) -> bool {
+    r.cases.iter().all(|c| match &c.outcome {
+        CaseOutcome::Compared(items) => items.iter().all(|i| i.verdict == Verdict::Match),
+        CaseOutcome::ExecFailed(_) => false,
+        CaseOutcome::Skipped(_) => true,
     })
 }
 
