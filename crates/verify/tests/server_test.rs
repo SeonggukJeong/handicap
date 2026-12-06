@@ -15,6 +15,7 @@ fn behavior() -> Behavior {
         close: false,
         json: None,
         mark: 0,
+        location: None,
     }
 }
 
@@ -724,4 +725,43 @@ async fn json_body_and_mark() {
     assert_eq!(log.records.len(), 1);
     let r = &log.records[0];
     assert_eq!((r.mark, r.body_bytes, r.ending), (2, 12, Ending::Responded));
+}
+
+async fn raw_head(server: &TruthServer, path: &str) -> String {
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    let req = format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+    s.write_all(req.as_bytes()).await.unwrap();
+    read_response(&mut s).await.0
+}
+
+#[tokio::test]
+async fn location_header_is_sent() {
+    let server = TruthServer::start().await.unwrap();
+    server.register(
+        "x",
+        fixed(Behavior {
+            status: 302,
+            location: Some("/t/x/land?v=3&i=7".into()),
+            ..behavior()
+        }),
+    );
+    let head = raw_head(&server, "/t/x/hop?v=3&i=7").await;
+    assert!(head.contains("HTTP/1.1 302 "), "{head}");
+    assert!(
+        head.contains("\r\nLocation: /t/x/land?v=3&i=7\r\n"),
+        "{head}"
+    );
+    assert!(head.contains("Content-Length: 0"), "{head}");
+    let log = server.take("x");
+    assert_eq!(log.records.len(), 1);
+    assert_eq!(log.records[0].status, 302);
+    assert_eq!(log.records[0].ending, Ending::Responded);
+}
+
+#[tokio::test]
+async fn no_location_header_by_default() {
+    let server = TruthServer::start().await.unwrap();
+    server.register("x", fixed(behavior()));
+    let head = raw_head(&server, "/t/x/hop?v=3&i=7").await;
+    assert!(!head.contains("Location"), "{head}");
 }

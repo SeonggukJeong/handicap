@@ -118,7 +118,9 @@ pub fn loop_index_counts(records: &[&Record]) -> BTreeMap<u32, u64> {
 pub fn expected_order(s: &Structure) -> Box<ExpectedFn> {
     let names: Vec<&'static str> = s.steps.iter().map(|d| d.name).collect();
     match s.shape {
-        Shape::Steps => Box::new(move |_, _, _| names.iter().map(|n| (*n, None)).collect()),
+        Shape::Steps | Shape::Redirect => {
+            Box::new(move |_, _, _| names.iter().map(|n| (*n, None)).collect())
+        }
         Shape::Loop { repeat } => Box::new(move |_, _, _| {
             let mut w: Vec<Line> = (0..repeat).map(|l| ("l", Some(l))).collect();
             w.push(("t", None));

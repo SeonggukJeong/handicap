@@ -24,6 +24,8 @@ pub struct Behavior {
     pub json: Option<String>,
     /// 기록의 mark로 옮겨 적는다(시험이 응답 종류를 표시).
     pub mark: u8,
+    /// Some이면 응답 머리에 `Location:` 줄을 더한다.
+    pub location: Option<String>,
 }
 
 pub struct Req<'a> {
@@ -483,6 +485,12 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
     }
 }
 
+fn location_line(b: &Behavior) -> String {
+    b.location
+        .as_ref()
+        .map_or_else(String::new, |l| format!("Location: {l}\r\n"))
+}
+
 /// 붙잡기 → 헤더 → 본문. 어떻게 끝나든 Outcome 하나를 돌려준다.
 async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
     if !b.head_delay.is_zero() {
@@ -502,8 +510,9 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
     if let Some(json) = &b.json {
         debug_assert!(json.len() <= MAX_JSON_BODY);
         let close = if b.close { "Connection: close\r\n" } else { "" };
+        let location = location_line(b);
         let out = format!(
-            "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{close}\r\n{json}",
+            "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{location}{close}\r\n{json}",
             b.status,
             json.len()
         );
@@ -525,6 +534,7 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
         "HTTP/1.1 {} X\r\nContent-Length: {}\r\n",
         b.status, b.body_bytes
     );
+    header.push_str(&location_line(b));
     if b.close {
         header.push_str("Connection: close\r\n");
     }

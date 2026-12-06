@@ -1042,7 +1042,7 @@ fn structure_items(
     out.push(truth_server_zero("반복 번호가 빠진 VU", iter_gap_vus(main)));
     let steps = report.get("steps").and_then(Value::as_array);
     match s.shape {
-        Shape::Steps => {}
+        Shape::Steps | Shape::Redirect => {}
         Shape::Loop { repeat } => loop_items(s, main, steps, Some(repeat), out),
         Shape::LoopWhile { .. } => {
             loop_items(s, main, steps, None, out);

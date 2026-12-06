@@ -32,6 +32,15 @@ pub struct CaseSpec {
     pub check_dropped: bool,
     pub check_rate: bool,
     pub structure: Option<Structure>,
+    pub prep: Prep,
+}
+
+/// 시험을 돌리기 전에 대상 설정에 필요한 준비.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prep {
+    None,
+    CapacityVus(u32),
+    OpenWorkers(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,6 +51,7 @@ pub enum Shape {
     Branch,
     Parallel,
     Setup,
+    Redirect,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +62,8 @@ pub struct StepDef {
     pub in_loop: bool,
     /// 준비 스텝.
     pub setup: bool,
+    /// 리다이렉트를 따라가서만 닿는 스텝(시나리오·리포트에 없음).
+    pub followed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +72,15 @@ pub struct Structure {
     pub steps: Vec<StepDef>,
     /// loop·if·parallel 노드의 id. Steps·Setup은 None.
     pub node_id: Option<&'static str>,
+    pub fanout: Option<Fanout>,
+}
+
+/// 부하기 여러 대 시험의 나눔. `total` = VU 수(`by_rate`면 슬롯 수).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Fanout {
+    pub workers: u32,
+    pub total: u32,
+    pub by_rate: bool,
 }
 
 /// 응답 종류 표시(Behavior.mark → Record.mark).
@@ -86,6 +107,7 @@ fn plain(delay: Duration, status: u16) -> Behavior {
         close: false,
         json: None,
         mark: 0,
+        location: None,
     }
 }
 
@@ -121,6 +143,7 @@ fn base(
         check_dropped: false,
         check_rate: false,
         structure: None,
+        prep: Prep::None,
     }
 }
 
@@ -204,6 +227,7 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
             close: false,
             json: None,
             mark: 0,
+            location: None,
         }),
         json!({
             "vus": 10, "duration_seconds": 30, "measure_phases": true, "latency_basis": "body"
@@ -262,6 +286,7 @@ fn def(name: &'static str, id: &'static str) -> StepDef {
         id,
         in_loop: false,
         setup: false,
+        followed: false,
     }
 }
 
@@ -313,8 +338,117 @@ pub fn steps_case(vus: u32, secs: u64) -> CaseSpec {
                 def("c", "01HX0000000000000000000013"),
             ],
             node_id: None,
+            fanout: None,
         },
     )
+}
+
+/// 조각 B의 시험 셋(전체 판 조건). 순서 = redirect, fanout_rate, fanout_vu(10, 4, 20) — 설정을 바꾸는 시험이 맨 뒤.
+pub fn piece_b_cases() -> Vec<CaseSpec> {
+    vec![
+        redirect_case(),
+        fanout_rate_case(),
+        fanout_vu_case(10, 4, 20),
+    ]
+}
+
+pub fn redirect_case() -> CaseSpec {
+    let mut c = structure_case(
+        "redirect",
+        "리다이렉트",
+        "302로 다른 주소를 알려 주고(hop) 그 주소가 10ms 뒤 200(land) · VU 5 · 10초".to_string(),
+        Arc::new(|r| match (r.step, r.v, r.i) {
+            ("hop", Some(v), Some(i)) => Behavior {
+                location: Some(format!("/t/redirect/land?v={v}&i={i}")),
+                ..plain(Duration::ZERO, 302)
+            },
+            ("land", _, _) => plain(ms(10), 200),
+            _ => not_found(),
+        }),
+        5,
+        10,
+        Structure {
+            shape: Shape::Redirect,
+            steps: vec![
+                def("hop", "01HX0000000000000000000011"),
+                StepDef {
+                    followed: true,
+                    ..def("land", "")
+                },
+            ],
+            node_id: None,
+            fanout: None,
+        },
+    );
+    c.latency = LatencyMode::LowerOnly;
+    c
+}
+
+fn abc_steps() -> Vec<StepDef> {
+    vec![
+        def("a", "01HX0000000000000000000011"),
+        def("b", "01HX0000000000000000000012"),
+        def("c", "01HX0000000000000000000013"),
+    ]
+}
+
+/// VU를 `cap`씩 나눠 부하기 `vus.div_ceil(cap)`대로 도는 VU 고정 시험.
+pub fn fanout_vu_case(vus: u32, cap: u32, secs: u64) -> CaseSpec {
+    let mut c = structure_case(
+        "fanout_vu",
+        "부하기 3대(VU 고정)",
+        format!("스텝 a 5ms → b 20ms → c 40ms · VU {vus} · 부하기당 VU {cap} · {secs}초"),
+        Arc::new(|r| match r.step {
+            "a" => plain(ms(5), 200),
+            "b" => plain(ms(20), 200),
+            "c" => plain(ms(40), 200),
+            _ => not_found(),
+        }),
+        vus,
+        secs,
+        Structure {
+            shape: Shape::Steps,
+            steps: abc_steps(),
+            node_id: None,
+            fanout: Some(Fanout {
+                workers: vus.div_ceil(cap),
+                total: vus,
+                by_rate: false,
+            }),
+        },
+    );
+    c.prep = Prep::CapacityVus(cap);
+    c
+}
+
+pub fn fanout_rate_case() -> CaseSpec {
+    let mut profile = open_loop(200, 20);
+    profile["worker_count"] = json!(2);
+    let mut c = base(
+        "fanout_rate",
+        "부하기 2대(도착률)",
+        "10ms 고정 · 초당 200회 · 슬롯 20 · 부하기 2대 · 20초".to_string(),
+        Arc::new(|r| match r.step {
+            "a" => plain(ms(10), 200),
+            _ => not_found(),
+        }),
+        profile,
+        20,
+    );
+    c.check_dropped = true;
+    c.check_rate = true;
+    c.prep = Prep::OpenWorkers(2);
+    c.structure = Some(Structure {
+        shape: Shape::Steps,
+        steps: vec![def("a", "01HX0000000000000000000011")],
+        node_id: None,
+        fanout: Some(Fanout {
+            workers: 2,
+            total: 20,
+            by_rate: true,
+        }),
+    });
+    c
 }
 
 /// 조각 A의 구조 시험 여섯(전체 판 조건). 순서 = steps, loop, loop_while, branch, parallel, setup.
@@ -343,6 +477,7 @@ pub fn structure_cases() -> Vec<CaseSpec> {
                 def("t", "01HX0000000000000000000012"),
             ],
             node_id: Some(NODE_ID),
+            fanout: None,
         },
     );
     let lw = structure_case(
@@ -373,6 +508,7 @@ pub fn structure_cases() -> Vec<CaseSpec> {
                 def("t", "01HX0000000000000000000012"),
             ],
             node_id: Some(NODE_ID),
+            fanout: None,
         },
     );
     let br = structure_case(
@@ -399,6 +535,7 @@ pub fn structure_cases() -> Vec<CaseSpec> {
                 def("tc", "01HX0000000000000000000014"),
             ],
             node_id: Some(NODE_ID),
+            fanout: None,
         },
     );
     let pa = structure_case(
@@ -424,6 +561,7 @@ pub fn structure_cases() -> Vec<CaseSpec> {
                 def("z", "01HX0000000000000000000014"),
             ],
             node_id: Some(NODE_ID),
+            fanout: None,
         },
     );
     let su = structure_case(
@@ -452,6 +590,7 @@ pub fn structure_cases() -> Vec<CaseSpec> {
                 def("m", "01HX0000000000000000000012"),
             ],
             node_id: None,
+            fanout: None,
         },
     );
     vec![steps_case(10, 20), lp, lw, br, pa, su]
@@ -498,9 +637,9 @@ fn structure_yaml(spec: &CaseSpec, addr: SocketAddr, stamp: &str, s: &Structure)
         http_yaml(spec, addr, st, indent, ex)
     };
     match s.shape {
-        Shape::Steps => {
+        Shape::Steps | Shape::Redirect => {
             y.push_str("steps:\n");
-            for d in &s.steps {
+            for d in s.steps.iter().filter(|d| !d.followed) {
                 y.push_str(&http_yaml(spec, addr, d, 2, None));
             }
         }

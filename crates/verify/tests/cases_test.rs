@@ -1,8 +1,8 @@
 use std::net::SocketAddr;
 
 use handicap_verify::cases::{
-    MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, Shape, Suite, scenario_yaml, steps_case,
-    structure_cases, suite,
+    Fanout, LatencyMode, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, Prep, Shape, Suite, fanout_vu_case,
+    piece_b_cases, redirect_case, scenario_yaml, steps_case, structure_cases, suite,
 };
 use handicap_verify::server::{MAX_JSON_BODY, Req};
 
@@ -50,10 +50,10 @@ fn structure_cases_ids_and_shapes() {
 
 #[test]
 fn every_step_url_carries_v_and_i() {
-    for c in structure_cases() {
+    for c in structure_cases().into_iter().chain(piece_b_cases()) {
         let y = scenario_yaml(&c, addr(), "S");
         let s = c.structure.as_ref().unwrap();
-        for st in &s.steps {
+        for st in s.steps.iter().filter(|st| !st.followed) {
             let base = format!(
                 "url: \"http://127.0.0.1:9/t/{}/{}?v=${{vu_id}}&i=${{iter_id}}",
                 c.id, st.name
@@ -198,4 +198,133 @@ fn suites_include_structure_cases() {
     );
     let short: Vec<&str> = suite(Suite::Short).iter().map(|c| c.id).collect();
     assert_eq!(short, ["fixed", "errors", "timeout", "steps"]);
+}
+
+fn piece_b(id: &str) -> handicap_verify::cases::CaseSpec {
+    piece_b_cases().into_iter().find(|c| c.id == id).unwrap()
+}
+
+#[test]
+fn piece_b_ids_and_shapes() {
+    let cases = piece_b_cases();
+    let ids: Vec<&str> = cases.iter().map(|c| c.id).collect();
+    assert_eq!(ids, ["redirect", "fanout_rate", "fanout_vu"]);
+
+    let r = piece_b("redirect");
+    let s = r.structure.as_ref().unwrap();
+    assert_eq!(s.shape, Shape::Redirect);
+    let names: Vec<&str> = s.steps.iter().map(|d| d.name).collect();
+    assert_eq!(names, ["hop", "land"]);
+    let followed: Vec<bool> = s.steps.iter().map(|d| d.followed).collect();
+    assert_eq!(followed, [false, true]);
+    assert_eq!(r.latency, LatencyMode::LowerOnly);
+    assert_eq!(r.prep, Prep::None);
+    assert_eq!(s.fanout, None);
+
+    let v = piece_b("fanout_vu");
+    assert_eq!(
+        v.structure.as_ref().unwrap().fanout,
+        Some(Fanout {
+            workers: 3,
+            total: 10,
+            by_rate: false
+        })
+    );
+    assert_eq!(v.prep, Prep::CapacityVus(4));
+    assert_eq!(v.profile["vus"], 10);
+
+    let f = piece_b("fanout_rate");
+    assert_eq!(
+        f.structure.as_ref().unwrap().fanout,
+        Some(Fanout {
+            workers: 2,
+            total: 20,
+            by_rate: true
+        })
+    );
+    assert_eq!(f.prep, Prep::OpenWorkers(2));
+    assert_eq!(f.profile["worker_count"], 2);
+    assert_eq!(f.profile["target_rps"], 200);
+    assert_eq!(f.profile["max_in_flight"], 20);
+    assert!(f.check_dropped && f.check_rate);
+
+    for c in suite(Suite::Full).iter().chain(structure_cases().iter()) {
+        assert_eq!(c.prep, Prep::None, "{}", c.id);
+        if let Some(s) = &c.structure {
+            assert_eq!(s.fanout, None, "{}", c.id);
+            assert!(s.steps.iter().all(|d| !d.followed), "{}", c.id);
+        }
+    }
+}
+
+#[test]
+fn piece_b_conditions() {
+    let r = piece_b("redirect");
+    assert_eq!(r.title, "리다이렉트");
+    assert_eq!(
+        r.condition,
+        "302로 다른 주소를 알려 주고(hop) 그 주소가 10ms 뒤 200(land) · VU 5 · 10초"
+    );
+    let v = piece_b("fanout_vu");
+    assert_eq!(v.title, "부하기 3대(VU 고정)");
+    assert_eq!(
+        v.condition,
+        "스텝 a 5ms → b 20ms → c 40ms · VU 10 · 부하기당 VU 4 · 20초"
+    );
+    let f = piece_b("fanout_rate");
+    assert_eq!(f.title, "부하기 2대(도착률)");
+    assert_eq!(
+        f.condition,
+        "10ms 고정 · 초당 200회 · 슬롯 20 · 부하기 2대 · 20초"
+    );
+    let small = fanout_vu_case(5, 2, 3);
+    assert_eq!(
+        small.condition,
+        "스텝 a 5ms → b 20ms → c 40ms · VU 5 · 부하기당 VU 2 · 3초"
+    );
+    assert_eq!(small.structure.as_ref().unwrap().fanout.unwrap().workers, 3);
+}
+
+#[test]
+fn redirect_yaml_has_only_hop() {
+    let y = scenario_yaml(&redirect_case(), addr(), "S");
+    assert!(y.contains("/t/redirect/hop?v=${vu_id}&i=${iter_id}"), "{y}");
+    assert!(!y.contains("land"), "{y}");
+}
+
+#[test]
+fn piece_b_behaviors() {
+    let r = piece_b("redirect");
+    let hop = (r.behavior)(&req("hop", 0, 3, 7, None));
+    assert_eq!(hop.status, 302);
+    assert_eq!(hop.head_delay.as_millis(), 0);
+    assert_eq!(hop.location.as_deref(), Some("/t/redirect/land?v=3&i=7"));
+    let no_v = Req {
+        step: "hop",
+        seq: 0,
+        step_seq: 0,
+        v: None,
+        i: Some(7),
+        l: None,
+    };
+    let b = (r.behavior)(&no_v);
+    assert_eq!((b.status, b.location), (404, None));
+    let land = (r.behavior)(&req("land", 0, 3, 7, None));
+    assert_eq!(
+        (land.status, land.head_delay.as_millis(), land.location),
+        (200, 10, None)
+    );
+
+    let v = piece_b("fanout_vu");
+    for (step, ms) in [("a", 5), ("b", 20), ("c", 40)] {
+        let b = (v.behavior)(&req(step, 0, 0, 0, None));
+        assert_eq!((b.status, b.head_delay.as_millis()), (200, ms), "{step}");
+    }
+    let f = piece_b("fanout_rate");
+    let b = (f.behavior)(&req("a", 0, 0, 0, None));
+    assert_eq!((b.status, b.head_delay.as_millis()), (200, 10));
+
+    for c in piece_b_cases() {
+        assert_eq!((c.behavior)(&req("nope", 0, 0, 0, None)).status, 404);
+    }
 }

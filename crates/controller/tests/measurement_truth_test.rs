@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 #[test]
 fn structure_yaml_parses_in_engine() {
-    use handicap_verify::cases::{scenario_yaml, structure_cases};
+    use handicap_verify::cases::{piece_b_cases, scenario_yaml, structure_cases};
     let addr: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
-    for c in structure_cases() {
+    for c in structure_cases().into_iter().chain(piece_b_cases()) {
         let y = scenario_yaml(&c, addr, "S");
         let sc = handicap_engine::Scenario::from_yaml(&y)
             .unwrap_or_else(|e| panic!("{}: {e}\n{y}", c.id));
