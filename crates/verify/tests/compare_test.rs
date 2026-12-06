@@ -787,13 +787,16 @@ fn suite_shapes() {
             "loop_while",
             "branch",
             "parallel",
-            "setup"
+            "setup",
+            "redirect",
+            "fanout_rate",
+            "fanout_vu"
         ]
     );
     let short: Vec<CaseSpec> = suite(Suite::Short);
     assert_eq!(
         short.iter().map(|s| s.id).collect::<Vec<_>>(),
-        ["fixed", "errors", "timeout", "steps"]
+        ["fixed", "errors", "timeout", "steps", "fanout_vu"]
     );
     for s in &short {
         assert_eq!(s.duration_secs, 3);
@@ -892,6 +895,18 @@ fn condition_texts() {
             "setup",
             "준비 s 20ms(VU 10 중 2는 500) 뒤 본 스텝 m 10ms · VU 10 · 20초",
         ),
+        (
+            "redirect",
+            "302로 다른 주소를 알려 주고(hop) 그 주소가 10ms 뒤 200(land) · VU 5 · 10초",
+        ),
+        (
+            "fanout_rate",
+            "10ms 고정 · 초당 200회 · 슬롯 20 · 부하기 2대 · 20초",
+        ),
+        (
+            "fanout_vu",
+            "스텝 a 5ms → b 20ms → c 40ms · VU 10 · 부하기당 VU 4 · 20초",
+        ),
     ];
     assert_eq!(full.len(), want.len());
     for ((id, got), (wid, text)) in full.iter().zip(want) {
@@ -910,6 +925,10 @@ fn condition_texts() {
     assert_eq!(
         short[2].1,
         "10건 중 1건은 3초 붙잡아 응답 없음(스텝 타임아웃 1초), 나머지 5ms · VU 5 · 3초"
+    );
+    assert_eq!(
+        short[4].1,
+        "스텝 a 5ms → b 20ms → c 40ms · VU 5 · 부하기당 VU 2 · 3초"
     );
 }
 

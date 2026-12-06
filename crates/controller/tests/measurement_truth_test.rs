@@ -77,11 +77,25 @@ async fn short_suite_matches_truth() {
     let worker = worker_bin_path().await;
     let target = Target::spawn(&controller, &worker).await.unwrap();
     let result = run_suite(&target, Suite::Short, true).await;
+    let settings: serde_json::Value = reqwest::get(format!("{}/api/settings", target.base))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     drop(target);
     let r = result.unwrap();
 
+    let capacity = settings["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["key"] == "worker_capacity_vus")
+        .expect("worker_capacity_vus 줄");
+    assert_eq!(capacity["source"], "default", "설정이 되돌려지지 않음");
+
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
-    assert_eq!(ids, ["fixed", "errors", "timeout", "steps"]);
+    assert_eq!(ids, ["fixed", "errors", "timeout", "steps", "fanout_vu"]);
     assert_eq!(r.suite, Suite::Short);
 
     for c in &r.cases {
@@ -102,7 +116,19 @@ async fn short_suite_matches_truth() {
         } else {
             &[""]
         };
-        for p in prefixes.iter().filter(|_| c.id != "steps") {
+        if c.id == "fanout_vu" {
+            let items = compared(c);
+            let n = item_in(items, "구조", "부하기 수");
+            assert!(n.truth == 3.0 && n.measured == 3.0, "부하기 수");
+            assert!(item_in(items, "구조", "부하기별 요청 수 ①").truth > 0.0);
+            item_in(items, "구조", "부하기별 요청 수 ②");
+            item_in(items, "구조", "부하기별 요청 수 ③");
+            assert_eq!(item_in(items, "구조", "VU 번호 수").measured, 5.0);
+        }
+        for p in prefixes
+            .iter()
+            .filter(|_| !matches!(c.id, "steps" | "fanout_vu"))
+        {
             for label in [
                 "본문까지 표본 수",
                 "헤더까지 표본 수",
@@ -270,4 +296,40 @@ async fn short_suite_matches_truth() {
         item_in(&v, "구조", "VU 번호 겹침").verdict,
         Verdict::Mismatch
     );
+
+    // 되돌려 확인(부하기 여러 대): fanout_vu의 기록·리포트를 어긋나게 해 같은 비교 길을 다시 탄다.
+    let spec = suite(Suite::Short)
+        .into_iter()
+        .find(|s| s.id == "fanout_vu")
+        .unwrap();
+    let fan = r.cases.iter().find(|c| c.id == "fanout_vu").unwrap();
+    let log = fan.log.as_ref().expect("keep_records");
+
+    // 구간이 다른 두 VU를 섞는다: 셋째 구간(VU 4)의 요청 번호를 0으로.
+    let mut mixed = CaseLog {
+        records: log.records.clone(),
+        overflowed: log.overflowed,
+    };
+    for rec in &mut mixed.records {
+        if rec.tags.v == Some(4) {
+            rec.tags.v = Some(0);
+        }
+    }
+    let CaseOutcome::Compared(v) = compare_any(&spec, &mixed, &fan.reports, &tol_short()) else {
+        panic!("실행 실패")
+    };
+    assert_eq!(item_in(&v, "구조", "VU 번호 수").verdict, Verdict::Mismatch);
+    assert_eq!(
+        item_in(&v, "구조", "부하기별 요청 수 ①").verdict,
+        Verdict::Mismatch
+    );
+
+    // 리포트 worker_breakdown의 한 줄을 뺀다.
+    let mut reports = fan.reports.clone();
+    let rep = reports.values_mut().next().expect("fanout_vu 리포트");
+    rep["worker_breakdown"].as_array_mut().unwrap().pop();
+    let CaseOutcome::Compared(v) = compare_any(&spec, log, &reports, &tol_short()) else {
+        panic!("실행 실패")
+    };
+    assert_eq!(item_in(&v, "구조", "부하기 수").verdict, Verdict::Mismatch);
 }

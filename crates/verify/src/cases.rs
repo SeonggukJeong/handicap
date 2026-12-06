@@ -199,7 +199,13 @@ fn timeout(vus: u32, secs: u64) -> CaseSpec {
 
 pub fn suite(kind: Suite) -> Vec<CaseSpec> {
     if kind == Suite::Short {
-        return vec![fixed(5, 3), errors(5, 3), timeout(5, 3), steps_case(5, 3)];
+        return vec![
+            fixed(5, 3),
+            errors(5, 3),
+            timeout(5, 3),
+            steps_case(5, 3),
+            fanout_vu_case(5, 2, 3),
+        ];
     }
     let mixed = base(
         "mixed",
@@ -277,6 +283,7 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
         conn_close,
     ];
     cases.extend(structure_cases());
+    cases.extend(piece_b_cases());
     cases
 }
 

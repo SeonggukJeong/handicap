@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
-use handicap_verify::cases::{Suite, suite};
+use handicap_verify::cases::{Prep, Suite, suite};
 use handicap_verify::driver::{
     AttachOptions, SlotState, SuiteResult, Target, check_controller_url, run_suite,
 };
@@ -72,8 +72,11 @@ async fn main() -> ExitCode {
                     "--allow-pool: 풀 모드 Handicap에도 붙는다. run이 다른 PC의 부하기에 맡겨질 수 있고, 그 run의 결과는 이 검사의 범위 밖이다."
                 );
             }
-            let n = suite(kind).len();
-            eprintln!("붙을 대상: {base} — 시나리오 {n}개와 run {n}개를 만든다(지우지 않는다).");
+            let n = suite(kind)
+                .iter()
+                .filter(|c| !matches!(c.prep, Prep::CapacityVus(_)))
+                .count();
+            eprintln!("붙을 대상: {base} — 시나리오와 run을 최대 {n}개씩 만든다(지우지 않는다).");
             let opts = AttachOptions {
                 allow_remote: args.allow_remote_controller,
                 allow_pool: args.allow_pool,

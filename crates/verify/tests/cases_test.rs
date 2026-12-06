@@ -193,11 +193,18 @@ fn suites_include_structure_cases() {
             "loop_while",
             "branch",
             "parallel",
-            "setup"
+            "setup",
+            "redirect",
+            "fanout_rate",
+            "fanout_vu"
         ]
     );
     let short: Vec<&str> = suite(Suite::Short).iter().map(|c| c.id).collect();
-    assert_eq!(short, ["fixed", "errors", "timeout", "steps"]);
+    assert_eq!(short, ["fixed", "errors", "timeout", "steps", "fanout_vu"]);
+    let v = suite(Suite::Short).pop().unwrap();
+    assert_eq!(v.prep, Prep::CapacityVus(2));
+    assert_eq!(v.structure.as_ref().unwrap().fanout.unwrap().workers, 3);
+    assert_eq!(v.duration_secs, 3);
 }
 
 fn piece_b(id: &str) -> handicap_verify::cases::CaseSpec {
@@ -248,7 +255,12 @@ fn piece_b_ids_and_shapes() {
     assert_eq!(f.profile["max_in_flight"], 20);
     assert!(f.check_dropped && f.check_rate);
 
-    for c in suite(Suite::Full).iter().chain(structure_cases().iter()) {
+    let full = suite(Suite::Full);
+    for c in full
+        .iter()
+        .filter(|c| !matches!(c.id, "redirect" | "fanout_rate" | "fanout_vu"))
+        .chain(structure_cases().iter())
+    {
         assert_eq!(c.prep, Prep::None, "{}", c.id);
         if let Some(s) = &c.structure {
             assert_eq!(s.fanout, None, "{}", c.id);

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
-use crate::cases::{CaseSpec, Shape, Suite, scenario_yaml, suite};
+use crate::cases::{CaseSpec, Prep, Shape, Suite, scenario_yaml, suite};
 use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_any};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
@@ -80,6 +80,8 @@ pub struct Target {
     pub base: String,
     pub version: String,
     pub attached: bool,
+    /// 붙기 방식에서 읽은 풀 모드 여부. 띄우기 방식은 거짓.
+    pub pool: bool,
     child: Option<std::process::Child>,
     dir: Option<PathBuf>,
     in_flight: RunSlot,
@@ -398,6 +400,7 @@ impl Target {
             base: String::new(),
             version: String::new(),
             attached: false,
+            pool: false,
             child: None,
             dir: Some(dir.clone()),
             in_flight: RunSlot::default(),
@@ -517,6 +520,7 @@ impl Target {
             base,
             version,
             attached: true,
+            pool,
             child: None,
             dir: None,
             in_flight: RunSlot::default(),
@@ -587,6 +591,106 @@ pub async fn stop_run(base: &str, id: &str, bound: Duration) -> bool {
 
 pub const HALTED_REASON: &str = "앞 시험의 run을 멈추지 못해 돌리지 않음";
 pub const NOT_REACHED_REASON: &str = "앞 시험에서 부하기가 정답 서버에 닿지 않아 돌리지 않음";
+
+pub const SKIP_ATTACHED: &str = "대상 Handicap의 설정(부하기당 VU 수)을 바꿔야 하므로 검증 도구가 직접 띄운 Handicap에서만 돌린다";
+pub const SKIP_POOL: &str =
+    "풀 모드 대상은 붙어 있는 부하기를 모두 쓰므로 부하기 수를 시험이 정할 수 없다";
+pub const SETTINGS_READ_FAILED: &str = "대상의 설정을 읽지 못함";
+pub const SETTING_PUT_FAILED: &str = "대상의 설정을 바꾸지 못함";
+pub const SETTING_RESTORE_FAILED: &str = "바꾼 설정을 되돌리지 못함";
+pub const SETTING_DIRTY_REASON: &str = "앞 시험이 바꾼 설정을 되돌리지 못해 돌리지 않음";
+
+const OPEN_WORKERS_KEY: &str = "max_open_loop_worker_count";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Precheck {
+    Run,
+    Skip(String),
+    Fail(String),
+}
+
+/// 시험을 돌려도 되는지. 대상에 요청을 보내는 것은 `Prep::OpenWorkers`에서 `GET /api/settings` 한 번뿐이다.
+pub async fn precheck(target: &Target, prep: Prep) -> Precheck {
+    if prep == Prep::None {
+        return Precheck::Run;
+    }
+    if target.pool {
+        return Precheck::Skip(SKIP_POOL.to_string());
+    }
+    match prep {
+        Prep::None => Precheck::Run,
+        Prep::CapacityVus(_) if target.attached => Precheck::Skip(SKIP_ATTACHED.to_string()),
+        Prep::CapacityVus(_) => Precheck::Run,
+        Prep::OpenWorkers(n) => {
+            let Some(limit) = read_open_workers_limit(&target.base).await else {
+                return Precheck::Fail(SETTINGS_READ_FAILED.to_string());
+            };
+            if limit < i64::from(n) {
+                Precheck::Skip(format!(
+                    "대상 설정(열린 루프 워커 수 상한 {limit})이 부하기 {n}대를 허용하지 않는다"
+                ))
+            } else {
+                Precheck::Run
+            }
+        }
+    }
+}
+
+async fn read_open_workers_limit(base: &str) -> Option<i64> {
+    let v = get_json(&client(), &format!("{base}/api/settings"))
+        .await
+        .ok()?;
+    v.get("settings")?
+        .as_array()?
+        .iter()
+        .find(|s| s.get("key").and_then(Value::as_str) == Some(OPEN_WORKERS_KEY))?
+        .get("value")?
+        .as_i64()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SettingRun<T> {
+    PutFailed { restored: bool },
+    Ran { value: T, restored: bool },
+}
+
+async fn request_ok(req: reqwest::RequestBuilder) -> bool {
+    match req.send().await {
+        Ok(resp) => resp.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+/// `PUT /api/settings/{key}` → body → `DELETE /api/settings/{key}`. PUT이 실패하면 body를 돌리지 않는다.
+/// DELETE는 PUT의 성패와 body의 결과에 상관없이 한 번 보낸다. 띄우기 방식에서만 부른다.
+pub async fn with_setting<T>(
+    base: &str,
+    key: &str,
+    value: i64,
+    body: impl Future<Output = T>,
+) -> SettingRun<T> {
+    let c = client();
+    let url = format!("{base}/api/settings/{key}");
+    let put_ok = request_ok(c.put(&url).json(&json!({ "value": value }))).await;
+    let ran = if put_ok { Some(body.await) } else { None };
+    let restored = request_ok(c.delete(&url)).await;
+    match ran {
+        Some(value) => SettingRun::Ran { value, restored },
+        None => SettingRun::PutFailed { restored },
+    }
+}
+
+/// 설정을 넣고 되돌린 결과에서 그 시험의 「실행 실패」 사유. 없으면 None.
+pub fn setting_failure<T>(r: &SettingRun<T>) -> Option<&'static str> {
+    match r {
+        SettingRun::Ran { restored: true, .. } => None,
+        SettingRun::PutFailed { restored: true } => Some(SETTING_PUT_FAILED),
+        SettingRun::Ran {
+            restored: false, ..
+        }
+        | SettingRun::PutFailed { restored: false } => Some(SETTING_RESTORE_FAILED),
+    }
+}
 
 pub struct Bounds {
     /// None이면 시험 길이에 `RUN_EXTRA_SECS`를 더한 값.
@@ -683,6 +787,14 @@ struct Failure {
     reason: String,
     /// run이 끝나지 않았고 멈춘 것도 확인하지 못함.
     still_running: bool,
+}
+
+fn plain_failure(reason: String) -> Failure {
+    Failure {
+        run_id: None,
+        reason,
+        still_running: false,
+    }
 }
 
 /// 실패하면 `Failure`(만든 run의 id, 사유, run이 아직 돌 수 있는지).
@@ -831,8 +943,10 @@ pub async fn run_suite_with(
     let mut cases = Vec::new();
     let mut halted = false;
     let mut not_reached = false;
+    let mut settings_dirty = false;
     for spec in suite(kind) {
         let mut wake = None;
+        let mut skipped = None;
         let result = if halted || not_reached {
             Err(Failure {
                 run_id: None,
@@ -844,14 +958,63 @@ pub async fn run_suite_with(
                 .to_string(),
                 still_running: false,
             })
+        } else if settings_dirty {
+            Err(plain_failure(SETTING_DIRTY_REASON.to_string()))
         } else {
-            let probe = WakeProbe::start();
-            let r = execute(&c, target, &server, &spec, &stamp, bounds).await;
-            wake = probe.finish();
-            target.in_flight.set(SlotState::Idle);
-            r
+            match precheck(target, spec.prep).await {
+                Precheck::Skip(m) => {
+                    skipped = Some(m);
+                    Err(plain_failure(String::new()))
+                }
+                Precheck::Fail(m) => Err(plain_failure(m)),
+                Precheck::Run => {
+                    let probe = WakeProbe::start();
+                    let r = match spec.prep {
+                        Prep::CapacityVus(cap) if !target.attached => {
+                            let s = with_setting(
+                                &target.base,
+                                "worker_capacity_vus",
+                                i64::from(cap),
+                                execute(&c, target, &server, &spec, &stamp, bounds),
+                            )
+                            .await;
+                            let failure = setting_failure(&s);
+                            let (restored, inner) = match s {
+                                SettingRun::Ran { value, restored } => (restored, Some(value)),
+                                SettingRun::PutFailed { restored } => (restored, None),
+                            };
+                            settings_dirty |= !restored;
+                            match (failure, inner) {
+                                (None, Some(r)) => r,
+                                (Some(m), Some(Ok(e))) => Err(Failure {
+                                    run_id: Some(e.run_id),
+                                    ..plain_failure(m.to_string())
+                                }),
+                                (Some(m), Some(Err(f))) => Err(Failure {
+                                    reason: m.to_string(),
+                                    ..f
+                                }),
+                                (_, None) => Err(plain_failure(
+                                    failure.unwrap_or(SETTING_PUT_FAILED).to_string(),
+                                )),
+                            }
+                        }
+                        Prep::CapacityVus(_) => Err(plain_failure(SKIP_ATTACHED.to_string())),
+                        _ => execute(&c, target, &server, &spec, &stamp, bounds).await,
+                    };
+                    wake = probe.finish();
+                    target.in_flight.set(SlotState::Idle);
+                    r
+                }
+            }
         };
         let (run_id, log, reports, outcome) = match result {
+            Err(_) if skipped.is_some() => (
+                None,
+                CaseLog::default(),
+                BTreeMap::new(),
+                CaseOutcome::Skipped(skipped.take().unwrap_or_default()),
+            ),
             Ok(e) => {
                 let outcome = compare_any(&spec, &e.log, &e.reports, &tol);
                 not_reached |=
@@ -879,7 +1042,12 @@ pub async fn run_suite_with(
             count(Ending::OutOfProtocol),
         ];
         let new_conn_requests = log.records.iter().filter(|r| r.first_on_conn).count() as u64;
-        let (step_new_conn, tag_summary) = structure_summary(&spec, &log);
+        let was_skipped = matches!(outcome, CaseOutcome::Skipped(_));
+        let (step_new_conn, tag_summary) = if was_skipped {
+            (Vec::new(), None)
+        } else {
+            structure_summary(&spec, &log)
+        };
         cases.push(CaseResult {
             id: spec.id,
             title: spec.title,
@@ -888,7 +1056,7 @@ pub async fn run_suite_with(
             new_conn_requests,
             endings,
             outcome,
-            log: keep_records.then_some(log),
+            log: (keep_records && !was_skipped).then_some(log),
             reports: if keep_records {
                 reports
             } else {

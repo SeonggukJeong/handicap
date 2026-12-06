@@ -2,13 +2,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use handicap_verify::cases::Suite;
+use handicap_verify::cases::{Prep, Suite};
 use handicap_verify::compare::CaseOutcome;
 use handicap_verify::driver::{
-    AttachOptions, Bounds, HALTED_REASON, MAX_BODY, NOT_REACHED_REASON, SlotState, Target,
-    WaitOutcome, check_controller_url, controller_rust_log, create_private_dir, echo_text,
-    log_has_rest_listening, parse_version, rest_error_text, run_end_line, run_suite_with, stop_run,
-    wait_run,
+    AttachOptions, Bounds, HALTED_REASON, MAX_BODY, NOT_REACHED_REASON, Precheck,
+    SETTING_PUT_FAILED, SETTING_RESTORE_FAILED, SETTINGS_READ_FAILED, SKIP_ATTACHED, SKIP_POOL,
+    SettingRun, SlotState, Target, WaitOutcome, check_controller_url, controller_rust_log,
+    create_private_dir, echo_text, log_has_rest_listening, parse_version, precheck,
+    rest_error_text, run_end_line, run_suite_with, setting_failure, stop_run, wait_run,
+    with_setting,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -104,6 +106,11 @@ async fn rest_error_has_no_address() {
 
 /// 요청 한 개를 머리와 본문까지 읽어 요청줄을 돌려준다.
 async fn read_request(s: &mut tokio::net::TcpStream) -> Option<String> {
+    read_request_with_body(s).await.map(|(line, _)| line)
+}
+
+/// 요청 한 개를 머리와 본문까지 읽어 (요청줄, 본문)을 돌려준다.
+async fn read_request_with_body(s: &mut tokio::net::TcpStream) -> Option<(String, String)> {
     let mut data = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
@@ -129,7 +136,8 @@ async fn read_request(s: &mut tokio::net::TcpStream) -> Option<String> {
                 }
                 data.extend_from_slice(&buf[..n]);
             }
-            return head.lines().next().map(str::to_string);
+            let body = String::from_utf8_lossy(&data[pos + 4..]).to_string();
+            return head.lines().next().map(|l| (l.to_string(), body));
         }
     }
 }
@@ -149,6 +157,7 @@ struct RunStub {
     scenario_posts: Arc<AtomicUsize>,
     run_posts: Arc<AtomicUsize>,
     gets: Arc<AtomicUsize>,
+    settings_hits: Arc<AtomicUsize>,
 }
 
 const SCENARIO_ID: &str = "01HX0000000000000000000002";
@@ -201,23 +210,28 @@ async fn run_stub_with(c: StubCfg) -> RunStub {
     let gets = Arc::new(AtomicUsize::new(0));
     let scenario_posts = Arc::new(AtomicUsize::new(0));
     let run_posts = Arc::new(AtomicUsize::new(0));
-    let (a, g, sp, rp) = (
+    let settings_hits = Arc::new(AtomicUsize::new(0));
+    let (a, g, sp, rp, sh) = (
         abort_seen.clone(),
         gets.clone(),
         scenario_posts.clone(),
         run_posts.clone(),
+        settings_hits.clone(),
     );
     tokio::spawn(async move {
         loop {
             let Ok((mut s, _)) = listener.accept().await else {
                 return;
             };
-            let (a, g, sp, rp) = (a.clone(), g.clone(), sp.clone(), rp.clone());
+            let (a, g, sp, rp, sh) = (a.clone(), g.clone(), sp.clone(), rp.clone(), sh.clone());
             tokio::spawn(async move {
                 let Some(line) = read_request(&mut s).await else {
                     return;
                 };
-                if line.starts_with("POST /api/runs/") && line.contains("/abort") {
+                if line.contains(" /api/settings") {
+                    sh.fetch_add(1, Ordering::SeqCst);
+                    reply_status(&mut s, 500).await;
+                } else if line.starts_with("POST /api/runs/") && line.contains("/abort") {
                     a.store(true, Ordering::SeqCst);
                     reply(&mut s, "").await;
                 } else if line.starts_with("POST /api/scenarios") {
@@ -256,6 +270,7 @@ async fn run_stub_with(c: StubCfg) -> RunStub {
         scenario_posts,
         run_posts,
         gets,
+        settings_hits,
     }
 }
 
@@ -306,7 +321,7 @@ async fn unconfirmed_stop_skips_remaining_cases() {
         .await
         .unwrap();
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
-    assert_eq!(ids, ["fixed", "errors", "timeout", "steps"]);
+    assert_eq!(ids, ["fixed", "errors", "timeout", "steps", "fanout_vu"]);
     assert_eq!(r.suite, Suite::Short);
     assert!(
         matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
@@ -334,13 +349,17 @@ async fn confirmed_stop_continues_with_next_case() {
     let r = run_suite_with(&target, Suite::Short, false, &bounds)
         .await
         .unwrap();
-    for c in &r.cases {
+    for c in r.cases.iter().filter(|c| c.id != "fanout_vu") {
         assert!(
             matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m != HALTED_REASON),
             "{}: 돌리지 않음 사유가 됨",
             c.id
         );
     }
+    assert!(
+        matches!(&r.cases[4].outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
+        "fanout_vu가 돌리지 않음이 아님"
+    );
     assert!(
         matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
         "첫 시험 결과가 다름"
@@ -632,13 +651,17 @@ async fn bad_scenario_id_requests_nothing_with_it() {
     let r = run_suite_with(&target, Suite::Short, false, &Bounds::default())
         .await
         .unwrap();
-    for c in &r.cases {
+    for c in r.cases.iter().filter(|c| c.id != "fanout_vu") {
         assert!(
             matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == "대상이 돌려준 id가 올바르지 않음"),
             "{}",
             c.id
         );
     }
+    assert!(
+        matches!(&r.cases[4].outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
+        "fanout_vu가 돌리지 않음이 아님"
+    );
     assert_eq!(stub.run_posts.load(Ordering::SeqCst), 0);
 }
 
@@ -929,4 +952,298 @@ fn run_end_line_echoes_message_through_echo_text() {
     assert_eq!(line, "[fixed] run이 failed로 끝남: ?[31m붉은?글자");
     let long = run_end_line("fixed", "failed", &"가".repeat(5_000));
     assert!(long.ends_with('…'), "{}", long.len());
+}
+// ---- 설정 넣고 되돌리기 · 사전 조건 ----
+
+struct SettingsStub {
+    base: String,
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+    put_bodies: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+/// `PUT`·`DELETE /api/settings/…`에 정해 둔 상태로 답하고 받은 요청줄과 PUT 본문을 순서대로 적는다.
+async fn settings_stub(put_status: u16, delete_status: u16) -> SettingsStub {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let put_bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (l, b) = (log.clone(), put_bodies.clone());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            let (l, b) = (l.clone(), b.clone());
+            tokio::spawn(async move {
+                let Some((line, body)) = read_request_with_body(&mut s).await else {
+                    return;
+                };
+                let method_path: String = line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+                l.lock().unwrap().push(method_path);
+                if line.starts_with("PUT ") {
+                    b.lock().unwrap().push(body);
+                    if put_status == 200 {
+                        reply(&mut s, "{}").await;
+                    } else {
+                        reply_status(&mut s, put_status).await;
+                    }
+                } else {
+                    reply_status(&mut s, delete_status).await;
+                }
+            });
+        }
+    });
+    SettingsStub {
+        base: format!("http://{addr}"),
+        log,
+        put_bodies,
+    }
+}
+
+const PUT_LINE: &str = "PUT /api/settings/worker_capacity_vus";
+const DELETE_LINE: &str = "DELETE /api/settings/worker_capacity_vus";
+
+#[tokio::test]
+async fn with_setting_puts_runs_then_deletes() {
+    let stub = settings_stub(200, 204).await;
+    let log = stub.log.clone();
+    let r = with_setting(&stub.base, "worker_capacity_vus", 2, async {
+        log.lock().unwrap().len()
+    })
+    .await;
+    assert_eq!(
+        r,
+        SettingRun::Ran {
+            value: 1,
+            restored: true
+        }
+    );
+    assert_eq!(*stub.log.lock().unwrap(), [PUT_LINE, DELETE_LINE]);
+    let bodies = stub.put_bodies.lock().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
+    assert_eq!(v, serde_json::json!({"value": 2}));
+}
+
+#[tokio::test]
+async fn with_setting_put_failure_skips_body_but_still_deletes() {
+    let stub = settings_stub(400, 204).await;
+    let ran = AtomicBool::new(false);
+    let r = with_setting(&stub.base, "worker_capacity_vus", 2, async {
+        ran.store(true, Ordering::SeqCst);
+    })
+    .await;
+    assert_eq!(r, SettingRun::PutFailed { restored: true });
+    assert!(!ran.load(Ordering::SeqCst));
+    let log = stub.log.lock().unwrap();
+    assert_eq!(log.iter().filter(|l| l.as_str() == DELETE_LINE).count(), 1);
+}
+
+#[tokio::test]
+async fn with_setting_restore_failure_is_reported() {
+    let stub = settings_stub(200, 500).await;
+    let r = with_setting(&stub.base, "worker_capacity_vus", 2, async { 7 }).await;
+    assert_eq!(
+        r,
+        SettingRun::Ran {
+            value: 7,
+            restored: false
+        }
+    );
+}
+
+#[tokio::test]
+async fn with_setting_put_and_delete_failure() {
+    let stub = settings_stub(500, 500).await;
+    let r = with_setting(&stub.base, "worker_capacity_vus", 2, async {}).await;
+    assert_eq!(r, SettingRun::PutFailed { restored: false });
+}
+
+#[tokio::test]
+async fn with_setting_unreachable_target() {
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let ran = AtomicBool::new(false);
+    let r = with_setting(
+        &format!("http://127.0.0.1:{port}"),
+        "worker_capacity_vus",
+        2,
+        async {
+            ran.store(true, Ordering::SeqCst);
+        },
+    )
+    .await;
+    assert_eq!(r, SettingRun::PutFailed { restored: false });
+    assert!(!ran.load(Ordering::SeqCst));
+}
+
+#[test]
+fn setting_failure_table() {
+    assert_eq!(
+        setting_failure(&SettingRun::Ran {
+            value: (),
+            restored: true
+        }),
+        None
+    );
+    assert_eq!(
+        setting_failure(&SettingRun::Ran {
+            value: (),
+            restored: false
+        }),
+        Some(SETTING_RESTORE_FAILED)
+    );
+    assert_eq!(
+        setting_failure(&SettingRun::<()>::PutFailed { restored: true }),
+        Some(SETTING_PUT_FAILED)
+    );
+    assert_eq!(
+        setting_failure(&SettingRun::<()>::PutFailed { restored: false }),
+        Some(SETTING_RESTORE_FAILED)
+    );
+}
+
+const SETTINGS_BODY_64: &str = r#"{"version":"0.19.0","pool_mode":false,"settings":[{"key":"worker_capacity_vus","value":2000},{"key":"max_open_loop_worker_count","value":64}]}"#;
+
+#[tokio::test]
+async fn precheck_none_is_run() {
+    let base = json_server(SETTINGS_BODY_64).await;
+    let target = Target::attach(&base).await.unwrap();
+    assert_eq!(precheck(&target, Prep::None).await, Precheck::Run);
+}
+
+#[tokio::test]
+async fn precheck_attached_capacity_case_is_skipped() {
+    let stub = run_stub(0, "completed", true).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    assert_eq!(
+        precheck(&target, Prep::CapacityVus(4)).await,
+        Precheck::Skip(SKIP_ATTACHED.into())
+    );
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn precheck_pool_target_skips_both() {
+    let stub = run_stub_with(StubCfg {
+        pool: PoolReply::Mode(true),
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = Target::attach_with(
+        &stub.base,
+        AttachOptions {
+            allow_remote: false,
+            allow_pool: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(target.pool);
+    for prep in [Prep::CapacityVus(4), Prep::OpenWorkers(2)] {
+        assert_eq!(
+            precheck(&target, prep).await,
+            Precheck::Skip(SKIP_POOL.into())
+        );
+    }
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(stub.scenario_posts.load(Ordering::SeqCst), 0);
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 0);
+}
+
+fn settings_with_limit(value: u32) -> &'static str {
+    Box::leak(
+        format!(
+            r#"{{"version":"0.19.0","pool_mode":false,"settings":[{{"key":"worker_capacity_vus","value":2000}},{{"key":"max_open_loop_worker_count","value":{value}}}]}}"#
+        )
+        .into_boxed_str(),
+    )
+}
+
+#[tokio::test]
+async fn precheck_open_workers_reads_setting() {
+    let base = json_server(SETTINGS_BODY_64).await;
+    let target = Target::attach(&base).await.unwrap();
+    assert_eq!(precheck(&target, Prep::OpenWorkers(2)).await, Precheck::Run);
+
+    let base = json_server(settings_with_limit(1)).await;
+    let target = Target::attach(&base).await.unwrap();
+    assert_eq!(
+        precheck(&target, Prep::OpenWorkers(2)).await,
+        Precheck::Skip("대상 설정(열린 루프 워커 수 상한 1)이 부하기 2대를 허용하지 않는다".into())
+    );
+
+    let base = json_server(settings_with_limit(2)).await;
+    let target = Target::attach(&base).await.unwrap();
+    assert_eq!(precheck(&target, Prep::OpenWorkers(2)).await, Precheck::Run);
+}
+
+#[tokio::test]
+async fn precheck_open_workers_read_failures() {
+    for body in [
+        r#"{"version":"0.19.0","pool_mode":false,"settings":[{"key":"worker_capacity_vus","value":2000}]}"#,
+        r#"{"version":"0.19.0","pool_mode":false,"settings":[{"key":"max_open_loop_worker_count","value":"many"}]}"#,
+        r#"{"version":"0.19.0","pool_mode":false}"#,
+    ] {
+        let base = json_server(body).await;
+        let target = Target::attach(&base).await.unwrap();
+        assert_eq!(
+            precheck(&target, Prep::OpenWorkers(2)).await,
+            Precheck::Fail(SETTINGS_READ_FAILED.into()),
+            "{body}"
+        );
+    }
+    let stub = run_stub(0, "completed", true).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    assert_eq!(
+        precheck(&target, Prep::OpenWorkers(2)).await,
+        Precheck::Fail(SETTINGS_READ_FAILED.into())
+    );
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn skip_and_fail_reasons_have_no_target_text() {
+    let base = json_server(settings_with_limit(1)).await;
+    let target = Target::attach(&base).await.unwrap();
+    let skip = precheck(&target, Prep::OpenWorkers(2)).await;
+    let stub = run_stub(0, "completed", true).await;
+    let t2 = Target::attach(&stub.base).await.unwrap();
+    let fail = precheck(&t2, Prep::OpenWorkers(2)).await;
+    let cap = precheck(&t2, Prep::CapacityVus(4)).await;
+    for p in [skip, fail, cap] {
+        let (Precheck::Skip(m) | Precheck::Fail(m)) = p else {
+            panic!("Run이 나옴");
+        };
+        assert!(!m.contains("127.0.0.1") && !m.contains("http"), "{m}");
+    }
+    for m in [SKIP_ATTACHED, SKIP_POOL, SETTINGS_READ_FAILED] {
+        assert!(!m.contains("127.0.0.1") && !m.contains("http"), "{m}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attached_short_suite_skips_fanout_vu() {
+    let stub = run_stub(0, "running", true).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let bounds = Bounds {
+        run_limit: Some(Duration::from_secs(1)),
+        stop: Duration::from_secs(5),
+    };
+    let r = run_suite_with(&target, Suite::Short, true, &bounds)
+        .await
+        .unwrap();
+    let c = r.cases.last().unwrap();
+    assert_eq!(c.id, "fanout_vu");
+    assert!(
+        matches!(&c.outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
+        "fanout_vu가 돌리지 않음이 아님"
+    );
+    assert!(c.run_id.is_none() && c.wake.is_none() && c.log.is_none() && c.tag_summary.is_none());
+    assert!(c.step_new_conn.is_empty() && c.reports.is_empty());
+    assert_eq!(c.new_conn_requests, 0);
+    assert_eq!(c.endings, [0; 4]);
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 4);
 }
