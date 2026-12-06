@@ -729,7 +729,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 | `loop` | 반복 3회 `{ l }` → `t` | `l` 10ms, `t` 5ms |
 | `loop_while` | 응답의 `done`이 `false`인 동안 반복(최대 5회) `{ w }` → `t` | `w` 10ms, 회차가 `i % 3`에 닿으면 `{"done":true}`(반복마다 1–3회), `t` 5ms |
 | `branch` | `d` → `kind`가 `a`면 `ta`, `b`면 `tb`, 아니면 `tc` | `d` 10ms, 그 스텝 순번 % 4가 0·1이면 `a`, 2면 `b`, 3이면 `c`. `ta`·`tb`·`tc` 10ms |
-| `parallel` | 두 갈래 동시 `{ x: p1 ; y: p2 → p3 }` → `z` | `p1` 20ms, `p2` 30ms, `p3` 5ms, `z` 5ms |
+| `parallel` | 두 갈래 동시 `{ x: p1 ; y: p2 → p3 }` → `z` | `p1` 20ms, `p2` 30ms, `p3` 5ms, `z` 20ms |
 | `setup` | 준비 `s`(`token` 추출) → 본 스텝 `m`(주소에 `&k={{token}}`) | `s` 20ms, VU 번호 % 5 == 0이면 500, 아니면 `{"token":"t<VU 번호>"}`. `m` 10ms |
 
 맞대는 항목은 보고서에서 소제목 셋으로 나뉜다.
@@ -755,7 +755,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 
 규칙은 기존과 같다: 전체 판 `step_a_us`는 5번 중 최대 차이의 3배를 100µs 단위로 올림(최소 300), 짧은 판 `step_a_us(P50)`은 10번 중 최대 차이의 10배를 1,000µs 단위로 올림(`steps`의 run 전체·스텝 a·b·c의 p50만). `group_a_ms`(parallel 묶음 시간 p50·p95의 위쪽, ms)는 5번 중 최대 차이의 3배를 1ms 단위로 올림(최소 2). 아래쪽 한계는 고정이다(차이 ≥ −(정답 값 × 0.001 + 1), 단위는 그 행의 단위). 구조 시험은 p90 행을 내지 않는다.
 
-정한 값 — 전체 판 `step_a_us`(µs, 코드 `crates/verify/src/tolerance.rs`의 `full_step_a_us`). 괄호 안은 5번 중 최대 차이(µs):
+정한 값 — 전체 판 `step_a_us`(µs, 코드 `crates/verify/src/tolerance.rs`의 `full_step_a_us`). 괄호 안은 5번 중 최대 차이(µs). `parallel` 다섯 줄과 묶음 시간 두 줄은 `z`를 20ms로 바꾼 뒤 다시 잰 값이다(아래 「`parallel`의 `z`를 20ms로 바꾼 까닭」):
 
 | 시험 | 줄 | 최소 | 평균 | p50 | p95 | p99 |
 |---|---|---|---|---|---|---|
@@ -774,11 +774,11 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 | branch | 스텝 ta | 900 (292) | 1200 (384) | 1300 (414) | 1500 (478) | 1900 (606) |
 | branch | 스텝 tb | 1200 (384) | 1200 (377) | 1300 (416) | 1400 (449) | 1700 (557) |
 | branch | 스텝 tc | 1100 (337) | 1200 (384) | 1300 (417) | 1400 (458) | 1800 (572) |
-| parallel | run 전체 | 900 (277) | 1400 (449) | 1700 (540) | 1600 (518) | 2000 (635) |
-| parallel | 스텝 p1 | 1300 (404) | 1600 (503) | 1700 (540) | 2100 (673) | 2600 (861) |
-| parallel | 스텝 p2 | 1200 (371) | 1500 (482) | 1600 (517) | 1900 (607) | 2200 (704) |
-| parallel | 스텝 p3 | 900 (278) | 1300 (414) | 1000 (322) | 1700 (551) | 2300 (757) |
-| parallel | 스텝 z | 1100 (334) | 1300 (402) | 1200 (386) | 1600 (526) | 2300 (743) |
+| parallel | run 전체 | 900 (291) | 1200 (374) | 1300 (408) | 1300 (425) | 1500 (492) |
+| parallel | 스텝 p1 | 1100 (337) | 1300 (411) | 1400 (444) | 1700 (557) | 2100 (689) |
+| parallel | 스텝 p2 | 1300 (416) | 1300 (401) | 1300 (425) | 1500 (495) | 1800 (588) |
+| parallel | 스텝 p3 | 900 (291) | 1000 (332) | 1000 (316) | 1300 (410) | 1600 (520) |
+| parallel | 스텝 z | 1100 (334) | 1100 (355) | 1200 (369) | 1400 (456) | 1600 (520) |
 | setup | run 전체 | 800 (246) | 1100 (366) | 1100 (362) | 1500 (473) | 1600 (520) |
 | setup | 스텝 m | 800 (246) | 1100 (366) | 1100 (362) | 1500 (473) | 1600 (520) |
 
@@ -786,8 +786,8 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 
 | 상수 | 칸 | 실측 최대 차이 | 정한 값 | 코드 |
 |---|---|---|---|---|
-| `group_a_ms` | parallel 묶음 시간 p50 | −0.215ms(5번 범위 −0.247 – −0.215) | 2ms | `full_group_a_ms` |
-| `group_a_ms` | parallel 묶음 시간 p95 | 0.435ms(5번 범위 0.325 – 0.435) | 2ms | `full_group_a_ms` |
+| `group_a_ms` | parallel 묶음 시간 p50 | 0.243ms(5번 범위 −0.420 – 0.243) | 2ms | `full_group_a_ms` |
+| `group_a_ms` | parallel 묶음 시간 p95 | 0.384ms(5번 범위 −0.472 – 0.384) | 2ms | `full_group_a_ms` |
 | `step_a_us(P50)` 짧은 판 | steps run 전체 | 1066µs | 11000µs | `short_step_p50_a_us` |
 | `step_a_us(P50)` 짧은 판 | steps 스텝 a | 1079µs | 11000µs | `short_step_p50_a_us` |
 | `step_a_us(P50)` 짧은 판 | steps 스텝 b | 1050µs | 11000µs | `short_step_p50_a_us` |
@@ -800,6 +800,23 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 붙기 방식도 한 번 돌렸다: 같은 릴리즈 빌드의 컨트롤러를 `--rest 127.0.0.1:8099 --grpc 127.0.0.1:8098`로 따로 띄우고 `./target/release/handicap-verify --controller http://127.0.0.1:8099`로 붙었다(커밋 `cc8c8b05`) — 「505 / 505 항목 일치, 실행 실패 0건」, 종료 코드 0.
 
 위의 505는 커밋 `cc8c8b05`까지의 항목 수다. 그 뒤 커밋 `90ea7bd3`이 `parallel`에 「같은 스텝이 두 번 온 반복」 행을 더하고 `setup`의 「본 요청을 보낸 VU 수」를 정답 서버 기록끼리 맞대게 바꿔 전체 판은 506항목이다. `90ea7bd3`에서 `just verify-measurement --out <스크래치 폴더>/verify-structure-fix`를 한 번 돌렸다 — 종료 코드 0, 「506 / 506 항목 일치, 실행 실패 0건」, 길이 340초. 새 행은 「0 기대값 0」, 「본 요청을 보낸 VU 수」는 「8 기준 8」이었다. 그 `report.html`을 같은 방법(인쇄 규칙, 폭 718px)으로 쟀다: 칸 3,712개 가운데 넘친 칸 0개, 보고서 판 오른쪽을 넘는 요소 0개(표 15개, 행이 가장 많은 표 63행). 허용 폭 상수는 이 커밋에서 바꾸지 않았다.
+
+#### `parallel`의 `z`를 20ms로 바꾼 까닭 (2026-12-06)
+
+커밋 `8919f112`에서 보관용으로 `just verify-measurement`를 한 번 더 돌리니 「505 / 506 항목 일치」, 종료 코드 1이었다. 어긋난 항목은 `parallel`의 「run 전체 · 본문까지 p50」 하나다: 정답 서버 9,019µs, Handicap 14,687µs, 차이 5,668µs(위쪽 한계 1,709µs). 건수·구조 항목은 모두 일치했다. 결과는 `docs/measurement/2026-12-06-macos-structure-mismatch-parallel/`에 두었다.
+
+- 그때 조건은 `p3`·`z`가 5ms, `p1` 20ms, `p2` 30ms였다. 5ms 스텝 둘이 요청의 절반이고, 5ms 무리와 20ms 무리 사이에는 표본이 없다 — 요청 기록을 붙여 다시 돌린 실행(506 / 506)의 `requests-parallel.csv`에서 5ms 무리의 가장 큰 값이 9,686µs, 그다음 값이 20,113µs였다.
+- p50의 순번은 ceil(요청 수 ÷ 2)다. 평소에는 실행 시간이 끝날 때 VU 10개가 마지막 반복의 `p1`·`p2`만 보내고 끊겨 `p1`·`p2`가 `p3`·`z`보다 10건씩 많고, 순번이 20ms 무리의 10번째 값에 떨어진다(`z`가 5ms이던 전체 판 11번 가운데 8번은 순번이 5ms 무리 수 + 10, 1번은 + 8, 2번은 + 0이었다). 어긋난 실행은 네 스텝이 모두 4,150건이어서 순번 8,300이 5ms 무리의 마지막 값, 곧 그 무리의 최댓값이었다. 최댓값은 표본 하나의 값이라 정답 서버가 잰 값과 부하기가 잰 값이 5.7ms 벌어졌다.
+- 네 스텝 건수가 같았던 앞선 실행 하나(`verify-structure-full-3`, 모두 4,140건)는 「일치」였다(정답 20,147µs). 그 실행은 요청 기록이 없어 까닭을 확인하지 못했다.
+- 어긋난 실행도 요청 기록이 없다. 위 설명은 그 실행의 `raw.json`(스텝별 건수와 p50 값)과 다른 실행의 요청 기록으로 맞춘 것이다.
+
+허용 폭을 넓히지 않고 시험 조건을 바꿨다(사용자 결정): `z`를 20ms로. 이제 5ms는 `p3`뿐(요청의 4분의 1)이고 20ms 무리(`p1`·`z`)가 절반이라, p50 순번이 20ms 무리 한가운데에 떨어진다. 나머지 구조 시험 다섯은 run 전체에서 판정하는 백분위(p50·p95·p99)가 무리 사이에 놓이지 않는다 — `steps`는 세 스텝이 3분의 1씩(p50은 `b` 무리 안), `loop`는 `l`이 4분의 3, `loop_while`은 `w`가 3분의 2, `branch`·`setup`은 본 스텝이 모두 10ms다.
+
+다시 잰 조건: 같은 PC, 커밋 `8919f112` 위에 이 변경(`z` 20ms, `parallel` 상수는 옛 값 그대로)을 얹은 릴리즈 빌드. `./target/release/handicap-verify --spawn "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" --dump-requests --out <스크래치 폴더>/verify-structure-z20-<n>`을 n = 1..5로 5번, 길이 341초·340초·340초·340초·340초. `python3 scripts/measurement-tolerances.py <raw.json 다섯>`은 종료 코드 0(아래 한계를 깬 항목·건수 불일치·띠 밖 값·실행 실패 없음). `parallel`의 요청 수는 실행마다 12,580–13,208건이었고, p50 순번은 5번 모두 20ms 무리 안이었다(예: 순번 6,520, 20ms 무리는 3,261–9,780번째). 네 스텝 건수가 같은 실행이 5번 중 3번 있었고 그 p50 차이는 329–384µs였다. 위 표의 `parallel` 다섯 줄과 묶음 시간 두 줄이 이 5번에서 나온 값이다. 다른 시험의 상수는 바꾸지 않았다.
+
+이 5번 가운데 4번은 「506 / 506 항목 일치」였고, 5번째는 「504 / 506」이었다. 어긋난 두 항목은 이번에 바꾸지 않은 기존 시험 `arrival`의 p99다: 본문까지 정답 서버 12,359µs · Handicap 20,607µs(차이 8,248µs, 위쪽 한계 4,212µs), 헤더까지 Handicap 19,391µs(차이 7,032µs, 위쪽 한계 4,512µs). 같은 실행의 `arrival` p95(차이 434µs·378µs)와 건수는 일치했다. **원인은 확인하지 못했다.** 그 실행 동안 이 PC에서 브라우저가 떠 있었다는 것(프로세스 시작 시각)만 확인했고, 그것이 원인인지는 재현하지 않았다. 요청 기록이나 raw.json이 남아 있는 다른 전체 판 9번의 `arrival` 본문까지 p99 차이는 189–271µs였다. 허용 폭은 넓히지 않았다. 결과는 `docs/measurement/2026-12-06-macos-structure-mismatch-arrival/`에 두었다(요청 기록 CSV는 넣지 않았다).
+
+상수를 넣은 뒤 확인: `just verify-measurement --dump-requests --out <스크래치 폴더>/verify-structure-z20-confirm` 한 번 — 종료 코드 0, 「506 / 506 항목 일치, 실행 실패 0건」, 길이 341초. 결과를 `docs/measurement/2026-12-06-macos-structure/`에 두었다.
 
 짧은 판 테스트의 길이: `cargo nextest run -p handicap-controller --test measurement_truth_test`의 `short_suite_matches_truth`가 `steps`를 더하기 전 18.850초, 더한 뒤 20.847초·20.896초였다. `--stress-count 20`은 20번 모두 통과했다(318.09초).
 

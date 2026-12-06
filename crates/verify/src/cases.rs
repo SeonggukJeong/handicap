@@ -404,11 +404,13 @@ pub fn structure_cases() -> Vec<CaseSpec> {
     let pa = structure_case(
         "parallel",
         "동시 분기",
-        "두 갈래 동시(p1 20ms / p2 30ms → p3 5ms) 뒤 z · VU 10 · 20초".to_string(),
+        "두 갈래 동시(p1 20ms / p2 30ms → p3 5ms) 뒤 z 20ms · VU 10 · 20초".to_string(),
+        // z는 p1과 같은 20ms다. 5ms로 두면 5ms 스텝이 요청의 절반이 되어 run 전체 p50의
+        // 순번이 5ms 무리와 20ms 무리 사이(표본이 없는 자리)에 떨어진다.
         Arc::new(|r| match r.step {
-            "p1" => plain(ms(20), 200),
+            "p1" | "z" => plain(ms(20), 200),
             "p2" => plain(ms(30), 200),
-            "p3" | "z" => plain(ms(5), 200),
+            "p3" => plain(ms(5), 200),
             _ => not_found(),
         }),
         10,

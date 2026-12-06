@@ -101,7 +101,7 @@ A가 master에 머지된 뒤 B의 plan을 쓴다. B의 요구사항(R17·R18)은
 | A | `loop` | 횟수 반복 | `loop repeat 3 { l }` → `t` | `l` 10ms, `t` 5ms | VU 10 · 20초 |
 | A | `loop_while` | 조건 반복 | `loop while { w }`(본문 `w`가 `done`을 추출, `done == false`인 동안, 최대 5회) → `t` | `w`는 `l` == `i` % 3이면 `{"done":true}`, 아니면 `{"done":false}`. 10ms. `t` 5ms | VU 10 · 20초 |
 | A | `branch` | 분기 | `d`(본문에서 `kind` 추출) → `if kind == a { ta } elif kind == b { tb } else { tc }` | `d`는 그 스텝 순번 % 4가 0·1이면 `{"kind":"a"}`, 2면 `b`, 3이면 `c`. 모두 10ms | VU 10 · 20초 |
-| A | `parallel` | 동시 분기 | `parallel { x: p1 ; y: p2 → p3 }` → `z` | `p1` 20ms, `p2` 30ms, `p3` 5ms, `z` 5ms(`p1`을 20ms로 둔 것은 `p2`가 새 연결을 맺느라 늦어도 둘이 겹치게 하려는 여유다) | VU 10 · 20초 |
+| A | `parallel` | 동시 분기 | `parallel { x: p1 ; y: p2 → p3 }` → `z` | `p1` 20ms, `p2` 30ms, `p3` 5ms, `z` 20ms(`p1`을 20ms로 둔 것은 `p2`가 새 연결을 맺느라 늦어도 둘이 겹치게 하려는 여유다. `z`는 처음에 5ms였는데 2026-12-06에 20ms로 바꿨다 — 5ms 스텝이 요청의 절반이면 run 전체 p50의 순번이 5ms 무리와 20ms 무리 사이에 떨어져 값이 튄다, `docs/dev/measurement-verification.md` 「구조 시험」) | VU 10 · 20초 |
 | A | `setup` | 준비 스텝 | 준비 `s`(본문에서 `token` 추출) → 본 스텝 `m`(주소에 `&k={{token}}`) | `s`는 `v` % 5 == 0이면 500, 아니면 `{"token":"t<v>"}`. 20ms. `m` 10ms | VU 10 · 20초 |
 | B | `redirect` | 리다이렉트 | `hop` | `hop`은 302 + `Location: /t/redirect/land?v=…&i=…`(받은 정수 꼬리표로 다시 만든다), `land`는 10ms 뒤 200 | VU 5 · 10초 |
 | B | `fanout_vu` | 부하기 3대(VU 고정) | `a` → `b` | `a` 10ms, `b` 20ms | VU 10 · 20초 · 부하기당 VU 용량 4 → 부하기 3대(4·3·3) |

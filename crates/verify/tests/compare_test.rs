@@ -881,7 +881,7 @@ fn condition_texts() {
         ),
         (
             "parallel",
-            "두 갈래 동시(p1 20ms / p2 30ms → p3 5ms) 뒤 z · VU 10 · 20초",
+            "두 갈래 동시(p1 20ms / p2 30ms → p3 5ms) 뒤 z 20ms · VU 10 · 20초",
         ),
         (
             "setup",

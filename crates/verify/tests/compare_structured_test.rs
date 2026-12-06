@@ -1278,7 +1278,9 @@ fn structure_constants_are_pinned() {
     assert_eq!(full.step_a_us("loop", "t", Stat::P50), Some(1_000));
     assert_eq!(full.step_a_us("loop_while", "w", Stat::Min), Some(1_000));
     assert_eq!(full.step_a_us("branch", "d", Stat::Mean), Some(1_300));
-    assert_eq!(full.step_a_us("parallel", "p1", Stat::P99), Some(2_600));
+    assert_eq!(full.step_a_us("parallel", "p1", Stat::P99), Some(2_100));
+    assert_eq!(full.step_a_us("parallel", "", Stat::P50), Some(1_300));
+    assert_eq!(full.step_a_us("parallel", "z", Stat::P50), Some(1_200));
     assert_eq!(full.step_a_us("setup", "m", Stat::P95), Some(1_500));
     assert_eq!(full.step_a_us("setup", "s", Stat::P50), None);
     assert_eq!(full.step_a_us("steps", "a", Stat::P90), None);
