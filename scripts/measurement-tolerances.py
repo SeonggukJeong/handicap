@@ -8,16 +8,17 @@
   1) 항목별 차이: 시험, 항목, 단위, 실행 수, 차이 최솟값, 차이 최댓값, 최대 |차이|
      (단위 micros는 마이크로초, millis는 밀리초, per_sec는 초당 요청 수, count는 건)
   2) 상수 도출: 상수, 시험·통계, 단위, 실측 최대 차이, 규칙, 값
-  위쪽을 판정하지 않는 칸(모든 Max, timeout·conn_close 전부)의 값 열은 「판정 안 함」이다.
+  위쪽을 판정하지 않는 칸(모든 Max, timeout·conn_close·redirect 전부)의 값 열은 「판정 안 함」이다.
   응답 시간 행은 기준마다 따로 모은다: 「헤더까지 <통계>」(기준 이름이 없는 옛 raw.json의
   「<통계>」도 헤더까지)는 a_us, 「본문까지 <통계>」는 a_us_body.
 표준 오류: 아래 한계를 깬 항목(응답 시간 항목은 lower, 건수 항목은 0이 아닌 차이)과
   실행 실패·판정 불일치한 건수 항목. 하나라도 있으면 종료 코드 1.
+  판정이 「돌리지 않음」인 시험은 문제로 세지 않고 건너뛴다(표준 오류에 한 줄 알린다).
 
 도출 규칙(전체 판): a_us = 그 칸 최대 차이의 3배를 100µs 단위로 올림(최소 300),
   b_ms = 본문 |차이| 최댓값의 3배 올림(최소 2),
   rate_rel = 처리량 상대 차이 최댓값의 3배를 소수 셋째 자리로 올림(최소 0.005).
-짧은 판(--short): a_us(P50) = 최대 차이의 10배를 1,000µs 단위로 올림(fixed·errors·steps만).
+짧은 판(--short): a_us(P50) = 최대 차이의 10배를 1,000µs 단위로 올림(fixed·errors·steps·fanout_vu만).
 errors의 표본 셋(통과한·실패한·모든 요청)은 한 칸으로 보고 가장 큰 차이를 쓴다.
 
 구조 시험(항목에 소제목 section이 있는 raw.json): 같은 라벨이 소제목마다 있으므로 줄을
@@ -46,6 +47,10 @@ SAMPLE_PREFIXES = ("통과한 요청 ", "실패한 요청 ", "모든 요청 ")
 BASES = (("본문까지 ", "a_us_body"), ("헤더까지 ", "a_us"))
 GROUP_PREFIX = "묶음 시간 "
 SETUP_TIME_PREFIX = "준비 응답 시간 "
+# 응답 시간의 위쪽을 판정하지 않는 시험(상수를 내지 않는다).
+NO_UPPER_CASES = ("timeout", "conn_close", "redirect")
+# 짧은 판에서 p50 위쪽 한계를 판정하는 시험.
+SHORT_P50_CASES = ("fixed", "errors", "steps", "fanout_vu")
 
 
 def fnum(v):
@@ -102,6 +107,9 @@ def main(argv):
             cid = case["id"]
             if case.get("verdict") == "실행 실패":
                 problems.append(f"{p}: {cid}: 실행 실패: {case.get('reason')}")
+                continue
+            if case.get("verdict") == "돌리지 않음":
+                print(f"{p}: {cid}: 돌리지 않음 — 건너뜀", file=sys.stderr)
                 continue
             for it in case["items"]:
                 sec = it.get("section") or ""
@@ -176,12 +184,12 @@ def main(argv):
         mx = cells[(const, cid, sec, st)]
         where = f"{cid} / {sec} / {st}" if sec else f"{cid} {st}"
         if short:
-            if st != "P50" or cid not in ("fixed", "errors", "steps"):
+            if st != "P50" or cid not in SHORT_P50_CASES:
                 continue
             v = max(ceil_to(10 * mx, 1000), 1000)
             print(f"{const}(P50)\t{where}\tmicros\t{fmt(mx)}\t10배를 1000µs 단위 올림\t{v}")
         else:
-            if st == "Max" or cid in ("timeout", "conn_close"):
+            if st == "Max" or cid in NO_UPPER_CASES:
                 v = "판정 안 함"
             else:
                 v = max(ceil_to(3 * mx, 100), 300)

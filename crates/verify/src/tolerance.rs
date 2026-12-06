@@ -119,6 +119,13 @@ fn full_step_a_us(case_id: &str, step: &str, stat: Stat) -> Option<u64> {
         ("parallel", "z") => [1_100, 1_100, 1_200, 1_400, 1_600],
         ("setup", "") => [800, 1_100, 1_100, 1_500, 1_600],
         ("setup", "m") => [800, 1_100, 1_100, 1_500, 1_600],
+        // 아래 여섯 줄은 같은 기기에서 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-structure B).
+        // redirect는 위쪽을 판정하지 않으므로 줄이 없다.
+        ("fanout_rate", "") | ("fanout_rate", "a") => [600, 700, 700, 800, 900],
+        ("fanout_vu", "") => [1_300, 1_600, 1_700, 2_000, 2_400],
+        ("fanout_vu", "a") => [1_300, 1_600, 1_400, 2_200, 2_800],
+        ("fanout_vu", "b") => [1_200, 1_500, 1_700, 2_100, 2_600],
+        ("fanout_vu", "c") => [1_600, 1_800, 1_800, 2_400, 2_700],
         _ => return None,
     };
     let at = match stat {
@@ -137,6 +144,9 @@ fn short_step_p50_a_us(case_id: &str, step: &str) -> Option<u64> {
     match (case_id, step) {
         ("steps", "") | ("steps", "a") | ("steps", "b") => Some(11_000),
         ("steps", "c") => Some(13_000),
+        // 2026-12-07에 짧은 판 10번(디버그 빌드)을 재어 정했다(verify-structure B).
+        ("fanout_vu", "") | ("fanout_vu", "a") | ("fanout_vu", "b") => Some(12_000),
+        ("fanout_vu", "c") => Some(13_000),
         _ => None,
     }
 }

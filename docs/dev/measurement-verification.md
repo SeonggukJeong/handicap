@@ -13,7 +13,7 @@
   - 「본문까지 표본 수」·「헤더까지 표본 수」: `steps[].body.count`·`steps[].header.count`를 정답 표본 수와 맞댄다(차이 0). 「본문까지 스텝 통계 = 요약 통계」: `steps[].body`의 일곱 값과 `summary.stats`의 같은 값 가운데 다른 칸 수(기대값 0).
   - 리포트에 `latency_basis.steps`가 없거나 `selected`가 `body`가 아니면 그 시험은 「실행 실패」다.
   - 차이는 **Handicap 값 − 정답 값**이다. 정답 서버는 연결을 맺는 시간을 볼 수 없으므로 Handicap 값이 보통 더 크다. 본문까지 값에는 정답 서버가 시각을 적은 뒤 마지막 조각을 보내고 받는 시간이 Handicap 쪽에만 들어간다.
-- 시험 묶음은 전체 판(시험 8개, 5번 실측에서 한 번에 216초)과 짧은 판(시험 3개, CI·커밋 게이트용)이다. 여기에 스텝이 여러 개인 구조 시험 여섯(`steps`·`loop`·`loop_while`·`branch`·`parallel`·`setup`)이 전체 판에, `steps`가 짧은 판에 더해졌다 — 시험 조건·맞대는 항목·허용 폭은 3절 끝의 「구조 시험(verify-structure)」에 있다. 더한 뒤 전체 판은 시험 14개·한 번에 341초, 짧은 판은 시험 4개다.
+- 시험 묶음은 전체 판(시험 8개, 5번 실측에서 한 번에 216초)과 짧은 판(시험 3개, CI·커밋 게이트용)이다. 여기에 스텝이 여러 개인 구조 시험 여섯(`steps`·`loop`·`loop_while`·`branch`·`parallel`·`setup`)이 전체 판에, `steps`가 짧은 판에 더해졌다 — 시험 조건·맞대는 항목·허용 폭은 3절 끝의 「구조 시험(verify-structure)」에 있다. 더한 뒤 전체 판은 시험 14개·한 번에 341초, 짧은 판은 시험 4개다. 그 뒤 리다이렉트·부하기 여러 대 시험 셋(`redirect`·`fanout_rate`·`fanout_vu`)이 전체 판에, `fanout_vu`가 짧은 판에 더해졌다(3절 「리다이렉트·부하기 여러 대 시험」) — 전체 판은 시험 17개·한 번에 392초, 짧은 판은 시험 5개다.
 
 ## 2. 쓰는 법
 
@@ -48,7 +48,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 ./target/release/handicap-verify --controller http://127.0.0.1:<포트>
 ```
 
-이 방식은 대상에 시나리오 14개와 run 14개를 만들고 지우지 않는다.
+이 방식은 대상에 시나리오와 run을 최대 16개씩 만들고 지우지 않는다. `fanout_vu`는 돌리지 않는다(대상의 설정을 바꿔야 하는 시험이라 「돌리지 않음」으로 적힌다 — 3절 「리다이렉트·부하기 여러 대 시험」). 붙기 방식에서 검증 도구는 대상의 설정을 바꾸지 않는다.
 
 조건과 버전:
 
@@ -819,6 +819,70 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 상수를 넣은 뒤 확인: `just verify-measurement --dump-requests --out <스크래치 폴더>/verify-structure-z20-confirm` 한 번 — 종료 코드 0, 「506 / 506 항목 일치, 실행 실패 0건」, 길이 341초. 결과를 `docs/measurement/2026-12-06-macos-structure/`에 두었다.
 
 짧은 판 테스트의 길이: `cargo nextest run -p handicap-controller --test measurement_truth_test`의 `short_suite_matches_truth`가 `steps`를 더하기 전 18.850초, 더한 뒤 20.847초·20.896초였다. `--stress-count 20`은 20번 모두 통과했다(318.09초).
+
+### 리다이렉트·부하기 여러 대 시험(verify-structure 조각 B)
+
+시험 셋을 전체 판 맨 뒤에 `redirect` → `fanout_rate` → `fanout_vu` 순으로 더했다(전체 판 17개 시험). 짧은 판에는 `fanout_vu`(VU 5 · 부하기당 VU 2 · 3초)를 맨 뒤에 더했다(짧은 판 5개 시험). 설정을 바꾸는 시험(`fanout_vu`)이 두 묶음 모두 맨 뒤다.
+
+| 시험 | 조건 | 무엇을 맞대는가 |
+|---|---|---|
+| `redirect` | `hop`이 302와 `Location`을 주고 그 주소 `land`가 10ms 뒤 200 · VU 5 · 10초 | 리다이렉트를 따라간 요청의 건수 정의 |
+| `fanout_rate` | 10ms 고정 · 초당 200회 · 슬롯 20 · 부하기 2대 · 20초 | 도착률 run을 부하기 2대로 나눈 합계·부하기별 건수·반복 번호 |
+| `fanout_vu` | 스텝 a 5ms → b 20ms → c 40ms · VU 10 · 부하기당 VU 4 · 20초(부하기 3대, VU 4·3·3) | VU 고정 run을 부하기 3대로 나눈 합계·부하기별 건수 |
+
+**리다이렉트의 건수 정의.** Handicap은 302를 받으면 알려 준 주소로 다시 보내고 그 스텝 실행 하나를 요청 하나로 센다. 정답 서버는 처음 요청(`hop`)과 다시 보낸 요청(`land`)을 따로 받는다. 그래서 「요청 수」는 정답 서버가 `hop`으로 받은 수와 맞대고, 상태 코드·오류 수·응답 시간은 「마지막 응답」 기록(`land` 전부 + 302로 답하지 않은 `hop`)과 맞댄다. 「정답 서버가 받은 요청 수(리다이렉트 포함)」는 정답 서버가 받은 모든 요청 수를 기대값(`hop` 수의 두 배)과 맞대는 행이고 Handicap 값을 쓰지 않는다. `land`는 시나리오에 없는 스텝이라 리포트에 줄이 없고 보고서에도 「스텝 land」 소제목이 없다. 응답 시간은 Handicap 값에 처음 요청이 오가는 시간이 들어 있어 아래쪽만 판정한다(덧말 「위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)」). 리포트에 통계가 없어 생긴 「불일치」 행의 덧말(「리포트에 응답 시간 통계가 없음…」)은 이 덧말로 바꾸지 않는다.
+
+**부하기 구간 규칙과 크기순 맞대기.** Handicap은 VU 번호(도착률 run은 슬롯 번호) 0..total을 부하기 n대에 이어진 구간으로 나눈다: 몫 total ÷ n, 앞쪽 total % n대가 하나씩 더. 검증 도구는 이 규칙을 따로 구현했다(`crates/verify/src/structure.rs`의 `shard_ranges` — 컨트롤러 코드를 부르지 않는다). 손 계산: 10 ÷ 3 → 0–3 · 4–6 · 7–9, 5 ÷ 3 → 0–1 · 2–3 · 4, 20 ÷ 2 → 0–9 · 10–19. 정답 서버는 요청 주소의 `v`로 요청을 구간에 묶어 구간별 요청 수·오류 수를 센다. 리포트 `worker_breakdown`의 부하기 이름은 무작위 글자라 어느 줄이 어느 구간인지 알 수 없으므로, 두 쪽을 각각 (요청 수, 오류 수) 쌍으로 만들어 요청 수가 큰 것부터(같으면 오류 수가 큰 것부터) 늘어놓고 차례대로 맞댄다. ①이 가장 큰 쪽이고 같은 번호의 요청 수 행과 오류 수 행은 같은 부하기다.
+
+이 맞대기의 한계: 확인하는 것은 부하기별 합의 묶음이 같다는 것까지다. 크기가 같은 두 구간이 서로 바뀐 것, VU 하나가 자기 구간보다 VU가 하나 적은 구간으로 옮겨 간 것은 부하기별 요청 수 행으로 보이지 않는다. 「VU 번호 겹침」·「VU 번호 수」·「범위 밖 VU 번호의 요청」이 그것을 맡는다(테스트 `fanout_moved_vu_to_smaller_range_is_caught_by_vu_count`). 리포트에 `worker_breakdown`이 통째로 없으면 부하기 행을 건너뛰지 않고 값 없음으로 「불일치」를 낸다.
+
+도착률 run(`fanout_rate`)의 반복 번호는 부하기마다 따로 센 도착 순번이다. 그래서 「반복 번호가 빠진 VU」·「VU 번호 수」 행은 내지 않고, 구간마다 「반복 번호 겹침」(같은 번호가 두 번 온 번호 수)과 「run 끝이 아닌 자리의 빠진 반복 번호」(가장 큰 번호 M에 대해 k + 구간의 슬롯 수 ≤ M인 빠진 k의 수)를 본다. 두 구간이 같은 번호를 쓰는 것은 정상이다.
+
+**「돌리지 않음」.** 판정이 아니다. 종료 코드·판정 상자 색·판정한 항목 수에 들지 않고, 시나리오도 run도 만들지 않으며 `--dump-requests`의 CSV도 쓰지 않는다. `raw.json`에는 `verdict` 「돌리지 않음」·`reason`·빈 `items`로 적힌다. 조건(위에서부터 처음 맞는 것):
+
+| 조건 | 결과 |
+|---|---|
+| 시험이 설정에 기대지 않음(기존 14개·`redirect`) | 돌린다 |
+| 대상이 풀 모드(`--allow-pool`로 붙은 경우) | `fanout_vu`·`fanout_rate` 모두 「돌리지 않음」(대상 설정을 읽지 않는다) |
+| `fanout_vu`이고 붙기 방식 | 「돌리지 않음」 — 대상의 `worker_capacity_vus`를 바꿔야 하는 시험이라 검증 도구가 띄운 Handicap에서만 돌린다 |
+| `fanout_vu`이고 띄우기 방식 | 돌린다: `PUT /api/settings/worker_capacity_vus` → 시험 → `DELETE`(되돌리기는 넣기·시험의 성패와 상관없이 한 번 보낸다) |
+| `fanout_rate`: `GET /api/settings`가 실패하거나 `max_open_loop_worker_count` 줄이 없음 | 「실행 실패: 대상의 설정을 읽지 못함」 |
+| `fanout_rate`: 그 값이 2보다 작음 | 「돌리지 않음」(사유에 그 값) |
+
+설정을 바꾸는 호출(`PUT`·`DELETE /api/settings/…`)은 띄우기 방식에서만 나간다. 설정을 넣지 못하면 그 시험은 「실행 실패: 대상의 설정을 바꾸지 못함」, 되돌리지 못하면 「실행 실패: 바꾼 설정을 되돌리지 못함」이고 뒤 시험은 「앞 시험이 바꾼 설정을 되돌리지 못해 돌리지 않음」으로 적힌다.
+
+**허용 폭 실측(2026-12-07, 같은 macOS Apple M4 Pro, 커밋 `caf0fe7e`).**
+
+- 건수부터: `just verify-measurement --out <스크래치 폴더>/verify-b-run1 --dump-requests` 한 번 — 종료 코드 0, 「615 / 615 항목 일치, 실행 실패 0건」. `requests-redirect.csv`는 `hop` 302가 3,895줄·`land` 200이 3,895줄(리포트 요청 수 3,895). `requests-fanout_vu.csv`는 8,180줄 모두 200(상태 코드 0 없음), 부하기별 요청 수 3,272 · 2,454 · 2,454. `requests-fanout_rate.csv`는 4,000줄, 두 구간 각 2,000줄이고 구간마다 반복 번호 0–1,999가 빠짐·겹침 없이 한 번씩 있었다(빠진 반복 번호 0).
+- 부하기 CPU: 그 실행 동안 컨트롤러의 자식 프로세스의 누적 CPU 시간(`ps -o time=`)을 2초마다 적었다. 20초 run이 끝날 무렵 `fanout_rate`의 부하기 두 대는 0.46초·0.45초, `fanout_vu`의 세 대는 0.44초·0.35초·0.35초 — 코어 하나의 2.3% 이하다.
+- 전체 판(릴리즈 빌드): `./target/release/handicap-verify --spawn "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" --out <스크래치 폴더>/verify-b-full-<n>`을 n = 1..5로. 5번 모두 종료 코드 0·「615 / 615 항목 일치」, 길이 392초·392초·393초·393초·393초. 「PC가 바빴다」 표시가 찍힌 시험 0.
+- 짧은 판(디버그 빌드): `./target/debug/handicap-verify --spawn "$(pwd)/target/debug/controller" --worker-bin "$(pwd)/target/debug/worker" --suite short --out <스크래치 폴더>/verify-b-short-<n>`을 n = 1..10으로. 10번 모두 종료 코드 0·「203 / 203 항목 일치」, 19–20초.
+- 표: `python3 scripts/measurement-tolerances.py <raw.json 다섯>`과 `python3 scripts/measurement-tolerances.py --short <raw.json 열>` — 둘 다 종료 코드 0.
+
+짧은 판 10번 가운데 3번(4·5·9번째)에서 `fanout_vu`에 「PC가 바빴다」 표시가 찍혔다. 그 시험의 깨어남 지연 p99.9는 10번에 걸쳐 1,386–2,084µs였고(기준 1,700µs), 같은 10번의 다른 네 시험은 593–1,642µs, 전체 판 5번의 `fanout_vu`는 956–1,120µs였다. **원인은 확인하지 못했다**(3초 시험에서 디버그 빌드 부하기 세 대가 뜨는 것과 겹친다는 것까지만 안다). 표시된 판을 버리지 않고 10번을 모두 썼다 — 표시된 3번을 빼고 7번으로 계산해도 `fanout_vu`의 네 값이 같았다. 「바빴다」 기준은 바꾸지 않았다.
+
+| 상수 | 칸(최소·평균·p50·p95·p99) | 실측 최대 차이(µs) | 정한 값(µs) | 코드 |
+|---|---|---|---|---|
+| `step_a_us` | fanout_rate run 전체·스텝 a | 192 · 233 · 232 · 253 · 291 | 600 · 700 · 700 · 800 · 900 | `full_step_a_us` |
+| `step_a_us` | fanout_vu run 전체 | 406 · 523 · 551 · 653 · 768 | 1300 · 1600 · 1700 · 2000 · 2400 | `full_step_a_us` |
+| `step_a_us` | fanout_vu 스텝 a | 406 · 502 · 452 · 701 · 927 | 1300 · 1600 · 1400 · 2200 · 2800 | `full_step_a_us` |
+| `step_a_us` | fanout_vu 스텝 b | 370 · 498 · 563 · 668 · 834 | 1200 · 1500 · 1700 · 2100 · 2600 | `full_step_a_us` |
+| `step_a_us` | fanout_vu 스텝 c | 509 · 570 · 589 · 777 · 886 | 1600 · 1800 · 1800 · 2400 · 2700 | `full_step_a_us` |
+| `step_a_us(P50)` 짧은 판 | fanout_vu run 전체·스텝 a·스텝 b·스텝 c | 1124 · 1108 · 1124 · 1254 | 12000 · 12000 · 12000 · 13000 | `short_step_p50_a_us` |
+
+`redirect`는 위쪽을 판정하지 않아 상수가 없다(스크립트는 「판정 안 함」으로 찍는다. 5번의 차이 범위: 최소 143–485µs, 평균 499–530µs, p50 520–550µs, p95 554–624µs, p99 641–709µs). `fanout_rate`의 「초당 요청 수」 상대 차이는 5번에서 최대 0.097%였다(`rate_rel` 0.5% 그대로). 기존 시험 14개의 상수는 바꾸지 않았다.
+
+스크립트(`scripts/measurement-tolerances.py`)는 이 조각에서 셋을 고쳤다: 판정이 「돌리지 않음」인 시험은 문제로 세지 않고 건너뛴다(표준 오류에 한 줄) · `--short`가 `fanout_vu`의 p50 줄을 낸다 · `redirect`를 위쪽을 판정하지 않는 시험에 넣는다. 고치기 전후에 `docs/measurement/`의 `raw.json` 여섯으로 전체·`--short` 출력을 `diff`해 같음을 확인했다.
+
+상수를 넣은 뒤 확인: `just verify-measurement --out <스크래치 폴더>/verify-b-final` 한 번 — 종료 코드 0, 「615 / 615 항목 일치, 실행 실패 0건」, 길이 392초(조각 A까지 341초). 그 `report.html`을 인쇄 규칙을 입힌 폭 718px 창에서 쟀다: 칸 4,512개 가운데 넘친 칸 0개, 넘친 표 0개(표 18개, 행이 가장 많은 표 63행), 보고서 판 오른쪽을 넘는 요소 0개.
+
+붙기 방식: 같은 릴리즈 빌드의 컨트롤러를 `--rest 127.0.0.1:8099 --grpc 127.0.0.1:8098 --worker-mode subprocess`로 따로 띄우고 `./target/release/handicap-verify --controller http://127.0.0.1:8099`로 붙었다.
+
+- 첫 번째: 안내 줄 「시나리오와 run을 최대 16개씩 만든다」, 「565 / 565 항목 일치, 실행 실패 0건, 돌리지 않음 1건」, 종료 코드 0. `fanout_vu`가 「돌리지 않음」, `redirect`·`fanout_rate`는 「일치」. 끝난 뒤 `GET /api/settings`의 `worker_capacity_vus`는 `source`가 `default`였다(검증 도구가 건드리지 않았다).
+- 두 번째: `curl -X PUT -d '{"value":1}' …/api/settings/max_open_loop_worker_count`로 상한을 1로 낮추고 다시 붙었다 — 「531 / 531 항목 일치, 실행 실패 0건, 돌리지 않음 2건」, 종료 코드 0. `fanout_rate`의 사유는 「대상 설정(열린 루프 워커 수 상한 1)이 부하기 2대를 허용하지 않는다」.
+- 두 보고서를 같은 방법(인쇄 규칙, 폭 718px)으로 쟀다: 칸 4,150개·3,905개 가운데 넘친 칸 0개, 넘친 표 0개, 판 오른쪽을 넘는 요소 0개.
+
+짧은 판 테스트의 길이: `short_suite_matches_truth`를 `--stress-count 20`으로 돌려 20번 모두 통과했고 한 번에 19.278–19.565초였다. 조각 A 때 적은 값(20.847초·20.896초)보다 짧은데, 같은 날 같은 조건에서 `fanout_vu`를 더하기 전 길이를 다시 재지 않아 이 조각이 더한 시간은 확인하지 못했다.
 
 ## 4. 판정하지 않는 칸과 이유
 

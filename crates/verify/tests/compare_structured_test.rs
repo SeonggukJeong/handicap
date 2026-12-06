@@ -1890,3 +1890,46 @@ fn existing_structure_cases_unchanged() {
         }
     }
 }
+
+#[test]
+fn piece_b_table_has_measured_values() {
+    use handicap_verify::tolerance::Stat;
+    const STATS: [Stat; 5] = [Stat::Min, Stat::Mean, Stat::P50, Stat::P95, Stat::P99];
+
+    let full = Tolerances::for_os("macos", Suite::Full);
+    for (id, names) in [
+        ("fanout_vu", &["", "a", "b", "c"][..]),
+        ("fanout_rate", &["", "a"][..]),
+    ] {
+        for name in names {
+            for st in STATS {
+                let a = full.step_a_us(id, name, st);
+                assert!(a.is_some_and(|a| a >= 300), "{id} {name:?} {st:?}: {a:?}");
+            }
+        }
+    }
+    for name in ["", "hop"] {
+        for st in STATS {
+            assert_eq!(
+                full.step_a_us("redirect", name, st),
+                None,
+                "{name:?} {st:?}"
+            );
+        }
+    }
+
+    let short = Tolerances::for_os("macos", Suite::Short);
+    for name in ["", "a", "b", "c"] {
+        assert!(
+            short.step_a_us("fanout_vu", name, Stat::P50).is_some(),
+            "{name:?}"
+        );
+        for st in [Stat::Min, Stat::Mean, Stat::P95, Stat::P99] {
+            assert_eq!(
+                short.step_a_us("fanout_vu", name, st),
+                None,
+                "{name:?} {st:?}"
+            );
+        }
+    }
+}
