@@ -72,6 +72,7 @@ pub enum CaseOutcome {
 }
 
 const NO_UPPER_NOTE: &str = "위쪽은 판정하지 않음(새 연결 요청 포함)";
+const TOO_FEW_FOR_RATE: &str = "처리량을 계산할 요청이 부족함";
 const REDIRECT_NOTE: &str = "위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)";
 const NO_TABLE_NOTE: &str = "위쪽은 판정하지 않음(이 판의 판정 대상이 아님)";
 
@@ -759,7 +760,7 @@ pub fn compare_case(
     let all: Vec<&Record> = log.records.iter().collect();
     let rate_span = spec.check_rate.then(|| read_span_secs(&all));
     if rate_span.is_some_and(|s| s <= 0.0) {
-        return CaseOutcome::ExecFailed("처리량을 계산할 요청이 부족함".to_string());
+        return CaseOutcome::ExecFailed(TOO_FEW_FOR_RATE.to_string());
     }
 
     let report = spec
@@ -957,7 +958,7 @@ pub fn compare_structured(
     };
     let rate_span = spec.check_rate.then(|| read_span_secs(&counted));
     if rate_span.is_some_and(|x| x <= 0.0) {
-        return CaseOutcome::ExecFailed("처리량을 계산할 요청이 부족함".to_string());
+        return CaseOutcome::ExecFailed(TOO_FEW_FOR_RATE.to_string());
     }
     let name = spec.samples.first().copied().unwrap_or("");
     let report = spec
@@ -1073,7 +1074,10 @@ pub fn compare_structured(
     structure_items(spec, s, log, &main, &counted, report, tol, &mut part);
     with_section("구조", part, &mut out);
     if s.shape == Shape::Redirect {
-        for item in out.iter_mut().filter(|i| i.unit == Unit::Micros) {
+        for item in out
+            .iter_mut()
+            .filter(|i| i.unit == Unit::Micros && i.note.as_deref() == Some(NO_UPPER_NOTE))
+        {
             item.note = Some(REDIRECT_NOTE.to_string());
         }
     }

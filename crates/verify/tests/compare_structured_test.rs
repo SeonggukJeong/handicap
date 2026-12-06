@@ -1440,6 +1440,38 @@ fn redirect_latency_is_lower_only() {
 }
 
 #[test]
+fn redirect_missing_stats_keep_their_own_note() {
+    let sp = spec("redirect");
+    let l = redirect_log(5, 4);
+    let mut report = matching_report(&sp, &l);
+    report["summary"]["stats"] = Value::Null;
+    let v = run(&sp, &l, report);
+    let it = find(&v, "run 전체", "본문까지 응답 시간 통계");
+    assert_eq!(it.verdict, Verdict::Mismatch);
+    assert_eq!(
+        it.note.as_deref(),
+        Some("리포트에 응답 시간 통계가 없음(정답 서버 칸은 p50)")
+    );
+
+    let mut report = matching_report(&sp, &l);
+    let hop = step_id(&sp, "hop");
+    let row = report["latency_basis"]["steps"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|x| x["step_id"] == hop)
+        .unwrap();
+    row["body"] = Value::Null;
+    let v = run(&sp, &l, report);
+    let it = find(&v, "스텝 hop", "본문까지 응답 시간 통계");
+    assert_eq!(it.verdict, Verdict::Mismatch);
+    assert_eq!(
+        it.note.as_deref(),
+        Some("리포트에 이 스텝의 본문까지 통계가 없음(정답 서버 칸은 p50)")
+    );
+}
+
+#[test]
 fn redirect_hop_404_counts_as_last_response() {
     use handicap_verify::compare::Unit;
     let sp = spec("redirect");
@@ -1573,11 +1605,15 @@ fn fanout_total_identity_is_mismatch() {
 }
 
 fn fanout_log_with_failed_c() -> CaseLog {
+    fanout_log_with_failed_c_on(5)
+}
+
+fn fanout_log_with_failed_c_on(v: u32) -> CaseLog {
     let mut l = fanout_vu_log();
     let r = l
         .records
         .iter_mut()
-        .find(|r| r.tags.v == Some(5) && r.tags.step == "c")
+        .find(|r| r.tags.v == Some(v) && r.tags.step == "c")
         .unwrap();
     r.status = 500;
     l
@@ -1669,6 +1705,20 @@ fn fanout_worker_errors_follow_their_worker() {
     assert_all_match(&v);
     assert_eq!(find(&v, "구조", "부하기별 오류 수 ②").truth, 1.0);
     assert_eq!(find(&v, "구조", "부하기별 오류 수 ①").truth, 0.0);
+    assert_eq!(find(&v, "구조", "부하기별 오류 수 ③").truth, 0.0);
+}
+
+#[test]
+fn fanout_worker_error_tie_break_on_later_range() {
+    let sp = spec("fanout_vu");
+    let l = fanout_log_with_failed_c_on(8);
+    let v = run(
+        &sp,
+        &l,
+        with_workers(matching_report(&sp, &l), &[(27, 0), (36, 0), (27, 1)]),
+    );
+    assert_all_match(&v);
+    assert_eq!(find(&v, "구조", "부하기별 오류 수 ②").truth, 1.0);
     assert_eq!(find(&v, "구조", "부하기별 오류 수 ③").truth, 0.0);
 }
 
