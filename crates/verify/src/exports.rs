@@ -12,19 +12,42 @@ pub enum ReadError {
     NotUtf8,
     UnclosedQuote,
     TooManyRows,
+    TooManyCells,
 }
 
 /// 읽는 줄 수의 상한. 대상이 준 줄 수만큼 메모리를 잡지 않는다.
 pub const MAX_CSV_ROWS: usize = 1_000_000;
 
+/// 읽는 칸 수(모든 줄의 합)의 상한. 쉼표만 이어진 본문도 칸마다 `String`을 잡는다.
+pub const MAX_CSV_CELLS: usize = 1_000_000;
+
+/// 리포트의 `steps`·`setup.steps` 길이 상한. 기다리는 줄은 리포트에서 오므로
+/// 넘으면 그 묶음은 줄을 만들지 않는다.
+pub const MAX_REPORT_STEPS: usize = 10_000;
+
 const CLIP_CHARS: usize = 64;
 
-/// 덧말에 싣는 글자: 제어 문자는 `?`, 64자(글자 수)를 넘으면 잘라 `…`을 붙인다.
+/// 제어 문자에 더해, 보이지 않게 글의 방향을 바꾸거나 폭이 없는 글자.
+fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{FEFF}'
+        )
+}
+
+/// 덧말에 싣는 글자: 제어 문자·방향을 바꾸거나 폭이 없는 글자는 `?`,
+/// 64자(글자 수)를 넘으면 잘라 `…`을 붙인다.
 pub fn clip_text(s: &str) -> String {
     let mut out: String = s
         .chars()
         .take(CLIP_CHARS)
-        .map(|c| if c.is_control() { '?' } else { c })
+        .map(|c| if hidden_char(c) { '?' } else { c })
         .collect();
     if s.chars().nth(CLIP_CHARS).is_some() {
         out.push('…');
@@ -43,13 +66,28 @@ pub fn parse_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, ReadError> {
     let mut in_quotes = false;
     // 마지막 줄 끝의 줄바꿈이 없어도 남은 글자가 있으면 한 줄이다.
     let mut pending = false;
+    let mut cells = 0usize;
     let mut chars = text.chars().peekable();
+
+    fn push_field(
+        fields: &mut Vec<String>,
+        field: &mut String,
+        cells: &mut usize,
+    ) -> Result<(), ReadError> {
+        if *cells >= MAX_CSV_CELLS {
+            return Err(ReadError::TooManyCells);
+        }
+        *cells += 1;
+        fields.push(std::mem::take(field));
+        Ok(())
+    }
 
     fn end_row(
         rows: &mut Vec<Vec<String>>,
         fields: &mut Vec<String>,
         field: &mut String,
         quoted: &mut bool,
+        cells: &mut usize,
     ) -> Result<(), ReadError> {
         if rows.len() >= MAX_CSV_ROWS {
             return Err(ReadError::TooManyRows);
@@ -57,7 +95,7 @@ pub fn parse_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, ReadError> {
         if fields.is_empty() && field.is_empty() && !*quoted {
             rows.push(Vec::new());
         } else {
-            fields.push(std::mem::take(field));
+            push_field(fields, field, cells)?;
             rows.push(std::mem::take(fields));
         }
         *quoted = false;
@@ -85,11 +123,17 @@ pub fn parse_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, ReadError> {
                 field_quoted = true;
             }
             ',' => {
-                fields.push(std::mem::take(&mut field));
+                push_field(&mut fields, &mut field, &mut cells)?;
                 field_quoted = false;
             }
             '\n' => {
-                end_row(&mut rows, &mut fields, &mut field, &mut field_quoted)?;
+                end_row(
+                    &mut rows,
+                    &mut fields,
+                    &mut field,
+                    &mut field_quoted,
+                    &mut cells,
+                )?;
                 pending = false;
             }
             '\r' if chars.peek() == Some(&'\n') => {}
@@ -100,7 +144,13 @@ pub fn parse_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, ReadError> {
         return Err(ReadError::UnclosedQuote);
     }
     if pending {
-        end_row(&mut rows, &mut fields, &mut field, &mut field_quoted)?;
+        end_row(
+            &mut rows,
+            &mut fields,
+            &mut field,
+            &mut field_quoted,
+            &mut cells,
+        )?;
     }
     Ok(rows)
 }
@@ -365,6 +415,28 @@ pub fn unreadable_item(file: &str, basis: &'static str, reason: &str) -> Item {
         Verdict::Mismatch,
         Some(reason.to_string()),
     )
+}
+
+const REPORT_STEPS_TOO_MANY: &str = "리포트의 스텝 줄이 너무 많음";
+
+fn too_many_steps(steps: Option<&Value>) -> bool {
+    steps
+        .and_then(Value::as_array)
+        .is_some_and(|s| s.len() > MAX_REPORT_STEPS)
+}
+
+/// 기다리는 줄을 만들지 못한 묶음(불일치, 값 없음, 맞댄 칸 0).
+fn no_rows_item(basis: &str, name: &str, reason: &str) -> Item {
+    let mut item = export_item(
+        bundle_label(basis, name),
+        Unit::Count,
+        0.0,
+        f64::NAN,
+        Verdict::Mismatch,
+        Some(reason.to_string()),
+    );
+    item.cells = Some(0);
+    item
 }
 
 fn int(v: Option<&Value>) -> Option<u64> {
@@ -729,8 +801,19 @@ pub fn compare_csv(
         .and_then(|b| b.split_first())
         .map_or((&[], &[]), |(h, rest)| (h.as_slice(), rest));
 
-    let steps_exp = expected_steps(report);
-    let setup_exp = expected_setup(report);
+    let steps_over = too_many_steps(report.get("steps"));
+    let setup_over = too_many_steps(report.get("setup").and_then(|s| s.get("steps")));
+    let steps_exp = if steps_over {
+        None
+    } else {
+        expected_steps(report)
+    };
+    let setup_exp = if setup_over {
+        None
+    } else {
+        expected_setup(report)
+    };
+    let setup_wanted = setup_exp.is_some() || setup_over;
     let latency_want = report
         .get("latency_basis")
         .filter(|v| !v.is_null())
@@ -742,7 +825,7 @@ pub fn compare_csv(
     let mut unknown: Vec<(usize, &[String])> = Vec::new();
     for (n, blk) in blocks.iter().copied().enumerate().skip(1) {
         let first = blk.first().and_then(|r| r.first()).map(String::as_str);
-        if first == Some("setup_ok") && setup_exp.is_some() && setup_block.is_none() {
+        if first == Some("setup_ok") && setup_wanted && setup_block.is_none() {
             setup_block = Some((n, blk));
         } else if blk.len() == 1
             && first == Some("latency_basis")
@@ -784,20 +867,21 @@ pub fn compare_csv(
             idx
         }
         None => {
-            let mut item = export_item(
-                bundle_label(basis, BUNDLE_STEPS),
-                Unit::Count,
-                0.0,
-                f64::NAN,
-                Verdict::Mismatch,
-                Some("리포트에 summary·steps가 없음".to_string()),
-            );
-            item.cells = Some(0);
-            take((item, Vec::new()));
+            let reason = if steps_over {
+                REPORT_STEPS_TOO_MANY
+            } else {
+                "리포트에 summary·steps가 없음"
+            };
+            take((no_rows_item(basis, BUNDLE_STEPS, reason), Vec::new()));
             header_index(head)
         }
     };
-    if let Some(b) = setup_bundle {
+    if setup_over {
+        take((
+            no_rows_item(basis, BUNDLE_SETUP, REPORT_STEPS_TOO_MANY),
+            Vec::new(),
+        ));
+    } else if let Some(b) = setup_bundle {
         take(b.finish());
     }
     if let Some(want) = latency_want {
@@ -814,6 +898,8 @@ pub fn compare_csv(
     Compared { items, checks }
 }
 
+const OVER60_MAX_TEXT: &str = "60000.000";
+
 fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 2] {
     let value = max
         .and_then(|s| s.parse::<f64>().ok())
@@ -824,7 +910,7 @@ fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 
         Unit::Millis,
         60000.0,
         value,
-        if max == Some("60000.000") {
+        if max == Some(OVER60_MAX_TEXT) {
             Verdict::Match
         } else {
             Verdict::Mismatch
@@ -833,6 +919,10 @@ fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 
     );
     max_item.lower = Some(0.0);
     max_item.upper = Some(0.0);
+    // 판정은 글자로 하므로 값이 같아 보여도(`60000.0`) 글자가 다르면 그 글자를 보인다.
+    if let Some(s) = max.filter(|s| *s != OVER60_MAX_TEXT) {
+        max_item.details = vec![format!("파일 {}, 기대 {OVER60_MAX_TEXT}", clip_text(s))];
+    }
     let flag = match capped {
         Some("true") => 1.0,
         Some("false") => 0.0,
@@ -857,6 +947,7 @@ fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 
 
 pub const REASON_CSV_UNREADABLE: &str = "CSV를 읽지 못함";
 pub const REASON_CSV_TOO_MANY_ROWS: &str = "CSV 줄이 너무 많음";
+pub const REASON_CSV_TOO_MANY_CELLS: &str = "CSV 칸이 너무 많음";
 
 /// 받은 내보내기 파일 하나와 그 기준의 리포트. `csv`의 `Err`는 보고서에 적을 사유 글.
 pub struct ExportFile {
@@ -882,7 +973,8 @@ pub fn export_items(files: &[ExportFile], over60: bool, keep_checks: bool) -> Co
                     continue;
                 }
                 Err(ReadError::TooManyRows) => REASON_CSV_TOO_MANY_ROWS,
-                Err(_) => REASON_CSV_UNREADABLE,
+                Err(ReadError::TooManyCells) => REASON_CSV_TOO_MANY_CELLS,
+                Err(ReadError::NotUtf8 | ReadError::UnclosedQuote) => REASON_CSV_UNREADABLE,
             },
         };
         out.items.push(unreadable_item("CSV", f.basis, reason));
@@ -890,8 +982,10 @@ pub fn export_items(files: &[ExportFile], over60: bool, keep_checks: bool) -> Co
     out
 }
 
+const FORMULA_START: [char; 8] = ['=', '+', '-', '@', '＝', '＋', '－', '＠'];
+
 fn csv_field(s: &str) -> String {
-    let guarded = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    let guarded = if s.trim_start().starts_with(FORMULA_START) {
         format!("'{s}")
     } else {
         s.to_string()

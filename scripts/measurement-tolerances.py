@@ -45,6 +45,7 @@ step_a_us(시험 / 소제목 / 통계)로 따로 낸다(규칙은 a_us와 같다
   기대값 줄(reference가 expected — 「잘림 표시」·over60의 최대)은 단위와 무관하게 건수 줄처럼
   차이가 0이 아니면 문제로 세고 상수를 내는 데 쓰지 않는다.
   over60의 seconds 배열로는 초별 응답 시간 차이를 내지 않는다(초별 응답 시간을 판정하지 않는 시험).
+  소제목 「내보낸 파일」 줄(verify-export)은 리포트 JSON과 맞댄 줄이라 b_ms에 섞지 않는다.
 """
 import json
 import math
@@ -72,6 +73,7 @@ SHORT_P50_CASES = ("fixed", "errors", "steps", "fanout_vu", "spread", "steady")
 STDEV_SUFFIX = "본문까지 표준편차"
 # 응답 시간 줄을 같은 시험의 소제목 없는 줄과 같은 칸으로 모으는 소제목.
 STEADY_SECTION = "유지 구간"
+EXPORTS_SECTION = "내보낸 파일"
 # 초별 응답 시간을 판정하지 않는 시험(seconds 배열로 초별 차이를 내지 않는다).
 NO_SECOND_LATENCY_CASES = ("over60",)
 # 초별 값(raw.json의 seconds): 통계 -> (정답 쪽 키, Handicap 쪽 키, 정답을 나누는 수, 백분위 q(천분율) 또는 None)
@@ -279,6 +281,8 @@ def main(argv):
             for (c, sec, l), r in rows.items()
             if r["unit"] == "millis"
             and not r["band"]
+            and not r["expected"]
+            and sec != EXPORTS_SECTION
             and not l.startswith((GROUP_PREFIX, SETUP_TIME_PREFIX))
             for d in r["diffs"]
         ]

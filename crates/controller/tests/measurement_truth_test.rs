@@ -512,6 +512,16 @@ fn real_report_to_csv_matches_verify() {
     use handicap_verify::exports::{compare_csv, parse_csv};
     let report = export_fixture();
     let bytes = handicap_controller::export::report_to_csv(&report);
+    let text = std::str::from_utf8(&bytes).unwrap();
+    // 통과한 요청이 없는 스텝(건수 = 오류 수)의 줄은 통계 칸이 비어 끝나고, `*` 줄에는 60초로 자른 최대가 있다.
+    assert!(
+        text.contains("\n01HX0000000000000000000012,10,10,,,,,,,,,\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n*,30,13,1.000,2.500,2.000,4.000,5.000,6.000,60000.000,1.234,true\n"),
+        "{text}"
+    );
     let rows = parse_csv(&bytes).expect("컨트롤러가 낸 CSV를 읽는다");
     let json = serde_json::to_value(&report).unwrap();
     let items = compare_csv(&rows, &json, "", true, false).items;

@@ -1,7 +1,8 @@
 use handicap_verify::compare::{Item, Verdict};
 use handicap_verify::exports::{
-    BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, ExportFile, REASON_CSV_UNREADABLE, ReadError,
-    SECTION_EXPORTS, clip_text, compare_csv, export_items, exports_csv, parse_csv, unreadable_item,
+    BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, CellCheck, ExportFile, MAX_CSV_CELLS,
+    MAX_REPORT_STEPS, REASON_CSV_TOO_MANY_CELLS, REASON_CSV_UNREADABLE, ReadError, SECTION_EXPORTS,
+    clip_text, compare_csv, export_items, exports_csv, parse_csv, unreadable_item,
 };
 
 fn stats() -> serde_json::Value {
@@ -817,4 +818,176 @@ fn exports_csv_quotes_fields() {
         .filter(|r| r.first().is_some_and(|c| c == "csv") && r[3] == evil)
         .count();
     assert_eq!(n, 1);
+}
+
+const STEP_HEADER: &str =
+    "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n";
+const STAR_ROW: &str = "*,30,13,1.000,2.500,2.000,4.000,5.000,6.000,7.001,1.234,false\n";
+
+/// 스텝 `n`개짜리 리포트(준비 스텝·응답 시간 기준 없음)와 그와 맞는 CSV.
+fn many_steps(n: usize) -> (serde_json::Value, String) {
+    let mut r = report();
+    let o = r.as_object_mut().unwrap();
+    o.remove("setup");
+    o.remove("latency_basis");
+    let steps: Vec<serde_json::Value> = (0..n)
+        .map(|i| serde_json::json!({ "step_id": format!("s{i}"), "count": 1, "error_count": 0 }))
+        .collect();
+    r["steps"] = serde_json::json!(steps);
+    let mut csv = String::from(STEP_HEADER);
+    for i in 0..n {
+        csv.push_str(&format!("s{i},1,0,,,,,,,,,\n"));
+    }
+    csv.push_str(STAR_ROW);
+    (r, csv)
+}
+
+#[test]
+fn report_steps_at_the_cap_are_compared() {
+    let (r, csv) = many_steps(MAX_REPORT_STEPS);
+    let out = compare_csv(&rows(&csv), &r, "", false, true);
+    assert_eq!(out.items.len(), 1);
+    let i = &out.items[0];
+    let cells = (MAX_REPORT_STEPS as u64 + 1) * 11;
+    assert_eq!(
+        (i.verdict, i.measured, i.cells),
+        (Verdict::Match, 0.0, Some(cells))
+    );
+    assert_eq!(out.checks.len() as u64, cells);
+}
+
+#[test]
+fn report_steps_over_the_cap_are_one_line() {
+    let (r, csv) = many_steps(MAX_REPORT_STEPS + 1);
+    let out = compare_csv(&rows(&csv), &r, "", false, true);
+    assert_eq!(out.items.len(), 1);
+    let i = &out.items[0];
+    assert_eq!(i.label, format!("CSV · {BUNDLE_STEPS}"));
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.note.as_deref(), Some("리포트의 스텝 줄이 너무 많음"));
+    assert_eq!(i.cells, Some(0));
+    assert!(i.details.is_empty());
+    assert!(out.checks.is_empty());
+}
+
+#[test]
+fn report_setup_steps_over_the_cap_are_one_line() {
+    let mut r = report();
+    let step = r["setup"]["steps"][0].clone();
+    let steps: Vec<serde_json::Value> = (0..=MAX_REPORT_STEPS)
+        .map(|i| {
+            let mut s = step.clone();
+            s["step_id"] = serde_json::json!(format!("u{i}"));
+            s
+        })
+        .collect();
+    r["setup"]["steps"] = serde_json::json!(steps);
+    let out = compare_csv(&rows(CSV), &r, "", false, true);
+    let i = bundle(&out.items, BUNDLE_SETUP);
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.note.as_deref(), Some("리포트의 스텝 줄이 너무 많음"));
+    assert_eq!(i.cells, Some(0));
+    assert!(out.checks.iter().all(|c| c.bundle != BUNDLE_SETUP));
+    // 다른 묶음은 그대로 맞댄다 — 파일의 준비 스텝 블록은 모르는 줄로 세지 않는다.
+    assert_eq!(bundle(&out.items, BUNDLE_STEPS).verdict, Verdict::Match);
+    assert_eq!(
+        bundle(&out.items, BUNDLE_LATENCY_BASIS).verdict,
+        Verdict::Match
+    );
+    assert_eq!(out.checks.len(), 33 + 1);
+}
+
+#[test]
+fn parse_csv_too_many_cells() {
+    let ok = "x,x\n".repeat(MAX_CSV_CELLS / 2);
+    let parsed = parse_csv(ok.as_bytes()).unwrap();
+    assert_eq!(parsed.iter().map(Vec::len).sum::<usize>(), MAX_CSV_CELLS);
+    let over = format!("{ok}x\n");
+    assert_eq!(parse_csv(over.as_bytes()), Err(ReadError::TooManyCells));
+}
+
+#[test]
+fn parse_csv_commas_only_is_too_many_cells() {
+    // 줄 하나에 쉼표만 — 줄 수 상한에는 닿지 않는다.
+    let body = format!("{}\n", ",".repeat(2 * MAX_CSV_CELLS));
+    assert_eq!(parse_csv(body.as_bytes()), Err(ReadError::TooManyCells));
+}
+
+#[test]
+fn export_items_too_many_cells() {
+    let big = ",".repeat(MAX_CSV_CELLS);
+    let out = export_items(&[file("", Ok(&big))], false, true);
+    assert_eq!(out.items.len(), 1);
+    assert_eq!(
+        out.items[0].note.as_deref(),
+        Some(REASON_CSV_TOO_MANY_CELLS)
+    );
+    assert_eq!(REASON_CSV_TOO_MANY_CELLS, "CSV 칸이 너무 많음");
+}
+
+#[test]
+fn clip_text_replaces_bidi_and_zero_width() {
+    assert_eq!(
+        clip_text(
+            "a\u{200B}b\u{200F}c\u{202A}d\u{202E}e\u{2060}f\u{2069}g\u{2028}h\u{2029}i\u{FEFF}j한글 Latin"
+        ),
+        "a?b?c?d?e?f?g?h?i?j한글 Latin"
+    );
+    assert_eq!(clip_text("\u{200C}\u{202C}\u{2066}"), "???");
+}
+
+/// 덤프 CSV에 적힌 파일 값 칸.
+fn dumped_file_value(got: &str) -> String {
+    let c = CellCheck {
+        file: "csv",
+        basis: "",
+        bundle: "b",
+        row: "r".to_string(),
+        column: "c".to_string(),
+        got: got.to_string(),
+        want: String::new(),
+        same: false,
+    };
+    let text = exports_csv(&[c]);
+    let line = text.lines().nth(1).unwrap();
+    line.split(',').nth(5).unwrap().to_string()
+}
+
+#[test]
+fn exports_csv_formula_guard_variants() {
+    assert_eq!(dumped_file_value(" =1+1"), "' =1+1");
+    assert_eq!(dumped_file_value("＝1"), "'＝1");
+    assert_eq!(dumped_file_value("＋1"), "'＋1");
+    assert_eq!(dumped_file_value("－1"), "'－1");
+    assert_eq!(dumped_file_value("＠1"), "'＠1");
+    assert_eq!(dumped_file_value("-1"), "'-1");
+    assert_eq!(dumped_file_value("12.5"), "12.5");
+}
+
+#[test]
+fn over60_max_text_differs_in_details() {
+    let mut r = report();
+    r["summary"]["stats"]["max_us"] = serde_json::json!(60_000_000);
+    r["summary"]["stats"]["capped"] = serde_json::json!(true);
+    let star = |max: &str| {
+        mutated(
+            "*,30,13,1.000,2.500,2.000,4.000,5.000,6.000,7.001,1.234,false",
+            &format!("*,30,13,1.000,2.500,2.000,4.000,5.000,6.000,{max},1.234,true"),
+        )
+    };
+    let max_item = |csv: &str| {
+        compare_csv(&rows(csv), &r, "", true, false)
+            .items
+            .into_iter()
+            .find(|i| i.label == "CSV · 전체 줄의 최대")
+            .unwrap()
+    };
+    let i = max_item(&star("60000.0"));
+    assert_eq!((i.measured, i.verdict), (60000.0, Verdict::Mismatch));
+    assert_eq!(i.details, ["파일 60000.0, 기대 60000.000"]);
+    let i = max_item(&star("60000.000"));
+    assert_eq!(i.verdict, Verdict::Match);
+    assert!(i.details.is_empty());
 }

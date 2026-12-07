@@ -2746,6 +2746,7 @@ fn export_rows_in_raw_json() {
 fn export_texts() {
     let with = render_html(&with_exports(export_rows()));
     assert!(with.contains("<dt>내보낸 파일</dt>"));
+    assert!(with.contains("파일은 늘 그 run의 기본 표본 기준이고, 통과한 요청과 실패한 요청을 나눠 기록한 run(이 도구가 만드는 run은 모두 그렇다)에서 기본 표본은 통과한 요청이다."));
     assert!(with.contains("XLSX·비교 내보내기·계단 내보내기·진단 내보내기·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
     assert!(!with.contains("CSV·XLSX·인쇄 숫자와 리포트 API의 일치"));
     let all_match = render_html(&with_exports(export_rows().into_iter().take(1).collect()));

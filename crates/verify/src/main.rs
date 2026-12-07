@@ -176,10 +176,11 @@ async fn main() -> ExitCode {
 fn write_outputs(out: &std::path::Path, result: &mut SuiteResult) -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
     for c in &mut result.cases {
-        if !c.export_checks.is_empty() {
+        let checks = std::mem::take(&mut c.export_checks);
+        if !checks.is_empty() {
             std::fs::write(
                 out.join(format!("exports-{}.csv", c.id)),
-                exports_csv(&c.export_checks),
+                exports_csv(&checks),
             )?;
         }
         if let Some(log) = c.log.take() {

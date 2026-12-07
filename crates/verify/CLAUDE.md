@@ -25,3 +25,4 @@
 - 보고서 모양의 기준은 목업 `docs/superpowers/mockups/2026-11-30-measurement-truth-report.html` 「합친 안」. 모양 확인은 `VERIFY_SAMPLE_OUT=<폴더> cargo test -p handicap-verify --test report_test -- --ignored`로 만든 표본을 인쇄 폭(718px)에서 넘침을 재서 한다. (measurement-truth)
 - **내보낸 파일은 정답 서버가 아니라 리포트 JSON과 맞대고 허용 폭이 없다** — 파일은 리포트 값을 옮겨 적은 것이다. 어긋나면 규칙을 느슨하게 하지 말고 `--dump-exports`로 그 칸을 떼어 보고한다. 파일은 늘 기본 표본이라 표본 인자 없는 리포트와 맞댄다(`export_plan`). (verify-export)
 - **파일에서 온 글자는 `clip_text`를 거쳐서만 보고서·터미널·`raw.json`에 싣는다** — 묶음마다 한 줄이고 어긋난 칸은 `EXTRA_ROWS`개까지다. 라이브러리의 오류 글자는 싣지 않고 정해 둔 사유 글만 쓴다. (verify-export)
+- **기다리는 줄은 리포트에서 오므로 리포트의 배열 길이에도 상한을 둔다** — `steps`·`setup.steps`가 `MAX_REPORT_STEPS`(10,000)를 넘으면 그 묶음은 줄·맞댄 칸 없이 불일치 한 줄이다(본문 상한 `MAX_BODY`만으로는 스텝 수가 묶이지 않고, `--dump-exports`는 기다린 칸마다 `CellCheck`를 쌓는다). 파일 쪽은 줄 수만이 아니라 칸 수 합(`MAX_CSV_CELLS`)도 넣기 전에 센다 — 쉼표만 이어진 본문은 줄 하나로 칸 수백만 개를 만든다. (verify-export 최종 리뷰)
