@@ -49,6 +49,9 @@ fn full_a_us(case_id: &str, stat: Stat) -> Option<u64> {
         "submilli" => [300, 1_000, 800, 1_500, 2_000, 4_600],
         // 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-timeaxis).
         "spread" => [600, 600, 600, 600, 700, 700],
+        // 아래 두 줄은 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-timeaxis 조각 B).
+        "steady" => [900, 600, 700, 700, 800, 1_000],
+        "over60" => [700, 1_000, 600, 1_400, 1_500, 1_400],
         _ => return None,
     };
     stat_at(stat).map(|at| row[at])
@@ -61,6 +64,8 @@ fn short_p50_a_us(case_id: &str) -> Option<u64> {
         "errors" => Some(14_000),
         // 2026-12-07에 짧은 판 10번(디버그 빌드)을 재어 정했다(verify-timeaxis).
         "spread" => Some(13_000),
+        // 2026-12-07에 짧은 판 10번(디버그 빌드)을 재어 정했다(verify-timeaxis 조각 B).
+        "steady" => Some(10_000),
         _ => None,
     }
 }
@@ -90,6 +95,9 @@ fn full_body_a_us(case_id: &str, stat: Stat) -> Option<u64> {
         "submilli" => [300, 900, 800, 1_300, 1_800, 4_300],
         // 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-timeaxis).
         "spread" => [600, 600, 600, 600, 700, 700],
+        // 아래 두 줄은 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-timeaxis 조각 B).
+        "steady" => [900, 800, 800, 800, 900, 1_000],
+        "over60" => [700, 1_000, 700, 1_400, 1_600, 1_400],
         _ => return None,
     };
     stat_at(stat).map(|at| row[at])
@@ -102,6 +110,8 @@ fn short_body_p50_a_us(case_id: &str) -> Option<u64> {
         "errors" => Some(14_000),
         // 2026-12-07에 짧은 판 10번(디버그 빌드)을 재어 정했다(verify-timeaxis).
         "spread" => Some(13_000),
+        // 2026-12-07에 짧은 판 10번(디버그 빌드)을 재어 정했다(verify-timeaxis 조각 B).
+        "steady" => Some(10_000),
         _ => None,
     }
 }
@@ -181,6 +191,8 @@ fn full_group_a_ms(case_id: &str, stat: Stat) -> Option<u64> {
 fn full_second_mean_a_us(case_id: &str) -> Option<u64> {
     match case_id {
         "spread" => Some(700),
+        // 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-timeaxis 조각 B).
+        "steady" => Some(1_000),
         _ => None,
     }
 }
@@ -189,6 +201,8 @@ fn full_second_mean_a_us(case_id: &str) -> Option<u64> {
 fn full_second_pct_a_ms(case_id: &str, stat: Stat) -> Option<u64> {
     match (case_id, stat) {
         ("spread", Stat::P50) | ("spread", Stat::P95) => Some(1),
+        // 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-timeaxis 조각 B).
+        ("steady", Stat::P50) | ("steady", Stat::P95) => Some(1),
         _ => None,
     }
 }
@@ -197,6 +211,9 @@ fn full_second_pct_a_ms(case_id: &str, stat: Stat) -> Option<u64> {
 fn full_stdev_a_us(case_id: &str) -> Option<(u64, u64)> {
     match case_id {
         "spread" => Some((300, 300)),
+        // 아래 두 줄은 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-timeaxis 조각 B).
+        "steady" => Some((300, 300)),
+        "over60" => Some((300, 1_100)),
         _ => None,
     }
 }

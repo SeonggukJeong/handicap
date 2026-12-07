@@ -38,6 +38,13 @@ step_a_us(시험 / 소제목 / 통계)로 따로 낸다(규칙은 a_us와 같다
      초별 p99는 위쪽을 판정하지 않으므로 차이만 찍고 값은 「판정 안 함」이다(아래 한계는 본다).
   아래 한계(평균 −(정답 × 0.001 + 1)µs, 백분위 −(정답 × 0.001 + 1)ms)를 깬 초는 표준 오류에 적고 종료 코드 1.
   단위가 seconds인 줄(「한계를 넘은 초」)은 건수 줄처럼 차이가 0이 아니면 문제로 센다.
+
+유지 구간·60초를 넘는 응답(verify-timeaxis 조각 B):
+  소제목 「유지 구간」의 응답 시간 줄은 같은 시험의 소제목 없는 줄과 같은 칸으로 모은다(step_a_us로 내지 않는다).
+  아래–위 한계 줄(「구간 시작」)은 단위가 millis여도 b_ms에 섞지 않는다.
+  기대값 줄(reference가 expected — 「잘림 표시」·over60의 최대)은 단위와 무관하게 건수 줄처럼
+  차이가 0이 아니면 문제로 세고 상수를 내는 데 쓰지 않는다.
+  over60의 seconds 배열로는 초별 응답 시간 차이를 내지 않는다(초별 응답 시간을 판정하지 않는 시험).
 """
 import json
 import math
@@ -61,8 +68,12 @@ SETUP_TIME_PREFIX = "준비 응답 시간 "
 # 응답 시간의 위쪽을 판정하지 않는 시험(상수를 내지 않는다).
 NO_UPPER_CASES = ("timeout", "conn_close", "redirect")
 # 짧은 판에서 p50 위쪽 한계를 판정하는 시험.
-SHORT_P50_CASES = ("fixed", "errors", "steps", "fanout_vu", "spread")
+SHORT_P50_CASES = ("fixed", "errors", "steps", "fanout_vu", "spread", "steady")
 STDEV_SUFFIX = "본문까지 표준편차"
+# 응답 시간 줄을 같은 시험의 소제목 없는 줄과 같은 칸으로 모으는 소제목.
+STEADY_SECTION = "유지 구간"
+# 초별 응답 시간을 판정하지 않는 시험(seconds 배열로 초별 차이를 내지 않는다).
+NO_SECOND_LATENCY_CASES = ("over60",)
 # 초별 값(raw.json의 seconds): 통계 -> (정답 쪽 키, Handicap 쪽 키, 정답을 나누는 수, 백분위 q(천분율) 또는 None)
 SECOND_STATS = (
     ("Mean", "mean_us", "mean_us", 1, None),
@@ -163,7 +174,7 @@ def main(argv):
             if case.get("verdict") == "돌리지 않음":
                 print(f"{p}: {cid}: 돌리지 않음 — 건너뜀", file=sys.stderr)
                 continue
-            if case.get("seconds"):
+            if case.get("seconds") and cid not in NO_SECOND_LATENCY_CASES:
                 second_diffs(p, cid, case["seconds"], sec_acc, problems)
             for it in case["items"]:
                 sec = it.get("section") or ""
@@ -172,7 +183,13 @@ def main(argv):
                 name = f"{sec} / {it['label']}" if sec else it["label"]
                 key = (cid, sec, it["label"])
                 if key not in rows:
-                    rows[key] = {"unit": it["unit"], "diffs": [], "rel": []}
+                    rows[key] = {
+                        "unit": it["unit"],
+                        "diffs": [],
+                        "rel": [],
+                        "band": it.get("band_lower") is not None,
+                        "expected": it.get("reference") == "expected",
+                    }
                     order.append(key)
                 t, m = it["truth"], it["measured"]
                 if m is None or t is None:
@@ -188,7 +205,7 @@ def main(argv):
                         problems.append(
                             f"{p}: {cid}: {name}: 한계 밖 아래={fmt(it['band_lower'])} 위={fmt(it['band_upper'])} measured={fmt(m)}"
                         )
-                elif it["unit"] in ("count", "seconds"):
+                elif it["unit"] in ("count", "seconds") or it.get("reference") == "expected":
                     if d != 0 or it["verdict"] != "일치":
                         problems.append(
                             f"{p}: {cid}: {name}: 건수 불일치 truth={fmt(t)} measured={fmt(m)}"
@@ -219,12 +236,14 @@ def main(argv):
     # 칸별 최대 차이(micros)
     cells = {}
     for (cid, sec, label), r in rows.items():
-        if r["unit"] != "micros" or not r["diffs"]:
+        if r["unit"] != "micros" or not r["diffs"] or r["expected"]:
             continue
         cs = stat_of(label)
         if cs is None:
             continue
         const, st = cs
+        if sec == STEADY_SECTION:
+            sec = ""
         if sec:
             const = "step_a_us"
         key = (const, cid, sec, st)
@@ -258,7 +277,9 @@ def main(argv):
         body = [
             abs(d)
             for (c, sec, l), r in rows.items()
-            if r["unit"] == "millis" and not l.startswith((GROUP_PREFIX, SETUP_TIME_PREFIX))
+            if r["unit"] == "millis"
+            and not r["band"]
+            and not l.startswith((GROUP_PREFIX, SETUP_TIME_PREFIX))
             for d in r["diffs"]
         ]
         if body:

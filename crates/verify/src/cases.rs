@@ -318,7 +318,14 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
             errors(5, 3),
             timeout(5, 3),
             steps_case(5, 3),
-            spread_case(5, 3),
+            steady_case(
+                5,
+                SteadyDef {
+                    ramp_secs: 0,
+                    hold_secs: 6,
+                    discard_secs: 1,
+                },
+            ),
             fanout_vu_case(5, 2, 3),
         ];
     }
@@ -400,6 +407,15 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
     ];
     cases.extend(structure_cases());
     cases.push(spread_case(20, 20));
+    cases.push(steady_case(
+        20,
+        SteadyDef {
+            ramp_secs: 5,
+            hold_secs: 20,
+            discard_secs: 5,
+        },
+    ));
+    cases.push(over60_case());
     cases.extend(piece_b_cases());
     cases
 }

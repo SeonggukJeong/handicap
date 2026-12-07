@@ -97,7 +97,7 @@ async fn short_suite_matches_truth() {
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
     assert_eq!(
         ids,
-        ["fixed", "errors", "timeout", "steps", "spread", "fanout_vu"]
+        ["fixed", "errors", "timeout", "steps", "steady", "fanout_vu"]
     );
     assert_eq!(r.suite, Suite::Short);
 
@@ -114,7 +114,7 @@ async fn short_suite_matches_truth() {
             }
             assert!(item_in(compared(c), "스텝 a", "요청 수").truth > 0.0);
         }
-        if c.id == "spread" {
+        if c.id == "steady" {
             let items = compared(c);
             for label in [
                 "요청이 있는 초 수",
@@ -126,18 +126,46 @@ async fn short_suite_matches_truth() {
                 assert_eq!(
                     item_in(items, "초별", label).verdict,
                     Verdict::Match,
-                    "spread: {label}"
+                    "steady: {label}"
                 );
             }
             assert!(item_in(items, "초별", "요청이 있는 초 수").truth >= 3.0);
-            assert!(
-                item(items, "통과한 요청 본문까지 표준편차")
-                    .measured
-                    .is_finite()
+            let steady_rows: Vec<&Item> = items
+                .iter()
+                .filter(|i| i.section.as_deref() == Some("유지 구간"))
+                .collect();
+            assert!(!steady_rows.is_empty(), "steady: 유지 구간 항목이 없음");
+            for i in &steady_rows {
+                assert_eq!(
+                    i.verdict,
+                    Verdict::Match,
+                    "steady 유지 구간: {} (정답 {}, 값 {}, 띠 {:?})",
+                    i.label,
+                    i.truth,
+                    i.measured,
+                    i.band
+                );
+            }
+            let secs = item_in(items, "유지 구간", "측정 초 수").measured;
+            assert!(secs == 4.0 || secs == 5.0, "측정 초 수 {secs}");
+            item_in(items, "유지 구간", "구간 시작");
+            let stdevs: Vec<&Item> = items
+                .iter()
+                .filter(|i| i.label == "통과한 요청 본문까지 표준편차")
+                .collect();
+            assert_eq!(stdevs.len(), 2, "표준편차 줄은 유지 구간 안팎에 하나씩");
+            assert_eq!(
+                stdevs
+                    .iter()
+                    .filter(|i| i.section.as_deref() == Some("유지 구간"))
+                    .count(),
+                1
             );
-            assert!(c.seconds.is_some(), "spread: seconds 없음");
+            assert!(stdevs.iter().all(|i| i.measured.is_finite()));
+            assert!(c.seconds.is_some(), "steady: seconds 없음");
+            assert!(c.steady.is_some(), "steady: 유지 구간 정보 없음");
         }
-        let prefixes: &[&str] = if matches!(c.id, "errors" | "spread") {
+        let prefixes: &[&str] = if matches!(c.id, "errors" | "steady") {
             &["통과한 요청 ", "실패한 요청 ", "모든 요청 "]
         } else {
             &[""]
@@ -323,13 +351,13 @@ async fn short_suite_matches_truth() {
         Verdict::Mismatch
     );
 
-    // 되돌려 확인(초별): spread의 기록 하나를 다음 초로 옮긴다.
+    // 되돌려 확인(초별): steady의 기록 하나를 다음 초로 옮긴다.
     let spec = suite(Suite::Short)
         .into_iter()
-        .find(|s| s.id == "spread")
+        .find(|s| s.id == "steady")
         .unwrap();
-    let spread = r.cases.iter().find(|c| c.id == "spread").unwrap();
-    let log = spread.log.as_ref().expect("keep_records");
+    let steady = r.cases.iter().find(|c| c.id == "steady").unwrap();
+    let log = steady.log.as_ref().expect("keep_records");
     let mut shifted = CaseLog {
         records: log.records.clone(),
         overflowed: log.overflowed,
@@ -341,12 +369,29 @@ async fn short_suite_matches_truth() {
         .expect("응답을 내보낸 기록");
     rec.wall_sent_us = rec.wall_sent_us.map(|t| t + 1_000_000);
     rec.wall_after_us = rec.wall_after_us.map(|t| t + 1_000_000);
-    let CaseOutcome::Compared(v) = compare_any(&spec, &shifted, &spread.reports, &tol_short())
+    let CaseOutcome::Compared(v) = compare_any(&spec, &shifted, &steady.reports, &tol_short())
     else {
         panic!("실행 실패")
     };
     assert_eq!(
         item_in(&v, "초별", "요청 수가 다른 초").verdict,
+        Verdict::Mismatch
+    );
+
+    // 되돌려 확인(유지 구간): 리포트가 준 구간 시작을 1초 앞으로 옮긴다.
+    let mut early = steady.reports.clone();
+    for name in ["passed", "failed", "all"] {
+        let window = &mut early
+            .get_mut(&format!("steady:{name}"))
+            .expect("유지 구간 기준 리포트")["basis"]["window"];
+        let start = window["start_ms"].as_i64().expect("start_ms");
+        window["start_ms"] = serde_json::json!(start - 1_000);
+    }
+    let CaseOutcome::Compared(v) = compare_any(&spec, log, &early, &tol_short()) else {
+        panic!("실행 실패")
+    };
+    assert_eq!(
+        item_in(&v, "유지 구간", "요청 수").verdict,
         Verdict::Mismatch
     );
 

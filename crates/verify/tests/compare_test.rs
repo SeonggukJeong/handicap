@@ -804,6 +804,8 @@ fn suite_shapes() {
             "parallel",
             "setup",
             "spread",
+            "steady",
+            "over60",
             "redirect",
             "fanout_rate",
             "fanout_vu"
@@ -812,12 +814,13 @@ fn suite_shapes() {
     let short: Vec<CaseSpec> = suite(Suite::Short);
     assert_eq!(
         short.iter().map(|s| s.id).collect::<Vec<_>>(),
-        ["fixed", "errors", "timeout", "steps", "spread", "fanout_vu"]
+        ["fixed", "errors", "timeout", "steps", "steady", "fanout_vu"]
     );
     for s in &short {
-        assert_eq!(s.duration_secs, 3);
+        let secs = if s.id == "steady" { 6 } else { 3 };
+        assert_eq!(s.duration_secs, secs, "{}", s.id);
         assert_eq!(s.profile["vus"], 5);
-        assert_eq!(s.profile["duration_seconds"], 3);
+        assert_eq!(s.profile["duration_seconds"], secs, "{}", s.id);
     }
     for s in suite(Suite::Full).iter().chain(&short) {
         assert_eq!(s.profile["latency_basis"], "body", "{}", s.id);
@@ -916,6 +919,14 @@ fn condition_texts() {
             "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 20초",
         ),
         (
+            "steady",
+            "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 상승 5초 · 유지 20초(앞 5초 버림)",
+        ),
+        (
+            "over60",
+            "첫 요청은 61초, 나머지는 10ms · 응답은 초 가운데 구간에만 · VU 3 · 10초 · HTTP 타임아웃 90초",
+        ),
+        (
             "redirect",
             "302로 다른 주소를 알려 주고(hop) 그 주소가 10ms 뒤 200(land) · VU 5 · 10초",
         ),
@@ -948,7 +959,7 @@ fn condition_texts() {
     );
     assert_eq!(
         short[4].1,
-        "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 5 · 3초"
+        "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 5 · 상승 0초 · 유지 6초(앞 1초 버림)"
     );
     assert_eq!(
         short[5].1,
@@ -3038,4 +3049,52 @@ fn over60_second_rows_carry_capped() {
     let last = rows.iter().find(|r| r["sec"] == 61).unwrap();
     assert_eq!(last["handicap"]["capped"], json!(true));
     assert_eq!(rows[0]["handicap"]["capped"], json!(false));
+}
+
+#[test]
+fn timeaxis_b_constants_are_pinned() {
+    let full = Tolerances::for_os("macos", Suite::Full);
+    let short = Tolerances::for_os("macos", Suite::Short);
+    let stats = [
+        Stat::Min,
+        Stat::Mean,
+        Stat::P50,
+        Stat::P90,
+        Stat::P95,
+        Stat::P99,
+    ];
+    let steady_header = [900, 600, 700, 700, 800, 1_000];
+    let steady_body = [900, 800, 800, 800, 900, 1_000];
+    let over60_header = [700, 1_000, 600, 1_400, 1_500, 1_400];
+    let over60_body = [700, 1_000, 700, 1_400, 1_600, 1_400];
+    for (at, st) in stats.into_iter().enumerate() {
+        assert_eq!(full.a_us("steady", st), Some(steady_header[at]), "{st:?}");
+        assert_eq!(
+            full.body_a_us("steady", st),
+            Some(steady_body[at]),
+            "{st:?}"
+        );
+        assert_eq!(full.a_us("over60", st), Some(over60_header[at]), "{st:?}");
+        assert_eq!(
+            full.body_a_us("over60", st),
+            Some(over60_body[at]),
+            "{st:?}"
+        );
+        let short_want = (st == Stat::P50).then_some(10_000);
+        assert_eq!(short.a_us("steady", st), short_want, "{st:?}");
+        assert_eq!(short.body_a_us("steady", st), short_want, "{st:?}");
+    }
+    for id in ["steady", "over60"] {
+        assert_eq!(full.a_us(id, Stat::Max), None, "{id}");
+        assert_eq!(full.body_a_us(id, Stat::Max), None, "{id}");
+    }
+    assert_eq!(full.stdev_a_us("steady"), Some((300, 300)));
+    assert_eq!(full.stdev_a_us("over60"), Some((300, 1_100)));
+    assert_eq!(short.stdev_a_us("steady"), None);
+    assert_eq!(full.second_mean_a_us("steady"), Some(1_000));
+    assert_eq!(full.second_pct_a_ms("steady", Stat::P50), Some(1));
+    assert_eq!(full.second_pct_a_ms("steady", Stat::P95), Some(1));
+    assert_eq!(full.second_pct_a_ms("steady", Stat::P99), None);
+    assert_eq!(full.second_mean_a_us("over60"), None);
+    assert_eq!(short.second_mean_a_us("steady"), None);
 }

@@ -330,7 +330,7 @@ async fn unconfirmed_stop_skips_remaining_cases() {
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
     assert_eq!(
         ids,
-        ["fixed", "errors", "timeout", "steps", "spread", "fanout_vu"]
+        ["fixed", "errors", "timeout", "steps", "steady", "fanout_vu"]
     );
     assert_eq!(r.suite, Suite::Short);
     assert!(
@@ -350,7 +350,11 @@ async fn unconfirmed_stop_skips_remaining_cases() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn confirmed_stop_continues_with_next_case() {
-    let stub = run_stub(0, "running", true).await;
+    let stub = run_stub_with(StubCfg {
+        settings: Some(settings_body("2000")),
+        ..cfg(0, "running", true)
+    })
+    .await;
     let target = Target::attach(&stub.base).await.unwrap();
     let bounds = Bounds {
         run_limit: Some(Duration::from_secs(1)),
@@ -732,6 +736,7 @@ async fn bounds_only_filters_suite() {
 async fn bad_scenario_id_requests_nothing_with_it() {
     let stub = run_stub_with(StubCfg {
         scenario_id: "../../api/x",
+        settings: Some(settings_body("2000")),
         ..cfg(0, "completed", true)
     })
     .await;
@@ -1316,7 +1321,11 @@ async fn skip_and_fail_reasons_have_no_target_text() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn attached_short_suite_skips_fanout_vu() {
-    let stub = run_stub(0, "running", true).await;
+    let stub = run_stub_with(StubCfg {
+        settings: Some(settings_body("2000")),
+        ..cfg(0, "running", true)
+    })
+    .await;
     let target = Target::attach(&stub.base).await.unwrap();
     let bounds = Bounds {
         run_limit: Some(Duration::from_secs(1)),
@@ -1336,8 +1345,28 @@ async fn attached_short_suite_skips_fanout_vu() {
     assert!(c.step_new_conn.is_empty() && c.reports.is_empty());
     assert_eq!(c.new_conn_requests, 0);
     assert_eq!(c.endings, [0; 4]);
-    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 1);
     assert_eq!(stub.run_posts.load(Ordering::SeqCst), 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn steady_settings_unreadable_creates_no_run() {
+    let stub = run_stub_with(cfg(0, "completed", true)).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let bounds = Bounds {
+        only: Some("steady".to_string()),
+        ..Bounds::default()
+    };
+    let r = run_suite_with(&target, Suite::Short, false, &bounds)
+        .await
+        .unwrap();
+    let c = r.cases.iter().find(|c| c.id == "steady").unwrap();
+    assert!(
+        matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == SETTINGS_READ_FAILED),
+        "steady가 실행 실패(설정 읽기)가 아님"
+    );
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 0);
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 1);
 }
 
 /// `--dump-requests` 길: 요청 기록은 남기고 리포트는 비교 직후 버린다.

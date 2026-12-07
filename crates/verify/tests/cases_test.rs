@@ -196,6 +196,8 @@ fn suites_include_structure_cases() {
             "parallel",
             "setup",
             "spread",
+            "steady",
+            "over60",
             "redirect",
             "fanout_rate",
             "fanout_vu"
@@ -204,7 +206,7 @@ fn suites_include_structure_cases() {
     let short: Vec<&str> = suite(Suite::Short).iter().map(|c| c.id).collect();
     assert_eq!(
         short,
-        ["fixed", "errors", "timeout", "steps", "spread", "fanout_vu"]
+        ["fixed", "errors", "timeout", "steps", "steady", "fanout_vu"]
     );
     let v = suite(Suite::Short).pop().unwrap();
     assert_eq!(v.prep, Prep::CapacityVus(2));
@@ -261,9 +263,17 @@ fn piece_b_ids_and_shapes() {
     assert!(f.check_dropped && f.check_rate);
 
     let full = suite(Suite::Full);
+    let prep_of = |id: &str| full.iter().find(|c| c.id == id).unwrap().prep;
+    assert_eq!(prep_of("steady"), Prep::SingleWorker(20));
+    assert_eq!(prep_of("over60"), Prep::BackstopGrace(60));
     for c in full
         .iter()
-        .filter(|c| !matches!(c.id, "redirect" | "fanout_rate" | "fanout_vu"))
+        .filter(|c| {
+            !matches!(
+                c.id,
+                "redirect" | "fanout_rate" | "fanout_vu" | "steady" | "over60"
+            )
+        })
         .chain(structure_cases().iter())
     {
         assert_eq!(c.prep, Prep::None, "{}", c.id);
@@ -491,7 +501,7 @@ fn avoid_edge_only_on_one_shot_responses() {
 }
 
 #[test]
-fn only_spread_avoids_edge() {
+fn timeaxis_cases_avoid_edge() {
     let mut avoiding = std::collections::BTreeSet::new();
     for c in every_case() {
         for name in step_names(&c) {
@@ -503,7 +513,10 @@ fn only_spread_avoids_edge() {
             }
         }
     }
-    assert_eq!(avoiding.into_iter().collect::<Vec<_>>(), ["spread"]);
+    assert_eq!(
+        avoiding.into_iter().collect::<Vec<_>>(),
+        ["over60", "spread", "steady"]
+    );
 }
 
 #[test]
