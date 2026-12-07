@@ -2,7 +2,7 @@
 
 - 유형: `platform`
 - 날짜: 2026-12-07
-- 상태: 조각 A 구현(2026-12-07, 실측값은 `docs/dev/measurement-verification.md` 「초별 값·표준편차(verify-timeaxis 조각 A)」) · 조각 B 설계
+- 상태: 조각 A 완료(2026-12-07, 코드 `3b32ed6e`..`2bb3f498`, 판단·연기 roadmap §B116, 실측값은 `docs/dev/measurement-verification.md` 「초별 값·표준편차(verify-timeaxis 조각 A)」) · 조각 B 설계
 - 출처: roadmap §A20 ③ 「집계 다시 계산」의 둘째 조각(③a 시나리오 구조·부하기 여러 대 → **③b 시간축·통계** → ③c 내보내기 일치). 사용자 결정(2026-12-07): US 초안 승인(「이상 없으면 진행하자」) · 접근 「가. 경계를 피하는 시험」 승인(「추천안으로 진행하자」).
 - 앞 단계: ① `docs/superpowers/specs/2026-11-30-measurement-truth-design.md`(아래 「①spec」), ③a `docs/superpowers/specs/2026-12-05-verify-structure-design.md`(아래 「③a spec」). 이 문서는 두 문서의 요구사항을 그대로 이어받고 새로 더하는 것만 적는다.
 - 엔진·워커·proto·DB·UI 변화 없음. `crates/verify`, 컨트롤러 테스트 하나(`crates/controller/tests/measurement_truth_test.rs`), `scripts/measurement-tolerances.py`, 문서.
