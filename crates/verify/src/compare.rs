@@ -888,8 +888,15 @@ fn second_stat_label(stat: Stat) -> String {
 struct SecondData {
     base: i64,
     truth: BTreeMap<i64, TruthSecond>,
+    /// 정답 기록의 첫 초 − `STRAY_SECS`부터 끝 초 + `STRAY_SECS`까지의 리포트 초.
     report: Option<BTreeMap<i64, ReportSecond>>,
+    /// 그 범위 밖이라 뺀 리포트 초의 수.
+    stray: usize,
 }
+
+/// 리포트의 초가 정답 기록의 첫 초·끝 초에서 이만큼 넘게 떨어져 있으면 번호를 싣지 않고 개수만 센다.
+/// 리포트는 대상이 준 값이라 초 값이 아무 숫자일 수 있다(번호 계산이 넘치거나 절대 시각이 드러난다).
+const STRAY_SECS: i64 = 60;
 
 /// 기록이 없거나 표본 이름을 정할 수 없으면 None.
 fn second_data(
@@ -902,12 +909,24 @@ fn second_data(
     let sample = resolve_sample(name, report).ok()?;
     let base = base_second(log)?;
     let all: Vec<&Record> = log.records.iter().collect();
+    let truth = truth_seconds(&all, &is_error_record, &|r: &Record| {
+        in_sample_record(r, sample)
+    });
+    let first = truth.keys().next().copied().unwrap_or(base);
+    let last = truth.keys().next_back().copied().unwrap_or(base);
+    let span = first.saturating_sub(STRAY_SECS)..=last.saturating_add(STRAY_SECS);
+    let mut stray = 0;
+    let report = report_seconds(report).map(|mut m| {
+        let before = m.len();
+        m.retain(|k, _| span.contains(k));
+        stray = before - m.len();
+        m
+    });
     Some(SecondData {
         base,
-        truth: truth_seconds(&all, &is_error_record, &|r: &Record| {
-            in_sample_record(r, sample)
-        }),
-        report: report_seconds(report),
+        truth,
+        report,
+        stray,
     })
 }
 
@@ -1155,11 +1174,18 @@ fn second_items(
         }
         return Ok(out);
     };
-    out.push(count_item(
+    let mut present = count_item(
         SECOND_PRESENT_LABEL,
         sd.truth.len() as u64,
-        rep.len() as f64,
-    ));
+        (rep.len() + sd.stray) as f64,
+    );
+    if sd.stray > 0 {
+        present.note = Some(format!(
+            "정답 기록의 앞뒤 {STRAY_SECS}초 밖인 리포트 초 {}개(초 번호는 싣지 않음)",
+            sd.stray
+        ));
+    }
+    out.push(present);
     second_count_items(&sd, rep, &mut out);
     for stat in SECOND_STATS {
         out.push(second_latency_item(spec, tol, &sd, rep, stat));

@@ -662,6 +662,28 @@ async fn bounds_edge_margin_in_result() {
         .await
         .unwrap();
     assert_eq!((r.edge_margin_ms, r.edge_margin_default), (180, false));
+    assert_eq!(r.only, None);
+    // 기본값과 같은 값을 플래그로 줘도 기본값이다.
+    let same = Bounds {
+        edge_margin_ms: Some(default_edge_margin_ms(Suite::Short)),
+        ..Bounds::default()
+    };
+    let r = run_suite_with(&target, Suite::Short, false, &same)
+        .await
+        .unwrap();
+    assert!(r.edge_margin_default);
+    // 범위 밖 여유는 패닉이 아니라 Err.
+    for bad in [0, 251] {
+        let b = Bounds {
+            edge_margin_ms: Some(bad),
+            ..Bounds::default()
+        };
+        assert!(
+            run_suite_with(&target, Suite::Short, false, &b)
+                .await
+                .is_err()
+        );
+    }
     let r = run_suite_with(&target, Suite::Short, false, &Bounds::default())
         .await
         .unwrap();
@@ -688,6 +710,7 @@ async fn bounds_only_filters_suite() {
         .unwrap();
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
     assert_eq!(ids, ["errors"]);
+    assert_eq!(r.only.as_deref(), Some("errors"));
     let none = Bounds {
         only: Some("nope".into()),
         ..Bounds::default()

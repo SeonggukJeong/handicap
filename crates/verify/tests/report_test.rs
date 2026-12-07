@@ -9,7 +9,7 @@ use handicap_verify::report::{
     all_pass, fmt_diff, fmt_diff_in_row, fmt_value, raw_json, render_html, requests_csv,
     summary_line,
 };
-use handicap_verify::tolerance::Tolerances;
+use handicap_verify::tolerance::{Tolerances, default_edge_margin_ms};
 use handicap_verify::wake::{WakeDelay, busy_p999_us};
 use serde_json::{Value, json};
 
@@ -88,8 +88,9 @@ fn suite(cases: Vec<CaseResult>) -> SuiteResult {
         elapsed_secs: 372,
         tolerances_measured_here: true,
         suite: Suite::Full,
-        edge_margin_ms: 100,
+        edge_margin_ms: default_edge_margin_ms(Suite::Full),
         edge_margin_default: true,
+        only: None,
         cases,
     }
 }
@@ -2043,6 +2044,8 @@ fn spread_report() -> SuiteResult {
 const SPREAD_CONFIRMED: &str =
     "초마다의 요청 수·오류 수·상태 코드별 수·응답 시간 표본 수가 정답 서버 기록과 같았다.";
 const OLD_CANNOT: &str = "초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답";
+const SHORT_CANNOT: &str =
+    "유지 구간 기준·표준편차, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 스텝별 초별 값";
 const NEW_CANNOT: &str =
     "유지 구간 기준, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 스텝별 초별 값";
 
@@ -2053,10 +2056,10 @@ fn spread_report_texts() {
         "<dt>초별 값</dt>",
         "초는 벽시계 초이다. 정답 쪽은 정답 서버가 응답을 내보낸 시각의 초, Handicap 쪽은 부하기가 그 응답을 기록한 시각의 초이다. 「한계를 넘은 초」 행은 초마다 두 쪽 값을 맞대어 한계를 넘은 초의 수를 적는다. 초마다의 값은 raw.json의 seconds에 있다. 초마다의 한계는 아래쪽이 −(정답 값 × 0.1% + 평균 1µs·백분위 1ms), 위쪽이 정답 값 × 0.1% + 실측 여유이다. 표본이 100개 미만인 초와 새 연결 요청이 그 값에 닿을 수 있는 초는 아래쪽만 본다. 초별 p99는 아래쪽만 본다. 한 초의 p99는 위쪽 표본 몇 개가 정하고, 부하기 쪽의 짧은 멈춤 한 번이 그때 진행 중이던 요청 모두에 들어가 그 값만 움직인다.",
         "<dt>경계 피하기</dt>",
-        "초별 값을 보는 시험에서 정답 서버는 응답을 각 초의 시작에서 100ms 뒤부터 끝의 100ms 앞까지에만 내보낸다. 그 밖의 순간에 준비된 응답은 다음 초의 100ms 자리까지 붙잡는다. 붙잡은 시간은 정답 쪽 응답 시간에도 들어간다.",
+        "초별 값을 보는 시험에서 정답 서버는 응답을 각 초의 시작에서 10ms 뒤부터 끝의 10ms 앞까지에만 내보낸다. 그 밖의 순간에 준비된 응답은 다음 초의 10ms 자리까지 붙잡는다. 붙잡은 시간은 정답 쪽 응답 시간에도 들어간다.",
         "<dt>표준편차</dt>",
         "정답 쪽은 표본 값 그대로 낸 모집단 표준편차이다. Handicap은 응답 시간 분포(유효 숫자 3자리)에서 같은 식으로 낸다. 한계는 양쪽 모두 실측 허용 폭이다.",
-        "초 경계 앞뒤 100ms 안에 끝난 요청이 어느 초에 들어가는지는 이 검사가 보지 않는다.",
+        "초 경계 앞뒤 10ms 안에 끝난 요청이 어느 초에 들어가는지는 이 검사가 보지 않는다.",
         "시험 도중 PC의 시계가 조정되면 초별 항목이 어긋날 수 있다.",
         NEW_CANNOT,
         SPREAD_CONFIRMED,
@@ -2073,6 +2076,9 @@ fn spread_report_texts() {
     assert!(!html.contains("한계는 양쪽 모두 실측 허용 폭이다."));
     assert!(html.contains("짧은 판은 값만 싣고 판정하지 않는다."));
     assert!(html.contains(SPREAD_CONFIRMED));
+    // 짧은 판은 표준편차를 판정하지 않으므로 「판단할 수 없는 것」에 표준편차가 남는다.
+    assert!(html.contains(SHORT_CANNOT));
+    assert!(!html.contains(NEW_CANNOT));
 }
 
 #[test]
@@ -2208,4 +2214,62 @@ fn note_markup_only_in_seconds_section() {
             "{section:?}: {line}"
         );
     }
+}
+
+#[test]
+fn only_run_is_stated() {
+    let mut r = spread_report();
+    assert!(!render_html(&r).contains("하나만 돌렸다"));
+    assert_eq!(raw_json(&r)["only"], Value::Null);
+    r.only = Some("spread".to_string());
+    let html = render_html(&r);
+    assert!(html.contains("<dt>돌린 시험</dt>"));
+    assert!(html.contains("이 실행은 묶음 가운데 시험 spread 하나만 돌렸다."));
+    assert_eq!(raw_json(&r)["only"], json!("spread"));
+}
+
+#[test]
+fn raw_json_has_edge_margin() {
+    let mut r = spread_report();
+    let v = raw_json(&r);
+    assert_eq!(v["edge_margin_ms"], json!(10));
+    assert_eq!(v["edge_margin_default"], json!(true));
+    r.edge_margin_ms = 180;
+    r.edge_margin_default = false;
+    let v = raw_json(&r);
+    assert_eq!(v["edge_margin_ms"], json!(180));
+    assert_eq!(v["edge_margin_default"], json!(false));
+}
+
+/// 요약 표의 「응답 시간 최대 차이」는 판정한 줄에서만 고른다(짧은 판의 표준편차처럼 값만 싣는 줄은 뺀다).
+#[test]
+fn summary_latency_diff_skips_unjudged_rows() {
+    let judged = item(
+        "본문까지 p50",
+        Unit::Micros,
+        10_000.0,
+        10_200.0,
+        Some(-11.0),
+        Some(600.0),
+        Verdict::Match,
+        None,
+    );
+    let unjudged = item(
+        "본문까지 표준편차",
+        Unit::Micros,
+        10_000.0,
+        19_000.0,
+        None,
+        None,
+        Verdict::Match,
+        Some("판정하지 않음(이 판의 판정 대상이 아님)"),
+    );
+    let html = render_html(&suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![judged, unjudged]),
+    )]));
+    // 판정한 줄의 차이는 요약 표와 상세 표에 한 번씩, 값만 싣는 줄의 차이는 상세 표에만.
+    assert_eq!(html.matches("+0.200ms").count(), 2, "{html}");
+    assert_eq!(html.matches("+9.000ms").count(), 1, "{html}");
 }

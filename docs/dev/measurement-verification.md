@@ -957,6 +957,17 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 - 붙기 방식: 같은 릴리즈 빌드의 컨트롤러를 `--rest 127.0.0.1:8099 --grpc 127.0.0.1:8098 --worker-mode subprocess`로 따로 띄우고 `./target/release/handicap-verify --controller http://127.0.0.1:8099 --suite full --only spread`로 붙었다 — 「73 / 73 항목 일치, 실행 실패 0건」.
 - 짧은 판 테스트의 길이: `cargo nextest run -p handicap-controller --test measurement_truth_test`를 `spread`를 넣기 전에 세 번(25.087초 · 25.003초 · 25.036초), 넣은 뒤 세 번(29.318초 · 29.443초 · 29.690초) — 약 4.4초 늘었다. `cargo nextest run --workspace`(테스트 4,013개)와 함께 돌린 세 번에서 이 테스트는 23.037–23.730초였고 모두 통과했다(여유 10ms가 그 부하에서 버텼다). 혼자 돌릴 때가 더 긴 까닭은 확인하지 않았다. 그 세 번 가운데 한 번은 이 조각이 건드리지 않은 테스트 `multi_worker_fanout_e2e::two_worker_open_loop_fanout_completes`가 0.729초 만에 실패했다(실패 글은 남기지 못했다. 혼자 한 번·`--stress-count 10`은 모두 통과).
 
+**리뷰 뒤 고친 것(같은 날, 위 실측 뒤).** 브랜치 전체 리뷰와 보안 리뷰의 지적으로 출력 넷을 고쳤다. 판정 규칙과 상수는 그대로다.
+
+- 리포트의 초가 정답 기록의 첫 초·끝 초에서 60초 넘게 떨어져 있으면 초 번호를 싣지 않고 개수만 센다: 「요청이 있는 초 수」의 Handicap 값에 더해 「불일치」가 되고 덧말에 「정답 기록의 앞뒤 60초 밖인 리포트 초 N개(초 번호는 싣지 않음)」가 붙는다. `raw.json`의 `seconds`에도 넣지 않는다. 리포트는 붙은 대상이 준 값이라 초 값이 아무 숫자일 수 있고, 그대로 번호를 계산하면 넘치거나 절대 시각이 드러난다(테스트 `stray_report_seconds_are_counted_not_numbered`).
+- `raw.json` 맨 위에 `edge_margin_ms`·`edge_margin_default`·`only`를 싣는다. `--only`로 돌린 보고서의 「측정 정의」에 「돌린 시험: 이 실행은 묶음 가운데 시험 <id> 하나만 돌렸다.」가 붙는다. 위 보관 결과 넷은 이 수정 앞에 만든 것이라 이 칸과 문장이 없다(`mismatch-failed-p50`은 `--only spread` 실행이다).
+- 「이 실행은 기본값이 아닌 여유를 썼다.」는 여유가 그 판의 기본값과 다를 때만 붙는다(`--edge-margin-ms 10`처럼 기본값과 같은 값을 준 실행에는 붙지 않는다).
+- 짧은 판 보고서의 「이 결과만으로 판단할 수 없는 것」에 표준편차를 남긴다(짧은 판은 표준편차를 판정하지 않는다). 요약 표의 「응답 시간 최대 차이」는 판정한 줄에서만 고른다(값만 싣는 줄은 뺀다).
+
+고친 뒤 확인: `--only spread` 한 번 「73 / 73」, `raw.json`에 `edge_margin_ms` 10 · `edge_margin_default` true · `only` 「spread」, 보고서에 「돌린 시험」 문장 1곳. `--only spread --edge-margin-ms 10` 한 번 「73 / 73」, 보고서에 「기본값이 아닌 여유」 0곳. 전체 판은 이 수정 뒤에 다시 돌리지 않았다.
+
+덧말이 가장 긴 경우의 모양은 표본 보고서(`VERIFY_SAMPLE_OUT`, 어긋난 초 10개를 적은 152자 덧말)로 쟀다: 폭 718px 창(화면 규칙, 내용 폭 669px)에서 `spread` 표 669px, 덧말 649px × 39px(두 줄), 항목 줄과 덧말 줄 사이 틈·테두리 0. 덧말을 라벨 칸 안에 두던 처음 모양에서는 표가 1,288px로 넘쳤다.
+
 ## 4. 판정하지 않는 칸과 이유
 
 - **최대의 위쪽**: 어느 시험이든 최대는 아래쪽만 판정한다. 새 연결 요청의 연결 시간이 최대 자리에 들어가도 정답 쪽이 볼 수 없다(spec R13). 시험마다 5번 중 최대 차이는 위 「상수 도출 표」의 `Max` 줄에 있다.

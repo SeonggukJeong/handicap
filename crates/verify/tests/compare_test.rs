@@ -2195,3 +2195,46 @@ fn second_p99_judges_lower_only() {
     let i = find(&v, "초별 p95: 한계를 넘은 초");
     assert_eq!((i.measured, i.verdict), (1.0, Verdict::Mismatch));
 }
+
+/// 붙은 대상이 정답 기록의 앞뒤 60초 밖인 초를 리포트에 넣어도 초 번호 계산이 넘치지 않고,
+/// 그 초의 번호(절대 시각에서 나온 값)를 싣지 않는다. 개수만 세어 「요청이 있는 초 수」를 불일치로 낸다.
+#[test]
+fn stray_report_seconds_are_counted_not_numbered() {
+    let (log, mut r) = standard();
+    let t0s = (T0 / 1_000_000) as i64;
+    let w = r["windows"].as_array_mut().unwrap();
+    for ts in [i64::MIN, i64::MAX, 0, t0s + 11 + 61, t0s - 61] {
+        w.push(json!({"ts_second": ts, "count": 1, "error_count": 0, "n": 1}));
+    }
+    // 60초 안의 초는 지금처럼 번호와 함께 적는다.
+    w.push(json!({"ts_second": t0s + 11 + 60, "count": 1, "error_count": 0, "n": 1}));
+    let s = seconds_spec(LatencyMode::Judged);
+    let v = run_sec(&s, &log, r.clone());
+    let present = find(&v, "요청이 있는 초 수");
+    assert_eq!((present.truth, present.measured), (12.0, 18.0));
+    assert_eq!(present.verdict, Verdict::Mismatch);
+    assert_eq!(
+        present.note.as_deref(),
+        Some("정답 기록의 앞뒤 60초 밖인 리포트 초 5개(초 번호는 싣지 않음)")
+    );
+    let counts = find(&v, "요청 수가 다른 초");
+    assert_eq!(counts.measured, 1.0);
+    assert_eq!(
+        counts.note.as_deref(),
+        Some("초 13개 · 다른 초: 71(없음/1)")
+    );
+    for i in &v {
+        let note = i.note.as_deref().unwrap_or("");
+        for bad in ["17000", "9223", "-"] {
+            assert!(!note.contains(bad), "{}: {note}", i.label);
+        }
+    }
+    let rows = second_rows(&s, &log, &one(r)).expect("rows");
+    assert_eq!(rows.as_array().unwrap().len(), 13);
+    assert!(!rows.to_string().contains("9223"));
+
+    // 범위 밖 초가 없으면 덧말이 없다.
+    let (log, r) = standard();
+    let v = run_sec(&s, &log, r);
+    assert_eq!(find(&v, "요청이 있는 초 수").note, None);
+}

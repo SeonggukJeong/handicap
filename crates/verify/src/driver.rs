@@ -785,6 +785,8 @@ pub struct SuiteResult {
     pub edge_margin_ms: u32,
     /// 여유가 그 판의 기본값이다.
     pub edge_margin_default: bool,
+    /// `--only`로 시험 하나만 돌렸으면 그 id.
+    pub only: Option<String>,
     pub cases: Vec<CaseResult>,
 }
 
@@ -957,6 +959,9 @@ pub async fn run_suite_with(
     let edge_margin_ms = bounds
         .edge_margin_ms
         .unwrap_or_else(|| default_edge_margin_ms(kind));
+    if !(1..=250).contains(&edge_margin_ms) {
+        anyhow::bail!("경계 피하기 여유는 1–250ms여야 한다: {edge_margin_ms}");
+    }
     let tol = Tolerances::for_os(os, kind).with_edge_margin_ms(edge_margin_ms);
     let server = TruthServer::start()
         .await
@@ -1114,7 +1119,8 @@ pub async fn run_suite_with(
         tolerances_measured_here: tol.measured_here(),
         suite: kind,
         edge_margin_ms,
-        edge_margin_default: bounds.edge_margin_ms.is_none(),
+        edge_margin_default: edge_margin_ms == default_edge_margin_ms(kind),
+        only: bounds.only.clone(),
         cases,
     })
 }

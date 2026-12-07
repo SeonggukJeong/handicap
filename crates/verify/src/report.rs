@@ -324,7 +324,8 @@ fn count_diff_text(items: &[Item]) -> String {
     }
 }
 
-/// 요약 표의 「응답 시간 최대 차이」: 시간 항목 가운데 |차이|가 가장 큰 것.
+/// 요약 표의 「응답 시간 최대 차이」: 판정한 시간 항목 가운데 |차이|가 가장 큰 것.
+/// 한계가 양쪽 다 없는 줄(값만 싣는 줄)은 고르지 않는다.
 fn latency_diff_text(items: &[Item]) -> String {
     let micros = |i: &Item| match i.unit {
         Unit::Micros => diff_of(i).abs(),
@@ -332,7 +333,11 @@ fn latency_diff_text(items: &[Item]) -> String {
     };
     items
         .iter()
-        .filter(|i| matches!(i.unit, Unit::Micros | Unit::Millis) && diff_of(i).is_finite())
+        .filter(|i| {
+            matches!(i.unit, Unit::Micros | Unit::Millis)
+                && diff_of(i).is_finite()
+                && (i.lower.is_some() || i.upper.is_some())
+        })
         .max_by(|a, b| micros(a).total_cmp(&micros(b)))
         .map_or("–".to_string(), |i| item_diff(diff_of(i), i))
 }
@@ -747,6 +752,12 @@ pub fn render_html(r: &SuiteResult) -> String {
             "이 운영체제에서는 허용 폭의 근거 실측이 없어 macOS에서 잰 값을 썼다.".to_string(),
         ));
     }
+    if let Some(only) = &r.only {
+        defs.push((
+            "돌린 시험",
+            format!("이 실행은 묶음 가운데 시험 {only} 하나만 돌렸다."),
+        ));
+    }
     let margin = r.edge_margin_ms;
     if has_seconds {
         defs.push(("초별 값", "초는 벽시계 초이다. 정답 쪽은 정답 서버가 응답을 내보낸 시각의 초, Handicap 쪽은 부하기가 그 응답을 기록한 시각의 초이다. 「한계를 넘은 초」 행은 초마다 두 쪽 값을 맞대어 한계를 넘은 초의 수를 적는다. 초마다의 값은 raw.json의 seconds에 있다. 초마다의 한계는 아래쪽이 −(정답 값 × 0.1% + 평균 1µs·백분위 1ms), 위쪽이 정답 값 × 0.1% + 실측 여유이다. 표본이 100개 미만인 초와 새 연결 요청이 그 값에 닿을 수 있는 초는 아래쪽만 본다. 초별 p99는 아래쪽만 본다. 한 초의 p99는 위쪽 표본 몇 개가 정하고, 부하기 쪽의 짧은 멈춤 한 번이 그때 진행 중이던 요청 모두에 들어가 그 값만 움직인다.".to_string()));
@@ -808,7 +819,10 @@ pub fn render_html(r: &SuiteResult) -> String {
     } else {
         ", 리다이렉트를 따라가는 요청의 건수 정의"
     };
-    let seconds_phrase = if has_seconds {
+    let seconds_phrase = if has_seconds && r.suite == Suite::Short {
+        // 짧은 판은 표준편차를 판정하지 않는다.
+        "유지 구간 기준·표준편차, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 스텝별 초별 값"
+    } else if has_seconds {
         "유지 구간 기준, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 스텝별 초별 값"
     } else {
         "초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답"
@@ -972,6 +986,9 @@ pub fn raw_json(r: &SuiteResult) -> Value {
         "cores": r.cores,
         "elapsed_secs": r.elapsed_secs,
         "tolerances_measured_here": r.tolerances_measured_here,
+        "edge_margin_ms": r.edge_margin_ms,
+        "edge_margin_default": r.edge_margin_default,
+        "only": r.only,
         "suite": match r.suite {
             Suite::Full => "full",
             Suite::Short => "short",

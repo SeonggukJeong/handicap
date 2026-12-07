@@ -125,6 +125,7 @@ pub fn report_seconds(report: &Value) -> Option<BTreeMap<i64, ReportSecond>> {
 /// 경계 피하기 시험의 기록 가운데, 쓰기 전 시각의 초 안 위치가 `[margin, 1000 − margin)` 밖이거나
 /// 쓴 뒤 시각이 다른 초인 기록 수. `wall_sent_us`가 없는 기록은 세지 않는다.
 pub fn off_zone(records: &[&Record], margin_ms: u32) -> u64 {
+    debug_assert!((1..=250).contains(&margin_ms), "{margin_ms}");
     let lo = u64::from(margin_ms) * 1_000;
     let hi = MICROS_PER_SEC - lo;
     records

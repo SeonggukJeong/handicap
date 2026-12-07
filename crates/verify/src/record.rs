@@ -28,7 +28,8 @@ pub struct Record {
     pub t_read: Instant,
     /// 요청을 다 읽은 때의 UNIX 마이크로초.
     pub wall_read_us: u64,
-    /// 응답을 쓰기 직전(`t_last` 자리)의 UNIX 마이크로초. 응답을 쓰지 못했으면 None.
+    /// 응답을 쓰기 직전의 UNIX 마이크로초. 한 번에 쓰는 응답과 끝까지 보낸 응답은 마지막 조각을
+    /// 쓰기 직전(`t_last` 자리), 본문 도중 끊긴 응답은 머리를 쓰기 직전. 응답을 쓰지 못했으면 None.
     pub wall_sent_us: Option<u64>,
     /// 응답을 다 쓴 직후의 UNIX 마이크로초. 응답을 쓰지 못했으면 None.
     pub wall_after_us: Option<u64>,

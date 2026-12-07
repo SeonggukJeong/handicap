@@ -7,7 +7,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::cases::Suite;
 use crate::record::{CaseLog, Ending, Record, Tags};
+use crate::tolerance::default_edge_margin_ms;
 
 #[derive(Clone, Debug)]
 pub struct Behavior {
@@ -31,10 +33,10 @@ pub struct Behavior {
 }
 
 pub const EDGE_RETRIES: u32 = 3;
-const DEFAULT_EDGE_MARGIN_MS: u32 = 100;
 
 /// 초 안의 위치 `pos_ms`(0–999)에서 가운데 구간 `[margin, 1000 − margin)`에 들어가기까지 기다릴 ms.
 pub fn edge_wait_ms(pos_ms: u32, margin_ms: u32) -> u32 {
+    debug_assert!((1..=250).contains(&margin_ms), "{margin_ms}");
     if pos_ms < margin_ms {
         margin_ms - pos_ms
     } else if pos_ms >= 1000 - margin_ms {
@@ -208,7 +210,7 @@ impl TruthServer {
         let shared = Arc::new(Shared {
             cases: Mutex::new(HashMap::new()),
             cap,
-            edge_margin_ms: AtomicU32::new(DEFAULT_EDGE_MARGIN_MS),
+            edge_margin_ms: AtomicU32::new(default_edge_margin_ms(Suite::Full)),
         });
         let accept_shared = shared.clone();
         let accept_task = tokio::spawn(async move {
