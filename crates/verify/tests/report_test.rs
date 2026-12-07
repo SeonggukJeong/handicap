@@ -2389,6 +2389,51 @@ fn steady_note_row_is_drawn() {
 }
 
 #[test]
+fn steady_note_row_is_for_count_rows_only() {
+    let render = |label: &str, unit: Unit, upper: Option<f64>, note: &str, section: &str| {
+        let mut i = item(
+            label,
+            unit,
+            1_000.0,
+            1_000.0,
+            None,
+            upper,
+            Verdict::Match,
+            Some(note),
+        );
+        i.section = Some(section.to_string());
+        render_html(&suite(vec![case(
+            "steady",
+            "유지 구간 기준",
+            CaseOutcome::Compared(vec![i]),
+        )]))
+    };
+    let max_note = "위쪽은 판정하지 않음(새 연결 요청 포함)";
+    let html = render(
+        "본문까지 최대",
+        Unit::Micros,
+        Some(500.0),
+        max_note,
+        "유지 구간",
+    );
+    assert!(!html.contains("<tr class=\"note-row"), "{html}");
+
+    let stdev_note = "판정하지 않음(이 판의 판정 대상이 아님)";
+    let html = render(
+        "본문까지 표준편차",
+        Unit::Micros,
+        None,
+        stdev_note,
+        "유지 구간",
+    );
+    assert!(!html.contains("<tr class=\"note-row"), "{html}");
+    assert_eq!(html.matches(stdev_note).count(), 1, "{html}");
+
+    let html = render("본문까지 p50", Unit::Micros, Some(500.0), "초 덧말", "초별");
+    assert!(html.contains("<tr class=\"note-row"), "{html}");
+}
+
+#[test]
 fn band_row_uses_item_unit() {
     let html = render_html(&suite(vec![case(
         "steady",

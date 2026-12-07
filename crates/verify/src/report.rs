@@ -240,15 +240,9 @@ fn item_row(item: &Item) -> String {
             esc(item.note.as_deref().unwrap_or("판정하지 않음"))
         ),
     };
-    let second_note = match item.note.as_deref() {
-        Some(n)
-            if matches!(
-                item.section.as_deref(),
-                Some(SECTION_SECONDS | SECTION_STEADY)
-            ) =>
-        {
-            Some(n)
-        }
+    let second_note = match (item.note.as_deref(), item.section.as_deref()) {
+        (Some(n), Some(SECTION_SECONDS)) => Some(n),
+        (Some(n), Some(SECTION_STEADY)) if item.unit == Unit::Count => Some(n),
         _ => None,
     };
     let (fail, diff_cls, verdict_cell) = if bad {

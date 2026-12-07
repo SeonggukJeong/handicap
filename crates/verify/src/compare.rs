@@ -304,6 +304,15 @@ pub(crate) fn last_us(r: &Record) -> Option<u64> {
         .map(|l| u64::try_from(l.duration_since(r.t_read).as_micros()).unwrap_or(u64::MAX))
 }
 
+/// 리포트에 맞대는 응답 시간 표본은 `CAP_US`로 자른다.
+fn capped(us: u64) -> u64 {
+    us.min(CAP_US)
+}
+
+fn capped_last_us(r: &Record) -> Option<u64> {
+    last_us(r).map(capped)
+}
+
 /// 리포트의 `latency_basis.steps` 배열. 블록이 없거나 기준이 본문까지가 아니면 Err.
 fn basis_steps(report: &Value) -> Result<&Vec<Value>, String> {
     let block = non_null(report, "latency_basis").ok_or(NO_BASIS_STEPS)?;
@@ -437,11 +446,7 @@ fn stdev_item(
     summary: Option<&Value>,
     tol: &Tolerances,
 ) -> Option<Item> {
-    let capped: Vec<u64> = records
-        .iter()
-        .filter_map(|r| last_us(r))
-        .map(|v| v.min(CAP_US))
-        .collect();
+    let capped: Vec<u64> = records.iter().filter_map(|r| capped_last_us(r)).collect();
     let truth = stdev_us(&capped)?;
     let measured = summary
         .and_then(|s| s.get("stdev_us"))
@@ -565,11 +570,7 @@ fn latency_items(
         };
         let body = BasisSide {
             name: "본문까지",
-            truth: records
-                .iter()
-                .filter_map(|r| last_us(r))
-                .map(|v| v.min(CAP_US))
-                .collect(),
+            truth: records.iter().filter_map(|r| capped_last_us(r)).collect(),
             measured: summary,
             missing_note: NO_SUMMARY_STATS,
             a_us: &|t, st| t.body_a_us(spec.id, st),
@@ -579,7 +580,7 @@ fn latency_items(
             truth: records
                 .iter()
                 .filter_map(|r| r.head_us())
-                .map(|v| v.min(CAP_US))
+                .map(capped)
                 .collect(),
             measured: step_side("header"),
             missing_note: "리포트에 스텝별 헤더까지 통계가 없음(정답 서버 칸은 p50)",
@@ -1261,7 +1262,10 @@ fn second_items(spec: &CaseSpec, tol: &Tolerances, sd: &SecondData) -> Vec<Item>
         }
         if spec.over60 {
             let mut item = capped_seconds_item(sd, f64::NAN);
-            item.note = Some(NO_WINDOWS_NOTE.to_string());
+            item.note = Some(match item.note.take() {
+                Some(max) => format!("{NO_WINDOWS_NOTE} · {max}"),
+                None => NO_WINDOWS_NOTE.to_string(),
+            });
             out.push(item);
         }
         return out;
@@ -1552,12 +1556,13 @@ fn steady_window(log: &CaseLog, report: &Value) -> Option<SteadyWindow> {
         return None;
     }
     let read_ms = log.records.iter().map(|r| r.wall_read_us).min()? / 1000;
+    let read_ms = i64::try_from(read_ms).unwrap_or(i64::MAX);
     Some(SteadyWindow {
         start_ms,
         end_ms,
         measured_seconds: w.get("measured_seconds").map_or(f64::NAN, num),
         base,
-        read_ms: i64::try_from(read_ms).ok()?,
+        read_ms,
     })
 }
 
@@ -1568,13 +1573,17 @@ pub fn steady_info(
     log: &CaseLog,
     reports: &BTreeMap<String, Value>,
 ) -> Option<Value> {
-    spec.steady?;
+    let def = spec.steady?;
     let first = spec.samples.first().copied().unwrap_or("");
     let w = steady_window(log, reports.get(&steady_key(first))?)?;
+    let longest = f64::from(def.ramp_secs) + f64::from(def.hold_secs);
+    let measured_seconds = (0.0..=longest)
+        .contains(&w.measured_seconds)
+        .then_some(w.measured_seconds);
     Some(json!({
         "start_sec": w.start_ms.div_euclid(1000) - w.base,
         "end_sec": w.end_ms.div_euclid(1000) - w.base,
-        "measured_seconds": w.measured_seconds,
+        "measured_seconds": measured_seconds,
     }))
 }
 
@@ -1603,18 +1612,20 @@ fn steady_basis_item(part: &Value, whole: &Value) -> Item {
     ) else {
         return expected_zero(label, Unit::Count, f64::NAN, None);
     };
-    let text = |b: &Value, key: &str| b.get(key).and_then(Value::as_str).map(str::to_owned);
+    fn text<'a>(b: &'a Value, key: &str) -> Option<&'a str> {
+        b.get(key).and_then(Value::as_str)
+    }
     let mut differ: Vec<&str> = Vec::new();
-    if text(p, "selected").as_deref() != Some("steady") {
+    if text(p, "selected") != Some("steady") {
         differ.push("유지 selected");
     }
-    if text(p, "state").as_deref() != Some("measured") {
+    if text(p, "state") != Some("measured") {
         differ.push("유지 state");
     }
     if p.get("t0_estimated").and_then(Value::as_bool) != Some(false) {
         differ.push("유지 t0_estimated");
     }
-    if text(w, "selected").as_deref() != Some("whole") {
+    if text(w, "selected") != Some("whole") {
         differ.push("전체 selected");
     }
     let note = (!differ.is_empty()).then(|| differ.join(", "));
@@ -1715,7 +1726,7 @@ fn steady_items(
             .filter(|s| s.is_object());
         let body = BasisSide {
             name: "본문까지",
-            truth: records.iter().filter_map(|r| last_us(r)).collect(),
+            truth: records.iter().filter_map(|r| capped_last_us(r)).collect(),
             measured: stats,
             missing_note: NO_SUMMARY_STATS,
             a_us: &|t, st| t.body_a_us(spec.id, st),
@@ -1736,29 +1747,31 @@ fn steady_items(
 
     let measured = summary.get("rps").map_or(f64::NAN, num);
     let seconds = win.measured_seconds;
-    out.push(if seconds.is_finite() && seconds > 0.0 {
-        let truth = inside.len() as f64 / seconds;
-        let band = truth * tol.rate_rel();
-        judge(
-            "초당 요청 수".to_string(),
-            Unit::PerSec,
-            truth,
-            measured,
-            Some(-band),
-            Some(band),
-            None,
-        )
-    } else {
-        judge(
-            "초당 요청 수".to_string(),
-            Unit::PerSec,
-            f64::NAN,
-            f64::NAN,
-            Some(0.0),
-            Some(0.0),
-            None,
-        )
-    });
+    let truth = inside.len() as f64 / seconds;
+    out.push(
+        if seconds.is_finite() && seconds > 0.0 && truth.is_finite() {
+            let band = truth * tol.rate_rel();
+            judge(
+                "초당 요청 수".to_string(),
+                Unit::PerSec,
+                truth,
+                measured,
+                Some(-band),
+                Some(band),
+                None,
+            )
+        } else {
+            judge(
+                "초당 요청 수".to_string(),
+                Unit::PerSec,
+                f64::NAN,
+                f64::NAN,
+                Some(0.0),
+                Some(0.0),
+                None,
+            )
+        },
+    );
     Ok(out)
 }
 
@@ -1896,7 +1909,7 @@ pub fn compare_structured(
     let sub = subset_of(&answered, sample);
     let body = BasisSide {
         name: "본문까지",
-        truth: sub.iter().filter_map(|r| last_us(r)).collect(),
+        truth: sub.iter().filter_map(|r| capped_last_us(r)).collect(),
         measured: non_null(summary, "stats").filter(|x| x.is_object()),
         missing_note: NO_SUMMARY_STATS,
         a_us: &|t, st| t.step_a_us(spec.id, "", st),
@@ -1941,7 +1954,7 @@ pub fn compare_structured(
         let sub = subset_of(last_response, sample);
         let side = BasisSide {
             name: "본문까지",
-            truth: sub.iter().filter_map(|r| last_us(r)).collect(),
+            truth: sub.iter().filter_map(|r| capped_last_us(r)).collect(),
             measured: row_by_id(Some(basis_rows), d.id)
                 .and_then(|b| non_null(b, "body"))
                 .filter(|b| b.is_object()),
@@ -2436,7 +2449,7 @@ fn setup_items(spec: &CaseSpec, s: &Structure, log: &CaseLog, report: &Value, ou
         "준비보다 먼저 나간 본 요청의 VU",
         t.m_before_s,
     ));
-    if let Some(ts) = truth_stats(s_recs.iter().filter_map(|r| last_us(r)).collect()) {
+    if let Some(ts) = truth_stats(s_recs.iter().filter_map(|r| capped_last_us(r)).collect()) {
         let tv = ts.p50_us as f64 / 1000.0;
         out.push(judge(
             "준비 응답 시간 p50".to_string(),

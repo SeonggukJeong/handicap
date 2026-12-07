@@ -2740,6 +2740,34 @@ fn steady_window_without_records() {
     let rate = steady_find(&v, "초당 요청 수");
     assert!(rate.truth.is_nan() && rate.measured.is_nan());
     assert_eq!(rate.verdict, Verdict::Mismatch);
+
+    for tiny in [5e-324_f64, 1e-306] {
+        let mut reports = steady_reports();
+        each_steady(&mut reports, |r| {
+            r["basis"]["window"]["measured_seconds"] = json!(tiny)
+        });
+        let v = steady_all(&reports);
+        let rate = steady_find(&v, "초당 요청 수");
+        assert!(rate.truth.is_nan() && rate.measured.is_nan(), "{tiny}");
+        assert_eq!(rate.verdict, Verdict::Mismatch, "{tiny}");
+    }
+}
+
+#[test]
+fn steady_body_truth_is_capped_at_60_seconds() {
+    let mut log = steady_log(400);
+    let long = &mut log.records[15 * 120 + 1];
+    let at = long.t_read + Duration::from_micros(61_000_000);
+    long.t_head = Some(at);
+    long.t_last = Some(at);
+    let mut reports = steady_reports();
+    reports.get_mut(&steady_key("passed")).unwrap()["summary"]["stats"]["max_us"] =
+        json!(60_000_000);
+    let v = items(steady_outcome(&log, &reports, steady_posted()));
+    assert_eq!(
+        steady_find(&v, "통과한 요청 본문까지 최대").truth,
+        60_000_000.0
+    );
 }
 
 #[test]
@@ -2796,6 +2824,23 @@ fn steady_info_is_relative() {
         info,
         Some(json!({ "start_sec": 11, "end_sec": 25, "measured_seconds": 14.0 }))
     );
+
+    for (given, want) in [
+        (Some(json!(1e300)), Value::Null),
+        (Some(json!(-1.0)), Value::Null),
+        (None, Value::Null),
+    ] {
+        let mut reports = steady_reports();
+        let w = &mut reports.get_mut(&steady_key("passed")).unwrap()["basis"]["window"];
+        match given {
+            Some(v) => w["measured_seconds"] = v,
+            None => {
+                w.as_object_mut().unwrap().remove("measured_seconds");
+            }
+        }
+        let info = steady_info(&steady_spec(), &steady_log(400), &reports).unwrap();
+        assert_eq!(info["measured_seconds"], want);
+    }
 }
 const O60_SECOND: u64 = T0 / 1_000_000;
 
@@ -2980,6 +3025,8 @@ fn over60_without_windows_is_mismatch() {
     let i = find(&v, "잘림 표시가 붙은 초 수");
     assert_eq!(i.verdict, Verdict::Mismatch);
     assert!(i.measured.is_nan());
+    let note = i.note.as_deref().unwrap();
+    assert!(note.contains("정답 서버의 실제 최대 "), "{note}");
 }
 
 #[test]
