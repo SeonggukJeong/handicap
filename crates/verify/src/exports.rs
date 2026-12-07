@@ -200,7 +200,7 @@ impl Bundle {
         Bundle {
             name,
             basis,
-            label: format!("{}CSV · {name}", basis_prefix(basis)),
+            label: bundle_label(basis, name),
             keep,
             expected: 0,
             bad: 0,
@@ -321,6 +321,14 @@ fn basis_prefix(basis: &str) -> &'static str {
     }
 }
 
+fn file_label(basis: &str, file: &str, name: &str) -> String {
+    format!("{}{file} · {name}", basis_prefix(basis))
+}
+
+fn bundle_label(basis: &str, name: &str) -> String {
+    file_label(basis, "CSV", name)
+}
+
 fn export_item(
     label: String,
     unit: Unit,
@@ -350,7 +358,7 @@ fn export_item(
 /// 파일을 읽지 못한 항목. `file`은 "CSV"·"XLSX".
 pub fn unreadable_item(file: &str, basis: &'static str, reason: &str) -> Item {
     export_item(
-        format!("{}{file} · 파일을 읽지 못함", basis_prefix(basis)),
+        file_label(basis, file, "파일을 읽지 못함"),
         Unit::Count,
         0.0,
         f64::NAN,
@@ -616,41 +624,51 @@ fn unknown_line(b: &mut Bundle, row: &[String]) {
 }
 
 /// 준비 스텝 블록 하나를 맞댄다. `rows[0]`이 요약, 나머지가 스텝 줄이다.
-fn compare_setup(b: &mut Bundle, block: Option<&[Vec<String>]>, rows: &[ExpRow]) {
+/// 블록 안의 모르는 줄(값 줄과 일곱 칸 머리 사이, 머리가 없을 때 남은 줄)은 돌려준다 —
+/// 「스텝 표와 전체 줄」 묶음이 센다.
+fn compare_setup<'a>(
+    b: &mut Bundle,
+    block: Option<&'a [Vec<String>]>,
+    rows: &[ExpRow],
+) -> Vec<&'a [String]> {
     let Some(block) = block else {
         b.missing_rows(|| "준비 스텝 블록: 파일에 없는 줄".to_string(), rows);
-        return;
+        return Vec::new();
     };
     let (summary, steps) = rows.split_at(rows.len().min(1));
     let head = block.first().map_or(&[][..], Vec::as_slice);
     let idx = analyze_header(b, head, &SETUP_SUMMARY_COLUMNS);
-    match (block.get(1), summary.first()) {
+    let header_at = block
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, r)| r.first().map(String::as_str) == Some("setup_step_id"))
+        .map(|(i, _)| i);
+    let value = block.get(1).filter(|_| header_at != Some(1));
+    match (value, summary.first()) {
         (Some(value), Some(exp)) => compare_row(b, exp, value, &idx, head.len()),
         (None, _) => b.missing_rows(|| format!("{SUMMARY_ROW}: 파일에 없는 줄"), summary),
         (Some(_), None) => {}
     }
-    let rest = block.get(2..).unwrap_or(&[]);
-    let at = rest
+    let start = if value.is_some() { 2 } else { 1 };
+    let end = header_at.unwrap_or(block.len());
+    let unknown: Vec<&[String]> = block
+        .get(start..end)
+        .unwrap_or(&[])
         .iter()
-        .position(|r| r.first().map(String::as_str) == Some("setup_step_id"));
-    let (before, header, body) = match at {
-        Some(p) => (
-            rest.get(..p).unwrap_or(&[]),
-            rest.get(p).map_or(&[][..], Vec::as_slice),
-            rest.get(p + 1..).unwrap_or(&[]),
-        ),
-        None => (rest, &[][..], &[][..]),
-    };
-    for row in before {
-        unknown_line(b, row);
+        .map(Vec::as_slice)
+        .collect();
+    match header_at {
+        Some(p) => {
+            let header = block.get(p).map_or(&[][..], Vec::as_slice);
+            let body = block.get(p + 1..).unwrap_or(&[]);
+            let idx = analyze_header(b, header, &SETUP_STEP_COLUMNS);
+            let seen = run_table(b, header.len(), &idx, "setup_step_id", body, steps);
+            report_missing(b, steps, &seen);
+        }
+        None => report_missing(b, steps, &vec![false; steps.len()]),
     }
-    if at.is_some() {
-        let idx = analyze_header(b, header, &SETUP_STEP_COLUMNS);
-        let seen = run_table(b, header.len(), &idx, "setup_step_id", body, steps);
-        report_missing(b, steps, &seen);
-    } else {
-        report_missing(b, steps, &vec![false; steps.len()]);
-    }
+    unknown
 }
 
 fn compare_latency(b: &mut Bundle, row: Option<&[String]>, want: Option<&str>) {
@@ -718,13 +736,14 @@ pub fn compare_csv(
         .filter(|v| !v.is_null())
         .map(|l| l.get("selected").and_then(Value::as_str));
 
-    let mut setup_block: Option<&[Vec<String>]> = None;
+    let mut setup_block: Option<(usize, &[Vec<String>])> = None;
     let mut latency_row: Option<&[String]> = None;
-    let mut unknown_blocks: Vec<&[Vec<String>]> = Vec::new();
-    for blk in blocks.iter().skip(1).copied() {
+    // 파일의 블록 순서(`n`)와 함께 모르는 줄들을 모은다.
+    let mut unknown: Vec<(usize, &[String])> = Vec::new();
+    for (n, blk) in blocks.iter().copied().enumerate().skip(1) {
         let first = blk.first().and_then(|r| r.first()).map(String::as_str);
         if first == Some("setup_ok") && setup_exp.is_some() && setup_block.is_none() {
-            setup_block = Some(blk);
+            setup_block = Some((n, blk));
         } else if blk.len() == 1
             && first == Some("latency_basis")
             && latency_want.is_some()
@@ -732,7 +751,7 @@ pub fn compare_csv(
         {
             latency_row = blk.first().map(Vec::as_slice);
         } else {
-            unknown_blocks.push(blk);
+            unknown.extend(blk.iter().map(|r| (n, r.as_slice())));
         }
     }
 
@@ -743,24 +762,30 @@ pub fn compare_csv(
         checks.extend(c);
     };
 
-    let steps_idx = header_index(head);
-    match &steps_exp {
+    let setup_bundle = setup_exp.as_ref().map(|rows| {
+        let mut b = Bundle::new(BUNDLE_SETUP, basis, keep_checks);
+        let lines = compare_setup(&mut b, setup_block.map(|(_, blk)| blk), rows);
+        let at = setup_block.map_or(0, |(n, _)| n);
+        unknown.extend(lines.into_iter().map(|r| (at, r)));
+        b
+    });
+    unknown.sort_by_key(|(n, _)| *n);
+
+    let steps_idx = match &steps_exp {
         Some(exp) => {
             let mut b = Bundle::new(BUNDLE_STEPS, basis, keep_checks);
             let idx = analyze_header(&mut b, head, &STEP_COLUMNS);
             let seen = run_table(&mut b, head.len(), &idx, "step_id", body, exp);
-            for blk in &unknown_blocks {
-                for row in blk.iter() {
-                    unknown_line(&mut b, row);
-                }
+            for (_, row) in &unknown {
+                unknown_line(&mut b, row);
             }
             report_missing(&mut b, exp, &seen);
             take(b.finish());
+            idx
         }
         None => {
-            let label = format!("{}CSV · {BUNDLE_STEPS}", basis_prefix(basis));
             let mut item = export_item(
-                label,
+                bundle_label(basis, BUNDLE_STEPS),
                 Unit::Count,
                 0.0,
                 f64::NAN,
@@ -769,11 +794,10 @@ pub fn compare_csv(
             );
             item.cells = Some(0);
             take((item, Vec::new()));
+            header_index(head)
         }
-    }
-    if let Some(rows) = &setup_exp {
-        let mut b = Bundle::new(BUNDLE_SETUP, basis, keep_checks);
-        compare_setup(&mut b, setup_block, rows);
+    };
+    if let Some(b) = setup_bundle {
         take(b.finish());
     }
     if let Some(want) = latency_want {
@@ -791,13 +815,12 @@ pub fn compare_csv(
 }
 
 fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 2] {
-    let pre = basis_prefix(basis);
     let value = max
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or(f64::NAN);
     let mut max_item = export_item(
-        format!("{pre}CSV · 전체 줄의 최대"),
+        bundle_label(basis, "전체 줄의 최대"),
         Unit::Millis,
         60000.0,
         value,
@@ -815,8 +838,8 @@ fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 
         Some("false") => 0.0,
         _ => f64::NAN,
     };
-    let cap_item = export_item(
-        format!("{pre}CSV · 전체 줄의 잘림 표시"),
+    let mut cap_item = export_item(
+        bundle_label(basis, "전체 줄의 잘림 표시"),
         Unit::Count,
         1.0,
         flag,
@@ -827,5 +850,7 @@ fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 
         },
         None,
     );
+    cap_item.lower = Some(0.0);
+    cap_item.upper = Some(0.0);
     [max_item, cap_item]
 }

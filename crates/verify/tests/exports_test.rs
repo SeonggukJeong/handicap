@@ -563,6 +563,108 @@ fn over60_rows() {
         .find(|i| i.label == "CSV · 전체 줄의 잘림 표시")
         .unwrap();
     assert_eq!((cap.measured, cap.verdict), (0.0, Verdict::Mismatch));
+
+    // 두 줄 모두 위·아래 한계가 0이다.
+    for i in plain
+        .iter()
+        .filter(|i| i.label.starts_with("CSV · 전체 줄의"))
+    {
+        assert_eq!((i.lower, i.upper), (Some(0.0), Some(0.0)), "{}", i.label);
+    }
+}
+
+#[test]
+fn setup_value_line_missing() {
+    // 값 줄 `5,1,0`이 없다: 요약 3칸이 빠지고 일곱 칸 머리는 제 머리로 읽힌다(스텝 줄 6칸은 맞음).
+    let items = run(&mutated("5,1,0\n", ""), &report());
+    let i = bundle(&items, BUNDLE_SETUP);
+    assert_eq!((i.measured, i.cells), (3.0, Some(9)));
+    assert_eq!(i.details, ["요약: 파일에 없는 줄"]);
+    assert_eq!(bundle(&items, BUNDLE_STEPS).verdict, Verdict::Match);
+}
+
+#[test]
+fn setup_seven_column_header_missing() {
+    // 머리가 없으면 스텝 줄 6칸이 빠지고, 남은 줄 하나는 모르는 줄 1칸(스텝 표와 전체 줄 묶음)이다.
+    let items = run(
+        &mutated(
+            "setup_step_id,count,error_count,p50_ms,p95_ms,max_ms,capped\n",
+            "",
+        ),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_SETUP);
+    assert_eq!((i.measured, i.cells), (6.0, Some(9)));
+    assert_eq!(i.details, ["01HX0000000000000000000021: 파일에 없는 줄"]);
+    let s = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(s.measured, 1.0);
+    assert_eq!(s.details, ["모르는 줄: 01HX0000000000000000000021"]);
+}
+
+#[test]
+fn second_setup_block_is_unknown_lines() {
+    // 둘째 블록의 네 줄이 모르는 줄 4칸이고 첫 블록은 그대로 일치다.
+    let block = "setup_ok,setup_failed,setup_interrupted\n5,1,0\nsetup_step_id,count,error_count,p50_ms,p95_ms,max_ms,capped\n01HX0000000000000000000021,6,1,12,60000,60000,true\n";
+    let csv = format!("{CSV}\n{block}");
+    let items = run(&csv, &report());
+    let s = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(s.measured, 4.0);
+    assert_eq!(s.details[0], "모르는 줄: setup_ok");
+    assert_eq!(bundle(&items, BUNDLE_SETUP).verdict, Verdict::Match);
+}
+
+#[test]
+fn second_latency_block_is_unknown_line() {
+    let csv = format!("{CSV}\nlatency_basis,body\n");
+    let items = run(&csv, &report());
+    let s = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(s.measured, 1.0);
+    assert_eq!(s.details, ["모르는 줄: latency_basis"]);
+    assert_eq!(bundle(&items, BUNDLE_LATENCY_BASIS).verdict, Verdict::Match);
+}
+
+#[test]
+fn junk_line_inside_setup_block_is_unknown_line() {
+    let items = run(&mutated("5,1,0\n", "5,1,0\njunk,1\n"), &report());
+    let s = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(s.measured, 1.0);
+    assert_eq!(s.details, ["모르는 줄: junk"]);
+    assert_eq!(bundle(&items, BUNDLE_SETUP).verdict, Verdict::Match);
+}
+
+#[test]
+fn duplicate_header_in_steps_table() {
+    // 머리글 열셋 + `count`(둘째), 줄마다 값 하나를 더해 열셋 칸을 맞춘다. 첫째 `count`를 쓴다.
+    let mut csv = String::new();
+    for (n, l) in CSV.lines().enumerate() {
+        csv.push_str(l);
+        match n {
+            0 => csv.push_str(",count"),
+            1..=3 => csv.push_str(",9"),
+            _ => {}
+        }
+        csv.push('\n');
+    }
+    let items = run(&csv, &report());
+    let s = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(s.measured, 1.0);
+    assert_eq!(s.details, ["머리글 count: 같은 칸이 둘"]);
+}
+
+#[test]
+fn clipping_applies_inside_checks() {
+    let evil = format!("<b>{}\u{1b}[31m", "x".repeat(200));
+    let rows =
+        parse_csv(mutated("*,30,13", &format!("{evil},1,0,,,,,,,,,\n*,30,13")).as_bytes()).unwrap();
+    let checks = compare_csv(&rows, &report(), "", false, true).checks;
+    let c = checks.iter().find(|c| c.row.contains('…')).unwrap();
+    assert!(!c.row.contains('\u{1b}'));
+    assert!(c.row.chars().count() <= 65);
+    assert!(
+        checks
+            .iter()
+            .all(|c| !c.row.contains('\u{1b}') && !c.got.contains('\u{1b}'))
+    );
 }
 
 #[test]
