@@ -428,6 +428,19 @@ fn download_two_sided() {
 }
 
 #[test]
+fn download_truth_is_capped_at_60_seconds() {
+    let mut log = body_log(10, 300_000);
+    let long = &mut log.records[3];
+    long.t_last = long.t_head.map(|h| h + Duration::from_micros(61_000_000));
+    let mut r = download_report(10, 300);
+    r["steps"][0]["download"]["max_ms"] = json!(60_000);
+    let v = items(compare_case(&spec("slow_body"), &log, &one(r), &tol()));
+    let max = find(&v, "본문 최대");
+    assert_eq!(max.truth, 60_000.0);
+    assert_eq!(max.verdict, Verdict::Match);
+}
+
+#[test]
 fn default_sample_follows_selected() {
     let base = Instant::now();
     let mut records = Vec::new();
@@ -1833,6 +1846,19 @@ fn second_mean_times_ten_is_mismatch() {
     assert_eq!(row.verdict, Verdict::Mismatch);
     assert_eq!(row.measured, 1.0);
     assert_eq!(find(&v, "초별 p50: 한계를 넘은 초").verdict, Verdict::Match);
+}
+
+#[test]
+fn second_mean_truth_is_capped_at_60_seconds() {
+    let (mut log, mut r) = standard();
+    let long = &mut log.records[4 * 120 + 1];
+    let at = long.t_read + Duration::from_micros(61_000_000);
+    long.t_head = Some(at);
+    long.t_last = Some(at);
+    r["windows"][4]["mean_us"] = json!(509_917);
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    let row = find(&v, "초별 평균: 한계를 넘은 초");
+    assert_eq!(row.verdict, Verdict::Match, "{:?}", row.note);
 }
 
 #[test]

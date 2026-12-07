@@ -624,7 +624,13 @@ fn download_items(log: &CaseLog, report: &Value, tol: &Tolerances) -> (Item, Vec
         responded_200.len() as u64,
         measured_count,
     );
-    let truth = truth_stats(responded_200.iter().filter_map(|r| r.body_us()).collect());
+    let truth = truth_stats(
+        responded_200
+            .iter()
+            .filter_map(|r| r.body_us())
+            .map(capped)
+            .collect(),
+    );
     let band = (tol.b_ms() + 1) as f64;
     let pairs: [(&str, &str, Option<u64>); 3] = [
         ("본문 p50", "p50_ms", truth.as_ref().map(|t| t.p50_us)),
@@ -1166,7 +1172,7 @@ fn second_latency_item(
     let (mut over, mut upper_n, mut lower_n) = (0u64, 0u64, 0u64);
     let mut worst: Option<(f64, i64)> = None;
     for (&k, t) in &sd.truth {
-        let Some(ts) = truth_stats(t.samples.clone()) else {
+        let Some(ts) = truth_stats(t.samples.iter().copied().map(capped).collect()) else {
             continue;
         };
         let n = t.samples.len();
@@ -1262,10 +1268,10 @@ fn second_items(spec: &CaseSpec, tol: &Tolerances, sd: &SecondData) -> Vec<Item>
         }
         if spec.over60 {
             let mut item = capped_seconds_item(sd, f64::NAN);
-            item.note = Some(match item.note.take() {
-                Some(max) => format!("{NO_WINDOWS_NOTE} · {max}"),
-                None => NO_WINDOWS_NOTE.to_string(),
-            });
+            item.note = item
+                .note
+                .take()
+                .map(|max| format!("{NO_WINDOWS_NOTE} · {max}"));
             out.push(item);
         }
         return out;
