@@ -2,7 +2,7 @@
 
 - 유형: `platform`
 - 날짜: 2026-12-07
-- 상태: 설계
+- 상태: 조각 A(CSV) 구현 끝(2026-12-08, 코드 `49c50b56`..`ccf3d141`, 판단·연기 roadmap §B119). 조각 B(XLSX)는 plan부터.
 - 출처: roadmap §A20 ③ 「집계 다시 계산」의 셋째 조각(③a 시나리오 구조·부하기 여러 대 → ③b 시간축·통계 → **③c 내보내기 일치**). 사용자 결정(2026-12-07): 인쇄는 다음 조각으로(「추천안대로」) · US 승인(「승인」) · 비교 내보내기는 내 판단에 맡김(「비교 내보내기는 너의 판단에 따를게」 → 다음 조각으로) · 접근은 사실상 한 가지뿐이라는 데 동의(「다른 대안이 떠오르지는 않네」).
 - 앞 단계: ① `docs/superpowers/specs/2026-11-30-measurement-truth-design.md`(아래 「①spec」), ③a `docs/superpowers/specs/2026-12-05-verify-structure-design.md`, ③b `docs/superpowers/specs/2026-12-07-verify-timeaxis-design.md`. 이 문서는 세 문서의 요구사항을 그대로 이어받고 새로 더하는 것만 적는다.
 - 엔진·워커·컨트롤러 본체·proto·DB·UI 변화 없음. `crates/verify`, 컨트롤러 테스트 하나(`crates/controller/tests/measurement_truth_test.rs`), 문서.
