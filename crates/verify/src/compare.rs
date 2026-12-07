@@ -1313,6 +1313,24 @@ fn rest_item(label: &str, hidden: usize) -> Option<Item> {
     (hidden > 0).then(|| handicap_zero(label, hidden as f64))
 }
 
+/// 키 집합에서 행으로 만들 키(오름차순)와 숨긴 수. 범위 안 키는 모두, 범위 밖 키는 작은 값부터
+/// `EXTRA_ROWS`개까지.
+fn capped_keys(ks: BTreeSet<u64>, in_range: impl Fn(u64) -> bool) -> (Vec<u64>, usize) {
+    let mut shown = Vec::new();
+    let mut outside = 0usize;
+    for k in ks {
+        if in_range(k) {
+            shown.push(k);
+        } else if outside < EXTRA_ROWS {
+            outside += 1;
+            shown.push(k);
+        } else {
+            outside += 1;
+        }
+    }
+    (shown, outside.saturating_sub(EXTRA_ROWS))
+}
+
 /// 기대값 0, 값은 리포트의 수.
 fn handicap_zero(label: &str, measured: f64) -> Item {
     sourced(
@@ -1597,10 +1615,10 @@ fn structure_items(
                 hops + landings,
             ));
         }
-        Shape::Loop { repeat } => loop_items(s, main, steps, Some(repeat), out),
-        Shape::LoopWhile { .. } => {
-            loop_items(s, main, steps, None, out);
-            while_items(s, main, report, out);
+        Shape::Loop { repeat } => loop_items(s, main, steps, Some(repeat), repeat, out),
+        Shape::LoopWhile { max } => {
+            loop_items(s, main, steps, None, max, out);
+            while_items(s, main, report, max, out);
         }
         Shape::Branch => branch_items(s, main, report, out),
         Shape::Parallel => parallel_items(spec, s, log, report, tol, out),
@@ -1738,6 +1756,7 @@ fn loop_items(
     main: &[&Record],
     steps: Option<&Vec<Value>>,
     repeat: Option<u32>,
+    bound: u32,
     out: &mut Vec<Item>,
 ) {
     let Some(body) = s.steps.iter().find(|d| d.in_loop) else {
@@ -1761,7 +1780,8 @@ fn loop_items(
     if let Some(sums) = &sums {
         ks.extend(sums.keys().copied());
     }
-    for k in ks {
+    let (shown, hidden) = capped_keys(ks, |k| k < u64::from(bound));
+    for k in shown {
         let measured = sums
             .as_ref()
             .map_or(f64::NAN, |m| m.get(&k).copied().unwrap_or(0.0));
@@ -1771,6 +1791,7 @@ fn loop_items(
             measured,
         ));
     }
+    out.extend(rest_item("보이지 않은 나머지 회차", hidden));
     let overflow = rows.as_ref().map_or(f64::NAN, |rows| {
         rows.iter().filter(|x| index(x).is_none()).count() as f64
     });
@@ -1786,7 +1807,7 @@ fn loop_items(
 }
 
 /// 조건 반복의 회차별 종료 수와 진입·회차 띠(spec R12).
-fn while_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<Item>) {
+fn while_items(s: &Structure, main: &[&Record], report: &Value, max: u32, out: &mut Vec<Item>) {
     let Some(body) = s.steps.iter().find(|d| d.in_loop) else {
         return;
     };
@@ -1813,7 +1834,11 @@ fn while_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<It
     if let Some(sums) = &sums {
         ks.extend(sums.keys().copied());
     }
-    for k in ks {
+    // 지금의 고정 {1,2,3}은 늘 행이고, 1…max도 범위 안이다(0은 범위 밖).
+    let (shown, hidden) = capped_keys(ks, |k| {
+        (1..=3).contains(&k) || (1..=u64::from(max)).contains(&k)
+    });
+    for k in shown {
         let measured = sums
             .as_ref()
             .map_or(f64::NAN, |m| m.get(&k).copied().unwrap_or(0.0));
@@ -1823,6 +1848,7 @@ fn while_items(s: &Structure, main: &[&Record], report: &Value, out: &mut Vec<It
             measured,
         ));
     }
+    out.extend(rest_item("보이지 않은 나머지 종료 회차", hidden));
     let overflow = buckets.map_or(f64::NAN, |b| {
         b.iter().filter(|x| pass(x).is_none()).count() as f64
     });

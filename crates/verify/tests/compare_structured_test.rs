@@ -2132,3 +2132,190 @@ fn status_cap_holds_for_ten_thousand_codes() {
         9_980.0
     );
 }
+
+const REST_LOOPS: &str = "보이지 않은 나머지 회차";
+const REST_EXITS: &str = "보이지 않은 나머지 종료 회차";
+
+/// 횟수 반복(repeat 3)의 리포트 loop_breakdown에 범위 밖 loop_index를 extra개 더한다: 3, 4, …
+fn loop_run_with_extra(extra: u64) -> Vec<Item> {
+    let sp = spec("loop");
+    let l = loop_log();
+    let mut r = loop_report(&sp, &l);
+    let rows = step_row(&mut r, step_id(&sp, "l"))["loop_breakdown"]
+        .as_array_mut()
+        .unwrap();
+    for k in 0..extra {
+        rows.push(json!({ "loop_index": 3 + k, "count": 1, "error_count": 0 }));
+    }
+    run(&sp, &l, r)
+}
+
+fn loop_rows(v: &[Item]) -> usize {
+    v.iter()
+        .filter(|i| i.label.starts_with("회차 ") && i.label.ends_with(" 요청 수"))
+        .count()
+}
+
+/// spec T3 (C, 리포트 쪽).
+#[test]
+fn loop_cap_boundaries() {
+    let v = loop_run_with_extra(20);
+    assert_eq!(loop_rows(&v), 23); // 범위 안 3 + 범위 밖 20
+    assert!(by_label(&v, REST_LOOPS).is_none());
+
+    let v = loop_run_with_extra(21);
+    assert_eq!(loop_rows(&v), 23);
+    assert!(by_label(&v, "회차 23 요청 수").is_some()); // loop_index 22
+    assert!(by_label(&v, "회차 24 요청 수").is_none()); // loop_index 23
+    let rest = by_label(&v, REST_LOOPS).expect("나머지 행");
+    assert_eq!((rest.truth, rest.measured), (0.0, 1.0));
+    assert_eq!(rest.verdict, Verdict::Mismatch);
+    let labels = labels_of(&v, "구조");
+    let at = labels.iter().position(|x| x == REST_LOOPS).unwrap();
+    assert_eq!(labels[at - 1], "회차 23 요청 수");
+    assert_eq!(labels[at + 1], "상한을 넘은 회차 줄");
+
+    let v = loop_run_with_extra(10_000);
+    assert_eq!(loop_rows(&v), 23);
+    assert_eq!(by_label(&v, REST_LOOPS).unwrap().measured, 9_980.0);
+    // 「회차 줄 수」는 모든 줄로 센다.
+    assert_eq!(find(&v, "구조", "회차 줄 수").measured, 10_003.0);
+}
+
+/// spec T3 (C, 정답 기록 쪽): 대상이 l=3…23(21개)을 지어 보낸 경우.
+#[test]
+fn loop_cap_counts_truth_side_keys() {
+    let sp = spec("loop");
+    let mut l = loop_log();
+    let report = loop_report(&sp, &l);
+    let t0 = Instant::now();
+    for k in 0..21u32 {
+        let seq = l.records.len() as u64;
+        l.records.push(rec(
+            t0,
+            seq,
+            "l",
+            0,
+            0,
+            Some(3 + k),
+            50_000 + u64::from(k) * 100,
+            10,
+        ));
+    }
+    let v = items(compare_structured(&sp, &l, &one(report), &tol()));
+    assert_eq!(loop_rows(&v), 23);
+    assert_eq!(by_label(&v, REST_LOOPS).unwrap().measured, 1.0);
+}
+
+/// 정답 쪽 11개(l=3…13) + 리포트 쪽 10개(loop_index 14…23) = 범위 밖 21개 → 작은 값부터 20개.
+#[test]
+fn loop_cap_merges_both_sides() {
+    let sp = spec("loop");
+    let mut l = loop_log();
+    let mut report = loop_report(&sp, &l);
+    let rows = step_row(&mut report, step_id(&sp, "l"))["loop_breakdown"]
+        .as_array_mut()
+        .unwrap();
+    for k in 14..24u64 {
+        rows.push(json!({ "loop_index": k, "count": 1, "error_count": 0 }));
+    }
+    let t0 = Instant::now();
+    for k in 3..14u32 {
+        let seq = l.records.len() as u64;
+        l.records.push(rec(
+            t0,
+            seq,
+            "l",
+            0,
+            0,
+            Some(k),
+            50_000 + u64::from(k) * 100,
+            10,
+        ));
+    }
+    let v = items(compare_structured(&sp, &l, &one(report), &tol()));
+    assert_eq!(loop_rows(&v), 23);
+    assert!(by_label(&v, "회차 23 요청 수").is_some());
+    assert!(by_label(&v, "회차 24 요청 수").is_none());
+    assert_eq!(by_label(&v, REST_LOOPS).unwrap().measured, 1.0);
+}
+
+fn exit_rows(v: &[Item]) -> usize {
+    v.iter()
+        .filter(|i| i.label.ends_with("회차에서 끝난 반복 수"))
+        .count()
+}
+
+/// 조건 반복(max 5)의 buckets에 pass를 from부터 n개 더한다.
+fn while_run_with_passes(from: u64, n: u64) -> Vec<Item> {
+    let sp = spec("loop_while");
+    let l = while_log(&[0, 1, 2]);
+    let mut b = three_buckets();
+    for k in 0..n {
+        b.as_array_mut().unwrap().push(bucket(json!(from + k), 1));
+    }
+    run(&sp, &l, while_report(&sp, &l, 3, 6, b))
+}
+
+/// spec T3 (D).
+#[test]
+fn while_cap_boundaries() {
+    // 범위 안(1…5)은 세지 않는다: pass 4·5를 더해도 나머지 행이 없다.
+    let v = while_run_with_passes(4, 2);
+    assert_eq!(exit_rows(&v), 5);
+    assert!(by_label(&v, REST_EXITS).is_none());
+
+    // 범위 밖 6…25(20개): 모두 보인다.
+    let v = while_run_with_passes(6, 20);
+    assert_eq!(exit_rows(&v), 23); // 1·2·3 + 20
+    assert!(by_label(&v, REST_EXITS).is_none());
+
+    // 범위 밖 6…26(21개): 20개 + 나머지 행.
+    let v = while_run_with_passes(6, 21);
+    assert_eq!(exit_rows(&v), 23);
+    assert!(by_label(&v, "25회차에서 끝난 반복 수").is_some());
+    assert!(by_label(&v, "26회차에서 끝난 반복 수").is_none());
+    let rest = by_label(&v, REST_EXITS).expect("나머지 행");
+    assert_eq!((rest.truth, rest.measured), (0.0, 1.0));
+    assert_eq!(rest.verdict, Verdict::Mismatch);
+    let labels = labels_of(&v, "구조");
+    let at = labels.iter().position(|x| x == REST_EXITS).unwrap();
+    assert_eq!(labels[at - 1], "25회차에서 끝난 반복 수");
+    assert_eq!(labels[at + 1], "회차 칸을 넘은 종료 줄");
+
+    let v = while_run_with_passes(6, 10_000);
+    assert_eq!(exit_rows(&v), 23);
+    assert_eq!(by_label(&v, REST_EXITS).unwrap().measured, 9_980.0);
+}
+
+/// 조건 반복의 회차 요청 수(C)도 max 5가 범위다: 정답 회차 0…2는 범위 밖 수에 들지 않고,
+/// 리포트에만 있는 loop_index 5…25(21개)는 20개 + 나머지 행.
+#[test]
+fn while_loop_rows_use_max_as_bound() {
+    let sp = spec("loop_while");
+    let l = while_log(&[0, 1, 2]);
+    let mut r = while_report(&sp, &l, 3, 6, three_buckets());
+    let rows = step_row(&mut r, step_id(&sp, "w"))["loop_breakdown"]
+        .as_array_mut()
+        .unwrap();
+    rows.push(json!({ "loop_index": 3, "count": 1, "error_count": 0 }));
+    rows.push(json!({ "loop_index": 4, "count": 1, "error_count": 0 }));
+    for k in 5..26u64 {
+        rows.push(json!({ "loop_index": k, "count": 1, "error_count": 0 }));
+    }
+    let v = run(&sp, &l, r);
+    assert_eq!(loop_rows(&v), 25); // 범위 안 0…4 다섯 + 범위 밖 20
+    assert_eq!(by_label(&v, REST_LOOPS).unwrap().measured, 1.0);
+    // 조건 반복에는 「회차 줄 수」 행을 만들지 않는다(지금과 같다).
+    assert!(by_label(&v, "회차 줄 수").is_none());
+}
+
+/// 범위 안이어도 어느 쪽에도 없는 키는 행으로 만들지 않는다(US3): 정상 조건 반복에 4·5회차 행이 없다.
+#[test]
+fn in_range_keys_are_not_forced() {
+    let sp = spec("loop_while");
+    let l = while_log(&[0, 1, 2]);
+    let v = run(&sp, &l, while_report(&sp, &l, 3, 6, three_buckets()));
+    assert_eq!(exit_rows(&v), 3);
+    assert_eq!(loop_rows(&v), 3);
+}
