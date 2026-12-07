@@ -191,6 +191,20 @@ fn edge_wait_table() {
 }
 
 #[tokio::test]
+#[should_panic]
+async fn edge_margin_zero_panics() {
+    let server = TruthServer::start().await.unwrap();
+    server.set_edge_margin_ms(0);
+}
+
+#[tokio::test]
+#[should_panic]
+async fn edge_margin_251_panics() {
+    let server = TruthServer::start().await.unwrap();
+    server.set_edge_margin_ms(251);
+}
+
+#[tokio::test]
 async fn wall_times_recorded() {
     let server = TruthServer::start().await.unwrap();
     server.register(

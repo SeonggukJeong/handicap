@@ -234,6 +234,10 @@ impl TruthServer {
 
     /// 경계 피하기의 여유(ms). 이 호출 뒤에 오는 요청부터 적용된다.
     pub fn set_edge_margin_ms(&self, margin_ms: u32) {
+        assert!(
+            (1..=250).contains(&margin_ms),
+            "경계 피하기 여유는 1–250ms여야 한다: {margin_ms}"
+        );
         self.shared
             .edge_margin_ms
             .store(margin_ms, Ordering::SeqCst);
@@ -623,14 +627,13 @@ async fn respond(stream: &mut TcpStream, b: &Behavior, edge_margin_ms: u32) -> O
         t_head: Some(t_head),
         t_last: Some(t_head),
         wall_sent_us: Some(wall_sent),
-        wall_after_us: Some(wall_us()),
+        wall_after_us: one_shot.then(wall_us),
         body_bytes: b.body_bytes,
         keep_alive: !b.close,
     };
     if one_shot {
         return outcome;
     }
-    outcome.wall_after_us = None;
 
     let count = BODY_CHUNKS.min(b.body_bytes);
     let base = b.body_bytes / count;
@@ -641,7 +644,9 @@ async fn respond(stream: &mut TcpStream, b: &Behavior, edge_margin_ms: u32) -> O
         tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
         let size = base + u64::from(i < extra);
         outcome.t_last = Some(Instant::now());
-        outcome.wall_sent_us = Some(wall_us());
+        if i + 1 == count {
+            outcome.wall_sent_us = Some(wall_us());
+        }
         if stream.write_all(&vec![b'x'; size as usize]).await.is_err() {
             outcome.ending = Ending::ClosedDuringBody;
             outcome.body_bytes = written;
