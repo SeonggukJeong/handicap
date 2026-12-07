@@ -2238,3 +2238,16 @@ fn stray_report_seconds_are_counted_not_numbered() {
     let v = run_sec(&s, &log, r);
     assert_eq!(find(&v, "요청이 있는 초 수").note, None);
 }
+
+/// 리포트가 진짜 초 하나를 빼고 범위 밖 초 하나를 넣어 초 수가 같아져도 「요청이 있는 초 수」는 불일치다.
+#[test]
+fn stray_second_swapped_for_a_real_one_is_mismatch() {
+    let (log, mut r) = standard();
+    let w = r["windows"].as_array_mut().unwrap();
+    let n = w.len();
+    w[n - 1]["ts_second"] = json!(i64::MAX);
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    let present = find(&v, "요청이 있는 초 수");
+    assert_eq!(present.truth, present.measured);
+    assert_eq!(present.verdict, Verdict::Mismatch);
+}

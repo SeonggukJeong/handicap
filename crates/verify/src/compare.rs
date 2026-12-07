@@ -1180,6 +1180,7 @@ fn second_items(
         (rep.len() + sd.stray) as f64,
     );
     if sd.stray > 0 {
+        present.verdict = Verdict::Mismatch;
         present.note = Some(format!(
             "정답 기록의 앞뒤 {STRAY_SECS}초 밖인 리포트 초 {}개(초 번호는 싣지 않음)",
             sd.stray
@@ -1193,7 +1194,7 @@ fn second_items(
     Ok(out)
 }
 
-/// `raw.json`에 싣는 초마다의 두 쪽 값. `sec`은 정답 기록의 첫 초부터 센 번호다(절대 시각을 싣지 않는다).
+/// `raw.json`에 싣는 초마다의 두 쪽 값. `sec`은 정답 서버가 첫 요청을 읽은 초부터 센 번호다(절대 시각을 싣지 않는다).
 /// 한쪽에만 있는 초는 다른 쪽이 null. `spec.seconds`가 거짓이면 None.
 pub fn second_rows(
     spec: &CaseSpec,
