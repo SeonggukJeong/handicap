@@ -700,6 +700,9 @@ pub struct Bounds {
     pub edge_margin_ms: Option<u32>,
     /// 그 id의 시험만 돌린다. 묶음에 없는 id면 `run_suite_with`가 Err.
     pub only: Option<String>,
+    /// 참이면 리포트를 비교 직후 버린다(`keep_records`여도 `CaseResult::reports`가 빈다).
+    /// 요청 기록만 쓰는 CLI가 켠다 — 시험 수만큼 리포트가 쌓이지 않게.
+    pub drop_reports: bool,
 }
 
 impl Default for Bounds {
@@ -709,6 +712,7 @@ impl Default for Bounds {
             stop: STOP_BOUND,
             edge_margin_ms: None,
             only: None,
+            drop_reports: false,
         }
     }
 }
@@ -1087,7 +1091,7 @@ pub async fn run_suite_with(
             endings,
             outcome,
             log: (keep_records && !was_skipped).then_some(log),
-            reports: if keep_records {
+            reports: if keep_records && !bounds.drop_reports {
                 reports
             } else {
                 BTreeMap::new()

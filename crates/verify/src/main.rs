@@ -119,6 +119,7 @@ async fn main() -> ExitCode {
     let bounds = Bounds {
         edge_margin_ms: args.edge_margin_ms,
         only: args.only.clone(),
+        drop_reports: true,
         ..Default::default()
     };
     // select!가 끝나면 진 쪽 future(target을 빌린 시험 묶음)는 이미 버려져 있다.
@@ -176,7 +177,6 @@ fn write_outputs(out: &std::path::Path, result: &mut SuiteResult) -> anyhow::Res
                 requests_csv(&log),
             )?;
         }
-        c.reports.clear();
     }
     std::fs::write(out.join("report.html"), render_html(result))?;
     std::fs::write(

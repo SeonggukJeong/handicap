@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use handicap_verify::cases::{Prep, Suite};
-use handicap_verify::compare::CaseOutcome;
+use handicap_verify::compare::{CaseOutcome, UNREACHABLE_REASON};
 use handicap_verify::driver::{
     AttachOptions, Bounds, HALTED_REASON, MAX_BODY, NOT_REACHED_REASON, Precheck,
     SETTING_PUT_FAILED, SETTING_RESTORE_FAILED, SETTINGS_READ_FAILED, SKIP_ATTACHED, SKIP_POOL,
@@ -1333,4 +1333,39 @@ async fn attached_short_suite_skips_fanout_vu() {
     assert_eq!(c.endings, [0; 4]);
     assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 0);
     assert_eq!(stub.run_posts.load(Ordering::SeqCst), 5);
+}
+
+/// `--dump-requests` 길: 요청 기록은 남기고 리포트는 비교 직후 버린다.
+/// 기본값(테스트가 쓰는 길)에서는 리포트가 남는다.
+#[tokio::test(flavor = "multi_thread")]
+async fn drop_reports_keeps_log_but_not_reports() {
+    let stub = run_stub(0, "completed", true).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let bounds = |drop_reports| Bounds {
+        only: Some("errors".into()),
+        drop_reports,
+        ..Bounds::default()
+    };
+    let kept = run_suite_with(&target, Suite::Short, true, &bounds(false))
+        .await
+        .unwrap();
+    let c = &kept.cases[0];
+    // 스텁은 부하를 내지 않으니 비교가 「닿지 않음」을 낸다 — 리포트를 읽고 비교까지 갔다는 표시.
+    assert!(
+        matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == UNREACHABLE_REASON),
+        "비교까지 가지 못함"
+    );
+    assert!(c.log.is_some());
+    assert!(!c.reports.is_empty(), "기본값에서 리포트가 남지 않음");
+
+    let dropped = run_suite_with(&target, Suite::Short, true, &bounds(true))
+        .await
+        .unwrap();
+    let d = &dropped.cases[0];
+    assert!(
+        matches!(&d.outcome, CaseOutcome::ExecFailed(m) if m == UNREACHABLE_REASON),
+        "리포트를 버리자 비교까지 가지 못함"
+    );
+    assert!(d.log.is_some(), "요청 기록이 사라짐");
+    assert!(d.reports.is_empty(), "리포트가 남음");
 }
