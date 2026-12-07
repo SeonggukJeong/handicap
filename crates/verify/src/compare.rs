@@ -83,6 +83,8 @@ const NO_UPPER_NOTE: &str = "위쪽은 판정하지 않음(새 연결 요청 포
 const TOO_FEW_FOR_RATE: &str = "처리량을 계산할 요청이 부족함";
 const REDIRECT_NOTE: &str = "위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)";
 pub const NO_TABLE_NOTE: &str = "위쪽은 판정하지 않음(이 판의 판정 대상이 아님)";
+/// 초별 p99의 위쪽은 어느 판에서도 판정하지 않는다(전체 판 실측에서 한 초가 +5.535ms 벌어졌다).
+pub const SECOND_P99_NOTE: &str = "위쪽은 판정하지 않음(한 초의 p99는 위쪽 표본 몇 개가 정함)";
 pub const STDEV_NOT_JUDGED_NOTE: &str = "판정하지 않음(이 판의 판정 대상이 아님)";
 /// 응답 시간 통계가 이 값(µs)으로 잘린다.
 const CAP_US: u64 = 60_000_000;
@@ -1097,7 +1099,11 @@ fn second_latency_item(
         format!("위쪽까지 판정한 초 {upper_n}개 · 아래쪽만 판정한 초 {lower_n}개 · {worst_text}");
     if table_a.is_none() {
         note.push_str(" · ");
-        note.push_str(NO_TABLE_NOTE);
+        note.push_str(if stat == Stat::P99 {
+            SECOND_P99_NOTE
+        } else {
+            NO_TABLE_NOTE
+        });
     }
     let forced =
         a.is_some() && spec.latency == LatencyMode::Judged && upper_n < MIN_UPPER_SECONDS as u64;

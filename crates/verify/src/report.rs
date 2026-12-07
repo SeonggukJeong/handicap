@@ -389,6 +389,7 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
     table { font-size:11px; }
     th, td { white-space:normal; padding:4px 6px; }
     tr, .verdict { break-inside:avoid; }
+    tr.has-note { break-after:avoid; }
     h3, h4 { break-after:avoid; }
   }"#;
 
@@ -748,7 +749,7 @@ pub fn render_html(r: &SuiteResult) -> String {
     }
     let margin = r.edge_margin_ms;
     if has_seconds {
-        defs.push(("초별 값", "초는 벽시계 초이다. 정답 쪽은 정답 서버가 응답을 내보낸 시각의 초, Handicap 쪽은 부하기가 그 응답을 기록한 시각의 초이다. 「한계를 넘은 초」 행은 초마다 두 쪽 값을 맞대어 한계를 넘은 초의 수를 적는다. 초마다의 값은 raw.json의 seconds에 있다. 초마다의 한계는 아래쪽이 −(정답 값 × 0.1% + 평균 1µs·백분위 1ms), 위쪽이 정답 값 × 0.1% + 실측 여유이다. 표본이 100개 미만인 초와 새 연결 요청이 그 값에 닿을 수 있는 초는 아래쪽만 본다.".to_string()));
+        defs.push(("초별 값", "초는 벽시계 초이다. 정답 쪽은 정답 서버가 응답을 내보낸 시각의 초, Handicap 쪽은 부하기가 그 응답을 기록한 시각의 초이다. 「한계를 넘은 초」 행은 초마다 두 쪽 값을 맞대어 한계를 넘은 초의 수를 적는다. 초마다의 값은 raw.json의 seconds에 있다. 초마다의 한계는 아래쪽이 −(정답 값 × 0.1% + 평균 1µs·백분위 1ms), 위쪽이 정답 값 × 0.1% + 실측 여유이다. 표본이 100개 미만인 초와 새 연결 요청이 그 값에 닿을 수 있는 초는 아래쪽만 본다. 초별 p99는 아래쪽만 본다. 한 초의 p99는 위쪽 표본 몇 개가 정하고, 부하기 쪽의 짧은 멈춤 한 번이 그때 진행 중이던 요청 모두에 들어가 그 값만 움직인다.".to_string()));
         let non_default = if r.edge_margin_default {
             ""
         } else {

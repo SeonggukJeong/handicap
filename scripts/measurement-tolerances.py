@@ -27,6 +27,17 @@ step_a_us(시험 / 소제목 / 통계)로 따로 낸다(규칙은 a_us와 같다
 아래–위 한계로 판정하는 항목(band_lower가 있는 항목)은 차이가 아니라 판정이 「일치」인지만 본다.
 「묶음 시간 」 줄은 b_ms에 섞지 않고 group_a_ms로 낸다: 최대 차이의 3배를 1ms 단위로 올림(최소 2).
 「준비 응답 시간 」 줄은 위쪽을 판정하지 않으므로 상수를 내지 않는다. 두 줄 모두 아래 한계는 본다.
+
+초별 값·표준편차(시험에 seconds 배열·「본문까지 표준편차」 줄이 있는 raw.json, 전체 판만):
+  3) 표준편차: 표본 셋을 한 칸으로 보고 가장 큰 음의 차이와 가장 큰 양의 차이를 따로 낸다.
+     stdev_a_us = (음의 크기, 양의 크기) 각각의 3배를 100µs 단위로 올림(최소 300).
+  4) 초별: 초마다 Handicap - 정답(평균은 µs, 백분위는 ms). 검증 도구가 위쪽까지 판정하는 초만 고른다
+     (표본 100개 이상, 평균은 새 연결 요청 0건, 백분위 q는 2 × 새 연결 × 1000 < 표본 × (1000 − q)).
+     second_mean_a_us = 가장 큰 차이의 3배를 100µs 단위로 올림(최소 300),
+     second_pct_a_ms = 가장 큰 차이의 3배를 1ms 단위로 올림(최소 1). 고른 초의 수도 찍는다.
+     초별 p99는 위쪽을 판정하지 않으므로 차이만 찍고 값은 「판정 안 함」이다(아래 한계는 본다).
+  아래 한계(평균 −(정답 × 0.001 + 1)µs, 백분위 −(정답 × 0.001 + 1)ms)를 깬 초는 표준 오류에 적고 종료 코드 1.
+  단위가 seconds인 줄(「한계를 넘은 초」)은 건수 줄처럼 차이가 0이 아니면 문제로 센다.
 """
 import json
 import math
@@ -50,7 +61,47 @@ SETUP_TIME_PREFIX = "준비 응답 시간 "
 # 응답 시간의 위쪽을 판정하지 않는 시험(상수를 내지 않는다).
 NO_UPPER_CASES = ("timeout", "conn_close", "redirect")
 # 짧은 판에서 p50 위쪽 한계를 판정하는 시험.
-SHORT_P50_CASES = ("fixed", "errors", "steps", "fanout_vu")
+SHORT_P50_CASES = ("fixed", "errors", "steps", "fanout_vu", "spread")
+STDEV_SUFFIX = "본문까지 표준편차"
+# 초별 값(raw.json의 seconds): 통계 -> (정답 쪽 키, Handicap 쪽 키, 정답을 나누는 수, 백분위 q(천분율) 또는 None)
+SECOND_STATS = (
+    ("Mean", "mean_us", "mean_us", 1, None),
+    ("P50", "p50_us", "p50_ms", 1000, 500),
+    ("P95", "p95_us", "p95_ms", 1000, 950),
+    ("P99", "p99_us", "p99_ms", 1000, 990),
+)
+MIN_SECOND_SAMPLES = 100
+
+
+def second_diffs(path, cid, seconds, acc, problems):
+    """초마다 Handicap - 정답. 도구와 같은 초만 위쪽 여유의 근거로 고른다.
+
+    acc: (시험, 통계) -> 고른 초의 차이 목록. 아래 한계를 깬 초는 problems에 적는다.
+    """
+    for row in seconds:
+        t, h = row.get("truth"), row.get("handicap")
+        if not t or not t.get("n"):
+            continue
+        n, new_conn = t["n"], t.get("new_conn", 0)
+        for st, tkey, hkey, div, q in SECOND_STATS:
+            tv = fnum(t.get(tkey))
+            hv = fnum(h.get(hkey)) if h else None
+            where = f"{path}: {cid}: 초 {row['sec']} {st}"
+            if tv is None or hv is None:
+                problems.append(f"{where}: 값 없음")
+                continue
+            tv = tv / div
+            d = hv - tv
+            if d < -(tv / 1000 + 1):
+                problems.append(f"{where}: 아래 한계 깸 차이={fmt(d)} 정답={fmt(tv)}")
+            if n < MIN_SECOND_SAMPLES:
+                continue
+            if q is None:
+                if new_conn != 0:
+                    continue
+            elif 2 * new_conn * 1000 >= n * (1000 - q):
+                continue
+            acc.setdefault((cid, st), []).append(d)
 
 
 def fnum(v):
@@ -101,6 +152,7 @@ def main(argv):
     order = []
     sections = []  # 소제목이 처음 나온 순서
     problems = []
+    sec_acc = {}  # (case, 통계) -> 고른 초의 차이
     for p in paths:
         data = json.load(open(p, encoding="utf-8"))
         for case in data["cases"]:
@@ -111,6 +163,8 @@ def main(argv):
             if case.get("verdict") == "돌리지 않음":
                 print(f"{p}: {cid}: 돌리지 않음 — 건너뜀", file=sys.stderr)
                 continue
+            if case.get("seconds"):
+                second_diffs(p, cid, case["seconds"], sec_acc, problems)
             for it in case["items"]:
                 sec = it.get("section") or ""
                 if sec not in sections:
@@ -134,7 +188,7 @@ def main(argv):
                         problems.append(
                             f"{p}: {cid}: {name}: 한계 밖 아래={fmt(it['band_lower'])} 위={fmt(it['band_upper'])} measured={fmt(m)}"
                         )
-                elif it["unit"] == "count":
+                elif it["unit"] in ("count", "seconds"):
                     if d != 0 or it["verdict"] != "일치":
                         problems.append(
                             f"{p}: {cid}: {name}: 건수 불일치 truth={fmt(t)} measured={fmt(m)}"
@@ -216,6 +270,44 @@ def main(argv):
             mx = max(rel)
             v = max(ceil_to(3 * mx, Fraction(1, 1000)), Fraction(5, 1000))
             print(f"rate_rel\t초당 요청 수 상대 차이\t비율\t{mx} = {float(mx)!r}\t3배를 소수 셋째 자리로 올림(최소 0.005)\t{float(v):.3f}")
+
+    if not short:
+        stdev = {}  # case -> 차이 목록(표본 셋이 한 칸)
+        for (cid, sec, label), r in rows.items():
+            if label.endswith(STDEV_SUFFIX) and r["unit"] == "micros":
+                stdev.setdefault(cid, []).extend(r["diffs"])
+        if stdev:
+            print()
+            print("# 3) 표준편차 (전체 판)")
+            print("상수\t시험\t단위\t가장 큰 음의 차이\t가장 큰 양의 차이\t규칙\t(아래쪽, 위쪽)")
+            for cid, diffs in stdev.items():
+                neg = min(min(diffs), 0)
+                pos = max(max(diffs), 0)
+                lo = max(ceil_to(3 * -neg, 100), 300)
+                up = max(ceil_to(3 * pos, 100), 300)
+                print(
+                    f"stdev_a_us\t{cid}\tmicros\t{fmt(neg)}\t{fmt(pos)}\t각 크기의 3배를 100µs 단위 올림(최소 300)\t({lo}, {up})"
+                )
+        if sec_acc:
+            print()
+            print("# 4) 초별 (전체 판, 위쪽까지 판정하는 초만)")
+            print("상수\t시험·통계\t단위\t고른 초 수\t차이 최솟값\t차이 최댓값\t규칙\t값")
+            stat_at = [s[0] for s in SECOND_STATS]
+            for (cid, st), diffs in sorted(
+                sec_acc.items(), key=lambda kv: (kv[0][0], stat_at.index(kv[0][1]))
+            ):
+                mx = max(diffs)
+                if st == "Mean":
+                    v = max(ceil_to(3 * mx, 100), 300)
+                    print(
+                        f"second_mean_a_us\t{cid} {st}\tmicros\t{len(diffs)}\t{fmt(min(diffs))}\t{fmt(mx)}\t3배를 100µs 단위 올림(최소 300)\t{v}"
+                    )
+                else:
+                    # 초별 p99의 위쪽은 판정하지 않는다(차이만 보인다).
+                    v = "판정 안 함" if st == "P99" else max(math.ceil(3 * mx), 1)
+                    print(
+                        f"second_pct_a_ms\t{cid} {st}\tmillis\t{len(diffs)}\t{fmt(min(diffs))}\t{fmt(mx)}\t3배를 1ms 단위 올림(최소 1)\t{v}"
+                    )
 
     if problems:
         for line in problems:

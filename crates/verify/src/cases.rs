@@ -159,11 +159,16 @@ pub fn spread_case(vus: u32, secs: u64) -> CaseSpec {
         "spread",
         "초별 값·퍼진 지연",
         format!(
-            "지연 5–44ms(1ms 간격), 20건 중 1건 500 · 응답은 초 가운데 구간에만 · VU {vus} · {secs}초"
+            "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU {vus} · {secs}초"
         ),
+        // 지연 = 5,000 + (순번 × 7,919) % 40,000 µs. 7,919와 그 3배는 40,000과 서로소라
+        // 통과·실패·모든 요청 어느 표본에서도 지연이 겹치거나 무리를 짓지 않는다.
         Arc::new(|r| Behavior {
             avoid_edge: true,
-            ..plain(ms(5 + r.seq % 40), if r.seq % 20 == 0 { 500 } else { 200 })
+            ..plain(
+                Duration::from_micros(5_000 + (r.seq * 7_919) % 40_000),
+                if r.seq % 3 == 0 { 500 } else { 200 },
+            )
         }),
         closed_loop(vus, secs),
         secs,
@@ -231,6 +236,7 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
             errors(5, 3),
             timeout(5, 3),
             steps_case(5, 3),
+            spread_case(5, 3),
             fanout_vu_case(5, 2, 3),
         ];
     }
@@ -311,6 +317,7 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
         conn_close,
     ];
     cases.extend(structure_cases());
+    cases.push(spread_case(20, 20));
     cases.extend(piece_b_cases());
     cases
 }

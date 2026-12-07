@@ -1,0 +1,1782 @@
+{
+  "cases": [
+    {
+      "condition": "지연 5–44ms(1ms 간격), 20건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 20초",
+      "endings": {
+        "closed_before_response": 0,
+        "closed_during_body": 0,
+        "out_of_protocol": 0,
+        "responded": 15417
+      },
+      "id": "spread",
+      "items": [
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "요청 수",
+          "lower": 0.0,
+          "measured": 15417.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 15417.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "상태 코드 200",
+          "lower": 0.0,
+          "measured": 14646.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 14646.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "상태 코드 500",
+          "lower": 0.0,
+          "measured": 771.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 771.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "오류 수",
+          "lower": 0.0,
+          "measured": 771.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 771.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "본문 도중 끊김",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "truth_server",
+          "note": null,
+          "reference": "expected",
+          "section": null,
+          "truth": 0.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "상태 코드 합계 = 요청 수",
+          "lower": 0.0,
+          "measured": 15417.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "handicap_total",
+          "section": null,
+          "truth": 15417.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "초별 합계 = 요청 수",
+          "lower": 0.0,
+          "measured": 15417.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "handicap_total",
+          "section": null,
+          "truth": 15417.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 응답 시간 표본 수",
+          "lower": 0.0,
+          "measured": 14646.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 14646.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 표본 수",
+          "lower": 0.0,
+          "measured": 14646.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 14646.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 헤더까지 표본 수",
+          "lower": 0.0,
+          "measured": 14646.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 14646.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 최소",
+          "lower": -7.16,
+          "measured": 6272.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 6160.0,
+          "unit": "micros",
+          "upper": 706.16,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 평균",
+          "lower": -27.337,
+          "measured": 26456.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 26337.0,
+          "unit": "micros",
+          "upper": 626.337,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 p50",
+          "lower": -27.831,
+          "measured": 26959.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 26831.0,
+          "unit": "micros",
+          "upper": 1126.831,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 p90",
+          "lower": -43.045,
+          "measured": 42175.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 42045.0,
+          "unit": "micros",
+          "upper": 742.045,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 p95",
+          "lower": -44.939,
+          "measured": 44063.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 43939.0,
+          "unit": "micros",
+          "upper": 743.939,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 p99",
+          "lower": -46.57,
+          "measured": 45695.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 45570.0,
+          "unit": "micros",
+          "upper": 845.57,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 최대",
+          "lower": -63.967,
+          "measured": 63167.0,
+          "measured_by": "handicap",
+          "note": "위쪽은 판정하지 않음(새 연결 요청 포함)",
+          "reference": "truth_server",
+          "section": null,
+          "truth": 62967.0,
+          "unit": "micros",
+          "upper": null,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 표준편차",
+          "lower": -300.0,
+          "measured": 11550.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 11556.0,
+          "unit": "micros",
+          "upper": 300.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 헤더까지 최소",
+          "lower": -7.16,
+          "measured": 6272.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 6160.0,
+          "unit": "micros",
+          "upper": 706.16,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 헤더까지 평균",
+          "lower": -27.337,
+          "measured": 26455.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 26337.0,
+          "unit": "micros",
+          "upper": 626.337,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 헤더까지 p50",
+          "lower": -27.831,
+          "measured": 26959.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 26831.0,
+          "unit": "micros",
+          "upper": 1126.831,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 헤더까지 p90",
+          "lower": -43.045,
+          "measured": 42175.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 42045.0,
+          "unit": "micros",
+          "upper": 742.045,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 헤더까지 p95",
+          "lower": -44.939,
+          "measured": 44063.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 43939.0,
+          "unit": "micros",
+          "upper": 743.939,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 헤더까지 p99",
+          "lower": -46.57,
+          "measured": 45695.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 45570.0,
+          "unit": "micros",
+          "upper": 745.57,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 헤더까지 최대",
+          "lower": -63.967,
+          "measured": 63167.0,
+          "measured_by": "handicap",
+          "note": "위쪽은 판정하지 않음(새 연결 요청 포함)",
+          "reference": "truth_server",
+          "section": null,
+          "truth": 62967.0,
+          "unit": "micros",
+          "upper": null,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "통과한 요청 본문까지 스텝 통계 = 요약 통계",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "expected",
+          "section": null,
+          "truth": 0.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 응답 시간 표본 수",
+          "lower": 0.0,
+          "measured": 771.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 771.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 표본 수",
+          "lower": 0.0,
+          "measured": 771.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 771.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 헤더까지 표본 수",
+          "lower": 0.0,
+          "measured": 771.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 771.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 최소",
+          "lower": -6.41,
+          "measured": 5508.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 5410.0,
+          "unit": "micros",
+          "upper": 705.41,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 평균",
+          "lower": -17.321,
+          "measured": 16439.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 16321.0,
+          "unit": "micros",
+          "upper": 616.321,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 p50",
+          "lower": -8.178,
+          "measured": 9367.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 7178.0,
+          "unit": "micros",
+          "upper": 1107.178,
+          "verdict": "불일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 p90",
+          "lower": -27.808,
+          "measured": 26927.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 26808.0,
+          "unit": "micros",
+          "upper": 726.808,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 p95",
+          "lower": -28.041,
+          "measured": 27135.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 27041.0,
+          "unit": "micros",
+          "upper": 727.041,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 p99",
+          "lower": -29.839000000000002,
+          "measured": 28959.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 28839.0,
+          "unit": "micros",
+          "upper": 828.839,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 최대",
+          "lower": -48.562,
+          "measured": 47679.0,
+          "measured_by": "handicap",
+          "note": "위쪽은 판정하지 않음(새 연결 요청 포함)",
+          "reference": "truth_server",
+          "section": null,
+          "truth": 47562.0,
+          "unit": "micros",
+          "upper": null,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 표준편차",
+          "lower": -300.0,
+          "measured": 10280.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 10285.0,
+          "unit": "micros",
+          "upper": 300.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 헤더까지 최소",
+          "lower": -6.41,
+          "measured": 5508.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 5410.0,
+          "unit": "micros",
+          "upper": 705.41,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 헤더까지 평균",
+          "lower": -17.321,
+          "measured": 16438.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 16321.0,
+          "unit": "micros",
+          "upper": 616.321,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 헤더까지 p50",
+          "lower": -8.178,
+          "measured": 9359.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 7178.0,
+          "unit": "micros",
+          "upper": 1107.178,
+          "verdict": "불일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 헤더까지 p90",
+          "lower": -27.808,
+          "measured": 26927.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 26808.0,
+          "unit": "micros",
+          "upper": 726.808,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 헤더까지 p95",
+          "lower": -28.041,
+          "measured": 27135.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 27041.0,
+          "unit": "micros",
+          "upper": 727.041,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 헤더까지 p99",
+          "lower": -29.839000000000002,
+          "measured": 28959.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 28839.0,
+          "unit": "micros",
+          "upper": 728.839,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 헤더까지 최대",
+          "lower": -48.562,
+          "measured": 47679.0,
+          "measured_by": "handicap",
+          "note": "위쪽은 판정하지 않음(새 연결 요청 포함)",
+          "reference": "truth_server",
+          "section": null,
+          "truth": 47562.0,
+          "unit": "micros",
+          "upper": null,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "실패한 요청 본문까지 스텝 통계 = 요약 통계",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "expected",
+          "section": null,
+          "truth": 0.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 응답 시간 표본 수",
+          "lower": 0.0,
+          "measured": 15417.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 15417.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 표본 수",
+          "lower": 0.0,
+          "measured": 15417.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 15417.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 헤더까지 표본 수",
+          "lower": 0.0,
+          "measured": 15417.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 15417.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 최소",
+          "lower": -6.41,
+          "measured": 5508.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 5410.0,
+          "unit": "micros",
+          "upper": 705.41,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 평균",
+          "lower": -26.836000000000002,
+          "measured": 25955.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 25836.0,
+          "unit": "micros",
+          "upper": 625.836,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 p50",
+          "lower": -26.918,
+          "measured": 26047.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 25918.0,
+          "unit": "micros",
+          "upper": 1125.918,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 p90",
+          "lower": -42.837,
+          "measured": 41983.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 41837.0,
+          "unit": "micros",
+          "upper": 741.837,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 p95",
+          "lower": -44.854,
+          "measured": 43999.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 43854.0,
+          "unit": "micros",
+          "upper": 743.854,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 p99",
+          "lower": -46.515,
+          "measured": 45631.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 45515.0,
+          "unit": "micros",
+          "upper": 845.515,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 최대",
+          "lower": -63.967,
+          "measured": 63167.0,
+          "measured_by": "handicap",
+          "note": "위쪽은 판정하지 않음(새 연결 요청 포함)",
+          "reference": "truth_server",
+          "section": null,
+          "truth": 62967.0,
+          "unit": "micros",
+          "upper": null,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 표준편차",
+          "lower": -300.0,
+          "measured": 11696.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 11701.0,
+          "unit": "micros",
+          "upper": 300.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 헤더까지 최소",
+          "lower": -6.41,
+          "measured": 5508.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 5410.0,
+          "unit": "micros",
+          "upper": 705.41,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 헤더까지 평균",
+          "lower": -26.836000000000002,
+          "measured": 25954.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 25836.0,
+          "unit": "micros",
+          "upper": 625.836,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 헤더까지 p50",
+          "lower": -26.918,
+          "measured": 26047.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 25918.0,
+          "unit": "micros",
+          "upper": 1125.918,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 헤더까지 p90",
+          "lower": -42.837,
+          "measured": 41983.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 41837.0,
+          "unit": "micros",
+          "upper": 741.837,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 헤더까지 p95",
+          "lower": -44.854,
+          "measured": 43999.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 43854.0,
+          "unit": "micros",
+          "upper": 743.854,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 헤더까지 p99",
+          "lower": -46.515,
+          "measured": 45631.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": null,
+          "truth": 45515.0,
+          "unit": "micros",
+          "upper": 745.515,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 헤더까지 최대",
+          "lower": -63.967,
+          "measured": 63167.0,
+          "measured_by": "handicap",
+          "note": "위쪽은 판정하지 않음(새 연결 요청 포함)",
+          "reference": "truth_server",
+          "section": null,
+          "truth": 62967.0,
+          "unit": "micros",
+          "upper": null,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "모든 요청 본문까지 스텝 통계 = 요약 통계",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "expected",
+          "section": null,
+          "truth": 0.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "요청이 있는 초 수",
+          "lower": 0.0,
+          "measured": 21.0,
+          "measured_by": "handicap",
+          "note": null,
+          "reference": "truth_server",
+          "section": "초별",
+          "truth": 21.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "요청 수가 다른 초",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": "초 21개",
+          "reference": "expected",
+          "section": "초별",
+          "truth": 0.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "오류 수가 다른 초",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": "초 21개",
+          "reference": "expected",
+          "section": "초별",
+          "truth": 0.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "상태 코드별 수가 다른 초",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": "초 21개",
+          "reference": "expected",
+          "section": "초별",
+          "truth": 0.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "응답 시간 표본 수가 다른 초",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": "초 21개",
+          "reference": "expected",
+          "section": "초별",
+          "truth": 0.0,
+          "unit": "count",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "초별 평균: 한계를 넘은 초",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": "위쪽까지 판정한 초 20개 · 아래쪽만 판정한 초 1개 · 가장 큰 차이 +0.302ms(초 0)",
+          "reference": "expected",
+          "section": "초별",
+          "truth": 0.0,
+          "unit": "seconds",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "초별 p50: 한계를 넘은 초",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": "위쪽까지 판정한 초 21개 · 아래쪽만 판정한 초 0개 · 가장 큰 차이 −0.854ms(초 16)",
+          "reference": "expected",
+          "section": "초별",
+          "truth": 0.0,
+          "unit": "seconds",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "초별 p95: 한계를 넘은 초",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": "위쪽까지 판정한 초 20개 · 아래쪽만 판정한 초 1개 · 가장 큰 차이 −0.848ms(초 12)",
+          "reference": "expected",
+          "section": "초별",
+          "truth": 0.0,
+          "unit": "seconds",
+          "upper": 0.0,
+          "verdict": "일치"
+        },
+        {
+          "band_lower": null,
+          "band_upper": null,
+          "label": "초별 p99: 한계를 넘은 초",
+          "lower": 0.0,
+          "measured": 0.0,
+          "measured_by": "handicap",
+          "note": "위쪽까지 판정한 초 20개 · 아래쪽만 판정한 초 1개 · 가장 큰 차이 −0.686ms(초 14)",
+          "reference": "expected",
+          "section": "초별",
+          "truth": 0.0,
+          "unit": "seconds",
+          "upper": 0.0,
+          "verdict": "일치"
+        }
+      ],
+      "new_conn_requests": 20,
+      "seconds": [
+        {
+          "handicap": {
+            "count": 426.0,
+            "errors": 23.0,
+            "mean_us": 25989.0,
+            "n": 403.0,
+            "p50_ms": 25.0,
+            "p95_ms": 43.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 403.0,
+              "500": 23.0
+            }
+          },
+          "sec": 0,
+          "truth": {
+            "count": 426,
+            "errors": 23,
+            "mean_us": 25687,
+            "n": 403,
+            "new_conn": 19,
+            "p50_us": 25067,
+            "p95_us": 43610,
+            "p99_us": 45478,
+            "status": {
+              "200": 403,
+              "500": 23
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 771.0,
+            "errors": 38.0,
+            "mean_us": 26416.0,
+            "n": 733.0,
+            "p50_ms": 26.0,
+            "p95_ms": 44.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 733.0,
+              "500": 38.0
+            }
+          },
+          "sec": 1,
+          "truth": {
+            "count": 771,
+            "errors": 38,
+            "mean_us": 26307,
+            "n": 733,
+            "new_conn": 0,
+            "p50_us": 26382,
+            "p95_us": 44171,
+            "p99_us": 45593,
+            "status": {
+              "200": 733,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 769.0,
+            "errors": 38.0,
+            "mean_us": 26526.0,
+            "n": 731.0,
+            "p50_ms": 27.0,
+            "p95_ms": 44.0,
+            "p99_ms": 49.0,
+            "rows": 1,
+            "status": {
+              "200": 731.0,
+              "500": 38.0
+            }
+          },
+          "sec": 2,
+          "truth": {
+            "count": 769,
+            "errors": 38,
+            "mean_us": 26408,
+            "n": 731,
+            "new_conn": 0,
+            "p50_us": 27026,
+            "p95_us": 44009,
+            "p99_us": 48825,
+            "status": {
+              "200": 731,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 771.0,
+            "errors": 38.0,
+            "mean_us": 26570.0,
+            "n": 733.0,
+            "p50_ms": 27.0,
+            "p95_ms": 44.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 733.0,
+              "500": 38.0
+            }
+          },
+          "sec": 3,
+          "truth": {
+            "count": 771,
+            "errors": 38,
+            "mean_us": 26452,
+            "n": 733,
+            "new_conn": 0,
+            "p50_us": 27059,
+            "p95_us": 43903,
+            "p99_us": 45457,
+            "status": {
+              "200": 733,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 769.0,
+            "errors": 40.0,
+            "mean_us": 26358.0,
+            "n": 729.0,
+            "p50_ms": 26.0,
+            "p95_ms": 43.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 729.0,
+              "500": 40.0
+            }
+          },
+          "sec": 4,
+          "truth": {
+            "count": 769,
+            "errors": 40,
+            "mean_us": 26243,
+            "n": 729,
+            "new_conn": 0,
+            "p50_us": 26756,
+            "p95_us": 43569,
+            "p99_us": 45055,
+            "status": {
+              "200": 729,
+              "500": 40
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 771.0,
+            "errors": 38.0,
+            "mean_us": 26451.0,
+            "n": 733.0,
+            "p50_ms": 26.0,
+            "p95_ms": 44.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 733.0,
+              "500": 38.0
+            }
+          },
+          "sec": 5,
+          "truth": {
+            "count": 771,
+            "errors": 38,
+            "mean_us": 26333,
+            "n": 733,
+            "new_conn": 0,
+            "p50_us": 26841,
+            "p95_us": 44080,
+            "p99_us": 45330,
+            "status": {
+              "200": 733,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 769.0,
+            "errors": 38.0,
+            "mean_us": 26537.0,
+            "n": 731.0,
+            "p50_ms": 27.0,
+            "p95_ms": 44.0,
+            "p99_ms": 48.0,
+            "rows": 1,
+            "status": {
+              "200": 731.0,
+              "500": 38.0
+            }
+          },
+          "sec": 6,
+          "truth": {
+            "count": 769,
+            "errors": 38,
+            "mean_us": 26422,
+            "n": 731,
+            "new_conn": 0,
+            "p50_us": 26964,
+            "p95_us": 43882,
+            "p99_us": 48320,
+            "status": {
+              "200": 731,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 771.0,
+            "errors": 38.0,
+            "mean_us": 26552.0,
+            "n": 733.0,
+            "p50_ms": 27.0,
+            "p95_ms": 44.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 733.0,
+              "500": 38.0
+            }
+          },
+          "sec": 7,
+          "truth": {
+            "count": 771,
+            "errors": 38,
+            "mean_us": 26441,
+            "n": 733,
+            "new_conn": 0,
+            "p50_us": 27111,
+            "p95_us": 44003,
+            "p99_us": 45442,
+            "status": {
+              "200": 733,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 769.0,
+            "errors": 40.0,
+            "mean_us": 26381.0,
+            "n": 729.0,
+            "p50_ms": 26.0,
+            "p95_ms": 44.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 729.0,
+              "500": 40.0
+            }
+          },
+          "sec": 8,
+          "truth": {
+            "count": 769,
+            "errors": 40,
+            "mean_us": 26272,
+            "n": 729,
+            "new_conn": 0,
+            "p50_us": 26500,
+            "p95_us": 43921,
+            "p99_us": 45188,
+            "status": {
+              "200": 729,
+              "500": 40
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 772.0,
+            "errors": 38.0,
+            "mean_us": 26411.0,
+            "n": 734.0,
+            "p50_ms": 26.0,
+            "p95_ms": 44.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 734.0,
+              "500": 38.0
+            }
+          },
+          "sec": 9,
+          "truth": {
+            "count": 772,
+            "errors": 38,
+            "mean_us": 26302,
+            "n": 734,
+            "new_conn": 0,
+            "p50_us": 26090,
+            "p95_us": 43955,
+            "p99_us": 45389,
+            "status": {
+              "200": 734,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 770.0,
+            "errors": 38.0,
+            "mean_us": 26502.0,
+            "n": 732.0,
+            "p50_ms": 26.0,
+            "p95_ms": 44.0,
+            "p99_ms": 46.0,
+            "rows": 1,
+            "status": {
+              "200": 732.0,
+              "500": 38.0
+            }
+          },
+          "sec": 10,
+          "truth": {
+            "count": 770,
+            "errors": 38,
+            "mean_us": 26383,
+            "n": 732,
+            "new_conn": 0,
+            "p50_us": 26734,
+            "p95_us": 43937,
+            "p99_us": 46597,
+            "status": {
+              "200": 732,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 770.0,
+            "errors": 38.0,
+            "mean_us": 26526.0,
+            "n": 732.0,
+            "p50_ms": 27.0,
+            "p95_ms": 43.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 732.0,
+              "500": 38.0
+            }
+          },
+          "sec": 11,
+          "truth": {
+            "count": 770,
+            "errors": 38,
+            "mean_us": 26412,
+            "n": 732,
+            "new_conn": 0,
+            "p50_us": 26993,
+            "p95_us": 43843,
+            "p99_us": 45275,
+            "status": {
+              "200": 732,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 769.0,
+            "errors": 40.0,
+            "mean_us": 26358.0,
+            "n": 729.0,
+            "p50_ms": 26.0,
+            "p95_ms": 43.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 729.0,
+              "500": 40.0
+            }
+          },
+          "sec": 12,
+          "truth": {
+            "count": 769,
+            "errors": 40,
+            "mean_us": 26247,
+            "n": 729,
+            "new_conn": 0,
+            "p50_us": 26574,
+            "p95_us": 43848,
+            "p99_us": 45119,
+            "status": {
+              "200": 729,
+              "500": 40
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 771.0,
+            "errors": 38.0,
+            "mean_us": 26493.0,
+            "n": 733.0,
+            "p50_ms": 27.0,
+            "p95_ms": 44.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 733.0,
+              "500": 38.0
+            }
+          },
+          "sec": 13,
+          "truth": {
+            "count": 771,
+            "errors": 38,
+            "mean_us": 26380,
+            "n": 733,
+            "new_conn": 0,
+            "p50_us": 26925,
+            "p95_us": 44315,
+            "p99_us": 45673,
+            "status": {
+              "200": 733,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 772.0,
+            "errors": 38.0,
+            "mean_us": 26504.0,
+            "n": 734.0,
+            "p50_ms": 26.0,
+            "p95_ms": 44.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 734.0,
+              "500": 38.0
+            }
+          },
+          "sec": 14,
+          "truth": {
+            "count": 772,
+            "errors": 38,
+            "mean_us": 26392,
+            "n": 734,
+            "new_conn": 0,
+            "p50_us": 26821,
+            "p95_us": 43882,
+            "p99_us": 45686,
+            "status": {
+              "200": 734,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 769.0,
+            "errors": 38.0,
+            "mean_us": 26466.0,
+            "n": 731.0,
+            "p50_ms": 27.0,
+            "p95_ms": 43.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 731.0,
+              "500": 38.0
+            }
+          },
+          "sec": 15,
+          "truth": {
+            "count": 769,
+            "errors": 38,
+            "mean_us": 26354,
+            "n": 731,
+            "new_conn": 0,
+            "p50_us": 26955,
+            "p95_us": 43714,
+            "p99_us": 45502,
+            "status": {
+              "200": 731,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 772.0,
+            "errors": 40.0,
+            "mean_us": 26371.0,
+            "n": 732.0,
+            "p50_ms": 26.0,
+            "p95_ms": 43.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 732.0,
+              "500": 40.0
+            }
+          },
+          "sec": 16,
+          "truth": {
+            "count": 772,
+            "errors": 40,
+            "mean_us": 26252,
+            "n": 732,
+            "new_conn": 0,
+            "p50_us": 26854,
+            "p95_us": 43790,
+            "p99_us": 45018,
+            "status": {
+              "200": 732,
+              "500": 40
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 769.0,
+            "errors": 38.0,
+            "mean_us": 26444.0,
+            "n": 731.0,
+            "p50_ms": 26.0,
+            "p95_ms": 44.0,
+            "p99_ms": 46.0,
+            "rows": 1,
+            "status": {
+              "200": 731.0,
+              "500": 38.0
+            }
+          },
+          "sec": 17,
+          "truth": {
+            "count": 769,
+            "errors": 38,
+            "mean_us": 26328,
+            "n": 731,
+            "new_conn": 0,
+            "p50_us": 26485,
+            "p95_us": 44262,
+            "p99_us": 45925,
+            "status": {
+              "200": 731,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 771.0,
+            "errors": 38.0,
+            "mean_us": 26534.0,
+            "n": 733.0,
+            "p50_ms": 27.0,
+            "p95_ms": 44.0,
+            "p99_ms": 48.0,
+            "rows": 1,
+            "status": {
+              "200": 733.0,
+              "500": 38.0
+            }
+          },
+          "sec": 18,
+          "truth": {
+            "count": 771,
+            "errors": 38,
+            "mean_us": 26419,
+            "n": 733,
+            "new_conn": 0,
+            "p50_us": 27108,
+            "p95_us": 44202,
+            "p99_us": 48067,
+            "status": {
+              "200": 733,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 769.0,
+            "errors": 38.0,
+            "mean_us": 26487.0,
+            "n": 731.0,
+            "p50_ms": 26.0,
+            "p95_ms": 43.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 731.0,
+              "500": 38.0
+            }
+          },
+          "sec": 19,
+          "truth": {
+            "count": 769,
+            "errors": 38,
+            "mean_us": 26370,
+            "n": 731,
+            "new_conn": 0,
+            "p50_us": 26852,
+            "p95_us": 43639,
+            "p99_us": 45489,
+            "status": {
+              "200": 731,
+              "500": 38
+            }
+          }
+        },
+        {
+          "handicap": {
+            "count": 357.0,
+            "errors": 18.0,
+            "mean_us": 26541.0,
+            "n": 339.0,
+            "p50_ms": 27.0,
+            "p95_ms": 44.0,
+            "p99_ms": 45.0,
+            "rows": 1,
+            "status": {
+              "200": 339.0,
+              "500": 18.0
+            }
+          },
+          "sec": 20,
+          "truth": {
+            "count": 357,
+            "errors": 18,
+            "mean_us": 26427,
+            "n": 339,
+            "new_conn": 0,
+            "p50_us": 27022,
+            "p95_us": 44139,
+            "p99_us": 45423,
+            "status": {
+              "200": 339,
+              "500": 18
+            }
+          }
+        }
+      ],
+      "title": "초별 값·퍼진 지연",
+      "verdict": "불일치",
+      "wake_delay": {
+        "busy": false,
+        "max_us": 442,
+        "p50_us": 263,
+        "p999_us": 300,
+        "p99_us": 276,
+        "samples": 16442
+      }
+    }
+  ],
+  "cores": 12,
+  "elapsed_secs": 20,
+  "os": "macos",
+  "started_utc": "2026-12-07 02:57:37 UTC",
+  "suite": "full",
+  "tolerances_measured_here": true,
+  "version": "0.19.0"
+}

@@ -1,0 +1,962 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handicap 측정 검증 결과 보고서</title>
+<style>
+  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; --bg:#f4f6fa; --card:#fff;
+          --ok:#1a7f4b; --okbg:#e7f5ec; --bad:#b42318; --badbg:#fdecea; --accent:#4f46e5; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font: 14px/1.55 -apple-system, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+  .sheet { max-width:980px; margin:40px auto; background:var(--card); border:1px solid var(--line);
+           border-radius:8px; padding:28px 32px; }
+  h2 { font-size:20px; margin:0 0 4px; }
+  h3 { font-size:15px; margin:28px 0 8px; padding-bottom:6px; border-bottom:2px solid var(--ink); }
+  .meta { color:var(--sub); font-size:13px; }
+  td .meta { font-size:0.85em; }
+  .verdict { display:flex; flex-wrap:wrap; gap:8px 20px; align-items:center; margin:18px 0; padding:16px 20px;
+             border-radius:8px; background:var(--okbg); border:1px solid #b7e0c6; }
+  .verdict.bad { background:var(--badbg); border-color:var(--bad); color:var(--ink); font-weight:400; }
+  .verdict.bad .big { color:var(--bad); }
+  .verdict .big { font-size:26px; font-weight:700; color:var(--ok); white-space:nowrap; }
+  .verdict .txt { font-size:13.5px; flex:1 1 280px; min-width:0; }
+  td.nw { white-space:nowrap; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding:6px 10px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+  th { font-size:12.5px; color:var(--sub); font-weight:600; background:#fafbfd; word-break:keep-all; }
+  th:first-child, td:first-child { text-align:left; }
+  td.l, th.l { text-align:left; white-space:normal; }
+  .ok { color:var(--ok); font-weight:600; } .bad { color:var(--bad); font-weight:700; }
+  tr.fail td { background:var(--badbg); }
+  .chip { display:inline-block; white-space:nowrap; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  td.v { white-space:nowrap; }
+  .chip.ok { background:var(--okbg); } .chip.bad { background:var(--badbg); }
+  .chip.skip { background:#eef1f6; color:var(--sub); }
+  .note { font-size:12.5px; color:var(--sub); margin:6px 0 0; }
+  tr.has-note td { border-bottom:0; }
+  tr.note-row td { padding-top:0; white-space:normal; text-align:left; }
+  tr.note-row .note { margin:0; }
+  .kv { display:grid; grid-template-columns: 150px 1fr; gap:4px 14px; font-size:13.5px; }
+  .kv dt { color:var(--sub); } .kv dd { margin:0; }
+  ul.plain { margin:6px 0 0; padding-left:18px; } ul.plain li { margin:3px 0; }
+  .gauge { position:relative; height:10px; background:#eef1f6; border-radius:5px; }
+  .gauge i { position:absolute; left:0; top:0; bottom:0; border-radius:5px; background:var(--ok); }
+  .gauge.bad i { background:var(--bad); }
+  .gauge::after { content:""; position:absolute; right:0; top:-3px; bottom:-3px; width:2px; background:var(--ink); }
+  tr.sub td { background:#f1f3f8; font-weight:600; text-align:left; border-top:2px solid var(--line); }
+  tr.sub td .meta { font-weight:400; }
+  .legend { font-size:12.5px; color:var(--sub); margin:8px 0 14px; }
+  .pcnote { font-size:12.5px; margin:6px 0; padding:6px 10px; border-left:3px solid #b7791f; background:#fdf6e3; }
+  @media (max-width:760px) { .sheet { padding:18px 16px; } }
+  @page { size:A4 portrait; margin:12mm; }
+  @media print {
+    body { background:#fff; }
+    .sheet { border:0; margin:0; padding:0; max-width:none; }
+    table { font-size:11px; }
+    th, td { white-space:normal; padding:4px 6px; }
+    tr, .verdict { break-inside:avoid; }
+    tr.has-note { break-after:avoid; }
+    h3, h4 { break-after:avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="sheet">
+  <h2>Handicap 측정 검증 결과 보고서</h2>
+  <div class="meta">Handicap 0.19.0 · 전체 판 · 2026-12-07 03:46:27 UTC · macos · 논리 코어 12 · 소요 6분 53초</div>
+
+  <div class="verdict bad">
+    <div class="big">687 / 688 항목 일치</div>
+    <div class="txt">정답 서버가 직접 기록한 값과 Handicap 리포트의 값을 항목별로 비교하였다. 건수 항목은 차이 0일 때만 일치로 판정하고, 응답 시간 항목은 허용 폭 이내일 때 일치로 판정한다. <b class="bad">불일치 1건</b>: 「초별 값·퍼진 지연 · 초별 p99: 한계를 넘은 초」.</div>
+  </div>
+
+  <h3>시험별 요약</h3>
+  <table>
+    <tr><th>시험</th><th class="l">조건</th><th>비교 항목</th><th>건수 차이</th><th>응답 시간 최대 차이</th><th>판정</th></tr>
+    <tr><td>1. 고정 지연</td><td class="l">20ms 고정 · VU 20 · 30초</td><td>24</td><td>0</td><td>+1.064ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>2. 지연 혼합</td><td class="l">8건 중 7건 5ms, 1건 200ms · VU 20 · 30초</td><td>24</td><td>0</td><td>+0.270ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>3. 오류 응답 혼합</td><td class="l">20건 중 1건 500, 1건 404, 나머지 200(30ms) · VU 20 · 30초</td><td>62</td><td>0</td><td>+3.789ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>4. 큰 본문 지연 전송</td><td class="l">헤더 10ms, 본문 1MiB를 300ms에 걸쳐 전송 · VU 10 · 30초 · 단계별 시간 측정 켬</td><td>28</td><td>0</td><td>+2.019ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>5. 초당 도착 수 고정</td><td class="l">10ms 고정 · 초당 200회 · 슬롯 20 · 30초</td><td>26</td><td>0</td><td>+2.029ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>6. 1ms 미만 응답</td><td class="l">지연 없음 · 초당 500회 · 슬롯 20 · 20초</td><td>25</td><td>0</td><td>+11.016ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>7. 응답 없음</td><td class="l">10건 중 1건은 3초 붙잡아 응답 없음(스텝 타임아웃 1초), 나머지 5ms · VU 10 · 30초</td><td>25</td><td>0</td><td>+0.414ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>8. 요청마다 새 연결</td><td class="l">5ms 고정 · 요청마다 새 연결 · VU 2 · 10초</td><td>24</td><td>0</td><td>+0.549ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>9. 여러 스텝</td><td class="l">스텝 a 5ms → b 20ms → c 40ms(10건 중 1건 500) · VU 10 · 20초</td><td>42</td><td>0</td><td>+0.408ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>10. 횟수 반복</td><td class="l">반복 3회(l 10ms) 뒤 t 5ms · VU 10 · 20초</td><td>37</td><td>0</td><td>+0.417ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>11. 조건 반복</td><td class="l">응답이 끝내라고 할 때까지 반복(w 10ms, 1–3회) 뒤 t 5ms · VU 10 · 20초</td><td>44</td><td>0</td><td>+0.385ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>12. 분기</td><td class="l">스텝 d의 응답이 정하는 세 갈래(a 2 : b 1 : c 1) · VU 10 · 20초</td><td>53</td><td>0</td><td>+0.517ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>13. 동시 분기</td><td class="l">두 갈래 동시(p1 20ms / p2 30ms → p3 5ms) 뒤 z 20ms · VU 10 · 20초</td><td>53</td><td>0</td><td>+0.499ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>14. 준비 스텝</td><td class="l">준비 s 20ms(VU 10 중 2는 500) 뒤 본 스텝 m 10ms · VU 10 · 20초</td><td>39</td><td>0</td><td>+0.498ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr class="fail"><td>15. 초별 값·퍼진 지연</td><td class="l">지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 20초</td><td>73</td><td>0</td><td>+0.390ms</td><td class="v"><span class="chip bad">불일치</span></td></tr>
+    <tr><td>16. 리다이렉트</td><td class="l">302로 다른 주소를 알려 주고(hop) 그 주소가 10ms 뒤 200(land) · VU 5 · 10초</td><td>25</td><td>0</td><td>+0.786ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>17. 부하기 2대(도착률)</td><td class="l">10ms 고정 · 초당 200회 · 슬롯 20 · 부하기 2대 · 20초</td><td>34</td><td>0</td><td>+0.258ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+    <tr><td>18. 부하기 3대(VU 고정)</td><td class="l">스텝 a 5ms → b 20ms → c 40ms · VU 10 · 부하기당 VU 4 · 20초</td><td>50</td><td>0</td><td>+0.911ms</td><td class="v"><span class="chip ok">일치</span></td></tr>
+  </table>
+
+  <h3>시험별 상세</h3>
+  <p class="legend">「허용 폭 대비」 막대 = 차이가 허용 폭에서 차지하는 비율(오른쪽 끝 세로선이 허용 폭). 건수 항목은 차이 0이어야 일치이므로 막대가 없다. 「아래–위 한계」 칸은 Handicap 값이 정답 서버 기록이 정한 두 한계 사이에 있으면 일치다.</p>
+
+  <h4 style="margin:16px 0 6px">1. 고정 지연 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 20ms 고정 · VU 20 · 30초 · 새 연결 요청 20건 · 깨어남 지연 p99.9 780µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>27,000</td><td>27,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>27,000</td><td>27,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>27,000 <span class="meta">Handicap 요청 수</span></td><td>27,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>27,000 <span class="meta">Handicap 요청 수</span></td><td>27,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>응답 시간 표본 수</td><td>27,000</td><td>27,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 표본 수</td><td>27,000</td><td>27,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 표본 수</td><td>27,000</td><td>27,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>20.012ms</td><td>20.160ms</td><td>+0.148ms</td><td>+1.220ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>21.746ms</td><td>22.170ms</td><td>+0.424ms</td><td>+3.122ms</td><td><div class="gauge"><i style="width:14%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>21.761ms</td><td>22.207ms</td><td>+0.446ms</td><td>+2.922ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p90</td><td>22.467ms</td><td>23.023ms</td><td>+0.556ms</td><td>+4.722ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>22.901ms</td><td>23.439ms</td><td>+0.538ms</td><td>+5.923ms</td><td><div class="gauge"><i style="width:9%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>23.346ms</td><td>23.951ms</td><td>+0.605ms</td><td>+8.723ms</td><td><div class="gauge"><i style="width:7%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최대</td><td>23.959ms</td><td>25.023ms</td><td>+1.064ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최소</td><td>20.012ms</td><td>20.160ms</td><td>+0.148ms</td><td>+1.020ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 평균</td><td>21.746ms</td><td>22.167ms</td><td>+0.421ms</td><td>+2.922ms</td><td><div class="gauge"><i style="width:14%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p50</td><td>21.761ms</td><td>22.207ms</td><td>+0.446ms</td><td>+2.722ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p90</td><td>22.467ms</td><td>23.007ms</td><td>+0.540ms</td><td>+4.222ms</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p95</td><td>22.901ms</td><td>23.439ms</td><td>+0.538ms</td><td>+5.323ms</td><td><div class="gauge"><i style="width:10%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p99</td><td>23.346ms</td><td>23.951ms</td><td>+0.605ms</td><td>+8.923ms</td><td><div class="gauge"><i style="width:7%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최대</td><td>23.959ms</td><td>25.023ms</td><td>+1.064ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">2. 지연 혼합 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 8건 중 7건 5ms, 1건 200ms · VU 20 · 30초 · 새 연결 요청 20건 · 깨어남 지연 p99.9 604µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>19,230</td><td>19,230</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>19,230</td><td>19,230</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>19,230 <span class="meta">Handicap 요청 수</span></td><td>19,230</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>19,230 <span class="meta">Handicap 요청 수</span></td><td>19,230</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>응답 시간 표본 수</td><td>19,230</td><td>19,230</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 표본 수</td><td>19,230</td><td>19,230</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 표본 수</td><td>19,230</td><td>19,230</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.015ms</td><td>5.140ms</td><td>+0.125ms</td><td>+0.605ms</td><td><div class="gauge"><i style="width:21%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>31.088ms</td><td>31.276ms</td><td>+0.188ms</td><td>+1.231ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>6.684ms</td><td>6.867ms</td><td>+0.183ms</td><td>+1.507ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p90</td><td>200.983ms</td><td>201.215ms</td><td>+0.232ms</td><td>+1.501ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>201.713ms</td><td>201.983ms</td><td>+0.270ms</td><td>+1.602ms</td><td><div class="gauge"><i style="width:17%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>202.513ms</td><td>202.751ms</td><td>+0.238ms</td><td>+2.003ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최대</td><td>203.878ms</td><td>204.031ms</td><td>+0.153ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최소</td><td>5.015ms</td><td>5.136ms</td><td>+0.121ms</td><td>+0.605ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 평균</td><td>31.088ms</td><td>31.272ms</td><td>+0.184ms</td><td>+1.331ms</td><td><div class="gauge"><i style="width:14%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p50</td><td>6.684ms</td><td>6.863ms</td><td>+0.179ms</td><td>+1.407ms</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p90</td><td>200.983ms</td><td>201.215ms</td><td>+0.232ms</td><td>+1.501ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p95</td><td>201.713ms</td><td>201.983ms</td><td>+0.270ms</td><td>+1.502ms</td><td><div class="gauge"><i style="width:18%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p99</td><td>202.513ms</td><td>202.751ms</td><td>+0.238ms</td><td>+1.903ms</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최대</td><td>203.878ms</td><td>204.031ms</td><td>+0.153ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">3. 오류 응답 혼합 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 20건 중 1건 500, 1건 404, 나머지 200(30ms) · VU 20 · 30초 · 새 연결 요청 20건 · 깨어남 지연 p99.9 808µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>20,400</td><td>20,400</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>18,360</td><td>18,360</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 404</td><td>1,020</td><td>1,020</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 500</td><td>1,020</td><td>1,020</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>2,040</td><td>2,040</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>20,400 <span class="meta">Handicap 요청 수</span></td><td>20,400</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>20,400 <span class="meta">Handicap 요청 수</span></td><td>20,400</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 응답 시간 표본 수</td><td>18,360</td><td>18,360</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 표본 수</td><td>18,360</td><td>18,360</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 표본 수</td><td>18,360</td><td>18,360</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 최소</td><td>30.018ms</td><td>30.128ms</td><td>+0.110ms</td><td>+0.830ms</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 평균</td><td>31.881ms</td><td>32.248ms</td><td>+0.367ms</td><td>+2.432ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 p50</td><td>31.783ms</td><td>32.143ms</td><td>+0.360ms</td><td>+2.232ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 p90</td><td>33.105ms</td><td>33.567ms</td><td>+0.462ms</td><td>+3.533ms</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 p95</td><td>33.296ms</td><td>33.791ms</td><td>+0.495ms</td><td>+4.533ms</td><td><div class="gauge"><i style="width:11%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 p99</td><td>33.576ms</td><td>34.143ms</td><td>+0.567ms</td><td>+8.034ms</td><td><div class="gauge"><i style="width:7%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 최대</td><td>33.906ms</td><td>37.695ms</td><td>+3.789ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 최소</td><td>30.018ms</td><td>30.128ms</td><td>+0.110ms</td><td>+0.830ms</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 평균</td><td>31.881ms</td><td>32.242ms</td><td>+0.361ms</td><td>+2.332ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 p50</td><td>31.783ms</td><td>32.143ms</td><td>+0.360ms</td><td>+2.032ms</td><td><div class="gauge"><i style="width:18%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 p90</td><td>33.105ms</td><td>33.567ms</td><td>+0.462ms</td><td>+3.333ms</td><td><div class="gauge"><i style="width:14%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 p95</td><td>33.296ms</td><td>33.791ms</td><td>+0.495ms</td><td>+4.133ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 p99</td><td>33.576ms</td><td>34.111ms</td><td>+0.535ms</td><td>+7.934ms</td><td><div class="gauge"><i style="width:7%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 최대</td><td>33.906ms</td><td>34.783ms</td><td>+0.877ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 응답 시간 표본 수</td><td>2,040</td><td>2,040</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 표본 수</td><td>2,040</td><td>2,040</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 표본 수</td><td>2,040</td><td>2,040</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 최소</td><td>2.043ms</td><td>2.204ms</td><td>+0.161ms</td><td>+0.802ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 평균</td><td>3.386ms</td><td>3.644ms</td><td>+0.258ms</td><td>+2.403ms</td><td><div class="gauge"><i style="width:11%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 p50</td><td>3.606ms</td><td>3.857ms</td><td>+0.251ms</td><td>+2.204ms</td><td><div class="gauge"><i style="width:11%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 p90</td><td>4.021ms</td><td>4.327ms</td><td>+0.306ms</td><td>+3.504ms</td><td><div class="gauge"><i style="width:9%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 p95</td><td>4.119ms</td><td>4.435ms</td><td>+0.316ms</td><td>+4.504ms</td><td><div class="gauge"><i style="width:7%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 p99</td><td>4.288ms</td><td>4.599ms</td><td>+0.311ms</td><td>+8.004ms</td><td><div class="gauge"><i style="width:4%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 최대</td><td>4.491ms</td><td>6.379ms</td><td>+1.888ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 최소</td><td>2.043ms</td><td>2.200ms</td><td>+0.157ms</td><td>+0.802ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 평균</td><td>3.386ms</td><td>3.638ms</td><td>+0.252ms</td><td>+2.303ms</td><td><div class="gauge"><i style="width:11%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 p50</td><td>3.606ms</td><td>3.851ms</td><td>+0.245ms</td><td>+2.004ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 p90</td><td>4.021ms</td><td>4.323ms</td><td>+0.302ms</td><td>+3.304ms</td><td><div class="gauge"><i style="width:9%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 p95</td><td>4.119ms</td><td>4.427ms</td><td>+0.308ms</td><td>+4.104ms</td><td><div class="gauge"><i style="width:8%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 p99</td><td>4.288ms</td><td>4.575ms</td><td>+0.287ms</td><td>+7.904ms</td><td><div class="gauge"><i style="width:4%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 최대</td><td>4.491ms</td><td>4.847ms</td><td>+0.356ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 응답 시간 표본 수</td><td>20,400</td><td>20,400</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 표본 수</td><td>20,400</td><td>20,400</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 표본 수</td><td>20,400</td><td>20,400</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 최소</td><td>2.043ms</td><td>2.204ms</td><td>+0.161ms</td><td>+0.802ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 평균</td><td>29.031ms</td><td>29.388ms</td><td>+0.357ms</td><td>+2.429ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 p50</td><td>31.642ms</td><td>31.999ms</td><td>+0.357ms</td><td>+2.232ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 p90</td><td>33.068ms</td><td>33.535ms</td><td>+0.467ms</td><td>+3.533ms</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 p95</td><td>33.274ms</td><td>33.759ms</td><td>+0.485ms</td><td>+4.533ms</td><td><div class="gauge"><i style="width:11%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 p99</td><td>33.559ms</td><td>34.111ms</td><td>+0.552ms</td><td>+8.034ms</td><td><div class="gauge"><i style="width:7%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 최대</td><td>33.906ms</td><td>37.695ms</td><td>+3.789ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 최소</td><td>2.043ms</td><td>2.200ms</td><td>+0.157ms</td><td>+0.802ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 평균</td><td>29.031ms</td><td>29.382ms</td><td>+0.351ms</td><td>+2.329ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 p50</td><td>31.642ms</td><td>31.983ms</td><td>+0.341ms</td><td>+2.032ms</td><td><div class="gauge"><i style="width:17%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 p90</td><td>33.068ms</td><td>33.503ms</td><td>+0.435ms</td><td>+3.333ms</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 p95</td><td>33.274ms</td><td>33.759ms</td><td>+0.485ms</td><td>+4.133ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 p99</td><td>33.559ms</td><td>34.079ms</td><td>+0.520ms</td><td>+7.934ms</td><td><div class="gauge"><i style="width:7%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 최대</td><td>33.906ms</td><td>34.783ms</td><td>+0.877ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">4. 큰 본문 지연 전송 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 헤더 10ms, 본문 1MiB를 300ms에 걸쳐 전송 · VU 10 · 30초 · 단계별 시간 측정 켬 · 새 연결 요청 10건 · 깨어남 지연 p99.9 1.268ms</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>1,010</td><td>1,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>1,010</td><td>1,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>1,010 <span class="meta">Handicap 요청 수</span></td><td>1,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>1,010 <span class="meta">Handicap 요청 수</span></td><td>1,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 구간 요청 수</td><td>1,010</td><td>1,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>응답 시간 표본 수</td><td>1,010</td><td>1,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 표본 수</td><td>1,010</td><td>1,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 표본 수</td><td>1,010</td><td>1,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>293.474ms</td><td>294.400ms</td><td>+0.926ms</td><td>+4.193ms</td><td><div class="gauge"><i style="width:22%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>295.800ms</td><td>296.968ms</td><td>+1.168ms</td><td>+6.596ms</td><td><div class="gauge"><i style="width:18%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>295.878ms</td><td>297.215ms</td><td>+1.337ms</td><td>+6.796ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p90</td><td>297.040ms</td><td>298.495ms</td><td>+1.455ms</td><td>+9.297ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>297.446ms</td><td>299.007ms</td><td>+1.561ms</td><td>+10.897ms</td><td><div class="gauge"><i style="width:14%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>297.750ms</td><td>299.519ms</td><td>+1.769ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최대</td><td>298.012ms</td><td>300.031ms</td><td>+2.019ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최소</td><td>10.213ms</td><td>10.472ms</td><td>+0.259ms</td><td>+1.410ms</td><td><div class="gauge"><i style="width:18%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 평균</td><td>12.155ms</td><td>12.610ms</td><td>+0.455ms</td><td>+2.912ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p50</td><td>12.182ms</td><td>12.591ms</td><td>+0.409ms</td><td>+2.712ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p90</td><td>13.200ms</td><td>13.719ms</td><td>+0.519ms</td><td>+4.813ms</td><td><div class="gauge"><i style="width:11%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p95</td><td>13.277ms</td><td>13.935ms</td><td>+0.658ms</td><td>+5.813ms</td><td><div class="gauge"><i style="width:11%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p99</td><td>13.371ms</td><td>14.167ms</td><td>+0.796ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최대</td><td>13.920ms</td><td>14.855ms</td><td>+0.935ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 p50</td><td>283.7ms</td><td>284.0ms</td><td>+0.280ms</td><td>+21.000ms</td><td><div class="gauge"><i style="width:1%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 p95</td><td>284.7ms</td><td>285.0ms</td><td>+0.255ms</td><td>+21.000ms</td><td><div class="gauge"><i style="width:1%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 최대</td><td>285.3ms</td><td>286.0ms</td><td>+0.748ms</td><td>+21.000ms</td><td><div class="gauge"><i style="width:4%"></i></div></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">5. 초당 도착 수 고정 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 10ms 고정 · 초당 200회 · 슬롯 20 · 30초 · 새 연결 요청 20건 · 깨어남 지연 p99.9 572µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>6,000</td><td>6,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>6,000</td><td>6,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>6,000 <span class="meta">Handicap 요청 수</span></td><td>6,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>6,000 <span class="meta">Handicap 요청 수</span></td><td>6,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>보내지 못한 도착</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>응답 시간 표본 수</td><td>6,000</td><td>6,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 표본 수</td><td>6,000</td><td>6,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 표본 수</td><td>6,000</td><td>6,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.047ms</td><td>10.192ms</td><td>+0.145ms</td><td>+0.910ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>11.238ms</td><td>11.403ms</td><td>+0.165ms</td><td>+1.411ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>11.414ms</td><td>11.575ms</td><td>+0.161ms</td><td>+1.311ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p90</td><td>11.797ms</td><td>11.975ms</td><td>+0.178ms</td><td>+1.512ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>12.037ms</td><td>12.223ms</td><td>+0.186ms</td><td>+1.612ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>12.326ms</td><td>12.503ms</td><td>+0.177ms</td><td>+4.212ms</td><td><div class="gauge"><i style="width:4%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최대</td><td>14.898ms</td><td>16.927ms</td><td>+2.029ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최소</td><td>10.047ms</td><td>10.192ms</td><td>+0.145ms</td><td>+0.810ms</td><td><div class="gauge"><i style="width:18%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 평균</td><td>11.238ms</td><td>11.399ms</td><td>+0.161ms</td><td>+1.411ms</td><td><div class="gauge"><i style="width:11%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p50</td><td>11.414ms</td><td>11.575ms</td><td>+0.161ms</td><td>+1.311ms</td><td><div class="gauge"><i style="width:12%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p90</td><td>11.797ms</td><td>11.975ms</td><td>+0.178ms</td><td>+1.712ms</td><td><div class="gauge"><i style="width:10%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p95</td><td>12.037ms</td><td>12.215ms</td><td>+0.178ms</td><td>+1.812ms</td><td><div class="gauge"><i style="width:10%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p99</td><td>12.326ms</td><td>12.495ms</td><td>+0.169ms</td><td>+4.512ms</td><td><div class="gauge"><i style="width:4%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최대</td><td>14.898ms</td><td>16.911ms</td><td>+2.013ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초당 요청 수</td><td>200.03/초</td><td>199.93/초</td><td>−0.10/초</td><td>−1.00/초</td><td><div class="gauge"><i style="width:10%"></i></div></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">6. 1ms 미만 응답 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 지연 없음 · 초당 500회 · 슬롯 20 · 20초 · 새 연결 요청 20건 · 깨어남 지연 p99.9 584µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>10,000</td><td>10,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>10,000</td><td>10,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>10,000 <span class="meta">Handicap 요청 수</span></td><td>10,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>10,000 <span class="meta">Handicap 요청 수</span></td><td>10,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>보내지 못한 도착</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>응답 시간 표본 수</td><td>10,000</td><td>10,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 표본 수</td><td>10,000</td><td>10,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 표본 수</td><td>10,000</td><td>10,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>0µs</td><td>54µs</td><td>+54µs</td><td>+300µs</td><td><div class="gauge"><i style="width:18%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>1µs</td><td>134µs</td><td>+133µs</td><td>+900µs</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>1µs</td><td>130µs</td><td>+129µs</td><td>+800µs</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p90</td><td>1µs</td><td>146µs</td><td>+145µs</td><td>+1,300µs</td><td><div class="gauge"><i style="width:11%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>1µs</td><td>154µs</td><td>+153µs</td><td>+1,800µs</td><td><div class="gauge"><i style="width:8%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>2µs</td><td>216µs</td><td>+214µs</td><td>+4,300µs</td><td><div class="gauge"><i style="width:5%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최대</td><td>47µs</td><td>11.063ms</td><td>+11.016ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최소</td><td>0µs</td><td>53µs</td><td>+53µs</td><td>+300µs</td><td><div class="gauge"><i style="width:18%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 평균</td><td>1µs</td><td>131µs</td><td>+130µs</td><td>+1,000µs</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p50</td><td>1µs</td><td>127µs</td><td>+126µs</td><td>+800µs</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p90</td><td>1µs</td><td>144µs</td><td>+143µs</td><td>+1,500µs</td><td><div class="gauge"><i style="width:10%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p95</td><td>1µs</td><td>151µs</td><td>+150µs</td><td>+2,000µs</td><td><div class="gauge"><i style="width:7%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p99</td><td>2µs</td><td>214µs</td><td>+212µs</td><td>+4,600µs</td><td><div class="gauge"><i style="width:5%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최대</td><td>47µs</td><td>11.055ms</td><td>+11.008ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">7. 응답 없음 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 10건 중 1건은 3초 붙잡아 응답 없음(스텝 타임아웃 1초), 나머지 5ms · VU 10 · 30초 · 새 연결 요청 287건 · 깨어남 지연 p99.9 697µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>2,856</td><td>2,856</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>2,570</td><td>2,570</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>응답 없음(상태 0)</td><td>286</td><td>286</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>286</td><td>286</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>2,856 <span class="meta">Handicap 요청 수</span></td><td>2,856</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>2,856 <span class="meta">Handicap 요청 수</span></td><td>2,856</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>응답 시간 표본 수</td><td>2,570</td><td>2,570</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 표본 수</td><td>2,570</td><td>2,570</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 표본 수</td><td>2,570</td><td>2,570</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.031ms</td><td>5.260ms</td><td>+0.229ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>7.039ms</td><td>7.232ms</td><td>+0.193ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>7.332ms</td><td>7.523ms</td><td>+0.191ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p90</td><td>7.533ms</td><td>7.723ms</td><td>+0.190ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>7.554ms</td><td>7.819ms</td><td>+0.265ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>7.757ms</td><td>8.171ms</td><td>+0.414ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최대</td><td>9.002ms</td><td>9.351ms</td><td>+0.349ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최소</td><td>5.031ms</td><td>5.256ms</td><td>+0.225ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 평균</td><td>7.039ms</td><td>7.229ms</td><td>+0.190ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p50</td><td>7.332ms</td><td>7.523ms</td><td>+0.191ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p90</td><td>7.533ms</td><td>7.719ms</td><td>+0.186ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p95</td><td>7.554ms</td><td>7.815ms</td><td>+0.261ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p99</td><td>7.757ms</td><td>8.163ms</td><td>+0.406ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최대</td><td>9.002ms</td><td>9.343ms</td><td>+0.341ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">8. 요청마다 새 연결 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 5ms 고정 · 요청마다 새 연결 · VU 2 · 10초 · 새 연결 요청 2,644건 · 깨어남 지연 p99.9 561µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>2,644</td><td>2,644</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>2,644</td><td>2,644</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>2,644 <span class="meta">Handicap 요청 수</span></td><td>2,644</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>2,644 <span class="meta">Handicap 요청 수</span></td><td>2,644</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>응답 시간 표본 수</td><td>2,644</td><td>2,644</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 표본 수</td><td>2,644</td><td>2,644</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 표본 수</td><td>2,644</td><td>2,644</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.356ms</td><td>5.708ms</td><td>+0.352ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>7.162ms</td><td>7.557ms</td><td>+0.395ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>7.510ms</td><td>7.795ms</td><td>+0.285ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p90</td><td>7.553ms</td><td>8.075ms</td><td>+0.522ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>7.573ms</td><td>8.107ms</td><td>+0.534ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>7.626ms</td><td>8.175ms</td><td>+0.549ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최대</td><td>8.125ms</td><td>8.567ms</td><td>+0.442ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최소</td><td>5.356ms</td><td>5.704ms</td><td>+0.348ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 평균</td><td>7.162ms</td><td>7.553ms</td><td>+0.391ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p50</td><td>7.510ms</td><td>7.791ms</td><td>+0.281ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p90</td><td>7.553ms</td><td>8.071ms</td><td>+0.518ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p95</td><td>7.573ms</td><td>8.103ms</td><td>+0.530ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 p99</td><td>7.626ms</td><td>8.171ms</td><td>+0.545ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>헤더까지 최대</td><td>8.125ms</td><td>8.567ms</td><td>+0.442ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">9. 여러 스텝 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 스텝 a 5ms → b 20ms → c 40ms(10건 중 1건 500) · VU 10 · 20초 · 새 연결 요청 10건 · 깨어남 지연 p99.9 732µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr class="sub"><td colspan="7">run 전체</td></tr>
+    <tr><td>요청 수</td><td>8,250</td><td>8,250</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>7,975</td><td>7,975</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 500</td><td>275</td><td>275</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>275</td><td>275</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>8,250 <span class="meta">Handicap 요청 수</span></td><td>8,250</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>8,250 <span class="meta">Handicap 요청 수</span></td><td>8,250</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 합계 = 요청 수</td><td>8,250 <span class="meta">Handicap 요청 수</span></td><td>8,250</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>리포트에만 있는 스텝 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.067ms</td><td>5.340ms</td><td>+0.273ms</td><td>+1.105ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>23.247ms</td><td>23.589ms</td><td>+0.342ms</td><td>+1.323ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>22.262ms</td><td>22.591ms</td><td>+0.329ms</td><td>+1.522ms</td><td><div class="gauge"><i style="width:22%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>43.111ms</td><td>43.519ms</td><td>+0.408ms</td><td>+1.643ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>43.434ms</td><td>43.807ms</td><td>+0.373ms</td><td>+1.843ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 a <span class="meta">· 새 연결 요청 10건</span></td></tr>
+    <tr><td>요청 수</td><td>2,750</td><td>2,750</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>2,750</td><td>2,750</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.067ms</td><td>5.340ms</td><td>+0.273ms</td><td>+1.105ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>7.091ms</td><td>7.424ms</td><td>+0.333ms</td><td>+1.207ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>7.302ms</td><td>7.659ms</td><td>+0.357ms</td><td>+1.407ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>7.721ms</td><td>8.123ms</td><td>+0.402ms</td><td>+1.608ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>7.881ms</td><td>8.287ms</td><td>+0.406ms</td><td>+2.008ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 b</td></tr>
+    <tr><td>요청 수</td><td>2,750</td><td>2,750</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>2,750</td><td>2,750</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>20.102ms</td><td>20.368ms</td><td>+0.266ms</td><td>+1.620ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>22.279ms</td><td>22.622ms</td><td>+0.343ms</td><td>+1.322ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>22.362ms</td><td>22.703ms</td><td>+0.341ms</td><td>+1.522ms</td><td><div class="gauge"><i style="width:22%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>23.265ms</td><td>23.663ms</td><td>+0.398ms</td><td>+1.623ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>23.593ms</td><td>23.951ms</td><td>+0.358ms</td><td>+1.924ms</td><td><div class="gauge"><i style="width:19%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 c</td></tr>
+    <tr><td>요청 수</td><td>2,750</td><td>2,750</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>2,475</td><td>2,475</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 500</td><td>275</td><td>275</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>275</td><td>275</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>40.130ms</td><td>40.320ms</td><td>+0.190ms</td><td>+1.440ms</td><td><div class="gauge"><i style="width:13%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>42.273ms</td><td>42.626ms</td><td>+0.353ms</td><td>+1.542ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>42.201ms</td><td>42.591ms</td><td>+0.390ms</td><td>+1.542ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>43.347ms</td><td>43.743ms</td><td>+0.396ms</td><td>+1.843ms</td><td><div class="gauge"><i style="width:21%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>43.587ms</td><td>43.967ms</td><td>+0.380ms</td><td>+2.444ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">구조</td></tr>
+    <tr><td>VU 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 순서가 어긋난 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>반복 번호가 빠진 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">10. 횟수 반복 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 반복 3회(l 10ms) 뒤 t 5ms · VU 10 · 20초 · 새 연결 요청 10건 · 깨어남 지연 p99.9 747µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr class="sub"><td colspan="7">run 전체</td></tr>
+    <tr><td>요청 수</td><td>17,500</td><td>17,500</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>17,500</td><td>17,500</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>17,500 <span class="meta">Handicap 요청 수</span></td><td>17,500</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>17,500 <span class="meta">Handicap 요청 수</span></td><td>17,500</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 합계 = 요청 수</td><td>17,500 <span class="meta">Handicap 요청 수</span></td><td>17,500</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>리포트에만 있는 스텝 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.056ms</td><td>5.208ms</td><td>+0.152ms</td><td>+1.105ms</td><td><div class="gauge"><i style="width:14%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>11.067ms</td><td>11.397ms</td><td>+0.330ms</td><td>+1.311ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.048ms</td><td>12.343ms</td><td>+0.295ms</td><td>+1.312ms</td><td><div class="gauge"><i style="width:22%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.183ms</td><td>13.599ms</td><td>+0.416ms</td><td>+1.613ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.463ms</td><td>13.831ms</td><td>+0.368ms</td><td>+1.713ms</td><td><div class="gauge"><i style="width:21%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 l <span class="meta">· 새 연결 요청 10건</span></td></tr>
+    <tr><td>요청 수</td><td>13,130</td><td>13,130</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>13,130</td><td>13,130</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.075ms</td><td>10.312ms</td><td>+0.237ms</td><td>+1.010ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.369ms</td><td>12.701ms</td><td>+0.332ms</td><td>+1.312ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.433ms</td><td>12.767ms</td><td>+0.334ms</td><td>+1.412ms</td><td><div class="gauge"><i style="width:24%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.220ms</td><td>13.631ms</td><td>+0.411ms</td><td>+1.613ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.534ms</td><td>13.887ms</td><td>+0.353ms</td><td>+1.714ms</td><td><div class="gauge"><i style="width:21%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 t</td></tr>
+    <tr><td>요청 수</td><td>4,370</td><td>4,370</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>4,370</td><td>4,370</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.056ms</td><td>5.208ms</td><td>+0.152ms</td><td>+1.105ms</td><td><div class="gauge"><i style="width:14%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>7.154ms</td><td>7.481ms</td><td>+0.327ms</td><td>+1.207ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>7.535ms</td><td>7.787ms</td><td>+0.252ms</td><td>+1.008ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>7.707ms</td><td>8.123ms</td><td>+0.416ms</td><td>+1.608ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>7.846ms</td><td>8.263ms</td><td>+0.417ms</td><td>+1.808ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">구조</td></tr>
+    <tr><td>VU 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 순서가 어긋난 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>반복 번호가 빠진 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>회차 1 요청 수</td><td>4,380</td><td>4,380</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>회차 2 요청 수</td><td>4,380</td><td>4,380</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>회차 3 요청 수</td><td>4,370</td><td>4,370</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상한을 넘은 회차 줄</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>회차 줄 수</td><td>3 <span class="meta">기대값</span></td><td>3</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">11. 조건 반복 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 응답이 끝내라고 할 때까지 반복(w 10ms, 1–3회) 뒤 t 5ms · VU 10 · 20초 · 새 연결 요청 10건 · 깨어남 지연 p99.9 743µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr class="sub"><td colspan="7">run 전체</td></tr>
+    <tr><td>요청 수</td><td>18,153</td><td>18,153</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>18,153</td><td>18,153</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>18,153 <span class="meta">Handicap 요청 수</span></td><td>18,153</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>18,153 <span class="meta">Handicap 요청 수</span></td><td>18,153</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 합계 = 요청 수</td><td>18,153 <span class="meta">Handicap 요청 수</span></td><td>18,153</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>리포트에만 있는 스텝 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.074ms</td><td>5.220ms</td><td>+0.146ms</td><td>+0.905ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>10.636ms</td><td>10.946ms</td><td>+0.310ms</td><td>+1.211ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>11.759ms</td><td>12.071ms</td><td>+0.312ms</td><td>+1.112ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.191ms</td><td>13.551ms</td><td>+0.360ms</td><td>+1.513ms</td><td><div class="gauge"><i style="width:24%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.387ms</td><td>13.751ms</td><td>+0.364ms</td><td>+1.913ms</td><td><div class="gauge"><i style="width:19%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 w <span class="meta">· 새 연결 요청 10건</span></td></tr>
+    <tr><td>요청 수</td><td>12,103</td><td>12,103</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>12,103</td><td>12,103</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.037ms</td><td>10.256ms</td><td>+0.219ms</td><td>+1.010ms</td><td><div class="gauge"><i style="width:22%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.386ms</td><td>12.694ms</td><td>+0.308ms</td><td>+1.212ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.510ms</td><td>12.815ms</td><td>+0.305ms</td><td>+1.313ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.229ms</td><td>13.599ms</td><td>+0.370ms</td><td>+1.613ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.454ms</td><td>13.815ms</td><td>+0.361ms</td><td>+1.913ms</td><td><div class="gauge"><i style="width:19%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 t</td></tr>
+    <tr><td>요청 수</td><td>6,050</td><td>6,050</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>6,050</td><td>6,050</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.074ms</td><td>5.220ms</td><td>+0.146ms</td><td>+0.905ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>7.136ms</td><td>7.449ms</td><td>+0.313ms</td><td>+1.107ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>7.388ms</td><td>7.679ms</td><td>+0.291ms</td><td>+1.107ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>7.767ms</td><td>8.151ms</td><td>+0.384ms</td><td>+1.508ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>7.934ms</td><td>8.319ms</td><td>+0.385ms</td><td>+1.908ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">구조</td></tr>
+    <tr><td>VU 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 순서가 어긋난 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>반복 번호가 빠진 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>회차 1 요청 수</td><td>6,060</td><td>6,060</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>회차 2 요청 수</td><td>4,033</td><td>4,033</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>회차 3 요청 수</td><td>2,010</td><td>2,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상한을 넘은 회차 줄</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>1회차에서 끝난 반복 수</td><td>2,020</td><td>2,020</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>2회차에서 끝난 반복 수</td><td>2,020</td><td>2,020</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>3회차에서 끝난 반복 수</td><td>2,010</td><td>2,010</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>회차 칸을 넘은 종료 줄</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>시작한 회차 수</td><td>12,103–12,113 <span class="meta">아래–위 한계</span></td><td>12,103</td><td><span class="meta">한계 안</span></td><td>12,103–12,113</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>반복 진입 수</td><td>6,060–6,070 <span class="meta">아래–위 한계</span></td><td>6,060</td><td><span class="meta">한계 안</span></td><td>6,060–6,070</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>최대 횟수에 닿은 반복 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>마치지 못한 반복 수</td><td>0–10 <span class="meta">아래–위 한계</span></td><td>10</td><td><span class="meta">한계 안</span></td><td>0–10</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">12. 분기 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 스텝 d의 응답이 정하는 세 갈래(a 2 : b 1 : c 1) · VU 10 · 20초 · 새 연결 요청 10건 · 깨어남 지연 p99.9 759µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr class="sub"><td colspan="7">run 전체</td></tr>
+    <tr><td>요청 수</td><td>15,720</td><td>15,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>15,720</td><td>15,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>15,720 <span class="meta">Handicap 요청 수</span></td><td>15,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>15,720 <span class="meta">Handicap 요청 수</span></td><td>15,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 합계 = 요청 수</td><td>15,720 <span class="meta">Handicap 요청 수</span></td><td>15,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>리포트에만 있는 스텝 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.051ms</td><td>10.272ms</td><td>+0.221ms</td><td>+0.810ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.335ms</td><td>12.678ms</td><td>+0.343ms</td><td>+1.212ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.328ms</td><td>12.695ms</td><td>+0.367ms</td><td>+1.412ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.219ms</td><td>13.647ms</td><td>+0.428ms</td><td>+1.513ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.407ms</td><td>13.863ms</td><td>+0.456ms</td><td>+1.713ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 d <span class="meta">· 새 연결 요청 10건</span></td></tr>
+    <tr><td>요청 수</td><td>7,860</td><td>7,860</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>7,860</td><td>7,860</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.051ms</td><td>10.272ms</td><td>+0.221ms</td><td>+1.410ms</td><td><div class="gauge"><i style="width:16%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.365ms</td><td>12.721ms</td><td>+0.356ms</td><td>+1.312ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.463ms</td><td>12.823ms</td><td>+0.360ms</td><td>+1.512ms</td><td><div class="gauge"><i style="width:24%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.199ms</td><td>13.655ms</td><td>+0.456ms</td><td>+1.613ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.410ms</td><td>13.927ms</td><td>+0.517ms</td><td>+1.813ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 ta</td></tr>
+    <tr><td>요청 수</td><td>3,930</td><td>3,930</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>3,930</td><td>3,930</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.132ms</td><td>10.360ms</td><td>+0.228ms</td><td>+0.910ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.301ms</td><td>12.634ms</td><td>+0.333ms</td><td>+1.212ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.269ms</td><td>12.615ms</td><td>+0.346ms</td><td>+1.312ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.227ms</td><td>13.639ms</td><td>+0.412ms</td><td>+1.513ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.396ms</td><td>13.807ms</td><td>+0.411ms</td><td>+1.913ms</td><td><div class="gauge"><i style="width:21%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 tb</td></tr>
+    <tr><td>요청 수</td><td>1,965</td><td>1,965</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>1,965</td><td>1,965</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.087ms</td><td>10.328ms</td><td>+0.241ms</td><td>+1.210ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.308ms</td><td>12.635ms</td><td>+0.327ms</td><td>+1.212ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.274ms</td><td>12.639ms</td><td>+0.365ms</td><td>+1.312ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.236ms</td><td>13.639ms</td><td>+0.403ms</td><td>+1.413ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.418ms</td><td>13.815ms</td><td>+0.397ms</td><td>+1.713ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 tc</td></tr>
+    <tr><td>요청 수</td><td>1,965</td><td>1,965</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>1,965</td><td>1,965</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.261ms</td><td>10.520ms</td><td>+0.259ms</td><td>+1.110ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.311ms</td><td>12.641ms</td><td>+0.330ms</td><td>+1.212ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.284ms</td><td>12.631ms</td><td>+0.347ms</td><td>+1.312ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.244ms</td><td>13.639ms</td><td>+0.395ms</td><td>+1.413ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.414ms</td><td>13.815ms</td><td>+0.401ms</td><td>+1.813ms</td><td><div class="gauge"><i style="width:22%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">구조</td></tr>
+    <tr><td>VU 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 순서가 어긋난 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>반복 번호가 빠진 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>분기 결정 수 then (kind = a)</td><td>3,930–3,930 <span class="meta">아래–위 한계</span></td><td>3,930</td><td><span class="meta">한계 안</span></td><td>3,930–3,930</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>분기 결정 수 elif_0 (kind = b)</td><td>1,965–1,965 <span class="meta">아래–위 한계</span></td><td>1,965</td><td><span class="meta">한계 안</span></td><td>1,965–1,965</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>분기 결정 수 else (kind = c)</td><td>1,965–1,965 <span class="meta">아래–위 한계</span></td><td>1,965</td><td><span class="meta">한계 안</span></td><td>1,965–1,965</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>분기 결정 수 none</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>모르는 분기 이름의 결정 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">13. 동시 분기 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 두 갈래 동시(p1 20ms / p2 30ms → p3 5ms) 뒤 z 20ms · VU 10 · 20초 · 새 연결 요청 20건 · 깨어남 지연 p99.9 760µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr class="sub"><td colspan="7">run 전체</td></tr>
+    <tr><td>요청 수</td><td>12,660</td><td>12,660</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>12,660</td><td>12,660</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>12,660 <span class="meta">Handicap 요청 수</span></td><td>12,660</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>12,660 <span class="meta">Handicap 요청 수</span></td><td>12,660</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 합계 = 요청 수</td><td>12,660 <span class="meta">Handicap 요청 수</span></td><td>12,660</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>리포트에만 있는 스텝 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.316ms</td><td>5.504ms</td><td>+0.188ms</td><td>+0.905ms</td><td><div class="gauge"><i style="width:21%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>21.084ms</td><td>21.446ms</td><td>+0.362ms</td><td>+1.221ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>22.386ms</td><td>22.767ms</td><td>+0.381ms</td><td>+1.322ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>33.219ms</td><td>33.599ms</td><td>+0.380ms</td><td>+1.333ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>33.522ms</td><td>33.983ms</td><td>+0.461ms</td><td>+1.534ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 p1 <span class="meta">· 새 연결 요청 10건</span></td></tr>
+    <tr><td>요청 수</td><td>3,170</td><td>3,170</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>3,170</td><td>3,170</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>20.197ms</td><td>20.496ms</td><td>+0.299ms</td><td>+1.120ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>22.327ms</td><td>22.719ms</td><td>+0.392ms</td><td>+1.322ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>22.330ms</td><td>22.751ms</td><td>+0.421ms</td><td>+1.422ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>23.274ms</td><td>23.711ms</td><td>+0.437ms</td><td>+1.723ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>23.504ms</td><td>23.999ms</td><td>+0.495ms</td><td>+2.124ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 p2 <span class="meta">· 새 연결 요청 10건</span></td></tr>
+    <tr><td>요청 수</td><td>3,170</td><td>3,170</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>3,170</td><td>3,170</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>30.087ms</td><td>30.288ms</td><td>+0.201ms</td><td>+1.330ms</td><td><div class="gauge"><i style="width:15%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>32.425ms</td><td>32.810ms</td><td>+0.385ms</td><td>+1.332ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>32.500ms</td><td>32.927ms</td><td>+0.427ms</td><td>+1.333ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>33.483ms</td><td>33.951ms</td><td>+0.468ms</td><td>+1.533ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>33.708ms</td><td>34.207ms</td><td>+0.499ms</td><td>+1.834ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 p3</td></tr>
+    <tr><td>요청 수</td><td>3,160</td><td>3,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>3,160</td><td>3,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.316ms</td><td>5.504ms</td><td>+0.188ms</td><td>+0.905ms</td><td><div class="gauge"><i style="width:21%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>7.182ms</td><td>7.509ms</td><td>+0.327ms</td><td>+1.007ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>7.514ms</td><td>7.759ms</td><td>+0.245ms</td><td>+1.008ms</td><td><div class="gauge"><i style="width:24%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>7.723ms</td><td>8.135ms</td><td>+0.412ms</td><td>+1.308ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>7.862ms</td><td>8.303ms</td><td>+0.441ms</td><td>+1.608ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 z</td></tr>
+    <tr><td>요청 수</td><td>3,160</td><td>3,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>3,160</td><td>3,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>20.089ms</td><td>20.384ms</td><td>+0.295ms</td><td>+1.120ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>22.363ms</td><td>22.706ms</td><td>+0.343ms</td><td>+1.122ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>22.424ms</td><td>22.783ms</td><td>+0.359ms</td><td>+1.222ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>23.313ms</td><td>23.743ms</td><td>+0.430ms</td><td>+1.423ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>23.461ms</td><td>23.919ms</td><td>+0.458ms</td><td>+1.623ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">구조</td></tr>
+    <tr><td>반복 번호가 빠진 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>동시 분기 묶음 수</td><td>3,160</td><td>3,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>p1·p2가 겹치지 않은 묶음</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>p3이 p2보다 먼저 나간 묶음</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>z가 묶음보다 먼저 나간 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>같은 스텝이 두 번 온 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>묶음 시간 p50</td><td>40.1ms</td><td>40.0ms</td><td>−0.052ms</td><td>−1.040ms</td><td><div class="gauge"><i style="width:5%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>묶음 시간 p95</td><td>41.4ms</td><td>41.0ms</td><td>−0.402ms</td><td>−1.041ms</td><td><div class="gauge"><i style="width:39%"></i></div></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">14. 준비 스텝 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 준비 s 20ms(VU 10 중 2는 500) 뒤 본 스텝 m 10ms · VU 10 · 20초 · 새 연결 요청 10건 · 깨어남 지연 p99.9 1.296ms</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr class="sub"><td colspan="7">run 전체</td></tr>
+    <tr><td>요청 수</td><td>12,476</td><td>12,476</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>12,476</td><td>12,476</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>12,476 <span class="meta">Handicap 요청 수</span></td><td>12,476</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>12,476 <span class="meta">Handicap 요청 수</span></td><td>12,476</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 합계 = 요청 수</td><td>12,476 <span class="meta">Handicap 요청 수</span></td><td>12,476</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>리포트에만 있는 스텝 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.079ms</td><td>10.328ms</td><td>+0.249ms</td><td>+0.810ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.388ms</td><td>12.741ms</td><td>+0.353ms</td><td>+1.112ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.399ms</td><td>12.783ms</td><td>+0.384ms</td><td>+1.112ms</td><td><div class="gauge"><i style="width:35%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.296ms</td><td>13.735ms</td><td>+0.439ms</td><td>+1.513ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.533ms</td><td>14.031ms</td><td>+0.498ms</td><td>+1.614ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 m</td></tr>
+    <tr><td>요청 수</td><td>12,476</td><td>12,476</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>12,476</td><td>12,476</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.079ms</td><td>10.328ms</td><td>+0.249ms</td><td>+0.810ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.388ms</td><td>12.741ms</td><td>+0.353ms</td><td>+1.112ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.399ms</td><td>12.783ms</td><td>+0.384ms</td><td>+1.112ms</td><td><div class="gauge"><i style="width:35%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.296ms</td><td>13.735ms</td><td>+0.439ms</td><td>+1.513ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.533ms</td><td>14.031ms</td><td>+0.498ms</td><td>+1.614ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">구조</td></tr>
+    <tr><td>VU 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 순서가 어긋난 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>반복 번호가 빠진 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 요청 수</td><td>10</td><td>10</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 오류 수</td><td>2</td><td>2</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 상태 코드 200</td><td>8</td><td>8</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 상태 코드 500</td><td>2</td><td>2</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 실패 종류 http_status</td><td>2</td><td>2</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 성공 VU</td><td>8</td><td>8</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 실패 VU</td><td>2</td><td>2</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 중단 VU</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 요청을 보낸 VU 수</td><td>10 <span class="meta">기대값 10</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본 스텝 줄에 섞인 준비 스텝</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비에 실패한 VU가 보낸 본 요청</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본 요청을 보낸 VU 수</td><td>8 <span class="meta">기준 8</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>넘겨받은 값이 다른 요청</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비보다 먼저 나간 본 요청의 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>준비 응답 시간 p50</td><td>22.1ms</td><td>22.0ms</td><td>−0.063ms</td><td>−1.022ms</td><td><div class="gauge"><i style="width:6%"></i></div></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">15. 초별 값·퍼진 지연 <span class="chip bad">불일치</span> <span class="meta" style="font-weight:400">· 지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 20초 · 새 연결 요청 20건 · 깨어남 지연 p99.9 839µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr><td>요청 수</td><td>14,988</td><td>14,988</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>9,992</td><td>9,992</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 500</td><td>4,996</td><td>4,996</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>4,996</td><td>4,996</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>14,988 <span class="meta">Handicap 요청 수</span></td><td>14,988</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>14,988 <span class="meta">Handicap 요청 수</span></td><td>14,988</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 응답 시간 표본 수</td><td>9,992</td><td>9,992</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 표본 수</td><td>9,992</td><td>9,992</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 표본 수</td><td>9,992</td><td>9,992</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 최소</td><td>5.087ms</td><td>5.208ms</td><td>+0.121ms</td><td>+0.605ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 평균</td><td>26.492ms</td><td>26.690ms</td><td>+0.198ms</td><td>+0.626ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 p50</td><td>26.448ms</td><td>26.655ms</td><td>+0.207ms</td><td>+0.626ms</td><td><div class="gauge"><i style="width:33%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 p90</td><td>42.484ms</td><td>42.719ms</td><td>+0.235ms</td><td>+0.642ms</td><td><div class="gauge"><i style="width:37%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 p95</td><td>44.521ms</td><td>44.735ms</td><td>+0.214ms</td><td>+0.745ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 p99</td><td>46.408ms</td><td>46.655ms</td><td>+0.247ms</td><td>+0.746ms</td><td><div class="gauge"><i style="width:33%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 최대</td><td>65.857ms</td><td>66.111ms</td><td>+0.254ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 표준편차</td><td>11.719ms</td><td>11.738ms</td><td>+0.019ms</td><td>+0.300ms</td><td><div class="gauge"><i style="width:6%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 최소</td><td>5.087ms</td><td>5.208ms</td><td>+0.121ms</td><td>+0.605ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 평균</td><td>26.492ms</td><td>26.664ms</td><td>+0.172ms</td><td>+0.626ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 p50</td><td>26.448ms</td><td>26.623ms</td><td>+0.175ms</td><td>+0.626ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 p90</td><td>42.484ms</td><td>42.687ms</td><td>+0.203ms</td><td>+0.642ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 p95</td><td>44.521ms</td><td>44.703ms</td><td>+0.182ms</td><td>+0.745ms</td><td><div class="gauge"><i style="width:24%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 p99</td><td>46.408ms</td><td>46.591ms</td><td>+0.183ms</td><td>+0.746ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 헤더까지 최대</td><td>65.857ms</td><td>66.111ms</td><td>+0.254ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>통과한 요청 본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 응답 시간 표본 수</td><td>4,996</td><td>4,996</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 표본 수</td><td>4,996</td><td>4,996</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 표본 수</td><td>4,996</td><td>4,996</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 최소</td><td>5.128ms</td><td>5.388ms</td><td>+0.260ms</td><td>+0.605ms</td><td><div class="gauge"><i style="width:43%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 평균</td><td>26.507ms</td><td>26.706ms</td><td>+0.199ms</td><td>+0.627ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 p50</td><td>26.554ms</td><td>26.815ms</td><td>+0.261ms</td><td>+0.627ms</td><td><div class="gauge"><i style="width:42%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 p90</td><td>42.493ms</td><td>42.751ms</td><td>+0.258ms</td><td>+0.642ms</td><td><div class="gauge"><i style="width:40%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 p95</td><td>44.535ms</td><td>44.767ms</td><td>+0.232ms</td><td>+0.745ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 p99</td><td>46.396ms</td><td>46.655ms</td><td>+0.259ms</td><td>+0.746ms</td><td><div class="gauge"><i style="width:35%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 최대</td><td>65.721ms</td><td>66.111ms</td><td>+0.390ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 표준편차</td><td>11.722ms</td><td>11.743ms</td><td>+0.021ms</td><td>+0.300ms</td><td><div class="gauge"><i style="width:7%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 최소</td><td>5.128ms</td><td>5.384ms</td><td>+0.256ms</td><td>+0.605ms</td><td><div class="gauge"><i style="width:42%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 평균</td><td>26.507ms</td><td>26.680ms</td><td>+0.173ms</td><td>+0.627ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 p50</td><td>26.554ms</td><td>26.719ms</td><td>+0.165ms</td><td>+0.627ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 p90</td><td>42.493ms</td><td>42.719ms</td><td>+0.226ms</td><td>+0.642ms</td><td><div class="gauge"><i style="width:35%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 p95</td><td>44.535ms</td><td>44.735ms</td><td>+0.200ms</td><td>+0.745ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 p99</td><td>46.396ms</td><td>46.591ms</td><td>+0.195ms</td><td>+0.746ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 헤더까지 최대</td><td>65.721ms</td><td>66.111ms</td><td>+0.390ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>실패한 요청 본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 응답 시간 표본 수</td><td>14,988</td><td>14,988</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 표본 수</td><td>14,988</td><td>14,988</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 표본 수</td><td>14,988</td><td>14,988</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 최소</td><td>5.087ms</td><td>5.208ms</td><td>+0.121ms</td><td>+0.605ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 평균</td><td>26.497ms</td><td>26.695ms</td><td>+0.198ms</td><td>+0.626ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 p50</td><td>26.476ms</td><td>26.687ms</td><td>+0.211ms</td><td>+0.626ms</td><td><div class="gauge"><i style="width:34%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 p90</td><td>42.493ms</td><td>42.719ms</td><td>+0.226ms</td><td>+0.642ms</td><td><div class="gauge"><i style="width:35%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 p95</td><td>44.532ms</td><td>44.735ms</td><td>+0.203ms</td><td>+0.745ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 p99</td><td>46.408ms</td><td>46.655ms</td><td>+0.247ms</td><td>+0.746ms</td><td><div class="gauge"><i style="width:33%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 최대</td><td>65.857ms</td><td>66.111ms</td><td>+0.254ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 표준편차</td><td>11.720ms</td><td>11.739ms</td><td>+0.019ms</td><td>+0.300ms</td><td><div class="gauge"><i style="width:6%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 최소</td><td>5.087ms</td><td>5.208ms</td><td>+0.121ms</td><td>+0.605ms</td><td><div class="gauge"><i style="width:20%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 평균</td><td>26.497ms</td><td>26.669ms</td><td>+0.172ms</td><td>+0.626ms</td><td><div class="gauge"><i style="width:27%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 p50</td><td>26.476ms</td><td>26.655ms</td><td>+0.179ms</td><td>+0.626ms</td><td><div class="gauge"><i style="width:29%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 p90</td><td>42.493ms</td><td>42.687ms</td><td>+0.194ms</td><td>+0.642ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 p95</td><td>44.532ms</td><td>44.703ms</td><td>+0.171ms</td><td>+0.745ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 p99</td><td>46.408ms</td><td>46.591ms</td><td>+0.183ms</td><td>+0.746ms</td><td><div class="gauge"><i style="width:25%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 헤더까지 최대</td><td>65.857ms</td><td>66.111ms</td><td>+0.254ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>모든 요청 본문까지 스텝 통계 = 요약 통계</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">초별</td></tr>
+    <tr><td>요청이 있는 초 수</td><td>21</td><td>21</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr class="has-note"><td>요청 수가 다른 초</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr class="note-row"><td colspan="7"><div class="note">초 21개</div></td></tr>
+    <tr class="has-note"><td>오류 수가 다른 초</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr class="note-row"><td colspan="7"><div class="note">초 21개</div></td></tr>
+    <tr class="has-note"><td>상태 코드별 수가 다른 초</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr class="note-row"><td colspan="7"><div class="note">초 21개</div></td></tr>
+    <tr class="has-note"><td>응답 시간 표본 수가 다른 초</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr class="note-row"><td colspan="7"><div class="note">초 21개</div></td></tr>
+    <tr class="has-note"><td>초별 평균: 한계를 넘은 초</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr class="note-row"><td colspan="7"><div class="note">위쪽까지 판정한 초 19개 · 아래쪽만 판정한 초 2개 · 가장 큰 차이 +0.361ms(초 16)</div></td></tr>
+    <tr class="has-note"><td>초별 p50: 한계를 넘은 초</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr class="note-row"><td colspan="7"><div class="note">위쪽까지 판정한 초 20개 · 아래쪽만 판정한 초 1개 · 가장 큰 차이 −0.686ms(초 13)</div></td></tr>
+    <tr class="has-note"><td>초별 p95: 한계를 넘은 초</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr class="note-row"><td colspan="7"><div class="note">위쪽까지 판정한 초 19개 · 아래쪽만 판정한 초 2개 · 가장 큰 차이 −0.737ms(초 8)</div></td></tr>
+    <tr class="fail has-note"><td>초별 p99: 한계를 넘은 초</td><td>0 <span class="meta">기대값</span></td><td>1</td><td class="bad">+1</td><td>0</td><td></td><td class="bad v">불일치</td></tr>
+    <tr class="note-row fail"><td colspan="7"><div class="note">위쪽까지 판정한 초 19개 · 아래쪽만 판정한 초 2개 · 가장 큰 차이 +5.535ms(초 16)</div></td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">16. 리다이렉트 <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 302로 다른 주소를 알려 주고(hop) 그 주소가 10ms 뒤 200(land) · VU 5 · 10초 · 새 연결 요청 5건 · 깨어남 지연 p99.9 1.203ms</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr class="sub"><td colspan="7">run 전체</td></tr>
+    <tr><td>요청 수</td><td>3,875</td><td>3,875</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>3,875</td><td>3,875</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>3,875 <span class="meta">Handicap 요청 수</span></td><td>3,875</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>3,875 <span class="meta">Handicap 요청 수</span></td><td>3,875</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 합계 = 요청 수</td><td>3,875 <span class="meta">Handicap 요청 수</span></td><td>3,875</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>리포트에만 있는 스텝 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.143ms</td><td>10.512ms</td><td>+0.369ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.285ms</td><td>12.845ms</td><td>+0.560ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.293ms</td><td>12.879ms</td><td>+0.586ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.215ms</td><td>13.863ms</td><td>+0.648ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.429ms</td><td>14.215ms</td><td>+0.786ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 hop <span class="meta">· 새 연결 요청 5건</span></td></tr>
+    <tr><td>요청 수</td><td>3,875</td><td>3,875</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>3,875</td><td>3,875</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.143ms</td><td>10.512ms</td><td>+0.369ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>12.285ms</td><td>12.845ms</td><td>+0.560ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>12.293ms</td><td>12.879ms</td><td>+0.586ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>13.215ms</td><td>13.863ms</td><td>+0.648ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>13.429ms</td><td>14.215ms</td><td>+0.786ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)</td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">구조</td></tr>
+    <tr><td>VU 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 순서가 어긋난 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>반복 번호가 빠진 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>정답 서버가 받은 요청 수(리다이렉트 포함)</td><td>7,750 <span class="meta">기대값 7,750</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">17. 부하기 2대(도착률) <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 10ms 고정 · 초당 200회 · 슬롯 20 · 부하기 2대 · 20초 · 새 연결 요청 20건 · 깨어남 지연 p99.9 621µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr class="sub"><td colspan="7">run 전체</td></tr>
+    <tr><td>요청 수</td><td>4,000</td><td>4,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>4,000</td><td>4,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>4,000 <span class="meta">Handicap 요청 수</span></td><td>4,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>4,000 <span class="meta">Handicap 요청 수</span></td><td>4,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 합계 = 요청 수</td><td>4,000 <span class="meta">Handicap 요청 수</span></td><td>4,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>리포트에만 있는 스텝 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>보내지 못한 도착</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.037ms</td><td>10.176ms</td><td>+0.139ms</td><td>+0.610ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>11.194ms</td><td>11.420ms</td><td>+0.226ms</td><td>+0.711ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>11.344ms</td><td>11.559ms</td><td>+0.215ms</td><td>+0.711ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>11.877ms</td><td>12.135ms</td><td>+0.258ms</td><td>+0.812ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>12.232ms</td><td>12.479ms</td><td>+0.247ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr><td>초당 요청 수</td><td>200.08/초</td><td>199.91/초</td><td>−0.17/초</td><td>−1.00/초</td><td><div class="gauge"><i style="width:17%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 a <span class="meta">· 새 연결 요청 20건</span></td></tr>
+    <tr><td>요청 수</td><td>4,000</td><td>4,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>4,000</td><td>4,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>10.037ms</td><td>10.176ms</td><td>+0.139ms</td><td>+0.610ms</td><td><div class="gauge"><i style="width:23%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>11.194ms</td><td>11.420ms</td><td>+0.226ms</td><td>+0.711ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>11.344ms</td><td>11.559ms</td><td>+0.215ms</td><td>+0.711ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>11.877ms</td><td>12.135ms</td><td>+0.258ms</td><td>+0.812ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>12.232ms</td><td>12.479ms</td><td>+0.247ms</td><td class="l" colspan="2" style="color:var(--sub)">위쪽은 판정하지 않음(새 연결 요청 포함)</td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">구조</td></tr>
+    <tr><td>VU 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 순서가 어긋난 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기 수</td><td>2 <span class="meta">기대값</span></td><td>2</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>범위 밖 VU 번호의 요청</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 요청 수 ①</td><td>2,000</td><td>2,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 요청 수 ②</td><td>2,000</td><td>2,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 오류 수 ①</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 오류 수 ②</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 합계 = 요청 수</td><td>4,000 <span class="meta">Handicap 요청 수</span></td><td>4,000</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>반복 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>run 끝이 아닌 자리의 빠진 반복 번호</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h4 style="margin:16px 0 6px">18. 부하기 3대(VU 고정) <span class="chip ok">일치</span> <span class="meta" style="font-weight:400">· 스텝 a 5ms → b 20ms → c 40ms · VU 10 · 부하기당 VU 4 · 20초 · 새 연결 요청 10건 · 깨어남 지연 p99.9 982µs</span></h4>
+  <table>
+    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style="width:150px">허용 폭 대비</th><th>판정</th></tr>
+    <tr class="sub"><td colspan="7">run 전체</td></tr>
+    <tr><td>요청 수</td><td>8,160</td><td>8,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>8,160</td><td>8,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문 도중 끊김</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 합계 = 요청 수</td><td>8,160 <span class="meta">Handicap 요청 수</span></td><td>8,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>초별 합계 = 요청 수</td><td>8,160 <span class="meta">Handicap 요청 수</span></td><td>8,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 합계 = 요청 수</td><td>8,160 <span class="meta">Handicap 요청 수</span></td><td>8,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>리포트에만 있는 스텝 수</td><td>0 <span class="meta">기대값</span></td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.396ms</td><td>5.704ms</td><td>+0.308ms</td><td>+1.305ms</td><td><div class="gauge"><i style="width:24%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>24.006ms</td><td>24.541ms</td><td>+0.535ms</td><td>+1.624ms</td><td><div class="gauge"><i style="width:33%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>22.479ms</td><td>23.023ms</td><td>+0.544ms</td><td>+1.722ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>43.189ms</td><td>43.839ms</td><td>+0.650ms</td><td>+2.043ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>43.467ms</td><td>44.191ms</td><td>+0.724ms</td><td>+2.443ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 a <span class="meta">· 새 연결 요청 10건</span></td></tr>
+    <tr><td>요청 수</td><td>2,720</td><td>2,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>2,720</td><td>2,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>5.396ms</td><td>5.704ms</td><td>+0.308ms</td><td>+1.305ms</td><td><div class="gauge"><i style="width:24%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>7.105ms</td><td>7.613ms</td><td>+0.508ms</td><td>+1.607ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>7.298ms</td><td>7.795ms</td><td>+0.497ms</td><td>+1.407ms</td><td><div class="gauge"><i style="width:35%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>7.731ms</td><td>8.439ms</td><td>+0.708ms</td><td>+2.208ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>7.880ms</td><td>8.791ms</td><td>+0.911ms</td><td>+2.808ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 b</td></tr>
+    <tr><td>요청 수</td><td>2,720</td><td>2,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>2,720</td><td>2,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>20.308ms</td><td>20.624ms</td><td>+0.316ms</td><td>+1.220ms</td><td><div class="gauge"><i style="width:26%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>22.394ms</td><td>22.910ms</td><td>+0.516ms</td><td>+1.522ms</td><td><div class="gauge"><i style="width:34%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>22.479ms</td><td>23.023ms</td><td>+0.544ms</td><td>+1.722ms</td><td><div class="gauge"><i style="width:32%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>23.274ms</td><td>23.967ms</td><td>+0.693ms</td><td>+2.123ms</td><td><div class="gauge"><i style="width:33%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>23.563ms</td><td>24.351ms</td><td>+0.788ms</td><td>+2.624ms</td><td><div class="gauge"><i style="width:30%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">스텝 c</td></tr>
+    <tr><td>요청 수</td><td>2,720</td><td>2,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>상태 코드 200</td><td>2,720</td><td>2,720</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>오류 수</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 최소</td><td>40.188ms</td><td>40.576ms</td><td>+0.388ms</td><td>+1.640ms</td><td><div class="gauge"><i style="width:24%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 평균</td><td>42.520ms</td><td>43.100ms</td><td>+0.580ms</td><td>+1.843ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p50</td><td>42.688ms</td><td>43.263ms</td><td>+0.575ms</td><td>+1.843ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p95</td><td>43.345ms</td><td>44.095ms</td><td>+0.750ms</td><td>+2.443ms</td><td><div class="gauge"><i style="width:31%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr><td>본문까지 p99</td><td>43.619ms</td><td>44.383ms</td><td>+0.764ms</td><td>+2.744ms</td><td><div class="gauge"><i style="width:28%"></i></div></td><td class="ok v">일치</td></tr>
+    <tr class="sub"><td colspan="7">구조</td></tr>
+    <tr><td>VU 번호 겹침</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>스텝 순서가 어긋난 반복</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>반복 번호가 빠진 VU</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기 수</td><td>3 <span class="meta">기대값</span></td><td>3</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>VU 번호 수</td><td>10 <span class="meta">기대값 10</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>범위 밖 VU 번호의 요청</td><td>0 <span class="meta">기대값 0</span></td><td><span class="meta">해당 없음</span></td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 요청 수 ①</td><td>3,264</td><td>3,264</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 요청 수 ②</td><td>2,448</td><td>2,448</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 요청 수 ③</td><td>2,448</td><td>2,448</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 오류 수 ①</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 오류 수 ②</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 오류 수 ③</td><td>0</td><td>0</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+    <tr><td>부하기별 합계 = 요청 수</td><td>8,160 <span class="meta">Handicap 요청 수</span></td><td>8,160</td><td>0</td><td>0</td><td></td><td class="ok v">일치</td></tr>
+  </table>
+
+  <h3>측정 정의</h3>
+  <dl class="kv">
+    <dt>정답 서버의 응답 시간</dt><dd>헤더까지는 요청을 끝까지 읽은 시각부터 응답 헤더를 내보내기 직전 시각까지, 본문까지는 요청을 끝까지 읽은 시각부터 본문 마지막 조각을 내보내기 직전 시각까지이다(본문을 나눠 보내지 않는 응답은 헤더와 본문을 한 번에 내보내므로 두 값이 같다). 설정한 지연 값이 아니라 실제로 걸린 시간이다. 요청마다 기록하고 백분위는 전체 기록을 정렬한 뒤 순위(올림한 q × 건수 번째)로 구하며, 평균은 합 ÷ 건수이다.</dd>
+    <dt>Handicap의 응답 시간</dt><dd>헤더까지는 요청을 보내기 시작한 시각부터 응답 헤더를 받은 시각까지, 본문까지는 요청을 보내기 시작한 시각부터 응답 본문을 다 받은 시각까지이다. 모든 시험을 본문까지 기준으로 돌리므로, 본문까지 행은 리포트 요약의 응답 시간 통계(요약·판정이 쓰는 값)를, 헤더까지 행은 리포트의 스텝별 두 기준 통계 가운데 헤더까지 쪽을 쓴다. 정답 서버는 본문 마지막 조각을 내보내기 직전에 시각을 적으므로, 그 조각을 보내고 받는 시간은 Handicap의 본문까지 값에만 들어간다.</dd>
+    <dt>두 기준 맞대기</dt><dd>「본문까지 표본 수」·「헤더까지 표본 수」는 리포트의 스텝별 두 기준 통계의 건수를 정답 서버의 표본 수와 맞대며 차이 0이어야 한다. 「본문까지 스텝 통계 = 요약 통계」는 스텝별 본문까지 통계의 일곱 칸(최소·평균·p50·p90·p95·p99·최대)이 리포트 요약의 같은 칸과 다른 칸 수를 기대값 0과 맞대는 Handicap 값끼리의 검사이며, 「차이」 칸은 다른 칸 수이다.</dd>
+    <dt>본문 시간</dt><dd>정답 서버는 응답 헤더를 내보낸 시각부터 본문 마지막 조각을 내보내기 직전 시각까지를 기록한다. Handicap은 리포트 스텝의 본문 구간 값을 쓴다.</dd>
+    <dt>차이</dt><dd>Handicap 값 − 정답 서버 값. 요청과 응답이 오가는 시간만큼 Handicap 값이 보통 조금 크다. 아래쪽 한계는 −(정답 값 × 0.1% + 1µs)이다.</dd>
+    <dt>새 연결 요청</dt><dd>새 연결로 나간 요청의 Handicap 값에는 연결을 맺는 시간이 들어가고 정답 서버는 그 시간을 볼 수 없다. 그래서 최대값의 위쪽은 판정하지 않으며, 백분위는 새 연결 요청이 그 순위에 몰릴 수 있을 때 위쪽을 판정하지 않는다. 아래쪽은 언제나 판정한다.</dd>
+    <dt>처리량</dt><dd>정답 서버는 요청 수 ÷ (마지막 요청을 읽은 시각 − 첫 요청을 읽은 시각)을 쓰고, Handicap은 리포트의 초당 요청 수(run 시작부터 종료까지의 시간 기준)를 쓴다. 두 값의 분모 정의가 다르다.</dd>
+    <dt>합계 항등식</dt><dd>「상태 코드 합계 = 요청 수」와 「초별 합계 = 요청 수」 두 행은 정답 서버와의 비교가 아니라 Handicap이 낸 값끼리 맞대는 검사이다. 이 두 행의 「정답 서버」 칸에는 Handicap의 요청 수를 적고 「Handicap 요청 수」 표시를 붙였다.</dd>
+    <dt>기대값과 맞대는 행</dt><dd>「본문 도중 끊김」은 정답 서버가 센 본문 도중 끊긴 응답 수를 기대값 0과 맞대는 검사이며 Handicap 값은 쓰지 않는다. 이 행의 「정답 서버」 칸에는 정답 서버가 센 수와 「기대값 0」 표시를 적고, 「Handicap」 칸에는 「해당 없음」을 적었다. 「본문 도중 끊김」 행의 「차이」 칸은 정답 서버가 센 수에서 기대값 0을 뺀 값이다(Handicap 값에서 정답 서버 값을 뺀 값이 아니다). 「보내지 못한 도착」은 Handicap 리포트의 값을 기대값 0과 맞대는 검사이며, 정답 서버는 보내지 못한 도착을 볼 수 없다. 이 행의 「정답 서버」 칸의 0은 기대값이며 「기대값」 표시를 붙였다.</dd>
+    <dt>허용 폭의 근거</dt><dd>허용 폭 상수는 운영체제별 표로 두며, 값마다 측정 방법과 횟수·결과를 저장소의 docs/dev/measurement-verification.md에 적었다.</dd>
+    <dt>PC 상태(깨어남 지연)</dt><dd>시험이 도는 동안 검증 도구의 스레드 하나가 1ms 잠들기를 되풀이하며, 깨어나야 할 시각보다 얼마나 늦게 깨어났는지를 잰다. 이 PC의 CPU가 다른 일로 밀리면 값이 커지고, 그때는 부하기가 응답을 늦게 받아 Handicap 값만 길어질 수 있다. 시험별 상세의 「깨어남 지연 p99.9」가 1.700ms 이상이면 「PC가 바빴다」고 적는다. 이 값은 판정에 쓰지 않는다.</dd>
+    <dt>요청 꼬리표</dt><dd>스텝이 여러 개인 시험에서는 시나리오의 요청 주소에 VU 번호·반복 번호·반복 안 회차를 실어 보내고, 정답 서버가 요청마다 그 값과 스텝 이름(경로)을 기록한다. 꼬리표는 Handicap이 실어 보낸 값이므로 그것만 믿지 않고, 정답 서버가 직접 본 도착 순서와 시각으로 따로 확인한다: 같은 VU 번호의 요청이 겹치지 않는지(「VU 번호 겹침」), 한 반복의 스텝이 시나리오 순서대로 왔는지(「스텝 순서가 어긋난 반복」), 반복 번호가 0부터 빠짐없이 이어지는지(「반복 번호가 빠진 VU」). 이 세 행은 정답 서버가 센 수를 기대값 0과 맞댄다.</dd>
+    <dt>아래–위 한계로 판정하는 행</dt><dd>분기 결정 수, 조건 반복의 진입 수·시작한 회차 수·마치지 못한 반복 수는 요청으로 곧바로 드러나지 않는다. 실행 시간이 끝나면 결정이나 진입은 기록되었는데 그 뒤 요청은 나가지 않은 반복이 VU마다 하나까지 생길 수 있기 때문이다. 이 행들은 정답 서버 기록에서 센 두 값(아래 한계와 위 한계) 사이에 Handicap 값이 있으면 일치로 판정하고, 「정답 서버」 칸에 두 한계를 함께 적었다.</dd>
+    <dt>리다이렉트</dt><dd>리다이렉트 응답(302)을 받으면 Handicap은 알려 준 주소로 다시 보내고, 그 스텝 실행 하나를 요청 하나로 센다. 정답 서버는 처음 요청과 다시 보낸 요청을 따로 받으므로 두 번 받는다. 그래서 「요청 수」는 정답 서버가 처음 주소로 받은 요청 수와 맞대고, 상태 코드·오류 수·응답 시간은 다시 보낸 요청의 기록과 맞댄다. 「정답 서버가 받은 요청 수(리다이렉트 포함)」는 정답 서버가 받은 모든 요청 수를 기대값(처음 주소로 받은 요청 수의 두 배)과 맞대는 검사이며 Handicap 값은 쓰지 않는다. 응답 시간은 Handicap 값에 처음 요청이 오가는 시간이 더 들어 있어 아래쪽만 판정한다.</dd>
+    <dt>부하기별 건수</dt><dd>부하기 여러 대로 나눈 run에서 Handicap은 VU 번호(도착률 run은 슬롯 번호)를 0부터 이어진 구간으로 부하기에 나눈다. 정답 서버는 요청 주소에 실려 온 VU 번호로 요청을 같은 구간에 묶어 구간별 요청 수·오류 수를 센다. 리포트의 부하기 이름은 무작위 글자이므로 두 쪽을 각각 요청 수가 큰 것부터(같으면 오류 수가 큰 것부터) 늘어놓아 차례대로 맞댄다(①이 가장 큰 쪽이고, 같은 번호의 요청 수 행과 오류 수 행은 같은 부하기다). 이 행들이 확인하는 것은 부하기별 합의 묶음이 같다는 것까지이다. 크기가 같은 두 구간이 서로 바뀐 것과 VU 하나가 자기 구간보다 VU가 하나 적은 구간으로 옮겨 간 것은 이 행으로 보이지 않으며, 「VU 번호 겹침」·「VU 번호 수」·「범위 밖 VU 번호의 요청」이 그것을 본다. 구간 규칙은 검증 도구가 따로 구현한 것이다. 도착률 run의 반복 번호는 부하기마다 따로 센 도착 순번이어서, 구간마다 같은 번호가 두 번 오지 않았는지와 run 끝이 아닌 자리에 빠진 번호가 없는지를 본다. 뒤쪽 검사는 도착이 실행 순서를 받기까지 걸린 시간이 100ms보다 짧다고 가정하므로, PC가 바빴다고 표시된 시험에서 이 행이 어긋났다면 그 표시를 먼저 본다.</dd>
+    <dt>준비 스텝</dt><dd>준비 스텝의 요청은 Handicap의 본 집계(요청 수·응답 시간)에 들지 않는다. 그래서 「run 전체」의 정답 쪽 값은 본 스텝 요청만으로 구하고, 준비 요청은 「구조」의 준비 행에서 따로 맞댄다. 「본 요청을 보낸 VU 수」는 정답 서버가 센 본 요청을 보낸 VU 수를 정답 서버가 센 준비에 200을 받은 VU 수와 맞대는 검사이며 Handicap 값은 쓰지 않는다. 이 행의 「정답 서버」 칸에는 본 요청을 보낸 VU 수와 「기준」 표시를 붙인 준비에 200을 받은 VU 수를 적고, 「Handicap」 칸에는 「해당 없음」을 적었다. 이 행의 「차이」 칸은 본 요청을 보낸 VU 수에서 준비에 200을 받은 VU 수를 뺀 값이다.</dd>
+    <dt>초별 값</dt><dd>초는 벽시계 초이다. 정답 쪽은 정답 서버가 응답을 내보낸 시각의 초, Handicap 쪽은 부하기가 그 응답을 기록한 시각의 초이다. 「한계를 넘은 초」 행은 초마다 두 쪽 값을 맞대어 한계를 넘은 초의 수를 적는다. 초마다의 값은 raw.json의 seconds에 있다. 초마다의 한계는 아래쪽이 −(정답 값 × 0.1% + 평균 1µs·백분위 1ms), 위쪽이 정답 값 × 0.1% + 실측 여유이다. 표본이 100개 미만인 초와 새 연결 요청이 그 값에 닿을 수 있는 초는 아래쪽만 본다.</dd>
+    <dt>경계 피하기</dt><dd>초별 값을 보는 시험에서 정답 서버는 응답을 각 초의 시작에서 10ms 뒤부터 끝의 10ms 앞까지에만 내보낸다. 그 밖의 순간에 준비된 응답은 다음 초의 10ms 자리까지 붙잡는다. 붙잡은 시간은 정답 쪽 응답 시간에도 들어간다.</dd>
+    <dt>표준편차</dt><dd>정답 쪽은 표본 값 그대로 낸 모집단 표준편차이다. Handicap은 응답 시간 분포(유효 숫자 3자리)에서 같은 식으로 낸다. 한계는 양쪽 모두 실측 허용 폭이다.</dd>
+  </dl>
+
+  <h3>결과 해석의 범위와 한계</h3>
+  <ul class="plain">
+    <li>이 결과로는 확인되지 않은 것: 불일치 「초별 값·퍼진 지연 · 초별 p99: 한계를 넘은 초」. 그 밖의 항목 687개는 일치하였다.</li>
+    <li>이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), 유지 구간 기준, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 스텝별 초별 값, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차.</li>
+    <li>새 연결 요청에는 연결을 맺는 시간이 들어가 최대값의 위쪽은 판정하지 않는다.</li>
+    <li>정답 서버와 부하기가 같은 PC에 있으면 서로 CPU를 나누어 쓴다. 부하기가 정답 서버와 다른 PC에 있는 구성은 이 검사의 범위 밖이다.</li>
+    <li>부하기 여러 대 시험의 부하기는 모두 이 PC에서 도는 프로세스이다. 부하기가 다른 PC에 있을 때의 합산은 이 검사의 범위 밖이다.</li>
+    <li>초 경계 앞뒤 10ms 안에 끝난 요청이 어느 초에 들어가는지는 이 검사가 보지 않는다.</li>
+    <li>시험 도중 PC의 시계가 조정되면 초별 항목이 어긋날 수 있다.</li>
+  </ul>
+</div>
+</body>
+</html>

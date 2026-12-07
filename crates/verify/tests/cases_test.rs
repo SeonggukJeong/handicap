@@ -195,13 +195,17 @@ fn suites_include_structure_cases() {
             "branch",
             "parallel",
             "setup",
+            "spread",
             "redirect",
             "fanout_rate",
             "fanout_vu"
         ]
     );
     let short: Vec<&str> = suite(Suite::Short).iter().map(|c| c.id).collect();
-    assert_eq!(short, ["fixed", "errors", "timeout", "steps", "fanout_vu"]);
+    assert_eq!(
+        short,
+        ["fixed", "errors", "timeout", "steps", "spread", "fanout_vu"]
+    );
     let v = suite(Suite::Short).pop().unwrap();
     assert_eq!(v.prep, Prep::CapacityVus(2));
     assert_eq!(v.structure.as_ref().unwrap().fanout.unwrap().workers, 3);
@@ -363,7 +367,7 @@ fn spread_case_definition() {
     assert_eq!(c.title, "초별 값·퍼진 지연");
     assert_eq!(
         c.condition,
-        "지연 5–44ms(1ms 간격), 20건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 20초"
+        "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 20초"
     );
     assert!(c.seconds && c.stdev);
     assert_eq!(c.samples, &["passed", "failed", "all"]);
@@ -373,13 +377,46 @@ fn spread_case_definition() {
     assert_eq!(c.duration_secs, 20);
     assert_eq!(c.profile["vus"], 20);
     assert_eq!(c.profile["duration_seconds"], 20);
-    for (seq, delay, status) in [(0, 5, 500), (39, 44, 200), (40, 5, 500), (41, 6, 200)] {
+    for (seq, delay_us, status) in [
+        (0, 5_000, 500),
+        (1, 12_919, 200),
+        (2, 20_838, 200),
+        (3, 28_757, 500),
+        (5, 44_595, 200),
+        (40, 41_760, 200),
+        (5_051, 43_869, 200),
+    ] {
         let b = (c.behavior)(&req("", seq, 0, 0, None));
         assert_eq!(
-            (b.head_delay.as_millis(), b.status, b.avoid_edge),
-            (delay, status, true),
+            (b.head_delay.as_micros(), b.status, b.avoid_edge),
+            (delay_us, status, true),
             "seq {seq}"
         );
+    }
+}
+
+/// 지연이 무리를 짓지 않는다: 통과·실패·모든 요청 어느 표본에서도 크기순으로 이웃한 지연의 차이가 작다.
+/// 20건 중 1건 500 · 40건 주기 1ms 간격이던 때는 실패한 요청의 지연이 5ms·25ms 두 무리뿐이라
+/// p50 순번이 무리 경계에 놓여 어긋났다(5번에 2번).
+#[test]
+fn spread_delays_have_no_groups() {
+    let c = spread_case(20, 20);
+    // (요청 수, 실패·통과·모든 요청의 이웃 차이 최댓값 µs) — 전체 판 한 번은 약 15,000건, 짧은 판은 약 550건.
+    for (n, want) in [(15_000u64, [13u128, 7, 5]), (550, [319, 181, 138])] {
+        let mut sets: [Vec<u128>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for seq in 0..n {
+            let b = (c.behavior)(&req("", seq, 0, 0, None));
+            let us = b.head_delay.as_micros();
+            assert!((5_000..45_000).contains(&us), "seq {seq}");
+            assert_eq!(b.status == 500, seq % 3 == 0, "seq {seq}");
+            sets[if b.status == 500 { 0 } else { 1 }].push(us);
+            sets[2].push(us);
+        }
+        for (set, want_gap) in sets.iter_mut().zip(want) {
+            set.sort_unstable();
+            let gap = set.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+            assert_eq!(gap, want_gap, "n {n}");
+        }
     }
 }
 
@@ -400,13 +437,17 @@ fn avoid_edge_only_on_one_shot_responses() {
 }
 
 #[test]
-fn existing_cases_do_not_avoid_edge() {
-    for c in every_case().into_iter().filter(|c| c.id != "spread") {
+fn only_spread_avoids_edge() {
+    let mut avoiding = std::collections::BTreeSet::new();
+    for c in every_case() {
         for name in step_names(&c) {
             for seq in 0..200 {
                 let b = (c.behavior)(&req(name, seq, 0, 0, None));
-                assert!(!b.avoid_edge, "{} {name} {seq}", c.id);
+                if b.avoid_edge {
+                    avoiding.insert(c.id);
+                }
             }
         }
     }
+    assert_eq!(avoiding.into_iter().collect::<Vec<_>>(), ["spread"]);
 }

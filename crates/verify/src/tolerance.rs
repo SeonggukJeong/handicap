@@ -30,7 +30,7 @@ pub struct Tolerances {
 /// 경계 피하기 여유(ms)의 기본값. 판마다 다른 값을 쓰게 되면 이 함수에서만 가른다.
 pub fn default_edge_margin_ms(kind: Suite) -> u32 {
     match kind {
-        Suite::Full | Suite::Short => 100,
+        Suite::Full | Suite::Short => 10,
     }
 }
 
@@ -47,6 +47,8 @@ fn full_a_us(case_id: &str, stat: Stat) -> Option<u64> {
         "slow_body" => [1_400, 2_900, 2_700, 4_800, 5_800, 10_000],
         "arrival" => [800, 1_400, 1_300, 1_700, 1_800, 4_500],
         "submilli" => [300, 1_000, 800, 1_500, 2_000, 4_600],
+        // 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-timeaxis).
+        "spread" => [600, 600, 600, 600, 700, 700],
         _ => return None,
     };
     stat_at(stat).map(|at| row[at])
@@ -57,6 +59,8 @@ fn short_p50_a_us(case_id: &str) -> Option<u64> {
     match case_id {
         "fixed" => Some(16_000),
         "errors" => Some(14_000),
+        // 2026-12-07에 짧은 판 10번(디버그 빌드)을 재어 정했다(verify-timeaxis).
+        "spread" => Some(13_000),
         _ => None,
     }
 }
@@ -84,6 +88,8 @@ fn full_body_a_us(case_id: &str, stat: Stat) -> Option<u64> {
         "slow_body" => [3_900, 6_300, 6_500, 9_000, 10_600, 14_400],
         "arrival" => [900, 1_400, 1_300, 1_500, 1_600, 4_200],
         "submilli" => [300, 900, 800, 1_300, 1_800, 4_300],
+        // 2026-12-07에 전체 판 5번(릴리즈 빌드)을 재어 정했다(verify-timeaxis).
+        "spread" => [600, 600, 600, 600, 700, 700],
         _ => return None,
     };
     stat_at(stat).map(|at| row[at])
@@ -94,6 +100,8 @@ fn short_body_p50_a_us(case_id: &str) -> Option<u64> {
     match case_id {
         "fixed" => Some(17_000),
         "errors" => Some(14_000),
+        // 2026-12-07에 짧은 판 10번(디버그 빌드)을 재어 정했다(verify-timeaxis).
+        "spread" => Some(13_000),
         _ => None,
     }
 }
@@ -167,6 +175,32 @@ fn full_group_a_ms(case_id: &str, stat: Stat) -> Option<u64> {
     }
 }
 
+// 초별 값·표준편차의 값은 같은 macOS(Apple M4 Pro)에서 2026-12-07에 전체 판 5번(릴리즈 빌드)을
+// 재어 정했다(verify-timeaxis). 짧은 판은 이 칸들의 위쪽을 판정하지 않으므로 값이 없다.
+/// 전체 판 초별 평균의 위쪽 여유 A(µs).
+fn full_second_mean_a_us(case_id: &str) -> Option<u64> {
+    match case_id {
+        "spread" => Some(700),
+        _ => None,
+    }
+}
+
+/// 전체 판 초별 백분위(p50·p95)의 위쪽 여유 A(ms).
+fn full_second_pct_a_ms(case_id: &str, stat: Stat) -> Option<u64> {
+    match (case_id, stat) {
+        ("spread", Stat::P50) | ("spread", Stat::P95) => Some(1),
+        _ => None,
+    }
+}
+
+/// 전체 판 본문까지 표준편차의 (아래쪽, 위쪽) 허용 폭(µs).
+fn full_stdev_a_us(case_id: &str) -> Option<(u64, u64)> {
+    match case_id {
+        "spread" => Some((300, 300)),
+        _ => None,
+    }
+}
+
 impl Tolerances {
     pub fn for_os(os: &str, kind: Suite) -> Tolerances {
         Tolerances {
@@ -192,29 +226,33 @@ impl Tolerances {
     }
 
     /// 초별 평균의 위쪽 여유 A(µs). None = 위쪽은 판정하지 않음.
-    pub fn second_mean_a_us(&self, _case_id: &str) -> Option<u64> {
+    pub fn second_mean_a_us(&self, case_id: &str) -> Option<u64> {
         match self.table {
             Table::Uniform(a) => Some(a),
-            Table::Full | Table::Short => None,
+            Table::Full => full_second_mean_a_us(case_id),
+            Table::Short => None,
         }
     }
 
-    /// 초별 백분위(p50·p95·p99)의 위쪽 여유 A(ms). None = 위쪽은 판정하지 않음.
-    pub fn second_pct_a_ms(&self, _case_id: &str, stat: Stat) -> Option<u64> {
-        if !matches!(stat, Stat::P50 | Stat::P95 | Stat::P99) {
+    /// 초별 백분위(p50·p95)의 위쪽 여유 A(ms). None = 위쪽은 판정하지 않음.
+    /// 초별 p99는 어느 표에서도 None이다 — 한 초의 p99는 위쪽 표본 몇 개가 정한다.
+    pub fn second_pct_a_ms(&self, case_id: &str, stat: Stat) -> Option<u64> {
+        if !matches!(stat, Stat::P50 | Stat::P95) {
             return None;
         }
         match self.table {
             Table::Uniform(a) => Some(a.div_ceil(1000)),
-            Table::Full | Table::Short => None,
+            Table::Full => full_second_pct_a_ms(case_id, stat),
+            Table::Short => None,
         }
     }
 
     /// 본문까지 표준편차의 (아래쪽, 위쪽) 허용 폭(µs). None = 판정하지 않음.
-    pub fn stdev_a_us(&self, _case_id: &str) -> Option<(u64, u64)> {
+    pub fn stdev_a_us(&self, case_id: &str) -> Option<(u64, u64)> {
         match self.table {
             Table::Uniform(a) => Some((a, a)),
-            Table::Full | Table::Short => None,
+            Table::Full => full_stdev_a_us(case_id),
+            Table::Short => None,
         }
     }
 

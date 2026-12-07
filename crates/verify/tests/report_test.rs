@@ -2051,7 +2051,7 @@ fn spread_report_texts() {
     let html = render_html(&spread_report());
     for s in [
         "<dt>초별 값</dt>",
-        "초는 벽시계 초이다. 정답 쪽은 정답 서버가 응답을 내보낸 시각의 초, Handicap 쪽은 부하기가 그 응답을 기록한 시각의 초이다. 「한계를 넘은 초」 행은 초마다 두 쪽 값을 맞대어 한계를 넘은 초의 수를 적는다. 초마다의 값은 raw.json의 seconds에 있다. 초마다의 한계는 아래쪽이 −(정답 값 × 0.1% + 평균 1µs·백분위 1ms), 위쪽이 정답 값 × 0.1% + 실측 여유이다. 표본이 100개 미만인 초와 새 연결 요청이 그 값에 닿을 수 있는 초는 아래쪽만 본다.",
+        "초는 벽시계 초이다. 정답 쪽은 정답 서버가 응답을 내보낸 시각의 초, Handicap 쪽은 부하기가 그 응답을 기록한 시각의 초이다. 「한계를 넘은 초」 행은 초마다 두 쪽 값을 맞대어 한계를 넘은 초의 수를 적는다. 초마다의 값은 raw.json의 seconds에 있다. 초마다의 한계는 아래쪽이 −(정답 값 × 0.1% + 평균 1µs·백분위 1ms), 위쪽이 정답 값 × 0.1% + 실측 여유이다. 표본이 100개 미만인 초와 새 연결 요청이 그 값에 닿을 수 있는 초는 아래쪽만 본다. 초별 p99는 아래쪽만 본다. 한 초의 p99는 위쪽 표본 몇 개가 정하고, 부하기 쪽의 짧은 멈춤 한 번이 그때 진행 중이던 요청 모두에 들어가 그 값만 움직인다.",
         "<dt>경계 피하기</dt>",
         "초별 값을 보는 시험에서 정답 서버는 응답을 각 초의 시작에서 100ms 뒤부터 끝의 100ms 앞까지에만 내보낸다. 그 밖의 순간에 준비된 응답은 다음 초의 100ms 자리까지 붙잡는다. 붙잡은 시간은 정답 쪽 응답 시간에도 들어간다.",
         "<dt>표준편차</dt>",
@@ -2064,6 +2064,7 @@ fn spread_report_texts() {
         assert!(html.contains(s), "{s}");
     }
     assert!(!html.contains(OLD_CANNOT));
+    assert!(!html.contains("초별 창 값"));
     assert!(!html.contains("기본값이 아닌 여유"));
 
     let mut short = spread_report();
@@ -2155,6 +2156,19 @@ fn second_note_under_label() {
     );
     assert!(!html.contains("<b>3</b>"));
     assert!(!html.contains("td .note"));
+    // 불일치 줄은 항목 줄과 덧말 줄 둘 다 붉은 바탕이다.
+    assert!(html.contains("<tr class=\"fail has-note\"><td>초별 p95: 한계를 넘은 초</td>"));
+    assert!(
+        note_row.starts_with("<tr class=\"note-row fail\">"),
+        "{note_row}"
+    );
+}
+
+#[test]
+fn second_note_stays_with_its_row_in_print() {
+    let html = render_html(&spread_report());
+    let print = &html[html.find("@media print").unwrap()..];
+    assert!(print.contains("tr.has-note { break-after:avoid; }"));
 }
 
 #[test]

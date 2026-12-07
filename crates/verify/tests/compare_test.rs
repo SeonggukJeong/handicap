@@ -5,7 +5,7 @@ use handicap_verify::cases::{
     CaseSpec, LatencyMode, STEP_ID, Suite, scenario_yaml, spread_case, suite,
 };
 use handicap_verify::compare::{
-    CaseOutcome, Item, NO_TABLE_NOTE, OFF_ZONE_REASON, Reference, SECTION_SECONDS,
+    CaseOutcome, Item, NO_TABLE_NOTE, OFF_ZONE_REASON, Reference, SECOND_P99_NOTE, SECTION_SECONDS,
     STDEV_NOT_JUDGED_NOTE, Source, Unit, Verdict, compare_case, second_rows,
 };
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
@@ -799,6 +799,7 @@ fn suite_shapes() {
             "branch",
             "parallel",
             "setup",
+            "spread",
             "redirect",
             "fanout_rate",
             "fanout_vu"
@@ -807,7 +808,7 @@ fn suite_shapes() {
     let short: Vec<CaseSpec> = suite(Suite::Short);
     assert_eq!(
         short.iter().map(|s| s.id).collect::<Vec<_>>(),
-        ["fixed", "errors", "timeout", "steps", "fanout_vu"]
+        ["fixed", "errors", "timeout", "steps", "spread", "fanout_vu"]
     );
     for s in &short {
         assert_eq!(s.duration_secs, 3);
@@ -907,6 +908,10 @@ fn condition_texts() {
             "준비 s 20ms(VU 10 중 2는 500) 뒤 본 스텝 m 10ms · VU 10 · 20초",
         ),
         (
+            "spread",
+            "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 20초",
+        ),
+        (
             "redirect",
             "302로 다른 주소를 알려 주고(hop) 그 주소가 10ms 뒤 200(land) · VU 5 · 10초",
         ),
@@ -939,6 +944,10 @@ fn condition_texts() {
     );
     assert_eq!(
         short[4].1,
+        "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 5 · 3초"
+    );
+    assert_eq!(
+        short[5].1,
         "스텝 a 5ms → b 20ms → c 40ms · VU 5 · 부하기당 VU 2 · 3초"
     );
 }
@@ -1830,7 +1839,12 @@ fn lower_only_under_no_table_still_notes_no_table() {
         let v = sec_items(compare_case(&seconds_spec(mode), &log, &one(r.clone()), &t));
         for i in &v[5..] {
             let note = i.note.as_deref().unwrap();
-            assert!(note.contains(NO_TABLE_NOTE), "{}: {note}", i.label);
+            let want = if i.label.starts_with("초별 p99") {
+                SECOND_P99_NOTE
+            } else {
+                NO_TABLE_NOTE
+            };
+            assert!(note.ends_with(want), "{}: {note}", i.label);
         }
     }
 }
@@ -1952,7 +1966,7 @@ fn off_zone_is_exec_failed() {
         &seconds_spec(LatencyMode::Judged),
         &log,
         &one(r),
-        &sec_tol(),
+        &sec_tol().with_edge_margin_ms(100),
     ) {
         CaseOutcome::ExecFailed(m) => assert_eq!(m, OFF_ZONE_REASON),
         _ => panic!("실행 실패가 아님"),
@@ -2071,7 +2085,7 @@ fn stdev_missing_is_mismatch() {
 #[test]
 fn stdev_without_table_is_not_judged() {
     let (log, reports) = spread_reports(Some(12_345));
-    let t = Tolerances::for_os("macos", Suite::Full);
+    let t = Tolerances::for_os("macos", Suite::Short);
     let v = spread_items(&spread_case(20, 20), &log, &reports, &t);
     let i = find(&v, STDEV_ALL);
     assert_eq!((i.lower, i.upper), (None, None));
@@ -2082,7 +2096,7 @@ fn stdev_without_table_is_not_judged() {
 #[test]
 fn stdev_missing_without_table_is_mismatch() {
     let (log, reports) = spread_reports(None);
-    let t = Tolerances::for_os("macos", Suite::Full);
+    let t = Tolerances::for_os("macos", Suite::Short);
     let v = spread_items(&spread_case(20, 20), &log, &reports, &t);
     let i = find(&v, STDEV_ALL);
     assert!(i.measured.is_nan());
@@ -2096,4 +2110,88 @@ fn stdev_off_adds_no_row() {
     s.stdev = false;
     let v = spread_items(&s, &log, &reports, &sec_tol());
     assert!(v.iter().all(|i| !i.label.contains("표준편차")));
+}
+
+#[test]
+fn timeaxis_constants_are_pinned() {
+    use handicap_verify::tolerance::default_edge_margin_ms;
+    assert_eq!(default_edge_margin_ms(Suite::Full), 10);
+    assert_eq!(default_edge_margin_ms(Suite::Short), 10);
+    let full = Tolerances::for_os("macos", Suite::Full);
+    let short = Tolerances::for_os("macos", Suite::Short);
+    assert_eq!(full.edge_margin_ms(), 10);
+    assert_eq!(short.edge_margin_ms(), 10);
+    let stats = [
+        Stat::Min,
+        Stat::Mean,
+        Stat::P50,
+        Stat::P90,
+        Stat::P95,
+        Stat::P99,
+    ];
+    let header = [600, 600, 600, 600, 700, 700];
+    let body = [600, 600, 600, 600, 700, 700];
+    for (at, st) in stats.into_iter().enumerate() {
+        assert_eq!(full.a_us("spread", st), Some(header[at]), "{st:?}");
+        assert_eq!(full.body_a_us("spread", st), Some(body[at]), "{st:?}");
+        let short_want = (st == Stat::P50).then_some(13_000);
+        assert_eq!(short.a_us("spread", st), short_want, "{st:?}");
+        assert_eq!(short.body_a_us("spread", st), short_want, "{st:?}");
+    }
+    assert_eq!(full.a_us("spread", Stat::Max), None);
+    assert_eq!(full.body_a_us("spread", Stat::Max), None);
+    assert_eq!(full.stdev_a_us("spread"), Some((300, 300)));
+    assert_eq!(short.stdev_a_us("spread"), None);
+    assert_eq!(full.second_mean_a_us("spread"), Some(700));
+    assert_eq!(full.second_pct_a_ms("spread", Stat::P50), Some(1));
+    assert_eq!(full.second_pct_a_ms("spread", Stat::P95), Some(1));
+    // 초별 p99의 위쪽은 어느 표에서도 판정하지 않는다.
+    assert_eq!(full.second_pct_a_ms("spread", Stat::P99), None);
+    assert_eq!(sec_tol().second_pct_a_ms("spread", Stat::P99), None);
+    assert_eq!(sec_tol().second_pct_a_ms("spread", Stat::P95), Some(2));
+    assert_eq!(full.second_pct_a_ms("spread", Stat::Mean), None);
+    assert_eq!(short.second_mean_a_us("spread"), None);
+    for st in [Stat::P50, Stat::P95, Stat::P99] {
+        assert_eq!(short.second_pct_a_ms("spread", st), None, "{st:?}");
+    }
+    // 초별 값·표준편차를 보지 않는 시험에는 상수가 없다.
+    assert_eq!(full.stdev_a_us("fixed"), None);
+    assert_eq!(full.second_mean_a_us("fixed"), None);
+    assert_eq!(full.second_pct_a_ms("fixed", Stat::P50), None);
+}
+
+/// 초별 p99는 아래쪽만 판정한다: 한 초의 p99는 위쪽 표본 몇 개가 정하고, 부하기 쪽의 짧은 멈춤 한 번이
+/// 진행 중인 요청 모두에 들어가 그 값만 움직인다(전체 판 실측에서 +5.535ms).
+#[test]
+fn second_p99_judges_lower_only() {
+    let s = seconds_spec(LatencyMode::Judged);
+    let (log, mut r) = standard();
+    r["windows"][3]["p99_ms"] = json!(60);
+    let v = run_sec(&s, &log, r);
+    let i = find(&v, "초별 p99: 한계를 넘은 초");
+    assert_eq!((i.measured, i.verdict), (0.0, Verdict::Match));
+    let note = i.note.as_deref().unwrap();
+    assert!(
+        note.starts_with(
+            "위쪽까지 판정한 초 0개 · 아래쪽만 판정한 초 12개 · 가장 큰 차이 +50.000ms(초 3)"
+        ),
+        "{note}"
+    );
+    assert!(note.ends_with(SECOND_P99_NOTE), "{note}");
+    assert!(!note.contains(NO_TABLE_NOTE), "{note}");
+    assert!(!note.contains("10개 미만"), "{note}");
+
+    // 아래쪽은 그대로 본다.
+    let (log, mut r) = standard();
+    r["windows"][3]["p99_ms"] = json!(5);
+    let v = run_sec(&s, &log, r);
+    let i = find(&v, "초별 p99: 한계를 넘은 초");
+    assert_eq!((i.measured, i.verdict), (1.0, Verdict::Mismatch));
+
+    // p95는 위쪽도 본다.
+    let (log, mut r) = standard();
+    r["windows"][3]["p95_ms"] = json!(60);
+    let v = run_sec(&s, &log, r);
+    let i = find(&v, "초별 p95: 한계를 넘은 초");
+    assert_eq!((i.measured, i.verdict), (1.0, Verdict::Mismatch));
 }

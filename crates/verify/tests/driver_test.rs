@@ -323,7 +323,10 @@ async fn unconfirmed_stop_skips_remaining_cases() {
         .await
         .unwrap();
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
-    assert_eq!(ids, ["fixed", "errors", "timeout", "steps", "fanout_vu"]);
+    assert_eq!(
+        ids,
+        ["fixed", "errors", "timeout", "steps", "spread", "fanout_vu"]
+    );
     assert_eq!(r.suite, Suite::Short);
     assert!(
         matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
@@ -360,14 +363,14 @@ async fn confirmed_stop_continues_with_next_case() {
         );
     }
     assert!(
-        matches!(&r.cases[4].outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
+        matches!(&r.cases[5].outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
         "fanout_vu가 돌리지 않음이 아님"
     );
     assert!(
         matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
         "첫 시험 결과가 다름"
     );
-    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 4);
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 5);
 }
 
 // ---- 붙기 방식의 안전 검사 ----
@@ -716,7 +719,7 @@ async fn bad_scenario_id_requests_nothing_with_it() {
         );
     }
     assert!(
-        matches!(&r.cases[4].outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
+        matches!(&r.cases[5].outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
         "fanout_vu가 돌리지 않음이 아님"
     );
     assert_eq!(stub.run_posts.load(Ordering::SeqCst), 0);
@@ -1306,5 +1309,5 @@ async fn attached_short_suite_skips_fanout_vu() {
     assert_eq!(c.new_conn_requests, 0);
     assert_eq!(c.endings, [0; 4]);
     assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 0);
-    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 4);
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 5);
 }
