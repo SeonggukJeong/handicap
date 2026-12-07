@@ -2,13 +2,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use handicap_verify::cases::{Prep, Suite};
+use handicap_verify::cases::{Prep, SteadyDef, Suite, steady_case};
 use handicap_verify::compare::{CaseOutcome, UNREACHABLE_REASON};
 use handicap_verify::driver::{
     AttachOptions, Bounds, HALTED_REASON, MAX_BODY, NOT_REACHED_REASON, Precheck,
     SETTING_PUT_FAILED, SETTING_RESTORE_FAILED, SETTINGS_READ_FAILED, SKIP_ATTACHED, SKIP_POOL,
     SettingRun, SlotState, Target, WaitOutcome, check_controller_url, controller_rust_log,
-    create_private_dir, echo_text, log_has_rest_listening, parse_version, precheck,
+    create_private_dir, echo_text, log_has_rest_listening, parse_version, precheck, report_queries,
     rest_error_text, run_end_line, run_suite_with, setting_failure, stop_run, wait_run,
     with_setting,
 };
@@ -179,6 +179,7 @@ struct StubCfg {
     run_id: &'static str,
     pool: PoolReply,
     run_post_delay_ms: u64,
+    settings: Option<&'static str>,
 }
 
 fn cfg(fail_gets: usize, normal: &'static str, abort_works: bool) -> StubCfg {
@@ -190,6 +191,7 @@ fn cfg(fail_gets: usize, normal: &'static str, abort_works: bool) -> StubCfg {
         run_id: RUN_ID,
         pool: PoolReply::Mode(false),
         run_post_delay_ms: 0,
+        settings: None,
     }
 }
 
@@ -231,7 +233,10 @@ async fn run_stub_with(c: StubCfg) -> RunStub {
                 };
                 if line.contains(" /api/settings") {
                     sh.fetch_add(1, Ordering::SeqCst);
-                    reply_status(&mut s, 500).await;
+                    match c.settings {
+                        Some(body) => reply(&mut s, body).await,
+                        None => reply_status(&mut s, 500).await,
+                    }
                 } else if line.starts_with("POST /api/runs/") && line.contains("/abort") {
                     a.store(true, Ordering::SeqCst);
                     reply(&mut s, "").await;
@@ -1368,4 +1373,125 @@ async fn drop_reports_keeps_log_but_not_reports() {
     );
     assert!(d.log.is_some(), "요청 기록이 사라짐");
     assert!(d.reports.is_empty(), "리포트가 남음");
+}
+
+fn settings_body(capacity: &str) -> &'static str {
+    Box::leak(
+        format!(
+            r#"{{"version":"0.19.0","pool_mode":false,"settings":[{{"key":"worker_capacity_vus","value":{capacity}}},{{"key":"max_open_loop_worker_count","value":64}}]}}"#
+        )
+        .into_boxed_str(),
+    )
+}
+
+async fn single_worker_precheck(capacity: &str, vus: u32) -> Precheck {
+    let stub = run_stub_with(StubCfg {
+        settings: Some(settings_body(capacity)),
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    precheck(&target, Prep::SingleWorker(vus)).await
+}
+
+#[tokio::test]
+async fn single_worker_precheck_compares_capacity() {
+    assert_eq!(single_worker_precheck("20", 20).await, Precheck::Run);
+    assert_eq!(single_worker_precheck("2000", 20).await, Precheck::Run);
+    assert_eq!(
+        single_worker_precheck("19", 20).await,
+        Precheck::Skip("대상 설정(부하기당 VU 수 19)으로는 VU 20이 부하기 여러 대로 나뉜다".into())
+    );
+}
+
+#[tokio::test]
+async fn single_worker_precheck_read_failures() {
+    let stub = run_stub(0, "completed", true).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    assert_eq!(
+        precheck(&target, Prep::SingleWorker(20)).await,
+        Precheck::Fail(SETTINGS_READ_FAILED.into())
+    );
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 1);
+    for body in [
+        r#"{"version":"0.19.0","pool_mode":false,"settings":[{"key":"max_open_loop_worker_count","value":64}]}"#,
+        r#"{"version":"0.19.0","pool_mode":false,"settings":[{"key":"worker_capacity_vus","value":"many"}]}"#,
+    ] {
+        let base = json_server(body).await;
+        let target = Target::attach(&base).await.unwrap();
+        assert_eq!(
+            precheck(&target, Prep::SingleWorker(20)).await,
+            Precheck::Fail(SETTINGS_READ_FAILED.into()),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn single_worker_precheck_pool_skips_without_request() {
+    let stub = run_stub_with(StubCfg {
+        pool: PoolReply::Mode(true),
+        settings: Some(settings_body("2000")),
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = Target::attach_with(
+        &stub.base,
+        AttachOptions {
+            allow_remote: false,
+            allow_pool: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(target.pool);
+    assert_eq!(
+        precheck(&target, Prep::SingleWorker(20)).await,
+        Precheck::Skip(SKIP_POOL.into())
+    );
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn report_queries_plain_and_steady() {
+    let pairs = |id: &str| {
+        let spec = handicap_verify::cases::suite(Suite::Short)
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap();
+        report_queries(&spec)
+    };
+    let own = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+        v.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    };
+    assert_eq!(pairs("fixed"), own(&[("", "")]));
+    assert_eq!(
+        pairs("errors"),
+        own(&[
+            ("passed", "?sample=passed"),
+            ("failed", "?sample=failed"),
+            ("all", "?sample=all")
+        ])
+    );
+    let steady = steady_case(
+        20,
+        SteadyDef {
+            ramp_secs: 5,
+            hold_secs: 20,
+            discard_secs: 5,
+        },
+    );
+    assert_eq!(
+        report_queries(&steady),
+        own(&[
+            ("passed", "?basis=whole&sample=passed"),
+            ("steady:passed", "?basis=steady&sample=passed"),
+            ("failed", "?basis=whole&sample=failed"),
+            ("steady:failed", "?basis=steady&sample=failed"),
+            ("all", "?basis=whole&sample=all"),
+            ("steady:all", "?basis=steady&sample=all"),
+        ])
+    );
 }

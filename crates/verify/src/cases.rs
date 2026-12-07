@@ -37,6 +37,16 @@ pub struct CaseSpec {
     pub seconds: bool,
     /// 본문까지 표준편차 줄을 만든다.
     pub stdev: bool,
+    /// 유지 구간을 준 시험이면 그 정의.
+    pub steady: Option<SteadyDef>,
+}
+
+/// 유지 구간 기준 시험의 시간 정의(초).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SteadyDef {
+    pub ramp_secs: u32,
+    pub hold_secs: u32,
+    pub discard_secs: u32,
 }
 
 /// 시험을 돌리기 전에 대상 설정에 필요한 준비.
@@ -45,6 +55,8 @@ pub enum Prep {
     None,
     CapacityVus(u32),
     OpenWorkers(u32),
+    /// 그 VU 수가 부하기 한 대에 들어가야 한다.
+    SingleWorker(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -151,7 +163,51 @@ fn base(
         prep: Prep::None,
         seconds: false,
         stdev: false,
+        steady: None,
     }
+}
+
+fn spread_behavior() -> BehaviorFn {
+    // 지연 = 5,000 + (순번 × 7,919) % 40,000 µs. 7,919와 그 3배는 40,000과 서로소라
+    // 통과·실패·모든 요청 어느 표본에서도 지연이 겹치거나 무리를 짓지 않는다.
+    Arc::new(|r| Behavior {
+        avoid_edge: true,
+        ..plain(
+            Duration::from_micros(5_000 + (r.seq * 7_919) % 40_000),
+            if r.seq % 3 == 0 { 500 } else { 200 },
+        )
+    })
+}
+
+pub fn steady_case(vus: u32, def: SteadyDef) -> CaseSpec {
+    let SteadyDef {
+        ramp_secs: ramp,
+        hold_secs: hold,
+        discard_secs: discard,
+    } = def;
+    let total = ramp + hold;
+    let mut c = base(
+        "steady",
+        "유지 구간 기준",
+        format!(
+            "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU {vus} · 상승 {ramp}초 · 유지 {hold}초(앞 {discard}초 버림)"
+        ),
+        spread_behavior(),
+        json!({
+            "vus": vus,
+            "ramp_up_seconds": ramp,
+            "duration_seconds": total,
+            "latency_basis": "body",
+            "steady": {"ramp_seconds": ramp, "hold_seconds": hold, "discard_seconds": discard}
+        }),
+        u64::from(total),
+    );
+    c.samples = &["passed", "failed", "all"];
+    c.seconds = true;
+    c.stdev = true;
+    c.steady = Some(def);
+    c.prep = Prep::SingleWorker(vus);
+    c
 }
 
 pub fn spread_case(vus: u32, secs: u64) -> CaseSpec {
@@ -161,15 +217,7 @@ pub fn spread_case(vus: u32, secs: u64) -> CaseSpec {
         format!(
             "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU {vus} · {secs}초"
         ),
-        // 지연 = 5,000 + (순번 × 7,919) % 40,000 µs. 7,919와 그 3배는 40,000과 서로소라
-        // 통과·실패·모든 요청 어느 표본에서도 지연이 겹치거나 무리를 짓지 않는다.
-        Arc::new(|r| Behavior {
-            avoid_edge: true,
-            ..plain(
-                Duration::from_micros(5_000 + (r.seq * 7_919) % 40_000),
-                if r.seq % 3 == 0 { 500 } else { 200 },
-            )
-        }),
+        spread_behavior(),
         closed_loop(vus, secs),
         secs,
     );

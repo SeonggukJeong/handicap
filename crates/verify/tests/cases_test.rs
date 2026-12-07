@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
 
 use handicap_verify::cases::{
-    CaseSpec, Fanout, LatencyMode, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, Prep, Shape, Suite,
-    fanout_vu_case, piece_b_cases, redirect_case, scenario_yaml, spread_case, steps_case,
-    structure_cases, suite,
+    CaseSpec, Fanout, LatencyMode, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, Prep, Shape, SteadyDef,
+    Suite, fanout_vu_case, piece_b_cases, redirect_case, scenario_yaml, spread_case, steady_case,
+    steps_case, structure_cases, suite,
 };
 use handicap_verify::server::{MAX_JSON_BODY, Req};
 
@@ -393,6 +393,60 @@ fn spread_case_definition() {
             "seq {seq}"
         );
     }
+}
+
+#[test]
+fn steady_case_definition() {
+    let def = SteadyDef {
+        ramp_secs: 5,
+        hold_secs: 20,
+        discard_secs: 5,
+    };
+    let c = steady_case(20, def);
+    assert_eq!(c.id, "steady");
+    assert_eq!(c.title, "유지 구간 기준");
+    assert_eq!(
+        c.condition,
+        "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 상승 5초 · 유지 20초(앞 5초 버림)"
+    );
+    assert_eq!(c.duration_secs, 25);
+    assert!(c.seconds && c.stdev);
+    assert_eq!(c.samples, &["passed", "failed", "all"]);
+    assert!(c.structure.is_none());
+    assert_eq!(c.steady, Some(def));
+    assert_eq!(c.prep, Prep::SingleWorker(20));
+    assert_eq!(
+        c.profile,
+        serde_json::json!({
+            "vus": 20, "ramp_up_seconds": 5, "duration_seconds": 25, "latency_basis": "body",
+            "steady": {"ramp_seconds": 5, "hold_seconds": 20, "discard_seconds": 5}
+        })
+    );
+    let s = spread_case(20, 20);
+    for seq in [0, 1, 7] {
+        let a = (c.behavior)(&req("", seq, 0, 0, None));
+        let b = (s.behavior)(&req("", seq, 0, 0, None));
+        assert_eq!(
+            (a.head_delay, a.status, a.avoid_edge),
+            (b.head_delay, b.status, b.avoid_edge),
+            "seq {seq}"
+        );
+    }
+}
+
+#[test]
+fn steady_short_definition() {
+    let c = steady_case(
+        5,
+        SteadyDef {
+            ramp_secs: 0,
+            hold_secs: 6,
+            discard_secs: 1,
+        },
+    );
+    assert_eq!(c.duration_secs, 6);
+    assert_eq!(c.profile["ramp_up_seconds"], 0);
+    assert_eq!(c.profile["duration_seconds"], 6);
 }
 
 /// 지연이 무리를 짓지 않는다: 통과·실패·모든 요청 어느 표본에서도 크기순으로 이웃한 지연의 차이가 작다.

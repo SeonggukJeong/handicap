@@ -1406,6 +1406,22 @@ pub fn compare_with_seconds(
     reports: &BTreeMap<String, Value>,
     tol: &Tolerances,
 ) -> (CaseOutcome, Option<Value>) {
+    compare_with_seconds_at(spec, log, reports, tol, None)
+}
+
+/// 유지 구간 기준 리포트를 `reports` 맵에 넣는 열쇠.
+pub fn steady_key(sample: &str) -> String {
+    format!("steady:{sample}")
+}
+
+/// `compare_with_seconds`에 run 생성 직전의 벽시계(UNIX ms)를 더한 입구.
+pub fn compare_with_seconds_at(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    tol: &Tolerances,
+    _posted_wall_ms: Option<u64>,
+) -> (CaseOutcome, Option<Value>) {
     if spec.structure.is_some() {
         let o = compare_structured(spec, log, reports, tol);
         let secs = if matches!(o, CaseOutcome::Compared(_)) {

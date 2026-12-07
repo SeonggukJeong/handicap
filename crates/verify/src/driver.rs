@@ -7,7 +7,7 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use crate::cases::{CaseSpec, Prep, Shape, Suite, scenario_yaml, suite};
-use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_with_seconds};
+use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_with_seconds_at, steady_key};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::{Tolerances, default_edge_margin_ms};
@@ -601,6 +601,7 @@ pub const SETTING_RESTORE_FAILED: &str = "바꾼 설정을 되돌리지 못함";
 pub const SETTING_DIRTY_REASON: &str = "앞 시험이 바꾼 설정을 되돌리지 못해 돌리지 않음";
 
 const OPEN_WORKERS_KEY: &str = "max_open_loop_worker_count";
+const CAPACITY_KEY: &str = "worker_capacity_vus";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Precheck {
@@ -609,7 +610,7 @@ pub enum Precheck {
     Fail(String),
 }
 
-/// 시험을 돌려도 되는지. 대상에 요청을 보내는 것은 `Prep::OpenWorkers`에서 `GET /api/settings` 한 번뿐이다.
+/// 시험을 돌려도 되는지. 대상에 요청을 보내는 것은 `Prep::OpenWorkers`·`Prep::SingleWorker`에서 `GET /api/settings` 한 번뿐이다.
 pub async fn precheck(target: &Target, prep: Prep) -> Precheck {
     if prep == Prep::None {
         return Precheck::Run;
@@ -621,8 +622,20 @@ pub async fn precheck(target: &Target, prep: Prep) -> Precheck {
         Prep::None => Precheck::Run,
         Prep::CapacityVus(_) if target.attached => Precheck::Skip(SKIP_ATTACHED.to_string()),
         Prep::CapacityVus(_) => Precheck::Run,
+        Prep::SingleWorker(vus) => {
+            let Some(limit) = read_setting_i64(&target.base, CAPACITY_KEY).await else {
+                return Precheck::Fail(SETTINGS_READ_FAILED.to_string());
+            };
+            if limit < i64::from(vus) {
+                Precheck::Skip(format!(
+                    "대상 설정(부하기당 VU 수 {limit})으로는 VU {vus}이 부하기 여러 대로 나뉜다"
+                ))
+            } else {
+                Precheck::Run
+            }
+        }
         Prep::OpenWorkers(n) => {
-            let Some(limit) = read_open_workers_limit(&target.base).await else {
+            let Some(limit) = read_setting_i64(&target.base, OPEN_WORKERS_KEY).await else {
                 return Precheck::Fail(SETTINGS_READ_FAILED.to_string());
             };
             if limit < i64::from(n) {
@@ -636,14 +649,14 @@ pub async fn precheck(target: &Target, prep: Prep) -> Precheck {
     }
 }
 
-async fn read_open_workers_limit(base: &str) -> Option<i64> {
+async fn read_setting_i64(base: &str, key: &str) -> Option<i64> {
     let v = get_json(&client(), &format!("{base}/api/settings"))
         .await
         .ok()?;
     v.get("settings")?
         .as_array()?
         .iter()
-        .find(|s| s.get("key").and_then(Value::as_str) == Some(OPEN_WORKERS_KEY))?
+        .find(|s| s.get("key").and_then(Value::as_str) == Some(key))?
         .get("value")?
         .as_i64()
 }
@@ -796,6 +809,8 @@ pub struct SuiteResult {
 
 struct Executed {
     run_id: String,
+    /// `POST /api/runs`를 보내기 직전의 벽시계(UNIX ms).
+    posted_wall_ms: u64,
     log: CaseLog,
     reports: BTreeMap<String, Value>,
 }
@@ -813,6 +828,30 @@ fn plain_failure(reason: String) -> Failure {
         reason,
         still_running: false,
     }
+}
+
+/// 받을 리포트마다 (맵 열쇠, 리포트 주소 뒤에 붙일 질의 글).
+pub fn report_queries(spec: &CaseSpec) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for &name in spec.samples {
+        if spec.steady.is_none() {
+            let q = if name.is_empty() {
+                String::new()
+            } else {
+                format!("?sample={name}")
+            };
+            out.push((name.to_string(), q));
+        } else {
+            let tail = if name.is_empty() {
+                String::new()
+            } else {
+                format!("&sample={name}")
+            };
+            out.push((name.to_string(), format!("?basis=whole{tail}")));
+            out.push((steady_key(name), format!("?basis=steady{tail}")));
+        }
+    }
+    out
 }
 
 /// 실패하면 `Failure`(만든 run의 id, 사유, run이 아직 돌 수 있는지).
@@ -846,6 +885,9 @@ async fn execute(
         return Err(fail(None, BAD_ID.to_string()));
     }
     target.in_flight.set(SlotState::Creating);
+    let posted_wall_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
     let run = post_json(
         c,
         &format!("{}/api/runs", target.base),
@@ -916,19 +958,16 @@ async fn execute(
     }
 
     let mut reports = BTreeMap::new();
-    for &name in spec.samples {
-        let url = if name.is_empty() {
-            format!("{}/api/runs/{run_id}/report", target.base)
-        } else {
-            format!("{}/api/runs/{run_id}/report?sample={name}", target.base)
-        };
+    for (key, query) in report_queries(spec) {
+        let url = format!("{}/api/runs/{run_id}/report{query}", target.base);
         let r = get_json(c, &url)
             .await
             .map_err(|e| fail(Some(&run_id), format!("리포트를 읽지 못함: {e}")))?;
-        reports.insert(name.to_string(), r);
+        reports.insert(key, r);
     }
     Ok(Executed {
         run_id,
+        posted_wall_ms,
         log: settled.log,
         reports,
     })
@@ -1049,7 +1088,13 @@ pub async fn run_suite_with(
                 None,
             ),
             Ok(e) => {
-                let (outcome, seconds) = compare_with_seconds(&spec, &e.log, &e.reports, &tol);
+                let (outcome, seconds) = compare_with_seconds_at(
+                    &spec,
+                    &e.log,
+                    &e.reports,
+                    &tol,
+                    Some(e.posted_wall_ms),
+                );
                 not_reached |=
                     matches!(&outcome, CaseOutcome::ExecFailed(m) if m == UNREACHABLE_REASON);
                 (Some(e.run_id), e.log, e.reports, outcome, seconds)
