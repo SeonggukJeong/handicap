@@ -21,4 +21,5 @@
 - **대상이 준 배열·키나 대상이 보낸 요청의 꼬리표로 행을 만드는 새 자리는 `EXTRA_ROWS` 규칙을 따른다** — 기다리는 것 밖은 20개까지만 행으로, 나머지는 「보이지 않은 나머지 …」 행 하나(`rest_item`, 늘 불일치). 맵을 만드는 자리는 걸러 가며 읽는다(`report_seconds`가 범위를 받는다). (verify-memory)
 - **리포트가 준 유지 구간의 두 끝(`basis.window`)도 대상이 준 값이다** — 정수인지·시작이 끝보다 앞인지·정답 기록의 앞뒤 60초(`STRAY_SECS`) 안인지를 본 뒤에만 계산·표시한다(`steady_window`). 어긋나면 「유지 구간의 두 끝」 한 줄만 내고 구간 안의 줄은 만들지 않는다. (verify-timeaxis B)
 - **유지 구간을 준 run은 기준을 안 주면 유지 구간 기준 리포트가 온다** — run 전체 줄은 `?basis=whole`로 받은 것만 읽는다(`report_queries`). 「구간 시작」의 띠는 실측 상수가 아니라 run을 만들기 직전의 벽시계와 첫 요청 시각에서 나온다 — 넓히지 않는다. (verify-timeaxis B)
+- **대상이 준 수로 나눈 값도 `is_finite`를 본다** — 아주 작은 양수(`5e-324`)로 나누면 정답이 무한대가 되고 「−inf ≥ −inf」가 참이라 거짓 「일치」가 났다(유지 구간 「초당 요청 수」). 60초 자르기(`capped`)는 리포트 통계와 맞대는 정답 표본을 만드는 모든 자리에 건다 — Handicap은 내려받기 시간도 60초까지만 기록한다. (verify-timeaxis B 최종 리뷰)
 - 보고서 모양의 기준은 목업 `docs/superpowers/mockups/2026-11-30-measurement-truth-report.html` 「합친 안」. 모양 확인은 `VERIFY_SAMPLE_OUT=<폴더> cargo test -p handicap-verify --test report_test -- --ignored`로 만든 표본을 인쇄 폭(718px)에서 넘침을 재서 한다. (measurement-truth)
