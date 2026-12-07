@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -26,6 +26,47 @@ pub struct Behavior {
     pub mark: u8,
     /// Some이면 응답 머리에 `Location:` 줄을 더한다.
     pub location: Option<String>,
+    /// true면 한 번에 쓰는 응답을 벽시계 초의 가운데 구간에서만 내보낸다.
+    pub avoid_edge: bool,
+}
+
+pub const EDGE_RETRIES: u32 = 3;
+const DEFAULT_EDGE_MARGIN_MS: u32 = 100;
+
+/// 초 안의 위치 `pos_ms`(0–999)에서 가운데 구간 `[margin, 1000 − margin)`에 들어가기까지 기다릴 ms.
+pub fn edge_wait_ms(pos_ms: u32, margin_ms: u32) -> u32 {
+    if pos_ms < margin_ms {
+        margin_ms - pos_ms
+    } else if pos_ms >= 1000 - margin_ms {
+        1000 - pos_ms + margin_ms
+    } else {
+        0
+    }
+}
+
+fn wall_us() -> u64 {
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(d.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// 벽시계를 읽어 돌려준다. `avoid_edge`면 가운데 구간 밖일 때 `EDGE_RETRIES`번까지 기다렸다 다시 읽는다.
+async fn wall_for_send(avoid_edge: bool, margin_ms: u32) -> u64 {
+    let mut wall = wall_us();
+    if !avoid_edge {
+        return wall;
+    }
+    for _ in 0..EDGE_RETRIES {
+        let pos_ms = ((wall % 1_000_000) / 1_000) as u32;
+        let wait = edge_wait_ms(pos_ms, margin_ms);
+        if wait == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(u64::from(wait))).await;
+        wall = wall_us();
+    }
+    wall
 }
 
 pub struct Req<'a> {
@@ -141,6 +182,7 @@ struct Case {
 struct Shared {
     cases: Mutex<HashMap<String, Arc<Case>>>,
     cap: usize,
+    edge_margin_ms: AtomicU32,
 }
 
 pub struct TruthServer {
@@ -166,6 +208,7 @@ impl TruthServer {
         let shared = Arc::new(Shared {
             cases: Mutex::new(HashMap::new()),
             cap,
+            edge_margin_ms: AtomicU32::new(DEFAULT_EDGE_MARGIN_MS),
         });
         let accept_shared = shared.clone();
         let accept_task = tokio::spawn(async move {
@@ -187,6 +230,13 @@ impl TruthServer {
 
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// 경계 피하기의 여유(ms). 이 호출 뒤에 오는 요청부터 적용된다.
+    pub fn set_edge_margin_ms(&self, margin_ms: u32) {
+        self.shared
+            .edge_margin_ms
+            .store(margin_ms, Ordering::SeqCst);
     }
 
     /// 경로 `/t/<case_id>`.
@@ -370,6 +420,8 @@ struct Outcome {
     status: u16,
     t_head: Option<Instant>,
     t_last: Option<Instant>,
+    wall_sent_us: Option<u64>,
+    wall_after_us: Option<u64>,
     body_bytes: u64,
     keep_alive: bool,
 }
@@ -381,6 +433,8 @@ impl Outcome {
             status: 0,
             t_head: None,
             t_last: None,
+            wall_sent_us: None,
+            wall_after_us: None,
             body_bytes: 0,
             keep_alive: false,
         }
@@ -421,6 +475,7 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
             }
         }
         let t_read = Instant::now();
+        let wall_read_us = wall_us();
         case.in_flight.fetch_add(1, Ordering::SeqCst);
         let seq = case.next_seq.fetch_add(1, Ordering::SeqCst);
         let tags = target.map(|(_, t)| t).unwrap_or_default();
@@ -450,7 +505,12 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
                     l: tags.l,
                 });
                 mark = b.mark;
-                respond(&mut stream, &b).await
+                respond(
+                    &mut stream,
+                    &b,
+                    shared.edge_margin_ms.load(Ordering::SeqCst),
+                )
+                .await
             }
             _ => Outcome::ended(Ending::OutOfProtocol),
         };
@@ -459,6 +519,9 @@ async fn serve_connection(mut stream: TcpStream, shared: Arc<Shared>) {
             seq,
             first_on_conn,
             t_read,
+            wall_read_us,
+            wall_sent_us: outcome.wall_sent_us,
+            wall_after_us: outcome.wall_after_us,
             t_head: outcome.t_head,
             t_last: outcome.t_last,
             status: outcome.status,
@@ -492,7 +555,7 @@ fn location_line(b: &Behavior) -> String {
 }
 
 /// 붙잡기 → 헤더 → 본문. 어떻게 끝나든 Outcome 하나를 돌려준다.
-async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
+async fn respond(stream: &mut TcpStream, b: &Behavior, edge_margin_ms: u32) -> Outcome {
     if !b.head_delay.is_zero() {
         let mut probe = [0u8; 1];
         let held = tokio::select! {
@@ -516,6 +579,7 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
             b.status,
             json.len()
         );
+        let wall_sent = wall_for_send(b.avoid_edge, edge_margin_ms).await;
         let t_head = Instant::now();
         if stream.write_all(out.as_bytes()).await.is_err() {
             return Outcome::ended(Ending::ClosedBeforeResponse);
@@ -525,6 +589,8 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
             status: b.status,
             t_head: Some(t_head),
             t_last: Some(t_head),
+            wall_sent_us: Some(wall_sent),
+            wall_after_us: Some(wall_us()),
             body_bytes: json.len() as u64,
             keep_alive: !b.close,
         };
@@ -546,6 +612,7 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
         out.resize(out.len() + b.body_bytes as usize, b'x');
     }
 
+    let wall_sent = wall_for_send(b.avoid_edge && one_shot, edge_margin_ms).await;
     let t_head = Instant::now();
     if stream.write_all(&out).await.is_err() {
         return Outcome::ended(Ending::ClosedBeforeResponse);
@@ -555,12 +622,15 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
         status: b.status,
         t_head: Some(t_head),
         t_last: Some(t_head),
+        wall_sent_us: Some(wall_sent),
+        wall_after_us: Some(wall_us()),
         body_bytes: b.body_bytes,
         keep_alive: !b.close,
     };
     if one_shot {
         return outcome;
     }
+    outcome.wall_after_us = None;
 
     let count = BODY_CHUNKS.min(b.body_bytes);
     let base = b.body_bytes / count;
@@ -571,6 +641,7 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
         tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
         let size = base + u64::from(i < extra);
         outcome.t_last = Some(Instant::now());
+        outcome.wall_sent_us = Some(wall_us());
         if stream.write_all(&vec![b'x'; size as usize]).await.is_err() {
             outcome.ending = Ending::ClosedDuringBody;
             outcome.body_bytes = written;
@@ -579,6 +650,7 @@ async fn respond(stream: &mut TcpStream, b: &Behavior) -> Outcome {
         }
         written += size;
     }
+    outcome.wall_after_us = Some(wall_us());
     outcome
 }
 

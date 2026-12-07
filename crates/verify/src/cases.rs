@@ -108,6 +108,7 @@ fn plain(delay: Duration, status: u16) -> Behavior {
         json: None,
         mark: 0,
         location: None,
+        avoid_edge: false,
     }
 }
 
@@ -234,6 +235,7 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
             json: None,
             mark: 0,
             location: None,
+            avoid_edge: false,
         }),
         json!({
             "vus": 10, "duration_seconds": 30, "measure_phases": true, "latency_basis": "body"

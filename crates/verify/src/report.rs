@@ -949,13 +949,20 @@ fn ending_name(e: Ending) -> &'static str {
 }
 
 pub fn requests_csv(log: &CaseLog) -> String {
-    let mut out =
-        String::from("seq,first_on_conn,head_us,body_us,status,body_bytes,ending,step,v,i,l\n");
+    let mut out = String::from(
+        "seq,first_on_conn,head_us,body_us,status,body_bytes,ending,step,v,i,l,read_ms,sent_ms\n",
+    );
     let opt = |v: Option<u64>| v.map_or(String::new(), |x| x.to_string());
+    let base_us = log
+        .records
+        .iter()
+        .map(|r| r.wall_read_us)
+        .min()
+        .map_or(0, |m| m - m % 1_000_000);
     for r in &log.records {
         let _ = writeln!(
             out,
-            "{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.seq,
             r.first_on_conn,
             opt(r.head_us()),
@@ -967,6 +974,8 @@ pub fn requests_csv(log: &CaseLog) -> String {
             opt(r.tags.v.map(u64::from)),
             opt(r.tags.i.map(u64::from)),
             opt(r.tags.l.map(u64::from)),
+            r.wall_read_us.saturating_sub(base_us) / 1_000,
+            opt(r.wall_sent_us.map(|s| s.saturating_sub(base_us) / 1_000)),
         );
     }
     out

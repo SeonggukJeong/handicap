@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use handicap_verify::record::{CaseLog, Ending, Tags};
-use handicap_verify::server::{Behavior, BehaviorFn, TruthServer, parse_target};
+use handicap_verify::server::{Behavior, BehaviorFn, TruthServer, edge_wait_ms, parse_target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -16,6 +16,7 @@ fn behavior() -> Behavior {
         json: None,
         mark: 0,
         location: None,
+        avoid_edge: false,
     }
 }
 
@@ -170,6 +171,130 @@ async fn closed_before_response() {
     assert_eq!(r.ending, Ending::ClosedBeforeResponse);
     assert_eq!(r.status, 0);
     assert!(r.t_head.is_none());
+}
+
+#[test]
+fn edge_wait_table() {
+    for (pos, want) in [
+        (0, 100),
+        (99, 1),
+        (100, 0),
+        (899, 0),
+        (900, 200),
+        (999, 101),
+    ] {
+        assert_eq!(edge_wait_ms(pos, 100), want, "pos {pos} margin 100");
+    }
+    for (pos, want) in [(249, 1), (250, 0), (749, 0), (750, 500)] {
+        assert_eq!(edge_wait_ms(pos, 250), want, "pos {pos} margin 250");
+    }
+}
+
+#[tokio::test]
+async fn wall_times_recorded() {
+    let server = TruthServer::start().await.unwrap();
+    server.register(
+        "w",
+        fixed(Behavior {
+            head_delay: Duration::from_millis(5),
+            ..behavior()
+        }),
+    );
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    for _ in 0..3 {
+        get(&mut s, "/t/w").await;
+    }
+    let log = server.take("w");
+    assert_eq!(log.records.len(), 3);
+    for r in &log.records {
+        let sent = r.wall_sent_us.unwrap();
+        let after = r.wall_after_us.unwrap();
+        assert!(r.wall_read_us > 0);
+        assert!(r.wall_read_us <= sent && sent <= after);
+        assert!((5_000..1_000_000).contains(&(sent - r.wall_read_us)));
+    }
+}
+
+#[tokio::test]
+async fn unanswered_has_no_sent_time() {
+    let server = TruthServer::start().await.unwrap();
+    server.register(
+        "u",
+        fixed(Behavior {
+            head_delay: Duration::from_secs(3),
+            ..behavior()
+        }),
+    );
+    let mut s = TcpStream::connect(server.addr()).await.unwrap();
+    s.write_all(b"GET /t/u HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(s);
+    let log = take_when_nonempty(&server, "u", Duration::from_millis(500)).await;
+    assert_eq!(log.records.len(), 1);
+    let r = &log.records[0];
+    assert!(r.wall_read_us > 0);
+    assert!(r.wall_sent_us.is_none());
+    assert!(r.wall_after_us.is_none());
+}
+
+async fn hammer(server: &TruthServer, case: &str, secs_ms: u64) -> CaseLog {
+    let addr = server.addr();
+    let path = format!("/t/{case}");
+    let end = tokio::time::Instant::now() + Duration::from_millis(secs_ms);
+    let mut tasks = Vec::new();
+    for _ in 0..4 {
+        let path = path.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            while tokio::time::Instant::now() < end {
+                get(&mut s, &path).await;
+            }
+        }));
+    }
+    for t in tasks {
+        t.await.unwrap();
+    }
+    server.take(case)
+}
+
+#[tokio::test]
+async fn avoid_edge_sends_mid_second() {
+    let server = TruthServer::start().await.unwrap();
+    server.set_edge_margin_ms(200);
+    server.register(
+        "e",
+        fixed(Behavior {
+            avoid_edge: true,
+            ..behavior()
+        }),
+    );
+    let log = hammer(&server, "e", 2_200).await;
+    assert!(log.records.len() >= 20, "기록 {}건", log.records.len());
+    for r in &log.records {
+        let sent = r.wall_sent_us.unwrap();
+        let pos_ms = (sent % 1_000_000) / 1_000;
+        assert!((200..800).contains(&pos_ms), "초 안 위치 {pos_ms}ms");
+        assert_eq!(r.wall_after_us.unwrap() / 1_000_000, sent / 1_000_000);
+    }
+}
+
+#[tokio::test]
+async fn avoid_edge_off_is_not_held() {
+    let server = TruthServer::start().await.unwrap();
+    server.set_edge_margin_ms(200);
+    server.register("n", fixed(behavior()));
+    let log = hammer(&server, "n", 2_200).await;
+    let outside = log
+        .records
+        .iter()
+        .filter(|r| {
+            let pos_ms = (r.wall_sent_us.unwrap() % 1_000_000) / 1_000;
+            !(200..800).contains(&pos_ms)
+        })
+        .count();
+    assert!(outside >= 1);
 }
 
 #[tokio::test]

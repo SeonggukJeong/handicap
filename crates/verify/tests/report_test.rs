@@ -618,6 +618,9 @@ fn arrival_rec(base: Instant, i: u64, ending: Ending) -> Record {
         seq: i,
         first_on_conn: false,
         t_read,
+        wall_read_us: 0,
+        wall_sent_us: None,
+        wall_after_us: None,
         t_head: Some(t_head),
         t_last: Some(t_head),
         status: 200,
@@ -854,8 +857,47 @@ fn csv_header() {
     let csv = requests_csv(&CaseLog::default());
     assert_eq!(
         csv,
-        "seq,first_on_conn,head_us,body_us,status,body_bytes,ending,step,v,i,l\n"
+        "seq,first_on_conn,head_us,body_us,status,body_bytes,ending,step,v,i,l,read_ms,sent_ms\n"
     );
+}
+
+#[test]
+fn csv_wall_columns() {
+    let t0 = std::time::Instant::now();
+    let sec = 1_700_000_000_000_000u64;
+    let rec = |seq: u64, read: u64, sent: Option<u64>| Record {
+        seq,
+        first_on_conn: false,
+        t_read: t0,
+        wall_read_us: read,
+        wall_sent_us: sent,
+        wall_after_us: sent,
+        t_head: sent.map(|_| t0),
+        t_last: sent.map(|_| t0),
+        status: if sent.is_some() { 200 } else { 0 },
+        body_bytes: 0,
+        ending: if sent.is_some() {
+            Ending::Responded
+        } else {
+            Ending::ClosedBeforeResponse
+        },
+        tags: Tags::default(),
+        mark: 0,
+    };
+    let log = CaseLog {
+        records: vec![
+            rec(0, sec + 400_000, Some(sec + 410_000)),
+            rec(1, sec + 1_500_000, Some(sec + 1_620_000)),
+            rec(2, sec + 2_100_000, None),
+        ],
+        overflowed: false,
+    };
+    let csv = requests_csv(&log);
+    let lines: Vec<&str> = csv.lines().collect();
+    assert!(lines[0].ends_with(",read_ms,sent_ms"));
+    assert!(lines[1].ends_with(",400,410"), "{}", lines[1]);
+    assert!(lines[2].ends_with(",1500,1620"), "{}", lines[2]);
+    assert!(lines[3].ends_with(",2100,"), "{}", lines[3]);
 }
 
 #[test]
@@ -867,6 +909,9 @@ fn csv_rows() {
                 seq: 0,
                 first_on_conn: true,
                 t_read: t0,
+                wall_read_us: 0,
+                wall_sent_us: None,
+                wall_after_us: None,
                 t_head: Some(t0 + std::time::Duration::from_micros(20_100)),
                 t_last: Some(t0 + std::time::Duration::from_micros(20_400)),
                 status: 200,
@@ -879,6 +924,9 @@ fn csv_rows() {
                 seq: 1,
                 first_on_conn: false,
                 t_read: t0,
+                wall_read_us: 0,
+                wall_sent_us: None,
+                wall_after_us: None,
                 t_head: None,
                 t_last: None,
                 status: 0,
@@ -892,8 +940,8 @@ fn csv_rows() {
     };
     let csv = requests_csv(&log);
     let lines: Vec<&str> = csv.lines().collect();
-    assert_eq!(lines[1], "0,true,20100,300,200,2,responded,,,,");
-    assert_eq!(lines[2], "1,false,,,0,0,closed_before_response,,,,");
+    assert_eq!(lines[1], "0,true,20100,300,200,2,responded,,,,,0,");
+    assert_eq!(lines[2], "1,false,,,0,0,closed_before_response,,,,,0,");
 }
 
 /// 보고서 모양을 눈으로 확인할 표본을 쓴다: `cargo test -p handicap-verify --test report_test -- --ignored`.
@@ -1464,6 +1512,9 @@ fn csv_has_tag_columns_without_k() {
             seq: 3,
             first_on_conn: false,
             t_read: t0,
+            wall_read_us: 0,
+            wall_sent_us: None,
+            wall_after_us: None,
             t_head: Some(t0 + std::time::Duration::from_micros(100)),
             t_last: Some(t0 + std::time::Duration::from_micros(100)),
             status: 200,
@@ -1482,12 +1533,12 @@ fn csv_has_tag_columns_without_k() {
         overflowed: false,
     };
     let csv = requests_csv(&log);
-    assert!(
-        csv.starts_with("seq,first_on_conn,head_us,body_us,status,body_bytes,ending,step,v,i,l\n")
-    );
+    assert!(csv.starts_with(
+        "seq,first_on_conn,head_us,body_us,status,body_bytes,ending,step,v,i,l,read_ms,sent_ms\n"
+    ));
     assert_eq!(
         csv.lines().nth(1).unwrap(),
-        "3,false,100,0,200,2,responded,a,4,5,6"
+        "3,false,100,0,200,2,responded,a,4,5,6,0,"
     );
     assert!(!csv.contains("t7"));
 }
