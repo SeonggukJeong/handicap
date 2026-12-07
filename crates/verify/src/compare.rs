@@ -652,20 +652,21 @@ fn status_items(
     dist: Option<&serde_json::Map<String, Value>>,
     out: &mut Vec<Item>,
 ) {
-    let mut codes: BTreeSet<u16> = truth.keys().copied().collect();
-    let mut odd_keys: Vec<&String> = Vec::new();
+    // 리포트에만 있는 숫자 코드는 EXTRA_ROWS개까지만 행으로 만든다(정답에 있는 코드는 모두).
+    let order = |c: &u16| if *c == 0 { u32::MAX } else { u32::from(*c) };
+    let mut report_codes: BTreeSet<u16> = BTreeSet::new();
     if let Some(d) = dist {
-        for k in d.keys() {
-            match k.parse::<u16>() {
-                Ok(c) => {
-                    codes.insert(c);
-                }
-                Err(_) => odd_keys.push(k),
-            }
-        }
+        report_codes.extend(d.keys().filter_map(|k| k.parse::<u16>().ok()));
     }
-    let mut codes: Vec<u16> = codes.into_iter().collect();
-    codes.sort_by_key(|&c| if c == 0 { u32::MAX } else { u32::from(c) });
+    let mut extra: Vec<u16> = report_codes
+        .into_iter()
+        .filter(|c| !truth.contains_key(c))
+        .collect();
+    extra.sort_by_key(order);
+    let hidden_codes = extra.len().saturating_sub(EXTRA_ROWS);
+    extra.truncate(EXTRA_ROWS);
+    let mut codes: Vec<u16> = truth.keys().copied().chain(extra.iter().copied()).collect();
+    codes.sort_by_key(order);
     for code in codes {
         let measured = dist.map_or(f64::NAN, |d| d.get(&code.to_string()).map_or(0.0, num));
         let t = truth.get(&code).copied().unwrap_or(0);
@@ -675,6 +676,19 @@ fn status_items(
             measured,
         ));
     }
+    // 숫자가 아닌 키: 남은 자리만큼만 담고 나머지는 센다.
+    let room = EXTRA_ROWS - extra.len();
+    let mut odd_keys: Vec<&String> = Vec::new();
+    let mut hidden_odd = 0usize;
+    if let Some(d) = dist {
+        for k in d.keys().filter(|k| k.parse::<u16>().is_err()) {
+            if odd_keys.len() < room {
+                odd_keys.push(k);
+            } else {
+                hidden_odd += 1;
+            }
+        }
+    }
     for key in odd_keys {
         let measured = dist.and_then(|d| d.get(key)).map_or(f64::NAN, num);
         out.push(count_item(
@@ -683,6 +697,10 @@ fn status_items(
             measured,
         ));
     }
+    out.extend(rest_item(
+        &format!("{prefix}보이지 않은 나머지 상태 코드"),
+        hidden_codes + hidden_odd,
+    ));
 }
 
 /// 리포트가 준 글을 라벨에 넣을 때: 앞 16글자만 남기고 제어 글자는 `?`로 바꾼다.
@@ -1286,6 +1304,15 @@ fn truth_server_zero(label: &str, measured: u64) -> Item {
     )
 }
 
+/// 그 자리가 기다리는 것 밖의 줄·키를 몇 개까지 행으로 보여 주나. 기다리는 것(시험이 정한 부하기 수·
+/// 회차 범위, 정답 서버가 내보낸 상태 코드)은 수와 무관하게 모두 행이 된다.
+pub const EXTRA_ROWS: usize = 20;
+
+/// 넘친 줄·키 수를 값으로 하는 「보이지 않은 나머지」 행. 넘치지 않았으면 만들지 않는다.
+fn rest_item(label: &str, hidden: usize) -> Option<Item> {
+    (hidden > 0).then(|| handicap_zero(label, hidden as f64))
+}
+
 /// 기대값 0, 값은 리포트의 수.
 fn handicap_zero(label: &str, measured: f64) -> Item {
     sourced(
@@ -1652,6 +1679,7 @@ fn fanout_items(f: &Fanout, main: &[&Record], report: &Value, out: &mut Vec<Item
         pairs.sort_by(worker_pair_order);
     }
     let n = (f.workers as usize).max(rows.map_or(0, Vec::len));
+    let shown = n.min(f.workers as usize + EXTRA_ROWS);
     let at = |k: usize| {
         let truth = truth_pairs.get(k).copied().unwrap_or((0, 0));
         let measured = measured_pairs
@@ -1660,7 +1688,7 @@ fn fanout_items(f: &Fanout, main: &[&Record], report: &Value, out: &mut Vec<Item
             .unwrap_or((f64::NAN, f64::NAN));
         (truth, measured)
     };
-    for k in 0..n {
+    for k in 0..shown {
         let ((truth, _), (measured, _)) = at(k);
         out.push(count_item(
             &format!("부하기별 요청 수 {}", ordinal_label(k)),
@@ -1668,7 +1696,7 @@ fn fanout_items(f: &Fanout, main: &[&Record], report: &Value, out: &mut Vec<Item
             measured,
         ));
     }
-    for k in 0..n {
+    for k in 0..shown {
         let ((_, truth), (_, measured)) = at(k);
         out.push(count_item(
             &format!("부하기별 오류 수 {}", ordinal_label(k)),
@@ -1676,6 +1704,7 @@ fn fanout_items(f: &Fanout, main: &[&Record], report: &Value, out: &mut Vec<Item
             measured,
         ));
     }
+    out.extend(rest_item("보이지 않은 나머지 부하기 줄", n - shown));
     let summary_count = report
         .get("summary")
         .and_then(|s| s.get("count"))

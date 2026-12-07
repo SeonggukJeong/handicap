@@ -6,7 +6,7 @@ use handicap_verify::cases::{
     piece_b_cases, structure_cases, suite,
 };
 use handicap_verify::compare::{
-    CaseOutcome, Item, Reference, Source, Verdict, compare_any, compare_structured,
+    CaseOutcome, EXTRA_ROWS, Item, Reference, Source, Verdict, compare_any, compare_structured,
 };
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::stats::{nearest_rank, truth_stats};
@@ -1935,4 +1935,200 @@ fn piece_b_table_has_measured_values() {
             );
         }
     }
+}
+
+fn find_opt<'a>(items: &'a [Item], section: &str, label: &str) -> Option<&'a Item> {
+    items
+        .iter()
+        .find(|i| i.section.as_deref() == Some(section) && i.label == label)
+}
+
+fn label_count(v: &[Item], prefix: &str) -> usize {
+    v.iter().filter(|i| i.label.starts_with(prefix)).count()
+}
+
+fn by_label<'a>(v: &'a [Item], label: &str) -> Option<&'a Item> {
+    v.iter().find(|i| i.label == label)
+}
+
+/// 부하기 2대(fanout_rate, 요청 수 38·40) + 요청 수 count인 줄 extra개.
+fn rate_run_with_extra(extra: usize, count: u64) -> Vec<Item> {
+    let sp = spec("fanout_rate");
+    let l = fanout_rate_log();
+    let mut rows = RATE_WORKERS.to_vec();
+    rows.extend(std::iter::repeat_n((count, 0), extra));
+    run(&sp, &l, rate_report(&sp, &l, &rows))
+}
+
+const REST_WORKERS: &str = "보이지 않은 나머지 부하기 줄";
+
+#[test]
+fn extra_rows_is_twenty() {
+    assert_eq!(EXTRA_ROWS, 20);
+}
+
+/// spec T1: 부하기 2대. 줄 22개까지는 모두 보이고, 23개부터 나머지 행.
+#[test]
+fn fanout_cap_boundaries() {
+    let v = rate_run_with_extra(20, 0); // 줄 22개
+    assert_eq!(label_count(&v, "부하기별 요청 수 "), 22);
+    assert_eq!(label_count(&v, "부하기별 오류 수 "), 22);
+    assert!(by_label(&v, REST_WORKERS).is_none());
+
+    let v = rate_run_with_extra(21, 0); // 줄 23개
+    assert_eq!(label_count(&v, "부하기별 요청 수 "), 22);
+    assert_eq!(label_count(&v, "부하기별 오류 수 "), 22);
+    let rest = by_label(&v, REST_WORKERS).expect("나머지 행");
+    assert_eq!((rest.truth, rest.measured), (0.0, 1.0));
+    assert_eq!(rest.verdict, Verdict::Mismatch);
+    // 자리: 오류 수 묶음 뒤, 합계 앞.
+    let labels = labels_of(&v, "구조");
+    let at = labels.iter().position(|x| x == REST_WORKERS).unwrap();
+    assert!(labels[at - 1].starts_with("부하기별 오류 수 "));
+    assert_eq!(labels[at + 1], "부하기별 합계 = 요청 수");
+}
+
+#[test]
+fn fanout_cap_holds_for_ten_thousand_rows() {
+    let v = rate_run_with_extra(9_998, 1); // 줄 10,000개
+    assert_eq!(label_count(&v, "부하기별 요청 수 "), 22);
+    assert_eq!(label_count(&v, "부하기별 오류 수 "), 22);
+    assert_eq!(by_label(&v, REST_WORKERS).unwrap().measured, 9_978.0);
+    // 「부하기 수」와 합계는 모든 줄로 계산한다: 38 + 40 + 9,998 = 10,076.
+    assert_eq!(find(&v, "구조", "부하기 수").measured, 10_000.0);
+    assert_eq!(
+        find(&v, "구조", "부하기별 합계 = 요청 수").measured,
+        10_076.0
+    );
+}
+
+/// Review Focus 3: count가 없는 줄이 잔뜩이어도 행 수는 상한을 지킨다.
+#[test]
+fn fanout_cap_holds_for_nan_rows() {
+    let sp = spec("fanout_rate");
+    let l = fanout_rate_log();
+    let mut r = rate_report(&sp, &l, RATE_WORKERS);
+    let rows = r["worker_breakdown"].as_array_mut().unwrap();
+    for _ in 0..100 {
+        rows.push(json!({ "worker_id": "X" }));
+    }
+    let v = run(&sp, &l, r);
+    assert_eq!(label_count(&v, "부하기별 요청 수 "), 22);
+    assert_eq!(by_label(&v, REST_WORKERS).unwrap().measured, 80.0);
+}
+
+/// run 전체 상태 코드에 리포트에만 있는 숫자 코드 n개(값 1)를 더한다: 600, 601, …
+fn steps_run_with_codes(n: u64, odd: &[&str]) -> Vec<Item> {
+    let sp = spec("steps");
+    let l = steps_log();
+    let mut r = matching_report(&sp, &l);
+    let dist = r["status_distribution"].as_object_mut().unwrap();
+    for c in 0..n {
+        dist.insert((600 + c).to_string(), json!(1));
+    }
+    for k in odd {
+        dist.insert((*k).to_string(), json!(1));
+    }
+    run(&sp, &l, r)
+}
+
+const REST_CODES: &str = "보이지 않은 나머지 상태 코드";
+
+fn run_code_rows(v: &[Item]) -> usize {
+    v.iter()
+        .filter(|i| i.section.as_deref() == Some("run 전체") && i.label.starts_with("상태 코드 6"))
+        .count()
+}
+
+/// spec T2.
+#[test]
+fn status_cap_boundaries() {
+    let v = steps_run_with_codes(20, &[]);
+    assert_eq!(run_code_rows(&v), 20);
+    assert!(find_opt(&v, "run 전체", REST_CODES).is_none());
+
+    let v = steps_run_with_codes(21, &[]);
+    assert_eq!(run_code_rows(&v), 20);
+    // 작은 코드부터 보인다: 600…619는 있고 620은 없다.
+    assert!(find_opt(&v, "run 전체", "상태 코드 619").is_some());
+    assert!(find_opt(&v, "run 전체", "상태 코드 620").is_none());
+    let rest = find_opt(&v, "run 전체", REST_CODES).expect("나머지 행");
+    assert_eq!((rest.truth, rest.measured), (0.0, 1.0));
+    assert_eq!(rest.verdict, Verdict::Mismatch);
+}
+
+/// 숫자 15개 + 숫자 아닌 키 10개 → 숫자 15 · 숫자 아닌 키 5 · 나머지 5.
+#[test]
+fn status_cap_numeric_first_then_odd_keys() {
+    let odd = ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"];
+    let v = steps_run_with_codes(15, &odd);
+    assert_eq!(run_code_rows(&v), 15);
+    for k in &odd[..5] {
+        assert!(
+            find_opt(&v, "run 전체", &format!("상태 코드 {k}")).is_some(),
+            "{k}"
+        );
+    }
+    for k in &odd[5..] {
+        assert!(
+            find_opt(&v, "run 전체", &format!("상태 코드 {k}")).is_none(),
+            "{k}"
+        );
+    }
+    assert_eq!(find_opt(&v, "run 전체", REST_CODES).unwrap().measured, 5.0);
+}
+
+/// Review Focus 2: "0600"…은 600…과 같은 코드라 나머지 수에 따로 세지 않는다.
+#[test]
+fn status_rest_counts_distinct_codes() {
+    let sp = spec("steps");
+    let l = steps_log();
+    let mut r = matching_report(&sp, &l);
+    let dist = r["status_distribution"].as_object_mut().unwrap();
+    for c in 0..21u64 {
+        dist.insert((600 + c).to_string(), json!(1));
+        dist.insert(format!("0{}", 600 + c), json!(1));
+    }
+    let v = run(&sp, &l, r);
+    assert_eq!(find_opt(&v, "run 전체", REST_CODES).unwrap().measured, 1.0);
+}
+
+/// 앞말이 나머지 행 라벨에 붙는다(준비 구간).
+#[test]
+fn status_rest_label_keeps_prefix() {
+    let sp = spec("setup");
+    let l = setup_log();
+    let mut r = setup_report(&sp, &l);
+    let dist = r["setup"]["steps"][0]["status_counts"]
+        .as_object_mut()
+        .unwrap();
+    for c in 0..21u64 {
+        dist.insert((600 + c).to_string(), json!(1));
+    }
+    let v = run(&sp, &l, r);
+    assert_eq!(
+        by_label(&v, "준비 보이지 않은 나머지 상태 코드")
+            .unwrap()
+            .measured,
+        1.0
+    );
+}
+
+/// 큰 입력: 숫자 코드 10,000개(600…10599)여도 run 전체의 리포트-전용 행은 20개.
+#[test]
+fn status_cap_holds_for_ten_thousand_codes() {
+    let v = steps_run_with_codes(10_000, &[]);
+    let extra = v
+        .iter()
+        .filter(|i| {
+            i.section.as_deref() == Some("run 전체")
+                && i.label.starts_with("상태 코드 ")
+                && i.truth == 0.0
+        })
+        .count();
+    assert_eq!(extra, 20);
+    assert_eq!(
+        find_opt(&v, "run 전체", REST_CODES).unwrap().measured,
+        9_980.0
+    );
 }
