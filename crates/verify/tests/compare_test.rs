@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use handicap_verify::cases::{CaseSpec, LatencyMode, STEP_ID, Suite, scenario_yaml, suite};
 use handicap_verify::compare::{
-    CaseOutcome, Item, OFF_ZONE_REASON, Reference, SECTION_SECONDS, Source, Unit, Verdict,
-    compare_case, second_rows,
+    CaseOutcome, Item, NO_TABLE_NOTE, OFF_ZONE_REASON, Reference, SECTION_SECONDS, Source, Unit,
+    Verdict, compare_case, second_rows,
 };
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::server::Req;
@@ -1816,6 +1816,49 @@ fn second_p95_floor_is_within_lower() {
     for i in &v {
         assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
     }
+    let note = find(&v, "초별 p50: 한계를 넘은 초").note.clone().unwrap();
+    assert!(note.contains("가장 큰 차이 −0.900ms(초 0)"), "{note}");
+}
+
+#[test]
+fn lower_only_under_no_table_still_notes_no_table() {
+    let (log, r) = standard();
+    let t = Tolerances::for_os("macos", Suite::Full);
+    for mode in [LatencyMode::Judged, LatencyMode::LowerOnly] {
+        let v = sec_items(compare_case(&seconds_spec(mode), &log, &one(r.clone()), &t));
+        for i in &v[5..] {
+            let note = i.note.as_deref().unwrap();
+            assert!(note.contains(NO_TABLE_NOTE), "{}: {note}", i.label);
+        }
+    }
+}
+
+#[test]
+fn second_rows_empty_log_is_none() {
+    let (_, r) = standard();
+    let empty = CaseLog::default();
+    assert!(second_rows(&seconds_spec(LatencyMode::Judged), &empty, &one(r.clone())).is_none());
+    let (log, mut r) = standard();
+    r.as_object_mut().unwrap().remove("sample");
+    assert!(second_rows(&seconds_spec(LatencyMode::Judged), &log, &one(r)).is_none());
+}
+
+#[test]
+fn edge_margin_accepts_range_ends() {
+    assert_eq!(sec_tol().with_edge_margin_ms(1).edge_margin_ms(), 1);
+    assert_eq!(sec_tol().with_edge_margin_ms(250).edge_margin_ms(), 250);
+}
+
+#[test]
+#[should_panic]
+fn edge_margin_rejects_zero() {
+    let _ = sec_tol().with_edge_margin_ms(0);
+}
+
+#[test]
+#[should_panic]
+fn edge_margin_rejects_251() {
+    let _ = sec_tol().with_edge_margin_ms(251);
 }
 
 #[test]
@@ -1823,7 +1866,10 @@ fn windows_missing_is_mismatch() {
     let (log, mut r) = standard();
     r.as_object_mut().unwrap().remove("windows");
     let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
-    assert_eq!(v.len(), 9);
+    assert_eq!(
+        v.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+        SEC_LABELS
+    );
     for i in &v {
         assert_eq!(i.verdict, Verdict::Mismatch, "{}", i.label);
         assert!(i.measured.is_nan(), "{}", i.label);

@@ -7,6 +7,7 @@ use crate::cases::{
     Shape, Structure,
 };
 use crate::record::{CaseLog, Ending, Record};
+use crate::report::fmt_diff;
 use crate::seconds::{
     ReportSecond, TruthSecond, base_second, off_zone, report_seconds, truth_seconds,
 };
@@ -811,11 +812,10 @@ pub fn compare_case(
     }
 
     if spec.seconds {
-        with_section(
-            SECTION_SECONDS,
-            second_items(spec, log, reports, tol),
-            &mut out,
-        );
+        match second_items(spec, log, reports, tol) {
+            Ok(items) => with_section(SECTION_SECONDS, items, &mut out),
+            Err(m) => return CaseOutcome::ExecFailed(m),
+        }
     }
 
     CaseOutcome::Compared(out)
@@ -830,6 +830,18 @@ pub const MIN_SECOND_SAMPLES: usize = 100;
 const NO_WINDOWS_NOTE: &str = "리포트에 초별 창(windows)이 없음";
 const FEW_UPPER_NOTE: &str = "위쪽까지 판정한 초가 10개 미만";
 const SECOND_STATS: [Stat; 4] = [Stat::Mean, Stat::P50, Stat::P95, Stat::P99];
+const SECOND_PRESENT_LABEL: &str = "요청이 있는 초 수";
+const SECOND_COUNT_LABELS: [&str; 4] = [
+    "요청 수가 다른 초",
+    "오류 수가 다른 초",
+    "상태 코드별 수가 다른 초",
+    "응답 시간 표본 수가 다른 초",
+];
+const NO_SECOND_INPUT: &str = "초별 비교에 쓸 정답 서버 기록이나 응답 시간 표본 표시가 없음";
+
+fn second_stat_label(stat: Stat) -> String {
+    format!("초별 {}: 한계를 넘은 초", stat_label(stat))
+}
 
 /// 초별 맞대기의 두 쪽. 표본 이름은 첫 표본(빈 글자면 리포트가 고른 것)이다.
 struct SecondData {
@@ -838,18 +850,24 @@ struct SecondData {
     report: Option<BTreeMap<i64, ReportSecond>>,
 }
 
-fn second_data(spec: &CaseSpec, log: &CaseLog, reports: &BTreeMap<String, Value>) -> SecondData {
+/// 기록이 없거나 표본 이름을 정할 수 없으면 None.
+fn second_data(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+) -> Option<SecondData> {
     let name = spec.samples.first().copied().unwrap_or("");
     let report = reports.get(name).unwrap_or(&Value::Null);
-    let sample = resolve_sample(name, report).unwrap_or("all");
+    let sample = resolve_sample(name, report).ok()?;
+    let base = base_second(log)?;
     let all: Vec<&Record> = log.records.iter().collect();
-    SecondData {
-        base: base_second(log).unwrap_or(0),
+    Some(SecondData {
+        base,
         truth: truth_seconds(&all, &is_error_record, &|r: &Record| {
             in_sample_record(r, sample)
         }),
         report: report_seconds(report),
-    }
+    })
 }
 
 /// 값이 없는 칸(NaN)은 「없음」으로 적는다.
@@ -964,13 +982,7 @@ fn second_count_items(sd: &SecondData, rep: &BTreeMap<i64, ReportSecond>, out: &
             }
         }
     }
-    let labels = [
-        "요청 수가 다른 초",
-        "오류 수가 다른 초",
-        "상태 코드별 수가 다른 초",
-        "응답 시간 표본 수가 다른 초",
-    ];
-    for (label, d) in labels.into_iter().zip(&diffs) {
+    for (label, d) in SECOND_COUNT_LABELS.into_iter().zip(&diffs) {
         out.push(expected_zero(
             label,
             Unit::Count,
@@ -987,17 +999,16 @@ fn second_latency_item(
     rep: &BTreeMap<i64, ReportSecond>,
     stat: Stat,
 ) -> Item {
-    let a = if spec.latency == LatencyMode::LowerOnly {
-        None
-    } else if stat == Stat::Mean {
+    let table_a = if stat == Stat::Mean {
         tol.second_mean_a_us(spec.id)
     } else {
         tol.second_pct_a_ms(spec.id, stat)
     };
-    let (unit_text, divisor) = if stat == Stat::Mean {
-        ("µs", 1.0)
+    let a = table_a.filter(|_| spec.latency != LatencyMode::LowerOnly);
+    let (unit, divisor) = if stat == Stat::Mean {
+        (Unit::Micros, 1.0)
     } else {
-        ("ms", 1000.0)
+        (Unit::Millis, 1000.0)
     };
     let (mut over, mut upper_n, mut lower_n) = (0u64, 0u64, 0u64);
     let mut worst: Option<(f64, i64)> = None;
@@ -1041,12 +1052,11 @@ fn second_latency_item(
         }
     }
     let worst_text = worst.map_or("가장 큰 차이 없음".to_string(), |(d, sec)| {
-        let digits = if stat == Stat::Mean { 1 } else { 3 };
-        format!("가장 큰 차이 {d:+.digits$}{unit_text}(초 {sec})")
+        format!("가장 큰 차이 {}(초 {sec})", fmt_diff(d, unit))
     });
     let mut note =
         format!("위쪽까지 판정한 초 {upper_n}개 · 아래쪽만 판정한 초 {lower_n}개 · {worst_text}");
-    if a.is_none() && spec.latency != LatencyMode::LowerOnly {
+    if table_a.is_none() {
         note.push_str(" · ");
         note.push_str(NO_TABLE_NOTE);
     }
@@ -1057,7 +1067,7 @@ fn second_latency_item(
         note.push_str(FEW_UPPER_NOTE);
     }
     let mut item = expected_zero(
-        &format!("초별 {}: 한계를 넘은 초", stat_label(stat)),
+        &second_stat_label(stat),
         Unit::Seconds,
         over as f64,
         Some(note),
@@ -1075,32 +1085,22 @@ fn second_items(
     log: &CaseLog,
     reports: &BTreeMap<String, Value>,
     tol: &Tolerances,
-) -> Vec<Item> {
-    let sd = second_data(spec, log, reports);
+) -> Result<Vec<Item>, String> {
+    let sd = second_data(spec, log, reports).ok_or(NO_SECOND_INPUT)?;
     let mut out = Vec::new();
     let Some(rep) = &sd.report else {
         out.push(count_item(
-            "요청이 있는 초 수",
+            SECOND_PRESENT_LABEL,
             sd.truth.len() as u64,
             f64::NAN,
         ));
-        let rows = [
-            ("요청 수가 다른 초", Unit::Count),
-            ("오류 수가 다른 초", Unit::Count),
-            ("상태 코드별 수가 다른 초", Unit::Count),
-            ("응답 시간 표본 수가 다른 초", Unit::Count),
-        ];
-        let stat_rows = SECOND_STATS.iter().map(|&s| {
-            (
-                format!("초별 {}: 한계를 넘은 초", stat_label(s)),
-                Unit::Seconds,
-            )
-        });
-        for (label, unit) in rows
+        let counts = SECOND_COUNT_LABELS
             .into_iter()
-            .map(|(l, u)| (l.to_string(), u))
-            .chain(stat_rows)
-        {
+            .map(|l| (l.to_string(), Unit::Count));
+        let stats = SECOND_STATS
+            .into_iter()
+            .map(|s| (second_stat_label(s), Unit::Seconds));
+        for (label, unit) in counts.chain(stats) {
             out.push(expected_zero(
                 &label,
                 unit,
@@ -1108,10 +1108,10 @@ fn second_items(
                 Some(NO_WINDOWS_NOTE.to_string()),
             ));
         }
-        return out;
+        return Ok(out);
     };
     out.push(count_item(
-        "요청이 있는 초 수",
+        SECOND_PRESENT_LABEL,
         sd.truth.len() as u64,
         rep.len() as f64,
     ));
@@ -1119,7 +1119,7 @@ fn second_items(
     for stat in SECOND_STATS {
         out.push(second_latency_item(spec, tol, &sd, rep, stat));
     }
-    out
+    Ok(out)
 }
 
 /// `raw.json`에 싣는 초마다의 두 쪽 값. `sec`은 정답 기록의 첫 초부터 센 번호다(절대 시각을 싣지 않는다).
@@ -1132,7 +1132,7 @@ pub fn second_rows(
     if !spec.seconds {
         return None;
     }
-    let sd = second_data(spec, log, reports);
+    let sd = second_data(spec, log, reports)?;
     let empty = BTreeMap::new();
     let rep = sd.report.as_ref().unwrap_or(&empty);
     let keys: BTreeSet<i64> = sd.truth.keys().chain(rep.keys()).copied().collect();

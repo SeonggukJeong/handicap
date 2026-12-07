@@ -215,6 +215,10 @@ impl Tolerances {
     }
 
     pub fn with_edge_margin_ms(mut self, m: u32) -> Tolerances {
+        assert!(
+            (1..=250).contains(&m),
+            "경계 피하기 여유는 1–250ms여야 한다: {m}"
+        );
         self.edge_margin_ms = m;
         self
     }
