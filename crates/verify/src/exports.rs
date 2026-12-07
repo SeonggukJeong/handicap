@@ -854,3 +854,72 @@ fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 
     cap_item.upper = Some(0.0);
     [max_item, cap_item]
 }
+
+pub const REASON_CSV_UNREADABLE: &str = "CSV를 읽지 못함";
+pub const REASON_CSV_TOO_MANY_ROWS: &str = "CSV 줄이 너무 많음";
+
+/// 받은 내보내기 파일 하나와 그 기준의 리포트. `csv`의 `Err`는 보고서에 적을 사유 글.
+pub struct ExportFile {
+    pub basis: &'static str,
+    pub csv: Result<Vec<u8>, String>,
+    pub report: Value,
+}
+
+/// 파일마다 맞댄 항목을 파일 순서대로 잇는다. 읽지 못한 파일은 「파일을 읽지 못함」 한 줄.
+pub fn export_items(files: &[ExportFile], over60: bool, keep_checks: bool) -> Compared {
+    let mut out = Compared {
+        items: Vec::new(),
+        checks: Vec::new(),
+    };
+    for f in files {
+        let reason: &str = match &f.csv {
+            Err(reason) => reason,
+            Ok(bytes) => match parse_csv(bytes) {
+                Ok(rows) => {
+                    let c = compare_csv(&rows, &f.report, f.basis, over60, keep_checks);
+                    out.items.extend(c.items);
+                    out.checks.extend(c.checks);
+                    continue;
+                }
+                Err(ReadError::TooManyRows) => REASON_CSV_TOO_MANY_ROWS,
+                Err(_) => REASON_CSV_UNREADABLE,
+            },
+        };
+        out.items.push(unreadable_item("CSV", f.basis, reason));
+    }
+    out
+}
+
+fn csv_field(s: &str) -> String {
+    let guarded = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{s}")
+    } else {
+        s.to_string()
+    };
+    if guarded.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
+    }
+}
+
+/// 맞댄 칸을 CSV 글로. 대상이 준 글자가 스프레드시트에서 수식으로 읽히지 않게 앞에 `'`를 붙인다.
+pub fn exports_csv(checks: &[CellCheck]) -> String {
+    let mut out = String::from("file,basis,bundle,row,column,file_value,report_value,same\n");
+    for c in checks {
+        let fields = [
+            c.file,
+            c.basis,
+            c.bundle,
+            &c.row,
+            &c.column,
+            &c.got,
+            &c.want,
+            if c.same { "true" } else { "false" },
+        ];
+        let line: Vec<String> = fields.iter().map(|f| csv_field(f)).collect();
+        out.push_str(&line.join(","));
+        out.push('\n');
+    }
+    out
+}

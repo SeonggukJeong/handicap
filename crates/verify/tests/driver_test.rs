@@ -1635,3 +1635,99 @@ async fn precheck_other_preps_unchanged() {
     }
     assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn export_plan_reuses_or_fetches() {
+    use handicap_verify::cases::suite;
+    use handicap_verify::driver::export_plan;
+    let short = suite(Suite::Short);
+    let by = |id: &str| short.iter().find(|s| s.id == id).unwrap();
+
+    let fixed = export_plan(by("fixed"));
+    assert_eq!(fixed.len(), 1);
+    assert_eq!((fixed[0].basis, fixed[0].query), ("", ""));
+    assert_eq!(fixed[0].reuse.as_deref(), Some(""));
+
+    // 표본을 이름 붙여 받는 시험은 표본 인자 없는 리포트를 더 받는다.
+    let errors = export_plan(by("errors"));
+    assert_eq!((errors[0].basis, errors[0].query), ("", ""));
+    assert_eq!(errors[0].reuse, None);
+
+    let steady = export_plan(by("steady"));
+    let got: Vec<(&str, &str, Option<&str>)> = steady
+        .iter()
+        .map(|f| (f.basis, f.query, f.reuse.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("whole", "?basis=whole", None),
+            ("steady", "?basis=steady", None)
+        ]
+    );
+}
+
+async fn serve_once(head: String, body_len: usize) -> String {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = s.read(&mut buf).await;
+        let _ = s.write_all(head.as_bytes()).await;
+        let chunk = vec![b'x'; 64 * 1024];
+        let mut left = body_len;
+        while left > 0 {
+            let n = left.min(chunk.len());
+            if s.write_all(&chunk[..n]).await.is_err() {
+                break;
+            }
+            left -= n;
+        }
+        let _ = s.shutdown().await;
+    });
+    format!("http://{addr}/api/runs/x/report.csv")
+}
+
+#[tokio::test]
+async fn get_bytes_http_error_is_a_reason() {
+    use handicap_verify::driver::get_bytes;
+    let url = serve_once(
+        "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string(),
+        0,
+    )
+    .await;
+    assert_eq!(
+        get_bytes(&reqwest::Client::new(), &url).await,
+        Err("HTTP 404".to_string())
+    );
+}
+
+#[tokio::test]
+async fn get_bytes_reads_a_body() {
+    use handicap_verify::driver::get_bytes;
+    let url = serve_once(
+        "HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\n".to_string(),
+        5,
+    )
+    .await;
+    assert_eq!(
+        get_bytes(&reqwest::Client::new(), &url).await,
+        Ok(b"xxxxx".to_vec())
+    );
+}
+
+#[tokio::test]
+async fn get_bytes_stops_at_max_body() {
+    use handicap_verify::driver::get_bytes;
+    // 길이를 알리지 않고 MAX_BODY + 1바이트를 흘려보낸다 — 읽으면서 세는 상한이 걸려야 한다.
+    let url = serve_once(
+        "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n".to_string(),
+        MAX_BODY + 1,
+    )
+    .await;
+    assert_eq!(
+        get_bytes(&reqwest::Client::new(), &url).await,
+        Err("응답이 너무 큼".to_string())
+    );
+}

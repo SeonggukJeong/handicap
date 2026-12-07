@@ -102,6 +102,33 @@ async fn short_suite_matches_truth() {
     assert_eq!(r.suite, Suite::Short);
 
     for c in &r.cases {
+        let exports: Vec<&Item> = compared(c)
+            .iter()
+            .filter(|i| i.section.as_deref() == Some(handicap_verify::exports::SECTION_EXPORTS))
+            .collect();
+        let want: &[&str] = if c.id == "steady" {
+            &[
+                "run 전체 기준 CSV · 스텝 표와 전체 줄",
+                "run 전체 기준 CSV · 응답 시간 기준 줄",
+                "유지 구간 기준 CSV · 스텝 표와 전체 줄",
+                "유지 구간 기준 CSV · 응답 시간 기준 줄",
+            ]
+        } else {
+            &["CSV · 스텝 표와 전체 줄", "CSV · 응답 시간 기준 줄"]
+        };
+        let labels: Vec<&str> = exports.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, want, "{}", c.id);
+        for i in &exports {
+            assert_eq!(
+                i.verdict,
+                Verdict::Match,
+                "{}: {} {:?}",
+                c.id,
+                i.label,
+                i.details
+            );
+            assert!(i.cells.is_some_and(|n| n > 0), "{}: {}", c.id, i.label);
+        }
         assert!(!compared(c).is_empty(), "{}: 항목이 없음", c.id);
         if c.id == "steps" {
             for section in ["스텝 a", "스텝 b", "스텝 c", "구조"] {

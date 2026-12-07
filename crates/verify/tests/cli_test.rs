@@ -31,6 +31,7 @@ async fn help_exits_0() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("--allow-remote-controller"), "{text}");
     assert!(text.contains("--allow-pool"), "{text}");
+    assert!(text.contains("--dump-exports"), "{text}");
 }
 
 #[tokio::test]

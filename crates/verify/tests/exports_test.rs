@@ -1,7 +1,7 @@
 use handicap_verify::compare::{Item, Verdict};
 use handicap_verify::exports::{
-    BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, ReadError, SECTION_EXPORTS, clip_text,
-    compare_csv, parse_csv, unreadable_item,
+    BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, ExportFile, REASON_CSV_UNREADABLE, ReadError,
+    SECTION_EXPORTS, clip_text, compare_csv, export_items, exports_csv, parse_csv, unreadable_item,
 };
 
 fn stats() -> serde_json::Value {
@@ -726,4 +726,95 @@ fn unreadable_item_shape() {
     assert!(i.measured.is_nan());
     assert_eq!(i.note.as_deref(), Some("CSV를 읽지 못함"));
     assert_eq!(i.section.as_deref(), Some(SECTION_EXPORTS));
+}
+
+fn file(basis: &'static str, csv: Result<&str, &str>) -> ExportFile {
+    ExportFile {
+        basis,
+        csv: csv.map(|s| s.as_bytes().to_vec()).map_err(str::to_string),
+        report: report(),
+    }
+}
+
+#[test]
+fn export_items_two_bases_in_order() {
+    let out = export_items(
+        &[file("whole", Ok(CSV)), file("steady", Ok(CSV))],
+        false,
+        true,
+    );
+    let labels: Vec<&str> = out.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "run 전체 기준 CSV · 스텝 표와 전체 줄",
+            "run 전체 기준 CSV · 준비 스텝 블록",
+            "run 전체 기준 CSV · 응답 시간 기준 줄",
+            "유지 구간 기준 CSV · 스텝 표와 전체 줄",
+            "유지 구간 기준 CSV · 준비 스텝 블록",
+            "유지 구간 기준 CSV · 응답 시간 기준 줄",
+        ]
+    );
+    assert!(out.items.iter().all(|i| i.verdict == Verdict::Match));
+    assert_eq!(out.checks.len(), 2 * 43);
+}
+
+#[test]
+fn export_items_unreadable() {
+    for (csv, reason) in [
+        (Err("HTTP 404"), "HTTP 404"),
+        (Ok("a,\"b\n"), REASON_CSV_UNREADABLE),
+    ] {
+        let out = export_items(&[file("", csv)], true, true);
+        assert_eq!(out.items.len(), 1, "{reason}");
+        assert_eq!(out.items[0].label, "CSV · 파일을 읽지 못함");
+        assert_eq!(out.items[0].note.as_deref(), Some(reason));
+        assert!(out.checks.is_empty());
+    }
+}
+
+#[test]
+fn exports_csv_text() {
+    let out = export_items(&[file("", Ok(CSV))], false, true);
+    let text = exports_csv(&out.checks);
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some("file,basis,bundle,row,column,file_value,report_value,same")
+    );
+    assert_eq!(text.lines().count(), 1 + 43);
+    assert!(text.contains("csv,,스텝 표와 전체 줄,*,max_ms,7.001,7.001,true\n"));
+}
+
+#[test]
+fn exports_csv_guards_formula_cells() {
+    let csv = CSV.replace("*,30,13", "=HYPERLINK(1),1,0,,,,,,,,,\n*,30,13");
+    let out = export_items(&[file("", Ok(&csv))], false, true);
+    let text = exports_csv(&out.checks);
+    assert!(text.contains(",'=HYPERLINK(1),"), "{text}");
+    assert!(!text.contains(",=HYPERLINK"), "{text}");
+}
+
+#[test]
+fn export_items_too_many_rows() {
+    use handicap_verify::exports::{MAX_CSV_ROWS, REASON_CSV_TOO_MANY_ROWS};
+    let big = "x\n".repeat(MAX_CSV_ROWS + 1);
+    let out = export_items(&[file("", Ok(&big))], false, true);
+    assert_eq!(out.items.len(), 1);
+    assert_eq!(out.items[0].note.as_deref(), Some(REASON_CSV_TOO_MANY_ROWS));
+}
+
+#[test]
+fn exports_csv_quotes_fields() {
+    let evil = "a,b\"c";
+    let csv = CSV.replace("*,30,13", "\"a,b\"\"c\",1,0,,,,,,,,,\n*,30,13");
+    let out = export_items(&[file("", Ok(&csv))], false, true);
+    let text = exports_csv(&out.checks);
+    assert!(text.contains("\"a,b\"\"c\""), "{text}");
+    let rows = parse_csv(text.as_bytes()).unwrap();
+    let n = rows
+        .iter()
+        .filter(|r| r.first().is_some_and(|c| c == "csv") && r[3] == evil)
+        .count();
+    assert_eq!(n, 1);
 }

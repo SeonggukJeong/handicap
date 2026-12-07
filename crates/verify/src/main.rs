@@ -7,6 +7,7 @@ use handicap_verify::driver::{
     AttachOptions, Bounds, SlotState, SuiteResult, Target, check_controller_url, echo_text,
     run_suite_with,
 };
+use handicap_verify::exports::exports_csv;
 use handicap_verify::report::{all_pass, raw_json, render_html, requests_csv, summary_line};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -43,6 +44,9 @@ struct Args {
     /// 시험별 요청 기록을 requests-<시험 id>.csv로 함께 쓴다.
     #[arg(long)]
     dump_requests: bool,
+    /// 시험별로 내보낸 파일과 리포트를 맞댄 칸을 exports-<시험 id>.csv로 함께 쓴다.
+    #[arg(long)]
+    dump_exports: bool,
     /// 경계 피하기 여유(ms).
     #[arg(long, hide = true, value_parser = clap::value_parser!(u32).range(1..=250))]
     edge_margin_ms: Option<u32>,
@@ -120,6 +124,7 @@ async fn main() -> ExitCode {
         edge_margin_ms: args.edge_margin_ms,
         only: args.only.clone(),
         drop_reports: true,
+        dump_exports: args.dump_exports,
         ..Default::default()
     };
     // select!가 끝나면 진 쪽 future(target을 빌린 시험 묶음)는 이미 버려져 있다.
@@ -171,6 +176,12 @@ async fn main() -> ExitCode {
 fn write_outputs(out: &std::path::Path, result: &mut SuiteResult) -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
     for c in &mut result.cases {
+        if !c.export_checks.is_empty() {
+            std::fs::write(
+                out.join(format!("exports-{}.csv", c.id)),
+                exports_csv(&c.export_checks),
+            )?;
+        }
         if let Some(log) = c.log.take() {
             std::fs::write(
                 out.join(format!("requests-{}.csv", c.id)),

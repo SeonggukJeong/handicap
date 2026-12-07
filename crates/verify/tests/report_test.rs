@@ -71,6 +71,7 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         outcome,
         log: None,
         reports: BTreeMap::new(),
+        export_checks: Vec::new(),
         step_new_conn: Vec::new(),
         tag_summary: None,
         has_setup: false,

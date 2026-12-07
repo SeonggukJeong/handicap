@@ -10,6 +10,7 @@ use crate::cases::{CaseSpec, Prep, Shape, Suite, scenario_yaml, suite};
 use crate::compare::{
     CaseOutcome, UNREACHABLE_REASON, compare_with_seconds_at, steady_info, steady_key,
 };
+use crate::exports::{CellCheck, ExportFile, export_items};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::{Tolerances, default_edge_margin_ms};
@@ -277,6 +278,16 @@ async fn get_json(c: &reqwest::Client, url: &str) -> Result<Value, String> {
         return Err(format!("HTTP {}", status.as_u16()));
     }
     read_json(resp).await
+}
+
+/// 본문을 바이트로 받는다. 상태가 성공이 아니면 `HTTP <코드>`, 본문은 `MAX_BODY`까지만.
+pub async fn get_bytes(c: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let resp = c.get(url).send().await.map_err(rest_error_text)?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    read_body(resp).await
 }
 
 async fn post_json(c: &reqwest::Client, url: &str, body: &Value) -> Result<Value, String> {
@@ -731,6 +742,8 @@ pub struct Bounds {
     /// 참이면 리포트를 비교 직후 버린다(`keep_records`여도 `CaseResult::reports`가 빈다).
     /// 요청 기록만 쓰는 CLI가 켠다 — 시험 수만큼 리포트가 쌓이지 않게.
     pub drop_reports: bool,
+    /// 참이면 비교한 시험마다 내보낸 파일과 리포트를 맞댄 칸을 `CaseResult::export_checks`에 남긴다.
+    pub dump_exports: bool,
 }
 
 impl Default for Bounds {
@@ -741,6 +754,7 @@ impl Default for Bounds {
             edge_margin_ms: None,
             only: None,
             drop_reports: false,
+            dump_exports: false,
         }
     }
 }
@@ -789,6 +803,8 @@ pub struct CaseResult {
     pub outcome: CaseOutcome,
     pub log: Option<CaseLog>,
     pub reports: BTreeMap<String, Value>,
+    /// 내보낸 파일과 리포트를 맞댄 칸. `Bounds::dump_exports`가 참이고 비교한 시험일 때만 찬다.
+    pub export_checks: Vec<CellCheck>,
     /// 구조 시험만: (스텝 이름, 요청 수, 새 연결 요청 수), 시험 정의의 스텝 순서.
     pub step_new_conn: Vec<(String, u64, u64)>,
     /// 구조 시험만: (VU 수, 반복 수).
@@ -832,6 +848,8 @@ struct Executed {
     posted_wall_ms: Option<u64>,
     log: CaseLog,
     reports: BTreeMap<String, Value>,
+    /// 받은 내보내기 파일. `reports`에는 섞지 않는다.
+    exports: Vec<ExportFile>,
 }
 
 struct Failure {
@@ -871,6 +889,39 @@ pub fn report_queries(spec: &CaseSpec) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// 내보내기 파일 하나를 받을 계획.
+pub struct ExportFetch {
+    pub basis: &'static str,
+    /// 리포트·파일 주소 뒤에 붙일 질의 글.
+    pub query: &'static str,
+    /// 맞댈 리포트가 `report_queries`의 이 열쇠로 이미 받아져 있으면 그 열쇠. 없으면 더 받는다.
+    pub reuse: Option<String>,
+}
+
+/// 시험이 받을 내보내기 파일들. 유지 구간이 있으면 두 기준, 없으면 기준 없는 하나.
+pub fn export_plan(spec: &CaseSpec) -> Vec<ExportFetch> {
+    let queries = report_queries(spec);
+    let reuse_of = |query: &str| {
+        queries
+            .iter()
+            .find(|(_, q)| q == query)
+            .map(|(k, _)| k.clone())
+    };
+    let bases: &[(&'static str, &'static str)] = if spec.steady.is_none() {
+        &[("", "")]
+    } else {
+        &[("whole", "?basis=whole"), ("steady", "?basis=steady")]
+    };
+    bases
+        .iter()
+        .map(|&(basis, query)| ExportFetch {
+            basis,
+            query,
+            reuse: reuse_of(query),
+        })
+        .collect()
 }
 
 /// 실패하면 `Failure`(만든 run의 id, 사유, run이 아직 돌 수 있는지).
@@ -985,11 +1036,33 @@ async fn execute(
             .map_err(|e| fail(Some(&run_id), format!("리포트를 읽지 못함: {e}")))?;
         reports.insert(key, r);
     }
+    let mut exports = Vec::new();
+    for fetch in export_plan(spec) {
+        let report = match fetch.reuse.as_ref().and_then(|k| reports.get(k)) {
+            Some(r) => r.clone(),
+            None => {
+                let url = format!("{}/api/runs/{run_id}/report{}", target.base, fetch.query);
+                get_json(c, &url)
+                    .await
+                    .map_err(|e| fail(Some(&run_id), format!("리포트를 읽지 못함: {e}")))?
+            }
+        };
+        let url = format!(
+            "{}/api/runs/{run_id}/report.csv{}",
+            target.base, fetch.query
+        );
+        exports.push(ExportFile {
+            basis: fetch.basis,
+            csv: get_bytes(c, &url).await,
+            report,
+        });
+    }
     Ok(Executed {
         run_id,
         posted_wall_ms,
         log: settled.log,
         reports,
+        exports,
     })
 }
 
@@ -1104,6 +1177,7 @@ pub async fn run_suite_with(
                 }
             }
         };
+        let mut export_checks = Vec::new();
         let (run_id, log, reports, outcome, seconds, steady) = match result {
             Err(_) if skipped.is_some() => (
                 None,
@@ -1114,8 +1188,13 @@ pub async fn run_suite_with(
                 None,
             ),
             Ok(e) => {
-                let (outcome, seconds) =
+                let (mut outcome, seconds) =
                     compare_with_seconds_at(&spec, &e.log, &e.reports, &tol, e.posted_wall_ms);
+                if let CaseOutcome::Compared(items) = &mut outcome {
+                    let exported = export_items(&e.exports, spec.over60, bounds.dump_exports);
+                    items.extend(exported.items);
+                    export_checks = exported.checks;
+                }
                 not_reached |=
                     matches!(&outcome, CaseOutcome::ExecFailed(m) if m == UNREACHABLE_REASON);
                 let steady = if matches!(outcome, CaseOutcome::Compared(_)) {
@@ -1168,6 +1247,7 @@ pub async fn run_suite_with(
             } else {
                 BTreeMap::new()
             },
+            export_checks,
             step_new_conn,
             tag_summary,
             has_setup: spec
