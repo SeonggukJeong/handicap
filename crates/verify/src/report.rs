@@ -3,7 +3,7 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 
 use crate::cases::Suite;
-use crate::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict};
+use crate::compare::{CaseOutcome, Item, Reference, SECTION_SECONDS, Source, Unit, Verdict};
 use crate::driver::{CaseResult, SuiteResult};
 use crate::record::{CaseLog, Ending};
 use crate::wake::busy_p999_us;
@@ -247,8 +247,14 @@ fn item_row(item: &Item) -> String {
     } else {
         ("<tr>", "", "<td class=\"ok v\">일치</td>")
     };
+    let label_note = match item.note.as_deref() {
+        Some(n) if item.section.as_deref() == Some(SECTION_SECONDS) => {
+            format!("<div class=\"note\">{}</div>", esc(n))
+        }
+        _ => String::new(),
+    };
     format!(
-        "{tr}<td>{}</td><td>{truth}</td><td>{handicap}</td><td{diff_cls}>{}</td>{bound_cells}{verdict_cell}</tr>",
+        "{tr}<td>{}{label_note}</td><td>{truth}</td><td>{handicap}</td><td{diff_cls}>{}</td>{bound_cells}{verdict_cell}</tr>",
         esc(&item.label),
         esc(&item_diff(diff, item)),
     )
@@ -341,6 +347,7 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
   .chip.ok { background:var(--okbg); } .chip.bad { background:var(--badbg); }
   .chip.skip { background:#eef1f6; color:var(--sub); }
   .note { font-size:12.5px; color:var(--sub); margin:6px 0 0; }
+  td .note { margin:2px 0 0; }
   .kv { display:grid; grid-template-columns: 150px 1fr; gap:4px 14px; font-size:13.5px; }
   .kv dt { color:var(--sub); } .kv dd { margin:0; }
   ul.plain { margin:6px 0 0; padding-left:18px; } ul.plain li { margin:3px 0; }
@@ -446,6 +453,13 @@ pub fn render_html(r: &SuiteResult) -> String {
 
     let has_structure = r.cases.iter().any(|c| c.tag_summary.is_some());
     let has_setup = r.cases.iter().any(|c| c.has_setup);
+    let seconds_cases: Vec<&CaseResult> = r.cases.iter().filter(|c| c.seconds.is_some()).collect();
+    let has_seconds = !seconds_cases.is_empty();
+    let seconds_all_match = has_seconds
+        && seconds_cases.iter().all(|c| match &c.outcome {
+            CaseOutcome::Compared(items) => items.iter().all(|i| i.verdict == Verdict::Match),
+            _ => false,
+        });
     let mut h = String::new();
     h.push_str("<!doctype html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"utf-8\">\n");
     h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
@@ -709,6 +723,21 @@ pub fn render_html(r: &SuiteResult) -> String {
             "이 운영체제에서는 허용 폭의 근거 실측이 없어 macOS에서 잰 값을 썼다.".to_string(),
         ));
     }
+    let margin = r.edge_margin_ms;
+    if has_seconds {
+        defs.push(("초별 값", "초는 벽시계 초이다. 정답 쪽은 정답 서버가 응답을 내보낸 시각의 초, Handicap 쪽은 부하기가 그 응답을 기록한 시각의 초이다. 「한계를 넘은 초」 행은 초마다 두 쪽 값을 맞대어 한계를 넘은 초의 수를 적는다. 초마다의 값은 raw.json의 seconds에 있다. 초마다의 한계는 아래쪽이 −(정답 값 × 0.1% + 평균 1µs·백분위 1ms), 위쪽이 정답 값 × 0.1% + 실측 여유이다. 표본이 100개 미만인 초와 새 연결 요청이 그 값에 닿을 수 있는 초는 아래쪽만 본다.".to_string()));
+        let non_default = if r.edge_margin_default {
+            ""
+        } else {
+            " 이 실행은 기본값이 아닌 여유를 썼다."
+        };
+        defs.push(("경계 피하기", format!("초별 값을 보는 시험에서 정답 서버는 응답을 각 초의 시작에서 {margin}ms 뒤부터 끝의 {margin}ms 앞까지에만 내보낸다. 그 밖의 순간에 준비된 응답은 다음 초의 {margin}ms 자리까지 붙잡는다. 붙잡은 시간은 정답 쪽 응답 시간에도 들어간다.{non_default}")));
+        let stdev_limit = match r.suite {
+            Suite::Full => " 한계는 양쪽 모두 실측 허용 폭이다.",
+            Suite::Short => " 짧은 판은 값만 싣고 판정하지 않는다.",
+        };
+        defs.push(("표준편차", format!("정답 쪽은 표본 값 그대로 낸 모집단 표준편차이다. Handicap은 응답 시간 분포(유효 숫자 3자리)에서 같은 식으로 낸다.{stdev_limit}")));
+    }
     for (k, v) in &defs {
         let _ = writeln!(h, "    <dt>{}</dt><dd>{}</dd>", esc(k), esc(v));
     }
@@ -722,6 +751,11 @@ pub fn render_html(r: &SuiteResult) -> String {
     if fanout_all {
         confirmed_extra.push_str(
             " 부하기 여러 대로 나눈 run에서도 합계와 부하기별 건수가 정답 서버 기록과 맞는다.",
+        );
+    }
+    if seconds_all_match {
+        confirmed_extra.push_str(
+            " 초마다의 요청 수·오류 수·상태 코드별 수·응답 시간 표본 수가 정답 서버 기록과 같았다.",
         );
     }
     let confirmed = confirmed_text(
@@ -750,8 +784,13 @@ pub fn render_html(r: &SuiteResult) -> String {
     } else {
         ", 리다이렉트를 따라가는 요청의 건수 정의"
     };
+    let seconds_phrase = if has_seconds {
+        "유지 구간 기준, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 스텝별 초별 값"
+    } else {
+        "초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답"
+    };
     let cannot = format!(
-        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}{fanout_phrase}초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차{redirect_tail}."
+        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}{fanout_phrase}{seconds_phrase}, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차{redirect_tail}."
     );
     let mut limits = vec![
         confirmed.as_str(),
@@ -763,6 +802,13 @@ pub fn render_html(r: &SuiteResult) -> String {
         limits.push(
             "부하기 여러 대 시험의 부하기는 모두 이 PC에서 도는 프로세스이다. 부하기가 다른 PC에 있을 때의 합산은 이 검사의 범위 밖이다.",
         );
+    }
+    let edge_limit = format!(
+        "초 경계 앞뒤 {margin}ms 안에 끝난 요청이 어느 초에 들어가는지는 이 검사가 보지 않는다."
+    );
+    if has_seconds {
+        limits.push(edge_limit.as_str());
+        limits.push("시험 도중 PC의 시계가 조정되면 초별 항목이 어긋날 수 있다.");
     }
     for l in limits {
         let _ = writeln!(h, "    <li>{}</li>", esc(l));

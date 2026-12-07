@@ -1075,7 +1075,37 @@ fn write_extreme_sample() {
             ),
         ]),
     );
-    let mut r = suite(vec![big, submilli, failed]);
+    let mut spread_items = spread_items();
+    spread_items.push(in_section(
+        item(
+            "초별 p99: 한계를 넘은 초",
+            Unit::Seconds,
+            0.0,
+            10.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Mismatch,
+            Some(
+                "초 60개 · 다른 초: 0(1234/1230), 1(1234/1231), 2(1234/1229), 3(1234/1228), 4(1234/1230), 5(1234/1231), 6(1234/1227), 7(1234/1230), 8(1234/1226), 9(1234/1230)",
+            ),
+        ),
+        "초별",
+    ));
+    spread_items.push(in_section(
+        item(
+            "표준편차",
+            Unit::Micros,
+            11_547.0,
+            11_602.0,
+            Some(-1_200.0),
+            Some(1_200.0),
+            Verdict::Match,
+            None,
+        ),
+        "run 전체",
+    ));
+    let spread = spread_case_result(spread_items);
+    let mut r = suite(vec![big, submilli, failed, spread]);
     r.tolerances_measured_here = false;
     r.elapsed_secs = 3_725;
     let dir = std::env::var_os("VERIFY_SAMPLE_OUT").map_or_else(
@@ -1970,4 +2000,181 @@ fn seconds_unit_not_in_count_diff() {
     );
     assert_eq!(fmt_value(3.0, Unit::Seconds), "3");
     assert_eq!(fmt_diff(-2.0, Unit::Seconds), "−2");
+}
+
+fn spread_items() -> Vec<Item> {
+    vec![
+        in_section(count("요청 수", 1_190.0, 1_190.0), "run 전체"),
+        in_section(count("요청이 있는 초 수", 30.0, 30.0), "초별"),
+        in_section(count("요청 수가 다른 초", 0.0, 0.0), "초별"),
+        in_section(
+            item(
+                "초별 p50: 한계를 넘은 초",
+                Unit::Seconds,
+                0.0,
+                0.0,
+                Some(0.0),
+                Some(0.0),
+                Verdict::Match,
+                Some("초 30개"),
+            ),
+            "초별",
+        ),
+    ]
+}
+
+fn spread_case_result(items: Vec<Item>) -> CaseResult {
+    let mut c = case("spread", "초별 값·퍼진 지연", CaseOutcome::Compared(items));
+    c.seconds = Some(json!({}));
+    c
+}
+
+fn spread_report() -> SuiteResult {
+    suite(vec![
+        case(
+            "fixed",
+            "고정 지연",
+            CaseOutcome::Compared(vec![count("요청 수", 29_412.0, 29_412.0)]),
+        ),
+        spread_case_result(spread_items()),
+    ])
+}
+
+const SPREAD_CONFIRMED: &str =
+    "초마다의 요청 수·오류 수·상태 코드별 수·응답 시간 표본 수가 정답 서버 기록과 같았다.";
+const OLD_CANNOT: &str = "초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답";
+const NEW_CANNOT: &str =
+    "유지 구간 기준, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 스텝별 초별 값";
+
+#[test]
+fn spread_report_texts() {
+    let html = render_html(&spread_report());
+    for s in [
+        "<dt>초별 값</dt>",
+        "초는 벽시계 초이다. 정답 쪽은 정답 서버가 응답을 내보낸 시각의 초, Handicap 쪽은 부하기가 그 응답을 기록한 시각의 초이다. 「한계를 넘은 초」 행은 초마다 두 쪽 값을 맞대어 한계를 넘은 초의 수를 적는다. 초마다의 값은 raw.json의 seconds에 있다. 초마다의 한계는 아래쪽이 −(정답 값 × 0.1% + 평균 1µs·백분위 1ms), 위쪽이 정답 값 × 0.1% + 실측 여유이다. 표본이 100개 미만인 초와 새 연결 요청이 그 값에 닿을 수 있는 초는 아래쪽만 본다.",
+        "<dt>경계 피하기</dt>",
+        "초별 값을 보는 시험에서 정답 서버는 응답을 각 초의 시작에서 100ms 뒤부터 끝의 100ms 앞까지에만 내보낸다. 그 밖의 순간에 준비된 응답은 다음 초의 100ms 자리까지 붙잡는다. 붙잡은 시간은 정답 쪽 응답 시간에도 들어간다.",
+        "<dt>표준편차</dt>",
+        "정답 쪽은 표본 값 그대로 낸 모집단 표준편차이다. Handicap은 응답 시간 분포(유효 숫자 3자리)에서 같은 식으로 낸다. 한계는 양쪽 모두 실측 허용 폭이다.",
+        "초 경계 앞뒤 100ms 안에 끝난 요청이 어느 초에 들어가는지는 이 검사가 보지 않는다.",
+        "시험 도중 PC의 시계가 조정되면 초별 항목이 어긋날 수 있다.",
+        NEW_CANNOT,
+        SPREAD_CONFIRMED,
+    ] {
+        assert!(html.contains(s), "{s}");
+    }
+    assert!(!html.contains(OLD_CANNOT));
+    assert!(!html.contains("기본값이 아닌 여유"));
+
+    let mut short = spread_report();
+    short.suite = Suite::Short;
+    let html = render_html(&short);
+    assert!(!html.contains("한계는 양쪽 모두 실측 허용 폭이다."));
+    assert!(html.contains("짧은 판은 값만 싣고 판정하지 않는다."));
+    assert!(html.contains(SPREAD_CONFIRMED));
+}
+
+#[test]
+fn spread_absent_keeps_old_texts() {
+    let failed = suite(vec![
+        case(
+            "fixed",
+            "고정 지연",
+            CaseOutcome::Compared(vec![count("요청 수", 10.0, 10.0)]),
+        ),
+        case(
+            "spread",
+            "초별 값·퍼진 지연",
+            CaseOutcome::ExecFailed("run이 failed로 끝남".to_string()),
+        ),
+    ]);
+    for r in [simple(), failed] {
+        let html = render_html(&r);
+        assert!(html.contains(OLD_CANNOT));
+        for s in [
+            "<dt>초별 값</dt>",
+            "<dt>경계 피하기</dt>",
+            "<dt>표준편차</dt>",
+            "이 검사가 보지 않는다.",
+            "시계가 조정되면",
+            SPREAD_CONFIRMED,
+            NEW_CANNOT,
+        ] {
+            assert!(!html.contains(s), "{s}");
+        }
+    }
+}
+
+#[test]
+fn non_default_margin_is_stated() {
+    let mut r = spread_report();
+    r.edge_margin_ms = 180;
+    r.edge_margin_default = false;
+    let html = render_html(&r);
+    assert!(html.contains("각 초의 시작에서 180ms 뒤부터 끝의 180ms 앞까지에만"));
+    assert!(html.contains("초 경계 앞뒤 180ms 안에"));
+    assert!(html.contains("이 실행은 기본값이 아닌 여유를 썼다."));
+}
+
+#[test]
+fn spread_mismatch_has_no_confirmed_sentence() {
+    let mut items = spread_items();
+    items.push(in_section(count("오류 수가 다른 초", 0.0, 2.0), "초별"));
+    let html = render_html(&suite(vec![spread_case_result(items)]));
+    assert!(!html.contains(SPREAD_CONFIRMED));
+    assert!(html.contains("<dt>초별 값</dt>"));
+}
+
+#[test]
+fn second_note_under_label() {
+    let mut items = spread_items();
+    items.push(in_section(
+        item(
+            "초별 p95: 한계를 넘은 초",
+            Unit::Seconds,
+            0.0,
+            1.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Mismatch,
+            Some("초 30개 · 다른 초: <b>3</b>"),
+        ),
+        "초별",
+    ));
+    let html = render_html(&suite(vec![spread_case_result(items)]));
+    let at = html.find("<td>초별 p95: 한계를 넘은 초").unwrap();
+    let label_cell = &html[at..at + html[at..].find("</td>").unwrap()];
+    assert!(
+        label_cell.contains("<div class=\"note\">초 30개 · 다른 초: &lt;b&gt;3&lt;/b&gt;</div>"),
+        "{label_cell}"
+    );
+    assert!(!html.contains("<b>3</b>"));
+    assert!(html.contains("td .note { margin:2px 0 0; }"));
+}
+
+#[test]
+fn note_markup_only_in_seconds_section() {
+    for section in [None, Some("구조")] {
+        let mut i = item(
+            "표시 시험",
+            Unit::Micros,
+            100.0,
+            110.0,
+            Some(-1.0),
+            Some(50.0),
+            Verdict::Match,
+            Some("글 하나"),
+        );
+        i.section = section.map(str::to_string);
+        let html = render_html(&suite(vec![case(
+            "fixed",
+            "고정 지연",
+            CaseOutcome::Compared(vec![i]),
+        )]));
+        let line = row(&html, "표시 시험");
+        assert!(
+            !line.contains("<div class=\"note\">"),
+            "{section:?}: {line}"
+        );
+    }
 }

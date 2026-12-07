@@ -34,6 +34,59 @@ async fn help_exits_0() {
 }
 
 #[tokio::test]
+async fn hidden_flags_are_not_in_help() {
+    let mut cmd = bin();
+    cmd.arg("--help");
+    let out = run(cmd).await;
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("edge-margin-ms"), "{text}");
+    assert!(!text.contains("--only"), "{text}");
+}
+
+#[tokio::test]
+async fn edge_margin_flag_range() {
+    for value in ["0", "251", "abc"] {
+        let dir = out_dir("margin");
+        let mut cmd = bin();
+        cmd.args([
+            "--controller",
+            "http://127.0.0.1:9",
+            "--edge-margin-ms",
+            value,
+            "--out",
+        ])
+        .arg(&dir);
+        let out = run(cmd).await;
+        assert_eq!(out.status.code(), Some(2), "{value}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("대상에 붙지 못함"), "{value}: {err}");
+        assert!(!err.contains("unexpected argument"), "{value}: {err}");
+        assert!(err.contains("edge-margin-ms"), "{value}: {err}");
+        assert!(!dir.exists());
+    }
+}
+
+#[tokio::test]
+async fn only_flag_unknown_id() {
+    let closed = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap()
+    };
+    let mut cmd = bin();
+    cmd.args([
+        "--controller",
+        &format!("http://{closed}"),
+        "--only",
+        "nope",
+    ]);
+    let out = run(cmd).await;
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("nope"), "{err}");
+    assert!(!err.contains("대상에 붙지 못함"), "{err}");
+}
+
+#[tokio::test]
 async fn attach_unreachable_exits_2() {
     let dir = out_dir("unreachable");
     let mut cmd = bin();

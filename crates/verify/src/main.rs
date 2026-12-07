@@ -4,7 +4,8 @@ use std::process::ExitCode;
 use clap::{Parser, ValueEnum};
 use handicap_verify::cases::{Prep, Suite, suite};
 use handicap_verify::driver::{
-    AttachOptions, SlotState, SuiteResult, Target, check_controller_url, run_suite,
+    AttachOptions, Bounds, SlotState, SuiteResult, Target, check_controller_url, echo_text,
+    run_suite_with,
 };
 use handicap_verify::report::{all_pass, raw_json, render_html, requests_csv, summary_line};
 
@@ -42,6 +43,12 @@ struct Args {
     /// 시험별 요청 기록을 requests-<시험 id>.csv로 함께 쓴다.
     #[arg(long)]
     dump_requests: bool,
+    /// 경계 피하기 여유(ms).
+    #[arg(long, hide = true, value_parser = clap::value_parser!(u32).range(1..=250))]
+    edge_margin_ms: Option<u32>,
+    /// 이 id의 시험 하나만 돌린다.
+    #[arg(long, hide = true)]
+    only: Option<String>,
 }
 
 const USAGE_EXIT: u8 = 2;
@@ -54,6 +61,13 @@ async fn main() -> ExitCode {
         SuiteArg::Full => Suite::Full,
         SuiteArg::Short => Suite::Short,
     };
+
+    if let Some(only) = &args.only
+        && !suite(kind).iter().any(|c| c.id == only)
+    {
+        eprintln!("이 판에 시험 {}이(가) 없음", echo_text(only.as_bytes()));
+        return ExitCode::from(USAGE_EXIT);
+    }
 
     let target = match (&args.spawn, &args.worker_bin, &args.controller) {
         (Some(controller), Some(worker), None) => Target::spawn(controller, worker).await,
@@ -72,10 +86,14 @@ async fn main() -> ExitCode {
                     "--allow-pool: 풀 모드 Handicap에도 붙는다. run이 다른 PC의 부하기에 맡겨질 수 있고, 그 run의 결과는 이 검사의 범위 밖이다."
                 );
             }
-            let n = suite(kind)
-                .iter()
-                .filter(|c| !matches!(c.prep, Prep::CapacityVus(_)))
-                .count();
+            let n = if args.only.is_some() {
+                1
+            } else {
+                suite(kind)
+                    .iter()
+                    .filter(|c| !matches!(c.prep, Prep::CapacityVus(_)))
+                    .count()
+            };
             eprintln!("붙을 대상: {base} — 시나리오와 run을 최대 {n}개씩 만든다(지우지 않는다).");
             let opts = AttachOptions {
                 allow_remote: args.allow_remote_controller,
@@ -98,9 +116,14 @@ async fn main() -> ExitCode {
         }
     };
 
+    let bounds = Bounds {
+        edge_margin_ms: args.edge_margin_ms,
+        only: args.only.clone(),
+        ..Default::default()
+    };
     // select!가 끝나면 진 쪽 future(target을 빌린 시험 묶음)는 이미 버려져 있다.
     let finished = tokio::select! {
-        r = run_suite(&target, kind, args.dump_requests) => Some(r),
+        r = run_suite_with(&target, kind, args.dump_requests, &bounds) => Some(r),
         _ = tokio::signal::ctrl_c() => None,
     };
     let Some(result) = finished else {
