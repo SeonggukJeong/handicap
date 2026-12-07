@@ -33,7 +33,7 @@ fn grouped(abs: f64, decimals: usize) -> String {
 
 fn abs_text(abs: f64, unit: Unit) -> String {
     match unit {
-        Unit::Count => grouped(abs.round(), 0),
+        Unit::Count | Unit::Seconds => grouped(abs.round(), 0),
         Unit::Micros => {
             if abs.round() < 1_000.0 {
                 format!("{}µs", abs.round())
@@ -155,7 +155,7 @@ fn side_bound(item: &Item) -> Option<f64> {
 /// (폭 퍼센트, 한계를 넘었는지). 건수·값 없음·그쪽 한계를 판정하지 않는 칸은 None.
 fn gauge(item: &Item) -> Option<(u32, bool)> {
     let diff = diff_of(item);
-    if item.unit == Unit::Count || !diff.is_finite() {
+    if matches!(item.unit, Unit::Count | Unit::Seconds) || !diff.is_finite() {
         return None;
     }
     let bound = side_bound(item)?;
@@ -777,6 +777,7 @@ fn unit_name(u: Unit) -> &'static str {
         Unit::Micros => "micros",
         Unit::Millis => "millis",
         Unit::PerSec => "per_sec",
+        Unit::Seconds => "seconds",
     }
 }
 
@@ -818,6 +819,9 @@ fn case_json(c: &CaseResult, c_os: &str) -> Value {
     let obj = v.as_object_mut().expect("object");
     if let Some(id) = &c.run_id {
         obj.insert("run_id".to_string(), json!(id));
+    }
+    if let Some(rows) = &c.seconds {
+        obj.insert("seconds".to_string(), rows.clone());
     }
     if let Some(w) = &c.wake {
         obj.insert(

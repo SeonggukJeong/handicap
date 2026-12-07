@@ -33,6 +33,8 @@ pub struct CaseSpec {
     pub check_rate: bool,
     pub structure: Option<Structure>,
     pub prep: Prep,
+    /// 초별 줄을 만든다.
+    pub seconds: bool,
 }
 
 /// 시험을 돌리기 전에 대상 설정에 필요한 준비.
@@ -145,6 +147,7 @@ fn base(
         check_rate: false,
         structure: None,
         prep: Prep::None,
+        seconds: false,
     }
 }
 

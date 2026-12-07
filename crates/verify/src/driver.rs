@@ -7,7 +7,7 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use crate::cases::{CaseSpec, Prep, Shape, Suite, scenario_yaml, suite};
-use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_any};
+use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_any, second_rows};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::Tolerances;
@@ -763,6 +763,8 @@ pub struct CaseResult {
     pub redirect: bool,
     /// 이 시험이 도는 동안 잰 깨어남 지연. 돌리지 않은 시험은 None.
     pub wake: Option<WakeDelay>,
+    /// 초별 줄을 만든 시험의 초마다 두 쪽 값(`raw.json`에 싣는다). 비교하지 못한 시험은 None.
+    pub seconds: Option<Value>,
 }
 
 pub struct SuiteResult {
@@ -1042,6 +1044,11 @@ pub async fn run_suite_with(
             count(Ending::OutOfProtocol),
         ];
         let new_conn_requests = log.records.iter().filter(|r| r.first_on_conn).count() as u64;
+        let seconds = if matches!(outcome, CaseOutcome::Compared(_)) {
+            second_rows(&spec, &log, &reports)
+        } else {
+            None
+        };
         let was_skipped = matches!(outcome, CaseOutcome::Skipped(_));
         let (step_new_conn, tag_summary) = if was_skipped {
             (Vec::new(), None)
@@ -1074,6 +1081,7 @@ pub async fn run_suite_with(
                 .as_ref()
                 .is_some_and(|s| s.shape == Shape::Redirect),
             wake,
+            seconds,
         });
     }
     Ok(SuiteResult {

@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use handicap_verify::cases::{CaseSpec, STEP_ID, Suite, scenario_yaml, suite};
-use handicap_verify::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict, compare_case};
+use handicap_verify::cases::{CaseSpec, LatencyMode, STEP_ID, Suite, scenario_yaml, suite};
+use handicap_verify::compare::{
+    CaseOutcome, Item, OFF_ZONE_REASON, Reference, SECTION_SECONDS, Source, Unit, Verdict,
+    compare_case, second_rows,
+};
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::server::Req;
 use handicap_verify::tolerance::{Stat, Tolerances};
@@ -1649,5 +1652,285 @@ fn sample_prefixes_apply_to_basis_rows() {
         }
         let same = find(&v, &format!("{prefix}본문까지 스텝 통계 = 요약 통계"));
         assert_eq!(same.verdict, Verdict::Match);
+    }
+}
+
+const T0: u64 = 1_700_000_000_000_000;
+
+fn seconds_spec(latency: LatencyMode) -> CaseSpec {
+    let mut s = spec("fixed");
+    s.seconds = true;
+    s.latency = latency;
+    s
+}
+
+fn sec_tol() -> Tolerances {
+    Tolerances::uniform(2_000, 20, 0.005)
+}
+
+fn default_status(_sec: usize, k: usize) -> u16 {
+    if k % 20 == 0 { 500 } else { 200 }
+}
+
+/// 초마다 `counts[s]`건(초 안 200ms부터 5ms 간격, 지연 `head_us`)의 정답 서버 기록과 그에 꼭 맞는 리포트.
+fn build_seconds(
+    head_us: u64,
+    counts: &[usize],
+    sample: &str,
+    status: &dyn Fn(usize, usize) -> u16,
+) -> (CaseLog, Value) {
+    let base = Instant::now();
+    let mut records = Vec::new();
+    let mut windows = Vec::new();
+    let (mut total, mut total_errors) = (0u64, 0u64);
+    let mut dist: BTreeMap<String, u64> = BTreeMap::new();
+    for (s, &c) in counts.iter().enumerate() {
+        let mut codes: BTreeMap<String, u64> = BTreeMap::new();
+        let (mut errors, mut n) = (0u64, 0u64);
+        for k in 0..c {
+            let st = status(s, k);
+            let read = T0 + s as u64 * 1_000_000 + 200_000 + k as u64 * 5_000;
+            let sent = read + head_us;
+            let mut r = rec(base, records.len() as u64, head_us, st);
+            r.wall_read_us = read;
+            r.wall_sent_us = Some(sent);
+            r.wall_after_us = Some(sent + 100);
+            records.push(r);
+            *codes.entry(st.to_string()).or_default() += 1;
+            *dist.entry(st.to_string()).or_default() += 1;
+            if st >= 400 {
+                errors += 1;
+            }
+            if sample == "all" || st < 400 {
+                n += 1;
+            }
+        }
+        total += c as u64;
+        total_errors += errors;
+        let mut w = json!({
+            "ts_second": T0 / 1_000_000 + s as u64, "step_id": STEP_ID,
+            "count": c, "error_count": errors, "status_counts": codes,
+            "p50_ms": head_us / 1000, "p95_ms": head_us / 1000, "p99_ms": head_us / 1000, "n": n
+        });
+        if n > 0 {
+            w["mean_us"] = json!(head_us);
+        }
+        windows.push(w);
+    }
+    let mut r = report(total, total_errors, json!(dist), Some(stats_all(head_us)));
+    r["windows"] = Value::Array(windows);
+    r["sample"]["selected"] = json!(sample);
+    (
+        CaseLog {
+            records,
+            overflowed: false,
+        },
+        r,
+    )
+}
+
+fn standard() -> (CaseLog, Value) {
+    build_seconds(10_000, &[120; 12], "all", &default_status)
+}
+
+fn sec_items(o: CaseOutcome) -> Vec<Item> {
+    items(o)
+        .into_iter()
+        .filter(|i| i.section.as_deref() == Some(SECTION_SECONDS))
+        .collect()
+}
+
+fn run_sec(s: &CaseSpec, log: &CaseLog, r: Value) -> Vec<Item> {
+    sec_items(compare_case(s, log, &one(r), &sec_tol()))
+}
+
+const SEC_LABELS: [&str; 9] = [
+    "요청이 있는 초 수",
+    "요청 수가 다른 초",
+    "오류 수가 다른 초",
+    "상태 코드별 수가 다른 초",
+    "응답 시간 표본 수가 다른 초",
+    "초별 평균: 한계를 넘은 초",
+    "초별 p50: 한계를 넘은 초",
+    "초별 p95: 한계를 넘은 초",
+    "초별 p99: 한계를 넘은 초",
+];
+
+#[test]
+fn seconds_all_match() {
+    let (log, r) = standard();
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    assert_eq!(
+        v.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+        SEC_LABELS
+    );
+    for i in &v {
+        assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
+    }
+    assert_eq!((v[0].truth, v[0].measured), (12.0, 12.0));
+    for i in &v[1..5] {
+        assert!(
+            i.note.as_deref().is_some_and(|n| n.starts_with("초 12개")),
+            "{:?}",
+            i.note
+        );
+    }
+}
+
+#[test]
+fn seconds_off_adds_no_rows() {
+    let (log, r) = standard();
+    let mut s = seconds_spec(LatencyMode::Judged);
+    s.seconds = false;
+    assert!(run_sec(&s, &log, r.clone()).is_empty());
+    assert!(second_rows(&s, &log, &one(r)).is_none());
+}
+
+#[test]
+fn second_shifted_record_is_mismatch() {
+    let (mut log, r) = standard();
+    let rec = &mut log.records[3 * 120 + 7];
+    rec.wall_sent_us = rec.wall_sent_us.map(|v| v + 1_000_000);
+    rec.wall_after_us = rec.wall_after_us.map(|v| v + 1_000_000);
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    let row = find(&v, "요청 수가 다른 초");
+    assert_eq!(row.verdict, Verdict::Mismatch);
+    assert_eq!(row.measured, 2.0);
+}
+
+#[test]
+fn second_mean_times_ten_is_mismatch() {
+    let (log, mut r) = standard();
+    r["windows"][4]["mean_us"] = json!(100_000);
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    let row = find(&v, "초별 평균: 한계를 넘은 초");
+    assert_eq!(row.verdict, Verdict::Mismatch);
+    assert_eq!(row.measured, 1.0);
+    assert_eq!(find(&v, "초별 p50: 한계를 넘은 초").verdict, Verdict::Match);
+}
+
+#[test]
+fn second_p95_floor_is_within_lower() {
+    let (log, r) = build_seconds(10_900, &[120; 12], "all", &default_status);
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    for i in &v {
+        assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
+    }
+}
+
+#[test]
+fn windows_missing_is_mismatch() {
+    let (log, mut r) = standard();
+    r.as_object_mut().unwrap().remove("windows");
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    assert_eq!(v.len(), 9);
+    for i in &v {
+        assert_eq!(i.verdict, Verdict::Mismatch, "{}", i.label);
+        assert!(i.measured.is_nan(), "{}", i.label);
+    }
+}
+
+#[test]
+fn two_rows_in_a_second() {
+    let (log, mut r) = standard();
+    let half = json!({
+        "ts_second": T0 / 1_000_000 + 3, "step_id": STEP_ID, "count": 60, "error_count": 3,
+        "status_counts": {"200": 57, "500": 3}, "p50_ms": 10, "p95_ms": 10, "p99_ms": 10,
+        "n": 60, "mean_us": 10_000
+    });
+    r["windows"][3] = half.clone();
+    r["windows"].as_array_mut().unwrap().push(half);
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    for label in &SEC_LABELS[..5] {
+        assert_eq!(find(&v, label).verdict, Verdict::Match, "{label}");
+    }
+    for label in &SEC_LABELS[5..] {
+        let i = find(&v, label);
+        assert_eq!((i.verdict, i.measured), (Verdict::Mismatch, 1.0), "{label}");
+    }
+}
+
+#[test]
+fn second_with_no_passed_sample() {
+    let all_500 = |s: usize, k: usize| if s == 5 { 500 } else { default_status(s, k) };
+    let (log, r) = build_seconds(10_000, &[120; 12], "passed", &all_500);
+    assert!(r["windows"][5].get("mean_us").is_none());
+    assert_eq!(r["windows"][5]["n"], json!(0));
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    for i in &v {
+        assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
+    }
+}
+
+#[test]
+fn few_upper_seconds_is_mismatch() {
+    let mut counts = [120usize; 12];
+    counts[..3].fill(50);
+    let (log, r) = build_seconds(10_000, &counts, "all", &default_status);
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r.clone());
+    let mean = find(&v, "초별 평균: 한계를 넘은 초");
+    assert_eq!(mean.verdict, Verdict::Mismatch);
+    assert_eq!(mean.measured, 0.0);
+    assert!(
+        mean.note
+            .as_deref()
+            .is_some_and(|n| n.ends_with("위쪽까지 판정한 초가 10개 미만")),
+        "{:?}",
+        mean.note
+    );
+    let v = run_sec(&seconds_spec(LatencyMode::LowerOnly), &log, r);
+    for i in &v {
+        assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
+    }
+}
+
+#[test]
+fn new_conn_second_upper_not_judged() {
+    let (mut log, mut r) = standard();
+    log.records[5 * 120 + 3].first_on_conn = true;
+    r["windows"][5]["mean_us"] = json!(60_000);
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    let mean = find(&v, "초별 평균: 한계를 넘은 초");
+    assert_eq!(mean.verdict, Verdict::Match, "{:?}", mean.note);
+}
+
+#[test]
+fn off_zone_is_exec_failed() {
+    let (mut log, r) = standard();
+    let rec = &mut log.records[2 * 120 + 1];
+    rec.wall_sent_us = Some(T0 + 2_000_000 + 950_000);
+    rec.wall_after_us = Some(T0 + 2_000_000 + 950_100);
+    match compare_case(
+        &seconds_spec(LatencyMode::Judged),
+        &log,
+        &one(r),
+        &sec_tol(),
+    ) {
+        CaseOutcome::ExecFailed(m) => assert_eq!(m, OFF_ZONE_REASON),
+        _ => panic!("실행 실패가 아님"),
+    }
+}
+
+#[test]
+fn second_rows_have_no_absolute_time() {
+    let (log, r) = standard();
+    let v = second_rows(&seconds_spec(LatencyMode::Judged), &log, &one(r)).expect("rows");
+    let text = v.to_string();
+    assert!(!text.contains("1700000000"), "{text}");
+    assert_eq!(v[0]["sec"], json!(0));
+    assert_eq!(v.as_array().unwrap().len(), 12);
+    assert_eq!(v[0]["truth"]["count"], json!(120));
+    assert_eq!(v[0]["handicap"]["rows"], json!(1));
+}
+
+#[test]
+fn second_latency_rows_use_seconds_unit() {
+    let (log, r) = standard();
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    for i in &v[..5] {
+        assert_eq!(i.unit, Unit::Count, "{}", i.label);
+    }
+    for i in &v[5..] {
+        assert_eq!(i.unit, Unit::Seconds, "{}", i.label);
     }
 }

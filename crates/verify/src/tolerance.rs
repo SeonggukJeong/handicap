@@ -24,6 +24,14 @@ pub struct Tolerances {
     b_ms: u64,
     rate_rel: f64,
     measured_here: bool,
+    edge_margin_ms: u32,
+}
+
+/// 경계 피하기 여유(ms)의 기본값. 판마다 다른 값을 쓰게 되면 이 함수에서만 가른다.
+pub fn default_edge_margin_ms(kind: Suite) -> u32 {
+    match kind {
+        Suite::Full | Suite::Short => 100,
+    }
 }
 
 // 아래 값은 macOS(Apple M4 Pro)에서 전체 판 5번·짧은 판 10번을 재어 정했다.
@@ -169,6 +177,7 @@ impl Tolerances {
             b_ms: FULL_B_MS,
             rate_rel: FULL_RATE_REL,
             measured_here: os == "macos",
+            edge_margin_ms: default_edge_margin_ms(kind),
         }
     }
 
@@ -178,7 +187,36 @@ impl Tolerances {
             b_ms,
             rate_rel,
             measured_here: true,
+            edge_margin_ms: default_edge_margin_ms(Suite::Full),
         }
+    }
+
+    /// 초별 평균의 위쪽 여유 A(µs). None = 위쪽은 판정하지 않음.
+    pub fn second_mean_a_us(&self, _case_id: &str) -> Option<u64> {
+        match self.table {
+            Table::Uniform(a) => Some(a),
+            Table::Full | Table::Short => None,
+        }
+    }
+
+    /// 초별 백분위(p50·p95·p99)의 위쪽 여유 A(ms). None = 위쪽은 판정하지 않음.
+    pub fn second_pct_a_ms(&self, _case_id: &str, stat: Stat) -> Option<u64> {
+        if !matches!(stat, Stat::P50 | Stat::P95 | Stat::P99) {
+            return None;
+        }
+        match self.table {
+            Table::Uniform(a) => Some(a.div_ceil(1000)),
+            Table::Full | Table::Short => None,
+        }
+    }
+
+    pub fn edge_margin_ms(&self) -> u32 {
+        self.edge_margin_ms
+    }
+
+    pub fn with_edge_margin_ms(mut self, m: u32) -> Tolerances {
+        self.edge_margin_ms = m;
+        self
     }
 
     /// 위쪽 여유 A(마이크로초). None = 이 칸의 위쪽은 판정하지 않음.

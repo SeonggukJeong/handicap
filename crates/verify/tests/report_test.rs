@@ -75,6 +75,7 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         wake: None,
         fanout: false,
         redirect: false,
+        seconds: None,
     }
 }
 
@@ -1920,4 +1921,51 @@ fn summary_line_and_all_pass() {
         CaseOutcome::ExecFailed("x".to_string()),
     )]);
     assert!(!all_pass(&failed));
+}
+
+#[test]
+fn raw_json_carries_seconds() {
+    let mut with = case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 10.0, 10.0)]),
+    );
+    with.seconds = Some(json!([{"sec": 0, "truth": {"count": 10}, "handicap": null}]));
+    let without = case(
+        "errors",
+        "오류 응답 혼합",
+        CaseOutcome::Compared(vec![count("요청 수", 10.0, 10.0)]),
+    );
+    let raw = raw_json(&suite(vec![with, without]));
+    assert_eq!(raw["cases"][0]["seconds"][0]["truth"]["count"], json!(10));
+    assert!(raw["cases"][1].get("seconds").is_none());
+}
+
+#[test]
+fn seconds_unit_not_in_count_diff() {
+    let mut late = item(
+        "초별 평균: 한계를 넘은 초",
+        Unit::Seconds,
+        0.0,
+        1.0,
+        Some(0.0),
+        Some(0.0),
+        Verdict::Mismatch,
+        None,
+    );
+    late.section = Some("초별".to_string());
+    let r = suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 10.0, 10.0), late]),
+    )]);
+    let html = render_html(&r);
+    let line = row(&html, "1. 고정 지연");
+    assert!(line.contains("<td>0</td>"), "{line}");
+    assert!(
+        line.contains("<span class=\"chip bad\">불일치</span>"),
+        "{line}"
+    );
+    assert_eq!(fmt_value(3.0, Unit::Seconds), "3");
+    assert_eq!(fmt_diff(-2.0, Unit::Seconds), "−2");
 }

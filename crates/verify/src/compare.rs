@@ -1,12 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::cases::{
     CaseSpec, Fanout, LatencyMode, MARK_DONE, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, STEP_ID,
     Shape, Structure,
 };
 use crate::record::{CaseLog, Ending, Record};
+use crate::seconds::{
+    ReportSecond, TruthSecond, base_second, off_zone, report_seconds, truth_seconds,
+};
 use crate::stats::{TruthStats, nearest_rank, truth_stats};
 use crate::structure::{
     TAG_PROBLEM_REASON, by_range, distinct_vus, expected_order, iter_duplicates, iter_gap_vus,
@@ -21,6 +24,8 @@ pub enum Unit {
     Micros,
     Millis,
     PerSec,
+    /// 초의 수. 글자 모양은 `Count`와 같다.
+    Seconds,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,7 +81,7 @@ pub enum CaseOutcome {
 const NO_UPPER_NOTE: &str = "위쪽은 판정하지 않음(새 연결 요청 포함)";
 const TOO_FEW_FOR_RATE: &str = "처리량을 계산할 요청이 부족함";
 const REDIRECT_NOTE: &str = "위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)";
-const NO_TABLE_NOTE: &str = "위쪽은 판정하지 않음(이 판의 판정 대상이 아님)";
+pub const NO_TABLE_NOTE: &str = "위쪽은 판정하지 않음(이 판의 판정 대상이 아님)";
 
 fn judge(
     label: String,
@@ -178,16 +183,21 @@ fn sample_prefix(name: &str, multiple: bool) -> &'static str {
     }
 }
 
+/// 그 기록이 이름이 `name`인 표본에 드는가.
+fn in_sample_record(r: &Record, name: &str) -> bool {
+    r.head_us().is_some()
+        && match name {
+            "passed" => r.status < 400,
+            "failed" => r.status >= 400,
+            _ => true,
+        }
+}
+
 fn subset_of<'a>(records: &[&'a Record], name: &str) -> Vec<&'a Record> {
     records
         .iter()
         .copied()
-        .filter(|r| r.head_us().is_some())
-        .filter(|r| match name {
-            "passed" => r.status < 400,
-            "failed" => r.status >= 400,
-            _ => true,
-        })
+        .filter(|r| in_sample_record(r, name))
         .collect()
 }
 
@@ -277,7 +287,7 @@ const NO_SAMPLE: &str = "리포트의 응답 시간 표본 표시가 없거나 �
 const NO_UPPER_SETUP_NOTE: &str = "위쪽은 판정하지 않음(준비 스텝은 아래쪽만 본다)";
 
 /// t_last − t_read (마이크로초).
-fn last_us(r: &Record) -> Option<u64> {
+pub(crate) fn last_us(r: &Record) -> Option<u64> {
     r.t_last
         .map(|l| u64::try_from(l.duration_since(r.t_read).as_micros()).unwrap_or(u64::MAX))
 }
@@ -578,16 +588,18 @@ fn truth_codes(records: &[&Record]) -> BTreeMap<u16, u64> {
     m
 }
 
+/// 400 이상으로 응답했거나 응답 전에 끊긴 기록인가.
+fn is_error_record(r: &Record) -> bool {
+    match r.ending {
+        Ending::Responded => r.status >= 400,
+        Ending::ClosedBeforeResponse => true,
+        Ending::ClosedDuringBody | Ending::OutOfProtocol => false,
+    }
+}
+
 /// 400 이상으로 응답한 수 + 응답 전에 끊긴 수.
 fn error_count(records: &[&Record]) -> u64 {
-    records
-        .iter()
-        .filter(|r| match r.ending {
-            Ending::Responded => r.status >= 400,
-            Ending::ClosedBeforeResponse => true,
-            Ending::ClosedDuringBody | Ending::OutOfProtocol => false,
-        })
-        .count() as u64
+    records.iter().filter(|r| is_error_record(r)).count() as u64
 }
 
 /// 상태 코드별 행. 코드 = 정답과 리포트에 나온 코드의 합집합(0은 맨 뒤), 이어서 숫자가 아닌 리포트 키.
@@ -760,6 +772,9 @@ pub fn compare_case(
     }
 
     let all: Vec<&Record> = log.records.iter().collect();
+    if spec.seconds && off_zone(&all, tol.edge_margin_ms()) > 0 {
+        return CaseOutcome::ExecFailed(OFF_ZONE_REASON.to_string());
+    }
     let rate_span = spec.check_rate.then(|| read_span_secs(&all));
     if rate_span.is_some_and(|s| s <= 0.0) {
         return CaseOutcome::ExecFailed(TOO_FEW_FOR_RATE.to_string());
@@ -795,7 +810,370 @@ pub fn compare_case(
         out.push(rate_item(all.len(), span, summary, tol));
     }
 
+    if spec.seconds {
+        with_section(
+            SECTION_SECONDS,
+            second_items(spec, log, reports, tol),
+            &mut out,
+        );
+    }
+
     CaseOutcome::Compared(out)
+}
+
+pub const SECTION_SECONDS: &str = "초별";
+pub const OFF_ZONE_REASON: &str = "응답을 초 가운데 구간에 내보내지 못함";
+/// 위쪽까지 판정한 초가 이 수 미만이면 초별 응답 시간 항목은 불일치다.
+pub const MIN_UPPER_SECONDS: usize = 10;
+/// 위쪽을 판정하는 초의 최소 표본 수.
+pub const MIN_SECOND_SAMPLES: usize = 100;
+const NO_WINDOWS_NOTE: &str = "리포트에 초별 창(windows)이 없음";
+const FEW_UPPER_NOTE: &str = "위쪽까지 판정한 초가 10개 미만";
+const SECOND_STATS: [Stat; 4] = [Stat::Mean, Stat::P50, Stat::P95, Stat::P99];
+
+/// 초별 맞대기의 두 쪽. 표본 이름은 첫 표본(빈 글자면 리포트가 고른 것)이다.
+struct SecondData {
+    base: i64,
+    truth: BTreeMap<i64, TruthSecond>,
+    report: Option<BTreeMap<i64, ReportSecond>>,
+}
+
+fn second_data(spec: &CaseSpec, log: &CaseLog, reports: &BTreeMap<String, Value>) -> SecondData {
+    let name = spec.samples.first().copied().unwrap_or("");
+    let report = reports.get(name).unwrap_or(&Value::Null);
+    let sample = resolve_sample(name, report).unwrap_or("all");
+    let all: Vec<&Record> = log.records.iter().collect();
+    SecondData {
+        base: base_second(log).unwrap_or(0),
+        truth: truth_seconds(&all, &is_error_record, &|r: &Record| {
+            in_sample_record(r, sample)
+        }),
+        report: report_seconds(report),
+    }
+}
+
+/// 값이 없는 칸(NaN)은 「없음」으로 적는다.
+fn plain_num(v: f64) -> String {
+    if v.is_nan() {
+        "없음".to_string()
+    } else {
+        v.to_string()
+    }
+}
+
+fn second_pair(sec: i64, truth: Option<String>, handicap: Option<String>) -> String {
+    format!(
+        "{sec}({}/{})",
+        truth.unwrap_or_else(|| "없음".to_string()),
+        handicap.unwrap_or_else(|| "없음".to_string())
+    )
+}
+
+fn second_diff_note(total: usize, diffs: &[String]) -> String {
+    let mut note = format!("초 {total}개");
+    if !diffs.is_empty() {
+        let shown: Vec<&str> = diffs.iter().take(10).map(String::as_str).collect();
+        note.push_str(" · 다른 초: ");
+        note.push_str(&shown.join(", "));
+    }
+    note
+}
+
+/// 기대값 0, 값은 리포트에서 센 수. 단위를 고른다.
+fn expected_zero(label: &str, unit: Unit, measured: f64, note: Option<String>) -> Item {
+    sourced(
+        judge(
+            label.to_string(),
+            unit,
+            0.0,
+            measured,
+            Some(0.0),
+            Some(0.0),
+            note,
+        ),
+        Reference::Expected,
+        Source::Handicap,
+    )
+}
+
+/// 그 초 상태 코드별 수의 첫 다른 코드 `코드:정답/Handicap`. 다르지 않으면 None.
+fn first_status_diff(t: &TruthSecond, r: &ReportSecond) -> Option<String> {
+    let codes: BTreeSet<u16> = t.status.keys().chain(r.status.keys()).copied().collect();
+    codes.into_iter().find_map(|c| {
+        let tv = t.status.get(&c).copied().unwrap_or(0) as f64;
+        let rv = r.status.get(&c).copied().unwrap_or(0.0);
+        (tv != rv).then(|| format!("{c}:{tv}/{}", plain_num(rv)))
+    })
+}
+
+fn second_count_items(sd: &SecondData, rep: &BTreeMap<i64, ReportSecond>, out: &mut Vec<Item>) {
+    let keys: BTreeSet<i64> = sd.truth.keys().chain(rep.keys()).copied().collect();
+    let mut diffs: [Vec<String>; 4] = Default::default();
+    for &k in &keys {
+        let sec = k - sd.base;
+        match (sd.truth.get(&k), rep.get(&k)) {
+            (Some(t), Some(r)) => {
+                if t.count as f64 != r.count {
+                    diffs[0].push(second_pair(
+                        sec,
+                        Some(t.count.to_string()),
+                        Some(plain_num(r.count)),
+                    ));
+                }
+                if t.errors as f64 != r.errors {
+                    diffs[1].push(second_pair(
+                        sec,
+                        Some(t.errors.to_string()),
+                        Some(plain_num(r.errors)),
+                    ));
+                }
+                if r.status_unreadable {
+                    diffs[2].push(format!("{sec}(상태 코드를 읽을 수 없음)"));
+                } else if let Some(d) = first_status_diff(t, r) {
+                    diffs[2].push(format!("{sec}({d})"));
+                }
+                if t.samples.len() as f64 != r.n {
+                    diffs[3].push(second_pair(
+                        sec,
+                        Some(t.samples.len().to_string()),
+                        Some(plain_num(r.n)),
+                    ));
+                }
+            }
+            (t, r) => {
+                diffs[0].push(second_pair(
+                    sec,
+                    t.map(|t| t.count.to_string()),
+                    r.map(|r| plain_num(r.count)),
+                ));
+                diffs[1].push(second_pair(
+                    sec,
+                    t.map(|t| t.errors.to_string()),
+                    r.map(|r| plain_num(r.errors)),
+                ));
+                diffs[2].push(second_pair(
+                    sec,
+                    t.map(|t| t.status.values().sum::<u64>().to_string()),
+                    r.map(|r| plain_num(r.status.values().fold(0.0, |a, b| add(a, *b)))),
+                ));
+                diffs[3].push(second_pair(
+                    sec,
+                    t.map(|t| t.samples.len().to_string()),
+                    r.map(|r| plain_num(r.n)),
+                ));
+            }
+        }
+    }
+    let labels = [
+        "요청 수가 다른 초",
+        "오류 수가 다른 초",
+        "상태 코드별 수가 다른 초",
+        "응답 시간 표본 수가 다른 초",
+    ];
+    for (label, d) in labels.into_iter().zip(&diffs) {
+        out.push(expected_zero(
+            label,
+            Unit::Count,
+            d.len() as f64,
+            Some(second_diff_note(keys.len(), d)),
+        ));
+    }
+}
+
+fn second_latency_item(
+    spec: &CaseSpec,
+    tol: &Tolerances,
+    sd: &SecondData,
+    rep: &BTreeMap<i64, ReportSecond>,
+    stat: Stat,
+) -> Item {
+    let a = if spec.latency == LatencyMode::LowerOnly {
+        None
+    } else if stat == Stat::Mean {
+        tol.second_mean_a_us(spec.id)
+    } else {
+        tol.second_pct_a_ms(spec.id, stat)
+    };
+    let (unit_text, divisor) = if stat == Stat::Mean {
+        ("µs", 1.0)
+    } else {
+        ("ms", 1000.0)
+    };
+    let (mut over, mut upper_n, mut lower_n) = (0u64, 0u64, 0u64);
+    let mut worst: Option<(f64, i64)> = None;
+    for (&k, t) in &sd.truth {
+        let Some(ts) = truth_stats(t.samples.clone()) else {
+            continue;
+        };
+        let n = t.samples.len();
+        let tv = stat_truth(&ts, stat) as f64 / divisor;
+        let lower = -(tv * 0.001 + 1.0);
+        let eligible = a.is_some()
+            && n >= MIN_SECOND_SAMPLES
+            && match q_milli(stat) {
+                Some(q) => 2 * t.new_conn * 1000 < n as u64 * (1000 - q),
+                None => t.new_conn == 0,
+            };
+        let upper = a.filter(|_| eligible).map(|a| tv * 0.001 + a as f64);
+        if eligible {
+            upper_n += 1;
+        } else {
+            lower_n += 1;
+        }
+        let measured = rep.get(&k).and_then(|r| match stat {
+            Stat::Mean => r.mean_us,
+            Stat::P50 => r.p50_ms,
+            Stat::P95 => r.p95_ms,
+            Stat::P99 => r.p99_ms,
+            _ => None,
+        });
+        match measured {
+            Some(m) => {
+                let d = m - tv;
+                if !(d >= lower && upper.is_none_or(|u| d <= u)) {
+                    over += 1;
+                }
+                if worst.is_none_or(|(w, _)| d.abs() > w.abs()) {
+                    worst = Some((d, k - sd.base));
+                }
+            }
+            None => over += 1,
+        }
+    }
+    let worst_text = worst.map_or("가장 큰 차이 없음".to_string(), |(d, sec)| {
+        let digits = if stat == Stat::Mean { 1 } else { 3 };
+        format!("가장 큰 차이 {d:+.digits$}{unit_text}(초 {sec})")
+    });
+    let mut note =
+        format!("위쪽까지 판정한 초 {upper_n}개 · 아래쪽만 판정한 초 {lower_n}개 · {worst_text}");
+    if a.is_none() && spec.latency != LatencyMode::LowerOnly {
+        note.push_str(" · ");
+        note.push_str(NO_TABLE_NOTE);
+    }
+    let forced =
+        a.is_some() && spec.latency == LatencyMode::Judged && upper_n < MIN_UPPER_SECONDS as u64;
+    if forced {
+        note.push_str(" · ");
+        note.push_str(FEW_UPPER_NOTE);
+    }
+    let mut item = expected_zero(
+        &format!("초별 {}: 한계를 넘은 초", stat_label(stat)),
+        Unit::Seconds,
+        over as f64,
+        Some(note),
+    );
+    if forced {
+        item.verdict = Verdict::Mismatch;
+    }
+    item
+}
+
+/// 초별 줄(소제목 「초별」): 요청이 있는 초 수, 건수 넷, 응답 시간 넷. 리포트에 `windows`가 없으면
+/// 모두 값 없음의 불일치.
+fn second_items(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    tol: &Tolerances,
+) -> Vec<Item> {
+    let sd = second_data(spec, log, reports);
+    let mut out = Vec::new();
+    let Some(rep) = &sd.report else {
+        out.push(count_item(
+            "요청이 있는 초 수",
+            sd.truth.len() as u64,
+            f64::NAN,
+        ));
+        let rows = [
+            ("요청 수가 다른 초", Unit::Count),
+            ("오류 수가 다른 초", Unit::Count),
+            ("상태 코드별 수가 다른 초", Unit::Count),
+            ("응답 시간 표본 수가 다른 초", Unit::Count),
+        ];
+        let stat_rows = SECOND_STATS.iter().map(|&s| {
+            (
+                format!("초별 {}: 한계를 넘은 초", stat_label(s)),
+                Unit::Seconds,
+            )
+        });
+        for (label, unit) in rows
+            .into_iter()
+            .map(|(l, u)| (l.to_string(), u))
+            .chain(stat_rows)
+        {
+            out.push(expected_zero(
+                &label,
+                unit,
+                f64::NAN,
+                Some(NO_WINDOWS_NOTE.to_string()),
+            ));
+        }
+        return out;
+    };
+    out.push(count_item(
+        "요청이 있는 초 수",
+        sd.truth.len() as u64,
+        rep.len() as f64,
+    ));
+    second_count_items(&sd, rep, &mut out);
+    for stat in SECOND_STATS {
+        out.push(second_latency_item(spec, tol, &sd, rep, stat));
+    }
+    out
+}
+
+/// `raw.json`에 싣는 초마다의 두 쪽 값. `sec`은 정답 기록의 첫 초부터 센 번호다(절대 시각을 싣지 않는다).
+/// 한쪽에만 있는 초는 다른 쪽이 null. `spec.seconds`가 거짓이면 None.
+pub fn second_rows(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+) -> Option<Value> {
+    if !spec.seconds {
+        return None;
+    }
+    let sd = second_data(spec, log, reports);
+    let empty = BTreeMap::new();
+    let rep = sd.report.as_ref().unwrap_or(&empty);
+    let keys: BTreeSet<i64> = sd.truth.keys().chain(rep.keys()).copied().collect();
+    let rows: Vec<Value> = keys
+        .into_iter()
+        .map(|k| {
+            let truth = sd.truth.get(&k).map(|t| {
+                let ts = truth_stats(t.samples.clone());
+                let status: BTreeMap<String, u64> =
+                    t.status.iter().map(|(c, n)| (c.to_string(), *n)).collect();
+                json!({
+                    "count": t.count,
+                    "errors": t.errors,
+                    "status": status,
+                    "n": t.samples.len(),
+                    "mean_us": ts.as_ref().map(|s| s.mean_us),
+                    "p50_us": ts.as_ref().map(|s| s.p50_us),
+                    "p95_us": ts.as_ref().map(|s| s.p95_us),
+                    "p99_us": ts.as_ref().map(|s| s.p99_us),
+                    "new_conn": t.new_conn,
+                })
+            });
+            let handicap = rep.get(&k).map(|r| {
+                let status: BTreeMap<String, f64> =
+                    r.status.iter().map(|(c, n)| (c.to_string(), *n)).collect();
+                json!({
+                    "rows": r.rows,
+                    "count": r.count,
+                    "errors": r.errors,
+                    "status": status,
+                    "n": r.n,
+                    "mean_us": r.mean_us,
+                    "p50_ms": r.p50_ms,
+                    "p95_ms": r.p95_ms,
+                    "p99_ms": r.p99_ms,
+                })
+            });
+            json!({ "sec": k - sd.base, "truth": truth, "handicap": handicap })
+        })
+        .collect();
+    Some(Value::Array(rows))
 }
 
 /// 줄의 칸 값. 줄이 없거나 칸이 없으면 NaN.
