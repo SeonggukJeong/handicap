@@ -1108,7 +1108,62 @@ fn write_extreme_sample() {
         "run 전체",
     ));
     let spread = spread_case_result(spread_items);
-    let mut r = suite(vec![big, submilli, failed, spread]);
+    let mut steady_items = steady_items(Verdict::Mismatch);
+    steady_items.push(in_section(
+        item(
+            "기준 블록: 기대와 다른 칸",
+            Unit::Count,
+            0.0,
+            3.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Mismatch,
+            Some("유지 구간 상태 코드별 수 · 200 · 리포트 1,234,567 / 정답 서버 1,234,560"),
+        ),
+        "유지 구간",
+    ));
+    let steady = steady_case_result(steady_items);
+    let expected_row = |label: &str, truth: f64| {
+        with_reference(
+            item(
+                label,
+                Unit::Micros,
+                truth,
+                truth,
+                Some(0.0),
+                Some(0.0),
+                Verdict::Match,
+                None,
+            ),
+            Reference::Expected,
+            Source::Handicap,
+        )
+    };
+    let mut capped_secs = in_section(
+        item(
+            "잘림 표시가 붙은 초 수",
+            Unit::Seconds,
+            1.0,
+            1.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Match,
+            Some("정답 서버의 실제 최대 61,234,567µs · 60초 이상인 응답이 든 초 61번"),
+        ),
+        "초별",
+    );
+    capped_secs.reference = Reference::Expected;
+    let over60 = over60_case_result(CaseOutcome::Compared(vec![
+        expected_row("본문까지 최대", 60_000_000.0),
+        expected_row("헤더까지 최대", 60_000_000.0),
+        with_reference(
+            count("잘림 표시", 1.0, 1.0),
+            Reference::Expected,
+            Source::Handicap,
+        ),
+        capped_secs,
+    ]));
+    let mut r = suite(vec![big, submilli, failed, spread, steady, over60]);
     r.tolerances_measured_here = false;
     r.elapsed_secs = 3_725;
     let dir = std::env::var_os("VERIFY_SAMPLE_OUT").map_or_else(
@@ -2367,4 +2422,133 @@ fn raw_json_carries_steady() {
     assert_eq!(raw["cases"][0]["steady"]["start_sec"], json!(11));
     assert_eq!(raw["cases"][0]["steady"]["measured_seconds"], json!(14.0));
     assert!(raw["cases"][1].get("steady").is_none());
+}
+
+fn steady_case_result(items: Vec<Item>) -> CaseResult {
+    let mut c = case("steady", "유지 구간 기준", CaseOutcome::Compared(items));
+    c.seconds = Some(json!({}));
+    c.steady = Some(json!({"start_sec": 11, "end_sec": 25, "measured_seconds": 14.0}));
+    c
+}
+
+fn steady_items(verdict: Verdict) -> Vec<Item> {
+    let mut start = steady_band(11_000.0);
+    start.verdict = verdict;
+    vec![
+        in_section(count("요청 수", 800.0, 800.0), "유지 구간"),
+        start,
+    ]
+}
+
+fn over60_case_result(outcome: CaseOutcome) -> CaseResult {
+    let mut c = case("over60", "60초를 넘는 응답", outcome);
+    c.over60 = true;
+    c
+}
+
+fn over60_items() -> Vec<Item> {
+    vec![count("요청 수", 120.0, 120.0), count("잘림 표시", 1.0, 1.0)]
+}
+
+const STEADY_DEF_KEY: &str = "<dt>유지 구간 기준</dt>";
+const OVER60_DEF_KEY: &str = "<dt>60초를 넘는 응답</dt>";
+const STEADY_LIMIT: &str = "유지 구간 기준은 부하기 한 대로 돌린 VU 고정 run에서만 보았다.";
+const STEADY_CONFIRMED: &str =
+    "유지 구간 기준 리포트의 요청 수·오류 수·상태 코드별 수가 그 구간의 정답 서버 기록과 같았다.";
+const OVER60_CONFIRMED: &str =
+    "60초를 넘는 응답이 있는 run에서 잘림 표시가 켜지고 최대가 60초로 나왔다.";
+const OVER60_NOT_JUDGED: &str = "60초를 넘는 응답의 통과·실패 판정";
+
+#[test]
+fn timeaxis_b_absent_keeps_texts() {
+    let mut short = spread_report();
+    short.suite = Suite::Short;
+    for (r, phrase) in [(spread_report(), NEW_CANNOT), (short, SHORT_CANNOT)] {
+        let html = render_html(&r);
+        assert!(html.contains(phrase), "{phrase}");
+        for s in [
+            STEADY_DEF_KEY,
+            OVER60_DEF_KEY,
+            STEADY_LIMIT,
+            STEADY_CONFIRMED,
+            OVER60_CONFIRMED,
+            "부하기 여러 대의 유지 구간",
+            OVER60_NOT_JUDGED,
+        ] {
+            assert!(!html.contains(s), "{s}");
+        }
+    }
+}
+
+#[test]
+fn steady_and_over60_texts() {
+    let r = suite(vec![
+        spread_case_result(spread_items()),
+        steady_case_result(steady_items(Verdict::Match)),
+        over60_case_result(CaseOutcome::Compared(over60_items())),
+    ]);
+    let html = render_html(&r);
+    for s in [
+        "초 경계에 걸린 요청의 초 배정, 부하기 여러 대의 유지 구간, 스텝별 초별 값, 60초를 넘는 응답의 통과·실패 판정",
+        STEADY_DEF_KEY,
+        OVER60_DEF_KEY,
+        "유지 구간을 준 run은 리포트를 run 전체 기준과 유지 구간 기준으로 따로 받아 각각 맞댄다. 유지 구간의 두 끝은 리포트가 알려 준 값을 쓰고, 정답 쪽은 응답을 내보낸 초가 그 구간에 드는 기록만 골라 건수와 응답 시간을 다시 계산한다. 두 끝이 맞는 자리인지는 「측정 초 수」와 「구간 시작」 행이 아래–위 한계로 따로 본다. 「구간 시작」의 아래 한계는 검증 도구가 run을 만들기 직전의 시각에, 위 한계는 정답 서버가 첫 요청을 읽은 시각에 1,000ms를 더한 값에 각각 상승 시간과 앞부분 버림을 더한 것이며 값은 시험의 첫 초부터 센 ms이다. 유지 구간 기준에서는 본문까지 통계만 맞댄다.",
+        "Handicap은 응답 시간을 60초까지만 기록한다. 60초를 넘은 요청이 있으면 리포트에 잘림 표시가 켜지고 최대는 60초로 나온다. 이 시험에서 정답 쪽은 표본을 60초로 자른 뒤 평균·백분위·표준편차를 계산해 맞대고, 「잘림 표시」(1 = 켜짐)와 최대는 기대값과 맞댄다. 「잘림 표시가 붙은 초 수」는 리포트의 초별 값에서 잘림 표시가 붙은 초의 수를 60초 이상인 응답이 든 정답 쪽 초의 수와 맞댄다.",
+        STEADY_LIMIT,
+    ] {
+        assert!(html.contains(s), "{s}");
+    }
+    let confirmed = format!("{SPREAD_CONFIRMED} {STEADY_CONFIRMED} {OVER60_CONFIRMED}");
+    assert!(html.contains(&confirmed), "{confirmed}");
+    assert!(!html.contains("60초를 넘는 응답, 초 경계에 걸린"));
+    assert!(!html.contains("유지 구간 기준, 60초를 넘는 응답"));
+}
+
+#[test]
+fn steady_only_texts() {
+    let r = suite(vec![steady_case_result(steady_items(Verdict::Match))]);
+    let html = render_html(&r);
+    assert!(html.contains(
+        "60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 부하기 여러 대의 유지 구간, 스텝별 초별 값"
+    ));
+    assert!(!html.contains(OVER60_NOT_JUDGED));
+    assert!(!html.contains(OVER60_DEF_KEY));
+    assert!(html.contains(STEADY_DEF_KEY));
+    assert!(html.contains(STEADY_LIMIT));
+    assert!(html.contains(STEADY_CONFIRMED));
+    assert!(!html.contains(OVER60_CONFIRMED));
+
+    let mut short = r;
+    short.suite = Suite::Short;
+    let html = render_html(&short);
+    assert!(html.contains(
+        "표준편차, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 부하기 여러 대의 유지 구간, 스텝별 초별 값"
+    ));
+    assert!(!html.contains("유지 구간 기준·표준편차"));
+}
+
+#[test]
+fn over60_skipped_or_failed_keeps_phrase() {
+    for outcome in [
+        CaseOutcome::Skipped("붙기 방식".to_string()),
+        CaseOutcome::ExecFailed("run이 failed로 끝남".to_string()),
+    ] {
+        let r = suite(vec![
+            spread_case_result(spread_items()),
+            over60_case_result(outcome),
+        ]);
+        let html = render_html(&r);
+        assert!(html.contains(NEW_CANNOT), "{NEW_CANNOT}");
+        for s in [OVER60_NOT_JUDGED, OVER60_DEF_KEY, OVER60_CONFIRMED] {
+            assert!(!html.contains(s), "{s}");
+        }
+    }
+}
+
+#[test]
+fn steady_mismatch_has_no_confirmed_sentence() {
+    let r = suite(vec![steady_case_result(steady_items(Verdict::Mismatch))]);
+    let html = render_html(&r);
+    assert!(!html.contains(STEADY_CONFIRMED));
+    assert!(html.contains(STEADY_DEF_KEY));
 }

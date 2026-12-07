@@ -2486,6 +2486,7 @@ fn steady_all_match() {
         }
         assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
     }
+    assert!(!excepted.is_empty());
     assert!(
         excepted.iter().all(|l| l.starts_with("초별 ")),
         "{excepted:?}"
@@ -2988,6 +2989,41 @@ fn over60_near_cap_is_exec_failed() {
     near.wall_sent_us = Some(T0 + 3_500_000);
     near.wall_after_us = Some(T0 + 3_500_100);
     log.records.push(near);
+    assert!(matches!(
+        over60_outcome(&log, &reports),
+        CaseOutcome::ExecFailed(m) if m == NEAR_CAP_REASON
+    ));
+}
+
+fn set_long_latency(log: &mut CaseLog, us: u64) {
+    let r = &mut log.records[0];
+    let at = r.t_read + Duration::from_micros(us);
+    r.t_head = Some(at);
+    r.t_last = Some(at);
+}
+
+#[test]
+fn over60_cap_boundaries() {
+    let (mut log, reports) = over60_fixture();
+    let mut at_59 = rec(Instant::now(), 5_000, 59_000_000, 200);
+    at_59.wall_read_us = T0 + 400_000;
+    at_59.wall_sent_us = Some(T0 + 3_500_000);
+    at_59.wall_after_us = Some(T0 + 3_500_100);
+    log.records.push(at_59);
+    assert!(matches!(
+        over60_outcome(&log, &reports),
+        CaseOutcome::ExecFailed(m) if m == NEAR_CAP_REASON
+    ));
+
+    let (mut log, reports) = over60_fixture();
+    set_long_latency(&mut log, 60_000_000);
+    assert!(!matches!(
+        over60_outcome(&log, &reports),
+        CaseOutcome::ExecFailed(m) if m == NO_OVER60_REASON || m == NEAR_CAP_REASON
+    ));
+
+    let (mut log, reports) = over60_fixture();
+    set_long_latency(&mut log, 59_999_999);
     assert!(matches!(
         over60_outcome(&log, &reports),
         CaseOutcome::ExecFailed(m) if m == NEAR_CAP_REASON

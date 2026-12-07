@@ -498,6 +498,16 @@ pub fn render_html(r: &SuiteResult) -> String {
             CaseOutcome::Compared(items) => items.iter().all(|i| i.verdict == Verdict::Match),
             _ => false,
         });
+    let all_match = |c: &CaseResult| match &c.outcome {
+        CaseOutcome::Compared(items) => items.iter().all(|i| i.verdict == Verdict::Match),
+        _ => false,
+    };
+    let steady_cases: Vec<&CaseResult> = r.cases.iter().filter(|c| c.steady.is_some()).collect();
+    let steady_judged = !steady_cases.is_empty();
+    let steady_all_match = steady_judged && steady_cases.iter().all(|c| all_match(c));
+    let over60_cases: Vec<&CaseResult> = r.cases.iter().filter(|c| c.over60).collect();
+    let over60_judged = over60_cases.iter().any(|c| compared(c));
+    let over60_all_match = !over60_cases.is_empty() && over60_cases.iter().all(|c| all_match(c));
     let mut h = String::new();
     h.push_str("<!doctype html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"utf-8\">\n");
     h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
@@ -783,6 +793,12 @@ pub fn render_html(r: &SuiteResult) -> String {
         };
         defs.push(("표준편차", format!("정답 쪽은 표본 값 그대로 낸 모집단 표준편차이다. Handicap은 응답 시간 분포(유효 숫자 3자리)에서 같은 식으로 낸다.{stdev_limit}")));
     }
+    if steady_judged {
+        defs.push(("유지 구간 기준", "유지 구간을 준 run은 리포트를 run 전체 기준과 유지 구간 기준으로 따로 받아 각각 맞댄다. 유지 구간의 두 끝은 리포트가 알려 준 값을 쓰고, 정답 쪽은 응답을 내보낸 초가 그 구간에 드는 기록만 골라 건수와 응답 시간을 다시 계산한다. 두 끝이 맞는 자리인지는 「측정 초 수」와 「구간 시작」 행이 아래–위 한계로 따로 본다. 「구간 시작」의 아래 한계는 검증 도구가 run을 만들기 직전의 시각에, 위 한계는 정답 서버가 첫 요청을 읽은 시각에 1,000ms를 더한 값에 각각 상승 시간과 앞부분 버림을 더한 것이며 값은 시험의 첫 초부터 센 ms이다. 유지 구간 기준에서는 본문까지 통계만 맞댄다.".to_string()));
+    }
+    if over60_judged {
+        defs.push(("60초를 넘는 응답", "Handicap은 응답 시간을 60초까지만 기록한다. 60초를 넘은 요청이 있으면 리포트에 잘림 표시가 켜지고 최대는 60초로 나온다. 이 시험에서 정답 쪽은 표본을 60초로 자른 뒤 평균·백분위·표준편차를 계산해 맞대고, 「잘림 표시」(1 = 켜짐)와 최대는 기대값과 맞댄다. 「잘림 표시가 붙은 초 수」는 리포트의 초별 값에서 잘림 표시가 붙은 초의 수를 60초 이상인 응답이 든 정답 쪽 초의 수와 맞댄다.".to_string()));
+    }
     for (k, v) in &defs {
         let _ = writeln!(h, "    <dt>{}</dt><dd>{}</dd>", esc(k), esc(v));
     }
@@ -802,6 +818,15 @@ pub fn render_html(r: &SuiteResult) -> String {
         confirmed_extra.push_str(
             " 초마다의 요청 수·오류 수·상태 코드별 수·응답 시간 표본 수가 정답 서버 기록과 같았다.",
         );
+    }
+    if steady_all_match {
+        confirmed_extra.push_str(
+            " 유지 구간 기준 리포트의 요청 수·오류 수·상태 코드별 수가 그 구간의 정답 서버 기록과 같았다.",
+        );
+    }
+    if over60_all_match {
+        confirmed_extra
+            .push_str(" 60초를 넘는 응답이 있는 run에서 잘림 표시가 켜지고 최대가 60초로 나왔다.");
     }
     let confirmed = confirmed_text(
         r.suite,
@@ -829,13 +854,29 @@ pub fn render_html(r: &SuiteResult) -> String {
     } else {
         ", 리다이렉트를 따라가는 요청의 건수 정의"
     };
-    let seconds_phrase = if has_seconds && r.suite == Suite::Short {
-        // 짧은 판은 표준편차를 판정하지 않는다.
-        "유지 구간 기준·표준편차, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 스텝별 초별 값"
-    } else if has_seconds {
-        "유지 구간 기준, 60초를 넘는 응답, 초 경계에 걸린 요청의 초 배정, 스텝별 초별 값"
+    let seconds_phrase = if has_seconds {
+        let short = r.suite == Suite::Short;
+        let mut parts: Vec<&str> = Vec::new();
+        match (steady_judged, short) {
+            (false, false) => parts.push("유지 구간 기준"),
+            (false, true) => parts.push("유지 구간 기준·표준편차"),
+            (true, true) => parts.push("표준편차"),
+            (true, false) => {}
+        }
+        if !over60_judged {
+            parts.push("60초를 넘는 응답");
+        }
+        parts.push("초 경계에 걸린 요청의 초 배정");
+        if steady_judged {
+            parts.push("부하기 여러 대의 유지 구간");
+        }
+        parts.push("스텝별 초별 값");
+        if over60_judged {
+            parts.push("60초를 넘는 응답의 통과·실패 판정");
+        }
+        parts.join(", ")
     } else {
-        "초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답"
+        "초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답".to_string()
     };
     let cannot = format!(
         "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}{fanout_phrase}{seconds_phrase}, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차{redirect_tail}."
@@ -857,6 +898,9 @@ pub fn render_html(r: &SuiteResult) -> String {
     if has_seconds {
         limits.push(edge_limit.as_str());
         limits.push("시험 도중 PC의 시계가 조정되면 초별 항목이 어긋날 수 있다.");
+    }
+    if steady_judged {
+        limits.push("유지 구간 기준은 부하기 한 대로 돌린 VU 고정 run에서만 보았다.");
     }
     for l in limits {
         let _ = writeln!(h, "    <li>{}</li>", esc(l));
