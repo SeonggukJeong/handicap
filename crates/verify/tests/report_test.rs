@@ -1063,23 +1063,25 @@ fn write_extreme_sample() {
         "타임아웃",
         CaseOutcome::ExecFailed("정답 서버 기록이 정착하지 않음".to_string()),
     );
+    let mut submilli_items = vec![
+        count("요청 수", 10_000.0, 9_990.0),
+        count("오류 수", 0.0, 4.0),
+        item(
+            "모든 요청 평균",
+            Unit::Micros,
+            86.0,
+            172.0,
+            Some(-1.0),
+            Some(300.0),
+            Verdict::Match,
+            None,
+        ),
+    ];
+    submilli_items.extend(sample_export_rows());
     let submilli = case(
         "submilli",
         "1ms 미만 응답",
-        CaseOutcome::Compared(vec![
-            count("요청 수", 10_000.0, 9_990.0),
-            count("오류 수", 0.0, 4.0),
-            item(
-                "모든 요청 평균",
-                Unit::Micros,
-                86.0,
-                172.0,
-                Some(-1.0),
-                Some(300.0),
-                Verdict::Match,
-                None,
-            ),
-        ]),
+        CaseOutcome::Compared(submilli_items),
     );
     let mut spread_items = spread_items();
     spread_items.push(in_section(
@@ -2599,4 +2601,157 @@ fn steady_mismatch_has_no_confirmed_sentence() {
     let html = render_html(&r);
     assert!(!html.contains(STEADY_CONFIRMED));
     assert!(html.contains(STEADY_DEF_KEY));
+}
+
+fn export_rows() -> Vec<Item> {
+    use handicap_verify::exports::{compare_csv, parse_csv, unreadable_item};
+    let report = serde_json::json!({
+        "summary": { "count": 2, "errors": 0 },
+        "steps": [{ "step_id": "01HX0000000000000000000011", "count": 2, "error_count": 0 }],
+        "sample": { "default": "all" }
+    });
+    let head = "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n";
+    let good = format!("{head}01HX0000000000000000000011,2,0,,,,,,,,,\n*,2,0,,,,,,,,,\n");
+    let bad = format!(
+        "{head}01HX0000000000000000000011,3,0,,,,,,,,,\n<script>x</script>,1,0,,,,,,,,,\n*,2,0,,,,,,,,,\n"
+    );
+    let mut rows = compare_csv(
+        &parse_csv(good.as_bytes()).unwrap(),
+        &report,
+        "",
+        false,
+        false,
+    )
+    .items;
+    rows.extend(
+        compare_csv(
+            &parse_csv(bad.as_bytes()).unwrap(),
+            &report,
+            "steady",
+            false,
+            false,
+        )
+        .items,
+    );
+    rows.push(unreadable_item("CSV", "whole", "HTTP 404"));
+    rows
+}
+
+/// 표본 보고서용: 「일치」 묶음 줄 셋, 어긋난 칸 25개인 묶음 줄 하나, 읽지 못한 파일 줄 하나.
+fn sample_export_rows() -> Vec<Item> {
+    use handicap_verify::exports::{compare_csv, parse_csv, unreadable_item};
+    let report = serde_json::json!({
+        "summary": { "count": 2, "errors": 0 },
+        "steps": [{ "step_id": "01HX0000000000000000000011", "count": 2, "error_count": 0 }],
+        "sample": { "default": "all" }
+    });
+    let head = "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n";
+    let good = format!("{head}01HX0000000000000000000011,2,0,,,,,,,,,\n*,2,0,,,,,,,,,\n");
+    let mut bad = good.clone();
+    for n in 0..25 {
+        let key = if n == 0 {
+            "k".repeat(64)
+        } else {
+            format!("extra-{n}")
+        };
+        bad.push_str(&format!("{key},1,0,,,,,,,,,\n"));
+    }
+    let compare = |text: &str, basis: &'static str| {
+        compare_csv(
+            &parse_csv(text.as_bytes()).unwrap(),
+            &report,
+            basis,
+            false,
+            false,
+        )
+        .items
+    };
+    let mut rows = Vec::new();
+    for basis in ["", "whole", "steady"] {
+        rows.extend(compare(&good, basis));
+    }
+    let bad_rows = compare(&bad, "");
+    assert_eq!(bad_rows.len(), 1);
+    assert_eq!(bad_rows[0].measured, 25.0);
+    assert_eq!(bad_rows[0].details.len(), 21);
+    assert_eq!(bad_rows[0].details[20], "보이지 않은 나머지 5칸");
+    assert!(
+        bad_rows[0].details[..20]
+            .iter()
+            .any(|d| d.starts_with(&"k".repeat(64)))
+    );
+    rows.extend(bad_rows);
+    rows.push(unreadable_item("CSV", "whole", "HTTP 404"));
+    rows
+}
+
+#[test]
+fn sample_export_rows_shape() {
+    let rows = sample_export_rows();
+    assert_eq!(rows.len(), 5);
+    assert!(rows[..3].iter().all(|i| i.verdict == Verdict::Match));
+}
+
+/// 일치하는 일반 줄 하나에 `extra`를 붙인 시험 하나짜리 결과.
+fn with_exports(extra: Vec<Item>) -> SuiteResult {
+    let mut items = vec![count("요청 수", 2.0, 2.0)];
+    items.extend(extra);
+    suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(items),
+    )])
+}
+
+#[test]
+fn export_section_rows() {
+    let html = render_html(&with_exports(export_rows()));
+    assert!(html.contains(">내보낸 파일</td></tr>"));
+    assert!(html.contains("맞댄 칸 22"));
+    assert!(html.contains(
+        "<div class=\"note\">01HX0000000000000000000011 · count: 파일 3, 리포트 2</div>"
+    ));
+    assert!(html.contains("HTTP 404"));
+}
+
+#[test]
+fn export_details_are_escaped() {
+    let html = render_html(&with_exports(export_rows()));
+    assert!(!html.contains("<script>x</script>"));
+    assert!(html.contains("&lt;script&gt;x&lt;/script&gt;: 리포트에 없는 줄"));
+}
+
+#[test]
+fn export_rows_in_raw_json() {
+    let raw = raw_json(&with_exports(export_rows()));
+    let items = raw["cases"][0]["items"].as_array().unwrap();
+    let good = items
+        .iter()
+        .find(|i| i["label"] == "CSV · 스텝 표와 전체 줄")
+        .unwrap();
+    assert_eq!(good["cells"], 22);
+    assert_eq!(good["details"], serde_json::json!([]));
+    let bad = items
+        .iter()
+        .find(|i| i["label"] == "유지 구간 기준 CSV · 스텝 표와 전체 줄")
+        .unwrap();
+    assert_eq!(bad["details"].as_array().unwrap().len(), 2);
+    // 내보낸 파일 줄이 아닌 줄에는 cells가 null, details가 빈 배열이다.
+    assert!(items[0].as_object().unwrap().contains_key("cells"));
+    assert_eq!(items[0]["cells"], serde_json::Value::Null);
+    assert_eq!(items[0]["details"], serde_json::json!([]));
+}
+
+#[test]
+fn export_texts() {
+    let with = render_html(&with_exports(export_rows()));
+    assert!(with.contains("<dt>내보낸 파일</dt>"));
+    assert!(with.contains("XLSX·비교 내보내기·계단 내보내기·진단 내보내기·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
+    assert!(!with.contains("CSV·XLSX·인쇄 숫자와 리포트 API의 일치"));
+    let all_match = render_html(&with_exports(export_rows().into_iter().take(1).collect()));
+    assert!(all_match.contains(" 내려받은 CSV의 숫자가 리포트의 값과 같았다."));
+    let without = render_html(&with_exports(Vec::new()));
+    assert!(!without.contains("<dt>내보낸 파일</dt>"));
+    assert!(without.contains("CSV·XLSX·인쇄 숫자와 리포트 API의 일치"));
+    assert!(!without.contains("내려받은 CSV의 숫자가"));
 }

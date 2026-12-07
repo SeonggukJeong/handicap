@@ -7,6 +7,7 @@ use crate::compare::{
     CaseOutcome, Item, Reference, SECTION_SECONDS, SECTION_STEADY, Source, Unit, Verdict,
 };
 use crate::driver::{CaseResult, SuiteResult};
+use crate::exports::SECTION_EXPORTS;
 use crate::record::{CaseLog, Ending};
 use crate::wake::busy_p999_us;
 
@@ -250,7 +251,8 @@ fn item_row(item: &Item) -> String {
     } else {
         (false, "", "<td class=\"ok v\">일치</td>")
     };
-    let tr = match (fail, second_note.is_some()) {
+    let has_note = second_note.is_some() || !item.details.is_empty();
+    let tr = match (fail, has_note) {
         (true, true) => "<tr class=\"fail has-note\">",
         (true, false) => "<tr class=\"fail\">",
         (false, true) => "<tr class=\"has-note\">",
@@ -268,6 +270,18 @@ fn item_row(item: &Item) -> String {
             "\n    <tr class=\"{note_cls}\"><td colspan=\"{}\"><div class=\"note\">{}</div></td></tr>",
             DETAIL_HEAD.len(),
             esc(n)
+        );
+    } else if !item.details.is_empty() {
+        let note_cls = if fail { "note-row fail" } else { "note-row" };
+        let lines: String = item
+            .details
+            .iter()
+            .map(|d| format!("<div class=\"note\">{}</div>", esc(d)))
+            .collect();
+        let _ = write!(
+            out,
+            "\n    <tr class=\"{note_cls}\"><td colspan=\"{}\">{lines}</td></tr>",
+            DETAIL_HEAD.len()
         );
     }
     out
@@ -502,6 +516,12 @@ pub fn render_html(r: &SuiteResult) -> String {
     let over60_cases: Vec<&CaseResult> = r.cases.iter().filter(|c| c.over60).collect();
     let over60_judged = over60_cases.iter().any(|c| compared(c));
     let over60_all_match = !over60_cases.is_empty() && over60_cases.iter().all(|c| all_match(c));
+    let has_exports = r.cases.iter().any(|c| match &c.outcome {
+        CaseOutcome::Compared(items) => items
+            .iter()
+            .any(|i| i.section.as_deref() == Some(SECTION_EXPORTS)),
+        _ => false,
+    });
     let mut h = String::new();
     h.push_str("<!doctype html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"utf-8\">\n");
     h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
@@ -793,6 +813,9 @@ pub fn render_html(r: &SuiteResult) -> String {
     if over60_judged {
         defs.push(("60초를 넘는 응답", "Handicap은 응답 시간을 60초까지만 기록한다. 60초를 넘은 요청이 있으면 리포트에 잘림 표시가 켜지고 최대는 60초로 나온다. 이 시험에서 정답 쪽은 표본을 60초로 자른 뒤 평균·백분위·표준편차를 계산해 맞대고, 「잘림 표시」(1 = 켜짐)와 최대는 기대값과 맞댄다. 「잘림 표시가 붙은 초 수」는 리포트의 초별 값에서 잘림 표시가 붙은 초의 수를 60초 이상인 응답이 든 정답 쪽 초의 수와 맞댄다.".to_string()));
     }
+    if has_exports {
+        defs.push(("내보낸 파일", "시험마다 그 run의 CSV를 내려받아 같은 기준의 리포트 값과 칸 하나하나 맞댄다. 허용 폭은 없다. 행 하나는 파일의 한 묶음이고 값은 어긋난 칸 수이다. 리포트에 있는 줄이 파일에 없거나 리포트에 없는 줄이 파일에 있어도 어긋난 칸으로 센다. 파일은 늘 그 run의 기본 표본(통과한 요청) 기준이다. 맞댄 칸 하나하나는 --dump-exports를 주면 exports-<시험 id>.csv에 남는다.".to_string()));
+    }
     for (k, v) in &defs {
         let _ = writeln!(h, "    <dt>{}</dt><dd>{}</dd>", esc(k), esc(v));
     }
@@ -821,6 +844,9 @@ pub fn render_html(r: &SuiteResult) -> String {
     if over60_all_match {
         confirmed_extra
             .push_str(" 60초를 넘는 응답이 있는 run에서 잘림 표시가 켜지고 최대가 60초로 나왔다.");
+    }
+    if has_exports {
+        confirmed_extra.push_str(" 내려받은 CSV의 숫자가 리포트의 값과 같았다.");
     }
     let confirmed = confirmed_text(
         r.suite,
@@ -872,8 +898,13 @@ pub fn render_html(r: &SuiteResult) -> String {
     } else {
         "초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답".to_string()
     };
+    let export_phrase = if has_exports {
+        "XLSX·비교 내보내기·계단 내보내기·진단 내보내기·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"
+    } else {
+        "CSV·XLSX·인쇄 숫자와 리포트 API의 일치"
+    };
     let cannot = format!(
-        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}{fanout_phrase}{seconds_phrase}, CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차{redirect_tail}."
+        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}{fanout_phrase}{seconds_phrase}, {export_phrase}, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차{redirect_tail}."
     );
     let mut limits = vec![
         confirmed.as_str(),
@@ -1020,6 +1051,8 @@ fn case_json(c: &CaseResult, c_os: &str) -> Value {
                         "section": i.section,
                         "band_lower": i.band.map(|b| b.0),
                         "band_upper": i.band.map(|b| b.1),
+                        "cells": i.cells,
+                        "details": i.details,
                     })
                 })
                 .collect();
