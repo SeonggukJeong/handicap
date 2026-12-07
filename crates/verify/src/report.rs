@@ -3,7 +3,9 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 
 use crate::cases::Suite;
-use crate::compare::{CaseOutcome, Item, Reference, SECTION_SECONDS, Source, Unit, Verdict};
+use crate::compare::{
+    CaseOutcome, Item, Reference, SECTION_SECONDS, SECTION_STEADY, Source, Unit, Verdict,
+};
 use crate::driver::{CaseResult, SuiteResult};
 use crate::record::{CaseLog, Ending};
 use crate::wake::busy_p999_us;
@@ -182,11 +184,11 @@ fn band_row(item: &Item, lo: f64, hi: f64) -> String {
     } else {
         "<td class=\"bad\">한계 밖</td>"
     };
-    let (lo_t, hi_t) = (fmt_value(lo, Unit::Count), fmt_value(hi, Unit::Count));
+    let (lo_t, hi_t) = (fmt_value(lo, item.unit), fmt_value(hi, item.unit));
     format!(
         "{tr}<td>{}</td><td>{lo_t}–{hi_t} <span class=\"meta\">아래–위 한계</span></td><td>{}</td>{diff_cell}<td>{lo_t}–{hi_t}</td><td></td>{verdict_cell}</tr>",
         esc(&item.label),
-        esc(&fmt_value(item.measured, Unit::Count)),
+        esc(&fmt_value(item.measured, item.unit)),
     )
 }
 
@@ -239,7 +241,14 @@ fn item_row(item: &Item) -> String {
         ),
     };
     let second_note = match item.note.as_deref() {
-        Some(n) if item.section.as_deref() == Some(SECTION_SECONDS) => Some(n),
+        Some(n)
+            if matches!(
+                item.section.as_deref(),
+                Some(SECTION_SECONDS | SECTION_STEADY)
+            ) =>
+        {
+            Some(n)
+        }
         _ => None,
     };
     let (fail, diff_cls, verdict_cell) = if bad {
@@ -335,6 +344,7 @@ fn latency_diff_text(items: &[Item]) -> String {
         .iter()
         .filter(|i| {
             matches!(i.unit, Unit::Micros | Unit::Millis)
+                && i.band.is_none()
                 && diff_of(i).is_finite()
                 && (i.lower.is_some() || i.upper.is_some())
         })
@@ -906,6 +916,9 @@ fn case_json(c: &CaseResult, c_os: &str) -> Value {
     }
     if let Some(rows) = &c.seconds {
         obj.insert("seconds".to_string(), rows.clone());
+    }
+    if let Some(info) = &c.steady {
+        obj.insert("steady".to_string(), info.clone());
     }
     if let Some(w) = &c.wake {
         obj.insert(

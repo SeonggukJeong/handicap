@@ -7,7 +7,9 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use crate::cases::{CaseSpec, Prep, Shape, Suite, scenario_yaml, suite};
-use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_with_seconds_at, steady_key};
+use crate::compare::{
+    CaseOutcome, UNREACHABLE_REASON, compare_with_seconds_at, steady_info, steady_key,
+};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::{Tolerances, default_edge_margin_ms};
@@ -788,6 +790,8 @@ pub struct CaseResult {
     pub wake: Option<WakeDelay>,
     /// 초별 줄을 만든 시험의 초마다 두 쪽 값(`raw.json`에 싣는다). 비교하지 못한 시험은 None.
     pub seconds: Option<Value>,
+    /// 유지 구간을 맞댄 시험의 구간(기준 초부터 센 시작·끝 초와 측정 초 수). 그 밖의 시험은 None.
+    pub steady: Option<Value>,
 }
 
 pub struct SuiteResult {
@@ -809,8 +813,8 @@ pub struct SuiteResult {
 
 struct Executed {
     run_id: String,
-    /// `POST /api/runs`를 보내기 직전의 벽시계(UNIX ms).
-    posted_wall_ms: u64,
+    /// `POST /api/runs`를 보내기 직전의 벽시계(UNIX ms). 시계를 읽지 못했으면 None.
+    posted_wall_ms: Option<u64>,
     log: CaseLog,
     reports: BTreeMap<String, Value>,
 }
@@ -887,7 +891,8 @@ async fn execute(
     target.in_flight.set(SlotState::Creating);
     let posted_wall_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+        .ok()
+        .map(|d| d.as_millis() as u64);
     let run = post_json(
         c,
         &format!("{}/api/runs", target.base),
@@ -1079,25 +1084,26 @@ pub async fn run_suite_with(
                 }
             }
         };
-        let (run_id, log, reports, outcome, seconds) = match result {
+        let (run_id, log, reports, outcome, seconds, steady) = match result {
             Err(_) if skipped.is_some() => (
                 None,
                 CaseLog::default(),
                 BTreeMap::new(),
                 CaseOutcome::Skipped(skipped.take().unwrap_or_default()),
                 None,
+                None,
             ),
             Ok(e) => {
-                let (outcome, seconds) = compare_with_seconds_at(
-                    &spec,
-                    &e.log,
-                    &e.reports,
-                    &tol,
-                    Some(e.posted_wall_ms),
-                );
+                let (outcome, seconds) =
+                    compare_with_seconds_at(&spec, &e.log, &e.reports, &tol, e.posted_wall_ms);
                 not_reached |=
                     matches!(&outcome, CaseOutcome::ExecFailed(m) if m == UNREACHABLE_REASON);
-                (Some(e.run_id), e.log, e.reports, outcome, seconds)
+                let steady = if matches!(outcome, CaseOutcome::Compared(_)) {
+                    steady_info(&spec, &e.log, &e.reports)
+                } else {
+                    None
+                };
+                (Some(e.run_id), e.log, e.reports, outcome, seconds, steady)
             }
             Err(f) => {
                 if f.still_running {
@@ -1109,6 +1115,7 @@ pub async fn run_suite_with(
                     CaseLog::default(),
                     BTreeMap::new(),
                     CaseOutcome::ExecFailed(f.reason),
+                    None,
                     None,
                 )
             }
@@ -1154,6 +1161,7 @@ pub async fn run_suite_with(
                 .is_some_and(|s| s.shape == Shape::Redirect),
             wake,
             seconds,
+            steady,
         });
     }
     Ok(SuiteResult {

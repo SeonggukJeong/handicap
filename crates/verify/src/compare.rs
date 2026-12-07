@@ -9,7 +9,7 @@ use crate::cases::{
 use crate::record::{CaseLog, Ending, Record};
 use crate::report::fmt_diff;
 use crate::seconds::{
-    ReportSecond, TruthSecond, base_second, off_zone, report_seconds, truth_seconds,
+    ReportSecond, TruthSecond, base_second, off_zone, report_seconds, second_of, truth_seconds,
 };
 use crate::stats::{TruthStats, nearest_rank, stdev_us, truth_stats};
 use crate::structure::{
@@ -827,7 +827,7 @@ pub fn compare_case(
     reports: &BTreeMap<String, Value>,
     tol: &Tolerances,
 ) -> CaseOutcome {
-    compare_case_with_seconds(spec, log, reports, tol).0
+    compare_case_with_seconds(spec, log, reports, tol, None).0
 }
 
 /// `compare_case`의 본문. 둘째 값은 초별 값(`second_rows`와 같은 것)으로, 초별을 맞댄 비교가
@@ -837,6 +837,7 @@ fn compare_case_with_seconds(
     log: &CaseLog,
     reports: &BTreeMap<String, Value>,
     tol: &Tolerances,
+    posted_wall_ms: Option<u64>,
 ) -> (CaseOutcome, Option<Value>) {
     if let Some(m) = log_failure(log) {
         return (CaseOutcome::ExecFailed(m), None);
@@ -888,6 +889,13 @@ fn compare_case_with_seconds(
         };
         with_section(SECTION_SECONDS, second_items(spec, tol, &sd), &mut out);
         seconds = Some(second_rows_from(&sd));
+    }
+
+    if spec.steady.is_some() {
+        match steady_items(spec, log, reports, tol, posted_wall_ms) {
+            Ok(rows) => with_section(SECTION_STEADY, rows, &mut out),
+            Err(m) => return (CaseOutcome::ExecFailed(m), None),
+        }
     }
 
     (CaseOutcome::Compared(out), seconds)
@@ -1375,11 +1383,15 @@ fn truth_server_vs_truth_server(label: &str, truth: u64, measured: u64) -> Item 
 
 /// 아래 한계 ≤ 값 ≤ 위 한계면 「일치」(spec R14). 값이 NaN이거나 lo > hi면 「불일치」.
 fn band_item(label: &str, lo: u64, hi: u64, measured: f64) -> Item {
-    let (lo, hi) = (lo as f64, hi as f64);
+    band_item_in(label, Unit::Count, lo as f64, hi as f64, measured)
+}
+
+/// `band_item`의 단위·소수 한계를 받는 꼴. 한계가 NaN이면 「불일치」.
+fn band_item_in(label: &str, unit: Unit, lo: f64, hi: f64, measured: f64) -> Item {
     let ok = measured >= lo && measured <= hi;
     Item {
         label: label.to_string(),
-        unit: Unit::Count,
+        unit,
         truth: lo,
         measured,
         lower: Some(0.0),
@@ -1414,13 +1426,260 @@ pub fn steady_key(sample: &str) -> String {
     format!("steady:{sample}")
 }
 
+pub const SECTION_STEADY: &str = "유지 구간";
+const NO_STEADY_WINDOW_NOTE: &str =
+    "리포트의 유지 구간(basis.window)이 없거나 정답 기록의 앞뒤 60초 밖임(값은 싣지 않음)";
+
+/// 유지 구간 리포트가 준 구간. 두 끝은 정답 기록의 첫 초·끝 초에서 `STRAY_SECS` 안에 든 것만 담는다.
+struct SteadyWindow {
+    start_ms: i64,
+    end_ms: i64,
+    measured_seconds: f64,
+    /// 기준 초(`base_second`).
+    base: i64,
+    /// 정답 서버가 첫 요청을 다 읽은 때(UNIX ms, 내림).
+    read_ms: i64,
+}
+
+/// 쓸 수 없는 구간이면 None: 두 끝이 정수가 아니거나, 정답 기록의 앞뒤 `STRAY_SECS` 밖이거나,
+/// 시작이 끝보다 늦거나 같다.
+fn steady_window(log: &CaseLog, report: &Value) -> Option<SteadyWindow> {
+    let w = report.get("basis")?.get("window")?;
+    let start_ms = w.get("start_ms")?.as_i64()?;
+    let end_ms = w.get("end_ms")?.as_i64()?;
+    if start_ms >= end_ms {
+        return None;
+    }
+    let base = base_second(log)?;
+    let sent = log
+        .records
+        .iter()
+        .filter_map(|r| r.wall_sent_us)
+        .map(second_of);
+    let first = sent.clone().min().unwrap_or(base);
+    let last = sent.max().unwrap_or(base);
+    let span = first.saturating_sub(STRAY_SECS)..=last.saturating_add(STRAY_SECS);
+    if !span.contains(&start_ms.div_euclid(1000)) || !span.contains(&end_ms.div_euclid(1000)) {
+        return None;
+    }
+    let read_ms = log.records.iter().map(|r| r.wall_read_us).min()? / 1000;
+    Some(SteadyWindow {
+        start_ms,
+        end_ms,
+        measured_seconds: w.get("measured_seconds").map_or(f64::NAN, num),
+        base,
+        read_ms: i64::try_from(read_ms).ok()?,
+    })
+}
+
+/// `raw.json`에 싣는 유지 구간. 시작·끝은 기준 초부터 센 초 번호다. 유지 구간을 주지 않은 시험이거나
+/// 구간을 쓸 수 없으면 None.
+pub fn steady_info(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+) -> Option<Value> {
+    spec.steady?;
+    let first = spec.samples.first().copied().unwrap_or("");
+    let w = steady_window(log, reports.get(&steady_key(first))?)?;
+    Some(json!({
+        "start_sec": w.start_ms.div_euclid(1000) - w.base,
+        "end_sec": w.end_ms.div_euclid(1000) - w.base,
+        "measured_seconds": w.measured_seconds,
+    }))
+}
+
+/// `windows` 가운데 `ts_second`가 `[lo, hi)`인 줄의 `key` 칸의 합. `windows`가 배열이 아니면 NaN,
+/// 칸이 없는 줄은 NaN을 더한다.
+fn window_sum_in(report: &Value, lo: i64, hi: i64, key: &str) -> f64 {
+    let Some(rows) = report.get("windows").and_then(Value::as_array) else {
+        return f64::NAN;
+    };
+    rows.iter()
+        .filter(|x| {
+            x.get("ts_second")
+                .and_then(Value::as_i64)
+                .is_some_and(|s| (lo..hi).contains(&s))
+        })
+        .map(|x| x.get(key).map_or(f64::NAN, num))
+        .fold(0.0, add)
+}
+
+/// 「기준 블록: 기대와 다른 칸」(기대값 0). 두 리포트 어느 쪽이든 `basis`가 객체가 아니면 값 없음.
+fn steady_basis_item(part: &Value, whole: &Value) -> Item {
+    let label = "기준 블록: 기대와 다른 칸";
+    let (Some(p), Some(w)) = (
+        part.get("basis").filter(|b| b.is_object()),
+        whole.get("basis").filter(|b| b.is_object()),
+    ) else {
+        return expected_zero(label, Unit::Count, f64::NAN, None);
+    };
+    let text = |b: &Value, key: &str| b.get(key).and_then(Value::as_str).map(str::to_owned);
+    let mut differ: Vec<&str> = Vec::new();
+    if text(p, "selected").as_deref() != Some("steady") {
+        differ.push("유지 selected");
+    }
+    if text(p, "state").as_deref() != Some("measured") {
+        differ.push("유지 state");
+    }
+    if p.get("t0_estimated").and_then(Value::as_bool) != Some(false) {
+        differ.push("유지 t0_estimated");
+    }
+    if text(w, "selected").as_deref() != Some("whole") {
+        differ.push("전체 selected");
+    }
+    let note = (!differ.is_empty()).then(|| differ.join(", "));
+    expected_zero(label, Unit::Count, differ.len() as f64, note)
+}
+
+/// 「유지 구간」 줄(소제목은 부른 쪽이 붙인다). 구간을 쓸 수 없으면 「유지 구간의 두 끝」 한 줄뿐이다.
+fn steady_items(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    tol: &Tolerances,
+    posted_wall_ms: Option<u64>,
+) -> Result<Vec<Item>, String> {
+    let Some(def) = spec.steady else {
+        return Ok(Vec::new());
+    };
+    let first = spec.samples.first().copied().unwrap_or("");
+    let whole = reports.get(first).unwrap_or(&Value::Null);
+    let part = reports.get(&steady_key(first)).unwrap_or(&Value::Null);
+    let mut out = vec![steady_basis_item(part, whole)];
+    let Some(win) = steady_window(log, part) else {
+        out.push(expected_zero(
+            "유지 구간의 두 끝",
+            Unit::Count,
+            f64::NAN,
+            Some(NO_STEADY_WINDOW_NOTE.to_string()),
+        ));
+        return Ok(out);
+    };
+
+    let hold_left = u64::from(def.hold_secs.saturating_sub(def.discard_secs));
+    out.push(band_item(
+        "측정 초 수",
+        hold_left.saturating_sub(1),
+        hold_left,
+        win.measured_seconds,
+    ));
+    let lead_ms = f64::from(def.ramp_secs + def.discard_secs) * 1000.0;
+    let from_base = win.base as f64 * 1000.0;
+    out.push(band_item_in(
+        "구간 시작",
+        Unit::Millis,
+        posted_wall_ms.map_or(f64::NAN, |p| p as f64 + lead_ms - from_base),
+        win.read_ms as f64 + lead_ms + 1000.0 - from_base,
+        win.start_ms as f64 - from_base,
+    ));
+
+    let (lo, hi) = (win.start_ms.div_euclid(1000), win.end_ms.div_euclid(1000));
+    let inside: Vec<&Record> = log
+        .records
+        .iter()
+        .filter(|r| {
+            r.wall_sent_us
+                .is_some_and(|s| (lo..hi).contains(&second_of(s)))
+        })
+        .collect();
+    let summary = part.get("summary").unwrap_or(&Value::Null);
+    let summary_count = summary.get("count").map_or(f64::NAN, num);
+    out.push(count_item("요청 수", inside.len() as u64, summary_count));
+    let dist = part.get("status_distribution").and_then(Value::as_object);
+    status_items("", &truth_codes(&inside), dist, &mut out);
+    out.push(count_item(
+        "오류 수",
+        error_count(&inside),
+        summary.get("errors").map_or(f64::NAN, num),
+    ));
+    let dist_sum = dist.map_or(f64::NAN, |d| d.values().map(num).fold(0.0, add));
+    out.push(identity_item(
+        "상태 코드 합계 = 요청 수",
+        summary_count,
+        dist_sum,
+    ));
+    out.push(identity_item(
+        "구간 안 초별 합계 = 요청 수",
+        summary_count,
+        window_sum_in(part, lo, hi, "count"),
+    ));
+
+    let multiple = spec.samples.len() > 1;
+    for &name in spec.samples {
+        let sample_part = reports.get(&steady_key(name)).unwrap_or(&Value::Null);
+        let resolved = resolve_sample(name, sample_part)?;
+        let prefix = sample_prefix(name, multiple);
+        let records: Vec<&Record> = inside
+            .iter()
+            .copied()
+            .filter(|r| in_sample_record(r, resolved) && last_us(r).is_some())
+            .collect();
+        out.push(count_item(
+            &format!("{prefix}응답 시간 표본 수"),
+            records.len() as u64,
+            window_sum_in(sample_part, lo, hi, "n"),
+        ));
+        let stats = sample_part
+            .get("summary")
+            .and_then(|s| non_null(s, "stats"))
+            .filter(|s| s.is_object());
+        let body = BasisSide {
+            name: "본문까지",
+            truth: records.iter().filter_map(|r| last_us(r)).collect(),
+            measured: stats,
+            missing_note: NO_SUMMARY_STATS,
+            a_us: &|t, st| t.body_a_us(spec.id, st),
+        };
+        stat_items(
+            spec,
+            prefix,
+            &body,
+            first_conn(&records),
+            tol,
+            &STATS,
+            &mut out,
+        );
+        if spec.stdev {
+            out.extend(stdev_item(spec, prefix, &records, stats, tol));
+        }
+    }
+
+    let measured = summary.get("rps").map_or(f64::NAN, num);
+    let seconds = win.measured_seconds;
+    out.push(if seconds.is_finite() && seconds > 0.0 {
+        let truth = inside.len() as f64 / seconds;
+        let band = truth * tol.rate_rel();
+        judge(
+            "초당 요청 수".to_string(),
+            Unit::PerSec,
+            truth,
+            measured,
+            Some(-band),
+            Some(band),
+            None,
+        )
+    } else {
+        judge(
+            "초당 요청 수".to_string(),
+            Unit::PerSec,
+            f64::NAN,
+            f64::NAN,
+            Some(0.0),
+            Some(0.0),
+            None,
+        )
+    });
+    Ok(out)
+}
+
 /// `compare_with_seconds`에 run 생성 직전의 벽시계(UNIX ms)를 더한 입구.
 pub fn compare_with_seconds_at(
     spec: &CaseSpec,
     log: &CaseLog,
     reports: &BTreeMap<String, Value>,
     tol: &Tolerances,
-    _posted_wall_ms: Option<u64>,
+    posted_wall_ms: Option<u64>,
 ) -> (CaseOutcome, Option<Value>) {
     if spec.structure.is_some() {
         let o = compare_structured(spec, log, reports, tol);
@@ -1431,7 +1690,7 @@ pub fn compare_with_seconds_at(
         };
         (o, secs)
     } else {
-        compare_case_with_seconds(spec, log, reports, tol)
+        compare_case_with_seconds(spec, log, reports, tol, posted_wall_ms)
     }
 }
 

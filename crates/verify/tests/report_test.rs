@@ -76,6 +76,7 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         fanout: false,
         redirect: false,
         seconds: None,
+        steady: None,
     }
 }
 
@@ -2272,4 +2273,97 @@ fn summary_latency_diff_skips_unjudged_rows() {
     // 판정한 줄의 차이는 요약 표와 상세 표에 한 번씩, 값만 싣는 줄의 차이는 상세 표에만.
     assert_eq!(html.matches("+0.200ms").count(), 2, "{html}");
     assert_eq!(html.matches("+9.000ms").count(), 1, "{html}");
+}
+
+fn steady_band(measured: f64) -> Item {
+    let mut i = band_item("구간 시작", 10_100.0, 11_400.0, measured, Verdict::Match);
+    i.unit = Unit::Millis;
+    i.section = Some("유지 구간".to_string());
+    i
+}
+
+#[test]
+fn band_row_is_not_a_latency_diff() {
+    let mut start = steady_band(20_000.0);
+    start.verdict = Verdict::Mismatch;
+    let p50 = item(
+        "본문까지 p50",
+        Unit::Micros,
+        10_000.0,
+        10_300.0,
+        Some(-11.0),
+        Some(600.0),
+        Verdict::Match,
+        None,
+    );
+    let html = render_html(&suite(vec![case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![start, p50]),
+    )]));
+    let summary = row(&html, "1. 고정 지연");
+    assert!(summary.contains("+0.300ms"), "{summary}");
+}
+
+#[test]
+fn steady_note_row_is_drawn() {
+    let make = |section: Option<&str>| {
+        let mut i = item(
+            "기준 블록: 기대와 다른 칸",
+            Unit::Count,
+            0.0,
+            1.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Mismatch,
+            Some("유지 state"),
+        );
+        i.section = section.map(str::to_string);
+        render_html(&suite(vec![case(
+            "steady",
+            "유지 구간 기준",
+            CaseOutcome::Compared(vec![i]),
+        )]))
+    };
+    let with = make(Some("유지 구간"));
+    let at = with.find("<tr class=\"note-row").expect("덧말 줄");
+    let note_row = &with[at..at + with[at..].find("</tr>").unwrap()];
+    assert!(note_row.contains("유지 state"), "{note_row}");
+    assert!(!make(None).contains("<tr class=\"note-row"));
+}
+
+#[test]
+fn band_row_uses_item_unit() {
+    let html = render_html(&suite(vec![case(
+        "steady",
+        "유지 구간 기준",
+        CaseOutcome::Compared(vec![steady_band(11_000.0)]),
+    )]));
+    let line = row(&html, "구간 시작");
+    for v in [10_100.0, 11_400.0, 11_000.0] {
+        let text = fmt_value(v, Unit::Millis);
+        assert!(line.contains(&text), "{text}: {line}");
+    }
+    for plain in ["10,100", "11,400", "11,000"] {
+        assert!(line.contains(plain), "{plain}: {line}");
+    }
+}
+
+#[test]
+fn raw_json_carries_steady() {
+    let mut with = case(
+        "steady",
+        "유지 구간 기준",
+        CaseOutcome::Compared(vec![count("요청 수", 10.0, 10.0)]),
+    );
+    with.steady = Some(json!({"start_sec": 11, "end_sec": 25, "measured_seconds": 14.0}));
+    let without = case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![count("요청 수", 10.0, 10.0)]),
+    );
+    let raw = raw_json(&suite(vec![with, without]));
+    assert_eq!(raw["cases"][0]["steady"]["start_sec"], json!(11));
+    assert_eq!(raw["cases"][0]["steady"]["measured_seconds"], json!(14.0));
+    assert!(raw["cases"][1].get("steady").is_none());
 }

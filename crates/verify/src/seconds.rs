@@ -7,7 +7,7 @@ use crate::record::{CaseLog, Ending, Record};
 
 const MICROS_PER_SEC: u64 = 1_000_000;
 
-fn second_of(us: u64) -> i64 {
+pub(crate) fn second_of(us: u64) -> i64 {
     (us / MICROS_PER_SEC) as i64
 }
 

@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use handicap_verify::cases::{
-    CaseSpec, LatencyMode, STEP_ID, Suite, scenario_yaml, spread_case, suite,
+    CaseSpec, LatencyMode, STEP_ID, SteadyDef, Suite, scenario_yaml, spread_case, steady_case,
+    suite,
 };
 use handicap_verify::compare::{
     CaseOutcome, Item, NO_TABLE_NOTE, OFF_ZONE_REASON, Reference, SECOND_P99_NOTE, SECTION_SECONDS,
-    STDEV_NOT_JUDGED_NOTE, Source, Unit, Verdict, compare_any, compare_case, compare_with_seconds,
-    second_rows,
+    SECTION_STEADY, STDEV_NOT_JUDGED_NOTE, Source, Unit, Verdict, compare_any, compare_case,
+    compare_with_seconds, compare_with_seconds_at, second_rows, steady_info, steady_key,
 };
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::server::Req;
@@ -2318,4 +2319,454 @@ fn compare_with_seconds_gives_none_when_not_compared() {
     let (outcome, seconds) = compare_with_seconds(&s, &empty, &one(r), &sec_tol());
     assert!(matches!(outcome, CaseOutcome::ExecFailed(_)));
     assert!(seconds.is_none());
+}
+
+const SB: i64 = 1_700_000_000;
+const STEADY_NAMES: [&str; 3] = ["passed", "failed", "all"];
+
+fn steady_def() -> SteadyDef {
+    SteadyDef {
+        ramp_secs: 5,
+        hold_secs: 20,
+        discard_secs: 5,
+    }
+}
+
+fn steady_tol() -> Tolerances {
+    Tolerances::uniform(2_000, 20, 0.005).with_edge_margin_ms(100)
+}
+
+fn steady_posted() -> Option<u64> {
+    Some(SB as u64 * 1000 + 100)
+}
+
+/// 초 0–25에 초마다 120건(순번이 3의 배수면 500). 읽은 때는 그 초의 `read_ms`, 내보낸 때는 500ms.
+fn steady_log(read_ms: u64) -> CaseLog {
+    let base = Instant::now();
+    let mut records = Vec::new();
+    for s in 0..26u64 {
+        for k in 0..120u64 {
+            let status = if k % 3 == 0 { 500 } else { 200 };
+            let mut r = rec(base, records.len() as u64, 10_000, status);
+            let sec_us = (SB as u64 + s) * 1_000_000;
+            r.wall_read_us = sec_us + read_ms * 1_000;
+            r.wall_sent_us = Some(sec_us + 500_000);
+            r.wall_after_us = Some(sec_us + 500_100);
+            records.push(r);
+        }
+    }
+    CaseLog {
+        records,
+        overflowed: false,
+    }
+}
+
+fn steady_windows(n: u64) -> Value {
+    Value::Array(
+        (0..26)
+            .map(|s| {
+                json!({
+                    "ts_second": SB + s, "step_id": STEP_ID, "count": 120, "error_count": 40,
+                    "status_counts": {"200": 80, "500": 40},
+                    "p50_ms": 10, "p95_ms": 10, "p99_ms": 10, "mean_us": 10_000, "n": n
+                })
+            })
+            .collect(),
+    )
+}
+
+/// 표본마다 `(이름, 초마다의 표본 수, run 전체의 표본 수)`.
+fn steady_sizes(name: &str) -> (u64, u64) {
+    match name {
+        "passed" => (80, 2_080),
+        "failed" => (40, 1_040),
+        _ => (120, 3_120),
+    }
+}
+
+fn steady_whole(name: &str) -> Value {
+    let (per_sec, total) = steady_sizes(name);
+    let mut r = report(
+        3_120,
+        1_040,
+        json!({ "200": 2_080, "500": 1_040 }),
+        Some(stats_all(10_000)),
+    );
+    r["windows"] = steady_windows(per_sec);
+    r["sample"]["selected"] = json!(name);
+    for side in ["header", "body"] {
+        r["latency_basis"]["steps"][0][side]["count"] = json!(total);
+    }
+    r["basis"] = json!({ "selected": "whole", "state": "measured", "t0_estimated": false });
+    r
+}
+
+fn steady_part(name: &str) -> Value {
+    let (per_sec, _) = steady_sizes(name);
+    json!({
+        "summary": {
+            "count": 1_680, "errors": 560, "rps": 120.0, "duration_seconds": 14,
+            "stats": stats_all(10_000)
+        },
+        "windows": steady_windows(per_sec),
+        "status_distribution": { "200": 1_120, "500": 560 },
+        "sample": { "selected": name, "default": "all", "split": false },
+        "basis": {
+            "selected": "steady", "state": "measured", "t0_estimated": false,
+            "window": {
+                "start_ms": (SB + 11) * 1000, "end_ms": (SB + 25) * 1000,
+                "measured_seconds": 14
+            }
+        }
+    })
+}
+
+fn steady_reports() -> BTreeMap<String, Value> {
+    let mut m = BTreeMap::new();
+    for name in STEADY_NAMES {
+        m.insert(name.to_string(), steady_whole(name));
+        m.insert(steady_key(name), steady_part(name));
+    }
+    m
+}
+
+fn each_steady(reports: &mut BTreeMap<String, Value>, f: impl Fn(&mut Value)) {
+    for name in STEADY_NAMES {
+        f(reports.get_mut(&steady_key(name)).unwrap());
+    }
+}
+
+fn steady_spec() -> CaseSpec {
+    steady_case(20, steady_def())
+}
+
+fn steady_outcome(
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    posted: Option<u64>,
+) -> CaseOutcome {
+    compare_with_seconds_at(&steady_spec(), log, reports, &steady_tol(), posted).0
+}
+
+fn steady_all(reports: &BTreeMap<String, Value>) -> Vec<Item> {
+    items(steady_outcome(&steady_log(400), reports, steady_posted()))
+}
+
+fn in_steady(v: &[Item]) -> Vec<&Item> {
+    v.iter()
+        .filter(|i| i.section.as_deref() == Some(SECTION_STEADY))
+        .collect()
+}
+
+fn steady_find<'a>(v: &'a [Item], label: &str) -> &'a Item {
+    in_steady(v)
+        .into_iter()
+        .find(|i| i.label == label)
+        .unwrap_or_else(|| panic!("유지 구간에 {label} 없음"))
+}
+
+fn steady_has(v: &[Item], label: &str) -> bool {
+    in_steady(v).iter().any(|i| i.label == label)
+}
+
+#[test]
+fn steady_all_match() {
+    let v = steady_all(&steady_reports());
+    for i in v
+        .iter()
+        .filter(|i| i.section.as_deref() != Some(SECTION_SECONDS))
+    {
+        assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
+    }
+    let rows = in_steady(&v);
+    assert_eq!(rows[0].label, "기준 블록: 기대와 다른 칸");
+    assert_eq!(rows[1].label, "측정 초 수");
+    assert_eq!(rows[2].label, "구간 시작");
+    let secs = steady_find(&v, "측정 초 수");
+    assert_eq!(secs.band, Some((14.0, 15.0)));
+    assert_eq!(secs.measured, 14.0);
+    let start = steady_find(&v, "구간 시작");
+    assert_eq!(start.unit, Unit::Millis);
+    assert_eq!(start.band, Some((10_100.0, 11_400.0)));
+    assert_eq!(start.measured, 11_000.0);
+    let count = steady_find(&v, "요청 수");
+    assert_eq!((count.truth, count.measured), (1_680.0, 1_680.0));
+    let last_seconds = v
+        .iter()
+        .rposition(|i| i.section.as_deref() == Some(SECTION_SECONDS))
+        .unwrap();
+    let first_steady = v
+        .iter()
+        .position(|i| i.section.as_deref() == Some(SECTION_STEADY))
+        .unwrap();
+    assert!(last_seconds < first_steady);
+    assert!(!steady_has(&v, "초별 합계 = 요청 수"));
+    assert!(rows.iter().all(|i| !i.label.contains("헤더까지")));
+    assert!(steady_has(&v, "통과한 요청 본문까지 p50"));
+}
+
+#[test]
+fn steady_start_one_second_early_is_count_mismatch() {
+    let mut reports = steady_reports();
+    each_steady(&mut reports, |r| {
+        r["basis"]["window"]["start_ms"] = json!((SB + 10) * 1000)
+    });
+    let v = steady_all(&reports);
+    let count = steady_find(&v, "요청 수");
+    assert_eq!(count.truth, 1_800.0);
+    assert_eq!(count.verdict, Verdict::Mismatch);
+    let start = steady_find(&v, "구간 시작");
+    assert_eq!(start.measured, 10_000.0);
+    assert_eq!(start.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn steady_start_five_seconds_early_is_band_mismatch() {
+    let mut reports = steady_reports();
+    each_steady(&mut reports, |r| {
+        r["basis"]["window"]["start_ms"] = json!((SB + 6) * 1000)
+    });
+    let v = steady_all(&reports);
+    assert_eq!(steady_find(&v, "구간 시작").verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn steady_start_band_limits() {
+    let log = steady_log(100);
+    let posted = Some((SB as u64 - 1) * 1000 + 950);
+    let verdict_at = |value: i64| {
+        let mut reports = steady_reports();
+        each_steady(&mut reports, |r| {
+            r["basis"]["window"]["start_ms"] = json!(SB * 1000 + value)
+        });
+        let v = items(steady_outcome(&log, &reports, posted));
+        let start = steady_find(&v, "구간 시작");
+        assert_eq!(start.band, Some((9_950.0, 11_100.0)));
+        start.verdict
+    };
+    assert_eq!(verdict_at(9_950), Verdict::Match);
+    assert_eq!(verdict_at(9_949), Verdict::Mismatch);
+    assert_eq!(verdict_at(11_100), Verdict::Match);
+    assert_eq!(verdict_at(11_101), Verdict::Mismatch);
+
+    let (outcome, _) = compare_with_seconds(
+        &steady_spec(),
+        &steady_log(400),
+        &steady_reports(),
+        &steady_tol(),
+    );
+    let v = items(outcome);
+    assert_eq!(steady_find(&v, "구간 시작").verdict, Verdict::Mismatch);
+    for i in in_steady(&v) {
+        if i.label != "구간 시작" {
+            assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
+        }
+    }
+}
+
+#[test]
+fn steady_measured_seconds_band() {
+    for (secs, want) in [
+        (13, Verdict::Mismatch),
+        (15, Verdict::Match),
+        (16, Verdict::Mismatch),
+    ] {
+        let mut reports = steady_reports();
+        each_steady(&mut reports, |r| {
+            r["basis"]["window"]["measured_seconds"] = json!(secs)
+        });
+        let v = steady_all(&reports);
+        assert_eq!(steady_find(&v, "측정 초 수").verdict, want, "{secs}");
+    }
+}
+
+#[test]
+fn steady_basis_fields() {
+    let label = "기준 블록: 기대와 다른 칸";
+    let mut reports = steady_reports();
+    each_steady(&mut reports, |r| r["basis"]["state"] = json!("estimated"));
+    let v = steady_all(&reports);
+    let it = steady_find(&v, label);
+    assert_eq!(it.measured, 1.0);
+    assert_eq!(it.note.as_deref(), Some("유지 state"));
+
+    let mut reports = steady_reports();
+    reports.get_mut("passed").unwrap()["basis"]["selected"] = json!("steady");
+    let v = steady_all(&reports);
+    let it = steady_find(&v, label);
+    assert_eq!(it.measured, 1.0);
+    assert_eq!(it.note.as_deref(), Some("전체 selected"));
+
+    let mut reports = steady_reports();
+    each_steady(&mut reports, |r| r["basis"]["t0_estimated"] = json!(true));
+    let v = steady_all(&reports);
+    let it = steady_find(&v, label);
+    assert_eq!(it.measured, 1.0);
+    assert_eq!(it.note.as_deref(), Some("유지 t0_estimated"));
+}
+
+#[test]
+fn steady_window_unusable() {
+    type Cut = fn(&mut Value);
+    let cuts: [(&str, Cut); 4] = [
+        ("지움", |r| {
+            r["basis"].as_object_mut().unwrap().remove("window");
+        }),
+        ("너무 큼", |r| {
+            r["basis"]["window"]["start_ms"] = json!(9_000_000_000_000_000_i64)
+        }),
+        ("음수", |r| r["basis"]["window"]["start_ms"] = json!(-5)),
+        ("맞바꿈", |r| {
+            r["basis"]["window"]["start_ms"] = json!((SB + 25) * 1000);
+            r["basis"]["window"]["end_ms"] = json!((SB + 11) * 1000);
+        }),
+    ];
+    for (name, cut) in cuts {
+        let mut reports = steady_reports();
+        each_steady(&mut reports, cut);
+        let v = steady_all(&reports);
+        let ends = steady_find(&v, "유지 구간의 두 끝");
+        assert!(ends.measured.is_nan(), "{name}");
+        assert_eq!(ends.verdict, Verdict::Mismatch, "{name}");
+        for label in ["측정 초 수", "구간 시작", "요청 수"] {
+            assert!(!steady_has(&v, label), "{name}: {label}");
+        }
+        assert!(
+            steady_info(&steady_spec(), &steady_log(400), &reports).is_none(),
+            "{name}"
+        );
+        for i in &v {
+            let text = format!("{} {}", i.label, i.note.as_deref().unwrap_or(""));
+            assert!(!text.contains("9000000000"), "{name}: {text}");
+            assert!(!text.contains("1700000"), "{name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn steady_report_parts_missing() {
+    let remove = |reports: &mut BTreeMap<String, Value>, key: &'static str| {
+        each_steady(reports, |r| {
+            r.as_object_mut().unwrap().remove(key);
+        })
+    };
+
+    let mut reports = steady_reports();
+    remove(&mut reports, "windows");
+    let v = steady_all(&reports);
+    for label in [
+        "구간 안 초별 합계 = 요청 수",
+        "통과한 요청 응답 시간 표본 수",
+        "실패한 요청 응답 시간 표본 수",
+        "모든 요청 응답 시간 표본 수",
+    ] {
+        let it = steady_find(&v, label);
+        assert!(it.measured.is_nan(), "{label}");
+        assert_eq!(it.verdict, Verdict::Mismatch, "{label}");
+    }
+
+    let mut reports = steady_reports();
+    remove(&mut reports, "summary");
+    let v = steady_all(&reports);
+    for label in ["요청 수", "오류 수", "초당 요청 수"] {
+        let it = steady_find(&v, label);
+        assert!(it.measured.is_nan(), "{label}");
+        assert_eq!(it.verdict, Verdict::Mismatch, "{label}");
+    }
+    for prefix in ["통과한 요청 ", "실패한 요청 ", "모든 요청 "] {
+        let it = steady_find(&v, &format!("{prefix}본문까지 응답 시간 통계"));
+        assert_eq!(it.verdict, Verdict::Mismatch, "{prefix}");
+    }
+
+    let mut reports = steady_reports();
+    remove(&mut reports, "basis");
+    let v = steady_all(&reports);
+    let it = steady_find(&v, "기준 블록: 기대와 다른 칸");
+    assert!(it.measured.is_nan());
+    assert_eq!(it.verdict, Verdict::Mismatch);
+    assert!(steady_has(&v, "유지 구간의 두 끝"));
+
+    let mut reports = steady_reports();
+    for name in STEADY_NAMES {
+        reports.remove(&steady_key(name));
+    }
+    let v = steady_all(&reports);
+    assert!(in_steady(&v).iter().any(|i| i.verdict == Verdict::Mismatch));
+}
+
+#[test]
+fn steady_window_without_records() {
+    let mut reports = steady_reports();
+    each_steady(&mut reports, |r| {
+        r["basis"]["window"]["start_ms"] = json!((SB + 26) * 1000);
+        r["basis"]["window"]["end_ms"] = json!((SB + 40) * 1000);
+    });
+    let v = steady_all(&reports);
+    assert_eq!(steady_find(&v, "요청 수").truth, 0.0);
+    assert!(!steady_has(&v, "통과한 요청 본문까지 p50"));
+
+    let mut reports = steady_reports();
+    each_steady(&mut reports, |r| {
+        r["basis"]["window"]["measured_seconds"] = json!(0)
+    });
+    let v = steady_all(&reports);
+    let rate = steady_find(&v, "초당 요청 수");
+    assert!(rate.truth.is_nan() && rate.measured.is_nan());
+    assert_eq!(rate.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn steady_sample_rows() {
+    let v = steady_all(&steady_reports());
+    for (label, n) in [
+        ("통과한 요청 응답 시간 표본 수", 1_120.0),
+        ("실패한 요청 응답 시간 표본 수", 560.0),
+        ("모든 요청 응답 시간 표본 수", 1_680.0),
+    ] {
+        assert_eq!(steady_find(&v, label).truth, n, "{label}");
+    }
+    let stdev = "통과한 요청 본문까지 표준편차";
+    assert!(steady_has(&v, stdev));
+
+    let mut reports = steady_reports();
+    reports.get_mut(&steady_key("passed")).unwrap()["summary"]["stats"]["stdev_us"] = json!(3_000);
+    let v = steady_all(&reports);
+    for i in in_steady(&v) {
+        let want = if i.label == stdev {
+            Verdict::Mismatch
+        } else {
+            Verdict::Match
+        };
+        assert_eq!(i.verdict, want, "{}", i.label);
+    }
+}
+
+#[test]
+fn steady_rate() {
+    for (rps, want) in [(120.0, Verdict::Match), (130.0, Verdict::Mismatch)] {
+        let mut reports = steady_reports();
+        each_steady(&mut reports, |r| r["summary"]["rps"] = json!(rps));
+        let v = steady_all(&reports);
+        assert_eq!(steady_find(&v, "초당 요청 수").verdict, want, "{rps}");
+    }
+}
+
+#[test]
+fn steady_off_adds_no_rows() {
+    let spread = spread_case(20, 20);
+    let reports = steady_reports();
+    let log = steady_log(400);
+    let (outcome, _) =
+        compare_with_seconds_at(&spread, &log, &reports, &steady_tol(), steady_posted());
+    assert!(in_steady(&items(outcome)).is_empty());
+    assert!(steady_info(&spread, &log, &reports).is_none());
+}
+
+#[test]
+fn steady_info_is_relative() {
+    let info = steady_info(&steady_spec(), &steady_log(400), &steady_reports());
+    assert_eq!(
+        info,
+        Some(json!({ "start_sec": 11, "end_sec": 25, "measured_seconds": 14.0 }))
+    );
 }
