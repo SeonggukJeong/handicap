@@ -1823,3 +1823,10 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 - **메모리 실측(초별 자리, 스크래치 프로그램의 전역 할당 계수기 — 호출 앞뒤만 셈)**: 범위 밖 서로 다른 초 800,000줄(`{"ts_second": 200 + k}`, JSON 16,689,613바이트)에서 `report_seconds` 호출의 최대 증가 — 범위 `0..=120`을 넘긴 호출 0바이트(범위 밖 줄 수 800,000), 범위를 `i64` 전체로 넘긴 호출(옛 동작과 같은 「모두 맵에」) 203,424,792바이트.
 - **US**: US1(행 수가 대상이 준 줄 수와 무관)은 1만 줄 단위 테스트로, US2(읽으면서 버리고 한 번만)는 단위 테스트·소스 확인·메모리 실측으로, US3(정상 대상에서 보고서 불변)은 전체 판 라벨 맞대기로 보였다. 붙기 방식으로 실제 큰 리포트를 받아 본 것은 아니다.
 - **남긴 것**: `--dump-requests`일 때 모든 시험의 리포트를 끝까지 들고 있는 것(같은 계열, §B117 (0)) · 상한 뒤에도 줄 수에 비례하는 목록 둘(§B117 (2)).
+
+## verify-dump-reports — 검증 도구: `--dump-requests`일 때 리포트를 비교 직후 버리기 (2026-12-07, 코드 `f6ce2195`, 사용자 승인 소형 작업 — spec/plan 없음)
+
+- **발단**: roadmap §B117 (0) — `--dump-requests`를 주면 모든 시험의 리포트 `Value`를 묶음이 끝날 때까지 들고 있었다(CLI는 요청 기록 CSV만 쓰고 리포트는 끝에서 버렸다).
+- **한 것**: `crates/verify/src/driver.rs`의 `Bounds`에 `drop_reports`(기본 거짓) — 참이면 `keep_records`여도 `CaseResult::reports`가 빈다. `main.rs`가 켜고 끝의 `c.reports.clear()`는 지웠다. `run_suite` 시그니처·컨트롤러 테스트(`measurement_truth_test.rs`)·보고서·판정은 그대로.
+- **검증**: 테스트 먼저 — `drop_reports_keeps_log_but_not_reports`가 고치기 전 「리포트가 남음」으로 실패, 고친 뒤 통과(기본값에서는 리포트가 남는 것도 같은 테스트가 본다). `cargo nextest run -p handicap-verify` 441개 통과. 전체 판 `just verify-measurement --dump-requests` 한 번 — 종료 코드 0, 「688 / 688 항목 일치, 실행 실패 0건」, 413초, `requests-<시험>.csv` 18개, 행 라벨·판정 목록이 `docs/measurement/2026-12-07-macos-timeaxis/raw.json`과 같음. 「PC가 바빴다」 표시가 네 시험(`conn_close`·`steps`·`parallel`·`spread`, 깨어남 지연 p99.9 1,709–2,134µs)에 찍혔다 — 까닭은 확인하지 않았다.
+- **안 한 것**: 메모리 실측(큰 리포트를 주는 대상이 없다) · 리뷰어 검토 · 요청 기록을 시험마다 바로 쓰기(§B117 (0)에 남김). 보안 표면 무관(N/A — 대상이 준 값을 새 자리로 옮기지 않는다).
