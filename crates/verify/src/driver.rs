@@ -604,6 +604,7 @@ pub const SETTING_DIRTY_REASON: &str = "앞 시험이 바꾼 설정을 되돌리
 
 const OPEN_WORKERS_KEY: &str = "max_open_loop_worker_count";
 const CAPACITY_KEY: &str = "worker_capacity_vus";
+const BACKSTOP_KEY: &str = "run_backstop_grace_seconds";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Precheck {
@@ -612,8 +613,20 @@ pub enum Precheck {
     Fail(String),
 }
 
-/// 시험을 돌려도 되는지. 대상에 요청을 보내는 것은 `Prep::OpenWorkers`·`Prep::SingleWorker`에서 `GET /api/settings` 한 번뿐이다.
+/// 시험을 돌려도 되는지. 대상에 요청을 보내는 것은 `Prep::OpenWorkers`·`Prep::SingleWorker`·`Prep::BackstopGrace`에서 `GET /api/settings` 한 번뿐이다.
 pub async fn precheck(target: &Target, prep: Prep) -> Precheck {
+    if let Prep::BackstopGrace(min) = prep {
+        let Some(v) = read_setting_i64(&target.base, BACKSTOP_KEY).await else {
+            return Precheck::Fail(SETTINGS_READ_FAILED.to_string());
+        };
+        return if v < i64::from(min) {
+            Precheck::Skip(format!(
+                "대상 설정(run 감시 여유 {v}초)이 61초 응답을 기다리기에 짧다({min}초 이상이어야 한다)"
+            ))
+        } else {
+            Precheck::Run
+        };
+    }
     if prep == Prep::None {
         return Precheck::Run;
     }
@@ -621,7 +634,7 @@ pub async fn precheck(target: &Target, prep: Prep) -> Precheck {
         return Precheck::Skip(SKIP_POOL.to_string());
     }
     match prep {
-        Prep::None => Precheck::Run,
+        Prep::None | Prep::BackstopGrace(_) => Precheck::Run,
         Prep::CapacityVus(_) if target.attached => Precheck::Skip(SKIP_ATTACHED.to_string()),
         Prep::CapacityVus(_) => Precheck::Run,
         Prep::SingleWorker(vus) => {
@@ -792,6 +805,8 @@ pub struct CaseResult {
     pub seconds: Option<Value>,
     /// 유지 구간을 맞댄 시험의 구간(기준 초부터 센 시작·끝 초와 측정 초 수). 그 밖의 시험은 None.
     pub steady: Option<Value>,
+    /// 시험 정의가 60초를 넘는 응답을 담는다.
+    pub over60: bool,
 }
 
 pub struct SuiteResult {
@@ -1076,7 +1091,12 @@ pub async fn run_suite_with(
                             }
                         }
                         Prep::CapacityVus(_) => Err(plain_failure(SKIP_ATTACHED.to_string())),
-                        _ => execute(&c, target, &server, &spec, &stamp, bounds).await,
+                        Prep::None
+                        | Prep::OpenWorkers(_)
+                        | Prep::SingleWorker(_)
+                        | Prep::BackstopGrace(_) => {
+                            execute(&c, target, &server, &spec, &stamp, bounds).await
+                        }
                     };
                     wake = probe.finish();
                     target.in_flight.set(SlotState::Idle);
@@ -1162,6 +1182,7 @@ pub async fn run_suite_with(
             wake,
             seconds,
             steady,
+            over60: spec.over60,
         });
     }
     Ok(SuiteResult {

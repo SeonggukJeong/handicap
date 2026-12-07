@@ -2,8 +2,8 @@ use std::net::SocketAddr;
 
 use handicap_verify::cases::{
     CaseSpec, Fanout, LatencyMode, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, Prep, Shape, SteadyDef,
-    Suite, fanout_vu_case, piece_b_cases, redirect_case, scenario_yaml, spread_case, steady_case,
-    steps_case, structure_cases, suite,
+    Suite, fanout_vu_case, over60_case, piece_b_cases, redirect_case, scenario_yaml, spread_case,
+    steady_case, steps_case, structure_cases, suite,
 };
 use handicap_verify::server::{MAX_JSON_BODY, Req};
 
@@ -504,4 +504,35 @@ fn only_spread_avoids_edge() {
         }
     }
     assert_eq!(avoiding.into_iter().collect::<Vec<_>>(), ["spread"]);
+}
+
+#[test]
+fn over60_case_definition() {
+    let c = over60_case();
+    assert_eq!(c.id, "over60");
+    assert_eq!(c.title, "60초를 넘는 응답");
+    assert_eq!(
+        c.condition,
+        "첫 요청은 61초, 나머지는 10ms · 응답은 초 가운데 구간에만 · VU 3 · 10초 · HTTP 타임아웃 90초"
+    );
+    assert_eq!(c.samples, &[""]);
+    assert!(c.seconds && c.stdev && c.over60);
+    assert_eq!(c.prep, Prep::BackstopGrace(60));
+    assert_eq!(c.latency, LatencyMode::Judged);
+    assert!(c.structure.is_none());
+    assert_eq!(c.duration_secs, 10);
+    assert_eq!(
+        c.profile,
+        serde_json::json!({
+            "vus": 3, "duration_seconds": 10, "latency_basis": "body", "http_timeout_seconds": 90
+        })
+    );
+    for (seq, delay_us, status) in [(0, 61_000_000, 200), (1, 10_000, 200)] {
+        let b = (c.behavior)(&req("", seq, 0, 0, None));
+        assert_eq!(
+            (b.head_delay.as_micros(), b.status, b.avoid_edge),
+            (delay_us, status, true),
+            "seq {seq}"
+        );
+    }
 }

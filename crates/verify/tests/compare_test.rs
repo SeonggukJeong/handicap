@@ -2,16 +2,18 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use handicap_verify::cases::{
-    CaseSpec, LatencyMode, STEP_ID, SteadyDef, Suite, scenario_yaml, spread_case, steady_case,
-    suite,
+    CaseSpec, LatencyMode, STEP_ID, SteadyDef, Suite, over60_case, scenario_yaml, spread_case,
+    steady_case, suite,
 };
 use handicap_verify::compare::{
-    CaseOutcome, Item, NO_TABLE_NOTE, OFF_ZONE_REASON, Reference, SECOND_P99_NOTE, SECTION_SECONDS,
-    SECTION_STEADY, STDEV_NOT_JUDGED_NOTE, Source, Unit, Verdict, compare_any, compare_case,
-    compare_with_seconds, compare_with_seconds_at, second_rows, steady_info, steady_key,
+    CaseOutcome, Item, NEAR_CAP_REASON, NO_OVER60_REASON, NO_TABLE_NOTE, OFF_ZONE_REASON,
+    Reference, SECOND_P99_NOTE, SECTION_SECONDS, SECTION_STEADY, STDEV_NOT_JUDGED_NOTE, Source,
+    Unit, Verdict, compare_any, compare_case, compare_with_seconds, compare_with_seconds_at,
+    second_rows, steady_info, steady_key,
 };
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::server::Req;
+use handicap_verify::stats::{stdev_us, truth_stats};
 use handicap_verify::tolerance::{Stat, Tolerances};
 use serde_json::{Value, json};
 
@@ -2472,12 +2474,22 @@ fn steady_has(v: &[Item], label: &str) -> bool {
 #[test]
 fn steady_all_match() {
     let v = steady_all(&steady_reports());
-    for i in v
-        .iter()
-        .filter(|i| i.section.as_deref() != Some(SECTION_SECONDS))
-    {
+    let mut excepted = Vec::new();
+    for i in &v {
+        if i.section.as_deref() == Some(SECTION_SECONDS)
+            && i.note
+                .as_deref()
+                .is_some_and(|n| n.contains("위쪽까지 판정한 초가 10개 미만"))
+        {
+            excepted.push(i.label.as_str());
+            continue;
+        }
         assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
     }
+    assert!(
+        excepted.iter().all(|l| l.starts_with("초별 ")),
+        "{excepted:?}"
+    );
     let rows = in_steady(&v);
     assert_eq!(rows[0].label, "기준 블록: 기대와 다른 칸");
     assert_eq!(rows[1].label, "측정 초 수");
@@ -2608,7 +2620,7 @@ fn steady_basis_fields() {
 #[test]
 fn steady_window_unusable() {
     type Cut = fn(&mut Value);
-    let cuts: [(&str, Cut); 4] = [
+    let cuts: [(&str, Cut); 5] = [
         ("지움", |r| {
             r["basis"].as_object_mut().unwrap().remove("window");
         }),
@@ -2619,6 +2631,9 @@ fn steady_window_unusable() {
         ("맞바꿈", |r| {
             r["basis"]["window"]["start_ms"] = json!((SB + 25) * 1000);
             r["basis"]["window"]["end_ms"] = json!((SB + 11) * 1000);
+        }),
+        ("끝이 위쪽 한계 밖", |r| {
+            r["basis"]["window"]["end_ms"] = json!((SB + 25 + 61) * 1000)
         }),
     ];
     for (name, cut) in cuts {
@@ -2769,4 +2784,222 @@ fn steady_info_is_relative() {
         info,
         Some(json!({ "start_sec": 11, "end_sec": 25, "measured_seconds": 14.0 }))
     );
+}
+const O60_SECOND: u64 = T0 / 1_000_000;
+
+/// 초 0–10에 초마다 100건(10ms, 200), 초 61에 61초짜리 1건(순번 0)과 그에 꼭 맞는 리포트.
+fn over60_fixture() -> (CaseLog, BTreeMap<String, Value>) {
+    let base = Instant::now();
+    let mut records = Vec::new();
+    let mut long = rec(base, 0, 61_000_000, 200);
+    long.wall_read_us = T0 + 500_000;
+    long.wall_sent_us = Some(T0 + 61_500_000);
+    long.wall_after_us = Some(T0 + 61_500_100);
+    records.push(long);
+    for s in 0..=10u64 {
+        for k in 0..100u64 {
+            let sent = T0 + s * 1_000_000 + 500_000 + k * 1_000;
+            let mut r = rec(base, records.len() as u64, 10_000, 200);
+            r.wall_read_us = sent - 10_000;
+            r.wall_sent_us = Some(sent);
+            r.wall_after_us = Some(sent + 100);
+            records.push(r);
+        }
+    }
+    let mut capped: Vec<u64> = vec![10_000; 1_100];
+    capped.push(60_000_000);
+    let t = truth_stats(capped.clone()).unwrap();
+    let stats = json!({
+        "min_us": t.min_us, "mean_us": t.mean_us, "p50_us": t.p50_us, "p90_us": t.p90_us,
+        "p95_us": t.p95_us, "p99_us": t.p99_us, "max_us": t.max_us,
+        "stdev_us": stdev_us(&capped).unwrap(), "capped": true
+    });
+    let mut r = report(1_101, 0, json!({ "200": 1_101 }), Some(stats));
+    let mut windows: Vec<Value> = (0..=10u64)
+        .map(|s| {
+            json!({
+                "ts_second": O60_SECOND + s, "step_id": STEP_ID, "count": 100, "error_count": 0,
+                "status_counts": {"200": 100}, "p50_ms": 10, "p95_ms": 10, "p99_ms": 10,
+                "mean_us": 10_000, "n": 100
+            })
+        })
+        .collect();
+    windows.push(json!({
+        "ts_second": O60_SECOND + 61, "step_id": STEP_ID, "count": 1, "error_count": 0,
+        "status_counts": {"200": 1}, "p50_ms": 60_000, "p95_ms": 60_000, "p99_ms": 60_000,
+        "mean_us": 60_000_000, "n": 1, "capped": true
+    }));
+    r["windows"] = Value::Array(windows);
+    (
+        CaseLog {
+            records,
+            overflowed: false,
+        },
+        one(r),
+    )
+}
+
+fn over60_tol() -> Tolerances {
+    Tolerances::uniform(2_000, 20, 0.005).with_edge_margin_ms(100)
+}
+
+fn over60_outcome(log: &CaseLog, reports: &BTreeMap<String, Value>) -> CaseOutcome {
+    compare_case(&over60_case(), log, reports, &over60_tol())
+}
+
+fn over60_items(log: &CaseLog, reports: &BTreeMap<String, Value>) -> Vec<Item> {
+    items(over60_outcome(log, reports))
+}
+
+#[test]
+fn over60_all_match() {
+    let (log, reports) = over60_fixture();
+    let v = over60_items(&log, &reports);
+    for i in &v {
+        assert_eq!(i.verdict, Verdict::Match, "{}: {:?}", i.label, i.note);
+    }
+    let max = find(&v, "본문까지 최대");
+    assert_eq!(max.reference, Reference::Expected);
+    assert_eq!((max.truth, max.measured), (60_000_000.0, 60_000_000.0));
+    assert_eq!((max.lower, max.upper), (Some(0.0), Some(0.0)));
+    assert_eq!(max.measured_by, Source::Handicap);
+    let head = find(&v, "헤더까지 최대");
+    assert_eq!(head.reference, Reference::Expected);
+    assert_eq!(head.truth, 60_000_000.0);
+    let mark = find(&v, "잘림 표시");
+    assert_eq!((mark.truth, mark.measured), (1.0, 1.0));
+    assert_eq!(mark.unit, Unit::Count);
+    assert_eq!(mark.reference, Reference::Expected);
+    let pos = v.iter().position(|x| x.label == mark.label).unwrap();
+    assert_eq!(v[pos - 1].label, "본문까지 표준편차");
+    let secs = find(&v, "잘림 표시가 붙은 초 수");
+    assert_eq!((secs.truth, secs.measured), (1.0, 1.0));
+    assert_eq!(secs.section.as_deref(), Some(SECTION_SECONDS));
+    assert!(
+        secs.note
+            .as_deref()
+            .is_some_and(|n| n.starts_with("정답 서버의 실제 최대 ")),
+        "{:?}",
+        secs.note
+    );
+    for stat in ["평균", "p50", "p95", "p99"] {
+        let label = format!("초별 {stat}: 한계를 넘은 초");
+        assert!(v.iter().all(|i| i.label != label), "{label}");
+    }
+    assert!(v.iter().any(|i| i.label == "요청이 있는 초 수"));
+}
+
+#[test]
+fn over60_capped_false_is_mismatch() {
+    let (log, mut reports) = over60_fixture();
+    reports.get_mut("").unwrap()["summary"]["stats"]["capped"] = json!(false);
+    let v = over60_items(&log, &reports);
+    let i = find(&v, "잘림 표시");
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert_eq!(i.measured, 0.0);
+
+    reports.get_mut("").unwrap()["summary"]["stats"]
+        .as_object_mut()
+        .unwrap()
+        .remove("capped");
+    let v = over60_items(&log, &reports);
+    let i = find(&v, "잘림 표시");
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+}
+
+#[test]
+fn over60_max_61s_is_mismatch() {
+    let (log, mut reports) = over60_fixture();
+    reports.get_mut("").unwrap()["summary"]["stats"]["max_us"] = json!(61_000_000);
+    let v = over60_items(&log, &reports);
+    assert_eq!(find(&v, "본문까지 최대").verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "헤더까지 최대").verdict, Verdict::Match);
+
+    let (log, mut reports) = over60_fixture();
+    reports.get_mut("").unwrap()["latency_basis"]["steps"][0]["header"]["max_us"] =
+        json!(61_000_000);
+    let v = over60_items(&log, &reports);
+    assert_eq!(find(&v, "헤더까지 최대").verdict, Verdict::Mismatch);
+    assert_eq!(find(&v, "본문까지 최대").verdict, Verdict::Match);
+}
+
+#[test]
+fn over60_truth_is_capped() {
+    let (log, mut reports) = over60_fixture();
+    let mut uncapped: Vec<u64> = vec![10_000; 1_100];
+    uncapped.push(61_000_000);
+    reports.get_mut("").unwrap()["summary"]["stats"]["stdev_us"] =
+        json!(stdev_us(&uncapped).unwrap());
+    let v = over60_items(&log, &reports);
+    assert_eq!(find(&v, "본문까지 표준편차").verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn over60_capped_second_count() {
+    let (log, mut reports) = over60_fixture();
+    reports.get_mut("").unwrap()["windows"][11]
+        .as_object_mut()
+        .unwrap()
+        .remove("capped");
+    let v = over60_items(&log, &reports);
+    let i = find(&v, "잘림 표시가 붙은 초 수");
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert_eq!(i.measured, 0.0);
+
+    let (log, mut reports) = over60_fixture();
+    reports.get_mut("").unwrap()["windows"][3]["capped"] = json!(true);
+    let v = over60_items(&log, &reports);
+    let i = find(&v, "잘림 표시가 붙은 초 수");
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert_eq!(i.measured, 2.0);
+}
+
+#[test]
+fn over60_without_windows_is_mismatch() {
+    let (log, mut reports) = over60_fixture();
+    reports
+        .get_mut("")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("windows");
+    let v = over60_items(&log, &reports);
+    let i = find(&v, "잘림 표시가 붙은 초 수");
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+}
+
+#[test]
+fn over60_without_long_sample_is_exec_failed() {
+    let (mut log, reports) = over60_fixture();
+    log.records.remove(0);
+    assert!(matches!(
+        over60_outcome(&log, &reports),
+        CaseOutcome::ExecFailed(m) if m == NO_OVER60_REASON
+    ));
+}
+
+#[test]
+fn over60_near_cap_is_exec_failed() {
+    let (mut log, reports) = over60_fixture();
+    let mut near = rec(Instant::now(), 5_000, 59_500_000, 200);
+    near.wall_read_us = T0 + 400_000;
+    near.wall_sent_us = Some(T0 + 3_500_000);
+    near.wall_after_us = Some(T0 + 3_500_100);
+    log.records.push(near);
+    assert!(matches!(
+        over60_outcome(&log, &reports),
+        CaseOutcome::ExecFailed(m) if m == NEAR_CAP_REASON
+    ));
+}
+
+#[test]
+fn over60_second_rows_carry_capped() {
+    let (log, reports) = over60_fixture();
+    let rows = second_rows(&over60_case(), &log, &reports).unwrap();
+    let rows = rows.as_array().unwrap();
+    let last = rows.iter().find(|r| r["sec"] == 61).unwrap();
+    assert_eq!(last["handicap"]["capped"], json!(true));
+    assert_eq!(rows[0]["handicap"]["capped"], json!(false));
 }

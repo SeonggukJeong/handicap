@@ -76,6 +76,8 @@ pub struct ReportSecond {
     pub p50_ms: Option<f64>,
     pub p95_ms: Option<f64>,
     pub p99_ms: Option<f64>,
+    /// 그 초의 `windows` 줄 가운데 `capped`가 참인 줄이 있다.
+    pub capped: bool,
 }
 
 fn num(row: &Value, key: &str) -> f64 {
@@ -109,6 +111,7 @@ pub fn report_seconds(
         s.count += num(w, "count");
         s.errors += num(w, "error_count");
         s.n += num(w, "n");
+        s.capped |= w.get("capped").and_then(Value::as_bool) == Some(true);
         match w.get("status_counts").and_then(Value::as_object) {
             Some(codes) => {
                 for (k, v) in codes {

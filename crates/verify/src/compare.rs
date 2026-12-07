@@ -7,7 +7,7 @@ use crate::cases::{
     Shape, Structure,
 };
 use crate::record::{CaseLog, Ending, Record};
-use crate::report::fmt_diff;
+use crate::report::{fmt_diff, fmt_value};
 use crate::seconds::{
     ReportSecond, TruthSecond, base_second, off_zone, report_seconds, second_of, truth_seconds,
 };
@@ -88,6 +88,12 @@ pub const SECOND_P99_NOTE: &str = "위쪽은 판정하지 않음(한 초의 p99�
 pub const STDEV_NOT_JUDGED_NOTE: &str = "판정하지 않음(이 판의 판정 대상이 아님)";
 /// 응답 시간 통계가 이 값(µs)으로 잘린다.
 const CAP_US: u64 = 60_000_000;
+/// 이 값(µs) 이상 `CAP_US` 미만인 응답은 잘림 여부를 가를 수 없다.
+const NEAR_CAP_US: u64 = 59_000_000;
+pub const NO_OVER60_REASON: &str = "60초를 넘는 응답이 기록되지 않음";
+pub const NEAR_CAP_REASON: &str = "59초 이상 60초 미만인 응답이 있어 잘림을 판정할 수 없음";
+const CAPPED_LABEL: &str = "잘림 표시";
+const CAPPED_SECONDS_LABEL: &str = "잘림 표시가 붙은 초 수";
 
 fn judge(
     label: String,
@@ -402,15 +408,24 @@ fn stat_items(
         } else {
             None
         };
-        out.push(judge(
-            format!("{prefix}{} {}", side.name, stat_label(stat)),
-            Unit::Micros,
-            t,
-            m,
-            Some(lower),
-            upper,
-            note,
-        ));
+        let label = format!("{prefix}{} {}", side.name, stat_label(stat));
+        if spec.over60 && stat == Stat::Max {
+            out.push(sourced(
+                judge(
+                    label,
+                    Unit::Micros,
+                    CAP_US as f64,
+                    m,
+                    Some(0.0),
+                    Some(0.0),
+                    None,
+                ),
+                Reference::Expected,
+                Source::Handicap,
+            ));
+            continue;
+        }
+        out.push(judge(label, Unit::Micros, t, m, Some(lower), upper, note));
     }
 }
 
@@ -445,6 +460,27 @@ fn stdev_item(
         item.verdict = Verdict::Mismatch;
     }
     Some(item)
+}
+
+/// 요약 통계의 `capped`가 참이면 1, 거짓이면 0, 없거나 불리언이 아니면 값 없음. 기대값 1.
+fn capped_item(prefix: &str, summary: Option<&Value>) -> Item {
+    let measured = summary
+        .and_then(|s| s.get("capped"))
+        .and_then(Value::as_bool)
+        .map_or(f64::NAN, |b| if b { 1.0 } else { 0.0 });
+    sourced(
+        judge(
+            format!("{prefix}{CAPPED_LABEL}"),
+            Unit::Count,
+            1.0,
+            measured,
+            Some(0.0),
+            Some(0.0),
+            None,
+        ),
+        Reference::Expected,
+        Source::Handicap,
+    )
 }
 
 /// 스텝별 본문까지 통계와 요약 통계의 일곱 칸 가운데 다른 칸 수(기대값 0).
@@ -529,14 +565,22 @@ fn latency_items(
         };
         let body = BasisSide {
             name: "본문까지",
-            truth: records.iter().filter_map(|r| last_us(r)).collect(),
+            truth: records
+                .iter()
+                .filter_map(|r| last_us(r))
+                .map(|v| v.min(CAP_US))
+                .collect(),
             measured: summary,
             missing_note: NO_SUMMARY_STATS,
             a_us: &|t, st| t.body_a_us(spec.id, st),
         };
         let header = BasisSide {
             name: "헤더까지",
-            truth: records.iter().filter_map(|r| r.head_us()).collect(),
+            truth: records
+                .iter()
+                .filter_map(|r| r.head_us())
+                .map(|v| v.min(CAP_US))
+                .collect(),
             measured: step_side("header"),
             missing_note: "리포트에 스텝별 헤더까지 통계가 없음(정답 서버 칸은 p50)",
             a_us: &|t, st| t.a_us(spec.id, st),
@@ -551,6 +595,9 @@ fn latency_items(
         stat_items(spec, prefix, &body, k, tol, &STATS, out);
         if spec.stdev {
             out.extend(stdev_item(spec, prefix, &records, summary, tol));
+        }
+        if spec.over60 {
+            out.push(capped_item(prefix, summary));
         }
         stat_items(spec, prefix, &header, k, tol, &STATS, out);
         out.push(same_as_summary_item(prefix, step_side("body"), summary));
@@ -846,6 +893,15 @@ fn compare_case_with_seconds(
     let all: Vec<&Record> = log.records.iter().collect();
     if spec.seconds && off_zone(&all, tol.edge_margin_ms()) > 0 {
         return (CaseOutcome::ExecFailed(OFF_ZONE_REASON.to_string()), None);
+    }
+    if spec.over60 {
+        let longs: Vec<u64> = all.iter().filter_map(|r| last_us(r)).collect();
+        if longs.iter().any(|v| (NEAR_CAP_US..CAP_US).contains(v)) {
+            return (CaseOutcome::ExecFailed(NEAR_CAP_REASON.to_string()), None);
+        }
+        if !longs.iter().any(|&v| v >= CAP_US) {
+            return (CaseOutcome::ExecFailed(NO_OVER60_REASON.to_string()), None);
+        }
     }
     let rate_span = spec.check_rate.then(|| read_span_secs(&all));
     if rate_span.is_some_and(|s| s <= 0.0) {
@@ -1193,6 +1249,7 @@ fn second_items(spec: &CaseSpec, tol: &Tolerances, sd: &SecondData) -> Vec<Item>
             .map(|l| (l.to_string(), Unit::Count));
         let stats = SECOND_STATS
             .into_iter()
+            .filter(|_| !spec.over60)
             .map(|s| (second_stat_label(s), Unit::Seconds));
         for (label, unit) in counts.chain(stats) {
             out.push(expected_zero(
@@ -1201,6 +1258,11 @@ fn second_items(spec: &CaseSpec, tol: &Tolerances, sd: &SecondData) -> Vec<Item>
                 f64::NAN,
                 Some(NO_WINDOWS_NOTE.to_string()),
             ));
+        }
+        if spec.over60 {
+            let mut item = capped_seconds_item(sd, f64::NAN);
+            item.note = Some(NO_WINDOWS_NOTE.to_string());
+            out.push(item);
         }
         return out;
     };
@@ -1218,10 +1280,36 @@ fn second_items(spec: &CaseSpec, tol: &Tolerances, sd: &SecondData) -> Vec<Item>
     }
     out.push(present);
     second_count_items(sd, rep, &mut out);
-    for stat in SECOND_STATS {
-        out.push(second_latency_item(spec, tol, sd, rep, stat));
+    if spec.over60 {
+        let measured = rep.values().filter(|r| r.capped).count();
+        out.push(capped_seconds_item(sd, measured as f64));
+    } else {
+        for stat in SECOND_STATS {
+            out.push(second_latency_item(spec, tol, sd, rep, stat));
+        }
     }
     out
+}
+
+/// 정답 = 60초 이상인 표본이 든 정답 초의 수, 값 = `capped`가 붙은 리포트 초의 수.
+fn capped_seconds_item(sd: &SecondData, measured: f64) -> Item {
+    let truth = sd
+        .truth
+        .values()
+        .filter(|t| t.samples.iter().any(|&v| v >= CAP_US))
+        .count();
+    let max = sd
+        .truth
+        .values()
+        .flat_map(|t| t.samples.iter().copied())
+        .max()
+        .map_or(f64::NAN, |v| v as f64);
+    let mut item = count_item(CAPPED_SECONDS_LABEL, truth as u64, measured);
+    item.note = Some(format!(
+        "정답 서버의 실제 최대 {}",
+        fmt_value(max, Unit::Micros)
+    ));
+    item
 }
 
 /// `raw.json`에 싣는 초마다의 두 쪽 값. `sec`은 정답 서버가 첫 요청을 읽은 초부터 센 번호다(절대 시각을 싣지 않는다).
@@ -1273,6 +1361,7 @@ fn second_rows_from(sd: &SecondData) -> Value {
                     "p50_ms": r.p50_ms,
                     "p95_ms": r.p95_ms,
                     "p99_ms": r.p99_ms,
+                    "capped": r.capped,
                 })
             });
             json!({ "sec": k - sd.base, "truth": truth, "handicap": handicap })

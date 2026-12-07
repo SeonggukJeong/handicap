@@ -77,6 +77,7 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         redirect: false,
         seconds: None,
         steady: None,
+        over60: false,
     }
 }
 

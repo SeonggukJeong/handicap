@@ -1495,3 +1495,114 @@ fn report_queries_plain_and_steady() {
         ])
     );
 }
+
+fn backstop_body(value: &str) -> &'static str {
+    Box::leak(
+        format!(
+            r#"{{"version":"0.19.0","pool_mode":false,"settings":[{{"key":"worker_capacity_vus","value":2000}},{{"key":"run_backstop_grace_seconds","value":{value}}}]}}"#
+        )
+        .into_boxed_str(),
+    )
+}
+
+async fn backstop_precheck(value: &str) -> Precheck {
+    let stub = run_stub_with(StubCfg {
+        settings: Some(backstop_body(value)),
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    precheck(&target, Prep::BackstopGrace(60)).await
+}
+
+#[tokio::test]
+async fn backstop_precheck_runs_at_or_above_min() {
+    assert_eq!(backstop_precheck("60").await, Precheck::Run);
+    assert_eq!(backstop_precheck("120").await, Precheck::Run);
+}
+
+#[tokio::test]
+async fn backstop_precheck_skips_below_min() {
+    assert_eq!(
+        backstop_precheck("59").await,
+        Precheck::Skip(
+            "대상 설정(run 감시 여유 59초)이 61초 응답을 기다리기에 짧다(60초 이상이어야 한다)"
+                .into()
+        )
+    );
+}
+
+#[tokio::test]
+async fn backstop_precheck_fails_when_unreadable() {
+    let stub = run_stub(0, "completed", true).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    assert_eq!(
+        precheck(&target, Prep::BackstopGrace(60)).await,
+        Precheck::Fail(SETTINGS_READ_FAILED.into())
+    );
+    for body in [
+        r#"{"version":"0.19.0","pool_mode":false,"settings":[{"key":"worker_capacity_vus","value":2000}]}"#,
+        r#"{"version":"0.19.0","pool_mode":false,"settings":[{"key":"run_backstop_grace_seconds","value":"long"}]}"#,
+    ] {
+        let base = json_server(body).await;
+        let target = Target::attach(&base).await.unwrap();
+        assert_eq!(
+            precheck(&target, Prep::BackstopGrace(60)).await,
+            Precheck::Fail(SETTINGS_READ_FAILED.into()),
+            "{body}"
+        );
+    }
+}
+
+async fn pool_target(stub: &RunStub) -> Target {
+    let target = Target::attach_with(
+        &stub.base,
+        AttachOptions {
+            allow_remote: false,
+            allow_pool: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(target.pool && target.attached);
+    target
+}
+
+#[tokio::test]
+async fn backstop_precheck_ignores_pool_and_attach() {
+    let stub = run_stub_with(StubCfg {
+        pool: PoolReply::Mode(true),
+        settings: Some(backstop_body("120")),
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = pool_target(&stub).await;
+    assert_eq!(
+        precheck(&target, Prep::BackstopGrace(60)).await,
+        Precheck::Run
+    );
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn precheck_other_preps_unchanged() {
+    let stub = run_stub_with(StubCfg {
+        pool: PoolReply::Mode(true),
+        settings: Some(backstop_body("120")),
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = pool_target(&stub).await;
+    for prep in [
+        Prep::CapacityVus(4),
+        Prep::OpenWorkers(2),
+        Prep::SingleWorker(20),
+    ] {
+        assert_eq!(
+            precheck(&target, prep).await,
+            Precheck::Skip(SKIP_POOL.into()),
+            "{prep:?}"
+        );
+    }
+    assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 0);
+}

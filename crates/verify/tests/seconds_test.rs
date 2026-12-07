@@ -204,3 +204,17 @@ fn report_seconds_filters_while_reading() {
     assert_eq!(stray, 10_008);
     assert!(report_seconds(&json!({}), &(0..=1)).is_none());
 }
+
+#[test]
+fn report_seconds_reads_capped() {
+    let r = json!({ "windows": [
+        {"ts_second": 100, "count": 1, "capped": false},
+        {"ts_second": 100, "count": 1, "capped": true},
+        {"ts_second": 101, "count": 1},
+        {"ts_second": 102, "count": 1, "capped": false},
+    ]});
+    let (m, _) = report_seconds(&r, &ALL).expect("windows");
+    assert!(m[&100].capped);
+    assert!(!m[&101].capped);
+    assert!(!m[&102].capped);
+}

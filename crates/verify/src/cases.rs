@@ -39,6 +39,8 @@ pub struct CaseSpec {
     pub stdev: bool,
     /// 유지 구간을 준 시험이면 그 정의.
     pub steady: Option<SteadyDef>,
+    /// 60초를 넘는 응답이 든 시험 — 최대·잘림 표시를 약속대로 맞댄다.
+    pub over60: bool,
 }
 
 /// 유지 구간 기준 시험의 시간 정의(초).
@@ -57,6 +59,8 @@ pub enum Prep {
     OpenWorkers(u32),
     /// 그 VU 수가 부하기 한 대에 들어가야 한다.
     SingleWorker(u32),
+    /// 대상의 run 감시 여유(초)가 이 값 이상이어야 한다. 풀 모드·붙기 방식에서도 읽기만 한다.
+    BackstopGrace(u32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -164,6 +168,7 @@ fn base(
         seconds: false,
         stdev: false,
         steady: None,
+        over60: false,
     }
 }
 
@@ -207,6 +212,35 @@ pub fn steady_case(vus: u32, def: SteadyDef) -> CaseSpec {
     c.stdev = true;
     c.steady = Some(def);
     c.prep = Prep::SingleWorker(vus);
+    c
+}
+
+pub fn over60_case() -> CaseSpec {
+    let mut c = base(
+        "over60",
+        "60초를 넘는 응답",
+        "첫 요청은 61초, 나머지는 10ms · 응답은 초 가운데 구간에만 · VU 3 · 10초 · HTTP 타임아웃 90초"
+            .to_string(),
+        Arc::new(|r| Behavior {
+            avoid_edge: true,
+            ..plain(
+                if r.seq == 0 {
+                    Duration::from_secs(61)
+                } else {
+                    ms(10)
+                },
+                200,
+            )
+        }),
+        json!({
+            "vus": 3, "duration_seconds": 10, "latency_basis": "body", "http_timeout_seconds": 90
+        }),
+        10,
+    );
+    c.seconds = true;
+    c.stdev = true;
+    c.over60 = true;
+    c.prep = Prep::BackstopGrace(60);
     c
 }
 
