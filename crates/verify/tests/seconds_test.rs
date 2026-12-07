@@ -4,6 +4,8 @@ use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::seconds::{base_second, off_zone, report_seconds, truth_seconds};
 use serde_json::json;
 
+const ALL: std::ops::RangeInclusive<i64> = i64::MIN..=i64::MAX;
+
 fn rec(base: Instant, read_us: u64, sent_us: Option<u64>, status: u16) -> Record {
     let t_read = base + Duration::from_micros(read_us % 10_000_000);
     let t_head = t_read + Duration::from_micros(10_000);
@@ -105,7 +107,7 @@ fn report_seconds_sums_rows() {
         {"ts_second": 11, "count": 5, "error_count": 0, "status_counts": {"200": 5},
          "n": 5, "mean_us": 300, "p50_ms": 4, "p95_ms": 5, "p99_ms": 6},
     ]});
-    let m = report_seconds(&r).expect("windows");
+    let (m, _) = report_seconds(&r, &ALL).expect("windows");
     let s10 = &m[&10];
     assert_eq!(s10.rows, 2);
     assert_eq!((s10.count, s10.errors, s10.n), (100.0, 4.0, 96.0));
@@ -125,20 +127,20 @@ fn report_seconds_missing_keys() {
         {"ts_second": 10, "count": 7, "error_count": 0, "status_counts": {"200": 7},
          "n": 0, "p50_ms": 0, "p95_ms": 0, "p99_ms": 0},
     ]});
-    let m = report_seconds(&r).expect("windows");
+    let (m, _) = report_seconds(&r, &ALL).expect("windows");
     assert_eq!(m[&10].mean_us, None);
     assert_eq!(m[&10].p50_ms, Some(0.0));
     assert_eq!(m[&10].n, 0.0);
 
     let r = json!({"windows": [{"ts_second": 10}]});
-    let m = report_seconds(&r).expect("windows");
+    let (m, _) = report_seconds(&r, &ALL).expect("windows");
     assert!(m[&10].count.is_nan() && m[&10].errors.is_nan() && m[&10].n.is_nan());
 }
 
 #[test]
 fn report_seconds_without_windows() {
-    assert!(report_seconds(&json!({})).is_none());
-    assert!(report_seconds(&json!({"windows": 3})).is_none());
+    assert!(report_seconds(&json!({}), &ALL).is_none());
+    assert!(report_seconds(&json!({"windows": 3}), &ALL).is_none());
 }
 
 #[test]
@@ -168,4 +170,37 @@ fn off_zone_cut_off_body_is_judged_on_send_position() {
     assert_eq!(off_zone(&[&cut], 100), 0);
     cut.wall_sent_us = Some(T0 + 950_000);
     assert_eq!(off_zone(&[&cut], 100), 1);
+}
+
+/// spec T4. 범위 밖 줄은 맵에 넣지 않고 줄 수만 센다.
+#[test]
+fn report_seconds_filters_while_reading() {
+    let mut windows = vec![
+        json!({"ts_second": 100, "count": 1, "error_count": 0, "status_counts": {"200": 1}, "n": 1}),
+        json!({"ts_second": 110, "count": 2, "error_count": 0, "status_counts": {"200": 2}, "n": 2}),
+        // 양 끝 값은 안, 하나 밖은 밖.
+        json!({"ts_second": 99, "count": 1}),
+        json!({"ts_second": 111, "count": 1}),
+        // 같은 범위 밖 초 두 줄 → 줄 수로 2.
+        json!({"ts_second": 5, "count": 1}),
+        json!({"ts_second": 5, "count": 1}),
+        json!({"ts_second": i64::MIN, "count": 1}),
+        json!({"ts_second": i64::MAX, "count": 1}),
+        // ts_second가 없는 줄은 세지 않는다.
+        json!({"count": 1}),
+    ];
+    for k in 0..10_000i64 {
+        windows.push(json!({"ts_second": 1_000_000 + k, "count": 1}));
+    }
+    let r = json!({ "windows": windows });
+    let (m, stray) = report_seconds(&r, &(100..=110)).expect("windows");
+    assert_eq!(m.keys().copied().collect::<Vec<_>>(), vec![100, 110]);
+    assert_eq!(stray, 10_006);
+    assert_eq!(m[&110].count, 2.0);
+
+    // windows는 있지만 모두 범위 밖: Some(빈 맵, 줄 수). windows가 없으면 None. (Review Focus 5)
+    let (m, stray) = report_seconds(&r, &(0..=1)).expect("windows");
+    assert!(m.is_empty());
+    assert_eq!(stray, 10_008);
+    assert!(report_seconds(&json!({}), &(0..=1)).is_none());
 }

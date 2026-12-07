@@ -7,7 +7,7 @@ use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
 use crate::cases::{CaseSpec, Prep, Shape, Suite, scenario_yaml, suite};
-use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_any, second_rows};
+use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_with_seconds};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::{Tolerances, default_edge_margin_ms};
@@ -1036,18 +1036,19 @@ pub async fn run_suite_with(
                 }
             }
         };
-        let (run_id, log, reports, outcome) = match result {
+        let (run_id, log, reports, outcome, seconds) = match result {
             Err(_) if skipped.is_some() => (
                 None,
                 CaseLog::default(),
                 BTreeMap::new(),
                 CaseOutcome::Skipped(skipped.take().unwrap_or_default()),
+                None,
             ),
             Ok(e) => {
-                let outcome = compare_any(&spec, &e.log, &e.reports, &tol);
+                let (outcome, seconds) = compare_with_seconds(&spec, &e.log, &e.reports, &tol);
                 not_reached |=
                     matches!(&outcome, CaseOutcome::ExecFailed(m) if m == UNREACHABLE_REASON);
-                (Some(e.run_id), e.log, e.reports, outcome)
+                (Some(e.run_id), e.log, e.reports, outcome, seconds)
             }
             Err(f) => {
                 if f.still_running {
@@ -1059,6 +1060,7 @@ pub async fn run_suite_with(
                     CaseLog::default(),
                     BTreeMap::new(),
                     CaseOutcome::ExecFailed(f.reason),
+                    None,
                 )
             }
         };
@@ -1070,11 +1072,6 @@ pub async fn run_suite_with(
             count(Ending::OutOfProtocol),
         ];
         let new_conn_requests = log.records.iter().filter(|r| r.first_on_conn).count() as u64;
-        let seconds = if matches!(outcome, CaseOutcome::Compared(_)) {
-            second_rows(&spec, &log, &reports)
-        } else {
-            None
-        };
         let was_skipped = matches!(outcome, CaseOutcome::Skipped(_));
         let (step_new_conn, tag_summary) = if was_skipped {
             (Vec::new(), None)

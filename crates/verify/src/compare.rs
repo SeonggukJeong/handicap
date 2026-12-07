@@ -827,17 +827,28 @@ pub fn compare_case(
     reports: &BTreeMap<String, Value>,
     tol: &Tolerances,
 ) -> CaseOutcome {
+    compare_case_with_seconds(spec, log, reports, tol).0
+}
+
+/// `compare_case`의 본문. 둘째 값은 초별 값(`second_rows`와 같은 것)으로, 초별을 맞댄 비교가
+/// `Compared`로 끝났을 때만 `Some`이다. 리포트의 초 줄은 한 번만 읽는다.
+fn compare_case_with_seconds(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    tol: &Tolerances,
+) -> (CaseOutcome, Option<Value>) {
     if let Some(m) = log_failure(log) {
-        return CaseOutcome::ExecFailed(m);
+        return (CaseOutcome::ExecFailed(m), None);
     }
 
     let all: Vec<&Record> = log.records.iter().collect();
     if spec.seconds && off_zone(&all, tol.edge_margin_ms()) > 0 {
-        return CaseOutcome::ExecFailed(OFF_ZONE_REASON.to_string());
+        return (CaseOutcome::ExecFailed(OFF_ZONE_REASON.to_string()), None);
     }
     let rate_span = spec.check_rate.then(|| read_span_secs(&all));
     if rate_span.is_some_and(|s| s <= 0.0) {
-        return CaseOutcome::ExecFailed(TOO_FEW_FOR_RATE.to_string());
+        return (CaseOutcome::ExecFailed(TOO_FEW_FOR_RATE.to_string()), None);
     }
 
     let report = spec
@@ -860,7 +871,7 @@ pub fn compare_case(
         out.push(count.clone());
     }
     if let Err(m) = latency_items(spec, log, reports, tol, &mut out) {
-        return CaseOutcome::ExecFailed(m);
+        return (CaseOutcome::ExecFailed(m), None);
     }
     if let Some((_, bands)) = download {
         out.extend(bands);
@@ -870,14 +881,16 @@ pub fn compare_case(
         out.push(rate_item(all.len(), span, summary, tol));
     }
 
+    let mut seconds = None;
     if spec.seconds {
-        match second_items(spec, log, reports, tol) {
-            Ok(items) => with_section(SECTION_SECONDS, items, &mut out),
-            Err(m) => return CaseOutcome::ExecFailed(m),
-        }
+        let Some(sd) = second_data(spec, log, reports) else {
+            return (CaseOutcome::ExecFailed(NO_SECOND_INPUT.to_string()), None);
+        };
+        with_section(SECTION_SECONDS, second_items(spec, tol, &sd), &mut out);
+        seconds = Some(second_rows_from(&sd));
     }
 
-    CaseOutcome::Compared(out)
+    (CaseOutcome::Compared(out), seconds)
 }
 
 pub const SECTION_SECONDS: &str = "초별";
@@ -908,7 +921,7 @@ struct SecondData {
     truth: BTreeMap<i64, TruthSecond>,
     /// 정답 기록의 첫 초 − `STRAY_SECS`부터 끝 초 + `STRAY_SECS`까지의 리포트 초.
     report: Option<BTreeMap<i64, ReportSecond>>,
-    /// 그 범위 밖이라 뺀 리포트 초의 수.
+    /// 그 범위 밖이라 뺀 리포트 초 **줄**의 수.
     stray: usize,
 }
 
@@ -933,13 +946,10 @@ fn second_data(
     let first = truth.keys().next().copied().unwrap_or(base);
     let last = truth.keys().next_back().copied().unwrap_or(base);
     let span = first.saturating_sub(STRAY_SECS)..=last.saturating_add(STRAY_SECS);
-    let mut stray = 0;
-    let report = report_seconds(report).map(|mut m| {
-        let before = m.len();
-        m.retain(|k, _| span.contains(k));
-        stray = before - m.len();
-        m
-    });
+    let (report, stray) = match report_seconds(report, &span) {
+        Some((m, stray)) => (Some(m), stray),
+        None => (None, 0),
+    };
     Some(SecondData {
         base,
         truth,
@@ -1162,13 +1172,7 @@ fn second_latency_item(
 
 /// 초별 줄(소제목 「초별」): 요청이 있는 초 수, 건수 넷, 응답 시간 넷. 리포트에 `windows`가 없으면
 /// 모두 값 없음의 불일치.
-fn second_items(
-    spec: &CaseSpec,
-    log: &CaseLog,
-    reports: &BTreeMap<String, Value>,
-    tol: &Tolerances,
-) -> Result<Vec<Item>, String> {
-    let sd = second_data(spec, log, reports).ok_or(NO_SECOND_INPUT)?;
+fn second_items(spec: &CaseSpec, tol: &Tolerances, sd: &SecondData) -> Vec<Item> {
     let mut out = Vec::new();
     let Some(rep) = &sd.report else {
         out.push(count_item(
@@ -1190,26 +1194,26 @@ fn second_items(
                 Some(NO_WINDOWS_NOTE.to_string()),
             ));
         }
-        return Ok(out);
+        return out;
     };
     let mut present = count_item(
         SECOND_PRESENT_LABEL,
         sd.truth.len() as u64,
-        (rep.len() + sd.stray) as f64,
+        rep.len() as f64,
     );
     if sd.stray > 0 {
         present.verdict = Verdict::Mismatch;
         present.note = Some(format!(
-            "정답 기록의 앞뒤 {STRAY_SECS}초 밖인 리포트 초 {}개(초 번호는 싣지 않음)",
+            "정답 기록의 앞뒤 {STRAY_SECS}초 밖인 리포트 초 줄 {}개(초 번호는 싣지 않음)",
             sd.stray
         ));
     }
     out.push(present);
-    second_count_items(&sd, rep, &mut out);
+    second_count_items(sd, rep, &mut out);
     for stat in SECOND_STATS {
-        out.push(second_latency_item(spec, tol, &sd, rep, stat));
+        out.push(second_latency_item(spec, tol, sd, rep, stat));
     }
-    Ok(out)
+    out
 }
 
 /// `raw.json`에 싣는 초마다의 두 쪽 값. `sec`은 정답 서버가 첫 요청을 읽은 초부터 센 번호다(절대 시각을 싣지 않는다).
@@ -1222,7 +1226,10 @@ pub fn second_rows(
     if !spec.seconds {
         return None;
     }
-    let sd = second_data(spec, log, reports)?;
+    second_data(spec, log, reports).map(|sd| second_rows_from(&sd))
+}
+
+fn second_rows_from(sd: &SecondData) -> Value {
     let empty = BTreeMap::new();
     let rep = sd.report.as_ref().unwrap_or(&empty);
     let keys: BTreeSet<i64> = sd.truth.keys().chain(rep.keys()).copied().collect();
@@ -1263,7 +1270,7 @@ pub fn second_rows(
             json!({ "sec": k - sd.base, "truth": truth, "handicap": handicap })
         })
         .collect();
-    Some(Value::Array(rows))
+    Value::Array(rows)
 }
 
 /// 줄의 칸 값. 줄이 없거나 칸이 없으면 NaN.
@@ -1387,6 +1394,28 @@ fn band_item(label: &str, lo: u64, hi: u64, measured: f64) -> Item {
         measured_by: Source::Handicap,
         section: None,
         band: Some((lo, hi)),
+    }
+}
+
+/// `compare_any`와 같은 비교에 더해 초별 값(`second_rows`와 같은 것)을 함께 낸다. 둘째 값은 비교가
+/// `Compared`이고 `spec.seconds`일 때만 `Some`이다. 구조 시험은 초별 행을 만들지 않으므로 리포트의 초 줄을
+/// 읽는 것은 초별 값을 만드는 이 한 번뿐이고, 구조가 아닌 시험은 비교와 초별 값이 한 번의 읽기를 나눈다.
+pub fn compare_with_seconds(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    tol: &Tolerances,
+) -> (CaseOutcome, Option<Value>) {
+    if spec.structure.is_some() {
+        let o = compare_structured(spec, log, reports, tol);
+        let secs = if matches!(o, CaseOutcome::Compared(_)) {
+            second_rows(spec, log, reports)
+        } else {
+            None
+        };
+        (o, secs)
+    } else {
+        compare_case_with_seconds(spec, log, reports, tol)
     }
 }
 

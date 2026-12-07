@@ -6,7 +6,8 @@ use handicap_verify::cases::{
 };
 use handicap_verify::compare::{
     CaseOutcome, Item, NO_TABLE_NOTE, OFF_ZONE_REASON, Reference, SECOND_P99_NOTE, SECTION_SECONDS,
-    STDEV_NOT_JUDGED_NOTE, Source, Unit, Verdict, compare_case, second_rows,
+    STDEV_NOT_JUDGED_NOTE, Source, Unit, Verdict, compare_any, compare_case, compare_with_seconds,
+    second_rows,
 };
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::server::Req;
@@ -2211,11 +2212,11 @@ fn stray_report_seconds_are_counted_not_numbered() {
     let s = seconds_spec(LatencyMode::Judged);
     let v = run_sec(&s, &log, r.clone());
     let present = find(&v, "요청이 있는 초 수");
-    assert_eq!((present.truth, present.measured), (12.0, 18.0));
+    assert_eq!((present.truth, present.measured), (12.0, 13.0));
     assert_eq!(present.verdict, Verdict::Mismatch);
     assert_eq!(
         present.note.as_deref(),
-        Some("정답 기록의 앞뒤 60초 밖인 리포트 초 5개(초 번호는 싣지 않음)")
+        Some("정답 기록의 앞뒤 60초 밖인 리포트 초 줄 5개(초 번호는 싣지 않음)")
     );
     let counts = find(&v, "요청 수가 다른 초");
     assert_eq!(counts.measured, 1.0);
@@ -2239,7 +2240,7 @@ fn stray_report_seconds_are_counted_not_numbered() {
     assert_eq!(find(&v, "요청이 있는 초 수").note, None);
 }
 
-/// 리포트가 진짜 초 하나를 빼고 범위 밖 초 하나를 넣어 초 수가 같아져도 「요청이 있는 초 수」는 불일치다.
+/// 리포트가 진짜 초 하나를 빼고 범위 밖 초 하나를 넣으면 「요청이 있는 초 수」는 범위 안 초 수(11)로 불일치다.
 #[test]
 fn stray_second_swapped_for_a_real_one_is_mismatch() {
     let (log, mut r) = standard();
@@ -2248,6 +2249,73 @@ fn stray_second_swapped_for_a_real_one_is_mismatch() {
     w[n - 1]["ts_second"] = json!(i64::MAX);
     let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
     let present = find(&v, "요청이 있는 초 수");
-    assert_eq!(present.truth, present.measured);
+    assert_eq!((present.truth, present.measured), (12.0, 11.0));
     assert_eq!(present.verdict, Verdict::Mismatch);
+}
+
+/// spec T4: 리포트가 진짜 초를 모두 싣고 범위 밖 줄 하나를 더하면 두 값이 같아도(12 대 12) 불일치다.
+#[test]
+fn stray_row_with_all_real_seconds_is_mismatch() {
+    let (log, mut r) = standard();
+    r["windows"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"ts_second": i64::MAX, "count": 1, "error_count": 0, "n": 1}));
+    let v = run_sec(&seconds_spec(LatencyMode::Judged), &log, r);
+    let present = find(&v, "요청이 있는 초 수");
+    assert_eq!((present.truth, present.measured), (12.0, 12.0));
+    assert_eq!(present.verdict, Verdict::Mismatch);
+    assert_eq!(
+        present.note.as_deref(),
+        Some("정답 기록의 앞뒤 60초 밖인 리포트 초 줄 1개(초 번호는 싣지 않음)")
+    );
+}
+
+/// 범위 밖 초 10,000줄(서로 다른 초)이어도 raw.json의 초별 값은 범위 안 초만 싣는다.
+#[test]
+fn ten_thousand_stray_rows_do_not_reach_second_rows() {
+    let (log, mut r) = standard();
+    let w = r["windows"].as_array_mut().unwrap();
+    for k in 0..10_000i64 {
+        w.push(json!({"ts_second": 4_000_000_000i64 + k, "count": 1, "error_count": 0, "n": 1}));
+    }
+    let s = seconds_spec(LatencyMode::Judged);
+    let rows = second_rows(&s, &log, &one(r.clone())).expect("rows");
+    assert_eq!(rows.as_array().unwrap().len(), 12);
+    let v = run_sec(&s, &log, r);
+    assert_eq!(
+        find(&v, "요청이 있는 초 수").note.as_deref(),
+        Some("정답 기록의 앞뒤 60초 밖인 리포트 초 줄 10000개(초 번호는 싣지 않음)")
+    );
+}
+
+/// spec T5 ②: 새 입구의 초별 값 = second_rows, 행 = compare_any.
+#[test]
+fn compare_with_seconds_matches_the_two_old_paths() {
+    let (log, r) = standard();
+    let s = seconds_spec(LatencyMode::Judged);
+    let reports = one(r);
+    let (outcome, seconds) = compare_with_seconds(&s, &log, &reports, &sec_tol());
+    assert_eq!(seconds, second_rows(&s, &log, &reports));
+    assert!(seconds.is_some());
+    assert_eq!(
+        format!("{:?}", items(outcome)),
+        format!("{:?}", items(compare_any(&s, &log, &reports, &sec_tol())))
+    );
+}
+
+/// 초별을 맞대지 않는 시험과 「실행 실패」로 끝난 비교에는 초별 값이 없다.
+#[test]
+fn compare_with_seconds_gives_none_when_not_compared() {
+    let (log, r) = standard();
+    let mut s = seconds_spec(LatencyMode::Judged);
+    s.seconds = false;
+    let (_, seconds) = compare_with_seconds(&s, &log, &one(r.clone()), &sec_tol());
+    assert!(seconds.is_none());
+
+    let s = seconds_spec(LatencyMode::Judged);
+    let empty = CaseLog::default();
+    let (outcome, seconds) = compare_with_seconds(&s, &empty, &one(r), &sec_tol());
+    assert!(matches!(outcome, CaseOutcome::ExecFailed(_)));
+    assert!(seconds.is_none());
 }

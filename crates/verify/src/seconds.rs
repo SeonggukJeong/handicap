@@ -88,13 +88,22 @@ fn only_row(row: &Value, key: &str) -> Option<f64> {
 
 /// 리포트의 `windows`를 `ts_second`로 묶는다. `windows`가 없거나 배열이 아니면 None.
 /// 숫자 칸이 없는 줄은 그 칸을 NaN으로 더한다. `ts_second`가 없는 줄은 묶을 수 없어 뺀다.
-pub fn report_seconds(report: &Value) -> Option<BTreeMap<i64, ReportSecond>> {
+/// `ts_second`가 `span` 밖인 줄은 맵에 넣지 않고 줄 수만 센다(둘째 값).
+pub fn report_seconds(
+    report: &Value,
+    span: &std::ops::RangeInclusive<i64>,
+) -> Option<(BTreeMap<i64, ReportSecond>, usize)> {
     let windows = report.get("windows")?.as_array()?;
     let mut m: BTreeMap<i64, ReportSecond> = BTreeMap::new();
+    let mut stray = 0usize;
     for w in windows {
         let Some(ts) = w.get("ts_second").and_then(Value::as_i64) else {
             continue;
         };
+        if !span.contains(&ts) {
+            stray += 1;
+            continue;
+        }
         let s = m.entry(ts).or_default();
         s.rows += 1;
         s.count += num(w, "count");
@@ -119,7 +128,7 @@ pub fn report_seconds(report: &Value) -> Option<BTreeMap<i64, ReportSecond>> {
         s.p95_ms = only_row(w, "p95_ms").filter(|_| single);
         s.p99_ms = only_row(w, "p99_ms").filter(|_| single);
     }
-    Some(m)
+    Some((m, stray))
 }
 
 /// 경계 피하기 시험의 기록 가운데, 쓰기 전 시각의 초 안 위치가 `[margin, 1000 − margin)` 밖이거나
