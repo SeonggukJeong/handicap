@@ -70,6 +70,10 @@ pub struct Item {
     pub section: Option<String>,
     /// 띠로 판정하는 항목의 (아래 한계, 위 한계). Some이면 truth = 아래 한계.
     pub band: Option<(f64, f64)>,
+    /// 내보낸 파일의 묶음 줄에서 맞댄 칸 수. 그 밖의 줄은 None.
+    pub cells: Option<u64>,
+    /// 어긋난 칸의 목록(묶음 줄만). 그 밖의 줄은 비어 있다.
+    pub details: Vec<String>,
 }
 
 pub enum CaseOutcome {
@@ -124,6 +128,8 @@ fn judge(
         measured_by: Source::Handicap,
         section: None,
         band: None,
+        cells: None,
+        details: Vec::new(),
     }
 }
 
@@ -395,6 +401,8 @@ fn stat_items(
             measured_by: Source::Handicap,
             section: None,
             band: None,
+            cells: None,
+            details: Vec::new(),
         });
         return;
     };
@@ -1505,6 +1513,8 @@ fn band_item_in(label: &str, unit: Unit, lo: f64, hi: f64, measured: f64) -> Ite
         measured_by: Source::Handicap,
         section: None,
         band: Some((lo, hi)),
+        cells: None,
+        details: Vec::new(),
     }
 }
 

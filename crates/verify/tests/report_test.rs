@@ -37,6 +37,8 @@ fn item(
         measured_by: Source::Handicap,
         section: None,
         band: None,
+        cells: None,
+        details: Vec::new(),
     }
 }
 

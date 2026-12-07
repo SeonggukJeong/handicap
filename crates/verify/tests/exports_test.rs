@@ -1,4 +1,49 @@
-use handicap_verify::exports::{ReadError, clip_text, parse_csv};
+use handicap_verify::compare::{Item, Verdict};
+use handicap_verify::exports::{
+    BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, ReadError, SECTION_EXPORTS, clip_text,
+    compare_csv, parse_csv, unreadable_item,
+};
+
+fn stats() -> serde_json::Value {
+    serde_json::json!({
+        "min_us": 1000, "mean_us": 2500, "p50_us": 2000, "p90_us": 4000,
+        "p95_us": 5000, "p99_us": 6000, "max_us": 7001, "stdev_us": 1234, "capped": false
+    })
+}
+
+fn report() -> serde_json::Value {
+    serde_json::json!({
+        "summary": { "count": 30, "errors": 13, "rps": 10.0, "duration_seconds": 3, "stats": stats() },
+        "steps": [
+            { "step_id": "01HX0000000000000000000011", "count": 20, "error_count": 3, "stats": stats() },
+            { "step_id": "01HX0000000000000000000012", "count": 10, "error_count": 10, "stats": stats() }
+        ],
+        "sample": { "selected": "passed", "default": "passed", "split": true },
+        "latency_basis": { "selected": "body" },
+        "setup": {
+            "ok": 5, "failed": 1, "interrupted": 0,
+            "steps": [{
+                "step_id": "01HX0000000000000000000021", "count": 6, "errors": 1,
+                "p50_ms": 12, "p95_ms": 70000, "max_ms": 70000,
+                "status_counts": {}, "failure_kinds": {}
+            }]
+        }
+    })
+}
+
+const CSV: &str = "\
+step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped
+01HX0000000000000000000011,20,3,1.000,2.500,2.000,4.000,5.000,6.000,7.001,1.234,false
+01HX0000000000000000000012,10,10,,,,,,,,,
+*,30,13,1.000,2.500,2.000,4.000,5.000,6.000,7.001,1.234,false
+
+setup_ok,setup_failed,setup_interrupted
+5,1,0
+setup_step_id,count,error_count,p50_ms,p95_ms,max_ms,capped
+01HX0000000000000000000021,6,1,12,60000,60000,true
+
+latency_basis,body
+";
 
 fn rows(s: &str) -> Vec<Vec<String>> {
     parse_csv(s.as_bytes()).unwrap()
@@ -88,4 +133,495 @@ fn parse_csv_too_many_rows() {
     assert_eq!(parse_csv(ok.as_bytes()).unwrap().len(), MAX_CSV_ROWS);
     let over = "x\n".repeat(MAX_CSV_ROWS + 1);
     assert_eq!(parse_csv(over.as_bytes()), Err(ReadError::TooManyRows));
+}
+
+#[test]
+fn parse_csv_quote_inside_a_field_is_text() {
+    assert_eq!(rows("a\"b,c\n"), vec![vec!["a\"b", "c"]]);
+}
+
+fn run(csv: &str, report: &serde_json::Value) -> Vec<Item> {
+    compare_csv(
+        &parse_csv(csv.as_bytes()).unwrap(),
+        report,
+        "",
+        false,
+        false,
+    )
+    .items
+}
+
+fn bundle<'a>(items: &'a [Item], name: &str) -> &'a Item {
+    let label = format!("CSV · {name}");
+    items
+        .iter()
+        .find(|i| i.label == label)
+        .unwrap_or_else(|| panic!("줄 없음: {label}"))
+}
+
+#[test]
+fn matching_pair_is_all_match() {
+    let items = run(CSV, &report());
+    assert_eq!(items.len(), 3);
+    for (name, cells) in [
+        (BUNDLE_STEPS, 33),
+        (BUNDLE_SETUP, 9),
+        (BUNDLE_LATENCY_BASIS, 1),
+    ] {
+        let i = bundle(&items, name);
+        assert_eq!(i.verdict, Verdict::Match, "{name}");
+        assert_eq!(i.measured, 0.0, "{name}");
+        assert_eq!(i.cells, Some(cells), "{name}");
+        assert_eq!(i.note.as_deref(), Some(format!("맞댄 칸 {cells}").as_str()));
+        assert!(i.details.is_empty(), "{name}");
+        assert_eq!(i.section.as_deref(), Some(SECTION_EXPORTS));
+        assert_eq!((i.lower, i.upper), (None, None));
+    }
+}
+
+/// 맞는 CSV에서 한 곳을 바꾼다.
+fn mutated(from: &str, to: &str) -> String {
+    assert_eq!(CSV.matches(from).count(), 1, "한 번만 나와야 한다: {from}");
+    CSV.replace(from, to)
+}
+
+#[test]
+fn stat_cell_off_by_one_micro() {
+    let items = run(&mutated("11,20,3,1.000", "11,20,3,1.001"), &report());
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert_eq!(i.measured, 1.0);
+    assert_eq!(
+        i.details,
+        ["01HX0000000000000000000011 · min_ms: 파일 1.001, 리포트 1.000"]
+    );
+    assert_eq!(bundle(&items, BUNDLE_SETUP).verdict, Verdict::Match);
+}
+
+#[test]
+fn count_off_by_one() {
+    let items = run(&mutated("*,30,13", "*,31,13"), &report());
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(i.measured, 1.0);
+    assert_eq!(i.details, ["* · count: 파일 31, 리포트 30"]);
+}
+
+#[test]
+fn steps_row_missing() {
+    let items = run(
+        &mutated("01HX0000000000000000000012,10,10,,,,,,,,,\n", ""),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(i.measured, 11.0);
+    assert_eq!(i.cells, Some(33));
+    assert_eq!(i.details, ["01HX0000000000000000000012: 파일에 없는 줄"]);
+}
+
+#[test]
+fn steps_row_extra() {
+    let items = run(
+        &mutated("*,30,13", "ghost,1,0,,,,,,,,,\n*,30,13"),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(i.measured, 1.0);
+    assert_eq!(i.details, ["ghost: 리포트에 없는 줄"]);
+}
+
+#[test]
+fn short_row_is_mismatch() {
+    // 칸이 잘린 줄은 빈 칸을 기다리던 줄이어도 일치가 아니다.
+    let items = run(
+        &mutated(
+            "01HX0000000000000000000012,10,10,,,,,,,,,\n",
+            "01HX0000000000000000000012,10,10\n",
+        ),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(i.measured, 9.0);
+    assert_eq!(
+        i.details[0],
+        "01HX0000000000000000000012 · min_ms: 파일에 없는 칸"
+    );
+}
+
+#[test]
+fn long_row_is_mismatch() {
+    let items = run(
+        &mutated(
+            "01HX0000000000000000000012,10,10,,,,,,,,,\n",
+            "01HX0000000000000000000012,10,10,,,,,,,,,,x\n",
+        ),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(i.measured, 1.0);
+    assert_eq!(i.details, ["01HX0000000000000000000012: 남는 칸"]);
+}
+
+#[test]
+fn latency_basis_extra_field() {
+    let items = run(
+        &mutated("latency_basis,body\n", "latency_basis,body,x\n"),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_LATENCY_BASIS);
+    assert_eq!(i.measured, 1.0);
+}
+
+#[test]
+fn same_looking_clipped_values_still_mismatch() {
+    // 65자째에서만 다른 두 글자는 잘린 글자가 같아 보여도 어긋난 칸이다.
+    let mut r = report();
+    let long_a = format!("{}a", "s".repeat(64));
+    let long_b = format!("{}b", "s".repeat(64));
+    r["latency_basis"]["selected"] = serde_json::json!(long_a);
+    let items = run(
+        &mutated("latency_basis,body", &format!("latency_basis,{long_b}")),
+        &r,
+    );
+    assert_eq!(bundle(&items, BUNDLE_LATENCY_BASIS).measured, 1.0);
+}
+
+#[test]
+fn steps_row_twice() {
+    let line = "01HX0000000000000000000012,10,10,,,,,,,,,\n";
+    let items = run(&mutated(line, &format!("{line}{line}")), &report());
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(i.measured, 1.0);
+    assert_eq!(i.details, ["01HX0000000000000000000012: 같은 줄이 둘"]);
+}
+
+#[test]
+fn header_renamed() {
+    let items = run(
+        &mutated(
+            "p95_ms,p99_ms,max_ms,stdev_ms",
+            "p95,p99_ms,max_ms,stdev_ms",
+        ),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_STEPS);
+    // 모르는 머리글 1 + p95_ms를 기다리던 줄 셋.
+    assert_eq!(i.measured, 4.0);
+    assert_eq!(i.details[0], "머리글 p95: 리포트에 없는 칸");
+}
+
+#[test]
+fn blank_stats_when_all_failed() {
+    // 맞는 한 벌의 둘째 스텝(건수 = 오류 수)은 빈 칸이 옳다.
+    assert_eq!(
+        bundle(&run(CSV, &report()), BUNDLE_STEPS).verdict,
+        Verdict::Match
+    );
+}
+
+#[test]
+fn filled_where_blank_expected() {
+    let items = run(
+        &mutated(
+            "12,10,10,,,,,,,,,",
+            "12,10,10,1.000,2.500,2.000,4.000,5.000,6.000,7.001,1.234,false",
+        ),
+        &report(),
+    );
+    assert_eq!(bundle(&items, BUNDLE_STEPS).measured, 9.0);
+}
+
+#[test]
+fn blank_where_value_expected() {
+    let items = run(
+        &mutated(
+            "11,20,3,1.000,2.500,2.000,4.000,5.000,6.000,7.001,1.234,false",
+            "11,20,3,,,,,,,,,",
+        ),
+        &report(),
+    );
+    assert_eq!(bundle(&items, BUNDLE_STEPS).measured, 9.0);
+}
+
+#[test]
+fn sample_all_never_blanks() {
+    let mut r = report();
+    r["sample"]["default"] = serde_json::json!("all");
+    // 기본 표본이 all이면 건수 = 오류 수여도 칸이 차 있어야 한다 — 빈 칸 아홉이 어긋난다.
+    assert_eq!(bundle(&run(CSV, &r), BUNDLE_STEPS).measured, 9.0);
+    r.as_object_mut().unwrap().remove("sample");
+    assert_eq!(bundle(&run(CSV, &r), BUNDLE_STEPS).measured, 9.0);
+}
+
+#[test]
+fn capped_flipped() {
+    let items = run(
+        &mutated(
+            "*,30,13,1.000,2.500,2.000,4.000,5.000,6.000,7.001,1.234,false",
+            "*,30,13,1.000,2.500,2.000,4.000,5.000,6.000,7.001,1.234,true",
+        ),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(i.details, ["* · capped: 파일 true, 리포트 false"]);
+}
+
+#[test]
+fn setup_ms_not_capped() {
+    let items = run(
+        &mutated("6,1,12,60000,60000,true", "6,1,12,70000,60000,true"),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_SETUP);
+    assert_eq!(i.measured, 1.0);
+    assert_eq!(
+        i.details,
+        ["01HX0000000000000000000021 · p95_ms: 파일 70000, 리포트 60000"]
+    );
+}
+
+#[test]
+fn setup_block_missing() {
+    let cut = "setup_ok,setup_failed,setup_interrupted\n5,1,0\nsetup_step_id,count,error_count,p50_ms,p95_ms,max_ms,capped\n01HX0000000000000000000021,6,1,12,60000,60000,true\n\n";
+    let items = run(&mutated(cut, ""), &report());
+    let i = bundle(&items, BUNDLE_SETUP);
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert_eq!((i.cells, i.measured), (Some(9), 9.0));
+}
+
+#[test]
+fn setup_block_unexpected() {
+    let mut r = report();
+    r.as_object_mut().unwrap().remove("setup");
+    let items = run(CSV, &r);
+    assert!(
+        items
+            .iter()
+            .all(|i| i.label != format!("CSV · {BUNDLE_SETUP}"))
+    );
+    let i = bundle(&items, BUNDLE_STEPS);
+    // 준비 스텝 블록의 네 줄이 모르는 줄이다.
+    assert_eq!(i.measured, 4.0);
+    assert_eq!(i.details[0], "모르는 줄: setup_ok");
+}
+
+#[test]
+fn latency_basis_wrong_value() {
+    let items = run(
+        &mutated("latency_basis,body", "latency_basis,header"),
+        &report(),
+    );
+    let i = bundle(&items, BUNDLE_LATENCY_BASIS);
+    assert_eq!(i.details, ["latency_basis · 값: 파일 header, 리포트 body"]);
+}
+
+#[test]
+fn latency_basis_line_missing() {
+    let items = run(&mutated("\nlatency_basis,body\n", ""), &report());
+    let i = bundle(&items, BUNDLE_LATENCY_BASIS);
+    assert_eq!(
+        (i.verdict, i.cells, i.measured),
+        (Verdict::Mismatch, Some(1), 1.0)
+    );
+}
+
+#[test]
+fn report_without_steps_is_mismatch_without_value() {
+    let mut r = report();
+    r.as_object_mut().unwrap().remove("steps");
+    let i = bundle(&run(CSV, &r), BUNDLE_STEPS).clone();
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.cells, Some(0));
+}
+
+#[test]
+fn report_duplicate_step_id() {
+    let mut r = report();
+    let first = r["steps"][0].clone();
+    r["steps"].as_array_mut().unwrap().push(first);
+    let i = bundle(&run(CSV, &r), BUNDLE_STEPS).clone();
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(
+        i.details
+            .iter()
+            .any(|d| d == "01HX0000000000000000000011: 리포트에 같은 줄이 둘")
+    );
+}
+
+#[test]
+fn report_without_summary_is_mismatch() {
+    // summary가 없으면 줄을 만들지 못한다(R9). CSV에서는 summary가 있으면 `*` 줄 11칸이 늘 있어
+    // 「기다린 칸 0」(R8)에 닿는 다른 길이 없다.
+    let r = serde_json::json!({ "steps": [], "sample": { "default": "passed" } });
+    let i = bundle(&run("step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n", &r), BUNDLE_STEPS).clone();
+    assert_eq!(i.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn json_text_is_all_mismatch() {
+    let items = run("{\"id\":\"x\",\"status\":\"completed\"}\n", &report());
+    assert!(items.iter().all(|i| i.verdict == Verdict::Mismatch));
+    assert_eq!(items.len(), 3);
+}
+
+#[test]
+fn empty_body_is_mismatch() {
+    let items = run("", &report());
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|i| i.verdict == Verdict::Mismatch));
+}
+
+#[test]
+fn details_are_capped() {
+    let mut csv = String::from(
+        "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n",
+    );
+    for n in 0..5000 {
+        csv.push_str(&format!("ghost{n},1,0,,,,,,,,,\n"));
+    }
+    let i = bundle(&run(&csv, &report()), BUNDLE_STEPS).clone();
+    // 남는 줄 5,000 + 빠진 줄 셋(33칸).
+    assert_eq!(i.measured, 5033.0);
+    assert_eq!(i.details.len(), 21);
+    // 적힌 20줄은 남는 줄 20개(1칸씩)다.
+    assert_eq!(i.details[20], "보이지 않은 나머지 5013칸");
+}
+
+#[test]
+fn long_and_control_text_is_clipped_in_details() {
+    let evil = format!("<b>{}\u{1b}[31m", "x".repeat(200));
+    let items = run(
+        &mutated("*,30,13", &format!("{evil},1,0,,,,,,,,,\n*,30,13")),
+        &report(),
+    );
+    let d = &bundle(&items, BUNDLE_STEPS).details[0];
+    assert!(!d.contains('\u{1b}'));
+    assert!(d.chars().count() <= 65 + ": 리포트에 없는 줄".chars().count());
+    assert!(d.contains('…'));
+}
+
+#[test]
+fn basis_prefix_in_labels() {
+    let rows = parse_csv(CSV.as_bytes()).unwrap();
+    let whole = compare_csv(&rows, &report(), "whole", false, false).items;
+    assert_eq!(
+        whole[0].label,
+        format!("run 전체 기준 CSV · {BUNDLE_STEPS}")
+    );
+    let steady = compare_csv(&rows, &report(), "steady", false, false).items;
+    assert_eq!(
+        steady[0].label,
+        format!("유지 구간 기준 CSV · {BUNDLE_STEPS}")
+    );
+}
+
+#[test]
+fn over60_rows() {
+    let mut r = report();
+    r["summary"]["stats"]["max_us"] = serde_json::json!(60_000_000);
+    r["summary"]["stats"]["capped"] = serde_json::json!(true);
+    let csv = mutated(
+        "*,30,13,1.000,2.500,2.000,4.000,5.000,6.000,7.001,1.234,false",
+        "*,30,13,1.000,2.500,2.000,4.000,5.000,6.000,60000.000,1.234,true",
+    );
+    let rows = parse_csv(csv.as_bytes()).unwrap();
+    let items = compare_csv(&rows, &r, "", true, false).items;
+    assert_eq!(items.len(), 5);
+    let max = items
+        .iter()
+        .find(|i| i.label == "CSV · 전체 줄의 최대")
+        .unwrap();
+    assert_eq!(
+        (max.truth, max.measured, max.verdict),
+        (60000.0, 60000.0, Verdict::Match)
+    );
+    let cap = items
+        .iter()
+        .find(|i| i.label == "CSV · 전체 줄의 잘림 표시")
+        .unwrap();
+    assert_eq!(
+        (cap.truth, cap.measured, cap.verdict),
+        (1.0, 1.0, Verdict::Match)
+    );
+
+    // 잘림이 걸리지 않은 파일은 묶음 줄이 일치여도 이 두 줄이 불일치다.
+    let plain = compare_csv(
+        &parse_csv(CSV.as_bytes()).unwrap(),
+        &report(),
+        "",
+        true,
+        false,
+    )
+    .items;
+    let max = plain
+        .iter()
+        .find(|i| i.label == "CSV · 전체 줄의 최대")
+        .unwrap();
+    assert_eq!((max.measured, max.verdict), (7.001, Verdict::Mismatch));
+    let cap = plain
+        .iter()
+        .find(|i| i.label == "CSV · 전체 줄의 잘림 표시")
+        .unwrap();
+    assert_eq!((cap.measured, cap.verdict), (0.0, Verdict::Mismatch));
+}
+
+#[test]
+fn checks_are_kept_only_when_asked() {
+    let rows = parse_csv(CSV.as_bytes()).unwrap();
+    assert!(
+        compare_csv(&rows, &report(), "", false, false)
+            .checks
+            .is_empty()
+    );
+    let checks = compare_csv(&rows, &report(), "whole", false, true).checks;
+    assert_eq!(checks.len(), 33 + 9 + 1);
+    assert!(
+        checks
+            .iter()
+            .all(|c| c.same && c.file == "csv" && c.basis == "whole")
+    );
+    let c = checks
+        .iter()
+        .find(|c| c.row == "*" && c.column == "max_ms")
+        .unwrap();
+    assert_eq!(
+        (c.bundle, c.got.as_str(), c.want.as_str()),
+        (BUNDLE_STEPS, "7.001", "7.001")
+    );
+}
+
+#[test]
+fn checks_for_unexpected_rows_are_capped() {
+    let mut csv = String::from(
+        "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n",
+    );
+    for n in 0..5000 {
+        csv.push_str(&format!("ghost{n},1,0,,,,,,,,,\n"));
+    }
+    let rows = parse_csv(csv.as_bytes()).unwrap();
+    let r = serde_json::json!({
+        "summary": { "count": 1, "errors": 0 }, "steps": [], "sample": { "default": "all" }
+    });
+    let checks = compare_csv(&rows, &r, "", false, true).checks;
+    // 기다린 칸 11(`*` 줄) + 기다리지 않는 줄 20 + 나머지 한 줄.
+    assert_eq!(checks.len(), 11 + 20 + 1);
+    let rest = checks
+        .iter()
+        .find(|c| c.row == "보이지 않은 나머지")
+        .unwrap();
+    assert_eq!(rest.got, "4980");
+    assert_eq!(
+        checks.iter().filter(|c| c.row.starts_with("ghost")).count(),
+        20
+    );
+}
+
+#[test]
+fn unreadable_item_shape() {
+    let i = unreadable_item("CSV", "steady", "CSV를 읽지 못함");
+    assert_eq!(i.label, "유지 구간 기준 CSV · 파일을 읽지 못함");
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.note.as_deref(), Some("CSV를 읽지 못함"));
+    assert_eq!(i.section.as_deref(), Some(SECTION_EXPORTS));
 }

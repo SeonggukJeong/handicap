@@ -1,5 +1,11 @@
 //! 내려받은 내보내기 파일(CSV)을 읽는 바탕 — 줄·칸 나누기와 덧말용 글자 자르기.
 
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+use crate::compare::{EXTRA_ROWS, Item, Reference, Source, Unit, Verdict};
+
 /// 파일을 줄·칸으로 읽지 못한 까닭.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum ReadError {
@@ -97,4 +103,729 @@ pub fn parse_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, ReadError> {
         end_row(&mut rows, &mut fields, &mut field, &mut field_quoted)?;
     }
     Ok(rows)
+}
+
+pub const SECTION_EXPORTS: &str = "내보낸 파일";
+pub const BUNDLE_STEPS: &str = "스텝 표와 전체 줄";
+pub const BUNDLE_SETUP: &str = "준비 스텝 블록";
+pub const BUNDLE_LATENCY_BASIS: &str = "응답 시간 기준 줄";
+
+const STEP_COLUMNS: [&str; 12] = [
+    "step_id",
+    "count",
+    "error_count",
+    "min_ms",
+    "mean_ms",
+    "p50_ms",
+    "p90_ms",
+    "p95_ms",
+    "p99_ms",
+    "max_ms",
+    "stdev_ms",
+    "capped",
+];
+const STAT_COLUMNS: [(&str, &str); 8] = [
+    ("min_ms", "min_us"),
+    ("mean_ms", "mean_us"),
+    ("p50_ms", "p50_us"),
+    ("p90_ms", "p90_us"),
+    ("p95_ms", "p95_us"),
+    ("p99_ms", "p99_us"),
+    ("max_ms", "max_us"),
+    ("stdev_ms", "stdev_us"),
+];
+const SETUP_SUMMARY_COLUMNS: [&str; 3] = ["setup_ok", "setup_failed", "setup_interrupted"];
+const SETUP_STEP_COLUMNS: [&str; 7] = [
+    "setup_step_id",
+    "count",
+    "error_count",
+    "p50_ms",
+    "p95_ms",
+    "max_ms",
+    "capped",
+];
+const SETUP_CAP_MS: u64 = 60_000;
+const STAR: &str = "*";
+const SUMMARY_ROW: &str = "요약";
+const LATENCY_ROW: &str = "latency_basis";
+const LATENCY_COLUMN: &str = "값";
+const REST_ROW: &str = "보이지 않은 나머지";
+
+/// 기다린 칸 하나를 파일과 맞댄 결과.
+pub struct CellCheck {
+    pub file: &'static str,
+    pub basis: &'static str,
+    pub bundle: &'static str,
+    pub row: String,
+    pub column: String,
+    pub got: String,
+    pub want: String,
+    pub same: bool,
+}
+
+pub struct Compared {
+    pub items: Vec<Item>,
+    pub checks: Vec<CellCheck>,
+}
+
+struct ExpCell {
+    column: &'static str,
+    /// None = 리포트에서 값을 읽지 못함(어떤 칸과도 같지 않다).
+    want: Option<String>,
+}
+
+struct ExpRow {
+    key: String,
+    cells: Vec<ExpCell>,
+    /// 리포트에 같은 열쇠의 줄이 둘.
+    dup: bool,
+}
+
+/// 한 묶음의 맞댄 결과를 모으는 그릇.
+struct Bundle {
+    name: &'static str,
+    basis: &'static str,
+    label: String,
+    keep: bool,
+    expected: u64,
+    bad: u64,
+    covered: u64,
+    details: Vec<String>,
+    extras: u64,
+    checks: Vec<CellCheck>,
+}
+
+impl Bundle {
+    fn new(name: &'static str, basis: &'static str, keep: bool) -> Self {
+        Bundle {
+            name,
+            basis,
+            label: format!("{}CSV · {name}", basis_prefix(basis)),
+            keep,
+            expected: 0,
+            bad: 0,
+            covered: 0,
+            details: Vec::new(),
+            extras: 0,
+            checks: Vec::new(),
+        }
+    }
+
+    /// 어긋난 칸 `cells`개를 한 줄로 적는다. 적는 줄은 `EXTRA_ROWS`개까지다.
+    fn bad_line(&mut self, cells: u64, text: impl FnOnce() -> String) {
+        if cells == 0 {
+            return;
+        }
+        self.bad += cells;
+        if self.details.len() < EXTRA_ROWS {
+            self.details.push(text());
+            self.covered += cells;
+        }
+    }
+
+    fn push_check(
+        &mut self,
+        row: &str,
+        column: &str,
+        got: Option<&str>,
+        want: Option<&str>,
+        same: bool,
+    ) {
+        if !self.keep {
+            return;
+        }
+        self.checks.push(CellCheck {
+            file: "csv",
+            basis: self.basis,
+            bundle: self.name,
+            row: clip_text(row),
+            column: column.to_string(),
+            got: clip_text(got.unwrap_or("")),
+            want: clip_text(want.unwrap_or("")),
+            same,
+        });
+    }
+
+    /// 기다린 칸 하나. 같은지는 자르기 전의 글자로 본다.
+    fn cell(&mut self, row: &str, column: &str, got: Option<&str>, want: Option<&str>) {
+        self.expected += 1;
+        let same = matches!((got, want), (Some(g), Some(w)) if g == w);
+        if !same {
+            self.bad_line(1, || match got {
+                Some(g) => format!(
+                    "{} · {column}: 파일 {}, 리포트 {}",
+                    clip_text(row),
+                    clip_text(g),
+                    clip_text(want.unwrap_or(""))
+                ),
+                None => format!("{} · {column}: 파일에 없는 칸", clip_text(row)),
+            });
+        }
+        self.push_check(row, column, got, want, same);
+    }
+
+    /// 리포트가 기다리지 않는 것 하나(1칸). 검사 기록은 `EXTRA_ROWS`개까지만 남는다.
+    fn extra(&mut self, row: &str, text: impl FnOnce() -> String) {
+        self.extras += 1;
+        self.bad_line(1, text);
+        if self.extras <= EXTRA_ROWS as u64 {
+            self.push_check(row, "", None, None, false);
+        }
+    }
+
+    /// 파일에 통째로 없는 줄들: 그 줄들이 기다리던 칸이 모두 어긋난다.
+    fn missing_rows(&mut self, text: impl FnOnce() -> String, rows: &[ExpRow]) {
+        let n: u64 = rows.iter().map(|r| r.cells.len() as u64).sum();
+        self.expected += n;
+        self.bad_line(n, text);
+        for row in rows {
+            for c in &row.cells {
+                self.push_check(&row.key, c.column, None, c.want.as_deref(), false);
+            }
+        }
+    }
+
+    fn finish(mut self) -> (Item, Vec<CellCheck>) {
+        if self.keep && self.extras > EXTRA_ROWS as u64 {
+            let rest = self.extras - EXTRA_ROWS as u64;
+            self.push_check(REST_ROW, "", Some(&rest.to_string()), None, false);
+        }
+        let mut details = self.details;
+        if self.bad > self.covered {
+            details.push(format!("보이지 않은 나머지 {}칸", self.bad - self.covered));
+        }
+        let verdict = if self.bad == 0 && self.expected >= 1 {
+            Verdict::Match
+        } else {
+            Verdict::Mismatch
+        };
+        let mut item = export_item(
+            self.label,
+            Unit::Count,
+            0.0,
+            self.bad as f64,
+            verdict,
+            Some(format!("맞댄 칸 {}", self.expected)),
+        );
+        item.cells = Some(self.expected);
+        item.details = details;
+        (item, self.checks)
+    }
+}
+
+fn basis_prefix(basis: &str) -> &'static str {
+    match basis {
+        "whole" => "run 전체 기준 ",
+        "steady" => "유지 구간 기준 ",
+        _ => "",
+    }
+}
+
+fn export_item(
+    label: String,
+    unit: Unit,
+    truth: f64,
+    measured: f64,
+    verdict: Verdict,
+    note: Option<String>,
+) -> Item {
+    Item {
+        label,
+        unit,
+        truth,
+        measured,
+        lower: None,
+        upper: None,
+        verdict,
+        note,
+        reference: Reference::Expected,
+        measured_by: Source::Handicap,
+        section: Some(SECTION_EXPORTS.to_string()),
+        band: None,
+        cells: None,
+        details: Vec::new(),
+    }
+}
+
+/// 파일을 읽지 못한 항목. `file`은 "CSV"·"XLSX".
+pub fn unreadable_item(file: &str, basis: &'static str, reason: &str) -> Item {
+    export_item(
+        format!("{}{file} · 파일을 읽지 못함", basis_prefix(basis)),
+        Unit::Count,
+        0.0,
+        f64::NAN,
+        Verdict::Mismatch,
+        Some(reason.to_string()),
+    )
+}
+
+fn int(v: Option<&Value>) -> Option<u64> {
+    v.and_then(Value::as_u64)
+}
+
+fn exp_cell(column: &'static str, want: Option<String>) -> ExpCell {
+    ExpCell { column, want }
+}
+
+/// 열쇠가 겹치면 첫 줄만 두고 `dup`을 켠다.
+fn push_exp_row(
+    rows: &mut Vec<ExpRow>,
+    index: &mut HashMap<String, usize>,
+    key: String,
+    cells: Vec<ExpCell>,
+) {
+    if let Some(&i) = index.get(&key) {
+        if let Some(row) = rows.get_mut(i) {
+            row.dup = true;
+        }
+    } else {
+        index.insert(key.clone(), rows.len());
+        rows.push(ExpRow {
+            key,
+            cells,
+            dup: false,
+        });
+    }
+}
+
+fn step_cells(
+    count: Option<&Value>,
+    errors: Option<&Value>,
+    stats: Option<&Value>,
+    default_passed: bool,
+) -> Vec<ExpCell> {
+    let (count, errors) = (int(count), int(errors));
+    let stats = stats.filter(|s| s.is_object());
+    let blank = stats.is_none() || (default_passed && count.is_some() && count == errors);
+    let mut cells = vec![
+        exp_cell("count", count.map(|n| n.to_string())),
+        exp_cell("error_count", errors.map(|n| n.to_string())),
+    ];
+    for (column, key) in STAT_COLUMNS {
+        let want = match stats {
+            Some(s) if !blank => int(s.get(key)).map(|u| format!("{}.{:03}", u / 1000, u % 1000)),
+            _ => Some(String::new()),
+        };
+        cells.push(exp_cell(column, want));
+    }
+    let capped = match stats {
+        Some(s) if !blank => (s.get("capped").and_then(Value::as_bool) == Some(true)).to_string(),
+        _ => String::new(),
+    };
+    cells.push(exp_cell("capped", Some(capped)));
+    cells
+}
+
+/// 스텝 표와 전체 줄이 기다리는 줄들. 리포트에 `summary`·`steps`가 없으면 None.
+fn expected_steps(report: &Value) -> Option<Vec<ExpRow>> {
+    let summary = report.get("summary").filter(|v| v.is_object())?;
+    let steps = report.get("steps")?.as_array()?;
+    let default_passed = report
+        .get("sample")
+        .and_then(|s| s.get("default"))
+        .and_then(Value::as_str)
+        == Some("passed");
+    let mut rows = Vec::new();
+    let mut index = HashMap::new();
+    for s in steps {
+        let key = s.get("step_id").and_then(Value::as_str).unwrap_or("");
+        let cells = step_cells(
+            s.get("count"),
+            s.get("error_count"),
+            s.get("stats"),
+            default_passed,
+        );
+        push_exp_row(&mut rows, &mut index, key.to_string(), cells);
+    }
+    let cells = step_cells(
+        summary.get("count"),
+        summary.get("errors"),
+        summary.get("stats"),
+        default_passed,
+    );
+    push_exp_row(&mut rows, &mut index, STAR.to_string(), cells);
+    Some(rows)
+}
+
+/// 준비 스텝 블록이 기다리는 줄들(첫 줄이 요약). 리포트에 `setup`이 없으면 None.
+fn expected_setup(report: &Value) -> Option<Vec<ExpRow>> {
+    let setup = report.get("setup").filter(|v| !v.is_null())?;
+    let summary: Vec<ExpCell> = [
+        ("setup_ok", "ok"),
+        ("setup_failed", "failed"),
+        ("setup_interrupted", "interrupted"),
+    ]
+    .into_iter()
+    .map(|(column, key)| exp_cell(column, int(setup.get(key)).map(|n| n.to_string())))
+    .collect();
+    let mut rows = vec![ExpRow {
+        key: SUMMARY_ROW.to_string(),
+        cells: summary,
+        dup: false,
+    }];
+    let mut index = HashMap::new();
+    let steps = setup.get("steps").and_then(Value::as_array);
+    for s in steps.into_iter().flatten() {
+        let key = s.get("step_id").and_then(Value::as_str).unwrap_or("");
+        let ms = [
+            int(s.get("p50_ms")),
+            int(s.get("p95_ms")),
+            int(s.get("max_ms")),
+        ];
+        let capped = ms
+            .iter()
+            .all(Option::is_some)
+            .then(|| ms.iter().flatten().any(|&v| v >= SETUP_CAP_MS).to_string());
+        let clamp = |v: Option<u64>| v.map(|v| v.min(SETUP_CAP_MS).to_string());
+        let cells = vec![
+            exp_cell("count", int(s.get("count")).map(|n| n.to_string())),
+            exp_cell("error_count", int(s.get("errors")).map(|n| n.to_string())),
+            exp_cell("p50_ms", clamp(ms[0])),
+            exp_cell("p95_ms", clamp(ms[1])),
+            exp_cell("max_ms", clamp(ms[2])),
+            exp_cell("capped", capped),
+        ];
+        push_exp_row(&mut rows, &mut index, key.to_string(), cells);
+    }
+    Some(rows)
+}
+
+fn header_index(header: &[String]) -> HashMap<&str, usize> {
+    let mut idx = HashMap::new();
+    for (i, h) in header.iter().enumerate() {
+        idx.entry(h.as_str()).or_insert(i);
+    }
+    idx
+}
+
+/// 머리글의 같은 이름·모르는 이름을 1칸씩 센다. 같은 이름은 첫째 것을 쓴다.
+fn analyze_header<'a>(
+    b: &mut Bundle,
+    header: &'a [String],
+    known: &[&str],
+) -> HashMap<&'a str, usize> {
+    let idx = header_index(header);
+    for (i, h) in header.iter().enumerate() {
+        if idx.get(h.as_str()) != Some(&i) {
+            b.extra(h, || format!("머리글 {}: 같은 칸이 둘", clip_text(h)));
+        } else if !known.contains(&h.as_str()) {
+            b.extra(h, || format!("머리글 {}: 리포트에 없는 칸", clip_text(h)));
+        }
+    }
+    idx
+}
+
+fn lookup<'a>(idx: &HashMap<&str, usize>, row: &'a [String], column: &str) -> Option<&'a str> {
+    idx.get(column)
+        .and_then(|&i| row.get(i))
+        .map(String::as_str)
+}
+
+fn dup_report_row(b: &mut Bundle, exp: &ExpRow, file: Option<(&[String], &HashMap<&str, usize>)>) {
+    let n = exp.cells.len() as u64;
+    b.expected += n;
+    b.bad_line(n, || {
+        format!("{}: 리포트에 같은 줄이 둘", clip_text(&exp.key))
+    });
+    for c in &exp.cells {
+        let got = file.and_then(|(row, idx)| lookup(idx, row, c.column));
+        b.push_check(&exp.key, c.column, got, c.want.as_deref(), false);
+    }
+}
+
+/// 파일의 한 줄을 그 줄이 기다리던 칸들과 맞댄다. `width`는 머리글의 칸 수.
+fn compare_row(
+    b: &mut Bundle,
+    exp: &ExpRow,
+    row: &[String],
+    idx: &HashMap<&str, usize>,
+    width: usize,
+) {
+    if exp.dup {
+        dup_report_row(b, exp, Some((row, idx)));
+        return;
+    }
+    for c in &exp.cells {
+        b.cell(
+            &exp.key,
+            c.column,
+            lookup(idx, row, c.column),
+            c.want.as_deref(),
+        );
+    }
+    if row.len() > width {
+        b.extra(&exp.key, || format!("{}: 남는 칸", clip_text(&exp.key)));
+    }
+}
+
+/// 열쇠가 있는 표의 본문 줄들을 맞댄다. 기다린 줄마다 파일에서 만났는지를 돌려준다.
+fn run_table(
+    b: &mut Bundle,
+    width: usize,
+    idx: &HashMap<&str, usize>,
+    key_column: &str,
+    body: &[Vec<String>],
+    expected: &[ExpRow],
+) -> Vec<bool> {
+    let mut by_key: HashMap<&str, usize> = HashMap::new();
+    for (i, e) in expected.iter().enumerate() {
+        by_key.insert(e.key.as_str(), i);
+    }
+    let mut seen = vec![false; expected.len()];
+    let key_idx = idx.get(key_column).copied();
+    for row in body {
+        let key = key_idx.and_then(|k| row.get(k)).map(String::as_str);
+        let found = key.and_then(|k| by_key.get(k).copied());
+        match (key, found) {
+            (Some(k), Some(i)) => match (seen.get_mut(i), expected.get(i)) {
+                (Some(s), Some(exp)) if !*s => {
+                    *s = true;
+                    compare_row(b, exp, row, idx, width);
+                }
+                _ => b.extra(k, || format!("{}: 같은 줄이 둘", clip_text(k))),
+            },
+            _ => {
+                let first = row.first().map_or("", String::as_str);
+                b.extra(first, || format!("{}: 리포트에 없는 줄", clip_text(first)));
+            }
+        }
+    }
+    seen
+}
+
+/// 파일에서 만나지 못한 줄들을 리포트의 순서대로 센다.
+fn report_missing(b: &mut Bundle, expected: &[ExpRow], seen: &[bool]) {
+    for (exp, &s) in expected.iter().zip(seen) {
+        if s {
+            continue;
+        }
+        if exp.dup {
+            dup_report_row(b, exp, None);
+        } else {
+            b.missing_rows(
+                || format!("{}: 파일에 없는 줄", clip_text(&exp.key)),
+                std::slice::from_ref(exp),
+            );
+        }
+    }
+}
+
+fn unknown_line(b: &mut Bundle, row: &[String]) {
+    let first = row.first().map_or("", String::as_str);
+    b.extra(first, || format!("모르는 줄: {}", clip_text(first)));
+}
+
+/// 준비 스텝 블록 하나를 맞댄다. `rows[0]`이 요약, 나머지가 스텝 줄이다.
+fn compare_setup(b: &mut Bundle, block: Option<&[Vec<String>]>, rows: &[ExpRow]) {
+    let Some(block) = block else {
+        b.missing_rows(|| "준비 스텝 블록: 파일에 없는 줄".to_string(), rows);
+        return;
+    };
+    let (summary, steps) = rows.split_at(rows.len().min(1));
+    let head = block.first().map_or(&[][..], Vec::as_slice);
+    let idx = analyze_header(b, head, &SETUP_SUMMARY_COLUMNS);
+    match (block.get(1), summary.first()) {
+        (Some(value), Some(exp)) => compare_row(b, exp, value, &idx, head.len()),
+        (None, _) => b.missing_rows(|| format!("{SUMMARY_ROW}: 파일에 없는 줄"), summary),
+        (Some(_), None) => {}
+    }
+    let rest = block.get(2..).unwrap_or(&[]);
+    let at = rest
+        .iter()
+        .position(|r| r.first().map(String::as_str) == Some("setup_step_id"));
+    let (before, header, body) = match at {
+        Some(p) => (
+            rest.get(..p).unwrap_or(&[]),
+            rest.get(p).map_or(&[][..], Vec::as_slice),
+            rest.get(p + 1..).unwrap_or(&[]),
+        ),
+        None => (rest, &[][..], &[][..]),
+    };
+    for row in before {
+        unknown_line(b, row);
+    }
+    if at.is_some() {
+        let idx = analyze_header(b, header, &SETUP_STEP_COLUMNS);
+        let seen = run_table(b, header.len(), &idx, "setup_step_id", body, steps);
+        report_missing(b, steps, &seen);
+    } else {
+        report_missing(b, steps, &vec![false; steps.len()]);
+    }
+}
+
+fn compare_latency(b: &mut Bundle, row: Option<&[String]>, want: Option<&str>) {
+    let Some(row) = row else {
+        let exp = ExpRow {
+            key: LATENCY_ROW.to_string(),
+            cells: vec![exp_cell(LATENCY_COLUMN, want.map(str::to_string))],
+            dup: false,
+        };
+        b.missing_rows(
+            || format!("{LATENCY_ROW}: 파일에 없는 줄"),
+            std::slice::from_ref(&exp),
+        );
+        return;
+    };
+    b.cell(
+        LATENCY_ROW,
+        LATENCY_COLUMN,
+        row.get(1).map(String::as_str),
+        want,
+    );
+    if row.len() > 2 {
+        b.extra(LATENCY_ROW, || format!("{LATENCY_ROW}: 남는 칸"));
+    }
+}
+
+/// `*` 줄의 `max_ms`·`capped` 칸.
+fn star_cells<'a>(
+    idx: &HashMap<&str, usize>,
+    body: &'a [Vec<String>],
+) -> (Option<&'a str>, Option<&'a str>) {
+    let Some(&k) = idx.get("step_id") else {
+        return (None, None);
+    };
+    let row = body
+        .iter()
+        .find(|r| r.get(k).map(String::as_str) == Some(STAR));
+    match row {
+        Some(r) => (lookup(idx, r, "max_ms"), lookup(idx, r, "capped")),
+        None => (None, None),
+    }
+}
+
+/// 내보낸 CSV(줄·칸으로 읽은 것)를 리포트와 묶음마다 맞댄다.
+pub fn compare_csv(
+    rows: &[Vec<String>],
+    report: &Value,
+    basis: &'static str,
+    over60: bool,
+    keep_checks: bool,
+) -> Compared {
+    let blocks: Vec<&[Vec<String>]> = rows
+        .split(|r| r.is_empty())
+        .filter(|b| !b.is_empty())
+        .collect();
+    let (head, body): (&[String], &[Vec<String>]) = blocks
+        .first()
+        .and_then(|b| b.split_first())
+        .map_or((&[], &[]), |(h, rest)| (h.as_slice(), rest));
+
+    let steps_exp = expected_steps(report);
+    let setup_exp = expected_setup(report);
+    let latency_want = report
+        .get("latency_basis")
+        .filter(|v| !v.is_null())
+        .map(|l| l.get("selected").and_then(Value::as_str));
+
+    let mut setup_block: Option<&[Vec<String>]> = None;
+    let mut latency_row: Option<&[String]> = None;
+    let mut unknown_blocks: Vec<&[Vec<String>]> = Vec::new();
+    for blk in blocks.iter().skip(1).copied() {
+        let first = blk.first().and_then(|r| r.first()).map(String::as_str);
+        if first == Some("setup_ok") && setup_exp.is_some() && setup_block.is_none() {
+            setup_block = Some(blk);
+        } else if blk.len() == 1
+            && first == Some("latency_basis")
+            && latency_want.is_some()
+            && latency_row.is_none()
+        {
+            latency_row = blk.first().map(Vec::as_slice);
+        } else {
+            unknown_blocks.push(blk);
+        }
+    }
+
+    let mut items = Vec::new();
+    let mut checks = Vec::new();
+    let mut take = |(item, c): (Item, Vec<CellCheck>)| {
+        items.push(item);
+        checks.extend(c);
+    };
+
+    let steps_idx = header_index(head);
+    match &steps_exp {
+        Some(exp) => {
+            let mut b = Bundle::new(BUNDLE_STEPS, basis, keep_checks);
+            let idx = analyze_header(&mut b, head, &STEP_COLUMNS);
+            let seen = run_table(&mut b, head.len(), &idx, "step_id", body, exp);
+            for blk in &unknown_blocks {
+                for row in blk.iter() {
+                    unknown_line(&mut b, row);
+                }
+            }
+            report_missing(&mut b, exp, &seen);
+            take(b.finish());
+        }
+        None => {
+            let label = format!("{}CSV · {BUNDLE_STEPS}", basis_prefix(basis));
+            let mut item = export_item(
+                label,
+                Unit::Count,
+                0.0,
+                f64::NAN,
+                Verdict::Mismatch,
+                Some("리포트에 summary·steps가 없음".to_string()),
+            );
+            item.cells = Some(0);
+            take((item, Vec::new()));
+        }
+    }
+    if let Some(rows) = &setup_exp {
+        let mut b = Bundle::new(BUNDLE_SETUP, basis, keep_checks);
+        compare_setup(&mut b, setup_block, rows);
+        take(b.finish());
+    }
+    if let Some(want) = latency_want {
+        let mut b = Bundle::new(BUNDLE_LATENCY_BASIS, basis, keep_checks);
+        compare_latency(&mut b, latency_row, want);
+        take(b.finish());
+    }
+    if over60 {
+        let (max, capped) = star_cells(&steps_idx, body);
+        for item in over60_items(basis, max, capped) {
+            take((item, Vec::new()));
+        }
+    }
+    Compared { items, checks }
+}
+
+fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 2] {
+    let pre = basis_prefix(basis);
+    let value = max
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(f64::NAN);
+    let mut max_item = export_item(
+        format!("{pre}CSV · 전체 줄의 최대"),
+        Unit::Millis,
+        60000.0,
+        value,
+        if max == Some("60000.000") {
+            Verdict::Match
+        } else {
+            Verdict::Mismatch
+        },
+        None,
+    );
+    max_item.lower = Some(0.0);
+    max_item.upper = Some(0.0);
+    let flag = match capped {
+        Some("true") => 1.0,
+        Some("false") => 0.0,
+        _ => f64::NAN,
+    };
+    let cap_item = export_item(
+        format!("{pre}CSV · 전체 줄의 잘림 표시"),
+        Unit::Count,
+        1.0,
+        flag,
+        if flag == 1.0 {
+            Verdict::Match
+        } else {
+            Verdict::Mismatch
+        },
+        None,
+    );
+    [max_item, cap_item]
 }
