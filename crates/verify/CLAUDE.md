@@ -23,3 +23,5 @@
 - **유지 구간을 준 run은 기준을 안 주면 유지 구간 기준 리포트가 온다** — run 전체 줄은 `?basis=whole`로 받은 것만 읽는다(`report_queries`). 「구간 시작」의 띠는 실측 상수가 아니라 run을 만들기 직전의 벽시계와 첫 요청 시각에서 나온다 — 넓히지 않는다. (verify-timeaxis B)
 - **대상이 준 수로 나눈 값도 `is_finite`를 본다** — 아주 작은 양수(`5e-324`)로 나누면 정답이 무한대가 되고 「−inf ≥ −inf」가 참이라 거짓 「일치」가 났다(유지 구간 「초당 요청 수」). 60초 자르기(`capped`)는 리포트 통계와 맞대는 정답 표본을 만드는 모든 자리에 건다 — Handicap은 내려받기 시간도 60초까지만 기록한다. (verify-timeaxis B 최종 리뷰)
 - 보고서 모양의 기준은 목업 `docs/superpowers/mockups/2026-11-30-measurement-truth-report.html` 「합친 안」. 모양 확인은 `VERIFY_SAMPLE_OUT=<폴더> cargo test -p handicap-verify --test report_test -- --ignored`로 만든 표본을 인쇄 폭(718px)에서 넘침을 재서 한다. (measurement-truth)
+- **내보낸 파일은 정답 서버가 아니라 리포트 JSON과 맞대고 허용 폭이 없다** — 파일은 리포트 값을 옮겨 적은 것이다. 어긋나면 규칙을 느슨하게 하지 말고 `--dump-exports`로 그 칸을 떼어 보고한다. 파일은 늘 기본 표본이라 표본 인자 없는 리포트와 맞댄다(`export_plan`). (verify-export)
+- **파일에서 온 글자는 `clip_text`를 거쳐서만 보고서·터미널·`raw.json`에 싣는다** — 묶음마다 한 줄이고 어긋난 칸은 `EXTRA_ROWS`개까지다. 라이브러리의 오류 글자는 싣지 않고 정해 둔 사유 글만 쓴다. (verify-export)

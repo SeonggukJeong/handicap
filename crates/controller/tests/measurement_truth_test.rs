@@ -458,3 +458,86 @@ async fn short_suite_matches_truth() {
     };
     assert_eq!(item_in(&v, "구조", "부하기 수").verdict, Verdict::Mismatch);
 }
+
+fn export_fixture() -> handicap_controller::report::ReportJson {
+    let stats = |max_us: u64, capped: bool| {
+        serde_json::json!({
+            "min_us": 1000, "mean_us": 2500, "p50_us": 2000, "p90_us": 4000,
+            "p95_us": 5000, "p99_us": 6000, "max_us": max_us, "stdev_us": 1234,
+            "capped": capped
+        })
+    };
+    let step = |id: &str, count: u64, error_count: u64| {
+        serde_json::json!({
+            "step_id": id, "count": count, "error_count": error_count,
+            "status_counts": {}, "p50_ms": 2, "p95_ms": 5, "p99_ms": 6,
+            "stats": stats(7001, false), "loop_breakdown": []
+        })
+    };
+    serde_json::from_value(serde_json::json!({
+        "run": {
+            "id": "01HX0000000000000000000001", "scenario_id": "01HX0000000000000000000002",
+            "status": "completed", "profile": {}, "env": {},
+            "started_at": 1000, "ended_at": 4000, "created_at": 1000
+        },
+        "scenario_yaml": "",
+        "summary": {
+            "count": 30, "errors": 13, "rps": 10.0, "duration_seconds": 3,
+            "mean_ms": 2, "p50_ms": 2, "p95_ms": 5, "p99_ms": 6,
+            "stats": stats(60_000_000, true)
+        },
+        "windows": [],
+        "steps": [
+            step("01HX0000000000000000000011", 20, 3),
+            step("01HX0000000000000000000012", 10, 10)
+        ],
+        "status_distribution": {},
+        "if_breakdown": [],
+        "sample": { "selected": "passed", "default": "passed", "split": true },
+        "latency_basis": { "selected": "body" },
+        "setup": {
+            "ok": 5, "failed": 1, "interrupted": 0,
+            "steps": [{
+                "step_id": "01HX0000000000000000000021", "count": 6, "errors": 1,
+                "p50_ms": 12, "p95_ms": 70000, "max_ms": 70000,
+                "status_counts": {}, "failure_kinds": {}
+            }]
+        }
+    }))
+    .expect("픽스처가 ReportJson으로 읽힌다")
+}
+
+#[test]
+fn real_report_to_csv_matches_verify() {
+    use handicap_verify::exports::{compare_csv, parse_csv};
+    let report = export_fixture();
+    let bytes = handicap_controller::export::report_to_csv(&report);
+    let rows = parse_csv(&bytes).expect("컨트롤러가 낸 CSV를 읽는다");
+    let json = serde_json::to_value(&report).unwrap();
+    let items = compare_csv(&rows, &json, "", true, false).items;
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "CSV · 스텝 표와 전체 줄",
+            "CSV · 준비 스텝 블록",
+            "CSV · 응답 시간 기준 줄",
+            "CSV · 전체 줄의 최대",
+            "CSV · 전체 줄의 잘림 표시",
+        ]
+    );
+    for i in &items {
+        assert_eq!(i.verdict, Verdict::Match, "{} {:?}", i.label, i.details);
+    }
+
+    // 리포트 쪽 값 하나를 바꾸면 그 묶음이 불일치다.
+    let mut other = json.clone();
+    other["steps"][0]["count"] = serde_json::json!(json["steps"][0]["count"].as_u64().unwrap() + 1);
+    let items = compare_csv(&rows, &other, "", true, false).items;
+    assert_eq!(items[0].verdict, Verdict::Mismatch);
+    assert_eq!(items[0].measured, 1.0);
+    let mut other = json.clone();
+    other["setup"]["steps"][0]["p95_ms"] = serde_json::json!(59_999);
+    let items = compare_csv(&rows, &other, "", true, false).items;
+    assert_eq!(items[1].verdict, Verdict::Mismatch);
+}
