@@ -238,27 +238,47 @@ fn item_row(item: &Item) -> String {
             esc(item.note.as_deref().unwrap_or("판정하지 않음"))
         ),
     };
-    let (tr, diff_cls, verdict_cell) = if bad {
-        (
-            "<tr class=\"fail\">",
-            " class=\"bad\"",
-            "<td class=\"bad v\">불일치</td>",
-        )
+    let second_note = match item.note.as_deref() {
+        Some(n) if item.section.as_deref() == Some(SECTION_SECONDS) => Some(n),
+        _ => None,
+    };
+    let (fail, diff_cls, verdict_cell) = if bad {
+        (true, " class=\"bad\"", "<td class=\"bad v\">불일치</td>")
     } else {
-        ("<tr>", "", "<td class=\"ok v\">일치</td>")
+        (false, "", "<td class=\"ok v\">일치</td>")
     };
-    let label_note = match item.note.as_deref() {
-        Some(n) if item.section.as_deref() == Some(SECTION_SECONDS) => {
-            format!("<div class=\"note\">{}</div>", esc(n))
-        }
-        _ => String::new(),
+    let tr = match (fail, second_note.is_some()) {
+        (true, true) => "<tr class=\"fail has-note\">",
+        (true, false) => "<tr class=\"fail\">",
+        (false, true) => "<tr class=\"has-note\">",
+        (false, false) => "<tr>",
     };
-    format!(
-        "{tr}<td>{}{label_note}</td><td>{truth}</td><td>{handicap}</td><td{diff_cls}>{}</td>{bound_cells}{verdict_cell}</tr>",
+    let mut out = format!(
+        "{tr}<td>{}</td><td>{truth}</td><td>{handicap}</td><td{diff_cls}>{}</td>{bound_cells}{verdict_cell}</tr>",
         esc(&item.label),
         esc(&item_diff(diff, item)),
-    )
+    );
+    if let Some(n) = second_note {
+        let note_cls = if fail { "note-row fail" } else { "note-row" };
+        let _ = write!(
+            out,
+            "\n    <tr class=\"{note_cls}\"><td colspan=\"{}\"><div class=\"note\">{}</div></td></tr>",
+            DETAIL_HEAD.len(),
+            esc(n)
+        );
+    }
+    out
 }
+
+const DETAIL_HEAD: [&str; 7] = [
+    "<th>항목</th>",
+    "<th>정답 서버</th>",
+    "<th>Handicap</th>",
+    "<th>차이</th>",
+    "<th>허용 폭</th>",
+    "<th style=\"width:150px\">허용 폭 대비</th>",
+    "<th>판정</th>",
+];
 
 enum State {
     Match,
@@ -347,7 +367,9 @@ const STYLE: &str = r#"  :root { --ink:#1f2430; --sub:#5b6474; --line:#d9dee7; -
   .chip.ok { background:var(--okbg); } .chip.bad { background:var(--badbg); }
   .chip.skip { background:#eef1f6; color:var(--sub); }
   .note { font-size:12.5px; color:var(--sub); margin:6px 0 0; }
-  td .note { margin:2px 0 0; }
+  tr.has-note td { border-bottom:0; }
+  tr.note-row td { padding-top:0; white-space:normal; text-align:left; }
+  tr.note-row .note { margin:0; }
   .kv { display:grid; grid-template-columns: 150px 1fr; gap:4px 14px; font-size:13.5px; }
   .kv dt { color:var(--sub); } .kv dd { margin:0; }
   ul.plain { margin:6px 0 0; padding-left:18px; } ul.plain li { margin:3px 0; }
@@ -652,7 +674,7 @@ pub fn render_html(r: &SuiteResult) -> String {
                 );
             }
             CaseOutcome::Compared(items) => {
-                h.push_str("  <table>\n    <tr><th>항목</th><th>정답 서버</th><th>Handicap</th><th>차이</th><th>허용 폭</th><th style=\"width:150px\">허용 폭 대비</th><th>판정</th></tr>\n");
+                let _ = writeln!(h, "  <table>\n    <tr>{}</tr>", DETAIL_HEAD.concat());
                 let mut prev: Option<&str> = None;
                 for i in items {
                     if let Some(sec) = i.section.as_deref()
@@ -670,7 +692,8 @@ pub fn render_html(r: &SuiteResult) -> String {
                             });
                         let _ = writeln!(
                             h,
-                            "    <tr class=\"sub\"><td colspan=\"7\">{}{note}</td></tr>",
+                            "    <tr class=\"sub\"><td colspan=\"{}\">{}{note}</td></tr>",
+                            DETAIL_HEAD.len(),
                             esc(sec)
                         );
                     }

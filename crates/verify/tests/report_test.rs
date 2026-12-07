@@ -2142,14 +2142,31 @@ fn second_note_under_label() {
         "초별",
     ));
     let html = render_html(&suite(vec![spread_case_result(items)]));
-    let at = html.find("<td>초별 p95: 한계를 넘은 초").unwrap();
-    let label_cell = &html[at..at + html[at..].find("</td>").unwrap()];
+    let line = row(&html, "초별 p95: 한계를 넘은 초");
+    assert!(!line.contains("class=\"note\""), "{line}");
+    let at = html.find(line).unwrap() + line.len();
+    let after = &html[at..];
+    let after = after.strip_prefix("</tr>\n    ").unwrap_or(after);
+    assert!(after.starts_with("<tr class=\"note-row"), "{after}");
+    let note_row = &after[..after.find("</tr>").unwrap()];
     assert!(
-        label_cell.contains("<div class=\"note\">초 30개 · 다른 초: &lt;b&gt;3&lt;/b&gt;</div>"),
-        "{label_cell}"
+        note_row.contains("<div class=\"note\">초 30개 · 다른 초: &lt;b&gt;3&lt;/b&gt;</div></td>"),
+        "{note_row}"
     );
     assert!(!html.contains("<b>3</b>"));
-    assert!(html.contains("td .note { margin:2px 0 0; }"));
+    assert!(!html.contains("td .note"));
+}
+
+#[test]
+fn second_note_row_spans_all_columns() {
+    let html = render_html(&spread_report());
+    let head = html.find("<tr><th>항목</th>").unwrap();
+    let head_row = &html[head..head + html[head..].find("</tr>").unwrap()];
+    let columns = head_row.matches("<th").count();
+    assert!(columns > 1);
+    let note_row = html.find("<tr class=\"note-row").unwrap();
+    let td = &html[note_row..note_row + html[note_row..].find("</tr>").unwrap()];
+    assert!(td.contains(&format!("<td colspan=\"{columns}\">")), "{td}");
 }
 
 #[test]
