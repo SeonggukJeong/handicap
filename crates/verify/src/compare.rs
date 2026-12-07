@@ -11,7 +11,7 @@ use crate::report::fmt_diff;
 use crate::seconds::{
     ReportSecond, TruthSecond, base_second, off_zone, report_seconds, truth_seconds,
 };
-use crate::stats::{TruthStats, nearest_rank, truth_stats};
+use crate::stats::{TruthStats, nearest_rank, stdev_us, truth_stats};
 use crate::structure::{
     TAG_PROBLEM_REASON, by_range, distinct_vus, expected_order, iter_duplicates, iter_gap_vus,
     iter_holes_before_tail, loop_index_counts, order_violations, out_of_range, parallel_groups,
@@ -83,6 +83,9 @@ const NO_UPPER_NOTE: &str = "위쪽은 판정하지 않음(새 연결 요청 포
 const TOO_FEW_FOR_RATE: &str = "처리량을 계산할 요청이 부족함";
 const REDIRECT_NOTE: &str = "위쪽은 판정하지 않음(리다이렉트 응답을 받고 다시 보내는 시간 포함)";
 pub const NO_TABLE_NOTE: &str = "위쪽은 판정하지 않음(이 판의 판정 대상이 아님)";
+pub const STDEV_NOT_JUDGED_NOTE: &str = "판정하지 않음(이 판의 판정 대상이 아님)";
+/// 응답 시간 통계가 이 값(µs)으로 잘린다.
+const CAP_US: u64 = 60_000_000;
 
 fn judge(
     label: String,
@@ -409,6 +412,39 @@ fn stat_items(
     }
 }
 
+/// 본문까지 표준편차 한 줄. 정답 = 표본 기록의 본문까지 시간을 60초로 자른 표준편차.
+fn stdev_item(
+    spec: &CaseSpec,
+    prefix: &str,
+    records: &[&Record],
+    summary: Option<&Value>,
+    tol: &Tolerances,
+) -> Option<Item> {
+    let capped: Vec<u64> = records
+        .iter()
+        .filter_map(|r| last_us(r))
+        .map(|v| v.min(CAP_US))
+        .collect();
+    let truth = stdev_us(&capped)?;
+    let measured = summary
+        .and_then(|s| s.get("stdev_us"))
+        .map_or(f64::NAN, num);
+    let limits = tol.stdev_a_us(spec.id);
+    let mut item = judge(
+        format!("{prefix}본문까지 표준편차"),
+        Unit::Micros,
+        truth as f64,
+        measured,
+        limits.map(|(l, _)| -(l as f64)),
+        limits.map(|(_, u)| u as f64),
+        limits.is_none().then(|| STDEV_NOT_JUDGED_NOTE.to_string()),
+    );
+    if measured.is_nan() {
+        item.verdict = Verdict::Mismatch;
+    }
+    Some(item)
+}
+
 /// 스텝별 본문까지 통계와 요약 통계의 일곱 칸 가운데 다른 칸 수(기대값 0).
 /// 한쪽만 없으면 값 없음, 둘 다 없으면 0.
 fn same_as_summary_item(prefix: &str, step_body: Option<&Value>, summary: Option<&Value>) -> Item {
@@ -511,6 +547,9 @@ fn latency_items(
             ));
         }
         stat_items(spec, prefix, &body, k, tol, &STATS, out);
+        if spec.stdev {
+            out.extend(stdev_item(spec, prefix, &records, summary, tol));
+        }
         stat_items(spec, prefix, &header, k, tol, &STATS, out);
         out.push(same_as_summary_item(prefix, step_side("body"), summary));
     }

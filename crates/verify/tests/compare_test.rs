@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use handicap_verify::cases::{CaseSpec, LatencyMode, STEP_ID, Suite, scenario_yaml, suite};
+use handicap_verify::cases::{
+    CaseSpec, LatencyMode, STEP_ID, Suite, scenario_yaml, spread_case, suite,
+};
 use handicap_verify::compare::{
-    CaseOutcome, Item, NO_TABLE_NOTE, OFF_ZONE_REASON, Reference, SECTION_SECONDS, Source, Unit,
-    Verdict, compare_case, second_rows,
+    CaseOutcome, Item, NO_TABLE_NOTE, OFF_ZONE_REASON, Reference, SECTION_SECONDS,
+    STDEV_NOT_JUDGED_NOTE, Source, Unit, Verdict, compare_case, second_rows,
 };
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::server::Req;
@@ -1979,4 +1981,119 @@ fn second_latency_rows_use_seconds_unit() {
     for i in &v[5..] {
         assert_eq!(i.unit, Unit::Seconds, "{}", i.label);
     }
+}
+
+fn spread_reports(stdev: Option<u64>) -> (CaseLog, BTreeMap<String, Value>) {
+    let mut log = None;
+    let mut reports = BTreeMap::new();
+    for name in ["passed", "failed", "all"] {
+        let (l, mut r) = build_seconds(10_000, &[120; 12], name, &default_status);
+        match stdev {
+            Some(v) => r["summary"]["stats"]["stdev_us"] = json!(v),
+            None => {
+                r["summary"]["stats"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("stdev_us");
+            }
+        }
+        log.get_or_insert(l);
+        reports.insert(name.to_string(), r);
+    }
+    (log.unwrap(), reports)
+}
+
+fn halves(log: &mut CaseLog) {
+    for (i, r) in log.records.iter_mut().enumerate() {
+        let us = if i % 2 == 0 { 10_000 } else { 30_000 };
+        let t = r.t_read + Duration::from_micros(us);
+        r.t_head = Some(t);
+        r.t_last = Some(t);
+    }
+}
+
+fn spread_items(
+    spec: &CaseSpec,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    t: &Tolerances,
+) -> Vec<Item> {
+    items(compare_case(spec, log, reports, t))
+}
+
+const STDEV_ALL: &str = "모든 요청 본문까지 표준편차";
+
+#[test]
+fn stdev_matches() {
+    let (log, reports) = spread_reports(Some(0));
+    let v = spread_items(&spread_case(20, 20), &log, &reports, &sec_tol());
+    let i = find(&v, "통과한 요청 본문까지 표준편차");
+    assert_eq!(i.verdict, Verdict::Match);
+    assert_eq!((i.truth, i.measured, i.unit), (0.0, 0.0, Unit::Micros));
+    assert_eq!((i.lower, i.upper), (Some(-2_000.0), Some(2_000.0)));
+    assert_eq!(i.reference, Reference::TruthServer);
+    assert_eq!(i.measured_by, Source::Handicap);
+    let pos = v.iter().position(|x| x.label == i.label).unwrap();
+    assert_eq!(v[pos - 1].label, "통과한 요청 본문까지 최대");
+    assert_eq!(
+        find(&v, "실패한 요청 본문까지 표준편차").verdict,
+        Verdict::Match
+    );
+    assert_eq!(find(&v, STDEV_ALL).verdict, Verdict::Match);
+}
+
+#[test]
+fn stdev_doubled_or_halved_is_mismatch() {
+    let (mut log, reports) = spread_reports(Some(10_000));
+    halves(&mut log);
+    let v = spread_items(&spread_case(20, 20), &log, &reports, &sec_tol());
+    let i = find(&v, STDEV_ALL);
+    assert_eq!((i.truth, i.verdict), (10_000.0, Verdict::Match));
+    for wrong in [20_000u64, 5_000] {
+        let (_, reports) = spread_reports(Some(wrong));
+        let v = spread_items(&spread_case(20, 20), &log, &reports, &sec_tol());
+        let i = find(&v, STDEV_ALL);
+        assert_eq!(i.truth, 10_000.0);
+        assert_eq!(i.measured, wrong as f64);
+        assert_eq!(i.verdict, Verdict::Mismatch, "{wrong}");
+    }
+}
+
+#[test]
+fn stdev_missing_is_mismatch() {
+    let (log, reports) = spread_reports(None);
+    let v = spread_items(&spread_case(20, 20), &log, &reports, &sec_tol());
+    let i = find(&v, STDEV_ALL);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn stdev_without_table_is_not_judged() {
+    let (log, reports) = spread_reports(Some(12_345));
+    let t = Tolerances::for_os("macos", Suite::Full);
+    let v = spread_items(&spread_case(20, 20), &log, &reports, &t);
+    let i = find(&v, STDEV_ALL);
+    assert_eq!((i.lower, i.upper), (None, None));
+    assert_eq!(i.note.as_deref(), Some(STDEV_NOT_JUDGED_NOTE));
+    assert_eq!(i.verdict, Verdict::Match);
+}
+
+#[test]
+fn stdev_missing_without_table_is_mismatch() {
+    let (log, reports) = spread_reports(None);
+    let t = Tolerances::for_os("macos", Suite::Full);
+    let v = spread_items(&spread_case(20, 20), &log, &reports, &t);
+    let i = find(&v, STDEV_ALL);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn stdev_off_adds_no_row() {
+    let (log, reports) = spread_reports(Some(0));
+    let mut s = spread_case(20, 20);
+    s.stdev = false;
+    let v = spread_items(&s, &log, &reports, &sec_tol());
+    assert!(v.iter().all(|i| !i.label.contains("표준편차")));
 }

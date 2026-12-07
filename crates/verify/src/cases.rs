@@ -35,6 +35,8 @@ pub struct CaseSpec {
     pub prep: Prep,
     /// 초별 줄을 만든다.
     pub seconds: bool,
+    /// 본문까지 표준편차 줄을 만든다.
+    pub stdev: bool,
 }
 
 /// 시험을 돌리기 전에 대상 설정에 필요한 준비.
@@ -148,7 +150,28 @@ fn base(
         structure: None,
         prep: Prep::None,
         seconds: false,
+        stdev: false,
     }
+}
+
+pub fn spread_case(vus: u32, secs: u64) -> CaseSpec {
+    let mut c = base(
+        "spread",
+        "초별 값·퍼진 지연",
+        format!(
+            "지연 5–44ms(1ms 간격), 20건 중 1건 500 · 응답은 초 가운데 구간에만 · VU {vus} · {secs}초"
+        ),
+        Arc::new(|r| Behavior {
+            avoid_edge: true,
+            ..plain(ms(5 + r.seq % 40), if r.seq % 20 == 0 { 500 } else { 200 })
+        }),
+        closed_loop(vus, secs),
+        secs,
+    );
+    c.samples = &["passed", "failed", "all"];
+    c.seconds = true;
+    c.stdev = true;
+    c
 }
 
 fn fixed(vus: u32, secs: u64) -> CaseSpec {

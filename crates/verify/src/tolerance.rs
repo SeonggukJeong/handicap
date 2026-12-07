@@ -210,6 +210,14 @@ impl Tolerances {
         }
     }
 
+    /// 본문까지 표준편차의 (아래쪽, 위쪽) 허용 폭(µs). None = 판정하지 않음.
+    pub fn stdev_a_us(&self, _case_id: &str) -> Option<(u64, u64)> {
+        match self.table {
+            Table::Uniform(a) => Some((a, a)),
+            Table::Full | Table::Short => None,
+        }
+    }
+
     pub fn edge_margin_ms(&self) -> u32 {
         self.edge_margin_ms
     }

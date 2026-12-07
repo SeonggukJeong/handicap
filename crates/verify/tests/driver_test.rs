@@ -12,6 +12,7 @@ use handicap_verify::driver::{
     rest_error_text, run_end_line, run_suite_with, setting_failure, stop_run, wait_run,
     with_setting,
 };
+use handicap_verify::tolerance::default_edge_margin_ms;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -316,6 +317,7 @@ async fn unconfirmed_stop_skips_remaining_cases() {
     let bounds = Bounds {
         run_limit: Some(Duration::from_secs(1)),
         stop: Duration::from_secs(1),
+        ..Bounds::default()
     };
     let r = run_suite_with(&target, Suite::Short, false, &bounds)
         .await
@@ -345,6 +347,7 @@ async fn confirmed_stop_continues_with_next_case() {
     let bounds = Bounds {
         run_limit: Some(Duration::from_secs(1)),
         stop: Duration::from_secs(5),
+        ..Bounds::default()
     };
     let r = run_suite_with(&target, Suite::Short, false, &bounds)
         .await
@@ -641,6 +644,60 @@ async fn bad_version_text_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bounds_edge_margin_in_result() {
+    let stub = run_stub_with(StubCfg {
+        scenario_id: "../../api/x",
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let set = Bounds {
+        edge_margin_ms: Some(180),
+        ..Bounds::default()
+    };
+    let r = run_suite_with(&target, Suite::Short, false, &set)
+        .await
+        .unwrap();
+    assert_eq!((r.edge_margin_ms, r.edge_margin_default), (180, false));
+    let r = run_suite_with(&target, Suite::Short, false, &Bounds::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        (r.edge_margin_ms, r.edge_margin_default),
+        (default_edge_margin_ms(Suite::Short), true)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bounds_only_filters_suite() {
+    let stub = run_stub_with(StubCfg {
+        scenario_id: "../../api/x",
+        ..cfg(0, "completed", true)
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let only = Bounds {
+        only: Some("errors".into()),
+        ..Bounds::default()
+    };
+    let r = run_suite_with(&target, Suite::Short, false, &only)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
+    assert_eq!(ids, ["errors"]);
+    let none = Bounds {
+        only: Some("nope".into()),
+        ..Bounds::default()
+    };
+    assert!(
+        run_suite_with(&target, Suite::Short, false, &none)
+            .await
+            .is_err()
+    );
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bad_scenario_id_requests_nothing_with_it() {
     let stub = run_stub_with(StubCfg {
         scenario_id: "../../api/x",
@@ -793,6 +850,7 @@ async fn in_flight_slot_holds_run_while_polling_and_clears_after() {
     let bounds = Bounds {
         run_limit: Some(Duration::from_secs(30)),
         stop: Duration::from_secs(5),
+        ..Bounds::default()
     };
     let watcher = async {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -844,6 +902,7 @@ async fn slot_reads_creating_then_running_then_cleared() {
     let bounds = Bounds {
         run_limit: Some(Duration::from_secs(1)),
         stop: Duration::from_secs(5),
+        ..Bounds::default()
     };
     let watcher = async {
         let mut seen: Vec<SlotState> = Vec::new();
@@ -888,6 +947,7 @@ async fn unstopped_or_invalid_run_is_remembered() {
     let bounds = Bounds {
         run_limit: Some(Duration::from_secs(1)),
         stop: Duration::from_secs(1),
+        ..Bounds::default()
     };
     run_suite_with(&target, Suite::Short, false, &bounds)
         .await
@@ -1230,6 +1290,7 @@ async fn attached_short_suite_skips_fanout_vu() {
     let bounds = Bounds {
         run_limit: Some(Duration::from_secs(1)),
         stop: Duration::from_secs(5),
+        ..Bounds::default()
     };
     let r = run_suite_with(&target, Suite::Short, true, &bounds)
         .await

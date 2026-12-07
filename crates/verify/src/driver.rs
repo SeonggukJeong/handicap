@@ -10,7 +10,7 @@ use crate::cases::{CaseSpec, Prep, Shape, Suite, scenario_yaml, suite};
 use crate::compare::{CaseOutcome, UNREACHABLE_REASON, compare_any, second_rows};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
-use crate::tolerance::Tolerances;
+use crate::tolerance::{Tolerances, default_edge_margin_ms};
 use crate::wake::{WakeDelay, WakeProbe};
 
 pub const MIN_VERSION: (u64, u64, u64) = (0, 19, 0);
@@ -696,6 +696,10 @@ pub struct Bounds {
     /// None이면 시험 길이에 `RUN_EXTRA_SECS`를 더한 값.
     pub run_limit: Option<Duration>,
     pub stop: Duration,
+    /// 경계 피하기 여유(ms). None이면 그 판의 기본값.
+    pub edge_margin_ms: Option<u32>,
+    /// 그 id의 시험만 돌린다. 묶음에 없는 id면 `run_suite_with`가 Err.
+    pub only: Option<String>,
 }
 
 impl Default for Bounds {
@@ -703,6 +707,8 @@ impl Default for Bounds {
         Bounds {
             run_limit: None,
             stop: STOP_BOUND,
+            edge_margin_ms: None,
+            only: None,
         }
     }
 }
@@ -775,6 +781,10 @@ pub struct SuiteResult {
     pub elapsed_secs: u64,
     pub tolerances_measured_here: bool,
     pub suite: Suite,
+    /// 경계 피하기 여유(ms).
+    pub edge_margin_ms: u32,
+    /// 여유가 그 판의 기본값이다.
+    pub edge_margin_default: bool,
     pub cases: Vec<CaseResult>,
 }
 
@@ -937,16 +947,27 @@ pub async fn run_suite_with(
         .format("%Y-%m-%d %H:%M:%S UTC")
         .to_string();
     let os = std::env::consts::OS;
-    let tol = Tolerances::for_os(os, kind);
+    let mut specs = suite(kind);
+    if let Some(only) = &bounds.only {
+        specs.retain(|s| s.id == only);
+        if specs.is_empty() {
+            anyhow::bail!("이 판에 시험 {only}이(가) 없음");
+        }
+    }
+    let edge_margin_ms = bounds
+        .edge_margin_ms
+        .unwrap_or_else(|| default_edge_margin_ms(kind));
+    let tol = Tolerances::for_os(os, kind).with_edge_margin_ms(edge_margin_ms);
     let server = TruthServer::start()
         .await
         .context("정답 서버를 띄우지 못함")?;
+    server.set_edge_margin_ms(edge_margin_ms);
     let c = client();
     let mut cases = Vec::new();
     let mut halted = false;
     let mut not_reached = false;
     let mut settings_dirty = false;
-    for spec in suite(kind) {
+    for spec in specs {
         let mut wake = None;
         let mut skipped = None;
         let result = if halted || not_reached {
@@ -1092,6 +1113,8 @@ pub async fn run_suite_with(
         elapsed_secs: started.elapsed().as_secs(),
         tolerances_measured_here: tol.measured_here(),
         suite: kind,
+        edge_margin_ms,
+        edge_margin_default: bounds.edge_margin_ms.is_none(),
         cases,
     })
 }

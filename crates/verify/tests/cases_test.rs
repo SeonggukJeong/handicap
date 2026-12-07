@@ -1,8 +1,9 @@
 use std::net::SocketAddr;
 
 use handicap_verify::cases::{
-    Fanout, LatencyMode, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, Prep, Shape, Suite, fanout_vu_case,
-    piece_b_cases, redirect_case, scenario_yaml, steps_case, structure_cases, suite,
+    CaseSpec, Fanout, LatencyMode, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, Prep, Shape, Suite,
+    fanout_vu_case, piece_b_cases, redirect_case, scenario_yaml, spread_case, steps_case,
+    structure_cases, suite,
 };
 use handicap_verify::server::{MAX_JSON_BODY, Req};
 
@@ -338,5 +339,74 @@ fn piece_b_behaviors() {
 
     for c in piece_b_cases() {
         assert_eq!((c.behavior)(&req("nope", 0, 0, 0, None)).status, 404);
+    }
+}
+
+fn step_names(c: &CaseSpec) -> Vec<&'static str> {
+    match &c.structure {
+        Some(s) => s.steps.iter().map(|d| d.name).collect(),
+        None => vec![""],
+    }
+}
+
+fn every_case() -> Vec<CaseSpec> {
+    let mut v = suite(Suite::Full);
+    v.extend(suite(Suite::Short));
+    v.push(spread_case(20, 20));
+    v
+}
+
+#[test]
+fn spread_case_definition() {
+    let c = spread_case(20, 20);
+    assert_eq!(c.id, "spread");
+    assert_eq!(c.title, "초별 값·퍼진 지연");
+    assert_eq!(
+        c.condition,
+        "지연 5–44ms(1ms 간격), 20건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 20 · 20초"
+    );
+    assert!(c.seconds && c.stdev);
+    assert_eq!(c.samples, &["passed", "failed", "all"]);
+    assert_eq!(c.prep, Prep::None);
+    assert_eq!(c.latency, LatencyMode::Judged);
+    assert!(c.structure.is_none());
+    assert_eq!(c.duration_secs, 20);
+    assert_eq!(c.profile["vus"], 20);
+    assert_eq!(c.profile["duration_seconds"], 20);
+    for (seq, delay, status) in [(0, 5, 500), (39, 44, 200), (40, 5, 500), (41, 6, 200)] {
+        let b = (c.behavior)(&req("", seq, 0, 0, None));
+        assert_eq!(
+            (b.head_delay.as_millis(), b.status, b.avoid_edge),
+            (delay, status, true),
+            "seq {seq}"
+        );
+    }
+}
+
+#[test]
+fn avoid_edge_only_on_one_shot_responses() {
+    for c in every_case() {
+        for name in step_names(&c) {
+            for seq in 0..200 {
+                let b = (c.behavior)(&req(name, seq, 0, 0, None));
+                assert!(
+                    !(b.avoid_edge && !b.body_spread.is_zero()),
+                    "{} {name} {seq}",
+                    c.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn existing_cases_do_not_avoid_edge() {
+    for c in every_case().into_iter().filter(|c| c.id != "spread") {
+        for name in step_names(&c) {
+            for seq in 0..200 {
+                let b = (c.behavior)(&req(name, seq, 0, 0, None));
+                assert!(!b.avoid_edge, "{} {name} {seq}", c.id);
+            }
+        }
     }
 }

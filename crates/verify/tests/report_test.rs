@@ -88,6 +88,8 @@ fn suite(cases: Vec<CaseResult>) -> SuiteResult {
         elapsed_secs: 372,
         tolerances_measured_here: true,
         suite: Suite::Full,
+        edge_margin_ms: 100,
+        edge_margin_default: true,
         cases,
     }
 }
