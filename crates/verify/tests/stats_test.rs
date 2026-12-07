@@ -1,4 +1,32 @@
-use handicap_verify::stats::{nearest_rank, truth_stats};
+use handicap_verify::stats::{nearest_rank, stdev_us, truth_stats};
+
+#[test]
+fn stdev_hand_computed() {
+    // 평균 5, 제곱 차이 합 32, ÷ 8 = 4, 제곱근 2
+    assert_eq!(stdev_us(&[2, 4, 4, 4, 5, 5, 7, 9]), Some(2));
+    // 평균 2.5, 제곱 차이 합 5, ÷ 4 = 1.25, 제곱근 1.118… → 1
+    assert_eq!(stdev_us(&[1, 2, 3, 4]), Some(1));
+    // 평균 20,000, 제곱 차이 합 2 × 10,000² ÷ 2 → 10,000
+    assert_eq!(stdev_us(&[10_000, 30_000]), Some(10_000));
+}
+
+#[test]
+fn stdev_one_sample() {
+    assert_eq!(stdev_us(&[123_456]), Some(0));
+}
+
+#[test]
+fn stdev_empty() {
+    assert_eq!(stdev_us(&[]), None);
+}
+
+#[test]
+fn stdev_large_values() {
+    // 절반 0, 절반 60,000,000 → 평균 30,000,000, 표준편차 30,000,000
+    let mut v = vec![0u64; 50_000];
+    v.extend(std::iter::repeat_n(60_000_000u64, 50_000));
+    assert_eq!(stdev_us(&v), Some(30_000_000));
+}
 
 #[test]
 fn rank_single() {

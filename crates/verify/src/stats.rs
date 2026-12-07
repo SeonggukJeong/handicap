@@ -17,6 +17,22 @@ pub fn nearest_rank(sorted: &[u64], q_milli: u32) -> u64 {
     sorted[(rank.min(n) - 1) as usize]
 }
 
+/// 모집단 표준편차(µs, 반올림). 분산 = (n × 제곱합 − 합²) / n². 비어 있으면 None.
+pub fn stdev_us(samples_us: &[u64]) -> Option<u64> {
+    if samples_us.is_empty() {
+        return None;
+    }
+    let n = samples_us.len() as u128;
+    let sum: u128 = samples_us.iter().map(|&v| u128::from(v)).sum();
+    let sum_sq: u128 = samples_us
+        .iter()
+        .map(|&v| u128::from(v) * u128::from(v))
+        .sum();
+    let numerator = n * sum_sq - sum * sum;
+    let variance = numerator as f64 / ((n * n) as f64);
+    Some(variance.sqrt().round() as u64)
+}
+
 /// 표본을 정렬해 통계를 낸다. 비어 있으면 None. 평균 = (합 + n/2) / n (반올림).
 pub fn truth_stats(mut samples_us: Vec<u64>) -> Option<TruthStats> {
     if samples_us.is_empty() {
