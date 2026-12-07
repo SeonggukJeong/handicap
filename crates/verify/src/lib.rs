@@ -1,6 +1,7 @@
 pub mod cases;
 pub mod compare;
 pub mod driver;
+pub mod exports;
 pub mod record;
 pub mod report;
 pub mod seconds;
