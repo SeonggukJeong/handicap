@@ -1310,6 +1310,11 @@ fn write_extreme_sample() {
         BRANCH_LABEL, BUNDLE_BASIS, BUNDLE_SETUP_CHANGES, BUNDLE_SETUP_VALUES, BUNDLE_STEP_CHANGES,
         BUNDLE_STEP_VALUES, BUNDLE_SUMMARY_CHANGES, BUNDLE_SUMMARY_VALUES, csv_label,
     };
+    use handicap_verify::exports_compare_xlsx::{
+        BUNDLE_X_RUNS, BUNDLE_X_SHEETS, BUNDLE_X_STATS_CHANGES, BUNDLE_X_STATS_VALUES,
+        BUNDLE_X_STEPS_CHANGES, BUNDLE_X_STEPS_VALUES, BUNDLE_X_SUMMARY_CHANGES,
+        BUNDLE_X_SUMMARY_VALUES, xlsx_label,
+    };
     let cmp_item = |label: String, mismatched: usize, details: Vec<String>| {
         let mut i = count(&label, 0.0, mismatched as f64);
         i.reference = Reference::Expected;
@@ -1331,6 +1336,18 @@ fn write_extreme_sample() {
         ] {
             ok_items.push(cmp_item(csv_label(base, name), 0, Vec::new()));
         }
+        for name in [
+            BUNDLE_X_SHEETS,
+            BUNDLE_X_SUMMARY_VALUES,
+            BUNDLE_X_SUMMARY_CHANGES,
+            BUNDLE_X_STEPS_VALUES,
+            BUNDLE_X_STEPS_CHANGES,
+            BUNDLE_X_STATS_VALUES,
+            BUNDLE_X_STATS_CHANGES,
+            BUNDLE_X_RUNS,
+        ] {
+            ok_items.push(cmp_item(xlsx_label(base, name), 0, Vec::new()));
+        }
     }
     ok_items.push(cmp_item(BRANCH_LABEL.to_string(), 0, Vec::new()));
     let mut cmp_ok = compare_case_result(
@@ -1346,10 +1363,15 @@ fn write_extreme_sample() {
         .map(|n| format!("{} · 변화율: 파일 {n}.5, 계산 {n}.25", "k".repeat(64)))
         .collect();
     long_details.push("보이지 않은 나머지 5칸".to_string());
+    let mut xlsx_details: Vec<String> = (1..=20)
+        .map(|n| format!("{} · 변화 글자: 파일 {n}.5, 계산 {n}.25", "x".repeat(64)))
+        .collect();
+    xlsx_details.push("보이지 않은 나머지 5칸".to_string());
     let mut cmp_long = compare_case_result(
         Vec::new(),
         CaseOutcome::Compared(vec![
             cmp_item(csv_label(2, "스텝 통계의 변화율"), 25, long_details),
+            cmp_item(xlsx_label(2, BUNDLE_X_STATS_CHANGES), 25, xlsx_details),
             cmp_item(BRANCH_LABEL.to_string(), 0, Vec::new()),
         ]),
     );
@@ -3063,9 +3085,9 @@ fn sample_xlsx_rows() -> Vec<Item> {
     rows
 }
 
-const COMPARE_DEF: &str = "같은 시나리오로 run을 둘이나 셋 만든 뒤 비교 화면의 CSV 내보내기를 내려받아 맞댄다. run마다의 값은 그 run의 리포트 값과, 변화율은 검증 도구가 두 run의 리포트 값으로 따로 계산한 값과 글자 하나까지 같아야 한다. 기준 run을 바꿔 가며 내려받으므로 같은 run 묶음에서 행이 기준마다 한 벌씩 나온다. 비교 파일은 run마다 기본 기준(유지 구간을 준 run은 유지 구간)과 기본 표본의 값을 담는다. 「기다린 갈래」 행은 그 시험이 확인하려던 경우(기준이 0인 지표, 값이 없는 칸, 한쪽 run에만 있는 스텝, 60초로 잘린 값 등)가 받은 파일에 실제로 있었는지를 세며, 값은 나오지 않은 경우의 수이다.";
+const COMPARE_DEF: &str = "같은 시나리오로 run을 둘이나 셋 만든 뒤 비교 화면의 CSV·XLSX 내보내기를 내려받아 맞댄다. run마다의 값은 그 run의 리포트 값과, 변화율은 검증 도구가 두 run의 리포트 값으로 따로 계산한 값과 글자 하나까지 같아야 한다. XLSX는 값 칸이 숫자인지, 변화 칸의 화살표·글자가 약속과 같은지까지 본다. 기준 run을 바꿔 가며 내려받으므로 같은 run 묶음에서 행이 기준마다 한 벌씩 나온다. 비교 파일은 run마다 기본 기준(유지 구간을 준 run은 유지 구간)과 기본 표본의 값을 담는다. 「기다린 갈래」 행은 그 시험이 확인하려던 경우(기준이 0인 지표, 값이 없는 칸, 한쪽 run에만 있는 스텝, 60초로 잘린 값 등)가 받은 파일에 실제로 있었는지를 세며, 값은 나오지 않은 경우의 수이다.";
 const COMPARE_CONFIRMED: &str =
-    "비교 화면에서 내려받은 CSV의 run별 값과 변화율이 리포트의 값과 같았다.";
+    "비교 화면에서 내려받은 CSV·XLSX의 run별 값과 변화율이 리포트의 값과 같았다.";
 
 fn compare_item(label: &str, verdict: Verdict) -> Item {
     let mut i = count(
@@ -3177,14 +3199,38 @@ fn compare_only_run_says_nothing_about_single_run_files() {
         "<li>이 결과로 확인된 것: {COMPARE_CONFIRMED}</li>"
     )));
     assert!(!html.contains("빠짐없이 세고"));
-    assert!(html.contains("run 하나의 CSV·XLSX·비교 XLSX·인쇄 숫자와 리포트 API의 일치"));
+    assert!(
+        html.contains("run 하나의 CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 비교 XLSX 변화 칸의 색")
+    );
+}
+
+#[test]
+fn compare_xlsx_rows_render() {
+    use handicap_verify::exports_compare_xlsx::{BUNDLE_X_SUMMARY_CHANGES, xlsx_label};
+    let label = xlsx_label(0, BUNDLE_X_SUMMARY_CHANGES);
+    assert_eq!(label, "비교 XLSX(기준 run 1) · 요약 시트의 변화 글자");
+    let c = compare_case_result(
+        Vec::new(),
+        CaseOutcome::Compared(vec![
+            compare_item("기다린 갈래", Verdict::Match),
+            compare_item(&label, Verdict::Match),
+        ]),
+    );
+    let html = render_html(&suite(vec![simple().cases.remove(0), c]));
+    let block_start = html.find("<h4 style=\"margin:16px 0 6px\">2. ").unwrap();
+    let block = &html[block_start..];
+    let sub = block.find("내보낸 파일").unwrap();
+    let at = block.find(&label).unwrap();
+    assert!(sub < at, "소제목 아래에 있어야 한다");
+    assert!(!html[..block_start].contains(&label));
 }
 
 #[test]
 fn cannot_sentence_with_compare() {
     let both = render_html(&suite(vec![exports_case(), compare_ok(Vec::new())]));
-    assert!(both.contains("비교 XLSX·계단 내보내기·진단 내보내기(run 하나·비교)·XLSX의 진단·계단 시트·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
+    assert!(both.contains("계단 내보내기·진단 내보내기(run 하나·비교)·XLSX의 진단·계단 시트·인쇄 숫자와 리포트의 일치, 비교 XLSX 변화 칸의 색, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
     assert!(!both.contains("비교 내보내기·계단"));
+    assert!(!both.contains("비교 XLSX·계단"));
     let plain = render_html(&suite(vec![exports_case()]));
     assert!(plain.contains(
         "비교 내보내기·계단 내보내기·진단 내보내기·XLSX의 진단·계단 시트·인쇄 숫자와 리포트의 일치"
