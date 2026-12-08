@@ -1,0 +1,300 @@
+use std::io::Write;
+
+use handicap_verify::xlsx_read::{
+    MAX_COLS, MAX_ROWS, XCell, XSheet, XlsxError, inflated_size, inflated_size_capped, is_reading,
+    read_xlsx, read_xlsx_capped,
+};
+use rust_xlsxwriter::Workbook;
+
+/// 시트 이름마다 채우는 함수를 받아 XLSX 바이트를 만든다.
+type Fill<'a> = &'a dyn Fn(&mut rust_xlsxwriter::Worksheet);
+
+fn xlsx(sheets: &[(&str, Fill)]) -> Vec<u8> {
+    let mut wb = Workbook::new();
+    for (name, fill) in sheets {
+        let ws = wb.add_worksheet();
+        ws.set_name(*name).unwrap();
+        fill(ws);
+    }
+    wb.save_to_buffer().unwrap()
+}
+
+/// 0으로 채운 항목 하나짜리 zip(deflate).
+fn zip_of_zeros(len: usize) -> Vec<u8> {
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opt = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    w.start_file("a.bin", opt).unwrap();
+    w.write_all(&vec![0u8; len]).unwrap();
+    w.finish().unwrap().into_inner()
+}
+
+#[test]
+fn read_cell_kinds() {
+    let bytes = xlsx(&[("Steps", &|ws| {
+        ws.write_string(0, 0, "step_id").unwrap();
+        ws.write_number(0, 1, 20.0).unwrap();
+        ws.write_number(0, 2, 7001.0 / 1000.0).unwrap();
+        ws.write_boolean(0, 3, true).unwrap();
+        ws.write_string(2, 1, "").unwrap(); // 빈 글자는 칸이 생기지 않는다(spec F21)
+        ws.write_number(2, 5, 1_700_000_001_000.0).unwrap();
+    })]);
+    let book = read_xlsx(&bytes).unwrap();
+    assert_eq!(book.names, ["Steps"]);
+    let s = &book.sheets["Steps"];
+    assert_eq!(s.stray, 0);
+    assert_eq!(s.cells.len(), 5);
+    assert_eq!(s.cells[&(0, 0)], XCell::Text("step_id".into()));
+    assert_eq!(s.cells[&(0, 1)], XCell::Num(20.0));
+    // 쓴 값과 비트까지 같다(spec R11).
+    let XCell::Num(v) = s.cells[&(0, 2)] else {
+        panic!()
+    };
+    assert_eq!(v.to_bits(), (7001.0_f64 / 1000.0).to_bits());
+    assert_eq!(s.cells[&(0, 3)], XCell::Bool(true));
+    assert!(!s.cells.contains_key(&(2, 1)));
+    assert_eq!(s.cells[&(2, 5)], XCell::Num(1_700_000_001_000.0));
+}
+
+#[test]
+fn read_sheet_names_and_only_compared_sheets() {
+    let one = |ws: &mut rust_xlsxwriter::Worksheet| {
+        ws.write_number(0, 0, 1.0).unwrap();
+    };
+    let bytes = xlsx(&[
+        ("Summary", &one),
+        ("Insights", &one),
+        ("Stairs", &one),
+        ("Ghost", &one),
+        ("Other basis", &one),
+    ]);
+    let book = read_xlsx(&bytes).unwrap();
+    assert_eq!(
+        book.names,
+        ["Summary", "Insights", "Stairs", "Ghost", "Other basis"]
+    );
+    let read: Vec<&str> = book.sheets.keys().map(String::as_str).collect();
+    assert_eq!(read, ["Other basis", "Summary"]);
+}
+
+#[test]
+fn read_far_cell_is_stray() {
+    // 마지막 줄·마지막 칸에 칸 하나: 담지 않고 수만 센다. 빽빽한 표를 잡지 않는다.
+    let bytes = xlsx(&[("Windows", &|ws| {
+        ws.write_number(0, 0, 1.0).unwrap();
+        ws.write_number(1_048_575, 16_383, 2.0).unwrap();
+        ws.write_number(0, MAX_COLS as u16, 3.0).unwrap();
+    })]);
+    let s = &read_xlsx(&bytes).unwrap().sheets["Windows"];
+    assert_eq!(s.cells.len(), 1);
+    assert_eq!(s.stray, 2);
+}
+
+#[test]
+fn read_last_allowed_position_is_kept() {
+    let bytes = xlsx(&[("Windows", &|ws| {
+        ws.write_number(MAX_ROWS - 1, (MAX_COLS - 1) as u16, 2.0)
+            .unwrap();
+    })]);
+    let s = &read_xlsx(&bytes).unwrap().sheets["Windows"];
+    assert_eq!((s.cells.len(), s.stray), (1, 0));
+}
+
+#[test]
+fn read_too_many_cells() {
+    let fill = |ws: &mut rust_xlsxwriter::Worksheet| {
+        for r in 0..4u32 {
+            ws.write_number(r, 0, 1.0).unwrap();
+        }
+    };
+    let bytes = xlsx(&[("Summary", &fill), ("Steps", &fill)]);
+    assert_eq!(
+        read_xlsx_capped(&bytes, u64::MAX, 8, usize::MAX).map(|b| b.sheets.len()),
+        Ok(2)
+    );
+    assert_eq!(
+        read_xlsx_capped(&bytes, u64::MAX, 7, usize::MAX),
+        Err(XlsxError::TooManyCells)
+    );
+    // 읽지 않는 시트의 칸은 세지 않는다.
+    let bytes = xlsx(&[("Summary", &fill), ("Insights", &fill)]);
+    assert_eq!(
+        read_xlsx_capped(&bytes, u64::MAX, 4, usize::MAX).map(|b| b.sheets.len()),
+        Ok(1)
+    );
+}
+
+#[test]
+fn read_not_a_zip() {
+    assert_eq!(read_xlsx(b"{\"id\":\"x\"}"), Err(XlsxError::Unreadable));
+    assert_eq!(read_xlsx(b""), Err(XlsxError::Unreadable));
+}
+
+#[test]
+fn read_zip_that_is_not_xlsx() {
+    assert_eq!(read_xlsx(&zip_of_zeros(10)), Err(XlsxError::Unreadable));
+}
+
+#[test]
+fn inflated_size_counts_real_bytes() {
+    let z = zip_of_zeros(100_000);
+    assert!(z.len() < 1_000, "압축된 크기 {}", z.len());
+    assert_eq!(inflated_size(&z, 100_000), Ok(100_000));
+    assert_eq!(inflated_size(&z, 99_999), Err(XlsxError::TooBig));
+}
+
+#[test]
+fn inflated_size_ignores_declared_size() {
+    // 적힌 풀린 크기를 10으로 고친다: 로컬 머리(서명 PK\x03\x04)의 22–25바이트, 중앙 목록(서명 PK\x01\x02)의 24–27바이트.
+    let mut z = zip_of_zeros(100_000);
+    let find = |z: &[u8], sig: &[u8; 4]| z.windows(4).position(|w| w == sig).unwrap();
+    let local = find(&z, b"PK\x03\x04");
+    let central = find(&z, b"PK\x01\x02");
+    z[local + 22..local + 26].copy_from_slice(&10u32.to_le_bytes());
+    z[central + 24..central + 28].copy_from_slice(&10u32.to_le_bytes());
+    assert_eq!(inflated_size(&z, 99_999), Err(XlsxError::TooBig));
+}
+
+#[test]
+fn read_refuses_over_inflated_cap() {
+    let bytes = xlsx(&[("Summary", &|ws| {
+        ws.write_number(0, 0, 1.0).unwrap();
+    })]);
+    let real = inflated_size(&bytes, u64::MAX).unwrap();
+    assert!(read_xlsx_capped(&bytes, real, usize::MAX, usize::MAX).is_ok());
+    assert_eq!(
+        read_xlsx_capped(&bytes, real - 1, usize::MAX, usize::MAX),
+        Err(XlsxError::TooBig)
+    );
+}
+
+#[test]
+fn read_survives_bad_shared_string_index() {
+    // 공유 문자열 번호를 없는 번호로 바꾼 파일: 죽지 않고 Unreadable.
+    let bytes = xlsx(&[("Summary", &|ws| {
+        ws.write_string(0, 0, "a").unwrap();
+    })]);
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut src = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+    for i in 0..src.len() {
+        let mut f = src.by_index(i).unwrap();
+        let name = f.name().to_string();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut body).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            let text = String::from_utf8(body).unwrap();
+            assert!(text.contains("<v>0</v>"), "{text}");
+            body = text.replace("<v>0</v>", "<v>999999</v>").into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&body).unwrap();
+    }
+    let broken = out.finish().unwrap().into_inner();
+    assert_eq!(read_xlsx(&broken), Err(XlsxError::Unreadable));
+    assert!(!is_reading());
+}
+
+#[test]
+fn read_refuses_bytes_before_the_zip() {
+    // 앞에 다른 바이트(CFB 서명)가 붙은 맞는 XLSX: calamine에 넘기지 않는다(D9).
+    let good = xlsx(&[("Summary", &|ws| {
+        ws.write_number(0, 0, 1.0).unwrap();
+    })]);
+    assert!(read_xlsx(&good).is_ok());
+    let mut bad = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    bad.resize(512, 0xFF);
+    bad.extend_from_slice(&good);
+    assert_eq!(read_xlsx(&bad), Err(XlsxError::Unreadable));
+    assert_eq!(read_xlsx(b"PK"), Err(XlsxError::Unreadable));
+}
+
+#[test]
+fn parts_outside_worksheets_have_their_own_cap() {
+    // 시트 하나에 칸 2,000개: 시트 XML이 가장 큰 항목이다.
+    let bytes = xlsx(&[("Summary", &|ws| {
+        ws.write_string(0, 0, "abcdefgh").unwrap();
+        for r in 1..2000u32 {
+            ws.write_number(r, 0, 1.0).unwrap();
+        }
+    })]);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+    let mut sizes = Vec::new();
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).unwrap();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut body).unwrap();
+        sizes.push((f.name().to_string(), body));
+    }
+    let part = sizes
+        .iter()
+        .filter(|(n, _)| !n.starts_with("xl/worksheets/"))
+        .map(|(_, b)| b.len() as u64)
+        .max()
+        .unwrap();
+    let sheet = sizes
+        .iter()
+        .filter(|(n, _)| n.starts_with("xl/worksheets/"))
+        .map(|(_, b)| b.len() as u64)
+        .max()
+        .unwrap();
+    assert!(sheet > part, "시트 {sheet} · 그 밖 {part}");
+    // 시트는 이 상한에 걸리지 않고, 그 밖의 항목은 걸린다.
+    assert!(inflated_size_capped(&bytes, u64::MAX, part).is_ok());
+    assert_eq!(
+        inflated_size_capped(&bytes, u64::MAX, part - 1),
+        Err(XlsxError::TooBig)
+    );
+    assert!(inflated_size_capped(&bytes, u64::MAX, u64::MAX).is_ok());
+
+    // 시트 이름의 대소문자: `XL/Worksheets/…`도 시트로 본다.
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, body) in &sizes {
+        out.start_file(
+            name.replace("xl/worksheets/", "XL/Worksheets/"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        out.write_all(body).unwrap();
+    }
+    assert!(inflated_size_capped(&out.finish().unwrap().into_inner(), u64::MAX, part).is_ok());
+}
+
+#[test]
+fn text_bytes_are_capped_before_cloning() {
+    // 같은 글자(1,000바이트)를 칸 10개가 가리킨다: 파일에는 한 번, 읽으면 10,000바이트.
+    let long = "가".repeat(1000 / 3) + "a"; // 333 × 3 + 1 = 1,000바이트
+    assert_eq!(long.len(), 1000);
+    let bytes = xlsx(&[("Summary", &|ws| {
+        for r in 0..10u32 {
+            ws.write_string(r, 0, &long).unwrap();
+        }
+    })]);
+    // 파일에는 그 글자가 한 번만 들어 있다.
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+    let mut sst = Vec::new();
+    std::io::Read::read_to_end(&mut z.by_name("xl/sharedStrings.xml").unwrap(), &mut sst).unwrap();
+    assert!(sst.len() < 2_000, "{}", sst.len());
+    assert_eq!(
+        read_xlsx_capped(&bytes, u64::MAX, usize::MAX, 10_000)
+            .map(|b| b.sheets["Summary"].cells.len()),
+        Ok(10)
+    );
+    assert_eq!(
+        read_xlsx_capped(&bytes, u64::MAX, usize::MAX, 9_999),
+        Err(XlsxError::TooMuchText)
+    );
+}
+
+#[test]
+fn from_rows_places_cells() {
+    let s = XSheet::from_rows(vec![
+        vec![Some(XCell::Num(1.0)), None, Some(XCell::Bool(true))],
+        vec![],
+        vec![None, Some(XCell::Other)],
+    ]);
+    assert_eq!(s.cells.len(), 3);
+    assert_eq!(s.cells[&(0, 2)], XCell::Bool(true));
+    assert_eq!(s.cells[&(2, 1)], XCell::Other);
+    assert_eq!(s.stray, 0);
+}

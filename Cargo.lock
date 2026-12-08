@@ -1552,12 +1552,15 @@ name = "handicap-verify"
 version = "0.19.0"
 dependencies = [
  "anyhow",
+ "calamine",
  "chrono",
  "clap",
  "reqwest",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "tokio",
+ "zip",
 ]
 
 [[package]]

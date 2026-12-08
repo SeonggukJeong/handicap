@@ -60,6 +60,7 @@ const INTERRUPTED_EXIT: u8 = 130;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    handicap_verify::xlsx_read::install_quiet_panic_hook();
     let args = Args::parse();
     let kind = match args.suite {
         SuiteArg::Full => Suite::Full,
