@@ -1,9 +1,11 @@
 use handicap_verify::compare::{Item, Verdict};
+use handicap_verify::exports::Compared;
 use handicap_verify::exports::{
     BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, CellCheck, ExportFile, MAX_CASE_CHECKS,
     MAX_CSV_CELLS, MAX_REPORT_STEPS, REASON_CSV_TOO_MANY_CELLS, REASON_CSV_UNREADABLE, ReadError,
     SECTION_EXPORTS, clip_text, compare_csv, export_items, exports_csv, parse_csv, unreadable_item,
 };
+use std::sync::Arc;
 
 fn stats() -> serde_json::Value {
     serde_json::json!({
@@ -733,17 +735,27 @@ fn file(basis: &'static str, csv: Result<&str, &str>) -> ExportFile {
     ExportFile {
         basis,
         csv: csv.map(|s| s.as_bytes().to_vec()).map_err(str::to_string),
-        report: report(),
+        xlsx: Err("HTTP 404".to_string()),
+        report: Arc::new(report()),
+        other: None,
     }
+}
+
+/// CSV 쪽만 남긴다.
+fn csv_only(mut c: Compared) -> Compared {
+    c.items.retain(|i| !i.label.contains("XLSX · "));
+    c.checks.retain(|k| k.file != "xlsx");
+    c
 }
 
 #[test]
 fn export_items_two_bases_in_order() {
-    let out = export_items(
+    let out = csv_only(export_items(
         &[file("whole", Ok(CSV)), file("steady", Ok(CSV))],
+        None,
         false,
         true,
-    );
+    ));
     let labels: Vec<&str> = out.items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(
         labels,
@@ -766,7 +778,7 @@ fn export_items_unreadable() {
         (Err("HTTP 404"), "HTTP 404"),
         (Ok("a,\"b\n"), REASON_CSV_UNREADABLE),
     ] {
-        let out = export_items(&[file("", csv)], true, true);
+        let out = csv_only(export_items(&[file("", csv)], None, true, true));
         assert_eq!(out.items.len(), 1, "{reason}");
         assert_eq!(out.items[0].label, "CSV · 파일을 읽지 못함");
         assert_eq!(out.items[0].note.as_deref(), Some(reason));
@@ -776,7 +788,7 @@ fn export_items_unreadable() {
 
 #[test]
 fn exports_csv_text() {
-    let out = export_items(&[file("", Ok(CSV))], false, true);
+    let out = csv_only(export_items(&[file("", Ok(CSV))], None, false, true));
     let text = exports_csv(&out.checks);
     let mut lines = text.lines();
     assert_eq!(
@@ -790,7 +802,7 @@ fn exports_csv_text() {
 #[test]
 fn exports_csv_guards_formula_cells() {
     let csv = CSV.replace("*,30,13", "=HYPERLINK(1),1,0,,,,,,,,,\n*,30,13");
-    let out = export_items(&[file("", Ok(&csv))], false, true);
+    let out = csv_only(export_items(&[file("", Ok(&csv))], None, false, true));
     let text = exports_csv(&out.checks);
     assert!(text.contains(",'=HYPERLINK(1),"), "{text}");
     assert!(!text.contains(",=HYPERLINK"), "{text}");
@@ -800,7 +812,7 @@ fn exports_csv_guards_formula_cells() {
 fn export_items_too_many_rows() {
     use handicap_verify::exports::{MAX_CSV_ROWS, REASON_CSV_TOO_MANY_ROWS};
     let big = "x\n".repeat(MAX_CSV_ROWS + 1);
-    let out = export_items(&[file("", Ok(&big))], false, true);
+    let out = csv_only(export_items(&[file("", Ok(&big))], None, false, true));
     assert_eq!(out.items.len(), 1);
     assert_eq!(out.items[0].note.as_deref(), Some(REASON_CSV_TOO_MANY_ROWS));
 }
@@ -809,7 +821,7 @@ fn export_items_too_many_rows() {
 fn exports_csv_quotes_fields() {
     let evil = "a,b\"c";
     let csv = CSV.replace("*,30,13", "\"a,b\"\"c\",1,0,,,,,,,,,\n*,30,13");
-    let out = export_items(&[file("", Ok(&csv))], false, true);
+    let out = csv_only(export_items(&[file("", Ok(&csv))], None, false, true));
     let text = exports_csv(&out.checks);
     assert!(text.contains("\"a,b\"\"c\""), "{text}");
     let rows = parse_csv(text.as_bytes()).unwrap();
@@ -918,7 +930,7 @@ fn parse_csv_commas_only_is_too_many_cells() {
 #[test]
 fn export_items_too_many_cells() {
     let big = ",".repeat(MAX_CSV_CELLS);
-    let out = export_items(&[file("", Ok(&big))], false, true);
+    let out = csv_only(export_items(&[file("", Ok(&big))], None, false, true));
     assert_eq!(out.items.len(), 1);
     assert_eq!(
         out.items[0].note.as_deref(),
@@ -1000,4 +1012,128 @@ fn one_compare_call_never_builds_more_than_the_cap() {
     assert_eq!(c.items[0].cells, Some(55_011));
     assert_eq!(c.items[0].verdict, Verdict::Match);
     assert_eq!((c.checks.len(), c.dropped), (MAX_CASE_CHECKS, 5_011));
+}
+
+fn tiny_xlsx() -> Vec<u8> {
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    for name in ["Summary", "Steps", "Windows", "Status"] {
+        let ws = wb.add_worksheet();
+        ws.set_name(name).unwrap();
+        ws.write_string(0, 0, "x").unwrap();
+    }
+    wb.save_to_buffer().unwrap()
+}
+
+#[test]
+fn xlsx_rows_follow_csv_rows_per_basis() {
+    let mut whole = file("whole", Ok(CSV));
+    whole.xlsx = Ok(tiny_xlsx());
+    let mut steady = file("steady", Ok(CSV));
+    steady.xlsx = Ok(tiny_xlsx());
+    let out = export_items(&[whole, steady], None, false, false);
+    let labels: Vec<&str> = out.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "run 전체 기준 CSV · 스텝 표와 전체 줄",
+            "run 전체 기준 CSV · 준비 스텝 블록",
+            "run 전체 기준 CSV · 응답 시간 기준 줄",
+            "run 전체 기준 XLSX · 시트 구성",
+            "run 전체 기준 XLSX · 요약 시트",
+            "run 전체 기준 XLSX · 스텝 시트",
+            "run 전체 기준 XLSX · 준비 스텝 시트",
+            "run 전체 기준 XLSX · 초별 값 시트",
+            "run 전체 기준 XLSX · 상태 코드 시트",
+            "유지 구간 기준 CSV · 스텝 표와 전체 줄",
+            "유지 구간 기준 CSV · 준비 스텝 블록",
+            "유지 구간 기준 CSV · 응답 시간 기준 줄",
+            "유지 구간 기준 XLSX · 시트 구성",
+            "유지 구간 기준 XLSX · 요약 시트",
+            "유지 구간 기준 XLSX · 스텝 시트",
+            "유지 구간 기준 XLSX · 준비 스텝 시트",
+            "유지 구간 기준 XLSX · 초별 값 시트",
+            "유지 구간 기준 XLSX · 상태 코드 시트",
+        ]
+    );
+}
+
+#[test]
+fn xlsx_unreadable_keeps_csv_rows() {
+    use handicap_verify::exports::{
+        REASON_XLSX_TOO_BIG, REASON_XLSX_TOO_MANY_CELLS, REASON_XLSX_TOO_MUCH_TEXT,
+        REASON_XLSX_UNREADABLE,
+    };
+    assert_eq!(
+        [
+            REASON_XLSX_UNREADABLE,
+            REASON_XLSX_TOO_BIG,
+            REASON_XLSX_TOO_MANY_CELLS,
+            REASON_XLSX_TOO_MUCH_TEXT
+        ],
+        [
+            "XLSX를 열지 못함",
+            "풀린 크기가 상한을 넘음",
+            "XLSX 칸이 너무 많음",
+            "XLSX 글자가 너무 많음"
+        ]
+    );
+    for (xlsx, reason) in [
+        (Err("HTTP 500".to_string()), "HTTP 500"),
+        (Ok(b"{\"error\":\"x\"}".to_vec()), REASON_XLSX_UNREADABLE),
+        (Ok(Vec::new()), REASON_XLSX_UNREADABLE),
+    ] {
+        let mut f = file("", Ok(CSV));
+        f.xlsx = xlsx;
+        let out = export_items(&[f], None, true, true);
+        let labels: Vec<&str> = out.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "CSV · 스텝 표와 전체 줄",
+                "CSV · 준비 스텝 블록",
+                "CSV · 응답 시간 기준 줄",
+                "CSV · 전체 줄의 최대",
+                "CSV · 전체 줄의 잘림 표시",
+                "XLSX · 파일을 읽지 못함",
+            ],
+            "{reason}"
+        );
+        let x = out.items.last().unwrap();
+        assert_eq!(
+            (x.verdict, x.note.as_deref()),
+            (Verdict::Mismatch, Some(reason))
+        );
+        assert!(x.measured.is_nan());
+        assert!(out.items[..3].iter().all(|i| i.verdict == Verdict::Match));
+    }
+}
+
+#[test]
+fn case_checks_are_capped() {
+    // 스텝 5,000개: CSV가 기다리는 칸이 5,001 × 11 = 55,011개다.
+    let head = "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n";
+    let mut csv = String::from(head);
+    let mut steps = Vec::new();
+    for i in 0..5000 {
+        csv.push_str(&format!("s{i},1,0,,,,,,,,,\n"));
+        steps.push(serde_json::json!({ "step_id": format!("s{i}"), "count": 1, "error_count": 0 }));
+    }
+    csv.push_str("*,5000,0,,,,,,,,,\n");
+    let r = serde_json::json!({ "summary": { "count": 5000, "errors": 0 }, "steps": steps, "sample": { "default": "all" } });
+    let f = ExportFile {
+        basis: "",
+        csv: Ok(csv.into_bytes()),
+        xlsx: Err("HTTP 404".to_string()),
+        report: Arc::new(r),
+        other: None,
+    };
+    let out = export_items(&[f], None, false, true);
+    assert_eq!(out.items[0].cells, Some(55_011));
+    assert_eq!(out.items[0].verdict, Verdict::Match);
+    assert_eq!(out.checks.len(), MAX_CASE_CHECKS + 1);
+    let rest = out.checks.last().unwrap();
+    assert_eq!(
+        (rest.row.as_str(), rest.got.as_str(), rest.same),
+        ("보이지 않은 나머지", "5011", false)
+    );
 }

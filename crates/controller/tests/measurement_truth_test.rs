@@ -110,11 +110,31 @@ async fn short_suite_matches_truth() {
             &[
                 "run 전체 기준 CSV · 스텝 표와 전체 줄",
                 "run 전체 기준 CSV · 응답 시간 기준 줄",
+                "run 전체 기준 XLSX · 시트 구성",
+                "run 전체 기준 XLSX · 요약 시트",
+                "run 전체 기준 XLSX · 스텝 시트",
+                "run 전체 기준 XLSX · 초별 값 시트",
+                "run 전체 기준 XLSX · 상태 코드 시트",
+                "run 전체 기준 XLSX · 다른 기준 시트",
                 "유지 구간 기준 CSV · 스텝 표와 전체 줄",
                 "유지 구간 기준 CSV · 응답 시간 기준 줄",
+                "유지 구간 기준 XLSX · 시트 구성",
+                "유지 구간 기준 XLSX · 요약 시트",
+                "유지 구간 기준 XLSX · 스텝 시트",
+                "유지 구간 기준 XLSX · 초별 값 시트",
+                "유지 구간 기준 XLSX · 상태 코드 시트",
+                "유지 구간 기준 XLSX · 다른 기준 시트",
             ]
         } else {
-            &["CSV · 스텝 표와 전체 줄", "CSV · 응답 시간 기준 줄"]
+            &[
+                "CSV · 스텝 표와 전체 줄",
+                "CSV · 응답 시간 기준 줄",
+                "XLSX · 시트 구성",
+                "XLSX · 요약 시트",
+                "XLSX · 스텝 시트",
+                "XLSX · 초별 값 시트",
+                "XLSX · 상태 코드 시트",
+            ]
         };
         let labels: Vec<&str> = exports.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, want, "{}", c.id);

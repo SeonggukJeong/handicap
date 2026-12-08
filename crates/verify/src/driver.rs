@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::cases::{CaseSpec, Prep, Shape, Suite, scenario_yaml, suite};
 use crate::compare::{
-    CaseOutcome, UNREACHABLE_REASON, compare_with_seconds_at, steady_info, steady_key,
+    CaseOutcome, UNREACHABLE_REASON, compare_with_seconds_at, second_frame, steady_info, steady_key,
 };
 use crate::exports::{CellCheck, ExportFile, export_items};
 use crate::record::{CaseLog, Ending};
@@ -1036,8 +1036,9 @@ async fn execute(
             .map_err(|e| fail(Some(&run_id), format!("리포트를 읽지 못함: {e}")))?;
         reports.insert(key, r);
     }
-    let mut exports = Vec::new();
-    for fetch in export_plan(spec) {
+    let plan = export_plan(spec);
+    let mut shared: Vec<Arc<Value>> = Vec::with_capacity(plan.len());
+    for fetch in &plan {
         let report = match fetch.reuse.as_ref().and_then(|k| reports.get(k)) {
             Some(r) => r.clone(),
             None => {
@@ -1047,14 +1048,29 @@ async fn execute(
                     .map_err(|e| fail(Some(&run_id), format!("리포트를 읽지 못함: {e}")))?
             }
         };
-        let url = format!(
+        shared.push(Arc::new(report));
+    }
+    let mut exports = Vec::new();
+    for (i, (fetch, report)) in plan.iter().zip(&shared).enumerate() {
+        let csv_url = format!(
             "{}/api/runs/{run_id}/report.csv{}",
             target.base, fetch.query
         );
+        let xlsx_url = format!(
+            "{}/api/runs/{run_id}/report.xlsx{}",
+            target.base, fetch.query
+        );
+        let other = if plan.len() == 2 {
+            shared.get(1 - i).cloned()
+        } else {
+            None
+        };
         exports.push(ExportFile {
             basis: fetch.basis,
-            csv: get_bytes(c, &url).await,
-            report,
+            csv: get_bytes(c, &csv_url).await,
+            xlsx: get_bytes(c, &xlsx_url).await,
+            report: report.clone(),
+            other,
         });
     }
     Ok(Executed {
@@ -1191,7 +1207,12 @@ pub async fn run_suite_with(
                 let (mut outcome, seconds) =
                     compare_with_seconds_at(&spec, &e.log, &e.reports, &tol, e.posted_wall_ms);
                 if let CaseOutcome::Compared(items) = &mut outcome {
-                    let exported = export_items(&e.exports, spec.over60, bounds.dump_exports);
+                    let exported = export_items(
+                        &e.exports,
+                        second_frame(&e.log).as_ref(),
+                        spec.over60,
+                        bounds.dump_exports,
+                    );
                     items.extend(exported.items);
                     export_checks = exported.checks;
                 }

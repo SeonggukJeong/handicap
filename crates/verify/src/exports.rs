@@ -2,10 +2,13 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::compare::{EXTRA_ROWS, Item, Reference, Source, Unit, Verdict};
+use crate::compare::{EXTRA_ROWS, Item, Reference, SecondFrame, Source, Unit, Verdict};
+use crate::exports_xlsx::compare_xlsx;
+use crate::xlsx_read::{XlsxError, read_xlsx};
 
 /// 파일을 줄·칸으로 읽지 못한 까닭.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -1071,37 +1074,101 @@ pub const REASON_CSV_UNREADABLE: &str = "CSV를 읽지 못함";
 pub const REASON_CSV_TOO_MANY_ROWS: &str = "CSV 줄이 너무 많음";
 pub const REASON_CSV_TOO_MANY_CELLS: &str = "CSV 칸이 너무 많음";
 
-/// 받은 내보내기 파일 하나와 그 기준의 리포트. `csv`의 `Err`는 보고서에 적을 사유 글.
+pub const REASON_XLSX_UNREADABLE: &str = "XLSX를 열지 못함";
+pub const REASON_XLSX_TOO_BIG: &str = "풀린 크기가 상한을 넘음";
+pub const REASON_XLSX_TOO_MANY_CELLS: &str = "XLSX 칸이 너무 많음";
+pub const REASON_XLSX_TOO_MUCH_TEXT: &str = "XLSX 글자가 너무 많음";
+
+/// 받은 내보내기 파일(CSV·XLSX)과 그 기준의 리포트. `Err`는 보고서에 적을 사유 글.
+/// `other`는 반대 기준의 리포트(유지 구간 시험만).
 pub struct ExportFile {
     pub basis: &'static str,
     pub csv: Result<Vec<u8>, String>,
-    pub report: Value,
+    pub xlsx: Result<Vec<u8>, String>,
+    pub report: Arc<Value>,
+    pub other: Option<Arc<Value>>,
 }
 
-/// 파일마다 맞댄 항목을 파일 순서대로 잇는다. 읽지 못한 파일은 「파일을 읽지 못함」 한 줄.
-pub fn export_items(files: &[ExportFile], over60: bool, keep_checks: bool) -> Compared {
+fn csv_compared(f: &ExportFile, over60: bool, keep_checks: bool) -> Result<Compared, String> {
+    let bytes = f.csv.as_ref().map_err(String::clone)?;
+    match parse_csv(bytes) {
+        Ok(rows) => Ok(compare_csv(&rows, &f.report, f.basis, over60, keep_checks)),
+        Err(ReadError::TooManyRows) => Err(REASON_CSV_TOO_MANY_ROWS.to_string()),
+        Err(ReadError::TooManyCells) => Err(REASON_CSV_TOO_MANY_CELLS.to_string()),
+        Err(ReadError::NotUtf8 | ReadError::UnclosedQuote) => {
+            Err(REASON_CSV_UNREADABLE.to_string())
+        }
+    }
+}
+
+fn xlsx_compared(
+    f: &ExportFile,
+    frame: Option<&SecondFrame>,
+    over60: bool,
+    keep_checks: bool,
+) -> Result<Compared, String> {
+    let bytes = f.xlsx.as_ref().map_err(String::clone)?;
+    let book = read_xlsx(bytes).map_err(|e| {
+        match e {
+            XlsxError::Unreadable => REASON_XLSX_UNREADABLE,
+            XlsxError::TooBig => REASON_XLSX_TOO_BIG,
+            XlsxError::TooManyCells => REASON_XLSX_TOO_MANY_CELLS,
+            XlsxError::TooMuchText => REASON_XLSX_TOO_MUCH_TEXT,
+        }
+        .to_string()
+    })?;
+    Ok(compare_xlsx(
+        &book,
+        &f.report,
+        f.other.as_deref(),
+        frame,
+        f.basis,
+        over60,
+        keep_checks,
+    ))
+}
+
+/// 파일마다 CSV 줄, 이어서 XLSX 줄을 기준 순서대로 잇는다. 읽지 못한 파일은 「파일을 읽지 못함」 한 줄.
+/// 남기는 맞댄 칸은 시험 하나에 `MAX_CASE_CHECKS`개까지다.
+pub fn export_items(
+    files: &[ExportFile],
+    frame: Option<&SecondFrame>,
+    over60: bool,
+    keep_checks: bool,
+) -> Compared {
     let mut out = Compared {
         items: Vec::new(),
         checks: Vec::new(),
         dropped: 0,
     };
+    let absorb = |out: &mut Compared, c: Compared| {
+        let room = MAX_CASE_CHECKS.saturating_sub(out.checks.len());
+        let kept = c.checks.len().min(room);
+        out.dropped += c.dropped + (c.checks.len() - kept) as u64;
+        out.items.extend(c.items);
+        out.checks.extend(c.checks.into_iter().take(kept));
+    };
     for f in files {
-        let reason: &str = match &f.csv {
-            Err(reason) => reason,
-            Ok(bytes) => match parse_csv(bytes) {
-                Ok(rows) => {
-                    let c = compare_csv(&rows, &f.report, f.basis, over60, keep_checks);
-                    out.items.extend(c.items);
-                    out.checks.extend(c.checks);
-                    out.dropped += c.dropped;
-                    continue;
-                }
-                Err(ReadError::TooManyRows) => REASON_CSV_TOO_MANY_ROWS,
-                Err(ReadError::TooManyCells) => REASON_CSV_TOO_MANY_CELLS,
-                Err(ReadError::NotUtf8 | ReadError::UnclosedQuote) => REASON_CSV_UNREADABLE,
-            },
-        };
-        out.items.push(unreadable_item("CSV", f.basis, reason));
+        match csv_compared(f, over60, keep_checks) {
+            Ok(c) => absorb(&mut out, c),
+            Err(reason) => out.items.push(unreadable_item("CSV", f.basis, &reason)),
+        }
+        match xlsx_compared(f, frame, over60, keep_checks) {
+            Ok(c) => absorb(&mut out, c),
+            Err(reason) => out.items.push(unreadable_item("XLSX", f.basis, &reason)),
+        }
+    }
+    if out.dropped > 0 {
+        out.checks.push(CellCheck::new(
+            "",
+            "",
+            "",
+            REST_ROW,
+            "",
+            &out.dropped.to_string(),
+            "",
+            false,
+        ));
     }
     out
 }

@@ -1006,7 +1006,7 @@ struct SecondData {
 
 /// 리포트의 초가 정답 기록의 첫 초·끝 초에서 이만큼 넘게 떨어져 있으면 번호를 싣지 않고 개수만 센다.
 /// 리포트는 대상이 준 값이라 초 값이 아무 숫자일 수 있다(번호 계산이 넘치거나 절대 시각이 드러난다).
-const STRAY_SECS: i64 = 60;
+pub(crate) const STRAY_SECS: i64 = 60;
 
 /// 시험의 초 번호 틀: 기준 초와, 리포트 초를 받아들이는 범위.
 #[derive(Debug, Clone, PartialEq)]

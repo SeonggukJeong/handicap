@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::compare::{Item, SecondFrame, Unit, Verdict};
+use crate::compare::{Item, STRAY_SECS, SecondFrame, Unit, Verdict};
 use crate::exports::{
     Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow, MAX_REPORT_STEPS, REPORT_STEPS_TOO_MANY,
     STAR, STAT_COLUMNS, STEP_COLUMNS, clip_text, dup_report_row_with, exp_cell, export_item,
@@ -1363,14 +1363,43 @@ pub fn compare_xlsx(
             take((item, Vec::new()));
         }
     }
-    if let Some(frame) = frame {
-        hide_times(&mut items, &mut checks, &frame.span);
+    if let Some(span) = guard_span(report, frame) {
+        hide_times(&mut items, &mut checks, &span, frame.map(|f| &f.span));
     }
     Compared {
         items,
         checks,
         dropped: budget.dropped(),
     }
+}
+
+/// 시각으로 보이는 값을 가릴 범위: 틀의 범위와, 리포트가 준 초·유지 구간의 두 끝을 `STRAY_SECS`만큼 넓힌 범위의 합.
+fn guard_span(
+    report: &Value,
+    frame: Option<&SecondFrame>,
+) -> Option<std::ops::RangeInclusive<i64>> {
+    let mut secs: Vec<i64> = report
+        .get("windows")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w.get("ts_second").and_then(Value::as_i64))
+        .collect();
+    if let Some(w) = report.get("basis").and_then(|b| b.get("window")) {
+        secs.extend(
+            ["start_ms", "end_ms"]
+                .iter()
+                .filter_map(|k| w.get(*k).and_then(Value::as_i64))
+                .map(|ms| ms.div_euclid(1000)),
+        );
+    }
+    let mut lo = secs.iter().min().map(|s| s.saturating_sub(STRAY_SECS));
+    let mut hi = secs.iter().max().map(|s| s.saturating_add(STRAY_SECS));
+    if let Some(f) = frame {
+        lo = Some(lo.map_or(*f.span.start(), |l| l.min(*f.span.start())));
+        hi = Some(hi.map_or(*f.span.end(), |h| h.max(*f.span.end())));
+    }
+    Some(lo?..=hi?)
 }
 
 const TIME_LOOKING: &str = "시각으로 보이는 값";
@@ -1417,12 +1446,21 @@ fn hide_times_in(s: &str, span: &std::ops::RangeInclusive<i64>) -> String {
 }
 
 /// 보고서에 나가는 모든 글자에서 시각으로 보이는 값을 가린다. 같은지의 판정은 이미 끝났다.
-fn hide_times(items: &mut [Item], checks: &mut [CellCheck], span: &std::ops::RangeInclusive<i64>) {
+/// `measured`는 어긋난 칸의 수일 때가 많아 틀의 범위(`frame_span`)로만 가린다.
+fn hide_times(
+    items: &mut [Item],
+    checks: &mut [CellCheck],
+    span: &std::ops::RangeInclusive<i64>,
+    frame_span: Option<&std::ops::RangeInclusive<i64>>,
+) {
     for item in items {
         for d in &mut item.details {
             *d = hide_times_in(d, span);
         }
-        if item.measured.is_finite() && looks_like_time(item.measured, span) {
+        if let Some(fs) = frame_span
+            && item.measured.is_finite()
+            && looks_like_time(item.measured, fs)
+        {
             item.measured = f64::NAN;
         }
     }

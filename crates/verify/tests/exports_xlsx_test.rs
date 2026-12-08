@@ -1519,6 +1519,23 @@ fn time_never_shown_as_a_summary_row_name() {
 }
 
 #[test]
+fn time_never_shown_without_a_frame() {
+    let bk = with("Summary", (20, 0), n(1_700_000_001_000.0));
+    let all = assert_no_time(&bk, &report(), None);
+    assert!(
+        all.iter()
+            .any(|s| s == "시각으로 보이는 값: 리포트에 없는 줄"),
+        "{all:?}"
+    );
+    let all = assert_no_time(&with("Windows", (1, 2), n(T0 as f64)), &report(), None);
+    assert!(
+        all.iter()
+            .any(|s| s.contains("파일 시각으로 보이는 값, 리포트 20")),
+        "{all:?}"
+    );
+}
+
+#[test]
 fn two_out_of_span_seconds_of_one_step_are_not_duplicates() {
     let (far1, far2) = (T0 + 5_000, T0 + 6_000);
     let mut r = report();
