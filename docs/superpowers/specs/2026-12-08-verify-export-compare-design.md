@@ -2,7 +2,7 @@
 
 - 유형: `platform`
 - 날짜: 2026-12-08
-- 상태: **조각 A 완료**(verify-export-compare A, 코드 `daba129c`..`8557bbb5`, 판단·연기 roadmap §B121). **조각 B 완료**(verify-export-compare B, 코드 `c2013965`..`3cee14da`, plan `docs/superpowers/plans/2026-12-08-verify-export-compare-b.md`).
+- 상태: **조각 A 완료**(verify-export-compare A, 코드 `daba129c`..`8557bbb5`, 판단·연기 roadmap §B121). **조각 B 완료**(verify-export-compare B, 코드 `c2013965`..`f834163c`, plan `docs/superpowers/plans/2026-12-08-verify-export-compare-b.md`, 판단·연기 roadmap §B122).
 - 출처: roadmap §A20 ③c의 둘째 슬라이스(run 하나의 CSV·XLSX → **비교 내보내기** → 인쇄). §B120 (1).
 - 사용자 결정(2026-12-08): 비교할 run은 **전용 비교 시험**으로 만든다(「추천 안으로 진행」) · US 셋 승인(「그래 진행하자」) · 진단 파일(`compare-insights.csv`)은 이 슬라이스에서 빼고 진단 네 곳을 다음 작은 조각 하나로 묶는다(같은 승인).
 - 앞 단계: `docs/superpowers/specs/2026-12-07-verify-export-design.md`(아래 「앞 spec」). 이 문서는 앞 spec의 요구사항(읽기 상한·글자 다루기·묶음 줄 모양·덤프)을 그대로 이어받고 새로 더하는 것만 적는다. 앞 spec의 요구사항 번호는 「앞R4」처럼 적는다.
