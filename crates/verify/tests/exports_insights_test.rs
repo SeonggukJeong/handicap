@@ -867,6 +867,64 @@ fn compare_csv_header_named_like_run_id_is_masked() {
     no_id_in_dump(&c);
 }
 
+#[test]
+fn compare_csv_headers_differing_only_in_case_of_run_id_are_two_unknown_columns() {
+    let id = ids(3);
+    let head = format!("{CHEAD},{},{}", id[0], id[0].to_lowercase());
+    let rows: Vec<String> = good_rows().iter().map(|r| format!("{r},,")).collect();
+    let c = crun_keep(&cfile(&head, &rows, &latency_tail()), &reports3());
+    assert_eq!(c.items[0].measured, 2.0);
+    assert!(
+        c.items[0]
+            .details
+            .iter()
+            .all(|d| !d.contains("같은 칸이 둘"))
+    );
+    assert_eq!(
+        c.items[0]
+            .details
+            .iter()
+            .filter(|d| d.ends_with("리포트에 없는 칸"))
+            .count(),
+        2
+    );
+    no_id_in_dump(&c);
+    for text in c.items.iter().flat_map(|i| i.details.iter().chain(&i.note)) {
+        assert!(!mentions_id(text), "{text}");
+    }
+}
+
+#[test]
+fn compare_latency_second_row_for_same_run_is_one_extra() {
+    let mut tail = latency_tail();
+    tail.push(format!("{},body", ids(3)[0]));
+    let c = crun(&cfile(CHEAD, &good_rows(), &tail), &reports3());
+    // 같은 run의 둘째 줄 1칸. 나머지 8칸은 모두 일치
+    assert_eq!(c.items[1].measured, 1.0);
+}
+
+#[test]
+fn compare_latency_row_with_third_cell_is_one_extra() {
+    let mut tail = latency_tail();
+    tail[1] = format!("{},body,x", ids(3)[0]);
+    let c = crun(&cfile(CHEAD, &good_rows(), &tail), &reports3());
+    // 남는 칸 1칸. 나머지 8칸은 모두 일치
+    assert_eq!(c.items[1].measured, 1.0);
+}
+
+#[test]
+fn compare_latency_block_without_any_object_basis_is_extra_rows() {
+    let mut reports = reports3();
+    for r in &mut reports {
+        r.as_object_mut().unwrap().remove("latency_basis");
+    }
+    let c = crun(&cgood(), &reports);
+    assert_eq!(c.items.len(), 1);
+    assert_eq!(c.items[0].label, CMP_CSV_LABEL);
+    // 응답 시간 기준 블록은 머리글 줄 1 + run 줄 3 = 4줄이 모두 모르는 줄 1칸씩 = 4
+    assert_eq!(c.items[0].measured, 4.0);
+}
+
 // ---- 비교 XLSX ----
 
 fn xcr(id: &str, row: XRow) -> XRow {

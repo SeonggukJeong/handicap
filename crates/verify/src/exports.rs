@@ -730,18 +730,24 @@ pub(crate) fn header_index(header: &[String]) -> HashMap<&str, usize> {
 }
 
 /// 머리글의 같은 이름·모르는 이름을 1칸씩 센다. 같은 이름은 첫째 것을 쓴다.
+/// 같은지는 가리기 전 글자로 보고, 보이는 글자만 `ids`(run id)로 가린다.
 pub(crate) fn analyze_header<'a>(
     b: &mut Bundle<'_>,
     header: &'a [String],
     known: &[&str],
+    ids: &[String],
 ) -> HashMap<&'a str, usize> {
     let idx = header_index(header);
     for (i, h) in header.iter().enumerate() {
-        if idx.get(h.as_str()) != Some(&i) {
-            b.extra(h, || format!("머리글 {}: 같은 칸이 둘", clip_text(h)));
+        let note = if idx.get(h.as_str()) != Some(&i) {
+            "같은 칸이 둘"
         } else if !known.contains(&h.as_str()) {
-            b.extra(h, || format!("머리글 {}: 리포트에 없는 칸", clip_text(h)));
-        }
+            "리포트에 없는 칸"
+        } else {
+            continue;
+        };
+        let shown = crate::exports_compare::masked(h, ids);
+        b.extra(&shown, || format!("머리글 {}: {note}", clip_text(&shown)));
     }
     idx
 }
@@ -886,7 +892,7 @@ fn compare_setup<'a>(
     };
     let (summary, steps) = rows.split_at(rows.len().min(1));
     let head = block.first().map_or(&[][..], Vec::as_slice);
-    let idx = analyze_header(b, head, &SETUP_SUMMARY_COLUMNS);
+    let idx = analyze_header(b, head, &SETUP_SUMMARY_COLUMNS, &[]);
     let header_at = block
         .iter()
         .enumerate()
@@ -911,7 +917,7 @@ fn compare_setup<'a>(
         Some(p) => {
             let header = block.get(p).map_or(&[][..], Vec::as_slice);
             let body = block.get(p + 1..).unwrap_or(&[]);
-            let idx = analyze_header(b, header, &SETUP_STEP_COLUMNS);
+            let idx = analyze_header(b, header, &SETUP_STEP_COLUMNS, &[]);
             let seen = run_table(b, header.len(), &idx, "setup_step_id", body, steps);
             report_missing(b, steps, &seen);
         }
@@ -1035,7 +1041,7 @@ pub fn compare_csv(
     let steps_idx = match &steps_exp {
         Some(exp) => {
             let mut b = Bundle::new("csv", BUNDLE_STEPS, basis, keep_checks, &budget);
-            let idx = analyze_header(&mut b, head, &STEP_COLUMNS);
+            let idx = analyze_header(&mut b, head, &STEP_COLUMNS, &[]);
             let seen = run_table(&mut b, head.len(), &idx, "step_id", body, exp);
             for (_, row) in &unknown {
                 unknown_line(&mut b, row);

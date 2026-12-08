@@ -281,6 +281,18 @@ fn put_cells<G: AsRef<str>>(
     }
 }
 
+/// 머리글 이름마다 「있음」을 기다리는 `머리글` 줄.
+fn header_exp(columns: &[&'static str]) -> ExpRow {
+    ExpRow {
+        key: "머리글".to_string(),
+        cells: columns
+            .iter()
+            .map(|&n| exp_cell(n, Some("있음".to_string())))
+            .collect(),
+        dup: false,
+    }
+}
+
 /// 머리글 이름마다 「있음」·「없음」 한 칸.
 fn header_cells(b: &mut Bundle<'_>, columns: &[&str], has: impl Fn(&str) -> bool) {
     for &name in columns {
@@ -377,8 +389,7 @@ fn csv_rows_bundle(
     (head, body): (&[String], &[Vec<String>]),
     tail_rows: &[&[String]],
 ) -> (Item, Vec<CellCheck>) {
-    let shown_head: Vec<String> = head.iter().map(|h| masked(h, ids).into_owned()).collect();
-    let idx = analyze_header(&mut b, &shown_head, columns);
+    let idx = analyze_header(&mut b, head, columns, ids);
     header_cells(&mut b, columns, |n| idx.contains_key(n));
     let groups = split_rows(body, ids, |r| lookup(&idx, r, RUN_ID));
     pair_runs(&mut b, ids, exps, groups, |b, exp, row| {
@@ -405,15 +416,7 @@ fn xlsx_insights_bundle(
 ) -> (Item, Vec<CellCheck>) {
     match book.sheets.get("Insights") {
         None => {
-            let head = ExpRow {
-                key: "머리글".to_string(),
-                cells: columns
-                    .iter()
-                    .map(|&n| exp_cell(n, Some("있음".to_string())))
-                    .collect(),
-                dup: false,
-            };
-            let mut all = vec![head];
+            let mut all = vec![header_exp(columns)];
             all.extend(exps.iter().flatten().map(|r| shown_row(r, ids)));
             sheet_missing(&mut b, "Insights", &all);
         }
@@ -588,15 +591,7 @@ fn compare_latency_runs(
         })
         .collect();
     let Some(block) = block else {
-        let head_exp = ExpRow {
-            key: "머리글".to_string(),
-            cells: LATENCY_COLUMNS
-                .iter()
-                .map(|&n| exp_cell(n, Some("있음".to_string())))
-                .collect(),
-            dup: false,
-        };
-        missing_row(b, ids, &head_exp);
+        missing_row(b, ids, &header_exp(&LATENCY_COLUMNS));
         for exp in &run_exps {
             missing_row(b, ids, exp);
         }
@@ -618,7 +613,12 @@ fn compare_latency_runs(
             continue;
         }
         put_cells(b, ids, exp, |c| {
-            row.get(usize::from(c == LATENCY_BASIS)).map(String::as_str)
+            let at = match c {
+                RUN_ID => 0,
+                LATENCY_BASIS => 1,
+                _ => return None,
+            };
+            row.get(at).map(String::as_str)
         });
         if row.len() > LATENCY_COLUMNS.len() {
             b.extra(&exp.key, || format!("{}: 남는 칸", exp.key));

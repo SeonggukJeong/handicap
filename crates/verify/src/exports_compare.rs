@@ -11,8 +11,8 @@ use crate::compare::{Item, Unit, Verdict};
 use crate::exports::{
     Budget, Bundle, CellCheck, Compared, ExpRow, REASON_CSV_TOO_MANY_CELLS,
     REASON_CSV_TOO_MANY_ROWS, REASON_CSV_UNREADABLE, REPORT_STEPS_TOO_MANY, REST_ROW, ReadError,
-    STAT_COLUMNS, absorb, capped_flag, clip_text, exp_cell, export_item, header_index, lookup,
-    no_rows_item, parse_csv, too_many_steps, xlsx_reason,
+    STAT_COLUMNS, absorb, analyze_header, capped_flag, clip_text, exp_cell, export_item,
+    header_index, lookup, no_rows_item, parse_csv, too_many_steps, xlsx_reason,
 };
 use crate::exports_compare_xlsx::{compare_compare_xlsx, xlsx_label};
 use crate::xlsx_read::{COMPARE_READ_SHEETS, read_xlsx_sheets};
@@ -1027,20 +1027,10 @@ pub fn compare_compare_csv(
 
     let head: &[String] = rows.first().map_or(&[], Vec::as_slice);
     let body: &[Vec<String>] = rows.get(1..).unwrap_or(&[]);
-    let idx = header_index(head);
-    for (i, h) in head.iter().enumerate() {
-        let note = if idx.get(h.as_str()) != Some(&i) {
-            "같은 칸이 둘"
-        } else if !known.contains(&h.as_str()) {
-            "리포트에 없는 칸"
-        } else {
-            continue;
-        };
-        if let Some(b) = slots.home() {
-            let shown = masked(h, run_ids);
-            b.extra(&shown, || format!("머리글 {}: {note}", clip_text(&shown)));
-        }
-    }
+    let idx = match slots.home() {
+        Some(b) => analyze_header(b, head, &known, run_ids),
+        None => header_index(head),
+    };
 
     let mut by_key: HashMap<&str, usize> = HashMap::new();
     for (i, l) in lines.iter().enumerate() {

@@ -11,6 +11,7 @@ use crate::exports::{
     export_item, file_label, no_rows_item, push_exp_row, push_exp_row_id, report_missing,
     too_many_steps,
 };
+use crate::exports_compare::masked;
 use crate::exports_insights::insights_sheet_bundle;
 use crate::xlsx_read::{XBook, XCell, XSheet};
 
@@ -350,7 +351,7 @@ pub(crate) fn xlsx_header_index<'a>(
     for (&col, cell) in header.map_or(&BTreeMap::new(), |h| &h.cells) {
         match cell {
             XCell::Text(name) if idx.contains_key(name.as_str()) => {
-                let shown = crate::exports_compare::masked(name, ids);
+                let shown = masked(name, ids);
                 b.extra(&shown, || {
                     format!("머리글 {}: 같은 칸이 둘", clip_text(&shown))
                 });
@@ -358,7 +359,7 @@ pub(crate) fn xlsx_header_index<'a>(
             XCell::Text(name) => {
                 idx.insert(name, col);
                 if !known.contains(&name.as_str()) {
-                    let shown = crate::exports_compare::masked(name, ids);
+                    let shown = masked(name, ids);
                     b.extra(&shown, || {
                         format!("머리글 {}: 리포트에 없는 칸", clip_text(&shown))
                     });
