@@ -4,16 +4,33 @@ use std::path::PathBuf;
 
 #[test]
 fn structure_yaml_parses_in_engine() {
-    use handicap_verify::cases::{piece_b_cases, scenario_yaml, structure_cases};
+    use handicap_verify::cases::{
+        CaseSpec, Suite, piece_b_cases, scenario_yaml, structure_cases, suite,
+    };
     let addr: std::net::SocketAddr = "127.0.0.1:9".parse().unwrap();
-    for c in structure_cases().into_iter().chain(piece_b_cases()) {
-        let y = scenario_yaml(&c, addr, "S");
+    let check = |c: &CaseSpec| {
+        let y = scenario_yaml(c, addr, "S");
         let sc = handicap_engine::Scenario::from_yaml(&y)
             .unwrap_or_else(|e| panic!("{}: {e}\n{y}", c.id));
-        let s = c.structure.as_ref().unwrap();
-        let has_setup = s.steps.iter().any(|st| st.setup);
+        let has_setup = c
+            .structure
+            .as_ref()
+            .is_some_and(|s| s.steps.iter().any(|st| st.setup));
         assert_eq!(sc.setup.is_some(), has_setup, "{}", c.id);
+    };
+    for c in structure_cases().into_iter().chain(piece_b_cases()) {
+        check(&c);
     }
+    let mut compare_runs = 0;
+    for c in suite(Suite::Full) {
+        if let Some(def) = &c.compare {
+            for run in &def.runs {
+                check(run);
+                compare_runs += 1;
+            }
+        }
+    }
+    assert!(compare_runs >= 8, "비교 시험의 run이 {compare_runs}개뿐");
 }
 
 use handicap_verify::cases::{Suite, suite};
@@ -111,6 +128,47 @@ async fn short_suite_matches_truth() {
 
     for c in &r.cases {
         if c.id == "cmp_change" {
+            assert!(c.compare, "cmp_change는 비교 시험");
+            assert!(c.seconds.is_none() && c.steady.is_none());
+            let items = compared(c);
+            let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                [
+                    "비교 CSV(기준 run 1) · 요약 지표의 run별 값",
+                    "비교 CSV(기준 run 1) · 요약 지표의 변화율",
+                    "비교 CSV(기준 run 1) · 스텝 통계의 run별 값",
+                    "비교 CSV(기준 run 1) · 스텝 통계의 변화율",
+                    "비교 CSV(기준 run 1) · 기준 줄",
+                    "비교 CSV(기준 run 2) · 요약 지표의 run별 값",
+                    "비교 CSV(기준 run 2) · 요약 지표의 변화율",
+                    "비교 CSV(기준 run 2) · 스텝 통계의 run별 값",
+                    "비교 CSV(기준 run 2) · 스텝 통계의 변화율",
+                    "비교 CSV(기준 run 2) · 기준 줄",
+                    "비교 CSV(기준 run 3) · 요약 지표의 run별 값",
+                    "비교 CSV(기준 run 3) · 요약 지표의 변화율",
+                    "비교 CSV(기준 run 3) · 스텝 통계의 run별 값",
+                    "비교 CSV(기준 run 3) · 스텝 통계의 변화율",
+                    "비교 CSV(기준 run 3) · 기준 줄",
+                    "기다린 갈래",
+                ],
+                "cmp_change"
+            );
+            for i in items {
+                assert_eq!(
+                    i.verdict,
+                    Verdict::Match,
+                    "cmp_change: {} (값 {}, 세부 {:?})",
+                    i.label,
+                    i.measured,
+                    i.details
+                );
+                if i.label == "기다린 갈래" {
+                    assert_eq!(i.measured, 0.0, "cmp_change: 기다린 갈래");
+                } else {
+                    assert!(i.cells.is_some_and(|n| n > 0), "cmp_change: {}", i.label);
+                }
+            }
             continue;
         }
         let exports: Vec<&Item> = compared(c)
@@ -581,6 +639,67 @@ fn real_report_to_csv_matches_verify() {
     other["setup"]["steps"][0]["p95_ms"] = serde_json::json!(59_999);
     let items = compare_csv(&rows, &other, "", true, false).items;
     assert_eq!(items[1].verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn real_comparison_to_csv_matches_verify() {
+    use handicap_controller::report::ReportJson;
+    use handicap_verify::exports::parse_csv;
+    use handicap_verify::exports_compare::{
+        BUNDLE_SUMMARY_CHANGES, BUNDLE_SUMMARY_VALUES, compare_compare_csv, csv_label,
+    };
+    let base_json = serde_json::to_value(export_fixture()).unwrap();
+    let ids = [
+        "01HX00000000000000000000A1",
+        "01HX00000000000000000000A2",
+        "01HX00000000000000000000A3",
+    ];
+    // ⓐ 그대로(잘림) ⓑ 잘리지 않음(p95 +1,000) ⓒ ⓐ에서 p95만 +2,000(잘림)
+    let mut jsons = vec![base_json.clone(), base_json.clone(), base_json.clone()];
+    jsons[1]["summary"]["stats"]["max_us"] = serde_json::json!(50_000_000);
+    jsons[1]["summary"]["stats"]["capped"] = serde_json::json!(false);
+    jsons[1]["summary"]["stats"]["p95_us"] = serde_json::json!(6_000);
+    jsons[2]["summary"]["stats"]["p95_us"] = serde_json::json!(7_000);
+    for (j, id) in jsons.iter_mut().zip(ids) {
+        j["run"]["id"] = serde_json::json!(id);
+    }
+    let reports: Vec<ReportJson> = jsons
+        .iter()
+        .map(|j| serde_json::from_value(j.clone()).expect("ReportJson"))
+        .collect();
+    let run_ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+
+    for base in 0..3 {
+        let bytes = handicap_controller::export::comparison_to_csv(&reports, base);
+        let rows = parse_csv(&bytes).expect("컨트롤러가 낸 비교 CSV를 읽는다");
+        let (out, _) = compare_compare_csv(&rows, &jsons, &run_ids, base, false);
+        assert!(!out.items.is_empty(), "기준 {base}: 줄이 없음");
+        for i in &out.items {
+            assert_eq!(
+                i.verdict,
+                Verdict::Match,
+                "기준 {base}: {} (값 {}, 세부 {:?})",
+                i.label,
+                i.measured,
+                i.details
+            );
+        }
+    }
+
+    // 리포트 쪽 값 하나를 바꾸면 값 묶음과 변화율 묶음이 불일치다.
+    let bytes = handicap_controller::export::comparison_to_csv(&reports, 0);
+    let rows = parse_csv(&bytes).unwrap();
+    let mut other = jsons.clone();
+    other[1]["summary"]["stats"]["p95_us"] = serde_json::json!(6_001);
+    let (out, _) = compare_compare_csv(&rows, &other, &run_ids, 0, false);
+    for name in [BUNDLE_SUMMARY_VALUES, BUNDLE_SUMMARY_CHANGES] {
+        let label = csv_label(0, name);
+        assert_eq!(
+            item(&out.items, &label).verdict,
+            Verdict::Mismatch,
+            "{label}"
+        );
+    }
 }
 
 /// (run 전체 기준, 유지 구간 기준)
