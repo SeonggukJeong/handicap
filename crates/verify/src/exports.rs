@@ -730,7 +730,7 @@ pub(crate) fn header_index(header: &[String]) -> HashMap<&str, usize> {
 }
 
 /// 머리글의 같은 이름·모르는 이름을 1칸씩 센다. 같은 이름은 첫째 것을 쓴다.
-fn analyze_header<'a>(
+pub(crate) fn analyze_header<'a>(
     b: &mut Bundle<'_>,
     header: &'a [String],
     known: &[&str],
@@ -920,7 +920,7 @@ fn compare_setup<'a>(
     unknown
 }
 
-fn compare_latency(b: &mut Bundle<'_>, row: Option<&[String]>, want: Option<&str>) {
+pub(crate) fn compare_latency(b: &mut Bundle<'_>, row: Option<&[String]>, want: Option<&str>) {
     let Some(row) = row else {
         let exp = ExpRow {
             key: LATENCY_ROW.to_string(),

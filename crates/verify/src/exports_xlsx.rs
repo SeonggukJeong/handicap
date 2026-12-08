@@ -1451,7 +1451,7 @@ fn report_ranges(report: &Value, frame: Option<&SecondFrame>) -> Vec<(i64, i64)>
     ranges
 }
 
-fn guard_ranges(report: &Value, frame: Option<&SecondFrame>) -> GuardRanges {
+pub(crate) fn guard_ranges(report: &Value, frame: Option<&SecondFrame>) -> GuardRanges {
     merged_ranges(report_ranges(report, frame))
 }
 

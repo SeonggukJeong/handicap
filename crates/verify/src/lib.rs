@@ -4,6 +4,7 @@ pub mod driver;
 pub mod exports;
 pub mod exports_compare;
 pub mod exports_compare_xlsx;
+pub mod exports_insights;
 pub mod exports_xlsx;
 pub mod record;
 pub mod report;
