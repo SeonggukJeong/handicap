@@ -2,7 +2,7 @@
 //! 기다리는 칸은 spec F11·F12를 손으로 옮겨 적는다(구현의 글자 함수를 부르지 않는다).
 
 use handicap_verify::compare::{Item, Verdict};
-use handicap_verify::exports::Compared;
+use handicap_verify::exports::{CellCheck, Compared};
 use handicap_verify::exports_compare::{Change, Dir, Seen, Val};
 use handicap_verify::exports_compare_xlsx::{
     compare_compare_xlsx, xlsx_change_text, xlsx_value_text,
@@ -1003,6 +1003,418 @@ fn report_without_summary() {
     }
     for name in [STEPS_VALUES, STEPS_CHANGES, STATS_VALUES, STATS_CHANGES] {
         assert_eq!(item(&c, 0, name).verdict, Verdict::Match, "{name}");
+    }
+}
+
+// ---- 머리글·줄의 어긋난 칸 ----
+
+/// 다른 묶음은 모두 일치하고 `name` 묶음만 `bad`칸 어긋남(맞댄 칸 `cells`).
+fn only_bundle_off(c: &Compared, name: &str, bad: f64, cells: u64) {
+    assert_eq!(mismatched(c), [label(0, name)]);
+    let it = item(c, 0, name);
+    assert_eq!(it.measured, bad, "{:?}", it.details);
+    assert_eq!(it.cells, Some(cells));
+}
+
+#[test]
+fn duplicate_key_row_is_extra() {
+    let mut d = doc(&[0, 1], 0);
+    append_row(
+        &mut d.book,
+        "Summary",
+        vec![
+            text("p95_ms"),
+            Some(XCell::Num(100.0)),
+            Some(XCell::Num(150.0)),
+            text("▲ +50.0%"),
+        ],
+    );
+    let (c, _) = run(&d);
+    only_bundle_off(&c, SUMMARY_VALUES, 1.0, 20);
+    assert!(
+        item(&c, 0, SUMMARY_VALUES)
+            .details
+            .iter()
+            .any(|t| t == "p95_ms: 같은 줄이 둘")
+    );
+}
+
+#[test]
+fn non_text_key_cell_is_extra() {
+    let mut d = doc(&[0, 1], 0);
+    append_row(
+        &mut d.book,
+        "Summary",
+        vec![Some(XCell::Num(7.0)), Some(XCell::Num(1.0))],
+    );
+    let (c, _) = run(&d);
+    only_bundle_off(&c, SUMMARY_VALUES, 1.0, 20);
+}
+
+#[test]
+fn non_text_header_is_extra() {
+    let mut d = doc(&[0, 1], 0);
+    let s = sheet_mut(&mut d.book, "Summary");
+    let next = s.cells.keys().map(|(_, c)| *c + 1).max().unwrap_or(0);
+    s.cells.insert((0, next), XCell::Num(3.0));
+    let (c, _) = run(&d);
+    only_bundle_off(&c, SUMMARY_VALUES, 1.0, 20);
+}
+
+#[test]
+fn cells_beyond_header_width_are_extra() {
+    let mut d = doc(&[0, 1], 0);
+    let s = sheet_mut(&mut d.book, "Summary");
+    let width = s.cells.keys().map(|(_, c)| *c + 1).max().unwrap_or(0);
+    let r = row_of(s, &["p95_ms"]);
+    s.cells.insert((r, width + 2), XCell::Num(5.0));
+    let (c, _) = run(&d);
+    only_bundle_off(&c, SUMMARY_VALUES, 1.0, 20);
+    assert!(
+        item(&c, 0, SUMMARY_VALUES)
+            .details
+            .iter()
+            .any(|t| t == "p95_ms: 남는 칸")
+    );
+}
+
+// ---- 시트 구성 · 준비 · run 목록 ----
+
+const SHEETS: &str = "시트 구성";
+const SETUP_VALUES: &str = "준비 스텝 시트의 run별 값";
+const SETUP_CHANGES: &str = "준비 스텝 시트의 변화 글자";
+const RUNS: &str = "run 목록 시트";
+const ALL_IDS: [&str; 3] = [ID1, ID2, ID3];
+
+fn run_keep(d: &Doc) -> (Compared, Seen) {
+    compare_compare_xlsx(&d.book, &d.reports, &d.ids, d.base, true)
+}
+
+fn nm(v: f64) -> Option<XCell> {
+    Some(XCell::Num(v))
+}
+
+fn labels(c: &Compared) -> Vec<&str> {
+    c.items.iter().map(|i| i.label.as_str()).collect()
+}
+
+fn check<'a>(c: &'a Compared, bundle: &str, row: &str, column: &str) -> &'a CellCheck {
+    c.checks
+        .iter()
+        .find(|k| k.bundle == bundle && k.row == row && k.column == column)
+        .unwrap_or_else(|| panic!("맞댄 칸이 없음: {bundle} · {row} · {column}"))
+}
+
+/// 준비 픽스처: run 셋(기준 0). 리포트 1·2에 `setup`, 리포트 3에는 없음. 리포트 1에
+/// `basis.selected = steady`·`run.label = "첫 run"`. `Setup` 시트와 `Runs`의 `basis`·`label` 칸은
+/// 손으로 적는다 — `s p95_ms`: run 1은 70,000을 60,000에서 자른 값, 변화는 기준 쪽만 잘려 `▼ —`.
+fn setup_doc() -> Doc {
+    let mut d = doc(&[0, 1, 2], 0);
+    d.reports[0]["setup"] = json!({
+        "ok": 8, "failed": 2,
+        "steps": [{ "step_id": "s", "p95_ms": 70000, "errors": 1 }],
+    });
+    d.reports[1]["setup"] = json!({
+        "ok": 4, "failed": 1,
+        "steps": [{ "step_id": "s", "p95_ms": 20, "errors": 0 }],
+    });
+    d.reports[0]["basis"] = json!({ "selected": "steady" });
+    d.reports[0]["run"]["label"] = json!("첫 run");
+    let setup = vec![
+        head(&["metric"], &d.ids, 0, true),
+        vec![
+            text("setup_ok"),
+            nm(8.0),
+            nm(4.0),
+            None,
+            text("▼ -50.0%"),
+            None,
+        ],
+        vec![
+            text("setup_failed"),
+            nm(2.0),
+            nm(1.0),
+            None,
+            text("▼ -50.0%"),
+            None,
+        ],
+        vec![
+            text("s p95_ms"),
+            nm(60000.0),
+            nm(20.0),
+            None,
+            text("▼ —"),
+            None,
+        ],
+        vec![
+            text("s error_count"),
+            nm(1.0),
+            nm(0.0),
+            None,
+            text("▼ -100.0%"),
+            None,
+        ],
+    ];
+    d.book
+        .sheets
+        .insert("Setup".to_string(), XSheet::from_rows(setup));
+    d.book.names.push("Setup".to_string());
+    add_header(&mut d.book, "Runs", "basis");
+    for (id, basis) in [(ID1, "steady"), (ID2, "whole"), (ID3, "whole")] {
+        set(&mut d.book, "Runs", &[id], "basis", text(basis));
+    }
+    set(&mut d.book, "Runs", &[ID1], "label", text("첫 run"));
+    d
+}
+
+#[test]
+fn matching_book_all_match() {
+    let (c, _) = run(&doc(&[0, 1], 0));
+    let names = [
+        SHEETS,
+        SUMMARY_VALUES,
+        SUMMARY_CHANGES,
+        STEPS_VALUES,
+        STEPS_CHANGES,
+        STATS_VALUES,
+        STATS_CHANGES,
+        RUNS,
+    ];
+    let want: Vec<String> = names.iter().map(|n| label(0, n)).collect();
+    assert_eq!(labels(&c), want);
+    for (name, n) in names.iter().zip([6, 20, 10, 4, 2, 24, 12, 16]) {
+        let it = item(&c, 0, name);
+        assert_eq!(it.verdict, Verdict::Match, "{name}: {:?}", it.details);
+        assert_eq!(it.cells, Some(n), "{name}");
+    }
+}
+
+#[test]
+fn runs_row_missing() {
+    let mut d = doc(&[0, 1], 0);
+    remove_row(&mut d.book, "Runs", &[ID2]);
+    let (c, _) = run_keep(&d);
+    only_bundle_off(&c, RUNS, 8.0, 16);
+    for column in ["started_at", "ended_at"] {
+        let k = check(&c, RUNS, "run 2", column);
+        assert!(!k.same);
+        assert_eq!(k.want, "", "{column}");
+    }
+}
+
+#[test]
+fn runs_times_are_never_printed() {
+    let mut d = doc(&[0, 1], 0);
+    set(
+        &mut d.book,
+        "Runs",
+        &[ID1],
+        "started_at",
+        nm(1_700_000_000_123.0),
+    );
+    set(
+        &mut d.book,
+        "Runs",
+        &[ID2],
+        "count",
+        nm(1_700_000_000_000.0),
+    );
+    set(&mut d.book, "Runs", &[ID2], "status", nm(1_700_000_000.0));
+    let (c, _) = run_keep(&d);
+    only_bundle_off(&c, RUNS, 3.0, 16);
+    for it in &c.items {
+        for t in &it.details {
+            assert!(!t.contains("1700000000"), "{t}");
+        }
+    }
+    for k in &c.checks {
+        for t in [&k.row, &k.got, &k.want] {
+            assert!(!t.contains("1700000000"), "{t}");
+        }
+    }
+    let it = item(&c, 0, RUNS);
+    assert!(
+        it.details
+            .iter()
+            .any(|t| t == "run 1 · started_at: 리포트 값과의 차이 123ms"),
+        "{:?}",
+        it.details
+    );
+}
+
+#[test]
+fn label_blank_when_absent() {
+    let mut d = doc(&[0, 1], 0);
+    set(&mut d.book, "Runs", &[ID1], "label", text(""));
+    let (c, _) = run(&d);
+    only_bundle_off(&c, RUNS, 1.0, 16);
+    let (c, _) = run(&setup_doc());
+    assert_eq!(item(&c, 0, RUNS).verdict, Verdict::Match);
+    let mut d = setup_doc();
+    set(&mut d.book, "Runs", &[ID1], "label", None);
+    let (c, _) = run(&d);
+    assert_eq!(item(&c, 0, RUNS).verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn setup_sheet_matches() {
+    let (c, seen) = run_keep(&setup_doc());
+    let names = [
+        SHEETS,
+        SUMMARY_VALUES,
+        SUMMARY_CHANGES,
+        STEPS_VALUES,
+        STEPS_CHANGES,
+        STATS_VALUES,
+        STATS_CHANGES,
+        SETUP_VALUES,
+        SETUP_CHANGES,
+        RUNS,
+    ];
+    let want: Vec<String> = names.iter().map(|n| label(0, n)).collect();
+    assert_eq!(labels(&c), want);
+    assert!(all_match(&c), "{:?}", mismatched(&c));
+    for (name, n) in [(SETUP_VALUES, 12), (SETUP_CHANGES, 8), (RUNS, 27)] {
+        assert_eq!(item(&c, 0, name).cells, Some(n), "{name}");
+    }
+    let k = check(&c, SETUP_VALUES, "s p95_ms", "run 1");
+    assert_eq!((k.got.as_str(), k.same), ("60000", true));
+    let k = check(&c, SETUP_VALUES, "s p95_ms", "run 2");
+    assert_eq!((k.got.as_str(), k.same), ("20", true));
+    let k = check(&c, SETUP_VALUES, "s p95_ms", "run 3");
+    assert_eq!((k.got.as_str(), k.want.as_str()), ("빈 칸", "빈 칸"));
+    let k = check(&c, SETUP_CHANGES, "s p95_ms", "Δ% run 2");
+    assert_eq!((k.got.as_str(), k.same), ("\"▼ —\"", true));
+    let k = check(&c, SETUP_CHANGES, "s p95_ms", "Δ% run 3");
+    assert_eq!((k.got.as_str(), k.want.as_str()), ("빈 칸", "빈 칸"));
+    assert!(seen.setup_sheet);
+}
+
+#[test]
+fn setup_sheet_missing() {
+    let mut d = setup_doc();
+    d.book.sheets.remove("Setup");
+    d.book.names.retain(|n| n != "Setup");
+    let (c, seen) = run(&d);
+    assert_eq!(
+        mismatched(&c),
+        [
+            label(0, SHEETS),
+            label(0, SETUP_VALUES),
+            label(0, SETUP_CHANGES)
+        ]
+    );
+    assert_eq!(item(&c, 0, SHEETS).measured, 1.0);
+    for (name, n) in [(SETUP_VALUES, 12.0), (SETUP_CHANGES, 8.0)] {
+        let it = item(&c, 0, name);
+        assert_eq!(it.measured, n, "{name}");
+        assert!(
+            it.details.iter().any(|t| t == "Setup 시트: 파일에 없음"),
+            "{name}: {:?}",
+            it.details
+        );
+    }
+    assert!(!seen.setup_sheet);
+}
+
+#[test]
+fn unknown_sheet() {
+    let mut d = doc(&[0, 1], 0);
+    d.book.names.push("Extra".to_string());
+    let (c, _) = run(&d);
+    only_bundle_off(&c, SHEETS, 1.0, 6);
+    assert!(
+        item(&c, 0, SHEETS)
+            .details
+            .iter()
+            .any(|t| t == "Extra: 모르는 시트")
+    );
+}
+
+#[test]
+fn insights_presence_only() {
+    let mut d = doc(&[0, 1], 0);
+    d.reports[1]["insights"] = json!([{}]);
+    let (c, _) = run(&d);
+    only_bundle_off(&c, SHEETS, 1.0, 6);
+    d.book.names.push("Insights".to_string());
+    let (c, _) = run(&d);
+    assert!(all_match(&c), "{:?}", mismatched(&c));
+}
+
+#[test]
+fn empty_book_is_all_mismatch() {
+    let d = doc(&[0, 1], 0);
+    let (c, _) = compare_compare_xlsx(&XBook::default(), &d.reports, &d.ids, 0, true);
+    assert_eq!(c.items.len(), 8);
+    for it in &c.items {
+        assert_eq!(it.verdict, Verdict::Mismatch, "{}", it.label);
+    }
+}
+
+#[test]
+fn notes_and_checks_have_no_run_id() {
+    let mut d = doc(&[0, 1, 2], 0);
+    set(
+        &mut d.book,
+        "Summary",
+        &["p95_ms"],
+        ID2,
+        Some(XCell::Num(150.001)),
+    );
+    append_row(&mut d.book, "Runs", vec![text("RUNID-ZZZ")]);
+    let (c, _) = run_keep(&d);
+    assert_eq!(mismatched(&c), [label(0, SUMMARY_VALUES), label(0, RUNS)]);
+    let mut texts: Vec<&str> = Vec::new();
+    for it in &c.items {
+        texts.extend(it.details.iter().map(String::as_str));
+    }
+    for k in &c.checks {
+        assert_eq!(k.file, "비교 XLSX(기준 run 1)");
+        texts.extend([
+            k.row.as_str(),
+            k.column.as_str(),
+            k.got.as_str(),
+            k.want.as_str(),
+        ]);
+    }
+    for t in &texts {
+        for id in ALL_IDS {
+            assert!(!t.contains(id), "{t}");
+        }
+    }
+    assert!(texts.iter().any(|t| t.contains("run 2")));
+}
+
+#[test]
+fn report_without_summary_runs_count() {
+    let mut d = doc(&[0, 1], 0);
+    d.reports[1].as_object_mut().unwrap().remove("summary");
+    let (c, _) = run_keep(&d);
+    let it = item(&c, 0, RUNS);
+    assert_eq!(it.verdict, Verdict::Mismatch);
+    assert_eq!(it.measured, 1.0);
+    assert_eq!(it.cells, Some(16));
+    assert!(!check(&c, RUNS, "run 2", "count").same);
+}
+
+#[test]
+fn long_setup_step_id_is_one_line() {
+    let mut d = setup_doc();
+    d.reports[0]["setup"]["steps"][0]["step_id"] = json!("s".repeat(257));
+    let (c, _) = run(&d);
+    assert_eq!(
+        mismatched(&c),
+        [label(0, SETUP_VALUES), label(0, SETUP_CHANGES)]
+    );
+    for name in [SETUP_VALUES, SETUP_CHANGES] {
+        let it = item(&c, 0, name);
+        assert_eq!(it.cells, Some(0), "{name}");
+        assert_eq!(
+            it.note.as_deref(),
+            Some("리포트의 스텝 id가 너무 김"),
+            "{name}"
+        );
     }
 }
 

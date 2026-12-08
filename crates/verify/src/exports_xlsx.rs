@@ -64,7 +64,7 @@ fn uint_text(v: Option<&Value>) -> Option<String> {
         .map(|n| float_text(n as f64))
 }
 
-fn int_text(v: Option<&Value>) -> Option<String> {
+pub(crate) fn int_text(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_i64)
         .filter(|n| n.unsigned_abs() <= MAX_EXACT)
         .map(|n| float_text(n as f64))
@@ -85,7 +85,7 @@ fn millis_text(v: Option<&Value>) -> Option<String> {
         .map(|u| float_text(u as f64 / 1000.0))
 }
 
-fn str_text(v: Option<&Value>) -> Option<String> {
+pub(crate) fn str_text(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str).map(|s| format!("\"{s}\""))
 }
 
@@ -429,7 +429,7 @@ pub(crate) fn nv_exp_rows(lines: &[NvLine], masked: &[&str]) -> Vec<ExpRow> {
 }
 
 /// 가려 적는 칸의 말: 같으면 `같음`, 정수끼리 60,000 이하로 어긋나면 차이, 아니면 `다름`.
-fn masked_shown(file: Option<&XCell>, want: Option<&str>) -> (bool, String) {
+pub(crate) fn masked_shown(file: Option<&XCell>, want: Option<&str>) -> (bool, String) {
     let Some(want) = want else {
         return (false, "다름".to_string());
     };
@@ -1371,7 +1371,7 @@ pub fn compare_xlsx(
 /// 시각으로 보이는 값을 가릴 범위들: 틀의 범위와, 리포트가 준 시각 값(`windows[].ts_second`,
 /// `basis.window`의 두 끝 ÷ 1000) 가운데 `PLAUSIBLE_TIME_SECS` 이상인 것 하나하나의 앞뒤
 /// `STRAY_SECS`초. 겹치는 것은 합쳐 정렬해 둔다.
-struct GuardRanges(Vec<(i64, i64)>);
+pub(crate) struct GuardRanges(Vec<(i64, i64)>);
 
 impl GuardRanges {
     fn looks_like_time(&self, v: f64) -> bool {
@@ -1403,17 +1403,20 @@ fn time_seconds(v: &Value) -> Option<i64> {
     })
 }
 
-fn guard_ranges(report: &Value, frame: Option<&SecondFrame>) -> GuardRanges {
+/// 리포트가 준 시각 `t`(초)가 `PLAUSIBLE_TIME_SECS` 이상이면 그 앞뒤 `STRAY_SECS`초를 더한다.
+fn push_near(ranges: &mut Vec<(i64, i64)>, t: i64) {
+    if t >= PLAUSIBLE_TIME_SECS {
+        ranges.push((t.saturating_sub(STRAY_SECS), t.saturating_add(STRAY_SECS)));
+    }
+}
+
+/// 리포트 하나가 준 시각 값의 범위들과 틀의 범위(합치기 전).
+fn report_ranges(report: &Value, frame: Option<&SecondFrame>) -> Vec<(i64, i64)> {
+    // 리포트가 준 값만 거른다. 틀(정답 기록)의 범위는 그대로 둔다.
     let mut ranges: Vec<(i64, i64)> = frame
         .map(|f| (*f.span.start(), *f.span.end()))
         .into_iter()
         .collect();
-    // 리포트가 준 값만 거른다. 틀(정답 기록)의 범위는 그대로 둔다.
-    let mut add = |t: i64| {
-        if t >= PLAUSIBLE_TIME_SECS {
-            ranges.push((t.saturating_sub(STRAY_SECS), t.saturating_add(STRAY_SECS)));
-        }
-    };
     for w in report
         .get("windows")
         .and_then(Value::as_array)
@@ -1421,16 +1424,40 @@ fn guard_ranges(report: &Value, frame: Option<&SecondFrame>) -> GuardRanges {
         .flatten()
     {
         if let Some(t) = w.get("ts_second").and_then(time_seconds) {
-            add(t);
+            push_near(&mut ranges, t);
         }
     }
     if let Some(w) = report.get("basis").and_then(|b| b.get("window")) {
         for key in ["start_ms", "end_ms"] {
             if let Some(ms) = w.get(key).and_then(time_seconds) {
-                add(ms.div_euclid(1000));
+                push_near(&mut ranges, ms.div_euclid(1000));
             }
         }
     }
+    ranges
+}
+
+fn guard_ranges(report: &Value, frame: Option<&SecondFrame>) -> GuardRanges {
+    merged_ranges(report_ranges(report, frame))
+}
+
+/// 리포트 여럿의 시각 값으로 가릴 범위를 만든다: 리포트마다 `guard_ranges(report, None)`의
+/// 범위에 `run.started_at`·`run.ended_at`·`run.created_at`(ms)을 1000으로 나눈 초의 앞뒤를 더한다.
+pub(crate) fn guard_ranges_of(reports: &[Value]) -> GuardRanges {
+    let mut ranges = Vec::new();
+    for report in reports {
+        ranges.extend(report_ranges(report, None));
+        let run = report.get("run");
+        for key in ["started_at", "ended_at", "created_at"] {
+            if let Some(ms) = run.and_then(|r| r.get(key)).and_then(time_seconds) {
+                push_near(&mut ranges, ms.div_euclid(1000));
+            }
+        }
+    }
+    merged_ranges(ranges)
+}
+
+fn merged_ranges(mut ranges: Vec<(i64, i64)>) -> GuardRanges {
     ranges.sort_unstable();
     let mut merged: Vec<(i64, i64)> = Vec::with_capacity(ranges.len());
     for (lo, hi) in ranges {
@@ -1485,7 +1512,7 @@ fn hide_times_in(s: &str, guard: &GuardRanges) -> String {
 }
 
 /// 보고서에 나가는 모든 글자에서 시각으로 보이는 값을 가린다. 같은지의 판정은 이미 끝났다.
-fn hide_times(items: &mut [Item], checks: &mut [CellCheck], guard: &GuardRanges) {
+pub(crate) fn hide_times(items: &mut [Item], checks: &mut [CellCheck], guard: &GuardRanges) {
     for item in items {
         for d in &mut item.details {
             *d = hide_times_in(d, guard);

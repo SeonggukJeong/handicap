@@ -67,7 +67,7 @@ pub enum Dir {
     Flat,
 }
 
-fn count_of(v: Option<&Value>) -> Option<u64> {
+pub(crate) fn count_of(v: Option<&Value>) -> Option<u64> {
     v.and_then(Value::as_u64).filter(|&n| n <= MAX_EXACT_INT)
 }
 
@@ -288,7 +288,7 @@ const KEY_LATENCY_BASIS: &str = "latency_basis";
 const STEP_PREFIX: &str = "step:";
 pub(crate) const REASON_NO_SUMMARY: &str = "리포트에 summary가 없음";
 const REASON_NO_STEPS: &str = "리포트에 steps가 없음";
-const REASON_STEP_NO_ID: &str = "리포트의 스텝 줄에 step_id가 없음";
+pub(crate) const REASON_STEP_NO_ID: &str = "리포트의 스텝 줄에 step_id가 없음";
 /// 리포트의 스텝 id(`steps[].step_id`·`setup.steps[].step_id`) 한 개의 바이트 상한.
 pub const MAX_STEP_ID_BYTES: usize = 256;
 pub(crate) const REASON_STEP_ID_TOO_LONG: &str = "리포트의 스텝 id가 너무 김";
@@ -454,11 +454,11 @@ fn text_line(key: &str, texts: Vec<Option<String>>) -> Line {
     }
 }
 
-fn has_setup(report: &Value) -> bool {
+pub(crate) fn has_setup(report: &Value) -> bool {
     report.get("setup").is_some_and(|v| !v.is_null())
 }
 
-fn setup_val(report: &Value, field: &str) -> Val {
+pub(crate) fn setup_val(report: &Value, field: &str) -> Val {
     let Some(setup) = report.get("setup").filter(|v| !v.is_null()) else {
         return Val::Missing;
     };
@@ -468,7 +468,7 @@ fn setup_val(report: &Value, field: &str) -> Val {
     }
 }
 
-fn basis_text(report: &Value) -> Option<String> {
+pub(crate) fn basis_text(report: &Value) -> Option<String> {
     let steady = report
         .get("basis")
         .and_then(|b| b.get("selected"))
@@ -477,7 +477,7 @@ fn basis_text(report: &Value) -> Option<String> {
     Some(if steady { "steady" } else { "whole" }.to_string())
 }
 
-fn latency_text(report: &Value) -> Option<String> {
+pub(crate) fn latency_text(report: &Value) -> Option<String> {
     match report.get("latency_basis").filter(|b| b.is_object()) {
         Some(b) => b
             .get("selected")
@@ -488,15 +488,12 @@ fn latency_text(report: &Value) -> Option<String> {
 }
 
 /// `steps`에 글자 `step_id`가 없는 줄이 있음.
-fn has_unnamed_step(report: &Value) -> bool {
-    report
-        .get("steps")
-        .and_then(Value::as_array)
-        .is_some_and(|steps| {
-            steps
-                .iter()
-                .any(|s| s.get("step_id").and_then(Value::as_str).is_none())
-        })
+pub(crate) fn has_unnamed_step(steps: Option<&Value>) -> bool {
+    steps.and_then(Value::as_array).is_some_and(|steps| {
+        steps
+            .iter()
+            .any(|s| s.get("step_id").and_then(Value::as_str).is_none())
+    })
 }
 
 /// `steps`에 `MAX_STEP_ID_BYTES`를 넘는 `step_id`가 있음.
@@ -519,7 +516,7 @@ pub(crate) fn steps_reason(reports: &[Value]) -> Option<&'static str> {
         Some(REASON_NO_STEPS)
     } else if reports.iter().any(|r| too_many_steps(r.get("steps"))) {
         Some(REPORT_STEPS_TOO_MANY)
-    } else if reports.iter().any(has_unnamed_step) {
+    } else if reports.iter().any(|r| has_unnamed_step(r.get("steps"))) {
         Some(REASON_STEP_NO_ID)
     } else if reports.iter().any(|r| has_long_step_id(r.get("steps"))) {
         Some(REASON_STEP_ID_TOO_LONG)
@@ -551,9 +548,13 @@ pub(crate) fn run_shape_item(
 
 /// 한 리포트의 스텝 id → 그 줄. 같은 id가 둘이면 None.
 pub(crate) fn step_index(report: &Value) -> HashMap<&str, Option<&Value>> {
+    id_index(report.get("steps"))
+}
+
+/// 스텝 줄 배열의 `step_id` → 그 줄. 같은 id가 둘이면 None.
+pub(crate) fn id_index(steps: Option<&Value>) -> HashMap<&str, Option<&Value>> {
     let mut map = HashMap::new();
-    let named = report
-        .get("steps")
+    let named = steps
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
