@@ -3,9 +3,9 @@
 use handicap_verify::compare::{Item, Verdict};
 use handicap_verify::exports::{Compared, parse_csv};
 use handicap_verify::exports_compare::{
-    BRANCH_LABEL, CAP_US, Change, CompareFile, Dir, STEP_METRICS, SUMMARY_METRICS, Seen, Val,
-    branch_item, change, compare_compare_csv, compare_export_items, csv_change_text,
-    csv_value_text, step_val, summary_val,
+    BRANCH_LABEL, CAP_US, Change, CompareFile, Dir, MAX_STEP_ID_BYTES, STEP_METRICS,
+    SUMMARY_METRICS, Seen, Val, branch_item, change, compare_compare_csv, compare_export_items,
+    csv_change_text, csv_value_text, step_val, summary_val,
 };
 use serde_json::{Value, json};
 
@@ -691,6 +691,66 @@ fn step_without_text_id_kills_step_bundles() {
     for name in ["요약 지표의 run별 값", "요약 지표의 변화율", "기준 줄"] {
         assert_eq!(item_named(&c, name).verdict, Verdict::Match, "{name}");
     }
+}
+
+#[test]
+fn long_step_id_is_one_line() {
+    let long = "x".repeat(MAX_STEP_ID_BYTES + 1);
+    let mut reports = fixture_reports(2);
+    reports[0]["steps"][0]["step_id"] = json!(long);
+    let (c, _) = run_file(FILE2, &reports, 0, false);
+    assert_eq!(c.items.len(), 5);
+    for name in ["스텝 통계의 run별 값", "스텝 통계의 변화율"] {
+        let i = item_named(&c, name);
+        assert_eq!(i.verdict, Verdict::Mismatch);
+        assert!(i.measured.is_nan());
+        assert_eq!(i.cells, Some(0));
+        assert_eq!(i.note.as_deref(), Some("리포트의 스텝 id가 너무 김"));
+    }
+    for name in ["요약 지표의 run별 값", "요약 지표의 변화율", "기준 줄"] {
+        assert_eq!(item_named(&c, name).verdict, Verdict::Match, "{name}");
+    }
+
+    let fit = "x".repeat(MAX_STEP_ID_BYTES);
+    let mut reports = fixture_reports(2);
+    for r in &mut reports {
+        r["steps"][0]["step_id"] = json!(fit);
+    }
+    let file = FILE2.replace("step:a:", &format!("step:{fit}:"));
+    let (c, _) = run_file(&file, &reports, 0, false);
+    assert!(all_match(&c));
+}
+
+#[test]
+fn duplicate_step_row_counts_in_step_bundle() {
+    let file = FILE2.replace(
+        "step:a:p95_ms,90.000,180.000,1.000000\n",
+        "step:a:p95_ms,90.000,180.000,1.000000\nstep:a:p95_ms,90.000,180.000,1.000000\n",
+    );
+    let c = run2(&file);
+    let values = item_named(&c, "스텝 통계의 run별 값");
+    assert_eq!(values.verdict, Verdict::Mismatch);
+    assert_eq!(values.measured, 1.0);
+    for name in ["요약 지표의 run별 값", "요약 지표의 변화율", "기준 줄"] {
+        assert_eq!(item_named(&c, name).verdict, Verdict::Match, "{name}");
+    }
+}
+
+#[test]
+fn capped_flat_when_larger_side_is_uncut() {
+    let cut = |v: f64, cut: bool| Val::Num {
+        v,
+        us: Some((v * 1000.0) as u64),
+        cut,
+    };
+    assert_eq!(
+        change(cut(70000.0, false), cut(60000.0, true), true),
+        Change::Capped(Dir::Flat)
+    );
+    assert_eq!(
+        change(cut(50.0, true), cut(60.0, false), true),
+        Change::Capped(Dir::Flat)
+    );
 }
 
 #[test]

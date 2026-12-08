@@ -274,6 +274,9 @@ const STEP_PREFIX: &str = "step:";
 const REASON_NO_SUMMARY: &str = "리포트에 summary가 없음";
 const REASON_NO_STEPS: &str = "리포트에 steps가 없음";
 const REASON_STEP_NO_ID: &str = "리포트의 스텝 줄에 step_id가 없음";
+/// 리포트의 스텝 id(`steps[].step_id`·`setup.steps[].step_id`) 한 개의 바이트 상한.
+pub const MAX_STEP_ID_BYTES: usize = 256;
+pub(crate) const REASON_STEP_ID_TOO_LONG: &str = "리포트의 스텝 id가 너무 김";
 
 fn file_tag(base: usize) -> &'static str {
     FILE_TAGS.get(base).copied().unwrap_or("비교 CSV")
@@ -466,18 +469,27 @@ fn has_unnamed_step(report: &Value) -> bool {
         })
 }
 
+/// `steps`에 `MAX_STEP_ID_BYTES`를 넘는 `step_id`가 있음.
+pub(crate) fn has_long_step_id(steps: Option<&Value>) -> bool {
+    steps.and_then(Value::as_array).is_some_and(|steps| {
+        steps.iter().any(|s| {
+            s.get("step_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.len() > MAX_STEP_ID_BYTES)
+        })
+    })
+}
+
 /// 한 리포트의 스텝 id → 그 줄. 같은 id가 둘이면 None.
 fn step_index(report: &Value) -> HashMap<&str, Option<&Value>> {
     let mut map = HashMap::new();
-    for s in report
+    let named = report
         .get("steps")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-    {
-        let Some(id) = s.get("step_id").and_then(Value::as_str) else {
-            continue;
-        };
+        .filter_map(|s| Some((s.get("step_id").and_then(Value::as_str)?, s)));
+    for (id, s) in named {
         map.entry(id).and_modify(|e| *e = None).or_insert(Some(s));
     }
     map
@@ -862,6 +874,8 @@ pub fn compare_compare_csv(
         Some(REPORT_STEPS_TOO_MANY)
     } else if reports.iter().any(has_unnamed_step) {
         Some(REASON_STEP_NO_ID)
+    } else if reports.iter().any(|r| has_long_step_id(r.get("steps"))) {
+        Some(REASON_STEP_ID_TOO_LONG)
     } else {
         None
     };
@@ -993,7 +1007,12 @@ pub fn compare_compare_csv(
             }
             _ => {
                 let shown = masked(key.unwrap_or(""), run_ids);
-                if let Some(b) = slots.home() {
+                let own = lines.get(i).and_then(|l| slots.pair(l.kind).0);
+                let bundle = match own {
+                    Some(b) => Some(b),
+                    None => slots.home(),
+                };
+                if let Some(b) = bundle {
                     b.extra(&shown, || {
                         format!("같은 열쇠의 줄이 둘: {}", clip_text(&shown))
                     });
