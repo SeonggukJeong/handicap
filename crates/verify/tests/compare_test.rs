@@ -3171,3 +3171,27 @@ fn timeaxis_b_constants_are_pinned() {
     assert_eq!(full.second_mean_a_us("over60"), None);
     assert_eq!(short.second_mean_a_us("steady"), None);
 }
+
+#[test]
+fn second_frame_spans_sent_seconds_plus_stray() {
+    use handicap_verify::compare::second_frame;
+    // 기록 둘: 읽은 초 100·보낸 초 101, 읽은 초 105·보낸 초 107. 기준 초 = 가장 이른 읽은 초.
+    let base = Instant::now();
+    let first = Record {
+        wall_read_us: 100_000_000,
+        wall_sent_us: Some(101_500_000),
+        ..rec(base, 0, 100, 200)
+    };
+    let second = Record {
+        wall_read_us: 105_000_000,
+        wall_sent_us: Some(107_000_000),
+        ..rec(base, 1, 100, 200)
+    };
+    let log = CaseLog {
+        records: vec![first, second],
+        overflowed: false,
+    };
+    let f = second_frame(&log).unwrap();
+    assert_eq!((f.base, f.span), (100, 41..=167));
+    assert_eq!(second_frame(&CaseLog::default()), None);
+}

@@ -1,8 +1,8 @@
 use handicap_verify::compare::{Item, Verdict};
 use handicap_verify::exports::{
-    BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, CellCheck, ExportFile, MAX_CSV_CELLS,
-    MAX_REPORT_STEPS, REASON_CSV_TOO_MANY_CELLS, REASON_CSV_UNREADABLE, ReadError, SECTION_EXPORTS,
-    clip_text, compare_csv, export_items, exports_csv, parse_csv, unreadable_item,
+    BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, CellCheck, ExportFile, MAX_CASE_CHECKS,
+    MAX_CSV_CELLS, MAX_REPORT_STEPS, REASON_CSV_TOO_MANY_CELLS, REASON_CSV_UNREADABLE, ReadError,
+    SECTION_EXPORTS, clip_text, compare_csv, export_items, exports_csv, parse_csv, unreadable_item,
 };
 
 fn stats() -> serde_json::Value {
@@ -853,7 +853,7 @@ fn report_steps_at_the_cap_are_compared() {
         (i.verdict, i.measured, i.cells),
         (Verdict::Match, 0.0, Some(cells))
     );
-    assert_eq!(out.checks.len() as u64, cells);
+    assert_eq!((out.checks.len(), out.dropped), (MAX_CASE_CHECKS, 60_011));
 }
 
 #[test]
@@ -940,16 +940,7 @@ fn clip_text_replaces_bidi_and_zero_width() {
 
 /// 덤프 CSV에 적힌 파일 값 칸.
 fn dumped_file_value(got: &str) -> String {
-    let c = CellCheck {
-        file: "csv",
-        basis: "",
-        bundle: "b",
-        row: "r".to_string(),
-        column: "c".to_string(),
-        got: got.to_string(),
-        want: String::new(),
-        same: false,
-    };
+    let c = CellCheck::new("csv", "", "b", "r", "c", got, "", false);
     let text = exports_csv(&[c]);
     let line = text.lines().nth(1).unwrap();
     line.split(',').nth(5).unwrap().to_string()
@@ -990,4 +981,23 @@ fn over60_max_text_differs_in_details() {
     let i = max_item(&star("60000.000"));
     assert_eq!(i.verdict, Verdict::Match);
     assert!(i.details.is_empty());
+}
+
+#[test]
+fn one_compare_call_never_builds_more_than_the_cap() {
+    // 스텝 5,000개: 기다리는 칸이 5,001 × 11 = 55,011개다.
+    let mut csv = String::from(
+        "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n",
+    );
+    let mut steps = Vec::new();
+    for i in 0..5000 {
+        csv.push_str(&format!("s{i},1,0,,,,,,,,,\n"));
+        steps.push(serde_json::json!({ "step_id": format!("s{i}"), "count": 1, "error_count": 0 }));
+    }
+    csv.push_str("*,5000,0,,,,,,,,,\n");
+    let r = serde_json::json!({ "summary": { "count": 5000, "errors": 0 }, "steps": steps, "sample": { "default": "all" } });
+    let c = compare_csv(&parse_csv(csv.as_bytes()).unwrap(), &r, "", false, true);
+    assert_eq!(c.items[0].cells, Some(55_011));
+    assert_eq!(c.items[0].verdict, Verdict::Match);
+    assert_eq!((c.checks.len(), c.dropped), (MAX_CASE_CHECKS, 5_011));
 }

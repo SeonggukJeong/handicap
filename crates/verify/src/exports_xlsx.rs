@@ -1,0 +1,789 @@
+//! 내보낸 XLSX(칸으로 읽은 것)를 리포트 JSON과 맞댄다. 허용 폭이 없고 숫자는 비트까지 같아야 한다.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde_json::Value;
+
+use crate::compare::{Item, SecondFrame, Unit, Verdict};
+use crate::exports::{
+    Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow, REPORT_STEPS_TOO_MANY, STAR,
+    STAT_COLUMNS, STEP_COLUMNS, clip_text, dup_report_row_with, exp_cell, export_item, file_label,
+    no_rows_item, push_exp_row, report_missing, too_many_steps,
+};
+use crate::xlsx_read::{XBook, XCell, XSheet};
+
+pub const BUNDLE_SHEETS: &str = "시트 구성";
+pub const BUNDLE_X_SUMMARY: &str = "요약 시트";
+pub const BUNDLE_X_STEPS: &str = "스텝 시트";
+pub const BUNDLE_X_SETUP: &str = "준비 스텝 시트";
+pub const BUNDLE_X_WINDOWS: &str = "초별 값 시트";
+pub const BUNDLE_X_STATUS: &str = "상태 코드 시트";
+pub const BUNDLE_X_BRANCHES: &str = "분기 시트";
+pub const BUNDLE_X_OTHER: &str = "다른 기준 시트";
+
+pub const KNOWN_SHEETS: [&str; 9] = [
+    "Summary",
+    "Steps",
+    "Setup",
+    "Windows",
+    "Status",
+    "Branches",
+    "Insights",
+    "Stairs",
+    "Other basis",
+];
+
+/// 리포트의 `windows` 길이 상한.
+pub const MAX_REPORT_WINDOWS: usize = 100_000;
+
+const BLANK: &str = "빈 칸";
+const VALUE_COLUMN: &str = "값";
+const MAX_EXACT: u64 = 1 << 53;
+const MASKED_WINDOW: [&str; 2] = ["basis_window_start_ms", "basis_window_end_ms"];
+const WINDOW_NEAR_MS: i128 = 60_000;
+
+/// 칸을 글자로: 빈 칸·숫자·`true`/`false`·따옴표 글자.
+pub fn cell_text(c: Option<&XCell>) -> String {
+    match c {
+        None => BLANK.to_string(),
+        Some(XCell::Num(v)) => format!("{v}"),
+        Some(XCell::Bool(b)) => b.to_string(),
+        Some(XCell::Text(s)) => format!("\"{s}\""),
+        Some(XCell::Other) => "읽지 못한 칸".to_string(),
+    }
+}
+
+fn float_text(v: f64) -> String {
+    format!("{v}")
+}
+
+fn uint_text(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_u64)
+        .filter(|&n| n <= MAX_EXACT)
+        .map(|n| float_text(n as f64))
+}
+
+fn int_text(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_i64)
+        .filter(|n| n.unsigned_abs() <= MAX_EXACT)
+        .map(|n| float_text(n as f64))
+}
+
+fn rate_text(v: Option<&Value>) -> Option<String> {
+    let v = v?;
+    if v.is_f64() {
+        v.as_f64().filter(|f| f.is_finite()).map(float_text)
+    } else {
+        uint_text(Some(v)).or_else(|| int_text(Some(v)))
+    }
+}
+
+fn millis_text(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_u64)
+        .filter(|&n| n <= MAX_EXACT)
+        .map(|u| float_text(u as f64 / 1000.0))
+}
+
+fn str_text(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str).map(|s| format!("\"{s}\""))
+}
+
+fn blank() -> Option<String> {
+    Some(BLANK.to_string())
+}
+
+/// 시트의 한 줄: 칸이 하나라도 있는 줄 번호와 그 칸들.
+pub(crate) struct Row<'a> {
+    pub(crate) n: u32,
+    pub(crate) cells: BTreeMap<u32, &'a XCell>,
+}
+
+impl<'a> Row<'a> {
+    pub(crate) fn get(&self, col: u32) -> Option<&'a XCell> {
+        self.cells.get(&col).copied()
+    }
+
+    /// 열 `col` 이상에 칸이 있는가.
+    pub(crate) fn has_from(&self, col: u32) -> bool {
+        self.cells.range(col..).next().is_some()
+    }
+
+    fn text_at(&self, col: u32) -> Option<&'a str> {
+        match self.get(col) {
+            Some(XCell::Text(s)) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn sheet_rows(sheet: &XSheet) -> Vec<Row<'_>> {
+    let mut rows: Vec<Row<'_>> = Vec::new();
+    for (&(r, c), cell) in &sheet.cells {
+        match rows.last_mut() {
+            Some(row) if row.n == r => {
+                row.cells.insert(c, cell);
+            }
+            _ => rows.push(Row {
+                n: r,
+                cells: BTreeMap::from([(c, cell)]),
+            }),
+        }
+    }
+    rows
+}
+
+/// 파일에 시트가 통째로 없을 때: 기다린 칸이 모두 어긋난다.
+pub(crate) fn sheet_missing(b: &mut Bundle<'_>, sheet: &str, expected: &[ExpRow]) {
+    b.missing_rows(|| format!("{sheet} 시트: 파일에 없음"), expected);
+}
+
+/// 자리가 범위 밖이거나 겹쳐 담지 못한 칸.
+pub(crate) fn add_stray(b: &mut Bundle<'_>, sheet: &XSheet) {
+    if sheet.stray > 0 {
+        b.bad_line(sheet.stray, || {
+            format!("자리가 범위 밖이거나 겹친 칸 {}개", sheet.stray)
+        });
+    }
+}
+
+/// 머리 줄이 있는 표의 본문 줄들을 맞댄다. `known`은 리포트가 아는 머리글, `key_column`은 열쇠 칸의 이름.
+pub(crate) fn compare_table(
+    b: &mut Bundle<'_>,
+    header: Option<&Row<'_>>,
+    body: &[Row<'_>],
+    known: &[&str],
+    key_column: &str,
+    expected: &[ExpRow],
+) {
+    let mut idx: HashMap<&str, u32> = HashMap::new();
+    let mut width = 0u32;
+    for (&col, cell) in header.map_or(&BTreeMap::new(), |h| &h.cells) {
+        width = width.max(col + 1);
+        match cell {
+            XCell::Text(name) if idx.contains_key(name.as_str()) => {
+                b.extra(name, || format!("머리글 {}: 같은 칸이 둘", clip_text(name)));
+            }
+            XCell::Text(name) => {
+                idx.insert(name, col);
+                if !known.contains(&name.as_str()) {
+                    b.extra(name, || {
+                        format!("머리글 {}: 리포트에 없는 칸", clip_text(name))
+                    });
+                }
+            }
+            other => {
+                let text = cell_text(Some(other));
+                b.extra(&text, || {
+                    format!("머리글 {}: 리포트에 없는 칸", clip_text(&text))
+                });
+            }
+        }
+    }
+    let by_key: HashMap<&str, usize> = expected
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.key.as_str(), i))
+        .collect();
+    let mut seen = vec![false; expected.len()];
+    let key_col = idx.get(key_column).copied();
+    let file_cell = |row: &Row<'_>, column: &str| -> Option<String> {
+        idx.get(column).map(|&c| cell_text(row.get(c)))
+    };
+    for row in body {
+        let key = key_col.and_then(|k| row.text_at(k));
+        let found = key.and_then(|k| by_key.get(k).copied());
+        let (Some(k), Some(i)) = (key, found) else {
+            let name = cell_text(key_col.map_or_else(|| row.get(0), |k| row.get(k)));
+            let name = match key_col.and_then(|k| row.text_at(k)) {
+                Some(s) => s.to_string(),
+                None => name,
+            };
+            b.extra(&name, || format!("{}: 리포트에 없는 줄", clip_text(&name)));
+            continue;
+        };
+        let (Some(exp), Some(done)) = (expected.get(i), seen.get_mut(i)) else {
+            continue;
+        };
+        if *done {
+            b.extra(k, || format!("{}: 같은 줄이 둘", clip_text(k)));
+            continue;
+        }
+        *done = true;
+        if exp.dup {
+            dup_report_row_with(b, exp, &|column| file_cell(row, column));
+            continue;
+        }
+        for c in &exp.cells {
+            let got = file_cell(row, c.column);
+            b.cell(&exp.key, c.column, got.as_deref(), c.want.as_deref());
+        }
+        if row.has_from(width) {
+            b.extra(&exp.key, || format!("{}: 남는 칸", clip_text(&exp.key)));
+        }
+    }
+    report_missing(b, expected, &seen);
+}
+
+/// 기다리는 이름과 값(글자). `want` None = 리포트에서 값을 읽지 못함.
+pub(crate) struct NvLine {
+    pub(crate) name: &'static str,
+    pub(crate) want: Option<String>,
+}
+
+fn nv(name: &'static str, want: Option<String>) -> NvLine {
+    NvLine { name, want }
+}
+
+/// 가려 적는 줄은 값을 덤프에 싣지 않으므로 기다린 글자를 비워 둔다.
+pub(crate) fn nv_exp_rows(lines: &[NvLine], masked: &[&str]) -> Vec<ExpRow> {
+    lines
+        .iter()
+        .map(|l| ExpRow {
+            key: l.name.to_string(),
+            cells: vec![exp_cell(
+                VALUE_COLUMN,
+                if masked.contains(&l.name) {
+                    Some(String::new())
+                } else {
+                    l.want.clone()
+                },
+            )],
+            dup: false,
+        })
+        .collect()
+}
+
+/// 가려 적는 칸의 말: 같으면 `같음`, 정수끼리 60,000 이하로 어긋나면 차이, 아니면 `다름`.
+fn masked_shown(file: Option<&XCell>, want: Option<&str>) -> (bool, String) {
+    let Some(want) = want else {
+        return (false, "다름".to_string());
+    };
+    if cell_text(file) == want {
+        return (true, "같음".to_string());
+    }
+    let near = match (file, want.parse::<f64>()) {
+        (Some(XCell::Num(f)), Ok(w))
+            if f.fract() == 0.0 && w.fract() == 0.0 && f.abs() <= MAX_EXACT as f64 =>
+        {
+            let diff = *f as i128 - w as i128;
+            (diff.abs() <= WINDOW_NEAR_MS).then_some(diff)
+        }
+        _ => None,
+    };
+    let shown = match near {
+        Some(diff) => format!("리포트 값과의 차이 {diff}ms"),
+        None => "다름".to_string(),
+    };
+    (false, shown)
+}
+
+/// 이름·값 줄들을 맞댄다. `masked`에 든 이름은 값을 가려 적는다.
+pub(crate) fn compare_name_value(
+    b: &mut Bundle<'_>,
+    rows: &[Row<'_>],
+    expected: &[NvLine],
+    masked: &[&str],
+) {
+    let exp_rows = nv_exp_rows(expected, masked);
+    let by_name: HashMap<&str, usize> = expected
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (l.name, i))
+        .collect();
+    let mut seen = vec![false; expected.len()];
+    for row in rows {
+        let found = row.text_at(0).and_then(|n| by_name.get(n).copied());
+        let (Some(i), Some(name)) = (found, row.text_at(0)) else {
+            let name = row
+                .text_at(0)
+                .map_or_else(|| cell_text(row.get(0)), std::string::ToString::to_string);
+            b.extra(&name, || format!("{}: 리포트에 없는 줄", clip_text(&name)));
+            continue;
+        };
+        let (Some(line), Some(done)) = (expected.get(i), seen.get_mut(i)) else {
+            continue;
+        };
+        if *done {
+            b.extra(name, || format!("{}: 같은 줄이 둘", clip_text(name)));
+            continue;
+        }
+        *done = true;
+        let value = row.get(1);
+        if masked.contains(&line.name) {
+            let (same, shown) = masked_shown(value, line.want.as_deref());
+            b.cell_masked(name, VALUE_COLUMN, same, &shown);
+        } else {
+            b.cell(
+                name,
+                VALUE_COLUMN,
+                Some(&cell_text(value)),
+                line.want.as_deref(),
+            );
+        }
+        if row.has_from(2) {
+            b.extra(name, || format!("{}: 남는 칸", clip_text(name)));
+        }
+    }
+    report_missing(b, &exp_rows, &seen);
+}
+
+fn is_passed_default(sample: Option<&Value>) -> bool {
+    sample
+        .and_then(|s| s.get("default"))
+        .and_then(Value::as_str)
+        == Some("passed")
+}
+
+/// 스텝 표의 통계 아홉 칸(통계가 없거나 통과한 요청이 없으면 빈 칸).
+fn step_cells(
+    count: Option<&Value>,
+    errors: Option<&Value>,
+    stats: Option<&Value>,
+    default_passed: bool,
+) -> Vec<ExpCell> {
+    let (n, e) = (
+        count.and_then(Value::as_u64),
+        errors.and_then(Value::as_u64),
+    );
+    let stats = stats.filter(|s| s.is_object());
+    let hidden = stats.is_none() || (default_passed && n.is_some() && n == e);
+    let mut cells = vec![
+        exp_cell("count", uint_text(count)),
+        exp_cell("error_count", uint_text(errors)),
+    ];
+    for (column, key) in STAT_COLUMNS {
+        let want = match stats {
+            Some(s) if !hidden => millis_text(s.get(key)),
+            _ => blank(),
+        };
+        cells.push(exp_cell(column, want));
+    }
+    let capped = match stats {
+        Some(s) if !hidden => {
+            Some((s.get("capped").and_then(Value::as_bool) == Some(true)).to_string())
+        }
+        _ => blank(),
+    };
+    cells.push(exp_cell("capped", capped));
+    cells
+}
+
+/// 스텝 표가 기다리는 줄들. `summary`·`steps`가 없으면 None.
+fn expected_steps(report: &Value) -> Option<Vec<ExpRow>> {
+    let summary = report.get("summary").filter(|v| v.is_object())?;
+    let steps = report.get("steps")?.as_array()?;
+    let default_passed = is_passed_default(report.get("sample"));
+    let mut rows = Vec::new();
+    let mut index = HashMap::new();
+    for s in steps {
+        let key = s.get("step_id").and_then(Value::as_str).unwrap_or("");
+        let cells = step_cells(
+            s.get("count"),
+            s.get("error_count"),
+            s.get("stats"),
+            default_passed,
+        );
+        push_exp_row(&mut rows, &mut index, key.to_string(), cells);
+    }
+    let cells = step_cells(
+        summary.get("count"),
+        summary.get("errors"),
+        summary.get("stats"),
+        default_passed,
+    );
+    push_exp_row(&mut rows, &mut index, STAR.to_string(), cells);
+    Some(rows)
+}
+
+/// 요약 숫자 13줄(`count` … `capped`).
+fn summary_numbers(summary: &Value, sample: Option<&Value>) -> Vec<NvLine> {
+    let (n, e) = (
+        summary.get("count").and_then(Value::as_u64),
+        summary.get("errors").and_then(Value::as_u64),
+    );
+    let stats = summary.get("stats").filter(|s| s.is_object());
+    let hidden = stats.is_none() || (is_passed_default(sample) && n.is_some() && n == e);
+    let mut lines = vec![
+        nv("count", uint_text(summary.get("count"))),
+        nv("errors", uint_text(summary.get("errors"))),
+        nv("rps", rate_text(summary.get("rps"))),
+        nv(
+            "duration_seconds",
+            int_text(summary.get("duration_seconds")),
+        ),
+    ];
+    let stat_lines = [
+        ("p50_ms", "p50_us"),
+        ("p90_ms", "p90_us"),
+        ("p95_ms", "p95_us"),
+        ("p99_ms", "p99_us"),
+        ("mean_ms", "mean_us"),
+        ("min_ms", "min_us"),
+        ("max_ms", "max_us"),
+        ("stdev_ms", "stdev_us"),
+    ];
+    for (name, key) in stat_lines {
+        let want = match stats {
+            Some(s) if !hidden => millis_text(s.get(key)),
+            _ => blank(),
+        };
+        lines.push(nv(name, want));
+    }
+    let capped = match stats {
+        Some(s) if !hidden => {
+            Some((s.get("capped").and_then(Value::as_bool) == Some(true)).to_string())
+        }
+        _ => blank(),
+    };
+    lines.push(nv("capped", capped));
+    lines
+}
+
+fn non_null<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    v.get(key).filter(|x| !x.is_null())
+}
+
+fn summary_lines(report: &Value, summary: &Value) -> Vec<NvLine> {
+    let mut lines = summary_numbers(summary, report.get("sample"));
+    let validity = report.get("validity");
+    lines.push(nv(
+        "validity_level",
+        validity.and_then(|v| str_text(v.get("level"))),
+    ));
+    let kinds = validity
+        .and_then(|v| v.get("reasons"))
+        .and_then(Value::as_array)
+        .map(|reasons| {
+            reasons
+                .iter()
+                .filter_map(|r| r.get("kind").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .map(|joined| {
+            if joined.is_empty() {
+                BLANK.to_string()
+            } else {
+                format!("\"{joined}\"")
+            }
+        });
+    lines.push(nv("validity_reason_kinds", kinds));
+    if let Some(basis) = non_null(report, "basis") {
+        let config = basis.get("config");
+        lines.push(nv("basis", str_text(basis.get("selected"))));
+        lines.push(nv("basis_default", str_text(basis.get("default"))));
+        lines.push(nv("basis_state", str_text(basis.get("state"))));
+        lines.push(nv(
+            "basis_ramp_seconds",
+            int_text(config.and_then(|c| c.get("ramp_seconds"))),
+        ));
+        lines.push(nv(
+            "basis_discard_seconds",
+            int_text(config.and_then(|c| c.get("discard_seconds"))),
+        ));
+        if let Some(w) = non_null(basis, "window") {
+            lines.push(nv("basis_window_start_ms", int_text(w.get("start_ms"))));
+            lines.push(nv("basis_window_end_ms", int_text(w.get("end_ms"))));
+            lines.push(nv(
+                "basis_measured_seconds",
+                int_text(w.get("measured_seconds")),
+            ));
+        }
+    }
+    let sample_default = match report.get("sample") {
+        None => Some("\"all\"".to_string()),
+        Some(s) => str_text(s.get("default")),
+    };
+    lines.push(nv("latency_sample", sample_default));
+    if let Some(l) = non_null(report, "latency_basis") {
+        lines.push(nv("latency_basis", str_text(l.get("selected"))));
+    }
+    lines
+}
+
+fn has_window(report: &Value) -> bool {
+    report
+        .get("basis")
+        .is_some_and(|b| non_null(b, "window").is_some())
+}
+
+fn non_empty_array(report: &Value, key: &str) -> bool {
+    report
+        .get(key)
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+}
+
+fn sheet_wanted(report: &Value, name: &str) -> bool {
+    match name {
+        "Setup" => non_null(report, "setup").is_some(),
+        "Branches" => non_empty_array(report, "if_breakdown"),
+        "Insights" => non_empty_array(report, "insights"),
+        "Stairs" => non_null(report, "stair").is_some(),
+        "Other basis" => has_window(report),
+        _ => true,
+    }
+}
+
+fn sheets_bundle(
+    book: &XBook,
+    report: &Value,
+    basis: &'static str,
+    keep: bool,
+    budget: &Budget,
+) -> (Item, Vec<CellCheck>) {
+    let mut b = Bundle::new("xlsx", BUNDLE_SHEETS, basis, keep, budget);
+    for name in KNOWN_SHEETS {
+        let got = book.names.iter().any(|n| n == name).to_string();
+        let want = sheet_wanted(report, name).to_string();
+        b.cell(name, "있음", Some(&got), Some(&want));
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    for name in &book.names {
+        let first = seen.insert(name.as_str());
+        if !first {
+            b.extra(name, || format!("{}: 같은 시트가 둘", clip_text(name)));
+        } else if !KNOWN_SHEETS.contains(&name.as_str()) {
+            b.extra(name, || format!("{}: 모르는 시트", clip_text(name)));
+        }
+    }
+    b.finish()
+}
+
+fn summary_bundle(
+    book: &XBook,
+    report: &Value,
+    basis: &'static str,
+    keep: bool,
+    budget: &Budget,
+) -> (Item, Vec<CellCheck>) {
+    let Some(summary) = report.get("summary").filter(|v| v.is_object()) else {
+        let reason = "리포트에 summary가 없음";
+        return (
+            no_rows_item("XLSX", basis, BUNDLE_X_SUMMARY, reason),
+            Vec::new(),
+        );
+    };
+    let lines = summary_lines(report, summary);
+    let mut b = Bundle::new("xlsx", BUNDLE_X_SUMMARY, basis, keep, budget);
+    match book.sheets.get("Summary") {
+        None => sheet_missing(&mut b, "Summary", &nv_exp_rows(&lines, &MASKED_WINDOW)),
+        Some(sheet) => {
+            compare_name_value(&mut b, &sheet_rows(sheet), &lines, &MASKED_WINDOW);
+            add_stray(&mut b, sheet);
+        }
+    }
+    b.finish()
+}
+
+fn steps_bundle(
+    book: &XBook,
+    report: &Value,
+    basis: &'static str,
+    keep: bool,
+    budget: &Budget,
+) -> (Item, Vec<CellCheck>) {
+    let expected = if too_many_steps(report.get("steps")) {
+        Err(REPORT_STEPS_TOO_MANY)
+    } else {
+        expected_steps(report).ok_or("리포트에 summary·steps가 없음")
+    };
+    let expected = match expected {
+        Ok(rows) => rows,
+        Err(reason) => {
+            return (
+                no_rows_item("XLSX", basis, BUNDLE_X_STEPS, reason),
+                Vec::new(),
+            );
+        }
+    };
+    let mut b = Bundle::new("xlsx", BUNDLE_X_STEPS, basis, keep, budget);
+    match book.sheets.get("Steps") {
+        None => sheet_missing(&mut b, "Steps", &expected),
+        Some(sheet) => {
+            let rows = sheet_rows(sheet);
+            let header = rows.first().filter(|r| r.n == 0);
+            let body = &rows[usize::from(header.is_some())..];
+            compare_table(&mut b, header, body, &STEP_COLUMNS, "step_id", &expected);
+            add_stray(&mut b, sheet);
+        }
+    }
+    b.finish()
+}
+
+fn other_bundle(
+    book: &XBook,
+    report: &Value,
+    other: Option<&Value>,
+    basis: &'static str,
+    keep: bool,
+    budget: &Budget,
+) -> (Item, Vec<CellCheck>) {
+    let no_rows = |reason: &str| {
+        (
+            no_rows_item("XLSX", basis, BUNDLE_X_OTHER, reason),
+            Vec::new(),
+        )
+    };
+    let Some(other) = other else {
+        return no_rows("반대 기준 리포트가 없음");
+    };
+    if too_many_steps(other.get("steps")) {
+        return no_rows(REPORT_STEPS_TOO_MANY);
+    }
+    let (Some(summary), Some(steps)) = (
+        other.get("summary").filter(|v| v.is_object()),
+        expected_steps(other),
+    ) else {
+        return no_rows("반대 기준 리포트에 summary·steps가 없음");
+    };
+    let selected = report
+        .get("basis")
+        .and_then(|b| b.get("selected"))
+        .and_then(Value::as_str);
+    let opposite = if selected == Some("steady") {
+        "whole"
+    } else {
+        "steady"
+    };
+    let mut lines = vec![nv("basis", Some(format!("\"{opposite}\"")))];
+    lines.extend(summary_numbers(summary, other.get("sample")));
+    let mut b = Bundle::new("xlsx", BUNDLE_X_OTHER, basis, keep, budget);
+    match book.sheets.get("Other basis") {
+        None => {
+            let mut all = nv_exp_rows(&lines, &[]);
+            all.extend(steps);
+            sheet_missing(&mut b, "Other basis", &all);
+        }
+        Some(sheet) => {
+            let rows = sheet_rows(sheet);
+            let at = rows
+                .iter()
+                .position(|r| r.text_at(0) == Some("step_id"))
+                .unwrap_or(rows.len());
+            compare_name_value(&mut b, &rows[..at], &lines, &[]);
+            compare_table(
+                &mut b,
+                rows.get(at),
+                rows.get(at + 1..).unwrap_or(&[]),
+                &STEP_COLUMNS,
+                "step_id",
+                &steps,
+            );
+            add_stray(&mut b, sheet);
+        }
+    }
+    b.finish()
+}
+
+/// `Steps` 시트 `*` 줄의 `max_ms`·`capped` 칸.
+fn star_cells(sheet: Option<&XSheet>) -> (Option<&XCell>, Option<&XCell>) {
+    let Some(sheet) = sheet else {
+        return (None, None);
+    };
+    let rows = sheet_rows(sheet);
+    let Some(header) = rows.first().filter(|r| r.n == 0) else {
+        return (None, None);
+    };
+    let col = |name: &str| {
+        header
+            .cells
+            .iter()
+            .find(|(_, c)| matches!(c, XCell::Text(s) if s == name))
+            .map(|(&i, _)| i)
+    };
+    let Some(key) = col("step_id") else {
+        return (None, None);
+    };
+    let star = rows.iter().skip(1).find(|r| r.text_at(key) == Some(STAR));
+    let at = |name: &str| star.zip(col(name)).and_then(|(r, c)| r.get(c));
+    (at("max_ms"), at("capped"))
+}
+
+fn over60_items(basis: &str, max: Option<&XCell>, capped: Option<&XCell>) -> [Item; 2] {
+    let value = match max {
+        Some(XCell::Num(v)) => *v,
+        _ => f64::NAN,
+    };
+    let exact = max == Some(&XCell::Num(60000.0));
+    let mut max_item = export_item(
+        file_label(basis, "XLSX", "전체 줄의 최대"),
+        Unit::Millis,
+        60000.0,
+        value,
+        if exact {
+            Verdict::Match
+        } else {
+            Verdict::Mismatch
+        },
+        None,
+    );
+    max_item.lower = Some(0.0);
+    max_item.upper = Some(0.0);
+    if !exact {
+        max_item.details = vec![format!("파일 {}, 기대 60000", clip_text(&cell_text(max)))];
+    }
+    let flag = match capped {
+        Some(XCell::Bool(true)) => 1.0,
+        Some(XCell::Bool(false)) => 0.0,
+        _ => f64::NAN,
+    };
+    let mut cap_item = export_item(
+        file_label(basis, "XLSX", "전체 줄의 잘림 표시"),
+        Unit::Count,
+        1.0,
+        flag,
+        if flag == 1.0 {
+            Verdict::Match
+        } else {
+            Verdict::Mismatch
+        },
+        None,
+    );
+    cap_item.lower = Some(0.0);
+    cap_item.upper = Some(0.0);
+    [max_item, cap_item]
+}
+
+/// 내보낸 XLSX를 리포트와 묶음마다 맞댄다. `other`는 반대 기준의 리포트다.
+pub fn compare_xlsx(
+    book: &XBook,
+    report: &Value,
+    other: Option<&Value>,
+    _frame: Option<&SecondFrame>,
+    basis: &'static str,
+    over60: bool,
+    keep_checks: bool,
+) -> Compared {
+    let budget = Budget::new();
+    let mut items = Vec::new();
+    let mut checks = Vec::new();
+    let mut take = |(item, c): (Item, Vec<CellCheck>)| {
+        items.push(item);
+        checks.extend(c);
+    };
+    take(sheets_bundle(book, report, basis, keep_checks, &budget));
+    take(summary_bundle(book, report, basis, keep_checks, &budget));
+    take(steps_bundle(book, report, basis, keep_checks, &budget));
+    if has_window(report) {
+        take(other_bundle(
+            book,
+            report,
+            other,
+            basis,
+            keep_checks,
+            &budget,
+        ));
+    }
+    if over60 {
+        let (max, capped) = star_cells(book.sheets.get("Steps"));
+        for item in over60_items(basis, max, capped) {
+            take((item, Vec::new()));
+        }
+    }
+    Compared {
+        items,
+        checks,
+        dropped: budget.dropped(),
+    }
+}

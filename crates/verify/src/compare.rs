@@ -1008,6 +1008,29 @@ struct SecondData {
 /// 리포트는 대상이 준 값이라 초 값이 아무 숫자일 수 있다(번호 계산이 넘치거나 절대 시각이 드러난다).
 const STRAY_SECS: i64 = 60;
 
+/// 시험의 초 번호 틀: 기준 초와, 리포트 초를 받아들이는 범위.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SecondFrame {
+    pub base: i64,
+    pub span: std::ops::RangeInclusive<i64>,
+}
+
+/// 기록이 없으면 None. 범위는 응답을 내보낸 초의 가장 이른 것 − `STRAY_SECS`부터 가장 늦은 것 + `STRAY_SECS`까지다.
+pub fn second_frame(log: &CaseLog) -> Option<SecondFrame> {
+    let base = base_second(log)?;
+    let sent = log
+        .records
+        .iter()
+        .filter_map(|r| r.wall_sent_us)
+        .map(second_of);
+    let first = sent.clone().min().unwrap_or(base);
+    let last = sent.max().unwrap_or(base);
+    Some(SecondFrame {
+        base,
+        span: first.saturating_sub(STRAY_SECS)..=last.saturating_add(STRAY_SECS),
+    })
+}
+
 /// 기록이 없거나 표본 이름을 정할 수 없으면 None.
 fn second_data(
     spec: &CaseSpec,
@@ -1017,14 +1040,11 @@ fn second_data(
     let name = spec.samples.first().copied().unwrap_or("");
     let report = reports.get(name).unwrap_or(&Value::Null);
     let sample = resolve_sample(name, report).ok()?;
-    let base = base_second(log)?;
+    let SecondFrame { base, span } = second_frame(log)?;
     let all: Vec<&Record> = log.records.iter().collect();
     let truth = truth_seconds(&all, &is_error_record, &|r: &Record| {
         in_sample_record(r, sample)
     });
-    let first = truth.keys().next().copied().unwrap_or(base);
-    let last = truth.keys().next_back().copied().unwrap_or(base);
-    let span = first.saturating_sub(STRAY_SECS)..=last.saturating_add(STRAY_SECS);
     let (report, stray) = match report_seconds(report, &span) {
         Some((m, stray)) => (Some(m), stray),
         None => (None, 0),

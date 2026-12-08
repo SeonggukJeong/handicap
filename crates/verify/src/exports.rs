@@ -1,5 +1,6 @@
 //! 내려받은 내보내기 파일(CSV)을 읽는 바탕 — 줄·칸 나누기와 덧말용 글자 자르기.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -160,7 +161,7 @@ pub const BUNDLE_STEPS: &str = "스텝 표와 전체 줄";
 pub const BUNDLE_SETUP: &str = "준비 스텝 블록";
 pub const BUNDLE_LATENCY_BASIS: &str = "응답 시간 기준 줄";
 
-const STEP_COLUMNS: [&str; 12] = [
+pub(crate) const STEP_COLUMNS: [&str; 12] = [
     "step_id",
     "count",
     "error_count",
@@ -174,7 +175,7 @@ const STEP_COLUMNS: [&str; 12] = [
     "stdev_ms",
     "capped",
 ];
-const STAT_COLUMNS: [(&str, &str); 8] = [
+pub(crate) const STAT_COLUMNS: [(&str, &str); 8] = [
     ("min_ms", "min_us"),
     ("mean_ms", "mean_us"),
     ("p50_ms", "p50_us"),
@@ -195,13 +196,17 @@ const SETUP_STEP_COLUMNS: [&str; 7] = [
     "capped",
 ];
 const SETUP_CAP_MS: u64 = 60_000;
-const STAR: &str = "*";
+pub(crate) const STAR: &str = "*";
 const SUMMARY_ROW: &str = "요약";
 const LATENCY_ROW: &str = "latency_basis";
 const LATENCY_COLUMN: &str = "값";
 const REST_ROW: &str = "보이지 않은 나머지";
 
-/// 기다린 칸 하나를 파일과 맞댄 결과.
+/// 한 호출이 남기는 맞댄 칸(`CellCheck`)의 상한. 넘는 칸은 `Compared::dropped`에 수만 센다.
+pub const MAX_CASE_CHECKS: usize = 50_000;
+
+/// 기다린 칸 하나를 파일과 맞댄 결과. `CellCheck::new`로만 만든다.
+#[non_exhaustive]
 pub struct CellCheck {
     pub file: &'static str,
     pub basis: &'static str,
@@ -213,30 +218,91 @@ pub struct CellCheck {
     pub same: bool,
 }
 
+impl CellCheck {
+    /// `row`·`got`·`want`는 `clip_text`를 거쳐 담는다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        file: &'static str,
+        basis: &'static str,
+        bundle: &'static str,
+        row: &str,
+        column: &str,
+        got: &str,
+        want: &str,
+        same: bool,
+    ) -> CellCheck {
+        CellCheck {
+            file,
+            basis,
+            bundle,
+            row: clip_text(row),
+            column: column.to_string(),
+            got: clip_text(got),
+            want: clip_text(want),
+            same,
+        }
+    }
+}
+
 pub struct Compared {
     pub items: Vec<Item>,
     pub checks: Vec<CellCheck>,
+    /// 상한(`MAX_CASE_CHECKS`)을 넘어 남기지 않은 맞댄 칸의 수.
+    pub dropped: u64,
 }
 
-struct ExpCell {
-    column: &'static str,
+/// 한 호출의 모든 묶음이 나눠 쓰는 `CellCheck` 자리.
+pub(crate) struct Budget {
+    left: Cell<usize>,
+    dropped: Cell<u64>,
+}
+
+impl Budget {
+    pub(crate) fn new() -> Budget {
+        Budget {
+            left: Cell::new(MAX_CASE_CHECKS),
+            dropped: Cell::new(0),
+        }
+    }
+
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped.get()
+    }
+
+    fn take(&self) -> bool {
+        let left = self.left.get();
+        if left == 0 {
+            self.dropped.set(self.dropped.get() + 1);
+            false
+        } else {
+            self.left.set(left - 1);
+            true
+        }
+    }
+}
+
+pub(crate) struct ExpCell {
+    pub(crate) column: &'static str,
     /// None = 리포트에서 값을 읽지 못함(어떤 칸과도 같지 않다).
-    want: Option<String>,
+    pub(crate) want: Option<String>,
 }
 
-struct ExpRow {
-    key: String,
-    cells: Vec<ExpCell>,
+pub(crate) struct ExpRow {
+    pub(crate) key: String,
+    pub(crate) cells: Vec<ExpCell>,
     /// 리포트에 같은 열쇠의 줄이 둘.
-    dup: bool,
+    pub(crate) dup: bool,
 }
 
 /// 한 묶음의 맞댄 결과를 모으는 그릇.
-struct Bundle {
+pub(crate) struct Bundle<'a> {
+    /// "csv"·"xlsx".
+    file: &'static str,
     name: &'static str,
     basis: &'static str,
     label: String,
     keep: bool,
+    budget: &'a Budget,
     expected: u64,
     bad: u64,
     covered: u64,
@@ -245,13 +311,26 @@ struct Bundle {
     checks: Vec<CellCheck>,
 }
 
-impl Bundle {
-    fn new(name: &'static str, basis: &'static str, keep: bool) -> Self {
+impl<'a> Bundle<'a> {
+    /// `file`은 "csv"·"xlsx".
+    pub(crate) fn new(
+        file: &'static str,
+        name: &'static str,
+        basis: &'static str,
+        keep: bool,
+        budget: &'a Budget,
+    ) -> Self {
+        let label = match file {
+            "xlsx" => file_label(basis, "XLSX", name),
+            _ => file_label(basis, "CSV", name),
+        };
         Bundle {
+            file,
             name,
             basis,
-            label: bundle_label(basis, name),
+            label,
             keep,
+            budget,
             expected: 0,
             bad: 0,
             covered: 0,
@@ -262,7 +341,7 @@ impl Bundle {
     }
 
     /// 어긋난 칸 `cells`개를 한 줄로 적는다. 적는 줄은 `EXTRA_ROWS`개까지다.
-    fn bad_line(&mut self, cells: u64, text: impl FnOnce() -> String) {
+    pub(crate) fn bad_line(&mut self, cells: u64, text: impl FnOnce() -> String) {
         if cells == 0 {
             return;
         }
@@ -281,23 +360,23 @@ impl Bundle {
         want: Option<&str>,
         same: bool,
     ) {
-        if !self.keep {
+        if !self.keep || !self.budget.take() {
             return;
         }
-        self.checks.push(CellCheck {
-            file: "csv",
-            basis: self.basis,
-            bundle: self.name,
-            row: clip_text(row),
-            column: column.to_string(),
-            got: clip_text(got.unwrap_or("")),
-            want: clip_text(want.unwrap_or("")),
+        self.checks.push(CellCheck::new(
+            self.file,
+            self.basis,
+            self.name,
+            row,
+            column,
+            got.unwrap_or(""),
+            want.unwrap_or(""),
             same,
-        });
+        ));
     }
 
     /// 기다린 칸 하나. 같은지는 자르기 전의 글자로 본다.
-    fn cell(&mut self, row: &str, column: &str, got: Option<&str>, want: Option<&str>) {
+    pub(crate) fn cell(&mut self, row: &str, column: &str, got: Option<&str>, want: Option<&str>) {
         self.expected += 1;
         let same = matches!((got, want), (Some(g), Some(w)) if g == w);
         if !same {
@@ -314,8 +393,17 @@ impl Bundle {
         self.push_check(row, column, got, want, same);
     }
 
+    /// 값을 덤프에 싣지 않는 칸 하나. 덧말·덤프에는 `shown`만 적는다.
+    pub(crate) fn cell_masked(&mut self, row: &str, column: &str, same: bool, shown: &str) {
+        self.expected += 1;
+        if !same {
+            self.bad_line(1, || format!("{} · {column}: {shown}", clip_text(row)));
+        }
+        self.push_check(row, column, Some(shown), None, same);
+    }
+
     /// 리포트가 기다리지 않는 것 하나(1칸). 검사 기록은 `EXTRA_ROWS`개까지만 남는다.
-    fn extra(&mut self, row: &str, text: impl FnOnce() -> String) {
+    pub(crate) fn extra(&mut self, row: &str, text: impl FnOnce() -> String) {
         self.extras += 1;
         self.bad_line(1, text);
         if self.extras <= EXTRA_ROWS as u64 {
@@ -324,7 +412,7 @@ impl Bundle {
     }
 
     /// 파일에 통째로 없는 줄들: 그 줄들이 기다리던 칸이 모두 어긋난다.
-    fn missing_rows(&mut self, text: impl FnOnce() -> String, rows: &[ExpRow]) {
+    pub(crate) fn missing_rows(&mut self, text: impl FnOnce() -> String, rows: &[ExpRow]) {
         let n: u64 = rows.iter().map(|r| r.cells.len() as u64).sum();
         self.expected += n;
         self.bad_line(n, text);
@@ -335,7 +423,7 @@ impl Bundle {
         }
     }
 
-    fn finish(mut self) -> (Item, Vec<CellCheck>) {
+    pub(crate) fn finish(mut self) -> (Item, Vec<CellCheck>) {
         if self.keep && self.extras > EXTRA_ROWS as u64 {
             let rest = self.extras - EXTRA_ROWS as u64;
             self.push_check(REST_ROW, "", Some(&rest.to_string()), None, false);
@@ -371,15 +459,11 @@ fn basis_prefix(basis: &str) -> &'static str {
     }
 }
 
-fn file_label(basis: &str, file: &str, name: &str) -> String {
+pub(crate) fn file_label(basis: &str, file: &str, name: &str) -> String {
     format!("{}{file} · {name}", basis_prefix(basis))
 }
 
-fn bundle_label(basis: &str, name: &str) -> String {
-    file_label(basis, "CSV", name)
-}
-
-fn export_item(
+pub(crate) fn export_item(
     label: String,
     unit: Unit,
     truth: f64,
@@ -417,18 +501,18 @@ pub fn unreadable_item(file: &str, basis: &'static str, reason: &str) -> Item {
     )
 }
 
-const REPORT_STEPS_TOO_MANY: &str = "리포트의 스텝 줄이 너무 많음";
+pub(crate) const REPORT_STEPS_TOO_MANY: &str = "리포트의 스텝 줄이 너무 많음";
 
-fn too_many_steps(steps: Option<&Value>) -> bool {
+pub(crate) fn too_many_steps(steps: Option<&Value>) -> bool {
     steps
         .and_then(Value::as_array)
         .is_some_and(|s| s.len() > MAX_REPORT_STEPS)
 }
 
-/// 기다리는 줄을 만들지 못한 묶음(불일치, 값 없음, 맞댄 칸 0).
-fn no_rows_item(basis: &str, name: &str, reason: &str) -> Item {
+/// 기다리는 줄을 만들지 못한 묶음(불일치, 값 없음, 맞댄 칸 0). `file`은 "CSV"·"XLSX".
+pub(crate) fn no_rows_item(file: &str, basis: &str, name: &str, reason: &str) -> Item {
     let mut item = export_item(
-        bundle_label(basis, name),
+        file_label(basis, file, name),
         Unit::Count,
         0.0,
         f64::NAN,
@@ -443,12 +527,12 @@ fn int(v: Option<&Value>) -> Option<u64> {
     v.and_then(Value::as_u64)
 }
 
-fn exp_cell(column: &'static str, want: Option<String>) -> ExpCell {
+pub(crate) fn exp_cell(column: &'static str, want: Option<String>) -> ExpCell {
     ExpCell { column, want }
 }
 
 /// 열쇠가 겹치면 첫 줄만 두고 `dup`을 켠다.
-fn push_exp_row(
+pub(crate) fn push_exp_row(
     rows: &mut Vec<ExpRow>,
     index: &mut HashMap<String, usize>,
     key: String,
@@ -580,7 +664,7 @@ fn header_index(header: &[String]) -> HashMap<&str, usize> {
 
 /// 머리글의 같은 이름·모르는 이름을 1칸씩 센다. 같은 이름은 첫째 것을 쓴다.
 fn analyze_header<'a>(
-    b: &mut Bundle,
+    b: &mut Bundle<'_>,
     header: &'a [String],
     known: &[&str],
 ) -> HashMap<&'a str, usize> {
@@ -601,21 +685,43 @@ fn lookup<'a>(idx: &HashMap<&str, usize>, row: &'a [String], column: &str) -> Op
         .map(String::as_str)
 }
 
-fn dup_report_row(b: &mut Bundle, exp: &ExpRow, file: Option<(&[String], &HashMap<&str, usize>)>) {
+fn dup_report_row(
+    b: &mut Bundle<'_>,
+    exp: &ExpRow,
+    file: Option<(&[String], &HashMap<&str, usize>)>,
+) {
+    dup_report_row_with(b, exp, &|column| {
+        file.and_then(|(row, idx)| lookup(idx, row, column))
+            .map(str::to_string)
+    });
+}
+
+/// 리포트에 같은 열쇠의 줄이 둘인 줄. `got`은 칸 이름으로 파일 값을 찾는다.
+pub(crate) fn dup_report_row_with(
+    b: &mut Bundle<'_>,
+    exp: &ExpRow,
+    got: &dyn Fn(&str) -> Option<String>,
+) {
     let n = exp.cells.len() as u64;
     b.expected += n;
     b.bad_line(n, || {
         format!("{}: 리포트에 같은 줄이 둘", clip_text(&exp.key))
     });
     for c in &exp.cells {
-        let got = file.and_then(|(row, idx)| lookup(idx, row, c.column));
-        b.push_check(&exp.key, c.column, got, c.want.as_deref(), false);
+        let file = got(c.column);
+        b.push_check(
+            &exp.key,
+            c.column,
+            file.as_deref(),
+            c.want.as_deref(),
+            false,
+        );
     }
 }
 
 /// 파일의 한 줄을 그 줄이 기다리던 칸들과 맞댄다. `width`는 머리글의 칸 수.
 fn compare_row(
-    b: &mut Bundle,
+    b: &mut Bundle<'_>,
     exp: &ExpRow,
     row: &[String],
     idx: &HashMap<&str, usize>,
@@ -640,7 +746,7 @@ fn compare_row(
 
 /// 열쇠가 있는 표의 본문 줄들을 맞댄다. 기다린 줄마다 파일에서 만났는지를 돌려준다.
 fn run_table(
-    b: &mut Bundle,
+    b: &mut Bundle<'_>,
     width: usize,
     idx: &HashMap<&str, usize>,
     key_column: &str,
@@ -674,7 +780,7 @@ fn run_table(
 }
 
 /// 파일에서 만나지 못한 줄들을 리포트의 순서대로 센다.
-fn report_missing(b: &mut Bundle, expected: &[ExpRow], seen: &[bool]) {
+pub(crate) fn report_missing(b: &mut Bundle<'_>, expected: &[ExpRow], seen: &[bool]) {
     for (exp, &s) in expected.iter().zip(seen) {
         if s {
             continue;
@@ -690,7 +796,7 @@ fn report_missing(b: &mut Bundle, expected: &[ExpRow], seen: &[bool]) {
     }
 }
 
-fn unknown_line(b: &mut Bundle, row: &[String]) {
+fn unknown_line(b: &mut Bundle<'_>, row: &[String]) {
     let first = row.first().map_or("", String::as_str);
     b.extra(first, || format!("모르는 줄: {}", clip_text(first)));
 }
@@ -699,7 +805,7 @@ fn unknown_line(b: &mut Bundle, row: &[String]) {
 /// 블록 안의 모르는 줄(값 줄과 일곱 칸 머리 사이, 머리가 없을 때 남은 줄)은 돌려준다 —
 /// 「스텝 표와 전체 줄」 묶음이 센다.
 fn compare_setup<'a>(
-    b: &mut Bundle,
+    b: &mut Bundle<'_>,
     block: Option<&'a [Vec<String>]>,
     rows: &[ExpRow],
 ) -> Vec<&'a [String]> {
@@ -743,7 +849,7 @@ fn compare_setup<'a>(
     unknown
 }
 
-fn compare_latency(b: &mut Bundle, row: Option<&[String]>, want: Option<&str>) {
+fn compare_latency(b: &mut Bundle<'_>, row: Option<&[String]>, want: Option<&str>) {
     let Some(row) = row else {
         let exp = ExpRow {
             key: LATENCY_ROW.to_string(),
@@ -838,6 +944,7 @@ pub fn compare_csv(
         }
     }
 
+    let budget = Budget::new();
     let mut items = Vec::new();
     let mut checks = Vec::new();
     let mut take = |(item, c): (Item, Vec<CellCheck>)| {
@@ -846,7 +953,7 @@ pub fn compare_csv(
     };
 
     let setup_bundle = setup_exp.as_ref().map(|rows| {
-        let mut b = Bundle::new(BUNDLE_SETUP, basis, keep_checks);
+        let mut b = Bundle::new("csv", BUNDLE_SETUP, basis, keep_checks, &budget);
         let lines = compare_setup(&mut b, setup_block.map(|(_, blk)| blk), rows);
         let at = setup_block.map_or(0, |(n, _)| n);
         unknown.extend(lines.into_iter().map(|r| (at, r)));
@@ -856,7 +963,7 @@ pub fn compare_csv(
 
     let steps_idx = match &steps_exp {
         Some(exp) => {
-            let mut b = Bundle::new(BUNDLE_STEPS, basis, keep_checks);
+            let mut b = Bundle::new("csv", BUNDLE_STEPS, basis, keep_checks, &budget);
             let idx = analyze_header(&mut b, head, &STEP_COLUMNS);
             let seen = run_table(&mut b, head.len(), &idx, "step_id", body, exp);
             for (_, row) in &unknown {
@@ -872,20 +979,20 @@ pub fn compare_csv(
             } else {
                 "리포트에 summary·steps가 없음"
             };
-            take((no_rows_item(basis, BUNDLE_STEPS, reason), Vec::new()));
+            take((no_rows_item("CSV", basis, BUNDLE_STEPS, reason), Vec::new()));
             header_index(head)
         }
     };
     if setup_over {
         take((
-            no_rows_item(basis, BUNDLE_SETUP, REPORT_STEPS_TOO_MANY),
+            no_rows_item("CSV", basis, BUNDLE_SETUP, REPORT_STEPS_TOO_MANY),
             Vec::new(),
         ));
     } else if let Some(b) = setup_bundle {
         take(b.finish());
     }
     if let Some(want) = latency_want {
-        let mut b = Bundle::new(BUNDLE_LATENCY_BASIS, basis, keep_checks);
+        let mut b = Bundle::new("csv", BUNDLE_LATENCY_BASIS, basis, keep_checks, &budget);
         compare_latency(&mut b, latency_row, want);
         take(b.finish());
     }
@@ -895,7 +1002,11 @@ pub fn compare_csv(
             take((item, Vec::new()));
         }
     }
-    Compared { items, checks }
+    Compared {
+        items,
+        checks,
+        dropped: budget.dropped(),
+    }
 }
 
 const OVER60_MAX_TEXT: &str = "60000.000";
@@ -906,7 +1017,7 @@ fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 
         .filter(|v| v.is_finite())
         .unwrap_or(f64::NAN);
     let mut max_item = export_item(
-        bundle_label(basis, "전체 줄의 최대"),
+        file_label(basis, "CSV", "전체 줄의 최대"),
         Unit::Millis,
         60000.0,
         value,
@@ -929,7 +1040,7 @@ fn over60_items(basis: &str, max: Option<&str>, capped: Option<&str>) -> [Item; 
         _ => f64::NAN,
     };
     let mut cap_item = export_item(
-        bundle_label(basis, "전체 줄의 잘림 표시"),
+        file_label(basis, "CSV", "전체 줄의 잘림 표시"),
         Unit::Count,
         1.0,
         flag,
@@ -961,6 +1072,7 @@ pub fn export_items(files: &[ExportFile], over60: bool, keep_checks: bool) -> Co
     let mut out = Compared {
         items: Vec::new(),
         checks: Vec::new(),
+        dropped: 0,
     };
     for f in files {
         let reason: &str = match &f.csv {
@@ -970,6 +1082,7 @@ pub fn export_items(files: &[ExportFile], over60: bool, keep_checks: bool) -> Co
                     let c = compare_csv(&rows, &f.report, f.basis, over60, keep_checks);
                     out.items.extend(c.items);
                     out.checks.extend(c.checks);
+                    out.dropped += c.dropped;
                     continue;
                 }
                 Err(ReadError::TooManyRows) => REASON_CSV_TOO_MANY_ROWS,
