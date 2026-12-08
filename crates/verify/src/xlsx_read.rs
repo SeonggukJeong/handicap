@@ -38,7 +38,7 @@ impl XSheet {
     }
 }
 
-/// 파일 하나. `names`는 시트 이름 전부(순서대로), `sheets`는 `READ_SHEETS`에 든 이름 가운데 파일에 있는 것만.
+/// 파일 하나. `names`는 시트 이름 전부(순서대로), `sheets`는 부른 쪽이 넘긴 이름 가운데 파일에 있는 것만.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct XBook {
     pub names: Vec<String>,
@@ -54,6 +54,8 @@ pub const READ_SHEETS: [&str; 7] = [
     "Branches",
     "Other basis",
 ];
+/// 비교 XLSX에서 여는 시트. `Insights`는 열지 않는다.
+pub const COMPARE_READ_SHEETS: [&str; 5] = ["Summary", "Steps", "Step stats", "Setup", "Runs"];
 pub const MAX_INFLATED: u64 = 256 * 1024 * 1024;
 pub const MAX_XLSX_PART: u64 = 16 * 1024 * 1024;
 pub const MAX_XLSX_TEXT: usize = 64 * 1024 * 1024;
@@ -662,11 +664,27 @@ pub fn inflated_size_capped(bytes: &[u8], cap: u64, part_cap: u64) -> Result<u64
 }
 
 pub fn read_xlsx(bytes: &[u8]) -> Result<XBook, XlsxError> {
-    read_xlsx_capped(bytes, MAX_INFLATED, MAX_XLSX_CELLS, MAX_XLSX_TEXT)
+    read_xlsx_sheets(bytes, &READ_SHEETS)
+}
+
+/// `sheets`에 든 이름 가운데 파일에 있는 시트만 연다. 상한은 `read_xlsx`와 같다.
+pub fn read_xlsx_sheets(bytes: &[u8], sheets: &[&str]) -> Result<XBook, XlsxError> {
+    read_xlsx_sheets_capped(bytes, sheets, MAX_INFLATED, MAX_XLSX_CELLS, MAX_XLSX_TEXT)
 }
 
 pub fn read_xlsx_capped(
     bytes: &[u8],
+    inflated_cap: u64,
+    cell_cap: usize,
+    text_cap: usize,
+) -> Result<XBook, XlsxError> {
+    read_xlsx_sheets_capped(bytes, &READ_SHEETS, inflated_cap, cell_cap, text_cap)
+}
+
+/// `read_xlsx_capped`와 같되 여는 이름을 받는다.
+pub fn read_xlsx_sheets_capped(
+    bytes: &[u8],
+    sheets: &[&str],
     inflated_cap: u64,
     cell_cap: usize,
     text_cap: usize,
@@ -676,7 +694,7 @@ pub fn read_xlsx_capped(
     }
     READING.with(|r| r.set(true));
     let out = catch_unwind(AssertUnwindSafe(|| {
-        read_book(bytes, inflated_cap, cell_cap, text_cap)
+        read_book(bytes, sheets, inflated_cap, cell_cap, text_cap)
     }));
     READING.with(|r| r.set(false));
     out.unwrap_or(Err(XlsxError::Unreadable))
@@ -684,6 +702,7 @@ pub fn read_xlsx_capped(
 
 fn read_book(
     bytes: &[u8],
+    wanted: &[&str],
     inflated_cap: u64,
     cell_cap: usize,
     text_cap: usize,
@@ -695,7 +714,7 @@ fn read_book(
     let mut sheets = BTreeMap::new();
     let mut cell_total: usize = 0;
     let mut text_total: usize = 0;
-    for name in READ_SHEETS {
+    for &name in wanted {
         if !names.iter().any(|n| n == name) {
             continue;
         }

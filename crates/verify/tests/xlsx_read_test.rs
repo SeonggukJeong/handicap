@@ -1,9 +1,10 @@
 use std::io::Write;
 
 use handicap_verify::xlsx_read::{
-    MAX_CELL_CHILDREN, MAX_COLS, MAX_ROWS, MAX_TEXT_RUN, MAX_XML_ATTRS, MAX_XML_DEPTH,
-    MAX_XML_NAME, MAX_XML_TAG, XCell, XSheet, XlsxError, inflated_size, inflated_size_capped,
-    is_reading, read_xlsx, read_xlsx_capped,
+    COMPARE_READ_SHEETS, MAX_CELL_CHILDREN, MAX_COLS, MAX_ROWS, MAX_TEXT_RUN, MAX_XML_ATTRS,
+    MAX_XML_DEPTH, MAX_XML_NAME, MAX_XML_TAG, XCell, XSheet, XlsxError, inflated_size,
+    inflated_size_capped, is_reading, read_xlsx, read_xlsx_capped, read_xlsx_sheets,
+    read_xlsx_sheets_capped,
 };
 use rust_xlsxwriter::Workbook;
 
@@ -76,6 +77,86 @@ fn read_sheet_names_and_only_compared_sheets() {
     );
     let read: Vec<&str> = book.sheets.keys().map(String::as_str).collect();
     assert_eq!(read, ["Other basis", "Summary"]);
+}
+
+fn compare_names_file() -> Vec<u8> {
+    let one = |ws: &mut rust_xlsxwriter::Worksheet| {
+        ws.write_number(0, 0, 1.0).unwrap();
+    };
+    xlsx(&[
+        ("Summary", &one),
+        ("Steps", &one),
+        ("Step stats", &one),
+        ("Runs", &one),
+        ("Insights", &one),
+        ("Windows", &one),
+    ])
+}
+
+#[test]
+fn compare_sheets_are_opened() {
+    let book = read_xlsx_sheets(&compare_names_file(), &COMPARE_READ_SHEETS).unwrap();
+    let read: Vec<&str> = book.sheets.keys().map(String::as_str).collect();
+    assert_eq!(read, ["Runs", "Step stats", "Steps", "Summary"]);
+    assert_eq!(book.names.len(), 6);
+}
+
+#[test]
+fn single_run_read_ignores_compare_sheets() {
+    let book = read_xlsx(&compare_names_file()).unwrap();
+    let read: Vec<&str> = book.sheets.keys().map(String::as_str).collect();
+    assert_eq!(read, ["Steps", "Summary", "Windows"]);
+}
+
+#[test]
+fn cell_cap_spans_compare_sheets() {
+    let five = |ws: &mut rust_xlsxwriter::Worksheet| {
+        for r in 0..5u32 {
+            ws.write_number(r, 0, 1.0).unwrap();
+        }
+    };
+    let bytes = xlsx(&[("Step stats", &five), ("Runs", &five)]);
+    assert_eq!(
+        read_xlsx_sheets_capped(&bytes, &COMPARE_READ_SHEETS, u64::MAX, 10, usize::MAX)
+            .map(|b| b.sheets.len()),
+        Ok(2)
+    );
+    assert_eq!(
+        read_xlsx_sheets_capped(&bytes, &COMPARE_READ_SHEETS, u64::MAX, 9, usize::MAX),
+        Err(XlsxError::TooManyCells)
+    );
+}
+
+#[test]
+fn text_cap_spans_compare_sheets() {
+    let bytes = xlsx(&[
+        ("Step stats", &|ws| {
+            ws.write_string(0, 0, "abc").unwrap();
+        }),
+        ("Runs", &|ws| {
+            ws.write_string(0, 0, "defgh").unwrap();
+        }),
+    ]);
+    assert_eq!(
+        read_xlsx_sheets_capped(&bytes, &COMPARE_READ_SHEETS, u64::MAX, usize::MAX, 8)
+            .map(|b| b.sheets.len()),
+        Ok(2)
+    );
+    assert_eq!(
+        read_xlsx_sheets_capped(&bytes, &COMPARE_READ_SHEETS, u64::MAX, usize::MAX, 7),
+        Err(XlsxError::TooMuchText)
+    );
+}
+
+#[test]
+fn col_cap_applies_to_runs_sheet() {
+    let bytes = xlsx(&[("Runs", &|ws| {
+        ws.write_number(0, 0, 1.0).unwrap();
+        ws.write_number(0, MAX_COLS as u16, 2.0).unwrap();
+    })]);
+    let book = read_xlsx_sheets(&bytes, &COMPARE_READ_SHEETS).unwrap();
+    assert_eq!(book.sheets["Runs"].cells.len(), 1);
+    assert_eq!(book.sheets["Runs"].stray, 1);
 }
 
 #[test]
