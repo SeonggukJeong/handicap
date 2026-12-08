@@ -1,9 +1,9 @@
 use std::io::Write;
 
 use handicap_verify::xlsx_read::{
-    MAX_COLS, MAX_ROWS, MAX_TEXT_RUN, MAX_XML_ATTRS, MAX_XML_DEPTH, MAX_XML_NAME, MAX_XML_TAG,
-    XCell, XSheet, XlsxError, inflated_size, inflated_size_capped, is_reading, read_xlsx,
-    read_xlsx_capped,
+    MAX_CELL_CHILDREN, MAX_COLS, MAX_ROWS, MAX_TEXT_RUN, MAX_XML_ATTRS, MAX_XML_DEPTH,
+    MAX_XML_NAME, MAX_XML_TAG, XCell, XSheet, XlsxError, inflated_size, inflated_size_capped,
+    is_reading, read_xlsx, read_xlsx_capped,
 };
 use rust_xlsxwriter::Workbook;
 
@@ -558,6 +558,23 @@ fn a_long_tag_in_a_part_that_is_not_a_sheet_is_refused() {
     let (over, len) = rels_tag(&pad(MAX_XML_TAG + 1));
     assert_eq!(len, MAX_XML_TAG + 1);
     assert_refused(&over);
+}
+
+#[test]
+fn value_children_of_one_cell_are_capped() {
+    // `calamine` 0.26.1 `read_v`는 `<v>` 하나마다 부모 `<c>`의 속성 목록을 두 번 훑는다(`s`·`t`).
+    // 칸 하나에 `<v/>`를 이어 붙이면 그 훑기가 칸 수·글자 수 상한에 걸리지 않고 되풀이된다.
+    assert_eq!(MAX_CELL_CHILDREN, 2);
+    let cell = |n: usize| sheet_with(&format!(r#"<c r="A1">{}</c>"#, "<v>1</v>".repeat(n)));
+    assert!(inflated_size(&cell(MAX_CELL_CHILDREN), u64::MAX).is_ok());
+    assert_refused(&cell(MAX_CELL_CHILDREN + 1));
+    assert_refused(&sheet_with(&format!(
+        r#"<c r="A1">{}</c>"#,
+        "<v/>".repeat(MAX_CELL_CHILDREN + 1)
+    )));
+    // 다음 칸에서 다시 센다.
+    let two = sheet_with(r#"<c r="A1"><v>1</v><v>1</v></c><c r="B1"><v>2</v><v>2</v></c>"#);
+    assert!(inflated_size(&two, u64::MAX).is_ok());
 }
 
 #[test]

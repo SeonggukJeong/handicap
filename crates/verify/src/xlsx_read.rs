@@ -78,6 +78,11 @@ pub const MAX_XML_TAG: usize = 4_096;
 /// 따옴표 상태로 따옴표 안인 자리도 속성 이름일 수 있다. 실제 내보내기(위의 세 파일)의 시작 꼴에서
 /// 가장 많은 `=`는 6개(`<pageMargins …>`)다.
 pub const MAX_XML_ATTRS: usize = 64;
+/// 시트의 칸(`<c>`) 하나에 든 값 자식(`<v>`·`<is>`·`<f>`) 수의 상한. calamine 0.26.1 `read_v`는 `<v>`
+/// 하나마다 부모 `<c>`의 속성 목록을 두 번 훑으므로(`s`·`t`), 자식 수를 묶지 않으면 `<v/>`를 이어 붙여
+/// 그 훑기를 칸 수·글자 수 상한 밖에서 되풀이할 수 있다. `rust_xlsxwriter` 0.79.4는 칸에 `<v>` 하나
+/// (수식이면 `<f>`와 `<v>`)를 적는다.
+pub const MAX_CELL_CHILDREN: usize = 2;
 /// 시트 XML에서 동시에 열려 있는 요소 수의 상한. quick-xml 0.31은 `check_end_names`를 꺼도 열린
 /// 요소의 이름을 모두 모아 두므로(`opened_buffer`) 이 수와 `MAX_XML_NAME`의 곱(16,384바이트)이
 /// 그 크기를 묶는다. 실제 내보내기의 시트가 이 상한들 안인 것은 컨트롤러 테스트
@@ -263,6 +268,7 @@ struct XmlLexer {
     construct: usize,
     eqs: usize,
     chars: usize,
+    kids: usize,
     name: TagName,
     name_open: bool,
     last: Option<u8>,
@@ -309,6 +315,7 @@ impl XmlLexer {
             construct: 0,
             eqs: 0,
             chars: 0,
+            kids: 0,
             name: TagName::EMPTY,
             name_open: false,
             last: None,
@@ -459,7 +466,7 @@ impl XmlLexer {
         let name = self.name;
         // 이름이 `MAX_XML_NAME` 이하라 `full`·`local`은 늘 있다.
         let (full, local) = (name.full().unwrap_or(&[]), name.local().unwrap_or(&[]));
-        self.on_start(full, local);
+        self.on_start(full, local)?;
         if empty {
             self.on_end(Some(full), Some(local));
         } else {
@@ -468,14 +475,19 @@ impl XmlLexer {
         Ok(())
     }
 
-    fn on_start(&mut self, full: &[u8], local: &[u8]) {
+    fn on_start(&mut self, full: &[u8], local: &[u8]) -> Result<(), ()> {
         match self.mode {
             CellMode::Header if local == b"sheetData" => self.mode = CellMode::Rows,
             CellMode::Rows if local == b"c" => {
                 self.mode = CellMode::Cell;
                 self.chars = 0;
+                self.kids = 0;
             }
             CellMode::Cell => {
+                self.kids += 1;
+                if self.kids > MAX_CELL_CHILDREN {
+                    return Err(());
+                }
                 self.mode = match local {
                     b"is" => {
                         set_name(&mut self.closing, full);
@@ -511,6 +523,7 @@ impl XmlLexer {
             }
             _ => {}
         }
+        Ok(())
     }
 
     fn on_end(&mut self, full: Option<&[u8]>, local: Option<&[u8]>) {
