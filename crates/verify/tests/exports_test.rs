@@ -369,6 +369,32 @@ fn capped_flipped() {
 }
 
 #[test]
+fn capped_present_but_not_a_bool_never_equals_a_cell() {
+    // 파일 칸은 `false`. 리포트의 `capped`가 참거짓이 아니면 거짓으로 읽지 않는다.
+    for bad_value in [
+        serde_json::json!("yes"),
+        serde_json::json!("true"),
+        serde_json::json!(1),
+    ] {
+        let mut r = report();
+        r["steps"][0]["stats"]["capped"] = bad_value;
+        let i = bundle(&run(CSV, &r), BUNDLE_STEPS).clone();
+        assert_eq!((i.verdict, i.measured), (Verdict::Mismatch, 1.0));
+        assert_eq!(
+            i.details,
+            ["01HX0000000000000000000011 · capped: 파일 false, 리포트 "]
+        );
+    }
+    // 키가 없으면 거짓이다(spec R11).
+    let mut r = report();
+    r["steps"][0]["stats"]
+        .as_object_mut()
+        .unwrap()
+        .remove("capped");
+    assert_eq!(bundle(&run(CSV, &r), BUNDLE_STEPS).verdict, Verdict::Match);
+}
+
+#[test]
 fn setup_ms_not_capped() {
     let items = run(
         &mutated("6,1,12,60000,60000,true", "6,1,12,70000,60000,true"),
@@ -948,6 +974,25 @@ fn clip_text_replaces_bidi_and_zero_width() {
         "a?b?c?d?e?f?g?h?i?j한글 Latin"
     );
     assert_eq!(clip_text("\u{200C}\u{202C}\u{2066}"), "???");
+    // 아랍 글자 표시(ALM)도 방향을 바꾼다.
+    assert_eq!(clip_text("a\u{061C}b"), "a?b");
+}
+
+#[test]
+fn clip_text_never_cuts_inside_a_digit_run() {
+    // 64자 경계가 10자리 시각의 가운데: 그 수의 앞 조각을 남기지 않는다.
+    let s = format!("{}1733650000", "a".repeat(60));
+    assert_eq!(clip_text(&s), format!("{}…", "a".repeat(60)));
+    // 소수 자리 가운데서 잘려도 잘린 숫자 조각은 버린다.
+    let s = format!("{}1.25", "a".repeat(61));
+    assert_eq!(clip_text(&s), format!("{}1.…", "a".repeat(61)));
+    // 숫자만 이어진 글.
+    assert_eq!(clip_text(&"7".repeat(100)), "…");
+    // 숫자 무리 밖에서 잘리면 전과 같다.
+    let s = format!("{}12bbb", "a".repeat(62));
+    assert_eq!(clip_text(&s), format!("{}12…", "a".repeat(62)));
+    let s = format!("{}1b2", "a".repeat(63));
+    assert_eq!(clip_text(&s), format!("{}1…", "a".repeat(63)));
 }
 
 /// 덤프 CSV에 적힌 파일 값 칸.

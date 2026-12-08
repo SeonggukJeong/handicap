@@ -1565,6 +1565,88 @@ fn one_wrong_report_time_does_not_hide_counts() {
     }
 }
 
+/// Steps 표에 리포트에 없는 줄 이름 하나를 둔 책의 덧말.
+fn row_name_details(name: &str, rep: &Value, fr: Option<&SecondFrame>) -> Vec<String> {
+    let bk = with("Steps", (4, 0), t(name));
+    let c = compare_xlsx(&bk, rep, Some(&other()), fr, "", false, false);
+    bundle(&c.items, BUNDLE_X_STEPS).details.clone()
+}
+
+#[test]
+fn time_hidden_even_next_to_letters() {
+    for name in [
+        format!("ts{T0}"),
+        format!("{T0}ms"),
+        format!("ts{T0}000ms"),
+        format!("x_{T0}_y"),
+        format!("12.{T0}"),
+    ] {
+        assert_no_time(&with("Steps", (4, 0), t(&name)), &report(), Some(&frame()));
+        let d = row_name_details(&name, &report(), Some(&frame()));
+        assert!(
+            d.iter().any(|s| s.contains("시각으로 보이는 값")),
+            "{name}: {d:?}"
+        );
+    }
+    // 글자 사이의 숫자라도 시각이 아니면 그대로 적는다.
+    for name in ["01HX0000000000000000000001", "v30x", "a30"] {
+        assert_eq!(
+            row_name_details(name, &report(), Some(&frame())),
+            [format!("{name}: 리포트에 없는 줄")]
+        );
+    }
+}
+
+#[test]
+fn implausible_report_time_does_not_hide_small_numbers() {
+    // 리포트의 초 값이 5(2000년 이전): 그 앞뒤 60초를 가리지 않는다.
+    let mut r = report();
+    r["windows"].as_array_mut().unwrap().push(json!({
+        "step_id": S11, "ts_second": 5, "count": 1, "error_count": 0,
+        "p50_ms": 1, "p95_ms": 1, "p99_ms": 1
+    }));
+    let (m, d) = bad(&with("Steps", (3, 1), n(31.0)), &r, BUNDLE_X_STEPS);
+    assert_eq!(
+        (m, d),
+        (1.0, vec!["* · count: 파일 31, 리포트 30".to_string()])
+    );
+    // `basis.window`의 끝이 0 가까운 ms여도 같다.
+    let mut r = report();
+    r["basis"]["window"]["start_ms"] = json!(5_000);
+    let c = compare_xlsx(
+        &with("Steps", (3, 1), n(31.0)),
+        &r,
+        Some(&other()),
+        None,
+        "",
+        false,
+        false,
+    );
+    assert_eq!(
+        bundle(&c.items, BUNDLE_X_STEPS).details,
+        ["* · count: 파일 31, 리포트 30"]
+    );
+    // 그럴듯한 리포트 시각의 앞뒤는 여전히 가린다(틀 없이).
+    let mut r = report();
+    r["windows"].as_array_mut().unwrap().push(json!({
+        "step_id": S11, "ts_second": 1_733_650_000_i64, "count": 1, "error_count": 0,
+        "p50_ms": 1, "p95_ms": 1, "p99_ms": 1
+    }));
+    let c = compare_xlsx(
+        &with("Steps", (3, 1), n(1_733_650_010.0)),
+        &r,
+        Some(&other()),
+        None,
+        "",
+        false,
+        false,
+    );
+    assert_eq!(
+        bundle(&c.items, BUNDLE_X_STEPS).details,
+        ["* · count: 파일 시각으로 보이는 값, 리포트 30"]
+    );
+}
+
 #[test]
 fn file_max_value_never_reaches_measured_as_a_time() {
     let bk = with("Steps", (3, 9), n(1_700_000_001_000.0));

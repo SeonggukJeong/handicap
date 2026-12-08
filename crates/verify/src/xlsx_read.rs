@@ -57,6 +57,11 @@ pub const READ_SHEETS: [&str; 7] = [
 pub const MAX_INFLATED: u64 = 256 * 1024 * 1024;
 pub const MAX_XLSX_PART: u64 = 16 * 1024 * 1024;
 pub const MAX_XLSX_TEXT: usize = 64 * 1024 * 1024;
+/// 시트 XML에서 `<`도 `>`도 없이 이어지는 바이트 수의 상한(1 MiB = 1,048,576).
+/// 실제 내보내기가 쓰는 가장 긴 글자는 한 칸 32,767자다(`crates/controller/src/export.rs`의
+/// `xlsx_text`). `rust_xlsxwriter` 0.79.4가 한 글자를 XML로 가장 길게 적는 것은 제어 문자의
+/// `_x001B_`꼴(7바이트)이라 32,767 × 7 = 229,369바이트 < 1 MiB다.
+pub const MAX_TEXT_RUN: usize = 1_048_576;
 pub const MAX_XLSX_CELLS: usize = 4_000_000;
 pub const MAX_ROWS: u32 = 1_048_576;
 pub const MAX_COLS: u32 = 64;
@@ -93,8 +98,50 @@ pub fn inflated_size(bytes: &[u8], cap: u64) -> Result<u64, XlsxError> {
     inflated_size_capped(bytes, cap, MAX_XLSX_PART)
 }
 
+/// 받은 바이트 수만 세고, `<`도 `>`도 없이 이어지는 가장 긴 무리가 `MAX_TEXT_RUN`을 넘으면
+/// 쓰기를 멈춘다(`too_long`). 무리는 `write` 호출을 건너 이어 센다.
+struct RunCounter {
+    run: usize,
+    too_long: bool,
+}
+
+impl RunCounter {
+    fn new() -> RunCounter {
+        RunCounter {
+            run: 0,
+            too_long: false,
+        }
+    }
+}
+
+impl std::io::Write for RunCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        for &b in buf {
+            if b == b'<' || b == b'>' {
+                self.run = 0;
+            } else {
+                self.run += 1;
+                if self.run > MAX_TEXT_RUN {
+                    self.too_long = true;
+                    return Err(std::io::Error::other("text run"));
+                }
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `inflated_size`와 같고, `xl/worksheets/`로 시작하지 않는 항목은 하나가 `part_cap`을 넘어도 `TooBig`이다.
+/// 시트 항목은 같은 풀기에서 글자 무리의 길이도 센다: `MAX_TEXT_RUN`을 넘으면 `TooMuchText`.
 pub fn inflated_size_capped(bytes: &[u8], cap: u64, part_cap: u64) -> Result<u64, XlsxError> {
+    // `zip`(2.4.2)은 우리 상한이 걸리기 전에, 파일에 적힌 항목 수만큼 항목 목록 자리를 먼저 잡는다.
+    // 그 수는 파일 길이에 묶인다(zip64는 항목 수 × 46바이트가 끝 기록 앞에 들어가야 하고,
+    // zip32는 65,535 이하) — 본문 상한 `MAX_BODY`(16 MiB)면 많아야 364,722개다. 이 비용은
+    // `MAX_BODY`에 비례해 커진다.
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| XlsxError::Unreadable)?;
     let mut total: u64 = 0;
     for i in 0..zip.len() {
@@ -109,11 +156,17 @@ pub fn inflated_size_capped(bytes: &[u8], cap: u64, part_cap: u64) -> Result<u64
         } else {
             remaining.min(part_cap)
         };
-        let n = std::io::copy(
-            &mut entry.take(limit.saturating_add(1)),
-            &mut std::io::sink(),
-        )
-        .map_err(|_| XlsxError::Unreadable)?;
+        let mut taken = entry.take(limit.saturating_add(1));
+        let n = if is_sheet {
+            let mut runs = RunCounter::new();
+            match std::io::copy(&mut taken, &mut runs) {
+                Ok(n) => n,
+                Err(_) if runs.too_long => return Err(XlsxError::TooMuchText),
+                Err(_) => return Err(XlsxError::Unreadable),
+            }
+        } else {
+            std::io::copy(&mut taken, &mut std::io::sink()).map_err(|_| XlsxError::Unreadable)?
+        };
         if !is_sheet && n > part_cap {
             return Err(XlsxError::TooBig);
         }
@@ -203,4 +256,33 @@ fn read_book(
         sheets.insert(name.to_string(), sheet);
     }
     Ok(XBook { names, sheets })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::{MAX_TEXT_RUN, RunCounter};
+
+    #[test]
+    fn run_counter_counts_across_writes() {
+        // 한 무리를 두 번의 `write`로 나눠 받아도 이어 센다.
+        let half = vec![b'a'; MAX_TEXT_RUN / 2];
+        let mut w = RunCounter::new();
+        w.write_all(b"<t>").unwrap();
+        w.write_all(&half).unwrap();
+        w.write_all(&half).unwrap();
+        assert_eq!((w.run, w.too_long), (MAX_TEXT_RUN, false));
+        assert!(w.write_all(b"a").is_err());
+        assert!(w.too_long);
+        // `<`·`>`가 무리를 끊는다.
+        let mut w = RunCounter::new();
+        w.write_all(&half).unwrap();
+        w.write_all(b">").unwrap();
+        w.write_all(&half).unwrap();
+        w.write_all(b"<").unwrap();
+        w.write_all(&half).unwrap();
+        w.write_all(&half).unwrap();
+        assert_eq!((w.run, w.too_long), (MAX_TEXT_RUN, false));
+    }
 }

@@ -1,8 +1,8 @@
 use std::io::Write;
 
 use handicap_verify::xlsx_read::{
-    MAX_COLS, MAX_ROWS, XCell, XSheet, XlsxError, inflated_size, inflated_size_capped, is_reading,
-    read_xlsx, read_xlsx_capped,
+    MAX_COLS, MAX_ROWS, MAX_TEXT_RUN, XCell, XSheet, XlsxError, inflated_size,
+    inflated_size_capped, is_reading, read_xlsx, read_xlsx_capped,
 };
 use rust_xlsxwriter::Workbook;
 
@@ -283,6 +283,55 @@ fn text_bytes_are_capped_before_cloning() {
     assert_eq!(
         read_xlsx_capped(&bytes, u64::MAX, usize::MAX, 9_999),
         Err(XlsxError::TooMuchText)
+    );
+}
+
+/// Summary 시트의 A1이 `len`바이트 `a`의 인라인 글자 칸인 XLSX(deflate).
+fn inline_text_xlsx(len: usize) -> Vec<u8> {
+    let bytes = xlsx(&[("Summary", &|ws| {
+        ws.write_number(0, 0, 1.0).unwrap();
+    })]);
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opt = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut src = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+    for i in 0..src.len() {
+        let mut f = src.by_index(i).unwrap();
+        let name = f.name().to_string();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut f, &mut body).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            let text = String::from_utf8(body).unwrap();
+            let cell = r#"<c r="A1"><v>1</v></c>"#;
+            assert_eq!(text.matches(cell).count(), 1, "{text}");
+            let inline = format!(
+                r#"<c r="A1" t="inlineStr"><is><t>{}</t></is></c>"#,
+                "a".repeat(len)
+            );
+            body = text.replace(cell, &inline).into_bytes();
+        }
+        out.start_file(name, opt).unwrap();
+        out.write_all(&body).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn one_long_text_run_in_a_sheet_is_refused_while_inflating() {
+    assert_eq!(MAX_TEXT_RUN, 1_048_576);
+    let over = inline_text_xlsx(MAX_TEXT_RUN + 1);
+    // 압축하면 작다: 본문 상한(16 MiB)·풀린 합 상한에 걸리지 않는다.
+    assert!(over.len() < 64 * 1024, "{}", over.len());
+    assert_eq!(inflated_size(&over, u64::MAX), Err(XlsxError::TooMuchText));
+    assert_eq!(read_xlsx(&over), Err(XlsxError::TooMuchText));
+    assert!(!is_reading());
+    // 꼭 상한만큼은 읽는다.
+    let exact = inline_text_xlsx(MAX_TEXT_RUN);
+    assert!(inflated_size(&exact, u64::MAX).is_ok());
+    let book = read_xlsx(&exact).unwrap();
+    assert_eq!(
+        book.sheets["Summary"].cells[&(0, 0)],
+        XCell::Text("a".repeat(MAX_TEXT_RUN))
     );
 }
 

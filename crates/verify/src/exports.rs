@@ -1,4 +1,5 @@
-//! 내려받은 내보내기 파일(CSV)을 읽는 바탕 — 줄·칸 나누기와 덧말용 글자 자르기.
+//! 내려받은 내보내기 파일(CSV·XLSX)을 리포트 JSON과 맞대는 바탕 — CSV 줄·칸 나누기, 두 파일이
+//! 같이 쓰는 묶음·검사 기록·`capped` 읽기, 덧말용 글자 자르기. XLSX 맞대기는 `exports_xlsx`.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -36,7 +37,8 @@ fn hidden_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{200B}'..='\u{200F}'
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{2069}'
                 | '\u{2028}'
@@ -46,14 +48,19 @@ fn hidden_char(c: char) -> bool {
 }
 
 /// 덧말에 싣는 글자: 제어 문자·방향을 바꾸거나 폭이 없는 글자는 `?`,
-/// 64자(글자 수)를 넘으면 잘라 `…`을 붙인다.
+/// 64자(글자 수)를 넘으면 잘라 `…`을 붙인다. 자르는 자리가 ASCII 숫자 무리의 가운데이면
+/// 그 무리의 남은 앞 조각을 버린다 — 잘린 시각의 앞자리가 가리기(`hide_times`)를 비켜 가지 않게.
 pub fn clip_text(s: &str) -> String {
     let mut out: String = s
         .chars()
         .take(CLIP_CHARS)
         .map(|c| if hidden_char(c) { '?' } else { c })
         .collect();
-    if s.chars().nth(CLIP_CHARS).is_some() {
+    if let Some(next) = s.chars().nth(CLIP_CHARS) {
+        if next.is_ascii_digit() {
+            let keep = out.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            out.truncate(keep);
+        }
         out.push('…');
     }
     out
@@ -566,6 +573,15 @@ pub(crate) fn push_exp_row_id(
     }
 }
 
+/// 리포트 통계의 `capped`: 키가 없으면 거짓(spec R11), 있는데 참거짓이 아니면 None(읽지 못함 —
+/// 어떤 칸과도 같지 않다). CSV·XLSX가 같이 쓴다.
+pub(crate) fn capped_flag(obj: &Value) -> Option<bool> {
+    match obj.get("capped") {
+        None => Some(false),
+        Some(v) => v.as_bool(),
+    }
+}
+
 fn step_cells(
     count: Option<&Value>,
     errors: Option<&Value>,
@@ -587,10 +603,10 @@ fn step_cells(
         cells.push(exp_cell(column, want));
     }
     let capped = match stats {
-        Some(s) if !blank => (s.get("capped").and_then(Value::as_bool) == Some(true)).to_string(),
-        _ => String::new(),
+        Some(s) if !blank => capped_flag(s).map(|b| b.to_string()),
+        _ => Some(String::new()),
     };
-    cells.push(exp_cell("capped", Some(capped)));
+    cells.push(exp_cell("capped", capped));
     cells
 }
 

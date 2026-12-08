@@ -7,8 +7,9 @@ use serde_json::Value;
 use crate::compare::{Item, STRAY_SECS, SecondFrame, Unit, Verdict};
 use crate::exports::{
     Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow, MAX_REPORT_STEPS, REPORT_STEPS_TOO_MANY,
-    STAR, STAT_COLUMNS, STEP_COLUMNS, clip_text, dup_report_row_with, exp_cell, export_item,
-    file_label, no_rows_item, push_exp_row, push_exp_row_id, report_missing, too_many_steps,
+    STAR, STAT_COLUMNS, STEP_COLUMNS, capped_flag, clip_text, dup_report_row_with, exp_cell,
+    export_item, file_label, no_rows_item, push_exp_row, push_exp_row_id, report_missing,
+    too_many_steps,
 };
 use crate::xlsx_read::{XBook, XCell, XSheet};
 
@@ -506,14 +507,6 @@ fn is_passed_default(sample: Option<&Value>) -> bool {
         .and_then(|s| s.get("default"))
         .and_then(Value::as_str)
         == Some("passed")
-}
-
-/// `capped` 키가 없으면 거짓, 있는데 참거짓이 아니면 읽지 못함.
-fn capped_flag(obj: &Value) -> Option<bool> {
-    match obj.get("capped") {
-        None => Some(false),
-        Some(v) => v.as_bool(),
-    }
 }
 
 /// 스텝 표의 통계 아홉 칸(통계가 없거나 통과한 요청이 없으면 빈 칸).
@@ -1376,8 +1369,8 @@ pub fn compare_xlsx(
 }
 
 /// 시각으로 보이는 값을 가릴 범위들: 틀의 범위와, 리포트가 준 시각 값(`windows[].ts_second`,
-/// `basis.window`의 두 끝 ÷ 1000) 하나하나의 앞뒤 `STRAY_SECS`초. 겹치는 것은 합쳐 정렬해 둔다.
-/// 리포트의 시각 값이 0 가까이면 그 앞뒤(초로 0..60, ms로 0..60,000)의 수도 가려진다.
+/// `basis.window`의 두 끝 ÷ 1000) 가운데 `PLAUSIBLE_TIME_SECS` 이상인 것 하나하나의 앞뒤
+/// `STRAY_SECS`초. 겹치는 것은 합쳐 정렬해 둔다.
 struct GuardRanges(Vec<(i64, i64)>);
 
 impl GuardRanges {
@@ -1396,6 +1389,12 @@ impl GuardRanges {
     }
 }
 
+/// 리포트가 준 시각 값으로 가릴 범위를 만드는 아래 한계: 2000-01-01T00:00:00Z의 UNIX 초
+/// (ms로는 946,684,800,000). Handicap의 run 시각은 이보다 앞일 수 없으니, 이보다 작은 값은
+/// 시각이 아니라 망가진 값이다 — 그 앞뒤를 가리면 덧말의 평범한 작은 수(초로 0..60, ms로
+/// 0..60,000)까지 가려진다.
+const PLAUSIBLE_TIME_SECS: i64 = 946_684_800;
+
 fn time_seconds(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| {
         v.as_f64()
@@ -1409,8 +1408,11 @@ fn guard_ranges(report: &Value, frame: Option<&SecondFrame>) -> GuardRanges {
         .map(|f| (*f.span.start(), *f.span.end()))
         .into_iter()
         .collect();
+    // 리포트가 준 값만 거른다. 틀(정답 기록)의 범위는 그대로 둔다.
     let mut add = |t: i64| {
-        ranges.push((t.saturating_sub(STRAY_SECS), t.saturating_add(STRAY_SECS)));
+        if t >= PLAUSIBLE_TIME_SECS {
+            ranges.push((t.saturating_sub(STRAY_SECS), t.saturating_add(STRAY_SECS)));
+        }
     };
     for w in report
         .get("windows")
@@ -1443,15 +1445,21 @@ fn guard_ranges(report: &Value, frame: Option<&SecondFrame>) -> GuardRanges {
 const TIME_LOOKING: &str = "시각으로 보이는 값";
 
 /// 글자 속의 수 가운데 초(또는 ms)로 읽으면 가릴 범위 안인 것을 고정 글자로 바꾼다.
+/// 앞뒤가 글자·`_`여도 ASCII 숫자 무리는 모두 본다. 바로 뒤의 `.숫자`는 그 수의 소수 자리로
+/// 함께 바꾸고, 수 전체·정수 무리·소수 무리 가운데 하나라도 범위 안이면 가린다.
 fn hide_times_in(s: &str, guard: &GuardRanges) -> String {
     let bytes = s.as_bytes();
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let run_end = |mut j: usize| {
+        while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        j
+    };
+    let time = |t: &str| t.parse::<f64>().is_ok_and(|v| guard.looks_like_time(v));
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < bytes.len() {
-        let starts_number = bytes.get(i).is_some_and(u8::is_ascii_digit)
-            && !word(s.get(..i).and_then(|p| p.chars().next_back()));
-        if !starts_number {
+        if !bytes.get(i).is_some_and(u8::is_ascii_digit) {
             let Some(c) = s.get(i..).and_then(|r| r.chars().next()) else {
                 break;
             };
@@ -1459,20 +1467,18 @@ fn hide_times_in(s: &str, guard: &GuardRanges) -> String {
             i += c.len_utf8();
             continue;
         }
-        let mut j = i;
-        while bytes.get(j).is_some_and(u8::is_ascii_digit) {
-            j += 1;
-        }
+        let int_end = run_end(i);
+        let mut j = int_end;
+        let mut frac = "";
         if bytes.get(j) == Some(&b'.') && bytes.get(j + 1).is_some_and(u8::is_ascii_digit) {
-            j += 1;
-            while bytes.get(j).is_some_and(u8::is_ascii_digit) {
-                j += 1;
-            }
+            j = run_end(j + 1);
+            frac = s.get(int_end + 1..j).unwrap_or("");
         }
         let token = s.get(i..j).unwrap_or("");
-        let after = s.get(j..).and_then(|r| r.chars().next());
-        let time = !word(after) && token.parse::<f64>().is_ok_and(|v| guard.looks_like_time(v));
-        out.push_str(if time { TIME_LOOKING } else { token });
+        let hide = time(token)
+            || time(s.get(i..int_end).unwrap_or(""))
+            || (!frac.is_empty() && time(frac));
+        out.push_str(if hide { TIME_LOOKING } else { token });
         i = j;
     }
     out
