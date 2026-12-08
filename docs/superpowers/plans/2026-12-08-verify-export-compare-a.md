@@ -361,7 +361,7 @@ REVIEW-GATE: APPROVED
   - `execute`의 동작은 바뀌지 않는다(기존 `driver_test` 그대로 통과).
 - 흐름(spec R1·R4–R8, F22):
   1. run마다 차례로: `server.register(spec.id, run.behavior.clone())` → `scenario_yaml(run, addr, stamp)` → 첫 run은 `POST /api/scenarios`로 만들고 응답의 `id`(`valid_id`)·`version`(정수)을 기억, 뒤 run은 YAML이 앞 run과 다를 때만 `PUT /api/scenarios/{id}`에 `{"yaml":…,"version":…}`를 보내고 응답의 `version`을 기억 → `POST /api/runs`(`run.profile`) → `in_flight`를 그 run으로 → `wait_run`(한도 = `bounds.run_limit` 또는 `run.duration_secs + RUN_EXTRA_SECS`) → `SETTLE_SLEEP` → `take_settled`(정착하지 않으면 실패).
-  2. 실패 글: 시나리오 고치기 실패 = 「시나리오 고치기 실패: <사유>」. `version`은 **`PUT`을 보내야 할 때에만** 요구한다 — 그때 앞 응답(만들기 또는 앞 `PUT`)에 정수 `version`이 없었으면 `PUT`을 보내지 않고 「시나리오 응답에 version이 없음」. 만들기 응답의 `id` 검사(`valid_id`, 「대상이 돌려준 id가 올바르지 않음」)가 먼저다. 그 밖은 `execute`와 같은 글. 끝나지 않은 run을 멈추는 처리(`stop_run`·`still_running`)는 `execute`와 같다. 한 run이 실패하면 뒤 run을 만들지 않는다. 모든 run이 끝났는데 run id가 서로 다르지 않으면 파일을 받지 않고 「대상이 같은 run id를 두 번 돌려줌」으로 실패한다.
+  2. 실패 글: 시나리오 고치기 실패 = 「시나리오 고치기 실패: <사유>」. `version`은 **`PUT`을 보내야 할 때에만** 요구한다 — 그때 앞 응답(만들기 또는 앞 `PUT`)에 정수 `version`이 없었으면 `PUT`을 보내지 않고 「시나리오 응답에 version이 없음」. 만들기 응답의 `id` 검사(`valid_id`, 「대상이 돌려준 id가 올바르지 않음」)가 먼저다. 그 밖은 `execute`와 같은 글. 끝나지 않은 run을 멈추는 처리(`stop_run`·`still_running`)는 `execute`와 같다. 한 run이 실패하면 뒤 run을 만들지 않는다. run을 만든 응답의 id가 이 시험이 앞서 만든 run의 id와 같으면 기다리지 않고 곧바로 「대상이 같은 run id를 두 번 돌려줌」으로 실패한다 — 방금 만들어진 run을 id로 멈출 수 없으므로 「올바르지 않은 id」와 같이 돌고 있는 run으로 다뤄(`still_running`) 판이 멈춘다. 그 뒤의 `PUT`·run·리포트·파일 요청은 없다(구현 중 리뷰에서 고침, 2026-12-08 — 처음 글은 「모든 run이 끝난 뒤」였다).
   2a. 비교 시험의 `CaseResult`: `run_id`는 성공·실패 모두 None. `run_ids`는 붙기 방식이면 그때까지 만든 run의 id를 만든 순서로(실패한 run 포함, 성공·실패 모두), 붙기 방식이 아니면 빈 벡터. `reports`는 빈 맵, `has_setup`은 거짓, `log`는 None(`--dump-requests`에 빈 `requests-cmp_*.csv`를 만들지 않는다), `new_conn_requests` 0, `endings` `[0; 4]`.
   3. 모든 run이 끝나면 run마다 `GET /api/runs/{id}/report`(인자 없음)를 받고, 기준마다(run 수만큼) `GET /api/scenarios/{sid}/runs/compare.csv?run_ids=<id,…>&baseline=<id>`를 `get_bytes`로 받는다(`Err`는 그대로 `CompareFile.csv`에).
   4. `run_suite_with`: `spec.compare`가 있으면 위 흐름을 부른다(준비 갈래는 `Prep::None`·`BackstopGrace`와 같은 자리). 성공하면 `CaseOutcome::Compared(compare_export_items(..).items)`, `export_checks`는 그 `checks`(`bounds.dump_exports`일 때). `compare_with_seconds_at`·`export_items`·`steady_info`·`structure_summary`는 부르지 않는다 — `seconds`·`steady`는 None, `step_new_conn`은 빈 벡터, `tag_summary`는 None(나머지 칸은 2a). `not_reached`는 건드리지 않는다.
@@ -381,7 +381,7 @@ REVIEW-GATE: APPROVED
   | `attached_compare_case_lists_run_ids` | 붙기 방식(`Target::attach`) | `run_ids`가 만든 순서의 id 둘, `run_id`는 None, `has_setup` 거짓, `log`는 None |
   | `failed_compare_case_lists_created_run_ids` | 붙기 방식, 둘째 run `failed` | `run_ids` 길이 2, `run_id`는 None |
   | `spawned_like_target_hides_run_ids` | `Target::attach`로 얻은 대상의 `pub` 칸 `attached`를 `false`로 바꾼 것 | `run_ids`가 비었다 |
-  | `same_run_id_twice_is_exec_failure` | `POST /api/runs`가 늘 같은 id | `ExecFailed("대상이 같은 run id를 두 번 돌려줌")`, `compare.csv` 0번 |
+  | `same_run_id_twice_is_exec_failure` | `POST /api/runs`가 늘 같은 id | `--only cmp_change`: `ExecFailed("대상이 같은 run id를 두 번 돌려줌")`, `POST /api/runs` 2번, `PUT` 0번, 리포트·`compare.csv` 0번, 돌고 있는 run으로 기억됨 |
   | `missing_version_fails_only_when_put_needed` | 만들기 응답에 `version` 없음 | `--only cmp_change`는 `Compared`(`PUT` 없음), `--only cmp_steps`는 `ExecFailed("시나리오 응답에 version이 없음")`·`PUT` 0번·`POST /api/runs` 1번 |
   | `dump_exports_keeps_compare_checks` | `Bounds.dump_exports = true` | `export_checks`가 비지 않고 모든 `file`이 `비교 CSV(기준 run `으로 시작한다 |
 
