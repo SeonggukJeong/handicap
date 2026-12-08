@@ -977,6 +977,7 @@ async fn run_and_settle(
     spec: &CaseSpec,
     scenario_id: &str,
     bounds: &Bounds,
+    earlier: &[String],
 ) -> Result<Ran, Failure> {
     target.in_flight.set(SlotState::Creating);
     let posted_wall_ms = std::time::SystemTime::now()
@@ -1000,6 +1001,13 @@ async fn run_and_settle(
         return Err(Failure {
             run_id: None,
             reason: BAD_ID.to_string(),
+            still_running: true,
+        });
+    }
+    if earlier.contains(&run_id) {
+        return Err(Failure {
+            run_id: None,
+            reason: SAME_RUN_ID.to_string(),
             still_running: true,
         });
     }
@@ -1139,17 +1147,13 @@ async fn execute_compare(
                 prev.id
             }
         };
-        match run_and_settle(c, target, server, run, &scenario_id, bounds).await {
+        match run_and_settle(c, target, server, run, &scenario_id, bounds, created).await {
             Ok(ran) => created.push(ran.run_id),
             Err(f) => {
                 created.extend(f.run_id.clone());
                 return Err(f);
             }
         }
-    }
-    let distinct: std::collections::BTreeSet<&String> = created.iter().collect();
-    if distinct.len() != created.len() {
-        return Err(plain_failure(SAME_RUN_ID.to_string()));
     }
     let scenario_id = authored.map(|a| a.id).unwrap_or_default();
     let mut reports = Vec::with_capacity(created.len());
@@ -1213,7 +1217,7 @@ async fn execute(
         run_id,
         posted_wall_ms,
         log,
-    } = run_and_settle(c, target, server, spec, scenario_id, bounds).await?;
+    } = run_and_settle(c, target, server, spec, scenario_id, bounds, &[]).await?;
 
     let mut reports = BTreeMap::new();
     for (key, query) in report_queries(spec) {

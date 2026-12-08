@@ -2053,12 +2053,25 @@ async fn same_run_id_twice_is_exec_failure() {
         ..cmp_cfg()
     })
     .await;
-    let r = run_cmp(&stub, "cmp_steps").await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let r = run_suite_with(&target, Suite::Full, false, &only("cmp_change"))
+        .await
+        .unwrap();
+    let c = &r.cases[0];
     assert_eq!(
-        failure_text(&r.cases[0].outcome),
+        failure_text(&c.outcome),
         "대상이 같은 run id를 두 번 돌려줌"
     );
+    assert_eq!(stub.count("POST /api/runs HTTP"), 2);
+    assert_eq!(stub.count("PUT /api/scenarios/"), 0);
     assert_eq!(stub.count("GET /api/scenarios/"), 0);
+    assert_eq!(
+        stub.count("GET /api/runs/01HX0000000000000000000001/report"),
+        0
+    );
+    assert_eq!(c.run_ids, [cmp_run_id(1)]);
+    assert!(c.run_id.is_none());
+    assert!(target.in_flight().unaccounted());
 }
 
 #[tokio::test(flavor = "multi_thread")]
