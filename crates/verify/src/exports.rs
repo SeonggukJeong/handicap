@@ -538,12 +538,23 @@ pub(crate) fn push_exp_row(
     key: String,
     cells: Vec<ExpCell>,
 ) {
-    if let Some(&i) = index.get(&key) {
+    push_exp_row_id(rows, index, key.clone(), key, cells);
+}
+
+/// `id`가 겹치면 첫 줄만 두고 `dup`을 켠다. `key`는 줄의 이름이다.
+pub(crate) fn push_exp_row_id(
+    rows: &mut Vec<ExpRow>,
+    index: &mut HashMap<String, usize>,
+    id: String,
+    key: String,
+    cells: Vec<ExpCell>,
+) {
+    if let Some(&i) = index.get(&id) {
         if let Some(row) = rows.get_mut(i) {
             row.dup = true;
         }
     } else {
-        index.insert(key.clone(), rows.len());
+        index.insert(id, rows.len());
         rows.push(ExpRow {
             key,
             cells,

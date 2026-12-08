@@ -948,3 +948,497 @@ fn bundles_share_one_check_budget() {
     assert_eq!(c.checks.len(), MAX_CASE_CHECKS);
     assert_eq!(c.checks.len() as u64 + c.dropped, total);
 }
+
+use handicap_verify::exports_xlsx::{
+    BUNDLE_X_BRANCHES, BUNDLE_X_SETUP, BUNDLE_X_STATUS, BUNDLE_X_WINDOWS, MAX_REPORT_WINDOWS,
+};
+
+#[test]
+fn matching_pair_is_all_match() {
+    let items = run(&book(), &report());
+    let got: Vec<(&str, Option<u64>)> = items.iter().map(|i| (i.label.as_str(), i.cells)).collect();
+    assert_eq!(
+        got,
+        [
+            ("XLSX · 시트 구성", Some(9)),
+            ("XLSX · 요약 시트", Some(25)),
+            ("XLSX · 스텝 시트", Some(33)),
+            ("XLSX · 준비 스텝 시트", Some(11)),
+            ("XLSX · 초별 값 시트", Some(21)),
+            ("XLSX · 상태 코드 시트", Some(2)),
+            ("XLSX · 분기 시트", Some(2)),
+            ("XLSX · 다른 기준 시트", Some(47)),
+        ]
+    );
+    for i in &items {
+        assert_eq!(i.verdict, Verdict::Match, "{} {:?}", i.label, i.details);
+    }
+    let c = compare_xlsx(
+        &book(),
+        &report(),
+        Some(&other()),
+        Some(&frame()),
+        "",
+        false,
+        true,
+    );
+    assert_eq!(c.checks.len(), 9 + 25 + 33 + 11 + 21 + 2 + 2 + 47);
+    assert!(c.checks.iter().all(|c| c.same));
+}
+
+#[test]
+fn windows_labels_use_second_numbers() {
+    let (m, d) = bad(
+        &with("Windows", (3, 2), n(6.0)),
+        &report(),
+        BUNDLE_X_WINDOWS,
+    );
+    assert_eq!(
+        (m, d),
+        (1.0, vec![format!("1초 · {S11} · count: 파일 6, 리포트 5")])
+    );
+    let c = compare_xlsx(
+        &book(),
+        &report(),
+        Some(&other()),
+        Some(&frame()),
+        "",
+        false,
+        true,
+    );
+    let rows: Vec<&str> = c
+        .checks
+        .iter()
+        .filter(|c| c.bundle == BUNDLE_X_WINDOWS)
+        .map(|c| c.row.as_str())
+        .collect();
+    assert_eq!(rows.len(), 21);
+    assert!(
+        rows.iter()
+            .all(|r| r.starts_with("0초 · ") || r.starts_with("1초 · ")),
+        "{rows:?}"
+    );
+    for ch in &c.checks {
+        for s in [&ch.row, &ch.got, &ch.want] {
+            assert!(!s.contains("17000000"), "{s}");
+        }
+    }
+}
+
+#[test]
+fn windows_out_of_span_has_no_number() {
+    // 리포트와 파일이 같은 먼 초를 가진다: 맞대기는 하고 번호는 적지 않는다.
+    let far = T0 + 5_000;
+    let mut r = report();
+    r["windows"][2]["ts_second"] = json!(far);
+    let bk = with("Windows", (3, 0), n(far as f64));
+    let c = compare_xlsx(&bk, &r, Some(&other()), Some(&frame()), "", false, true);
+    assert_eq!(bundle(&c.items, BUNDLE_X_WINDOWS).verdict, Verdict::Match);
+    assert_eq!(
+        c.checks
+            .iter()
+            .filter(|c| c.row == format!("범위 밖의 초 · {S11}"))
+            .count(),
+        7
+    );
+    // 틀이 없으면 모든 줄이 범위 밖의 초다.
+    let c = compare_xlsx(&book(), &report(), Some(&other()), None, "", false, true);
+    assert_eq!(bundle(&c.items, BUNDLE_X_WINDOWS).verdict, Verdict::Match);
+    assert!(
+        c.checks
+            .iter()
+            .filter(|c| c.bundle == BUNDLE_X_WINDOWS)
+            .all(|c| c.row.starts_with("범위 밖의 초 · "))
+    );
+}
+
+#[test]
+fn windows_row_missing_extra_and_bad_key() {
+    let (m, d) = bad(&without_row("Windows", 2), &report(), BUNDLE_X_WINDOWS);
+    assert_eq!((m, d), (7.0, vec![format!("0초 · {S12}: 파일에 없는 줄")]));
+    // 파일에만 있는 초(범위 안): 번호로 적는다.
+    let mut bk = book();
+    let s = bk.sheets.get_mut("Windows").unwrap();
+    s.cells.insert((4, 0), n((T0 + 2) as f64).unwrap());
+    s.cells.insert((4, 1), t(S11).unwrap());
+    assert_eq!(
+        bad(&bk, &report(), BUNDLE_X_WINDOWS),
+        (1.0, vec![format!("2초 · {S11}: 리포트에 없는 줄")])
+    );
+    // 정수가 아닌 초·글자인 초·아주 큰 초: 값을 적지 않는다.
+    for cell in [n(T0 as f64 + 0.5), t("1700000000"), n(1e300)] {
+        let (m, d) = bad(&with("Windows", (1, 0), cell), &report(), BUNDLE_X_WINDOWS);
+        // 그 줄이 리포트에 없는 줄 1 + 기다리던 줄이 파일에 없는 줄 7.
+        assert_eq!(m, 8.0);
+        assert_eq!(
+            d,
+            [
+                "초를 읽지 못한 줄: 리포트에 없는 줄".to_string(),
+                format!("0초 · {S11}: 파일에 없는 줄")
+            ]
+        );
+    }
+}
+
+#[test]
+fn windows_cap_and_mean() {
+    // 60,000을 넘는 정수 ms 칸이 잘리지 않았다.
+    let (m, d) = bad(
+        &with("Windows", (1, 6), n(70000.0)),
+        &report(),
+        BUNDLE_X_WINDOWS,
+    );
+    assert_eq!(
+        (m, d),
+        (
+            1.0,
+            vec![format!("0초 · {S11} · p99_ms: 파일 70000, 리포트 60000")]
+        )
+    );
+    // 잘린 값이 있는데 capped가 거짓이다.
+    assert_eq!(
+        bad(
+            &with("Windows", (1, 8), b(false)),
+            &report(),
+            BUNDLE_X_WINDOWS
+        )
+        .0,
+        1.0
+    );
+    // mean_us가 없는 창의 mean_ms는 비어야 한다.
+    let (m, d) = bad(
+        &with("Windows", (3, 7), n(1.0)),
+        &report(),
+        BUNDLE_X_WINDOWS,
+    );
+    assert_eq!(
+        (m, d),
+        (
+            1.0,
+            vec![format!("1초 · {S11} · mean_ms: 파일 1, 리포트 빈 칸")]
+        )
+    );
+    // mean_ms는 µs ÷ 1000과 비트까지 같아야 한다.
+    assert_eq!(
+        bad(
+            &with("Windows", (1, 7), n(2.501)),
+            &report(),
+            BUNDLE_X_WINDOWS
+        )
+        .0,
+        1.0
+    );
+    // 리포트의 창에 capped 키가 없으면 거짓이다.
+    let mut r = report();
+    r["windows"][2].as_object_mut().unwrap().remove("capped");
+    let items = run(&with("Windows", (3, 8), b(false)), &r);
+    assert_eq!(bundle(&items, BUNDLE_X_WINDOWS).verdict, Verdict::Match);
+}
+
+#[test]
+fn windows_blank_when_no_passed_requests() {
+    // 둘째 줄(건수 = 오류 수)은 다섯 칸이 비어야 한다.
+    let (m, d) = bad(
+        &with("Windows", (2, 8), b(false)),
+        &report(),
+        BUNDLE_X_WINDOWS,
+    );
+    assert_eq!(
+        (m, d),
+        (
+            1.0,
+            vec![format!("0초 · {S12} · capped: 파일 false, 리포트 빈 칸")]
+        )
+    );
+    // 기본 표본이 all이면 그 줄도 차 있어야 한다: p50·p95·p99·capped 네 칸(mean_us는 없다).
+    let mut r = report();
+    r["sample"]["default"] = json!("all");
+    assert_eq!(bad(&book(), &r, BUNDLE_X_WINDOWS).0, 4.0);
+}
+
+#[test]
+fn windows_report_limits() {
+    let mut r = report();
+    r.as_object_mut().unwrap().remove("windows");
+    let items = run(&book(), &r);
+    let i = bundle(&items, BUNDLE_X_WINDOWS);
+    assert_eq!(
+        (i.verdict, i.cells, i.note.as_deref()),
+        (Verdict::Mismatch, Some(0), Some("리포트에 windows가 없음"))
+    );
+    let mut r = report();
+    let one = r["windows"][0].clone();
+    r["windows"] = Value::Array(vec![one; MAX_REPORT_WINDOWS + 1]);
+    let items = run(&book(), &r);
+    assert_eq!(
+        bundle(&items, BUNDLE_X_WINDOWS).note.as_deref(),
+        Some("리포트의 초별 줄이 너무 많음")
+    );
+    // 맞댄 칸이 0이면 일치가 아니다(R8).
+    let mut r = report();
+    r["windows"] = json!([]);
+    let mut bk = book();
+    bk.sheets
+        .get_mut("Windows")
+        .unwrap()
+        .cells
+        .retain(|&(row, _), _| row == 0);
+    let items = run(&bk, &r);
+    let i = bundle(&items, BUNDLE_X_WINDOWS);
+    assert_eq!(
+        (i.verdict, i.cells, i.measured),
+        (Verdict::Mismatch, Some(0), 0.0)
+    );
+}
+
+#[test]
+fn windows_report_duplicate_key() {
+    let mut r = report();
+    let first = r["windows"][0].clone();
+    r["windows"].as_array_mut().unwrap().push(first);
+    let (m, d) = bad(&book(), &r, BUNDLE_X_WINDOWS);
+    assert_eq!(m, 7.0);
+    assert_eq!(d, [format!("0초 · {S11}: 리포트에 같은 줄이 둘")]);
+}
+
+#[test]
+fn status_sheet() {
+    let (m, d) = bad(&with("Status", (1, 1), n(18.0)), &report(), BUNDLE_X_STATUS);
+    assert_eq!(
+        (m, d),
+        (1.0, vec!["200 · count: 파일 18, 리포트 17".to_string()])
+    );
+    // 코드가 숫자 칸이면 열쇠가 아니다.
+    let (m, d) = bad(
+        &with("Status", (1, 0), n(200.0)),
+        &report(),
+        BUNDLE_X_STATUS,
+    );
+    assert_eq!(m, 2.0);
+    assert_eq!(d, ["200: 리포트에 없는 줄", "200: 파일에 없는 줄"]);
+    let mut r = report();
+    r.as_object_mut().unwrap().remove("status_distribution");
+    assert_eq!(
+        bundle(&run(&book(), &r), BUNDLE_X_STATUS).note.as_deref(),
+        Some("리포트에 status_distribution이 없음")
+    );
+}
+
+#[test]
+fn branches_sheet() {
+    let (m, d) = bad(
+        &with("Branches", (2, 2), n(2.0)),
+        &report(),
+        BUNDLE_X_BRANCHES,
+    );
+    assert_eq!(
+        (m, d),
+        (1.0, vec![format!("{S31} · none · count: 파일 2, 리포트 1")])
+    );
+    let (m, d) = bad(&without_row("Branches", 1), &report(), BUNDLE_X_BRANCHES);
+    assert_eq!((m, d), (1.0, vec![format!("{S31} · then: 파일에 없는 줄")]));
+    // 분기가 없는 리포트: 묶음 줄이 없고, 배열이 비면 시트도 없어야 한다.
+    let mut r = report();
+    r["if_breakdown"] = json!([]);
+    let items = run(&book(), &r);
+    assert!(
+        items
+            .iter()
+            .all(|i| i.label != format!("XLSX · {BUNDLE_X_BRANCHES}"))
+    );
+    assert_eq!(
+        bundle(&items, BUNDLE_SHEETS).details,
+        ["Branches · 있음: 파일 true, 리포트 false"]
+    );
+    // 배열은 있고 분기가 0개: 시트는 있어야 하고 묶음 줄은 없다(D8).
+    r["if_breakdown"] = json!([{ "step_id": S31, "branches": [] }]);
+    let items = run(&book(), &r);
+    assert!(
+        items
+            .iter()
+            .all(|i| i.label != format!("XLSX · {BUNDLE_X_BRANCHES}"))
+    );
+    assert_eq!(bundle(&items, BUNDLE_SHEETS).verdict, Verdict::Match);
+}
+
+#[test]
+fn setup_sheet_values() {
+    let (m, d) = bad(&with("Setup", (1, 1), n(2.0)), &report(), BUNDLE_X_SETUP);
+    assert_eq!(
+        (m, d),
+        (1.0, vec!["setup_failed · 값: 파일 2, 리포트 1".to_string()])
+    );
+    // 60,000을 넘는 값이 잘리지 않았다.
+    let (m, d) = bad(
+        &with("Setup", (5, 5), n(70000.0)),
+        &report(),
+        BUNDLE_X_SETUP,
+    );
+    assert_eq!(
+        (m, d),
+        (
+            1.0,
+            vec![format!("{S21} · p95_ms: 파일 70000, 리포트 60000")]
+        )
+    );
+    assert_eq!(
+        bad(&with("Setup", (5, 8), b(false)), &report(), BUNDLE_X_SETUP).0,
+        1.0
+    );
+    // name 칸은 보지 않는다.
+    let items = run(&with("Setup", (5, 1), t("다른 이름")), &report());
+    assert_eq!(bundle(&items, BUNDLE_X_SETUP).verdict, Verdict::Match);
+    let items = run(&with("Setup", (5, 1), E), &report());
+    assert_eq!(bundle(&items, BUNDLE_X_SETUP).verdict, Verdict::Match);
+}
+
+#[test]
+fn setup_status_counts() {
+    // 순서가 달라도 같다.
+    let items = run(&with("Setup", (5, 7), t("200: 5, 0: 1")), &report());
+    assert_eq!(bundle(&items, BUNDLE_X_SETUP).verdict, Verdict::Match);
+    for wrong in [
+        "0: 1, 200: 6",
+        "0: 1",
+        "0: 1, 200: 5, 500: 1",
+        "0: 1, 200: 5, 200: 5",
+        "0:1,200:5",
+        "0: 1, 200: x",
+        "0: +1, 200: 5",
+        "0: 01, 200: 5",
+    ] {
+        let (m, d) = bad(&with("Setup", (5, 7), t(wrong)), &report(), BUNDLE_X_SETUP);
+        assert_eq!(m, 1.0, "{wrong}");
+        assert_eq!(
+            d,
+            [format!(
+                "{S21} · status_counts: 파일 \"{wrong}\", 리포트 \"0: 1, 200: 5\""
+            )]
+        );
+    }
+    assert_eq!(
+        bad(&with("Setup", (5, 7), n(1.0)), &report(), BUNDLE_X_SETUP).0,
+        1.0
+    );
+}
+
+#[test]
+fn status_counts_cell_present() {
+    // 코드가 없는 스텝은 칸이 아예 없어야 한다(R12a).
+    let mut r = report();
+    r["setup"]["steps"][0]["status_counts"] = json!({});
+    let (m, d) = bad(&book(), &r, BUNDLE_X_SETUP);
+    assert_eq!(
+        (m, d),
+        (
+            1.0,
+            vec![format!(
+                "{S21} · status_counts: 파일 \"0: 1, 200: 5\", 리포트 빈 칸"
+            )]
+        )
+    );
+    let items = run(&with("Setup", (5, 7), E), &r);
+    assert_eq!(bundle(&items, BUNDLE_X_SETUP).verdict, Verdict::Match);
+}
+
+#[test]
+fn setup_failure_kinds() {
+    let (m, d) = bad(&with("Setup", (8, 1), n(2.0)), &report(), BUNDLE_X_SETUP);
+    assert_eq!(
+        (m, d),
+        (1.0, vec!["timeout · count: 파일 2, 리포트 1".to_string()])
+    );
+    // 스텝 둘의 종류를 더한다.
+    let mut r = report();
+    let mut second = r["setup"]["steps"][0].clone();
+    second["step_id"] = json!("01HX0000000000000000000022");
+    second["failure_kinds"] = json!({ "timeout": 2, "dns": 1 });
+    r["setup"]["steps"].as_array_mut().unwrap().push(second);
+    let (m, d) = bad(&book(), &r, BUNDLE_X_SETUP);
+    // 둘째 스텝 줄 7칸 + timeout 값 1 + dns 줄 1.
+    assert_eq!(m, 9.0);
+    assert!(
+        d.contains(&"timeout · count: 파일 1, 리포트 3".to_string()),
+        "{d:?}"
+    );
+    assert!(d.contains(&"dns: 파일에 없는 줄".to_string()), "{d:?}");
+    // 실패 종류가 없는 리포트: 표가 없어야 한다.
+    let mut r = report();
+    r["setup"]["steps"][0]["failure_kinds"] = json!({});
+    let (m, d) = bad(&book(), &r, BUNDLE_X_SETUP);
+    assert_eq!(m, 2.0);
+    assert_eq!(d, ["모르는 줄: \"failure_kind\"", "모르는 줄: \"timeout\""]);
+    // 실패 종류가 너무 많은 리포트.
+    let mut r = report();
+    let many: serde_json::Map<String, Value> =
+        (0..10_001).map(|i| (format!("k{i}"), json!(1))).collect();
+    r["setup"]["steps"][0]["failure_kinds"] = Value::Object(many);
+    assert_eq!(
+        bundle(&run(&book(), &r), BUNDLE_X_SETUP).note.as_deref(),
+        Some("리포트의 실패 종류가 너무 많음")
+    );
+    // 있어야 하는데 표가 없다.
+    let mut bk = without_row("Setup", 7);
+    bk.sheets
+        .get_mut("Setup")
+        .unwrap()
+        .cells
+        .retain(|&(row, _), _| row != 8);
+    assert_eq!(
+        bad(&bk, &report(), BUNDLE_X_SETUP),
+        (1.0, vec!["timeout: 파일에 없는 줄".to_string()])
+    );
+}
+
+#[test]
+fn setup_absent_in_report_has_no_bundle() {
+    let mut r = report();
+    r.as_object_mut().unwrap().remove("setup");
+    let items = run(&book(), &r);
+    assert!(
+        items
+            .iter()
+            .all(|i| i.label != format!("XLSX · {BUNDLE_X_SETUP}"))
+    );
+}
+
+#[test]
+fn stray_cells_are_mismatch() {
+    let mut bk = book();
+    bk.sheets.get_mut("Windows").unwrap().stray = 3;
+    let (m, d) = bad(&bk, &report(), BUNDLE_X_WINDOWS);
+    assert_eq!(
+        (m, d),
+        (3.0, vec!["자리가 범위 밖이거나 겹친 칸 3개".to_string()])
+    );
+}
+
+#[test]
+fn details_are_capped() {
+    let mut bk = book();
+    let s = bk.sheets.get_mut("Status").unwrap();
+    for i in 0..5000u32 {
+        s.cells.insert((3 + i, 0), t(&format!("ghost{i}")).unwrap());
+    }
+    let items = run(&bk, &report());
+    let i = bundle(&items, BUNDLE_X_STATUS);
+    assert_eq!(i.measured, 5000.0);
+    assert_eq!(i.details.len(), 21);
+    assert_eq!(i.details[20], "보이지 않은 나머지 4980칸");
+    let c = compare_xlsx(
+        &bk,
+        &report(),
+        Some(&other()),
+        Some(&frame()),
+        "",
+        false,
+        true,
+    );
+    assert_eq!(
+        c.checks
+            .iter()
+            .filter(|c| c.bundle == BUNDLE_X_STATUS)
+            .count(),
+        2 + 20 + 1
+    );
+}

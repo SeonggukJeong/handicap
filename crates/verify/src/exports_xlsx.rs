@@ -6,9 +6,9 @@ use serde_json::Value;
 
 use crate::compare::{Item, SecondFrame, Unit, Verdict};
 use crate::exports::{
-    Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow, REPORT_STEPS_TOO_MANY, STAR,
-    STAT_COLUMNS, STEP_COLUMNS, clip_text, dup_report_row_with, exp_cell, export_item, file_label,
-    no_rows_item, push_exp_row, report_missing, too_many_steps,
+    Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow, MAX_REPORT_STEPS, REPORT_STEPS_TOO_MANY,
+    STAR, STAT_COLUMNS, STEP_COLUMNS, clip_text, dup_report_row_with, exp_cell, export_item,
+    file_label, no_rows_item, push_exp_row, push_exp_row_id, report_missing, too_many_steps,
 };
 use crate::xlsx_read::{XBook, XCell, XSheet};
 
@@ -146,6 +146,148 @@ pub(crate) fn add_stray(b: &mut Bundle<'_>, sheet: &XSheet) {
     }
 }
 
+/// 파일의 한 줄이 리포트 줄과 맞댈 열쇠를 가졌는가. `id`가 None이면 열쇠가 되지 못한 줄이다.
+struct Located {
+    id: Option<String>,
+    name: String,
+}
+
+/// 파일의 줄에서 열쇠와 줄의 이름을 꺼내는 법.
+pub(crate) enum KeyRule<'s> {
+    /// 한 칸이 `Text`.
+    Text(&'s str),
+    /// `ts_second` 칸이 정수 `Num`이고 `step_id` 칸이 `Text`. 초는 번호로만 적는다.
+    Second(Option<&'s SecondFrame>),
+    /// 두 칸이 모두 `Text`.
+    Pair(&'s str, &'s str),
+}
+
+const UNREAD_SECOND: &str = "초를 읽지 못한 줄";
+const UNREAD_BRANCH: &str = "분기를 읽지 못한 줄";
+const UNREAD_STEP: &str = "읽지 못한 스텝";
+
+fn exact_i64(v: Option<&Value>) -> Option<i64> {
+    v.and_then(Value::as_i64)
+        .filter(|n| n.unsigned_abs() <= MAX_EXACT)
+}
+
+fn second_of(cell: &XCell) -> Option<i64> {
+    match cell {
+        XCell::Num(v) if v.fract() == 0.0 && v.abs() <= MAX_EXACT as f64 => Some(*v as i64),
+        _ => None,
+    }
+}
+
+fn second_id(ts: i64, step: &str) -> String {
+    format!("{ts}|{step}")
+}
+
+fn second_name(ts: i64, step: &str, frame: Option<&SecondFrame>) -> String {
+    match frame.filter(|f| f.span.contains(&ts)) {
+        Some(f) => format!("{}초 · {step}", ts.saturating_sub(f.base)),
+        None => format!("범위 밖의 초 · {step}"),
+    }
+}
+
+fn pair_id(first: &str, second: &str) -> String {
+    format!("{}:{first}{second}", first.len())
+}
+
+impl KeyRule<'_> {
+    fn locate(&self, row: &Row<'_>, idx: &HashMap<&str, u32>) -> Located {
+        let text_in = |name: &str| idx.get(name).and_then(|&c| row.text_at(c));
+        match self {
+            KeyRule::Text(key) => {
+                let col = idx.get(key).copied();
+                match col.and_then(|c| row.text_at(c)) {
+                    Some(s) => Located {
+                        id: Some(s.to_string()),
+                        name: s.to_string(),
+                    },
+                    None => Located {
+                        id: None,
+                        name: cell_text(col.map_or_else(|| row.get(0), |c| row.get(c))),
+                    },
+                }
+            }
+            KeyRule::Second(frame) => {
+                let second = idx
+                    .get("ts_second")
+                    .and_then(|&c| row.get(c))
+                    .and_then(second_of);
+                match (second, text_in("step_id")) {
+                    (Some(ts), Some(step)) => Located {
+                        id: Some(second_id(ts, step)),
+                        name: second_name(ts, step, *frame),
+                    },
+                    _ => Located {
+                        id: None,
+                        name: UNREAD_SECOND.to_string(),
+                    },
+                }
+            }
+            KeyRule::Pair(first, second) => match (text_in(first), text_in(second)) {
+                (Some(a), Some(b)) => Located {
+                    id: Some(pair_id(a, b)),
+                    name: format!("{a} · {b}"),
+                },
+                _ => Located {
+                    id: None,
+                    name: UNREAD_BRANCH.to_string(),
+                },
+            },
+        }
+    }
+}
+
+type FileText = fn(&str, Option<&XCell>, Option<&str>) -> String;
+
+fn plain_text(_column: &str, cell: Option<&XCell>, _want: Option<&str>) -> String {
+    cell_text(cell)
+}
+
+/// 표를 맞대는 법. `ids`가 비면 기다리는 줄의 이름이 곧 열쇠다.
+pub(crate) struct TableSpec<'s> {
+    known: &'s [&'s str],
+    rule: KeyRule<'s>,
+    ids: Vec<String>,
+    file_text: FileText,
+}
+
+impl<'s> TableSpec<'s> {
+    fn new(known: &'s [&'s str], rule: KeyRule<'s>, table: &ExpTable) -> Self {
+        TableSpec {
+            known,
+            rule,
+            ids: table.ids(),
+            file_text: plain_text,
+        }
+    }
+}
+
+/// 열쇠(`id`)가 겹치면 첫 줄만 두는, 기다리는 줄들.
+#[derive(Default)]
+struct ExpTable {
+    rows: Vec<ExpRow>,
+    index: HashMap<String, usize>,
+}
+
+impl ExpTable {
+    fn push(&mut self, id: String, key: String, cells: Vec<ExpCell>) {
+        push_exp_row_id(&mut self.rows, &mut self.index, id, key, cells);
+    }
+
+    fn ids(&self) -> Vec<String> {
+        let mut ids = vec![String::new(); self.rows.len()];
+        for (id, &i) in &self.index {
+            if let Some(slot) = ids.get_mut(i) {
+                slot.clone_from(id);
+            }
+        }
+        ids
+    }
+}
+
 /// 머리 줄이 있는 표의 본문 줄들을 맞댄다. `known`은 리포트가 아는 머리글, `key_column`은 열쇠 칸의 이름.
 pub(crate) fn compare_table(
     b: &mut Bundle<'_>,
@@ -155,6 +297,24 @@ pub(crate) fn compare_table(
     key_column: &str,
     expected: &[ExpRow],
 ) {
+    let spec = TableSpec {
+        known,
+        rule: KeyRule::Text(key_column),
+        ids: Vec::new(),
+        file_text: plain_text,
+    };
+    compare_table_with(b, header, body, expected, &spec);
+}
+
+/// 파일의 표를 기다리는 줄들과 맞댄다. 기다리는 줄 하나하나가 파일에서 만났는지 센다.
+fn compare_table_with(
+    b: &mut Bundle<'_>,
+    header: Option<&Row<'_>>,
+    body: &[Row<'_>],
+    expected: &[ExpRow],
+    spec: &TableSpec<'_>,
+) {
+    let known = spec.known;
     let mut idx: HashMap<&str, u32> = HashMap::new();
     let mut width = 0u32;
     for (&col, cell) in header.map_or(&BTreeMap::new(), |h| &h.cells) {
@@ -179,42 +339,46 @@ pub(crate) fn compare_table(
             }
         }
     }
-    let by_key: HashMap<&str, usize> = expected
+    let by_id: HashMap<&str, usize> = expected
         .iter()
         .enumerate()
-        .map(|(i, e)| (e.key.as_str(), i))
+        .map(|(i, e)| (spec.ids.get(i).unwrap_or(&e.key).as_str(), i))
         .collect();
     let mut seen = vec![false; expected.len()];
-    let key_col = idx.get(key_column).copied();
-    let file_cell = |row: &Row<'_>, column: &str| -> Option<String> {
-        idx.get(column).map(|&c| cell_text(row.get(c)))
+    let file_cell = |row: &Row<'_>, column: &str, want: Option<&str>| -> Option<String> {
+        idx.get(column)
+            .map(|&c| (spec.file_text)(column, row.get(c), want))
     };
     for row in body {
-        let key = key_col.and_then(|k| row.text_at(k));
-        let found = key.and_then(|k| by_key.get(k).copied());
-        let (Some(k), Some(i)) = (key, found) else {
-            let name = cell_text(key_col.map_or_else(|| row.get(0), |k| row.get(k)));
-            let name = match key_col.and_then(|k| row.text_at(k)) {
-                Some(s) => s.to_string(),
-                None => name,
-            };
-            b.extra(&name, || format!("{}: 리포트에 없는 줄", clip_text(&name)));
+        let located = spec.rule.locate(row, &idx);
+        let found = located.id.as_deref().and_then(|id| by_id.get(id).copied());
+        let Some(i) = found else {
+            let name = &located.name;
+            b.extra(name, || format!("{}: 리포트에 없는 줄", clip_text(name)));
             continue;
         };
         let (Some(exp), Some(done)) = (expected.get(i), seen.get_mut(i)) else {
             continue;
         };
         if *done {
-            b.extra(k, || format!("{}: 같은 줄이 둘", clip_text(k)));
+            let name = &located.name;
+            b.extra(name, || format!("{}: 같은 줄이 둘", clip_text(name)));
             continue;
         }
         *done = true;
         if exp.dup {
-            dup_report_row_with(b, exp, &|column| file_cell(row, column));
+            dup_report_row_with(b, exp, &|column| {
+                let want = exp
+                    .cells
+                    .iter()
+                    .find(|c| c.column == column)
+                    .and_then(|c| c.want.as_deref());
+                file_cell(row, column, want)
+            });
             continue;
         }
         for c in &exp.cells {
-            let got = file_cell(row, c.column);
+            let got = file_cell(row, c.column, c.want.as_deref());
             b.cell(&exp.key, c.column, got.as_deref(), c.want.as_deref());
         }
         if row.has_from(width) {
@@ -334,6 +498,14 @@ fn is_passed_default(sample: Option<&Value>) -> bool {
         == Some("passed")
 }
 
+/// `capped` 키가 없으면 거짓, 있는데 참거짓이 아니면 읽지 못함.
+fn capped_flag(obj: &Value) -> Option<bool> {
+    match obj.get("capped") {
+        None => Some(false),
+        Some(v) => v.as_bool(),
+    }
+}
+
 /// 스텝 표의 통계 아홉 칸(통계가 없거나 통과한 요청이 없으면 빈 칸).
 fn step_cells(
     count: Option<&Value>,
@@ -359,10 +531,7 @@ fn step_cells(
         cells.push(exp_cell(column, want));
     }
     let capped = match stats {
-        Some(s) if !hidden => match s.get("capped") {
-            None => Some("false".to_string()),
-            Some(v) => v.as_bool().map(|b| b.to_string()),
-        },
+        Some(s) if !hidden => capped_flag(s).map(|b| b.to_string()),
         _ => blank(),
     };
     cells.push(exp_cell("capped", capped));
@@ -608,12 +777,7 @@ fn other_bundle(
     keep: bool,
     budget: &Budget,
 ) -> (Item, Vec<CellCheck>) {
-    let no_rows = |reason: &str| {
-        (
-            no_rows_item("XLSX", basis, BUNDLE_X_OTHER, reason),
-            Vec::new(),
-        )
-    };
+    let no_rows = |reason: &str| no_rows_bundle(basis, BUNDLE_X_OTHER, reason);
     let Some(other) = other else {
         return no_rows("반대 기준 리포트가 없음");
     };
@@ -662,6 +826,407 @@ fn other_bundle(
             add_stray(&mut b, sheet);
         }
     }
+    b.finish()
+}
+
+fn no_rows_bundle(basis: &str, name: &str, reason: &str) -> (Item, Vec<CellCheck>) {
+    (no_rows_item("XLSX", basis, name, reason), Vec::new())
+}
+
+/// 머리 줄이 첫 줄인 시트 하나를 기다리는 줄들과 맞댄다. 시트가 없으면 기다린 칸이 모두 어긋난다.
+fn table_sheet(
+    b: &mut Bundle<'_>,
+    book: &XBook,
+    sheet_name: &str,
+    expected: &[ExpRow],
+    spec: &TableSpec<'_>,
+) {
+    match book.sheets.get(sheet_name) {
+        None => sheet_missing(b, sheet_name, expected),
+        Some(sheet) => {
+            let rows = sheet_rows(sheet);
+            let header = rows.first().filter(|r| r.n == 0);
+            let body = &rows[usize::from(header.is_some())..];
+            compare_table_with(b, header, body, expected, spec);
+            add_stray(b, sheet);
+        }
+    }
+}
+
+const WINDOW_COLUMNS: [&str; 9] = [
+    "ts_second",
+    "step_id",
+    "count",
+    "error_count",
+    "p50_ms",
+    "p95_ms",
+    "p99_ms",
+    "mean_ms",
+    "capped",
+];
+const SETUP_STEP_COLUMNS: [&str; 9] = [
+    "step_id",
+    "name",
+    "count",
+    "error_count",
+    "p50_ms",
+    "p95_ms",
+    "max_ms",
+    "status_counts",
+    "capped",
+];
+const FAILURE_KIND_COLUMNS: [&str; 2] = ["failure_kind", "count"];
+const CAP_MS: u64 = 60_000;
+const UNREAD_KIND: &str = "읽지 못한 실패 종류";
+
+fn capped_ms(v: Option<u64>) -> Option<String> {
+    v.map(|v| float_text(v.min(CAP_MS) as f64))
+}
+
+/// 초별 값 시트의 줄 하나가 기다리는 일곱 칸.
+fn window_cells(w: &Value, default_passed: bool) -> Vec<ExpCell> {
+    let n = w.get("count").and_then(Value::as_u64);
+    let e = w.get("error_count").and_then(Value::as_u64);
+    let hidden = default_passed && n.is_some() && n == e;
+    let ms = ["p50_ms", "p95_ms", "p99_ms"].map(|k| w.get(k).and_then(Value::as_u64));
+    let shown = |want: Option<String>| if hidden { blank() } else { want };
+    let mean = match w.get("mean_us") {
+        None => blank(),
+        Some(v) => millis_text(Some(v)),
+    };
+    let over = ms
+        .iter()
+        .copied()
+        .collect::<Option<Vec<u64>>>()
+        .map(|all| all.iter().any(|&v| v >= CAP_MS));
+    let capped = capped_flag(w)
+        .zip(over)
+        .map(|(flag, over)| (flag || over).to_string());
+    let [p50, p95, p99] = ms;
+    vec![
+        exp_cell("count", uint_text(w.get("count"))),
+        exp_cell("error_count", uint_text(w.get("error_count"))),
+        exp_cell("p50_ms", shown(capped_ms(p50))),
+        exp_cell("p95_ms", shown(capped_ms(p95))),
+        exp_cell("p99_ms", shown(capped_ms(p99))),
+        exp_cell("mean_ms", shown(mean)),
+        exp_cell("capped", shown(capped)),
+    ]
+}
+
+fn expected_windows(report: &Value, frame: Option<&SecondFrame>) -> Result<ExpTable, &'static str> {
+    let Some(windows) = report.get("windows").and_then(Value::as_array) else {
+        return Err("리포트에 windows가 없음");
+    };
+    if windows.len() > MAX_REPORT_WINDOWS {
+        return Err("리포트의 초별 줄이 너무 많음");
+    }
+    let default_passed = is_passed_default(report.get("sample"));
+    let mut table = ExpTable::default();
+    for w in windows {
+        let cells = window_cells(w, default_passed);
+        match (
+            exact_i64(w.get("ts_second")),
+            w.get("step_id").and_then(Value::as_str),
+        ) {
+            (Some(ts), Some(step)) => {
+                table.push(second_id(ts, step), second_name(ts, step, frame), cells);
+            }
+            _ => {
+                let id = format!("\0{}", table.rows.len());
+                table.push(id, UNREAD_SECOND.to_string(), cells);
+            }
+        }
+    }
+    Ok(table)
+}
+
+fn windows_bundle(
+    book: &XBook,
+    report: &Value,
+    frame: Option<&SecondFrame>,
+    basis: &'static str,
+    keep: bool,
+    budget: &Budget,
+) -> (Item, Vec<CellCheck>) {
+    let table = match expected_windows(report, frame) {
+        Ok(table) => table,
+        Err(reason) => return no_rows_bundle(basis, BUNDLE_X_WINDOWS, reason),
+    };
+    let spec = TableSpec::new(&WINDOW_COLUMNS, KeyRule::Second(frame), &table);
+    let mut b = Bundle::new("xlsx", BUNDLE_X_WINDOWS, basis, keep, budget);
+    table_sheet(&mut b, book, "Windows", &table.rows, &spec);
+    b.finish()
+}
+
+fn expected_status(report: &Value) -> Result<ExpTable, &'static str> {
+    let Some(dist) = report.get("status_distribution").and_then(Value::as_object) else {
+        return Err("리포트에 status_distribution이 없음");
+    };
+    if dist.len() > MAX_REPORT_STEPS {
+        return Err("리포트의 상태 코드 줄이 너무 많음");
+    }
+    let mut table = ExpTable::default();
+    for (code, count) in dist {
+        let cells = vec![exp_cell("count", uint_text(Some(count)))];
+        table.push(code.clone(), code.clone(), cells);
+    }
+    Ok(table)
+}
+
+fn status_bundle(
+    book: &XBook,
+    report: &Value,
+    basis: &'static str,
+    keep: bool,
+    budget: &Budget,
+) -> (Item, Vec<CellCheck>) {
+    let table = match expected_status(report) {
+        Ok(table) => table,
+        Err(reason) => return no_rows_bundle(basis, BUNDLE_X_STATUS, reason),
+    };
+    let spec = TableSpec::new(&["status", "count"], KeyRule::Text("status"), &table);
+    let mut b = Bundle::new("xlsx", BUNDLE_X_STATUS, basis, keep, budget);
+    table_sheet(&mut b, book, "Status", &table.rows, &spec);
+    b.finish()
+}
+
+fn branches_of(entry: &Value) -> Option<&Vec<Value>> {
+    entry.get("branches").and_then(Value::as_array)
+}
+
+/// 분기가 하나도 없으면 None.
+fn expected_branches(report: &Value) -> Option<Result<ExpTable, &'static str>> {
+    let entries = report.get("if_breakdown").and_then(Value::as_array)?;
+    let total: usize = entries
+        .iter()
+        .map(|e| branches_of(e).map_or(1, Vec::len))
+        .sum();
+    if total == 0 {
+        return None;
+    }
+    if total > MAX_REPORT_STEPS {
+        return Some(Err("리포트의 분기 줄이 너무 많음"));
+    }
+    let mut table = ExpTable::default();
+    for entry in entries {
+        let step = entry.get("step_id").and_then(Value::as_str);
+        let Some(branches) = branches_of(entry) else {
+            let id = format!("\0{}", table.rows.len());
+            table.push(id, UNREAD_BRANCH.to_string(), vec![exp_cell("count", None)]);
+            continue;
+        };
+        for branch in branches {
+            let cells = vec![exp_cell("count", uint_text(branch.get("count")))];
+            match (step, branch.get("branch").and_then(Value::as_str)) {
+                (Some(step), Some(name)) => {
+                    table.push(pair_id(step, name), format!("{step} · {name}"), cells);
+                }
+                _ => {
+                    let id = format!("\0{}", table.rows.len());
+                    table.push(id, UNREAD_BRANCH.to_string(), cells);
+                }
+            }
+        }
+    }
+    Some(Ok(table))
+}
+
+fn branches_bundle(
+    book: &XBook,
+    report: &Value,
+    basis: &'static str,
+    keep: bool,
+    budget: &Budget,
+) -> Option<(Item, Vec<CellCheck>)> {
+    let table = match expected_branches(report)? {
+        Ok(table) => table,
+        Err(reason) => return Some(no_rows_bundle(basis, BUNDLE_X_BRANCHES, reason)),
+    };
+    let spec = TableSpec::new(
+        &["step_id", "branch", "count"],
+        KeyRule::Pair("step_id", "branch"),
+        &table,
+    );
+    let mut b = Bundle::new("xlsx", BUNDLE_X_BRANCHES, basis, keep, budget);
+    table_sheet(&mut b, book, "Branches", &table.rows, &spec);
+    Some(b.finish())
+}
+
+/// `"코드: 건수"`를 코드 글자순으로 `", "`로 이어 따옴표로 싼 글자. 칸이 없으면(코드가 없으면) 빈 칸.
+fn status_counts_text(v: Option<&Value>) -> Option<String> {
+    let map = v?.as_object()?;
+    if map.is_empty() {
+        return blank();
+    }
+    let mut sorted: BTreeMap<&str, u64> = BTreeMap::new();
+    for (code, count) in map {
+        if code.contains(", ") || code.contains(": ") {
+            return None;
+        }
+        sorted.insert(code, count.as_u64()?);
+    }
+    Some(counts_text(&sorted))
+}
+
+fn counts_text(sorted: &BTreeMap<&str, u64>) -> String {
+    let parts: Vec<String> = sorted.iter().map(|(c, n)| format!("{c}: {n}")).collect();
+    format!("\"{}\"", parts.join(", "))
+}
+
+/// 파일의 `status_counts` 글자를 「코드 → 십진 정수」 맵으로 읽어 코드 글자순으로 다시 적는다.
+fn canonical_counts(s: &str) -> Option<String> {
+    let mut sorted: BTreeMap<&str, u64> = BTreeMap::new();
+    for piece in s.split(", ") {
+        let (code, count) = piece.split_once(": ")?;
+        let n: u64 = count.parse().ok()?;
+        if n.to_string() != count || sorted.insert(code, n).is_some() {
+            return None;
+        }
+    }
+    Some(counts_text(&sorted))
+}
+
+/// `status_counts` 칸은 순서를 보지 않는다: 같은 맵이면 기다린 글자 그대로를 파일 값으로 적는다.
+fn setup_file_text(column: &str, cell: Option<&XCell>, want: Option<&str>) -> String {
+    if column == "status_counts"
+        && let (Some(XCell::Text(s)), Some(want)) = (cell, want)
+        && canonical_counts(s).as_deref() == Some(want)
+    {
+        return want.to_string();
+    }
+    cell_text(cell)
+}
+
+fn setup_step_cells(s: &Value) -> Vec<ExpCell> {
+    let [p50, p95, max] = ["p50_ms", "p95_ms", "max_ms"].map(|k| s.get(k).and_then(Value::as_u64));
+    let capped = [p50, p95, max]
+        .iter()
+        .copied()
+        .collect::<Option<Vec<u64>>>()
+        .map(|all| all.iter().any(|&v| v >= CAP_MS).to_string());
+    vec![
+        exp_cell("count", uint_text(s.get("count"))),
+        exp_cell("error_count", uint_text(s.get("errors"))),
+        exp_cell("p50_ms", capped_ms(p50)),
+        exp_cell("p95_ms", capped_ms(p95)),
+        exp_cell("max_ms", capped_ms(max)),
+        exp_cell("status_counts", status_counts_text(s.get("status_counts"))),
+        exp_cell("capped", capped),
+    ]
+}
+
+fn add_count(sum: Option<u64>, v: &Value) -> Option<u64> {
+    sum.zip(v.as_u64())
+        .and_then(|(a, b)| a.checked_add(b))
+        .filter(|&s| s <= MAX_EXACT)
+}
+
+/// 준비 스텝들의 `failure_kinds`를 종류별로 더한다. 읽지 못한 값이 낀 종류는 None.
+fn merged_failure_kinds(steps: &[Value]) -> Result<BTreeMap<String, Option<u64>>, &'static str> {
+    let mut out: BTreeMap<String, Option<u64>> = BTreeMap::new();
+    for s in steps {
+        let Some(kinds) = s.get("failure_kinds").and_then(Value::as_object) else {
+            out.insert(UNREAD_KIND.to_string(), None);
+            continue;
+        };
+        for (kind, count) in kinds {
+            let slot = out.entry(kind.clone()).or_insert(Some(0));
+            *slot = add_count(*slot, count);
+            if out.len() > MAX_REPORT_STEPS {
+                return Err("리포트의 실패 종류가 너무 많음");
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn setup_bundle(
+    book: &XBook,
+    setup: &Value,
+    basis: &'static str,
+    keep: bool,
+    budget: &Budget,
+) -> (Item, Vec<CellCheck>) {
+    if too_many_steps(setup.get("steps")) {
+        return no_rows_bundle(basis, BUNDLE_X_SETUP, REPORT_STEPS_TOO_MANY);
+    }
+    let Some(steps) = setup.get("steps").and_then(Value::as_array) else {
+        return no_rows_bundle(basis, BUNDLE_X_SETUP, "리포트의 setup에 steps가 없음");
+    };
+    let kinds = match merged_failure_kinds(steps) {
+        Ok(kinds) => kinds,
+        Err(reason) => return no_rows_bundle(basis, BUNDLE_X_SETUP, reason),
+    };
+    let lines = [
+        nv("setup_ok", uint_text(setup.get("ok"))),
+        nv("setup_failed", uint_text(setup.get("failed"))),
+        nv("setup_interrupted", uint_text(setup.get("interrupted"))),
+    ];
+    let mut step_table = ExpTable::default();
+    for s in steps {
+        let cells = setup_step_cells(s);
+        match s.get("step_id").and_then(Value::as_str) {
+            Some(id) => step_table.push(id.to_string(), id.to_string(), cells),
+            None => {
+                let id = format!("\0{}", step_table.rows.len());
+                step_table.push(id, UNREAD_STEP.to_string(), cells);
+            }
+        }
+    }
+    let kind_rows: Vec<ExpRow> = kinds
+        .into_iter()
+        .map(|(kind, n)| ExpRow {
+            key: kind,
+            cells: vec![exp_cell("count", n.map(|n| float_text(n as f64)))],
+            dup: false,
+        })
+        .collect();
+    let mut b = Bundle::new("xlsx", BUNDLE_X_SETUP, basis, keep, budget);
+    let Some(sheet) = book.sheets.get("Setup") else {
+        let mut all = nv_exp_rows(&lines, &[]);
+        all.extend(step_table.rows);
+        all.extend(kind_rows);
+        sheet_missing(&mut b, "Setup", &all);
+        return b.finish();
+    };
+    let rows = sheet_rows(sheet);
+    let step_at = rows.iter().position(|r| r.text_at(0) == Some("step_id"));
+    let kind_at = rows
+        .iter()
+        .enumerate()
+        .skip(step_at.map_or(0, |s| s + 1))
+        .find(|(_, r)| r.text_at(0) == Some("failure_kind"))
+        .map(|(i, _)| i);
+    let values_end = step_at.or(kind_at).unwrap_or(rows.len());
+    let steps_end = kind_at.unwrap_or(rows.len());
+    compare_name_value(&mut b, &rows[..values_end], &lines, &[]);
+    let (head, body) = match step_at {
+        Some(s) => (rows.get(s), rows.get(s + 1..steps_end).unwrap_or(&[])),
+        None => (None, &[][..]),
+    };
+    let spec = TableSpec {
+        file_text: setup_file_text,
+        ..TableSpec::new(&SETUP_STEP_COLUMNS, KeyRule::Text("step_id"), &step_table)
+    };
+    compare_table_with(&mut b, head, body, &step_table.rows, &spec);
+    let kind_part = kind_at.map_or(&[][..], |k| &rows[k..]);
+    if kind_rows.is_empty() {
+        for row in kind_part {
+            let name = cell_text(row.get(0));
+            b.extra(&name, || format!("모르는 줄: {}", clip_text(&name)));
+        }
+    } else {
+        compare_table(
+            &mut b,
+            kind_part.first(),
+            kind_part.get(1..).unwrap_or(&[]),
+            &FAILURE_KIND_COLUMNS,
+            "failure_kind",
+            &kind_rows,
+        );
+    }
+    add_stray(&mut b, sheet);
     b.finish()
 }
 
@@ -739,7 +1304,7 @@ pub fn compare_xlsx(
     book: &XBook,
     report: &Value,
     other: Option<&Value>,
-    _frame: Option<&SecondFrame>,
+    frame: Option<&SecondFrame>,
     basis: &'static str,
     over60: bool,
     keep_checks: bool,
@@ -754,6 +1319,21 @@ pub fn compare_xlsx(
     take(sheets_bundle(book, report, basis, keep_checks, &budget));
     take(summary_bundle(book, report, basis, keep_checks, &budget));
     take(steps_bundle(book, report, basis, keep_checks, &budget));
+    if let Some(setup) = non_null(report, "setup") {
+        take(setup_bundle(book, setup, basis, keep_checks, &budget));
+    }
+    take(windows_bundle(
+        book,
+        report,
+        frame,
+        basis,
+        keep_checks,
+        &budget,
+    ));
+    take(status_bundle(book, report, basis, keep_checks, &budget));
+    if let Some(bundle) = branches_bundle(book, report, basis, keep_checks, &budget) {
+        take(bundle);
+    }
     if has_window(report) {
         take(other_bundle(
             book,
