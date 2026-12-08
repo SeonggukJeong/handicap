@@ -1,6 +1,7 @@
 use handicap_verify::compare::{Item, Verdict};
 use handicap_verify::exports::{Compared, parse_csv};
-use handicap_verify::exports_insights::compare_insights_csv;
+use handicap_verify::exports_compare_xlsx::compare_compare_xlsx;
+use handicap_verify::exports_insights::{compare_compare_insights_csv, compare_insights_csv};
 use handicap_verify::exports_xlsx::compare_xlsx;
 use handicap_verify::xlsx_read::{XBook, XCell, XSheet};
 use serde_json::{Value, json};
@@ -563,4 +564,412 @@ fn xlsx_extra_row() {
 fn xlsx_last_row_missing() {
     let item = x_one(&sheet(&[&xhead(), &xr1()]), &report(two()));
     assert_eq!(item.measured, 21.0);
+}
+
+// ---- 비교 진단 CSV · 비교 XLSX의 `Insights` 시트 ----
+
+const CHEAD: &str = "run_id,kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds";
+const UNKNOWN: &str = "어느 run의 id와도 같지 않은 run_id";
+const CMP_CSV_LABEL: &str = "비교 진단 CSV · 진단 줄";
+const CMP_LATENCY_LABEL: &str = "비교 진단 CSV · 응답 시간 기준 줄";
+const CMP_X_LABEL: &str = "비교 XLSX(기준 run 1) · 진단 시트";
+
+fn ids(n: usize) -> Vec<String> {
+    ["A", "B", "C"]
+        .iter()
+        .take(n)
+        .map(|c| format!("01HX{}", c.repeat(22)))
+        .collect()
+}
+
+fn insight3() -> Value {
+    json!({"kind":"error_hotspot","severity":"critical","step_id":"s2","pct":0.5,"count":3})
+}
+
+fn reports3() -> Vec<Value> {
+    vec![
+        report(two()),
+        report(json!([])),
+        report(json!([insight3()])),
+    ]
+}
+
+fn r3() -> String {
+    mk(&[
+        (0, "error_hotspot"),
+        (1, "critical"),
+        (2, "s2"),
+        (5, "0.5"),
+        (6, "3"),
+    ])
+}
+
+fn with_id(id: &str, row: &str) -> String {
+    format!("{id},{row}")
+}
+
+fn cfile(head: &str, rows: &[String], tail: &[String]) -> String {
+    let mut s = format!("{head}\n");
+    for r in rows {
+        s.push_str(r);
+        s.push('\n');
+    }
+    if !tail.is_empty() {
+        s.push('\n');
+        for t in tail {
+            s.push_str(t);
+            s.push('\n');
+        }
+    }
+    s
+}
+
+fn latency_tail() -> Vec<String> {
+    let mut t = vec!["run_id,latency_basis".to_string()];
+    t.extend(ids(3).iter().map(|id| format!("{id},body")));
+    t
+}
+
+fn good_rows() -> Vec<String> {
+    let id = ids(3);
+    vec![
+        with_id(&id[0], &r1()),
+        with_id(&id[0], &r2()),
+        with_id(&id[2], &r3()),
+    ]
+}
+
+fn cgood() -> String {
+    cfile(CHEAD, &good_rows(), &latency_tail())
+}
+
+fn crun(text: &str, reports: &[Value]) -> Compared {
+    compare_compare_insights_csv(&csv(text), reports, &ids(reports.len()), false)
+}
+
+fn crun_keep(text: &str, reports: &[Value]) -> Compared {
+    compare_compare_insights_csv(&csv(text), reports, &ids(reports.len()), true)
+}
+
+fn mentions_id(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ids(3)
+        .iter()
+        .any(|id| lower.contains(&id.to_ascii_lowercase()))
+}
+
+fn no_id_in_dump(c: &Compared) {
+    for k in &c.checks {
+        for text in [&k.row, &k.got, &k.want] {
+            assert!(!mentions_id(text), "{text}");
+        }
+    }
+    for item in &c.items {
+        for d in &item.details {
+            assert!(!mentions_id(d), "{d}");
+        }
+    }
+}
+
+#[test]
+fn compare_all_match() {
+    let c = crun(&cgood(), &reports3());
+    let labels: Vec<&str> = c.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, [CMP_CSV_LABEL, CMP_LATENCY_LABEL]);
+    assert_eq!(c.items[0].verdict, Verdict::Match);
+    assert_eq!(c.items[1].verdict, Verdict::Match);
+    assert_eq!(c.items[0].cells, Some(88));
+    assert_eq!(c.items[1].cells, Some(8));
+}
+
+#[test]
+fn middle_run_without_insights() {
+    let id = ids(3);
+    let rows = vec![
+        with_id(&id[2], &r3()),
+        with_id(&id[0], &r1()),
+        with_id(&id[0], &r2()),
+    ];
+    let c = crun(&cfile(CHEAD, &rows, &latency_tail()), &reports3());
+    assert_eq!(c.items[0].verdict, Verdict::Match);
+    let mut rows = good_rows();
+    rows.push(with_id(&id[1], &r1()));
+    let c = crun(&cfile(CHEAD, &rows, &latency_tail()), &reports3());
+    assert_eq!(c.items[0].measured, 1.0);
+}
+
+#[test]
+fn row_moved_to_other_run() {
+    let id = ids(3);
+    let rows = vec![
+        with_id(&id[0], &r1()),
+        with_id(&id[2], &r2()),
+        with_id(&id[2], &r3()),
+    ];
+    let c = crun(&cfile(CHEAD, &rows, &latency_tail()), &reports3());
+    assert_eq!(c.items[0].verdict, Verdict::Mismatch);
+    // run 1의 둘째 진단이 파일에 없음 22칸
+    // + run 3의 첫 진단 자리에 옮겨 온 줄이 놓여 kind·severity·step_id·pct·count·status_class 6칸이 다름
+    // + run 3의 진짜 줄이 남음 1칸 = 29
+    assert_eq!(c.items[0].measured, 29.0);
+}
+
+#[test]
+fn unknown_run_id_row() {
+    let mut rows = good_rows();
+    rows.push(with_id("zzz", &r1()));
+    let text = cfile(CHEAD, &rows, &latency_tail());
+    let c = crun(&text, &reports3());
+    assert_eq!(c.items[0].measured, 1.0);
+    assert_eq!(c.items[0].details, [UNKNOWN]);
+    let c = crun_keep(&text, &reports3());
+    let blank: Vec<_> = c
+        .checks
+        .iter()
+        .filter(|k| k.bundle == "진단 줄" && k.column.is_empty())
+        .collect();
+    assert_eq!(blank.len(), 1);
+    assert_eq!(blank[0].row, UNKNOWN);
+    assert!(c.checks.iter().all(|k| !k.row.contains("zzz")));
+}
+
+#[test]
+fn run_id_case_differs_is_unknown() {
+    let id = ids(3);
+    let rows = vec![
+        with_id(&id[0].to_lowercase(), &r1()),
+        with_id(&id[0].to_lowercase(), &r2()),
+        with_id(&id[2], &r3()),
+    ];
+    let c = crun_keep(&cfile(CHEAD, &rows, &latency_tail()), &reports3());
+    // 남는 줄 2칸 + run 1의 진단 둘이 파일에 없음 22 × 2칸
+    assert_eq!(c.items[0].measured, 46.0);
+    let details = &c.items[0].details;
+    assert_eq!(details.iter().filter(|d| *d == UNKNOWN).count(), 2);
+    assert!(
+        details
+            .iter()
+            .any(|d| d == "run 1 · 진단 1 · slowest_step: 파일에 없는 줄")
+    );
+    no_id_in_dump(&c);
+}
+
+#[test]
+fn no_run_id_header() {
+    let id = ids(3);
+    let head = CHEAD.replacen("run_id,", "", 1);
+    let rows = vec![r1(), r2(), r3()];
+    let tail = vec![
+        "run_id,latency_basis".to_string(),
+        format!("{},body", id[0]),
+    ];
+    let c = crun(&cfile(&head, &rows, &tail), &reports3());
+    // 머리글 run_id 「없음」 1칸 + 모든 본문 줄이 남는 줄 3칸 + 기다린 줄 셋이 파일에 없음 22 × 3칸
+    assert_eq!(c.items[0].measured, 70.0);
+    assert!(
+        c.items[0]
+            .details
+            .iter()
+            .any(|d| d == "머리글 · run_id: 파일 없음, 리포트 있음")
+    );
+}
+
+#[test]
+fn run_ids_are_masked_in_dump() {
+    let id = ids(3);
+    let mut rows = good_rows();
+    rows.push(with_id(&id[1].to_lowercase(), &r1()));
+    rows.push(with_id(&id[2], &r1()));
+    let head = format!("{CHEAD},{}", id[0]);
+    let mut tail = latency_tail();
+    tail.push(format!("{},body,{}", id[1], id[0]));
+    tail.push(format!("{},body", id[0].to_lowercase()));
+    let c = crun_keep(&cfile(&head, &rows, &tail), &reports3());
+    assert!(!c.checks.is_empty());
+    no_id_in_dump(&c);
+    let first = c
+        .checks
+        .iter()
+        .find(|k| k.column == "run_id" && k.row == "run 1 · 진단 1 · slowest_step")
+        .unwrap();
+    assert_eq!(
+        (first.got.as_str(), first.want.as_str()),
+        ("run 1", "run 1")
+    );
+    assert!(c.checks.iter().all(|k| k.file == "비교 진단 CSV"));
+}
+
+#[test]
+fn compare_missing_list() {
+    let mut reports = reports3();
+    reports[1].as_object_mut().unwrap().remove("insights");
+    let c = crun(&cgood(), &reports);
+    assert_eq!(c.items[0].verdict, Verdict::Mismatch);
+    assert_eq!(c.items[0].cells, Some(0));
+    assert_eq!(
+        c.items[0].note.as_deref(),
+        Some("리포트에 진단 목록이 없음")
+    );
+}
+
+#[test]
+fn compare_latency_value_differs() {
+    let id = ids(3);
+    let mut tail = latency_tail();
+    tail[1] = format!("{},header", id[0]);
+    let c = crun(&cfile(CHEAD, &good_rows(), &tail), &reports3());
+    assert_eq!(c.items[0].verdict, Verdict::Match);
+    assert_eq!(c.items[1].measured, 1.0);
+}
+
+#[test]
+fn compare_latency_block_missing() {
+    let c = crun(&cfile(CHEAD, &good_rows(), &[]), &reports3());
+    assert_eq!(c.items[1].measured, 8.0);
+}
+
+#[test]
+fn compare_latency_unknown_run() {
+    let mut tail = latency_tail();
+    tail.push("zzz,body".to_string());
+    let c = crun_keep(&cfile(CHEAD, &good_rows(), &tail), &reports3());
+    assert_eq!(c.items[1].measured, 1.0);
+    assert_eq!(c.items[1].details, [UNKNOWN]);
+}
+
+#[test]
+fn compare_latency_header_for_run_without_block() {
+    let id = ids(3);
+    let mut reports = reports3();
+    reports[1].as_object_mut().unwrap().remove("latency_basis");
+    let mut tail = latency_tail();
+    tail[2] = format!("{},header", id[1]);
+    let c = crun(&cfile(CHEAD, &good_rows(), &tail), &reports);
+    assert_eq!(c.items[1].verdict, Verdict::Match);
+    let c = crun(&cgood(), &reports);
+    assert_eq!(c.items[1].measured, 1.0);
+}
+
+#[test]
+fn bad_run_shape() {
+    let c = compare_compare_insights_csv(&csv(&cgood()), &reports3()[..2], &ids(3), false);
+    assert_eq!(c.items.len(), 1);
+    assert_eq!(c.items[0].label, "비교 진단 CSV · run 구성이 맞지 않음");
+}
+
+#[test]
+fn compare_csv_header_named_like_run_id_is_masked() {
+    let id = ids(3);
+    let head = format!("{CHEAD},{}", id[1]);
+    let rows: Vec<String> = good_rows().iter().map(|r| format!("{r},")).collect();
+    let c = crun_keep(&cfile(&head, &rows, &latency_tail()), &reports3());
+    assert_eq!(c.items[0].measured, 1.0);
+    no_id_in_dump(&c);
+}
+
+// ---- 비교 XLSX ----
+
+fn xcr(id: &str, row: XRow) -> XRow {
+    let mut v = vec![Some(xt(id))];
+    v.extend(row);
+    v
+}
+
+fn xchead() -> XRow {
+    CHEAD.split(',').map(|n| Some(xt(n))).collect()
+}
+
+fn xr3() -> XRow {
+    xrow(&[
+        (0, xt("error_hotspot")),
+        (1, xt("critical")),
+        (2, xt("s2")),
+        (5, XCell::Num(0.5)),
+        (6, XCell::Num(3.0)),
+    ])
+}
+
+fn xcgood_rows() -> Vec<XRow> {
+    let id = ids(3);
+    vec![
+        xchead(),
+        xcr(&id[0], xr1()),
+        xcr(&id[0], xr2()),
+        xcr(&id[2], xr3()),
+    ]
+}
+
+fn xc_book(rows: &[XRow]) -> XBook {
+    let refs: Vec<&[Option<XCell>]> = rows.iter().map(Vec::as_slice).collect();
+    sheet(&refs)
+}
+
+fn xc_items(book: &XBook, reports: &[Value], keep: bool) -> (Vec<Item>, Compared) {
+    let (c, _) = compare_compare_xlsx(book, reports, &ids(reports.len()), 0, keep);
+    let lines = c
+        .items
+        .iter()
+        .filter(|i| i.label == CMP_X_LABEL)
+        .cloned()
+        .collect();
+    (lines, c)
+}
+
+fn xc_one(book: &XBook, reports: &[Value]) -> Item {
+    let (mut items, _) = xc_items(book, reports, false);
+    assert_eq!(items.len(), 1);
+    items.remove(0)
+}
+
+#[test]
+fn compare_xlsx_all_match() {
+    let item = xc_one(&xc_book(&xcgood_rows()), &reports3());
+    assert_eq!(item.verdict, Verdict::Match);
+    assert_eq!(item.cells, Some(88));
+}
+
+#[test]
+fn compare_xlsx_all_empty_has_no_line() {
+    let reports = vec![report(json!([])), report(json!([])), report(json!([]))];
+    let (items, _) = xc_items(&xc_book(&xcgood_rows()), &reports, false);
+    assert!(items.is_empty());
+}
+
+#[test]
+fn compare_xlsx_sheet_missing() {
+    let item = xc_one(&no_sheet(), &reports3());
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.measured, 88.0);
+}
+
+#[test]
+fn compare_xlsx_missing_list() {
+    let mut reports = reports3();
+    reports[1].as_object_mut().unwrap().remove("insights");
+    let item = xc_one(&xc_book(&xcgood_rows()), &reports);
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.cells, Some(0));
+    assert_eq!(item.note.as_deref(), Some("리포트에 진단 목록이 없음"));
+}
+
+#[test]
+fn compare_xlsx_run_id_cell_is_text() {
+    let mut rows = xcgood_rows();
+    rows[1][0] = Some(XCell::Num(1.0));
+    let item = xc_one(&xc_book(&rows), &reports3());
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    // run_id가 글자가 아닌 줄은 남는 줄 1칸
+    // + run 1의 첫 진단 자리에 둘째 줄이 놓여 다른 칸 9개(xlsx_swapped_rows와 같은 9칸)
+    // + run 1의 둘째 진단이 파일에 없음 22칸 = 32
+    assert_eq!(item.measured, 32.0);
+}
+
+#[test]
+fn compare_xlsx_header_named_like_run_id_is_masked() {
+    let id = ids(3);
+    let mut rows = xcgood_rows();
+    rows[0].push(Some(xt(&id[1].to_lowercase())));
+    let (items, c) = xc_items(&xc_book(&rows), &reports3(), true);
+    assert_eq!(items[0].measured, 1.0);
+    no_id_in_dump(&c);
 }

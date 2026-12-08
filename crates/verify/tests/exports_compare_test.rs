@@ -305,6 +305,7 @@ fn run_json(count: u64, errors: u64, rps: f64, stats: Value, steps: Vec<Value>) 
         "latency_basis": { "selected": "body" },
         "summary": { "count": count, "errors": errors, "rps": rps, "stats": stats },
         "steps": steps,
+        "insights": [],
     })
 }
 

@@ -18,6 +18,7 @@ use crate::exports_compare::{
     has_setup, has_unnamed_step, id_index, indexed_step_val, is_object_in_all, latency_text,
     masked, run_shape_item, setup_val, step_ids, step_index, steps_reason, summary_val,
 };
+use crate::exports_insights::compare_insights_sheet_bundle;
 use crate::exports_xlsx::{
     Row, add_stray, cell_text, guard_ranges_of, headless_cells, hide_times, int_text, masked_shown,
     sample_default_text, sheet_rows, str_text, uint_text,
@@ -81,7 +82,7 @@ const STEPS_METRIC: &str = "p95_ms";
 const HEADER_COLUMN: &str = "머리글";
 const DELTA_COLS: [&str; MAX_RUNS] = ["Δ% run 1", "Δ% run 2", "Δ% run 3"];
 
-fn x_file_tag(base: usize) -> &'static str {
+pub(crate) fn x_file_tag(base: usize) -> &'static str {
     X_FILE_TAGS.get(base).copied().unwrap_or("비교 XLSX")
 }
 
@@ -977,6 +978,12 @@ pub fn compare_compare_xlsx(
     for (spec, lines) in &sheets {
         let lines = lines.as_ref().map(Vec::as_slice).map_err(|r| *r);
         sheet_pair(&mut out, &make, book, spec, lines, &env, &mut seen);
+    }
+    if let Some((item, checks)) =
+        compare_insights_sheet_bundle(book, reports, run_ids, base, keep_checks, &budget)
+    {
+        out.items.push(item);
+        out.checks.extend(checks);
     }
     hide_times(&mut out.items, &mut out.checks, &guard_ranges_of(reports));
     let compared = Compared {

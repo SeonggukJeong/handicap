@@ -55,8 +55,15 @@ pub const READ_SHEETS: [&str; 8] = [
     "Insights",
     "Other basis",
 ];
-/// 비교 XLSX에서 여는 시트. `Insights`는 열지 않는다.
-pub const COMPARE_READ_SHEETS: [&str; 5] = ["Summary", "Steps", "Step stats", "Setup", "Runs"];
+/// 비교 XLSX에서 여는 시트.
+pub const COMPARE_READ_SHEETS: [&str; 6] = [
+    "Summary",
+    "Steps",
+    "Step stats",
+    "Setup",
+    "Runs",
+    "Insights",
+];
 pub const MAX_INFLATED: u64 = 256 * 1024 * 1024;
 pub const MAX_XLSX_PART: u64 = 16 * 1024 * 1024;
 pub const MAX_XLSX_TEXT: usize = 64 * 1024 * 1024;

@@ -1,4 +1,5 @@
-//! 진단 내보내기 파일(run 하나의 CSV)을 리포트의 `insights`와 순서대로 맞댄다.
+//! 진단 내보내기 파일(진단 CSV·XLSX `Insights` 시트, run 하나짜리와 비교용)을 리포트의 `insights`와
+//! 순서대로 맞댄다.
 
 use serde_json::Value;
 
@@ -7,11 +8,13 @@ use crate::exports::{
     BUNDLE_LATENCY_BASIS, Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow, MAX_REPORT_STEPS,
     analyze_header, clip_text, compare_latency, exp_cell, file_label, lookup, no_rows_item,
 };
+use crate::exports_compare::{latency_text, masked, run_shape_item};
+use crate::exports_compare_xlsx::{x_file_tag, xlsx_label};
 use crate::exports_xlsx::{
-    BLANK, add_stray, cell_text, float_text, guard_ranges, headless_cells, hide_times, int_text,
-    sheet_missing, sheet_rows, uint_text, xlsx_header_index,
+    BLANK, add_stray, cell_text, float_text, guard_ranges, guard_ranges_of, headless_cells,
+    hide_times, int_text, sheet_missing, sheet_rows, uint_text, xlsx_header_index,
 };
-use crate::xlsx_read::XBook;
+use crate::xlsx_read::{XBook, XCell};
 
 /// XLSX 글자 칸 하나가 담는 글자 수의 상한.
 const XLSX_TEXT_CHARS: usize = 32_767;
@@ -44,9 +47,15 @@ pub const INSIGHT_COLUMNS: [&str; 21] = [
 pub const BUNDLE_INSIGHT_ROWS: &str = "진단 줄";
 pub const BUNDLE_X_INSIGHTS: &str = "진단 시트";
 pub const INSIGHTS_CSV_TAG: &str = "insights-csv";
+pub const COMPARE_INSIGHTS_TAG: &str = "비교 진단 CSV";
 
 pub(crate) const REASON_NO_INSIGHTS: &str = "리포트에 진단 목록이 없음";
 pub(crate) const REASON_TOO_MANY_INSIGHTS: &str = "리포트의 진단이 너무 많음";
+pub(crate) const UNKNOWN_RUN_ROW: &str = "어느 run의 id와도 같지 않은 run_id";
+
+const RUN_ID: &str = "run_id";
+const LATENCY_BASIS: &str = "latency_basis";
+const LATENCY_COLUMNS: [&str; 2] = [RUN_ID, LATENCY_BASIS];
 
 #[derive(Clone, Copy)]
 enum Kind {
@@ -127,12 +136,24 @@ fn xlsx_text(kind: Kind, v: &Value) -> Option<String> {
     }
 }
 
-/// 진단 하나의 기대 글자 21칸. `form`이 칸 하나의 값을 글자로 바꾼다.
-fn insight_cells(
-    insight: &Value,
-    form: fn(Kind, &Value) -> Option<String>,
-    absent: &str,
-) -> Vec<ExpCell> {
+/// 기대 글자를 만드는 법: 칸 값 → 글자, 키가 없을 때의 글자.
+struct Form {
+    text: fn(Kind, &Value) -> Option<String>,
+    absent: &'static str,
+}
+
+const CSV_FORM: Form = Form {
+    text: csv_text,
+    absent: "",
+};
+
+const XLSX_FORM: Form = Form {
+    text: xlsx_text,
+    absent: BLANK,
+};
+
+/// 진단 하나의 기대 글자 21칸.
+fn insight_cells(insight: &Value, form: &Form) -> Vec<ExpCell> {
     INSIGHT_COLUMNS
         .iter()
         .zip(KINDS)
@@ -140,23 +161,13 @@ fn insight_cells(
             let want = match insight.as_object() {
                 None => None,
                 Some(obj) => match obj.get(column) {
-                    None => Some(absent.to_string()),
-                    Some(v) => form(kind, v),
+                    None => Some(form.absent.to_string()),
+                    Some(v) => (form.text)(kind, v),
                 },
             };
             exp_cell(column, want)
         })
         .collect()
-}
-
-/// 진단 하나의 CSV 기대 글자 21칸.
-pub(crate) fn insight_csv_cells(insight: &Value) -> Vec<ExpCell> {
-    insight_cells(insight, csv_text, "")
-}
-
-/// 진단 하나의 XLSX 기대 글자 21칸(`cell_text` 꼴).
-pub(crate) fn insight_xlsx_cells(insight: &Value) -> Vec<ExpCell> {
-    insight_cells(insight, xlsx_text, BLANK)
 }
 
 /// `진단 N · <kind>`, kind를 글자로 읽지 못하면 `진단 N`.
@@ -167,73 +178,265 @@ pub(crate) fn insight_row_name(n: usize, insight: &Value) -> String {
     }
 }
 
-fn expected_rows(list: &[Value]) -> Vec<ExpRow> {
+/// 여러 run(`ids`)을 다룰 때 줄 이름 앞에 붙는 `run N · `. 한 run만 다루면(`ids`가 빔) 붙이지 않는다.
+fn run_prefix(ids: &[String], k: usize) -> String {
+    if ids.is_empty() {
+        String::new()
+    } else {
+        format!("run {} · ", k + 1)
+    }
+}
+
+/// run 하나의 기대 줄들. `run` = (run 자리, run id)면 줄 이름 앞에 `run N · `, 맨 앞 칸에 `run_id`를 둔다.
+fn expected_rows(list: &[Value], form: &Form, run: Option<(usize, &str)>) -> Vec<ExpRow> {
     list.iter()
         .enumerate()
-        .map(|(i, ins)| ExpRow {
-            key: insight_row_name(i + 1, ins),
-            cells: insight_csv_cells(ins),
-            dup: false,
+        .map(|(i, ins)| {
+            let mut cells = insight_cells(ins, form);
+            let mut key = insight_row_name(i + 1, ins);
+            if let Some((k, id)) = run {
+                key = format!("run {} · {key}", k + 1);
+                let id_cell = (form.text)(Kind::Text, &Value::String(id.to_string()));
+                cells.insert(0, exp_cell(RUN_ID, id_cell));
+            }
+            ExpRow {
+                key,
+                cells,
+                dup: false,
+            }
         })
         .collect()
 }
 
-fn insight_rows_bundle(
-    budget: &Budget,
-    basis: &'static str,
-    keep_checks: bool,
-    exp: &[ExpRow],
-    head: &[String],
-    body: &[Vec<String>],
-    tail_rows: &[&[String]],
-) -> (Item, Vec<CellCheck>) {
-    let mut b = Bundle::with_label(
-        INSIGHTS_CSV_TAG,
-        BUNDLE_INSIGHT_ROWS,
-        basis,
-        file_label(basis, "진단 CSV", BUNDLE_INSIGHT_ROWS),
-        keep_checks,
-        budget,
+/// 비교에서 run마다 읽은 진단 목록. 목록이 없는 run이 하나라도 있으면 그 사유가 먼저, 아니면 너무 긴 목록의 사유.
+fn compare_lists(reports: &[Value]) -> Result<Vec<&[Value]>, &'static str> {
+    let lists: Vec<_> = reports.iter().map(insight_list).collect();
+    if lists.contains(&Err(REASON_NO_INSIGHTS)) {
+        return Err(REASON_NO_INSIGHTS);
+    }
+    lists.into_iter().collect()
+}
+
+fn compare_exps(lists: &[&[Value]], ids: &[String], form: &Form) -> Vec<Vec<ExpRow>> {
+    lists
+        .iter()
+        .zip(ids)
+        .enumerate()
+        .map(|(k, (list, id))| expected_rows(list, form, Some((k, id))))
+        .collect()
+}
+
+fn compare_columns() -> Vec<&'static str> {
+    std::iter::once(RUN_ID).chain(INSIGHT_COLUMNS).collect()
+}
+
+/// 보이는 글자(run id를 가린)로 바꾼 기대 줄.
+fn shown_row(row: &ExpRow, ids: &[String]) -> ExpRow {
+    ExpRow {
+        key: masked(&row.key, ids).into_owned(),
+        cells: row
+            .cells
+            .iter()
+            .map(|c| {
+                let want = c.want.as_deref().map(|w| masked(w, ids).into_owned());
+                exp_cell(c.column, want)
+            })
+            .collect(),
+        dup: false,
+    }
+}
+
+/// 파일에 통째로 없는 기대 줄 하나.
+fn missing_row(b: &mut Bundle<'_>, ids: &[String], row: &ExpRow) {
+    let shown = shown_row(row, ids);
+    b.missing_rows(
+        || format!("{}: 파일에 없는 줄", clip_text(&shown.key)),
+        std::slice::from_ref(&shown),
     );
-    let idx = analyze_header(&mut b, head, &INSIGHT_COLUMNS);
-    for name in INSIGHT_COLUMNS {
-        let present = if idx.contains_key(name) {
-            "있음"
-        } else {
-            "없음"
-        };
+}
+
+/// 기대 줄의 칸을 맞댄다. `got_of`가 칸 이름으로 파일의 글자를 찾는다.
+/// 같은지는 가리기 전 글자로 보고 보이는 글자만 `ids`로 가린다.
+fn put_cells<G: AsRef<str>>(
+    b: &mut Bundle<'_>,
+    ids: &[String],
+    exp: &ExpRow,
+    got_of: impl Fn(&str) -> Option<G>,
+) {
+    let key = masked(&exp.key, ids);
+    for c in &exp.cells {
+        let got = got_of(c.column);
+        let got = got.as_ref().map(AsRef::as_ref);
+        let want = c.want.as_deref();
+        let same = matches!((got, want), (Some(g), Some(w)) if g == w);
+        let shown_got = got.map(|g| masked(g, ids));
+        let shown_want = want.map(|w| masked(w, ids));
+        b.cell_shown(
+            &key,
+            c.column,
+            same,
+            shown_got.as_deref(),
+            shown_want.as_deref(),
+        );
+    }
+}
+
+/// 머리글 이름마다 「있음」·「없음」 한 칸.
+fn header_cells(b: &mut Bundle<'_>, columns: &[&str], has: impl Fn(&str) -> bool) {
+    for &name in columns {
+        let present = if has(name) { "있음" } else { "없음" };
         b.cell("머리글", name, Some(present), Some("있음"));
     }
-    for (i, row_exp) in exp.iter().enumerate() {
-        match body.get(i) {
-            Some(row) => {
-                for c in &row_exp.cells {
-                    b.cell(
-                        &row_exp.key,
-                        c.column,
-                        lookup(&idx, row, c.column),
-                        c.want.as_deref(),
-                    );
-                }
-                if row.len() > head.len() {
-                    b.extra(&row_exp.key, || {
-                        format!("{}: 남는 칸", clip_text(&row_exp.key))
-                    });
-                }
-            }
-            None => b.missing_rows(
-                || format!("{}: 파일에 없는 줄", clip_text(&row_exp.key)),
-                std::slice::from_ref(row_exp),
-            ),
+}
+
+/// 본문 줄을 run마다 나눈다: `run_of`가 읽은 `run_id`가 글자까지 같은 run의 줄이다. 어느 run도 아닌 줄은 개수만 센다.
+/// `ids`가 비면(한 run만 다룸) 모든 줄이 한 모음이다.
+fn split_rows<'r, R>(
+    body: &'r [R],
+    ids: &[String],
+    run_of: impl Fn(&R) -> Option<&str>,
+) -> (Vec<Vec<&'r R>>, u64) {
+    if ids.is_empty() {
+        return (vec![body.iter().collect()], 0);
+    }
+    let mut groups: Vec<Vec<&R>> = vec![Vec::new(); ids.len()];
+    let mut unknown = 0;
+    for row in body {
+        let slot = run_of(row).and_then(|v| ids.iter().position(|id| id == v));
+        match slot.and_then(|k| groups.get_mut(k)) {
+            Some(g) => g.push(row),
+            None => unknown += 1,
         }
     }
-    for n in exp.len()..body.len() {
-        let name = format!("진단 {}", n + 1);
-        b.extra(&name, || format!("{}: 리포트에 없는 줄", name));
+    (groups, unknown)
+}
+
+/// run마다 기대 줄과 파일의 줄을 순서대로 짝짓는다. 모자라면 없는 줄, 남으면 남는 줄,
+/// 어느 run의 줄도 아닌 줄은 고정 글자의 남는 줄이다.
+fn pair_runs<R>(
+    b: &mut Bundle<'_>,
+    ids: &[String],
+    exps: &[Vec<ExpRow>],
+    (groups, unknown): (Vec<Vec<&R>>, u64),
+    mut put: impl FnMut(&mut Bundle<'_>, &ExpRow, &R),
+) {
+    for (k, (exp, rows)) in exps.iter().zip(&groups).enumerate() {
+        for (i, row_exp) in exp.iter().enumerate() {
+            match rows.get(i) {
+                Some(row) => put(b, row_exp, row),
+                None => missing_row(b, ids, row_exp),
+            }
+        }
+        let prefix = run_prefix(ids, k);
+        for n in exp.len()..rows.len() {
+            let name = format!("{prefix}진단 {}", n + 1);
+            b.extra(&name, || format!("{name}: 리포트에 없는 줄"));
+        }
     }
+    for _ in 0..unknown {
+        b.extra(UNKNOWN_RUN_ROW, || UNKNOWN_RUN_ROW.to_string());
+    }
+}
+
+/// CSV를 빈 줄로 나눈 블록들: 첫 블록의 머리글·본문, 뒤 블록들.
+type CsvBlocks<'a> = (&'a [String], &'a [Vec<String>], Vec<&'a [Vec<String>]>);
+
+fn csv_blocks(rows: &[Vec<String>]) -> CsvBlocks<'_> {
+    let mut blocks = rows.split(|r| r.is_empty()).filter(|b| !b.is_empty());
+    let (head, body) = blocks
+        .next()
+        .and_then(|b| b.split_first())
+        .map_or((&[][..], &[][..]), |(h, rest)| (h.as_slice(), rest));
+    (head, body, blocks.collect())
+}
+
+/// 뒤 블록 가운데 `wanted`일 때 `is_latency`인 첫 블록과, 나머지 블록의 줄들.
+fn split_tail<'a>(
+    later: &[&'a [Vec<String>]],
+    wanted: bool,
+    is_latency: impl Fn(&[Vec<String>]) -> bool,
+) -> (Option<&'a [Vec<String>]>, Vec<&'a [String]>) {
+    let mut found = None;
+    let mut tail = Vec::new();
+    for &blk in later {
+        if wanted && found.is_none() && is_latency(blk) {
+            found = Some(blk);
+        } else {
+            tail.extend(blk.iter().map(Vec::as_slice));
+        }
+    }
+    (found, tail)
+}
+
+/// 진단 줄 묶음: 머리글을 세고, 본문을 run마다 짝짓고, 뒤 블록의 줄은 모르는 줄로 센다.
+fn csv_rows_bundle(
+    mut b: Bundle<'_>,
+    ids: &[String],
+    columns: &[&str],
+    exps: &[Vec<ExpRow>],
+    (head, body): (&[String], &[Vec<String>]),
+    tail_rows: &[&[String]],
+) -> (Item, Vec<CellCheck>) {
+    let shown_head: Vec<String> = head.iter().map(|h| masked(h, ids).into_owned()).collect();
+    let idx = analyze_header(&mut b, &shown_head, columns);
+    header_cells(&mut b, columns, |n| idx.contains_key(n));
+    let groups = split_rows(body, ids, |r| lookup(&idx, r, RUN_ID));
+    pair_runs(&mut b, ids, exps, groups, |b, exp, row| {
+        put_cells(b, ids, exp, |c| lookup(&idx, row, c));
+        if row.len() > head.len() {
+            let key = masked(&exp.key, ids);
+            b.extra(&key, || format!("{}: 남는 칸", clip_text(&key)));
+        }
+    });
     for row in tail_rows {
-        let first = row.first().map_or("", String::as_str);
-        b.extra(first, || format!("모르는 줄: {}", clip_text(first)));
+        let first = masked(row.first().map_or("", String::as_str), ids);
+        b.extra(&first, || format!("모르는 줄: {}", clip_text(&first)));
+    }
+    b.finish()
+}
+
+/// `Insights` 시트를 맞댄다. 시트가 통째로 없으면 기다린 칸이 모두 어긋난다.
+fn xlsx_insights_bundle(
+    mut b: Bundle<'_>,
+    book: &XBook,
+    ids: &[String],
+    columns: &[&'static str],
+    exps: &[Vec<ExpRow>],
+) -> (Item, Vec<CellCheck>) {
+    match book.sheets.get("Insights") {
+        None => {
+            let head = ExpRow {
+                key: "머리글".to_string(),
+                cells: columns
+                    .iter()
+                    .map(|&n| exp_cell(n, Some("있음".to_string())))
+                    .collect(),
+                dup: false,
+            };
+            let mut all = vec![head];
+            all.extend(exps.iter().flatten().map(|r| shown_row(r, ids)));
+            sheet_missing(&mut b, "Insights", &all);
+        }
+        Some(sheet) => {
+            let rows = sheet_rows(sheet);
+            let header = rows.first().filter(|r| r.n == 0);
+            let body = &rows[usize::from(header.is_some())..];
+            let idx = xlsx_header_index(&mut b, header, columns, false, ids);
+            header_cells(&mut b, columns, |n| idx.contains_key(n));
+            let groups = split_rows(body, ids, |row| {
+                match idx.get(RUN_ID).and_then(|&c| row.get(c)) {
+                    Some(XCell::Text(s)) => Some(s.as_str()),
+                    _ => None,
+                }
+            });
+            pair_runs(&mut b, ids, exps, groups, |b, exp, row| {
+                put_cells(b, ids, exp, |c| {
+                    idx.get(c).map(|&col| cell_text(row.get(col)))
+                });
+                headless_cells(b, row, header, &masked(&exp.key, ids));
+            });
+            add_stray(&mut b, sheet);
+        }
     }
     b.finish()
 }
@@ -258,66 +461,47 @@ pub(crate) fn insights_sheet_bundle(
     if list.is_empty() {
         return None;
     }
-    let mut b = Bundle::new("xlsx", BUNDLE_X_INSIGHTS, basis, keep, budget);
-    let exp: Vec<ExpRow> = list
-        .iter()
-        .enumerate()
-        .map(|(i, ins)| ExpRow {
-            key: insight_row_name(i + 1, ins),
-            cells: insight_xlsx_cells(ins),
-            dup: false,
-        })
-        .collect();
-    match book.sheets.get("Insights") {
-        None => {
-            let head = ExpRow {
-                key: "머리글".to_string(),
-                cells: INSIGHT_COLUMNS
-                    .iter()
-                    .map(|&n| exp_cell(n, Some("있음".to_string())))
-                    .collect(),
-                dup: false,
-            };
-            let mut all = vec![head];
-            all.extend(exp);
-            sheet_missing(&mut b, "Insights", &all);
+    let b = Bundle::new("xlsx", BUNDLE_X_INSIGHTS, basis, keep, budget);
+    let exps = [expected_rows(list, &XLSX_FORM, None)];
+    Some(xlsx_insights_bundle(b, book, &[], &INSIGHT_COLUMNS, &exps))
+}
+
+/// 비교 XLSX의 `Insights` 시트를 run마다의 리포트 진단과 맞댄다. run 가운데 하나라도 목록을 읽지 못하면
+/// 사유가 붙은 한 줄이고, 모든 run의 진단이 비면 줄을 만들지 않는다.
+pub(crate) fn compare_insights_sheet_bundle(
+    book: &XBook,
+    reports: &[Value],
+    run_ids: &[String],
+    base: usize,
+    keep: bool,
+    budget: &Budget,
+) -> Option<(Item, Vec<CellCheck>)> {
+    let lists = match compare_lists(reports) {
+        Ok(lists) => lists,
+        Err(reason) => {
+            let item = no_rows_item(x_file_tag(base), "", BUNDLE_X_INSIGHTS, reason);
+            return Some((item, Vec::new()));
         }
-        Some(sheet) => {
-            let rows = sheet_rows(sheet);
-            let header = rows.first().filter(|r| r.n == 0);
-            let body = &rows[usize::from(header.is_some())..];
-            let idx = xlsx_header_index(&mut b, header, &INSIGHT_COLUMNS, false);
-            for name in INSIGHT_COLUMNS {
-                let present = if idx.contains_key(name) {
-                    "있음"
-                } else {
-                    "없음"
-                };
-                b.cell("머리글", name, Some(present), Some("있음"));
-            }
-            for (i, row_exp) in exp.iter().enumerate() {
-                match body.get(i) {
-                    Some(row) => {
-                        for c in &row_exp.cells {
-                            let got = idx.get(c.column).map(|&col| cell_text(row.get(col)));
-                            b.cell(&row_exp.key, c.column, got.as_deref(), c.want.as_deref());
-                        }
-                        headless_cells(&mut b, row, header, &row_exp.key);
-                    }
-                    None => b.missing_rows(
-                        || format!("{}: 파일에 없는 줄", clip_text(&row_exp.key)),
-                        std::slice::from_ref(row_exp),
-                    ),
-                }
-            }
-            for n in exp.len()..body.len() {
-                let name = format!("진단 {}", n + 1);
-                b.extra(&name, || format!("{}: 리포트에 없는 줄", name));
-            }
-            add_stray(&mut b, sheet);
-        }
+    };
+    if lists.iter().all(|l| l.is_empty()) {
+        return None;
     }
-    Some(b.finish())
+    let b = Bundle::with_label(
+        x_file_tag(base),
+        BUNDLE_X_INSIGHTS,
+        "",
+        xlsx_label(base, BUNDLE_X_INSIGHTS),
+        keep,
+        budget,
+    );
+    let exps = compare_exps(&lists, run_ids, &XLSX_FORM);
+    Some(xlsx_insights_bundle(
+        b,
+        book,
+        run_ids,
+        &compare_columns(),
+        &exps,
+    ))
 }
 
 /// 내보낸 진단 CSV(줄·칸으로 읽은 것)를 리포트의 진단과 순서대로 맞댄다.
@@ -328,43 +512,34 @@ pub fn compare_insights_csv(
     frame: Option<&SecondFrame>,
     keep_checks: bool,
 ) -> Compared {
-    let blocks: Vec<&[Vec<String>]> = rows
-        .split(|r| r.is_empty())
-        .filter(|b| !b.is_empty())
-        .collect();
-    let (head, body): (&[String], &[Vec<String>]) = blocks
-        .first()
-        .and_then(|b| b.split_first())
-        .map_or((&[], &[]), |(h, rest)| (h.as_slice(), rest));
-
+    let (head, body, later) = csv_blocks(rows);
     let latency_want = report
         .get("latency_basis")
         .filter(|v| v.is_object())
         .map(|l| l.get("selected").and_then(Value::as_str));
-
-    let mut latency_row: Option<&[String]> = None;
-    let mut tail_rows: Vec<&[String]> = Vec::new();
-    for blk in blocks.iter().copied().skip(1) {
-        let first = blk.first().and_then(|r| r.first()).map(String::as_str);
-        if blk.len() == 1
-            && first == Some("latency_basis")
-            && latency_want.is_some()
-            && latency_row.is_none()
-        {
-            latency_row = blk.first().map(Vec::as_slice);
-        } else {
-            tail_rows.extend(blk.iter().map(Vec::as_slice));
-        }
-    }
+    let is_latency = |blk: &[Vec<String>]| {
+        blk.len() == 1
+            && blk.first().and_then(|r| r.first()).map(String::as_str) == Some(LATENCY_BASIS)
+    };
+    let (latency_block, tail_rows) = split_tail(&later, latency_want.is_some(), is_latency);
+    let latency_row = latency_block.and_then(|blk| blk.first()).map(Vec::as_slice);
 
     let budget = Budget::new();
     let mut items = Vec::new();
     let mut checks = Vec::new();
     match insight_list(report) {
         Ok(list) => {
-            let exp = expected_rows(list);
+            let b = Bundle::with_label(
+                INSIGHTS_CSV_TAG,
+                BUNDLE_INSIGHT_ROWS,
+                basis,
+                file_label(basis, "진단 CSV", BUNDLE_INSIGHT_ROWS),
+                keep_checks,
+                &budget,
+            );
+            let exps = [expected_rows(list, &CSV_FORM, None)];
             let (item, c) =
-                insight_rows_bundle(&budget, basis, keep_checks, &exp, head, body, &tail_rows);
+                csv_rows_bundle(b, &[], &INSIGHT_COLUMNS, &exps, (head, body), &tail_rows);
             items.push(item);
             checks.extend(c);
         }
@@ -385,6 +560,144 @@ pub fn compare_insights_csv(
         checks.extend(c);
     }
     hide_times(&mut items, &mut checks, &guard_ranges(report, frame));
+    Compared {
+        items,
+        checks,
+        dropped: budget.dropped(),
+    }
+}
+
+/// 응답 시간 기준 블록: 머리글 두 칸과 run마다 `run_id`·`latency_basis` 한 줄을 맞댄다.
+fn compare_latency_runs(
+    b: &mut Bundle<'_>,
+    ids: &[String],
+    reports: &[Value],
+    block: Option<&[Vec<String>]>,
+) {
+    let run_exps: Vec<ExpRow> = ids
+        .iter()
+        .zip(reports)
+        .enumerate()
+        .map(|(k, (id, report))| ExpRow {
+            key: format!("run {}", k + 1),
+            cells: vec![
+                exp_cell(RUN_ID, Some(id.clone())),
+                exp_cell(LATENCY_BASIS, latency_text(report)),
+            ],
+            dup: false,
+        })
+        .collect();
+    let Some(block) = block else {
+        let head_exp = ExpRow {
+            key: "머리글".to_string(),
+            cells: LATENCY_COLUMNS
+                .iter()
+                .map(|&n| exp_cell(n, Some("있음".to_string())))
+                .collect(),
+            dup: false,
+        };
+        missing_row(b, ids, &head_exp);
+        for exp in &run_exps {
+            missing_row(b, ids, exp);
+        }
+        return;
+    };
+    header_cells(b, &LATENCY_COLUMNS, |_| true);
+    let mut found = vec![false; ids.len()];
+    for row in block.iter().skip(1) {
+        let slot = row
+            .first()
+            .and_then(|v| ids.iter().position(|id| id == v))
+            .and_then(|k| Some((k, run_exps.get(k)?)));
+        let Some((k, exp)) = slot else {
+            b.extra(UNKNOWN_RUN_ROW, || UNKNOWN_RUN_ROW.to_string());
+            continue;
+        };
+        if std::mem::replace(&mut found[k], true) {
+            b.extra(&exp.key, || format!("{}: 같은 run의 줄이 둘", exp.key));
+            continue;
+        }
+        put_cells(b, ids, exp, |c| {
+            row.get(usize::from(c == LATENCY_BASIS)).map(String::as_str)
+        });
+        if row.len() > LATENCY_COLUMNS.len() {
+            b.extra(&exp.key, || format!("{}: 남는 칸", exp.key));
+        }
+    }
+    for (exp, _) in run_exps.iter().zip(&found).filter(|(_, done)| !**done) {
+        missing_row(b, ids, exp);
+    }
+}
+
+/// 내보낸 비교 진단 CSV(줄·칸으로 읽은 것)를 run마다의 리포트 진단과 맞댄다.
+/// `reports`·`run_ids`는 만든 순서(길이 2..=`MAX_RUNS`, 같아야 한다).
+pub fn compare_compare_insights_csv(
+    rows: &[Vec<String>],
+    reports: &[Value],
+    run_ids: &[String],
+    keep_checks: bool,
+) -> Compared {
+    if let Some(item) = run_shape_item(reports, run_ids, 0, || {
+        format!("{COMPARE_INSIGHTS_TAG} · run 구성이 맞지 않음")
+    }) {
+        return Compared {
+            items: vec![item],
+            checks: Vec::new(),
+            dropped: 0,
+        };
+    }
+    let (head, body, later) = csv_blocks(rows);
+    let wanted = reports
+        .iter()
+        .any(|r| r.get("latency_basis").is_some_and(Value::is_object));
+    let is_latency = |blk: &[Vec<String>]| {
+        blk.first()
+            .is_some_and(|r| r.iter().map(String::as_str).eq(LATENCY_COLUMNS))
+    };
+    let (latency_block, tail_rows) = split_tail(&later, wanted, is_latency);
+
+    let budget = Budget::new();
+    let make = |name: &'static str| {
+        Bundle::with_label(
+            COMPARE_INSIGHTS_TAG,
+            name,
+            "",
+            format!("{COMPARE_INSIGHTS_TAG} · {name}"),
+            keep_checks,
+            &budget,
+        )
+    };
+    let mut items = Vec::new();
+    let mut checks = Vec::new();
+    match compare_lists(reports) {
+        Ok(lists) => {
+            let exps = compare_exps(&lists, run_ids, &CSV_FORM);
+            let (item, c) = csv_rows_bundle(
+                make(BUNDLE_INSIGHT_ROWS),
+                run_ids,
+                &compare_columns(),
+                &exps,
+                (head, body),
+                &tail_rows,
+            );
+            items.push(item);
+            checks.extend(c);
+        }
+        Err(reason) => items.push(no_rows_item(
+            COMPARE_INSIGHTS_TAG,
+            "",
+            BUNDLE_INSIGHT_ROWS,
+            reason,
+        )),
+    }
+    if wanted {
+        let mut b = make(BUNDLE_LATENCY_BASIS);
+        compare_latency_runs(&mut b, run_ids, reports, latency_block);
+        let (item, c) = b.finish();
+        items.push(item);
+        checks.extend(c);
+    }
+    hide_times(&mut items, &mut checks, &guard_ranges_of(reports));
     Compared {
         items,
         checks,

@@ -97,7 +97,7 @@ fn compare_names_file() -> Vec<u8> {
 fn compare_sheets_are_opened() {
     let book = read_xlsx_sheets(&compare_names_file(), &COMPARE_READ_SHEETS).unwrap();
     let read: Vec<&str> = book.sheets.keys().map(String::as_str).collect();
-    assert_eq!(read, ["Runs", "Step stats", "Steps", "Summary"]);
+    assert_eq!(read, ["Insights", "Runs", "Step stats", "Steps", "Summary"]);
     assert_eq!(book.names.len(), 6);
 }
 

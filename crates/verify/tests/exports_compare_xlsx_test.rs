@@ -119,6 +119,7 @@ fn run_json(count: u64, errors: u64, rps: f64, stats: Value, steps: Vec<Value>) 
         "latency_basis": { "selected": "body" },
         "summary": { "count": count, "errors": errors, "rps": rps, "stats": stats },
         "steps": steps,
+        "insights": [],
     })
 }
 
@@ -1117,6 +1118,7 @@ fn cells_beyond_header_width_are_extra() {
 // ---- 시트 구성 · 준비 · run 목록 ----
 
 const SHEETS: &str = "시트 구성";
+const INSIGHTS: &str = "진단 시트";
 const SETUP_VALUES: &str = "준비 스텝 시트의 run별 값";
 const SETUP_CHANGES: &str = "준비 스텝 시트의 변화 글자";
 const RUNS: &str = "run 목록 시트";
@@ -1393,14 +1395,20 @@ fn unknown_sheet() {
 }
 
 #[test]
-fn insights_presence_only() {
+fn insights_sheet_name_without_cells() {
     let mut d = doc(&[0, 1], 0);
     d.reports[1]["insights"] = json!([{}]);
     let (c, _) = run(&d);
-    only_bundle_off(&c, SHEETS, 1.0, 6);
+    // 시트 구성은 이름이 없는 `Insights` 1칸이 어긋나고,
+    // 진단 시트 묶음은 시트가 없어 기다린 칸 44개(머리글 22 + run 2의 진단 하나 22)가 모두 어긋난다.
+    assert_eq!(mismatched(&c), [label(0, SHEETS), label(0, INSIGHTS)]);
+    assert_eq!(item(&c, 0, SHEETS).measured, 1.0);
+    assert_eq!(item(&c, 0, INSIGHTS).measured, 44.0);
+    assert_eq!(item(&c, 0, INSIGHTS).cells, Some(44));
+    // 이름만 있고 칸이 없는 시트도 시트 구성은 맞고, 진단 시트 묶음은 44칸 그대로 어긋난다.
     d.book.names.push("Insights".to_string());
     let (c, _) = run(&d);
-    assert!(all_match(&c), "{:?}", mismatched(&c));
+    only_bundle_off(&c, INSIGHTS, 44.0, 44);
 }
 
 #[test]

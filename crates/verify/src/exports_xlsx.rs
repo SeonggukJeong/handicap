@@ -338,23 +338,29 @@ pub(crate) fn compare_table(
 
 /// 표 시트의 머리글 줄에서 이름 → 칸 자리를 만든다. 같은 이름이 또 나오거나, 기다리는 이름(`known`)이 아니거나,
 /// 글자가 아닌 머리글 칸은 하나씩 「남는 칸」으로 센다. `hide_non_text`면 글자가 아닌 칸의 값을 적지 않는다.
+/// 보이는 이름은 `ids`의 run id를 가린다(한 run만 다루면 빈 목록).
 pub(crate) fn xlsx_header_index<'a>(
     b: &mut Bundle<'_>,
     header: Option<&Row<'a>>,
     known: &[&str],
     hide_non_text: bool,
+    ids: &[String],
 ) -> HashMap<&'a str, u32> {
     let mut idx: HashMap<&str, u32> = HashMap::new();
     for (&col, cell) in header.map_or(&BTreeMap::new(), |h| &h.cells) {
         match cell {
             XCell::Text(name) if idx.contains_key(name.as_str()) => {
-                b.extra(name, || format!("머리글 {}: 같은 칸이 둘", clip_text(name)));
+                let shown = crate::exports_compare::masked(name, ids);
+                b.extra(&shown, || {
+                    format!("머리글 {}: 같은 칸이 둘", clip_text(&shown))
+                });
             }
             XCell::Text(name) => {
                 idx.insert(name, col);
                 if !known.contains(&name.as_str()) {
-                    b.extra(name, || {
-                        format!("머리글 {}: 리포트에 없는 칸", clip_text(name))
+                    let shown = crate::exports_compare::masked(name, ids);
+                    b.extra(&shown, || {
+                        format!("머리글 {}: 리포트에 없는 칸", clip_text(&shown))
                     });
                 }
             }
@@ -381,7 +387,7 @@ fn compare_table_with(
     expected: &[ExpRow],
     spec: &TableSpec<'_>,
 ) {
-    let idx = xlsx_header_index(b, header, spec.known, spec.hide_non_text_header);
+    let idx = xlsx_header_index(b, header, spec.known, spec.hide_non_text_header, &[]);
     let by_id: HashMap<&str, usize> = expected
         .iter()
         .enumerate()
