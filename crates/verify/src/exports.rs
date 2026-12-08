@@ -415,6 +415,31 @@ impl<'a> Bundle<'a> {
         self.push_check(row, column, got, want, same);
     }
 
+    /// 기다린 칸 하나. 같은지는 부르는 쪽이 가리기 전의 글자로 보고(`same`),
+    /// `row`·`got`·`want`는 이미 가린 보여 줄 글자다.
+    pub(crate) fn cell_shown(
+        &mut self,
+        row: &str,
+        column: &str,
+        same: bool,
+        got: Option<&str>,
+        want: Option<&str>,
+    ) {
+        self.expected += 1;
+        if !same {
+            self.bad_line(1, || match got {
+                Some(g) => format!(
+                    "{} · {column}: 파일 {}, 리포트 {}",
+                    clip_text(row),
+                    clip_text(g),
+                    clip_text(want.unwrap_or(""))
+                ),
+                None => format!("{} · {column}: 파일에 없는 칸", clip_text(row)),
+            });
+        }
+        self.push_check(row, column, got, want, same);
+    }
+
     /// 값을 덤프에 싣지 않는 칸 하나. 덧말·덤프에는 `shown`만 적는다.
     pub(crate) fn cell_masked(&mut self, row: &str, column: &str, same: bool, shown: &str) {
         self.expected += 1;

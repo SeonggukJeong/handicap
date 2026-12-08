@@ -970,6 +970,8 @@ fn failure(run: Option<&String>, reason: String) -> Failure {
 
 /// run을 만들어 끝날 때까지 기다리고 정답 서버 기록이 정착하기까지 본다.
 /// 실패하면 `Failure`(만든 run의 id, 사유, run이 아직 돌 수 있는지).
+/// `earlier`는 같은 시험에서 앞서 만든 run의 id다. 같은 id가 다시 오면 그 run을
+/// 가리킬 수 없으므로 돌고 있는 것으로 본다.
 async fn run_and_settle(
     c: &reqwest::Client,
     target: &Target,
@@ -1192,11 +1194,6 @@ async fn execute(
     stamp: &str,
     bounds: &Bounds,
 ) -> Result<Executed, Failure> {
-    let fail = |run: Option<&String>, m: String| Failure {
-        run_id: run.cloned(),
-        reason: m,
-        still_running: false,
-    };
     server.register(spec.id, spec.behavior.clone());
     let yaml = scenario_yaml(spec, server.addr(), stamp);
     let sc = post_json(
@@ -1205,13 +1202,13 @@ async fn execute(
         &json!({ "yaml": yaml }),
     )
     .await
-    .map_err(|e| fail(None, format!("시나리오 생성 실패: {e}")))?;
+    .map_err(|e| failure(None, format!("시나리오 생성 실패: {e}")))?;
     let scenario_id = sc
         .get("id")
         .and_then(Value::as_str)
-        .ok_or_else(|| fail(None, "시나리오 응답에 id가 없음".to_string()))?;
+        .ok_or_else(|| failure(None, "시나리오 응답에 id가 없음".to_string()))?;
     if !valid_id(scenario_id) {
-        return Err(fail(None, BAD_ID.to_string()));
+        return Err(failure(None, BAD_ID.to_string()));
     }
     let Ran {
         run_id,
@@ -1224,7 +1221,7 @@ async fn execute(
         let url = format!("{}/api/runs/{run_id}/report{query}", target.base);
         let r = get_json(c, &url)
             .await
-            .map_err(|e| fail(Some(&run_id), format!("리포트를 읽지 못함: {e}")))?;
+            .map_err(|e| failure(Some(&run_id), format!("리포트를 읽지 못함: {e}")))?;
         reports.insert(key, r);
     }
     let plan = export_plan(spec);
@@ -1236,7 +1233,7 @@ async fn execute(
                 let url = format!("{}/api/runs/{run_id}/report{}", target.base, fetch.query);
                 get_json(c, &url)
                     .await
-                    .map_err(|e| fail(Some(&run_id), format!("리포트를 읽지 못함: {e}")))?
+                    .map_err(|e| failure(Some(&run_id), format!("리포트를 읽지 못함: {e}")))?
             }
         };
         shared.push(Arc::new(report));

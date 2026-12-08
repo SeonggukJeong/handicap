@@ -93,12 +93,15 @@ fn time_val(
     let Some(stats) = stats.filter(|s| s.is_object()) else {
         return Val::Missing;
     };
-    let (count, errors) = (
-        count.and_then(Value::as_u64),
-        errors.and_then(Value::as_u64),
-    );
-    if default_passed(report) && count.is_some() && count == errors {
-        return Val::Missing;
+    if default_passed(report) {
+        match (
+            count.and_then(Value::as_u64),
+            errors.and_then(Value::as_u64),
+        ) {
+            (Some(c), Some(e)) if c == e => return Val::Missing,
+            (Some(_), Some(_)) => {}
+            _ => return Val::Unreadable,
+        }
     }
     let Some(us) = stats.get(*key).and_then(Value::as_u64) else {
         return Val::Unreadable;
@@ -270,6 +273,7 @@ const KEY_LATENCY_BASIS: &str = "latency_basis";
 const STEP_PREFIX: &str = "step:";
 const REASON_NO_SUMMARY: &str = "리포트에 summary가 없음";
 const REASON_NO_STEPS: &str = "리포트에 steps가 없음";
+const REASON_STEP_NO_ID: &str = "리포트의 스텝 줄에 step_id가 없음";
 
 fn file_tag(base: usize) -> &'static str {
     FILE_TAGS.get(base).copied().unwrap_or("비교 CSV")
@@ -450,6 +454,18 @@ fn latency_text(report: &Value) -> Option<String> {
     }
 }
 
+/// `steps`에 글자 `step_id`가 없는 줄이 있음.
+fn has_unnamed_step(report: &Value) -> bool {
+    report
+        .get("steps")
+        .and_then(Value::as_array)
+        .is_some_and(|steps| {
+            steps
+                .iter()
+                .any(|s| s.get("step_id").and_then(Value::as_str).is_none())
+        })
+}
+
 /// 한 리포트의 스텝 id → 그 줄. 같은 id가 둘이면 None.
 fn step_index(report: &Value) -> HashMap<&str, Option<&Value>> {
     let mut map = HashMap::new();
@@ -610,17 +626,21 @@ fn put_values(
     seen: &mut Seen,
 ) {
     let (mut steady, mut whole) = (false, false);
+    let shown_key = masked(&line.key, env.ids);
     for (i, name) in env.names.iter().enumerate() {
-        let got = lookup(idx, row, name).map(|g| masked(g, env.ids));
-        let got = got.as_deref();
+        let got = lookup(idx, row, name);
         let want = line.value_want.get(i).and_then(Option::as_deref);
-        b.cell(
-            &line.key,
+        let same = matches!((got, want), (Some(g), Some(w)) if g == w);
+        let shown_got = got.map(|g| masked(g, env.ids));
+        let shown_want = want.map(|w| masked(w, env.ids));
+        b.cell_shown(
+            &shown_key,
             RUN_COLS.get(i).copied().unwrap_or("run"),
-            got,
-            want,
+            same,
+            shown_got.as_deref(),
+            shown_want.as_deref(),
         );
-        if got.is_none() || got != want {
+        if !same {
             continue;
         }
         let blank = line.vals.get(i) == Some(&Val::Missing);
@@ -653,23 +673,27 @@ fn put_deltas(
     env: &Env<'_>,
     seen: &mut Seen,
 ) {
+    let shown_key = masked(&line.key, env.ids);
     for (i, name) in env.delta_names.iter().enumerate() {
         if i == env.base {
             continue;
         }
-        let got = lookup(idx, row, name).map(|g| masked(g, env.ids));
-        let got = got.as_deref();
+        let got = lookup(idx, row, name);
         let (c, want) = match line.delta.get(i) {
             Some((c, w)) => (*c, w.as_deref()),
             None => (Change::Unreadable, None),
         };
-        b.cell(
-            &line.key,
+        let same = matches!((got, want), (Some(g), Some(w)) if g == w);
+        let shown_got = got.map(|g| masked(g, env.ids));
+        let shown_want = want.map(|w| masked(w, env.ids));
+        b.cell_shown(
+            &shown_key,
             DELTA_COLS.get(i).copied().unwrap_or("delta_pct run"),
-            got,
-            want,
+            same,
+            shown_got.as_deref(),
+            shown_want.as_deref(),
         );
-        let Some(g) = got.filter(|g| Some(*g) == want) else {
+        let Some(g) = got.filter(|_| same) else {
             continue;
         };
         match g {
@@ -709,19 +733,21 @@ fn compare_line(
 
 /// 파일에 통째로 없는 줄: 그 줄이 기다리던 칸이 모두 어긋난다.
 fn missing_line(slots: &mut Slots<'_>, line: &Line, env: &Env<'_>) {
+    let shown_key = masked(&line.key, env.ids).into_owned();
+    let shown = |want: &Option<String>| want.as_deref().map(|w| masked(w, env.ids).into_owned());
     let mut values = ExpRow {
-        key: line.key.clone(),
+        key: shown_key.clone(),
         cells: Vec::new(),
         dup: false,
     };
     for (i, want) in line.value_want.iter().enumerate() {
         values.cells.push(exp_cell(
             RUN_COLS.get(i).copied().unwrap_or("run"),
-            want.clone(),
+            shown(want),
         ));
     }
     let mut deltas = ExpRow {
-        key: line.key.clone(),
+        key: shown_key.clone(),
         cells: Vec::new(),
         dup: false,
     };
@@ -729,11 +755,11 @@ fn missing_line(slots: &mut Slots<'_>, line: &Line, env: &Env<'_>) {
         if i != env.base {
             deltas.cells.push(exp_cell(
                 DELTA_COLS.get(i).copied().unwrap_or("delta_pct run"),
-                want.clone(),
+                shown(want),
             ));
         }
     }
-    let text = || format!("{}: 파일에 없는 줄", clip_text(&line.key));
+    let text = || format!("{}: 파일에 없는 줄", clip_text(&shown_key));
     let (vb, cb) = slots.pair(line.kind);
     match (vb, cb) {
         (Some(vb), Some(cb)) => {
@@ -834,13 +860,17 @@ pub fn compare_compare_csv(
         Some(REASON_NO_STEPS)
     } else if steps_over {
         Some(REPORT_STEPS_TOO_MANY)
+    } else if reports.iter().any(has_unnamed_step) {
+        Some(REASON_STEP_NO_ID)
     } else {
         None
     };
-    let indexes: Vec<_> = reports.iter().map(step_index).collect();
     let step_rows = match steps_reason {
         Some(_) => Vec::new(),
-        None => step_lines(reports, &indexes, base),
+        None => {
+            let indexes: Vec<_> = reports.iter().map(step_index).collect();
+            step_lines(reports, &indexes, base)
+        }
     };
     let steps_live = !step_rows.is_empty();
     let setup_any = reports.iter().any(has_setup);

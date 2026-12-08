@@ -2030,7 +2030,7 @@ async fn failed_compare_case_lists_created_run_ids() {
     .await;
     let r = run_cmp(&stub, "cmp_steps").await;
     let c = &r.cases[0];
-    assert_eq!(c.run_ids.len(), 2);
+    assert_eq!(c.run_ids, [cmp_run_id(1), cmp_run_id(2)]);
     assert!(c.run_id.is_none());
 }
 

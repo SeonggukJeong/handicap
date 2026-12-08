@@ -169,6 +169,23 @@ fn old_report_without_sample() {
 }
 
 #[test]
+fn unreadable_counts_are_not_skipped_under_passed_sample() {
+    let step = json!({
+        "step_id": "S1", "count": "5", "error_count": "5",
+        "stats": { "p95_us": 1000 },
+    });
+    let mut r = report(10, 0, Some(stats_of("p95_us", 1000)), json!([step]));
+    assert_eq!(step_val(&r, "S1", "p95_ms"), Val::Unreadable);
+    r["summary"]["count"] = json!("5");
+    r["summary"]["errors"] = json!("5");
+    assert_eq!(summary_val(&r, "p95_ms"), Val::Unreadable);
+    // 표본 인자가 없는 옛 리포트는 건수를 보지 않는다.
+    r.as_object_mut().unwrap().remove("sample");
+    assert!(matches!(summary_val(&r, "p95_ms"), Val::Num { .. }));
+    assert!(matches!(step_val(&r, "S1", "p95_ms"), Val::Num { .. }));
+}
+
+#[test]
 fn value_texts() {
     let r = report(3, 1, Some(stats_of("p95_us", 1_234_567)), json!([]));
     assert_eq!(
@@ -656,6 +673,96 @@ fn report_steps_not_array() {
     for name in ["요약 지표의 run별 값", "요약 지표의 변화율", "기준 줄"] {
         assert_eq!(item_named(&c, name).verdict, Verdict::Match, "{name}");
     }
+}
+
+#[test]
+fn step_without_text_id_kills_step_bundles() {
+    let mut reports = fixture_reports(2);
+    reports[1]["steps"][0]["step_id"] = Value::Null;
+    let (c, _) = run_file(FILE2, &reports, 0, false);
+    assert_eq!(c.items.len(), 5);
+    for name in ["스텝 통계의 run별 값", "스텝 통계의 변화율"] {
+        let i = item_named(&c, name);
+        assert_eq!(i.verdict, Verdict::Mismatch);
+        assert!(i.measured.is_nan());
+        assert_eq!(i.cells, Some(0));
+        assert_eq!(i.note.as_deref(), Some("리포트의 스텝 줄에 step_id가 없음"));
+    }
+    for name in ["요약 지표의 run별 값", "요약 지표의 변화율", "기준 줄"] {
+        assert_eq!(item_named(&c, name).verdict, Verdict::Match, "{name}");
+    }
+}
+
+#[test]
+fn raw_file_text_is_compared_not_masked_text() {
+    let mut reports = fixture_reports(2);
+    reports[0]["latency_basis"]["selected"] = json!("run 1");
+    let f = FILE2.replace("latency_basis,body,body,", "latency_basis,RUNID-ONE,body,");
+    let (c, _) = run_file(&f, &reports, 0, true);
+    assert_eq!(mismatched(&c), [tag(0, "기준 줄")]);
+    for i in &c.items {
+        for d in &i.details {
+            assert!(!d.contains(ID1) && !d.contains(ID2), "{d}");
+        }
+    }
+    for k in &c.checks {
+        for s in [&k.row, &k.column, &k.got, &k.want] {
+            assert!(!s.contains(ID1) && !s.contains(ID2), "{s}");
+        }
+    }
+}
+
+#[test]
+fn report_derived_text_is_masked_when_shown() {
+    let mut reports = fixture_reports(2);
+    for r in reports.iter_mut() {
+        r["steps"][1]["step_id"] = json!("s-RUNID-TWO");
+    }
+    reports[1]["latency_basis"]["selected"] = json!("RUNID-TWO");
+    let f = FILE2
+        .replace("step:b:", "step:s-RUNID-TWO:")
+        .replace("step:s-RUNID-TWO:min_ms,20.000,40.000,1.000000\n", "")
+        .replace(
+            "step:s-RUNID-TWO:p95_ms,110.000,165.000,",
+            "step:s-RUNID-TWO:p95_ms,111.000,165.000,",
+        );
+    let (c, _) = run_file(&f, &reports, 0, true);
+    assert!(!all_match(&c));
+    assert!(!c.checks.is_empty());
+    let mut saw_row = false;
+    for i in &c.items {
+        for d in &i.details {
+            assert!(!d.contains(ID1) && !d.contains(ID2), "{d}");
+        }
+    }
+    for k in &c.checks {
+        saw_row |= k.row.contains("s-run 2");
+        for s in [&k.row, &k.column, &k.got, &k.want] {
+            assert!(!s.contains(ID1) && !s.contains(ID2), "{s}");
+        }
+    }
+    assert!(saw_row);
+}
+
+#[test]
+fn header_column_order_is_free() {
+    let reports = fixture_reports(3);
+    let rows = parse_csv(FILE3_BASE1.as_bytes()).unwrap();
+    let (plain, _) = compare_compare_csv(&rows, &reports, &ids(3), 1, false);
+    assert!(all_match(&plain), "{:?}", plain.items);
+    let order = [4usize, 2, 5, 1, 3];
+    let shuffled: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| {
+            let mut out = vec![row[0].clone()];
+            out.extend(order.iter().map(|&i| row[i].clone()));
+            out
+        })
+        .collect();
+    let (c, _) = compare_compare_csv(&shuffled, &reports, &ids(3), 1, false);
+    assert!(all_match(&c), "{:?}", c.items);
+    let cells = |c: &Compared| c.items.iter().map(|i| i.cells).collect::<Vec<_>>();
+    assert_eq!(cells(&c), cells(&plain));
 }
 
 fn export_of(body: &[u8]) -> Compared {

@@ -30,7 +30,7 @@ fn structure_yaml_parses_in_engine() {
             }
         }
     }
-    assert!(compare_runs >= 8, "비교 시험의 run이 {compare_runs}개뿐");
+    assert_eq!(compare_runs, 10, "비교 시험의 run이 {compare_runs}개");
 }
 
 use handicap_verify::cases::{Suite, suite};

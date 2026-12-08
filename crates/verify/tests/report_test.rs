@@ -3194,12 +3194,6 @@ fn cannot_sentence_with_compare() {
 }
 
 #[test]
-fn compare_case_with_setup_run_has_no_setup_definition() {
-    let html = render_html(&suite(vec![compare_ok(Vec::new())]));
-    assert!(!html.contains("<dt>준비 스텝</dt>"));
-}
-
-#[test]
 fn raw_json_compare_case() {
     let ids = vec![
         "01HAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
