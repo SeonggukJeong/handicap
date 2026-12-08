@@ -423,6 +423,9 @@ fn suite_title(s: Suite) -> &'static str {
     }
 }
 
+const COMPARE_CONFIRMED: &str =
+    "비교 화면에서 내려받은 CSV의 run별 값과 변화율이 리포트의 값과 같았다.";
+
 /// 「결과 해석의 범위와 한계」의 첫 줄. 불일치나 실행 실패가 있으면 확인된 것을 말하지 않는다.
 fn confirmed_text(
     suite: Suite,
@@ -516,12 +519,17 @@ pub fn render_html(r: &SuiteResult) -> String {
     let over60_cases: Vec<&CaseResult> = r.cases.iter().filter(|c| c.over60).collect();
     let over60_judged = over60_cases.iter().any(|c| compared(c));
     let over60_all_match = !over60_cases.is_empty() && over60_cases.iter().all(|c| all_match(c));
-    let has_exports = r.cases.iter().any(|c| match &c.outcome {
-        CaseOutcome::Compared(items) => items
-            .iter()
-            .any(|i| i.section.as_deref() == Some(SECTION_EXPORTS)),
-        _ => false,
+    let has_exports = r.cases.iter().any(|c| {
+        !c.compare
+            && match &c.outcome {
+                CaseOutcome::Compared(items) => items
+                    .iter()
+                    .any(|i| i.section.as_deref() == Some(SECTION_EXPORTS)),
+                _ => false,
+            }
     });
+    let has_compare = r.cases.iter().any(|c| c.compare && compared(c));
+    let compare_only = has_compare && r.cases.iter().all(|c| !compared(c) || c.compare);
     let mut h = String::new();
     h.push_str("<!doctype html>\n<html lang=\"ko\">\n<head>\n<meta charset=\"utf-8\">\n");
     h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
@@ -669,7 +677,11 @@ pub fn render_html(r: &SuiteResult) -> String {
         if let Some(id) = c.run_id.as_ref().filter(|_| !matches!(st, State::Skipped)) {
             let _ = write!(extra, " · run {}", esc(id));
         }
-        if !matches!(st, State::Failed | State::Skipped) {
+        if !c.run_ids.is_empty() && !matches!(st, State::Skipped) {
+            let ids: Vec<String> = c.run_ids.iter().map(|id| esc(id)).collect();
+            let _ = write!(extra, " · run {}", ids.join(", "));
+        }
+        if !c.compare && !matches!(st, State::Failed | State::Skipped) {
             let _ = write!(
                 extra,
                 " · 새 연결 요청 {}건",
@@ -816,6 +828,9 @@ pub fn render_html(r: &SuiteResult) -> String {
     if has_exports {
         defs.push(("내보낸 파일", "시험마다 그 run의 CSV와 XLSX를 내려받아 같은 기준의 리포트 값과 칸 하나하나 맞댄다. 허용 폭은 없다. 행 하나는 파일의 한 묶음(XLSX는 시트 하나)이고 값은 어긋난 칸 수이다. 리포트에 있는 줄이 파일에 없거나 리포트에 없는 줄이 파일에 있어도 어긋난 칸으로 센다. XLSX는 숫자 칸의 값이 리포트 값과 비트까지 같아야 하고, 숫자여야 할 칸에 글자가 들어 있으면 어긋난 칸이다. 「시트 구성」 행은 있어야 하는 시트와 파일의 시트 이름을 맞댄다. 진단·계단 시트는 있고 없음만 본다. 초별 값 시트의 초는 시험의 첫 초부터 센 번호로 적고, 유지 구간의 두 끝은 값 대신 리포트 값과의 차이만 적는다. 파일은 늘 그 run의 기본 표본 기준이고, 통과한 요청과 실패한 요청을 나눠 기록한 run(이 도구가 만드는 run은 모두 그렇다)에서 기본 표본은 통과한 요청이다. 맞댄 칸 하나하나는 --dump-exports를 주면 exports-<시험 id>.csv에 남는다.".to_string()));
     }
+    if has_compare {
+        defs.push(("비교 내보내기", "같은 시나리오로 run을 둘이나 셋 만든 뒤 비교 화면의 CSV 내보내기를 내려받아 맞댄다. run마다의 값은 그 run의 리포트 값과, 변화율은 검증 도구가 두 run의 리포트 값으로 따로 계산한 값과 글자 하나까지 같아야 한다. 기준 run을 바꿔 가며 내려받으므로 같은 run 묶음에서 행이 기준마다 한 벌씩 나온다. 비교 파일은 run마다 기본 기준(유지 구간을 준 run은 유지 구간)과 기본 표본의 값을 담는다. 「기다린 갈래」 행은 그 시험이 확인하려던 경우(기준이 0인 지표, 값이 없는 칸, 한쪽 run에만 있는 스텝, 60초로 잘린 값 등)가 받은 파일에 실제로 있었는지를 세며, 값은 나오지 않은 경우의 수이다.".to_string()));
+    }
     for (k, v) in &defs {
         let _ = writeln!(h, "    <dt>{}</dt><dd>{}</dd>", esc(k), esc(v));
     }
@@ -848,15 +863,23 @@ pub fn render_html(r: &SuiteResult) -> String {
     if has_exports {
         confirmed_extra.push_str(" 내려받은 CSV·XLSX의 숫자가 리포트의 값과 같았다.");
     }
-    let confirmed = confirmed_text(
-        r.suite,
-        matched,
-        &mismatches,
-        &failures,
-        has_structure,
-        total,
-        &confirmed_extra,
-    );
+    if has_compare {
+        confirmed_extra.push(' ');
+        confirmed_extra.push_str(COMPARE_CONFIRMED);
+    }
+    let confirmed = if compare_only && total > 0 && mismatches.is_empty() && failures.is_empty() {
+        format!("이 결과로 확인된 것: {COMPARE_CONFIRMED}")
+    } else {
+        confirmed_text(
+            r.suite,
+            matched,
+            &mismatches,
+            &failures,
+            has_structure,
+            total,
+            &confirmed_extra,
+        )
+    };
     let steps_phrase = if !has_structure {
         "여러 스텝·반복·분기·parallel이 있는 시나리오의 집계, "
     } else if r.suite == Suite::Short {
@@ -898,10 +921,15 @@ pub fn render_html(r: &SuiteResult) -> String {
     } else {
         "초별 창 값·유지 구간 기준·표준편차, 60초를 넘는 응답".to_string()
     };
-    let export_phrase = if has_exports {
-        "비교 내보내기·계단 내보내기·진단 내보내기·XLSX의 진단·계단 시트·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"
-    } else {
-        "CSV·XLSX·인쇄 숫자와 리포트 API의 일치"
+    let export_phrase = match (has_exports, has_compare) {
+        (true, false) => {
+            "비교 내보내기·계단 내보내기·진단 내보내기·XLSX의 진단·계단 시트·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"
+        }
+        (true, true) => {
+            "비교 XLSX·계단 내보내기·진단 내보내기(run 하나·비교)·XLSX의 진단·계단 시트·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"
+        }
+        (false, false) => "CSV·XLSX·인쇄 숫자와 리포트 API의 일치",
+        (false, true) => "run 하나의 CSV·XLSX·비교 XLSX·인쇄 숫자와 리포트 API의 일치",
     };
     let cannot = format!(
         "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}{fanout_phrase}{seconds_phrase}, {export_phrase}, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차{redirect_tail}."
@@ -982,6 +1010,12 @@ fn case_json(c: &CaseResult, c_os: &str) -> Value {
     let obj = v.as_object_mut().expect("object");
     if let Some(id) = &c.run_id {
         obj.insert("run_id".to_string(), json!(id));
+    }
+    if c.compare {
+        obj.insert("compare".to_string(), json!(true));
+        if !c.run_ids.is_empty() {
+            obj.insert("run_ids".to_string(), json!(c.run_ids));
+        }
     }
     if let Some(rows) = &c.seconds {
         obj.insert("seconds".to_string(), rows.clone());

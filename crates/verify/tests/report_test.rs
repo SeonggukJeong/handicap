@@ -1179,7 +1179,6 @@ fn write_extreme_sample() {
         std::path::PathBuf::from,
     );
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("report.html"), render_html(&r)).unwrap();
 
     // 짧은 판이 모두 일치한 경우: 「이 결과로 확인된 것(짧은 판)」 문장을 보려고.
     let short_case = |id: &'static str, title: &'static str| {
@@ -1305,6 +1304,60 @@ fn write_extreme_sample() {
     skipped.fanout = true;
     let sample = suite(vec![st, fan, skipped]);
     std::fs::write(dir.join("report-structure.html"), render_html(&sample)).unwrap();
+
+    // 비교 내보내기 시험: 모두 일치인 것 하나, 가장 긴 모양(어긋난 칸 20개 + 나머지 줄, 64자 글자) 하나.
+    use handicap_verify::exports_compare::{
+        BRANCH_LABEL, BUNDLE_BASIS, BUNDLE_SETUP_CHANGES, BUNDLE_SETUP_VALUES, BUNDLE_STEP_CHANGES,
+        BUNDLE_STEP_VALUES, BUNDLE_SUMMARY_CHANGES, BUNDLE_SUMMARY_VALUES, csv_label,
+    };
+    let cmp_item = |label: String, mismatched: usize, details: Vec<String>| {
+        let mut i = count(&label, 0.0, mismatched as f64);
+        i.reference = Reference::Expected;
+        i.section = Some("내보낸 파일".to_string());
+        i.cells = Some(120);
+        i.details = details;
+        i
+    };
+    let mut ok_items: Vec<Item> = Vec::new();
+    for base in 0..3 {
+        for name in [
+            BUNDLE_SUMMARY_VALUES,
+            BUNDLE_SUMMARY_CHANGES,
+            BUNDLE_STEP_VALUES,
+            BUNDLE_STEP_CHANGES,
+            BUNDLE_SETUP_VALUES,
+            BUNDLE_SETUP_CHANGES,
+            BUNDLE_BASIS,
+        ] {
+            ok_items.push(cmp_item(csv_label(base, name), 0, Vec::new()));
+        }
+    }
+    ok_items.push(cmp_item(BRANCH_LABEL.to_string(), 0, Vec::new()));
+    let mut cmp_ok = compare_case_result(
+        vec![
+            "01HAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+            "01HBBBBBBBBBBBBBBBBBBBBBBB".to_string(),
+            "01HCCCCCCCCCCCCCCCCCCCCCCC".to_string(),
+        ],
+        CaseOutcome::Compared(ok_items),
+    );
+    cmp_ok.title = "비교 CSV의 run별 값";
+    let mut long_details: Vec<String> = (1..=20)
+        .map(|n| format!("{} · 변화율: 파일 {n}.5, 계산 {n}.25", "k".repeat(64)))
+        .collect();
+    long_details.push("보이지 않은 나머지 5칸".to_string());
+    let mut cmp_long = compare_case_result(
+        Vec::new(),
+        CaseOutcome::Compared(vec![
+            cmp_item(csv_label(2, "스텝 통계의 변화율"), 25, long_details),
+            cmp_item(BRANCH_LABEL.to_string(), 0, Vec::new()),
+        ]),
+    );
+    cmp_long.id = "cmp_steps";
+    cmp_long.title = "비교 CSV의 스텝 통계";
+    r.cases.push(cmp_ok);
+    r.cases.push(cmp_long);
+    std::fs::write(dir.join("report.html"), render_html(&r)).unwrap();
 }
 
 /// `selector { … }` 규칙 본문 하나.
@@ -3008,4 +3061,161 @@ fn sample_xlsx_rows() -> Vec<Item> {
         "풀린 크기가 상한을 넘음",
     ));
     rows
+}
+
+const COMPARE_DEF: &str = "같은 시나리오로 run을 둘이나 셋 만든 뒤 비교 화면의 CSV 내보내기를 내려받아 맞댄다. run마다의 값은 그 run의 리포트 값과, 변화율은 검증 도구가 두 run의 리포트 값으로 따로 계산한 값과 글자 하나까지 같아야 한다. 기준 run을 바꿔 가며 내려받으므로 같은 run 묶음에서 행이 기준마다 한 벌씩 나온다. 비교 파일은 run마다 기본 기준(유지 구간을 준 run은 유지 구간)과 기본 표본의 값을 담는다. 「기다린 갈래」 행은 그 시험이 확인하려던 경우(기준이 0인 지표, 값이 없는 칸, 한쪽 run에만 있는 스텝, 60초로 잘린 값 등)가 받은 파일에 실제로 있었는지를 세며, 값은 나오지 않은 경우의 수이다.";
+const COMPARE_CONFIRMED: &str =
+    "비교 화면에서 내려받은 CSV의 run별 값과 변화율이 리포트의 값과 같았다.";
+
+fn compare_item(label: &str, verdict: Verdict) -> Item {
+    let mut i = count(
+        label,
+        0.0,
+        if verdict == Verdict::Match { 0.0 } else { 1.0 },
+    );
+    i.section = Some("내보낸 파일".to_string());
+    i.cells = Some(4);
+    i
+}
+
+fn compare_case_result(run_ids: Vec<String>, outcome: CaseOutcome) -> CaseResult {
+    let mut c = case("cmp_change", "비교 CSV의 변화율", outcome);
+    c.compare = true;
+    c.run_ids = run_ids;
+    c.new_conn_requests = 0;
+    c
+}
+
+fn compare_ok(run_ids: Vec<String>) -> CaseResult {
+    compare_case_result(
+        run_ids,
+        CaseOutcome::Compared(vec![
+            compare_item(
+                "비교 CSV(기준 run 1) · 요약 지표의 run별 값",
+                Verdict::Match,
+            ),
+            compare_item("기다린 갈래", Verdict::Match),
+        ]),
+    )
+}
+
+fn h4_of(html: &str, n: usize) -> String {
+    let start = html
+        .find(&format!("<h4 style=\"margin:16px 0 6px\">{n}. "))
+        .unwrap();
+    let end = start + html[start..].find("</h4>").unwrap();
+    html[start..end].to_string()
+}
+
+fn exports_case() -> CaseResult {
+    case(
+        "fixed",
+        "고정 지연",
+        CaseOutcome::Compared(vec![
+            count("요청 수", 2.0, 2.0),
+            compare_item("CSV · 스텝 표와 전체 줄", Verdict::Match),
+        ]),
+    )
+}
+
+#[test]
+fn compare_block_has_no_new_conn_text() {
+    let html = render_html(&suite(vec![
+        simple().cases.remove(0),
+        compare_ok(Vec::new()),
+    ]));
+    assert!(h4_of(&html, 1).contains("· 새 연결 요청 20건"));
+    assert!(!h4_of(&html, 2).contains("새 연결 요청"));
+}
+
+#[test]
+fn compare_block_lists_run_ids() {
+    let ids = vec![
+        "01HAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+        "01HBBBBBBBBBBBBBBBBBBBBBBB".to_string(),
+    ];
+    let html = render_html(&suite(vec![compare_ok(ids)]));
+    assert!(
+        h4_of(&html, 1).contains("· run 01HAAAAAAAAAAAAAAAAAAAAAAA, 01HBBBBBBBBBBBBBBBBBBBBBBB")
+    );
+    let html = render_html(&suite(vec![compare_ok(Vec::new())]));
+    assert!(!h4_of(&html, 1).contains("· run "));
+}
+
+#[test]
+fn compare_definition_present_only_with_compare_cases() {
+    let with = render_html(&suite(vec![exports_case(), compare_ok(Vec::new())]));
+    assert!(with.contains("<dt>비교 내보내기</dt>"));
+    assert!(with.contains(&format!("<dd>{COMPARE_DEF}</dd>")));
+    let without = render_html(&suite(vec![exports_case()]));
+    assert!(!without.contains("<dt>비교 내보내기</dt>"));
+    let failed = render_html(&suite(vec![compare_case_result(
+        Vec::new(),
+        CaseOutcome::ExecFailed("x".to_string()),
+    )]));
+    assert!(!failed.contains("<dt>비교 내보내기</dt>"));
+}
+
+#[test]
+fn confirmed_sentence_mentions_compare_csv() {
+    let with = render_html(&suite(vec![
+        simple().cases.remove(0),
+        compare_ok(Vec::new()),
+    ]));
+    assert!(with.contains(&format!(" {COMPARE_CONFIRMED}")));
+    let without = render_html(&simple());
+    assert!(!without.contains(COMPARE_CONFIRMED));
+}
+
+#[test]
+fn compare_only_run_says_nothing_about_single_run_files() {
+    let html = render_html(&suite(vec![compare_ok(Vec::new())]));
+    assert!(!html.contains("<dt>내보낸 파일</dt>"));
+    assert!(!html.contains("내려받은 CSV·XLSX의 숫자가"));
+    assert!(html.contains("<dt>비교 내보내기</dt>"));
+    assert!(html.contains(&format!(
+        "<li>이 결과로 확인된 것: {COMPARE_CONFIRMED}</li>"
+    )));
+    assert!(!html.contains("빠짐없이 세고"));
+    assert!(html.contains("run 하나의 CSV·XLSX·비교 XLSX·인쇄 숫자와 리포트 API의 일치"));
+}
+
+#[test]
+fn cannot_sentence_with_compare() {
+    let both = render_html(&suite(vec![exports_case(), compare_ok(Vec::new())]));
+    assert!(both.contains("비교 XLSX·계단 내보내기·진단 내보내기(run 하나·비교)·XLSX의 진단·계단 시트·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
+    assert!(!both.contains("비교 내보내기·계단"));
+    let plain = render_html(&suite(vec![exports_case()]));
+    assert!(plain.contains(
+        "비교 내보내기·계단 내보내기·진단 내보내기·XLSX의 진단·계단 시트·인쇄 숫자와 리포트의 일치"
+    ));
+    let neither = render_html(&simple());
+    assert!(neither.contains("CSV·XLSX·인쇄 숫자와 리포트 API의 일치"));
+}
+
+#[test]
+fn compare_case_with_setup_run_has_no_setup_definition() {
+    let html = render_html(&suite(vec![compare_ok(Vec::new())]));
+    assert!(!html.contains("<dt>준비 스텝</dt>"));
+}
+
+#[test]
+fn raw_json_compare_case() {
+    let ids = vec![
+        "01HAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+        "01HBBBBBBBBBBBBBBBBBBBBBBB".to_string(),
+    ];
+    let raw = raw_json(&suite(vec![simple().cases.remove(0), compare_ok(ids)]));
+    let c = &raw["cases"][1];
+    assert_eq!(c["compare"], true);
+    assert_eq!(
+        c["run_ids"],
+        json!(["01HAAAAAAAAAAAAAAAAAAAAAAA", "01HBBBBBBBBBBBBBBBBBBBBBBB"])
+    );
+    assert!(c.get("run_id").is_none());
+    assert!(raw["cases"][0].get("compare").is_none());
+    assert!(raw["cases"][0].get("run_ids").is_none());
+    let none = raw_json(&suite(vec![compare_ok(Vec::new())]));
+    assert!(none["cases"][0].get("run_ids").is_none());
+    assert_eq!(none["cases"][0]["compare"], true);
 }
