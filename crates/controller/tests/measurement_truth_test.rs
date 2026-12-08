@@ -571,3 +571,231 @@ fn real_report_to_csv_matches_verify() {
     let items = compare_csv(&rows, &other, "", true, false).items;
     assert_eq!(items[1].verdict, Verdict::Mismatch);
 }
+
+/// (run 전체 기준, 유지 구간 기준)
+fn xlsx_fixtures() -> (
+    handicap_controller::report::ReportJson,
+    handicap_controller::report::ReportJson,
+) {
+    let stats = |max_us: u64, capped: bool| {
+        serde_json::json!({
+            "min_us": 1000, "mean_us": 2500, "p50_us": 2000, "p90_us": 4000,
+            "p95_us": 5000, "p99_us": 6000, "max_us": max_us, "stdev_us": 1234,
+            "capped": capped
+        })
+    };
+    let step = |id: &str, count: u64, error_count: u64| {
+        serde_json::json!({
+            "step_id": id, "count": count, "error_count": error_count,
+            "status_counts": {}, "p50_ms": 2, "p95_ms": 5, "p99_ms": 6,
+            "stats": stats(7001, false), "loop_breakdown": []
+        })
+    };
+    let (s1, s2) = ("01HX0000000000000000000011", "01HX0000000000000000000012");
+    let build = |selected: &str,
+                 count: u64,
+                 errors: u64,
+                 rps: f64,
+                 duration: u64,
+                 max_us: u64,
+                 capped: bool,
+                 steps: [serde_json::Value; 2],
+                 windows: Vec<serde_json::Value>,
+                 distribution: serde_json::Value| {
+        serde_json::from_value::<handicap_controller::report::ReportJson>(serde_json::json!({
+            "run": {
+                "id": "01HX0000000000000000000001", "scenario_id": "01HX0000000000000000000002",
+                "status": "completed", "profile": {}, "env": {},
+                "started_at": 1000, "ended_at": 4000, "created_at": 1000
+            },
+            "scenario_yaml": "",
+            "summary": {
+                "count": count, "errors": errors, "rps": rps, "duration_seconds": duration,
+                "mean_ms": 2, "p50_ms": 2, "p95_ms": 5, "p99_ms": 6,
+                "stats": stats(max_us, capped)
+            },
+            "windows": windows,
+            "steps": steps,
+            "status_distribution": distribution,
+            "if_breakdown": [{
+                "step_id": "01HX0000000000000000000031",
+                "branches": [{ "branch": "then", "count": 4 }, { "branch": "none", "count": 1 }]
+            }],
+            "insights": [{ "kind": "slow_step", "severity": "info" }],
+            "validity": {
+                "level": "limited",
+                "reasons": [
+                    { "kind": "a", "severity": "info" },
+                    { "kind": "b", "severity": "info" }
+                ]
+            },
+            "basis": {
+                "selected": selected, "default": "steady", "state": "measured",
+                "config": { "ramp_seconds": 1, "hold_seconds": 2, "discard_seconds": 0 },
+                "window": {
+                    "start_ms": 1_700_000_001_000_i64, "end_ms": 1_700_000_003_000_i64,
+                    "measured_seconds": 2
+                },
+                "t0_estimated": false, "dropped_whole_run": false
+            },
+            "sample": { "selected": "passed", "default": "passed", "split": true },
+            "latency_basis": { "selected": "body" },
+            "setup": {
+                "ok": 5, "failed": 1, "interrupted": 0,
+                "steps": [{
+                    "step_id": "01HX0000000000000000000021", "count": 6, "errors": 1,
+                    "p50_ms": 12, "p95_ms": 70000, "max_ms": 70000,
+                    "status_counts": { "0": 1, "200": 5 }, "failure_kinds": { "timeout": 1 }
+                }]
+            }
+        }))
+        .expect("픽스처가 ReportJson으로 읽힌다")
+    };
+    let w0 = serde_json::json!({
+        "ts_second": 1_700_000_000_i64, "step_id": s1, "count": 20, "error_count": 3,
+        "status_counts": {}, "p50_ms": 2, "p95_ms": 5, "p99_ms": 70_000,
+        "mean_us": 2500, "capped": false
+    });
+    let w1 = serde_json::json!({
+        "ts_second": 1_700_000_000_i64, "step_id": s2, "count": 10, "error_count": 10,
+        "status_counts": {}, "p50_ms": 0, "p95_ms": 0, "p99_ms": 0
+    });
+    let w2 = serde_json::json!({
+        "ts_second": 1_700_000_001_i64, "step_id": s1, "count": 5, "error_count": 0,
+        "status_counts": {}, "p50_ms": 1, "p95_ms": 2, "p99_ms": 3, "capped": true
+    });
+    let whole = build(
+        "whole",
+        30,
+        13,
+        10.5,
+        3,
+        60_000_000,
+        true,
+        [step(s1, 20, 3), step(s2, 10, 10)],
+        vec![w0, w1, w2.clone()],
+        serde_json::json!({ "200": 17, "500": 13 }),
+    );
+    let steady = build(
+        "steady",
+        12,
+        2,
+        6.0,
+        2,
+        7_001,
+        false,
+        [step(s1, 8, 1), step(s2, 4, 1)],
+        vec![w2],
+        serde_json::json!({ "200": 10, "500": 2 }),
+    );
+    (whole, steady)
+}
+
+#[test]
+fn real_report_to_xlsx_matches_verify() {
+    use handicap_verify::compare::SecondFrame;
+    use handicap_verify::exports_xlsx::compare_xlsx;
+    use handicap_verify::xlsx_read::read_xlsx;
+    let (whole, steady) = xlsx_fixtures();
+    let frame = SecondFrame {
+        base: 1_700_000_000,
+        span: 1_699_999_940..=1_700_000_061,
+    };
+    let (jw, js) = (
+        serde_json::to_value(&whole).unwrap(),
+        serde_json::to_value(&steady).unwrap(),
+    );
+
+    let bytes = handicap_controller::export::report_to_xlsx(&whole, Some(&steady));
+    let book = read_xlsx(&bytes).expect("컨트롤러가 낸 XLSX를 읽는다");
+    assert_eq!(
+        book.names,
+        [
+            "Summary",
+            "Steps",
+            "Setup",
+            "Windows",
+            "Status",
+            "Branches",
+            "Insights",
+            "Other basis"
+        ]
+    );
+    let items = compare_xlsx(&book, &jw, Some(&js), Some(&frame), "whole", true, false).items;
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "run 전체 기준 XLSX · 시트 구성",
+            "run 전체 기준 XLSX · 요약 시트",
+            "run 전체 기준 XLSX · 스텝 시트",
+            "run 전체 기준 XLSX · 준비 스텝 시트",
+            "run 전체 기준 XLSX · 초별 값 시트",
+            "run 전체 기준 XLSX · 상태 코드 시트",
+            "run 전체 기준 XLSX · 분기 시트",
+            "run 전체 기준 XLSX · 다른 기준 시트",
+            "run 전체 기준 XLSX · 전체 줄의 최대",
+            "run 전체 기준 XLSX · 전체 줄의 잘림 표시",
+        ]
+    );
+    for i in &items {
+        assert_eq!(i.verdict, Verdict::Match, "{} {:?}", i.label, i.details);
+    }
+
+    // 유지 구간 기준 파일: 다른 기준 시트가 run 전체 값을 담는다.
+    let bytes = handicap_controller::export::report_to_xlsx(&steady, Some(&whole));
+    let book_s = read_xlsx(&bytes).unwrap();
+    let items = compare_xlsx(
+        &book_s,
+        &js,
+        Some(&jw),
+        Some(&frame),
+        "steady",
+        false,
+        false,
+    )
+    .items;
+    for i in &items {
+        assert_eq!(i.verdict, Verdict::Match, "{} {:?}", i.label, i.details);
+    }
+
+    // 리포트 쪽 값 하나를 바꾸면 그 묶음만 불일치다.
+    let only_bad = |report: &serde_json::Value, other: &serde_json::Value, label: &str| {
+        let items = compare_xlsx(
+            &book,
+            report,
+            Some(other),
+            Some(&frame),
+            "whole",
+            true,
+            false,
+        )
+        .items;
+        let bad: Vec<&str> = items
+            .iter()
+            .filter(|i| i.verdict != Verdict::Match)
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(bad, [label]);
+    };
+    let mut r = jw.clone();
+    let rps = r["summary"]["rps"].as_f64().unwrap();
+    r["summary"]["rps"] = serde_json::json!(f64::from_bits(rps.to_bits() + 1));
+    only_bad(&r, &js, "run 전체 기준 XLSX · 요약 시트");
+    let mut r = jw.clone();
+    r["windows"][0]["p99_ms"] = serde_json::json!(59_999);
+    only_bad(&r, &js, "run 전체 기준 XLSX · 초별 값 시트");
+    let mut r = jw.clone();
+    r["status_distribution"]["200"] =
+        serde_json::json!(r["status_distribution"]["200"].as_u64().unwrap() + 1);
+    only_bad(&r, &js, "run 전체 기준 XLSX · 상태 코드 시트");
+    let mut r = jw.clone();
+    r["if_breakdown"][0]["branches"][0]["count"] = serde_json::json!(999);
+    only_bad(&r, &js, "run 전체 기준 XLSX · 분기 시트");
+    let mut r = jw.clone();
+    r["setup"]["steps"][0]["status_counts"]["200"] = serde_json::json!(999);
+    only_bad(&r, &js, "run 전체 기준 XLSX · 준비 스텝 시트");
+    let mut o = js.clone();
+    o["steps"][0]["count"] = serde_json::json!(o["steps"][0]["count"].as_u64().unwrap() + 1);
+    only_bad(&jw, &o, "run 전체 기준 XLSX · 다른 기준 시트");
+}
