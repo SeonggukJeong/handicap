@@ -177,6 +177,21 @@ pub fn step_val(report: &Value, step_id: &str, metric: &str) -> Val {
     step_in(report, step, metric)
 }
 
+/// `step_index`로 찾은 스텝의 지표 하나와, 그 run에 그 스텝이 없는지.
+/// 없으면 `Missing`, 같은 id가 둘이면 `Unreadable`.
+pub(crate) fn indexed_step_val(
+    report: &Value,
+    index: &HashMap<&str, Option<&Value>>,
+    step_id: &str,
+    metric: &str,
+) -> (Val, bool) {
+    match index.get(step_id) {
+        None => (Val::Missing, true),
+        Some(None) => (Val::Unreadable, false),
+        Some(Some(s)) => (step_in(report, s, metric), false),
+    }
+}
+
 /// 이미 찾은 스텝 줄에서 시간 지표 하나를 읽는다.
 fn step_in(report: &Value, step: &Value, metric: &str) -> Val {
     time_val(
@@ -264,14 +279,14 @@ pub const BUNDLE_SETUP_CHANGES: &str = "준비 줄의 변화율";
 pub const BUNDLE_BASIS: &str = "기준 줄";
 pub const BRANCH_LABEL: &str = "기다린 갈래";
 
-const RUN_COLS: [&str; MAX_RUNS] = ["run 1", "run 2", "run 3"];
+pub(crate) const RUN_COLS: [&str; MAX_RUNS] = ["run 1", "run 2", "run 3"];
 const DELTA_COLS: [&str; MAX_RUNS] = ["delta_pct run 1", "delta_pct run 2", "delta_pct run 3"];
 const KEY_METRIC: &str = "metric";
 const KEYS_SETUP: [&str; 2] = ["setup_ok", "setup_failed"];
 const KEY_BASIS: &str = "basis";
 const KEY_LATENCY_BASIS: &str = "latency_basis";
 const STEP_PREFIX: &str = "step:";
-const REASON_NO_SUMMARY: &str = "리포트에 summary가 없음";
+pub(crate) const REASON_NO_SUMMARY: &str = "리포트에 summary가 없음";
 const REASON_NO_STEPS: &str = "리포트에 steps가 없음";
 const REASON_STEP_NO_ID: &str = "리포트의 스텝 줄에 step_id가 없음";
 /// 리포트의 스텝 id(`steps[].step_id`·`setup.steps[].step_id`) 한 개의 바이트 상한.
@@ -311,7 +326,7 @@ pub fn mask_ids(text: &str, run_ids: &[String]) -> String {
     out
 }
 
-fn masked<'a>(text: &'a str, run_ids: &[String]) -> Cow<'a, str> {
+pub(crate) fn masked<'a>(text: &'a str, run_ids: &[String]) -> Cow<'a, str> {
     if run_ids
         .iter()
         .any(|id| !id.is_empty() && text.contains(id.as_str()))
@@ -339,6 +354,16 @@ pub struct Seen {
     pub no_setup_blank: bool,
     /// `capped` 칸.
     pub capped: bool,
+    /// XLSX 「▲ 신규」 칸.
+    pub new_text: bool,
+    /// XLSX 「동일」 칸.
+    pub same_text: bool,
+    /// 기다린 XLSX `Setup` 시트가 파일에 있음.
+    pub setup_sheet: bool,
+    /// XLSX 「▲ —」 칸.
+    pub capped_up: bool,
+    /// XLSX 「▼ —」 칸.
+    pub capped_down: bool,
 }
 
 impl Seen {
@@ -350,6 +375,11 @@ impl Seen {
         self.mixed_basis |= o.mixed_basis;
         self.no_setup_blank |= o.no_setup_blank;
         self.capped |= o.capped;
+        self.new_text |= o.new_text;
+        self.same_text |= o.same_text;
+        self.setup_sheet |= o.setup_sheet;
+        self.capped_up |= o.capped_up;
+        self.capped_down |= o.capped_down;
     }
 }
 
@@ -480,8 +510,47 @@ pub(crate) fn has_long_step_id(steps: Option<&Value>) -> bool {
     })
 }
 
+/// 스텝 묶음을 만들 수 없는 사유: steps 없음 → 너무 많음 → id 없음 → id가 너무 김.
+pub(crate) fn steps_reason(reports: &[Value]) -> Option<&'static str> {
+    if reports
+        .iter()
+        .any(|r| !r.get("steps").is_some_and(Value::is_array))
+    {
+        Some(REASON_NO_STEPS)
+    } else if reports.iter().any(|r| too_many_steps(r.get("steps"))) {
+        Some(REPORT_STEPS_TOO_MANY)
+    } else if reports.iter().any(has_unnamed_step) {
+        Some(REASON_STEP_NO_ID)
+    } else if reports.iter().any(|r| has_long_step_id(r.get("steps"))) {
+        Some(REASON_STEP_ID_TOO_LONG)
+    } else {
+        None
+    }
+}
+
+/// 리포트가 2..=`MAX_RUNS`개가 아니거나 run id 수가 다르거나 기준이 범위 밖이면 불일치 한 줄.
+pub(crate) fn run_shape_item(
+    reports: &[Value],
+    run_ids: &[String],
+    base: usize,
+    label: impl FnOnce() -> String,
+) -> Option<Item> {
+    let n = reports.len();
+    if (2..=MAX_RUNS).contains(&n) && run_ids.len() == n && base < n {
+        return None;
+    }
+    Some(export_item(
+        label(),
+        Unit::Count,
+        0.0,
+        f64::NAN,
+        Verdict::Mismatch,
+        Some("run이 2~3개가 아니거나 리포트·run id 수가 다름".to_string()),
+    ))
+}
+
 /// 한 리포트의 스텝 id → 그 줄. 같은 id가 둘이면 None.
-fn step_index(report: &Value) -> HashMap<&str, Option<&Value>> {
+pub(crate) fn step_index(report: &Value) -> HashMap<&str, Option<&Value>> {
     let mut map = HashMap::new();
     let named = report
         .get("steps")
@@ -507,7 +576,7 @@ fn summary_lines(reports: &[Value], base: usize) -> Vec<Line> {
         .collect()
 }
 
-fn step_ids(indexes: &[HashMap<&str, Option<&Value>>]) -> BTreeSet<String> {
+pub(crate) fn step_ids(indexes: &[HashMap<&str, Option<&Value>>]) -> BTreeSet<String> {
     indexes
         .iter()
         .flat_map(|m| m.keys().map(|k| k.to_string()))
@@ -522,24 +591,11 @@ fn step_lines(
     let mut out = Vec::new();
     for id in step_ids(indexes) {
         for metric in STEP_METRICS {
-            let mut vals = Vec::with_capacity(reports.len());
-            let mut absent = Vec::with_capacity(reports.len());
-            for (r, idx) in reports.iter().zip(indexes) {
-                match idx.get(id.as_str()) {
-                    None => {
-                        vals.push(Val::Missing);
-                        absent.push(true);
-                    }
-                    Some(None) => {
-                        vals.push(Val::Unreadable);
-                        absent.push(false);
-                    }
-                    Some(Some(s)) => {
-                        vals.push(step_in(r, s, metric));
-                        absent.push(false);
-                    }
-                }
-            }
+            let (vals, absent): (Vec<Val>, Vec<bool>) = reports
+                .iter()
+                .zip(indexes)
+                .map(|(r, idx)| indexed_step_val(r, idx, &id, metric))
+                .unzip();
             let key = format!("{STEP_PREFIX}{id}:{metric}");
             out.push(num_line(key, Kind::Step, true, vals, absent, base, true));
         }
@@ -818,7 +874,7 @@ fn route_unknown(slots: &mut Slots<'_>, key: Option<&str>, ids: &[String]) {
     }
 }
 
-fn is_object_in_all(reports: &[Value], key: &str) -> bool {
+pub(crate) fn is_object_in_all(reports: &[Value], key: &str) -> bool {
     reports
         .iter()
         .all(|r| r.get(key).is_some_and(Value::is_object))
@@ -833,17 +889,10 @@ pub fn compare_compare_csv(
     base: usize,
     keep_checks: bool,
 ) -> (Compared, Seen) {
-    let n = reports.len();
     let mut seen = Seen::default();
-    if !(2..=MAX_RUNS).contains(&n) || run_ids.len() != n || base >= n {
-        let item = export_item(
-            csv_label(base, "run 구성이 맞지 않음"),
-            Unit::Count,
-            0.0,
-            f64::NAN,
-            Verdict::Mismatch,
-            Some("run이 2~3개가 아니거나 리포트·run id 수가 다름".to_string()),
-        );
+    if let Some(item) = run_shape_item(reports, run_ids, base, || {
+        csv_label(base, "run 구성이 맞지 않음")
+    }) {
         let out = Compared {
             items: vec![item],
             checks: Vec::new(),
@@ -864,21 +913,7 @@ pub fn compare_compare_csv(
     };
 
     let summary_dead = !is_object_in_all(reports, "summary");
-    let steps_missing = reports
-        .iter()
-        .any(|r| !r.get("steps").is_some_and(Value::is_array));
-    let steps_over = reports.iter().any(|r| too_many_steps(r.get("steps")));
-    let steps_reason = if steps_missing {
-        Some(REASON_NO_STEPS)
-    } else if steps_over {
-        Some(REPORT_STEPS_TOO_MANY)
-    } else if reports.iter().any(has_unnamed_step) {
-        Some(REASON_STEP_NO_ID)
-    } else if reports.iter().any(|r| has_long_step_id(r.get("steps"))) {
-        Some(REASON_STEP_ID_TOO_LONG)
-    } else {
-        None
-    };
+    let steps_reason = steps_reason(reports);
     let step_rows = match steps_reason {
         Some(_) => Vec::new(),
         None => {
