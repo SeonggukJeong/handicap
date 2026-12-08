@@ -57,13 +57,19 @@ pub const READ_SHEETS: [&str; 7] = [
 pub const MAX_INFLATED: u64 = 256 * 1024 * 1024;
 pub const MAX_XLSX_PART: u64 = 16 * 1024 * 1024;
 pub const MAX_XLSX_TEXT: usize = 64 * 1024 * 1024;
-/// 시트 XML에서 (가) 꼴 하나(`<`부터 그 끝까지)의 바이트 수와 (나) 한 칸이 시작한 뒤 다음 칸이
-/// 시작하기 전까지 쌓인 글자(꼴 밖) 바이트 수의 상한(1 MiB = 1,048,576). `SheetLexer`가 쓴다.
+/// 시트 XML에서 한 칸이 시작한 뒤 다음 칸이 시작하기 전까지 쌓인 글자(꼴 밖) 바이트 수와, 그 가운데
+/// `<t>` 안이면 꼴까지 더한 바이트 수의 상한(1 MiB = 1,048,576). `SheetLexer`가 쓴다.
 /// 실제 내보내기(`crates/controller/src/export.rs`, `add_worksheet()`만 쓰고 `constant_memory`를
 /// 켜지 않는다)의 시트에는 글자 마디가 없다: `rust_xlsxwriter` 0.79.4는 칸에 `<v>` 숫자와 공유 문자열
 /// 번호만 적고, 글자는 `xl/sharedStrings.xml`(`MAX_XLSX_PART`에 묶인다)에 적는다. 인라인 글자를
 /// 쓴다 해도 한 칸은 많아야 32,767자(`xlsx_text`) × 7바이트(제어 문자의 `_x001B_`꼴) = 229,369바이트다.
 pub const MAX_TEXT_RUN: usize = 1_048_576;
+/// 시트 XML에서 꼴 하나(시작·끝 꼴, 처리 지시 — `<`부터 그 끝 `>`까지)의 바이트 수 상한(64 KiB).
+/// quick-xml 0.31은 속성의 이름이 겹치는지 앞의 모든 속성과 견주고(`check_for_duplicates`), calamine
+/// 0.26.1 `get_attribute`는 속성 목록을 끝까지 훑으므로 꼴 하나의 비용은 길이의 제곱에 가깝다. 실제
+/// 내보내기(`report_to_xlsx`, 컨트롤러 테스트 `real_report_to_xlsx_matches_verify`의 두 파일)의 시트에서
+/// 가장 긴 꼴은 155바이트(`<worksheet xmlns=… xmlns:r=…>`)다.
+pub const MAX_XML_TAG: usize = 65_536;
 /// 시트 XML에서 동시에 열려 있는 요소 수의 상한. quick-xml 0.31은 `check_end_names`를 꺼도 열린
 /// 요소의 이름을 모두 모아 두므로(`opened_buffer`) 이 수와 `MAX_XML_NAME`의 곱(16,384바이트)이
 /// 그 크기를 묶는다. 실제 내보내기의 시트가 이 상한들 안인 것은 컨트롤러 테스트
@@ -226,13 +232,18 @@ enum CellMode {
 }
 
 /// 시트 XML 한 항목을 풀면서 바이트마다 훑는다(`write` 호출을 건너 상태를 잇고, 메모리는 고정).
-/// 넘으면 거부하는 것: (가) 꼴 하나(시작·끝 꼴, 처리 지시)가 `MAX_TEXT_RUN`바이트 (나) `calamine`이
+/// 넘으면 거부하는 것: (가) 꼴 하나(시작·끝 꼴, 처리 지시)가 `MAX_XML_TAG`바이트 (나) `calamine`이
 /// 새 칸을 시작한 뒤 다음 칸을 시작하기 전까지의 글자(꼴 밖 바이트)가 `MAX_TEXT_RUN`바이트(첫 칸 앞은
-/// 항목 처음부터 센다) (다) 열린 요소 `MAX_XML_DEPTH`개 · 시작 꼴 이름 `MAX_XML_NAME`바이트 (라) `<!`
-/// (주석·CDATA·DOCTYPE — 실제 내보내기는 쓰지 않는다). 꼴의 끝은 quick-xml 0.31과 같다: 시작 꼴은 따옴표
-/// 밖의 첫 `>`, 끝 꼴은 첫 `>`(따옴표를 보지 않는다), 처리 지시는 `?>`(quick-xml은 첫 `>`에서 끝내고 그
-/// 앞이 `?`가 아니면 오류다). (나)의 「새 칸」은 calamine이 실제로 칸을 시작하는 자리만이다 — 글자 칸
-/// 안(`<t>`·`<v>`·`<is>`)의 `<c>`는 calamine이 건너뛰며 글자를 계속 붙이므로 새로 세지 않는다.
+/// 항목 처음부터 센다). `<t>` 안(`CellMode::Run`)에서는 꼴의 바이트도 같은 수에 더한다 — calamine
+/// 0.26.1 `read_string`의 `<t>` 고리는 버퍼(`val_buf`)를 사건마다 비우지 않아 꼴도 쌓인다(다른 고리는
+/// 사건마다 비우거나 `read_to_end_into`로 건너뛴다) (다) 열린 요소 `MAX_XML_DEPTH`개 · 시작 꼴 이름
+/// `MAX_XML_NAME`바이트 (라) `<!` (주석·CDATA·DOCTYPE — 실제 내보내기는 쓰지 않는다). 꼴의 끝은
+/// quick-xml 0.31과 같다: 시작 꼴은 따옴표 밖의 첫 `>`, 끝 꼴은 첫 `>`(따옴표를 보지 않는다). 처리
+/// 지시는 `?` 바로 뒤의 `>`에서 끝난다고 보고 그때까지를 꼴 하나로 센다 — quick-xml은 첫 `>`에서
+/// 끝내고 그 앞이 `?`가 아니면 오류로 멈추므로, quick-xml이 받는 처리 지시에서는 두 끝이 같고 오류로
+/// 멈추는 파일에서는 이 훑기가 더 길게 센다. (나)의 「새 칸」은 calamine이 실제로 칸을 시작하는
+/// 자리만이다 — 글자 칸 안(`<t>`·`<v>`·`<is>`)의 `<c>`는 calamine이 건너뛰며 글자를 계속 붙이므로
+/// 새로 세지 않는다.
 struct SheetLexer {
     lex: Lex,
     construct: usize,
@@ -287,21 +298,27 @@ impl SheetLexer {
     }
 
     fn step(&mut self, b: u8) -> Result<(), ()> {
+        // `<t>` 안이면 꼴의 바이트(`<`·`>` 포함)도 칸의 수에 더한다. 꼴이 끝나 모드가 바뀌기 전에 세므로
+        // `</t>`는 세고 `<t>`는 세지 않는다.
+        if self.lex != Lex::Text || b == b'<' {
+            if self.mode == CellMode::Run {
+                self.chars = self.chars.saturating_add(1);
+            }
+        } else {
+            self.chars = self.chars.saturating_add(1);
+        }
+        if self.chars > MAX_TEXT_RUN {
+            return Err(());
+        }
         if self.lex == Lex::Text {
             if b == b'<' {
                 self.lex = Lex::AfterLt;
                 self.construct = 1;
-            } else {
-                self.chars = self.chars.saturating_add(1);
             }
-            return if self.chars > MAX_TEXT_RUN {
-                Err(())
-            } else {
-                Ok(())
-            };
+            return Ok(());
         }
         self.construct += 1;
-        if self.construct > MAX_TEXT_RUN {
+        if self.construct > MAX_XML_TAG {
             return Err(());
         }
         match self.lex {
@@ -509,22 +526,37 @@ impl std::io::Write for SheetLexer {
     }
 }
 
-/// `inflated_size`와 같고, `xl/worksheets/`로 시작하지 않는 항목은 하나가 `part_cap`을 넘어도 `TooBig`이다.
+/// `calamine` 0.26.1이 시트로 열 수 있는 항목 이름인가. calamine은 통합 문서 관계의 대상을 `xl/`로
+/// 시작하게 고친 뒤(`/xl/…` → `xl/…`, `xl/…` 그대로, 그 밖은 앞에 `xl/`) 둘째 마디가 `worksheets`·
+/// `chartsheets`·`dialogsheets`가 아니면 거부하고(`read_workbook`), 그 경로와 대소문자만 다른 항목을
+/// 연다(`xml_reader`의 `eq_ignore_ascii_case`). 그래서 열리는 항목의 이름은 ASCII 대소문자를 무시하면
+/// `xl/` + 그 셋 가운데 하나로 시작하고 그 뒤는 끝이거나 `/`다.
+fn is_sheet_entry(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["xl/worksheets", "xl/chartsheets", "xl/dialogsheets"]
+        .iter()
+        .any(|p| {
+            lower
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+}
+
+/// `inflated_size`와 같고, 시트가 아닌 항목(`is_sheet_entry`)은 하나가 `part_cap`을 넘어도 `TooBig`이다.
 /// 시트 항목은 같은 풀기에서 `SheetLexer`로도 훑는다: 그 상한을 넘으면 `TooMuchText`.
 pub fn inflated_size_capped(bytes: &[u8], cap: u64, part_cap: u64) -> Result<u64, XlsxError> {
     // `zip`(2.4.2)은 우리 상한이 걸리기 전에, 파일에 적힌 항목 수만큼 항목 목록 자리를 먼저 잡는다.
     // 그 수는 파일 길이에 묶인다(zip64는 항목 수 × 46바이트가 끝 기록 앞에 들어가야 하고,
     // zip32는 65,535 이하) — 본문 상한 `MAX_BODY`(16 MiB)면 많아야 364,722개다. 항목 하나의 자리
-    // (`ZipFileData`)는 208바이트라(zip 2.4.2, 64비트 빌드에서 `size_of`로 잰 값) 많아야
-    // 364,722 × 208 = 75,862,176바이트를 잡는다. 이 비용은 `MAX_BODY`에 비례해 커진다.
+    // (`ZipFileData`)는 208바이트라(zip 2.4.2, 64비트 빌드에서 `size_of`로 잰 값) 목록 자리를 먼저
+    // 잡는 것만 많아야 364,722 × 208 = 75,862,176바이트다. 항목이 모두 읽히면 `zip`은 첫 목록이 살아
+    // 있는 동안 같은 수의 둘째 목록(이름으로 찾는 표, `SharedBuilder::build`)을 만들고 항목마다 이름
+    // 글자도 따로 잡는다 — 그때의 최고 메모리는 재지 않았다. 이 비용은 `MAX_BODY`에 비례해 커진다.
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| XlsxError::Unreadable)?;
     let mut total: u64 = 0;
     for i in 0..zip.len() {
         let entry = zip.by_index(i).map_err(|_| XlsxError::Unreadable)?;
-        let is_sheet = entry
-            .name()
-            .to_ascii_lowercase()
-            .starts_with("xl/worksheets/");
+        let is_sheet = is_sheet_entry(entry.name());
         let remaining = cap.saturating_sub(total);
         let limit = if is_sheet {
             remaining

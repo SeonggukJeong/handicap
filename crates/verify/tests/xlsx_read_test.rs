@@ -1,8 +1,8 @@
 use std::io::Write;
 
 use handicap_verify::xlsx_read::{
-    MAX_COLS, MAX_ROWS, MAX_TEXT_RUN, MAX_XML_DEPTH, MAX_XML_NAME, XCell, XSheet, XlsxError,
-    inflated_size, inflated_size_capped, is_reading, read_xlsx, read_xlsx_capped,
+    MAX_COLS, MAX_ROWS, MAX_TEXT_RUN, MAX_XML_DEPTH, MAX_XML_NAME, MAX_XML_TAG, XCell, XSheet,
+    XlsxError, inflated_size, inflated_size_capped, is_reading, read_xlsx, read_xlsx_capped,
 };
 use rust_xlsxwriter::Workbook;
 
@@ -296,6 +296,11 @@ fn inline_text_xlsx(len: usize) -> Vec<u8> {
 
 /// Summary 시트의 A1 칸(`<c r="A1"><v>1</v></c>`) 자리에 `xml`을 그대로 넣은 XLSX(deflate).
 fn sheet_with(xml: &str) -> Vec<u8> {
+    sheet_moved(xml, "xl/worksheets/sheet1.xml", "worksheets/sheet1.xml")
+}
+
+/// `sheet_with`와 같고, 그 시트 항목의 이름을 `entry`로, 통합 문서 관계의 대상을 `target`으로 바꾼다.
+fn sheet_moved(xml: &str, entry: &str, target: &str) -> Vec<u8> {
     let bytes = xlsx(&[("Summary", &|ws| {
         ws.write_number(0, 0, 1.0).unwrap();
     })]);
@@ -305,7 +310,7 @@ fn sheet_with(xml: &str) -> Vec<u8> {
     let mut src = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
     for i in 0..src.len() {
         let mut f = src.by_index(i).unwrap();
-        let name = f.name().to_string();
+        let mut name = f.name().to_string();
         let mut body = Vec::new();
         std::io::Read::read_to_end(&mut f, &mut body).unwrap();
         if name == "xl/worksheets/sheet1.xml" {
@@ -313,12 +318,23 @@ fn sheet_with(xml: &str) -> Vec<u8> {
             let cell = r#"<c r="A1"><v>1</v></c>"#;
             assert_eq!(text.matches(cell).count(), 1, "{text}");
             body = text.replace(cell, xml).into_bytes();
+            name = entry.to_string();
+        } else if name == "xl/_rels/workbook.xml.rels" {
+            let text = String::from_utf8(body).unwrap();
+            let old = r#"Target="worksheets/sheet1.xml""#;
+            assert_eq!(text.matches(old).count(), 1, "{text}");
+            body = text
+                .replace(old, &format!(r#"Target="{target}""#))
+                .into_bytes();
         }
         out.start_file(name, opt).unwrap();
         out.write_all(&body).unwrap();
     }
     out.finish().unwrap().into_inner()
 }
+
+/// `<t>` 끝 꼴의 바이트 수.
+const T_END: usize = "</t>".len();
 
 #[test]
 fn one_long_text_run_in_a_sheet_is_refused_while_inflating() {
@@ -329,13 +345,17 @@ fn one_long_text_run_in_a_sheet_is_refused_while_inflating() {
     assert_eq!(inflated_size(&over, u64::MAX), Err(XlsxError::TooMuchText));
     assert_eq!(read_xlsx(&over), Err(XlsxError::TooMuchText));
     assert!(!is_reading());
-    // 꼭 상한만큼은 읽는다.
-    let exact = inline_text_xlsx(MAX_TEXT_RUN);
+    // `<t>` 안은 끝 꼴 `</t>`까지 센다: 글자와 `</t>`가 꼭 상한이면 읽는다.
+    assert_eq!(
+        inflated_size(&inline_text_xlsx(MAX_TEXT_RUN - T_END + 1), u64::MAX),
+        Err(XlsxError::TooMuchText)
+    );
+    let exact = inline_text_xlsx(MAX_TEXT_RUN - T_END);
     assert!(inflated_size(&exact, u64::MAX).is_ok());
     let book = read_xlsx(&exact).unwrap();
     assert_eq!(
         book.sheets["Summary"].cells[&(0, 0)],
-        XCell::Text("a".repeat(MAX_TEXT_RUN))
+        XCell::Text("a".repeat(MAX_TEXT_RUN - T_END))
     );
 }
 
@@ -371,7 +391,12 @@ fn rich_text_runs_of_one_cell_are_counted_together() {
     assert_refused(&rich(HALF, HALF + 1, ""));
     // 칸 사이에 `<c/>`를 끼워도 calamine은 이어 붙인다(글자 칸 안의 `<c>`는 칸의 시작이 아니다).
     assert_refused(&rich(HALF, HALF + 1, "<c/>"));
-    assert_eq!(a1(&rich(HALF, HALF, "")), XCell::Text(a(MAX_TEXT_RUN)));
+    // `<t>` 안은 끝 꼴 `</t>`까지 센다(`<t>` 둘 = `T_END` × 2).
+    assert_refused(&rich(HALF - T_END, HALF - T_END + 1, ""));
+    assert_eq!(
+        a1(&rich(HALF - T_END, HALF - T_END, "")),
+        XCell::Text(a(MAX_TEXT_RUN - 2 * T_END))
+    );
 }
 
 #[test]
@@ -389,7 +414,12 @@ fn text_split_by_markup_inside_t_is_counted_together() {
     assert_refused(&split(HALF, HALF + 1, "</c><c>"));
     // `<t>`는 이름이 꼭 같은 `</t>`에서만 끝난다: `</x:t>` 뒤의 칸 꼴도 글자 안이다.
     assert_refused(&split(HALF, HALF + 1, "</x:t></is></c><c/>"));
-    assert_eq!(a1(&split(HALF, HALF, "<x/>")), XCell::Text(a(MAX_TEXT_RUN)));
+    // `<t>` 안의 꼴도 센다: 글자 + `<x/>`(4) + `</t>`(4)가 꼭 상한이면 읽는다.
+    assert_refused(&split(HALF - 4, HALF - T_END + 1, "<x/>"));
+    assert_eq!(
+        a1(&split(HALF - 4, HALF - T_END, "<x/>")),
+        XCell::Text(a(MAX_TEXT_RUN - 4 - T_END))
+    );
 }
 
 #[test]
@@ -430,14 +460,15 @@ fn tag_of_len(len: usize) -> String {
 
 #[test]
 fn one_long_tag_is_refused_even_with_gt_in_quotes() {
+    assert_eq!(MAX_XML_TAG, 65_536);
     assert_refused(&sheet_with(&format!(
         "{}<v>1</v></c>",
-        tag_of_len(MAX_TEXT_RUN + 1)
+        tag_of_len(MAX_XML_TAG + 1)
     )));
     assert_eq!(
         a1(&sheet_with(&format!(
             "{}<v>1</v></c>",
-            tag_of_len(MAX_TEXT_RUN)
+            tag_of_len(MAX_XML_TAG)
         ))),
         XCell::Num(1.0)
     );
@@ -463,12 +494,12 @@ fn pi_of_len(len: usize) -> String {
 fn one_long_processing_instruction_is_refused() {
     assert_refused(&sheet_with(&format!(
         r#"<c r="A1"><v>1</v></c>{}"#,
-        pi_of_len(MAX_TEXT_RUN + 1)
+        pi_of_len(MAX_XML_TAG + 1)
     )));
     assert_eq!(
         a1(&sheet_with(&format!(
             r#"<c r="A1"><v>1</v></c>{}"#,
-            pi_of_len(MAX_TEXT_RUN)
+            pi_of_len(MAX_XML_TAG)
         ))),
         XCell::Num(1.0)
     );
@@ -503,6 +534,80 @@ fn many_small_text_cells_read_fine() {
     let s = &read_xlsx(&bytes).unwrap().sheets["Summary"];
     assert_eq!((s.cells.len(), s.stray), (2000, 0));
     assert_eq!(s.cells[&(1999, 0)], XCell::Text(a(1000)));
+}
+
+/// 길이가 꼭 `len`바이트인 스스로 닫는 꼴(`<x a="…"/>`).
+fn empty_tag_of_len(len: usize) -> String {
+    let (head, tail) = (r#"<x a=""#, r#""/>"#);
+    let tag = format!("{head}{}{tail}", a(len - head.len() - tail.len()));
+    assert_eq!(tag.len(), len);
+    tag
+}
+
+/// 길이가 꼭 `len`바이트인 끝 꼴(`</x   …>`, 이름 뒤 공백).
+fn end_tag_of_len(len: usize) -> String {
+    let tag = format!("</x{}>", " ".repeat(len - 4));
+    assert_eq!(tag.len(), len);
+    tag
+}
+
+#[test]
+fn markup_inside_t_counts_toward_the_cell() {
+    // `calamine` 0.26.1 `read_string`은 `<t>` 안에서 버퍼를 비우지 않고 사건을 읽어 꼴의 바이트도
+    // 쌓는다: `<t>` 안은 꼴을 포함해 `</t>`까지 센다.
+    let cell = |inner: &str, text: usize| {
+        sheet_with(&format!(
+            r#"<c r="A1" t="inlineStr"><is><t>{inner}{}</t></is></c>"#,
+            a(text)
+        ))
+    };
+    let n = MAX_TEXT_RUN / MAX_XML_TAG;
+    assert_eq!(n, 16);
+    let tag = empty_tag_of_len(MAX_XML_TAG);
+    // 꼴 하나하나는 꼴 상한 안이지만 글자 없이도 합이 넘는다.
+    assert_refused(&cell(&tag.repeat(n), 0));
+    let text = MAX_TEXT_RUN - (n - 1) * MAX_XML_TAG - T_END;
+    assert_eq!(a1(&cell(&tag.repeat(n - 1), text)), XCell::Text(a(text)));
+    assert_refused(&cell(&tag.repeat(n - 1), text + 1));
+    // 끝 꼴도 같다(`check_end_names`가 꺼져 있어 이름이 다른 끝 꼴은 오류가 아니다).
+    let end = end_tag_of_len(MAX_XML_TAG);
+    assert_refused(&cell(&end.repeat(n), 0));
+    assert_eq!(a1(&cell(&end.repeat(n - 1), text)), XCell::Text(a(text)));
+    // 끝 꼴 하나가 `MAX_TEXT_RUN`보다 길다.
+    assert_refused(&cell(&end_tag_of_len(MAX_TEXT_RUN + 1), 0));
+    // `<v>`는 사건마다 버퍼를 비운다: 꼴은 세지 않는다.
+    let v = sheet_with(&format!(
+        r#"<c r="A1" t="str"><v>{}{}</v></c>"#,
+        tag.repeat(n),
+        a(MAX_TEXT_RUN)
+    ));
+    assert_eq!(a1(&v), XCell::Text(a(MAX_TEXT_RUN)));
+}
+
+#[test]
+fn sheets_outside_worksheets_are_scanned_too() {
+    // `calamine` 0.26.1은 통합 문서 관계가 가리키는 `xl/chartsheets`·`xl/dialogsheets` 항목도 시트로 읽고,
+    // 항목 이름은 대소문자를 가리지 않고 찾는다.
+    let over = format!(
+        r#"<c r="A1" t="inlineStr"><is><t>{}</t></is></c>"#,
+        a(MAX_TEXT_RUN + 1)
+    );
+    let one = r#"<c r="A1"><v>1</v></c>"#;
+    for (entry, target) in [
+        ("xl/chartsheets/sheet1.xml", "chartsheets/sheet1.xml"),
+        ("XL/ChartSheets/Sheet1.XML", "chartsheets/sheet1.xml"),
+        ("xl/dialogsheets/sheet1.xml", "/xl/dialogsheets/sheet1.xml"),
+        ("xl/worksheets", "worksheets"),
+        ("Xl/WorkSheets/s.xml", "xl/worksheets/s.xml"),
+    ] {
+        // 정상 칸이면 calamine이 그 항목을 시트로 읽는다.
+        assert_eq!(
+            a1(&sheet_moved(one, entry, target)),
+            XCell::Num(1.0),
+            "{entry}"
+        );
+        assert_refused(&sheet_moved(&over, entry, target));
+    }
 }
 
 #[test]
