@@ -54,11 +54,19 @@ pub fn cell_text(c: Option<&XCell>) -> String {
     }
 }
 
+/// `sample.default`가 기다리는 글자(`cell_text` 꼴). `sample`이 없으면 `"all"`.
+pub(crate) fn sample_default_text(report: &Value) -> Option<String> {
+    match report.get("sample") {
+        None => Some("\"all\"".to_string()),
+        Some(s) => str_text(s.get("default")),
+    }
+}
+
 fn float_text(v: f64) -> String {
     format!("{v}")
 }
 
-fn uint_text(v: Option<&Value>) -> Option<String> {
+pub(crate) fn uint_text(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_u64)
         .filter(|&n| n <= MAX_EXACT)
         .map(|n| float_text(n as f64))
@@ -651,11 +659,7 @@ fn summary_lines(report: &Value, summary: &Value) -> Vec<NvLine> {
             ));
         }
     }
-    let sample_default = match report.get("sample") {
-        None => Some("\"all\"".to_string()),
-        Some(s) => str_text(s.get("default")),
-    };
-    lines.push(nv("latency_sample", sample_default));
+    lines.push(nv("latency_sample", sample_default_text(report)));
     if let Some(l) = non_null(report, "latency_basis") {
         lines.push(nv("latency_basis", str_text(l.get("selected"))));
     }
@@ -1404,6 +1408,7 @@ fn time_seconds(v: &Value) -> Option<i64> {
 }
 
 /// 리포트가 준 시각 `t`(초)가 `PLAUSIBLE_TIME_SECS` 이상이면 그 앞뒤 `STRAY_SECS`초를 더한다.
+/// 리포트가 준 값만 거른다. 틀(정답 기록)의 범위는 거르지 않고 그대로 둔다.
 fn push_near(ranges: &mut Vec<(i64, i64)>, t: i64) {
     if t >= PLAUSIBLE_TIME_SECS {
         ranges.push((t.saturating_sub(STRAY_SECS), t.saturating_add(STRAY_SECS)));
@@ -1412,7 +1417,6 @@ fn push_near(ranges: &mut Vec<(i64, i64)>, t: i64) {
 
 /// 리포트 하나가 준 시각 값의 범위들과 틀의 범위(합치기 전).
 fn report_ranges(report: &Value, frame: Option<&SecondFrame>) -> Vec<(i64, i64)> {
-    // 리포트가 준 값만 거른다. 틀(정답 기록)의 범위는 그대로 둔다.
     let mut ranges: Vec<(i64, i64)> = frame
         .map(|f| (*f.span.start(), *f.span.end()))
         .into_iter()

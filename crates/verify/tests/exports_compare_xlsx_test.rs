@@ -1059,6 +1059,42 @@ fn non_text_header_is_extra() {
     s.cells.insert((0, next), XCell::Num(3.0));
     let (c, _) = run(&d);
     only_bundle_off(&c, SUMMARY_VALUES, 1.0, 20);
+    assert!(
+        item(&c, 0, SUMMARY_VALUES)
+            .details
+            .iter()
+            .any(|t| t == "머리글 3: 글자가 아닌 칸"),
+        "{:?}",
+        item(&c, 0, SUMMARY_VALUES).details
+    );
+}
+
+#[test]
+fn number_key_does_not_match_text_step_id() {
+    let mut d = doc(&[0, 1], 0);
+    for r in &mut d.reports {
+        r["steps"][0]["step_id"] = json!("7");
+    }
+    let stats = sheet_mut(&mut d.book, "Step stats");
+    for ((_, c), cell) in stats.cells.iter_mut() {
+        if *c == 0 && *cell == XCell::Text("a".to_string()) {
+            *cell = XCell::Text("7".to_string());
+        }
+    }
+    let steps = sheet_mut(&mut d.book, "Steps");
+    let r = row_of(steps, &["a"]);
+    steps.cells.insert((r, 0), XCell::Num(7.0));
+    let (c, _) = run(&d);
+    assert_eq!(
+        mismatched(&c),
+        [label(0, STEPS_VALUES), label(0, STEPS_CHANGES)]
+    );
+    let values = item(&c, 0, STEPS_VALUES);
+    assert_eq!(values.verdict, Verdict::Mismatch);
+    assert_eq!(values.measured, 3.0, "{:?}", values.details);
+    let changes = item(&c, 0, STEPS_CHANGES);
+    assert_eq!(changes.verdict, Verdict::Mismatch);
+    assert_eq!(changes.measured, 1.0, "{:?}", changes.details);
 }
 
 #[test]
@@ -1240,6 +1276,31 @@ fn runs_times_are_never_printed() {
         "{:?}",
         it.details
     );
+}
+
+#[test]
+fn created_at_alone_hides_a_time() {
+    let mut d = doc(&[0, 1], 0);
+    d.reports[0]["run"]["created_at"] = json!(1_650_000_000_000_u64);
+    set(
+        &mut d.book,
+        "Runs",
+        &[ID2],
+        "count",
+        nm(1_650_000_000_000.0),
+    );
+    let (c, _) = run_keep(&d);
+    assert_eq!(item(&c, 0, RUNS).verdict, Verdict::Mismatch);
+    for it in &c.items {
+        for t in &it.details {
+            assert!(!t.contains("1650000000"), "{t}");
+        }
+    }
+    for k in &c.checks {
+        for t in [&k.row, &k.got, &k.want] {
+            assert!(!t.contains("1650000000"), "{t}");
+        }
+    }
 }
 
 #[test]

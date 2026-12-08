@@ -19,8 +19,8 @@ use crate::exports_compare::{
     masked, run_shape_item, setup_val, step_ids, step_index, steps_reason, summary_val,
 };
 use crate::exports_xlsx::{
-    Row, add_stray, cell_text, guard_ranges_of, hide_times, int_text, masked_shown, sheet_rows,
-    str_text,
+    Row, add_stray, cell_text, guard_ranges_of, hide_times, int_text, masked_shown,
+    sample_default_text, sheet_rows, str_text, uint_text,
 };
 use crate::xlsx_read::{XBook, XCell};
 
@@ -339,15 +339,9 @@ fn run_want(report: &Value, id: &str, column: &str) -> Option<String> {
             None => int_text(Some(&Value::from(0))),
             some => int_text(some),
         },
-        "count" => report
-            .get("summary")
-            .and_then(|s| count_of(s.get("count")))
-            .map(|n| format!("{}", n as f64)),
+        "count" => uint_text(report.get("summary").and_then(|s| s.get("count"))),
         "basis" => basis_text(report).map(|s| quoted(&s)),
-        "latency_sample" => match report.get("sample") {
-            None => Some(quoted("all")),
-            Some(s) => str_text(s.get("default")),
-        },
+        "latency_sample" => sample_default_text(report),
         "latency_basis" => latency_text(report).map(|s| quoted(&s)),
         _ => None,
     }
