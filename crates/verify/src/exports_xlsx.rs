@@ -266,7 +266,7 @@ fn masked_shown(file: Option<&XCell>, want: Option<&str>) -> (bool, String) {
             if f.fract() == 0.0 && w.fract() == 0.0 && f.abs() <= MAX_EXACT as f64 =>
         {
             let diff = *f as i128 - w as i128;
-            (diff.abs() <= WINDOW_NEAR_MS).then_some(diff)
+            (diff != 0 && diff.abs() <= WINDOW_NEAR_MS).then_some(diff)
         }
         _ => None,
     };
@@ -359,9 +359,10 @@ fn step_cells(
         cells.push(exp_cell(column, want));
     }
     let capped = match stats {
-        Some(s) if !hidden => {
-            Some((s.get("capped").and_then(Value::as_bool) == Some(true)).to_string())
-        }
+        Some(s) if !hidden => match s.get("capped") {
+            None => Some("false".to_string()),
+            Some(v) => v.as_bool().map(|b| b.to_string()),
+        },
         _ => blank(),
     };
     cells.push(exp_cell("capped", capped));
@@ -397,12 +398,19 @@ fn expected_steps(report: &Value) -> Option<Vec<ExpRow>> {
 
 /// 요약 숫자 13줄(`count` … `capped`).
 fn summary_numbers(summary: &Value, sample: Option<&Value>) -> Vec<NvLine> {
-    let (n, e) = (
-        summary.get("count").and_then(Value::as_u64),
-        summary.get("errors").and_then(Value::as_u64),
+    let cells = step_cells(
+        summary.get("count"),
+        summary.get("errors"),
+        summary.get("stats"),
+        is_passed_default(sample),
     );
-    let stats = summary.get("stats").filter(|s| s.is_object());
-    let hidden = stats.is_none() || (is_passed_default(sample) && n.is_some() && n == e);
+    let stat = |column: &'static str| {
+        let want = cells
+            .iter()
+            .find(|c| c.column == column)
+            .and_then(|c| c.want.clone());
+        nv(column, want)
+    };
     let mut lines = vec![
         nv("count", uint_text(summary.get("count"))),
         nv("errors", uint_text(summary.get("errors"))),
@@ -412,30 +420,11 @@ fn summary_numbers(summary: &Value, sample: Option<&Value>) -> Vec<NvLine> {
             int_text(summary.get("duration_seconds")),
         ),
     ];
-    let stat_lines = [
-        ("p50_ms", "p50_us"),
-        ("p90_ms", "p90_us"),
-        ("p95_ms", "p95_us"),
-        ("p99_ms", "p99_us"),
-        ("mean_ms", "mean_us"),
-        ("min_ms", "min_us"),
-        ("max_ms", "max_us"),
-        ("stdev_ms", "stdev_us"),
-    ];
-    for (name, key) in stat_lines {
-        let want = match stats {
-            Some(s) if !hidden => millis_text(s.get(key)),
-            _ => blank(),
-        };
-        lines.push(nv(name, want));
+    for column in [
+        "p50_ms", "p90_ms", "p95_ms", "p99_ms", "mean_ms", "min_ms", "max_ms", "stdev_ms", "capped",
+    ] {
+        lines.push(stat(column));
     }
-    let capped = match stats {
-        Some(s) if !hidden => {
-            Some((s.get("capped").and_then(Value::as_bool) == Some(true)).to_string())
-        }
-        _ => blank(),
-    };
-    lines.push(nv("capped", capped));
     lines
 }
 
@@ -453,13 +442,13 @@ fn summary_lines(report: &Value, summary: &Value) -> Vec<NvLine> {
     let kinds = validity
         .and_then(|v| v.get("reasons"))
         .and_then(Value::as_array)
-        .map(|reasons| {
+        .and_then(|reasons| {
             reasons
                 .iter()
-                .filter_map(|r| r.get("kind").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join(",")
+                .map(|r| r.get("kind").and_then(Value::as_str))
+                .collect::<Option<Vec<_>>>()
         })
+        .map(|kinds| kinds.join(","))
         .map(|joined| {
             if joined.is_empty() {
                 BLANK.to_string()

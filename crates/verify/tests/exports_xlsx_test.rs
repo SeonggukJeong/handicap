@@ -873,6 +873,49 @@ fn long_text_is_clipped() {
 }
 
 #[test]
+fn unreadable_reason_kind_never_equals_a_cell() {
+    let mut r = report();
+    r["validity"]["reasons"] = json!([{ "kind": 5 }]);
+    assert_eq!(bad(&book(), &r, BUNDLE_X_SUMMARY).0, 1.0);
+    r["validity"]["reasons"] = json!("x");
+    assert_eq!(bad(&book(), &r, BUNDLE_X_SUMMARY).0, 1.0);
+}
+
+#[test]
+fn capped_present_but_not_a_bool_never_equals_a_cell() {
+    let mut r = report();
+    r["summary"]["stats"]["capped"] = json!("yes");
+    r["steps"][0]["stats"]["capped"] = json!(1);
+    assert_eq!(bad(&book(), &r, BUNDLE_X_SUMMARY).0, 1.0);
+    // 첫 스텝 줄과 `*` 줄(요약의 통계)이 각각 읽지 못한 값이다.
+    assert_eq!(bad(&book(), &r, BUNDLE_X_STEPS).0, 2.0);
+    let mut o = other();
+    o["summary"]["stats"]["capped"] = json!("x");
+    let c = compare_xlsx(
+        &book(),
+        &report(),
+        Some(&o),
+        Some(&frame()),
+        "",
+        false,
+        false,
+    );
+    // 이름·값 줄의 `capped`와 스텝 표의 `*` 줄이 각각 읽지 못한 값이다.
+    assert_eq!(bundle(&c.items, BUNDLE_X_OTHER).measured, 2.0);
+}
+
+#[test]
+fn masked_window_never_says_zero_difference_on_a_mismatch() {
+    let mut r = report();
+    r["basis"]["window"]["start_ms"] = json!(0);
+    let (m, d) = bad(&with("Summary", (20, 1), n(-0.0)), &r, BUNDLE_X_SUMMARY);
+    assert_eq!(
+        (m, d),
+        (1.0, vec!["basis_window_start_ms · 값: 다름".to_string()])
+    );
+}
+
+#[test]
 fn bundles_share_one_check_budget() {
     use handicap_verify::exports::MAX_CASE_CHECKS;
     let mut r = report();
