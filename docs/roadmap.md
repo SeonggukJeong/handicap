@@ -3196,7 +3196,7 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
   - **커밋 게이트에서 짧은 판 테스트가 한 번 실패했다**: `9447e94a`를 커밋할 때 워크스페이스 전체 테스트와 함께 돈 `short_suite_matches_truth`가 `steady`의 「요청 수가 다른 초」 불일치로 실패. 혼자 5번은 모두 통과, 다시 한 커밋도 통과. 원인 미확인(§B95 (3)·§B65 (3)과 같은 「게이트에서만 가끔」 부류일 수 있으나 확인하지 않았다). 되풀이되면: 그 테스트를 게이트의 병렬 실행에서 떼어 혼자 돌리거나(nextest `test-groups`), 불일치가 난 `raw.json`을 남기게 해 원인을 본다.
   - **붙기 방식에서 받는 파일이 쓸 수 있는 CPU의 위쪽 한계가 크다**: 아래 (2)의 「속성 훑기」 한계(시트 하나 40,385,509,920번, 같은 항목을 일곱 이름이 가리키면 282,698,569,440번)의 시간은 재지 않았다. 나쁜 컨트롤러에 일부러 붙였을 때만 닿고 메모리는 묶여 있으며 Ctrl-C로 멈춘다. 더 줄이려면 `MAX_XML_ATTRS`를 64 → 16으로(실제 최대 6) 내린다.
   - 좁은 화면(폭 718px, 화면 규칙)의 표 넘침은 §B119 (0)과 같은 상태다(표 15개 680–925px, XLSX 줄을 지워도 같은 폭).
-- **(1) 남은 것**: 비교 내보내기(`compare.csv`·`compare.xlsx`·`compare-insights.csv`, US 초안부터) → 인쇄 숫자(Playwright). 그 뒤 ④ k6·oha. 이 조각이 보지 않는 것은 `docs/dev/measurement-verification.md` 7절 「보지 않는 것」.
+- **(1) 남은 것**: ~~비교 내보내기~~ 조각 A(`compare.csv`) ✅ 완료(verify-export-compare A, `8557bbb5`, §B121) → 조각 B(`compare.xlsx`) → 진단 파일(`compare-insights.csv` 등) → 인쇄 숫자(Playwright). 그 뒤 ④ k6·oha. 이 조각이 보지 않는 것은 `docs/dev/measurement-verification.md` 7절 「보지 않는 것」.
 - **(2) 판단(ruling)과 틀렸을 때의 비용**
   - **칸 수·글자 수 상한은 「담은 칸」이 아니라 「읽은 칸」을 센다**(자리 밖 칸 포함). 틀렸다면: 자리 밖 칸이 아주 많은 파일이 「칸이 너무 많음」으로 나온다 — 어느 쪽도 불일치.
   - **`CellCheck`는 `_sealed` 칸 대신 `#[non_exhaustive]` + `CellCheck::new`**(clippy `manual_non_exhaustive`). 크레이트 안의 리터럴은 컴파일러가 막지 않는다 — `grep -rn 'CellCheck {' crates/verify/src`가 정의와 `new` 안 하나뿐인지로 본다(최종 리뷰 확인).
@@ -3219,3 +3219,26 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
   - `exports_xlsx.rs`가 1,500줄 안팎이다 — 비교 내보내기가 더해질 때 시트별 만들기를 하위 모듈로 나눈다. `Bundle::new`가 `"xlsx"`·`"CSV"` 글자로 가른다(enum으로), `ExpTable::ids()`가 부를 때마다 다시 만든다, 표본 보고서 도우미 `sample_xlsx_rows`가 픽스처 값을 겹쳐 적는다.
   - 테스트 하나(`xlsx_read_test.rs`의 `<!---> … -->` 읽기)는 훑기의 규칙만 보고 `quick-xml`과 같은 자리에서 끝나는지는 보지 않는다 — 주석 안에 시트 관계 줄을 숨겨 「못 찾음」을 단언하면 된다.
   - Task 6 픽스처의 `scenario_yaml`이 비어 있다(plan이 허용).
+
+### B121. 측정값 신뢰 ③c 비교 내보내기 조각 A — 비교 CSV와 리포트 맞대기 (verify-export-compare A, 2026-12-08, 코드 `daba129c`..`8557bbb5`, spec `docs/superpowers/specs/2026-12-08-verify-export-compare-design.md` §3.0 조각 A, plan `docs/superpowers/plans/2026-12-08-verify-export-compare-a.md`) 판단·연기 — **구현·task 리뷰·브랜치 전체 리뷰·보안 리뷰(APPROVE)·수정 한 차례·재검토(둘 다 APPROVE)·라이브 끝 · `crates/verify`와 컨트롤러 테스트 하나(`measurement_truth_test.rs`), 문서만 — 엔진·워커·proto·DB·UI·`crates/controller/src` 변화 없음 · 머지는 사용자 승인 뒤**
+
+- **(0) 사용자 확인 대기(승인 아님)**
+  - **전체 판이 502초 → 620초로 길어졌다**(118초 — 61초짜리 응답이 든 `cmp_over60`과 run 열 개). 커밋 게이트의 짧은 판 테스트는 33.619초 → 43.175초(`cmp_change`의 3초 run 셋). 게이트가 느리다고 느껴지면 짧은 판에서 `cmp_change`를 빼거나 run 길이를 줄인다(그러면 게이트에서 비교 내보내기를 실제 run으로 보지 않게 된다 — `real_comparison_to_csv_matches_verify`만 남는다).
+  - **붙기 방식은 대상에 시나리오 23개·run 29개를 만들고 지우지 않으며, 비교 시험은 만든 시나리오를 고친다**(안내 줄에 찍힌다).
+  - 비교 시험 블록에는 정답 서버 대조 줄이 없다(「내보낸 파일」 줄뿐) — 보고서의 풀이 글 「비교 내보내기」가 그 까닭을 적는다. 글이 읽을 만한지.
+- **(1) 남은 것**: 조각 B(비교 XLSX `compare.xlsx` — spec §3.0 조각 B: R21a·XLSX 묶음·R25의 B 갈래·「판단할 수 없는 것」 글, plan부터) → 진단 파일 네 곳(`report-insights.csv`·`compare-insights.csv`·두 XLSX의 `Insights` 시트 — 작은 조각 하나, 사용자 결정 2026-12-08) → 인쇄 숫자(Playwright). 그 뒤 ④ k6·oha. 이 조각이 보지 않는 것은 `docs/dev/measurement-verification.md` 7절 「비교 내보내기」 끝.
+- **(2) 판단(ruling)과 틀렸을 때의 비용**
+  - **대상이 같은 run id를 다시 돌려주면 POST 직후에 멈추고 「돌고 있는 run」으로 다룬다**(plan은 run을 다 만든 뒤에 보게 했다 — Task 3+4 리뷰 지적, plan 글도 고쳤다). 방금 만든 run은 id로 가리킬 수 없어 멈추지 못하므로 뒤 시험을 돌리지 않는다. 틀렸다면: 정상 컨트롤러는 같은 id를 내지 않으므로 영향이 없다.
+  - **리포트에 `steps` 키가 없으면 「읽지 못함」(스텝 묶음 불일치)** — Task 1 리뷰어는 「값 없음」으로 하라 했으나 기각했다: 컨트롤러는 `steps`를 늘 싣는다(`skip_serializing_if`는 `latency_by_second`에 붙어 있다), spec R13도 같다. 틀렸다면: `steps`를 싣지 않는 컨트롤러 판에서 스텝 묶음이 불일치로 나온다(일치로 덮지 않는다).
+  - **보안 리뷰 지적을 최종 리뷰어의 「그대로 둬도 된다」보다 앞에 뒀다**(가린 뒤 비교 → 가리기 전 비교). 최종 리뷰어의 근거(기대 글자가 정해진 낱말뿐)는 `latency_basis` 줄에서 틀렸다. 비용: 없음(더 엄격해졌다).
+  - **`step_id`가 글자가 아닌 스텝이 하나라도 있으면 스텝 묶음 둘을 통째로 불일치 한 줄로 한다**(그 스텝만 빼지 않는다). 틀렸다면: 그런 리포트에서 다른 스텝의 어긋난 칸을 보지 못한다 — 실제 컨트롤러의 `step_id`는 늘 글자다.
+  - **고친 뒤 붙기 방식·되돌려 확인·보고서 모양을 다시 하지 않았다**: 고친 것은 읽지 못한 입력 다루기와 가림 순서다. 전체 판은 고친 코드로 한 번 더(1046 / 1046), 짧은 판 테스트는 게이트에서 돌았다.
+  - **수정 커밋 `8557bbb5`의 실제 작업 모델은 Sonnet이고 끝 줄은 `Claude Fable 5.2`다**(브리프가 그 줄을 지정했다). 고치지 않았다.
+- **(3) 미룬 작은 것**
+  - **스텝 id 길이에 상한이 없다**(보안 리뷰): 리포트마다 스텝 10,000개 상한은 있으나 id 글자 길이는 본문 상한(16 MiB)만 묶는다. 기다리는 줄의 열쇠가 id를 여섯 번(+ 합집합 한 번) 베껴, 나쁜 대상에 붙으면 기준 하나에 약 336 MB를 잠깐 쥘 수 있다(기준은 차례로 돈다). 해소: id가 256바이트를 넘으면 스텝 묶음을 불일치 한 줄로, 또는 열쇠를 `Rc<str>`로 나눠 쓴다. 조각 B가 같은 열쇠를 쓰므로 그때.
+  - 파일에 같은 스텝 줄이 두 번 나오면 그 칸이 「요약 지표의 run별 값」 밑에 세어진다(불일치로는 나온다) — `slots.pair(line.kind).0`으로 제 묶음에.
+  - `compare_export_items`의 남은 칸 세기가 `exports::export_items`와 겹치고 `exports_compare.rs`가 1,100줄을 넘는다 — 조각 B에서 XLSX가 붙을 때 나눈다.
+  - `step_index`의 `continue`는 이제 닿지 않는다(앞에서 걸러진다) — 지운다.
+  - 비교만 있는 보고서의 「확인된 것」 줄 앞머리 글이 `confirmed_text` 밖에 따로 적혀 있다.
+  - 테스트 틈: `change()`를 거친 `Change::Unreadable`, 값 없음 + 읽지 못함 조합, 잘림 방향(`Capped(Flat)`)에서 큰 값이 잘리지 않은 쪽일 때 — **마지막 것은 XLSX 변화 글에서만 뜻이 있으므로 조각 B brief에 넣는다**. `real_comparison_to_csv_matches_verify`의 한 단언이 줄 이름 목록이 아니라 「비어 있지 않음」이다. 비교 시험에서 「멈춤이 확인되지 않아 뒤 시험을 돌리지 않음」은 같은 id 테스트로만, 「비교 시험이 실패해도 다음 시험이 돈다」는 기존 `confirmed_stop_continues_with_next_case`로만 본다(경로는 공용).
+  - 줄의 열쇠는 첫 칸 자리로 읽는다(머리글 이름이 아니라) — 앞 조각과 같다. 컨트롤러는 늘 `metric`을 첫 칸에 쓴다.
