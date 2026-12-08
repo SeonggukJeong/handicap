@@ -327,6 +327,7 @@ fn bad(bk: &XBook, rep: &Value, name: &str) -> (f64, Vec<String>) {
     (i.measured, i.details.clone())
 }
 
+use handicap_verify::exports_insights::BUNDLE_X_INSIGHTS;
 use handicap_verify::exports_xlsx::{
     BUNDLE_SHEETS, BUNDLE_X_OTHER, BUNDLE_X_STEPS, BUNDLE_X_SUMMARY, cell_text,
 };
@@ -690,7 +691,8 @@ fn sheet_set() {
             vec!["Setup · 있음: 파일 true, 리포트 false".to_string()]
         )
     );
-    // Insights·Stairs는 있고 없음만 본다.
+    // 시트 구성은 Stairs·Insights의 있고 없음만 본다. Stairs는 내용을 보지 않고,
+    // Insights의 내용은 진단 시트 묶음이 본다(시트 이름만 있고 칸이 없으면 기다린 칸이 모두 어긋난다).
     let mut r = report();
     r["insights"] = json!([{ "kind": "x" }]);
     r["stair"] = json!({});
@@ -699,6 +701,7 @@ fn sheet_set() {
     bk.names
         .extend(["Insights".to_string(), "Stairs".to_string()]);
     assert_eq!(bundle(&run(&bk, &r), BUNDLE_SHEETS).verdict, Verdict::Match);
+    assert_eq!(bad(&bk, &r, BUNDLE_X_INSIGHTS).0, 42.0);
 }
 
 #[test]

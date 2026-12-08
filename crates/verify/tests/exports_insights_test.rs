@@ -1,6 +1,8 @@
-use handicap_verify::compare::Verdict;
+use handicap_verify::compare::{Item, Verdict};
 use handicap_verify::exports::{Compared, parse_csv};
 use handicap_verify::exports_insights::compare_insights_csv;
+use handicap_verify::exports_xlsx::compare_xlsx;
+use handicap_verify::xlsx_read::{XBook, XCell, XSheet};
 use serde_json::{Value, json};
 
 const HEAD: &str = "kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds";
@@ -302,4 +304,207 @@ fn dump_file_tag() {
         .find(|k| k.column == "kind" && k.row != "머리글")
         .unwrap();
     assert_eq!(first.row, "진단 1 · slowest_step");
+}
+
+// ---- XLSX `Insights` 시트 ----
+
+type XRow = Vec<Option<XCell>>;
+
+fn xt(s: &str) -> XCell {
+    XCell::Text(s.to_string())
+}
+
+fn sheet(rows: &[&[Option<XCell>]]) -> XBook {
+    let rows: Vec<XRow> = rows.iter().map(|r| r.to_vec()).collect();
+    XBook {
+        names: vec!["Insights".to_string()],
+        sheets: [("Insights".to_string(), XSheet::from_rows(rows))].into(),
+    }
+}
+
+fn no_sheet() -> XBook {
+    XBook {
+        names: vec![],
+        sheets: Default::default(),
+    }
+}
+
+fn xhead() -> XRow {
+    HEAD.split(',').map(|n| Some(xt(n))).collect()
+}
+
+fn xrow(pairs: &[(usize, XCell)]) -> XRow {
+    let mut cells: XRow = vec![None; 21];
+    for (i, c) in pairs {
+        cells[*i] = Some(c.clone());
+    }
+    cells
+}
+
+fn xr1() -> XRow {
+    xrow(&[
+        (0, xt("slowest_step")),
+        (1, xt("info")),
+        (2, xt("s1")),
+        (3, xt("p95_ms")),
+        (4, XCell::Num(12.5)),
+        (15, XCell::Num(3.0)),
+    ])
+}
+
+fn xr2() -> XRow {
+    xrow(&[
+        (0, xt("status_class")),
+        (1, xt("warning")),
+        (5, XCell::Num(0.25)),
+        (6, XCell::Num(7.0)),
+        (7, xt("5xx")),
+    ])
+}
+
+fn xgood() -> XBook {
+    sheet(&[&xhead(), &xr1(), &xr2()])
+}
+
+fn x_items(book: &XBook, rep: &Value) -> Vec<Item> {
+    compare_xlsx(book, rep, None, None, "", false, false)
+        .items
+        .into_iter()
+        .filter(|i| i.label == "XLSX · 진단 시트")
+        .collect()
+}
+
+fn x_one(book: &XBook, rep: &Value) -> Item {
+    let mut items = x_items(book, rep);
+    assert_eq!(items.len(), 1);
+    items.remove(0)
+}
+
+#[test]
+fn xlsx_all_match() {
+    let item = x_one(&xgood(), &report(two()));
+    assert_eq!(item.verdict, Verdict::Match);
+    assert_eq!(item.cells, Some(63));
+}
+
+#[test]
+fn xlsx_empty_list_has_no_line() {
+    assert!(x_items(&xgood(), &report(json!([]))).is_empty());
+    assert!(x_items(&no_sheet(), &report(json!([]))).is_empty());
+}
+
+#[test]
+fn xlsx_missing_list_is_mismatch() {
+    let item = x_one(&xgood(), &json!({"latency_basis": {"selected": "body"}}));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.cells, Some(0));
+    assert_eq!(item.note.as_deref(), Some("리포트에 진단 목록이 없음"));
+}
+
+#[test]
+fn xlsx_sheet_missing() {
+    let item = x_one(&no_sheet(), &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.measured, 63.0);
+}
+
+#[test]
+fn xlsx_number_cell_holds_text() {
+    let mut r1 = xr1();
+    r1[4] = Some(xt("12.5"));
+    let item = x_one(&sheet(&[&xhead(), &r1, &xr2()]), &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.measured, 1.0);
+}
+
+#[test]
+fn xlsx_text_cell_holds_number() {
+    let mut r1 = xr1();
+    r1[0] = Some(XCell::Num(1.0));
+    let item = x_one(&sheet(&[&xhead(), &r1, &xr2()]), &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.measured, 1.0);
+}
+
+#[test]
+fn xlsx_no_guard_prefix() {
+    let rep = report(json!([{"kind":"k","severity":"info","step_id":"=1+1"}]));
+    let row = |s: &str| xrow(&[(0, xt("k")), (1, xt("info")), (2, xt(s))]);
+    let ok = x_one(&sheet(&[&xhead(), &row("=1+1")]), &rep);
+    assert_eq!(ok.verdict, Verdict::Match);
+    let bad = x_one(&sheet(&[&xhead(), &row("'=1+1")]), &rep);
+    assert_eq!(bad.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn long_step_id_is_cut_in_xlsx_only() {
+    let long = "가".repeat(40_000);
+    let rep = report(json!([{"kind":"k","severity":"info","step_id": long}]));
+    let row = |s: &str| xrow(&[(0, xt("k")), (1, xt("info")), (2, xt(s))]);
+    let cut: String = long.chars().take(32_767).collect();
+    let ok = x_one(&sheet(&[&xhead(), &row(&cut)]), &rep);
+    assert_eq!(ok.verdict, Verdict::Match);
+    let whole = x_one(&sheet(&[&xhead(), &row(&long)]), &rep);
+    assert_eq!(whole.verdict, Verdict::Mismatch);
+    let text = file(
+        HEAD,
+        &[mk(&[(0, "k"), (1, "info"), (2, &long)])],
+        Some("latency_basis,body"),
+    );
+    assert_eq!(run(&text, &rep).items[0].verdict, Verdict::Match);
+}
+
+#[test]
+fn xlsx_empty_string_is_blank_cell() {
+    let rep = report(json!([{"kind":"k","severity":"info","metric":""}]));
+    let blank = xrow(&[(0, xt("k")), (1, xt("info"))]);
+    assert_eq!(
+        x_one(&sheet(&[&xhead(), &blank]), &rep).verdict,
+        Verdict::Match
+    );
+    let text = xrow(&[(0, xt("k")), (1, xt("info")), (3, xt(""))]);
+    assert_eq!(
+        x_one(&sheet(&[&xhead(), &text]), &rep).verdict,
+        Verdict::Mismatch
+    );
+}
+
+#[test]
+fn xlsx_count_over_2_53_is_unreadable() {
+    let rep = report(json!([{"kind":"k","severity":"info","count": 9007199254740993_u64}]));
+    let row = xrow(&[
+        (0, xt("k")),
+        (1, xt("info")),
+        (6, XCell::Num(9007199254740992.0)),
+    ]);
+    let item = x_one(&sheet(&[&xhead(), &row]), &rep);
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.measured, 1.0);
+}
+
+#[test]
+fn xlsx_headless_cell_is_extra() {
+    let mut r1 = xr1();
+    r1.push(Some(xt("x")));
+    let item = x_one(&sheet(&[&xhead(), &r1, &xr2()]), &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.measured, 1.0);
+}
+
+#[test]
+fn xlsx_swapped_rows() {
+    let item = x_one(&sheet(&[&xhead(), &xr2(), &xr1()]), &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn xlsx_extra_row() {
+    let item = x_one(&sheet(&[&xhead(), &xr1(), &xr2(), &xr2()]), &report(two()));
+    assert_eq!(item.measured, 1.0);
+}
+
+#[test]
+fn xlsx_last_row_missing() {
+    let item = x_one(&sheet(&[&xhead(), &xr1()]), &report(two()));
+    assert_eq!(item.measured, 21.0);
 }

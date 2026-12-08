@@ -76,7 +76,7 @@ fn read_sheet_names_and_only_compared_sheets() {
         ["Summary", "Insights", "Stairs", "Ghost", "Other basis"]
     );
     let read: Vec<&str> = book.sheets.keys().map(String::as_str).collect();
-    assert_eq!(read, ["Other basis", "Summary"]);
+    assert_eq!(read, ["Insights", "Other basis", "Summary"]);
 }
 
 fn compare_names_file() -> Vec<u8> {
@@ -105,7 +105,7 @@ fn compare_sheets_are_opened() {
 fn single_run_read_ignores_compare_sheets() {
     let book = read_xlsx(&compare_names_file()).unwrap();
     let read: Vec<&str> = book.sheets.keys().map(String::as_str).collect();
-    assert_eq!(read, ["Steps", "Summary", "Windows"]);
+    assert_eq!(read, ["Insights", "Steps", "Summary", "Windows"]);
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn read_too_many_cells() {
         Err(XlsxError::TooManyCells)
     );
     // 읽지 않는 시트의 칸은 세지 않는다.
-    let bytes = xlsx(&[("Summary", &fill), ("Insights", &fill)]);
+    let bytes = xlsx(&[("Summary", &fill), ("Stairs", &fill)]);
     assert_eq!(
         read_xlsx_capped(&bytes, u64::MAX, 4, usize::MAX).map(|b| b.sheets.len()),
         Ok(1)

@@ -2,12 +2,21 @@
 
 use serde_json::Value;
 
-use crate::compare::SecondFrame;
+use std::collections::HashMap;
+
+use crate::compare::{Item, SecondFrame};
 use crate::exports::{
     BUNDLE_LATENCY_BASIS, Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow, MAX_REPORT_STEPS,
     analyze_header, clip_text, compare_latency, exp_cell, file_label, lookup, no_rows_item,
 };
-use crate::exports_xlsx::{guard_ranges, hide_times};
+use crate::exports_xlsx::{
+    BLANK, add_stray, cell_text, float_text, guard_ranges, headless_cells, hide_times, int_text,
+    sheet_missing, sheet_rows, uint_text,
+};
+use crate::xlsx_read::{XBook, XCell};
+
+/// XLSX 글자 칸 하나가 담는 글자 수의 상한.
+const XLSX_TEXT_CHARS: usize = 32_767;
 
 /// 진단 칸 21개의 이름과 순서(검증 도구의 자기 상수).
 pub const INSIGHT_COLUMNS: [&str; 21] = [
@@ -104,8 +113,28 @@ fn csv_text(kind: Kind, v: &Value) -> Option<String> {
     }
 }
 
-/// 진단 하나의 CSV 기대 글자 21칸.
-pub(crate) fn insight_csv_cells(insight: &Value) -> Vec<ExpCell> {
+fn xlsx_text(kind: Kind, v: &Value) -> Option<String> {
+    match kind {
+        Kind::Text | Kind::GuardedText => v.as_str().map(|s| {
+            if s.is_empty() {
+                BLANK.to_string()
+            } else {
+                let cut: String = s.chars().take(XLSX_TEXT_CHARS).collect();
+                format!("\"{cut}\"")
+            }
+        }),
+        Kind::Float => v.as_f64().filter(|x| x.is_finite()).map(float_text),
+        Kind::Uint => uint_text(Some(v)),
+        Kind::Int => int_text(Some(v)),
+    }
+}
+
+/// 진단 하나의 기대 글자 21칸. `form`이 칸 하나의 값을 글자로 바꾼다.
+fn insight_cells(
+    insight: &Value,
+    form: fn(Kind, &Value) -> Option<String>,
+    absent: &str,
+) -> Vec<ExpCell> {
     INSIGHT_COLUMNS
         .iter()
         .zip(KINDS)
@@ -113,13 +142,23 @@ pub(crate) fn insight_csv_cells(insight: &Value) -> Vec<ExpCell> {
             let want = match insight.as_object() {
                 None => None,
                 Some(obj) => match obj.get(column) {
-                    None => Some(String::new()),
-                    Some(v) => csv_text(kind, v),
+                    None => Some(absent.to_string()),
+                    Some(v) => form(kind, v),
                 },
             };
             exp_cell(column, want)
         })
         .collect()
+}
+
+/// 진단 하나의 CSV 기대 글자 21칸.
+pub(crate) fn insight_csv_cells(insight: &Value) -> Vec<ExpCell> {
+    insight_cells(insight, csv_text, "")
+}
+
+/// 진단 하나의 XLSX 기대 글자 21칸(`cell_text` 꼴).
+pub(crate) fn insight_xlsx_cells(insight: &Value) -> Vec<ExpCell> {
+    insight_cells(insight, xlsx_text, BLANK)
 }
 
 /// `진단 N · <kind>`, kind를 글자로 읽지 못하면 `진단 N`.
@@ -149,7 +188,7 @@ fn insight_rows_bundle(
     head: &[String],
     body: &[Vec<String>],
     tail_rows: &[&[String]],
-) -> (crate::compare::Item, Vec<CellCheck>) {
+) -> (Item, Vec<CellCheck>) {
     let mut b = Bundle::with_label(
         INSIGHTS_CSV_TAG,
         BUNDLE_INSIGHT_ROWS,
@@ -199,6 +238,109 @@ fn insight_rows_bundle(
         b.extra(first, || format!("모르는 줄: {}", clip_text(first)));
     }
     b.finish()
+}
+
+/// XLSX `Insights` 시트를 리포트의 진단과 순서대로 맞댄다. 진단이 없으면 줄을 만들지 않는다.
+pub(crate) fn insights_sheet_bundle(
+    book: &XBook,
+    report: &Value,
+    basis: &'static str,
+    keep: bool,
+    budget: &Budget,
+) -> Option<(Item, Vec<CellCheck>)> {
+    let list = match insight_list(report) {
+        Ok(list) => list,
+        Err(reason) => {
+            return Some((
+                no_rows_item("XLSX", basis, BUNDLE_X_INSIGHTS, reason),
+                Vec::new(),
+            ));
+        }
+    };
+    if list.is_empty() {
+        return None;
+    }
+    let mut b = Bundle::new("xlsx", BUNDLE_X_INSIGHTS, basis, keep, budget);
+    let exp: Vec<ExpRow> = list
+        .iter()
+        .enumerate()
+        .map(|(i, ins)| ExpRow {
+            key: insight_row_name(i + 1, ins),
+            cells: insight_xlsx_cells(ins),
+            dup: false,
+        })
+        .collect();
+    match book.sheets.get("Insights") {
+        None => {
+            let head = ExpRow {
+                key: "머리글".to_string(),
+                cells: INSIGHT_COLUMNS
+                    .iter()
+                    .map(|&n| exp_cell(n, Some("있음".to_string())))
+                    .collect(),
+                dup: false,
+            };
+            let mut all = vec![head];
+            all.extend(exp);
+            sheet_missing(&mut b, "Insights", &all);
+        }
+        Some(sheet) => {
+            let rows = sheet_rows(sheet);
+            let header = rows.first().filter(|r| r.n == 0);
+            let body = &rows[usize::from(header.is_some())..];
+            let mut idx: HashMap<&str, u32> = HashMap::new();
+            for (&col, cell) in header.iter().flat_map(|h| h.cells.iter()) {
+                match cell {
+                    XCell::Text(name) if idx.contains_key(name.as_str()) => {
+                        b.extra(name, || format!("머리글 {}: 같은 칸이 둘", clip_text(name)));
+                    }
+                    XCell::Text(name) => {
+                        idx.insert(name, col);
+                        if !INSIGHT_COLUMNS.contains(&name.as_str()) {
+                            b.extra(name, || {
+                                format!("머리글 {}: 리포트에 없는 칸", clip_text(name))
+                            });
+                        }
+                    }
+                    other => {
+                        let text = cell_text(Some(other));
+                        b.extra(&text, || {
+                            format!("머리글 {}: 리포트에 없는 칸", clip_text(&text))
+                        });
+                    }
+                }
+            }
+            for name in INSIGHT_COLUMNS {
+                let present = if idx.contains_key(name) {
+                    "있음"
+                } else {
+                    "없음"
+                };
+                b.cell("머리글", name, Some(present), Some("있음"));
+            }
+            for (i, row_exp) in exp.iter().enumerate() {
+                match body.get(i) {
+                    Some(row) => {
+                        for c in &row_exp.cells {
+                            let got = idx.get(c.column).map(|&col| cell_text(row.get(col)));
+                            b.cell(&row_exp.key, c.column, got.as_deref(), c.want.as_deref());
+                        }
+                        headless_cells(&mut b, row, header, &row_exp.key);
+                    }
+                    None => b.missing_rows(
+                        || format!("{}: 파일에 없는 줄", clip_text(&row_exp.key)),
+                        std::slice::from_ref(row_exp),
+                    ),
+                }
+            }
+            for n in exp.len()..body.len() {
+                let name = format!("진단 {}", n + 1);
+                b.extra(&name, || format!("{}: 리포트에 없는 줄", name));
+            }
+            add_stray(&mut b, sheet);
+        }
+    }
+    Some(b.finish())
 }
 
 /// 내보낸 진단 CSV(줄·칸으로 읽은 것)를 리포트의 진단과 순서대로 맞댄다.

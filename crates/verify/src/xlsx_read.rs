@@ -45,13 +45,14 @@ pub struct XBook {
     pub sheets: BTreeMap<String, XSheet>,
 }
 
-pub const READ_SHEETS: [&str; 7] = [
+pub const READ_SHEETS: [&str; 8] = [
     "Summary",
     "Steps",
     "Setup",
     "Windows",
     "Status",
     "Branches",
+    "Insights",
     "Other basis",
 ];
 /// 비교 XLSX에서 여는 시트. `Insights`는 열지 않는다.

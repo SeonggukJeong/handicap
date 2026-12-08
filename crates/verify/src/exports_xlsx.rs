@@ -11,6 +11,7 @@ use crate::exports::{
     export_item, file_label, no_rows_item, push_exp_row, push_exp_row_id, report_missing,
     too_many_steps,
 };
+use crate::exports_insights::insights_sheet_bundle;
 use crate::xlsx_read::{XBook, XCell, XSheet};
 
 pub const BUNDLE_SHEETS: &str = "시트 구성";
@@ -37,7 +38,7 @@ pub const KNOWN_SHEETS: [&str; 9] = [
 /// 리포트의 `windows` 길이 상한.
 pub const MAX_REPORT_WINDOWS: usize = 100_000;
 
-const BLANK: &str = "빈 칸";
+pub(crate) const BLANK: &str = "빈 칸";
 const VALUE_COLUMN: &str = "값";
 const MAX_EXACT: u64 = 1 << 53;
 const MASKED_WINDOW: [&str; 2] = ["basis_window_start_ms", "basis_window_end_ms"];
@@ -62,7 +63,7 @@ pub(crate) fn sample_default_text(report: &Value) -> Option<String> {
     }
 }
 
-fn float_text(v: f64) -> String {
+pub(crate) fn float_text(v: f64) -> String {
     format!("{v}")
 }
 
@@ -1352,6 +1353,9 @@ pub fn compare_xlsx(
     ));
     take(status_bundle(book, report, basis, keep_checks, &budget));
     if let Some(bundle) = branches_bundle(book, report, basis, keep_checks, &budget) {
+        take(bundle);
+    }
+    if let Some(bundle) = insights_sheet_bundle(book, report, basis, keep_checks, &budget) {
         take(bundle);
     }
     if has_window(report) {

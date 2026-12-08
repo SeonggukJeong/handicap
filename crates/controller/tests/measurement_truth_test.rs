@@ -70,6 +70,25 @@ fn compared(c: &CaseResult) -> &[Item] {
     }
 }
 
+/// 진단 시트 줄(` · 진단 시트`)을 걸러 내되, 걸러 낸 줄마다 일치이고 맞댄 칸이 1 이상임을 단언한다.
+fn without_insight_sheets(items: &[Item]) -> Vec<&Item> {
+    let (sheets, rest): (Vec<&Item>, Vec<&Item>) = items
+        .iter()
+        .partition(|i| i.label.ends_with(" · 진단 시트"));
+    for i in sheets {
+        assert_eq!(
+            i.verdict,
+            Verdict::Match,
+            "{} (값 {}, 세부 {:?})",
+            i.label,
+            i.measured,
+            i.details
+        );
+        assert!(i.cells.is_some_and(|n| n >= 1), "{}", i.label);
+    }
+    rest
+}
+
 fn item<'a>(items: &'a [Item], label: &str) -> &'a Item {
     items
         .iter()
@@ -130,7 +149,7 @@ async fn short_suite_matches_truth() {
         if c.id == "cmp_change" {
             assert!(c.compare, "cmp_change는 비교 시험");
             assert!(c.seconds.is_none() && c.steady.is_none());
-            let items = compared(c);
+            let items = without_insight_sheets(compared(c));
             let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
             assert_eq!(
                 labels,
@@ -195,8 +214,8 @@ async fn short_suite_matches_truth() {
             }
             continue;
         }
-        let exports: Vec<&Item> = compared(c)
-            .iter()
+        let exports: Vec<&Item> = without_insight_sheets(compared(c))
+            .into_iter()
             .filter(|i| i.section.as_deref() == Some(handicap_verify::exports::SECTION_EXPORTS))
             .collect();
         let want: &[&str] = if c.id == "steady" {
@@ -1013,6 +1032,7 @@ fn real_report_to_xlsx_matches_verify() {
             "run 전체 기준 XLSX · 초별 값 시트",
             "run 전체 기준 XLSX · 상태 코드 시트",
             "run 전체 기준 XLSX · 분기 시트",
+            "run 전체 기준 XLSX · 진단 시트",
             "run 전체 기준 XLSX · 다른 기준 시트",
             "run 전체 기준 XLSX · 전체 줄의 최대",
             "run 전체 기준 XLSX · 전체 줄의 잘림 표시",

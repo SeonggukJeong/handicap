@@ -1089,6 +1089,7 @@ fn xlsx_rows_follow_csv_rows_per_basis() {
             "run 전체 기준 XLSX · 준비 스텝 시트",
             "run 전체 기준 XLSX · 초별 값 시트",
             "run 전체 기준 XLSX · 상태 코드 시트",
+            "run 전체 기준 XLSX · 진단 시트",
             "유지 구간 기준 CSV · 스텝 표와 전체 줄",
             "유지 구간 기준 CSV · 준비 스텝 블록",
             "유지 구간 기준 CSV · 응답 시간 기준 줄",
@@ -1098,6 +1099,7 @@ fn xlsx_rows_follow_csv_rows_per_basis() {
             "유지 구간 기준 XLSX · 준비 스텝 시트",
             "유지 구간 기준 XLSX · 초별 값 시트",
             "유지 구간 기준 XLSX · 상태 코드 시트",
+            "유지 구간 기준 XLSX · 진단 시트",
         ]
     );
 }
