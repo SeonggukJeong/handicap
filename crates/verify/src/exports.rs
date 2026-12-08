@@ -1136,6 +1136,25 @@ pub const REASON_XLSX_TOO_BIG: &str = "풀린 크기가 상한을 넘음";
 pub const REASON_XLSX_TOO_MANY_CELLS: &str = "XLSX 칸이 너무 많음";
 pub const REASON_XLSX_TOO_MUCH_TEXT: &str = "XLSX 글자가 너무 많음";
 
+/// XLSX 읽기 실패를 보고서에 적을 사유 글로.
+pub(crate) fn xlsx_reason(e: XlsxError) -> &'static str {
+    match e {
+        XlsxError::Unreadable => REASON_XLSX_UNREADABLE,
+        XlsxError::TooBig => REASON_XLSX_TOO_BIG,
+        XlsxError::TooManyCells => REASON_XLSX_TOO_MANY_CELLS,
+        XlsxError::TooMuchText => REASON_XLSX_TOO_MUCH_TEXT,
+    }
+}
+
+/// `c`의 줄과 맞댄 칸을 `out`에 잇는다. 맞댄 칸은 모두 합쳐 `MAX_CASE_CHECKS`개까지, 넘친 수는 `dropped`에.
+pub(crate) fn absorb(out: &mut Compared, c: Compared) {
+    let room = MAX_CASE_CHECKS.saturating_sub(out.checks.len());
+    let kept = c.checks.len().min(room);
+    out.dropped += c.dropped + (c.checks.len() - kept) as u64;
+    out.items.extend(c.items);
+    out.checks.extend(c.checks.into_iter().take(kept));
+}
+
 /// 받은 내보내기 파일(CSV·XLSX)과 그 기준의 리포트. `Err`는 보고서에 적을 사유 글.
 /// `other`는 반대 기준의 리포트(유지 구간 시험만).
 pub struct ExportFile {
@@ -1165,15 +1184,7 @@ fn xlsx_compared(
     keep_checks: bool,
 ) -> Result<Compared, String> {
     let bytes = f.xlsx.as_ref().map_err(String::clone)?;
-    let book = read_xlsx(bytes).map_err(|e| {
-        match e {
-            XlsxError::Unreadable => REASON_XLSX_UNREADABLE,
-            XlsxError::TooBig => REASON_XLSX_TOO_BIG,
-            XlsxError::TooManyCells => REASON_XLSX_TOO_MANY_CELLS,
-            XlsxError::TooMuchText => REASON_XLSX_TOO_MUCH_TEXT,
-        }
-        .to_string()
-    })?;
+    let book = read_xlsx(bytes).map_err(|e| xlsx_reason(e).to_string())?;
     Ok(compare_xlsx(
         &book,
         &f.report,
@@ -1197,13 +1208,6 @@ pub fn export_items(
         items: Vec::new(),
         checks: Vec::new(),
         dropped: 0,
-    };
-    let absorb = |out: &mut Compared, c: Compared| {
-        let room = MAX_CASE_CHECKS.saturating_sub(out.checks.len());
-        let kept = c.checks.len().min(room);
-        out.dropped += c.dropped + (c.checks.len() - kept) as u64;
-        out.items.extend(c.items);
-        out.checks.extend(c.checks.into_iter().take(kept));
     };
     for f in files {
         match csv_compared(f, over60, keep_checks) {

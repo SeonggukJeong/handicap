@@ -8,11 +8,13 @@ use serde_json::Value;
 
 use crate::compare::{Item, Unit, Verdict};
 use crate::exports::{
-    Budget, Bundle, CellCheck, Compared, ExpRow, MAX_CASE_CHECKS, REASON_CSV_TOO_MANY_CELLS,
+    Budget, Bundle, CellCheck, Compared, ExpRow, REASON_CSV_TOO_MANY_CELLS,
     REASON_CSV_TOO_MANY_ROWS, REASON_CSV_UNREADABLE, REPORT_STEPS_TOO_MANY, REST_ROW, ReadError,
-    STAT_COLUMNS, capped_flag, clip_text, exp_cell, export_item, header_index, lookup,
-    no_rows_item, parse_csv, too_many_steps,
+    STAT_COLUMNS, absorb, capped_flag, clip_text, exp_cell, export_item, header_index, lookup,
+    no_rows_item, parse_csv, too_many_steps, xlsx_reason,
 };
+use crate::exports_compare_xlsx::{compare_compare_xlsx, xlsx_label};
+use crate::xlsx_read::{COMPARE_READ_SHEETS, read_xlsx_sheets};
 
 pub const SUMMARY_METRICS: [&str; 10] = [
     "p50_ms",
@@ -1101,10 +1103,11 @@ pub fn compare_compare_csv(
     (out, seen)
 }
 
-/// 받은 파일 하나. `Err`는 보고서에 적을 사유 글.
+/// 기준 run 하나의 받은 파일(`compare.csv`·`compare.xlsx`). `Err`는 보고서에 적을 사유 글.
 pub struct CompareFile {
     pub base: usize,
     pub csv: Result<Vec<u8>, String>,
+    pub xlsx: Result<Vec<u8>, String>,
 }
 
 fn read_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, &'static str> {
@@ -1115,9 +1118,9 @@ fn read_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, &'static str> {
     })
 }
 
-fn unreadable_item(base: usize, reason: &str) -> Item {
+fn unreadable_item(label: String, reason: &str) -> Item {
     export_item(
-        csv_label(base, "파일을 읽지 못함"),
+        label,
         Unit::Count,
         0.0,
         f64::NAN,
@@ -1126,7 +1129,8 @@ fn unreadable_item(base: usize, reason: &str) -> Item {
     )
 }
 
-/// 기준 순서대로 파일마다 줄을 잇고, 끝에 「기다린 갈래」 줄을 붙인다(`case_id`가 아는 넷일 때).
+/// 기준 순서대로 기준마다 CSV 줄, 이어서 XLSX 줄을 잇고, 끝에 「기다린 갈래」 줄을 붙인다(`case_id`가 아는 넷일 때).
+/// 읽지 못한 파일은 「파일을 읽지 못함」 한 줄.
 /// 남기는 맞댄 칸은 시험 하나에 `MAX_CASE_CHECKS`개까지다.
 pub fn compare_export_items(
     files: &[CompareFile],
@@ -1150,13 +1154,28 @@ pub fn compare_export_items(
             Ok(rows) => {
                 let (c, s) = compare_compare_csv(&rows, reports, run_ids, f.base, keep_checks);
                 seen.merge(s);
-                let room = MAX_CASE_CHECKS.saturating_sub(out.checks.len());
-                let kept = c.checks.len().min(room);
-                out.dropped += c.dropped + (c.checks.len() - kept) as u64;
-                out.items.extend(c.items);
-                out.checks.extend(c.checks.into_iter().take(kept));
+                absorb(&mut out, c);
             }
-            Err(reason) => out.items.push(unreadable_item(f.base, &reason)),
+            Err(reason) => out.items.push(unreadable_item(
+                csv_label(f.base, "파일을 읽지 못함"),
+                &reason,
+            )),
+        }
+        let book = match &f.xlsx {
+            Ok(bytes) => read_xlsx_sheets(bytes, &COMPARE_READ_SHEETS)
+                .map_err(|e| xlsx_reason(e).to_string()),
+            Err(reason) => Err(reason.clone()),
+        };
+        match book {
+            Ok(book) => {
+                let (c, s) = compare_compare_xlsx(&book, reports, run_ids, f.base, keep_checks);
+                seen.merge(s);
+                absorb(&mut out, c);
+            }
+            Err(reason) => out.items.push(unreadable_item(
+                xlsx_label(f.base, "파일을 읽지 못함"),
+                &reason,
+            )),
         }
     }
     if let Some(item) = branch_item(case_id, &seen) {
@@ -1184,13 +1203,22 @@ pub fn branch_item(case_id: &str, seen: &Seen) -> Option<Item> {
             (seen.nonzero_pct, "0이 아닌 변화율"),
             (seen.missing_time, "값 없음으로 빈 시간 칸"),
             (seen.zero_base_rate, "기준이 0이라 빈 오류율 변화율"),
+            (seen.new_text, "▲ 신규 칸"),
         ],
-        "cmp_steps" => vec![(seen.one_sided_step, "한쪽 run에만 있는 스텝 줄")],
+        "cmp_steps" => vec![
+            (seen.one_sided_step, "한쪽 run에만 있는 스텝 줄"),
+            (seen.same_text, "동일 칸"),
+        ],
         "cmp_setup" => vec![
             (seen.mixed_basis, "steady와 whole이 함께 든 기준 줄"),
             (seen.no_setup_blank, "준비 없는 run의 빈 준비 칸"),
+            (seen.setup_sheet, "Setup 시트"),
         ],
-        "cmp_over60" => vec![(seen.capped, "capped 칸")],
+        "cmp_over60" => vec![
+            (seen.capped, "capped 칸"),
+            (seen.capped_up, "▲ — 칸"),
+            (seen.capped_down, "▼ — 칸"),
+        ],
         _ => return None,
     };
     let details: Vec<String> = branches

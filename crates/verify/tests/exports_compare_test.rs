@@ -829,27 +829,42 @@ fn export_of(body: &[u8]) -> Compared {
     let files = [CompareFile {
         base: 0,
         csv: Ok(body.to_vec()),
+        xlsx: Err("HTTP 404".to_string()),
     }];
     compare_export_items(&files, &fixture_reports(2), &ids(2), "other", false)
+}
+
+fn xtag(base: usize, name: &str) -> String {
+    format!("비교 XLSX(기준 run {}) · {name}", base + 1)
+}
+
+/// 「파일을 읽지 못함」 XLSX 줄 하나: 불일치, 값 NaN, 덧말 = 사유.
+fn assert_unreadable_xlsx(i: &Item, base: usize, reason: &str) {
+    assert_eq!(i.label, xtag(base, "파일을 읽지 못함"));
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.note.as_deref(), Some(reason));
 }
 
 #[test]
 fn json_text_is_all_mismatch() {
     let c = export_of(br#"{"error":"x"}"#);
-    assert_eq!(c.items.len(), 5);
-    assert!(c.items.iter().all(|i| i.verdict == Verdict::Mismatch));
-    assert!(
-        c.items
-            .iter()
-            .all(|i| !i.label.contains("파일을 읽지 못함"))
-    );
+    let csv: Vec<&Item> = c
+        .items
+        .iter()
+        .filter(|i| i.label.starts_with("비교 CSV"))
+        .collect();
+    assert_eq!(csv.len(), 5);
+    assert!(csv.iter().all(|i| i.verdict == Verdict::Mismatch));
+    assert!(csv.iter().all(|i| !i.label.contains("파일을 읽지 못함")));
 }
 
 #[test]
 fn empty_body_is_mismatch() {
     let c = export_of(b"");
-    assert_eq!(c.items.len(), 5);
+    assert_eq!(c.items.len(), 6);
     assert!(c.items.iter().all(|i| i.verdict == Verdict::Mismatch));
+    assert_unreadable_xlsx(&c.items[5], 0, "HTTP 404");
 }
 
 #[test]
@@ -858,22 +873,214 @@ fn unreadable_file_one_line() {
         CompareFile {
             base: 0,
             csv: Err("HTTP 404".to_string()),
+            xlsx: Err("HTTP 404".to_string()),
         },
         CompareFile {
             base: 1,
             csv: Ok(FILE3_BASE1.as_bytes().to_vec()),
+            xlsx: Err("HTTP 404".to_string()),
         },
     ];
     let c = compare_export_items(&files, &fixture_reports(3), &ids(3), "other", false);
-    assert_eq!(c.items.len(), 6);
+    assert_eq!(c.items.len(), 8);
     assert_eq!(c.items[0].label, tag(0, "파일을 읽지 못함"));
     assert_eq!(c.items[0].verdict, Verdict::Mismatch);
     assert!(c.items[0].measured.is_nan());
     assert_eq!(c.items[0].note.as_deref(), Some("HTTP 404"));
-    for i in &c.items[1..] {
+    assert_unreadable_xlsx(&c.items[1], 0, "HTTP 404");
+    for i in &c.items[2..7] {
         assert_eq!(i.verdict, Verdict::Match, "{}", i.label);
         assert!(i.label.starts_with("비교 CSV(기준 run 2) · "));
     }
+    assert_unreadable_xlsx(&c.items[7], 1, "HTTP 404");
+}
+
+#[test]
+fn unreadable_xlsx_one_line() {
+    let files = [CompareFile {
+        base: 0,
+        csv: Ok(FILE2.as_bytes().to_vec()),
+        xlsx: Ok(b"{\"error\":\"x\"}".to_vec()),
+    }];
+    let c = compare_export_items(&files, &fixture_reports(2), &ids(2), "other", false);
+    assert_eq!(c.items.len(), 6);
+    for i in &c.items[..5] {
+        assert_eq!(i.verdict, Verdict::Match, "{}", i.label);
+        assert!(i.label.starts_with("비교 CSV(기준 run 1) · "));
+    }
+    assert_unreadable_xlsx(&c.items[5], 0, "XLSX를 열지 못함");
+}
+
+/// run 둘 픽스처(`fixture_reports(2)`, 기준 run 1)와 일치하는 비교 XLSX — 값은 손으로 옮겼다.
+fn matching_xlsx() -> Vec<u8> {
+    use rust_xlsxwriter::{Workbook, Worksheet};
+    enum C<'a> {
+        N(f64),
+        T(&'a str),
+        E,
+    }
+    fn put(ws: &mut Worksheet, rows: &[Vec<C<'_>>]) {
+        for (r, row) in rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                let (r, c) = (r as u32, c as u16);
+                match cell {
+                    C::N(v) => {
+                        ws.write_number(r, c, *v).unwrap();
+                    }
+                    C::T(s) => {
+                        ws.write_string(r, c, *s).unwrap();
+                    }
+                    C::E => {}
+                }
+            }
+        }
+    }
+    use C::{E, N, T};
+    let up100 = "▲ +100.0%";
+    let up50 = "▲ +50.0%";
+    let summary = vec![
+        vec![
+            T("metric"),
+            T("RUNID-ONE (base)"),
+            T("RUNID-TWO"),
+            T("Δ% RUNID-TWO"),
+        ],
+        vec![T("p50_ms"), N(50.0), N(100.0), T(up100)],
+        vec![T("p90_ms"), N(80.0), N(160.0), T(up100)],
+        vec![T("p95_ms"), N(100.0), N(150.0), T(up50)],
+        vec![T("p99_ms"), N(120.0), N(240.0), T(up100)],
+        vec![T("mean_ms"), N(50.0), N(100.0), T(up100)],
+        vec![T("min_ms"), N(10.0), N(20.0), T(up100)],
+        vec![T("max_ms"), N(130.0), N(260.0), T(up100)],
+        vec![T("stdev_ms"), N(20.0), N(40.0), T(up100)],
+        vec![T("rps"), N(10.5), N(21.0), T(up100)],
+        vec![T("error_rate"), N(0.0), N(0.3), T("▲ 신규")],
+    ];
+    let steps = vec![
+        vec![
+            T("step_id"),
+            T("RUNID-ONE"),
+            T("RUNID-TWO"),
+            T("Δ% RUNID-TWO"),
+        ],
+        vec![T("a"), N(90.0), N(180.0), T(up100)],
+        vec![T("b"), N(110.0), N(165.0), T(up50)],
+    ];
+    let a1 = [90.0, 40.0, 10.0, 100.0, 20.0, 80.0];
+    let a2 = [180.0, 80.0, 20.0, 200.0, 40.0, 160.0];
+    let b1 = [110.0, 60.0, 20.0, 120.0, 30.0, 100.0];
+    let b2 = [165.0, 120.0, 40.0, 240.0, 60.0, 200.0];
+    let mut stats = vec![vec![
+        T("step_id"),
+        T("metric"),
+        T("RUNID-ONE (base)"),
+        T("RUNID-TWO"),
+        T("Δ% RUNID-TWO"),
+    ]];
+    for (step, one, two) in [("a", a1, a2), ("b", b1, b2)] {
+        for (m, metric) in STEP_METRICS.iter().enumerate() {
+            let d = if step == "b" && m == 0 { up50 } else { up100 };
+            stats.push(vec![T(step), T(metric), N(one[m]), N(two[m]), T(d)]);
+        }
+    }
+    let mut runs = vec![
+        [
+            "run_id",
+            "label",
+            "status",
+            "started_at",
+            "ended_at",
+            "count",
+            "latency_sample",
+            "latency_basis",
+        ]
+        .iter()
+        .map(|h| T(h))
+        .collect::<Vec<_>>(),
+    ];
+    for id in [ID1, ID2] {
+        runs.push(vec![
+            T(id),
+            E,
+            T("completed"),
+            N(1_700_000_000_000.0),
+            N(1_700_000_005_000.0),
+            N(10.0),
+            T("passed"),
+            T("body"),
+        ]);
+    }
+    let mut wb = Workbook::new();
+    for (name, rows) in [
+        ("Summary", &summary),
+        ("Steps", &steps),
+        ("Step stats", &stats),
+        ("Runs", &runs),
+    ] {
+        let ws = wb.add_worksheet();
+        ws.set_name(name).unwrap();
+        put(ws, rows);
+    }
+    wb.save_to_buffer().unwrap()
+}
+
+/// `fixture_reports(2)`에 `Runs` 시트가 읽는 `run` 블록을 더한다.
+fn reports_with_run() -> Vec<Value> {
+    let mut reports = fixture_reports(2);
+    for r in &mut reports {
+        r["run"] = json!({
+            "status": "completed",
+            "started_at": 1_700_000_000_000_u64,
+            "ended_at": 1_700_000_005_000_u64,
+        });
+    }
+    reports
+}
+
+#[test]
+fn xlsx_rows_follow_csv_rows() {
+    let files = [CompareFile {
+        base: 0,
+        csv: Ok(FILE2.as_bytes().to_vec()),
+        xlsx: Ok(matching_xlsx()),
+    }];
+    let c = compare_export_items(&files, &reports_with_run(), &ids(2), "cmp_change", false);
+    let labels: Vec<&str> = c.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            tag(0, "요약 지표의 run별 값"),
+            tag(0, "요약 지표의 변화율"),
+            tag(0, "스텝 통계의 run별 값"),
+            tag(0, "스텝 통계의 변화율"),
+            tag(0, "기준 줄"),
+            xtag(0, "시트 구성"),
+            xtag(0, "요약 시트의 run별 값"),
+            xtag(0, "요약 시트의 변화 글자"),
+            xtag(0, "스텝 시트의 run별 값"),
+            xtag(0, "스텝 시트의 변화 글자"),
+            xtag(0, "스텝 통계 시트의 run별 값"),
+            xtag(0, "스텝 통계 시트의 변화 글자"),
+            xtag(0, "run 목록 시트"),
+            BRANCH_LABEL.to_string(),
+        ]
+    );
+    for i in &c.items[..13] {
+        assert_eq!(
+            i.verdict,
+            Verdict::Match,
+            "{} {:?} {:?}",
+            i.label,
+            i.note,
+            i.details
+        );
+    }
+    let branch = &c.items[13];
+    assert!(
+        !branch.details.iter().any(|d| d.contains("▲ 신규 칸")),
+        "{:?}",
+        branch.details
+    );
 }
 
 #[test]
@@ -913,20 +1120,42 @@ fn seen_not_set_on_mismatch() {
 #[test]
 fn branch_item_counts_missing() {
     let item = branch_item("cmp_change", &Seen::default()).unwrap();
-    assert_eq!(item.measured, 3.0);
+    assert_eq!(item.measured, 4.0);
     assert_eq!(item.verdict, Verdict::Mismatch);
-    assert_eq!(item.details.len(), 3);
+    assert_eq!(item.details.len(), 4);
     assert_eq!(item.label, BRANCH_LABEL);
-    let all = Seen {
+    let csv_only = Seen {
         nonzero_pct: true,
         missing_time: true,
         zero_base_rate: true,
         ..Seen::default()
     };
+    let item = branch_item("cmp_change", &csv_only).unwrap();
+    assert_eq!(item.measured, 1.0);
+    assert_eq!(item.details, ["나오지 않음: ▲ 신규 칸"]);
+    let all = Seen {
+        new_text: true,
+        ..csv_only
+    };
     let item = branch_item("cmp_change", &all).unwrap();
     assert_eq!(item.measured, 0.0);
     assert_eq!(item.verdict, Verdict::Match);
     assert!(branch_item("fixed", &Seen::default()).is_none());
+    for (id, n, name) in [
+        ("cmp_change", 4, "▲ 신규 칸"),
+        ("cmp_steps", 2, "동일 칸"),
+        ("cmp_setup", 3, "Setup 시트"),
+        ("cmp_over60", 3, "▲ — 칸"),
+        ("cmp_over60", 3, "▼ — 칸"),
+    ] {
+        let item = branch_item(id, &Seen::default()).unwrap();
+        assert_eq!(item.cells, Some(n), "{id}");
+        assert!(
+            item.details.contains(&format!("나오지 않음: {name}")),
+            "{id}: {:?}",
+            item.details
+        );
+    }
 }
 
 #[test]

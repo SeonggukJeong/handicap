@@ -1073,7 +1073,7 @@ struct Fetched {
     run_ids: Vec<String>,
     /// run마다의 리포트(인자 없음), 만든 순서.
     reports: Vec<Value>,
-    /// 기준 run마다의 `compare.csv`, 만든 순서.
+    /// 기준 run마다의 `compare.csv`·`compare.xlsx`, 만든 순서.
     files: Vec<CompareFile>,
 }
 
@@ -1087,7 +1087,7 @@ struct Authored {
 const NO_VERSION: &str = "시나리오 응답에 version이 없음";
 const SAME_RUN_ID: &str = "대상이 같은 run id를 두 번 돌려줌";
 
-/// 비교 시험의 run마다 시나리오를 만들거나 고쳐 run을 돌리고, 끝나면 리포트와 기준별 `compare.csv`를 받는다.
+/// 비교 시험의 run마다 시나리오를 만들거나 고쳐 run을 돌리고, 끝나면 리포트와 기준별 `compare.csv`·`compare.xlsx`를 받는다.
 /// 만든 run의 id는 실패해도 `created`에 남는다.
 async fn execute_compare(
     c: &reqwest::Client,
@@ -1169,14 +1169,15 @@ async fn execute_compare(
     let all = created.join(",");
     let mut files = Vec::with_capacity(created.len());
     for (base, id) in created.iter().enumerate() {
-        let url = format!(
-            "{}/api/scenarios/{scenario_id}/runs/compare.csv?run_ids={all}&baseline={id}",
-            target.base
-        );
-        files.push(CompareFile {
-            base,
-            csv: get_bytes(c, &url).await,
-        });
+        let url = |ext: &str| {
+            format!(
+                "{}/api/scenarios/{scenario_id}/runs/compare.{ext}?run_ids={all}&baseline={id}",
+                target.base
+            )
+        };
+        let csv = get_bytes(c, &url("csv")).await;
+        let xlsx = get_bytes(c, &url("xlsx")).await;
+        files.push(CompareFile { base, csv, xlsx });
     }
     Ok(Fetched {
         run_ids: created.clone(),

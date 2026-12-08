@@ -1755,6 +1755,8 @@ struct CmpCfg {
     same_run_id: bool,
     /// 이 번호(1부터)의 run이 기준인 `compare.csv`는 404.
     csv_404_for: Option<usize>,
+    /// `compare.xlsx`의 본문. None이면 404.
+    xlsx: Option<&'static [u8]>,
 }
 
 fn cmp_cfg() -> CmpCfg {
@@ -1764,7 +1766,34 @@ fn cmp_cfg() -> CmpCfg {
         statuses: &["completed"],
         same_run_id: false,
         csv_404_for: None,
+        xlsx: None,
     }
+}
+
+/// 시트 하나짜리 통합 문서. `CmpCfg`가 `Copy`라 `'static`으로 둔다.
+fn one_sheet_xlsx() -> &'static [u8] {
+    let mut wb = rust_xlsxwriter::Workbook::new();
+    let ws = wb.add_worksheet();
+    ws.set_name("Summary").unwrap();
+    ws.write_string(0, 0, "metric").unwrap();
+    Box::leak(wb.save_to_buffer().unwrap().into_boxed_slice())
+}
+
+async fn reply_bytes(s: &mut tokio::net::TcpStream, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = s.write_all(head.as_bytes()).await;
+    let _ = s.write_all(body).await;
+}
+
+/// `compare.csv` 요청줄만, 받은 순서.
+fn csv_lines(stub: &CmpStub) -> Vec<(String, String)> {
+    stub.lines("GET /api/scenarios/")
+        .into_iter()
+        .filter(|(l, _)| l.contains("compare.csv"))
+        .collect()
 }
 
 struct CmpStub {
@@ -1845,6 +1874,11 @@ async fn cmp_stub(c: CmpCfg) -> CmpStub {
                     reply(&mut s, r#"{"version":"0.19.0"}"#).await;
                 } else if line.starts_with("GET /api/pool/workers") {
                     reply(&mut s, r#"{"pool_mode":false,"workers":[]}"#).await;
+                } else if line.contains("/runs/compare.xlsx") {
+                    match c.xlsx {
+                        Some(b) => reply_bytes(&mut s, b).await,
+                        None => reply_status(&mut s, 404).await,
+                    }
                 } else if line.contains("/runs/compare.csv") {
                     let base = cmp_run_number(cmp_query(&line, "baseline"));
                     if c.csv_404_for == Some(base) {
@@ -1903,7 +1937,7 @@ async fn compare_case_runs_each_run_and_fetches_per_base() {
         .filter(|(l, _)| l.contains("/report"))
         .count();
     assert_eq!(reports, 2);
-    let csv = stub.lines("GET /api/scenarios/");
+    let csv = csv_lines(&stub);
     assert_eq!(csv.len(), 2);
     let ids = format!("{},{}", cmp_run_id(1), cmp_run_id(2));
     for (i, (l, _)) in csv.iter().enumerate() {
@@ -1940,7 +1974,7 @@ async fn same_yaml_skips_put() {
     run_cmp(&stub, "cmp_change").await;
     assert_eq!(stub.count("PUT /api/scenarios/"), 0);
     assert_eq!(stub.count("POST /api/runs HTTP"), 3);
-    assert_eq!(stub.count("GET /api/scenarios/"), 3);
+    assert_eq!(csv_lines(&stub).len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2113,5 +2147,100 @@ async fn dump_exports_keeps_compare_checks() {
         checks
             .iter()
             .all(|c| c.file.starts_with("비교 CSV(기준 run "))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compare_case_fetches_xlsx_per_base() {
+    let stub = cmp_stub(CmpCfg {
+        xlsx: Some(one_sheet_xlsx()),
+        ..cmp_cfg()
+    })
+    .await;
+    let r = run_cmp(&stub, "cmp_steps").await;
+    assert!(matches!(&r.cases[0].outcome, CaseOutcome::Compared(_)));
+    let files: Vec<String> = stub
+        .lines("GET /api/scenarios/")
+        .into_iter()
+        .map(|(l, _)| l)
+        .filter(|l| l.contains("/runs/compare."))
+        .collect();
+    assert_eq!(files.len(), 4, "{files:?}");
+    for (i, pair) in files.chunks(2).enumerate() {
+        let (csv, xlsx) = (&pair[0], &pair[1]);
+        assert!(csv.contains("/runs/compare.csv?"), "{csv}");
+        assert!(xlsx.contains("/runs/compare.xlsx?"), "{xlsx}");
+        assert_eq!(cmp_query(xlsx, "run_ids"), cmp_query(csv, "run_ids"));
+        assert_eq!(cmp_query(xlsx, "baseline"), cmp_query(csv, "baseline"));
+        assert_eq!(cmp_query(xlsx, "baseline"), cmp_run_id(i + 1));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compare_xlsx_404_is_one_line() {
+    let stub = cmp_stub(cmp_cfg()).await;
+    let r = run_cmp(&stub, "cmp_steps").await;
+    let CaseOutcome::Compared(items) = &r.cases[0].outcome else {
+        panic!("Compared가 아님");
+    };
+    for n in 1..=2 {
+        let lost_label = format!("비교 XLSX(기준 run {n}) · 파일을 읽지 못함");
+        let lost: Vec<_> = items.iter().filter(|i| i.label == lost_label).collect();
+        assert_eq!(lost.len(), 1, "{lost_label}");
+        assert_eq!(lost[0].note.as_deref(), Some("HTTP 404"));
+        assert_eq!(lost[0].verdict, handicap_verify::compare::Verdict::Mismatch);
+        assert!(
+            !items
+                .iter()
+                .any(|i| i.label.starts_with(&format!("비교 XLSX(기준 run {n})"))
+                    && i.label != lost_label)
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label.starts_with(&format!("비교 CSV(기준 run {n})")))
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_run_failed_fetches_no_xlsx() {
+    let stub = cmp_stub(CmpCfg {
+        statuses: &["completed", "failed"],
+        xlsx: Some(one_sheet_xlsx()),
+        ..cmp_cfg()
+    })
+    .await;
+    let r = run_cmp(&stub, "cmp_change").await;
+    assert_eq!(failure_text(&r.cases[0].outcome), "run이 failed로 끝남");
+    let xlsx = stub
+        .lines("GET /api/scenarios/")
+        .iter()
+        .filter(|(l, _)| l.contains("compare.xlsx"))
+        .count();
+    assert_eq!(xlsx, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dump_exports_keeps_xlsx_checks() {
+    let stub = cmp_stub(CmpCfg {
+        xlsx: Some(one_sheet_xlsx()),
+        ..cmp_cfg()
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let bounds = Bounds {
+        dump_exports: true,
+        only: Some("cmp_steps".to_string()),
+        ..Bounds::default()
+    };
+    let r = run_suite_with(&target, Suite::Full, false, &bounds)
+        .await
+        .unwrap();
+    let checks = &r.cases[0].export_checks;
+    assert!(
+        checks
+            .iter()
+            .any(|c| c.file.starts_with("비교 XLSX(기준 run "))
     );
 }
