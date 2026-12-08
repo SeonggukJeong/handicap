@@ -1078,6 +1078,7 @@ fn write_extreme_sample() {
         ),
     ];
     submilli_items.extend(sample_export_rows());
+    submilli_items.extend(sample_xlsx_rows());
     let submilli = case(
         "submilli",
         "1ms 미만 응답",
@@ -2746,13 +2747,263 @@ fn export_rows_in_raw_json() {
 fn export_texts() {
     let with = render_html(&with_exports(export_rows()));
     assert!(with.contains("<dt>내보낸 파일</dt>"));
-    assert!(with.contains("파일은 늘 그 run의 기본 표본 기준이고, 통과한 요청과 실패한 요청을 나눠 기록한 run(이 도구가 만드는 run은 모두 그렇다)에서 기본 표본은 통과한 요청이다."));
-    assert!(with.contains("XLSX·비교 내보내기·계단 내보내기·진단 내보내기·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
+    assert!(with.contains("시험마다 그 run의 CSV와 XLSX를 내려받아 같은 기준의 리포트 값과 칸 하나하나 맞댄다. 허용 폭은 없다. 행 하나는 파일의 한 묶음(XLSX는 시트 하나)이고 값은 어긋난 칸 수이다. 리포트에 있는 줄이 파일에 없거나 리포트에 없는 줄이 파일에 있어도 어긋난 칸으로 센다. XLSX는 숫자 칸의 값이 리포트 값과 비트까지 같아야 하고, 숫자여야 할 칸에 글자가 들어 있으면 어긋난 칸이다. 「시트 구성」 행은 있어야 하는 시트와 파일의 시트 이름을 맞댄다. 진단·계단 시트는 있고 없음만 본다. 초별 값 시트의 초는 시험의 첫 초부터 센 번호로 적고, 유지 구간의 두 끝은 값 대신 리포트 값과의 차이만 적는다. 파일은 늘 그 run의 기본 표본 기준이고, 통과한 요청과 실패한 요청을 나눠 기록한 run(이 도구가 만드는 run은 모두 그렇다)에서 기본 표본은 통과한 요청이다. 맞댄 칸 하나하나는 --dump-exports를 주면 exports-&lt;시험 id&gt;.csv에 남는다."));
+    assert!(with.contains("비교 내보내기·계단 내보내기·진단 내보내기·XLSX의 진단·계단 시트·인쇄 숫자와 리포트의 일치, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
+    assert!(!with.contains("XLSX·비교 내보내기"));
     assert!(!with.contains("CSV·XLSX·인쇄 숫자와 리포트 API의 일치"));
     let all_match = render_html(&with_exports(export_rows().into_iter().take(1).collect()));
-    assert!(all_match.contains(" 내려받은 CSV의 숫자가 리포트의 값과 같았다."));
+    assert!(all_match.contains(" 내려받은 CSV·XLSX의 숫자가 리포트의 값과 같았다."));
+    assert!(!all_match.contains(" 내려받은 CSV의 숫자가 리포트의 값과 같았다."));
     let without = render_html(&with_exports(Vec::new()));
     assert!(!without.contains("<dt>내보낸 파일</dt>"));
     assert!(without.contains("CSV·XLSX·인쇄 숫자와 리포트 API의 일치"));
     assert!(!without.contains("내려받은 CSV의 숫자가"));
+}
+
+fn xlsx_fixture() -> (
+    handicap_verify::xlsx_read::XBook,
+    serde_json::Value,
+    handicap_verify::compare::SecondFrame,
+) {
+    use handicap_verify::xlsx_read::{XBook, XCell, XSheet};
+    let t = |s: &str| Some(XCell::Text(s.to_string()));
+    let n = |v: f64| Some(XCell::Num(v));
+    let report = serde_json::json!({
+        "summary": { "count": 2, "errors": 0, "rps": 1.0, "duration_seconds": 2 },
+        "steps": [{ "step_id": "01HX0000000000000000000011", "count": 2, "error_count": 0 }],
+        "windows": [{ "ts_second": 1_700_000_000_i64, "step_id": "01HX0000000000000000000011",
+                      "count": 2, "error_count": 0, "p50_ms": 1, "p95_ms": 1, "p99_ms": 1, "capped": false }],
+        "status_distribution": { "200": 2 },
+        "validity": { "level": "ok", "reasons": [] },
+        "sample": { "default": "all" }
+    });
+    let sheets = [
+        (
+            "Summary",
+            vec![
+                vec![t("count"), n(2.0)],
+                vec![t("errors"), n(0.0)],
+                vec![t("rps"), n(1.0)],
+                vec![t("duration_seconds"), n(2.0)],
+                vec![t("p50_ms")],
+                vec![t("p90_ms")],
+                vec![t("p95_ms")],
+                vec![t("p99_ms")],
+                vec![t("mean_ms")],
+                vec![t("min_ms")],
+                vec![t("max_ms")],
+                vec![t("stdev_ms")],
+                vec![t("capped")],
+                vec![t("validity_level"), t("ok")],
+                vec![t("validity_reason_kinds")],
+                vec![t("latency_sample"), t("all")],
+            ],
+        ),
+        (
+            "Steps",
+            vec![
+                [
+                    "step_id",
+                    "count",
+                    "error_count",
+                    "min_ms",
+                    "mean_ms",
+                    "p50_ms",
+                    "p90_ms",
+                    "p95_ms",
+                    "p99_ms",
+                    "max_ms",
+                    "stdev_ms",
+                    "capped",
+                ]
+                .iter()
+                .map(|s| t(s))
+                .collect(),
+                vec![t("01HX0000000000000000000011"), n(3.0), n(0.0)],
+                vec![t("<script>x</script>"), n(1.0), n(0.0)],
+                vec![t("*"), n(2.0), n(0.0)],
+            ],
+        ),
+        (
+            "Windows",
+            vec![
+                [
+                    "ts_second",
+                    "step_id",
+                    "count",
+                    "error_count",
+                    "p50_ms",
+                    "p95_ms",
+                    "p99_ms",
+                    "mean_ms",
+                    "capped",
+                ]
+                .iter()
+                .map(|s| t(s))
+                .collect(),
+                vec![
+                    n(1_700_000_000.0),
+                    t("01HX0000000000000000000011"),
+                    n(2.0),
+                    n(0.0),
+                    n(1.0),
+                    n(1.0),
+                    n(9.0),
+                    None,
+                    Some(XCell::Bool(false)),
+                ],
+            ],
+        ),
+        (
+            "Status",
+            vec![vec![t("status"), t("count")], vec![t("200"), n(2.0)]],
+        ),
+    ];
+    let book = XBook {
+        names: sheets.iter().map(|(name, _)| name.to_string()).collect(),
+        sheets: sheets
+            .into_iter()
+            .map(|(name, rows)| (name.to_string(), XSheet::from_rows(rows)))
+            .collect(),
+    };
+    let frame = handicap_verify::compare::SecondFrame {
+        base: 1_700_000_000,
+        span: 1_699_999_940..=1_700_000_060,
+    };
+    (book, report, frame)
+}
+
+fn xlsx_rows() -> Vec<Item> {
+    use handicap_verify::exports_xlsx::compare_xlsx;
+    let (book, report, frame) = xlsx_fixture();
+    let mut rows = compare_xlsx(&book, &report, None, Some(&frame), "", false, false).items;
+    rows.push(handicap_verify::exports::unreadable_item(
+        "XLSX",
+        "",
+        "풀린 크기가 상한을 넘음",
+    ));
+    rows
+}
+
+#[test]
+fn xlsx_rows_render() {
+    let html = render_html(&with_exports(xlsx_rows()));
+    assert!(html.contains("XLSX · 시트 구성"));
+    assert!(html.contains("맞댄 칸 9"));
+    assert!(html.contains(
+        "<div class=\"note\">01HX0000000000000000000011 · count: 파일 3, 리포트 2</div>"
+    ));
+    assert!(html.contains("&lt;script&gt;x&lt;/script&gt;: 리포트에 없는 줄"));
+    assert!(!html.contains("<script>x</script>"));
+    assert!(html.contains(
+        "<div class=\"note\">0초 · 01HX0000000000000000000011 · p99_ms: 파일 9, 리포트 1</div>"
+    ));
+    assert!(!html.contains("1700000000"));
+    assert!(html.contains("XLSX · 파일을 읽지 못함"));
+    assert!(html.contains("풀린 크기가 상한을 넘음"));
+}
+
+#[test]
+fn xlsx_rows_in_raw_json() {
+    let raw = raw_json(&with_exports(xlsx_rows()));
+    let text = serde_json::to_string(&raw).unwrap();
+    assert!(!text.contains("1700000000"));
+    let items = raw["cases"][0]["items"].as_array().unwrap();
+    let steps = items
+        .iter()
+        .find(|i| i["label"] == "XLSX · 스텝 시트")
+        .unwrap();
+    assert_eq!(steps["cells"], 22);
+    assert_eq!(steps["details"].as_array().unwrap().len(), 2);
+}
+
+/// 표본 보고서용: 「일치」 XLSX 묶음 줄 넷, 어긋난 칸 25개인 요약 시트 줄 하나, 읽지 못한 파일 줄 하나.
+fn sample_xlsx_rows() -> Vec<Item> {
+    use handicap_verify::exports_xlsx::compare_xlsx;
+    use handicap_verify::xlsx_read::{XCell, XSheet};
+    let (mut book, plain_report, frame) = xlsx_fixture();
+    {
+        let steps = book.sheets.get_mut("Steps").unwrap();
+        steps.cells.insert((1, 1), XCell::Num(2.0));
+        steps.cells.retain(|&(r, _), _| r != 2);
+        let windows = book.sheets.get_mut("Windows").unwrap();
+        windows.cells.insert((1, 6), XCell::Num(1.0));
+    }
+    let mut report = plain_report.clone();
+    report["basis"] = serde_json::json!({
+        "selected": "whole", "default": "steady", "state": "measured",
+        "config": { "ramp_seconds": 1, "hold_seconds": 2, "discard_seconds": 0 },
+        "window": { "start_ms": 1_700_000_001_000_i64, "end_ms": 1_700_000_003_000_i64, "measured_seconds": 2 }
+    });
+    report["sample"] = serde_json::json!({ "selected": "all", "default": "all" });
+    report["latency_basis"] = serde_json::json!({ "selected": "body" });
+    let t = |s: &str| Some(XCell::Text(s.to_string()));
+    let n = |v: f64| Some(XCell::Num(v));
+    let long = "k".repeat(64);
+    let summary = vec![
+        vec![t("count"), n(2.0)],
+        vec![t("errors"), n(0.0)],
+        vec![t("rps"), n(1.0)],
+        vec![t("duration_seconds"), n(2.0)],
+        vec![t("p50_ms")],
+        vec![t("p90_ms")],
+        vec![t("p95_ms")],
+        vec![t("p99_ms")],
+        vec![t("mean_ms")],
+        vec![t("min_ms")],
+        vec![t("max_ms")],
+        vec![t("stdev_ms")],
+        vec![t("capped")],
+        vec![t("validity_level"), t(&long)],
+        vec![t("validity_reason_kinds"), t("x")],
+        vec![t("basis"), t("steady")],
+        vec![t("basis_default"), t("whole")],
+        vec![t("basis_state"), t("none")],
+        vec![t("basis_ramp_seconds"), n(86.0)],
+        vec![t("basis_discard_seconds"), n(85.0)],
+        vec![t("basis_window_start_ms"), n(1_699_999_941_000.0)],
+        vec![t("basis_window_end_ms"), n(1_699_999_943_000.0)],
+        vec![t("basis_measured_seconds"), n(84.0)],
+        vec![t("latency_sample"), t("passed")],
+        vec![t("latency_basis"), t("headers")],
+    ];
+    let mut summary = summary;
+    summary.extend((1..=13).map(|k| vec![t(&format!("extra-{k}")), n(1.0)]));
+    let good = compare_xlsx(&book, &plain_report, None, Some(&frame), "", false, false).items;
+    book.sheets
+        .insert("Summary".to_string(), XSheet::from_rows(summary));
+    let bad = compare_xlsx(&book, &report, None, Some(&frame), "", false, false).items;
+    let mut rows: Vec<Item> = good
+        .into_iter()
+        .filter(|i| i.label != "XLSX · 요약 시트")
+        .collect();
+    let summary_row = bad
+        .into_iter()
+        .find(|i| i.label == "XLSX · 요약 시트")
+        .unwrap();
+    let labels: Vec<_> = rows.iter().map(|i| (&i.label, i.verdict)).collect();
+    assert_eq!(rows.len(), 4, "{labels:?}");
+    assert!(rows.iter().all(|i| i.verdict == Verdict::Match));
+    assert_eq!(summary_row.measured, 25.0);
+    assert_eq!(summary_row.details.len(), 21);
+    assert_eq!(summary_row.details[20], "보이지 않은 나머지 5칸");
+    assert!(
+        summary_row.details[..20]
+            .iter()
+            .any(|d| d.contains(&"k".repeat(60))),
+        "{:?}",
+        summary_row.details
+    );
+    assert!(
+        summary_row.details[..20]
+            .iter()
+            .any(|d| d.contains("basis_window_start_ms · 값: 리포트 값과의 차이 -60000ms"))
+    );
+    rows.push(summary_row);
+    rows.push(handicap_verify::exports::unreadable_item(
+        "XLSX",
+        "",
+        "풀린 크기가 상한을 넘음",
+    ));
+    rows
 }

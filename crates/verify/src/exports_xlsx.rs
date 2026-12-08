@@ -1357,9 +1357,9 @@ pub fn compare_xlsx(
             &budget,
         ));
     }
+    let guard = guard_ranges(report, frame);
     if over60 {
         let (max, capped) = star_cells(book.sheets.get("Steps"));
-        let guard = guard_ranges(report, frame);
         let [mut max_item, cap_item] = over60_items(basis, max, capped);
         if max_item.measured.is_finite() && guard.looks_like_time(max_item.measured) {
             max_item.measured = f64::NAN;
@@ -1367,7 +1367,6 @@ pub fn compare_xlsx(
         take((max_item, Vec::new()));
         take((cap_item, Vec::new()));
     }
-    let guard = guard_ranges(report, frame);
     hide_times(&mut items, &mut checks, &guard);
     Compared {
         items,
@@ -1378,7 +1377,7 @@ pub fn compare_xlsx(
 
 /// 시각으로 보이는 값을 가릴 범위들: 틀의 범위와, 리포트가 준 시각 값(`windows[].ts_second`,
 /// `basis.window`의 두 끝 ÷ 1000) 하나하나의 앞뒤 `STRAY_SECS`초. 겹치는 것은 합쳐 정렬해 둔다.
-/// 리포트의 시각 값이 0 가까이면 그 앞뒤(초로 0..60, ms로 0..60,999)의 수도 가려진다.
+/// 리포트의 시각 값이 0 가까이면 그 앞뒤(초로 0..60, ms로 0..60,000)의 수도 가려진다.
 struct GuardRanges(Vec<(i64, i64)>);
 
 impl GuardRanges {
