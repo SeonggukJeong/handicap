@@ -58,18 +58,26 @@ pub const MAX_INFLATED: u64 = 256 * 1024 * 1024;
 pub const MAX_XLSX_PART: u64 = 16 * 1024 * 1024;
 pub const MAX_XLSX_TEXT: usize = 64 * 1024 * 1024;
 /// 시트 XML에서 한 칸이 시작한 뒤 다음 칸이 시작하기 전까지 쌓인 글자(꼴 밖) 바이트 수와, 그 가운데
-/// `<t>` 안이면 꼴까지 더한 바이트 수의 상한(1 MiB = 1,048,576). `SheetLexer`가 쓴다.
+/// `<t>` 안이면 꼴까지 더한 바이트 수의 상한(1 MiB = 1,048,576). 시트 항목의 `XmlLexer`가 쓴다.
 /// 실제 내보내기(`crates/controller/src/export.rs`, `add_worksheet()`만 쓰고 `constant_memory`를
 /// 켜지 않는다)의 시트에는 글자 마디가 없다: `rust_xlsxwriter` 0.79.4는 칸에 `<v>` 숫자와 공유 문자열
 /// 번호만 적고, 글자는 `xl/sharedStrings.xml`(`MAX_XLSX_PART`에 묶인다)에 적는다. 인라인 글자를
 /// 쓴다 해도 한 칸은 많아야 32,767자(`xlsx_text`) × 7바이트(제어 문자의 `_x001B_`꼴) = 229,369바이트다.
 pub const MAX_TEXT_RUN: usize = 1_048_576;
-/// 시트 XML에서 꼴 하나(시작·끝 꼴, 처리 지시 — `<`부터 그 끝 `>`까지)의 바이트 수 상한(4,096바이트).
-/// quick-xml 0.31은 속성의 이름이 겹치는지 앞의 모든 속성과 견주고(`check_for_duplicates`), calamine
-/// 0.26.1 `get_attribute`는 속성 목록을 끝까지 훑으므로 꼴 하나의 비용은 길이의 제곱에 가깝다. 실제
-/// 내보내기(`report_to_xlsx`, 컨트롤러 테스트 `real_report_to_xlsx_matches_verify`의 두 파일)의 시트에서
-/// 가장 긴 꼴은 155바이트(`<worksheet xmlns=… xmlns:r=…>`)다.
+/// zip의 모든 항목에서 꼴 하나(시작·끝 꼴, 처리 지시, 시트가 아닌 항목의 주석·CDATA — `<`부터 그 끝
+/// `>`까지)의 바이트 수 상한(4,096바이트). quick-xml 0.31은 속성의 이름이 겹치는지 앞의 모든 속성과
+/// 견주고(`check_for_duplicates`), calamine 0.26.1 `get_attribute`는 속성 목록을 끝까지 훑으므로 꼴
+/// 하나의 비용은 길이의 제곱에 가깝다. 실제 내보내기(`report_to_xlsx` — 컨트롤러 테스트
+/// `real_report_to_xlsx_matches_verify`의 두 파일과 스텝 200개·초별 줄 6,000개 파일)의 모든 항목에서 가장
+/// 긴 꼴은 288바이트(`docProps/core.xml`의 `<cp:coreProperties …>`), 시트에서는 155바이트다.
 pub const MAX_XML_TAG: usize = 4_096;
+/// zip의 모든 항목에서 시작 꼴 하나에 든 `=` 바이트 수의 상한(64). quick-xml 0.31 속성 읽기가 겹침을
+/// 견주는 이름은 모두 `=`로 끝나므로(`IterState::next` — `=`가 없는 이름은 `ExpectedEq` 오류로 목록에
+/// 넣지 않는다) 한 번 훑을 때 견주기는 많아야 64 × 63 / 2 = 2,016번이다. 따옴표 안의 `=`도 센다 —
+/// quick-xml 속성 읽기는 이름 안의 따옴표를 따옴표로 보지 않아(`a"="1"`은 이름 `a"`), 꼴의 끝을 찾는
+/// 따옴표 상태로 따옴표 안인 자리도 속성 이름일 수 있다. 실제 내보내기(위의 세 파일)의 시작 꼴에서
+/// 가장 많은 `=`는 6개(`<pageMargins …>`)다.
+pub const MAX_XML_ATTRS: usize = 64;
 /// 시트 XML에서 동시에 열려 있는 요소 수의 상한. quick-xml 0.31은 `check_end_names`를 꺼도 열린
 /// 요소의 이름을 모두 모아 두므로(`opened_buffer`) 이 수와 `MAX_XML_NAME`의 곱(16,384바이트)이
 /// 그 크기를 묶는다. 실제 내보내기의 시트가 이 상한들 안인 것은 컨트롤러 테스트
@@ -231,22 +239,29 @@ enum CellMode {
     Done,
 }
 
-/// 시트 XML 한 항목을 풀면서 바이트마다 훑는다(`write` 호출을 건너 상태를 잇고, 메모리는 고정).
-/// 넘으면 거부하는 것: (가) 꼴 하나(시작·끝 꼴, 처리 지시)가 `MAX_XML_TAG`바이트 (나) `calamine`이
-/// 새 칸을 시작한 뒤 다음 칸을 시작하기 전까지의 글자(꼴 밖 바이트)가 `MAX_TEXT_RUN`바이트(첫 칸 앞은
-/// 항목 처음부터 센다). `<t>` 안(`CellMode::Run`)에서는 꼴의 바이트도 같은 수에 더한다 — calamine
-/// 0.26.1 `read_string`의 `<t>` 고리는 버퍼(`val_buf`)를 사건마다 비우지 않아 꼴도 쌓인다(다른 고리는
-/// 사건마다 비우거나 `read_to_end_into`로 건너뛴다) (다) 열린 요소 `MAX_XML_DEPTH`개 · 시작 꼴 이름
-/// `MAX_XML_NAME`바이트 (라) `<!` (주석·CDATA·DOCTYPE — 실제 내보내기는 쓰지 않는다). 꼴의 끝은
-/// quick-xml 0.31과 같다: 시작 꼴은 따옴표 밖의 첫 `>`, 끝 꼴은 첫 `>`(따옴표를 보지 않는다). 처리
-/// 지시는 `?` 바로 뒤의 `>`에서 끝난다고 보고 그때까지를 꼴 하나로 센다 — quick-xml은 첫 `>`에서
-/// 끝내고 그 앞이 `?`가 아니면 오류로 멈추므로, quick-xml이 받는 처리 지시에서는 두 끝이 같고 오류로
-/// 멈추는 파일에서는 이 훑기가 더 길게 센다. (나)의 「새 칸」은 calamine이 실제로 칸을 시작하는
-/// 자리만이다 — 글자 칸 안(`<t>`·`<v>`·`<is>`)의 `<c>`는 calamine이 건너뛰며 글자를 계속 붙이므로
-/// 새로 세지 않는다.
-struct SheetLexer {
+/// zip 항목 하나를 풀면서 바이트마다 훑는다(`write` 호출을 건너 상태를 잇고, 메모리는 고정). 모든
+/// 항목에서 거부하는 것: 꼴 하나가 `MAX_XML_TAG`바이트를 넘거나 시작 꼴 하나의 `=`가
+/// `MAX_XML_ATTRS`개를 넘는다. 시트가 아닌 항목(`sheet` 거짓)은 이 둘만 본다 — `<!`는 quick-xml 0.31과
+/// 같게 주석(`<!-`)은 `<`부터 7바이트째 이후의 `>` 가운데 앞 두 바이트가 `--`인 첫 `>`에서,
+/// CDATA(`<![`)는 앞 두 바이트가 `]]`인 첫 `>`에서 끝난다고 보고 그때까지를 꼴 하나로 세며,
+/// DOCTYPE(`<!D`·`<!d`)과 그 밖의 `<!`는 거부한다(quick-xml은 DOCTYPE의 끝을 읽기 버퍼 한 덩이 안의
+/// `<`·`>` 수로 찾아 끝이 덩이 경계에 따라 다르고, 그 밖의 `<!`는 오류로 멈춘다). 꼴의 끝은 quick-xml 0.31과 같다: 시작 꼴은 따옴표 밖의 첫 `>`, 끝 꼴은 첫
+/// `>`(따옴표를 보지 않는다). 처리 지시는 `?` 바로 뒤의 `>`에서 끝난다고 보고 그때까지를 꼴 하나로
+/// 센다 — quick-xml은 첫 `>`에서 끝내고 그 앞이 `?`가 아니면 오류로 멈추므로, quick-xml이 받는 처리
+/// 지시에서는 두 끝이 같고 오류로 멈추는 파일에서는 이 훑기가 더 길게 센다.
+/// 시트 항목(`sheet` 참)은 더해서 넘으면 거부한다: (가) `calamine`이 새 칸을 시작한 뒤 다음 칸을
+/// 시작하기 전까지의 글자(꼴 밖 바이트)가 `MAX_TEXT_RUN`바이트(첫 칸 앞은 항목 처음부터 센다). `<t>`
+/// 안(`CellMode::Run`)에서는 꼴의 바이트도 같은 수에 더한다 — calamine 0.26.1 `read_string`의 `<t>`
+/// 고리는 버퍼(`val_buf`)를 사건마다 비우지 않아 꼴도 쌓인다(다른 고리는 사건마다 비우거나
+/// `read_to_end_into`로 건너뛴다) (나) 열린 요소 `MAX_XML_DEPTH`개 · 시작 꼴 이름 `MAX_XML_NAME`바이트
+/// (다) `<!` (주석·CDATA·DOCTYPE — 실제 내보내기는 쓰지 않는다). (가)의 「새 칸」은 calamine이 실제로
+/// 칸을 시작하는 자리만이다 — 글자 칸 안(`<t>`·`<v>`·`<is>`)의 `<c>`는 calamine이 건너뛰며 글자를 계속
+/// 붙이므로 새로 세지 않는다.
+struct XmlLexer {
+    sheet: bool,
     lex: Lex,
     construct: usize,
+    eqs: usize,
     chars: usize,
     name: TagName,
     name_open: bool,
@@ -274,14 +289,25 @@ enum Lex {
     AfterLt,
     Start(Quote),
     End,
-    Pi { after_q: bool },
+    Pi {
+        after_q: bool,
+    },
+    /// `<!` 바로 뒤(시트가 아닌 항목).
+    Bang,
+    /// 주석(`cdata` 거짓) 또는 CDATA 안. `prev`는 앞의 두 바이트(`<!` 뒤에서만 센다).
+    Skip {
+        cdata: bool,
+        prev: [u8; 2],
+    },
 }
 
-impl SheetLexer {
-    fn new() -> SheetLexer {
-        SheetLexer {
+impl XmlLexer {
+    fn new(sheet: bool) -> XmlLexer {
+        XmlLexer {
+            sheet,
             lex: Lex::Text,
             construct: 0,
+            eqs: 0,
             chars: 0,
             name: TagName::EMPTY,
             name_open: false,
@@ -298,17 +324,14 @@ impl SheetLexer {
     }
 
     fn step(&mut self, b: u8) -> Result<(), ()> {
-        // `<t>` 안이면 꼴의 바이트(`<`·`>` 포함)도 칸의 수에 더한다. 꼴이 끝나 모드가 바뀌기 전에 세므로
-        // `</t>`는 세고 `<t>`는 세지 않는다.
-        if self.lex != Lex::Text || b == b'<' {
-            if self.mode == CellMode::Run {
-                self.chars = self.chars.saturating_add(1);
-            }
-        } else {
+        // 꼴 밖 글자는 `write`가 먼저 세므로 여기 오는 바이트는 `<`이거나 꼴 안이다. `<t>` 안이면 꼴의
+        // 바이트(`<`·`>` 포함)도 칸의 수에 더한다. 꼴이 끝나 모드가 바뀌기 전에 세므로 `</t>`는 세고 `<t>`는
+        // 세지 않는다(시트가 아닌 항목은 모드가 늘 `Header`다).
+        if self.mode == CellMode::Run {
             self.chars = self.chars.saturating_add(1);
-        }
-        if self.chars > MAX_TEXT_RUN {
-            return Err(());
+            if self.chars > MAX_TEXT_RUN {
+                return Err(());
+            }
         }
         if self.lex == Lex::Text {
             if b == b'<' {
@@ -324,7 +347,8 @@ impl SheetLexer {
         match self.lex {
             Lex::Text => {}
             Lex::AfterLt => match b {
-                b'!' => return Err(()),
+                b'!' if self.sheet => return Err(()),
+                b'!' => self.lex = Lex::Bang,
                 b'/' => {
                     self.lex = Lex::End;
                     self.name = TagName::EMPTY;
@@ -335,6 +359,7 @@ impl SheetLexer {
                     self.name = TagName::EMPTY;
                     self.name_open = true;
                     self.last = None;
+                    self.eqs = 0;
                     return self.start_byte(b, Quote::None);
                 }
             },
@@ -342,9 +367,11 @@ impl SheetLexer {
             Lex::End => {
                 if b == b'>' {
                     self.lex = Lex::Text;
-                    self.depth = self.depth.saturating_sub(1);
-                    let name = self.name;
-                    self.on_end(name.full(), name.local());
+                    if self.sheet {
+                        self.depth = self.depth.saturating_sub(1);
+                        let name = self.name;
+                        self.on_end(name.full(), name.local());
+                    }
                 } else {
                     self.name.push(b);
                 }
@@ -356,6 +383,33 @@ impl SheetLexer {
                     Lex::Pi { after_q: b == b'?' }
                 };
             }
+            // quick-xml 0.31 `BangType::new`: `<!` 다음 바이트가 종류를 정한다.
+            Lex::Bang => match b {
+                b'-' | b'[' => {
+                    self.lex = Lex::Skip {
+                        cdata: b == b'[',
+                        prev: [0, b],
+                    }
+                }
+                _ => return Err(()),
+            },
+            // quick-xml 0.31 `BangType::parse`: 주석은 `!`에서 5바이트 넘게 떨어진(`<`부터 7바이트째 이후)
+            // `>` 가운데 앞 두 바이트가 `--`인 첫 `>`, CDATA는 앞 두 바이트가 `]]`인 첫 `>`에서 끝난다.
+            Lex::Skip { cdata, prev } => {
+                let end = if cdata {
+                    prev == *b"]]"
+                } else {
+                    prev == *b"--" && self.construct >= 7
+                };
+                self.lex = if b == b'>' && end {
+                    Lex::Text
+                } else {
+                    Lex::Skip {
+                        cdata,
+                        prev: [prev[1], b],
+                    }
+                };
+            }
         }
         Ok(())
     }
@@ -364,6 +418,13 @@ impl SheetLexer {
         if q == Quote::None && b == b'>' {
             self.lex = Lex::Text;
             return self.finish_start();
+        }
+        // 시작 꼴의 `=`는 따옴표 안이든 밖이든 센다(`MAX_XML_ATTRS`).
+        if b == b'=' {
+            self.eqs += 1;
+            if self.eqs > MAX_XML_ATTRS {
+                return Err(());
+            }
         }
         self.lex = Lex::Start(match (q, b) {
             (Quote::None, b'\'') => Quote::Single,
@@ -385,6 +446,9 @@ impl SheetLexer {
     /// quick-xml 0.31 `emit_start`: 이름은 첫 공백 앞까지, 내용이 `/`로 끝나면 스스로 닫는 꼴이고 공백이
     /// 없으면 그 `/`는 이름이 아니다. `expand_empty_elements(true)`라 스스로 닫는 꼴은 시작과 끝이다.
     fn finish_start(&mut self) -> Result<(), ()> {
+        if !self.sheet {
+            return Ok(());
+        }
         let empty = self.last == Some(b'/');
         if empty && self.name_open {
             self.name.pop();
@@ -492,20 +556,22 @@ fn set_name(dst: &mut NameBuf, name: &[u8]) {
     }
 }
 
-impl std::io::Write for SheetLexer {
+impl std::io::Write for XmlLexer {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let mut i = 0;
         while i < buf.len() {
             if self.lex == Lex::Text {
-                // 글자는 다음 `<`까지 한 번에 센다.
+                // 글자는 다음 `<`까지 한 번에 센다(시트 항목만).
                 let n = buf[i..]
                     .iter()
                     .position(|&b| b == b'<')
                     .unwrap_or(buf.len() - i);
-                self.chars = self.chars.saturating_add(n);
+                if self.sheet {
+                    self.chars = self.chars.saturating_add(n);
+                }
                 if self.chars > MAX_TEXT_RUN {
                     self.refused = true;
-                    return Err(std::io::Error::other("sheet xml"));
+                    return Err(std::io::Error::other("xml"));
                 }
                 i += n;
                 if i == buf.len() {
@@ -514,7 +580,7 @@ impl std::io::Write for SheetLexer {
             }
             if self.step(buf[i]).is_err() {
                 self.refused = true;
-                return Err(std::io::Error::other("sheet xml"));
+                return Err(std::io::Error::other("xml"));
             }
             i += 1;
         }
@@ -543,7 +609,8 @@ fn is_sheet_entry(name: &str) -> bool {
 }
 
 /// `inflated_size`와 같고, 시트가 아닌 항목(`is_sheet_entry`)은 하나가 `part_cap`을 넘어도 `TooBig`이다.
-/// 시트 항목은 같은 풀기에서 `SheetLexer`로도 훑는다: 그 상한을 넘으면 `TooMuchText`.
+/// 모든 항목을 같은 풀기에서 XML로 보고 `XmlLexer`로도 훑는다(시트 항목은 시트 규칙까지): 그 상한을
+/// 넘으면 `TooMuchText`. 실제 내보내기의 항목 17개는 모두 XML이다(이진 항목이 없다).
 pub fn inflated_size_capped(bytes: &[u8], cap: u64, part_cap: u64) -> Result<u64, XlsxError> {
     // `zip`(2.4.2)은 우리 상한이 걸리기 전에, 파일에 적힌 항목 수만큼 항목 목록 자리를 먼저 잡는다.
     // 그 수는 파일 길이에 묶인다(zip64는 항목 수 × 46바이트가 끝 기록 앞에 들어가야 하고,
@@ -564,15 +631,11 @@ pub fn inflated_size_capped(bytes: &[u8], cap: u64, part_cap: u64) -> Result<u64
             remaining.min(part_cap)
         };
         let mut taken = entry.take(limit.saturating_add(1));
-        let n = if is_sheet {
-            let mut lexer = SheetLexer::new();
-            match std::io::copy(&mut taken, &mut lexer) {
-                Ok(n) => n,
-                Err(_) if lexer.refused => return Err(XlsxError::TooMuchText),
-                Err(_) => return Err(XlsxError::Unreadable),
-            }
-        } else {
-            std::io::copy(&mut taken, &mut std::io::sink()).map_err(|_| XlsxError::Unreadable)?
+        let mut lexer = XmlLexer::new(is_sheet);
+        let n = match std::io::copy(&mut taken, &mut lexer) {
+            Ok(n) => n,
+            Err(_) if lexer.refused => return Err(XlsxError::TooMuchText),
+            Err(_) => return Err(XlsxError::Unreadable),
         };
         if !is_sheet && n > part_cap {
             return Err(XlsxError::TooBig);
@@ -669,9 +732,9 @@ fn read_book(
 mod tests {
     use std::io::Write;
 
-    use super::{CellMode, MAX_TEXT_RUN, SheetLexer};
+    use super::{CellMode, Lex, MAX_TEXT_RUN, MAX_XML_ATTRS, XmlLexer};
 
-    fn feed(w: &mut SheetLexer, parts: &[&[u8]]) -> std::io::Result<()> {
+    fn feed(w: &mut XmlLexer, parts: &[&[u8]]) -> std::io::Result<()> {
         for p in parts {
             w.write_all(p)?;
         }
@@ -681,7 +744,7 @@ mod tests {
     #[test]
     fn lexer_counts_characters_across_writes() {
         let half = vec![b'a'; MAX_TEXT_RUN / 2];
-        let mut w = SheetLexer::new();
+        let mut w = XmlLexer::new(true);
         feed(&mut w, &[b"<sheetData><c><v>", &half, &half]).unwrap();
         assert_eq!((w.chars, w.refused), (MAX_TEXT_RUN, false));
         assert!(w.write_all(b"a").is_err());
@@ -692,7 +755,7 @@ mod tests {
     fn lexer_carries_a_split_tag_name() {
         // `<` · `c` · `>`를 따로 받아도 칸의 시작이다: 글자 수를 새로 센다.
         let full = vec![b'a'; MAX_TEXT_RUN];
-        let mut w = SheetLexer::new();
+        let mut w = XmlLexer::new(true);
         feed(&mut w, &[b"<sheetData><c>", &full, b"</c><", b"c", b">"]).unwrap();
         assert_eq!((w.mode, w.chars), (CellMode::Cell, 0));
         feed(&mut w, &[&full, b"</", b"c", b"><x", b":", b"c/", b">"]).unwrap();
@@ -704,11 +767,11 @@ mod tests {
     fn lexer_carries_a_split_quote() {
         // 따옴표 값 안의 `>`는 나뉘어 와도 꼴을 끝내지 않는다: 꼴 하나가 상한을 넘는다.
         let half = vec![b'a'; MAX_TEXT_RUN / 2];
-        let mut w = SheetLexer::new();
+        let mut w = XmlLexer::new(true);
         let r = feed(&mut w, &[b"<sheetData><c x=\"", &half, b">", &half, b"\">"]);
         assert!(r.is_err() && w.refused);
         // `'` 안의 `"`는 따옴표를 닫지 않는다.
-        let mut w = SheetLexer::new();
+        let mut w = XmlLexer::new(true);
         feed(&mut w, &[b"<sheetData><c x='", b"\"", b">", b"'", b">"]).unwrap();
         assert_eq!((w.mode, w.depth), (CellMode::Cell, 2));
     }
@@ -717,19 +780,68 @@ mod tests {
     fn lexer_carries_a_split_pi_end() {
         // `?` · `>`를 따로 받아도 처리 지시가 끝난다: 뒤의 바이트는 처리 지시가 아니다.
         let full = vec![b'a'; MAX_TEXT_RUN];
-        let mut w = SheetLexer::new();
+        let mut w = XmlLexer::new(true);
         feed(&mut w, &[b"<?p x ?", b">", b"<sheetData><c/>", &full]).unwrap();
         assert_eq!(w.mode, CellMode::Rows);
         // `?`와 `>` 사이에 다른 바이트가 있으면 끝이 아니다.
-        let mut w = SheetLexer::new();
+        let mut w = XmlLexer::new(true);
         let r = feed(&mut w, &[b"<?p ?", b" >", b"<sheetData><c/>", &full]);
         assert!(r.is_err() && w.refused);
     }
 
     #[test]
     fn lexer_refuses_bang_split_from_lt() {
-        let mut w = SheetLexer::new();
+        let mut w = XmlLexer::new(true);
         assert!(feed(&mut w, &[b"<sheetData><", b"!--x-->"]).is_err());
         assert!(w.refused);
+    }
+
+    #[test]
+    fn lexer_carries_a_split_comment_end() {
+        // 시트가 아닌 항목: `-` · `-` · `>`를 따로 받아도 주석이 끝난다.
+        let mut w = XmlLexer::new(false);
+        feed(&mut w, &[b"<r><!-- a -", b"-", b">"]).unwrap();
+        assert_eq!(w.lex, Lex::Text);
+        // `]` · `]>`도 같다.
+        let mut w = XmlLexer::new(false);
+        feed(&mut w, &[b"<![CDATA[ x ]", b"]>"]).unwrap();
+        assert_eq!(w.lex, Lex::Text);
+        // `- ->`는 끝이 아니다.
+        let mut w = XmlLexer::new(false);
+        feed(&mut w, &[b"<!-- a -", b" ->"]).unwrap();
+        assert!(matches!(w.lex, Lex::Skip { cdata: false, .. }));
+    }
+
+    #[test]
+    fn lexer_counts_equals_across_writes_and_resets_per_tag() {
+        let eqs = vec![b'='; MAX_XML_ATTRS];
+        let mut w = XmlLexer::new(false);
+        // 꼴마다 새로 센다.
+        feed(&mut w, &[b"<a", &eqs, b">", b"<b", &eqs, b">"]).unwrap();
+        // 나뉘어 와도 한 꼴의 `=`는 함께 센다.
+        let mut w = XmlLexer::new(false);
+        let r = feed(&mut w, &[b"<a", &eqs[..10], &eqs[10..], b"=", b">"]);
+        assert!(r.is_err() && w.refused);
+        // 끝 꼴·처리 지시의 `=`는 세지 않는다.
+        let mut w = XmlLexer::new(false);
+        feed(
+            &mut w,
+            &[b"</a", &eqs, &eqs, b">", b"<?p ", &eqs, &eqs, b"?>"],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn lexer_skips_text_rules_outside_sheets() {
+        // 시트가 아닌 항목에는 글자 길이·깊이·이름 상한이 없다.
+        let long = vec![b'a'; MAX_TEXT_RUN + 1];
+        let name = vec![b'n'; 300];
+        let mut w = XmlLexer::new(false);
+        feed(
+            &mut w,
+            &[&long, b"<", &name, b">", &"<a>".repeat(100).into_bytes()],
+        )
+        .unwrap();
+        assert!(!w.refused);
     }
 }

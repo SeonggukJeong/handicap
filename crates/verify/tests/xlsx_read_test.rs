@@ -1,8 +1,9 @@
 use std::io::Write;
 
 use handicap_verify::xlsx_read::{
-    MAX_COLS, MAX_ROWS, MAX_TEXT_RUN, MAX_XML_DEPTH, MAX_XML_NAME, MAX_XML_TAG, XCell, XSheet,
-    XlsxError, inflated_size, inflated_size_capped, is_reading, read_xlsx, read_xlsx_capped,
+    MAX_COLS, MAX_ROWS, MAX_TEXT_RUN, MAX_XML_ATTRS, MAX_XML_DEPTH, MAX_XML_NAME, MAX_XML_TAG,
+    XCell, XSheet, XlsxError, inflated_size, inflated_size_capped, is_reading, read_xlsx,
+    read_xlsx_capped,
 };
 use rust_xlsxwriter::Workbook;
 
@@ -472,6 +473,160 @@ fn one_long_tag_is_refused_even_with_gt_in_quotes() {
         ))),
         XCell::Num(1.0)
     );
+    // 끝 꼴도 꼴 하나다(칸 밖, `check_end_names`가 꺼져 있어 이름이 다른 끝 꼴은 오류가 아니다).
+    let after = |end: String| sheet_with(&format!(r#"<c r="A1"><v>1</v></c>{end}"#));
+    assert_refused(&after(end_tag_of_len(MAX_XML_TAG + 1)));
+    assert_eq!(a1(&after(end_tag_of_len(MAX_XML_TAG))), XCell::Num(1.0));
+}
+
+/// 기본 XLSX(Summary A1 = 1)에서 항목마다 `edit(이름, 글자)`로 고친 XLSX(deflate). 모든 항목은 UTF-8 XML이다.
+fn rebuilt(edit: &dyn Fn(&str, String) -> String) -> Vec<u8> {
+    let bytes = xlsx(&[("Summary", &|ws| {
+        ws.write_number(0, 0, 1.0).unwrap();
+    })]);
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opt = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let mut src = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+    for i in 0..src.len() {
+        let mut f = src.by_index(i).unwrap();
+        let name = f.name().to_string();
+        let mut body = String::new();
+        std::io::Read::read_to_string(&mut f, &mut body).unwrap();
+        out.start_file(name.clone(), opt).unwrap();
+        out.write_all(edit(&name, body).as_bytes()).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+const RELS: &str = "xl/_rels/workbook.xml.rels";
+const SHEET_TARGET: &str = r#"Target="worksheets/sheet1.xml""#;
+
+/// 통합 문서 관계(시트가 아닌 항목)에서 시트를 가리키는 `<Relationship …>` 꼴의 `Target` 뒤에 `extra`를
+/// 넣은 XLSX와, 그 꼴의 바이트 수.
+fn rels_tag(extra: &str) -> (Vec<u8>, usize) {
+    let edit = |name: &str, body: String| {
+        if name != RELS {
+            return body;
+        }
+        assert_eq!(body.matches(SHEET_TARGET).count(), 1, "{body}");
+        body.replace(SHEET_TARGET, &format!("{SHEET_TARGET}{extra}"))
+    };
+    let bytes = rebuilt(&edit);
+    let body = edit(RELS, base_rels());
+    let at = body.find(SHEET_TARGET).unwrap();
+    let start = body[..at].rfind('<').unwrap();
+    let end = at + body[at..].find('>').unwrap();
+    (bytes, end + 1 - start)
+}
+
+fn base_rels() -> String {
+    let bytes = xlsx(&[("Summary", &|ws| {
+        ws.write_number(0, 0, 1.0).unwrap();
+    })]);
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+    let mut body = String::new();
+    std::io::Read::read_to_string(&mut z.by_name(RELS).unwrap(), &mut body).unwrap();
+    body
+}
+
+/// 통합 문서 관계의 `<Relationships …>` 시작 꼴 바로 뒤에 `xml`을 넣은 XLSX.
+fn rels_inner(xml: &str) -> Vec<u8> {
+    rebuilt(&|name, body| {
+        if name != RELS {
+            return body;
+        }
+        let at = body.find("<Relationships").unwrap();
+        let end = at + body[at..].find('>').unwrap() + 1;
+        format!("{}{xml}{}", &body[..end], &body[end..])
+    })
+}
+
+/// ` x0="" x1="" …` — 속성 `n`개.
+fn attrs(n: usize) -> String {
+    (0..n).map(|i| format!(r#" x{i}="""#)).collect()
+}
+
+#[test]
+fn a_long_tag_in_a_part_that_is_not_a_sheet_is_refused() {
+    // `calamine`은 `Xlsx::new`에서 시트가 아닌 항목(관계·통합 문서·스타일·공유 문자열)도 읽는다.
+    let (_, base) = rels_tag("");
+    let pad = |len: usize| format!(r#" p="{}""#, a(len - base - r#" p="""#.len()));
+    let (exact, len) = rels_tag(&pad(MAX_XML_TAG));
+    assert_eq!(len, MAX_XML_TAG);
+    assert_eq!(a1(&exact), XCell::Num(1.0));
+    let (over, len) = rels_tag(&pad(MAX_XML_TAG + 1));
+    assert_eq!(len, MAX_XML_TAG + 1);
+    assert_refused(&over);
+}
+
+#[test]
+fn attributes_of_one_start_tag_are_capped_in_every_part() {
+    assert_eq!(MAX_XML_ATTRS, 64);
+    // 관계 꼴에는 이미 속성 셋(`Id`·`Type`·`Target`)이 있다.
+    assert_eq!(base_rels().matches(SHEET_TARGET).count(), 1);
+    assert_eq!(a1(&rels_tag(&attrs(MAX_XML_ATTRS - 3)).0), XCell::Num(1.0));
+    assert_refused(&rels_tag(&attrs(MAX_XML_ATTRS - 2)).0);
+    // 시트의 칸 꼴: `r` 하나 + 나머지.
+    let cell = |n: usize| sheet_with(&format!(r#"<c r="A1"{}><v>1</v></c>"#, attrs(n)));
+    assert_eq!(a1(&cell(MAX_XML_ATTRS - 1)), XCell::Num(1.0));
+    assert_refused(&cell(MAX_XML_ATTRS));
+}
+
+#[test]
+fn every_equals_sign_in_a_start_tag_is_counted() {
+    // `quick-xml` 0.31 속성 읽기는 이름 안의 따옴표를 따옴표로 보지 않는다: `a"="1"`은 이름 `a"`·값 `1`인
+    // 속성이고, 그 뒤 `k="1"`들은 꼴의 끝을 찾는 따옴표 상태로는 따옴표 안이지만 모두 속성이다
+    // (`calamine`이 아래 64개짜리 칸을 오류 없이 읽는다). 그래서 따옴표 안의 `=`도 센다.
+    let trick = |n: usize| {
+        let ks: String = (0..n).map(|i| format!(r#" k{i}="1""#)).collect();
+        sheet_with(&format!(r#"<c r="A1" a"="1"{ks} z"="1"><v>1</v></c>"#))
+    };
+    assert_eq!(a1(&trick(MAX_XML_ATTRS - 3)), XCell::Num(1.0));
+    assert_refused(&trick(MAX_XML_ATTRS - 2));
+    // 따옴표로 싼 값 안의 `=`도 하나로 센다.
+    let valued = |v: &str| {
+        sheet_with(&format!(
+            r#"<c r="A1"{} y="{v}"><v>1</v></c>"#,
+            attrs(MAX_XML_ATTRS - 2)
+        ))
+    };
+    assert_eq!(a1(&valued("ab")), XCell::Num(1.0));
+    assert_refused(&valued("a=b"));
+}
+
+#[test]
+fn comments_and_cdata_in_parts_that_are_not_sheets_are_skipped_like_quick_xml() {
+    // 주석·CDATA 안의 `<`·`>`·`=`는 꼴이 아니다. `quick-xml` 0.31은 주석을 `--` 바로 뒤의 `>`에서,
+    // CDATA를 `]]` 바로 뒤의 `>`에서 끝낸다.
+    let many_eq = "=".repeat(MAX_XML_ATTRS + 1);
+    for xml in [
+        format!("<!-- > <x a{many_eq}> -- -> -->"),
+        format!("<![CDATA[ > ]> <x a{many_eq}> ]]>"),
+        "<!---->".to_string(),
+    ] {
+        assert_eq!(a1(&rels_inner(&xml)), XCell::Num(1.0), "{xml}");
+    }
+    // 주석이 `<!---->`보다 짧게 끝나지 않는다: `<!--->` 뒤도 주석이다.
+    assert_eq!(
+        a1(&rels_inner(&format!("<!---> <x a{many_eq}> -->"))),
+        XCell::Num(1.0)
+    );
+    // 주석·CDATA도 꼴 하나다.
+    let comment = |len: usize| format!("<!--{}-->", a(len - 7));
+    assert_eq!(a1(&rels_inner(&comment(MAX_XML_TAG))), XCell::Num(1.0));
+    assert_refused(&rels_inner(&comment(MAX_XML_TAG + 1)));
+    let cdata = |len: usize| format!("<![CDATA[{}]]>", a(len - 12));
+    assert_eq!(a1(&rels_inner(&cdata(MAX_XML_TAG))), XCell::Num(1.0));
+    assert_refused(&rels_inner(&cdata(MAX_XML_TAG + 1)));
+}
+
+#[test]
+fn doctype_is_refused_in_every_part() {
+    // `quick-xml` 0.31은 DOCTYPE의 끝을 읽기 버퍼 한 덩이 안의 `<`·`>` 수로 찾아, 끝이 덩이의 경계에
+    // 따라 달라진다 — 훑기가 같은 끝을 정할 수 없다.
+    assert_refused(&rels_inner("<!DOCTYPE x>"));
+    assert_refused(&rels_inner("<!doctype x>"));
 }
 
 #[test]
@@ -573,8 +728,6 @@ fn markup_inside_t_counts_toward_the_cell() {
     let end = end_tag_of_len(MAX_XML_TAG);
     assert_refused(&cell(&end.repeat(n), 0));
     assert_eq!(a1(&cell(&end.repeat(n - 1), text)), XCell::Text(a(text)));
-    // 끝 꼴 하나가 `MAX_TEXT_RUN`보다 길다.
-    assert_refused(&cell(&end_tag_of_len(MAX_TEXT_RUN + 1), 0));
     // `<v>`는 사건마다 버퍼를 비운다: 꼴은 세지 않는다.
     let v = sheet_with(&format!(
         r#"<c r="A1" t="str"><v>{}{}</v></c>"#,
