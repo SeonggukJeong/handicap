@@ -1359,13 +1359,16 @@ pub fn compare_xlsx(
     }
     if over60 {
         let (max, capped) = star_cells(book.sheets.get("Steps"));
-        for item in over60_items(basis, max, capped) {
-            take((item, Vec::new()));
+        let guard = guard_ranges(report, frame);
+        let [mut max_item, cap_item] = over60_items(basis, max, capped);
+        if max_item.measured.is_finite() && guard.looks_like_time(max_item.measured) {
+            max_item.measured = f64::NAN;
         }
+        take((max_item, Vec::new()));
+        take((cap_item, Vec::new()));
     }
-    if let Some(span) = guard_span(report, frame) {
-        hide_times(&mut items, &mut checks, &span, frame.map(|f| &f.span));
-    }
+    let guard = guard_ranges(report, frame);
+    hide_times(&mut items, &mut checks, &guard);
     Compared {
         items,
         checks,
@@ -1373,44 +1376,75 @@ pub fn compare_xlsx(
     }
 }
 
-/// 시각으로 보이는 값을 가릴 범위: 틀의 범위와, 리포트가 준 초·유지 구간의 두 끝을 `STRAY_SECS`만큼 넓힌 범위의 합.
-fn guard_span(
-    report: &Value,
-    frame: Option<&SecondFrame>,
-) -> Option<std::ops::RangeInclusive<i64>> {
-    let mut secs: Vec<i64> = report
+/// 시각으로 보이는 값을 가릴 범위들: 틀의 범위와, 리포트가 준 시각 값(`windows[].ts_second`,
+/// `basis.window`의 두 끝 ÷ 1000) 하나하나의 앞뒤 `STRAY_SECS`초. 겹치는 것은 합쳐 정렬해 둔다.
+/// 리포트의 시각 값이 0 가까이면 그 앞뒤(초로 0..60, ms로 0..60,999)의 수도 가려진다.
+struct GuardRanges(Vec<(i64, i64)>);
+
+impl GuardRanges {
+    fn looks_like_time(&self, v: f64) -> bool {
+        self.contains(v) || self.contains(v / 1000.0)
+    }
+
+    fn contains(&self, v: f64) -> bool {
+        if !v.is_finite() {
+            return false;
+        }
+        let at = self.0.partition_point(|&(lo, _)| (lo as f64) <= v);
+        at.checked_sub(1)
+            .and_then(|i| self.0.get(i))
+            .is_some_and(|&(_, hi)| v <= hi as f64)
+    }
+}
+
+fn time_seconds(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        v.as_f64()
+            .filter(|f| f.is_finite() && f.abs() < 9.0e18)
+            .map(|f| f.floor() as i64)
+    })
+}
+
+fn guard_ranges(report: &Value, frame: Option<&SecondFrame>) -> GuardRanges {
+    let mut ranges: Vec<(i64, i64)> = frame
+        .map(|f| (*f.span.start(), *f.span.end()))
+        .into_iter()
+        .collect();
+    let mut add = |t: i64| {
+        ranges.push((t.saturating_sub(STRAY_SECS), t.saturating_add(STRAY_SECS)));
+    };
+    for w in report
         .get("windows")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|w| w.get("ts_second").and_then(Value::as_i64))
-        .collect();
+    {
+        if let Some(t) = w.get("ts_second").and_then(time_seconds) {
+            add(t);
+        }
+    }
     if let Some(w) = report.get("basis").and_then(|b| b.get("window")) {
-        secs.extend(
-            ["start_ms", "end_ms"]
-                .iter()
-                .filter_map(|k| w.get(*k).and_then(Value::as_i64))
-                .map(|ms| ms.div_euclid(1000)),
-        );
+        for key in ["start_ms", "end_ms"] {
+            if let Some(ms) = w.get(key).and_then(time_seconds) {
+                add(ms.div_euclid(1000));
+            }
+        }
     }
-    let mut lo = secs.iter().min().map(|s| s.saturating_sub(STRAY_SECS));
-    let mut hi = secs.iter().max().map(|s| s.saturating_add(STRAY_SECS));
-    if let Some(f) = frame {
-        lo = Some(lo.map_or(*f.span.start(), |l| l.min(*f.span.start())));
-        hi = Some(hi.map_or(*f.span.end(), |h| h.max(*f.span.end())));
+    ranges.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(ranges.len());
+    for (lo, hi) in ranges {
+        match merged.last_mut() {
+            Some(last) if lo <= last.1.saturating_add(1) => last.1 = last.1.max(hi),
+            _ => merged.push((lo, hi)),
+        }
     }
-    Some(lo?..=hi?)
+    GuardRanges(merged)
 }
 
 const TIME_LOOKING: &str = "시각으로 보이는 값";
 
-fn looks_like_time(v: f64, span: &std::ops::RangeInclusive<i64>) -> bool {
-    let range = (*span.start() as f64)..=(*span.end() as f64);
-    range.contains(&v) || range.contains(&(v / 1000.0))
-}
-
-/// 글자 속의 수 가운데 초(또는 ms)로 읽으면 틀의 범위 안인 것을 고정 글자로 바꾼다.
-fn hide_times_in(s: &str, span: &std::ops::RangeInclusive<i64>) -> String {
+/// 글자 속의 수 가운데 초(또는 ms)로 읽으면 가릴 범위 안인 것을 고정 글자로 바꾼다.
+fn hide_times_in(s: &str, guard: &GuardRanges) -> String {
     let bytes = s.as_bytes();
     let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     let mut out = String::with_capacity(s.len());
@@ -1438,7 +1472,7 @@ fn hide_times_in(s: &str, span: &std::ops::RangeInclusive<i64>) -> String {
         }
         let token = s.get(i..j).unwrap_or("");
         let after = s.get(j..).and_then(|r| r.chars().next());
-        let time = !word(after) && token.parse::<f64>().is_ok_and(|v| looks_like_time(v, span));
+        let time = !word(after) && token.parse::<f64>().is_ok_and(|v| guard.looks_like_time(v));
         out.push_str(if time { TIME_LOOKING } else { token });
         i = j;
     }
@@ -1446,27 +1480,15 @@ fn hide_times_in(s: &str, span: &std::ops::RangeInclusive<i64>) -> String {
 }
 
 /// 보고서에 나가는 모든 글자에서 시각으로 보이는 값을 가린다. 같은지의 판정은 이미 끝났다.
-/// `measured`는 어긋난 칸의 수일 때가 많아 틀의 범위(`frame_span`)로만 가린다.
-fn hide_times(
-    items: &mut [Item],
-    checks: &mut [CellCheck],
-    span: &std::ops::RangeInclusive<i64>,
-    frame_span: Option<&std::ops::RangeInclusive<i64>>,
-) {
+fn hide_times(items: &mut [Item], checks: &mut [CellCheck], guard: &GuardRanges) {
     for item in items {
         for d in &mut item.details {
-            *d = hide_times_in(d, span);
-        }
-        if let Some(fs) = frame_span
-            && item.measured.is_finite()
-            && looks_like_time(item.measured, fs)
-        {
-            item.measured = f64::NAN;
+            *d = hide_times_in(d, guard);
         }
     }
     for c in checks {
-        c.row = hide_times_in(&c.row, span);
-        c.got = hide_times_in(&c.got, span);
-        c.want = hide_times_in(&c.want, span);
+        c.row = hide_times_in(&c.row, guard);
+        c.got = hide_times_in(&c.got, guard);
+        c.want = hide_times_in(&c.want, guard);
     }
 }

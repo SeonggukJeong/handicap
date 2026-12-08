@@ -1109,6 +1109,35 @@ fn xlsx_unreadable_keeps_csv_rows() {
 }
 
 #[test]
+fn case_checks_are_capped_across_files() {
+    let head = "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n";
+    let mut csv = String::from(head);
+    let mut steps = Vec::new();
+    for i in 0..5000 {
+        csv.push_str(&format!("s{i},1,0,,,,,,,,,\n"));
+        steps.push(serde_json::json!({ "step_id": format!("s{i}"), "count": 1, "error_count": 0 }));
+    }
+    csv.push_str("*,5000,0,,,,,,,,,\n");
+    let r = Arc::new(
+        serde_json::json!({ "summary": { "count": 5000, "errors": 0 }, "steps": steps, "sample": { "default": "all" } }),
+    );
+    let mk = |basis: &'static str| ExportFile {
+        basis,
+        csv: Ok(csv.clone().into_bytes()),
+        xlsx: Err("HTTP 404".to_string()),
+        report: r.clone(),
+        other: None,
+    };
+    let out = export_items(&[mk("whole"), mk("steady")], None, false, true);
+    assert_eq!(out.checks.len(), MAX_CASE_CHECKS + 1);
+    let rest = out.checks.last().unwrap();
+    assert_eq!(
+        (rest.row.as_str(), rest.got.as_str(), rest.same),
+        ("보이지 않은 나머지", "60022", false)
+    );
+}
+
+#[test]
 fn case_checks_are_capped() {
     // 스텝 5,000개: CSV가 기다리는 칸이 5,001 × 11 = 55,011개다.
     let head = "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n";

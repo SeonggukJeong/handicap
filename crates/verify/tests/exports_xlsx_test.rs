@@ -1536,6 +1536,70 @@ fn time_never_shown_without_a_frame() {
 }
 
 #[test]
+fn one_wrong_report_time_does_not_hide_counts() {
+    let mut wrong_window = report();
+    wrong_window["windows"].as_array_mut().unwrap().push(json!({
+        "step_id": S11, "ts_second": 1_000_000, "count": 1, "error_count": 0,
+        "p50_ms": 1, "p95_ms": 1, "p99_ms": 1
+    }));
+    let mut wrong_start = report();
+    wrong_start["basis"]["window"]["start_ms"] = json!(1_000_000_000_i64);
+    for mut r in [wrong_window, wrong_start] {
+        r["summary"]["count"] = json!(1_500_000);
+        let bk = with("Steps", (3, 1), n(1_500_001.0));
+        let (m, d) = bad(&bk, &r, BUNDLE_X_STEPS);
+        assert_eq!(
+            (m, d),
+            (
+                1.0,
+                vec!["* · count: 파일 1500001, 리포트 1500000".to_string()]
+            )
+        );
+        let bk = with("Summary", (20, 0), n(1_700_000_001_000.0));
+        let all = assert_no_time(&bk, &r, Some(&frame()));
+        assert!(
+            all.iter()
+                .any(|s| s == "시각으로 보이는 값: 리포트에 없는 줄"),
+            "{all:?}"
+        );
+    }
+}
+
+#[test]
+fn file_max_value_never_reaches_measured_as_a_time() {
+    let bk = with("Steps", (3, 9), n(1_700_000_001_000.0));
+    for fr in [Some(&frame()), None] {
+        let c = compare_xlsx(&bk, &report(), Some(&other()), fr, "", true, true);
+        let max = c
+            .items
+            .iter()
+            .find(|i| i.label == "XLSX · 전체 줄의 최대")
+            .unwrap();
+        assert!(max.measured.is_nan(), "{}", max.measured);
+        for d in &max.details {
+            assert!(!d.contains("17000000"), "{d}");
+        }
+    }
+}
+
+#[test]
+fn float_report_times_also_bound_the_guard() {
+    let mut r = report();
+    for w in r["windows"].as_array_mut().unwrap() {
+        let ts = w["ts_second"].as_i64().unwrap();
+        w["ts_second"] = json!(ts as f64);
+    }
+    r["basis"].as_object_mut().unwrap().remove("window");
+    let bk = with("Summary", (20, 0), n(1_700_000_001_000.0));
+    let all = assert_no_time(&bk, &r, None);
+    assert!(
+        all.iter()
+            .any(|s| s == "시각으로 보이는 값: 리포트에 없는 줄"),
+        "{all:?}"
+    );
+}
+
+#[test]
 fn two_out_of_span_seconds_of_one_step_are_not_duplicates() {
     let (far1, far2) = (T0 + 5_000, T0 + 6_000);
     let mut r = report();
