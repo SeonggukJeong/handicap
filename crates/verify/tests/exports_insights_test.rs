@@ -495,6 +495,62 @@ fn xlsx_headless_cell_is_extra() {
 fn xlsx_swapped_rows() {
     let item = x_one(&sheet(&[&xhead(), &xr2(), &xr1()]), &report(two()));
     assert_eq!(item.verdict, Verdict::Mismatch);
+    // 첫 진단과 둘째 진단이 다른 칸 9개(kind·severity·step_id·metric·value·pct·count·status_class·runner_up_ms) × 두 줄
+    assert_eq!(item.measured, 18.0);
+}
+
+fn head_with_extra(cell: XCell) -> XRow {
+    let mut head = xhead();
+    head.push(Some(cell));
+    head
+}
+
+#[test]
+fn xlsx_no_header_row_makes_every_row_body() {
+    let book = sheet(&[&[], &xr1(), &xr2()]);
+    let item = x_one(&book, &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    // 머리글 21칸이 모두 「없음」 21 + 본문 두 줄의 기대 칸 21 × 2 = 42(읽을 머리글이 없어 모두 어긋남)
+    // + 머리글 없이 놓인 칸 xr1 6개 + xr2 5개 = 11
+    assert_eq!(item.measured, 74.0);
+}
+
+#[test]
+fn xlsx_duplicate_header_name_is_one_extra() {
+    let head = head_with_extra(xt("kind"));
+    let item = x_one(&sheet(&[&head, &xr1(), &xr2()]), &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    // 같은 이름의 둘째 머리글 1칸. 나머지 칸은 모두 맞다
+    assert_eq!(item.measured, 1.0);
+}
+
+#[test]
+fn xlsx_unknown_header_name_is_one_extra() {
+    let head = head_with_extra(xt("bogus"));
+    let item = x_one(&sheet(&[&head, &xr1(), &xr2()]), &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    // 리포트에 없는 이름의 머리글 1칸
+    assert_eq!(item.measured, 1.0);
+}
+
+#[test]
+fn xlsx_non_text_header_cell_is_one_extra() {
+    let head = head_with_extra(XCell::Num(7.0));
+    let item = x_one(&sheet(&[&head, &xr1(), &xr2()]), &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    // 글자가 아닌 머리글 1칸
+    assert_eq!(item.measured, 1.0);
+}
+
+#[test]
+fn xlsx_missing_header_column_is_mismatch() {
+    let mut head = xhead();
+    head[5] = None;
+    let item = x_one(&sheet(&[&head, &xr1(), &xr2()]), &report(two()));
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    // pct 머리글 「없음」 1 + 본문 두 줄의 pct 칸 2(머리글 자리가 없어 읽지 못함)
+    // + xr2의 pct 자리 값이 머리글 없이 놓인 칸 1 = 4
+    assert_eq!(item.measured, 4.0);
 }
 
 #[test]

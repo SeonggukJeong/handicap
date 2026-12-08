@@ -336,15 +336,14 @@ pub(crate) fn compare_table(
     compare_table_with(b, header, body, expected, &spec);
 }
 
-/// 파일의 표를 기다리는 줄들과 맞댄다. 기다리는 줄 하나하나가 파일에서 만났는지 센다.
-fn compare_table_with(
+/// 표 시트의 머리글 줄에서 이름 → 칸 자리를 만든다. 같은 이름이 또 나오거나, 기다리는 이름(`known`)이 아니거나,
+/// 글자가 아닌 머리글 칸은 하나씩 「남는 칸」으로 센다. `hide_non_text`면 글자가 아닌 칸의 값을 적지 않는다.
+pub(crate) fn xlsx_header_index<'a>(
     b: &mut Bundle<'_>,
-    header: Option<&Row<'_>>,
-    body: &[Row<'_>],
-    expected: &[ExpRow],
-    spec: &TableSpec<'_>,
-) {
-    let known = spec.known;
+    header: Option<&Row<'a>>,
+    known: &[&str],
+    hide_non_text: bool,
+) -> HashMap<&'a str, u32> {
     let mut idx: HashMap<&str, u32> = HashMap::new();
     for (&col, cell) in header.map_or(&BTreeMap::new(), |h| &h.cells) {
         match cell {
@@ -360,7 +359,7 @@ fn compare_table_with(
                 }
             }
             other => {
-                let text = if spec.hide_non_text_header {
+                let text = if hide_non_text {
                     NON_TEXT_HEADER.to_string()
                 } else {
                     cell_text(Some(other))
@@ -371,6 +370,18 @@ fn compare_table_with(
             }
         }
     }
+    idx
+}
+
+/// 파일의 표를 기다리는 줄들과 맞댄다. 기다리는 줄 하나하나가 파일에서 만났는지 센다.
+fn compare_table_with(
+    b: &mut Bundle<'_>,
+    header: Option<&Row<'_>>,
+    body: &[Row<'_>],
+    expected: &[ExpRow],
+    spec: &TableSpec<'_>,
+) {
+    let idx = xlsx_header_index(b, header, spec.known, spec.hide_non_text_header);
     let by_id: HashMap<&str, usize> = expected
         .iter()
         .enumerate()

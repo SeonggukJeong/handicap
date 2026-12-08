@@ -2,8 +2,6 @@
 
 use serde_json::Value;
 
-use std::collections::HashMap;
-
 use crate::compare::{Item, SecondFrame};
 use crate::exports::{
     BUNDLE_LATENCY_BASIS, Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow, MAX_REPORT_STEPS,
@@ -11,9 +9,9 @@ use crate::exports::{
 };
 use crate::exports_xlsx::{
     BLANK, add_stray, cell_text, float_text, guard_ranges, headless_cells, hide_times, int_text,
-    sheet_missing, sheet_rows, uint_text,
+    sheet_missing, sheet_rows, uint_text, xlsx_header_index,
 };
-use crate::xlsx_read::{XBook, XCell};
+use crate::xlsx_read::XBook;
 
 /// XLSX 글자 칸 하나가 담는 글자 수의 상한.
 const XLSX_TEXT_CHARS: usize = 32_767;
@@ -288,28 +286,7 @@ pub(crate) fn insights_sheet_bundle(
             let rows = sheet_rows(sheet);
             let header = rows.first().filter(|r| r.n == 0);
             let body = &rows[usize::from(header.is_some())..];
-            let mut idx: HashMap<&str, u32> = HashMap::new();
-            for (&col, cell) in header.iter().flat_map(|h| h.cells.iter()) {
-                match cell {
-                    XCell::Text(name) if idx.contains_key(name.as_str()) => {
-                        b.extra(name, || format!("머리글 {}: 같은 칸이 둘", clip_text(name)));
-                    }
-                    XCell::Text(name) => {
-                        idx.insert(name, col);
-                        if !INSIGHT_COLUMNS.contains(&name.as_str()) {
-                            b.extra(name, || {
-                                format!("머리글 {}: 리포트에 없는 칸", clip_text(name))
-                            });
-                        }
-                    }
-                    other => {
-                        let text = cell_text(Some(other));
-                        b.extra(&text, || {
-                            format!("머리글 {}: 리포트에 없는 칸", clip_text(&text))
-                        });
-                    }
-                }
-            }
+            let idx = xlsx_header_index(&mut b, header, &INSIGHT_COLUMNS, false);
             for name in INSIGHT_COLUMNS {
                 let present = if idx.contains_key(name) {
                     "있음"
