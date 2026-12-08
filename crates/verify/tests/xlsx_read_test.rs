@@ -460,7 +460,7 @@ fn tag_of_len(len: usize) -> String {
 
 #[test]
 fn one_long_tag_is_refused_even_with_gt_in_quotes() {
-    assert_eq!(MAX_XML_TAG, 65_536);
+    assert_eq!(MAX_XML_TAG, 4_096);
     assert_refused(&sheet_with(&format!(
         "{}<v>1</v></c>",
         tag_of_len(MAX_XML_TAG + 1)
@@ -562,7 +562,7 @@ fn markup_inside_t_counts_toward_the_cell() {
         ))
     };
     let n = MAX_TEXT_RUN / MAX_XML_TAG;
-    assert_eq!(n, 16);
+    assert_eq!(n, 256);
     let tag = empty_tag_of_len(MAX_XML_TAG);
     // 꼴 하나하나는 꼴 상한 안이지만 글자 없이도 합이 넘는다.
     assert_refused(&cell(&tag.repeat(n), 0));

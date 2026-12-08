@@ -64,12 +64,12 @@ pub const MAX_XLSX_TEXT: usize = 64 * 1024 * 1024;
 /// 번호만 적고, 글자는 `xl/sharedStrings.xml`(`MAX_XLSX_PART`에 묶인다)에 적는다. 인라인 글자를
 /// 쓴다 해도 한 칸은 많아야 32,767자(`xlsx_text`) × 7바이트(제어 문자의 `_x001B_`꼴) = 229,369바이트다.
 pub const MAX_TEXT_RUN: usize = 1_048_576;
-/// 시트 XML에서 꼴 하나(시작·끝 꼴, 처리 지시 — `<`부터 그 끝 `>`까지)의 바이트 수 상한(64 KiB).
+/// 시트 XML에서 꼴 하나(시작·끝 꼴, 처리 지시 — `<`부터 그 끝 `>`까지)의 바이트 수 상한(4,096바이트).
 /// quick-xml 0.31은 속성의 이름이 겹치는지 앞의 모든 속성과 견주고(`check_for_duplicates`), calamine
 /// 0.26.1 `get_attribute`는 속성 목록을 끝까지 훑으므로 꼴 하나의 비용은 길이의 제곱에 가깝다. 실제
 /// 내보내기(`report_to_xlsx`, 컨트롤러 테스트 `real_report_to_xlsx_matches_verify`의 두 파일)의 시트에서
 /// 가장 긴 꼴은 155바이트(`<worksheet xmlns=… xmlns:r=…>`)다.
-pub const MAX_XML_TAG: usize = 65_536;
+pub const MAX_XML_TAG: usize = 4_096;
 /// 시트 XML에서 동시에 열려 있는 요소 수의 상한. quick-xml 0.31은 `check_end_names`를 꺼도 열린
 /// 요소의 이름을 모두 모아 두므로(`opened_buffer`) 이 수와 `MAX_XML_NAME`의 곱(16,384바이트)이
 /// 그 크기를 묶는다. 실제 내보내기의 시트가 이 상한들 안인 것은 컨트롤러 테스트
