@@ -849,6 +849,7 @@ fn assert_unreadable_xlsx(i: &Item, base: usize, reason: &str) {
 #[test]
 fn json_text_is_all_mismatch() {
     let c = export_of(br#"{"error":"x"}"#);
+    assert_eq!(c.items.len(), 6);
     let csv: Vec<&Item> = c
         .items
         .iter()

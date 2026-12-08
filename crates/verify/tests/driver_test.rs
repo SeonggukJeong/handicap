@@ -1975,6 +1975,7 @@ async fn same_yaml_skips_put() {
     assert_eq!(stub.count("PUT /api/scenarios/"), 0);
     assert_eq!(stub.count("POST /api/runs HTTP"), 3);
     assert_eq!(csv_lines(&stub).len(), 3);
+    assert_eq!(stub.count("GET /api/scenarios/"), 6);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2195,11 +2196,16 @@ async fn compare_xlsx_404_is_one_line() {
                 .any(|i| i.label.starts_with(&format!("비교 XLSX(기준 run {n})"))
                     && i.label != lost_label)
         );
-        assert!(
-            items
-                .iter()
-                .any(|i| i.label.starts_with(&format!("비교 CSV(기준 run {n})")))
-        );
+        let csv_labels: Vec<&str> = items
+            .iter()
+            .map(|i| i.label.as_str())
+            .filter(|l| l.starts_with(&format!("비교 CSV(기준 run {n})")))
+            .collect();
+        let want: Vec<String> = ["요약 지표의 run별 값", "요약 지표의 변화율"]
+            .iter()
+            .map(|name| format!("비교 CSV(기준 run {n}) · {name}"))
+            .collect();
+        assert_eq!(csv_labels, want, "기준 run {n}");
     }
 }
 
