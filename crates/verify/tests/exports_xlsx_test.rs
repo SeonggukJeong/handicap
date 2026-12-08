@@ -1442,3 +1442,155 @@ fn details_are_capped() {
         2 + 20 + 1
     );
 }
+
+/// 어느 덧말·검사 줄에도 UNIX 시각의 숫자가 없다. 그런 값이 있던 자리의 글자를 돌려준다.
+fn assert_no_time(bk: &XBook, rep: &Value, frame: Option<&SecondFrame>) -> Vec<String> {
+    let c = compare_xlsx(bk, rep, Some(&other()), frame, "", false, true);
+    let mut all: Vec<String> = c.items.iter().flat_map(|i| i.details.clone()).collect();
+    for ch in &c.checks {
+        all.extend([ch.row.clone(), ch.got.clone(), ch.want.clone()]);
+    }
+    for s in &all {
+        assert!(!s.contains("17000000"), "{s}");
+    }
+    all
+}
+
+#[test]
+fn time_never_shown_when_header_row_holds_data() {
+    for fr in [Some(&frame()), None] {
+        let all = assert_no_time(&with("Windows", (0, 0), n(T0 as f64)), &report(), fr);
+        assert!(
+            all.iter()
+                .any(|s| s == "머리글 글자가 아닌 머리글: 리포트에 없는 칸"),
+            "{all:?}"
+        );
+    }
+}
+
+#[test]
+fn time_never_shown_in_shifted_windows_rows() {
+    let mut bk = book();
+    let s = bk.sheets.get_mut("Windows").unwrap();
+    let row: Vec<(u32, XCell)> = s
+        .cells
+        .iter()
+        .filter(|((r, _), _)| *r == 1)
+        .map(|((_, c), v)| (*c, v.clone()))
+        .collect();
+    s.cells.retain(|&(r, _), _| r != 1);
+    for (c, v) in row {
+        s.cells.insert((1, c + 1), v);
+    }
+    assert_no_time(&bk, &report(), Some(&frame()));
+    assert_no_time(&bk, &report(), None);
+    // 초가 건수 칸에 놓이면 값이 아니라 고정 글자를 적는다.
+    let (m, d) = bad(
+        &with("Windows", (1, 2), n(T0 as f64)),
+        &report(),
+        BUNDLE_X_WINDOWS,
+    );
+    assert_eq!(
+        (m, d),
+        (
+            1.0,
+            vec![format!(
+                "0초 · {S11} · count: 파일 시각으로 보이는 값, 리포트 20"
+            )]
+        )
+    );
+    assert_no_time(
+        &with("Windows", (1, 2), n(T0 as f64)),
+        &report(),
+        Some(&frame()),
+    );
+}
+
+#[test]
+fn time_never_shown_as_a_summary_row_name() {
+    let bk = with("Summary", (20, 0), n(1_700_000_001_000.0));
+    let all = assert_no_time(&bk, &report(), Some(&frame()));
+    assert!(
+        all.iter()
+            .any(|s| s == "시각으로 보이는 값: 리포트에 없는 줄"),
+        "{all:?}"
+    );
+    assert_no_time(&with("Summary", (20, 0), E), &report(), Some(&frame()));
+}
+
+#[test]
+fn two_out_of_span_seconds_of_one_step_are_not_duplicates() {
+    let (far1, far2) = (T0 + 5_000, T0 + 6_000);
+    let mut r = report();
+    r["windows"][0]["ts_second"] = json!(far1);
+    r["windows"][2]["ts_second"] = json!(far2);
+    let bk = with("Windows", (1, 0), n(far1 as f64));
+    let mut bk2 = bk;
+    bk2.sheets
+        .get_mut("Windows")
+        .unwrap()
+        .cells
+        .insert((3, 0), n(far2 as f64).unwrap());
+    let items = run(&bk2, &r);
+    let i = bundle(&items, BUNDLE_X_WINDOWS);
+    assert_eq!(i.verdict, Verdict::Match, "{:?}", i.details);
+}
+
+#[test]
+fn failure_kind_sum_over_two_to_the_53_never_equals() {
+    let mut r = report();
+    r["setup"]["steps"][0]["failure_kinds"] = json!({ "timeout": (1u64 << 53) + 1 });
+    let (m, d) = bad(
+        &with("Setup", (8, 1), n((1u64 << 53) as f64)),
+        &r,
+        BUNDLE_X_SETUP,
+    );
+    assert_eq!(m, 1.0);
+    assert_eq!(d.len(), 1);
+    assert!(
+        d[0].starts_with("timeout · count: 파일 9007199254740992, 리포트"),
+        "{d:?}"
+    );
+}
+
+#[test]
+fn report_overflow_reasons_and_missing_setup_steps() {
+    let mut r = report();
+    let many: serde_json::Map<String, Value> =
+        (0..10_001).map(|i| (format!("{i}"), json!(1))).collect();
+    r["status_distribution"] = Value::Object(many);
+    assert_eq!(
+        bundle(&run(&book(), &r), BUNDLE_X_STATUS).note.as_deref(),
+        Some("리포트의 상태 코드 줄이 너무 많음")
+    );
+    let mut r = report();
+    let branches: Vec<Value> = (0..10_001)
+        .map(|i| json!({ "branch": format!("b{i}"), "count": 1 }))
+        .collect();
+    r["if_breakdown"] = json!([{ "step_id": S31, "branches": branches }]);
+    assert_eq!(
+        bundle(&run(&book(), &r), BUNDLE_X_BRANCHES).note.as_deref(),
+        Some("리포트의 분기 줄이 너무 많음")
+    );
+    let mut r = report();
+    let one = r["setup"]["steps"][0].clone();
+    r["setup"]["steps"] = Value::Array(vec![one; 10_001]);
+    assert_eq!(
+        bundle(&run(&book(), &r), BUNDLE_X_SETUP).note.as_deref(),
+        Some("리포트의 스텝 줄이 너무 많음")
+    );
+    let mut r = report();
+    r["setup"].as_object_mut().unwrap().remove("steps");
+    assert_eq!(
+        bundle(&run(&book(), &r), BUNDLE_X_SETUP).note.as_deref(),
+        Some("리포트의 setup에 steps가 없음")
+    );
+}
+
+#[test]
+fn status_code_with_a_separator_never_equals() {
+    let mut r = report();
+    r["setup"]["steps"][0]["status_counts"] = json!({ "0, 1": 1 });
+    let (m, _) = bad(&with("Setup", (5, 7), t("0, 1: 1")), &r, BUNDLE_X_SETUP);
+    assert_eq!(m, 1.0);
+}

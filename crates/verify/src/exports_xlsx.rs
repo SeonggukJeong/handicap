@@ -252,7 +252,11 @@ pub(crate) struct TableSpec<'s> {
     rule: KeyRule<'s>,
     ids: Vec<String>,
     file_text: FileText,
+    /// 글자가 아닌 머리글 칸의 값을 적지 않는다.
+    hide_non_text_header: bool,
 }
+
+const NON_TEXT_HEADER: &str = "글자가 아닌 머리글";
 
 impl<'s> TableSpec<'s> {
     fn new(known: &'s [&'s str], rule: KeyRule<'s>, table: &ExpTable) -> Self {
@@ -261,6 +265,7 @@ impl<'s> TableSpec<'s> {
             rule,
             ids: table.ids(),
             file_text: plain_text,
+            hide_non_text_header: false,
         }
     }
 }
@@ -302,6 +307,7 @@ pub(crate) fn compare_table(
         rule: KeyRule::Text(key_column),
         ids: Vec::new(),
         file_text: plain_text,
+        hide_non_text_header: false,
     };
     compare_table_with(b, header, body, expected, &spec);
 }
@@ -332,7 +338,11 @@ fn compare_table_with(
                 }
             }
             other => {
-                let text = cell_text(Some(other));
+                let text = if spec.hide_non_text_header {
+                    NON_TEXT_HEADER.to_string()
+                } else {
+                    cell_text(Some(other))
+                };
                 b.extra(&text, || {
                     format!("머리글 {}: 리포트에 없는 칸", clip_text(&text))
                 });
@@ -953,7 +963,10 @@ fn windows_bundle(
         Ok(table) => table,
         Err(reason) => return no_rows_bundle(basis, BUNDLE_X_WINDOWS, reason),
     };
-    let spec = TableSpec::new(&WINDOW_COLUMNS, KeyRule::Second(frame), &table);
+    let spec = TableSpec {
+        hide_non_text_header: true,
+        ..TableSpec::new(&WINDOW_COLUMNS, KeyRule::Second(frame), &table)
+    };
     let mut b = Bundle::new("xlsx", BUNDLE_X_WINDOWS, basis, keep, budget);
     table_sheet(&mut b, book, "Windows", &table.rows, &spec);
     b.finish()
@@ -1350,9 +1363,72 @@ pub fn compare_xlsx(
             take((item, Vec::new()));
         }
     }
+    if let Some(frame) = frame {
+        hide_times(&mut items, &mut checks, &frame.span);
+    }
     Compared {
         items,
         checks,
         dropped: budget.dropped(),
+    }
+}
+
+const TIME_LOOKING: &str = "시각으로 보이는 값";
+
+fn looks_like_time(v: f64, span: &std::ops::RangeInclusive<i64>) -> bool {
+    let range = (*span.start() as f64)..=(*span.end() as f64);
+    range.contains(&v) || range.contains(&(v / 1000.0))
+}
+
+/// 글자 속의 수 가운데 초(또는 ms)로 읽으면 틀의 범위 안인 것을 고정 글자로 바꾼다.
+fn hide_times_in(s: &str, span: &std::ops::RangeInclusive<i64>) -> String {
+    let bytes = s.as_bytes();
+    let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let starts_number = bytes.get(i).is_some_and(u8::is_ascii_digit)
+            && !word(s.get(..i).and_then(|p| p.chars().next_back()));
+        if !starts_number {
+            let Some(c) = s.get(i..).and_then(|r| r.chars().next()) else {
+                break;
+            };
+            out.push(c);
+            i += c.len_utf8();
+            continue;
+        }
+        let mut j = i;
+        while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        if bytes.get(j) == Some(&b'.') && bytes.get(j + 1).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+            while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+        }
+        let token = s.get(i..j).unwrap_or("");
+        let after = s.get(j..).and_then(|r| r.chars().next());
+        let time = !word(after) && token.parse::<f64>().is_ok_and(|v| looks_like_time(v, span));
+        out.push_str(if time { TIME_LOOKING } else { token });
+        i = j;
+    }
+    out
+}
+
+/// 보고서에 나가는 모든 글자에서 시각으로 보이는 값을 가린다. 같은지의 판정은 이미 끝났다.
+fn hide_times(items: &mut [Item], checks: &mut [CellCheck], span: &std::ops::RangeInclusive<i64>) {
+    for item in items {
+        for d in &mut item.details {
+            *d = hide_times_in(d, span);
+        }
+        if item.measured.is_finite() && looks_like_time(item.measured, span) {
+            item.measured = f64::NAN;
+        }
+    }
+    for c in checks {
+        c.row = hide_times_in(&c.row, span);
+        c.got = hide_times_in(&c.got, span);
+        c.want = hide_times_in(&c.want, span);
     }
 }
