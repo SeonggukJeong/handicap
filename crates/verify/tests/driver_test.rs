@@ -1753,6 +1753,8 @@ struct CmpCfg {
     /// run 번호(1부터)별 상태. 모자라면 마지막 값을 쓴다.
     statuses: &'static [&'static str],
     same_run_id: bool,
+    /// 둘째 run의 id는 첫째와 대소문자만 다르다.
+    case_only_run_id: bool,
     /// 이 번호(1부터)의 run이 기준인 `compare.csv`는 404.
     csv_404_for: Option<usize>,
     /// `compare.xlsx`의 본문. None이면 404.
@@ -1765,6 +1767,7 @@ fn cmp_cfg() -> CmpCfg {
         put_status: 200,
         statuses: &["completed"],
         same_run_id: false,
+        case_only_run_id: false,
         csv_404_for: None,
         xlsx: None,
     }
@@ -1827,7 +1830,10 @@ fn cmp_query<'a>(line: &'a str, key: &str) -> &'a str {
 }
 
 fn cmp_run_number(id: &str) -> usize {
-    id.trim_start_matches("01HX").parse().unwrap()
+    id.to_ascii_uppercase()
+        .trim_start_matches("01HX")
+        .parse()
+        .unwrap()
 }
 
 async fn cmp_stub(c: CmpCfg) -> CmpStub {
@@ -1868,7 +1874,14 @@ async fn cmp_stub(c: CmpCfg) -> CmpStub {
                     reply(&mut s, &b).await;
                 } else if line.starts_with("POST /api/runs") {
                     let n = rn.fetch_add(1, Ordering::SeqCst) + 1;
-                    let id = cmp_run_id(if c.same_run_id { 1 } else { n });
+                    let mut id = cmp_run_id(if c.same_run_id || c.case_only_run_id {
+                        1
+                    } else {
+                        n
+                    });
+                    if c.case_only_run_id && n >= 2 {
+                        id = id.to_ascii_lowercase();
+                    }
                     reply(&mut s, &format!(r#"{{"id":"{id}"}}"#)).await;
                 } else if line.starts_with("GET /api/version") {
                     reply(&mut s, r#"{"version":"0.19.0"}"#).await;
@@ -2106,6 +2119,27 @@ async fn same_run_id_twice_is_exec_failure() {
     );
     assert_eq!(c.run_ids, [cmp_run_id(1)]);
     assert!(c.run_id.is_none());
+    assert!(target.in_flight().unaccounted());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn case_only_run_id_twice_is_exec_failure() {
+    let stub = cmp_stub(CmpCfg {
+        case_only_run_id: true,
+        ..cmp_cfg()
+    })
+    .await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let r = run_suite_with(&target, Suite::Full, false, &only("cmp_change"))
+        .await
+        .unwrap();
+    let c = &r.cases[0];
+    assert_eq!(
+        failure_text(&c.outcome),
+        "대상이 같은 run id를 두 번 돌려줌"
+    );
+    assert_eq!(stub.count("POST /api/runs HTTP"), 2);
+    assert_eq!(c.run_ids, [cmp_run_id(1)]);
     assert!(target.in_flight().unaccounted());
 }
 

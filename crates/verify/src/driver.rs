@@ -1006,7 +1006,7 @@ async fn run_and_settle(
             still_running: true,
         });
     }
-    if earlier.contains(&run_id) {
+    if earlier.iter().any(|e| e.eq_ignore_ascii_case(&run_id)) {
         return Err(Failure {
             run_id: None,
             reason: SAME_RUN_ID.to_string(),
