@@ -41,6 +41,13 @@ pub struct CaseSpec {
     pub steady: Option<SteadyDef>,
     /// 60초를 넘는 응답이 든 시험 — 최대·잘림 표시를 약속대로 맞댄다.
     pub over60: bool,
+    /// 비교 시험이면 run마다의 정의. 그 밖의 시험은 None.
+    pub compare: Option<CompareDef>,
+}
+
+/// 비교 시험: 같은 시나리오로 차례로 만드는 run들. run마다의 `CaseSpec`은 부모와 `id`·`title`이 같다.
+pub struct CompareDef {
+    pub runs: Vec<CaseSpec>,
 }
 
 /// 유지 구간 기준 시험의 시간 정의(초).
@@ -169,6 +176,7 @@ fn base(
         stdev: false,
         steady: None,
         over60: false,
+        compare: None,
     }
 }
 
@@ -311,6 +319,209 @@ fn timeout(vus: u32, secs: u64) -> CaseSpec {
     c
 }
 
+/// 비교 시험의 부모. `behavior`·`profile`·`structure`·`duration_secs`는 run 1의 것이다.
+fn compare_parent(condition: String, prep: Prep, mut runs: Vec<CaseSpec>) -> CaseSpec {
+    for r in &mut runs {
+        r.condition.clone_from(&condition);
+    }
+    let first = &runs[0];
+    let mut parent = base(
+        first.id,
+        first.title,
+        condition,
+        first.behavior.clone(),
+        first.profile.clone(),
+        first.duration_secs,
+    );
+    parent.structure.clone_from(&first.structure);
+    parent.prep = prep;
+    parent.compare = Some(CompareDef { runs });
+    parent
+}
+
+/// 비교 시험의 run 하나. 조건 글은 `compare_parent`가 채운다.
+fn compare_run(
+    id: &'static str,
+    title: &'static str,
+    behavior: BehaviorFn,
+    profile: Value,
+    secs: u64,
+    structure: Option<Structure>,
+) -> CaseSpec {
+    let mut c = base(id, title, String::new(), behavior, profile, secs);
+    c.structure = structure;
+    c
+}
+
+fn steps_structure(steps: Vec<StepDef>) -> Structure {
+    Structure {
+        shape: Shape::Steps,
+        steps,
+        node_id: None,
+        fanout: None,
+    }
+}
+
+const STEP_A: &str = "01HX0000000000000000000011";
+const STEP_B: &str = "01HX0000000000000000000012";
+const STEP_C: &str = "01HX0000000000000000000013";
+
+/// 비교 시험 「달라진 run 셋」: 같은 시나리오(스텝 a·b)를 응답만 바꿔 세 번.
+pub fn cmp_change_case(secs: u64) -> CaseSpec {
+    let run = |behavior: BehaviorFn| {
+        compare_run(
+            "cmp_change",
+            "달라진 run 셋",
+            behavior,
+            closed_loop(5, secs),
+            secs,
+            Some(steps_structure(vec![def("a", STEP_A), def("b", STEP_B)])),
+        )
+    };
+    let runs = vec![
+        run(Arc::new(|r| match r.step {
+            "a" => plain(ms(5), 200),
+            "b" => plain(ms(20), 200),
+            _ => not_found(),
+        })),
+        run(Arc::new(|r| match r.step {
+            "a" => plain(ms(15), 200),
+            "b" => plain(ms(40), if r.step_seq % 10 == 0 { 500 } else { 200 }),
+            _ => not_found(),
+        })),
+        run(Arc::new(|r| match r.step {
+            "a" | "b" => plain(ms(2), 500),
+            _ => not_found(),
+        })),
+    ];
+    compare_parent(
+        format!(
+            "run 1: a 5ms → b 20ms · run 2: a 15ms → b 40ms(10건 중 1건 500) · run 3: 모두 500(2ms) · VU 5 · {secs}초"
+        ),
+        Prep::None,
+        runs,
+    )
+}
+
+/// 비교 시험 「스텝 구성이 다른 run」: run 1은 스텝 a·b, run 2는 스텝 a·c.
+pub fn cmp_steps_case() -> CaseSpec {
+    let run = |second: &'static str, second_id: &'static str, delay: u64| {
+        compare_run(
+            "cmp_steps",
+            "스텝 구성이 다른 run",
+            Arc::new(move |r| {
+                if r.step == "a" {
+                    plain(ms(5), 200)
+                } else if r.step == second {
+                    plain(ms(delay), 200)
+                } else {
+                    not_found()
+                }
+            }),
+            closed_loop(5, 5),
+            5,
+            Some(steps_structure(vec![
+                def("a", STEP_A),
+                def(second, second_id),
+            ])),
+        )
+    };
+    compare_parent(
+        "run 1: a 5ms → b 20ms · run 2: a 5ms → c 40ms · VU 5 · 5초".to_string(),
+        Prep::None,
+        vec![run("b", STEP_B, 20), run("c", STEP_C, 40)],
+    )
+}
+
+/// 비교 시험 「준비 스텝·유지 구간」: 준비 스텝이 있는 run 둘과 없는 run 하나.
+pub fn cmp_setup_case() -> CaseSpec {
+    let behavior: BehaviorFn = Arc::new(|r| match r.step {
+        "s" => match r.v {
+            Some(v) if v % 5 != 0 => {
+                json_plain(ms(20), 200, Some(format!("{{\"token\":\"t{v}\"}}")), 0)
+            }
+            _ => plain(ms(20), 500),
+        },
+        "m" => plain(ms(10), 200),
+        _ => not_found(),
+    });
+    let with_setup = || Structure {
+        shape: Shape::Setup,
+        steps: vec![
+            StepDef {
+                setup: true,
+                ..def("s", STEP_A)
+            },
+            def("m", STEP_B),
+        ],
+        node_id: None,
+        fanout: None,
+    };
+    let run = |profile: Value, secs: u64, structure: Structure| {
+        compare_run(
+            "cmp_setup",
+            "준비 스텝·유지 구간",
+            behavior.clone(),
+            profile,
+            secs,
+            Some(structure),
+        )
+    };
+    let runs = vec![
+        run(
+            json!({
+                "vus": 10, "ramp_up_seconds": 0, "duration_seconds": 6, "latency_basis": "body",
+                "steady": {"ramp_seconds": 0, "hold_seconds": 6, "discard_seconds": 1}
+            }),
+            6,
+            with_setup(),
+        ),
+        run(closed_loop(5, 5), 5, with_setup()),
+        run(
+            closed_loop(5, 5),
+            5,
+            steps_structure(vec![def("m", STEP_B)]),
+        ),
+    ];
+    compare_parent(
+        "run 1: 준비 s 20ms(VU 10 중 2는 500) 뒤 m 10ms · VU 10 · 유지 6초(앞 1초 버림) · run 2: 같은 시나리오 · VU 5 · 5초 · run 3: 준비 없이 m 10ms · VU 5 · 5초".to_string(),
+        Prep::None,
+        runs,
+    )
+}
+
+/// 비교 시험 「60초로 잘린 값」: run 2의 첫 요청이 61초 걸린다.
+pub fn cmp_over60_case() -> CaseSpec {
+    let run = |first: Duration| {
+        compare_run(
+            "cmp_over60",
+            "60초로 잘린 값",
+            Arc::new(move |r| plain(if r.seq == 0 { first } else { ms(10) }, 200)),
+            json!({
+                "vus": 3, "duration_seconds": 10, "latency_basis": "body", "http_timeout_seconds": 90
+            }),
+            10,
+            None,
+        )
+    };
+    compare_parent(
+        "run 1: 모두 10ms · run 2: 첫 요청은 61초, 나머지는 10ms · VU 3 · 10초 · HTTP 타임아웃 90초"
+            .to_string(),
+        Prep::BackstopGrace(60),
+        vec![run(ms(10)), run(Duration::from_secs(61))],
+    )
+}
+
+/// 붙기 방식에서 만들 (시나리오 수, run 수). 부하기 구성을 바꿔야 하는 시험(`CapacityVus`)은 세지 않는다.
+pub fn attach_counts(cases: &[CaseSpec]) -> (usize, usize) {
+    cases
+        .iter()
+        .filter(|c| !matches!(c.prep, Prep::CapacityVus(_)))
+        .fold((0, 0), |(s, r), c| {
+            (s + 1, r + c.compare.as_ref().map_or(1, |d| d.runs.len()))
+        })
+}
+
 pub fn suite(kind: Suite) -> Vec<CaseSpec> {
     if kind == Suite::Short {
         return vec![
@@ -326,6 +537,7 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
                     discard_secs: 1,
                 },
             ),
+            cmp_change_case(3),
             fanout_vu_case(5, 2, 3),
         ];
     }
@@ -416,6 +628,10 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
         },
     ));
     cases.push(over60_case());
+    cases.push(cmp_change_case(5));
+    cases.push(cmp_steps_case());
+    cases.push(cmp_setup_case());
+    cases.push(cmp_over60_case());
     cases.extend(piece_b_cases());
     cases
 }

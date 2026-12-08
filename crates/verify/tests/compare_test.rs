@@ -732,7 +732,7 @@ fn tables() {
     assert!(full.measured_here());
     for s in suite(Suite::Full)
         .into_iter()
-        .filter(|s| s.structure.is_none())
+        .filter(|s| s.structure.is_none() && s.compare.is_none())
     {
         for st in [
             Stat::Min,
@@ -819,6 +819,10 @@ fn suite_shapes() {
             "spread",
             "steady",
             "over60",
+            "cmp_change",
+            "cmp_steps",
+            "cmp_setup",
+            "cmp_over60",
             "redirect",
             "fanout_rate",
             "fanout_vu"
@@ -827,7 +831,15 @@ fn suite_shapes() {
     let short: Vec<CaseSpec> = suite(Suite::Short);
     assert_eq!(
         short.iter().map(|s| s.id).collect::<Vec<_>>(),
-        ["fixed", "errors", "timeout", "steps", "steady", "fanout_vu"]
+        [
+            "fixed",
+            "errors",
+            "timeout",
+            "steps",
+            "steady",
+            "cmp_change",
+            "fanout_vu"
+        ]
     );
     for s in &short {
         let secs = if s.id == "steady" { 6 } else { 3 };
@@ -940,6 +952,22 @@ fn condition_texts() {
             "첫 요청은 61초, 나머지는 10ms · 응답은 초 가운데 구간에만 · VU 3 · 10초 · HTTP 타임아웃 90초",
         ),
         (
+            "cmp_change",
+            "run 1: a 5ms → b 20ms · run 2: a 15ms → b 40ms(10건 중 1건 500) · run 3: 모두 500(2ms) · VU 5 · 5초",
+        ),
+        (
+            "cmp_steps",
+            "run 1: a 5ms → b 20ms · run 2: a 5ms → c 40ms · VU 5 · 5초",
+        ),
+        (
+            "cmp_setup",
+            "run 1: 준비 s 20ms(VU 10 중 2는 500) 뒤 m 10ms · VU 10 · 유지 6초(앞 1초 버림) · run 2: 같은 시나리오 · VU 5 · 5초 · run 3: 준비 없이 m 10ms · VU 5 · 5초",
+        ),
+        (
+            "cmp_over60",
+            "run 1: 모두 10ms · run 2: 첫 요청은 61초, 나머지는 10ms · VU 3 · 10초 · HTTP 타임아웃 90초",
+        ),
+        (
             "redirect",
             "302로 다른 주소를 알려 주고(hop) 그 주소가 10ms 뒤 200(land) · VU 5 · 10초",
         ),
@@ -974,8 +1002,13 @@ fn condition_texts() {
         short[4].1,
         "지연 5–45ms에 고르게(µs 단위), 3건 중 1건 500 · 응답은 초 가운데 구간에만 · VU 5 · 상승 0초 · 유지 6초(앞 1초 버림)"
     );
+    let by_id = |id: &str| short.iter().find(|(i, _)| *i == id).unwrap().1.clone();
     assert_eq!(
-        short[5].1,
+        by_id("cmp_change"),
+        "run 1: a 5ms → b 20ms · run 2: a 15ms → b 40ms(10건 중 1건 500) · run 3: 모두 500(2ms) · VU 5 · 3초"
+    );
+    assert_eq!(
+        by_id("fanout_vu"),
         "스텝 a 5ms → b 20ms → c 40ms · VU 5 · 부하기당 VU 2 · 3초"
     );
 }

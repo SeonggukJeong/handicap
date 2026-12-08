@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
-use crate::cases::{CaseSpec, Prep, Shape, Suite, scenario_yaml, suite};
+use crate::cases::{CaseSpec, CompareDef, Prep, Shape, Suite, scenario_yaml, suite};
 use crate::compare::{
     CaseOutcome, UNREACHABLE_REASON, compare_with_seconds_at, second_frame, steady_info, steady_key,
 };
 use crate::exports::{CellCheck, ExportFile, export_items};
+use crate::exports_compare::{CompareFile, compare_export_items};
 use crate::record::{CaseLog, Ending};
 use crate::server::TruthServer;
 use crate::tolerance::{Tolerances, default_edge_margin_ms};
@@ -290,9 +291,14 @@ pub async fn get_bytes(c: &reqwest::Client, url: &str) -> Result<Vec<u8>, String
     read_body(resp).await
 }
 
-async fn post_json(c: &reqwest::Client, url: &str, body: &Value) -> Result<Value, String> {
+async fn send_json(
+    c: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    body: &Value,
+) -> Result<Value, String> {
     let resp = c
-        .post(url)
+        .request(method.clone(), url)
         .json(body)
         .send()
         .await
@@ -300,10 +306,22 @@ async fn post_json(c: &reqwest::Client, url: &str, body: &Value) -> Result<Value
     let status = resp.status();
     if !status.is_success() {
         let body = read_body(resp).await.unwrap_or_default();
-        eprintln!("POST 응답 HTTP {}: {}", status.as_u16(), echo_text(&body));
+        eprintln!(
+            "{method} 응답 HTTP {}: {}",
+            status.as_u16(),
+            echo_text(&body)
+        );
         return Err(format!("HTTP {}", status.as_u16()));
     }
     read_json(resp).await
+}
+
+async fn post_json(c: &reqwest::Client, url: &str, body: &Value) -> Result<Value, String> {
+    send_json(c, reqwest::Method::POST, url, body).await
+}
+
+async fn put_json(c: &reqwest::Client, url: &str, body: &Value) -> Result<Value, String> {
+    send_json(c, reqwest::Method::PUT, url, body).await
 }
 
 async fn read_version(base: &str) -> anyhow::Result<String> {
@@ -823,6 +841,10 @@ pub struct CaseResult {
     pub steady: Option<Value>,
     /// 시험 정의가 60초를 넘는 응답을 담는다.
     pub over60: bool,
+    /// 비교 시험이다(run 여럿을 만든다). 이 시험의 `run_id`는 None.
+    pub compare: bool,
+    /// 붙기 방식의 비교 시험만: 만든 run의 id, 만든 순서(실패한 run 포함). 그 밖은 빈 벡터.
+    pub run_ids: Vec<String>,
 }
 
 pub struct SuiteResult {
@@ -850,6 +872,12 @@ struct Executed {
     reports: BTreeMap<String, Value>,
     /// 받은 내보내기 파일. `reports`에는 섞지 않는다.
     exports: Vec<ExportFile>,
+}
+
+/// 시험 하나가 끝까지 돈 결과.
+enum Done {
+    Single(Box<Executed>),
+    Compare(Fetched),
 }
 
 struct Failure {
@@ -924,36 +952,32 @@ pub fn export_plan(spec: &CaseSpec) -> Vec<ExportFetch> {
         .collect()
 }
 
+/// 끝까지 돈 run 하나.
+struct Ran {
+    run_id: String,
+    /// `POST /api/runs`를 보내기 직전의 벽시계(UNIX ms). 시계를 읽지 못했으면 None.
+    posted_wall_ms: Option<u64>,
+    log: CaseLog,
+}
+
+fn failure(run: Option<&String>, reason: String) -> Failure {
+    Failure {
+        run_id: run.cloned(),
+        reason,
+        still_running: false,
+    }
+}
+
+/// run을 만들어 끝날 때까지 기다리고 정답 서버 기록이 정착하기까지 본다.
 /// 실패하면 `Failure`(만든 run의 id, 사유, run이 아직 돌 수 있는지).
-async fn execute(
+async fn run_and_settle(
     c: &reqwest::Client,
     target: &Target,
     server: &TruthServer,
     spec: &CaseSpec,
-    stamp: &str,
+    scenario_id: &str,
     bounds: &Bounds,
-) -> Result<Executed, Failure> {
-    let fail = |run: Option<&String>, m: String| Failure {
-        run_id: run.cloned(),
-        reason: m,
-        still_running: false,
-    };
-    server.register(spec.id, spec.behavior.clone());
-    let yaml = scenario_yaml(spec, server.addr(), stamp);
-    let sc = post_json(
-        c,
-        &format!("{}/api/scenarios", target.base),
-        &json!({ "yaml": yaml }),
-    )
-    .await
-    .map_err(|e| fail(None, format!("시나리오 생성 실패: {e}")))?;
-    let scenario_id = sc
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| fail(None, "시나리오 응답에 id가 없음".to_string()))?;
-    if !valid_id(scenario_id) {
-        return Err(fail(None, BAD_ID.to_string()));
-    }
+) -> Result<Ran, Failure> {
     target.in_flight.set(SlotState::Creating);
     let posted_wall_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -965,11 +989,11 @@ async fn execute(
         &json!({ "scenario_id": scenario_id, "profile": spec.profile, "env": {} }),
     )
     .await
-    .map_err(|e| fail(None, format!("run 생성 실패: {e}")))?;
+    .map_err(|e| failure(None, format!("run 생성 실패: {e}")))?;
     let run_id = run
         .get("id")
         .and_then(Value::as_str)
-        .ok_or_else(|| fail(None, "run 응답에 id가 없음".to_string()))?
+        .ok_or_else(|| failure(None, "run 응답에 id가 없음".to_string()))?
         .to_string();
     if !valid_id(&run_id) {
         // run은 만들어졌지만 그 id로는 멈출 수 없으므로 돌고 있는 것으로 본다.
@@ -1009,7 +1033,7 @@ async fn execute(
                     )
                 );
             }
-            return Err(fail(Some(&run_id), format!("run이 {s}로 끝남")));
+            return Err(failure(Some(&run_id), format!("run이 {s}로 끝남")));
         }
         WaitOutcome::LimitExceeded => {
             return Err(unfinished("run이 끝나지 않음".to_string()).await);
@@ -1022,11 +1046,174 @@ async fn execute(
     tokio::time::sleep(SETTLE_SLEEP).await;
     let settled = server.take_settled(spec.id, SETTLE_WITHIN).await;
     if settled.unsettled > 0 {
-        return Err(fail(
+        return Err(failure(
             Some(&run_id),
             "정답 서버 기록이 정착하지 않음".to_string(),
         ));
     }
+    Ok(Ran {
+        run_id,
+        posted_wall_ms,
+        log: settled.log,
+    })
+}
+
+/// 비교 시험이 끝까지 돌고 받아 둔 것.
+struct Fetched {
+    run_ids: Vec<String>,
+    /// run마다의 리포트(인자 없음), 만든 순서.
+    reports: Vec<Value>,
+    /// 기준 run마다의 `compare.csv`, 만든 순서.
+    files: Vec<CompareFile>,
+}
+
+/// 시나리오 응답에서 읽은 현재 `version`과 마지막으로 보낸 YAML.
+struct Authored {
+    id: String,
+    version: Option<u64>,
+    yaml: String,
+}
+
+const NO_VERSION: &str = "시나리오 응답에 version이 없음";
+const SAME_RUN_ID: &str = "대상이 같은 run id를 두 번 돌려줌";
+
+/// 비교 시험의 run마다 시나리오를 만들거나 고쳐 run을 돌리고, 끝나면 리포트와 기준별 `compare.csv`를 받는다.
+/// 만든 run의 id는 실패해도 `created`에 남는다.
+async fn execute_compare(
+    c: &reqwest::Client,
+    target: &Target,
+    server: &TruthServer,
+    def: &CompareDef,
+    stamp: &str,
+    bounds: &Bounds,
+    created: &mut Vec<String>,
+) -> Result<Fetched, Failure> {
+    let mut authored: Option<Authored> = None;
+    for run in &def.runs {
+        server.register(run.id, run.behavior.clone());
+        let yaml = scenario_yaml(run, server.addr(), stamp);
+        let scenario_id = match authored.take() {
+            None => {
+                let sc = post_json(
+                    c,
+                    &format!("{}/api/scenarios", target.base),
+                    &json!({ "yaml": yaml }),
+                )
+                .await
+                .map_err(|e| plain_failure(format!("시나리오 생성 실패: {e}")))?;
+                let id = sc
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| plain_failure("시나리오 응답에 id가 없음".to_string()))?;
+                if !valid_id(id) {
+                    return Err(plain_failure(BAD_ID.to_string()));
+                }
+                authored = Some(Authored {
+                    id: id.to_string(),
+                    version: sc.get("version").and_then(Value::as_u64),
+                    yaml,
+                });
+                id.to_string()
+            }
+            Some(prev) if prev.yaml == yaml => {
+                let id = prev.id.clone();
+                authored = Some(prev);
+                id
+            }
+            Some(prev) => {
+                let version = prev
+                    .version
+                    .ok_or_else(|| plain_failure(NO_VERSION.to_string()))?;
+                let sc = put_json(
+                    c,
+                    &format!("{}/api/scenarios/{}", target.base, prev.id),
+                    &json!({ "yaml": yaml, "version": version }),
+                )
+                .await
+                .map_err(|e| plain_failure(format!("시나리오 고치기 실패: {e}")))?;
+                authored = Some(Authored {
+                    id: prev.id.clone(),
+                    version: sc.get("version").and_then(Value::as_u64),
+                    yaml,
+                });
+                prev.id
+            }
+        };
+        match run_and_settle(c, target, server, run, &scenario_id, bounds).await {
+            Ok(ran) => created.push(ran.run_id),
+            Err(f) => {
+                created.extend(f.run_id.clone());
+                return Err(f);
+            }
+        }
+    }
+    let distinct: std::collections::BTreeSet<&String> = created.iter().collect();
+    if distinct.len() != created.len() {
+        return Err(plain_failure(SAME_RUN_ID.to_string()));
+    }
+    let scenario_id = authored.map(|a| a.id).unwrap_or_default();
+    let mut reports = Vec::with_capacity(created.len());
+    for id in created.iter() {
+        let url = format!("{}/api/runs/{id}/report", target.base);
+        let r = get_json(c, &url)
+            .await
+            .map_err(|e| plain_failure(format!("리포트를 읽지 못함: {e}")))?;
+        reports.push(r);
+    }
+    let all = created.join(",");
+    let mut files = Vec::with_capacity(created.len());
+    for (base, id) in created.iter().enumerate() {
+        let url = format!(
+            "{}/api/scenarios/{scenario_id}/runs/compare.csv?run_ids={all}&baseline={id}",
+            target.base
+        );
+        files.push(CompareFile {
+            base,
+            csv: get_bytes(c, &url).await,
+        });
+    }
+    Ok(Fetched {
+        run_ids: created.clone(),
+        reports,
+        files,
+    })
+}
+
+/// 실패하면 `Failure`(만든 run의 id, 사유, run이 아직 돌 수 있는지).
+async fn execute(
+    c: &reqwest::Client,
+    target: &Target,
+    server: &TruthServer,
+    spec: &CaseSpec,
+    stamp: &str,
+    bounds: &Bounds,
+) -> Result<Executed, Failure> {
+    let fail = |run: Option<&String>, m: String| Failure {
+        run_id: run.cloned(),
+        reason: m,
+        still_running: false,
+    };
+    server.register(spec.id, spec.behavior.clone());
+    let yaml = scenario_yaml(spec, server.addr(), stamp);
+    let sc = post_json(
+        c,
+        &format!("{}/api/scenarios", target.base),
+        &json!({ "yaml": yaml }),
+    )
+    .await
+    .map_err(|e| fail(None, format!("시나리오 생성 실패: {e}")))?;
+    let scenario_id = sc
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| fail(None, "시나리오 응답에 id가 없음".to_string()))?;
+    if !valid_id(scenario_id) {
+        return Err(fail(None, BAD_ID.to_string()));
+    }
+    let Ran {
+        run_id,
+        posted_wall_ms,
+        log,
+    } = run_and_settle(c, target, server, spec, scenario_id, bounds).await?;
 
     let mut reports = BTreeMap::new();
     for (key, query) in report_queries(spec) {
@@ -1076,7 +1263,7 @@ async fn execute(
     Ok(Executed {
         run_id,
         posted_wall_ms,
-        log: settled.log,
+        log,
         reports,
         exports,
     })
@@ -1127,6 +1314,7 @@ pub async fn run_suite_with(
     for spec in specs {
         let mut wake = None;
         let mut skipped = None;
+        let mut created: Vec<String> = Vec::new();
         let result = if halted || not_reached {
             Err(Failure {
                 run_id: None,
@@ -1165,7 +1353,7 @@ pub async fn run_suite_with(
                             };
                             settings_dirty |= !restored;
                             match (failure, inner) {
-                                (None, Some(r)) => r,
+                                (None, Some(r)) => r.map(|e| Done::Single(Box::new(e))),
                                 (Some(m), Some(Ok(e))) => Err(Failure {
                                     run_id: Some(e.run_id),
                                     ..plain_failure(m.to_string())
@@ -1183,9 +1371,22 @@ pub async fn run_suite_with(
                         Prep::None
                         | Prep::OpenWorkers(_)
                         | Prep::SingleWorker(_)
-                        | Prep::BackstopGrace(_) => {
-                            execute(&c, target, &server, &spec, &stamp, bounds).await
-                        }
+                        | Prep::BackstopGrace(_) => match &spec.compare {
+                            Some(def) => execute_compare(
+                                &c,
+                                target,
+                                &server,
+                                def,
+                                &stamp,
+                                bounds,
+                                &mut created,
+                            )
+                            .await
+                            .map(Done::Compare),
+                            None => execute(&c, target, &server, &spec, &stamp, bounds)
+                                .await
+                                .map(|e| Done::Single(Box::new(e))),
+                        },
                     };
                     wake = probe.finish();
                     target.in_flight.set(SlotState::Idle);
@@ -1203,7 +1404,26 @@ pub async fn run_suite_with(
                 None,
                 None,
             ),
-            Ok(e) => {
+            Ok(Done::Compare(f)) => {
+                let compared = compare_export_items(
+                    &f.files,
+                    &f.reports,
+                    &f.run_ids,
+                    spec.id,
+                    bounds.dump_exports,
+                );
+                export_checks = compared.checks;
+                (
+                    None,
+                    CaseLog::default(),
+                    BTreeMap::new(),
+                    CaseOutcome::Compared(compared.items),
+                    None,
+                    None,
+                )
+            }
+            Ok(Done::Single(e)) => {
+                let e = *e;
                 let (mut outcome, seconds) =
                     compare_with_seconds_at(&spec, &e.log, &e.reports, &tol, e.posted_wall_ms);
                 if let CaseOutcome::Compared(items) = &mut outcome {
@@ -1249,7 +1469,8 @@ pub async fn run_suite_with(
         ];
         let new_conn_requests = log.records.iter().filter(|r| r.first_on_conn).count() as u64;
         let was_skipped = matches!(outcome, CaseOutcome::Skipped(_));
-        let (step_new_conn, tag_summary) = if was_skipped {
+        let is_compare = spec.compare.is_some();
+        let (step_new_conn, tag_summary) = if was_skipped || is_compare {
             (Vec::new(), None)
         } else {
             structure_summary(&spec, &log)
@@ -1258,11 +1479,15 @@ pub async fn run_suite_with(
             id: spec.id,
             title: spec.title,
             condition: spec.condition.clone(),
-            run_id: if target.attached { run_id } else { None },
+            run_id: if target.attached && !is_compare {
+                run_id
+            } else {
+                None
+            },
             new_conn_requests,
             endings,
             outcome,
-            log: (keep_records && !was_skipped).then_some(log),
+            log: (keep_records && !was_skipped && !is_compare).then_some(log),
             reports: if keep_records && !bounds.drop_reports {
                 reports
             } else {
@@ -1271,19 +1496,27 @@ pub async fn run_suite_with(
             export_checks,
             step_new_conn,
             tag_summary,
-            has_setup: spec
-                .structure
-                .as_ref()
-                .is_some_and(|s| s.steps.iter().any(|d| d.setup)),
-            fanout: spec.structure.as_ref().is_some_and(|s| s.fanout.is_some()),
-            redirect: spec
-                .structure
-                .as_ref()
-                .is_some_and(|s| s.shape == Shape::Redirect),
+            has_setup: !is_compare
+                && spec
+                    .structure
+                    .as_ref()
+                    .is_some_and(|s| s.steps.iter().any(|d| d.setup)),
+            fanout: !is_compare && spec.structure.as_ref().is_some_and(|s| s.fanout.is_some()),
+            redirect: !is_compare
+                && spec
+                    .structure
+                    .as_ref()
+                    .is_some_and(|s| s.shape == Shape::Redirect),
             wake,
             seconds,
             steady,
             over60: spec.over60,
+            compare: is_compare,
+            run_ids: if is_compare && target.attached {
+                created
+            } else {
+                Vec::new()
+            },
         });
     }
     Ok(SuiteResult {

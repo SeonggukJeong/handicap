@@ -330,7 +330,15 @@ async fn unconfirmed_stop_skips_remaining_cases() {
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
     assert_eq!(
         ids,
-        ["fixed", "errors", "timeout", "steps", "steady", "fanout_vu"]
+        [
+            "fixed",
+            "errors",
+            "timeout",
+            "steps",
+            "steady",
+            "cmp_change",
+            "fanout_vu"
+        ]
     );
     assert_eq!(r.suite, Suite::Short);
     assert!(
@@ -372,14 +380,14 @@ async fn confirmed_stop_continues_with_next_case() {
         );
     }
     assert!(
-        matches!(&r.cases[5].outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
+        matches!(&r.cases.iter().find(|c| c.id == "fanout_vu").unwrap().outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
         "fanout_vu가 돌리지 않음이 아님"
     );
     assert!(
         matches!(&r.cases[0].outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
         "첫 시험 결과가 다름"
     );
-    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 5);
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 6);
 }
 
 // ---- 붙기 방식의 안전 검사 ----
@@ -752,7 +760,7 @@ async fn bad_scenario_id_requests_nothing_with_it() {
         );
     }
     assert!(
-        matches!(&r.cases[5].outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
+        matches!(&r.cases.iter().find(|c| c.id == "fanout_vu").unwrap().outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
         "fanout_vu가 돌리지 않음이 아님"
     );
     assert_eq!(stub.run_posts.load(Ordering::SeqCst), 0);
@@ -1346,7 +1354,7 @@ async fn attached_short_suite_skips_fanout_vu() {
     assert_eq!(c.new_conn_requests, 0);
     assert_eq!(c.endings, [0; 4]);
     assert_eq!(stub.settings_hits.load(Ordering::SeqCst), 1);
-    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 5);
+    assert_eq!(stub.run_posts.load(Ordering::SeqCst), 6);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1729,5 +1737,368 @@ async fn get_bytes_stops_at_max_body() {
     assert_eq!(
         get_bytes(&reqwest::Client::new(), &url).await,
         Err("응답이 너무 큼".to_string())
+    );
+}
+// ---- 비교 시험: run 여럿과 파일 받기 ----
+
+fn cmp_run_id(n: usize) -> String {
+    format!("01HX{n:022}")
+}
+
+#[derive(Clone, Copy)]
+struct CmpCfg {
+    /// 만들기 응답의 `version`. None이면 키가 없다.
+    create_version: Option<u64>,
+    put_status: u16,
+    /// run 번호(1부터)별 상태. 모자라면 마지막 값을 쓴다.
+    statuses: &'static [&'static str],
+    same_run_id: bool,
+    /// 이 번호(1부터)의 run이 기준인 `compare.csv`는 404.
+    csv_404_for: Option<usize>,
+}
+
+fn cmp_cfg() -> CmpCfg {
+    CmpCfg {
+        create_version: Some(1),
+        put_status: 200,
+        statuses: &["completed"],
+        same_run_id: false,
+        csv_404_for: None,
+    }
+}
+
+struct CmpStub {
+    base: String,
+    /// (요청줄, 본문), 받은 순서.
+    log: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+impl CmpStub {
+    fn lines(&self, prefix: &str) -> Vec<(String, String)> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(l, _)| l.starts_with(prefix))
+            .cloned()
+            .collect()
+    }
+
+    fn count(&self, prefix: &str) -> usize {
+        self.lines(prefix).len()
+    }
+}
+
+fn cmp_query<'a>(line: &'a str, key: &str) -> &'a str {
+    let q = line.split_once('?').unwrap().1;
+    let q = q.split(' ').next().unwrap();
+    q.split('&')
+        .find_map(|kv| kv.strip_prefix(&format!("{key}=")))
+        .unwrap()
+}
+
+fn cmp_run_number(id: &str) -> usize {
+    id.trim_start_matches("01HX").parse().unwrap()
+}
+
+async fn cmp_stub(c: CmpCfg) -> CmpStub {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let runs = Arc::new(AtomicUsize::new(0));
+    let (lg, rn) = (log.clone(), runs.clone());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            let (lg, rn) = (lg.clone(), rn.clone());
+            tokio::spawn(async move {
+                let Some((line, body)) = read_request_with_body(&mut s).await else {
+                    return;
+                };
+                lg.lock().unwrap().push((line.clone(), body.clone()));
+                if line.starts_with("GET /api/settings") {
+                    reply(&mut s, settings_body("2000")).await;
+                } else if line.starts_with("POST /api/runs/") && line.contains("/abort") {
+                    reply(&mut s, "").await;
+                } else if line.starts_with("POST /api/scenarios") {
+                    let b = match c.create_version {
+                        Some(v) => format!(r#"{{"id":"{SCENARIO_ID}","version":{v}}}"#),
+                        None => format!(r#"{{"id":"{SCENARIO_ID}"}}"#),
+                    };
+                    reply(&mut s, &b).await;
+                } else if line.starts_with("PUT /api/scenarios/") {
+                    if c.put_status != 200 {
+                        reply_status(&mut s, c.put_status).await;
+                        return;
+                    }
+                    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    let next = v["version"].as_u64().unwrap() + 1;
+                    let b = format!(r#"{{"id":"{SCENARIO_ID}","version":{next}}}"#);
+                    reply(&mut s, &b).await;
+                } else if line.starts_with("POST /api/runs") {
+                    let n = rn.fetch_add(1, Ordering::SeqCst) + 1;
+                    let id = cmp_run_id(if c.same_run_id { 1 } else { n });
+                    reply(&mut s, &format!(r#"{{"id":"{id}"}}"#)).await;
+                } else if line.starts_with("GET /api/version") {
+                    reply(&mut s, r#"{"version":"0.19.0"}"#).await;
+                } else if line.starts_with("GET /api/pool/workers") {
+                    reply(&mut s, r#"{"pool_mode":false,"workers":[]}"#).await;
+                } else if line.contains("/runs/compare.csv") {
+                    let base = cmp_run_number(cmp_query(&line, "baseline"));
+                    if c.csv_404_for == Some(base) {
+                        reply_status(&mut s, 404).await;
+                    } else {
+                        reply(&mut s, "metric\n").await;
+                    }
+                } else if line.starts_with("GET /api/runs/") && line.contains("/report") {
+                    reply(&mut s, r#"{"summary":{"count":1},"steps":[]}"#).await;
+                } else if line.starts_with("GET /api/runs/") {
+                    let id = line.split(' ').nth(1).unwrap().rsplit('/').next().unwrap();
+                    let n = cmp_run_number(id);
+                    let status = c.statuses[(n - 1).min(c.statuses.len() - 1)];
+                    reply(&mut s, &format!(r#"{{"status":"{status}"}}"#)).await;
+                }
+            });
+        }
+    });
+    CmpStub {
+        base: format!("http://{addr}"),
+        log,
+    }
+}
+
+fn only(id: &str) -> Bounds {
+    Bounds {
+        only: Some(id.to_string()),
+        ..Bounds::default()
+    }
+}
+
+async fn run_cmp(stub: &CmpStub, id: &str) -> handicap_verify::driver::SuiteResult {
+    let target = Target::attach(&stub.base).await.unwrap();
+    run_suite_with(&target, Suite::Full, false, &only(id))
+        .await
+        .unwrap()
+}
+
+fn failure_text(o: &CaseOutcome) -> &str {
+    match o {
+        CaseOutcome::ExecFailed(m) => m.as_str(),
+        _ => "실행 실패가 아님",
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compare_case_runs_each_run_and_fetches_per_base() {
+    let stub = cmp_stub(cmp_cfg()).await;
+    let r = run_cmp(&stub, "cmp_steps").await;
+    assert_eq!(stub.count("POST /api/scenarios"), 1);
+    assert_eq!(stub.count("PUT /api/scenarios/"), 1);
+    assert_eq!(stub.count("POST /api/runs HTTP"), 2);
+    let reports = stub
+        .lines("GET /api/runs/")
+        .iter()
+        .filter(|(l, _)| l.contains("/report"))
+        .count();
+    assert_eq!(reports, 2);
+    let csv = stub.lines("GET /api/scenarios/");
+    assert_eq!(csv.len(), 2);
+    let ids = format!("{},{}", cmp_run_id(1), cmp_run_id(2));
+    for (i, (l, _)) in csv.iter().enumerate() {
+        assert_eq!(cmp_query(l, "run_ids"), ids);
+        assert_eq!(cmp_query(l, "baseline"), cmp_run_id(i + 1));
+    }
+    let c = &r.cases[0];
+    assert!(c.compare);
+    let CaseOutcome::Compared(items) = &c.outcome else {
+        panic!("Compared가 아님");
+    };
+    assert!(!items.is_empty());
+    assert!(
+        items
+            .iter()
+            .all(|i| i.section.as_deref() == Some("내보낸 파일"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn put_carries_version_from_create() {
+    let stub = cmp_stub(cmp_cfg()).await;
+    run_cmp(&stub, "cmp_steps").await;
+    let put = stub.lines("PUT /api/scenarios/");
+    assert_eq!(put.len(), 1);
+    let v: serde_json::Value = serde_json::from_str(&put[0].1).unwrap();
+    assert_eq!(v["version"], 1);
+    assert!(v["yaml"].as_str().unwrap().contains("/t/cmp_steps/c?"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_yaml_skips_put() {
+    let stub = cmp_stub(cmp_cfg()).await;
+    run_cmp(&stub, "cmp_change").await;
+    assert_eq!(stub.count("PUT /api/scenarios/"), 0);
+    assert_eq!(stub.count("POST /api/runs HTTP"), 3);
+    assert_eq!(stub.count("GET /api/scenarios/"), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_run_failed_is_exec_failure() {
+    let stub = cmp_stub(CmpCfg {
+        statuses: &["completed", "failed"],
+        ..cmp_cfg()
+    })
+    .await;
+    let r = run_cmp(&stub, "cmp_change").await;
+    assert_eq!(failure_text(&r.cases[0].outcome), "run이 failed로 끝남");
+    assert_eq!(stub.count("POST /api/runs HTTP"), 2);
+    assert_eq!(stub.count("GET /api/scenarios/"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn put_failure_is_exec_failure() {
+    let stub = cmp_stub(CmpCfg {
+        put_status: 409,
+        ..cmp_cfg()
+    })
+    .await;
+    let r = run_cmp(&stub, "cmp_steps").await;
+    assert!(
+        failure_text(&r.cases[0].outcome).starts_with("시나리오 고치기 실패"),
+        "{}",
+        failure_text(&r.cases[0].outcome)
+    );
+    assert_eq!(stub.count("POST /api/runs HTTP"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compare_file_404_is_one_line() {
+    let stub = cmp_stub(CmpCfg {
+        csv_404_for: Some(2),
+        ..cmp_cfg()
+    })
+    .await;
+    let r = run_cmp(&stub, "cmp_steps").await;
+    let CaseOutcome::Compared(items) = &r.cases[0].outcome else {
+        panic!("Compared가 아님");
+    };
+    let lost_label = "비교 CSV(기준 run 2) · 파일을 읽지 못함";
+    let lost: Vec<_> = items.iter().filter(|i| i.label == lost_label).collect();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].note.as_deref(), Some("HTTP 404"));
+    assert!(
+        !items
+            .iter()
+            .any(|i| i.label.starts_with("비교 CSV(기준 run 2)") && i.label != lost_label)
+    );
+    assert!(
+        items
+            .iter()
+            .any(|i| i.label.starts_with("비교 CSV(기준 run 1)"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attached_compare_case_lists_run_ids() {
+    let stub = cmp_stub(cmp_cfg()).await;
+    let r = run_cmp(&stub, "cmp_steps").await;
+    let c = &r.cases[0];
+    assert_eq!(c.run_ids, [cmp_run_id(1), cmp_run_id(2)]);
+    assert!(c.run_id.is_none() && !c.has_setup);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn compare_case_keeps_no_log() {
+    let stub = cmp_stub(cmp_cfg()).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let r = run_suite_with(&target, Suite::Full, true, &only("cmp_setup"))
+        .await
+        .unwrap();
+    let c = &r.cases[0];
+    assert!(c.log.is_none() && !c.has_setup && c.tag_summary.is_none());
+    assert!(c.step_new_conn.is_empty() && c.reports.is_empty());
+    assert_eq!((c.new_conn_requests, c.endings), (0, [0; 4]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_compare_case_lists_created_run_ids() {
+    let stub = cmp_stub(CmpCfg {
+        statuses: &["completed", "failed"],
+        ..cmp_cfg()
+    })
+    .await;
+    let r = run_cmp(&stub, "cmp_steps").await;
+    let c = &r.cases[0];
+    assert_eq!(c.run_ids.len(), 2);
+    assert!(c.run_id.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spawned_like_target_hides_run_ids() {
+    let stub = cmp_stub(cmp_cfg()).await;
+    let mut target = Target::attach(&stub.base).await.unwrap();
+    target.attached = false;
+    let r = run_suite_with(&target, Suite::Full, false, &only("cmp_steps"))
+        .await
+        .unwrap();
+    assert!(r.cases[0].run_ids.is_empty());
+    assert!(r.cases[0].run_id.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_run_id_twice_is_exec_failure() {
+    let stub = cmp_stub(CmpCfg {
+        same_run_id: true,
+        ..cmp_cfg()
+    })
+    .await;
+    let r = run_cmp(&stub, "cmp_steps").await;
+    assert_eq!(
+        failure_text(&r.cases[0].outcome),
+        "대상이 같은 run id를 두 번 돌려줌"
+    );
+    assert_eq!(stub.count("GET /api/scenarios/"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_version_fails_only_when_put_needed() {
+    let no_version = CmpCfg {
+        create_version: None,
+        ..cmp_cfg()
+    };
+    let stub = cmp_stub(no_version).await;
+    let r = run_cmp(&stub, "cmp_change").await;
+    assert!(matches!(&r.cases[0].outcome, CaseOutcome::Compared(_)));
+    assert_eq!(stub.count("PUT /api/scenarios/"), 0);
+
+    let stub = cmp_stub(no_version).await;
+    let r = run_cmp(&stub, "cmp_steps").await;
+    assert_eq!(
+        failure_text(&r.cases[0].outcome),
+        "시나리오 응답에 version이 없음"
+    );
+    assert_eq!(stub.count("PUT /api/scenarios/"), 0);
+    assert_eq!(stub.count("POST /api/runs HTTP"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dump_exports_keeps_compare_checks() {
+    let stub = cmp_stub(cmp_cfg()).await;
+    let target = Target::attach(&stub.base).await.unwrap();
+    let bounds = Bounds {
+        dump_exports: true,
+        only: Some("cmp_steps".to_string()),
+        ..Bounds::default()
+    };
+    let r = run_suite_with(&target, Suite::Full, false, &bounds)
+        .await
+        .unwrap();
+    let checks = &r.cases[0].export_checks;
+    assert!(!checks.is_empty());
+    assert!(
+        checks
+            .iter()
+            .all(|c| c.file.starts_with("비교 CSV(기준 run "))
     );
 }

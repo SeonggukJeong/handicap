@@ -81,6 +81,8 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         seconds: None,
         steady: None,
         over60: false,
+        compare: false,
+        run_ids: Vec::new(),
     }
 }
 

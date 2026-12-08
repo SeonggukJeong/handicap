@@ -2,7 +2,8 @@ use std::net::SocketAddr;
 
 use handicap_verify::cases::{
     CaseSpec, Fanout, LatencyMode, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, Prep, Shape, SteadyDef,
-    Suite, fanout_vu_case, over60_case, piece_b_cases, redirect_case, scenario_yaml, spread_case,
+    Suite, attach_counts, cmp_change_case, cmp_over60_case, cmp_setup_case, cmp_steps_case,
+    fanout_vu_case, over60_case, piece_b_cases, redirect_case, scenario_yaml, spread_case,
     steady_case, steps_case, structure_cases, suite,
 };
 use handicap_verify::server::{MAX_JSON_BODY, Req};
@@ -198,6 +199,10 @@ fn suites_include_structure_cases() {
             "spread",
             "steady",
             "over60",
+            "cmp_change",
+            "cmp_steps",
+            "cmp_setup",
+            "cmp_over60",
             "redirect",
             "fanout_rate",
             "fanout_vu"
@@ -206,7 +211,15 @@ fn suites_include_structure_cases() {
     let short: Vec<&str> = suite(Suite::Short).iter().map(|c| c.id).collect();
     assert_eq!(
         short,
-        ["fixed", "errors", "timeout", "steps", "steady", "fanout_vu"]
+        [
+            "fixed",
+            "errors",
+            "timeout",
+            "steps",
+            "steady",
+            "cmp_change",
+            "fanout_vu"
+        ]
     );
     let v = suite(Suite::Short).pop().unwrap();
     assert_eq!(v.prep, Prep::CapacityVus(2));
@@ -271,7 +284,7 @@ fn piece_b_ids_and_shapes() {
         .filter(|c| {
             !matches!(
                 c.id,
-                "redirect" | "fanout_rate" | "fanout_vu" | "steady" | "over60"
+                "redirect" | "fanout_rate" | "fanout_vu" | "steady" | "over60" | "cmp_over60"
             )
         })
         .chain(structure_cases().iter())
@@ -548,4 +561,157 @@ fn over60_case_definition() {
             "seq {seq}"
         );
     }
+}
+
+#[test]
+fn short_suite_ids() {
+    let short: Vec<&str> = suite(Suite::Short).iter().map(|c| c.id).collect();
+    assert_eq!(
+        short,
+        [
+            "fixed",
+            "errors",
+            "timeout",
+            "steps",
+            "steady",
+            "cmp_change",
+            "fanout_vu"
+        ]
+    );
+}
+
+#[test]
+fn full_suite_ends_with_compare_then_piece_b() {
+    let full: Vec<&str> = suite(Suite::Full).iter().map(|c| c.id).collect();
+    assert_eq!(full.len(), 24);
+    assert_eq!(
+        full[full.len() - 8..],
+        [
+            "over60",
+            "cmp_change",
+            "cmp_steps",
+            "cmp_setup",
+            "cmp_over60",
+            "redirect",
+            "fanout_rate",
+            "fanout_vu"
+        ]
+    );
+}
+
+fn compare_parents() -> Vec<CaseSpec> {
+    vec![
+        cmp_change_case(5),
+        cmp_steps_case(),
+        cmp_setup_case(),
+        cmp_over60_case(),
+    ]
+}
+
+#[test]
+fn compare_runs_share_id() {
+    let counts: Vec<usize> = compare_parents()
+        .iter()
+        .map(|p| {
+            let def = p.compare.as_ref().unwrap();
+            for r in &def.runs {
+                assert_eq!(r.id, p.id);
+                assert_eq!(r.title, p.title);
+                assert!(r.compare.is_none());
+            }
+            def.runs.len()
+        })
+        .collect();
+    assert_eq!(counts, [3, 2, 3, 2]);
+}
+
+#[test]
+fn compare_parents_have_no_truth_flags() {
+    for p in compare_parents() {
+        assert!(
+            !p.over60 && !p.seconds && !p.stdev && p.steady.is_none(),
+            "{}",
+            p.id
+        );
+        let want = if p.id == "cmp_over60" {
+            Prep::BackstopGrace(60)
+        } else {
+            Prep::None
+        };
+        assert_eq!(p.prep, want, "{}", p.id);
+    }
+}
+
+#[test]
+fn cmp_steps_yaml_differs() {
+    let p = cmp_steps_case();
+    let runs = &p.compare.as_ref().unwrap().runs;
+    let y1 = scenario_yaml(&runs[0], addr(), "S");
+    let y2 = scenario_yaml(&runs[1], addr(), "S");
+    assert!(y1.contains("/t/cmp_steps/b?") && !y1.contains("/t/cmp_steps/c?"));
+    assert!(y2.contains("/t/cmp_steps/c?") && !y2.contains("/t/cmp_steps/b?"));
+}
+
+#[test]
+fn compare_condition_texts() {
+    assert_eq!(
+        cmp_change_case(3).condition,
+        "run 1: a 5ms → b 20ms · run 2: a 15ms → b 40ms(10건 중 1건 500) · run 3: 모두 500(2ms) · VU 5 · 3초"
+    );
+    assert_eq!(
+        cmp_steps_case().condition,
+        "run 1: a 5ms → b 20ms · run 2: a 5ms → c 40ms · VU 5 · 5초"
+    );
+    assert_eq!(
+        cmp_setup_case().condition,
+        "run 1: 준비 s 20ms(VU 10 중 2는 500) 뒤 m 10ms · VU 10 · 유지 6초(앞 1초 버림) · run 2: 같은 시나리오 · VU 5 · 5초 · run 3: 준비 없이 m 10ms · VU 5 · 5초"
+    );
+    assert_eq!(
+        cmp_over60_case().condition,
+        "run 1: 모두 10ms · run 2: 첫 요청은 61초, 나머지는 10ms · VU 3 · 10초 · HTTP 타임아웃 90초"
+    );
+    for p in compare_parents() {
+        for r in &p.compare.as_ref().unwrap().runs {
+            assert_eq!(r.condition, p.condition);
+        }
+    }
+}
+
+#[test]
+fn attach_counts_cases() {
+    assert_eq!(attach_counts(&suite(Suite::Short)), (6, 8));
+    assert_eq!(attach_counts(&[cmp_steps_case()]), (1, 2));
+}
+
+#[test]
+fn cmp_setup_yaml() {
+    let p = cmp_setup_case();
+    let runs = &p.compare.as_ref().unwrap().runs;
+    let y: Vec<String> = runs.iter().map(|r| scenario_yaml(r, addr(), "S")).collect();
+    assert!(y[0].contains("setup:") && y[1].contains("setup:"));
+    assert!(!y[2].contains("setup:"));
+    for y in &y {
+        assert!(!y.contains("{{token}}"));
+    }
+}
+
+#[test]
+fn cmp_change_run3_all_errors() {
+    let p = cmp_change_case(5);
+    let r3 = &p.compare.as_ref().unwrap().runs[2];
+    for step in ["a", "b"] {
+        let b = (r3.behavior)(&req(step, 0, 0, 0, None));
+        assert_eq!(b.status, 500, "{step}");
+    }
+}
+
+#[test]
+fn cmp_over60_first_is_61s() {
+    let p = cmp_over60_case();
+    let runs = &p.compare.as_ref().unwrap().runs;
+    let at =
+        |i: usize, seq: u64| (runs[i].behavior)(&req("cmp_over60", seq, 0, 0, None)).head_delay;
+    assert_eq!(at(1, 0), std::time::Duration::from_secs(61));
+    assert_eq!(at(1, 1), std::time::Duration::from_millis(10));
+    assert_eq!(at(0, 0), std::time::Duration::from_millis(10));
 }

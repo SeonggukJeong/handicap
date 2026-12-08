@@ -97,11 +97,22 @@ async fn short_suite_matches_truth() {
     let ids: Vec<&str> = r.cases.iter().map(|c| c.id).collect();
     assert_eq!(
         ids,
-        ["fixed", "errors", "timeout", "steps", "steady", "fanout_vu"]
+        [
+            "fixed",
+            "errors",
+            "timeout",
+            "steps",
+            "steady",
+            "cmp_change",
+            "fanout_vu"
+        ]
     );
     assert_eq!(r.suite, Suite::Short);
 
     for c in &r.cases {
+        if c.id == "cmp_change" {
+            continue;
+        }
         let exports: Vec<&Item> = compared(c)
             .iter()
             .filter(|i| i.section.as_deref() == Some(handicap_verify::exports::SECTION_EXPORTS))
