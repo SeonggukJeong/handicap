@@ -1,9 +1,18 @@
 //! 비교 내보내기가 약속하는 지표 값과 변화율을 리포트 둘에서 따로 계산한다.
 //! 컨트롤러의 계산을 부르지 않고 같은 약속을 다시 구현한다.
 
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
+
 use serde_json::Value;
 
-use crate::exports::{STAT_COLUMNS, capped_flag};
+use crate::compare::{Item, Unit, Verdict};
+use crate::exports::{
+    Budget, Bundle, CellCheck, Compared, ExpRow, MAX_CASE_CHECKS, REASON_CSV_TOO_MANY_CELLS,
+    REASON_CSV_TOO_MANY_ROWS, REASON_CSV_UNREADABLE, REPORT_STEPS_TOO_MANY, REST_ROW, ReadError,
+    STAT_COLUMNS, capped_flag, clip_text, exp_cell, export_item, header_index, lookup,
+    no_rows_item, parse_csv, too_many_steps,
+};
 
 pub const SUMMARY_METRICS: [&str; 10] = [
     "p50_ms",
@@ -162,6 +171,11 @@ pub fn step_val(report: &Value, step_id: &str, metric: &str) -> Val {
     if found.next().is_some() {
         return Val::Unreadable;
     }
+    step_in(report, step, metric)
+}
+
+/// 이미 찾은 스텝 줄에서 시간 지표 하나를 읽는다.
+fn step_in(report: &Value, step: &Value, metric: &str) -> Val {
     time_val(
         report,
         step.get("stats"),
@@ -226,4 +240,893 @@ pub fn csv_change_text(c: Change) -> Option<String> {
         Change::Pct(p) => Some(format!("{p:.6}")),
         Change::Unreadable => None,
     }
+}
+
+// ---- compare.csv를 리포트와 맞댄다 ----
+
+pub const MAX_RUNS: usize = 3;
+/// `CellCheck.file`에 싣는 글자(파일 종류 + 기준 run의 자리). 번호는 기준 run의 자리(0부터).
+pub const FILE_TAGS: [&str; MAX_RUNS] = [
+    "비교 CSV(기준 run 1)",
+    "비교 CSV(기준 run 2)",
+    "비교 CSV(기준 run 3)",
+];
+
+pub const BUNDLE_SUMMARY_VALUES: &str = "요약 지표의 run별 값";
+pub const BUNDLE_SUMMARY_CHANGES: &str = "요약 지표의 변화율";
+pub const BUNDLE_STEP_VALUES: &str = "스텝 통계의 run별 값";
+pub const BUNDLE_STEP_CHANGES: &str = "스텝 통계의 변화율";
+pub const BUNDLE_SETUP_VALUES: &str = "준비 줄의 run별 값";
+pub const BUNDLE_SETUP_CHANGES: &str = "준비 줄의 변화율";
+pub const BUNDLE_BASIS: &str = "기준 줄";
+pub const BRANCH_LABEL: &str = "기다린 갈래";
+
+const RUN_COLS: [&str; MAX_RUNS] = ["run 1", "run 2", "run 3"];
+const DELTA_COLS: [&str; MAX_RUNS] = ["delta_pct run 1", "delta_pct run 2", "delta_pct run 3"];
+const KEY_METRIC: &str = "metric";
+const KEYS_SETUP: [&str; 2] = ["setup_ok", "setup_failed"];
+const KEY_BASIS: &str = "basis";
+const KEY_LATENCY_BASIS: &str = "latency_basis";
+const STEP_PREFIX: &str = "step:";
+const REASON_NO_SUMMARY: &str = "리포트에 summary가 없음";
+const REASON_NO_STEPS: &str = "리포트에 steps가 없음";
+
+fn file_tag(base: usize) -> &'static str {
+    FILE_TAGS.get(base).copied().unwrap_or("비교 CSV")
+}
+
+/// 줄 이름: 「비교 CSV(기준 run N) · <묶음>」. `base`는 0부터.
+pub fn csv_label(base: usize, name: &str) -> String {
+    format!("{} · {name}", file_tag(base))
+}
+
+/// 글 안의 run id를 그 run의 「run N」(만든 순서, 1부터)으로 바꾼다.
+pub fn mask_ids(text: &str, run_ids: &[String]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let hit = run_ids
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| !id.is_empty() && rest.starts_with(id.as_str()))
+            .max_by_key(|(_, id)| id.len());
+        match hit {
+            Some((n, id)) => {
+                out.push_str(&format!("run {}", n + 1));
+                rest = rest.get(id.len()..).unwrap_or("");
+            }
+            None => {
+                out.push(c);
+                rest = rest.get(c.len_utf8()..).unwrap_or("");
+            }
+        }
+    }
+    out
+}
+
+fn masked<'a>(text: &'a str, run_ids: &[String]) -> Cow<'a, str> {
+    if run_ids
+        .iter()
+        .any(|id| !id.is_empty() && text.contains(id.as_str()))
+    {
+        Cow::Owned(mask_ids(text, run_ids))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// 받은 파일들에 한 번이라도 나온 갈래. 파일의 그 칸이 기다린 글자와 같을 때만 켠다.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seen {
+    /// 값이 든 변화율 칸 가운데 `0.000000`·`-0.000000`·`capped`가 아닌 것.
+    pub nonzero_pct: bool,
+    /// 리포트로 값 없음이고 그 run에 그 줄이 있는 시간 칸이 비어 있음.
+    pub missing_time: bool,
+    /// `error_rate`의 기준이 0인 변화율 칸이 비어 있음.
+    pub zero_base_rate: bool,
+    /// 리포트 가운데 일부에만 있는 스텝 id의 줄이 파일에 있음.
+    pub one_sided_step: bool,
+    /// `basis` 줄에 `steady`와 `whole`이 함께 있음.
+    pub mixed_basis: bool,
+    /// 리포트에 `setup`이 없는 run의 준비 칸이 비어 있음.
+    pub no_setup_blank: bool,
+    /// `capped` 칸.
+    pub capped: bool,
+}
+
+impl Seen {
+    pub fn merge(&mut self, o: Seen) {
+        self.nonzero_pct |= o.nonzero_pct;
+        self.missing_time |= o.missing_time;
+        self.zero_base_rate |= o.zero_base_rate;
+        self.one_sided_step |= o.one_sided_step;
+        self.mixed_basis |= o.mixed_basis;
+        self.no_setup_blank |= o.no_setup_blank;
+        self.capped |= o.capped;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Summary,
+    Step,
+    Setup,
+    Basis,
+}
+
+/// 파일에 있어야 하는 줄 하나: run마다의 값 글자와 기준이 아닌 run마다의 변화율 글자.
+struct Line {
+    key: String,
+    kind: Kind,
+    time: bool,
+    error_rate: bool,
+    vals: Vec<Val>,
+    /// 그 run의 리포트에 이 스텝이 없음.
+    absent: Vec<bool>,
+    value_want: Vec<Option<String>>,
+    /// run마다. 기준 run의 자리는 쓰지 않는다.
+    delta: Vec<(Change, Option<String>)>,
+}
+
+fn num_line(
+    key: String,
+    kind: Kind,
+    time: bool,
+    vals: Vec<Val>,
+    absent: Vec<bool>,
+    base: usize,
+    check_cut: bool,
+) -> Line {
+    let base_val = vals.get(base).copied().unwrap_or(Val::Unreadable);
+    let value_want = vals.iter().map(|&v| csv_value_text(v)).collect();
+    let delta = vals
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            if i == base {
+                (Change::Blank, Some(String::new()))
+            } else {
+                let c = change(base_val, v, check_cut);
+                (c, csv_change_text(c))
+            }
+        })
+        .collect();
+    Line {
+        error_rate: kind == Kind::Summary && key == "error_rate",
+        key,
+        kind,
+        time,
+        vals,
+        absent,
+        value_want,
+        delta,
+    }
+}
+
+fn text_line(key: &str, texts: Vec<Option<String>>) -> Line {
+    let n = texts.len();
+    Line {
+        key: key.to_string(),
+        kind: Kind::Basis,
+        time: false,
+        error_rate: false,
+        vals: vec![Val::Missing; n],
+        absent: vec![false; n],
+        value_want: texts,
+        delta: vec![(Change::Blank, Some(String::new())); n],
+    }
+}
+
+fn has_setup(report: &Value) -> bool {
+    report.get("setup").is_some_and(|v| !v.is_null())
+}
+
+fn setup_val(report: &Value, field: &str) -> Val {
+    let Some(setup) = report.get("setup").filter(|v| !v.is_null()) else {
+        return Val::Missing;
+    };
+    match count_of(setup.get(field)) {
+        Some(n) => plain(n as f64),
+        None => Val::Unreadable,
+    }
+}
+
+fn basis_text(report: &Value) -> Option<String> {
+    let steady = report
+        .get("basis")
+        .and_then(|b| b.get("selected"))
+        .and_then(Value::as_str)
+        == Some("steady");
+    Some(if steady { "steady" } else { "whole" }.to_string())
+}
+
+fn latency_text(report: &Value) -> Option<String> {
+    match report.get("latency_basis").filter(|b| b.is_object()) {
+        Some(b) => b
+            .get("selected")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        None => Some("header".to_string()),
+    }
+}
+
+/// 한 리포트의 스텝 id → 그 줄. 같은 id가 둘이면 None.
+fn step_index(report: &Value) -> HashMap<&str, Option<&Value>> {
+    let mut map = HashMap::new();
+    for s in report
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = s.get("step_id").and_then(Value::as_str) else {
+            continue;
+        };
+        map.entry(id).and_modify(|e| *e = None).or_insert(Some(s));
+    }
+    map
+}
+
+fn summary_lines(reports: &[Value], base: usize) -> Vec<Line> {
+    SUMMARY_METRICS
+        .iter()
+        .map(|&m| {
+            let vals = reports.iter().map(|r| summary_val(r, m)).collect();
+            let time = m != "rps" && m != "error_rate";
+            let absent = vec![false; reports.len()];
+            num_line(m.to_string(), Kind::Summary, time, vals, absent, base, true)
+        })
+        .collect()
+}
+
+fn step_ids(indexes: &[HashMap<&str, Option<&Value>>]) -> BTreeSet<String> {
+    indexes
+        .iter()
+        .flat_map(|m| m.keys().map(|k| k.to_string()))
+        .collect()
+}
+
+fn step_lines(
+    reports: &[Value],
+    indexes: &[HashMap<&str, Option<&Value>>],
+    base: usize,
+) -> Vec<Line> {
+    let mut out = Vec::new();
+    for id in step_ids(indexes) {
+        for metric in STEP_METRICS {
+            let mut vals = Vec::with_capacity(reports.len());
+            let mut absent = Vec::with_capacity(reports.len());
+            for (r, idx) in reports.iter().zip(indexes) {
+                match idx.get(id.as_str()) {
+                    None => {
+                        vals.push(Val::Missing);
+                        absent.push(true);
+                    }
+                    Some(None) => {
+                        vals.push(Val::Unreadable);
+                        absent.push(false);
+                    }
+                    Some(Some(s)) => {
+                        vals.push(step_in(r, s, metric));
+                        absent.push(false);
+                    }
+                }
+            }
+            let key = format!("{STEP_PREFIX}{id}:{metric}");
+            out.push(num_line(key, Kind::Step, true, vals, absent, base, true));
+        }
+    }
+    out
+}
+
+fn setup_lines(reports: &[Value], base: usize) -> Vec<Line> {
+    KEYS_SETUP
+        .iter()
+        .zip(["ok", "failed"])
+        .map(|(key, field)| {
+            let vals = reports.iter().map(|r| setup_val(r, field)).collect();
+            let absent = vec![false; reports.len()];
+            num_line(
+                key.to_string(),
+                Kind::Setup,
+                false,
+                vals,
+                absent,
+                base,
+                false,
+            )
+        })
+        .collect()
+}
+
+enum Slot<'a> {
+    /// 이 파일에 있을 까닭이 없는 묶음(spec R10).
+    Absent,
+    /// 리포트를 읽지 못해 줄을 만들 수 없는 묶음: 사유가 붙은 한 줄.
+    Dead(&'static str),
+    Live(Bundle<'a>),
+}
+
+impl<'a> Slot<'a> {
+    fn live(&mut self) -> Option<&mut Bundle<'a>> {
+        match self {
+            Slot::Live(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    fn is_dead(&self) -> bool {
+        matches!(self, Slot::Dead(_))
+    }
+}
+
+struct Slots<'a> {
+    sv: Slot<'a>,
+    sc: Slot<'a>,
+    tv: Slot<'a>,
+    tc: Slot<'a>,
+    uv: Slot<'a>,
+    uc: Slot<'a>,
+    bs: Slot<'a>,
+}
+
+impl<'a> Slots<'a> {
+    /// 줄이 속한 (값 묶음, 변화율 묶음). 기준 줄은 한 묶음이 둘을 다 맡는다.
+    fn pair(&mut self, kind: Kind) -> (Option<&mut Bundle<'a>>, Option<&mut Bundle<'a>>) {
+        match kind {
+            Kind::Summary => (self.sv.live(), self.sc.live()),
+            Kind::Step => (self.tv.live(), self.tc.live()),
+            Kind::Setup => (self.uv.live(), self.uc.live()),
+            Kind::Basis => (self.bs.live(), None),
+        }
+    }
+
+    /// 머리글 이상·모르는 줄을 담는 묶음: 요약 값, 그것이 죽었으면 살아 있는 첫 묶음.
+    fn home(&mut self) -> Option<&mut Bundle<'a>> {
+        for slot in [&mut self.sv, &mut self.tv, &mut self.uv, &mut self.bs] {
+            if let Slot::Live(b) = slot {
+                return Some(b);
+            }
+        }
+        None
+    }
+}
+
+struct Env<'a> {
+    ids: &'a [String],
+    /// run마다 값 칸의 머리글 글자.
+    names: &'a [String],
+    /// run마다 변화율 칸의 머리글 글자(기준 run의 것은 쓰지 않는다).
+    delta_names: &'a [String],
+    base: usize,
+}
+
+fn put_values(
+    b: &mut Bundle<'_>,
+    line: &Line,
+    row: &[String],
+    idx: &HashMap<&str, usize>,
+    env: &Env<'_>,
+    seen: &mut Seen,
+) {
+    let (mut steady, mut whole) = (false, false);
+    for (i, name) in env.names.iter().enumerate() {
+        let got = lookup(idx, row, name).map(|g| masked(g, env.ids));
+        let got = got.as_deref();
+        let want = line.value_want.get(i).and_then(Option::as_deref);
+        b.cell(
+            &line.key,
+            RUN_COLS.get(i).copied().unwrap_or("run"),
+            got,
+            want,
+        );
+        if got.is_none() || got != want {
+            continue;
+        }
+        let blank = line.vals.get(i) == Some(&Val::Missing);
+        let gone = line.absent.get(i).copied().unwrap_or(false);
+        match line.kind {
+            Kind::Summary | Kind::Step if line.time && blank && !gone => seen.missing_time = true,
+            _ => {}
+        }
+        if line.kind == Kind::Step && gone {
+            seen.one_sided_step = true;
+        }
+        if line.kind == Kind::Setup && blank {
+            seen.no_setup_blank = true;
+        }
+        if line.kind == Kind::Basis && line.key == KEY_BASIS {
+            steady |= got == Some("steady");
+            whole |= got == Some("whole");
+        }
+    }
+    if steady && whole {
+        seen.mixed_basis = true;
+    }
+}
+
+fn put_deltas(
+    b: &mut Bundle<'_>,
+    line: &Line,
+    row: &[String],
+    idx: &HashMap<&str, usize>,
+    env: &Env<'_>,
+    seen: &mut Seen,
+) {
+    for (i, name) in env.delta_names.iter().enumerate() {
+        if i == env.base {
+            continue;
+        }
+        let got = lookup(idx, row, name).map(|g| masked(g, env.ids));
+        let got = got.as_deref();
+        let (c, want) = match line.delta.get(i) {
+            Some((c, w)) => (*c, w.as_deref()),
+            None => (Change::Unreadable, None),
+        };
+        b.cell(
+            &line.key,
+            DELTA_COLS.get(i).copied().unwrap_or("delta_pct run"),
+            got,
+            want,
+        );
+        let Some(g) = got.filter(|g| Some(*g) == want) else {
+            continue;
+        };
+        match g {
+            "" => {
+                if line.error_rate && matches!(c, Change::NoBase { .. }) {
+                    seen.zero_base_rate = true;
+                }
+            }
+            "capped" => seen.capped = true,
+            "0.000000" | "-0.000000" => {}
+            _ => seen.nonzero_pct = true,
+        }
+    }
+}
+
+fn compare_line(
+    slots: &mut Slots<'_>,
+    line: &Line,
+    row: &[String],
+    idx: &HashMap<&str, usize>,
+    width: usize,
+    env: &Env<'_>,
+    seen: &mut Seen,
+) {
+    let (vb, cb) = slots.pair(line.kind);
+    let Some(vb) = vb else { return };
+    put_values(vb, line, row, idx, env, seen);
+    if row.len() > width {
+        let shown = masked(&line.key, env.ids);
+        vb.extra(&shown, || format!("{}: 남는 칸", clip_text(&shown)));
+    }
+    match cb {
+        Some(cb) => put_deltas(cb, line, row, idx, env, seen),
+        None => put_deltas(vb, line, row, idx, env, seen),
+    }
+}
+
+/// 파일에 통째로 없는 줄: 그 줄이 기다리던 칸이 모두 어긋난다.
+fn missing_line(slots: &mut Slots<'_>, line: &Line, env: &Env<'_>) {
+    let mut values = ExpRow {
+        key: line.key.clone(),
+        cells: Vec::new(),
+        dup: false,
+    };
+    for (i, want) in line.value_want.iter().enumerate() {
+        values.cells.push(exp_cell(
+            RUN_COLS.get(i).copied().unwrap_or("run"),
+            want.clone(),
+        ));
+    }
+    let mut deltas = ExpRow {
+        key: line.key.clone(),
+        cells: Vec::new(),
+        dup: false,
+    };
+    for (i, (_, want)) in line.delta.iter().enumerate() {
+        if i != env.base {
+            deltas.cells.push(exp_cell(
+                DELTA_COLS.get(i).copied().unwrap_or("delta_pct run"),
+                want.clone(),
+            ));
+        }
+    }
+    let text = || format!("{}: 파일에 없는 줄", clip_text(&line.key));
+    let (vb, cb) = slots.pair(line.kind);
+    match (vb, cb) {
+        (Some(vb), Some(cb)) => {
+            vb.missing_rows(text, std::slice::from_ref(&values));
+            cb.missing_rows(text, std::slice::from_ref(&deltas));
+        }
+        (Some(vb), None) => {
+            values.cells.extend(deltas.cells);
+            vb.missing_rows(text, std::slice::from_ref(&values));
+        }
+        _ => {}
+    }
+}
+
+/// 어느 줄에도 맞지 않는 파일의 줄(빈 줄 포함)을 담을 자리로 보낸다.
+fn route_unknown(slots: &mut Slots<'_>, key: Option<&str>, ids: &[String]) {
+    let Some(k) = key else {
+        if let Some(b) = slots.home() {
+            b.extra("", || "빈 줄".to_string());
+        }
+        return;
+    };
+    if slots.sv.is_dead() && SUMMARY_METRICS.contains(&k) {
+        return;
+    }
+    let shown = masked(k, ids);
+    let text = || format!("모르는 줄: {}", clip_text(&shown));
+    if k.starts_with(STEP_PREFIX) {
+        if slots.tv.is_dead() {
+            return;
+        }
+        if let Some(b) = slots.tv.live() {
+            b.extra(&shown, text);
+            return;
+        }
+    } else if KEYS_SETUP.contains(&k) {
+        if let Some(b) = slots.uv.live() {
+            b.extra(&shown, text);
+            return;
+        }
+    }
+    if let Some(b) = slots.home() {
+        b.extra(&shown, text);
+    }
+}
+
+fn is_object_in_all(reports: &[Value], key: &str) -> bool {
+    reports
+        .iter()
+        .all(|r| r.get(key).is_some_and(Value::is_object))
+}
+
+/// CSV 한 파일을 맞댄다. `rows` = `parse_csv`의 출력, `reports`·`run_ids`는 만든 순서(길이 2..=`MAX_RUNS`, 같아야 한다).
+/// 안에서 `Budget` 하나를 만들어 그 파일의 묶음들이 함께 쓴다.
+pub fn compare_compare_csv(
+    rows: &[Vec<String>],
+    reports: &[Value],
+    run_ids: &[String],
+    base: usize,
+    keep_checks: bool,
+) -> (Compared, Seen) {
+    let n = reports.len();
+    let mut seen = Seen::default();
+    if !(2..=MAX_RUNS).contains(&n) || run_ids.len() != n || base >= n {
+        let item = export_item(
+            csv_label(base, "run 구성이 맞지 않음"),
+            Unit::Count,
+            0.0,
+            f64::NAN,
+            Verdict::Mismatch,
+            Some("run이 2~3개가 아니거나 리포트·run id 수가 다름".to_string()),
+        );
+        let out = Compared {
+            items: vec![item],
+            checks: Vec::new(),
+            dropped: 0,
+        };
+        return (out, seen);
+    }
+    let budget = Budget::new();
+    let make = |name: &'static str| {
+        Bundle::with_label(
+            file_tag(base),
+            name,
+            "",
+            csv_label(base, name),
+            keep_checks,
+            &budget,
+        )
+    };
+
+    let summary_dead = !is_object_in_all(reports, "summary");
+    let steps_missing = reports
+        .iter()
+        .any(|r| !r.get("steps").is_some_and(Value::is_array));
+    let steps_over = reports.iter().any(|r| too_many_steps(r.get("steps")));
+    let steps_reason = if steps_missing {
+        Some(REASON_NO_STEPS)
+    } else if steps_over {
+        Some(REPORT_STEPS_TOO_MANY)
+    } else {
+        None
+    };
+    let indexes: Vec<_> = reports.iter().map(step_index).collect();
+    let step_rows = match steps_reason {
+        Some(_) => Vec::new(),
+        None => step_lines(reports, &indexes, base),
+    };
+    let steps_live = !step_rows.is_empty();
+    let setup_any = reports.iter().any(has_setup);
+    let basis_any = reports
+        .iter()
+        .any(|r| r.get("basis").is_some_and(Value::is_object));
+    let latency_any = reports
+        .iter()
+        .any(|r| r.get("latency_basis").is_some_and(Value::is_object));
+
+    let mut lines: Vec<Line> = Vec::new();
+    if !summary_dead {
+        lines.extend(summary_lines(reports, base));
+    }
+    lines.extend(step_rows);
+    if setup_any {
+        lines.extend(setup_lines(reports, base));
+    }
+    if basis_any {
+        let texts = reports.iter().map(basis_text).collect();
+        lines.push(text_line(KEY_BASIS, texts));
+    }
+    if latency_any {
+        let texts = reports.iter().map(latency_text).collect();
+        lines.push(text_line(KEY_LATENCY_BASIS, texts));
+    }
+
+    let pair = |name_v: &'static str, name_c: &'static str, live: bool| {
+        if live {
+            (Slot::Live(make(name_v)), Slot::Live(make(name_c)))
+        } else {
+            (Slot::Absent, Slot::Absent)
+        }
+    };
+    let (sv, sc) = if summary_dead {
+        (Slot::Dead(REASON_NO_SUMMARY), Slot::Dead(REASON_NO_SUMMARY))
+    } else {
+        pair(BUNDLE_SUMMARY_VALUES, BUNDLE_SUMMARY_CHANGES, true)
+    };
+    let (tv, tc) = match steps_reason {
+        Some(reason) => (Slot::Dead(reason), Slot::Dead(reason)),
+        None => pair(BUNDLE_STEP_VALUES, BUNDLE_STEP_CHANGES, steps_live),
+    };
+    let (uv, uc) = pair(BUNDLE_SETUP_VALUES, BUNDLE_SETUP_CHANGES, setup_any);
+    let bs = if basis_any || latency_any {
+        Slot::Live(make(BUNDLE_BASIS))
+    } else {
+        Slot::Absent
+    };
+    let mut slots = Slots {
+        sv,
+        sc,
+        tv,
+        tc,
+        uv,
+        uc,
+        bs,
+    };
+
+    let names: Vec<String> = run_ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            if i == base {
+                format!("{id} (base)")
+            } else {
+                id.clone()
+            }
+        })
+        .collect();
+    let delta_names: Vec<String> = run_ids.iter().map(|id| format!("delta_pct {id}")).collect();
+    let mut known: Vec<&str> = vec![KEY_METRIC];
+    known.extend(names.iter().map(String::as_str));
+    known.extend(
+        delta_names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != base)
+            .map(|(_, d)| d.as_str()),
+    );
+    let env = Env {
+        ids: run_ids,
+        names: &names,
+        delta_names: &delta_names,
+        base,
+    };
+
+    let head: &[String] = rows.first().map_or(&[], Vec::as_slice);
+    let body: &[Vec<String>] = rows.get(1..).unwrap_or(&[]);
+    let idx = header_index(head);
+    for (i, h) in head.iter().enumerate() {
+        let note = if idx.get(h.as_str()) != Some(&i) {
+            "같은 칸이 둘"
+        } else if !known.contains(&h.as_str()) {
+            "리포트에 없는 칸"
+        } else {
+            continue;
+        };
+        if let Some(b) = slots.home() {
+            let shown = masked(h, run_ids);
+            b.extra(&shown, || format!("머리글 {}: {note}", clip_text(&shown)));
+        }
+    }
+
+    let mut by_key: HashMap<&str, usize> = HashMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        by_key.entry(l.key.as_str()).or_insert(i);
+    }
+    let mut line_seen = vec![false; lines.len()];
+    for row in body {
+        let key = row.first().map(String::as_str);
+        let Some(i) = key.and_then(|k| by_key.get(k).copied()) else {
+            route_unknown(&mut slots, key, run_ids);
+            continue;
+        };
+        match (line_seen.get_mut(i), lines.get(i)) {
+            (Some(done), Some(line)) if !*done => {
+                *done = true;
+                compare_line(&mut slots, line, row, &idx, head.len(), &env, &mut seen);
+            }
+            _ => {
+                let shown = masked(key.unwrap_or(""), run_ids);
+                if let Some(b) = slots.home() {
+                    b.extra(&shown, || {
+                        format!("같은 열쇠의 줄이 둘: {}", clip_text(&shown))
+                    });
+                }
+            }
+        }
+    }
+    for (line, done) in lines.iter().zip(&line_seen) {
+        if !done {
+            missing_line(&mut slots, line, &env);
+        }
+    }
+
+    let mut items = Vec::new();
+    let mut checks = Vec::new();
+    let Slots {
+        sv,
+        sc,
+        tv,
+        tc,
+        uv,
+        uc,
+        bs,
+    } = slots;
+    let ordered = [
+        (BUNDLE_SUMMARY_VALUES, sv),
+        (BUNDLE_SUMMARY_CHANGES, sc),
+        (BUNDLE_STEP_VALUES, tv),
+        (BUNDLE_STEP_CHANGES, tc),
+        (BUNDLE_SETUP_VALUES, uv),
+        (BUNDLE_SETUP_CHANGES, uc),
+        (BUNDLE_BASIS, bs),
+    ];
+    for (name, slot) in ordered {
+        match slot {
+            Slot::Live(b) => {
+                let (item, c) = b.finish();
+                items.push(item);
+                checks.extend(c);
+            }
+            Slot::Dead(reason) => items.push(no_rows_item(file_tag(base), "", name, reason)),
+            Slot::Absent => {}
+        }
+    }
+    let out = Compared {
+        items,
+        checks,
+        dropped: budget.dropped(),
+    };
+    (out, seen)
+}
+
+/// 받은 파일 하나. `Err`는 보고서에 적을 사유 글.
+pub struct CompareFile {
+    pub base: usize,
+    pub csv: Result<Vec<u8>, String>,
+}
+
+fn read_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, &'static str> {
+    parse_csv(bytes).map_err(|e| match e {
+        ReadError::TooManyRows => REASON_CSV_TOO_MANY_ROWS,
+        ReadError::TooManyCells => REASON_CSV_TOO_MANY_CELLS,
+        ReadError::NotUtf8 | ReadError::UnclosedQuote => REASON_CSV_UNREADABLE,
+    })
+}
+
+fn unreadable_item(base: usize, reason: &str) -> Item {
+    export_item(
+        csv_label(base, "파일을 읽지 못함"),
+        Unit::Count,
+        0.0,
+        f64::NAN,
+        Verdict::Mismatch,
+        Some(reason.to_string()),
+    )
+}
+
+/// 기준 순서대로 파일마다 줄을 잇고, 끝에 「기다린 갈래」 줄을 붙인다(`case_id`가 아는 넷일 때).
+/// 남기는 맞댄 칸은 시험 하나에 `MAX_CASE_CHECKS`개까지다.
+pub fn compare_export_items(
+    files: &[CompareFile],
+    reports: &[Value],
+    run_ids: &[String],
+    case_id: &str,
+    keep_checks: bool,
+) -> Compared {
+    let mut out = Compared {
+        items: Vec::new(),
+        checks: Vec::new(),
+        dropped: 0,
+    };
+    let mut seen = Seen::default();
+    for f in files {
+        let rows = match &f.csv {
+            Ok(bytes) => read_csv(bytes).map_err(str::to_string),
+            Err(reason) => Err(reason.clone()),
+        };
+        match rows {
+            Ok(rows) => {
+                let (c, s) = compare_compare_csv(&rows, reports, run_ids, f.base, keep_checks);
+                seen.merge(s);
+                let room = MAX_CASE_CHECKS.saturating_sub(out.checks.len());
+                let kept = c.checks.len().min(room);
+                out.dropped += c.dropped + (c.checks.len() - kept) as u64;
+                out.items.extend(c.items);
+                out.checks.extend(c.checks.into_iter().take(kept));
+            }
+            Err(reason) => out.items.push(unreadable_item(f.base, &reason)),
+        }
+    }
+    if let Some(item) = branch_item(case_id, &seen) {
+        out.items.push(item);
+    }
+    if out.dropped > 0 {
+        out.checks.push(CellCheck::new(
+            "",
+            "",
+            "",
+            REST_ROW,
+            "",
+            &out.dropped.to_string(),
+            "",
+            false,
+        ));
+    }
+    out
+}
+
+/// 시험 id가 기다리는 갈래 가운데 `seen`에 없는 것으로 줄을 만든다. 아는 id가 아니면 None.
+pub fn branch_item(case_id: &str, seen: &Seen) -> Option<Item> {
+    let branches: Vec<(bool, &str)> = match case_id {
+        "cmp_change" => vec![
+            (seen.nonzero_pct, "0이 아닌 변화율"),
+            (seen.missing_time, "값 없음으로 빈 시간 칸"),
+            (seen.zero_base_rate, "기준이 0이라 빈 오류율 변화율"),
+        ],
+        "cmp_steps" => vec![(seen.one_sided_step, "한쪽 run에만 있는 스텝 줄")],
+        "cmp_setup" => vec![
+            (seen.mixed_basis, "steady와 whole이 함께 든 기준 줄"),
+            (seen.no_setup_blank, "준비 없는 run의 빈 준비 칸"),
+        ],
+        "cmp_over60" => vec![(seen.capped, "capped 칸")],
+        _ => return None,
+    };
+    let details: Vec<String> = branches
+        .iter()
+        .filter(|(seen, _)| !seen)
+        .map(|(_, name)| format!("나오지 않음: {name}"))
+        .collect();
+    let verdict = if details.is_empty() {
+        Verdict::Match
+    } else {
+        Verdict::Mismatch
+    };
+    let mut item = export_item(
+        BRANCH_LABEL.to_string(),
+        Unit::Count,
+        0.0,
+        details.len() as f64,
+        verdict,
+        Some(format!("기다린 갈래 {}", branches.len())),
+    );
+    item.cells = Some(branches.len() as u64);
+    item.details = details;
+    Some(item)
 }

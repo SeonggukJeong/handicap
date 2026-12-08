@@ -210,7 +210,7 @@ pub(crate) const STAR: &str = "*";
 const SUMMARY_ROW: &str = "요약";
 const LATENCY_ROW: &str = "latency_basis";
 const LATENCY_COLUMN: &str = "값";
-const REST_ROW: &str = "보이지 않은 나머지";
+pub(crate) const REST_ROW: &str = "보이지 않은 나머지";
 
 /// 한 호출이 남기는 맞댄 칸(`CellCheck`)의 상한. 넘는 칸은 `Compared::dropped`에 수만 센다.
 pub const MAX_CASE_CHECKS: usize = 50_000;
@@ -334,6 +334,18 @@ impl<'a> Bundle<'a> {
             "xlsx" => file_label(basis, "XLSX", name),
             _ => file_label(basis, "CSV", name),
         };
+        Self::with_label(file, name, basis, label, keep, budget)
+    }
+
+    /// 줄 이름(`label`)과 검사 기록의 파일 꼬리표(`file`)를 부르는 쪽이 정한다.
+    pub(crate) fn with_label(
+        file: &'static str,
+        name: &'static str,
+        basis: &'static str,
+        label: String,
+        keep: bool,
+        budget: &'a Budget,
+    ) -> Self {
         Bundle {
             file,
             name,
@@ -684,7 +696,7 @@ fn expected_setup(report: &Value) -> Option<Vec<ExpRow>> {
     Some(rows)
 }
 
-fn header_index(header: &[String]) -> HashMap<&str, usize> {
+pub(crate) fn header_index(header: &[String]) -> HashMap<&str, usize> {
     let mut idx = HashMap::new();
     for (i, h) in header.iter().enumerate() {
         idx.entry(h.as_str()).or_insert(i);
@@ -709,7 +721,11 @@ fn analyze_header<'a>(
     idx
 }
 
-fn lookup<'a>(idx: &HashMap<&str, usize>, row: &'a [String], column: &str) -> Option<&'a str> {
+pub(crate) fn lookup<'a>(
+    idx: &HashMap<&str, usize>,
+    row: &'a [String],
+    column: &str,
+) -> Option<&'a str> {
     idx.get(column)
         .and_then(|&i| row.get(i))
         .map(String::as_str)
