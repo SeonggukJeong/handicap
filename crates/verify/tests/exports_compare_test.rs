@@ -5,7 +5,7 @@ use handicap_verify::exports::{Compared, parse_csv};
 use handicap_verify::exports_compare::{
     BRANCH_LABEL, CAP_US, Change, CompareFile, Dir, MAX_STEP_ID_BYTES, STEP_METRICS,
     SUMMARY_METRICS, Seen, Val, branch_item, change, compare_compare_csv, compare_export_items,
-    csv_change_text, csv_value_text, step_val, summary_val,
+    csv_change_text, csv_value_text, mask_ids, step_val, summary_val,
 };
 use serde_json::{Value, json};
 
@@ -770,6 +770,46 @@ fn raw_file_text_is_compared_not_masked_text() {
             assert!(!s.contains(ID1) && !s.contains(ID2), "{s}");
         }
     }
+}
+
+#[test]
+fn mask_ids_ignores_ascii_case() {
+    let run_ids = ids(2);
+    assert_eq!(
+        mask_ids("é runid-one·RunId-Two ü", &run_ids),
+        "é run 1·run 2 ü"
+    );
+    assert_eq!(mask_ids("가RUNID-ONE나", &run_ids), "가run 1나");
+    assert_eq!(mask_ids("runid-on", &run_ids), "runid-on");
+    let multi = vec!["ÉX-run".to_string()];
+    assert_eq!(mask_ids("éx-RUN ÉX-RUN", &multi), "éx-RUN run 1");
+}
+
+#[test]
+fn lower_case_id_in_file_is_masked_but_mismatch() {
+    let reports = fixture_reports(2);
+    let f = FILE2.replace(
+        &format!("delta_pct {ID2}"),
+        &format!("delta_pct {}", ID2.to_ascii_lowercase()),
+    );
+    assert_ne!(f, FILE2);
+    let (c, _) = run_file(&f, &reports, 0, true);
+    assert!(!all_match(&c));
+    let mut saw = false;
+    for i in &c.items {
+        for d in &i.details {
+            saw |= d.contains("run 2");
+            let u = d.to_ascii_uppercase();
+            assert!(!u.contains(ID1) && !u.contains(ID2), "{d}");
+        }
+    }
+    for k in &c.checks {
+        for s in [&k.row, &k.column, &k.got, &k.want] {
+            let u = s.to_ascii_uppercase();
+            assert!(!u.contains(ID1) && !u.contains(ID2), "{s}");
+        }
+    }
+    assert!(saw);
 }
 
 #[test]

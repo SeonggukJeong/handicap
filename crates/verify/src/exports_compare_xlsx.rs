@@ -19,7 +19,7 @@ use crate::exports_compare::{
     masked, run_shape_item, setup_val, step_ids, step_index, steps_reason, summary_val,
 };
 use crate::exports_xlsx::{
-    Row, add_stray, cell_text, guard_ranges_of, hide_times, int_text, masked_shown,
+    Row, add_stray, cell_text, guard_ranges_of, headless_cells, hide_times, int_text, masked_shown,
     sample_default_text, sheet_rows, str_text, uint_text,
 };
 use crate::xlsx_read::{XBook, XCell};
@@ -423,10 +423,10 @@ struct Pair<'b> {
     changes: Option<Bundle<'b>>,
 }
 
-/// 파일의 머리 줄: 글자 머리글 → 칸 번호, 머리 줄의 폭.
+/// 파일의 머리 줄: 글자 머리글 → 칸 번호, 머리 줄 자체.
 struct Head<'r> {
     idx: HashMap<&'r str, u32>,
-    width: u32,
+    row: Option<&'r Row<'r>>,
 }
 
 /// 시트 하나를 맞대는 동안 함께 쓰는 것.
@@ -471,7 +471,7 @@ fn put_cell(
 /// 머리 줄을 읽는다. 기다리는 것 밖의 머리글·같은 머리글 둘·글자가 아닌 머리글은 값 묶음의 어긋난 칸이다.
 fn read_header<'r>(
     b: &mut Bundle<'_>,
-    header: Option<&Row<'r>>,
+    header: Option<&'r Row<'r>>,
     spec: &SheetSpec<'_>,
     env: &Env<'_>,
 ) -> Head<'r> {
@@ -481,13 +481,12 @@ fn read_header<'r>(
         .collect();
     let mut head = Head {
         idx: HashMap::new(),
-        width: 0,
+        row: header,
     };
     let Some(header) = header else {
         return head;
     };
     for (&col, &cell) in &header.cells {
-        head.width = head.width.max(col + 1);
         match cell {
             XCell::Text(name) => {
                 let shown = env.shown(name);
@@ -642,10 +641,7 @@ fn compare_row(
             put_cell(&mut p.values, shown, column, got.as_deref(), want, env);
         }
     }
-    if row.has_from(head.width) {
-        p.values
-            .extra(shown, || format!("{}: 남는 칸", clip_text(shown)));
-    }
+    headless_cells(&mut p.values, row, head.row, shown);
     let Some(changes) = p.changes.as_mut() else {
         return;
     };

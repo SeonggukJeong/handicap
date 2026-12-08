@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
 
 use serde_json::Value;
 
@@ -304,7 +305,17 @@ pub fn csv_label(base: usize, name: &str) -> String {
     format!("{} · {name}", file_tag(base))
 }
 
-/// 글 안의 run id를 그 run의 「run N」(만든 순서, 1부터)으로 바꾼다.
+/// `text`가 `id`로 시작하는가(ASCII 대소문자 무시, 끝이 글자 경계일 때만).
+fn starts_with_id(text: &str, id: &str) -> bool {
+    !id.is_empty()
+        && text.is_char_boundary(id.len())
+        && text
+            .as_bytes()
+            .get(..id.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(id.as_bytes()))
+}
+
+/// 글 안의 run id(ASCII 대소문자 무시)를 그 run의 「run N」(만든 순서, 1부터)으로 바꾼다.
 pub fn mask_ids(text: &str, run_ids: &[String]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -312,11 +323,11 @@ pub fn mask_ids(text: &str, run_ids: &[String]) -> String {
         let hit = run_ids
             .iter()
             .enumerate()
-            .filter(|(_, id)| !id.is_empty() && rest.starts_with(id.as_str()))
+            .filter(|(_, id)| starts_with_id(rest, id))
             .max_by_key(|(_, id)| id.len());
         match hit {
             Some((n, id)) => {
-                out.push_str(&format!("run {}", n + 1));
+                let _ = write!(out, "run {}", n + 1);
                 rest = rest.get(id.len()..).unwrap_or("");
             }
             None => {
@@ -329,10 +340,14 @@ pub fn mask_ids(text: &str, run_ids: &[String]) -> String {
 }
 
 pub(crate) fn masked<'a>(text: &'a str, run_ids: &[String]) -> Cow<'a, str> {
-    if run_ids
-        .iter()
-        .any(|id| !id.is_empty() && text.contains(id.as_str()))
-    {
+    let has_id = |id: &String| {
+        !id.is_empty()
+            && text
+                .as_bytes()
+                .windows(id.len())
+                .any(|w| w.eq_ignore_ascii_case(id.as_bytes()))
+    };
+    if run_ids.iter().any(has_id) {
         Cow::Owned(mask_ids(text, run_ids))
     } else {
         Cow::Borrowed(text)

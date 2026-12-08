@@ -1447,6 +1447,110 @@ fn notes_and_checks_have_no_run_id() {
     assert!(texts.iter().any(|t| t.contains("run 2")));
 }
 
+/// 덧말·맞댄 칸의 모든 글자에 run id가 대소문자 어느 꼴로도 없다.
+fn assert_no_id_any_case(c: &Compared) {
+    let mut texts: Vec<&str> = Vec::new();
+    for it in &c.items {
+        texts.extend(it.details.iter().map(String::as_str));
+    }
+    for k in &c.checks {
+        texts.extend([
+            k.row.as_str(),
+            k.column.as_str(),
+            k.got.as_str(),
+            k.want.as_str(),
+        ]);
+    }
+    for t in &texts {
+        let upper = t.to_ascii_uppercase();
+        for id in ALL_IDS {
+            assert!(!upper.contains(id), "{t}");
+        }
+    }
+}
+
+#[test]
+fn raw_file_text_is_compared_not_masked_text() {
+    let mut d = doc(&[0, 1], 0);
+    d.reports[0]["latency_basis"]["selected"] = json!("run 1");
+    set(&mut d.book, "Runs", &[ID1], "latency_basis", text(ID1));
+    let (c, _) = run_keep(&d);
+    only_bundle_off(&c, RUNS, 1.0, 16);
+    let k = check(&c, RUNS, "run 1", "latency_basis");
+    assert!(!k.same);
+    assert_eq!(
+        (k.got.as_str(), k.want.as_str()),
+        ("\"run 1\"", "\"run 1\"")
+    );
+    assert_no_id_any_case(&c);
+}
+
+#[test]
+fn body_cell_under_headerless_column_is_extra() {
+    let mut d = doc(&[0, 1], 0);
+    let s = sheet_mut(&mut d.book, "Runs");
+    let tail: Vec<((u32, u32), XCell)> = s
+        .cells
+        .iter()
+        .filter(|((_, c), _)| *c >= 5)
+        .map(|(&k, v)| (k, v.clone()))
+        .collect();
+    s.cells.retain(|(_, c), _| *c < 5);
+    for ((r, c), v) in tail {
+        s.cells.insert((r, c + 1), v);
+    }
+    let r = row_of(s, &[ID1]);
+    s.cells.insert((r, 5), XCell::Num(7.0));
+    let (c, _) = run_keep(&d);
+    only_bundle_off(&c, RUNS, 1.0, 16);
+    assert_eq!(item(&c, 0, RUNS).details, ["run 1: 남는 칸"]);
+}
+
+#[test]
+fn every_headerless_body_cell_counts() {
+    let mut d = doc(&[0, 1], 0);
+    let s = sheet_mut(&mut d.book, "Summary");
+    let width = s.cells.keys().map(|(_, c)| *c + 1).max().unwrap_or(0);
+    let r = row_of(s, &["p95_ms"]);
+    s.cells.insert((r, width), XCell::Num(1.0));
+    s.cells.insert((r, width + 3), XCell::Num(2.0));
+    s.cells.insert((0, width + 3), XCell::Bool(true));
+    let (c, _) = run(&d);
+    only_bundle_off(&c, SUMMARY_VALUES, 3.0, 20);
+}
+
+#[test]
+fn lower_case_run_id_is_masked_but_mismatch() {
+    let mut d = doc(&[0, 1], 0);
+    let lower = ID1.to_ascii_lowercase();
+    set(&mut d.book, "Runs", &[ID1], "run_id", text(&lower));
+    let delta = format!("Δ% {ID2}");
+    let lower_delta = format!("Δ% {}", ID2.to_ascii_lowercase());
+    rename_header(&mut d.book, "Summary", &delta, &lower_delta);
+    let (c, _) = run_keep(&d);
+    assert_eq!(
+        mismatched(&c),
+        [
+            label(0, SUMMARY_VALUES),
+            label(0, SUMMARY_CHANGES),
+            label(0, RUNS)
+        ]
+    );
+    let details = |name: &str| item(&c, 0, name).details.clone();
+    assert!(
+        details(SUMMARY_VALUES).contains(&"머리글 Δ% run 2: 리포트에 없는 칸".to_string()),
+        "{:?}",
+        details(SUMMARY_VALUES)
+    );
+    assert!(
+        details(RUNS).contains(&"run 1: 리포트에 없는 줄".to_string()),
+        "{:?}",
+        details(RUNS)
+    );
+    assert!(c.checks.iter().any(|k| k.row == "Δ% run 2"));
+    assert_no_id_any_case(&c);
+}
+
 #[test]
 fn report_without_summary_runs_count() {
     let mut d = doc(&[0, 1], 0);

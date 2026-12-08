@@ -461,6 +461,38 @@ fn row_longer_than_header() {
 }
 
 #[test]
+fn body_cell_under_headerless_column() {
+    // 머리 줄의 5번 열을 비우고(5번 이후를 한 칸씩 민다) 본문 5번 열에 값을 둔다.
+    let mut bk = book();
+    let s = bk.sheets.get_mut("Steps").unwrap();
+    let tail: Vec<((u32, u32), XCell)> = s
+        .cells
+        .iter()
+        .filter(|((_, c), _)| *c >= 5)
+        .map(|(&k, v)| (k, v.clone()))
+        .collect();
+    s.cells.retain(|(_, c), _| *c < 5);
+    for ((r, c), v) in tail {
+        s.cells.insert((r, c + 1), v);
+    }
+    assert_eq!(bad(&bk, &report(), BUNDLE_X_STEPS).0, 0.0);
+    bk.sheets
+        .get_mut("Steps")
+        .unwrap()
+        .cells
+        .insert((1, 5), XCell::Num(1.0));
+    let (m, d) = bad(&bk, &report(), BUNDLE_X_STEPS);
+    assert_eq!((m, d), (1.0, vec![format!("{S11}: 남는 칸")]));
+    // 글자가 아닌 머리글 아래의 칸도 남는 칸이다(머리글 하나 + 본문 칸 하나).
+    bk.sheets
+        .get_mut("Steps")
+        .unwrap()
+        .cells
+        .insert((0, 5), XCell::Num(9.0));
+    assert_eq!(bad(&bk, &report(), BUNDLE_X_STEPS).0, 2.0);
+}
+
+#[test]
 fn report_blocks_missing() {
     let mut r = report();
     r.as_object_mut().unwrap().remove("steps");

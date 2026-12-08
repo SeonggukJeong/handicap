@@ -125,6 +125,20 @@ impl<'a> Row<'a> {
     }
 }
 
+/// 본문 줄에서 머리 줄의 같은 열에 글자 머리글이 없는 칸마다 「남는 칸」 하나.
+pub(crate) fn headless_cells(
+    b: &mut Bundle<'_>,
+    row: &Row<'_>,
+    header: Option<&Row<'_>>,
+    name: &str,
+) {
+    for &col in row.cells.keys() {
+        if !matches!(header.and_then(|h| h.get(col)), Some(XCell::Text(_))) {
+            b.extra(name, || format!("{}: 남는 칸", clip_text(name)));
+        }
+    }
+}
+
 pub(crate) fn sheet_rows(sheet: &XSheet) -> Vec<Row<'_>> {
     let mut rows: Vec<Row<'_>> = Vec::new();
     for (&(r, c), cell) in &sheet.cells {
@@ -331,9 +345,7 @@ fn compare_table_with(
 ) {
     let known = spec.known;
     let mut idx: HashMap<&str, u32> = HashMap::new();
-    let mut width = 0u32;
     for (&col, cell) in header.map_or(&BTreeMap::new(), |h| &h.cells) {
-        width = width.max(col + 1);
         match cell {
             XCell::Text(name) if idx.contains_key(name.as_str()) => {
                 b.extra(name, || format!("머리글 {}: 같은 칸이 둘", clip_text(name)));
@@ -400,9 +412,7 @@ fn compare_table_with(
             let got = file_cell(row, c.column, c.want.as_deref());
             b.cell(&exp.key, c.column, got.as_deref(), c.want.as_deref());
         }
-        if row.has_from(width) {
-            b.extra(&exp.key, || format!("{}: 남는 칸", clip_text(&exp.key)));
-        }
+        headless_cells(b, row, header, &exp.key);
     }
     report_missing(b, expected, &seen);
 }
