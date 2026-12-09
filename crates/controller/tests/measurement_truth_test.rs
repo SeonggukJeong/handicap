@@ -647,6 +647,147 @@ fn export_fixture() -> handicap_controller::report::ReportJson {
     .expect("픽스처가 ReportJson으로 읽힌다")
 }
 
+/// 진단 셋: 21칸 모두 채운 것 · 칸이 거의 없는 것 · 빈 글자 칸이 있는 것.
+fn insight_fixture() -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({
+            "kind": "load_gen_saturated", "severity": "critical",
+            "step_id": "=a,\"b\"\nc", "metric": "p95_ms", "value": 972.0979928970337,
+            "pct": 0.25, "count": 7, "status_class": "5xx", "window_seconds": 10,
+            "recommended": 3.0, "cause": "stall", "recommended_workers": 2.5,
+            "onset_second": -4, "achieved_per_sec": 12.5, "target_per_sec": 100.0,
+            "runner_up_ms": 0.1, "error_kind": "-reset", "typical_in_flight": 3,
+            "max_in_flight": 50, "drop_seconds": 2, "measured_seconds": 16
+        }),
+        serde_json::json!({ "kind": "slo_pass", "severity": "info" }),
+        serde_json::json!({ "kind": "slowest_step", "severity": "info", "metric": "" }),
+    ]
+}
+
+fn insights_of(values: &[serde_json::Value]) -> Vec<handicap_controller::insights::Insight> {
+    values
+        .iter()
+        .map(|v| serde_json::from_value(v.clone()).expect("진단이 Insight로 읽힌다"))
+        .collect()
+}
+
+/// 검증 도구에 넘기는 리포트는 늘 와이어(문자열)를 한 번 거친 값이다.
+fn wire(report: &handicap_controller::report::ReportJson) -> serde_json::Value {
+    serde_json::from_str(&serde_json::to_string(report).unwrap()).unwrap()
+}
+
+fn all_match(items: &[Item]) {
+    for i in items {
+        assert_eq!(
+            i.verdict,
+            Verdict::Match,
+            "{} (값 {}, 덧말 {:?}, 세부 {:?})",
+            i.label,
+            i.measured,
+            i.note,
+            i.details
+        );
+    }
+}
+
+#[test]
+fn real_report_to_insights_csv_matches_verify() {
+    use handicap_verify::exports::parse_csv;
+    use handicap_verify::exports_insights::{INSIGHT_COLUMNS, compare_insights_csv};
+    let mut report = export_fixture();
+    report.insights = insights_of(&insight_fixture());
+    let bytes = handicap_controller::export::report_to_insights_csv(&report);
+    let rows = parse_csv(&bytes).expect("컨트롤러가 낸 진단 CSV를 읽는다");
+    assert_eq!(rows[0].join(","), INSIGHT_COLUMNS.join(","));
+    let json = wire(&report);
+
+    let items = compare_insights_csv(&rows, &json, "", None, false).items;
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["진단 CSV · 진단 줄", "진단 CSV · 응답 시간 기준 줄"]
+    );
+    all_match(&items);
+    // 머리글 1줄 + 진단 3줄, 칸 21개씩.
+    assert_eq!(items[0].cells, Some(21 * (1 + 3)));
+    assert_eq!(items[0].cells, Some(84));
+
+    // 되돌려 확인: 리포트의 값 하나를 1 ULP 바꾼다.
+    let mut other = json.clone();
+    other["insights"][0]["value"] = serde_json::json!(972.0979928970338);
+    let items = compare_insights_csv(&rows, &other, "", None, false).items;
+    assert_eq!(items[0].verdict, Verdict::Mismatch);
+    assert_eq!(items[0].measured, 1.0);
+
+    // 되돌려 확인: 두 진단의 순서를 바꾼다.
+    let mut other = json.clone();
+    other["insights"].as_array_mut().unwrap().swap(1, 2);
+    let items = compare_insights_csv(&rows, &other, "", None, false).items;
+    assert_eq!(items[0].verdict, Verdict::Mismatch);
+
+    // 되돌려 확인: 응답 시간 기준이 없는 리포트는 끝 블록 없이 줄 하나다.
+    report.latency_basis = None;
+    let bytes = handicap_controller::export::report_to_insights_csv(&report);
+    let rows = parse_csv(&bytes).unwrap();
+    let items = compare_insights_csv(&rows, &wire(&report), "", None, false).items;
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["진단 CSV · 진단 줄"]);
+    all_match(&items);
+}
+
+#[test]
+fn real_comparison_to_insights_csv_matches_verify() {
+    use handicap_verify::exports::parse_csv;
+    use handicap_verify::exports_insights::compare_compare_insights_csv;
+    let ids = [
+        "01HX00000000000000000000A1",
+        "01HX00000000000000000000A2",
+        "01HX00000000000000000000A3",
+    ];
+    let full = insight_fixture();
+    let mut reports = vec![export_fixture(), export_fixture(), export_fixture()];
+    reports[0].insights = insights_of(&full);
+    reports[2].insights = insights_of(&full[..1]);
+    reports[1].latency_basis = None;
+    for (r, id) in reports.iter_mut().zip(ids) {
+        r.run.id = id.to_string();
+    }
+    let run_ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+    let jsons: Vec<serde_json::Value> = reports.iter().map(wire).collect();
+
+    let bytes = handicap_controller::export::comparison_to_insights_csv(&reports);
+    let rows = parse_csv(&bytes).expect("컨트롤러가 낸 비교 진단 CSV를 읽는다");
+    let items = compare_compare_insights_csv(&rows, &jsons, &run_ids, false).items;
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "비교 진단 CSV · 진단 줄",
+            "비교 진단 CSV · 응답 시간 기준 줄"
+        ]
+    );
+    all_match(&items);
+    // 머리글 1줄 + 진단 줄 (3 + 0 + 1) = 4, 칸 22개(run_id 포함)씩.
+    assert_eq!(items[0].cells, Some(22 * (1 + 4)));
+    assert_eq!(items[0].cells, Some(110));
+    // 끝 블록: 머리글 1줄 + run 3줄, 칸 2개씩.
+    assert_eq!(items[1].cells, Some(8));
+
+    // 되돌려 확인: 셋째 run의 진단 칸 하나.
+    let mut other = jsons.clone();
+    other[2]["insights"][0]["pct"] = serde_json::json!(0.26);
+    let items = compare_compare_insights_csv(&rows, &other, &run_ids, false).items;
+    assert_eq!(items[0].verdict, Verdict::Mismatch);
+    assert_eq!(items[0].measured, 1.0);
+
+    // 되돌려 확인: 둘째 run의 응답 시간 기준.
+    let mut other = jsons.clone();
+    other[1]["latency_basis"] = serde_json::json!({ "selected": "body" });
+    let items = compare_compare_insights_csv(&rows, &other, &run_ids, false).items;
+    assert_eq!(items[1].verdict, Verdict::Mismatch);
+    assert_eq!(items[1].measured, 1.0);
+}
+
 #[test]
 fn real_report_to_csv_matches_verify() {
     use handicap_verify::exports::{compare_csv, parse_csv};
@@ -762,6 +903,7 @@ fn real_comparison_to_xlsx_matches_verify() {
         BUNDLE_X_STEPS_VALUES, BUNDLE_X_SUMMARY_CHANGES, BUNDLE_X_SUMMARY_VALUES,
         compare_compare_xlsx, xlsx_label,
     };
+    use handicap_verify::exports_insights::BUNDLE_X_INSIGHTS;
     use handicap_verify::xlsx_read::{COMPARE_READ_SHEETS, XCell, read_xlsx_sheets};
     let base_json = serde_json::to_value(export_fixture()).unwrap();
     let ids = [
@@ -777,6 +919,10 @@ fn real_comparison_to_xlsx_matches_verify() {
     jsons[1]["run"]["label"] = serde_json::json!("둘째");
     jsons[2]["summary"]["stats"]["p95_us"] = serde_json::json!(7_000);
     jsons[2].as_object_mut().unwrap().remove("setup");
+    let full = insight_fixture();
+    jsons[0]["insights"] = serde_json::json!(full);
+    jsons[1]["insights"] = serde_json::json!([]);
+    jsons[2]["insights"] = serde_json::json!(full[..1]);
     for (j, id) in jsons.iter_mut().zip(ids) {
         j["run"]["id"] = serde_json::json!(id);
     }
@@ -796,6 +942,7 @@ fn real_comparison_to_xlsx_matches_verify() {
         BUNDLE_X_SETUP_VALUES,
         BUNDLE_X_SETUP_CHANGES,
         BUNDLE_X_RUNS,
+        BUNDLE_X_INSIGHTS,
     ];
 
     for base in 0..3 {
@@ -804,7 +951,14 @@ fn real_comparison_to_xlsx_matches_verify() {
             .expect("컨트롤러가 낸 비교 XLSX를 읽는다");
         assert_eq!(
             book.names,
-            ["Summary", "Steps", "Step stats", "Setup", "Runs"],
+            [
+                "Summary",
+                "Steps",
+                "Step stats",
+                "Setup",
+                "Runs",
+                "Insights"
+            ],
             "기준 {base}"
         );
         let (out, _) = compare_compare_xlsx(&book, &jsons, &run_ids, base, false);
@@ -821,7 +975,21 @@ fn real_comparison_to_xlsx_matches_verify() {
                 i.details
             );
         }
+        // 머리글 1줄 + 진단 줄 (3 + 0 + 1) = 4, 칸 22개(run_id 포함)씩.
+        let sheet = item(&out.items, &xlsx_label(base, BUNDLE_X_INSIGHTS));
+        assert_eq!(sheet.cells, Some(22 * (1 + 4)), "기준 {base}");
+        assert_eq!(sheet.cells, Some(110), "기준 {base}");
     }
+
+    // 되돌려 확인: 셋째 run의 진단 값 하나만 바꾸면 진단 시트 줄만 불일치다.
+    let bytes = handicap_controller::export::comparison_to_xlsx(&reports, 0);
+    let book = read_xlsx_sheets(&bytes, &COMPARE_READ_SHEETS).unwrap();
+    let mut other = jsons.clone();
+    other[2]["insights"][0]["value"] = serde_json::json!(972.0979928970338);
+    let (out, _) = compare_compare_xlsx(&book, &other, &run_ids, 0, false);
+    let sheet = item(&out.items, &xlsx_label(0, BUNDLE_X_INSIGHTS));
+    assert_eq!(sheet.verdict, Verdict::Mismatch);
+    assert_eq!(sheet.measured, 1.0);
 
     // 기준 0: ⓐ·ⓑ·ⓒ 가운데 ⓐ가 기준 — max_ms 줄의 변화 칸(run 2 쪽 `▼ —`, run 3 쪽 `—`)을 통합 문서에서 직접 읽는다.
     let bytes = handicap_controller::export::comparison_to_xlsx(&reports, 0);
@@ -928,7 +1096,7 @@ fn xlsx_fixtures() -> (
                 "step_id": "01HX0000000000000000000031",
                 "branches": [{ "branch": "then", "count": 4 }, { "branch": "none", "count": 1 }]
             }],
-            "insights": [{ "kind": "slow_step", "severity": "info" }],
+            "insights": insight_fixture(),
             "validity": {
                 "level": "limited",
                 "reasons": [
@@ -1049,6 +1217,18 @@ fn real_report_to_xlsx_matches_verify() {
     for i in &items {
         assert_eq!(i.verdict, Verdict::Match, "{} {:?}", i.label, i.details);
     }
+    // 머리글 1줄 + 진단 3줄, 칸 21개씩. 셋째 진단의 빈 글자 칸(`metric: ""`)은 빈 칸으로 맞는다.
+    let sheet = item(&items, "run 전체 기준 XLSX · 진단 시트");
+    assert_eq!(sheet.cells, Some(21 * (1 + 3)));
+    assert_eq!(sheet.cells, Some(84));
+
+    // 되돌려 확인: 첫 진단의 count 하나만 바꾸면 진단 시트 줄만 불일치다.
+    let mut r = jw.clone();
+    r["insights"][0]["count"] = serde_json::json!(8);
+    let items = compare_xlsx(&book, &r, Some(&js), Some(&frame), "whole", true, false).items;
+    let sheet = item(&items, "run 전체 기준 XLSX · 진단 시트");
+    assert_eq!(sheet.verdict, Verdict::Mismatch);
+    assert_eq!(sheet.measured, 1.0);
 
     // 유지 구간 기준 파일: 다른 기준 시트가 run 전체 값을 담는다.
     let bytes = handicap_controller::export::report_to_xlsx(&steady, Some(&whole));
