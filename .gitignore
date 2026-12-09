@@ -23,3 +23,7 @@ __pycache__/
 
 # 측정 검증 명령(handicap-verify)의 결과 폴더.
 verify-report/
+
+# 인쇄 숫자 맞대기 검사기(scripts/verify-print)의 설치 폴더와 결과 폴더.
+scripts/verify-print/node_modules/
+verify-print-report/

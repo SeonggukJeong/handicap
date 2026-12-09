@@ -84,6 +84,10 @@ verify-measurement *ARGS: verify-measurement-deps
     cargo build --release -p handicap-controller -p handicap-worker -p handicap-verify
     ./target/release/handicap-verify --spawn "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" {{ARGS}}
 
+# 인쇄 숫자 맞대기 검사기(scripts/verify-print)의 단위 시험. 파일 이름은 모두 *.test.mjs여야 한다.
+verify-print-test:
+    cd scripts/verify-print && pnpm install --frozen-lockfile && node --test test/*.test.mjs
+
 # 릴리즈 버전 bump: 사람이 맞추는 3개 파일 + 생성물 락 2개 + 정합 검사(R7).
 # 커밋·태그·push는 하지 않는다(사람이 확인 후 수행).
 bump-version ver:
