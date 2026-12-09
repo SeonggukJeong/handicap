@@ -12,7 +12,8 @@ if (mode === "sleeper" || mode === "sleeper-deaf") {
 } else {
   if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, "started\n");
   if (mode === "die") process.exit(1);
-  if (mode === "hang") {
+  if (mode === "die-late") setTimeout(() => process.exit(1), 50);
+  if (mode === "hang" || mode === "die-late") {
     setInterval(() => {}, 1000);
   } else {
     let body = "ok";

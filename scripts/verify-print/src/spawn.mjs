@@ -29,7 +29,7 @@ function signalGroup(pid, sig) {
   try {
     process.kill(-pid, sig);
   } catch {
-    // 이미 무리가 없다.
+    // 신호가 가지 못한 경우(무리가 없거나 EPERM)는 뒤따르는 기다림이 판정한다: 무리가 남아 있으면 「프로세스를 내리지 못함」을 던진다.
   }
 }
 
@@ -64,7 +64,7 @@ function exitedOf(child) {
 async function healthy(base) {
   try {
     const res = await fetch(base + "/api/health", { signal: AbortSignal.timeout(1000), redirect: "error" });
-    await res.arrayBuffer();
+    await res.body?.cancel();
     return res.status === 200;
   } catch {
     return false;
@@ -85,13 +85,14 @@ export async function startController({
   uiDir,
   dbDir,
   env,
+  pickPorts = twoPorts,
   timeoutMs = 30000,
   tries = 3,
   scope,
 }) {
   if (process.platform === "win32") throw new Error("Windows에서는 지원하지 않음");
   for (let attempt = 1; attempt <= tries; attempt++) {
-    const [restPort, grpcPort] = await twoPorts();
+    const [restPort, grpcPort] = await pickPorts();
     const base = `http://127.0.0.1:${restPort}`;
     if (scope?.closed) throw new Error("끊김");
     const child = spawn(
@@ -119,15 +120,21 @@ export async function startController({
     let ready = false;
     while (!exitedOf(child) && Date.now() < deadline) {
       if (await healthy(base)) {
-        ready = !exitedOf(child);
-        break;
+        await sleep(200);
+        if (exitedOf(child)) break;
+        if (await healthy(base)) {
+          ready = true;
+          break;
+        }
+      } else {
+        await sleep(200);
       }
-      await sleep(200);
     }
     if (ready) return { base, stop };
 
+    const died = exitedOf(child);
     await stop();
-    if (scope?.closed) throw new Error("끊김");
+    if (!died) throw new Error("컨트롤러를 띄우지 못함");
   }
   throw new Error("컨트롤러를 띄우지 못함");
 }
@@ -192,7 +199,7 @@ export async function runVerify({ bin, preArgs = [], env, base, outDir, only, sc
     );
   }
   const code = await new Promise((resolve, reject) => {
-    child.once("error", () => reject(new Error("검증 도구를 띄우지 못함")));
+    child.on("error", () => reject(new Error("검증 도구를 띄우지 못함")));
     child.once("close", (c) => resolve(c ?? 2));
   });
   await Promise.all(lines);

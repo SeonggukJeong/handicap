@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import http from "node:http";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { freePort, startController, runVerify, filterVerifyLine, withCleanup } from "../src/spawn.mjs";
@@ -29,6 +30,16 @@ function tmpFile() {
   return f;
 }
 
+async function waitFor(cond, ms = 10000) {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) assert.fail("기다린 조건이 오지 않음");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+const logged = (f) => fs.readFileSync(f, "utf8") === "started\n";
+
 test("startController waits for health and stop() ends the process", async () => {
   const c = await startController(fake());
   assert.equal((await fetch(c.base + "/api/health")).status, 200);
@@ -42,6 +53,35 @@ test("child_exits_early: retries then gives a path-free error", async () => {
 
 test("hang times out", async () => {
   await assert.rejects(startController({ ...fake({ FAKE_MODE: "hang" }), timeoutMs: 500, tries: 1 }));
+  assert.equal(leftovers(), 0);
+});
+
+test("hang with default tries is not retried", async () => {
+  const t0 = Date.now();
+  await assert.rejects(
+    startController({ ...fake({ FAKE_MODE: "hang" }), timeoutMs: 500 }),
+    (e) => e.message === "컨트롤러를 띄우지 못함",
+  );
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(leftovers(), 0);
+});
+
+test("a 200 from another listener does not count when our child dies", async () => {
+  const impostor = http.createServer((req, res) => res.writeHead(200).end("ok"));
+  await new Promise((r) => impostor.listen(0, "127.0.0.1", r));
+  const taken = impostor.address().port;
+  try {
+    await assert.rejects(
+      startController({
+        ...fake({ FAKE_MODE: "die-late" }),
+        tries: 1,
+        pickPorts: async () => [taken, await freePort()],
+      }),
+      (e) => e.message === "컨트롤러를 띄우지 못함",
+    );
+  } finally {
+    await new Promise((r) => impostor.close(r));
+  }
   assert.equal(leftovers(), 0);
 });
 
@@ -148,13 +188,14 @@ test("withCleanup removes its signal listeners on the normal path", async () => 
 
 test("SIGINT while the controller is still starting leaves nothing behind", async () => {
   const exits = [];
+  const log = tmpFile();
   void withCleanup(
     async (scope) => {
-      await startController({ ...fake({ FAKE_MODE: "hang" }), timeoutMs: 20000, tries: 1, scope });
+      await startController({ ...fake({ FAKE_MODE: "hang", FAKE_LOG: log }), timeoutMs: 20000, tries: 1, scope });
     },
     (code) => exits.push(code),
   );
-  await new Promise((r) => setTimeout(r, 500));
+  await waitFor(() => logged(log));
   process.emit("SIGINT");
   await new Promise((r) => setTimeout(r, 1500));
   assert.deepEqual(exits, [130]);
@@ -180,7 +221,7 @@ test("no respawn after a signal", async () => {
     },
     (code) => exits.push(code),
   );
-  await new Promise((r) => setTimeout(r, 500));
+  await waitFor(() => logged(log));
   process.emit("SIGINT");
   await new Promise((r) => setTimeout(r, 2000));
   assert.equal(regs, 1);
@@ -272,11 +313,12 @@ test("runVerify filters output, finds the summary line and stop() sends SIGINT",
   fs.writeFileSync(
     script,
     [
+      'import fs from "node:fs";',
       'const base = process.argv[process.argv.indexOf("--controller") + 1];',
       "console.error(`붙을 대상: ${base} — x`);",
       'console.log("3 / 4 항목 일치, 실행 실패 0건");',
       'console.log("보고서: /some/where/report.html");',
-      'if (process.env.V_WAIT) { process.on("SIGINT", () => process.exit(7)); setInterval(() => {}, 1000); }',
+      'if (process.env.V_WAIT) { process.on("SIGINT", () => process.exit(7)); setInterval(() => {}, 1000); fs.writeFileSync(process.env.V_WAIT, "ready"); }',
     ].join("\n"),
   );
   const r = await runVerify({
@@ -288,6 +330,7 @@ test("runVerify filters output, finds the summary line and stop() sends SIGINT",
   });
   assert.deepEqual(r, { code: 0, summaryLine: "3 / 4 항목 일치, 실행 실패 0건" });
 
+  const readyFile = path.join(dir, "ready");
   let stopFn;
   const scope = {
     closed: false,
@@ -298,12 +341,12 @@ test("runVerify filters output, finds the summary line and stop() sends SIGINT",
   const running = runVerify({
     bin: process.execPath,
     preArgs: [script],
-    env: { V_WAIT: "1" },
+    env: { V_WAIT: readyFile },
     base: "http://127.0.0.1:1",
     outDir: dir,
     scope,
   });
-  await new Promise((r) => setTimeout(r, 500));
+  await waitFor(() => fs.existsSync(readyFile));
   await stopFn();
   assert.equal((await running).code, 7);
 });
