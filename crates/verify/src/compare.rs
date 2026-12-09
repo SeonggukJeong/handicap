@@ -978,7 +978,7 @@ pub const OFF_ZONE_REASON: &str = "응답을 초 가운데 구간에 내보내�
 pub const MIN_UPPER_SECONDS: usize = 10;
 /// 위쪽을 판정하는 초의 최소 표본 수.
 pub const MIN_SECOND_SAMPLES: usize = 100;
-const NO_WINDOWS_NOTE: &str = "리포트에 초별 창(windows)이 없음";
+pub const NO_WINDOWS_NOTE: &str = "리포트에 초별 창(windows)이 없음";
 const FEW_UPPER_NOTE: &str = "위쪽까지 판정한 초가 10개 미만";
 const SECOND_STATS: [Stat; 4] = [Stat::Mean, Stat::P50, Stat::P95, Stat::P99];
 const SECOND_PRESENT_LABEL: &str = "요청이 있는 초 수";

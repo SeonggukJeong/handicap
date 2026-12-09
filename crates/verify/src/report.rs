@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 
 use crate::cases::Suite;
 use crate::compare::{
-    CaseOutcome, Item, Reference, SECTION_SECONDS, SECTION_STEADY, Source, Unit, Verdict,
+    CaseOutcome, Item, NO_WINDOWS_NOTE, Reference, SECTION_SECONDS, SECTION_STEADY, Source, Unit,
+    Verdict,
 };
 use crate::driver::{CaseResult, SuiteResult};
 use crate::exports::SECTION_EXPORTS;
@@ -193,9 +194,13 @@ fn band_row(item: &Item, lo: f64, hi: f64) -> String {
     )
 }
 
+fn micros_text(us: u64) -> String {
+    fmt_value(us as f64, Unit::Micros)
+}
+
 /// 멈춤 글의 숫자 쪽: 길이는 `fmt_value`, 횟수는 천 단위 쉼표.
 fn stall_note_text(s: &Stalls) -> String {
-    let len = |us: u64| fmt_value(us as f64, Unit::Micros);
+    let len = micros_text;
     let mut t = format!(
         "이 시험이 도는 동안 PC가 멈춘 때가 있었다: 1ms 잠들기가 {} 넘게 늦게 깨어난 것이 {}번, 가장 길게는 {}.",
         len(s.limit_us),
@@ -292,6 +297,13 @@ fn item_row(item: &Item, stall_suffix: Option<&str>) -> String {
         (Some(n), Some(SECTION_STEADY)) if item.unit == Unit::Count => Some(n),
         _ => None,
     };
+    // 초 번호가 있는 초별 줄에만 멈춤 덧말을 붙인다(유지 구간·초별 창 없음 줄은 초 번호가 없다).
+    let suffix_row = bad
+        && item.section.as_deref() == Some(SECTION_SECONDS)
+        && !item
+            .note
+            .as_deref()
+            .is_some_and(|n| n.starts_with(NO_WINDOWS_NOTE));
     let (fail, diff_cls, verdict_cell) = if bad {
         (true, " class=\"bad\"", "<td class=\"bad v\">불일치</td>")
     } else {
@@ -316,7 +328,7 @@ fn item_row(item: &Item, stall_suffix: Option<&str>) -> String {
             "\n    <tr class=\"{note_cls}\"><td colspan=\"{}\"><div class=\"note\">{}{}</div></td></tr>",
             DETAIL_HEAD.len(),
             esc(n),
-            stall_suffix.filter(|_| bad).unwrap_or("")
+            stall_suffix.filter(|_| suffix_row).unwrap_or("")
         );
     } else if !item.details.is_empty() {
         let note_cls = if fail { "note-row fail" } else { "note-row" };
@@ -1250,7 +1262,7 @@ pub fn stall_line(r: &SuiteResult) -> Option<String> {
                 "{}({}번, 가장 긴 {})",
                 c.id,
                 grouped(s.count as f64, 0),
-                fmt_value(s.max_us as f64, Unit::Micros)
+                micros_text(s.max_us)
             ))
         })
         .collect();

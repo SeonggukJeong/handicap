@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use handicap_verify::cases::{STEP_ID, Suite, suite as suite_specs};
-use handicap_verify::compare::{CaseOutcome, Item, Reference, Source, Unit, Verdict, compare_case};
+use handicap_verify::compare::{
+    CaseOutcome, Item, NO_WINDOWS_NOTE, Reference, Source, Unit, Verdict, compare_case,
+};
 use handicap_verify::driver::{CaseResult, SuiteResult};
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::report::{
@@ -1116,7 +1118,17 @@ fn write_extreme_sample() {
         ),
         "run 전체",
     ));
-    let spread = spread_case_result(spread_items);
+    let mut spread = spread_case_result(spread_items);
+    spread.stalls = Some(stalls(
+        123_456,
+        2_500_000,
+        Some(numbered(
+            (0..20).map(|k| sec(k, 9, 2_500_000 - k as u64)).collect(),
+            1_037,
+            1_012,
+            1_876_543,
+        )),
+    ));
     let mut steady_items = steady_items(Verdict::Mismatch);
     steady_items.push(in_section(
         item(
@@ -2041,8 +2053,8 @@ fn mismatched_second_row_gets_stall_suffix() {
 }
 
 #[test]
-fn mismatched_steady_count_row_gets_stall_suffix() {
-    let steady_note = "유지 구간 상태 코드별 수 · 200 · 리포트 1,234,567 / 정답 서버 1,234,560";
+fn mismatched_steady_row_gets_no_stall_suffix() {
+    let steady_note = "유지 selected, 유지 state";
     let mut items = steady_items(Verdict::Match);
     items.push(in_section(
         item(
@@ -2057,19 +2069,6 @@ fn mismatched_steady_count_row_gets_stall_suffix() {
         ),
         "유지 구간",
     ));
-    items.push(in_section(
-        item(
-            "오류 수",
-            Unit::Count,
-            0.0,
-            2.0,
-            Some(0.0),
-            Some(0.0),
-            Verdict::Mismatch,
-            Some("판정하지 않음 아닌 보통 구역 덧말"),
-        ),
-        "run 전체",
-    ));
     let mut c = steady_case_result(items);
     c.wake = Some(wake(287));
     c.stalls = Some(stalls(
@@ -2083,8 +2082,89 @@ fn mismatched_steady_count_row_gets_stall_suffix() {
         )),
     ));
     let html = render_html(&suite(vec![c]));
-    assert!(html.contains(&format!("{steady_note} · 멈춤이 있던 초: 16, 17</div>")));
+    assert!(html.contains(&format!("{steady_note}</div>")));
+    assert_eq!(html.matches(" · 멈춤이 있던 초: ").count(), 0);
+}
+
+#[test]
+fn no_windows_second_row_gets_no_stall_suffix() {
+    let count_note = "초 5개 · 다른 초: 16(746/745)";
+    let rows = vec![
+        in_section(
+            item(
+                "초별 p99: 한계를 넘은 초",
+                Unit::Seconds,
+                0.0,
+                1.0,
+                Some(0.0),
+                Some(0.0),
+                Verdict::Mismatch,
+                Some(NO_WINDOWS_NOTE),
+            ),
+            "초별",
+        ),
+        in_section(
+            item(
+                "요청 수가 다른 초",
+                Unit::Count,
+                0.0,
+                1.0,
+                Some(0.0),
+                Some(0.0),
+                Verdict::Mismatch,
+                Some(count_note),
+            ),
+            "초별",
+        ),
+    ];
+    let mut c = case("fixed", "고정 지연", CaseOutcome::Compared(rows));
+    c.wake = Some(wake(287));
+    c.stalls = Some(stalls(
+        2,
+        9_000,
+        Some(numbered(
+            vec![sec(16, 1, 9_000), sec(17, 1, 6_000)],
+            0,
+            0,
+            0,
+        )),
+    ));
+    let html = render_html(&suite(vec![c]));
+    assert!(html.contains(&format!("{NO_WINDOWS_NOTE}</div>")));
+    assert!(html.contains(&format!("{count_note} · 멈춤이 있던 초: 16, 17</div>")));
     assert_eq!(html.matches(" · 멈춤이 있던 초: ").count(), 1);
+}
+
+#[test]
+fn mismatched_second_latency_row_gets_stall_suffix() {
+    let note = "초 60개 · 가장 큰 차이 +3.000ms(초 16)";
+    let rows = vec![in_section(
+        item(
+            "초별 p99: 한계를 넘은 초",
+            Unit::Seconds,
+            0.0,
+            10.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Mismatch,
+            Some(note),
+        ),
+        "초별",
+    )];
+    let mut c = case("fixed", "고정 지연", CaseOutcome::Compared(rows));
+    c.wake = Some(wake(287));
+    c.stalls = Some(stalls(
+        2,
+        9_000,
+        Some(numbered(
+            vec![sec(16, 1, 9_000), sec(17, 1, 6_000)],
+            0,
+            0,
+            0,
+        )),
+    ));
+    let html = render_html(&suite(vec![c]));
+    assert!(html.contains("가장 큰 차이 +3.000ms(초 16) · 멈춤이 있던 초: 16, 17</div>"));
 }
 
 #[test]
@@ -3584,10 +3664,10 @@ fn stall_line_lists_stalled_cases() {
     assert_eq!(stall_line(&r), None);
     r.cases[0].stalls = Some(stalls(0, 0, None));
     assert_eq!(stall_line(&r), None);
-    r.cases[0].stalls = Some(stalls(2, 7_074, None));
+    r.cases[0].stalls = Some(stalls(12_345, 7_074, None));
     r.cases[1].stalls = Some(stalls(1, 101_199, None));
     assert_eq!(
         stall_line(&r).as_deref(),
-        Some("멈춤이 있었던 시험: fixed(2번, 가장 긴 7.074ms), steps(1번, 가장 긴 101.199ms)")
+        Some("멈춤이 있었던 시험: fixed(12,345번, 가장 긴 7.074ms), steps(1번, 가장 긴 101.199ms)")
     );
 }
