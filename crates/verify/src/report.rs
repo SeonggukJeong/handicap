@@ -1239,6 +1239,28 @@ pub fn summary_line(r: &SuiteResult) -> String {
     format!("{matched} / {total} 항목 일치, 실행 실패 {failed}건{skipped_note}")
 }
 
+/// 멈춤이 있었던 시험을 한 줄로. 없으면 None.
+pub fn stall_line(r: &SuiteResult) -> Option<String> {
+    let parts: Vec<String> = r
+        .cases
+        .iter()
+        .filter_map(|c| {
+            let s = c.stalls.as_ref().filter(|s| s.count >= 1)?;
+            Some(format!(
+                "{}({}번, 가장 긴 {})",
+                c.id,
+                grouped(s.count as f64, 0),
+                fmt_value(s.max_us as f64, Unit::Micros)
+            ))
+        })
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("멈춤이 있었던 시험: {}", parts.join(", ")))
+    }
+}
+
 /// 종료 코드 0 여부. 돌리지 않은 시험은 판정이 아니므로 통과로 센다.
 pub fn all_pass(r: &SuiteResult) -> bool {
     r.cases.iter().all(|c| match &c.outcome {

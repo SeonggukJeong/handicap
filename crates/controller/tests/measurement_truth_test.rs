@@ -121,6 +121,9 @@ async fn short_suite_matches_truth() {
         .unwrap();
     drop(target);
     let r = result.unwrap();
+    if let Some(line) = handicap_verify::report::stall_line(&r) {
+        eprintln!("{line}");
+    }
 
     let capacity = settings["settings"]
         .as_array()

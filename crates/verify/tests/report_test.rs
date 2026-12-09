@@ -7,7 +7,7 @@ use handicap_verify::driver::{CaseResult, SuiteResult};
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::report::{
     all_pass, fmt_diff, fmt_diff_in_row, fmt_value, raw_json, render_html, requests_csv,
-    summary_line,
+    stall_line, summary_line,
 };
 use handicap_verify::tolerance::{Tolerances, default_edge_margin_ms};
 use handicap_verify::wake::{Numbered, StallSecond, Stalls, WakeDelay, busy_p999_us};
@@ -3576,4 +3576,18 @@ fn raw_json_compare_case() {
     let none = raw_json(&suite(vec![compare_ok(Vec::new())]));
     assert!(none["cases"][0].get("run_ids").is_none());
     assert_eq!(none["cases"][0]["compare"], true);
+}
+
+#[test]
+fn stall_line_lists_stalled_cases() {
+    let mut r = two_cases();
+    assert_eq!(stall_line(&r), None);
+    r.cases[0].stalls = Some(stalls(0, 0, None));
+    assert_eq!(stall_line(&r), None);
+    r.cases[0].stalls = Some(stalls(2, 7_074, None));
+    r.cases[1].stalls = Some(stalls(1, 101_199, None));
+    assert_eq!(
+        stall_line(&r).as_deref(),
+        Some("멈춤이 있었던 시험: fixed(2번, 가장 긴 7.074ms), steps(1번, 가장 긴 101.199ms)")
+    );
 }

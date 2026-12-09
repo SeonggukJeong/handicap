@@ -8,7 +8,9 @@ use handicap_verify::driver::{
     run_suite_with,
 };
 use handicap_verify::exports::exports_csv;
-use handicap_verify::report::{all_pass, raw_json, render_html, requests_csv, summary_line};
+use handicap_verify::report::{
+    all_pass, raw_json, render_html, requests_csv, stall_line, summary_line,
+};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum SuiteArg {
@@ -161,6 +163,9 @@ async fn main() -> ExitCode {
         PathBuf::from("verify-report").join(chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string())
     });
     println!("{}", summary_line(&result));
+    if let Some(line) = stall_line(&result) {
+        println!("{line}");
+    }
     if let Err(e) = write_outputs(&out, &mut result) {
         eprintln!("결과를 쓰지 못함: {e:#}");
         return ExitCode::from(USAGE_EXIT);
