@@ -8,7 +8,7 @@ function allowed(url) {
   try {
     const u = new URL(url);
     if (u.protocol === "data:" || u.protocol === "blob:" || u.protocol === "about:") return true;
-    return (u.protocol === "http:" || u.protocol === "ws:") && LOOPBACK_HOSTS.has(u.host.replace(/:\d+$/, ""));
+    return u.protocol === "http:" &&LOOPBACK_HOSTS.has(u.host.replace(/:\d+$/, ""));
   } catch {
     return false;
   }
@@ -88,20 +88,31 @@ function liftRawScreen() {
 }
 
 export async function openBrowser() {
-  const browser = await chromium.launch();
+  // 신호는 withCleanup만 받는다: Playwright가 제 처리기로 먼저 process.exit하면 내리기가 끝나지 않는다.
+  const browser = await chromium.launch({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
   const context = await browser.newContext();
   await context.route("**/*", (route) => (allowed(route.request().url()) ? route.continue() : route.abort()));
+  await context.routeWebSocket(/.*/, (ws) => {
+    if (allowed(ws.url().replace(/^ws:/, "http:"))) ws.connectToServer();
+    else void ws.close();
+  });
   return {
     async readScreen(url, timeoutMs = 30000) {
-      const page = await context.newPage();
+      let page = null;
       try {
+        page = await context.newPage();
         await page.goto(url);
-        await page.waitForSelector('[data-layout-ready="true"]', { timeout: timeoutMs });
+        // RunPrintPage는 불러오기 실패일 때만 role="alert"를 그린다(.p-doc 밖): 그때는 시간을 다 기다리지 않는다.
+        const ready = page.waitForSelector('[data-layout-ready="true"]', { timeout: timeoutMs }).then(() => true);
+        const failed = page.waitForSelector('[role="alert"]:not(.p-doc *)', { timeout: timeoutMs }).then(() => false);
+        ready.catch(() => {});
+        failed.catch(() => {});
+        if (!(await Promise.any([ready, failed]))) return null;
         return toScreen(await page.evaluate(liftRawScreen));
       } catch {
         return null;
       } finally {
-        await page.close().catch(() => {});
+        await page?.close().catch(() => {});
       }
     },
     async close() {

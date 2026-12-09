@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseArgs, stageMessage, screensFor, measureLineOf, casesOf, defaultOut, assertReportSize } from "../src/cli.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { parseArgs, stageMessage, screensFor, measureLineOf, casesOf, defaultOut, assertReportSize, checkRun } from "../src/cli.mjs";
 
 const ID1 = "01M9DPMZ4M30YGTH0ETJD5C52E";
 const ID2 = "01M9DPN2Z7Z9NTWHTA0XVP6ER9";
@@ -74,21 +79,91 @@ test("screensFor: kind and basis fields", () => {
     ["summary", "whole"],
   ]);
 });
-test("measureLineOf: the base address never reaches the report line", () => {
+test("measureLineOf: only the fixed summary forms pass, nothing with an address, path or extra text", () => {
   const base = "http://127.0.0.1:43211";
-  const line = `13 / 13 항목 일치, 실행 실패 0건 (${base}/x)`;
-  const out = measureLineOf(line, base);
-  assert.ok(!out.includes("127.0.0.1") && !out.includes("43211"));
-  assert.ok(out.startsWith("13 / 13 항목 일치"));
+  for (const ok of ["13 / 13 항목 일치, 실행 실패 0건", "51 / 52 항목 일치, 실행 실패 1건, 돌리지 않음 2건"]) {
+    assert.equal(measureLineOf(ok, base), ok);
+  }
+  for (const bad of [
+    `13 / 13 항목 일치, 실행 실패 0건 (${base}/x)`,
+    `13 / 13 항목 일치, 실행 실패 0건 ${base}`,
+    "13 / 13 항목 일치, 실행 실패 0건 /Users/x/out",
+    "13 / 13 항목 일치, 실행 실패 0건\n/Users/x",
+    "보고서: /tmp/x",
+    "13 / 13 항목 일치",
+  ]) {
+    assert.equal(measureLineOf(bad, base), null, bad);
+  }
   assert.equal(measureLineOf(null, base), null);
 });
-test("casesOf: reads id and run_id, run-less cases have a null run id", () => {
-  const cases = casesOf({ cases: [{ id: "steps", run_id: ID1 }, { id: "over60" }, { id: 5 }] });
+test("casesOf: reads id and run_id, run-less cases have a null run id, nameless cases are kept as 이름 없음", () => {
+  const cases = casesOf({ cases: [{ id: "steps", run_id: ID1 }, { id: "over60" }, { id: 5, run_id: ID2 }] });
   assert.deepEqual(cases, [
     { id: "steps", runId: ID1 },
     { id: "over60", runId: null },
+    { id: "(이름 없음)", runId: null },
   ]);
   assert.throws(() => casesOf({}));
+});
+test("parseArgs: controller port must be 1..65535", () => {
+  for (const p of ["0", "65536", "99999"]) {
+    assert.ok(parseArgs(["--controller", `http://127.0.0.1:${p}`, "--run", ID1]).usage, p);
+  }
+  assert.equal(parseArgs(["--controller", "http://127.0.0.1:65535", "--run", ID1]).mode, "attach");
+});
+test("parseArgs: repeated single-valued flags and flags taken as values are usage errors", () => {
+  const four = ["--controller-bin", "a", "--worker-bin", "b", "--verify-bin", "c", "--ui-dir", "d"];
+  assert.ok(parseArgs([...four, "--out", "x", "--out", "y"]).usage);
+  assert.ok(parseArgs([...four, "--out", "--only", "steps"]).usage);
+  assert.ok(parseArgs(["--controller-bin", "--worker-bin"]).usage);
+});
+
+function fakeBrowser(screens = []) {
+  return {
+    async readScreen() {
+      return screens.shift() ?? null;
+    },
+  };
+}
+const idle = { closed: false };
+
+test("checkRun: a malformed 200 report makes that run 'run을 읽지 못함', never throws", async () => {
+  const fetchJson = async (url) => (url.endsWith("/report") ? {} : { status: "completed" });
+  const { result } = await checkRun({ base: "http://127.0.0.1:1", browser: fakeBrowser(), caseId: "x", runId: ID1, scope: idle, fetchJson });
+  assert.equal(result.note, "run을 읽지 못함");
+  assert.deepEqual(result.screens, []);
+});
+test("checkRun: a run without an id is 'run 없음'", async () => {
+  const { result } = await checkRun({ base: "http://127.0.0.1:1", browser: fakeBrowser(), caseId: "x", runId: null, scope: idle });
+  assert.equal(result.note, "run 없음");
+});
+test("checkRun: a screen that cannot be read is opened:false", async () => {
+  const report = { summary: { count: 5 }, scenario_yaml: "" };
+  const fetchJson = async (url) => (url.endsWith("/report") ? report : { status: "completed", profile: {} });
+  const { result } = await checkRun({ base: "http://127.0.0.1:1", browser: fakeBrowser(), caseId: "x", runId: ID1, scope: idle, fetchJson });
+  assert.equal(result.note, null);
+  assert.deepEqual(result.screens.map((s) => s.opened), [false, false]);
+});
+
+test("Ctrl-C with the browser up: withCleanup finishes the slow stop and exits 130 (Playwright's own handler must be off)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-sigint-"));
+  const marker = path.join(dir, "marker.txt");
+  try {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("./sigint-child.mjs", import.meta.url)), marker], { stdio: "ignore" });
+    const exited = new Promise((resolve) => child.once("exit", (code) => resolve(code)));
+    const deadline = Date.now() + 60000;
+    while (!(fs.existsSync(marker) && fs.readFileSync(marker, "utf8").includes("ready"))) {
+      assert.ok(Date.now() < deadline, "child never became ready");
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    child.kill("SIGINT");
+    const code = await exited;
+    const text = fs.readFileSync(marker, "utf8");
+    assert.ok(text.includes("slow-stop done"), text);
+    assert.equal(code, 130);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 test("casesOf: a run id that is not a ULID is dropped", () => {
   assert.deepEqual(casesOf({ cases: [{ id: "a", run_id: "../x" }] }), [{ id: "a", runId: null }]);

@@ -28,6 +28,12 @@ const USAGE = [
   "  node scripts/verify-print/run.mjs --controller http://127.0.0.1:<포트> --run <run id> [--run <run id> …] [--out <폴더>]",
 ].join("\n");
 
+function validController(url) {
+  if (!LOOPBACK.test(url)) return false;
+  const port = Number(url.slice(url.lastIndexOf(":") + 1));
+  return port >= 1 && port <= 65535;
+}
+
 export function parseArgs(argv) {
   const got = { runs: [] };
   for (let i = 0; i < argv.length; i += 1) {
@@ -35,10 +41,12 @@ export function parseArgs(argv) {
     if (key === undefined || i + 1 >= argv.length) return { usage: USAGE };
     const value = argv[i + 1];
     i += 1;
+    if (value.startsWith("--")) return { usage: USAGE };
     if (key === "run") got.runs.push(value);
+    else if (got[key] !== undefined) return { usage: USAGE };
     else got[key] = value;
   }
-  if (got.controller !== undefined && !LOOPBACK.test(got.controller)) return { usage: USAGE };
+  if (got.controller !== undefined && !validController(got.controller)) return { usage: USAGE };
   if (got.runs.some((r) => !ULID.test(r))) return { usage: USAGE };
   if (got.runs.length > 0) {
     if (got.controller === undefined || got.only !== undefined) return { usage: USAGE };
@@ -79,18 +87,25 @@ export function stageMessage(stage, err) {
   return code === null ? base : `${base} (${code})`;
 }
 
-/** 보고서·터미널에 싣는 측정 검증 요약 줄에서 띄운 컨트롤러 주소를 가린다. */
+const MEASURE_LINE = /^\d+ \/ \d+ 항목 일치, 실행 실패 \d+건(, 돌리지 않음 \d+건)?$/;
+
+/** 보고서·터미널에 싣는 측정 검증 요약 줄: 검증 도구가 찍는 고정 꼴만 받고, 그 밖은 null. */
 export function measureLineOf(line, base) {
   if (line === null || line === undefined) return null;
-  return filterVerifyLine(line, base);
+  const filtered = filterVerifyLine(line, base);
+  return filtered !== null && MEASURE_LINE.test(filtered) ? filtered : null;
 }
 
-/** `raw.json`의 시험 목록. run id가 없거나 ULID가 아니면 null. */
+const NAMELESS = "(이름 없음)";
+
+/** `raw.json`의 시험 목록. run id가 없거나 ULID가 아니면 null, 이름이 없는 시험은 run 없이 「(이름 없음)」으로 남긴다. */
 export function casesOf(raw) {
   if (!Array.isArray(raw?.cases)) throw new Error("cases 없음");
-  return raw.cases
-    .filter((c) => typeof c?.id === "string")
-    .map((c) => ({ id: c.id, runId: typeof c.run_id === "string" && ULID.test(c.run_id) ? c.run_id : null }));
+  return raw.cases.map((c) =>
+    typeof c?.id === "string"
+      ? { id: c.id, runId: typeof c.run_id === "string" && ULID.test(c.run_id) ? c.run_id : null }
+      : { id: NAMELESS, runId: null },
+  );
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -129,16 +144,24 @@ async function getJson(url) {
 
 const apiRun = (base, id) => `${base}/api/runs/${id}`;
 
-/** run 하나를 읽고 화면마다 맞댄다. */
-async function checkRun({ base, browser, caseId, runId, scope }) {
+/** run 하나를 읽고 화면마다 맞댄다. 맞대는 도중 무엇이 던져져도 그 run만 「run을 읽지 못함」이 된다. */
+export async function checkRun(args) {
+  try {
+    return await checkRunUnguarded(args);
+  } catch {
+    return { result: { caseId: args.caseId, runId: args.runId, note: "run을 읽지 못함", screens: [] }, seen: new Set() };
+  }
+}
+
+async function checkRunUnguarded({ base, browser, caseId, runId, scope, fetchJson = getJson }) {
   const result = { caseId, runId, note: null, screens: [] };
   const seen = new Set();
   if (runId === null) return { result: { ...result, note: "run 없음" }, seen };
   let run;
   let report;
   try {
-    run = await getJson(apiRun(base, runId));
-    report = await getJson(`${apiRun(base, runId)}/report`);
+    run = await fetchJson(apiRun(base, runId));
+    report = await fetchJson(`${apiRun(base, runId)}/report`);
     assertReportSize(report);
   } catch {
     return { result: { ...result, note: "run을 읽지 못함" }, seen };
@@ -150,7 +173,7 @@ async function checkRun({ base, browser, caseId, runId, scope }) {
     let basisReport = report;
     if (s.basis !== null) {
       try {
-        basisReport = await getJson(`${apiRun(base, runId)}/report?basis=${s.basis}`);
+        basisReport = await fetchJson(`${apiRun(base, runId)}/report?basis=${s.basis}`);
         assertReportSize(basisReport);
       } catch {
         result.screens.push({ kind: s.kind, basis: s.basis, bundles: [], opened: false });
