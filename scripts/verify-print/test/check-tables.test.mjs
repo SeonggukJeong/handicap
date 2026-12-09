@@ -114,7 +114,8 @@ test("folded column sums the codes in its footnote", () => {
   const seen2 = new Set();
   const n = step(noNote, r, "standard", seen2);
   assert.ok(!seen2.has("접힌 코드 칸"));
-  assert.equal(n.cells, ok.cells - 3); // 세 줄의 접힌 칸이 빠진다
+  assert.equal(n.cells, ok.cells - 3 + 1); // 세 줄의 접힌 칸이 빠지고, 각주가 없다는 맞댐 1칸이 더해진다
+  assert.ok(n.bad.some((x) => x.where === "각주가 없음: 기타 4xx"));
   assert.ok(n.bad.some((x) => x.where === "코드 칸이 없음: 401"));
 });
 test("not-sent and no-response columns are compared and recorded", () => {
@@ -343,10 +344,31 @@ test("setup table: the all-done lead has only the ok count", () => {
   s.setupKinds = null;
   s.setup.rows[1].cells = ["5", "0", "8", "20", "21", "200: 5"];
   noBad(setup(s, r));
-  // 열린 모델의 문장도 받는다
+  // 닫힌 모델 run에 열린 모델의 문장은 불일치, 열린 모델 run(target_rps)이면 일치
   s.setupLead =
     "슬롯 5개가 모두 준비를 마쳤습니다. 준비 스텝은 슬롯마다 한 번 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.";
+  assert.equal(setup(s, r).bad.length, 1);
+  r.run.profile = { target_rps: 5 };
   noBad(setup(s, r));
+  s.setupLead =
+    "가상 사용자 5명이 모두 준비를 마쳤습니다. 준비 스텝은 사용자마다 한 번 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.";
+  assert.equal(setup(s, r).bad.length, 1);
+  // 판정 규칙은 loadModel.ts deriveLoadMode와 같다: stair·steady.target·stages는 열림, vu_stages가 있으면 닫힘
+  for (const [profile, open] of [
+    [{ stair: {} }, true],
+    [{ steady: { target: 3 } }, true],
+    [{ steady: {} }, false],
+    [{ steady: {}, target_rps: 2 }, true],
+    [{ vu_stages: [{ target: 1, duration_seconds: 1 }], target_rps: 2 }, false],
+    [{ stages: [{ target: 1, duration_seconds: 1 }] }, true],
+    [{}, false],
+  ]) {
+    r.run.profile = profile;
+    s.setupLead = open
+      ? "슬롯 5개가 모두 준비를 마쳤습니다. 준비 스텝은 슬롯마다 한 번 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다."
+      : "가상 사용자 5명이 모두 준비를 마쳤습니다. 준비 스텝은 사용자마다 한 번 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.";
+    noBad(setup(s, r));
+  }
   // 꼴이 다른 문장은 한 줄 불일치
   s.setupLead = "준비를 마쳤습니다.";
   assert.equal(setup(s, r).bad.length, 1);
@@ -539,3 +561,56 @@ for (const [name, mkReport, check, key, corrupt] of R39) {
     assert.ok(g.cells >= 1);
   });
 }
+
+test("setup table: a screen row for a setup step the report lacks is an extra row, not a throw", () => {
+  const r = reportSetup();
+  r.setup.steps.pop(); // token 줄이 리포트에 없다
+  const s = setupScreen();
+  s.setupKinds = null;
+  const b = setup(s, r);
+  assert.ok(b.bad.some((x) => x.where === "남는 줄: 2 token"));
+});
+test("step table: an unknown column label is a mismatch, not a silent skip", () => {
+  const s = screenSteps();
+  s.steps.headers[3] = "zzz";
+  s.steps.rows.forEach((row) => (row.cells[3] = "12345"));
+  const b = step(s);
+  assert.ok(b.bad.some((x) => x.where === "모르는 칸: zzz"));
+  // 고른 세 낱말은 접힌 칸이다
+  for (const label of [W.folded4xx, W.folded5xx, W.foldedOther]) {
+    const t = screenSteps();
+    t.steps.headers[3] = label;
+    assert.ok(!step(t).bad.some((x) => x.where.startsWith("모르는 칸")), label);
+  }
+});
+test("step table: a folded column without its footnote is a mismatch in the standard edition only", () => {
+  const r = reportSteps();
+  r.steps[2].status_counts = { 200: 189, 401: 3, 403: 2 };
+  r.steps[2].error_count = 5;
+  const mk = () => {
+    const s = screenSteps();
+    s.steps.headers[3] = "기타 4xx";
+    s.steps.rows[2].cells[3] = "5";
+    s.steps.rows[2].smalls[4] = [W.errorSmall("2.4%")];
+    s.foldNotes = [];
+    return s;
+  };
+  const std = step(mk(), r, "standard");
+  assert.equal(std.bad.filter((x) => x.where === "각주가 없음: 기타 4xx").length, 1);
+  const seenSum = new Set();
+  const sum = step(mk(), r, "summary", seenSum);
+  assert.ok(!sum.bad.some((x) => x.where.includes("기타 4xx")));
+  assert.ok(!seenSum.has("접힌 코드 칸"));
+});
+test("speed table: the empty-band branch is not recorded when the band cells were not compared", () => {
+  const r = reportSteps();
+  r.speed_bands.overall.fast = null;
+  r.speed_bands.steps = r.speed_bands.steps.filter((x) => x.step_id !== "c");
+  r.speed_bands.steps.forEach((x) => (x.fast = null));
+  const s = screenFull();
+  s.speed.headers = ["응답 속도 비율", "1초–3초", "3초 초과", "실패"];
+  s.speed.rows.forEach((row) => row.cells.splice(1, 1));
+  const seen = new Set();
+  speed(s, r, seen);
+  assert.ok(!seen.has("빈 속도 구간 줄"));
+});

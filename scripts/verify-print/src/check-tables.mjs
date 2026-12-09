@@ -90,7 +90,7 @@ const CODE_LABEL = /^\d{3}$/;
 const FOLD_SEP = " · ";
 
 /** 머리글 라벨로 칸 종류를 가른다. 접힌 칸은 각주에서 코드 목록을 읽는다(없으면 codes = null). */
-function columnsOf(headers, foldNotes, b) {
+function columnsOf(headers, foldNotes, b, standard) {
   const partRe = tpl(W.foldPart, ["\\d+", "[\\d,]+"]);
   return headers.map((label, index) => {
     if (label === W.colCount) return { index, label, kind: "count" };
@@ -102,9 +102,21 @@ function columnsOf(headers, foldNotes, b) {
     if (label === W.colNotSent) return { index, label, kind: "notSent" };
     if (label === W.colResidual) return { index, label, kind: "residual" };
     if (CODE_LABEL.test(label)) return { index, label, kind: "code", code: Number(label) };
+    if (![W.folded4xx, W.folded5xx, W.foldedOther].includes(label)) {
+      b.cells += 1;
+      b.bad.push({ where: `모르는 칸: ${label}`, shown: label, expected: "알려진 머리글" });
+      return { index, label, kind: "unknown" };
+    }
     const { head } = splitTpl((x) => W.foldNote(label, x));
     const note = foldNotes.find((n) => n.startsWith(head));
-    if (note === undefined) return { index, label, kind: "folded", codes: null };
+    if (note === undefined) {
+      // 표준판은 각주를 늘 그린다. 줄인 요약판만 각주 없이 접힌 칸을 둘 수 있다(R16).
+      if (standard) {
+        b.cells += 1;
+        b.bad.push({ where: `각주가 없음: ${label}`, shown: "(각주 없음)", expected: W.foldNote(label, "…") });
+      }
+      return { index, label, kind: "folded", codes: null };
+    }
     const codes = [];
     for (const part of note.slice(head.length).split(FOLD_SEP)) {
       const m = partRe.exec(part);
@@ -176,7 +188,7 @@ export function checkStepTable(screen, report, steps, kind, seen) {
   const byId = reportStepsById(report);
   const ids = [...byId.keys()];
   const table = pairTable(t.rows, steps.main, ids, null);
-  const cols = columnsOf(t.headers, screen.foldNotes ?? [], b);
+  const cols = columnsOf(t.headers, screen.foldNotes ?? [], b, standard);
   const countCol = cols.find((c) => c.kind === "count");
   const p95Col = cols.find((c) => c.kind === "p95");
   const statusCol = cols.find((c) => c.kind === "status");
@@ -355,8 +367,19 @@ function leadText(v, s) {
 const NUMBER = /\d[\d,]*/g;
 const skeleton = (text) => text.replace(NUMBER, "#");
 
-function checkLead(b, screen, setup) {
-  const want = SETUP_VARIANTS.map((v) => leadText(v, setup));
+/** 열린 모델이면 「슬롯」 문장. UI(`buildPrintDoc.ts` → `deriveLoadMode`, `loadModel.ts`)와 같은 순서로 `report.run.profile`에서 가른다. */
+function isOpenLoop(report) {
+  const p = report.run?.profile;
+  if (p === null || typeof p !== "object") return false;
+  if (p.stair) return true;
+  if (p.steady) return p.steady.target != null || p.target_rps != null;
+  if (p.vu_stages && p.vu_stages.length > 0) return false;
+  if (p.stages && p.stages.length > 0) return true;
+  return p.target_rps != null;
+}
+
+function checkLead(b, screen, setup, open) {
+  const want = [leadText(SETUP_VARIANTS[open ? 1 : 0], setup)];
   const shown = screen.setupLead === null || screen.setupLead === undefined ? null : norm(screen.setupLead);
   if (shown === null) {
     b.cells += 1;
@@ -435,7 +458,7 @@ export function checkSetupTable(screen, report, steps, kind, seen) {
   seen.add("준비 스텝 표");
   if (t.fragments > 1) seen.add("이어진 표");
 
-  checkLead(b, screen, setup);
+  checkLead(b, screen, setup, isOpenLoop(report));
   checkKinds(b, screen, setup);
 
   const ids = setup.steps.map((s) => s.step_id);
@@ -445,6 +468,10 @@ export function checkSetupTable(screen, report, steps, kind, seen) {
     const row = table.body[at];
     const name = norm(row.name);
     const st = byId.get(id);
+    if (st === undefined) {
+      b.bad.push({ where: `남는 줄: ${name}`, shown: row.name, expected: "(리포트의 준비 스텝에 없음)" });
+      continue;
+    }
     const measured = st.count > 0;
     const codes = Object.entries(st.status_counts ?? {})
       .sort(([x], [y]) => codeOrder(x, y))
@@ -534,7 +561,7 @@ export function checkSpeedTable(screen, report, steps, kind, seen) {
       continue;
     }
     const sb = stepBands.get(id);
-    if (sb === undefined || bandTotal(sb) === 0) seen.add("빈 속도 구간 줄");
+    if (bandsReadable && (sb === undefined || bandTotal(sb) === 0)) seen.add("빈 속도 구간 줄");
     compareRow(name, row, {
       bands: sb === undefined ? dashes.bands : rowWant(sb),
       fail: fmtPct(s.count > 0 ? s.error_count / s.count : 0),

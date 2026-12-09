@@ -34,6 +34,9 @@ export const W = {
   errorSmall: (pct) => `오류 ${pct}`, // ko.ts: print.status.errorSmall
   msExact: (s) => `${s}ms`, // ko.ts: print.fmt.msExact
   class3xx: "3xx", // ko.ts: print.table.class3xx
+  folded4xx: "기타 4xx", // ko.ts: print.table.folded4xx
+  folded5xx: "기타 5xx", // ko.ts: print.table.folded5xx
+  foldedOther: "기타 코드", // ko.ts: print.table.foldedOther
   colNone: "응답 없음", // ko.ts: print.table.none
   colNotSent: "보내지 않음", // ko.ts: print.table.notSent
   colResidual: "그중: 응답 받은 뒤 실패", // ko.ts: print.table.residual
