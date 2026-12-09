@@ -126,6 +126,13 @@ const MAP = {
   setupCodeCount: [["print", "setup"], "codeCount", ["codeCount: (label: string, n: string) => `${label}: ${n}`"]],
   setupCodeSep: [["print", "setup"], "codeSep", " · "],
   otherOs: [["report", "errorKinds"], "otherOs", ["otherOs: (n: string) => `기타 (운영체제 오류 ${n})`"]],
+  secSteps: [["print", "section"], "steps", ['steps: "2. 단계별 결과"']],
+  secStats: [["print", "section"], "stats", ["stats: (n: number) => `${n}. 단계별 응답 시간 통계`"]],
+  secSetup: [["print", "section"], "setup", ["setup: (n: number) => `${n}. 준비 스텝 결과`"]],
+  secSpeed: [["print", "section"], "speed", ["speed: (n: number) => `${n}. 단계별 응답 속도 구간`"]],
+  secContinued: [["print", "section"], "continued", " (이어짐)"],
+  metaIdent: [["print", "doc"], "metaIdent", "측정 식별"],
+  metaBasisOther: [["print", "doc"], "metaBasisOther", "참고"],
 };
 
 test("every W entry is tied to a ko.ts key in the map", () => {
@@ -161,6 +168,14 @@ test("function words produce the template's output", () => {
   assert.equal(W.otherLine("유지 구간", "1.0", "5 ms", "0.0%"), "유지 구간: 초당 요청 1.0 · p95 5 ms · 오류 0.0%");
   assert.equal(W.otherLine("전체 구간", "1.0", null, "0.0%"), "전체 구간: 초당 요청 1.0 · p95 — · 오류 0.0%");
   assert.equal(W.errorSmall("10.0%"), "오류 10.0%");
+});
+
+test("section title words are the number-less tail of the ko.ts titles", () => {
+  const block = section(["print", "section"]);
+  assert.ok(block.includes(`steps: "2. ${W.secSteps}"`));
+  assert.ok(block.includes("stats: (n: number) => `${n}. " + W.secStats + "`"));
+  assert.ok(block.includes("setup: (n: number) => `${n}. " + W.secSetup + "`"));
+  assert.ok(block.includes("speed: (n: number) => `${n}. " + W.secSpeed + "`"));
 });
 
 test("error kind labels: every key and word sits in report.errorKinds.labels", () => {

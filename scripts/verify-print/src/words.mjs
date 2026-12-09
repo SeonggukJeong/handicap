@@ -76,6 +76,13 @@ export const W = {
   setupCodeCount: (label, n) => `${label}: ${n}`, // ko.ts: print.setup.codeCount
   setupCodeSep: " · ", // ko.ts: print.setup.codeSep
   otherOs: (n) => `기타 (운영체제 오류 ${n})`, // ko.ts: report.errorKinds.otherOs
+  secSteps: "단계별 결과", // ko.ts: print.section.steps (번호 뗀 글자)
+  secStats: "단계별 응답 시간 통계", // ko.ts: print.section.stats (번호 뗀 글자)
+  secSetup: "준비 스텝 결과", // ko.ts: print.section.setup (번호 뗀 글자)
+  secSpeed: "단계별 응답 속도 구간", // ko.ts: print.section.speed (번호 뗀 글자)
+  secContinued: " (이어짐)", // ko.ts: print.section.continued
+  metaIdent: "측정 식별", // ko.ts: print.doc.metaIdent
+  metaBasisOther: "참고", // ko.ts: print.doc.metaBasisOther
 };
 
 /** 전송 실패 종류(와이어 글자) → 화면 낱말. ko.ts: report.errorKinds.labels (test/words.test.mjs가 열쇠마다 대조한다). */
