@@ -13,9 +13,10 @@ use crate::compare::{
 use crate::exports::{CellCheck, ExportFile, export_items};
 use crate::exports_compare::{CompareFile, compare_export_items};
 use crate::record::{CaseLog, Ending};
+use crate::seconds::request_span;
 use crate::server::TruthServer;
 use crate::tolerance::{Tolerances, default_edge_margin_ms};
-use crate::wake::{WakeDelay, WakeProbe};
+use crate::wake::{Stalls, WakeDelay, WakeProbe, stall_limit_us};
 
 pub const MIN_VERSION: (u64, u64, u64) = (0, 19, 0);
 
@@ -835,6 +836,8 @@ pub struct CaseResult {
     pub redirect: bool,
     /// 이 시험이 도는 동안 잰 깨어남 지연. 돌리지 않은 시험은 None.
     pub wake: Option<WakeDelay>,
+    /// 이 시험이 도는 동안의 멈춤. 재지 않은 시험과 기준이 없는 운영체제는 None.
+    pub stalls: Option<Stalls>,
     /// 초별 줄을 만든 시험의 초마다 두 쪽 값(`raw.json`에 싣는다). 비교하지 못한 시험은 None.
     pub seconds: Option<Value>,
     /// 유지 구간을 맞댄 시험의 구간(기준 초부터 센 시작·끝 초와 측정 초 수). 그 밖의 시험은 None.
@@ -1329,6 +1332,7 @@ pub async fn run_suite_with(
     let mut settings_dirty = false;
     for spec in specs {
         let mut wake = None;
+        let mut stall_log = None;
         let mut skipped = None;
         let mut created: Vec<String> = Vec::new();
         let result = if halted || not_reached {
@@ -1352,7 +1356,7 @@ pub async fn run_suite_with(
                 }
                 Precheck::Fail(m) => Err(plain_failure(m)),
                 Precheck::Run => {
-                    let probe = WakeProbe::start(None);
+                    let probe = WakeProbe::start(stall_limit_us(os));
                     let r = match spec.prep {
                         Prep::CapacityVus(cap) if !target.attached => {
                             let s = with_setting(
@@ -1404,8 +1408,9 @@ pub async fn run_suite_with(
                                 .map(|e| Done::Single(Box::new(e))),
                         },
                     };
-                    let (w, _stalls) = probe.finish();
+                    let (w, s) = probe.finish();
                     wake = w;
+                    stall_log = s;
                     target.in_flight.set(SlotState::Idle);
                     r
                 }
@@ -1493,6 +1498,11 @@ pub async fn run_suite_with(
         } else {
             structure_summary(&spec, &log)
         };
+        // 비교 시험 갈래의 `log`는 늘 빈 기록이라 이 가드는 테스트로 가를 수 없다.
+        let span = if is_compare { None } else { request_span(&log) };
+        let stalls = stall_limit_us(os)
+            .zip(stall_log)
+            .map(|(limit, l)| l.numbered(limit, span));
         cases.push(CaseResult {
             id: spec.id,
             title: spec.title,
@@ -1526,6 +1536,7 @@ pub async fn run_suite_with(
                     .as_ref()
                     .is_some_and(|s| s.shape == Shape::Redirect),
             wake,
+            stalls,
             seconds,
             steady,
             over60: spec.over60,

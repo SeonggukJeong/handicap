@@ -149,6 +149,7 @@ async fn short_suite_matches_truth() {
         if c.id == "cmp_change" {
             assert!(c.compare, "cmp_change는 비교 시험");
             assert!(c.seconds.is_none() && c.steady.is_none());
+            assert!(c.stalls.as_ref().is_none_or(|s| s.numbered.is_none()));
             let items = without_insight_sheets(compared(c));
             let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
             assert_eq!(
@@ -270,6 +271,16 @@ async fn short_suite_matches_truth() {
             assert!(i.cells.is_some_and(|n| n > 0), "{}: {}", c.id, i.label);
         }
         assert!(!compared(c).is_empty(), "{}: 항목이 없음", c.id);
+        match handicap_verify::wake::stall_limit_us(std::env::consts::OS) {
+            Some(_) => {
+                let s = c
+                    .stalls
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{}: 멈춤 값이 없음", c.id));
+                assert_eq!(s.numbered.is_some(), !c.compare, "{}: 초 번호", c.id);
+            }
+            None => assert!(c.stalls.is_none(), "{}", c.id),
+        }
         if c.id == "steps" {
             for section in ["스텝 a", "스텝 b", "스텝 c", "구조"] {
                 assert!(

@@ -76,6 +76,7 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         tag_summary: None,
         has_setup: false,
         wake: None,
+        stalls: None,
         fanout: false,
         redirect: false,
         seconds: None,

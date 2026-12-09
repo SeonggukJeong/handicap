@@ -1349,7 +1349,13 @@ async fn attached_short_suite_skips_fanout_vu() {
         matches!(&c.outcome, CaseOutcome::Skipped(m) if m == SKIP_ATTACHED),
         "fanout_vu가 돌리지 않음이 아님"
     );
-    assert!(c.run_id.is_none() && c.wake.is_none() && c.log.is_none() && c.tag_summary.is_none());
+    assert!(
+        c.run_id.is_none()
+            && c.wake.is_none()
+            && c.stalls.is_none()
+            && c.log.is_none()
+            && c.tag_summary.is_none()
+    );
     assert!(c.step_new_conn.is_empty() && c.reports.is_empty());
     assert_eq!(c.new_conn_requests, 0);
     assert_eq!(c.endings, [0; 4]);
@@ -1399,6 +1405,20 @@ async fn drop_reports_keeps_log_but_not_reports() {
     );
     assert!(c.log.is_some());
     assert!(!c.reports.is_empty(), "기본값에서 리포트가 남지 않음");
+    match handicap_verify::wake::stall_limit_us(std::env::consts::OS) {
+        Some(limit) => {
+            let s = c
+                .stalls
+                .as_ref()
+                .expect("기준이 있는 운영체제는 멈춤 값을 싣는다");
+            assert_eq!(s.limit_us, limit);
+            assert!(
+                s.numbered.is_none(),
+                "정답 기록이 빈 시험은 번호를 붙이지 않는다"
+            );
+        }
+        None => assert!(c.stalls.is_none()),
+    }
 
     let dropped = run_suite_with(&target, Suite::Short, true, &bounds(true))
         .await

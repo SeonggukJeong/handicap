@@ -275,3 +275,14 @@ fn probe_with_zero_limit_counts_every_wake() {
     // 지금 시각 근처의 초에 적혔다(2000-01-01 이후).
     assert!(stalls.by_second.keys().all(|&k| k > 946_684_800));
 }
+
+#[test]
+fn huge_late_time_does_not_overflow() {
+    let mut log = StallLog::default();
+    log.add(2_500_000, u64::MAX);
+    assert_eq!(
+        log.by_second.keys().copied().collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+    assert_eq!(log.max_us, u64::MAX);
+}

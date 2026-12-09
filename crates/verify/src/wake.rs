@@ -78,7 +78,7 @@ impl StallLog {
     /// 멈춤 하나를 적는다. 걸린 시간 = 늦은 시간 + 잠든 1ms, 깨어난 시각에서 그만큼 앞이 시작이다.
     /// 시작 초부터 깨어난 초까지 모든 초에 한 번씩 센다. 기준은 부르는 쪽이 이미 봤다.
     pub fn add(&mut self, wake_wall_us: u64, late_us: u64) {
-        let took = late_us + SLEEP.as_micros() as u64;
+        let took = late_us.saturating_add(SLEEP.as_micros() as u64);
         let start = wake_wall_us.saturating_sub(took);
         for sec in (start / MICROS_PER_SEC)..=(wake_wall_us / MICROS_PER_SEC) {
             let e = self.by_second.entry(sec as i64).or_insert((0, 0));
