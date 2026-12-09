@@ -761,6 +761,7 @@ fn file(basis: &'static str, csv: Result<&str, &str>) -> ExportFile {
     ExportFile {
         basis,
         csv: csv.map(|s| s.as_bytes().to_vec()).map_err(str::to_string),
+        insights_csv: Err("HTTP 404".to_string()),
         xlsx: Err("HTTP 404".to_string()),
         report: Arc::new(report()),
         other: None,
@@ -769,7 +770,8 @@ fn file(basis: &'static str, csv: Result<&str, &str>) -> ExportFile {
 
 /// CSV 쪽만 남긴다.
 fn csv_only(mut c: Compared) -> Compared {
-    c.items.retain(|i| !i.label.contains("XLSX · "));
+    c.items
+        .retain(|i| !i.label.contains("XLSX · ") && !i.label.contains("진단 CSV · "));
     c.checks.retain(|k| k.file != "xlsx");
     c
 }
@@ -1083,6 +1085,7 @@ fn xlsx_rows_follow_csv_rows_per_basis() {
             "run 전체 기준 CSV · 스텝 표와 전체 줄",
             "run 전체 기준 CSV · 준비 스텝 블록",
             "run 전체 기준 CSV · 응답 시간 기준 줄",
+            "run 전체 기준 진단 CSV · 파일을 읽지 못함",
             "run 전체 기준 XLSX · 시트 구성",
             "run 전체 기준 XLSX · 요약 시트",
             "run 전체 기준 XLSX · 스텝 시트",
@@ -1093,6 +1096,7 @@ fn xlsx_rows_follow_csv_rows_per_basis() {
             "유지 구간 기준 CSV · 스텝 표와 전체 줄",
             "유지 구간 기준 CSV · 준비 스텝 블록",
             "유지 구간 기준 CSV · 응답 시간 기준 줄",
+            "유지 구간 기준 진단 CSV · 파일을 읽지 못함",
             "유지 구간 기준 XLSX · 시트 구성",
             "유지 구간 기준 XLSX · 요약 시트",
             "유지 구간 기준 XLSX · 스텝 시트",
@@ -1141,6 +1145,7 @@ fn xlsx_unreadable_keeps_csv_rows() {
                 "CSV · 응답 시간 기준 줄",
                 "CSV · 전체 줄의 최대",
                 "CSV · 전체 줄의 잘림 표시",
+                "진단 CSV · 파일을 읽지 못함",
                 "XLSX · 파일을 읽지 못함",
             ],
             "{reason}"
@@ -1171,6 +1176,7 @@ fn case_checks_are_capped_across_files() {
     let mk = |basis: &'static str| ExportFile {
         basis,
         csv: Ok(csv.clone().into_bytes()),
+        insights_csv: Err("HTTP 404".to_string()),
         xlsx: Err("HTTP 404".to_string()),
         report: r.clone(),
         other: None,
@@ -1199,6 +1205,7 @@ fn case_checks_are_capped() {
     let f = ExportFile {
         basis: "",
         csv: Ok(csv.into_bytes()),
+        insights_csv: Err("HTTP 404".to_string()),
         xlsx: Err("HTTP 404".to_string()),
         report: Arc::new(r),
         other: None,
@@ -1212,4 +1219,77 @@ fn case_checks_are_capped() {
         (rest.row.as_str(), rest.got.as_str(), rest.same),
         ("보이지 않은 나머지", "5011", false)
     );
+}
+
+const INSIGHTS_HEAD: &str = "kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds";
+
+fn insights_file(insights_csv: Result<Vec<u8>, String>) -> ExportFile {
+    let mut r = report();
+    r["insights"] = serde_json::json!([]);
+    ExportFile {
+        basis: "",
+        csv: Ok(CSV.as_bytes().to_vec()),
+        insights_csv,
+        xlsx: Err("HTTP 404".to_string()),
+        report: Arc::new(r),
+        other: None,
+    }
+}
+
+fn empty_insights_csv() -> Vec<u8> {
+    format!("{INSIGHTS_HEAD}\n\nlatency_basis,body\n").into_bytes()
+}
+
+#[test]
+fn insights_lines_sit_between_csv_and_xlsx() {
+    let out = export_items(
+        &[insights_file(Ok(empty_insights_csv()))],
+        None,
+        false,
+        false,
+    );
+    let labels: Vec<&str> = out.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "CSV · 스텝 표와 전체 줄",
+            "CSV · 준비 스텝 블록",
+            "CSV · 응답 시간 기준 줄",
+            "진단 CSV · 진단 줄",
+            "진단 CSV · 응답 시간 기준 줄",
+            "XLSX · 파일을 읽지 못함",
+        ]
+    );
+    assert!(out.items[..5].iter().all(|i| i.verdict == Verdict::Match));
+}
+
+#[test]
+fn insights_csv_unreadable() {
+    let out = export_items(
+        &[insights_file(Err("HTTP 500".to_string()))],
+        None,
+        false,
+        false,
+    );
+    let item = out
+        .items
+        .iter()
+        .find(|i| i.label.starts_with("진단 CSV · "))
+        .unwrap();
+    assert_eq!(item.label, "진단 CSV · 파일을 읽지 못함");
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.note.as_deref(), Some("HTTP 500"));
+    let out = export_items(
+        &[insights_file(Ok(vec![0xff, 0xfe, 0x41]))],
+        None,
+        false,
+        false,
+    );
+    let item = out
+        .items
+        .iter()
+        .find(|i| i.label.starts_with("진단 CSV · "))
+        .unwrap();
+    assert_eq!(item.label, "진단 CSV · 파일을 읽지 못함");
+    assert_eq!(item.note.as_deref(), Some(REASON_CSV_UNREADABLE));
 }

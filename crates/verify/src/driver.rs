@@ -1075,6 +1075,8 @@ struct Fetched {
     reports: Vec<Value>,
     /// 기준 run마다의 `compare.csv`·`compare.xlsx`, 만든 순서.
     files: Vec<CompareFile>,
+    /// 첫 run을 기준으로 한 번만 받은 `compare-insights.csv`.
+    insights_csv: Result<Vec<u8>, String>,
 }
 
 /// 시나리오 응답에서 읽은 현재 `version`과 마지막으로 보낸 YAML.
@@ -1179,10 +1181,17 @@ async fn execute_compare(
         let xlsx = get_bytes(c, &url("xlsx")).await;
         files.push(CompareFile { base, csv, xlsx });
     }
+    let insights_url = format!(
+        "{}/api/scenarios/{scenario_id}/runs/compare-insights.csv?run_ids={all}&baseline={}",
+        target.base,
+        created.first().map(String::as_str).unwrap_or_default()
+    );
+    let insights_csv = get_bytes(c, &insights_url).await;
     Ok(Fetched {
         run_ids: created.clone(),
         reports,
         files,
+        insights_csv,
     })
 }
 
@@ -1245,6 +1254,10 @@ async fn execute(
             "{}/api/runs/{run_id}/report.csv{}",
             target.base, fetch.query
         );
+        let insights_url = format!(
+            "{}/api/runs/{run_id}/report-insights.csv{}",
+            target.base, fetch.query
+        );
         let xlsx_url = format!(
             "{}/api/runs/{run_id}/report.xlsx{}",
             target.base, fetch.query
@@ -1257,6 +1270,7 @@ async fn execute(
         exports.push(ExportFile {
             basis: fetch.basis,
             csv: get_bytes(c, &csv_url).await,
+            insights_csv: get_bytes(c, &insights_url).await,
             xlsx: get_bytes(c, &xlsx_url).await,
             report: report.clone(),
             other,
@@ -1409,6 +1423,7 @@ pub async fn run_suite_with(
             Ok(Done::Compare(f)) => {
                 let compared = compare_export_items(
                     &f.files,
+                    &f.insights_csv,
                     &f.reports,
                     &f.run_ids,
                     spec.id,

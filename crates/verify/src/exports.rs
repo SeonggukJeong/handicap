@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::compare::{EXTRA_ROWS, Item, Reference, SecondFrame, Source, Unit, Verdict};
+use crate::exports_insights::compare_insights_csv;
 use crate::exports_xlsx::compare_xlsx;
 use crate::xlsx_read::{XlsxError, read_xlsx};
 
@@ -1161,11 +1162,12 @@ pub(crate) fn absorb(out: &mut Compared, c: Compared) {
     out.checks.extend(c.checks.into_iter().take(kept));
 }
 
-/// 받은 내보내기 파일(CSV·XLSX)과 그 기준의 리포트. `Err`는 보고서에 적을 사유 글.
+/// 받은 내보내기 파일(CSV·진단 CSV·XLSX)과 그 기준의 리포트. `Err`는 보고서에 적을 사유 글.
 /// `other`는 반대 기준의 리포트(유지 구간 시험만).
 pub struct ExportFile {
     pub basis: &'static str,
     pub csv: Result<Vec<u8>, String>,
+    pub insights_csv: Result<Vec<u8>, String>,
     pub xlsx: Result<Vec<u8>, String>,
     pub report: Arc<Value>,
     pub other: Option<Arc<Value>>,
@@ -1175,6 +1177,28 @@ fn csv_compared(f: &ExportFile, over60: bool, keep_checks: bool) -> Result<Compa
     let bytes = f.csv.as_ref().map_err(String::clone)?;
     match parse_csv(bytes) {
         Ok(rows) => Ok(compare_csv(&rows, &f.report, f.basis, over60, keep_checks)),
+        Err(ReadError::TooManyRows) => Err(REASON_CSV_TOO_MANY_ROWS.to_string()),
+        Err(ReadError::TooManyCells) => Err(REASON_CSV_TOO_MANY_CELLS.to_string()),
+        Err(ReadError::NotUtf8 | ReadError::UnclosedQuote) => {
+            Err(REASON_CSV_UNREADABLE.to_string())
+        }
+    }
+}
+
+fn insights_compared(
+    f: &ExportFile,
+    frame: Option<&SecondFrame>,
+    keep_checks: bool,
+) -> Result<Compared, String> {
+    let bytes = f.insights_csv.as_ref().map_err(String::clone)?;
+    match parse_csv(bytes) {
+        Ok(rows) => Ok(compare_insights_csv(
+            &rows,
+            &f.report,
+            f.basis,
+            frame,
+            keep_checks,
+        )),
         Err(ReadError::TooManyRows) => Err(REASON_CSV_TOO_MANY_ROWS.to_string()),
         Err(ReadError::TooManyCells) => Err(REASON_CSV_TOO_MANY_CELLS.to_string()),
         Err(ReadError::NotUtf8 | ReadError::UnclosedQuote) => {
@@ -1202,7 +1226,7 @@ fn xlsx_compared(
     ))
 }
 
-/// 파일마다 CSV 줄, 이어서 XLSX 줄을 기준 순서대로 잇는다. 읽지 못한 파일은 「파일을 읽지 못함」 한 줄.
+/// 파일마다 CSV 줄, 진단 CSV 줄, 이어서 XLSX 줄을 기준 순서대로 잇는다. 읽지 못한 파일은 「파일을 읽지 못함」 한 줄.
 /// 남기는 맞댄 칸은 시험 하나에 `MAX_CASE_CHECKS`개까지다.
 pub fn export_items(
     files: &[ExportFile],
@@ -1219,6 +1243,12 @@ pub fn export_items(
         match csv_compared(f, over60, keep_checks) {
             Ok(c) => absorb(&mut out, c),
             Err(reason) => out.items.push(unreadable_item("CSV", f.basis, &reason)),
+        }
+        match insights_compared(f, frame, keep_checks) {
+            Ok(c) => absorb(&mut out, c),
+            Err(reason) => out
+                .items
+                .push(unreadable_item("진단 CSV", f.basis, &reason)),
         }
         match xlsx_compared(f, frame, over60, keep_checks) {
             Ok(c) => absorb(&mut out, c),

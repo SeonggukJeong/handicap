@@ -866,13 +866,34 @@ fn header_column_order_is_free() {
     assert_eq!(cells(&c), cells(&plain));
 }
 
+const INSIGHTS_OK: &str = "run_id,kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds\n\nrun_id,latency_basis\nRUNID-ONE,body\nRUNID-TWO,body\n";
+
+/// 비교 진단 CSV를 받지 못한 채 `compare_export_items`를 부르고 그 줄을 뺀다.
+fn items_without_insights(
+    files: &[CompareFile],
+    reports: &[Value],
+    run_ids: &[String],
+    case_id: &str,
+) -> Compared {
+    let mut c = compare_export_items(
+        files,
+        &Err("HTTP 404".to_string()),
+        reports,
+        run_ids,
+        case_id,
+        false,
+    );
+    c.items.retain(|i| !i.label.starts_with("비교 진단 CSV"));
+    c
+}
+
 fn export_of(body: &[u8]) -> Compared {
     let files = [CompareFile {
         base: 0,
         csv: Ok(body.to_vec()),
         xlsx: Err("HTTP 404".to_string()),
     }];
-    compare_export_items(&files, &fixture_reports(2), &ids(2), "other", false)
+    items_without_insights(&files, &fixture_reports(2), &ids(2), "other")
 }
 
 fn xtag(base: usize, name: &str) -> String {
@@ -923,7 +944,7 @@ fn unreadable_file_one_line() {
             xlsx: Err("HTTP 404".to_string()),
         },
     ];
-    let c = compare_export_items(&files, &fixture_reports(3), &ids(3), "other", false);
+    let c = items_without_insights(&files, &fixture_reports(3), &ids(3), "other");
     assert_eq!(c.items.len(), 8);
     assert_eq!(c.items[0].label, tag(0, "파일을 읽지 못함"));
     assert_eq!(c.items[0].verdict, Verdict::Mismatch);
@@ -944,7 +965,7 @@ fn unreadable_xlsx_one_line() {
         csv: Ok(FILE2.as_bytes().to_vec()),
         xlsx: Ok(b"{\"error\":\"x\"}".to_vec()),
     }];
-    let c = compare_export_items(&files, &fixture_reports(2), &ids(2), "other", false);
+    let c = items_without_insights(&files, &fixture_reports(2), &ids(2), "other");
     assert_eq!(c.items.len(), 6);
     for i in &c.items[..5] {
         assert_eq!(i.verdict, Verdict::Match, "{}", i.label);
@@ -1086,7 +1107,7 @@ fn xlsx_rows_follow_csv_rows() {
         csv: Ok(FILE2.as_bytes().to_vec()),
         xlsx: Ok(matching_xlsx()),
     }];
-    let c = compare_export_items(&files, &reports_with_run(), &ids(2), "cmp_change", false);
+    let c = items_without_insights(&files, &reports_with_run(), &ids(2), "cmp_change");
     let labels: Vec<&str> = c.items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(
         labels,
@@ -1207,5 +1228,64 @@ fn checks_carry_base_tag() {
     for k in &c.checks {
         assert_eq!(k.file, "비교 CSV(기준 run 2)");
         assert_eq!(k.basis, "");
+    }
+}
+
+fn insights_files() -> [CompareFile; 1] {
+    [CompareFile {
+        base: 0,
+        csv: Ok(FILE2.as_bytes().to_vec()),
+        xlsx: Ok(matching_xlsx()),
+    }]
+}
+
+#[test]
+fn compare_insights_lines_before_branch_item() {
+    let c = compare_export_items(
+        &insights_files(),
+        &Ok(INSIGHTS_OK.as_bytes().to_vec()),
+        &reports_with_run(),
+        &ids(2),
+        "cmp_change",
+        false,
+    );
+    let labels: Vec<&str> = c.items.iter().map(|i| i.label.as_str()).collect();
+    let n = labels.len();
+    assert_eq!(
+        labels[n - 3..],
+        [
+            "비교 진단 CSV · 진단 줄",
+            "비교 진단 CSV · 응답 시간 기준 줄",
+            BRANCH_LABEL
+        ]
+    );
+    assert_eq!(c.items[n - 3].verdict, Verdict::Match);
+    assert_eq!(c.items[n - 2].verdict, Verdict::Match);
+}
+
+#[test]
+fn compare_insights_unreadable() {
+    let read = |insights: Result<Vec<u8>, String>| {
+        compare_export_items(
+            &insights_files(),
+            &insights,
+            &reports_with_run(),
+            &ids(2),
+            "cmp_change",
+            false,
+        )
+    };
+    for (insights, reason) in [
+        (Err("HTTP 500".to_string()), "HTTP 500"),
+        (Ok(vec![0xff, 0xfe, 0x41]), "CSV를 읽지 못함"),
+    ] {
+        let c = read(insights);
+        let n = c.items.len();
+        let item = &c.items[n - 2];
+        assert_eq!(item.label, "비교 진단 CSV · 파일을 읽지 못함");
+        assert_eq!(item.verdict, Verdict::Mismatch);
+        assert!(item.measured.is_nan());
+        assert_eq!(item.note.as_deref(), Some(reason));
+        assert_eq!(c.items[n - 1].label, BRANCH_LABEL);
     }
 }

@@ -1892,6 +1892,8 @@ async fn cmp_stub(c: CmpCfg) -> CmpStub {
                         Some(b) => reply_bytes(&mut s, b).await,
                         None => reply_status(&mut s, 404).await,
                     }
+                } else if line.contains("/runs/compare-insights.csv") {
+                    reply(&mut s, "kind\n").await;
                 } else if line.contains("/runs/compare.csv") {
                     let base = cmp_run_number(cmp_query(&line, "baseline"));
                     if c.csv_404_for == Some(base) {
@@ -1971,6 +1973,21 @@ async fn compare_case_runs_each_run_and_fetches_per_base() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn compare_insights_csv_is_fetched_once() {
+    let stub = cmp_stub(cmp_cfg()).await;
+    run_cmp(&stub, "cmp_change").await;
+    let lines: Vec<(String, String)> = stub
+        .lines("GET /api/scenarios/")
+        .into_iter()
+        .filter(|(l, _)| l.contains("/runs/compare-insights.csv"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let ids = format!("{},{},{}", cmp_run_id(1), cmp_run_id(2), cmp_run_id(3));
+    assert_eq!(cmp_query(&lines[0].0, "run_ids"), ids);
+    assert_eq!(cmp_query(&lines[0].0, "baseline"), cmp_run_id(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn put_carries_version_from_create() {
     let stub = cmp_stub(cmp_cfg()).await;
     run_cmp(&stub, "cmp_steps").await;
@@ -1988,7 +2005,7 @@ async fn same_yaml_skips_put() {
     assert_eq!(stub.count("PUT /api/scenarios/"), 0);
     assert_eq!(stub.count("POST /api/runs HTTP"), 3);
     assert_eq!(csv_lines(&stub).len(), 3);
-    assert_eq!(stub.count("GET /api/scenarios/"), 6);
+    assert_eq!(stub.count("GET /api/scenarios/"), 7);
 }
 
 #[tokio::test(flavor = "multi_thread")]

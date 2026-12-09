@@ -193,6 +193,8 @@ async fn short_suite_matches_truth() {
                     "비교 XLSX(기준 run 3) · 스텝 통계 시트의 run별 값",
                     "비교 XLSX(기준 run 3) · 스텝 통계 시트의 변화 글자",
                     "비교 XLSX(기준 run 3) · run 목록 시트",
+                    "비교 진단 CSV · 진단 줄",
+                    "비교 진단 CSV · 응답 시간 기준 줄",
                     "기다린 갈래",
                 ],
                 "cmp_change"
@@ -222,6 +224,8 @@ async fn short_suite_matches_truth() {
             &[
                 "run 전체 기준 CSV · 스텝 표와 전체 줄",
                 "run 전체 기준 CSV · 응답 시간 기준 줄",
+                "run 전체 기준 진단 CSV · 진단 줄",
+                "run 전체 기준 진단 CSV · 응답 시간 기준 줄",
                 "run 전체 기준 XLSX · 시트 구성",
                 "run 전체 기준 XLSX · 요약 시트",
                 "run 전체 기준 XLSX · 스텝 시트",
@@ -230,6 +234,8 @@ async fn short_suite_matches_truth() {
                 "run 전체 기준 XLSX · 다른 기준 시트",
                 "유지 구간 기준 CSV · 스텝 표와 전체 줄",
                 "유지 구간 기준 CSV · 응답 시간 기준 줄",
+                "유지 구간 기준 진단 CSV · 진단 줄",
+                "유지 구간 기준 진단 CSV · 응답 시간 기준 줄",
                 "유지 구간 기준 XLSX · 시트 구성",
                 "유지 구간 기준 XLSX · 요약 시트",
                 "유지 구간 기준 XLSX · 스텝 시트",
@@ -241,6 +247,8 @@ async fn short_suite_matches_truth() {
             &[
                 "CSV · 스텝 표와 전체 줄",
                 "CSV · 응답 시간 기준 줄",
+                "진단 CSV · 진단 줄",
+                "진단 CSV · 응답 시간 기준 줄",
                 "XLSX · 시트 구성",
                 "XLSX · 요약 시트",
                 "XLSX · 스텝 시트",

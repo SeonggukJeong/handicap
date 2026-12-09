@@ -15,6 +15,7 @@ use crate::exports::{
     header_index, lookup, no_rows_item, parse_csv, too_many_steps, xlsx_reason,
 };
 use crate::exports_compare_xlsx::{compare_compare_xlsx, xlsx_label};
+use crate::exports_insights::{COMPARE_INSIGHTS_TAG, compare_compare_insights_csv};
 use crate::xlsx_read::{COMPARE_READ_SHEETS, read_xlsx_sheets};
 
 pub const SUMMARY_METRICS: [&str; 10] = [
@@ -1134,11 +1135,12 @@ fn unreadable_item(label: String, reason: &str) -> Item {
     )
 }
 
-/// 기준 순서대로 기준마다 CSV 줄, 이어서 XLSX 줄을 잇고, 끝에 「기다린 갈래」 줄을 붙인다(`case_id`가 아는 넷일 때).
+/// 기준 순서대로 기준마다 CSV 줄, 이어서 XLSX 줄을 잇고, 이어서 비교 진단 CSV 줄, 끝에 「기다린 갈래」 줄을 붙인다(`case_id`가 아는 넷일 때).
 /// 읽지 못한 파일은 「파일을 읽지 못함」 한 줄.
 /// 남기는 맞댄 칸은 시험 하나에 `MAX_CASE_CHECKS`개까지다.
 pub fn compare_export_items(
     files: &[CompareFile],
+    insights_csv: &Result<Vec<u8>, String>,
     reports: &[Value],
     run_ids: &[String],
     case_id: &str,
@@ -1182,6 +1184,20 @@ pub fn compare_export_items(
                 &reason,
             )),
         }
+    }
+    let insights = match insights_csv {
+        Ok(bytes) => read_csv(bytes).map_err(str::to_string),
+        Err(reason) => Err(reason.clone()),
+    };
+    match insights {
+        Ok(rows) => absorb(
+            &mut out,
+            compare_compare_insights_csv(&rows, reports, run_ids, keep_checks),
+        ),
+        Err(reason) => out.items.push(unreadable_item(
+            format!("{COMPARE_INSIGHTS_TAG} · 파일을 읽지 못함"),
+            &reason,
+        )),
     }
     if let Some(item) = branch_item(case_id, &seen) {
         out.items.push(item);
