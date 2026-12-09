@@ -11,12 +11,12 @@ import { freePort, startController, runVerify, filterVerifyLine, withCleanup } f
 const FAKE = fileURLToPath(new URL("./fake-controller.mjs", import.meta.url));
 
 function fake(env = {}) {
-  return { bin: process.execPath, preArgs: [FAKE, `--vp-run=${process.pid}`], workerBin: "w", uiDir: "u", dbDir: os.tmpdir(), env };
+  return { bin: process.execPath, preArgs: [FAKE, `--vp-run=${process.pid}-`], workerBin: "w", uiDir: "u", dbDir: os.tmpdir(), env };
 }
 
 function leftovers() {
   try {
-    const out = execFileSync("pgrep", ["-f", `fake-controller.mjs --vp-run=${process.pid}`], { encoding: "utf8" });
+    const out = execFileSync("pgrep", ["-f", `fake-controller.mjs --vp-run=${process.pid}-`], { encoding: "utf8" });
     return out.split("\n").filter((l) => l.trim() !== "").length;
   } catch (e) {
     if (e.status === 1) return 0;
@@ -236,6 +236,7 @@ test("SIGINT while the controller is still starting leaves nothing behind", asyn
   await waitFor(() => logged(log));
   process.emit("SIGINT");
   await waitFor(() => exits.length > 0);
+  await new Promise((r) => setTimeout(r, 500));
   assert.deepEqual(exits, [130]);
   assert.equal(leftovers(), 0);
 });
@@ -262,6 +263,7 @@ test("no respawn after a signal", async () => {
   await waitFor(() => logged(log));
   process.emit("SIGINT");
   await waitFor(() => exits.length > 0);
+  await new Promise((r) => setTimeout(r, 500));
   assert.equal(regs, 1);
   assert.equal(fs.readFileSync(log, "utf8"), "started\n");
   assert.deepEqual(exits, [130]);
