@@ -3289,3 +3289,29 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
   - run id 가림은 그대로 적힌 id만 잡는다 — 두 칸에 쪼개 적거나 폭 없는 글자를 끼우면 못 잡는다(보안 리뷰 H2, 앞 비교 조각들과 같은 수준). run 하나 경로는 가림을 하지 않는다(H3 — 그 파일에 run id 칸이 없다).
   - CSV의 잇단 빈 줄은 하나로 본다(빈 줄이 셋이어도 「일치」 — `report.csv`와 같다, 문서에 적었다).
   - 테스트 틈: 일부 남는 줄 테스트가 칸 수만 보고 줄 이름은 보지 않는다(`row_longer_than_header`·`unknown_header`·`blank_line_inside_body_splits_block`) · `xlsx_no_header_row_makes_every_row_body`의 산식 주석 글이 매끄럽지 않다(값은 맞다) · 진단 묶음이 칸을 낼 때의 `MAX_CASE_CHECKS` 나눠 쓰기 테스트가 없다 · XLSX 되돌려 확인이 진단 줄만 보고 다른 줄이 그대로인지는 보지 않는다.
+
+### B124. 측정값 신뢰 — 「멈춤이 있었음」 표시 (verify-stall, 2026-12-09, 코드 `819b29be`..`8b2db343`, spec `docs/superpowers/specs/2026-12-09-verify-stall-design.md`, plan `docs/superpowers/plans/2026-12-09-verify-stall.md`) 판단·연기 — **구현·task 리뷰·브랜치 전체 리뷰(수정 두 차례 뒤 clean APPROVE)·실측·라이브 끝 · 보안 표면 무관(N/A) · `crates/verify`와 컨트롤러 테스트 하나(`measurement_truth_test.rs`), 문서만 — 엔진·워커·proto·DB·UI·`crates/controller/src` 변화 없음 · 머지는 사용자 승인 뒤**
+
+- **(0) 사용자 확인 대기(승인 아님)**
+  - **표시가 불일치 없는 실행에도 자주 붙는다**: 조용한 PC의 `steady` 20번 가운데 7번, 전체 판 24개 시험 가운데 4개(모두 일치). 사용자가 5ms를 그대로 두기로 정했다(2026-12-09, 10ms·더 낮추는 안과 함께 물음). 써 보며 거슬리면 기준을 다시 잰다.
+  - **어긋난 초와 멈춤이 있던 초가 겹치는 실제 보고서는 아직 못 봤다**(US2) — 이번 21번에 불일치가 없었다. 다음에 `steady` 초별 불일치가 나면 그 보고서의 덧말 끝 「멈춤이 있던 초」를 본다.
+  - **유지 구간 줄에는 멈춤 덧말이 붙지 않는다**(spec R11을 고쳤다 — 아래 (2)). 유지 구간의 초별 건수 줄은 애초에 없다.
+  - 시험 제목 줄이 길어졌다(「깨어남 지연 p99.9 … · 최대 …」).
+  - 인쇄 폭(718px)에서 문서 전체 가로 넘침 837px은 그대로다(앞서부터 넓은 표 둘, §B118 (0)) — 이 조각의 새 글은 넘치지 않는다.
+- **(1) 남은 것**: 인쇄 숫자(Playwright) → ④ k6·oha → ⑤ 과부하 표시 → ⑥ `/mutation-audit`. 이 조각이 하지 않은 것(spec §5): 멈춤이 있던 초를 판정에서 빼기(사용자 결정: 판정을 덮지 않는다) · 멈춤 길이를 요청 기록의 빈 구간과 맞대기 · Windows·Linux의 기준 · 부하기 쪽 멈춤을 부하기가 알리기 · 무엇이 PC를 멈추는지 찾기.
+- **(2) 판단(ruling)과 틀렸을 때의 비용**
+  - **멈춤 덧말은 초마다의 수로 만든 초별 줄에만 붙인다(spec R11과 다르게)** — spec은 「덧말이 줄 아래에 그려지는 줄(초별 + 유지 구간 건수 줄)」이라 했고 Task 3 리뷰 때는 내가 spec대로 두는 쪽으로 정했다가, 브랜치 전체 리뷰가 그 줄들의 덧말에 초 번호가 없음을 보여(`compare.rs`의 `steady_basis_item`·`NO_STEADY_WINDOW_NOTE`·`NO_WINDOWS_NOTE`·「요청이 있는 초 수」·「잘림 표시가 붙은 초 수」) 뒤집었다. 넣는 목록은 `compare::second_row_has_numbers`(건수 넷 + `SECOND_STATS`의 응답 시간 줄). 틀렸다면(그 줄들에도 붙기를 바란다면): `report.rs`의 `suffix_row` 조건 한 줄. spec에 정정 줄을 넣었다. **사용자에게 따로 묻지 않고 정했다.**
+  - **응답 시간 줄의 덧말이 「가장 큰 차이 없음」일 때도 붙는다**(리포트가 그 통계를 어느 초에도 주지 않은 때 — 초 번호가 없는 덧말). 리뷰어가 문서에 적는 것으로 충분하다고 봤다. 틀렸다면: `suffix_row`에 덧말 글 검사 하나.
+  - **`NO_WINDOWS_NOTE`를 `pub`으로 열고 `report.rs`가 덧말 글의 앞머리를 본다**(글자로 줄을 가리는 것). `Item`을 바꾸지 않는다는 plan 제약 안에서 정했다. 틀렸다면: 그 덧말 글을 고칠 때 `report.rs`의 검사가 조용히 빗나간다 — `no_windows_second_row_gets_no_stall_suffix`가 같은 상수로 본다.
+  - **표본 테스트를 「맞는 진단 시트를 넣기」가 아니라 빈 진단 목록으로 고쳤다**(`plain_report["insights"] = json!([])` — 빈 목록이면 진단 시트 줄이 없다는 것이 정의된 동작, `exports_insights.rs`). 내가 지시한 것과 다른 길이었고 리뷰어 둘이 받아들였다. 틀렸다면: 표본 보고서에 진단 시트 「일치」 줄이 안 보인다.
+  - **실측은 `0166503e`에서 했고 그 뒤 수정 둘(`b86faecb`·`8b2db343`)은 보고서 덧말만 바꾼다** — 마지막 커밋에서는 `--only steady` 한 번(132 / 132)과 구현자의 커밋 게이트만 돌렸고 전체 판은 다시 돌리지 않았다. 틀렸다면: 전체 판 줄 수가 1194가 아니다 — 두 수정은 판정 줄을 만들지 않는다(`compare.rs`에는 `pub fn` 하나와 `pub` 하나만 더했다).
+  - **인쇄 폭은 화면 폭 718px의 Playwright로 쟀다**(인쇄 매체 에뮬레이션 아님 — 앞 조각들과 같은 방법).
+  - **`finish-slice` §3의 `revise-claude-md` 스킬은 부르지 않고 `crates/verify/CLAUDE.md`를 직접 고쳤다**(두 줄).
+  - **task 리뷰·브랜치 전체 리뷰는 코드를 돌리지 않고 읽었다.** 통과 여부의 근거는 구현자들의 커밋 게이트(전체 워크스페이스)와 내가 돌린 실측이다.
+  - **커밋들의 실제 작업 모델은 Sonnet·Opus이고 끝 줄은 `Claude Fable 5.2`다**(지시문이 그 줄을 지정했다). 고치지 않았다.
+- **(3) 미룬 작은 것**
+  - `matching_second_row_gets_no_stall_suffix`의 「붙은 수 == 1」이 픽스처의 불일치 줄 수에 기댄다(되돌려 확인으로 실패함은 봤다).
+  - `stall_line`에 멈춤 없는 시험 사이에 낀 시험의 테스트가 없다(`filter_map` 순서라 구조상 맞다).
+  - 표본 보고서에 진단 시트 줄이 없다(위 (2)).
+  - `#[ignore]` 표본 테스트는 여전히 게이트 밖이다 — 다음에 보고서 줄을 더하는 조각은 `VERIFY_SAMPLE_OUT=… cargo test -p handicap-verify --test report_test -- --ignored`를 직접 돌린다. 해소: 표본 쓰기를 임시 폴더로 하는 보통 테스트로 바꾼다.
+  - `StallLog::add`는 멈춤 하나가 걸친 초마다 한 번 돈다 — 늦은 시간은 단조 시계에서 와 실제로는 시험 길이에 묶이지만 `pub` 함수에 상한은 없다(Task 1 리뷰 Minor).
