@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::cases::Suite;
 use crate::compare::{
     CaseOutcome, Item, NO_WINDOWS_NOTE, Reference, SECTION_SECONDS, SECTION_STEADY, Source, Unit,
-    Verdict,
+    Verdict, second_row_has_numbers,
 };
 use crate::driver::{CaseResult, SuiteResult};
 use crate::exports::SECTION_EXPORTS;
@@ -297,13 +297,15 @@ fn item_row(item: &Item, stall_suffix: Option<&str>) -> String {
         (Some(n), Some(SECTION_STEADY)) if item.unit == Unit::Count => Some(n),
         _ => None,
     };
-    // 초 번호가 있는 초별 줄에만 멈춤 덧말을 붙인다(유지 구간·초별 창 없음 줄은 초 번호가 없다).
+    // 멈춤 덧말은 덧말이 초마다의 수로 만들어진 초별 줄에만 붙인다(`second_row_has_numbers`).
+    // 초별 창 없음·요청이 있는 초 수·잘림 표시 줄과 유지 구간 줄은 덧말에 초 번호가 없어 붙이지 않는다.
     let suffix_row = bad
         && item.section.as_deref() == Some(SECTION_SECONDS)
         && !item
             .note
             .as_deref()
-            .is_some_and(|n| n.starts_with(NO_WINDOWS_NOTE));
+            .is_some_and(|n| n.starts_with(NO_WINDOWS_NOTE))
+        && second_row_has_numbers(&item.label);
     let (fail, diff_cls, verdict_cell) = if bad {
         (true, " class=\"bad\"", "<td class=\"bad v\">불일치</td>")
     } else {

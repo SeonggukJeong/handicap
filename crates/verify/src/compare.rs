@@ -994,6 +994,14 @@ fn second_stat_label(stat: Stat) -> String {
     format!("초별 {}: 한계를 넘은 초", stat_label(stat))
 }
 
+/// 멈춤 덧말을 붙여도 되는 초별 줄인지: 덧말이 초마다의 수로 만들어진 줄만 참이다.
+pub fn second_row_has_numbers(label: &str) -> bool {
+    SECOND_COUNT_LABELS.contains(&label)
+        || SECOND_STATS
+            .into_iter()
+            .any(|stat| second_stat_label(stat) == label)
+}
+
 /// 초별 맞대기의 두 쪽. 표본 이름은 첫 표본(빈 글자면 리포트가 고른 것)이다.
 struct SecondData {
     base: i64,

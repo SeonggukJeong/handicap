@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use handicap_verify::cases::{STEP_ID, Suite, suite as suite_specs};
 use handicap_verify::compare::{
     CaseOutcome, Item, NO_WINDOWS_NOTE, Reference, Source, Unit, Verdict, compare_case,
+    second_row_has_numbers,
 };
 use handicap_verify::driver::{CaseResult, SuiteResult};
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
@@ -1119,6 +1120,7 @@ fn write_extreme_sample() {
         "run 전체",
     ));
     let mut spread = spread_case_result(spread_items);
+    spread.wake = Some(wake(287));
     spread.stalls = Some(stalls(
         123_456,
         2_500_000,
@@ -2133,6 +2135,84 @@ fn no_windows_second_row_gets_no_stall_suffix() {
     assert!(html.contains(&format!("{NO_WINDOWS_NOTE}</div>")));
     assert!(html.contains(&format!("{count_note} · 멈춤이 있던 초: 16, 17</div>")));
     assert_eq!(html.matches(" · 멈춤이 있던 초: ").count(), 1);
+}
+
+fn no_number_second_row_case(label: &str, unit: Unit, note: &str) -> SuiteResult {
+    let rows = vec![in_section(
+        item(
+            label,
+            unit,
+            0.0,
+            1.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Mismatch,
+            Some(note),
+        ),
+        "초별",
+    )];
+    let mut c = case("fixed", "고정 지연", CaseOutcome::Compared(rows));
+    c.wake = Some(wake(287));
+    c.stalls = Some(stalls(
+        2,
+        9_000,
+        Some(numbered(
+            vec![sec(16, 1, 9_000), sec(17, 1, 6_000)],
+            0,
+            0,
+            0,
+        )),
+    ));
+    suite(vec![c])
+}
+
+#[test]
+fn stray_second_row_gets_no_stall_suffix() {
+    let note = "정답 기록의 앞뒤 60초 밖인 리포트 초 줄 3개(초 번호는 싣지 않음)";
+    let html = render_html(&no_number_second_row_case(
+        "요청이 있는 초 수",
+        Unit::Count,
+        note,
+    ));
+    assert!(html.contains(&format!("{note}</div>")));
+    assert_eq!(html.matches(" · 멈춤이 있던 초: ").count(), 0);
+}
+
+#[test]
+fn capped_second_row_gets_no_stall_suffix() {
+    let note = "정답 서버의 실제 최대 61.001s";
+    let html = render_html(&no_number_second_row_case(
+        "잘림 표시가 붙은 초 수",
+        Unit::Count,
+        note,
+    ));
+    assert!(html.contains(&format!("{note}</div>")));
+    assert_eq!(html.matches(" · 멈춤이 있던 초: ").count(), 0);
+}
+
+#[test]
+fn second_row_has_numbers_lists_only_numbered_rows() {
+    for l in [
+        "요청 수가 다른 초",
+        "오류 수가 다른 초",
+        "상태 코드별 수가 다른 초",
+        "응답 시간 표본 수가 다른 초",
+        "초별 평균: 한계를 넘은 초",
+        "초별 p50: 한계를 넘은 초",
+        "초별 p95: 한계를 넘은 초",
+        "초별 p99: 한계를 넘은 초",
+    ] {
+        assert!(second_row_has_numbers(l), "{l}");
+    }
+    for l in [
+        "요청이 있는 초 수",
+        "잘림 표시가 붙은 초 수",
+        "초별 p90: 한계를 넘은 초",
+        "초별 합계 = 요청 수",
+        "아무 줄",
+    ] {
+        assert!(!second_row_has_numbers(l), "{l}");
+    }
 }
 
 #[test]
