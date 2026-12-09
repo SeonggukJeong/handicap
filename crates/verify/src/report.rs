@@ -481,6 +481,7 @@ fn suite_title(s: Suite) -> &'static str {
     match s {
         Suite::Full => "전체 판",
         Suite::Short => "짧은 판",
+        Suite::Print => "인쇄 판",
     }
 }
 
@@ -502,10 +503,10 @@ fn confirmed_text(
             return "이 결과로 확인된 것은 없다: 판정한 항목이 없다.".to_string();
         }
         let sentence = match suite {
-            Suite::Full if has_structure => {
+            Suite::Full | Suite::Print if has_structure => {
                 "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다. 스텝이 여러 개인 시나리오(반복·분기·동시 분기·준비 스텝 포함)에서도 스텝별 건수와 회차·분기·묶음 수가 정답 서버 기록과 맞는다."
             }
-            Suite::Full => {
+            Suite::Full | Suite::Print => {
                 "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다."
             }
             Suite::Short => {
@@ -905,7 +906,7 @@ pub fn render_html(r: &SuiteResult) -> String {
         };
         defs.push(("경계 피하기", format!("초별 값을 보는 시험에서 정답 서버는 응답을 각 초의 시작에서 {margin}ms 뒤부터 끝의 {margin}ms 앞까지에만 내보낸다. 그 밖의 순간에 준비된 응답은 다음 초의 {margin}ms 자리까지 붙잡는다. 붙잡은 시간은 정답 쪽 응답 시간에도 들어간다.{non_default}")));
         let stdev_limit = match r.suite {
-            Suite::Full => " 한계는 양쪽 모두 실측 허용 폭이다.",
+            Suite::Full | Suite::Print => " 한계는 양쪽 모두 실측 허용 폭이다.",
             Suite::Short => " 짧은 판은 값만 싣고 판정하지 않는다.",
         };
         defs.push(("표준편차", format!("정답 쪽은 표본 값 그대로 낸 모집단 표준편차이다. Handicap은 응답 시간 분포(유효 숫자 3자리)에서 같은 식으로 낸다.{stdev_limit}")));
@@ -1014,14 +1015,16 @@ pub fn render_html(r: &SuiteResult) -> String {
     };
     let export_phrase = match (has_exports, has_compare) {
         (true, false) => {
-            "비교 내보내기·계단 내보내기·XLSX의 계단 시트·인쇄 숫자와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"
+            "비교 내보내기·계단 내보내기·XLSX의 계단 시트·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"
         }
         (true, true) => {
-            "계단 내보내기·XLSX의 계단 시트·인쇄 숫자와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지, 비교 XLSX 변화 칸의 색, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"
+            "계단 내보내기·XLSX의 계단 시트·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지, 비교 XLSX 변화 칸의 색, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"
         }
-        (false, false) => "CSV·XLSX·인쇄 숫자와 리포트 API의 일치",
+        (false, false) => {
+            "CSV·XLSX·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치"
+        }
         (false, true) => {
-            "run 하나의 CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 비교 XLSX 변화 칸의 색, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지"
+            "run 하나의 CSV·XLSX·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치, 비교 XLSX 변화 칸의 색, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지"
         }
     };
     let cannot = format!(
@@ -1224,6 +1227,7 @@ pub fn raw_json(r: &SuiteResult) -> Value {
         "suite": match r.suite {
             Suite::Full => "full",
             Suite::Short => "short",
+            Suite::Print => "print",
         },
         "cases": r.cases.iter().map(|c| case_json(c, r.os)).collect::<Vec<_>>(),
     })

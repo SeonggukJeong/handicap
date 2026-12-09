@@ -30,7 +30,7 @@ pub struct Tolerances {
 /// 경계 피하기 여유(ms)의 기본값. 판마다 다른 값을 쓰게 되면 이 함수에서만 가른다.
 pub fn default_edge_margin_ms(kind: Suite) -> u32 {
     match kind {
-        Suite::Full | Suite::Short => 10,
+        Suite::Full | Suite::Short | Suite::Print => 10,
     }
 }
 
@@ -222,7 +222,7 @@ impl Tolerances {
     pub fn for_os(os: &str, kind: Suite) -> Tolerances {
         Tolerances {
             table: match kind {
-                Suite::Full => Table::Full,
+                Suite::Full | Suite::Print => Table::Full,
                 Suite::Short => Table::Short,
             },
             b_ms: FULL_B_MS,

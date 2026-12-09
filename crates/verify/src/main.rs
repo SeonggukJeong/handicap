@@ -16,6 +16,7 @@ use handicap_verify::report::{
 enum SuiteArg {
     Full,
     Short,
+    Print,
 }
 
 /// Handicap의 측정값을 정답 서버가 직접 기록한 값과 맞대어 보고서를 만든다.
@@ -67,6 +68,7 @@ async fn main() -> ExitCode {
     let kind = match args.suite {
         SuiteArg::Full => Suite::Full,
         SuiteArg::Short => Suite::Short,
+        SuiteArg::Print => Suite::Print,
     };
 
     if let Some(only) = &args.only

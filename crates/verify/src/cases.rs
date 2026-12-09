@@ -10,6 +10,8 @@ use crate::server::{Behavior, BehaviorFn};
 pub enum Suite {
     Full,
     Short,
+    /// 전체 판의 run 하나짜리 시험 — `just verify-print`가 부른다.
+    Print,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -523,24 +525,37 @@ pub fn attach_counts(cases: &[CaseSpec]) -> (usize, usize) {
 }
 
 pub fn suite(kind: Suite) -> Vec<CaseSpec> {
-    if kind == Suite::Short {
-        return vec![
-            fixed(5, 3),
-            errors(5, 3),
-            timeout(5, 3),
-            steps_case(5, 3),
-            steady_case(
-                5,
-                SteadyDef {
-                    ramp_secs: 0,
-                    hold_secs: 6,
-                    discard_secs: 1,
-                },
-            ),
-            cmp_change_case(3),
-            fanout_vu_case(5, 2, 3),
-        ];
+    match kind {
+        Suite::Short => short_cases(),
+        Suite::Full => full_cases(),
+        // 전체 판의 run 하나짜리 시험. 비교 시험과 부하기 용량을 바꾸는 시험(fanout_vu)은 뺀다.
+        Suite::Print => full_cases()
+            .into_iter()
+            .filter(|c| c.compare.is_none() && !matches!(c.prep, Prep::CapacityVus(_)))
+            .collect(),
     }
+}
+
+fn short_cases() -> Vec<CaseSpec> {
+    vec![
+        fixed(5, 3),
+        errors(5, 3),
+        timeout(5, 3),
+        steps_case(5, 3),
+        steady_case(
+            5,
+            SteadyDef {
+                ramp_secs: 0,
+                hold_secs: 6,
+                discard_secs: 1,
+            },
+        ),
+        cmp_change_case(3),
+        fanout_vu_case(5, 2, 3),
+    ]
+}
+
+fn full_cases() -> Vec<CaseSpec> {
     let mixed = base(
         "mixed",
         "지연 혼합",
