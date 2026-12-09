@@ -9,7 +9,7 @@ use crate::compare::{
 use crate::driver::{CaseResult, SuiteResult};
 use crate::exports::SECTION_EXPORTS;
 use crate::record::{CaseLog, Ending};
-use crate::wake::busy_p999_us;
+use crate::wake::{Stalls, busy_p999_us, stall_limit_us};
 
 const MISSING: &str = "값 없음";
 const MINUS: char = '−';
@@ -193,7 +193,53 @@ fn band_row(item: &Item, lo: f64, hi: f64) -> String {
     )
 }
 
-fn item_row(item: &Item) -> String {
+/// 멈춤 글의 숫자 쪽: 길이는 `fmt_value`, 횟수는 천 단위 쉼표.
+fn stall_note_text(s: &Stalls) -> String {
+    let len = |us: u64| fmt_value(us as f64, Unit::Micros);
+    let mut t = format!(
+        "이 시험이 도는 동안 PC가 멈춘 때가 있었다: 1ms 잠들기가 {} 넘게 늦게 깨어난 것이 {}번, 가장 길게는 {}.",
+        len(s.limit_us),
+        grouped(s.count as f64, 0),
+        len(s.max_us)
+    );
+    if let Some(n) = &s.numbered {
+        if !n.seconds.is_empty() {
+            let list: Vec<String> = n
+                .seconds
+                .iter()
+                .map(|x| format!("{}({})", x.second, len(x.max_us)))
+                .collect();
+            let _ = write!(t, " 멈춤이 있던 초: {}", list.join(", "));
+            if n.hidden_seconds > 0 {
+                let _ = write!(t, " · 그 밖 {}초", grouped(n.hidden_seconds as f64, 0));
+            }
+            t.push('.');
+        }
+        if n.outside_seconds > 0 {
+            let _ = write!(
+                t,
+                " 요청 구간 밖: {}초(가장 길게 {}).",
+                grouped(n.outside_seconds as f64, 0),
+                len(n.outside_max_us)
+            );
+        }
+    }
+    t.push_str(" 초 경계나 위쪽 백분위의 차이에 섞였을 수 있다. 판정은 바꾸지 않았다.");
+    t
+}
+
+/// 어긋난 초별 줄의 덧말 끝에 붙일 글. 번호 붙은 초가 없으면 None(구간 밖은 적지 않는다).
+fn stall_suffix_text(s: &Stalls) -> Option<String> {
+    let n = s.numbered.as_ref().filter(|n| !n.seconds.is_empty())?;
+    let list: Vec<String> = n.seconds.iter().map(|x| x.second.to_string()).collect();
+    let mut t = format!(" · 멈춤이 있던 초: {}", list.join(", "));
+    if n.hidden_seconds > 0 {
+        let _ = write!(t, " · 그 밖 {}초", grouped(n.hidden_seconds as f64, 0));
+    }
+    Some(t)
+}
+
+fn item_row(item: &Item, stall_suffix: Option<&str>) -> String {
     if let Some((lo, hi)) = item.band {
         return band_row(item, lo, hi);
     }
@@ -267,9 +313,10 @@ fn item_row(item: &Item) -> String {
         let note_cls = if fail { "note-row fail" } else { "note-row" };
         let _ = write!(
             out,
-            "\n    <tr class=\"{note_cls}\"><td colspan=\"{}\"><div class=\"note\">{}</div></td></tr>",
+            "\n    <tr class=\"{note_cls}\"><td colspan=\"{}\"><div class=\"note\">{}{}</div></td></tr>",
             DETAIL_HEAD.len(),
-            esc(n)
+            esc(n),
+            stall_suffix.filter(|_| bad).unwrap_or("")
         );
     } else if !item.details.is_empty() {
         let note_cls = if fail { "note-row fail" } else { "note-row" };
@@ -665,6 +712,21 @@ pub fn render_html(r: &SuiteResult) -> String {
         );
     }
 
+    let stalled: Vec<String> = r
+        .cases
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.stalls.as_ref().is_some_and(|s| s.count >= 1))
+        .map(|(n, _)| (n + 1).to_string())
+        .collect();
+    if !stalled.is_empty() {
+        let _ = writeln!(
+            h,
+            "  <p class=\"legend\">멈춤이 있었던 시험: {}. 값은 시험별 상세에 있다.</p>",
+            stalled.join(", ")
+        );
+    }
+
     h.push_str("\n  <h3>시험별 상세</h3>\n");
     h.push_str("  <p class=\"legend\">「허용 폭 대비」 막대 = 차이가 허용 폭에서 차지하는 비율(오른쪽 끝 세로선이 허용 폭). 건수 항목은 차이 0이어야 일치이므로 막대가 없다.");
     if has_structure {
@@ -691,8 +753,9 @@ pub fn render_html(r: &SuiteResult) -> String {
         if let Some(w) = c.wake.as_ref().filter(|_| !matches!(st, State::Skipped)) {
             let _ = write!(
                 extra,
-                " · 깨어남 지연 p99.9 {}",
-                fmt_value(w.p999_us as f64, Unit::Micros)
+                " · 깨어남 지연 p99.9 {} · 최대 {}",
+                fmt_value(w.p999_us as f64, Unit::Micros),
+                fmt_value(w.max_us as f64, Unit::Micros)
             );
         }
         let _ = writeln!(
@@ -709,6 +772,9 @@ pub fn render_html(r: &SuiteResult) -> String {
                 fmt_value(w.p999_us as f64, Unit::Micros),
                 fmt_value(w.max_us as f64, Unit::Micros)
             );
+        }
+        if let Some(s) = c.stalls.as_ref().filter(|s| s.count >= 1) {
+            let _ = writeln!(h, "  <p class=\"pcnote\">{}</p>", stall_note_text(s));
         }
         match &c.outcome {
             CaseOutcome::ExecFailed(reason) => {
@@ -728,6 +794,7 @@ pub fn render_html(r: &SuiteResult) -> String {
             CaseOutcome::Compared(items) => {
                 let _ = writeln!(h, "  <table>\n    <tr>{}</tr>", DETAIL_HEAD.concat());
                 let mut prev: Option<&str> = None;
+                let suffix = c.stalls.as_ref().and_then(stall_suffix_text);
                 for i in items {
                     if let Some(sec) = i.section.as_deref()
                         && prev != Some(sec)
@@ -750,7 +817,7 @@ pub fn render_html(r: &SuiteResult) -> String {
                         );
                     }
                     prev = i.section.as_deref();
-                    let _ = writeln!(h, "    {}", item_row(i));
+                    let _ = writeln!(h, "    {}", item_row(i, suffix.as_deref()));
                 }
                 h.push_str("  </table>\n");
             }
@@ -779,6 +846,16 @@ pub fn render_html(r: &SuiteResult) -> String {
             .to_string(),
     };
     defs.push(("PC 상태(깨어남 지연)", format!("시험이 도는 동안 검증 도구의 스레드 하나가 1ms 잠들기를 되풀이하며, 깨어나야 할 시각보다 얼마나 늦게 깨어났는지를 잰다. 이 PC의 CPU가 다른 일로 밀리면 값이 커지고, 그때는 부하기가 응답을 늦게 받아 Handicap 값만 길어질 수 있다. {busy_rule} 이 값은 판정에 쓰지 않는다.")));
+    defs.push((
+        "멈춤",
+        match stall_limit_us(r.os) {
+            Some(limit) => format!(
+                "시험별 상세의 깨어남 지연에서 1ms 잠들기가 {} 넘게 늦게 깨어난 때를 멈춤 하나로 센다. 멈춤이 한 번이라도 있으면 그 시험에 「PC가 멈춘 때가 있었다」고 적는다. 초 번호는 정답 서버가 첫 요청을 읽은 초부터 센 번호이고, 초별 줄이 있는 시험에서는 그 줄의 번호와 같다. 초마다의 수는 그 초에 걸친 멈춤 수이다(두 초에 걸친 멈춤은 두 초에 모두 적는다). 「요청 구간 밖」은 첫 요청보다 앞이나 마지막 응답보다 뒤의 초이고 멈춤이 있던 초의 수로 적는다. 초별 응답 시간 줄의 덧말은 가장 어긋난 초 하나만 적는다. 재는 스레드는 하나이고 검증 도구가 도는 PC만 잰다. 기준보다 짧은 멈춤, 다른 스레드만 밀린 때, Handicap이 다른 PC에서 도는 때의 그 PC는 보지 못한다. 그래서 이 표시가 없다는 것은 PC가 조용했다는 증거가 아니다. 이 값은 판정에 쓰지 않는다. 기준 값의 근거는 저장소의 docs/dev/measurement-verification.md 「PC 상태」에 적었다.",
+                fmt_value(limit as f64, Unit::Micros)
+            ),
+            None => "이 운영체제에서는 기준을 잰 적이 없어 「PC가 멈춘 때가 있었다」는 표시를 하지 않는다. 이 표시가 없다는 것은 PC가 조용했다는 증거가 아니다.".to_string(),
+        },
+    ));
     if has_structure {
         defs.push(("요청 꼬리표", "스텝이 여러 개인 시험에서는 시나리오의 요청 주소에 VU 번호·반복 번호·반복 안 회차를 실어 보내고, 정답 서버가 요청마다 그 값과 스텝 이름(경로)을 기록한다. 꼬리표는 Handicap이 실어 보낸 값이므로 그것만 믿지 않고, 정답 서버가 직접 본 도착 순서와 시각으로 따로 확인한다: 같은 VU 번호의 요청이 겹치지 않는지(「VU 번호 겹침」), 한 반복의 스텝이 시나리오 순서대로 왔는지(「스텝 순서가 어긋난 반복」), 반복 번호가 0부터 빠짐없이 이어지는지(「반복 번호가 빠진 VU」). 이 세 행은 정답 서버가 센 수를 기대값 0과 맞댄다.".to_string()));
         defs.push(("아래–위 한계로 판정하는 행", "분기 결정 수, 조건 반복의 진입 수·시작한 회차 수·마치지 못한 반복 수는 요청으로 곧바로 드러나지 않는다. 실행 시간이 끝나면 결정이나 진입은 기록되었는데 그 뒤 요청은 나가지 않은 반복이 VU마다 하나까지 생길 수 있기 때문이다. 이 행들은 정답 서버 기록에서 센 두 값(아래 한계와 위 한계) 사이에 Handicap 값이 있으면 일치로 판정하고, 「정답 서버」 칸에 두 한계를 함께 적었다.".to_string()));
@@ -1035,6 +1112,8 @@ fn case_json(c: &CaseResult, c_os: &str) -> Value {
                 "p999_us": w.p999_us,
                 "max_us": w.max_us,
                 "busy": w.busy(c_os),
+                "stall_limit_us": stall_limit_us(c_os),
+                "stalls": c.stalls.as_ref().map(stalls_json),
             }),
         );
     }
@@ -1094,6 +1173,25 @@ fn case_json(c: &CaseResult, c_os: &str) -> Value {
                 .collect();
             obj.insert("items".to_string(), Value::Array(rows));
         }
+    }
+    v
+}
+
+fn stalls_json(s: &Stalls) -> Value {
+    let mut v = json!({"count": s.count, "max_us": s.max_us});
+    if let Some(n) = &s.numbered {
+        let obj = v.as_object_mut().expect("object");
+        let seconds: Vec<Value> = n
+            .seconds
+            .iter()
+            .map(|x| json!({"second": x.second, "count": x.count, "max_us": x.max_us}))
+            .collect();
+        obj.insert("seconds".to_string(), Value::Array(seconds));
+        obj.insert("hidden_seconds".to_string(), json!(n.hidden_seconds));
+        obj.insert(
+            "outside".to_string(),
+            json!({"seconds": n.outside_seconds, "max_us": n.outside_max_us}),
+        );
     }
     v
 }

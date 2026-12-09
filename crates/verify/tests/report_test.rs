@@ -10,7 +10,7 @@ use handicap_verify::report::{
     summary_line,
 };
 use handicap_verify::tolerance::{Tolerances, default_edge_margin_ms};
-use handicap_verify::wake::{WakeDelay, busy_p999_us};
+use handicap_verify::wake::{Numbered, StallSecond, Stalls, WakeDelay, busy_p999_us};
 use serde_json::{Value, json};
 
 #[allow(clippy::too_many_arguments)]
@@ -1131,7 +1131,18 @@ fn write_extreme_sample() {
         ),
         "유지 구간",
     ));
-    let steady = steady_case_result(steady_items);
+    let mut steady = steady_case_result(steady_items);
+    steady.wake = Some(wake(287));
+    steady.stalls = Some(stalls(
+        123_456,
+        2_500_000,
+        Some(numbered(
+            (0..20).map(|k| sec(k, 9, 2_500_000 - k as u64)).collect(),
+            1_037,
+            1_012,
+            1_876_543,
+        )),
+    ));
     let expected_row = |label: &str, truth: f64| {
         with_reference(
             item(
@@ -1755,13 +1766,13 @@ fn quiet_case_shows_wake_delay_without_busy_note() {
     let mut r = simple();
     r.cases[0].wake = Some(wake(287));
     let html = render_html(&r);
-    assert!(html.contains(" · 깨어남 지연 p99.9 287µs</span></h4>"));
+    assert!(html.contains(" · 깨어남 지연 p99.9 287µs · 최대 4.287ms</span></h4>"));
     assert!(!html.contains("이 시험이 도는 동안 PC가 바빴다"));
     assert!(!html.contains("PC가 바빴던 시험"));
     let v = raw_json(&r);
     assert_eq!(
         v["cases"][0]["wake_delay"],
-        json!({"samples": 23_000, "p50_us": 256, "p99_us": 266, "p999_us": 287, "max_us": 4_287, "busy": false})
+        json!({"samples": 23_000, "p50_us": 256, "p99_us": 266, "p999_us": 287, "max_us": 4_287, "busy": false, "stall_limit_us": 5000, "stalls": null})
     );
 }
 
@@ -1789,7 +1800,7 @@ fn os_without_threshold_shows_value_only() {
     r.tolerances_measured_here = false;
     r.cases[1].wake = Some(wake(50_000));
     let html = render_html(&r);
-    assert!(html.contains(" · 깨어남 지연 p99.9 50.000ms</span></h4>"));
+    assert!(html.contains(" · 깨어남 지연 p99.9 50.000ms · 최대 54.000ms</span></h4>"));
     assert!(!html.contains("이 시험이 도는 동안 PC가 바빴다"));
     assert!(!html.contains("PC가 바빴던 시험"));
     assert!(
@@ -1805,6 +1816,257 @@ fn case_without_wake_delay_has_no_key() {
     let v = raw_json(&simple());
     assert!(v["cases"][0].get("wake_delay").is_none());
     assert!(!render_html(&simple()).contains(" · 깨어남 지연 p99.9 "));
+}
+
+fn stalls(count: u64, max_us: u64, numbered: Option<Numbered>) -> Stalls {
+    Stalls {
+        limit_us: 5_000,
+        count,
+        max_us,
+        numbered,
+    }
+}
+
+fn sec(second: i64, count: u64, max_us: u64) -> StallSecond {
+    StallSecond {
+        second,
+        count,
+        max_us,
+    }
+}
+
+fn numbered(seconds: Vec<StallSecond>, hidden: u64, outside: u64, outside_max: u64) -> Numbered {
+    Numbered {
+        seconds,
+        hidden_seconds: hidden,
+        outside_seconds: outside,
+        outside_max_us: outside_max,
+    }
+}
+
+#[test]
+fn head_line_always_shows_max() {
+    let mut r = simple();
+    r.cases[0].wake = Some(wake(287));
+    let html = render_html(&r);
+    assert!(html.contains(" · 깨어남 지연 p99.9 287µs · 최대 4.287ms</span></h4>"));
+}
+
+#[test]
+fn stalled_case_gets_note_without_busy_mark() {
+    let mut r = two_cases();
+    r.cases[1].wake = Some(wake(287));
+    r.cases[1].stalls = Some(stalls(
+        3,
+        101_199,
+        Some(numbered(
+            vec![sec(3, 2, 101_199), sec(16, 1, 7_074)],
+            0,
+            2,
+            6_100,
+        )),
+    ));
+    let html = render_html(&r);
+    assert!(html.contains("<p class=\"pcnote\">이 시험이 도는 동안 PC가 멈춘 때가 있었다: 1ms 잠들기가 5.000ms 넘게 늦게 깨어난 것이 3번, 가장 길게는 101.199ms. 멈춤이 있던 초: 3(101.199ms), 16(7.074ms). 요청 구간 밖: 2초(가장 길게 6.100ms). 초 경계나 위쪽 백분위의 차이에 섞였을 수 있다. 판정은 바꾸지 않았다.</p>"));
+    assert!(!html.contains("이 시험이 도는 동안 PC가 바빴다"));
+    assert!(
+        html.contains("<p class=\"legend\">멈춤이 있었던 시험: 2. 값은 시험별 상세에 있다.</p>")
+    );
+    let v = raw_json(&r);
+    assert_eq!(v["cases"][1]["verdict"], json!("불일치"));
+    assert_eq!(
+        v["cases"][1]["wake_delay"]["stalls"],
+        json!({"count": 3, "max_us": 101_199, "seconds": [{"second": 3, "count": 2, "max_us": 101_199}, {"second": 16, "count": 1, "max_us": 7_074}], "hidden_seconds": 0, "outside": {"seconds": 2, "max_us": 6_100}})
+    );
+    assert_eq!(v["cases"][1]["wake_delay"]["stall_limit_us"], json!(5_000));
+}
+
+#[test]
+fn hidden_seconds_are_counted_in_the_note() {
+    let mut r = simple();
+    r.cases[0].wake = Some(wake(287));
+    r.cases[0].stalls = Some(stalls(
+        9,
+        101_199,
+        Some(numbered(
+            vec![sec(3, 2, 101_199), sec(16, 1, 7_074)],
+            4,
+            0,
+            0,
+        )),
+    ));
+    let html = render_html(&r);
+    assert!(html.contains(" 멈춤이 있던 초: 3(101.199ms), 16(7.074ms) · 그 밖 4초. 초 경계나"));
+    assert!(!html.contains("요청 구간 밖:"));
+}
+
+#[test]
+fn unnumbered_stalls_show_count_only() {
+    let mut r = simple();
+    r.cases[0].wake = Some(wake(287));
+    r.cases[0].stalls = Some(stalls(2, 9_000, None));
+    let html = render_html(&r);
+    assert!(html.contains("넘게 늦게 깨어난 것이 2번, 가장 길게는 9.000ms. 초 경계나"));
+    assert!(!html.contains("멈춤이 있던 초:"));
+    let v = raw_json(&r);
+    assert_eq!(
+        v["cases"][0]["wake_delay"]["stalls"],
+        json!({"count": 2, "max_us": 9_000})
+    );
+}
+
+#[test]
+fn zero_stalls_has_no_note_but_keeps_json() {
+    let mut r = simple();
+    r.cases[0].wake = Some(wake(287));
+    r.cases[0].stalls = Some(stalls(0, 0, Some(numbered(vec![], 0, 0, 0))));
+    let html = render_html(&r);
+    assert!(!html.contains("PC가 멈춘 때가 있었다:"));
+    assert!(!html.contains("멈춤이 있었던 시험"));
+    let v = raw_json(&r);
+    assert_eq!(
+        v["cases"][0]["wake_delay"]["stalls"],
+        json!({"count": 0, "max_us": 0, "seconds": [], "hidden_seconds": 0, "outside": {"seconds": 0, "max_us": 0}})
+    );
+}
+
+#[test]
+fn stall_and_busy_notes_both_show_busy_first() {
+    let mut r = simple();
+    r.cases[0].wake = Some(wake(3_510));
+    r.cases[0].stalls = Some(stalls(1, 9_000, None));
+    let html = render_html(&r);
+    let busy = html
+        .find("이 시험이 도는 동안 PC가 바빴다")
+        .expect("바쁨 글");
+    let stall = html.find("PC가 멈춘 때가 있었다:").expect("멈춤 글");
+    assert!(busy < stall);
+}
+
+#[test]
+fn failed_case_keeps_stall_note() {
+    let mut r = suite(vec![case(
+        "timeout",
+        "타임아웃",
+        CaseOutcome::ExecFailed("정답 서버 기록이 정착하지 않음".to_string()),
+    )]);
+    r.cases[0].wake = Some(wake(287));
+    r.cases[0].stalls = Some(stalls(1, 9_000, None));
+    let html = render_html(&r);
+    assert!(html.contains("PC가 멈춘 때가 있었다: 1ms 잠들기가 5.000ms 넘게"));
+}
+
+#[test]
+fn os_without_stall_limit() {
+    let mut r = simple();
+    r.os = "windows";
+    r.tolerances_measured_here = false;
+    r.cases[0].wake = Some(wake(50_000));
+    let html = render_html(&r);
+    assert!(html.contains(
+        "이 운영체제에서는 기준을 잰 적이 없어 「PC가 멈춘 때가 있었다」는 표시를 하지 않는다."
+    ));
+    let v = raw_json(&r);
+    assert_eq!(v["cases"][0]["wake_delay"]["stall_limit_us"], Value::Null);
+    assert_eq!(v["cases"][0]["wake_delay"]["stalls"], Value::Null);
+}
+
+#[test]
+fn definitions_explain_stalls() {
+    let html = render_html(&simple());
+    assert!(html.contains("<dt>멈춤</dt>"));
+    assert!(html.contains("시험별 상세의 깨어남 지연에서 1ms 잠들기가 5.000ms 넘게 늦게 깨어난 때를 멈춤 하나로 센다. 멈춤이 한 번이라도 있으면 그 시험에 「PC가 멈춘 때가 있었다」고 적는다. 초 번호는 정답 서버가 첫 요청을 읽은 초부터 센 번호이고, 초별 줄이 있는 시험에서는 그 줄의 번호와 같다. 초마다의 수는 그 초에 걸친 멈춤 수이다(두 초에 걸친 멈춤은 두 초에 모두 적는다). 「요청 구간 밖」은 첫 요청보다 앞이나 마지막 응답보다 뒤의 초이고 멈춤이 있던 초의 수로 적는다. 초별 응답 시간 줄의 덧말은 가장 어긋난 초 하나만 적는다. 재는 스레드는 하나이고 검증 도구가 도는 PC만 잰다. 기준보다 짧은 멈춤, 다른 스레드만 밀린 때, Handicap이 다른 PC에서 도는 때의 그 PC는 보지 못한다. 그래서 이 표시가 없다는 것은 PC가 조용했다는 증거가 아니다. 이 값은 판정에 쓰지 않는다. 기준 값의 근거는 저장소의 docs/dev/measurement-verification.md 「PC 상태」에 적었다."));
+}
+
+fn second_row_case(stalls_value: Stalls) -> SuiteResult {
+    let note = "초 5개 · 다른 초: 16(746/745)";
+    let bad = in_section(
+        item(
+            "요청 수가 다른 초",
+            Unit::Count,
+            0.0,
+            1.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Mismatch,
+            Some(note),
+        ),
+        "초별",
+    );
+    let good = in_section(
+        item(
+            "오류 수가 다른 초",
+            Unit::Count,
+            0.0,
+            0.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Match,
+            Some(note),
+        ),
+        "초별",
+    );
+    let mut c = case("fixed", "고정 지연", CaseOutcome::Compared(vec![bad, good]));
+    c.wake = Some(wake(287));
+    c.stalls = Some(stalls_value);
+    suite(vec![c])
+}
+
+#[test]
+fn mismatched_second_row_gets_stall_suffix() {
+    let html = render_html(&second_row_case(stalls(
+        3,
+        9_000,
+        Some(numbered(
+            vec![sec(16, 2, 9_000), sec(17, 1, 6_000)],
+            0,
+            0,
+            0,
+        )),
+    )));
+    assert!(html.contains("초 5개 · 다른 초: 16(746/745) · 멈춤이 있던 초: 16, 17</div>"));
+    let html = render_html(&second_row_case(stalls(
+        3,
+        9_000,
+        Some(numbered(
+            vec![sec(16, 2, 9_000), sec(17, 1, 6_000)],
+            3,
+            0,
+            0,
+        )),
+    )));
+    assert!(
+        html.contains("초 5개 · 다른 초: 16(746/745) · 멈춤이 있던 초: 16, 17 · 그 밖 3초</div>")
+    );
+}
+
+#[test]
+fn matching_second_row_gets_no_stall_suffix() {
+    let html = render_html(&second_row_case(stalls(
+        3,
+        9_000,
+        Some(numbered(
+            vec![sec(16, 2, 9_000), sec(17, 1, 6_000)],
+            0,
+            0,
+            0,
+        )),
+    )));
+    assert_eq!(html.matches(" · 멈춤이 있던 초: ").count(), 1);
+    assert_eq!(
+        html.matches("초 5개 · 다른 초: 16(746/745)</div>").count(),
+        1
+    );
+}
+
+#[test]
+fn outside_only_stalls_add_no_suffix() {
+    let html = render_html(&second_row_case(stalls(
+        1,
+        9_000,
+        Some(numbered(vec![], 0, 1, 9_000)),
+    )));
+    assert!(!html.contains(" · 멈춤이 있던 초: "));
 }
 
 #[test]
