@@ -62,3 +62,13 @@ test("other-basis line pieces (spec F15)", () => {
   assert.equal(f.otherBasisPct(0.0007), "0.1%");
   assert.equal(f.otherBasisPct(0.33393994540491356), "33.4%");
 });
+test("fmtBoundary: multiples of 1000 are seconds, others exact ms", () => {
+  assert.equal(f.fmtBoundary(3000), W.secUnit("3"));
+  assert.equal(f.fmtBoundary(1000), "1초");
+  assert.equal(f.fmtBoundary(1500), "1,500ms");
+  assert.equal(f.fmtBoundary(2999.5), "2,999.5ms");
+  assert.equal(f.fmtBoundary(2500.1234), "2,500.123ms");
+  assert.equal(f.fmtBoundary(0), "0ms");
+  assert.equal(f.fmtBoundary(500), "500ms");
+  assert.equal(f.fmtBoundary(60000), "60초");
+});

@@ -32,4 +32,70 @@ export const W = {
   statusOk: "● 정상", // ko.ts: print.status.ok
   statusHasErrors: "▲ 오류 있음", // ko.ts: print.status.hasErrors
   errorSmall: (pct) => `오류 ${pct}`, // ko.ts: print.status.errorSmall
+  msExact: (s) => `${s}ms`, // ko.ts: print.fmt.msExact
+  class3xx: "3xx", // ko.ts: print.table.class3xx
+  colNone: "응답 없음", // ko.ts: print.table.none
+  colNotSent: "보내지 않음", // ko.ts: print.table.notSent
+  colResidual: "그중: 응답 받은 뒤 실패", // ko.ts: print.table.residual
+  foldNote: (label, parts) => `※ ${label}: ${parts}`, // ko.ts: print.columns.foldNote
+  foldPart: (code, n) => `${code} ${n}건`, // ko.ts: print.columns.foldPart
+  remainderLine: (n, parts) => `나머지 ${n}개 단계: ${parts} (전체 목록은 표준판)`, // ko.ts: print.status.remainder.line
+  remainderAllOk: (n) => `나머지 ${n}개 단계: 모두 정상`, // ko.ts: print.status.remainder.allOk
+  statsTotal: "모든 단계", // ko.ts: print.stats.total
+  statsCols: ["단계", "최소", "평균", "p50", "p90", "p95", "p99", "최대", "표준편차"], // ko.ts: print.stats.cols
+  speedTotal: "모든 단계", // ko.ts: print.speed.totalRow
+  speedColBar: "응답 속도 비율", // ko.ts: print.speed.colBar
+  speedColFail: "실패", // ko.ts: print.speed.colFail
+  speedHeadWithin: (b) => `1초–${b}`, // ko.ts: print.speed.headWithin
+  speedHeadOver: (b) => `${b} 초과`, // ko.ts: print.speed.headOver
+  setupClosedPrefix: "가상 사용자 ", // ko.ts: print.setup.closed.prefix
+  setupClosedUnit: "명", // ko.ts: print.setup.closed.unit
+  setupClosedGa: "이", // ko.ts: print.setup.closed.ga
+  setupClosedEun: "은", // ko.ts: print.setup.closed.eun
+  setupClosedFailedSentence: "실패한 사용자는 본 스텝을 실행하지 않았습니다. ", // ko.ts: print.setup.closed.failedSentence
+  setupClosedTail: "준비 스텝은 사용자마다 한 번 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.", // ko.ts: print.setup.closed.tail
+  setupOpenPrefix: "슬롯 ", // ko.ts: print.setup.open.prefix
+  setupOpenUnit: "개", // ko.ts: print.setup.open.unit
+  setupOpenGa: "가", // ko.ts: print.setup.open.ga
+  setupOpenEun: "는", // ko.ts: print.setup.open.eun
+  setupOpenFailedSentence: "실패한 슬롯은 run에서 빠졌습니다. ", // ko.ts: print.setup.open.failedSentence
+  setupOpenTail: "준비 스텝은 슬롯마다 한 번 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.", // ko.ts: print.setup.open.tail
+  setupOf: " 중 ", // ko.ts: print.setup.of
+  setupDoneAll: " 모두 준비를 마쳤습니다. ", // ko.ts: print.setup.doneAll
+  setupDone: " 준비를 마쳤습니다. ", // ko.ts: print.setup.done
+  setupDoneThenFail: " 준비를 마쳤고 ", // ko.ts: print.setup.doneThenFail
+  setupFailedWord: "실패", // ko.ts: print.setup.failedWord
+  setupFailedEnd: "했습니다. ", // ko.ts: print.setup.failedEnd
+  setupInterrupted: " 준비 도중 측정이 끝났습니다. ", // ko.ts: print.setup.interrupted
+  setupKindsLead: "실패 종류: ", // ko.ts: print.setup.kindsLead
+  setupKindsSep: " · ", // ko.ts: print.setup.kindsSep
+  setupKindCount: (label, n) => `${label} ${n}`, // ko.ts: print.setup.kindCount
+  setupCodeCount: (label, n) => `${label}: ${n}`, // ko.ts: print.setup.codeCount
+  setupCodeSep: " · ", // ko.ts: print.setup.codeSep
+  otherOs: (n) => `기타 (운영체제 오류 ${n})`, // ko.ts: report.errorKinds.otherOs
+};
+
+/** 전송 실패 종류(와이어 글자) → 화면 낱말. ko.ts: report.errorKinds.labels (test/words.test.mjs가 열쇠마다 대조한다). */
+export const ERROR_KIND_LABELS = {
+  connect_refused: "연결 거부",
+  connection_reset: "연결 끊김(reset)",
+  connect_timeout: "연결 수립 타임아웃",
+  timeout: "요청 타임아웃",
+  dns: "DNS 실패",
+  tls: "TLS 실패",
+  local_port_exhaustion: "테스터 포트 고갈",
+  blank_var: "보내지 않음 (앞 스텝 값 없음)",
+  read_body: "응답 본문 읽기 실패",
+  status_assert: "상태 코드 검증 실패",
+  http_status: "상태 코드 400 이상",
+  extract: "값 추출 실패",
+  unknown_var: "정의되지 않은 변수",
+  malformed_template: "잘못된 변수 표기",
+  cast_failed: "타입 변환 실패",
+  connection_aborted: "연결 중단(abort)",
+  network_unreachable: "네트워크 도달 불가",
+  permission_denied: "연결 차단됨(권한)",
+  too_many_open_files: "테스터 파일 핸들 부족",
+  canceled: "요청 취소됨(연결 닫힘)",
+  other: "기타",
 };

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { W } from "../src/words.mjs";
+import { W, ERROR_KIND_LABELS } from "../src/words.mjs";
 
 const koTs = readFileSync(new URL("../../../ui/src/i18n/ko.ts", import.meta.url), "utf8");
 
@@ -70,6 +70,59 @@ const MAP = {
   statusOk: [["print", "status"], "ok", "● 정상"],
   statusHasErrors: [["print", "status"], "hasErrors", "▲ 오류 있음"],
   errorSmall: [["print", "status"], "errorSmall", ["errorSmall: (pct: string) => `오류 ${pct}`"]],
+  msExact: [fmt, "msExact", ["msExact: (s: string) => `${s}ms`"]],
+  class3xx: [["print", "table"], "class3xx", "3xx"],
+  colNone: [["print", "table"], "none", "응답 없음"],
+  colNotSent: [["print", "table"], "notSent", "보내지 않음"],
+  colResidual: [["print", "table"], "residual", "그중: 응답 받은 뒤 실패"],
+  foldNote: [["print", "columns"], "foldNote", ["foldNote: (label: string, parts: string) => `※ ${label}: ${parts}`"]],
+  foldPart: [["print", "columns"], "foldPart", ["foldPart: (code: number, n: string) => `${code} ${n}건`"]],
+  remainderLine: [
+    ["print", "status", "remainder"],
+    "line",
+    ["line: (n: number, parts: string) =>", "`나머지 ${n}개 단계: ${parts} (전체 목록은 표준판)`"],
+  ],
+  remainderAllOk: [["print", "status", "remainder"], "allOk", ["allOk: (n: number) => `나머지 ${n}개 단계: 모두 정상`"]],
+  statsTotal: [["print", "stats"], "total", "모든 단계"],
+  statsCols: [["print", "stats"], "cols", [`cols: [${W.statsCols.map((c) => JSON.stringify(c)).join(", ")}]`]],
+  speedTotal: [["print", "speed"], "totalRow", "모든 단계"],
+  speedColBar: [["print", "speed"], "colBar", "응답 속도 비율"],
+  speedColFail: [["print", "speed"], "colFail", "실패"],
+  speedHeadWithin: [["print", "speed"], "headWithin", ["headWithin: (b: string) => `1초–${b}`"]],
+  speedHeadOver: [["print", "speed"], "headOver", ["headOver: (b: string) => `${b} 초과`"]],
+  setupClosedPrefix: [["print", "setup", "closed"], "prefix", "가상 사용자 "],
+  setupClosedUnit: [["print", "setup", "closed"], "unit", "명"],
+  setupClosedGa: [["print", "setup", "closed"], "ga", "이"],
+  setupClosedEun: [["print", "setup", "closed"], "eun", "은"],
+  setupClosedFailedSentence: [["print", "setup", "closed"], "failedSentence", "실패한 사용자는 본 스텝을 실행하지 않았습니다. "],
+  setupClosedTail: [
+    ["print", "setup", "closed"],
+    "tail",
+    "준비 스텝은 사용자마다 한 번 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.",
+  ],
+  setupOpenPrefix: [["print", "setup", "open"], "prefix", "슬롯 "],
+  setupOpenUnit: [["print", "setup", "open"], "unit", "개"],
+  setupOpenGa: [["print", "setup", "open"], "ga", "가"],
+  setupOpenEun: [["print", "setup", "open"], "eun", "는"],
+  setupOpenFailedSentence: [["print", "setup", "open"], "failedSentence", "실패한 슬롯은 run에서 빠졌습니다. "],
+  setupOpenTail: [
+    ["print", "setup", "open"],
+    "tail",
+    "준비 스텝은 슬롯마다 한 번 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.",
+  ],
+  setupOf: [["print", "setup"], "of", " 중 "],
+  setupDoneAll: [["print", "setup"], "doneAll", " 모두 준비를 마쳤습니다. "],
+  setupDone: [["print", "setup"], "done", " 준비를 마쳤습니다. "],
+  setupDoneThenFail: [["print", "setup"], "doneThenFail", " 준비를 마쳤고 "],
+  setupFailedWord: [["print", "setup"], "failedWord", "실패"],
+  setupFailedEnd: [["print", "setup"], "failedEnd", "했습니다. "],
+  setupInterrupted: [["print", "setup"], "interrupted", " 준비 도중 측정이 끝났습니다. "],
+  setupKindsLead: [["print", "setup"], "kindsLead", "실패 종류: "],
+  setupKindsSep: [["print", "setup"], "kindsSep", " · "],
+  setupKindCount: [["print", "setup"], "kindCount", ["kindCount: (label: string, n: string) => `${label} ${n}`"]],
+  setupCodeCount: [["print", "setup"], "codeCount", ["codeCount: (label: string, n: string) => `${label}: ${n}`"]],
+  setupCodeSep: [["print", "setup"], "codeSep", " · "],
+  otherOs: [["report", "errorKinds"], "otherOs", ["otherOs: (n: string) => `기타 (운영체제 오류 ${n})`"]],
 };
 
 test("every W entry is tied to a ko.ts key in the map", () => {
@@ -105,4 +158,30 @@ test("function words produce the template's output", () => {
   assert.equal(W.otherLine("유지 구간", "1.0", "5 ms", "0.0%"), "유지 구간: 초당 요청 1.0 · p95 5 ms · 오류 0.0%");
   assert.equal(W.otherLine("전체 구간", "1.0", null, "0.0%"), "전체 구간: 초당 요청 1.0 · p95 — · 오류 0.0%");
   assert.equal(W.errorSmall("10.0%"), "오류 10.0%");
+});
+
+test("error kind labels: every key and word sits in report.errorKinds.labels", () => {
+  // labels 블록은 `} as Record<string, string>,`로 닫혀 section()이 못 읽는다.
+  const kinds = section(["report", "errorKinds"]);
+  const from = kinds.indexOf("labels: {\n") + "labels: {\n".length;
+  const block = kinds.slice(from, kinds.indexOf("} as Record<string, string>", from));
+  for (const [kind, word] of Object.entries(ERROR_KIND_LABELS)) {
+    const re = new RegExp(`^ *${escRe(kind)}: "${escRe(encode(word))}",?$`, "m");
+    assert.ok(re.test(block), `${kind}: ${word} not in report.errorKinds.labels`);
+  }
+  const keys = [...block.matchAll(/^ {8}(\w+):/gm)].map((m) => m[1]);
+  assert.deepEqual(Object.keys(ERROR_KIND_LABELS).sort(), keys.sort());
+});
+
+test("table-check function words produce the template's output", () => {
+  assert.equal(W.foldNote("기타 4xx", "401 3건 · 403 2건"), "※ 기타 4xx: 401 3건 · 403 2건");
+  assert.equal(W.foldPart(401, "3"), "401 3건");
+  assert.equal(W.remainderAllOk(1), "나머지 1개 단계: 모두 정상");
+  assert.equal(W.remainderLine(2, "오류 1 · 주의 1"), "나머지 2개 단계: 오류 1 · 주의 1 (전체 목록은 표준판)");
+  assert.equal(W.speedHeadWithin("3초"), "1초–3초");
+  assert.equal(W.speedHeadOver("3초"), "3초 초과");
+  assert.equal(W.msExact("1,500"), "1,500ms");
+  assert.equal(W.setupKindCount("연결 거부", "2"), "연결 거부 2");
+  assert.equal(W.setupCodeCount("200", "5"), "200: 5");
+  assert.equal(W.otherOs("5"), "기타 (운영체제 오류 5)");
 });

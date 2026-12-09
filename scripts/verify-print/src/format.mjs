@@ -84,3 +84,13 @@ export function hasSample(sample, c) {
   if (sample === "failed") return c.errors - c.notSent > 0;
   return c.count - c.notSent > 0;
 }
+
+/** F14: 속도 구간 머리글의 경계 글자(ms 입력). 0이 아닌 1000의 배수는 「N초」, 그 밖은 소수 셋째 자리까지(뒤 0 없음)의 「Nms」. */
+export function fmtBoundary(ms) {
+  if (ms !== 0 && ms % 1000 === 0) return W.secUnit(String(ms / 1000));
+  const text = (Math.round(ms * 1000) / 1000).toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 3,
+  });
+  return W.msExact(text);
+}

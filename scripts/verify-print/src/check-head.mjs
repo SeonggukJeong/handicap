@@ -14,12 +14,12 @@ import {
   otherBasisPct,
 } from "./format.mjs";
 
-function bundle(name) {
+export function bundle(name) {
   return { name, cells: 0, bad: [] };
 }
 
 /** 한 칸을 맞댄다: 칸 수 1을 올리고 다르면 어긋난 칸으로 적는다. */
-function compare(b, where, shown, expected) {
+export function compare(b, where, shown, expected) {
   b.cells += 1;
   if (shown !== expected) b.bad.push({ where, shown: String(shown), expected: String(expected) });
 }
@@ -35,7 +35,7 @@ export function checkIdent(screen, runId) {
   return b;
 }
 
-const OTHER_LINE = /^(.+): 초당 요청 (\S+) · p95 (—|\S+ ms) · 오류 (\S+)$/u;
+const OTHER_LINE = new RegExp(`^(.+): 초당 요청 (\\S+) · p95 (${W.speedDash}|\\S+ ms) · 오류 (\\S+)$`, "u");
 
 /** R13: 다른 기준 줄. */
 export function checkBasisOther(screen, report, seen) {
@@ -56,7 +56,7 @@ export function checkBasisOther(screen, report, seen) {
   const want = {
     label: report.basis.selected === "steady" ? W.basisWhole : W.basisSteady,
     rps: otherBasisRps(other.rps),
-    p95: dash ? "—" : otherBasisP95(other.p95_ms),
+    p95: dash ? W.speedDash : otherBasisP95(other.p95_ms),
     pct,
   };
   if (m === null) {
