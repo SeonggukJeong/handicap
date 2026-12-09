@@ -5,32 +5,104 @@ import { W } from "../src/words.mjs";
 
 const koTs = readFileSync(new URL("../../../ui/src/i18n/ko.ts", import.meta.url), "utf8");
 
-// ko.ts는 NBSP를   이스케이프로 적는다.
-const inKo = (text) => koTs.includes(text.replaceAll(" ", "\\u00a0"));
+// ko.ts는 NBSP를   이스케이프로 적는다.
+const encode = (text) => text.replaceAll(String.fromCharCode(0xa0), "\\u00a0");
+const escRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-test("plain words are in ko.ts as quoted strings", () => {
-  const plain = {
-    dash: W.dash,
-    speedDash: W.speedDash,
-    msUnderOne: W.msUnderOne,
-    capSec: W.capSec,
-    pctUnderTenth: W.pctUnderTenth,
-    statCapped: W.statCapped,
-    rpsUnit: W.rpsUnit,
-  };
-  for (const [name, text] of Object.entries(plain)) {
-    assert.ok(inKo(`"${text}"`), `W.${name} = ${JSON.stringify(text)} not found in ko.ts`);
+/** 열쇠 경로(바깥부터)의 블록 본문. 각 블록은 `  key: {` 줄에서 같은 들여쓰기의 닫는 줄까지다. */
+function section(path) {
+  let text = koTs;
+  path.forEach((key, depth) => {
+    const m = new RegExp(`^( {${2 * (depth + 1)}})${escRe(key)}: \\{\\n`, "m").exec(text);
+    assert.ok(m, `ko.ts block ${path.join(".")} (at ${key}) not found`);
+    const from = m.index + m[0].length;
+    const close = new RegExp(`^${m[1]}\\},?$`, "m").exec(text.slice(from));
+    assert.ok(close, `ko.ts block ${path.join(".")} has no closing line`);
+    text = text.slice(from, from + close.index);
+  });
+  return text;
+}
+
+// W 열쇠 → [ko.ts 열쇠 경로, 글자 또는 템플릿 조각들].
+// 글자(string)는 `열쇠: "글자"`로, 조각 배열은 열쇠 줄과 템플릿의 고정 글자가 모두 그 블록에 있는지로 대조한다.
+const fmt = ["print", "fmt"];
+const kpi = (name) => ["print", "kpi", name];
+const MAP = {
+  dash: [fmt, "noTarget", "–"],
+  speedDash: [["print", "speed"], "dash", "—"],
+  msUnderOne: [fmt, "msUnderOne", "1ms 미만"],
+  capSec: [fmt, "capSec", "60초 이상"],
+  pctUnderTenth: [fmt, "pctUnderTenth", "0.1% 미만"],
+  rpsUnit: [fmt, "rpsUnit", "건/초"],
+  statCapped: [["report", "stats"], "capped", "≥\u00a060,000"],
+  orMore: [fmt, "orMore", ["orMore: (s: string) => `${s} 이상`"]],
+  msUnit: [fmt, "ms", ["ms: (n: number) => `${n}ms`"]],
+  secUnit: [fmt, "sec", ["sec: (v: string) => `${v}초`"]],
+  statUs: [["print", "stats"], "us", ["us: (n: number) => `${n}µs`"]],
+  noCriteria: [["print", "verdict"], "noCriteria", "기준 미설정"],
+  kpiNoTarget: [["print", "kpi"], "noTarget", "목표 없음 (참고값)"],
+  kpiRps: [kpi("rps"), "label", "처리량"],
+  kpiMean: [kpi("mean"), "label", "평균 응답 시간"],
+  kpiP95: [kpi("p95"), "label", "95% 응답 시간"],
+  kpiErr: [kpi("errorRate"), "label", "오류율"],
+  kpiRpsExplain: [kpi("rps"), "explain", "1초에 처리한 요청 수. 클수록 많이 감당합니다."],
+  kpiMeanExplain: [kpi("mean"), "explain", "요청을 보내고 답을 받기까지 걸린 시간의 평균."],
+  kpiP95Explain: [kpi("p95"), "explain", "100번 중 95번은 이 시간 안에 답을 받았습니다."],
+  kpiErrExplain: [
+    kpi("errorRate"),
+    "explain",
+    ["explain: (errors: string, total: string) =>", "`전체 요청 중 실패한 비율. 실패 ${errors}건 / 전체 ${total}건`"],
+  ],
+  basisSteady: [["report", "basis"], "steady", "유지 구간"],
+  basisWhole: [["report", "basis"], "whole", "전체 구간"],
+  otherLine: [
+    ["report", "basis"],
+    "otherLine",
+    [
+      "otherLine: (label: string, rps: string, p95: string | null, errPct: string) =>",
+      "`${label}: 초당 요청 ${rps} · ${p95 === null ? \"p95 —\" : `p95 ${p95}`} · 오류 ${errPct}`",
+    ],
+  ],
+  colCount: [["print", "columns"], "count", "요청 수"],
+  colP95: [["print", "columns"], "p95", "95% 응답"],
+  colStatus: [["print", "columns"], "status", "상태"],
+  class2xx: [["print", "table"], "class2xx", "2xx"],
+  statusOk: [["print", "status"], "ok", "● 정상"],
+  statusHasErrors: [["print", "status"], "hasErrors", "▲ 오류 있음"],
+  errorSmall: [["print", "status"], "errorSmall", ["errorSmall: (pct: string) => `오류 ${pct}`"]],
+};
+
+test("every W entry is tied to a ko.ts key in the map", () => {
+  assert.deepEqual(Object.keys(W).sort(), Object.keys(MAP).sort());
+});
+
+test("plain words: key and value match together inside the named block", () => {
+  for (const [name, [path, key, want]] of Object.entries(MAP)) {
+    if (typeof want !== "string") continue;
+    assert.equal(W[name], want, `W.${name} differs from the map`);
+    const block = section(path);
+    const re = new RegExp(`^ *${escRe(key)}:\\s*"${escRe(encode(want))}",?$`, "m");
+    assert.ok(re.test(block), `W.${name} = ${JSON.stringify(want)} not at ${path.join(".")}.${key}`);
   }
 });
 
-test("function words keep ko.ts's template shape", () => {
-  // 함수 꼴은 ko.ts에 적힌 템플릿 조각과 같은 모양으로 나와야 한다.
-  assert.ok(koTs.includes("orMore: (s: string) => `${s} 이상`"));
+test("function words: key line and fixed template text match inside the named block", () => {
+  for (const [name, [path, , parts]] of Object.entries(MAP)) {
+    if (typeof parts === "string") continue;
+    const block = section(path);
+    for (const part of parts) {
+      assert.ok(block.includes(encode(part)), `W.${name}: ${part} not in ${path.join(".")}`);
+    }
+  }
+});
+
+test("function words produce the template's output", () => {
   assert.equal(W.orMore("X"), "X 이상");
-  assert.ok(koTs.includes("ms: (n: number) => `${n}ms`"));
   assert.equal(W.msUnit(9), "9ms");
-  assert.ok(koTs.includes("sec: (v: string) => `${v}초`"));
   assert.equal(W.secUnit("0.01"), "0.01초");
-  assert.ok(koTs.includes("us: (n: number) => `${n}µs`"));
   assert.equal(W.statUs(999), "999µs");
+  assert.equal(W.kpiErrExplain("21", "630"), "전체 요청 중 실패한 비율. 실패 21건 / 전체 630건");
+  assert.equal(W.otherLine("유지 구간", "1.0", "5 ms", "0.0%"), "유지 구간: 초당 요청 1.0 · p95 5 ms · 오류 0.0%");
+  assert.equal(W.otherLine("전체 구간", "1.0", null, "0.0%"), "전체 구간: 초당 요청 1.0 · p95 — · 오류 0.0%");
+  assert.equal(W.errorSmall("10.0%"), "오류 10.0%");
 });

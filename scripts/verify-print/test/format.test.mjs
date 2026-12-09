@@ -4,7 +4,8 @@ import { W } from "../src/words.mjs";
 import * as f from "../src/format.mjs";
 
 test("norm folds whitespace incl. NBSP", () => {
-  assert.equal(f.norm("  ≥ 60,000 \n x "), "≥ 60,000 x");
+  const nbsp = String.fromCharCode(0xa0);
+  assert.equal(f.norm(`  ≥${nbsp}60,000 \n x${nbsp}`), "≥ 60,000 x");
 });
 test("fmtCount", () => {
   assert.equal(f.fmtCount(0), "0");

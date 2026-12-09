@@ -4,9 +4,9 @@ import { W } from "./words.mjs";
 const CAP_MS = 60_000;
 const CAP_US = 60_000_000;
 
-/** R30: 공백 묶음(줄바꿈 없는 공백 포함)을 한 칸으로, 앞뒤 공백 제거. */
+/** R30: 공백 묶음(`\s`는 U+00A0도 포함)을 한 칸으로, 앞뒤 공백 제거. */
 export function norm(text) {
-  return text.replace(/[\s ]+/g, " ").trim();
+  return text.replace(/\s+/g, " ").trim();
 }
 
 /** R27: 천 단위 쉼표 정수. */
@@ -76,4 +76,11 @@ export function otherBasisP95(ms) {
 export function otherBasisPct(fraction) {
   if (fraction > 0 && fraction < 0.0005) return "<0.1%";
   return `${(fraction * 100).toFixed(1)}%`;
+}
+
+/** F10·F14: 응답 시간 표본이 있나. sample = 표본 이름(passed·failed·그 밖은 모든 요청). */
+export function hasSample(sample, c) {
+  if (sample === "passed") return c.count - c.errors > 0;
+  if (sample === "failed") return c.errors - c.notSent > 0;
+  return c.count - c.notSent > 0;
 }
