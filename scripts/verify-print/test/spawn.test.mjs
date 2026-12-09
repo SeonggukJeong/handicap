@@ -1,0 +1,314 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { freePort, startController, runVerify, filterVerifyLine, withCleanup } from "../src/spawn.mjs";
+
+const FAKE = fileURLToPath(new URL("./fake-controller.mjs", import.meta.url));
+
+function fake(env = {}) {
+  return { bin: process.execPath, preArgs: [FAKE], workerBin: "w", uiDir: "u", dbDir: os.tmpdir(), env };
+}
+
+function leftovers() {
+  try {
+    const out = execFileSync("pgrep", ["-f", "fake-controller.mjs"], { encoding: "utf8" });
+    return out.split("\n").filter((l) => l.trim() !== "").length;
+  } catch (e) {
+    if (e.status === 1) return 0;
+    throw e;
+  }
+}
+
+function tmpFile() {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "vp-spawn-")), "log");
+  fs.writeFileSync(f, "");
+  return f;
+}
+
+test("startController waits for health and stop() ends the process", async () => {
+  const c = await startController(fake());
+  assert.equal((await fetch(c.base + "/api/health")).status, 200);
+  await c.stop();
+  await assert.rejects(fetch(c.base + "/api/health"));
+});
+
+test("child_exits_early: retries then gives a path-free error", async () => {
+  await assert.rejects(startController(fake({ FAKE_MODE: "die" })), (e) => e.message === "컨트롤러를 띄우지 못함");
+});
+
+test("hang times out", async () => {
+  await assert.rejects(startController({ ...fake({ FAKE_MODE: "hang" }), timeoutMs: 500, tries: 1 }));
+  assert.equal(leftovers(), 0);
+});
+
+test("stop() also ends the controller's own children", async () => {
+  const c = await startController(fake({ FAKE_MODE: "child" }));
+  const pid = Number(await (await fetch(c.base + "/api/health")).text());
+  await c.stop();
+  assert.throws(() => process.kill(pid, 0));
+});
+
+test("stop() kills children that outlive the controller", async () => {
+  const c = await startController(fake({ FAKE_MODE: "orphan" }));
+  const pid = Number(await (await fetch(c.base + "/api/health")).text());
+  await c.stop();
+  assert.throws(() => process.kill(pid, 0));
+});
+
+test("stop() can be called twice", async () => {
+  const c = await startController(fake());
+  await c.stop();
+  await c.stop();
+});
+
+test("filterVerifyLine hides the address and drops the report-path line", () => {
+  assert.equal(
+    filterVerifyLine("붙을 대상: http://127.0.0.1:5555 — 시나리오를", "http://127.0.0.1:5555"),
+    "붙을 대상: (띄운 컨트롤러) — 시나리오를",
+  );
+  assert.equal(filterVerifyLine("보고서: /Users/x/out/report.html", "http://127.0.0.1:5555"), null);
+  assert.equal(filterVerifyLine("steps … 일치", "http://127.0.0.1:5555"), "steps … 일치");
+});
+
+test("cleanup_on_error: withCleanup runs stops in reverse when fn throws", async () => {
+  const order = [];
+  await assert.rejects(
+    withCleanup(async ({ register: reg }) => {
+      reg(() => order.push(1));
+      reg(() => order.push(2));
+      throw new Error("x");
+    }),
+  );
+  assert.deepEqual(order, [2, 1]);
+});
+
+test("withCleanup awaits each stop before the next", async () => {
+  const order = [];
+  await withCleanup(async ({ register: reg }) => {
+    reg(() => order.push("controller"));
+    reg(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+      order.push("verify");
+    });
+  });
+  assert.deepEqual(order, ["verify", "controller"]);
+});
+
+test("signal wins: stops run once in reverse and exit is 130 even if fn then returns", async () => {
+  const order = [];
+  const exits = [];
+  let release;
+  const p = withCleanup(
+    async ({ register: reg }) => {
+      reg(() => order.push("controller"));
+      reg(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        order.push("verify");
+        release();
+      });
+      await new Promise((r) => {
+        release = r;
+      });
+      return 2;
+    },
+    (code) => exits.push(code),
+  );
+  let settled = false;
+  p.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  process.emit("SIGINT");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(order, ["verify", "controller"]);
+  assert.deepEqual(exits, [130]);
+  assert.equal(settled, false);
+});
+
+test("withCleanup removes its signal listeners on the normal path", async () => {
+  const before = process.listenerCount("SIGINT");
+  const beforeTerm = process.listenerCount("SIGTERM");
+  await withCleanup(async () => 1);
+  await assert.rejects(
+    withCleanup(async () => {
+      throw new Error("x");
+    }),
+  );
+  assert.equal(process.listenerCount("SIGINT"), before);
+  assert.equal(process.listenerCount("SIGTERM"), beforeTerm);
+});
+
+test("SIGINT while the controller is still starting leaves nothing behind", async () => {
+  const exits = [];
+  void withCleanup(
+    async (scope) => {
+      await startController({ ...fake({ FAKE_MODE: "hang" }), timeoutMs: 20000, tries: 1, scope });
+    },
+    (code) => exits.push(code),
+  );
+  await new Promise((r) => setTimeout(r, 500));
+  process.emit("SIGINT");
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual(exits, [130]);
+  assert.equal(leftovers(), 0);
+});
+
+test("no respawn after a signal", async () => {
+  const log = tmpFile();
+  const exits = [];
+  let regs = 0;
+  void withCleanup(
+    async (scope) => {
+      const counted = {
+        get closed() {
+          return scope.closed;
+        },
+        register(stop) {
+          regs++;
+          scope.register(stop);
+        },
+      };
+      await startController({ ...fake({ FAKE_MODE: "hang", FAKE_LOG: log }), timeoutMs: 20000, scope: counted });
+    },
+    (code) => exits.push(code),
+  );
+  await new Promise((r) => setTimeout(r, 500));
+  process.emit("SIGINT");
+  await new Promise((r) => setTimeout(r, 2000));
+  assert.equal(regs, 1);
+  assert.equal(fs.readFileSync(log, "utf8"), "started\n");
+  assert.deepEqual(exits, [130]);
+  assert.equal(leftovers(), 0);
+});
+
+test("closed scope: nothing is spawned", async () => {
+  const log = tmpFile();
+  const closed = {
+    closed: true,
+    register() {
+      assert.fail("등록까지 오면 안 된다");
+    },
+  };
+  await assert.rejects(startController({ ...fake({ FAKE_LOG: log }), scope: closed }), (e) => e.message === "끊김");
+  assert.equal(fs.readFileSync(log, "utf8"), "");
+  await assert.rejects(
+    runVerify({ bin: "/nonexistent/handicap-verify", base: "http://127.0.0.1:1", outDir: "x", scope: closed }),
+    (e) => e.message === "끊김",
+  );
+});
+
+test("late register is stopped at once and exit waits for it", async () => {
+  const seq = [];
+  let go;
+  void withCleanup(
+    async ({ register }) => {
+      await new Promise((r) => {
+        go = r;
+      });
+      register(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        seq.push("late");
+      });
+    },
+    () => seq.push("exit"),
+  );
+  process.emit("SIGINT");
+  await new Promise((r) => setTimeout(r, 50));
+  go();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(seq, ["late", "exit"]);
+});
+
+test("fn that never settles: exit after graceMs", async () => {
+  const exits = [];
+  const t0 = Date.now();
+  let at;
+  void withCleanup(
+    () => new Promise(() => {}),
+    (code) => {
+      exits.push(code);
+      at = Date.now() - t0;
+    },
+    { graceMs: 200 },
+  );
+  process.emit("SIGINT");
+  await new Promise((r) => setTimeout(r, 600));
+  assert.deepEqual(exits, [130]);
+  assert.ok(at >= 200);
+});
+
+test("a second signal does not run the stops again", async () => {
+  const order = [];
+  const exits = [];
+  void withCleanup(
+    async ({ register }) => {
+      register(async () => {
+        await new Promise((r) => setTimeout(r, 100));
+        order.push("stop");
+      });
+      await new Promise(() => {});
+    },
+    (code) => exits.push(code),
+    { graceMs: 50 },
+  );
+  process.emit("SIGINT");
+  process.emit("SIGINT");
+  await new Promise((r) => setTimeout(r, 500));
+  assert.deepEqual(order, ["stop"]);
+  assert.deepEqual(exits, [130]);
+});
+
+test("runVerify filters output, finds the summary line and stop() sends SIGINT", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-verify-"));
+  const script = path.join(dir, "v.mjs");
+  fs.writeFileSync(
+    script,
+    [
+      'const base = process.argv[process.argv.indexOf("--controller") + 1];',
+      "console.error(`붙을 대상: ${base} — x`);",
+      'console.log("3 / 4 항목 일치, 실행 실패 0건");',
+      'console.log("보고서: /some/where/report.html");',
+      'if (process.env.V_WAIT) { process.on("SIGINT", () => process.exit(7)); setInterval(() => {}, 1000); }',
+    ].join("\n"),
+  );
+  const r = await runVerify({
+    bin: process.execPath,
+    preArgs: [script],
+    base: "http://127.0.0.1:1",
+    outDir: dir,
+    only: "a",
+  });
+  assert.deepEqual(r, { code: 0, summaryLine: "3 / 4 항목 일치, 실행 실패 0건" });
+
+  let stopFn;
+  const scope = {
+    closed: false,
+    register(s) {
+      stopFn = s;
+    },
+  };
+  const running = runVerify({
+    bin: process.execPath,
+    preArgs: [script],
+    env: { V_WAIT: "1" },
+    base: "http://127.0.0.1:1",
+    outDir: dir,
+    scope,
+  });
+  await new Promise((r) => setTimeout(r, 500));
+  await stopFn();
+  assert.equal((await running).code, 7);
+});
+
+test("freePort gives a loopback port", async () => {
+  const p = await freePort();
+  assert.ok(p > 1024 && p < 65536);
+});
