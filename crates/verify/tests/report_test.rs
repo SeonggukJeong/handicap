@@ -2041,6 +2041,53 @@ fn mismatched_second_row_gets_stall_suffix() {
 }
 
 #[test]
+fn mismatched_steady_count_row_gets_stall_suffix() {
+    let steady_note = "유지 구간 상태 코드별 수 · 200 · 리포트 1,234,567 / 정답 서버 1,234,560";
+    let mut items = steady_items(Verdict::Match);
+    items.push(in_section(
+        item(
+            "기준 블록: 기대와 다른 칸",
+            Unit::Count,
+            0.0,
+            3.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Mismatch,
+            Some(steady_note),
+        ),
+        "유지 구간",
+    ));
+    items.push(in_section(
+        item(
+            "오류 수",
+            Unit::Count,
+            0.0,
+            2.0,
+            Some(0.0),
+            Some(0.0),
+            Verdict::Mismatch,
+            Some("판정하지 않음 아닌 보통 구역 덧말"),
+        ),
+        "run 전체",
+    ));
+    let mut c = steady_case_result(items);
+    c.wake = Some(wake(287));
+    c.stalls = Some(stalls(
+        2,
+        9_000,
+        Some(numbered(
+            vec![sec(16, 1, 9_000), sec(17, 1, 6_000)],
+            0,
+            0,
+            0,
+        )),
+    ));
+    let html = render_html(&suite(vec![c]));
+    assert!(html.contains(&format!("{steady_note} · 멈춤이 있던 초: 16, 17</div>")));
+    assert_eq!(html.matches(" · 멈춤이 있던 초: ").count(), 1);
+}
+
+#[test]
 fn matching_second_row_gets_no_stall_suffix() {
     let html = render_html(&second_row_case(stalls(
         3,
@@ -3261,7 +3308,9 @@ fn xlsx_rows_in_raw_json() {
 fn sample_xlsx_rows() -> Vec<Item> {
     use handicap_verify::exports_xlsx::compare_xlsx;
     use handicap_verify::xlsx_read::{XCell, XSheet};
-    let (mut book, plain_report, frame) = xlsx_fixture();
+    let (mut book, mut plain_report, frame) = xlsx_fixture();
+    // 진단이 없는 리포트(빈 목록)는 진단 시트 줄을 만들지 않는다 — 줄 넷이 모두 「일치」여야 한다.
+    plain_report["insights"] = serde_json::json!([]);
     {
         let steps = book.sheets.get_mut("Steps").unwrap();
         steps.cells.insert((1, 1), XCell::Num(2.0));
