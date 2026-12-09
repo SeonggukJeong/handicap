@@ -11,12 +11,12 @@ import { freePort, startController, runVerify, filterVerifyLine, withCleanup } f
 const FAKE = fileURLToPath(new URL("./fake-controller.mjs", import.meta.url));
 
 function fake(env = {}) {
-  return { bin: process.execPath, preArgs: [FAKE], workerBin: "w", uiDir: "u", dbDir: os.tmpdir(), env };
+  return { bin: process.execPath, preArgs: [FAKE, `--vp-run=${process.pid}`], workerBin: "w", uiDir: "u", dbDir: os.tmpdir(), env };
 }
 
 function leftovers() {
   try {
-    const out = execFileSync("pgrep", ["-f", "fake-controller.mjs"], { encoding: "utf8" });
+    const out = execFileSync("pgrep", ["-f", `fake-controller.mjs --vp-run=${process.pid}`], { encoding: "utf8" });
     return out.split("\n").filter((l) => l.trim() !== "").length;
   } catch (e) {
     if (e.status === 1) return 0;
@@ -48,7 +48,12 @@ test("startController waits for health and stop() ends the process", async () =>
 });
 
 test("child_exits_early: retries then gives a path-free error", async () => {
-  await assert.rejects(startController(fake({ FAKE_MODE: "die" })), (e) => e.message === "컨트롤러를 띄우지 못함");
+  const log = tmpFile();
+  await assert.rejects(
+    startController(fake({ FAKE_MODE: "die", FAKE_LOG: log })),
+    (e) => e.message === "컨트롤러를 띄우지 못함",
+  );
+  assert.equal(fs.readFileSync(log, "utf8"), "started\n".repeat(3));
 });
 
 test("hang times out", async () => {
@@ -57,31 +62,64 @@ test("hang times out", async () => {
 });
 
 test("hang with default tries is not retried", async () => {
-  const t0 = Date.now();
+  const log = tmpFile();
   await assert.rejects(
-    startController({ ...fake({ FAKE_MODE: "hang" }), timeoutMs: 500 }),
+    startController({ ...fake({ FAKE_MODE: "hang", FAKE_LOG: log }), timeoutMs: 500 }),
     (e) => e.message === "컨트롤러를 띄우지 못함",
   );
-  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(fs.readFileSync(log, "utf8"), "started\n");
   assert.equal(leftovers(), 0);
 });
 
-test("a 200 from another listener does not count when our child dies", async () => {
-  const impostor = http.createServer((req, res) => res.writeHead(200).end("ok"));
-  await new Promise((r) => impostor.listen(0, "127.0.0.1", r));
-  const taken = impostor.address().port;
+// 다른 프로세스가 컨트롤러 포트에서 응답하는 자리. 요청마다 handler(번호, res)가 답한다.
+async function withImpostor(handler, body) {
+  let n = 0;
+  const srv = http.createServer((req, res) => handler(++n, res));
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   try {
-    await assert.rejects(
-      startController({
-        ...fake({ FAKE_MODE: "die-late" }),
-        tries: 1,
-        pickPorts: async () => [taken, await freePort()],
-      }),
-      (e) => e.message === "컨트롤러를 띄우지 못함",
-    );
+    await body(srv.address().port);
   } finally {
-    await new Promise((r) => impostor.close(r));
+    await new Promise((r) => {
+      srv.close(r);
+      srv.closeAllConnections();
+    });
   }
+}
+
+test("a 200 from another listener does not count when our child dies after it", async () => {
+  const go = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "vp-go-")), "go");
+  await withImpostor(
+    (n, res) => res.writeHead(200).end("ok", () => n === 1 && fs.writeFileSync(go, "")),
+    async (taken) => {
+      await assert.rejects(
+        startController({
+          ...fake({ FAKE_MODE: "die-on-go", FAKE_GO: go }),
+          tries: 1,
+          settleMs: 1500,
+          pickPorts: async () => [taken, await freePort()],
+        }),
+        (e) => e.message === "컨트롤러를 띄우지 못함",
+      );
+    },
+  );
+  assert.equal(leftovers(), 0);
+});
+
+test("a first 200 without a second one does not make a live child ready", async () => {
+  await withImpostor(
+    (n, res) => res.writeHead(n === 1 ? 200 : 503).end(),
+    async (taken) => {
+      await assert.rejects(
+        startController({
+          ...fake({ FAKE_MODE: "hang" }),
+          tries: 1,
+          timeoutMs: 1500,
+          pickPorts: async () => [taken, await freePort()],
+        }),
+        (e) => e.message === "컨트롤러를 띄우지 못함",
+      );
+    },
+  );
   assert.equal(leftovers(), 0);
 });
 
@@ -197,7 +235,7 @@ test("SIGINT while the controller is still starting leaves nothing behind", asyn
   );
   await waitFor(() => logged(log));
   process.emit("SIGINT");
-  await new Promise((r) => setTimeout(r, 1500));
+  await waitFor(() => exits.length > 0);
   assert.deepEqual(exits, [130]);
   assert.equal(leftovers(), 0);
 });
@@ -223,7 +261,7 @@ test("no respawn after a signal", async () => {
   );
   await waitFor(() => logged(log));
   process.emit("SIGINT");
-  await new Promise((r) => setTimeout(r, 2000));
+  await waitFor(() => exits.length > 0);
   assert.equal(regs, 1);
   assert.equal(fs.readFileSync(log, "utf8"), "started\n");
   assert.deepEqual(exits, [130]);

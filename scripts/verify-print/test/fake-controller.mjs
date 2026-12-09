@@ -12,13 +12,16 @@ if (mode === "sleeper" || mode === "sleeper-deaf") {
 } else {
   if (process.env.FAKE_LOG) fs.appendFileSync(process.env.FAKE_LOG, "started\n");
   if (mode === "die") process.exit(1);
-  if (mode === "die-late") setTimeout(() => process.exit(1), 50);
-  if (mode === "hang" || mode === "die-late") {
+  if (mode === "die-on-go") {
+    setInterval(() => {
+      if (fs.existsSync(process.env.FAKE_GO)) process.exit(1);
+    }, 10);
+  } else if (mode === "hang") {
     setInterval(() => {}, 1000);
   } else {
     let body = "ok";
     if (mode === "child" || mode === "orphan") {
-      const kid = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
+      const kid = spawn(process.execPath, [fileURLToPath(import.meta.url), ...process.argv.slice(2)], {
         stdio: "ignore",
         env: { ...process.env, FAKE_MODE: mode === "orphan" ? "sleeper-deaf" : "sleeper", FAKE_LOG: "" },
       });

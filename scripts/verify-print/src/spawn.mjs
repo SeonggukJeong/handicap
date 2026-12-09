@@ -86,6 +86,7 @@ export async function startController({
   dbDir,
   env,
   pickPorts = twoPorts,
+  settleMs = 200,
   timeoutMs = 30000,
   tries = 3,
   scope,
@@ -120,7 +121,7 @@ export async function startController({
     let ready = false;
     while (!exitedOf(child) && Date.now() < deadline) {
       if (await healthy(base)) {
-        await sleep(200);
+        await sleep(settleMs);
         if (exitedOf(child)) break;
         if (await healthy(base)) {
           ready = true;
