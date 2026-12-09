@@ -88,6 +88,13 @@ verify-measurement *ARGS: verify-measurement-deps
 verify-print-test:
     cd scripts/verify-print && pnpm install --frozen-lockfile && node --test test/*.test.mjs
 
+# 인쇄 숫자 맞대기. 뒤에 붙인 인자는 검사기로 넘어간다(예: just verify-print --only steps).
+verify-print *ARGS:
+    cargo build --release -p handicap-controller -p handicap-worker -p handicap-verify
+    cd ui && pnpm install --frozen-lockfile && pnpm build
+    cd scripts/verify-print && pnpm install --frozen-lockfile && pnpm exec playwright install chromium
+    node scripts/verify-print/run.mjs --controller-bin "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" --verify-bin "$(pwd)/target/release/handicap-verify" --ui-dir "$(pwd)/ui/dist" {{ARGS}}
+
 # 릴리즈 버전 bump: 사람이 맞추는 3개 파일 + 생성물 락 2개 + 정합 검사(R7).
 # 커밋·태그·push는 하지 않는다(사람이 확인 후 수행).
 bump-version ver:
