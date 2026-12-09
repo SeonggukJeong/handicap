@@ -8,7 +8,7 @@ function allowed(url) {
   try {
     const u = new URL(url);
     if (u.protocol === "data:" || u.protocol === "blob:" || u.protocol === "about:") return true;
-    return u.protocol === "http:" &&LOOPBACK_HOSTS.has(u.host.replace(/:\d+$/, ""));
+    return u.protocol === "http:" && LOOPBACK_HOSTS.has(u.host.replace(/:\d+$/, ""));
   } catch {
     return false;
   }

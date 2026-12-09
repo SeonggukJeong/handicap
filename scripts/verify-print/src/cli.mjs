@@ -96,7 +96,12 @@ export function measureLineOf(line, base) {
   return filtered !== null && MEASURE_LINE.test(filtered) ? filtered : null;
 }
 
-const NAMELESS = "(이름 없음)";
+/** 검증 도구를 돌린 뒤의 측정 결과 글: 요약 줄이 고정 꼴이 아니면 숨기지 않고 못 읽었다고 적는다. */
+export function measureNote(line, base) {
+  return measureLineOf(line, base) ?? "요약 줄을 읽지 못함";
+}
+
+const NAMELESS ="(이름 없음)";
 
 /** `raw.json`의 시험 목록. run id가 없거나 ULID가 아니면 null, 이름이 없는 시험은 run 없이 「(이름 없음)」으로 남긴다. */
 export function casesOf(raw) {
@@ -237,7 +242,7 @@ async function flow(args, scope, out) {
     if (scope.closed) return 130;
     if (verified.code === 130) return 130;
     if (verified.code !== 0 && verified.code !== 1) throw new StageError("verify", null);
-    measureLine = measureLineOf(verified.summaryLine, base);
+    measureLine = measureNote(verified.summaryLine, base);
     const raw = await stage("read", async () => JSON.parse(await fs.readFile(path.join(measureDir, "raw.json"), "utf8")));
     cases = await stage("read", async () => casesOf(raw));
     version = typeof raw.version === "string" ? raw.version : "";

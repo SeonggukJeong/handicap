@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { parseArgs, stageMessage, screensFor, measureLineOf, casesOf, defaultOut, assertReportSize, checkRun } from "../src/cli.mjs";
+import { parseArgs, stageMessage, screensFor, measureLineOf, measureNote, casesOf, defaultOut, assertReportSize, checkRun } from "../src/cli.mjs";
 
 const ID1 = "01M9DPMZ4M30YGTH0ETJD5C52E";
 const ID2 = "01M9DPN2Z7Z9NTWHTA0XVP6ER9";
@@ -96,6 +96,12 @@ test("measureLineOf: only the fixed summary forms pass, nothing with an address,
   }
   assert.equal(measureLineOf(null, base), null);
 });
+test("measureNote: unreadable summary line is stated, never omitted", () => {
+  const base = "http://127.0.0.1:1";
+  assert.equal(measureNote("3 / 3 항목 일치, 실행 실패 0건", base), "3 / 3 항목 일치, 실행 실패 0건");
+  assert.equal(measureNote(null, base), "요약 줄을 읽지 못함");
+  assert.equal(measureNote(`x ${base}`, base), "요약 줄을 읽지 못함");
+});
 test("casesOf: reads id and run_id, run-less cases have a null run id, nameless cases are kept as 이름 없음", () => {
   const cases = casesOf({ cases: [{ id: "steps", run_id: ID1 }, { id: "over60" }, { id: 5, run_id: ID2 }] });
   assert.deepEqual(cases, [
@@ -148,11 +154,18 @@ test("checkRun: a screen that cannot be read is opened:false", async () => {
 test("Ctrl-C with the browser up: withCleanup finishes the slow stop and exits 130 (Playwright's own handler must be off)", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-sigint-"));
   const marker = path.join(dir, "marker.txt");
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./sigint-child.mjs", import.meta.url)), marker], { stdio: "ignore" });
   try {
-    const child = spawn(process.execPath, [fileURLToPath(new URL("./sigint-child.mjs", import.meta.url)), marker], { stdio: "ignore" });
-    const exited = new Promise((resolve) => child.once("exit", (code) => resolve(code)));
+    let ended = false;
+    const exited = new Promise((resolve) =>
+      child.once("exit", (code) => {
+        ended = true;
+        resolve(code);
+      }),
+    );
     const deadline = Date.now() + 60000;
     while (!(fs.existsSync(marker) && fs.readFileSync(marker, "utf8").includes("ready"))) {
+      assert.ok(!ended, "child ended before the browser was up (Chromium may not be installed; `just verify-print` installs it)");
       assert.ok(Date.now() < deadline, "child never became ready");
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -162,6 +175,7 @@ test("Ctrl-C with the browser up: withCleanup finishes the slow stop and exits 1
     assert.ok(text.includes("slow-stop done"), text);
     assert.equal(code, 130);
   } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
