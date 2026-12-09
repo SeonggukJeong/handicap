@@ -67,6 +67,12 @@ export const W = {
   setupDoneAll: " 모두 준비를 마쳤습니다. ", // ko.ts: print.setup.doneAll
   setupDone: " 준비를 마쳤습니다. ", // ko.ts: print.setup.done
   setupDoneThenFail: " 준비를 마쳤고 ", // ko.ts: print.setup.doneThenFail
+  setupColCount: "요청 수", // ko.ts: print.setup.colCount
+  setupColErrors: "오류", // ko.ts: print.setup.colErrors
+  setupColP50: "50% 응답", // ko.ts: print.setup.colP50
+  setupColP95: "95% 응답", // ko.ts: print.setup.colP95
+  setupColMax: "최대", // ko.ts: print.setup.colMax
+  setupColCodes: "응답 코드별 건수", // ko.ts: print.setup.colCodes
   setupFailedWord: "실패", // ko.ts: print.setup.failedWord
   setupFailedEnd: "했습니다. ", // ko.ts: print.setup.failedEnd
   setupInterrupted: " 준비 도중 측정이 끝났습니다. ", // ko.ts: print.setup.interrupted

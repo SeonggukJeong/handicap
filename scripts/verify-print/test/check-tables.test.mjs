@@ -614,3 +614,76 @@ test("speed table: the empty-band branch is not recorded when the band cells wer
   speed(s, r, seen);
   assert.ok(!seen.has("빈 속도 구간 줄"));
 });
+
+// 수정 2 — 머리글(G1)·칸 수(G2). dom.mjs가 머리글 끝에 붙이는 표지 글자.
+const POISON = ["(조각마다 머리글이 다름)", "(머리글이 없음)", "(표가 없음)"];
+const joined = (xs) => xs.join(" | ");
+
+test("G1 stats: a wrong or poisoned header is one bad line and no positional comparison", () => {
+  for (const mark of POISON) {
+    const s = screenFull();
+    s.stats.headers = [...s.stats.headers, mark];
+    s.stats.rows[0].cells[3] = "999"; // 머리글이 틀리면 칸은 비교하지 않는다
+    const b = stats(s);
+    assert.equal(b.bad.length, 1, mark);
+    assert.equal(b.bad[0].where, "머리글이 다름");
+    assert.equal(b.bad[0].expected, joined(W.statsCols.slice(1)));
+    assert.equal(b.bad[0].shown, joined([...W.statsCols.slice(1), mark]));
+  }
+  const s = screenFull();
+  s.stats.headers[2] = "p51";
+  assert.equal(stats(s).bad.length, 1);
+});
+test("G1 setup: a wrong or poisoned header is one bad line and no positional comparison", () => {
+  for (const mark of POISON) {
+    const s = setupScreen();
+    s.setup.headers = [...s.setup.headers, mark];
+    s.setup.rows[0].cells[0] = "999";
+    const b = setup(s);
+    assert.equal(b.bad.length, 1, mark);
+    assert.equal(b.bad[0].where, "머리글이 다름");
+    assert.equal(b.bad[0].expected, joined([W.setupColCount, W.setupColErrors, W.setupColP50, W.setupColP95, W.setupColMax, W.setupColCodes]));
+  }
+  const s = setupScreen();
+  s.setup.headers[4] = "최소";
+  assert.equal(setup(s).bad.length, 1);
+});
+test("G1 step and speed: the dom.mjs markers cannot pass as labels", () => {
+  for (const mark of POISON) {
+    const s = screenFull();
+    s.steps.headers = [...s.steps.headers, mark];
+    assert.ok(step(s).bad.some((x) => x.where === `모르는 칸: ${mark}`), mark);
+    const t = screenFull();
+    t.speed.headers = [...t.speed.headers, mark];
+    assert.ok(speed(t).bad.length >= 1, mark);
+  }
+});
+test("G2: a body row with more or fewer cells than headers is one bad line, not compared", () => {
+  const cases = [
+    ["step", (s) => s.steps, step],
+    ["stats", (s) => s.stats, stats],
+    ["speed", (s) => s.speed, speed],
+    ["setup", (s) => s.setup, (s) => setup(s)],
+  ];
+  for (const [name, table, check] of cases) {
+    for (const change of [(c) => c.push("9"), (c) => c.pop()]) {
+      const s = setupScreen();
+      const row = table(s).rows[0];
+      const label = row.name;
+      change(row.cells);
+      const b = check(s);
+      assert.equal(b.bad.length, 1, `${name} ${row.cells.length}`);
+      assert.equal(b.bad[0].where, `칸 수가 다름: ${label}`);
+      assert.equal(b.bad[0].expected, String(table(s).headers.length));
+      assert.equal(b.bad[0].shown, String(row.cells.length));
+    }
+  }
+});
+test("G2: the stats total row and the speed total row are checked too", () => {
+  const s = screenFull();
+  s.stats.rows[3].cells.pop();
+  assert.equal(stats(s).bad[0].where, "칸 수가 다름: 모든 단계");
+  const t = screenFull();
+  t.speed.rows[3].cells.push("x");
+  assert.equal(speed(t).bad[0].where, "칸 수가 다름: 모든 단계");
+});

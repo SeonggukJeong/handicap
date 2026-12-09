@@ -78,6 +78,22 @@ function noteMissingAndExtra(b, { body, pairs, unpaired }, ids, refs, requireAll
   }
 }
 
+/** 머리글이 기대와 다르면 한 줄 불일치(칸은 위치로 맞댈 수 없다). 다르면 true. */
+function headersDiffer(b, t, expected) {
+  if (t.headers.length === expected.length && t.headers.every((h, i) => h === expected[i])) return false;
+  b.cells += 1;
+  b.bad.push({ where: "머리글이 다름", shown: t.headers.join(" | "), expected: expected.join(" | ") });
+  return true;
+}
+
+/** 줄의 칸 수가 머리글 수와 다르면 한 줄 불일치(칸은 비교하지 않는다). 다르면 true. */
+function widthDiffers(b, t, row) {
+  if (row.cells.length === t.headers.length) return false;
+  b.cells += 1;
+  b.bad.push({ where: `칸 수가 다름: ${norm(row.name)}`, shown: String(row.cells.length), expected: String(t.headers.length) });
+  return true;
+}
+
 function noteTimeBranch(text, seen) {
   if (text === W.msUnderOne) seen.add("1ms 미만");
   if (text === W.capSec) seen.add("60초 이상");
@@ -205,6 +221,7 @@ export function checkStepTable(screen, report, steps, kind, seen) {
     const row = table.body[at];
     const name = norm(row.name);
     const s = byId.get(id);
+    if (widthDiffers(b, t, row)) continue;
     const zero = s === undefined;
     const c = zero ? { count: 0, error_count: 0, status_counts: {}, not_sent: 0, p95_ms: 0 } : s;
     if (!zero) seen.add("단계별 결과 줄");
@@ -297,7 +314,9 @@ export function checkStatsTable(screen, report, steps, kind, seen) {
   if (t.fragments > 1) seen.add("이어진 표");
 
   const dashes = () => Array(8).fill(W.dash);
+  if (headersDiffer(b, t, W.statsCols.slice(1))) return b;
   const compareRow = (name, row, want, sampleless) => {
+    if (widthDiffers(b, t, row)) return;
     if (sampleless) seen.add("표본 없는 통계 줄");
     want.forEach((raw, j) => {
       const text = norm(raw);
@@ -458,6 +477,8 @@ export function checkSetupTable(screen, report, steps, kind, seen) {
   seen.add("준비 스텝 표");
   if (t.fragments > 1) seen.add("이어진 표");
 
+  const wantHeaders = [W.setupColCount, W.setupColErrors, W.setupColP50, W.setupColP95, W.setupColMax, W.setupColCodes];
+  if (headersDiffer(b, t, wantHeaders)) return b;
   checkLead(b, screen, setup, isOpenLoop(report));
   checkKinds(b, screen, setup);
 
@@ -472,6 +493,7 @@ export function checkSetupTable(screen, report, steps, kind, seen) {
       b.bad.push({ where: `남는 줄: ${name}`, shown: row.name, expected: "(리포트의 준비 스텝에 없음)" });
       continue;
     }
+    if (widthDiffers(b, t, row)) continue;
     const measured = st.count > 0;
     const codes = Object.entries(st.status_counts ?? {})
       .sort(([x], [y]) => codeOrder(x, y))
@@ -534,6 +556,7 @@ export function checkSpeedTable(screen, report, steps, kind, seen) {
 
   const strip = (text) => (text === NO_CELL ? text : text.replace(GLYPH, ""));
   const compareRow = (name, row, want) => {
+    if (widthDiffers(b, t, row)) return;
     if (bandsReadable) {
       ["빠른 구간", "중간 구간", "초과 구간"].forEach((label, j) => {
         if (want.bands[j] === W.pctUnderTenth) seen.add("0.1% 미만");
