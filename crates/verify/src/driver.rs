@@ -1352,7 +1352,7 @@ pub async fn run_suite_with(
                 }
                 Precheck::Fail(m) => Err(plain_failure(m)),
                 Precheck::Run => {
-                    let probe = WakeProbe::start();
+                    let probe = WakeProbe::start(None);
                     let r = match spec.prep {
                         Prep::CapacityVus(cap) if !target.attached => {
                             let s = with_setting(
@@ -1404,7 +1404,8 @@ pub async fn run_suite_with(
                                 .map(|e| Done::Single(Box::new(e))),
                         },
                     };
-                    wake = probe.finish();
+                    let (w, _stalls) = probe.finish();
+                    wake = w;
                     target.in_flight.set(SlotState::Idle);
                     r
                 }

@@ -20,6 +20,19 @@ pub fn base_second(log: &CaseLog) -> Option<i64> {
         .map(second_of)
 }
 
+/// (기준 초, 마지막 응답 초): 기준 초는 `base_second`, 끝은 내보낸 시각이 있는 기록의 가장 늦은 초.
+/// 내보낸 기록이 하나도 없으면 끝도 기준 초. 기록이 없으면 None.
+pub fn request_span(log: &CaseLog) -> Option<(i64, i64)> {
+    let base = base_second(log)?;
+    let last = log
+        .records
+        .iter()
+        .filter_map(|r| r.wall_sent_us)
+        .max()
+        .map_or(base, second_of);
+    Some((base, last))
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TruthSecond {
     pub count: u64,

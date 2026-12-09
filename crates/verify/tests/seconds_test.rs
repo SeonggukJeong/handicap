@@ -1,7 +1,9 @@
 use std::time::{Duration, Instant};
 
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
-use handicap_verify::seconds::{base_second, off_zone, report_seconds, truth_seconds};
+use handicap_verify::seconds::{
+    base_second, off_zone, report_seconds, request_span, truth_seconds,
+};
 use serde_json::json;
 
 const ALL: std::ops::RangeInclusive<i64> = i64::MIN..=i64::MAX;
@@ -217,4 +219,36 @@ fn report_seconds_reads_capped() {
     assert!(m[&100].capped);
     assert!(!m[&101].capped);
     assert!(!m[&102].capped);
+}
+
+fn log_of(records: Vec<Record>) -> CaseLog {
+    CaseLog {
+        records,
+        overflowed: false,
+    }
+}
+
+#[test]
+fn request_span_is_first_read_to_last_sent() {
+    let b = Instant::now();
+    let log = log_of(vec![
+        rec(b, 101_500_000, Some(101_600_000), 200),
+        rec(b, 100_200_000, Some(100_300_000), 200),
+        rec(b, 103_900_000, None, 0),
+    ]);
+    // 기준 초 = 가장 이른 읽은 시각의 초(100), 끝 = 가장 늦은 내보낸 시각의 초(101).
+    // 읽기만 하고 내보내지 못한 103초는 끝을 늘리지 않는다.
+    assert_eq!(request_span(&log), Some((100, 101)));
+}
+
+#[test]
+fn request_span_without_any_sent_record_ends_at_base() {
+    let b = Instant::now();
+    let log = log_of(vec![rec(b, 100_200_000, None, 0)]);
+    assert_eq!(request_span(&log), Some((100, 100)));
+}
+
+#[test]
+fn request_span_of_empty_log_is_none() {
+    assert_eq!(request_span(&CaseLog::default()), None);
 }
