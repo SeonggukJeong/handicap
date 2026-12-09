@@ -51,8 +51,8 @@ test("leafHeaders of an empty or ragged head does not throw", () => {
 });
 
 test("leafHeaders reads a one-row head as is and drops small text", () => {
-  const head = [[c("단계"), c("p50 ms", { small: ["ms"] }), c("실패 (건)", { small: ["(건)"] })]];
-  assert.deepEqual(leafHeaders(head), ["단계", "p50", "실패"]);
+  const head = [[c("준비 스텝"), c("50% 응답ms", { small: ["ms"] }), c("실패막대와 별개", { small: ["막대와 별개"] })]];
+  assert.deepEqual(leafHeaders(head), ["준비 스텝", "50% 응답", "실패"]);
 });
 
 test("row name comes from .p-name only, cells drop small text", () => {
@@ -71,17 +71,30 @@ test("row name comes from .p-name only, cells drop small text", () => {
   assert.deepEqual(s.steps.headers, HEAD6_LEAVES);
 });
 
-test("row name without .p-name falls back to the first cell text minus small", () => {
+test("row name without .p-name is empty and the request line never reaches the screen", () => {
+  const raw = rawWith([
+    section(
+      "2. 단계별 결과",
+      table(head6(), [[c("① a GET http://10.1.2.3/x"), c("210"), c("0.01초"), c("210"), c("–"), c("● 정상")]]),
+    ),
+  ]);
+  const s = toScreen(raw);
+  assert.equal(s.steps.rows[0].name, "");
+  assert.deepEqual(s.steps.rows[0].cells, ["210", "0.01초", "210", "–", "● 정상"]);
+  assert.ok(!JSON.stringify(s).includes("10.1.2.3"));
+});
+
+test("speed row: the own-note small beside .p-name stays out of the name", () => {
   const raw = rawWith([
     section(
       "5. 단계별 응답 속도 구간",
       table(
         [[c("단계"), c("응답 속도 비율")]],
-        [[c("② b 참고", { small: ["참고"] }), c("")]],
+        [[c("✕ ② b따로 적힌 기준", { nameText: "✕ ② b", small: ["따로 적힌 기준"] }), c("")]],
       ),
     ),
   ]);
-  assert.equal(toScreen(raw).speed.rows[0].name, "② b");
+  assert.equal(toScreen(raw).speed.rows[0].name, "✕ ② b");
 });
 
 test("text is passed through norm (NBSP, runs of spaces)", () => {
@@ -178,7 +191,16 @@ test("full-width body row that is not a remainder line is dropped", () => {
 });
 
 test("merged body cell keeps the cell count", () => {
-  const speedHead = [[c("단계"), c("응답 속도 비율"), c("1초 미만"), c("1초–3초"), c("3초 초과", { small: ["초과"] }), c("실패")]];
+  const speedHead = [
+    [
+      c("단계"),
+      c("응답 속도 비율"),
+      c("1초 미만"),
+      c("1초–3초"),
+      c("3초 초과기준 넘음", { small: ["기준 넘음"] }),
+      c("실패막대와 별개", { small: ["막대와 별개"] }),
+    ],
+  ];
   const raw = rawWith([
     section(
       "5. 단계별 응답 속도 구간",
@@ -188,7 +210,7 @@ test("merged body cell keeps the cell count", () => {
     ),
   ]);
   const s = toScreen(raw);
-  assert.deepEqual(s.speed.headers, ["응답 속도 비율", "1초 미만", "1초–3초", "3초", "실패"]);
+  assert.deepEqual(s.speed.headers, ["응답 속도 비율", "1초 미만", "1초–3초", "3초 초과", "실패"]);
   assert.deepEqual(s.speed.rows[0].cells, ["", "100.0%", "", "0.0%", "0.0%"]);
   assert.equal(s.speed.rows[0].cells.length, s.speed.headers.length);
   assert.equal(s.speed.rows[0].smalls.length, 5);
@@ -269,7 +291,17 @@ test("kpis and vbox are copied with norm", () => {
 });
 
 test("foldNotes come from the steps section's ※ lines; setup lead and kinds from the setup section", () => {
-  const setupHead = [[c("단계"), c("요청 수"), c("오류"), c("p50 ms", { small: ["ms"] }), c("p95 ms", { small: ["ms"] }), c("최대 ms", { small: ["ms"] }), c("응답 코드별")]];
+  const setupHead = [
+    [
+      c("준비 스텝"),
+      c("요청 수"),
+      c("오류"),
+      c("50% 응답ms", { small: ["ms"] }),
+      c("95% 응답ms", { small: ["ms"] }),
+      c("최대ms", { small: ["ms"] }),
+      c("응답 코드별 건수"),
+    ],
+  ];
   const raw = rawWith([
     section("2. 단계별 결과", table(head6(), [row("① a")]), {
       lead: ["※ 머리 문단은 각주가 아님"],
@@ -285,7 +317,7 @@ test("foldNotes come from the steps section's ※ lines; setup lead and kinds fr
   assert.deepEqual(s.foldNotes, ["※ 기타 4xx: 401 3건 · 403 2건", "※ 기타 5xx: 502 1건", "※ 기타 코드: 301 1건"]);
   assert.equal(s.setupLead, "가상 사용자 5명이 모두 준비를 마쳤습니다.");
   assert.equal(s.setupKinds, "실패 종류: 연결 거부 2");
-  assert.deepEqual(s.setup.headers, ["요청 수", "오류", "p50", "p95", "최대", "응답 코드별"]);
+  assert.deepEqual(s.setup.headers, ["요청 수", "오류", "50% 응답", "95% 응답", "최대", "응답 코드별 건수"]);
   assert.equal(s.setup.rows[0].name, "1 login");
 });
 
@@ -326,4 +358,62 @@ test("a page laid out like the real step table gives the shape the checkers' fix
   assert.equal(got.rows[2].cells[4], "▲ 오류 있음");
   assert.deepEqual(got.rows[2].smalls[4], ["오류 10.0%"]);
   assert.equal(got.fragments, want.fragments);
+});
+
+test("a full-width row that is not the remainder line marks the table's headers", () => {
+  const s = toScreen(rawWith([section("2. 단계별 결과", table(head6(), [row("① a"), [c("그 밖의 글자", { colSpan: 6 })]]))]));
+  assert.deepEqual(s.steps.headers, [...HEAD6_LEAVES, "(알 수 없는 줄)"]);
+  assert.equal(s.steps.rows.length, 1);
+});
+
+test("a second remainder line marks the table's headers and the first stays", () => {
+  const s = toScreen(
+    rawWith([
+      section(
+        "2. 단계별 결과",
+        table(head6(), [
+          row("① a"),
+          [c("나머지 2개 단계: 모두 정상", { colSpan: 6 })],
+          [c("나머지 3개 단계: 모두 정상", { colSpan: 6 })],
+        ]),
+      ),
+    ]),
+  );
+  assert.equal(s.remainder, "나머지 2개 단계: 모두 정상");
+  assert.deepEqual(s.steps.headers, [...HEAD6_LEAVES, "(알 수 없는 줄)"]);
+});
+
+test("one remainder line alone does not mark the headers", () => {
+  const s = toScreen(rawWith([section("2. 단계별 결과", table(head6(), [[c("나머지 1개 단계: 모두 정상", { colSpan: 6 })]]))]));
+  assert.deepEqual(s.steps.headers, HEAD6_LEAVES);
+});
+
+test("a first fragment without a table, then one with a table, poisons the headers", () => {
+  const s = toScreen(
+    rawWith([section("2. 단계별 결과", null), section("2. 단계별 결과 (이어짐)", table(head6(), [row("① a")]))]),
+  );
+  assert.deepEqual(s.steps.headers, [...HEAD6_LEAVES, "(조각마다 머리글이 다름)"]);
+  assert.equal(s.steps.rows.length, 1);
+});
+
+test("a fragment whose name-column header differs poisons the headers though it is not in headers", () => {
+  const renamed = head6();
+  renamed[0][0] = c("스텝", { rowSpan: 2 });
+  const s = toScreen(
+    rawWith([
+      section("2. 단계별 결과", table(head6(), [row("① a")])),
+      section("2. 단계별 결과 (이어짐)", table(renamed, [row("② b")])),
+    ]),
+  );
+  assert.deepEqual(s.steps.headers, [...HEAD6_LEAVES, "(조각마다 머리글이 다름)"]);
+});
+
+test("both markers can be present at once", () => {
+  const s = toScreen(
+    rawWith([
+      section("2. 단계별 결과", table(head6(), [row("① a"), [c("낯선 줄", { colSpan: 6 })]])),
+      section("2. 단계별 결과 (이어짐)", table([[c("단계")]], [])),
+    ]),
+  );
+  assert.deepEqual(s.steps.headers, [...HEAD6_LEAVES, "(알 수 없는 줄)", "(조각마다 머리글이 다름)"]);
 });

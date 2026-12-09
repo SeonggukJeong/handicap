@@ -7,6 +7,7 @@ const MAX_SPAN = 256;
 const NO_TABLE = "(표가 없음)";
 const NO_HEAD = "(머리글이 없음)";
 const FRAGMENT_HEAD_DIFFERS = "(조각마다 머리글이 다름)";
+const UNKNOWN_LINE = "(알 수 없는 줄)";
 
 const span = (n) => (Number.isInteger(n) && n >= 1 ? Math.min(n, MAX_SPAN) : 1);
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -62,7 +63,7 @@ function sectionKey(title) {
 
 function bodyRow(cells) {
   const [first, ...rest] = cells;
-  const name = norm(first?.nameText ?? withoutSmall(first));
+  const name = norm(first?.nameText ?? "");
   const out = [];
   const smalls = [];
   for (const cell of rest) {
@@ -77,16 +78,18 @@ function bodyRow(cells) {
 function fragmentRows(table, columns) {
   const rows = [];
   let remainder = null;
+  let unknown = false;
   for (const cells of Array.isArray(table.body) ? table.body : []) {
     if (!Array.isArray(cells) || cells.length === 0) continue;
     if (cells.length === 1 && columns >= 2 && span(cells[0]?.colSpan) >= columns) {
       const text = norm(cells[0]?.text ?? "");
       if (remainder === null && REMAINDER.test(text)) remainder = text;
+      else unknown = true;
       continue;
     }
     rows.push(bodyRow(cells));
   }
-  return { rows, remainder };
+  return { rows, remainder, unknown };
 }
 
 /**
@@ -109,6 +112,8 @@ export function joinFragments(sections) {
     let remainder = null;
     let reference = null;
     let differs = false;
+    let unknown = false;
+    let tableless = false;
     for (const sec of secs) {
       lead.push(...(sec?.lead ?? []).map(norm));
       notes.push(...(sec?.notes ?? []).map(norm));
@@ -120,14 +125,17 @@ export function joinFragments(sections) {
         const part = fragmentRows(table, leaves.length);
         rows.push(...part.rows);
         remainder ??= part.remainder;
-      } else if (reference !== null) {
-        differs = true;
+        if (part.unknown) unknown = true;
+      } else {
+        tableless = true;
       }
     }
+    if (tableless && reference !== null) differs = true;
     let headers;
     if (reference === null) headers = [NO_TABLE];
     else if (reference.length === 0) headers = [NO_HEAD];
     else headers = reference.slice(1);
+    if (unknown) headers.push(UNKNOWN_LINE);
     if (differs) headers.push(FRAGMENT_HEAD_DIFFERS);
     out.set(key, { table: { headers, rows, fragments: secs.length }, lead, notes, remainder });
   }
