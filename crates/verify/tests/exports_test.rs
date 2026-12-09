@@ -1293,3 +1293,30 @@ fn insights_csv_unreadable() {
     assert_eq!(item.label, "진단 CSV · 파일을 읽지 못함");
     assert_eq!(item.note.as_deref(), Some(REASON_CSV_UNREADABLE));
 }
+
+fn insights_note(body: String) -> (String, Option<String>) {
+    let out = export_items(&[insights_file(Ok(body.into_bytes()))], None, false, false);
+    let item = out
+        .items
+        .iter()
+        .find(|i| i.label.starts_with("진단 CSV · "))
+        .unwrap();
+    (item.label.clone(), item.note.clone())
+}
+
+#[test]
+fn insights_csv_too_many_rows() {
+    use handicap_verify::exports::{MAX_CSV_ROWS, REASON_CSV_TOO_MANY_ROWS};
+    let (label, note) = insights_note("x\n".repeat(MAX_CSV_ROWS + 1));
+    assert_eq!(label, "진단 CSV · 파일을 읽지 못함");
+    assert_eq!(note.as_deref(), Some(REASON_CSV_TOO_MANY_ROWS));
+    assert_eq!(REASON_CSV_TOO_MANY_ROWS, "CSV 줄이 너무 많음");
+}
+
+#[test]
+fn insights_csv_too_many_cells() {
+    let (label, note) = insights_note(",".repeat(MAX_CSV_CELLS));
+    assert_eq!(label, "진단 CSV · 파일을 읽지 못함");
+    assert_eq!(note.as_deref(), Some(REASON_CSV_TOO_MANY_CELLS));
+    assert_eq!(REASON_CSV_TOO_MANY_CELLS, "CSV 칸이 너무 많음");
+}

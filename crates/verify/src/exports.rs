@@ -1173,16 +1173,18 @@ pub struct ExportFile {
     pub other: Option<Arc<Value>>,
 }
 
+pub(crate) fn read_csv_rows(bytes: &[u8]) -> Result<Vec<Vec<String>>, &'static str> {
+    parse_csv(bytes).map_err(|e| match e {
+        ReadError::TooManyRows => REASON_CSV_TOO_MANY_ROWS,
+        ReadError::TooManyCells => REASON_CSV_TOO_MANY_CELLS,
+        ReadError::NotUtf8 | ReadError::UnclosedQuote => REASON_CSV_UNREADABLE,
+    })
+}
+
 fn csv_compared(f: &ExportFile, over60: bool, keep_checks: bool) -> Result<Compared, String> {
     let bytes = f.csv.as_ref().map_err(String::clone)?;
-    match parse_csv(bytes) {
-        Ok(rows) => Ok(compare_csv(&rows, &f.report, f.basis, over60, keep_checks)),
-        Err(ReadError::TooManyRows) => Err(REASON_CSV_TOO_MANY_ROWS.to_string()),
-        Err(ReadError::TooManyCells) => Err(REASON_CSV_TOO_MANY_CELLS.to_string()),
-        Err(ReadError::NotUtf8 | ReadError::UnclosedQuote) => {
-            Err(REASON_CSV_UNREADABLE.to_string())
-        }
-    }
+    let rows = read_csv_rows(bytes).map_err(str::to_string)?;
+    Ok(compare_csv(&rows, &f.report, f.basis, over60, keep_checks))
 }
 
 fn insights_compared(
@@ -1191,20 +1193,14 @@ fn insights_compared(
     keep_checks: bool,
 ) -> Result<Compared, String> {
     let bytes = f.insights_csv.as_ref().map_err(String::clone)?;
-    match parse_csv(bytes) {
-        Ok(rows) => Ok(compare_insights_csv(
-            &rows,
-            &f.report,
-            f.basis,
-            frame,
-            keep_checks,
-        )),
-        Err(ReadError::TooManyRows) => Err(REASON_CSV_TOO_MANY_ROWS.to_string()),
-        Err(ReadError::TooManyCells) => Err(REASON_CSV_TOO_MANY_CELLS.to_string()),
-        Err(ReadError::NotUtf8 | ReadError::UnclosedQuote) => {
-            Err(REASON_CSV_UNREADABLE.to_string())
-        }
-    }
+    let rows = read_csv_rows(bytes).map_err(str::to_string)?;
+    Ok(compare_insights_csv(
+        &rows,
+        &f.report,
+        f.basis,
+        frame,
+        keep_checks,
+    ))
 }
 
 fn xlsx_compared(

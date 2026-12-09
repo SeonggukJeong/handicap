@@ -9,10 +9,9 @@ use serde_json::Value;
 
 use crate::compare::{Item, Unit, Verdict};
 use crate::exports::{
-    Budget, Bundle, CellCheck, Compared, ExpRow, REASON_CSV_TOO_MANY_CELLS,
-    REASON_CSV_TOO_MANY_ROWS, REASON_CSV_UNREADABLE, REPORT_STEPS_TOO_MANY, REST_ROW, ReadError,
-    STAT_COLUMNS, absorb, analyze_header, capped_flag, clip_text, exp_cell, export_item,
-    header_index, lookup, no_rows_item, parse_csv, too_many_steps, xlsx_reason,
+    Budget, Bundle, CellCheck, Compared, ExpRow, REPORT_STEPS_TOO_MANY, REST_ROW, STAT_COLUMNS,
+    absorb, analyze_header, capped_flag, clip_text, exp_cell, export_item, header_index, lookup,
+    no_rows_item, read_csv_rows, too_many_steps, xlsx_reason,
 };
 use crate::exports_compare_xlsx::{compare_compare_xlsx, xlsx_label};
 use crate::exports_insights::{COMPARE_INSIGHTS_TAG, compare_compare_insights_csv};
@@ -1116,14 +1115,6 @@ pub struct CompareFile {
     pub xlsx: Result<Vec<u8>, String>,
 }
 
-fn read_csv(bytes: &[u8]) -> Result<Vec<Vec<String>>, &'static str> {
-    parse_csv(bytes).map_err(|e| match e {
-        ReadError::TooManyRows => REASON_CSV_TOO_MANY_ROWS,
-        ReadError::TooManyCells => REASON_CSV_TOO_MANY_CELLS,
-        ReadError::NotUtf8 | ReadError::UnclosedQuote => REASON_CSV_UNREADABLE,
-    })
-}
-
 fn unreadable_item(label: String, reason: &str) -> Item {
     export_item(
         label,
@@ -1154,7 +1145,7 @@ pub fn compare_export_items(
     let mut seen = Seen::default();
     for f in files {
         let rows = match &f.csv {
-            Ok(bytes) => read_csv(bytes).map_err(str::to_string),
+            Ok(bytes) => read_csv_rows(bytes).map_err(str::to_string),
             Err(reason) => Err(reason.clone()),
         };
         match rows {
@@ -1186,7 +1177,7 @@ pub fn compare_export_items(
         }
     }
     let insights = match insights_csv {
-        Ok(bytes) => read_csv(bytes).map_err(str::to_string),
+        Ok(bytes) => read_csv_rows(bytes).map_err(str::to_string),
         Err(reason) => Err(reason.clone()),
     };
     match insights {
