@@ -3238,6 +3238,8 @@ fn cannot_sentence_with_compare() {
     let only_compare = render_html(&suite(vec![compare_ok(Vec::new())]));
     assert!(only_compare.contains("run 하나의 CSV·XLSX·인쇄 숫자와 리포트 API의 일치, 비교 XLSX 변화 칸의 색, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지"));
     assert!(!both.contains("진단 내보내기"));
+    assert!(!plain.contains("진단 내보내기"));
+    assert!(!only_compare.contains("진단 내보내기"));
     assert!(!plain.contains("·XLSX의 진단"));
     let neither = render_html(&simple());
     assert!(neither.contains("CSV·XLSX·인쇄 숫자와 리포트 API의 일치"));

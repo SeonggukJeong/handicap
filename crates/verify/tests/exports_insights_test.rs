@@ -200,7 +200,8 @@ fn swapped_order_is_mismatch() {
     let text = file(HEAD, &[r2(), r1()], Some("latency_basis,body"));
     let c = run(&text, &report(two()));
     assert_eq!(c.items[0].verdict, Verdict::Mismatch);
-    assert!(c.items[0].measured >= 2.0);
+    // 첫 진단과 둘째 진단이 다른 칸 9개(kind·severity·step_id·metric·value·pct·count·status_class·runner_up_ms) × 두 줄
+    assert_eq!(c.items[0].measured, 18.0);
 }
 
 #[test]
@@ -255,6 +256,17 @@ fn latency_block_missing() {
     let text = file(HEAD, &[r1(), r2()], None);
     let c = run(&text, &report(two()));
     assert_eq!(c.items[1].verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn malformed_latency_in_report_still_expects_tail_line() {
+    let rep = json!({"insights": two(), "latency_basis": "body"});
+    let c = run(&good(), &rep);
+    assert_eq!(c.items.len(), 2);
+    assert_eq!(c.items[0].verdict, Verdict::Match);
+    assert_eq!(c.items[1].label, "진단 CSV · 응답 시간 기준 줄");
+    assert_eq!(c.items[1].verdict, Verdict::Mismatch);
+    assert_eq!(c.items[1].measured, 1.0);
 }
 
 #[test]
@@ -396,10 +408,15 @@ fn xlsx_empty_list_has_no_line() {
 
 #[test]
 fn xlsx_missing_list_is_mismatch() {
-    let item = x_one(&xgood(), &json!({"latency_basis": {"selected": "body"}}));
-    assert_eq!(item.verdict, Verdict::Mismatch);
-    assert_eq!(item.cells, Some(0));
-    assert_eq!(item.note.as_deref(), Some("리포트에 진단 목록이 없음"));
+    for rep in [
+        json!({"latency_basis": {"selected": "body"}}),
+        json!({"insights": 3, "latency_basis": {"selected": "body"}}),
+    ] {
+        let item = x_one(&xgood(), &rep);
+        assert_eq!(item.verdict, Verdict::Mismatch);
+        assert_eq!(item.cells, Some(0));
+        assert_eq!(item.note.as_deref(), Some("리포트에 진단 목록이 없음"));
+    }
 }
 
 #[test]
@@ -755,6 +772,24 @@ fn run_id_case_differs_is_unknown() {
 }
 
 #[test]
+fn tail_row_first_cell_naming() {
+    let id = ids(3);
+    let tail_detail = |first: &str| {
+        let text = format!("{}\n{first},x\n", cgood());
+        let c = crun_keep(&text, &reports3());
+        assert_eq!(c.items[0].measured, 1.0, "{first}");
+        no_id_in_dump(&c);
+        c.items[0].details.clone()
+    };
+    assert_eq!(
+        tail_detail(&id[0].to_lowercase()),
+        [format!("모르는 줄: {UNKNOWN}")]
+    );
+    assert_eq!(tail_detail(&id[1]), ["모르는 줄: run 2"]);
+    assert_eq!(tail_detail("zzz"), ["모르는 줄: zzz"]);
+}
+
+#[test]
 fn no_run_id_header() {
     let id = ids(3);
     let head = CHEAD.replacen("run_id,", "", 1);
@@ -809,6 +844,20 @@ fn compare_missing_list() {
     assert_eq!(
         c.items[0].note.as_deref(),
         Some("리포트에 진단 목록이 없음")
+    );
+}
+
+#[test]
+fn compare_too_many_insights_in_one_run_is_one_line() {
+    let mut reports = reports3();
+    reports[1]["insights"] = Value::Array((0..10_001).map(|_| json!({})).collect());
+    let c = crun(&cgood(), &reports);
+    assert_eq!(c.items[0].label, CMP_CSV_LABEL);
+    assert_eq!(c.items[0].verdict, Verdict::Mismatch);
+    assert_eq!(c.items[0].cells, Some(0));
+    assert_eq!(
+        c.items[0].note.as_deref(),
+        Some("리포트의 진단이 너무 많음")
     );
 }
 
@@ -1008,6 +1057,16 @@ fn compare_xlsx_missing_list() {
     assert_eq!(item.verdict, Verdict::Mismatch);
     assert_eq!(item.cells, Some(0));
     assert_eq!(item.note.as_deref(), Some("리포트에 진단 목록이 없음"));
+}
+
+#[test]
+fn compare_xlsx_too_many_insights_in_one_run_is_one_line() {
+    let mut reports = reports3();
+    reports[1]["insights"] = Value::Array((0..10_001).map(|_| json!({})).collect());
+    let item = xc_one(&xc_book(&xcgood_rows()), &reports);
+    assert_eq!(item.verdict, Verdict::Mismatch);
+    assert_eq!(item.cells, Some(0));
+    assert_eq!(item.note.as_deref(), Some("리포트의 진단이 너무 많음"));
 }
 
 #[test]

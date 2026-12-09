@@ -400,7 +400,13 @@ fn csv_rows_bundle(
         }
     });
     for row in tail_rows {
-        let first = masked(row.first().map_or("", String::as_str), ids);
+        let raw = row.first().map_or("", String::as_str);
+        let shown = masked(raw, ids);
+        let first = if shown != raw && !ids.iter().any(|id| id == raw) {
+            std::borrow::Cow::Borrowed(UNKNOWN_RUN_ROW)
+        } else {
+            shown
+        };
         b.extra(&first, || format!("모르는 줄: {}", clip_text(&first)));
     }
     b.finish()
@@ -518,7 +524,7 @@ pub fn compare_insights_csv(
     let (head, body, later) = csv_blocks(rows);
     let latency_want = report
         .get("latency_basis")
-        .filter(|v| v.is_object())
+        .filter(|v| !v.is_null())
         .map(|l| l.get("selected").and_then(Value::as_str));
     let is_latency = |blk: &[Vec<String>]| {
         blk.len() == 1

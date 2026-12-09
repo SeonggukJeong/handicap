@@ -912,7 +912,7 @@ fn real_comparison_to_xlsx_matches_verify() {
         "01HX00000000000000000000A3",
     ];
     // ⓐ 그대로(잘림) ⓑ 잘리지 않음(p95 +1,000, 이름 「둘째」) ⓒ ⓐ에서 p95만 +2,000(잘림), 준비 구간 없음
-    let mut jsons = vec![base_json.clone(), base_json.clone(), base_json.clone()];
+    let mut jsons = [base_json.clone(), base_json.clone(), base_json.clone()];
     jsons[1]["summary"]["stats"]["max_us"] = serde_json::json!(50_000_000);
     jsons[1]["summary"]["stats"]["capped"] = serde_json::json!(false);
     jsons[1]["summary"]["stats"]["p95_us"] = serde_json::json!(6_000);
@@ -930,6 +930,7 @@ fn real_comparison_to_xlsx_matches_verify() {
         .iter()
         .map(|j| serde_json::from_value(j.clone()).expect("ReportJson"))
         .collect();
+    let wired: Vec<serde_json::Value> = reports.iter().map(wire).collect();
     let run_ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
     let expected_names = [
         BUNDLE_X_SHEETS,
@@ -961,7 +962,7 @@ fn real_comparison_to_xlsx_matches_verify() {
             ],
             "기준 {base}"
         );
-        let (out, _) = compare_compare_xlsx(&book, &jsons, &run_ids, base, false);
+        let (out, _) = compare_compare_xlsx(&book, &wired, &run_ids, base, false);
         let labels: Vec<&str> = out.items.iter().map(|i| i.label.as_str()).collect();
         let want: Vec<String> = expected_names.iter().map(|n| xlsx_label(base, n)).collect();
         assert_eq!(labels, want, "기준 {base}: 줄 라벨");
@@ -984,7 +985,7 @@ fn real_comparison_to_xlsx_matches_verify() {
     // 되돌려 확인: 셋째 run의 진단 값 하나만 바꾸면 진단 시트 줄만 불일치다.
     let bytes = handicap_controller::export::comparison_to_xlsx(&reports, 0);
     let book = read_xlsx_sheets(&bytes, &COMPARE_READ_SHEETS).unwrap();
-    let mut other = jsons.clone();
+    let mut other = wired.clone();
     other[2]["insights"][0]["value"] = serde_json::json!(972.0979928970338);
     let (out, _) = compare_compare_xlsx(&book, &other, &run_ids, 0, false);
     let sheet = item(&out.items, &xlsx_label(0, BUNDLE_X_INSIGHTS));
@@ -1027,7 +1028,7 @@ fn real_comparison_to_xlsx_matches_verify() {
     // 기준 1(ⓑ)의 문서: 리포트 쪽 ⓑ의 p95를 바꾸면 요약 값·변화 글자 둘만 불일치다.
     let bytes = handicap_controller::export::comparison_to_xlsx(&reports, 1);
     let book = read_xlsx_sheets(&bytes, &COMPARE_READ_SHEETS).unwrap();
-    let mut other = jsons.clone();
+    let mut other = wired.clone();
     other[1]["summary"]["stats"]["p95_us"] = serde_json::json!(6_001);
     let (out, _) = compare_compare_xlsx(&book, &other, &run_ids, 1, false);
     assert_eq!(
@@ -1041,7 +1042,7 @@ fn real_comparison_to_xlsx_matches_verify() {
     // ⓐ의 이름만 바꾸면 run 목록 시트만 불일치다.
     let bytes = handicap_controller::export::comparison_to_xlsx(&reports, 0);
     let book = read_xlsx_sheets(&bytes, &COMPARE_READ_SHEETS).unwrap();
-    let mut other = jsons.clone();
+    let mut other = wired.clone();
     other[0]["run"]["label"] = serde_json::json!("x");
     let (out, _) = compare_compare_xlsx(&book, &other, &run_ids, 0, false);
     assert_eq!(mismatched(&out), [xlsx_label(0, BUNDLE_X_RUNS)]);
@@ -1176,10 +1177,7 @@ fn real_report_to_xlsx_matches_verify() {
         base: 1_700_000_000,
         span: 1_699_999_940..=1_700_000_061,
     };
-    let (jw, js) = (
-        serde_json::to_value(&whole).unwrap(),
-        serde_json::to_value(&steady).unwrap(),
-    );
+    let (jw, js) = (wire(&whole), wire(&steady));
 
     let bytes = handicap_controller::export::report_to_xlsx(&whole, Some(&steady));
     let book = read_xlsx(&bytes).expect("컨트롤러가 낸 XLSX를 읽는다");
