@@ -1,5 +1,5 @@
 #!/bin/sh
-# k6·oha의 실제 출력을 받는 실측 스크립트(설계 문서 T1–T14의 근거).
+# k6의 실제 출력을 받는 실측 스크립트(설계 문서 T 표의 근거).
 # 쓰는 법: sh probe.sh <결과를 쓸 폴더>   — 포트 18765가 비어 있어야 한다.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -12,18 +12,6 @@ trap 'kill $SRV 2>/dev/null' EXIT
 sleep 1
 
 k6 version > "$D/k6-version.txt"
-oha --version > "$D/oha-version.txt"
-
-echo "== oha slow (-c 2)"
-oha -c 2 -z 2s -w --no-tui --output-format json "$U/slow" > "$D/oha-slow.json"; echo "exit=$?"
-echo "conns reqs: $(curl -s $U/stat)"
-echo "== oha rate (-q 50 -c 4)"
-oha -q 50 -c 4 -z 2s -w --no-tui --output-format json "$U/fast" > "$D/oha-rate.json"; echo "exit=$?"
-echo "conns reqs: $(curl -s $U/stat)"
-echo "== oha err (늘 500)"
-oha -c 2 -z 1s -w --no-tui --output-format json "$U/err" > "$D/oha-err.json"; echo "exit=$?"
-echo "== oha refused (닫힌 포트)"
-oha -c 2 -n 4 --no-tui --output-format json "http://127.0.0.1:18799/x" > "$D/oha-refused.json"; echo "exit=$?"
 
 run_k6() {
   OUT="$D/$1.json" URL="$2" MODE="$3" k6 run --quiet --no-color --no-usage-report "$HERE/s.js" > "$D/$1.out" 2>&1
