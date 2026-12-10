@@ -271,7 +271,7 @@ export function checkCmpErrors(screen, pair, seen) {
     const name = norm(row.name);
     const shown = table.rows[i];
     if (shown === undefined) {
-      b.cells += 5 + readable.size; // 있는 줄이 세는 칸: 이름·덧말·오류율·읽는 칸마다·변화·칸 수 // 있는 줄이 세는 칸: 이름·덧말·오류율·읽는 칸마다·변화·칸 수
+      b.cells += 5 + readable.size; // 있는 줄이 세는 칸: 이름·덧말·오류율·읽는 칸마다·변화·칸 수
       b.bad.push({ where: `줄 없음: ${name}`, shown: NO_LINE, expected: name });
       return;
     }

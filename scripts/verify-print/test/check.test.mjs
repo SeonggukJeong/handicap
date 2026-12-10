@@ -212,7 +212,10 @@ test("compare_screen_bundle_counts: standard has eight bundles, summary four, in
   }
   const sum = checkCompareScreen({ screen: screenSlow("summary"), pair: pairSlow(), kind: "summary", seen: new Set() });
   assert.deepEqual(sum.map((x) => x.name), ["머리", "종합 상자", "요약 문장", "핵심 지표 표"]);
-  for (const x of sum) assert.deepEqual(x.bad, [], x.name);
+  for (const x of sum) {
+    assert.deepEqual(x.bad, [], x.name);
+    assert.ok(x.cells >= 1, x.name);
+  }
 });
 test("expected_branches_compare", () => {
   assert.deepEqual(expectedBranches("cmp_change"), [
