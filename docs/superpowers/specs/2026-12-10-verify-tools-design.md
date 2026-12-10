@@ -60,6 +60,7 @@
 | T6 | k6는 연결을 VU 수만큼만 맺었다(서버가 센 새 연결 수: VU 2 → 2, `maxVUs 4` → 4). | `probe.sh`의 `conns reqs` 줄 |
 | T7 | k6 실행 플래그 `--quiet`·`--no-color`·`--no-usage-report`가 있다. `--new-machine-readable-summary`를 주면 `handleSummary` 인자의 모양이 바뀐다 — 주지 않는다. | `k6 run --help` |
 | T8 | k6 실행 뒤 홈 폴더에 k6가 만든 설정·캐시 폴더가 없다. | `~/Library/Application Support`·`~/.config`·`~/Library/Caches`·`~`의 `k6` 폴더 유무 |
+| T9 | k6는 시간이 끝난 뒤 진행 중인 요청을 기다리고 그 요청을 센다: 응답 3초 · 길이 2초 · VU 2에서 3초 뒤에 끝나고 `http_reqs` 2 · `http_req_duration` 3,002.7ms(서버가 받은 요청 2). 같은 조건의 `constant-arrival-rate`(초당 50 · `maxVUs` 4)는 `http_reqs` 4, `dropped_iterations` 97이다 — VU가 모자라 시작하지 못한 도착을 따로 센다. 이 실측은 기다림이 1초인 경우다(k6의 기다림 한도 `gracefulStop`의 기본값은 문서에서 30초 — 한도를 넘는 경우는 재지 않았다). | `probe-k6-end.sh`의 `k6-end-vus.json`·`k6-end-rate.json` |
 | J1 | `jmeter --version`은 경고 줄·글자 그림 뒤에 `5.6.3`을 찍고 그 뒤에 `Copyright (c) 1999-2024 …`를 찍는다. `N.N.N` 꼴의 첫 무리는 `5.6.3`이다. | `probe-jmeter.sh`의 `jmeter-version.txt` |
 | J2 | 화면 없이 돌리기: `jmeter -n -t <계획.jmx> -l <결과.jtl> -j <로그> -J이름=값 …`. 종료 코드 0. 계획 파일이 틀리면 종료 코드 1이고 표준 출력에 계획 파일의 전체 경로가 든 오류 글이 찍힌다. 돌 때 표준 출력에도 계획 파일의 전체 경로가 찍힌다. | `probe-jmeter.sh`, 처음 틀린 계획으로 돌린 출력 |
 | J3 | 결과 파일(JTL, `-Jjmeter.save.saveservice.output_format=csv -Jjmeter.save.saveservice.print_field_names=true`)은 요청마다 한 줄이고 머리글은 `timeStamp,elapsed,label,responseCode,responseMessage,threadName,dataType,success,failureMessage,bytes,sentBytes,grpThreads,allThreads,URL,Latency,IdleTime,Connect`다. `elapsed`·`Latency`·`Connect`는 **정수 ms**다(1ms 미만 응답은 0). | `jm-slow.jtl`·`jm-err.jtl` |
@@ -68,6 +69,7 @@
 | J6 | 스레드 묶음(`ThreadGroup`, 스레드 2 · 2초 · 연결 재사용)은 연결을 스레드 수만큼만 맺었다(새 연결 2). 스레드 수 칸은 `stringProp`이어야 `${__P(…)}`를 받는다. | `probe-jmeter.sh`의 `conns reqs` 줄, `plan.jmx` |
 | J7 | 500 응답은 `responseCode` = `500`, `success` = `false`로 적힌다. | `jm-err.jtl` |
 | J8 | 초당 도착 수 고정은 `OpenModelThreadGroup`의 일정 글자로 건다: `rate(50/sec) random_arrivals(2 sec)`와 `rate(50/sec) even_arrivals(2 sec)` 모두 종료 코드 0에 100건을 보냈다. **도착마다 새 스레드가 새 연결을 맺는다**(100건에 새 연결 100) — 모든 요청의 `elapsed`가 연결 맺는 시간을 품는다. 동시에 도는 수의 상한이 없다. | `probe-jmeter-rate.sh`, `plan-rate.jmx` |
+| J10 | `-j`를 주지 않은 JMeter(`--version` 포함)는 **그때의 작업 폴더에 `jmeter.log`를 만든다**(로그에 JMeter 폴더의 전체 경로가 들어 있다). 실측 때 워크트리 루트에 생겨 지웠다. → 검증 도구는 JMeter를 띄울 때마다(판 번호를 물을 때도) 작업 폴더를 임시 폴더로 두고 `-j`로 로그 자리를 준다(R4·R7). | 워크트리 루트에 생긴 `jmeter.log`의 첫 줄들 |
 | J9 | JMeter는 돌 때 종료 신호를 받는 포트(4445부터)를 연다. | `jm-fast.out`의 `Waiting for possible Shutdown/…message on port 4445` |
 
 아직 실측하지 않은 것(조각 A·B의 plan에서, §6): k6·JMeter가 시간이 끝난 뒤 진행 중인 요청을 기다리는지 · `even_arrivals`가 실제로 고른 간격인지 · 응답을 받지 못한 요청이 JTL에 어떻게 적히는지 · 두 도구가 정답 서버의 다섯 시험 조건에서 내는 값.
@@ -161,7 +163,7 @@
   | 초당 `r`회 · 슬롯 `m` · `s`초 (`arrival`) | 실행기 `constant-arrival-rate`, `rate: r`, `timeUnit: 1s`, `duration: s초`, `preAllocatedVUs: m`, `maxVUs: m` | `OpenModelThreadGroup` — 일정 `rate(r/sec) even_arrivals(s sec)` (슬롯 상한 없음 · 요청마다 새 연결, J8) |
 
   세 도구 모두 `GET`, HTTP/1.1, 요청 본문·덧붙인 머리 없음, 리다이렉트 따라가지 않음이다(k6는 요청에 `redirects: 0`, JMeter는 `follow_redirects`·`auto_redirects` 모두 `false`). 연결은 재사용한다 — JMeter의 `arrival`만 J8대로 요청마다 새 연결이다.
-- **R7** k6에는 `--quiet --no-color --no-usage-report`를 주고 `--new-machine-readable-summary`와 응답 본문을 버리는 설정(`discardResponseBodies`)은 주지 않는다. JMeter는 `-n -t <계획> -l <결과> -j <로그>`에 `-Jjmeter.save.saveservice.output_format=csv`·`-Jjmeter.save.saveservice.print_field_names=true`를 주어 돌린다. 계획 파일에는 결과를 듣는 요소(리스너)·검사·타이머를 넣지 않는다.
+- **R7** k6에는 `--quiet --no-color --no-usage-report`를 주고 `--new-machine-readable-summary`와 응답 본문을 버리는 설정(`discardResponseBodies`)은 주지 않는다. JMeter는 `-n -t <계획> -l <결과> -j <로그>`에 `-Jjmeter.save.saveservice.output_format=csv`·`-Jjmeter.save.saveservice.print_field_names=true`를 주어 돌린다. 계획 파일에는 결과를 듣는 요소(리스너)·검사·타이머를 넣지 않는다. JMeter는 판 번호를 물을 때를 포함해 늘 작업 폴더를 임시 폴더(R8b)로 두고 띄운다 — 부른 자리에 `jmeter.log`를 남기지 않게(J10).
 - **R8** k6 스크립트는 검증 도구가 만든 임시 폴더(`create_private_dir`)에 쓰고, 결과 JSON도 그 폴더에 받는다. 스크립트는 `handleSummary`로 결과를 파일에 쓰고, `summaryTrendStats`에 `min`·`avg`·`med`·`p(90)`·`p(95)`·`p(99)`·`max`·`count`를 주며, 상태 코드별 수를 세는 카운터 다섯을 둔다(`st_200`·`st_404`·`st_500`·`st_0`·`st_other`). 스크립트에 넣는 값은 정답 서버 주소·시험 id·숫자 설정뿐이고 모두 검증 도구가 만든 값이다. 임시 폴더는 판이 끝나거나 Ctrl-C로 끊겨도 지운다(띄운 컨트롤러의 임시 폴더와 같은 방식).
 - **R8b** JMeter의 계획 파일(R6의 틀 둘)·결과 파일·로그도 같은 임시 폴더에 둔다. 계획 파일에 넣는 값도 검증 도구가 만든 값뿐이다.
 
@@ -250,7 +252,7 @@
 조각 A(k6):
 
 1. `probe.sh`를 다시 돌려 결과 파일을 `crates/verify/tests/fixtures/`에 싣는다(읽기 테스트의 입력). 파일에 경로·호스트 이름이 없는지 본다. `st_0`이 있는 결과(닫힌 포트)도 하나 받는다.
-2. k6가 시간이 끝난 뒤 진행 중인 반복을 기다리는지와 그 한도(`gracefulStop`): 문서와, 응답 3초짜리 주소에 `duration: 1s`로 돌려 보낸 수·받은 수.
+2. ~~k6가 시간이 끝난 뒤 진행 중인 반복을 기다리는지~~ — T9로 확인했다. 남은 것: `arrival` 시험에서 k6의 `dropped_iterations`가 0인지 보고, 0이 아니면 그 수를 그 시험의 표에 싣는 줄(「보내지 못한 도착」 — Handicap은 리포트의 `dropped`)을 R9에 더할지 사용자에게 묻는다.
 3. 정답 서버의 다섯 시험 조건을 손으로 한 번씩 걸어 k6의 요청 수가 정답 기록 수와 같은지(끝에서 끊긴 요청을 k6가 어떻게 세는지 포함). 다르면 R9의 「요청 수」 정의를 그 사실로 고치고, 고칠 수 없는 차이면 멈춰 사용자에게 알린다.
 
 조각 B(JMeter):
