@@ -202,7 +202,7 @@ fn sample_prefix(name: &str, multiple: bool) -> &'static str {
 }
 
 /// 그 기록이 이름이 `name`인 표본에 드는가.
-fn in_sample_record(r: &Record, name: &str) -> bool {
+pub(crate) fn in_sample_record(r: &Record, name: &str) -> bool {
     r.head_us().is_some()
         && match name {
             "passed" => r.status < 400,
@@ -311,11 +311,11 @@ pub(crate) fn last_us(r: &Record) -> Option<u64> {
 }
 
 /// 리포트에 맞대는 응답 시간 표본은 `CAP_US`로 자른다.
-fn capped(us: u64) -> u64 {
+pub(crate) fn capped(us: u64) -> u64 {
     us.min(CAP_US)
 }
 
-fn capped_last_us(r: &Record) -> Option<u64> {
+pub(crate) fn capped_last_us(r: &Record) -> Option<u64> {
     last_us(r).map(capped)
 }
 
@@ -680,7 +680,7 @@ fn log_failure(log: &CaseLog) -> Option<String> {
 }
 
 /// 응답을 끝낸 상태 코드별 수. 응답 전에 끊긴 요청은 0.
-fn truth_codes(records: &[&Record]) -> BTreeMap<u16, u64> {
+pub(crate) fn truth_codes(records: &[&Record]) -> BTreeMap<u16, u64> {
     let mut m: BTreeMap<u16, u64> = BTreeMap::new();
     for r in records {
         match r.ending {

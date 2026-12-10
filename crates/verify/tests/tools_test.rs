@@ -1,0 +1,310 @@
+use std::time::{Duration, Instant};
+
+use handicap_verify::compare::Unit;
+use handicap_verify::record::{CaseLog, Ending, Record, Tags};
+use handicap_verify::stats::truth_stats;
+use handicap_verify::tools::{
+    ALL_TOOLS, Cell, CellState, Lat, NO_ANSWER_REASON, Side, ToolKind, ToolRow, Truth, Values,
+    build_rows, first_version, order_for, truth_of,
+};
+
+fn truth_with(requests: u64, p50: u64) -> Truth {
+    let s = truth_stats(vec![p50]).unwrap();
+    Truth {
+        requests,
+        codes: [requests, 0, 0, 0, 0],
+        body: s.clone(),
+        header: s,
+        error_responses: 0,
+        new_conn_requests: 0,
+    }
+}
+
+fn lat_p50(p50: f64) -> Lat {
+    Lat::Stats([p50; 7])
+}
+
+/// 나머지 통계는 p50과 같은 값으로 채운다.
+fn side(
+    tool: ToolKind,
+    requests_truth: u64,
+    requests_measured: u64,
+    body_truth_p50: u64,
+    body_measured_p50: f64,
+    header: Lat,
+) -> Side {
+    Side {
+        tool,
+        truth: truth_with(requests_truth, body_truth_p50),
+        values: Values {
+            requests: requests_measured as f64,
+            codes: [requests_measured as f64, 0.0, 0.0, 0.0, 0.0],
+            body: lat_p50(body_measured_p50),
+            header,
+        },
+    }
+}
+
+fn row<'a>(rows: &'a [ToolRow], label: &str) -> &'a ToolRow {
+    rows.iter()
+        .find(|r| r.label == label)
+        .unwrap_or_else(|| panic!("줄 {label} 없음"))
+}
+
+fn count_pair(truth: u64, h: u64, k: u64) -> Vec<Side> {
+    vec![
+        side(
+            ToolKind::Handicap,
+            truth,
+            h,
+            20_000,
+            20_000.0,
+            lat_p50(20_000.0),
+        ),
+        side(ToolKind::K6, truth, k, 20_000, 20_000.0, lat_p50(20_000.0)),
+    ]
+}
+
+#[test]
+fn order_rotates_by_position() {
+    use ToolKind::*;
+    assert_eq!(order_for(0, &ALL_TOOLS), [Handicap, K6]);
+    assert_eq!(order_for(1, &ALL_TOOLS), [K6, Handicap]);
+    assert_eq!(order_for(2, &ALL_TOOLS), [Handicap, K6]);
+    assert_eq!(order_for(4, &ALL_TOOLS), [Handicap, K6]);
+}
+
+#[test]
+fn tool_names_and_keys() {
+    assert_eq!(ToolKind::Handicap.name(), "handicap");
+    assert_eq!(ToolKind::K6.name(), "k6");
+    assert_eq!(ToolKind::Handicap.title(), "Handicap");
+    assert_eq!(ToolKind::K6.title(), "k6");
+    assert_eq!(ToolKind::Handicap.resolution_us(), 0.0);
+    assert_eq!(ToolKind::K6.resolution_us(), 0.0);
+    assert_eq!(ToolKind::Handicap.case_key("fixed"), "fixed");
+    assert_eq!(ToolKind::K6.case_key("fixed"), "fixed-k6");
+}
+
+#[test]
+fn version_is_first_dotted_triple() {
+    assert_eq!(
+        first_version(b"k6 v2.4.0 (commit/devel, go1.27.4, darwin/arm64)").as_deref(),
+        Some("2.4.0")
+    );
+    assert_eq!(first_version(b"no digits here"), None);
+    assert_eq!(first_version(b"1.2 then 3.4.5"), Some("3.4.5".into()));
+    let mut far = vec![b' '; 4096];
+    far.extend_from_slice(b"9.9.9");
+    assert_eq!(first_version(&far), None);
+}
+
+#[test]
+fn count_mark_is_strict() {
+    // 정답 100 / H 103(차이 3) / k6 102(차이 2) → true
+    let rows = build_rows(&count_pair(100, 103, 102), true);
+    assert_eq!(row(&rows, "요청 수").handicap_largest, Some(true));
+    // H 102 / k6 102 → false(같으면 표시하지 않는다)
+    let rows = build_rows(&count_pair(100, 102, 102), true);
+    assert_eq!(row(&rows, "요청 수").handicap_largest, Some(false));
+    // H 100 / k6 100 → false
+    let rows = build_rows(&count_pair(100, 100, 100), true);
+    assert_eq!(row(&rows, "요청 수").handicap_largest, Some(false));
+}
+
+fn latency_pair(h_diff: f64) -> Vec<Side> {
+    vec![
+        side(
+            ToolKind::Handicap,
+            100,
+            100,
+            20_000,
+            20_000.0 + h_diff,
+            lat_p50(20_000.0),
+        ),
+        side(ToolKind::K6, 100, 100, 20_000, 20_100.0, lat_p50(20_000.0)),
+    ]
+}
+
+#[test]
+fn latency_mark_has_margin() {
+    // 정답 p50 20,000µs → 여유 = 20 + 1 = 21. k6 차이 +100.
+    let rows = build_rows(&latency_pair(121.0), true);
+    assert_eq!(row(&rows, "본문까지 p50").handicap_largest, Some(false));
+    let rows = build_rows(&latency_pair(122.0), true);
+    assert_eq!(row(&rows, "본문까지 p50").handicap_largest, Some(true));
+    let rows = build_rows(&latency_pair(-122.0), true);
+    assert_eq!(row(&rows, "본문까지 p50").handicap_largest, Some(true));
+}
+
+#[test]
+fn mark_is_none_when_it_cannot_be_compared() {
+    // complete=false → 모든 줄 None
+    let rows = build_rows(&latency_pair(500.0), false);
+    assert!(rows.iter().all(|r| r.handicap_largest.is_none()));
+    // sides가 Handicap뿐 → None
+    let only_h = vec![side(
+        ToolKind::Handicap,
+        100,
+        103,
+        20_000,
+        20_500.0,
+        lat_p50(20_000.0),
+    )];
+    let rows = build_rows(&only_h, true);
+    assert!(rows.iter().all(|r| r.handicap_largest.is_none()));
+    // Handicap body = NotApplicable → 본문까지 줄 None, 요청 수 줄은 Some
+    let mut sides = count_pair(100, 103, 102);
+    sides[0].values.body = Lat::NotApplicable;
+    let rows = build_rows(&sides, true);
+    assert_eq!(row(&rows, "본문까지 p50").handicap_largest, None);
+    assert_eq!(row(&rows, "요청 수").handicap_largest, Some(true));
+    // k6 body·header = NotApplicable → 응답 시간 줄 None
+    let mut sides = count_pair(100, 103, 102);
+    sides[1].values.body = Lat::NotApplicable;
+    sides[1].values.header = Lat::NotApplicable;
+    let rows = build_rows(&sides, true);
+    assert_eq!(row(&rows, "본문까지 p50").handicap_largest, None);
+    assert_eq!(row(&rows, "헤더까지 p50").handicap_largest, None);
+    assert_eq!(row(&rows, "요청 수").handicap_largest, Some(true));
+}
+
+#[test]
+fn status_rows_only_when_something_is_nonzero() {
+    // 정답·값 모두 200만 있는 두 side → 「상태 코드 200」 줄만
+    let rows = build_rows(&count_pair(100, 100, 100), true);
+    let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+    assert!(labels.contains(&"상태 코드 200"));
+    for gone in [
+        "상태 코드 404",
+        "상태 코드 500",
+        "응답 없음(상태 0)",
+        "그 밖의 상태 코드",
+    ] {
+        assert!(!labels.contains(&gone), "{gone}");
+    }
+    // k6 값에만 그 밖 1 → 「그 밖의 상태 코드」 줄이 생기고 Handicap 칸은 Value{0,0}
+    let mut sides = count_pair(100, 100, 100);
+    sides[1].values.codes[4] = 1.0;
+    let rows = build_rows(&sides, true);
+    let r = row(&rows, "그 밖의 상태 코드");
+    assert_eq!(r.unit, Unit::Count);
+    assert_eq!(
+        r.cells[0],
+        Cell {
+            tool: ToolKind::Handicap,
+            state: CellState::Value {
+                truth: 0.0,
+                measured: 0.0
+            }
+        }
+    );
+    assert_eq!(
+        r.cells[1],
+        Cell {
+            tool: ToolKind::K6,
+            state: CellState::Value {
+                truth: 0.0,
+                measured: 1.0
+            }
+        }
+    );
+}
+
+#[test]
+fn rows_are_in_the_fixed_order_with_fixed_labels() {
+    let mut sides = count_pair(100, 100, 100);
+    for s in &mut sides {
+        s.truth.codes = [10, 20, 30, 40, 50];
+        s.values.codes = [10.0, 20.0, 30.0, 40.0, 50.0];
+    }
+    let rows = build_rows(&sides, true);
+    let mut want: Vec<String> = [
+        "요청 수",
+        "상태 코드 200",
+        "상태 코드 404",
+        "상태 코드 500",
+        "응답 없음(상태 0)",
+        "그 밖의 상태 코드",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for basis in ["본문까지", "헤더까지"] {
+        for stat in ["최소", "평균", "p50", "p90", "p95", "p99", "최대"] {
+            want.push(format!("{basis} {stat}"));
+        }
+    }
+    let got: Vec<String> = rows.iter().map(|r| r.label.clone()).collect();
+    assert_eq!(got, want);
+    assert_eq!(got.len(), 20);
+    for r in &rows {
+        let tools: Vec<ToolKind> = r.cells.iter().map(|c| c.tool).collect();
+        assert_eq!(tools, [ToolKind::Handicap, ToolKind::K6]);
+    }
+    assert_eq!(rows[0].unit, Unit::Count);
+    assert_eq!(rows[6].unit, Unit::Micros);
+}
+
+fn at(base: Instant, i: u64, head_us: u64, last_us: u64, status: u16, first: bool) -> Record {
+    let t_read = base + Duration::from_millis(i);
+    Record {
+        seq: i,
+        first_on_conn: first,
+        t_read,
+        wall_read_us: 0,
+        wall_sent_us: None,
+        wall_after_us: None,
+        t_head: Some(t_read + Duration::from_micros(head_us)),
+        t_last: Some(t_read + Duration::from_micros(last_us)),
+        status,
+        body_bytes: 0,
+        ending: Ending::Responded,
+        tags: Tags::default(),
+        mark: 0,
+    }
+}
+
+fn closed_before(base: Instant, i: u64) -> Record {
+    Record {
+        t_head: None,
+        t_last: None,
+        status: 0,
+        ending: Ending::ClosedBeforeResponse,
+        ..at(base, i, 0, 0, 0, false)
+    }
+}
+
+#[test]
+fn truth_of_counts_from_the_log() {
+    let base = Instant::now();
+    let log = CaseLog {
+        records: vec![
+            at(base, 0, 100, 200, 200, true),
+            at(base, 1, 100, 200, 200, false),
+            at(base, 2, 100, 200, 200, false),
+            at(base, 3, 100, 200, 200, false),
+            at(base, 4, 100, 200, 500, false),
+            closed_before(base, 5),
+            at(base, 6, 100, 200, 418, false),
+        ],
+        overflowed: false,
+    };
+    let t = truth_of(&log).unwrap();
+    assert_eq!(t.requests, 7);
+    assert_eq!(t.codes, [4, 0, 1, 1, 1]);
+    assert_eq!(t.error_responses, 3);
+    assert_eq!(t.new_conn_requests, 1);
+    assert_eq!(t.body.n, 6);
+    assert_eq!(t.header.n, 6);
+}
+
+#[test]
+fn truth_of_without_any_head_is_an_error() {
+    let base = Instant::now();
+    let log = CaseLog {
+        records: vec![closed_before(base, 0), closed_before(base, 1)],
+        overflowed: false,
+    };
+    assert_eq!(truth_of(&log).unwrap_err(), NO_ANSWER_REASON);
+}
