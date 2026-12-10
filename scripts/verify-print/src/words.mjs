@@ -1,4 +1,6 @@
 // 인쇄 화면의 낱말. ui/src/i18n/ko.ts에서 옮겨 적은 것이며 test/words.test.mjs가 주석의 ko.ts 열쇠와 함께 글자를 대조한다.
+import { josa } from "./josa.mjs";
+
 export const W = {
   dash: "–", // ko.ts: print.fmt.noTarget (U+2013)
   speedDash: "—", // ko.ts: print.speed.dash (U+2014)
@@ -174,6 +176,105 @@ export const W = {
     "5xx_count": "가",
     min_window_rps: "이",
   },
+  // 비교 화면(ko.ts print.cmp.*)
+  cmpMetric: {
+    error_rate: "오류율",
+    p99_ms: "99% 응답 시간",
+    p95_ms: "95% 응답 시간",
+    p90_ms: "90% 응답 시간",
+    mean_ms: "평균 응답 시간",
+    max_ms: "최대 응답 시간",
+    rps: "처리량",
+    count: "전체 요청 수",
+  }, // ko.ts: print.cmp.metric (열쇠마다 이름만 옮겼다)
+  cmpNotMeasured: "–", // ko.ts: print.cmp.metric.notMeasured
+  cmpIsNew: "새로 생김", // ko.ts: print.cmp.change.isNew
+  cmpCutNoPct: "변화율 계산 불가", // ko.ts: print.cmp.change.cutNoPct
+  cmpWithinFive: "±5% 이내", // ko.ts: print.cmp.change.withinFive
+  cmpSmallDiff: "차이 작음", // ko.ts: print.cmp.change.smallDiff
+  cmpPct: (n, word) => `${n}% ${word}`, // ko.ts: print.cmp.change.pct
+  cmpUnderOne: (word) => `1% 미만 ${word}`, // ko.ts: print.cmp.change.underOne
+  cmpShortened: "단축", // ko.ts: print.cmp.change.shortened
+  cmpDecreased: "감소", // ko.ts: print.cmp.change.decreased
+  cmpIncreased: "증가", // ko.ts: print.cmp.change.increased
+  cmpBetter: "좋아짐", // ko.ts: print.cmp.change.better
+  cmpWorse: "나빠짐", // ko.ts: print.cmp.change.worse
+  cmpSimilar: "비슷", // ko.ts: print.cmp.change.similar
+  cmpUp: "늘어남", // ko.ts: print.cmp.change.up
+  cmpDown: "줄어듦", // ko.ts: print.cmp.change.down
+  cmpReference: "참고용", // ko.ts: print.cmp.change.reference
+  cmpNone: "–", // ko.ts: print.cmp.change.none
+  cmpWords: { improved: "개선", worsened: "악화", mixed: "엇갈림", similar: "비슷", reference: "참고용" }, // ko.ts: print.cmp.headline.words
+  cmpTotal: (n) => `주요 지표 ${n}개 중`, // ko.ts: print.cmp.headline.total
+  cmpBetterCount: (n) => `${n}개 좋아짐`, // ko.ts: print.cmp.headline.betterCount
+  cmpSimilarCount: (n) => `${n}개 비슷`, // ko.ts: print.cmp.headline.similarCount
+  cmpWorseCount: (n) => `${n}개 나빠짐`, // ko.ts: print.cmp.headline.worseCount
+  cmpRefLine: "조건이 달라 단정하지 않음", // ko.ts: print.cmp.headline.reference
+  // 요약 문장: 화면은 조각 배열을 돌려주지만 여기서는 이어 붙인 글자 하나를 돌려준다.
+  cmpVerdictSame: (word) => `판정은 두 측정 모두 ${word}입니다.`, // ko.ts: print.cmp.lines.verdictSame
+  cmpBiggest: (name, before, after, change) => `${name} ${before} → ${after} (${change}).`, // ko.ts: print.cmp.lines.biggest
+  cmpOpposite: (name, before, after, rose) =>
+    `반면 ${name}${josa(name, "은/는")} ${before} → ${after}${josa(after, "으로/로")} ${rose ? "늘었습니다" : "줄었습니다"}.`, // ko.ts: print.cmp.lines.opposite
+  cmpCodeZeroed: (label, code, n) => `'${label}'의 ${code} ${n}건이 0건이 되었습니다.`, // ko.ts: print.cmp.lines.codeZeroed
+  cmpCodeReduced: (label, code, n, m) => `'${label}'의 ${code} ${n}건이 ${m}건으로 줄었습니다.`, // ko.ts: print.cmp.lines.codeReduced
+  cmpCodeIncreased: (label, code, n, m) => `'${label}'의 ${code} ${n}건이 ${m}건으로 늘었습니다.`, // ko.ts: print.cmp.lines.codeIncreased
+  cmpCodeAppeared: (label, code, m) => `'${label}'의 ${code} ${m}건이 새로 생겼습니다.`, // ko.ts: print.cmp.lines.codeAppeared
+  cmpSetupFailed: (unit, before, after, rose) => {
+    const verb = rose ? "늘었습니다" : "줄었습니다";
+    if (unit === null) return `준비 실패가 ${before}에서 ${after}${josa(after, "으로/로")} ${verb}.`;
+    const [noun, counter] = unit === "user" ? ["사용자", "명"] : ["슬롯", "개"];
+    return `준비에 실패한 ${noun}${josa(noun, "이/가")} ${before}${counter}에서 ${after}${counter}${josa(counter, "으로/로")} ${verb}.`;
+  }, // ko.ts: print.cmp.lines.setupFailed
+  cmpRefLineHead: "두 측정의 ", // ko.ts: print.cmp.lines.reference (앞 고정 글자)
+  cmpRefLineTail: " 달라 이 비교는 참고용입니다.", // ko.ts: print.cmp.lines.reference (뒤 고정 글자)
+  cmpDbFaster: "빨라짐", // ko.ts: print.cmp.db.faster
+  cmpDbSlower: "느려짐", // ko.ts: print.cmp.db.slower
+  cmpDbSimilar: "= 비슷", // ko.ts: print.cmp.db.similar
+  cmpDbOnlyBefore: "(이후 측정에 없음)", // ko.ts: print.cmp.db.onlyBefore
+  cmpDbOnlyAfter: "(이전 측정에 없음)", // ko.ts: print.cmp.db.onlyAfter
+  cmpDbValue: (before, after) => `${before} → ${after}`, // ko.ts: print.cmp.db.value
+  cmpDbPct: (sign, n) => `(${sign}${n}%)`, // ko.ts: print.cmp.db.pct
+  cmpErrOther: "그 밖의 코드", // ko.ts: print.cmp.err.other
+  cmpErrOtherNote: (parts) => `그 밖의 코드: ${parts.join(", ")}`, // ko.ts: print.cmp.err.otherNote
+  cmpErrOtherPart: (code, before, after) => `${code} ${before}건 → ${after}건`, // ko.ts: print.cmp.err.otherPart
+  cmpErrResidual: "응답 받은 뒤 실패", // ko.ts: print.cmp.err.residual
+  cmpNoResponse: "응답 없음", // ko.ts: print.cmp.issues.noResponse
+  cmpNotSent: "보내지 않음", // ko.ts: print.cmp.issues.notSent
+  cmpCodeLine: (code, name) => `${code} ${name}`, // ko.ts: print.cmp.issues.codeLine
+  cmpKpiCols: ["이전", "이후", "변화"], // ko.ts: print.cmp.view.kpiColBefore · kpiColAfter · kpiColChange
+  cmpKpiBars: "한눈에 보기", // ko.ts: print.cmp.view.kpiColBars
+  cmpDbColValue: "이전 → 이후", // ko.ts: print.cmp.view.dbColValue
+  cmpErrColRate: "오류율", // ko.ts: print.cmp.view.errColRate
+  cmpErrColChange: "변화", // ko.ts: print.cmp.view.errColChange
+  cmpSpeedColRun: "측정", // ko.ts: print.cmp.speed.colRun
+  cmpSecKpi: "핵심 지표 비교", // ko.ts: print.cmp.view.titles.kpi
+  cmpSecDb: "단계별 95% 응답 시간 변화", // ko.ts: print.cmp.view.titles.dumbbell
+  cmpSecDbm: "단계별 평균 응답 시간 변화", // ko.ts: print.cmp.view.titles.meanDumbbell
+  cmpSecErr: "단계별 오류 변화", // ko.ts: print.cmp.view.titles.errors
+  cmpSecSpeed: "응답 속도 구간 비교 (모든 단계)", // ko.ts: print.cmp.view.titles.speed
+  cmpRoleBefore: "이전", // ko.ts: print.cmp.doc.roleBefore
+  cmpRoleAfter: "이후", // ko.ts: print.cmp.doc.roleAfter
+  cmpSpeedBoundary: (b) => `${b} 기준`, // ko.ts: print.cmp.speed.boundary
+};
+
+/** 오류 코드 이름. ko.ts: print.table.codeNames (test/words.test.mjs가 줄마다 대조한다). */
+export const CODE_NAMES = {
+  400: "잘못된 요청",
+  401: "인증 필요",
+  403: "권한 없음",
+  404: "없는 주소",
+  405: "허용 안 된 방식",
+  408: "요청 시간 초과",
+  409: "충돌",
+  413: "요청이 너무 큼",
+  415: "지원 안 하는 형식",
+  422: "처리할 수 없는 내용",
+  429: "요청이 너무 많음",
+  500: "서버 오류",
+  501: "지원 안 함",
+  502: "중계 서버 오류",
+  503: "서버가 바쁨",
+  504: "중계 시간 초과",
 };
 
 /** 전송 실패 종류(와이어 글자) → 화면 낱말. ko.ts: report.errorKinds.labels (test/words.test.mjs가 열쇠마다 대조한다). */

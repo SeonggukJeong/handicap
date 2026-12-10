@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { W, ERROR_KIND_LABELS } from "../src/words.mjs";
+import { W, ERROR_KIND_LABELS, CODE_NAMES } from "../src/words.mjs";
 
 const koTs = readFileSync(new URL("../../../ui/src/i18n/ko.ts", import.meta.url), "utf8");
 
@@ -273,7 +273,152 @@ const MAP = {
       ([k, v]) => `${/^\d/.test(k) ? JSON.stringify(k) : k}: { name: ${JSON.stringify(W.criteriaNames[k])}, subj: ${JSON.stringify(v)}`,
     ),
   ],
+  ...cmpMap(),
 };
+
+/** 비교 화면 낱말(print.cmp.*)의 대조 표. */
+function cmpMap() {
+  const cmp = (...rest) => ["print", "cmp", ...rest];
+  const metric = cmp("metric");
+  const change = cmp("change");
+  const headline = cmp("headline");
+  const lines = cmp("lines");
+  const db = cmp("db");
+  const err = cmp("err");
+  const issues = cmp("issues");
+  const view = cmp("view");
+  return {
+    cmpMetric: [
+      metric,
+      "",
+      [
+        'errorRate: "오류율"',
+        'p99: "99% 응답 시간"',
+        'p95: "95% 응답 시간"',
+        'p90: "90% 응답 시간"',
+        'mean: "평균 응답 시간"',
+        'max: "최대 응답 시간"',
+        'rps: "처리량"',
+        'count: "전체 요청 수"',
+      ],
+    ],
+    cmpNotMeasured: [metric, "notMeasured", "–"],
+    cmpIsNew: [change, "isNew", "새로 생김"],
+    cmpCutNoPct: [change, "cutNoPct", "변화율 계산 불가"],
+    cmpWithinFive: [change, "withinFive", "±5% 이내"],
+    cmpSmallDiff: [change, "smallDiff", "차이 작음"],
+    cmpPct: [change, "pct", ["pct: (pct: number, word: string) => `${pct}% ${word}`"]],
+    cmpUnderOne: [change, "underOne", ["underOne: (word: string) => `1% 미만 ${word}`"]],
+    cmpShortened: [change, "shortened", "단축"],
+    cmpDecreased: [change, "decreased", "감소"],
+    cmpIncreased: [change, "increased", "증가"],
+    cmpBetter: [change, "better", "좋아짐"],
+    cmpWorse: [change, "worse", "나빠짐"],
+    cmpSimilar: [change, "similar", "비슷"],
+    cmpUp: [change, "up", "늘어남"],
+    cmpDown: [change, "down", "줄어듦"],
+    cmpReference: [change, "reference", "참고용"],
+    cmpNone: [change, "none", "–"],
+    cmpWords: [
+      cmp("headline", "words"),
+      "",
+      ['improved: "개선"', 'worsened: "악화"', 'mixed: "엇갈림"', 'similar: "비슷"', 'reference: "참고용"'],
+    ],
+    cmpTotal: [headline, "total", ["total: (n: number) => `주요 지표 ${n}개 중`"]],
+    cmpBetterCount: [headline, "betterCount", ["betterCount: (n: number) => `${n}개 좋아짐`"]],
+    cmpSimilarCount: [headline, "similarCount", ["similarCount: (n: number) => `${n}개 비슷`"]],
+    cmpWorseCount: [headline, "worseCount", ["worseCount: (n: number) => `${n}개 나빠짐`"]],
+    cmpRefLine: [headline, "reference", "조건이 달라 단정하지 않음"],
+    cmpVerdictSame: [
+      lines,
+      "verdictSame",
+      ["verdictSame: (word: LinePart): LinePart[] => [", 'plain("판정은 두 측정 모두 ")', 'plain("입니다.")'],
+    ],
+    cmpBiggest: [
+      lines,
+      "biggest",
+      [
+        "biggest: (name: string, before: string, after: string, change: string): LinePart[] => [",
+        "strong(`${name} ${before} → ${after}`)",
+        "plain(` (${change}).`)",
+      ],
+    ],
+    cmpOpposite: [
+      lines,
+      "opposite",
+      [
+        "opposite: (name: string, before: string, after: string, rose: boolean): LinePart[] => [",
+        'plain(`반면 ${name}${josa(name, "은/는")} `)',
+        "strong(`${before} → ${after}`)",
+        'plain(`${josa(after, "으로/로")} ${rose ? "늘었습니다" : "줄었습니다"}.`)',
+      ],
+    ],
+    cmpCodeZeroed: [
+      lines,
+      "codeZeroed",
+      ["plain(`'${label}'의 `)", "strong(`${code} ${n}건이 0건`)", 'plain("이 되었습니다.")'],
+    ],
+    cmpCodeReduced: [
+      lines,
+      "codeReduced",
+      ["codeReduced: (label: string, code: string, n: string, m: string)", "strong(`${code} ${n}건이 ${m}건`)", 'plain("으로 줄었습니다.")'],
+    ],
+    cmpCodeIncreased: [
+      lines,
+      "codeIncreased",
+      ["codeIncreased: (label: string, code: string, n: string, m: string)", "strong(`${code} ${n}건이 ${m}건`)", 'plain("으로 늘었습니다.")'],
+    ],
+    cmpCodeAppeared: [
+      lines,
+      "codeAppeared",
+      ["codeAppeared: (label: string, code: string, m: string)", "strong(`${code} ${m}건`)", 'plain("이 새로 생겼습니다.")'],
+    ],
+    cmpSetupFailed: [
+      lines,
+      "setupFailed",
+      [
+        'const verb = rose ? "늘었습니다" : "줄었습니다";',
+        "`준비 실패가 ${before}에서 ${after}${josa(after, \"으로/로\")} ${verb}.`",
+        'unit === "user" ? ["사용자", "명"] : ["슬롯", "개"]',
+        "`준비에 실패한 ${noun}${josa(noun, \"이/가\")} ${before}${counter}에서 ${after}${counter}${josa(counter, \"으로/로\")} ${verb}.`",
+      ],
+    ],
+    cmpRefLineHead: [lines, "reference", ['plain("두 측정의 ")']],
+    cmpRefLineTail: [lines, "reference", ["${josa(names + tail, \"이/가\")} 달라 이 비교는 참고용입니다."]],
+    cmpDbFaster: [db, "faster", "빨라짐"],
+    cmpDbSlower: [db, "slower", "느려짐"],
+    cmpDbSimilar: [db, "similar", "= 비슷"],
+    cmpDbOnlyBefore: [db, "onlyBefore", "(이후 측정에 없음)"],
+    cmpDbOnlyAfter: [db, "onlyAfter", "(이전 측정에 없음)"],
+    cmpDbValue: [db, "value", ["value: (before: string, after: string) => `${before} → ${after}`"]],
+    cmpDbPct: [db, "pct", ["pct: (sign: string, n: number) => `(${sign}${n}%)`"]],
+    cmpErrOther: [err, "other", "그 밖의 코드"],
+    cmpErrOtherNote: [err, "otherNote", ["otherNote: (parts: string[]) => `그 밖의 코드: ${parts.join(\", \")}`"]],
+    cmpErrOtherPart: [
+      err,
+      "otherPart",
+      ["otherPart: (code: number, before: string, after: string) =>", "`${code} ${before}건 → ${after}건`"],
+    ],
+    cmpErrResidual: [err, "residual", "응답 받은 뒤 실패"],
+    cmpNoResponse: [issues, "noResponse", "응답 없음"],
+    cmpNotSent: [issues, "notSent", "보내지 않음"],
+    cmpCodeLine: [issues, "codeLine", ["codeLine: (code: string, name: string) => `${code} ${name}`"]],
+    cmpKpiCols: [view, "", ['kpiColBefore: "이전"', 'kpiColAfter: "이후"', 'kpiColChange: "변화"']],
+    cmpKpiBars: [view, "kpiColBars", "한눈에 보기"],
+    cmpDbColValue: [view, "dbColValue", "이전 → 이후"],
+    cmpErrColRate: [view, "errColRate", "오류율"],
+    cmpErrColChange: [view, "errColChange", "변화"],
+    cmpSpeedColRun: [cmp("speed"), "colRun", "측정"],
+    cmpSecKpi: [cmp("view", "titles"), "kpi", "핵심 지표 비교"],
+    cmpSecDb: [cmp("view", "titles"), "dumbbell", "단계별 95% 응답 시간 변화"],
+    cmpSecDbm: [cmp("view", "titles"), "meanDumbbell", "단계별 평균 응답 시간 변화"],
+    cmpSecErr: [cmp("view", "titles"), "errors", "단계별 오류 변화"],
+    cmpSecSpeed: [cmp("view", "titles"), "speed", "응답 속도 구간 비교 (모든 단계)"],
+    cmpRoleBefore: [cmp("doc"), "roleBefore", "이전"],
+    cmpRoleAfter: [cmp("doc"), "roleAfter", "이후"],
+    cmpSpeedBoundary: [cmp("speed"), "boundary", ["boundary: (b: string) => `${b} 기준`"]],
+  };
+}
 
 test("every W entry is tied to a ko.ts key in the map", () => {
   assert.deepEqual(Object.keys(W).sort(), Object.keys(MAP).sort());
@@ -374,4 +519,40 @@ test("criteria function words produce the template's output", () => {
 
 test("criteriaSubj has the same keys as criteriaNames", () => {
   assert.deepEqual(Object.keys(W.criteriaSubj), Object.keys(W.criteriaNames));
+});
+
+test("compare words produce the template's output", () => {
+  assert.equal(W.cmpPct(50, "감소"), "50% 감소");
+  assert.equal(W.cmpUnderOne("증가"), "1% 미만 증가");
+  assert.equal(W.cmpTotal(5), "주요 지표 5개 중");
+  assert.equal(W.cmpBetterCount(1), "1개 좋아짐");
+  assert.equal(W.cmpVerdictSame("● 적합"), "판정은 두 측정 모두 ● 적합입니다.");
+  assert.equal(W.cmpBiggest("오류율", "0.0%", "10.0%", "▲ 새로 생김"), "오류율 0.0% → 10.0% (▲ 새로 생김).");
+  assert.equal(W.cmpOpposite("처리량", "100건/초", "50건/초", false), "반면 처리량은 100건/초 → 50건/초로 줄었습니다.");
+  assert.equal(W.cmpOpposite("오류율", "0.0%", "10.0%", true), "반면 오류율은 0.0% → 10.0%로 늘었습니다.");
+  assert.equal(W.cmpCodeZeroed("로그인", "401", "5"), "'로그인'의 401 5건이 0건이 되었습니다.");
+  assert.equal(W.cmpCodeReduced("로그인", "401", "5", "2"), "'로그인'의 401 5건이 2건으로 줄었습니다.");
+  assert.equal(W.cmpCodeAppeared("로그인", "500", "3"), "'로그인'의 500 3건이 새로 생겼습니다.");
+  assert.equal(W.cmpSetupFailed("user", "2", "3", true), "준비에 실패한 사용자가 2명에서 3명으로 늘었습니다.");
+  assert.equal(W.cmpSetupFailed("slot", "3", "2", false), "준비에 실패한 슬롯이 3개에서 2개로 줄었습니다.");
+  assert.equal(W.cmpSetupFailed(null, "2", "3", true), "준비 실패가 2에서 3으로 늘었습니다.");
+  assert.equal(W.cmpDbValue("0.02초", "0.04초"), "0.02초 → 0.04초");
+  assert.equal(W.cmpDbPct("+", 100), "(+100%)");
+  assert.equal(W.cmpErrOtherNote(["418 1건 → 2건", "451 0건 → 3건"]), "그 밖의 코드: 418 1건 → 2건, 451 0건 → 3건");
+  assert.equal(W.cmpErrOtherPart(418, "1", "2"), "418 1건 → 2건");
+  assert.equal(W.cmpCodeLine("404", "없는 주소"), "404 없는 주소");
+  assert.equal(W.cmpSpeedBoundary("1초"), "1초 기준");
+  assert.equal(W.cmpRefLineHead + "응답 시간 판정 규칙" + "이" + W.cmpRefLineTail, "두 측정의 응답 시간 판정 규칙이 달라 이 비교는 참고용입니다.");
+});
+
+test("error code names: every code and word sits in print.table.codeNames", () => {
+  // codeNames 블록은 `} as Record<number, string>,`로 닫혀 section()이 못 읽는다.
+  const table = section(["print", "table"]);
+  const from = table.indexOf("codeNames: {\n") + "codeNames: {\n".length;
+  const block = table.slice(from, table.indexOf("} as Record<number, string>", from));
+  for (const [code, word] of Object.entries(CODE_NAMES)) {
+    const re = new RegExp(`^ *${code}: "${escRe(encode(word))}",?$`, "m");
+    assert.ok(re.test(block), `${code}: ${word} not in print.table.codeNames`);
+  }
+  assert.equal(Object.keys(CODE_NAMES).length, block.split("\n").filter((l) => /^ *\d+: "/.test(l)).length);
 });
