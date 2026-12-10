@@ -18,6 +18,7 @@ use crate::structure::{
     setup_truth, shard_ranges, tag_problem, vu_overlaps,
 };
 use crate::tolerance::{Stat, Tolerances};
+use crate::tools::{Lat, Values};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Unit {
@@ -345,6 +346,80 @@ fn basis_step_of<'a>(report: &'a Value, step_id: &str) -> Result<Option<&'a Valu
 /// 리포트의 `latency_basis.steps`에서 이 시나리오 스텝의 줄. 블록이 없으면 Err.
 fn basis_step(report: &Value) -> Result<Option<&Value>, String> {
     basis_step_of(report, STEP_ID)
+}
+
+pub const NO_REPORT_VALUE: &str = "리포트에 값이 없음";
+
+/// 통계 블록의 `STATS` 순서 일곱 값(µs). 하나라도 없거나 수가 아니거나 유한하지 않거나 음수면 None.
+fn read_stat_block(block: Option<&Value>) -> Option<[f64; 7]> {
+    let block = block.filter(|b| b.is_object())?;
+    let mut out = [0.0; 7];
+    for (slot, s) in out.iter_mut().zip(STATS) {
+        let v = block.get(stat_key(s)).and_then(Value::as_f64)?;
+        if !v.is_finite() || v < 0.0 {
+            return None;
+        }
+        *slot = v;
+    }
+    Some(out)
+}
+
+/// 도구 견주기의 Handicap 열. 리포트에 있어야 할 값이 없으면 Err(NO_REPORT_VALUE).
+pub fn handicap_tool_values(
+    spec: &CaseSpec,
+    reports: &BTreeMap<String, Value>,
+    truth_error_responses: u64,
+) -> Result<Values, &'static str> {
+    let has_all = spec.samples.contains(&"all");
+    let report = reports
+        .get(if has_all { "all" } else { "" })
+        .ok_or(NO_REPORT_VALUE)?;
+    let requests = report
+        .get("summary")
+        .and_then(|s| s.get("count"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .ok_or(NO_REPORT_VALUE)?;
+    let dist = report
+        .get("status_distribution")
+        .and_then(Value::as_object)
+        .ok_or(NO_REPORT_VALUE)?;
+    let mut codes = [0.0; 5];
+    for (key, n) in dist {
+        let slot = match key.parse::<u16>() {
+            Ok(200) => 0,
+            Ok(404) => 1,
+            Ok(500) => 2,
+            Ok(0) => 3,
+            Ok(_) => 4,
+            Err(_) if key.parse::<i64>().is_ok() => 4,
+            Err(_) => continue,
+        };
+        codes[slot] = add(codes[slot], num(n));
+    }
+    if codes.iter().any(|c| !c.is_finite() || *c < 0.0) {
+        return Err(NO_REPORT_VALUE);
+    }
+    if !has_all && truth_error_responses > 0 {
+        return Ok(Values {
+            requests,
+            codes,
+            body: Lat::NotApplicable,
+            header: Lat::NotApplicable,
+        });
+    }
+    let step = basis_step(report)
+        .map_err(|_| NO_REPORT_VALUE)?
+        .ok_or(NO_REPORT_VALUE)?;
+    let body = read_stat_block(report.get("summary").and_then(|s| non_null(s, "stats")))
+        .ok_or(NO_REPORT_VALUE)?;
+    let header = read_stat_block(non_null(step, "header")).ok_or(NO_REPORT_VALUE)?;
+    Ok(Values {
+        requests,
+        codes,
+        body: Lat::Stats(body),
+        header: Lat::Stats(header),
+    })
 }
 
 /// 표본 이름. 빈 글자면 리포트의 `sample.selected`를 따른다.

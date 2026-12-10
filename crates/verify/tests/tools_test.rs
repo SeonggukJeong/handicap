@@ -308,3 +308,127 @@ fn truth_of_without_any_head_is_an_error() {
     };
     assert_eq!(truth_of(&log).unwrap_err(), NO_ANSWER_REASON);
 }
+
+mod handicap_values {
+    use std::collections::BTreeMap;
+
+    use handicap_verify::cases::{CaseSpec, STEP_ID, Suite, suite};
+    use handicap_verify::compare::{NO_REPORT_VALUE, handicap_tool_values};
+    use handicap_verify::tools::Lat;
+    use serde_json::{Value, json};
+
+    fn case(id: &str) -> CaseSpec {
+        suite(Suite::Full)
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap_or_else(|| panic!("시험 {id} 없음"))
+    }
+
+    /// 일곱 통계가 `base + 0..6`인 통계 블록.
+    fn stats(base: u64) -> Value {
+        json!({
+            "min_us": base, "mean_us": base + 1, "p50_us": base + 2, "p90_us": base + 3,
+            "p95_us": base + 4, "p99_us": base + 5, "max_us": base + 6, "stdev_us": 0,
+            "capped": false
+        })
+    }
+
+    fn report(count: u64, dist: Value, body: u64, header: u64) -> Value {
+        json!({
+            "summary": { "count": count, "stats": stats(body) },
+            "status_distribution": dist,
+            "latency_basis": {
+                "selected": "body",
+                "steps": [{ "step_id": STEP_ID, "header": stats(header), "body": stats(body) }]
+            }
+        })
+    }
+
+    fn seven(base: f64) -> [f64; 7] {
+        [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|d| base + d)
+    }
+
+    #[test]
+    fn handicap_values_read_all_sample_when_case_has_it() {
+        let reports = BTreeMap::from([
+            (String::new(), report(5, json!({"200": 5}), 500, 50)),
+            (
+                "all".to_string(),
+                report(9, json!({"200": 6, "500": 3}), 1000, 100),
+            ),
+        ]);
+        let v = handicap_tool_values(&case("errors"), &reports, 3).unwrap();
+        assert_eq!(v.requests, 9.0);
+        assert_eq!(v.codes, [6.0, 0.0, 3.0, 0.0, 0.0]);
+        assert_eq!(v.body, Lat::Stats(seven(1000.0)));
+        assert_eq!(v.header, Lat::Stats(seven(100.0)));
+    }
+
+    #[test]
+    fn handicap_values_fold_other_codes() {
+        let dist = json!({"200": 7, "404": 1, "418": 2, "503": 3, "abc": 9});
+        let reports = BTreeMap::from([(String::new(), report(22, dist, 10, 5))]);
+        let v = handicap_tool_values(&case("fixed"), &reports, 0).unwrap();
+        assert_eq!(v.codes, [7.0, 1.0, 0.0, 0.0, 5.0]);
+        assert_eq!(v.requests, 22.0);
+    }
+
+    #[test]
+    fn handicap_values_zero_code_is_no_response_slot() {
+        let reports = BTreeMap::from([(String::new(), report(3, json!({"0": 3}), 10, 5))]);
+        let v = handicap_tool_values(&case("fixed"), &reports, 3).unwrap();
+        assert_eq!(v.codes, [0.0, 0.0, 0.0, 3.0, 0.0]);
+    }
+
+    #[test]
+    fn handicap_latency_is_not_applicable_when_default_sample_case_saw_errors() {
+        let reports =
+            BTreeMap::from([(String::new(), report(4, json!({"200": 3, "500": 1}), 10, 5))]);
+        let v = handicap_tool_values(&case("fixed"), &reports, 1).unwrap();
+        assert_eq!(v.requests, 4.0);
+        assert_eq!(v.body, Lat::NotApplicable);
+        assert_eq!(v.header, Lat::NotApplicable);
+    }
+
+    #[test]
+    fn handicap_values_missing_stat_is_err() {
+        let one = |r: Value| BTreeMap::from([(String::new(), r)]);
+        let fixed = case("fixed");
+
+        let mut r = report(4, json!({"200": 4}), 10, 5);
+        r["summary"]["stats"]
+            .as_object_mut()
+            .unwrap()
+            .remove("p99_us");
+        assert_eq!(
+            handicap_tool_values(&fixed, &one(r), 0),
+            Err(NO_REPORT_VALUE)
+        );
+
+        let mut r = report(4, json!({"200": 4}), 10, 5);
+        r["latency_basis"]["steps"][0]["header"] = Value::Null;
+        assert_eq!(
+            handicap_tool_values(&fixed, &one(r), 0),
+            Err(NO_REPORT_VALUE)
+        );
+
+        let mut r = report(4, json!({"200": 4}), 10, 5);
+        r["summary"]["stats"]["p50_us"] = json!(-1);
+        assert_eq!(
+            handicap_tool_values(&fixed, &one(r), 0),
+            Err(NO_REPORT_VALUE)
+        );
+
+        let mut r = report(4, json!({"200": 4}), 10, 5);
+        r["status_distribution"] = json!([1]);
+        assert_eq!(
+            handicap_tool_values(&fixed, &one(r), 0),
+            Err(NO_REPORT_VALUE)
+        );
+
+        assert_eq!(
+            handicap_tool_values(&fixed, &BTreeMap::new(), 0),
+            Err(NO_REPORT_VALUE)
+        );
+    }
+}
