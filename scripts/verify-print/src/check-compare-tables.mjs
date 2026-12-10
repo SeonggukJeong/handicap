@@ -1,7 +1,7 @@
 // 비교 화면의 표 묶음: 단계별 95%·평균 응답 시간 표(R15·R16)·단계별 오류 표(R17)·속도 구간 비교 표(R18).
 // 기대 글자는 두 리포트에서 따로 계산한다. 화면 글자는 대상에서 온 그대로 Bundle.bad에 싣는다.
 import { W } from "./words.mjs";
-import { norm, fmtMs, fmtMeanMs, fmtPct, fmtCount, fmtBoundary, msExactText, hasSample } from "./format.mjs";
+import { norm, fmtMs, fmtMeanMs, fmtPct, fmtCount, fmtBoundary, msExactText, hasSample, CAP_MS, CAP_US } from "./format.mjs";
 import { bundle, compare } from "./check-head.mjs";
 import { classify, cutDirection, pairTexts, FLOOR } from "./change.mjs";
 import { stripNo } from "./steps.mjs";
@@ -13,8 +13,6 @@ const NO_CELL = "(칸 없음)";
 const NO_NOTE = "(덧말 없음)";
 const NO_LINE = "(줄 없음)";
 const NO_VALUE = W.dash;
-const CAP_US = 60_000_000;
-const CAP_MS = 60_000;
 const SPEED_DASH = W.speedDash;
 
 /** 기대 글자를 norm으로 다듬어 한 칸을 맞댄다. */
@@ -135,6 +133,7 @@ export function checkCmpDumbbell(screen, pair, metric, seen) {
 const CODE_HEADER = /^\d{3}$/u;
 const NOTE_PART = /(\d+) [\d,]+건 → [\d,]+건/gu;
 const LOW_CODE = 400;
+const MAX_MID_COLS = 5; // ui errorTable.ts ERR_MAX_COLS: 고정 칸(응답 없음·보내지 않음·응답 받은 뒤 실패)과 코드 칸·그 밖의 코드 칸을 합쳐
 
 /** 머리글 한 칸의 종류. */
 function columnOf(header) {
@@ -225,7 +224,9 @@ export function checkCmpErrors(screen, pair, seen) {
   }
   for (const code of folded) {
     if (!expected.codes.has(code)) b.bad.push({ where: `접힌 코드 ${code}`, shown: String(code), expected: "(오류로 센 코드가 아님)" });
+    if (has("code", code)) b.bad.push({ where: `접힌 코드 ${code}`, shown: "칸도 있음", expected: "(접힌 코드는 자기 칸이 없음)" });
   }
+  compare(b, "가운데 칸 수", String(mid.length), String(Math.min(mid.length, MAX_MID_COLS)));
 
   // 코드 덮기: 건수가 있는 400 이상 코드·코드 0·보내지 않음은 칸이 있거나 접힌 코드 목록에 있어야 한다
   for (const code of [...expected.codes].sort((x, y) => x - y)) {
@@ -288,6 +289,7 @@ export function checkCmpErrors(screen, pair, seen) {
       seen.add("비교: 오류 표 코드 칸");
     }
     cmp(b, `${name} 변화`, shown.cells[1 + mid.length] ?? NO_CELL, want.change);
+    compare(b, `${name} 칸 수`, String(shown.cells.length), String(2 + mid.length));
   });
   rowCount(b, table.rows, rows);
   return b;

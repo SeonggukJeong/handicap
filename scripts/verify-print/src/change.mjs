@@ -10,6 +10,8 @@ import {
   rpsText,
   msExactText,
   hasSample,
+  CAP_MS,
+  CAP_US,
 } from "./format.mjs";
 
 export const FLOOR = { error_rate: 0.0005, ms: 5, rps: 0, count: 0 };
@@ -17,8 +19,6 @@ export const FLOOR = { error_rate: 0.0005, ms: 5, rps: 0, count: 0 };
 const SIMILAR_RATIO = 0.05;
 const TOLERANCE = 1e-9; // 십진수로 딱 맞는 경계가 부동소수 오차로 뒤집히지 않게 두는 여유
 const MAX_DIGITS = 6;
-const CAP_MS = 60_000;
-const CAP_US = 60_000_000;
 
 const belowFloor = (diff, floor) => diff < floor - TOLERANCE;
 const withinRatio = (before, diff) => before > 0 && diff / before <= SIMILAR_RATIO + TOLERANCE;

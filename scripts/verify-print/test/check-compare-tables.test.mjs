@@ -217,7 +217,7 @@ test("err_matches", () => {
   const b = err(screenSlow(), pairSlow(), seen);
   assert.equal(b.name, "단계별 오류 표");
   assert.deepEqual(b.bad, []);
-  assert.equal(b.cells, 15);
+  assert.equal(b.cells, 18);
   assert.ok(seen.has("비교: 오류 표 코드 칸"));
 });
 
@@ -454,6 +454,45 @@ test("err_non_simple_pair", () => {
   assert.equal(b.cells, 1);
   assert.equal(b.bad.length, 1);
   assert.equal(b.bad[0].where, OUT_OF_SCOPE);
+});
+
+test("err_extra_cell", () => {
+  const s = screenSlow();
+  s.err.table.rows[1].cells.push("999 → 999");
+  const b = err(s, pairSlow());
+  assert.equal(b.bad.length, 1);
+  assert.match(b.bad[0].where, /칸 수/u);
+});
+
+test("err_short_row", () => {
+  const s = screenSlow();
+  s.err.table.rows[1].cells.pop();
+  assert.ok(err(s, pairSlow()).bad.length >= 1);
+});
+
+test("err_folded_code_also_has_column", () => {
+  const s = screenSlow();
+  s.err.table.headers = ["오류율", "500", "그 밖의 코드", "변화"];
+  s.err.table.rows = [
+    errRow("① a", ["0.0% → 0.0%", "–", "–", "= 비슷"]),
+    errRow("② b", ["0.0% → 10.0%", "0 → 25", "0 → 25", "▲ 나빠짐"]),
+  ];
+  s.err.notes = ["그 밖의 코드: 500 0건 → 25건"];
+  assert.ok(err(s, pairSlow()).bad.some((x) => x.where === "접힌 코드 500"));
+});
+
+test("err_too_many_columns", () => {
+  const s = screenSlow();
+  const codes = ["500", "501", "502", "503", "504", "505"];
+  s.err.table.headers = ["오류율", ...codes, "변화"];
+  s.err.table.rows = [
+    errRow("① a", ["0.0% → 0.0%", ...codes.map(() => "–"), "= 비슷"]),
+    errRow("② b", ["0.0% → 10.0%", "0 → 25", ...codes.slice(1).map(() => "–"), "▲ 나빠짐"]),
+  ];
+  assert.ok(err(s, pairSlow()).bad.some((x) => x.where === "가운데 칸 수"));
+  const five = screenSlow();
+  five.err.table.headers = ["오류율", "500", "응답 없음", "보내지 않음", "응답 받은 뒤 실패", "그 밖의 코드", "변화"];
+  assert.ok(!err(five, pairSlow()).bad.some((x) => x.where === "가운데 칸 수"));
 });
 
 test("err_header_ends", () => {

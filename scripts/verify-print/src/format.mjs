@@ -1,8 +1,8 @@
 // 인쇄 화면의 글자 규칙(spec F11–F13·F15, R27–R30). 화면 코드를 불러 쓰지 않고 식을 따로 쓴다.
 import { W } from "./words.mjs";
 
-const CAP_MS = 60_000;
-const CAP_US = 60_000_000;
+export const CAP_MS = 60_000;
+export const CAP_US = 60_000_000;
 
 /** R30: 공백 묶음(`\s`는 U+00A0도 포함)을 한 칸으로, 앞뒤 공백 제거. */
 export function norm(text) {
