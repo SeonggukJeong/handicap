@@ -885,33 +885,35 @@ fn skipped_run(kind: ToolKind) -> ToolRun {
     }
 }
 
+/// Handicap 앞(또는 뒤)의 도구들을 차례로 돌려 `out`에 더한다. 멈춤이 켜져 있으면 돌리지 않고 「돌리지 않음」으로 적는다.
 #[allow(clippy::too_many_arguments)]
-async fn run_tool(
-    kind: ToolKind,
-    plans: &[(ToolKind, ToolPlan)],
+async fn run_group(
+    bins: &[&ToolBin],
     server: &TruthServer,
     spec: &CaseSpec,
     scratch: &ScratchDir,
     os: &str,
     keep_records: bool,
     tool_halted: &mut bool,
-) -> ToolRun {
-    if *tool_halted {
-        return skipped_run(kind);
-    }
-    let bin = plans.iter().find_map(|(k, p)| match p {
-        ToolPlan::Use(b) if *k == kind => Some(b),
-        _ => None,
-    });
-    let run = match (kind, bin) {
-        (ToolKind::K6, Some(bin)) => {
-            let limit = Duration::from_secs(spec.duration_secs + RUN_EXTRA_SECS);
-            run_k6_case(server, bin, spec, scratch, limit, os, keep_records).await
+    out: &mut Vec<ToolRun>,
+) {
+    for bin in bins {
+        if *tool_halted {
+            out.push(skipped_run(bin.kind));
+            continue;
         }
-        _ => skipped_run(kind),
-    };
-    *tool_halted |= run.may_still_run;
-    run
+        let run = match bin.kind {
+            ToolKind::K6 => {
+                let limit = Duration::from_secs(spec.duration_secs + RUN_EXTRA_SECS);
+                run_k6_case(server, bin, spec, scratch, limit, os, keep_records).await
+            }
+            ToolKind::Handicap => {
+                unreachable!("Handicap은 도구 무리에 들지 않는다 — 판 루프가 따로 돌린다")
+            }
+        };
+        *tool_halted |= run.may_still_run;
+        out.push(run);
+    }
 }
 
 type StructureSummary = (Vec<(String, u64, u64)>, Option<(u64, u64)>);
@@ -1447,10 +1449,10 @@ pub async fn run_suite_with(
         .format("%Y-%m-%d %H:%M:%S UTC")
         .to_string();
     let os = std::env::consts::OS;
-    let mut specs = suite(kind);
-    let positions: Vec<&'static str> = specs.iter().map(|s| s.id).collect();
+    // 도구 차례는 `--only`로 거르기 전의 자리로 정한다.
+    let mut specs: Vec<(usize, CaseSpec)> = suite(kind).into_iter().enumerate().collect();
     if let Some(only) = &bounds.only {
-        specs.retain(|s| s.id == only);
+        specs.retain(|(_, s)| s.id == only);
         if specs.is_empty() {
             anyhow::bail!("이 판에 시험 {only}이(가) 없음");
         }
@@ -1478,40 +1480,43 @@ pub async fn run_suite_with(
     let mut tool_halted = false;
     let mut not_reached = false;
     let mut settings_dirty = false;
-    for spec in specs {
+    for (position, spec) in specs {
         let tool_ctx = bounds.tools.as_deref().zip(scratch.as_ref());
-        let mut order = Vec::new();
+        let mut full_order = Vec::new();
         let mut tool_runs: Vec<ToolRun> = Vec::new();
-        let mut back = Vec::new();
+        let mut back: Vec<&ToolBin> = Vec::new();
         if let Some((plans, scratch)) = tool_ctx {
-            let position = positions.iter().position(|id| *id == spec.id).unwrap_or(0);
-            order = order_for(position, &ALL_TOOLS);
-            order.retain(|k| {
-                *k == ToolKind::Handicap
-                    || plans
-                        .iter()
-                        .any(|(pk, p)| pk == k && matches!(p, ToolPlan::Use(_)))
-            });
-            let at = order
-                .iter()
-                .position(|k| *k == ToolKind::Handicap)
-                .unwrap_or(0);
-            back = order.split_off(at + 1);
-            for k in order.iter().filter(|k| **k != ToolKind::Handicap) {
-                tool_runs.push(
-                    run_tool(
-                        *k,
-                        plans,
-                        &server,
-                        &spec,
-                        scratch,
-                        os,
-                        keep_records,
-                        &mut tool_halted,
-                    )
-                    .await,
-                );
+            let mut front: Vec<&ToolBin> = Vec::new();
+            let mut handicap_seen = false;
+            for k in order_for(position, &ALL_TOOLS) {
+                if k == ToolKind::Handicap {
+                    full_order.push(k);
+                    handicap_seen = true;
+                    continue;
+                }
+                let planned = plans.iter().find_map(|(pk, p)| match p {
+                    ToolPlan::Use(b) if *pk == k => Some(b),
+                    _ => None,
+                });
+                let Some(bin) = planned else { continue };
+                full_order.push(k);
+                if handicap_seen {
+                    back.push(bin);
+                } else {
+                    front.push(bin);
+                }
             }
+            run_group(
+                &front,
+                &server,
+                &spec,
+                scratch,
+                os,
+                keep_records,
+                &mut tool_halted,
+                &mut tool_runs,
+            )
+            .await;
         }
         let mut wake = None;
         let mut stall_log = None;
@@ -1749,26 +1754,20 @@ pub async fn run_suite_with(
             },
             tools: None,
         });
-        if let Some((plans, scratch)) = tool_ctx {
-            for k in &back {
-                tool_runs.push(
-                    run_tool(
-                        *k,
-                        plans,
-                        &server,
-                        &spec,
-                        scratch,
-                        os,
-                        keep_records,
-                        &mut tool_halted,
-                    )
-                    .await,
-                );
-            }
-            let mut full = order;
-            full.extend(back);
+        if let Some((_, scratch)) = tool_ctx {
+            run_group(
+                &back,
+                &server,
+                &spec,
+                scratch,
+                os,
+                keep_records,
+                &mut tool_halted,
+                &mut tool_runs,
+            )
+            .await;
             if let Some(last) = cases.last_mut() {
-                last.tools = Some(case_tools(full, tool_runs));
+                last.tools = Some(case_tools(full_order, tool_runs));
             }
         }
     }

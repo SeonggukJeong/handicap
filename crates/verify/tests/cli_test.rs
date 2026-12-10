@@ -243,5 +243,7 @@ async fn relative_k6_bin_is_resolved_before_the_probe() {
     let out = run(cmd).await;
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("--k6-bin으로 준 k6를 쓸 수 없음"), "{err}");
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("대상에 붙지 못함"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2321,3 +2321,178 @@ async fn dump_exports_keeps_xlsx_checks() {
             .any(|c| c.file.starts_with("비교 XLSX(기준 run "))
     );
 }
+
+// ---- 도구 견주기 판(`bounds.tools`)의 차례·멈춤 ----
+
+#[cfg(unix)]
+mod tools_suite {
+    use super::*;
+    use handicap_verify::cases::suite;
+    use handicap_verify::driver::{CaseResult, TOOL_HALTED, ToolPlan};
+    use handicap_verify::tools::ToolKind;
+    use handicap_verify::tools_proc::ScratchDir;
+    use handicap_verify::tools_run::{NOT_FOUND, RunState, ToolBin};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    /// 한 번 돌 때마다 표시 파일에 한 줄을 덧붙이고 종료 코드 1로 끝나는 가짜 k6.
+    fn fake_k6(dir: &Path, marker: &Path) -> ToolBin {
+        let path = dir.join("fake-k6.sh");
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        ToolBin {
+            kind: ToolKind::K6,
+            path,
+            version: "9.9.9".to_string(),
+        }
+    }
+
+    fn tools_bounds(plan: ToolPlan) -> Bounds {
+        Bounds {
+            tools: Some(vec![(ToolKind::K6, plan)]),
+            ..Bounds::default()
+        }
+    }
+
+    fn marker_lines(marker: &Path) -> usize {
+        std::fs::read_to_string(marker)
+            .map(|t| t.lines().count())
+            .unwrap_or(0)
+    }
+
+    fn state_of(c: &CaseResult, kind: ToolKind) -> &RunState {
+        &c.tools
+            .as_ref()
+            .unwrap()
+            .runs
+            .iter()
+            .find(|r| r.kind == kind)
+            .unwrap()
+            .state
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn handicap_halt_stops_k6_after_it_and_every_later_case() {
+        let stub = run_stub(0, "running", false).await;
+        let target = Target::attach(&stub.base).await.unwrap();
+        let scratch = ScratchDir::create().unwrap();
+        let marker = scratch.path().join("marker");
+        let mut bounds = tools_bounds(ToolPlan::Use(fake_k6(scratch.path(), &marker)));
+        bounds.run_limit = Some(Duration::from_secs(1));
+        bounds.stop = Duration::from_secs(1);
+        let r = run_suite_with(&target, Suite::Tools, false, &bounds)
+            .await
+            .unwrap();
+        let first = &r.cases[0];
+        assert_eq!(
+            first.tools.as_ref().unwrap().order,
+            [ToolKind::Handicap, ToolKind::K6]
+        );
+        assert!(
+            matches!(&first.outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
+            "첫 시험 결과가 다름"
+        );
+        assert!(
+            matches!(state_of(first, ToolKind::K6), RunState::Skipped(m) if m == TOOL_HALTED),
+            "{:?}",
+            state_of(first, ToolKind::K6)
+        );
+        for c in &r.cases[1..] {
+            assert!(
+                matches!(state_of(c, ToolKind::K6), RunState::Skipped(m) if m == TOOL_HALTED),
+                "{}: {:?}",
+                c.id,
+                state_of(c, ToolKind::K6)
+            );
+            assert!(
+                matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == HALTED_REASON),
+                "{}: Handicap 돌리지 않음 사유가 HALTED_REASON이 아님",
+                c.id
+            );
+            assert!(
+                matches!(state_of(c, ToolKind::Handicap), RunState::Skipped(m) if m == HALTED_REASON),
+                "{}: {:?}",
+                c.id,
+                state_of(c, ToolKind::Handicap)
+            );
+        }
+        assert_eq!(marker_lines(&marker), 0, "멈춘 뒤에 k6가 돌았다");
+        assert_eq!(stub.run_posts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tool_order_follows_position_before_only() {
+        let stub = run_stub_with(StubCfg {
+            scenario_id: "../../api/x",
+            ..cfg(0, "completed", true)
+        })
+        .await;
+        let target = Target::attach(&stub.base).await.unwrap();
+        let scratch = ScratchDir::create().unwrap();
+        let marker = scratch.path().join("marker");
+        let bounds = tools_bounds(ToolPlan::Use(fake_k6(scratch.path(), &marker)));
+        let r = run_suite_with(&target, Suite::Tools, false, &bounds)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = suite(Suite::Tools).iter().map(|s| s.id).collect();
+        assert_eq!(r.cases.len(), ids.len());
+        let both = [ToolKind::Handicap, ToolKind::K6];
+        let swapped = [ToolKind::K6, ToolKind::Handicap];
+        for (i, c) in r.cases.iter().enumerate() {
+            let want = if i % 2 == 0 { both } else { swapped };
+            assert_eq!(c.tools.as_ref().unwrap().order, want, "{}", c.id);
+            assert_eq!(c.tools.as_ref().unwrap().runs.len(), 2, "{}", c.id);
+        }
+        assert_eq!(marker_lines(&marker), ids.len());
+        assert_eq!(r.tools.len(), 1);
+        assert_eq!(r.tools[0].kind, ToolKind::K6);
+        assert_eq!(r.tools[0].version.as_deref(), Some("9.9.9"));
+        assert_eq!(r.tools[0].skipped, None);
+
+        let mut one = tools_bounds(ToolPlan::Use(fake_k6(scratch.path(), &marker)));
+        one.only = Some(ids[1].to_string());
+        let r = run_suite_with(&target, Suite::Tools, false, &one)
+            .await
+            .unwrap();
+        assert_eq!(r.cases.len(), 1);
+        assert_eq!(r.cases[0].tools.as_ref().unwrap().order, swapped);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn skipped_k6_leaves_only_handicap_and_the_same_outcomes() {
+        let stub = run_stub_with(StubCfg {
+            scenario_id: "../../api/x",
+            ..cfg(0, "completed", true)
+        })
+        .await;
+        let target = Target::attach(&stub.base).await.unwrap();
+        let plain = run_suite_with(&target, Suite::Tools, false, &Bounds::default())
+            .await
+            .unwrap();
+        let bounds = tools_bounds(ToolPlan::Skip(NOT_FOUND));
+        let r = run_suite_with(&target, Suite::Tools, false, &bounds)
+            .await
+            .unwrap();
+        assert_eq!(r.cases.len(), plain.cases.len());
+        for (c, p) in r.cases.iter().zip(&plain.cases) {
+            let t = c.tools.as_ref().unwrap();
+            assert_eq!(t.order, [ToolKind::Handicap], "{}", c.id);
+            assert_eq!(t.runs.len(), 1, "{}", c.id);
+            assert_eq!(c.id, p.id);
+            assert_eq!(
+                failure_text(&c.outcome),
+                failure_text(&p.outcome),
+                "{}",
+                c.id
+            );
+        }
+        assert!(plain.cases.iter().all(|c| c.tools.is_none()));
+        assert!(plain.tools.is_empty());
+        assert_eq!(r.tools.len(), 1);
+        assert_eq!(r.tools[0].skipped, Some(NOT_FOUND));
+    }
+}

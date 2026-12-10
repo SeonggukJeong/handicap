@@ -211,13 +211,6 @@ async fn main() -> ExitCode {
 
 /// k6를 쓸 수 있는지 본다. `--k6-bin`을 줬는데 쓸 수 없으면 사용법 오류(종료 코드).
 async fn plan_k6(given: Option<&std::path::Path>) -> Result<ToolPlan, u8> {
-    let scratch = match ScratchDir::create() {
-        Ok(s) => s,
-        Err(_) => {
-            eprintln!("도구용 임시 폴더를 만들지 못함");
-            return Err(USAGE_EXIT);
-        }
-    };
     let resolved = match given {
         Some(p) => match std::fs::canonicalize(p) {
             Ok(abs) => Some(abs),
@@ -227,6 +220,13 @@ async fn plan_k6(given: Option<&std::path::Path>) -> Result<ToolPlan, u8> {
             }
         },
         None => None,
+    };
+    let scratch = match ScratchDir::create() {
+        Ok(s) => s,
+        Err(_) => {
+            eprintln!("도구용 임시 폴더를 만들지 못함");
+            return Err(USAGE_EXIT);
+        }
     };
     match probe_k6(resolved.as_deref(), scratch.path()).await {
         Ok(bin) => Ok(ToolPlan::Use(bin)),

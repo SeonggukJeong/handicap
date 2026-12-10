@@ -222,7 +222,8 @@ async fn summary_fifo_is_unreadable() {
 
 #[tokio::test]
 async fn summary_one_byte_over_the_cap_is_unreadable() {
-    // 읽을 수 있는 JSON 뒤를 공백으로 채워 정확히 MAX_BODY + 1바이트로 만든다 — 길이 상한이 없으면 읽혀서 Ran이 된다.
+    // 읽을 수 있는 JSON 뒤를 공백으로 채워 정확히 MAX_BODY + 1바이트로 만든다. 상한을 넘은 파일은 `read_summary`와
+    // `parse_summary`가 둘 다 거부하므로 이 테스트는 판정(UNREADABLE)만 고정하고 둘 중 누가 거부하는지는 가르지 않는다.
     let fake = format!(
         "{WAIT_GO}{}n=$(wc -c < summary.json)\nhead -c $((16777217 - n)) /dev/zero | tr '\\0' ' ' >> summary.json\n",
         summary_cmd(SUMMARY_3)
@@ -279,6 +280,7 @@ async fn unsupported_load_is_failed_before_anything_runs() {
         r.state
     );
     assert_eq!(r.requests, 0);
+    assert!(!scratch.path().join(ToolKind::K6.case_key(spec.id)).exists());
 }
 
 #[tokio::test]
@@ -516,6 +518,7 @@ mod case_tools_tests {
 
     #[test]
     fn marks_need_every_planned_tool_to_have_run() {
+        // k6가 `Failed`인데 칸(side)을 지닌 입력은 두 도구 코드가 만들지 않는다 — 「돌기로 한 도구가 끝까지 돌지 못함」을 대신해 `complete`만 시험한다.
         let h = handicap(&CaseOutcome::Compared(Vec::new()), &reports());
         let ct = case_tools(
             vec![ToolKind::Handicap, ToolKind::K6],
