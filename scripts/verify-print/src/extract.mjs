@@ -1,6 +1,7 @@
 // 인쇄 화면을 Chromium으로 열어 글자와 표 구조만 떠 온다(판단은 dom.mjs). 루프백이 아닌 요청은 막는다.
 import { chromium } from "playwright";
 import { toScreen } from "./dom.mjs";
+import { toCompareScreen } from "./dom-compare.mjs";
 
 /** base의 출처(스킴·호스트·포트)만 열고, data:·blob:·about:은 그대로 둔다. */
 export function allowedBy(base) {
@@ -25,14 +26,20 @@ function liftRawScreen() {
     return text(copy);
   };
   const pages = [...document.querySelectorAll(".p-doc .p-page")];
-  const rawCell = (el) => ({
-    text: text(el),
-    small: [...el.querySelectorAll("small")].map(text),
-    rowSpan: el.rowSpan,
-    colSpan: el.colSpan,
-    cls: el.className,
-    nameText: el.querySelector(".p-name") ? text(el.querySelector(".p-name")) : null,
-  });
+  // 칸 안 그림(svg)의 글자(눈금 같은 것)는 칸 글자가 아니다 — 복사본에서 지우고 읽는다.
+  const rawCell = (el) => {
+    const copy = el.cloneNode(true);
+    for (const s of copy.querySelectorAll("svg")) s.remove();
+    return {
+      text: text(copy),
+      small: [...copy.querySelectorAll("small")].map(text),
+      rowSpan: el.rowSpan,
+      colSpan: el.colSpan,
+      cls: el.className,
+      nameText: copy.querySelector(".p-name") ? text(copy.querySelector(".p-name")) : null,
+      divs: [...copy.querySelectorAll(":scope > div")].map(text),
+    };
+  };
   const rows = (parts) => parts.flatMap((p) => [...p.rows]).map((tr) => [...tr.cells].map(rawCell));
 
   const meta = [];
@@ -42,9 +49,36 @@ function liftRawScreen() {
   const sections = [];
   let current = null;
   let tableSeen = false;
-  const NOTE = ".p-note, .p-stats-note, .p-setup-kinds, .p-setup-lead, .p-callout, .p-legend";
+  const cmpRuns = [];
+  const cmpLines = [];
+  let cmpBox = null;
+  const NOTE = ".p-note, .p-stats-note, .p-setup-kinds, .p-setup-lead, .p-callout, .p-legend, .p-cmp-note";
 
   for (const page of pages) {
+    for (const run of page.querySelectorAll(".p-cmp-run")) {
+      const spans = run.querySelectorAll("span");
+      cmpRuns.push({ role: text(run.querySelector(".p-cmp-tag")), text: text(run), verdict: text(spans[spans.length - 1]) });
+    }
+    const box = page.querySelector(".p-cmp-vbox");
+    if (box !== null && cmpBox === null) {
+      const inSmall = (sel) => {
+        const el = box.querySelector(`.p-cmp-vbox-small ${sel}`);
+        return el === null ? null : text(el);
+      };
+      const verdictEl = box.querySelector(".p-cmp-vbox-verdict");
+      const totalEl = box.querySelector(".p-cmp-vbox-total");
+      cmpBox = {
+        big: text(box.querySelector(".p-cmp-vbox-big")),
+        total: totalEl === null ? null : text(totalEl),
+        better: inSmall("b.p-cmp-ok"),
+        similar: inSmall("b.p-cmp-same"),
+        worse: inSmall("b.p-cmp-bad"),
+        verdictLine: verdictEl === null ? null : text(verdictEl),
+        ref: box.querySelector(".p-cmp-vbox-ref") !== null,
+        small: text(box.querySelector(".p-cmp-vbox-small")),
+      };
+    }
+    for (const li of page.querySelectorAll(".p-cmp-summary ol > li")) cmpLines.push(own(li, ".p-cmp-reason"));
     for (const el of page.querySelectorAll(".p-meta > div, .p-meta-basis > div")) {
       const label = el.querySelector(":scope > span");
       if (label === null) continue;
@@ -88,7 +122,7 @@ function liftRawScreen() {
       }
     }
   }
-  return { meta, vbox, kpis, summary, sections };
+  return { meta, vbox, kpis, summary, sections, cmpRuns, cmpBox, cmpLines };
 }
 
 export async function openBrowser(base) {
@@ -103,27 +137,31 @@ export async function openBrowser(base) {
     else void ws.close();
   });
   return {
-    async readScreen(url, timeoutMs = 30000) {
-      let page = null;
-      try {
-        page = await context.newPage();
-        await page.goto(url);
-        // RunPrintPage는 불러오기 실패일 때만 role="alert"를 그린다(.p-doc 밖): 그때는 시간을 다 기다리지 않는다.
-        const ready = page.waitForSelector('[data-layout-ready="true"]', { timeout: timeoutMs }).then(() => true);
-        const failed = page.waitForSelector('[role="alert"]:not(.p-doc *)', { timeout: timeoutMs }).then(() => false);
-        ready.catch(() => {});
-        failed.catch(() => {});
-        if (!(await Promise.any([ready, failed]))) return null;
-        return toScreen(await page.evaluate(liftRawScreen));
-      } catch {
-        return null;
-      } finally {
-        await page?.close().catch(() => {});
-      }
-    },
+    readScreen: (url, timeoutMs = 30000) => readRaw(url, timeoutMs, toScreen),
+    readCompareScreen: (url, timeoutMs = 30000) => readRaw(url, timeoutMs, toCompareScreen),
     async close() {
       await context.close().catch(() => {});
       await browser.close();
     },
   };
+
+  /** 화면을 열어 준비(또는 불러오기 실패)를 기다린 뒤 날것을 convert로 바꾼다. 열리지 않으면 null. */
+  async function readRaw(url, timeoutMs, convert) {
+    let page = null;
+    try {
+      page = await context.newPage();
+      await page.goto(url);
+      // RunPrintPage는 불러오기 실패일 때만 role="alert"를 그린다(.p-doc 밖): 그때는 시간을 다 기다리지 않는다.
+      const ready = page.waitForSelector('[data-layout-ready="true"]', { timeout: timeoutMs }).then(() => true);
+      const failed = page.waitForSelector('[role="alert"]:not(.p-doc *)', { timeout: timeoutMs }).then(() => false);
+      ready.catch(() => {});
+      failed.catch(() => {});
+      if (!(await Promise.any([ready, failed]))) return null;
+      return convert(await page.evaluate(liftRawScreen));
+    } catch {
+      return null;
+    } finally {
+      await page?.close().catch(() => {});
+    }
+  }
 }

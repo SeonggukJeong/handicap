@@ -17,7 +17,7 @@ const [REMAINDER_HEAD] = W.remainderLine("\u0001", "").split("\u0001");
 const REMAINDER = new RegExp(`^${escapeRe(norm(REMAINDER_HEAD))}\\s*\\d+`, "u");
 
 /** 칸의 글자에서 그 칸 안 작은 글자를 뗀 것. 작은 글자는 칸 끝에 붙으므로 마지막 자리부터 뗀다. */
-function withoutSmall(cell) {
+export function withoutSmall(cell) {
   let text = typeof cell?.text === "string" ? cell.text : "";
   for (const s of [...(cell?.small ?? [])].reverse()) {
     if (typeof s !== "string" || s === "") continue;
@@ -55,13 +55,13 @@ export function leafHeaders(head) {
 }
 
 /** 제목에서 앞 번호와 「 (이어짐)」을 뗀 글자. */
-function sectionKey(title) {
+export function sectionKey(title) {
   let key = norm(typeof title === "string" ? title : "").replace(/^\d+\.\s*/u, "");
   if (key.endsWith(CONTINUED)) key = key.slice(0, key.length - CONTINUED.length).trim();
   return key;
 }
 
-function bodyRow(cells) {
+export function bodyRow(cells) {
   const [first, ...rest] = cells;
   const name = norm(first?.nameText ?? "");
   const out = [];
