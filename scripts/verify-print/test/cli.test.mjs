@@ -368,17 +368,28 @@ test("check_compare_case_scenario_id_not_a_ulid_opens_nothing", async () => {
   }
 });
 
-test("check_compare_case_different_scenarios_open_nothing", async () => {
+test("check_compare_case_different_scenarios_still_open_the_screens", async () => {
+  // 다른 시나리오의 run이 섞였는지는 미리 가리지 않는다: 화면을 열고, 화면이 안내 글을 그려 열리지 않음이 된다(spec R6).
   for (const which of [1, 2]) {
     const sides = sidesOf();
     sides[which].run.scenario_id = "01JFRSTFRSTFRSTFRSTFRSTF01";
     const { fetchJson } = fakeFetch(sides);
-    const browser = compareBrowser();
+    const browser = compareBrowser(() => null);
     const { result } = await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
-    assert.equal(result.note, "run을 읽지 못함");
-    assert.deepEqual(result.screens, []);
-    assert.deepEqual(browser.urls, []);
+    assert.equal(result.note, null);
+    assert.equal(browser.urls.length, 9);
+    assert.equal(result.screens.length, 9);
+    assert.ok(result.screens.every((s) => s.opened === false));
+    assert.ok(browser.urls.every((u) => u.startsWith(`${BASE}/scenarios/${sides[0].run.scenario_id}/compare/print?`)));
   }
+});
+
+test("attach_pair_does_not_claim_the_three_run_default_branch", async () => {
+  const sides = sidesOf().slice(0, 2);
+  const { fetchJson } = fakeFetch(sides);
+  const { result, seen } = await checkCompareCase({ base: BASE, browser: compareBrowser(), caseId: null, runIds: [C1, C2], scope: idle, fetchJson });
+  assert.equal(result.screens[0].bundles[0].bad.length, 0);
+  assert.equal(seen.has("비교: 쌍을 주지 않은 화면"), false);
 });
 
 test("check_compare_case_screen_labels_and_seen_branches", async () => {

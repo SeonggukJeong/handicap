@@ -262,10 +262,9 @@ async function checkCompareCaseUnguarded({ base, browser, caseId, runIds, scope,
       assertReportSize(report);
       sides.push({ id, run, report });
     }
-    // 주소에 들어가는 값이라 ULID만 받고, 비교하는 run은 모두 같은 시나리오여야 화면이 열린다
+    // 주소에 들어가는 값이라 ULID만 받는다. 다른 시나리오의 run이 섞였는지는 가리지 않는다 — 화면이 안내 글을 그려 「열리지 않음」이 된다(spec R6).
     const scenario = sides[0].run.scenario_id;
     if (typeof scenario !== "string" || !ULID.test(scenario)) throw new Error("시나리오 없음");
-    if (sides.some((s) => s.run.scenario_id !== scenario)) throw new Error("시나리오가 다름");
   } catch {
     return { result: { ...result, note: "run을 읽지 못함" }, seen };
   }
@@ -297,7 +296,8 @@ async function checkCompareCaseUnguarded({ base, browser, caseId, runIds, scope,
     result.screens.push({ ...label, bundles, opened: true });
     // 쌍을 어떻게 줬는지는 머리가 맞아야 말할 수 있다: 열린 화면의 머리 묶음이 일치했을 때만 갈래를 더한다.
     const head = bundles[0];
-    if (head.bad.length === 0 && head.cells >= 1) {
+    // `--pair`의 run 둘짜리 화면은 run 셋에서 쌍을 고르는 갈래를 밟은 것이 아니다.
+    if (caseId !== null && head.bad.length === 0 && head.cells >= 1) {
       if (s.how === "default") seen.add("비교: 쌍을 주지 않은 화면");
       if (s.how === "baseline") seen.add("비교: 기준 run을 준 화면");
       if (s.how === "reversed") seen.add("비교: 거꾸로 준 쌍");
