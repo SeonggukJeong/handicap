@@ -153,6 +153,59 @@ const MAP = {
   tiny: [fmt, "tiny", "(기준과 차이가 아주 작음)"],
   countUnit: [["print", "criteria"], "count", ["count: (n: string) => `${n}건`"]],
   noSample: [["report", "sample"], "noSample", "통과한 요청 없음"],
+  verdictFail: [["print", "verdict"], "fail", "✕ 부적합"],
+  verdictPass: [["print", "verdict"], "pass", "● 적합"],
+  verdictSubFail: [
+    ["print", "verdict"],
+    "subFail",
+    ["subFail: (n: number, m: number) => `평가한 기준 ${n}개 중 ${m}개 미달`"],
+  ],
+  verdictSubPass: [["print", "verdict"], "subPass", ["subPass: (n: number) => `평가한 기준 ${n}개 모두 달성`"]],
+  kpiTargetMax: [["print", "kpi"], "targetMax", ["targetMax: (t: string) => `목표 ${t} 이하`"]],
+  kpiTargetMin: [["print", "kpi"], "targetMin", ["targetMin: (t: string) => `목표 ${t} 이상`"]],
+  kpiMet: [["print", "kpi"], "met", "● 달성"],
+  kpiMissed: [["print", "kpi"], "missed", "✕ 미달"],
+  kpiMeasured: [["print", "kpi"], "measured", ["measured: (v: string) => `(측정 ${v})`"]],
+  kpiMeasuredTiny: [
+    ["print", "kpi"],
+    "measuredTiny",
+    ["measuredTiny: (v: string) => `(측정 ${v}, 기준과 차이가 아주 작음)`"],
+  ],
+  kpiMeasuredNone: [["print", "kpi"], "measuredNone", ["measuredNone: (v: string) => `(${v})`"]],
+  criteriaPass: [["print", "criteria"], "pass", "● 달성"],
+  criteriaFail: [["print", "criteria"], "fail", "✕ 미달"],
+  criteriaStepName: [
+    ["print", "criteria"],
+    "stepName",
+    ["stepName: (step: string, name: string) => `${step} · ${name}`"],
+  ],
+  criteriaTargetMax: [["print", "criteria"], "targetMax", ["targetMax: (t: string) => `${t} 이하`"]],
+  criteriaTargetMin: [["print", "criteria"], "targetMin", ["targetMin: (t: string) => `${t} 이상`"]],
+  criteriaAllMet: [["print", "criteria"], "allMet", ["allMet: (n: number) => `외 ${n}개 기준 모두 달성`"]],
+  criteriaRestMixed: [
+    ["print", "criteria"],
+    "restMixed",
+    ["restMixed: (n: number, parts: string, ref: string) =>", "`외 ${n}개 기준(${parts}) — ${ref} 참조`"],
+  ],
+  criteriaRestPass: [["print", "criteria"], "restPass", ["restPass: (a: number) => `달성 ${a}`"]],
+  criteriaRestFail: [["print", "criteria"], "restFail", ["restFail: (b: number) => `미달 ${b}`"]],
+  criteriaRestFailOnly: [
+    ["print", "criteria"],
+    "restFailOnly",
+    ["restFailOnly: (n: number) => `외 미달 ${n}개 — 표준판 참조`"],
+  ],
+  criteriaOneLine: [
+    ["print", "criteria"],
+    "oneLine",
+    ["oneLine: (n: number, m: number) => `그 밖의 기준 ${n}개 중 ${m}개 미달 — 표준판 참조`"],
+  ],
+  percentileName: [["print", "criteria"], "percentileName", ["percentileName: (n: number) => `${n}% 응답 시간`"]],
+  // 열두 줄 표: 줄마다 `열쇠: { name: "글자"`가 print.criteria 블록에 있어야 한다.
+  criteriaNames: [
+    ["print", "criteria"],
+    "names",
+    Object.entries(W.criteriaNames).map(([k, v]) => `${/^\d/.test(k) ? JSON.stringify(k) : k}: { name: ${JSON.stringify(v)}`),
+  ],
 };
 
 test("every W entry is tied to a ko.ts key in the map", () => {
@@ -227,4 +280,25 @@ test("table-check function words produce the template's output", () => {
   assert.equal(W.setupKindCount("연결 거부", "2"), "연결 거부 2");
   assert.equal(W.setupCodeCount("200", "5"), "200: 5");
   assert.equal(W.otherOs("5"), "기타 (운영체제 오류 5)");
+});
+
+test("criteria function words produce the template's output", () => {
+  assert.equal(W.verdictSubFail(12, 8), "평가한 기준 12개 중 8개 미달");
+  assert.equal(W.verdictSubPass(3), "평가한 기준 3개 모두 달성");
+  assert.equal(W.kpiTargetMax("1ms"), "목표 1ms 이하");
+  assert.equal(W.kpiTargetMin("1.0건/초"), "목표 1.0건/초 이상");
+  assert.equal(W.kpiMeasured("42ms"), "(측정 42ms)");
+  assert.equal(W.kpiMeasuredTiny("42ms"), "(측정 42ms, 기준과 차이가 아주 작음)");
+  assert.equal(W.kpiMeasuredNone("통과한 요청 없음"), "(통과한 요청 없음)");
+  assert.equal(W.criteriaStepName("c", "95% 응답 시간"), "c · 95% 응답 시간");
+  assert.equal(W.criteriaTargetMax("1ms"), "1ms 이하");
+  assert.equal(W.criteriaTargetMin("100건"), "100건 이상");
+  assert.equal(W.criteriaAllMet(2), "외 2개 기준 모두 달성");
+  assert.equal(W.criteriaRestMixed(2, "달성 1 · 미달 1", "부록"), "외 2개 기준(달성 1 · 미달 1) — 부록 참조");
+  assert.equal(W.criteriaRestPass(1), "달성 1");
+  assert.equal(W.criteriaRestFail(1), "미달 1");
+  assert.equal(W.criteriaRestFailOnly(2), "외 미달 2개 — 표준판 참조");
+  assert.equal(W.criteriaOneLine(8, 5), "그 밖의 기준 8개 중 5개 미달 — 표준판 참조");
+  assert.equal(W.percentileName(99.9), "99.9% 응답 시간");
+  assert.equal(Object.keys(W.criteriaNames).length, 12);
 });

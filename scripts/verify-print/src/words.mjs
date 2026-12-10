@@ -96,6 +96,44 @@ export const W = {
   tiny: "(기준과 차이가 아주 작음)", // ko.ts: print.fmt.tiny
   countUnit: (n) => `${n}건`, // ko.ts: print.criteria.count
   noSample: "통과한 요청 없음", // ko.ts: report.sample.noSample
+  verdictFail: "✕ 부적합", // ko.ts: print.verdict.fail
+  verdictPass: "● 적합", // ko.ts: print.verdict.pass
+  verdictSubFail: (n, m) => `평가한 기준 ${n}개 중 ${m}개 미달`, // ko.ts: print.verdict.subFail
+  verdictSubPass: (n) => `평가한 기준 ${n}개 모두 달성`, // ko.ts: print.verdict.subPass
+  kpiTargetMax: (t) => `목표 ${t} 이하`, // ko.ts: print.kpi.targetMax
+  kpiTargetMin: (t) => `목표 ${t} 이상`, // ko.ts: print.kpi.targetMin
+  kpiMet: "● 달성", // ko.ts: print.kpi.met
+  kpiMissed: "✕ 미달", // ko.ts: print.kpi.missed
+  kpiMeasured: (v) => `(측정 ${v})`, // ko.ts: print.kpi.measured
+  kpiMeasuredTiny: (v) => `(측정 ${v}, 기준과 차이가 아주 작음)`, // ko.ts: print.kpi.measuredTiny
+  kpiMeasuredNone: (v) => `(${v})`, // ko.ts: print.kpi.measuredNone
+  criteriaPass: "● 달성", // ko.ts: print.criteria.pass
+  criteriaFail: "✕ 미달", // ko.ts: print.criteria.fail
+  criteriaStepName: (step, name) => `${step} · ${name}`, // ko.ts: print.criteria.stepName
+  criteriaTargetMax: (t) => `${t} 이하`, // ko.ts: print.criteria.targetMax
+  criteriaTargetMin: (t) => `${t} 이상`, // ko.ts: print.criteria.targetMin
+  criteriaAllMet: (n) => `외 ${n}개 기준 모두 달성`, // ko.ts: print.criteria.allMet
+  criteriaRestMixed: (n, parts, ref) => `외 ${n}개 기준(${parts}) — ${ref} 참조`, // ko.ts: print.criteria.restMixed
+  criteriaRestPass: (a) => `달성 ${a}`, // ko.ts: print.criteria.restPass
+  criteriaRestFail: (b) => `미달 ${b}`, // ko.ts: print.criteria.restFail
+  criteriaRestFailOnly: (n) => `외 미달 ${n}개 — 표준판 참조`, // ko.ts: print.criteria.restFailOnly
+  criteriaOneLine: (n, m) => `그 밖의 기준 ${n}개 중 ${m}개 미달 — 표준판 참조`, // ko.ts: print.criteria.oneLine
+  percentileName: (n) => `${n}% 응답 시간`, // ko.ts: print.criteria.percentileName
+  // ko.ts: print.criteria.names (열쇠마다 name만 옮겼다)
+  criteriaNames: {
+    mean_ms: "평균 응답 시간",
+    max_ms: "최대 응답 시간",
+    p50_ms: "50% 응답 시간",
+    p95_ms: "95% 응답 시간",
+    p99_ms: "99% 응답 시간",
+    error_rate: "오류율",
+    rps: "처리량",
+    "4xx_rate": "4xx 응답 비율",
+    "5xx_rate": "5xx 응답 비율",
+    "4xx_count": "4xx 응답 수",
+    "5xx_count": "5xx 응답 수",
+    min_window_rps: "가장 낮은 1초 처리량",
+  },
 };
 
 /** 전송 실패 종류(와이어 글자) → 화면 낱말. ko.ts: report.errorKinds.labels (test/words.test.mjs가 열쇠마다 대조한다). */

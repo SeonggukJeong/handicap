@@ -196,3 +196,121 @@ export function reportOver60() {
 export function screenFull() {
   return { ...screenSteps(), stats: statsTable(), speed: speedTable() };
 }
+
+// ---- 기준을 건 시험(verify-print A2 Task 4) ----
+// reportSteps()의 숫자(630건·오류 21·처리량 207.30503·평균 23ms·p95 42ms·최대 84ms, 단계 c p95 43ms)에서 손으로 적은 판정 줄이다.
+// 기준은 crates/verify의 crit_fail(12개)·crit_pass(3개). 화면 글자도 검사기의 글자 함수 없이 손으로 적었다.
+
+const verdictRow = (metric, direction, threshold, actual, passed, extra = {}) => ({
+  metric,
+  direction,
+  threshold,
+  actual,
+  passed,
+  ...extra,
+});
+
+/** 못 지킨 기준 12개: 서버 평가 순서(평균·p50·p90·p95·p99·최대 → 오류율·4xx 수·5xx 수·처리량 → 단계 기준). 못 지킴 8 · 지킴 4. */
+export function reportCritFail() {
+  const r = reportSteps();
+  r.verdict = {
+    passed: false,
+    criteria: [
+      verdictRow("mean_ms", "max", 5000, 23, true),
+      verdictRow("p50_ms", "max", 5000, 21, true),
+      verdictRow("p90_ms", "max", 1, 37.8, false),
+      verdictRow("p95_ms", "max", 1, 42, false),
+      verdictRow("p99_ms", "max", 1, 63, false),
+      verdictRow("max_ms", "max", 1, 84, false),
+      verdictRow("error_rate", "max", 0.01, 0.0333333333, false),
+      verdictRow("4xx_count", "max", 0, 0, true),
+      verdictRow("5xx_count", "max", 0, 21, false),
+      verdictRow("rps", "min", 100000, 207.30503, false),
+      verdictRow("p95_ms", "max", 1, 43, false, { target: "c" }),
+      verdictRow("error_rate", "max", 0.5, 0, true, { target: "a" }),
+    ],
+  };
+  return r;
+}
+
+/** 표의 한 줄(네 칸) — 손으로 적은 글자. */
+const critRow = (name, target, actual, judgement) => ({ name, target, actual, judgement });
+
+const R = {
+  p50: critRow("50% 응답 시간", "5,000ms 이하", "21ms", "● 달성"),
+  p90: critRow("90% 응답 시간", "1ms 이하", "37.8ms", "✕ 미달"),
+  p99: critRow("99% 응답 시간", "1ms 이하", "63ms", "✕ 미달"),
+  max: critRow("최대 응답 시간", "1ms 이하", "84ms", "✕ 미달"),
+  c4xx: critRow("4xx 응답 수", "0건 이하", "0건", "● 달성"),
+  c5xx: critRow("5xx 응답 수", "0건 이하", "21건", "✕ 미달"),
+  stepP95: critRow("c · 95% 응답 시간", "1ms 이하", "43ms", "✕ 미달"),
+  stepErr: critRow("a · 오류율", "50.00% 이하", "0.00%", "● 달성"),
+};
+
+const copyRows = (rows) => rows.map((r) => ({ ...r }));
+
+/** 지표 칸 밖 줄 8개를 판정 줄 순서로(부록 표와 같다). */
+export const critFailAllRows = () => copyRows([R.p50, R.p90, R.p99, R.max, R.c4xx, R.c5xx, R.stepP95, R.stepErr]);
+
+/** 표준판의 본문 표: 못 지킨 5줄 먼저 + 지킨 첫 줄 = 6줄, 나머지 둘은 「외 2개 기준 모두 달성」. */
+export const critFailStandardRows = () => copyRows([R.p90, R.p99, R.max, R.c5xx, R.stepP95, R.p50]);
+
+const emptyOthers = () => ({ rows: [], rest: null, oneLine: null });
+
+/** reportCritFail()에 맞는 화면. kind = "standard" | "summary". */
+export function screenCritFail(kind = "standard") {
+  const base = screenSteps();
+  const targets = [
+    "목표 100,000.0건/초 이상 ✕ 미달 (측정 207.3건/초)",
+    "목표 5,000ms 이하 ● 달성 (측정 23ms)",
+    "목표 1ms 이하 ✕ 미달 (측정 42ms)",
+    "목표 1.00% 이하 ✕ 미달 (측정 3.33%)",
+  ];
+  const screen = {
+    ...base,
+    vbox: { big: "✕ 부적합", sub: "평가한 기준 12개 중 8개 미달" },
+    kpis: base.kpis.map((k, i) => ({ ...k, target: targets[i] })),
+    summary: [],
+    others: emptyOthers(),
+    appendix: null,
+  };
+  if (kind === "summary") {
+    screen.others = { rows: copyRows([R.p90, R.p99, R.max]), rest: "외 미달 2개 — 표준판 참조", oneLine: null };
+  } else {
+    screen.others = { rows: critFailStandardRows(), rest: "외 2개 기준 모두 달성", oneLine: null };
+    screen.appendix = { rows: critFailAllRows(), fragments: 1 };
+  }
+  return screen;
+}
+
+/** 지킨 기준 3개(95% 응답 시간·오류율·처리량) — 평균 칸만 목표가 없다. */
+export function reportCritPass() {
+  const r = reportSteps();
+  r.verdict = {
+    passed: true,
+    criteria: [
+      verdictRow("p95_ms", "max", 5000, 42, true),
+      verdictRow("error_rate", "max", 0.5, 0.0333333333, true),
+      verdictRow("rps", "min", 1, 207.30503, true),
+    ],
+  };
+  return r;
+}
+
+export function screenCritPass() {
+  const base = screenSteps();
+  const targets = [
+    "목표 1.0건/초 이상 ● 달성 (측정 207.3건/초)",
+    "목표 없음 (참고값)",
+    "목표 5,000ms 이하 ● 달성 (측정 42ms)",
+    "목표 50.00% 이하 ● 달성 (측정 3.33%)",
+  ];
+  return {
+    ...base,
+    vbox: { big: "● 적합", sub: "평가한 기준 3개 모두 달성" },
+    kpis: base.kpis.map((k, i) => ({ ...k, target: targets[i] })),
+    summary: [],
+    others: emptyOthers(),
+    appendix: null,
+  };
+}
