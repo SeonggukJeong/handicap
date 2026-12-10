@@ -74,7 +74,9 @@ const SLOW_ROWS = [
   kpiRow("전체 요청 수", ["1,000", "500", "▼ 50% 감소"], "줄어듦"),
 ];
 
-export const dbRow = (name, value, words, note = null) => ({ name, note, value, words });
+export const dbRow = (name, value, words, note = null) => ({ name, note, value, words, cellCount: 3, valueDivs: 2 });
+
+const DB_HEADERS = ["", "이전 → 이후"];
 
 /** 오류 표 줄 하나: cells = [오류율, ...코드 칸, 변화]. */
 export const errRow = (name, cells, note = null) => ({ name, note, cells, smalls: cells.map(() => []) });
@@ -107,10 +109,12 @@ export function screenSlow(kind = "standard") {
       fragments: 1,
     },
     db: {
+      headers: [...DB_HEADERS],
       rows: [dbRow("① a", "5ms → 0.02초 (+200%)", "느려짐"), dbRow("② b", "0.02초 → 0.04초 (+100%)", "느려짐")],
       fragments: 1,
     },
     dbm: {
+      headers: [...DB_HEADERS],
       rows: [dbRow("① a", "5ms → 0.02초 (+200%)", "느려짐"), dbRow("② b", "0.02초 → 0.04초 (+100%)", "느려짐")],
       fragments: 1,
     },

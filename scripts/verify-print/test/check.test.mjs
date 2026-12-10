@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkScreen, outOfScope, BRANCHES, missingBranches, expectedBranches } from "../src/check.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { checkScreen, checkCompareScreen, outOfScope, BRANCHES, missingBranches, expectedBranches } from "../src/check.mjs";
+import { pairSlow, screenSlow } from "./fixtures-compare.mjs";
 import {
   reportSteps,
   reportSetup,
@@ -190,9 +194,65 @@ test("branches_cover_every_seen_name: every name the checkers record is in BRANC
     "문장: 느린 단계", "문장: 오류 없이 끝남",
   ]) assert.ok(BRANCHES.includes(n), n);
 });
-test("BRANCHES: the nineteen A1 branches plus the twenty-five A2 ones, each once", () => {
-  assert.equal(BRANCHES.length, 44);
-  assert.equal(new Set(BRANCHES).size, 44);
+test("compare_screen_bundle_counts: standard has eight bundles, summary four, in the spec's order", () => {
+  const std = checkCompareScreen({ screen: screenSlow(), pair: pairSlow(), kind: "standard", seen: new Set() });
+  assert.deepEqual(std.map((x) => x.name), [
+    "머리",
+    "종합 상자",
+    "요약 문장",
+    "핵심 지표 표",
+    "단계별 95% 응답 시간 표",
+    "단계별 평균 응답 시간 표",
+    "단계별 오류 표",
+    "속도 구간 비교 표",
+  ]);
+  for (const x of std) {
+    assert.deepEqual(x.bad, [], x.name);
+    assert.ok(x.cells >= 1, x.name);
+  }
+  const sum = checkCompareScreen({ screen: screenSlow("summary"), pair: pairSlow(), kind: "summary", seen: new Set() });
+  assert.deepEqual(sum.map((x) => x.name), ["머리", "종합 상자", "요약 문장", "핵심 지표 표"]);
+  for (const x of sum) assert.deepEqual(x.bad, [], x.name);
+});
+test("expected_branches_compare", () => {
+  assert.deepEqual(expectedBranches("cmp_change"), [
+    "비교: 나빠짐 줄",
+    "비교: 좋아짐 줄",
+    "비교: 값 없음 줄",
+    "비교 문장: 코드 문장",
+    "비교: 오류 표 코드 칸",
+    "비교: 덤벨 백분율",
+    "비교: 쌍을 주지 않은 화면",
+    "비교: 기준 run을 준 화면",
+    "비교: 거꾸로 준 쌍",
+  ]);
+  assert.deepEqual(expectedBranches("cmp_steps"), [
+    "비교: 한쪽에만 있는 단계(이후에 없음)",
+    "비교: 한쪽에만 있는 단계(이전에 없음)",
+    "비교: 참고용 상자",
+    "비교: 거꾸로 준 쌍",
+  ]);
+  assert.deepEqual(expectedBranches("cmp_setup"), ["비교 문장: 준비 실패"]);
+  assert.deepEqual(expectedBranches("cmp_over60"), ["비교: 변화율 계산 불가", "비교: 평균 이상"]);
+  for (const id of ["cmp_change", "cmp_steps", "cmp_setup", "cmp_over60"]) for (const n of expectedBranches(id)) assert.ok(BRANCHES.includes(n), n);
+});
+test("branches_list_has_compare: every name the compare code records, read from its source, is in BRANCHES", () => {
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src");
+  const recorded = new Set();
+  for (const file of ["check-compare-head.mjs", "check-compare-tables.mjs", "cli.mjs"]) {
+    const text = fs.readFileSync(path.join(dir, file), "utf8");
+    for (const m of text.matchAll(/seen\.add\("([^"]+)"\)/gu)) recorded.add(m[1]);
+  }
+  const names = [...recorded].filter((n) => n.startsWith("비교"));
+  assert.equal(names.length, 31);
+  assert.deepEqual(names.filter((n) => !BRANCHES.includes(n)), []);
+  // 흐름(cli.mjs)이 더하는 셋도 소스에서 읽혔다
+  for (const n of ["비교: 쌍을 주지 않은 화면", "비교: 기준 run을 준 화면", "비교: 거꾸로 준 쌍"]) assert.ok(names.includes(n), n);
+});
+test("BRANCHES: the nineteen A1 branches, the twenty-five A2 ones and the thirty-one compare ones, each once", () => {
+  assert.equal(BRANCHES.length, 44 + 31);
+  assert.equal(new Set(BRANCHES).size, 44 + 31);
+  assert.equal(BRANCHES.filter((n) => n.startsWith("비교")).length, 31);
   assert.ok(!BRANCHES.includes("두 구간 속도 표"));
   // 문제 단계 문장은 칸을 맞대지 않으므로 갈래가 아니다
   assert.ok(!BRANCHES.includes("문장: 문제 단계"));

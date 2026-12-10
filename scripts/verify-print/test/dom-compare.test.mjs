@@ -90,9 +90,25 @@ test("db_rows_and_fragments", () => {
   const db = toCompareScreen(raw).db;
   assert.equal(db.fragments, 2);
   assert.equal(db.rows.length, 2);
-  assert.deepEqual(db.rows[0], { name: "① a", note: null, value: "5ms → 0.02초 (+200%)", words: "느려짐" });
+  assert.deepEqual(db.rows[0], { name: "① a", note: null, value: "5ms → 0.02초 (+200%)", words: "느려짐", cellCount: 3, valueDivs: 2 });
   assert.equal(db.rows[1].name, "b");
   assert.equal(db.rows[1].note, "(이후 측정에 없음)");
+  assert.deepEqual(db.headers, ["", "이전 → 이후"]);
+});
+
+test("db_keeps_extra_cells_divs_and_header_marker", () => {
+  const extra = dbRow("① a", null, "5ms → 6ms (+20%)", "느려짐");
+  extra.push(c("덤"));
+  extra[2] = c("5ms → 6ms (+20%)느려짐여분", { divs: ["5ms → 6ms (+20%)", "느려짐", "여분"] });
+  const other = [[c("단계"), c(""), c("이후 → 이전")]];
+  const raw = rawWith([
+    section("3. 단계별 95% 응답 시간 변화", table(DB_HEAD, [extra])),
+    section("3. 단계별 95% 응답 시간 변화 (이어짐)", table(other, [dbRow("b", null, "5ms → –", "")])),
+  ]);
+  const db = toCompareScreen(raw).db;
+  assert.equal(db.rows[0].cellCount, 4);
+  assert.equal(db.rows[0].valueDivs, 3);
+  assert.deepEqual(db.headers, ["", "이전 → 이후", "(조각마다 머리글이 다름)"]);
 });
 
 test("dbm_separate", () => {

@@ -5,7 +5,8 @@ import { pairSlow, screenSlow, side, stepOf, yamlOf, dbRow, errRow, BEFORE_ID, A
 
 const OUT_OF_SCOPE = "이 검사의 범위 밖(간단하지 않은 쌍)";
 const DASH = "–";
-const ROW_CELLS = 4; // 이름·덧말·값·낱말
+const ROW_CELLS = 6; // 이름·덧말·값·낱말·칸 수·값 칸의 줄 수
+const DB_FIXED = 2; // 머리글·줄 수
 
 const clone = (x) => structuredClone(x);
 const db = (screen, pair, seen = new Set()) => checkCmpDumbbell(screen, pair, "p95", seen);
@@ -35,7 +36,7 @@ test("db_matches", () => {
   const b = db(screenSlow(), pairSlow(), seen);
   assert.equal(b.name, "단계별 95% 응답 시간 표");
   assert.deepEqual(b.bad, []);
-  assert.equal(b.cells, 2 * ROW_CELLS + 1);
+  assert.equal(b.cells, 2 * ROW_CELLS + DB_FIXED);
   assert.ok(seen.has("비교: 덤벨 백분율"));
 });
 
@@ -43,7 +44,7 @@ test("dbm_matches", () => {
   const b = dbm(screenSlow(), pairSlow());
   assert.equal(b.name, "단계별 평균 응답 시간 표");
   assert.deepEqual(b.bad, []);
-  assert.equal(b.cells, 2 * ROW_CELLS + 1);
+  assert.equal(b.cells, 2 * ROW_CELLS + DB_FIXED);
 });
 
 test("db_sides_swapped", () => {
@@ -73,7 +74,7 @@ test("db_row_missing", () => {
   s.db.rows.pop();
   const b = db(s, pairSlow());
   assert.ok(b.bad.length >= 1);
-  assert.equal(b.cells, 2 * ROW_CELLS + 1);
+  assert.equal(b.cells, 2 * ROW_CELLS + DB_FIXED);
 });
 
 test("db_extra_row", () => {
@@ -119,7 +120,7 @@ test("db_missing_side", () => {
   ];
   const b = db(s, pair, seen);
   assert.deepEqual(b.bad, []);
-  assert.equal(b.cells, 3 * ROW_CELLS + 1);
+  assert.equal(b.cells, 3 * ROW_CELLS + DB_FIXED);
   assert.ok(seen.has("비교: 한쪽에만 있는 단계(이후에 없음)"));
   assert.ok(seen.has("비교: 한쪽에만 있는 단계(이전에 없음)"));
   assert.ok(seen.has("비교: 덤벨 값 없음"));
@@ -210,7 +211,55 @@ test("db_fragments_seen", () => {
   assert.ok(seen.has("비교: 이어진 표"));
 });
 
+test("db_extra_cell", () => {
+  const s = screenSlow();
+  s.db.rows[0].cellCount = 4;
+  const b = db(s, pairSlow());
+  assert.ok(b.bad.length >= 1);
+  assert.match(b.bad[0].where, /칸 수/u);
+  s.db.rows[0].cellCount = 2;
+  assert.ok(db(s, pairSlow()).bad.length >= 1);
+});
+
+test("db_extra_div", () => {
+  const s = screenSlow();
+  s.db.rows[1].valueDivs = 3;
+  const b = db(s, pairSlow());
+  assert.ok(b.bad.length >= 1);
+  assert.match(b.bad[0].where, /줄 수/u);
+  s.db.rows[1].valueDivs = 1;
+  assert.ok(db(s, pairSlow()).bad.length >= 1);
+});
+
+test("db_headers_mismatch_marker", () => {
+  const s = screenSlow();
+  s.dbm.headers = ["", "이전 → 이후", "(조각마다 머리글이 다름)"];
+  const b = dbm(s, pairSlow());
+  assert.ok(b.bad.length >= 1);
+  assert.equal(b.bad[0].where, "머리글");
+  const other = screenSlow();
+  other.db.headers = ["", "이후 → 이전"];
+  assert.ok(db(other, pairSlow()).bad.length >= 1);
+});
+
+test("db_missing_row_counts_every_cell", () => {
+  const s = screenSlow();
+  s.db.rows.pop();
+  const b = db(s, pairSlow());
+  // 머리글 1 + 줄 하나(6) + 없는 줄(6) + 줄 수 1
+  assert.equal(b.cells, 1 + ROW_CELLS + ROW_CELLS + 1);
+});
+
 // ── 오류 표 ──────────────────────────────────────────────────────────────
+
+test("err_missing_row_counts_every_cell", () => {
+  const s = screenSlow();
+  s.err.table.rows.pop();
+  const b = err(s, pairSlow());
+  // 있는 줄은 이름·덧말·오류율·코드 칸 하나·변화·칸 수 여섯 칸을 센다. 없는 줄도 같은 수를 세므로 전체는 err_matches와 같다.
+  assert.equal(b.cells, 18);
+  assert.ok(b.bad.length >= 1);
+});
 
 test("err_matches", () => {
   const seen = new Set();

@@ -50,8 +50,10 @@ function dumbbellOf(sections, joined, key) {
     note: strOrNull(arr(cells[0]?.small)[0]),
     value: firstDiv(cells[2]),
     words: str(arr(cells[2]?.divs)[1]),
+    cellCount: cells.length,
+    valueDivs: arr(cells[2]?.divs).length,
   }));
-  return { rows, fragments: group.table.fragments };
+  return { headers: group.table.headers, rows, fragments: group.table.fragments };
 }
 
 /** 날것 → CompareScreen. 없는 절·상자는 null. */

@@ -55,7 +55,11 @@ function rowCount(b, shownRows, wantRows) {
 
 // ── 덤벨 표 ──────────────────────────────────────────────────────────────
 
-const DB_CELLS = 4; // 이름·덧말·값·낱말
+const DB_CELLS = 6; // 이름·덧말·값·낱말·칸 수·값 칸의 줄 수
+// DumbbellTable.tsx: 줄은 칸 셋(이름·그림·값), 값 칸은 div 둘(이전 → 이후 / 낱말). 머리글은 단계·그림·값이고 그림 칸의 글자는 떠 올 때 버린다.
+const DB_ROW_CELLS = 3;
+const DB_VALUE_DIVS = 2;
+const DB_HEADERS = ["", W.cmpDbColValue].join(" | ");
 
 /** 한 쪽의 한 단계 값(ms)과 그 값이 60초 칸인가. 잰 적이 없으면 null. */
 function measured(report, step, metric) {
@@ -104,6 +108,7 @@ export function checkCmpDumbbell(screen, pair, metric, seen) {
   const rows = stepRows(pair);
   if (!presence(b, p95 ? W.cmpSecDb : W.cmpSecDbm, rows.length > 0, t)) return b;
   if (t.fragments > 1) seen.add("비교: 이어진 표");
+  compare(b, "머리글", t.headers.join(" | "), DB_HEADERS);
 
   rows.forEach((row, i) => {
     const name = norm(row.name);
@@ -118,6 +123,8 @@ export function checkCmpDumbbell(screen, pair, metric, seen) {
     cmp(b, `${name} 덧말`, shown.note ?? NO_NOTE, noteText(row));
     cmp(b, `${name} 값`, shown.value, want.value);
     cmp(b, `${name} 낱말`, shown.words, want.words);
+    compare(b, `${name} 칸 수`, String(shown.cellCount), String(DB_ROW_CELLS));
+    compare(b, `${name} 값 칸의 줄 수`, String(shown.valueDivs), String(DB_VALUE_DIVS));
     rowBranches(row, seen);
     if (want.pct) seen.add("비교: 덤벨 백분율");
     if (want.exact) seen.add("비교: 덤벨 정확한 ms");
@@ -264,7 +271,7 @@ export function checkCmpErrors(screen, pair, seen) {
     const name = norm(row.name);
     const shown = table.rows[i];
     if (shown === undefined) {
-      b.cells += 4 + readable.size;
+      b.cells += 5 + readable.size; // 있는 줄이 세는 칸: 이름·덧말·오류율·읽는 칸마다·변화·칸 수 // 있는 줄이 세는 칸: 이름·덧말·오류율·읽는 칸마다·변화·칸 수
       b.bad.push({ where: `줄 없음: ${name}`, shown: NO_LINE, expected: name });
       return;
     }

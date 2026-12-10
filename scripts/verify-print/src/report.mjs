@@ -60,8 +60,16 @@ export function terminalLine(sum) {
 const KIND = { standard: "표준판", summary: "요약판" };
 const BASIS = { steady: "유지 구간 기준", whole: "run 전체 기준" };
 
+const HOW = { reversed: "쌍을 거꾸로 줌", default: "쌍을 주지 않음", baseline: "기준 run을 줌" };
+
+const plain = (text) => clip(visible(text));
+
 function screenTitle(s) {
   const base = KIND[s.kind] ?? clip(s.kind);
+  if (s.pair) {
+    const how = HOW[s.how] === undefined ? "" : ` · ${HOW[s.how]}`;
+    return `이전 ${plain(s.pair.before)} → 이후 ${plain(s.pair.after)} · ${base}${how}`;
+  }
   return s.basis && BASIS[s.basis] ? `${base} · ${BASIS[s.basis]}` : base;
 }
 
@@ -70,11 +78,19 @@ const bundleMatch = (b) => b.bad.length === 0 && b.cells >= 1;
 const CONFIRMED = [
   "인쇄 화면(표준판·요약판)에 찍힌 숫자 글자가 같은 run의 리포트 값에서 만든 기대 글자와 같은지 칸마다 맞댔다.",
   "합격 기준을 건 run의 판정 상자·지표 칸의 목표 줄·그 밖의 기준 표·부록 표·속도 구간의 판정 쌍 칸을 리포트의 판정 줄에서 만든 기대 글자와 맞댔다. 요약 문장은 꼴을 알아본 문장의 판정·오류 몫·건수·응답 시간 숫자를 리포트 값과 맞댔다(보지 않는 문장과 수는 아래).",
+  "비교 인쇄 화면(쌍마다 표준판·요약판)의 머리의 이전·이후 id, 종합 상자의 개수와 결론, 요약 문장 속 숫자, 핵심 지표 표·단계별 95%·평균 응답 시간 표·단계별 오류 표·속도 구간 비교 표의 이전·이후 값과 변화를 두 run의 리포트에서 따로 계산한 기대 글자와 칸마다 맞댔다. 이전·이후가 뒤바뀐 화면은 표마다 불일치로 잡는다.",
   "묶음의 판정은 어긋난 칸이 없고 맞댄 칸이 1개 이상일 때만 일치다.",
 ];
 
 const CANNOT = [
-  "비교 인쇄 보고서 — 다음 조각에서 다룬다.",
+  "비교 인쇄: 조건 카드·측정 조건 대조 표·요약 문장 4번 줄의 글자 — run 설정을 옮겨 적고 견준 것이다. 종합 상자가 참고용인지도 화면에서 읽는다.",
+  "비교 인쇄: 「남은 문제」 목록과 오류 표의 「남은 문제」 작은 글자.",
+  "비교 인쇄: 그림 — 덤벨의 점·화살표·눈금·기준 선, 핵심 지표의 막대, 겹쳐 보기(처리량·오류·평균 응답 시간) 그림과 그 읽는 법 글, 속도 구간 막대.",
+  "비교 인쇄: 오류로 센 코드의 분류에 기대는 것 — 간단하지 않은 쌍(상태 코드 검사가 있는 시나리오·규칙 번호가 2가 아닌 run)의 오류율 줄 분류·오류 표·코드 문장, 별표(*)와 그 각주, 「응답 받은 뒤 실패」 칸.",
+  "비교 인쇄: 요청 0건인 run이 낀 비교(「비교 불가」), 중단·실패한 run이 낀 비교, 계단 부하 run이 낀 비교.",
+  "비교 인쇄: run 넷 이상에서 쌍 고르기, run 둘에 baseline을 준 화면(쌍이 달라지지 않는다).",
+  "비교 인쇄: 요약판이 몇 단계로 줄었는지 — 「한눈에 보기」 칸이 없는 요약판에서 요약 문장 2·3·5번 줄이 모두 빠져도 되는 판(3단계 이상)인지는 가리지 못한다.",
+  "비교 인쇄: 머리의 측정 기간·라벨·시나리오 이름·작성일, 쪽 아래 글, 쪽 번호.",
   "계단 부하 run의 인쇄 — 검증 시험에 계단 run이 없다.",
   "그림(시간에 따른 변화·응답 시간·부록의 단계별 그림)의 축 눈금·점·막대.",
   "측정 조건(부하 조건·기간·제한 시간)·대상 시스템·측정 일시 — run 설정을 옮겨 적은 것이다.",
@@ -167,7 +183,8 @@ function screenBlock(s) {
 
 function runBlock(r, n) {
   const label = r.caseId ? safe(r.caseId) : "(시험 이름 없음)";
-  const id = r.runId ? ` · run ${safe(r.runId)}` : "";
+  const ids = Array.isArray(r.runIds) ? r.runIds.map(safe) : [];
+  const id = r.runId ? ` · run ${safe(r.runId)}` : ids.length > 0 ? ` · run ${ids.join(" · ")}` : "";
   const head = `<h3>${n}. ${label}${id}</h3>`;
   const note = r.note ? `<p class="note bad">${safe(r.note)}</p>` : "";
   return head + note + r.screens.map(screenBlock).join("");
@@ -230,10 +247,12 @@ export function rawJson({ runs, sum, measureLine, missing, waited, startedUtc, v
     runs: runs.map((r) => ({
       caseId: r.caseId == null ? null : clip(r.caseId),
       runId: r.runId == null ? null : clip(r.runId),
+      ...(Array.isArray(r.runIds) ? { runIds: r.runIds.map(clip) } : {}),
       note: r.note == null ? null : clip(r.note),
       screens: r.screens.map((s) => ({
         kind: s.kind,
         basis: s.basis,
+        ...(s.pair ? { pair: { before: clip(s.pair.before), after: clip(s.pair.after) }, how: clip(s.how) } : {}),
         opened: s.opened,
         note: s.note == null ? null : clip(s.note),
         bundles: s.bundles.map((b) => ({

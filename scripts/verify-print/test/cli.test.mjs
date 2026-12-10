@@ -6,8 +6,9 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { reportCritFail, screenCritFail, critFailCriteria, reportCritPass, screenCritPass, critPassCriteria } from "./fixtures.mjs";
-import { parseArgs, stageMessage, screensFor, measureLineOf, measureNote, casesOf, defaultOut, assertReportSize, checkRun } from "../src/cli.mjs";
+import { parseArgs, stageMessage, screensFor, measureLineOf, measureNote, casesOf, defaultOut, assertReportSize, checkRun, checkCompareCase } from "../src/cli.mjs";
 import { summarize } from "../src/report.mjs";
+import { pairSlow, screenSlow, side, BEFORE_ID, AFTER_ID } from "./fixtures-compare.mjs";
 
 const ID1 = "01M9DPMZ4M30YGTH0ETJD5C52E";
 const ID2 = "01M9DPN2Z7Z9NTWHTA0XVP6ER9";
@@ -107,9 +108,9 @@ test("measureNote: unreadable summary line is stated, never omitted", () => {
 test("casesOf: reads id and run_id, run-less cases have a null run id, nameless cases are kept as 이름 없음", () => {
   const cases = casesOf({ cases: [{ id: "steps", run_id: ID1 }, { id: "over60" }, { id: 5, run_id: ID2 }] });
   assert.deepEqual(cases, [
-    { id: "steps", runId: ID1 },
-    { id: "over60", runId: null },
-    { id: "(이름 없음)", runId: null },
+    { id: "steps", runId: ID1, runIds: null },
+    { id: "over60", runId: null, runIds: null },
+    { id: "(이름 없음)", runId: null, runIds: null },
   ]);
   assert.throws(() => casesOf({}));
 });
@@ -242,7 +243,258 @@ for (const sig of ["SIGINT", "SIGHUP"]) test(`${sig} with the browser up: withCl
   }
 });
 test("casesOf: a run id that is not a ULID is dropped", () => {
-  assert.deepEqual(casesOf({ cases: [{ id: "a", run_id: "../x" }] }), [{ id: "a", runId: null }]);
+  assert.deepEqual(casesOf({ cases: [{ id: "a", run_id: "../x" }] }), [{ id: "a", runId: null, runIds: null }]);
+});
+test("cases_of_reads_run_ids", () => {
+  const u1 = ID1;
+  const u2 = ID2;
+  const u3 = "01JKKKKKKKKKKKKKKKKKKKKKK1";
+  assert.deepEqual(casesOf({ cases: [{ id: "cmp_change", compare: true, run_ids: [u1, u2, u3] }] }), [
+    { id: "cmp_change", runId: null, runIds: [u1, u2, u3] },
+  ]);
+  assert.deepEqual(casesOf({ cases: [{ id: "cmp", compare: true, run_ids: [u1, u2] }] })[0].runIds, [u1, u2]);
+  for (const bad of [[u1], [u1, u2, u3, u1], [u1, "../x"], "x", null, undefined, { 0: u1, 1: u2 }]) {
+    assert.deepEqual(casesOf({ cases: [{ id: "cmp", compare: true, run_ids: bad }] }), [{ id: "cmp", runId: null, runIds: [] }]);
+  }
+  // 한 run짜리는 compare 표시가 없다
+  assert.equal(casesOf({ cases: [{ id: "steps", run_id: ID1, run_ids: [u1, u2] }] })[0].runIds, null);
+});
+test("parse_args_pair", () => {
+  const a = parseArgs(["--controller", "http://127.0.0.1:8099", "--pair", `${ID1},${ID2}`]);
+  assert.equal(a.mode, "attach");
+  assert.deepEqual(a.pairs, [[ID1, ID2]]);
+  assert.deepEqual(a.runs, []);
+  const b = parseArgs(["--controller", "http://127.0.0.1:8099", "--pair", `${ID1},${ID2}`, "--run", ID1, "--pair", `${ID2},${ID1}`]);
+  assert.equal(b.mode, "attach");
+  assert.deepEqual(b.pairs, [[ID1, ID2], [ID2, ID1]]);
+  assert.deepEqual(b.runs, [ID1]);
+  const c = ["--controller", "http://127.0.0.1:8099"];
+  for (const bad of [`${ID1},${ID1}`, ID1, "x,y", `${ID1},${ID2},${ID1}`, `${ID1},`, ",", `${ID1.toLowerCase()},${ID1}`]) {
+    assert.ok(parseArgs([...c, "--pair", bad]).usage, bad);
+  }
+  assert.ok(parseArgs([...c, "--pair"]).usage);
+  assert.ok(parseArgs(c).usage);
+  const four = ["--controller-bin", "a", "--worker-bin", "b", "--verify-bin", "c", "--ui-dir", "d"];
+  assert.ok(parseArgs([...four, "--pair", `${ID1},${ID2}`]).usage);
+  assert.ok(parseArgs([...c, "--pair", `${ID1},${ID2}`, "--only", "x"]).usage);
+  assert.ok(parseArgs(["--pair", `${ID1},${ID2}`]).usage);
+});
+
+// ── 비교 시험 ────────────────────────────────────────────────────────────
+
+const SCEN = "01JSCENARIOSCENARIOSCENA01";
+const C1 = BEFORE_ID;
+const C2 = AFTER_ID;
+const C3 = "01JKKKKKKKKKKKKKKKKKKKKKK1";
+
+/** 세 run: 만든 순서 = 잰 순서. 둘째가 pairSlow의 이후 run이다. */
+function sidesOf(over3 = {}) {
+  const pair = pairSlow();
+  const one = pair.before;
+  const two = pair.after;
+  const three = side(C3, { run: { started_at: 3000, created_at: 2900, ...over3 }, report: structuredClone(pair.after.report) });
+  for (const s of [one, two, three]) s.run.scenario_id = SCEN;
+  return [one, two, three];
+}
+
+/** 주소마다 불린 횟수를 세는 가짜 fetchJson. fail = 실패시킬 주소 조각. */
+function fakeFetch(sides, fail = null) {
+  const counts = new Map();
+  const fetchJson = async (url) => {
+    counts.set(url, (counts.get(url) ?? 0) + 1);
+    if (fail !== null && url.includes(fail)) throw new Error("200이 아님");
+    const m = /\/api\/runs\/([0-9A-Z]{26})(\/report)?(\?.*)?$/u.exec(url);
+    const s = sides.find((x) => x.id === m?.[1]);
+    if (s === undefined) throw new Error("없음");
+    return m[2] ? s.report : s.run;
+  };
+  return { fetchJson, counts };
+}
+
+function compareBrowser(answer = (kind) => screenSlow(kind)) {
+  const urls = [];
+  return {
+    urls,
+    async readCompareScreen(url) {
+      urls.push(url);
+      return answer(url.includes("kind=summary") ? "summary" : "standard", url);
+    },
+  };
+}
+
+const BASE = "http://127.0.0.1:1";
+
+test("check_compare_case_reads_each_run_once", async () => {
+  const sides = sidesOf();
+  const { fetchJson, counts } = fakeFetch(sides);
+  const browser = compareBrowser();
+  const { result } = await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
+  assert.equal(result.note, null);
+  assert.equal(result.screens.length, 9);
+  assert.equal(counts.size, 6);
+  for (const [url, n] of counts) {
+    assert.equal(n, 1, url);
+    assert.ok(!url.includes("basis="), url);
+  }
+  for (const id of [C1, C2, C3]) {
+    assert.equal(counts.get(`${BASE}/api/runs/${id}`), 1);
+    assert.equal(counts.get(`${BASE}/api/runs/${id}/report`), 1);
+  }
+  assert.deepEqual(result.runIds, [C1, C2, C3]);
+  assert.equal(result.runId, null);
+});
+
+test("check_compare_case_scenario_from_first_run", async () => {
+  const sides = sidesOf();
+  sides[0].run.scenario_id = "01JFIRSTFIRSTFIRSTFIRSTFI1";
+  const { fetchJson } = fakeFetch(sides);
+  const browser = compareBrowser();
+  await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
+  assert.ok(browser.urls.length > 0);
+  for (const url of browser.urls) assert.ok(url.startsWith(`${BASE}/scenarios/01JFIRSTFIRSTFIRSTFIRSTFI1/compare/print?runs=${C1},${C2},${C3}`), url);
+});
+
+test("check_compare_case_screen_labels_and_seen_branches", async () => {
+  const sides = sidesOf();
+  const { fetchJson } = fakeFetch(sides);
+  const { result, seen } = await checkCompareCase({ base: BASE, browser: compareBrowser(), caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
+  assert.deepEqual(
+    result.screens.map((s) => [s.kind, s.how, s.pair.before, s.pair.after]),
+    [
+      ["standard", "pair", "#VWXYZ0", "#EDCBA9"],
+      ["summary", "pair", "#VWXYZ0", "#EDCBA9"],
+      ["standard", "pair", "#VWXYZ0", "#KKKKK1"],
+      ["summary", "pair", "#VWXYZ0", "#KKKKK1"],
+      ["standard", "pair", "#EDCBA9", "#KKKKK1"],
+      ["summary", "pair", "#EDCBA9", "#KKKKK1"],
+      ["standard", "reversed", "#VWXYZ0", "#EDCBA9"],
+      ["standard", "default", "#VWXYZ0", "#KKKKK1"],
+      ["standard", "baseline", "#EDCBA9", "#KKKKK1"],
+    ],
+  );
+  assert.equal(result.screens.every((s) => s.basis === null && s.opened), true);
+  assert.deepEqual(result.screens[0].bundles.map((b) => b.name).slice(0, 2), ["머리", "종합 상자"]);
+  assert.equal(result.screens[0].bundles.length, 8);
+  assert.equal(result.screens[1].bundles.length, 4);
+  assert.ok(seen instanceof Set);
+});
+
+test("check_compare_case_flow_branches_need_a_matching_head", async () => {
+  // 첫째·둘째 run의 쌍은 screenSlow의 머리와 맞는다.
+  const sides = sidesOf();
+  const { fetchJson } = fakeFetch(sides);
+  const matching = await checkCompareCase({ base: BASE, browser: compareBrowser(), caseId: "x", runIds: [C1, C2], scope: idle, fetchJson });
+  assert.deepEqual(matching.result.screens.map((s) => s.bundles[0].bad.length), [0, 0, 0]);
+  assert.ok(matching.seen.has("비교: 거꾸로 준 쌍"));
+  assert.ok(!matching.seen.has("비교: 쌍을 주지 않은 화면"));
+  assert.ok(!matching.seen.has("비교: 기준 run을 준 화면"));
+  // 머리가 어긋난 화면은 갈래를 더하지 않는다
+  const wrong = compareBrowser((kind) => {
+    const s = screenSlow(kind);
+    s.runs[0].shortId = "#ZZZZZZ";
+    return s;
+  });
+  const bad = await checkCompareCase({ base: BASE, browser: wrong, caseId: "x", runIds: [C1, C2], scope: idle, fetchJson });
+  assert.ok(bad.result.screens.every((s) => s.bundles[0].bad.length > 0));
+  assert.ok(!bad.seen.has("비교: 거꾸로 준 쌍"));
+});
+
+test("check_compare_case_default_and_baseline_screens_add_their_branches", async () => {
+  // 셋째 run을 잰 순서 맨 끝에 두고, 화면의 머리가 기대 쌍의 id를 말하게 한다.
+  const sides = sidesOf();
+  const { fetchJson } = fakeFetch(sides);
+  const browser = compareBrowser((kind, url) => {
+    const s = screenSlow(kind);
+    const q = new URL(url).searchParams;
+    if (q.has("baseline")) s.runs[0].shortId = "#EDCBA9";
+    if (!q.has("pair")) s.runs[1].shortId = "#KKKKK1";
+    return s;
+  });
+  const { result, seen } = await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
+  const byHow = (how) => result.screens.filter((s) => s.how === how);
+  assert.equal(byHow("default")[0].bundles[0].bad.length, 0);
+  assert.equal(byHow("baseline")[0].bundles[0].bad.length, 0);
+  assert.ok(seen.has("비교: 쌍을 주지 않은 화면"));
+  assert.ok(seen.has("비교: 기준 run을 준 화면"));
+});
+
+test("check_compare_case_unreadable", async () => {
+  const sides = sidesOf();
+  const { fetchJson } = fakeFetch(sides, `${C2}/report`);
+  const browser = compareBrowser();
+  const { result } = await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
+  assert.equal(result.note, "run을 읽지 못함");
+  assert.deepEqual(result.screens, []);
+  assert.deepEqual(browser.urls, []);
+  // 던져도 그 시험만 같은 글이 된다
+  const throwing = { async readCompareScreen() { throw new Error("x"); } };
+  const r2 = await checkCompareCase({ base: BASE, browser: throwing, caseId: "cmp_change", runIds: [C1, C2], scope: idle, fetchJson: fakeFetch(sides).fetchJson });
+  assert.equal(r2.result.note, "run을 읽지 못함");
+  assert.deepEqual(r2.result.screens, []);
+});
+
+test("check_compare_case_out_of_scope_pair", async () => {
+  const sides = sidesOf({ status: "aborted" });
+  const { fetchJson } = fakeFetch(sides);
+  const browser = compareBrowser();
+  const { result } = await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
+  const why = "이 검사의 범위 밖(run이 완료 상태가 아님 (aborted))";
+  assert.deepEqual(
+    result.screens.map((s) => [s.how, s.opened, s.note ?? null, s.bundles.length]),
+    [
+      ["pair", true, null, 8],
+      ["pair", true, null, 4],
+      ["pair", false, why, 0],
+      ["pair", false, why, 0],
+      ["pair", false, why, 0],
+      ["pair", false, why, 0],
+      ["reversed", true, null, 8],
+      ["default", false, why, 0],
+      ["baseline", false, why, 0],
+    ],
+  );
+  // 범위 밖인 화면은 열지 않으므로 묶음 함수도 돌지 않는다
+  assert.equal(browser.urls.length, 3);
+  for (const url of browser.urls) assert.ok(!new URL(url).searchParams.get("pair").includes(C3), url);
+  assert.ok(!browser.urls.some((u) => u.includes("baseline=")));
+});
+
+test("check_compare_case_screen_not_opened", async () => {
+  const sides = sidesOf();
+  const { fetchJson } = fakeFetch(sides);
+  const { result } = await checkCompareCase({ base: BASE, browser: compareBrowser(() => null), caseId: "cmp_change", runIds: [C1, C2], scope: idle, fetchJson });
+  assert.equal(result.note, null);
+  assert.equal(result.screens.length, 3);
+  for (const s of result.screens) {
+    assert.equal(s.opened, false);
+    assert.deepEqual(s.bundles, []);
+    assert.equal(s.note, undefined);
+  }
+  // 어긋난 묶음 하나씩으로 센다
+  assert.equal(summarize([result], []).bundles, 3);
+});
+
+test("check_compare_case_no_runs", async () => {
+  const browser = compareBrowser();
+  for (const runIds of [[], null, [C1], [C1, C1]]) {
+    const { result } = await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds, scope: idle, fetchJson: fakeFetch([]).fetchJson });
+    assert.equal(result.note, "run 없음", JSON.stringify(runIds));
+    assert.deepEqual(result.screens, []);
+  }
+  assert.deepEqual(browser.urls, []);
+});
+
+test("attach_pair_opens_two_screens", async () => {
+  const sides = sidesOf();
+  const { fetchJson } = fakeFetch(sides);
+  const browser = compareBrowser();
+  const { result } = await checkCompareCase({ base: BASE, browser, caseId: null, runIds: [C2, C1], scope: idle, fetchJson });
+  assert.equal(result.caseId, null);
+  assert.deepEqual(result.screens.map((s) => [s.kind, s.how, s.opened]), [
+    ["standard", "pair", true],
+    ["summary", "pair", true],
+  ]);
+  for (const url of browser.urls) assert.equal(new URL(url).searchParams.get("runs"), `${C2},${C1}`);
 });
 test("defaultOut is relative and UTC-stamped", () => {
   assert.equal(defaultOut(new Date(Date.UTC(2026, 11, 10, 3, 4, 5))), "verify-print-report/20261210-030405");

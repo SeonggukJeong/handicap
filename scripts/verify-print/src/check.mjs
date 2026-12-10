@@ -5,6 +5,8 @@ import { checkVerdictBox, checkOtherCriteria, checkAppendix } from "./check-verd
 import { checkSentences } from "./check-sentences.mjs";
 import { configuredCount } from "./criteria.mjs";
 import { checkStepTable, checkStatsTable, checkSetupTable, checkSpeedTable } from "./check-tables.mjs";
+import { checkCmpHead, checkCmpBox, checkCmpLines, checkCmpKpi } from "./check-compare-head.mjs";
+import { checkCmpDumbbell, checkCmpErrors, checkCmpSpeed } from "./check-compare-tables.mjs";
 
 /** R4: 이 검사의 범위 밖인 run의 사유 글, 범위 안이면 null. */
 export function outOfScope(run, report) {
@@ -45,6 +47,27 @@ export function checkScreen({ screen, report, runId, kind, seen, criteria = null
     checkStatsTable(screen, report, steps, kind, seen),
     checkSetupTable(screen, report, steps, kind, seen),
     checkSpeedTable(screen, report, steps, kind, seen, criteria),
+  ];
+}
+
+/**
+ * 비교 화면 하나의 묶음: 표준판은 여덟, 요약판은 앞 넷. 요약판에는 표 절이 없으므로 표 묶음을 부르지 않는다.
+ * 쌍이 이 검사의 범위 안인지는 부르는 쪽이 이미 정했다(범위 밖 화면은 열지 않는다).
+ */
+export function checkCompareScreen({ screen, pair, kind, seen }) {
+  const head = [
+    checkCmpHead(screen, pair),
+    checkCmpBox(screen, pair, seen),
+    checkCmpLines(screen, pair, kind, seen),
+    checkCmpKpi(screen, pair, kind, seen),
+  ];
+  if (kind === "summary") return head;
+  return [
+    ...head,
+    checkCmpDumbbell(screen, pair, "p95", seen),
+    checkCmpDumbbell(screen, pair, "mean", seen),
+    checkCmpErrors(screen, pair, seen),
+    checkCmpSpeed(screen, pair, seen),
   ];
 }
 
@@ -94,6 +117,37 @@ export const BRANCHES = [
   "문장: 가려진 응답",
   "문장: 느린 단계",
   "문장: 오류 없이 끝남",
+  "비교: 나빠짐 줄",
+  "비교: 좋아짐 줄",
+  "비교: 비슷 줄",
+  "비교: 값 없음 줄",
+  "비교: 새로 생김",
+  "비교: 차이 작음",
+  "비교: 자릿수 늘린 값",
+  "비교: 변화율 계산 불가",
+  "비교: 평균 이상",
+  "비교: 엇갈림",
+  "비교: 참고용 상자",
+  "비교: 줄인 요약판",
+  "비교 문장: 가장 큰 변화",
+  "비교 문장: 코드 문장",
+  "비교 문장: 반대 방향",
+  "비교 문장: 준비 실패",
+  "비교: 한쪽에만 있는 단계(이후에 없음)",
+  "비교: 한쪽에만 있는 단계(이전에 없음)",
+  "비교: 이어진 표",
+  "비교: 덤벨 백분율",
+  "비교: 덤벨 정확한 ms",
+  "비교: 덤벨 60초 칸",
+  "비교: 덤벨 값 없음",
+  "비교: 그 밖의 코드 칸",
+  "비교: 오류 표 자릿수 늘림",
+  "비교: 오류 표 코드 칸",
+  "비교: 속도 구간 표",
+  "비교: 경계가 다른 속도 구간 표",
+  "비교: 쌍을 주지 않은 화면",
+  "비교: 기준 run을 준 화면",
+  "비교: 거꾸로 준 쌍",
 ];
 
 /** 한 번도 맞대어지지 않은 갈래(목록 순서대로). */
@@ -119,6 +173,30 @@ export function expectedBranches(caseId) {
         "임의 백분위 줄",
         "속도 구간 판정 쌍 칸",
       ];
+    // 비교 시험의 처음 목록(spec R21) — 실측으로 확정한다
+    case "cmp_change":
+      return [
+        "비교: 나빠짐 줄",
+        "비교: 좋아짐 줄",
+        "비교: 값 없음 줄",
+        "비교 문장: 코드 문장",
+        "비교: 오류 표 코드 칸",
+        "비교: 덤벨 백분율",
+        "비교: 쌍을 주지 않은 화면",
+        "비교: 기준 run을 준 화면",
+        "비교: 거꾸로 준 쌍",
+      ];
+    case "cmp_steps":
+      return [
+        "비교: 한쪽에만 있는 단계(이후에 없음)",
+        "비교: 한쪽에만 있는 단계(이전에 없음)",
+        "비교: 참고용 상자",
+        "비교: 거꾸로 준 쌍",
+      ];
+    case "cmp_setup":
+      return ["비교 문장: 준비 실패"];
+    case "cmp_over60":
+      return ["비교: 변화율 계산 불가", "비교: 평균 이상"];
     default:
       return [];
   }

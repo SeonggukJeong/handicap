@@ -91,14 +91,35 @@ test("html is one self-contained file", () => {
 
 test("html says what was and was not checked (spec §4)", () => {
   const html = renderHtml(args([]));
-  for (const s of ["비교 인쇄 보고서", "계단 부하 run", "그림"]) assert.ok(html.includes(s), s);
+  for (const s of ["비교 인쇄", "계단 부하 run", "그림"]) assert.ok(html.includes(s), s);
   for (const s of ["이 결과로 확인된 것", "이 결과만으로 판단할 수 없는 것", "이 판에서 나오지 않은 갈래"]) assert.ok(html.includes(s), s);
 });
 
-test("the next-piece note stays on the comparison print line only, and the confirmed list names the verdict boxes and sentences", () => {
+test("compare_print_lines_in_the_text (spec §4): the old next-piece line is gone and each §4 item is stated", () => {
   const html = renderHtml(args([]));
-  assert.equal(html.split("다음 조각에서 다룬다").length - 1, 1);
-  assert.ok(html.includes("비교 인쇄 보고서 — 다음 조각에서 다룬다."));
+  assert.ok(!html.includes("다음 조각에서 다룬다"));
+  assert.ok(!html.includes("비교 인쇄 보고서 — "));
+  assert.ok(
+    html.includes(
+      "비교 인쇄 화면(쌍마다 표준판·요약판)의 머리의 이전·이후 id, 종합 상자의 개수와 결론, 요약 문장 속 숫자, 핵심 지표 표·단계별 95%·평균 응답 시간 표·단계별 오류 표·속도 구간 비교 표의 이전·이후 값과 변화를 두 run의 리포트에서 따로 계산한 기대 글자와 칸마다 맞댔다. 이전·이후가 뒤바뀐 화면은 표마다 불일치로 잡는다.",
+    ),
+  );
+  for (const line of [
+    "비교 인쇄: 조건 카드·측정 조건 대조 표·요약 문장 4번 줄의 글자 — run 설정을 옮겨 적고 견준 것이다. 종합 상자가 참고용인지도 화면에서 읽는다.",
+    "비교 인쇄: 「남은 문제」 목록과 오류 표의 「남은 문제」 작은 글자.",
+    "비교 인쇄: 그림 — 덤벨의 점·화살표·눈금·기준 선, 핵심 지표의 막대, 겹쳐 보기(처리량·오류·평균 응답 시간) 그림과 그 읽는 법 글, 속도 구간 막대.",
+    "비교 인쇄: 오류로 센 코드의 분류에 기대는 것 — 간단하지 않은 쌍(상태 코드 검사가 있는 시나리오·규칙 번호가 2가 아닌 run)의 오류율 줄 분류·오류 표·코드 문장, 별표(*)와 그 각주, 「응답 받은 뒤 실패」 칸.",
+    "비교 인쇄: 요청 0건인 run이 낀 비교(「비교 불가」), 중단·실패한 run이 낀 비교, 계단 부하 run이 낀 비교.",
+    "비교 인쇄: run 넷 이상에서 쌍 고르기, run 둘에 baseline을 준 화면(쌍이 달라지지 않는다).",
+    "비교 인쇄: 요약판이 몇 단계로 줄었는지 — 「한눈에 보기」 칸이 없는 요약판에서 요약 문장 2·3·5번 줄이 모두 빠져도 되는 판(3단계 이상)인지는 가리지 못한다.",
+    "비교 인쇄: 머리의 측정 기간·라벨·시나리오 이름·작성일, 쪽 아래 글, 쪽 번호.",
+  ]) {
+    assert.ok(html.includes(line), line);
+  }
+});
+
+test("the confirmed list names the verdict boxes and sentences", () => {
+  const html = renderHtml(args([]));
   assert.ok(!html.includes("판정 숫자(기준을 건 run의 판정 칸)"));
   assert.ok(
     html.includes(
@@ -225,4 +246,94 @@ test("S4: csp meta, control and format characters shown as text, nothing fetchab
   assert.ok(!/<script|src=|href=/i.test(html));
   const long = renderHtml(args([run([screen([bundle("x", 1, [{ where: "‮".repeat(30), shown: "1", expected: "2" }])])])]));
   assert.ok(!long.includes("‮"));
+});
+
+// ── 비교 화면 ────────────────────────────────────────────────────────────
+
+const R1 = "01JABCDEFGHJKMNPQRSTVWXYZ0";
+const R2 = "01JZYXWVTSRQPNMKJHGFEDCBA9";
+const R3 = "01JKKKKKKKKKKKKKKKKKKKKKK1";
+const cmpScreen = (bundles, over = {}) => ({
+  kind: "standard",
+  basis: null,
+  bundles,
+  opened: true,
+  pair: { before: "#AAAAAA", after: "#BBBBBB" },
+  how: "pair",
+  ...over,
+});
+const cmpRun = (screens, over = {}) => ({ caseId: "cmp_change", runId: null, runIds: [R1, R2, R3], note: null, screens, ...over });
+
+test("compare_block_labels", () => {
+  const runs = [
+    cmpRun([
+      cmpScreen([bundle("머리", 4, [])]),
+      cmpScreen([bundle("머리", 4, [])], { kind: "summary" }),
+      cmpScreen([bundle("머리", 4, [])], { how: "reversed" }),
+      cmpScreen([bundle("머리", 4, [])], { how: "default" }),
+      cmpScreen([bundle("머리", 4, [])], { how: "baseline" }),
+    ]),
+  ];
+  const html = renderHtml(args(runs));
+  assert.ok(html.includes("<h4>이전 #AAAAAA → 이후 #BBBBBB · 표준판</h4>"));
+  assert.ok(html.includes("<h4>이전 #AAAAAA → 이후 #BBBBBB · 요약판</h4>"));
+  assert.ok(html.includes("<h4>이전 #AAAAAA → 이후 #BBBBBB · 표준판 · 쌍을 거꾸로 줌</h4>"));
+  assert.ok(html.includes("<h4>이전 #AAAAAA → 이후 #BBBBBB · 표준판 · 쌍을 주지 않음</h4>"));
+  assert.ok(html.includes("<h4>이전 #AAAAAA → 이후 #BBBBBB · 표준판 · 기준 run을 줌</h4>"));
+  assert.ok(html.includes(`<h3>1. cmp_change · run ${R1} · ${R2} · ${R3}</h3>`));
+  // run 하나의 시험 제목은 그대로다
+  const single = renderHtml(args([run([screen([bundle("x", 1, [])])])]));
+  assert.ok(single.includes("<h3>1. steps · run 01HZ</h3>"));
+});
+
+test("compare_counts_in_summary: compare screens count with the single-run ones; unopened and out-of-scope ones are one unmatched bundle", () => {
+  const good = cmpRun([cmpScreen([bundle("머리", 4, []), bundle("종합 상자", 5, [])])]);
+  assert.deepEqual(summarize([good], []), { bundles: 2, matched: 2, cells: 9, pass: true });
+  const mixed = [run([screen([bundle("x", 3, [])])]), good];
+  assert.deepEqual(summarize(mixed, []), { bundles: 3, matched: 3, cells: 12, pass: true });
+  const unopened = cmpRun([cmpScreen([], { opened: false })]);
+  assert.deepEqual(summarize([unopened], []), { bundles: 1, matched: 0, cells: 0, pass: false });
+  const out = cmpRun([cmpScreen([], { opened: false, note: "이 검사의 범위 밖(run이 완료 상태가 아님 (aborted))" })]);
+  assert.deepEqual(summarize([good, out], []), { bundles: 3, matched: 2, cells: 9, pass: false });
+  const noRuns = cmpRun([], { runIds: [], note: "run 없음" });
+  assert.deepEqual(summarize([noRuns], []), { bundles: 1, matched: 0, cells: 0, pass: false });
+  assert.ok(renderHtml(args([good, out])).includes("2 / 3 묶음 일치(칸 9개)"));
+});
+
+test("compare_raw_json: pair, how and run ids are carried and clipped", () => {
+  const runs = [
+    cmpRun([cmpScreen([bundle("머리", 4, [])], { how: "reversed" })], { runIds: [R1, "가".repeat(100)] }),
+    run([screen([bundle("x", 1, [])])]),
+  ];
+  const raw = rawJson(args(runs));
+  assert.deepEqual(raw.runs[0].runIds, [R1, "가".repeat(64) + "…"]);
+  assert.equal(raw.runs[0].runId, null);
+  assert.deepEqual(raw.runs[0].screens[0].pair, { before: "#AAAAAA", after: "#BBBBBB" });
+  assert.equal(raw.runs[0].screens[0].how, "reversed");
+  // run 하나의 결과에는 새 칸이 없다
+  assert.ok(!("runIds" in raw.runs[1]));
+  assert.ok(!("pair" in raw.runs[1].screens[0]) && !("how" in raw.runs[1].screens[0]));
+  assert.equal(JSON.stringify(raw), JSON.stringify(JSON.parse(JSON.stringify(raw))));
+});
+
+test("compare_report_widest_case: nine screens with eight bundles of twenty-five 64-character notes render and are cut at twenty", () => {
+  const long = (n) => `${n}`.padStart(3, "0") + "가".repeat(80);
+  const bads = Array.from({ length: 25 }, (_, i) => ({ where: long(i), shown: long(i + 100), expected: long(i + 200) }));
+  const names = ["머리", "종합 상자", "요약 문장", "핵심 지표 표", "단계별 95% 응답 시간 표", "단계별 평균 응답 시간 표", "단계별 오류 표", "속도 구간 비교 표"];
+  const how = ["pair", "pair", "pair", "pair", "pair", "pair", "reversed", "default", "baseline"];
+  const screens = how.map((h, i) => cmpScreen(names.map((n) => bundle(n, 30, bads)), { how: h, kind: i % 2 === 0 ? "standard" : "summary" }));
+  const runs = [cmpRun(screens)];
+  const html = renderHtml(args(runs));
+  assert.equal(html.split("보이지 않은 나머지 5칸").length - 1, 9 * 8);
+  assert.ok(!html.includes("가".repeat(65)));
+  assert.ok(!html.includes(long(20)));
+  const raw = rawJson(args(runs));
+  for (const s of raw.runs[0].screens) for (const b of s.bundles) assert.equal(b.bad.length, 20);
+});
+
+test("compare_block_title_text_is_escaped", () => {
+  const runs = [cmpRun([cmpScreen([bundle("머리", 1, [])], { pair: { before: "<b>#A", after: "#B&" } })], { runIds: ["<i>x"] })];
+  const html = renderHtml(args(runs));
+  assert.ok(!html.includes("<b>#A") && !html.includes("<i>x"));
+  assert.ok(html.includes("&lt;b&gt;#A"));
 });
