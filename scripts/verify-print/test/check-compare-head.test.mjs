@@ -39,7 +39,12 @@ function mixedScreen(kind = "standard") {
     kpiRow("처리량", ["100건/초", "50건/초", "▼ 50% 감소"], "나빠짐"),
     kpiRow("전체 요청 수", ["1,000", "500", "▼ 50% 감소"], "줄어듦"),
   ];
-  s.kpi.rows = kind === "summary" ? rows.filter((r) => r.name !== "90% 응답 시간" && r.name !== "최대 응답 시간") : rows;
+  s.kpi.rows =
+    kind === "summary"
+      ? rows
+          .filter((r) => r.name !== "90% 응답 시간" && r.name !== "최대 응답 시간")
+          .map((r) => ({ ...r, cells: r.cells.slice(0, 3), smalls: r.smalls.slice(0, 3) }))
+      : rows;
   return s;
 }
 
@@ -96,7 +101,7 @@ test("box_matches", () => {
   const seen = new Set();
   const b = checkCmpBox(screenSlow(), pairSlow(), seen);
   assert.equal(b.name, "종합 상자");
-  assert.equal(b.cells, 5);
+  assert.equal(b.cells, 6);
   assert.deepEqual(b.bad, []);
   assert.ok(!seen.has("비교: 엇갈림"));
   assert.ok(!seen.has("비교: 참고용 상자"));
@@ -106,7 +111,7 @@ test("box_mixed_records_branch", () => {
   const seen = new Set();
   const b = checkCmpBox(mixedScreen(), mixedPair(), seen);
   assert.deepEqual(b.bad, []);
-  assert.equal(b.cells, 5);
+  assert.equal(b.cells, 6);
   assert.ok(seen.has("비교: 엇갈림"));
 });
 
@@ -116,6 +121,22 @@ test("box_count_off_by_one", () => {
   const b = checkCmpBox(s, pairSlow(), new Set());
   assert.equal(b.bad.length, 1);
   assert.equal(b.bad[0].expected, "5개 나빠짐");
+});
+
+test("box_verdict_line_on_no_criteria_pair", () => {
+  const s = screenSlow();
+  s.box.verdictLine = "판정: 기준 통과";
+  const b = checkCmpBox(s, pairSlow(), new Set());
+  assert.equal(b.bad.length, 1);
+  assert.deepEqual(b.bad[0], { where: "종합 상자 판정 줄", shown: "판정: 기준 통과", expected: "(없음)" });
+});
+
+test("box_verdict_line_left_to_b2_when_criteria_set", () => {
+  const pair = pairSlow();
+  pair.before.run.profile = { criteria: { max_p95_ms: 100 } };
+  const s = screenSlow();
+  s.box.verdictLine = "판정: 기준 통과";
+  assert.deepEqual(checkCmpBox(s, pair, new Set()).bad, []);
 });
 
 test("box_missing", () => {
@@ -143,7 +164,7 @@ test("reference_word_when_ref", () => {
   const seen = new Set();
   const b = checkCmpBox(s, pair, seen);
   assert.deepEqual(b.bad, []);
-  assert.equal(b.cells, 5);
+  assert.equal(b.cells, 6);
   assert.ok(seen.has("비교: 참고용 상자"));
   // 개수는 그대로 맞댄다
   s.box.better = "1개 좋아짐";
@@ -173,7 +194,7 @@ test("kpi_matches_standard", () => {
   const seen = new Set();
   const b = checkCmpKpi(screenSlow(), pairSlow(), "standard", seen);
   assert.equal(b.name, "핵심 지표 표");
-  assert.equal(b.cells, 1 + 8 * 4 + 1);
+  assert.equal(b.cells, 1 + 8 * 5 + 1);
   assert.deepEqual(b.bad, []);
   assert.ok(seen.has("비교: 나빠짐 줄"));
   assert.ok(seen.has("비교: 새로 생김"));
@@ -181,14 +202,42 @@ test("kpi_matches_standard", () => {
 
 test("kpi_matches_summary", () => {
   const b = checkCmpKpi(screenSlow("summary"), pairSlow(), "summary", new Set());
-  assert.equal(b.cells, 1 + 6 * 4 + 1);
+  assert.equal(b.cells, 1 + 6 * 5 + 1);
   assert.deepEqual(b.bad, []);
 });
 
 test("kpi_summary_accepts_bars_header", () => {
   const s = screenSlow("summary");
   s.kpi.headers = ["이전", "이후", "변화", "한눈에 보기"];
+  for (const r of s.kpi.rows) {
+    r.cells.push("");
+    r.smalls.push([]);
+  }
   assert.deepEqual(checkCmpKpi(s, pairSlow(), "summary", new Set()).bad, []);
+});
+
+test("kpi_extra_cell", () => {
+  const s = screenSlow();
+  s.kpi.rows[3].cells.push("덤");
+  const b = checkCmpKpi(s, pairSlow(), "standard", new Set());
+  assert.equal(b.bad.length, 1);
+  assert.deepEqual(b.bad[0], { where: "90% 응답 시간 칸 수", shown: "5", expected: "4" });
+});
+
+test("kpi_missing_bar_cell", () => {
+  const s = screenSlow();
+  s.kpi.rows[3].cells.pop();
+  const b = checkCmpKpi(s, pairSlow(), "standard", new Set());
+  assert.equal(b.bad.length, 1);
+  assert.deepEqual(b.bad[0], { where: "90% 응답 시간 칸 수", shown: "3", expected: "4" });
+});
+
+test("kpi_summary_row_with_bar_cell_is_wrong", () => {
+  const s = screenSlow("summary");
+  s.kpi.rows[0].cells.push("");
+  const b = checkCmpKpi(s, pairSlow(), "summary", new Set());
+  assert.equal(b.bad.length, 1);
+  assert.equal(b.bad[0].expected, "3");
 });
 
 test("kpi_sides_swapped", () => {
@@ -218,6 +267,7 @@ test("kpi_row_missing", () => {
   const b = checkCmpKpi(s, pairSlow(), "standard", new Set());
   assert.ok(b.bad.length >= 1);
   assert.ok(b.bad.some((x) => x.where.includes("95% 응답 시간")));
+  assert.equal(b.cells, 1 + 8 * 5 + 1); // 빠진 줄도 있는 줄과 같은 5칸
 });
 
 test("kpi_extra_row", () => {

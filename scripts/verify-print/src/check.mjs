@@ -173,7 +173,7 @@ export function expectedBranches(caseId) {
         "임의 백분위 줄",
         "속도 구간 판정 쌍 칸",
       ];
-    // 비교 시험의 처음 목록(spec R21) — 실측으로 확정한다
+    // 비교 시험의 목록(spec R21): B1 실행들에서 처음 목록이 바뀌지 않았다(docs/dev/measurement-verification.md §8)
     case "cmp_change":
       return [
         "비교: 나빠짐 줄",

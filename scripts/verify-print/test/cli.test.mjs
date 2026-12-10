@@ -282,7 +282,7 @@ test("parse_args_pair", () => {
 
 // ── 비교 시험 ────────────────────────────────────────────────────────────
 
-const SCEN = "01JSCENARIOSCENARIOSCENA01";
+const SCEN = "01JSCENSCENSCENSCENSCENS01";
 const C1 = BEFORE_ID;
 const C2 = AFTER_ID;
 const C3 = "01JKKKKKKKKKKKKKKKKKKKKKK1";
@@ -344,14 +344,41 @@ test("check_compare_case_reads_each_run_once", async () => {
   assert.equal(result.runId, null);
 });
 
-test("check_compare_case_scenario_from_first_run", async () => {
+test("check_compare_case_scenario_from_the_runs", async () => {
+  const other = "01JFRSTFRSTFRSTFRSTFRSTF01";
   const sides = sidesOf();
-  sides[0].run.scenario_id = "01JFIRSTFIRSTFIRSTFIRSTFI1";
+  for (const s of sides) s.run.scenario_id = other;
   const { fetchJson } = fakeFetch(sides);
   const browser = compareBrowser();
   await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
   assert.ok(browser.urls.length > 0);
-  for (const url of browser.urls) assert.ok(url.startsWith(`${BASE}/scenarios/01JFIRSTFIRSTFIRSTFIRSTFI1/compare/print?runs=${C1},${C2},${C3}`), url);
+  for (const url of browser.urls) assert.ok(url.startsWith(`${BASE}/scenarios/${other}/compare/print?runs=${C1},${C2},${C3}`), url);
+});
+
+test("check_compare_case_scenario_id_not_a_ulid_opens_nothing", async () => {
+  for (const bad of ["..", "a/b", "01JSCENSCENSCENSCENSCENS0", "01JSCENSCENSCENSCENSCENSO1"]) {
+    const sides = sidesOf();
+    for (const s of sides) s.run.scenario_id = bad;
+    const { fetchJson } = fakeFetch(sides);
+    const browser = compareBrowser();
+    const { result } = await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
+    assert.equal(result.note, "run을 읽지 못함", bad);
+    assert.deepEqual(result.screens, []);
+    assert.deepEqual(browser.urls, [], bad);
+  }
+});
+
+test("check_compare_case_different_scenarios_open_nothing", async () => {
+  for (const which of [1, 2]) {
+    const sides = sidesOf();
+    sides[which].run.scenario_id = "01JFRSTFRSTFRSTFRSTFRSTF01";
+    const { fetchJson } = fakeFetch(sides);
+    const browser = compareBrowser();
+    const { result } = await checkCompareCase({ base: BASE, browser, caseId: "cmp_change", runIds: [C1, C2, C3], scope: idle, fetchJson });
+    assert.equal(result.note, "run을 읽지 못함");
+    assert.deepEqual(result.screens, []);
+    assert.deepEqual(browser.urls, []);
+  }
 });
 
 test("check_compare_case_screen_labels_and_seen_branches", async () => {
@@ -491,10 +518,22 @@ test("attach_pair_opens_two_screens", async () => {
   const { result } = await checkCompareCase({ base: BASE, browser, caseId: null, runIds: [C2, C1], scope: idle, fetchJson });
   assert.equal(result.caseId, null);
   assert.deepEqual(result.screens.map((s) => [s.kind, s.how, s.opened]), [
-    ["standard", "pair", true],
-    ["summary", "pair", true],
+    ["standard", "default", true],
+    ["summary", "default", true],
   ]);
-  for (const url of browser.urls) assert.equal(new URL(url).searchParams.get("runs"), `${C2},${C1}`);
+  assert.equal(browser.urls.length, 2);
+  for (const url of browser.urls) {
+    assert.equal(new URL(url).searchParams.get("runs"), `${C2},${C1}`);
+    assert.ok(!url.includes("pair="), url);
+  }
+  assert.ok(!browser.urls[0].includes("kind="));
+  assert.ok(browser.urls[1].endsWith("&kind=summary"));
+  // 이전·이후는 입력한 순서(C2,C1)가 아니라 잰 순서(C1이 먼저)로 정해진다
+  for (const s of result.screens) {
+    assert.deepEqual(s.pair, { before: "#VWXYZ0", after: "#EDCBA9" });
+    assert.equal(s.bundles[0].name, "머리");
+    assert.equal(s.bundles[0].bad.length, 0);
+  }
 });
 test("defaultOut is relative and UTC-stamped", () => {
   assert.equal(defaultOut(new Date(Date.UTC(2026, 11, 10, 3, 4, 5))), "verify-print-report/20261210-030405");

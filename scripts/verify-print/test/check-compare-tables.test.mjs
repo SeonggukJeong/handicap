@@ -415,6 +415,32 @@ test("err_no_steps_no_section", () => {
   assert.equal(b.cells, 1);
 });
 
+function foldedCase() {
+  const pair = pairSlow();
+  pair.before.report.steps = [stepOf("a", 500, 5), stepOf("b", 100, 20, { error_count: 3, status_counts: { 200: 97, 502: 3 } })];
+  pair.after.report.steps = [stepOf("a", 250, 15), stepOf("b", 100, 40, { error_count: 27, status_counts: { 200: 73, 500: 25, 503: 2 } })];
+  const s = screenSlow();
+  s.err.table.headers = ["오류율", "500", "그 밖의 코드", "변화"];
+  s.err.table.rows = [errRow("① a", ["0.0% → 0.0%", "–", "–", "= 비슷"]), errRow("② b", ["3.0% → 27.0%", "0 → 25", "3 → 2", "▲ 나빠짐"])];
+  s.err.notes = ["그 밖의 코드: 502 3건 → 0건, 503 0건 → 2건"];
+  return { s, pair };
+}
+
+test("err_folded_note_two_codes_both_read", () => {
+  const { s, pair } = foldedCase();
+  assert.deepEqual(err(s, pair).bad, []);
+  s.err.notes = ["그 밖의 코드: 502 3건 → 0건"]; // 503이 덧글에서 빠지면 어긋난다
+  assert.ok(err(s, pair).bad.length >= 1);
+});
+
+test("err_folded_note_long_digit_run_is_fast", () => {
+  const { s, pair } = foldedCase();
+  s.err.notes = [`그 밖의 코드: ${"1".repeat(200000)}건 → 1건`];
+  const t0 = Date.now();
+  err(s, pair);
+  assert.ok(Date.now() - t0 < 1000, `${Date.now() - t0}ms`);
+});
+
 test("err_folded_other", () => {
   const seen = new Set();
   const pair = pairSlow();

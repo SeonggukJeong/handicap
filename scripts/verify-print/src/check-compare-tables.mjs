@@ -138,7 +138,7 @@ export function checkCmpDumbbell(screen, pair, metric, seen) {
 // ── 오류 표 ──────────────────────────────────────────────────────────────
 
 const CODE_HEADER = /^\d{3}$/u;
-const NOTE_PART = /(\d+) [\d,]+건 → [\d,]+건/gu;
+const NOTE_PART = /(?<!\d)(\d+) [\d,]+건 → [\d,]+건/gu;
 const LOW_CODE = 400;
 const MAX_MID_COLS = 5; // ui errorTable.ts ERR_MAX_COLS: 고정 칸(응답 없음·보내지 않음·응답 받은 뒤 실패)과 코드 칸·그 밖의 코드 칸을 합쳐
 

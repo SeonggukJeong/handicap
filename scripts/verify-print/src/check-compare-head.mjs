@@ -56,6 +56,10 @@ export function checkCmpBox(screen, pair, seen) {
   if (box.ref && sameConditions(pair)) {
     b.bad.push({ where: "참고용 줄", shown: W.cmpRefLine, expected: "(조건이 같은 쌍에는 없음)" });
   }
+  // 둘 다 기준이 없으면 판정 줄이 그려지지 않는다(기준이 있는 쪽의 판정 줄은 B2가 맞댄다)
+  if (noCriteria(pair.before) && noCriteria(pair.after)) {
+    compare(b, "종합 상자 판정 줄", box.verdictLine ?? "(없음)", "(없음)");
+  }
   if (!isSimplePair(pair)) {
     compare(b, "종합 상자", "있음", "있음");
     outOfScope(b);
@@ -69,7 +73,7 @@ export function checkCmpBox(screen, pair, seen) {
   compare(b, "비슷 수", shown(box.similar), norm(W.cmpSimilarCount(h.similar)));
   compare(b, "나빠짐 수", shown(box.worse), norm(W.cmpWorseCount(h.worse)));
   const key = box.ref ? "reference" : h.answer;
-  compare(b, "결론", box.big, `${GLYPH[key]} ${W.cmpWords[key]}`);
+  compare(b, "결론", box.big, norm(`${GLYPH[key]} ${W.cmpWords[key]}`));
   return b;
 }
 
@@ -98,10 +102,13 @@ export function checkCmpKpi(screen, pair, kind, seen) {
   const simple = isSimplePair(pair);
   const rows = rowsOf(pair).filter((r) => kind !== "summary" || !r.standardOnly);
 
-  const withBars = [...W.cmpKpiCols, W.cmpKpiBars].join(" | ");
-  const accepted = kind === "summary" ? [W.cmpKpiCols.join(" | "), withBars] : [withBars];
+  const withBars = [...W.cmpKpiCols, W.cmpKpiBars].map(norm);
+  const plain = W.cmpKpiCols.map(norm);
+  const accepted = kind === "summary" ? [plain, withBars] : [withBars];
   const shownHeaders = t.headers.join(" | ");
-  compare(b, "머리글", shownHeaders, accepted.find((h) => h === shownHeaders) ?? accepted[accepted.length - 1]);
+  const headerText = (cols) => cols.join(" | ");
+  const columns = accepted.find((cols) => headerText(cols) === shownHeaders) ?? accepted[accepted.length - 1];
+  compare(b, "머리글", shownHeaders, headerText(columns));
 
   const used = new Set();
   const order = [];
@@ -110,7 +117,7 @@ export function checkCmpKpi(screen, pair, kind, seen) {
     const at = t.rows.findIndex((x, i) => !used.has(i) && x.name === name);
     const skipChange = !simple && r.key === "error_rate";
     if (at < 0) {
-      b.cells += skipChange ? 2 : 4;
+      b.cells += skipChange ? 3 : 5; // 있는 줄이 맞대는 칸 수와 같다: 이전·이후·(변화·낱말)·칸 수
       b.bad.push({ where: `줄 없음: ${name}`, shown: "(줄 없음)", expected: name });
       continue;
     }
@@ -119,10 +126,12 @@ export function checkCmpKpi(screen, pair, kind, seen) {
     const x = t.rows[at];
     compare(b, `${name} 이전`, x.cells[0] ?? "(칸 없음)", norm(r.beforeText));
     compare(b, `${name} 이후`, x.cells[1] ?? "(칸 없음)", norm(r.afterText));
-    if (skipChange) continue;
-    recordRowBranches(r, seen);
-    compare(b, `${name} 변화`, x.cells[2] ?? "(칸 없음)", norm(r.lead));
-    compare(b, `${name} 낱말`, (x.smalls?.[2] ?? []).join(" ") || "(낱말 없음)", norm(r.word));
+    if (!skipChange) {
+      recordRowBranches(r, seen);
+      compare(b, `${name} 변화`, x.cells[2] ?? "(칸 없음)", norm(r.lead));
+      compare(b, `${name} 낱말`, (x.smalls?.[2] ?? []).join(" ") || "(낱말 없음)", norm(r.word));
+    }
+    compare(b, `${name} 칸 수`, String(x.cells.length), String(columns.length));
   }
   t.rows.forEach((x, i) => {
     if (!used.has(i)) b.bad.push({ where: `남는 줄: ${x.name}`, shown: x.name, expected: "(기대한 줄이 아님)" });

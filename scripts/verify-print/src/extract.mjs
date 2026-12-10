@@ -75,7 +75,6 @@ function liftRawScreen() {
         worse: inSmall("b.p-cmp-bad"),
         verdictLine: verdictEl === null ? null : text(verdictEl),
         ref: box.querySelector(".p-cmp-vbox-ref") !== null,
-        small: text(box.querySelector(".p-cmp-vbox-small")),
       };
     }
     for (const li of page.querySelectorAll(".p-cmp-summary ol > li")) cmpLines.push(own(li, ".p-cmp-reason"));

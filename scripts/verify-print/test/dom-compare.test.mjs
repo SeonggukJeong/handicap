@@ -45,7 +45,7 @@ test("runs_and_box", () => {
 
 test("box_counts", () => {
   const raw = {
-    cmpBox: { big: "▲ 개선", total: "주요 지표 6개 중", better: "3개 좋아짐", similar: "2개 비슷", worse: "1개 나빠짐", verdictLine: null, ref: true, small: "x" },
+    cmpBox: { big: "▲ 개선", total: "주요 지표 6개 중", better: "3개 좋아짐", similar: "2개 비슷", worse: "1개 나빠짐", verdictLine: null, ref: true },
   };
   assert.deepEqual(toCompareScreen(raw).box, {
     big: "▲ 개선",

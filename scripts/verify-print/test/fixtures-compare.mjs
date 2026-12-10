@@ -84,7 +84,9 @@ export const errRow = (name, cells, note = null) => ({ name, note, cells, smalls
 /** pairSlow()의 화면. kind = "standard" | "summary". 요약판은 90%·최대 줄이 없고 막대 칸이 없다. */
 export function screenSlow(kind = "standard") {
   const summary = kind === "summary";
-  const rows = SLOW_ROWS.filter((r) => !(summary && (r.name === "90% 응답 시간" || r.name === "최대 응답 시간")));
+  const rows = SLOW_ROWS.filter((r) => !(summary && (r.name === "90% 응답 시간" || r.name === "최대 응답 시간"))).map((r) =>
+    summary ? { ...r, cells: r.cells.slice(0, 3), smalls: r.smalls.slice(0, 3) } : r,
+  );
   return {
     runs: [
       { role: "이전", shortId: SHORT_BEFORE, verdict: "기준 미설정" },

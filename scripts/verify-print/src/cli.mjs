@@ -262,7 +262,10 @@ async function checkCompareCaseUnguarded({ base, browser, caseId, runIds, scope,
       assertReportSize(report);
       sides.push({ id, run, report });
     }
-    if (typeof sides[0].run.scenario_id !== "string" || sides[0].run.scenario_id === "") throw new Error("시나리오 없음");
+    // 주소에 들어가는 값이라 ULID만 받고, 비교하는 run은 모두 같은 시나리오여야 화면이 열린다
+    const scenario = sides[0].run.scenario_id;
+    if (typeof scenario !== "string" || !ULID.test(scenario)) throw new Error("시나리오 없음");
+    if (sides.some((s) => s.run.scenario_id !== scenario)) throw new Error("시나리오가 다름");
   } catch {
     return { result: { ...result, note: "run을 읽지 못함" }, seen };
   }
@@ -270,7 +273,12 @@ async function checkCompareCaseUnguarded({ base, browser, caseId, runIds, scope,
   const reasons = new Map(sides.map((s) => [s.id, outOfScope(s.run, s.report)]));
   const byId = new Map(sides.map((s) => [s.id, s]));
   const screenBase = `${base}/scenarios/${encodeURIComponent(sides[0].run.scenario_id)}/compare/print`;
-  const list = compareScreens(ids, sides).filter((s) => caseId !== null || s.how === "pair");
+  // 붙기 방식의 `--pair`는 주소에 쌍을 주지 않고(`runs=a,b`) 이전·이후는 잰 순서로 정한다(spec R9)
+  const attachList = () =>
+    compareScreens(ids, sides)
+      .filter((s) => s.how === "pair")
+      .map((s) => ({ ...s, how: "default", query: `?runs=${ids.join(",")}${s.kind === "summary" ? "&kind=summary" : ""}` }));
+  const list = caseId === null ? attachList() : compareScreens(ids, sides);
   for (const s of list) {
     if (scope.closed) break;
     const label = { kind: s.kind, basis: null, pair: { before: shortOf(s.pair[0]), after: shortOf(s.pair[1]) }, how: s.how };
