@@ -482,6 +482,7 @@ fn suite_title(s: Suite) -> &'static str {
         Suite::Full => "전체 판",
         Suite::Short => "짧은 판",
         Suite::Print => "인쇄 판",
+        Suite::Tools => "도구 견주기 판",
     }
 }
 
@@ -503,10 +504,10 @@ fn confirmed_text(
             return "이 결과로 확인된 것은 없다: 판정한 항목이 없다.".to_string();
         }
         let sentence = match suite {
-            Suite::Full | Suite::Print if has_structure => {
+            Suite::Full | Suite::Print | Suite::Tools if has_structure => {
                 "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다. 스텝이 여러 개인 시나리오(반복·분기·동시 분기·준비 스텝 포함)에서도 스텝별 건수와 회차·분기·묶음 수가 정답 서버 기록과 맞는다."
             }
-            Suite::Full | Suite::Print => {
+            Suite::Full | Suite::Print | Suite::Tools => {
                 "이 결과로 확인된 것: 위 조건에서 Handicap이 요청 수·오류 수·상태 코드별 수를 빠짐없이 세고, 응답 시간을 두 기준(응답 헤더까지, 본문을 다 받을 때까지) 모두 허용 폭 이내로 잰다."
             }
             Suite::Short => {
@@ -906,7 +907,7 @@ pub fn render_html(r: &SuiteResult) -> String {
         };
         defs.push(("경계 피하기", format!("초별 값을 보는 시험에서 정답 서버는 응답을 각 초의 시작에서 {margin}ms 뒤부터 끝의 {margin}ms 앞까지에만 내보낸다. 그 밖의 순간에 준비된 응답은 다음 초의 {margin}ms 자리까지 붙잡는다. 붙잡은 시간은 정답 쪽 응답 시간에도 들어간다.{non_default}")));
         let stdev_limit = match r.suite {
-            Suite::Full | Suite::Print => " 한계는 양쪽 모두 실측 허용 폭이다.",
+            Suite::Full | Suite::Print | Suite::Tools => " 한계는 양쪽 모두 실측 허용 폭이다.",
             Suite::Short => " 짧은 판은 값만 싣고 판정하지 않는다.",
         };
         defs.push(("표준편차", format!("정답 쪽은 표본 값 그대로 낸 모집단 표준편차이다. Handicap은 응답 시간 분포(유효 숫자 3자리)에서 같은 식으로 낸다.{stdev_limit}")));
@@ -1228,6 +1229,7 @@ pub fn raw_json(r: &SuiteResult) -> Value {
             Suite::Full => "full",
             Suite::Short => "short",
             Suite::Print => "print",
+            Suite::Tools => "tools",
         },
         "cases": r.cases.iter().map(|c| case_json(c, r.os)).collect::<Vec<_>>(),
     })

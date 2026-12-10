@@ -169,3 +169,35 @@ async fn version_floor_exits_2() {
     assert_eq!(posts.load(Ordering::SeqCst), 0);
     assert!(!dir.exists());
 }
+
+#[tokio::test]
+async fn tools_suite_refuses_remote_and_pool_flags() {
+    for flag in ["--allow-remote-controller", "--allow-pool"] {
+        let mut cmd = bin();
+        cmd.args([
+            "--controller",
+            "http://127.0.0.1:9",
+            "--suite",
+            "tools",
+            flag,
+        ]);
+        let out = run(cmd).await;
+        assert_eq!(out.status.code(), Some(2), "{flag}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("도구 견주기 판"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn k6_bin_flag_needs_tools_suite() {
+    let mut cmd = bin();
+    cmd.args([
+        "--controller",
+        "http://127.0.0.1:9",
+        "--k6-bin",
+        "/nonexistent/k6",
+    ]);
+    let out = run(cmd).await;
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--suite tools"));
+}

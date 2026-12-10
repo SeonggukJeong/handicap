@@ -84,6 +84,11 @@ verify-measurement *ARGS: verify-measurement-deps
     cargo build --release -p handicap-controller -p handicap-worker -p handicap-verify
     ./target/release/handicap-verify --spawn "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" {{ARGS}}
 
+# 도구 견주기 판(k6와 같은 정답으로 견주기). k6는 쓰는 사람이 마련한다. 뒤에 붙인 인자는 handicap-verify로 넘어간다.
+verify-tools *ARGS: verify-measurement-deps
+    cargo build --release -p handicap-controller -p handicap-worker -p handicap-verify
+    ./target/release/handicap-verify --spawn "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" --suite tools {{ARGS}}
+
 # 인쇄 숫자 맞대기 검사기(scripts/verify-print)의 단위 시험. 파일 이름은 모두 *.test.mjs여야 한다.
 verify-print-test:
     cd scripts/verify-print && pnpm install --frozen-lockfile && node --test test/*.test.mjs

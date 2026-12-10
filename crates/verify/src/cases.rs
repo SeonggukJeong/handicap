@@ -12,6 +12,8 @@ pub enum Suite {
     Short,
     /// 전체 판의 run 하나짜리 시험 — `just verify-print`가 부른다.
     Print,
+    /// 전체 판의 주소 하나짜리 시험 다섯 — `just verify-tools`가 부른다(k6와 같은 정답으로 견주기).
+    Tools,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -571,6 +573,13 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
     match kind {
         Suite::Short => short_cases(),
         Suite::Full => full_cases(),
+        Suite::Tools => vec![
+            fixed(20, 30),
+            errors(20, 30),
+            slow_body_case(),
+            arrival_case(),
+            spread_case(20, 20),
+        ],
         // 전체 판의 run 하나짜리 시험(부하기 용량을 바꾸는 `fanout_vu`는 뺀다) 뒤에
         // 합격 기준을 건 시험 둘(`steps`의 허용 폭을 빌린다)을 두고,
         // 그 뒤에 전체 판의 비교 시험을 전체 판 순서대로 싣고,
@@ -610,21 +619,7 @@ fn short_cases() -> Vec<CaseSpec> {
     ]
 }
 
-fn full_cases() -> Vec<CaseSpec> {
-    let mixed = base(
-        "mixed",
-        "지연 혼합",
-        "8건 중 7건 5ms, 1건 200ms · VU 20 · 30초".to_string(),
-        Arc::new(|r| {
-            if r.seq % 8 == 0 {
-                plain(ms(200), 200)
-            } else {
-                plain(ms(5), 200)
-            }
-        }),
-        closed_loop(20, 30),
-        30,
-    );
+pub fn slow_body_case() -> CaseSpec {
     let mut slow_body = base(
         "slow_body",
         "큰 본문 지연 전송",
@@ -646,6 +641,10 @@ fn full_cases() -> Vec<CaseSpec> {
         30,
     );
     slow_body.check_download = true;
+    slow_body
+}
+
+pub fn arrival_case() -> CaseSpec {
     let mut arrival = base(
         "arrival",
         "초당 도착 수 고정",
@@ -656,6 +655,26 @@ fn full_cases() -> Vec<CaseSpec> {
     );
     arrival.check_dropped = true;
     arrival.check_rate = true;
+    arrival
+}
+
+fn full_cases() -> Vec<CaseSpec> {
+    let mixed = base(
+        "mixed",
+        "지연 혼합",
+        "8건 중 7건 5ms, 1건 200ms · VU 20 · 30초".to_string(),
+        Arc::new(|r| {
+            if r.seq % 8 == 0 {
+                plain(ms(200), 200)
+            } else {
+                plain(ms(5), 200)
+            }
+        }),
+        closed_loop(20, 30),
+        30,
+    );
+    let slow_body = slow_body_case();
+    let arrival = arrival_case();
     let mut submilli = base(
         "submilli",
         "1ms 미만 응답",

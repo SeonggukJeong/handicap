@@ -715,3 +715,42 @@ fn cmp_over60_first_is_61s() {
     assert_eq!(at(1, 1), std::time::Duration::from_millis(10));
     assert_eq!(at(0, 0), std::time::Duration::from_millis(10));
 }
+
+#[test]
+fn tools_suite_is_the_five_single_url_cases() {
+    let ids: Vec<&str> = suite(Suite::Tools).iter().map(|c| c.id).collect();
+    assert_eq!(ids, ["fixed", "errors", "slow_body", "arrival", "spread"]);
+}
+
+#[test]
+fn tools_cases_are_the_full_suite_cases() {
+    let full = suite(Suite::Full);
+    for t in suite(Suite::Tools) {
+        let f = full
+            .iter()
+            .find(|c| c.id == t.id)
+            .expect("전체 판에 같은 id");
+        assert_eq!(t.condition, f.condition, "{}", t.id);
+        assert_eq!(t.profile, f.profile, "{}", t.id);
+        assert_eq!(t.duration_secs, f.duration_secs, "{}", t.id);
+        assert_eq!(t.samples, f.samples, "{}", t.id);
+        assert_eq!(
+            (
+                t.check_download,
+                t.check_dropped,
+                t.check_rate,
+                t.seconds,
+                t.stdev
+            ),
+            (
+                f.check_download,
+                f.check_dropped,
+                f.check_rate,
+                f.seconds,
+                f.stdev
+            ),
+            "{}",
+            t.id
+        );
+    }
+}

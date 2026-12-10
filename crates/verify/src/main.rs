@@ -17,6 +17,7 @@ enum SuiteArg {
     Full,
     Short,
     Print,
+    Tools,
 }
 
 /// Handicap의 측정값을 정답 서버가 직접 기록한 값과 맞대어 보고서를 만든다.
@@ -56,6 +57,9 @@ struct Args {
     /// 이 id의 시험 하나만 돌린다.
     #[arg(long, hide = true)]
     only: Option<String>,
+    /// k6 실행 파일(도구 견주기 판). 안 주면 PATH에서 찾는다.
+    #[arg(long)]
+    k6_bin: Option<PathBuf>,
 }
 
 const USAGE_EXIT: u8 = 2;
@@ -69,7 +73,19 @@ async fn main() -> ExitCode {
         SuiteArg::Full => Suite::Full,
         SuiteArg::Short => Suite::Short,
         SuiteArg::Print => Suite::Print,
+        SuiteArg::Tools => Suite::Tools,
     };
+
+    if kind == Suite::Tools && (args.allow_remote_controller || args.allow_pool) {
+        eprintln!(
+            "도구 견주기 판은 --allow-remote-controller·--allow-pool과 함께 쓸 수 없다(다른 PC의 부하기는 이 PC의 정답 서버에 닿지 못한다)."
+        );
+        return ExitCode::from(USAGE_EXIT);
+    }
+    if args.k6_bin.is_some() && kind != Suite::Tools {
+        eprintln!("--k6-bin은 --suite tools와만 쓴다.");
+        return ExitCode::from(USAGE_EXIT);
+    }
 
     if let Some(only) = &args.only
         && !suite(kind).iter().any(|c| c.id == only)
