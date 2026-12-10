@@ -54,6 +54,24 @@ test("all_met: 「기준 N개를 모두 지켰습니다」의 N은 판정 줄 �
   assert.equal(hit.expected, "기준 3개를 모두 지켰습니다");
 });
 
+test("all_met_with_failed_rows_is_mismatch: 못 지킨 줄이 있는데 「모두 지켰습니다」면 불일치", () => {
+  const text = "기준 12개를 모두 지켰습니다";
+  const { b } = run([text], reportCritFail());
+  const hit = badAt(b, "모두 지킴 문장");
+  assert.equal(hit.shown, text);
+  assert.equal(hit.expected, "못 지킨 기준이 있음");
+  assert.equal(b.bad.length, 1);
+});
+
+test("all_met_without_verdict_is_mismatch: 판정이 없는데 「모두 지켰습니다」면 불일치", () => {
+  const text = "기준 0개를 모두 지켰습니다";
+  const { b } = run([text], reportSteps());
+  const hit = badAt(b, "모두 지킴 문장");
+  assert.equal(hit.shown, text);
+  assert.equal(hit.expected, "판정 없음");
+  assert.equal(b.bad.length, 1);
+});
+
 test("verdict_over_with_more: 첫 못 지킨 줄의 이름·실측·기준과 「 외 N개」", () => {
   const sentence = "90% 응답 시간이 기준을 넘었습니다 (측정 37.8ms, 기준 1ms 이하) 외 7개";
   const { b, seen } = run([sentence]);
@@ -105,10 +123,11 @@ test("verdict_without_missed_row: 못 지킨 줄이 없는데 넘음 문장이 �
   assert.equal(badAt(b, "문장 1").expected, "(못 지킨 기준이 없음)");
 });
 
-test("problem_line_is_skipped: 문제 단계 문장은 읽지 않는다", () => {
+test("problem_line_is_skipped: 문제 단계 문장은 읽지 않고, 맞대지 않았으니 갈래로도 세지 않는다", () => {
   const { b, seen } = run(["문제 단계: ③ c(오류), ② b(느림) 외 3개"]);
   clean(b, 1);
-  assert.ok(seen.has("문장: 문제 단계"));
+  assert.ok(!seen.has("문장: 문제 단계"));
+  assert.equal(seen.size, 0);
 });
 
 test("share_boundary: 49%는 흩어짐 꼴, 50%·51%는 오류 몫 꼴 — N만 맞댄다", () => {
@@ -210,12 +229,42 @@ test("slow_cut: 60초 칸에 잘린 실측은 「≥」", () => {
   clean(run(["'c'(은)는 느립니다 (95% 응답 ≥ 60,000ms, 기준 1,000ms)"], r, criteria).b, 3);
 });
 
-test("fallback: 오류 없이 끝났습니다", () => {
-  const { b, seen } = run(["오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다."], reportSteps());
+/** 오류 0건인 리포트(단계 c의 500 21건을 200으로). */
+function reportNoErrors() {
+  const r = reportSteps();
+  r.summary.errors = 0;
+  r.steps[2].error_count = 0;
+  r.steps[2].status_counts = { 200: 210 };
+  return r;
+}
+
+test("fallback: 오류 0건 리포트의 「오류 없이 끝났습니다」는 95% 값을 맞댄다", () => {
+  const { b, seen } = run(["오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다."], reportNoErrors());
   clean(b, 2);
   assert.ok(seen.has("문장: 오류 없이 끝남"));
-  const bad = run(["오류 없이 끝났습니다. 95% 응답 시간은 0.05초입니다."], reportSteps()).b;
+  const bad = run(["오류 없이 끝났습니다. 95% 응답 시간은 0.05초입니다."], reportNoErrors()).b;
   assert.equal(badAt(bad, "문장 1").expected, "오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다.");
+});
+
+test("fallback_with_errors_is_mismatch: 오류가 있는 리포트에 「오류 없이 끝났습니다」면 불일치", () => {
+  const text = "오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다.";
+  const { b } = run([text], reportSteps());
+  const hit = badAt(b, "오류 없이 끝남 문장");
+  assert.equal(hit.shown, text);
+  assert.equal(hit.expected, "오류가 있음");
+  assert.equal(b.bad.length, 1);
+});
+
+test("fallback_with_all_met_verdict_is_mismatch: 모두 지킨 판정이 있으면 화면은 「모두 지켰습니다」를 낸다", () => {
+  const r = reportCritPass();
+  Object.assign(r.summary, { errors: 0 });
+  r.steps[2].error_count = 0;
+  r.steps[2].status_counts = { 200: 210 };
+  const text = "오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다.";
+  const { b } = run([text], r);
+  const hit = badAt(b, "오류 없이 끝남 문장");
+  assert.equal(hit.expected, "판정이 있음");
+  assert.equal(b.bad.length, 1);
 });
 
 test("unknown_sentence_with_digits · without_digits · no_sentences", () => {
@@ -304,4 +353,49 @@ test("verdict_unknown_metric_subject: 모르는 지표는 「(이)가」", () =>
   clean(run(["mystery(이)가 기준을 넘었습니다 (측정 2, 기준 1 이하)"], r).b, 2);
   const bad = run(["mystery이 기준을 넘었습니다 (측정 2, 기준 1 이하)"], r).b;
   assert.equal(badAt(bad, "문장 1").expected, "mystery(이)가 기준을 넘었습니다 (측정 2, 기준 1 이하)");
+});
+
+test("placeholder_in_step_name: 이름에 든 \\u0001<숫자>\\u0001은 정규식 칸이 되지 않는다", () => {
+  // 이름이 칸이 되면 '\u00010\u0001'의 틀이 '7'의 문장에 맞고, 그 단계의 몫 7이 이름 자리의 「7」과 같아 조용히 일치한다.
+  const r = reportWithSteps(
+    [
+      { id: "a", name: "\u00010\u0001", errors: 7, codes: { 200: 93, 500: 7 } },
+      { id: "b", name: "\u00011\u0001", errors: 0, codes: { 200: 100 } },
+      { id: "c", name: "7", errors: 49, codes: { 200: 51, 500: 49 } },
+    ],
+    100,
+  );
+  const off = run(["오류가 여러 단계에 흩어져 있습니다(가장 많은 곳: '7' 48%)."], r).b;
+  const hit = badAt(off, "문장 1 오류 몫");
+  assert.equal(hit.shown, "48");
+  assert.equal(hit.expected, "49");
+  clean(run(["오류가 여러 단계에 흩어져 있습니다(가장 많은 곳: '7' 49%)."], r).b, 2);
+  // 가려진 응답 꼴(칸 둘)도 같다: '7'의 404 건수와 맞댄다
+  r.steps[2].status_counts["404"] = 5;
+  r.steps[0].status_counts["404"] = 3;
+  const hidden = run(["'7'에서 404 응답 3건이 있었지만 오류에 포함됐는지 확정할 수 없습니다."], r).b;
+  assert.equal(badAt(hidden, "문장 1 건수").expected, "5");
+});
+
+test("many_step_names: 이름 5,000개 시나리오에서 문장 4개를 맞대는 데 5초 안", () => {
+  const r = reportSteps();
+  const long = "x".repeat(1000);
+  const main = Array.from({ length: 5000 }, (_, i) => ({ id: `s${i}`, name: `${long}${i}` }));
+  main.push({ id: "c", name: "c" });
+  const steps = { main, setup: [] };
+  const lines = [
+    "오류의 100%는 'c'에서 났고, 대부분 500(서버 오류)입니다.",
+    "오류가 여러 단계에 흩어져 있습니다(가장 많은 곳: 'c' 100%).",
+    "'c'에서 404 응답 1건이 있었지만 오류에 포함됐는지 확정할 수 없습니다.",
+    "알 수 없는 문장 3개",
+  ];
+  const started = performance.now();
+  const b = checkSentences({ summary: lines }, r, steps, new Set(), null);
+  const took = performance.now() - started;
+  assert.ok(took < 5000, `took ${took}ms`);
+  // 결과는 그대로: 몫 두 칸·코드 한 칸 일치, 404 건수 0과 어긋남, 알 수 없는 문장
+  assert.deepEqual(
+    b.bad.map((x) => x.where),
+    ["문장 3 건수", "문장 4 알 수 없는 문장"],
+  );
 });

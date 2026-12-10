@@ -102,11 +102,34 @@ test("the next-piece note stays on the comparison print line only, and the confi
   assert.ok(!html.includes("판정 숫자(기준을 건 run의 판정 칸)"));
   assert.ok(
     html.includes(
-      "합격 기준을 건 run의 판정 상자·지표 칸의 목표 줄·그 밖의 기준 표·부록 표·속도 구간의 판정 쌍 칸, 그리고 요약 문장 속 숫자를 리포트의 판정 줄에서 만든 기대 글자와 맞댔다.",
+      "합격 기준을 건 run의 판정 상자·지표 칸의 목표 줄·그 밖의 기준 표·부록 표·속도 구간의 판정 쌍 칸을 리포트의 판정 줄에서 만든 기대 글자와 맞댔다. 요약 문장은 꼴을 알아본 문장의 판정·오류 몫·건수·응답 시간 숫자를 리포트 값과 맞댔다(보지 않는 문장과 수는 아래).",
     ),
   );
+  assert.ok(!html.includes("그리고 요약 문장 속 숫자를"));
   // 문장이 말하는 단계·코드 분류에 기대는 것은 여전히 확인하지 못한 것이다
   assert.ok(html.includes("오류로 센 코드의 분류에 기대는 것"));
+  assert.ok(
+    html.includes(
+      "요약 문장 가운데 문제 단계 문장, 문장이 말하는 시각, 느린 단계 문장의 「 외 N개」, 화면이 어느 꼴의 문장을 골랐는지 — 못 지킨 기준이 있는데 판정 문장이 화면에 없어도 지나간다(보이는 문장만 본다).",
+    ),
+  );
+  assert.ok(
+    html.includes(
+      "이름이 같은 단계가 둘 이상이면 문장이 그 가운데 어느 단계를 말하는지 — 같은 이름의 어느 한 단계와 수가 맞으면 일치로 본다.",
+    ),
+  );
+});
+
+test("a screen put out of scope shows its reason, counts as one unmatched bundle and keeps the reason in rawJson", () => {
+  const why = "이 검사의 범위 밖(판정 줄 수가 기준 수와 다른 run은 이 검사의 범위 밖)";
+  const runs = [run([{ kind: "standard", basis: "steady", bundles: [], opened: false, note: why }, screen([bundle("x", 3, [])], "standard", "whole")])];
+  assert.deepEqual(summarize(runs, []), { bundles: 2, matched: 1, cells: 3, pass: false });
+  const html = renderHtml(args(runs));
+  assert.ok(html.includes(why));
+  assert.equal(html.split("화면을 열지 못했다.").length - 1, 0);
+  const raw = rawJson(args(runs));
+  assert.equal(raw.runs[0].screens[0].note, why);
+  assert.equal(raw.runs[0].screens[1].note, null);
 });
 
 test("header shows the verdict, measurement line, time and version; attach mode omits the measurement line", () => {

@@ -11,8 +11,14 @@ export function outOfScope(run, report) {
   if (run.status !== "completed") return `run이 완료 상태가 아님 (${run.status})`;
   if (report.stair !== undefined && report.stair !== null) return "계단 부하 run은 이 검사의 범위 밖";
   if (report.summary.count === 0) return "요청이 0건인 run은 이 검사의 범위 밖";
-  const configured = configuredCount(run.profile?.criteria);
-  // 서버가 기준을 건너뛰면(없는 스텝·요청 0건 등) 화면이 「평가 불가」 줄을 그려 자리로 맞댈 수 없다.
+  return verdictOutOfScope(run.profile?.criteria, report);
+}
+
+/** 기준 수와 판정 줄 수가 맞지 않는 리포트의 사유 글, 맞으면 null. run 전체(기본 리포트)와 기준별 리포트(`?basis=`)가 함께 쓴다.
+ *  서버가 기준을 건너뛰면(없는 스텝·요청 0건 등) 화면이 「평가 불가」 줄을 그려 자리로 맞댈 수 없다.
+ *  기준별 리포트는 서버가 범위 안 창·스텝으로 다시 판정하므로 기본 리포트와 줄 수가 다를 수 있다. */
+export function verdictOutOfScope(criteria, report) {
+  const configured = configuredCount(criteria);
   if (configured > 0 && !report.verdict) return "합격 기준은 있는데 판정이 없는 run은 이 검사의 범위 밖";
   if (report.verdict && (report.verdict.criteria?.length ?? 0) !== configured) {
     return "판정 줄 수가 기준 수와 다른 run은 이 검사의 범위 밖";
@@ -83,7 +89,6 @@ export const BRANCHES = [
   "속도 구간 판정 쌍 칸",
   "문장: 모두 지킴",
   "문장: 넘음·모자람",
-  "문장: 문제 단계",
   "문장: 오류 흩어짐",
   "문장: 오류 몫",
   "문장: 가려진 응답",

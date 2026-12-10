@@ -556,7 +556,6 @@ export function checkSpeedTable(screen, report, steps, kind, seen, criteria = nu
   const ids = [...byId.keys()];
   const stepBands = new Map(bands.steps.map((s) => [s.step_id, s]));
   const twoBand = bands.overall.fast == null && bands.steps.every((s) => s.fast == null);
-  if (twoBand) seen.add("두 구간 표");
   const base = t.headers.indexOf(W.speedColBar);
   const failHeader = t.headers[t.headers.length - 1];
   if (failHeader !== W.speedColFail) {
@@ -582,6 +581,7 @@ export function checkSpeedTable(screen, report, steps, kind, seen, criteria = nu
   const compareRow = (name, row, want) => {
     if (widthDiffers(b, t, row)) return;
     if (bandsReadable) {
+      if (twoBand) seen.add("두 구간 표"); // 두 구간 표의 구간 칸을 실제로 맞댄 자리에서만 센다
       labels.forEach((label, j) => {
         const w = want.bands[j];
         if (w.text === W.pctUnderTenth) seen.add("0.1% 미만");

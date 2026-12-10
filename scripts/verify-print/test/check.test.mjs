@@ -20,7 +20,8 @@ import { configuredCount } from "../src/criteria.mjs";
 const RUN = "01M9DPMZ4M30YGTH0ETJD5C52E";
 const check = (screen, report, kind, seen = new Set(), criteria = null) =>
   checkScreen({ screen, report, runId: RUN, kind, seen, criteria });
-const SENTENCE = "오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다.";
+// reportSteps()의 오류 21건은 모두 단계 c의 500이다(status_counts { 200: 189, 500: 21 }, error_count 21).
+const SENTENCE = "오류의 100%는 'c'에서 났고, 대부분 500(서버 오류)입니다.";
 /** 기준이 없는 A1 화면에 요약 문장 한 줄을 더한 것. */
 const noCrit = (screen) => ({ ...screen, summary: [SENTENCE] });
 
@@ -185,12 +186,14 @@ test("branches_cover_every_seen_name: every name the checkers record is in BRANC
     "판정 상자 적합", "판정 상자 부적합", "지표 칸 달성 줄", "지표 칸 미달 줄", "본문 판정 표 6줄과 외 줄", "부록 판정 표",
     "부록 판정 표 8줄", "스텝 기준 줄", "임의 백분위 줄", "요약판 판정 표", "요약판 판정 한 줄", "판정 쌍 자릿수 늘림",
     "판정 쌍 꼬리 표시", "잘린 기준 줄", "표본 없는 기준 줄", "두 구간 표", "합친 구간 칸", "속도 구간 판정 쌍 칸",
-    "문장: 모두 지킴", "문장: 넘음·모자람", "문장: 문제 단계", "문장: 오류 흩어짐", "문장: 오류 몫", "문장: 가려진 응답",
+    "문장: 모두 지킴", "문장: 넘음·모자람", "문장: 오류 흩어짐", "문장: 오류 몫", "문장: 가려진 응답",
     "문장: 느린 단계", "문장: 오류 없이 끝남",
   ]) assert.ok(BRANCHES.includes(n), n);
 });
-test("BRANCHES: the nineteen A1 branches plus the twenty-six A2 ones, each once", () => {
-  assert.equal(BRANCHES.length, 45);
-  assert.equal(new Set(BRANCHES).size, 45);
+test("BRANCHES: the nineteen A1 branches plus the twenty-five A2 ones, each once", () => {
+  assert.equal(BRANCHES.length, 44);
+  assert.equal(new Set(BRANCHES).size, 44);
   assert.ok(!BRANCHES.includes("두 구간 속도 표"));
+  // 문제 단계 문장은 칸을 맞대지 않으므로 갈래가 아니다
+  assert.ok(!BRANCHES.includes("문장: 문제 단계"));
 });

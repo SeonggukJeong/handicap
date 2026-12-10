@@ -138,6 +138,29 @@ test("configuredCount: crit_fail's criteria are 12, a warm-up alone is 0", () =>
   assert.equal(configuredCount(undefined), 0);
 });
 
+test("configuredCount: each of the server's twelve single-value criteria fields counts as one", () => {
+  // crates/controller/src/store/runs.rs `Criteria`의 기준 칸(Option 값 하나짜리)을 손으로 옮겨 적었다.
+  const fields = [
+    "max_p50_ms",
+    "max_p95_ms",
+    "max_p99_ms",
+    "max_error_rate",
+    "min_rps",
+    "max_4xx_rate",
+    "max_5xx_rate",
+    "max_4xx_count",
+    "max_5xx_count",
+    "min_window_rps",
+    "max_mean_ms",
+    "max_max_ms",
+  ];
+  assert.equal(new Set(fields).size, 12);
+  for (const f of fields) assert.equal(configuredCount({ [f]: 0 }), 1, f);
+  assert.equal(configuredCount(Object.fromEntries(fields.map((f) => [f, 0]))), 12);
+  // 경고 전용 칸은 기준이 아니다
+  assert.equal(configuredCount({ rps_warmup_seconds: 5 }), 0);
+});
+
 test("stepLimit: smallest max step criterion, else the run criterion, else null", () => {
   const c = {
     max_p95_ms: 900,

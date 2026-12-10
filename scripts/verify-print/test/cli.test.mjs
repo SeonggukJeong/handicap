@@ -5,8 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { reportCritFail, screenCritFail, critFailCriteria } from "./fixtures.mjs";
+import { reportCritFail, screenCritFail, critFailCriteria, reportCritPass, screenCritPass, critPassCriteria } from "./fixtures.mjs";
 import { parseArgs, stageMessage, screensFor, measureLineOf, measureNote, casesOf, defaultOut, assertReportSize, checkRun } from "../src/cli.mjs";
+import { summarize } from "../src/report.mjs";
 
 const ID1 = "01M9DPMZ4M30YGTH0ETJD5C52E";
 const ID2 = "01M9DPN2Z7Z9NTWHTA0XVP6ER9";
@@ -167,6 +168,49 @@ test("checkRun: the run's profile.criteria reaches checkScreen, so the speed tab
   const f2 = async (url) => (url.endsWith("/report") ? { ...report, verdict: undefined } : bare);
   const r2 = await checkRun({ base: "http://127.0.0.1:1", browser: fakeBrowser([screenCritFail("standard")]), caseId: "x", runId: ID1, scope: idle, fetchJson: f2 });
   assert.ok(!r2.seen.has("속도 구간 판정 쌍 칸"));
+});
+
+test("checkRun: a basis report whose verdict rows fall short of the criteria puts that basis's screens out of scope", async () => {
+  // 기본 리포트는 판정 줄 3개 = 기준 3개, 유지 구간 기준 리포트는 서버가 다시 판정해 한 줄이 모자란다.
+  const report = { ...reportCritPass(), basis: { selected: "steady" } };
+  const steady = structuredClone(report);
+  steady.verdict.criteria.pop();
+  const whole = structuredClone(report);
+  const run = { status: "completed", profile: { criteria: critPassCriteria() } };
+  const fetchJson = async (url) => {
+    if (url.endsWith("/report?basis=steady")) return steady;
+    if (url.endsWith("/report?basis=whole")) return whole;
+    if (url.endsWith("/report")) return report;
+    return run;
+  };
+  const read = [];
+  const browser = {
+    async readScreen(url) {
+      read.push(url.slice(url.indexOf("/print")));
+      return screenCritPass();
+    },
+  };
+  const { result } = await checkRun({ base: "http://127.0.0.1:1", browser, caseId: "crit_pass", runId: ID1, scope: idle, fetchJson });
+  assert.equal(result.note, null);
+  assert.deepEqual(read, ["/print?basis=whole", "/print?kind=summary&basis=whole"]);
+  const why = "이 검사의 범위 밖(판정 줄 수가 기준 수와 다른 run은 이 검사의 범위 밖)";
+  assert.deepEqual(
+    result.screens.map((s) => [s.kind, s.basis, s.opened, s.note ?? null, s.bundles.length]),
+    [
+      ["standard", "steady", false, why, 0],
+      ["summary", "steady", false, why, 0],
+      ["standard", "whole", true, null, 11],
+      ["summary", "whole", true, null, 7],
+    ],
+  );
+  // 범위 밖 화면은 묶음 없이 어긋난 묶음 하나로 센다
+  const sum = summarize([result], []);
+  assert.equal(sum.bundles, 2 + 11 + 7);
+  assert.equal(sum.pass, false);
+  // 판정이 아예 없는 기준별 리포트도 같다
+  const noVerdict = async (url) => (url.endsWith("/report?basis=steady") ? { ...steady, verdict: undefined } : fetchJson(url));
+  const r2 = await checkRun({ base: "http://127.0.0.1:1", browser, caseId: "crit_pass", runId: ID1, scope: idle, fetchJson: noVerdict });
+  assert.equal(r2.result.screens[0].note, "이 검사의 범위 밖(합격 기준은 있는데 판정이 없는 run은 이 검사의 범위 밖)");
 });
 
 for (const sig of ["SIGINT", "SIGHUP"]) test(`${sig} with the browser up: withCleanup finishes the slow stop and exits 130 (Playwright's own handler must be off)`, async () => {

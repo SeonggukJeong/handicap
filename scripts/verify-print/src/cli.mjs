@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { startController, runVerify, withCleanup, filterVerifyLine } from "./spawn.mjs";
 import { openBrowser } from "./extract.mjs";
-import { outOfScope, checkScreen, missingBranches, expectedBranches } from "./check.mjs";
+import { outOfScope, verdictOutOfScope, checkScreen, missingBranches, expectedBranches } from "./check.mjs";
 import { summarize, terminalLine, renderHtml, rawJson } from "./report.mjs";
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/i;
@@ -173,6 +173,7 @@ async function checkRunUnguarded({ base, browser, caseId, runId, scope, fetchJso
   }
   const reason = outOfScope(run, report);
   if (reason !== null) return { result: { ...result, note: `이 검사의 범위 밖(${reason})` }, seen };
+  const criteria = run.profile?.criteria ?? null;
   for (const s of screensFor(report)) {
     if (scope.closed) break;
     let basisReport = report;
@@ -184,13 +185,19 @@ async function checkRunUnguarded({ base, browser, caseId, runId, scope, fetchJso
         result.screens.push({ kind: s.kind, basis: s.basis, bundles: [], opened: false });
         continue;
       }
+      // 기준별 리포트는 다시 판정한 것이라 판정 줄 수가 기본 리포트와 다를 수 있다 — 그 화면만 열지 않고 범위 밖으로 둔다.
+      const why = verdictOutOfScope(criteria, basisReport);
+      if (why !== null) {
+        result.screens.push({ kind: s.kind, basis: s.basis, bundles: [], opened: false, note: `이 검사의 범위 밖(${why})` });
+        continue;
+      }
     }
     const screen = await browser.readScreen(`${base}/runs/${runId}${s.path}`);
     if (screen === null) {
       result.screens.push({ kind: s.kind, basis: s.basis, bundles: [], opened: false });
       continue;
     }
-    const bundles = checkScreen({ screen, report: basisReport, runId, kind: s.kind, seen, criteria: run.profile?.criteria ?? null });
+    const bundles = checkScreen({ screen, report: basisReport, runId, kind: s.kind, seen, criteria });
     result.screens.push({ kind: s.kind, basis: s.basis, bundles, opened: true });
   }
   return { result, seen };

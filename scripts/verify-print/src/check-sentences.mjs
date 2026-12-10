@@ -51,9 +51,11 @@ function againstIds(b, ids, fn) {
   b.bad.push(...first.bad);
 }
 
-/** 이름을 긴 것부터 넣어 보아 처음 맞는 꼴. make(name) = 정규식 목록. */
+/** 이름을 긴 것부터 넣어 보아 처음 맞는 꼴. make(name) = 정규식 목록.
+ *  꼴은 이름을 글자 그대로 품으므로 문장에 없는 이름은 정규식을 만들기 전에 건너뛴다. */
 function matchNamed(text, names, make) {
   for (const [name, ids] of names) {
+    if (!text.includes(name)) continue;
     for (const form of make(name)) {
       const m = (form.re ?? form).exec(text);
       if (m !== null) return { ids, m, form };
@@ -135,8 +137,18 @@ export function checkSentences(screen, report, steps, seen, criteria = null) {
     const at = `문장 ${i + 1}`;
 
     if (ALL_MET.test(text)) {
+      // 화면은 판정이 있고 못 지킨 줄이 없을 때만 이 문장을 낸다(ui/src/print/verdict.ts verdictBox의 pass).
+      const rows = report.verdict?.criteria ?? [];
+      let wrong = null;
+      if (!report.verdict) wrong = "판정 없음";
+      else if (rows.some((r) => !r.passed)) wrong = "못 지킨 기준이 있음";
+      if (wrong !== null) {
+        b.cells += 1;
+        b.bad.push({ where: "모두 지킴 문장", shown: text, expected: wrong });
+        return;
+      }
       seen.add("문장: 모두 지킴");
-      compare(b, at, text, norm(W.sentAllMet(report.verdict?.criteria?.length ?? 0)));
+      compare(b, at, text, norm(W.sentAllMet(rows.length)));
       return;
     }
 
@@ -168,10 +180,8 @@ export function checkSentences(screen, report, steps, seen, criteria = null) {
       return;
     }
 
-    if (text.startsWith(W.sentProblemHead)) {
-      seen.add("문장: 문제 단계");
-      return;
-    }
+    // 문제 단계 문장은 읽지 않는다(맞댄 칸이 없으니 갈래로도 세지 않는다).
+    if (text.startsWith(W.sentProblemHead)) return;
 
     const scattered = matchNamed(text, names, (name) => [tpl((p) => W.sentScattered(name, p), ["\\d+"])]);
     if (scattered !== null) {
@@ -227,6 +237,16 @@ export function checkSentences(screen, report, steps, seen, criteria = null) {
     }
 
     if (FALLBACK.test(text)) {
+      // 화면은 다른 문장이 하나도 없을 때만 이 문장을 낸다(ui/src/print/sentences.ts summaryLines).
+      // 오류가 있으면 오류 몫 문장이, 판정이 있고 못 지킨 줄이 없으면 「모두 지켰습니다」가 늘 나온다.
+      let wrong = null;
+      if (errors > 0) wrong = "오류가 있음";
+      else if (report.verdict && !(report.verdict.criteria ?? []).some((r) => !r.passed)) wrong = "판정이 있음";
+      if (wrong !== null) {
+        b.cells += 1;
+        b.bad.push({ where: "오류 없이 끝남 문장", shown: text, expected: wrong });
+        return;
+      }
       seen.add("문장: 오류 없이 끝남");
       compare(b, at, text, norm(W.sentFallback(fmtMs(report.summary?.p95_ms ?? 0))));
       return;

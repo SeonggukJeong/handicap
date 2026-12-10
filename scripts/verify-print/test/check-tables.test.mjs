@@ -577,6 +577,13 @@ test("speed_two_band: every row has fast null, so the table has within / over / 
   s.speed.rows[1].cells[1] = "100.0%";
   s.speed.headers[2] = "2ms 초과";
   assert.equal(speed(s, r).bad.length, 1);
+  // 머리글을 읽지 못해 구간 칸을 맞대지 않았으면 「두 구간 표」를 나왔다고 세지 않는다
+  s.speed.headers[2] = "1ms 초과";
+  s.speed.headers[0] = "응답 비율";
+  const unread = new Set();
+  const broken = speed(s, r, unread);
+  assert.equal(broken.bad.length, 1);
+  assert.ok(!unread.has("두 구간 표"));
 });
 test("speed_merged_row / speed_merged_row_empty: a row with fast null in a three-band table is one merged cell", () => {
   const r = withBands(reportSteps(), 500, "default");
