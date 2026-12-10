@@ -417,3 +417,14 @@ test("both markers can be present at once", () => {
   );
   assert.deepEqual(s.steps.headers, [...HEAD6_LEAVES, "(알 수 없는 줄)", "(조각마다 머리글이 다름)"]);
 });
+
+test("remainder lines in two joined fragments mark the headers; the first stays", () => {
+  const s = toScreen(
+    rawWith([
+      section("2. 단계별 결과", table(head6(), [row("① a"), [c("나머지 2개 단계: 모두 정상", { colSpan: 6 })]])),
+      section("2. 단계별 결과 (이어짐)", table(head6(), [row("② b"), [c("나머지 3개 단계: 모두 정상", { colSpan: 6 })]])),
+    ]),
+  );
+  assert.equal(s.remainder, "나머지 2개 단계: 모두 정상");
+  assert.deepEqual(s.steps.headers, [...HEAD6_LEAVES, "(알 수 없는 줄)"]);
+});

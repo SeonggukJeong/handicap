@@ -395,3 +395,35 @@ test("freePort gives a loopback port", async () => {
   const p = await freePort();
   assert.ok(p > 1024 && p < 65536);
 });
+
+test("filterVerifyLine hides the out dir and other local paths, longest first", () => {
+  const base = "http://127.0.0.1:5555";
+  const out = "/Users/x/out/measure";
+  const tmp = "/tmp/verify-print-abc";
+  assert.equal(filterVerifyLine(`결과를 쓰지 못함: ${out}/raw.json (권한)`, base, [out]), "결과를 쓰지 못함: (결과 폴더)/raw.json (권한)");
+  assert.equal(filterVerifyLine(`${tmp}/a ${out}/b ${base}`, base, [tmp, out]), "(결과 폴더)/a (결과 폴더)/b (띄운 컨트롤러)");
+  assert.equal(filterVerifyLine(`/Users/x/out/other ${out}`, base, ["/Users/x/out", out]), "(결과 폴더)/other (결과 폴더)");
+  assert.equal(filterVerifyLine(`보고서: ${out}/report.html`, base, [out]), null);
+  assert.equal(filterVerifyLine("붙을 대상: http://127.0.0.1:5555", base, [out]), "붙을 대상: (띄운 컨트롤러)");
+});
+
+test("withCleanup also handles SIGHUP like SIGTERM and removes its listener", async () => {
+  const before = process.listenerCount("SIGHUP");
+  const order = [];
+  const exits = [];
+  withCleanup(
+    async (scope) => {
+      scope.register(() => order.push("stop"));
+      await new Promise((r) => setTimeout(r, 5000));
+    },
+    (c) => exits.push(c),
+    { graceMs: 50 },
+  );
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(process.listenerCount("SIGHUP"), before + 1);
+  process.emit("SIGHUP");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.deepEqual(order, ["stop"]);
+  assert.deepEqual(exits, [130]);
+  assert.equal(process.listenerCount("SIGHUP"), before);
+});

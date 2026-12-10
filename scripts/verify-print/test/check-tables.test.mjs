@@ -114,7 +114,7 @@ test("folded column sums the codes in its footnote", () => {
   const seen2 = new Set();
   const n = step(noNote, r, "standard", seen2);
   assert.ok(!seen2.has("접힌 코드 칸"));
-  assert.equal(n.cells, ok.cells - 3 + 1); // 세 줄의 접힌 칸이 빠지고, 각주가 없다는 맞댐 1칸이 더해진다
+  assert.equal(n.cells, ok.cells - 3 - 2 + 1); // 세 줄의 접힌 칸과 각주의 두 건수 칸이 빠지고, 각주가 없다는 맞댐 1칸이 더해진다
   assert.ok(n.bad.some((x) => x.where === "각주가 없음: 기타 4xx"));
   assert.ok(n.bad.some((x) => x.where === "코드 칸이 없음: 401"));
 });
@@ -686,4 +686,38 @@ test("G2: the stats total row and the speed total row are checked too", () => {
   const t = screenFull();
   t.speed.rows[3].cells.push("x");
   assert.equal(speed(t).bad[0].where, "칸 수가 다름: 모든 단계");
+});
+test("fold note counts are compared with the report's totals per code", () => {
+  const r = reportSteps();
+  r.steps[2].status_counts = { 200: 189, 401: 3, 403: 2 };
+  r.steps[2].error_count = 5;
+  const mk = (note) => {
+    const s = screenSteps();
+    s.steps.headers[3] = "기타 4xx";
+    s.steps.rows[2].cells[3] = "5";
+    s.steps.rows[2].smalls[4] = [W.errorSmall("2.4%")];
+    s.foldNotes = [note];
+    return s;
+  };
+  const ok = step(mk("※ 기타 4xx: 401 3건 · 403 2건"), r, "standard");
+  assert.deepEqual(ok.bad.filter((x) => x.where.includes("각주")), []);
+  const wrong = step(mk("※ 기타 4xx: 401 3건 · 403 9건"), r, "standard");
+  assert.deepEqual(wrong.bad.filter((x) => x.where.includes("각주")), [{ where: "각주 기타 4xx 403", shown: "9", expected: "2" }]);
+  assert.equal(wrong.cells, ok.cells);
+  const absent = step(mk("※ 기타 4xx: 401 3건 · 403 2건 · 404 1건"), r, "standard");
+  assert.deepEqual(absent.bad.filter((x) => x.where.includes("각주")), [{ where: "각주 기타 4xx 404", shown: "1", expected: "0" }]);
+  assert.equal(absent.cells, ok.cells + 1);
+});
+test("class column notes (2xx with two codes) are compared the same way", () => {
+  const r = reportSteps();
+  r.steps[2].status_counts = { 200: 180, 204: 9 };
+  const mk = (note) => {
+    const s = screenSteps();
+    s.foldNotes = [note];
+    return s;
+  };
+  const good = step(mk("※ 2xx: 200 600건 · 204 9건"), r, "standard");
+  assert.deepEqual(good.bad.filter((x) => x.where.includes("각주")), []);
+  const bad = step(mk("※ 2xx: 200 600건 · 204 8건"), r, "standard");
+  assert.deepEqual(bad.bad.filter((x) => x.where.includes("각주")), [{ where: "각주 2xx 204", shown: "8", expected: "9" }]);
 });

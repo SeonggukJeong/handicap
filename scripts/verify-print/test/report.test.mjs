@@ -152,3 +152,40 @@ test("sample file for the shape check", () => {
     writeFileSync(join(dir, "print-report.html"), html);
   }
 });
+
+test("unreadable run, unopened screen and waited entry each count as one unmatched bundle", () => {
+  const note = { caseId: "a", runId: null, note: "run을 읽지 못함", screens: [] };
+  assert.deepEqual(summarize([note], []), { bundles: 1, matched: 0, cells: 0, pass: false });
+  const good = [run([screen([bundle("x", 3, []), bundle("y", 2, [])])])];
+  assert.deepEqual(summarize(good, []), { bundles: 2, matched: 2, cells: 5, pass: true });
+  const unopened = [...good, run([{ kind: "summary", basis: null, bundles: [], opened: false }])];
+  assert.deepEqual(summarize(unopened, []), { bundles: 3, matched: 2, cells: 5, pass: false });
+  assert.deepEqual(summarize(good, ["통계 60초 칸"]), { bundles: 3, matched: 2, cells: 5, pass: false });
+  assert.deepEqual(summarize([...good, note], ["a", "b"]), { bundles: 5, matched: 2, cells: 5, pass: false });
+});
+
+test("html top line and rawJson summary use the same numbers as summarize", () => {
+  const runs = [run([screen([bundle("x", 3, [])])]), { caseId: "a", runId: null, note: "run 없음", screens: [] }];
+  const a = args(runs);
+  assert.ok(renderHtml(a).includes("1 / 2 묶음 일치(칸 3개)"));
+  assert.deepEqual(rawJson(a).summary, { bundles: 2, matched: 1, cells: 3, pass: false });
+  assert.equal(terminalLine(a.sum), "인쇄 숫자: 1 / 2 묶음 일치(칸 3개)");
+});
+
+test("html shows the unopened screen row, the rest line and the zero-cell bundle", () => {
+  const html = renderHtml(args([run([{ kind: "summary", basis: null, bundles: [], opened: false }, screen([bundle("빈", 0, [])])])]));
+  assert.ok(html.includes("화면을 열지 못했다."));
+  assert.ok(html.includes("맞댄 칸이 없다"));
+  const bads = Array.from({ length: 23 }, (_, i) => ({ where: `c${i}`, shown: "1", expected: "2" }));
+  assert.ok(renderHtml(args([run([screen([bundle("x", 23, bads)])])])).includes("보이지 않은 나머지 3칸"));
+});
+
+test("S4: csp meta, control and format characters shown as text, nothing fetchable", () => {
+  const html = renderHtml(args([run([screen([bundle("x", 1, [{ where: "a‮b", shown: "n\u0000ul", expected: "z​z" }])])])]));
+  assert.ok(html.includes(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">`));
+  assert.ok(html.includes("\\u{202E}") && html.includes("\\u{0}") && html.includes("\\u{200B}"));
+  assert.ok(!html.includes("‮") && !html.includes("\u0000"));
+  assert.ok(!/<script|src=|href=/i.test(html));
+  const long = renderHtml(args([run([screen([bundle("x", 1, [{ where: "‮".repeat(30), shown: "1", expected: "2" }])])])]));
+  assert.ok(!long.includes("‮"));
+});

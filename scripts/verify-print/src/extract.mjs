@@ -2,16 +2,18 @@
 import { chromium } from "playwright";
 import { toScreen } from "./dom.mjs";
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
-
-function allowed(url) {
-  try {
-    const u = new URL(url);
-    if (u.protocol === "data:" || u.protocol === "blob:" || u.protocol === "about:") return true;
-    return u.protocol === "http:" && LOOPBACK_HOSTS.has(u.host.replace(/:\d+$/, ""));
-  } catch {
-    return false;
-  }
+/** base의 출처(스킴·호스트·포트)만 열고, data:·blob:·about:은 그대로 둔다. */
+export function allowedBy(base) {
+  const origin = new URL(base).origin;
+  return (url) => {
+    try {
+      const u = new URL(url);
+      if (u.protocol === "data:" || u.protocol === "blob:" || u.protocol === "about:") return true;
+      return u.protocol === "http:" && u.origin === origin;
+    } catch {
+      return false;
+    }
+  };
 }
 
 /** 브라우저 안에서 돈다: 판단 없이 실제 쪽(.p-page) 안의 글자·표 구조만 읽는다. 숨은 측정 시트는 .p-page 밖이라 닿지 않는다. */
@@ -87,10 +89,12 @@ function liftRawScreen() {
   return { meta, vbox, kpis, sections };
 }
 
-export async function openBrowser() {
+export async function openBrowser(base) {
+  const allowed = allowedBy(base);
   // 신호는 withCleanup만 받는다: Playwright가 제 처리기로 먼저 process.exit하면 내리기가 끝나지 않는다.
-  const browser = await chromium.launch({ handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
-  const context = await browser.newContext();
+  // chromiumSandbox: true가 아니면 Playwright가 --no-sandbox를 붙인다.
+  const browser = await chromium.launch({ chromiumSandbox: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
+  const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
   await context.route("**/*", (route) => (allowed(route.request().url()) ? route.continue() : route.abort()));
   await context.routeWebSocket(/.*/, (ws) => {
     if (allowed(ws.url().replace(/^ws:/, "http:"))) ws.connectToServer();

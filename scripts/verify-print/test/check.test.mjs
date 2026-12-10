@@ -84,12 +84,13 @@ test("missingBranches lists what was never compared", () => {
   assert.deepEqual(missingBranches(new Set(BRANCHES)), []);
   const seen = new Set(BRANCHES);
   seen.delete("µs 칸");
-  seen.delete("두 구간 속도 표");
-  assert.deepEqual(missingBranches(seen), ["µs 칸", "두 구간 속도 표"]);
+  seen.delete("이어진 표");
+  assert.deepEqual(missingBranches(seen), ["µs 칸", "이어진 표"]);
   assert.deepEqual(missingBranches(new Set()), BRANCHES);
 });
-test("BRANCHES is the twenty named branches, each once", () => {
-  assert.equal(BRANCHES.length, 20);
-  assert.equal(new Set(BRANCHES).size, 20);
+test("BRANCHES is the nineteen branches the checker compares, each once", () => {
+  assert.equal(BRANCHES.length, 19);
+  assert.equal(new Set(BRANCHES).size, 19);
+  assert.ok(!BRANCHES.includes("두 구간 속도 표"));
   for (const n of expectedBranches("over60")) assert.ok(BRANCHES.includes(n), n);
 });

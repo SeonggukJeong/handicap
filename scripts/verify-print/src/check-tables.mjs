@@ -108,12 +108,25 @@ const FOLD_SEP = " · ";
 /** 머리글 라벨로 칸 종류를 가른다. 접힌 칸은 각주에서 코드 목록을 읽는다(없으면 codes = null). */
 function columnsOf(headers, foldNotes, b, standard) {
   const partRe = tpl(W.foldPart, ["\\d+", "[\\d,]+"]);
+  // 각주의 「코드 N건」 조각: 접힌 칸과 코드가 둘 이상인 2xx·3xx 칸이 같은 꼴로 단다. 각주가 없으면 null.
+  const noteParts = (label) => {
+    const { head } = splitTpl((x) => W.foldNote(label, x));
+    const note = foldNotes.find((n) => n.startsWith(head));
+    if (note === undefined) return null;
+    const parts = [];
+    for (const part of note.slice(head.length).split(FOLD_SEP)) {
+      const m = partRe.exec(part);
+      if (m === null) b.bad.push({ where: `각주 꼴: ${label}`, shown: part, expected: W.foldPart("코드", "건수") });
+      else parts.push({ code: Number(m[1]), shown: m[2] });
+    }
+    return parts;
+  };
   return headers.map((label, index) => {
     if (label === W.colCount) return { index, label, kind: "count" };
     if (label === W.colP95) return { index, label, kind: "p95" };
     if (label === W.colStatus) return { index, label, kind: "status" };
-    if (label === W.class2xx) return { index, label, kind: "class", from: 200, to: 299 };
-    if (label === W.class3xx) return { index, label, kind: "class", from: 300, to: 399 };
+    if (label === W.class2xx) return { index, label, kind: "class", from: 200, to: 299, noteParts: noteParts(label) };
+    if (label === W.class3xx) return { index, label, kind: "class", from: 300, to: 399, noteParts: noteParts(label) };
     if (label === W.colNone) return { index, label, kind: "none" };
     if (label === W.colNotSent) return { index, label, kind: "notSent" };
     if (label === W.colResidual) return { index, label, kind: "residual" };
@@ -123,9 +136,8 @@ function columnsOf(headers, foldNotes, b, standard) {
       b.bad.push({ where: `모르는 칸: ${label}`, shown: label, expected: "알려진 머리글" });
       return { index, label, kind: "unknown" };
     }
-    const { head } = splitTpl((x) => W.foldNote(label, x));
-    const note = foldNotes.find((n) => n.startsWith(head));
-    if (note === undefined) {
+    const parts = noteParts(label);
+    if (parts === null) {
       // 표준판은 각주를 늘 그린다. 줄인 요약판만 각주 없이 접힌 칸을 둘 수 있다(R16).
       if (standard) {
         b.cells += 1;
@@ -133,13 +145,7 @@ function columnsOf(headers, foldNotes, b, standard) {
       }
       return { index, label, kind: "folded", codes: null };
     }
-    const codes = [];
-    for (const part of note.slice(head.length).split(FOLD_SEP)) {
-      const m = partRe.exec(part);
-      if (m === null) b.bad.push({ where: `각주 꼴: ${label}`, shown: part, expected: W.foldPart("코드", "건수") });
-      else codes.push(Number(m[1]));
-    }
-    return { index, label, kind: "folded", codes };
+    return { index, label, kind: "folded", codes: parts.map((p) => p.code), noteParts: parts };
   });
 }
 
@@ -261,9 +267,13 @@ export function checkStepTable(screen, report, steps, kind, seen) {
   b.cells += 1; // 줄 수
   if (!standard && table.body.length === 0) b.bad.push({ where: "보이는 줄이 없음", shown: "(줄 없음)", expected: "1줄 이상" });
 
+  const totals = new Map();
+  for (const s of byId.values()) for (const [code, n] of codeCounts(s)) totals.set(code, (totals.get(code) ?? 0) + n);
+  for (const col of cols) {
+    for (const p of col.noteParts ?? []) cmp(b, `각주 ${col.label} ${p.code}`, p.shown, fmtCount(totals.get(p.code) ?? 0));
+  }
+
   if (standard) {
-    const totals = new Map();
-    for (const s of byId.values()) for (const [code, n] of codeCounts(s)) totals.set(code, (totals.get(code) ?? 0) + n);
     b.cells += 1; // 코드 덮기
     for (const code of [...totals.keys()].sort((x, y) => x - y)) {
       if (!codeCols.some((col) => columnTakes(col, code))) {

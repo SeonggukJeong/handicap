@@ -140,14 +140,17 @@ export async function startController({
   throw new Error("컨트롤러를 띄우지 못함");
 }
 
-export function filterVerifyLine(line, base) {
+/** 검증 도구의 줄에서 「보고서:」 줄을 버리고, 띄운 주소와 이 PC의 폴더 경로(paths)를 고정 낱말로 바꾼다. 긴 경로부터 바꾼다. */
+export function filterVerifyLine(line, base, paths = []) {
   if (line.startsWith("보고서: ")) return null;
-  return line.split(base).join("(띄운 컨트롤러)");
+  let out = line.split(base).join("(띄운 컨트롤러)");
+  for (const p of [...paths].filter((x) => x).sort((a, b) => b.length - a.length)) out = out.split(p).join("(결과 폴더)");
+  return out;
 }
 
 const SUMMARY = /^\d+ \/ \d+ 항목 일치, 실행 실패 \d+건/;
 
-export async function runVerify({ bin, preArgs = [], env, base, outDir, only, scope }) {
+export async function runVerify({ bin, preArgs = [], env, base, outDir, only, scope, hide = [] }) {
   if (scope?.closed) throw new Error("끊김");
   const args = [...preArgs, "--controller", base, "--suite", "print", "--out", outDir];
   if (only) args.push("--only", only);
@@ -190,7 +193,7 @@ export async function runVerify({ bin, preArgs = [], env, base, outDir, only, sc
     lines.push(
       new Promise((resolve) => {
         rl.on("line", (raw) => {
-          const line = filterVerifyLine(raw, base);
+          const line = filterVerifyLine(raw, base, [outDir, ...hide]);
           if (line === null) return;
           if (SUMMARY.test(line)) summaryLine = line;
           process.stderr.write(line + "\n");
@@ -256,9 +259,11 @@ export async function withCleanup(fn, exit = process.exit, { graceMs = 10000 } =
   });
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  process.on("SIGHUP", onSignal);
   const removeListeners = () => {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
+    process.off("SIGHUP", onSignal);
   };
 
   const fnDone = (async () => fn(scope))().then(

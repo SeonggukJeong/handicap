@@ -151,7 +151,7 @@ test("checkRun: a screen that cannot be read is opened:false", async () => {
   assert.deepEqual(result.screens.map((s) => s.opened), [false, false]);
 });
 
-test("Ctrl-C with the browser up: withCleanup finishes the slow stop and exits 130 (Playwright's own handler must be off)", async () => {
+for (const sig of ["SIGINT", "SIGHUP"]) test(`${sig} with the browser up: withCleanup finishes the slow stop and exits 130 (Playwright's own handler must be off)`, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vp-sigint-"));
   const marker = path.join(dir, "marker.txt");
   const child = spawn(process.execPath, [fileURLToPath(new URL("./sigint-child.mjs", import.meta.url)), marker], { stdio: "ignore" });
@@ -169,7 +169,7 @@ test("Ctrl-C with the browser up: withCleanup finishes the slow stop and exits 1
       assert.ok(Date.now() < deadline, "child never became ready");
       await new Promise((r) => setTimeout(r, 100));
     }
-    child.kill("SIGINT");
+    child.kill(sig);
     const code = await exited;
     const text = fs.readFileSync(marker, "utf8");
     assert.ok(text.includes("slow-stop done"), text);

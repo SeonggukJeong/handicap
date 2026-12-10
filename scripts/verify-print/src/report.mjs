@@ -18,17 +18,29 @@ export function esc(text) {
     .replaceAll("'", "&#39;");
 }
 
-const safe = (text) => esc(clip(text));
+/** 제어·서식 문자(U+202E 등)는 보이는 `\u{XXXX}` 글자로 바꾼다: 자르기 전에 해야 글자 수가 보이는 글자와 맞는다. */
+export function visible(text) {
+  return String(text).replace(/[\p{Cc}\p{Cf}]/gu, (c) => `\\u{${c.codePointAt(0).toString(16).toUpperCase()}}`);
+}
 
+const safe = (text) => esc(clip(visible(text)));
+
+/** 묶음 수: 맞대지 못한 run·화면·기다린 갈래는 칸 0개짜리 어긋난 묶음 하나로 센다. */
 export function summarize(runs, waited) {
-  let bundles = 0;
+  let bundles = waited.length;
   let matched = 0;
   let cells = 0;
   let clean = true;
   for (const r of runs) {
-    if (r.note) clean = false;
+    if (r.note) {
+      clean = false;
+      bundles += 1;
+    }
     for (const s of r.screens) {
-      if (!s.opened) clean = false;
+      if (!s.opened) {
+        clean = false;
+        bundles += 1;
+      }
       for (const b of s.bundles) {
         bundles += 1;
         cells += b.cells;
@@ -175,6 +187,7 @@ export function renderHtml({ runs, sum, measureLine, missing, waited, startedUtc
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Handicap 인쇄 숫자 맞대기 보고서</title>
 <style>

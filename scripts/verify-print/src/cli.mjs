@@ -101,7 +101,7 @@ export function measureNote(line, base) {
   return measureLineOf(line, base) ?? "요약 줄을 읽지 못함";
 }
 
-const NAMELESS ="(이름 없음)";
+const NAMELESS = "(이름 없음)";
 
 /** `raw.json`의 시험 목록. run id가 없거나 ULID가 아니면 null, 이름이 없는 시험은 run 없이 「(이름 없음)」으로 남긴다. */
 export function casesOf(raw) {
@@ -237,7 +237,7 @@ async function flow(args, scope, out) {
     base = started.base;
     const measureDir = path.join(outAbs, "measure");
     const verified = await stage("verify", () =>
-      runVerify({ bin: args.verifyBin, base, outDir: measureDir, only: args.only, scope }),
+      runVerify({ bin: args.verifyBin, base, outDir: measureDir, only: args.only, scope, hide: [tmp, outAbs] }),
     );
     if (scope.closed) return 130;
     if (verified.code === 130) return 130;
@@ -251,7 +251,7 @@ async function flow(args, scope, out) {
     cases = args.runs.map((runId) => ({ id: null, runId }));
   }
   if (scope.closed) throw new Error("끊김");
-  const browser = await stage("browser", () => openBrowser());
+  const browser = await stage("browser", () => openBrowser(base));
   scope.register(() => browser.close());
 
   const runs = [];

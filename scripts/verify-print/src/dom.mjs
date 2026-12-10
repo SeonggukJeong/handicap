@@ -124,7 +124,10 @@ export function joinFragments(sections) {
         else if (JSON.stringify(leaves) !== JSON.stringify(reference)) differs = true;
         const part = fragmentRows(table, leaves.length);
         rows.push(...part.rows);
-        remainder ??= part.remainder;
+        if (part.remainder !== null) {
+          if (remainder === null) remainder = part.remainder;
+          else unknown = true;
+        }
         if (part.unknown) unknown = true;
       } else {
         tableless = true;

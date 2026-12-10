@@ -11,7 +11,7 @@ await withCleanup(async (scope) => {
     await new Promise((r) => setTimeout(r, 1500));
     fs.appendFileSync(marker, "slow-stop done\n");
   });
-  const browser = await openBrowser();
+  const browser = await openBrowser("http://127.0.0.1:1");
   scope.register(() => browser.close());
   fs.appendFileSync(marker, "ready\n");
   await new Promise((r) => setTimeout(r, 30000));
