@@ -20,11 +20,11 @@ use crate::wake::{Stalls, WakeDelay, WakeProbe, stall_limit_us};
 
 pub const MIN_VERSION: (u64, u64, u64) = (0, 19, 0);
 
-const SETTLE_SLEEP: Duration = Duration::from_millis(500);
-const SETTLE_WITHIN: Duration = Duration::from_secs(5);
+pub(crate) const SETTLE_SLEEP: Duration = Duration::from_millis(500);
+pub(crate) const SETTLE_WITHIN: Duration = Duration::from_secs(5);
 const POLL_EVERY: Duration = Duration::from_millis(250);
 const HEALTH_LIMIT: Duration = Duration::from_secs(30);
-const RUN_EXTRA_SECS: u64 = 120;
+pub(crate) const RUN_EXTRA_SECS: u64 = 120;
 const POLL_FAILURES_MAX: u32 = 3;
 const STOP_BOUND: Duration = Duration::from_secs(30);
 const SPAWN_ATTEMPTS: u32 = 3;
