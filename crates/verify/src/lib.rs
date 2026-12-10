@@ -15,5 +15,6 @@ pub mod structure;
 pub mod tolerance;
 pub mod tools;
 pub mod tools_k6;
+pub mod tools_proc;
 pub mod wake;
 pub mod xlsx_read;

@@ -1,0 +1,216 @@
+#![cfg(unix)]
+
+use std::ffi::OsString;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use handicap_verify::tools_proc::{Exit, Launch, ScratchDir, kept_env, run_bounded};
+
+const SLEEP_SCRIPT: &str = "sleep 300 & echo $! > child.pid\necho $$ > pid\nwait\n";
+
+fn write_tool(dir: &ScratchDir, body: &str) -> std::path::PathBuf {
+    let path = dir.path().join("tool.sh");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+fn launch<'a>(program: &'a Path, cwd: &'a Path, limit: Duration, keep: usize) -> Launch<'a> {
+    Launch {
+        program,
+        args: &[],
+        cwd,
+        limit,
+        keep_stdout: keep,
+        drop_env_prefixes: &[],
+        kill_leftovers: false,
+    }
+}
+
+async fn read_pid(path: &Path) -> i32 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "pid 파일이 나타나지 않음");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn is_gone(pid: i32) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    let stat = stat.trim();
+    stat.is_empty() || stat.starts_with('Z')
+}
+
+async fn gone_within(pid: i32, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        if is_gone(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn kill_now(pid: i32) {
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+}
+
+#[tokio::test]
+async fn exit_code_and_stdout_head() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "echo hello; exit 3\n");
+    let done = run_bounded(launch(&tool, dir.path(), Duration::from_secs(10), 1024)).await;
+    assert_eq!(done.exit, Exit::Code(3));
+    assert_eq!(done.stdout, b"hello\n");
+}
+
+#[tokio::test]
+async fn stdout_is_capped_but_drained() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "yes | head -c 3000000\n");
+    let done = run_bounded(launch(&tool, dir.path(), Duration::from_secs(20), 16)).await;
+    assert_eq!(done.exit, Exit::Code(0));
+    assert_eq!(done.stdout.len(), 16);
+}
+
+#[tokio::test]
+async fn stderr_is_discarded_without_blocking() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "yes | head -c 3000000 >&2\n");
+    let done = run_bounded(launch(&tool, dir.path(), Duration::from_secs(20), 16)).await;
+    assert_eq!(done.exit, Exit::Code(0));
+}
+
+#[tokio::test]
+async fn timeout_kills_the_whole_group() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, SLEEP_SCRIPT);
+    let done = run_bounded(launch(&tool, dir.path(), Duration::from_secs(1), 16)).await;
+    assert_eq!(done.exit, Exit::TimedOut);
+    let pid = read_pid(&dir.path().join("pid")).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let tool_gone = gone_within(pid, Duration::from_secs(2)).await;
+    let child_gone = gone_within(child, Duration::from_secs(2)).await;
+    if !child_gone {
+        kill_now(child);
+    }
+    assert!(tool_gone, "도구가 남음");
+    assert!(child_gone, "도구의 자식이 남음");
+}
+
+#[tokio::test]
+async fn drop_kills_group() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, SLEEP_SCRIPT);
+    let waited = tokio::time::timeout(
+        Duration::from_secs(1),
+        run_bounded(launch(&tool, dir.path(), Duration::from_secs(300), 16)),
+    )
+    .await;
+    assert!(waited.is_err(), "future가 시간 안에 끝나면 안 됨");
+    let pid = read_pid(&dir.path().join("pid")).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let tool_gone = gone_within(pid, Duration::from_secs(2)).await;
+    let child_gone = gone_within(child, Duration::from_secs(2)).await;
+    if !child_gone {
+        kill_now(child);
+    }
+    if !tool_gone {
+        kill_now(pid);
+    }
+    assert!(tool_gone, "도구가 남음");
+    assert!(child_gone, "도구의 자식이 남음");
+}
+
+#[tokio::test]
+async fn leftover_child_is_killed_after_normal_exit() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "sleep 300 & echo $! > child.pid\nexit 0\n");
+    let mut l = launch(&tool, dir.path(), Duration::from_secs(10), 16);
+    l.kill_leftovers = true;
+    let done = run_bounded(l).await;
+    assert_eq!(done.exit, Exit::Code(0));
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let gone = gone_within(child, Duration::from_secs(2)).await;
+    if !gone {
+        kill_now(child);
+    }
+    assert!(gone, "남은 자식이 안 끝남");
+}
+
+#[tokio::test]
+async fn leftover_child_lives_without_kill_leftovers() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "sleep 300 & echo $! > child.pid\nexit 0\n");
+    let done = run_bounded(launch(&tool, dir.path(), Duration::from_secs(10), 16)).await;
+    assert_eq!(done.exit, Exit::Code(0));
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let alive = !is_gone(child);
+    kill_now(child);
+    assert!(alive, "kill_leftovers 거짓인데 자식이 끝남");
+}
+
+fn os(s: &str) -> OsString {
+    OsString::from(s)
+}
+
+#[test]
+fn kept_env_drops_by_prefix() {
+    let vars = vec![
+        (os("K6_VUS"), os("9")),
+        (os("K6_OUT"), os("x")),
+        (os("PLAIN_X"), os("1")),
+        (os("k6_lower"), os("2")),
+    ];
+    let kept = kept_env(vars.into_iter(), &["K6_"]);
+    assert_eq!(
+        kept,
+        vec![(os("PLAIN_X"), os("1")), (os("k6_lower"), os("2"))]
+    );
+}
+
+#[tokio::test]
+async fn dropped_env_does_not_reach_the_tool() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "/usr/bin/env > env.txt\n");
+    let mut l = launch(&tool, dir.path(), Duration::from_secs(10), 16);
+    l.drop_env_prefixes = &["PATH"];
+    let done = run_bounded(l).await;
+    assert_eq!(done.exit, Exit::Code(0));
+    let text = std::fs::read_to_string(dir.path().join("env.txt")).unwrap();
+    assert!(!text.lines().any(|l| l.starts_with("PATH=")), "{text}");
+}
+
+#[tokio::test]
+async fn missing_program_is_spawn_failed() {
+    let dir = ScratchDir::create().unwrap();
+    let missing = dir.path().join("no-such-tool");
+    let done = run_bounded(launch(&missing, dir.path(), Duration::from_secs(5), 16)).await;
+    assert_eq!(done.exit, Exit::SpawnFailed);
+    assert!(done.stdout.is_empty());
+}
+
+#[test]
+fn scratch_dir_is_removed_on_drop() {
+    let dir = ScratchDir::create().unwrap();
+    let path = dir.path().to_path_buf();
+    std::fs::write(path.join("a.txt"), b"x").unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
+    drop(dir);
+    assert!(!path.exists());
+}
