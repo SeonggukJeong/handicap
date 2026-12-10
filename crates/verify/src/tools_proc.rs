@@ -167,7 +167,6 @@ pub async fn run_bounded(l: Launch<'_>) -> Finished {
         .stderr(std::process::Stdio::null());
     #[cfg(unix)]
     cmd.process_group(0);
-    #[cfg(not(unix))]
     cmd.kill_on_drop(true);
 
     let mut child = match cmd.spawn() {
@@ -179,6 +178,7 @@ pub async fn run_bounded(l: Launch<'_>) -> Finished {
             };
         }
     };
+    // `guard`는 `child`보다 뒤에 선언해 먼저 버려진다 — `Child`의 drop이 프로세스를 거두면 묶음 번호가 다시 쓰일 수 있다.
     let mut guard = GroupGuard::new(child.id());
     let mut out = child.stdout.take();
     let mut buf: Vec<u8> = Vec::new();
@@ -188,16 +188,22 @@ pub async fn run_bounded(l: Launch<'_>) -> Finished {
         loop {
             tokio::select! {
                 status = child.wait() => break status,
-                more = read_some(&mut out, &mut buf, keep), if out.is_some() => {
-                    let _ = more;
-                }
+                _ = read_some(&mut out, &mut buf, keep), if out.is_some() => {}
             }
         }
     })
     .await;
 
     match waited {
-        Ok(status) => {
+        Ok(Err(_)) => {
+            guard.fire();
+            let _ = child.start_kill();
+            Finished {
+                exit: Exit::KillFailed,
+                stdout: buf,
+            }
+        }
+        Ok(Ok(status)) => {
             if l.kill_leftovers {
                 guard.fire();
             } else {
@@ -207,15 +213,13 @@ pub async fn run_bounded(l: Launch<'_>) -> Finished {
                 while read_some(&mut out, &mut buf, keep).await {}
             })
             .await;
-            let exit = match status {
-                Ok(s) => Exit::Code(s.code().unwrap_or(-1)),
-                Err(_) => Exit::KillFailed,
-            };
-            Finished { exit, stdout: buf }
+            Finished {
+                exit: Exit::Code(status.code().unwrap_or(-1)),
+                stdout: buf,
+            }
         }
         Err(_) => {
             guard.fire();
-            #[cfg(not(unix))]
             let _ = child.start_kill();
             let reaped = tokio::time::timeout(REAP_WAIT, child.wait()).await;
             let exit = match reaped {

@@ -70,6 +70,17 @@ fn kill_now(pid: i32) {
         .status();
 }
 
+/// 시험이 단언에서 멈춰도 기록해 둔 프로세스를 남기지 않는다.
+struct KillOnDrop(Vec<i32>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            kill_now(*pid);
+        }
+    }
+}
+
 #[tokio::test]
 async fn exit_code_and_stdout_head() {
     let dir = ScratchDir::create().unwrap();
@@ -101,14 +112,12 @@ async fn timeout_kills_the_whole_group() {
     let dir = ScratchDir::create().unwrap();
     let tool = write_tool(&dir, SLEEP_SCRIPT);
     let done = run_bounded(launch(&tool, dir.path(), Duration::from_secs(1), 16)).await;
-    assert_eq!(done.exit, Exit::TimedOut);
     let pid = read_pid(&dir.path().join("pid")).await;
     let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![pid, child]);
+    assert_eq!(done.exit, Exit::TimedOut);
     let tool_gone = gone_within(pid, Duration::from_secs(2)).await;
     let child_gone = gone_within(child, Duration::from_secs(2)).await;
-    if !child_gone {
-        kill_now(child);
-    }
     assert!(tool_gone, "도구가 남음");
     assert!(child_gone, "도구의 자식이 남음");
 }
@@ -125,14 +134,9 @@ async fn drop_kills_group() {
     assert!(waited.is_err(), "future가 시간 안에 끝나면 안 됨");
     let pid = read_pid(&dir.path().join("pid")).await;
     let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![pid, child]);
     let tool_gone = gone_within(pid, Duration::from_secs(2)).await;
     let child_gone = gone_within(child, Duration::from_secs(2)).await;
-    if !child_gone {
-        kill_now(child);
-    }
-    if !tool_gone {
-        kill_now(pid);
-    }
     assert!(tool_gone, "도구가 남음");
     assert!(child_gone, "도구의 자식이 남음");
 }
@@ -144,12 +148,10 @@ async fn leftover_child_is_killed_after_normal_exit() {
     let mut l = launch(&tool, dir.path(), Duration::from_secs(10), 16);
     l.kill_leftovers = true;
     let done = run_bounded(l).await;
-    assert_eq!(done.exit, Exit::Code(0));
     let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![child]);
+    assert_eq!(done.exit, Exit::Code(0));
     let gone = gone_within(child, Duration::from_secs(2)).await;
-    if !gone {
-        kill_now(child);
-    }
     assert!(gone, "남은 자식이 안 끝남");
 }
 
@@ -158,10 +160,10 @@ async fn leftover_child_lives_without_kill_leftovers() {
     let dir = ScratchDir::create().unwrap();
     let tool = write_tool(&dir, "sleep 300 & echo $! > child.pid\nexit 0\n");
     let done = run_bounded(launch(&tool, dir.path(), Duration::from_secs(10), 16)).await;
-    assert_eq!(done.exit, Exit::Code(0));
     let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![child]);
+    assert_eq!(done.exit, Exit::Code(0));
     let alive = !is_gone(child);
-    kill_now(child);
     assert!(alive, "kill_leftovers 거짓인데 자식이 끝남");
 }
 
