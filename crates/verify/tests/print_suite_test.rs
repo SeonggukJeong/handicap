@@ -7,7 +7,7 @@ fn ids(kind: Suite) -> Vec<&'static str> {
 }
 
 #[test]
-fn print_suite_lists_25_cases() {
+fn print_suite_lists_26_cases() {
     assert_eq!(
         ids(Suite::Print),
         vec![
@@ -36,6 +36,7 @@ fn print_suite_lists_25_cases() {
             "cmp_steps",
             "cmp_setup",
             "cmp_over60",
+            "cmp_crit",
         ]
     );
 }
@@ -44,7 +45,25 @@ fn print_suite_lists_25_cases() {
 fn print_compare_cases_match_full() {
     let full = suite(Suite::Full);
     let print = suite(Suite::Print);
-    let cmps: Vec<_> = print.iter().filter(|c| c.compare.is_some()).collect();
+    let all_cmp_ids: Vec<_> = print
+        .iter()
+        .filter(|c| c.compare.is_some())
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(
+        all_cmp_ids,
+        vec![
+            "cmp_change",
+            "cmp_steps",
+            "cmp_setup",
+            "cmp_over60",
+            "cmp_crit"
+        ]
+    );
+    let cmps: Vec<_> = print
+        .iter()
+        .filter(|c| c.compare.is_some() && full.iter().any(|f| f.id == c.id))
+        .collect();
     assert_eq!(cmps.len(), 4);
     let mut counts = Vec::new();
     for p in cmps {
@@ -66,9 +85,16 @@ fn print_compare_cases_match_full() {
 #[test]
 fn print_cases_have_full_conditions() {
     let full = suite(Suite::Full);
-    let own: Vec<_> = suite(Suite::Print)
+    let print = suite(Suite::Print);
+    let only_print: Vec<_> = print
+        .iter()
+        .filter(|c| !full.iter().any(|f| f.id == c.id))
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(only_print, vec!["crit_pass", "crit_fail", "cmp_crit"]);
+    let own: Vec<_> = print
         .into_iter()
-        .filter(|c| c.tolerance_id.is_none())
+        .filter(|c| full.iter().any(|f| f.id == c.id))
         .collect();
     assert_eq!(own.len(), 23);
     for p in own {
@@ -86,6 +112,7 @@ fn print_cases_have_full_conditions() {
 fn full_and_short_lists_unchanged() {
     assert_eq!(ids(Suite::Full).len(), 24);
     assert!(!ids(Suite::Full).iter().any(|i| i.starts_with("crit_")));
+    assert!(!ids(Suite::Full).contains(&"cmp_crit"));
     assert_eq!(
         ids(Suite::Short),
         vec![
@@ -98,6 +125,46 @@ fn full_and_short_lists_unchanged() {
             "fanout_vu"
         ]
     );
+}
+
+#[test]
+fn cmp_crit_runs_share_criteria() {
+    let c = handicap_verify::cases::cmp_crit_case();
+    assert_eq!(c.id, "cmp_crit");
+    assert_eq!(c.title, "합격 기준을 건 쌍");
+    assert_eq!(c.tolerance_id, None);
+    assert_eq!(
+        c.condition,
+        "run 1: a 10ms → b 80ms(10건 중 1건 500) · run 2: a 10ms → b 20ms · 합격 기준 3개(95% 50ms · 평균 30ms · 오류율 1%) · VU 5 · 5초"
+    );
+    let runs = &c.compare.as_ref().expect("비교 시험").runs;
+    assert_eq!(runs.len(), 2);
+    let want = json!({
+        "vus": 5, "duration_seconds": 5, "latency_basis": "body",
+        "criteria": {"max_p95_ms": 50, "max_mean_ms": 30, "max_error_rate": 0.01}
+    });
+    for r in runs {
+        assert_eq!(r.profile, want);
+        assert_eq!(r.duration_secs, 5);
+        assert_eq!(r.condition, c.condition);
+        let steps: Vec<_> = r
+            .structure
+            .as_ref()
+            .unwrap()
+            .steps
+            .iter()
+            .map(|d| (d.name, d.id))
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                ("a", "01HX0000000000000000000011"),
+                ("b", "01HX0000000000000000000012")
+            ]
+        );
+    }
+    assert_eq!(c.profile, want); // 부모는 run 1의 것
+    assert!(c.profile["criteria"].get("step_criteria").is_none()); // 스텝 기준을 걸면 덤벨의 기준 선이 사라진다(spec R27)
 }
 
 #[test]

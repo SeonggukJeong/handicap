@@ -524,6 +524,39 @@ pub fn cmp_over60_case() -> CaseSpec {
     )
 }
 
+/// 비교 시험 「합격 기준을 건 쌍」: 같은 기준을 건 run 둘, run 1은 못 지키고 run 2는 지킨다.
+pub fn cmp_crit_case() -> CaseSpec {
+    let mut profile = closed_loop(5, 5);
+    profile["criteria"] = json!({"max_p95_ms": 50, "max_mean_ms": 30, "max_error_rate": 0.01});
+    let run = |behavior: BehaviorFn| {
+        compare_run(
+            "cmp_crit",
+            "합격 기준을 건 쌍",
+            behavior,
+            profile.clone(),
+            5,
+            Some(steps_structure(vec![def("a", STEP_A), def("b", STEP_B)])),
+        )
+    };
+    let runs = vec![
+        run(Arc::new(|r| match r.step {
+            "a" => plain(ms(10), 200),
+            "b" => plain(ms(80), if r.step_seq % 10 == 0 { 500 } else { 200 }),
+            _ => not_found(),
+        })),
+        run(Arc::new(|r| match r.step {
+            "a" => plain(ms(10), 200),
+            "b" => plain(ms(20), 200),
+            _ => not_found(),
+        })),
+    ];
+    compare_parent(
+        "run 1: a 10ms → b 80ms(10건 중 1건 500) · run 2: a 10ms → b 20ms · 합격 기준 3개(95% 50ms · 평균 30ms · 오류율 1%) · VU 5 · 5초".to_string(),
+        Prep::None,
+        runs,
+    )
+}
+
 /// 붙기 방식에서 만들 (시나리오 수, run 수). 부하기 구성을 바꿔야 하는 시험(`CapacityVus`)은 세지 않는다.
 pub fn attach_counts(cases: &[CaseSpec]) -> (usize, usize) {
     cases
@@ -540,7 +573,8 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
         Suite::Full => full_cases(),
         // 전체 판의 run 하나짜리 시험(부하기 용량을 바꾸는 `fanout_vu`는 뺀다) 뒤에
         // 합격 기준을 건 시험 둘(`steps`의 허용 폭을 빌린다)을 두고,
-        // 끝에 전체 판의 비교 시험을 전체 판 순서대로 싣는다.
+        // 그 뒤에 전체 판의 비교 시험을 전체 판 순서대로 싣고,
+        // 끝에 합격 기준을 건 비교 시험 하나를 둔다.
         Suite::Print => {
             let (compares, singles): (Vec<CaseSpec>, Vec<CaseSpec>) =
                 full_cases().into_iter().partition(|c| c.compare.is_some());
@@ -551,6 +585,7 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
             v.push(crit_pass_case());
             v.push(crit_fail_case());
             v.extend(compares);
+            v.push(cmp_crit_case());
             v
         }
     }
