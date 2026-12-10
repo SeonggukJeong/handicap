@@ -2,7 +2,7 @@
 
 - 날짜: 2026-12-10
 - 유형: platform
-- 상태: spec 리뷰 통과(spec-plan-reviewer 2회째 APPROVE) · 사용자 승인(2026-12-10) · B1 plan `docs/superpowers/plans/2026-12-10-verify-print-compare-b1.md` 리뷰 통과(3회째 APPROVE) · **B1 구현·리뷰·라이브 끝(2026-12-10, 코드 `539f73c9`..`5261a585`, 판단·연기 roadmap §B127)** · B2(R27–R32) plan `docs/superpowers/plans/2026-12-10-verify-print-compare-b2.md`(R31·R35는 2026-12-10 사용자 결정으로 정정)
+- 상태: spec 리뷰 통과(spec-plan-reviewer 2회째 APPROVE) · 사용자 승인(2026-12-10) · B1 plan `docs/superpowers/plans/2026-12-10-verify-print-compare-b1.md` 리뷰 통과(3회째 APPROVE) · **B1 구현·리뷰·라이브 끝(2026-12-10, 코드 `539f73c9`..`5261a585`, 판단·연기 roadmap §B127)** · **B2(R27–R32) 구현·리뷰·라이브 끝(2026-12-10, 코드 `7d356ea9`..`14396ca6`, plan `docs/superpowers/plans/2026-12-10-verify-print-compare-b2.md`, 판단·연기 roadmap §B128 — R31·R35는 2026-12-10 사용자 결정으로 정정)**
 - 출처: roadmap §A20 ③c 「내보내기 일치」의 인쇄 갈래 가운데 남은 것. 앞 spec `2026-12-10-verify-print-design.md` §4가 「비교 인쇄 보고서 — 다음 조각」으로 넘긴 것.
 - 사용자 결정(2026-12-10): ① US 다섯 승인(「승인」) ② 「주의할 점」(화면 이름 「남은 문제」) 목록은 이번에 넣지 않는다(「제안대로」) ③ 두 조각으로 나눈다 — B1 = 기준 없는 비교 시험 넷, B2 = 합격 기준을 건 비교 시험 하나를 더해 판정이 바뀐 비교를 맞댄다(「권장대로」).
 - 이 문서 안의 구현 순서: **B1**(인쇄 판에 비교 시험 넷·비교 화면 열기·여덟 묶음) → **B2**(`cmp_crit` 시험·판정 숫자). plan은 조각마다 하나.
