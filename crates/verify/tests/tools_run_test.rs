@@ -11,8 +11,8 @@ use handicap_verify::tools::{NO_ANSWER_REASON, ToolKind};
 use handicap_verify::tools_k6::{Load, UNREADABLE, script};
 use handicap_verify::tools_proc::ScratchDir;
 use handicap_verify::tools_run::{
-    NO_VERSION, NOT_RUNNABLE, RunState, TIMED_OUT, ToolBin, ToolRun, UNSETTLED, probe_k6,
-    run_k6_case,
+    LOAD_UNSUPPORTED, NO_VERSION, NOT_RUNNABLE, RunState, SPAWN_FAILED, TIMED_OUT, ToolBin,
+    ToolRun, UNSETTLED, probe_k6, run_k6_case,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -197,6 +197,88 @@ async fn unreadable_summary_is_failed() {
         "{:?}",
         r.state
     );
+}
+
+async fn assert_unreadable(fake: &str) {
+    let r = run_with_requests(fake, 3).await;
+    assert!(
+        matches!(&r.state, RunState::Failed(m) if m == UNREADABLE),
+        "{:?}",
+        r.state
+    );
+    assert_eq!(r.requests, 3);
+    assert!(r.side.is_none());
+}
+
+#[tokio::test]
+async fn summary_symlink_to_endless_file_is_unreadable() {
+    assert_unreadable(&format!("{WAIT_GO}ln -s /dev/zero summary.json\n")).await;
+}
+
+#[tokio::test]
+async fn summary_fifo_is_unreadable() {
+    assert_unreadable(&format!("{WAIT_GO}mkfifo summary.json\n")).await;
+}
+
+#[tokio::test]
+async fn summary_one_byte_over_the_cap_is_unreadable() {
+    // 읽을 수 있는 JSON 뒤를 공백으로 채워 정확히 MAX_BODY + 1바이트로 만든다 — 길이 상한이 없으면 읽혀서 Ran이 된다.
+    let fake = format!(
+        "{WAIT_GO}{}n=$(wc -c < summary.json)\nhead -c $((16777217 - n)) /dev/zero | tr '\\0' ' ' >> summary.json\n",
+        summary_cmd(SUMMARY_3)
+    );
+    assert_unreadable(&fake).await;
+}
+
+#[tokio::test]
+async fn missing_tool_is_spawn_failed() {
+    let server = TruthServer::start().await.unwrap();
+    let scratch = ScratchDir::create().unwrap();
+    let tool = bin(scratch.path().join("no-such"));
+    let r = run_k6_case(
+        &server,
+        &tool,
+        &fixed_spec(),
+        &scratch,
+        Duration::from_secs(20),
+        "macos",
+        false,
+    )
+    .await;
+    assert!(
+        matches!(&r.state, RunState::Failed(m) if m == SPAWN_FAILED),
+        "{:?}",
+        r.state
+    );
+    assert!(!r.may_still_run);
+}
+
+#[tokio::test]
+async fn unsupported_load_is_failed_before_anything_runs() {
+    let server = TruthServer::start().await.unwrap();
+    let scratch = ScratchDir::create().unwrap();
+    let path = write_tool(scratch.path(), "exit 0\n");
+    let mut spec = fixed_spec();
+    spec.profile
+        .as_object_mut()
+        .unwrap()
+        .insert("vu_stages".to_string(), serde_json::json!([]));
+    let r = run_k6_case(
+        &server,
+        &bin(path),
+        &spec,
+        &scratch,
+        Duration::from_secs(20),
+        "macos",
+        false,
+    )
+    .await;
+    assert!(
+        matches!(&r.state, RunState::Failed(m) if m == LOAD_UNSUPPORTED),
+        "{:?}",
+        r.state
+    );
+    assert_eq!(r.requests, 0);
 }
 
 #[tokio::test]

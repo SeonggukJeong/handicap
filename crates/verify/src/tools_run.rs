@@ -1,6 +1,7 @@
 //! k6를 띄워 시험 하나를 정답 서버에 대고 돌리고, 끝난 모습을 `ToolRun`으로 만든다.
 //! 도구가 낸 글자(표준 출력·표준 오류)와 경로는 사유 글에 싣지 않는다 — 사유는 이 파일의 상수와 종료 코드뿐이다.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,8 +32,9 @@ const VERSION_BYTES: usize = 4096;
 
 /// 판 번호를 물어 쓸 수 있는지 본다(R4): `<path> version`이 30초 안에 종료 코드 0, 출력 앞 4,096바이트에서 `first_version`.
 /// `path`가 None이면 이름 `k6`로 띄운다(운영체제가 PATH에서 찾는다). 띄우지 못하면 `path`가 None일 때 Err(NOT_FOUND),
-/// Some일 때 Err(NOT_RUNNABLE). 그 밖은 Err(NO_VERSION). `path`는 절대 경로여야 한다(부른 쪽이 `canonicalize`한다 —
-/// 작업 폴더를 임시 폴더로 바꿔 띄우므로 상대 경로는 다른 파일을 가리킨다). 이때도 `K6_` 환경 변수는 뺀다.
+/// Some일 때 Err(NOT_RUNNABLE). 그 밖은 Err(NO_VERSION). `Some`인 `path`는 절대 경로여야 한다(부른 쪽이 `canonicalize`한다 —
+/// 작업 폴더를 임시 폴더로 바꿔 띄우므로 상대 경로는 다른 파일을 가리킨다). `None`이면 돌려주는 `ToolBin.path`는
+/// 맨 이름 `k6`이고 띄울 때마다 PATH에서 찾는다. 이때도 `K6_` 환경 변수는 뺀다.
 pub async fn probe_k6(path: Option<&Path>, cwd: &Path) -> Result<ToolBin, &'static str> {
     let program = path.unwrap_or(Path::new("k6"));
     let finished = run_bounded(Launch {
@@ -126,11 +128,21 @@ fn prepare_dir(scratch: &ScratchDir, key: &str, script_text: &str) -> std::io::R
 
 fn read_summary(dir: &Path) -> Option<Vec<u8>> {
     let file = dir.join(SUMMARY_NAME);
-    let len = std::fs::metadata(&file).ok()?.len();
-    if len > MAX_BODY as u64 {
+    // 열기 전에 일반 파일만 통과시킨다 — FIFO는 열기에서 막히고, 심볼릭 링크는 따라가면 길이 0인 끝없는 파일(`/dev/zero`)일 수 있다.
+    if !std::fs::symlink_metadata(&file).ok()?.is_file() {
         return None;
     }
-    std::fs::read(&file).ok()
+    let handle = std::fs::File::open(&file).ok()?;
+    let meta = handle.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_BODY as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    handle
+        .take(MAX_BODY as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= MAX_BODY).then_some(bytes)
 }
 
 /// k6로 시험 하나를 돌린다. `limit` = 프로세스를 기다릴 시간.
