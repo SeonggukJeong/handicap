@@ -45,6 +45,15 @@ pub struct CaseSpec {
     pub over60: bool,
     /// 비교 시험이면 run마다의 정의. 그 밖의 시험은 None.
     pub compare: Option<CompareDef>,
+    /// 허용 폭을 빌릴 시험의 id. None이면 자기 id의 허용 폭을 쓴다.
+    pub tolerance_id: Option<&'static str>,
+}
+
+impl CaseSpec {
+    /// 허용 폭 함수에 넘기는 id — 빌린 시험이 있으면 그 id.
+    pub fn tol_id(&self) -> &'static str {
+        self.tolerance_id.unwrap_or(self.id)
+    }
 }
 
 /// 비교 시험: 같은 시나리오로 차례로 만드는 run들. run마다의 `CaseSpec`은 부모와 `id`·`title`이 같다.
@@ -179,6 +188,7 @@ fn base(
         steady: None,
         over60: false,
         compare: None,
+        tolerance_id: None,
     }
 }
 
@@ -529,10 +539,16 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
         Suite::Short => short_cases(),
         Suite::Full => full_cases(),
         // 전체 판의 run 하나짜리 시험. 비교 시험과 부하기 용량을 바꾸는 시험(fanout_vu)은 뺀다.
-        Suite::Print => full_cases()
-            .into_iter()
-            .filter(|c| c.compare.is_none() && !matches!(c.prep, Prep::CapacityVus(_)))
-            .collect(),
+        // 그 뒤에 합격 기준을 건 시험 둘(`steps`의 허용 폭을 빌린다)을 덧붙인다.
+        Suite::Print => {
+            let mut v: Vec<CaseSpec> = full_cases()
+                .into_iter()
+                .filter(|c| c.compare.is_none() && !matches!(c.prep, Prep::CapacityVus(_)))
+                .collect();
+            v.push(crit_pass_case());
+            v.push(crit_fail_case());
+            v
+        }
     }
 }
 
@@ -711,6 +727,47 @@ pub fn steps_case(vus: u32, secs: u64) -> CaseSpec {
             node_id: None,
             fanout: None,
         },
+    )
+}
+
+/// `steps`(전체 판 조건)에 합격 기준을 건 시험. 허용 폭은 `steps`에서 빌린다.
+fn crit_case(id: &'static str, title: &'static str, extra: &str, criteria: Value) -> CaseSpec {
+    let mut c = steps_case(10, 20);
+    c.id = id;
+    c.title = title;
+    c.condition = format!("{} · 합격 기준 {extra}", c.condition);
+    c.tolerance_id = Some("steps");
+    c.profile
+        .as_object_mut()
+        .expect("profile은 객체")
+        .insert("criteria".to_string(), criteria);
+    c
+}
+
+pub fn crit_pass_case() -> CaseSpec {
+    crit_case(
+        "crit_pass",
+        "합격 기준 — 모두 지킴",
+        "3개",
+        json!({"max_error_rate": 0.5, "max_p95_ms": 5000, "min_rps": 1}),
+    )
+}
+
+pub fn crit_fail_case() -> CaseSpec {
+    crit_case(
+        "crit_fail",
+        "합격 기준 — 못 지킴",
+        "12개",
+        json!({
+            "max_error_rate": 0.01, "max_p95_ms": 1, "max_mean_ms": 5000, "min_rps": 100000,
+            "max_p50_ms": 5000, "max_p99_ms": 1, "max_max_ms": 1,
+            "max_percentiles_ms": [{ "percentile": 90, "max_ms": 1 }],
+            "max_4xx_count": 0, "max_5xx_count": 0,
+            "step_criteria": [
+                { "metric": "p95_ms", "op": "max", "threshold": 1, "target": "01HX0000000000000000000013" },
+                { "metric": "error_rate", "op": "max", "threshold": 0.5, "target": "01HX0000000000000000000011" }
+            ]
+        }),
     )
 }
 

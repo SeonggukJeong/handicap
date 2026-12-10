@@ -459,7 +459,7 @@ fn stdev_item(
     let measured = summary
         .and_then(|s| s.get("stdev_us"))
         .map_or(f64::NAN, num);
-    let limits = tol.stdev_a_us(spec.id);
+    let limits = tol.stdev_a_us(spec.tol_id());
     let mut item = judge(
         format!("{prefix}본문까지 표준편차"),
         Unit::Micros,
@@ -581,7 +581,7 @@ fn latency_items(
             truth: records.iter().filter_map(|r| capped_last_us(r)).collect(),
             measured: summary,
             missing_note: NO_SUMMARY_STATS,
-            a_us: &|t, st| t.body_a_us(spec.id, st),
+            a_us: &|t, st| t.body_a_us(spec.tol_id(), st),
         };
         let header = BasisSide {
             name: "헤더까지",
@@ -592,7 +592,7 @@ fn latency_items(
                 .collect(),
             measured: step_side("header"),
             missing_note: "리포트에 스텝별 헤더까지 통계가 없음(정답 서버 칸은 p50)",
-            a_us: &|t, st| t.a_us(spec.id, st),
+            a_us: &|t, st| t.a_us(spec.tol_id(), st),
         };
         for (side, key) in [(&body, "body"), (&header, "header")] {
             out.push(count_item(
@@ -1195,9 +1195,9 @@ fn second_latency_item(
     stat: Stat,
 ) -> Item {
     let table_a = if stat == Stat::Mean {
-        tol.second_mean_a_us(spec.id)
+        tol.second_mean_a_us(spec.tol_id())
     } else {
-        tol.second_pct_a_ms(spec.id, stat)
+        tol.second_pct_a_ms(spec.tol_id(), stat)
     };
     let a = table_a.filter(|_| spec.latency != LatencyMode::LowerOnly);
     let (unit, divisor) = if stat == Stat::Mean {
@@ -1773,7 +1773,7 @@ fn steady_items(
             truth: records.iter().filter_map(|r| capped_last_us(r)).collect(),
             measured: stats,
             missing_note: NO_SUMMARY_STATS,
-            a_us: &|t, st| t.body_a_us(spec.id, st),
+            a_us: &|t, st| t.body_a_us(spec.tol_id(), st),
         };
         stat_items(
             spec,
@@ -1956,7 +1956,7 @@ pub fn compare_structured(
         truth: sub.iter().filter_map(|r| capped_last_us(r)).collect(),
         measured: non_null(summary, "stats").filter(|x| x.is_object()),
         missing_note: NO_SUMMARY_STATS,
-        a_us: &|t, st| t.step_a_us(spec.id, "", st),
+        a_us: &|t, st| t.step_a_us(spec.tol_id(), "", st),
     };
     stat_items(
         spec,
@@ -2003,7 +2003,7 @@ pub fn compare_structured(
                 .and_then(|b| non_null(b, "body"))
                 .filter(|b| b.is_object()),
             missing_note: NO_STEP_BODY_STATS,
-            a_us: &|t, st| t.step_a_us(spec.id, d.name, st),
+            a_us: &|t, st| t.step_a_us(spec.tol_id(), d.name, st),
         };
         stat_items(
             spec,
@@ -2414,7 +2414,7 @@ fn parallel_items(
         (Stat::P95, "묶음 시간 p95", "p95_ms", 950),
     ] {
         let t = nearest_rank(&d, q) as f64 / 1000.0;
-        let upper = tol.group_a_ms(spec.id, stat).map(|a| a as f64);
+        let upper = tol.group_a_ms(spec.tol_id(), stat).map(|a| a as f64);
         out.push(judge(
             label.to_string(),
             Unit::Millis,

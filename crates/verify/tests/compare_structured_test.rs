@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use handicap_verify::cases::{
     CaseSpec, MARK_DONE, MARK_KIND_A, MARK_KIND_B, MARK_KIND_C, STEP_ID, Shape, Suite,
-    piece_b_cases, structure_cases, suite,
+    crit_fail_case, crit_pass_case, piece_b_cases, structure_cases, suite,
 };
 use handicap_verify::compare::{
     CaseOutcome, EXTRA_ROWS, Item, Reference, Source, Verdict, compare_any, compare_structured,
@@ -2318,4 +2318,39 @@ fn in_range_keys_are_not_forced() {
     let v = run(&sp, &l, while_report(&sp, &l, 3, 6, three_buckets()));
     assert_eq!(exit_rows(&v), 3);
     assert_eq!(loop_rows(&v), 3);
+}
+
+#[test]
+fn crit_cases_get_upper_limits() {
+    let t = Tolerances::for_os("macos", Suite::Print);
+    let base = spec("steps");
+    let l = steps_log();
+    let ref_items = items(compare_structured(
+        &base,
+        &l,
+        &one(matching_report(&base, &l)),
+        &t,
+    ));
+    for sp in [crit_pass_case(), crit_fail_case()] {
+        let v = items(compare_structured(
+            &sp,
+            &l,
+            &one(matching_report(&sp, &l)),
+            &t,
+        ));
+        for section in ["run 전체", "스텝 a", "스텝 b", "스텝 c"] {
+            for label in [
+                "본문까지 최소",
+                "본문까지 평균",
+                "본문까지 p50",
+                "본문까지 p95",
+                "본문까지 p99",
+            ] {
+                let got = find(&v, section, label);
+                let want = find(&ref_items, section, label);
+                assert!(got.upper.is_some(), "{} {section} / {label}", sp.id);
+                assert_eq!(got.upper, want.upper, "{} {section} / {label}", sp.id);
+            }
+        }
+    }
 }
