@@ -190,7 +190,7 @@ async function checkRunUnguarded({ base, browser, caseId, runId, scope, fetchJso
       result.screens.push({ kind: s.kind, basis: s.basis, bundles: [], opened: false });
       continue;
     }
-    const bundles = checkScreen({ screen, report: basisReport, runId, kind: s.kind, seen });
+    const bundles = checkScreen({ screen, report: basisReport, runId, kind: s.kind, seen, criteria: run.profile?.criteria ?? null });
     result.screens.push({ kind: s.kind, basis: s.basis, bundles, opened: true });
   }
   return { result, seen };

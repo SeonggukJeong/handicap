@@ -521,23 +521,27 @@ const boundaryMs = (r) => (r.slow_us !== undefined && r.slow_us !== null ? r.slo
 /** 판정 기준이 걸린 속도 구간의 허용 몫(화면 코드의 값과 따로 적었다). */
 const ALLOWED = { p95: 0.05, p99: 0.01, p50: 0.5 };
 
-/** 판정 쌍으로 맞댄 칸의 기대 글자: 실측 글자에 꼬리 표시면 `*`. 쌍의 갈래도 센다. */
-function pairCell(pair, seen) {
-  seen.add("속도 구간 판정 쌍 칸");
-  notePair(pair, 1, {}, seen);
-  return pair.tiny ? `${pair.actual}*` : pair.actual;
+/** 기대 글자 + 그 칸을 실제로 맞댈 때만 세는 갈래. */
+const wantCell = (text, mark = null) => ({ text, mark });
+
+/** 판정 쌍으로 맞댄 칸의 기대: 실측 글자에 꼬리 표시면 `*`. 쌍의 갈래는 맞댈 때 센다. */
+function pairCell(pair) {
+  return wantCell(pair.tiny ? `${pair.actual}*` : pair.actual, (seen) => {
+    seen.add("속도 구간 판정 쌍 칸");
+    notePair(pair, 1, {}, seen);
+  });
 }
 
-/** 초과 칸의 기대 글자. 기준 없는 구간 기준(default)은 일반 백분율 글자. */
-function overWant(r, tot, seen) {
+/** 초과 칸의 기대. 기준 없는 구간 기준(default)은 일반 백분율 글자. */
+function overWant(r, tot) {
   const allowed = Object.hasOwn(ALLOWED, r.basis) ? ALLOWED[r.basis] : null;
   const frac = r.over / tot;
-  return allowed === null ? fmtPct(frac) : pairCell(pctPair(frac, allowed, 1), seen);
+  return allowed === null ? wantCell(fmtPct(frac)) : pairCell(pctPair(frac, allowed, 1));
 }
 
-/** 실패 칸의 기대 글자. limit이 null이면 일반 백분율 글자. */
-function failWant(rate, limit, seen) {
-  return limit === null ? fmtPct(rate) : pairCell(pctPair(rate, limit, 1), seen);
+/** 실패 칸의 기대. limit이 null이면 일반 백분율 글자. */
+function failWant(rate, limit) {
+  return limit === null ? wantCell(fmtPct(rate)) : pairCell(pctPair(rate, limit, 1));
 }
 
 export function checkSpeedTable(screen, report, steps, kind, seen, criteria = null) {
@@ -579,24 +583,28 @@ export function checkSpeedTable(screen, report, steps, kind, seen, criteria = nu
     if (widthDiffers(b, t, row)) return;
     if (bandsReadable) {
       labels.forEach((label, j) => {
-        if (want.bands[j] === W.pctUnderTenth) seen.add("0.1% 미만");
-        cmp(b, `${name} ${label}`, strip(cellAt(row, base + 1 + j)), want.bands[j]);
+        const w = want.bands[j];
+        if (w.text === W.pctUnderTenth) seen.add("0.1% 미만");
+        cmp(b, `${name} ${label}`, strip(cellAt(row, base + 1 + j)), w.text);
+        w.mark?.(seen);
       });
     }
-    if (want.fail === W.pctUnderTenth) seen.add("0.1% 미만");
-    cmp(b, `${name} ${W.speedColFail}`, strip(cellAt(row, row.cells.length - 1)), want.fail);
+    if (want.fail.text === W.pctUnderTenth) seen.add("0.1% 미만");
+    cmp(b, `${name} ${W.speedColFail}`, strip(cellAt(row, row.cells.length - 1)), want.fail.text);
+    want.fail.mark?.(seen);
   };
-  const dashes = { bands: Array(labels.length).fill(W.speedDash), fail: W.speedDash };
+  const dash = () => wantCell(W.speedDash);
+  const dashes = { bands: Array.from({ length: labels.length }, dash), fail: dash() };
   const rowWant = (r) => {
     const tot = bandTotal(r);
     if (tot === 0) return dashes.bands;
-    const over = overWant(r, tot, seen);
-    if (twoBand) return [fmtPct(r.within / tot), over];
+    const over = overWant(r, tot);
+    if (twoBand) return [wantCell(fmtPct(r.within / tot)), over];
     if (r.fast == null) {
-      seen.add("합친 구간 칸");
-      return [W.speedWithinMerged(fmtBoundary(boundaryMs(r)), fmtPct(r.within / tot)), "", over];
+      const merged = W.speedWithinMerged(fmtBoundary(boundaryMs(r)), fmtPct(r.within / tot));
+      return [wantCell(merged, (sn) => sn.add("합친 구간 칸")), wantCell(""), over];
     }
-    return [fmtPct(r.fast / tot), fmtPct(r.within / tot), over];
+    return [wantCell(fmtPct(r.fast / tot)), wantCell(fmtPct(r.within / tot)), over];
   };
 
   const table = pairTable(t.rows, steps.main, ids, W.speedTotal);
@@ -612,7 +620,7 @@ export function checkSpeedTable(screen, report, steps, kind, seen, criteria = nu
     if (bandsReadable && (sb === undefined || bandTotal(sb) === 0)) seen.add("빈 속도 구간 줄");
     compareRow(name, row, {
       bands: sb === undefined ? dashes.bands : rowWant(sb),
-      fail: failWant(s.count > 0 ? s.error_count / s.count : 0, stepLimit(criteria, id, "error_rate"), seen),
+      fail: failWant(s.count > 0 ? s.error_count / s.count : 0, stepLimit(criteria, id, "error_rate")),
     });
   }
   if (table.totalRow === null) {
@@ -621,7 +629,7 @@ export function checkSpeedTable(screen, report, steps, kind, seen, criteria = nu
     const { count, errors } = report.summary;
     compareRow(W.speedTotal, table.totalRow, {
       bands: rowWant(bands.overall),
-      fail: count === 0 ? W.speedDash : failWant(errors / count, criteria?.max_error_rate ?? null, seen),
+      fail: count === 0 ? dash() : failWant(errors / count, criteria?.max_error_rate ?? null),
     });
   }
   noteMissingAndExtra(b, table, ids, steps.main, true);

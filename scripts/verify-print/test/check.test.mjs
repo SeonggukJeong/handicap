@@ -1,48 +1,101 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { checkScreen, outOfScope, BRANCHES, missingBranches, expectedBranches } from "../src/check.mjs";
-import { reportSteps, reportSetup, reportOver60, screenSteps, screenFull, setupFixture } from "./fixtures.mjs";
+import {
+  reportSteps,
+  reportSetup,
+  reportOver60,
+  screenSteps,
+  screenFull,
+  setupFixture,
+  reportCritFail,
+  reportCritPass,
+  screenCritFail,
+  screenCritPass,
+  critFailCriteria,
+  critPassCriteria,
+} from "./fixtures.mjs";
+import { configuredCount } from "../src/criteria.mjs";
 
 const RUN = "01M9DPMZ4M30YGTH0ETJD5C52E";
-const check = (screen, report, kind, seen = new Set()) => checkScreen({ screen, report, runId: RUN, kind, seen });
+const check = (screen, report, kind, seen = new Set(), criteria = null) =>
+  checkScreen({ screen, report, runId: RUN, kind, seen, criteria });
+const SENTENCE = "오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다.";
+/** 기준이 없는 A1 화면에 요약 문장 한 줄을 더한 것. */
+const noCrit = (screen) => ({ ...screen, summary: [SENTENCE] });
 
-test("checkScreen standard: eight bundles, summary: five", () => {
-  const std = check(screenFull(), reportSteps(), "standard");
-  assert.deepEqual(std.map((b) => b.name), [
+test("screen_bundle_names: standard has eleven bundles, summary seven, in the plan's order", () => {
+  const std = check(noCrit(screenFull()), reportSteps(), "standard");
+  assert.deepEqual(std.map((x) => x.name), [
     "측정 식별",
     "다른 기준 줄",
     "지표 칸",
     "판정 상자",
+    "요약 문장",
+    "그 밖의 기준",
     "단계별 결과 표",
+    "부록 판정 표",
     "응답 시간 통계 표",
     "준비 스텝 표",
     "응답 속도 구간 표",
   ]);
-  for (const b of std) {
-    assert.deepEqual(b.bad, [], b.name);
-    assert.ok(b.cells >= 1, b.name);
+  for (const x of std) {
+    assert.deepEqual(x.bad, [], x.name);
+    assert.ok(x.cells >= 1, x.name);
   }
   // 리포트에 없어야 하는 절은 「절이 없음」을 맞댄 칸 1개
-  assert.equal(std[6].cells, 1);
-  const sum = check(screenSteps(), reportSteps(), "summary");
-  assert.deepEqual(sum.map((b) => b.name), ["측정 식별", "다른 기준 줄", "지표 칸", "판정 상자", "단계별 결과 표"]);
-  for (const b of sum) assert.deepEqual(b.bad, [], b.name);
+  assert.equal(std[9].cells, 1);
+  const sum = check(noCrit(screenSteps()), reportSteps(), "summary");
+  assert.deepEqual(sum.map((x) => x.name), [
+    "측정 식별",
+    "다른 기준 줄",
+    "지표 칸",
+    "판정 상자",
+    "요약 문장",
+    "그 밖의 기준",
+    "단계별 결과 표",
+  ]);
+  for (const x of sum) {
+    assert.deepEqual(x.bad, [], x.name);
+    assert.ok(x.cells >= 1, x.name);
+  }
+});
+test("no_criteria_screen_all_match: the A1 screen plus one summary line matches in every bundle", () => {
+  for (const x of check(noCrit(screenFull()), reportSteps(), "standard")) assert.deepEqual(x.bad, [], x.name);
+});
+test("crit_fail_screen_all_match: every bundle matches and the awaited branches were all seen", () => {
+  const seen = new Set();
+  const std = check(screenCritFail("standard"), reportCritFail(), "standard", seen, critFailCriteria());
+  for (const x of std) {
+    assert.deepEqual(x.bad, [], x.name);
+    assert.ok(x.cells >= 1, x.name);
+  }
+  assert.deepEqual(expectedBranches("crit_fail").filter((n) => !seen.has(n)), []);
+  const sum = check(screenCritFail("summary"), reportCritFail(), "summary", new Set(), critFailCriteria());
+  for (const x of sum) assert.deepEqual(x.bad, [], x.name);
+});
+test("crit_pass_screen_all_match", () => {
+  const seen = new Set();
+  const std = check(screenCritPass(), reportCritPass(), "standard", seen, critPassCriteria());
+  for (const x of std) assert.deepEqual(x.bad, [], x.name);
+  assert.deepEqual(expectedBranches("crit_pass").filter((n) => !seen.has(n)), []);
 });
 test("checkScreen standard: a setup report brings the setup table in", () => {
-  const screen = { ...screenFull(), ...setupFixture() };
+  const screen = { ...noCrit(screenFull()), ...setupFixture() };
   const std = check(screen, reportSetup(), "standard");
-  for (const b of std) assert.deepEqual(b.bad, [], b.name);
-  assert.ok(std[6].cells > 1);
+  for (const x of std) assert.deepEqual(x.bad, [], x.name);
+  assert.ok(std[9].cells > 1);
 });
 test("checkScreen: a missing statistics section is one bad line in its own bundle", () => {
-  const screen = screenFull();
+  const screen = noCrit(screenFull());
   screen.stats = null;
   const std = check(screen, reportSteps(), "standard");
-  assert.equal(std[5].bad.length, 1);
+  assert.equal(std[8].name, "응답 시간 통계 표");
+  assert.equal(std[8].bad.length, 1);
   assert.equal(std.filter((b) => b.bad.length > 0).length, 1);
 });
 test("checkScreen: the over60 report records the three awaited branches", () => {
-  const screen = screenFull();
+  const screen = noCrit(screenFull());
   screen.kpis[1].value = "0.02초 이상";
   screen.stats.rows[2].cells[6] = "≥ 60,000";
   screen.stats.rows[3].cells[6] = "≥ 60,000";
@@ -54,27 +107,40 @@ test("checkScreen: the over60 report records the three awaited branches", () => 
 test("outOfScope", () => {
   assert.equal(outOfScope({ status: "completed", profile: { criteria: null } }, reportSteps()), null);
   assert.ok(outOfScope({ status: "aborted", profile: {} }, reportSteps()));
-  assert.ok(outOfScope({ status: "completed", profile: { criteria: { max_p95_ms: 1 } } }, reportSteps()));
   assert.ok(outOfScope({ status: "completed", profile: {} }, { ...reportSteps(), stair: {} }));
 });
-test("outOfScope: zero requests and every criteria field", () => {
+test("criteria_run_is_in_scope: criteria with a verdict of the same row count", () => {
+  assert.equal(outOfScope({ status: "completed", profile: { criteria: critFailCriteria() } }, reportCritFail()), null);
+  assert.equal(outOfScope({ status: "completed", profile: { criteria: critPassCriteria() } }, reportCritPass()), null);
+});
+test("criteria_without_verdict_is_out_of_scope", () => {
+  const why = outOfScope({ status: "completed", profile: { criteria: { max_p95_ms: 1 } } }, reportSteps());
+  assert.equal(why, "합격 기준은 있는데 판정이 없는 run은 이 검사의 범위 밖");
+});
+test("verdict_row_count_differs_is_out_of_scope", () => {
+  const report = reportCritFail();
+  report.verdict.criteria.pop();
+  const why = outOfScope({ status: "completed", profile: { criteria: critFailCriteria() } }, report);
+  assert.equal(why, "판정 줄 수가 기준 수와 다른 run은 이 검사의 범위 밖");
+  // 판정은 있는데 기준이 없는 run도 같은 사유다
+  assert.equal(outOfScope({ status: "completed", profile: {} }, reportCritPass()), "판정 줄 수가 기준 수와 다른 run은 이 검사의 범위 밖");
+});
+test("configuredCount counts what the server turns into verdict rows: the 12 crit_fail criteria, 3 crit_pass ones", () => {
+  assert.equal(configuredCount(critFailCriteria()), 12);
+  assert.equal(configuredCount(critFailCriteria()), reportCritFail().verdict.criteria.length);
+  assert.equal(configuredCount(critPassCriteria()), 3);
+  assert.equal(configuredCount(critPassCriteria()), reportCritPass().verdict.criteria.length);
+  // 경고 전용 칸은 기준이 아니다. 백분위 배열은 원소마다, 스텝 기준은 줄마다 한 줄
+  assert.equal(configuredCount({ rps_warmup_seconds: 5 }), 0);
+  assert.equal(configuredCount({ max_percentiles_ms: [{ percentile: 90, max_ms: 1 }, { percentile: 80, max_ms: 1 }] }), 2);
+  assert.equal(configuredCount({ step_criteria: [{}, {}, {}] }), 3);
+  assert.equal(configuredCount(null), 0);
+});
+test("outOfScope: zero requests", () => {
   const zero = reportSteps();
   zero.summary.count = 0;
   assert.ok(outOfScope({ status: "completed", profile: {} }, zero));
-  assert.equal(outOfScope({ status: "completed", profile: {} }, reportSteps()), null);
   assert.equal(outOfScope({ status: "completed" }, reportSteps()), null);
-  const fields = [
-    "max_mean_ms", "max_max_ms", "max_p50_ms", "max_p95_ms", "max_p99_ms", "max_error_rate",
-    "min_rps", "max_4xx_rate", "max_5xx_rate", "max_4xx_count", "max_5xx_count", "min_window_rps",
-  ];
-  for (const f of fields) {
-    assert.ok(outOfScope({ status: "completed", profile: { criteria: { [f]: 0 } } }, reportSteps()), f);
-  }
-  const profile = (criteria) => ({ status: "completed", profile: { criteria } });
-  assert.ok(outOfScope(profile({ max_percentiles_ms: [{ percentile: 90, max_ms: 1 }] }), reportSteps()));
-  assert.ok(outOfScope(profile({ step_criteria: [{ metric: "p95_ms", op: "max", threshold: 1, target: "c" }] }), reportSteps()));
-  // 빈 배열·null·경고 전용 칸은 기준이 아니다
-  assert.equal(outOfScope(profile({ max_percentiles_ms: [], step_criteria: [], max_p95_ms: null, rps_warmup_seconds: 5 }), reportSteps()), null);
 });
 test("expectedBranches: over60 waits for three", () => {
   assert.deepEqual(expectedBranches("over60"), ["평균 「이상」", "통계 60초 칸", "단계별 결과 줄"]);
@@ -88,9 +154,43 @@ test("missingBranches lists what was never compared", () => {
   assert.deepEqual(missingBranches(seen), ["µs 칸", "이어진 표"]);
   assert.deepEqual(missingBranches(new Set()), BRANCHES);
 });
-test("BRANCHES is the nineteen branches the checker compares, each once", () => {
-  assert.equal(BRANCHES.length, 19);
-  assert.equal(new Set(BRANCHES).size, 19);
+test("expected_branches_for_crit_cases", () => {
+  assert.deepEqual(expectedBranches("crit_pass"), ["판정 상자 적합", "지표 칸 달성 줄", "속도 구간 판정 쌍 칸"]);
+  assert.deepEqual(expectedBranches("crit_fail"), [
+    "판정 상자 부적합",
+    "지표 칸 달성 줄",
+    "지표 칸 미달 줄",
+    "본문 판정 표 6줄과 외 줄",
+    "부록 판정 표 8줄",
+    "스텝 기준 줄",
+    "임의 백분위 줄",
+    "속도 구간 판정 쌍 칸",
+  ]);
+  for (const id of ["crit_pass", "crit_fail", "over60"]) for (const n of expectedBranches(id)) assert.ok(BRANCHES.includes(n), n);
+});
+test("branches_cover_every_seen_name: every name the checkers record is in BRANCHES", () => {
+  const seen = new Set();
+  const runs = [
+    () => check(noCrit(screenFull()), reportSteps(), "standard", seen),
+    () => check(screenCritFail("standard"), reportCritFail(), "standard", seen, critFailCriteria()),
+    () => check(screenCritFail("summary"), reportCritFail(), "summary", seen, critFailCriteria()),
+    () => check(screenCritPass(), reportCritPass(), "standard", seen, critPassCriteria()),
+    () => check({ ...noCrit(screenFull()), ...setupFixture() }, reportSetup(), "standard", seen),
+  ];
+  for (const go of runs) go();
+  assert.ok(seen.size > 0);
+  assert.deepEqual([...seen].filter((n) => !BRANCHES.includes(n)), []);
+  // 이 시험들이 밟지 않는 갈래의 이름도 BRANCHES에 있다(plan이 적은 이름 전부)
+  for (const n of [
+    "판정 상자 적합", "판정 상자 부적합", "지표 칸 달성 줄", "지표 칸 미달 줄", "본문 판정 표 6줄과 외 줄", "부록 판정 표",
+    "부록 판정 표 8줄", "스텝 기준 줄", "임의 백분위 줄", "요약판 판정 표", "요약판 판정 한 줄", "판정 쌍 자릿수 늘림",
+    "판정 쌍 꼬리 표시", "잘린 기준 줄", "표본 없는 기준 줄", "두 구간 표", "합친 구간 칸", "속도 구간 판정 쌍 칸",
+    "문장: 모두 지킴", "문장: 넘음·모자람", "문장: 문제 단계", "문장: 오류 흩어짐", "문장: 오류 몫", "문장: 가려진 응답",
+    "문장: 느린 단계", "문장: 오류 없이 끝남",
+  ]) assert.ok(BRANCHES.includes(n), n);
+});
+test("BRANCHES: the nineteen A1 branches plus the twenty-six A2 ones, each once", () => {
+  assert.equal(BRANCHES.length, 45);
+  assert.equal(new Set(BRANCHES).size, 45);
   assert.ok(!BRANCHES.includes("두 구간 속도 표"));
-  for (const n of expectedBranches("over60")) assert.ok(BRANCHES.includes(n), n);
 });

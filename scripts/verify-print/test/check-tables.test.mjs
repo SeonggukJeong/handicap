@@ -748,6 +748,25 @@ test("speed table: the empty-band branch is not recorded when the band cells wer
   assert.ok(!seen.has("빈 속도 구간 줄"));
 });
 
+test("speed table: a branch is recorded only where its cell is compared, not on rows of the wrong width", () => {
+  const r = withBands(reportSteps(), 5000, "p95");
+  const s = headerOf(screenFull(), "5초");
+  s.speed.rows.forEach((row) => row.cells.push("여분")); // 줄 폭이 달라 칸을 맞대지 않는다
+  const seen = new Set();
+  speed(s, r, seen, { max_p95_ms: 5000, max_error_rate: 0.5 });
+  assert.ok(!seen.has("속도 구간 판정 쌍 칸"));
+  assert.ok(!seen.has("판정 쌍 꼬리 표시"));
+});
+test("speed table: the merged-cell branch is not recorded when the band cells were not read", () => {
+  const r = withBands(reportSteps(), 500, "default");
+  Object.assign(r.speed_bands.steps[2], { fast: null, within: 189, over: 21 });
+  const s = headerOf(screenFull(), "500ms");
+  s.speed.headers = ["(머리글이 없음)", "x", "x", "x", "실패"]; // 막대 머리글이 없으면 구간 칸을 읽지 못한다
+  const seen = new Set();
+  speed(s, r, seen);
+  assert.ok(!seen.has("합친 구간 칸"));
+});
+
 // 수정 2 — 머리글(G1)·칸 수(G2). dom.mjs가 머리글 끝에 붙이는 표지 글자.
 const POISON = ["(조각마다 머리글이 다름)", "(머리글이 없음)", "(표가 없음)"];
 const joined = (xs) => xs.join(" | ");

@@ -484,8 +484,9 @@ test("appendix title without a number matches", () => {
   assert.equal(s.appendix.fragments, 1);
 });
 
-test("no_criteria_screen", () => {
-  const s = toScreen(rawWith([section("2. 단계별 결과", table(head6(), [row("① a")]))]));
+test("no_criteria_screen", async () => {
+  const { rawStepsPage } = await import("./fixtures.mjs");
+  const s = toScreen(rawStepsPage());
   assert.deepEqual(s.summary, []);
   assert.deepEqual(s.others, { rows: [], rest: null, oneLine: null });
   assert.equal(s.appendix, null);
@@ -499,4 +500,25 @@ test("ignores_other_tables_in_overview", () => {
 test("criteria rows with fewer than four cells are padded with empty text", () => {
   const s = toScreen(rawWith([section("1. 종합 결과", critTable([[c("a"), c("b")]]))]));
   assert.deepEqual(s.others.rows, [{ name: "a", target: "b", actual: "", judgement: "" }]);
+});
+
+test("others.rest ignores an 「외 」 line in the lead before the table", () => {
+  const s = toScreen(rawWith([section("1. 종합 결과", critTable([critRow("a", "b", "c", "d")]), { lead: ["외 2개 기준 모두 달성"] })]));
+  assert.equal(s.others.rest, null);
+});
+
+test("others.oneLine is found in the notes after the table as well", () => {
+  const s = toScreen(rawWith([section("1. 종합 결과", critTable([critRow("a", "b", "c", "d")]), { notes: ["그 밖의 기준 8개 중 5개 미달 — 표준판 참조"] })]));
+  assert.equal(s.others.oneLine, "그 밖의 기준 8개 중 5개 미달 — 표준판 참조");
+});
+
+test("an appendix section whose table lacks p-criteria counts the fragment but adds no rows", () => {
+  const s = toScreen(
+    rawWith([
+      section("부록 1. 그 밖의 기준 전체", { cls: "p-table", head: critHead(), body: [critRow("a", "b", "c", "d")] }),
+      section("부록 1. 그 밖의 기준 전체 (이어짐)", critTable([critRow("x", "y", "z", "w")])),
+    ]),
+  );
+  assert.equal(s.appendix.fragments, 2);
+  assert.deepEqual(s.appendix.rows.map((r) => r.name), ["x"]);
 });

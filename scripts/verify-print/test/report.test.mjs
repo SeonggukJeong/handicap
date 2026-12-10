@@ -91,8 +91,22 @@ test("html is one self-contained file", () => {
 
 test("html says what was and was not checked (spec §4)", () => {
   const html = renderHtml(args([]));
-  for (const s of ["비교 인쇄 보고서", "계단 부하 run", "그림", "판정 숫자", "요약 문장"]) assert.ok(html.includes(s), s);
+  for (const s of ["비교 인쇄 보고서", "계단 부하 run", "그림"]) assert.ok(html.includes(s), s);
   for (const s of ["이 결과로 확인된 것", "이 결과만으로 판단할 수 없는 것", "이 판에서 나오지 않은 갈래"]) assert.ok(html.includes(s), s);
+});
+
+test("the next-piece note stays on the comparison print line only, and the confirmed list names the verdict boxes and sentences", () => {
+  const html = renderHtml(args([]));
+  assert.equal(html.split("다음 조각에서 다룬다").length - 1, 1);
+  assert.ok(html.includes("비교 인쇄 보고서 — 다음 조각에서 다룬다."));
+  assert.ok(!html.includes("판정 숫자(기준을 건 run의 판정 칸)"));
+  assert.ok(
+    html.includes(
+      "합격 기준을 건 run의 판정 상자·지표 칸의 목표 줄·그 밖의 기준 표·부록 표·속도 구간의 판정 쌍 칸, 그리고 요약 문장 속 숫자를 리포트의 판정 줄에서 만든 기대 글자와 맞댔다.",
+    ),
+  );
+  // 문장이 말하는 단계·코드 분류에 기대는 것은 여전히 확인하지 못한 것이다
+  assert.ok(html.includes("오류로 센 코드의 분류에 기대는 것"));
 });
 
 test("header shows the verdict, measurement line, time and version; attach mode omits the measurement line", () => {

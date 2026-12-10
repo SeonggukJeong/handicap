@@ -233,6 +233,27 @@ export function reportCritFail() {
   return r;
 }
 
+/** crates/verify의 crit_fail 기준 12개(판정 줄 12개와 1:1). */
+export const critFailCriteria = () => ({
+  max_mean_ms: 5000,
+  max_p50_ms: 5000,
+  max_percentiles_ms: [{ percentile: 90, max_ms: 1 }],
+  max_p95_ms: 1,
+  max_p99_ms: 1,
+  max_max_ms: 1,
+  max_error_rate: 0.01,
+  max_4xx_count: 0,
+  max_5xx_count: 0,
+  min_rps: 100000,
+  step_criteria: [
+    { metric: "p95_ms", op: "max", threshold: 1, target: "c" },
+    { metric: "error_rate", op: "max", threshold: 0.5, target: "a" },
+  ],
+});
+
+/** crates/verify의 crit_pass 기준 3개. */
+export const critPassCriteria = () => ({ max_p95_ms: 5000, max_error_rate: 0.5, min_rps: 1 });
+
 /** 표의 한 줄(네 칸) — 손으로 적은 글자. */
 const critRow = (name, target, actual, judgement) => ({ name, target, actual, judgement });
 
@@ -270,7 +291,9 @@ export function screenCritFail(kind = "standard") {
     ...base,
     vbox: { big: "✕ 부적합", sub: "평가한 기준 12개 중 8개 미달" },
     kpis: base.kpis.map((k, i) => ({ ...k, target: targets[i] })),
-    summary: [],
+    summary: ["90% 응답 시간이 기준을 넘었습니다 (측정 37.8ms, 기준 1ms 이하) 외 7개"],
+    stats: statsTable(),
+    speed: speedTable(),
     others: emptyOthers(),
     appendix: null,
   };
@@ -309,8 +332,49 @@ export function screenCritPass() {
     ...base,
     vbox: { big: "● 적합", sub: "평가한 기준 3개 모두 달성" },
     kpis: base.kpis.map((k, i) => ({ ...k, target: targets[i] })),
-    summary: [],
+    summary: ["기준 3개를 모두 지켰습니다"],
+    stats: statsTable(),
+    speed: speedTable(),
     others: emptyOthers(),
     appendix: null,
+  };
+}
+
+// ---- 인쇄 화면의 날것(브라우저가 읽어 온 그대로): 단계별 결과 한 절 ----
+const rawCell = (text, opt = {}) => ({ text, small: [], rowSpan: 1, colSpan: 1, cls: "", nameText: null, ...opt });
+
+/** 기준이 없는 run의 날것 한 쪽(단계별 결과 표 하나). */
+export function rawStepsPage() {
+  const bad = rawCell("▲ 오류 있음오류 10.0%", { small: ["오류 10.0%"] });
+  const head = [
+    [rawCell("단계"), rawCell("요청 수"), rawCell("95% 응답"), rawCell("2xx"), rawCell("500"), rawCell("상태")],
+  ];
+  const line = (name, text, p95, ok, err, status) => [
+    rawCell(`${name} GET /x`, { nameText: name }),
+    rawCell(text),
+    rawCell(p95),
+    rawCell(ok),
+    rawCell(err),
+    status,
+  ];
+  return {
+    meta: [],
+    vbox: null,
+    kpis: [],
+    sections: [
+      {
+        title: "2. 단계별 결과",
+        lead: [],
+        notes: [],
+        table: {
+          head,
+          body: [
+            line("① a", "210", "8ms", "210", "–", rawCell("● 정상")),
+            line("② b", "210", "0.02초", "210", "–", rawCell("● 정상")),
+            line("③ c", "210", "0.04초", "189", "21", bad),
+          ],
+        },
+      },
+    ],
   };
 }

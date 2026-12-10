@@ -396,6 +396,14 @@ test("summary_no_fails_no_block: nothing failed outside the cards means no table
   assert.ok(runAll(withLine, report, "summary").others.bad.length >= 1);
 });
 
+test("summary_zero_failed_rows_with_a_table: the expected count reads 0, not 「0 또는 0」", () => {
+  const report = reportCritFail();
+  report.verdict.criteria = report.verdict.criteria.map((r) => ({ ...r, passed: true }));
+  const got = runAll(summaryScreen([critFailAllRows()[1]], null), report, "summary").others;
+  assert.equal(got.bad.length >= 1, true);
+  assert.equal(got.bad[0].expected, "0");
+});
+
 test("summary_two_rows_is_wrong: five failed rows cannot show two", () => {
   const f = FAILS();
   const { others } = runAll(summaryScreen(f.slice(0, 2), "외 미달 3개 — 표준판 참조"), reportCritFail(), "summary");

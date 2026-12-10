@@ -173,7 +173,7 @@ function summaryOthers(b, shown, others, fails, wantOf, noteRow, seen) {
       b,
       "그 밖의 기준 줄 수",
       k,
-      allowed.includes(k) ? k : `${allowed[0]} 또는 ${allowed[1]}`,
+      allowed.includes(k) ? k : [...new Set(allowed)].join(" 또는 "),
     );
     const want = fails.slice(0, k);
     compareRows(b, "그 밖의 기준", shown.rows, wantOf(want), seen, noteRow(want));

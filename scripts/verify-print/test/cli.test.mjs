@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { reportCritFail, screenCritFail, critFailCriteria } from "./fixtures.mjs";
 import { parseArgs, stageMessage, screensFor, measureLineOf, measureNote, casesOf, defaultOut, assertReportSize, checkRun } from "../src/cli.mjs";
 
 const ID1 = "01M9DPMZ4M30YGTH0ETJD5C52E";
@@ -149,6 +150,23 @@ test("checkRun: a screen that cannot be read is opened:false", async () => {
   const { result } = await checkRun({ base: "http://127.0.0.1:1", browser: fakeBrowser(), caseId: "x", runId: ID1, scope: idle, fetchJson });
   assert.equal(result.note, null);
   assert.deepEqual(result.screens.map((s) => s.opened), [false, false]);
+});
+
+test("checkRun: the run's profile.criteria reaches checkScreen, so the speed table's fail cells pair with the limits", async () => {
+  const report = reportCritFail();
+  const run = { status: "completed", profile: { criteria: critFailCriteria() } };
+  const fetchJson = async (url) => (url.endsWith("/report") ? report : run);
+  const browser = fakeBrowser([screenCritFail("standard"), screenCritFail("summary")]);
+  const { result, seen } = await checkRun({ base: "http://127.0.0.1:1", browser, caseId: "crit_fail", runId: ID1, scope: idle, fetchJson });
+  assert.equal(result.note, null);
+  assert.deepEqual(result.screens.map((x) => x.opened), [true, true]);
+  for (const x of result.screens) for (const b of x.bundles) assert.deepEqual(b.bad, [], b.name);
+  assert.ok(seen.has("속도 구간 판정 쌍 칸"));
+  // 기준을 넘기지 않으면(옛 동작) 그 갈래는 나오지 않는다
+  const bare = { status: "completed", profile: {} };
+  const f2 = async (url) => (url.endsWith("/report") ? { ...report, verdict: undefined } : bare);
+  const r2 = await checkRun({ base: "http://127.0.0.1:1", browser: fakeBrowser([screenCritFail("standard")]), caseId: "x", runId: ID1, scope: idle, fetchJson: f2 });
+  assert.ok(!r2.seen.has("속도 구간 판정 쌍 칸"));
 });
 
 for (const sig of ["SIGINT", "SIGHUP"]) test(`${sig} with the browser up: withCleanup finishes the slow stop and exits 130 (Playwright's own handler must be off)`, async () => {
