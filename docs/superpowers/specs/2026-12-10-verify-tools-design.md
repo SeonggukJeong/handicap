@@ -61,6 +61,7 @@
 | T7 | k6 실행 플래그 `--quiet`·`--no-color`·`--no-usage-report`가 있다. `--new-machine-readable-summary`를 주면 `handleSummary` 인자의 모양이 바뀐다 — 주지 않는다. | `k6 run --help` |
 | T8 | k6 실행 뒤 홈 폴더에 k6가 만든 설정·캐시 폴더가 없다. | `~/Library/Application Support`·`~/.config`·`~/Library/Caches`·`~`의 `k6` 폴더 유무 |
 | T9 | k6는 시간이 끝난 뒤 진행 중인 요청을 기다리고 그 요청을 센다: 응답 3초 · 길이 2초 · VU 2에서 3초 뒤에 끝나고 `http_reqs` 2 · `http_req_duration` 3,002.7ms(서버가 받은 요청 2). 같은 조건의 `constant-arrival-rate`(초당 50 · `maxVUs` 4)는 `http_reqs` 4, `dropped_iterations` 97이다 — VU가 모자라 시작하지 못한 도착을 따로 센다. 이 실측은 기다림이 1초인 경우다(k6의 기다림 한도 `gracefulStop`의 기본값은 문서에서 30초 — 한도를 넘는 경우는 재지 않았다). | `probe-k6-end.sh`의 `k6-end-vus.json`·`k6-end-rate.json` |
+| T10 | 응답을 받지 못한 요청(닫힌 포트)을 k6는 `status` 0으로 주고 **그 요청을 `http_req_duration`·`http_req_waiting`에 0ms로 넣는다**(69,362건 모두 0). `handleSummary`가 돌려주는 열쇠가 상대 경로면 결과 파일은 k6를 띄운 작업 폴더에 생긴다. 결과 JSON에는 경로·호스트 이름이 없다(`options`·`state`·`metrics`·`root_group`). 받은 파일은 실측 폴더의 `out/`에 두었다. | `probe-k6-fixtures.sh`의 `k6-closed.json`·`rel/summary.json` |
 | J1 | `jmeter --version`은 경고 줄·글자 그림 뒤에 `5.6.3`을 찍고 그 뒤에 `Copyright (c) 1999-2024 …`를 찍는다. `N.N.N` 꼴의 첫 무리는 `5.6.3`이다. | `probe-jmeter.sh`의 `jmeter-version.txt` |
 | J2 | 화면 없이 돌리기: `jmeter -n -t <계획.jmx> -l <결과.jtl> -j <로그> -J이름=값 …`. 종료 코드 0. 계획 파일이 틀리면 종료 코드 1이고 표준 출력에 계획 파일의 전체 경로가 든 오류 글이 찍힌다. 돌 때 표준 출력에도 계획 파일의 전체 경로가 찍힌다. | `probe-jmeter.sh`, 처음 틀린 계획으로 돌린 출력 |
 | J3 | 결과 파일(JTL, `-Jjmeter.save.saveservice.output_format=csv -Jjmeter.save.saveservice.print_field_names=true`)은 요청마다 한 줄이고 머리글은 `timeStamp,elapsed,label,responseCode,responseMessage,threadName,dataType,success,failureMessage,bytes,sentBytes,grpThreads,allThreads,URL,Latency,IdleTime,Connect`다. `elapsed`·`Latency`·`Connect`는 **정수 ms**다(1ms 미만 응답은 0). | `jm-slow.jtl`·`jm-err.jtl` |
@@ -150,7 +151,7 @@
 - **R1** `Suite`에 `Tools`를 더하고 CLI `--suite tools`로 고른다. `just verify-tools *ARGS`는 `verify-measurement`와 같은 빌드를 한 뒤 `--suite tools`로 띄우기 방식을 돌린다. 뒤에 붙인 인자는 `handicap-verify`로 넘어간다. `Suite`를 갈래로 나누는 자리(F1)마다 `Tools`의 갈래를 정한다: 허용 폭 표 = 전체 판의 표, 경계 피하기 여유 = 10ms, 판 이름 = 「도구 견주기 판」, `raw.json`의 `suite` = `"tools"`.
 - **R2** `--suite tools`는 띄우기 방식과 붙기 방식 모두에서 돈다. `--allow-remote-controller` 또는 `--allow-pool`과 함께 주면 아무것도 돌리지 않고 사용법 오류(종료 코드 2)다.
 - **R3** 도구 견주기 판의 시험은 다섯이고 순서는 `fixed` · `errors` · `slow_body` · `arrival` · `spread`다. 조건은 전체 판의 같은 id와 글자까지 같다(F6) — 같은 만드는 함수를 부른다. `arrival`·`slow_body`는 그러려고 함수로 떼어 낸다(F7). 떼어 낸 뒤에도 전체 판·짧은 판·인쇄 판의 시험 목록과 조건은 그대로다(기존 테스트가 지킨다, F14).
-- **R4** 실행 파일은 `--k6-bin <경로>`·`--jmeter-bin <경로>`(JMeter의 `bin/jmeter`)로 받고, 안 주면 이름 `k6`·`jmeter`로 `PATH`에서 찾는다. 두 플래그는 `--suite tools`가 아니면 사용법 오류다. 「쓸 수 있다」의 기준은 판 번호를 묻는 명령(k6 `version`, JMeter `--version`)이 30초 안에 종료 코드 0으로 끝나고 출력의 앞 4,096바이트에서 판 번호를 읽을 수 있는 것이다(R17). Java가 없어 JMeter가 뜨지 못하는 것도 이 기준에서 걸린다. 준 경로가 이 기준에 못 미치면 사용법 오류(종료 코드 2)다 — 이 확인은 대상에 붙거나 컨트롤러를 띄우기 전에, run을 하나도 만들기 전에 한다. `PATH`에서 찾은 것이 못 미치거나 없으면 「돌리지 않음」이다.
+- **R4** 실행 파일은 `--k6-bin <경로>`·`--jmeter-bin <경로>`(JMeter의 `bin/jmeter`)로 받고, 안 주면 이름 `k6`·`jmeter`로 `PATH`에서 찾는다. 두 플래그는 `--suite tools`가 아니면 사용법 오류다. 「쓸 수 있다」의 기준은 판 번호를 묻는 명령(k6 `version`, JMeter `--version`)이 30초 안에 종료 코드 0으로 끝나고 출력의 앞 4,096바이트에서 판 번호를 읽을 수 있는 것이다(R17). Java가 없어 JMeter가 뜨지 못하는 것도 이 기준에서 걸린다. 준 경로는 먼저 절대 경로로 바꾼다(도구를 임시 폴더에서 띄우므로 상대 경로는 다른 파일을 가리킨다). 준 경로가 이 기준에 못 미치면 사용법 오류(종료 코드 2)다 — 이 확인은 대상에 붙거나 컨트롤러를 띄우기 전에, run을 하나도 만들기 전에 한다. `PATH`에서 찾은 것이 못 미치거나 없으면 「돌리지 않음」이다.
 
 ### 부하를 거는 법
 
@@ -163,8 +164,8 @@
   | 초당 `r`회 · 슬롯 `m` · `s`초 (`arrival`) | 실행기 `constant-arrival-rate`, `rate: r`, `timeUnit: 1s`, `duration: s초`, `preAllocatedVUs: m`, `maxVUs: m` | `OpenModelThreadGroup` — 일정 `rate(r/sec) even_arrivals(s sec)` (슬롯 상한 없음 · 요청마다 새 연결, J8) |
 
   세 도구 모두 `GET`, HTTP/1.1, 요청 본문·덧붙인 머리 없음, 리다이렉트 따라가지 않음이다(k6는 요청에 `redirects: 0`, JMeter는 `follow_redirects`·`auto_redirects` 모두 `false`). 연결은 재사용한다 — JMeter의 `arrival`만 J8대로 요청마다 새 연결이다.
-- **R7** k6에는 `--quiet --no-color --no-usage-report`를 주고 `--new-machine-readable-summary`와 응답 본문을 버리는 설정(`discardResponseBodies`)은 주지 않는다. JMeter는 `-n -t <계획> -l <결과> -j <로그>`에 `-Jjmeter.save.saveservice.output_format=csv`·`-Jjmeter.save.saveservice.print_field_names=true`를 주어 돌린다. 계획 파일에는 결과를 듣는 요소(리스너)·검사·타이머를 넣지 않는다. JMeter는 판 번호를 물을 때를 포함해 늘 작업 폴더를 임시 폴더(R8b)로 두고 띄운다 — 부른 자리에 `jmeter.log`를 남기지 않게(J10).
-- **R8** k6 스크립트는 검증 도구가 만든 임시 폴더(`create_private_dir`)에 쓰고, 결과 JSON도 그 폴더에 받는다. 스크립트는 `handleSummary`로 결과를 파일에 쓰고, `summaryTrendStats`에 `min`·`avg`·`med`·`p(90)`·`p(95)`·`p(99)`·`max`·`count`를 주며, 상태 코드별 수를 세는 카운터 다섯을 둔다(`st_200`·`st_404`·`st_500`·`st_0`·`st_other`). 스크립트에 넣는 값은 정답 서버 주소·시험 id·숫자 설정뿐이고 모두 검증 도구가 만든 값이다. 임시 폴더는 판이 끝나거나 Ctrl-C로 끊겨도 지운다(띄운 컨트롤러의 임시 폴더와 같은 방식).
+- **R7** k6를 띄울 때는 이름이 `K6_`로 시작하는 환경 변수를 물려주지 않는다(k6는 환경 변수를 스크립트의 설정보다 앞세운다 — 부하 조건이 바뀌거나 결과가 밖으로 나갈 수 있다; JMeter는 `JVM_ARGS`·`JMETER_OPTS`·`HEAP`). k6에는 `--quiet --no-color --no-usage-report`를 주고 `--new-machine-readable-summary`와 응답 본문을 버리는 설정(`discardResponseBodies`)은 주지 않는다. JMeter는 `-n -t <계획> -l <결과> -j <로그>`에 `-Jjmeter.save.saveservice.output_format=csv`·`-Jjmeter.save.saveservice.print_field_names=true`를 주어 돌린다. 계획 파일에는 결과를 듣는 요소(리스너)·검사·타이머를 넣지 않는다. JMeter는 판 번호를 물을 때를 포함해 늘 작업 폴더를 임시 폴더(R8b)로 두고 띄운다 — 부른 자리에 `jmeter.log`를 남기지 않게(J10).
+- **R8** k6 스크립트는 검증 도구가 만든 임시 폴더(`create_private_dir`)에 쓰고, 결과 JSON도 그 폴더에 받는다. 스크립트는 `handleSummary`로 결과를 상대 경로 `summary.json`에 쓰고(k6의 작업 폴더 = 그 임시 폴더, T10), `summaryTrendStats`에 `min`·`avg`·`med`·`p(90)`·`p(95)`·`p(99)`·`max`·`count`를 주며, 상태 코드별 수를 세는 카운터 다섯을 둔다(`st_200`·`st_404`·`st_500`·`st_0`·`st_other`). 스크립트에 넣는 값은 정답 서버 주소·시험 id·숫자 설정뿐이고 모두 검증 도구가 만든 값이다. 임시 폴더는 판이 끝나거나 Ctrl-C로 끊겨도 지운다(띄운 컨트롤러의 임시 폴더와 같은 방식).
 - **R8b** JMeter의 계획 파일(R6의 틀 둘)·결과 파일·로그도 같은 임시 폴더에 둔다. 계획 파일에 넣는 값도 검증 도구가 만든 값뿐이다.
 
 ### 무엇을 맞대는가
@@ -185,7 +186,7 @@
   Handicap 열의 값은 기존 맞대기가 리포트에서 읽는 것과 같은 값이어야 한다 — 같은 리포트를 다시 다른 길로 읽어 다른 수를 만들지 않는다.
 - **R10** 칸의 상태는 둘뿐이다.
   - **값**: 차이 = 도구 값 − 정답 값. 응답 시간의 단위는 µs로 맞춘다(k6는 ms × 1,000을 반올림, JMeter는 정수 ms × 1,000).
-  - **해당 없음**: 그 도구에 그 정의의 값이 없다. 자리가 정해져 있다 — JMeter의 헤더까지 일곱 칸, R9의 「오류 응답이 있는 시험의 Handicap 응답 시간」.
+  - **해당 없음**: 그 도구에 그 정의의 값이 없다. 자리가 정해져 있다 — JMeter의 헤더까지 일곱 칸, R9의 「오류 응답이 있는 시험의 Handicap 응답 시간」, k6의 `st_0`이 1 이상인 실행의 k6 응답 시간 열네 칸(k6는 응답을 받지 못한 요청을 0ms로 표본에 넣는다 — T10. 정답 표본에는 그 요청이 없다).
   - 그 밖(있어야 할 값이 결과에 없음·`null`·유한한 수가 아님·음수, JTL에 있어야 할 칸이 없거나 수가 아님)은 칸의 상태가 아니라 그 도구의 그 시험이 **「실행 실패: 결과를 읽지 못함」**이다(R14). 있어야 할 값 = R9 표에 적힌 열쇠 전부(k6의 `st_*` 카운터만 없으면 0), JTL은 머리글의 `elapsed`·`responseCode` 두 칸. Handicap도 같다: 리포트에 R9의 값이 없으면 도구 견주기에서 Handicap의 그 시험은 「실행 실패: 리포트에 값이 없음」이고(기존 줄은 기존대로 그 값을 불일치로 낸다) 그 시험의 줄은 R11에서 따지지 않는다. 정답 쪽 표본이 0건이라 정답 통계가 없으면 그 줄은 만들지 않고, 그때 그 도구의 그 시험은 「실행 실패: 정답 기록에 응답이 없음」이다.
 - **R11** 「Handicap의 차이가 가장 큼」 표시는 줄마다 하나다.
   - 견줄 상대 = 그 줄에서 칸이 「값」인 다른 도구 전부. Handicap의 칸이 「값」이 아니거나, 상대가 하나도 없거나, 판에서 돌리기로 한 도구 가운데 그 시험에서 실행 실패·돌리지 않음인 것이 하나라도 있으면 따지지 않는다(`null` — 「견줄 수 없음」).
@@ -206,9 +207,9 @@
   - 이유 글은 정해 둔 글과 종료 코드 숫자뿐이다. 도구가 낸 글자(표준 출력·표준 오류·로그)는 보고서·`raw.json`·터미널 어디에도 싣지 않는다 — k6의 오류 글과 JMeter의 표준 출력에는 임시 경로가 들어 있다(J2).
 - **R15** 한 도구의 실행 실패는 다른 도구와 다음 시험을 막지 않는다. Handicap의 그 시험이 실행 실패여도 다른 도구는 돈다. 예외는 「부하가 아직 돌고 있을 수 있는」 때다:
   - Handicap의 run을 멈추지 못했으면(기존 `halted`) 그 시험의 남은 도구와 뒤 시험의 모든 도구가 「돌리지 않음」이다(Handicap의 뒤 시험은 기존 그대로 「돌리지 않음」).
-  - 도구 프로세스를 죽이지 못했거나 죽인 뒤에도 정답 기록이 정착하지 않으면 같은 식으로 그 뒤를 모두 돌리지 않는다.
+  - 도구 프로세스를 죽이지 못했거나, 도구가 끝난 뒤(죽였든 스스로 끝났든) 정답 기록이 정착하지 않으면 같은 식으로 그 뒤를 모두 돌리지 않는다. 이때 Handicap의 뒤 시험의 사유는 「앞에서 돈 것이 끝났는지 알 수 없어 돌리지 않음」이다(run을 멈추지 못한 것이 아니므로 기존 사유 글을 쓰지 않는다).
   - 기존 `not_reached`(부하기가 정답 서버에 닿지 못함)는 Handicap만의 사정이다 — Handicap의 뒤 시험은 기존대로 돌리지 않고, 다른 도구는 계속 돈다.
-- **R16** 도구 프로세스는 검증 도구가 끝나거나 Ctrl-C를 받으면 함께 끝난다(남지 않는다). JMeter는 셸 스크립트가 Java를 띄우므로 직접 띄운 자식만 죽이면 Java가 남는다 — 유닉스에서는 도구를 자기 프로세스 묶음으로 띄우고(표준 라이브러리 `CommandExt::process_group(0)`), 끝낼 때(시간 넘김·Ctrl-C·검증 도구가 끝날 때의 정리)는 그 묶음 전체에 `kill -KILL -<묶음 번호>`를 보낸다(`kill` 명령을 띄운다 — 새 크레이트를 더하지 않는다). 이 길은 조각 A에서 만들고 가짜 도구 테스트(자식을 하나 더 띄우는 `sh`)로 본다. Windows에서는 자식의 자식이 남을 수 있다 — Windows 실측과 함께 미룬다(§5). 도구의 표준 출력·표준 오류는 읽는 양에 상한을 둔다(`MAX_BODY`).
+- **R16** 도구 프로세스는 검증 도구가 끝나거나 Ctrl-C·`SIGTERM`·`SIGHUP`을 받으면 함께 끝난다(남지 않는다 — `SIGKILL`로 죽은 검증 도구는 어쩔 수 없다). JMeter는 셸 스크립트가 Java를 띄우므로 직접 띄운 자식만 죽이면 Java가 남는다 — 유닉스에서는 도구를 자기 프로세스 묶음으로 띄우고(표준 라이브러리 `CommandExt::process_group(0)`), 끝낼 때(시간 넘김·Ctrl-C·검증 도구가 끝날 때의 정리)는 그 묶음 전체에 `kill -KILL -<묶음 번호>`를 보낸다(`kill` 명령을 띄운다 — 새 크레이트를 더하지 않는다). 이 길은 조각 A에서 만들고 가짜 도구 테스트(자식을 하나 더 띄우는 `sh`)로 본다. Windows에서는 자식의 자식이 남을 수 있다 — Windows 실측과 함께 미룬다(§5). 도구의 표준 출력·표준 오류는 읽는 양에 상한을 둔다(`MAX_BODY`).
 - **R17** 판 번호는 도구의 출력에서 숫자와 점으로 된 첫 `N.N.N` 꼴만 읽어 싣는다(T1 — k6는 `2.4.0`이 `go1.27.4`보다 앞에 온다, J1 — JMeter는 `5.6.3`이 `1999-2024`보다 앞에 온다). 그 밖의 글자는 싣지 않는다.
 
 ### 보고서 · `raw.json` · 터미널

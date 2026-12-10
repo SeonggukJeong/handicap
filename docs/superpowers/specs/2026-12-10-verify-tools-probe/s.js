@@ -4,6 +4,7 @@ import { Counter } from 'k6/metrics';
 const st200 = new Counter('st_200');
 const st404 = new Counter('st_404');
 const st500 = new Counter('st_500');
+const st0 = new Counter('st_0');
 const stOther = new Counter('st_other');
 
 const scenario =
@@ -28,6 +29,7 @@ export default function () {
   if (r.status === 200) st200.add(1);
   else if (r.status === 404) st404.add(1);
   else if (r.status === 500) st500.add(1);
+  else if (r.status === 0) st0.add(1);
   else stOther.add(1);
 }
 
