@@ -90,7 +90,6 @@ export function changeLead(kind, cls, info) {
   if (cut) return `${arrow} ${W.cmpCutNoPct}`;
   const word = fell ? (kind === "ms" ? W.cmpShortened : W.cmpDecreased) : W.cmpIncreased;
   if (isNew) return `${arrow} ${W.cmpIsNew}`;
-  if (pct === null) return W.dash;
   const n = Math.round(pct * 100);
   return `${arrow} ${n === 0 ? W.cmpUnderOne(word) : W.cmpPct(n, word)}`;
 }
@@ -183,6 +182,8 @@ export function metricRows(beforeReport, afterReport) {
     else if (cut) cls = cutDirection(bv, av, cutB, cutA) ?? "none";
 
     const texts = pairTexts(spec.kind, bv, av, !cut && (cls === "better" || cls === "worse") && bv !== av);
+    const baseTexts = pairTexts(spec.kind, bv, av, false);
+    const extended = !missB && !missA && (texts.b !== baseTexts.b || texts.a !== baseTexts.a);
     let beforeText = missB ? W.cmpNotMeasured : texts.b;
     let afterText = missA ? W.cmpNotMeasured : texts.a;
     // 평균은 분포가 잘렸으면 하한이라 「이상」(통계 칸이 있는 쪽만)
@@ -205,6 +206,7 @@ export function metricRows(beforeReport, afterReport) {
       standardOnly: spec.standardOnly === true,
       isNew,
       pct,
+      extended,
     };
   });
 }

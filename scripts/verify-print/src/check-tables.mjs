@@ -386,7 +386,7 @@ const NUMBER = /\d[\d,]*/g;
 const skeleton = (text) => text.replace(NUMBER, "#");
 
 /** 열린 모델이면 「슬롯」 문장. UI(`buildPrintDoc.ts` → `deriveLoadMode`, `loadModel.ts`)와 같은 순서로 `report.run.profile`에서 가른다. */
-function isOpenLoop(report) {
+export function isOpenLoop(report) {
   const p = report.run?.profile;
   if (p === null || typeof p !== "object") return false;
   if (p.stair) return true;

@@ -156,7 +156,10 @@ test("metric_rows_no_passed_side", () => {
 });
 
 test("metric_rows_no_stats", () => {
-  const rows = metricRows(rep({ noStats: true, p95: 40 }), rep({ noStats: true, p95: 20 }));
+  const rows = metricRows(
+    rep({ noStats: true, p99: 60, p95: 40, mean: 100 }),
+    rep({ noStats: true, p99: 30, p95: 20, mean: 50 }),
+  );
   for (const key of ["p90_ms", "max_ms"]) {
     const r = byKey(rows, key);
     assert.equal(r.beforeText, "–", key);
@@ -167,6 +170,27 @@ test("metric_rows_no_stats", () => {
   assert.equal(p95.beforeText, "0.04초");
   assert.equal(p95.afterText, "0.02초");
   assert.equal(p95.lead, "▼ 50% 단축");
+  // 통계 칸이 없으면 99%·평균도 정수 ms 칸을 읽는다
+  const p99 = byKey(rows, "p99_ms");
+  assert.equal(p99.beforeText, "0.06초");
+  assert.equal(p99.afterText, "0.03초");
+  assert.equal(p99.cls, "better");
+  const mean = byKey(rows, "mean_ms");
+  assert.equal(mean.beforeText, "0.10초");
+  assert.equal(mean.afterText, "0.05초");
+  assert.equal(mean.cls, "better");
+});
+
+test("metric_rows_extended_flag", () => {
+  // 기본 글자가 같아 자릿수를 늘린 줄만 extended
+  const rows = metricRows(rep({ count: 1_000_000, errors: 100 }), rep({ count: 1_000_000, errors: 700 }));
+  const err = byKey(rows, "error_rate");
+  assert.equal(err.beforeText, "0.01%");
+  assert.equal(err.afterText, "0.07%");
+  assert.equal(err.extended, true);
+  assert.equal(byKey(rows, "rps").extended, false);
+  const plain = metricRows(rep(), rep({ errors: 25 }));
+  assert.equal(byKey(plain, "error_rate").extended, false);
 });
 
 test("metric_rows_cut_after", () => {

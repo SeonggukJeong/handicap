@@ -356,7 +356,12 @@ function cmpMap() {
     cmpCodeZeroed: [
       lines,
       "codeZeroed",
-      ["plain(`'${label}'의 `)", "strong(`${code} ${n}건이 0건`)", 'plain("이 되었습니다.")'],
+      [
+        "codeZeroed: (label: string, code: string, n: string): LinePart[] => [",
+        "plain(`'${label}'의 `)",
+        "strong(`${code} ${n}건이 0건`)",
+        'plain("이 되었습니다.")',
+      ],
     ],
     cmpCodeReduced: [
       lines,
@@ -377,6 +382,7 @@ function cmpMap() {
       lines,
       "setupFailed",
       [
+        "setupFailed: (",
         'const verb = rose ? "늘었습니다" : "줄었습니다";',
         "`준비 실패가 ${before}에서 ${after}${josa(after, \"으로/로\")} ${verb}.`",
         'unit === "user" ? ["사용자", "명"] : ["슬롯", "개"]',
