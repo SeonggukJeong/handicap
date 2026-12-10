@@ -8,7 +8,7 @@ import { reportSteps, reportSetup, reportOver60, screenSteps, screenFull, statsT
 const stepsOf = (r) => scenarioSteps(r.scenario_yaml);
 const step = (s, r = reportSteps(), kind = "standard", seen = new Set()) => checkStepTable(s, r, stepsOf(r), kind, seen);
 const stats = (s, r = reportSteps(), seen = new Set()) => checkStatsTable(s, r, stepsOf(r), "standard", seen);
-const speed = (s, r = reportSteps(), seen = new Set()) => checkSpeedTable(s, r, stepsOf(r), "standard", seen);
+const speed = (s, r = reportSteps(), seen = new Set(), criteria = undefined) => checkSpeedTable(s, r, stepsOf(r), "standard", seen, criteria);
 const setup = (s, r = reportSetup(), seen = new Set()) => checkSetupTable(s, r, stepsOf(r), "standard", seen);
 const setupScreen = () => ({ ...screenFull(), ...setupFixture() });
 const noBad = (b) => assert.deepEqual(b.bad, []);
@@ -466,19 +466,152 @@ test("speed table: a step without a band row is all long dashes, not a missing r
   assert.equal(b.bad.length, 1);
   assert.equal(b.bad[0].expected, W.speedDash);
 });
-test("speed table: null fast is reported as not-yet-compared, never as a match", () => {
-  const r = reportSteps();
-  r.speed_bands.overall.fast = null;
-  r.speed_bands.steps.forEach((x) => (x.fast = null));
+// ---- 기준을 건 시험·두 구간 표·합친 칸(verify-print A2 Task 5). 화면 글자는 손으로 적었다. ----
+const withBands = (r, slowMs, basis) => {
+  r.speed_bands.overall = { ...r.speed_bands.overall, slow_ms: slowMs, basis };
+  r.speed_bands.steps.forEach((x) => Object.assign(x, { slow_ms: slowMs, basis }));
+  return r;
+};
+const headerOf = (s, b) => {
+  s.speed.headers[2] = `1초–${b}`;
+  s.speed.headers[3] = `${b} 초과`;
+  return s;
+};
+
+test("speed_three_band_with_criteria: over cell and fail cell pair with the criteria", () => {
+  const r = withBands(reportSteps(), 5000, "p95");
+  const s = headerOf(screenFull(), "5초");
+  const criteria = { max_p95_ms: 5000, max_error_rate: 0.5 };
+  const seen = new Set();
+  const b = speed(s, r, seen, criteria);
+  noBad(b);
+  assert.equal(b.cells, 4 * 4 + 2 + 1);
+  assert.ok(seen.has("속도 구간 판정 쌍 칸"));
+  // c 줄 초과 32건 / 630건 = 5.079…% → 「5.1%」
+  const r32 = withBands(reportSteps(), 5000, "p95");
+  Object.assign(r32.speed_bands.steps[2], { fast: 598, within: 0, over: 32 });
+  const s32 = headerOf(screenFull(), "5초");
+  s32.speed.rows[2].cells = ["", "94.9%", "0.0%", "5.1%", "▲ 10.0%"];
+  noBad(speed(s32, r32, new Set(), criteria));
+  s32.speed.rows[2].cells[3] = "5.0%";
+  assert.equal(speed(s32, r32, new Set(), criteria).bad.length, 1);
+  // 31건 / 630건 = 4.92…% → 「4.9%」
+  const r31 = withBands(reportSteps(), 5000, "p95");
+  Object.assign(r31.speed_bands.steps[2], { fast: 599, within: 0, over: 31 });
+  const s31 = headerOf(screenFull(), "5초");
+  s31.speed.rows[2].cells = ["", "95.1%", "0.0%", "4.9%", "▲ 10.0%"];
+  noBad(speed(s31, r31, new Set(), criteria));
+  s31.speed.rows[2].cells[3] = "5.0%";
+  assert.equal(speed(s31, r31, new Set(), criteria).bad.length, 1);
+});
+test("speed_pair_digits_grow: the over cell grows digits until it differs from the allowance", () => {
+  const r = withBands(reportSteps(), 3000, "p95");
+  Object.assign(r.speed_bands.steps[2], { fast: 94996, within: 0, over: 5004 });
   const s = screenFull();
-  s.speed.headers = ["응답 속도 비율", "1초–3초", "3초 초과", "실패"];
-  s.speed.rows.forEach((row) => row.cells.splice(1, 1));
+  s.speed.rows[2].cells = ["", "95.0%", "0.0%", "5.004%", "▲ 10.0%"];
+  const seen = new Set();
+  noBad(speed(s, r, seen));
+  assert.ok(seen.has("판정 쌍 자릿수 늘림"));
+  s.speed.rows[2].cells[3] = "5.0%";
+  const b = speed(s, r);
+  assert.equal(b.bad.length, 1);
+  assert.equal(b.bad[0].expected, "5.004%");
+});
+test("speed_star_missing: a fail rate that equals the limit to six digits carries a star", () => {
+  const criteria = { max_error_rate: 0.1000000001 };
+  const s = screenFull();
+  s.speed.rows[2].cells[4] = "▲ 10.0%*";
+  const seen = new Set();
+  noBad(speed(s, reportSteps(), seen, criteria));
+  assert.ok(seen.has("판정 쌍 꼬리 표시"));
+  s.speed.rows[2].cells[4] = "▲ 10.0%";
+  const b = speed(s, reportSteps(), new Set(), criteria);
+  assert.equal(b.bad.length, 1);
+  assert.equal(b.bad[0].expected, "10.0%*");
+});
+test("speed_star_without_criteria: a star on a cell that has no criteria is a mismatch", () => {
+  const s = screenFull();
+  s.speed.rows[1].cells[3] = "0.0%*";
+  assert.equal(speed(s).bad.length, 1);
+  const t = screenFull();
+  t.speed.rows[1].cells[4] = "0.0%*";
+  assert.equal(speed(t).bad.length, 1);
+});
+test("speed_step_error_limit: only the step with its own error_rate criterion shows a pair text", () => {
+  const r = reportSteps();
+  r.steps[0].error_count = 7; // a: 7 / 210 = 3.333…%
+  const criteria = { step_criteria: [{ op: "max", target: "a", metric: "error_rate", threshold: 0.0333 }] };
+  const s = screenFull();
+  s.speed.rows[0].cells[4] = "3.333%";
+  noBad(speed(s, r, new Set(), criteria));
+  s.speed.rows[0].cells[4] = "3.3%";
+  const b = speed(s, r, new Set(), criteria);
+  assert.equal(b.bad.length, 1);
+  assert.equal(b.bad[0].expected, "3.333%");
+  // 기준이 없으면 같은 줄도 소수 첫째 자리
+  assert.equal(speed(s, r).bad.length, 0);
+});
+test("speed_two_band: every row has fast null, so the table has within / over / fail only", () => {
+  const r = withBands(reportSteps(), 1, "p95");
+  r.speed_bands.overall = { ...r.speed_bands.overall, fast: null, within: 609 };
+  r.speed_bands.steps.forEach((x) => Object.assign(x, { fast: null, within: x.fast }));
+  const row = (name, cells) => ({ name, cells, smalls: cells.map(() => []) });
+  const s = screenFull();
+  s.speed = {
+    headers: ["응답 속도 비율", "1ms 이내", "1ms 초과", "실패"],
+    rows: [
+      row("① a", ["", "100.0%", "0.0%", "0.0%"]),
+      row("② b", ["", "100.0%", "0.0%", "0.0%"]),
+      row("③ c", ["", "100.0%", "0.0%", "▲ 10.0%"]),
+      row("모든 단계", ["", "100.0%", "0.0%", "3.3%"]),
+    ],
+    fragments: 1,
+  };
   const seen = new Set();
   const b = speed(s, r, seen);
-  assert.deepEqual(b.bad.map((x) => x.where), ["두 구간 표"]);
-  assert.equal(b.bad[0].expected, "아직 맞대지 않음");
-  assert.ok(!seen.has("두 구간 속도 표"));
-  assert.ok(b.cells >= 1);
+  noBad(b);
+  assert.ok(seen.has("두 구간 표"));
+  assert.equal(b.cells, 4 * 3 + 2 + 1);
+  s.speed.rows[1].cells[1] = "99.0%";
+  assert.equal(speed(s, r).bad.length, 1);
+  s.speed.rows[1].cells[1] = "100.0%";
+  s.speed.headers[2] = "2ms 초과";
+  assert.equal(speed(s, r).bad.length, 1);
+});
+test("speed_merged_row / speed_merged_row_empty: a row with fast null in a three-band table is one merged cell", () => {
+  const r = withBands(reportSteps(), 500, "default");
+  Object.assign(r.speed_bands.steps[2], { fast: null, within: 189, over: 21 });
+  const s = headerOf(screenFull(), "500ms");
+  s.speed.rows[2].cells = ["", "500ms 이내 90.0%", "", "10.0%", "▲ 10.0%"];
+  const seen = new Set();
+  noBad(speed(s, r, seen));
+  assert.ok(seen.has("합친 구간 칸"));
+  s.speed.rows[2].cells[2] = "0.0%";
+  assert.equal(speed(s, r).bad.length, 1);
+  // 구간 건수가 모두 0이면 합친 칸이 아니라 「—」 셋
+  const e = withBands(reportSteps(), 500, "default");
+  Object.assign(e.speed_bands.steps[2], { fast: null, within: 0, over: 0 });
+  const t = headerOf(screenFull(), "500ms");
+  const dash = W.speedDash;
+  t.speed.rows[2].cells = ["", dash, dash, dash, "▲ 10.0%"];
+  const seenE = new Set();
+  noBad(speed(t, e, seenE));
+  assert.ok(!seenE.has("합친 구간 칸"));
+  t.speed.rows[2].cells = ["", "500ms 이내 0.0%", "", dash, "▲ 10.0%"];
+  assert.ok(speed(t, e).bad.length >= 1);
+});
+test("speed_mixed_boundaries_skip_header: no header boundary comparison when rows differ", () => {
+  const r = reportSteps();
+  r.speed_bands.steps[0].slow_ms = 1000;
+  const s = screenFull();
+  s.speed.headers[2] = "아무 글자";
+  s.speed.headers[3] = "아무 글자 초과";
+  const b = speed(s, r);
+  noBad(b);
+  assert.equal(b.cells, 4 * 4 + 1);
+});
+test("speed_no_criteria_unchanged: the A1 call with five arguments still passes", () => {
+  noBad(checkSpeedTable(screenFull(), reportSteps(), stepsOf(reportSteps()), "standard", new Set()));
 });
 test("speed table: a step that did not run has a long dash in the fail cell too", () => {
   const r = reportSteps();
@@ -608,7 +741,7 @@ test("speed table: the empty-band branch is not recorded when the band cells wer
   r.speed_bands.steps = r.speed_bands.steps.filter((x) => x.step_id !== "c");
   r.speed_bands.steps.forEach((x) => (x.fast = null));
   const s = screenFull();
-  s.speed.headers = ["응답 속도 비율", "1초–3초", "3초 초과", "실패"];
+  s.speed.headers = ["(머리글이 없음)", "3초 이내", "3초 초과", "실패"]; // 막대 머리글이 없으면 구간 칸을 맞대지 않는다
   s.speed.rows.forEach((row) => row.cells.splice(1, 1));
   const seen = new Set();
   speed(s, r, seen);

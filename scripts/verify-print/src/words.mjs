@@ -51,6 +51,8 @@ export const W = {
   speedColFail: "실패", // ko.ts: print.speed.colFail
   speedHeadWithin: (b) => `1초–${b}`, // ko.ts: print.speed.headWithin
   speedHeadOver: (b) => `${b} 초과`, // ko.ts: print.speed.headOver
+  speedHeadIn: (b) => `${b} 이내`, // ko.ts: print.speed.headIn
+  speedWithinMerged: (b, p) => `${b} 이내 ${p}`, // ko.ts: print.speed.withinMerged
   setupClosedPrefix: "가상 사용자 ", // ko.ts: print.setup.closed.prefix
   setupClosedUnit: "명", // ko.ts: print.setup.closed.unit
   setupClosedGa: "이", // ko.ts: print.setup.closed.ga

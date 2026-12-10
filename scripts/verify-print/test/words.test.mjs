@@ -93,6 +93,8 @@ const MAP = {
   speedColFail: [["print", "speed"], "colFail", "실패"],
   speedHeadWithin: [["print", "speed"], "headWithin", ["headWithin: (b: string) => `1초–${b}`"]],
   speedHeadOver: [["print", "speed"], "headOver", ["headOver: (b: string) => `${b} 초과`"]],
+  speedHeadIn: [["print", "speed"], "headIn", ["headIn: (b: string) => `${b} 이내`"]],
+  speedWithinMerged: [["print", "speed"], "withinMerged", ["withinMerged: (b: string, p: string) => `${b} 이내 ${p}`"]],
   setupClosedPrefix: [["print", "setup", "closed"], "prefix", "가상 사용자 "],
   setupClosedUnit: [["print", "setup", "closed"], "unit", "명"],
   setupClosedGa: [["print", "setup", "closed"], "ga", "이"],
@@ -276,6 +278,8 @@ test("table-check function words produce the template's output", () => {
   assert.equal(W.remainderLine(2, "오류 1 · 주의 1"), "나머지 2개 단계: 오류 1 · 주의 1 (전체 목록은 표준판)");
   assert.equal(W.speedHeadWithin("3초"), "1초–3초");
   assert.equal(W.speedHeadOver("3초"), "3초 초과");
+  assert.equal(W.speedHeadIn("3초"), "3초 이내");
+  assert.equal(W.speedWithinMerged("500ms", "90.0%"), "500ms 이내 90.0%");
   assert.equal(W.msExact("1,500"), "1,500ms");
   assert.equal(W.setupKindCount("연결 거부", "2"), "연결 거부 2");
   assert.equal(W.setupCodeCount("200", "5"), "200: 5");

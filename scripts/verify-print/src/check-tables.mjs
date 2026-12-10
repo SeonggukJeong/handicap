@@ -2,7 +2,8 @@
 // 화면에서 읽은 글자와 기대 글자는 대상에서 온 글자 그대로 Bundle.bad에 싣는다(자르기·이스케이프는 보고서 쪽).
 // 기대 글자는 한 곳(cmp)에서 norm()을 거쳐 화면 글자(이미 norm을 거친 것)와 맞댄다.
 import { W, ERROR_KIND_LABELS } from "./words.mjs";
-import { norm, fmtCount, fmtPct, fmtMs, statCell, setupMs, fmtBoundary, hasSample } from "./format.mjs";
+import { norm, fmtCount, fmtPct, fmtMs, statCell, setupMs, fmtBoundary, hasSample, pctPair } from "./format.mjs";
+import { stepLimit, notePair } from "./criteria.mjs";
 import { pairRows } from "./steps.mjs";
 import { bundle, compare } from "./check-head.mjs";
 
@@ -529,8 +530,29 @@ export function checkSetupTable(screen, report, steps, kind, seen) {
 const GLYPH = /^[▲✕]\s*/u;
 const bandTotal = (r) => (r.fast ?? 0) + r.within + r.over;
 const boundaryMs = (r) => (r.slow_us !== undefined && r.slow_us !== null ? r.slow_us / 1000 : r.slow_ms);
+/** 판정 기준이 걸린 속도 구간의 허용 몫(화면 코드의 값과 따로 적었다). */
+const ALLOWED = { p95: 0.05, p99: 0.01, p50: 0.5 };
 
-export function checkSpeedTable(screen, report, steps, kind, seen) {
+/** 판정 쌍으로 맞댄 칸의 기대 글자: 실측 글자에 꼬리 표시면 `*`. 쌍의 갈래도 센다. */
+function pairCell(pair, seen) {
+  seen.add("속도 구간 판정 쌍 칸");
+  notePair(pair, 1, {}, seen);
+  return pair.tiny ? `${pair.actual}*` : pair.actual;
+}
+
+/** 초과 칸의 기대 글자. 기준 없는 구간 기준(default)은 일반 백분율 글자. */
+function overWant(r, tot, seen) {
+  const allowed = Object.hasOwn(ALLOWED, r.basis) ? ALLOWED[r.basis] : null;
+  const frac = r.over / tot;
+  return allowed === null ? fmtPct(frac) : pairCell(pctPair(frac, allowed, 1), seen);
+}
+
+/** 실패 칸의 기대 글자. limit이 null이면 일반 백분율 글자. */
+function failWant(rate, limit, seen) {
+  return limit === null ? fmtPct(rate) : pairCell(pctPair(rate, limit, 1), seen);
+}
+
+export function checkSpeedTable(screen, report, steps, kind, seen, criteria = null) {
   const b = bundle("응답 속도 구간 표");
   const t = screen.speed;
   const bands = report.speed_bands;
@@ -541,7 +563,8 @@ export function checkSpeedTable(screen, report, steps, kind, seen) {
   const byId = reportStepsById(report);
   const ids = [...byId.keys()];
   const stepBands = new Map(bands.steps.map((s) => [s.step_id, s]));
-  const twoBand = bands.overall.fast == null || bands.steps.some((s) => s.fast == null);
+  const twoBand = bands.overall.fast == null && bands.steps.every((s) => s.fast == null);
+  if (twoBand) seen.add("두 구간 표");
   const base = t.headers.indexOf(W.speedColBar);
   const failHeader = t.headers[t.headers.length - 1];
   if (failHeader !== W.speedColFail) {
@@ -552,23 +575,22 @@ export function checkSpeedTable(screen, report, steps, kind, seen) {
     b.cells += 1;
     b.bad.push({ where: `머리글 ${W.speedColBar}`, shown: "(없음)", expected: W.speedColBar });
   }
-  const bandsReadable = !twoBand && base >= 0;
-  if (twoBand) {
-    b.bad.push({ where: "두 구간 표", shown: "구간 칸 건너뜀", expected: "아직 맞대지 않음" });
-  }
+  const bandsReadable = base >= 0;
 
   const uniform = bands.steps.every((s) => boundaryMs(s) === boundaryMs(bands.overall));
   if (bandsReadable && uniform) {
     const B = fmtBoundary(boundaryMs(bands.overall));
-    cmp(b, "머리글 경계(이내 칸)", t.headers[base + 2] ?? NO_CELL, W.speedHeadWithin(B));
-    cmp(b, "머리글 경계(초과 칸)", t.headers[base + 3] ?? NO_CELL, W.speedHeadOver(B));
+    const at = base + (twoBand ? 1 : 2);
+    cmp(b, "머리글 경계(이내 칸)", t.headers[at] ?? NO_CELL, twoBand ? W.speedHeadIn(B) : W.speedHeadWithin(B));
+    cmp(b, "머리글 경계(초과 칸)", t.headers[at + 1] ?? NO_CELL, W.speedHeadOver(B));
   }
 
+  const labels = twoBand ? ["이내 구간", "초과 구간"] : ["빠른 구간", "중간 구간", "초과 구간"];
   const strip = (text) => (text === NO_CELL ? text : text.replace(GLYPH, ""));
   const compareRow = (name, row, want) => {
     if (widthDiffers(b, t, row)) return;
     if (bandsReadable) {
-      ["빠른 구간", "중간 구간", "초과 구간"].forEach((label, j) => {
+      labels.forEach((label, j) => {
         if (want.bands[j] === W.pctUnderTenth) seen.add("0.1% 미만");
         cmp(b, `${name} ${label}`, strip(cellAt(row, base + 1 + j)), want.bands[j]);
       });
@@ -576,12 +598,17 @@ export function checkSpeedTable(screen, report, steps, kind, seen) {
     if (want.fail === W.pctUnderTenth) seen.add("0.1% 미만");
     cmp(b, `${name} ${W.speedColFail}`, strip(cellAt(row, row.cells.length - 1)), want.fail);
   };
-  const dashes = { bands: Array(3).fill(W.speedDash), fail: W.speedDash };
+  const dashes = { bands: Array(labels.length).fill(W.speedDash), fail: W.speedDash };
   const rowWant = (r) => {
     const tot = bandTotal(r);
-    return tot === 0
-      ? dashes.bands
-      : [r.fast ?? 0, r.within, r.over].map((n) => fmtPct(n / tot));
+    if (tot === 0) return dashes.bands;
+    const over = overWant(r, tot, seen);
+    if (twoBand) return [fmtPct(r.within / tot), over];
+    if (r.fast == null) {
+      seen.add("합친 구간 칸");
+      return [W.speedWithinMerged(fmtBoundary(boundaryMs(r)), fmtPct(r.within / tot)), "", over];
+    }
+    return [fmtPct(r.fast / tot), fmtPct(r.within / tot), over];
   };
 
   const table = pairTable(t.rows, steps.main, ids, W.speedTotal);
@@ -597,7 +624,7 @@ export function checkSpeedTable(screen, report, steps, kind, seen) {
     if (bandsReadable && (sb === undefined || bandTotal(sb) === 0)) seen.add("빈 속도 구간 줄");
     compareRow(name, row, {
       bands: sb === undefined ? dashes.bands : rowWant(sb),
-      fail: fmtPct(s.count > 0 ? s.error_count / s.count : 0),
+      fail: failWant(s.count > 0 ? s.error_count / s.count : 0, stepLimit(criteria, id, "error_rate"), seen),
     });
   }
   if (table.totalRow === null) {
@@ -606,7 +633,7 @@ export function checkSpeedTable(screen, report, steps, kind, seen) {
     const { count, errors } = report.summary;
     compareRow(W.speedTotal, table.totalRow, {
       bands: rowWant(bands.overall),
-      fail: count === 0 ? W.speedDash : fmtPct(errors / count),
+      fail: count === 0 ? W.speedDash : failWant(errors / count, criteria?.max_error_rate ?? null, seen),
     });
   }
   noteMissingAndExtra(b, table, ids, steps.main, true);
