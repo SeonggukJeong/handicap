@@ -72,3 +72,34 @@ test("fmtBoundary: multiples of 1000 are seconds, others exact ms", () => {
   assert.equal(f.fmtBoundary(500), "500ms");
   assert.equal(f.fmtBoundary(60000), "60초");
 });
+
+test("pctText", () => {
+  assert.equal(f.pctText(0, 1), "0.0%");
+  assert.equal(f.pctText(0.0004, 1), "0.1% 미만"); // 0.04% → 0.0으로 반올림
+  assert.equal(f.pctText(0.0007, 1), "0.1%"); // fmtPct라면 「0.1% 미만」 — 다른 규칙이다
+  assert.equal(f.pctText(0.00004, 2), "0.01% 미만");
+  assert.equal(f.pctText(0.0333, 2), "3.33%");
+  assert.equal(f.pctText(1, 2), "100.00%");
+});
+test("pair digits", () => {
+  assert.deepEqual(f.pctPair(0.05, 0.05, 1), { actual: "5.0%", threshold: "5.0%", tiny: false, digits: 1 });
+  assert.deepEqual(f.pctPair(0.0333, 0.01, 2), { actual: "3.33%", threshold: "1.00%", tiny: false, digits: 2 });
+  assert.deepEqual(f.pctPair(0.05004, 0.05, 1), { actual: "5.004%", threshold: "5.000%", tiny: false, digits: 3 });
+  assert.deepEqual(f.pctPair(0.050000004, 0.05, 1), { actual: "5.0%", threshold: "5.0%", tiny: true, digits: 1 });
+  assert.deepEqual(f.rpsPair(99.96, 100), { actual: "99.96건/초", threshold: "100.00건/초", tiny: false, digits: 2 });
+  assert.deepEqual(f.rpsPair(1234.5, 100000), { actual: "1,234.5건/초", threshold: "100,000.0건/초", tiny: false, digits: 1 });
+});
+test("criterionPair", () => {
+  assert.deepEqual(f.criterionPair("p95_ms", 43.2104, 1), { actual: "43.21ms", threshold: "1ms", tiny: false, digits: null });
+  assert.deepEqual(f.criterionPair("p95_ms", 1.0004, 1), { actual: "1ms", threshold: "1ms", tiny: true, digits: null });
+  assert.deepEqual(f.criterionPair("max_ms", 60000, 1, true), { actual: "≥ 60,000ms", threshold: "1ms", tiny: false, digits: null });
+  assert.deepEqual(f.criterionPair("5xx_count", 1234, 0), { actual: "1,234건", threshold: "0건", tiny: false, digits: null });
+  assert.deepEqual(f.criterionPair("error_rate", 0.0333, 0.01), { actual: "3.33%", threshold: "1.00%", tiny: false, digits: 2 });
+  assert.deepEqual(f.criterionPair("rps", 99.96, 100), f.rpsPair(99.96, 100));
+  assert.deepEqual(f.criterionPair("whatever", 3, 4), { actual: "3", threshold: "4", tiny: false, digits: null });
+});
+test("pair_regressions", () => {
+  assert.notEqual(f.pctPair(0.0333, 0.01, 2).actual, "3.3%");
+  assert.notEqual(f.pctPair(0.05004, 0.05, 1).actual, "5.00%");
+  assert.equal(f.pctPair(0.050000004, 0.05, 1).tiny, true);
+});

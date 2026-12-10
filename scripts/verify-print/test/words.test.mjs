@@ -139,6 +139,10 @@ const MAP = {
   secContinued: [["print", "section"], "continued", " (이어짐)"],
   metaIdent: [["print", "doc"], "metaIdent", "측정 식별"],
   metaBasisOther: [["print", "doc"], "metaBasisOther", "참고"],
+  pctUnder: [fmt, "pctUnder", ["pctUnder: (unit: string) => `${unit}% 미만`"]],
+  tiny: [fmt, "tiny", "(기준과 차이가 아주 작음)"],
+  countUnit: [["print", "criteria"], "count", ["count: (n: string) => `${n}건`"]],
+  noSample: [["report", "sample"], "noSample", "통과한 요청 없음"],
 };
 
 test("every W entry is tied to a ko.ts key in the map", () => {
@@ -174,6 +178,8 @@ test("function words produce the template's output", () => {
   assert.equal(W.otherLine("유지 구간", "1.0", "5 ms", "0.0%"), "유지 구간: 초당 요청 1.0 · p95 5 ms · 오류 0.0%");
   assert.equal(W.otherLine("전체 구간", "1.0", null, "0.0%"), "전체 구간: 초당 요청 1.0 · p95 — · 오류 0.0%");
   assert.equal(W.errorSmall("10.0%"), "오류 10.0%");
+  assert.equal(W.pctUnder("0.01"), "0.01% 미만");
+  assert.equal(W.countUnit("1,234"), "1,234건");
 });
 
 test("section title words are the number-less tail of the ko.ts titles", () => {

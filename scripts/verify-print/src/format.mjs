@@ -94,3 +94,68 @@ export function fmtBoundary(ms) {
   });
   return W.msExact(text);
 }
+
+const MAX_DIGITS = 6;
+
+function roundTo(v, d) {
+  return Math.round(v * 10 ** d) / 10 ** d;
+}
+
+/** R31: 백분율 글자 — d자리 반올림이 0이 되는 양수는 「…% 미만」. */
+export function pctText(fraction, d) {
+  const p = roundTo(fraction * 100, d);
+  if (fraction > 0 && p === 0) return W.pctUnder((10 ** -d).toFixed(d));
+  return `${p.toFixed(d)}%`;
+}
+
+/** R31: 처리량 글자 — 소수 자릿수 d 고정, 천 단위 쉼표, 단위. */
+export function rpsText(v, d) {
+  const s = roundTo(v, d).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+  return `${s}${W.rpsUnit}`;
+}
+
+/** R31: 시간(ms) 글자 — 소수 셋째 자리 반올림, 뒤 0 없음, 천 단위 쉼표. */
+export function msExactText(ms) {
+  const s = (Math.round(ms * 1000) / 1000).toLocaleString("en-US", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 3,
+  });
+  return W.msExact(s);
+}
+
+/** 값이 다르면 base…6자리에서 글자가 처음 달라지는 자리로, 끝내 같으면 base 자리·tiny. */
+function digitPair(actual, threshold, base, text) {
+  if (actual !== threshold) {
+    for (let d = base; d <= MAX_DIGITS; d++) {
+      const a = text(actual, d);
+      const t = text(threshold, d);
+      if (a !== t) return { actual: a, threshold: t, tiny: false, digits: d };
+    }
+    return { actual: text(actual, base), threshold: text(threshold, base), tiny: true, digits: base };
+  }
+  return { actual: text(actual, base), threshold: text(threshold, base), tiny: false, digits: base };
+}
+
+export function pctPair(actual, threshold, base) {
+  return digitPair(actual, threshold, base, pctText);
+}
+
+export function rpsPair(actual, threshold) {
+  return digitPair(actual, threshold, 1, rpsText);
+}
+
+/** R31: 판정 쌍(실측·기준)의 기대 글자. 지표 이름 끝으로 갈래를 고른다. */
+export function criterionPair(metric, actual, threshold, capped = false) {
+  if (metric.endsWith("_ms")) {
+    const a = msExactText(actual);
+    const t = msExactText(threshold);
+    if (capped) return { actual: `≥ ${a}`, threshold: t, tiny: false, digits: null };
+    return { actual: a, threshold: t, tiny: actual !== threshold && a === t, digits: null };
+  }
+  if (metric.endsWith("_rate")) return pctPair(actual, threshold, 2);
+  if (metric === "rps" || metric === "min_window_rps") return rpsPair(actual, threshold);
+  if (metric.endsWith("_count")) {
+    return { actual: W.countUnit(fmtCount(actual)), threshold: W.countUnit(fmtCount(threshold)), tiny: false, digits: null };
+  }
+  return { actual: String(actual), threshold: String(threshold), tiny: false, digits: null };
+}

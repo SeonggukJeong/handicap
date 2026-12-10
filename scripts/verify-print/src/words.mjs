@@ -89,6 +89,10 @@ export const W = {
   secContinued: " (이어짐)", // ko.ts: print.section.continued
   metaIdent: "측정 식별", // ko.ts: print.doc.metaIdent
   metaBasisOther: "참고", // ko.ts: print.doc.metaBasisOther
+  pctUnder: (unit) => `${unit}% 미만`, // ko.ts: print.fmt.pctUnder
+  tiny: "(기준과 차이가 아주 작음)", // ko.ts: print.fmt.tiny
+  countUnit: (n) => `${n}건`, // ko.ts: print.criteria.count
+  noSample: "통과한 요청 없음", // ko.ts: report.sample.noSample
 };
 
 /** 전송 실패 종류(와이어 글자) → 화면 낱말. ko.ts: report.errorKinds.labels (test/words.test.mjs가 열쇠마다 대조한다). */
