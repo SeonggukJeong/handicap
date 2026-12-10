@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use crate::cases::{CaseSpec, CompareDef, Prep, Shape, Suite, scenario_yaml, suite};
 use crate::compare::{
-    CaseOutcome, UNREACHABLE_REASON, compare_with_seconds_at, second_frame, steady_info, steady_key,
+    CaseOutcome, UNREACHABLE_REASON, compare_with_seconds_at, handicap_tool_values, second_frame,
+    steady_info, steady_key,
 };
 use crate::exports::{CellCheck, ExportFile, export_items};
 use crate::exports_compare::{CompareFile, compare_export_items};
@@ -16,6 +17,9 @@ use crate::record::{CaseLog, Ending};
 use crate::seconds::request_span;
 use crate::server::TruthServer;
 use crate::tolerance::{Tolerances, default_edge_margin_ms};
+use crate::tools::{ALL_TOOLS, Side, ToolKind, ToolRow, build_rows, order_for, truth_of};
+use crate::tools_proc::ScratchDir;
+use crate::tools_run::{RunState, ToolBin, ToolRun, run_k6_case};
 use crate::wake::{Stalls, WakeDelay, WakeProbe, stall_limit_us};
 
 pub const MIN_VERSION: (u64, u64, u64) = (0, 19, 0);
@@ -763,6 +767,8 @@ pub struct Bounds {
     pub drop_reports: bool,
     /// 참이면 비교한 시험마다 내보낸 파일과 리포트를 맞댄 칸을 `CaseResult::export_checks`에 남긴다.
     pub dump_exports: bool,
+    /// None = 도구 견주기 판이 아님. Handicap은 넣지 않는다.
+    pub tools: Option<Vec<(ToolKind, ToolPlan)>>,
 }
 
 impl Default for Bounds {
@@ -774,8 +780,138 @@ impl Default for Bounds {
             only: None,
             drop_reports: false,
             dump_exports: false,
+            tools: None,
         }
     }
+}
+
+/// 판 전체에서 그 도구를 돌리는가.
+pub enum ToolPlan {
+    Use(ToolBin),
+    Skip(&'static str),
+}
+
+pub struct ToolStatus {
+    pub kind: ToolKind,
+    pub version: Option<String>,
+    pub skipped: Option<&'static str>,
+}
+
+pub struct CaseTools {
+    pub order: Vec<ToolKind>,
+    pub runs: Vec<ToolRun>,
+    pub rows: Vec<ToolRow>,
+}
+
+pub const TOOL_HALTED: &str = "앞에서 돈 것이 끝났는지 알 수 없어 돌리지 않음";
+
+/// Handicap의 그 시험을 도구 견주기의 한 실행으로. 「돌리지 않음」 사유 넷은 기존 루프가 `ExecFailed`로 내므로
+/// 여기서 `Skipped`로 옮긴다(기존 `CaseOutcome`은 그대로 둔다).
+pub fn handicap_run(
+    spec: &CaseSpec,
+    outcome: &CaseOutcome,
+    log: &CaseLog,
+    reports: &BTreeMap<String, Value>,
+    wake: Option<WakeDelay>,
+    stalls: Option<Stalls>,
+) -> ToolRun {
+    let mut side = None;
+    let state = match outcome {
+        CaseOutcome::Compared(_) => match truth_of(log) {
+            Err(m) => RunState::Failed(m.to_string()),
+            Ok(truth) => match handicap_tool_values(spec, reports, truth.error_responses) {
+                Err(m) => RunState::Failed(m.to_string()),
+                Ok(values) => {
+                    side = Some(Side {
+                        tool: ToolKind::Handicap,
+                        truth,
+                        values,
+                    });
+                    RunState::Ran
+                }
+            },
+        },
+        CaseOutcome::ExecFailed(m)
+            if [
+                HALTED_REASON,
+                NOT_REACHED_REASON,
+                SETTING_DIRTY_REASON,
+                TOOL_HALTED,
+            ]
+            .contains(&m.as_str()) =>
+        {
+            RunState::Skipped(m.clone())
+        }
+        CaseOutcome::ExecFailed(m) => RunState::Failed(m.clone()),
+        CaseOutcome::Skipped(m) => RunState::Skipped(m.clone()),
+    };
+    ToolRun {
+        kind: ToolKind::Handicap,
+        state,
+        requests: log.records.len() as u64,
+        new_conn_requests: log.records.iter().filter(|r| r.first_on_conn).count() as u64,
+        wake,
+        stalls,
+        side,
+        log: None,
+        may_still_run: false,
+    }
+}
+
+/// 시험 하나의 실행들에서 줄을 만든다. `runs`는 돌리기로 한 도구 전부(Handicap 포함), 순서 무관.
+pub fn case_tools(order: Vec<ToolKind>, mut runs: Vec<ToolRun>) -> CaseTools {
+    runs.sort_by_key(|r| ALL_TOOLS.iter().position(|k| *k == r.kind));
+    let complete = runs.iter().all(|r| matches!(r.state, RunState::Ran));
+    let sides: Vec<Side> = runs.iter().filter_map(|r| r.side.clone()).collect();
+    let rows = if sides.is_empty() {
+        Vec::new()
+    } else {
+        build_rows(&sides, complete)
+    };
+    CaseTools { order, runs, rows }
+}
+
+fn skipped_run(kind: ToolKind) -> ToolRun {
+    ToolRun {
+        kind,
+        state: RunState::Skipped(TOOL_HALTED.to_string()),
+        requests: 0,
+        new_conn_requests: 0,
+        wake: None,
+        stalls: None,
+        side: None,
+        log: None,
+        may_still_run: false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_tool(
+    kind: ToolKind,
+    plans: &[(ToolKind, ToolPlan)],
+    server: &TruthServer,
+    spec: &CaseSpec,
+    scratch: &ScratchDir,
+    os: &str,
+    keep_records: bool,
+    tool_halted: &mut bool,
+) -> ToolRun {
+    if *tool_halted {
+        return skipped_run(kind);
+    }
+    let bin = plans.iter().find_map(|(k, p)| match p {
+        ToolPlan::Use(b) if *k == kind => Some(b),
+        _ => None,
+    });
+    let run = match (kind, bin) {
+        (ToolKind::K6, Some(bin)) => {
+            let limit = Duration::from_secs(spec.duration_secs + RUN_EXTRA_SECS);
+            run_k6_case(server, bin, spec, scratch, limit, os, keep_records).await
+        }
+        _ => skipped_run(kind),
+    };
+    *tool_halted |= run.may_still_run;
+    run
 }
 
 type StructureSummary = (Vec<(String, u64, u64)>, Option<(u64, u64)>);
@@ -848,6 +984,8 @@ pub struct CaseResult {
     pub compare: bool,
     /// 붙기 방식의 비교 시험만: 만든 run의 id, 만든 순서(실패한 run 포함). 그 밖은 빈 벡터.
     pub run_ids: Vec<String>,
+    /// 도구 견주기 판만 Some.
+    pub tools: Option<CaseTools>,
 }
 
 pub struct SuiteResult {
@@ -865,6 +1003,8 @@ pub struct SuiteResult {
     /// `--only`로 시험 하나만 돌렸으면 그 id.
     pub only: Option<String>,
     pub cases: Vec<CaseResult>,
+    /// 도구 견주기 판이 아니면 빈 벡터.
+    pub tools: Vec<ToolStatus>,
 }
 
 struct Executed {
@@ -1308,6 +1448,7 @@ pub async fn run_suite_with(
         .to_string();
     let os = std::env::consts::OS;
     let mut specs = suite(kind);
+    let positions: Vec<&'static str> = specs.iter().map(|s| s.id).collect();
     if let Some(only) = &bounds.only {
         specs.retain(|s| s.id == only);
         if specs.is_empty() {
@@ -1326,16 +1467,63 @@ pub async fn run_suite_with(
         .context("정답 서버를 띄우지 못함")?;
     server.set_edge_margin_ms(edge_margin_ms);
     let c = client();
+    let scratch = match &bounds.tools {
+        Some(_) => {
+            Some(ScratchDir::create().map_err(|_| anyhow!("도구용 임시 폴더를 만들지 못함"))?)
+        }
+        None => None,
+    };
     let mut cases = Vec::new();
     let mut halted = false;
+    let mut tool_halted = false;
     let mut not_reached = false;
     let mut settings_dirty = false;
     for spec in specs {
+        let tool_ctx = bounds.tools.as_deref().zip(scratch.as_ref());
+        let mut order = Vec::new();
+        let mut tool_runs: Vec<ToolRun> = Vec::new();
+        let mut back = Vec::new();
+        if let Some((plans, scratch)) = tool_ctx {
+            let position = positions.iter().position(|id| *id == spec.id).unwrap_or(0);
+            order = order_for(position, &ALL_TOOLS);
+            order.retain(|k| {
+                *k == ToolKind::Handicap
+                    || plans
+                        .iter()
+                        .any(|(pk, p)| pk == k && matches!(p, ToolPlan::Use(_)))
+            });
+            let at = order
+                .iter()
+                .position(|k| *k == ToolKind::Handicap)
+                .unwrap_or(0);
+            back = order.split_off(at + 1);
+            for k in order.iter().filter(|k| **k != ToolKind::Handicap) {
+                tool_runs.push(
+                    run_tool(
+                        *k,
+                        plans,
+                        &server,
+                        &spec,
+                        scratch,
+                        os,
+                        keep_records,
+                        &mut tool_halted,
+                    )
+                    .await,
+                );
+            }
+        }
         let mut wake = None;
         let mut stall_log = None;
         let mut skipped = None;
         let mut created: Vec<String> = Vec::new();
-        let result = if halted || not_reached {
+        let result = if tool_halted && !halted {
+            Err(Failure {
+                run_id: None,
+                reason: TOOL_HALTED.to_string(),
+                still_running: false,
+            })
+        } else if halted || not_reached {
             Err(Failure {
                 run_id: None,
                 reason: if halted {
@@ -1483,6 +1671,9 @@ pub async fn run_suite_with(
                 )
             }
         };
+        if tool_ctx.is_some() {
+            tool_halted |= halted;
+        }
         let count = |e: Ending| log.records.iter().filter(|r| r.ending == e).count() as u64;
         let endings = [
             count(Ending::Responded),
@@ -1503,6 +1694,16 @@ pub async fn run_suite_with(
         let stalls = stall_limit_us(os)
             .zip(stall_log)
             .map(|(limit, l)| l.numbered(limit, span));
+        if tool_ctx.is_some() {
+            tool_runs.push(handicap_run(
+                &spec,
+                &outcome,
+                &log,
+                &reports,
+                wake.clone(),
+                stalls.clone(),
+            ));
+        }
         cases.push(CaseResult {
             id: spec.id,
             title: spec.title,
@@ -1546,7 +1747,30 @@ pub async fn run_suite_with(
             } else {
                 Vec::new()
             },
+            tools: None,
         });
+        if let Some((plans, scratch)) = tool_ctx {
+            for k in &back {
+                tool_runs.push(
+                    run_tool(
+                        *k,
+                        plans,
+                        &server,
+                        &spec,
+                        scratch,
+                        os,
+                        keep_records,
+                        &mut tool_halted,
+                    )
+                    .await,
+                );
+            }
+            let mut full = order;
+            full.extend(back);
+            if let Some(last) = cases.last_mut() {
+                last.tools = Some(case_tools(full, tool_runs));
+            }
+        }
     }
     Ok(SuiteResult {
         version: target.version.clone(),
@@ -1560,5 +1784,22 @@ pub async fn run_suite_with(
         edge_margin_default: edge_margin_ms == default_edge_margin_ms(kind),
         only: bounds.only.clone(),
         cases,
+        tools: bounds
+            .tools
+            .iter()
+            .flatten()
+            .map(|(kind, plan)| match plan {
+                ToolPlan::Use(b) => ToolStatus {
+                    kind: *kind,
+                    version: Some(b.version.clone()),
+                    skipped: None,
+                },
+                ToolPlan::Skip(why) => ToolStatus {
+                    kind: *kind,
+                    version: None,
+                    skipped: Some(why),
+                },
+            })
+            .collect(),
     })
 }

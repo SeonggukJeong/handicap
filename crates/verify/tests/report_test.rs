@@ -87,6 +87,7 @@ fn case(id: &'static str, title: &'static str, outcome: CaseOutcome) -> CaseResu
         over60: false,
         compare: false,
         run_ids: Vec::new(),
+        tools: None,
     }
 }
 
@@ -103,6 +104,7 @@ fn suite(cases: Vec<CaseResult>) -> SuiteResult {
         edge_margin_default: true,
         only: None,
         cases,
+        tools: Vec::new(),
     }
 }
 

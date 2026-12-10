@@ -303,3 +303,239 @@ async fn script_file_is_written_where_the_tool_runs() {
         script(server.addr(), KEY, Load::Vus { vus: 20, secs: 30 })
     );
 }
+mod case_tools_tests {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    use handicap_verify::cases::{CaseSpec, STEP_ID, Suite, suite};
+    use handicap_verify::compare::{CaseOutcome, NO_REPORT_VALUE};
+    use handicap_verify::driver::{
+        HALTED_REASON, NOT_REACHED_REASON, SETTING_DIRTY_REASON, TOOL_HALTED, case_tools,
+        handicap_run,
+    };
+    use handicap_verify::record::{CaseLog, Ending, Record, Tags};
+    use handicap_verify::tools::{Lat, Side, ToolKind, Values, truth_of};
+    use handicap_verify::tools_run::{RunState, ToolRun};
+    use serde_json::{Value, json};
+
+    fn spec() -> CaseSpec {
+        suite(Suite::Tools)
+            .into_iter()
+            .find(|c| c.id == "fixed")
+            .unwrap()
+    }
+
+    fn record(base: Instant, i: u64) -> Record {
+        let t_read = base + Duration::from_millis(i);
+        Record {
+            seq: i,
+            first_on_conn: i == 0,
+            t_read,
+            wall_read_us: 0,
+            wall_sent_us: None,
+            wall_after_us: None,
+            t_head: Some(t_read + Duration::from_micros(20_000)),
+            t_last: Some(t_read + Duration::from_micros(20_000)),
+            status: 200,
+            body_bytes: 0,
+            ending: Ending::Responded,
+            tags: Tags::default(),
+            mark: 0,
+        }
+    }
+
+    fn log3() -> CaseLog {
+        let base = Instant::now();
+        CaseLog {
+            records: (0..3).map(|i| record(base, i)).collect(),
+            overflowed: false,
+        }
+    }
+
+    fn stats(base: u64) -> Value {
+        json!({
+            "min_us": base, "mean_us": base, "p50_us": base, "p90_us": base,
+            "p95_us": base, "p99_us": base, "max_us": base, "stdev_us": 0, "capped": false
+        })
+    }
+
+    fn reports() -> BTreeMap<String, Value> {
+        BTreeMap::from([(
+            String::new(),
+            json!({
+                "summary": { "count": 3, "stats": stats(20_000) },
+                "status_distribution": { "200": 3 },
+                "latency_basis": {
+                    "selected": "body",
+                    "steps": [{ "step_id": STEP_ID, "header": stats(20_000), "body": stats(20_000) }]
+                }
+            }),
+        )])
+    }
+
+    fn handicap(outcome: &CaseOutcome, rep: &BTreeMap<String, Value>) -> ToolRun {
+        handicap_run(&spec(), outcome, &log3(), rep, None, None)
+    }
+
+    fn k6(state: RunState, with_side: bool) -> ToolRun {
+        let side = with_side.then(|| Side {
+            tool: ToolKind::K6,
+            truth: truth_of(&log3()).unwrap(),
+            values: Values {
+                requests: 3.0,
+                codes: [3.0, 0.0, 0.0, 0.0, 0.0],
+                body: Lat::Stats([20_000.0; 7]),
+                header: Lat::Stats([20_000.0; 7]),
+            },
+        });
+        ToolRun {
+            kind: ToolKind::K6,
+            state,
+            requests: 3,
+            new_conn_requests: 1,
+            wake: None,
+            stalls: None,
+            side,
+            log: None,
+            may_still_run: false,
+        }
+    }
+
+    #[test]
+    fn both_ran_gives_rows_with_marks() {
+        let h = handicap(&CaseOutcome::Compared(Vec::new()), &reports());
+        assert!(matches!(h.state, RunState::Ran), "{:?}", h.state);
+        assert_eq!(h.requests, 3);
+        assert_eq!(h.new_conn_requests, 1);
+        let ct = case_tools(
+            vec![ToolKind::Handicap, ToolKind::K6],
+            vec![k6(RunState::Ran, true), h],
+        );
+        assert!(!ct.rows.is_empty());
+        let row = ct.rows.iter().find(|r| r.label == "요청 수").unwrap();
+        assert!(row.handicap_largest.is_some());
+    }
+
+    #[test]
+    fn k6_failed_keeps_handicap_rows_without_marks() {
+        let h = handicap(&CaseOutcome::Compared(Vec::new()), &reports());
+        let ct = case_tools(
+            vec![ToolKind::Handicap, ToolKind::K6],
+            vec![h, k6(RunState::Failed("종료 코드 1".to_string()), false)],
+        );
+        assert_eq!(ct.runs.len(), 2);
+        assert!(!ct.rows.is_empty());
+        for r in &ct.rows {
+            assert_eq!(r.cells.len(), 1, "{}", r.label);
+            assert_eq!(r.cells[0].tool, ToolKind::Handicap);
+            assert_eq!(r.handicap_largest, None, "{}", r.label);
+        }
+    }
+
+    #[test]
+    fn marks_need_every_planned_tool_to_have_run() {
+        let h = handicap(&CaseOutcome::Compared(Vec::new()), &reports());
+        let ct = case_tools(
+            vec![ToolKind::Handicap, ToolKind::K6],
+            vec![h, k6(RunState::Failed("종료 코드 1".to_string()), true)],
+        );
+        assert!(!ct.rows.is_empty());
+        for r in &ct.rows {
+            assert_eq!(r.handicap_largest, None, "{}", r.label);
+        }
+    }
+
+    #[test]
+    fn handicap_exec_failed_keeps_its_counts() {
+        let h = handicap(
+            &CaseOutcome::ExecFailed("run이 failed로 끝남".to_string()),
+            &BTreeMap::new(),
+        );
+        assert!(
+            matches!(&h.state, RunState::Failed(m) if m == "run이 failed로 끝남"),
+            "{:?}",
+            h.state
+        );
+        assert_eq!(h.requests, 3);
+        assert!(h.side.is_none());
+        let ct = case_tools(
+            vec![ToolKind::Handicap, ToolKind::K6],
+            vec![h, k6(RunState::Ran, true)],
+        );
+        assert!(!ct.rows.is_empty());
+        for r in &ct.rows {
+            assert_eq!(r.cells.len(), 1, "{}", r.label);
+            assert_eq!(r.cells[0].tool, ToolKind::K6);
+            assert_eq!(r.handicap_largest, None, "{}", r.label);
+        }
+    }
+
+    #[test]
+    fn handicap_skipped_is_skipped_not_failed() {
+        let h = handicap(
+            &CaseOutcome::Skipped("조건을 만들 수 없음".to_string()),
+            &BTreeMap::new(),
+        );
+        assert!(
+            matches!(&h.state, RunState::Skipped(m) if m == "조건을 만들 수 없음"),
+            "{:?}",
+            h.state
+        );
+        for reason in [
+            TOOL_HALTED,
+            HALTED_REASON,
+            NOT_REACHED_REASON,
+            SETTING_DIRTY_REASON,
+        ] {
+            let h = handicap(
+                &CaseOutcome::ExecFailed(reason.to_string()),
+                &BTreeMap::new(),
+            );
+            assert!(
+                matches!(&h.state, RunState::Skipped(m) if m == reason),
+                "{reason}: {:?}",
+                h.state
+            );
+        }
+    }
+
+    #[test]
+    fn handicap_report_without_stats_is_failed_run() {
+        let mut rep = reports();
+        rep.get_mut("").unwrap()["summary"]
+            .as_object_mut()
+            .unwrap()
+            .remove("stats");
+        let h = handicap(&CaseOutcome::Compared(Vec::new()), &rep);
+        assert!(
+            matches!(&h.state, RunState::Failed(m) if m == NO_REPORT_VALUE),
+            "{:?}",
+            h.state
+        );
+        assert!(h.side.is_none());
+    }
+
+    #[test]
+    fn k6_not_planned_is_absent_and_marks_are_none() {
+        let h = handicap(&CaseOutcome::Compared(Vec::new()), &reports());
+        let ct = case_tools(vec![ToolKind::Handicap], vec![h]);
+        assert_eq!(ct.runs.len(), 1);
+        assert!(!ct.rows.is_empty());
+        for r in &ct.rows {
+            assert_eq!(r.cells.len(), 1, "{}", r.label);
+            assert_eq!(r.handicap_largest, None, "{}", r.label);
+        }
+    }
+
+    #[test]
+    fn runs_are_listed_in_tool_order_whatever_the_run_order() {
+        let h = handicap(&CaseOutcome::Compared(Vec::new()), &reports());
+        let ct = case_tools(
+            vec![ToolKind::K6, ToolKind::Handicap],
+            vec![k6(RunState::Ran, true), h],
+        );
+        assert_eq!(ct.runs[0].kind, ToolKind::Handicap);
+        assert_eq!(ct.runs[1].kind, ToolKind::K6);
+        assert_eq!(ct.order, [ToolKind::K6, ToolKind::Handicap]);
+    }
+}

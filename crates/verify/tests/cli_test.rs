@@ -201,3 +201,47 @@ async fn k6_bin_flag_needs_tools_suite() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--suite tools"));
 }
+#[tokio::test]
+async fn bad_k6_bin_is_usage_error_before_any_run() {
+    let dir = out_dir("bad-k6");
+    let mut cmd = bin();
+    cmd.args([
+        "--controller",
+        "http://127.0.0.1:9",
+        "--suite",
+        "tools",
+        "--k6-bin",
+        "/nonexistent/k6",
+        "--out",
+    ])
+    .arg(&dir);
+    let out = run(cmd).await;
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("--k6-bin으로 준 k6를 쓸 수 없음"), "{err}");
+    assert!(!err.contains("/nonexistent"), "{err}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn relative_k6_bin_is_resolved_before_the_probe() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = out_dir("rel-k6");
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("k6");
+    std::fs::write(&fake, "#!/bin/sh\necho \"k6 v9.9.9\"\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut cmd = bin();
+    cmd.current_dir(&dir).args([
+        "--k6-bin",
+        "./k6",
+        "--suite",
+        "tools",
+        "--controller",
+        "http://127.0.0.1:9",
+    ]);
+    let out = run(cmd).await;
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("--k6-bin으로 준 k6를 쓸 수 없음"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

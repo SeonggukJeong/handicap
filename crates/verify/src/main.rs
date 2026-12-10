@@ -4,13 +4,16 @@ use std::process::ExitCode;
 use clap::{Parser, ValueEnum};
 use handicap_verify::cases::{Suite, attach_counts, suite};
 use handicap_verify::driver::{
-    AttachOptions, Bounds, SlotState, SuiteResult, Target, check_controller_url, echo_text,
-    run_suite_with,
+    AttachOptions, Bounds, SlotState, SuiteResult, Target, ToolPlan, check_controller_url,
+    echo_text, run_suite_with,
 };
 use handicap_verify::exports::exports_csv;
 use handicap_verify::report::{
     all_pass, raw_json, render_html, requests_csv, stall_line, summary_line,
 };
+use handicap_verify::tools::ToolKind;
+use handicap_verify::tools_proc::ScratchDir;
+use handicap_verify::tools_run::{NOT_RUNNABLE, probe_k6};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum SuiteArg {
@@ -94,6 +97,15 @@ async fn main() -> ExitCode {
         return ExitCode::from(USAGE_EXIT);
     }
 
+    let tools = if kind == Suite::Tools {
+        match plan_k6(args.k6_bin.as_deref()).await {
+            Ok(plan) => Some(vec![(ToolKind::K6, plan)]),
+            Err(code) => return ExitCode::from(code),
+        }
+    } else {
+        None
+    };
+
     let target = match (&args.spawn, &args.worker_bin, &args.controller) {
         (Some(controller), Some(worker), None) => Target::spawn(controller, worker).await,
         (None, None, Some(base)) => {
@@ -145,12 +157,13 @@ async fn main() -> ExitCode {
         only: args.only.clone(),
         drop_reports: true,
         dump_exports: args.dump_exports,
+        tools,
         ..Default::default()
     };
     // select!가 끝나면 진 쪽 future(target을 빌린 시험 묶음)는 이미 버려져 있다.
     let finished = tokio::select! {
         r = run_suite_with(&target, kind, args.dump_requests, &bounds) => Some(r),
-        _ = tokio::signal::ctrl_c() => None,
+        _ = interrupted() => None,
     };
     let Some(result) = finished else {
         let slot = target.in_flight();
@@ -196,6 +209,62 @@ async fn main() -> ExitCode {
     }
 }
 
+/// k6를 쓸 수 있는지 본다. `--k6-bin`을 줬는데 쓸 수 없으면 사용법 오류(종료 코드).
+async fn plan_k6(given: Option<&std::path::Path>) -> Result<ToolPlan, u8> {
+    let scratch = match ScratchDir::create() {
+        Ok(s) => s,
+        Err(_) => {
+            eprintln!("도구용 임시 폴더를 만들지 못함");
+            return Err(USAGE_EXIT);
+        }
+    };
+    let resolved = match given {
+        Some(p) => match std::fs::canonicalize(p) {
+            Ok(abs) => Some(abs),
+            Err(_) => {
+                eprintln!("--k6-bin으로 준 k6를 쓸 수 없음: {NOT_RUNNABLE}");
+                return Err(USAGE_EXIT);
+            }
+        },
+        None => None,
+    };
+    match probe_k6(resolved.as_deref(), scratch.path()).await {
+        Ok(bin) => Ok(ToolPlan::Use(bin)),
+        Err(why) if given.is_some() => {
+            eprintln!("--k6-bin으로 준 k6를 쓸 수 없음: {why}");
+            Err(USAGE_EXIT)
+        }
+        Err(why) => Ok(ToolPlan::Skip(why)),
+    }
+}
+
+/// Ctrl-C, 유닉스에서는 SIGTERM·SIGHUP도. 도구 프로세스는 자기 묶음에 있어 이 프로세스가 신호로 그냥
+/// 죽으면 `Drop`이 돌지 않아 남는다. 신호 처리기를 만들지 못하면 그 신호만 빼고 듣는다.
+#[cfg(unix)]
+async fn interrupted() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate()).ok();
+    let mut hup = signal(SignalKind::hangup()).ok();
+    async fn next(s: &mut Option<tokio::signal::unix::Signal>) {
+        match s {
+            Some(s) => {
+                s.recv().await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = next(&mut term) => {}
+        _ = next(&mut hup) => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn interrupted() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 fn write_outputs(out: &std::path::Path, result: &mut SuiteResult) -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
     for c in &mut result.cases {
@@ -205,6 +274,16 @@ fn write_outputs(out: &std::path::Path, result: &mut SuiteResult) -> anyhow::Res
                 out.join(format!("exports-{}.csv", c.id)),
                 exports_csv(&checks),
             )?;
+        }
+        if let Some(tools) = &mut c.tools {
+            for run in &mut tools.runs {
+                if let Some(log) = run.log.take() {
+                    std::fs::write(
+                        out.join(format!("requests-{}-{}.csv", c.id, run.kind.name())),
+                        requests_csv(&log),
+                    )?;
+                }
+            }
         }
         if let Some(log) = c.log.take() {
             std::fs::write(
