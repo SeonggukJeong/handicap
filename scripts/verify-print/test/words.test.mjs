@@ -136,6 +136,16 @@ const MAP = {
   secStats: [["print", "section"], "stats", ["stats: (n: number) => `${n}. 단계별 응답 시간 통계`"]],
   secSetup: [["print", "section"], "setup", ["setup: (n: number) => `${n}. 준비 스텝 결과`"]],
   secSpeed: [["print", "section"], "speed", ["speed: (n: number) => `${n}. 단계별 응답 속도 구간`"]],
+  secOverview: [["print", "section"], "overview", ['overview: "1. 종합 결과"']],
+  appendixOther: [
+    ["print", "section"],
+    "appendixOther",
+    [
+      "appendixOther: (no: string | null) =>",
+      'no === null ? "부록. 그 밖의 기준 전체" : `부록 ${no}. 그 밖의 기준 전체`',
+    ],
+  ],
+  criteriaTitle: [["print", "criteria"], "title", "그 밖의 기준"],
   secContinued: [["print", "section"], "continued", " (이어짐)"],
   metaIdent: [["print", "doc"], "metaIdent", "측정 식별"],
   metaBasisOther: [["print", "doc"], "metaBasisOther", "참고"],
@@ -180,11 +190,14 @@ test("function words produce the template's output", () => {
   assert.equal(W.errorSmall("10.0%"), "오류 10.0%");
   assert.equal(W.pctUnder("0.01"), "0.01% 미만");
   assert.equal(W.countUnit("1,234"), "1,234건");
+  assert.equal(W.appendixOther(null), "부록. 그 밖의 기준 전체");
+  assert.equal(W.appendixOther("2"), "부록 2. 그 밖의 기준 전체");
 });
 
 test("section title words are the number-less tail of the ko.ts titles", () => {
   const block = section(["print", "section"]);
   assert.ok(block.includes(`steps: "2. ${W.secSteps}"`));
+  assert.ok(block.includes(`overview: "1. ${W.secOverview}"`));
   assert.ok(block.includes("stats: (n: number) => `${n}. " + W.secStats + "`"));
   assert.ok(block.includes("setup: (n: number) => `${n}. " + W.secSetup + "`"));
   assert.ok(block.includes("speed: (n: number) => `${n}. " + W.secSpeed + "`"));

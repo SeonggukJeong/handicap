@@ -428,3 +428,75 @@ test("remainder lines in two joined fragments mark the headers; the first stays"
   assert.equal(s.remainder, "나머지 2개 단계: 모두 정상");
   assert.deepEqual(s.steps.headers, [...HEAD6_LEAVES, "(알 수 없는 줄)"]);
 });
+
+const critHead = () => [[c("기준"), c("목표"), c("측정값"), c("판정")]];
+const critRow = (name, target, actual, judgement) => [c(name), c(target), c(actual), c(judgement)];
+const critTable = (body, cls = "p-table p-criteria") => ({ cls, head: critHead(), body });
+
+test("lifts_summary_lines", () => {
+  const s = toScreen(rawWith([], { summary: ["  기준 3개를 모두 지켰습니다 ", "문제 단계: ③ c(오류 있음)"] }));
+  assert.deepEqual(s.summary, ["기준 3개를 모두 지켰습니다", "문제 단계: ③ c(오류 있음)"]);
+});
+
+test("others_table_and_rest", () => {
+  const s = toScreen(
+    rawWith([
+      section(
+        "1. 종합 결과",
+        critTable([
+          critRow("50% 응답 시간", "5,000ms 이하", "20.3ms", "● 달성"),
+          critRow("99% 응답 시간", "5,000ms 이하", "30.1ms", "● 달성"),
+        ]),
+        { notes: ["외 2개 기준 모두 달성"] },
+      ),
+    ]),
+  );
+  assert.equal(s.others.rows.length, 2);
+  assert.deepEqual(s.others.rows[0], { name: "50% 응답 시간", target: "5,000ms 이하", actual: "20.3ms", judgement: "● 달성" });
+  assert.equal(s.others.rest, "외 2개 기준 모두 달성");
+  assert.equal(s.others.oneLine, null);
+});
+
+test("others_one_line", () => {
+  const s = toScreen(rawWith([section("1. 종합 결과", null, { lead: ["그 밖의 기준 8개 중 5개 미달 — 표준판 참조"] })]));
+  assert.deepEqual(s.others.rows, []);
+  assert.equal(s.others.oneLine, "그 밖의 기준 8개 중 5개 미달 — 표준판 참조");
+  assert.equal(s.others.rest, null);
+});
+
+test("appendix_joins_fragments", () => {
+  const five = Array.from({ length: 5 }, (_, i) => critRow(`기준 ${i}`, "1ms 이하", "2ms", "✕ 미달"));
+  const three = Array.from({ length: 3 }, (_, i) => critRow(`기준 ${i + 5}`, "1ms 이하", "0ms", "● 달성"));
+  const s = toScreen(
+    rawWith([
+      section("부록 1. 그 밖의 기준 전체", critTable(five)),
+      section("부록 1. 그 밖의 기준 전체 (이어짐)", critTable(three)),
+      section("부록 2. 단계별 평균 응답 시간", critTable([critRow("x", "y", "z", "w")])),
+    ]),
+  );
+  assert.equal(s.appendix.rows.length, 8);
+  assert.equal(s.appendix.fragments, 2);
+  assert.deepEqual(s.appendix.rows.map((r) => r.name), ["기준 0", "기준 1", "기준 2", "기준 3", "기준 4", "기준 5", "기준 6", "기준 7"]);
+});
+
+test("appendix title without a number matches", () => {
+  const s = toScreen(rawWith([section("부록. 그 밖의 기준 전체", critTable([critRow("a", "b", "c", "d")]))]));
+  assert.equal(s.appendix.fragments, 1);
+});
+
+test("no_criteria_screen", () => {
+  const s = toScreen(rawWith([section("2. 단계별 결과", table(head6(), [row("① a")]))]));
+  assert.deepEqual(s.summary, []);
+  assert.deepEqual(s.others, { rows: [], rest: null, oneLine: null });
+  assert.equal(s.appendix, null);
+});
+
+test("ignores_other_tables_in_overview", () => {
+  const s = toScreen(rawWith([section("1. 종합 결과", { cls: "p-table", head: critHead(), body: [critRow("a", "b", "c", "d")] })]));
+  assert.deepEqual(s.others.rows, []);
+});
+
+test("criteria rows with fewer than four cells are padded with empty text", () => {
+  const s = toScreen(rawWith([section("1. 종합 결과", critTable([[c("a"), c("b")]]))]));
+  assert.deepEqual(s.others.rows, [{ name: "a", target: "b", actual: "", judgement: "" }]);
+});

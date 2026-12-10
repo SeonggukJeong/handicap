@@ -37,6 +37,7 @@ function liftRawScreen() {
 
   const meta = [];
   const kpis = [];
+  const summary = [];
   let vbox = null;
   const sections = [];
   let current = null;
@@ -52,6 +53,7 @@ function liftRawScreen() {
     }
     const big = page.querySelector(".p-vbox-big");
     if (big !== null && vbox === null) vbox = { big: text(big), sub: text(page.querySelector(".p-vbox-sub")) };
+    for (const li of page.querySelectorAll(".p-summary ol > li")) summary.push(text(li));
     for (const k of page.querySelectorAll(".p-kpi")) {
       const valueEl = k.querySelector(".p-kpi-value");
       kpis.push({
@@ -69,7 +71,7 @@ function liftRawScreen() {
         sections.push(current);
       } else if (el.tagName === "TABLE") {
         if (current === null) continue;
-        const table = { head: rows(el.tHead ? [el.tHead] : []), body: rows([...el.tBodies]) };
+        const table = { cls: el.className, head: rows(el.tHead ? [el.tHead] : []), body: rows([...el.tBodies]) };
         if (current.table !== null) {
           current = { title: current.title, lead: [], table: null, notes: [] };
           sections.push(current);
@@ -86,7 +88,7 @@ function liftRawScreen() {
       }
     }
   }
-  return { meta, vbox, kpis, sections };
+  return { meta, vbox, kpis, summary, sections };
 }
 
 export async function openBrowser(base) {

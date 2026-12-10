@@ -153,9 +153,57 @@ const metaValue = (meta, label) => {
 const NOTE_MARK = "※";
 const KINDS_LEAD = norm(W.setupKindsLead);
 
+const APPENDIX_TITLE = /^부록(?: \d+)?\. 그 밖의 기준 전체(?: \(이어짐\))?$/u;
+const REST_LEAD = "외 ";
+const ONE_LINE_LEAD = `${norm(W.criteriaTitle)} `;
+const CRIT_COLS = 4;
+
+const isCriteria = (table) => typeof table?.cls === "string" && table.cls.split(/\s+/).includes("p-criteria");
+
+/** 기준 표의 본문 줄: 네 칸의 글자 그대로, 모자란 칸은 빈 글자로 채운다(맞대기에서 불일치가 난다). */
+function critRows(table) {
+  const out = [];
+  for (const cells of Array.isArray(table?.body) ? table.body : []) {
+    if (!Array.isArray(cells)) continue;
+    const t = Array.from({ length: CRIT_COLS }, (_, i) => withoutSmall(cells[i]));
+    out.push({ name: t[0], target: t[1], actual: t[2], judgement: t[3] });
+  }
+  return out;
+}
+
+/** 「종합 결과」 절들의 그 밖의 기준 표·풀이 줄. */
+function liftOthers(sections) {
+  const rows = [];
+  let rest = null;
+  let oneLine = null;
+  for (const sec of sections) {
+    if (sectionKey(sec?.title) !== W.secOverview) continue;
+    const table = sec?.table ?? null;
+    if (isCriteria(table)) rows.push(...critRows(table));
+    if (rest === null) rest = (sec?.notes ?? []).map(norm).find((n) => n.startsWith(REST_LEAD)) ?? null;
+    if (oneLine === null) {
+      oneLine = [...(sec?.lead ?? []), ...(sec?.notes ?? [])].map(norm).find((n) => n.startsWith(ONE_LINE_LEAD)) ?? null;
+    }
+  }
+  return { rows, rest, oneLine };
+}
+
+/** 「부록. 그 밖의 기준 전체」 절들(이어진 조각 포함)의 기준 표 줄을 잇는다. 없으면 null. */
+function liftAppendix(sections) {
+  const rows = [];
+  let fragments = 0;
+  for (const sec of sections) {
+    if (!APPENDIX_TITLE.test(norm(typeof sec?.title === "string" ? sec.title : ""))) continue;
+    fragments += 1;
+    if (isCriteria(sec?.table)) rows.push(...critRows(sec.table));
+  }
+  return fragments === 0 ? null : { rows, fragments };
+}
+
 /** 날것 → Screen. 없는 절은 null. */
 export function toScreen(raw) {
-  const joined = joinFragments(raw?.sections);
+  const sections = Array.isArray(raw?.sections) ? raw.sections : [];
+  const joined = joinFragments(sections);
   const tableOf = (title) => joined.get(title)?.table ?? null;
   const steps = joined.get(W.secSteps);
   const setup = joined.get(W.secSetup);
@@ -175,6 +223,9 @@ export function toScreen(raw) {
     stats: tableOf(W.secStats),
     speed: tableOf(W.secSpeed),
     setup: tableOf(W.secSetup),
+    summary: (Array.isArray(raw?.summary) ? raw.summary : []).map((l) => norm(l ?? "")),
+    others: liftOthers(sections),
+    appendix: liftAppendix(sections),
     foldNotes: (steps?.notes ?? []).filter((n) => n.startsWith(NOTE_MARK)),
     remainder: steps?.remainder ?? null,
     setupLead: setup?.lead[0] ?? null,

@@ -86,6 +86,9 @@ export const W = {
   secStats: "단계별 응답 시간 통계", // ko.ts: print.section.stats (번호 뗀 글자)
   secSetup: "준비 스텝 결과", // ko.ts: print.section.setup (번호 뗀 글자)
   secSpeed: "단계별 응답 속도 구간", // ko.ts: print.section.speed (번호 뗀 글자)
+  secOverview: "종합 결과", // ko.ts: print.section.overview (번호 뗀 글자)
+  appendixOther: (no) => (no === null ? "부록. 그 밖의 기준 전체" : `부록 ${no}. 그 밖의 기준 전체`), // ko.ts: print.section.appendixOther
+  criteriaTitle: "그 밖의 기준", // ko.ts: print.criteria.title
   secContinued: " (이어짐)", // ko.ts: print.section.continued
   metaIdent: "측정 식별", // ko.ts: print.doc.metaIdent
   metaBasisOther: "참고", // ko.ts: print.doc.metaBasisOther
