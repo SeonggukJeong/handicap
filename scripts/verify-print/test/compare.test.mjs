@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { orderPair, compareScreens, isSimplePair, sameConditions, stepRows, codeChange, ruleOf } from "../src/compare.mjs";
+import { orderPair, compareScreens, isSimplePair, sameConditions, verdictKind, sameCriteria, verdictSignal, sharedLimit, stepRows, codeChange, ruleOf } from "../src/compare.mjs";
 import { pairSlow, side, yamlOf, stepOf, BEFORE_ID, AFTER_ID } from "./fixtures-compare.mjs";
 
 test("order_by_started", () => {
@@ -237,4 +237,56 @@ test("code_change_null_when_no_difference", () => {
   same.before.report.steps = [stepOf("a", 100, 5, { status_counts: { 200: 90, 500: 10 } })];
   same.after.report.steps = [stepOf("a", 100, 5, { status_counts: { 200: 90, 500: 10 } })];
   assert.equal(codeChange(same), null);
+});
+
+const withCrit = (before, after, over = {}) => {
+  const pair = pairSlow();
+  pair.before.report.run.profile = { vus: 10, duration_seconds: 30, ...(before === undefined ? {} : { criteria: before }) };
+  pair.after.report.run.profile = { vus: 10, duration_seconds: 30, ...(after === undefined ? {} : { criteria: after }) };
+  if (over.before) pair.before.report.verdict = over.before;
+  if (over.after) pair.after.report.verdict = over.after;
+  return pair;
+};
+const PASS = { criteria: [{ passed: true }, { passed: true }] };
+const FAIL = { criteria: [{ passed: true }, { passed: false }] };
+
+test("verdict_kind", () => {
+  assert.equal(verdictKind(pairSlow().before), "none");
+  assert.equal(verdictKind({ report: { verdict: PASS } }), "pass");
+  assert.equal(verdictKind({ report: { verdict: FAIL } }), "fail");
+});
+
+test("same_criteria", () => {
+  assert.equal(sameCriteria(withCrit({ max_p95_ms: 30, max_error_rate: 0.01 }, { max_error_rate: 0.01, max_p95_ms: 30 })), true);
+  assert.equal(sameCriteria(withCrit({ max_p95_ms: 30 }, { max_p95_ms: 31 })), false);
+  assert.equal(sameCriteria(withCrit({ max_p95_ms: 30 }, undefined)), false);
+  assert.equal(sameCriteria(withCrit(undefined, undefined)), true);
+  const notObj = withCrit({ max_p95_ms: 30 }, { max_p95_ms: 30 });
+  notObj.after.report.run.profile = "x";
+  assert.equal(sameCriteria(notObj), false);
+});
+
+test("verdict_signal", () => {
+  const crit = { max_p95_ms: 30 };
+  assert.equal(verdictSignal(withCrit(crit, crit, { before: FAIL, after: PASS })), "good");
+  assert.equal(verdictSignal(withCrit(crit, crit, { before: PASS, after: FAIL })), "bad");
+  assert.equal(verdictSignal(withCrit(crit, crit, { before: PASS, after: PASS })), null);
+  assert.equal(verdictSignal(withCrit(crit, crit, { before: FAIL, after: FAIL })), null);
+  assert.equal(verdictSignal(withCrit(crit, { max_p95_ms: 40 }, { before: FAIL, after: PASS })), null);
+  assert.equal(verdictSignal(withCrit(crit, crit, { after: PASS })), null);
+});
+
+test("shared_limit", () => {
+  const both = withCrit({ max_p95_ms: 30 }, { max_p95_ms: 30 });
+  assert.equal(sharedLimit(both, "p95"), 30);
+  assert.equal(sharedLimit(both, "mean"), null);
+  assert.equal(sharedLimit(withCrit({ max_p95_ms: 30 }, { max_p95_ms: 40 }), "p95"), null);
+  assert.equal(sharedLimit(withCrit({ max_p95_ms: 30 }, {}), "p95"), null);
+  const step = withCrit(
+    { max_p95_ms: 30, max_mean_ms: 20, step_criteria: [{ metric: "p95_ms", op: "max", threshold: 1, target: "a" }] },
+    { max_p95_ms: 30, max_mean_ms: 20 },
+  );
+  assert.equal(sharedLimit(step, "p95"), null);
+  assert.equal(sharedLimit(step, "mean"), 20);
+  assert.equal(sharedLimit(withCrit(undefined, undefined), "p95"), null);
 });

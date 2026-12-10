@@ -74,7 +74,7 @@ const SLOW_ROWS = [
   kpiRow("전체 요청 수", ["1,000", "500", "▼ 50% 감소"], "줄어듦"),
 ];
 
-export const dbRow = (name, value, words, note = null) => ({ name, note, value, words, cellCount: 3, valueDivs: 2 });
+export const dbRow = (name, value, words, note = null, cross = null) => ({ name, note, value, words, cross, cellCount: 3, valueDivs: 2 });
 
 const DB_HEADERS = ["", "이전 → 이후"];
 

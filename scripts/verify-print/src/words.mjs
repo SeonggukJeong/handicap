@@ -216,6 +216,14 @@ export const W = {
   cmpRefLine: "조건이 달라 단정하지 않음", // ko.ts: print.cmp.headline.reference
   // 요약 문장: 화면은 조각 배열을 돌려주지만 여기서는 이어 붙인 글자 하나를 돌려준다.
   cmpVerdictSame: (word) => `판정은 두 측정 모두 ${word}입니다.`, // ko.ts: print.cmp.lines.verdictSame
+  cmpVerdictChanged: (before, after) => `판정이 ${before} → ${after}${josa(after, "으로/로")} 바뀌었습니다.`, // ko.ts: print.cmp.lines.verdictChanged
+  cmpVerdictWords: (before, after) => `판정은 이전 ${before}, 이후 ${after}입니다.`, // ko.ts: print.cmp.lines.verdictWords
+  cmpAllMet: (n) => `기준 ${n}개를 모두 지켰습니다.`, // ko.ts: print.cmp.lines.allMet
+  cmpVerdictLine: (before, after) => `판정 ${before} → ${after}`, // ko.ts: print.cmp.headline.verdictLine
+  cmpGlyphFail: "✕", // ko.ts: print.cmp.headline.verdictFail
+  cmpGlyphPass: "●", // ko.ts: print.cmp.headline.verdictPass
+  cmpDbCrossIn: "기준 안으로", // ko.ts: print.cmp.db.crossIn
+  cmpDbCrossOver: "기준 초과", // ko.ts: print.cmp.db.crossOver
   cmpBiggest: (name, before, after, change) => `${name} ${before} → ${after} (${change}).`, // ko.ts: print.cmp.lines.biggest
   cmpOpposite: (name, before, after, rose) =>
     `반면 ${name}${josa(name, "은/는")} ${before} → ${after}${josa(after, "으로/로")} ${rose ? "늘었습니다" : "줄었습니다"}.`, // ko.ts: print.cmp.lines.opposite

@@ -227,6 +227,29 @@ test("headline_mixed", () => {
   assert.equal(headline(rows).answer, "mixed");
 });
 
+test("headline_signal_good_only", () => {
+  const rows = metricRows(rep(), rep());
+  assert.deepEqual(headline(rows, "good"), { answer: "improved", total: 5, better: 0, similar: 5, worse: 0 });
+});
+
+test("headline_signal_bad_only", () => {
+  const rows = metricRows(rep(), rep());
+  assert.deepEqual(headline(rows, "bad"), { answer: "worsened", total: 5, better: 0, similar: 5, worse: 0 });
+});
+
+test("headline_signal_makes_mixed", () => {
+  const rows = metricRows(rep({ p95: 40 }), rep({ p95: 20 }));
+  assert.equal(headline(rows).worse, 0);
+  assert.ok(headline(rows).better >= 1);
+  assert.equal(headline(rows, "bad").answer, "mixed");
+  assert.equal(headline(rows, "bad").worse, 0);
+});
+
+test("headline_signal_null_unchanged", () => {
+  const rows = metricRows(rep({ p95: 40 }), rep({ p95: 20 }));
+  assert.deepEqual(headline(rows), headline(rows, null));
+});
+
 test("under_one_text", () => {
   assert.equal(changeLead("ms", "worse", { pct: 0.004, isNew: false, before: 100, after: 100.4 }), "▲ 1% 미만 증가");
   assert.equal(changeLead("ms", "worse", { pct: 0.005, isNew: false, before: 100, after: 100.5 }), "▲ 1% 증가");

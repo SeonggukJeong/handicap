@@ -117,6 +117,42 @@ export function sameConditions(pair) {
   return (b.basis?.selected ?? null) === (a.basis?.selected ?? null);
 }
 
+/** 한 쪽의 판정 종류: 판정 줄에 못 지킨 것이 있으면 fail, 없으면 pass, 판정 자체가 없으면(기준 미설정) none. */
+export function verdictKind(side) {
+  const verdict = side.report.verdict;
+  if (!isObj(verdict)) return "none";
+  const failed = (Array.isArray(verdict.criteria) ? verdict.criteria : []).some((c) => c?.passed === false);
+  return failed ? "fail" : "pass";
+}
+
+/** 두 리포트의 합격 기준이 열쇠 순서를 빼고 같은가. 읽을 수 없는 profile은 같다고 하지 않는다. */
+export function sameCriteria(pair) {
+  const [b, a] = [pair.before.report.run?.profile, pair.after.report.run?.profile];
+  if (!isObj(b) || !isObj(a)) return false;
+  return canonical(b.criteria ?? null) === canonical(a.criteria ?? null);
+}
+
+/** 기준이 같은 쌍에서 부적합 → 적합이면 good, 적합 → 부적합이면 bad, 그 밖은 null. */
+export function verdictSignal(pair) {
+  if (!sameCriteria(pair)) return null;
+  const [b, a] = [verdictKind(pair.before), verdictKind(pair.after)];
+  if (b === "fail" && a === "pass") return "good";
+  if (b === "pass" && a === "fail") return "bad";
+  return null;
+}
+
+/** 두 쪽이 같은 값으로 건 전체 상한(ms). 스텝 기준에 같은 지표가 있거나 값이 다르면 null. */
+export function sharedLimit(pair, metric) {
+  const field = metric === "mean" ? "max_mean_ms" : "max_p95_ms";
+  const stepMetric = metric === "mean" ? "mean_ms" : "p95_ms";
+  const crits = [pair.before.report.run?.profile?.criteria, pair.after.report.run?.profile?.criteria];
+  if (!crits.every(isObj)) return null;
+  const [b, a] = crits.map((c) => c[field]);
+  if (typeof b !== "number" || typeof a !== "number" || b !== a) return null;
+  const onStep = crits.some((c) => (Array.isArray(c.step_criteria) ? c.step_criteria : []).some((s) => s?.metric === stepMetric));
+  return onStep ? null : b;
+}
+
 /** 한 쪽의 단계 줄: 그 쪽 시나리오의 단계 뒤에 그 쪽 리포트에만 있는 스텝 id. 같은 id는 첫 줄만. */
 function linesOf(side) {
   const reportById = new Map();

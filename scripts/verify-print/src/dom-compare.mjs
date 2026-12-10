@@ -42,6 +42,15 @@ function tableOf(sections, joined, key, rowFn) {
   return { ...group.table, rows: rowsOf(sections, key, rowFn) };
 }
 
+/** 덤벨 줄 둘째 글자를 낱말과 기준 넘나듦 글자로 가른다. */
+function splitCross(text) {
+  for (const cross of [W.cmpDbCrossIn, W.cmpDbCrossOver]) {
+    if (text === cross) return { words: "", cross };
+    if (text.endsWith(` ${cross}`)) return { words: text.slice(0, -(cross.length + 1)), cross };
+  }
+  return { words: text, cross: null };
+}
+
 function dumbbellOf(sections, joined, key) {
   const group = joined.get(key);
   if (group === undefined) return null;
@@ -49,7 +58,7 @@ function dumbbellOf(sections, joined, key) {
     name: firstDiv(cells[0]),
     note: strOrNull(arr(cells[0]?.small)[0]),
     value: firstDiv(cells[2]),
-    words: str(arr(cells[2]?.divs)[1]),
+    ...splitCross(str(arr(cells[2]?.divs)[1])),
     cellCount: cells.length,
     valueDivs: arr(cells[2]?.divs).length,
   }));

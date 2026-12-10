@@ -212,7 +212,7 @@ export function metricRows(beforeReport, afterReport) {
 }
 
 /** F9: 주요 지표 줄의 좋아짐·비슷·나빠짐 개수와 결론. */
-export function headline(rows) {
+export function headline(rows, signal = null) {
   let better = 0;
   let similar = 0;
   let worse = 0;
@@ -222,10 +222,13 @@ export function headline(rows) {
     else if (r.cls === "worse") worse += 1;
     else if (r.cls === "similar") similar += 1;
   }
+  // 판정이 바뀐 쌍은 결론에만 한 표를 더한다. 개수 네 글자에는 들어가지 않는다.
+  const voteBetter = better + (signal === "good" ? 1 : 0);
+  const voteWorse = worse + (signal === "bad" ? 1 : 0);
   let answer = "similar";
-  if (better >= 1 && worse >= 1) answer = "mixed";
-  else if (better >= 1) answer = "improved";
-  else if (worse >= 1) answer = "worsened";
+  if (voteBetter >= 1 && voteWorse >= 1) answer = "mixed";
+  else if (voteBetter >= 1) answer = "improved";
+  else if (voteWorse >= 1) answer = "worsened";
   return { answer, total: better + similar + worse, better, similar, worse };
 }
 

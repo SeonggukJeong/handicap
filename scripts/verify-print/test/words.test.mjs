@@ -338,6 +338,32 @@ function cmpMap() {
       "verdictSame",
       ["verdictSame: (word: LinePart): LinePart[] => [", 'plain("판정은 두 측정 모두 ")', 'plain("입니다.")'],
     ],
+    cmpVerdictChanged: [
+      lines,
+      "verdictChanged",
+      [
+        "verdictChanged: (before: LinePart, after: LinePart): LinePart[] => [",
+        'plain("판정이 ")',
+        'plain(" → ")',
+        'plain(`${josa(after.text, "으로/로")} 바뀌었습니다.`)',
+      ],
+    ],
+    cmpVerdictWords: [
+      lines,
+      "verdictWords",
+      [
+        "verdictWords: (before: LinePart, after: LinePart): LinePart[] => [",
+        'plain("판정은 이전 ")',
+        'plain(", 이후 ")',
+        'plain("입니다.")',
+      ],
+    ],
+    cmpAllMet: [lines, "allMet", ["allMet: (n: number) => `기준 ${n}개를 모두 지켰습니다.`"]],
+    cmpVerdictLine: [headline, "verdictLine", ["verdictLine: (before: string, after: string) => `판정 ${before} → ${after}`"]],
+    cmpGlyphFail: [headline, "verdictFail", "✕"],
+    cmpGlyphPass: [headline, "verdictPass", "●"],
+    cmpDbCrossIn: [db, "crossIn", "기준 안으로"],
+    cmpDbCrossOver: [db, "crossOver", "기준 초과"],
     cmpBiggest: [
       lines,
       "biggest",
@@ -537,6 +563,13 @@ test("compare words produce the template's output", () => {
   assert.equal(W.cmpTotal(5), "주요 지표 5개 중");
   assert.equal(W.cmpBetterCount(1), "1개 좋아짐");
   assert.equal(W.cmpVerdictSame("● 적합"), "판정은 두 측정 모두 ● 적합입니다.");
+  assert.equal(W.cmpVerdictChanged("✕ 부적합", "● 적합"), "판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다.");
+  assert.equal(W.cmpVerdictChanged("● 적합", "✕ 부적합"), "판정이 ● 적합 → ✕ 부적합으로 바뀌었습니다.");
+  assert.equal(W.cmpVerdictWords("기준 미설정", "● 적합"), "판정은 이전 기준 미설정, 이후 ● 적합입니다.");
+  assert.equal(W.cmpAllMet(3), "기준 3개를 모두 지켰습니다.");
+  assert.equal(W.cmpVerdictLine(W.cmpGlyphFail, W.cmpGlyphPass), "판정 ✕ → ●");
+  assert.equal(W.cmpDbCrossIn, "기준 안으로");
+  assert.equal(W.cmpDbCrossOver, "기준 초과");
   assert.equal(W.cmpBiggest("오류율", "0.0%", "10.0%", "▲ 새로 생김"), "오류율 0.0% → 10.0% (▲ 새로 생김).");
   assert.equal(W.cmpOpposite("처리량", "100건/초", "50건/초", false), "반면 처리량은 100건/초 → 50건/초로 줄었습니다.");
   assert.equal(W.cmpOpposite("오류율", "0.0%", "10.0%", true), "반면 오류율은 0.0% → 10.0%로 늘었습니다.");

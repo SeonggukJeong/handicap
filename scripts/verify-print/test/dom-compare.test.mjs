@@ -90,10 +90,25 @@ test("db_rows_and_fragments", () => {
   const db = toCompareScreen(raw).db;
   assert.equal(db.fragments, 2);
   assert.equal(db.rows.length, 2);
-  assert.deepEqual(db.rows[0], { name: "① a", note: null, value: "5ms → 0.02초 (+200%)", words: "느려짐", cellCount: 3, valueDivs: 2 });
+  assert.deepEqual(db.rows[0], { name: "① a", note: null, value: "5ms → 0.02초 (+200%)", words: "느려짐", cross: null, cellCount: 3, valueDivs: 2 });
   assert.equal(db.rows[1].name, "b");
   assert.equal(db.rows[1].note, "(이후 측정에 없음)");
   assert.deepEqual(db.headers, ["", "이전 → 이후"]);
+});
+
+test("db_cross_split", () => {
+  const rowFor = (second) => {
+    const raw = rawWith([
+      section("3. 단계별 95% 응답 시간 변화", table(DB_HEAD, [dbRow("① a", null, "0.04초 → 0.02초 (−50%)", second)])),
+    ]);
+    const { words, cross } = toCompareScreen(raw).db.rows[0];
+    return { words, cross };
+  };
+  assert.deepEqual(rowFor("빨라짐 기준 안으로"), { words: "빨라짐", cross: "기준 안으로" });
+  assert.deepEqual(rowFor("= 비슷 기준 초과"), { words: "= 비슷", cross: "기준 초과" });
+  assert.deepEqual(rowFor("기준 초과"), { words: "", cross: "기준 초과" });
+  assert.deepEqual(rowFor("느려짐"), { words: "느려짐", cross: null });
+  assert.deepEqual(rowFor(""), { words: "", cross: null });
 });
 
 test("db_keeps_extra_cells_divs_and_header_marker", () => {
