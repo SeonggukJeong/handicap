@@ -13,12 +13,12 @@ const HIDDEN_FORMS = [W.sentHiddenUncounted, W.sentHiddenUncountedRule2, W.sentH
 const ALL_MET = tpl(W.sentAllMet, ["\\d+"]);
 const FALLBACK = tpl(W.sentFallback, [".+"]);
 
-/** 시나리오의 본 단계 이름(norm) → 그 이름의 id 목록(시나리오 순서). 긴 이름부터, 리포트에만 있는 id는 이름 = id. */
+/** 시나리오의 본 단계 이름(공백 묶음을 한 칸으로 — 화면 문장을 다듬은 뒤 따옴표 안에 남는 꼴) → 그 이름의 id 목록(시나리오 순서). 긴 이름부터, 리포트에만 있는 id는 이름 = id. */
 function nameList(steps, report) {
   const byName = new Map();
   const ids = new Set();
   const add = (name, id) => {
-    const key = norm(name);
+    const key = String(name).replace(/\s+/gu, " ");
     if (!byName.has(key)) byName.set(key, []);
     byName.get(key).push(id);
   };
@@ -144,7 +144,7 @@ export function checkSentences(screen, report, steps, seen, criteria = null) {
       else if (rows.some((r) => !r.passed)) wrong = "못 지킨 기준이 있음";
       if (wrong !== null) {
         b.cells += 1;
-        b.bad.push({ where: "모두 지킴 문장", shown: text, expected: wrong });
+        b.bad.push({ where: `${at} 모두 지킴`, shown: text, expected: wrong });
         return;
       }
       seen.add("문장: 모두 지킴");
@@ -238,13 +238,13 @@ export function checkSentences(screen, report, steps, seen, criteria = null) {
 
     if (FALLBACK.test(text)) {
       // 화면은 다른 문장이 하나도 없을 때만 이 문장을 낸다(ui/src/print/sentences.ts summaryLines).
-      // 오류가 있으면 오류 몫 문장이, 판정이 있고 못 지킨 줄이 없으면 「모두 지켰습니다」가 늘 나온다.
+      // 오류가 있으면 오류 몫 문장이, 판정이 있으면 「모두 지켰습니다」나 넘음·모자람 문장이 나온다.
       let wrong = null;
       if (errors > 0) wrong = "오류가 있음";
-      else if (report.verdict && !(report.verdict.criteria ?? []).some((r) => !r.passed)) wrong = "판정이 있음";
+      else if (report.verdict) wrong = "판정이 있음";
       if (wrong !== null) {
         b.cells += 1;
-        b.bad.push({ where: "오류 없이 끝남 문장", shown: text, expected: wrong });
+        b.bad.push({ where: `${at} 오류 없이 끝남`, shown: text, expected: wrong });
         return;
       }
       seen.add("문장: 오류 없이 끝남");

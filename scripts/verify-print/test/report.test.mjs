@@ -110,7 +110,7 @@ test("the next-piece note stays on the comparison print line only, and the confi
   assert.ok(html.includes("오류로 센 코드의 분류에 기대는 것"));
   assert.ok(
     html.includes(
-      "요약 문장 가운데 문제 단계 문장, 문장이 말하는 시각, 느린 단계 문장의 「 외 N개」, 화면이 어느 꼴의 문장을 골랐는지 — 못 지킨 기준이 있는데 판정 문장이 화면에 없어도 지나간다(보이는 문장만 본다).",
+      "요약 문장 가운데 화면이 어느 꼴의 문장을 골랐는지 — 못 지킨 기준이 있는데 판정 문장이 화면에 없어도 지나간다(보이는 문장만 본다).",
     ),
   );
   assert.ok(

@@ -57,7 +57,7 @@ test("all_met: 「기준 N개를 모두 지켰습니다」의 N은 판정 줄 �
 test("all_met_with_failed_rows_is_mismatch: 못 지킨 줄이 있는데 「모두 지켰습니다」면 불일치", () => {
   const text = "기준 12개를 모두 지켰습니다";
   const { b } = run([text], reportCritFail());
-  const hit = badAt(b, "모두 지킴 문장");
+  const hit = badAt(b, "문장 1 모두 지킴");
   assert.equal(hit.shown, text);
   assert.equal(hit.expected, "못 지킨 기준이 있음");
   assert.equal(b.bad.length, 1);
@@ -66,7 +66,7 @@ test("all_met_with_failed_rows_is_mismatch: 못 지킨 줄이 있는데 「모�
 test("all_met_without_verdict_is_mismatch: 판정이 없는데 「모두 지켰습니다」면 불일치", () => {
   const text = "기준 0개를 모두 지켰습니다";
   const { b } = run([text], reportSteps());
-  const hit = badAt(b, "모두 지킴 문장");
+  const hit = badAt(b, "문장 1 모두 지킴");
   assert.equal(hit.shown, text);
   assert.equal(hit.expected, "판정 없음");
   assert.equal(b.bad.length, 1);
@@ -249,7 +249,7 @@ test("fallback: 오류 0건 리포트의 「오류 없이 끝났습니다」는 
 test("fallback_with_errors_is_mismatch: 오류가 있는 리포트에 「오류 없이 끝났습니다」면 불일치", () => {
   const text = "오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다.";
   const { b } = run([text], reportSteps());
-  const hit = badAt(b, "오류 없이 끝남 문장");
+  const hit = badAt(b, "문장 1 오류 없이 끝남");
   assert.equal(hit.shown, text);
   assert.equal(hit.expected, "오류가 있음");
   assert.equal(b.bad.length, 1);
@@ -262,7 +262,21 @@ test("fallback_with_all_met_verdict_is_mismatch: 모두 지킨 판정이 있으�
   r.steps[2].status_counts = { 200: 210 };
   const text = "오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다.";
   const { b } = run([text], r);
-  const hit = badAt(b, "오류 없이 끝남 문장");
+  const hit = badAt(b, "문장 1 오류 없이 끝남");
+  assert.equal(hit.expected, "판정이 있음");
+  assert.equal(b.bad.length, 1);
+});
+
+test("fallback_with_failed_verdict_is_mismatch: 못 지킨 판정이 있어도 「오류 없이 끝났습니다」는 판정 없는 run의 문장이다", () => {
+  const r = reportCritFail();
+  Object.assign(r.summary, { errors: 0 });
+  for (const s of r.steps) {
+    s.error_count = 0;
+    s.status_counts = { 200: s.count };
+  }
+  const text = "오류 없이 끝났습니다. 95% 응답 시간은 0.04초입니다.";
+  const { b } = run([text], r);
+  const hit = badAt(b, "문장 1 오류 없이 끝남");
   assert.equal(hit.expected, "판정이 있음");
   assert.equal(b.bad.length, 1);
 });
@@ -317,8 +331,9 @@ test("several_sentences: 문장마다 칸을 센다", () => {
 test("name_whitespace: 이름의 겹공백·앞뒤 공백·NBSP는 화면과 같이 다듬어 찾는다", () => {
   const resid = "응답은 받았지만 값을 꺼내거나 본문을 읽지 못했습니다.";
   const r = reportWithSteps([{ id: "a", name: "  a   b  ", errors: 10, codes: { 200: 90, 500: 10 } }], 10);
-  clean(run([`오류의 100%는 'a b'에서 났고, ${resid}`], r).b, 2);
-  const off = run([`오류의 99%는 'a b'에서 났고, ${resid}`], r).b;
+  // 화면은 이름을 다듬지 않고 따옴표 안에 넣는다 — 문장 전체를 다듬으면 이름 앞뒤의 공백은 한 칸으로 남는다.
+  clean(run([`오류의 100%는 ' a b '에서 났고, ${resid}`], r).b, 2);
+  const off = run([`오류의 99%는 ' a b '에서 났고, ${resid}`], r).b;
   assert.equal(badAt(off, "문장 1 오류 몫").expected, "100");
 });
 
