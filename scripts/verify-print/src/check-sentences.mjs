@@ -13,29 +13,50 @@ const HIDDEN_FORMS = [W.sentHiddenUncounted, W.sentHiddenUncountedRule2, W.sentH
 const ALL_MET = tpl(W.sentAllMet, ["\\d+"]);
 const FALLBACK = tpl(W.sentFallback, [".+"]);
 
-/** 시나리오의 본 단계 이름 → id. 긴 이름부터, 리포트에만 있는 id는 이름 = id. */
+/** 시나리오의 본 단계 이름(norm) → 그 이름의 id 목록(시나리오 순서). 긴 이름부터, 리포트에만 있는 id는 이름 = id. */
 function nameList(steps, report) {
   const byName = new Map();
   const ids = new Set();
+  const add = (name, id) => {
+    const key = norm(name);
+    if (!byName.has(key)) byName.set(key, []);
+    byName.get(key).push(id);
+  };
   for (const s of steps.main) {
     ids.add(s.id);
-    if (!byName.has(s.name)) byName.set(s.name, s.id);
+    add(s.name, s.id);
   }
   for (const s of report.steps ?? []) {
     if (!ids.has(s.step_id)) {
       ids.add(s.step_id);
-      if (!byName.has(s.step_id)) byName.set(s.step_id, s.step_id);
+      add(s.step_id, s.step_id);
     }
   }
   return [...byName.entries()].sort((a, b) => b[0].length - a[0].length);
 }
 
+/** 같은 이름의 단계가 여럿이면 id마다 맞대어 보아, 어느 하나라도 어긋남이 없으면 그것을, 아니면 첫 id의 결과를 b에 합친다. */
+function againstIds(b, ids, fn) {
+  let first = null;
+  for (const id of ids) {
+    const trial = bundle(b.name);
+    fn(trial, id);
+    if (first === null) first = trial;
+    if (trial.bad.length === 0) {
+      first = trial;
+      break;
+    }
+  }
+  b.cells += first.cells;
+  b.bad.push(...first.bad);
+}
+
 /** 이름을 긴 것부터 넣어 보아 처음 맞는 꼴. make(name) = 정규식 목록. */
 function matchNamed(text, names, make) {
-  for (const [name, id] of names) {
+  for (const [name, ids] of names) {
     for (const form of make(name)) {
       const m = (form.re ?? form).exec(text);
-      if (m !== null) return { id, m, form };
+      if (m !== null) return { ids, m, form };
     }
   }
   return null;
@@ -155,15 +176,17 @@ export function checkSentences(screen, report, steps, seen, criteria = null) {
     const scattered = matchNamed(text, names, (name) => [tpl((p) => W.sentScattered(name, p), ["\\d+"])]);
     if (scattered !== null) {
       seen.add("문장: 오류 흩어짐");
-      compare(b, `${at} 오류 몫`, scattered.m[1], share(scattered.id));
+      againstIds(b, scattered.ids, (t, id) => compare(t, `${at} 오류 몫`, scattered.m[1], share(id)));
       return;
     }
 
     const identity = matchNamed(text, names, identityForms);
     if (identity !== null) {
       seen.add("문장: 오류 몫");
-      compare(b, `${at} 오류 몫`, identity.m[1], share(identity.id));
-      if (identity.form.withCode) checkCode(b, at, identity.m[2], reportStep(identity.id));
+      againstIds(b, identity.ids, (t, id) => {
+        compare(t, `${at} 오류 몫`, identity.m[1], share(id));
+        if (identity.form.withCode) checkCode(t, at, identity.m[2], reportStep(id));
+      });
       return;
     }
 
@@ -173,7 +196,7 @@ export function checkSentences(screen, report, steps, seen, criteria = null) {
     if (hidden !== null) {
       seen.add("문장: 가려진 응답");
       const [, code, n] = hidden.m;
-      compare(b, `${at} 건수`, n, fmtCount(statCount(reportStep(hidden.id), code)));
+      againstIds(b, hidden.ids, (t, id) => compare(t, `${at} 건수`, n, fmtCount(statCount(reportStep(id), code))));
       return;
     }
 
@@ -184,20 +207,22 @@ export function checkSentences(screen, report, steps, seen, criteria = null) {
     if (slow !== null) {
       seen.add("문장: 느린 단계");
       const [, actual, limitText] = slow.m;
-      const limit = stepLimit(criteria, slow.id, "p95_ms");
-      if (limit === null) {
-        b.cells += 1;
-        b.bad.push({ where: `${at} 기준`, shown: limitText, expected: "(이 단계에 95% 응답 시간 기준이 없음)" });
-        return;
-      }
-      const st = reportStep(slow.id);
-      const stats = st?.stats ?? null;
-      const ms = stats ? stats.p95_us / 1000 : (st?.p95_ms ?? 0);
-      const cut = stats ? stats.p95_us >= 60_000_000 : (st?.p95_ms ?? 0) >= 60000;
-      const pair = criterionPair("p95_ms", ms, limit, cut);
-      notePair(pair, baseDigits("p95_ms"), {}, seen);
-      compare(b, `${at} 실측`, actual, norm(pair.tiny ? `${pair.actual} ${W.tiny}` : pair.actual));
-      compare(b, `${at} 기준`, limitText, norm(pair.threshold));
+      againstIds(b, slow.ids, (t, id) => {
+        const limit = stepLimit(criteria, id, "p95_ms");
+        if (limit === null) {
+          t.cells += 1;
+          t.bad.push({ where: `${at} 기준`, shown: limitText, expected: "(이 단계에 95% 응답 시간 기준이 없음)" });
+          return;
+        }
+        const st = reportStep(id);
+        const stats = st?.stats ?? null;
+        const ms = stats ? stats.p95_us / 1000 : (st?.p95_ms ?? 0);
+        const cut = stats ? stats.p95_us >= 60_000_000 : (st?.p95_ms ?? 0) >= 60000;
+        const pair = criterionPair("p95_ms", ms, limit, cut);
+        notePair(pair, baseDigits("p95_ms"), {}, seen);
+        compare(t, `${at} 실측`, actual, norm(pair.tiny ? `${pair.actual} ${W.tiny}` : pair.actual));
+        compare(t, `${at} 기준`, limitText, norm(pair.threshold));
+      });
       return;
     }
 

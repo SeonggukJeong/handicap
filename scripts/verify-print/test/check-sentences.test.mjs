@@ -264,3 +264,44 @@ test("several_sentences: 문장마다 칸을 센다", () => {
   ], reportCritFail());
   clean(b, 1 + 1 + 2);
 });
+
+test("name_whitespace: 이름의 겹공백·앞뒤 공백·NBSP는 화면과 같이 다듬어 찾는다", () => {
+  const resid = "응답은 받았지만 값을 꺼내거나 본문을 읽지 못했습니다.";
+  const r = reportWithSteps([{ id: "a", name: "  a   b  ", errors: 10, codes: { 200: 90, 500: 10 } }], 10);
+  clean(run([`오류의 100%는 'a b'에서 났고, ${resid}`], r).b, 2);
+  const off = run([`오류의 99%는 'a b'에서 났고, ${resid}`], r).b;
+  assert.equal(badAt(off, "문장 1 오류 몫").expected, "100");
+});
+
+test("same_name_steps: 같은 이름 둘은 어느 하나와 맞으면 일치, 모두 안 맞으면 첫 id 기준 불일치", () => {
+  const r = reportWithSteps(
+    [
+      { id: "a", name: "dup", errors: 0, codes: { 200: 100 } },
+      { id: "b", name: "dup", errors: 10, codes: { 200: 90, 500: 10 } },
+    ],
+    10,
+  );
+  const resid = "응답은 받았지만 값을 꺼내거나 본문을 읽지 못했습니다.";
+  clean(run([`오류의 100%는 'dup'에서 났고, ${resid}`], r).b, 2);
+  clean(run(["오류의 100%는 'dup'에서 났고, 대부분 500입니다."], r).b, 3);
+  const off = run([`오류의 60%는 'dup'에서 났고, ${resid}`], r).b;
+  const hit = badAt(off, "문장 1 오류 몫");
+  assert.equal(hit.shown, "60");
+  assert.equal(hit.expected, "0");
+});
+
+test("verdict_arbitrary_percentile_subject: 임의 백분위는 「이」", () => {
+  const r = reportCritPass();
+  r.verdict.criteria = [{ metric: "p99.9_ms", direction: "max", threshold: 100, actual: 250, passed: false }];
+  clean(run(["99.9% 응답 시간이 기준을 넘었습니다 (측정 250ms, 기준 100ms 이하)"], r).b, 2);
+  const bad = run(["99.9% 응답 시간가 기준을 넘었습니다 (측정 250ms, 기준 100ms 이하)"], r).b;
+  assert.equal(badAt(bad, "문장 1").expected, "99.9% 응답 시간이 기준을 넘었습니다 (측정 250ms, 기준 100ms 이하)");
+});
+
+test("verdict_unknown_metric_subject: 모르는 지표는 「(이)가」", () => {
+  const r = reportCritPass();
+  r.verdict.criteria = [{ metric: "mystery", direction: "max", threshold: 1, actual: 2, passed: false }];
+  clean(run(["mystery(이)가 기준을 넘었습니다 (측정 2, 기준 1 이하)"], r).b, 2);
+  const bad = run(["mystery이 기준을 넘었습니다 (측정 2, 기준 1 이하)"], r).b;
+  assert.equal(badAt(bad, "문장 1").expected, "mystery(이)가 기준을 넘었습니다 (측정 2, 기준 1 이하)");
+});
