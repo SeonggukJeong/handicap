@@ -9,7 +9,8 @@ use handicap_verify::driver::{
 };
 use handicap_verify::exports::exports_csv;
 use handicap_verify::report::{
-    all_pass, raw_json, render_html, requests_csv, stall_line, summary_line,
+    all_pass, largest_lines, raw_json, render_html, requests_csv, stall_line, summary_line,
+    tools_line,
 };
 use handicap_verify::tools::ToolKind;
 use handicap_verify::tools_proc::ScratchDir;
@@ -196,6 +197,12 @@ async fn main() -> ExitCode {
     println!("{}", summary_line(&result));
     if let Some(line) = stall_line(&result) {
         println!("{line}");
+    }
+    if let Some(line) = tools_line(&result) {
+        println!("{line}");
+        for l in largest_lines(&result) {
+            println!("{l}");
+        }
     }
     if let Err(e) = write_outputs(&out, &mut result) {
         eprintln!("결과를 쓰지 못함: {e:#}");

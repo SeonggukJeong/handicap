@@ -7,10 +7,12 @@ use crate::compare::{
     CaseOutcome, Item, NO_WINDOWS_NOTE, Reference, SECTION_SECONDS, SECTION_STEADY, Source, Unit,
     Verdict, second_row_has_numbers,
 };
-use crate::driver::{CaseResult, SuiteResult};
+use crate::driver::{CaseResult, CaseTools, SuiteResult, ToolStatus};
 use crate::exports::SECTION_EXPORTS;
 use crate::record::{CaseLog, Ending};
-use crate::wake::{Stalls, busy_p999_us, stall_limit_us};
+use crate::tools::CellState;
+use crate::tools_run::{RunState, ToolRun};
+use crate::wake::{Stalls, WakeDelay, busy_p999_us, stall_limit_us};
 
 const MISSING: &str = "값 없음";
 const MINUS: char = '−';
@@ -1028,8 +1030,14 @@ pub fn render_html(r: &SuiteResult) -> String {
             "run 하나의 CSV·XLSX·인쇄 숫자(인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치, 비교 XLSX 변화 칸의 색, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지"
         }
     };
+    let is_tools = r.suite == Suite::Tools;
+    let side_by_side = if is_tools {
+        ""
+    } else {
+        ", 다른 도구와의 나란한 비교"
+    };
     let cannot = format!(
-        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}{fanout_phrase}{seconds_phrase}, {export_phrase}, 다른 도구와의 나란한 비교, 부하기가 과부하일 때의 측정 오차{redirect_tail}."
+        "이 결과만으로 판단할 수 없는 것: 헤더까지 기준을 고른 run의 요약·판정 값(모든 시험을 본문까지 기준으로 돌리며, 헤더까지 값은 스텝별 두 기준 통계에서만 맞댄다), {steps_phrase}{fanout_phrase}{seconds_phrase}, {export_phrase}{side_by_side}, 부하기가 과부하일 때의 측정 오차{redirect_tail}."
     );
     let mut limits = vec![
         confirmed.as_str(),
@@ -1037,6 +1045,14 @@ pub fn render_html(r: &SuiteResult) -> String {
         "새 연결 요청에는 연결을 맺는 시간이 들어가 최대값의 위쪽은 판정하지 않는다.",
         "정답 서버와 부하기가 같은 PC에 있으면 서로 CPU를 나누어 쓴다. 부하기가 정답 서버와 다른 PC에 있는 구성은 이 검사의 범위 밖이다.",
     ];
+    let tools_note = tools_line(r);
+    if let Some(line) = &tools_note {
+        limits.insert(
+            2,
+            "도구 견주기의 값(도구마다의 정답·값·차이)은 이 보고서가 아니라 같은 폴더의 raw.json의 tools에 있다.",
+        );
+        limits.insert(3, line.as_str());
+    }
     if fanout_any {
         limits.push(
             "부하기 여러 대 시험의 부하기는 모두 이 PC에서 도는 프로세스이다. 부하기가 다른 PC에 있을 때의 합산은 이 검사의 범위 밖이다.",
@@ -1123,17 +1139,11 @@ fn case_json(c: &CaseResult, c_os: &str) -> Value {
     if let Some(w) = &c.wake {
         obj.insert(
             "wake_delay".to_string(),
-            json!({
-                "samples": w.n,
-                "p50_us": w.p50_us,
-                "p99_us": w.p99_us,
-                "p999_us": w.p999_us,
-                "max_us": w.max_us,
-                "busy": w.busy(c_os),
-                "stall_limit_us": stall_limit_us(c_os),
-                "stalls": c.stalls.as_ref().map(stalls_json),
-            }),
+            wake_json(w, c.stalls.as_ref(), c_os),
         );
+    }
+    if let Some(t) = &c.tools {
+        obj.insert("tools".to_string(), case_tools_json(t, c_os));
     }
     if let Some((vus, iterations)) = c.tag_summary {
         let steps: Vec<Value> = c
@@ -1195,6 +1205,91 @@ fn case_json(c: &CaseResult, c_os: &str) -> Value {
     v
 }
 
+fn wake_json(w: &WakeDelay, stalls: Option<&Stalls>, os: &str) -> Value {
+    json!({
+        "samples": w.n,
+        "p50_us": w.p50_us,
+        "p99_us": w.p99_us,
+        "p999_us": w.p999_us,
+        "max_us": w.max_us,
+        "busy": w.busy(os),
+        "stall_limit_us": stall_limit_us(os),
+        "stalls": stalls.map(stalls_json),
+    })
+}
+
+fn run_state_parts(s: &RunState) -> (&'static str, Option<&str>) {
+    match s {
+        RunState::Ran => ("ran", None),
+        RunState::Failed(m) => ("failed", Some(m)),
+        RunState::Skipped(m) => ("skipped", Some(m)),
+    }
+}
+
+fn case_tools_json(t: &CaseTools, os: &str) -> Value {
+    let runs: Vec<Value> = t
+        .runs
+        .iter()
+        .map(|r| {
+            let (state, reason) = run_state_parts(&r.state);
+            json!({
+                "name": r.kind.name(),
+                "state": state,
+                "reason": reason,
+                "requests": r.requests,
+                "new_conn_requests": r.new_conn_requests,
+                "wake_delay": r.wake.as_ref().map(|w| wake_json(w, r.stalls.as_ref(), os)),
+            })
+        })
+        .collect();
+    let rows: Vec<Value> = t
+        .rows
+        .iter()
+        .map(|row| {
+            let cells: Vec<Value> = row
+                .cells
+                .iter()
+                .map(|c| match c.state {
+                    CellState::Value { truth, measured } => json!({
+                        "tool": c.tool.name(),
+                        "state": "value",
+                        "truth": truth,
+                        "measured": measured,
+                        "diff": measured - truth,
+                    }),
+                    CellState::NotApplicable => json!({
+                        "tool": c.tool.name(),
+                        "state": "not_applicable",
+                        "truth": null,
+                        "measured": null,
+                        "diff": null,
+                    }),
+                })
+                .collect();
+            json!({
+                "label": row.label,
+                "unit": unit_name(row.unit),
+                "handicap_largest": row.handicap_largest,
+                "cells": cells,
+            })
+        })
+        .collect();
+    json!({
+        "order": t.order.iter().map(|k| k.name()).collect::<Vec<_>>(),
+        "runs": runs,
+        "rows": rows,
+    })
+}
+
+fn tools_status_json(s: &ToolStatus) -> Value {
+    json!({
+        "name": s.kind.name(),
+        "state": if s.skipped.is_some() { "skipped" } else { "ran" },
+        "version": s.version,
+        "reason": s.skipped,
+    })
+}
+
 fn stalls_json(s: &Stalls) -> Value {
     let mut v = json!({"count": s.count, "max_us": s.max_us});
     if let Some(n) = &s.numbered {
@@ -1215,7 +1310,7 @@ fn stalls_json(s: &Stalls) -> Value {
 }
 
 pub fn raw_json(r: &SuiteResult) -> Value {
-    json!({
+    let mut v = json!({
         "version": r.version,
         "started_utc": r.started_utc,
         "os": r.os,
@@ -1232,7 +1327,99 @@ pub fn raw_json(r: &SuiteResult) -> Value {
             Suite::Tools => "tools",
         },
         "cases": r.cases.iter().map(|c| case_json(c, r.os)).collect::<Vec<_>>(),
-    })
+    });
+    if r.suite == Suite::Tools {
+        v.as_object_mut().expect("object").insert(
+            "tools".to_string(),
+            Value::Array(r.tools.iter().map(tools_status_json).collect()),
+        );
+    }
+    v
+}
+
+const LARGEST_LINES_CAP: usize = 20;
+
+fn tools_runs(r: &SuiteResult) -> impl Iterator<Item = &ToolRun> {
+    r.cases
+        .iter()
+        .filter_map(|c| c.tools.as_ref())
+        .flat_map(|t| t.runs.iter())
+}
+
+/// 도구 견주기 판의 터미널 한 줄. 다른 판은 None.
+pub fn tools_line(r: &SuiteResult) -> Option<String> {
+    if r.suite != Suite::Tools {
+        return None;
+    }
+    let statuses: Vec<String> = r
+        .tools
+        .iter()
+        .map(|s| match (&s.version, s.skipped) {
+            (_, Some(reason)) => format!("{} 돌리지 않음({reason})", s.kind.title()),
+            (Some(v), None) => format!("{} {v}", s.kind.title()),
+            (None, None) => s.kind.title().to_string(),
+        })
+        .collect();
+    let rows = r
+        .cases
+        .iter()
+        .filter_map(|c| c.tools.as_ref())
+        .flat_map(|t| t.rows.iter());
+    let (judged, marked) = rows.fold((0usize, 0usize), |(j, m), row| match row.handicap_largest {
+        Some(true) => (j + 1, m + 1),
+        Some(false) => (j + 1, m),
+        None => (j, m),
+    });
+    let largest = if judged == 0 {
+        "Handicap의 차이가 가장 큰 줄: 견줄 수 없음".to_string()
+    } else {
+        format!("Handicap의 차이가 가장 큰 줄 {marked}개")
+    };
+    let failed = tools_runs(r)
+        .filter(|run| matches!(run.state, RunState::Failed(_)))
+        .count();
+    Some(format!(
+        "도구 견주기: {} · {largest} · 실행 실패 {failed}건",
+        statuses.join(", ")
+    ))
+}
+
+/// 「Handicap의 차이가 가장 큼」으로 표시한 줄을 한 줄씩. 20줄을 넘으면 나머지 수 한 줄.
+pub fn largest_lines(r: &SuiteResult) -> Vec<String> {
+    let mut all = Vec::new();
+    for c in &r.cases {
+        let Some(t) = &c.tools else { continue };
+        for row in t
+            .rows
+            .iter()
+            .filter(|row| row.handicap_largest == Some(true))
+        {
+            let diffs: Vec<String> = row
+                .cells
+                .iter()
+                .filter_map(|cell| match cell.state {
+                    CellState::Value { truth, measured } => Some(format!(
+                        "{} {}",
+                        cell.tool.title(),
+                        fmt_diff(measured - truth, row.unit)
+                    )),
+                    CellState::NotApplicable => None,
+                })
+                .collect();
+            all.push(format!(
+                "  {} · {} · {}",
+                c.id,
+                row.label,
+                diffs.join(" · ")
+            ));
+        }
+    }
+    if all.len() > LARGEST_LINES_CAP {
+        let rest = all.len() - LARGEST_LINES_CAP;
+        all.truncate(LARGEST_LINES_CAP);
+        all.push(format!("  … 그 밖 {rest}줄"));
+    }
+    all
 }
 
 /// 터미널에 찍는 한 줄 요약.
@@ -1281,13 +1468,13 @@ pub fn stall_line(r: &SuiteResult) -> Option<String> {
     }
 }
 
-/// 종료 코드 0 여부. 돌리지 않은 시험은 판정이 아니므로 통과로 센다.
+/// 종료 코드 0 여부. 돌리지 않은 시험은 판정이 아니므로 통과로 센다. 도구 실행 실패는 통과가 아니다.
 pub fn all_pass(r: &SuiteResult) -> bool {
     r.cases.iter().all(|c| match &c.outcome {
         CaseOutcome::Compared(items) => items.iter().all(|i| i.verdict == Verdict::Match),
         CaseOutcome::ExecFailed(_) => false,
         CaseOutcome::Skipped(_) => true,
-    })
+    }) && !tools_runs(r).any(|run| matches!(run.state, RunState::Failed(_)))
 }
 
 fn ending_name(e: Ending) -> &'static str {

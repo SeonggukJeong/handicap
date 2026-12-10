@@ -3765,3 +3765,327 @@ fn stall_line_lists_stalled_cases() {
         Some("멈춤이 있었던 시험: fixed(12,345번, 가장 긴 7.074ms), steps(1번, 가장 긴 101.199ms)")
     );
 }
+
+mod tools_output {
+    use super::*;
+    use handicap_verify::driver::{CaseTools, ToolStatus};
+    use handicap_verify::report::{largest_lines, tools_line};
+    use handicap_verify::tools::{Cell, CellState, ToolKind, ToolRow};
+    use handicap_verify::tools_run::{NOT_FOUND, RunState, ToolRun};
+
+    fn run(kind: ToolKind, state: RunState) -> ToolRun {
+        ToolRun {
+            kind,
+            state,
+            requests: 100,
+            new_conn_requests: 4,
+            wake: None,
+            stalls: None,
+            side: None,
+            log: None,
+            may_still_run: false,
+        }
+    }
+
+    fn value_cell(tool: ToolKind, truth: f64, measured: f64) -> Cell {
+        Cell {
+            tool,
+            state: CellState::Value { truth, measured },
+        }
+    }
+
+    fn row_of(label: &str, largest: Option<bool>) -> ToolRow {
+        ToolRow {
+            label: label.to_string(),
+            unit: Unit::Micros,
+            cells: vec![
+                value_cell(ToolKind::Handicap, 1_000.0, 1_412.0),
+                value_cell(ToolKind::K6, 1_000.0, 1_035.0),
+            ],
+            handicap_largest: largest,
+        }
+    }
+
+    fn tools_case(
+        id: &'static str,
+        handicap: RunState,
+        k6: RunState,
+        rows: Vec<ToolRow>,
+    ) -> CaseResult {
+        let mut c = case(
+            id,
+            "고정 지연",
+            CaseOutcome::Compared(vec![count("요청 수", 10.0, 10.0)]),
+        );
+        c.tools = Some(CaseTools {
+            order: vec![ToolKind::K6, ToolKind::Handicap],
+            runs: vec![run(ToolKind::K6, k6), run(ToolKind::Handicap, handicap)],
+            rows,
+        });
+        c
+    }
+
+    fn tools_suite(cases: Vec<CaseResult>, status: ToolStatus) -> SuiteResult {
+        let mut r = suite(cases);
+        r.suite = Suite::Tools;
+        r.tools = vec![status];
+        r
+    }
+
+    fn k6_ran() -> ToolStatus {
+        ToolStatus {
+            kind: ToolKind::K6,
+            version: Some("2.4.0".to_string()),
+            skipped: None,
+        }
+    }
+
+    fn k6_missing() -> ToolStatus {
+        ToolStatus {
+            kind: ToolKind::K6,
+            version: None,
+            skipped: Some(NOT_FOUND),
+        }
+    }
+
+    fn two_tool_cases() -> Vec<CaseResult> {
+        let mut na = row_of("본문까지 p50", None);
+        na.cells[1].state = CellState::NotApplicable;
+        vec![
+            tools_case(
+                "fixed",
+                RunState::Ran,
+                RunState::Ran,
+                vec![row_of("본문까지 p99", Some(true)), na],
+            ),
+            tools_case(
+                "spread",
+                RunState::Ran,
+                RunState::Failed("종료 코드 7".to_string()),
+                vec![],
+            ),
+        ]
+    }
+
+    #[test]
+    fn raw_json_tools_shape() {
+        let raw = raw_json(&tools_suite(two_tool_cases(), k6_ran()));
+        assert_eq!(
+            raw["tools"],
+            json!([{"name": "k6", "state": "ran", "version": "2.4.0", "reason": null}])
+        );
+        let t = &raw["cases"][0]["tools"];
+        assert_eq!(t["order"], json!(["k6", "handicap"]));
+        assert_eq!(t["runs"][0]["name"], "k6");
+        assert_eq!(t["runs"][0]["state"], "ran");
+        assert_eq!(t["runs"][0]["reason"], Value::Null);
+        assert_eq!(t["runs"][0]["requests"], 100);
+        assert_eq!(t["runs"][0]["new_conn_requests"], 4);
+        assert_eq!(t["runs"][0]["wake_delay"], Value::Null);
+        let rows = &t["rows"];
+        assert_eq!(rows[0]["label"], "본문까지 p99");
+        assert_eq!(rows[0]["unit"], "micros");
+        assert_eq!(rows[0]["handicap_largest"], true);
+        assert_eq!(rows[0]["cells"][0]["tool"], "handicap");
+        assert_eq!(rows[0]["cells"][0]["state"], "value");
+        assert_eq!(rows[0]["cells"][0]["truth"], 1_000.0);
+        assert_eq!(rows[0]["cells"][0]["measured"], 1_412.0);
+        assert_eq!(rows[0]["cells"][0]["diff"], 412.0);
+        assert_eq!(rows[0]["cells"][1]["diff"], 35.0);
+        assert_eq!(rows[1]["handicap_largest"], Value::Null);
+        let na = &rows[1]["cells"][1];
+        assert_eq!(na["state"], "not_applicable");
+        assert_eq!(na["truth"], Value::Null);
+        assert_eq!(na["measured"], Value::Null);
+        assert_eq!(na["diff"], Value::Null);
+        let failed = &raw["cases"][1]["tools"]["runs"][0];
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(failed["reason"], "종료 코드 7");
+    }
+
+    #[test]
+    fn raw_json_tools_wake_delay_and_skipped() {
+        let mut cases = two_tool_cases();
+        let tools = cases[0].tools.as_mut().unwrap();
+        tools.runs[0].wake = Some(WakeDelay {
+            n: 10,
+            p50_us: 1,
+            p99_us: 2,
+            p999_us: 3,
+            max_us: 4,
+        });
+        tools.runs[0].stalls = Some(Stalls {
+            limit_us: 5_000,
+            count: 2,
+            max_us: 9_000,
+            numbered: None,
+        });
+        tools.runs[1].state = RunState::Skipped("사유".to_string());
+        let raw = raw_json(&tools_suite(cases, k6_missing()));
+        assert_eq!(
+            raw["tools"],
+            json!([{"name": "k6", "state": "skipped", "version": null, "reason": NOT_FOUND}])
+        );
+        let w = &raw["cases"][0]["tools"]["runs"][0]["wake_delay"];
+        assert_eq!(w["samples"], 10);
+        assert_eq!(w["p999_us"], 3);
+        assert_eq!(w["stalls"], json!({"count": 2, "max_us": 9_000}));
+        assert_eq!(raw["cases"][0]["tools"]["runs"][1]["state"], "skipped");
+    }
+
+    fn has_key(v: &Value, key: &str) -> bool {
+        match v {
+            Value::Object(m) => m.contains_key(key) || m.values().any(|x| has_key(x, key)),
+            Value::Array(a) => a.iter().any(|x| has_key(x, key)),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn raw_json_of_other_suites_has_no_tools_key() {
+        let raw = raw_json(&simple());
+        assert!(!has_key(&raw, "tools"));
+    }
+
+    #[test]
+    fn tools_line_variants() {
+        let r = tools_suite(two_tool_cases(), k6_ran());
+        assert_eq!(
+            tools_line(&r).unwrap(),
+            "도구 견주기: k6 2.4.0 · Handicap의 차이가 가장 큰 줄 1개 · 실행 실패 1건"
+        );
+
+        let mut r = tools_suite(two_tool_cases(), k6_ran());
+        r.cases.push(tools_case(
+            "x",
+            RunState::Failed("종료 코드 1".to_string()),
+            RunState::Ran,
+            vec![],
+        ));
+        assert!(tools_line(&r).unwrap().ends_with("실행 실패 2건"));
+        r.cases.push(tools_case(
+            "y",
+            RunState::Skipped("사유".to_string()),
+            RunState::Ran,
+            vec![],
+        ));
+        assert!(tools_line(&r).unwrap().ends_with("실행 실패 2건"));
+
+        let r = tools_suite(
+            vec![tools_case(
+                "fixed",
+                RunState::Ran,
+                RunState::Skipped(NOT_FOUND.to_string()),
+                vec![row_of("본문까지 p99", None)],
+            )],
+            k6_missing(),
+        );
+        assert_eq!(
+            tools_line(&r).unwrap(),
+            "도구 견주기: k6 돌리지 않음(PATH에서 찾지 못함) · Handicap의 차이가 가장 큰 줄: 견줄 수 없음 · 실행 실패 0건"
+        );
+        assert_eq!(tools_line(&simple()), None);
+    }
+
+    #[test]
+    fn largest_lines_one_line() {
+        let r = tools_suite(two_tool_cases(), k6_ran());
+        assert_eq!(
+            largest_lines(&r),
+            vec![format!(
+                "  fixed · 본문까지 p99 · Handicap {} · k6 {}",
+                fmt_diff(412.0, Unit::Micros),
+                fmt_diff(35.0, Unit::Micros)
+            )]
+        );
+        assert!(largest_lines(&simple()).is_empty());
+    }
+
+    #[test]
+    fn largest_lines_are_capped_at_20() {
+        let rows: Vec<ToolRow> = (0..23)
+            .map(|i| row_of(&format!("줄 {i}"), Some(true)))
+            .collect();
+        let r = tools_suite(
+            vec![tools_case("fixed", RunState::Ran, RunState::Ran, rows)],
+            k6_ran(),
+        );
+        let lines = largest_lines(&r);
+        assert_eq!(lines.len(), 21);
+        assert!(lines[0].contains("줄 0"));
+        assert!(lines[19].contains("줄 19"));
+        assert_eq!(lines[20], "  … 그 밖 3줄");
+        let rows: Vec<ToolRow> = (0..20)
+            .map(|i| row_of(&format!("줄 {i}"), Some(true)))
+            .collect();
+        let r = tools_suite(
+            vec![tools_case("fixed", RunState::Ran, RunState::Ran, rows)],
+            k6_ran(),
+        );
+        assert_eq!(largest_lines(&r).len(), 20);
+    }
+
+    #[test]
+    fn exit_code_rules() {
+        let r = tools_suite(
+            vec![tools_case(
+                "fixed",
+                RunState::Ran,
+                RunState::Skipped(NOT_FOUND.to_string()),
+                vec![],
+            )],
+            k6_missing(),
+        );
+        assert!(all_pass(&r));
+        let r = tools_suite(
+            vec![tools_case(
+                "fixed",
+                RunState::Ran,
+                RunState::Failed("종료 코드 7".to_string()),
+                vec![],
+            )],
+            k6_ran(),
+        );
+        assert!(!all_pass(&r));
+        let r = tools_suite(
+            vec![tools_case(
+                "fixed",
+                RunState::Ran,
+                RunState::Ran,
+                vec![row_of("본문까지 p99", Some(true))],
+            )],
+            k6_ran(),
+        );
+        assert!(all_pass(&r));
+    }
+
+    #[test]
+    fn tools_report_text() {
+        let r = tools_suite(two_tool_cases(), k6_ran());
+        let html = render_html(&r);
+        assert!(html.contains("도구 견주기 판"));
+        assert!(!html.contains("다른 도구와의 나란한 비교"));
+        assert!(html.contains(
+            "도구 견주기의 값(도구마다의 정답·값·차이)은 이 보고서가 아니라 같은 폴더의 raw.json의 tools에 있다."
+        ));
+        assert!(html.contains(&tools_line(&r).unwrap()));
+        let full = render_html(&simple());
+        assert!(full.contains("다른 도구와의 나란한 비교"));
+        assert!(!full.contains("raw.json의 tools"));
+    }
+
+    #[test]
+    fn no_paths_or_tool_output_in_outputs() {
+        let r = tools_suite(two_tool_cases(), k6_ran());
+        let all = format!(
+            "{}\n{}\n{}",
+            raw_json(&r),
+            render_html(&r),
+            tools_line(&r).unwrap()
+        );
+        assert!(all.contains("종료 코드 7"));
+        for needle in ["/private", "/Users", "/tmp", "/var"] {
+            assert!(!all.contains(needle), "{needle}");
+        }
+    }
+}
