@@ -177,6 +177,8 @@ Vite + React + TS + Tailwind. 에디터 = `FlowOutline` 아웃라인 + dnd-kit �
 
 ## 인쇄 보고서 (`ui/src/print/`) (a4-print-report)
 
+- **인쇄에 찍히는 낱말(`ko.ts`)·숫자 꼴(`print/format.ts` 등)을 바꾸면 `just verify-print-test`를 돌릴 것** — 인쇄 숫자 검사기(`scripts/verify-print/`)가 그 낱말을 `words.mjs`에, 숫자 꼴을 `format.mjs`에 따로 가지고 `test/words.test.mjs`가 `ko.ts`의 키·값과 묶는다. 이 테스트는 커밋 게이트 밖이라 커밋은 통과하고 다음 `just verify-print`에서야 어긋난다. (verify-print A1)
+
 - **URL 가림은 `@`를 권한부 안에서만 찾을 것**: 첫 `/?#`(자리표시자 밖) 앞까지가 권한부 — 전체 문자열 `lastIndexOf("@")`는 쿼리 `?email=a@b&password=…`의 `@`를 userinfo 끝으로 오인해 쿼리 텍스트를 "대상 시스템"에 찍는다(1차 보안 수정이 연 누출). WHATWG `new URL`은 `{{h}}`·`${HOST}` 호스트를 통과시키고 소문자화한다 → "파싱 성공 = 해석된 호스트"로 믿지 말 것.
 - **렌더/`useMemo` 경로에서 `normalizeProfile` 금지**(=`ProfileSchema.parse`, throw → 오류 경계 없는 화면 통째 공백). 프로필이 필요하면 `safeParse`, Zod default 누출 타입 에러는 소비 함수 파라미터를 `Pick<Run, …>`로 좁혀 해결(§다단계 ramp UI의 `Pick<Profile,…>` 패턴).
 - **비교 보고서(`ui/src/print/compare/`) 문장의 조사는 `ui/src/i18n/josa.ts`의 `josa()`로** — 값·이름 뒤에 「(으)로」 병기형을 쓰지 않는다(모르는 끝 글자만 병기형으로 떨어짐). 요약 문장은 조각 목록 `parts`가 원천이고 `text`는 그 이어붙임(`ui/src/i18n/lineParts.ts`) — 문장을 통글자로 다시 만들지 말 것. (print-compare-report)
