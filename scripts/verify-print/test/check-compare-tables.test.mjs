@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { checkCmpDumbbell, checkCmpErrors, checkCmpSpeed } from "../src/check-compare-tables.mjs";
-import { pairSlow, screenSlow, side, stepOf, yamlOf, dbRow, errRow, BEFORE_ID, AFTER_ID } from "./fixtures-compare.mjs";
+import { pairSlow, screenSlow, pairCrit, screenCrit, side, stepOf, yamlOf, dbRow, errRow, BEFORE_ID, AFTER_ID } from "./fixtures-compare.mjs";
 
 const OUT_OF_SCOPE = "이 검사의 범위 밖(간단하지 않은 쌍)";
 const DASH = "–";
-const ROW_CELLS = 6; // 이름·덧말·값·낱말·칸 수·값 칸의 줄 수
+const ROW_CELLS = 7; // 이름·덧말·값·낱말·기준 넘나듦·칸 수·값 칸의 줄 수
 const DB_FIXED = 2; // 머리글·줄 수
 
 const clone = (x) => structuredClone(x);
@@ -246,8 +246,147 @@ test("db_missing_row_counts_every_cell", () => {
   const s = screenSlow();
   s.db.rows.pop();
   const b = db(s, pairSlow());
-  // 머리글 1 + 줄 하나(6) + 없는 줄(6) + 줄 수 1
+  // 머리글 1 + 줄 하나(7) + 없는 줄(7) + 줄 수 1
   assert.equal(b.cells, 1 + ROW_CELLS + ROW_CELLS + 1);
+});
+
+// ── 덤벨 표: 기준 넘나듦 ──────────────────────────────────────────────────
+
+const CROSS = "기준 넘나듦";
+const crossBad = (b) => b.bad.filter((x) => x.where.endsWith(CROSS));
+/** 두 쪽의 기준 상한을 같은 값으로 건다. */
+function limitBoth(pair, over) {
+  for (const s of [pair.before, pair.after]) {
+    s.report.run.profile.criteria = { ...s.report.run.profile.criteria, ...over };
+  }
+  return pair;
+}
+/** 평균만 정하고 잘림 여부를 따로 주는 단계 줄. */
+const meanStep = (id, meanMs, capped) =>
+  stepOf(id, 250, 20, { stats: { mean_us: meanMs * 1000, p90_us: 20000, p95_us: 20000, p99_us: 20000, max_us: 20000, capped } });
+
+test("db_cross_in_matches", () => {
+  for (const metric of ["p95", "mean"]) {
+    const seen = new Set();
+    const b = checkCmpDumbbell(screenCrit(), pairCrit(), metric, seen);
+    assert.deepEqual(b.bad, [], metric);
+    assert.ok(seen.has("비교: 기준 안으로"), metric);
+  }
+});
+
+test("db_cross_missing", () => {
+  const s = screenCrit();
+  s.db.rows[1].cross = null;
+  assert.deepEqual(db(s, pairCrit()).bad, [{ where: "b 기준 넘나듦", shown: "(없음)", expected: "기준 안으로" }]);
+});
+
+test("db_cross_wrong_word", () => {
+  const s = screenCrit();
+  s.db.rows[1].cross = "기준 초과";
+  const b = db(s, pairCrit());
+  assert.equal(b.bad.length, 1);
+  assert.equal(b.bad[0].where, "b 기준 넘나듦");
+  assert.equal(b.bad[0].expected, "기준 안으로");
+});
+
+test("db_cross_on_row_that_does_not_cross", () => {
+  const s = screenCrit();
+  s.db.rows[0].cross = "기준 안으로";
+  assert.deepEqual(db(s, pairCrit()).bad, [{ where: "a 기준 넘나듦", shown: "기준 안으로", expected: "(없음)" }]);
+});
+
+test("db_cross_without_shared_limit", () => {
+  const pair = pairCrit();
+  pair.after.report.run.profile.criteria.max_p95_ms = 40;
+  assert.deepEqual(db(screenCrit(), pair).bad, [{ where: "b 기준 넘나듦", shown: "기준 안으로", expected: "(없음)" }]);
+  const s = screenCrit();
+  s.db.rows[1].cross = null;
+  assert.deepEqual(db(s, pair).bad, []);
+  assert.deepEqual(dbm(screenCrit(), pair).bad, []);
+});
+
+test("db_cross_with_step_criterion", () => {
+  const pair = pairCrit();
+  pair.before.report.run.profile.criteria.step_criteria = [{ metric: "p95_ms", op: "max", threshold: 1, target: "a" }];
+  assert.deepEqual(db(screenCrit(), pair).bad, [{ where: "b 기준 넘나듦", shown: "기준 안으로", expected: "(없음)" }]);
+  const s = screenCrit();
+  s.db.rows[1].cross = null;
+  assert.deepEqual(db(s, pair).bad, []);
+});
+
+test("db_cross_over", () => {
+  const pair = limitBoth(pairSlow(), { max_p95_ms: 30 });
+  const s = screenSlow();
+  s.db.rows[1].cross = "기준 초과";
+  const seen = new Set();
+  assert.deepEqual(db(s, pair, seen).bad, []);
+  assert.ok(seen.has("비교: 기준 초과"));
+});
+
+test("db_cross_boundary", () => {
+  const inside = limitBoth(pairCrit(), { max_p95_ms: 20 });
+  assert.deepEqual(db(screenCrit(), inside).bad, []);
+  const over = limitBoth(pairSlow(), { max_p95_ms: 20 });
+  const s = screenSlow();
+  s.db.rows[1].cross = "기준 초과";
+  assert.deepEqual(db(s, over).bad, []);
+  const quiet = limitBoth(pairCrit(), { max_p95_ms: 40 });
+  const t = screenCrit();
+  t.db.rows[1].cross = null;
+  assert.deepEqual(db(t, quiet).bad, []);
+  assert.deepEqual(crossBad(db(screenCrit(), quiet)), [{ where: "b 기준 넘나듦", shown: "기준 안으로", expected: "(없음)" }]);
+});
+
+test("db_cross_cut_side", () => {
+  const pair = limitBoth(pairCrit(), { max_p95_ms: 50000 });
+  pair.before.report.steps[1] = stepOf("b", 250, 60000);
+  const s = screenCrit();
+  s.db.rows[1] = dbRow("② b", "60초 이상 → 0.02초", "빨라짐", null, "기준 안으로");
+  assert.deepEqual(db(s, pair).bad, []);
+
+  const over = limitBoth(pairCrit(), { max_p95_ms: 50000 });
+  over.before.report.steps[1] = stepOf("b", 250, 20);
+  over.after.report.steps[1] = stepOf("b", 250, 60000);
+  const t = screenCrit();
+  t.db.rows[1] = dbRow("② b", "0.02초 → 60초 이상", "느려짐", null, "기준 초과");
+  assert.deepEqual(db(t, over).bad, []);
+});
+
+test("db_cross_cut_inside_is_silent", () => {
+  const pair = limitBoth(pairCrit(), { max_mean_ms: 30000 });
+  pair.before.report.steps[1] = meanStep("b", 40000, false);
+  pair.after.report.steps[1] = meanStep("b", 20000, true);
+  const s = screenCrit();
+  s.dbm.rows[1] = dbRow("② b", "40초 → 20초 이상", "빨라짐", null, "기준 안으로");
+  assert.deepEqual(crossBad(dbm(s, pair)), [{ where: "b 기준 넘나듦", shown: "기준 안으로", expected: "(없음)" }]);
+  s.dbm.rows[1].cross = null;
+  assert.deepEqual(crossBad(dbm(s, pair)), []);
+
+  const over = limitBoth(pairCrit(), { max_mean_ms: 30000 });
+  over.before.report.steps[1] = meanStep("b", 20000, true);
+  over.after.report.steps[1] = meanStep("b", 40000, false);
+  const t = screenCrit();
+  t.dbm.rows[1] = dbRow("② b", "20초 이상 → 40초", "느려짐", null, null);
+  assert.deepEqual(crossBad(dbm(t, over)), []);
+  t.dbm.rows[1].cross = "기준 초과";
+  assert.deepEqual(crossBad(dbm(t, over)), [{ where: "b 기준 넘나듦", shown: "기준 초과", expected: "(없음)" }]);
+});
+
+test("db_cross_missing_side", () => {
+  const pair = pairCrit();
+  pair.after.report.scenario_yaml = yamlOf(["a"]);
+  pair.after.report.steps = [stepOf("a", 500, 5)];
+  const s = screenCrit();
+  s.db.rows[1] = dbRow("② b", "0.04초 → –", "", "이후에 없음", "기준 안으로");
+  assert.deepEqual(crossBad(db(s, pair)), [{ where: "b 기준 넘나듦", shown: "기준 안으로", expected: "(없음)" }]);
+  s.db.rows[1].cross = null;
+  assert.deepEqual(crossBad(db(s, pair)), []);
+});
+
+test("db_rows_count_seven_cells", () => {
+  const b = db(screenSlow(), pairSlow());
+  assert.deepEqual(b.bad, []);
+  assert.equal(b.cells, 16);
 });
 
 // ── 오류 표 ──────────────────────────────────────────────────────────────

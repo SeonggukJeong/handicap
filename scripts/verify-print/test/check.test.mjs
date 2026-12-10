@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkScreen, checkCompareScreen, outOfScope, BRANCHES, missingBranches, expectedBranches } from "../src/check.mjs";
-import { pairSlow, screenSlow } from "./fixtures-compare.mjs";
+import { pairSlow, screenSlow, pairCrit, screenCrit } from "./fixtures-compare.mjs";
 import {
   reportSteps,
   reportSetup,
@@ -239,6 +239,41 @@ test("expected_branches_compare", () => {
   assert.deepEqual(expectedBranches("cmp_over60"), ["비교: 변화율 계산 불가", "비교: 평균 이상"]);
   for (const id of ["cmp_change", "cmp_steps", "cmp_setup", "cmp_over60"]) for (const n of expectedBranches(id)) assert.ok(BRANCHES.includes(n), n);
 });
+test("expected_branches_cmp_crit", () => {
+  const want = [
+    "비교: 머리 적합",
+    "비교: 머리 부적합",
+    "비교: 판정이 바뀐 상자",
+    "비교 문장: 판정이 바뀜",
+    "비교 문장: 기준 모두 지킴",
+    "비교: 기준 안으로",
+    "비교: 거꾸로 준 쌍",
+  ];
+  assert.deepEqual(expectedBranches("cmp_crit"), want);
+  for (const n of want) assert.ok(BRANCHES.includes(n), n);
+});
+test("branches_list_has_b2", () => {
+  for (const n of [
+    "비교: 머리 적합",
+    "비교: 머리 부적합",
+    "비교: 판정이 바뀐 상자",
+    "비교 문장: 판정이 바뀜",
+    "비교 문장: 판정 낱말 나란히",
+    "비교 문장: 기준 모두 지킴",
+    "비교: 기준 안으로",
+    "비교: 기준 초과",
+  ]) assert.ok(BRANCHES.includes(n), n);
+});
+test("compare_screen_crit_all_match", () => {
+  const seen = new Set();
+  const all = checkCompareScreen({ screen: screenCrit(), pair: pairCrit(), kind: "standard", seen });
+  assert.equal(all.length, 8);
+  for (const x of all) {
+    assert.deepEqual(x.bad, [], x.name);
+    assert.ok(x.cells >= 1, x.name);
+  }
+  assert.ok(seen.has("비교: 기준 안으로"));
+});
 test("branches_list_has_compare: every name the compare code records, read from its source, is in BRANCHES", () => {
   const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src");
   const recorded = new Set();
@@ -247,15 +282,15 @@ test("branches_list_has_compare: every name the compare code records, read from 
     for (const m of text.matchAll(/seen\.add\("([^"]+)"\)/gu)) recorded.add(m[1]);
   }
   const names = [...recorded].filter((n) => n.startsWith("비교"));
-  assert.equal(names.length, 37);
+  assert.equal(names.length, 39);
   assert.deepEqual(names.filter((n) => !BRANCHES.includes(n)), []);
   // 흐름(cli.mjs)이 더하는 셋도 소스에서 읽혔다
   for (const n of ["비교: 쌍을 주지 않은 화면", "비교: 기준 run을 준 화면", "비교: 거꾸로 준 쌍"]) assert.ok(names.includes(n), n);
 });
-test("BRANCHES: the nineteen A1 branches, the twenty-five A2 ones and the thirty-seven compare ones, each once", () => {
-  assert.equal(BRANCHES.length, 44 + 37);
-  assert.equal(new Set(BRANCHES).size, 44 + 37);
-  assert.equal(BRANCHES.filter((n) => n.startsWith("비교")).length, 37);
+test("BRANCHES: the nineteen A1 branches, the twenty-five A2 ones and the thirty-nine compare ones, each once", () => {
+  assert.equal(BRANCHES.length, 44 + 39);
+  assert.equal(new Set(BRANCHES).size, 44 + 39);
+  assert.equal(BRANCHES.filter((n) => n.startsWith("비교")).length, 39);
   assert.ok(!BRANCHES.includes("두 구간 속도 표"));
   // 문제 단계 문장은 칸을 맞대지 않으므로 갈래가 아니다
   assert.ok(!BRANCHES.includes("문장: 문제 단계"));

@@ -5,13 +5,14 @@ import { norm, fmtMs, fmtMeanMs, fmtPct, fmtCount, fmtBoundary, msExactText, has
 import { bundle, compare } from "./check-head.mjs";
 import { classify, cutDirection, pairTexts, FLOOR } from "./change.mjs";
 import { stripNo } from "./steps.mjs";
-import { stepRows, isSimplePair, errorCells, ruleOf } from "./compare.mjs";
+import { stepRows, isSimplePair, errorCells, ruleOf, sharedLimit } from "./compare.mjs";
 import { bandTotal, boundaryMs } from "./check-tables.mjs";
 import { outOfScope } from "./check-compare-head.mjs";
 
 const NO_CELL = "(칸 없음)";
 const NO_NOTE = "(덧말 없음)";
 const NO_LINE = "(줄 없음)";
+const NO_CROSS = "(없음)";
 const NO_VALUE = W.dash;
 const SPEED_DASH = W.speedDash;
 
@@ -55,7 +56,7 @@ function rowCount(b, shownRows, wantRows) {
 
 // ── 덤벨 표 ──────────────────────────────────────────────────────────────
 
-const DB_CELLS = 6; // 이름·덧말·값·낱말·칸 수·값 칸의 줄 수
+const DB_CELLS = 7; // 이름·덧말·값·낱말·기준 넘나듦·칸 수·값 칸의 줄 수
 // DumbbellTable.tsx: 줄은 칸 셋(이름·그림·값), 값 칸은 div 둘(이전 → 이후 / 낱말). 머리글은 단계·그림·값이고 그림 칸의 글자는 떠 올 때 버린다.
 const DB_ROW_CELLS = 3;
 const DB_VALUE_DIVS = 2;
@@ -73,7 +74,15 @@ function measured(report, step, metric) {
   return { ms: step.p95_ms, cut: step.p95_ms >= CAP_MS };
 }
 
-function dbExpected(row, pair, metric) {
+/** 이전이 상한 밖·이후가 상한 안이면 「기준 안으로」, 반대면 「기준 초과」. 잘린 값은 하한이라 상한 안쪽에 놓인 쪽이 잘렸으면 말하지 않는다. */
+function crossExpected(mb, ma, limit) {
+  if (limit === null || mb === null || ma === null) return null;
+  if (mb.ms > limit && ma.ms <= limit) return ma.cut ? null : W.cmpDbCrossIn;
+  if (mb.ms <= limit && ma.ms > limit) return mb.cut ? null : W.cmpDbCrossOver;
+  return null;
+}
+
+function dbExpected(row, pair, metric, limit) {
   const mb = measured(pair.before.report, row.before, metric);
   const ma = measured(pair.after.report, row.after, metric);
   const both = mb !== null && ma !== null;
@@ -97,7 +106,15 @@ function dbExpected(row, pair, metric) {
     pct = true;
   }
   const words = cls === "better" ? W.cmpDbFaster : cls === "worse" ? W.cmpDbSlower : cls === "similar" ? W.cmpDbSimilar : "";
-  return { value: W.cmpDbValue(before, after), words, exact, pct, cut: mb?.cut === true || ma?.cut === true, missing: mb === null || ma === null };
+  return {
+    value: W.cmpDbValue(before, after),
+    words,
+    cross: crossExpected(mb, ma, limit),
+    exact,
+    pct,
+    cut: mb?.cut === true || ma?.cut === true,
+    missing: mb === null || ma === null,
+  };
 }
 
 /** R15·R16: metric ∈ "p95"|"mean". 줄은 F11의 순서·이름·덧말, 값 칸·낱말 칸은 두 리포트에서 따로 계산한 글자. */
@@ -106,6 +123,7 @@ export function checkCmpDumbbell(screen, pair, metric, seen) {
   const b = bundle(p95 ? "단계별 95% 응답 시간 표" : "단계별 평균 응답 시간 표");
   const t = p95 ? screen.db : screen.dbm;
   const rows = stepRows(pair);
+  const limit = sharedLimit(pair, metric);
   if (!presence(b, p95 ? W.cmpSecDb : W.cmpSecDbm, rows.length > 0, t)) return b;
   if (t.fragments > 1) seen.add("비교: 이어진 표");
   compare(b, "머리글", t.headers.join(" | "), DB_HEADERS);
@@ -118,11 +136,14 @@ export function checkCmpDumbbell(screen, pair, metric, seen) {
       b.bad.push({ where: `줄 없음: ${name}`, shown: NO_LINE, expected: name });
       return;
     }
-    const want = dbExpected(row, pair, metric);
+    const want = dbExpected(row, pair, metric, limit);
     cmp(b, `${name} 이름`, stripNo(shown.name), name);
     cmp(b, `${name} 덧말`, shown.note ?? NO_NOTE, noteText(row));
     cmp(b, `${name} 값`, shown.value, want.value);
     cmp(b, `${name} 낱말`, shown.words, want.words);
+    cmp(b, `${name} 기준 넘나듦`, shown.cross ?? NO_CROSS, want.cross ?? NO_CROSS);
+    if (want.cross === W.cmpDbCrossIn && shown.cross === want.cross) seen.add("비교: 기준 안으로");
+    if (want.cross === W.cmpDbCrossOver && shown.cross === want.cross) seen.add("비교: 기준 초과");
     compare(b, `${name} 칸 수`, String(shown.cellCount), String(DB_ROW_CELLS));
     compare(b, `${name} 값 칸의 줄 수`, String(shown.valueDivs), String(DB_VALUE_DIVS));
     rowBranches(row, seen);

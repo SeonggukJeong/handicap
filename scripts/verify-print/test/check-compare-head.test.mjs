@@ -167,7 +167,9 @@ test("box_verdict_line_missing", () => {
 test("box_verdict_line_reversed", () => {
   const s = screenCrit();
   s.box.verdictLine = "판정 ● → ✕";
-  assert.equal(checkCmpBox(s, pairCrit(), new Set()).bad.length, 1);
+  const bad = checkCmpBox(s, pairCrit(), new Set()).bad;
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].where, "종합 상자 판정 줄");
 });
 
 test("box_verdict_line_on_unchanged_verdict", () => {
@@ -196,7 +198,9 @@ test("box_verdict_line_bad", () => {
   s.box = { big: "▲ 악화", total: "주요 지표 5개 중", better: "0개 좋아짐", similar: "0개 비슷", worse: "5개 나빠짐", verdictLine: "판정 ● → ✕", ref: false };
   assert.deepEqual(checkCmpBox(s, pair, new Set()).bad, []);
   s.box.verdictLine = "판정 ✕ → ●";
-  assert.equal(checkCmpBox(s, pair, new Set()).bad.length, 1);
+  const bad = checkCmpBox(s, pair, new Set()).bad;
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].where, "종합 상자 판정 줄");
 });
 
 test("box_verdict_line_checked_on_non_simple_pair", () => {
@@ -205,10 +209,10 @@ test("box_verdict_line_checked_on_non_simple_pair", () => {
   const s = screenCrit();
   s.box.big = "= 비슷";
   s.box.better = "0개 좋아짐";
-  const b = checkCmpBox(s, pair, new Set());
-  assert.equal(b.bad.filter((x) => x.where === "종합 상자 판정 줄").length, 0);
+  const outOfScope = { where: "이 검사의 범위 밖(간단하지 않은 쌍)", shown: "", expected: "" };
+  assert.deepEqual(checkCmpBox(s, pair, new Set()).bad, [outOfScope]);
   s.box.verdictLine = null;
-  assert.equal(checkCmpBox(s, pair, new Set()).bad.filter((x) => x.where === "종합 상자 판정 줄").length, 1);
+  assert.deepEqual(checkCmpBox(s, pair, new Set()).bad, [{ where: "종합 상자 판정 줄", shown: "(없음)", expected: "판정 ✕ → ●" }, outOfScope]);
 });
 
 // ── 판정의 한 표만으로 정해지는 결론 ─────────────────────────────────────
@@ -259,7 +263,9 @@ test("verdict_bad_with_better_metrics_is_mixed", () => {
   assert.deepEqual(checkCmpBox(s, p, new Set()).bad, []);
   assert.deepEqual(checkCmpLines(s, p, "standard", new Set()).bad, []);
   s.lines.push("반면 처리량은 50건/초 → 100건/초로 늘었습니다.");
-  assert.ok(checkCmpLines(s, p, "standard", new Set()).bad.length >= 1);
+  assert.deepEqual(checkCmpLines(s, p, "standard", new Set()).bad, [
+    { where: "요약 3번 줄", shown: "반면 처리량은 50건/초 → 100건/초로 늘었습니다.", expected: "(없어야 하는 줄)" },
+  ]);
 });
 
 test("box_missing", () => {
