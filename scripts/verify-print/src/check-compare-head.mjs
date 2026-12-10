@@ -29,7 +29,8 @@ export function checkCmpHead(screen, pair) {
   ];
   sides.forEach(({ role, side }, i) => {
     const box = screen.runs[i];
-    compare(b, `${role} 상자 id`, box === undefined ? "(상자 없음)" : (box.shortId ?? "(id 없음)"), `#${side.id.slice(-6)}`);
+    const shown = box === undefined ? "(상자 없음)" : `${box.role} ${box.shortId ?? "(id 없음)"}`;
+    compare(b, `${role} 상자 id`, norm(shown), norm(`${role} #${side.id.slice(-6)}`));
   });
   sides.forEach(({ role, side }, i) => {
     if (!noCriteria(side)) return;
@@ -141,7 +142,7 @@ const HEAD_VERDICT = "판정";
 const HEAD_OPPOSITE = "반면 ";
 const HEAD_SETUP = "준비";
 const SENTENCE_JOIN = " "; // ko.ts: print.cmp.lines.sentenceJoin
-const LABEL = ""; // 단계 라벨 자리(대상 글자에 없는 글자)
+const LABEL = "\uE000"; // 단계 라벨 자리(대상 글자에 없는 글자)
 const LABEL_FORM = "(?:[①-⑳]|\\d+\\.) ";
 
 const escRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -251,12 +252,12 @@ export function checkCmpLines(screen, pair, kind, seen) {
   if (shortened) seen.add("비교: 줄인 요약판");
 
   // 1번 줄: 둘 다 기준이 없을 때만 글자까지 맞댄다(기준이 있는 쪽의 판정 글은 B2가 맞댄다)
-  if (!byId.has(1)) {
-    compare(b, "요약 1번 줄", "(줄 없음)", norm(W.cmpVerdictSame(W.noCriteria)));
-  } else if (noCriteria(pair.before) && noCriteria(pair.after)) {
-    compare(b, "요약 1번 줄", byId.get(1), norm(W.cmpVerdictSame(W.noCriteria)));
-  } else {
-    b.cells += 1;
+  const bothPlain = noCriteria(pair.before) && noCriteria(pair.after);
+  if (bothPlain) {
+    compare(b, "요약 1번 줄", byId.get(1) ?? "(줄 없음)", norm(W.cmpVerdictSame(W.noCriteria)));
+  } else if (!byId.has(1)) {
+    // 기준이 있는 run의 판정 글은 B2가 맞댄다 — 있는지만 보고 칸으로 세지 않는다
+    b.bad.push({ where: "요약 1번 줄", shown: "(줄 없음)", expected: `${HEAD_VERDICT}…` });
   }
 
   for (const id of [2, 3, 5]) {

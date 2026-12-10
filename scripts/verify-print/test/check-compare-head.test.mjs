@@ -58,6 +58,14 @@ test("head_sides_swapped", () => {
   assert.equal(checkCmpHead(s, pairSlow()).bad.length, 2);
 });
 
+test("head_roles_swapped", () => {
+  const s = screenSlow();
+  [s.runs[0].role, s.runs[1].role] = [s.runs[1].role, s.runs[0].role];
+  const b = checkCmpHead(s, pairSlow());
+  assert.ok(b.bad.length >= 1);
+  assert.equal(b.cells, 4);
+});
+
 test("head_run_box_missing", () => {
   const s = screenSlow();
   s.runs.pop();
@@ -279,7 +287,7 @@ test("kpi_records_cut_and_similar_branches", () => {
   for (const name of ["비교: 변화율 계산 불가", "비교: 평균 이상", "비교: 비슷 줄", "비교: 나빠짐 줄"]) assert.ok(seen.has(name), name);
 });
 
-test("kpi_records_digits_extended_and_missing_and_small_diff", () => {
+test("kpi_records_digits_extended_and_missing_branches", () => {
   const pair = pairSlow();
   pair.before.report.summary = { count: 1_000_000, errors: 100, rps: 100, mean_ms: 12, p95_ms: 20, p99_ms: 20 };
   pair.after.report.summary = { count: 1_000_000, errors: 700, rps: 100, mean_ms: 12, p95_ms: 20, p99_ms: 20 };
@@ -483,8 +491,11 @@ test("lines_criteria_run_only_needs_a_judgement_line", () => {
   s.lines[0] = "판정이 부적합 → 적합으로 바뀌었습니다.";
   const b = checkCmpLines(s, pair, "standard", new Set());
   assert.deepEqual(b.bad, []);
+  assert.equal(b.cells, 2); // 2번 줄 + 4번 줄의 있고 없음 — 판정 줄은 칸으로 세지 않는다
   s.lines.shift();
-  assert.ok(checkCmpLines(s, pair, "standard", new Set()).bad.length >= 1);
+  const missing = checkCmpLines(s, pair, "standard", new Set());
+  assert.ok(missing.bad.length >= 1);
+  assert.ok(!missing.bad[0].expected.includes("기준 미설정"));
 });
 
 // ── 간단하지 않은 쌍 ─────────────────────────────────────────────────────

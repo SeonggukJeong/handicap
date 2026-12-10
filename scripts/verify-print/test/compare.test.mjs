@@ -125,7 +125,21 @@ test("same_conditions", () => {
   assert.equal(sameConditions(keyOrder), true);
 });
 
-const pairOfYamls = (beforeIds, afterIds, over = {}) => ({
+test("same_conditions_unreadable_is_not_same", () => {
+  const yaml = pairSlow();
+  yaml.before.report.scenario_yaml = "steps: [unclosed";
+  yaml.after.report.scenario_yaml = "steps: [unclosed";
+  assert.equal(sameConditions(yaml), false);
+  const noProfile = pairSlow();
+  delete noProfile.before.report.run.profile;
+  delete noProfile.after.report.run.profile;
+  assert.equal(sameConditions(noProfile), false);
+  const oneNull = pairSlow();
+  oneNull.after.report.run.profile = null;
+  assert.equal(sameConditions(oneNull), false);
+});
+
+const pairOfYamls =(beforeIds, afterIds, over = {}) => ({
   before: side(BEFORE_ID, { report: { scenario_yaml: yamlOf(beforeIds), steps: over.beforeSteps ?? beforeIds.map((id) => stepOf(id, 10, 5)) } }),
   after: side(AFTER_ID, { report: { scenario_yaml: yamlOf(afterIds), steps: over.afterSteps ?? afterIds.map((id) => stepOf(id, 10, 5)) } }),
 });

@@ -107,6 +107,9 @@ function canonical(value) {
 export function sameConditions(pair) {
   const [b, a] = [pair.before.report, pair.after.report];
   if (b.scenario_yaml !== a.scenario_yaml) return false;
+  // 화면은 읽히지 않는 시나리오·프로필을 가진 쌍을 「다름」으로 적는다(fairness.ts) — 같다는 말이 더 넓어지면 안 된다
+  if (readYaml(b.scenario_yaml) === null) return false;
+  if (!isObj(b.run?.profile) || !isObj(a.run?.profile)) return false;
   if (canonical(b.run?.profile) !== canonical(a.run?.profile)) return false;
   if (canonical(b.run?.env) !== canonical(a.run?.env)) return false;
   for (const key of ["status_rule", "latency_rule"]) if (ruleOf(b, key) !== ruleOf(a, key)) return false;
