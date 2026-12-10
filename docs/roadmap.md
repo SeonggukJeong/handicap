@@ -325,7 +325,7 @@
   - ③ 집계 다시 계산 — 여러 스텝·반복·분기·parallel·부하기 여러 대·초별 창·유지 구간·표준편차·60초 초과·CSV/XLSX/인쇄 숫자. 사용자 결정(2026-12-05): 셋으로 나눈다 — ③a 시나리오 구조·부하기 여러 대 → ③b 시간축·통계 → ③c 내보내기 일치. spec `docs/superpowers/specs/2026-12-05-verify-structure-design.md`.
     - ✅ **③a 조각 A**(2026-12-06, `738e7f39`..`a3156a89`, §B114) — 구조 시험 여섯(여러 스텝·반복·조건 반복·분기·동시 분기·준비 스텝)을 전체 판에, `steps`를 짧은 판에. 전체 판 506 / 506.
     - **③a 조각 B(남음)** — 리다이렉트 시험, 부하기 여러 대 합산, 「돌리지 않음」 표시(spec §3.0).
-  - ④ k6·oha와 나란히 돌리기.
+  - ④ k6·oha와 나란히 돌리기. **사용자 결정(2026-12-10)**: 「견준다」는 둘이고 나눠서 한다 — **④-가 숫자의 정확도**(같은 정답 서버에 세 도구를 걸어 정답과의 차이를 나란히, spec `docs/superpowers/specs/2026-12-10-verify-tools-design.md`, 조각 A·B) → **④-나 부하를 만드는 힘**(같은 PC에서 도구별 최대 초당 요청 수·요청당 CPU — ④-가 뒤 후보, US 초안부터). k6·oha는 이 맥에 깔아 쓰고 측정이 끝나면 지운다(spec §9).
   - ⑤ 부하기가 과부하일 때의 표시.
   - ⑥ `/mutation-audit`.
 - 상세: spec `docs/superpowers/specs/2026-11-30-measurement-truth-design.md`(①과 §6의 넘긴 것), 쓰는 법·허용 폭 근거 `docs/dev/measurement-verification.md`.
