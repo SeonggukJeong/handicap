@@ -247,15 +247,15 @@ test("branches_list_has_compare: every name the compare code records, read from 
     for (const m of text.matchAll(/seen\.add\("([^"]+)"\)/gu)) recorded.add(m[1]);
   }
   const names = [...recorded].filter((n) => n.startsWith("비교"));
-  assert.equal(names.length, 31);
+  assert.equal(names.length, 37);
   assert.deepEqual(names.filter((n) => !BRANCHES.includes(n)), []);
   // 흐름(cli.mjs)이 더하는 셋도 소스에서 읽혔다
   for (const n of ["비교: 쌍을 주지 않은 화면", "비교: 기준 run을 준 화면", "비교: 거꾸로 준 쌍"]) assert.ok(names.includes(n), n);
 });
-test("BRANCHES: the nineteen A1 branches, the twenty-five A2 ones and the thirty-one compare ones, each once", () => {
-  assert.equal(BRANCHES.length, 44 + 31);
-  assert.equal(new Set(BRANCHES).size, 44 + 31);
-  assert.equal(BRANCHES.filter((n) => n.startsWith("비교")).length, 31);
+test("BRANCHES: the nineteen A1 branches, the twenty-five A2 ones and the thirty-seven compare ones, each once", () => {
+  assert.equal(BRANCHES.length, 44 + 37);
+  assert.equal(new Set(BRANCHES).size, 44 + 37);
+  assert.equal(BRANCHES.filter((n) => n.startsWith("비교")).length, 37);
   assert.ok(!BRANCHES.includes("두 구간 속도 표"));
   // 문제 단계 문장은 칸을 맞대지 않으므로 갈래가 아니다
   assert.ok(!BRANCHES.includes("문장: 문제 단계"));

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { checkCmpHead, checkCmpBox, checkCmpLines, checkCmpKpi } from "../src/check-compare-head.mjs";
-import { pairSlow, screenSlow, side, stepOf, yamlOf, BEFORE_ID, AFTER_ID, SHORT_BEFORE, SHORT_AFTER } from "./fixtures-compare.mjs";
+import { pairSlow, screenSlow, pairCrit, screenCrit, CRIT, side, stepOf, yamlOf, BEFORE_ID, AFTER_ID, SHORT_BEFORE, SHORT_AFTER } from "./fixtures-compare.mjs";
 
 const OUT_OF_SCOPE = "이 검사의 범위 밖(간단하지 않은 쌍)";
 const clone = (x) => structuredClone(x);
@@ -85,13 +85,32 @@ test("head_verdict_word_wrong", () => {
   assert.equal(checkCmpHead(s, pairSlow()).bad.length, 1);
 });
 
-test("head_criteria_run_skips_verdict_word", () => {
-  const pair = pairSlow();
-  pair.before.run.profile = { criteria: { max_p95_ms: 100 } };
-  const s = screenSlow();
-  s.runs[0].verdict = "부적합";
-  const b = checkCmpHead(s, pair);
-  assert.equal(b.cells, 3);
+test("head_crit_matches", () => {
+  const seen = new Set();
+  const b = checkCmpHead(screenCrit(), pairCrit(), seen);
+  assert.deepEqual(b.bad, []);
+  assert.equal(b.cells, 4);
+  assert.ok(seen.has("비교: 머리 적합"));
+  assert.ok(seen.has("비교: 머리 부적합"));
+});
+
+test("head_crit_words_swapped", () => {
+  const s = screenCrit();
+  [s.runs[0].verdict, s.runs[1].verdict] = [s.runs[1].verdict, s.runs[0].verdict];
+  assert.equal(checkCmpHead(s, pairCrit(), new Set()).bad.length, 2);
+});
+
+test("head_crit_word_plain", () => {
+  const s = screenCrit();
+  s.runs[1].verdict = "기준 미설정";
+  const b = checkCmpHead(s, pairCrit(), new Set());
+  assert.equal(b.bad.length, 1);
+  assert.equal(b.bad[0].expected, "● 적합");
+});
+
+test("head_no_criteria_still_four_cells", () => {
+  const b = checkCmpHead(screenSlow(), pairSlow(), new Set());
+  assert.equal(b.cells, 4);
   assert.deepEqual(b.bad, []);
 });
 
@@ -131,12 +150,116 @@ test("box_verdict_line_on_no_criteria_pair", () => {
   assert.deepEqual(b.bad[0], { where: "종합 상자 판정 줄", shown: "판정: 기준 통과", expected: "(없음)" });
 });
 
-test("box_verdict_line_left_to_b2_when_criteria_set", () => {
-  const pair = pairSlow();
-  pair.before.run.profile = { criteria: { max_p95_ms: 100 } };
-  const s = screenSlow();
-  s.box.verdictLine = "판정: 기준 통과";
+test("box_verdict_line_good", () => {
+  const seen = new Set();
+  const b = checkCmpBox(screenCrit(), pairCrit(), seen);
+  assert.deepEqual(b.bad, []);
+  assert.ok(seen.has("비교: 판정이 바뀐 상자"));
+});
+
+test("box_verdict_line_missing", () => {
+  const s = screenCrit();
+  s.box.verdictLine = null;
+  const b = checkCmpBox(s, pairCrit(), new Set());
+  assert.deepEqual(b.bad, [{ where: "종합 상자 판정 줄", shown: "(없음)", expected: "판정 ✕ → ●" }]);
+});
+
+test("box_verdict_line_reversed", () => {
+  const s = screenCrit();
+  s.box.verdictLine = "판정 ● → ✕";
+  assert.equal(checkCmpBox(s, pairCrit(), new Set()).bad.length, 1);
+});
+
+test("box_verdict_line_on_unchanged_verdict", () => {
+  const pair = pairCrit();
+  pair.before.report.verdict = { passed: true, criteria: pair.after.report.verdict.criteria.map((c) => ({ ...c })) };
+  const s = screenCrit();
+  const b = checkCmpBox(s, pair, new Set());
+  const lines = b.bad.filter((x) => x.where === "종합 상자 판정 줄");
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].expected, "(없음)");
+});
+
+test("box_verdict_line_on_different_criteria", () => {
+  const pair = pairCrit();
+  pair.after.report.run.profile.criteria.max_p95_ms = 40;
+  const s = screenCrit();
+  assert.equal(checkCmpBox(s, pair, new Set()).bad.filter((x) => x.where === "종합 상자 판정 줄").length, 1);
+  s.box.verdictLine = null;
+  assert.equal(checkCmpBox(s, pair, new Set()).bad.filter((x) => x.where === "종합 상자 판정 줄").length, 0);
+});
+
+test("box_verdict_line_bad", () => {
+  const p = pairCrit();
+  const pair = { before: p.after, after: p.before };
+  const s = screenCrit();
+  s.box = { big: "▲ 악화", total: "주요 지표 5개 중", better: "0개 좋아짐", similar: "0개 비슷", worse: "5개 나빠짐", verdictLine: "판정 ● → ✕", ref: false };
   assert.deepEqual(checkCmpBox(s, pair, new Set()).bad, []);
+  s.box.verdictLine = "판정 ✕ → ●";
+  assert.equal(checkCmpBox(s, pair, new Set()).bad.length, 1);
+});
+
+test("box_verdict_line_checked_on_non_simple_pair", () => {
+  const pair = pairCrit();
+  pair.after.report.run.status_rule = 1;
+  const s = screenCrit();
+  s.box.big = "= 비슷";
+  s.box.better = "0개 좋아짐";
+  const b = checkCmpBox(s, pair, new Set());
+  assert.equal(b.bad.filter((x) => x.where === "종합 상자 판정 줄").length, 0);
+  s.box.verdictLine = null;
+  assert.equal(checkCmpBox(s, pair, new Set()).bad.filter((x) => x.where === "종합 상자 판정 줄").length, 1);
+});
+
+// ── 판정의 한 표만으로 정해지는 결론 ─────────────────────────────────────
+
+function verdictOnlyPair() {
+  const same = pairSlow().before;
+  const pair = { before: structuredClone(same), after: structuredClone(same) };
+  pair.after.id = AFTER_ID;
+  pair.after.run.id = AFTER_ID;
+  pair.after.run.started_at = 2000;
+  for (const s of [pair.before, pair.after]) s.report.run.profile = { vus: 10, duration_seconds: 30, criteria: { ...CRIT } };
+  pair.before.report.verdict = { passed: false, criteria: [{ metric: "p95_ms", passed: false }, { metric: "mean_ms", passed: true }, { metric: "error_rate", passed: true }] };
+  pair.after.report.verdict = { passed: true, criteria: [{ metric: "p95_ms", passed: true }, { metric: "mean_ms", passed: true }, { metric: "error_rate", passed: true }] };
+  return pair;
+}
+
+function verdictOnlyScreen() {
+  const s = screenSlow();
+  s.box = { big: "▼ 개선", total: "주요 지표 5개 중", better: "0개 좋아짐", similar: "5개 비슷", worse: "0개 나빠짐", verdictLine: "판정 ✕ → ●", ref: false };
+  s.lines = ["판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다. 기준 3개를 모두 지켰습니다."];
+  return s;
+}
+
+test("verdict_only_improved", () => {
+  const pair = verdictOnlyPair();
+  const s = verdictOnlyScreen();
+  assert.deepEqual(checkCmpBox(s, pair, new Set()).bad, []);
+  assert.deepEqual(checkCmpLines(s, pair, "standard", new Set()).bad, []);
+  s.lines.push("오류율 0.0% → 0.0% (±5% 이내).");
+  const b = checkCmpLines(s, pair, "standard", new Set());
+  assert.ok(b.bad.some((x) => x.expected === "(없어야 하는 줄)"));
+});
+
+test("verdict_only_big_word_wrong", () => {
+  const s = verdictOnlyScreen();
+  s.box.big = "= 비슷";
+  assert.equal(checkCmpBox(s, verdictOnlyPair(), new Set()).bad.length, 1);
+});
+
+test("verdict_bad_with_better_metrics_is_mixed", () => {
+  const p = pairCrit();
+  p.before.report.verdict = { passed: true, criteria: p.after.report.verdict.criteria.map((c) => ({ ...c })) };
+  p.after.report.verdict = { passed: false, criteria: [{ metric: "p95_ms", passed: false }, { metric: "mean_ms", passed: true }, { metric: "error_rate", passed: true }] };
+  const s = screenCrit();
+  s.box.big = "◆ 엇갈림";
+  s.box.verdictLine = "판정 ● → ✕";
+  s.lines[0] = "판정이 ● 적합 → ✕ 부적합으로 바뀌었습니다.";
+  assert.deepEqual(checkCmpBox(s, p, new Set()).bad, []);
+  assert.deepEqual(checkCmpLines(s, p, "standard", new Set()).bad, []);
+  s.lines.push("반면 처리량은 50건/초 → 100건/초로 늘었습니다.");
+  assert.ok(checkCmpLines(s, p, "standard", new Set()).bad.length >= 1);
 });
 
 test("box_missing", () => {
@@ -534,18 +657,88 @@ test("line3_opposite", () => {
   assert.equal(checkCmpLines(s, mixedPair(), "standard", new Set()).bad.length, 1);
 });
 
-test("lines_criteria_run_only_needs_a_judgement_line", () => {
-  const pair = pairSlow();
-  pair.after.run.profile = { criteria: { max_p95_ms: 100 } };
-  const s = screenSlow();
-  s.lines[0] = "판정이 부적합 → 적합으로 바뀌었습니다.";
-  const b = checkCmpLines(s, pair, "standard", new Set());
+// ── 요약 1번 줄 ──────────────────────────────────────────────────────────
+
+const verdictOf = (...passed) => ({
+  passed: passed.every(Boolean),
+  criteria: passed.map((p, i) => ({ metric: ["p95_ms", "mean_ms", "error_rate"][i] ?? `m${i}`, passed: p })),
+});
+
+test("line1_changed", () => {
+  const seen = new Set();
+  const b = checkCmpLines(screenCrit(), pairCrit(), "standard", seen);
   assert.deepEqual(b.bad, []);
-  assert.equal(b.cells, 2); // 2번 줄 + 4번 줄의 있고 없음 — 판정 줄은 칸으로 세지 않는다
+  assert.ok(seen.has("비교 문장: 판정이 바뀜"));
+  assert.ok(seen.has("비교 문장: 기준 모두 지킴"));
+});
+
+test("line1_changed_wrong_count", () => {
+  const s = screenCrit();
+  s.lines[0] = "판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다. 기준 2개를 모두 지켰습니다.";
+  const b = checkCmpLines(s, pairCrit(), "standard", new Set());
+  assert.equal(b.bad.length, 1);
+  assert.equal(b.bad[0].expected, "판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다. 기준 3개를 모두 지켰습니다.");
+});
+
+test("line1_all_met_missing", () => {
+  const s = screenCrit();
+  s.lines[0] = "판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다.";
+  assert.equal(checkCmpLines(s, pairCrit(), "standard", new Set()).bad.length, 1);
+});
+
+test("line1_same_pass", () => {
+  const pair = pairCrit();
+  pair.before.report.verdict = verdictOf(true, true, true);
+  const s = screenCrit();
+  s.lines[0] = "판정은 두 측정 모두 ● 적합입니다. 기준 3개를 모두 지켰습니다.";
+  assert.deepEqual(checkCmpLines(s, pair, "standard", new Set()).bad, []);
+});
+
+test("line1_same_fail", () => {
+  const pair = pairCrit();
+  pair.after.report.verdict = verdictOf(false, true, true);
+  const s = screenCrit();
+  s.lines[0] = "판정은 두 측정 모두 ✕ 부적합입니다.";
+  assert.deepEqual(checkCmpLines(s, pair, "standard", new Set()).bad, []);
+});
+
+test("line1_to_fail", () => {
+  const pair = pairCrit();
+  pair.before.report.verdict = verdictOf(true, true, true);
+  pair.after.report.verdict = verdictOf(false, true, true);
+  const s = screenCrit();
+  s.lines[0] = "판정이 ● 적합 → ✕ 부적합으로 바뀌었습니다.";
+  assert.deepEqual(checkCmpLines(s, pair, "standard", new Set()).bad, []);
+});
+
+test("line1_words_one_sided", () => {
+  const pair = pairCrit();
+  pair.before.report.run.profile = { vus: 10, duration_seconds: 30 };
+  delete pair.before.report.verdict;
+  pair.after.report.run.profile.criteria = { max_p95_ms: 30, max_error_rate: 0.01 };
+  pair.after.report.verdict = verdictOf(true, true);
+  const s = screenCrit();
+  s.lines[0] = "판정은 이전 기준 미설정, 이후 ● 적합입니다. 기준 2개를 모두 지켰습니다.";
+  const seen = new Set();
+  assert.deepEqual(checkCmpLines(s, pair, "standard", seen).bad, []);
+  assert.ok(seen.has("비교 문장: 판정 낱말 나란히"));
+  s.lines[0] = "판정이 기준 미설정 → ● 적합으로 바뀌었습니다. 기준 2개를 모두 지켰습니다.";
+  assert.equal(checkCmpLines(s, pair, "standard", new Set()).bad.length, 1);
+});
+
+test("line1_missing_on_crit_pair", () => {
+  const s = screenCrit();
   s.lines.shift();
-  const missing = checkCmpLines(s, pair, "standard", new Set());
-  assert.ok(missing.bad.length >= 1);
-  assert.ok(!missing.bad[0].expected.includes("기준 미설정"));
+  assert.equal(checkCmpLines(s, pairCrit(), "standard", new Set()).bad.length, 1);
+});
+
+test("line1_kept_on_shortened_summary", () => {
+  const s = screenCrit();
+  s.kpi.headers = ["이전", "이후", "변화"];
+  s.lines = [s.lines[0]];
+  assert.deepEqual(checkCmpLines(s, pairCrit(), "summary", new Set()).bad, []);
+  s.lines = ["판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다. 기준 2개를 모두 지켰습니다."];
+  assert.equal(checkCmpLines(s, pairCrit(), "summary", new Set()).bad.length, 1);
 });
 
 // ── 간단하지 않은 쌍 ─────────────────────────────────────────────────────

@@ -56,7 +56,7 @@ export function checkScreen({ screen, report, runId, kind, seen, criteria = null
  */
 export function checkCompareScreen({ screen, pair, kind, seen }) {
   const head = [
-    checkCmpHead(screen, pair),
+    checkCmpHead(screen, pair, seen),
     checkCmpBox(screen, pair, seen),
     checkCmpLines(screen, pair, kind, seen),
     checkCmpKpi(screen, pair, kind, seen),
@@ -147,6 +147,12 @@ export const BRANCHES = [
   "비교: 경계가 다른 속도 구간 표",
   "비교: 쌍을 주지 않은 화면",
   "비교: 기준 run을 준 화면",
+  "비교: 머리 적합",
+  "비교: 머리 부적합",
+  "비교: 판정이 바뀐 상자",
+  "비교 문장: 판정이 바뀜",
+  "비교 문장: 판정 낱말 나란히",
+  "비교 문장: 기준 모두 지킴",
   "비교: 거꾸로 준 쌍",
 ];
 

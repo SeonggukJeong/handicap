@@ -61,7 +61,60 @@ export function pairSlow() {
   return { before, after };
 }
 
+export const CRIT = { max_p95_ms: 30, max_mean_ms: 30, max_error_rate: 0.01 };
+
+/** pairSlow()의 두 리포트를 시간만 뒤집은 쌍: 이전이 느린 쪽(부적합), 이후가 빠른 쪽(적합). 기준은 둘 다 CRIT. */
+export function pairCrit() {
+  const profile = () => ({ vus: 10, duration_seconds: 30, criteria: { ...CRIT } });
+  const before = side(BEFORE_ID, {
+    reportRun: { profile: profile() },
+    report: {
+      summary: { count: 500, errors: 25, rps: 50, mean_ms: 27, p95_ms: 40, p99_ms: 40, stats: stats(40, 27) },
+      steps: [
+        stepOf("a", 250, 15),
+        stepOf("b", 250, 40, { error_count: 25, status_counts: { 200: 225, 500: 25 } }),
+      ],
+      verdict: {
+        passed: false,
+        criteria: [
+          { metric: "p95_ms", passed: false },
+          { metric: "mean_ms", passed: true },
+          { metric: "error_rate", passed: false },
+        ],
+      },
+    },
+  });
+  const after = side(AFTER_ID, {
+    run: { started_at: 2000, created_at: 1900 },
+    reportRun: { profile: profile() },
+    report: {
+      summary: { count: 1000, errors: 0, rps: 100, mean_ms: 12, p95_ms: 20, p99_ms: 20, stats: stats(20, 12) },
+      steps: [stepOf("a", 500, 5), stepOf("b", 500, 20)],
+      verdict: {
+        passed: true,
+        criteria: [
+          { metric: "p95_ms", passed: true },
+          { metric: "mean_ms", passed: true },
+          { metric: "error_rate", passed: true },
+        ],
+      },
+    },
+  });
+  return { before, after };
+}
+
 const kpiRow = (name, cells, word) => ({ name, cells: [...cells, ""], smalls: [[], [], [word], []] });
+
+const CRIT_ROWS = [
+  kpiRow("오류율", ["5.0%", "0.0%", "▼ 100% 감소"], "좋아짐"),
+  kpiRow("99% 응답 시간", ["0.04초", "0.02초", "▼ 50% 단축"], "좋아짐"),
+  kpiRow("95% 응답 시간", ["0.04초", "0.02초", "▼ 50% 단축"], "좋아짐"),
+  kpiRow("90% 응답 시간", ["0.04초", "0.02초", "▼ 50% 단축"], "좋아짐"),
+  kpiRow("평균 응답 시간", ["0.03초", "0.01초", "▼ 56% 단축"], "좋아짐"),
+  kpiRow("최대 응답 시간", ["0.04초", "0.02초", "▼ 50% 단축"], "좋아짐"),
+  kpiRow("처리량", ["50건/초", "100건/초", "▲ 100% 증가"], "좋아짐"),
+  kpiRow("전체 요청 수", ["500", "1,000", "▲ 100% 증가"], "늘어남"),
+];
 
 const SLOW_ROWS = [
   kpiRow("오류율", ["0.0%", "5.0%", "▲ 새로 생김"], "나빠짐"),
@@ -124,6 +177,54 @@ export function screenSlow(kind = "standard") {
       table: {
         headers: ["오류율", "500", "변화"],
         rows: [errRow("① a", ["0.0% → 0.0%", "–", "= 비슷"]), errRow("② b", ["0.0% → 10.0%", "0 → 25", "▲ 나빠짐"])],
+        fragments: 1,
+      },
+      notes: [],
+      stars: 0,
+    },
+    speed: null,
+  };
+}
+
+/** pairCrit()의 표준판 화면. */
+export function screenCrit() {
+  return {
+    runs: [
+      { role: "이전", shortId: SHORT_BEFORE, verdict: "✕ 부적합" },
+      { role: "이후", shortId: SHORT_AFTER, verdict: "● 적합" },
+    ],
+    box: {
+      big: "▼ 개선",
+      total: "주요 지표 5개 중",
+      better: "5개 좋아짐",
+      similar: "0개 비슷",
+      worse: "0개 나빠짐",
+      verdictLine: "판정 ✕ → ●",
+      ref: false,
+    },
+    lines: [
+      "판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다. 기준 3개를 모두 지켰습니다.",
+      "오류율 5.0% → 0.0% (100% 감소). '② b'의 500 서버 오류 25건이 0건이 되었습니다.",
+    ],
+    kpi: {
+      headers: ["이전", "이후", "변화", "한눈에 보기"],
+      rows: structuredClone(CRIT_ROWS),
+      fragments: 1,
+    },
+    db: {
+      headers: [...DB_HEADERS],
+      rows: [dbRow("① a", "0.02초 → 5ms (−67%)", "빨라짐"), dbRow("② b", "0.04초 → 0.02초 (−50%)", "빨라짐", null, "기준 안으로")],
+      fragments: 1,
+    },
+    dbm: {
+      headers: [...DB_HEADERS],
+      rows: [dbRow("① a", "0.02초 → 5ms (−67%)", "빨라짐"), dbRow("② b", "0.04초 → 0.02초 (−50%)", "빨라짐", null, "기준 안으로")],
+      fragments: 1,
+    },
+    err: {
+      table: {
+        headers: ["오류율", "500", "변화"],
+        rows: [errRow("① a", ["0.0% → 0.0%", "–", "= 비슷"]), errRow("② b", ["10.0% → 0.0%", "25 → 0", "▼ 좋아짐"])],
         fragments: 1,
       },
       notes: [],

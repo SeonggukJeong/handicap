@@ -3,10 +3,9 @@
 import { W, CODE_NAMES } from "./words.mjs";
 import { norm, fmtCount } from "./format.mjs";
 import { bundle, compare } from "./check-head.mjs";
-import { configuredCount } from "./criteria.mjs";
 import { metricRows, headline, topRow } from "./change.mjs";
 import { isOpenLoop } from "./check-tables.mjs";
-import { isSimplePair, sameConditions, codeChange } from "./compare.mjs";
+import { isSimplePair, sameConditions, codeChange, verdictKind, verdictSignal } from "./compare.mjs";
 
 const OUT_OF_SCOPE = "이 검사의 범위 밖(간단하지 않은 쌍)";
 const NOT_FOUND = "(없음)";
@@ -18,10 +17,12 @@ export const outOfScope = (b) => b.bad.push({ where: OUT_OF_SCOPE, shown: "", ex
 
 const rowsOf = (pair) => metricRows(pair.before.report, pair.after.report);
 
-const noCriteria = (side) => configuredCount(side.run.profile?.criteria) === 0;
+const VERDICT_WORD = { pass: W.verdictPass, fail: W.verdictFail, none: W.noCriteria };
 
-/** R10: 이전·이후 상자의 `#<끝 6자>` 둘과 판정 낱말 둘. 기준이 있는 run의 판정 낱말은 B2가 맞댄다. */
-export function checkCmpHead(screen, pair) {
+const verdictWord = (side) => VERDICT_WORD[verdictKind(side)];
+
+/** R10·R28: 이전·이후 상자의 `#<끝 6자>` 둘과 판정 낱말 둘. */
+export function checkCmpHead(screen, pair, seen = new Set()) {
   const b = bundle("머리");
   const sides = [
     { role: W.cmpRoleBefore, side: pair.before },
@@ -33,9 +34,12 @@ export function checkCmpHead(screen, pair) {
     compare(b, `${role} 상자 id`, norm(shown), norm(`${role} #${side.id.slice(-6)}`));
   });
   sides.forEach(({ role, side }, i) => {
-    if (!noCriteria(side)) return;
     const box = screen.runs[i];
-    compare(b, `${role} 상자 판정`, box === undefined ? "(상자 없음)" : box.verdict, norm(W.noCriteria));
+    const shown = box === undefined ? "(상자 없음)" : box.verdict;
+    const want = norm(verdictWord(side));
+    compare(b, `${role} 상자 판정`, shown, want);
+    if (shown === want && verdictKind(side) === "pass") seen.add("비교: 머리 적합");
+    if (shown === want && verdictKind(side) === "fail") seen.add("비교: 머리 부적합");
   });
   if (screen.runs.length > sides.length) {
     b.bad.push({ where: "run 상자 수", shown: String(screen.runs.length), expected: String(sides.length) });
@@ -56,16 +60,22 @@ export function checkCmpBox(screen, pair, seen) {
   if (box.ref && sameConditions(pair)) {
     b.bad.push({ where: "참고용 줄", shown: W.cmpRefLine, expected: "(조건이 같은 쌍에는 없음)" });
   }
-  // 둘 다 기준이 없으면 판정 줄이 그려지지 않는다(기준이 있는 쪽의 판정 줄은 B2가 맞댄다)
-  if (noCriteria(pair.before) && noCriteria(pair.after)) {
-    compare(b, "종합 상자 판정 줄", box.verdictLine ?? "(없음)", "(없음)");
-  }
+  const signal = verdictSignal(pair);
+  const wantLine =
+    signal === "good"
+      ? W.cmpVerdictLine(W.cmpGlyphFail, W.cmpGlyphPass)
+      : signal === "bad"
+        ? W.cmpVerdictLine(W.cmpGlyphPass, W.cmpGlyphFail)
+        : NOT_FOUND;
+  const shownLine = box.verdictLine ?? NOT_FOUND;
+  compare(b, "종합 상자 판정 줄", shownLine, norm(wantLine));
+  if (signal !== null && shownLine === norm(wantLine)) seen.add("비교: 판정이 바뀐 상자");
   if (!isSimplePair(pair)) {
     compare(b, "종합 상자", "있음", "있음");
     outOfScope(b);
     return b;
   }
-  const h = headline(rowsOf(pair));
+  const h = headline(rowsOf(pair), signal);
   if (h.answer === "mixed") seen.add("비교: 엇갈림");
   const shown = (text) => text ?? NOT_FOUND;
   compare(b, "주요 지표 수", shown(box.total), norm(W.cmpTotal(h.total)));
@@ -196,10 +206,29 @@ function setupUnit(pair) {
   return null;
 }
 
+/** 1번 줄: 같은 낱말이면 「두 측정 모두」, 둘 다 판정이 있으면 「바뀌었습니다」, 아니면 낱말 나란히. 이후가 적합이면 기준 수 문장이 붙는다. */
+function expectedFirstLine(pair) {
+  const [before, after] = [verdictKind(pair.before), verdictKind(pair.after)];
+  const [bw, aw] = [VERDICT_WORD[before], VERDICT_WORD[after]];
+  let form = "same";
+  let text = W.cmpVerdictSame(aw);
+  if (bw !== aw) {
+    const judged = before !== "none" && after !== "none";
+    form = judged ? "changed" : "words";
+    text = judged ? W.cmpVerdictChanged(bw, aw) : W.cmpVerdictWords(bw, aw);
+  }
+  const allMet = after === "pass";
+  if (allMet) {
+    const rows = pair.after.report.verdict.criteria;
+    text += `${SENTENCE_JOIN}${W.cmpAllMet(Array.isArray(rows) ? rows.length : 0)}`;
+  }
+  return { text, form, allMet };
+}
+
 /** 기대 줄 하나: id, 글자(단계 라벨 자리가 있을 수 있다), 단계 이름(라벨이 있을 때). */
 function expectedLines(pair, simple) {
   const rows = rowsOf(pair);
-  const h = headline(rows);
+  const h = headline(rows, verdictSignal(pair));
   const out = new Map();
   if (simple) {
     const lead = h.answer === "improved" || h.answer === "mixed" ? topRow(rows, "better") : h.answer === "worsened" ? topRow(rows, "worse") : null;
@@ -260,13 +289,13 @@ export function checkCmpLines(screen, pair, kind, seen) {
   const shortened = kind === "summary" && !hasBars && optional.length > 0 && optional.every((id) => !byId.has(id));
   if (shortened) seen.add("비교: 줄인 요약판");
 
-  // 1번 줄: 둘 다 기준이 없을 때만 글자까지 맞댄다(기준이 있는 쪽의 판정 글은 B2가 맞댄다)
-  const bothPlain = noCriteria(pair.before) && noCriteria(pair.after);
-  if (bothPlain) {
-    compare(b, "요약 1번 줄", byId.get(1) ?? "(줄 없음)", norm(W.cmpVerdictSame(W.noCriteria)));
-  } else if (!byId.has(1)) {
-    // 기준이 있는 run의 판정 글은 B2가 맞댄다 — 있는지만 보고 칸으로 세지 않는다
-    b.bad.push({ where: "요약 1번 줄", shown: "(줄 없음)", expected: `${HEAD_VERDICT}…` });
+  const first = expectedFirstLine(pair);
+  const shownFirst = byId.get(1) ?? "(줄 없음)";
+  compare(b, "요약 1번 줄", shownFirst, norm(first.text));
+  if (shownFirst === norm(first.text)) {
+    if (first.form === "changed") seen.add("비교 문장: 판정이 바뀜");
+    if (first.form === "words") seen.add("비교 문장: 판정 낱말 나란히");
+    if (first.allMet) seen.add("비교 문장: 기준 모두 지킴");
   }
 
   for (const id of [2, 3, 5]) {
