@@ -119,6 +119,21 @@ test("err_row_names", () => {
   assert.notEqual(e.table.rows[0].name, "");
 });
 
+test("err_row_note", () => {
+  const raw = rawWith([
+    section(
+      "5. 단계별 오류 변화",
+      table(ERR_HEAD, [
+        [c("b(이후 측정에 없음)", { divs: ["b"], small: ["(이후 측정에 없음)"] }), c("3% → –"), c("3 → –"), c("–"), c("–")],
+        [c("① a", { divs: ["① a"] }), c("0% → 5%"), c("0 → 21"), c("–"), c("▲ 악화")],
+      ]),
+    ),
+  ]);
+  const rows = toCompareScreen(raw).err.table.rows;
+  assert.equal(rows[0].note, "(이후 측정에 없음)");
+  assert.equal(rows[1].note, null);
+});
+
 test("err_two_row_header", () => {
   const raw = rawWith([
     section(

@@ -139,7 +139,7 @@ test("same_conditions_unreadable_is_not_same", () => {
   assert.equal(sameConditions(oneNull), false);
 });
 
-const pairOfYamls =(beforeIds, afterIds, over = {}) => ({
+const pairOfYamls = (beforeIds, afterIds, over = {}) => ({
   before: side(BEFORE_ID, { report: { scenario_yaml: yamlOf(beforeIds), steps: over.beforeSteps ?? beforeIds.map((id) => stepOf(id, 10, 5)) } }),
   after: side(AFTER_ID, { report: { scenario_yaml: yamlOf(afterIds), steps: over.afterSteps ?? afterIds.map((id) => stepOf(id, 10, 5)) } }),
 });

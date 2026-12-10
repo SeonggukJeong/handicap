@@ -14,7 +14,7 @@ const NOT_FOUND = "(없음)";
 // ui/src/print/compare/headline.ts 의 GLYPH(번역 글자가 아니라 모양이라 ko.ts에 없다)
 const GLYPH = { improved: "▼", worsened: "▲", mixed: "◆", similar: "=", reference: "※" };
 
-const outOfScope = (b) => b.bad.push({ where: OUT_OF_SCOPE, shown: "", expected: "" });
+export const outOfScope = (b) => b.bad.push({ where: OUT_OF_SCOPE, shown: "", expected: "" });
 
 const rowsOf = (pair) => metricRows(pair.before.report, pair.after.report);
 

@@ -55,6 +55,10 @@ export const W = {
   speedHeadOver: (b) => `${b} 초과`, // ko.ts: print.speed.headOver
   speedHeadIn: (b) => `${b} 이내`, // ko.ts: print.speed.headIn
   speedWithinMerged: (b, p) => `${b} 이내 ${p}`, // ko.ts: print.speed.withinMerged
+  speedHeadFast: "1초 미만", // ko.ts: print.speed.headFast
+  speedHeadWithinMixed: "1초–기준", // ko.ts: print.speed.headWithinMixed
+  speedHeadOverMixed: "기준 초과", // ko.ts: print.speed.headOverMixed
+  speedHeadInMixed: "기준 이내", // ko.ts: print.speed.headInMixed
   setupClosedPrefix: "가상 사용자 ", // ko.ts: print.setup.closed.prefix
   setupClosedUnit: "명", // ko.ts: print.setup.closed.unit
   setupClosedGa: "이", // ko.ts: print.setup.closed.ga

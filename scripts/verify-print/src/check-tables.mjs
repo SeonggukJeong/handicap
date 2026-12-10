@@ -516,8 +516,8 @@ export function checkSetupTable(screen, report, steps, kind, seen) {
 /* ───────────── 응답 속도 구간 표 ───────────── */
 
 const GLYPH = /^[▲✕]\s*/u;
-const bandTotal = (r) => (r.fast ?? 0) + r.within + r.over;
-const boundaryMs = (r) => (r.slow_us !== undefined && r.slow_us !== null ? r.slow_us / 1000 : r.slow_ms);
+export const bandTotal = (r) => (r.fast ?? 0) + r.within + r.over;
+export const boundaryMs = (r) => (r.slow_us !== undefined && r.slow_us !== null ? r.slow_us / 1000 : r.slow_ms);
 /** 판정 기준이 걸린 속도 구간의 허용 몫(화면 코드의 값과 따로 적었다). */
 const ALLOWED = { p95: 0.05, p99: 0.01, p50: 0.5 };
 

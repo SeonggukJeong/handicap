@@ -155,19 +155,23 @@ export function stepRows(pair) {
   ];
 }
 
-const countOf = (step, code) => step.status_counts?.[code] ?? 0;
+const countOf = (step, code) => step?.status_counts?.[code] ?? 0;
 
-/** 한 단계가 오류로 세는 코드 칸(간단한 쌍): 400 이상·코드 0, 줄 순서는 코드 오름차순에 0이 숫자 뒤, 그다음 보내지 않음. */
-function errorCells(before, after) {
+/**
+ * 한 단계가 오류로 세는 코드 칸(간단한 쌍): 400 이상·코드 0, 줄 순서는 코드 오름차순에 0이 숫자 뒤, 그다음 보내지 않음.
+ * 건수가 어느 쪽에도 없는 칸은 내지 않는다. 실행되지 않은 쪽(null)의 건수는 0이다.
+ */
+export function errorCells(before, after) {
   const real = new Set();
   for (const step of [before, after]) {
-    for (const [key, n] of Object.entries(step.status_counts ?? {})) {
+    for (const [key, n] of Object.entries(step?.status_counts ?? {})) {
       if (/^\d+$/u.test(key) && n > 0) real.add(Number(key));
     }
   }
   const codes = [...real].filter((c) => c === 0 || c >= 400).sort((x, y) => (x === 0 ? 1 : y === 0 ? -1 : x - y));
   const cells = codes.map((code) => ({ code, before: countOf(before, code), after: countOf(after, code) }));
-  cells.push({ code: "notSent", before: before.not_sent ?? 0, after: after.not_sent ?? 0 });
+  const notSent = { code: "notSent", before: before?.not_sent ?? 0, after: after?.not_sent ?? 0 };
+  if (notSent.before > 0 || notSent.after > 0) cells.push(notSent);
   return cells;
 }
 

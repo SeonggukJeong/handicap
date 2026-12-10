@@ -64,7 +64,7 @@ export function toCompareScreen(raw) {
   const speedKey = title("cmpSecSpeed");
 
   const kpi = tableOf(sections, joined, kpiKey, (cells) => ({ ...bodyRow(cells), name: withoutSmall(cells[0]) }));
-  const errRows = tableOf(sections, joined, errKey, (cells) => ({ ...bodyRow(cells), name: firstDiv(cells[0]) }));
+  const errRows = tableOf(sections, joined, errKey, (cells) => ({ ...bodyRow(cells), name: firstDiv(cells[0]), note: strOrNull(arr(cells[0]?.small)[0]) }));
   const speed = tableOf(sections, joined, speedKey, (cells) => ({ ...bodyRow(cells), name: str(cells[0]?.nameText) }));
   const err =
     errRows === null

@@ -74,6 +74,11 @@ const SLOW_ROWS = [
   kpiRow("전체 요청 수", ["1,000", "500", "▼ 50% 감소"], "줄어듦"),
 ];
 
+export const dbRow = (name, value, words, note = null) => ({ name, note, value, words });
+
+/** 오류 표 줄 하나: cells = [오류율, ...코드 칸, 변화]. */
+export const errRow = (name, cells, note = null) => ({ name, note, cells, smalls: cells.map(() => []) });
+
 /** pairSlow()의 화면. kind = "standard" | "summary". 요약판은 90%·최대 줄이 없고 막대 칸이 없다. */
 export function screenSlow(kind = "standard") {
   const summary = kind === "summary";
@@ -101,9 +106,23 @@ export function screenSlow(kind = "standard") {
       rows: structuredClone(rows),
       fragments: 1,
     },
-    db: null,
-    dbm: null,
-    err: null,
+    db: {
+      rows: [dbRow("① a", "5ms → 0.02초 (+200%)", "느려짐"), dbRow("② b", "0.02초 → 0.04초 (+100%)", "느려짐")],
+      fragments: 1,
+    },
+    dbm: {
+      rows: [dbRow("① a", "5ms → 0.02초 (+200%)", "느려짐"), dbRow("② b", "0.02초 → 0.04초 (+100%)", "느려짐")],
+      fragments: 1,
+    },
+    err: {
+      table: {
+        headers: ["오류율", "500", "변화"],
+        rows: [errRow("① a", ["0.0% → 0.0%", "–", "= 비슷"]), errRow("② b", ["0.0% → 10.0%", "0 → 25", "▲ 나빠짐"])],
+        fragments: 1,
+      },
+      notes: [],
+      stars: 0,
+    },
     speed: null,
   };
 }
