@@ -268,6 +268,36 @@ test("verdict_bad_with_better_metrics_is_mixed", () => {
   ]);
 });
 
+test("verdict_good_with_worse_metrics_is_mixed", () => {
+  const pair = pairSlow();
+  pair.before.report.run.profile = { vus: 10, duration_seconds: 30, criteria: { ...CRIT } };
+  pair.after.report.run.profile = { vus: 10, duration_seconds: 30, criteria: { ...CRIT } };
+  pair.before.report.verdict = { passed: false, criteria: [{ metric: "p95_ms", passed: false }, { metric: "mean_ms", passed: true }, { metric: "error_rate", passed: true }] };
+  pair.after.report.verdict = { passed: true, criteria: [{ metric: "p95_ms", passed: true }, { metric: "mean_ms", passed: true }, { metric: "error_rate", passed: true }] };
+  const s = screenSlow();
+  s.box = { big: "◆ 엇갈림", total: "주요 지표 5개 중", better: "0개 좋아짐", similar: "0개 비슷", worse: "5개 나빠짐", verdictLine: "판정 ✕ → ●", ref: false };
+  s.lines = [
+    "판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다. 기준 3개를 모두 지켰습니다.",
+    "반면 오류율은 0.0% → 5.0%로 늘었습니다.",
+  ];
+  assert.deepEqual(checkCmpBox(s, pair, new Set()).bad, []);
+  assert.deepEqual(checkCmpLines(s, pair, "standard", new Set()).bad, []);
+  const worst = "오류율 0.0% → 5.0% (새로 생김). '② b'의 500 서버 오류 25건이 새로 생겼습니다.";
+  s.lines.splice(1, 0, worst);
+  assert.deepEqual(checkCmpLines(s, pair, "standard", new Set()).bad, [{ where: "요약 2번 줄", shown: worst, expected: "(없어야 하는 줄)" }]);
+});
+
+test("line1_count_is_verdict_rows_not_configured", () => {
+  const pair = pairCrit();
+  pair.after.report.verdict = { passed: true, criteria: [{ metric: "p95_ms", passed: true }, { metric: "mean_ms", passed: true }] };
+  const s = screenCrit();
+  s.lines = ["판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다. 기준 2개를 모두 지켰습니다."];
+  const none = (b) => b.bad.filter((x) => x.where === "요약 1번 줄");
+  assert.deepEqual(none(checkCmpLines(s, pair, "standard", new Set())), []);
+  s.lines = ["판정이 ✕ 부적합 → ● 적합으로 바뀌었습니다. 기준 3개를 모두 지켰습니다."];
+  assert.equal(none(checkCmpLines(s, pair, "standard", new Set())).length, 1);
+});
+
 test("box_missing", () => {
   const s = screenSlow();
   s.box = null;

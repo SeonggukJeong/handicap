@@ -254,6 +254,9 @@ test("verdict_kind", () => {
   assert.equal(verdictKind(pairSlow().before), "none");
   assert.equal(verdictKind({ report: { verdict: PASS } }), "pass");
   assert.equal(verdictKind({ report: { verdict: FAIL } }), "fail");
+  for (const bad of [{ passed: null }, { passed: "false" }, {}]) {
+    assert.equal(verdictKind({ report: { verdict: { criteria: [{ passed: true }, bad] } } }), "fail");
+  }
 });
 
 test("same_criteria", () => {

@@ -121,7 +121,7 @@ export function sameConditions(pair) {
 export function verdictKind(side) {
   const verdict = side.report.verdict;
   if (!isObj(verdict)) return "none";
-  const failed = (Array.isArray(verdict.criteria) ? verdict.criteria : []).some((c) => c?.passed === false);
+  const failed = (Array.isArray(verdict.criteria) ? verdict.criteria : []).some((c) => c?.passed !== true);
   return failed ? "fail" : "pass";
 }
 

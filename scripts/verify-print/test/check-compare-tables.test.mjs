@@ -337,7 +337,7 @@ test("db_cross_boundary", () => {
   assert.deepEqual(crossBad(db(screenCrit(), quiet)), [{ where: "b 기준 넘나듦", shown: "기준 안으로", expected: "(없음)" }]);
 });
 
-test("db_cross_cut_side", () => {
+test("db_cross_cut_outside_still_speaks", () => {
   const pair = limitBoth(pairCrit(), { max_p95_ms: 50000 });
   pair.before.report.steps[1] = stepOf("b", 250, 60000);
   const s = screenCrit();
