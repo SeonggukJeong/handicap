@@ -6,6 +6,7 @@ import { norm, fmtCount, fmtPct, fmtMs, statCell, setupMs, fmtBoundary, hasSampl
 import { stepLimit, notePair } from "./criteria.mjs";
 import { pairRows } from "./steps.mjs";
 import { bundle, compare } from "./check-head.mjs";
+import { tpl, splitTpl } from "./template.mjs";
 
 /** 기대 글자를 norm으로 다듬어 한 칸을 맞댄다. */
 function cmp(b, where, shown, expected) {
@@ -26,19 +27,6 @@ function sectionMissing(b, where) {
 function sectionAbsent(b, where, present) {
   cmp(b, where, present ? "절이 있음" : "절이 없음", "절이 없음");
   return b;
-}
-
-/** 템플릿 함수에서 정규식을 만든다. 칸마다 patterns의 한 조각이 들어간다. */
-function tpl(fn, patterns) {
-  const text = fn(...patterns.map((_, i) => `\u0001${i}\u0001`));
-  const esc = text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`^${esc.replace(/\u0001(\d)\u0001/g, (_, i) => `(${patterns[Number(i)]})`)}$`, "u");
-}
-
-/** 템플릿 함수의 칸 앞·뒤 고정 글자(칸 하나짜리 함수만). */
-function splitTpl(fn) {
-  const [head, tail] = fn("\u0001").split("\u0001");
-  return { head, tail };
 }
 
 function reportStepsById(report) {

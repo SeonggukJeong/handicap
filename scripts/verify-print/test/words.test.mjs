@@ -26,6 +26,7 @@ function section(path) {
 // W 열쇠 → [ko.ts 열쇠 경로, 글자 또는 템플릿 조각들].
 // 글자(string)는 `열쇠: "글자"`로, 조각 배열은 열쇠 줄과 템플릿의 고정 글자가 모두 그 블록에 있는지로 대조한다.
 const fmt = ["print", "fmt"];
+const SENT = ["print", "sentence"];
 const kpi = (name) => ["print", "kpi", name];
 const MAP = {
   dash: [fmt, "noTarget", "–"],
@@ -208,6 +209,70 @@ const MAP = {
     "names",
     Object.entries(W.criteriaNames).map(([k, v]) => `${/^\d/.test(k) ? JSON.stringify(k) : k}: { name: ${JSON.stringify(v)}`),
   ],
+  // 요약 문장: print.sentence 블록 안에 열쇠 줄과 고정 글자가 있어야 한다.
+  sentAllMet: [SENT, "allMet", ["allMet: (n: number) => `기준 ${n}개를 모두 지켰습니다`"]],
+  sentVerdictOver: [
+    SENT,
+    "verdictOver",
+    ["verdictOver: (name: string, subj: string, actual: string, thr: string) =>", "`${name}${subj} 기준을 넘었습니다 (측정 ${actual}, 기준 ${thr} 이하)`"],
+  ],
+  sentVerdictUnder: [
+    SENT,
+    "verdictUnder",
+    ["verdictUnder: (name: string, subj: string, actual: string, thr: string) =>", "`${name}${subj} 기준에 못 미쳤습니다 (측정 ${actual}, 기준 ${thr} 이상)`"],
+  ],
+  sentVerdictNoSample: [
+    SENT,
+    "verdictNoSample",
+    ["verdictNoSample: (", "`${name}${subj} 기준을 지키지 못했습니다 (${noSample}, 기준 ${thr} ${op === \"max\" ? \"이하\" : \"이상\"})`"],
+  ],
+  sentMore: [SENT, "more", ["more: (n: number) => ` 외 ${n}개`"]],
+  sentProblemHead: [SENT, "problemHead", "문제 단계: "],
+  sentScattered: [
+    SENT,
+    "scattered",
+    ["scattered: (step: string, pct: number) =>", "`오류가 여러 단계에 흩어져 있습니다(가장 많은 곳: '${step}' ${pct}%).`"],
+  ],
+  sentIdentityMain: [
+    SENT,
+    "identityMain",
+    ["identityMain: (pct: number, step: string, what: string) =>", "`오류의 ${pct}%는 '${step}'에서 났고, ${what}`"],
+  ],
+  sentIdentityMostly: [SENT, "identityMostly", ["identityMostly: (code: string) => `대부분 ${code}입니다.`"]],
+  sentIdentityResidual: [SENT, "identityResidual", "응답은 받았지만 값을 꺼내거나 본문을 읽지 못했습니다."],
+  sentIdentityNotSent: [SENT, "identityNotSent", "앞 스텝이 값을 주지 않아 요청을 보내지 않았습니다."],
+  sentNoneCodePrefix: [["print", "table"], "none", "응답 없음"],
+  sentFirstSeen: [SENT, "firstSeen", ["firstSeen: (elapsed: string) => ` 시작 ${elapsed} 뒤 처음 나타났습니다.`"]],
+  sentContinuing: [SENT, "continuing", ["continuing: (elapsed: string) => ` 시작 ${elapsed} 뒤부터 계속 났습니다.`"]],
+  sentHiddenUncounted: [
+    SENT,
+    "hiddenUncounted",
+    ["hiddenUncounted: (step: string, code: number, n: string) =>", "`'${step}'에서 ${code} 응답 ${n}건이 있었지만 응답 코드 검사가 없어 오류에서 제외됐습니다.`"],
+  ],
+  sentHiddenUncountedRule2: [
+    SENT,
+    "hiddenUncountedRule2",
+    ["hiddenUncountedRule2: (step: string, code: number, n: string) =>", "`'${step}'에서 ${code} 응답 ${n}건이 있었지만 상태 코드를 보지 않도록 정한 단계라 오류에서 제외됐습니다.`"],
+  ],
+  sentHiddenUnknown: [
+    SENT,
+    "hiddenUnknown",
+    ["hiddenUnknown: (step: string, code: number, n: string) =>", "`'${step}'에서 ${code} 응답 ${n}건이 있었지만 오류에 포함됐는지 확정할 수 없습니다.`"],
+  ],
+  sentSlow: [
+    SENT,
+    "slow",
+    ["slow: (step: string, p95: string, thr: string) =>", "`'${step}'(은)는 느립니다 (95% 응답 ${p95}, 기준 ${thr})`"],
+  ],
+  sentFallback: [SENT, "fallback", ["fallback: (p95: string) => `오류 없이 끝났습니다. 95% 응답 시간은 ${p95}입니다.`"]],
+  unknownSubj: [["print", "criteria"], "unknownSubj", "(이)가"],
+  criteriaSubj: [
+    ["print", "criteria"],
+    "names",
+    Object.entries(W.criteriaSubj).map(
+      ([k, v]) => `${/^\d/.test(k) ? JSON.stringify(k) : k}: { name: ${JSON.stringify(W.criteriaNames[k])}, subj: ${JSON.stringify(v)}`,
+    ),
+  ],
 };
 
 test("every W entry is tied to a ko.ts key in the map", () => {
@@ -305,4 +370,8 @@ test("criteria function words produce the template's output", () => {
   assert.equal(W.criteriaOneLine(8, 5), "그 밖의 기준 8개 중 5개 미달 — 표준판 참조");
   assert.equal(W.percentileName(99.9), "99.9% 응답 시간");
   assert.equal(Object.keys(W.criteriaNames).length, 12);
+});
+
+test("criteriaSubj has the same keys as criteriaNames", () => {
+  assert.deepEqual(Object.keys(W.criteriaSubj), Object.keys(W.criteriaNames));
 });

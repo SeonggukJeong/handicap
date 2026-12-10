@@ -136,6 +136,44 @@ export const W = {
     "5xx_count": "5xx 응답 수",
     min_window_rps: "가장 낮은 1초 처리량",
   },
+  // 요약 문장(ko.ts print.sentence.*)
+  sentAllMet: (n) => `기준 ${n}개를 모두 지켰습니다`, // ko.ts: print.sentence.allMet
+  sentVerdictOver: (name, subj, actual, thr) => `${name}${subj} 기준을 넘었습니다 (측정 ${actual}, 기준 ${thr} 이하)`, // ko.ts: print.sentence.verdictOver
+  sentVerdictUnder: (name, subj, actual, thr) => `${name}${subj} 기준에 못 미쳤습니다 (측정 ${actual}, 기준 ${thr} 이상)`, // ko.ts: print.sentence.verdictUnder
+  sentVerdictNoSample: (name, subj, noSample, thr, op) =>
+    `${name}${subj} 기준을 지키지 못했습니다 (${noSample}, 기준 ${thr} ${op === "max" ? "이하" : "이상"})`, // ko.ts: print.sentence.verdictNoSample
+  sentMore: (n) => ` 외 ${n}개`, // ko.ts: print.sentence.more
+  sentProblemHead: "문제 단계: ", // ko.ts: print.sentence.problemHead
+  sentScattered: (step, pct) => `오류가 여러 단계에 흩어져 있습니다(가장 많은 곳: '${step}' ${pct}%).`, // ko.ts: print.sentence.scattered
+  sentIdentityMain: (pct, step, what) => `오류의 ${pct}%는 '${step}'에서 났고, ${what}`, // ko.ts: print.sentence.identityMain
+  sentIdentityMostly: (code) => `대부분 ${code}입니다.`, // ko.ts: print.sentence.identityMostly
+  sentIdentityResidual: "응답은 받았지만 값을 꺼내거나 본문을 읽지 못했습니다.", // ko.ts: print.sentence.identityResidual
+  sentIdentityNotSent: "앞 스텝이 값을 주지 않아 요청을 보내지 않았습니다.", // ko.ts: print.sentence.identityNotSent
+  sentNoneCodePrefix: "응답 없음", // ko.ts: print.table.none
+  sentFirstSeen: (elapsed) => ` 시작 ${elapsed} 뒤 처음 나타났습니다.`, // ko.ts: print.sentence.firstSeen
+  sentContinuing: (elapsed) => ` 시작 ${elapsed} 뒤부터 계속 났습니다.`, // ko.ts: print.sentence.continuing
+  sentHiddenUncounted: (step, code, n) => `'${step}'에서 ${code} 응답 ${n}건이 있었지만 응답 코드 검사가 없어 오류에서 제외됐습니다.`, // ko.ts: print.sentence.hiddenUncounted
+  sentHiddenUncountedRule2: (step, code, n) =>
+    `'${step}'에서 ${code} 응답 ${n}건이 있었지만 상태 코드를 보지 않도록 정한 단계라 오류에서 제외됐습니다.`, // ko.ts: print.sentence.hiddenUncountedRule2
+  sentHiddenUnknown: (step, code, n) => `'${step}'에서 ${code} 응답 ${n}건이 있었지만 오류에 포함됐는지 확정할 수 없습니다.`, // ko.ts: print.sentence.hiddenUnknown
+  sentSlow: (step, p95, thr) => `'${step}'(은)는 느립니다 (95% 응답 ${p95}, 기준 ${thr})`, // ko.ts: print.sentence.slow
+  sentFallback: (p95) => `오류 없이 끝났습니다. 95% 응답 시간은 ${p95}입니다.`, // ko.ts: print.sentence.fallback
+  unknownSubj: "(이)가", // ko.ts: print.criteria.unknownSubj
+  // ko.ts: print.criteria.names (열쇠마다 subj만 옮겼다)
+  criteriaSubj: {
+    mean_ms: "이",
+    max_ms: "이",
+    p50_ms: "이",
+    p95_ms: "이",
+    p99_ms: "이",
+    error_rate: "이",
+    rps: "이",
+    "4xx_rate": "이",
+    "5xx_rate": "이",
+    "4xx_count": "가",
+    "5xx_count": "가",
+    min_window_rps: "이",
+  },
 };
 
 /** 전송 실패 종류(와이어 글자) → 화면 낱말. ko.ts: report.errorKinds.labels (test/words.test.mjs가 열쇠마다 대조한다). */
