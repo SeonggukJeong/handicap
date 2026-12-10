@@ -3295,19 +3295,23 @@ fn export_texts() {
     let with = render_html(&with_exports(export_rows()));
     assert!(with.contains("<dt>내보낸 파일</dt>"));
     assert!(with.contains("시험마다 그 run의 CSV와 XLSX를 내려받아 같은 기준의 리포트 값과 칸 하나하나 맞댄다. 허용 폭은 없다. 행 하나는 파일의 한 묶음(XLSX는 시트 하나)이고 값은 어긋난 칸 수이다. 리포트에 있는 줄이 파일에 없거나 리포트에 없는 줄이 파일에 있어도 어긋난 칸으로 센다. XLSX는 숫자 칸의 값이 리포트 값과 비트까지 같아야 하고, 숫자여야 할 칸에 글자가 들어 있으면 어긋난 칸이다. 「시트 구성」 행은 있어야 하는 시트와 파일의 시트 이름을 맞댄다. 계단 시트는 있고 없음만 본다. 진단 CSV와 XLSX의 진단 시트는 리포트의 진단 목록과 순서대로 줄마다 맞대며, 진단이 없는 run은 진단 CSV에 머리글만 있는지를 본다. 초별 값 시트의 초는 시험의 첫 초부터 센 번호로 적고, 유지 구간의 두 끝은 값 대신 리포트 값과의 차이만 적는다. 파일은 늘 그 run의 기본 표본 기준이고, 통과한 요청과 실패한 요청을 나눠 기록한 run(이 도구가 만드는 run은 모두 그렇다)에서 기본 표본은 통과한 요청이다. 맞댄 칸 하나하나는 --dump-exports를 주면 exports-&lt;시험 id&gt;.csv에 남는다."));
-    assert!(with.contains("비교 내보내기·계단 내보내기·XLSX의 계단 시트·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
+    assert!(with.contains("비교 내보내기·계단 내보내기·XLSX의 계단 시트·인쇄 숫자(인쇄는 just verify-print가 따로 본다)와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
     assert!(!with.contains("XLSX·비교 내보내기"));
-    assert!(!with.contains(
-        "CSV·XLSX·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치"
-    ));
+    assert!(
+        !with.contains(
+            "CSV·XLSX·인쇄 숫자(인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치"
+        )
+    );
     let all_match = render_html(&with_exports(export_rows().into_iter().take(1).collect()));
     assert!(all_match.contains(" 내려받은 CSV·XLSX의 숫자가 리포트의 값과 같았다."));
     assert!(!all_match.contains(" 내려받은 CSV의 숫자가 리포트의 값과 같았다."));
     let without = render_html(&with_exports(Vec::new()));
     assert!(!without.contains("<dt>내보낸 파일</dt>"));
-    assert!(without.contains(
-        "CSV·XLSX·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치"
-    ));
+    assert!(
+        without.contains(
+            "CSV·XLSX·인쇄 숫자(인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치"
+        )
+    );
     assert!(!without.contains("내려받은 CSV의 숫자가"));
 }
 
@@ -3676,7 +3680,7 @@ fn compare_only_run_says_nothing_about_single_run_files() {
     )));
     assert!(!html.contains("빠짐없이 세고"));
     assert!(
-        html.contains("run 하나의 CSV·XLSX·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치, 비교 XLSX 변화 칸의 색")
+        html.contains("run 하나의 CSV·XLSX·인쇄 숫자(인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치, 비교 XLSX 변화 칸의 색")
     );
 }
 
@@ -3704,23 +3708,25 @@ fn compare_xlsx_rows_render() {
 #[test]
 fn cannot_sentence_with_compare() {
     let both = render_html(&suite(vec![exports_case(), compare_ok(Vec::new())]));
-    assert!(both.contains("계단 내보내기·XLSX의 계단 시트·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지, 비교 XLSX 변화 칸의 색, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
+    assert!(both.contains("계단 내보내기·XLSX의 계단 시트·인쇄 숫자(인쇄는 just verify-print가 따로 본다)와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지, 비교 XLSX 변화 칸의 색, 통과한 요청 기준이 아닌 표본의 내보내기(내보내기는 늘 기본 표본이다), 파일에 실리지 않는 값(전송 실패 종류·조건 반복 종료 집계·보내지 못한 요청 수·묶음 응답 시간·부하기별 값·스텝별 두 기준 통계)"));
     assert!(!both.contains("비교 내보내기·계단"));
     assert!(!both.contains("비교 XLSX·계단"));
     let plain = render_html(&suite(vec![exports_case()]));
     assert!(plain.contains(
-        "비교 내보내기·계단 내보내기·XLSX의 계단 시트·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지"
+        "비교 내보내기·계단 내보내기·XLSX의 계단 시트·인쇄 숫자(인쇄는 just verify-print가 따로 본다)와 리포트의 일치, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지"
     ));
     let only_compare = render_html(&suite(vec![compare_ok(Vec::new())]));
-    assert!(only_compare.contains("run 하나의 CSV·XLSX·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치, 비교 XLSX 변화 칸의 색, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지"));
+    assert!(only_compare.contains("run 하나의 CSV·XLSX·인쇄 숫자(인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치, 비교 XLSX 변화 칸의 색, 이 판의 run이 내지 않은 종류의 진단이 파일에 옳게 실리는지, 진단의 내용이 옳은지"));
     assert!(!both.contains("진단 내보내기"));
     assert!(!plain.contains("진단 내보내기"));
     assert!(!only_compare.contains("진단 내보내기"));
     assert!(!plain.contains("·XLSX의 진단"));
     let neither = render_html(&simple());
-    assert!(neither.contains(
-        "CSV·XLSX·인쇄 숫자(run 하나의 인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치"
-    ));
+    assert!(
+        neither.contains(
+            "CSV·XLSX·인쇄 숫자(인쇄는 just verify-print가 따로 본다)와 리포트 API의 일치"
+        )
+    );
 }
 
 #[test]

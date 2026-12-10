@@ -538,15 +538,19 @@ pub fn suite(kind: Suite) -> Vec<CaseSpec> {
     match kind {
         Suite::Short => short_cases(),
         Suite::Full => full_cases(),
-        // 전체 판의 run 하나짜리 시험. 비교 시험과 부하기 용량을 바꾸는 시험(fanout_vu)은 뺀다.
-        // 그 뒤에 합격 기준을 건 시험 둘(`steps`의 허용 폭을 빌린다)을 덧붙인다.
+        // 전체 판의 run 하나짜리 시험(부하기 용량을 바꾸는 `fanout_vu`는 뺀다) 뒤에
+        // 합격 기준을 건 시험 둘(`steps`의 허용 폭을 빌린다)을 두고,
+        // 끝에 전체 판의 비교 시험을 전체 판 순서대로 싣는다.
         Suite::Print => {
-            let mut v: Vec<CaseSpec> = full_cases()
+            let (compares, singles): (Vec<CaseSpec>, Vec<CaseSpec>) =
+                full_cases().into_iter().partition(|c| c.compare.is_some());
+            let mut v: Vec<CaseSpec> = singles
                 .into_iter()
-                .filter(|c| c.compare.is_none() && !matches!(c.prep, Prep::CapacityVus(_)))
+                .filter(|c| !matches!(c.prep, Prep::CapacityVus(_)))
                 .collect();
             v.push(crit_pass_case());
             v.push(crit_fail_case());
+            v.extend(compares);
             v
         }
     }

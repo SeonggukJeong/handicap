@@ -7,7 +7,7 @@ fn ids(kind: Suite) -> Vec<&'static str> {
 }
 
 #[test]
-fn print_suite_lists_21_cases() {
+fn print_suite_lists_25_cases() {
     assert_eq!(
         ids(Suite::Print),
         vec![
@@ -32,8 +32,35 @@ fn print_suite_lists_21_cases() {
             "fanout_rate",
             "crit_pass",
             "crit_fail",
+            "cmp_change",
+            "cmp_steps",
+            "cmp_setup",
+            "cmp_over60",
         ]
     );
+}
+
+#[test]
+fn print_compare_cases_match_full() {
+    let full = suite(Suite::Full);
+    let print = suite(Suite::Print);
+    let cmps: Vec<_> = print.iter().filter(|c| c.compare.is_some()).collect();
+    assert_eq!(cmps.len(), 4);
+    let mut counts = Vec::new();
+    for p in cmps {
+        let f = full
+            .iter()
+            .find(|c| c.id == p.id)
+            .expect("전체 판에 같은 id");
+        let (pr, fr) = (p.compare.as_ref().unwrap(), f.compare.as_ref().unwrap());
+        assert_eq!(pr.runs.len(), fr.runs.len(), "{}", p.id);
+        counts.push(pr.runs.len());
+        for (a, b) in pr.runs.iter().zip(fr.runs.iter()) {
+            assert_eq!(a.profile, b.profile, "{}", p.id);
+            assert_eq!(a.duration_secs, b.duration_secs, "{}", p.id);
+        }
+    }
+    assert_eq!(counts, vec![3, 2, 3, 2]);
 }
 
 #[test]
@@ -43,7 +70,7 @@ fn print_cases_have_full_conditions() {
         .into_iter()
         .filter(|c| c.tolerance_id.is_none())
         .collect();
-    assert_eq!(own.len(), 19);
+    assert_eq!(own.len(), 23);
     for p in own {
         let f = full
             .iter()
