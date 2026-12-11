@@ -88,26 +88,41 @@ pub fn kept_env(
 struct GroupGuard {
     #[cfg(unix)]
     pgid: Option<i32>,
+    #[cfg(unix)]
+    killer: PathBuf,
 }
 
 impl GroupGuard {
     #[cfg(unix)]
-    fn new(pid: Option<u32>) -> GroupGuard {
+    fn new(pid: Option<u32>, killer: &Path) -> GroupGuard {
         GroupGuard {
             pgid: pid.and_then(|p| i32::try_from(p).ok()),
+            killer: killer.to_path_buf(),
         }
     }
 
     #[cfg(not(unix))]
-    fn new(_pid: Option<u32>) -> GroupGuard {
+    fn new(_pid: Option<u32>, _killer: &Path) -> GroupGuard {
         GroupGuard {}
     }
 
-    /// 묶음에 끝내기를 보낸다. 한 번만 보낸다. `/bin/kill`의 결과(띄우지 못함·실패한 종료 코드)는 보지 않는다.
+    /// 아직 끝내기를 보내지 않은 묶음의 번호.
+    #[cfg(unix)]
+    fn pgid(&self) -> Option<i32> {
+        self.pgid
+    }
+
+    #[cfg(not(unix))]
+    fn pgid(&self) -> Option<i32> {
+        None
+    }
+
+    /// 묶음에 끝내기를 보낸다. 한 번만 보낸다. 끝내기 명령의 결과(띄우지 못함·실패한 종료 코드)는 보지 않는다 —
+    /// 끝났는지는 `group_empty`로 따로 확인한다.
     #[cfg(unix)]
     fn fire(&mut self) {
         if let Some(pgid) = self.pgid.take() {
-            let _ = std::process::Command::new("/bin/kill")
+            let _ = std::process::Command::new(&self.killer)
                 .args(["-KILL", "--", &format!("-{pgid}")])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -156,7 +171,73 @@ async fn read_some(
     }
 }
 
+/// 묶음 번호가 `pgid`인 산 프로세스가 하나도 없으면 참(끝났지만 아직 거둬지지 않은 것은 산 것이 아니다).
+/// `ps`를 띄우지 못하거나 종료 코드가 0이 아니면 거짓.
+#[cfg(unix)]
+pub async fn group_empty(pgid: i32) -> bool {
+    let out = tokio::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pgid=", "-o", "stat="])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await;
+    let Ok(out) = out else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    !text.lines().any(|line| {
+        let mut cols = line.split_whitespace();
+        let group = cols.next().and_then(|c| c.parse::<i32>().ok());
+        let stat = cols.next().unwrap_or("");
+        group == Some(pgid) && !stat.starts_with('Z')
+    })
+}
+
+/// 묶음이 빌 때까지 `REAP_WAIT` 안에서 100ms마다 본다.
+#[cfg(unix)]
+async fn wait_group_empty(pgid: Option<i32>) -> bool {
+    let Some(pgid) = pgid else {
+        return true;
+    };
+    tokio::time::timeout(REAP_WAIT, async {
+        while !group_empty(pgid).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[cfg(not(unix))]
+async fn wait_group_empty(_pgid: Option<i32>) -> bool {
+    true
+}
+
+#[cfg(unix)]
+async fn is_group_empty(pgid: Option<i32>) -> bool {
+    match pgid {
+        Some(pgid) => group_empty(pgid).await,
+        None => true,
+    }
+}
+
+#[cfg(not(unix))]
+async fn is_group_empty(_pgid: Option<i32>) -> bool {
+    true
+}
+
 pub async fn run_bounded(l: Launch<'_>) -> Finished {
+    run_bounded_with(l, Path::new("/bin/kill")).await
+}
+
+/// `run_bounded`와 같되 묶음에 끝내기를 보낼 때 `killer`를 띄운다(인자: `-KILL -- -<pgid>`).
+/// 시간을 넘겼거나 `kill_leftovers`일 때는 끝낸 뒤 묶음이 비었는지 확인하고, 비지 않으면 `KillFailed`다.
+pub async fn run_bounded_with(l: Launch<'_>, killer: &Path) -> Finished {
     let mut cmd = tokio::process::Command::new(l.program);
     cmd.args(l.args)
         .current_dir(l.cwd)
@@ -179,7 +260,8 @@ pub async fn run_bounded(l: Launch<'_>) -> Finished {
         }
     };
     // `guard`는 `child`보다 뒤에 선언해 먼저 버려진다 — `Child`의 drop이 프로세스를 거두면 묶음 번호가 다시 쓰일 수 있다.
-    let mut guard = GroupGuard::new(child.id());
+    let mut guard = GroupGuard::new(child.id(), killer);
+    let pgid = guard.pgid();
     let mut out = child.stdout.take();
     let mut buf: Vec<u8> = Vec::new();
     let keep = l.keep_stdout;
@@ -204,26 +286,30 @@ pub async fn run_bounded(l: Launch<'_>) -> Finished {
             }
         }
         Ok(Ok(status)) => {
-            if l.kill_leftovers {
-                guard.fire();
-            } else {
+            let code = status.code().unwrap_or(-1);
+            let exit = if !l.kill_leftovers || is_group_empty(pgid).await {
                 guard.disarm();
-            }
+                Exit::Code(code)
+            } else {
+                guard.fire();
+                if wait_group_empty(pgid).await {
+                    Exit::Code(code)
+                } else {
+                    Exit::KillFailed
+                }
+            };
             let _ = tokio::time::timeout(DRAIN_GRACE, async {
                 while read_some(&mut out, &mut buf, keep).await {}
             })
             .await;
-            Finished {
-                exit: Exit::Code(status.code().unwrap_or(-1)),
-                stdout: buf,
-            }
+            Finished { exit, stdout: buf }
         }
         Err(_) => {
             guard.fire();
             let _ = child.start_kill();
             let reaped = tokio::time::timeout(REAP_WAIT, child.wait()).await;
             let exit = match reaped {
-                Ok(Ok(_)) => Exit::TimedOut,
+                Ok(Ok(_)) if wait_group_empty(pgid).await => Exit::TimedOut,
                 _ => Exit::KillFailed,
             };
             Finished { exit, stdout: buf }

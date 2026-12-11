@@ -5,7 +5,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use handicap_verify::tools_proc::{Exit, Launch, ScratchDir, kept_env, run_bounded};
+use handicap_verify::tools_proc::{
+    Exit, Launch, ScratchDir, group_empty, kept_env, run_bounded, run_bounded_with,
+};
 
 const SLEEP_SCRIPT: &str = "sleep 300 & echo $! > child.pid\necho $$ > pid\nwait\n";
 
@@ -167,6 +169,75 @@ async fn leftover_child_lives_without_kill_leftovers() {
     assert_eq!(done.exit, Exit::Code(0));
     let alive = !is_gone(child);
     assert!(alive, "kill_leftovers 거짓인데 자식이 끝남");
+}
+
+#[tokio::test]
+async fn group_empty_sees_live_members_only() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, SLEEP_SCRIPT);
+    let program = tool.clone();
+    let cwd = dir.path().to_path_buf();
+    let task = tokio::spawn(async move {
+        run_bounded(launch(&program, &cwd, Duration::from_secs(300), 16)).await
+    });
+    let pid = read_pid(&dir.path().join("pid")).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![pid, child]);
+    assert!(!group_empty(pid).await, "산 묶음을 빈 것으로 봄");
+    task.abort();
+    let _ = task.await;
+    assert!(
+        gone_within(pid, Duration::from_secs(2)).await,
+        "도구가 남음"
+    );
+    assert!(
+        gone_within(child, Duration::from_secs(2)).await,
+        "도구의 자식이 남음"
+    );
+    assert!(group_empty(pid).await, "끝난 묶음을 산 것으로 봄");
+    assert!(group_empty(i32::MAX).await, "없는 묶음을 산 것으로 봄");
+}
+
+#[tokio::test]
+async fn kill_that_does_nothing_is_kill_failed_on_timeout() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, SLEEP_SCRIPT);
+    let done = run_bounded_with(
+        launch(&tool, dir.path(), Duration::from_secs(1), 16),
+        Path::new("/usr/bin/true"),
+    )
+    .await;
+    let pid = read_pid(&dir.path().join("pid")).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![pid, child]);
+    assert_eq!(done.exit, Exit::KillFailed);
+    assert!(!is_gone(child), "끝내기가 아무것도 안 했는데 자식이 끝남");
+}
+
+#[tokio::test]
+async fn leftover_that_survives_the_kill_is_kill_failed() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "sleep 300 & echo $! > child.pid\nexit 0\n");
+    let mut l = launch(&tool, dir.path(), Duration::from_secs(10), 16);
+    l.kill_leftovers = true;
+    let done = run_bounded_with(l, Path::new("/usr/bin/true")).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![child]);
+    assert_eq!(done.exit, Exit::KillFailed);
+}
+
+#[tokio::test]
+async fn no_leftover_means_no_kill_is_sent() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "exit 0\n");
+    let killer = dir.path().join("killer.sh");
+    std::fs::write(&killer, "#!/bin/sh\ntouch \"${0%/*}/fired\"\n").unwrap();
+    std::fs::set_permissions(&killer, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut l = launch(&tool, dir.path(), Duration::from_secs(10), 16);
+    l.kill_leftovers = true;
+    let done = run_bounded_with(l, &killer).await;
+    assert_eq!(done.exit, Exit::Code(0));
+    assert!(!dir.path().join("fired").exists(), "끝내기를 보냄");
 }
 
 fn os(s: &str) -> OsString {
