@@ -29,6 +29,8 @@ use crate::stair_monitor::{MonitorHandle, MonitorMsg, StairMonitor, run_monitor}
 use crate::store::Db;
 use crate::store::runs::{self, RunStatus};
 
+mod worker_health;
+
 const DATASET_BATCH_ROWS: i64 = 1000;
 
 /// How long a pool entry left awaiting re-register survives before it is removed.
@@ -209,6 +211,8 @@ struct WorkerEntry {
     /// This worker reported `Aborted` on its own (R8 — not a controller-requested
     /// stop): it is leaving, so its pool entry is removed when its stream closes.
     self_aborted: bool,
+    /// 이 부하기의 첫 상태 메시지를 이미 받았다(호스트 정보는 첫 메시지에서만 적는다).
+    health_seen: bool,
 }
 
 /// Per-run coordination state across N workers (replaces single-assignment
@@ -1186,6 +1190,7 @@ impl CoordinatorState {
                 tx: Some(tx),
                 phase: pb::run_status::Phase::Started,
                 self_aborted: false,
+                health_seen: false,
             },
         );
         if rw.workers.len() as u32 == rw.expected {
@@ -2282,7 +2287,20 @@ impl Coordinator for CoordinatorService {
                         }
                     }
                     Some(WorkerPayload::Pong(_)) => {}
-                    Some(WorkerPayload::Health(_)) => {}
+                    Some(WorkerPayload::Health(h)) => {
+                        // 지표 묶음과 같은 규칙: 이 스트림이 등록한 이름의 메시지만 받는다.
+                        // 지표 경로(`ingest_and_forward`)는 지나지 않는다.
+                        if worker_id.as_deref() == Some(h.worker_id.as_str()) {
+                            worker_health::ingest_health(&state, h).await;
+                        } else {
+                            warn!(
+                                registered = ?worker_id,
+                                health_worker_id = ?h.worker_id,
+                                run_id = ?h.run_id,
+                                "dropping health: not from the worker registered on this stream"
+                            );
+                        }
+                    }
                     None => {}
                 }
                 // R1: any inbound from a pool connection refreshes liveness. Gated on
@@ -3316,7 +3334,7 @@ mod tests {
         );
     }
 
-    fn base_assignment() -> PendingAssignment {
+    pub(in crate::grpc::coordinator) fn base_assignment() -> PendingAssignment {
         PendingAssignment {
             scenario_yaml: "version: 1\nname: t\nsteps: []\n".to_string(),
             profile: pb::Profile {
@@ -8795,5 +8813,146 @@ mod tests {
         let row = runs::get(&db, &run_id).await.unwrap().unwrap();
         assert_ne!(row.status, RunStatus::Failed);
         assert!(coord.runs.lock().await.get(&run_id).is_some());
+    }
+
+    // ---- worker-overload A1 Task 4: 스트림 갈래의 부하기 상태 메시지 ----
+
+    fn health_msg(worker_id: &str, run_id: &str) -> pb::WorkerHealth {
+        pb::WorkerHealth {
+            run_id: run_id.into(),
+            worker_id: worker_id.into(),
+            hostname: "host-a".into(),
+            cpu_count: 4,
+            total_mem_bytes: 8_000_000_000,
+            seconds: vec![pb::WorkerHealthSecond {
+                ts_second: crate::store::now_ms() / 1000,
+                delay_max_us: 1500,
+                proc_cpu_permille: Some(250),
+                sys_cpu_permille: None,
+                proc_mem_bytes: None,
+                used_mem_bytes: None,
+                swap_used_bytes: None,
+            }],
+        }
+    }
+
+    /// 구성원 둘(`w1` 스트림 등록, `w2` 직접 등록)인 run에서 `w1` 스트림이 `sent_worker_id`로
+    /// 상태 메시지를 보낸 뒤의 초별 줄.
+    async fn health_stream_rows(
+        sent_worker_id: &str,
+    ) -> Vec<crate::store::worker_health::HealthSecondRow> {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, None).await;
+        st.enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
+            .await;
+        let (tx2, _r2) = fake_tx();
+        assert!(matches!(
+            st.register(&run_id, "w2", tx2).await,
+            RegisterOutcome::Assigned { .. }
+        ));
+        st.note_run_member(&run_id, "w2", true).await;
+        let url = serve_coordinator(st).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w1".into(),
+                run_id: run_id.clone(),
+                capacity_vus: 0,
+                hostname: String::new(),
+                stable_id: false,
+                token: String::new(),
+                records_body: true,
+                reports_health: true,
+            })),
+        })
+        .await
+        .unwrap();
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Health(health_msg(sent_worker_id, &run_id))),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        // 처리기가 입력 끝을 보고 끝나면 응답 스트림도 닫힌다 = 상태 메시지 처리가 끝났다.
+        while let Ok(Ok(Some(_))) =
+            tokio::time::timeout(Duration::from_secs(5), stream.message()).await
+        {}
+        crate::store::worker_health::health_seconds(&db, &run_id)
+            .await
+            .unwrap()
+    }
+
+    /// 등록한 스트림이라도 다른 부하기 이름을 단 상태 메시지는 받지 않는다.
+    #[tokio::test]
+    async fn health_with_other_worker_id_is_dropped() {
+        let rows = health_stream_rows("w2").await;
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[tokio::test]
+    async fn health_on_registered_stream_is_stored() {
+        let rows = health_stream_rows("w1").await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].worker_id, "w1");
+        assert_eq!(rows[0].delay_max_us, 1500);
+        assert_eq!(rows[0].proc_cpu_permille, Some(250));
+        assert_eq!(rows[0].sys_cpu_permille, None);
+    }
+
+    /// 옛 부하기(R14): 구성원 줄은 있고 상태 줄은 없다.
+    #[tokio::test]
+    async fn old_worker_run_has_member_row_and_no_health() {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, None).await;
+        let url = serve_coordinator(st).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w-old".into(),
+                run_id: run_id.clone(),
+                capacity_vus: 0,
+                hostname: String::new(),
+                stable_id: false,
+                token: String::new(),
+                records_body: true,
+                reports_health: false,
+            })),
+        })
+        .await
+        .unwrap();
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::MetricBatch(one_window_batch(
+                &run_id, "w-old", false,
+            ))),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        while let Ok(Ok(Some(_))) =
+            tokio::time::timeout(Duration::from_secs(5), stream.message()).await
+        {}
+        let members = crate::store::worker_health::run_workers(&db, &run_id)
+            .await
+            .unwrap();
+        assert_eq!(members.len(), 1, "{members:?}");
+        assert!(!members[0].reports_health);
+        let health = crate::store::worker_health::health_seconds(&db, &run_id)
+            .await
+            .unwrap();
+        assert!(health.is_empty(), "{health:?}");
     }
 }
