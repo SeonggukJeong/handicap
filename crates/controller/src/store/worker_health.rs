@@ -68,6 +68,22 @@ pub async fn set_worker_host(
     Ok(())
 }
 
+/// `(run_id, worker_id)` 구성원 줄이 있으면 `Some(호스트가 아직 비었나)`, 없으면 `None`.
+pub async fn member_host_missing(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+) -> sqlx::Result<Option<bool>> {
+    let row = sqlx::query(
+        "SELECT hostname IS NULL AS missing FROM run_workers WHERE run_id = ? AND worker_id = ?",
+    )
+    .bind(run_id)
+    .bind(worker_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|r| r.get::<i64, _>("missing") != 0))
+}
+
 /// 한 트랜잭션, 같은 키는 keep-first. `rows[i].worker_id`는 읽지 않고 인자를 쓴다.
 pub async fn insert_health_seconds(
     db: &Db,
@@ -226,6 +242,22 @@ mod tests {
         assert_eq!(got[0].hostname.as_deref(), Some("a"));
         assert_eq!(got[0].cpu_count, Some(12));
         assert_eq!(got[0].total_mem_bytes, Some(100));
+    }
+
+    #[tokio::test]
+    async fn member_host_missing_reads_row() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        assert_eq!(member_host_missing(&db, "R", "w0").await.unwrap(), None);
+        insert_run_worker(&db, "R", "w0", true).await.unwrap();
+        assert_eq!(
+            member_host_missing(&db, "R", "w0").await.unwrap(),
+            Some(true)
+        );
+        set_worker_host(&db, "R", "w0", "a", 1, 1).await.unwrap();
+        assert_eq!(
+            member_host_missing(&db, "R", "w0").await.unwrap(),
+            Some(false)
+        );
     }
 
     #[tokio::test]

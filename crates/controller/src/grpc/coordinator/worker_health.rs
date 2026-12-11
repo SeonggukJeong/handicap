@@ -7,21 +7,30 @@ use tracing::{debug, warn};
 use handicap_proto::v1 as pb;
 
 use super::{CoordinatorState, plausible_second};
-use crate::store::worker_health::{HealthSecondRow, insert_health_seconds, set_worker_host};
+use crate::store::worker_health::{
+    HealthSecondRow, insert_health_seconds, member_host_missing, set_worker_host,
+};
+use handicap_proto::WORKER_HEALTH_MAX_SECONDS;
 
 /// 호스트 이름 최대 글자 수(`char` 단위).
 const HOSTNAME_MAX_CHARS: usize = 255;
 
 impl CoordinatorState {
     /// run이 메모리 표에 없거나 그 부하기가 `workers`에 없으면 `None`. 있으면 `Some(first)`:
-    /// 그 부하기의 `health_seen`이 거짓이었으면 참으로 바꾸고 `true`, 이미 참이면 `false`.
-    /// `first_load`·`monitor`는 만지지 않는다. 락은 이 함수 안에서 풀린다.
+    /// 그 부하기의 호스트를 아직 못 적었으면 `true`. 표시는 바꾸지 않는다 — 호스트 쓰기가
+    /// 성공한 뒤에 `mark_health_seen`을 부른다. `first_load`·`monitor`는 만지지 않는다.
+    /// 락은 이 함수 안에서 풀린다.
     pub(super) async fn note_health_sender(&self, run_id: &str, worker_id: &str) -> Option<bool> {
+        let g = self.runs.lock().await;
+        let entry = g.get(run_id)?.workers.get(worker_id)?;
+        Some(!entry.health_seen)
+    }
+
+    pub(super) async fn mark_health_seen(&self, run_id: &str, worker_id: &str) {
         let mut g = self.runs.lock().await;
-        let entry = g.get_mut(run_id)?.workers.get_mut(worker_id)?;
-        let first = !entry.health_seen;
-        entry.health_seen = true;
-        Some(first)
+        if let Some(entry) = g.get_mut(run_id).and_then(|r| r.workers.get_mut(worker_id)) {
+            entry.health_seen = true;
+        }
     }
 }
 
@@ -33,9 +42,10 @@ fn clamp_u64(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
 
-fn health_row(worker_id: &str, s: &pb::WorkerHealthSecond) -> HealthSecondRow {
+/// 쓰기 경로는 `worker_id` 칸을 읽지 않는다(`insert_health_seconds`가 인자를 쓴다) — 복제하지 않는다.
+fn health_row(s: &pb::WorkerHealthSecond) -> HealthSecondRow {
     HealthSecondRow {
-        worker_id: worker_id.to_string(),
+        worker_id: String::new(),
         ts_second: s.ts_second,
         delay_max_us: clamp_u64(s.delay_max_us),
         proc_cpu_permille: s.proc_cpu_permille.map(i64::from),
@@ -47,13 +57,24 @@ fn health_row(worker_id: &str, s: &pb::WorkerHealthSecond) -> HealthSecondRow {
 }
 
 /// 구성원이 보낸 상태 메시지를 저장한다. 두 쓰기의 실패는 `warn!`만 — run을 막지 않는다.
+/// 살아 있는 run은 메모리의 구성원 표로, 표를 떠난 run은 `run_workers` 줄로 구성원을 확인한다.
 pub(crate) async fn ingest_health(state: &CoordinatorState, h: pb::WorkerHealth) {
-    let Some(first) = state.note_health_sender(&h.run_id, &h.worker_id).await else {
-        debug!(run_id = %h.run_id, worker_id = %h.worker_id, "dropping health: not a member of a live run");
-        return;
+    let (write_host, live) = match state.note_health_sender(&h.run_id, &h.worker_id).await {
+        Some(first) => (first, true),
+        None => match member_host_missing(&state.db, &h.run_id, &h.worker_id).await {
+            Ok(Some(missing)) => (missing, false),
+            Ok(None) => {
+                debug!(run_id = ?h.run_id, worker_id = ?h.worker_id, "dropping health: not a member");
+                return;
+            }
+            Err(e) => {
+                warn!(run_id = ?h.run_id, worker_id = ?h.worker_id, error = %e, "health member lookup failed");
+                return;
+            }
+        },
     };
-    if first {
-        if let Err(e) = set_worker_host(
+    if write_host {
+        match set_worker_host(
             &state.db,
             &h.run_id,
             &h.worker_id,
@@ -63,18 +84,34 @@ pub(crate) async fn ingest_health(state: &CoordinatorState, h: pb::WorkerHealth)
         )
         .await
         {
-            warn!(run_id = %h.run_id, worker_id = %h.worker_id, error = %e, "worker host write failed");
+            Ok(()) => {
+                if live {
+                    state.mark_health_seen(&h.run_id, &h.worker_id).await;
+                }
+            }
+            Err(e) => {
+                warn!(run_id = ?h.run_id, worker_id = ?h.worker_id, error = %e, "worker host write failed");
+            }
         }
+    }
+    if h.seconds.len() > WORKER_HEALTH_MAX_SECONDS {
+        warn!(
+            run_id = ?h.run_id,
+            worker_id = ?h.worker_id,
+            lines = h.seconds.len(),
+            "health message over the line cap — reading the first lines only"
+        );
     }
     let now_s = crate::store::now_ms() / 1000;
     let rows: Vec<HealthSecondRow> = h
         .seconds
         .iter()
+        .take(WORKER_HEALTH_MAX_SECONDS)
         .filter(|s| plausible_second(s.ts_second, now_s))
-        .map(|s| health_row(&h.worker_id, s))
+        .map(health_row)
         .collect();
     if let Err(e) = insert_health_seconds(&state.db, &h.run_id, &h.worker_id, &rows).await {
-        warn!(run_id = %h.run_id, worker_id = %h.worker_id, error = %e, "health seconds write failed");
+        warn!(run_id = ?h.run_id, worker_id = ?h.worker_id, error = %e, "health seconds write failed");
     }
 }
 
@@ -237,6 +274,49 @@ mod tests {
         ingest_health(&st, health("w1", &run, vec![s])).await;
         let rows = health_seconds(&db, &run).await.unwrap();
         assert_eq!(rows[0].used_mem_bytes, Some(i64::MAX));
+    }
+
+    /// `w1`의 Failed로 run이 메모리 표에서 빠진 상태.
+    async fn member_run_left_table() -> (CoordinatorState, crate::store::Db, String) {
+        let (st, db, run) = member_run().await;
+        st.record_phase(&run, "w1", pb::run_status::Phase::Failed as i32, "x")
+            .await;
+        assert!(st.runs.lock().await.get(&run).is_none());
+        (st, db, run)
+    }
+
+    #[tokio::test]
+    async fn late_health_from_member_after_run_left_table_is_stored() {
+        let (st, db, run) = member_run_left_table().await;
+        ingest_health(&st, health("w2", &run, vec![second(now_s())])).await;
+        let rows = health_seconds(&db, &run).await.unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].worker_id, "w2");
+        let members = run_workers(&db, &run).await.unwrap();
+        let w2 = members.iter().find(|m| m.worker_id == "w2").unwrap();
+        assert_eq!(w2.hostname.as_deref(), Some("host-a"));
+        assert_eq!(w2.cpu_count, Some(8));
+    }
+
+    #[tokio::test]
+    async fn health_from_non_member_after_run_left_table_is_dropped() {
+        let (st, db, run) = member_run_left_table().await;
+        ingest_health(&st, health("stranger", &run, vec![second(now_s())])).await;
+        assert!(health_seconds(&db, &run).await.unwrap().is_empty());
+        let members = run_workers(&db, &run).await.unwrap();
+        assert!(members.iter().all(|m| m.worker_id != "stranger"));
+    }
+
+    #[tokio::test]
+    async fn seconds_beyond_message_cap_are_not_read() {
+        let (st, db, run) = member_run().await;
+        let t = now_s();
+        let n = handicap_proto::WORKER_HEALTH_MAX_SECONDS + 5;
+        // 시각이 서로 다른 줄 n개 — 상한 뒤의 5줄은 읽히지 않아야 한다.
+        let secs: Vec<_> = (0..n as i64).map(|i| second(t - i)).collect();
+        ingest_health(&st, health("w1", &run, secs)).await;
+        let rows = health_seconds(&db, &run).await.unwrap();
+        assert_eq!(rows.len(), handicap_proto::WORKER_HEALTH_MAX_SECONDS);
     }
 
     #[tokio::test]

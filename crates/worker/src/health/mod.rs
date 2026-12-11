@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use handicap_proto::WORKER_HEALTH_MAX_SECONDS;
 use handicap_proto::v1 as pb;
 use pb::WorkerMessage;
 use pb::worker_message::Payload;
@@ -120,16 +121,19 @@ pub(crate) fn start(
         run_id,
         worker_id,
         crate::resolve_hostname(),
-        Box::new(SysinfoReader::new()),
+        Box::new(|| Box::new(SysinfoReader::new())),
     )
 }
+
+/// 읽는 쪽을 만드는 함수. 재는 스레드 안에서 부른다(첫 `refresh_*`가 런타임 스레드를 막지 않게).
+type ReaderFactory = Box<dyn FnOnce() -> Box<dyn SysReader> + Send>;
 
 pub(crate) fn start_with(
     tx: mpsc::Sender<WorkerMessage>,
     run_id: String,
     worker_id: String,
     hostname: String,
-    reader: Box<dyn SysReader>,
+    make_reader: ReaderFactory,
 ) -> HealthTask {
     let probe = Arc::new(DelayProbe::new(Instant::now()));
     let probe_task = {
@@ -145,36 +149,52 @@ pub(crate) fn start_with(
     };
 
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-    let (line_tx, mut line_rx) = mpsc::unbounded_channel::<Reported>();
+    let (line_tx, line_rx) = mpsc::unbounded_channel::<Reported>();
     let spawned = std::thread::Builder::new()
         .name("worker-health".into())
-        .spawn(move || measure_loop(reader, probe, stop_rx, line_tx));
+        .spawn(move || measure_loop(make_reader, probe, stop_rx, line_tx));
     if let Err(e) = spawned {
         warn!(error = %e, "부하기 상태를 재는 스레드를 못 띄움 — 상태 없이 run을 진행");
     }
 
-    let sender_task = tokio::spawn(async move {
-        let mut cpu_count = 0u32;
-        let mut total_mem_bytes = 0u64;
-        while let Some(first) = line_rx.recv().await {
-            let mut seconds = Vec::new();
-            let mut absorb = |m: Reported| match m {
-                Reported::Host {
-                    cpu_count: c,
-                    total_mem_bytes: t,
-                } => {
-                    cpu_count = c;
-                    total_mem_bytes = t;
-                }
-                Reported::Second(s) => seconds.push(s),
-            };
-            absorb(first);
-            while let Ok(more) = line_rx.try_recv() {
-                absorb(more);
+    let sender_task = tokio::spawn(send_health(line_rx, tx, run_id, worker_id, hostname));
+
+    HealthTask {
+        stop: Some(stop_tx),
+        probe: Some(probe_task),
+        sender: Some(sender_task),
+    }
+}
+
+/// 모인 줄을 메시지로 묶어 보낸다. 메시지 하나는 `WORKER_HEALTH_MAX_SECONDS`줄까지 —
+/// 넘치면 순서대로 나눠 보낸다(줄을 버리지 않는다).
+async fn send_health(
+    mut line_rx: mpsc::UnboundedReceiver<Reported>,
+    tx: mpsc::Sender<WorkerMessage>,
+    run_id: String,
+    worker_id: String,
+    hostname: String,
+) {
+    let mut cpu_count = 0u32;
+    let mut total_mem_bytes = 0u64;
+    while let Some(first) = line_rx.recv().await {
+        let mut seconds = Vec::new();
+        let mut absorb = |m: Reported| match m {
+            Reported::Host {
+                cpu_count: c,
+                total_mem_bytes: t,
+            } => {
+                cpu_count = c;
+                total_mem_bytes = t;
             }
-            if seconds.is_empty() {
-                continue;
-            }
+            Reported::Second(s) => seconds.push(s),
+        };
+        absorb(first);
+        while let Ok(more) = line_rx.try_recv() {
+            absorb(more);
+        }
+        while !seconds.is_empty() {
+            let rest = seconds.split_off(seconds.len().min(WORKER_HEALTH_MAX_SECONDS));
             let msg = WorkerMessage {
                 payload: Some(Payload::Health(pb::WorkerHealth {
                     run_id: run_id.clone(),
@@ -185,16 +205,11 @@ pub(crate) fn start_with(
                     seconds,
                 })),
             };
+            seconds = rest;
             if tx.send(msg).await.is_err() {
-                break;
+                return;
             }
         }
-    });
-
-    HealthTask {
-        stop: Some(stop_tx),
-        probe: Some(probe_task),
-        sender: Some(sender_task),
     }
 }
 
@@ -206,11 +221,14 @@ fn unix_now() -> Duration {
 
 /// tokio 밖의 스레드: 초 경계마다 한 줄을 읽어 보낸다.
 fn measure_loop(
-    mut reader: Box<dyn SysReader>,
+    make_reader: ReaderFactory,
     probe: Arc<DelayProbe>,
     stop_rx: std::sync::mpsc::Receiver<()>,
     line_tx: mpsc::UnboundedSender<Reported>,
 ) {
+    let mut clock =
+        SecondClock::starting_at(i64::try_from(unix_now().as_secs()).unwrap_or(i64::MAX));
+    let mut reader = make_reader();
     let (cpu_count, total_mem_bytes) = reader.host();
     if line_tx
         .send(Reported::Host {
@@ -221,8 +239,6 @@ fn measure_loop(
     {
         return;
     }
-    let mut clock =
-        SecondClock::starting_at(i64::try_from(unix_now().as_secs()).unwrap_or(i64::MAX));
     loop {
         let now = unix_now();
         let until_boundary =
@@ -325,7 +341,7 @@ mod tests {
             "run-1".into(),
             "w-1".into(),
             "host-x".into(),
-            Box::new(NoneReader),
+            Box::new(|| Box::new(NoneReader)),
         )
     }
 
@@ -456,10 +472,12 @@ mod tests {
             "run-1".into(),
             "w-1".into(),
             "host-x".into(),
-            Box::new(BlockingReader {
-                entered: entered_tx,
-                release: release_rx,
-                first: true,
+            Box::new(move || {
+                Box::new(BlockingReader {
+                    entered: entered_tx,
+                    release: release_rx,
+                    first: true,
+                })
             }),
         );
         tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(3)))
@@ -483,6 +501,63 @@ mod tests {
         }
         assert_eq!(marked, 1, "재던 줄이 finish가 돌아온 뒤 채널에 있어야 한다");
         drop(tx);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reader_is_built_off_the_caller_thread() {
+        let (tx, _rx) = mpsc::channel::<WorkerMessage>(64);
+        let (id_tx, id_rx) = std::sync::mpsc::channel();
+        let task = start_with(
+            tx,
+            "run-1".into(),
+            "w-1".into(),
+            "host-x".into(),
+            Box::new(move || {
+                let _ = id_tx.send(std::thread::current().id());
+                Box::new(NoneReader)
+            }),
+        );
+        let built_on =
+            tokio::task::spawn_blocking(move || id_rx.recv_timeout(Duration::from_secs(3)))
+                .await
+                .unwrap()
+                .expect("읽는 쪽을 만들지 않았다");
+        assert_ne!(built_on, std::thread::current().id());
+        task.finish().await;
+    }
+
+    fn second_at(ts: i64) -> Reported {
+        Reported::Second(pb::WorkerHealthSecond {
+            ts_second: ts,
+            delay_max_us: 0,
+            proc_cpu_permille: None,
+            sys_cpu_permille: None,
+            proc_mem_bytes: None,
+            used_mem_bytes: None,
+            swap_used_bytes: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn backlog_over_the_cap_is_split_in_order() {
+        let cap = handicap_proto::WORKER_HEALTH_MAX_SECONDS;
+        let total = cap * 2 + 3;
+        let (line_tx, line_rx) = mpsc::unbounded_channel::<Reported>();
+        for i in 0..total {
+            line_tx.send(second_at(i as i64)).unwrap();
+        }
+        drop(line_tx);
+        let (tx, mut rx) = mpsc::channel::<WorkerMessage>(16);
+        send_health(line_rx, tx, "run-1".into(), "w-1".into(), "host-x".into()).await;
+        let mut sizes = Vec::new();
+        let mut all = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            let h = health_of(m);
+            sizes.push(h.seconds.len());
+            all.extend(h.seconds.iter().map(|s| s.ts_second));
+        }
+        assert_eq!(sizes, vec![cap, cap, 3]);
+        assert_eq!(all, (0..total as i64).collect::<Vec<_>>());
     }
 
     #[tokio::test(flavor = "multi_thread")]

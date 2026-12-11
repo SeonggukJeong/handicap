@@ -121,7 +121,7 @@ async fn health_rows_do_not_change_the_report() {
         .map(|ts| HealthSecondRow {
             worker_id: "w1".into(),
             ts_second: ts,
-            // 처리 지연(C)·메모리(S)에 해당할 큰 값
+            // 큰 멈춤(처리 지연)·CPU·메모리에 해당할 큰 값
             delay_max_us: 5_000_000,
             proc_cpu_permille: Some(1000),
             sys_cpu_permille: Some(990),

@@ -2290,7 +2290,17 @@ impl Coordinator for CoordinatorService {
                     Some(WorkerPayload::Health(h)) => {
                         // 지표 묶음과 같은 규칙: 이 스트림이 등록한 이름의 메시지만 받는다.
                         // 지표 경로(`ingest_and_forward`)는 지나지 않는다.
-                        if worker_id.as_deref() == Some(h.worker_id.as_str()) {
+                        // run마다 띄운 스트림(등록한 run_id가 비어 있지 않음)은 그 run의 메시지만 받는다.
+                        let run_ok = run_id
+                            .as_deref()
+                            .is_none_or(|r| r.is_empty() || r == h.run_id);
+                        if worker_id.as_deref() == Some(h.worker_id.as_str()) && !run_ok {
+                            warn!(
+                                registered_run = ?run_id,
+                                health_run_id = ?h.run_id,
+                                "dropping health: not for the run this stream registered on"
+                            );
+                        } else if worker_id.as_deref() == Some(h.worker_id.as_str()) {
                             worker_health::ingest_health(&state, h).await;
                         } else {
                             warn!(
@@ -8893,6 +8903,53 @@ mod tests {
     #[tokio::test]
     async fn health_with_other_worker_id_is_dropped() {
         let rows = health_stream_rows("w2").await;
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    /// run마다 띄운 스트림이 다른 run(그 부하기 이름의 구성원 줄이 있는 run)의 `run_id`로 보낸
+    /// 상태 메시지는 받지 않는다.
+    #[tokio::test]
+    async fn health_for_another_run_on_a_per_run_stream_is_dropped() {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, None).await;
+        crate::store::worker_health::insert_run_worker(&db, "other-run", "w1", true)
+            .await
+            .unwrap();
+        let url = serve_coordinator(st).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w1".into(),
+                run_id: run_id.clone(),
+                capacity_vus: 0,
+                hostname: String::new(),
+                stable_id: false,
+                token: String::new(),
+                records_body: true,
+                reports_health: true,
+            })),
+        })
+        .await
+        .unwrap();
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Health(health_msg("w1", "other-run"))),
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        while let Ok(Ok(Some(_))) =
+            tokio::time::timeout(Duration::from_secs(5), stream.message()).await
+        {}
+        let rows = crate::store::worker_health::health_seconds(&db, "other-run")
+            .await
+            .unwrap();
         assert!(rows.is_empty(), "{rows:?}");
     }
 

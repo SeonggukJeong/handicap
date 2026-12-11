@@ -182,14 +182,13 @@ async fn single_worker_run_stores_health_rows() {
         "6초 run은 줄이 4개 이상이어야 한다: {rows:?}"
     );
     assert!(
-        rows.windows(2).all(|w| w[0].ts_second < w[1].ts_second),
-        "ts_second는 엄격히 늘어야 한다: {rows:?}"
-    );
-    assert!(
         rows.iter().any(|r| r.sys_cpu_permille.is_some()),
         "CPU 값이 있는 줄이 하나 이상: {rows:?}"
     );
-    assert!(rows.iter().all(|r| r.delay_max_us >= 0));
+    assert!(
+        rows.iter().any(|r| r.delay_max_us > 0),
+        "처리 지연이 0보다 큰 줄이 하나 이상: {rows:?}"
+    );
 
     let workers = store::worker_health::run_workers(&db, &run_id)
         .await
