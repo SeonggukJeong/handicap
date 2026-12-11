@@ -10,6 +10,7 @@ use crate::compare::{
 use crate::driver::{CaseResult, CaseTools, SuiteResult, ToolStatus};
 use crate::exports::SECTION_EXPORTS;
 use crate::record::{CaseLog, Ending};
+use crate::report_tools::{TOOLS_STYLE, defs_html, largest_counts, limits_text, summary_html};
 use crate::tools::CellState;
 use crate::tools_run::{RunState, ToolRun};
 use crate::wake::{Stalls, WakeDelay, busy_p999_us, stall_limit_us};
@@ -105,7 +106,7 @@ fn item_diff(v: f64, item: &Item) -> String {
     fmt_diff_in_row(v, item.unit, item.truth, item.measured)
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -196,7 +197,7 @@ fn band_row(item: &Item, lo: f64, hi: f64) -> String {
     )
 }
 
-fn micros_text(us: u64) -> String {
+pub(crate) fn micros_text(us: u64) -> String {
     fmt_value(us as f64, Unit::Micros)
 }
 
@@ -600,6 +601,9 @@ pub fn render_html(r: &SuiteResult) -> String {
     h.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     h.push_str("<title>Handicap 측정 검증 결과 보고서</title>\n<style>\n");
     h.push_str(STYLE);
+    if r.suite == Suite::Tools {
+        h.push_str(TOOLS_STYLE);
+    }
     h.push_str("\n</style>\n</head>\n<body>\n<div class=\"sheet\">\n");
     h.push_str("  <h2>Handicap 측정 검증 결과 보고서</h2>\n");
     let _ = writeln!(
@@ -656,6 +660,9 @@ pub fn render_html(r: &SuiteResult) -> String {
         h,
         "\n  <div class=\"{box_class}\">\n    <div class=\"big\">{matched} / {total} 항목 일치{failed_note}{skipped_note}</div>\n    <div class=\"txt\">{txt}</div>\n  </div>\n"
     );
+    if r.suite == Suite::Tools {
+        h.push_str(&summary_html(r));
+    }
 
     h.push_str("\n  <h3>시험별 요약</h3>\n  <table>\n");
     h.push_str("    <tr><th>시험</th><th class=\"l\">조건</th><th>비교 항목</th><th>건수 차이</th><th>응답 시간 최대 차이</th><th>판정</th></tr>\n");
@@ -842,6 +849,9 @@ pub fn render_html(r: &SuiteResult) -> String {
         }
     }
 
+    if r.suite == Suite::Tools {
+        h.push_str(&defs_html(r));
+    }
     h.push_str("\n  <h3>측정 정의</h3>\n  <dl class=\"kv\">\n");
     let mut defs: Vec<(&str, String)> = vec![
         ("정답 서버의 응답 시간", "헤더까지는 요청을 끝까지 읽은 시각부터 응답 헤더를 내보내기 직전 시각까지, 본문까지는 요청을 끝까지 읽은 시각부터 본문 마지막 조각을 내보내기 직전 시각까지이다(본문을 나눠 보내지 않는 응답은 헤더와 본문을 한 번에 내보내므로 두 값이 같다). 설정한 지연 값이 아니라 실제로 걸린 시간이다. 요청마다 기록하고 백분위는 전체 기록을 정렬한 뒤 순위(올림한 q × 건수 번째)로 구하며, 평균은 합 ÷ 건수이다.".to_string()),
@@ -1045,13 +1055,8 @@ pub fn render_html(r: &SuiteResult) -> String {
         "새 연결 요청에는 연결을 맺는 시간이 들어가 최대값의 위쪽은 판정하지 않는다.",
         "정답 서버와 부하기가 같은 PC에 있으면 서로 CPU를 나누어 쓴다. 부하기가 정답 서버와 다른 PC에 있는 구성은 이 검사의 범위 밖이다.",
     ];
-    let tools_note = tools_line(r);
-    if let Some(line) = &tools_note {
-        limits.insert(
-            2,
-            "도구 견주기의 값(도구마다의 정답·값·차이)은 이 보고서가 아니라 같은 폴더의 raw.json의 tools에 있다.",
-        );
-        limits.insert(3, line.as_str());
+    if is_tools {
+        limits.insert(2, limits_text());
     }
     if fanout_any {
         limits.push(
@@ -1360,16 +1365,7 @@ pub fn tools_line(r: &SuiteResult) -> Option<String> {
             (None, None) => s.kind.title().to_string(),
         })
         .collect();
-    let rows = r
-        .cases
-        .iter()
-        .filter_map(|c| c.tools.as_ref())
-        .flat_map(|t| t.rows.iter());
-    let (judged, marked) = rows.fold((0usize, 0usize), |(j, m), row| match row.handicap_largest {
-        Some(true) => (j + 1, m + 1),
-        Some(false) => (j + 1, m),
-        None => (j, m),
-    });
+    let (judged, marked) = largest_counts(r);
     let largest = if judged == 0 {
         "Handicap의 차이가 가장 큰 줄: 견줄 수 없음".to_string()
     } else {
@@ -1379,7 +1375,7 @@ pub fn tools_line(r: &SuiteResult) -> Option<String> {
         .filter(|run| matches!(run.state, RunState::Failed(_)))
         .count();
     Some(format!(
-        "도구 견주기: {} · {largest} · 실행 실패 {failed}건",
+        "도구 견주기: {} · {largest} · (도구, 시험) 실행 실패 {failed}건",
         statuses.join(", ")
     ))
 }

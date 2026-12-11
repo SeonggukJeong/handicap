@@ -3972,7 +3972,7 @@ mod tools_output {
         let r = tools_suite(two_tool_cases(), k6_ran());
         assert_eq!(
             tools_line(&r).unwrap(),
-            "도구 견주기: k6 2.4.0 · Handicap의 차이가 가장 큰 줄 1개 · 실행 실패 1건"
+            "도구 견주기: k6 2.4.0 · Handicap의 차이가 가장 큰 줄 1개 · (도구, 시험) 실행 실패 1건"
         );
 
         let mut r = tools_suite(two_tool_cases(), k6_ran());
@@ -3982,14 +3982,22 @@ mod tools_output {
             RunState::Ran,
             vec![],
         ));
-        assert!(tools_line(&r).unwrap().ends_with("실행 실패 2건"));
+        assert!(
+            tools_line(&r)
+                .unwrap()
+                .ends_with("(도구, 시험) 실행 실패 2건")
+        );
         r.cases.push(tools_case(
             "y",
             RunState::Skipped("사유".to_string()),
             RunState::Ran,
             vec![],
         ));
-        assert!(tools_line(&r).unwrap().ends_with("실행 실패 2건"));
+        assert!(
+            tools_line(&r)
+                .unwrap()
+                .ends_with("(도구, 시험) 실행 실패 2건")
+        );
 
         let r = tools_suite(
             vec![tools_case(
@@ -4002,7 +4010,7 @@ mod tools_output {
         );
         assert_eq!(
             tools_line(&r).unwrap(),
-            "도구 견주기: k6 돌리지 않음(PATH에서 찾지 못함) · Handicap의 차이가 가장 큰 줄: 견줄 수 없음 · 실행 실패 0건"
+            "도구 견주기: k6 돌리지 않음(PATH에서 찾지 못함) · Handicap의 차이가 가장 큰 줄: 견줄 수 없음 · (도구, 시험) 실행 실패 0건"
         );
         assert_eq!(tools_line(&simple()), None);
     }
@@ -4212,13 +4220,107 @@ mod tools_output {
         let html = render_html(&r);
         assert!(html.contains("도구 견주기 판"));
         assert!(!html.contains("다른 도구와의 나란한 비교"));
-        assert!(html.contains(
-            "도구 견주기의 값(도구마다의 정답·값·차이)은 이 보고서가 아니라 같은 폴더의 raw.json의 tools에 있다."
-        ));
-        assert!(html.contains(&tools_line(&r).unwrap()));
         let full = render_html(&simple());
         assert!(full.contains("다른 도구와의 나란한 비교"));
         assert!(!full.contains("raw.json의 tools"));
+    }
+
+    #[test]
+    fn tools_report_has_summary_and_definitions() {
+        let r = tools_suite(two_tool_cases(), k6_ran());
+        let html = render_html(&r);
+        let pos: Vec<usize> = [
+            "<h3>도구 견주기 요약</h3>",
+            "<h3>시험별 요약</h3>",
+            "<h3>시험별 상세</h3>",
+            "<h3>도구별 응답 시간의 정의</h3>",
+            "<h3>측정 정의</h3>",
+        ]
+        .iter()
+        .map(|h| html.find(h).unwrap_or_else(|| panic!("{h} 없음")))
+        .collect();
+        assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+        assert!(html.contains("<div class=\"big\">1 / 1줄</div>"));
+        assert!(html.contains("<th class=\"l\">k6 2.4.0</th>"));
+        assert!(html.contains("<code>http_req_waiting</code>"));
+        assert!(html.contains(
+            "도구 견주기에서 이 결과만으로 판단할 수 없는 것: 한 PC에서 한 번 돌린 결과다"
+        ));
+        assert!(!html.contains("raw.json의 tools"));
+        assert!(!html.contains(&tools_line(&r).unwrap()));
+    }
+
+    #[test]
+    fn tools_summary_counts_runs_per_tool() {
+        // two_tool_cases: fixed = 둘 다 돌림, spread = Handicap 돌림 · k6 실행 실패
+        let r = tools_suite(two_tool_cases(), k6_ran());
+        let html = render_html(&r);
+        assert!(
+            html.contains(
+                "<tr><td>Handicap</td><td class=\"l\">0.19.0</td><td>2</td><td>0</td></tr>"
+            )
+        );
+        assert!(
+            html.contains("<tr><td>k6</td><td class=\"l\">2.4.0</td><td>1</td><td>1</td></tr>")
+        );
+        assert!(
+            tools_line(&r)
+                .unwrap()
+                .ends_with("(도구, 시험) 실행 실패 1건")
+        );
+    }
+
+    #[test]
+    fn tools_summary_without_any_other_tool() {
+        let mut cases = two_tool_cases();
+        for c in &mut cases {
+            let t = c.tools.as_mut().unwrap();
+            t.runs.retain(|run| run.kind == ToolKind::Handicap);
+            t.order.retain(|k| *k == ToolKind::Handicap);
+            for row in &mut t.rows {
+                row.cells.retain(|cell| cell.tool == ToolKind::Handicap);
+                row.handicap_largest = None;
+            }
+        }
+        let r = with_tools(
+            tools_suite(cases, k6_missing()),
+            vec![k6_missing(), jmeter_missing()],
+        );
+        let html = render_html(&r);
+        assert!(html.contains("<div class=\"big\">견줄 수 없음</div>"));
+        assert_eq!(
+            html.matches("<span class=\"chip skip\">돌리지 않음</span> PATH에서 찾지 못함")
+                .count(),
+            2
+        );
+        assert!(html.contains("<th class=\"l\">k6 (돌리지 않음)</th>"));
+        assert!(html.contains("<th class=\"l\">JMeter (돌리지 않음)</th>"));
+    }
+
+    #[test]
+    fn other_suites_carry_no_tools_markup() {
+        let full = render_html(&simple());
+        for needle in [
+            "table.ta",
+            "verdict.tools",
+            "도구 견주기 요약",
+            "도구별 응답 시간의 정의",
+        ] {
+            assert!(!full.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn tools_summary_escapes_version() {
+        let status = ToolStatus {
+            kind: ToolKind::K6,
+            version: Some("<b>&".to_string()),
+            skipped: None,
+        };
+        let html = render_html(&tools_suite(two_tool_cases(), status));
+        assert!(html.contains("<tr><td>k6</td><td class=\"l\">&lt;b&gt;&amp;</td>"));
+        assert!(html.contains("<th class=\"l\">k6 &lt;b&gt;&amp;</th>"));
+        assert!(!html.contains("<b>&"));
     }
 
     #[test]
