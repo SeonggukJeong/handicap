@@ -4,8 +4,8 @@ use handicap_verify::compare::Unit;
 use handicap_verify::record::{CaseLog, Ending, Record, Tags};
 use handicap_verify::stats::truth_stats;
 use handicap_verify::tools::{
-    ALL_TOOLS, Cell, CellState, Lat, NO_ANSWER_REASON, Side, ToolKind, ToolRow, Truth, Values,
-    build_rows, first_version, order_for, truth_of,
+    ALL_TOOLS, Cell, CellState, Lat, NO_ANSWER_REASON, RowGroup, Side, ToolKind, ToolRow, Truth,
+    Values, build_rows, first_version, order_for, truth_of,
 };
 
 fn truth_with(requests: u64, p50: u64) -> Truth {
@@ -554,4 +554,26 @@ fn count_mark_needs_to_beat_every_tool() {
     assert_eq!(row(&rows, "요청 수").handicap_largest, Some(false));
     let rows = build_rows(&sides(102), true);
     assert_eq!(row(&rows, "요청 수").handicap_largest, Some(true));
+}
+
+#[test]
+fn rows_carry_their_group_and_short_label() {
+    let rows = build_rows(&count_pair(10, 10, 10), true);
+    let groups: Vec<RowGroup> = rows.iter().map(|r| r.group).collect();
+    assert_eq!(groups.iter().filter(|g| **g == RowGroup::Body).count(), 7);
+    assert_eq!(groups.iter().filter(|g| **g == RowGroup::Header).count(), 7);
+    assert!(
+        groups.windows(2).all(|w| (w[0] as u8) <= (w[1] as u8)),
+        "무리는 건수 → 본문까지 → 헤더까지 차례"
+    );
+    let body_min = rows.iter().find(|r| r.label == "본문까지 최소").unwrap();
+    assert_eq!(
+        (body_min.group, body_min.short_label()),
+        (RowGroup::Body, "최소")
+    );
+    let count = &rows[0];
+    assert_eq!(
+        (count.group, count.short_label()),
+        (RowGroup::Count, "요청 수")
+    );
 }

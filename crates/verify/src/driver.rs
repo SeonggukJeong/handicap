@@ -18,6 +18,7 @@ use crate::seconds::request_span;
 use crate::server::TruthServer;
 use crate::tolerance::{Tolerances, default_edge_margin_ms};
 use crate::tools::{ALL_TOOLS, Side, ToolKind, ToolRow, build_rows, order_for, truth_of};
+use crate::tools_k6::{Load, load_of};
 use crate::tools_proc::ScratchDir;
 use crate::tools_run::{RunState, ToolBin, ToolRun, run_tool_case};
 use crate::wake::{Stalls, WakeDelay, WakeProbe, stall_limit_us};
@@ -801,6 +802,8 @@ pub struct CaseTools {
     pub order: Vec<ToolKind>,
     pub runs: Vec<ToolRun>,
     pub rows: Vec<ToolRow>,
+    /// 그 시험의 부하가 초당 도착 수 고정(`Load::Rate`)이다 — JMeter는 `OpenModelThreadGroup`으로 건다.
+    pub open_model: bool,
 }
 
 pub const TOOL_HALTED: &str = "앞에서 돈 것이 끝났는지 알 수 없어 돌리지 않음";
@@ -868,7 +871,12 @@ pub fn case_tools(order: Vec<ToolKind>, mut runs: Vec<ToolRun>) -> CaseTools {
     } else {
         build_rows(&sides, complete)
     };
-    CaseTools { order, runs, rows }
+    CaseTools {
+        order,
+        runs,
+        rows,
+        open_model: false,
+    }
 }
 
 fn skipped_run(kind: ToolKind) -> ToolRun {
@@ -1814,7 +1822,9 @@ where
             };
             run_group(&back, &spec, &env, &mut tool_halted, &mut tool_runs, runner).await;
             if let Some(last) = cases.last_mut() {
-                last.tools = Some(case_tools(full_order, tool_runs));
+                let mut tools = case_tools(full_order, tool_runs);
+                tools.open_model = matches!(load_of(&spec.profile), Some(Load::Rate { .. }));
+                last.tools = Some(tools);
             }
         }
     }

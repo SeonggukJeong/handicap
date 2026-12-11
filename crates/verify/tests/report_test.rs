@@ -3770,7 +3770,7 @@ mod tools_output {
     use super::*;
     use handicap_verify::driver::{CaseTools, ToolStatus};
     use handicap_verify::report::{largest_lines, tools_line};
-    use handicap_verify::tools::{Cell, CellState, ToolKind, ToolRow};
+    use handicap_verify::tools::{Cell, CellState, RowGroup, ToolKind, ToolRow};
     use handicap_verify::tools_run::{NOT_FOUND, RunState, ToolRun};
 
     fn run(kind: ToolKind, state: RunState) -> ToolRun {
@@ -3795,8 +3795,17 @@ mod tools_output {
     }
 
     fn row_of(label: &str, largest: Option<bool>) -> ToolRow {
+        // 테스트 도우미만 줄 이름의 머리글자로 무리를 정한다(production은 글자로 정하지 않는다).
+        let group = if label.starts_with("본문까지 ") {
+            RowGroup::Body
+        } else if label.starts_with("헤더까지 ") {
+            RowGroup::Header
+        } else {
+            RowGroup::Count
+        };
         ToolRow {
             label: label.to_string(),
+            group,
             unit: Unit::Micros,
             cells: vec![
                 value_cell(ToolKind::Handicap, 1_000.0, 1_412.0),
@@ -3821,6 +3830,7 @@ mod tools_output {
             order: vec![ToolKind::K6, ToolKind::Handicap],
             runs: vec![run(ToolKind::K6, k6), run(ToolKind::Handicap, handicap)],
             rows,
+            open_model: false,
         });
         c
     }
@@ -3893,6 +3903,16 @@ mod tools_output {
         assert_eq!(rows[0]["cells"][0]["diff"], 412.0);
         assert_eq!(rows[0]["cells"][1]["diff"], 35.0);
         assert_eq!(rows[1]["handicap_largest"], Value::Null);
+        let keys = |v: &Value| -> Vec<String> {
+            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+            k.sort();
+            k
+        };
+        assert_eq!(
+            keys(&rows[0]),
+            ["cells", "handicap_largest", "label", "unit"]
+        );
+        assert_eq!(keys(t), ["order", "rows", "runs"]);
         let na = &rows[1]["cells"][1];
         assert_eq!(na["state"], "not_applicable");
         assert_eq!(na["truth"], Value::Null);

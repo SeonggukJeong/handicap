@@ -152,12 +152,33 @@ pub struct Cell {
     pub state: CellState,
 }
 
+/// 줄이 속한 무리 — 건수 줄 → 본문까지 응답 시간 → 헤더까지 응답 시간 차례.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowGroup {
+    Count,
+    Body,
+    Header,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolRow {
     pub label: String,
+    pub group: RowGroup,
     pub unit: Unit,
     pub cells: Vec<Cell>,
     pub handicap_largest: Option<bool>,
+}
+
+impl ToolRow {
+    /// 무리 이름을 뗀 줄 이름(`본문까지 최소` → `최소`). 건수 줄은 그대로.
+    pub fn short_label(&self) -> &str {
+        let prefix = match self.group {
+            RowGroup::Count => return &self.label,
+            RowGroup::Body => "본문까지 ",
+            RowGroup::Header => "헤더까지 ",
+        };
+        self.label.strip_prefix(prefix).unwrap_or(&self.label)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -186,6 +207,7 @@ fn stat_array(t: &TruthStats) -> [f64; 7] {
 /// 칸마다 (정답, 값)을 내는 줄 하나를 만든다. 값이 없으면 `NotApplicable`.
 fn make_row(
     label: String,
+    group: RowGroup,
     unit: Unit,
     sides: &[Side],
     complete: bool,
@@ -209,6 +231,7 @@ fn make_row(
     };
     ToolRow {
         label,
+        group,
         unit,
         cells,
         handicap_largest,
@@ -243,6 +266,7 @@ fn largest_mark(cells: &[Cell], unit: Unit) -> Option<bool> {
 pub fn build_rows(sides: &[Side], complete: bool) -> Vec<ToolRow> {
     let mut rows = vec![make_row(
         "요청 수".to_string(),
+        RowGroup::Count,
         Unit::Count,
         sides,
         complete,
@@ -257,16 +281,21 @@ pub fn build_rows(sides: &[Side], complete: bool) -> Vec<ToolRow> {
         }
         rows.push(make_row(
             (*label).to_string(),
+            RowGroup::Count,
             Unit::Count,
             sides,
             complete,
             |s| Some((s.truth.codes[i] as f64, s.values.codes[i])),
         ));
     }
-    for (basis, is_body) in [("본문까지", true), ("헤더까지", false)] {
+    for (basis, is_body, group) in [
+        ("본문까지", true, RowGroup::Body),
+        ("헤더까지", false, RowGroup::Header),
+    ] {
         for (i, stat) in STAT_NAMES.iter().enumerate() {
             rows.push(make_row(
                 format!("{basis} {stat}"),
+                group,
                 Unit::Micros,
                 sides,
                 complete,
