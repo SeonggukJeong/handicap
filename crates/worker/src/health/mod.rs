@@ -513,7 +513,9 @@ mod tests {
             "w-1".into(),
             "host-x".into(),
             Box::new(move || {
-                let _ = id_tx.send(std::thread::current().id());
+                let cur = std::thread::current();
+                assert_eq!(cur.name(), Some("worker-health"));
+                let _ = id_tx.send(cur.id());
                 Box::new(NoneReader)
             }),
         );

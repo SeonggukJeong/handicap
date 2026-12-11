@@ -10,7 +10,7 @@ use handicap_controller::grpc::coordinator::CoordinatorState;
 use handicap_controller::store::metrics::{MetricRow, insert_batch};
 use handicap_controller::store::runs::{Profile, RunStatus};
 use handicap_controller::store::worker_health::{
-    HealthSecondRow, insert_health_seconds, insert_run_worker, set_worker_host,
+    HealthSecondValues, insert_health_seconds, insert_run_worker, set_worker_host,
 };
 use handicap_controller::{app, store};
 use hdrhistogram::Histogram;
@@ -117,9 +117,8 @@ async fn health_rows_do_not_change_the_report() {
     set_worker_host(&db, &run_id, "w1", "host-a", 4, 8_000_000_000)
         .await
         .unwrap();
-    let rows: Vec<HealthSecondRow> = (100..103)
-        .map(|ts| HealthSecondRow {
-            worker_id: "w1".into(),
+    let rows: Vec<HealthSecondValues> = (100..103)
+        .map(|ts| HealthSecondValues {
             ts_second: ts,
             // 큰 멈춤(처리 지연)·CPU·메모리에 해당할 큰 값
             delay_max_us: 5_000_000,

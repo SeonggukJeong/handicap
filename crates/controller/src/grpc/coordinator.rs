@@ -2290,18 +2290,17 @@ impl Coordinator for CoordinatorService {
                     Some(WorkerPayload::Health(h)) => {
                         // 지표 묶음과 같은 규칙: 이 스트림이 등록한 이름의 메시지만 받는다.
                         // 지표 경로(`ingest_and_forward`)는 지나지 않는다.
-                        // run마다 띄운 스트림(등록한 run_id가 비어 있지 않음)은 그 run의 메시지만 받는다.
-                        let run_ok = run_id
-                            .as_deref()
-                            .is_none_or(|r| r.is_empty() || r == h.run_id);
-                        if worker_id.as_deref() == Some(h.worker_id.as_str()) && !run_ok {
-                            warn!(
-                                registered_run = ?run_id,
-                                health_run_id = ?h.run_id,
-                                "dropping health: not for the run this stream registered on"
-                            );
-                        } else if worker_id.as_deref() == Some(h.worker_id.as_str()) {
-                            worker_health::ingest_health(&state, h).await;
+                        // run마다 띄운 스트림(`run_id`가 Some — 풀 스트림은 None)은 그 run의 메시지만 받는다.
+                        if worker_id.as_deref() == Some(h.worker_id.as_str()) {
+                            if run_id.as_deref().is_none_or(|r| r == h.run_id) {
+                                worker_health::ingest_health(&state, h).await;
+                            } else {
+                                warn!(
+                                    registered_run = ?run_id,
+                                    health_run_id = ?h.run_id,
+                                    "dropping health: not for the run this stream registered on"
+                                );
+                            }
                         } else {
                             warn!(
                                 registered = ?worker_id,
@@ -8938,6 +8937,11 @@ mod tests {
         })
         .await
         .unwrap();
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Health(health_msg("w1", &run_id))),
+        })
+        .await
+        .unwrap();
         drop(tx);
         let mut stream = client
             .channel(ReceiverStream::new(rx))
@@ -8951,6 +8955,11 @@ mod tests {
             .await
             .unwrap();
         assert!(rows.is_empty(), "{rows:?}");
+        // 등록이 실패해 아무것도 안 받는 경우와 구별: 자기 run의 메시지는 저장된다.
+        let own = crate::store::worker_health::health_seconds(&db, &run_id)
+            .await
+            .unwrap();
+        assert_eq!(own.len(), 1, "{own:?}");
     }
 
     #[tokio::test]

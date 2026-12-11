@@ -2,6 +2,19 @@ use sqlx::Row;
 
 use super::Db;
 
+/// 쓰기용 한 줄 — 부하기·run은 `insert_health_seconds`의 인자로 준다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealthSecondValues {
+    pub ts_second: i64,
+    pub delay_max_us: i64,
+    pub proc_cpu_permille: Option<i64>,
+    pub sys_cpu_permille: Option<i64>,
+    pub proc_mem_bytes: Option<i64>,
+    pub used_mem_bytes: Option<i64>,
+    pub swap_used_bytes: Option<i64>,
+}
+
+/// `health_seconds`가 돌려주는 읽기용 한 줄.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HealthSecondRow {
     pub worker_id: String,
@@ -84,12 +97,12 @@ pub async fn member_host_missing(
     Ok(row.map(|r| r.get::<i64, _>("missing") != 0))
 }
 
-/// 한 트랜잭션, 같은 키는 keep-first. `rows[i].worker_id`는 읽지 않고 인자를 쓴다.
+/// 한 트랜잭션, 같은 키는 keep-first.
 pub async fn insert_health_seconds(
     db: &Db,
     run_id: &str,
     worker_id: &str,
-    rows: &[HealthSecondRow],
+    rows: &[HealthSecondValues],
 ) -> sqlx::Result<()> {
     if rows.is_empty() {
         return Ok(());
@@ -165,9 +178,8 @@ mod tests {
     use super::*;
     use crate::store::connect;
 
-    fn row(worker: &str, ts: i64, delay: i64, cpu: Option<i64>) -> HealthSecondRow {
-        HealthSecondRow {
-            worker_id: worker.to_string(),
+    fn row(ts: i64, delay: i64, cpu: Option<i64>) -> HealthSecondValues {
+        HealthSecondValues {
             ts_second: ts,
             delay_max_us: delay,
             proc_cpu_permille: cpu,
@@ -181,10 +193,10 @@ mod tests {
     #[tokio::test]
     async fn seconds_keep_first_and_keep_null() {
         let db = connect("sqlite::memory:").await.unwrap();
-        insert_health_seconds(&db, "R", "w0", &[row("x", 5, 100, Some(0))])
+        insert_health_seconds(&db, "R", "w0", &[row(5, 100, Some(0))])
             .await
             .unwrap();
-        insert_health_seconds(&db, "R", "w0", &[row("x", 5, 999, Some(500))])
+        insert_health_seconds(&db, "R", "w0", &[row(5, 999, Some(500))])
             .await
             .unwrap();
         let got = health_seconds(&db, "R").await.unwrap();
@@ -199,10 +211,10 @@ mod tests {
     #[tokio::test]
     async fn seconds_ordered_by_worker_then_second() {
         let db = connect("sqlite::memory:").await.unwrap();
-        insert_health_seconds(&db, "R", "w1", &[row("", 3, 1, None), row("", 1, 1, None)])
+        insert_health_seconds(&db, "R", "w1", &[row(3, 1, None), row(1, 1, None)])
             .await
             .unwrap();
-        insert_health_seconds(&db, "R", "w0", &[row("", 2, 1, None), row("", 0, 1, None)])
+        insert_health_seconds(&db, "R", "w0", &[row(2, 1, None), row(0, 1, None)])
             .await
             .unwrap();
         let got: Vec<(String, i64)> = health_seconds(&db, "R")

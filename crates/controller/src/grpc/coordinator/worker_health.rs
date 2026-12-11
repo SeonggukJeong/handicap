@@ -8,7 +8,7 @@ use handicap_proto::v1 as pb;
 
 use super::{CoordinatorState, plausible_second};
 use crate::store::worker_health::{
-    HealthSecondRow, insert_health_seconds, member_host_missing, set_worker_host,
+    HealthSecondValues, insert_health_seconds, member_host_missing, set_worker_host,
 };
 use handicap_proto::WORKER_HEALTH_MAX_SECONDS;
 
@@ -42,10 +42,8 @@ fn clamp_u64(v: u64) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
 
-/// 쓰기 경로는 `worker_id` 칸을 읽지 않는다(`insert_health_seconds`가 인자를 쓴다) — 복제하지 않는다.
-fn health_row(s: &pb::WorkerHealthSecond) -> HealthSecondRow {
-    HealthSecondRow {
-        worker_id: String::new(),
+fn health_row(s: &pb::WorkerHealthSecond) -> HealthSecondValues {
+    HealthSecondValues {
         ts_second: s.ts_second,
         delay_max_us: clamp_u64(s.delay_max_us),
         proc_cpu_permille: s.proc_cpu_permille.map(i64::from),
@@ -103,7 +101,7 @@ pub(crate) async fn ingest_health(state: &CoordinatorState, h: pb::WorkerHealth)
         );
     }
     let now_s = crate::store::now_ms() / 1000;
-    let rows: Vec<HealthSecondRow> = h
+    let rows: Vec<HealthSecondValues> = h
         .seconds
         .iter()
         .take(WORKER_HEALTH_MAX_SECONDS)
@@ -317,6 +315,33 @@ mod tests {
         ingest_health(&st, health("w1", &run, secs)).await;
         let rows = health_seconds(&db, &run).await.unwrap();
         assert_eq!(rows.len(), handicap_proto::WORKER_HEALTH_MAX_SECONDS);
+    }
+
+    /// 호스트 쓰기가 실패한 뒤에는 줄은 그대로 저장되고, 다음 메시지가 호스트를 다시 쓴다.
+    #[tokio::test]
+    async fn host_write_failure_is_retried_on_next_message() {
+        let (st, db, run) = member_run().await;
+        let t = now_s();
+        sqlx::query(
+            "CREATE TRIGGER block_host BEFORE UPDATE ON run_workers \
+             BEGIN SELECT RAISE(ABORT,'x'); END",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        ingest_health(&st, health("w1", &run, vec![second(t)])).await;
+        let members = run_workers(&db, &run).await.unwrap();
+        let w1 = members.iter().find(|m| m.worker_id == "w1").unwrap();
+        assert_eq!(w1.hostname, None);
+        assert_eq!(health_seconds(&db, &run).await.unwrap().len(), 1);
+        sqlx::query("DROP TRIGGER block_host")
+            .execute(&db)
+            .await
+            .unwrap();
+        ingest_health(&st, health("w1", &run, vec![second(t + 1)])).await;
+        let members = run_workers(&db, &run).await.unwrap();
+        let w1 = members.iter().find(|m| m.worker_id == "w1").unwrap();
+        assert_eq!(w1.hostname.as_deref(), Some("host-a"));
     }
 
     #[tokio::test]
