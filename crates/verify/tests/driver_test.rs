@@ -2327,11 +2327,15 @@ async fn dump_exports_keeps_xlsx_checks() {
 #[cfg(unix)]
 mod tools_suite {
     use super::*;
-    use handicap_verify::cases::suite;
-    use handicap_verify::driver::{CaseResult, TOOL_HALTED, ToolPlan};
+    use handicap_verify::cases::{CaseSpec, suite};
+    use handicap_verify::driver::{
+        CaseResult, SETTING_DIRTY_REASON, TOOL_HALTED, ToolEnv, ToolPlan, handicap_gate, run_group,
+        run_suite_with_runner,
+    };
+    use handicap_verify::server::TruthServer;
     use handicap_verify::tools::ToolKind;
     use handicap_verify::tools_proc::ScratchDir;
-    use handicap_verify::tools_run::{NOT_FOUND, RunState, ToolBin};
+    use handicap_verify::tools_run::{NOT_FOUND, RunState, ToolBin, ToolRun, UNSETTLED};
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
@@ -2558,5 +2562,182 @@ mod tools_suite {
         assert!(plain.tools.is_empty());
         assert_eq!(r.tools.len(), 1);
         assert_eq!(r.tools[0].skipped, Some(NOT_FOUND));
+    }
+
+    // ---- 도구 때문에 멈추는 길(R15): 부하가 아직 돌 수 있는 도구 실행 뒤에는 아무것도 돌리지 않는다 ----
+
+    #[test]
+    fn handicap_gate_table() {
+        assert_eq!(handicap_gate(true, false, false, false), Some(TOOL_HALTED));
+        assert_eq!(handicap_gate(true, false, true, true), Some(TOOL_HALTED));
+        assert_eq!(handicap_gate(true, true, false, false), Some(HALTED_REASON));
+        assert_eq!(handicap_gate(false, true, true, true), Some(HALTED_REASON));
+        assert_eq!(
+            handicap_gate(false, false, true, false),
+            Some(NOT_REACHED_REASON)
+        );
+        assert_eq!(
+            handicap_gate(false, false, true, true),
+            Some(NOT_REACHED_REASON)
+        );
+        assert_eq!(
+            handicap_gate(false, false, false, true),
+            Some(SETTING_DIRTY_REASON)
+        );
+        assert_eq!(handicap_gate(false, false, false, false), None);
+    }
+
+    /// 부하가 아직 돌고 있을 수 있는 도구 실행(시간을 넘긴 정답 기록 등).
+    fn unsettled_run(kind: ToolKind) -> ToolRun {
+        ToolRun {
+            kind,
+            state: RunState::Failed(UNSETTLED.to_string()),
+            requests: 0,
+            new_conn_requests: 0,
+            wake: None,
+            stalls: None,
+            side: None,
+            log: None,
+            may_still_run: true,
+        }
+    }
+
+    fn dummy_bin() -> ToolBin {
+        ToolBin {
+            kind: ToolKind::K6,
+            path: std::path::PathBuf::from("/nonexistent/k6"),
+            version: "9.9.9".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn run_group_stops_after_a_run_that_may_still_be_running() {
+        let server = TruthServer::start().await.unwrap();
+        let scratch = ScratchDir::create().unwrap();
+        let env = ToolEnv {
+            server: &server,
+            scratch: &scratch,
+            os: "macos",
+            keep_records: false,
+        };
+        let spec = suite(Suite::Tools).into_iter().next().unwrap();
+        let bin = dummy_bin();
+        let bins = [(ToolKind::K6, &bin)];
+        let calls = AtomicUsize::new(0);
+        let runner = async |kind: ToolKind, _: &ToolBin, _: &CaseSpec, _: &ToolEnv<'_>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            unsettled_run(kind)
+        };
+        let mut tool_halted = false;
+        let mut first = Vec::new();
+        run_group(&bins, &spec, &env, &mut tool_halted, &mut first, &runner).await;
+        assert!(
+            tool_halted,
+            "부하가 돌 수 있는 실행 뒤에 멈춤이 켜지지 않음"
+        );
+        assert_eq!(first.len(), 1);
+        assert!(first[0].may_still_run);
+
+        let mut next = Vec::new();
+        run_group(&bins, &spec, &env, &mut tool_halted, &mut next, &runner).await;
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "멈춘 뒤에 도구를 또 불렀다"
+        );
+        assert_eq!(next.len(), 1);
+        assert!(
+            matches!(&next[0].state, RunState::Skipped(m) if m == TOOL_HALTED),
+            "{:?}",
+            next[0].state
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tool_that_may_still_run_stops_handicap_and_every_later_case() {
+        let stub = run_stub(0, "completed", true).await;
+        let target = Target::attach(&stub.base).await.unwrap();
+        let bounds = tools_bounds(ToolPlan::Use(dummy_bin()));
+        let ids: Vec<&str> = suite(Suite::Tools).iter().map(|s| s.id).collect();
+        let calls = AtomicUsize::new(0);
+        let runner = async |kind: ToolKind, _: &ToolBin, _: &CaseSpec, _: &ToolEnv<'_>| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            unsettled_run(kind)
+        };
+
+        // 앞 차례(k6 → Handicap)인 시험 하나: k6 뒤의 Handicap은 run을 만들지 않는다.
+        let mut front = tools_bounds(ToolPlan::Use(dummy_bin()));
+        front.only = Some(ids[1].to_string());
+        let r = run_suite_with_runner(&target, Suite::Tools, false, &front, &runner)
+            .await
+            .unwrap();
+        assert_eq!(r.cases.len(), 1);
+        let c = &r.cases[0];
+        assert_eq!(
+            c.tools.as_ref().unwrap().order,
+            [ToolKind::K6, ToolKind::Handicap]
+        );
+        assert!(
+            matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == TOOL_HALTED),
+            "{}: {:?}",
+            c.id,
+            failure_text(&c.outcome)
+        );
+        assert!(
+            matches!(state_of(c, ToolKind::Handicap), RunState::Skipped(m) if m == TOOL_HALTED),
+            "{:?}",
+            state_of(c, ToolKind::Handicap)
+        );
+        assert!(
+            matches!(state_of(c, ToolKind::K6), RunState::Failed(m) if m == UNSETTLED),
+            "{:?}",
+            state_of(c, ToolKind::K6)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            stub.run_posts.load(Ordering::SeqCst),
+            0,
+            "Handicap run을 만들었다"
+        );
+
+        // 판 전체: 첫 시험(Handicap → k6)의 k6 뒤로는 어느 시험도 돌지 않는다.
+        calls.store(0, Ordering::SeqCst);
+        let r = run_suite_with_runner(&target, Suite::Tools, false, &bounds, &runner)
+            .await
+            .unwrap();
+        assert_eq!(r.cases.len(), ids.len());
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "멈춘 뒤에 도구를 또 불렀다"
+        );
+        assert_eq!(
+            stub.run_posts.load(Ordering::SeqCst),
+            1,
+            "멈춘 뒤에 run을 만들었다"
+        );
+        for c in &r.cases[1..] {
+            assert!(
+                matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == TOOL_HALTED),
+                "{}: {:?}",
+                c.id,
+                failure_text(&c.outcome)
+            );
+            for kind in [ToolKind::Handicap, ToolKind::K6] {
+                assert!(
+                    matches!(state_of(c, kind), RunState::Skipped(m) if m == TOOL_HALTED),
+                    "{} {kind:?}: {:?}",
+                    c.id,
+                    state_of(c, kind)
+                );
+            }
+        }
+        for c in &r.cases {
+            assert!(
+                !matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == HALTED_REASON),
+                "{}: Handicap 쪽 멈춤 사유가 나옴",
+                c.id
+            );
+        }
     }
 }

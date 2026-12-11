@@ -885,34 +885,82 @@ fn skipped_run(kind: ToolKind) -> ToolRun {
     }
 }
 
-/// Handicap 앞(또는 뒤)의 도구들을 차례로 돌려 `out`에 더한다. 멈춤이 켜져 있으면 돌리지 않고 「돌리지 않음」으로 적는다.
-#[allow(clippy::too_many_arguments)]
-async fn run_group(
-    bins: &[(ToolKind, &ToolBin)],
-    server: &TruthServer,
+/// 도구 하나를 시험 하나에 대고 돌릴 때 판 전체에서 같은 것들.
+pub struct ToolEnv<'a> {
+    pub server: &'a TruthServer,
+    pub scratch: &'a ScratchDir,
+    pub os: &'a str,
+    pub keep_records: bool,
+}
+
+/// 판 루프가 쓰는 도구 실행 — 도구 종류에 맞는 실행 함수를 부른다.
+pub async fn run_tool(
+    kind: ToolKind,
+    bin: &ToolBin,
     spec: &CaseSpec,
-    scratch: &ScratchDir,
-    os: &str,
-    keep_records: bool,
+    env: &ToolEnv<'_>,
+) -> ToolRun {
+    match kind {
+        ToolKind::K6 => {
+            let limit = Duration::from_secs(spec.duration_secs + RUN_EXTRA_SECS);
+            run_k6_case(
+                env.server,
+                bin,
+                spec,
+                env.scratch,
+                limit,
+                env.os,
+                env.keep_records,
+            )
+            .await
+        }
+        ToolKind::Handicap => {
+            unreachable!("Handicap은 도구 무리에 들지 않는다 — 판 루프가 따로 돌린다")
+        }
+    }
+}
+
+/// Handicap 앞(또는 뒤)의 도구들을 `runner`로 차례로 돌려 `out`에 더한다. 멈춤이 켜져 있으면 돌리지 않고
+/// 「돌리지 않음」으로 적는다. 부하가 아직 돌고 있을 수 있는 실행(`may_still_run`)은 멈춤을 켠다(R15).
+pub async fn run_group<R>(
+    bins: &[(ToolKind, &ToolBin)],
+    spec: &CaseSpec,
+    env: &ToolEnv<'_>,
     tool_halted: &mut bool,
     out: &mut Vec<ToolRun>,
-) {
+    runner: &R,
+) where
+    R: AsyncFn(ToolKind, &ToolBin, &CaseSpec, &ToolEnv<'_>) -> ToolRun,
+{
     for (kind, bin) in bins {
         if *tool_halted {
             out.push(skipped_run(*kind));
             continue;
         }
-        let run = match kind {
-            ToolKind::K6 => {
-                let limit = Duration::from_secs(spec.duration_secs + RUN_EXTRA_SECS);
-                run_k6_case(server, bin, spec, scratch, limit, os, keep_records).await
-            }
-            ToolKind::Handicap => {
-                unreachable!("Handicap은 도구 무리에 들지 않는다 — 판 루프가 따로 돌린다")
-            }
-        };
+        let run = runner(*kind, bin, spec, env).await;
         *tool_halted |= run.may_still_run;
         out.push(run);
+    }
+}
+
+/// Handicap의 그 시험을 돌리지 않을 사유(앞 시험들이 남긴 상태에서). None이면 `precheck`로 넘어간다.
+/// 도구 때문에 멈춘 것은 Handicap 자신의 멈춤이 없을 때만 그 사유로 적는다.
+pub fn handicap_gate(
+    tool_halted: bool,
+    halted: bool,
+    not_reached: bool,
+    settings_dirty: bool,
+) -> Option<&'static str> {
+    if tool_halted && !halted {
+        Some(TOOL_HALTED)
+    } else if halted {
+        Some(HALTED_REASON)
+    } else if not_reached {
+        Some(NOT_REACHED_REASON)
+    } else if settings_dirty {
+        Some(SETTING_DIRTY_REASON)
+    } else {
+        None
     }
 }
 
@@ -1444,6 +1492,20 @@ pub async fn run_suite_with(
     keep_records: bool,
     bounds: &Bounds,
 ) -> anyhow::Result<SuiteResult> {
+    run_suite_with_runner(target, kind, keep_records, bounds, &run_tool).await
+}
+
+/// `run_suite_with`의 본문. 도구(`bounds.tools`)는 `runner`로 돌린다 — 판은 `run_tool`을 넘긴다.
+pub async fn run_suite_with_runner<R>(
+    target: &Target,
+    kind: Suite,
+    keep_records: bool,
+    bounds: &Bounds,
+    runner: &R,
+) -> anyhow::Result<SuiteResult>
+where
+    R: AsyncFn(ToolKind, &ToolBin, &CaseSpec, &ToolEnv<'_>) -> ToolRun,
+{
     let started = Instant::now();
     let stamp = chrono::Utc::now()
         .format("%Y-%m-%d %H:%M:%S UTC")
@@ -1506,15 +1568,19 @@ pub async fn run_suite_with(
                     front.push((k, bin));
                 }
             }
-            run_group(
-                &front,
-                &server,
-                &spec,
+            let env = ToolEnv {
+                server: &server,
                 scratch,
                 os,
                 keep_records,
+            };
+            run_group(
+                &front,
+                &spec,
+                &env,
                 &mut tool_halted,
                 &mut tool_runs,
+                runner,
             )
             .await;
         }
@@ -1522,25 +1588,9 @@ pub async fn run_suite_with(
         let mut stall_log = None;
         let mut skipped = None;
         let mut created: Vec<String> = Vec::new();
-        let result = if tool_halted && !halted {
-            Err(Failure {
-                run_id: None,
-                reason: TOOL_HALTED.to_string(),
-                still_running: false,
-            })
-        } else if halted || not_reached {
-            Err(Failure {
-                run_id: None,
-                reason: if halted {
-                    HALTED_REASON
-                } else {
-                    NOT_REACHED_REASON
-                }
-                .to_string(),
-                still_running: false,
-            })
-        } else if settings_dirty {
-            Err(plain_failure(SETTING_DIRTY_REASON.to_string()))
+        let gate = handicap_gate(tool_halted, halted, not_reached, settings_dirty);
+        let result = if let Some(reason) = gate {
+            Err(plain_failure(reason.to_string()))
         } else {
             match precheck(target, spec.prep).await {
                 Precheck::Skip(m) => {
@@ -1755,17 +1805,13 @@ pub async fn run_suite_with(
             tools: None,
         });
         if let Some((_, scratch)) = tool_ctx {
-            run_group(
-                &back,
-                &server,
-                &spec,
+            let env = ToolEnv {
+                server: &server,
                 scratch,
                 os,
                 keep_records,
-                &mut tool_halted,
-                &mut tool_runs,
-            )
-            .await;
+            };
+            run_group(&back, &spec, &env, &mut tool_halted, &mut tool_runs, runner).await;
             if let Some(last) = cases.last_mut() {
                 last.tools = Some(case_tools(full_order, tool_runs));
             }
