@@ -330,7 +330,10 @@ fn interrupt_between_probe_and_suite_is_not_swallowed() {
         ),
     );
 
+    let tmp = dir.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
     let mut child = bin()
+        .env("TMPDIR", &tmp)
         .arg("--spawn")
         .arg(&controller)
         .arg("--worker-bin")
@@ -356,7 +359,10 @@ fn interrupt_between_probe_and_suite_is_not_swallowed() {
         !(stat.is_empty() || stat.starts_with('Z'))
     };
 
-    std::thread::sleep(Duration::from_secs(2));
+    let up_by = Instant::now() + Duration::from_secs(10);
+    while controller_pid(&pid_file).is_none() && Instant::now() < up_by {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let sent = Command::new("/bin/kill")
         .args(["-TERM", &child.id().to_string()])
         .status()
@@ -389,12 +395,18 @@ fn interrupt_between_probe_and_suite_is_not_swallowed() {
             .args(["-KILL", &pid.to_string()])
             .status();
     }
+    let left: Vec<String> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("handicap-verify-"))
+        .collect();
     let _ = std::fs::remove_dir_all(&dir);
 
     let status = status.expect("끊기 신호 뒤 10초 안에 끝나지 않음");
     assert_eq!(status.code(), Some(130));
     assert!(spawned.is_some(), "가짜 컨트롤러가 뜨지 않음");
     assert!(!leaked, "띄운 컨트롤러가 남음");
+    assert!(left.is_empty(), "임시 폴더가 남음: {left:?}");
 }
 
 #[cfg(unix)]
