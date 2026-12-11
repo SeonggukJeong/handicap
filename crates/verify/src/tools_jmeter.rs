@@ -63,7 +63,7 @@ pub fn plan(addr: SocketAddr, case_key: &str, load: Load) -> String {
         .replace("{SECS}", &secs.to_string())
 }
 
-pub const MAX_JTL_ROWS: usize = 2_000_000;
+pub const MAX_JTL_ROWS: usize = crate::server::RECORD_CAP;
 
 /// 머리글 이름 한 칸에서 붙드는 바이트의 상한. 넘는 이름은 어느 열 이름과도 같지 않다.
 const MAX_NAME: usize = 64;
@@ -99,13 +99,15 @@ impl Num {
     }
 }
 
-/// 한 칸씩 흘려 읽는 CSV 읽개 — 머리글의 이름과 데이터 줄의 두 칸(`elapsed`·`responseCode`)만 붙든다.
+/// 한 칸씩 흘려 읽는 CSV 읽개 — 머리글에서는 `elapsed`·`responseCode` 이름의 자리와 만난 횟수만, 데이터 줄에서는
+/// 그 두 칸만 붙든다. 머리글의 칸 수와 무관한 메모리로 읽는다.
 struct Reader {
     header: bool,
-    names: Vec<Option<Vec<u8>>>,
     name_over: bool,
     elapsed_at: usize,
+    elapsed_names: usize,
     code_at: usize,
+    code_names: usize,
     field: usize,
     cell: Vec<u8>,
     elapsed: Num,
@@ -119,10 +121,11 @@ impl Reader {
     fn new() -> Self {
         Reader {
             header: true,
-            names: Vec::new(),
             name_over: false,
             elapsed_at: usize::MAX,
+            elapsed_names: 0,
             code_at: usize::MAX,
+            code_names: 0,
             field: 0,
             cell: Vec::new(),
             elapsed: Num::default(),
@@ -149,9 +152,15 @@ impl Reader {
 
     fn end_field(&mut self) {
         if self.header {
-            let cell = std::mem::take(&mut self.cell);
             let over = std::mem::take(&mut self.name_over);
-            self.names.push((!over).then_some(cell));
+            if !over && self.cell == b"elapsed" {
+                self.elapsed_at = self.field;
+                self.elapsed_names = self.elapsed_names.saturating_add(1);
+            } else if !over && self.cell == b"responseCode" {
+                self.code_at = self.field;
+                self.code_names = self.code_names.saturating_add(1);
+            }
+            self.cell.clear();
         }
         self.field += 1;
     }
@@ -162,9 +171,9 @@ impl Reader {
         self.field = 0;
         if self.header {
             self.header = false;
-            self.elapsed_at = unique_position(&self.names, b"elapsed")?;
-            self.code_at = unique_position(&self.names, b"responseCode")?;
-            self.names = Vec::new();
+            if self.elapsed_names != 1 || self.code_names != 1 {
+                return Err(UNREADABLE);
+            }
             return Ok(());
         }
         self.rows += 1;
@@ -189,18 +198,6 @@ impl Reader {
             None => self.codes[3] += 1.0,
         }
         Ok(())
-    }
-}
-
-fn unique_position(names: &[Option<Vec<u8>>], want: &[u8]) -> Result<usize, &'static str> {
-    let mut found = names
-        .iter()
-        .enumerate()
-        .filter(|(_, n)| n.as_deref() == Some(want))
-        .map(|(i, _)| i);
-    match (found.next(), found.next()) {
-        (Some(i), None) => Ok(i),
-        _ => Err(UNREADABLE),
     }
 }
 

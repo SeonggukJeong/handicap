@@ -140,11 +140,56 @@ fn broken_jtl_is_unreadable() {
         b"elapsed,responseCode\n99999999999999999999,200\n".to_vec(),
         b"elapsed,responseCode\n18446744073709552,200\n".to_vec(),
         b"elapsed,responseCode,m\n1,200,\"never closed\n".to_vec(),
-        vec![b'\n'; MAX_BODY + 1],
+        jtl_of_size(MAX_BODY + 1),
     ];
     for (i, bytes) in cases.iter().enumerate() {
         assert_eq!(parse_jtl(bytes), Err(UNREADABLE), "case {i}");
     }
+}
+
+/// 머리글 `elapsed,responseCode,pad`와 `1,200,<채움>` 줄들로 정확히 `total`바이트인 맞는 JTL.
+fn jtl_of_size(total: usize) -> Vec<u8> {
+    const FILL: usize = 1000;
+    let row = |fill: usize| {
+        let mut r = b"1,200,".to_vec();
+        r.resize(6 + fill, b'x');
+        r.push(b'\n');
+        r
+    };
+    let mut bytes = b"elapsed,responseCode,pad\n".to_vec();
+    while total - bytes.len() > 2 * (FILL + 7) {
+        bytes.extend_from_slice(&row(FILL));
+    }
+    let last = total - bytes.len() - 7;
+    bytes.extend_from_slice(&row(last));
+    assert_eq!(bytes.len(), total);
+    bytes
+}
+
+#[test]
+fn size_cap_is_exact() {
+    let at_cap = jtl_of_size(MAX_BODY);
+    let rows = at_cap.iter().filter(|&&b| b == b'\n').count() - 1;
+    assert!(rows <= MAX_JTL_ROWS, "{rows}");
+    let v = parse_jtl(&at_cap).unwrap();
+    assert_eq!(v.requests, rows as f64);
+    assert_eq!(parse_jtl(&jtl_of_size(MAX_BODY + 1)), Err(UNREADABLE));
+}
+
+#[test]
+fn header_of_only_commas_is_unreadable() {
+    assert_eq!(parse_jtl(&vec![b','; MAX_BODY]), Err(UNREADABLE));
+}
+
+#[test]
+fn columns_are_found_after_many_other_header_cells() {
+    let others = 100_000;
+    let header = format!("{}elapsed,responseCode", "x,".repeat(others));
+    let row = format!("{}5,200", ",".repeat(others));
+    let v = parse_jtl(&jtl(&header, &[row])).unwrap();
+    assert_eq!(v.requests, 1.0);
+    assert_eq!(v.codes, [1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(stats(&v), [5_000.0; 7]);
 }
 
 #[test]

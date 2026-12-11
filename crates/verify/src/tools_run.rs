@@ -2,6 +2,7 @@
 //! 도구가 낸 글자(표준 출력·표준 오류)와 경로는 사유 글에 싣지 않는다 — 사유는 이 파일의 상수와 종료 코드뿐이다.
 
 use std::io::Read;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,10 +17,12 @@ use crate::tools_jmeter::{
     plan,
 };
 use crate::tools_k6::{
-    CONFIG_NAME, CONFIG_TEXT, K6_ARGS, SCRIPT_NAME, SUMMARY_NAME, UNREADABLE, load_of,
+    CONFIG_NAME, CONFIG_TEXT, K6_ARGS, Load, SCRIPT_NAME, SUMMARY_NAME, UNREADABLE, load_of,
     parse_summary, script,
 };
-use crate::tools_proc::{Exit, Launch, ScratchDir, run_bounded};
+use crate::tools_proc::{
+    Exit, GroupCheck, KILL_PROGRAM, Launch, ScratchDir, run_bounded, run_bounded_with,
+};
 use crate::wake::{Stalls, WakeDelay, WakeProbe, stall_limit_us};
 
 pub struct ToolBin {
@@ -31,6 +34,7 @@ pub struct ToolBin {
 pub const NOT_FOUND: &str = "PATH에서 찾지 못함";
 pub const NOT_RUNNABLE: &str = "띄우지 못함";
 pub const NO_VERSION: &str = "판 번호를 읽지 못함";
+pub const KILL_FAILED_PROBE: &str = "판 번호를 묻다가 띄운 프로세스를 끝내지 못함";
 
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const VERSION_BYTES: usize = 4096;
@@ -49,31 +53,40 @@ pub struct ToolLaunch {
     pub result_name: &'static str,
 }
 
-pub fn launch_of(kind: ToolKind) -> Option<ToolLaunch> {
-    match kind {
-        ToolKind::Handicap => None,
-        ToolKind::K6 => Some(ToolLaunch {
-            program: "k6",
-            version_args: &["version"],
-            run_args: &K6_ARGS,
-            drop_env: &["K6_"],
-            kill_leftovers: false,
-            result_name: SUMMARY_NAME,
-        }),
-        ToolKind::JMeter => Some(ToolLaunch {
-            program: JMETER_NAME,
-            version_args: &VERSION_ARGS,
-            run_args: &JMETER_ARGS,
-            drop_env: &JMETER_DROP_ENV,
-            kill_leftovers: true,
-            result_name: RESULT_NAME,
-        }),
+fn k6_launch() -> ToolLaunch {
+    ToolLaunch {
+        program: "k6",
+        version_args: &["version"],
+        run_args: &K6_ARGS,
+        drop_env: &["K6_"],
+        kill_leftovers: false,
+        result_name: SUMMARY_NAME,
     }
 }
 
-/// 판 번호를 물어 쓸 수 있는지 본다(R4): `<path> <version_args>`가 30초 안에 종료 코드 0, 출력 앞 4,096바이트에서 `first_version`.
-/// `path`가 None이면 도구의 이름(`launch_of`의 `program`)으로 띄운다(운영체제가 PATH에서 찾는다). 띄우지 못하면 `path`가 None일 때
-/// Err(NOT_FOUND), Some일 때 Err(NOT_RUNNABLE). 그 밖은 Err(NO_VERSION). `kind`가 Handicap이면 Err(NOT_RUNNABLE).
+fn jmeter_launch() -> ToolLaunch {
+    ToolLaunch {
+        program: JMETER_NAME,
+        version_args: &VERSION_ARGS,
+        run_args: &JMETER_ARGS,
+        drop_env: &JMETER_DROP_ENV,
+        kill_leftovers: true,
+        result_name: RESULT_NAME,
+    }
+}
+
+pub fn launch_of(kind: ToolKind) -> Option<ToolLaunch> {
+    match kind {
+        ToolKind::Handicap => None,
+        ToolKind::K6 => Some(k6_launch()),
+        ToolKind::JMeter => Some(jmeter_launch()),
+    }
+}
+
+/// 판 번호를 물어 쓸 수 있는지 본다(R4): `<path> <version_args>`가 `PROBE_LIMIT` 안에 종료 코드 0, 출력 앞 4,096바이트에서
+/// `first_version`. `path`가 None이면 도구의 이름(`launch_of`의 `program`)으로 띄운다(운영체제가 PATH에서 찾는다).
+/// 띄우지 못하면 `path`가 None일 때 Err(NOT_FOUND), Some일 때 Err(NOT_RUNNABLE). 띄운 프로세스를 끝내지 못했고 산 것을
+/// 봤으면 Err(KILL_FAILED_PROBE). 그 밖은 Err(NO_VERSION). `kind`가 Handicap이면 Err(NOT_RUNNABLE).
 /// `Some`인 `path`는 절대 경로여야 한다(부른 쪽이 `canonicalize`한다 — 작업 폴더를 임시 폴더로 바꿔 띄우므로
 /// 상대 경로는 다른 파일을 가리킨다). `None`이면 돌려주는 `ToolBin.path`는 맨 이름이고 띄울 때마다 PATH에서 찾는다.
 /// 이때도 도구가 정한 환경 변수는 뺀다.
@@ -82,19 +95,32 @@ pub async fn probe_tool(
     path: Option<&Path>,
     cwd: &Path,
 ) -> Result<ToolBin, &'static str> {
+    probe_tool_with(kind, path, cwd, Path::new(KILL_PROGRAM)).await
+}
+
+/// `probe_tool`과 같되 묶음에 끝내기를 보낼 때 `killer`를 띄운다(`run_bounded_with`).
+pub async fn probe_tool_with(
+    kind: ToolKind,
+    path: Option<&Path>,
+    cwd: &Path,
+    killer: &Path,
+) -> Result<ToolBin, &'static str> {
     let Some(launch) = launch_of(kind) else {
         return Err(NOT_RUNNABLE);
     };
     let program = path.unwrap_or(Path::new(launch.program));
-    let finished = run_bounded(Launch {
-        program,
-        args: launch.version_args,
-        cwd,
-        limit: PROBE_LIMIT,
-        keep_stdout: VERSION_BYTES,
-        drop_env_prefixes: launch.drop_env,
-        kill_leftovers: launch.kill_leftovers,
-    })
+    let finished = run_bounded_with(
+        Launch {
+            program,
+            args: launch.version_args,
+            cwd,
+            limit: PROBE_LIMIT,
+            keep_stdout: VERSION_BYTES,
+            drop_env_prefixes: launch.drop_env,
+            kill_leftovers: launch.kill_leftovers,
+        },
+        killer,
+    )
     .await;
     match finished.exit {
         Exit::SpawnFailed => Err(if path.is_none() {
@@ -102,6 +128,7 @@ pub async fn probe_tool(
         } else {
             NOT_RUNNABLE
         }),
+        Exit::KillFailed if finished.left == Some(GroupCheck::Alive) => Err(KILL_FAILED_PROBE),
         Exit::Code(0) => match first_version(&finished.stdout) {
             Some(version) => Ok(ToolBin {
                 kind,
@@ -205,12 +232,23 @@ fn read_result(dir: &Path, name: &str) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_BODY).then_some(bytes)
 }
 
-fn parse_result(kind: ToolKind, bytes: &[u8]) -> Result<Values, &'static str> {
-    match kind {
-        ToolKind::K6 => parse_summary(bytes),
-        ToolKind::JMeter => parse_jtl(bytes),
-        ToolKind::Handicap => Err(UNREADABLE),
-    }
+fn k6_files(addr: SocketAddr, key: &str, load: Load) -> Vec<(&'static str, String)> {
+    vec![
+        (SCRIPT_NAME, script(addr, key, load)),
+        (CONFIG_NAME, CONFIG_TEXT.to_string()),
+    ]
+}
+
+fn jmeter_files(addr: SocketAddr, key: &str, load: Load) -> Vec<(&'static str, String)> {
+    vec![(PLAN_NAME, plan(addr, key, load))]
+}
+
+/// 도구 하나에 매인 조각 — 띄우는 법, 부하 조건을 못 옮길 때의 사유, 시험 폴더에 쓸 파일, 결과 파일 읽기.
+struct ToolParts {
+    launch: ToolLaunch,
+    unsupported: &'static str,
+    files: fn(SocketAddr, &str, Load) -> Vec<(&'static str, String)>,
+    parse: fn(&[u8]) -> Result<Values, &'static str>,
 }
 
 /// k6로 시험 하나를 돌린다. `limit` = 프로세스를 기다릴 시간.
@@ -249,27 +287,28 @@ pub async fn run_tool_case(
     os: &str,
     keep_records: bool,
 ) -> ToolRun {
-    let Some(launch) = launch_of(kind) else {
-        return bare(kind, RunState::Failed(SPAWN_FAILED.to_string()));
-    };
-    let unsupported = match kind {
+    let parts = match kind {
         ToolKind::Handicap => return bare(kind, RunState::Failed(SPAWN_FAILED.to_string())),
-        ToolKind::K6 => LOAD_UNSUPPORTED,
-        ToolKind::JMeter => LOAD_UNSUPPORTED_JMETER,
+        ToolKind::K6 => ToolParts {
+            launch: k6_launch(),
+            unsupported: LOAD_UNSUPPORTED,
+            files: k6_files,
+            parse: parse_summary,
+        },
+        ToolKind::JMeter => ToolParts {
+            launch: jmeter_launch(),
+            unsupported: LOAD_UNSUPPORTED_JMETER,
+            files: jmeter_files,
+            parse: parse_jtl,
+        },
     };
+    let launch = parts.launch;
     let Some(load) = load_of(&spec.profile) else {
-        return bare(kind, RunState::Failed(unsupported.to_string()));
+        return bare(kind, RunState::Failed(parts.unsupported.to_string()));
     };
     let key = kind.case_key(spec.id);
     server.register(&key, spec.behavior.clone());
-    let files: Vec<(&str, String)> = match kind {
-        ToolKind::Handicap => return bare(kind, RunState::Failed(SPAWN_FAILED.to_string())),
-        ToolKind::K6 => vec![
-            (SCRIPT_NAME, script(server.addr(), &key, load)),
-            (CONFIG_NAME, CONFIG_TEXT.to_string()),
-        ],
-        ToolKind::JMeter => vec![(PLAN_NAME, plan(server.addr(), &key, load))],
-    };
+    let files = (parts.files)(server.addr(), &key, load);
     let dir = match prepare_dir(scratch, &key, &files) {
         Ok(d) => d,
         Err(_) => return bare(kind, RunState::Failed(SPAWN_FAILED.to_string())),
@@ -313,7 +352,7 @@ pub async fn run_tool_case(
             Exit::TimedOut => RunState::Failed(TIMED_OUT.to_string()),
             Exit::Code(c) if c != 0 => RunState::Failed(exit_reason(c)),
             _ if log.overflowed => RunState::Failed(RECORD_OVERFLOW.to_string()),
-            _ => match read_result(&dir, launch.result_name).map(|b| parse_result(kind, &b)) {
+            _ => match read_result(&dir, launch.result_name).map(|b| (parts.parse)(&b)) {
                 None | Some(Err(_)) => RunState::Failed(UNREADABLE.to_string()),
                 Some(Ok(values)) => match truth_of(&log) {
                     Err(_) => RunState::Failed(NO_ANSWER_REASON.to_string()),

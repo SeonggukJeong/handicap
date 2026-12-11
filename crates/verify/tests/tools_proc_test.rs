@@ -6,7 +6,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use handicap_verify::tools_proc::{
-    Exit, Launch, ScratchDir, group_empty, has_live_member, kept_env, run_bounded, run_bounded_with,
+    Exit, GroupCheck, Launch, ScratchDir, group_check_with, group_empty, has_live_member, kept_env,
+    run_bounded, run_bounded_with,
 };
 
 const SLEEP_SCRIPT: &str = "sleep 300 & echo $! > child.pid\necho $$ > pid\nwait\n";
@@ -237,6 +238,94 @@ async fn leftover_that_survives_the_kill_is_kill_failed() {
     let child = read_pid(&dir.path().join("child.pid")).await;
     let _cleanup = KillOnDrop(vec![child]);
     assert_eq!(done.exit, Exit::KillFailed);
+}
+
+#[tokio::test]
+async fn kill_failed_on_timeout_says_something_is_alive() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, SLEEP_SCRIPT);
+    let done = run_bounded_with(
+        launch(&tool, dir.path(), Duration::from_secs(1), 16),
+        Path::new("/usr/bin/true"),
+    )
+    .await;
+    let pid = read_pid(&dir.path().join("pid")).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![pid, child]);
+    assert_eq!(done.exit, Exit::KillFailed);
+    assert_eq!(done.left, Some(GroupCheck::Alive));
+}
+
+#[tokio::test]
+async fn kill_failed_after_normal_exit_says_something_is_alive() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "sleep 300 & echo $! > child.pid\nexit 0\n");
+    let mut l = launch(&tool, dir.path(), Duration::from_secs(10), 16);
+    l.kill_leftovers = true;
+    let done = run_bounded_with(l, Path::new("/usr/bin/true")).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![child]);
+    assert_eq!(done.exit, Exit::KillFailed);
+    assert_eq!(done.left, Some(GroupCheck::Alive));
+}
+
+#[tokio::test]
+async fn finished_runs_leave_nothing() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, "sleep 300 & echo $! > child.pid\nexit 0\n");
+    let mut l = launch(&tool, dir.path(), Duration::from_secs(10), 16);
+    l.kill_leftovers = true;
+    let done = run_bounded(l).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![child]);
+    assert_eq!(done.exit, Exit::Code(0));
+    assert_eq!(done.left, None);
+
+    let tool = write_tool(&dir, SLEEP_SCRIPT);
+    let done = run_bounded(launch(&tool, dir.path(), Duration::from_secs(1), 16)).await;
+    let pid = read_pid(&dir.path().join("pid")).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![pid, child]);
+    assert_eq!(done.exit, Exit::TimedOut);
+    assert_eq!(done.left, None);
+}
+
+#[tokio::test]
+async fn group_check_tells_alive_from_unknown() {
+    let dir = ScratchDir::create().unwrap();
+    let tool = write_tool(&dir, SLEEP_SCRIPT);
+    let program = tool.clone();
+    let cwd = dir.path().to_path_buf();
+    let task = tokio::spawn(async move {
+        run_bounded(launch(&program, &cwd, Duration::from_secs(300), 16)).await
+    });
+    let pid = read_pid(&dir.path().join("pid")).await;
+    let child = read_pid(&dir.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![pid, child]);
+    let ps = Path::new("/bin/ps");
+    assert_eq!(group_check_with(pid, ps).await, GroupCheck::Alive);
+    assert_eq!(group_check_with(i32::MAX, ps).await, GroupCheck::Empty);
+    let missing = dir.path().join("no-such-ps");
+    assert_eq!(
+        group_check_with(pid, &missing).await,
+        GroupCheck::Unknown,
+        "ps를 띄우지 못함"
+    );
+    assert_eq!(
+        group_check_with(pid, Path::new("/usr/bin/false")).await,
+        GroupCheck::Unknown,
+        "ps의 종료 코드가 0이 아님"
+    );
+    task.abort();
+    let _ = task.await;
+    assert!(
+        gone_within(pid, Duration::from_secs(2)).await,
+        "도구가 남음"
+    );
+    assert!(
+        gone_within(child, Duration::from_secs(2)).await,
+        "도구의 자식이 남음"
+    );
 }
 
 #[tokio::test]

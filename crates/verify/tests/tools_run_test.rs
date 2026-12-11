@@ -15,9 +15,9 @@ use handicap_verify::tools_jmeter::{
 use handicap_verify::tools_k6::{K6_ARGS, Load, SUMMARY_NAME, UNREADABLE, script};
 use handicap_verify::tools_proc::ScratchDir;
 use handicap_verify::tools_run::{
-    LOAD_UNSUPPORTED, LOAD_UNSUPPORTED_JMETER, NO_VERSION, NOT_RUNNABLE, RunState, SPAWN_FAILED,
-    TIMED_OUT, ToolBin, ToolRun, UNSETTLED, launch_of, probe_k6, probe_tool, run_k6_case,
-    run_tool_case,
+    KILL_FAILED_PROBE, LOAD_UNSUPPORTED, LOAD_UNSUPPORTED_JMETER, NO_VERSION, NOT_RUNNABLE,
+    RunState, SPAWN_FAILED, TIMED_OUT, ToolBin, ToolRun, UNSETTLED, launch_of, probe_k6,
+    probe_tool, probe_tool_with, run_k6_case, run_tool_case,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -228,7 +228,7 @@ async fn summary_fifo_is_unreadable() {
 
 #[tokio::test]
 async fn summary_one_byte_over_the_cap_is_unreadable() {
-    // 읽을 수 있는 JSON 뒤를 공백으로 채워 정확히 MAX_BODY + 1바이트로 만든다. 상한을 넘은 파일은 `read_summary`와
+    // 읽을 수 있는 JSON 뒤를 공백으로 채워 정확히 MAX_BODY + 1바이트로 만든다. 상한을 넘은 파일은 `read_result`와
     // `parse_summary`가 둘 다 거부하므로 이 테스트는 판정(UNREADABLE)만 고정하고 둘 중 누가 거부하는지는 가르지 않는다.
     let fake = format!(
         "{WAIT_GO}{}n=$(wc -c < summary.json)\nhead -c $((16777217 - n)) /dev/zero | tr '\\0' ' ' >> summary.json\n",
@@ -766,6 +766,7 @@ async fn jmeter_missing_result_is_unreadable() {
         r.state
     );
     assert_eq!(r.requests, 3);
+    assert!(!r.may_still_run);
 }
 
 #[tokio::test]
@@ -847,6 +848,40 @@ async fn probe_tool_asks_jmeter_for_its_version() {
             .await
             .err(),
         Some(NOT_RUNNABLE)
+    );
+}
+
+const VERSION_WITH_LEFTOVER: &str =
+    "[ \"$1\" = \"--version\" ] || exit 9\nsleep 300 & echo $! > child.pid\necho 5.6.3\n";
+
+#[tokio::test]
+async fn probe_leftover_that_cannot_be_killed_is_kill_failed() {
+    let scratch = ScratchDir::create().unwrap();
+    let fake = write_tool(scratch.path(), VERSION_WITH_LEFTOVER);
+    let got = probe_tool_with(
+        ToolKind::JMeter,
+        Some(&fake),
+        scratch.path(),
+        Path::new("/usr/bin/true"),
+    )
+    .await;
+    let child = read_pid(&scratch.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![child]);
+    assert_eq!(got.err(), Some(KILL_FAILED_PROBE));
+    assert!(!is_gone(child), "끝내기가 아무것도 안 했는데 자식이 끝남");
+}
+
+#[tokio::test]
+async fn probe_leftover_that_is_killed_reads_the_version() {
+    let scratch = ScratchDir::create().unwrap();
+    let fake = write_tool(scratch.path(), VERSION_WITH_LEFTOVER);
+    let got = probe_tool(ToolKind::JMeter, Some(&fake), scratch.path()).await;
+    let child = read_pid(&scratch.path().join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![child]);
+    assert_eq!(got.map(|b| b.version).ok(), Some("5.6.3".to_string()));
+    assert!(
+        gone_within(child, Duration::from_secs(2)).await,
+        "남은 자식이 안 끝남"
     );
 }
 

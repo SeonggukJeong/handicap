@@ -14,7 +14,7 @@ use handicap_verify::report::{
 };
 use handicap_verify::tools::ToolKind;
 use handicap_verify::tools_proc::ScratchDir;
-use handicap_verify::tools_run::{NOT_RUNNABLE, probe_tool};
+use handicap_verify::tools_run::{KILL_FAILED_PROBE, NOT_RUNNABLE, probe_tool};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum SuiteArg {
@@ -108,7 +108,7 @@ async fn main() -> ExitCode {
     let mut intr = std::pin::pin!(interrupted());
 
     let tools = if kind == Suite::Tools {
-        // 판 번호 묻기(도구마다 최대 30초)도 끊을 수 있게 한다 — 끊기면 future가 버려져 임시 폴더와 도구가 정리된다.
+        // 판 번호 묻기(도구마다 최대 `PROBE_LIMIT`)도 끊을 수 있게 한다 — 끊기면 future가 버려져 임시 폴더와 도구가 정리된다.
         let planned = tokio::select! {
             r = async {
                 let k6 = plan_tool(ToolKind::K6, "k6-bin", args.k6_bin.as_deref()).await?;
@@ -253,7 +253,8 @@ async fn main() -> ExitCode {
     }
 }
 
-/// 도구를 쓸 수 있는지 본다. `--{flag}`를 줬는데 쓸 수 없으면 사용법 오류(종료 코드).
+/// 도구를 쓸 수 있는지 본다. `--{flag}`를 줬는데 쓸 수 없으면 사용법 오류(종료 코드). 판 번호를 묻다가 띄운 프로세스를
+/// 끝내지 못했으면 경로를 줬든 PATH에서 찾았든 종료 코드 1로 끝낸다(run을 만들기 전이고 뒤 도구는 묻지 않는다).
 async fn plan_tool(
     kind: ToolKind,
     flag: &str,
@@ -279,6 +280,12 @@ async fn plan_tool(
     };
     match probe_tool(kind, resolved.as_deref(), scratch.path()).await {
         Ok(bin) => Ok(ToolPlan::Use(bin)),
+        Err(why) if why == KILL_FAILED_PROBE => {
+            eprintln!(
+                "{title}의 판 번호를 묻다가 띄운 프로세스를 끝내지 못함. 남은 프로세스를 확인한 뒤 다시 돌린다."
+            );
+            Err(1)
+        }
         Err(why) if given.is_some() => {
             eprintln!("--{flag}으로 준 {title}를 쓸 수 없음: {why}");
             Err(USAGE_EXIT)
