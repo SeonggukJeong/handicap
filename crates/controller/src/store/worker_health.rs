@@ -1,0 +1,250 @@
+use sqlx::Row;
+
+use super::Db;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealthSecondRow {
+    pub worker_id: String,
+    pub ts_second: i64,
+    pub delay_max_us: i64,
+    pub proc_cpu_permille: Option<i64>,
+    pub sys_cpu_permille: Option<i64>,
+    pub proc_mem_bytes: Option<i64>,
+    pub used_mem_bytes: Option<i64>,
+    pub swap_used_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunWorkerRow {
+    pub worker_id: String,
+    pub reports_health: bool,
+    pub hostname: Option<String>,
+    pub cpu_count: Option<i64>,
+    pub total_mem_bytes: Option<i64>,
+}
+
+/// INSERT OR IGNORE — 다시 와도 첫 줄 유지.
+pub async fn insert_run_worker(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    reports_health: bool,
+) -> sqlx::Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO run_workers(run_id,worker_id,reports_health) VALUES(?,?,?)")
+        .bind(run_id)
+        .bind(worker_id)
+        .bind(reports_health)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// 줄이 없으면 `reports_health = 1`로 만들고, 있으면 `hostname IS NULL`일 때만 세 칸을 채운다
+/// (`reports_health`는 건드리지 않는다).
+pub async fn set_worker_host(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    hostname: &str,
+    cpu_count: i64,
+    total_mem_bytes: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO run_workers(run_id,worker_id,reports_health,hostname,cpu_count,total_mem_bytes) \
+         VALUES(?,?,1,?,?,?) \
+         ON CONFLICT(run_id,worker_id) DO UPDATE SET \
+           hostname = excluded.hostname, \
+           cpu_count = excluded.cpu_count, \
+           total_mem_bytes = excluded.total_mem_bytes \
+         WHERE run_workers.hostname IS NULL",
+    )
+    .bind(run_id)
+    .bind(worker_id)
+    .bind(hostname)
+    .bind(cpu_count)
+    .bind(total_mem_bytes)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// 한 트랜잭션, 같은 키는 keep-first. `rows[i].worker_id`는 읽지 않고 인자를 쓴다.
+pub async fn insert_health_seconds(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    rows: &[HealthSecondRow],
+) -> sqlx::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut tx = db.begin().await?;
+    for r in rows {
+        sqlx::query(
+            "INSERT INTO run_worker_health_seconds(run_id,worker_id,ts_second,delay_max_us,\
+             proc_cpu_permille,sys_cpu_permille,proc_mem_bytes,used_mem_bytes,swap_used_bytes) \
+             VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,worker_id,ts_second) DO NOTHING",
+        )
+        .bind(run_id)
+        .bind(worker_id)
+        .bind(r.ts_second)
+        .bind(r.delay_max_us)
+        .bind(r.proc_cpu_permille)
+        .bind(r.sys_cpu_permille)
+        .bind(r.proc_mem_bytes)
+        .bind(r.used_mem_bytes)
+        .bind(r.swap_used_bytes)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
+pub async fn health_seconds(db: &Db, run_id: &str) -> sqlx::Result<Vec<HealthSecondRow>> {
+    let rows = sqlx::query(
+        "SELECT worker_id,ts_second,delay_max_us,proc_cpu_permille,sys_cpu_permille,\
+         proc_mem_bytes,used_mem_bytes,swap_used_bytes FROM run_worker_health_seconds \
+         WHERE run_id = ? ORDER BY worker_id, ts_second",
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| HealthSecondRow {
+            worker_id: r.get("worker_id"),
+            ts_second: r.get("ts_second"),
+            delay_max_us: r.get("delay_max_us"),
+            proc_cpu_permille: r.get("proc_cpu_permille"),
+            sys_cpu_permille: r.get("sys_cpu_permille"),
+            proc_mem_bytes: r.get("proc_mem_bytes"),
+            used_mem_bytes: r.get("used_mem_bytes"),
+            swap_used_bytes: r.get("swap_used_bytes"),
+        })
+        .collect())
+}
+
+pub async fn run_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<RunWorkerRow>> {
+    let rows = sqlx::query(
+        "SELECT worker_id,reports_health,hostname,cpu_count,total_mem_bytes FROM run_workers \
+         WHERE run_id = ? ORDER BY worker_id",
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| RunWorkerRow {
+            worker_id: r.get("worker_id"),
+            reports_health: r.get::<i64, _>("reports_health") != 0,
+            hostname: r.get("hostname"),
+            cpu_count: r.get("cpu_count"),
+            total_mem_bytes: r.get("total_mem_bytes"),
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::connect;
+
+    fn row(worker: &str, ts: i64, delay: i64, cpu: Option<i64>) -> HealthSecondRow {
+        HealthSecondRow {
+            worker_id: worker.to_string(),
+            ts_second: ts,
+            delay_max_us: delay,
+            proc_cpu_permille: cpu,
+            sys_cpu_permille: None,
+            proc_mem_bytes: None,
+            used_mem_bytes: None,
+            swap_used_bytes: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn seconds_keep_first_and_keep_null() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_health_seconds(&db, "R", "w0", &[row("x", 5, 100, Some(0))])
+            .await
+            .unwrap();
+        insert_health_seconds(&db, "R", "w0", &[row("x", 5, 999, Some(500))])
+            .await
+            .unwrap();
+        let got = health_seconds(&db, "R").await.unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].worker_id, "w0");
+        assert_eq!(got[0].delay_max_us, 100);
+        assert_eq!(got[0].proc_cpu_permille, Some(0));
+        assert_eq!(got[0].sys_cpu_permille, None);
+        assert_eq!(got[0].swap_used_bytes, None);
+    }
+
+    #[tokio::test]
+    async fn seconds_ordered_by_worker_then_second() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_health_seconds(&db, "R", "w1", &[row("", 3, 1, None), row("", 1, 1, None)])
+            .await
+            .unwrap();
+        insert_health_seconds(&db, "R", "w0", &[row("", 2, 1, None), row("", 0, 1, None)])
+            .await
+            .unwrap();
+        let got: Vec<(String, i64)> = health_seconds(&db, "R")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.worker_id, r.ts_second))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("w0".to_string(), 0),
+                ("w0".to_string(), 2),
+                ("w1".to_string(), 1),
+                ("w1".to_string(), 3),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn run_worker_insert_is_keep_first() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_run_worker(&db, "R", "w0", false).await.unwrap();
+        insert_run_worker(&db, "R", "w0", true).await.unwrap();
+        let got = run_workers(&db, "R").await.unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].reports_health);
+    }
+
+    #[tokio::test]
+    async fn host_fills_once() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_run_worker(&db, "R", "w0", true).await.unwrap();
+        set_worker_host(&db, "R", "w0", "a", 12, 100).await.unwrap();
+        set_worker_host(&db, "R", "w0", "b", 1, 1).await.unwrap();
+        let got = run_workers(&db, "R").await.unwrap();
+        assert_eq!(got[0].hostname.as_deref(), Some("a"));
+        assert_eq!(got[0].cpu_count, Some(12));
+        assert_eq!(got[0].total_mem_bytes, Some(100));
+    }
+
+    #[tokio::test]
+    async fn host_creates_row_when_missing() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        set_worker_host(&db, "R", "w0", "a", 4, 8).await.unwrap();
+        let got = run_workers(&db, "R").await.unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(got[0].reports_health);
+        assert_eq!(got[0].hostname.as_deref(), Some("a"));
+    }
+
+    #[tokio::test]
+    async fn host_does_not_flip_reports_health() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_run_worker(&db, "R", "w0", false).await.unwrap();
+        set_worker_host(&db, "R", "w0", "a", 4, 8).await.unwrap();
+        let got = run_workers(&db, "R").await.unwrap();
+        assert!(!got[0].reports_health);
+        assert_eq!(got[0].hostname.as_deref(), Some("a"));
+    }
+}

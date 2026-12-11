@@ -255,6 +255,8 @@ pub async fn delete_cascade(db: &Db, id: &str) -> sqlx::Result<DeleteOutcome> {
         "run_section_outcomes",
         "run_jennifer",
         "run_jennifer_samples",
+        "run_worker_health_seconds",
+        "run_workers",
     ] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE run_id IN (SELECT id FROM runs WHERE scenario_id = ?)"

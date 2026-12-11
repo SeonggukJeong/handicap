@@ -12,6 +12,7 @@ pub mod schedules;
 pub mod section;
 pub mod settings;
 pub mod step_templates;
+pub mod worker_health;
 
 use std::path::Path;
 use std::str::FromStr;
@@ -50,6 +51,7 @@ const MIGRATION_SQL_0024: &str = include_str!("migrations/0024_run_open_loop_sec
 const MIGRATION_SQL_0027: &str = include_str!("migrations/0027_run_section_metrics.sql");
 const MIGRATION_SQL_0031: &str = include_str!("migrations/0031_jennifer.sql");
 const MIGRATION_SQL_0032: &str = include_str!("migrations/0032_run_metrics_body.sql");
+const MIGRATION_SQL_0033: &str = include_str!("migrations/0033_run_worker_health.sql");
 // Inline literal (no migrations/*.sql file) — single trivial statement; grep MIGRATION_SQL_0017 to find it.
 const MIGRATION_SQL_0017: &str = "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)";
 
@@ -105,6 +107,7 @@ pub async fn connect(db_url: &str) -> anyhow::Result<Db> {
     ensure_runs_latency_rule(&pool).await?; // migration 0030 (Rust-guarded; see fn)
     sqlx::query(MIGRATION_SQL_0031).execute(&pool).await?; // migration 0031: jennifer
     sqlx::query(MIGRATION_SQL_0032).execute(&pool).await?; // migration 0032: run_metrics_body
+    sqlx::query(MIGRATION_SQL_0033).execute(&pool).await?; // migration 0033: run_worker_health
     Ok(pool)
 }
 
