@@ -4323,6 +4323,192 @@ mod tools_output {
         assert!(!html.contains("<b>&"));
     }
 
+    fn tools_block(html: &str, n: usize) -> &str {
+        let from = html.find("<h3>도구 견주기 — 시험별</h3>").unwrap();
+        let rest = &html[from..];
+        let start = rest.find(&format!("<h4 class=\"tools\">{n}. ")).unwrap();
+        let end = rest[start + 4..].find("<h4 class=\"tools\">").map_or_else(
+            || rest.find("<h3>측정 정의</h3>").unwrap(),
+            |e| start + 4 + e,
+        );
+        &rest[start..end]
+    }
+
+    #[test]
+    fn tools_case_table_shows_three_tool_columns() {
+        let html = render_html(&tools_suite(two_tool_cases(), k6_ran()));
+        let b = tools_block(&html, 1);
+        assert!(b.contains("<p class=\"note\">돈 차례: k6 → Handicap</p>"));
+        assert!(b.contains(
+            "<tr><th>줄</th><th>Handicap</th><th>k6</th><th>JMeter</th><th>표시</th></tr>"
+        ));
+        assert!(b.contains(
+            "<tr class=\"sub\"><td colspan=\"5\">응답 시간 — 본문을 다 받을 때까지</td></tr>"
+        ));
+        // row_of: Handicap 1,000 → 1,412µs, k6 1,000 → 1,035µs
+        assert!(b.contains("<tr class=\"mk\"><td>p99</td><td><b>+0.412ms</b><br><span class=\"meta\">1.000ms → 1.412ms</span></td><td><b>+0.035ms</b><br><span class=\"meta\">1.000ms → 1.035ms</span></td><td class=\"na\">—</td><td><span class=\"chip big\">가장 큼</span></td></tr>"));
+        // 둘째 줄: k6 해당 없음, 표시 None
+        assert!(b.contains("<td class=\"na\">해당 없음</td><td class=\"na\">—</td><td><span class=\"meta\">견줄 수 없음</span></td></tr>"));
+        assert!(!b.contains("일치") && !b.contains("불일치"));
+    }
+
+    #[test]
+    fn tools_case_table_shows_failed_run_and_no_rows() {
+        let html = render_html(&tools_suite(two_tool_cases(), k6_ran()));
+        let b = tools_block(&html, 2);
+        assert!(b.contains("<td>k6</td><td>1번째</td><td colspan=\"3\" class=\"l\"><span class=\"chip bad\">실행 실패</span> <span class=\"meta\">종료 코드 7</span></td>"));
+        assert!(b.contains(
+            "<td>Handicap</td><td>2번째</td><td>100</td><td>4</td><td class=\"l\">재지 않음</td>"
+        ));
+        assert!(b.contains("이 시험에서 끝까지 돈 도구가 없어 견줄 줄이 없다."));
+    }
+
+    #[test]
+    fn tools_run_line_shows_wake_delay_busy_and_stalls() {
+        let mut cases = two_tool_cases();
+        let limit = busy_p999_us("macos").expect("macOS는 실측이 있다");
+        let t = cases[0].tools.as_mut().unwrap();
+        t.runs[0].requests = 1_234_567;
+        t.runs[0].wake = Some(WakeDelay {
+            n: 1,
+            p50_us: 1,
+            p99_us: 1,
+            p999_us: limit + 1,
+            max_us: 9_000,
+        });
+        t.runs[0].stalls = Some(Stalls {
+            limit_us: 5_000,
+            count: 3,
+            max_us: 123_456,
+            numbered: None,
+        });
+        let mut r = tools_suite(cases, k6_ran());
+        r.os = "macos";
+        let b_html = render_html(&r);
+        let b = tools_block(&b_html, 1);
+        assert!(b.contains("<td>1,234,567</td>"));
+        assert!(b.contains(" · PC가 바빴다 · 멈춤 3번(가장 긴 123.456ms)</td>"));
+    }
+
+    #[test]
+    fn open_model_note_only_with_jmeter_on_rate_case() {
+        let mut cases = two_tool_cases();
+        cases[0].tools.as_mut().unwrap().open_model = true;
+        let html = render_html(&tools_suite(cases, k6_ran()));
+        assert!(
+            !html.contains("이 시험의 JMeter는 조건이 다르다"),
+            "JMeter가 돌지 않은 시험에는 없다"
+        );
+        // 같은 시험에 JMeter 실행을 더하면 덧말이 나온다(블록 1에만).
+        let mut cases = two_tool_cases();
+        let t = cases[0].tools.as_mut().unwrap();
+        t.open_model = true;
+        t.order.push(ToolKind::JMeter);
+        t.runs.push(run(ToolKind::JMeter, RunState::Ran));
+        let html = render_html(&tools_suite(cases, k6_ran()));
+        assert!(tools_block(&html, 1).contains(
+            "<p class=\"pcnote\">이 시험의 JMeter는 조건이 다르다: 요청마다 새 연결을 맺고"
+        ));
+        assert!(!tools_block(&html, 2).contains("조건이 다르다"));
+        // JMeter 실행이 Skipped면 덧말이 없다.
+        let mut cases = two_tool_cases();
+        let t = cases[0].tools.as_mut().unwrap();
+        t.open_model = true;
+        t.order.push(ToolKind::JMeter);
+        t.runs
+            .push(run(ToolKind::JMeter, RunState::Skipped("사유".to_string())));
+        let html = render_html(&tools_suite(cases, k6_ran()));
+        assert!(!html.contains("이 시험의 JMeter는 조건이 다르다"));
+    }
+
+    #[test]
+    fn failed_tool_column_is_dash_and_others_keep_values() {
+        // k6가 실행 실패해 칸이 없고 Handicap의 값만 있는 줄(Review Focus 1·2).
+        let mut cases = two_tool_cases();
+        let t = cases[0].tools.as_mut().unwrap();
+        t.runs[0].state = RunState::Failed("종료 코드 7".to_string());
+        for row in &mut t.rows {
+            row.cells.retain(|cell| cell.tool == ToolKind::Handicap);
+            row.handicap_largest = None;
+        }
+        let html = render_html(&tools_suite(cases, k6_ran()));
+        let b = tools_block(&html, 1);
+        assert!(b.contains("<tr><td>p99</td><td><b>+0.412ms</b><br><span class=\"meta\">1.000ms → 1.412ms</span></td><td class=\"na\">—</td><td class=\"na\">—</td><td><span class=\"meta\">견줄 수 없음</span></td></tr>"));
+        assert!(!b.contains("class=\"mk\""));
+    }
+
+    #[test]
+    fn tools_case_table_escapes_reason() {
+        let mut cases = two_tool_cases();
+        cases[1].tools.as_mut().unwrap().runs[0].state = RunState::Failed("<script>&".to_string());
+        let html = render_html(&tools_suite(cases, k6_ran()));
+        assert!(html.contains("&lt;script&gt;&amp;"));
+        assert!(!html.contains("<script>&"));
+    }
+
+    #[test]
+    fn summary_failed_column_sums_to_tools_line_count() {
+        // 실행 실패 (도구, 시험) 셋: two_tool_cases의 k6 하나 + 아래 시험의 Handicap·k6.
+        let mut r = tools_suite(two_tool_cases(), k6_ran());
+        r.cases.push(tools_case(
+            "x",
+            RunState::Failed("종료 코드 1".to_string()),
+            RunState::Failed("종료 코드 2".to_string()),
+            vec![],
+        ));
+        let html = render_html(&r);
+        let failed_of = |title: &str| -> usize {
+            let at = html.find(&format!("<tr><td>{title}</td>")).unwrap();
+            let line = &html[at..at + html[at..].find("</tr>").unwrap()];
+            line.rsplit("<td>")
+                .next()
+                .unwrap()
+                .trim_end_matches("</td>")
+                .parse()
+                .unwrap()
+        };
+        let sum: usize = ["Handicap", "k6", "JMeter"]
+            .iter()
+            .map(|t| failed_of(t))
+            .sum();
+        assert_eq!(sum, 3);
+        assert!(
+            tools_line(&r)
+                .unwrap()
+                .ends_with("(도구, 시험) 실행 실패 3건")
+        );
+    }
+
+    #[test]
+    fn handicap_version_is_escaped_in_summary_and_defs() {
+        let mut r = tools_suite(two_tool_cases(), k6_ran());
+        r.version = "<i>&".to_string();
+        let html = render_html(&r);
+        assert!(html.contains("<tr><td>Handicap</td><td class=\"l\">&lt;i&gt;&amp;</td>"));
+        assert!(html.contains("<th class=\"l\">Handicap &lt;i&gt;&amp;</th>"));
+        assert!(!html.contains("<i>&"));
+    }
+
+    #[test]
+    fn short_and_print_suites_carry_no_tools_markup() {
+        for kind in [Suite::Full, Suite::Short, Suite::Print] {
+            let mut r = simple();
+            r.suite = kind;
+            let html = render_html(&r);
+            for needle in [
+                "table.ta",
+                "verdict.tools",
+                "도구 견주기 요약",
+                "도구별 응답 시간의 정의",
+                "도구 견주기 — 시험별",
+                "h4.tools",
+                "<h4 class=\"tools\">",
+            ] {
+                assert!(!html.contains(needle), "{kind:?} {needle}");
+            }
+        }
+    }
+
     #[test]
     fn no_paths_or_tool_output_in_outputs() {
         let r = tools_suite(two_tool_cases(), k6_ran());

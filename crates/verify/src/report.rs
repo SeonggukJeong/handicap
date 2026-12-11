@@ -10,7 +10,9 @@ use crate::compare::{
 use crate::driver::{CaseResult, CaseTools, SuiteResult, ToolStatus};
 use crate::exports::SECTION_EXPORTS;
 use crate::record::{CaseLog, Ending};
-use crate::report_tools::{TOOLS_STYLE, defs_html, largest_counts, limits_text, summary_html};
+use crate::report_tools::{
+    TOOLS_STYLE, cases_html, defs_html, largest_counts, limits_text, summary_html,
+};
 use crate::tools::CellState;
 use crate::tools_run::{RunState, ToolRun};
 use crate::wake::{Stalls, WakeDelay, busy_p999_us, stall_limit_us};
@@ -30,7 +32,7 @@ fn group_thousands(int_part: &str) -> String {
 }
 
 /// 소수 자릿수를 정해 쓰고 정수부에 천 단위 쉼표를 넣는다. 부호는 호출한 쪽이 붙인다.
-fn grouped(abs: f64, decimals: usize) -> String {
+pub(crate) fn grouped(abs: f64, decimals: usize) -> String {
     let s = format!("{abs:.decimals$}");
     match s.split_once('.') {
         Some((i, d)) => format!("{}.{d}", group_thousands(i)),
@@ -851,6 +853,7 @@ pub fn render_html(r: &SuiteResult) -> String {
 
     if r.suite == Suite::Tools {
         h.push_str(&defs_html(r));
+        h.push_str(&cases_html(r));
     }
     h.push_str("\n  <h3>측정 정의</h3>\n  <dl class=\"kv\">\n");
     let mut defs: Vec<(&str, String)> = vec![
@@ -1344,7 +1347,7 @@ pub fn raw_json(r: &SuiteResult) -> Value {
 
 const LARGEST_LINES_CAP: usize = 20;
 
-fn tools_runs(r: &SuiteResult) -> impl Iterator<Item = &ToolRun> {
+pub(crate) fn tools_runs(r: &SuiteResult) -> impl Iterator<Item = &ToolRun> {
     r.cases
         .iter()
         .filter_map(|c| c.tools.as_ref())
