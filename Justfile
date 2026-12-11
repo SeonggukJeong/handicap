@@ -84,7 +84,7 @@ verify-measurement *ARGS: verify-measurement-deps
     cargo build --release -p handicap-controller -p handicap-worker -p handicap-verify
     ./target/release/handicap-verify --spawn "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" {{ARGS}}
 
-# 도구 견주기 판(k6와 같은 정답으로 견주기). k6는 쓰는 사람이 마련한다. 뒤에 붙인 인자는 handicap-verify로 넘어간다.
+# 도구 견주기 판(k6·JMeter와 같은 정답으로 견주기). 도구는 쓰는 사람이 마련한다(JMeter는 --jmeter-bin <apache-jmeter>/bin/jmeter). 뒤에 붙인 인자는 handicap-verify로 넘어간다.
 verify-tools *ARGS: verify-measurement-deps
     cargo build --release -p handicap-controller -p handicap-worker -p handicap-verify
     ./target/release/handicap-verify --spawn "$(pwd)/target/release/controller" --worker-bin "$(pwd)/target/release/worker" --suite tools {{ARGS}}

@@ -434,3 +434,111 @@ async fn relative_k6_bin_is_resolved_before_the_probe() {
     assert!(err.contains("대상에 붙지 못함"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn jmeter_bin_flag_needs_tools_suite() {
+    let mut cmd = bin();
+    cmd.args([
+        "--controller",
+        "http://127.0.0.1:9",
+        "--jmeter-bin",
+        "/nonexistent/jmeter",
+    ]);
+    let out = run(cmd).await;
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--jmeter-bin은 --suite tools와만 쓴다.")
+    );
+}
+
+#[tokio::test]
+async fn bad_jmeter_bin_is_usage_error_before_any_run() {
+    let dir = out_dir("bad-jmeter");
+    let mut cmd = bin();
+    cmd.args([
+        "--controller",
+        "http://127.0.0.1:9",
+        "--suite",
+        "tools",
+        "--jmeter-bin",
+        "/nonexistent/jmeter",
+        "--out",
+    ])
+    .arg(&dir);
+    let out = run(cmd).await;
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("--jmeter-bin으로 준 JMeter를 쓸 수 없음"),
+        "{err}"
+    );
+    assert!(!err.contains("/nonexistent"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn relative_jmeter_bin_is_resolved_and_asked_with_its_own_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = out_dir("rel-jmeter");
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("jmeter");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\n[ \"$1\" = \"--version\" ] || exit 9\n: > jmeter.log\necho 5.6.3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut cmd = bin();
+    cmd.current_dir(&dir).args([
+        "--jmeter-bin",
+        "./jmeter",
+        "--suite",
+        "tools",
+        "--controller",
+        "http://127.0.0.1:9",
+    ]);
+    let out = run(cmd).await;
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !err.contains("--jmeter-bin으로 준 JMeter를 쓸 수 없음"),
+        "{err}"
+    );
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("대상에 붙지 못함"), "{err}");
+    assert!(
+        !dir.join("jmeter.log").exists(),
+        "가짜 JMeter가 부른 쪽 작업 폴더에서 돌았음"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bad_jmeter_bin_does_not_hide_behind_a_good_k6() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = out_dir("jmeter-after-k6");
+    std::fs::create_dir_all(&dir).unwrap();
+    let k6 = dir.join("k6");
+    std::fs::write(&k6, "#!/bin/sh\necho \"k6 v9.9.9\"\n").unwrap();
+    std::fs::set_permissions(&k6, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut cmd = bin();
+    cmd.args([
+        "--controller",
+        "http://127.0.0.1:9",
+        "--suite",
+        "tools",
+        "--k6-bin",
+    ])
+    .arg(&k6)
+    .args(["--jmeter-bin", "/nonexistent/jmeter", "--out"])
+    .arg(dir.join("out"));
+    let out = run(cmd).await;
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("--jmeter-bin으로 준 JMeter를 쓸 수 없음"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

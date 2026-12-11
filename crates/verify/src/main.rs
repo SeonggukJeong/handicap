@@ -14,7 +14,7 @@ use handicap_verify::report::{
 };
 use handicap_verify::tools::ToolKind;
 use handicap_verify::tools_proc::ScratchDir;
-use handicap_verify::tools_run::{NOT_RUNNABLE, probe_k6};
+use handicap_verify::tools_run::{NOT_RUNNABLE, probe_tool};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum SuiteArg {
@@ -64,6 +64,9 @@ struct Args {
     /// k6 실행 파일(도구 견주기 판). 안 주면 PATH에서 찾는다.
     #[arg(long)]
     k6_bin: Option<PathBuf>,
+    /// JMeter의 bin/jmeter(도구 견주기 판). 안 주면 PATH에서 찾는다. Java가 있어야 한다.
+    #[arg(long)]
+    jmeter_bin: Option<PathBuf>,
 }
 
 const USAGE_EXIT: u8 = 2;
@@ -90,6 +93,10 @@ async fn main() -> ExitCode {
         eprintln!("--k6-bin은 --suite tools와만 쓴다.");
         return ExitCode::from(USAGE_EXIT);
     }
+    if args.jmeter_bin.is_some() && kind != Suite::Tools {
+        eprintln!("--jmeter-bin은 --suite tools와만 쓴다.");
+        return ExitCode::from(USAGE_EXIT);
+    }
 
     if let Some(only) = &args.only
         && !suite(kind).iter().any(|c| c.id == only)
@@ -101,13 +108,18 @@ async fn main() -> ExitCode {
     let mut intr = std::pin::pin!(interrupted());
 
     let tools = if kind == Suite::Tools {
-        // 판 번호 묻기(최대 30초)도 끊을 수 있게 한다 — 끊기면 future가 버려져 임시 폴더와 k6가 정리된다.
+        // 판 번호 묻기(도구마다 최대 30초)도 끊을 수 있게 한다 — 끊기면 future가 버려져 임시 폴더와 도구가 정리된다.
         let planned = tokio::select! {
-            r = plan_k6(args.k6_bin.as_deref()) => Some(r),
+            r = async {
+                let k6 = plan_tool(ToolKind::K6, "k6-bin", args.k6_bin.as_deref()).await?;
+                let jmeter =
+                    plan_tool(ToolKind::JMeter, "jmeter-bin", args.jmeter_bin.as_deref()).await?;
+                Ok::<_, u8>(vec![(ToolKind::K6, k6), (ToolKind::JMeter, jmeter)])
+            } => Some(r),
             _ = &mut intr => None,
         };
         match planned {
-            Some(Ok(plan)) => Some(vec![(ToolKind::K6, plan)]),
+            Some(Ok(plans)) => Some(plans),
             Some(Err(code)) => return ExitCode::from(code),
             None => {
                 eprintln!("중단됨");
@@ -241,13 +253,18 @@ async fn main() -> ExitCode {
     }
 }
 
-/// k6를 쓸 수 있는지 본다. `--k6-bin`을 줬는데 쓸 수 없으면 사용법 오류(종료 코드).
-async fn plan_k6(given: Option<&std::path::Path>) -> Result<ToolPlan, u8> {
+/// 도구를 쓸 수 있는지 본다. `--{flag}`를 줬는데 쓸 수 없으면 사용법 오류(종료 코드).
+async fn plan_tool(
+    kind: ToolKind,
+    flag: &str,
+    given: Option<&std::path::Path>,
+) -> Result<ToolPlan, u8> {
+    let title = kind.title();
     let resolved = match given {
         Some(p) => match std::fs::canonicalize(p) {
             Ok(abs) => Some(abs),
             Err(_) => {
-                eprintln!("--k6-bin으로 준 k6를 쓸 수 없음: {NOT_RUNNABLE}");
+                eprintln!("--{flag}으로 준 {title}를 쓸 수 없음: {NOT_RUNNABLE}");
                 return Err(USAGE_EXIT);
             }
         },
@@ -260,10 +277,10 @@ async fn plan_k6(given: Option<&std::path::Path>) -> Result<ToolPlan, u8> {
             return Err(USAGE_EXIT);
         }
     };
-    match probe_k6(resolved.as_deref(), scratch.path()).await {
+    match probe_tool(kind, resolved.as_deref(), scratch.path()).await {
         Ok(bin) => Ok(ToolPlan::Use(bin)),
         Err(why) if given.is_some() => {
-            eprintln!("--k6-bin으로 준 k6를 쓸 수 없음: {why}");
+            eprintln!("--{flag}으로 준 {title}를 쓸 수 없음: {why}");
             Err(USAGE_EXIT)
         }
         Err(why) => Ok(ToolPlan::Skip(why)),
