@@ -98,7 +98,7 @@ pub(crate) fn summary_html(r: &SuiteResult) -> String {
     h.push_str("  </table>\n");
     let (judged, marked) = largest_counts(r);
     if judged == 0 {
-        h.push_str("  <div class=\"verdict tools\">\n    <div class=\"big\">견줄 수 없음</div>\n    <div class=\"txt\">견줄 다른 도구가 끝까지 돈 시험이 없어 Handicap의 차이가 가장 큰 줄을 따지지 않았다.</div>\n  </div>\n");
+        h.push_str("  <div class=\"verdict tools\">\n    <div class=\"big\">견줄 수 없음</div>\n    <div class=\"txt\">견줄 수 있는 줄이 없어 Handicap의 차이가 가장 큰 줄을 따지지 않았다(돌리기로 한 도구가 모두 끝까지 돈 시험의 줄만 따진다).</div>\n  </div>\n");
     } else {
         let _ = write!(
             h,

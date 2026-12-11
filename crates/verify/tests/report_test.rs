@@ -4288,6 +4288,9 @@ mod tools_output {
         );
         let html = render_html(&r);
         assert!(html.contains("<div class=\"big\">견줄 수 없음</div>"));
+        assert!(html.contains(
+            "견줄 수 있는 줄이 없어 Handicap의 차이가 가장 큰 줄을 따지지 않았다(돌리기로 한 도구가 모두 끝까지 돈 시험의 줄만 따진다)."
+        ));
         assert_eq!(
             html.matches("<span class=\"chip skip\">돌리지 않음</span> PATH에서 찾지 못함")
                 .count(),
