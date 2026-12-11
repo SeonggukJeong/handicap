@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use handicap_verify::tools_proc::{
-    Exit, Launch, ScratchDir, group_empty, kept_env, run_bounded, run_bounded_with,
+    Exit, Launch, ScratchDir, group_empty, has_live_member, kept_env, run_bounded, run_bounded_with,
 };
 
 const SLEEP_SCRIPT: &str = "sleep 300 & echo $! > child.pid\necho $$ > pid\nwait\n";
@@ -169,6 +169,19 @@ async fn leftover_child_lives_without_kill_leftovers() {
     assert_eq!(done.exit, Exit::Code(0));
     let alive = !is_gone(child);
     assert!(alive, "kill_leftovers 거짓인데 자식이 끝남");
+}
+
+#[test]
+fn has_live_member_reads_ps_lines() {
+    let only_zombie = b"  100 Z\n  200 S\n";
+    assert!(!has_live_member(only_zombie, 100), "좀비만 있는 묶음");
+    assert!(has_live_member(b"  100 Z\n  100 S+\n", 100));
+    assert!(has_live_member(b"  100 Ss\n", 100));
+    assert!(has_live_member(b"100 Z+\n100 R\n", 100));
+    assert!(!has_live_member(b"  100 S\n", 101), "다른 묶음");
+    assert!(!has_live_member(b"", 100));
+    assert!(!has_live_member(b"garbage\n\n  x S\n  100\n", 100));
+    assert!(has_live_member(b"garbage\n  100 S\n", 100));
 }
 
 #[tokio::test]

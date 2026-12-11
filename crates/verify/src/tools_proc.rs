@@ -84,7 +84,7 @@ pub fn kept_env(
 
 /// 묶음의 맏이가 거둬지기 전에 future가 버려져도 묶음을 끝낸다. `Drop`은 await할 수 없어 막는 `std::process::Command`를 쓴다.
 /// 맏이가 거둬진 뒤 묶음에 남은 프로세스가 없으면 그 번호가 다른 묶음에 다시 쓰일 수 있으므로,
-/// 정상 종료 뒤에는 `kill_leftovers`일 때만 `fire`한다.
+/// 정상 종료 뒤에는 `kill_leftovers`이고 묶음이 비어 있지 않을 때만 `fire`한다(`disarm`하면 `Drop`도 보내지 않는다).
 struct GroupGuard {
     #[cfg(unix)]
     pgid: Option<i32>,
@@ -117,8 +117,8 @@ impl GroupGuard {
         None
     }
 
-    /// 묶음에 끝내기를 보낸다. 한 번만 보낸다. 끝내기 명령의 결과(띄우지 못함·실패한 종료 코드)는 보지 않는다 —
-    /// 끝났는지는 `group_empty`로 따로 확인한다.
+    /// 묶음에 끝내기를 보낸다. 한 번만 보낸다. 끝내기 명령의 결과(띄우지 못함·실패한 종료 코드)는 보지 않는다.
+    /// `run_bounded_with`는 부른 뒤 `group_empty`로 확인하지만, `Drop`으로 부를 때는 확인하지 않는다.
     #[cfg(unix)]
     fn fire(&mut self) {
         if let Some(pgid) = self.pgid.take() {
@@ -171,8 +171,19 @@ async fn read_some(
     }
 }
 
+/// `ps -A -o pgid= -o stat=`의 출력에서 묶음 번호가 `pgid`이고 상태가 `Z`로 시작하지 않는 줄이 있으면 참.
+/// 두 칸이 모두 읽히지 않는 줄은 무시한다.
+pub fn has_live_member(ps_stdout: &[u8], pgid: i32) -> bool {
+    String::from_utf8_lossy(ps_stdout).lines().any(|line| {
+        let mut cols = line.split_whitespace();
+        let group = cols.next().and_then(|c| c.parse::<i32>().ok());
+        let stat = cols.next();
+        group == Some(pgid) && stat.is_some_and(|s| !s.starts_with('Z'))
+    })
+}
+
 /// 묶음 번호가 `pgid`인 산 프로세스가 하나도 없으면 참(끝났지만 아직 거둬지지 않은 것은 산 것이 아니다).
-/// `ps`를 띄우지 못하거나 종료 코드가 0이 아니면 거짓.
+/// `/bin/ps -A -o pgid= -o stat=`의 출력을 `has_live_member`로 본다. `ps`를 띄우지 못하거나 종료 코드가 0이 아니면 거짓.
 #[cfg(unix)]
 pub async fn group_empty(pgid: i32) -> bool {
     let out = tokio::process::Command::new("/bin/ps")
@@ -189,13 +200,7 @@ pub async fn group_empty(pgid: i32) -> bool {
     if !out.status.success() {
         return false;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    !text.lines().any(|line| {
-        let mut cols = line.split_whitespace();
-        let group = cols.next().and_then(|c| c.parse::<i32>().ok());
-        let stat = cols.next().unwrap_or("");
-        group == Some(pgid) && !stat.starts_with('Z')
-    })
+    !has_live_member(&out.stdout, pgid)
 }
 
 /// 묶음이 빌 때까지 `REAP_WAIT` 안에서 100ms마다 본다.
