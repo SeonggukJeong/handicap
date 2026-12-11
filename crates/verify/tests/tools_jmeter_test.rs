@@ -249,3 +249,74 @@ fn args_and_dropped_env() {
         .collect();
     assert_eq!(kept, ["JAVA_HOME", "JRE_HOME", "PATH", "HOME"]);
 }
+fn jtl(header: &str, rows: &[String]) -> Vec<u8> {
+    let mut text = format!("{header}\n");
+    for row in rows {
+        text.push_str(row);
+        text.push('\n');
+    }
+    text.into_bytes()
+}
+
+#[test]
+fn long_elapsed_cells_are_read_whole() {
+    let junk_tail = format!("{}x,200", "0".repeat(64));
+    assert_eq!(
+        parse_jtl(&jtl("elapsed,responseCode", &[junk_tail])),
+        Err(UNREADABLE)
+    );
+    let padded = format!("{}5,200", "0".repeat(70));
+    let v = parse_jtl(&jtl("elapsed,responseCode", &[padded])).unwrap();
+    assert_eq!(stats(&v), [5_000.0; 7]);
+    let overflow = format!("1{},200", "0".repeat(70));
+    assert_eq!(
+        parse_jtl(&jtl("elapsed,responseCode", &[overflow])),
+        Err(UNREADABLE)
+    );
+}
+
+#[test]
+fn long_response_code_cells_are_read_whole() {
+    let rows = [
+        format!("1,{}200", "0".repeat(70)),
+        format!("2,{}x", "0".repeat(70)),
+        format!("3,1{}", "0".repeat(70)),
+        "4,200".to_string(),
+    ];
+    let v = parse_jtl(&jtl("elapsed,responseCode", &rows)).unwrap();
+    assert_eq!(v.requests, 4.0);
+    assert_eq!(v.codes, [2.0, 0.0, 0.0, 2.0, 0.0]);
+    let s = stats(&v);
+    assert_eq!((s[0], s[6]), (1_000.0, 4_000.0));
+}
+
+#[test]
+fn long_header_names_do_not_match_by_prefix() {
+    let long = format!("elapsed{}", "x".repeat(70));
+    assert_eq!(
+        parse_jtl(&jtl(
+            &format!("{long},responseCode"),
+            &["5,200".to_string()]
+        )),
+        Err(UNREADABLE)
+    );
+    let other = format!("{}elapsed", "x".repeat(70));
+    let v = parse_jtl(&jtl(
+        &format!("{other},elapsed,responseCode"),
+        &["1,5,200".to_string()],
+    ))
+    .unwrap();
+    assert_eq!(stats(&v), [5_000.0; 7]);
+}
+
+#[test]
+fn lone_carriage_return_is_cell_content() {
+    let v = parse_jtl(b"elapsed,responseCode\n5,200\n6,200\r").unwrap();
+    assert_eq!(v.requests, 2.0);
+    assert_eq!(v.codes, [1.0, 0.0, 0.0, 1.0, 0.0]);
+    assert_eq!(stats(&v), [5_000.0; 7]);
+    assert_eq!(
+        parse_jtl(b"elapsed,responseCode\n6\r,200\r\n"),
+        Err(UNREADABLE)
+    );
+}

@@ -65,18 +65,51 @@ pub fn plan(addr: SocketAddr, case_key: &str, load: Load) -> String {
 
 pub const MAX_JTL_ROWS: usize = 2_000_000;
 
-const MAX_CAPTURED: usize = 64;
+/// 머리글 이름 한 칸에서 붙드는 바이트의 상한. 넘는 이름은 어느 열 이름과도 같지 않다.
+const MAX_NAME: usize = 64;
+
+/// 흘려 읽는 숫자 칸 — 글자를 쌓지 않고 ASCII 숫자만이었는지와 값(넘치면 None)만 갖는다.
+#[derive(Clone, Copy, Default)]
+struct Num {
+    seen: bool,
+    non_digit: bool,
+    overflow: bool,
+    value: u64,
+}
+
+impl Num {
+    fn feed(&mut self, b: u8) {
+        self.seen = true;
+        if !b.is_ascii_digit() {
+            self.non_digit = true;
+        } else if !self.overflow {
+            match self
+                .value
+                .checked_mul(10)
+                .and_then(|v| v.checked_add(u64::from(b - b'0')))
+            {
+                Some(v) => self.value = v,
+                None => self.overflow = true,
+            }
+        }
+    }
+
+    fn value(self) -> Option<u64> {
+        (self.seen && !self.non_digit && !self.overflow).then_some(self.value)
+    }
+}
 
 /// 한 칸씩 흘려 읽는 CSV 읽개 — 머리글의 이름과 데이터 줄의 두 칸(`elapsed`·`responseCode`)만 붙든다.
 struct Reader {
     header: bool,
-    names: Vec<Vec<u8>>,
+    names: Vec<Option<Vec<u8>>>,
+    name_over: bool,
     elapsed_at: usize,
     code_at: usize,
     field: usize,
     cell: Vec<u8>,
-    elapsed: Vec<u8>,
-    code: Vec<u8>,
+    elapsed: Num,
+    code: Num,
     rows: usize,
     samples: Vec<u64>,
     codes: [f64; 5],
@@ -87,36 +120,38 @@ impl Reader {
         Reader {
             header: true,
             names: Vec::new(),
+            name_over: false,
             elapsed_at: usize::MAX,
             code_at: usize::MAX,
             field: 0,
             cell: Vec::new(),
-            elapsed: Vec::new(),
-            code: Vec::new(),
+            elapsed: Num::default(),
+            code: Num::default(),
             rows: 0,
             samples: Vec::new(),
             codes: [0.0; 5],
         }
     }
 
-    fn wanted(&self) -> bool {
-        self.header || self.field == self.elapsed_at || self.field == self.code_at
-    }
-
     fn push(&mut self, b: u8) {
-        if self.wanted() && self.cell.len() < MAX_CAPTURED {
-            self.cell.push(b);
+        if self.header {
+            if self.cell.len() < MAX_NAME {
+                self.cell.push(b);
+            } else {
+                self.name_over = true;
+            }
+        } else if self.field == self.elapsed_at {
+            self.elapsed.feed(b);
+        } else if self.field == self.code_at {
+            self.code.feed(b);
         }
     }
 
     fn end_field(&mut self) {
-        let cell = std::mem::take(&mut self.cell);
         if self.header {
-            self.names.push(cell);
-        } else if self.field == self.elapsed_at {
-            self.elapsed = cell;
-        } else if self.field == self.code_at {
-            self.code = cell;
+            let cell = std::mem::take(&mut self.cell);
+            let over = std::mem::take(&mut self.name_over);
+            self.names.push((!over).then_some(cell));
         }
         self.field += 1;
     }
@@ -136,9 +171,11 @@ impl Reader {
         if self.rows > MAX_JTL_ROWS || fields <= self.elapsed_at.max(self.code_at) {
             return Err(UNREADABLE);
         }
-        let ms = digits_value(&self.elapsed).ok_or(UNREADABLE)?;
+        let elapsed = std::mem::take(&mut self.elapsed);
+        let code = std::mem::take(&mut self.code);
+        let ms = elapsed.value().ok_or(UNREADABLE)?;
         let us = ms.checked_mul(1000).ok_or(UNREADABLE)?;
-        match digits_value(&self.code).filter(|c| (100..=599).contains(c)) {
+        match code.value().filter(|c| (100..=599).contains(c)) {
             Some(code) => {
                 let slot = match code {
                     200 => 0,
@@ -155,26 +192,16 @@ impl Reader {
     }
 }
 
-fn unique_position(names: &[Vec<u8>], want: &[u8]) -> Result<usize, &'static str> {
+fn unique_position(names: &[Option<Vec<u8>>], want: &[u8]) -> Result<usize, &'static str> {
     let mut found = names
         .iter()
         .enumerate()
-        .filter(|(_, n)| n.as_slice() == want)
+        .filter(|(_, n)| n.as_deref() == Some(want))
         .map(|(i, _)| i);
     match (found.next(), found.next()) {
         (Some(i), None) => Ok(i),
         _ => Err(UNREADABLE),
     }
-}
-
-/// ASCII 숫자만으로 된 비지 않은 글자의 값. 넘치면 None.
-fn digits_value(text: &[u8]) -> Option<u64> {
-    if text.is_empty() || !text.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    text.iter().try_fold(0u64, |acc, d| {
-        acc.checked_mul(10)?.checked_add(u64::from(d - b'0'))
-    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
