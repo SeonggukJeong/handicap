@@ -12,7 +12,8 @@ use crate::seconds::request_span;
 use crate::server::TruthServer;
 use crate::tools::{NO_ANSWER_REASON, Side, ToolKind, first_version, truth_of};
 use crate::tools_k6::{
-    K6_ARGS, SCRIPT_NAME, SUMMARY_NAME, UNREADABLE, load_of, parse_summary, script,
+    CONFIG_NAME, CONFIG_TEXT, K6_ARGS, SCRIPT_NAME, SUMMARY_NAME, UNREADABLE, load_of,
+    parse_summary, script,
 };
 use crate::tools_proc::{Exit, Launch, ScratchDir, run_bounded};
 use crate::wake::{Stalls, WakeDelay, WakeProbe, stall_limit_us};
@@ -123,6 +124,7 @@ fn prepare_dir(scratch: &ScratchDir, key: &str, script_text: &str) -> std::io::R
     }
     let made = create_private_dir(scratch.path(), key)?;
     std::fs::write(made.join(SCRIPT_NAME), script_text)?;
+    std::fs::write(made.join(CONFIG_NAME), CONFIG_TEXT)?;
     Ok(made)
 }
 

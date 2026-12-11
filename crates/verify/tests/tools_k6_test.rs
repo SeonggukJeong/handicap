@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use handicap_verify::cases::{Suite, suite};
 use handicap_verify::driver::MAX_BODY;
 use handicap_verify::tools::{Lat, first_version};
-use handicap_verify::tools_k6::{Load, UNREADABLE, load_of, parse_summary, script};
+use handicap_verify::tools_k6::{K6_ARGS, Load, UNREADABLE, load_of, parse_summary, script};
 use serde_json::{Value, json};
 
 const SLOW: &[u8] = include_bytes!("fixtures/tools/k6-slow.json");
@@ -74,19 +74,49 @@ fn broken_summaries_are_unreadable() {
     v["metrics"]["http_req_duration"]["values"]["max"] = json!(-1);
     assert_unreadable("max가 -1", &bytes(&v));
 
-    // 1e400은 f64로 읽을 수 없어 JSON 읽기 오류이거나 유한하지 않은 값이다.
+    // 1e400은 f64 범위 밖이라 문서 전체를 읽지 못한다. 글자를 `http_req_duration`의 `p(99)` 자리에 넣는다.
     let text = String::from_utf8(bytes(&slow_json())).unwrap();
+    let metric = text.find("\"http_req_duration\":").unwrap();
     let key = "\"p(99)\":";
-    let at = text.find(key).unwrap() + key.len();
+    let at = metric + text[metric..].find(key).unwrap() + key.len();
     let end = at + text[at..].find([',', '}']).unwrap();
     let broken = format!("{}1e400{}", &text[..at], &text[end..]);
-    assert_unreadable("p(99)가 1e400", broken.as_bytes());
+    let mut v = slow_json();
+    v["metrics"]["http_req_duration"]["values"]["p(99)"] = json!(7.5);
+    let marked = String::from_utf8(bytes(&v)).unwrap();
+    assert_eq!(
+        format!("{}7.5{}", &text[..at], &text[end..]),
+        marked,
+        "1e400을 넣은 자리가 http_req_duration의 p(99)가 아님"
+    );
+    assert_unreadable("http_req_duration p(99)가 1e400", broken.as_bytes());
+
+    // 1e306은 읽히지만 ms → µs(× 1,000)에서 무한대가 된다.
+    let mut v = slow_json();
+    v["metrics"]["http_req_duration"]["values"]["p(99)"] = json!(1e306);
+    assert_unreadable("http_req_duration p(99)가 1e306", &bytes(&v));
 
     let mut v = slow_json();
     v["metrics"]["st_200"]["values"]["count"] = json!("12");
     assert_unreadable("st_200 count가 글자", &bytes(&v));
 
     assert_unreadable("MAX_BODY보다 큼", &vec![b' '; MAX_BODY + 1]);
+}
+
+#[test]
+fn k6_args_pin_the_config_file() {
+    assert_eq!(
+        K6_ARGS.to_vec(),
+        vec![
+            "run",
+            "--quiet",
+            "--no-color",
+            "--no-usage-report",
+            "--config",
+            "config.json",
+            "script.js",
+        ]
+    );
 }
 
 #[test]

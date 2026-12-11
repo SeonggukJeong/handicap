@@ -387,6 +387,35 @@ async fn script_file_is_written_where_the_tool_runs() {
         script(server.addr(), KEY, Load::Vus { vus: 20, secs: 30 })
     );
 }
+
+#[tokio::test]
+async fn k6_gets_an_empty_config_file_next_to_the_script() {
+    let server = TruthServer::start().await.unwrap();
+    let scratch = ScratchDir::create().unwrap();
+    let path = write_tool(
+        scratch.path(),
+        "printf '%s\\n' \"$@\" > args.txt\ncp config.json seen-config.json\nexit 1\n",
+    );
+    let r = run_k6_case(
+        &server,
+        &bin(path),
+        &fixed_spec(),
+        &scratch,
+        Duration::from_secs(20),
+        "macos",
+        false,
+    )
+    .await;
+    assert!(matches!(r.state, RunState::Failed(_)));
+    let dir = scratch.path().join(KEY);
+    let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
+    assert_eq!(
+        args,
+        "run\n--quiet\n--no-color\n--no-usage-report\n--config\nconfig.json\nscript.js\n"
+    );
+    let seen = std::fs::read(dir.join("seen-config.json")).unwrap();
+    assert_eq!(seen, b"{}");
+}
 mod case_tools_tests {
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant};

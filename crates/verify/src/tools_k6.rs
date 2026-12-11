@@ -45,11 +45,17 @@ pub fn load_of(profile: &Value) -> Option<Load> {
 
 pub const SCRIPT_NAME: &str = "script.js";
 pub const SUMMARY_NAME: &str = "summary.json";
-pub const K6_ARGS: [&str; 5] = [
+/// 시험 폴더에 쓰는 빈 설정 파일(`{}`). `--config`로 주지 않으면 k6는 홈 폴더의 기본 설정 파일을 읽는다 —
+/// 그 파일의 `out`이 결과를 이 PC 밖으로 보내거나 부하 설정을 바꿀 수 있다(R7).
+pub const CONFIG_NAME: &str = "config.json";
+pub const CONFIG_TEXT: &str = "{}";
+pub const K6_ARGS: [&str; 7] = [
     "run",
     "--quiet",
     "--no-color",
     "--no-usage-report",
+    "--config",
+    CONFIG_NAME,
     SCRIPT_NAME,
 ];
 
@@ -112,12 +118,16 @@ fn metric_values<'a>(metrics: &'a Value, name: &str) -> Option<&'a Value> {
     metrics.get(name)?.get("values")
 }
 
-/// 응답 시간 지표의 일곱 값(µs).
+/// 응답 시간 지표의 일곱 값(µs). ms → µs로 바꾼 값도 유한해야 한다(`1e306`은 바꾸면 무한대).
 fn trend_us(metrics: &Value, name: &str) -> Option<[f64; 7]> {
     let values = metric_values(metrics, name)?;
     let mut out = [0.0; 7];
     for (slot, key) in out.iter_mut().zip(TREND_KEYS) {
-        *slot = (non_negative(values.get(key)?)? * 1000.0).round();
+        let us = (non_negative(values.get(key)?)? * 1000.0).round();
+        if !us.is_finite() {
+            return None;
+        }
+        *slot = us;
     }
     Some(out)
 }
