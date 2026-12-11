@@ -70,13 +70,15 @@ fn kill_now(pid: i32) {
         .status();
 }
 
-/// 시험이 단언에서 멈춰도 기록해 둔 프로세스를 남기지 않는다.
+/// 시험이 단언에서 멈춰도 기록해 둔 프로세스를 남기지 않는다. 이미 끝난 번호는 다른 프로세스가 받았을 수 있어 보내지 않는다.
 struct KillOnDrop(Vec<i32>);
 
 impl Drop for KillOnDrop {
     fn drop(&mut self) {
         for pid in &self.0 {
-            kill_now(*pid);
+            if !is_gone(*pid) {
+                kill_now(*pid);
+            }
         }
     }
 }
@@ -131,10 +133,10 @@ async fn drop_kills_group() {
         run_bounded(launch(&tool, dir.path(), Duration::from_secs(300), 16)),
     )
     .await;
-    assert!(waited.is_err(), "future가 시간 안에 끝나면 안 됨");
     let pid = read_pid(&dir.path().join("pid")).await;
     let child = read_pid(&dir.path().join("child.pid")).await;
     let _cleanup = KillOnDrop(vec![pid, child]);
+    assert!(waited.is_err(), "future가 시간 안에 끝나면 안 됨");
     let tool_gone = gone_within(pid, Duration::from_secs(2)).await;
     let child_gone = gone_within(child, Duration::from_secs(2)).await;
     assert!(tool_gone, "도구가 남음");

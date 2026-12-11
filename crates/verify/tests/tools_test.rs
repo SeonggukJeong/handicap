@@ -287,16 +287,27 @@ fn truth_of_counts_from_the_log() {
             at(base, 4, 100, 200, 500, false),
             closed_before(base, 5),
             at(base, 6, 100, 200, 418, false),
+            closed_during_body(base, 7),
         ],
         overflowed: false,
     };
     let t = truth_of(&log).unwrap();
-    assert_eq!(t.requests, 7);
+    assert_eq!(t.requests, 8);
     assert_eq!(t.codes, [4, 0, 1, 1, 1]);
     assert_eq!(t.error_responses, 3);
     assert_eq!(t.new_conn_requests, 1);
-    assert_eq!(t.body.n, 6);
-    assert_eq!(t.header.n, 6);
+    assert_eq!(t.body.n, 7);
+    assert_eq!(t.header.n, 7);
+    assert_eq!((t.body.min_us, t.body.max_us), (150, 200));
+    assert_eq!((t.header.min_us, t.header.max_us), (60, 100));
+}
+
+/// 머리는 보냈고 본문 도중에 끊긴 기록 — 정답 서버는 본문 조각을 쓰기 전에 `t_last`를 적는다.
+fn closed_during_body(base: Instant, i: u64) -> Record {
+    Record {
+        ending: Ending::ClosedDuringBody,
+        ..at(base, i, 60, 150, 200, false)
+    }
 }
 
 #[test]
@@ -348,20 +359,33 @@ mod handicap_values {
         [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|d| base + d)
     }
 
+    /// 요청 수·상태 코드는 기존 요청 수 줄이 읽는 리포트(표본 목록의 첫째, `errors`는 `passed`)에서,
+    /// 응답 시간은 「모든 요청」 표본(`all`)에서 읽는다(R9).
     #[test]
     fn handicap_values_read_all_sample_when_case_has_it() {
-        let reports = BTreeMap::from([
-            (String::new(), report(5, json!({"200": 5}), 500, 50)),
+        let errors = case("errors");
+        assert_eq!(errors.samples.first(), Some(&"passed"));
+        let mut reports = BTreeMap::from([
+            (
+                "passed".to_string(),
+                report(8, json!({"200": 5, "500": 3}), 500, 50),
+            ),
             (
                 "all".to_string(),
                 report(9, json!({"200": 6, "500": 3}), 1000, 100),
             ),
         ]);
-        let v = handicap_tool_values(&case("errors"), &reports, 3).unwrap();
-        assert_eq!(v.requests, 9.0);
-        assert_eq!(v.codes, [6.0, 0.0, 3.0, 0.0, 0.0]);
+        let v = handicap_tool_values(&errors, &reports, 3).unwrap();
+        assert_eq!(v.requests, 8.0);
+        assert_eq!(v.codes, [5.0, 0.0, 3.0, 0.0, 0.0]);
         assert_eq!(v.body, Lat::Stats(seven(1000.0)));
         assert_eq!(v.header, Lat::Stats(seven(100.0)));
+
+        reports.remove("all");
+        assert_eq!(
+            handicap_tool_values(&errors, &reports, 3),
+            Err(NO_REPORT_VALUE)
+        );
     }
 
     #[test]

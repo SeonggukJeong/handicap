@@ -185,6 +185,10 @@ async fn tools_suite_refuses_remote_and_pool_flags() {
         assert_eq!(out.status.code(), Some(2), "{flag}");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains("도구 견주기 판"), "{err}");
+        assert!(
+            err.contains("--allow-remote-controller·--allow-pool"),
+            "{err}"
+        );
     }
 }
 
@@ -220,6 +224,86 @@ async fn bad_k6_bin_is_usage_error_before_any_run() {
     assert_eq!(out.status.code(), Some(2), "{err}");
     assert!(err.contains("--k6-bin으로 준 k6를 쓸 수 없음"), "{err}");
     assert!(!err.contains("/nonexistent"), "{err}");
+}
+
+/// 판 번호를 묻는 동안 끊어도 「중단됨」·종료 코드 130으로 끝나고, 임시 폴더와 k6 프로세스를 남기지 않는다.
+#[cfg(unix)]
+#[test]
+fn interrupt_during_the_version_probe_cleans_up() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = out_dir("probe-int");
+    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = dir.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let pid_file = dir.join("k6.pid");
+    let fake = dir.join("k6");
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 300\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut cmd = bin();
+    cmd.env("TMPDIR", &tmp)
+        .args(["--suite", "tools", "--k6-bin"])
+        .arg(&fake)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = cmd.spawn().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let k6_pid = loop {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "가짜 k6가 뜨지 않음");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let out = child.wait_with_output().unwrap();
+    let k6_stat_now = || {
+        let ps = Command::new("ps")
+            .args(["-o", "stat=", "-p", &k6_pid.to_string()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&ps.stdout).trim().to_string()
+    };
+    let gone_by = Instant::now() + Duration::from_secs(2);
+    let mut k6_stat = k6_stat_now();
+    while !(k6_stat.is_empty() || k6_stat.starts_with('Z')) && Instant::now() < gone_by {
+        std::thread::sleep(Duration::from_millis(50));
+        k6_stat = k6_stat_now();
+    }
+    if !(k6_stat.is_empty() || k6_stat.starts_with('Z')) {
+        let _ = Command::new("kill")
+            .args(["-KILL", &k6_pid.to_string()])
+            .status();
+    }
+
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(130), "{err}");
+    assert!(err.contains("중단됨"), "{err}");
+    let left: Vec<String> = std::fs::read_dir(&tmp)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("handicap-verify-tools-"))
+        .collect();
+    assert!(left.is_empty(), "임시 폴더가 남음: {left:?}");
+    assert!(
+        k6_stat.is_empty() || k6_stat.starts_with('Z'),
+        "k6가 남음: {k6_stat}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]

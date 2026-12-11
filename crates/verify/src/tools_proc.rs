@@ -103,7 +103,7 @@ impl GroupGuard {
         GroupGuard {}
     }
 
-    /// 묶음에 끝내기를 보낸다. 이미 없는 묶음에 보낸 실패는 무시한다. 한 번만 보낸다.
+    /// 묶음에 끝내기를 보낸다. 한 번만 보낸다. `/bin/kill`의 결과(띄우지 못함·실패한 종료 코드)는 보지 않는다.
     #[cfg(unix)]
     fn fire(&mut self) {
         if let Some(pgid) = self.pgid.take() {

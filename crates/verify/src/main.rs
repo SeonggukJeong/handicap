@@ -99,9 +99,18 @@ async fn main() -> ExitCode {
     }
 
     let tools = if kind == Suite::Tools {
-        match plan_k6(args.k6_bin.as_deref()).await {
-            Ok(plan) => Some(vec![(ToolKind::K6, plan)]),
-            Err(code) => return ExitCode::from(code),
+        // 판 번호 묻기(최대 30초)도 끊을 수 있게 한다 — 끊기면 future가 버려져 임시 폴더와 k6가 정리된다.
+        let planned = tokio::select! {
+            r = plan_k6(args.k6_bin.as_deref()) => Some(r),
+            _ = interrupted() => None,
+        };
+        match planned {
+            Some(Ok(plan)) => Some(vec![(ToolKind::K6, plan)]),
+            Some(Err(code)) => return ExitCode::from(code),
+            None => {
+                eprintln!("중단됨");
+                return ExitCode::from(INTERRUPTED_EXIT);
+            }
         }
     } else {
         None

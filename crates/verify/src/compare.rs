@@ -365,14 +365,18 @@ fn read_stat_block(block: Option<&Value>) -> Option<[f64; 7]> {
 }
 
 /// 도구 견주기의 Handicap 열. 리포트에 있어야 할 값이 없으면 Err(NO_REPORT_VALUE).
+/// 요청 수·상태 코드는 기존 요청 수 줄(`compare_case`)과 같은 리포트(표본 목록의 첫째)에서, 응답 시간은
+/// 「모든 요청」 표본의 리포트에서 읽는다(R9).
 pub fn handicap_tool_values(
     spec: &CaseSpec,
     reports: &BTreeMap<String, Value>,
     truth_error_responses: u64,
 ) -> Result<Values, &'static str> {
     let has_all = spec.samples.contains(&"all");
-    let report = reports
-        .get(if has_all { "all" } else { "" })
+    let report = spec
+        .samples
+        .first()
+        .and_then(|n| reports.get(*n))
         .ok_or(NO_REPORT_VALUE)?;
     let requests = report
         .get("summary")
@@ -408,6 +412,9 @@ pub fn handicap_tool_values(
             header: Lat::NotApplicable,
         });
     }
+    let report = reports
+        .get(if has_all { "all" } else { "" })
+        .ok_or(NO_REPORT_VALUE)?;
     let step = basis_step(report)
         .map_err(|_| NO_REPORT_VALUE)?
         .ok_or(NO_REPORT_VALUE)?;

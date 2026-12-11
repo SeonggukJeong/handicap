@@ -224,8 +224,9 @@ fn largest_mark(cells: &[Cell], unit: Unit) -> Option<bool> {
             any = true;
             let t_diff = (measured - truth).abs();
             let beats = match unit {
+                Unit::Count => h_diff > t_diff,
                 Unit::Micros => h_diff > t_diff + h_truth * 0.001 + 1.0 + c.tool.resolution_us(),
-                _ => h_diff > t_diff,
+                Unit::Millis | Unit::PerSec | Unit::Seconds => return None,
             };
             largest &= beats;
         }
@@ -312,4 +313,28 @@ pub fn first_version(text: &[u8]) -> Option<String> {
         i += a;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(tool: ToolKind, truth: f64, measured: f64) -> Cell {
+        Cell {
+            tool,
+            state: CellState::Value { truth, measured },
+        }
+    }
+
+    #[test]
+    fn largest_mark_only_for_units_tool_rows_use() {
+        let cells = [
+            cell(ToolKind::Handicap, 100.0, 150.0),
+            cell(ToolKind::K6, 100.0, 100.0),
+        ];
+        assert_eq!(largest_mark(&cells, Unit::Count), Some(true));
+        for unit in [Unit::Millis, Unit::PerSec, Unit::Seconds] {
+            assert_eq!(largest_mark(&cells, unit), None, "{unit:?}");
+        }
+    }
 }
