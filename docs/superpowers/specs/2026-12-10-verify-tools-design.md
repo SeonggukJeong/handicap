@@ -72,8 +72,19 @@
 | J8 | 초당 도착 수 고정은 `OpenModelThreadGroup`의 일정 글자로 건다: `rate(50/sec) random_arrivals(2 sec)`와 `rate(50/sec) even_arrivals(2 sec)` 모두 종료 코드 0에 100건을 보냈다. **도착마다 새 스레드가 새 연결을 맺는다**(100건에 새 연결 100) — 모든 요청의 `elapsed`가 연결 맺는 시간을 품는다. 동시에 도는 수의 상한이 없다. | `probe-jmeter-rate.sh`, `plan-rate.jmx` |
 | J10 | `-j`를 주지 않은 JMeter(`--version` 포함)는 **그때의 작업 폴더에 `jmeter.log`를 만든다**(로그에 JMeter 폴더의 전체 경로가 들어 있다). 실측 때 워크트리 루트에 생겨 지웠다. → 검증 도구는 JMeter를 띄울 때마다(판 번호를 물을 때도) 작업 폴더를 임시 폴더로 두고 `-j`로 로그 자리를 준다(R4·R7). | 워크트리 루트에 생긴 `jmeter.log`의 첫 줄들 |
 | J9 | JMeter는 돌 때 종료 신호를 받는 포트(4445부터)를 연다. | `jm-fast.out`의 `Waiting for possible Shutdown/…message on port 4445` |
+| J11 | 스레드 묶음은 시간이 끝난 뒤 진행 중인 요청을 기다리고 그 요청을 JTL에 적는다: 응답 3초 · 길이 2초 · 스레드 2 → 5초 뒤에 끝나고 JTL 2줄(`elapsed` 3020 · `responseCode` 200). | `probe-jmeter-end.sh`의 `jm-end-vus.jtl` |
+| J12 | `OpenModelThreadGroup`은 일정이 끝나면 **진행 중인 요청을 끊는다**: 응답 3초 · 초당 5 · 2초 → 10줄 모두 `responseCode` = `Non HTTP response code: java.net.SocketException`, `success` = `false`, `elapsed`는 끊길 때까지의 시간(206–1947). 응답 20ms · 초당 50 · 2초에서도 100줄 가운데 1줄이 그렇게 끊겼다(`random_arrivals` 실행). | `jm-end-rate.jtl`·`jm-rate-random.jtl` |
+| J13 | 응답을 받지 못한 요청은 `responseCode` 칸에 숫자가 아닌 글이 온다: 닫힌 포트 → `Non HTTP response code: org.apache.http.conn.HttpHostConnectException`(`elapsed` 0–6), 응답 전에 끊는 서버 → `Non HTTP response code: org.apache.http.NoHttpResponseException`. 다시 보내지 않는다(서버가 받은 요청 4,613 · JTL 4,612줄). 닫힌 포트에 스레드 1 · 1초가 11,564줄 · 2.9MB를 썼다 — 대상이 바로 거절하면 JTL이 `MAX_BODY`를 넘는다. | `jm-closed.jtl`·`jm-drop.jtl` |
+| J14 | `even_arrivals`는 고른 간격에 가깝다: 초당 50(간격 20ms)에서 이웃한 시작 시각의 차이 99개 가운데 96개가 12–29ms, 3개가 0–1ms. `random_arrivals`는 같은 조건에서 0–91ms에 퍼졌다(1ms 이하 30개 · 29ms 초과 27개). | `out/jm-rate-even.jtl`·`out/jm-rate-random.jtl`의 `timeStamp` |
+| J15 | `bin/jmeter`는 셸 스크립트이고 Java를 자식으로 띄운다(`exec`하지 않는다). 자기 프로세스 묶음으로 띄운 뒤 `/bin/kill -KILL -- -<묶음 번호>`를 보내면 종료 코드 0이고 1초 안에 셸과 Java가 모두 없어진다. 이미 없는 묶음에 보내면 종료 코드 1이다. 스크립트가 읽는 환경 변수: `JMETER_HOME`·`JAVA_HOME`·`JRE_HOME`·`JMETER_OPTS`·`HEAP`·`JMETER_LANGUAGE`·`VERBOSE_GC`·`GC_ALGO`·`JMETER_COMPLETE_ARGS`·`JVM_ARGS`·`JAVA9_OPTS`·`RUN_IN_DOCKER`. | `probe-jmeter-kill.sh`, `grep -n 'JVM_ARGS\|JMETER_\|HEAP\|GC_ALGO' <apache-jmeter>/bin/jmeter` |
+| J16 | 종료 신호 포트(J9)는 **UDP이고 모든 주소(`*:4445`)에 묶인다** — 이 PC 밖에서 닿는다. 다른 JMeter가 돌고 있으면 다음 번호(4446)를 쓴다(부딪쳐도 돈다). `-Jjmeterengine.nongui.port=0`을 주면 포트를 열지 않는다. | `probe-jmeter-kill.sh`의 `lsof` 줄 |
+| J17 | `OpenModelThreadGroup` 실행은 시험이 끝난 뒤(`... end of run`) **프로세스가 60초쯤 더 남는다**(2초 일정에 63초). `-Jjmeterengine.force.system.exit=true`를 주면 바로 끝나고(2초) JTL 줄 수는 같다(100). 스레드 묶음 실행은 그 속성 없이도 바로 끝난다. | `probe-jmeter-exit.sh` |
+| J18 | `jmeter --version -j <파일>`은 로그를 그 파일에 쓰고 작업 폴더에 `jmeter.log`를 만들지 않는다. 표준 출력은 957바이트다(log4j의 `WARN` 줄 넷 · 글자 그림 · `5.6.3` · `Copyright`). | `out/jmeter-version.txt` |
+| J19 | JMeter는 홈 폴더에 `~/Library/Preferences/org.apache.jmeter.plist`를 만든다(2026-12-11 00:14 — 처음 돌린 때, 그 뒤 실행에서는 고치지 않았다). | `stat -f '%SB / %Sm' ~/Library/Preferences/org.apache.jmeter.plist` |
 
-아직 실측하지 않은 것(조각 A·B의 plan에서, §6): k6·JMeter가 시간이 끝난 뒤 진행 중인 요청을 기다리는지 · `even_arrivals`가 실제로 고른 간격인지 · 응답을 받지 못한 요청이 JTL에 어떻게 적히는지 · 두 도구가 정답 서버의 다섯 시험 조건에서 내는 값.
+받은 JTL은 `jtl-fixture.py`로 다듬어(`timeStamp` = 첫 표본부터의 ms, `URL` = 고정 값, 큰 파일은 앞 50줄) 실측 폴더의 `out/`에 두었다.
+
+아직 실측하지 않은 것(조각 B의 마지막 작업에서, §6): JMeter가 정답 서버의 다섯 시험 조건에서 내는 값.
 
 ## 2. 무엇을 만드는가
 
@@ -118,7 +129,7 @@
 - 응답 시간은 「모든 요청」 표본으로만 견준다. 백분위의 정답은 기존 그대로 가장 가까운 순번이다.
 - 붙기 방식에서도 돌 수 있되 `--allow-remote-controller`·`--allow-pool`과는 함께 쓸 수 없다.
 
-내가 정한 것(2026-12-11, JMeter를 넣으며 처음 적는다):
+내가 정한 것(2026-12-11, JMeter를 넣으며 처음 적는다 — 사용자 승인 2026-12-11):
 
 - **JMeter를 넣는다.** 설치 없이 내려받은 폴더와 이미 있는 Java로 돌았고(J1–J9), 결과가 요청마다 한 줄인 CSV라 읽기가 단순하다. 더 드는 일은 계획 파일 틀 둘·결과 읽기·돌리기다 — 조각 하나(B)로 뗀다.
 - **JMeter의 통계는 검증 도구가 JTL의 `elapsed`에서 직접 계산한다**(정답과 같은 함수 — 최소·평균·가장 가까운 순번의 백분위·최대). JMeter가 따로 내는 요약 통계는 쓰지 않는다. 그래서 JMeter 열에는 백분위 계산법의 차이가 없다.
@@ -126,6 +137,14 @@
 - **JMeter의 값은 정수 ms다**(J3). 차이에 최대 1ms의 자릿수 몫이 들어간다는 것을 정의 표에 적고 값은 고치지 않는다. 「가장 큼」 표시에서만 JMeter와 견줄 때 여유에 1ms를 더한다(R11) — 안 더하면 JMeter의 차이가 잘림 때문에 작아 보여 Handicap에 표시가 매번 붙는다.
 - **`arrival` 시험의 JMeter는 `OpenModelThreadGroup`으로 건다**(J8). 요청마다 새 연결이고 동시 실행 수의 상한이 없다 — Handicap·k6의 「슬롯 20 · 연결 재사용」과 다른 조건이다. 다르다는 것을 그 시험의 표와 정의 표에 적는다. JMeter의 옛 방식(스레드 묶음 + 처리량 타이머)은 닫힌 고리에 쉼을 넣는 것이라 「초당 도착 수 고정」이 아니어서 쓰지 않는다.
 - **「가장 큼」 표시는 그 줄에 값이 있는 도구 모두와 견준다**(R11). 헤더까지 줄은 JMeter가 「해당 없음」이므로 k6하고만 견준다.
+
+내가 정한 것(2026-12-11, 조각 B의 plan을 쓰며 실측한 뒤 — 사용자 승인 2026-12-11):
+
+- **JMeter에 실행 속성 둘을 더 준다**(R7): `-Jjmeterengine.nongui.port=0`(J16 — 밖에서 닿는 포트를 열지 않는다, §6-8이 정한 대로)과 `-Jjmeterengine.force.system.exit=true`(J17 — `arrival` 시험마다 60초를 더 기다리지 않는다).
+- **JMeter를 띄울 때 빼는 환경 변수를 넓힌다**(R7): `JVM_ARGS`·`HEAP`·`GC_ALGO`·`VERBOSE_GC`·`JAVA9_OPTS`·`RUN_IN_DOCKER`와 이름이 `JMETER_`로 시작하는 것(J15), JVM이 스스로 읽는 `JAVA_TOOL_OPTIONS`·`_JAVA_OPTIONS`·`JDK_JAVA_OPTIONS`. 이 값들은 JVM에 인자를 넣어 프록시·에이전트를 걸 수 있다. `JAVA_HOME`·`JRE_HOME`은 물려준다(쓸 Java를 쓰는 사람이 고른다).
+- **`arrival` 시험의 JMeter는 끝에서 진행 중인 요청을 끊는다**(J12). 그 요청은 JTL에 「응답 없음」으로 적히고 응답 시간 표본에 들지 않는다(R9). 조건이 다른 것(R6)에 이것도 함께 적는다.
+- **JTL에 응답을 받은 줄(100–599)이 하나도 없으면 「실행 실패: 결과를 읽지 못함」이다**(R10의 「있어야 할 값이 결과에 없음」 — 응답 시간 통계를 낼 표본이 없다).
+- **도구를 끝낸 뒤에는 그 묶음에 산 프로세스가 없는지 확인한다**(R16, roadmap §B129 (2)): `kill`의 종료 코드가 아니라 `ps`로 본다. 5초 안에 비지 않으면(또는 `ps`를 띄우지 못하면) 「끝내지 못함」이고 뒤를 모두 돌리지 않는다(R15). 스스로 끝난 JMeter도 묶음에 산 것이 남았으면 끝내고 같은 확인을 한다.
 
 ### oha를 빼고 JMeter를 넣은 까닭
 
@@ -164,7 +183,7 @@
   | 초당 `r`회 · 슬롯 `m` · `s`초 (`arrival`) | 실행기 `constant-arrival-rate`, `rate: r`, `timeUnit: 1s`, `duration: s초`, `preAllocatedVUs: m`, `maxVUs: m` | `OpenModelThreadGroup` — 일정 `rate(r/sec) even_arrivals(s sec)` (슬롯 상한 없음 · 요청마다 새 연결, J8) |
 
   세 도구 모두 `GET`, HTTP/1.1, 요청 본문·덧붙인 머리 없음, 리다이렉트 따라가지 않음이다(k6는 요청에 `redirects: 0`, JMeter는 `follow_redirects`·`auto_redirects` 모두 `false`). 연결은 재사용한다 — JMeter의 `arrival`만 J8대로 요청마다 새 연결이다.
-- **R7** k6를 띄울 때는 이름이 `K6_`로 시작하는 환경 변수를 물려주지 않는다(k6는 환경 변수를 스크립트의 설정보다 앞세운다 — 부하 조건이 바뀌거나 결과가 밖으로 나갈 수 있다; JMeter는 `JVM_ARGS`·`JMETER_OPTS`·`HEAP`). k6에는 `--quiet --no-color --no-usage-report --config config.json`을 주고(`config.json`은 임시 폴더에 검증 도구가 쓰는 `{}`다 — 주지 않으면 k6가 홈 폴더의 설정 파일을 읽고 그 `out`·부하 설정을 따른다: k6 2.4.0에서 가짜 홈 폴더로 실측, 2026-12-11 보안 리뷰) `--new-machine-readable-summary`와 응답 본문을 버리는 설정(`discardResponseBodies`)은 주지 않는다. JMeter는 `-n -t <계획> -l <결과> -j <로그>`에 `-Jjmeter.save.saveservice.output_format=csv`·`-Jjmeter.save.saveservice.print_field_names=true`를 주어 돌린다. 계획 파일에는 결과를 듣는 요소(리스너)·검사·타이머를 넣지 않는다. JMeter는 판 번호를 물을 때를 포함해 늘 작업 폴더를 임시 폴더(R8b)로 두고 띄운다 — 부른 자리에 `jmeter.log`를 남기지 않게(J10).
+- **R7** k6를 띄울 때는 이름이 `K6_`로 시작하는 환경 변수를 물려주지 않는다(k6는 환경 변수를 스크립트의 설정보다 앞세운다 — 부하 조건이 바뀌거나 결과가 밖으로 나갈 수 있다; JMeter는 `JVM_ARGS`·`JMETER_OPTS`·`HEAP`). k6에는 `--quiet --no-color --no-usage-report --config config.json`을 주고(`config.json`은 임시 폴더에 검증 도구가 쓰는 `{}`다 — 주지 않으면 k6가 홈 폴더의 설정 파일을 읽고 그 `out`·부하 설정을 따른다: k6 2.4.0에서 가짜 홈 폴더로 실측, 2026-12-11 보안 리뷰) `--new-machine-readable-summary`와 응답 본문을 버리는 설정(`discardResponseBodies`)은 주지 않는다. JMeter는 `-n -t <계획> -l <결과> -j <로그>`에 `-Jjmeter.save.saveservice.output_format=csv`·`-Jjmeter.save.saveservice.print_field_names=true`·`-Jjmeterengine.nongui.port=0`(J16)·`-Jjmeterengine.force.system.exit=true`(J17)를 주어 돌린다. JMeter에 물려주지 않는 환경 변수는 §3의 「조각 B의 plan을 쓰며」 목록대로다. 계획 파일에는 결과를 듣는 요소(리스너)·검사·타이머를 넣지 않는다. JMeter는 판 번호를 물을 때를 포함해 늘 작업 폴더를 임시 폴더(R8b)로 두고 띄운다 — 부른 자리에 `jmeter.log`를 남기지 않게(J10).
 - **R8** k6 스크립트는 검증 도구가 만든 임시 폴더(`create_private_dir`)에 쓰고, 결과 JSON도 그 폴더에 받는다. 스크립트는 `handleSummary`로 결과를 상대 경로 `summary.json`에 쓰고(k6의 작업 폴더 = 그 임시 폴더, T10), `summaryTrendStats`에 `min`·`avg`·`med`·`p(90)`·`p(95)`·`p(99)`·`max`·`count`를 주며, 상태 코드별 수를 세는 카운터 다섯을 둔다(`st_200`·`st_404`·`st_500`·`st_0`·`st_other`). 스크립트에 넣는 값은 정답 서버 주소·시험 id·숫자 설정뿐이고 모두 검증 도구가 만든 값이다. 임시 폴더는 판이 끝나거나 Ctrl-C로 끊겨도 지운다(띄운 컨트롤러의 임시 폴더와 같은 방식).
 - **R8b** JMeter의 계획 파일(R6의 틀 둘)·결과 파일·로그도 같은 임시 폴더에 둔다. 계획 파일에 넣는 값도 검증 도구가 만든 값뿐이다.
 
@@ -258,11 +277,11 @@
 
 조각 B(JMeter):
 
-4. `probe-jmeter.sh`·`probe-jmeter-rate.sh`의 결과 파일을 fixtures에 싣는다. JTL의 `timeStamp`·`URL`은 절대 시각·주소다 — fixtures에 실을 때 그 칸을 고정 값으로 바꾼다.
-5. `even_arrivals`가 실제로 고른 간격인지(JTL의 `timeStamp` 차이), 아니면 `random_arrivals`와 같은지. 고르지 않으면 그 사실을 정의 표에 적는다.
-6. 시간이 끝난 뒤 진행 중인 요청을 기다리는지, 끊긴 요청과 응답을 받지 못한 요청(닫힌 포트·응답 전에 끊김)이 JTL에 어떻게 적히는지.
-7. 정답 서버의 다섯 시험 조건에서 JTL 줄 수가 정답 기록 수와 같은지, 파일 크기가 `MAX_BODY` 안인지(가장 큰 것은 `fixed` — 20ms · VU 20 · 30초 = 30,000줄).
-8. JMeter 프로세스를 죽였을 때 Java 자식까지 끝나는지(R16), 종료 신호 포트(J9)가 다른 JMeter와 부딪칠 때의 동작, 그 포트가 어느 주소에 묶이는지(이 PC 밖에서 닿는지), 실행 속성(`jmeterengine.nongui.port` 등)으로 끌 수 있는지 — 끌 수 있으면 R7의 JMeter 인자에 넣고, 못 끄고 밖에서 닿으면 멈춰 사용자에게 알린다.
+4. ~~결과 파일을 fixtures에 싣기~~ — 다듬은 파일을 실측 폴더의 `out/`에 두었다(J18 아래 글). plan이 `crates/verify/tests/fixtures/tools/`로 옮긴다.
+5. ~~`even_arrivals`가 고른 간격인지~~ — J14.
+6. ~~끝에서 진행 중인 요청·응답을 받지 못한 요청~~ — J11·J12·J13.
+7. 정답 서버의 다섯 시험 조건에서 JTL 줄 수가 정답 기록 수와 같은지, 파일 크기가 `MAX_BODY` 안인지(가장 큰 것은 `fixed` — 20ms · VU 20 · 30초 = 30,000줄). 조각 B의 마지막 작업에서 본다.
+8. ~~묶음째 끝내기·종료 신호 포트~~ — J15·J16. 포트는 실행 속성으로 끈다(R7).
 
 정의가 정답의 두 구간(헤더까지·본문까지) 어느 쪽과도 맞지 않는 값이 나오면 멈추고 사용자에게 묻는다.
 
@@ -290,5 +309,5 @@
 ## 9. 마련한 도구 지우기
 
 - 이 맥에 둔 것(2026-12-11 현재): `brew install k6`로 깐 k6 2.4.0(딸려 온 패키지 없음). oha 1.17.0은 깔았다가 2026-12-11에 `brew uninstall oha`로 지웠다. JMeter 5.6.3은 세션 임시 폴더에만 풀었다(설치 아님 — 세션이 끝나면 사라질 수 있어, 조각 B가 다시 내려받는다).
-- 조각 C의 목업·라이브까지 끝나면 지운다: `brew uninstall k6` → `brew cleanup -s k6 oha`(내려받은 꾸러미) → `which k6 oha`가 비었는지 → T8의 폴더가 없는지 → 내려받은 JMeter 폴더와 압축 파일 지우기(홈 폴더에 JMeter가 만든 것이 없는지도 본다). 지운 것을 roadmap §B 블록에 적는다.
+- 조각 C의 목업·라이브까지 끝나면 지운다: `brew uninstall k6` → `brew cleanup -s k6 oha`(내려받은 꾸러미) → `which k6 oha`가 비었는지 → T8의 폴더가 없는지 → 내려받은 JMeter 폴더와 압축 파일 지우기 → `~/Library/Preferences/org.apache.jmeter.plist` 지우기(J19). 지운 것을 roadmap §B 블록에 적는다.
 - 조각 사이에 세션이 끊겨도 잊지 않게 세 조각의 plan 마지막 작업에 이 절을 넣는다(다음 조각이 바로 이어지면 남기고, 아니면 지운다).

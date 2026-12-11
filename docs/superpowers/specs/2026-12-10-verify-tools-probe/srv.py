@@ -26,6 +26,8 @@ async def handle(r, w):
                 await asyncio.sleep(3.0)
                 w.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                 await w.drain()
+            elif path.startswith("/drop"):
+                break
             elif path.startswith("/err"):
                 w.write(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
                 await w.drain()
