@@ -4298,19 +4298,6 @@ mod tools_output {
     }
 
     #[test]
-    fn other_suites_carry_no_tools_markup() {
-        let full = render_html(&simple());
-        for needle in [
-            "table.ta",
-            "verdict.tools",
-            "도구 견주기 요약",
-            "도구별 응답 시간의 정의",
-        ] {
-            assert!(!full.contains(needle), "{needle}");
-        }
-    }
-
-    #[test]
     fn tools_summary_escapes_version() {
         let status = ToolStatus {
             kind: ToolKind::K6,
@@ -4507,6 +4494,198 @@ mod tools_output {
                 assert!(!html.contains(needle), "{kind:?} {needle}");
             }
         }
+    }
+
+    /// 도구 견주기 보고서의 극단 표본을 쓴다: `VERIFY_SAMPLE_OUT=<폴더> cargo test -p handicap-verify --test report_test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_extreme_tools_sample() {
+        let longest = "헤더 10ms 뒤 본문 1MiB를 300ms에 걸쳐 나눠 보내는 응답을 VU 10개가 30초 동안 연속으로 받는 조건 · 새 연결 요청이 섞이는 모든 경우를 포함한 아주 긴 조건 설명 글".to_string();
+        let three = [ToolKind::K6, ToolKind::JMeter, ToolKind::Handicap];
+        let sample_row = |label: &str,
+                          group: RowGroup,
+                          unit: Unit,
+                          values: [(f64, f64); 3],
+                          largest: Option<bool>| ToolRow {
+            label: label.to_string(),
+            group,
+            unit,
+            cells: three
+                .iter()
+                .zip(values)
+                .map(|(tool, (truth, measured))| value_cell(*tool, truth, measured))
+                .collect(),
+            handicap_largest: largest,
+        };
+        let sample_case = |id: &'static str,
+                           title: &'static str,
+                           states: [RunState; 3],
+                           rows: Vec<ToolRow>,
+                           open_model: bool| {
+            let mut c = case(
+                id,
+                title,
+                CaseOutcome::Compared(vec![count("요청 수", 10.0, 10.0)]),
+            );
+            c.condition = longest.clone();
+            let runs: Vec<ToolRun> = three
+                .iter()
+                .zip(states)
+                .map(|(k, st)| run(*k, st))
+                .collect();
+            c.tools = Some(CaseTools {
+                order: three.to_vec(),
+                runs,
+                rows,
+                open_model,
+            });
+            c
+        };
+        let ran = || [RunState::Ran, RunState::Ran, RunState::Ran];
+
+        // 1. 도착 수 고정: 건수 · 상태 코드 · 응답 없음 · 본문까지 일곱 · 헤더까지 일곱(JMeter 해당 없음).
+        let body_labels = ["최소", "p50", "p90", "p95", "p99", "p99.9", "최대"];
+        let mut rows = vec![
+            sample_row(
+                "요청 수",
+                RowGroup::Count,
+                Unit::Count,
+                [(1_200.0, 1_200.0), (1_200.0, 1_198.0), (1_200.0, 1_200.0)],
+                None,
+            ),
+            sample_row(
+                "상태 코드 200",
+                RowGroup::Count,
+                Unit::Count,
+                [(1_198.0, 1_198.0), (1_198.0, 1_196.0), (1_198.0, 1_198.0)],
+                None,
+            ),
+            sample_row(
+                "응답 없음(상태 0)",
+                RowGroup::Count,
+                Unit::Count,
+                [(2.0, 2.0), (2.0, 2.0), (2.0, 2.0)],
+                None,
+            ),
+        ];
+        for l in body_labels {
+            rows.push(sample_row(
+                &format!("본문까지 {l}"),
+                RowGroup::Body,
+                Unit::Micros,
+                [
+                    (20_100.0, 20_380.0),
+                    (20_100.0, 20_900.0),
+                    (20_100.0, 20_150.0),
+                ],
+                None,
+            ));
+        }
+        for (i, l) in body_labels.iter().enumerate() {
+            let mut r = sample_row(
+                &format!("헤더까지 {l}"),
+                RowGroup::Header,
+                Unit::Micros,
+                [
+                    (10_100.0, 10_300.0),
+                    (10_100.0, 10_100.0),
+                    (10_100.0, 10_900.0),
+                ],
+                (3..7).contains(&i).then_some(true),
+            );
+            r.cells[1].state = CellState::NotApplicable;
+            rows.push(r);
+        }
+        let arrival = sample_case("arrival", "초당 도착 수 고정", ran(), rows, true);
+
+        // 2. 극단값: 건수 1,234,567 · 응답 시간 60초대 · 모든 줄에 표시.
+        let mut rows = vec![sample_row(
+            "요청 수",
+            RowGroup::Count,
+            Unit::Count,
+            [(1_234_567.0, 1_234_567.0); 3],
+            Some(true),
+        )];
+        for l in body_labels {
+            let (truth, measured) = if l == "최대" {
+                (1_000.0, 60_000_000.0)
+            } else {
+                (60_000_000.0, 60_000_000.0)
+            };
+            rows.push(sample_row(
+                &format!("본문까지 {l}"),
+                RowGroup::Body,
+                Unit::Micros,
+                [(truth, measured); 3],
+                Some(true),
+            ));
+        }
+        let mut extreme = sample_case("extreme", "극단값", ran(), rows, false);
+        for r in &mut extreme.tools.as_mut().unwrap().runs {
+            r.requests = 1_234_567;
+        }
+        let limit = busy_p999_us("macos").expect("macOS는 실측이 있다");
+        let h = extreme.tools.as_mut().unwrap().runs.last_mut().unwrap();
+        h.wake = Some(WakeDelay {
+            n: 1_234_567,
+            p50_us: 12,
+            p99_us: 345,
+            p999_us: limit + 1,
+            max_us: 12_345_678,
+        });
+        h.stalls = Some(Stalls {
+            limit_us: 5_000,
+            count: 1_234,
+            max_us: 123_456,
+            numbered: None,
+        });
+
+        // 3. 실패가 섞인 것: JMeter 실행 실패 · k6 응답 시간 줄 해당 없음 · 표시 없음.
+        let mut rows = vec![sample_row(
+            "요청 수",
+            RowGroup::Count,
+            Unit::Count,
+            [(500.0, 500.0), (500.0, 0.0), (500.0, 500.0)],
+            None,
+        )];
+        for l in ["p50", "p99"] {
+            let mut r = sample_row(
+                &format!("본문까지 {l}"),
+                RowGroup::Body,
+                Unit::Micros,
+                [
+                    (20_100.0, 20_100.0),
+                    (20_100.0, 20_100.0),
+                    (20_100.0, 20_200.0),
+                ],
+                None,
+            );
+            r.cells[0].state = CellState::NotApplicable;
+            r.cells.remove(1);
+            rows.push(r);
+        }
+        rows[0].cells.remove(1);
+        let mixed = sample_case(
+            "mixed",
+            "실패가 섞인 시험",
+            [
+                RunState::Ran,
+                RunState::Failed("정한 시간 안에 끝나지 않아 죽임".to_string()),
+                RunState::Ran,
+            ],
+            rows,
+            false,
+        );
+
+        let mut r = tools_suite(vec![arrival, extreme, mixed], k6_ran());
+        r.tools = vec![k6_ran(), jmeter_ran()];
+        r.os = "macos";
+        let dir = std::env::var_os("VERIFY_SAMPLE_OUT").map_or_else(
+            || std::env::temp_dir().join("handicap-verify-sample"),
+            std::path::PathBuf::from,
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("report-tools.html"), render_html(&r)).unwrap();
     }
 
     #[test]

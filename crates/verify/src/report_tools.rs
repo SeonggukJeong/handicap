@@ -2,7 +2,6 @@
 
 use std::fmt::Write as _;
 
-use crate::compare::Unit;
 use crate::driver::{CaseTools, SuiteResult, ToolStatus};
 use crate::report::{esc, fmt_diff_in_row, fmt_value, grouped, micros_text, tools_runs};
 use crate::tools::{ALL_TOOLS, CellState, RowGroup, ToolKind, ToolRow};
@@ -242,12 +241,11 @@ fn value_cell(row: &ToolRow, kind: ToolKind) -> String {
         None => "<td class=\"na\">—</td>".to_string(),
         Some(CellState::NotApplicable) => "<td class=\"na\">해당 없음</td>".to_string(),
         Some(CellState::Value { truth, measured }) => {
-            let unit: Unit = row.unit;
             format!(
                 "<td><b>{}</b><br><span class=\"meta\">{} → {}</span></td>",
-                fmt_diff_in_row(measured - truth, unit, *truth, *measured),
-                fmt_value(*truth, unit),
-                fmt_value(*measured, unit)
+                fmt_diff_in_row(measured - truth, row.unit, *truth, *measured),
+                fmt_value(*truth, row.unit),
+                fmt_value(*measured, row.unit)
             )
         }
     }
