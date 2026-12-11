@@ -74,6 +74,7 @@ svg text{font-family:var(--font)}
     <h1>부하기 과부하 표시 — 목업</h1>
     <p class="lead">실행 화면과 리포트에서 「부하기 과부하」를 어떻게 보여 줄지의 두 안입니다. 숫자와 기준(처리 지연 몇 ms부터 과부하인지)은 모두 보기용 가짜 값이며, 실제 기준은 실측으로 정합니다.</p>
   </div>
+  <div class="note"><b>사용자 결정(2026-12-12): 실행 화면 안 A · 리포트 안 A.</b> 시험 측정 뒤 평소 처리 지연 값을 실측 바닥(약 2ms)에 맞추고 「남은 메모리」 칸을 「PC 메모리(사용 중 / 전체)」·「스왑」 두 칸으로 바꾸고 넷째 원인 「원인을 가르지 못함」을 더했다(부재 중 판단 — 사용자 확인 대기).</div>
   <div class="note">CPU 값은 둘 다 「이 PC 전체에 대한 %」로 적었습니다(Windows 작업 관리자와 같은 읽는 법). 그래서 「PC 전체 94% − 부하기 27% = 다른 프로그램 67%」처럼 뺄셈이 됩니다.</div>
 
   <!-- ================= ① 실행 화면 ================= -->
@@ -95,10 +96,11 @@ svg text{font-family:var(--font)}
           </div>
           <div class="strip">
             <span class="name">부하기 상태</span><span class="ok">정상</span>
-            <span class="kv">부하기 처리 지연 <b>0.3ms</b></span>
+            <span class="kv">부하기 처리 지연 <b>2.1ms</b></span>
             <span class="kv">부하기 CPU <b>9%</b></span>
             <span class="kv">PC 전체 CPU <b>21%</b></span>
-            <span class="kv">남은 메모리 <b>9.4GB</b> / 16GB</span>
+            <span class="kv">PC 메모리 <b>6.6GB</b> / 16GB</span>
+            <span class="kv">스왑 <b>0GB</b></span>
           </div>
           <div class="ghost">실행 중 요청 수 · 에러 그림 (지금 그대로)</div>
         </div>
@@ -129,7 +131,8 @@ svg text{font-family:var(--font)}
               <span class="kv hot">부하기 처리 지연 <b>18ms</b></span>
               <span class="kv">부하기 CPU <b>27%</b></span>
               <span class="kv hot">PC 전체 CPU <b>94%</b></span>
-              <span class="kv">남은 메모리 <b>6.1GB</b> / 16GB</span>
+              <span class="kv">PC 메모리 <b>9.9GB</b> / 16GB</span>
+              <span class="kv">스왑 <b>0GB</b></span>
               <span class="kv">과부하였던 시간 <b>12초</b></span>
             </span>
           </div>
@@ -163,7 +166,8 @@ svg text{font-family:var(--font)}
               <span class="kv hot">부하기 처리 지연 <b>41ms</b></span>
               <span class="kv hot">부하기 CPU <b>91%</b></span>
               <span class="kv">PC 전체 CPU <b>97%</b></span>
-              <span class="kv">남은 메모리 <b>5.8GB</b> / 16GB</span>
+              <span class="kv">PC 메모리 <b>10.2GB</b> / 16GB</span>
+              <span class="kv">스왑 <b>0GB</b></span>
               <span class="kv">과부하였던 시간 <b>1분 4초</b></span>
             </span>
           </div>
@@ -180,10 +184,30 @@ svg text{font-family:var(--font)}
               <span class="kv hot">부하기 처리 지연 <b>230ms</b></span>
               <span class="kv">부하기 CPU <b>12%</b></span>
               <span class="kv">PC 전체 CPU <b>35%</b></span>
-              <span class="kv hot">남은 메모리 <b>0.2GB</b> / 16GB (부하기 3.9GB 사용)</span>
+              <span class="kv">PC 메모리 <b>13.6GB</b> / 16GB (부하기 3.9GB)</span>
+              <span class="kv hot">스왑 <b>4.8GB</b> — 실행 중 4.8GB 늘어남</span>
               <span class="kv">과부하였던 시간 <b>8초</b></span>
             </span>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <p class="cap">과부하 — 원인을 가르지 못한 경우 (CPU도 스왑도 아닌데 처리 지연이 큼)</p>
+      <div class="app">
+        <div class="warn" role="status">
+          <span class="head">부하기 과부하 — 원인을 가르지 못했습니다</span>
+          <span>지금 기록되는 응답 시간은 실제보다 길 수 있습니다.</span>
+          <span class="do">CPU와 스왑은 여유가 있습니다. 이 PC에서 디스크·보안 프로그램 등 다른 작업이 돌고 있는지 확인해 보세요.</span>
+          <span class="nums">
+            <span class="kv hot">부하기 처리 지연 <b>124ms</b></span>
+            <span class="kv">부하기 CPU <b>9%</b></span>
+            <span class="kv">PC 전체 CPU <b>23%</b></span>
+            <span class="kv">PC 메모리 <b>13.4GB</b> / 16GB</span>
+            <span class="kv">스왑 <b>0GB</b></span>
+            <span class="kv">과부하였던 시간 <b>1초</b></span>
+          </span>
         </div>
       </div>
     </div>
@@ -199,11 +223,11 @@ svg text{font-family:var(--font)}
           <summary>부하기별 상태<span class="sub">3대 · 과부하 1대</span></summary>
           <div class="in">
             <table>
-              <thead><tr><th>부하기</th><th>상태</th><th>부하기 처리 지연</th><th>부하기 CPU</th><th>PC 전체 CPU</th><th>남은 메모리</th></tr></thead>
+              <thead><tr><th>부하기</th><th>상태</th><th>부하기 처리 지연</th><th>부하기 CPU</th><th>PC 전체 CPU</th><th>PC 메모리</th><th>스왑</th></tr></thead>
               <tbody>
-                <tr><td class="w" title="QA-TEAM-LOADGEN-WINDOWS-DESKTOP-0001">부하기 1 · QA-TEAM-LOADGEN-WINDOWS-DESKTOP-0001</td><td><span class="tag o">정상</span></td><td>0.4ms</td><td>31%</td><td>38%</td><td>11.2GB / 16GB</td></tr>
-                <tr><td class="w">부하기 2 · qa-pc-07</td><td><span class="tag w">과부하 · 다른 프로그램</span></td><td>22ms</td><td>24%</td><td>96%</td><td>3.1GB / 8GB</td></tr>
-                <tr><td class="w">부하기 3 · qa-pc-11</td><td><span class="tag n">측정하지 않음</span></td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                <tr><td class="w" title="QA-TEAM-LOADGEN-WINDOWS-DESKTOP-0001">부하기 1 · QA-TEAM-LOADGEN-WINDOWS-DESKTOP-0001</td><td><span class="tag o">정상</span></td><td>2.3ms</td><td>31%</td><td>38%</td><td>4.8GB / 16GB</td><td>0GB</td></tr>
+                <tr><td class="w">부하기 2 · qa-pc-07</td><td><span class="tag w">과부하 · 다른 프로그램</span></td><td>22ms</td><td>24%</td><td>96%</td><td>4.9GB / 8GB</td><td>0GB</td></tr>
+                <tr><td class="w">부하기 3 · qa-pc-11</td><td><span class="tag n">측정하지 않음</span></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
               </tbody>
             </table>
           </div>
@@ -233,10 +257,10 @@ svg text{font-family:var(--font)}
             </div>
             <div style="overflow-x:auto">
             <table>
-              <thead><tr><th>구간</th><th>길이</th><th>원인</th><th>부하기 처리 지연 (최대)</th><th>부하기 CPU</th><th>PC 전체 CPU</th><th>남은 메모리 (최소)</th></tr></thead>
+              <thead><tr><th>구간</th><th>길이</th><th>원인</th><th>부하기 처리 지연 (최대)</th><th>부하기 CPU</th><th>PC 전체 CPU</th><th>스왑 (늘어난 양)</th></tr></thead>
               <tbody>
-                <tr><td>42초 – 61초</td><td>20초</td><td class="cause">이 PC의 다른 프로그램이 자원을 사용</td><td>18ms</td><td>27%</td><td>94%</td><td>6.1GB</td></tr>
-                <tr><td>203초 – 216초</td><td>14초</td><td class="cause">이 PC의 다른 프로그램이 자원을 사용</td><td>9ms</td><td>25%</td><td>89%</td><td>6.0GB</td></tr>
+                <tr><td>42초 – 61초</td><td>20초</td><td class="cause">이 PC의 다른 프로그램이 자원을 사용</td><td>18ms</td><td>27%</td><td>94%</td><td>0GB</td></tr>
+                <tr><td>203초 – 216초</td><td>14초</td><td class="cause">이 PC의 다른 프로그램이 자원을 사용</td><td>9ms</td><td>25%</td><td>89%</td><td>0GB</td></tr>
               </tbody>
             </table>
             </div>
@@ -246,7 +270,7 @@ svg text{font-family:var(--font)}
                 <svg viewBox="0 0 460 120" width="100%" role="img" aria-label="초별 부하기 처리 지연 그림(보기)">
                   <rect x="94" y="10" width="30" height="90" fill="#fef3c7"/><rect x="341" y="10" width="22" height="90" fill="#fef3c7"/>
                   <line x1="30" y1="100" x2="450" y2="100" stroke="#e2e8f0"/><line x1="30" y1="70" x2="450" y2="70" stroke="#f59e0b" stroke-dasharray="4 3"/>
-                  <text x="452" y="66" font-size="9" fill="#92400e" text-anchor="end">과부하 기준</text>
+                  <text x="452" y="66" font-size="9" fill="#92400e" text-anchor="end">50ms</text>
                   <polyline fill="none" stroke="#4f46e5" stroke-width="1.5" points="30,97 60,96 90,96 96,40 104,22 112,30 120,48 126,96 180,97 240,96 300,97 340,95 344,52 352,45 360,60 366,96 420,97 450,96"/>
                   <text x="30" y="114" font-size="9" fill="#64748b">0초</text><text x="450" y="114" font-size="9" fill="#64748b" text-anchor="end">300초</text>
                   <text x="30" y="9" font-size="9" fill="#64748b">부하기 처리 지연 (ms)</text>
@@ -280,7 +304,7 @@ svg text{font-family:var(--font)}
       <div>
         <p class="cap">과부하가 없었던 run (두 안 공통 — 안 A는 절 안, 안 B는 아래쪽 접힌 절의 머리 줄)</p>
         <div class="app">
-          <div class="okline"><b>부하기 과부하 없음</b> — 실행하는 동안 부하기 처리 지연 최대 0.9ms · 부하기 CPU 최대 14% · PC 전체 CPU 최대 33%</div>
+          <div class="okline"><b>부하기 과부하 없음</b> — 실행하는 동안 부하기 처리 지연 최대 6.2ms · 부하기 CPU 최대 14% · PC 전체 CPU 최대 33%</div>
         </div>
       </div>
       <div>
@@ -294,7 +318,7 @@ svg text{font-family:var(--font)}
 
   <div class="block">
     <h2>③ 골라 주실 것</h2>
-    <p class="why">1. 실행 화면: 안 A(늘 보이는 띠) / 안 B(과부하일 때만). &nbsp; 2. 리포트: 안 A(위쪽에 따로 절) / 안 B(진단 한 줄 + 아래쪽 접힌 절). &nbsp; 3. 경고에 넣을 숫자: 위 그림의 다섯(처리 지연·부하기 CPU·PC 전체 CPU·남은 메모리·과부하였던 시간)이 많은지 적은지.</p>
+    <p class="why">1. 실행 화면: 안 A(늘 보이는 띠) / 안 B(과부하일 때만). &nbsp; 2. 리포트: 안 A(위쪽에 따로 절) / 안 B(진단 한 줄 + 아래쪽 접힌 절). &nbsp; 3. 경고에 넣을 숫자: 위 그림의 여섯(처리 지연·부하기 CPU·PC 전체 CPU·PC 메모리·스왑·과부하였던 시간)이 많은지 적은지.</p>
   </div>
 </div>
 </html>

@@ -1,0 +1,288 @@
+SP,quiet,1,54,58
+mem sec=1 free=29.82 used=9.58 avail=42.31 swap_used=0.87
+SP,quiet,2,42,65
+mem sec=2 free=29.85 used=9.58 avail=42.31 swap_used=0.87
+SP,quiet,3,52,52
+mem sec=3 free=29.88 used=9.58 avail=42.31 swap_used=0.87
+SP,quiet,4,48,56
+mem sec=4 free=29.78 used=9.79 avail=42.09 swap_used=0.87
+SP,quiet,5,53,54
+mem sec=5 free=29.81 used=9.68 avail=42.20 swap_used=0.87
+SP,quiet,6,46,54
+mem sec=6 free=29.88 used=9.58 avail=42.31 swap_used=0.87
+SP,quiet,7,47,67
+mem sec=7 free=29.90 used=9.58 avail=42.31 swap_used=0.87
+SP,quiet,8,45,59
+mem sec=8 free=29.88 used=9.67 avail=42.20 swap_used=0.87
+SP,quiet,9,178,3357
+mem sec=9 free=29.88 used=9.68 avail=42.20 swap_used=0.87
+SP,quiet,10,836,3774
+mem sec=10 free=29.72 used=9.74 avail=42.13 swap_used=0.87
+SP,quiet,11,50,58
+mem sec=11 free=29.42 used=9.82 avail=42.03 swap_used=0.87
+SP,quiet,12,307,465
+mem sec=12 free=29.15 used=9.99 avail=42.08 swap_used=0.86
+SP,io100,1,83,120
+mem sec=1 free=29.04 used=9.91 avail=42.16 swap_used=0.86
+SP,io100,2,31,32
+mem sec=2 free=28.92 used=10.02 avail=42.02 swap_used=0.86
+SP,io100,3,34,36
+mem sec=3 free=29.01 used=9.90 avail=42.15 swap_used=0.86
+SP,io100,4,40,66
+mem sec=4 free=29.02 used=9.93 avail=42.19 swap_used=0.86
+SP,io100,5,52,54
+mem sec=5 free=29.08 used=9.92 avail=42.19 swap_used=0.86
+SP,io100,6,43,48
+mem sec=6 free=29.04 used=9.95 avail=42.20 swap_used=0.86
+SP,io100,7,52,53
+mem sec=7 free=29.04 used=9.98 avail=42.18 swap_used=0.86
+SP,io100,8,41,57
+mem sec=8 free=28.95 used=10.09 avail=42.07 swap_used=0.86
+SP,io100,9,49,58
+mem sec=9 free=28.98 used=10.09 avail=42.07 swap_used=0.86
+SP,io100,10,46,66
+mem sec=10 free=29.08 used=9.85 avail=42.32 swap_used=0.86
+SP,io100,11,39,54
+mem sec=11 free=29.06 used=9.96 avail=42.21 swap_used=0.86
+SP,io100,12,46,55
+mem sec=12 free=29.13 used=9.85 avail=42.32 swap_used=0.86
+SP,io200,1,27,32
+mem sec=1 free=29.18 used=9.85 avail=42.32 swap_used=0.86
+SP,io200,2,24,38
+mem sec=2 free=29.15 used=9.95 avail=42.21 swap_used=0.86
+SP,io200,3,37,44
+mem sec=3 free=29.19 used=9.81 avail=42.28 swap_used=0.86
+SP,io200,4,45,58
+mem sec=4 free=29.22 used=9.81 avail=42.27 swap_used=0.86
+SP,io200,5,29,36
+mem sec=5 free=29.01 used=10.11 avail=41.93 swap_used=0.86
+SP,io200,6,36,36
+mem sec=6 free=29.09 used=9.81 avail=42.28 swap_used=0.86
+SP,io200,7,34,36
+mem sec=7 free=29.07 used=9.95 avail=42.15 swap_used=0.86
+SP,io200,8,31,32
+mem sec=8 free=29.12 used=9.84 avail=42.32 swap_used=0.86
+SP,io200,9,36,39
+mem sec=9 free=29.18 used=9.83 avail=42.32 swap_used=0.86
+SP,io200,10,28,29
+mem sec=10 free=29.14 used=9.94 avail=42.21 swap_used=0.86
+SP,io200,11,24,27
+mem sec=11 free=29.12 used=9.88 avail=42.23 swap_used=0.86
+SP,io200,12,31,37
+mem sec=12 free=29.13 used=9.94 avail=42.17 swap_used=0.86
+SP,io400,1,1115,1151
+mem sec=1 free=28.86 used=10.05 avail=42.00 swap_used=0.86
+SP,io400,2,1107,1210
+mem sec=2 free=28.98 used=9.75 avail=42.34 swap_used=0.86
+SP,io400,3,1092,1102
+mem sec=3 free=29.00 used=9.85 avail=42.23 swap_used=0.86
+SP,io400,4,1068,1086
+mem sec=4 free=29.06 used=9.76 avail=42.34 swap_used=0.86
+SP,io400,5,1150,1171
+mem sec=5 free=29.02 used=9.95 avail=42.11 swap_used=0.86
+SP,io400,6,1099,1126
+mem sec=6 free=28.98 used=10.05 avail=42.00 swap_used=0.86
+SP,io400,7,1142,1143
+mem sec=7 free=29.01 used=9.94 avail=42.12 swap_used=0.86
+SP,io400,8,1083,1112
+mem sec=8 free=29.04 used=9.86 avail=42.24 swap_used=0.86
+SP,io400,9,1030,1090
+mem sec=9 free=29.09 used=9.76 avail=42.35 swap_used=0.86
+SP,io400,10,1013,1169
+mem sec=10 free=29.20 used=9.75 avail=42.35 swap_used=0.86
+SP,io400,11,1106,1155
+mem sec=11 free=29.18 used=9.86 avail=42.24 swap_used=0.86
+SP,io400,12,1110,1111
+mem sec=12 free=29.14 used=9.84 avail=42.23 swap_used=0.86
+SP,self6,1,49,55
+mem sec=1 free=29.21 used=9.84 avail=41.98 swap_used=0.86
+SP,self6,2,33,34
+mem sec=2 free=29.23 used=9.66 avail=42.24 swap_used=0.86
+SP,self6,3,40,55
+mem sec=3 free=29.27 used=9.67 avail=42.15 swap_used=0.86
+SP,self6,4,28,28
+mem sec=4 free=29.28 used=9.67 avail=42.11 swap_used=0.86
+SP,self6,5,32,36
+mem sec=5 free=29.27 used=9.66 avail=42.18 swap_used=0.86
+SP,self6,6,32,41
+mem sec=6 free=29.38 used=9.53 avail=42.25 swap_used=0.86
+SP,self6,7,33,34
+mem sec=7 free=29.36 used=9.67 avail=42.24 swap_used=0.86
+SP,self6,8,35,41
+mem sec=8 free=29.41 used=9.57 avail=42.35 swap_used=0.86
+SP,self6,9,30,31
+mem sec=9 free=29.46 used=9.57 avail=42.35 swap_used=0.86
+SP,self6,10,32,33
+mem sec=10 free=29.41 used=9.67 avail=42.25 swap_used=0.86
+SP,self6,11,30,31
+mem sec=11 free=29.49 used=9.56 avail=42.35 swap_used=0.86
+SP,self6,12,29,32
+mem sec=12 free=29.44 used=9.67 avail=42.24 swap_used=0.86
+SP,self12,1,59,75
+mem sec=1 free=29.33 used=9.77 avail=42.14 swap_used=0.86
+SP,self12,2,57,71
+mem sec=2 free=29.41 used=9.66 avail=42.25 swap_used=0.86
+SP,self12,3,66,82
+mem sec=3 free=29.38 used=9.66 avail=42.24 swap_used=0.86
+SP,self12,4,70,70
+mem sec=4 free=29.43 used=9.56 avail=42.36 swap_used=0.86
+SP,self12,5,94,104
+mem sec=5 free=29.47 used=9.52 avail=42.36 swap_used=0.86
+SP,self12,6,60,65
+mem sec=6 free=29.43 used=9.66 avail=42.25 swap_used=0.86
+SP,self12,7,69,70
+mem sec=7 free=29.48 used=9.56 avail=42.36 swap_used=0.86
+SP,self12,8,62,64
+mem sec=8 free=29.43 used=9.66 avail=42.24 swap_used=0.86
+SP,self12,9,95,111
+mem sec=9 free=29.47 used=9.56 avail=42.36 swap_used=0.86
+SP,self12,10,60,78
+mem sec=10 free=29.50 used=9.56 avail=42.36 swap_used=0.86
+SP,self12,11,71,88
+mem sec=11 free=29.46 used=9.66 avail=42.25 swap_used=0.86
+SP,self12,12,74,106
+mem sec=12 free=29.51 used=9.56 avail=42.36 swap_used=0.86
+SP,self24,1,68,78
+mem sec=1 free=29.53 used=9.56 avail=42.36 swap_used=0.86
+SP,self24,2,65,72
+mem sec=2 free=29.47 used=9.66 avail=42.25 swap_used=0.86
+SP,self24,3,66,74
+mem sec=3 free=29.49 used=9.57 avail=42.36 swap_used=0.86
+SP,self24,4,70,138
+mem sec=4 free=29.45 used=9.66 avail=42.24 swap_used=0.86
+SP,self24,5,49,86
+mem sec=5 free=29.46 used=9.57 avail=42.36 swap_used=0.86
+SP,self24,6,56,74
+mem sec=6 free=29.50 used=9.56 avail=42.36 swap_used=0.86
+SP,self24,7,64,69
+mem sec=7 free=29.46 used=9.66 avail=42.25 swap_used=0.86
+SP,self24,8,60,64
+mem sec=8 free=29.47 used=9.52 avail=42.36 swap_used=0.86
+SP,self24,9,78,92
+mem sec=9 free=29.27 used=9.86 avail=42.01 swap_used=0.86
+SP,self24,10,54,103
+mem sec=10 free=29.33 used=9.57 avail=42.36 swap_used=0.86
+SP,self24,11,57,64
+mem sec=11 free=29.39 used=9.56 avail=42.36 swap_used=0.86
+SP,self24,12,51,79
+mem sec=12 free=29.37 used=9.67 avail=42.25 swap_used=0.86
+SP,ext6_io100,1,38,57
+mem sec=1 free=29.31 used=9.63 avail=42.35 swap_used=0.86
+SP,ext6_io100,2,119,327
+mem sec=2 free=29.28 used=9.74 avail=42.25 swap_used=0.86
+SP,ext6_io100,3,30,49
+mem sec=3 free=29.30 used=9.75 avail=42.25 swap_used=0.86
+SP,ext6_io100,4,36,38
+mem sec=4 free=29.14 used=9.94 avail=42.01 swap_used=0.86
+SP,ext6_io100,5,82,1263
+mem sec=5 free=29.09 used=9.73 avail=42.35 swap_used=0.86
+SP,ext6_io100,6,30,34
+mem sec=6 free=29.11 used=9.75 avail=42.35 swap_used=0.86
+SP,ext6_io100,7,143,202
+mem sec=7 free=29.03 used=9.87 avail=42.24 swap_used=0.86
+SP,ext6_io100,8,125,128
+mem sec=8 free=29.08 used=9.84 avail=42.24 swap_used=0.86
+SP,ext6_io100,9,46,62
+mem sec=9 free=29.05 used=9.85 avail=42.24 swap_used=0.86
+SP,ext6_io100,10,22,25
+mem sec=10 free=29.11 used=9.74 avail=42.35 swap_used=0.86
+SP,ext6_io100,11,31,51
+mem sec=11 free=29.13 used=9.75 avail=42.35 swap_used=0.86
+SP,ext6_io100,12,24,24
+mem sec=12 free=29.18 used=9.74 avail=42.35 swap_used=0.86
+SP,ext12_io100,1,111,879
+mem sec=1 free=29.18 used=9.73 avail=42.35 swap_used=0.86
+SP,ext12_io100,2,103,570
+mem sec=2 free=29.20 used=9.73 avail=42.35 swap_used=0.86
+SP,ext12_io100,3,1064,1301
+mem sec=3 free=29.15 used=9.84 avail=42.25 swap_used=0.86
+SP,ext12_io100,4,1855,2002
+mem sec=4 free=29.12 used=9.84 avail=42.24 swap_used=0.86
+SP,ext12_io100,5,494,1832
+mem sec=5 free=29.16 used=9.73 avail=42.35 swap_used=0.86
+SP,ext12_io100,6,116,1135
+mem sec=6 free=29.19 used=9.73 avail=42.35 swap_used=0.86
+SP,ext12_io100,7,525,1411
+mem sec=7 free=29.21 used=9.73 avail=42.35 swap_used=0.86
+SP,ext12_io100,8,80,113
+mem sec=8 free=29.16 used=9.84 avail=42.24 swap_used=0.86
+SP,ext12_io100,9,351,1170
+mem sec=9 free=29.13 used=9.84 avail=42.24 swap_used=0.86
+SP,ext12_io100,10,1120,1437
+mem sec=10 free=29.16 used=9.73 avail=42.35 swap_used=0.86
+SP,ext12_io100,11,777,1208
+mem sec=11 free=29.19 used=9.73 avail=42.35 swap_used=0.86
+SP,ext12_io100,12,127,266
+mem sec=12 free=29.22 used=9.73 avail=42.35 swap_used=0.86
+SP,ext24_io100,1,335,571
+mem sec=1 free=29.18 used=9.74 avail=42.35 swap_used=0.86
+SP,ext24_io100,2,478,1260
+mem sec=2 free=29.20 used=9.74 avail=42.35 swap_used=0.86
+SP,ext24_io100,3,116,122
+mem sec=3 free=29.15 used=9.85 avail=42.24 swap_used=0.86
+SP,ext24_io100,4,125,852
+mem sec=4 free=29.11 used=9.80 avail=42.24 swap_used=0.86
+SP,ext24_io100,5,111,129
+mem sec=5 free=29.15 used=9.70 avail=42.35 swap_used=0.86
+SP,ext24_io100,6,111,121
+mem sec=6 free=29.18 used=9.70 avail=42.35 swap_used=0.86
+SP,ext24_io100,7,85,125
+mem sec=7 free=29.20 used=9.74 avail=42.35 swap_used=0.86
+SP,ext24_io100,8,111,113
+mem sec=8 free=28.97 used=10.05 avail=41.99 swap_used=0.86
+SP,ext24_io100,9,113,1107
+mem sec=9 free=28.93 used=9.82 avail=42.24 swap_used=0.86
+SP,ext24_io100,10,119,386
+mem sec=10 free=29.02 used=9.75 avail=42.35 swap_used=0.86
+SP,ext24_io100,11,113,114
+mem sec=11 free=29.07 used=9.75 avail=42.35 swap_used=0.86
+SP,ext24_io100,12,248,1388
+mem sec=12 free=29.13 used=9.73 avail=42.35 swap_used=0.86
+SP,ext12_quiet,1,1296,1372
+mem sec=1 free=29.17 used=9.71 avail=42.35 swap_used=0.86
+SP,ext12_quiet,2,1981,3074
+mem sec=2 free=29.22 used=9.69 avail=42.35 swap_used=0.86
+SP,ext12_quiet,3,2048,2886
+mem sec=3 free=29.26 used=9.73 avail=42.25 swap_used=0.86
+SP,ext12_quiet,4,2112,3594
+mem sec=4 free=29.20 used=9.74 avail=42.24 swap_used=0.86
+SP,ext12_quiet,5,2885,4266
+mem sec=5 free=29.25 used=9.59 avail=42.36 swap_used=0.86
+SP,ext12_quiet,6,2067,3071
+mem sec=6 free=29.28 used=9.63 avail=42.36 swap_used=0.86
+SP,ext12_quiet,7,1930,3246
+mem sec=7 free=29.32 used=9.62 avail=42.36 swap_used=0.86
+SP,ext12_quiet,8,1955,1974
+mem sec=8 free=29.12 used=9.85 avail=42.02 swap_used=0.86
+SP,ext12_quiet,9,2279,4774
+mem sec=9 free=29.06 used=9.90 avail=42.01 swap_used=0.86
+SP,ext12_quiet,10,1769,1913
+mem sec=10 free=29.15 used=9.60 avail=42.36 swap_used=0.86
+SP,ext12_quiet,11,1269,1794
+mem sec=11 free=29.21 used=9.55 avail=42.36 swap_used=0.86
+SP,ext12_quiet,12,2064,2251
+mem sec=12 free=29.25 used=9.60 avail=42.36 swap_used=0.86
+SP,alloc4,1,101,128
+mem sec=1 free=29.25 used=9.59 avail=42.32 swap_used=0.86
+SP,alloc4,2,61,63
+mem sec=2 free=29.29 used=9.59 avail=42.36 swap_used=0.86
+SP,alloc4,3,55,61
+mem sec=3 free=28.17 used=10.78 avail=42.12 swap_used=0.86
+SP,alloc4,4,34,55
+mem sec=4 free=27.07 used=11.99 avail=41.91 swap_used=0.86
+SP,alloc4,5,43,45
+mem sec=5 free=26.15 used=12.60 avail=42.36 swap_used=0.86
+SP,alloc4,6,39,62
+mem sec=6 free=25.21 used=13.60 avail=42.36 swap_used=0.86
+SP,alloc4,7,42,50
+mem sec=7 free=25.25 used=13.56 avail=42.36 swap_used=0.86
+SP,alloc4,8,47,55
+mem sec=8 free=25.23 used=13.66 avail=42.25 swap_used=0.86
+SP,alloc4,9,39,39
+mem sec=9 free=25.16 used=13.82 avail=42.14 swap_used=0.86
+SP,alloc4,10,43,54
+mem sec=10 free=25.22 used=13.57 avail=42.36 swap_used=0.86
+SP,alloc4,11,43,51
+mem sec=11 free=25.26 used=13.57 avail=42.36 swap_used=0.86
+SP,alloc4,12,40,41
+mem sec=12 free=25.29 used=13.62 avail=42.36 swap_used=0.86
