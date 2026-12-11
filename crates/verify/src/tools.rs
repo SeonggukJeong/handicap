@@ -9,6 +9,7 @@ use crate::stats::{TruthStats, truth_stats};
 pub enum ToolKind {
     Handicap,
     K6,
+    JMeter,
 }
 
 impl ToolKind {
@@ -17,6 +18,7 @@ impl ToolKind {
         match self {
             ToolKind::Handicap => "handicap",
             ToolKind::K6 => "k6",
+            ToolKind::JMeter => "jmeter",
         }
     }
 
@@ -25,6 +27,7 @@ impl ToolKind {
         match self {
             ToolKind::Handicap => "Handicap",
             ToolKind::K6 => "k6",
+            ToolKind::JMeter => "JMeter",
         }
     }
 
@@ -32,6 +35,7 @@ impl ToolKind {
     pub fn resolution_us(self) -> f64 {
         match self {
             ToolKind::Handicap | ToolKind::K6 => 0.0,
+            ToolKind::JMeter => 1000.0,
         }
     }
 
@@ -40,11 +44,12 @@ impl ToolKind {
         match self {
             ToolKind::Handicap => id.to_string(),
             ToolKind::K6 => format!("{id}-k6"),
+            ToolKind::JMeter => format!("{id}-jmeter"),
         }
     }
 }
 
-pub const ALL_TOOLS: [ToolKind; 2] = [ToolKind::Handicap, ToolKind::K6];
+pub const ALL_TOOLS: [ToolKind; 3] = [ToolKind::Handicap, ToolKind::K6, ToolKind::JMeter];
 
 /// `tools`를 `position % tools.len()`칸 왼쪽으로 돌린다.
 pub fn order_for(position: usize, tools: &[ToolKind]) -> Vec<ToolKind> {

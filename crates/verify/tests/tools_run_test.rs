@@ -7,12 +7,17 @@ use std::time::Duration;
 
 use handicap_verify::cases::{CaseSpec, Suite, suite};
 use handicap_verify::server::{Behavior, TruthServer};
+use handicap_verify::tools::Lat;
 use handicap_verify::tools::{NO_ANSWER_REASON, ToolKind};
-use handicap_verify::tools_k6::{Load, UNREADABLE, script};
+use handicap_verify::tools_jmeter::{
+    JMETER_ARGS, JMETER_DROP_ENV, JMETER_NAME, PLAN_NAME, RESULT_NAME, VERSION_ARGS, plan,
+};
+use handicap_verify::tools_k6::{K6_ARGS, Load, SUMMARY_NAME, UNREADABLE, script};
 use handicap_verify::tools_proc::ScratchDir;
 use handicap_verify::tools_run::{
-    LOAD_UNSUPPORTED, NO_VERSION, NOT_RUNNABLE, RunState, SPAWN_FAILED, TIMED_OUT, ToolBin,
-    ToolRun, UNSETTLED, probe_k6, run_k6_case,
+    LOAD_UNSUPPORTED, LOAD_UNSUPPORTED_JMETER, NO_VERSION, NOT_RUNNABLE, RunState, SPAWN_FAILED,
+    TIMED_OUT, ToolBin, ToolRun, UNSETTLED, launch_of, probe_k6, probe_tool, run_k6_case,
+    run_tool_case,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -48,17 +53,18 @@ fn summary_cmd(json: &str) -> String {
     format!("cat > summary.json <<'EOF'\n{json}\nEOF\n")
 }
 
-/// 시험 폴더에 스크립트가 나타날 때까지(= 정답 서버에 등록되고 도구가 띄워질 때까지) 기다린다.
-async fn wait_for_script(scratch: &ScratchDir) {
-    let file = scratch.path().join(KEY).join("script.js");
+/// 시험 폴더에 도구 입력 파일이 나타날 때까지(= 정답 서버에 등록되고 도구가 띄워질 때까지) 기다린다.
+async fn wait_for_file(scratch: &ScratchDir, key: &str, name: &str) {
+    let file = scratch.path().join(key).join(name);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !file.exists() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "script.js가 안 나타남"
-        );
+        assert!(tokio::time::Instant::now() < deadline, "{name}이 안 나타남");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+async fn wait_for_script(scratch: &ScratchDir) {
+    wait_for_file(scratch, KEY, "script.js").await;
 }
 
 async fn read_response(stream: &mut TcpStream) {
@@ -651,5 +657,272 @@ mod case_tools_tests {
         assert_eq!(ct.runs[0].kind, ToolKind::Handicap);
         assert_eq!(ct.runs[1].kind, ToolKind::K6);
         assert_eq!(ct.order, [ToolKind::K6, ToolKind::Handicap]);
+    }
+}
+
+const JTL_3: &str =
+    "timeStamp,elapsed,label,responseCode\n0,20,req,200\n1,20,req,200\n2,20,req,200\n";
+const JKEY: &str = "fixed-jmeter";
+
+fn jmeter_bin(path: PathBuf) -> ToolBin {
+    ToolBin {
+        kind: ToolKind::JMeter,
+        path,
+        version: "0.0.0".to_string(),
+    }
+}
+
+async fn jmeter_with_requests(fake: &str, n: usize) -> ToolRun {
+    let server = TruthServer::start().await.unwrap();
+    let scratch = ScratchDir::create().unwrap();
+    let path = write_tool(scratch.path(), fake);
+    let spec = fixed_spec();
+    let tool = jmeter_bin(path);
+    let run = run_tool_case(
+        ToolKind::JMeter,
+        &server,
+        &tool,
+        &spec,
+        &scratch,
+        Duration::from_secs(20),
+        "macos",
+        false,
+    );
+    let driver = async {
+        wait_for_file(&scratch, JKEY, PLAN_NAME).await;
+        send(&server, JKEY, n).await;
+        std::fs::write(scratch.path().join(JKEY).join("go"), "").unwrap();
+    };
+    let (result, ()) = tokio::join!(run, driver);
+    result
+}
+
+async fn jmeter_plain(fake: &str) -> (ToolRun, ScratchDir, TruthServer) {
+    let server = TruthServer::start().await.unwrap();
+    let scratch = ScratchDir::create().unwrap();
+    let path = write_tool(scratch.path(), fake);
+    let r = run_tool_case(
+        ToolKind::JMeter,
+        &server,
+        &jmeter_bin(path),
+        &fixed_spec(),
+        &scratch,
+        Duration::from_secs(20),
+        "macos",
+        false,
+    )
+    .await;
+    (r, scratch, server)
+}
+
+#[tokio::test]
+async fn jmeter_ran_builds_a_side() {
+    let fake = format!("{WAIT_GO}cat > result.jtl <<'EOF'\n{JTL_3}EOF\n");
+    let r = jmeter_with_requests(&fake, 3).await;
+    assert!(matches!(r.state, RunState::Ran), "{:?}", r.state);
+    assert_eq!(r.kind, ToolKind::JMeter);
+    assert_eq!(r.requests, 3);
+    assert!(!r.may_still_run);
+    let side = r.side.unwrap();
+    assert_eq!(side.tool, ToolKind::JMeter);
+    assert_eq!(side.values.requests, 3.0);
+    assert_eq!(side.values.body, Lat::Stats([20_000.0; 7]));
+    assert_eq!(side.values.header, Lat::NotApplicable);
+}
+
+#[tokio::test]
+async fn jmeter_plan_file_is_written_where_the_tool_runs() {
+    let (r, scratch, server) = jmeter_plain("cp plan.jmx seen.jmx\nls > files.txt\nexit 1\n").await;
+    assert!(
+        matches!(&r.state, RunState::Failed(m) if m == "종료 코드 1"),
+        "{:?}",
+        r.state
+    );
+    let dir = scratch.path().join(JKEY);
+    let seen = std::fs::read_to_string(dir.join("seen.jmx")).unwrap();
+    assert_eq!(
+        seen,
+        plan(server.addr(), JKEY, Load::Vus { vus: 20, secs: 30 })
+    );
+    let files = std::fs::read_to_string(dir.join("files.txt")).unwrap();
+    assert!(!files.lines().any(|l| l == "script.js"), "{files}");
+    assert!(!files.lines().any(|l| l == "config.json"), "{files}");
+}
+
+#[tokio::test]
+async fn jmeter_gets_its_arguments() {
+    let (_r, scratch, _server) = jmeter_plain("printf '%s\\n' \"$@\" > args.txt\nexit 1\n").await;
+    let args = std::fs::read_to_string(scratch.path().join(JKEY).join("args.txt")).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    assert_eq!(lines, JMETER_ARGS);
+}
+
+#[tokio::test]
+async fn jmeter_missing_result_is_unreadable() {
+    let r = jmeter_with_requests(&format!("{WAIT_GO}exit 0\n"), 3).await;
+    assert!(
+        matches!(&r.state, RunState::Failed(m) if m == UNREADABLE),
+        "{:?}",
+        r.state
+    );
+    assert_eq!(r.requests, 3);
+}
+
+#[tokio::test]
+async fn jmeter_leftover_child_is_gone_after_the_run() {
+    let (r, scratch, _server) = jmeter_plain("sleep 300 & echo $! > child.pid\nexit 0\n").await;
+    let child = read_pid(&scratch.path().join(JKEY).join("child.pid")).await;
+    let _cleanup = KillOnDrop(vec![child]);
+    assert!(!r.may_still_run);
+    assert!(
+        gone_within(child, Duration::from_secs(2)).await,
+        "남은 자식이 안 끝남"
+    );
+}
+
+#[tokio::test]
+async fn jmeter_unsupported_load() {
+    let server = TruthServer::start().await.unwrap();
+    let scratch = ScratchDir::create().unwrap();
+    let path = write_tool(scratch.path(), "exit 0\n");
+    let mut spec = fixed_spec();
+    spec.profile
+        .as_object_mut()
+        .unwrap()
+        .insert("vu_stages".to_string(), serde_json::json!([]));
+    let r = run_tool_case(
+        ToolKind::JMeter,
+        &server,
+        &jmeter_bin(path),
+        &spec,
+        &scratch,
+        Duration::from_secs(20),
+        "macos",
+        false,
+    )
+    .await;
+    assert!(
+        matches!(&r.state, RunState::Failed(m) if m == LOAD_UNSUPPORTED_JMETER),
+        "{:?}",
+        r.state
+    );
+    assert_eq!(r.kind, ToolKind::JMeter);
+    assert_eq!(r.requests, 0);
+}
+
+#[tokio::test]
+async fn probe_tool_asks_jmeter_for_its_version() {
+    let scratch = ScratchDir::create().unwrap();
+    let text = include_str!("fixtures/tools/jmeter-version.txt");
+    let ok = write_tool(
+        scratch.path(),
+        &format!("[ \"$1\" = \"--version\" ] || exit 9\ncat <<'EOF'\n{text}\nEOF\n"),
+    );
+    let found = probe_tool(ToolKind::JMeter, Some(&ok), scratch.path())
+        .await
+        .unwrap();
+    assert_eq!(found.version, "5.6.3");
+    assert_eq!(found.kind, ToolKind::JMeter);
+
+    let hello = write_tool(scratch.path(), "echo hello\n");
+    assert_eq!(
+        probe_tool(ToolKind::JMeter, Some(&hello), scratch.path())
+            .await
+            .err(),
+        Some(NO_VERSION)
+    );
+    let missing = scratch.path().join("no-such-tool");
+    assert_eq!(
+        probe_tool(ToolKind::JMeter, Some(&missing), scratch.path())
+            .await
+            .err(),
+        Some(NOT_RUNNABLE)
+    );
+    assert_eq!(
+        probe_tool(ToolKind::Handicap, Some(&ok), scratch.path())
+            .await
+            .err(),
+        Some(NOT_RUNNABLE)
+    );
+}
+
+#[test]
+fn launch_of_each_tool() {
+    let j = launch_of(ToolKind::JMeter).unwrap();
+    assert_eq!(j.program, JMETER_NAME);
+    assert_eq!(j.version_args, &VERSION_ARGS[..]);
+    assert_eq!(j.run_args, &JMETER_ARGS[..]);
+    assert_eq!(j.drop_env, &JMETER_DROP_ENV[..]);
+    assert!(j.kill_leftovers);
+    assert_eq!(j.result_name, RESULT_NAME);
+    assert_eq!(j.result_name, "result.jtl");
+
+    let k = launch_of(ToolKind::K6).unwrap();
+    assert_eq!(k.program, "k6");
+    assert_eq!(k.version_args, &["version"][..]);
+    assert_eq!(k.run_args, &K6_ARGS[..]);
+    assert_eq!(k.drop_env, &["K6_"][..]);
+    assert!(!k.kill_leftovers);
+    assert_eq!(k.result_name, SUMMARY_NAME);
+    assert_eq!(k.result_name, "summary.json");
+
+    assert!(launch_of(ToolKind::Handicap).is_none());
+}
+
+fn is_gone(pid: i32) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    let stat = stat.trim();
+    stat.is_empty() || stat.starts_with('Z')
+}
+
+async fn gone_within(pid: i32, limit: Duration) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if is_gone(pid) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn kill_now(pid: i32) {
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+}
+
+async fn read_pid(path: &Path) -> i32 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            return pid;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "pid 파일이 나타나지 않음"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// 시험이 단언에서 멈춰도 기록해 둔 프로세스를 남기지 않는다. 이미 끝난 번호는 다른 프로세스가 받았을 수 있어 보내지 않는다.
+struct KillOnDrop(Vec<i32>);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        for pid in &self.0 {
+            if !is_gone(*pid) {
+                kill_now(*pid);
+            }
+        }
     }
 }

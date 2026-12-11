@@ -1,4 +1,4 @@
-//! k6를 띄워 시험 하나를 정답 서버에 대고 돌리고, 끝난 모습을 `ToolRun`으로 만든다.
+//! 바깥 도구(k6·JMeter)를 띄워 시험 하나를 정답 서버에 대고 돌리고, 끝난 모습을 `ToolRun`으로 만든다.
 //! 도구가 낸 글자(표준 출력·표준 오류)와 경로는 사유 글에 싣지 않는다 — 사유는 이 파일의 상수와 종료 코드뿐이다.
 
 use std::io::Read;
@@ -10,7 +10,11 @@ use crate::driver::{MAX_BODY, SETTLE_SLEEP, SETTLE_WITHIN, create_private_dir};
 use crate::record::CaseLog;
 use crate::seconds::request_span;
 use crate::server::TruthServer;
-use crate::tools::{NO_ANSWER_REASON, Side, ToolKind, first_version, truth_of};
+use crate::tools::{NO_ANSWER_REASON, Side, ToolKind, Values, first_version, truth_of};
+use crate::tools_jmeter::{
+    JMETER_ARGS, JMETER_DROP_ENV, JMETER_NAME, PLAN_NAME, RESULT_NAME, VERSION_ARGS, parse_jtl,
+    plan,
+};
 use crate::tools_k6::{
     CONFIG_NAME, CONFIG_TEXT, K6_ARGS, SCRIPT_NAME, SUMMARY_NAME, UNREADABLE, load_of,
     parse_summary, script,
@@ -31,21 +35,65 @@ pub const NO_VERSION: &str = "판 번호를 읽지 못함";
 const PROBE_LIMIT: Duration = Duration::from_secs(30);
 const VERSION_BYTES: usize = 4096;
 
-/// 판 번호를 물어 쓸 수 있는지 본다(R4): `<path> version`이 30초 안에 종료 코드 0, 출력 앞 4,096바이트에서 `first_version`.
-/// `path`가 None이면 이름 `k6`로 띄운다(운영체제가 PATH에서 찾는다). 띄우지 못하면 `path`가 None일 때 Err(NOT_FOUND),
-/// Some일 때 Err(NOT_RUNNABLE). 그 밖은 Err(NO_VERSION). `Some`인 `path`는 절대 경로여야 한다(부른 쪽이 `canonicalize`한다 —
-/// 작업 폴더를 임시 폴더로 바꿔 띄우므로 상대 경로는 다른 파일을 가리킨다). `None`이면 돌려주는 `ToolBin.path`는
-/// 맨 이름 `k6`이고 띄울 때마다 PATH에서 찾는다. 이때도 `K6_` 환경 변수는 뺀다.
-pub async fn probe_k6(path: Option<&Path>, cwd: &Path) -> Result<ToolBin, &'static str> {
-    let program = path.unwrap_or(Path::new("k6"));
+/// 도구를 띄우는 법. Handicap은 None(판 루프가 따로 돌린다).
+pub struct ToolLaunch {
+    /// PATH에서 찾을 이름.
+    pub program: &'static str,
+    pub version_args: &'static [&'static str],
+    pub run_args: &'static [&'static str],
+    /// 이 글자로 시작하는 이름의 환경 변수는 도구에 물려주지 않는다.
+    pub drop_env: &'static [&'static str],
+    /// 도구가 끝난 뒤 남은 자식 프로세스를 끝낸다.
+    pub kill_leftovers: bool,
+    /// 시험 폴더에서 도구가 결과를 쓰는 파일 이름.
+    pub result_name: &'static str,
+}
+
+pub fn launch_of(kind: ToolKind) -> Option<ToolLaunch> {
+    match kind {
+        ToolKind::Handicap => None,
+        ToolKind::K6 => Some(ToolLaunch {
+            program: "k6",
+            version_args: &["version"],
+            run_args: &K6_ARGS,
+            drop_env: &["K6_"],
+            kill_leftovers: false,
+            result_name: SUMMARY_NAME,
+        }),
+        ToolKind::JMeter => Some(ToolLaunch {
+            program: JMETER_NAME,
+            version_args: &VERSION_ARGS,
+            run_args: &JMETER_ARGS,
+            drop_env: &JMETER_DROP_ENV,
+            kill_leftovers: true,
+            result_name: RESULT_NAME,
+        }),
+    }
+}
+
+/// 판 번호를 물어 쓸 수 있는지 본다(R4): `<path> <version_args>`가 30초 안에 종료 코드 0, 출력 앞 4,096바이트에서 `first_version`.
+/// `path`가 None이면 도구의 이름(`launch_of`의 `program`)으로 띄운다(운영체제가 PATH에서 찾는다). 띄우지 못하면 `path`가 None일 때
+/// Err(NOT_FOUND), Some일 때 Err(NOT_RUNNABLE). 그 밖은 Err(NO_VERSION). `kind`가 Handicap이면 Err(NOT_RUNNABLE).
+/// `Some`인 `path`는 절대 경로여야 한다(부른 쪽이 `canonicalize`한다 — 작업 폴더를 임시 폴더로 바꿔 띄우므로
+/// 상대 경로는 다른 파일을 가리킨다). `None`이면 돌려주는 `ToolBin.path`는 맨 이름이고 띄울 때마다 PATH에서 찾는다.
+/// 이때도 도구가 정한 환경 변수는 뺀다.
+pub async fn probe_tool(
+    kind: ToolKind,
+    path: Option<&Path>,
+    cwd: &Path,
+) -> Result<ToolBin, &'static str> {
+    let Some(launch) = launch_of(kind) else {
+        return Err(NOT_RUNNABLE);
+    };
+    let program = path.unwrap_or(Path::new(launch.program));
     let finished = run_bounded(Launch {
         program,
-        args: &["version"],
+        args: launch.version_args,
         cwd,
         limit: PROBE_LIMIT,
         keep_stdout: VERSION_BYTES,
-        drop_env_prefixes: &["K6_"],
-        kill_leftovers: false,
+        drop_env_prefixes: launch.drop_env,
+        kill_leftovers: launch.kill_leftovers,
     })
     .await;
     match finished.exit {
@@ -56,7 +104,7 @@ pub async fn probe_k6(path: Option<&Path>, cwd: &Path) -> Result<ToolBin, &'stat
         }),
         Exit::Code(0) => match first_version(&finished.stdout) {
             Some(version) => Ok(ToolBin {
-                kind: ToolKind::K6,
+                kind,
                 path: program.to_path_buf(),
                 version,
             }),
@@ -64,6 +112,10 @@ pub async fn probe_k6(path: Option<&Path>, cwd: &Path) -> Result<ToolBin, &'stat
         },
         _ => Err(NO_VERSION),
     }
+}
+
+pub async fn probe_k6(path: Option<&Path>, cwd: &Path) -> Result<ToolBin, &'static str> {
+    probe_tool(ToolKind::K6, path, cwd).await
 }
 
 #[derive(Debug)]
@@ -80,7 +132,7 @@ pub struct ToolRun {
     pub requests: u64,
     pub new_conn_requests: u64,
     pub wake: Option<WakeDelay>,
-    /// 멈춤 — 그 도구의 요청 구간으로 번호를 매긴 것. 벽시계 초가 든 `StallLog`는 `run_k6_case` 밖으로 내보내지 않는다.
+    /// 멈춤 — 그 도구의 요청 구간으로 번호를 매긴 것. 벽시계 초가 든 `StallLog`는 `run_tool_case` 밖으로 내보내지 않는다.
     pub stalls: Option<Stalls>,
     /// 끝까지 돌았을 때만 Some.
     pub side: Option<Side>,
@@ -91,6 +143,7 @@ pub struct ToolRun {
 }
 
 pub const LOAD_UNSUPPORTED: &str = "이 시험의 부하 조건을 k6로 옮길 수 없음";
+pub const LOAD_UNSUPPORTED_JMETER: &str = "이 시험의 부하 조건을 JMeter로 옮길 수 없음";
 pub const TIMED_OUT: &str = "정한 시간 안에 끝나지 않아 끝냄";
 pub const KILL_FAILED: &str = "끝내지 못함";
 pub const SPAWN_FAILED: &str = "띄우지 못함";
@@ -101,9 +154,9 @@ pub fn exit_reason(code: i32) -> String {
     format!("종료 코드 {code}")
 }
 
-fn bare(state: RunState) -> ToolRun {
+fn bare(kind: ToolKind, state: RunState) -> ToolRun {
     ToolRun {
-        kind: ToolKind::K6,
+        kind,
         state,
         requests: 0,
         new_conn_requests: 0,
@@ -115,7 +168,11 @@ fn bare(state: RunState) -> ToolRun {
     }
 }
 
-fn prepare_dir(scratch: &ScratchDir, key: &str, script_text: &str) -> std::io::Result<PathBuf> {
+fn prepare_dir(
+    scratch: &ScratchDir,
+    key: &str,
+    files: &[(&str, &str)],
+) -> std::io::Result<PathBuf> {
     let dir = scratch.path().join(key);
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => {}
@@ -123,13 +180,14 @@ fn prepare_dir(scratch: &ScratchDir, key: &str, script_text: &str) -> std::io::R
         Err(e) => return Err(e),
     }
     let made = create_private_dir(scratch.path(), key)?;
-    std::fs::write(made.join(SCRIPT_NAME), script_text)?;
-    std::fs::write(made.join(CONFIG_NAME), CONFIG_TEXT)?;
+    for (name, text) in files {
+        std::fs::write(made.join(name), text)?;
+    }
     Ok(made)
 }
 
-fn read_summary(dir: &Path) -> Option<Vec<u8>> {
-    let file = dir.join(SUMMARY_NAME);
+fn read_result(dir: &Path, name: &str) -> Option<Vec<u8>> {
+    let file = dir.join(name);
     // 열기 전에 일반 파일만 통과시킨다 — FIFO는 열기에서 막히고, 심볼릭 링크는 따라가면 길이 0인 끝없는 파일(`/dev/zero`)일 수 있다.
     if !std::fs::symlink_metadata(&file).ok()?.is_file() {
         return None;
@@ -147,6 +205,14 @@ fn read_summary(dir: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_BODY).then_some(bytes)
 }
 
+fn parse_result(kind: ToolKind, bytes: &[u8]) -> Result<Values, &'static str> {
+    match kind {
+        ToolKind::K6 => parse_summary(bytes),
+        ToolKind::JMeter => parse_jtl(bytes),
+        ToolKind::Handicap => Err(UNREADABLE),
+    }
+}
+
 /// k6로 시험 하나를 돌린다. `limit` = 프로세스를 기다릴 시간.
 pub async fn run_k6_case(
     server: &TruthServer,
@@ -157,25 +223,73 @@ pub async fn run_k6_case(
     os: &str,
     keep_records: bool,
 ) -> ToolRun {
-    let Some(load) = load_of(&spec.profile) else {
-        return bare(RunState::Failed(LOAD_UNSUPPORTED.to_string()));
+    run_tool_case(
+        ToolKind::K6,
+        server,
+        bin,
+        spec,
+        scratch,
+        limit,
+        os,
+        keep_records,
+    )
+    .await
+}
+
+/// 도구 하나로 시험 하나를 돌린다. `limit` = 프로세스를 기다릴 시간. 도구 종류는 `bin.kind`가 아니라 `kind`(판의 계획이
+/// 정한 것)를 따른다. `kind`가 Handicap이면 `Failed(SPAWN_FAILED)`를 돌려준다.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_tool_case(
+    kind: ToolKind,
+    server: &TruthServer,
+    bin: &ToolBin,
+    spec: &CaseSpec,
+    scratch: &ScratchDir,
+    limit: Duration,
+    os: &str,
+    keep_records: bool,
+) -> ToolRun {
+    let Some(launch) = launch_of(kind) else {
+        return bare(kind, RunState::Failed(SPAWN_FAILED.to_string()));
     };
-    let key = ToolKind::K6.case_key(spec.id);
+    let Some(load) = load_of(&spec.profile) else {
+        let reason = match kind {
+            ToolKind::JMeter => LOAD_UNSUPPORTED_JMETER,
+            _ => LOAD_UNSUPPORTED,
+        };
+        return bare(kind, RunState::Failed(reason.to_string()));
+    };
+    let key = kind.case_key(spec.id);
     server.register(&key, spec.behavior.clone());
-    let dir = match prepare_dir(scratch, &key, &script(server.addr(), &key, load)) {
+    let prepared = match kind {
+        ToolKind::JMeter => prepare_dir(
+            scratch,
+            &key,
+            &[(PLAN_NAME, &plan(server.addr(), &key, load))],
+        ),
+        _ => prepare_dir(
+            scratch,
+            &key,
+            &[
+                (SCRIPT_NAME, &script(server.addr(), &key, load)),
+                (CONFIG_NAME, CONFIG_TEXT),
+            ],
+        ),
+    };
+    let dir = match prepared {
         Ok(d) => d,
-        Err(_) => return bare(RunState::Failed(SPAWN_FAILED.to_string())),
+        Err(_) => return bare(kind, RunState::Failed(SPAWN_FAILED.to_string())),
     };
 
     let probe = WakeProbe::start(stall_limit_us(os));
     let finished = run_bounded(Launch {
         program: &bin.path,
-        args: &K6_ARGS,
+        args: launch.run_args,
         cwd: &dir,
         limit,
         keep_stdout: 0,
-        drop_env_prefixes: &["K6_"],
-        kill_leftovers: false,
+        drop_env_prefixes: launch.drop_env,
+        kill_leftovers: launch.kill_leftovers,
     })
     .await;
     let (wake, stall_log) = probe.finish();
@@ -205,13 +319,13 @@ pub async fn run_k6_case(
             Exit::TimedOut => RunState::Failed(TIMED_OUT.to_string()),
             Exit::Code(c) if c != 0 => RunState::Failed(exit_reason(c)),
             _ if log.overflowed => RunState::Failed(RECORD_OVERFLOW.to_string()),
-            _ => match read_summary(&dir).map(|b| parse_summary(&b)) {
+            _ => match read_result(&dir, launch.result_name).map(|b| parse_result(kind, &b)) {
                 None | Some(Err(_)) => RunState::Failed(UNREADABLE.to_string()),
                 Some(Ok(values)) => match truth_of(&log) {
                     Err(_) => RunState::Failed(NO_ANSWER_REASON.to_string()),
                     Ok(truth) => {
                         side = Some(Side {
-                            tool: ToolKind::K6,
+                            tool: kind,
                             truth,
                             values,
                         });
@@ -223,7 +337,7 @@ pub async fn run_k6_case(
     };
 
     ToolRun {
-        kind: ToolKind::K6,
+        kind,
         state,
         requests,
         new_conn_requests,

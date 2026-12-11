@@ -4001,6 +4001,133 @@ mod tools_output {
         assert!(largest_lines(&simple()).is_empty());
     }
 
+    fn jmeter_ran() -> ToolStatus {
+        ToolStatus {
+            kind: ToolKind::JMeter,
+            version: Some("5.6.3".to_string()),
+            skipped: None,
+        }
+    }
+
+    fn jmeter_missing() -> ToolStatus {
+        ToolStatus {
+            kind: ToolKind::JMeter,
+            version: None,
+            skipped: Some(NOT_FOUND),
+        }
+    }
+
+    fn with_tools(mut r: SuiteResult, tools: Vec<ToolStatus>) -> SuiteResult {
+        r.tools = tools;
+        r
+    }
+
+    fn row_with_jmeter(label: &str, largest: Option<bool>, jmeter: CellState) -> ToolRow {
+        let mut row = row_of(label, largest);
+        row.cells.push(Cell {
+            tool: ToolKind::JMeter,
+            state: jmeter,
+        });
+        row
+    }
+
+    #[test]
+    fn tools_line_lists_every_tool() {
+        let r = with_tools(
+            tools_suite(two_tool_cases(), k6_ran()),
+            vec![k6_ran(), jmeter_ran()],
+        );
+        assert!(
+            tools_line(&r)
+                .unwrap()
+                .starts_with("도구 견주기: k6 2.4.0, JMeter 5.6.3 · "),
+            "{}",
+            tools_line(&r).unwrap()
+        );
+        let r = with_tools(
+            tools_suite(two_tool_cases(), k6_ran()),
+            vec![k6_ran(), jmeter_missing()],
+        );
+        assert!(
+            tools_line(&r)
+                .unwrap()
+                .starts_with("도구 견주기: k6 2.4.0, JMeter 돌리지 않음(PATH에서 찾지 못함) · "),
+            "{}",
+            tools_line(&r).unwrap()
+        );
+    }
+
+    #[test]
+    fn raw_json_carries_the_jmeter_cells() {
+        let rows = vec![
+            row_with_jmeter("헤더까지 p50", None, CellState::NotApplicable),
+            row_with_jmeter(
+                "본문까지 p50",
+                Some(true),
+                CellState::Value {
+                    truth: 1_000.0,
+                    measured: 1_300.0,
+                },
+            ),
+        ];
+        let r = with_tools(
+            tools_suite(
+                vec![tools_case("fixed", RunState::Ran, RunState::Ran, rows)],
+                k6_ran(),
+            ),
+            vec![k6_ran(), jmeter_ran()],
+        );
+        let raw = raw_json(&r);
+        assert_eq!(
+            raw["tools"],
+            json!([
+                {"name": "k6", "state": "ran", "version": "2.4.0", "reason": null},
+                {"name": "jmeter", "state": "ran", "version": "5.6.3", "reason": null}
+            ])
+        );
+        let rows = &raw["cases"][0]["tools"]["rows"];
+        let header = &rows[0]["cells"][2];
+        assert_eq!(header["tool"], "jmeter");
+        assert_eq!(header["state"], "not_applicable");
+        assert_eq!(header["truth"], Value::Null);
+        assert_eq!(header["measured"], Value::Null);
+        assert_eq!(header["diff"], Value::Null);
+        let body = &rows[1]["cells"][2];
+        assert_eq!(body["tool"], "jmeter");
+        assert_eq!(body["state"], "value");
+        assert_eq!(body["truth"], 1_000.0);
+        assert_eq!(body["measured"], 1_300.0);
+        assert_eq!(body["diff"], 300.0);
+    }
+
+    #[test]
+    fn largest_lines_name_every_tool_with_a_value() {
+        let rows = vec![row_with_jmeter(
+            "본문까지 p99",
+            Some(true),
+            CellState::Value {
+                truth: 1_000.0,
+                measured: 1_300.0,
+            },
+        )];
+        let r = with_tools(
+            tools_suite(
+                vec![tools_case("fixed", RunState::Ran, RunState::Ran, rows)],
+                k6_ran(),
+            ),
+            vec![k6_ran(), jmeter_ran()],
+        );
+        assert_eq!(
+            largest_lines(&r),
+            vec![format!(
+                "  fixed · 본문까지 p99 · Handicap {} · k6 {} · JMeter {}",
+                fmt_diff(412.0, Unit::Micros),
+                fmt_diff(35.0, Unit::Micros),
+                fmt_diff(300.0, Unit::Micros)
+            )]
+        );
+    }
+
     #[test]
     fn largest_lines_are_capped_at_20() {
         let rows: Vec<ToolRow> = (0..23)

@@ -68,10 +68,11 @@ fn count_pair(truth: u64, h: u64, k: u64) -> Vec<Side> {
 #[test]
 fn order_rotates_by_position() {
     use ToolKind::*;
-    assert_eq!(order_for(0, &ALL_TOOLS), [Handicap, K6]);
-    assert_eq!(order_for(1, &ALL_TOOLS), [K6, Handicap]);
-    assert_eq!(order_for(2, &ALL_TOOLS), [Handicap, K6]);
-    assert_eq!(order_for(4, &ALL_TOOLS), [Handicap, K6]);
+    assert_eq!(order_for(0, &ALL_TOOLS), [Handicap, K6, JMeter]);
+    assert_eq!(order_for(1, &ALL_TOOLS), [K6, JMeter, Handicap]);
+    assert_eq!(order_for(2, &ALL_TOOLS), [JMeter, Handicap, K6]);
+    assert_eq!(order_for(3, &ALL_TOOLS), [Handicap, K6, JMeter]);
+    assert_eq!(order_for(4, &ALL_TOOLS), [K6, JMeter, Handicap]);
 }
 
 #[test]
@@ -455,4 +456,102 @@ mod handicap_values {
             Err(NO_REPORT_VALUE)
         );
     }
+}
+
+#[test]
+fn jmeter_names_and_key() {
+    assert_eq!(ToolKind::JMeter.name(), "jmeter");
+    assert_eq!(ToolKind::JMeter.title(), "JMeter");
+    assert_eq!(ToolKind::JMeter.resolution_us(), 1000.0);
+    assert_eq!(ToolKind::JMeter.case_key("fixed"), "fixed-jmeter");
+}
+
+fn three_tools(h_diff: f64) -> Vec<Side> {
+    vec![
+        side(
+            ToolKind::Handicap,
+            100,
+            100,
+            20_000,
+            20_000.0 + h_diff,
+            lat_p50(20_000.0),
+        ),
+        side(ToolKind::K6, 100, 100, 20_000, 20_100.0, lat_p50(20_000.0)),
+        side(
+            ToolKind::JMeter,
+            100,
+            100,
+            20_000,
+            20_100.0,
+            Lat::NotApplicable,
+        ),
+    ]
+}
+
+#[test]
+fn jmeter_resolution_widens_the_latency_margin() {
+    // 문턱 = 차이 100 + 20 + 1 + 1000 = 1121
+    let rows = build_rows(&three_tools(1121.0), true);
+    assert_eq!(row(&rows, "본문까지 p50").handicap_largest, Some(false));
+    let rows = build_rows(&three_tools(1122.0), true);
+    assert_eq!(row(&rows, "본문까지 p50").handicap_largest, Some(true));
+    // JMeter 없이 k6만: 문턱 121
+    let mut sides = three_tools(122.0);
+    sides.pop();
+    let rows = build_rows(&sides, true);
+    assert_eq!(row(&rows, "본문까지 p50").handicap_largest, Some(true));
+    let mut sides = three_tools(121.0);
+    sides.pop();
+    let rows = build_rows(&sides, true);
+    assert_eq!(row(&rows, "본문까지 p50").handicap_largest, Some(false));
+}
+
+#[test]
+fn header_rows_are_compared_with_k6_only() {
+    let mut sides = three_tools(0.0);
+    sides[0].values.header = lat_p50(20_122.0);
+    sides[1].values.header = lat_p50(20_100.0);
+    let rows = build_rows(&sides, true);
+    let r = row(&rows, "헤더까지 p50");
+    assert_eq!(r.handicap_largest, Some(true));
+    let j = r.cells.iter().find(|c| c.tool == ToolKind::JMeter).unwrap();
+    assert_eq!(j.state, CellState::NotApplicable);
+
+    // Handicap·JMeter 둘뿐이면 헤더까지 줄은 모두 None, 본문까지 줄은 Some
+    let mut sides = three_tools(5_000.0);
+    sides.remove(1);
+    let rows = build_rows(&sides, true);
+    for stat in ["최소", "평균", "p50", "p90", "p95", "p99", "최대"] {
+        assert_eq!(
+            row(&rows, &format!("헤더까지 {stat}")).handicap_largest,
+            None,
+            "{stat}"
+        );
+        assert!(
+            row(&rows, &format!("본문까지 {stat}"))
+                .handicap_largest
+                .is_some(),
+            "{stat}"
+        );
+    }
+}
+
+#[test]
+fn count_mark_needs_to_beat_every_tool() {
+    let sides = |j: u64| {
+        let mut v = count_pair(100, 103, 101);
+        v.push(side(
+            ToolKind::JMeter,
+            100,
+            j,
+            20_000,
+            20_000.0,
+            Lat::NotApplicable,
+        ));
+        v
+    };
+    let rows = build_rows(&sides(103), true);
+    assert_eq!(row(&rows, "요청 수").handicap_largest, Some(false));
+    let rows = build_rows(&sides(102), true);
+    assert_eq!(row(&rows, "요청 수").handicap_largest, Some(true));
 }

@@ -2511,7 +2511,7 @@ mod tools_suite {
         let both = [ToolKind::Handicap, ToolKind::K6];
         let swapped = [ToolKind::K6, ToolKind::Handicap];
         for (i, c) in r.cases.iter().enumerate() {
-            let want = if i % 2 == 0 { both } else { swapped };
+            let want = if i == 1 || i == 4 { swapped } else { both };
             assert_eq!(c.tools.as_ref().unwrap().order, want, "{}", c.id);
             assert_eq!(c.tools.as_ref().unwrap().runs.len(), 2, "{}", c.id);
         }
@@ -2528,6 +2528,103 @@ mod tools_suite {
             .unwrap();
         assert_eq!(r.cases.len(), 1);
         assert_eq!(r.cases[0].tools.as_ref().unwrap().order, swapped);
+    }
+
+    fn jmeter_dummy_bin() -> ToolBin {
+        ToolBin {
+            kind: ToolKind::JMeter,
+            path: std::path::PathBuf::from("/nonexistent/jmeter"),
+            version: "5.6.3".to_string(),
+        }
+    }
+
+    fn ran_without_load(kind: ToolKind) -> ToolRun {
+        ToolRun {
+            kind,
+            state: RunState::Failed("종료 코드 1".to_string()),
+            requests: 0,
+            new_conn_requests: 0,
+            wake: None,
+            stalls: None,
+            side: None,
+            log: None,
+            may_still_run: false,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn three_tools_run_in_the_rotated_order() {
+        use ToolKind::{Handicap, JMeter, K6};
+        let stub = run_stub_with(StubCfg {
+            scenario_id: "../../api/x",
+            ..cfg(0, "completed", true)
+        })
+        .await;
+        let target = Target::attach(&stub.base).await.unwrap();
+        let ids: Vec<&str> = suite(Suite::Tools).iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["fixed", "errors", "slow_body", "arrival", "spread"]);
+
+        let called = std::sync::Mutex::new(Vec::<(String, ToolKind)>::new());
+        let runner = async |kind: ToolKind, _: &ToolBin, spec: &CaseSpec, _: &ToolEnv<'_>| {
+            called.lock().unwrap().push((spec.id.to_string(), kind));
+            ran_without_load(kind)
+        };
+
+        let all = Bounds {
+            tools: Some(vec![
+                (ToolKind::K6, ToolPlan::Use(dummy_bin())),
+                (ToolKind::JMeter, ToolPlan::Use(jmeter_dummy_bin())),
+            ]),
+            ..Bounds::default()
+        };
+        let r = run_suite_with_runner(&target, Suite::Tools, false, &all, &runner)
+            .await
+            .unwrap();
+        let want: [&[ToolKind]; 5] = [
+            &[Handicap, K6, JMeter],
+            &[K6, JMeter, Handicap],
+            &[JMeter, Handicap, K6],
+            &[Handicap, K6, JMeter],
+            &[K6, JMeter, Handicap],
+        ];
+        let mut want_calls = Vec::new();
+        for (i, c) in r.cases.iter().enumerate() {
+            assert_eq!(c.tools.as_ref().unwrap().order, want[i], "{}", c.id);
+            for k in want[i].iter().filter(|k| **k != Handicap) {
+                want_calls.push((c.id.to_string(), *k));
+            }
+        }
+        assert_eq!(*called.lock().unwrap(), want_calls);
+        assert_eq!(r.tools.len(), 2);
+
+        called.lock().unwrap().clear();
+        let no_k6 = Bounds {
+            tools: Some(vec![
+                (ToolKind::K6, ToolPlan::Skip(NOT_FOUND)),
+                (ToolKind::JMeter, ToolPlan::Use(jmeter_dummy_bin())),
+            ]),
+            ..Bounds::default()
+        };
+        let r = run_suite_with_runner(&target, Suite::Tools, false, &no_k6, &runner)
+            .await
+            .unwrap();
+        let want: [&[ToolKind]; 5] = [
+            &[Handicap, JMeter],
+            &[JMeter, Handicap],
+            &[JMeter, Handicap],
+            &[Handicap, JMeter],
+            &[JMeter, Handicap],
+        ];
+        for (i, c) in r.cases.iter().enumerate() {
+            assert_eq!(c.tools.as_ref().unwrap().order, want[i], "{}", c.id);
+        }
+        assert_eq!(r.tools.len(), 2);
+        assert_eq!(r.tools[0].kind, K6);
+        assert_eq!(r.tools[0].skipped, Some(NOT_FOUND));
+        assert_eq!(r.tools[1].kind, JMeter);
+        assert_eq!(r.tools[1].version.as_deref(), Some("5.6.3"));
+        assert_eq!(r.tools[1].skipped, None);
+        assert!(called.lock().unwrap().iter().all(|(_, k)| *k == JMeter));
     }
 
     #[tokio::test(flavor = "multi_thread")]

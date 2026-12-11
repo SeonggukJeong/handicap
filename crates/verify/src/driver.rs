@@ -19,7 +19,7 @@ use crate::server::TruthServer;
 use crate::tolerance::{Tolerances, default_edge_margin_ms};
 use crate::tools::{ALL_TOOLS, Side, ToolKind, ToolRow, build_rows, order_for, truth_of};
 use crate::tools_proc::ScratchDir;
-use crate::tools_run::{RunState, ToolBin, ToolRun, run_k6_case};
+use crate::tools_run::{RunState, ToolBin, ToolRun, run_tool_case};
 use crate::wake::{Stalls, WakeDelay, WakeProbe, stall_limit_us};
 
 pub const MIN_VERSION: (u64, u64, u64) = (0, 19, 0);
@@ -901,9 +901,10 @@ pub async fn run_tool(
     env: &ToolEnv<'_>,
 ) -> ToolRun {
     match kind {
-        ToolKind::K6 => {
+        ToolKind::K6 | ToolKind::JMeter => {
             let limit = Duration::from_secs(spec.duration_secs + RUN_EXTRA_SECS);
-            run_k6_case(
+            run_tool_case(
+                kind,
                 env.server,
                 bin,
                 spec,
