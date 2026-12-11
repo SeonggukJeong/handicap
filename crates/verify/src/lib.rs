@@ -14,6 +14,7 @@ pub mod stats;
 pub mod structure;
 pub mod tolerance;
 pub mod tools;
+pub mod tools_jmeter;
 pub mod tools_k6;
 pub mod tools_proc;
 pub mod tools_run;

@@ -59,15 +59,19 @@ pub const K6_ARGS: [&str; 7] = [
     SCRIPT_NAME,
 ];
 
-/// 정답 서버의 `/t/<case_key>`를 `Load`대로 두드리는 k6 스크립트.
 /// `case_key`는 이 크레이트가 만든 값이라 `[A-Za-z0-9_-]`뿐이다 — 다른 글자는 `_`로 바꾼다.
-pub fn script(addr: SocketAddr, case_key: &str, load: Load) -> String {
+pub(crate) fn safe_key(case_key: &str) -> String {
     let allowed = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     debug_assert!(case_key.chars().all(allowed), "case_key: {case_key}");
-    let key: String = case_key
+    case_key
         .chars()
         .map(|c| if allowed(c) { c } else { '_' })
-        .collect();
+        .collect()
+}
+
+/// 정답 서버의 `/t/<case_key>`를 `Load`대로 두드리는 k6 스크립트.
+pub fn script(addr: SocketAddr, case_key: &str, load: Load) -> String {
+    let key = safe_key(case_key);
     let scenario = match load {
         Load::Vus { vus, secs } => {
             format!("{{ executor: 'constant-vus', vus: {vus}, duration: '{secs}s' }}")
