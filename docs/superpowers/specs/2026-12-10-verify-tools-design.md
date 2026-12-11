@@ -164,7 +164,7 @@
   | 초당 `r`회 · 슬롯 `m` · `s`초 (`arrival`) | 실행기 `constant-arrival-rate`, `rate: r`, `timeUnit: 1s`, `duration: s초`, `preAllocatedVUs: m`, `maxVUs: m` | `OpenModelThreadGroup` — 일정 `rate(r/sec) even_arrivals(s sec)` (슬롯 상한 없음 · 요청마다 새 연결, J8) |
 
   세 도구 모두 `GET`, HTTP/1.1, 요청 본문·덧붙인 머리 없음, 리다이렉트 따라가지 않음이다(k6는 요청에 `redirects: 0`, JMeter는 `follow_redirects`·`auto_redirects` 모두 `false`). 연결은 재사용한다 — JMeter의 `arrival`만 J8대로 요청마다 새 연결이다.
-- **R7** k6를 띄울 때는 이름이 `K6_`로 시작하는 환경 변수를 물려주지 않는다(k6는 환경 변수를 스크립트의 설정보다 앞세운다 — 부하 조건이 바뀌거나 결과가 밖으로 나갈 수 있다; JMeter는 `JVM_ARGS`·`JMETER_OPTS`·`HEAP`). k6에는 `--quiet --no-color --no-usage-report`를 주고 `--new-machine-readable-summary`와 응답 본문을 버리는 설정(`discardResponseBodies`)은 주지 않는다. JMeter는 `-n -t <계획> -l <결과> -j <로그>`에 `-Jjmeter.save.saveservice.output_format=csv`·`-Jjmeter.save.saveservice.print_field_names=true`를 주어 돌린다. 계획 파일에는 결과를 듣는 요소(리스너)·검사·타이머를 넣지 않는다. JMeter는 판 번호를 물을 때를 포함해 늘 작업 폴더를 임시 폴더(R8b)로 두고 띄운다 — 부른 자리에 `jmeter.log`를 남기지 않게(J10).
+- **R7** k6를 띄울 때는 이름이 `K6_`로 시작하는 환경 변수를 물려주지 않는다(k6는 환경 변수를 스크립트의 설정보다 앞세운다 — 부하 조건이 바뀌거나 결과가 밖으로 나갈 수 있다; JMeter는 `JVM_ARGS`·`JMETER_OPTS`·`HEAP`). k6에는 `--quiet --no-color --no-usage-report --config config.json`을 주고(`config.json`은 임시 폴더에 검증 도구가 쓰는 `{}`다 — 주지 않으면 k6가 홈 폴더의 설정 파일을 읽고 그 `out`·부하 설정을 따른다: k6 2.4.0에서 가짜 홈 폴더로 실측, 2026-12-11 보안 리뷰) `--new-machine-readable-summary`와 응답 본문을 버리는 설정(`discardResponseBodies`)은 주지 않는다. JMeter는 `-n -t <계획> -l <결과> -j <로그>`에 `-Jjmeter.save.saveservice.output_format=csv`·`-Jjmeter.save.saveservice.print_field_names=true`를 주어 돌린다. 계획 파일에는 결과를 듣는 요소(리스너)·검사·타이머를 넣지 않는다. JMeter는 판 번호를 물을 때를 포함해 늘 작업 폴더를 임시 폴더(R8b)로 두고 띄운다 — 부른 자리에 `jmeter.log`를 남기지 않게(J10).
 - **R8** k6 스크립트는 검증 도구가 만든 임시 폴더(`create_private_dir`)에 쓰고, 결과 JSON도 그 폴더에 받는다. 스크립트는 `handleSummary`로 결과를 상대 경로 `summary.json`에 쓰고(k6의 작업 폴더 = 그 임시 폴더, T10), `summaryTrendStats`에 `min`·`avg`·`med`·`p(90)`·`p(95)`·`p(99)`·`max`·`count`를 주며, 상태 코드별 수를 세는 카운터 다섯을 둔다(`st_200`·`st_404`·`st_500`·`st_0`·`st_other`). 스크립트에 넣는 값은 정답 서버 주소·시험 id·숫자 설정뿐이고 모두 검증 도구가 만든 값이다. 임시 폴더는 판이 끝나거나 Ctrl-C로 끊겨도 지운다(띄운 컨트롤러의 임시 폴더와 같은 방식).
 - **R8b** JMeter의 계획 파일(R6의 틀 둘)·결과 파일·로그도 같은 임시 폴더에 둔다. 계획 파일에 넣는 값도 검증 도구가 만든 값뿐이다.
 
@@ -231,7 +231,7 @@
 ### 바깥에서 온 값
 
 - **R22** 도구의 결과 파일은 바깥에서 온 값이다: 크기 상한(`MAX_BODY`) 안에서만 읽고, 수는 유한하고 0 이상인지 본 뒤에만 계산·표시한다. JTL은 줄 수 상한(정답 서버의 `RECORD_CAP`과 같은 2,000,000)을 두고, 머리글에서 칸의 자리를 찾고(자리로 못박지 않는다), 따옴표로 싼 칸을 CSV 규칙대로 읽는다. 상태 코드 줄은 다섯으로 정해져 있어(R9) 바깥에서 온 값으로 줄이 늘지 않는다. 결과의 글자를 보고서·`raw.json`·터미널에 옮기는 자리는 없다.
-- **R23** 검증 도구가 도구에 넘기는 주소는 정답 서버의 루프백 주소뿐이다. k6에는 `--no-usage-report`를 준다(T7).
+- **R23** 검증 도구가 도구에 넘기는 주소는 정답 서버의 루프백 주소뿐이다. k6에는 `--no-usage-report`와 `--config config.json`(R7)을 준다(T7).
 
 ### 문서
 
