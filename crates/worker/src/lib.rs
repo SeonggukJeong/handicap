@@ -1,3 +1,5 @@
+mod health;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -139,6 +141,7 @@ async fn execute_assignment(
 ) -> anyhow::Result<()> {
     let assignment = link.assignment;
     let run_id = assignment.run_id.clone();
+    let wants_health = assignment.wants_health;
     let tx = link.tx;
     let mut inbound_rx = link.inbound_rx;
     let inbound_fwd = link.inbound_fwd;
@@ -249,6 +252,9 @@ async fn execute_assignment(
         "starting engine run"
     );
 
+    // 엔진 시작 전에 띄운다 — 부하가 시작되는 순간부터 재야 한다.
+    let health = wants_health.then(|| health::start(tx.clone(), run_id.clone(), worker_id.clone()));
+
     let (win_tx, mut win_rx) = mpsc::channel::<MetricFlush>(32);
 
     let run_id_for_forwarder = run_id.clone();
@@ -295,6 +301,11 @@ async fn execute_assignment(
     // signal_task is NOT aborted here — caller owns it.
 
     forwarder.await.ok();
+
+    // 마지막 상태 줄까지 보낸 뒤 RunStatus를 보낸다.
+    if let Some(h) = health {
+        h.finish().await;
+    }
 
     // Phase::Aborted signals the controller to mark the run as aborted (matching
     // the REST abort path). The store's set_status has a guard against overwriting

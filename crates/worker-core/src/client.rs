@@ -186,7 +186,7 @@ fn register_message(
         hostname: hostname.to_string(),
         stable_id: stable,
         records_body: true,
-        reports_health: false,
+        reports_health: true,
     }
 }
 
@@ -601,6 +601,12 @@ mod register_tests {
         assert_eq!(r.token, "tok");
         assert_eq!(r.hostname, "host");
         assert!(r.stable_id);
+    }
+
+    #[test]
+    fn register_says_it_reports_health() {
+        let r = register_message("w", "r", 7, "tok", "host", true);
+        assert!(r.reports_health);
     }
 }
 

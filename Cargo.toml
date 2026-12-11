@@ -26,6 +26,7 @@ rust_xlsxwriter = "0.79"   # report XLSX export (prod) + test fixtures
 flate2 = "1"
 futures = "0.3"
 gethostname = "0.5"
+sysinfo = { version = "=0.36.1", default-features = false, features = ["system"] }
 hdrhistogram = { version = "7", features = ["serialization"] }
 hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
