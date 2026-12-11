@@ -306,6 +306,97 @@ fn interrupt_during_the_version_probe_cleans_up() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 판 번호를 물은 뒤 대상을 띄우는 동안 들어온 끊기 신호도 「중단됨」·130으로 끝나고 컨트롤러를 남기지 않는다.
+#[cfg(unix)]
+#[test]
+fn interrupt_between_probe_and_suite_is_not_swallowed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = out_dir("between-int");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let write_script = |name: &str, body: String| {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+        p
+    };
+    let k6 = write_script("k6", "#!/bin/sh\necho \"k6 v9.9.9\"\n".to_string());
+    let pid_file = dir.join("controller.pid");
+    let controller = write_script(
+        "controller",
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n",
+            pid_file.display()
+        ),
+    );
+
+    let mut child = bin()
+        .arg("--spawn")
+        .arg(&controller)
+        .arg("--worker-bin")
+        .arg(&controller)
+        .args(["--suite", "tools", "--only", "fixed", "--k6-bin"])
+        .arg(&k6)
+        .arg("--out")
+        .arg(dir.join("out"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let controller_pid = |file: &std::path::Path| -> Option<i32> {
+        std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    };
+    let alive = |pid: i32| {
+        let ps = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        !(stat.is_empty() || stat.starts_with('Z'))
+    };
+
+    std::thread::sleep(Duration::from_secs(2));
+    let sent = Command::new("/bin/kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let spawned = controller_pid(&pid_file);
+    let leaked_until = Instant::now() + Duration::from_secs(2);
+    let mut leaked = spawned.is_some_and(alive);
+    while leaked && Instant::now() < leaked_until {
+        std::thread::sleep(Duration::from_millis(50));
+        leaked = spawned.is_some_and(alive);
+    }
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Some(pid) = spawned.filter(|_| leaked) {
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let status = status.expect("끊기 신호 뒤 10초 안에 끝나지 않음");
+    assert_eq!(status.code(), Some(130));
+    assert!(spawned.is_some(), "가짜 컨트롤러가 뜨지 않음");
+    assert!(!leaked, "띄운 컨트롤러가 남음");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn relative_k6_bin_is_resolved_before_the_probe() {

@@ -98,11 +98,13 @@ async fn main() -> ExitCode {
         return ExitCode::from(USAGE_EXIT);
     }
 
+    let mut intr = std::pin::pin!(interrupted());
+
     let tools = if kind == Suite::Tools {
         // 판 번호 묻기(최대 30초)도 끊을 수 있게 한다 — 끊기면 future가 버려져 임시 폴더와 k6가 정리된다.
         let planned = tokio::select! {
             r = plan_k6(args.k6_bin.as_deref()) => Some(r),
-            _ = interrupted() => None,
+            _ = &mut intr => None,
         };
         match planned {
             Some(Ok(plan)) => Some(vec![(ToolKind::K6, plan)]),
@@ -116,49 +118,63 @@ async fn main() -> ExitCode {
         None
     };
 
-    let target = match (&args.spawn, &args.worker_bin, &args.controller) {
-        (Some(controller), Some(worker), None) => Target::spawn(controller, worker).await,
-        (None, None, Some(base)) => {
-            if let Err(e) = check_controller_url(base, args.allow_remote_controller) {
-                eprintln!("{e}");
-                return ExitCode::from(USAGE_EXIT);
-            }
-            if args.allow_remote_controller {
+    let connect = async {
+        let target = match (&args.spawn, &args.worker_bin, &args.controller) {
+            (Some(controller), Some(worker), None) => Target::spawn(controller, worker).await,
+            (None, None, Some(base)) => {
+                if let Err(e) = check_controller_url(base, args.allow_remote_controller) {
+                    eprintln!("{e}");
+                    return Err(USAGE_EXIT);
+                }
+                if args.allow_remote_controller {
+                    eprintln!(
+                        "--allow-remote-controller: 이 PC가 아닌 Handicap에도 붙는다. run이 다른 PC의 부하기에서 돌 수 있고, 그 run의 결과는 이 검사의 범위 밖이다."
+                    );
+                }
+                if args.allow_pool {
+                    eprintln!(
+                        "--allow-pool: 풀 모드 Handicap에도 붙는다. run이 다른 PC의 부하기에 맡겨질 수 있고, 그 run의 결과는 이 검사의 범위 밖이다."
+                    );
+                }
+                let mut specs = suite(kind);
+                if let Some(only) = &args.only {
+                    specs.retain(|c| c.id == only);
+                }
+                let (scenarios, runs) = attach_counts(&specs);
                 eprintln!(
-                    "--allow-remote-controller: 이 PC가 아닌 Handicap에도 붙는다. run이 다른 PC의 부하기에서 돌 수 있고, 그 run의 결과는 이 검사의 범위 밖이다."
+                    "붙을 대상: {base} — 시나리오를 최대 {scenarios}개, run을 최대 {runs}개 만든다(지우지 않는다). 비교 시험은 만든 시나리오를 고친다."
                 );
+                let opts = AttachOptions {
+                    allow_remote: args.allow_remote_controller,
+                    allow_pool: args.allow_pool,
+                };
+                Target::attach_with(base, opts).await
             }
-            if args.allow_pool {
+            _ => {
                 eprintln!(
-                    "--allow-pool: 풀 모드 Handicap에도 붙는다. run이 다른 PC의 부하기에 맡겨질 수 있고, 그 run의 결과는 이 검사의 범위 밖이다."
+                    "--spawn <컨트롤러> --worker-bin <워커> 또는 --controller <주소> 중 하나를 준다."
                 );
+                return Err(USAGE_EXIT);
             }
-            let mut specs = suite(kind);
-            if let Some(only) = &args.only {
-                specs.retain(|c| c.id == only);
-            }
-            let (scenarios, runs) = attach_counts(&specs);
-            eprintln!(
-                "붙을 대상: {base} — 시나리오를 최대 {scenarios}개, run을 최대 {runs}개 만든다(지우지 않는다). 비교 시험은 만든 시나리오를 고친다."
-            );
-            let opts = AttachOptions {
-                allow_remote: args.allow_remote_controller,
-                allow_pool: args.allow_pool,
-            };
-            Target::attach_with(base, opts).await
-        }
-        _ => {
-            eprintln!(
-                "--spawn <컨트롤러> --worker-bin <워커> 또는 --controller <주소> 중 하나를 준다."
-            );
-            return ExitCode::from(USAGE_EXIT);
-        }
+        };
+        Ok(target)
     };
-    let target = match target {
-        Ok(t) => t,
-        Err(e) => {
+    // 대상을 띄우는 동안(컨트롤러가 뜨기를 최대 30초씩 기다린다)도 끊을 수 있다 — future가 버려지면
+    // 띄우던 컨트롤러와 임시 폴더는 `Target`의 `Drop`이 정리한다.
+    let connected = tokio::select! {
+        r = connect => Some(r),
+        _ = &mut intr => None,
+    };
+    let target = match connected {
+        Some(Ok(Ok(t))) => t,
+        Some(Ok(Err(e))) => {
             eprintln!("대상에 붙지 못함: {e:#}");
             return ExitCode::from(USAGE_EXIT);
+        }
+        Some(Err(code)) => return ExitCode::from(code),
+        None => {
+            eprintln!("중단됨");
+            return ExitCode::from(INTERRUPTED_EXIT);
         }
     };
 
@@ -173,7 +189,7 @@ async fn main() -> ExitCode {
     // select!가 끝나면 진 쪽 future(target을 빌린 시험 묶음)는 이미 버려져 있다.
     let finished = tokio::select! {
         r = run_suite_with(&target, kind, args.dump_requests, &bounds) => Some(r),
-        _ = interrupted() => None,
+        _ = &mut intr => None,
     };
     let Some(result) = finished else {
         let slot = target.in_flight();
@@ -256,9 +272,13 @@ async fn plan_k6(given: Option<&std::path::Path>) -> Result<ToolPlan, u8> {
 
 /// Ctrl-C, 유닉스에서는 SIGTERM·SIGHUP도. 도구 프로세스는 자기 묶음에 있어 이 프로세스가 신호로 그냥
 /// 죽으면 `Drop`이 돌지 않아 남는다. 신호 처리기를 만들지 못하면 그 신호만 빼고 듣는다.
+///
+/// 처리기는 이 함수를 부르는 순간 깔린다(돌려준 future를 처음 poll할 때가 아니다) — 신호 듣기는 만든 뒤에
+/// 온 신호만 보므로, 한 번 만든 future를 끝까지 같이 써야 그 사이에 온 신호가 버려지지 않는다.
 #[cfg(unix)]
-async fn interrupted() {
+fn interrupted() -> impl std::future::Future<Output = ()> {
     use tokio::signal::unix::{SignalKind, signal};
+    let mut int = signal(SignalKind::interrupt()).ok();
     let mut term = signal(SignalKind::terminate()).ok();
     let mut hup = signal(SignalKind::hangup()).ok();
     async fn next(s: &mut Option<tokio::signal::unix::Signal>) {
@@ -269,16 +289,20 @@ async fn interrupted() {
             None => std::future::pending().await,
         }
     }
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = next(&mut term) => {}
-        _ = next(&mut hup) => {}
+    async move {
+        tokio::select! {
+            _ = next(&mut int) => {}
+            _ = next(&mut term) => {}
+            _ = next(&mut hup) => {}
+        }
     }
 }
 
 #[cfg(not(unix))]
-async fn interrupted() {
-    let _ = tokio::signal::ctrl_c().await;
+fn interrupted() -> impl std::future::Future<Output = ()> {
+    async {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 fn write_outputs(out: &std::path::Path, result: &mut SuiteResult) -> anyhow::Result<()> {
