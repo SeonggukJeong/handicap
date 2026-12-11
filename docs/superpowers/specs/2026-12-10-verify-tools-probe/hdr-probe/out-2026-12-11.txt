@@ -1,0 +1,24 @@
+# round 0 raw: records 6000 new-conn 20
+raw  write-before→first-byte	n=6000	min+118	mean+133	p50+128	p90+143	p99+179	max+201	(truth mean 11266 max 22118)
+raw  write-after →first-byte	n=6000	min+97	mean+115	p50+115	p90+118	p99+148	max+149	(truth mean 11266 max 22118)
+# round 0 reqwest: records 6000 new-conn 4
+reqwest send().await        	n=6000	min+136	mean+172	p50+156	p90+202	p99+247	max+717	(truth mean 11275 max 17544)
+# round 0 reqwest closed: records 8660 new-conn 20
+closed first-on-conn        	n=20	min+3705	mean+1444	p50+969	p90+1092	p99+821	max+354	(truth mean 22673 max 24090)
+closed rest                 	n=8640	min+198	mean+442	p50+283	p90+625	p99+1057	max+2586	(truth mean 22673 max 24090)
+# round 1 raw: records 6000 new-conn 20
+raw  write-before→first-byte	n=6000	min+93	mean+125	p50+127	p90+131	p99+123	max+135	(truth mean 11262 max 13347)
+raw  write-after →first-byte	n=6000	min+86	mean+109	p50+115	p90+110	p99+109	max+103	(truth mean 11262 max 13347)
+# round 1 reqwest: records 6000 new-conn 3
+reqwest send().await        	n=6000	min+93	mean+177	p50+159	p90+207	p99+230	max+1390	(truth mean 11268 max 12838)
+# round 1 reqwest closed: records 8660 new-conn 20
+closed first-on-conn        	n=20	min+2726	mean+371	p50-11	p90-60	p99-419	max-1115	(truth mean 22699 max 24374)
+closed rest                 	n=8640	min+264	mean+424	p50+278	p90+558	p99+872	max+1426	(truth mean 22699 max 24374)
+# round 2 raw: records 6000 new-conn 20
+raw  write-before→first-byte	n=6000	min+90	mean+127	p50+126	p90+133	p99+131	max+124	(truth mean 11268 max 12957)
+raw  write-after →first-byte	n=6000	min+70	mean+111	p50+113	p90+105	p99+114	max+106	(truth mean 11268 max 12957)
+# round 2 reqwest: records 6000 new-conn 4
+reqwest send().await        	n=6000	min+168	mean+177	p50+162	p90+210	p99+241	max+458	(truth mean 11272 max 12774)
+# round 2 reqwest closed: records 8660 new-conn 20
+closed first-on-conn        	n=20	min+2963	mean+747	p50+379	p90+271	p99-126	max-404	(truth mean 22616 max 24026)
+closed rest                 	n=8640	min+312	mean+474	p50+370	p90+643	p99+1143	max+2859	(truth mean 22616 max 24026)
