@@ -207,13 +207,15 @@ mod tests {
             health(
                 "w1",
                 &run,
-                vec![second(t + 86_401), second(t - 86_401), second(t)],
+                // 미래 쪽은 402: 테스트가 t를 읽은 뒤 ingest가 시계를 다시 읽을 때
+                // 다음 초로 넘어가 있어도 차이가 86_400을 넘는다.
+                vec![second(t + 86_402), second(t - 86_401), second(t)],
             ),
         )
         .await;
         let rows = health_seconds(&db, &run).await.unwrap();
         assert_eq!(rows.len(), 1, "{rows:?}");
-        assert!((rows[0].ts_second - t).abs() <= 2);
+        assert_eq!(rows[0].ts_second, t);
     }
 
     #[tokio::test]

@@ -61,9 +61,14 @@ impl SysReader for SysinfoReader {
         let now = Instant::now();
         let cpu_fresh = now.duration_since(self.last_cpu_refresh) >= MINIMUM_CPU_UPDATE_INTERVAL;
         self.sys.refresh_memory();
+        let (used_mem_bytes, swap_used_bytes) = mem_reading(
+            self.sys.total_memory(),
+            self.sys.used_memory(),
+            self.sys.used_swap(),
+        );
         let mut out = SysReading {
-            used_mem_bytes: Some(self.sys.used_memory()),
-            swap_used_bytes: Some(self.sys.used_swap()),
+            used_mem_bytes,
+            swap_used_bytes,
             ..SysReading::default()
         };
         let kind = if cpu_fresh {
@@ -80,13 +85,24 @@ impl SysReader for SysinfoReader {
             self.sys
                 .refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, kind);
             if let Some(p) = self.sys.process(pid) {
-                out.proc_mem_bytes = Some(p.memory());
+                // 도는 프로세스의 상주 메모리가 0일 수는 없다 — 0은 못 읽은 것이다.
+                out.proc_mem_bytes = Some(p.memory()).filter(|&m| m > 0);
                 if cpu_fresh {
                     out.proc_cpu_permille = proc_permille(p.cpu_usage(), self.cpu_count);
                 }
             }
         }
         out
+    }
+}
+
+/// PC 메모리 칸 둘. 전체 메모리가 0이면 못 읽은 것이라 둘 다 None(그때의 스왑 값도 믿을 수
+/// 없다). 읽었으면 스왑 0도 진짜 값이다.
+pub(crate) fn mem_reading(total: u64, used: u64, swap: u64) -> (Option<u64>, Option<u64>) {
+    if total == 0 {
+        (None, None)
+    } else {
+        (Some(used), Some(swap))
     }
 }
 
@@ -139,6 +155,13 @@ mod tests {
         assert!(s.used_mem_bytes.is_some_and(|v| v > 0), "{s:?}");
         assert!(s.proc_mem_bytes.is_some_and(|v| v > 0), "{s:?}");
         assert!(s.sys_cpu_permille.is_some_and(|v| v <= 1000), "{s:?}");
+    }
+
+    #[test]
+    fn mem_reading_is_none_when_total_is_zero() {
+        assert_eq!(mem_reading(0, 0, 0), (None, None));
+        assert_eq!(mem_reading(100, 40, 0), (Some(40), Some(0)));
+        assert_eq!(mem_reading(100, 0, 7), (Some(0), Some(7)));
     }
 
     #[test]

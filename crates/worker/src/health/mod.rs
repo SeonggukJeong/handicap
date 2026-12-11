@@ -70,14 +70,18 @@ impl DelayProbe {
     }
 }
 
-/// 「같은 초 번호는 한 번만」: 줄의 초 = now_unix_s − 1. 앞서 낸 초보다 클 때만 Some.
+/// 「같은 초 번호는 한 번만」: 줄의 초 = now_unix_s − 1. 앞서 낸 초(처음엔 시작 초 − 1)보다
+/// 클 때만 Some.
 pub(crate) struct SecondClock {
     last: Option<i64>,
 }
 
 impl SecondClock {
-    pub(crate) fn new() -> Self {
-        Self { last: None }
+    /// 시작한 초(`start_unix_s`)보다 앞선 초의 줄은 내지 않는다 — 재기 시작 전에 끝난 초다.
+    pub(crate) fn starting_at(start_unix_s: i64) -> Self {
+        Self {
+            last: Some(start_unix_s - 1),
+        }
     }
 
     pub(crate) fn line_second(&mut self, now_unix_s: i64) -> Option<i64> {
@@ -217,7 +221,8 @@ fn measure_loop(
     {
         return;
     }
-    let mut clock = SecondClock::new();
+    let mut clock =
+        SecondClock::starting_at(i64::try_from(unix_now().as_secs()).unwrap_or(i64::MAX));
     loop {
         let now = unix_now();
         let until_boundary =
@@ -354,12 +359,21 @@ mod tests {
 
     #[test]
     fn second_clock_never_repeats_or_goes_back() {
-        let mut c = SecondClock::new();
+        let mut c = SecondClock::starting_at(99);
         assert_eq!(c.line_second(100), Some(99));
         assert_eq!(c.line_second(100), None);
         assert_eq!(c.line_second(101), Some(100));
         assert_eq!(c.line_second(99), None);
         assert_eq!(c.line_second(105), Some(104));
+    }
+
+    #[test]
+    fn second_clock_starting_at_never_emits_a_second_before_start() {
+        let mut c = SecondClock::starting_at(100);
+        assert_eq!(c.line_second(100), None);
+        assert_eq!(c.line_second(101), Some(100));
+        assert_eq!(c.line_second(101), None);
+        assert_eq!(c.line_second(102), Some(101));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -393,14 +407,81 @@ mod tests {
     async fn finish_sends_everything_then_stops() {
         let (tx, mut rx) = mpsc::channel::<WorkerMessage>(64);
         let task = start_fake(tx.clone());
-        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        tokio::time::sleep(Duration::from_millis(2_300)).await;
         task.finish().await;
-        while rx.try_recv().is_ok() {}
+        let mut lines = 0;
+        while let Ok(m) = rx.try_recv() {
+            lines += health_of(m).seconds.len();
+        }
+        assert!(lines >= 1, "finish 뒤에 받은 줄이 없다");
         tokio::time::sleep(Duration::from_millis(1_100)).await;
         assert!(matches!(
             rx.try_recv(),
             Err(TryRecvError::Empty | TryRecvError::Disconnected)
         ));
+        drop(tx);
+    }
+
+    /// `read()`가 풀려날 때까지 멈추는 가짜. 들어갔다는 신호를 보내고, 풀어 주는 신호를 기다린다.
+    struct BlockingReader {
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+        first: bool,
+    }
+    impl SysReader for BlockingReader {
+        fn host(&mut self) -> (u32, u64) {
+            (8, 17_179_869_184)
+        }
+        fn read(&mut self) -> SysReading {
+            if !self.first {
+                return SysReading::default();
+            }
+            self.first = false;
+            let _ = self.entered.send(());
+            let _ = self.release.recv();
+            SysReading {
+                swap_used_bytes: Some(4242),
+                ..SysReading::default()
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finish_waits_for_the_line_in_flight() {
+        let (tx, mut rx) = mpsc::channel::<WorkerMessage>(64);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let task = start_with(
+            tx.clone(),
+            "run-1".into(),
+            "w-1".into(),
+            "host-x".into(),
+            Box::new(BlockingReader {
+                entered: entered_tx,
+                release: release_rx,
+                first: true,
+            }),
+        );
+        tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(3)))
+            .await
+            .unwrap()
+            .expect("read()에 들어가지 못했다");
+        let finishing = tokio::spawn(task.finish());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), finishing)
+            .await
+            .expect("finish가 2초 안에 돌아오지 않았다")
+            .unwrap();
+        let mut marked = 0;
+        while let Ok(m) = rx.try_recv() {
+            marked += health_of(m)
+                .seconds
+                .iter()
+                .filter(|s| s.swap_used_bytes == Some(4242))
+                .count();
+        }
+        assert_eq!(marked, 1, "재던 줄이 finish가 돌아온 뒤 채널에 있어야 한다");
         drop(tx);
     }
 
