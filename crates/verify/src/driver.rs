@@ -888,7 +888,7 @@ fn skipped_run(kind: ToolKind) -> ToolRun {
 /// Handicap 앞(또는 뒤)의 도구들을 차례로 돌려 `out`에 더한다. 멈춤이 켜져 있으면 돌리지 않고 「돌리지 않음」으로 적는다.
 #[allow(clippy::too_many_arguments)]
 async fn run_group(
-    bins: &[&ToolBin],
+    bins: &[(ToolKind, &ToolBin)],
     server: &TruthServer,
     spec: &CaseSpec,
     scratch: &ScratchDir,
@@ -897,12 +897,12 @@ async fn run_group(
     tool_halted: &mut bool,
     out: &mut Vec<ToolRun>,
 ) {
-    for bin in bins {
+    for (kind, bin) in bins {
         if *tool_halted {
-            out.push(skipped_run(bin.kind));
+            out.push(skipped_run(*kind));
             continue;
         }
-        let run = match bin.kind {
+        let run = match kind {
             ToolKind::K6 => {
                 let limit = Duration::from_secs(spec.duration_secs + RUN_EXTRA_SECS);
                 run_k6_case(server, bin, spec, scratch, limit, os, keep_records).await
@@ -1484,9 +1484,9 @@ pub async fn run_suite_with(
         let tool_ctx = bounds.tools.as_deref().zip(scratch.as_ref());
         let mut full_order = Vec::new();
         let mut tool_runs: Vec<ToolRun> = Vec::new();
-        let mut back: Vec<&ToolBin> = Vec::new();
+        let mut back: Vec<(ToolKind, &ToolBin)> = Vec::new();
         if let Some((plans, scratch)) = tool_ctx {
-            let mut front: Vec<&ToolBin> = Vec::new();
+            let mut front: Vec<(ToolKind, &ToolBin)> = Vec::new();
             let mut handicap_seen = false;
             for k in order_for(position, &ALL_TOOLS) {
                 if k == ToolKind::Handicap {
@@ -1501,9 +1501,9 @@ pub async fn run_suite_with(
                 let Some(bin) = planned else { continue };
                 full_order.push(k);
                 if handicap_seen {
-                    back.push(bin);
+                    back.push((k, bin));
                 } else {
-                    front.push(bin);
+                    front.push((k, bin));
                 }
             }
             run_group(

@@ -2425,6 +2425,70 @@ mod tools_suite {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn front_k6_runs_before_handicap_halts() {
+        let stub = run_stub(0, "running", false).await;
+        let target = Target::attach(&stub.base).await.unwrap();
+        let scratch = ScratchDir::create().unwrap();
+        let marker = scratch.path().join("marker");
+        let mut bounds = tools_bounds(ToolPlan::Use(fake_k6(scratch.path(), &marker)));
+        bounds.run_limit = Some(Duration::from_secs(1));
+        bounds.stop = Duration::from_secs(1);
+        let ids: Vec<&str> = suite(Suite::Tools).iter().map(|s| s.id).collect();
+        bounds.only = Some(ids[1].to_string());
+        let r = run_suite_with(&target, Suite::Tools, false, &bounds)
+            .await
+            .unwrap();
+        assert_eq!(r.cases.len(), 1);
+        let c = &r.cases[0];
+        assert_eq!(
+            c.tools.as_ref().unwrap().order,
+            [ToolKind::K6, ToolKind::Handicap]
+        );
+        assert_eq!(
+            marker_lines(&marker),
+            1,
+            "k6가 Handicap보다 먼저 돌지 않았다"
+        );
+        assert!(
+            matches!(state_of(c, ToolKind::K6), RunState::Failed(m) if m == "종료 코드 1"),
+            "{:?}",
+            state_of(c, ToolKind::K6)
+        );
+        assert!(
+            matches!(&c.outcome, CaseOutcome::ExecFailed(m) if m == "run이 끝나지 않음"),
+            "Handicap 결과가 다름"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn run_is_recorded_under_the_planned_kind() {
+        let stub = run_stub_with(StubCfg {
+            scenario_id: "../../api/x",
+            ..cfg(0, "completed", true)
+        })
+        .await;
+        let target = Target::attach(&stub.base).await.unwrap();
+        let scratch = ScratchDir::create().unwrap();
+        let marker = scratch.path().join("marker");
+        let mut bin = fake_k6(scratch.path(), &marker);
+        bin.kind = ToolKind::Handicap;
+        let bounds = tools_bounds(ToolPlan::Use(bin));
+        let r = run_suite_with(&target, Suite::Tools, false, &bounds)
+            .await
+            .unwrap();
+        for c in &r.cases {
+            let t = c.tools.as_ref().unwrap();
+            assert_eq!(t.runs.len(), 2, "{}", c.id);
+            assert!(
+                matches!(state_of(c, ToolKind::K6), RunState::Failed(m) if m == "종료 코드 1"),
+                "{}: {:?}",
+                c.id,
+                state_of(c, ToolKind::K6)
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn tool_order_follows_position_before_only() {
         let stub = run_stub_with(StubCfg {
             scenario_id: "../../api/x",
