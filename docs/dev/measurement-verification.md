@@ -1699,9 +1699,69 @@ node scripts/verify-print/run.mjs --controller http://127.0.0.1:<포트> --pair 
 
 ## 9. 다른 도구와 견주기(verify-tools)
 
-`just verify-tools`(= `handicap-verify --suite tools`)는 시험 다섯(`fixed`·`errors`·`slow_body`·`arrival`·`spread`)을 Handicap과 k6로 차례를 돌려 가며 같은 정답 서버에 걸고, 도구마다 정답과의 차이를 `raw.json`의 `tools`와 터미널에 싣는다. k6가 PATH에 없으면 「k6 돌리지 않음 · 견줄 수 없음」으로 기존 맞대기만 한다. 보고서 HTML의 표는 조각 C에서 넣는다. 설계 `docs/superpowers/specs/2026-12-10-verify-tools-design.md`, 판단·연기 roadmap §B129.
+`just verify-tools`(= `handicap-verify --suite tools`)는 시험 다섯(`fixed`·`errors`·`slow_body`·`arrival`·`spread`)을 Handicap·k6·JMeter로 차례를 돌려 가며 같은 정답 서버에 걸고, 도구마다 정답과의 차이를 `raw.json`의 `tools`와 터미널에 싣는다. 없는 도구는 「돌리지 않음」으로 빠지고 있는 도구하고만 견준다(둘 다 없으면 「견줄 수 없음」으로 기존 맞대기만 한다). 보고서 HTML의 표는 조각 C에서 넣는다. 설계 `docs/superpowers/specs/2026-12-10-verify-tools-design.md`, 판단·연기 roadmap §B129(k6)·§B130(JMeter).
 
-### 실측 (2026-12-11, macOS arm64, k6 2.4.0, 릴리스 빌드)
+### 쓰는 법
+
+- k6: PATH에 있으면 쓴다(`brew install k6`). 다른 실행 파일은 `--k6-bin <경로>`.
+- JMeter: Apache JMeter를 내려받아 풀고 `just verify-tools --jmeter-bin <apache-jmeter 폴더>/bin/jmeter`. PATH에 `jmeter`가 있으면 인자 없이도 쓴다. Java가 있어야 한다(실측은 OpenJDK 17.0.17 · JMeter 5.6.3).
+- 준 경로의 도구가 판 번호를 내지 못하면 run을 만들기 전에 사용법 오류(종료 코드 2)로 끝난다. 판 번호를 묻다가 띄운 프로세스가 끝나지 않으면 종료 코드 1로 끝난다(PATH에서 찾은 도구도 같다).
+- 도는 차례는 시험 자리마다 돈다: 자리 0·3 = Handicap · k6 · JMeter, 1·4 = k6 · JMeter · Handicap, 2 = JMeter · Handicap · k6. 없는 도구는 차례에서 빠질 뿐이다.
+
+### JMeter의 값은 어디서 오는가
+
+근거는 spec의 실측 표(J1–J19, 스크립트·받아 둔 결과는 `docs/superpowers/specs/2026-12-10-verify-tools-probe/`).
+
+- 결과 파일(JTL, CSV)에서 `elapsed`·`responseCode` 두 칸만 읽는다. 다른 칸(`responseMessage` 등 바깥에서 온 글)은 어디에도 싣지 않는다.
+- 요청 수 = JTL의 줄 수. 상태 코드 = `responseCode`가 100–599인 줄. 숫자가 아닌 글(`Non HTTP response code: …`)은 「응답 없음」으로 세고 응답 시간 표본에 넣지 않는다(J12·J13).
+- 본문까지 = `elapsed`(정수 ms, 본문을 다 받을 때까지 — J3·J4). 그래서 JMeter의 자릿수는 1ms이고 표시의 여유에 1,000µs가 더해진다.
+- 헤더까지 = 「해당 없음」. JMeter의 `Latency`는 응답 머리까지의 시간이 아니다(J5). 헤더까지 줄의 표시는 k6하고만 견준다.
+- JTL이 16 MiB나 2,000,000줄을 넘거나 표본이 0건이면 「실행 실패: 결과를 읽지 못함」이다(그 도구만 — 다른 도구와 다음 시험은 돈다).
+
+### `arrival`은 JMeter만 조건이 다르다
+
+초당 도착 수 고정을 JMeter는 `OpenModelThreadGroup`으로 건다(J8). 세 가지가 Handicap·k6와 다르다 — 이 시험의 JMeter 값을 볼 때 함께 읽는다.
+
+- **요청마다 새 연결을 맺는다** — 모든 `elapsed`가 연결 맺는 시간을 품는다(실측: 6,000건에 새 연결 6,000).
+- **동시에 도는 수의 상한이 없다**(Handicap·k6는 20).
+- **일정이 끝나면 진행 중인 요청을 끊는다**(J12) — 끝에서 1–2건이 「응답 없음」으로 남는다(정답 서버의 기록도 같은 수다).
+
+### 실측 — 세 도구 (2026-12-11, macOS arm64, k6 2.4.0 · JMeter 5.6.3 · OpenJDK 17.0.17, 릴리스 빌드, 커밋 `b9124b6b`)
+
+- 전체 다섯 번(11:44:18Z–12:20:23Z, 한 번에 433초): 기존 맞대기 260 / 260 × 5, 도구 실행 실패 0건 × 5. 잠든 구간 없음(`pmset -g log`).
+- 건수 줄: 세 도구 모두 정답과 같았다(요청 수·상태 코드·응답 없음). 표시 없음.
+- 「Handicap의 차이가 가장 큼」 표시: 판마다 16·16·17·17·20개. **모두 헤더까지 줄**이다(k6하고만 견주는 줄). 본문까지 줄에는 한 번도 붙지 않았다 — 조각 A에서 붙던 `arrival` 본문까지 줄·최대 줄은 JMeter의 차이가 더 커서 빠졌다.
+- 다섯 번 가운데 세 번 넘게 붙은 (시험, 줄): `arrival` 헤더까지 일곱 줄 모두(3–5번), `slow_body` 헤더까지 일곱 줄 모두(3–5번), `spread` 헤더까지 최소·p50·p95(3번), `fixed` 헤더까지 최소(3번).
+- 「PC 바쁨」 표시: `fixed`에서 k6 5 / 5 · JMeter 5 / 5, `errors` k6 3 · JMeter 1 · Handicap 1, `slow_body` k6 3 · JMeter 4. `arrival`·`spread`는 0.
+
+다섯 번 평균 [가장 작은 값..가장 큰 값] (차이 = 도구 값 − 정답, µs):
+
+| 시험 · 줄 | Handicap | k6 | JMeter | 표시 |
+|---|---|---|---|---|
+| `fixed` 본문까지 평균 | +558 [+452..+595] | +929 [+807..+1,060] | +726 [+683..+774] | 0 / 5 |
+| `fixed` 본문까지 p99 | +982 [+862..+1,076] | +2,446 [+2,199..+3,008] | +2,128 [+1,723..+2,291] | 0 / 5 |
+| `fixed` 본문까지 최대 | +3,637 [+429..+7,551] | +3,854 [+939..+8,046] | +16,625 [+13,146..+18,709] | 0 / 5 |
+| `errors` 본문까지 평균 | +364 [+220..+445] | +630 [+556..+701] | +435 [+229..+527] | 0 / 5 |
+| `errors` 본문까지 최대 | +5,813 [+1,318..+10,462] | +2,827 [+1,404..+3,772] | +13,313 [+11,421..+14,653] | 0 / 5 |
+| `slow_body` 본문까지 평균 | +1,279 [+712..+1,571] | +1,607 [+1,191..+1,916] | +2,415 [+1,263..+3,049] | 0 / 5 |
+| `slow_body` 본문까지 p99 | +2,053 [+1,767..+2,398] | +4,793 [+4,044..+5,733] | +14,653 [+8,475..+24,142] | 0 / 5 |
+| `slow_body` 헤더까지 평균 | +557 [+283..+665] | +395 [+233..+482] | 해당 없음 | 5 / 5 |
+| `arrival` 본문까지 평균 | +220 [+172..+297] | +189 [+161..+202] | +526 [+460..+583] | 0 / 5 |
+| `arrival` 본문까지 p50 | +261 [+165..+323] | +173 [+153..+183] | +824 [+820..+831] | 0 / 5 |
+| `arrival` 본문까지 최대 | +1,820 [+456..+5,109] | +556 [+242..+1,072] | +16,627 [+15,650..+17,545] | 0 / 5 |
+| `arrival` 헤더까지 평균 | +215 [+170..+289] | +145 [+136..+152] | 해당 없음 | 5 / 5 |
+| `spread` 본문까지 평균 | +185 [+179..+191] | +194 [+191..+199] | +192 [+182..+199] | 0 / 5 |
+| `spread` 본문까지 p50 | +187 [+167..+204] | +189 [+176..+210] | +457 [−343..+691] | 0 / 5 |
+| `spread` 헤더까지 평균 | +181 [+175..+186] | +157 [+155..+160] | 해당 없음 | 1 / 5 |
+
+- JMeter의 값은 1ms 단위라 백분위 줄의 차이가 −343..+691처럼 정답의 소수 자리에 따라 흔들린다.
+- **k6가 Handicap 뒤에 돌 때**(조각 A의 못 가른 것 ①): 도구가 셋이 되어 `arrival`은 k6가 Handicap 뒤에 돈다(조각 A에서는 앞). `arrival` 헤더까지 평균의 k6 차이는 뒤에 돌 때 +145 [+136..+152], 앞에 돌 때(조각 A) +139 [+132..+147]이다 — 차례에 따라 커지지 않았다.
+- 표시가 붙은 줄의 종류는 조각 A에서 알린 것(헤더까지 줄)뿐이다. 원인은 아래 「원인을 가른 데까지」의 ②가 그대로 남아 있다.
+- 먼저 본 것(커밋 `99da346b`, 시험 하나씩): `fixed` JMeter 요청 수 27,039 = 정답 27,039(요청 기록 27,039줄 × 200바이트 = 5.4MB < `MAX_BODY`) · `arrival` 6,000 = 6,000, 응답 없음 2 = 2 · `slow_body` 1,010 = 1,010(`force.system.exit`를 준 실행에서도 스레드 묶음의 요청 수가 정답과 같다 — J11).
+- 도구가 없을 때: 둘 다 안 보이게(`env PATH=/usr/bin:/bin`) → 종료 코드 0, 「k6 돌리지 않음(PATH에서 찾지 못함), JMeter 돌리지 않음(PATH에서 찾지 못함) · 견줄 수 없음」. JMeter만 → 차례 JMeter · Handicap, 본문까지 줄만 따지고 헤더까지 일곱 줄은 따지지 않음.
+- 끊기: `slow_body`에서 JMeter의 Java가 도는 중에 검증 도구에 `SIGINT`·`SIGTERM`을 한 번씩 → 종료 코드 130, 적어 둔 Java pid 없어짐, 임시 폴더에 `handicap-verify-tools-*` 남지 않음, 부른 자리에 `jmeter.log` 없음. 도는 중 Java가 연 소켓은 정답 서버로 가는 TCP뿐이었다(4445 없음).
+
+### 실측 — 조각 A (2026-12-11, macOS arm64, k6 2.4.0, 릴리스 빌드)
 
 - 전체 다섯 번(00:11:36Z–00:35:31Z, 커밋 `cea2c320`): 기존 맞대기 260 / 260 × 5, 실행 실패 0건 × 5. 한 번에 약 287초. 잠든 구간 없음(`pmset -g log`). k6는 `fixed`·`errors`·`slow_body`에서 매번 「PC 바쁨」 표시.
 - 건수 줄(요청 수·상태 코드): 두 도구 모두 정답과 같았다. 표시 없음.
@@ -1743,3 +1803,15 @@ node scripts/verify-print/run.mjs --controller http://127.0.0.1:<포트> --pair 
 - **k6 판을 올리면 다시 확인한다**(저장소의 테스트는 가짜 k6를 쓴다): 빈 폴더를 `HOME`으로 주고 그 아래 k6 설정 파일(`k6 run --help`의 `-c` 기본값 자리)에 `{"out":["json=<파일>"]}`을 둔 뒤, `k6 run --quiet --no-color --no-usage-report --config config.json script.js`(`config.json`은 `{}`)를 돌려 그 파일이 생기지 않는지 본다. `--config`를 빼면 생겨야 한다(2.4.0에서 그랬다).
 - 끊기: k6가 도는 중과 판 번호를 묻는 중의 Ctrl-C·`SIGTERM`은 종료 코드 130이고 k6·컨트롤러·임시 폴더가 남지 않는다(실측).
 - 측정이 끝나면 깐 도구를 지운다(spec §9): `brew uninstall k6`.
+
+### JMeter를 띄울 때 지키는 것
+
+- 인자: `-n -t plan.jmx -l result.jtl -j jmeter.log -Jjmeter.save.saveservice.output_format=csv -Jjmeter.save.saveservice.print_field_names=true -Jjmeterengine.nongui.port=0 -Jjmeterengine.force.system.exit=true`. 판 번호는 `--version -j jmeter.log`로 묻는다.
+- 작업 폴더는 늘 임시 폴더다 — `-j`를 안 주거나 부른 자리에서 띄우면 JMeter 폴더의 전체 경로가 든 `jmeter.log`가 그 자리에 생긴다(J10).
+- `nongui.port=0`: 안 주면 종료 신호를 받는 UDP 포트를 모든 주소(`*:4445`)에 연다(J16).
+- `force.system.exit=true`: 안 주면 `OpenModelThreadGroup` 실행이 끝난 뒤 프로세스가 60초쯤 더 남는다(J17).
+- 물려주지 않는 환경 변수(이름이 이 글자로 시작하는 것): `JMETER_`·`JVM_ARGS`·`HEAP`·`GC_ALGO`·`VERBOSE_GC`·`JAVA9_OPTS`·`RUN_IN_DOCKER`·`JAVA_TOOL_OPTIONS`·`_JAVA_OPTIONS`·`JDK_JAVA_OPTIONS`. `JAVA_HOME`·`JRE_HOME`·`PATH`는 물려준다(어느 Java를 쓸지는 쓰는 사람이 정한다). JMeter 설치 폴더 안의 `setenv.sh`·`user.properties`는 그대로 읽힌다.
+- 끝내기: `bin/jmeter`는 셸이 Java를 자식으로 띄운다(J15). 도구를 자기 프로세스 묶음으로 띄우고, 끝난 뒤·시간을 넘긴 뒤에 `/bin/ps -A -o pgid= -o stat=`로 그 묶음에 산 프로세스가 없는지 본다. 남았으면 `kill -KILL`을 보내고 5초 안에 비지 않으면 「끝내지 못함」으로 뒤를 모두 돌리지 않는다. 묶음을 떠난 프로세스(`setsid`)는 보지 못한다.
+- JTL은 읽을 때만 크기를 본다 — 대상이 바로 거절하면 임시 폴더에서 1초에 MB 단위로 자란다(J13).
+- JMeter는 홈 폴더에 `~/Library/Preferences/org.apache.jmeter.plist`를 만든다(J19). 측정이 끝나면 푼 폴더·압축 파일과 함께 지운다.
+- **JMeter 판을 올리면 다시 확인한다**(저장소의 테스트는 가짜 JMeter를 쓴다): `bin/jmeter`가 읽는 환경 변수(`grep -n '\${[A-Z_]*' <apache-jmeter>/bin/jmeter`)가 위 목록 안인지, JTL 머리글에 `elapsed`·`responseCode`가 있는지, `lsof -nP -a -p <java pid> -i`에 4445가 없는지.
