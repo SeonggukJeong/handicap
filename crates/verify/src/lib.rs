@@ -8,7 +8,7 @@ pub mod exports_insights;
 pub mod exports_xlsx;
 pub mod record;
 pub mod report;
-pub mod report_tools;
+mod report_tools;
 pub mod seconds;
 pub mod server;
 pub mod stats;

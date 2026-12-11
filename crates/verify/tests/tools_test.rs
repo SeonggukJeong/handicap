@@ -101,6 +101,20 @@ fn version_is_first_dotted_triple() {
 }
 
 #[test]
+fn version_longer_than_32_bytes_is_rejected() {
+    // 16 + 1 + 15 = 32바이트는 통과, 33바이트는 None.
+    let at_limit = format!("{}.1.{}", "1".repeat(16), "2".repeat(13));
+    assert_eq!(at_limit.len(), 32);
+    assert_eq!(
+        first_version(at_limit.as_bytes()).as_deref(),
+        Some(at_limit.as_str())
+    );
+    let over = format!("{}.1.{}", "1".repeat(16), "2".repeat(14));
+    assert_eq!(over.len(), 33);
+    assert_eq!(first_version(over.as_bytes()), None);
+}
+
+#[test]
 fn count_mark_is_strict() {
     // 정답 100 / H 103(차이 3) / k6 102(차이 2) → true
     let rows = build_rows(&count_pair(100, 103, 102), true);

@@ -4246,6 +4246,8 @@ mod tools_output {
         assert!(html.contains(
             "도구 견주기에서 이 결과만으로 판단할 수 없는 것: 한 PC에서 한 번 돌린 결과다"
         ));
+        assert!(html.contains("헤더까지 = 요청을 다 읽은 때부터 응답 머리를 쓰기 직전까지"));
+        assert!(!html.contains("응답 머리까지 ="));
         assert!(!html.contains("raw.json의 tools"));
         assert!(!html.contains(&tools_line(&r).unwrap()));
     }
@@ -4340,14 +4342,21 @@ mod tools_output {
         // 둘째 줄: k6 해당 없음, 표시 None
         assert!(b.contains("<td class=\"na\">해당 없음</td><td class=\"na\">—</td><td><span class=\"meta\">견줄 수 없음</span></td></tr>"));
         assert!(!b.contains("일치") && !b.contains("불일치"));
+        assert!(html.contains("차이보다 크다(응답 시간 줄은 정해 둔 여유를 넘게)."));
     }
 
     #[test]
     fn tools_case_table_shows_failed_run_and_no_rows() {
-        let html = render_html(&tools_suite(two_tool_cases(), k6_ran()));
+        // production(`case_tools`)에서는 Handicap이 돌았으면 줄이 생긴다 — 줄이 없는 시험은 둘 다 못 돈 시험이다.
+        let mut cases = two_tool_cases();
+        cases[1].tools.as_mut().unwrap().runs[1].state =
+            RunState::Failed("종료 코드 9".to_string());
+        let html = render_html(&tools_suite(cases, k6_ran()));
         let b = tools_block(&html, 2);
         assert!(b.contains("<td>k6</td><td>1번째</td><td colspan=\"3\" class=\"l\"><span class=\"chip bad\">실행 실패</span> <span class=\"meta\">종료 코드 7</span></td>"));
-        assert!(b.contains(
+        assert!(b.contains("<td>Handicap</td><td>2번째</td><td colspan=\"3\" class=\"l\"><span class=\"chip bad\">실행 실패</span> <span class=\"meta\">종료 코드 9</span></td>"));
+        let b1 = tools_block(&html, 1);
+        assert!(b1.contains(
             "<td>Handicap</td><td>2번째</td><td>100</td><td>4</td><td class=\"l\">재지 않음</td>"
         ));
         assert!(b.contains("이 시험에서 끝까지 돈 도구가 없어 견줄 줄이 없다."));
@@ -4493,6 +4502,7 @@ mod tools_output {
                 "도구 견주기 — 시험별",
                 "h4.tools",
                 "<h4 class=\"tools\">",
+                "도구 견주기에서 이 결과만으로 판단할 수 없는 것",
             ] {
                 assert!(!html.contains(needle), "{kind:?} {needle}");
             }
@@ -4673,7 +4683,7 @@ mod tools_output {
             "실패가 섞인 시험",
             [
                 RunState::Ran,
-                RunState::Failed("정한 시간 안에 끝나지 않아 죽임".to_string()),
+                RunState::Failed("정한 시간 안에 끝나지 않아 끝냄".to_string()),
                 RunState::Ran,
             ],
             rows,

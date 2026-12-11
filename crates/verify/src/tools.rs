@@ -316,7 +316,9 @@ pub fn build_rows(sides: &[Side], complete: bool) -> Vec<ToolRow> {
     rows
 }
 
-/// 글자의 앞 4,096바이트에서 숫자와 점으로 된 첫 `N.N.N`.
+const MAX_VERSION_LEN: usize = 32;
+
+/// 글자의 앞 4,096바이트에서 숫자와 점으로 된 첫 `N.N.N`(32바이트를 넘으면 None).
 pub fn first_version(text: &[u8]) -> Option<String> {
     let t = &text[..text.len().min(4096)];
     let digits = |from: usize| t[from..].iter().take_while(|b| b.is_ascii_digit()).count();
@@ -342,6 +344,10 @@ pub fn first_version(text: &[u8]) -> Option<String> {
             end += 1 + d;
         }
         if ok {
+            // 보고서에 싣는 글이라 길이를 막는다: 32바이트를 넘으면 판 번호로 보지 않는다.
+            if end - i > MAX_VERSION_LEN {
+                return None;
+            }
             return Some(String::from_utf8_lossy(&t[i..end]).into_owned());
         }
         i += a;
