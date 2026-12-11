@@ -186,6 +186,7 @@ fn register_message(
         hostname: hostname.to_string(),
         stable_id: stable,
         records_body: true,
+        reports_health: false,
     }
 }
 

@@ -2,7 +2,7 @@ syntax = "proto3";
 package handicap.coordinator.v1;
 
 // Single bidi stream:
-//   Worker  --> Register, MetricBatch, RunStatus
+//   Worker  --> Register, MetricBatch, RunStatus, WorkerHealth
 //   Server  --> RunAssignment, AbortRun, Pong
 service Coordinator {
   rpc Channel(stream WorkerMessage) returns (stream ServerMessage);
@@ -16,6 +16,7 @@ message WorkerMessage {
     Pong pong = 2;
     MetricBatch metric_batch = 3;
     RunStatus run_status = 4;
+    WorkerHealth health = 5;
   }
 }
 
@@ -27,6 +28,26 @@ message Register {
   string hostname = 5;      // worker machine hostname (LAN L2 display); "" = unset
   bool stable_id = 6;       // worker_id is operator-assigned (--worker-id) → durable control (LAN ops); false = ephemeral random ULID
   bool records_body = 7;    // 본문까지 응답 시간 분포를 보낸다; false = 옛 부하기
+  bool reports_health = 8;  // 부하기 상태(WorkerHealth)를 보낼 줄 안다; false = 옛 부하기
+}
+
+message WorkerHealthSecond {
+  int64 ts_second = 1;                   // 그 초의 unix 초
+  uint64 delay_max_us = 2;               // 부하기 처리 지연, 그 초의 최대(µs)
+  optional uint32 proc_cpu_permille = 3; // 부하기 CPU, PC 전체 코어에 대한 ‰
+  optional uint32 sys_cpu_permille = 4;  // PC 전체 CPU ‰
+  optional uint64 proc_mem_bytes = 5;
+  optional uint64 used_mem_bytes = 6;    // PC에서 사용 중인 메모리
+  optional uint64 swap_used_bytes = 7;
+}
+
+message WorkerHealth {
+  string run_id = 1;
+  string worker_id = 2;
+  string hostname = 3;
+  uint32 cpu_count = 4;        // 논리 코어 수, 0 = 모름
+  uint64 total_mem_bytes = 5;  // PC 전체 메모리, 0 = 모름
+  repeated WorkerHealthSecond seconds = 6;
 }
 
 message Pong {
@@ -175,6 +196,7 @@ message RunAssignment {
   uint32 vu_offset = 8;           // this worker's global VU start (= RunPlan.vu_offset)
   uint32 vu_count = 9;            // VUs this worker runs (= RunPlan.vus)
   repeated DataBinding data_bindings = 10;  // 다중 독립 바인딩 (binding_index 순서)
+  bool wants_health = 11;    // 컨트롤러가 이 run의 부하기 상태를 받는다; false = 옛 컨트롤러
 }
 
 message ThinkTime {

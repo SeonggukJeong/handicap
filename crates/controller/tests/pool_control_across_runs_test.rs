@@ -271,6 +271,7 @@ async fn raw_register(
             hostname: "raw".into(),
             stable_id: false,
             records_body: false,
+            reports_health: false,
         })),
     })
     .await

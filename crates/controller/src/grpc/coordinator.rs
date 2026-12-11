@@ -1242,6 +1242,7 @@ impl CoordinatorState {
             vu_offset,
             vu_count,
             data_bindings: proto_bindings,
+            wants_health: false,
         };
         Some((assignment, streams))
     }
@@ -2237,6 +2238,7 @@ impl Coordinator for CoordinatorService {
                         }
                     }
                     Some(WorkerPayload::Pong(_)) => {}
+                    Some(WorkerPayload::Health(_)) => {}
                     None => {}
                 }
                 // R1: any inbound from a pool connection refreshes liveness. Gated on
@@ -4410,6 +4412,7 @@ mod tests {
                 stable_id: false,
                 token: "t".into(),
                 records_body: false,
+                reports_health: false,
             })),
         })
         .await
@@ -4475,6 +4478,7 @@ mod tests {
                 stable_id: false,
                 token: String::new(),
                 records_body: false,
+                reports_health: false,
             })),
         })
         .await
@@ -6989,6 +6993,7 @@ mod tests {
                 stable_id: false,
                 token: token.into(),
                 records_body: false,
+                reports_health: false,
             })),
         })
         .await
@@ -7627,6 +7632,7 @@ mod tests {
                 stable_id: false,
                 token: "t".into(),
                 records_body: false,
+                reports_health: false,
             })),
         })
         .await
@@ -8355,6 +8361,7 @@ mod tests {
                 stable_id: false,
                 token: String::new(),
                 records_body: true,
+                reports_health: false,
             })),
         })
         .await
@@ -8502,6 +8509,7 @@ mod tests {
                 stable_id: false,
                 token: String::new(),
                 records_body: false,
+                reports_health: false,
             })),
         })
         .await

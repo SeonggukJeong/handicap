@@ -49,6 +49,7 @@ async fn first_message(token: &str) -> ServerMessage {
             stable_id: false,
             token: token.into(),
             records_body: false,
+            reports_health: false,
         })),
     })
     .await
