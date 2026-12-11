@@ -74,10 +74,10 @@ async fn setup() -> (axum::Router, CoordinatorState, String, Rx, Rx) {
     let (tx_new, rx_new) = tokio::sync::mpsc::channel(8);
     let (tx_old, rx_old) = tokio::sync::mpsc::channel(8);
     coord
-        .pool_register_idle_with("w-new", tx_new, 10, "h-new".into(), false, true)
+        .pool_register_idle_with("w-new", tx_new, 10, "h-new".into(), false, true, true)
         .await;
     coord
-        .pool_register_idle_with("w-old", tx_old, 10, "h-old".into(), false, false)
+        .pool_register_idle_with("w-old", tx_old, 10, "h-old".into(), false, false, true)
         .await;
     assert_eq!(coord.pool_idle_count().await, 2);
     (app, coord, sid, rx_new, rx_old)

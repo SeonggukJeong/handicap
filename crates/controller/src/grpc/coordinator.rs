@@ -147,6 +147,9 @@ struct PoolEntry {
     /// `Register.records_body`: the worker measures 「본문 다 받을 때까지」. `false` = an
     /// older worker build; a `Body`-basis run that reserves it fails before load.
     records_body: bool,
+    /// `Register.reports_health`: the worker sends per-second health messages. `false` = an
+    /// older worker build; its run member row records that no health data will come.
+    reports_health: bool,
 }
 
 /// Everything the pool lock guards: the entries and the 「제외」 tombstones, so an
@@ -459,6 +462,11 @@ impl CoordinatorState {
         let ids: Vec<String> = reserved.iter().map(|(id, _)| id.clone()).collect();
         for (i, (worker_id, tx)) in reserved.into_iter().enumerate() {
             let outcome = self.register(run_id, &worker_id, tx.clone()).await;
+            if matches!(outcome, RegisterOutcome::Assigned { .. }) {
+                let reports_health = self.pool_reports_health(&worker_id).await;
+                self.note_run_member(run_id, &worker_id, reports_health)
+                    .await;
+            }
             let (shard_index, shard_count, vu_offset, vu_count, set_running) = match outcome {
                 RegisterOutcome::Assigned {
                     shard_index,
@@ -543,7 +551,7 @@ impl CoordinatorState {
     /// reuse). Operator control fields (drained/capacity_override/label) are preserved
     /// across reconnects so operator settings survive transient disconnections. (R2)
     /// A 「제외」 tombstone for `worker_id` wins: it is consumed and nothing is inserted.
-    /// The worker is treated as a current build (`records_body = true`).
+    /// The worker is treated as a current build (`records_body = true`, `reports_health = true`).
     pub async fn pool_register_idle(
         &self,
         worker_id: &str,
@@ -552,11 +560,12 @@ impl CoordinatorState {
         hostname: String,
         stable: bool,
     ) -> IdleRegister {
-        self.pool_register_idle_with(worker_id, tx, capacity_vus, hostname, stable, true)
+        self.pool_register_idle_with(worker_id, tx, capacity_vus, hostname, stable, true, true)
             .await
     }
 
-    /// `pool_register_idle` with the worker's `Register.records_body`.
+    /// `pool_register_idle` with the worker's `Register.records_body` and `Register.reports_health`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn pool_register_idle_with(
         &self,
         worker_id: &str,
@@ -565,6 +574,7 @@ impl CoordinatorState {
         hostname: String,
         stable: bool,
         records_body: bool,
+        reports_health: bool,
     ) -> IdleRegister {
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
@@ -601,6 +611,7 @@ impl CoordinatorState {
                 e.last_seen = tokio::time::Instant::now();
                 e.stable = stable;
                 e.records_body = records_body;
+                e.reports_health = reports_health;
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
             None => {
@@ -624,11 +635,38 @@ impl CoordinatorState {
                         awaiting_reregister: false,
                         finished_part: false,
                         records_body,
+                        reports_health,
                     },
                 );
             }
         }
         IdleRegister::Registered { generation }
+    }
+
+    /// Whether the pool worker registered with `reports_health`; `false` if it is not in the pool.
+    async fn pool_reports_health(&self, worker_id: &str) -> bool {
+        let g = self.pool.lock().await;
+        g.entries.get(worker_id).is_some_and(|e| e.reports_health)
+    }
+
+    /// Record that `worker_id` is a member of `run_id` (and whether it reports health).
+    /// Must be awaited with no `runs`/`pool` lock guard alive: it awaits a DB write.
+    pub(crate) async fn note_run_member(
+        &self,
+        run_id: &str,
+        worker_id: &str,
+        reports_health: bool,
+    ) {
+        if let Err(e) = crate::store::worker_health::insert_run_worker(
+            &self.db,
+            run_id,
+            worker_id,
+            reports_health,
+        )
+        .await
+        {
+            warn!(run_id, worker_id, error = %e, "run member row write failed");
+        }
     }
 
     /// Of the given pool worker ids, those registered without `records_body`, sorted.
@@ -1242,7 +1280,7 @@ impl CoordinatorState {
             vu_offset,
             vu_count,
             data_bindings: proto_bindings,
-            wants_health: false,
+            wants_health: true,
         };
         Some((assignment, streams))
     }
@@ -2062,6 +2100,7 @@ impl Coordinator for CoordinatorService {
                                     reg.hostname.clone(),
                                     reg.stable_id,
                                     reg.records_body,
+                                    reg.reports_health,
                                 )
                                 .await;
                             match registered {
@@ -2112,6 +2151,11 @@ impl Coordinator for CoordinatorService {
                         let outcome = state
                             .register(&reg.run_id, &reg.worker_id, tx.clone())
                             .await;
+                        if matches!(outcome, RegisterOutcome::Assigned { .. }) {
+                            state
+                                .note_run_member(&reg.run_id, &reg.worker_id, reg.reports_health)
+                                .await;
+                        }
                         let (shard_index, shard_count, vu_offset, vu_count, set_running) =
                             match outcome {
                                 RegisterOutcome::Assigned {
@@ -6142,6 +6186,7 @@ mod tests {
             awaiting_reregister: false,
             finished_part: false,
             records_body: true,
+            reports_health: true,
         };
         assert_eq!(e.effective_capacity_vus(), 25);
         let e2 = PoolEntry {
@@ -7609,6 +7654,151 @@ mod tests {
         assert!(snap.iter().all(|w| w.assigned_run.is_none()), "{snap:?}");
     }
 
+    #[tokio::test]
+    async fn assignment_asks_for_health() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db);
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 1, 4, None, LONG, LONG)
+            .await;
+        let (tx0, _r0) = fake_tx();
+        coord.register(&run_id, "w0", tx0).await;
+        let (a, _streams) = coord
+            .assignment_for(&run_id, "w0", 0, 1, 0, 4)
+            .await
+            .unwrap();
+        assert!(a.wants_health);
+    }
+
+    #[tokio::test]
+    async fn pool_assign_writes_member_rows_with_each_workers_flag() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let (tx_old, _r0) = fake_tx();
+        let (tx_new, _r1) = fake_tx();
+        coord
+            .pool_register_idle_with("old", tx_old, 100, "h0".into(), false, true, false)
+            .await;
+        coord
+            .pool_register_idle_with("new", tx_new, 100, "h1".into(), false, true, true)
+            .await;
+        let reserved = coord.reserve_idle_pool(&run_id, 4).await;
+        assert_eq!(reserved.len(), 2);
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
+            .await;
+        coord.assign_pool_workers(&run_id, reserved).await.unwrap();
+        let rows = crate::store::worker_health::run_workers(&db, &run_id)
+            .await
+            .unwrap();
+        let got: Vec<(&str, bool, Option<&str>)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.worker_id.as_str(),
+                    r.reports_health,
+                    r.hostname.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(got, vec![("new", true, None), ("old", false, None)]);
+    }
+
+    async fn stream_register_rows(
+        reports_health: bool,
+    ) -> Vec<crate::store::worker_health::RunWorkerRow> {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, None).await;
+        let url = serve_coordinator(st).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w-a".into(),
+                run_id: run_id.clone(),
+                capacity_vus: 0,
+                hostname: String::new(),
+                stable_id: false,
+                token: String::new(),
+                records_body: true,
+                reports_health,
+            })),
+        })
+        .await
+        .unwrap();
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(first.payload, Some(ServerPayload::Assignment(_))));
+        let rows = crate::store::worker_health::run_workers(&db, &run_id)
+            .await
+            .unwrap();
+        drop(tx);
+        rows
+    }
+
+    #[tokio::test]
+    async fn stream_register_writes_member_row() {
+        for flag in [false, true] {
+            let rows = stream_register_rows(flag).await;
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].worker_id, "w-a");
+            assert_eq!(rows[0].reports_health, flag);
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_register_writes_no_member_row() {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, None).await;
+        let (tx0, _r0) = fake_tx();
+        assert!(matches!(
+            st.register(&run_id, "w0", tx0).await,
+            RegisterOutcome::Assigned { .. }
+        ));
+        st.note_run_member(&run_id, "w0", true).await;
+        let url = serve_coordinator(st.clone()).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w1".into(),
+                run_id: run_id.clone(),
+                capacity_vus: 0,
+                hostname: String::new(),
+                stable_id: false,
+                token: String::new(),
+                records_body: true,
+                reports_health: true,
+            })),
+        })
+        .await
+        .unwrap();
+        let stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        expect_abort_then_end(stream, "run already started or fully sharded").await;
+        let rows = crate::store::worker_health::run_workers(&db, &run_id)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].worker_id, "w0");
+        drop(tx);
+    }
+
     /// 실제 gRPC 스트림으로 `run_id`가 채워진 Register를 보낸다(토큰 `t`).
     async fn run_register_stream(
         addr: std::net::SocketAddr,
@@ -8407,10 +8597,10 @@ mod tests {
         let (t2, _r2) = fake_tx();
         let (t3, _r3) = fake_tx();
         coord
-            .pool_register_idle_with("old-b", t1, 10, "h".into(), false, false)
+            .pool_register_idle_with("old-b", t1, 10, "h".into(), false, false, true)
             .await;
         coord
-            .pool_register_idle_with("new", t2, 10, "h".into(), false, true)
+            .pool_register_idle_with("new", t2, 10, "h".into(), false, true, true)
             .await;
         // 기존 함수 = 지금 버전 부하기.
         coord
