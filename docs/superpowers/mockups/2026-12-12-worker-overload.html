@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>부하기 과부하 표시 목업</title>
+<style>
+/* 배치: 위에서 아래로 ① 실행 화면(안 A·B, 상태별) ② 리포트(안 A·B) ③ 그 밖의 상태.
+   각 안은 앱 화면을 흉내 낸 틀 안에 그린다. 틀 안은 앱과 같은 밝은 색(slate·indigo·amber)으로 고정한다. */
+:root{
+  --bg:#f3f4f8; --fg:#1b1e2b; --muted:#5d6377; --line:#d9dce8; --note-bg:#fff6e0; --note-fg:#7a5200;
+  --a-surface:#ffffff; --a-page:#f8fafc; --a-fg:#1e293b; --a-sub:#64748b; --a-faint:#94a3b8; --a-line:#e2e8f0; --a-line2:#f1f5f9;
+  --a-accent:#4f46e5; --a-ok:#15803d; --a-ok-bg:#f0fdf4; --a-ok-line:#bbf7d0;
+  --a-warn:#92400e; --a-warn-bg:#fffbeb; --a-warn-line:#fcd34d; --a-err:#b91c1c;
+  --font:-apple-system,"Apple SD Gothic Neo","Malgun Gothic","Segoe UI",sans-serif;
+}
+@media (prefers-color-scheme: dark){ :root{
+  --bg:#13151d; --fg:#eceef6; --muted:#a0a6ba; --line:#30344a; --note-bg:#3a2f12; --note-fg:#f0d28a; color-scheme:dark } }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font);font-size:14px;line-height:1.5}
+.wrap{max-width:1080px;margin:0 auto;padding:20px 16px 56px;display:flex;flex-direction:column;gap:30px}
+h1{font-size:20px;margin:0;font-weight:700}
+h2{font-size:16px;margin:0 0 2px;font-weight:700}
+.lead{color:var(--muted);font-size:13px;margin:4px 0 0;max-width:76ch}
+.note{background:var(--note-bg);color:var(--note-fg);border-radius:6px;padding:8px 12px;font-size:13px;max-width:90ch}
+.block{display:flex;flex-direction:column;gap:12px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:16px;align-items:start}
+.cap{font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:700}
+.why{font-size:13px;color:var(--muted);margin:0;max-width:80ch}
+
+/* ---------- 앱 틀 (밝은 색 고정) ---------- */
+.app{background:var(--a-page);color:var(--a-fg);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0;color-scheme:light;display:flex;flex-direction:column;gap:12px}
+.app .ttl{font-size:13px;font-weight:600;color:#475569;margin:0}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.card{border:1px solid var(--a-line);border-radius:6px;background:var(--a-surface);padding:10px 12px;display:flex;flex-direction:column;min-width:0}
+.card .l{font-size:12px;color:var(--a-sub)}
+.card .v{font-size:18px;font-weight:600;margin-top:2px}
+.ghost{border:1px dashed var(--a-line);border-radius:6px;padding:14px;color:var(--a-faint);font-size:12px;text-align:center;background:var(--a-surface)}
+
+/* 부하기 상태 띠 — 평소 */
+.strip{border:1px solid var(--a-line);border-radius:6px;background:var(--a-surface);padding:8px 12px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px;font-size:13px}
+.strip .name{font-weight:600;color:#334155}
+.strip .ok{color:var(--a-ok);font-weight:600}
+.kv{white-space:nowrap;color:var(--a-sub)}
+.kv b{color:var(--a-fg);font-weight:600;font-variant-numeric:tabular-nums}
+/* 과부하 경고 */
+.warn{border:1px solid var(--a-warn-line);border-radius:6px;background:var(--a-warn-bg);color:var(--a-warn);padding:10px 12px;font-size:13px;display:flex;flex-direction:column;gap:6px}
+.warn .head{font-weight:700;font-size:14px}
+.warn .do{color:#78350f}
+.warn .nums{display:flex;flex-wrap:wrap;gap:4px 18px;padding-top:6px;border-top:1px solid #fde68a}
+.warn .kv{color:#92400e}.warn .kv b{color:#78350f}
+.warn .kv.hot b{color:var(--a-err)}
+.okline{border:1px solid var(--a-ok-line);background:var(--a-ok-bg);color:var(--a-ok);border-radius:6px;padding:8px 12px;font-size:13px}
+.plain{border:1px solid var(--a-line);background:var(--a-surface);color:var(--a-sub);border-radius:6px;padding:8px 12px;font-size:13px}
+
+details{border:1px solid var(--a-line);border-radius:6px;background:var(--a-surface)}
+details>summary{cursor:pointer;padding:8px 12px;font-size:13px;font-weight:600;color:#334155;list-style-position:inside}
+details>summary .sub{font-weight:400;color:var(--a-sub);margin-left:6px}
+details .in{padding:0 12px 12px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th{text-align:left;font-weight:500;color:var(--a-sub);padding:6px 12px 6px 0;border-bottom:1px solid var(--a-line);white-space:nowrap}
+td{padding:6px 12px 6px 0;border-bottom:1px solid var(--a-line2);font-variant-numeric:tabular-nums;white-space:nowrap}
+td.w{max-width:220px;overflow:hidden;text-overflow:ellipsis}
+td.cause{white-space:normal;min-width:170px}
+.tag{display:inline-block;border-radius:999px;padding:0 8px;font-size:12px;font-weight:600;line-height:20px}
+.tag.w{background:#fef3c7;color:#92400e}.tag.o{background:#dcfce7;color:#166534}.tag.n{background:#f1f5f9;color:#64748b}
+.sec{border:1px solid var(--a-line);border-radius:8px;background:var(--a-surface);padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.sec h3{margin:0;font-size:15px;font-weight:600}
+.sec p{margin:0;font-size:13px;color:#475569}
+svg text{font-family:var(--font)}
+</style>
+
+<div class="wrap">
+  <div>
+    <h1>부하기 과부하 표시 — 목업</h1>
+    <p class="lead">실행 화면과 리포트에서 「부하기 과부하」를 어떻게 보여 줄지의 두 안입니다. 숫자와 기준(처리 지연 몇 ms부터 과부하인지)은 모두 보기용 가짜 값이며, 실제 기준은 실측으로 정합니다.</p>
+  </div>
+  <div class="note">CPU 값은 둘 다 「이 PC 전체에 대한 %」로 적었습니다(Windows 작업 관리자와 같은 읽는 법). 그래서 「PC 전체 94% − 부하기 27% = 다른 프로그램 67%」처럼 뺄셈이 됩니다.</div>
+
+  <!-- ================= ① 실행 화면 ================= -->
+  <div class="block">
+    <div>
+      <h2>① 실행 화면 (run이 도는 동안)</h2>
+      <p class="why"><b>안 A</b> — 「부하기 상태」 띠가 늘 보인다(평소엔 한 줄, 과부하면 그 자리가 경고로 바뀜). <b>안 B</b> — 평소엔 아무것도 없고 과부하일 때만 경고가 뜬다.</p>
+    </div>
+
+    <div class="grid2">
+      <div>
+        <p class="cap">안 A · 평소</p>
+        <div class="app">
+          <div class="cards">
+            <div class="card"><span class="l">VU</span><span class="v">200</span></div>
+            <div class="card"><span class="l">실행 시간</span><span class="v">300s</span></div>
+            <div class="card"><span class="l">총 요청</span><span class="v">48,210</span></div>
+            <div class="card"><span class="l">에러</span><span class="v">0</span></div>
+          </div>
+          <div class="strip">
+            <span class="name">부하기 상태</span><span class="ok">정상</span>
+            <span class="kv">부하기 처리 지연 <b>0.3ms</b></span>
+            <span class="kv">부하기 CPU <b>9%</b></span>
+            <span class="kv">PC 전체 CPU <b>21%</b></span>
+            <span class="kv">남은 메모리 <b>9.4GB</b> / 16GB</span>
+          </div>
+          <div class="ghost">실행 중 요청 수 · 에러 그림 (지금 그대로)</div>
+        </div>
+      </div>
+      <div>
+        <p class="cap">안 B · 평소</p>
+        <div class="app">
+          <div class="cards">
+            <div class="card"><span class="l">VU</span><span class="v">200</span></div>
+            <div class="card"><span class="l">실행 시간</span><span class="v">300s</span></div>
+            <div class="card"><span class="l">총 요청</span><span class="v">48,210</span></div>
+            <div class="card"><span class="l">에러</span><span class="v">0</span></div>
+          </div>
+          <div class="ghost">실행 중 요청 수 · 에러 그림 (지금 그대로) — 부하기에 관한 것은 아무것도 보이지 않음</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div>
+        <p class="cap">안 A · 과부하 — 원인: 다른 프로그램</p>
+        <div class="app">
+          <div class="warn" role="status">
+            <span class="head">부하기 과부하 — 이 PC의 다른 프로그램이 자원을 사용 중입니다</span>
+            <span>지금 기록되는 응답 시간은 실제보다 길 수 있습니다.</span>
+            <span class="do">자원을 많이 쓰는 다른 작업을 멈추면 사라집니다.</span>
+            <span class="nums">
+              <span class="kv hot">부하기 처리 지연 <b>18ms</b></span>
+              <span class="kv">부하기 CPU <b>27%</b></span>
+              <span class="kv hot">PC 전체 CPU <b>94%</b></span>
+              <span class="kv">남은 메모리 <b>6.1GB</b> / 16GB</span>
+              <span class="kv">과부하였던 시간 <b>12초</b></span>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="cap">안 B · 과부하 — 원인: 다른 프로그램</p>
+        <div class="app">
+          <div class="warn" role="status">
+            <span class="head">부하기 과부하 — 이 PC의 다른 프로그램이 자원을 사용 중입니다</span>
+            <span>지금 기록되는 응답 시간은 실제보다 길 수 있습니다. 자원을 많이 쓰는 다른 작업을 멈추면 사라집니다.</span>
+            <span class="nums">
+              <span class="kv hot">부하기 처리 지연 <b>18ms</b></span>
+              <span class="kv hot">PC 전체 CPU <b>94%</b> (부하기 27%)</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <p class="why">아래 세 상태는 두 안이 같은 모양입니다(안 A 기준으로 그림).</p>
+    <div class="grid2">
+      <div>
+        <p class="cap">과부하 — 원인: 부하량이 이 PC에 과함</p>
+        <div class="app">
+          <div class="warn" role="status">
+            <span class="head">부하기 과부하 — 부하량이 이 PC의 처리 한계를 넘었습니다</span>
+            <span>지금 기록되는 응답 시간은 실제보다 길 수 있습니다.</span>
+            <span class="do">부하기를 늘리거나 VU·목표 처리량을 줄여 다시 실행해 보세요.</span>
+            <span class="nums">
+              <span class="kv hot">부하기 처리 지연 <b>41ms</b></span>
+              <span class="kv hot">부하기 CPU <b>91%</b></span>
+              <span class="kv">PC 전체 CPU <b>97%</b></span>
+              <span class="kv">남은 메모리 <b>5.8GB</b> / 16GB</span>
+              <span class="kv">과부하였던 시간 <b>1분 4초</b></span>
+            </span>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="cap">과부하 — 원인: 메모리 부족</p>
+        <div class="app">
+          <div class="warn" role="status">
+            <span class="head">부하기 과부하 — 이 PC의 메모리가 부족합니다</span>
+            <span>지금 기록되는 응답 시간은 실제보다 길 수 있고, 부하기가 중간에 멈출 수 있습니다.</span>
+            <span class="do">다른 프로그램을 닫거나 VU·목표 처리량을 줄여 다시 실행해 보세요.</span>
+            <span class="nums">
+              <span class="kv hot">부하기 처리 지연 <b>230ms</b></span>
+              <span class="kv">부하기 CPU <b>12%</b></span>
+              <span class="kv">PC 전체 CPU <b>35%</b></span>
+              <span class="kv hot">남은 메모리 <b>0.2GB</b> / 16GB (부하기 3.9GB 사용)</span>
+              <span class="kv">과부하였던 시간 <b>8초</b></span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <p class="cap">부하기 여러 대 — 한 대만 과부하 (부하기 이름이 긴 경우 포함)</p>
+      <div class="app">
+        <div class="warn" role="status">
+          <span class="head">부하기 3대 가운데 1대 과부하 — 그 PC의 다른 프로그램이 자원을 사용 중입니다</span>
+          <span>과부하인 부하기가 보낸 요청의 응답 시간은 실제보다 길 수 있습니다.</span>
+        </div>
+        <details open>
+          <summary>부하기별 상태<span class="sub">3대 · 과부하 1대</span></summary>
+          <div class="in">
+            <table>
+              <thead><tr><th>부하기</th><th>상태</th><th>부하기 처리 지연</th><th>부하기 CPU</th><th>PC 전체 CPU</th><th>남은 메모리</th></tr></thead>
+              <tbody>
+                <tr><td class="w" title="QA-TEAM-LOADGEN-WINDOWS-DESKTOP-0001">부하기 1 · QA-TEAM-LOADGEN-WINDOWS-DESKTOP-0001</td><td><span class="tag o">정상</span></td><td>0.4ms</td><td>31%</td><td>38%</td><td>11.2GB / 16GB</td></tr>
+                <tr><td class="w">부하기 2 · qa-pc-07</td><td><span class="tag w">과부하 · 다른 프로그램</span></td><td>22ms</td><td>24%</td><td>96%</td><td>3.1GB / 8GB</td></tr>
+                <tr><td class="w">부하기 3 · qa-pc-11</td><td><span class="tag n">측정하지 않음</span></td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+      <p class="why" style="margin-top:6px">평소(모두 정상)에는 「부하기별 상태」가 접혀 있고 머리 줄에 「3대 · 모두 정상」만 보입니다. 「측정하지 않음」은 이 값을 보내지 않는 옛 버전 부하기입니다.</p>
+    </div>
+  </div>
+
+  <!-- ================= ② 리포트 ================= -->
+  <div class="block">
+    <div>
+      <h2>② 리포트 (run이 끝난 뒤)</h2>
+      <p class="why"><b>안 A</b> — 리포트 위쪽(유효성 안내 바로 아래)에 「부하기 상태」 절을 따로 둔다. <b>안 B</b> — 위쪽에는 기존 「진단」 목록에 한 줄만 넣고, 자세한 표는 아래쪽 「부하기별」 표 곁에 둔다.</p>
+    </div>
+
+    <div class="grid2">
+      <div>
+        <p class="cap">안 A · 과부하가 있었던 run</p>
+        <div class="app">
+          <div class="ghost">헤드라인 · 유효성 안내 (지금 그대로)</div>
+          <div class="sec">
+            <h3>부하기 상태</h3>
+            <div class="warn">
+              <span class="head">부하기 과부하 구간 2곳 · 모두 34초 (실행 시간 300초의 11%)</span>
+              <span>이 구간의 응답 시간은 실제보다 길게 기록됐을 수 있습니다. 이 구간이 결과에 중요하면 다시 실행해 보세요.</span>
+            </div>
+            <div style="overflow-x:auto">
+            <table>
+              <thead><tr><th>구간</th><th>길이</th><th>원인</th><th>부하기 처리 지연 (최대)</th><th>부하기 CPU</th><th>PC 전체 CPU</th><th>남은 메모리 (최소)</th></tr></thead>
+              <tbody>
+                <tr><td>42초 – 61초</td><td>20초</td><td class="cause">이 PC의 다른 프로그램이 자원을 사용</td><td>18ms</td><td>27%</td><td>94%</td><td>6.1GB</td></tr>
+                <tr><td>203초 – 216초</td><td>14초</td><td class="cause">이 PC의 다른 프로그램이 자원을 사용</td><td>9ms</td><td>25%</td><td>89%</td><td>6.0GB</td></tr>
+              </tbody>
+            </table>
+            </div>
+            <details>
+              <summary>초별 그림<span class="sub">부하기 처리 지연 · CPU · 메모리</span></summary>
+              <div class="in">
+                <svg viewBox="0 0 460 120" width="100%" role="img" aria-label="초별 부하기 처리 지연 그림(보기)">
+                  <rect x="94" y="10" width="30" height="90" fill="#fef3c7"/><rect x="341" y="10" width="22" height="90" fill="#fef3c7"/>
+                  <line x1="30" y1="100" x2="450" y2="100" stroke="#e2e8f0"/><line x1="30" y1="70" x2="450" y2="70" stroke="#f59e0b" stroke-dasharray="4 3"/>
+                  <text x="452" y="66" font-size="9" fill="#92400e" text-anchor="end">과부하 기준</text>
+                  <polyline fill="none" stroke="#4f46e5" stroke-width="1.5" points="30,97 60,96 90,96 96,40 104,22 112,30 120,48 126,96 180,97 240,96 300,97 340,95 344,52 352,45 360,60 366,96 420,97 450,96"/>
+                  <text x="30" y="114" font-size="9" fill="#64748b">0초</text><text x="450" y="114" font-size="9" fill="#64748b" text-anchor="end">300초</text>
+                  <text x="30" y="9" font-size="9" fill="#64748b">부하기 처리 지연 (ms)</text>
+                </svg>
+              </div>
+            </details>
+          </div>
+          <div class="ghost">진단 · 요약 · 시계열 그림 … (지금 그대로)</div>
+        </div>
+      </div>
+
+      <div>
+        <p class="cap">안 B · 과부하가 있었던 run</p>
+        <div class="app">
+          <div class="ghost">헤드라인 · 유효성 안내 (지금 그대로)</div>
+          <div class="sec">
+            <h3>진단</h3>
+            <p><span class="tag w">주의</span> <b>부하기 과부하</b> — 2곳 · 모두 34초(42초–61초, 203초–216초). 이 구간의 응답 시간은 실제보다 길게 기록됐을 수 있습니다. <span style="color:#4f46e5">아래 「부하기 상태」 보기 ↓</span></p>
+            <p><span class="tag n">참고</span> 가장 느린 스텝: 주문 조회 (지금 그대로)</p>
+          </div>
+          <div class="ghost">요약 · 시계열 그림 · 스텝 표 … (지금 그대로)</div>
+          <details>
+            <summary>부하기 상태<span class="sub">과부하 구간 2곳 · 모두 34초</span></summary>
+            <div class="in"><span style="font-size:12px;color:#94a3b8">(안 A와 같은 구간 표 · 초별 그림이 이 안에 들어감)</span></div>
+          </details>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div>
+        <p class="cap">과부하가 없었던 run (두 안 공통 — 안 A는 절 안, 안 B는 아래쪽 접힌 절의 머리 줄)</p>
+        <div class="app">
+          <div class="okline"><b>부하기 과부하 없음</b> — 실행하는 동안 부하기 처리 지연 최대 0.9ms · 부하기 CPU 최대 14% · PC 전체 CPU 최대 33%</div>
+        </div>
+      </div>
+      <div>
+        <p class="cap">값이 없는 run (옛 run · 옛 버전 부하기)</p>
+        <div class="app">
+          <div class="plain"><b>부하기 상태를 측정하지 않은 run</b> — 이 run은 부하기 상태를 기록하기 전 버전으로 실행했습니다.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="block">
+    <h2>③ 골라 주실 것</h2>
+    <p class="why">1. 실행 화면: 안 A(늘 보이는 띠) / 안 B(과부하일 때만). &nbsp; 2. 리포트: 안 A(위쪽에 따로 절) / 안 B(진단 한 줄 + 아래쪽 접힌 절). &nbsp; 3. 경고에 넣을 숫자: 위 그림의 다섯(처리 지연·부하기 CPU·PC 전체 CPU·남은 메모리·과부하였던 시간)이 많은지 적은지.</p>
+  </div>
+</div>
+</html>
