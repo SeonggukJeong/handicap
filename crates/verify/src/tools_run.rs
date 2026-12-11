@@ -171,7 +171,7 @@ fn bare(kind: ToolKind, state: RunState) -> ToolRun {
 fn prepare_dir(
     scratch: &ScratchDir,
     key: &str,
-    files: &[(&str, &str)],
+    files: &[(&str, String)],
 ) -> std::io::Result<PathBuf> {
     let dir = scratch.path().join(key);
     match std::fs::remove_dir_all(&dir) {
@@ -252,31 +252,25 @@ pub async fn run_tool_case(
     let Some(launch) = launch_of(kind) else {
         return bare(kind, RunState::Failed(SPAWN_FAILED.to_string()));
     };
+    let unsupported = match kind {
+        ToolKind::Handicap => return bare(kind, RunState::Failed(SPAWN_FAILED.to_string())),
+        ToolKind::K6 => LOAD_UNSUPPORTED,
+        ToolKind::JMeter => LOAD_UNSUPPORTED_JMETER,
+    };
     let Some(load) = load_of(&spec.profile) else {
-        let reason = match kind {
-            ToolKind::JMeter => LOAD_UNSUPPORTED_JMETER,
-            _ => LOAD_UNSUPPORTED,
-        };
-        return bare(kind, RunState::Failed(reason.to_string()));
+        return bare(kind, RunState::Failed(unsupported.to_string()));
     };
     let key = kind.case_key(spec.id);
     server.register(&key, spec.behavior.clone());
-    let prepared = match kind {
-        ToolKind::JMeter => prepare_dir(
-            scratch,
-            &key,
-            &[(PLAN_NAME, &plan(server.addr(), &key, load))],
-        ),
-        _ => prepare_dir(
-            scratch,
-            &key,
-            &[
-                (SCRIPT_NAME, &script(server.addr(), &key, load)),
-                (CONFIG_NAME, CONFIG_TEXT),
-            ],
-        ),
+    let files: Vec<(&str, String)> = match kind {
+        ToolKind::Handicap => return bare(kind, RunState::Failed(SPAWN_FAILED.to_string())),
+        ToolKind::K6 => vec![
+            (SCRIPT_NAME, script(server.addr(), &key, load)),
+            (CONFIG_NAME, CONFIG_TEXT.to_string()),
+        ],
+        ToolKind::JMeter => vec![(PLAN_NAME, plan(server.addr(), &key, load))],
     };
-    let dir = match prepared {
+    let dir = match prepare_dir(scratch, &key, &files) {
         Ok(d) => d,
         Err(_) => return bare(kind, RunState::Failed(SPAWN_FAILED.to_string())),
     };

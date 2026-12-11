@@ -784,7 +784,7 @@ async fn jmeter_leftover_child_is_gone_after_the_run() {
 async fn jmeter_unsupported_load() {
     let server = TruthServer::start().await.unwrap();
     let scratch = ScratchDir::create().unwrap();
-    let path = write_tool(scratch.path(), "exit 0\n");
+    let path = write_tool(scratch.path(), "touch \"${0%/*}/launched\"\nexit 0\n");
     let mut spec = fixed_spec();
     spec.profile
         .as_object_mut()
@@ -808,6 +808,10 @@ async fn jmeter_unsupported_load() {
     );
     assert_eq!(r.kind, ToolKind::JMeter);
     assert_eq!(r.requests, 0);
+    assert!(!scratch.path().join("launched").exists(), "도구가 띄워짐");
+    assert!(!scratch.path().join(JKEY).join(PLAN_NAME).exists());
+    let settled = server.take_settled(JKEY, Duration::from_millis(200)).await;
+    assert_eq!(settled.log.records.len(), 0);
 }
 
 #[tokio::test]

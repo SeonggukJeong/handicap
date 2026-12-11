@@ -2538,10 +2538,10 @@ mod tools_suite {
         }
     }
 
-    fn ran_without_load(kind: ToolKind) -> ToolRun {
+    fn ran_tool_run(kind: ToolKind) -> ToolRun {
         ToolRun {
             kind,
-            state: RunState::Failed("종료 코드 1".to_string()),
+            state: RunState::Ran,
             requests: 0,
             new_conn_requests: 0,
             wake: None,
@@ -2567,7 +2567,7 @@ mod tools_suite {
         let called = std::sync::Mutex::new(Vec::<(String, ToolKind)>::new());
         let runner = async |kind: ToolKind, _: &ToolBin, spec: &CaseSpec, _: &ToolEnv<'_>| {
             called.lock().unwrap().push((spec.id.to_string(), kind));
-            ran_without_load(kind)
+            ran_tool_run(kind)
         };
 
         let all = Bounds {
