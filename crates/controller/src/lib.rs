@@ -29,3 +29,4 @@ pub mod stair_monitor;
 pub mod steady;
 pub mod store;
 pub mod validity;
+pub mod worker_health;
