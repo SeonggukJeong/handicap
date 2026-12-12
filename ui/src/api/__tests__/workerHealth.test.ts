@@ -6,8 +6,10 @@ import {
   WorkerHealthLiveSchema,
   WorkerLiveStateSchema,
   WorkerHealthReportSchema,
+  WorkerHealthSecondsSchema,
   WorkerMeasuredSchema,
 } from "../schemas";
+import { api } from "../client";
 
 // `import.meta.url`이 아니라 `__dirname` — ui/src/compare/CLAUDE.md의 fixture 읽기 함정.
 const read = (name: string) =>
@@ -43,10 +45,40 @@ describe("worker_health_live 와이어", () => {
     expect(() => WorkerHealthLiveSchema.parse({ ...live, extra: 1 })).toThrow();
     const w = [{ ...live.workers[0], extra: 1 }, live.workers[1]];
     expect(() => WorkerHealthLiveSchema.parse({ ...live, workers: w })).toThrow();
-    const l = [{ ...live.workers[0], latest: { ...live.workers[0].latest, extra: 1 } }, live.workers[1]];
+    const l = [
+      { ...live.workers[0], latest: { ...live.workers[0].latest, extra: 1 } },
+      live.workers[1],
+    ];
     expect(() => WorkerHealthLiveSchema.parse({ ...live, workers: l })).toThrow();
   });
   it("낱말 목록이 서버와 같다", () => {
     expect(WorkerLiveStateSchema.options).toEqual(enums.live_state);
+  });
+});
+
+const seconds = read("worker_health_seconds.json");
+
+describe("worker_health 초별 줄 와이어", () => {
+  it("초별 줄 고정 파일을 그대로 읽는다", () => {
+    expect(WorkerHealthSecondsSchema.parse(seconds)).toEqual(seconds);
+  });
+  it("초별 줄의 모르는 키를 거부한다", () => {
+    expect(() => WorkerHealthSecondsSchema.parse({ ...seconds, extra: 1 })).toThrow();
+  });
+  it("초별 줄 조회 주소는 run과 부하기 id를 인코딩한다", async () => {
+    const fn = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: () => Promise.resolve(JSON.stringify(seconds)),
+    });
+    vi.stubGlobal("fetch", fn);
+    try {
+      await api.getWorkerHealthSeconds("r/1", "w 1/α");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(fn.mock.calls[0][0]).toBe(
+      "/api/runs/r%2F1/worker-health/seconds?worker_id=w%201%2F%CE%B1",
+    );
   });
 });

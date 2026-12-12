@@ -15,6 +15,7 @@ import {
   ScenarioTraceSchema,
   SequentialTraceSchema,
   VersionSchema,
+  WorkerHealthSecondsSchema,
   type Dataset,
   type DatasetPreview,
   type Profile,
@@ -286,6 +287,12 @@ export const api = {
       `/runs/${encodeURIComponent(id)}/report${reportQuery(basis, sample)}`,
       { method: "GET" },
       ReportSchema,
+    ),
+  getWorkerHealthSeconds: (runId: string, workerId: string) =>
+    request(
+      `/runs/${encodeURIComponent(runId)}/worker-health/seconds?worker_id=${encodeURIComponent(workerId)}`,
+      { method: "GET" },
+      WorkerHealthSecondsSchema,
     ),
   abortRun: (id: string) =>
     request(

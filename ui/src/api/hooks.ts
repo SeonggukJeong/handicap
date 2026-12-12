@@ -64,6 +64,8 @@ export const queryKeys = {
   runMetrics: (id: string) => ["runs", id, "metrics"] as const,
   runReport: (id: string, basis?: "steady" | "whole", sample?: ReportSampleName) =>
     ["runs", id, "report", basis ?? "default", sample ?? "default"] as const,
+  workerHealthSeconds: (runId: string, workerId: string) =>
+    ["run-worker-health-seconds", runId, workerId] as const,
   datasets: () => ["datasets"] as const,
   dataset: (id: string) => ["datasets", id] as const,
   datasetRows: (id: string, offset: number, limit: number) =>
@@ -293,6 +295,18 @@ export function useRunReport(
     placeholderData: sameRunPlaceholder(id),
     enabled: terminal && Boolean(id),
     // Report is immutable after terminal — fetch once and cache forever.
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    staleTime: Infinity,
+  });
+}
+
+export function useWorkerHealthSeconds(runId: string, workerId: string | null, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.workerHealthSeconds(runId, workerId ?? ""),
+    queryFn: () => api.getWorkerHealthSeconds(runId, workerId!),
+    enabled: enabled && workerId !== null,
+    // 끝난 run의 값은 바뀌지 않는다.
     refetchInterval: false,
     refetchOnWindowFocus: false,
     staleTime: Infinity,

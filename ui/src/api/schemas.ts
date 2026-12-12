@@ -1044,6 +1044,29 @@ export const WorkerHealthReportSchema = z
   .strict();
 export type WorkerHealthReport = z.infer<typeof WorkerHealthReportSchema>;
 
+export const WorkerSecondsSchema = z
+  .object({
+    worker_id: z.string(),
+    t: z.array(z.number()),
+    delay_max_us: z.array(z.number()),
+    proc_cpu_permille: z.array(z.number().nullable()),
+    sys_cpu_permille: z.array(z.number().nullable()),
+    proc_mem_bytes: z.array(z.number().nullable()),
+    used_mem_bytes: z.array(z.number().nullable()),
+    swap_used_bytes: z.array(z.number().nullable()),
+    cause: z.array(WorkerHealthCauseSchema.nullable()),
+  })
+  .strict();
+export type WorkerSeconds = z.infer<typeof WorkerSecondsSchema>;
+
+export const WorkerHealthSecondsSchema = z
+  .object({
+    origin_ts: z.number().nullable(),
+    workers: z.array(WorkerSecondsSchema),
+  })
+  .strict();
+export type WorkerHealthSeconds = z.infer<typeof WorkerHealthSecondsSchema>;
+
 export const ReportSchema = z
   .object({
     run: ReportRunSchema,
