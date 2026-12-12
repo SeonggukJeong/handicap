@@ -120,7 +120,7 @@ describe("overloadedBands", () => {
     expect(overloadedBands(w)).toEqual([{ x1: 299.5, x2: 300.5 }]);
   });
 
-  it("띠: 49초마다 한 초 — 가장자리가 아니면 588개 모두 48초 너비", () => {
+  it("띠: 49초마다 한 초 — 가장자리가 아니면 587개 모두 48초 너비", () => {
     const t = range(0, 28_799);
     // 중심 24 + 49k — 앞뒤 띠가 가장자리에 걸리지 않는 가장 많은 개수는 587
     const w = seconds({
