@@ -1,0 +1,81 @@
+{
+ "state": "measured",
+ "origin_ts": 1797048268,
+ "overloaded_seconds": 3,
+ "measured_seconds": 30,
+ "interval_count": 1,
+ "workers": [
+  {
+   "worker_id": "01M9M6RXTEE8QC3Z40TH0RPMMH",
+   "hostname": "<호스트>",
+   "state": "measured",
+   "cpu_count": 12,
+   "total_mem_bytes": 51539607552,
+   "overloaded_seconds": 3,
+   "delay_max_us": 1519,
+   "proc_cpu_max_permille": 155,
+   "sys_cpu_max_permille": 923,
+   "intervals": [
+    {
+     "start_s": 26,
+     "end_s": 28,
+     "length_s": 3,
+     "overloaded_seconds": 3,
+     "cause": "load",
+     "delay_max_us": 1255,
+     "proc_cpu_max_permille": 154,
+     "sys_cpu_max_permille": 923,
+     "swap_growth_bytes": 0
+    }
+   ]
+  },
+  {
+   "worker_id": "01M9M6RXTEEQEKKYJTAHCCVG86",
+   "hostname": "<호스트>",
+   "state": "measured",
+   "cpu_count": 12,
+   "total_mem_bytes": 51539607552,
+   "overloaded_seconds": 3,
+   "delay_max_us": 1865,
+   "proc_cpu_max_permille": 154,
+   "sys_cpu_max_permille": 923,
+   "intervals": [
+    {
+     "start_s": 26,
+     "end_s": 28,
+     "length_s": 3,
+     "overloaded_seconds": 3,
+     "cause": "load",
+     "delay_max_us": 1425,
+     "proc_cpu_max_permille": 154,
+     "sys_cpu_max_permille": 923,
+     "swap_growth_bytes": 0
+    }
+   ]
+  },
+  {
+   "worker_id": "01M9M6RXTEEQYCBKBD5DHMYSRJ",
+   "hostname": "<호스트>",
+   "state": "measured",
+   "cpu_count": 12,
+   "total_mem_bytes": 51539607552,
+   "overloaded_seconds": 3,
+   "delay_max_us": 1564,
+   "proc_cpu_max_permille": 156,
+   "sys_cpu_max_permille": 923,
+   "intervals": [
+    {
+     "start_s": 26,
+     "end_s": 28,
+     "length_s": 3,
+     "overloaded_seconds": 3,
+     "cause": "load",
+     "delay_max_us": 1242,
+     "proc_cpu_max_permille": 154,
+     "sys_cpu_max_permille": 923,
+     "swap_growth_bytes": 0
+    }
+   ]
+  }
+ ]
+}

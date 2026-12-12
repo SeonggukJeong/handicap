@@ -1,0 +1,33 @@
+{
+ "state": "measured",
+ "origin_ts": 1797048403,
+ "overloaded_seconds": 30,
+ "measured_seconds": 30,
+ "interval_count": 1,
+ "workers": [
+  {
+   "worker_id": "01M9M6X17TGS5S1DD24ZNMH0MT",
+   "hostname": "<호스트>",
+   "state": "measured",
+   "cpu_count": 12,
+   "total_mem_bytes": 51539607552,
+   "overloaded_seconds": 30,
+   "delay_max_us": 8127,
+   "proc_cpu_max_permille": 0,
+   "sys_cpu_max_permille": 982,
+   "intervals": [
+    {
+     "start_s": 0,
+     "end_s": 29,
+     "length_s": 30,
+     "overloaded_seconds": 30,
+     "cause": "other_programs",
+     "delay_max_us": 8127,
+     "proc_cpu_max_permille": 0,
+     "sys_cpu_max_permille": 982,
+     "swap_growth_bytes": 0
+    }
+   ]
+  }
+ ]
+}
