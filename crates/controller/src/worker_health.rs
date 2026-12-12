@@ -1,10 +1,10 @@
 //! 부하기 과부하 한 초 판정 (순수) — spec §4.1–§4.2.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::worker_health::HealthSecondRow;
+use crate::store::worker_health::{HealthSecondRow, RunWorkerRow};
 
 pub const CPU_SATURATED_PERMILLE: i64 = 900;
 pub const STALL_US: i64 = 50_000;
@@ -95,12 +95,19 @@ pub fn judge_seconds(
         .collect()
 }
 
+/// `ts_second`가 `[lo, hi]`인 줄 (`rows`는 `ts_second` 오름차순).
+fn rows_in(rows: &[HealthSecondRow], lo: i64, hi: i64) -> &[HealthSecondRow] {
+    let a = rows.partition_point(|r| r.ts_second < lo);
+    let b = rows.partition_point(|r| r.ts_second <= hi);
+    &rows[a..b]
+}
+
 /// `[t, t+10]` 줄의 스왑 최대 − `[t−10, t]` 줄의 스왑 최소 ≥ 64MiB (값 있는 줄만).
 fn swap_grew(rows: &[HealthSecondRow], t: i64) -> bool {
     let range = |lo: i64, hi: i64| {
-        let a = rows.partition_point(|r| r.ts_second < lo);
-        let b = rows.partition_point(|r| r.ts_second <= hi);
-        rows[a..b].iter().filter_map(|r| r.swap_used_bytes)
+        rows_in(rows, lo, hi)
+            .iter()
+            .filter_map(|r| r.swap_used_bytes)
     };
     let after = range(t, t.saturating_add(SWAP_WINDOW_S)).max();
     let before = range(t.saturating_sub(SWAP_WINDOW_S), t).min();
@@ -108,6 +115,258 @@ fn swap_grew(rows: &[HealthSecondRow], t: i64) -> bool {
         (Some(a), Some(b)) => a.saturating_sub(b) >= SWAP_GROWTH_BYTES,
         _ => false,
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerMeasured {
+    Old,
+    Pending,
+    Measured,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunMeasured {
+    Measured,
+    Partial,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Interval {
+    /// 기준점부터의 초.
+    pub start_s: i64,
+    pub end_s: i64,
+    /// `end_s − start_s + 1`.
+    pub length_s: i64,
+    pub overloaded_seconds: u64,
+    pub cause: Cause,
+    pub delay_max_us: i64,
+    pub proc_cpu_max_permille: Option<i64>,
+    pub sys_cpu_max_permille: Option<i64>,
+    pub swap_growth_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerHealthWorker {
+    pub worker_id: String,
+    pub hostname: Option<String>,
+    pub state: WorkerMeasured,
+    pub cpu_count: Option<i64>,
+    pub total_mem_bytes: Option<i64>,
+    pub overloaded_seconds: u64,
+    /// 판정받은 줄이 없으면 `None`.
+    pub delay_max_us: Option<i64>,
+    pub proc_cpu_max_permille: Option<i64>,
+    pub sys_cpu_max_permille: Option<i64>,
+    pub intervals: Vec<Interval>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerHealthReport {
+    pub state: RunMeasured,
+    pub origin_ts: Option<i64>,
+    /// 한 대라도 과부하인 초.
+    pub overloaded_seconds: u64,
+    /// 기준점 이후 줄이 한 대라도 있는 초.
+    pub measured_seconds: u64,
+    /// 「한 대라도 과부하인 초」를 이은 구간 수.
+    pub interval_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overloaded_seconds_in_window: Option<u64>,
+    pub workers: Vec<WorkerHealthWorker>,
+}
+
+/// 한 부하기의 구성원 줄과 초별 줄 (`rows`는 `ts_second` 오름차순).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkerRows {
+    pub worker: RunWorkerRow,
+    pub rows: Vec<HealthSecondRow>,
+}
+
+/// 부하기별 판정받은 초. `per_worker[i]` = i번째 부하기의 `(ts_second, 줄 위치, 원인)` — 기준점 이후 줄만.
+pub struct Judged {
+    pub per_worker: Vec<Vec<(i64, usize, Option<Cause>)>>,
+}
+
+/// `end_ts`가 있으면 그보다 뒤의 줄을 먼저 버린다. `origin_ts`가 없으면 모든 목록이 빈다.
+pub fn judge_run(
+    workers: &mut [WorkerRows],
+    origin_ts: Option<i64>,
+    end_ts: Option<i64>,
+) -> Judged {
+    if let Some(end) = end_ts {
+        for w in workers.iter_mut() {
+            w.rows.retain(|r| r.ts_second <= end);
+        }
+    }
+    let hosts: Vec<Option<&str>> = workers
+        .iter()
+        .map(|w| w.worker.hostname.as_deref())
+        .collect();
+    let bundle_of = bundle_index(&hosts);
+    let rows: Vec<&[HealthSecondRow]> = workers.iter().map(|w| w.rows.as_slice()).collect();
+    let sums = bundle_cpu(&rows, &bundle_of);
+    let per_worker = workers
+        .iter()
+        .zip(&bundle_of)
+        .map(|(w, &b)| {
+            let Some(origin) = origin_ts else {
+                return Vec::new();
+            };
+            let causes = judge_seconds(&w.rows, &sums[b]);
+            w.rows
+                .iter()
+                .zip(causes)
+                .enumerate()
+                .filter(|(_, (r, _))| r.ts_second >= origin)
+                .map(|(i, (r, c))| (r.ts_second, i, c))
+                .collect()
+        })
+        .collect();
+    Judged { per_worker }
+}
+
+/// 오름차순 초를 잇는다: `다음 − 앞 − 1 ≤ MERGE_GAP_S`면 한 구간. 반환 = `(처음, 끝)`.
+fn merge(ts: &[i64]) -> Vec<(i64, i64)> {
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for &t in ts {
+        match out.last_mut() {
+            Some((_, end)) if t.saturating_sub(*end).saturating_sub(1) <= MERGE_GAP_S => *end = t,
+            _ => out.push((t, t)),
+        }
+    }
+    out
+}
+
+fn build_interval(
+    rows: &[HealthSecondRow],
+    hot: &[(i64, Cause)],
+    (s, e): (i64, i64),
+    origin: i64,
+) -> Interval {
+    let mut counts: BTreeMap<Cause, u64> = BTreeMap::new();
+    let mut overloaded_seconds = 0;
+    for &(_, c) in hot.iter().filter(|(t, _)| (s..=e).contains(t)) {
+        *counts.entry(c).or_insert(0) += 1;
+        overloaded_seconds += 1;
+    }
+    let mut best: Option<(Cause, u64)> = None;
+    for (c, n) in counts {
+        if best.is_none_or(|(_, bn)| n > bn) {
+            best = Some((c, n));
+        }
+    }
+    let inside = rows_in(rows, s, e);
+    let before = rows_in(rows, s.saturating_sub(SWAP_WINDOW_S), s);
+    let swap_growth_bytes = match (
+        inside.iter().filter_map(|r| r.swap_used_bytes).max(),
+        before.iter().filter_map(|r| r.swap_used_bytes).min(),
+    ) {
+        (Some(a), Some(b)) => Some(a.saturating_sub(b).max(0)),
+        _ => None,
+    };
+    let start_s = s.saturating_sub(origin);
+    let end_s = e.saturating_sub(origin);
+    Interval {
+        start_s,
+        end_s,
+        length_s: end_s.saturating_sub(start_s).saturating_add(1),
+        overloaded_seconds,
+        cause: best.map_or(Cause::Unknown, |(c, _)| c),
+        delay_max_us: inside.iter().map(|r| r.delay_max_us).max().unwrap_or(0),
+        proc_cpu_max_permille: inside
+            .iter()
+            .filter_map(|r| clamp_permille(r.proc_cpu_permille))
+            .max(),
+        sys_cpu_max_permille: inside
+            .iter()
+            .filter_map(|r| clamp_permille(r.sys_cpu_permille))
+            .max(),
+        swap_growth_bytes,
+    }
+}
+
+/// 부하기가 하나도 없으면 `None`. `window` = 유지 구간 `[lo, hi)`(unix 초) — 있으면 `overloaded_seconds_in_window`.
+pub fn build_report(
+    mut workers: Vec<WorkerRows>,
+    origin_ts: Option<i64>,
+    end_ts: Option<i64>,
+    window: Option<(i64, i64)>,
+) -> Option<WorkerHealthReport> {
+    if workers.is_empty() {
+        return None;
+    }
+    let judged = judge_run(&mut workers, origin_ts, end_ts);
+    let mut all_hot: Vec<i64> = Vec::new();
+    let mut all_seen: Vec<i64> = Vec::new();
+    let mut out = Vec::with_capacity(workers.len());
+    for (w, j) in workers.iter().zip(&judged.per_worker) {
+        let state = if !w.worker.reports_health {
+            WorkerMeasured::Old
+        } else if w.rows.is_empty() {
+            WorkerMeasured::Pending
+        } else {
+            WorkerMeasured::Measured
+        };
+        let hot: Vec<(i64, Cause)> = j
+            .iter()
+            .filter_map(|&(t, _, c)| c.map(|c| (t, c)))
+            .collect();
+        let hot_ts: Vec<i64> = hot.iter().map(|&(t, _)| t).collect();
+        all_seen.extend(j.iter().map(|&(t, _, _)| t));
+        all_hot.extend_from_slice(&hot_ts);
+        let intervals = match origin_ts {
+            Some(origin) => merge(&hot_ts)
+                .into_iter()
+                .map(|span| build_interval(&w.rows, &hot, span, origin))
+                .collect(),
+            None => Vec::new(),
+        };
+        let judged_rows = || j.iter().map(|&(_, i, _)| &w.rows[i]);
+        out.push(WorkerHealthWorker {
+            worker_id: w.worker.worker_id.clone(),
+            hostname: w.worker.hostname.clone(),
+            state,
+            cpu_count: w.worker.cpu_count,
+            total_mem_bytes: w.worker.total_mem_bytes,
+            overloaded_seconds: hot.len() as u64,
+            delay_max_us: judged_rows().map(|r| r.delay_max_us).max(),
+            proc_cpu_max_permille: judged_rows()
+                .filter_map(|r| clamp_permille(r.proc_cpu_permille))
+                .max(),
+            sys_cpu_max_permille: judged_rows()
+                .filter_map(|r| clamp_permille(r.sys_cpu_permille))
+                .max(),
+            intervals,
+        });
+    }
+    all_hot.sort_unstable();
+    all_hot.dedup();
+    all_seen.sort_unstable();
+    all_seen.dedup();
+    let measured = out
+        .iter()
+        .filter(|w| w.state == WorkerMeasured::Measured)
+        .count();
+    let state = if measured == out.len() {
+        RunMeasured::Measured
+    } else if measured > 0 {
+        RunMeasured::Partial
+    } else {
+        RunMeasured::None
+    };
+    Some(WorkerHealthReport {
+        state,
+        origin_ts,
+        overloaded_seconds: all_hot.len() as u64,
+        measured_seconds: all_seen.len() as u64,
+        interval_count: merge(&all_hot).len() as u64,
+        overloaded_seconds_in_window: window
+            .map(|(lo, hi)| all_hot.iter().filter(|&&t| t >= lo && t < hi).count() as u64),
+        workers: out,
+    })
 }
 
 #[cfg(test)]
@@ -307,7 +566,7 @@ mod tests {
         }
     }
 
-    fn real_counts(name: &str) -> BTreeMap<Cause, usize> {
+    fn load_real(name: &str) -> BTreeMap<String, Vec<HealthSecondRow>> {
         let path = format!(
             "{}/../../docs/superpowers/specs/2026-12-12-worker-overload-probe/real/{name}.csv",
             env!("CARGO_MANIFEST_DIR")
@@ -328,6 +587,11 @@ mod tests {
             };
             per.entry(c[0].to_string()).or_default().push(r);
         }
+        per
+    }
+
+    fn real_counts(name: &str) -> BTreeMap<Cause, usize> {
+        let per = load_real(name);
         let mut all: Vec<Vec<HealthSecondRow>> = per.into_values().collect();
         for v in &mut all {
             v.sort_by_key(|r| r.ts_second);
@@ -355,5 +619,330 @@ mod tests {
         );
         assert_eq!(real_counts("self"), BTreeMap::from([(Cause::Load, 236)]));
         assert_eq!(real_counts("mem"), BTreeMap::from([(Cause::Memory, 1)]));
+    }
+
+    fn wr(id: &str, host: Option<&str>, reports: bool, rows: Vec<HealthSecondRow>) -> WorkerRows {
+        WorkerRows {
+            worker: RunWorkerRow {
+                worker_id: id.to_string(),
+                reports_health: reports,
+                hostname: host.map(str::to_string),
+                cpu_count: Some(12),
+                total_mem_bytes: Some(1_000),
+            },
+            rows,
+        }
+    }
+
+    fn hot(ts: i64) -> HealthSecondRow {
+        row(ts, 0, Some(0), Some(950), None)
+    }
+
+    fn calm(ts: i64) -> HealthSecondRow {
+        row(ts, 100, Some(10), Some(100), None)
+    }
+
+    #[test]
+    fn no_workers_is_none() {
+        assert_eq!(build_report(vec![], Some(0), None, None), None);
+    }
+
+    #[test]
+    fn gap_of_four_merges_gap_of_five_splits() {
+        let rows = |hots: &[i64]| {
+            (100..=120)
+                .map(|t| if hots.contains(&t) { hot(t) } else { calm(t) })
+                .collect::<Vec<_>>()
+        };
+        let r = build_report(
+            vec![wr("w", Some("h"), true, rows(&[100, 105]))],
+            Some(100),
+            None,
+            None,
+        )
+        .unwrap();
+        let iv = &r.workers[0].intervals;
+        assert_eq!(iv.len(), 1);
+        assert_eq!(
+            (
+                iv[0].start_s,
+                iv[0].end_s,
+                iv[0].length_s,
+                iv[0].overloaded_seconds
+            ),
+            (0, 5, 6, 2)
+        );
+        let r = build_report(
+            vec![wr("w", Some("h"), true, rows(&[100, 106]))],
+            Some(100),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r.workers[0].intervals.len(), 2);
+        assert_eq!(r.interval_count, 2);
+        assert_eq!(r.overloaded_seconds, 2);
+        assert_eq!(r.measured_seconds, 21);
+    }
+
+    #[test]
+    fn interval_cause_majority_then_declaration_order() {
+        // 100: other_programs(묶음 0), 101·102: load(묶음 500) → load
+        let rows = vec![
+            hot(100),
+            row(101, 0, Some(500), Some(950), None),
+            row(102, 0, Some(500), Some(950), None),
+        ];
+        let r = build_report(vec![wr("w", None, true, rows)], Some(100), None, None).unwrap();
+        assert_eq!(r.workers[0].intervals[0].cause, Cause::Load);
+        // 1 : 1 → 선언 순서(load가 other_programs보다 앞)
+        let rows = vec![hot(100), row(101, 0, Some(500), Some(950), None)];
+        let r = build_report(vec![wr("w", None, true, rows)], Some(100), None, None).unwrap();
+        assert_eq!(r.workers[0].intervals[0].cause, Cause::Load);
+    }
+
+    #[test]
+    fn interval_maxima_cover_every_row_in_range() {
+        let rows = vec![
+            hot(100),
+            row(101, 7_000, Some(30), Some(100), None),
+            hot(102),
+        ];
+        let r = build_report(vec![wr("w", None, true, rows)], Some(100), None, None).unwrap();
+        let iv = &r.workers[0].intervals[0];
+        assert_eq!(
+            (
+                iv.delay_max_us,
+                iv.proc_cpu_max_permille,
+                iv.sys_cpu_max_permille
+            ),
+            (7_000, Some(30), Some(950))
+        );
+        assert_eq!(iv.swap_growth_bytes, None);
+    }
+
+    #[test]
+    fn interval_swap_growth() {
+        // 기준점 100. 95초 스왑 10, 100초(과부하) 50, 101초(과부하) 40 → 최대 50 − [90,100] 최소 10 = 40
+        let rows = vec![
+            row(95, 0, None, None, Some(10)),
+            row(100, 0, None, Some(950), Some(50)),
+            row(101, 0, None, Some(950), Some(40)),
+        ];
+        let r = build_report(vec![wr("w", None, true, rows)], Some(100), None, None).unwrap();
+        assert_eq!(r.workers[0].intervals[0].swap_growth_bytes, Some(40));
+        // 줄어든 쪽이면 0 — 구간 첫 줄에 스왑 값이 없어 [90,100]의 최소는 95초의 90, 구간 안 최대는 101초의 50
+        let rows = vec![
+            row(95, 0, None, None, Some(90)),
+            row(100, 0, None, Some(950), None),
+            row(101, 0, None, Some(950), Some(50)),
+        ];
+        let r = build_report(vec![wr("w", None, true, rows)], Some(100), None, None).unwrap();
+        assert_eq!(r.workers[0].intervals[0].swap_growth_bytes, Some(0));
+    }
+
+    #[test]
+    fn rows_before_origin_are_not_judged() {
+        let r = build_report(
+            vec![wr("w", None, true, vec![hot(90), hot(91)])],
+            Some(100),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r.state, RunMeasured::Measured);
+        assert_eq!(r.workers[0].state, WorkerMeasured::Measured);
+        assert_eq!(
+            (r.overloaded_seconds, r.measured_seconds, r.interval_count),
+            (0, 0, 0)
+        );
+        assert!(r.workers[0].intervals.is_empty());
+        assert_eq!(r.workers[0].delay_max_us, None);
+    }
+
+    #[test]
+    fn rows_after_end_are_ignored() {
+        let r = build_report(
+            vec![wr("w", None, true, vec![calm(100), hot(103)])],
+            Some(100),
+            Some(102),
+            None,
+        )
+        .unwrap();
+        assert_eq!((r.overloaded_seconds, r.measured_seconds), (0, 1));
+        // 끝 뒤의 줄만 있으면 pending
+        let r = build_report(
+            vec![wr("w", None, true, vec![hot(103)])],
+            Some(100),
+            Some(102),
+            None,
+        )
+        .unwrap();
+        assert_eq!(r.workers[0].state, WorkerMeasured::Pending);
+    }
+
+    #[test]
+    fn no_origin_reports_measurement_only() {
+        let r = build_report(vec![wr("w", None, true, vec![hot(100)])], None, None, None).unwrap();
+        assert_eq!(r.origin_ts, None);
+        assert_eq!(r.state, RunMeasured::Measured);
+        assert_eq!(
+            (r.overloaded_seconds, r.measured_seconds, r.interval_count),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn run_state_measured_partial_none() {
+        let m = || wr("a", None, true, vec![calm(100)]);
+        let old = || wr("b", None, false, vec![]);
+        let pend = || wr("c", None, true, vec![]);
+        assert_eq!(
+            build_report(vec![m()], Some(100), None, None)
+                .unwrap()
+                .state,
+            RunMeasured::Measured
+        );
+        let r = build_report(vec![m(), old(), pend()], Some(100), None, None).unwrap();
+        assert_eq!(r.state, RunMeasured::Partial);
+        assert_eq!(
+            r.workers.iter().map(|w| w.state).collect::<Vec<_>>(),
+            vec![
+                WorkerMeasured::Measured,
+                WorkerMeasured::Old,
+                WorkerMeasured::Pending
+            ]
+        );
+        assert_eq!(
+            build_report(vec![old(), pend()], Some(100), None, None)
+                .unwrap()
+                .state,
+            RunMeasured::None
+        );
+    }
+
+    #[test]
+    fn run_totals_are_union_across_workers() {
+        // a: 100·101 과부하, b: 101·102 과부하(다른 PC) → 한 대라도 과부하 3초, 구간 1
+        let a = wr("a", Some("pc1"), true, vec![hot(100), hot(101), calm(102)]);
+        let b = wr("b", Some("pc2"), true, vec![calm(100), hot(101), hot(102)]);
+        let r = build_report(vec![a, b], Some(100), None, Some((101, 103))).unwrap();
+        assert_eq!(
+            (r.overloaded_seconds, r.measured_seconds, r.interval_count),
+            (3, 3, 1)
+        );
+        assert_eq!(r.overloaded_seconds_in_window, Some(2)); // 101·102
+        assert_eq!(r.workers[0].overloaded_seconds, 2);
+    }
+
+    #[test]
+    fn window_absent_omits_key() {
+        let r = build_report(
+            vec![wr("w", None, true, vec![hot(100)])],
+            Some(100),
+            None,
+            None,
+        )
+        .unwrap();
+        let v = serde_json::to_value(&r).unwrap();
+        assert!(
+            !v.as_object()
+                .unwrap()
+                .contains_key("overloaded_seconds_in_window")
+        );
+        assert!(
+            v["workers"][0]
+                .as_object()
+                .unwrap()
+                .contains_key("hostname")
+        );
+        assert!(v["workers"][0]["hostname"].is_null());
+    }
+
+    #[test]
+    fn extreme_seconds_do_not_overflow() {
+        let rows = vec![hot(i64::MIN), hot(i64::MAX)];
+        let r = build_report(
+            vec![wr("w", None, true, rows)],
+            Some(i64::MIN),
+            None,
+            Some((i64::MIN, i64::MAX)),
+        )
+        .unwrap();
+        let iv = &r.workers[0].intervals;
+        assert_eq!(iv.len(), 2);
+        assert_eq!(
+            (
+                iv[0].start_s,
+                iv[0].end_s,
+                iv[0].length_s,
+                iv[0].overloaded_seconds
+            ),
+            (0, 0, 1, 1)
+        );
+        assert_eq!(
+            (
+                iv[1].start_s,
+                iv[1].end_s,
+                iv[1].length_s,
+                iv[1].overloaded_seconds
+            ),
+            (i64::MAX, i64::MAX, 1, 1)
+        );
+        assert_eq!(iv[1].swap_growth_bytes, None);
+        assert_eq!(
+            (r.overloaded_seconds, r.measured_seconds, r.interval_count),
+            (2, 2, 2)
+        );
+        // 창 [MIN, MAX)는 MAX초를 포함하지 않는다
+        assert_eq!(r.overloaded_seconds_in_window, Some(1));
+    }
+
+    fn real_report(name: &str) -> WorkerHealthReport {
+        let per = load_real(name);
+        let origin = per
+            .values()
+            .flat_map(|v| v.iter().map(|r| r.ts_second))
+            .min()
+            .unwrap();
+        let workers = per
+            .into_iter()
+            .map(|(id, mut rows)| {
+                rows.sort_by_key(|r| r.ts_second);
+                wr(&id, Some("pc"), true, rows)
+            })
+            .collect();
+        build_report(workers, Some(origin), None, None).unwrap()
+    }
+
+    fn spans(r: &WorkerHealthReport) -> Vec<Vec<(i64, i64, u64)>> {
+        r.workers
+            .iter()
+            .map(|w| {
+                w.intervals
+                    .iter()
+                    .map(|i| (i.start_s, i.end_s, i.overloaded_seconds))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn real_probe_intervals() {
+        // 기준점 = 그 CSV의 가장 이른 초. (파일) → 부하기별 (start_s, end_s, 과부하 초 수), run의 (과부하 초, 구간 수)
+        let r = real_report("ext");
+        assert_eq!(spans(&r), vec![vec![(0, 59, 60)]]);
+        let r = real_report("self");
+        assert_eq!(spans(&r), vec![vec![(1, 59, 59)]; 4]);
+        assert_eq!((r.overloaded_seconds, r.interval_count), (59, 1));
+        assert!(
+            r.workers
+                .iter()
+                .all(|w| w.intervals[0].cause == Cause::Load)
+        );
+        let r = real_report("mem");
+        assert_eq!(spans(&r), vec![vec![(51, 51, 1)]]);
+        assert_eq!(r.workers[0].intervals[0].cause, Cause::Memory);
+        assert_eq!(real_report("half").overloaded_seconds, 0);
     }
 }
