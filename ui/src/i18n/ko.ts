@@ -4199,6 +4199,8 @@ export const ko = {
     chartCpu: "CPU (PC 전체에 대한 %)",
     chartSwap: (unit: "GB" | "MB") => `스왑 (${unit})`,
     tickSeconds: (n: number) => `${n}초`,
+    guideDelay: (ms: number) => `${ms}ms`,
+    guideCpu: (pct: number) => `${pct}%`,
     chartAria: (name: string) => `초별 ${name} 그림`,
     legendOverloaded: "부하기 과부하였던 초",
     secondsLoading: "초별 값을 불러오는 중입니다",

@@ -1,5 +1,5 @@
 // 리포트 「초별 그림」 — 열면 부하기 한 대의 초별 줄을 받아 그림 셋을 세로로 그린다.
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import {
   Line,
   LineChart,
@@ -84,10 +84,10 @@ function guideLabel(value: string) {
 }
 
 function Charts({ w }: { w: WorkerSeconds }) {
-  const unit = swapUnitOf(w);
+  const unit = useMemo(() => swapUnitOf(w), [w]);
   const data = useMemo(() => secondsPoints(w, unit), [w, unit]);
   const bands = useMemo(() => overloadedBands(w), [w]);
-  const ticks = secondTicks(w.t[0], w.t[w.t.length - 1]);
+  const ticks = useMemo(() => secondTicks(w.t[0], w.t[w.t.length - 1]), [w]);
   const common = { data, bands, ticks };
   return (
     <div className="flex flex-col gap-2.5">
@@ -102,7 +102,7 @@ function Charts({ w }: { w: WorkerSeconds }) {
           ifOverflow="extendDomain"
           stroke={GUIDE}
           strokeDasharray="4 3"
-          label={guideLabel(`${STALL_US / 1000}ms`)}
+          label={guideLabel(t.guideDelay(STALL_US / 1000))}
         />
         <Line
           dataKey="delayMs"
@@ -122,7 +122,7 @@ function Charts({ w }: { w: WorkerSeconds }) {
           y={CPU_SATURATED_PERMILLE / 10}
           stroke={GUIDE}
           strokeDasharray="4 3"
-          label={guideLabel(`${CPU_SATURATED_PERMILLE / 10}%`)}
+          label={guideLabel(t.guideCpu(CPU_SATURATED_PERMILLE / 10))}
         />
         <Line
           dataKey="sysPct"
@@ -178,17 +178,18 @@ function Charts({ w }: { w: WorkerSeconds }) {
 }
 
 export function SecondsCharts({ runId, workers }: { runId: string; workers: ChartWorker[] }) {
+  const pickId = useId();
   const [opened, setOpened] = useState(false);
   const [workerId, setWorkerId] = useState(workers[0]?.workerId ?? null);
   const q = useWorkerHealthSeconds(runId, workerId, opened);
-  const w = q.data?.workers.find((x) => x.worker_id === workerId) ?? q.data?.workers[0];
+  const w = q.data?.workers.find((x) => x.worker_id === workerId);
 
   let body;
   if (q.isError) {
     body = <Callout variant="error">{t.secondsFailed}</Callout>;
-  } else if (w === undefined) {
+  } else if (q.data === undefined) {
     body = <p className="text-[13px] text-slate-500">{t.secondsLoading}</p>;
-  } else if (w.t.length === 0) {
+  } else if (w === undefined || w.t.length === 0) {
     body = <p className="text-[13px] text-slate-500">{t.secondsEmpty}</p>;
   } else {
     body = <Charts w={w} />;
@@ -208,9 +209,9 @@ export function SecondsCharts({ runId, workers }: { runId: string; workers: Char
       <div className="flex flex-col gap-2.5 px-3 pb-3">
         {workers.length >= 2 && (
           <div className="flex flex-wrap items-center gap-2 text-[13px] text-slate-500">
-            <label htmlFor="worker-health-seconds-pick">{t.pickWorker}</label>
+            <label htmlFor={pickId}>{t.pickWorker}</label>
             <Select
-              id="worker-health-seconds-pick"
+              id={pickId}
               compact
               className="!w-auto max-w-full !py-[3px] text-[13px]"
               value={workerId ?? ""}

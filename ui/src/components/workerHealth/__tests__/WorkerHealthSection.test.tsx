@@ -238,6 +238,69 @@ describe("ReportView 마운트", () => {
     expect(mine.compareDocumentPosition(verdict) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("다른 run으로 옮기면 초별 그림은 닫히고 그 run의 부하기로 조회한다", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn((url: string) => {
+      const id = new URL(url, "http://x").searchParams.get("worker_id") ?? "";
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            origin_ts: 100,
+            workers: [
+              {
+                worker_id: id,
+                t: [0, 1],
+                delay_max_us: [100, 100],
+                proc_cpu_permille: [10, 10],
+                sys_cpu_permille: [10, 10],
+                proc_mem_bytes: [null, null],
+                used_mem_bytes: [null, null],
+                swap_used_bytes: [null, null],
+                cause: [null, null],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const mk = (runId: string, workerId: string) =>
+      ({
+        ...BASE,
+        run: { ...BASE.run, id: runId },
+        worker_health: wh([worker(workerId, { intervals: [interval(10, 20)] })]),
+      }) as unknown as Report;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = (r: Report) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <ReportView report={r} profile={BASE.run.profile as never} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const seconds = () =>
+      fetchMock.mock.calls
+        .map((c) => String(c[0]))
+        .filter((u) => u.includes("worker-health/seconds"));
+    const { rerender } = render(tree(mk("RB", "wb")));
+    await user.click(screen.getByText(t.secondsTitle));
+    await screen.findByRole("img", { name: t.chartAria(t.chartDelay) });
+    expect(seconds()).toHaveLength(1);
+    expect(seconds()[0]).toContain("/runs/RB/");
+    expect(seconds()[0]).toContain("worker_id=wb");
+
+    rerender(tree(mk("RA", "wa")));
+    expect(screen.queryByRole("img", { name: t.chartAria(t.chartDelay) })).not.toBeInTheDocument();
+    expect(seconds()).toHaveLength(1);
+    await user.click(screen.getByText(t.secondsTitle));
+    await screen.findByRole("img", { name: t.chartAria(t.chartDelay) });
+    expect(seconds()).toHaveLength(2);
+    expect(seconds()[1]).toContain("/runs/RA/");
+    expect(seconds()[1]).toContain("worker_id=wa");
+    vi.unstubAllGlobals();
+  });
+
   it("worker_health가 없는 리포트는 옛 run 한 줄", () => {
     render(
       withQuery(

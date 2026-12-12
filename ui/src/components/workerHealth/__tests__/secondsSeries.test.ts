@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkerSeconds } from "../../../api/schemas";
-import {
-  MAX_BANDS,
-  overloadedBands,
-  secondTicks,
-  secondsPoints,
-  swapUnitOf,
-} from "../secondsSeries";
+import { overloadedBands, secondTicks, secondsPoints, swapUnitOf } from "../secondsSeries";
 
 function seconds(over: Partial<WorkerSeconds> & { t: number[] }): WorkerSeconds {
   const n = over.t.length;
@@ -109,9 +103,47 @@ describe("overloadedBands", () => {
 
     const longT = range(0, 28_799);
     const long = seconds({ t: longT, cause: causes(longT, (s) => s % 2 === 0) });
-    const bands = overloadedBands(long);
-    expect(bands).toHaveLength(1);
-    expect(bands.length).toBeLessThanOrEqual(MAX_BANDS);
+    expect(overloadedBands(long)).toEqual([{ x1: -0.5, x2: 28_798.5 }]);
+  });
+
+  it("띠: 긴 run의 1초 과부하도 step초 너비로 그린다", () => {
+    const t = range(0, 28_799); // step = ceil(28800 / 600) = 48
+    const at = (...secs: number[]) => seconds({ t, cause: causes(t, (s) => secs.includes(s)) });
+    expect(overloadedBands(at(14_400))).toEqual([{ x1: 14_376, x2: 14_424 }]);
+    expect(overloadedBands(at(0))).toEqual([{ x1: -0.5, x2: 47.5 }]);
+    expect(overloadedBands(at(28_799))).toEqual([{ x1: 28_751.5, x2: 28_799.5 }]);
+  });
+
+  it("띠: 600초 run의 1초 과부하는 그대로", () => {
+    const t = range(0, 599);
+    const w = seconds({ t, cause: causes(t, (s) => s === 300) });
+    expect(overloadedBands(w)).toEqual([{ x1: 299.5, x2: 300.5 }]);
+  });
+
+  it("띠: 49초마다 한 초 — 가장자리가 아니면 588개 모두 48초 너비", () => {
+    const t = range(0, 28_799);
+    // 중심 24 + 49k — 앞뒤 띠가 가장자리에 걸리지 않는 가장 많은 개수는 587
+    const w = seconds({
+      t,
+      cause: causes(t, (s) => s >= 24 && (s - 24) % 49 === 0 && s <= 28_738),
+    });
+    const bands = overloadedBands(w);
+    expect(bands).toHaveLength(587);
+    for (const b of bands) expect(b.x2 - b.x1).toBe(48);
+    for (let i = 1; i < bands.length; i++) expect(bands[i].x1).toBeGreaterThan(bands[i - 1].x2);
+    expect(bands[0].x1).toBe(0);
+    expect(bands[bands.length - 1].x2).toBeLessThanOrEqual(28_799.5);
+  });
+
+  it("띠: 49초마다 한 초가 0초부터면 첫 두 띠가 하나로 이어진다", () => {
+    const t = range(0, 28_799);
+    const w = seconds({ t, cause: causes(t, (s) => s % 49 === 0) });
+    const bands = overloadedBands(w);
+    expect(bands).toHaveLength(587);
+    expect(bands[0]).toEqual({ x1: -0.5, x2: 73 });
+    for (const b of bands.slice(1)) expect(b.x2 - b.x1).toBe(48);
+    for (let i = 1; i < bands.length; i++) expect(bands[i].x1).toBeGreaterThan(bands[i - 1].x2);
+    expect(bands.every((b) => b.x1 >= -0.5 && b.x2 <= 28_799.5)).toBe(true);
   });
 
   it("띠: 줄이 없는 초도 사이 초로 센다", () => {

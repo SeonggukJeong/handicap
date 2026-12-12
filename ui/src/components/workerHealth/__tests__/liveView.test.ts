@@ -283,6 +283,12 @@ describe("liveStripView", () => {
     expect(rows[1].workerId).toBe("b");
   });
 
+  it("끝난 부하기는 낡은 값을 보이지 않는다", () => {
+    const rows = workerRows(live([worker("a", { state: "finished" })]));
+    expect(rows[0].state).toBe("finished");
+    expect(rows[0].values).toBeNull();
+  });
+
   it("workers가 비면 null", () => {
     expect(liveStripView(live([]))).toBeNull();
   });

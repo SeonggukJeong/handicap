@@ -311,6 +311,7 @@ export function ReportView({
           statusRule={reportStatusRule(report)}
         />
         <WorkerHealthSection
+          key={report.run.id}
           runId={report.run.id}
           workerHealth={report.worker_health}
           basis={report.basis}

@@ -76,5 +76,31 @@ export function overloadedBands(w: WorkerSeconds, maxBands: number = MAX_BANDS):
       merged.push({ ...r });
     }
   }
-  return merged.map((r) => ({ x1: r.first - 0.5, x2: r.last + 0.5 }));
+  const lo = w.t[0] - 0.5;
+  const hi = w.t[w.t.length - 1] + 0.5;
+  const out: Band[] = [];
+  for (const r of merged) {
+    let x1 = r.first - 0.5;
+    let x2 = r.last + 0.5;
+    if (x2 - x1 < step) {
+      const mid = (x1 + x2) / 2;
+      x1 = mid - step / 2;
+      x2 = mid + step / 2;
+    }
+    if (x1 < lo) {
+      x2 += lo - x1;
+      x1 = lo;
+    }
+    if (x2 > hi) {
+      x1 -= x2 - hi;
+      x2 = hi;
+    }
+    const prev = out[out.length - 1];
+    if (prev !== undefined && x1 < prev.x2) {
+      prev.x2 = Math.max(prev.x2, x2);
+    } else {
+      out.push({ x1, x2 });
+    }
+  }
+  return out;
 }
