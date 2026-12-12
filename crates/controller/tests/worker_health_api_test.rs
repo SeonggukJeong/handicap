@@ -445,6 +445,33 @@ async fn live_without_metrics_reports_zero_seconds() {
 }
 
 #[tokio::test]
+async fn live_swap_growth_counts_from_first_row_since_origin() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    store::runs::set_status(&db, &run_id, RunStatus::Running, Some(100_000), None)
+        .await
+        .unwrap();
+    insert_run_worker(&db, &run_id, "w1", true).await.unwrap();
+    let with_swap = |ts: i64, swap: i64| HealthSecondValues {
+        swap_used_bytes: Some(swap),
+        ..second(ts, 100)
+    };
+    // 지표 창은 100초부터: 기준점 앞의 95초 줄(10)은 기준이 아니고, 100초 줄(40)이 기준, 가장 새 101초 줄이 90.
+    insert_health_seconds(
+        &db,
+        &run_id,
+        "w1",
+        &[with_swap(95, 10), with_swap(100, 40), with_swap(101, 90)],
+    )
+    .await
+    .unwrap();
+    let v = run_json(&db, &run_id).await;
+    let w = &v["worker_health_live"]["workers"][0];
+    assert_eq!(w["latest"]["swap_used_bytes"], 90);
+    assert_eq!(w["swap_growth_bytes"], 50);
+}
+
+#[tokio::test]
 async fn get_running_run_stays_200_when_health_read_fails() {
     let db = store::connect("sqlite::memory:").await.unwrap();
     let run_id = seed_running_with_health(&db).await;

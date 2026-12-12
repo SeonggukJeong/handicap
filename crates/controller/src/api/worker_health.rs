@@ -27,15 +27,12 @@ pub async fn seconds(
 
 /// 실행 중 run의 부하기 상태 값. 구성원 줄이 없으면 `None`. 읽기가 실패하면 로그만 남기고
 /// `None` — 실행 중 run의 `GET /api/runs/{id}`가 상태 읽기 때문에 500이 되면 안 된다.
-pub(crate) async fn live_for_run(
-    state: &AppState,
-    run_id: &str,
-) -> Result<Option<WorkerHealthLive>, ApiError> {
+pub(crate) async fn live_for_run(state: &AppState, run_id: &str) -> Option<WorkerHealthLive> {
     match read_live(state, run_id).await {
-        Ok(live) => Ok(live),
+        Ok(live) => live,
         Err(e) => {
             tracing::warn!(?run_id, error = %e, "worker health live read failed");
-            Ok(None)
+            None
         }
     }
 }

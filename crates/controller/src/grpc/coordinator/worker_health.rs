@@ -169,6 +169,7 @@ mod tests {
     use crate::grpc::coordinator::RegisterOutcome;
     use crate::store::worker_health::{health_seconds, run_workers};
     use std::time::Duration;
+    use tokio::time::Instant;
 
     const LONG: Duration = Duration::from_secs(3600);
 
@@ -394,8 +395,6 @@ mod tests {
         assert_eq!(w1.hostname.as_deref(), Some("host-a"));
     }
 
-    use tokio::time::Instant;
-
     fn s(n: u64) -> Duration {
         Duration::from_secs(n)
     }
@@ -442,6 +441,42 @@ mod tests {
         let m = st.health_liveness(&run, Instant::now()).await.unwrap();
         assert!(m["w1"].finished);
         assert!(!m["w2"].finished);
+    }
+
+    /// `Failed`는 첫 보고에서 run을 끝내 메모리 표에서 지우므로(`record_phase`의 `phase == failed` 가지)
+    /// `health_liveness`로는 볼 수 없다. `Aborted`는 자동 정지 run에서만 전원이 끝날 때까지 표에 남는다.
+    #[tokio::test]
+    async fn liveness_marks_aborted_worker_finished_and_running_worker_not() {
+        let (st, _db, run) = member_run().await;
+        let stop = crate::auto_stop::StopInfo {
+            kind: crate::auto_stop::StopKind::Saturation,
+            mode: None,
+            failed_steps: vec![],
+            decided_step: 1,
+            judged_through: 1,
+            phase: None,
+            decided_at_ms: 1_000,
+            stopped_at_ms: 0,
+            emergency: None,
+            slot_limited: false,
+        };
+        assert!(st.auto_stop(&run, stop).await.is_some());
+        st.record_phase(&run, "w1", pb::run_status::Phase::Aborted as i32, "")
+            .await;
+        let m = st
+            .health_liveness(&run, Instant::now())
+            .await
+            .expect("자동 정지 run은 전원이 끝날 때까지 표에 남는다");
+        assert!(m["w1"].finished);
+        assert!(!m["w2"].finished);
+    }
+
+    #[tokio::test]
+    async fn liveness_failed_report_removes_run_from_table() {
+        let (st, _db, run) = member_run().await;
+        st.record_phase(&run, "w1", pb::run_status::Phase::Failed as i32, "x")
+            .await;
+        assert!(st.health_liveness(&run, Instant::now()).await.is_none());
     }
 
     #[tokio::test]

@@ -1251,7 +1251,7 @@ pub async fn get(
         None
     };
     let worker_health_live = if row.status == RunStatus::Running {
-        crate::api::worker_health::live_for_run(&state, &id).await?
+        crate::api::worker_health::live_for_run(&state, &id).await
     } else {
         None
     };
