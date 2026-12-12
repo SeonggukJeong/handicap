@@ -190,17 +190,27 @@ pub struct Judged {
     pub per_worker: Vec<Vec<(i64, usize, Option<Cause>)>>,
 }
 
-/// `end_ts`가 있으면 그보다 뒤의 줄을 먼저 버린다. `origin_ts`가 없으면 모든 목록이 빈다.
+/// 부하 상태를 보내지 않는 부하기(`reports_health` 거짓)의 줄은 읽지 않고, `end_ts`가 있으면 그보다 뒤의 줄을 버린다.
+/// `origin_ts`가 없으면 모든 목록이 빈다.
 pub fn judge_run(
     workers: &mut [WorkerRows],
     origin_ts: Option<i64>,
     end_ts: Option<i64>,
 ) -> Judged {
-    if let Some(end) = end_ts {
-        for w in workers.iter_mut() {
+    for w in workers.iter_mut() {
+        if !w.worker.reports_health {
+            w.rows.clear();
+        }
+        if let Some(end) = end_ts {
             w.rows.retain(|r| r.ts_second <= end);
         }
+        debug_assert!(w.rows.windows(2).all(|p| p[0].ts_second <= p[1].ts_second));
     }
+    let Some(origin) = origin_ts else {
+        return Judged {
+            per_worker: vec![Vec::new(); workers.len()],
+        };
+    };
     let hosts: Vec<Option<&str>> = workers
         .iter()
         .map(|w| w.worker.hostname.as_deref())
@@ -212,9 +222,6 @@ pub fn judge_run(
         .iter()
         .zip(&bundle_of)
         .map(|(w, &b)| {
-            let Some(origin) = origin_ts else {
-                return Vec::new();
-            };
             let causes = judge_seconds(&w.rows, &sums[b]);
             w.rows
                 .iter()
@@ -248,7 +255,9 @@ fn build_interval(
 ) -> Interval {
     let mut counts: BTreeMap<Cause, u64> = BTreeMap::new();
     let mut overloaded_seconds = 0;
-    for &(_, c) in hot.iter().filter(|(t, _)| (s..=e).contains(t)) {
+    let lo = hot.partition_point(|&(t, _)| t < s);
+    let hi = hot.partition_point(|&(t, _)| t <= e);
+    for &(_, c) in &hot[lo..hi] {
         *counts.entry(c).or_insert(0) += 1;
         overloaded_seconds += 1;
     }
@@ -896,6 +905,38 @@ mod tests {
         );
         // 창 [MIN, MAX)는 MAX초를 포함하지 않는다
         assert_eq!(r.overloaded_seconds_in_window, Some(1));
+    }
+
+    #[test]
+    fn old_worker_rows_are_not_read() {
+        let a = wr("a", Some("pc"), true, vec![calm(100)]);
+        let b = wr("b", Some("pc"), false, vec![hot(100), hot(101)]);
+        let r = build_report(vec![a, b], Some(100), None, None).unwrap();
+        let b = &r.workers[1];
+        assert_eq!(b.state, WorkerMeasured::Old);
+        assert!(b.intervals.is_empty());
+        assert_eq!(b.overloaded_seconds, 0);
+        assert_eq!(b.delay_max_us, None);
+        assert_eq!(
+            (r.overloaded_seconds, r.measured_seconds, r.interval_count),
+            (0, 1, 0)
+        );
+        assert_eq!(r.state, RunMeasured::Partial);
+    }
+
+    #[test]
+    fn pre_origin_rows_feed_the_judgment() {
+        // 100초: 큰 멈춤 + [100,110] 스왑 최대 64MiB. [90,100] 최소가 95초의 0이면 증가 64MiB → memory
+        let with_95 = vec![
+            row(95, 0, None, None, Some(0)),
+            row(100, 60_000, None, None, Some(MIB64)),
+        ];
+        let r = build_report(vec![wr("w", None, true, with_95)], Some(100), None, None).unwrap();
+        assert_eq!(r.workers[0].intervals[0].cause, Cause::Memory);
+        // 95초 줄이 없으면 [90,100] 최소가 64MiB라 증가 0 → unknown
+        let without = vec![row(100, 60_000, None, None, Some(MIB64))];
+        let r = build_report(vec![wr("w", None, true, without)], Some(100), None, None).unwrap();
+        assert_eq!(r.workers[0].intervals[0].cause, Cause::Unknown);
     }
 
     fn real_report(name: &str) -> WorkerHealthReport {
