@@ -30,6 +30,7 @@ use crate::store::Db;
 use crate::store::runs::{self, RunStatus};
 
 mod worker_health;
+pub use worker_health::HealthLiveness;
 
 const DATASET_BATCH_ROWS: i64 = 1000;
 
@@ -213,6 +214,8 @@ struct WorkerEntry {
     self_aborted: bool,
     /// 이 부하기의 첫 상태 메시지를 이미 받았다(호스트 정보는 첫 메시지에서만 적는다).
     health_seen: bool,
+    /// 마지막 상태 메시지를 받은 때. 첫 메시지 전에는 `None`(「기다리는 중」과 「값이 오지 않음」을 가른다).
+    health_last: Option<tokio::time::Instant>,
 }
 
 /// Per-run coordination state across N workers (replaces single-assignment
@@ -1191,6 +1194,7 @@ impl CoordinatorState {
                 phase: pb::run_status::Phase::Started,
                 self_aborted: false,
                 health_seen: false,
+                health_last: None,
             },
         );
         if rw.workers.len() as u32 == rw.expected {

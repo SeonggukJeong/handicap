@@ -460,6 +460,59 @@ export const SetupLiveSchema = z.object({
 });
 export type SetupLive = z.infer<typeof SetupLiveSchema>;
 
+// 부하기 과부하 (worker-overload A2). `RunSchema`가 읽으므로 그 앞에 둔다. 낱말 목록은
+// testdata/worker_health_enums.json과 같다.
+export const WorkerHealthCauseSchema = z.enum(["memory", "load", "other_programs", "unknown"]);
+
+export const WorkerLiveStateSchema = z.enum([
+  "old",
+  "pending",
+  "normal",
+  "overloaded",
+  "silent",
+  "finished",
+]);
+
+// 서버는 없는 값을 키를 둔 채 null로 보낸다 → .nullable().
+export const WorkerLiveValuesSchema = z
+  .object({
+    ts_second: z.number(),
+    delay_max_us: z.number(),
+    proc_cpu_permille: z.number().nullable(),
+    sys_cpu_permille: z.number().nullable(),
+    proc_mem_bytes: z.number().nullable(),
+    used_mem_bytes: z.number().nullable(),
+    swap_used_bytes: z.number().nullable(),
+  })
+  .strict();
+
+export const WorkerLiveWorkerSchema = z
+  .object({
+    worker_id: z.string(),
+    hostname: z.string().nullable(),
+    cpu_count: z.number().nullable(),
+    total_mem_bytes: z.number().nullable(),
+    state: WorkerLiveStateSchema,
+    cause: WorkerHealthCauseSchema.nullable(),
+    latest: WorkerLiveValuesSchema.nullable(),
+    swap_growth_bytes: z.number().nullable(),
+    overloaded_seconds: z.number(),
+  })
+  .strict();
+
+export const WorkerHealthLiveSchema = z
+  .object({
+    worker_count: z.number(),
+    measured: z.number(),
+    pending: z.number(),
+    old: z.number(),
+    overloaded: z.number(),
+    silent: z.number(),
+    workers: z.array(WorkerLiveWorkerSchema),
+  })
+  .strict();
+export type WorkerHealthLive = z.infer<typeof WorkerHealthLiveSchema>;
+
 export const RunSchema = z.object({
   id: z.string(),
   scenario_id: z.string(),
@@ -491,6 +544,8 @@ export const RunSchema = z.object({
   auto_stop_live: StairLiveSchema.optional(),
   // 실행 중 준비 구간 VU 결과 합: 서버가 없으면 키 생략 → .optional().
   setup_live: SetupLiveSchema.optional(),
+  // 실행 중 run의 부하기 상태: 서버가 없으면 키 생략 → .optional().
+  worker_health_live: WorkerHealthLiveSchema.optional(),
 });
 export type Run = z.infer<typeof RunSchema>;
 
@@ -942,7 +997,6 @@ export const ReportSampleSchema = z
   .strict();
 
 // 부하기 과부하 (worker-overload A2). 낱말 목록은 testdata/worker_health_enums.json과 같다.
-export const WorkerHealthCauseSchema = z.enum(["memory", "load", "other_programs", "unknown"]);
 export const WorkerMeasuredSchema = z.enum(["old", "pending", "measured"]);
 export const RunMeasuredSchema = z.enum(["measured", "partial", "none"]);
 

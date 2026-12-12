@@ -63,6 +63,9 @@ pub struct RunResponse {
     /// 실행 중 run의 준비 구간 VU 결과 합 — `GET /api/runs/{id}`가 running이고 행이 있을 때만(아니면 키 생략).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_live: Option<SetupLive>,
+    /// 실행 중 run의 부하기 상태 — `GET /api/runs/{id}`가 running이고 구성원 줄이 있을 때만(아니면 키 생략).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_health_live: Option<crate::worker_health::WorkerHealthLive>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1247,7 +1250,13 @@ pub async fn get(
     } else {
         None
     };
+    let worker_health_live = if row.status == RunStatus::Running {
+        crate::api::worker_health::live_for_run(&state, &id).await?
+    } else {
+        None
+    };
     let mut resp = to_response(row, None);
+    resp.worker_health_live = worker_health_live;
     resp.auto_stop_live = live;
     resp.setup_live = setup_live.map(|t| SetupLive {
         ok: t.ok.max(0) as u64,
@@ -2156,6 +2165,7 @@ fn to_response(r: runs::RunRow, last_metric_ts: Option<i64>) -> RunResponse {
         auto_stop,
         auto_stop_live: None,
         setup_live: None,
+        worker_health_live: None,
     }
 }
 

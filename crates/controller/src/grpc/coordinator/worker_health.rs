@@ -2,6 +2,10 @@
 //! 지표 묶음 경로(`ingest_and_forward`)를 지나지 않는다: `first_load`·계단 감시·
 //! `last_metric_ts`에 닿지 않는다.
 
+use std::collections::HashMap;
+use std::time::Duration;
+
+use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use handicap_proto::v1 as pb;
@@ -15,15 +19,58 @@ use handicap_proto::WORKER_HEALTH_MAX_SECONDS;
 /// 호스트 이름 최대 글자 수(`char` 단위).
 const HOSTNAME_MAX_CHARS: usize = 255;
 
+/// 부하기 하나의 상태 메시지 수신 현황.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealthLiveness {
+    /// `None` = 아직 한 번도 못 받음.
+    pub silent_for: Option<Duration>,
+    pub finished: bool,
+}
+
 impl CoordinatorState {
     /// run이 메모리 표에 없거나 그 부하기가 `workers`에 없으면 `None`. 있으면 `Some(first)`:
     /// 그 부하기의 호스트를 아직 못 적었으면 `true`. 표시는 바꾸지 않는다 — 호스트 쓰기가
     /// 성공한 뒤에 `mark_health_seen`을 부른다. `first_load`·`monitor`는 만지지 않는다.
     /// 락은 이 함수 안에서 풀린다.
-    pub(super) async fn note_health_sender(&self, run_id: &str, worker_id: &str) -> Option<bool> {
-        let g = self.runs.lock().await;
-        let entry = g.get(run_id)?.workers.get(worker_id)?;
+    /// 구성원이면 받은 때(`now`)를 적는다 — 이미 잡은 runs 락 안에서.
+    pub(super) async fn note_health_sender(
+        &self,
+        run_id: &str,
+        worker_id: &str,
+        now: Instant,
+    ) -> Option<bool> {
+        let mut g = self.runs.lock().await;
+        let entry = g.get_mut(run_id)?.workers.get_mut(worker_id)?;
+        entry.health_last = Some(now);
         Some(!entry.health_seen)
+    }
+
+    /// run이 메모리 표에 없으면 `None`. runs 락을 한 번 잡아 값을 복사해 내고 풀어서 돌려준다.
+    pub async fn health_liveness(
+        &self,
+        run_id: &str,
+        now: Instant,
+    ) -> Option<HashMap<String, HealthLiveness>> {
+        use pb::run_status::Phase;
+        let g = self.runs.lock().await;
+        let rw = g.get(run_id)?;
+        Some(
+            rw.workers
+                .iter()
+                .map(|(id, e)| {
+                    (
+                        id.clone(),
+                        HealthLiveness {
+                            silent_for: e.health_last.map(|t| now.saturating_duration_since(t)),
+                            finished: matches!(
+                                e.phase,
+                                Phase::Completed | Phase::Failed | Phase::Aborted
+                            ),
+                        },
+                    )
+                })
+                .collect(),
+        )
     }
 
     pub(super) async fn mark_health_seen(&self, run_id: &str, worker_id: &str) {
@@ -57,7 +104,10 @@ fn health_row(s: &pb::WorkerHealthSecond) -> HealthSecondValues {
 /// 구성원이 보낸 상태 메시지를 저장한다. 두 쓰기의 실패는 `warn!`만 — run을 막지 않는다.
 /// 살아 있는 run은 메모리의 구성원 표로, 표를 떠난 run은 `run_workers` 줄로 구성원을 확인한다.
 pub(crate) async fn ingest_health(state: &CoordinatorState, h: pb::WorkerHealth) {
-    let (write_host, live) = match state.note_health_sender(&h.run_id, &h.worker_id).await {
+    let (write_host, live) = match state
+        .note_health_sender(&h.run_id, &h.worker_id, Instant::now())
+        .await
+    {
         Some(first) => (first, true),
         None => match member_host_missing(&state.db, &h.run_id, &h.worker_id).await {
             Ok(Some(missing)) => (missing, false),
@@ -342,6 +392,76 @@ mod tests {
         let members = run_workers(&db, &run).await.unwrap();
         let w1 = members.iter().find(|m| m.worker_id == "w1").unwrap();
         assert_eq!(w1.hostname.as_deref(), Some("host-a"));
+    }
+
+    use tokio::time::Instant;
+
+    fn s(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[tokio::test]
+    async fn liveness_is_none_before_first_message() {
+        let (st, _db, run) = member_run().await;
+        let t0 = Instant::now();
+        let m = st.health_liveness(&run, t0 + s(60)).await.unwrap();
+        assert_eq!(m["w1"].silent_for, None);
+        assert!(!m["w1"].finished);
+    }
+
+    #[tokio::test]
+    async fn liveness_counts_from_last_message() {
+        let (st, _db, run) = member_run().await;
+        let t0 = Instant::now();
+        assert_eq!(
+            st.note_health_sender(&run, "w1", t0 + s(10)).await,
+            Some(true)
+        );
+        let m = st.health_liveness(&run, t0 + s(12)).await.unwrap();
+        assert_eq!(m["w1"].silent_for, Some(s(2)));
+        st.note_health_sender(&run, "w1", t0 + s(20)).await;
+        let m = st.health_liveness(&run, t0 + s(21)).await.unwrap();
+        assert_eq!(m["w1"].silent_for, Some(s(1)));
+    }
+
+    #[tokio::test]
+    async fn liveness_unknown_run_is_none() {
+        let (st, _db, _run) = member_run().await;
+        assert!(
+            st.health_liveness("no-such-run", Instant::now())
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn liveness_marks_finished_worker() {
+        let (st, _db, run) = member_run().await;
+        st.record_phase(&run, "w1", pb::run_status::Phase::Completed as i32, "")
+            .await;
+        let m = st.health_liveness(&run, Instant::now()).await.unwrap();
+        assert!(m["w1"].finished);
+        assert!(!m["w2"].finished);
+    }
+
+    #[tokio::test]
+    async fn non_member_does_not_touch_liveness() {
+        let (st, _db, run) = member_run().await;
+        let t0 = Instant::now();
+        st.note_health_sender(&run, "w1", t0 + s(10)).await;
+        assert_eq!(st.note_health_sender(&run, "ghost", t0 + s(30)).await, None);
+        let m = st.health_liveness(&run, t0 + s(40)).await.unwrap();
+        assert_eq!(m["w1"].silent_for, Some(s(30)));
+        assert!(!m.contains_key("ghost"));
+    }
+
+    #[tokio::test]
+    async fn ingest_health_records_receipt() {
+        let (st, _db, run) = member_run().await;
+        ingest_health(&st, health("w1", &run, vec![second(now_s())])).await;
+        let m = st.health_liveness(&run, Instant::now()).await.unwrap();
+        assert!(m["w1"].silent_for.is_some());
+        assert_eq!(m["w2"].silent_for, None);
     }
 
     #[tokio::test]

@@ -347,3 +347,112 @@ async fn seconds_run_without_workers_is_empty() {
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v, serde_json::json!({"origin_ts": 100, "workers": []}));
 }
+
+async fn run_json(db: &store::Db, run_id: &str) -> serde_json::Value {
+    let bytes = get_bytes(make_app(db.clone()), format!("/api/runs/{run_id}")).await;
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// 실행 중 run: 상태 running, 끝 시각 없음, 줄 둘(100초 정상 · 101초 sys 950).
+async fn seed_running_with_health(db: &store::Db) -> String {
+    let run_id = seed_run(db).await;
+    store::runs::set_status(db, &run_id, RunStatus::Running, Some(100_000), None)
+        .await
+        .unwrap();
+    insert_run_worker(db, &run_id, "w1", true).await.unwrap();
+    set_worker_host(db, &run_id, "w1", "host-a", 4, 8_000_000_000)
+        .await
+        .unwrap();
+    insert_health_seconds(db, &run_id, "w1", &[second(100, 100), second(101, 950)])
+        .await
+        .unwrap();
+    run_id
+}
+
+#[tokio::test]
+async fn get_running_run_has_worker_health_live() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_running_with_health(&db).await;
+    let v = run_json(&db, &run_id).await;
+    let live = &v["worker_health_live"];
+    assert_eq!(live["worker_count"], 1);
+    assert_eq!(live["workers"][0]["state"], "overloaded");
+    assert_eq!(live["workers"][0]["cause"], "other_programs");
+    assert_eq!(live["workers"][0]["latest"]["sys_cpu_permille"], 950);
+}
+
+#[tokio::test]
+async fn get_finished_run_has_no_live_key() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_running_with_health(&db).await;
+    store::runs::set_status(
+        &db,
+        &run_id,
+        RunStatus::Completed,
+        Some(100_000),
+        Some(102_000),
+    )
+    .await
+    .unwrap();
+    let v = run_json(&db, &run_id).await;
+    assert!(!v.as_object().unwrap().contains_key("worker_health_live"));
+}
+
+#[tokio::test]
+async fn get_running_run_without_run_workers_has_no_live_key() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    store::runs::set_status(&db, &run_id, RunStatus::Running, Some(100_000), None)
+        .await
+        .unwrap();
+    let v = run_json(&db, &run_id).await;
+    assert!(!v.as_object().unwrap().contains_key("worker_health_live"));
+}
+
+#[tokio::test]
+async fn live_counts_only_since_origin() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    store::runs::set_status(&db, &run_id, RunStatus::Running, Some(100_000), None)
+        .await
+        .unwrap();
+    insert_run_worker(&db, &run_id, "w1", true).await.unwrap();
+    // 지표 창은 100초부터 — 95초 줄은 기준점 앞이라 세지 않는다.
+    insert_health_seconds(&db, &run_id, "w1", &[second(95, 950), second(101, 950)])
+        .await
+        .unwrap();
+    let v = run_json(&db, &run_id).await;
+    assert_eq!(
+        v["worker_health_live"]["workers"][0]["overloaded_seconds"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn live_without_metrics_reports_zero_seconds() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_running_with_health(&db).await;
+    sqlx::query("DELETE FROM run_metrics WHERE run_id = ?")
+        .bind(&run_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let v = run_json(&db, &run_id).await;
+    let w = &v["worker_health_live"]["workers"][0];
+    assert_eq!(w["overloaded_seconds"], 0);
+    assert!(w.as_object().unwrap()["swap_growth_bytes"].is_null());
+    assert_eq!(w["state"], "overloaded");
+}
+
+#[tokio::test]
+async fn get_running_run_stays_200_when_health_read_fails() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_running_with_health(&db).await;
+    sqlx::query("DROP TABLE run_worker_health_seconds")
+        .execute(&db)
+        .await
+        .unwrap();
+    let v = run_json(&db, &run_id).await;
+    assert_eq!(v["id"], run_id);
+    assert!(!v.as_object().unwrap().contains_key("worker_health_live"));
+}
