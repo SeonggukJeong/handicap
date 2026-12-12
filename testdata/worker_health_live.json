@@ -1,0 +1,16 @@
+{
+  "worker_count": 2, "measured": 1, "pending": 0, "old": 1, "overloaded": 1, "silent": 0,
+  "workers": [
+    {
+      "worker_id": "a", "hostname": "pc1", "cpu_count": 12, "total_mem_bytes": 1000,
+      "state": "overloaded", "cause": "other_programs",
+      "latest": { "ts_second": 101, "delay_max_us": 0, "proc_cpu_permille": 0, "sys_cpu_permille": 950,
+                  "proc_mem_bytes": null, "used_mem_bytes": null, "swap_used_bytes": null },
+      "swap_growth_bytes": null, "overloaded_seconds": 1
+    },
+    {
+      "worker_id": "b", "hostname": null, "cpu_count": null, "total_mem_bytes": null,
+      "state": "old", "cause": null, "latest": null, "swap_growth_bytes": null, "overloaded_seconds": 0
+    }
+  ]
+}

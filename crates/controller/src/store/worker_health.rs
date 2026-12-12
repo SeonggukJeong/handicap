@@ -173,6 +173,83 @@ pub async fn run_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<RunWorkerRow
         .collect())
 }
 
+fn health_row(r: &sqlx::sqlite::SqliteRow) -> HealthSecondRow {
+    HealthSecondRow {
+        worker_id: r.get("worker_id"),
+        ts_second: r.get("ts_second"),
+        delay_max_us: r.get("delay_max_us"),
+        proc_cpu_permille: r.get("proc_cpu_permille"),
+        sys_cpu_permille: r.get("sys_cpu_permille"),
+        proc_mem_bytes: r.get("proc_mem_bytes"),
+        used_mem_bytes: r.get("used_mem_bytes"),
+        swap_used_bytes: r.get("swap_used_bytes"),
+    }
+}
+
+/// 그 부하기의 가장 새 줄부터 `span_s`초 안의 줄(`ts_second > 가장 새 초 − span_s`), 오름차순.
+pub async fn recent_health_seconds(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    span_s: i64,
+) -> sqlx::Result<Vec<HealthSecondRow>> {
+    let rows = sqlx::query(
+        "SELECT worker_id,ts_second,delay_max_us,proc_cpu_permille,sys_cpu_permille,\
+         proc_mem_bytes,used_mem_bytes,swap_used_bytes FROM run_worker_health_seconds \
+         WHERE run_id = ?1 AND worker_id = ?2 AND ts_second > \
+           (SELECT MAX(ts_second) FROM run_worker_health_seconds WHERE run_id = ?1 AND worker_id = ?2) - ?3 \
+         ORDER BY ts_second",
+    )
+    .bind(run_id)
+    .bind(worker_id)
+    .bind(span_s)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(health_row).collect())
+}
+
+/// `ts_second ≥ from_ts`이고 (`sys_cpu_permille ≥ cpu_permille` 또는 `delay_max_us ≥ stall_us`)인 줄 수.
+pub async fn count_hot_seconds(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    from_ts: i64,
+    cpu_permille: i64,
+    stall_us: i64,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM run_worker_health_seconds \
+         WHERE run_id = ? AND worker_id = ? AND ts_second >= ? \
+           AND (sys_cpu_permille >= ? OR delay_max_us >= ?)",
+    )
+    .bind(run_id)
+    .bind(worker_id)
+    .bind(from_ts)
+    .bind(cpu_permille)
+    .bind(stall_us)
+    .fetch_one(db)
+    .await
+}
+
+/// `ts_second ≥ from_ts`인 첫 줄의 스왑(줄이 없거나 값이 없으면 `None`).
+pub async fn first_swap_since(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    from_ts: i64,
+) -> sqlx::Result<Option<i64>> {
+    let row = sqlx::query(
+        "SELECT swap_used_bytes FROM run_worker_health_seconds \
+         WHERE run_id = ? AND worker_id = ? AND ts_second >= ? ORDER BY ts_second LIMIT 1",
+    )
+    .bind(run_id)
+    .bind(worker_id)
+    .bind(from_ts)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.and_then(|r| r.get::<Option<i64>, _>("swap_used_bytes")))
+}
+
 /// 부하기별 구성원 줄과 초별 줄(부하기 `worker_id` 순, 줄은 `ts_second` 순). `run_workers`에 없는
 /// `worker_id`의 줄은 버린다. 두 조회 모두 `worker_id` 순이라 한 번 훑어 묶는다.
 pub(crate) async fn load_worker_rows(
@@ -339,6 +416,111 @@ mod tests {
         assert!(!got[1].worker.reports_health);
         assert_eq!(got[1].rows.len(), 1);
         assert!(load_worker_rows(&db, "NONE").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn recent_reads_only_the_newest_span() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        let rows: Vec<_> = (1..=100).map(|t| row(t, 1, None)).collect();
+        insert_health_seconds(&db, "R", "w0", &rows).await.unwrap();
+        let got = recent_health_seconds(&db, "R", "w0", 25).await.unwrap();
+        assert_eq!(got.len(), 25);
+        assert_eq!(got.first().unwrap().ts_second, 76);
+        assert_eq!(got.last().unwrap().ts_second, 100);
+        assert!(got.windows(2).all(|p| p[0].ts_second < p[1].ts_second));
+        assert!(
+            recent_health_seconds(&db, "R", "none", 25)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn recent_is_per_worker() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_health_seconds(&db, "R", "w0", &[row(10, 1, None), row(11, 1, None)])
+            .await
+            .unwrap();
+        insert_health_seconds(&db, "R", "w1", &[row(500, 1, None)])
+            .await
+            .unwrap();
+        insert_health_seconds(&db, "OTHER", "w0", &[row(9_000, 1, None)])
+            .await
+            .unwrap();
+        let got = recent_health_seconds(&db, "R", "w0", 25).await.unwrap();
+        assert_eq!(
+            got.iter().map(|r| r.ts_second).collect::<Vec<_>>(),
+            vec![10, 11]
+        );
+        assert_eq!(got[0].worker_id, "w0");
+    }
+
+    fn full(ts: i64, delay: i64, sys: Option<i64>, swap: Option<i64>) -> HealthSecondValues {
+        HealthSecondValues {
+            ts_second: ts,
+            delay_max_us: delay,
+            proc_cpu_permille: None,
+            sys_cpu_permille: sys,
+            proc_mem_bytes: None,
+            used_mem_bytes: None,
+            swap_used_bytes: swap,
+        }
+    }
+
+    #[tokio::test]
+    async fn count_hot_seconds_uses_bound_thresholds() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_health_seconds(
+            &db,
+            "R",
+            "w0",
+            &[
+                full(1, 60_000, Some(1000), None), // from_ts 앞 — 세지 않는다
+                full(10, 0, Some(900), None),      // sys 900 → 센다
+                full(11, 0, Some(899), None),      // 아니다
+                full(12, 50_000, None, None),      // delay 50_000 → 센다
+                full(13, 49_999, None, None),      // 아니다
+            ],
+        )
+        .await
+        .unwrap();
+        let n = count_hot_seconds(&db, "R", "w0", 10, 900, 50_000)
+            .await
+            .unwrap();
+        assert_eq!(n, 2);
+        // 기준값은 bind — 다른 값을 주면 다른 수가 나온다
+        let n = count_hot_seconds(&db, "R", "w0", 10, 899, 49_999)
+            .await
+            .unwrap();
+        assert_eq!(n, 4);
+        assert_eq!(
+            count_hot_seconds(&db, "R", "none", 0, 900, 50_000)
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn first_swap_since_is_first_row_not_first_value() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_health_seconds(
+            &db,
+            "R",
+            "w0",
+            &[
+                full(1, 0, None, Some(99)),
+                full(10, 0, None, None),
+                full(11, 0, None, Some(5)),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(first_swap_since(&db, "R", "w0", 10).await.unwrap(), None);
+        assert_eq!(first_swap_since(&db, "R", "w0", 11).await.unwrap(), Some(5));
+        assert_eq!(first_swap_since(&db, "R", "w0", 1).await.unwrap(), Some(99));
+        assert_eq!(first_swap_since(&db, "R", "w0", 12).await.unwrap(), None);
     }
 
     #[tokio::test]

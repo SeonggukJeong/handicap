@@ -454,6 +454,170 @@ pub fn build_report(
     })
 }
 
+/// 실행 중 화면이 읽는 줄 길이(초): 판정 창 + 앞뒤 스왑 창.
+pub const LIVE_READ_SPAN_S: i64 = LIVE_WINDOW_S + 2 * SWAP_WINDOW_S;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveState {
+    Old,
+    Pending,
+    Normal,
+    Overloaded,
+    Silent,
+    Finished,
+}
+
+/// 가장 새 줄.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveValues {
+    pub ts_second: i64,
+    pub delay_max_us: i64,
+    /// 0..=1000으로 자른 값.
+    pub proc_cpu_permille: Option<i64>,
+    pub sys_cpu_permille: Option<i64>,
+    pub proc_mem_bytes: Option<i64>,
+    pub used_mem_bytes: Option<i64>,
+    pub swap_used_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LiveWorker {
+    pub worker_id: String,
+    pub hostname: Option<String>,
+    pub cpu_count: Option<i64>,
+    pub total_mem_bytes: Option<i64>,
+    pub state: LiveState,
+    pub cause: Option<Cause>,
+    pub latest: Option<LiveValues>,
+    pub swap_growth_bytes: Option<i64>,
+    pub overloaded_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerHealthLive {
+    pub worker_count: u32,
+    pub measured: u32,
+    pub pending: u32,
+    pub old: u32,
+    pub overloaded: u32,
+    pub silent: u32,
+    pub workers: Vec<LiveWorker>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LiveInput {
+    pub worker: RunWorkerRow,
+    /// 가장 새 `LIVE_READ_SPAN_S`초, 오름차순.
+    pub recent: Vec<HealthSecondRow>,
+    /// 기준점 이후 과부하인 줄 수(기준점 없으면 0).
+    pub overloaded_seconds: u64,
+    /// 기준점 이후 첫 줄의 스왑(기준점 없으면 `None`).
+    pub first_swap_bytes: Option<i64>,
+    /// 마지막 상태 메시지 뒤 지난 시간. `None` = 아직 한 번도 못 받았거나 컨트롤러가 모름.
+    pub silent_for_ms: Option<u64>,
+    /// 그 부하기가 끝 단계를 보고했다.
+    pub finished: bool,
+}
+
+/// 부하기가 하나도 없으면 `None`.
+pub fn build_live(mut workers: Vec<LiveInput>) -> Option<WorkerHealthLive> {
+    if workers.is_empty() {
+        return None;
+    }
+    for w in workers.iter_mut() {
+        if !w.worker.reports_health {
+            w.recent.clear();
+        }
+    }
+    let hosts: Vec<Option<&str>> = workers
+        .iter()
+        .map(|w| w.worker.hostname.as_deref())
+        .collect();
+    let bundle_of = bundle_index(&hosts);
+    let rows: Vec<&[HealthSecondRow]> = workers.iter().map(|w| w.recent.as_slice()).collect();
+    let sums = bundle_cpu(&rows, &bundle_of);
+    let (mut measured, mut pending, mut old, mut overloaded, mut silent) = (0, 0, 0, 0, 0);
+    let mut out = Vec::with_capacity(workers.len());
+    for (w, &b) in workers.iter().zip(&bundle_of) {
+        if !w.worker.reports_health {
+            old += 1;
+        } else if w.recent.is_empty() {
+            pending += 1;
+        } else {
+            measured += 1;
+        }
+        let causes = judge_seconds(&w.recent, &sums[b]);
+        let newest_hot = w.recent.last().and_then(|last| {
+            let lo = last.ts_second.saturating_sub(LIVE_WINDOW_S - 1);
+            w.recent
+                .iter()
+                .zip(&causes)
+                .rev()
+                .take_while(|(r, _)| r.ts_second >= lo)
+                .find_map(|(_, c)| *c)
+        });
+        let state = if !w.worker.reports_health {
+            LiveState::Old
+        } else if w.finished {
+            LiveState::Finished
+        } else if w.silent_for_ms.is_some_and(|ms| ms > LIVE_SILENT_MS) {
+            LiveState::Silent
+        } else if w.recent.is_empty() {
+            LiveState::Pending
+        } else if newest_hot.is_some() {
+            LiveState::Overloaded
+        } else {
+            LiveState::Normal
+        };
+        match state {
+            LiveState::Overloaded => overloaded += 1,
+            LiveState::Silent => silent += 1,
+            _ => {}
+        }
+        let latest = w.recent.last().map(|r| LiveValues {
+            ts_second: r.ts_second,
+            delay_max_us: r.delay_max_us,
+            proc_cpu_permille: clamp_permille(r.proc_cpu_permille),
+            sys_cpu_permille: clamp_permille(r.sys_cpu_permille),
+            proc_mem_bytes: r.proc_mem_bytes,
+            used_mem_bytes: r.used_mem_bytes,
+            swap_used_bytes: r.swap_used_bytes,
+        });
+        let swap_growth_bytes = match (
+            latest.as_ref().and_then(|l| l.swap_used_bytes),
+            w.first_swap_bytes,
+        ) {
+            (Some(now), Some(first)) => Some(now.saturating_sub(first).max(0)),
+            _ => None,
+        };
+        out.push(LiveWorker {
+            worker_id: w.worker.worker_id.clone(),
+            hostname: w.worker.hostname.clone(),
+            cpu_count: w.worker.cpu_count,
+            total_mem_bytes: w.worker.total_mem_bytes,
+            state,
+            cause: if state == LiveState::Overloaded {
+                newest_hot
+            } else {
+                None
+            },
+            latest,
+            swap_growth_bytes,
+            overloaded_seconds: w.overloaded_seconds,
+        });
+    }
+    Some(WorkerHealthLive {
+        worker_count: out.len() as u32,
+        measured,
+        pending,
+        old,
+        overloaded,
+        silent,
+        workers: out,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1208,5 +1372,241 @@ mod tests {
             None,
         );
         assert_eq!(r.workers[0].t, vec![i64::MAX]);
+    }
+
+    fn li(id: &str, host: Option<&str>, rows: Vec<HealthSecondRow>) -> LiveInput {
+        LiveInput {
+            worker: RunWorkerRow {
+                worker_id: id.to_string(),
+                reports_health: true,
+                hostname: host.map(str::to_string),
+                cpu_count: Some(12),
+                total_mem_bytes: Some(1_000),
+            },
+            recent: rows,
+            overloaded_seconds: 0,
+            first_swap_bytes: None,
+            silent_for_ms: Some(0),
+            finished: false,
+        }
+    }
+
+    /// 100..=110초 calm, `hots`의 초만 `hot`.
+    fn eleven(hots: &[i64]) -> Vec<HealthSecondRow> {
+        (100..=110)
+            .map(|t| if hots.contains(&t) { hot(t) } else { calm(t) })
+            .collect()
+    }
+
+    fn one(input: LiveInput) -> LiveWorker {
+        build_live(vec![input]).unwrap().workers.remove(0)
+    }
+
+    #[test]
+    fn live_read_span_is_25() {
+        assert_eq!(LIVE_READ_SPAN_S, 25);
+    }
+
+    #[test]
+    fn live_no_workers_is_none() {
+        assert_eq!(build_live(vec![]), None);
+    }
+
+    #[test]
+    fn live_normal_then_overloaded_within_five_seconds() {
+        let w = one(li("a", Some("pc"), eleven(&[106])));
+        assert_eq!(w.state, LiveState::Overloaded);
+        assert_eq!(w.cause, Some(Cause::OtherPrograms));
+        let w = one(li("a", Some("pc"), eleven(&[105])));
+        assert_eq!(w.state, LiveState::Normal);
+        assert_eq!(w.cause, None);
+        assert_eq!(w.latest.unwrap().ts_second, 110);
+    }
+
+    #[test]
+    fn live_cause_is_newest_overloaded_second() {
+        let mut rows = eleven(&[107]);
+        rows[9] = row(109, 0, Some(500), Some(950), None);
+        let w = one(li("a", Some("pc"), rows));
+        assert_eq!(w.state, LiveState::Overloaded);
+        assert_eq!(w.cause, Some(Cause::Load));
+    }
+
+    #[test]
+    fn live_silent_after_5000ms() {
+        let state = |silent: Option<u64>, rows: Vec<HealthSecondRow>| {
+            let mut i = li("a", Some("pc"), rows);
+            i.silent_for_ms = silent;
+            one(i).state
+        };
+        assert_eq!(state(Some(5_000), eleven(&[])), LiveState::Normal);
+        assert_eq!(state(Some(5_001), eleven(&[])), LiveState::Silent);
+        assert_eq!(state(None, eleven(&[])), LiveState::Normal);
+        assert_eq!(state(Some(5_001), vec![]), LiveState::Silent);
+        assert_eq!(state(Some(0), vec![]), LiveState::Pending);
+        assert_eq!(state(None, vec![]), LiveState::Pending);
+    }
+
+    #[test]
+    fn finished_worker_is_neither_silent_nor_overloaded() {
+        let mut i = li("a", Some("pc"), eleven(&[110]));
+        i.finished = true;
+        i.silent_for_ms = Some(60_000);
+        let l = build_live(vec![i]).unwrap();
+        let w = &l.workers[0];
+        assert_eq!(w.state, LiveState::Finished);
+        assert_eq!(w.cause, None);
+        assert_eq!(w.latest.as_ref().unwrap().ts_second, 110);
+        assert_eq!((l.overloaded, l.silent, l.measured), (0, 0, 1));
+    }
+
+    #[test]
+    fn live_old_worker() {
+        let mut i = li("a", Some("pc"), vec![hot(100)]);
+        i.worker.reports_health = false;
+        let l = build_live(vec![i]).unwrap();
+        let w = &l.workers[0];
+        assert_eq!(w.state, LiveState::Old);
+        assert_eq!(w.cause, None);
+        assert_eq!(w.latest, None);
+        assert_eq!(
+            (l.old, l.measured, l.pending, l.overloaded, l.silent),
+            (1, 0, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn no_origin_still_reports_state() {
+        let w = one(li("a", Some("pc"), eleven(&[110])));
+        assert_eq!(w.state, LiveState::Overloaded);
+        assert_eq!(w.overloaded_seconds, 0);
+        assert_eq!(w.swap_growth_bytes, None);
+    }
+
+    #[test]
+    fn live_swap_growth() {
+        let rows = |swap: Option<i64>| vec![row(100, 0, Some(10), Some(100), swap)];
+        let growth = |latest: Option<i64>, first: Option<i64>| {
+            let mut i = li("a", Some("pc"), rows(latest));
+            i.first_swap_bytes = first;
+            one(i).swap_growth_bytes
+        };
+        assert_eq!(growth(Some(90), Some(40)), Some(50));
+        assert_eq!(growth(Some(90), Some(95)), Some(0));
+        assert_eq!(growth(None, Some(40)), None);
+        assert_eq!(growth(Some(90), None), None);
+    }
+
+    #[test]
+    fn live_memory_cause_appears_when_later_rows_arrive() {
+        let swap_rows = |stall: i64, swaps: &[(i64, i64)]| -> Vec<HealthSecondRow> {
+            swaps
+                .iter()
+                .map(|&(t, s)| row(t, if t == stall { 60_000 } else { 0 }, None, None, Some(s)))
+                .collect()
+        };
+        let zeros: Vec<(i64, i64)> = (100..=104).map(|t| (t, 0)).collect();
+        // 100초 큰 멈춤, 스왑 모두 0 → 100초는 unknown
+        let w = one(li("a", Some("pc"), swap_rows(100, &zeros)));
+        assert_eq!(
+            (w.state, w.cause),
+            (LiveState::Overloaded, Some(Cause::Unknown))
+        );
+        // 105..=108초 스왑 64MiB — n=108, [104,108]에 과부하 초 없음
+        let mut later = zeros.clone();
+        later.extend((105..=108).map(|t| (t, MIB64)));
+        let w = one(li("a", Some("pc"), swap_rows(100, &later)));
+        assert_eq!((w.state, w.cause), (LiveState::Normal, None));
+        // 104초 큰 멈춤 + 105·106초 스왑 64MiB — n=106, 104초는 memory
+        let mut later = zeros.clone();
+        later.extend((105..=106).map(|t| (t, MIB64)));
+        let w = one(li("a", Some("pc"), swap_rows(104, &later)));
+        assert_eq!(
+            (w.state, w.cause),
+            (LiveState::Overloaded, Some(Cause::Memory))
+        );
+    }
+
+    #[test]
+    fn live_extreme_ts_second_does_not_overflow() {
+        let w = one(li("a", Some("pc"), vec![hot(i64::MIN)]));
+        assert_eq!(
+            (w.state, w.cause),
+            (LiveState::Overloaded, Some(Cause::OtherPrograms))
+        );
+        let w = one(li("a", Some("pc"), vec![hot(i64::MAX)]));
+        assert_eq!(
+            (w.state, w.cause),
+            (LiveState::Overloaded, Some(Cause::OtherPrograms))
+        );
+        let mut i = li("a", Some("pc"), vec![row(0, 0, None, None, Some(i64::MIN))]);
+        i.first_swap_bytes = Some(i64::MAX);
+        assert_eq!(one(i).swap_growth_bytes, Some(0));
+    }
+
+    #[test]
+    fn live_summary_counts() {
+        let a = li("a", Some("pc1"), eleven(&[110]));
+        let mut b = li("b", Some("pc2"), vec![]);
+        b.silent_for_ms = Some(6_000);
+        let mut c = li("c", Some("pc3"), vec![]);
+        c.worker.reports_health = false;
+        let l = build_live(vec![a, b, c]).unwrap();
+        assert_eq!(
+            (
+                l.worker_count,
+                l.measured,
+                l.pending,
+                l.old,
+                l.overloaded,
+                l.silent
+            ),
+            (3, 1, 1, 1, 1, 1)
+        );
+        assert_eq!(
+            l.workers.iter().map(|w| w.state).collect::<Vec<_>>(),
+            vec![LiveState::Overloaded, LiveState::Silent, LiveState::Old]
+        );
+    }
+
+    #[test]
+    fn live_wire_fixture_matches() {
+        let mut a = li("a", Some("pc1"), vec![calm(100), hot(101)]);
+        a.overloaded_seconds = 1;
+        let mut b = li("b", None, vec![]);
+        b.worker.reports_health = false;
+        b.worker.cpu_count = None;
+        b.worker.total_mem_bytes = None;
+        let l = build_live(vec![a, b]).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/worker_health_live.json"
+        )))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&l).unwrap(), fixture);
+    }
+
+    fn next_live_state(c: LiveState) -> Option<LiveState> {
+        match c {
+            LiveState::Old => Some(LiveState::Pending),
+            LiveState::Pending => Some(LiveState::Normal),
+            LiveState::Normal => Some(LiveState::Overloaded),
+            LiveState::Overloaded => Some(LiveState::Silent),
+            LiveState::Silent => Some(LiveState::Finished),
+            LiveState::Finished => None,
+        }
+    }
+
+    #[test]
+    fn live_state_words_match_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/worker_health_enums.json"
+        )))
+        .unwrap();
+        assert_eq!(
+            serde_json::Value::Array(words(LiveState::Old, next_live_state)),
+            fixture["live_state"]
+        );
     }
 }

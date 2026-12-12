@@ -1,1 +1,1 @@
-{"cause":["memory","load","other_programs","unknown"],"worker_measured":["old","pending","measured"],"run_measured":["measured","partial","none"]}
+{"cause":["memory","load","other_programs","unknown"],"worker_measured":["old","pending","measured"],"run_measured":["measured","partial","none"],"live_state":["old","pending","normal","overloaded","silent","finished"]}
