@@ -190,6 +190,29 @@ pub struct Judged {
     pub per_worker: Vec<Vec<(i64, usize, Option<Cause>)>>,
 }
 
+/// 판정 준비 한 곳: 부하 상태를 보내지 않는 부하기(`reports_health` 거짓)의 줄은 비우고(읽지 않는다),
+/// 같은 호스트의 부하기끼리 묶음 CPU를 만들어 부하기마다 줄별 원인을 낸다.
+/// `parts` = (구성원 줄, 그 부하기의 줄 — `ts_second` 오름차순).
+fn judge_all<'a>(
+    parts: impl Iterator<Item = (&'a RunWorkerRow, &'a mut Vec<HealthSecondRow>)>,
+) -> Vec<Vec<Option<Cause>>> {
+    let mut parts: Vec<(&RunWorkerRow, &mut Vec<HealthSecondRow>)> = parts.collect();
+    for (worker, rows) in parts.iter_mut() {
+        if !worker.reports_health {
+            rows.clear();
+        }
+        debug_assert!(rows.windows(2).all(|p| p[0].ts_second <= p[1].ts_second));
+    }
+    let hosts: Vec<Option<&str>> = parts.iter().map(|(w, _)| w.hostname.as_deref()).collect();
+    let bundle_of = bundle_index(&hosts);
+    let rows: Vec<&[HealthSecondRow]> = parts.iter().map(|(_, r)| r.as_slice()).collect();
+    let sums = bundle_cpu(&rows, &bundle_of);
+    rows.iter()
+        .zip(&bundle_of)
+        .map(|(r, &b)| judge_seconds(r, &sums[b]))
+        .collect()
+}
+
 /// 부하 상태를 보내지 않는 부하기(`reports_health` 거짓)의 줄은 읽지 않고, `end_ts`가 있으면 그보다 뒤의 줄을 버린다.
 /// `origin_ts`가 없으면 모든 목록이 빈다.
 pub fn judge_run(
@@ -197,32 +220,21 @@ pub fn judge_run(
     origin_ts: Option<i64>,
     end_ts: Option<i64>,
 ) -> Judged {
-    for w in workers.iter_mut() {
-        if !w.worker.reports_health {
-            w.rows.clear();
-        }
-        if let Some(end) = end_ts {
+    if let Some(end) = end_ts {
+        for w in workers.iter_mut() {
             w.rows.retain(|r| r.ts_second <= end);
         }
-        debug_assert!(w.rows.windows(2).all(|p| p[0].ts_second <= p[1].ts_second));
     }
+    let all_causes = judge_all(workers.iter_mut().map(|w| (&w.worker, &mut w.rows)));
     let Some(origin) = origin_ts else {
         return Judged {
             per_worker: vec![Vec::new(); workers.len()],
         };
     };
-    let hosts: Vec<Option<&str>> = workers
-        .iter()
-        .map(|w| w.worker.hostname.as_deref())
-        .collect();
-    let bundle_of = bundle_index(&hosts);
-    let rows: Vec<&[HealthSecondRow]> = workers.iter().map(|w| w.rows.as_slice()).collect();
-    let sums = bundle_cpu(&rows, &bundle_of);
     let per_worker = workers
         .iter()
-        .zip(&bundle_of)
-        .map(|(w, &b)| {
-            let causes = judge_seconds(&w.rows, &sums[b]);
+        .zip(all_causes)
+        .map(|(w, causes)| {
             w.rows
                 .iter()
                 .zip(causes)
@@ -454,7 +466,7 @@ pub fn build_report(
     })
 }
 
-/// 실행 중 화면이 읽는 줄 길이(초): 판정 창 + 앞뒤 스왑 창.
+/// 실행 중 화면이 읽는 줄 길이(초) — spec R22의 25초 (`LIVE_WINDOW_S + 2 * SWAP_WINDOW_S`).
 pub const LIVE_READ_SPAN_S: i64 = LIVE_WINDOW_S + 2 * SWAP_WINDOW_S;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,21 +537,10 @@ pub fn build_live(mut workers: Vec<LiveInput>) -> Option<WorkerHealthLive> {
     if workers.is_empty() {
         return None;
     }
-    for w in workers.iter_mut() {
-        if !w.worker.reports_health {
-            w.recent.clear();
-        }
-    }
-    let hosts: Vec<Option<&str>> = workers
-        .iter()
-        .map(|w| w.worker.hostname.as_deref())
-        .collect();
-    let bundle_of = bundle_index(&hosts);
-    let rows: Vec<&[HealthSecondRow]> = workers.iter().map(|w| w.recent.as_slice()).collect();
-    let sums = bundle_cpu(&rows, &bundle_of);
+    let all_causes = judge_all(workers.iter_mut().map(|w| (&w.worker, &mut w.recent)));
     let (mut measured, mut pending, mut old, mut overloaded, mut silent) = (0, 0, 0, 0, 0);
     let mut out = Vec::with_capacity(workers.len());
-    for (w, &b) in workers.iter().zip(&bundle_of) {
+    for (w, causes) in workers.iter().zip(all_causes) {
         if !w.worker.reports_health {
             old += 1;
         } else if w.recent.is_empty() {
@@ -547,7 +548,6 @@ pub fn build_live(mut workers: Vec<LiveInput>) -> Option<WorkerHealthLive> {
         } else {
             measured += 1;
         }
-        let causes = judge_seconds(&w.recent, &sums[b]);
         let newest_hot = w.recent.last().and_then(|last| {
             let lo = last.ts_second.saturating_sub(LIVE_WINDOW_S - 1);
             w.recent
@@ -604,7 +604,12 @@ pub fn build_live(mut workers: Vec<LiveInput>) -> Option<WorkerHealthLive> {
             },
             latest,
             swap_growth_bytes,
-            overloaded_seconds: w.overloaded_seconds,
+            // 옛 부하기는 줄을 읽지 않으므로 입력의 값이 있어도 0 (`latest`가 없어 swap_growth_bytes도 `None`).
+            overloaded_seconds: if w.worker.reports_health {
+                w.overloaded_seconds
+            } else {
+                0
+            },
         });
     }
     Some(WorkerHealthLive {
@@ -1430,6 +1435,12 @@ mod tests {
         let w = one(li("a", Some("pc"), rows));
         assert_eq!(w.state, LiveState::Overloaded);
         assert_eq!(w.cause, Some(Cause::Load));
+        // 반대: 107초 load, 109초 other_programs → 가장 새 109초의 원인
+        let mut rows = eleven(&[109]);
+        rows[7] = row(107, 0, Some(500), Some(950), None);
+        let w = one(li("a", Some("pc"), rows));
+        assert_eq!(w.state, LiveState::Overloaded);
+        assert_eq!(w.cause, Some(Cause::OtherPrograms));
     }
 
     #[test]
@@ -1464,11 +1475,15 @@ mod tests {
     fn live_old_worker() {
         let mut i = li("a", Some("pc"), vec![hot(100)]);
         i.worker.reports_health = false;
+        i.overloaded_seconds = 7;
+        i.first_swap_bytes = Some(1);
         let l = build_live(vec![i]).unwrap();
         let w = &l.workers[0];
         assert_eq!(w.state, LiveState::Old);
         assert_eq!(w.cause, None);
         assert_eq!(w.latest, None);
+        assert_eq!(w.overloaded_seconds, 0);
+        assert_eq!(w.swap_growth_bytes, None);
         assert_eq!(
             (l.old, l.measured, l.pending, l.overloaded, l.silent),
             (1, 0, 0, 0, 0)

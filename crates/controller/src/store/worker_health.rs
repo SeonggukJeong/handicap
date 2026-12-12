@@ -138,19 +138,7 @@ pub async fn health_seconds(db: &Db, run_id: &str) -> sqlx::Result<Vec<HealthSec
     .bind(run_id)
     .fetch_all(db)
     .await?;
-    Ok(rows
-        .iter()
-        .map(|r| HealthSecondRow {
-            worker_id: r.get("worker_id"),
-            ts_second: r.get("ts_second"),
-            delay_max_us: r.get("delay_max_us"),
-            proc_cpu_permille: r.get("proc_cpu_permille"),
-            sys_cpu_permille: r.get("sys_cpu_permille"),
-            proc_mem_bytes: r.get("proc_mem_bytes"),
-            used_mem_bytes: r.get("used_mem_bytes"),
-            swap_used_bytes: r.get("swap_used_bytes"),
-        })
-        .collect())
+    Ok(rows.iter().map(health_row).collect())
 }
 
 pub async fn run_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<RunWorkerRow>> {
