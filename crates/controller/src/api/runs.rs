@@ -1391,28 +1391,28 @@ async fn attach_worker_health(
     }
     let origin = crate::store::metrics::first_metric_second(db, run_id).await?;
     let end_ts = ended_at_ms.map(|ms| ms.div_euclid(1000));
-    let windows: Vec<(i64, i64)> = steady_range.into_iter().collect();
-    let Some((report, counts)) =
-        crate::worker_health::build_report_windows(workers, origin, end_ts, &windows)
+    let Some(report) = crate::worker_health::build_report(workers, origin, end_ts, steady_range)
     else {
         return Ok((first, second));
     };
-    let attach = |r: &mut crate::report::ReportJson| {
+    // 창 안 과부하 초 수는 유지 구간 기준 리포트에만 싣는다.
+    let for_report = |r: &crate::report::ReportJson,
+                      mut report: crate::worker_health::WorkerHealthReport| {
         let steady = r
             .basis
             .as_ref()
             .is_some_and(|b| b.selected == crate::steady::Basis::Steady);
-        let mut report = report.clone();
-        report.overloaded_seconds_in_window = if steady {
-            counts.first().copied()
-        } else {
-            None
-        };
-        r.worker_health = Some(report);
+        if !steady {
+            report.overloaded_seconds_in_window = None;
+        }
+        report
     };
-    attach(&mut first);
-    if let Some(s) = second.as_mut() {
-        attach(s);
+    match second.as_mut() {
+        Some(s) => {
+            first.worker_health = Some(for_report(&first, report.clone()));
+            s.worker_health = Some(for_report(s, report));
+        }
+        None => first.worker_health = Some(for_report(&first, report)),
     }
     Ok((first, second))
 }

@@ -145,6 +145,12 @@ async fn report_has_worker_health_for_measured_run() {
     seed_measured(&db, &run_id).await;
     let v = report_json(&db, &run_id).await;
     let wh = &v["worker_health"];
+    assert!(
+        !wh.as_object()
+            .unwrap()
+            .contains_key("overloaded_seconds_in_window"),
+        "유지 구간이 없는 run은 창 안 과부하 초 수를 내지 않는다"
+    );
     assert_eq!(wh["state"], "measured");
     assert_eq!(wh["origin_ts"], 100);
     assert_eq!(wh["overloaded_seconds"], 1);
@@ -196,4 +202,99 @@ async fn csv_export_does_not_change() {
     seed_measured(&db, &run_id).await;
     let after = get_bytes(make_app(db), uri).await;
     assert_eq!(before, after);
+}
+
+/// 유지 구간 run: 시작 `base`(초), 워커 시작 기록 있음, 40초 길이, 메트릭 40초(`base`..`base+39`).
+/// 설정 상승 10초·유지 30초·버림 5초 → 구간 `[base+15, base+40)`(lo = 시작 + 상승 + 버림,
+/// hi = min(시작 + 상승 + 유지, 끝 시각 초)).
+async fn seed_steady_run(db: &store::Db, base: i64) -> String {
+    let yaml = "version: 1\nname: steady\nsteps:\n  - id: stepA\n    name: ping\n    type: http\n    request:\n      method: GET\n      url: http://x/ping\n";
+    sqlx::query(
+        "INSERT INTO scenarios(id, name, yaml, created_at, updated_at, version) \
+         VALUES('S-steady','steady',?,1,1,1)",
+    )
+    .bind(yaml)
+    .execute(db)
+    .await
+    .unwrap();
+    let mut profile: Profile = serde_json::from_value(serde_json::json!({
+        "vus": 2,
+        "ramp_up_seconds": 10,
+        "duration_seconds": 40,
+        "steady": {"ramp_seconds": 10, "hold_seconds": 30, "discard_seconds": 5}
+    }))
+    .unwrap();
+    handicap_controller::steady::normalize_steady(&mut profile).unwrap();
+    let row = store::runs::insert(db, "S-steady", yaml, &profile, &serde_json::json!({}), None)
+        .await
+        .unwrap();
+    store::runs::set_status(
+        db,
+        &row.id,
+        RunStatus::Completed,
+        Some(base * 1000),
+        Some((base + 40) * 1000),
+    )
+    .await
+    .unwrap();
+    handicap_controller::store::open_loop::insert_worker_start(db, &row.id, "w1", base * 1000)
+        .await
+        .unwrap();
+    let rows: Vec<MetricRow> = (0..40)
+        .map(|o| MetricRow {
+            failed_hdr_histogram: None,
+            run_id: row.id.clone(),
+            ts_second: base + o,
+            step_id: "stepA".to_string(),
+            worker_id: "w1".to_string(),
+            count: 10,
+            error_count: 0,
+            hdr_histogram: hdr_bytes(&[20_000; 10]),
+            status_counts: r#"{"200":10}"#.to_string(),
+        })
+        .collect();
+    insert_batch(db, &rows).await.unwrap();
+    row.id
+}
+
+#[tokio::test]
+async fn report_steady_basis_counts_overload_inside_the_steady_window() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let base = 1_700_000_000_i64;
+    let run_id = seed_steady_run(&db, base).await;
+    insert_run_worker(&db, &run_id, "w1", true).await.unwrap();
+    // 과부하 초: base+3(구간 앞)·base+20(구간 안)·base+40(구간 `[base+15, base+40)`의 끝 — 반열린이라 밖,
+    // 끝 시각 초와 같아 읽힘). 그러므로 run 전체 3초, 구간 안 1초.
+    // 정상 초 base+10은 측정 초 수만 올린다(측정 4초).
+    insert_health_seconds(
+        &db,
+        &run_id,
+        "w1",
+        &[
+            second(base + 3, 950),
+            second(base + 10, 100),
+            second(base + 20, 950),
+            second(base + 40, 950),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let steady = report_json(&db, &run_id).await;
+    assert_eq!(steady["basis"]["selected"], "steady");
+    let wh = &steady["worker_health"];
+    assert_eq!(wh["overloaded_seconds"], 3);
+    assert_eq!(wh["measured_seconds"], 4);
+    assert_eq!(wh["overloaded_seconds_in_window"], 1);
+
+    let bytes = get_bytes(
+        make_app(db.clone()),
+        format!("/api/runs/{run_id}/report?basis=whole"),
+    )
+    .await;
+    let whole: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(whole["basis"]["selected"], "whole");
+    let wh = whole["worker_health"].as_object().unwrap();
+    assert_eq!(wh["overloaded_seconds"], 3);
+    assert!(!wh.contains_key("overloaded_seconds_in_window"));
 }
