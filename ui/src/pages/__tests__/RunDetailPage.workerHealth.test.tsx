@@ -168,14 +168,24 @@ describe("RunDetailPage — 부하기 상태 띠", () => {
   });
 
   it("다른 run으로 옮기면 앞 run의 값을 보이지 않는다", async () => {
+    const r2Calls = () =>
+      fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/api/runs/R2")).length;
+    delete state.runs.R2;
     renderPage();
     expect(await screen.findByText("2.1ms")).toBeInTheDocument();
-    delete state.runs.R2;
+    // R2(키 없는 running)를 캐시에 먼저 넣는다.
     act(() => goto("/runs/R2"));
-    await waitFor(() => expect(screen.queryByText("2.1ms")).toBeNull());
-    await waitFor(() =>
-      expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith("/api/runs/R2"))).toBe(true),
-    );
+    await waitFor(() => expect(r2Calls()).toBeGreaterThan(0));
+    await screen.findByTestId("run-cards");
     expect(screen.queryByText("부하기 상태")).toBeNull();
+    // R로 돌아가 값을 기억시킨다.
+    act(() => goto("/runs/R"));
+    expect(await screen.findByText("2.1ms")).toBeInTheDocument();
+    // R2는 캐시에서 곧바로 running·키 없음으로 그려진다 — R의 기억만이 새어 나올 수 있다.
+    act(() => goto("/runs/R2"));
+    expect(screen.queryByText("2.1ms")).toBeNull();
+    expect(screen.queryByText("부하기 상태")).toBeNull();
+    await waitFor(() => expect(r2Calls()).toBeGreaterThan(1));
+    expect(screen.queryByText("2.1ms")).toBeNull();
   });
 });

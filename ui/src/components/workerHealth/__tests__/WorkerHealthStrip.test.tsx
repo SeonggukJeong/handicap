@@ -59,6 +59,9 @@ describe("WorkerHealthStrip", () => {
     expect(screen.getByText(/\/ 16GB/)).toBeInTheDocument();
     expect(screen.getByText("0GB")).toBeInTheDocument();
     expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getAllByRole("button").length).toBe(2);
+    expect(screen.getByRole("button", { name: ko.workerHealth.delay })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: ko.workerHealth.swap })).toBeInTheDocument();
   });
 
   it("과부하: 원인 문장 셋과 과부하였던 시간", () => {
