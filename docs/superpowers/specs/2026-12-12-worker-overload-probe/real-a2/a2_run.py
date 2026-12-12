@@ -5,7 +5,7 @@ worker_health_live; after the run saves report.worker_health and /worker-health/
 usage: a2_run.py --name idle --vus 2 --think-ms 200 --seconds 30 --rest 18299 --resp-ports 19990 --out <dir>
 Loopback only. Prints JSON lines on stdout.
 """
-import argparse, json, os, time, urllib.request
+import argparse, json, os, time, urllib.parse, urllib.request
 
 p = argparse.ArgumentParser()
 p.add_argument("--name", required=True)
@@ -72,8 +72,13 @@ with open(live_path, "w") as lf:
 
 final = call("GET", f"/api/runs/{rid}")
 rep = call("GET", f"/api/runs/{rid}/report")
-sec = call("GET", f"/api/runs/{rid}/worker-health/seconds")
 wh = rep.get("worker_health")
+# 초별 줄 조회는 부하기 한 대씩(worker_id 필수) — 합쳐서 judge.py가 읽는 모양으로 만든다.
+sec = {"origin_ts": None, "workers": []}
+for w in (wh or {}).get("workers", []):
+    one = call("GET", f"/api/runs/{rid}/worker-health/seconds?worker_id={urllib.parse.quote(w['worker_id'], safe='')}")
+    sec["origin_ts"] = one["origin_ts"]
+    sec["workers"].extend(one["workers"])
 with open(os.path.join(a.out, f"{a.name}-report-worker_health.json"), "w") as f:
     json.dump(redact(wh), f, ensure_ascii=False, indent=1)
 with open(os.path.join(a.out, f"{a.name}-seconds.json"), "w") as f:
