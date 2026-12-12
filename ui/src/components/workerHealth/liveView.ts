@@ -76,10 +76,22 @@ function valuesOf(w: LiveWorker, cause: Cause | null): Values {
       : undefined;
   return {
     delay: cell(delayText(l.delay_max_us), l.delay_max_us >= STALL_US, undefined),
-    procCpu: cell(cpuPctText(l.proc_cpu_permille), cause === "load", undefined),
-    sysCpu: cell(cpuPctText(l.sys_cpu_permille), cause === "other_programs", undefined),
+    procCpu: cell(
+      cpuPctText(l.proc_cpu_permille),
+      cause === "load" && l.proc_cpu_permille !== null,
+      undefined,
+    ),
+    sysCpu: cell(
+      cpuPctText(l.sys_cpu_permille),
+      cause === "other_programs" && l.sys_cpu_permille !== null,
+      undefined,
+    ),
     mem: cell(bytesText(l.used_mem_bytes), false, memExtra.length ? memExtra.join(" ") : undefined),
-    swap: cell(bytesText(l.swap_used_bytes), cause === "memory", swapExtra),
+    swap: cell(
+      bytesText(l.swap_used_bytes),
+      cause === "memory" && l.swap_used_bytes !== null,
+      swapExtra,
+    ),
   };
 }
 

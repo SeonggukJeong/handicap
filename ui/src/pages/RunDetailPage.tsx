@@ -43,6 +43,7 @@ import { Callout } from "../components/ui/Callout";
 import { PageSection } from "../components/ui/PageSection";
 import { Input } from "../components/ui/Input";
 import { TimeSeriesChart } from "../components/report/TimeSeriesChart";
+import { WorkerHealthStrip, useStickyLive } from "../components/workerHealth/WorkerHealthStrip";
 import { liveBySecond } from "../runs/liveSeries";
 import { profileSummary } from "../runs/profileSummary";
 import { runDisplayLabel, runShortLabel, RUN_LABEL_MAX_CHARS } from "../compare/runLabel";
@@ -134,6 +135,11 @@ export function RunDetailPage() {
   }, [metrics.data]);
 
   const liveSeconds = useMemo(() => liveBySecond(metrics.data?.windows ?? []), [metrics.data]);
+  const stickyLive = useStickyLive(
+    id ?? "",
+    run.data?.status === "running",
+    run.data?.worker_health_live,
+  );
 
   if (run.isLoading) return <p className="text-slate-500">{ko.common.loading}</p>;
   if (run.error) return <Callout variant="error">{(run.error as Error).message}</Callout>;
@@ -361,6 +367,8 @@ export function RunDetailPage() {
       {r.status === "running" && hasSetup && (
         <SetupLiveLine view={setupLiveView(r.profile, r.setup_live)} />
       )}
+
+      {r.status === "running" && stickyLive && <WorkerHealthStrip live={stickyLive} />}
 
       {r.status === "failed" && typeof r.message === "string" && r.message.length > 0 && (
         <Callout variant="error" role="alert" className="mb-4">

@@ -143,6 +143,21 @@ describe("liveStripView", () => {
     }
   });
 
+  it("원인이 맞아도 값이 없는 칸은 붉지 않다", () => {
+    const hotOf = (cause: string, over: Json) => {
+      const v = liveStripView(live([worker("a", { state: "overloaded", cause }, over)]));
+      if (v?.kind !== "single-overloaded") throw new Error("kind");
+      return v.values;
+    };
+    const a = hotOf("other_programs", { sys_cpu_permille: null });
+    expect(a.sysCpu).toEqual({ text: "—", hot: false });
+    const b = hotOf("load", { proc_cpu_permille: null });
+    expect(b.procCpu).toEqual({ text: "—", hot: false });
+    const c = hotOf("memory", { swap_used_bytes: null });
+    expect(c.swap.text).toBe("—");
+    expect(c.swap.hot).toBe(false);
+  });
+
   it("PC 메모리 전체 값이 없으면 뒷글이 없다", () => {
     const v = liveStripView(live([worker("a", { total_mem_bytes: null })]));
     if (v?.kind !== "single-normal") throw new Error("kind");
