@@ -48,6 +48,7 @@ import { openLoopRates } from "./openLoopRates";
 import { bySecond } from "../../report/bySecond";
 import { Callout } from "../ui/Callout";
 import { PageSection } from "../ui/PageSection";
+import { WorkerHealthSection } from "../workerHealth/WorkerHealthSection";
 import { BasisBar } from "./BasisBar";
 import { reportLatencyBasis } from "../../api/latencyBasis";
 import { LatencyBasisBar } from "./LatencyBasisBar";
@@ -308,6 +309,11 @@ export function ReportView({
           narrative={report.narrative}
           stepNames={stepNames}
           statusRule={reportStatusRule(report)}
+        />
+        <WorkerHealthSection
+          runId={report.run.id}
+          workerHealth={report.worker_health}
+          basis={report.basis}
         />
         <LoopRetryNotice views={loopExitViews} />
         {report.stair ? <StairResultSection stair={report.stair} /> : null}

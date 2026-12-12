@@ -1,0 +1,239 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ko } from "../../../i18n/ko";
+import { WorkerHealthReportSchema, type Report } from "../../../api/schemas";
+import { ReportView } from "../../report/ReportView";
+import { WorkerHealthSection } from "../WorkerHealthSection";
+
+vi.mock("../../../api/download", () => ({
+  downloadFile: vi.fn(() => Promise.resolve()),
+  downloadJson: vi.fn(() => Promise.resolve()),
+}));
+vi.mock("../../../api/hooks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../api/hooks")>()),
+  useRunJennifer: () => ({ data: null, isError: false }),
+}));
+
+const t = ko.workerHealth;
+
+function worker(id: string, over: Record<string, unknown> = {}) {
+  return {
+    worker_id: id,
+    hostname: null,
+    state: "measured",
+    cpu_count: 8,
+    total_mem_bytes: 1000,
+    overloaded_seconds: 0,
+    delay_max_us: 100,
+    proc_cpu_max_permille: 10,
+    sys_cpu_max_permille: 20,
+    intervals: [],
+    ...over,
+  };
+}
+
+function interval(start: number, length: number, over: Record<string, unknown> = {}) {
+  return {
+    start_s: start,
+    end_s: start + length - 1,
+    length_s: length,
+    overloaded_seconds: length,
+    cause: "other_programs",
+    delay_max_us: 52_000,
+    proc_cpu_max_permille: 150,
+    sys_cpu_max_permille: 950,
+    swap_growth_bytes: null,
+    ...over,
+  };
+}
+
+function wh(workers: unknown[], over: Record<string, unknown> = {}) {
+  return WorkerHealthReportSchema.parse({
+    state: "measured",
+    origin_ts: 100,
+    overloaded_seconds: 10,
+    measured_seconds: 300,
+    interval_count: 1,
+    workers,
+    ...over,
+  });
+}
+
+function section(w: ReturnType<typeof wh> | undefined) {
+  return render(<WorkerHealthSection runId="R1" workerHealth={w} basis={undefined} />);
+}
+
+function manyIntervals(n: number) {
+  return Array.from({ length: n }, (_, i) => interval(i * 10, 20 - i));
+}
+
+describe("WorkerHealthSection", () => {
+  it("옛 run 한 줄", () => {
+    section(undefined);
+    const region = screen.getByRole("region", { name: t.title });
+    expect(within(region).getByText(t.reportNone)).toBeInTheDocument();
+    expect(within(region).getByText(new RegExp(t.reportNoneOldRun))).toBeInTheDocument();
+  });
+
+  it("과부하 없음 한 줄", () => {
+    section(wh([worker("a")], { overloaded_seconds: 0, interval_count: 0 }));
+    const region = screen.getByRole("region", { name: t.title });
+    expect(within(region).getByText(t.reportOk)).toBeInTheDocument();
+    expect(region).toHaveTextContent("실행하는 동안 부하기 처리 지연 최대 0.1ms");
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("과부하: 경고와 표", () => {
+    section(wh([worker("a", { intervals: [interval(10, 20)] })], { overloaded_seconds: 20 }));
+    expect(screen.getByText(/부하기 과부하 구간 1곳 · 모두 20초/)).toBeInTheDocument();
+    expect(screen.getByText(t.reportWarnBody)).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: t.colWorker })).not.toBeInTheDocument();
+    for (const name of [
+      t.colInterval,
+      t.colLength,
+      t.colCause,
+      t.colDelayMax,
+      t.procCpu,
+      t.sysCpu,
+      t.colSwapGrowth,
+    ]) {
+      expect(screen.getByRole("columnheader", { name })).toBeInTheDocument();
+    }
+    const body = screen.getAllByRole("row")[1];
+    expect(within(body).getByText("10초 – 29초")).toBeInTheDocument();
+    expect(within(body).getByText("20초")).toBeInTheDocument();
+    expect(within(body).getByText(t.causeLong.other_programs)).toBeInTheDocument();
+    expect(within(body).getByText("52ms")).toBeInTheDocument();
+    expect(within(body).getByText("15%")).toBeInTheDocument();
+    expect(within(body).getByText("95%")).toBeInTheDocument();
+    expect(within(body).getByText("—")).toBeInTheDocument();
+  });
+
+  it("여러 대면 「부하기」 칸", () => {
+    section(
+      wh([
+        worker("a", { hostname: "pc1", intervals: [interval(10, 20)] }),
+        worker("b", { hostname: "pc2" }),
+      ]),
+    );
+    expect(screen.getByRole("columnheader", { name: t.colWorker })).toBeInTheDocument();
+    expect(screen.getByText("부하기 1 · pc1")).toBeInTheDocument();
+  });
+
+  it("구간 12곳: 10줄 + 「나머지 2곳 보기」 → 누르면 12줄, 단추 없음", async () => {
+    const user = userEvent.setup();
+    section(wh([worker("a", { intervals: manyIntervals(12) })], { interval_count: 12 }));
+    expect(screen.getAllByRole("row")).toHaveLength(1 + 10);
+    await user.click(screen.getByRole("button", { name: t.moreIntervals(2) }));
+    expect(screen.getAllByRole("row")).toHaveLength(1 + 12);
+    expect(screen.queryByRole("button", { name: /곳 보기/ })).not.toBeInTheDocument();
+  });
+
+  it("구간 10곳이면 단추가 없다", () => {
+    section(wh([worker("a", { intervals: manyIntervals(10) })], { interval_count: 10 }));
+    expect(screen.getAllByRole("row")).toHaveLength(1 + 10);
+    expect(screen.queryByRole("button", { name: /곳 보기/ })).not.toBeInTheDocument();
+  });
+
+  it("기록되지 않은 run의 두 문장", () => {
+    const { unmount } = section(
+      wh([worker("a", { state: "pending" })], { state: "none", origin_ts: null }),
+    );
+    expect(screen.getByText(t.reportNoSeconds)).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(t.reportNoSecondsBody))).toBeInTheDocument();
+    unmount();
+    section(wh([worker("a", { state: "pending" })], { state: "none", origin_ts: 100 }));
+    expect(screen.getByText(new RegExp(t.reportNoSecondsInWindow))).toBeInTheDocument();
+  });
+
+  it("여러 대 표의 긴 호스트 이름", () => {
+    const host = "h".repeat(255);
+    section(
+      wh([
+        worker("a", { hostname: host, intervals: [interval(10, 20)] }),
+        worker("b", { hostname: "pc2" }),
+      ]),
+    );
+    const label = `부하기 1 · ${host}`;
+    const span = screen.getByTitle(label);
+    expect(span).toHaveTextContent(label);
+    expect(span.className).toContain("max-w-[220px]");
+    expect(span.className).toContain("truncate");
+  });
+
+  it("일부만 측정한 run은 안내 줄", () => {
+    section(
+      wh([worker("a", { intervals: [interval(10, 20)] }), worker("b", { state: "old" })], {
+        state: "partial",
+      }),
+    );
+    expect(screen.getByText(t.reportPartial(2, 1))).toBeInTheDocument();
+  });
+});
+
+describe("ReportView 마운트", () => {
+  const BASE = {
+    run: {
+      id: "R1",
+      scenario_id: "S1",
+      status: "completed",
+      profile: { vus: 1, ramp_up_seconds: 0, duration_seconds: 2 },
+      env: {},
+      started_at: 100,
+      ended_at: 102,
+      created_at: 99,
+    },
+    scenario_yaml: "version: 1\nname: x\ncookie_jar: auto\nvariables: {}\nsteps: []\n",
+    summary: {
+      count: 15,
+      errors: 0,
+      rps: 7.5,
+      duration_seconds: 2,
+      mean_ms: 20,
+      p50_ms: 10,
+      p95_ms: 50,
+      p99_ms: 90,
+    },
+    windows: [],
+    steps: [],
+    status_distribution: { "200": 15 },
+    dropped: 0,
+  } as unknown as Report;
+
+  it("ReportView가 유효성 안내 바로 아래에 절을 그린다", () => {
+    const report: Report = {
+      ...BASE,
+      validity: {
+        level: "suspect",
+        reasons: [{ kind: "transport_heavy", severity: "critical", pct: 0.8, count: 80 }],
+      },
+      narrative: {
+        can_claim: ["client_reachability_issue"],
+        cannot_claim: ["sut_capacity", "production_identity"],
+      },
+      verdict: { passed: true, criteria: [] },
+      worker_health: wh([worker("a", { intervals: [interval(10, 20)] })]),
+    } as unknown as Report;
+    render(
+      <MemoryRouter>
+        <ReportView report={report} profile={BASE.run.profile as never} />
+      </MemoryRouter>,
+    );
+    const banner = screen.getByRole("region", { name: ko.validity.bannerAria });
+    const mine = screen.getByRole("region", { name: t.title });
+    const verdict = screen.getByRole("region", { name: ko.report.verdictSectionLabel });
+    expect(banner.compareDocumentPosition(mine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(mine.compareDocumentPosition(verdict) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("worker_health가 없는 리포트는 옛 run 한 줄", () => {
+    render(
+      <MemoryRouter>
+        <ReportView report={BASE} profile={BASE.run.profile as never} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(t.reportNone)).toBeInTheDocument();
+  });
+});

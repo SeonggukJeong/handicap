@@ -5,6 +5,7 @@ import { ko } from "../../i18n/ko";
 import { HelpTip } from "../HelpTip";
 import { durationText } from "./format";
 import { liveStripView, type ValueCell, type Values } from "./liveView";
+import { WARN_BASE } from "./styles";
 import { WorkerHealthTable } from "./WorkerHealthTable";
 
 const t = ko.workerHealth;
@@ -54,8 +55,6 @@ function ValueCells({ values, tone }: { values: Values; tone: "strip" | "warn" }
 
 const STRIP_BASE =
   "flex flex-wrap items-baseline gap-x-[18px] gap-y-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[13px]";
-const WARN_BASE =
-  "flex flex-col gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800";
 const STRIP_CLS = `mb-6 ${STRIP_BASE}`;
 const WARN_CLS = `mb-6 ${WARN_BASE}`;
 const STRIP_MULTI_CLS = `mb-3 ${STRIP_BASE}`;

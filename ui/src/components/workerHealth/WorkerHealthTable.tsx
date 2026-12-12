@@ -2,12 +2,10 @@
 import { useState } from "react";
 import { ko } from "../../i18n/ko";
 import type { ValueCell, WorkerRow } from "./liveView";
+import { TD, TH } from "./styles";
 
 const t = ko.workerHealth;
 
-const TH =
-  "whitespace-nowrap border-b border-slate-200 py-1.5 pr-3 text-left font-medium text-slate-500";
-const TD = "whitespace-nowrap border-b border-slate-100 py-1.5 pr-3 tabular-nums";
 const TAG = "inline-block rounded-full px-2 text-xs font-semibold leading-5";
 
 function tagOf(r: WorkerRow): { text: string; cls: string } {
