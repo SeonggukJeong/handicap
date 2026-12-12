@@ -12,3 +12,4 @@ pub mod schedules;
 pub mod settings;
 pub mod step_templates;
 pub mod test_runs;
+pub mod worker_health;

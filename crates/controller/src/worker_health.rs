@@ -297,6 +297,82 @@ fn build_interval(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerSeconds {
+    pub worker_id: String,
+    /// 기준점부터의 초.
+    pub t: Vec<i64>,
+    pub delay_max_us: Vec<i64>,
+    /// 0..=1000으로 자른 값.
+    pub proc_cpu_permille: Vec<Option<i64>>,
+    pub sys_cpu_permille: Vec<Option<i64>>,
+    pub proc_mem_bytes: Vec<Option<i64>>,
+    pub used_mem_bytes: Vec<Option<i64>>,
+    pub swap_used_bytes: Vec<Option<i64>>,
+    /// `None` = 과부하 아님.
+    pub cause: Vec<Option<Cause>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SecondsResponse {
+    pub origin_ts: Option<i64>,
+    pub workers: Vec<WorkerSeconds>,
+}
+
+/// 부하기마다 판정받은 줄(기준점 이후·`end_ts` 이전)을 열 배열로 낸다. 원인은 `judge_run`의 결과다.
+/// 판정받은 줄이 없는 부하기(옛 부하기 포함)도 빈 배열로 목록에 든다.
+pub fn build_seconds(
+    mut workers: Vec<WorkerRows>,
+    origin_ts: Option<i64>,
+    end_ts: Option<i64>,
+) -> SecondsResponse {
+    let judged = judge_run(&mut workers, origin_ts, end_ts);
+    let origin = origin_ts.unwrap_or(0);
+    let out = workers
+        .into_iter()
+        .zip(judged.per_worker)
+        .map(|(w, picks)| {
+            let n = picks.len();
+            let mut s = WorkerSeconds {
+                worker_id: w.worker.worker_id,
+                t: Vec::with_capacity(n),
+                delay_max_us: Vec::with_capacity(n),
+                proc_cpu_permille: Vec::with_capacity(n),
+                sys_cpu_permille: Vec::with_capacity(n),
+                proc_mem_bytes: Vec::with_capacity(n),
+                used_mem_bytes: Vec::with_capacity(n),
+                swap_used_bytes: Vec::with_capacity(n),
+                cause: Vec::with_capacity(n),
+            };
+            // `picks`의 줄 위치는 오름차순이라 한 번 훑으며 줄을 옮긴다.
+            let mut picks = picks.into_iter().peekable();
+            for (i, r) in w.rows.into_iter().enumerate() {
+                match picks.peek() {
+                    Some(&(_, idx, cause)) if idx == i => {
+                        picks.next();
+                        s.t.push(r.ts_second.saturating_sub(origin));
+                        s.delay_max_us.push(r.delay_max_us);
+                        s.proc_cpu_permille
+                            .push(clamp_permille(r.proc_cpu_permille));
+                        s.sys_cpu_permille.push(clamp_permille(r.sys_cpu_permille));
+                        s.proc_mem_bytes.push(r.proc_mem_bytes);
+                        s.used_mem_bytes.push(r.used_mem_bytes);
+                        s.swap_used_bytes.push(r.swap_used_bytes);
+                        s.cause.push(cause);
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+            s
+        })
+        .collect();
+    SecondsResponse {
+        origin_ts,
+        workers: out,
+    }
+}
+
 /// 부하기가 하나도 없으면 `None`. `window` = 유지 구간 `[lo, hi)`(unix 초) — 있으면 `overloaded_seconds_in_window`.
 pub fn build_report(
     mut workers: Vec<WorkerRows>,
@@ -1060,5 +1136,77 @@ mod tests {
         )))
         .unwrap();
         assert_eq!(serde_json::to_value(&r).unwrap(), fixture);
+    }
+
+    fn seconds_input() -> Vec<WorkerRows> {
+        vec![wr(
+            "a",
+            None,
+            true,
+            vec![
+                row(99, 0, None, None, None),
+                hot(100),
+                row(101, 100, Some(5_000), Some(100), Some(7)),
+            ],
+        )]
+    }
+
+    #[test]
+    fn seconds_wire_fixture_matches() {
+        let r = build_seconds(seconds_input(), Some(100), None);
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/worker_health_seconds.json"
+        )))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&r).unwrap(), fixture);
+    }
+
+    #[test]
+    fn seconds_arrays_have_equal_length() {
+        let mut input = seconds_input();
+        input.push(wr("old", None, false, vec![hot(100)]));
+        input.push(wr("empty", None, true, vec![]));
+        let r = build_seconds(input, Some(100), Some(100));
+        assert_eq!(r.workers.len(), 3);
+        for w in &r.workers {
+            let n = w.t.len();
+            assert_eq!(w.delay_max_us.len(), n);
+            assert_eq!(w.proc_cpu_permille.len(), n);
+            assert_eq!(w.sys_cpu_permille.len(), n);
+            assert_eq!(w.proc_mem_bytes.len(), n);
+            assert_eq!(w.used_mem_bytes.len(), n);
+            assert_eq!(w.swap_used_bytes.len(), n);
+            assert_eq!(w.cause.len(), n);
+        }
+        // end_ts 100 → 101초 줄은 버린다
+        assert_eq!(r.workers[0].t, vec![0]);
+        assert!(r.workers[1].t.is_empty());
+        assert!(r.workers[2].t.is_empty());
+    }
+
+    #[test]
+    fn seconds_without_origin_lists_workers_with_empty_arrays() {
+        let r = build_seconds(seconds_input(), None, None);
+        assert_eq!(r.origin_ts, None);
+        assert_eq!(r.workers.len(), 1);
+        assert!(r.workers[0].t.is_empty());
+        assert!(build_seconds(vec![], Some(100), None).workers.is_empty());
+    }
+
+    #[test]
+    fn seconds_t_saturates_on_extreme_ts() {
+        let r = build_seconds(
+            vec![wr("a", None, true, vec![hot(i64::MIN), hot(i64::MAX)])],
+            Some(i64::MIN),
+            None,
+        );
+        assert_eq!(r.workers[0].t, vec![0, i64::MAX]);
+        let r = build_seconds(
+            vec![wr("a", None, true, vec![hot(i64::MAX)])],
+            Some(-1),
+            None,
+        );
+        assert_eq!(r.workers[0].t, vec![i64::MAX]);
     }
 }

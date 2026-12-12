@@ -11,6 +11,7 @@ use crate::api::{
     pool as pool_api, presets as presets_api, runs as runs_api,
     scenario_groups as scenario_groups_api, scenarios as scenarios_api, schedules as schedules_api,
     settings as settings_api, step_templates as step_templates_api, test_runs as test_runs_api,
+    worker_health as worker_health_api,
 };
 use crate::dispatcher::SharedDispatcher;
 use crate::grpc::coordinator::CoordinatorState;
@@ -86,6 +87,10 @@ pub fn router(state: AppState) -> Router {
         .route("/runs/{id}/label", put(runs_api::update_label))
         .route("/runs/{id}/jennifer", get(jennifer_api::run_metrics))
         .route("/runs/{id}/jennifer/pods", get(jennifer_api::run_pods))
+        .route(
+            "/runs/{id}/worker-health/seconds",
+            get(worker_health_api::seconds),
+        )
         .route(
             "/runs/{id}/jennifer/pods/series",
             post(jennifer_api::run_pod_series).layer(DefaultBodyLimit::max(POD_SERIES_BODY_LIMIT)),

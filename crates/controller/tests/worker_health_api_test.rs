@@ -298,3 +298,52 @@ async fn report_steady_basis_counts_overload_inside_the_steady_window() {
     assert_eq!(wh["overloaded_seconds"], 3);
     assert!(!wh.contains_key("overloaded_seconds_in_window"));
 }
+
+#[tokio::test]
+async fn seconds_returns_judged_rows() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    seed_measured(&db, &run_id).await;
+    let bytes = get_bytes(
+        make_app(db),
+        format!("/api/runs/{run_id}/worker-health/seconds"),
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v["origin_ts"], 100);
+    assert_eq!(v["workers"][0]["worker_id"], "w1");
+    assert_eq!(v["workers"][0]["t"], serde_json::json!([0, 1, 2]));
+    assert_eq!(
+        v["workers"][0]["cause"],
+        serde_json::json!([null, "other_programs", null])
+    );
+}
+
+#[tokio::test]
+async fn seconds_unknown_run_is_404() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let resp = make_app(db)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/runs/nope/worker-health/seconds")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn seconds_run_without_workers_is_empty() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    let bytes = get_bytes(
+        make_app(db),
+        format!("/api/runs/{run_id}/worker-health/seconds"),
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v, serde_json::json!({"origin_ts": 100, "workers": []}));
+}

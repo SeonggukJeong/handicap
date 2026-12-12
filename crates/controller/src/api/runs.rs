@@ -1373,6 +1373,16 @@ pub async fn build_reports_for_run_with(
     }
 }
 
+/// 부하기 줄 판정의 기준점(가장 이른 메트릭 초)과 끝(run 끝 시각 ms → 초). 리포트와 초별 줄 조회가 같이 쓴다.
+pub(crate) async fn worker_health_bounds(
+    db: &crate::store::Db,
+    run_id: &str,
+    ended_at_ms: Option<i64>,
+) -> Result<(Option<i64>, Option<i64>), ApiError> {
+    let origin = crate::store::metrics::first_metric_second(db, run_id).await?;
+    Ok((origin, ended_at_ms.map(|ms| ms.div_euclid(1000))))
+}
+
 /// 리포트(들)에 `worker_health`를 붙인다. 부하기 구성원 줄이 없는 옛 run은 아무것도 붙이지 않는다.
 /// 한 번 판정해 두 리포트에 싣고, 유지 구간 기준 리포트(`basis.selected == Steady`)에만
 /// `overloaded_seconds_in_window`를 싣는다(`steady_range`는 `run_metrics.ts_second`와 같은 unix 초 `[lo, hi)`).
@@ -1389,8 +1399,7 @@ async fn attach_worker_health(
     if workers.is_empty() {
         return Ok((first, second));
     }
-    let origin = crate::store::metrics::first_metric_second(db, run_id).await?;
-    let end_ts = ended_at_ms.map(|ms| ms.div_euclid(1000));
+    let (origin, end_ts) = worker_health_bounds(db, run_id, ended_at_ms).await?;
     let Some(report) = crate::worker_health::build_report(workers, origin, end_ts, steady_range)
     else {
         return Ok((first, second));
