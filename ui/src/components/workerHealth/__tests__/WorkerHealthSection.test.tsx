@@ -1,4 +1,6 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -61,8 +63,13 @@ function wh(workers: unknown[], over: Record<string, unknown> = {}) {
   });
 }
 
+function withQuery(ui: ReactNode) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return <QueryClientProvider client={qc}>{ui}</QueryClientProvider>;
+}
+
 function section(w: ReturnType<typeof wh> | undefined) {
-  return render(<WorkerHealthSection runId="R1" workerHealth={w} basis={undefined} />);
+  return render(withQuery(<WorkerHealthSection runId="R1" workerHealth={w} basis={undefined} />));
 }
 
 function manyIntervals(n: number) {
@@ -119,7 +126,8 @@ describe("WorkerHealthSection", () => {
       ]),
     );
     expect(screen.getByRole("columnheader", { name: t.colWorker })).toBeInTheDocument();
-    expect(screen.getByText("부하기 1 · pc1")).toBeInTheDocument();
+    const cell = screen.getByRole("cell", { name: "부하기 1 · pc1" });
+    expect(cell).toBeInTheDocument();
   });
 
   it("구간 12곳: 10줄 + 「나머지 2곳 보기」 → 누르면 12줄, 단추 없음", async () => {
@@ -217,9 +225,11 @@ describe("ReportView 마운트", () => {
       worker_health: wh([worker("a", { intervals: [interval(10, 20)] })]),
     } as unknown as Report;
     render(
-      <MemoryRouter>
-        <ReportView report={report} profile={BASE.run.profile as never} />
-      </MemoryRouter>,
+      withQuery(
+        <MemoryRouter>
+          <ReportView report={report} profile={BASE.run.profile as never} />
+        </MemoryRouter>,
+      ),
     );
     const banner = screen.getByRole("region", { name: ko.validity.bannerAria });
     const mine = screen.getByRole("region", { name: t.title });
@@ -230,9 +240,11 @@ describe("ReportView 마운트", () => {
 
   it("worker_health가 없는 리포트는 옛 run 한 줄", () => {
     render(
-      <MemoryRouter>
-        <ReportView report={BASE} profile={BASE.run.profile as never} />
-      </MemoryRouter>,
+      withQuery(
+        <MemoryRouter>
+          <ReportView report={BASE} profile={BASE.run.profile as never} />
+        </MemoryRouter>,
+      ),
     );
     expect(screen.getByText(t.reportNone)).toBeInTheDocument();
   });

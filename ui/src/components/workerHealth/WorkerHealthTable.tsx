@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { ko } from "../../i18n/ko";
 import type { ValueCell, WorkerRow } from "./liveView";
-import { TD, TH } from "./styles";
+import { DETAILS, SUMMARY, SUMMARY_SUB, TD, TH } from "./styles";
 
 const t = ko.workerHealth;
 
@@ -46,16 +46,16 @@ export function WorkerHealthTable({
   const open = chosen ?? openByDefault;
 
   return (
-    <details open={open} className="mb-6 rounded-md border border-slate-200 bg-white">
+    <details open={open} className={DETAILS}>
       <summary
-        className="cursor-pointer px-3 py-2 text-[13px] font-semibold text-slate-700"
+        className={SUMMARY}
         onClick={(e) => {
           e.preventDefault();
           setChosen(!open);
         }}
       >
         {t.tableTitle}
-        <span className="ml-1.5 font-normal text-slate-500">{summary}</span>
+        <span className={SUMMARY_SUB}>{summary}</span>
       </summary>
       <div className="overflow-x-auto px-3 pb-3">
         <table className="w-full border-collapse text-[13px]">

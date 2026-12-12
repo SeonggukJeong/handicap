@@ -4,6 +4,7 @@ import type { ReportBasis, WorkerHealthReport } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
 import { PageSection } from "../ui/PageSection";
 import { INTERVAL_ROWS_SHOWN, sectionView, type IntervalRow } from "./reportView";
+import { SecondsCharts } from "./SecondsCharts";
 import { TD, TH, WARN_BASE } from "./styles";
 
 const t = ko.workerHealth;
@@ -18,7 +19,7 @@ const MORE =
 function Plain({ title, body }: { title: string; body: string }) {
   return (
     <p className={PLAIN}>
-      <b className="font-semibold text-slate-700">{title}</b>
+      <b className="font-bold">{title}</b>
       {" — "}
       {body}
     </p>
@@ -77,6 +78,7 @@ function IntervalTable({ rows, multi }: { rows: IntervalRow[]; multi: boolean })
 }
 
 export function WorkerHealthSection({
+  runId,
   workerHealth,
   basis,
 }: {
@@ -104,11 +106,16 @@ export function WorkerHealthSection({
     body = (
       <>
         <p className={OK}>
-          <b className="font-semibold">{t.reportOk}</b>
+          <b className="font-bold">{t.reportOk}</b>
           {view.maxParts.length > 0 && <> — {t.reportOkMax(view.maxParts)}</>}
         </p>
         {view.partial && (
           <p className={NOTE}>{t.reportPartial(view.partial.total, view.partial.unmeasured)}</p>
+        )}
+        {view.chartWorkers.length >= 1 && (
+          <div className="mt-2">
+            <SecondsCharts runId={runId} workers={view.chartWorkers} />
+          </div>
         )}
       </>
     );
@@ -125,6 +132,11 @@ export function WorkerHealthSection({
           <p className={NOTE}>{t.reportPartial(view.partial.total, view.partial.unmeasured)}</p>
         )}
         <IntervalTable rows={view.rows} multi={view.multi} />
+        {view.chartWorkers.length >= 1 && (
+          <div className="mt-2">
+            <SecondsCharts runId={runId} workers={view.chartWorkers} />
+          </div>
+        )}
       </>
     );
   }
