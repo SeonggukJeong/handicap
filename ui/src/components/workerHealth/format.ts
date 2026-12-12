@@ -46,7 +46,7 @@ export function durationText(seconds: number): string {
 export function pctText(part: number, whole: number): string {
   if (whole === 0) return "—";
   if (part === 0) return "0%";
-  const p = Math.floor((part / whole) * 100);
+  const p = Math.floor((part * 100) / whole);
   return p === 0 ? "1% 미만" : `${p}%`;
 }
 

@@ -76,6 +76,9 @@ describe("pctText", () => {
     [300, 300, "100%"],
     [0, 300, "0%"],
     [0, 0, "—"],
+    [29, 100, "29%"],
+    [57, 100, "57%"],
+    [29, 50, "58%"],
   ])("(%i, %i) -> %s", (part, whole, expected) => {
     expect(pctText(part, whole)).toBe(expected);
   });

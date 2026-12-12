@@ -65,6 +65,13 @@ describe("worker_health 초별 줄 와이어", () => {
   it("초별 줄의 모르는 키를 거부한다", () => {
     expect(() => WorkerHealthSecondsSchema.parse({ ...seconds, extra: 1 })).toThrow();
   });
+  it("초별 줄 부하기 항목의 모르는 키를 거부한다", () => {
+    const w = [{ ...seconds.workers[0], extra: 1 }];
+    expect(() => WorkerHealthSecondsSchema.parse({ ...seconds, workers: w })).toThrow();
+  });
+  it("origin_ts가 null이어도 읽는다", () => {
+    expect(WorkerHealthSecondsSchema.parse({ ...seconds, origin_ts: null }).origin_ts).toBeNull();
+  });
   it("초별 줄 조회 주소는 run과 부하기 id를 인코딩한다", async () => {
     const fn = vi.fn().mockResolvedValue({
       ok: true,
