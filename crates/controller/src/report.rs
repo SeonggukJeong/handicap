@@ -80,6 +80,9 @@ pub struct ReportJson {
     /// 응답 시간 기준과 스텝별 두 기준 통계(R13). `build_reports_for_run`이 붙인다 — 옛 run은 키 없음.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_basis: Option<crate::latency_basis::LatencyBasisBlock>,
+    /// 부하기 과부하 판정(worker-overload A2). 부하기 구성원 줄(`run_workers`)이 없는 옛 run은 키 없음.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_health: Option<crate::worker_health::WorkerHealthReport>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1856,6 +1859,7 @@ pub fn build_report(
             split,
         },
         latency_basis: None,
+        worker_health: None,
     }
 }
 

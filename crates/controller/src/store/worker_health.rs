@@ -173,6 +173,33 @@ pub async fn run_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<RunWorkerRow
         .collect())
 }
 
+/// 부하기별 구성원 줄과 초별 줄(부하기 `worker_id` 순, 줄은 `ts_second` 순). `run_workers`에 없는
+/// `worker_id`의 줄은 버린다. 두 조회 모두 `worker_id` 순이라 한 번 훑어 묶는다.
+pub(crate) async fn load_worker_rows(
+    db: &Db,
+    run_id: &str,
+) -> sqlx::Result<Vec<crate::worker_health::WorkerRows>> {
+    let workers = run_workers(db, run_id).await?;
+    if workers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = health_seconds(db, run_id).await?.into_iter().peekable();
+    let mut out = Vec::with_capacity(workers.len());
+    for worker in workers {
+        // 이 부하기보다 앞선 id(구성원이 아님)의 줄은 버린다.
+        while rows
+            .next_if(|r| r.worker_id.as_str() < worker.worker_id.as_str())
+            .is_some()
+        {}
+        let mut mine = Vec::new();
+        while let Some(r) = rows.next_if(|r| r.worker_id == worker.worker_id) {
+            mine.push(r);
+        }
+        out.push(crate::worker_health::WorkerRows { worker, rows: mine });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +307,38 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert!(got[0].reports_health);
         assert_eq!(got[0].hostname.as_deref(), Some("a"));
+    }
+
+    #[tokio::test]
+    async fn load_worker_rows_groups_by_worker_and_drops_strays() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_run_worker(&db, "R", "w0", true).await.unwrap();
+        insert_run_worker(&db, "R", "w1", false).await.unwrap();
+        insert_health_seconds(&db, "R", "w0", &[row(7, 1, None), row(5, 1, None)])
+            .await
+            .unwrap();
+        insert_health_seconds(&db, "R", "w1", &[row(6, 2, None)])
+            .await
+            .unwrap();
+        // run_workers에 없는 부하기의 줄
+        insert_health_seconds(&db, "R", "stray", &[row(9, 3, None)])
+            .await
+            .unwrap();
+        // 다른 run의 줄
+        insert_health_seconds(&db, "OTHER", "w0", &[row(1, 4, None)])
+            .await
+            .unwrap();
+        let got = load_worker_rows(&db, "R").await.unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].worker.worker_id, "w0");
+        assert_eq!(
+            got[0].rows.iter().map(|r| r.ts_second).collect::<Vec<_>>(),
+            vec![5, 7]
+        );
+        assert_eq!(got[1].worker.worker_id, "w1");
+        assert!(!got[1].worker.reports_health);
+        assert_eq!(got[1].rows.len(), 1);
+        assert!(load_worker_rows(&db, "NONE").await.unwrap().is_empty());
     }
 
     #[tokio::test]

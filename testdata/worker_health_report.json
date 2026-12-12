@@ -1,0 +1,23 @@
+{
+  "state": "partial",
+  "origin_ts": 100,
+  "overloaded_seconds": 2,
+  "measured_seconds": 3,
+  "interval_count": 1,
+  "overloaded_seconds_in_window": 1,
+  "workers": [
+    {
+      "worker_id": "a", "hostname": "pc1", "state": "measured", "cpu_count": 12, "total_mem_bytes": 1000,
+      "overloaded_seconds": 2, "delay_max_us": 100, "proc_cpu_max_permille": 10, "sys_cpu_max_permille": 950,
+      "intervals": [
+        { "start_s": 0, "end_s": 1, "length_s": 2, "overloaded_seconds": 2, "cause": "other_programs",
+          "delay_max_us": 0, "proc_cpu_max_permille": 0, "sys_cpu_max_permille": 950, "swap_growth_bytes": null }
+      ]
+    },
+    {
+      "worker_id": "b", "hostname": null, "state": "old", "cpu_count": null, "total_mem_bytes": null,
+      "overloaded_seconds": 0, "delay_max_us": null, "proc_cpu_max_permille": null, "sys_cpu_max_permille": null,
+      "intervals": []
+    }
+  ]
+}

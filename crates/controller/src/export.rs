@@ -1996,6 +1996,7 @@ mod tests {
             setup: None,
             sample: Default::default(),
             latency_basis: None,
+            worker_health: None,
         }
     }
 

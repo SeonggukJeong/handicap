@@ -1,5 +1,5 @@
-//! 부하기 상태 표 두 개의 줄은 리포트를 바꾸지 않는다(worker-overload A1, R14).
-//! A2가 이 표들을 읽기 시작하면 이 단언을 A2가 의도해서 바꾼다.
+//! 부하기 상태 표 두 개의 줄이 있으면 리포트에 `worker_health` 키가 생기고,
+//! 그 키를 뺀 나머지는 줄을 넣기 전과 같다(worker-overload A2, R14).
 
 use std::sync::Arc;
 
@@ -108,7 +108,7 @@ async fn report_bytes(app: axum::Router, run_id: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn health_rows_do_not_change_the_report() {
+async fn health_rows_only_add_the_worker_health_key() {
     let db = store::connect("sqlite::memory:").await.unwrap();
     let run_id = seed_run(&db).await;
     let before = report_bytes(make_app(db.clone()), &run_id).await;
@@ -134,5 +134,13 @@ async fn health_rows_do_not_change_the_report() {
         .unwrap();
 
     let after = report_bytes(make_app(db), &run_id).await;
+    let before: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    let mut after: serde_json::Value = serde_json::from_slice(&after).unwrap();
+    assert!(
+        !before.as_object().unwrap().contains_key("worker_health"),
+        "줄을 넣기 전에는 키가 없다"
+    );
+    let removed = after.as_object_mut().unwrap().remove("worker_health");
+    assert!(removed.is_some(), "줄이 있으면 worker_health 키가 생긴다");
     assert_eq!(before, after);
 }

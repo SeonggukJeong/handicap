@@ -259,6 +259,14 @@ pub async fn body_coverage(db: &Db, run_id: &str) -> sqlx::Result<BodyCoverage> 
     })
 }
 
+/// 그 run의 가장 이른 메트릭 초(`run_metrics`). 행이 없으면 `None`.
+pub async fn first_metric_second(db: &Db, run_id: &str) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar("SELECT MIN(ts_second) FROM run_metrics WHERE run_id = ?")
+        .bind(run_id)
+        .fetch_one(db)
+        .await
+}
+
 /// 그 run에 `run_metrics_body` 행이 하나라도 있는가(`body_coverage`가 `None`이 아닌 것과 같다).
 pub async fn has_body_rows(db: &Db, run_id: &str) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM run_metrics_body WHERE run_id = ?1)")

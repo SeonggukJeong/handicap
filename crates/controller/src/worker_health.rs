@@ -299,11 +299,25 @@ fn build_interval(
 
 /// 부하기가 하나도 없으면 `None`. `window` = 유지 구간 `[lo, hi)`(unix 초) — 있으면 `overloaded_seconds_in_window`.
 pub fn build_report(
-    mut workers: Vec<WorkerRows>,
+    workers: Vec<WorkerRows>,
     origin_ts: Option<i64>,
     end_ts: Option<i64>,
     window: Option<(i64, i64)>,
 ) -> Option<WorkerHealthReport> {
+    let windows: Vec<(i64, i64)> = window.into_iter().collect();
+    let (mut report, counts) = build_report_windows(workers, origin_ts, end_ts, &windows)?;
+    report.overloaded_seconds_in_window = counts.first().copied();
+    Some(report)
+}
+
+/// 한 번 판정해, 창(`[lo, hi)` unix 초)마다 「한 대라도 과부하인 초」 수를 함께 돌려준다(`counts[i]` = `windows[i]`).
+/// 리포트의 `overloaded_seconds_in_window`는 비워 둔다 — 호출자가 리포트마다 알맞은 창의 값을 싣는다.
+pub fn build_report_windows(
+    mut workers: Vec<WorkerRows>,
+    origin_ts: Option<i64>,
+    end_ts: Option<i64>,
+    windows: &[(i64, i64)],
+) -> Option<(WorkerHealthReport, Vec<u64>)> {
     if workers.is_empty() {
         return None;
     }
@@ -366,16 +380,20 @@ pub fn build_report(
     } else {
         RunMeasured::None
     };
-    Some(WorkerHealthReport {
+    let counts = windows
+        .iter()
+        .map(|&(lo, hi)| all_hot.iter().filter(|&&t| t >= lo && t < hi).count() as u64)
+        .collect();
+    let report = WorkerHealthReport {
         state,
         origin_ts,
         overloaded_seconds: all_hot.len() as u64,
         measured_seconds: all_seen.len() as u64,
         interval_count: merge(&all_hot).len() as u64,
-        overloaded_seconds_in_window: window
-            .map(|(lo, hi)| all_hot.iter().filter(|&&t| t >= lo && t < hi).count() as u64),
+        overloaded_seconds_in_window: None,
         workers: out,
-    })
+    };
+    Some((report, counts))
 }
 
 #[cfg(test)]
@@ -985,5 +1003,98 @@ mod tests {
         assert_eq!(spans(&r), vec![vec![(51, 51, 1)]]);
         assert_eq!(r.workers[0].intervals[0].cause, Cause::Memory);
         assert_eq!(real_report("half").overloaded_seconds, 0);
+    }
+
+    fn next_cause(c: Cause) -> Option<Cause> {
+        match c {
+            Cause::Memory => Some(Cause::Load),
+            Cause::Load => Some(Cause::OtherPrograms),
+            Cause::OtherPrograms => Some(Cause::Unknown),
+            Cause::Unknown => None,
+        }
+    }
+
+    fn next_worker_measured(c: WorkerMeasured) -> Option<WorkerMeasured> {
+        match c {
+            WorkerMeasured::Old => Some(WorkerMeasured::Pending),
+            WorkerMeasured::Pending => Some(WorkerMeasured::Measured),
+            WorkerMeasured::Measured => None,
+        }
+    }
+
+    fn next_run_measured(c: RunMeasured) -> Option<RunMeasured> {
+        match c {
+            RunMeasured::Measured => Some(RunMeasured::Partial),
+            RunMeasured::Partial => Some(RunMeasured::None),
+            RunMeasured::None => None,
+        }
+    }
+
+    /// 첫 변형부터 `next`를 따라 가며 직렬화한 낱말 목록.
+    fn words<T: Serialize + Copy>(
+        first: T,
+        next: impl Fn(T) -> Option<T>,
+    ) -> Vec<serde_json::Value> {
+        let mut out = vec![serde_json::to_value(first).unwrap()];
+        let mut cur = first;
+        while let Some(n) = next(cur) {
+            out.push(serde_json::to_value(n).unwrap());
+            cur = n;
+        }
+        out
+    }
+
+    #[test]
+    fn enum_words_match_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/worker_health_enums.json"
+        )))
+        .unwrap();
+        assert_eq!(
+            serde_json::Value::Array(words(Cause::Memory, next_cause)),
+            fixture["cause"]
+        );
+        assert_eq!(
+            serde_json::Value::Array(words(WorkerMeasured::Old, next_worker_measured)),
+            fixture["worker_measured"]
+        );
+        assert_eq!(
+            serde_json::Value::Array(words(RunMeasured::Measured, next_run_measured)),
+            fixture["run_measured"]
+        );
+    }
+
+    #[test]
+    fn wire_fixture_matches() {
+        let a = wr("a", Some("pc1"), true, vec![hot(100), hot(101), calm(102)]);
+        let mut b = wr("b", None, false, vec![]);
+        b.worker.cpu_count = None;
+        b.worker.total_mem_bytes = None;
+        let r = build_report(vec![a, b], Some(100), None, Some((101, 103))).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/worker_health_report.json"
+        )))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&r).unwrap(), fixture);
+    }
+
+    #[test]
+    fn build_report_windows_counts_each_window_from_one_judgment() {
+        // a: 100·101 과부하, b: 101·102 과부하 → 한 대라도 과부하인 초 100·101·102
+        let a = wr("a", Some("pc1"), true, vec![hot(100), hot(101), calm(102)]);
+        let b = wr("b", Some("pc2"), true, vec![calm(100), hot(101), hot(102)]);
+        let (r, counts) = build_report_windows(
+            vec![a, b],
+            Some(100),
+            None,
+            &[(101, 103), (100, 101), (0, 0)],
+        )
+        .unwrap();
+        assert_eq!(counts, vec![2, 1, 0]);
+        assert_eq!(r.overloaded_seconds, 3);
+        assert_eq!(r.overloaded_seconds_in_window, None);
+        assert_eq!(build_report_windows(vec![], Some(0), None, &[(0, 1)]), None);
     }
 }

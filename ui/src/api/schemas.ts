@@ -941,6 +941,55 @@ export const ReportSampleSchema = z
   })
   .strict();
 
+// 부하기 과부하 (worker-overload A2). 낱말 목록은 testdata/worker_health_enums.json과 같다.
+export const WorkerHealthCauseSchema = z.enum(["memory", "load", "other_programs", "unknown"]);
+export const WorkerMeasuredSchema = z.enum(["old", "pending", "measured"]);
+export const RunMeasuredSchema = z.enum(["measured", "partial", "none"]);
+
+// 서버는 없는 값을 키를 둔 채 null로 보낸다(skip_serializing_if 없음) → .nullable().
+export const WorkerHealthIntervalSchema = z
+  .object({
+    start_s: z.number(),
+    end_s: z.number(),
+    length_s: z.number(),
+    overloaded_seconds: z.number(),
+    cause: WorkerHealthCauseSchema,
+    delay_max_us: z.number(),
+    proc_cpu_max_permille: z.number().nullable(),
+    sys_cpu_max_permille: z.number().nullable(),
+    swap_growth_bytes: z.number().nullable(),
+  })
+  .strict();
+
+export const WorkerHealthWorkerSchema = z
+  .object({
+    worker_id: z.string(),
+    hostname: z.string().nullable(),
+    state: WorkerMeasuredSchema,
+    cpu_count: z.number().nullable(),
+    total_mem_bytes: z.number().nullable(),
+    overloaded_seconds: z.number(),
+    delay_max_us: z.number().nullable(),
+    proc_cpu_max_permille: z.number().nullable(),
+    sys_cpu_max_permille: z.number().nullable(),
+    intervals: z.array(WorkerHealthIntervalSchema),
+  })
+  .strict();
+
+export const WorkerHealthReportSchema = z
+  .object({
+    state: RunMeasuredSchema,
+    origin_ts: z.number().nullable(),
+    overloaded_seconds: z.number(),
+    measured_seconds: z.number(),
+    interval_count: z.number(),
+    // 유지 구간 기준 리포트만. 서버 skip_serializing_if → absent → .optional()
+    overloaded_seconds_in_window: z.number().optional(),
+    workers: z.array(WorkerHealthWorkerSchema),
+  })
+  .strict();
+export type WorkerHealthReport = z.infer<typeof WorkerHealthReportSchema>;
+
 export const ReportSchema = z
   .object({
     run: ReportRunSchema,
@@ -979,6 +1028,8 @@ export const ReportSchema = z
     sample: ReportSampleSchema.optional(),
     // 옛 run은 키 없음. 서버 skip_serializing_if → .optional()
     latency_basis: LatencyBasisBlockSchema.optional(),
+    // 부하기 상태 줄이 없는 옛 run은 키 없음. 서버 skip_serializing_if → .optional()
+    worker_health: WorkerHealthReportSchema.optional(),
   })
   .strict();
 

@@ -1351,7 +1351,9 @@ pub async fn build_reports_for_run_with(
     let (first, second, steady_range) = build_reports_from_row(db, &row, basis, sample).await?;
     match block {
         BasisBlock::Attach => {
-            attach_latency_basis(db, run_id, &row.profile, first, second, steady_range).await
+            let (first, second) =
+                attach_latency_basis(db, run_id, &row.profile, first, second, steady_range).await?;
+            attach_worker_health(db, run_id, row.ended_at, steady_range, first, second).await
         }
         BasisBlock::NameOnly => {
             use crate::latency_basis::{LatencyBasis, LatencyBasisBlock};
@@ -1369,6 +1371,50 @@ pub async fn build_reports_for_run_with(
         }
         BasisBlock::Skip => Ok((first, second)),
     }
+}
+
+/// 리포트(들)에 `worker_health`를 붙인다. 부하기 구성원 줄이 없는 옛 run은 아무것도 붙이지 않는다.
+/// 한 번 판정해 두 리포트에 싣고, 유지 구간 기준 리포트(`basis.selected == Steady`)에만
+/// `overloaded_seconds_in_window`를 싣는다(`steady_range`는 `run_metrics.ts_second`와 같은 unix 초 `[lo, hi)`).
+/// 줄은 run 끝 시각(`ended_at` ms → 초) 뒤의 것을 읽지 않고, 기준점은 가장 이른 메트릭 초다.
+async fn attach_worker_health(
+    db: &crate::store::Db,
+    run_id: &str,
+    ended_at_ms: Option<i64>,
+    steady_range: Option<(i64, i64)>,
+    mut first: crate::report::ReportJson,
+    mut second: Option<crate::report::ReportJson>,
+) -> Result<(crate::report::ReportJson, Option<crate::report::ReportJson>), ApiError> {
+    let workers = crate::store::worker_health::load_worker_rows(db, run_id).await?;
+    if workers.is_empty() {
+        return Ok((first, second));
+    }
+    let origin = crate::store::metrics::first_metric_second(db, run_id).await?;
+    let end_ts = ended_at_ms.map(|ms| ms.div_euclid(1000));
+    let windows: Vec<(i64, i64)> = steady_range.into_iter().collect();
+    let Some((report, counts)) =
+        crate::worker_health::build_report_windows(workers, origin, end_ts, &windows)
+    else {
+        return Ok((first, second));
+    };
+    let attach = |r: &mut crate::report::ReportJson| {
+        let steady = r
+            .basis
+            .as_ref()
+            .is_some_and(|b| b.selected == crate::steady::Basis::Steady);
+        let mut report = report.clone();
+        report.overloaded_seconds_in_window = if steady {
+            counts.first().copied()
+        } else {
+            None
+        };
+        r.worker_health = Some(report);
+    };
+    attach(&mut first);
+    if let Some(s) = second.as_mut() {
+        attach(s);
+    }
+    Ok((first, second))
 }
 
 /// 리포트에 `latency_basis` 블록을 붙이는가 — 기준이 적히지 않았고 본문까지 행도 없으면(옛 run) 붙이지 않는다.
