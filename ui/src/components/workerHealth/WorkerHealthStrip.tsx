@@ -5,6 +5,7 @@ import { ko } from "../../i18n/ko";
 import { HelpTip } from "../HelpTip";
 import { durationText } from "./format";
 import { liveStripView, type ValueCell, type Values } from "./liveView";
+import { WorkerHealthTable } from "./WorkerHealthTable";
 
 const t = ko.workerHealth;
 
@@ -51,14 +52,89 @@ function ValueCells({ values, tone }: { values: Values; tone: "strip" | "warn" }
   );
 }
 
-const STRIP_CLS =
-  "mb-6 flex flex-wrap items-baseline gap-x-[18px] gap-y-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[13px]";
-const WARN_CLS =
-  "mb-6 flex flex-col gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800";
+const STRIP_BASE =
+  "flex flex-wrap items-baseline gap-x-[18px] gap-y-1 rounded-md border border-slate-200 bg-white px-3 py-2 text-[13px]";
+const WARN_BASE =
+  "flex flex-col gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-[13px] text-amber-800";
+const STRIP_CLS = `mb-6 ${STRIP_BASE}`;
+const WARN_CLS = `mb-6 ${WARN_BASE}`;
+const STRIP_MULTI_CLS = `mb-3 ${STRIP_BASE}`;
+const WARN_MULTI_CLS = `mb-3 ${WARN_BASE}`;
+
+type MultiView = Extract<NonNullable<ReturnType<typeof liveStripView>>, { kind: "multi" }>;
+
+function MultiHead({ view }: { view: MultiView }) {
+  const { head, total } = view;
+  if (head === "overloaded") {
+    const cause =
+      view.headCause === "mixed" ? t.multiCauseMixed : t.multiCause[view.headCause ?? "unknown"];
+    return (
+      <div className={WARN_MULTI_CLS}>
+        <span role="status" className="text-sm font-bold">
+          {t.multiHead(total, view.overloaded, cause)}
+        </span>
+        <span>{t.multiEffect}</span>
+        {view.headCause === "mixed" && <span className="text-amber-900">{t.multiActionMixed}</span>}
+        {view.silent > 0 && <span>{t.multiSilentHead(total, view.silent)}</span>}
+      </div>
+    );
+  }
+  if (head === "silent") {
+    return (
+      <div className={WARN_MULTI_CLS}>
+        <span role="status" className="text-sm font-bold">
+          {t.multiSilentHead(total, view.silent)}
+        </span>
+        <span className="text-amber-900">{t.silentAction}</span>
+      </div>
+    );
+  }
+  const note =
+    head === "allPending"
+      ? t.pending
+      : head === "allOld"
+        ? t.oldOnly
+        : head === "allFinished"
+          ? t.multiAllFinished
+          : null;
+  return (
+    <div className={STRIP_MULTI_CLS}>
+      <span className="font-semibold text-slate-700">{t.title}</span>
+      {note !== null && <span className="text-slate-500">{note}</span>}
+      {head === "allNormal" && (
+        <>
+          <span className="font-semibold text-green-700">{t.normal}</span>
+          <span className="whitespace-nowrap text-slate-500">
+            {t.workerNoun}{" "}
+            <b className="font-semibold tabular-nums text-slate-800">{t.workers(total)}</b>
+          </span>
+        </>
+      )}
+      {head === "mixed" && (
+        <span className="text-slate-500">
+          {view.normal > 0 ? t.multiSomeNormal(total, view.normal) : t.multiCountOnly(total)}
+        </span>
+      )}
+    </div>
+  );
+}
 
 export function WorkerHealthStrip({ live }: { live: WorkerHealthLive }) {
   const view = liveStripView(live);
-  if (view === null || view.kind === "multi") return null;
+  if (view === null) return null;
+
+  if (view.kind === "multi") {
+    return (
+      <>
+        <MultiHead view={view} />
+        <WorkerHealthTable
+          rows={view.rows}
+          summary={view.tableSummary}
+          openByDefault={view.tableOpenByDefault}
+        />
+      </>
+    );
+  }
 
   if (view.kind === "single-normal") {
     return (

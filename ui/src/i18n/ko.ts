@@ -4089,6 +4089,7 @@ export const ko = {
     mem: "PC 메모리",
     swap: "스왑",
     overloadedFor: "과부하였던 시간",
+    workerNoun: "부하기",
     workers: (n: number) => `${n}대`,
     swapGrew: (text: string) => `— 실행 중 ${text} 늘어남`,
     procMem: (text: string) => `(부하기 ${text})`,

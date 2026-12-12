@@ -129,15 +129,114 @@ describe("WorkerHealthStrip", () => {
     const warn = screen.getByRole("status").parentElement as HTMLElement;
     expect(within(warn).getAllByRole("button").length).toBe(2);
   });
+});
 
-  it("여러 대는 아직 그리지 않는다", () => {
-    const one = live();
-    const two = WorkerHealthLiveSchema.parse({
-      ...one,
-      worker_count: 2,
-      workers: [one.workers[0], { ...one.workers[0], worker_id: "b" }],
-    });
-    const { container } = render(<WorkerHealthStrip live={two} />);
-    expect(container.firstChild).toBeNull();
+type W = { state: string; cause?: string | null };
+function multi(ws: W[]): WorkerHealthLive {
+  return WorkerHealthLiveSchema.parse({
+    worker_count: ws.length,
+    measured: 0,
+    pending: 0,
+    old: 0,
+    overloaded: 0,
+    silent: 0,
+    workers: ws.map((w, i) => {
+      const hasValues = w.state === "normal" || w.state === "overloaded";
+      return {
+        worker_id: `w${i}`,
+        hostname: `host-${i}`,
+        cpu_count: 8,
+        total_mem_bytes: 17_179_869_184,
+        state: w.state,
+        cause: w.cause ?? null,
+        latest: hasValues ? { ...LATEST } : null,
+        swap_growth_bytes: null,
+        overloaded_seconds: w.state === "overloaded" ? 5 : 0,
+      };
+    }),
+  });
+}
+const OP: W = { state: "overloaded", cause: "other_programs" };
+const N: W = { state: "normal" };
+const tt = ko.workerHealth;
+
+describe("WorkerHealthStrip 여러 대", () => {
+  it("여러 대 · 평소: 정상 + N대 + 접힌 표", () => {
+    const { container } = render(<WorkerHealthStrip live={multi([N, N, N])} />);
+    expect(screen.getByText("부하기 상태")).toBeInTheDocument();
+    expect(screen.getByText(tt.normal, { selector: "span.text-green-700" })).toBeInTheDocument();
+    expect(screen.getByText("3대").tagName).toBe("B");
+    expect(container.querySelector("details")?.open).toBe(false);
+    expect(screen.getByText(tt.tableAllNormal(3))).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("여러 대 · 과부하: 「부하기 3대 가운데 1대 과부하 — 그 PC의 다른 프로그램이 자원을 사용 중입니다」", () => {
+    const { container } = render(<WorkerHealthStrip live={multi([N, OP, N])} />);
+    expect(screen.getByRole("status").textContent).toBe(
+      "부하기 3대 가운데 1대 과부하 — 그 PC의 다른 프로그램이 자원을 사용 중입니다",
+    );
+    expect(screen.getByText(tt.multiEffect)).toBeInTheDocument();
+    expect(screen.queryByText(tt.multiActionMixed)).toBeNull();
+    expect(container.querySelector("details")?.open).toBe(true);
+  });
+
+  it("여러 대 · 원인이 다르다: multiCauseMixed + multiActionMixed", () => {
+    render(<WorkerHealthStrip live={multi([OP, { state: "overloaded", cause: "load" }, N])} />);
+    expect(screen.getByRole("status").textContent).toBe(tt.multiHead(3, 2, tt.multiCauseMixed));
+    expect(screen.getByText(tt.multiActionMixed)).toBeInTheDocument();
+  });
+
+  it("여러 대 · 값이 오지 않음: multiSilentHead + silentAction", () => {
+    render(<WorkerHealthStrip live={multi([N, { state: "silent" }, N])} />);
+    expect(screen.getByRole("status").textContent).toBe(tt.multiSilentHead(3, 1));
+    expect(screen.getByText(tt.silentAction)).toBeInTheDocument();
+  });
+
+  it("여러 대 · 과부하와 값이 오지 않음이 함께", () => {
+    render(<WorkerHealthStrip live={multi([OP, { state: "silent" }, N])} />);
+    expect(screen.getByRole("status").textContent).toContain("3대 가운데 1대 과부하");
+    expect(screen.getByText(tt.multiSilentHead(3, 1))).toBeInTheDocument();
+  });
+
+  it("여러 대 · 모두 기다리는 중 / 모두 옛 버전 / 모두 실행을 마침", () => {
+    const { unmount } = render(
+      <WorkerHealthStrip live={multi([{ state: "pending" }, { state: "pending" }])} />,
+    );
+    expect(screen.getByText(tt.pending)).toBeInTheDocument();
+    unmount();
+    const r2 = render(<WorkerHealthStrip live={multi([{ state: "old" }, { state: "old" }])} />);
+    expect(screen.getByText(tt.oldOnly)).toBeInTheDocument();
+    r2.unmount();
+    render(<WorkerHealthStrip live={multi([{ state: "finished" }, { state: "finished" }])} />);
+    expect(screen.getByText(tt.multiAllFinished)).toBeInTheDocument();
+  });
+
+  it("여러 대 · 정상과 끝난 부하기가 섞이면 초록 「정상」 표지가 없다", () => {
+    const { container } = render(
+      <WorkerHealthStrip live={multi([N, { state: "finished" }, { state: "finished" }])} />,
+    );
+    expect(screen.getByText("부하기 3대 가운데 1대 정상")).toBeInTheDocument();
+    expect(container.querySelector(".text-green-700")).toBeNull();
+    const exact = screen.getAllByText(
+      (_, el) => el?.children.length === 0 && el.textContent === "정상",
+    );
+    expect(exact).toHaveLength(1);
+    expect(exact[0].closest("table")).not.toBeNull();
+  });
+
+  it("여러 대 · 정상이 하나도 없으면 「부하기 3대」만", () => {
+    render(
+      <WorkerHealthStrip
+        live={multi([{ state: "old" }, { state: "finished" }, { state: "pending" }])}
+      />,
+    );
+    expect(screen.getByText("부하기 3대")).toBeInTheDocument();
+    expect(screen.queryByText(/가운데/)).toBeNull();
+  });
+
+  it("role=status는 첫 머리 문장에만", () => {
+    render(<WorkerHealthStrip live={multi([OP, { state: "silent" }, N])} />);
+    expect(screen.getAllByRole("status")).toHaveLength(1);
   });
 });
