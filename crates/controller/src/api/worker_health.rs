@@ -38,6 +38,23 @@ pub async fn seconds(
         .position(|m| m.worker_id == worker_id)
         .ok_or(ApiError::NotFound)?;
     let (origin, end_ts) = worker_health_bounds(db, &id, run.ended_at).await?;
+    let member = members[target].clone();
+    // 판정할 줄이 없으면(옛 부하기·기준점 없음) 묶음 합도 줄도 읽지 않는다.
+    if !member.reports_health || origin.is_none() {
+        let one = build_worker_seconds(
+            WorkerRows {
+                worker: member,
+                rows: Vec::new(),
+            },
+            HashMap::new(),
+            origin,
+            end_ts,
+        );
+        return Ok(Json(SecondsResponse {
+            origin_ts: origin,
+            workers: vec![one],
+        }));
+    }
     let mut sibling_cpu = HashMap::new();
     for j in bundle_siblings(&members, target) {
         store_wh::for_each_proc_cpu(db, &id, &members[j].worker_id, end_ts, |ts, cpu| {
@@ -45,18 +62,13 @@ pub async fn seconds(
         })
         .await?;
     }
-    let member = members[target].clone();
-    let rows = if member.reports_health {
-        store_wh::health_seconds_of(db, &id, &worker_id, end_ts).await?
-    } else {
-        Vec::new()
-    };
+    let rows = store_wh::health_seconds_of(db, &id, &worker_id, end_ts).await?;
     let one = build_worker_seconds(
         WorkerRows {
             worker: member,
             rows,
         },
-        &sibling_cpu,
+        sibling_cpu,
         origin,
         end_ts,
     );

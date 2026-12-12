@@ -439,7 +439,7 @@ async fn seconds_same_host_sibling_changes_cause() {
 }
 
 #[tokio::test]
-async fn seconds_sibling_rows_after_run_end_are_ignored() {
+async fn seconds_cut_at_run_end_and_same_second_sibling_counts() {
     // run의 끝 초 103. w1은 103초 부하기 CPU 100 · PC 전체 950 줄과 104초 줄이 있다.
     async fn run_with(db: &store::Db, w2_ts: i64) -> serde_json::Value {
         let run_id = seed_run_ended(db, 103_000).await;
@@ -476,6 +476,50 @@ async fn seconds_sibling_rows_after_run_end_are_ignored() {
     let db = store::connect("sqlite::memory:").await.unwrap();
     let v = run_with(&db, 103).await;
     assert_eq!(v["workers"][0]["cause"], serde_json::json!([null, "load"]));
+}
+
+fn assert_empty_columns(v: &serde_json::Value, worker: &str) {
+    let w = &v["workers"][0];
+    assert_eq!(w["worker_id"], worker);
+    for key in [
+        "t",
+        "delay_max_us",
+        "proc_cpu_permille",
+        "sys_cpu_permille",
+        "swap_used_bytes",
+        "cause",
+    ] {
+        assert_eq!(w[key], serde_json::json!([]), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn seconds_old_version_worker_target_has_empty_columns() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    insert_run_worker(&db, &run_id, "w1", false).await.unwrap();
+    insert_run_worker(&db, &run_id, "w2", true).await.unwrap();
+    insert_health_seconds(&db, &run_id, "w2", &[second(100, 100)])
+        .await
+        .unwrap();
+    let v = seconds_json(&db, &run_id, "w1").await;
+    assert_eq!(v["origin_ts"], 100);
+    assert_empty_columns(&v, "w1");
+}
+
+#[tokio::test]
+async fn seconds_run_without_metric_window_has_null_origin_and_empty_columns() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    sqlx::query("DELETE FROM run_metrics WHERE run_id = ?")
+        .bind(&run_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    seed_measured(&db, &run_id).await;
+    let v = seconds_json(&db, &run_id, "w1").await;
+    assert!(v["origin_ts"].is_null(), "{v}");
+    assert_empty_columns(&v, "w1");
 }
 
 #[tokio::test]

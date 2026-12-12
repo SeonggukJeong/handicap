@@ -570,6 +570,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn for_each_proc_cpu_cuts_at_end_ts_and_skips_null() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_health_seconds(
+            &db,
+            "R",
+            "w0",
+            &[
+                row(101, 1, Some(10)),
+                row(102, 1, None),
+                row(103, 1, Some(30)),
+                row(104, 1, Some(40)),
+            ],
+        )
+        .await
+        .unwrap();
+        insert_health_seconds(&db, "R", "w1", &[row(101, 1, Some(99))])
+            .await
+            .unwrap();
+        let mut cut = Vec::new();
+        for_each_proc_cpu(&db, "R", "w0", Some(103), |ts, cpu| cut.push((ts, cpu)))
+            .await
+            .unwrap();
+        cut.sort();
+        assert_eq!(cut, vec![(101, 10), (103, 30)]);
+        let mut all = Vec::new();
+        for_each_proc_cpu(&db, "R", "w0", None, |ts, cpu| all.push((ts, cpu)))
+            .await
+            .unwrap();
+        all.sort();
+        assert_eq!(all, vec![(101, 10), (103, 30), (104, 40)]);
+    }
+
+    #[tokio::test]
+    async fn health_seconds_of_cuts_at_end_ts_ascending() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_health_seconds(
+            &db,
+            "R",
+            "w0",
+            &[
+                row(104, 1, None),
+                row(102, 1, None),
+                row(103, 1, None),
+                row(101, 1, None),
+            ],
+        )
+        .await
+        .unwrap();
+        insert_health_seconds(&db, "R", "w1", &[row(100, 1, None)])
+            .await
+            .unwrap();
+        let ts = |rows: Vec<HealthSecondRow>| rows.iter().map(|r| r.ts_second).collect::<Vec<_>>();
+        assert_eq!(
+            ts(health_seconds_of(&db, "R", "w0", Some(103)).await.unwrap()),
+            vec![101, 102, 103]
+        );
+        assert_eq!(
+            ts(health_seconds_of(&db, "R", "w0", None).await.unwrap()),
+            vec![101, 102, 103, 104]
+        );
+    }
+
+    #[tokio::test]
     async fn host_does_not_flip_reports_health() {
         let db = connect("sqlite::memory:").await.unwrap();
         insert_run_worker(&db, "R", "w0", false).await.unwrap();

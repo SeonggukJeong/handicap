@@ -388,11 +388,11 @@ pub fn bundle_siblings(workers: &[RunWorkerRow], target: usize) -> Vec<usize> {
 }
 
 /// 한 부하기의 판정받은 줄(기준점 이후·`end_ts` 이전)을 열 배열로 낸다.
-/// `sibling_cpu` = 같은 묶음의 다른 부하기가 낸 초별 부하기 CPU 합(`add_sibling_cpu`로 만든다).
+/// `bundle` = 같은 묶음의 다른 부하기가 낸 초별 부하기 CPU 합(`add_sibling_cpu`로 만든다) — 이 부하기의 값을 더해 판정한다.
 /// 부하 상태를 보내지 않는 부하기(`reports_health` 거짓)는 줄이 비고, `origin_ts`가 없으면 열이 모두 빈다.
 pub fn build_worker_seconds(
     mut target: WorkerRows,
-    sibling_cpu: &HashMap<i64, i64>,
+    mut bundle: HashMap<i64, i64>,
     origin_ts: Option<i64>,
     end_ts: Option<i64>,
 ) -> WorkerSeconds {
@@ -408,7 +408,6 @@ pub fn build_worker_seconds(
             .windows(2)
             .all(|p| p[0].ts_second <= p[1].ts_second)
     );
-    let mut bundle = sibling_cpu.clone();
     for r in &target.rows {
         if let Some(cpu) = r.proc_cpu_permille {
             add_sibling_cpu(&mut bundle, r.ts_second, cpu);
@@ -787,7 +786,7 @@ mod tests {
                     }
                 }
             }
-            let one = build_worker_seconds(w.clone(), &sibling, Some(100), Some(104));
+            let one = build_worker_seconds(w.clone(), sibling, Some(100), Some(104));
             assert_eq!(one, all.workers[i], "worker {}", w.worker.worker_id);
         }
         // 묶음이 판정을 바꾸는 초가 실제로 있다 — 없으면 이 테스트는 묶음을 보지 않는다.

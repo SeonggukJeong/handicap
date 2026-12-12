@@ -126,10 +126,7 @@ pub(crate) async fn ingest_health(state: &CoordinatorState, h: pb::WorkerHealth)
             &state.db,
             &h.run_id,
             &h.worker_id,
-            &cut_chars(
-                &crate::monitor::config::replace_forbidden(&h.hostname),
-                HOSTNAME_MAX_CHARS,
-            ),
+            &crate::monitor::config::replace_forbidden(&cut_chars(&h.hostname, HOSTNAME_MAX_CHARS)),
             i64::from(h.cpu_count),
             clamp_u64(h.total_mem_bytes),
         )
@@ -327,6 +324,23 @@ mod tests {
         let members = run_workers(&db, &run).await.unwrap();
         let w1 = members.iter().find(|m| m.worker_id == "w1").unwrap();
         assert_eq!(w1.hostname.as_deref(), Some("pc\u{FFFD}evil\u{FFFD}1"));
+    }
+
+    #[tokio::test]
+    async fn long_hostname_is_cut_to_255_chars_then_replaced() {
+        let (st, db, run) = member_run().await;
+        let mut chars: Vec<char> = "a".repeat(300).chars().collect();
+        chars[10] = '\n';
+        chars[280] = '\u{202E}';
+        let mut h = health("w1", &run, vec![second(now_s())]);
+        h.hostname = chars.into_iter().collect();
+        ingest_health(&st, h).await;
+        let members = run_workers(&db, &run).await.unwrap();
+        let w1 = members.iter().find(|m| m.worker_id == "w1").unwrap();
+        let stored: Vec<char> = w1.hostname.as_ref().unwrap().chars().collect();
+        assert_eq!(stored.len(), 255);
+        assert_eq!(stored[10], '\u{FFFD}');
+        assert!(stored.iter().skip(11).all(|&c| c == 'a'));
     }
 
     #[tokio::test]
