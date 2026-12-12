@@ -331,58 +331,102 @@ pub struct SecondsResponse {
     pub workers: Vec<WorkerSeconds>,
 }
 
-/// 부하기마다 판정받은 줄(기준점 이후·`end_ts` 이전)을 열 배열로 낸다. 원인은 `judge_run`의 결과다.
-/// 판정받은 줄이 없는 부하기(옛 부하기 포함)도 빈 배열로 목록에 든다.
-pub fn build_seconds(
-    mut workers: Vec<WorkerRows>,
+/// 판정받은 줄(`picks` = `(줄 위치, 원인)`, 위치 오름차순)을 열 배열로 옮긴다.
+fn seconds_columns(
+    worker_id: String,
+    rows: Vec<HealthSecondRow>,
+    picks: &[(usize, Option<Cause>)],
+    origin: i64,
+) -> WorkerSeconds {
+    let n = picks.len();
+    let mut s = WorkerSeconds {
+        worker_id,
+        t: Vec::with_capacity(n),
+        delay_max_us: Vec::with_capacity(n),
+        proc_cpu_permille: Vec::with_capacity(n),
+        sys_cpu_permille: Vec::with_capacity(n),
+        proc_mem_bytes: Vec::with_capacity(n),
+        used_mem_bytes: Vec::with_capacity(n),
+        swap_used_bytes: Vec::with_capacity(n),
+        cause: Vec::with_capacity(n),
+    };
+    let mut picks = picks.iter().peekable();
+    for (i, r) in rows.into_iter().enumerate() {
+        match picks.peek() {
+            Some(&&(idx, cause)) if idx == i => {
+                picks.next();
+                s.t.push(r.ts_second.saturating_sub(origin));
+                s.delay_max_us.push(r.delay_max_us);
+                s.proc_cpu_permille
+                    .push(clamp_permille(r.proc_cpu_permille));
+                s.sys_cpu_permille.push(clamp_permille(r.sys_cpu_permille));
+                s.proc_mem_bytes.push(r.proc_mem_bytes);
+                s.used_mem_bytes.push(r.used_mem_bytes);
+                s.swap_used_bytes.push(r.swap_used_bytes);
+                s.cause.push(cause);
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    s
+}
+
+/// 묶음 CPU 합에 한 줄을 더한다: 0..=1000으로 자른 뒤 `saturating_add`.
+pub fn add_sibling_cpu(sum: &mut HashMap<i64, i64>, ts_second: i64, proc_cpu_permille: i64) {
+    let e = sum.entry(ts_second).or_insert(0);
+    *e = e.saturating_add(proc_cpu_permille.clamp(0, 1000));
+}
+
+/// `target`과 같은 묶음이고 부하 상태를 보내는 다른 부하기의 자리(오름차순).
+pub fn bundle_siblings(workers: &[RunWorkerRow], target: usize) -> Vec<usize> {
+    let hosts: Vec<Option<&str>> = workers.iter().map(|w| w.hostname.as_deref()).collect();
+    let bundle_of = bundle_index(&hosts);
+    (0..workers.len())
+        .filter(|&j| j != target && bundle_of[j] == bundle_of[target] && workers[j].reports_health)
+        .collect()
+}
+
+/// 한 부하기의 판정받은 줄(기준점 이후·`end_ts` 이전)을 열 배열로 낸다.
+/// `sibling_cpu` = 같은 묶음의 다른 부하기가 낸 초별 부하기 CPU 합(`add_sibling_cpu`로 만든다).
+/// 부하 상태를 보내지 않는 부하기(`reports_health` 거짓)는 줄이 비고, `origin_ts`가 없으면 열이 모두 빈다.
+pub fn build_worker_seconds(
+    mut target: WorkerRows,
+    sibling_cpu: &HashMap<i64, i64>,
     origin_ts: Option<i64>,
     end_ts: Option<i64>,
-) -> SecondsResponse {
-    let judged = judge_run(&mut workers, origin_ts, end_ts);
-    let origin = origin_ts.unwrap_or(0);
-    let out = workers
-        .into_iter()
-        .zip(judged.per_worker)
-        .map(|(w, picks)| {
-            let n = picks.len();
-            let mut s = WorkerSeconds {
-                worker_id: w.worker.worker_id,
-                t: Vec::with_capacity(n),
-                delay_max_us: Vec::with_capacity(n),
-                proc_cpu_permille: Vec::with_capacity(n),
-                sys_cpu_permille: Vec::with_capacity(n),
-                proc_mem_bytes: Vec::with_capacity(n),
-                used_mem_bytes: Vec::with_capacity(n),
-                swap_used_bytes: Vec::with_capacity(n),
-                cause: Vec::with_capacity(n),
-            };
-            // `picks`의 줄 위치는 오름차순이라 한 번 훑으며 줄을 옮긴다.
-            let mut picks = picks.into_iter().peekable();
-            for (i, r) in w.rows.into_iter().enumerate() {
-                match picks.peek() {
-                    Some(&(_, idx, cause)) if idx == i => {
-                        picks.next();
-                        s.t.push(r.ts_second.saturating_sub(origin));
-                        s.delay_max_us.push(r.delay_max_us);
-                        s.proc_cpu_permille
-                            .push(clamp_permille(r.proc_cpu_permille));
-                        s.sys_cpu_permille.push(clamp_permille(r.sys_cpu_permille));
-                        s.proc_mem_bytes.push(r.proc_mem_bytes);
-                        s.used_mem_bytes.push(r.used_mem_bytes);
-                        s.swap_used_bytes.push(r.swap_used_bytes);
-                        s.cause.push(cause);
-                    }
-                    Some(_) => {}
-                    None => break,
-                }
-            }
-            s
-        })
-        .collect();
-    SecondsResponse {
-        origin_ts,
-        workers: out,
+) -> WorkerSeconds {
+    if !target.worker.reports_health {
+        target.rows.clear();
     }
+    if let Some(end) = end_ts {
+        target.rows.retain(|r| r.ts_second <= end);
+    }
+    debug_assert!(
+        target
+            .rows
+            .windows(2)
+            .all(|p| p[0].ts_second <= p[1].ts_second)
+    );
+    let mut bundle = sibling_cpu.clone();
+    for r in &target.rows {
+        if let Some(cpu) = r.proc_cpu_permille {
+            add_sibling_cpu(&mut bundle, r.ts_second, cpu);
+        }
+    }
+    let causes = judge_seconds(&target.rows, &bundle);
+    let Some(origin) = origin_ts else {
+        return seconds_columns(target.worker.worker_id, Vec::new(), &[], 0);
+    };
+    let picks: Vec<(usize, Option<Cause>)> = target
+        .rows
+        .iter()
+        .zip(causes)
+        .enumerate()
+        .filter(|(_, (r, _))| r.ts_second >= origin)
+        .map(|(i, (_, c))| (i, c))
+        .collect();
+    seconds_columns(target.worker.worker_id, target.rows, &picks, origin)
 }
 
 /// 부하기가 하나도 없으면 `None`. `window` = 유지 구간 `[lo, hi)`(unix 초) — 있으면 `overloaded_seconds_in_window`.
@@ -649,6 +693,143 @@ mod tests {
     }
 
     const MIB64: i64 = 67_108_864;
+
+    fn member(id: &str, reports_health: bool, host: Option<&str>) -> RunWorkerRow {
+        RunWorkerRow {
+            worker_id: id.into(),
+            reports_health,
+            hostname: host.map(str::to_string),
+            cpu_count: Some(4),
+            total_mem_bytes: Some(8_000_000_000),
+        }
+    }
+
+    /// 여섯 대: a·b = pc1, c = pc2, old = 상태를 보내지 않는 pc1, n1 = 호스트 없음, n2 = 빈 이름.
+    fn equivalence_input() -> Vec<WorkerRows> {
+        vec![
+            WorkerRows {
+                worker: member("a", true, Some("pc1")),
+                rows: vec![
+                    row(99, 0, Some(100), Some(100), None),
+                    row(100, 0, None, Some(100), Some(0)),
+                    row(101, 0, Some(100), Some(950), None),
+                    row(102, 0, Some(100), Some(950), None),
+                    row(103, 60_000, Some(5_000), Some(950), Some(MIB64 + 1)),
+                    row(104, 0, Some(100), Some(950), None),
+                    row(105, 60_000, Some(100), Some(950), Some(0)),
+                ],
+            },
+            WorkerRows {
+                worker: member("b", true, Some("pc1")),
+                rows: vec![
+                    row(99, 0, Some(5_000), Some(100), None),
+                    row(101, 0, Some(400), Some(100), None),
+                    row(103, 0, Some(5_000), Some(100), None),
+                    row(105, 0, Some(900), Some(100), None),
+                ],
+            },
+            WorkerRows {
+                worker: member("c", true, Some("pc2")),
+                rows: vec![
+                    row(100, 0, Some(50), Some(950), None),
+                    row(103, 60_000, Some(50), Some(100), None),
+                ],
+            },
+            WorkerRows {
+                worker: member("old", false, Some("pc1")),
+                rows: vec![row(102, 0, Some(400), Some(950), None)],
+            },
+            WorkerRows {
+                worker: member("n1", true, None),
+                rows: vec![row(101, 0, Some(100), Some(950), None)],
+            },
+            WorkerRows {
+                worker: member("n2", true, Some("")),
+                rows: vec![row(101, 0, Some(400), Some(950), None)],
+            },
+        ]
+    }
+
+    /// 모든 부하기를 한꺼번에 판정하는 정답.
+    fn build_seconds(
+        mut workers: Vec<WorkerRows>,
+        origin_ts: Option<i64>,
+        end_ts: Option<i64>,
+    ) -> SecondsResponse {
+        let judged = judge_run(&mut workers, origin_ts, end_ts);
+        let origin = origin_ts.unwrap_or(0);
+        let out = workers
+            .into_iter()
+            .zip(judged.per_worker)
+            .map(|(w, picks)| {
+                let picked: Vec<(usize, Option<Cause>)> =
+                    picks.into_iter().map(|(_, i, c)| (i, c)).collect();
+                seconds_columns(w.worker.worker_id, w.rows, &picked, origin)
+            })
+            .collect();
+        SecondsResponse {
+            origin_ts,
+            workers: out,
+        }
+    }
+
+    #[test]
+    fn worker_seconds_equal_all_workers_judgment() {
+        let input = equivalence_input();
+        let members: Vec<RunWorkerRow> = input.iter().map(|w| w.worker.clone()).collect();
+        let all = build_seconds(input.clone(), Some(100), Some(104));
+        for (i, w) in input.iter().enumerate() {
+            let mut sibling = HashMap::new();
+            for j in bundle_siblings(&members, i) {
+                for r in input[j].rows.iter().filter(|r| r.ts_second <= 104) {
+                    if let Some(cpu) = r.proc_cpu_permille {
+                        add_sibling_cpu(&mut sibling, r.ts_second, cpu);
+                    }
+                }
+            }
+            let one = build_worker_seconds(w.clone(), &sibling, Some(100), Some(104));
+            assert_eq!(one, all.workers[i], "worker {}", w.worker.worker_id);
+        }
+        // 묶음이 판정을 바꾸는 초가 실제로 있다 — 없으면 이 테스트는 묶음을 보지 않는다.
+        assert!(all.workers[0].cause.contains(&Some(Cause::Load)));
+        assert!(all.workers[0].cause.contains(&Some(Cause::OtherPrograms)));
+        assert!(all.workers[0].cause.contains(&Some(Cause::Memory)));
+        assert_eq!(all.workers[4].cause, vec![Some(Cause::OtherPrograms)]);
+        assert_eq!(all.workers[5].cause, vec![Some(Cause::OtherPrograms)]);
+        assert!(all.workers[3].t.is_empty());
+    }
+
+    #[test]
+    fn bundle_siblings_skip_self_old_and_unnamed() {
+        let input = equivalence_input();
+        let members: Vec<RunWorkerRow> = input.iter().map(|w| w.worker.clone()).collect();
+        assert_eq!(bundle_siblings(&members, 0), vec![1]);
+        assert_eq!(bundle_siblings(&members, 1), vec![0]);
+        assert_eq!(bundle_siblings(&members, 2), Vec::<usize>::new());
+        assert_eq!(bundle_siblings(&members, 3), vec![0, 1]);
+        assert_eq!(bundle_siblings(&members, 4), Vec::<usize>::new());
+        assert_eq!(bundle_siblings(&members, 5), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn add_sibling_cpu_clamps_and_saturates() {
+        let mut m = HashMap::new();
+        add_sibling_cpu(&mut m, 7, 5_000);
+        add_sibling_cpu(&mut m, 7, -3);
+        add_sibling_cpu(&mut m, 7, 400);
+        assert_eq!(m[&7], 1_400);
+    }
+
+    #[test]
+    fn constants_match_fixture() {
+        let f: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/worker_health_constants.json"
+        )))
+        .unwrap();
+        assert_eq!(f["cpu_saturated_permille"], CPU_SATURATED_PERMILLE);
+        assert_eq!(f["stall_us"], STALL_US);
+    }
 
     #[test]
     fn c_threshold_is_900() {

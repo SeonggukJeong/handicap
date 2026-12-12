@@ -47,6 +47,10 @@ fn hdr_bytes(samples_us: &[u64]) -> Vec<u8> {
 }
 
 async fn seed_run(db: &store::Db) -> String {
+    seed_run_ended(db, 102_000).await
+}
+
+async fn seed_run_ended(db: &store::Db, ended_at_ms: i64) -> String {
     let yaml = "version: 1\nname: t\nsteps:\n  - id: stepA\n    name: ping\n    type: http\n    request:\n      method: GET\n      url: http://x/ping\n";
     sqlx::query(
         "INSERT INTO scenarios(id, name, yaml, created_at, updated_at, version) \
@@ -66,7 +70,7 @@ async fn seed_run(db: &store::Db) -> String {
         &row.id,
         RunStatus::Completed,
         Some(100_000),
-        Some(102_000),
+        Some(ended_at_ms),
     )
     .await
     .unwrap();
@@ -120,6 +124,13 @@ fn second(ts: i64, sys: i64) -> HealthSecondValues {
         proc_mem_bytes: None,
         used_mem_bytes: None,
         swap_used_bytes: None,
+    }
+}
+
+fn second_cpu(ts: i64, proc_cpu: i64, sys: i64) -> HealthSecondValues {
+    HealthSecondValues {
+        proc_cpu_permille: Some(proc_cpu),
+        ..second(ts, sys)
     }
 }
 
@@ -299,17 +310,35 @@ async fn report_steady_basis_counts_overload_inside_the_steady_window() {
     assert!(!wh.contains_key("overloaded_seconds_in_window"));
 }
 
+async fn status_of(db: store::Db, uri: String) -> StatusCode {
+    make_app(db)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn seconds_json(db: &store::Db, run_id: &str, worker: &str) -> serde_json::Value {
+    let bytes = get_bytes(
+        make_app(db.clone()),
+        format!("/api/runs/{run_id}/worker-health/seconds?worker_id={worker}"),
+    )
+    .await;
+    serde_json::from_slice(&bytes).unwrap()
+}
+
 #[tokio::test]
 async fn seconds_returns_judged_rows() {
     let db = store::connect("sqlite::memory:").await.unwrap();
     let run_id = seed_run(&db).await;
     seed_measured(&db, &run_id).await;
-    let bytes = get_bytes(
-        make_app(db),
-        format!("/api/runs/{run_id}/worker-health/seconds"),
-    )
-    .await;
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let v = seconds_json(&db, &run_id, "w1").await;
     assert_eq!(v["origin_ts"], 100);
     assert_eq!(v["workers"][0]["worker_id"], "w1");
     assert_eq!(v["workers"][0]["t"], serde_json::json!([0, 1, 2]));
@@ -322,30 +351,145 @@ async fn seconds_returns_judged_rows() {
 #[tokio::test]
 async fn seconds_unknown_run_is_404() {
     let db = store::connect("sqlite::memory:").await.unwrap();
-    let resp = make_app(db)
-        .oneshot(
-            Request::builder()
-                .method(Method::GET)
-                .uri("/api/runs/nope/worker-health/seconds")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let status = status_of(
+        db,
+        "/api/runs/nope/worker-health/seconds?worker_id=w1".into(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn seconds_run_without_workers_is_empty() {
+async fn seconds_without_worker_id_is_400() {
     let db = store::connect("sqlite::memory:").await.unwrap();
     let run_id = seed_run(&db).await;
-    let bytes = get_bytes(
-        make_app(db),
-        format!("/api/runs/{run_id}/worker-health/seconds"),
+    seed_measured(&db, &run_id).await;
+    let status = status_of(db, format!("/api/runs/{run_id}/worker-health/seconds")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn seconds_non_member_worker_is_404() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    seed_measured(&db, &run_id).await;
+    let status = status_of(
+        db,
+        format!("/api/runs/{run_id}/worker-health/seconds?worker_id=ghost"),
     )
     .await;
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v, serde_json::json!({"origin_ts": 100, "workers": []}));
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn seconds_lists_only_requested_worker() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    seed_measured(&db, &run_id).await;
+    insert_run_worker(&db, &run_id, "w2", true).await.unwrap();
+    set_worker_host(&db, &run_id, "w2", "host-b", 4, 8_000_000_000)
+        .await
+        .unwrap();
+    insert_health_seconds(&db, &run_id, "w2", &[second(100, 100), second(101, 100)])
+        .await
+        .unwrap();
+    let v = seconds_json(&db, &run_id, "w2").await;
+    assert_eq!(v["workers"].as_array().unwrap().len(), 1);
+    assert_eq!(v["workers"][0]["worker_id"], "w2");
+    assert_eq!(v["workers"][0]["t"], serde_json::json!([0, 1]));
+}
+
+/// 101초: w1 부하기 CPU 100 · PC 전체 950, w2 부하기 CPU 400.
+async fn seed_pair(db: &store::Db, ended_at_ms: i64, w2_host: &str, w2_ts: i64) -> String {
+    let run_id = seed_run_ended(db, ended_at_ms).await;
+    for (id, host) in [("w1", "host-a"), ("w2", w2_host)] {
+        insert_run_worker(db, &run_id, id, true).await.unwrap();
+        set_worker_host(db, &run_id, id, host, 4, 8_000_000_000)
+            .await
+            .unwrap();
+    }
+    insert_health_seconds(
+        db,
+        &run_id,
+        "w1",
+        &[second(100, 100), second_cpu(101, 100, 950)],
+    )
+    .await
+    .unwrap();
+    insert_health_seconds(db, &run_id, "w2", &[second_cpu(w2_ts, 400, 100)])
+        .await
+        .unwrap();
+    run_id
+}
+
+#[tokio::test]
+async fn seconds_same_host_sibling_changes_cause() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_pair(&db, 102_000, "host-a", 101).await;
+    let v = seconds_json(&db, &run_id, "w1").await;
+    assert_eq!(v["workers"][0]["cause"], serde_json::json!([null, "load"]));
+
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_pair(&db, 102_000, "host-b", 101).await;
+    let v = seconds_json(&db, &run_id, "w1").await;
+    assert_eq!(
+        v["workers"][0]["cause"],
+        serde_json::json!([null, "other_programs"])
+    );
+}
+
+#[tokio::test]
+async fn seconds_sibling_rows_after_run_end_are_ignored() {
+    // run의 끝 초 103. w1은 103초 부하기 CPU 100 · PC 전체 950 줄과 104초 줄이 있다.
+    async fn run_with(db: &store::Db, w2_ts: i64) -> serde_json::Value {
+        let run_id = seed_run_ended(db, 103_000).await;
+        for id in ["w1", "w2"] {
+            insert_run_worker(db, &run_id, id, true).await.unwrap();
+            set_worker_host(db, &run_id, id, "host-a", 4, 8_000_000_000)
+                .await
+                .unwrap();
+        }
+        insert_health_seconds(
+            db,
+            &run_id,
+            "w1",
+            &[
+                second(100, 100),
+                second_cpu(103, 100, 950),
+                second_cpu(104, 100, 100),
+            ],
+        )
+        .await
+        .unwrap();
+        insert_health_seconds(db, &run_id, "w2", &[second_cpu(w2_ts, 400, 100)])
+            .await
+            .unwrap();
+        seconds_json(db, &run_id, "w1").await
+    }
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let v = run_with(&db, 104).await;
+    assert_eq!(v["workers"][0]["t"], serde_json::json!([0, 3]));
+    assert_eq!(
+        v["workers"][0]["cause"],
+        serde_json::json!([null, "other_programs"])
+    );
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let v = run_with(&db, 103).await;
+    assert_eq!(v["workers"][0]["cause"], serde_json::json!([null, "load"]));
+}
+
+#[tokio::test]
+async fn seconds_worker_id_is_percent_decoded() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let run_id = seed_run(&db).await;
+    insert_run_worker(&db, &run_id, "w 1/\u{3b1}", true)
+        .await
+        .unwrap();
+    insert_health_seconds(&db, &run_id, "w 1/\u{3b1}", &[second(100, 100)])
+        .await
+        .unwrap();
+    let v = seconds_json(&db, &run_id, "w%201%2F%CE%B1").await;
+    assert_eq!(v["workers"][0]["worker_id"], "w 1/\u{3b1}");
 }
 
 async fn run_json(db: &store::Db, run_id: &str) -> serde_json::Value {

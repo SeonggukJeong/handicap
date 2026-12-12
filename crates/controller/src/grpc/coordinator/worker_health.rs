@@ -126,7 +126,10 @@ pub(crate) async fn ingest_health(state: &CoordinatorState, h: pb::WorkerHealth)
             &state.db,
             &h.run_id,
             &h.worker_id,
-            &cut_chars(&h.hostname, HOSTNAME_MAX_CHARS),
+            &cut_chars(
+                &crate::monitor::config::replace_forbidden(&h.hostname),
+                HOSTNAME_MAX_CHARS,
+            ),
             i64::from(h.cpu_count),
             clamp_u64(h.total_mem_bytes),
         )
@@ -313,6 +316,17 @@ mod tests {
         let members = run_workers(&db, &run).await.unwrap();
         let w1 = members.iter().find(|m| m.worker_id == "w1").unwrap();
         assert_eq!(w1.hostname.as_ref().unwrap().chars().count(), 255);
+    }
+
+    #[tokio::test]
+    async fn hostname_forbidden_chars_replaced() {
+        let (st, db, run) = member_run().await;
+        let mut h = health("w1", &run, vec![second(now_s())]);
+        h.hostname = "pc\u{202E}evil\n1".into();
+        ingest_health(&st, h).await;
+        let members = run_workers(&db, &run).await.unwrap();
+        let w1 = members.iter().find(|m| m.worker_id == "w1").unwrap();
+        assert_eq!(w1.hostname.as_deref(), Some("pc\u{FFFD}evil\u{FFFD}1"));
     }
 
     #[tokio::test]

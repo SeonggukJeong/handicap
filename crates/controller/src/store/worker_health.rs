@@ -141,6 +141,64 @@ pub async fn health_seconds(db: &Db, run_id: &str) -> sqlx::Result<Vec<HealthSec
     Ok(rows.iter().map(health_row).collect())
 }
 
+/// 그 부하기의 줄 — `ts_second` 오름차순, `end_ts`가 있으면 그 초까지. 한 줄씩 읽는다.
+/// 돌려주는 줄의 `worker_id`는 빈 글자다.
+pub async fn health_seconds_of(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    end_ts: Option<i64>,
+) -> sqlx::Result<Vec<HealthSecondRow>> {
+    use futures::TryStreamExt;
+    let mut stream = sqlx::query(
+        "SELECT ts_second,delay_max_us,proc_cpu_permille,sys_cpu_permille,\
+         proc_mem_bytes,used_mem_bytes,swap_used_bytes FROM run_worker_health_seconds \
+         WHERE run_id = ?1 AND worker_id = ?2 AND ts_second <= ?3 ORDER BY ts_second",
+    )
+    .bind(run_id)
+    .bind(worker_id)
+    .bind(end_ts.unwrap_or(i64::MAX))
+    .fetch(db);
+    let mut out = Vec::new();
+    while let Some(r) = stream.try_next().await? {
+        out.push(HealthSecondRow {
+            worker_id: String::new(),
+            ts_second: r.get("ts_second"),
+            delay_max_us: r.get("delay_max_us"),
+            proc_cpu_permille: r.get("proc_cpu_permille"),
+            sys_cpu_permille: r.get("sys_cpu_permille"),
+            proc_mem_bytes: r.get("proc_mem_bytes"),
+            used_mem_bytes: r.get("used_mem_bytes"),
+            swap_used_bytes: r.get("swap_used_bytes"),
+        });
+    }
+    Ok(out)
+}
+
+/// 그 부하기의 `proc_cpu_permille`이 있는 줄을 `(ts_second, 값)`으로 하나씩 `f`에 넘긴다 — 모아 두지 않는다.
+pub async fn for_each_proc_cpu(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    end_ts: Option<i64>,
+    mut f: impl FnMut(i64, i64),
+) -> sqlx::Result<()> {
+    use futures::TryStreamExt;
+    let mut stream = sqlx::query(
+        "SELECT ts_second,proc_cpu_permille FROM run_worker_health_seconds \
+         WHERE run_id = ?1 AND worker_id = ?2 AND ts_second <= ?3 \
+         AND proc_cpu_permille IS NOT NULL",
+    )
+    .bind(run_id)
+    .bind(worker_id)
+    .bind(end_ts.unwrap_or(i64::MAX))
+    .fetch(db);
+    while let Some(r) = stream.try_next().await? {
+        f(r.get("ts_second"), r.get("proc_cpu_permille"));
+    }
+    Ok(())
+}
+
 pub async fn run_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<RunWorkerRow>> {
     let rows = sqlx::query(
         "SELECT worker_id,reports_health,hostname,cpu_count,total_mem_bytes FROM run_workers \
