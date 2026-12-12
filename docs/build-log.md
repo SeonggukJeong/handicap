@@ -1969,7 +1969,7 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 - **US**: US1–US4는 화면이 있어야 보인다 — 이 조각은 그 바탕(값이 초마다 저장된다)까지만 보였다.
 - **함정**: ① 구성원 확인을 메모리의 run 표로만 하면 run이 끝난 직후의 마지막 줄을 버린다(지표 묶음은 저장한다) — 끝난 run은 DB의 구성원 줄로. ② 「처음 한 번만 쓰기」 표시는 쓰기가 성공한 뒤에 세운다. ③ 줄 수가 보낸 쪽에 달린 반복 칸에는 상한을 건다(4MiB 메시지 = 8바이트 줄 524,288개). ④ 쓰기에서 안 읽는 칸을 빈 값으로 채우고 주석으로 설명하지 말고 형을 나눈다. ⑤ 대상이 같은 PC에서 돌면 PC 전체 CPU는 절반 부하에서도 803–851‰다 — PC 전체 CPU만으로 「부하기 과부하」를 가르기 어렵다(A2가 다시 본다).
 
-## worker-overload A2 — 부하기 과부하 표시 조각 A2: 판정·API (2026-12-12, 코드 `af6abde9`..`f7252f3e`, roadmap §B133, ADR-0068 「판정 기준」) — master에 머지 전
+## worker-overload A2 — 부하기 과부하 표시 조각 A2: 판정·API (2026-12-12, 코드 `af6abde9`..`f7252f3e`, roadmap §B133, ADR-0068 「판정 기준」) — master에 머지
 
 - **무엇**: 컨트롤러가 저장된 초별 상태 줄로 「부하기 과부하」를 판정한다(PC 전체 CPU 900‰ 이상 또는 처리 지연 50,000µs 이상인 초, 원인 넷 `memory` · `load` · `other_programs` · `unknown`, 4초 이하 틈은 한 구간). 판정은 `crates/controller/src/worker_health.rs` 한 곳이고 세 군데로 나간다: 리포트 JSON `worker_health` · `GET /api/runs/{id}/worker-health/seconds` · 실행 중 `GET /api/runs/{id}`의 `worker_health_live`. 화면은 없다(조각 B) — UI는 Zod 스키마만. 쓰는 법·한계는 `docs/dev/worker-health.md`.
 - **파이프라인**: task 여덟(1 한 초 판정 · 2 구간·리포트 값 · 3 리포트 JSON + Zod · 4 초별 줄 조회 · 5 실행 중 값 · 6 마지막 수신 시각 + run 응답 · 7 계산 시간 · 8 실측·문서) → task마다 리뷰(Task 1·3·5는 Important 하나씩 수정) → 브랜치 전체 리뷰 READY-TO-MERGE · 보안 리뷰 APPROVE-WITH-FIXES(기록만) → 문서·주석 반영 `f7252f3e`.
