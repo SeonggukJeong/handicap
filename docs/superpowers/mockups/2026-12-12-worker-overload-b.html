@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>부하기 과부하 표시 목업 — 조각 B 덧붙임</title>
+<style>
+/* 2026-12-12-worker-overload.html(안 A)에 없는 화면만 그린다. 색·틀·글자 크기는 그 파일과 같은 값이다.
+   배치: ① 실행 화면의 그 밖의 상태 ② 부하기 여러 대 ③ 리포트의 그 밖의 모습 ④ 펼친 「초별 그림」(안 A·B). */
+:root{
+  --bg:#f3f4f8; --fg:#1b1e2b; --muted:#5d6377; --line:#d9dce8; --note-bg:#fff6e0; --note-fg:#7a5200;
+  --a-surface:#ffffff; --a-page:#f8fafc; --a-fg:#1e293b; --a-sub:#64748b; --a-faint:#94a3b8; --a-line:#e2e8f0; --a-line2:#f1f5f9;
+  --a-accent:#4f46e5; --a-ok:#15803d; --a-ok-bg:#f0fdf4; --a-ok-line:#bbf7d0;
+  --a-warn:#92400e; --a-warn-bg:#fffbeb; --a-warn-line:#fcd34d; --a-err:#b91c1c;
+  --font:-apple-system,"Apple SD Gothic Neo","Malgun Gothic","Segoe UI",sans-serif;
+}
+@media (prefers-color-scheme: dark){ :root{
+  --bg:#13151d; --fg:#eceef6; --muted:#a0a6ba; --line:#30344a; --note-bg:#3a2f12; --note-fg:#f0d28a; color-scheme:dark } }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font);font-size:14px;line-height:1.5}
+.wrap{max-width:1080px;margin:0 auto;padding:20px 16px 56px;display:flex;flex-direction:column;gap:30px}
+h1{font-size:20px;margin:0;font-weight:700}
+h2{font-size:16px;margin:0 0 2px;font-weight:700}
+.lead{color:var(--muted);font-size:13px;margin:4px 0 0;max-width:76ch}
+.note{background:var(--note-bg);color:var(--note-fg);border-radius:6px;padding:8px 12px;font-size:13px;max-width:90ch}
+.block{display:flex;flex-direction:column;gap:12px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:16px;align-items:start}
+.cap{font-size:12px;color:var(--muted);margin:0 0 6px;font-weight:700}
+.why{font-size:13px;color:var(--muted);margin:0;max-width:80ch}
+.app{background:var(--a-page);color:var(--a-fg);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0;color-scheme:light;display:flex;flex-direction:column;gap:12px}
+.ghost{border:1px dashed var(--a-line);border-radius:6px;padding:14px;color:var(--a-faint);font-size:12px;text-align:center;background:var(--a-surface)}
+.strip{border:1px solid var(--a-line);border-radius:6px;background:var(--a-surface);padding:8px 12px;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 18px;font-size:13px}
+.strip .name{font-weight:600;color:#334155}
+.strip .ok{color:var(--a-ok);font-weight:600}
+.strip .wait{color:var(--a-sub)}
+.kv{white-space:nowrap;color:var(--a-sub)}
+.kv b{color:var(--a-fg);font-weight:600;font-variant-numeric:tabular-nums}
+.warn{border:1px solid var(--a-warn-line);border-radius:6px;background:var(--a-warn-bg);color:var(--a-warn);padding:10px 12px;font-size:13px;display:flex;flex-direction:column;gap:6px}
+.warn .head{font-weight:700;font-size:14px}
+.warn .do{color:#78350f}
+.okline{border:1px solid var(--a-ok-line);background:var(--a-ok-bg);color:var(--a-ok);border-radius:6px;padding:8px 12px;font-size:13px}
+.plain{border:1px solid var(--a-line);background:var(--a-surface);color:var(--a-sub);border-radius:6px;padding:8px 12px;font-size:13px}
+details{border:1px solid var(--a-line);border-radius:6px;background:var(--a-surface)}
+details>summary{cursor:pointer;padding:8px 12px;font-size:13px;font-weight:600;color:#334155;list-style-position:inside}
+details>summary .sub{font-weight:400;color:var(--a-sub);margin-left:6px}
+details .in{padding:0 12px 12px;overflow-x:auto;display:flex;flex-direction:column;gap:10px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th{text-align:left;font-weight:500;color:var(--a-sub);padding:6px 12px 6px 0;border-bottom:1px solid var(--a-line);white-space:nowrap}
+td{padding:6px 12px 6px 0;border-bottom:1px solid var(--a-line2);font-variant-numeric:tabular-nums;white-space:nowrap}
+td.w{max-width:220px;overflow:hidden;text-overflow:ellipsis}
+td.cause{white-space:normal;min-width:170px}
+.tag{display:inline-block;border-radius:999px;padding:0 8px;font-size:12px;font-weight:600;line-height:20px}
+.tag.w{background:#fef3c7;color:#92400e}.tag.o{background:#dcfce7;color:#166534}.tag.n{background:#f1f5f9;color:#64748b}
+.sec{border:1px solid var(--a-line);border-radius:8px;background:var(--a-surface);padding:14px 16px;display:flex;flex-direction:column;gap:10px}
+.sec h3{margin:0;font-size:15px;font-weight:600}
+.sec p{margin:0;font-size:13px;color:#475569}
+.more{align-self:flex-start;border:1px solid var(--a-line);background:var(--a-surface);color:var(--a-accent);border-radius:6px;padding:4px 10px;font-size:13px;font-weight:600;cursor:pointer}
+.pick{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:13px;color:var(--a-sub)}
+.pick select{font:inherit;font-size:13px;border:1px solid var(--a-line);border-radius:6px;padding:3px 8px;background:var(--a-surface);color:var(--a-fg);max-width:100%}
+.seg{display:inline-flex;border:1px solid var(--a-line);border-radius:6px;overflow:hidden}
+.seg span{padding:3px 10px;font-size:13px;color:var(--a-sub);background:var(--a-surface);border-left:1px solid var(--a-line)}
+.seg span:first-child{border-left:0}
+.seg span.on{background:#eef2ff;color:var(--a-accent);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--a-sub)}
+.legend i{display:inline-block;width:14px;height:0;border-top:2px solid;vertical-align:middle;margin-right:4px}
+.legend .band{width:12px;height:10px;border:0;background:#fef3c7}
+svg text{font-family:var(--font)}
+</style>
+
+<div class="wrap">
+  <div>
+    <h1>부하기 과부하 표시 — 조각 B 덧붙임 목업</h1>
+    <p class="lead">먼저 고른 목업(실행 화면 안 A · 리포트 안 A)에 그려지지 않은 화면입니다. 숫자는 모두 보기용 가짜 값입니다. 골라 주실 것은 맨 아래 ④ 하나이고, ①–③은 한 가지 안입니다(고칠 곳이 있으면 말씀해 주세요).</p>
+  </div>
+  <div class="note"><b>사용자 결정(2026-12-12): ④ 초별 그림 안 A(그림 셋을 세로로) · ①–③은 이대로 진행.</b> 같은 날 정한 것: 먼저 끝난 부하기는 「실행을 마침」 + 값 「—」 · 초별 줄은 부하기 한 대씩 조회 · 짧은 구간도 모두 그대로 보이고 표는 긴 순서 10곳 + 「나머지 N곳 보기」 · 구간의 초는 늘 실행 시작부터 + 안내 한 줄.</div>
+
+  <!-- ① -->
+  <div class="block">
+    <div><h2>① 실행 화면 — 부하기 한 대, 그 밖의 상태</h2></div>
+    <div class="grid2">
+      <div>
+        <p class="cap">첫 값이 오기 전</p>
+        <div class="app"><div class="strip"><span class="name">부하기 상태</span><span class="wait">부하기 상태 값을 기다리는 중입니다</span></div></div>
+      </div>
+      <div>
+        <p class="cap">옛 버전 부하기</p>
+        <div class="app"><div class="strip"><span class="name">부하기 상태</span><span class="wait">부하기 상태를 측정하지 않는 옛 버전 부하기입니다</span></div></div>
+      </div>
+      <div>
+        <p class="cap">값이 오지 않음 (5초 넘게)</p>
+        <div class="app">
+          <div class="warn" role="status">
+            <span class="head">부하기에서 상태 값이 오지 않습니다 — 부하기가 멈췄을 수 있습니다</span>
+            <span class="do">부하기 PC가 켜져 있는지, 네트워크가 이어져 있는지 확인해 보세요.</span>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="cap">부하기가 자기 몫을 끝냄 (run이 끝나기 직전)</p>
+        <div class="app"><div class="strip"><span class="name">부하기 상태</span><span class="wait">부하기가 실행을 마쳤습니다</span></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ② -->
+  <div class="block">
+    <div><h2>② 실행 화면 — 부하기 여러 대</h2></div>
+    <div class="grid2">
+      <div>
+        <p class="cap">평소 (표는 접혀 있음)</p>
+        <div class="app">
+          <div class="strip"><span class="name">부하기 상태</span><span class="ok">정상</span><span class="kv">부하기 <b>3대</b></span></div>
+          <details><summary>부하기별 상태<span class="sub">3대 · 모두 정상</span></summary></details>
+        </div>
+      </div>
+      <div>
+        <p class="cap">과부하 2대 — 원인이 서로 다름</p>
+        <div class="app">
+          <div class="warn" role="status">
+            <span class="head">부하기 3대 가운데 2대 과부하 — 부하기마다 원인이 다릅니다</span>
+            <span>과부하인 부하기가 보낸 요청의 응답 시간은 실제보다 길 수 있습니다.</span>
+            <span class="do">아래 「부하기별 상태」에서 부하기마다 원인을 확인해 보세요.</span>
+          </div>
+          <details><summary>부하기별 상태<span class="sub">3대 · 과부하 2대</span></summary></details>
+        </div>
+      </div>
+    </div>
+    <div>
+      <p class="cap">한 대는 값이 오지 않고, 한 대는 먼저 끝남 (표는 펼쳐진 채)</p>
+      <div class="app">
+        <div class="warn" role="status">
+          <span class="head">부하기 4대 가운데 1대에서 상태 값이 오지 않습니다 — 부하기가 멈췄을 수 있습니다</span>
+          <span class="do">부하기 PC가 켜져 있는지, 네트워크가 이어져 있는지 확인해 보세요.</span>
+        </div>
+        <details open>
+          <summary>부하기별 상태<span class="sub">4대 · 값이 오지 않음 1대</span></summary>
+          <div class="in">
+            <table>
+              <thead><tr><th>부하기</th><th>상태</th><th>부하기 처리 지연</th><th>부하기 CPU</th><th>PC 전체 CPU</th><th>PC 메모리</th><th>스왑</th></tr></thead>
+              <tbody>
+                <tr><td class="w">부하기 1 · qa-pc-03</td><td><span class="tag o">정상</span></td><td>2.3ms</td><td>31%</td><td>38%</td><td>4.8GB / 16GB</td><td>0GB</td></tr>
+                <tr><td class="w">부하기 2 · qa-pc-07</td><td><span class="tag w">값이 오지 않음</span></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                <tr><td class="w">부하기 3 · qa-pc-11</td><td><span class="tag n">실행을 마침</span></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                <tr><td class="w">부하기 4 · qa-pc-12</td><td><span class="tag n">기다리는 중</span></td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+      <p class="why" style="margin-top:6px">「값이 오지 않음」인 부하기도 값 칸은 「—」로 둡니다(마지막으로 받은 값은 지금 값이 아닙니다).</p>
+    </div>
+  </div>
+
+  <!-- ③ -->
+  <div class="block">
+    <div><h2>③ 리포트 — 그 밖의 모습</h2></div>
+    <div>
+      <p class="cap">부하기 여러 대 · 구간 12곳 · 유지 구간 기준으로 보는 중</p>
+      <div class="app">
+        <div class="sec">
+          <h3>부하기 상태</h3>
+          <div class="warn">
+            <span class="head">부하기 과부하 구간 9곳 · 모두 71초 (측정한 600초의 11%)</span>
+            <span>이 구간의 응답 시간은 실제보다 길게 기록됐을 수 있습니다. 이 구간이 결과에 중요하면 다시 실행해 보세요.</span>
+            <span>이 가운데 측정 구간 안: 52초</span>
+          </div>
+          <p>구간의 초는 실행 시작부터 셉니다. 측정 구간은 60초부터입니다.</p>
+          <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>부하기</th><th>구간</th><th>길이</th><th>원인</th><th>부하기 처리 지연 (최대)</th><th>부하기 CPU</th><th>PC 전체 CPU</th><th>스왑 (늘어난 양)</th></tr></thead>
+            <tbody>
+              <tr><td class="w">부하기 2 · qa-pc-07</td><td>42초 – 61초</td><td>20초</td><td class="cause">이 PC의 다른 프로그램이 자원을 사용</td><td>18ms</td><td>27%</td><td>94%</td><td>0GB</td></tr>
+              <tr><td class="w">부하기 2 · qa-pc-07</td><td>203초 – 216초</td><td>14초</td><td class="cause">이 PC의 다른 프로그램이 자원을 사용</td><td>9.1ms</td><td>25%</td><td>92%</td><td>0GB</td></tr>
+              <tr><td class="w">부하기 1 · qa-pc-03</td><td>330초 – 338초</td><td>9초</td><td class="cause">부하량이 이 PC의 처리 한계를 넘음</td><td>41ms</td><td>91%</td><td>97%</td><td>0GB</td></tr>
+              <tr><td colspan="8" style="color:#94a3b8;border-bottom:0">… (긴 순서로 10곳까지)</td></tr>
+            </tbody>
+          </table>
+          </div>
+          <button class="more" type="button">나머지 2곳 보기</button>
+          <details><summary>초별 그림<span class="sub">부하기 처리 지연 · CPU · 스왑</span></summary></details>
+        </div>
+      </div>
+      <p class="why" style="margin-top:6px">머리 문장의 「9곳」은 한 대라도 과부하였던 시간을 이은 수이고, 표의 줄(12곳)은 부하기마다의 구간입니다(같은 시간에 두 대가 과부하면 표에는 두 줄). 표는 긴 구간부터 10곳을 보이고 나머지는 단추 뒤에 둡니다. 1초짜리 구간은 「구간」 칸에 「42초」처럼 한 번만 적습니다.</p>
+    </div>
+    <div class="grid2">
+      <div>
+        <p class="cap">일부 부하기만 측정 · 과부하 없음</p>
+        <div class="app">
+          <div class="sec">
+            <h3>부하기 상태</h3>
+            <div class="okline"><b>부하기 과부하 없음</b> — 실행하는 동안 부하기 처리 지연 최대 6.2ms · 부하기 CPU 최대 14% · PC 전체 CPU 최대 33%</div>
+            <p>부하기 3대 가운데 1대는 측정하지 않았습니다.</p>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="cap">판정한 초가 없는 run (요청을 보내기 전에 끝남)</p>
+        <div class="app">
+          <div class="sec">
+            <h3>부하기 상태</h3>
+            <div class="plain"><b>부하기 상태 값이 기록되지 않은 run</b> — 요청을 보낸 시간이 없어 판정할 초가 없습니다.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ④ -->
+  <div class="block">
+    <div>
+      <h2>④ 펼친 「초별 그림」 — 골라 주실 것</h2>
+      <p class="why"><b>안 A</b> — 그림 셋(부하기 처리 지연 · CPU · 스왑)을 위에서 아래로 모두 보인다. 같은 시간의 세 값을 눈으로 맞대어 볼 수 있다. <b>안 B</b> — 그림은 하나만 보이고 단추로 바꾼다. 자리를 덜 쓰지만 세 값을 함께 볼 수 없다. 두 안 모두 부하기가 여러 대면 그림 위에서 부하기를 고르고(처음에는 과부하였던 시간이 가장 긴 부하기), 과부하였던 초에는 옅은 바탕을 깐다.</p>
+    </div>
+    <div class="grid2">
+      <div>
+        <p class="cap">안 A · 그림 셋을 세로로</p>
+        <div class="app">
+          <details open>
+            <summary>초별 그림<span class="sub">부하기 처리 지연 · CPU · 스왑</span></summary>
+            <div class="in">
+              <div class="pick"><label for="pa">부하기</label><select id="pa"><option>부하기 2 · qa-pc-07 (과부하 34초)</option><option>부하기 1 · qa-pc-03</option></select></div>
+              <svg viewBox="0 0 460 110" width="100%" role="img" aria-label="초별 부하기 처리 지연 그림(보기)">
+                <rect x="94" y="14" width="30" height="76" fill="#fef3c7"/><rect x="341" y="14" width="22" height="76" fill="#fef3c7"/>
+                <line x1="30" y1="90" x2="450" y2="90" stroke="#e2e8f0"/><line x1="30" y1="52" x2="450" y2="52" stroke="#f59e0b" stroke-dasharray="4 3"/>
+                <text x="450" y="48" font-size="9" fill="#92400e" text-anchor="end">50ms</text>
+                <polyline fill="none" stroke="#4f46e5" stroke-width="1.5" points="30,87 60,86 90,86 96,40 104,22 112,30 120,48 126,86 180,87 240,86 300,87 340,85 344,60 352,56 360,66 366,86 420,87 450,86"/>
+                <text x="30" y="10" font-size="9" fill="#64748b">부하기 처리 지연 (ms)</text>
+                <text x="30" y="104" font-size="9" fill="#64748b">0초</text><text x="450" y="104" font-size="9" fill="#64748b" text-anchor="end">300초</text>
+              </svg>
+              <svg viewBox="0 0 460 110" width="100%" role="img" aria-label="초별 CPU 그림(보기)">
+                <rect x="94" y="14" width="30" height="76" fill="#fef3c7"/><rect x="341" y="14" width="22" height="76" fill="#fef3c7"/>
+                <line x1="30" y1="90" x2="450" y2="90" stroke="#e2e8f0"/><line x1="30" y1="22" x2="450" y2="22" stroke="#f59e0b" stroke-dasharray="4 3"/>
+                <text x="450" y="19" font-size="9" fill="#92400e" text-anchor="end">90%</text>
+                <polyline fill="none" stroke="#0f766e" stroke-width="1.5" points="30,70 90,69 96,20 124,18 130,68 340,69 344,21 362,19 368,70 450,69"/>
+                <polyline fill="none" stroke="#4f46e5" stroke-width="1.5" points="30,72 90,71 124,70 340,71 362,72 450,71"/>
+                <text x="30" y="10" font-size="9" fill="#64748b">CPU (PC 전체에 대한 %)</text>
+                <text x="30" y="104" font-size="9" fill="#64748b">0초</text><text x="450" y="104" font-size="9" fill="#64748b" text-anchor="end">300초</text>
+              </svg>
+              <div class="legend"><span><i style="border-color:#4f46e5"></i>부하기 CPU</span><span><i style="border-color:#0f766e"></i>PC 전체 CPU</span><span><i class="band"></i>부하기 과부하였던 초</span></div>
+              <svg viewBox="0 0 460 90" width="100%" role="img" aria-label="초별 스왑 그림(보기)">
+                <rect x="94" y="14" width="30" height="56" fill="#fef3c7"/><rect x="341" y="14" width="22" height="56" fill="#fef3c7"/>
+                <line x1="30" y1="70" x2="450" y2="70" stroke="#e2e8f0"/>
+                <polyline fill="none" stroke="#4f46e5" stroke-width="1.5" points="30,66 200,66 240,64 450,64"/>
+                <text x="30" y="10" font-size="9" fill="#64748b">스왑 (GB)</text>
+                <text x="30" y="84" font-size="9" fill="#64748b">0초</text><text x="450" y="84" font-size="9" fill="#64748b" text-anchor="end">300초</text>
+              </svg>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div>
+        <p class="cap">안 B · 그림 하나 + 바꾸는 단추</p>
+        <div class="app">
+          <details open>
+            <summary>초별 그림<span class="sub">부하기 처리 지연 · CPU · 스왑</span></summary>
+            <div class="in">
+              <div class="pick"><label for="pb">부하기</label><select id="pb"><option>부하기 2 · qa-pc-07 (과부하 34초)</option><option>부하기 1 · qa-pc-03</option></select>
+                <span class="seg"><span class="on">부하기 처리 지연</span><span>CPU</span><span>스왑</span></span></div>
+              <svg viewBox="0 0 460 150" width="100%" role="img" aria-label="초별 부하기 처리 지연 그림(보기)">
+                <rect x="94" y="14" width="30" height="116" fill="#fef3c7"/><rect x="341" y="14" width="22" height="116" fill="#fef3c7"/>
+                <line x1="30" y1="130" x2="450" y2="130" stroke="#e2e8f0"/><line x1="30" y1="76" x2="450" y2="76" stroke="#f59e0b" stroke-dasharray="4 3"/>
+                <text x="450" y="72" font-size="9" fill="#92400e" text-anchor="end">50ms</text>
+                <polyline fill="none" stroke="#4f46e5" stroke-width="1.5" points="30,126 60,125 90,125 96,56 104,28 112,40 120,68 126,125 180,126 240,125 300,126 340,123 344,88 352,82 360,96 366,125 420,126 450,125"/>
+                <text x="30" y="10" font-size="9" fill="#64748b">부하기 처리 지연 (ms)</text>
+                <text x="30" y="144" font-size="9" fill="#64748b">0초</text><text x="450" y="144" font-size="9" fill="#64748b" text-anchor="end">300초</text>
+              </svg>
+              <div class="legend"><span><i class="band"></i>부하기 과부하였던 초</span></div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</html>
