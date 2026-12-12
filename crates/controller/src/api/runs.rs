@@ -1314,7 +1314,8 @@ pub async fn build_report_for_run(
 }
 
 /// 리포트에 `latency_basis` 블록(스텝별 두 기준 통계를 위해 창 행을 한 번 더 읽는다)을 붙일지.
-/// `Skip`이면 그 필드만 `None`이고 나머지 필드(판정 포함)는 `Attach`와 같다.
+/// `Skip`이면 `latency_basis`가 `None`이다. `worker_health`는 `Attach`일 때만 붙는다(`NameOnly`·`Skip`은 `None`).
+/// 나머지 필드(판정 포함)는 세 값 모두 같다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BasisBlock {
     Attach,

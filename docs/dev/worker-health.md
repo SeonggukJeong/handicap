@@ -96,15 +96,20 @@ run마다 바뀌지 않는 값은 상태 메시지(`WorkerHealth`)에 함께 실
 - 컨트롤러가 그 부하기의 상태 메시지를 마지막으로 받은 지 5,000ms가 넘으면 `silent`(컨트롤러의 단조 시계 — `WorkerEntry.health_last`, runs 잠금 안에서 적는다). 한 번도 못 받았으면 `silent`가 아니라 `pending`이다(사용자 결정 2026-12-12 — 큰 데이터셋을 받는 동안 틀린 경고를 내지 않게).
 - 그 부하기가 자기 몫을 끝냈으면(`Completed` · `Aborted`) `finished`. `Failed`를 보고한 부하기는 run이 메모리 표에서 지워져 이 상태로 보이지 않는다.
 - 옛 부하기는 `old`이고 값은 0 · 없음이다.
+- 상태를 고르는 순서: `old` → `finished` → `silent`(5,000ms **초과**) → `pending`(줄 없음) → `overloaded` → `normal`. 앞의 것이 이긴다.
+- 요약의 수 다섯은 두 갈래다: `measured` · `pending` · `old`는 부하기를 줄이 있는지로 셋으로 나눈 것(합 = `worker_count`)이고, `overloaded` · `silent`는 그 상태인 부하기 수다. 그래서 겹칠 수 있다 — 줄이 없는 채 `silent`인 부하기는 `pending`에도 `silent`에도 세어지고, 줄 없이 끝난 부하기는 상태가 `finished`인데 `pending`에 세어진다. 화면(조각 B)은 부하기별 `state`로 말한다.
+- 첫 지표 창이 오기 전(기준점 없음)에도 상태 · 원인 · 가장 새 값은 그 다섯 초의 줄로 낸다. 그동안 「지금까지 과부하였던 초 수」는 0, 스왑 증가량은 없음이다.
+- **`worker_health_live` 키가 없는 것은 뜻이 둘이다**: 구성원 줄이 없는 run이거나, 그 한 번의 읽기가 실패했거나. 실행 중 한 번 키가 빠졌다고 화면에서 띠를 지우면 안 된다(조각 B).
+- 리포트: 상태 줄은 있는데 지표 창이 없는 run(첫 창 전에 실패한 run)은 `state`가 `measured`이면서 `origin_ts`가 `null`, 과부하 초 · 잰 초가 0이다 — 판정한 초가 없다는 뜻이지 「과부하 없음」이 아니다(조각 B가 `origin_ts`로 가른다).
 - 상태 줄 읽기가 실패하면 경고 로그 한 줄을 남기고 `worker_health_live` 없이 200으로 답한다(run 응답이 이 읽기 때문에 500이 되지 않는다).
 
 ## API (조각 A2)
 
-세 응답의 모양은 `testdata/worker_health_report.json` · `worker_health_seconds.json` · `worker_health_live.json`이 정본이고(Rust 테스트와 UI Zod 테스트가 같은 파일을 읽는다), 낱말 목록은 `testdata/worker_health_enums.json`이다.
+세 응답의 모양은 `testdata/worker_health_report.json` · `worker_health_seconds.json` · `worker_health_live.json`이 정본이고, 낱말 목록은 `testdata/worker_health_enums.json`이다. 리포트 · 실행 중 값 · 낱말 목록은 Rust 테스트와 UI Zod 테스트가 같은 파일을 읽는다. 초별 줄 응답은 Rust 쪽만 고정돼 있다 — UI Zod 스키마는 조각 B가 만든다.
 
 | 어디 | 키 | 언제 있나 |
 |---|---|---|
-| `GET /api/runs/{id}/report` | `worker_health` | 구성원 줄이 있는 run. 없으면 키 없음. 유지 구간 기준(`?basis=steady`) 리포트에만 `overloaded_seconds_in_window`가 값이고 그 밖에는 `null` |
+| `GET /api/runs/{id}/report` | `worker_health` | 구성원 줄이 있는 run. 없으면 키 없음. 유지 구간 기준인 리포트(`?basis=steady`, 또는 `steady` run의 기본 리포트)에만 `overloaded_seconds_in_window` 키가 있고 그 밖에는 그 키가 없다 |
 | `GET /api/runs/{id}/worker-health/seconds` | 부하기별 초별 줄 + 그 초의 `cause`(과부하 아니면 `null`) | 구성원 줄이 없으면 빈 `workers` |
 | `GET /api/runs/{id}` | `worker_health_live` | run이 `running`이고 구성원 줄이 있을 때만. 끝난 run에는 키 없음 |
 
@@ -237,6 +242,9 @@ spec §7을 옮긴다.
 
 - **CPU 기준 900‰는 대상이 같은 PC에서 돌 때 여유가 좁다.** 과부하 쪽 여유는 7‰(A1 실측: 「스스로 과부하」의 첫 초를 뺀 최소 907‰)이고, 절반 부하 쪽에서는 A2 실측에서 세 번 가운데 두 번 1–3초가 기준을 넘었다(917–925‰, 위 「A2 실측」). 절반 부하에서도 「부하기 과부하」가 몇 초 잡힐 수 있다.
 - 여러 대 run에서 한 대만 처음부터 상태를 못 보내면 그 부하기는 `silent`가 아니라 `pending`으로 보인다(첫 값 전에는 「값이 오지 않음」을 적용하지 않기로 했다).
+- 초별 줄 조회는 그 run의 줄을 한 번에 모두 읽어 답한다(상한 · 구간 지정 없음). 9대 × 8시간(259,200줄)에서의 메모리는 재지 않았다 — 화면(조각 B)이 이 조회를 쓰기 전에 잰다.
+- 실행 중 값은 부하기가 보낸 초를 그대로 믿는다: 시계가 앞선 부하기가 미래의 초를 한 줄 보내면(컨트롤러 시계에서 86,400초까지 받는다) 그 부하기의 「지금」이 그 줄에 머문다.
+- 호스트 이름은 255글자에서 자를 뿐 제어 문자 등을 지우지 않는다 — 화면은 글자 그대로만 보여야 한다. 응답에는 호스트 이름 말고도 부하기 PC의 코어 수 · 전체 메모리 · 초별 메모리 · 스왑 값이 실린다.
 - 기준 상수는 맥에서만 실측했다. **Windows·Linux에서는 실측하지 않았다** — 같은 상수를 쓰게 되면 「이 운영체제에서는 실측하지 않은 기준」이라고 적는다. `sysinfo`의 메모리·스왑 값이 Windows에서 같은 뜻인지는 확인하지 못했다.
 - 쿠버네티스: 파드마다 호스트 이름이 달라 같은 노드의 파드가 한 묶음으로 안 묶인다. `sysinfo`는 노드 전체의 CPU를 읽으므로 CPU 한도에 걸린 파드는 「CPU가 꽉 참」에 닿지 않고 큰 멈춤만 잡힌다.
 - 같은 PC에 옛 부하기와 새 부하기가 함께 있으면 옛 부하기의 CPU가 「다른 프로그램」으로 잡힌다.
