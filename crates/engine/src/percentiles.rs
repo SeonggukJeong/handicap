@@ -333,6 +333,32 @@ mod tests {
         assert_eq!(n, good.len() - V2_HEADER_LEN);
     }
 
+    /// 머리 검사 자체가 거부한다(deserializer가 본문 버퍼를 잡기 전) — 본문 길이가 남은
+    /// 바이트보다 1만 길어도, 쿠키 4바이트뿐인 압축 BLOB도.
+    #[test]
+    fn header_check_rejects_before_the_deserializer() {
+        let good = v2(1, 60_000_000, 3, &[40_000]);
+        let n = plain_payload_len(&good);
+        assert!(check_header(&good).is_ok());
+        let mut one_over = header(n as u32 + 1, 3, 1, 60_000_000);
+        one_over.extend_from_slice(&good[V2_HEADER_LEN..]);
+        assert!(check_header(&one_over).is_err());
+        assert!(check_header(&V2_COMPRESSED_COOKIE.to_be_bytes()).is_err());
+    }
+
+    /// 칸의 경계와 칸마다의 건수를 값으로 고정한다(2–2000µs를 세 칸: 2·20·200·2000).
+    #[test]
+    fn log_buckets_exact_edges_and_counts() {
+        let mut h = Histogram::<u64>::new_with_bounds(1, 60_000_000, 3).unwrap();
+        for v in [2, 9, 90, 900, 2_000] {
+            h.record(v).unwrap();
+        }
+        assert_eq!(
+            log_buckets(&h, 3),
+            vec![(2, 20, 2), (20, 200, 1), (200, 2_000, 2)]
+        );
+    }
+
     fn raw_result(bytes: &[u8]) -> Result<Histogram<u64>, String> {
         Deserializer::new()
             .deserialize(&mut Cursor::new(bytes))

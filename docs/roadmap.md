@@ -328,7 +328,7 @@
   - ④ k6·oha와 나란히 돌리기. **사용자 결정(2026-12-10)**: 「견준다」는 둘이고 나눠서 한다 — **④-가 숫자의 정확도**(같은 정답 서버에 세 도구를 걸어 정답과의 차이를 나란히, spec `docs/superpowers/specs/2026-12-10-verify-tools-design.md`, 조각 A k6 · B JMeter · C 보고서 표) → **④-나 부하를 만드는 힘**(같은 PC에서 도구별 최대 초당 요청 수·요청당 CPU — ④-가 뒤 후보, US 초안부터). **(2026-12-11)** oha는 뺀다(간이 도구 — 헤더까지 값이 없고 주소 하나만 쏘며 Handicap과 같은 HTTP 라이브러리 위에 있다) · JMeter를 넣는다(설치 없이 내려받은 폴더 + 이미 있는 Java로 돈다). 도구는 이 맥에 두고 쓰다가 측정이 끝나면 지운다(spec §9). 뒤 후보: 여러 스텝 시나리오를 k6·JMeter로 견주기 · 통과한 요청만의 응답 시간 견주기(spec §5).
     - ✅ **④-가 조각 A(k6)**(2026-12-11, `e7345885`..`19b77a85`, §B129) — `just verify-tools`(= `handicap-verify --suite tools`). k6는 측정 뒤 지웠다(`brew uninstall k6`) — 조각 B·C에서 다시 깐다. ✅ **조각 B(JMeter)**(2026-12-11, `9f4a1201`..`b9124b6b`, §B130). ✅ **조각 C(보고서 표)**(2026-12-11, `071ac2db`..`d82063e5`, §B131) — 보고서에 요약·「도구별 응답 시간의 정의」 표·시험마다의 「도구 견주기」 표. ④-가 끝. 깐 도구(k6·JMeter·plist)는 지웠다.
   - ⑤ 부하기가 과부하일 때의 표시.
-  - ⑥ `/mutation-audit`.
+  - ✅ **⑥ `/mutation-audit`**(2026-12-12) — 엔진 측정·집계 파일 아홉, mutant 333개 가운데 살아남은 27개를 판단해 24개에 테스트를 더했다(제품 코드 변화 없음). 보지 않은 것: 엔진의 나머지 파일 · 컨트롤러의 판정. 상세 `docs/build-log.md` 「mutation-audit」.
 - 상세: spec `docs/superpowers/specs/2026-11-30-measurement-truth-design.md`(①과 §6의 넘긴 것), 쓰는 법·허용 폭 근거 `docs/dev/measurement-verification.md`.
 
 ### A21. 부하 PC에서도 진행 화면 보기 — **후보 (2026-12-02 등록, 사용자 결정: 일단 로드맵에만)**

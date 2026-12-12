@@ -966,6 +966,11 @@ mod tests {
         let g = a.drain_group_deltas().pop().expect("one group stat");
         let bytes = g.serialize_histogram().expect("serializes");
         assert!(!bytes.is_empty(), "group histogram bytes non-empty");
+        let back = crate::percentiles::decode_hdr(&bytes)
+            .expect("decodes")
+            .expect("non-empty");
+        assert_eq!(back.len(), 1);
+        assert!(back.equivalent(back.max(), 12_345));
     }
 
     #[test]
@@ -1032,7 +1037,12 @@ mod tests {
         let mut a = Aggregator::new(0);
         a.record_phase("s1", "download", 12_345);
         let p = a.drain_phase_deltas().pop().expect("one phase stat");
-        assert!(!p.serialize_histogram().expect("serializes").is_empty());
+        let bytes = p.serialize_histogram().expect("serializes");
+        let back = crate::percentiles::decode_hdr(&bytes)
+            .expect("decodes")
+            .expect("non-empty");
+        assert_eq!(back.len(), 1);
+        assert!(back.equivalent(back.max(), 12_345));
     }
 
     #[test]

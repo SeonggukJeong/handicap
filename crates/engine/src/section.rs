@@ -570,7 +570,11 @@ mod tests {
         assert_eq!(steps[0].status_counts.get(&0), Some(&1));
         assert_eq!(steps[0].failure_kinds.get("dns"), Some(&1));
         assert_eq!(steps[0].histogram.len(), 2);
-        assert!(!steps[0].serialize_histogram().unwrap().is_empty());
+        let back = crate::percentiles::decode_hdr(&steps[0].serialize_histogram().unwrap())
+            .expect("decodes")
+            .expect("non-empty");
+        assert_eq!(back.len(), 2);
+        assert!(back.equivalent(back.max(), 7_000));
         assert_eq!(
             outcomes,
             vec![SectionOutcome {

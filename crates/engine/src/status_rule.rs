@@ -195,5 +195,10 @@ mod tests {
             status_error_text(&[one(200), one(201)], 200, Mismatch).as_deref(),
             Some("status 200 != 201")
         );
+        // 지킨 목록 줄은 건너뛰고 그 뒤의 어긋난 줄을 적는다
+        assert_eq!(
+            status_error_text(&[list(&[200, 409]), one(201)], 200, Mismatch).as_deref(),
+            Some("status 200 != 201")
+        );
     }
 }

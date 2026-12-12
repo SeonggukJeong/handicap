@@ -477,6 +477,37 @@ mod tests {
         );
     }
 
+    /// 연결 단계가 아닌 오류는 글에 "dns error"가 있어도 DNS로 세지 않는다.
+    #[test]
+    fn dns_text_without_connect_is_not_dns() {
+        let c = msg_chain(&["dns error"]);
+        assert_eq!(
+            classify_chain(Some(dyn_err(&c)), false, false),
+            ErrorKind::Other
+        );
+        assert_eq!(
+            classify_chain(Some(dyn_err(&c)), false, true),
+            ErrorKind::Dns
+        );
+    }
+
+    /// TLS 낱말 셋은 하나만 있어도 TLS다.
+    #[test]
+    fn each_tls_word_alone_is_tls() {
+        for m in [
+            "TLS alert",
+            "certificate verify failed",
+            "handshake failure",
+        ] {
+            let c = msg_chain(&[m]);
+            assert_eq!(
+                classify_chain(Some(dyn_err(&c)), false, false),
+                ErrorKind::Tls,
+                "{m}"
+            );
+        }
+    }
+
     #[test]
     fn order_tls_eof_stays_tls() {
         let e = IoError::new(IoKind::UnexpectedEof, "tls handshake eof");
