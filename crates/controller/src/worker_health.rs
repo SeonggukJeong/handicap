@@ -53,6 +53,7 @@ pub fn bundle_index(hostnames: &[Option<&str>]) -> Vec<usize> {
 /// 묶음마다 `ts_second → 그 초의 부하기 CPU 합`(자른 값, `saturating_add`, 값·줄 없으면 0).
 /// `rows[i]`는 i번째 부하기의 줄.
 pub fn bundle_cpu(rows: &[&[HealthSecondRow]], bundle_of: &[usize]) -> Vec<HashMap<i64, i64>> {
+    debug_assert_eq!(rows.len(), bundle_of.len());
     let n = bundle_of.iter().copied().max().map_or(0, |m| m + 1);
     let mut out = vec![HashMap::new(); n];
     for (worker_rows, &b) in rows.iter().zip(bundle_of) {
@@ -101,8 +102,8 @@ fn swap_grew(rows: &[HealthSecondRow], t: i64) -> bool {
         let b = rows.partition_point(|r| r.ts_second <= hi);
         rows[a..b].iter().filter_map(|r| r.swap_used_bytes)
     };
-    let after = range(t, t + SWAP_WINDOW_S).max();
-    let before = range(t - SWAP_WINDOW_S, t).min();
+    let after = range(t, t.saturating_add(SWAP_WINDOW_S)).max();
+    let before = range(t.saturating_sub(SWAP_WINDOW_S), t).min();
     match (after, before) {
         (Some(a), Some(b)) => a.saturating_sub(b) >= SWAP_GROWTH_BYTES,
         _ => false,
@@ -283,6 +284,19 @@ mod tests {
         assert_eq!(sums[0].get(&10), Some(&500));
         assert_eq!(sums[0].get(&11).copied().unwrap_or(0), 0);
         assert_eq!(sums[0].get(&12), Some(&1000)); // 5,000 → 1000으로 자름
+    }
+
+    #[test]
+    fn extreme_ts_second_does_not_overflow() {
+        let rows = vec![
+            row(i64::MIN, 60_000, None, None, Some(0)),
+            row(i64::MAX, 60_000, None, None, Some(MIB64)),
+        ];
+        // 각 줄의 구간에는 자기 자신뿐이라 스왑 증가가 0 → memory 아님
+        assert_eq!(
+            judge_seconds(&rows, &HashMap::new()),
+            vec![Some(Cause::Unknown), Some(Cause::Unknown)]
+        );
     }
 
     fn opt(s: &str) -> Option<i64> {
