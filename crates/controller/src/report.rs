@@ -3459,6 +3459,34 @@ steps:
             .unwrap_or_else(|| panic!("row {metric} {target:?}"))
     }
 
+    /// 「표본 없음」으로 넘어온 행은 분포에 값이 있어도 재지 않는다(실패 + no_sample).
+    #[test]
+    fn time_row_no_sample_wins_over_a_nonempty_hist() {
+        let h = hist_of(&[1_000]);
+        let r = time_row(
+            "p95_ms".into(),
+            "max",
+            100.0,
+            None,
+            TimeKind::Milli(95_000),
+            Some(&h),
+            true,
+        );
+        assert!(r.no_sample && !r.passed);
+        assert_eq!(r.actual, 0.0);
+        let r = time_row(
+            "p95_ms".into(),
+            "max",
+            100.0,
+            None,
+            TimeKind::Milli(95_000),
+            Some(&h),
+            false,
+        );
+        assert!(!r.no_sample && r.passed);
+        assert_eq!(r.actual, 1.0);
+    }
+
     #[test]
     fn rule2_exact_compare() {
         let h = hist_of(&[43_900]);
@@ -4589,6 +4617,21 @@ steps:
         let run_row = criterion_row(&v, None);
         assert!(!run_row.no_sample && run_row.passed);
         assert!(!v.passed);
+    }
+
+    /// 나눌 수 없는 run(실패 칸이 없는 옛 run)에서는 분포가 빈 스텝에도 「통과한 요청 없음」을 붙이지 않는다.
+    #[test]
+    fn unsplit_run_gets_no_no_sample_for_empty_step() {
+        let old = |step: &str, errors: i64, all: &[u64]| WindowWithHdr {
+            failed_hdr_histogram: None,
+            ..step_win(100, step, errors, all, &[])
+        };
+        let rows = vec![old("b", 5, &[]), old("c", 0, &[40_000; 5])];
+        let rep = report_with_run(&verdict_run(), &rows, None);
+        let v = rep.verdict.expect("verdict");
+        let b = criterion_row(&v, Some("b"));
+        assert!(!b.no_sample && b.passed);
+        assert_eq!(b.actual, 0.0);
     }
 
     #[test]
@@ -6080,6 +6123,10 @@ steps:
         let rep = split_report(&[ph("s1", "connect", &[2_000], 1)]);
         let c = rep.connection.expect("connection");
         assert_eq!(c.connections_opened, 1);
+        // 연결 표본 없이 DNS 표본만 있어도 싣는다
+        let rep = split_report(&[ph("s1", "dns", &[2_000], 1)]);
+        let c = rep.connection.expect("connection");
+        assert_eq!((c.connections_opened, c.dns.count), (0, 1));
     }
 
     /// 끝난 회차의 오류는 「끝난 회차」 쪽에만 센다.
@@ -6981,6 +7028,33 @@ steps:
         assert_eq!(rep.summary.count, 15, "summary count untouched");
     }
 
+    /// 보내지 않음이 0건으로 적힌 스텝에는 `not_sent`를 싣지 않는다.
+    #[test]
+    fn report_not_sent_zero_row_is_omitted() {
+        let r = run_row();
+        let rows = vec![win(100, "a", 10, 0, r#"{"200":10}"#, &[10_000])];
+        let eks = vec![blank_ek("a", "blank_var", 0)];
+        let rep = build_report(
+            &r,
+            "",
+            &rows,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &eks,
+            &[],
+            &crate::stair::StairInputs::default(),
+            &[],
+            None,
+            None,
+            None,
+        );
+        assert_eq!(rep.steps[0].not_sent, None);
+    }
+
     #[test]
     fn reuse_ratio_excludes_not_sent() {
         use crate::store::metrics::PhaseMetricRow;
@@ -7061,6 +7135,11 @@ steps:
             row("la", 21, 0, 3, 90),
             row("la", 21, 2, 2, 80),
             row("lb", 1, 0, 4, 4),
+            // 건수 0인 칸은 빼고, 상한과 같은 칸(20번째)은 「그 이후」가 아니다
+            row("lb", 7, 0, 0, 0),
+            row("lb", 20, 0, 1, 20),
+            // 건수 0뿐인 조건 반복은 싣지 않는다
+            row("lz", 1, 0, 0, 0),
         ];
         let rep = minimal_report_with_loop_exits(&rows);
         assert_eq!(rep.loop_exits.len(), 2);
@@ -7083,6 +7162,14 @@ steps:
             vec![(Some(1), 816, 0, 1), (Some(5), 12, 12, 0), (None, 3, 0, 2)]
         );
         assert_eq!(rep.loop_exits[1].step_id, "lb");
+        assert_eq!(
+            rep.loop_exits[1]
+                .buckets
+                .iter()
+                .map(|b| (b.pass, b.completed))
+                .collect::<Vec<_>>(),
+            vec![(Some(1), 4), (Some(20), 1)]
+        );
 
         let json = serde_json::to_value(&rep).unwrap();
         let last = &json["loop_exits"][0]["buckets"][2];
