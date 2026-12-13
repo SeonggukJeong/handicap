@@ -960,6 +960,8 @@ mod tests {
             bundle_index(&[Some("a"), Some("b"), Some("a"), None, Some(""), None]),
             vec![0, 1, 0, 2, 3, 4]
         );
+        // 빈 이름끼리는 묶지 않는다
+        assert_eq!(bundle_index(&[Some(""), Some("")]), vec![0, 1]);
     }
 
     #[test]
@@ -1129,6 +1131,10 @@ mod tests {
         ];
         let r = build_report(vec![wr("w", None, true, rows)], Some(100), None, None).unwrap();
         assert_eq!(r.workers[0].intervals[0].cause, Cause::Load);
+        // 100·101: other_programs, 102: load → 선언 순서가 뒤여도 많은 쪽(other_programs)
+        let rows = vec![hot(100), hot(101), row(102, 0, Some(500), Some(950), None)];
+        let r = build_report(vec![wr("w", None, true, rows)], Some(100), None, None).unwrap();
+        assert_eq!(r.workers[0].intervals[0].cause, Cause::OtherPrograms);
         // 1 : 1 → 선언 순서(load가 other_programs보다 앞)
         let rows = vec![hot(100), row(101, 0, Some(500), Some(950), None)];
         let r = build_report(vec![wr("w", None, true, rows)], Some(100), None, None).unwrap();

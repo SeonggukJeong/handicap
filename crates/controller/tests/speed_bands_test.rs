@@ -345,6 +345,40 @@ fn rule2_cap_bucket_counts_as_over_even_above_cap() {
     assert_eq!((r.fast, r.within, r.over), (Some(1), 0, 1));
 }
 
+/// 규칙 2의 칸 경계: 경계와 같은 값은 초과가 아니고, 경계가 정확히 1초면 「빠름」 칸이 없으며,
+/// 「빠름」은 1초(1,000,000µs) 미만이다.
+#[test]
+fn rule2_band_edges() {
+    let mut h = hist();
+    h.record(1_500).unwrap();
+    let r = count_bands_us(&h, 1_500, "p95", false);
+    assert_eq!((r.fast, r.within, r.over), (None, 1, 0));
+
+    let mut h = hist();
+    rec_ms(&mut h, 500, 1);
+    let r = count_bands_us(&h, 1_000_000, "p95", false);
+    assert_eq!((r.fast, r.within, r.over), (None, 1, 0));
+    let r = count_bands_us(&h, 2_000_000, "p95", false);
+    assert_eq!((r.fast, r.within, r.over), (Some(1), 0, 0));
+}
+
+/// 자기 기준이 없는 스텝은 run 기준(ms)을 µs로 바꿔 쓴다.
+#[test]
+fn rule2_build_step_without_own_boundary_uses_run_boundary_in_us() {
+    let mut o = hist();
+    rec_ms(&mut o, 10, 5);
+    let mut per = BTreeMap::new();
+    per.insert("s2".to_string(), o.clone());
+    let c = crit(|c| c.max_p95_ms = Some(200));
+    let sb = build(&o, &per, Some(&c), LATENCY_RULE_CURRENT).unwrap();
+    let row = &sb.steps[0].row;
+    assert_eq!(
+        (row.slow_us, row.slow_ms, row.own),
+        (Some(200_000), 200, false)
+    );
+    assert_eq!((row.within, row.over), (5, 0));
+}
+
 #[test]
 fn rule2_step_fraction() {
     let c = crit(|c| c.step_criteria = vec![sc("p95_ms", "max", 43.5, "s1")]);

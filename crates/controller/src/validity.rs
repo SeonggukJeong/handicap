@@ -566,6 +566,25 @@ steps:
         assert_eq!(v.level, "limited");
     }
 
+    /// 4xx 인사이트만으로는 「대상 오류를 관찰함」을 주장하지 않는다(5xx일 때만).
+    #[test]
+    fn ok_level_4xx_insight_does_not_claim_sut_errors() {
+        let d = dist(&[("200", 90), ("404", 10)]);
+        let ins = vec![insight_sc("status_class", "4xx")];
+        let v = derive_validity(
+            &summary(100, 10),
+            &d,
+            YAML_WITH_ASSERT,
+            true,
+            &ins,
+            false,
+            0,
+        );
+        assert_eq!(v.level, "ok");
+        let n = derive_narrative(&v, &summary(100, 10), true, &ins);
+        assert!(!n.can_claim.contains(&"sut_errors_observed".to_string()));
+    }
+
     #[test]
     fn silent_not_emitted_when_errors_nonzero() {
         let d = dist(&[("500", 10), ("200", 90)]);

@@ -512,6 +512,22 @@ mod tests {
         assert!(e.contains("worker_count"), "{e}");
     }
 
+    /// 경계 값: 상승 3600초·상승 1초·목표 = 부하기 수는 받고, 버림 3601초는 유지 시간이 길어도 거부.
+    #[test]
+    fn steady_bounds_at_the_edges() {
+        assert!(validate_steady(&sc(3600, 40, 5, None)).is_ok());
+        assert!(validate_steady(&sc(20, 86_400, 3600, None)).is_ok());
+        let e = validate_steady(&sc(20, 86_400, 3601, None)).unwrap_err();
+        assert!(e.contains("앞부분 버림은"), "{e}");
+        let mut p = open_ramp();
+        p.steady = Some(sc(1, 40, 5, Some(40)));
+        normalize_steady(&mut p).unwrap();
+        let mut p = open_ramp();
+        p.worker_count = Some(4);
+        p.steady = Some(sc(20, 40, 5, Some(4)));
+        normalize_steady(&mut p).unwrap();
+    }
+
     fn assert_renormalize_identity(mut p: Profile) {
         normalize_steady(&mut p).unwrap();
         let first = json(&p);
@@ -616,6 +632,23 @@ mod window_tests {
         assert_eq!(w.range, Some((115, 140)));
         assert_eq!(w.state, BasisState::Measured);
         assert!(!w.t0_estimated);
+    }
+
+    /// run이 유지 구간이 시작하는 초에 끝났으면 구간은 비어 있다(길이 0인 구간을 만들지 않는다).
+    #[test]
+    fn window_ending_where_it_starts_is_empty() {
+        let at = |end: i64| {
+            steady_window(
+                &default_cfg(),
+                true,
+                Some(end),
+                &rows("w1", 100..=139),
+                &[start("w1", 100_000)],
+            )
+            .range
+        };
+        assert_eq!(at(116_000), Some((115, 116)));
+        assert_eq!(at(115_000), None);
     }
 
     #[test]

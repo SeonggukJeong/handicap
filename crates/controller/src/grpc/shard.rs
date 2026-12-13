@@ -221,6 +221,19 @@ mod tests {
         assert_eq!(off, 30);
     }
 
+    /// 넘친 몫은 한 번만 나눠 준다 — 여유 있는 부하기가 둘이어도 합은 그대로.
+    #[test]
+    fn capacity_split_hands_overflow_out_once() {
+        let out = capacity_split(30, &[5, 1000, 1000]);
+        assert_eq!(out, vec![5, 15, 10]);
+    }
+
+    /// 총량 = 부하기 수면 가중치가 치우쳐도 모두 1.
+    #[test]
+    fn proportional_split_min1_total_equals_workers() {
+        assert_eq!(proportional_split_min1(2, &[1, 25]), vec![1, 1]);
+    }
+
     #[test]
     fn capacity_split_floors_zero_to_one() {
         // cap 0 is treated as 1 (defensive, matches worker_count).

@@ -5324,6 +5324,67 @@ steps:
         assert_eq!(super::min_window_rps(&[rwin(0, 100), rwin(1, 50)], 0), None); // 2초(경계만)
     }
 
+    /// 초별 최소 RPS 기준: 실측(가운데 초의 최소 = 10)이 기준 이상이면 통과, 미만이면 실패.
+    #[test]
+    fn min_window_rps_criterion_passes_at_or_above_threshold() {
+        let w = vec![rwin(0, 100), rwin(1, 10), rwin(2, 20), rwin(3, 100)];
+        for (threshold, pass) in [(9.0, true), (10.0, true), (11.0, false)] {
+            let c = Criteria {
+                min_window_rps: Some(threshold),
+                ..Default::default()
+            };
+            let v = judge(
+                &c,
+                &summary(230, 0, 57.5, 0, 0),
+                &BTreeMap::new(),
+                &w,
+                &[],
+                None,
+                &NoSample::none(),
+            );
+            let r = row(&v, "min_window_rps", None);
+            assert_eq!(r.actual, 10.0);
+            assert_eq!(r.passed, pass, "threshold {threshold}");
+        }
+    }
+
+    /// 규칙 1의 스텝 기준: p50·4xx 건수·5xx 건수도 행을 만든다.
+    #[test]
+    fn step_criteria_legacy_p50_and_status_counts() {
+        let c = Criteria {
+            step_criteria: vec![
+                step_crit("p50_ms", "max", 5.0, "A"),
+                step_crit("4xx_count", "max", 1.0, "A"),
+                step_crit("5xx_count", "max", 5.0, "A"),
+            ],
+            ..Default::default()
+        };
+        let mut a = rstep("A", 10, 0, 150, &[("200", 5), ("404", 2), ("500", 3)]);
+        a.p50_ms = 7;
+        let v = judge(
+            &c,
+            &summary(10, 0, 10.0, 150, 150),
+            &BTreeMap::new(),
+            &[],
+            &[a],
+            None,
+            &NoSample::none(),
+        );
+        let got: Vec<(&str, f64, bool)> = v
+            .criteria
+            .iter()
+            .map(|r| (r.metric.as_str(), r.actual, r.passed))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("p50_ms", 7.0, false),
+                ("4xx_count", 2.0, false),
+                ("5xx_count", 3.0, true),
+            ]
+        );
+    }
+
     #[test]
     fn min_window_rps_criterion_skipped_when_insufficient() {
         let c = Criteria {
@@ -6011,6 +6072,28 @@ steps:
             vec!["count", "error_count", "p50_ms", "p95_ms", "p99_ms"]
         );
         let _back: ReportJson = serde_json::from_value(v).unwrap();
+    }
+
+    /// DNS 표본이 없어도(IP 주소로 부른 run) 연결 표본이 있으면 연결 지표를 싣는다.
+    #[test]
+    fn connection_stats_present_with_connect_samples_only() {
+        let rep = split_report(&[ph("s1", "connect", &[2_000], 1)]);
+        let c = rep.connection.expect("connection");
+        assert_eq!(c.connections_opened, 1);
+    }
+
+    /// 끝난 회차의 오류는 「끝난 회차」 쪽에만 센다.
+    #[test]
+    fn loop_split_final_errors_stay_on_final_side() {
+        use handicap_engine::{PHASE_LOOP_FINAL, PHASE_LOOP_FINAL_ERR, PHASE_LOOP_RETRY};
+        let phases = vec![
+            ph("s1", PHASE_LOOP_FINAL, &[1_000, 1_000], 2),
+            ph("s1", PHASE_LOOP_RETRY, &[1_000], 1),
+            ph("s1", PHASE_LOOP_FINAL_ERR, &[], 2),
+        ];
+        let rep = split_report(&phases);
+        let ls = rep.steps[0].loop_split.as_ref().expect("loop_split");
+        assert_eq!((ls.ended.error_count, ls.retry.error_count), (2, 0));
     }
 
     #[test]
