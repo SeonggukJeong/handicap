@@ -337,6 +337,15 @@ fn release_start(failed_at: AssignStep, i: usize) -> usize {
     }
 }
 
+/// Pool capacity snapshot for the pre-insert 409 check: `idle` workers in the
+/// pool, `counted` = first-N workers the capacity sum covers, `achievable` = that sum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolCapacity {
+    pub idle: usize,
+    pub counted: usize,
+    pub achievable: u32,
+}
+
 #[derive(Clone)]
 pub struct CoordinatorState {
     pub db: Db,
@@ -958,11 +967,12 @@ impl CoordinatorState {
         true
     }
 
-    /// Read-only: `(idle_count, Σ achievable capacity)` for the pre-insert 409 check.
+    /// Read-only: idle count, counted workers (first-N) and Σ achievable capacity
+    /// for the pre-insert 409 check.
     /// `worker_cap` limits how many idle workers are considered (same subset as
     /// `reserve_idle_pool_capacity`). Same floor/sum as the reserve path
     /// (shard::achievable_capacity). (spec R6, L4.)
-    pub async fn pool_achievable_capacity(&self, worker_cap: u32) -> (usize, u32) {
+    pub async fn pool_achievable_capacity(&self, worker_cap: u32) -> PoolCapacity {
         let g = self.pool.lock().await;
         // Sort by worker_id for deterministic subset selection — same order as
         // reserve_idle_pool_capacity so both functions consider the same N workers.
@@ -975,7 +985,11 @@ impl CoordinatorState {
         idle.sort_by(|a, b| a.0.cmp(&b.0));
         let n = idle.len().min(worker_cap as usize);
         let caps: Vec<u32> = idle.iter().map(|(_, c)| *c).collect();
-        (idle.len(), shard::achievable_capacity(&caps[..n]))
+        PoolCapacity {
+            idle: idle.len(),
+            counted: n,
+            achievable: shard::achievable_capacity(&caps[..n]),
+        }
     }
 
     /// Atomically (under the pool lock) reserve idle workers for a run,
@@ -5016,7 +5030,31 @@ mod tests {
                 .await;
         }
         // worker_cap=1005 (closed vus=total cap), all 2 workers considered
-        assert_eq!(coord.pool_achievable_capacity(1005).await, (2, 1005));
+        assert_eq!(
+            coord.pool_achievable_capacity(1005).await,
+            PoolCapacity {
+                idle: 2,
+                counted: 2,
+                achievable: 1005
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn pool_achievable_capacity_counts_first_n() {
+        let coord = CoordinatorState::new(crate::store::connect("sqlite::memory:").await.unwrap());
+        for id in ["w0", "w1", "w2"] {
+            let (tx, _rx) = fake_tx();
+            coord.pool_register_idle(id, tx, 5, "h".into(), false).await;
+        }
+        assert_eq!(
+            coord.pool_achievable_capacity(2).await,
+            PoolCapacity {
+                idle: 3,
+                counted: 2,
+                achievable: 10
+            }
+        );
     }
 
     #[tokio::test]
@@ -6237,7 +6275,14 @@ mod tests {
             _rxs.push(rx);
         }
         // both idle → achievable = 20
-        assert_eq!(st.pool_achievable_capacity(100).await, (2, 20));
+        assert_eq!(
+            st.pool_achievable_capacity(100).await,
+            PoolCapacity {
+                idle: 2,
+                counted: 2,
+                achievable: 20
+            }
+        );
         // drain w1 + override w2 to 4
         {
             let mut g = st.pool.lock().await;
@@ -6245,7 +6290,14 @@ mod tests {
             g.entries.get_mut("w2").unwrap().capacity_override = Some(4);
         }
         // now only w2 idle, effective 4
-        assert_eq!(st.pool_achievable_capacity(100).await, (1, 4));
+        assert_eq!(
+            st.pool_achievable_capacity(100).await,
+            PoolCapacity {
+                idle: 1,
+                counted: 1,
+                achievable: 4
+            }
+        );
     }
 
     #[tokio::test]

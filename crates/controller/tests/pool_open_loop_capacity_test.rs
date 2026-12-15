@@ -235,6 +235,11 @@ async fn pool_open_loop_insufficient_returns_409() {
         Some(20),
         "requested_vus must be max_in_flight=20; got {body}"
     );
+    assert_eq!(
+        body["worker_count"].as_u64(),
+        Some(2),
+        "worker_count must be 2; got {body}"
+    );
 
     // R3: no run row must have been created.
     let after = run_count(&http, &rest_base, &scenario_id).await;
@@ -247,6 +252,83 @@ async fn pool_open_loop_insufficient_returns_409() {
     child1.kill().ok();
     let _ = child0.wait();
     let _ = child1.wait();
+    rest_handle.abort();
+    grpc_handle.abort();
+}
+
+// ---------------------------------------------------------------------------
+// usage-fixes 1: worker_count counts only the first-N workers, below idle
+// ---------------------------------------------------------------------------
+/// 3 workers cap [5,5,5]; open fixed target_rps=2, max_in_flight=20 →
+/// pool_worker_cap=2 → counted 2 (idle 3), achievable 10 < 20 → 409 worker_count 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pool_open_loop_409_worker_count_below_idle() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+
+    let worker_bin = worker_bin_path().await;
+    assert!(worker_bin.exists(), "worker bin not at {worker_bin:?}");
+
+    let (rest_listener, rest_addr) = bind_local().await;
+    let (grpc_listener, grpc_addr) = bind_local().await;
+
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let coord = CoordinatorState::new(db.clone());
+    coord.set_pool_mode(true);
+
+    let (rest_handle, grpc_handle) =
+        boot_pool(coord.clone(), db.clone(), grpc_listener, rest_listener).await;
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut children = [
+        spawn_pool_worker_with_cap(&worker_bin, grpc_addr, 5),
+        spawn_pool_worker_with_cap(&worker_bin, grpc_addr, 5),
+        spawn_pool_worker_with_cap(&worker_bin, grpc_addr, 5),
+    ];
+
+    let rest_base = format!("http://{rest_addr}");
+    let http = reqwest::Client::new();
+
+    wait_idle(
+        &coord,
+        3,
+        Duration::from_secs(15),
+        "before worker_count below idle test",
+    )
+    .await;
+
+    let scenario_id = create_scenario(&http, &rest_base, &noop_scenario_yaml()).await;
+
+    let resp = http
+        .post(format!("{rest_base}/api/runs"))
+        .json(&json!({
+            "scenario_id": scenario_id,
+            "profile": {
+                "duration_seconds": 2,
+                "target_rps": 2,
+                "max_in_flight": 20
+            },
+            "env": {}
+        }))
+        .send()
+        .await
+        .unwrap();
+    let http_status = resp.status();
+    let body: Value = resp.json().await.unwrap();
+
+    assert_eq!(http_status, 409, "expected 409; got {http_status}: {body}");
+    assert_eq!(body["achievable_vus"].as_u64(), Some(10), "{body}");
+    assert_eq!(body["requested_vus"].as_u64(), Some(20), "{body}");
+    assert_eq!(
+        body["worker_count"].as_u64(),
+        Some(2),
+        "worker_count must be counted (2), not idle (3); got {body}"
+    );
+
+    for c in children.iter_mut() {
+        c.kill().ok();
+        let _ = c.wait();
+    }
     rest_handle.abort();
     grpc_handle.abort();
 }

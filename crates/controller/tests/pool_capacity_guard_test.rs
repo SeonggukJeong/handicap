@@ -304,6 +304,11 @@ async fn pool_insufficient_capacity_returns_409() {
         Some(20),
         "requested_vus must be 20; got {body}"
     );
+    assert_eq!(
+        body["worker_count"].as_u64(),
+        Some(2),
+        "worker_count must be 2; got {body}"
+    );
 
     // R3: no run row must have been created.
     let after = run_count(&http, &rest_base, &scenario_id).await;

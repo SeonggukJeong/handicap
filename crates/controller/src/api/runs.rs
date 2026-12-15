@@ -827,15 +827,16 @@ pub(crate) async fn spawn_run(
     // Covers closed-loop, open-loop (fixed+curve), AND closed-loop VU curve.
     // Empty pool (idle 0) is NOT a 409 — falls through to existing empty-pool 400 below.
     if state.coord.is_pool_mode() && !force {
-        let (idle, achievable) = state
+        let cap = state
             .coord
             .pool_achievable_capacity(profile.pool_worker_cap())
             .await;
         let demand = profile.concurrency_demand();
-        if idle > 0 && demand > achievable {
+        if cap.idle > 0 && demand > cap.achievable {
             return Err(ApiError::ConflictJson(serde_json::json!({
-                "achievable_vus": achievable,
+                "achievable_vus": cap.achievable,
                 "requested_vus": demand,
+                "worker_count": cap.counted,
             })));
         }
     }
