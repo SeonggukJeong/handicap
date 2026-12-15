@@ -2458,6 +2458,10 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
     // ko.capacityGuard.overHint(10) visible with role=status
     const hint = await screen.findByText(/요청 VU가 풀 용량 10 VU를 초과합니다/);
     expect(hint.closest("[role='status']")).toBeInTheDocument();
+    expect(hint).toHaveTextContent(
+      "요청 VU가 풀 용량 10 VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.",
+    );
+    expect(document.body.textContent ?? "").not.toContain("강행");
   });
 
   it("open-loop 모드에서는 초과 힌트가 표시되지 않는다", async () => {
@@ -2483,8 +2487,8 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
 
     await user.click(screen.getByRole("button", { name: "실행하기" }));
 
-    // 다이얼로그가 열려야 함 (role=alertdialog)
-    const dialog = await screen.findByRole("alertdialog", { name: /풀 용량 부족/ });
+    // 가운데 팝업이 열려야 함 (role=dialog)
+    const dialog = await screen.findByRole("dialog", { name: /풀 용량 부족/ });
     expect(dialog).toBeInTheDocument();
     // generic error banner는 억제됨
     expect(screen.queryByText(/capacity exceeded/)).not.toBeInTheDocument();
@@ -2537,7 +2541,7 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
 
     await user.click(screen.getByRole("button", { name: "실행하기" }));
     // 다이얼로그 등장 대기
-    await screen.findByRole("alertdialog", { name: /풀 용량 부족/ });
+    await screen.findByRole("dialog", { name: /풀 용량 부족/ });
 
     // "줄여 진행" 클릭
     await user.click(screen.getByRole("button", { name: /10 VU로 줄여 진행/ }));
@@ -2556,7 +2560,7 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
     });
   });
 
-  it("강행 클릭 시 force:true로 재제출된다", async () => {
+  it("그대로 실행 클릭 시 force:true로 재제출된다", async () => {
     let runsCallCount = 0;
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (
@@ -2602,10 +2606,10 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
     renderDialog();
 
     await user.click(screen.getByRole("button", { name: "실행하기" }));
-    await screen.findByRole("alertdialog", { name: /풀 용량 부족/ });
+    await screen.findByRole("dialog", { name: /풀 용량 부족/ });
 
-    // "강행" 클릭
-    await user.click(screen.getByRole("button", { name: /용량 무시하고 강행/ }));
+    // 「그대로 실행」 클릭
+    await user.click(screen.getByRole("button", { name: /20 VU 그대로 실행/ }));
 
     // 재제출 URL에 ?force=true
     await waitFor(() => {
@@ -2615,6 +2619,141 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
       expect(calls.length).toBe(2);
       expect(String(calls[1]![0])).toContain("?force=true");
     });
+  });
+
+  // ---- usage-fixes 1: 가운데 팝업 ----
+  const j = (body: unknown, status: number) =>
+    Promise.resolve(
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+  const runRow = {
+    id: "R-OK",
+    scenario_id: "S1",
+    scenario_yaml: "version: 1\nname: t\nsteps: []\n",
+    status: "pending",
+    profile: { vus: 2, ramp_up_seconds: 0, duration_seconds: 5 },
+    env: {},
+    started_at: null,
+    ended_at: null,
+    created_at: 1,
+  };
+  const conflictBody = (ach: number, req: number) => ({
+    error: "capacity exceeded",
+    achievable_vus: ach,
+    requested_vus: req,
+  });
+  /** /api/runs POST 응답을 차례로 돌려주는 목. 그 밖 요청은 빈 프리셋. */
+  function sequenceRuns(responses: Array<() => Promise<Response>>) {
+    let n = 0;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).includes("/api/runs") && init?.method === "POST") {
+        const r = responses[Math.min(n, responses.length - 1)]!;
+        n++;
+        return r();
+      }
+      return j({ presets: [] }, 200);
+    });
+  }
+  const runPosts = () =>
+    fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        typeof url === "string" &&
+        url.includes("/api/runs") &&
+        (init as RequestInit | undefined)?.method === "POST",
+    );
+
+  it("409 뒤 바닥 role=alertdialog 는 없고 가운데 팝업(dialog)만 열린다", async () => {
+    sequenceRuns([() => j(conflictBody(10, 20), 409)]);
+    mockPoolWorkers([5, 5]);
+    const user = userEvent.setup();
+    renderDialog();
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await screen.findByRole("dialog", { name: /풀 용량 부족/ });
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("두 번째 409면 새 숫자로 다시 뜨고, 그 프로필 그대로 실행하면 vus 10·?force=true", async () => {
+    sequenceRuns([
+      () => j(conflictBody(10, 20), 409),
+      () => j(conflictBody(6, 10), 409),
+      () => j({ ...runRow, id: "R-3" }, 201),
+    ]);
+    mockPoolWorkers([5, 5]);
+    const user = userEvent.setup();
+    const { onCreated } = renderDialog();
+    const vusInput = screen.getByRole("spinbutton", { name: /동시 사용자/ });
+    await user.clear(vusInput);
+    await user.type(vusInput, "20");
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    const dialog = await screen.findByRole("dialog", { name: /풀 용량 부족/ });
+    expect(dialog).toHaveTextContent(/용량 합계 10 VU/);
+
+    await user.click(screen.getByRole("button", { name: /10 VU로 줄여 진행/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: /풀 용량 부족/ })).toHaveTextContent(
+        /용량 합계 6 VU/,
+      ),
+    );
+    expect(runPosts()).toHaveLength(2);
+
+    await user.click(screen.getByRole("button", { name: /10 VU 그대로 실행/ }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("R-3"));
+    const calls = runPosts();
+    expect(calls).toHaveLength(3);
+    expect(String(calls[2]![0])).toContain("?force=true");
+    const body = JSON.parse((calls[2]![1] as RequestInit).body as string);
+    expect(body.profile.vus).toBe(10);
+  });
+
+  it("409 → 줄여 진행 요청이 500이면 팝업은 닫히고 오류 Callout 에 메시지가 보인다", async () => {
+    sequenceRuns([
+      () => j(conflictBody(10, 20), 409),
+      () => j({ error: "서버가 터졌습니다" }, 500),
+    ]);
+    mockPoolWorkers([5, 5]);
+    const user = userEvent.setup();
+    renderDialog();
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await screen.findByRole("dialog", { name: /풀 용량 부족/ });
+    await user.click(screen.getByRole("button", { name: /10 VU로 줄여 진행/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /풀 용량 부족/ })).toBeNull());
+    expect(await screen.findByText(/서버가 터졌습니다/)).toBeInTheDocument();
+  });
+
+  it("팝업 취소: 추가 요청 없음 · 입력한 VU 칸 그대로 · 초점은 실행 버튼", async () => {
+    sequenceRuns([() => j(conflictBody(10, 20), 409)]);
+    mockPoolWorkers([5, 5]);
+    const user = userEvent.setup();
+    renderDialog();
+    const vusInput = screen.getByRole("spinbutton", { name: /동시 사용자/ });
+    await user.clear(vusInput);
+    await user.type(vusInput, "20");
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    const dialog = await screen.findByRole("dialog", { name: /풀 용량 부족/ });
+    await user.click(within(dialog).getByRole("button", { name: "취소" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /풀 용량 부족/ })).toBeNull());
+    expect(runPosts()).toHaveLength(1);
+    expect(screen.getByRole("spinbutton", { name: /동시 사용자/ })).toHaveValue(20);
+    expect(screen.getByRole("button", { name: "실행하기" })).toHaveFocus();
+  });
+
+  it("open-loop·곡선 초과 힌트도 「강행」 없이 새 끝말을 쓴다", async () => {
+    const user = userEvent.setup();
+    mockPoolWorkers([5, 5]); // 10
+    renderDialog();
+    await user.click(screen.getByRole("radio", { name: /도착률/ }));
+    const mif = screen.getByLabelText(/동시 요청 상한/);
+    await user.clear(mif);
+    await user.type(mif, "20");
+    expect(
+      await screen.findByText(
+        "동시 요청 수(슬롯)가 풀 용량 10 VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.",
+      ),
+    ).toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toContain("강행");
   });
 });
 
@@ -2751,10 +2890,10 @@ describe("RunDialog — 풀 과부하 가드 open-loop 확장 (L4 R8/R9/R10)", (
     await user.click(screen.getByRole("button", { name: "실행하기" }));
 
     // 다이얼로그 등장 — open-loop용 슬롯 워딩 확인
-    const dialog = await screen.findByRole("alertdialog", { name: /풀 용량 부족/ });
+    const dialog = await screen.findByRole("dialog", { name: /풀 용량 부족/ });
     expect(dialog).toBeInTheDocument();
     // 안내문(슬롯만 축소) 표시 확인
-    expect(dialog).toHaveTextContent(/동시 슬롯만 줄입니다/);
+    expect(dialog).toHaveTextContent(/동시 요청 수만 줄입니다/);
 
     // "줄여 진행" 클릭
     await user.click(screen.getByRole("button", { name: /10.*줄여 진행/ }));
@@ -2778,8 +2917,8 @@ describe("RunDialog — 풀 과부하 가드 open-loop 확장 (L4 R8/R9/R10)", (
     });
   });
 
-  // R10: open+fixed 409 → 강행이 ?force=true로 동일 페이로드 재전송
-  it("open+fixed 409 → 강행 클릭 시 force:true로 재제출된다", async () => {
+  // R10: open+fixed 409 → 그대로 실행이 ?force=true로 동일 페이로드 재전송
+  it("open+fixed 409 → 그대로 실행 클릭 시 force:true로 재제출된다", async () => {
     let runsCallCount = 0;
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (
@@ -2841,9 +2980,9 @@ describe("RunDialog — 풀 과부하 가드 open-loop 확장 (L4 R8/R9/R10)", (
     await user.type(mif, "20");
 
     await user.click(screen.getByRole("button", { name: "실행하기" }));
-    await screen.findByRole("alertdialog", { name: /풀 용량 부족/ });
+    await screen.findByRole("dialog", { name: /풀 용량 부족/ });
 
-    await user.click(screen.getByRole("button", { name: /용량 무시하고 강행/ }));
+    await user.click(screen.getByRole("button", { name: /동시 요청 20개 그대로 실행/ }));
 
     await waitFor(() => {
       const calls = fetchMock.mock.calls.filter(
@@ -2965,7 +3104,7 @@ describe("RunDialog — 풀 과부하 가드 closed+curve 확장 (L5 R8/R9/R10)"
 
     // 다이얼로그 미표시 + 정상 성공
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("R-CURVE-OK"));
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /풀 용량 부족/ })).not.toBeInTheDocument();
   });
 
   // R9: closed+curve 409 → 줄여서 발생이 scaleVuStages로 비례 clamp 후 재제출
@@ -3029,16 +3168,16 @@ describe("RunDialog — 풀 과부하 가드 closed+curve 확장 (L5 R8/R9/R10)"
 
     await user.click(screen.getByRole("button", { name: "실행하기" }));
 
-    // 다이얼로그 등장 — 곡선 변형 body/note 확인
-    const dialog = await screen.findByRole("alertdialog", { name: /풀 용량 부족/ });
+    // 팝업 등장 — 곡선 변형 문구 확인
+    const dialog = await screen.findByRole("dialog", { name: /풀 용량 부족/ });
     expect(dialog).toBeInTheDocument();
-    // dialogBodyCurve 확인
-    expect(dialog).toHaveTextContent(/연결된 풀 워커 용량은 30 VU/);
-    // clampNoteCurve 확인
-    expect(dialog).toHaveTextContent(/30\/50배로 축소/);
+    // body(curve) 확인
+    expect(dialog).toHaveTextContent(/곡선 최고점 50 VU가 .*용량 합계 30 VU보다 많습니다/);
+    // reduceDesc(curve) 확인
+    expect(dialog).toHaveTextContent(/곡선 전체를 같은 비율로 낮춰 실행합니다/);
 
-    // "줄여서 발생" 클릭 — ko.capacityGuard.clampCurve(30)
-    await user.click(screen.getByRole("button", { name: /줄여서 발생.*30 VU로 축소/ }));
+    // 「최고점 30 VU로 줄여 진행」 클릭
+    await user.click(screen.getByRole("button", { name: /최고점 30 VU로 줄여 진행/ }));
 
     // 2번째 POST payload 확인: vu_stages peak === achievable(30), vus=0, target_rps 미주입
     await waitFor(() => {
@@ -3641,7 +3780,7 @@ describe("RunDialog — 라벨 (run-identity Task 6)", () => {
     await user.type(vusInput, "20");
     await user.type(screen.getByRole("textbox", { name: ko.runDialog.labelField }), "풀 2배");
     await user.click(screen.getByRole("button", { name: "실행하기" }));
-    await screen.findByRole("alertdialog", { name: /풀 용량 부족/ });
+    await screen.findByRole("dialog", { name: /풀 용량 부족/ });
 
     await user.click(screen.getByRole("button", { name: /10 VU로 줄여 진행/ }));
 
@@ -3659,8 +3798,8 @@ describe("RunDialog — 라벨 (run-identity Task 6)", () => {
   });
 
   // fold-in (Task 6 리뷰): 3제출 경로 중 force만 무테스트였다 — 409 mock 이디엄 재사용,
-  // "용량 무시하고 강행" 클릭 후 2번째 /api/runs 호출 body에 label 잔존 + ?force=true.
-  it("force 제출 경로(용량 무시하고 강행)에서도 2번째 /api/runs 호출 body에 label이 잔존한다", async () => {
+  // "그대로 실행" 클릭 후 2번째 /api/runs 호출 body에 label 잔존 + ?force=true.
+  it("force 제출 경로(그대로 실행)에서도 2번째 /api/runs 호출 body에 label이 잔존한다", async () => {
     let runsCallCount = 0;
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (
@@ -3712,9 +3851,9 @@ describe("RunDialog — 라벨 (run-identity Task 6)", () => {
     await user.type(vusInput, "20");
     await user.type(screen.getByRole("textbox", { name: ko.runDialog.labelField }), "풀 2배");
     await user.click(screen.getByRole("button", { name: "실행하기" }));
-    await screen.findByRole("alertdialog", { name: /풀 용량 부족/ });
+    await screen.findByRole("dialog", { name: /풀 용량 부족/ });
 
-    await user.click(screen.getByRole("button", { name: ko.capacityGuard.force }));
+    await user.click(screen.getByRole("button", { name: /20 VU 그대로 실행/ }));
 
     await waitFor(() => {
       const calls = fetchMock.mock.calls.filter(

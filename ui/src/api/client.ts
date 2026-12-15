@@ -50,7 +50,7 @@ export class PoolCapacityError extends Error {
     public readonly requested_vus: number,
     public readonly worker_count: number | null,
   ) {
-    super(ko.capacityGuard.shortError(achievable_vus));
+    super(ko.capacityGuard.shortError);
     this.name = "PoolCapacityError";
   }
 }

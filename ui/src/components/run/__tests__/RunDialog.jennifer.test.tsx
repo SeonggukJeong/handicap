@@ -450,7 +450,7 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
     const { onCreated } = renderDialog({ initial: prefillWith(cfgSelected(101)) });
     await editMem(user, "테스트서비스A", "3000");
     await user.click(runButton());
-    await screen.findByRole("alertdialog", { name: ko.capacityGuard.dialogTitle });
+    await screen.findByRole("dialog", { name: ko.capacityGuard.dialogTitle });
     expect(baselinePuts()).toHaveLength(1);
     expect(window.localStorage.getItem(REMEMBER_KEY)).toBeNull();
     await user.click(screen.getByRole("button", { name: /1 VU로 줄여 진행/ }));
@@ -467,8 +467,8 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
     const { onCreated } = renderDialog({ initial: prefillWith(cfgSelected(101)) });
     await editMem(user, "테스트서비스A", "3000");
     await user.click(runButton());
-    await screen.findByRole("alertdialog", { name: ko.capacityGuard.dialogTitle });
-    await user.click(screen.getByRole("button", { name: ko.capacityGuard.force }));
+    await screen.findByRole("dialog", { name: ko.capacityGuard.dialogTitle });
+    await user.click(screen.getByRole("button", { name: /2 VU 그대로 실행/ }));
     await waitFor(() => expect(onCreated).toHaveBeenCalled());
     expect(runPostCalls()).toHaveLength(2);
     expect(runPostCalls()[1].url).toBe("/api/runs?force=true");

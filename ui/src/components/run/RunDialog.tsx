@@ -80,7 +80,9 @@ import { StepCriteriaFields, type StepOption } from "./StepCriteriaFields";
 import { ko } from "../../i18n/ko";
 import { HelpTip } from "../HelpTip";
 import { PoolCapacityError } from "../../api/client";
-import { scaleVuStages, peakStageTarget } from "./sizing";
+import { peakStageTarget } from "./sizing";
+import { CapacityConflictDialog } from "./CapacityConflictDialog";
+import { useCapacityConflict } from "./capacityConflict";
 import { RUN_LABEL_MAX_CHARS } from "../../compare/runLabel";
 import { usePriorClosedRunAnchor } from "./VuSizingHelper";
 import { runSummary } from "./runSummary";
@@ -444,17 +446,10 @@ export function RunDialog({
 
   const mutation = useCreateRun();
 
-  // 풀 과부하 가드 (L3): PoolCapacityError 발생 시 확인 다이얼로그 상태.
-  const [poolConflict, setPoolConflict] = useState<{
-    achievable: number;
-    requested: number;
-  } | null>(null);
-  useEffect(() => {
-    const e = mutation.error;
-    if (e instanceof PoolCapacityError) {
-      setPoolConflict({ achievable: e.achievable_vus, requested: e.requested_vus });
-    }
-  }, [mutation.error]);
+  // 풀 과부하 가드: 용량 409는 가운데 팝업(CapacityConflictDialog)이 받는다.
+  const { conflict, cancel: cancelConflict } = useCapacityConflict(mutation);
+  // 팝업을 닫으면 초점을 실행 버튼으로 — Button은 ref를 받지 않아 감싼 칸에서 찾는다.
+  const footerActionsRef = useRef<HTMLDivElement>(null);
 
   const criteriaErrs = useMemo(() => criteriaErrors(criteria), [criteria]);
   const stepOptions = useMemo<StepOption[]>(() => {
@@ -566,7 +561,7 @@ export function RunDialog({
   const jenErrors = jenniferErrors(jenValue);
   const jenShown = regConn !== null || jenValue.kind === "orphan";
   const canSubmit =
-    !poolConflict &&
+    !conflict &&
     !criteriaInvalid &&
     jenErrors.length === 0 &&
     !savingBaselines &&
@@ -1389,97 +1384,15 @@ export function RunDialog({
         </Callout>
       )}
 
-      {poolConflict
-        ? (() => {
-            const isOpenLoop = loadModel === "open";
-            const isCurve = loadModel === "closed" && rateMode === "curve";
-            return (
-              <Callout
-                variant="warn"
-                role="alertdialog"
-                aria-label={ko.capacityGuard.dialogTitle}
-                className="mb-3"
-              >
-                <p className="mb-2 font-medium">{ko.capacityGuard.dialogTitle}</p>
-                <p className="mb-3">
-                  {isCurve
-                    ? ko.capacityGuard.dialogBodyCurve(
-                        poolConflict.achievable,
-                        poolConflict.requested,
-                      )
-                    : isOpenLoop
-                      ? ko.capacityGuard.dialogBodyOpen(
-                          poolConflict.achievable,
-                          poolConflict.requested,
-                        )
-                      : ko.capacityGuard.dialogBody(
-                          poolConflict.achievable,
-                          poolConflict.requested,
-                        )}
-                </p>
-                {isCurve ? (
-                  <p className="mb-3 text-xs">
-                    {ko.capacityGuard.clampNoteCurve(
-                      poolConflict.achievable,
-                      poolConflict.requested,
-                    )}
-                  </p>
-                ) : isOpenLoop ? (
-                  <p className="mb-3 text-xs">{ko.capacityGuard.clampNoteOpen}</p>
-                ) : null}
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    onClick={() => {
-                      const built = buildProfile();
-                      const clamped = isCurve
-                        ? {
-                            ...built,
-                            vu_stages: scaleVuStages(
-                              stages,
-                              poolConflict.achievable,
-                              poolConflict.requested,
-                            ).map((s) => ({
-                              target: Number(s.target),
-                              duration_seconds: Number(s.duration_seconds),
-                            })),
-                          }
-                        : isOpenLoop
-                          ? { ...built, max_in_flight: poolConflict.achievable }
-                          : { ...built, vus: poolConflict.achievable };
-                      setPoolConflict(null);
-                      mutation.reset();
-                      void startRun(clamped);
-                    }}
-                  >
-                    {isCurve
-                      ? ko.capacityGuard.clampCurve(poolConflict.achievable)
-                      : isOpenLoop
-                        ? ko.capacityGuard.clampOpen(poolConflict.achievable)
-                        : ko.capacityGuard.clamp(poolConflict.achievable)}
-                  </Button>
-                  <Button
-                    onClick={() => {
-                      setPoolConflict(null);
-                      mutation.reset();
-                      void startRun(buildProfile(), true);
-                    }}
-                  >
-                    {ko.capacityGuard.force}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => {
-                      setPoolConflict(null);
-                      mutation.reset();
-                    }}
-                  >
-                    {ko.capacityGuard.cancel}
-                  </Button>
-                </div>
-              </Callout>
-            );
-          })()
-        : null}
+      <CapacityConflictDialog
+        conflict={conflict}
+        pending={mutation.isPending || savingBaselines}
+        onReduce={(p) => void startRun(p)}
+        onForce={(p) => void startRun(p, true)}
+        onRetry={(p) => void startRun(p)}
+        onCancel={cancelConflict}
+        restoreFocusTo={() => footerActionsRef.current?.querySelector("button") ?? null}
+      />
 
       {/* 실행 요약 footer (R8): 좌측 요약 시그니처 + 우측 Run/취소 버튼 */}
       <div className="sticky bottom-0 bg-white border-t border-slate-200 pt-3 pb-3 mt-3 flex items-center justify-between gap-3">
@@ -1521,7 +1434,7 @@ export function RunDialog({
           </span>
         </div>
         {/* 우측: Run/취소 */}
-        <div className="flex gap-2 shrink-0">
+        <div ref={footerActionsRef} className="flex gap-2 shrink-0">
           <Button onClick={() => void startRun(buildProfile())} disabled={!canSubmit}>
             {mutation.isPending || savingBaselines ? ko.runDialog.running : ko.runDialog.run}
           </Button>

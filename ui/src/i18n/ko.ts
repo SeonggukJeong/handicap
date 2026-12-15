@@ -430,15 +430,15 @@ export const ko = {
     menu: "메뉴",
   },
   capacityGuard: {
-    // bespoke createRun error (shown as a banner in non-RunDialog callers)
-    shortError: (achievable: number) => `풀 용량이 부족합니다 (가용 ${achievable} VU)`,
+    // PoolCapacityError.message — 팝업이 숫자를 보여 주므로 짧게.
+    shortError: "풀 용량이 부족합니다",
     // RunDialog preview + confirm dialog (closed-loop)
     totalCapacity: (vus: number) => `총 용량 ${vus} VU`,
     overHint: (achievable: number) =>
-      `요청 VU가 풀 용량 ${achievable} VU를 초과합니다 — 줄이거나 강행하세요`,
+      `요청 VU가 풀 용량 ${achievable} VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.`,
     // open-loop preview hint (max_in_flight > idle capacity)
     overHintOpen: (achievable: number) =>
-      `동시 요청 수(슬롯)가 풀 용량 ${achievable} VU를 초과합니다 — 줄이거나 강행하세요`,
+      `동시 요청 수(슬롯)가 풀 용량 ${achievable} VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.`,
     dialogTitle: "풀 용량 부족",
     // 용량 부족 팝업(usage-fixes 1) — 모드: fixed 고정 VU / open 도착률 / curve VU 곡선.
     body: (mode: "fixed" | "open" | "curve", req: number, ach: number, n: number | null) => {
@@ -496,30 +496,9 @@ export const ko = {
       "부하기 목록을 불러오지 못했습니다. 「연결된 워커」 화면의 「용량 조정」으로도 바꿀 수 있습니다.",
     noIdle: "지금 용량을 바꿀 수 있는 유휴 부하기가 없습니다.",
     outOfRange: "1 이상 1,000,000 이하의 정수",
-    // closed-loop dialog body
-    dialogBody: (achievable: number, requested: number) =>
-      `요청한 ${requested} VU는 현재 풀 용량 ${achievable} VU를 초과합니다.`,
-    // open-loop dialog body (slots, not VUs)
-    dialogBodyOpen: (achievable: number, requested: number) =>
-      `요청한 동시 요청 수 ${requested}가 현재 풀 용량 ${achievable} VU를 초과합니다.`,
-    // guidance note shown in open-loop 409 dialog
-    clampNoteOpen:
-      "동시 슬롯만 줄입니다 — 목표 도착률은 유지되어 드롭이 늘 수 있어요(포화 시 워커를 늘리세요).",
-    clamp: (achievable: number) => `${achievable} VU로 줄여 진행`,
-    // open-loop reduce button label (slots, not VUs)
-    clampOpen: (achievable: number) => `동시 요청 ${achievable}개로 줄여 진행`,
-    force: "용량 무시하고 강행",
     cancel: "취소",
-    // L5 곡선(VU curve) 변형 — 줄여 진행=곡선 비례 축소, 강행=과부하.
-    dialogBodyCurve: (achievable: number, requested: number) =>
-      `연결된 풀 워커 용량은 ${achievable} VU인데 설정한 곡선 최고점은 ${requested} VU입니다. ` +
-      `이 부하를 어떻게 발생시킬지 선택하세요.`,
-    clampNoteCurve: (achievable: number, requested: number) =>
-      `[줄여서 발생] 곡선을 ${achievable}/${requested}배로 축소 → 최고점 ${achievable} VU·각 단계가 비례로 낮아집니다(설정보다 낮은 부하). ` +
-      `[그대로 강행] 워커가 과부하되어 실제 발생 부하가 목표(${requested} VU)에 못 미칠 수 있습니다.`,
-    clampCurve: (achievable: number) => `줄여서 발생 (최고점 ${achievable} VU로 축소)`,
     overHintCurve: (cap: number) =>
-      `곡선 최고점이 풀 유휴 용량 ${cap} VU를 초과합니다 — 실행 시 줄이거나 강행을 선택하게 됩니다.`,
+      `곡선 최고점이 풀 유휴 용량 ${cap} VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.`,
   },
   workers: {
     title: "연결된 워커",
