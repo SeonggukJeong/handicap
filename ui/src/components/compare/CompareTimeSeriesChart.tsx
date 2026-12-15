@@ -2,6 +2,7 @@ import { CartesianGrid, Legend, Line, LineChart, Tooltip, XAxis, YAxis } from "r
 import { ko } from "../../i18n/ko";
 import type { OverlayRow, OverlayRun } from "../../compare/overlaySeries";
 import { PageSection } from "../ui/PageSection";
+import { formatAxisTick } from "../report/axisTick";
 
 type Props = {
   title: string;
@@ -10,6 +11,8 @@ type Props = {
   runs: OverlayRun[];
   width?: number;
   height?: number;
+  /** 건수·초당 값 지표만 true — y축 눈금을 K·M으로 줄인다(ms 축은 그대로). */
+  compactY?: boolean;
 };
 
 // Multi-run per-second overlay. Mirrors report/TimeSeriesChart (fixed-default
@@ -21,6 +24,7 @@ export function CompareTimeSeriesChart({
   runs,
   width = 720,
   height = 220,
+  compactY = false,
 }: Props) {
   return (
     <PageSection sub ariaLabel={ko.report.timeSeriesAria(title)} title={title}>
@@ -30,7 +34,10 @@ export function CompareTimeSeriesChart({
           dataKey="elapsed"
           label={{ value: "seconds", position: "insideBottom", offset: -4 }}
         />
-        <YAxis label={{ value: yLabel, angle: -90, position: "insideLeft" }} />
+        <YAxis
+          tickFormatter={compactY ? formatAxisTick : undefined}
+          label={{ value: yLabel, angle: -90, position: "insideLeft" }}
+        />
         <Tooltip />
         <Legend />
         {runs.map((run) => (

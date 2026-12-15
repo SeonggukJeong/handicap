@@ -12,6 +12,7 @@ import { buildBandSeries } from "./stairBandSeries";
 import { ko } from "../../../i18n/ko";
 import { linearDomain, logDomain } from "./stairChartDomain";
 import { STAIR_STATE_COLOR } from "./stairColors";
+import { formatAxisTick } from "../axisTick";
 
 const c = ko.report.stair.chart;
 
@@ -59,7 +60,7 @@ export function StairBandChart({
         label={{ value: c.axisSeconds, position: "insideBottom", offset: -2 }}
         height={36}
       />
-      <YAxis yAxisId="l" domain={rpsDomain} allowDataOverflow />
+      <YAxis yAxisId="l" domain={rpsDomain} allowDataOverflow tickFormatter={formatAxisTick} />
       <YAxis
         yAxisId="r"
         orientation="right"

@@ -31,3 +31,40 @@ describe("CompareTimeSeriesChart", () => {
     expect(screen.getByText("#222222")).toBeInTheDocument();
   });
 });
+
+describe("CompareTimeSeriesChart compactY", () => {
+  const big: OverlayRow[] = [
+    { elapsed: 0, run0: 3500000, run1: 1000000 },
+    { elapsed: 1, run0: 3500000, run1: 1000000 },
+  ];
+  it("keeps raw tick numbers when compactY is off", () => {
+    const { container } = render(
+      <CompareTimeSeriesChart
+        title="t"
+        yLabel="req/s"
+        rows={big}
+        runs={runs}
+        width={400}
+        height={200}
+      />,
+    );
+    const text = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(text).not.toMatch(/M/);
+  });
+  it("compacts tick numbers when compactY is on", () => {
+    const { container } = render(
+      <CompareTimeSeriesChart
+        title="t"
+        yLabel="req/s"
+        rows={big}
+        runs={runs}
+        width={400}
+        height={200}
+        compactY
+      />,
+    );
+    const text = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(text).toMatch(/M/);
+    expect(text).not.toMatch(/3500000/);
+  });
+});

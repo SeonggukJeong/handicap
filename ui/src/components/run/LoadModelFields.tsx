@@ -387,7 +387,10 @@ export function LoadModelFields({
                   : ko.loadModel.curvePreviewAriaRps
               }
             >
-              <StageCurvePreview stages={previewStages} />
+              <StageCurvePreview
+                stages={previewStages}
+                unit={loadModel === "closed" ? " VU" : undefined}
+              />
             </div>
           </div>
         ) : null;

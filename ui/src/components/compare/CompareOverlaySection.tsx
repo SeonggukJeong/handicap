@@ -6,11 +6,11 @@ import { CompareTimeSeriesChart } from "./CompareTimeSeriesChart";
 
 // Stable display order (independent of toggle order). Titles/yLabels reuse the
 // single-run report chart catalog keys (DRY — same metric, same wording).
-const OVERLAY_METRICS: { key: MetricKey; title: string; yLabel: string }[] = [
-  { key: "rps", title: ko.report.timeSeriesRequests, yLabel: "req/s" },
+const OVERLAY_METRICS: { key: MetricKey; title: string; yLabel: string; compactY?: boolean }[] = [
+  { key: "rps", title: ko.report.timeSeriesRequests, yLabel: "req/s", compactY: true },
   { key: "p95", title: ko.report.timeSeriesP95, yLabel: "ms" },
   { key: "mean", title: ko.compare.overlayMean, yLabel: "ms" },
-  { key: "errors", title: ko.report.timeSeriesErrors, yLabel: "errors" },
+  { key: "errors", title: ko.report.timeSeriesErrors, yLabel: "errors", compactY: true },
 ];
 
 type Props = { reports: Report[]; baselineIdx: number };
@@ -49,6 +49,7 @@ export function CompareOverlaySection({ reports, baselineIdx }: Props) {
             <CompareTimeSeriesChart
               title={m.title}
               yLabel={m.yLabel}
+              compactY={m.compactY}
               rows={series.rows}
               runs={series.runs}
             />

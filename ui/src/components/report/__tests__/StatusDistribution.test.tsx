@@ -16,4 +16,13 @@ describe("StatusDistribution", () => {
     render(<StatusDistribution distribution={{}} />);
     expect(screen.getByText(/상태 코드 데이터가 없습니다/)).toBeInTheDocument();
   });
+
+  it("compacts large y-axis ticks (K/M)", () => {
+    const { container } = render(
+      <StatusDistribution width={400} height={200} distribution={{ "200": 3500000 }} />,
+    );
+    const text = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(text).toMatch(/\dM/);
+    expect(text).not.toMatch(/\d{7}/);
+  });
 });

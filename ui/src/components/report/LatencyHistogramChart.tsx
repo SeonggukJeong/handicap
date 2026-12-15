@@ -3,6 +3,7 @@ import type { HistogramBucket } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
 import { PageSection } from "../ui/PageSection";
 import { formatLatency } from "./format";
+import { formatAxisTick } from "./axisTick";
 
 type Props = {
   buckets: HistogramBucket[];
@@ -25,7 +26,10 @@ export function LatencyHistogramChart({ buckets, width, height }: Props) {
     <BarChart width={width} height={height} data={data}>
       <CartesianGrid strokeDasharray="3 3" />
       <XAxis dataKey="label" interval="preserveStartEnd" />
-      <YAxis label={{ value: "count", angle: -90, position: "insideLeft" }} />
+      <YAxis
+        tickFormatter={formatAxisTick}
+        label={{ value: "count", angle: -90, position: "insideLeft" }}
+      />
       <Tooltip
         labelFormatter={(_label, payload) => {
           const datum = payload?.[0]?.payload as Datum | undefined;

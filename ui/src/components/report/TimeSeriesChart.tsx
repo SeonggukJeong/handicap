@@ -13,6 +13,7 @@ import { ko } from "../../i18n/ko";
 import type { SteadyMarks } from "./steadyMarks";
 import { PageSection } from "../ui/PageSection";
 import { SampleTag } from "./SampleTag";
+import { formatAxisTick } from "./axisTick";
 
 type Point = { ts_second: number; value: number | null };
 
@@ -52,7 +53,10 @@ export function TimeSeriesChart({ title, data, yLabel, width, height, marks, sam
       ) : (
         <XAxis dataKey="x" label={{ value: "seconds", position: "insideBottom", offset: -4 }} />
       )}
-      <YAxis label={{ value: yLabel, angle: -90, position: "insideLeft" }} />
+      <YAxis
+        tickFormatter={formatAxisTick}
+        label={{ value: yLabel, angle: -90, position: "insideLeft" }}
+      />
       <Tooltip />
       {marks?.bands.map((b) => (
         <ReferenceArea

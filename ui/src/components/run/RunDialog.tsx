@@ -900,7 +900,12 @@ export function RunDialog({
             {/* Fix-2: 카드 내 프리뷰는 장식용 — aria-hidden으로 SR 중복 억제.
                 푸터의 role="img"가 유일한 SR 구술 지점. */}
             <div aria-hidden="true" className="h-20">
-              <StageCurvePreview stages={previewStages} width={300} height={80} />
+              <StageCurvePreview
+                stages={previewStages}
+                width={300}
+                height={80}
+                unit={loadModel === "closed" ? " VU" : undefined}
+              />
             </div>
           </div>
         )}

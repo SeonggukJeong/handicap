@@ -1,5 +1,6 @@
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ko } from "../../i18n/ko";
+import { formatAxisTick } from "./axisTick";
 import { PageSection } from "../ui/PageSection";
 
 type Props = {
@@ -17,7 +18,7 @@ export function StatusDistribution({ distribution, width, height }: Props) {
     <BarChart width={width} height={height} data={data}>
       <CartesianGrid strokeDasharray="3 3" />
       <XAxis dataKey="code" />
-      <YAxis />
+      <YAxis tickFormatter={formatAxisTick} />
       <Tooltip />
       <Bar dataKey="count" fill="#16a34a" isAnimationActive={false} />
     </BarChart>

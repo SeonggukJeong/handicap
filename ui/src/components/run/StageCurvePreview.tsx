@@ -19,10 +19,13 @@ export function StageCurvePreview({
   stages,
   width,
   height,
+  unit = " rps",
 }: {
   stages: Stage[];
   width?: number;
   height?: number;
+  /** y축 단위 글자 — 닫힌 모델 곡선은 " VU". */
+  unit?: string;
 }) {
   const data = toControlPoints(stages);
   // Compact inline sparkline: no CartesianGrid/Tooltip (the stage rows are the
@@ -32,7 +35,7 @@ export function StageCurvePreview({
   const chart = (
     <LineChart data={data} width={width} height={height}>
       <XAxis dataKey="t" type="number" unit="s" />
-      <YAxis dataKey="rate" type="number" unit=" rps" />
+      <YAxis dataKey="rate" type="number" unit={unit} />
       <Line type="linear" dataKey="rate" stroke="#2563eb" dot={false} isAnimationActive={false} />
     </LineChart>
   );

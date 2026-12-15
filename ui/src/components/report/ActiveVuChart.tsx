@@ -12,6 +12,7 @@ import {
 import { ko } from "../../i18n/ko";
 import type { ActiveVuSample, WorkerActiveVuSeries } from "../../api/schemas";
 import { PageSection } from "../ui/PageSection";
+import { formatAxisTick } from "./axisTick";
 
 type Props = {
   series: ActiveVuSample[];
@@ -57,7 +58,11 @@ export function ActiveVuChart({ series, byWorker = [], width, height }: Props) {
     <LineChart width={width} height={height} data={perWorkerData}>
       <CartesianGrid strokeDasharray="3 3" />
       <XAxis dataKey="x" label={{ value: "seconds", position: "insideBottom", offset: -4 }} />
-      <YAxis label={{ value: "VU", angle: -90, position: "insideLeft" }} allowDecimals={false} />
+      <YAxis
+        tickFormatter={formatAxisTick}
+        label={{ value: "VU", angle: -90, position: "insideLeft" }}
+        allowDecimals={false}
+      />
       <Tooltip />
       <Legend />
       {byWorker.flatMap((_w, i) => {
@@ -90,7 +95,11 @@ export function ActiveVuChart({ series, byWorker = [], width, height }: Props) {
     <LineChart width={width} height={height} data={totalData}>
       <CartesianGrid strokeDasharray="3 3" />
       <XAxis dataKey="x" label={{ value: "seconds", position: "insideBottom", offset: -4 }} />
-      <YAxis label={{ value: "VU", angle: -90, position: "insideLeft" }} allowDecimals={false} />
+      <YAxis
+        tickFormatter={formatAxisTick}
+        label={{ value: "VU", angle: -90, position: "insideLeft" }}
+        allowDecimals={false}
+      />
       <Tooltip />
       <Legend />
       <Line

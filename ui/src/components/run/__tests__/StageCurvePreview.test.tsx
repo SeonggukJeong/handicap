@@ -41,3 +41,19 @@ describe("StageCurvePreview", () => {
     expect(container.querySelector("svg")).toBeInTheDocument();
   });
 });
+
+describe("StageCurvePreview unit", () => {
+  const stages = [{ target: 200, duration_seconds: 30 }];
+  it("defaults to rps", () => {
+    const { container } = render(<StageCurvePreview stages={stages} width={300} height={120} />);
+    expect(container.querySelector(".recharts-yAxis")?.textContent).toContain("rps");
+  });
+  it("shows VU when unit is ' VU'", () => {
+    const { container } = render(
+      <StageCurvePreview stages={stages} width={300} height={120} unit=" VU" />,
+    );
+    const text = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(text).toContain("VU");
+    expect(text).not.toContain("rps");
+  });
+});
