@@ -118,7 +118,7 @@ function Body({
         onClick={() => onReduce(reduceProfileToCapacity(conflict.profile, achievable, requested))}
         className={`${cardBase} mb-2 border-[#a5b4fc] bg-[#eef2ff] hover:border-indigo-500`}
       >
-        <b className="block text-sm text-indigo-900">
+        <b className="block text-sm text-indigo-800">
           {g.reduceTitle(mode, achievable)}
           <span className="ml-1.5 text-[11px] font-semibold text-indigo-600">
             {g.recommendedTag}
