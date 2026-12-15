@@ -272,6 +272,25 @@ describe("CapacityConflictDialog 용량 표", () => {
     expect(await input("PC · 메모 (w-2)")).toBeInTheDocument();
   });
 
+  it("긴 id·라벨은 이름 칸에서 줄바꿈, 용량 칸은 줄어들지 않는다", async () => {
+    // jsdom은 레이아웃이 없어 클래스 가드일 뿐 — 가로 넘침은 라이브(1440·360px) 실측이 권위.
+    const longId = `lv-long-${"a".repeat(92)}`;
+    const longLabel = "L".repeat(100);
+    workers = [
+      w({ worker_id: longId, hostname: "PC", label: longLabel }),
+      w({ worker_id: "w-2", hostname: "PC" }),
+    ];
+    setup(conflict());
+    const [first] = await screen.findAllByRole("spinbutton");
+    const tr = first.closest("tr");
+    if (!tr) throw new Error("no row");
+    const [nameTd, capTd] = Array.from(tr.querySelectorAll("td"));
+    expect(nameTd.textContent).toContain(longId);
+    expect(nameTd.textContent).toContain(longLabel);
+    expect(nameTd).toHaveClass("[overflow-wrap:anywhere]");
+    expect(capTd).toHaveClass("whitespace-nowrap");
+  });
+
   it("칸 검사", async () => {
     const user = userEvent.setup();
     setup(conflict());

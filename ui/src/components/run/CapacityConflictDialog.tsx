@@ -151,7 +151,7 @@ function Body({
                   <th scope="col" className="py-0.5 text-left font-normal">
                     {g.colWorker}
                   </th>
-                  <th scope="col" className="py-0.5 text-right font-normal">
+                  <th scope="col" className="whitespace-nowrap py-0.5 pl-2 text-right font-normal">
                     {g.colCapacity}
                   </th>
                 </tr>
@@ -159,7 +159,7 @@ function Body({
               <tbody>
                 {parsed.map(({ w, n }) => (
                   <tr key={w.worker_id}>
-                    <td className="py-1 align-top">
+                    <td className="break-words py-1 align-top [overflow-wrap:anywhere]">
                       {w.hostname}
                       {w.label && <span className="text-slate-500">{` · ${w.label}`}</span>}
                       {(hostCount.get(w.hostname) ?? 0) > 1 && ` (${w.worker_id})`}
@@ -169,7 +169,7 @@ function Body({
                         </span>
                       )}
                     </td>
-                    <td className="py-1 text-right">
+                    <td className="whitespace-nowrap py-1 pl-2 text-right">
                       <input
                         type="number"
                         inputMode="numeric"
