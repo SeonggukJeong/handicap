@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>풀 용량 부족 팝업 · y축 K·M — 목업 (usage-fixes 조각 1)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color: #0f172a; background: #f1f5f9; font-size: 14px; }
+  h1 { font-size: 18px; margin: 24px 24px 4px; }
+  .lead { margin: 0 24px 16px; color: #475569; font-size: 13px; }
+  .row { display: flex; gap: 24px; padding: 0 24px 32px; flex-wrap: wrap; }
+  .frame { width: 640px; }
+  .cap { font-weight: 600; margin: 0 0 8px; }
+  .cap small { font-weight: 400; color: #64748b; }
+  /* 뒤 화면(실행 설정, 흐리게) */
+  .screen { position: relative; height: 560px; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden; }
+  .bg { padding: 16px; color: #334155; }
+  .bg h3 { margin: 0 0 12px; font-size: 16px; }
+  .bg .fld { height: 30px; border: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 10px; background: #f8fafc; }
+  .bg .sec { font-size: 11px; letter-spacing: .06em; color: #64748b; margin: 14px 0 6px; text-transform: uppercase; }
+  .dim { position: absolute; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  /* Modal.tsx 패널 그대로 */
+  .panel { background: #fff; border-radius: 8px; box-shadow: 0 20px 25px -5px rgba(0,0,0,.15), 0 8px 10px -6px rgba(0,0,0,.1); width: 100%; display: flex; flex-direction: column; }
+  .panel.sm { max-width: 28rem; }
+  .panel.md { max-width: 34rem; }
+  .ph { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #e2e8f0; padding: 12px 16px; }
+  .ph h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .x { color: #64748b; padding: 2px 8px; border-radius: 4px; }
+  .pb { padding: 16px; }
+  .pb p { margin: 0 0 12px; line-height: 1.5; }
+  .note { font-size: 12px; color: #475569; }
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+  .btn { border-radius: 6px; padding: 7px 12px; font-size: 14px; border: 1px solid transparent; font-family: inherit; }
+  .primary { background: #4f46e5; color: #fff; }
+  .secondary { background: #fff; color: #0f172a; border-color: #cbd5e1; }
+  .warn { background: #fff; color: #b45309; border-color: #fcd34d; }
+  .ghost { background: transparent; color: #475569; }
+  /* 안 B 카드 */
+  .choice { display: block; width: 100%; text-align: left; border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; background: #fff; font-family: inherit; }
+  .choice b { display: block; font-size: 14px; margin-bottom: 2px; }
+  .choice span { font-size: 12px; color: #475569; }
+  .choice.rec { border-color: #a5b4fc; background: #eef2ff; }
+  .choice.rec b { color: #3730a3; }
+  .choice.risk b { color: #b45309; }
+  .tag { font-size: 11px; color: #4f46e5; font-weight: 600; margin-left: 6px; }
+  /* 축 비교 */
+  .charts { display: flex; gap: 24px; padding: 0 24px 40px; flex-wrap: wrap; }
+  .chart { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; width: 420px; }
+  .chart .t { font-weight: 600; margin-bottom: 6px; }
+  svg text { font-family: inherit; }
+</style>
+</head>
+<body>
+
+<h1>① 풀 용량 부족 — 화면 가운데 팝업</h1>
+<p class="lead">실행 설정·run 상세 「동일 설정 즉시 재실행」·run 목록 「재실행」 세 곳이 같은 팝업을 띄운다. 뒤 화면은 어둡게 덮이고, 고르기 전에는 조작할 수 없다(Esc·바깥 클릭·✕ = 취소). 예: 고정 VU 1,200 요청, 풀 용량 800 VU.</p>
+
+<div class="row">
+  <div class="frame">
+    <p class="cap">안 A — 작은 창, 버튼 한 줄 <small>(지금 글을 그대로 옮김)</small></p>
+    <div class="screen">
+      <div class="bg">
+        <h3>실행 설정</h3>
+        <div class="sec">부하</div><div class="fld"></div><div class="fld"></div>
+        <div class="sec">환경</div><div class="fld"></div>
+        <div class="sec">측정</div><div class="fld"></div><div class="fld"></div>
+        <div class="sec">고급</div><div class="fld"></div>
+      </div>
+      <div class="dim">
+        <div class="panel sm" role="dialog">
+          <div class="ph"><h2>풀 용량 부족</h2><span class="x">✕</span></div>
+          <div class="pb">
+            <p>요청한 1200 VU는 현재 풀 용량 800 VU를 초과합니다.</p>
+            <div class="btns">
+              <button class="btn ghost">취소</button>
+              <button class="btn warn">용량 무시하고 강행</button>
+              <button class="btn primary">800 VU로 줄여 진행</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="frame">
+    <p class="cap">안 B — 고를 것을 카드로, 무슨 일이 생기는지 한 줄씩 <small>(새 설명 글)</small></p>
+    <div class="screen">
+      <div class="bg">
+        <h3>실행 설정</h3>
+        <div class="sec">부하</div><div class="fld"></div><div class="fld"></div>
+        <div class="sec">환경</div><div class="fld"></div>
+        <div class="sec">측정</div><div class="fld"></div><div class="fld"></div>
+        <div class="sec">고급</div><div class="fld"></div>
+      </div>
+      <div class="dim">
+        <div class="panel md" role="dialog">
+          <div class="ph"><h2>풀 용량 부족</h2><span class="x">✕</span></div>
+          <div class="pb">
+            <p>요청한 1200 VU는 현재 풀 용량 800 VU를 초과합니다. 어떻게 실행할지 고르세요.</p>
+            <button class="choice rec"><b>800 VU로 줄여 진행<span class="tag">권장</span></b><span>설정보다 낮은 부하로 실행합니다. 부하기는 제 용량 안에서 돕니다.</span></button>
+            <button class="choice risk"><b>용량 무시하고 강행</b><span>1200 VU 그대로 보냅니다. 부하기가 과부하되어 실제 부하가 목표에 못 미칠 수 있습니다.</span></button>
+            <div class="btns"><button class="btn ghost">취소</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h1>① ′ 안 B 고친 안 — 용량을 늘리는 길과 「그대로 실행」의 뜻을 함께 (사용자 피드백 2026-12-15)</h1>
+<p class="lead">「풀 용량을 늘려서 하려면 어떻게 해야 하는지 알 수 없다 · 강행은 초보자가 절대 고르면 안 될 것처럼 보인다」를 반영. 풀 용량 = 연결된 부하기마다 정해 둔 VU 상한의 합(기본 한 대 1000 VU — 잰 한계가 아니라 미리 정한 값).</p>
+<div class="row">
+  <div class="frame" style="width:700px">
+    <p class="cap">안 B′ <small>(예: 부하기 2대, 합계 800 VU, 요청 1,200 VU)</small></p>
+    <div class="screen" style="height:620px">
+      <div class="bg">
+        <h3>실행 설정</h3>
+        <div class="sec">부하</div><div class="fld"></div><div class="fld"></div>
+        <div class="sec">환경</div><div class="fld"></div>
+        <div class="sec">측정</div><div class="fld"></div><div class="fld"></div>
+      </div>
+      <div class="dim">
+        <div class="panel md" role="dialog" style="max-width:36rem">
+          <div class="ph"><h2>풀 용량 부족</h2><span class="x">✕</span></div>
+          <div class="pb">
+            <p>요청한 1,200 VU가 연결된 부하기 2대의 용량 합계 800 VU보다 많습니다.<br>
+            <span class="note">용량은 부하기마다 미리 정해 둔 상한이고(기본 1000 VU), 그 PC가 실제로 버틸 수 있는 한계를 잰 값은 아닙니다.</span></p>
+            <button class="choice rec"><b>800 VU로 줄여 진행<span class="tag">권장</span></b><span>설정보다 낮은 부하로 실행합니다. 부하기마다 정해 둔 용량 안에서 돕니다.</span></button>
+            <button class="choice"><b>1,200 VU 그대로 실행</b><span>정해 둔 용량보다 많이 맡깁니다. 부하기가 감당하지 못하면 실제 부하가 목표보다 낮아질 수 있고, 그랬는지는 리포트의 「부하기 상태」에 「부하기 과부하」로 표시됩니다.</span></button>
+            <div style="border-top:1px solid #e2e8f0; margin:6px 0 10px; padding-top:10px">
+              <b style="font-size:13px">용량을 늘려서 실행하려면</b>
+              <ul style="margin:4px 0 0; padding-left:18px; font-size:12px; color:#475569; line-height:1.6">
+                <li>부하기 PC를 더 연결하거나,</li>
+                <li><a href="#" style="color:#4f46e5">연결된 워커 ↗</a>(새 탭) 화면에서 부하기의 「용량 조정」으로 상한을 올린 뒤 다시 실행을 누르세요. 바꾼 용량은 바로 반영됩니다.</li>
+              </ul>
+            </div>
+            <div class="btns"><button class="btn ghost">취소</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h1>① ″ 안 B″ — 용량을 팝업 안에서 바로 조정 (사용자 결정 2026-12-15, <u>이 안이 시각 기준</u>)</h1>
+<p class="lead">새 탭 링크(B′) 대신: 데스크톱 앱(Windows)에서 새 창 동작을 보장할 수 없어서. 목록 = 유휴·비우지 않은 부하기. 칸 처음 값 = 지금 용량(수동 조정값 ?? 부하기가 선언한 값). 「용량 바꾸고 다시 실행」 = 바뀐 칸만 저장 → 같은 설정으로 다시 실행(그대로 실행 아님). 또 모자라면 팝업이 새 숫자로 다시 뜬다.</p>
+<div class="row">
+  <div class="frame" style="width:700px">
+    <p class="cap">안 B″ <small>(예: 부하기 2대, 합계 800 VU, 요청 1,200 VU — PC-B 칸을 800으로 바꾸는 중)</small></p>
+    <div class="screen" style="height:700px">
+      <div class="bg">
+        <h3>실행 설정</h3>
+        <div class="sec">부하</div><div class="fld"></div><div class="fld"></div>
+        <div class="sec">환경</div><div class="fld"></div>
+      </div>
+      <div class="dim">
+        <div class="panel md" role="dialog" style="max-width:36rem">
+          <div class="ph"><h2>풀 용량 부족</h2><span class="x">✕</span></div>
+          <div class="pb">
+            <p>요청한 1,200 VU가 부하기 2대의 용량 합계 800 VU보다 많습니다.<br>
+            <span class="note">용량은 부하기마다 미리 정해 둔 상한이고(기본 1000 VU), 그 PC가 실제로 버틸 수 있는 한계를 잰 값은 아닙니다.</span></p>
+            <button class="choice rec"><b>800 VU로 줄여 진행<span class="tag">권장</span></b><span>설정보다 낮은 부하로 실행합니다. 부하기마다 정해 둔 용량 안에서 돕니다.</span></button>
+            <button class="choice"><b>1,200 VU 그대로 실행</b><span>정해 둔 용량보다 많이 맡깁니다. 부하기가 감당하지 못하면 실제 부하가 목표보다 낮아질 수 있고, 그랬는지는 리포트의 「부하기 상태」에 「부하기 과부하」로 표시됩니다.</span></button>
+            <div style="border-top:1px solid #e2e8f0; margin:6px 0 10px; padding-top:10px">
+              <b style="font-size:13px">용량을 늘려서 실행하려면</b>
+              <p class="note" style="margin:2px 0 8px">부하기의 용량을 올리세요. 합계가 1,200 VU 이상이면 그대로 실행됩니다. 부하기 PC를 더 연결해도 됩니다.</p>
+              <table style="width:100%; border-collapse:collapse; font-size:13px">
+                <tr style="color:#64748b; font-size:12px"><td style="padding:2px 0">부하기</td><td style="text-align:right; padding:2px 0">용량 (VU)</td></tr>
+                <tr><td style="padding:4px 0">PC-A <span style="color:#64748b">· 3층 회의실</span></td><td style="text-align:right"><input value="400" style="width:90px; text-align:right; border:1px solid #cbd5e1; border-radius:6px; padding:3px 6px; font:inherit"></td></tr>
+                <tr><td style="padding:4px 0">PC-B</td><td style="text-align:right"><input value="800" style="width:90px; text-align:right; border:1px solid #6366f1; border-radius:6px; padding:3px 6px; font:inherit; box-shadow:0 0 0 2px #e0e7ff"></td></tr>
+              </table>
+              <p class="note" style="margin:6px 0 8px; color:#334155">바꾼 뒤 합계 1,200 VU</p>
+              <div class="btns" style="justify-content:flex-start"><button class="btn secondary">용량 바꾸고 다시 실행</button></div>
+              <p class="note" style="margin:6px 0 0">바꾼 용량은 이 run만이 아니라 그 부하기에 계속 남습니다(「연결된 워커」 화면에서 되돌릴 수 있습니다).</p>
+            </div>
+            <div class="btns"><button class="btn ghost">취소</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h1>② y축 큰 숫자 — K·M 표기 (응답 코드 그래프, 총 3,480,000건)</h1>
+<p class="lead">1,000 미만은 그대로, 1,000 이상은 K·M·B. 마우스를 올렸을 때 보이는 값(툴팁)은 지금처럼 전체 숫자.</p>
+<div class="charts">
+  <div class="chart">
+    <div class="t">지금 — 축 폭 60px, 숫자 그대로 (왼쪽이 잘림 · 그림은 설명용, 실제 모양은 화면에서 잰다)</div>
+    <svg width="396" height="220">
+      <g font-size="15" fill="#64748b" text-anchor="end">
+        <text x="56" y="24">3500000</text><text x="56" y="70">2500000</text><text x="56" y="116">1500000</text><text x="56" y="162">500000</text><text x="56" y="204">0</text>
+      </g>
+      <g stroke="#e2e8f0" stroke-dasharray="3 3"><line x1="62" y1="20" x2="390" y2="20"/><line x1="62" y1="66" x2="390" y2="66"/><line x1="62" y1="112" x2="390" y2="112"/><line x1="62" y1="158" x2="390" y2="158"/><line x1="62" y1="200" x2="390" y2="200"/></g>
+      <rect x="90" y="30" width="110" height="170" fill="#16a34a"/>
+      <rect x="250" y="190" width="110" height="10" fill="#16a34a"/>
+      <g font-size="12" fill="#64748b" text-anchor="middle"><text x="145" y="216">200</text><text x="305" y="216">503</text></g>
+    </svg>
+  </div>
+  <div class="chart">
+    <div class="t">바꾼 뒤 — K·M</div>
+    <svg width="396" height="220">
+      <g font-size="12" fill="#64748b" text-anchor="end">
+        <text x="56" y="24">3.5M</text><text x="56" y="70">2.5M</text><text x="56" y="116">1.5M</text><text x="56" y="162">500K</text><text x="56" y="204">0</text>
+      </g>
+      <g stroke="#e2e8f0" stroke-dasharray="3 3"><line x1="62" y1="20" x2="390" y2="20"/><line x1="62" y1="66" x2="390" y2="66"/><line x1="62" y1="112" x2="390" y2="112"/><line x1="62" y1="158" x2="390" y2="158"/><line x1="62" y1="200" x2="390" y2="200"/></g>
+      <rect x="90" y="30" width="110" height="170" fill="#16a34a"/>
+      <rect x="250" y="190" width="110" height="10" fill="#16a34a"/>
+      <g font-size="12" fill="#64748b" text-anchor="middle"><text x="145" y="216">200</text><text x="305" y="216">503</text></g>
+    </svg>
+  </div>
+</div>
+
+</body>
+</html>
