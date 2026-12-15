@@ -49,6 +49,7 @@ describe("CompareTimeSeriesChart compactY", () => {
       />,
     );
     const text = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(text).toMatch(/\d{7}/);
     expect(text).not.toMatch(/M/);
   });
   it("compacts tick numbers when compactY is on", () => {

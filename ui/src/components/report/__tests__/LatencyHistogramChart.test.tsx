@@ -35,4 +35,17 @@ describe("LatencyHistogramChart", () => {
     );
     expect(screen.getByRole("region", { name: /지연 분포/ })).toHaveTextContent("1.0 ms");
   });
+
+  it("compacts large count ticks on the y-axis", () => {
+    const { container } = render(
+      <LatencyHistogramChart
+        width={400}
+        height={200}
+        buckets={[{ lower_us: 1_000, upper_us: 2_000, count: 3_500_000 }]}
+      />,
+    );
+    const text = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(text).toMatch(/\dM/);
+    expect(text).not.toMatch(/\d{7}/);
+  });
 });

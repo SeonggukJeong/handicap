@@ -59,4 +59,32 @@ describe("ActiveVuChart", () => {
       screen.getByRole("group", { name: ko.report.activeVuViewToggleLabel }),
     ).toBeInTheDocument();
   });
+
+  it("compacts large VU ticks in 합계 and 워커별 views", async () => {
+    const user = userEvent.setup();
+    const bigMerged: ActiveVuSample[] = [
+      { ts_second: 100, desired: 3_500_000, actual: 3_000_000 },
+      { ts_second: 101, desired: 3_500_000, actual: 3_500_000 },
+    ];
+    const bigWorkers: WorkerActiveVuSeries[] = [
+      {
+        worker_id: "01HWORKERA000000000000000",
+        samples: [{ ts_second: 100, desired: 2_000_000, actual: 1_500_000 }],
+      },
+      {
+        worker_id: "01HWORKERB000000000000000",
+        samples: [{ ts_second: 100, desired: 1_500_000, actual: 1_500_000 }],
+      },
+    ];
+    const { container } = render(
+      <ActiveVuChart series={bigMerged} byWorker={bigWorkers} width={400} height={200} />,
+    );
+    const total = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(total).toMatch(/\dM/);
+    expect(total).not.toMatch(/\d{7}/);
+    await user.click(screen.getByRole("button", { name: ko.report.activeVuViewByWorker }));
+    const by = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(by).toMatch(/\dM/);
+    expect(by).not.toMatch(/\d{7}/);
+  });
 });

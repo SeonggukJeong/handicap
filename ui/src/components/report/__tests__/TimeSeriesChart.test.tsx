@@ -44,4 +44,22 @@ describe("TimeSeriesChart", () => {
       "text-sm font-semibold text-slate-700 mb-2",
     );
   });
+
+  it("compacts large y-axis ticks", () => {
+    const { container } = render(
+      <TimeSeriesChart
+        title="RPS"
+        yLabel="req/s"
+        data={[
+          { ts_second: 100, value: 0 },
+          { ts_second: 101, value: 3_500_000 },
+        ]}
+        width={400}
+        height={200}
+      />,
+    );
+    const text = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(text).toMatch(/\dM/);
+    expect(text).not.toMatch(/\d{7}/);
+  });
 });

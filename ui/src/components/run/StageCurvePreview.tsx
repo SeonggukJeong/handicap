@@ -1,5 +1,6 @@
 import { Line, LineChart, ResponsiveContainer, XAxis, YAxis } from "recharts";
 import type { Stage } from "../../api/schemas";
+import { formatAxisTick } from "../report/axisTick";
 
 /** Cumulative control points for the piecewise-linear rate curve: starts at
  *  (0, 0), then one point per stage at (sum of durations so far, stage target).
@@ -35,7 +36,7 @@ export function StageCurvePreview({
   const chart = (
     <LineChart data={data} width={width} height={height}>
       <XAxis dataKey="t" type="number" unit="s" />
-      <YAxis dataKey="rate" type="number" unit={unit} />
+      <YAxis dataKey="rate" type="number" unit={unit} tickFormatter={formatAxisTick} />
       <Line type="linear" dataKey="rate" stroke="#2563eb" dot={false} isAnimationActive={false} />
     </LineChart>
   );

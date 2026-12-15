@@ -1483,6 +1483,26 @@ describe("RunDialog — open-loop mode (S-C)", () => {
     expect(screen.getByRole("button", { name: "실행하기" })).toBeDisabled();
   });
 
+  it("간단 모드 곡선 카드: closed 미리보기 눈금은 VU, open은 rps", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await toDetailed(user);
+    await user.click(screen.getByRole("radio", { name: "곡선" }));
+    await user.click(screen.getByRole("radio", { name: "간단" }));
+    const card = screen.getByText(ko.runDialog.curveCardTitle).closest("div")!;
+    const closedText = card.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(closedText).toContain("VU");
+    expect(closedText).not.toContain("rps");
+
+    await user.click(screen.getByRole("radio", { name: "상세" }));
+    await user.click(screen.getByRole("radio", { name: /도착률/ }));
+    await user.click(screen.getByRole("radio", { name: "간단" }));
+    const openCard = screen.getByText(ko.runDialog.curveCardTitle).closest("div")!;
+    const openText = openCard.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(openText).toContain("rps");
+    expect(openText).not.toContain("VU");
+  });
+
   it("closed+curve: Run disabled when graceful cap is invalid (gracefulCapInvalid 게이트, §B9)", async () => {
     const user = userEvent.setup();
     renderDialog();

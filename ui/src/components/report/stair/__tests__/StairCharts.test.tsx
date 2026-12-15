@@ -50,7 +50,8 @@ describe("StairCurveChart", () => {
     const { container } = render(<StairCurveChart steps={golden.steps} width={600} height={260} />);
     const ds = dots(container);
     for (const d of ds) expect(d.closest("[clip-path]")).toBeNull();
-    const anchorOf = (d: Element) => d.parentElement?.querySelector("text")?.getAttribute("text-anchor");
+    const anchorOf = (d: Element) =>
+      d.parentElement?.querySelector("text")?.getAttribute("text-anchor");
     expect(anchorOf(ds[0])).toBe("start");
     expect(anchorOf(ds[ds.length - 1])).toBe("end");
     expect(anchorOf(ds[1])).toBe("middle");
@@ -157,6 +158,30 @@ describe("StairCurveChart", () => {
 });
 
 describe("StairBandChart", () => {
+  it("왼쪽 축은 큰 값을 K·M으로, 오른쪽 p99(ms) 축은 그대로 둔다", () => {
+    const seconds = golden.seconds.map((x, i) =>
+      i === 3 ? { ...x, count: 5, launched: 3_500_000, p99_us: 5_000_000 } : x,
+    );
+    const { container } = render(
+      <StairBandChart
+        seconds={seconds}
+        bands={golden.bands}
+        targetLine={golden.target_line}
+        steps={golden.steps}
+        width={800}
+        height={300}
+      />,
+    );
+    const axes = container.querySelectorAll(".recharts-yAxis");
+    expect(axes).toHaveLength(2);
+    const left = axes[0].textContent ?? "";
+    const right = axes[1].textContent ?? "";
+    expect(left).toMatch(/\dM/);
+    expect(left).not.toMatch(/\d{7}/);
+    expect(right).toContain("10000");
+    expect(right).not.toMatch(/K/);
+  });
+
   it("띠 rect 수 = bands 수, 목표선 path 존재, 범례", () => {
     const { container } = render(
       <StairBandChart

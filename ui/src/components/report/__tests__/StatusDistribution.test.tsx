@@ -22,7 +22,7 @@ describe("StatusDistribution", () => {
       <StatusDistribution width={400} height={200} distribution={{ "200": 3500000 }} />,
     );
     const text = container.querySelector(".recharts-yAxis")?.textContent ?? "";
-    expect(text).toMatch(/\dM/);
+    expect(text).toContain("1.8M");
     expect(text).not.toMatch(/\d{7}/);
   });
 });

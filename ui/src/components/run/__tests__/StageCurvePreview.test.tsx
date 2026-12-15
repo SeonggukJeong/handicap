@@ -57,3 +57,18 @@ describe("StageCurvePreview unit", () => {
     expect(text).not.toContain("rps");
   });
 });
+
+describe("StageCurvePreview compact ticks", () => {
+  it("compacts large targets and keeps the unit after the compact number", () => {
+    const { container } = render(
+      <StageCurvePreview
+        stages={[{ target: 3_500_000, duration_seconds: 30 }]}
+        width={300}
+        height={120}
+      />,
+    );
+    const text = container.querySelector(".recharts-yAxis")?.textContent ?? "";
+    expect(text).toMatch(/\dM rps/);
+    expect(text).not.toMatch(/\d{7}/);
+  });
+});
