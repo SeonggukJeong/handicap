@@ -68,7 +68,7 @@ describe("CompareTimeSeriesChart compactY", () => {
     expect(text).toMatch(/M/);
     expect(text).not.toMatch(/3500000/);
   });
-  it("축 폭: compactY 켜면 76(라벨과 안 겹침), 끄면 기본 60 그대로", () => {
+  it("축 폭: compactY와 상관없이 76 — 위아래로 쌓인 겹쳐 보기 그래프의 같은 초가 같은 x에", () => {
     const tickW = (compactY: boolean) => {
       const { container, unmount } = render(
         <CompareTimeSeriesChart
@@ -88,6 +88,6 @@ describe("CompareTimeSeriesChart compactY", () => {
       return v;
     };
     expect(tickW(true)).toBe("76");
-    expect(tickW(false)).toBe("60");
+    expect(tickW(false)).toBe("76");
   });
 });
