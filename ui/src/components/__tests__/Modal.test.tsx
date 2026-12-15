@@ -67,3 +67,63 @@ describe("Modal", () => {
     expect(trigger).toHaveFocus();
   });
 });
+
+describe("Modal restoreFocusTo·size md", () => {
+  it("restoreFocusTo가 요소를 주면 닫은 뒤 그 요소에 초점", async () => {
+    const user = userEvent.setup();
+    function H() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            open
+          </button>
+          <button type="button">other</button>
+          <Modal
+            open={open}
+            onClose={() => setOpen(false)}
+            title="t"
+            restoreFocusTo={() => screen.getByRole("button", { name: "other" })}
+          >
+            <p>c</p>
+          </Modal>
+        </div>
+      );
+    }
+    render(<H />);
+    await user.click(screen.getByRole("button", { name: "open" }));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "other" })).toHaveFocus();
+  });
+
+  it("restoreFocusTo가 null이면 기존 동작", async () => {
+    const user = userEvent.setup();
+    function H() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            open
+          </button>
+          <Modal open={open} onClose={() => setOpen(false)} title="t" restoreFocusTo={() => null}>
+            <p>c</p>
+          </Modal>
+        </div>
+      );
+    }
+    render(<H />);
+    const trigger = screen.getByRole("button", { name: "open" });
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    expect(trigger).toHaveFocus();
+  });
+
+  it("size md는 max-w-xl", async () => {
+    render(
+      <Modal open onClose={() => {}} title="t" size="md">
+        <p>c</p>
+      </Modal>,
+    );
+    expect(screen.getByRole("dialog").className).toContain("max-w-xl");
+  });
+});

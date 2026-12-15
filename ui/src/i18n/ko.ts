@@ -440,6 +440,62 @@ export const ko = {
     overHintOpen: (achievable: number) =>
       `동시 요청 수(슬롯)가 풀 용량 ${achievable} VU를 초과합니다 — 줄이거나 강행하세요`,
     dialogTitle: "풀 용량 부족",
+    // 용량 부족 팝업(usage-fixes 1) — 모드: fixed 고정 VU / open 도착률 / curve VU 곡선.
+    body: (mode: "fixed" | "open" | "curve", req: number, ach: number, n: number | null) => {
+      const r = req.toLocaleString("ko-KR");
+      const a = ach.toLocaleString("ko-KR");
+      const cap = n === null ? "" : `부하기 ${n}대의 `;
+      const head =
+        mode === "open"
+          ? `동시 요청 수 ${r}개가`
+          : mode === "curve"
+            ? `곡선 최고점 ${r} VU가`
+            : `요청한 ${r} VU가`;
+      return `${head} ${cap}용량 합계 ${a} VU보다 많습니다.`;
+    },
+    // 「기본 1000 VU」 출처: crates/worker/src/lib.rs `--capacity-vus`,
+    // desktop/src-tauri/src/role.rs `SELF_WORKER_CAPACITY_VUS` — 둘 중 하나가 바뀌면 이 문구도 바꾼다.
+    note: "용량은 부하기마다 미리 정해 둔 상한이고(기본 1000 VU), 그 PC가 실제로 버틸 수 있는 한계를 잰 값은 아닙니다.",
+    recommendedTag: "권장",
+    reduceTitle: (mode: "fixed" | "open" | "curve", ach: number) => {
+      const a = ach.toLocaleString("ko-KR");
+      return mode === "open"
+        ? `동시 요청 ${a}개로 줄여 진행`
+        : mode === "curve"
+          ? `최고점 ${a} VU로 줄여 진행`
+          : `${a} VU로 줄여 진행`;
+    },
+    reduceDesc: (mode: "fixed" | "open" | "curve") =>
+      mode === "open"
+        ? "동시 요청 수만 줄입니다. 목표 도착률은 그대로라, 응답이 느리면 보내지 못한 요청이 늘 수 있습니다."
+        : mode === "curve"
+          ? "곡선 전체를 같은 비율로 낮춰 실행합니다. 각 단계가 설정보다 낮아집니다."
+          : "설정보다 낮은 부하로 실행합니다. 부하기마다 정해 둔 용량 안에서 돕니다.",
+    forceTitle: (mode: "fixed" | "open" | "curve", req: number) => {
+      const r = req.toLocaleString("ko-KR");
+      return mode === "open"
+        ? `동시 요청 ${r}개 그대로 실행`
+        : mode === "curve"
+          ? `최고점 ${r} VU 곡선 그대로 실행`
+          : `${r} VU 그대로 실행`;
+    },
+    forceDesc:
+      "정해 둔 용량보다 많이 맡깁니다. 부하기가 감당하지 못하면 실제 부하가 목표보다 낮아질 수 있고, 그랬는지는 리포트의 「부하기 상태」에 「부하기 과부하」로 표시됩니다.",
+    raiseTitle: "용량을 늘려서 실행하려면",
+    raiseGuide: (req: number) =>
+      `부하기의 용량을 올리세요. 합계가 ${req.toLocaleString("ko-KR")} VU 이상이면 그대로 실행됩니다. 부하기 PC를 더 연결해도 됩니다.`,
+    colWorker: "부하기",
+    colCapacity: "용량 (VU)",
+    capacityInputAria: (name: string) => `${name} 용량 (VU)`,
+    sumAfter: (sum: number | null) =>
+      sum === null ? "바꾼 뒤 합계 —" : `바꾼 뒤 합계 ${sum.toLocaleString("ko-KR")} VU`,
+    raiseButton: "용량 바꾸고 다시 실행",
+    persistNote:
+      "바꾼 용량은 이 run만이 아니라 그 부하기에 계속 남습니다(「연결된 워커」 화면에서 되돌릴 수 있습니다).",
+    listError:
+      "부하기 목록을 불러오지 못했습니다. 「연결된 워커」 화면의 「용량 조정」으로도 바꿀 수 있습니다.",
+    noIdle: "지금 용량을 바꿀 수 있는 유휴 부하기가 없습니다.",
+    outOfRange: "1 이상 1,000,000 이하의 정수",
     // closed-loop dialog body
     dialogBody: (achievable: number, requested: number) =>
       `요청한 ${requested} VU는 현재 풀 용량 ${achievable} VU를 초과합니다.`,

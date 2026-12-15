@@ -13,21 +13,26 @@ export function Modal({
   title,
   size,
   dismissible = true,
+  restoreFocusTo,
   children,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
-  /** "sm" = 입력 한 칸짜리 작은 창(폭 28rem). 없으면 기존 폭. */
-  size?: "sm";
+  /** "sm" = 입력 한 칸짜리 작은 창(폭 28rem), "md" = 카드·표가 든 창(폭 36rem). 없으면 기존 폭. */
+  size?: "sm" | "md";
   /** false면 Escape·바깥 클릭·✕로 닫히지 않는다(✕는 비활성). 처리 중인 창에 쓴다. */
   dismissible?: boolean;
+  /** 닫을 때 초점을 돌려줄 요소. null이거나 없으면 열기 직전 초점 요소로. */
+  restoreFocusTo?: () => HTMLElement | null;
   children: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   const dismissibleRef = useRef(dismissible);
+  const restoreFocusToRef = useRef(restoreFocusTo);
   useEffect(() => {
+    restoreFocusToRef.current = restoreFocusTo;
     onCloseRef.current = onClose;
     dismissibleRef.current = dismissible;
   });
@@ -66,7 +71,8 @@ export function Modal({
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
-      previouslyFocused?.focus?.();
+      const target = restoreFocusToRef.current?.() ?? previouslyFocused;
+      target?.focus?.();
     };
   }, [open]);
 
@@ -84,7 +90,7 @@ export function Modal({
         aria-label={title}
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
-        className={`flex max-h-[85vh] w-full ${size === "sm" ? "max-w-md" : "max-w-3xl"} flex-col rounded-lg bg-white shadow-xl outline-none`}
+        className={`flex max-h-[85vh] w-full ${size === "sm" ? "max-w-md" : size === "md" ? "max-w-xl" : "max-w-3xl"} flex-col rounded-lg bg-white shadow-xl outline-none`}
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
           <h2 className="text-base font-semibold">{title}</h2>
