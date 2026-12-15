@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api } from "../api/client";
+import { api, PoolCapacityError } from "../api/client";
 import { withExplicitBasis } from "../api/latencyBasis";
 import { downloadFile } from "../api/download";
 import {
@@ -24,6 +24,7 @@ import { Input } from "../components/ui/Input";
 import { Breadcrumb } from "../components/Breadcrumb";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RerunCapacityGuard } from "../components/run/RerunCapacityGuard";
 import { RunDialog } from "../components/run/RunDialog";
 import { RunListControls } from "../components/run/RunListControls";
 import { StatusBadge } from "../components/StatusBadge";
@@ -62,6 +63,7 @@ export function ScenarioRunsPage() {
   const scenario = useScenario(id);
   const runs = useScenarioRuns(id);
   const createRun = useCreateRun();
+  const rerunBtnRef = useRef<HTMLButtonElement | null>(null);
   const jenniferQ = useJenniferConnection();
   const updateLabel = useUpdateRunLabel();
   const [showDialog, setShowDialog] = useState(false);
@@ -230,11 +232,16 @@ export function ScenarioRunsPage() {
         </div>
       )}
 
-      {createRun.error && (
+      {createRun.error && !(createRun.error instanceof PoolCapacityError) && (
         <Callout variant="error" role="alert" className="mb-4">
           재실행 실패: {(createRun.error as Error).message}
         </Callout>
       )}
+      <RerunCapacityGuard
+        mutation={createRun}
+        onCreated={(runId) => navigate(`/runs/${runId}`)}
+        restoreFocusTo={() => rerunBtnRef.current}
+      />
 
       {updateLabel.error && (
         <Callout variant="error" role="alert" className="mb-4">
@@ -499,7 +506,8 @@ export function ScenarioRunsPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
+                                onClick={(e) => {
+                                  rerunBtnRef.current = e.currentTarget;
                                   createRun.mutate(
                                     {
                                       scenarioId: r.scenario_id,

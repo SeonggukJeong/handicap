@@ -38,6 +38,8 @@ import { setupLiveView } from "../components/run/setupLive";
 import { resolveForDisplay } from "../scenario/template";
 import { RunVuCell } from "../components/run/RunVuCell";
 import { deriveLoadMode, fixedTarget } from "../components/run/loadModel";
+import { RerunCapacityGuard } from "../components/run/RerunCapacityGuard";
+import { PoolCapacityError } from "../api/client";
 import { StairLivePanel } from "../components/run/StairLivePanel";
 import { Callout } from "../components/ui/Callout";
 import { PageSection } from "../components/ui/PageSection";
@@ -59,6 +61,7 @@ export function RunDetailPage() {
   const run = useRun(id);
   const abort = useAbortRun(id ?? "");
   const createRun = useCreateRun();
+  const rerunBtnRef = useRef<HTMLButtonElement>(null);
   const createPreset = useCreatePreset(run.data?.scenario_id ?? "");
   const updateLabel = useUpdateRunLabel();
   // run-identity Task 7: 라벨 인라인 편집(US4) — ScenarioEditPage 이름-편집 캐넌(로컬
@@ -230,6 +233,7 @@ export function RunDetailPage() {
             <>
               <button
                 type="button"
+                ref={rerunBtnRef}
                 onClick={() =>
                   createRun.mutate(
                     {
@@ -308,11 +312,16 @@ export function RunDetailPage() {
         </Callout>
       )}
 
-      {createRun.error && (
+      {createRun.error && !(createRun.error instanceof PoolCapacityError) && (
         <Callout variant="error" role="alert" className="mb-4">
           재실행 실패: {(createRun.error as Error).message}
         </Callout>
       )}
+      <RerunCapacityGuard
+        mutation={createRun}
+        onCreated={(runId) => navigate(`/runs/${runId}`)}
+        restoreFocusTo={() => rerunBtnRef.current}
+      />
       {createPreset.error && (
         <Callout variant="error" role="alert" className="mb-4">
           프리셋 저장 실패: {(createPreset.error as Error).message}

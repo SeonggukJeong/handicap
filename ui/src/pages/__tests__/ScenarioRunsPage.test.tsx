@@ -1033,3 +1033,162 @@ describe("ScenarioRunsPage — 긴 시나리오 이름 (editor-long-name-header)
     );
   });
 });
+
+describe("ScenarioRunsPage — 즉시 재실행 풀 용량 팝업 (usage-fixes 1)", () => {
+  const conflictBody = (ach: number, req: number) => ({
+    error: "capacity exceeded",
+    achievable_vus: ach,
+    requested_vus: req,
+  });
+  const bigRun = () =>
+    runRow({
+      profile: { vus: 20, ramp_up_seconds: 1, duration_seconds: 8, loop_breakdown_cap: 256 },
+      label: "이전 라벨",
+    });
+  /** run POST 응답을 차례로 돌려주는 목 — 마지막 응답은 반복한다. */
+  function sequencePosts(responses: Array<() => Promise<Response>>) {
+    let n = 0;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.split("?")[0]!.endsWith("/api/runs") && init?.method === "POST") {
+        const r = responses[Math.min(n, responses.length - 1)]!;
+        n++;
+        return r();
+      }
+      if (u.endsWith("/api/scenarios/S1"))
+        return Promise.resolve(
+          jsonResponse({
+            id: "S1",
+            name: "demo",
+            yaml: SCENARIO_YAML,
+            version: 1,
+            created_at: 1,
+            updated_at: 1,
+            group: null,
+          }),
+        );
+      if (u.endsWith("/api/scenarios/S1/runs"))
+        return Promise.resolve(jsonResponse({ runs: [bigRun()] }));
+      if (u.endsWith("/api/datasets")) return Promise.resolve(jsonResponse({ datasets: [] }));
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+  }
+  const created = () => Promise.resolve(jsonResponse(runRow({ id: "R2", status: "pending" }), 201));
+  const conflict = (a: number, r: number) => () =>
+    Promise.resolve(jsonResponse(conflictBody(a, r), 409));
+  const runPosts = () =>
+    fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        typeof url === "string" &&
+        url.split("?")[0]!.endsWith("/api/runs") &&
+        (init as RequestInit | undefined)?.method === "POST",
+    );
+  const popup = () => screen.findByRole("dialog", { name: /풀 용량 부족/ });
+  const noPopup = () =>
+    waitFor(() => expect(screen.queryByRole("dialog", { name: /풀 용량 부족/ })).toBeNull());
+  const rerun = () => screen.findByRole("button", { name: "즉시 재실행" });
+
+  it("409 → 팝업(배너 없음) → 그대로 실행: ?force=true·같은 env·label·원래 profile → 새 run으로 이동하고 팝업은 닫힌다", async () => {
+    sequencePosts([conflict(10, 20), created]);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await rerun());
+    const dialog = await popup();
+    expect(screen.queryByText(/재실행 실패/)).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: /20 VU 그대로 실행/ }));
+    await waitFor(() => expect(screen.getByText("run page")).toBeInTheDocument());
+    expect(runPosts()).toHaveLength(2);
+    const second = runPosts()[1]!;
+    expect(String(second[0])).toContain("?force=true");
+    const body = JSON.parse((second[1] as RequestInit).body as string);
+    expect(body.profile.vus).toBe(20);
+    expect(body.env).toEqual({ BASE_URL: "http://x" });
+    expect(body.label).toBe("이전 라벨");
+    expect(screen.queryByRole("dialog", { name: /풀 용량 부족/ })).toBeNull();
+  });
+
+  it("409 → 줄여 진행: profile.vus 가 achievable", async () => {
+    sequencePosts([conflict(10, 20), created]);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await rerun());
+    const dialog = await popup();
+    await user.click(within(dialog).getByRole("button", { name: /10 VU로 줄여 진행/ }));
+    await waitFor(() => expect(runPosts()).toHaveLength(2));
+    const second = runPosts()[1]!;
+    expect(String(second[0])).not.toContain("force");
+    expect(JSON.parse((second[1] as RequestInit).body as string).profile.vus).toBe(10);
+  });
+
+  it("409 → 줄여 진행 → 2차 409(새 숫자) → 그대로 실행은 줄인 프로필로 force", async () => {
+    sequencePosts([conflict(10, 20), conflict(6, 10), created]);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await rerun());
+    let dialog = await popup();
+    await user.click(within(dialog).getByRole("button", { name: /10 VU로 줄여 진행/ }));
+    await waitFor(() =>
+      expect(screen.getByRole("dialog", { name: /풀 용량 부족/ })).toHaveTextContent(
+        /용량 합계 6 VU/,
+      ),
+    );
+    dialog = screen.getByRole("dialog", { name: /풀 용량 부족/ });
+    await user.click(within(dialog).getByRole("button", { name: /10 VU 그대로 실행/ }));
+    await waitFor(() => expect(runPosts()).toHaveLength(3));
+    const third = runPosts()[2]!;
+    expect(String(third[0])).toContain("?force=true");
+    expect(JSON.parse((third[1] as RequestInit).body as string).profile.vus).toBe(10);
+  });
+
+  it("409 → 줄여 진행이 500이면 팝업은 닫히고 「재실행 실패」 배너", async () => {
+    sequencePosts([
+      conflict(10, 20),
+      () => Promise.resolve(jsonResponse({ error: "서버가 터졌습니다" }, 500)),
+    ]);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await rerun());
+    const dialog = await popup();
+    await user.click(within(dialog).getByRole("button", { name: /10 VU로 줄여 진행/ }));
+    await noPopup();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/재실행 실패: .*서버가 터졌습니다/);
+  });
+
+  it("취소: POST 1회뿐·배너 없음·초점은 누른 즉시 재실행 버튼", async () => {
+    // 첫 POST 응답을 붙잡고 초점을 다른 곳으로 옮긴다 — jsdom은 disabled 버튼의 초점을 유지하므로 이렇게 안 하면 공허.
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    sequencePosts([() => held.then(() => jsonResponse(conflictBody(10, 20), 409))]);
+    const user = userEvent.setup();
+    renderPage();
+    const btn = await rerun();
+    await user.click(btn);
+    act(() => screen.getByRole("button", { name: "다시 실행" }).focus());
+    expect(btn).not.toHaveFocus();
+    release();
+    const dialog = await popup();
+    await user.click(within(dialog).getByRole("button", { name: "취소" }));
+    await noPopup();
+    expect(runPosts()).toHaveLength(1);
+    expect(screen.queryByText(/재실행 실패/)).toBeNull();
+    expect(btn).toHaveFocus();
+  });
+
+  it("409 아닌 첫 실패(500)는 지금처럼 배너만", async () => {
+    sequencePosts([() => Promise.resolve(jsonResponse({ error: "서버가 터졌습니다" }, 500))]);
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(await rerun());
+    expect(await screen.findByRole("alert")).toHaveTextContent(/재실행 실패: .*서버가 터졌습니다/);
+    expect(screen.queryByRole("dialog", { name: /풀 용량 부족/ })).toBeNull();
+  });
+
+  it("팝업이 없으면 /api/pool/workers 요청 0회", async () => {
+    sequencePosts([created]);
+    renderPage();
+    await rerun();
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/api/pool/workers"))).toBe(false);
+  });
+});
