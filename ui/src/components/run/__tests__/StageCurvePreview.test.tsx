@@ -71,4 +71,19 @@ describe("StageCurvePreview compact ticks", () => {
     expect(text).toMatch(/\dM rps/);
     expect(text).not.toMatch(/\d{7}/);
   });
+
+  it("y축 폭 84 — 단위 붙은 눈금(`2.85M rps`)이 들어갈 폭", () => {
+    const { container } = render(
+      <StageCurvePreview
+        stages={[{ target: 2_850_000, duration_seconds: 30 }]}
+        width={300}
+        height={120}
+      />,
+    );
+    const ticks = container.querySelectorAll(".recharts-yAxis .recharts-cartesian-axis-tick-value");
+    expect(ticks.length).toBeGreaterThan(0);
+    for (const t of ticks) {
+      expect(t.getAttribute("width")).toBe("84");
+    }
+  });
 });

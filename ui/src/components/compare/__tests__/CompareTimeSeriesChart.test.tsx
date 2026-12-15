@@ -68,4 +68,26 @@ describe("CompareTimeSeriesChart compactY", () => {
     expect(text).toMatch(/M/);
     expect(text).not.toMatch(/3500000/);
   });
+  it("축 폭: compactY 켜면 76(라벨과 안 겹침), 끄면 기본 60 그대로", () => {
+    const tickW = (compactY: boolean) => {
+      const { container, unmount } = render(
+        <CompareTimeSeriesChart
+          title="t"
+          yLabel="req/s"
+          rows={big}
+          runs={runs}
+          width={400}
+          height={200}
+          compactY={compactY}
+        />,
+      );
+      const v = container
+        .querySelector(".recharts-yAxis .recharts-cartesian-axis-tick-value")
+        ?.getAttribute("width");
+      unmount();
+      return v;
+    };
+    expect(tickW(true)).toBe("76");
+    expect(tickW(false)).toBe("60");
+  });
 });

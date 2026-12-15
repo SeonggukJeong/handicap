@@ -36,7 +36,7 @@ export function StageCurvePreview({
   const chart = (
     <LineChart data={data} width={width} height={height}>
       <XAxis dataKey="t" type="number" unit="s" />
-      <YAxis dataKey="rate" type="number" unit={unit} tickFormatter={formatAxisTick} />
+      <YAxis dataKey="rate" type="number" unit={unit} tickFormatter={formatAxisTick} width={84} />
       <Line type="linear" dataKey="rate" stroke="#2563eb" dot={false} isAnimationActive={false} />
     </LineChart>
   );

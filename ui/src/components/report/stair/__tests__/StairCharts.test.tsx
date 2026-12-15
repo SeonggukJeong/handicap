@@ -182,6 +182,24 @@ describe("StairBandChart", () => {
     expect(right).not.toMatch(/K/);
   });
 
+  it("왼쪽 축 폭 76(K·M 눈금 7글자가 안 잘림), 오른쪽 축 폭 72 그대로", () => {
+    const { container } = render(
+      <StairBandChart
+        seconds={golden.seconds}
+        bands={golden.bands}
+        targetLine={golden.target_line}
+        steps={golden.steps}
+        width={800}
+        height={300}
+      />,
+    );
+    const axes = container.querySelectorAll(".recharts-yAxis");
+    const w = (el: Element) =>
+      el.querySelector(".recharts-cartesian-axis-tick-value")?.getAttribute("width");
+    expect(w(axes[0])).toBe("76");
+    expect(w(axes[1])).toBe("72");
+  });
+
   it("띠 rect 수 = bands 수, 목표선 path 존재, 범례", () => {
     const { container } = render(
       <StairBandChart

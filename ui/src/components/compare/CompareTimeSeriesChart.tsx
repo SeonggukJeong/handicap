@@ -36,6 +36,7 @@ export function CompareTimeSeriesChart({
         />
         <YAxis
           tickFormatter={compactY ? formatAxisTick : undefined}
+          width={compactY ? 76 : undefined}
           label={{ value: yLabel, angle: -90, position: "insideLeft" }}
         />
         <Tooltip />

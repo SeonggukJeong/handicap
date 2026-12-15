@@ -60,7 +60,13 @@ export function StairBandChart({
         label={{ value: c.axisSeconds, position: "insideBottom", offset: -2 }}
         height={36}
       />
-      <YAxis yAxisId="l" domain={rpsDomain} allowDataOverflow tickFormatter={formatAxisTick} />
+      <YAxis
+        yAxisId="l"
+        domain={rpsDomain}
+        allowDataOverflow
+        tickFormatter={formatAxisTick}
+        width={76}
+      />
       <YAxis
         yAxisId="r"
         orientation="right"
