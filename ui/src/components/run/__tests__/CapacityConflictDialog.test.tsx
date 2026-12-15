@@ -147,6 +147,9 @@ describe("CapacityConflictDialog 문구", () => {
     expect(within(d).getByText(/기본 1000 VU/)).toBeInTheDocument();
     const reduce = card("800 VU로 줄여 진행");
     expect(reduce).toHaveTextContent("권장");
+    // 제목과 「권장」이 글자로 붙지 않는다(브라우저의 접근 가능한 이름은 이 글자에서 나온다).
+    expect(reduce.textContent).toContain("800 VU로 줄여 진행 권장");
+    expect(screen.getByRole("button", { name: /^800 VU로 줄여 진행 권장 / })).toBe(reduce);
     expect(card("1,200 VU 그대로 실행")).toBeInTheDocument();
     expect(d.textContent ?? "").not.toContain("강행");
     await input("PC-B");
@@ -305,8 +308,15 @@ describe("CapacityConflictDialog 용량 표", () => {
     await user.clear(a);
     expect(screen.getByText("1 이상 1,000,000 이하의 정수")).toBeInTheDocument();
     expect(raiseBtn()).toBeDisabled();
+    // 오류 문구는 칸과 연결된다(aria-invalid + aria-describedby).
+    const msg = screen.getByText("1 이상 1,000,000 이하의 정수");
+    expect(a).toHaveAttribute("aria-invalid", "true");
+    expect(msg.id).not.toBe("");
+    expect(a).toHaveAttribute("aria-describedby", msg.id);
     await user.type(a, "1");
     expect(screen.queryByText("1 이상 1,000,000 이하의 정수")).toBeNull();
+    expect(a).not.toHaveAttribute("aria-invalid");
+    expect(a).not.toHaveAttribute("aria-describedby");
     expect(raiseBtn()).toBeEnabled();
     await user.clear(a);
     await user.type(a, "1000000");

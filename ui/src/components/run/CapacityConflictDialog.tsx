@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Modal } from "../Modal";
 import { ko } from "../../i18n/ko";
 import { usePatchPoolWorker, usePoolWorkers } from "../../api/hooks";
@@ -48,6 +48,7 @@ function Body({
 }: Props & { conflict: CapacityConflict }) {
   const mode = capacityMode(conflict.profile);
   const { achievable, requested, workerCount } = conflict;
+  const uid = useId();
   const list = usePoolWorkers();
   const patch = usePatchPoolWorker();
   const [values, setValues] = useState<Record<string, string>>({});
@@ -68,10 +69,17 @@ function Body({
 
   const hostCount = new Map<string, number>();
   for (const w of idle) hostCount.set(w.hostname, (hostCount.get(w.hostname) ?? 0) + 1);
+  // 부하기 이름의 조각 — 화면 글자와 입력 칸 aria-label이 같은 조각에서 나와 어긋나지 않는다.
+  const namePieces = (w: PoolWorkerSummary) => ({
+    host: w.hostname,
+    label: w.label ? ` · ${w.label}` : "",
+    suffix: (hostCount.get(w.hostname) ?? 0) > 1 ? ` (${w.worker_id})` : "",
+  });
   const nameOf = (w: PoolWorkerSummary) => {
-    const base = w.label ? `${w.hostname} · ${w.label}` : w.hostname;
-    return (hostCount.get(w.hostname) ?? 0) > 1 ? `${base} (${w.worker_id})` : base;
+    const p = namePieces(w);
+    return `${p.host}${p.label}${p.suffix}`;
   };
+  const errId = (w: PoolWorkerSummary) => `${uid}-err-${w.worker_id}`;
 
   const parsed = idle.map((w) => ({ w, n: parseCap(valueOf(w)) }));
   const anyInvalid = parsed.some((x) => x.n === null);
@@ -119,7 +127,7 @@ function Body({
         className={`${cardBase} mb-2 border-[#a5b4fc] bg-[#eef2ff] hover:border-indigo-500`}
       >
         <b className="block text-sm text-indigo-800">
-          {g.reduceTitle(mode, achievable)}
+          {g.reduceTitle(mode, achievable)}{" "}
           <span className="ml-1.5 text-[11px] font-semibold text-indigo-600">
             {g.recommendedTag}
           </span>
@@ -159,10 +167,10 @@ function Body({
               <tbody>
                 {parsed.map(({ w, n }) => (
                   <tr key={w.worker_id}>
-                    <td className="break-words py-1 align-top [overflow-wrap:anywhere]">
-                      {w.hostname}
-                      {w.label && <span className="text-slate-500">{` · ${w.label}`}</span>}
-                      {(hostCount.get(w.hostname) ?? 0) > 1 && ` (${w.worker_id})`}
+                    <td className="py-1 align-top [overflow-wrap:anywhere]">
+                      {namePieces(w).host}
+                      {w.label && <span className="text-slate-500">{namePieces(w).label}</span>}
+                      {namePieces(w).suffix}
                       {!w.stable && (
                         <span className="ml-1 text-[11px] text-amber-700">
                           {ko.workers.ephemeralBadge}
@@ -174,6 +182,8 @@ function Body({
                         type="number"
                         inputMode="numeric"
                         aria-label={g.capacityInputAria(nameOf(w))}
+                        aria-invalid={n === null ? true : undefined}
+                        aria-describedby={n === null ? errId(w) : undefined}
                         value={valueOf(w)}
                         disabled={busy}
                         onChange={(e) =>
@@ -181,7 +191,11 @@ function Body({
                         }
                         className={`w-[90px] rounded-md border px-1.5 py-0.5 text-right focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 ${n === null ? "border-red-400" : "border-slate-300"}`}
                       />
-                      {n === null && <div className="text-[11px] text-red-600">{g.outOfRange}</div>}
+                      {n === null && (
+                        <div id={errId(w)} className="text-[11px] text-red-600">
+                          {g.outOfRange}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -215,7 +229,7 @@ function Body({
           onClick={onCancel}
           className="rounded-md px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100 disabled:opacity-50"
         >
-          {ko.capacityGuard.cancel}
+          {g.cancel}
         </button>
       </div>
     </Modal>

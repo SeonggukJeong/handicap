@@ -53,11 +53,16 @@ describe("capacityMode", () => {
     expect(capacityMode(p({ stair: { targets: [1, 2] }, max_in_flight: 5 }))).toBe("open");
     expect(
       capacityMode(
-        p({ steady: { target: 50, ramp_seconds: 5, hold_seconds: 20, discard_seconds: 0 }, max_in_flight: 5 }),
+        p({
+          steady: { target: 50, ramp_seconds: 5, hold_seconds: 20, discard_seconds: 0 },
+          max_in_flight: 5,
+        }),
       ),
     ).toBe("open");
     expect(
-      capacityMode(p({ steady: { ramp_seconds: 5, hold_seconds: 20, discard_seconds: 0 }, vus: 10 })),
+      capacityMode(
+        p({ steady: { ramp_seconds: 5, hold_seconds: 20, discard_seconds: 0 }, vus: 10 }),
+      ),
     ).toBe("fixed");
   });
 });
@@ -86,11 +91,7 @@ describe("reduceProfileToCapacity 동등성 (옛 인라인 계산 오라클)", (
   const cases: [string, LoadModelState, "fixed" | "open" | "curve"][] = [
     ["고정 VU", { ...baseLoad }, "fixed"],
     ["VU 곡선", { ...baseLoad, rateMode: "curve", stages }, "curve"],
-    [
-      "도착률 고정",
-      { ...baseLoad, loadModel: "open", targetRps: "50", maxInFlight: "40" },
-      "open",
-    ],
+    ["도착률 고정", { ...baseLoad, loadModel: "open", targetRps: "50", maxInFlight: "40" }, "open"],
     [
       "도착률 곡선",
       { ...baseLoad, loadModel: "open", rateMode: "curve", maxInFlight: "40", stages },
@@ -212,5 +213,24 @@ describe("useCapacityConflict", () => {
     act(() => result.current.cancel());
     expect(result.current.conflict).toBeNull();
     expect(reset).toHaveBeenCalledTimes(1);
+  });
+
+  it("밖에서 mutation이 초기화돼(idle) 오면 cancel 없이도 지운다", () => {
+    const reset = vi.fn();
+    const { result, rerender } = renderHook((m) => useCapacityConflict(m), {
+      initialProps: mk({ reset }),
+    });
+    rerender(
+      mk({
+        reset,
+        status: "error",
+        error: new PoolCapacityError(7, 40, 2),
+        variables: { profile },
+      }),
+    );
+    expect(result.current.conflict).not.toBeNull();
+    rerender(mk({ reset, status: "idle", error: null, variables: undefined }));
+    expect(result.current.conflict).toBeNull();
+    expect(reset).not.toHaveBeenCalled();
   });
 });

@@ -49,7 +49,7 @@ export type CapacityConflict = {
   workerCount: number | null;
 };
 
-/** 용량 409를 mutation 상태에서 따로 들고 있는다. pending(새 시도 시작)엔 그대로 둔다. */
+/** 용량 409를 mutation 상태에서 따로 들고 있는다. pending(새 시도 시작)엔 그대로 두고, 밖에서 reset돼 idle이 되면 지운다. */
 export function useCapacityConflict(m: {
   status: string;
   error: unknown;
@@ -68,7 +68,7 @@ export function useCapacityConflict(m: {
           workerCount: error.worker_count,
         });
       }
-    } else if (error != null || status === "success") {
+    } else if (error != null || status === "success" || status === "idle") {
       setConflict(null);
     }
   }, [status, error, variables]);

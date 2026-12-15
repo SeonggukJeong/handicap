@@ -2728,6 +2728,71 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
     expect(body.profile.vus).toBe(10);
   });
 
+  /** 첫 run POST는 409, 두 번째는 gate가 풀릴 때까지 붙잡았다가 201. PATCH는 받은 body를 기록한다. */
+  function raiseFlow(gate: Promise<void>) {
+    const patches: Array<{ url: string; body: unknown }> = [];
+    let n = 0;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        patches.push({ url: String(url), body: JSON.parse(String(init.body)) });
+        return j(makePoolWorker({ worker_id: "w0", hostname: "h0", capacity_override: 12 }), 200);
+      }
+      if (String(url).includes("/api/runs") && init?.method === "POST") {
+        n++;
+        if (n === 1) return j(conflictBody(10, 20), 409);
+        return gate.then(() => j({ ...runRow, id: "R-RAISE" }, 201));
+      }
+      return j({ presets: [] }, 200);
+    });
+    return patches;
+  }
+
+  it("용량 바꾸고 다시 실행: PATCH 1회({capacity_override}) 뒤 force 없는 두 번째 POST", async () => {
+    const patches = raiseFlow(Promise.resolve());
+    mockPoolWorkers([5, 5]);
+    const user = userEvent.setup();
+    const { onCreated } = renderDialog();
+    const vusInput = screen.getByRole("spinbutton", { name: /동시 사용자/ });
+    await user.clear(vusInput);
+    await user.type(vusInput, "20");
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    const dialog = await screen.findByRole("dialog", { name: /풀 용량 부족/ });
+    const cell = within(dialog).getByRole("spinbutton", { name: "h0 용량 (VU)" });
+    await user.clear(cell);
+    await user.type(cell, "12");
+    await user.click(within(dialog).getByRole("button", { name: "용량 바꾸고 다시 실행" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("R-RAISE"));
+    expect(patches).toEqual([{ url: "/api/pool/workers/w0", body: { capacity_override: 12 } }]);
+    const calls = runPosts();
+    expect(calls).toHaveLength(2);
+    expect(String(calls[1]![0])).not.toContain("force");
+  });
+
+  it("용량 바꾸고 다시 실행 요청이 도는 동안 Esc는 팝업을 닫지 않는다", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    raiseFlow(gate);
+    mockPoolWorkers([5, 5]);
+    const user = userEvent.setup();
+    const { onCreated } = renderDialog();
+    const vusInput = screen.getByRole("spinbutton", { name: /동시 사용자/ });
+    await user.clear(vusInput);
+    await user.type(vusInput, "20");
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    const dialog = await screen.findByRole("dialog", { name: /풀 용량 부족/ });
+    const cell = within(dialog).getByRole("spinbutton", { name: "h0 용량 (VU)" });
+    await user.clear(cell);
+    await user.type(cell, "12");
+    await user.click(within(dialog).getByRole("button", { name: "용량 바꾸고 다시 실행" }));
+    await waitFor(() => expect(runPosts()).toHaveLength(2));
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: /풀 용량 부족/ })).toBeInTheDocument();
+    release();
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("R-RAISE"));
+  });
+
   it("409 → 줄여 진행 요청이 500이면 팝업은 닫히고 오류 Callout 에 메시지가 보인다", async () => {
     sequenceRuns([
       () => j(conflictBody(10, 20), 409),
@@ -2820,6 +2885,37 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
     expect(
       await screen.findByText(
         "요청 VU가 풀 용량 1,200 VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("open-loop·곡선 초과 힌트의 1000 이상 숫자도 쉼표로 쓴다", async () => {
+    const user = userEvent.setup();
+    mockPoolWorkers([600, 600]); // 1200
+    renderDialog();
+    await toDetailed(user);
+    await user.click(screen.getByRole("radio", { name: /도착률/ }));
+    const mif = screen.getByLabelText(/동시 요청 상한/);
+    await user.clear(mif);
+    await user.type(mif, "2000");
+    expect(
+      await screen.findByText(
+        "동시 요청 수(슬롯)가 풀 용량 1,200 VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("곡선 초과 힌트의 1000 이상 숫자도 쉼표로 쓴다", async () => {
+    const user = userEvent.setup();
+    mockPoolWorkers([600, 600]); // 1200
+    renderDialog();
+    await toDetailed(user);
+    await user.click(screen.getByRole("radio", { name: "곡선" }));
+    await user.clear(screen.getByLabelText("스테이지 0 목표"));
+    await user.type(screen.getByLabelText("스테이지 0 목표"), "2000");
+    expect(
+      await screen.findByText(
+        "곡선 최고점이 풀 유휴 용량 1,200 VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.",
       ),
     ).toBeInTheDocument();
   });

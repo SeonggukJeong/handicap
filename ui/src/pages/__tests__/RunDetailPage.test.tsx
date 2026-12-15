@@ -2064,6 +2064,66 @@ describe("RunDetailPage — 재실행 풀 용량 팝업 (usage-fixes 1)", () => 
     expect(JSON.parse((third[1] as RequestInit).body as string).profile.vus).toBe(10);
   });
 
+  /** sequencePosts 위에 풀 목록(GET)·용량 PATCH를 얹는다. PATCH 호출은 patches에 쌓인다. */
+  function withPool() {
+    const base = fetchMock.getMockImplementation()!;
+    const patches: Array<{ url: string; body: unknown }> = [];
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      const u = String(url);
+      const w = {
+        worker_id: "w-a",
+        hostname: "host-a",
+        capacity_vus: 5,
+        busy: false,
+        run_id: null,
+        last_seen_secs_ago: 1,
+        drained: false,
+        capacity_override: null,
+        label: null,
+        stable: true,
+      };
+      if (init?.method === "PATCH") {
+        patches.push({ url: u, body: JSON.parse(String(init.body)) });
+        return Promise.resolve(jsonResponse({ ...w, capacity_override: 12 }));
+      }
+      if (u.includes("/api/pool/workers"))
+        return Promise.resolve(
+          jsonResponse({
+            pool_mode: true,
+            workers: [w],
+            heartbeat_interval_seconds: 5,
+            stale_timeout_seconds: 15,
+          }),
+        );
+      return base(url, init);
+    });
+    return patches;
+  }
+
+  it("409 → 용량 바꾸고 다시 실행: PATCH 1회 뒤 force 없는 POST, 요청 중 Esc는 팝업을 닫지 않는다", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    sequencePosts([conflict(10, 20), () => held.then(created)]);
+    const patches = withPool();
+    const user = userEvent.setup();
+    renderWithRouter("R1");
+    await user.click(await rerun());
+    const dialog = await popup();
+    const cell = await within(dialog).findByRole("spinbutton", { name: "host-a 용량 (VU)" });
+    await user.clear(cell);
+    await user.type(cell, "12");
+    await user.click(within(dialog).getByRole("button", { name: "용량 바꾸고 다시 실행" }));
+    await waitFor(() => expect(runPosts()).toHaveLength(2));
+    expect(patches).toEqual([{ url: "/api/pool/workers/w-a", body: { capacity_override: 12 } }]);
+    expect(String(runPosts()[1]![0])).not.toContain("force");
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: /풀 용량 부족/ })).toBeInTheDocument();
+    release();
+    await noPopup();
+  });
+
   it("409 → 줄여 진행이 500이면 팝업은 닫히고 「재실행 실패」 배너", async () => {
     sequencePosts([
       conflict(10, 20),
