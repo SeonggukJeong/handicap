@@ -444,7 +444,7 @@ export const ko = {
     body: (mode: "fixed" | "open" | "curve", req: number, ach: number, n: number | null) => {
       const r = req.toLocaleString("ko-KR");
       const a = ach.toLocaleString("ko-KR");
-      const cap = n === null ? "" : `부하기 ${n}대의 `;
+      const cap = n === null ? "" : `부하기 ${n.toLocaleString("ko-KR")}대의 `;
       const head =
         mode === "open"
           ? `동시 요청 수 ${r}개가`

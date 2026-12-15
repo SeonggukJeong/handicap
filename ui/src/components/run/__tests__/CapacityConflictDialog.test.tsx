@@ -110,13 +110,19 @@ function setup(
   return { qc, h, ...r };
 }
 
+// `<` 순서: "W-z" < "w-a" (localeCompare면 반대) — 서버 바이트 순서와 같아야 한다.
 const std = () => [
-  w({ worker_id: "w-b", hostname: "PC-B" }),
-  w({ worker_id: "w-a", hostname: "PC-A", label: "3층 회의실" }),
+  w({ worker_id: "w-a", hostname: "PC-B" }),
+  w({ worker_id: "W-z", hostname: "PC-A", label: "3층 회의실" }),
   w({ worker_id: "w-c", hostname: "PC-C", busy: true }),
   w({ worker_id: "w-d", hostname: "PC-D", drained: true }),
 ];
 
+const card = (title: string) => {
+  const b = screen.getByText(title).closest("button");
+  if (!b) throw new Error(`no card ${title}`);
+  return b;
+};
 const input = (name: string) => screen.findByRole("spinbutton", { name: `${name} 용량 (VU)` });
 const raiseBtn = () => screen.getByRole("button", { name: "용량 바꾸고 다시 실행" });
 
@@ -136,12 +142,12 @@ describe("CapacityConflictDialog 문구", () => {
     setup(conflict());
     const d = screen.getByRole("dialog", { name: "풀 용량 부족" });
     expect(
-      within(d).getByText(/요청한 1,200 VU가 부하기 2대의 용량 합계 800 VU보다 많습니다\./),
+      within(d).getByText("요청한 1,200 VU가 부하기 2대의 용량 합계 800 VU보다 많습니다."),
     ).toBeInTheDocument();
     expect(within(d).getByText(/기본 1000 VU/)).toBeInTheDocument();
-    const reduce = within(d).getByRole("button", { name: /800 VU로 줄여 진행/ });
+    const reduce = card("800 VU로 줄여 진행");
     expect(reduce).toHaveTextContent("권장");
-    expect(within(d).getByRole("button", { name: /1,200 VU 그대로 실행/ })).toBeInTheDocument();
+    expect(card("1,200 VU 그대로 실행")).toBeInTheDocument();
     expect(d.textContent ?? "").not.toContain("강행");
     await input("PC-B");
   });
@@ -150,10 +156,10 @@ describe("CapacityConflictDialog 문구", () => {
     setup(conflict(open));
     const d = screen.getByRole("dialog");
     expect(
-      within(d).getByText(/동시 요청 수 1,200개가 부하기 2대의 용량 합계 800 VU보다 많습니다\./),
+      within(d).getByText("동시 요청 수 1,200개가 부하기 2대의 용량 합계 800 VU보다 많습니다."),
     ).toBeInTheDocument();
-    expect(within(d).getByRole("button", { name: /동시 요청 800개로 줄여 진행/ })).toBeVisible();
-    expect(within(d).getByRole("button", { name: /동시 요청 1,200개 그대로 실행/ })).toBeVisible();
+    expect(card("동시 요청 800개로 줄여 진행")).toBeVisible();
+    expect(card("동시 요청 1,200개 그대로 실행")).toBeVisible();
     await input("PC-B");
   });
 
@@ -161,19 +167,17 @@ describe("CapacityConflictDialog 문구", () => {
     setup(conflict(curve));
     const d = screen.getByRole("dialog");
     expect(
-      within(d).getByText(/곡선 최고점 1,200 VU가 부하기 2대의 용량 합계 800 VU보다 많습니다\./),
+      within(d).getByText("곡선 최고점 1,200 VU가 부하기 2대의 용량 합계 800 VU보다 많습니다."),
     ).toBeInTheDocument();
-    expect(within(d).getByRole("button", { name: /최고점 800 VU로 줄여 진행/ })).toBeVisible();
-    expect(
-      within(d).getByRole("button", { name: /최고점 1,200 VU 곡선 그대로 실행/ }),
-    ).toBeVisible();
+    expect(card("최고점 800 VU로 줄여 진행")).toBeVisible();
+    expect(card("최고점 1,200 VU 곡선 그대로 실행")).toBeVisible();
     await input("PC-B");
   });
 
   it("workerCount null이면 「부하기 n대의」 생략", async () => {
     setup(conflict(fixed, null));
     expect(
-      screen.getByText(/요청한 1,200 VU가 용량 합계 800 VU보다 많습니다\./),
+      screen.getByText("요청한 1,200 VU가 용량 합계 800 VU보다 많습니다."),
     ).toBeInTheDocument();
     await input("PC-B");
   });
@@ -190,7 +194,7 @@ describe("CapacityConflictDialog 카드·취소", () => {
     const user = userEvent.setup();
     const { h } = setup(conflict(curve));
     await input("PC-B");
-    await user.click(screen.getByRole("button", { name: /최고점 800 VU로 줄여 진행/ }));
+    await user.click(card("최고점 800 VU로 줄여 진행"));
     expect(h.onReduce).toHaveBeenCalledTimes(1);
     expect(h.onReduce).toHaveBeenCalledWith(reduceProfileToCapacity(curve, 800, 1200));
     expect(h.onForce).not.toHaveBeenCalled();
@@ -200,7 +204,7 @@ describe("CapacityConflictDialog 카드·취소", () => {
     const user = userEvent.setup();
     const { h } = setup(conflict());
     await input("PC-B");
-    await user.click(screen.getByRole("button", { name: /1,200 VU 그대로 실행/ }));
+    await user.click(card("1,200 VU 그대로 실행"));
     expect(h.onForce).toHaveBeenCalledWith(fixed);
     expect(h.onReduce).not.toHaveBeenCalled();
   });
@@ -219,8 +223,8 @@ describe("CapacityConflictDialog 카드·취소", () => {
     const user = userEvent.setup();
     const { h } = setup(conflict(), { pending: true });
     await input("PC-B");
-    expect(screen.getByRole("button", { name: /800 VU로 줄여 진행/ })).toBeDisabled();
-    expect(screen.getByRole("button", { name: /1,200 VU 그대로 실행/ })).toBeDisabled();
+    expect(card("800 VU로 줄여 진행")).toBeDisabled();
+    expect(card("1,200 VU 그대로 실행")).toBeDisabled();
     expect(raiseBtn()).toBeDisabled();
     await user.keyboard("{Escape}");
     expect(h.onCancel).not.toHaveBeenCalled();
@@ -298,8 +302,8 @@ describe("CapacityConflictDialog 용량 표", () => {
     await user.clear(b);
     await user.type(b, "800");
     workers = [
-      w({ worker_id: "w-b", hostname: "PC-B" }),
-      w({ worker_id: "w-a", hostname: "PC-A", label: "3층 회의실", busy: true }),
+      w({ worker_id: "w-a", hostname: "PC-B" }),
+      w({ worker_id: "W-z", hostname: "PC-A", label: "3층 회의실", busy: true }),
       w({ worker_id: "w-e", hostname: "PC-E" }),
     ];
     await act(async () => {
@@ -364,7 +368,7 @@ describe("CapacityConflictDialog 용량 바꾸고 다시 실행", () => {
     expect(h.onRetry).toHaveBeenCalledWith(fixed);
     const patches = fetchMock.mock.calls.filter((c) => (c[1] as RequestInit)?.method === "PATCH");
     expect(patches).toHaveLength(1);
-    expect(patches[0][0]).toBe("/api/pool/workers/w-b");
+    expect(patches[0][0]).toBe("/api/pool/workers/w-a");
     expect(JSON.parse(String((patches[0][1] as RequestInit).body))).toEqual({
       capacity_override: 800,
     });
@@ -381,10 +385,8 @@ describe("CapacityConflictDialog 용량 바꾸고 다시 실행", () => {
     await user.clear(b);
     await user.type(b, "800");
     await user.click(raiseBtn());
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: /800 VU로 줄여 진행/ })).toBeDisabled(),
-    );
-    expect(screen.getByRole("button", { name: /1,200 VU 그대로 실행/ })).toBeDisabled();
+    await waitFor(() => expect(card("800 VU로 줄여 진행")).toBeDisabled());
+    expect(card("1,200 VU 그대로 실행")).toBeDisabled();
     expect(raiseBtn()).toBeDisabled();
     await user.keyboard("{Escape}");
     expect(h.onCancel).not.toHaveBeenCalled();
@@ -394,7 +396,7 @@ describe("CapacityConflictDialog 용량 바꾸고 다시 실행", () => {
 
   it("일부 실패: 순서 a→b, onRetry 없음, 오류 문구, 성공한 칸은 바뀐 칸에서 빠짐", async () => {
     const user = userEvent.setup();
-    patchStatus = { "w-b": 500 };
+    patchStatus = { "w-a": 500 };
     const { h, qc } = setup(conflict());
     const a = await input("PC-A · 3층 회의실");
     const b = await input("PC-B");
@@ -405,17 +407,47 @@ describe("CapacityConflictDialog 용량 바꾸고 다시 실행", () => {
     await user.click(raiseBtn());
     expect(await screen.findByText(/작업 실패: /)).toBeInTheDocument();
     const patches = fetchMock.mock.calls.filter((c) => (c[1] as RequestInit)?.method === "PATCH");
-    expect(patches.map((c) => c[0])).toEqual(["/api/pool/workers/w-a", "/api/pool/workers/w-b"]);
+    expect(patches.map((c) => c[0])).toEqual(["/api/pool/workers/W-z", "/api/pool/workers/w-a"]);
     expect(h.onRetry).not.toHaveBeenCalled();
     await act(async () => {
       await qc.refetchQueries({ queryKey: queryKeys.poolWorkers() });
     });
-    // w-a 서버값 = 500 → 더는 바뀐 칸 아님. w-b만 남아 다시 누르면 PATCH 1회 더.
+    // W-z 서버값 = 500 → 더는 바뀐 칸 아님. w-a(PC-B)만 남아 다시 누르면 PATCH 1회 더.
     patchStatus = {};
     fetchMock.mockClear();
     await user.click(raiseBtn());
     await waitFor(() => expect(h.onRetry).toHaveBeenCalledTimes(1));
     const again = fetchMock.mock.calls.filter((c) => (c[1] as RequestInit)?.method === "PATCH");
-    expect(again.map((c) => c[0])).toEqual(["/api/pool/workers/w-b"]);
+    expect(again.map((c) => c[0])).toEqual(["/api/pool/workers/w-a"]);
+  });
+
+  it("첫 PATCH가 실패하면 거기서 멈춘다(PATCH 1회, W-z)", async () => {
+    const user = userEvent.setup();
+    patchStatus = { "W-z": 500 };
+    const { h } = setup(conflict());
+    const a = await input("PC-A · 3층 회의실");
+    const b = await input("PC-B");
+    await user.clear(a);
+    await user.type(a, "500");
+    await user.clear(b);
+    await user.type(b, "800");
+    await user.click(raiseBtn());
+    expect(await screen.findByText(/작업 실패: /)).toBeInTheDocument();
+    const patches = fetchMock.mock.calls.filter((c) => (c[1] as RequestInit)?.method === "PATCH");
+    expect(patches.map((c) => c[0])).toEqual(["/api/pool/workers/W-z"]);
+    expect(h.onRetry).not.toHaveBeenCalled();
+  });
+
+  it("손대지 않은 칸은 재조회로 서버 값이 바뀌어도 처음 값 유지(한 번만 채움)", async () => {
+    const { qc } = setup(conflict());
+    const a = await input("PC-A · 3층 회의실");
+    expect(a).toHaveValue(400);
+    workers = workers.map((x) => (x.worker_id === "W-z" ? { ...x, capacity_override: 600 } : x));
+    await act(async () => {
+      await qc.refetchQueries({ queryKey: queryKeys.poolWorkers() });
+    });
+    expect(screen.getByRole("spinbutton", { name: "PC-A · 3층 회의실 용량 (VU)" })).toHaveValue(
+      400,
+    );
   });
 });

@@ -110,7 +110,7 @@ function Body({
       <p className="mb-3 text-sm text-slate-800">
         {g.body(mode, requested, achievable, workerCount)}
         <br />
-        <span className="text-xs text-slate-500">{g.note}</span>
+        <span className="text-xs text-slate-600">{g.note}</span>
       </p>
       <button
         type="button"
@@ -118,9 +118,9 @@ function Body({
         onClick={() => onReduce(reduceProfileToCapacity(conflict.profile, achievable, requested))}
         className={`${cardBase} mb-2 border-[#a5b4fc] bg-[#eef2ff] hover:border-indigo-500`}
       >
-        <b className="flex items-center gap-2 text-sm text-slate-900">
+        <b className="block text-sm text-indigo-900">
           {g.reduceTitle(mode, achievable)}
-          <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[11px] font-medium text-white">
+          <span className="ml-1.5 text-[11px] font-semibold text-indigo-600">
             {g.recommendedTag}
           </span>
         </b>
@@ -130,7 +130,7 @@ function Body({
         type="button"
         disabled={busy}
         onClick={() => onForce(conflict.profile)}
-        className={`${cardBase} mb-3 border-slate-200 bg-white hover:border-slate-400`}
+        className={`${cardBase} mb-3 border-slate-300 bg-white hover:border-slate-400`}
       >
         <b className="block text-sm text-slate-900">{g.forceTitle(mode, requested)}</b>
         <span className="mt-0.5 block text-xs text-slate-600">{g.forceDesc}</span>
@@ -138,7 +138,7 @@ function Body({
 
       <div className="mb-3 border-t border-slate-200 pt-3">
         <b className="text-[13px] text-slate-900">{g.raiseTitle}</b>
-        <p className="mb-2 mt-0.5 text-xs text-slate-500">{g.raiseGuide(requested)}</p>
+        <p className="mb-2 mt-0.5 text-xs text-slate-600">{g.raiseGuide(requested)}</p>
         {list.data === undefined && list.isError ? (
           <p className="text-xs text-slate-600">{g.listError}</p>
         ) : list.data === undefined ? null : idle.length === 0 ? (
@@ -160,7 +160,9 @@ function Body({
                 {parsed.map(({ w, n }) => (
                   <tr key={w.worker_id}>
                     <td className="py-1 align-top">
-                      {nameOf(w)}
+                      {w.hostname}
+                      {w.label && <span className="text-slate-500">{` · ${w.label}`}</span>}
+                      {(hostCount.get(w.hostname) ?? 0) > 1 && ` (${w.worker_id})`}
                       {!w.stable && (
                         <span className="ml-1 text-[11px] text-amber-700">
                           {ko.workers.ephemeralBadge}
@@ -177,7 +179,7 @@ function Body({
                         onChange={(e) =>
                           setValues((v) => ({ ...v, [w.worker_id]: e.target.value }))
                         }
-                        className={`w-24 rounded-md border px-1.5 py-0.5 text-right focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 ${n === null ? "border-red-400" : "border-slate-300"}`}
+                        className={`w-[90px] rounded-md border px-1.5 py-0.5 text-right focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-50 ${n === null ? "border-red-400" : "border-slate-300"}`}
                       />
                       {n === null && <div className="text-[11px] text-red-600">{g.outOfRange}</div>}
                     </td>
@@ -202,7 +204,7 @@ function Body({
                 {patchError}
               </p>
             )}
-            <p className="mt-1.5 text-xs text-slate-500">{g.persistNote}</p>
+            <p className="mt-1.5 text-xs text-slate-600">{g.persistNote}</p>
           </>
         )}
       </div>
