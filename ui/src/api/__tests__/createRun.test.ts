@@ -45,6 +45,17 @@ describe("api.createRun pool capacity 409", () => {
     ).rejects.toBeInstanceOf(PoolCapacityError);
   });
 
+  it("parses worker_count from the 409 body, null when absent", async () => {
+    mockFetch(409, { achievable_vus: 10, requested_vus: 20, worker_count: 2 });
+    await expect(
+      api.createRun("s1", { vus: 20, duration_seconds: 5 } as never, {}),
+    ).rejects.toMatchObject({ worker_count: 2 });
+    mockFetch(409, { achievable_vus: 10, requested_vus: 20 });
+    await expect(
+      api.createRun("s1", { vus: 20, duration_seconds: 5 } as never, {}),
+    ).rejects.toMatchObject({ worker_count: null });
+  });
+
   it("appends ?force=true when opts.force is set", async () => {
     const spy = vi.fn(async () => new Response(JSON.stringify(FULL_RUN_FIXTURE), { status: 201 }));
     global.fetch = spy as unknown as typeof fetch;

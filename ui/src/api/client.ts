@@ -48,6 +48,7 @@ export class PoolCapacityError extends Error {
   constructor(
     public readonly achievable_vus: number,
     public readonly requested_vus: number,
+    public readonly worker_count: number | null,
   ) {
     super(ko.capacityGuard.shortError(achievable_vus));
     this.name = "PoolCapacityError";
@@ -72,9 +73,17 @@ async function createRunImpl(
   });
   const text = await res.text();
   if (res.status === 409) {
-    const body = JSON.parse(text) as { achievable_vus?: unknown; requested_vus?: unknown };
+    const body = JSON.parse(text) as {
+      achievable_vus?: unknown;
+      requested_vus?: unknown;
+      worker_count?: unknown;
+    };
     if (typeof body.achievable_vus === "number" && typeof body.requested_vus === "number") {
-      throw new PoolCapacityError(body.achievable_vus, body.requested_vus);
+      throw new PoolCapacityError(
+        body.achievable_vus,
+        body.requested_vus,
+        typeof body.worker_count === "number" ? body.worker_count : null,
+      );
     }
   }
   if (!res.ok) {
