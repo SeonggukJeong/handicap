@@ -435,10 +435,10 @@ export const ko = {
     // RunDialog preview + confirm dialog (closed-loop)
     totalCapacity: (vus: number) => `총 용량 ${vus} VU`,
     overHint: (achievable: number) =>
-      `요청 VU가 풀 용량 ${achievable} VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.`,
+      `요청 VU가 풀 용량 ${achievable.toLocaleString("ko-KR")} VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.`,
     // open-loop preview hint (max_in_flight > idle capacity)
     overHintOpen: (achievable: number) =>
-      `동시 요청 수(슬롯)가 풀 용량 ${achievable} VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.`,
+      `동시 요청 수(슬롯)가 풀 용량 ${achievable.toLocaleString("ko-KR")} VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.`,
     dialogTitle: "풀 용량 부족",
     // 용량 부족 팝업(usage-fixes 1) — 모드: fixed 고정 VU / open 도착률 / curve VU 곡선.
     body: (mode: "fixed" | "open" | "curve", req: number, ach: number, n: number | null) => {
@@ -498,7 +498,7 @@ export const ko = {
     outOfRange: "1 이상 1,000,000 이하의 정수",
     cancel: "취소",
     overHintCurve: (cap: number) =>
-      `곡선 최고점이 풀 유휴 용량 ${cap} VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.`,
+      `곡선 최고점이 풀 유휴 용량 ${cap.toLocaleString("ko-KR")} VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.`,
   },
   workers: {
     title: "연결된 워커",

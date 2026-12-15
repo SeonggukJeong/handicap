@@ -2724,7 +2724,22 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
   });
 
   it("팝업 취소: 추가 요청 없음 · 입력한 VU 칸 그대로 · 초점은 실행 버튼", async () => {
-    sequenceRuns([() => j(conflictBody(10, 20), 409)]);
+    // 첫 POST 응답을 붙잡아 두고, 그 사이 초점을 실행 버튼 밖으로 옮긴다 — 실제 브라우저처럼
+    // 실행 버튼이 처리 중 disabled가 되며 초점을 잃은 상태를 만든다(restoreFocusTo가 아니면 실행 버튼으로 못 돌아간다).
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    sequenceRuns([
+      () =>
+        held.then(
+          () =>
+            new Response(JSON.stringify(conflictBody(10, 20)), {
+              status: 409,
+              headers: { "content-type": "application/json" },
+            }),
+        ),
+    ]);
     mockPoolWorkers([5, 5]);
     const user = userEvent.setup();
     renderDialog();
@@ -2732,6 +2747,9 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
     await user.clear(vusInput);
     await user.type(vusInput, "20");
     await user.click(screen.getByRole("button", { name: "실행하기" }));
+    act(() => vusInput.focus());
+    expect(screen.getByRole("button", { name: "시작 중…" })).not.toHaveFocus();
+    release();
     const dialog = await screen.findByRole("dialog", { name: /풀 용량 부족/ });
     await user.click(within(dialog).getByRole("button", { name: "취소" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /풀 용량 부족/ })).toBeNull());
@@ -2754,6 +2772,36 @@ describe("RunDialog — 풀 과부하 가드 (L3 R8/R9/R10)", () => {
       ),
     ).toBeInTheDocument();
     expect(document.body.textContent ?? "").not.toContain("강행");
+  });
+
+  it("곡선 초과 힌트의 전체 문장", async () => {
+    const user = userEvent.setup();
+    mockPoolWorkers([5, 5]); // 10
+    renderDialog();
+    await toDetailed(user);
+    await user.click(screen.getByRole("radio", { name: "곡선" }));
+    await user.clear(screen.getByLabelText("스테이지 0 목표"));
+    await user.type(screen.getByLabelText("스테이지 0 목표"), "50");
+    expect(
+      await screen.findByText(
+        "곡선 최고점이 풀 유휴 용량 10 VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.",
+      ),
+    ).toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toContain("강행");
+  });
+
+  it("초과 힌트의 1000 이상 숫자는 쉼표로 쓴다", async () => {
+    const user = userEvent.setup();
+    mockPoolWorkers([600, 600]); // 1200
+    renderDialog();
+    const vusInput = screen.getByRole("spinbutton", { name: /동시 사용자/ });
+    await user.clear(vusInput);
+    await user.type(vusInput, "2000");
+    expect(
+      await screen.findByText(
+        "요청 VU가 풀 용량 1,200 VU를 초과합니다 — 실행하면 줄여서 할지 그대로 할지 고르게 됩니다.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 
