@@ -1,6 +1,8 @@
 //! 부하기 시계 차이 계산 — Ping/Pong 네 시각(NTP 방식)으로 부하기 PC 시계와
-//! 컨트롤러 시계의 차이를 잰다. 순수 계산이라 DB·잠금·스트림에 닿지 않는다
-//! (처리기가 스트림마다 `ClockTracker` 하나를 지역으로 들고 있다). ADR-0069.
+//! 컨트롤러 시계의 차이를 잰다. `ClockTracker`·`sample_from_pong`은 순수 계산이라
+//! DB·잠금·스트림에 닿지 않는다. `StreamClock`은 스트림마다 하나씩 처리기가 지역으로
+//! 들고 있는 접착 층으로, 그 계산 결과를 DB(`set_worker_clock`)에 쓰고 사슬 Ping을
+//! 보낸다(`try_send`). ADR-0069.
 
 use std::collections::VecDeque;
 
