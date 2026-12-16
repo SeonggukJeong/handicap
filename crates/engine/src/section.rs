@@ -413,9 +413,11 @@ pub(crate) async fn run_section(
             var,
         }));
     }
-    let mut s = lock(stats);
-    let done_ms = s.clock().now_ms();
-    s.record_ok(section, done_ms);
+    {
+        let mut s = lock(stats);
+        let done_ms = s.clock().now_ms();
+        s.record_ok(section, done_ms);
+    }
     Ok(SectionRun::Done(extracted_all))
 }
 

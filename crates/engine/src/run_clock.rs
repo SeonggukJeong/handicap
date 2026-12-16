@@ -29,6 +29,20 @@ fn wall_since_epoch() -> Option<Duration> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok()
 }
 
+fn wall_at(skew_ms: i64, wall: Option<Duration>) -> Duration {
+    let w = wall.unwrap_or(Duration::ZERO);
+    let ms = Duration::from_millis(skew_ms.unsigned_abs());
+    if skew_ms >= 0 {
+        w.saturating_add(ms)
+    } else {
+        w.saturating_sub(ms)
+    }
+}
+
+fn aligned_at(base: Duration, origin: Instant, now: Instant) -> Duration {
+    base.saturating_add(now.saturating_duration_since(origin))
+}
+
 impl RunClock {
     /// `offset_ms` = 「부하기 시계 − 컨트롤러 시계」. 없으면 `Wall`.
     pub fn new(skew_ms: i64, offset_ms: Option<i64>) -> Self {
@@ -69,25 +83,19 @@ impl RunClock {
         }
     }
 
+    /// 변형이 필요로 하는 시간 소스 하나만 읽는다(요청마다 불리는 경로).
     pub fn now(&self) -> Duration {
-        self.now_at(wall_since_epoch(), Instant::now())
+        match *self {
+            RunClock::Wall { skew_ms } => wall_at(skew_ms, wall_since_epoch()),
+            RunClock::Aligned { base, origin } => aligned_at(base, origin, Instant::now()),
+        }
     }
 
     /// 순수. `Wall`: `(wall 또는 0) ± skew` 포화. `Aligned`: `base + (now − origin)` 포화.
     pub fn now_at(&self, wall: Option<Duration>, now: Instant) -> Duration {
         match *self {
-            RunClock::Wall { skew_ms } => {
-                let w = wall.unwrap_or(Duration::ZERO);
-                let ms = Duration::from_millis(skew_ms.unsigned_abs());
-                if skew_ms >= 0 {
-                    w.saturating_add(ms)
-                } else {
-                    w.saturating_sub(ms)
-                }
-            }
-            RunClock::Aligned { base, origin } => {
-                base.saturating_add(now.saturating_duration_since(origin))
-            }
+            RunClock::Wall { skew_ms } => wall_at(skew_ms, wall),
+            RunClock::Aligned { base, origin } => aligned_at(base, origin, now),
         }
     }
 
@@ -100,11 +108,11 @@ impl RunClock {
     }
 
     pub fn now_ms(&self) -> i64 {
-        self.now_ms_at(wall_since_epoch(), Instant::now())
+        i64::try_from(self.now().as_millis()).unwrap_or(i64::MAX)
     }
 
     pub fn now_s(&self) -> i64 {
-        self.now_s_at(wall_since_epoch(), Instant::now())
+        i64::try_from(self.now().as_secs()).unwrap_or(i64::MAX)
     }
 
     pub fn is_aligned(&self) -> bool {
@@ -214,6 +222,19 @@ mod tests {
             wall0()
         );
         assert_eq!(RunClock::new_at(0, Some(0), None, o), wall0());
+    }
+
+    #[test]
+    fn wall_now_reads_wall_clock() {
+        let before = wall_since_epoch().unwrap().as_secs() as i64;
+        let got = wall0().now_s();
+        let after = wall_since_epoch().unwrap().as_secs() as i64;
+        assert!(
+            (before..=after).contains(&got),
+            "{got} not in [{before}, {after}]"
+        );
+        let ms = wall0().now_ms();
+        assert!(ms >= before * 1000);
     }
 
     #[test]
