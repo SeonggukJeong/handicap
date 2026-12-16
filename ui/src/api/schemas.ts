@@ -1022,6 +1022,8 @@ export const WorkerHealthWorkerSchema = z
     state: WorkerMeasuredSchema,
     cpu_count: z.number().nullable(),
     total_mem_bytes: z.number().nullable(),
+    clock_offset_ms: z.number().nullable(),
+    clock_error_ms: z.number().nullable(),
     overloaded_seconds: z.number(),
     delay_max_us: z.number().nullable(),
     proc_cpu_max_permille: z.number().nullable(),

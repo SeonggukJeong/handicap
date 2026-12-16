@@ -155,6 +155,9 @@ pub struct WorkerHealthWorker {
     pub state: WorkerMeasured,
     pub cpu_count: Option<i64>,
     pub total_mem_bytes: Option<i64>,
+    /// 컨트롤러 시계 대비 이 부하기 시계 차이(ms, 부하기가 빠르면 +). 못 쟀으면 `None`(JSON `null`).
+    pub clock_offset_ms: Option<i64>,
+    pub clock_error_ms: Option<i64>,
     pub overloaded_seconds: u64,
     /// 판정받은 줄이 없으면 `None`.
     pub delay_max_us: Option<i64>,
@@ -471,6 +474,8 @@ pub fn build_report(
             state,
             cpu_count: w.worker.cpu_count,
             total_mem_bytes: w.worker.total_mem_bytes,
+            clock_offset_ms: w.worker.clock_offset_ms,
+            clock_error_ms: w.worker.clock_error_ms,
             overloaded_seconds: hot.len() as u64,
             delay_max_us: judged_rows().map(|r| r.delay_max_us).max(),
             proc_cpu_max_permille: judged_rows()
@@ -700,6 +705,8 @@ mod tests {
             hostname: host.map(str::to_string),
             cpu_count: Some(4),
             total_mem_bytes: Some(8_000_000_000),
+            clock_offset_ms: None,
+            clock_error_ms: None,
         }
     }
 
@@ -1065,6 +1072,8 @@ mod tests {
                 hostname: host.map(str::to_string),
                 cpu_count: Some(12),
                 total_mem_bytes: Some(1_000),
+                clock_offset_ms: None,
+                clock_error_ms: None,
             },
             rows,
         }
@@ -1481,6 +1490,9 @@ mod tests {
     #[test]
     fn wire_fixture_matches() {
         let a = wr("a", Some("pc1"), true, vec![hot(100), hot(101), calm(102)]);
+        let mut a = a;
+        a.worker.clock_offset_ms = Some(2310);
+        a.worker.clock_error_ms = Some(3);
         let mut b = wr("b", None, false, vec![]);
         b.worker.cpu_count = None;
         b.worker.total_mem_bytes = None;
@@ -1573,6 +1585,8 @@ mod tests {
                 hostname: host.map(str::to_string),
                 cpu_count: Some(12),
                 total_mem_bytes: Some(1_000),
+                clock_offset_ms: None,
+                clock_error_ms: None,
             },
             recent: rows,
             overloaded_seconds: 0,

@@ -30,6 +30,20 @@ describe("worker_health 와이어", () => {
     delete rest.overloaded_seconds_in_window;
     expect(WorkerHealthReportSchema.parse(rest).overloaded_seconds_in_window).toBeUndefined();
   });
+  it("부하기 시계 두 칸을 읽고, 없으면 거부한다(필수 키)", () => {
+    const r = WorkerHealthReportSchema.parse(fixture);
+    expect(r.workers[0].clock_offset_ms).toBe(2310);
+    expect(r.workers[0].clock_error_ms).toBe(3);
+    expect(r.workers[1].clock_offset_ms).toBeNull();
+    expect(r.workers[1].clock_error_ms).toBeNull();
+    for (const key of ["clock_offset_ms", "clock_error_ms"]) {
+      const w = { ...fixture.workers[0] };
+      delete w[key];
+      expect(() =>
+        WorkerHealthReportSchema.parse({ ...fixture, workers: [w, fixture.workers[1]] }),
+      ).toThrow();
+    }
+  });
   it("낱말 목록이 서버와 같다", () => {
     expect(WorkerHealthCauseSchema.options).toEqual(enums.cause);
     expect(WorkerMeasuredSchema.options).toEqual(enums.worker_measured);

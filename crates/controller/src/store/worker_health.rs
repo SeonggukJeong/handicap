@@ -34,6 +34,8 @@ pub struct RunWorkerRow {
     pub hostname: Option<String>,
     pub cpu_count: Option<i64>,
     pub total_mem_bytes: Option<i64>,
+    pub clock_offset_ms: Option<i64>,
+    pub clock_error_ms: Option<i64>,
 }
 
 /// INSERT OR IGNORE — 다시 와도 첫 줄 유지.
@@ -50,6 +52,27 @@ pub async fn insert_run_worker(
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// 그 부하기 줄의 시계 차이·오차를 덮어쓴다. 줄이 없으면 아무것도 만들지 않고 `0`을 돌려준다.
+pub async fn set_worker_clock(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    offset_ms: i64,
+    err_ms: i64,
+) -> sqlx::Result<u64> {
+    let r = sqlx::query(
+        "UPDATE run_workers SET clock_offset_ms = ?, clock_error_ms = ? \
+         WHERE run_id = ? AND worker_id = ?",
+    )
+    .bind(offset_ms)
+    .bind(err_ms)
+    .bind(run_id)
+    .bind(worker_id)
+    .execute(db)
+    .await?;
+    Ok(r.rows_affected())
 }
 
 /// 줄이 없으면 `reports_health = 1`로 만들고, 있으면 `hostname IS NULL`일 때만 세 칸을 채운다
@@ -201,7 +224,8 @@ pub async fn for_each_proc_cpu(
 
 pub async fn run_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<RunWorkerRow>> {
     let rows = sqlx::query(
-        "SELECT worker_id,reports_health,hostname,cpu_count,total_mem_bytes FROM run_workers \
+        "SELECT worker_id,reports_health,hostname,cpu_count,total_mem_bytes,\
+         clock_offset_ms,clock_error_ms FROM run_workers \
          WHERE run_id = ? ORDER BY worker_id",
     )
     .bind(run_id)
@@ -215,6 +239,8 @@ pub async fn run_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<RunWorkerRow
             hostname: r.get("hostname"),
             cpu_count: r.get("cpu_count"),
             total_mem_bytes: r.get("total_mem_bytes"),
+            clock_offset_ms: r.get("clock_offset_ms"),
+            clock_error_ms: r.get("clock_error_ms"),
         })
         .collect())
 }
@@ -338,6 +364,26 @@ mod tests {
             used_mem_bytes: None,
             swap_used_bytes: None,
         }
+    }
+
+    #[tokio::test]
+    async fn set_worker_clock_updates_existing_row() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_run_worker(&db, "R1", "w1", true).await.unwrap();
+        let before = run_workers(&db, "R1").await.unwrap();
+        assert_eq!(before[0].clock_offset_ms, None);
+        assert_eq!(before[0].clock_error_ms, None);
+        assert_eq!(set_worker_clock(&db, "R1", "w1", 2310, 3).await.unwrap(), 1);
+        let after = run_workers(&db, "R1").await.unwrap();
+        assert_eq!(after[0].clock_offset_ms, Some(2310));
+        assert_eq!(after[0].clock_error_ms, Some(3));
+    }
+
+    #[tokio::test]
+    async fn set_worker_clock_without_row_creates_nothing() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        assert_eq!(set_worker_clock(&db, "R1", "w1", 5, 1).await.unwrap(), 0);
+        assert!(run_workers(&db, "R1").await.unwrap().is_empty());
     }
 
     #[tokio::test]

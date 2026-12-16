@@ -108,6 +108,7 @@ pub async fn connect(db_url: &str) -> anyhow::Result<Db> {
     sqlx::query(MIGRATION_SQL_0031).execute(&pool).await?; // migration 0031: jennifer
     sqlx::query(MIGRATION_SQL_0032).execute(&pool).await?; // migration 0032: run_metrics_body
     sqlx::query(MIGRATION_SQL_0033).execute(&pool).await?; // migration 0033: run_worker_health
+    ensure_run_workers_clock(&pool).await?; // migration 0034 (Rust-guarded; see fn)
     Ok(pool)
 }
 
@@ -373,6 +374,25 @@ async fn ensure_active_vu_worker_id(db: &Db) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// migration 0034 (Rust-guarded): run_workers에 부하기 시계 차이(offset)·오차(err) 두 칸. NULL = 모름.
+/// SQLite ADD COLUMN은 비멱등이라 열마다 먼저 감지.
+async fn ensure_run_workers_clock(db: &Db) -> anyhow::Result<()> {
+    for col in ["clock_offset_ms", "clock_error_ms"] {
+        let has: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('run_workers') WHERE name = ?",
+        )
+        .bind(col)
+        .fetch_one(db)
+        .await?;
+        if has == 0 {
+            sqlx::query(&format!("ALTER TABLE run_workers ADD COLUMN {col} INTEGER"))
+                .execute(db)
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 pub fn url_from_path(path: &str) -> String {
     if path.starts_with("sqlite:") {
         path.to_string()
@@ -632,6 +652,23 @@ mod tests {
             verdict.is_none(),
             "existing run row must get NULL verdict_json"
         );
+    }
+
+    #[tokio::test]
+    async fn migration_0034_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.db");
+        let url = url_from_path(path.to_str().unwrap());
+        connect(&url).await.unwrap();
+        let db = connect(&url).await.unwrap();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('run_workers') \
+             WHERE name IN ('clock_offset_ms','clock_error_ms')",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(n, 2);
     }
 
     #[tokio::test]
