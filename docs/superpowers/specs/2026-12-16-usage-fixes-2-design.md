@@ -88,6 +88,8 @@
 
 ### 2b. 맞춘 시계로 기록 (사용자 결정 ① A안)
 
+- **자체 spec**: `docs/superpowers/specs/2026-12-16-usage-fixes-2b-design.md`(2026-12-16) — 아래는 2a 때 적은 넘길 지적(원문 보존).
+
 - 엔진에 run 시계: 할당을 받은 순간 `base_ms = 벽시계 − clock_offset_ms`, 이후 `base_ms + 단조 경과`(run 중 PC 시계 변경에 초가 뛰지 않음). 오프셋 없으면 지금 벽시계 그대로(바이트 동일).
 - 쓰는 곳 전부: 창 기록(`aggregator.rs:328`·`:343`·`current_second` `:591`), 세 플러셔(`runner.rs:235`·`:1408`·`:2102`), `started_at_ms`(`:192`·`:2030`), 활성 VU 표본(`:1566`), 도착률 계수(`open_loop_counters.rs:58`), `end_scheduler`(`runner.rs:2355`), 준비 구간(`section.rs:408`), 부하기 상태(`worker/src/health/mod.rs:216`·`:230`·`:243`·`:252`). 요청 내용의 시각(`genvars.rs`·`reqgen.rs:131`)은 그대로.
 - 와이어: `RunAssignment`에 `optional int64 clock_offset_ms = 12`. **할당 전에 오프셋이 있어야 한다** — run마다 띄운 부하기는 할당 전 왕복(처리기 안 중첩 읽기 루프; 닫힘·중단·Disconnect는 기존 `worker_disconnected` 경로로, 시간 초과만 「모름」, 전체 상한이 개별 상한을 이김), 풀은 할당 때 표본이 있어야 하는데 2a의 표본은 스트림 처리기 지역 상태라 `assign_pool_workers`(`spawn_run` 쪽 task)가 읽을 수 없다 → 공유 상태(아마 `PoolEntry`)로 내놓아야 하고, 그러면 1회차 지적 13이 돌아온다: 표본의 수명·키(등록 세대 — `awaiting_reregister` 재등록에서는 유지, 새 프로세스면 버림; 고정 `--worker-id`가 다른 PC로 옮겨 온 경우), 나이 상한(10분 또는 심장박동 간격×2 중 큰 것 — 심장박동이 600초를 넘게 설정될 수 있음). 풀·runs 잠금 동시 보유 금지 — 표본을 `assignment_for` 전에 읽기. **열의 뜻도 바뀐다**: 2a의 `run_workers.clock_offset_ms` = 「run 무렵부터 잰 최선」, 2b 뒤엔 「할당에 실어 보정에 쓴 값」이 되어야 하므로 2b spec이 열의 뜻(또는 새 열)을 정한다.
@@ -95,7 +97,7 @@
 
 ### 2c. 보고 완료 경계 + 3초 기다림 (사용자 결정 ②)
 
-- `MetricBatch.reported_through_second`(16) + `Register.reports_through`(9). 컨트롤러가 run 중 부하기마다 신호 최고 초·끝남을 들고 `GET /api/runs/{id}/metrics`에 `live_edge { complete_through, shown_through, late_workers }`; 화면은 진하게/옅게/숨김 + 「부하기 N대 보고 늦음」, 없으면 지금처럼 1초 잘라냄. 상수 `LATE_WAIT_S = 3`(사용자 결정).
+- `MetricBatch.reported_through_second`(16) + `Register.reports_through`(10 — 9는 2b의 `applies_clock_offset`). 컨트롤러가 run 중 부하기마다 신호 최고 초·끝남을 들고 `GET /api/runs/{id}/metrics`에 `live_edge { complete_through, shown_through, late_workers }`; 화면은 진하게/옅게/숨김 + 「부하기 N대 보고 늦음」, 없으면 지금처럼 1초 잘라냄. 상수 `LATE_WAIT_S = 3`(사용자 결정).
 - 넘길 리뷰 지적(2a spec 리뷰 1회차): 빈 flush는 **엔진이 먼저 버린다** — `MetricFlush` 새 칸(`runner.rs:124`, 리터럴 6곳 + `worker/src/lib.rs:1083`)과 엔진 송신 가드 5곳(`runner.rs:261-269`·`:421-429`·`:1436` 외 open-loop·곡선 끝)·워커 가드(`lib.rs:967`) 모두 · 신호만 든 배치가 시작 감시 G1a(`coordinator.rs:2605` 첫 배치에 `first_load` 취소)를 무력화 → 신호만 든 배치는 취소하지 않거나 할당 깃발(`wants_reported_through`)로 보낼지 결정 · `/metrics`는 **`live_edge`를 먼저 찍고 행을 읽는다**(사이에 쓰인 행이 진하게 그려지는 것 방지)와 행 쓰기 실패 시 신호를 올릴지 · 늦음 판정의 시작은 할당 시각이 아니라 엔진 시작(데이터셋 읽기 5초 넘으면 거짓 「늦음」) · `complete_through`/`shown_through` null 조합의 화면 규칙과 「늦은 부하기 0인데 옅은 구간」 금지 · `NORMAL_LAG_S` 근거(0.5초 flush + 전송 + `now_s − 1`, 폴링 무관) · US 성공 조건은 실측 수치·허용 폭으로(끝 지연 N초, 마지막 점이 10초 평균의 ±X%).
 
 ## 사실 주장 원장 (디스패치 전 재실행)

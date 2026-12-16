@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>부하기 시계 차이 — 「기록 맞춤」 목업 (usage-fixes 조각 2b)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color: #0f172a; background: #f1f5f9; font-size: 14px; }
+  h1 { font-size: 18px; margin: 24px 24px 4px; }
+  h2.group { font-size: 15px; margin: 8px 24px 8px; color: #334155; }
+  .lead { margin: 0 24px 16px; color: #475569; font-size: 13px; line-height: 1.6; max-width: 1100px; }
+  .row { display: flex; gap: 24px; padding: 0 24px 28px; flex-wrap: wrap; align-items: flex-start; }
+  .frame { width: 640px; }
+  .frame.narrow { width: 360px; }
+  .cap { font-weight: 600; margin: 0 0 8px; font-size: 13px; }
+  .cap small { font-weight: 400; color: #64748b; }
+  .page { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; }
+  .narrow .page { padding: 12px; }
+  .sec h3 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
+  .plain { border: 1px solid #e2e8f0; background: #fff; border-radius: 6px; padding: 8px 12px; font-size: 13px; color: #64748b; margin: 0; }
+  .ok { border: 1px solid #bbf7d0; background: #f0fdf4; border-radius: 6px; padding: 8px 12px; font-size: 13px; color: #15803d; margin: 0; }
+  b { font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { white-space: nowrap; border-bottom: 1px solid #e2e8f0; padding: 6px 12px 6px 0; text-align: left; font-weight: 500; color: #64748b; }
+  td { white-space: nowrap; border-bottom: 1px solid #f1f5f9; padding: 6px 12px 6px 0; font-variant-numeric: tabular-nums; vertical-align: top; }
+  td:last-child, th:last-child { padding-right: 0; }
+  details { margin-top: 8px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff; }
+  summary { cursor: pointer; padding: 8px 12px; font-size: 13px; font-weight: 600; color: #334155; }
+  .sub { margin-left: 6px; font-weight: 400; color: #64748b; }
+  .sub.amber { color: #b45309; }
+  .dbody { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .note { font-size: 13px; color: #475569; margin: 0; line-height: 1.55; }
+  .hint { font-size: 13px; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 6px 10px; margin: 0; }
+  .label { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  .narrow .label { max-width: 120px; }
+  .unknown { color: #94a3b8; }
+  .err { color: #64748b; }
+  .narrow td.val { white-space: normal; word-break: keep-all; }
+  .narrow td.val span { white-space: nowrap; }
+  .rec-on { color: #334155; }
+  .rec-off { color: #94a3b8; }
+  .fake-charts { margin-top: 8px; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; font-size: 13px; font-weight: 600; color: #334155; }
+  .fake-charts span { font-weight: 400; color: #64748b; margin-left: 6px; }
+  .scroll { overflow-x: auto; }
+  .diff { margin: 0 24px 20px; font-size: 13px; color: #334155; max-width: 1100px; line-height: 1.6; }
+  .diff code { background: #e2e8f0; padding: 0 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<h1>리포트 「부하기 상태」 — 부하기 시계 차이 + 「기록 맞춤」 (조각 2b)</h1>
+<p class="lead">
+  바탕은 2a 목업 <code>2026-12-16-clock-offset.html</code> 안 A(접힌 상자). 2b가 바꾸는 것은 셋:
+  <b>① 표의 셋째 칸 「기록」</b>(「기록 맞춤」/「맞추지 않음」, 늘 보임) ·
+  <b>② 맞춘 부하기가 있으면 제목 줄 끝에 「맞춘 뒤 남은 차이」</b>, 주황(0.5초)은 이 <b>남은</b> 차이로 판단 ·
+  <b>③ 뜻 안내 글</b>에 「기록 맞춤」·「맞춘 뒤 남은 차이(추정값)」·긴 run의 한계.
+  맞춘 부하기가 하나도 없으면(옛 run·이 PC 안 부하기·옛 부하기만) 제목 줄·주황·안내 글은 2a와 같고 셋째 칸만 더해진다.
+</p>
+<p class="diff">
+  「시계 차이」 칸은 2a처럼 <b>PC 시계가 컨트롤러보다 얼마나 앞서거나 늦은지</b>다(맞춘 부하기는 run을 시작한 뒤 다시 잰 값). 「맞춘 뒤 남은 차이」 = 맞춘 부하기는 (다시 잰 값 − 기록에 쓴 값), 맞추지 않은 부하기는 잰 값 그대로 — 그 최대 − 최소.
+</p>
+
+<h2 class="group">1. 풀 부하기 3대 모두 맞춤 — 1대의 PC 시계가 2초 앞섬 (보통 경우)</h2>
+<div class="row">
+  <div class="frame">
+    <p class="cap">접힘 <small>(기본) — 시계는 2초 어긋났지만 맞춘 뒤 남은 차이가 작아 회색</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 3 ms · 부하기 CPU 최대 41%</p>
+      <div class="fake-charts">▸ 초마다 부하기 상태<span>부하기를 골라 그래프로</span></div>
+      <details>
+        <summary>부하기 시계 차이<span class="sub">부하기 사이 최대 2.00초 (±5 ms) · 맞춘 뒤 남은 차이 3 ms</span></summary>
+      </details>
+    </div></div>
+  </div>
+  <div class="frame">
+    <p class="cap">펼침</p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 3 ms · 부하기 CPU 최대 41%</p>
+      <div class="fake-charts">▸ 초마다 부하기 상태<span>부하기를 골라 그래프로</span></div>
+      <details open>
+        <summary>부하기 시계 차이<span class="sub">부하기 사이 최대 2.00초 (±5 ms) · 맞춘 뒤 남은 차이 3 ms</span></summary>
+        <div class="dbody">
+          <p class="note">PC 시계가 컨트롤러 시계보다 앞선(+)·늦은(−) 정도입니다. 괄호는 잰 값의 최대 오차입니다. 부하기 사이 최대 차이는 가장 앞선 부하기와 가장 늦은 부하기의 차이이고, ±는 그 두 부하기의 오차를 더한 값입니다.</p>
+          <p class="note">「기록 맞춤」은 부하기가 이 차이를 빼고 컨트롤러 시계로 초를 기록했다는 뜻입니다. 맞춘 뒤 남은 차이는 기록에 쓴 값과 run을 시작한 뒤 다시 잰 값으로 본 추정값입니다. run 초반에 잰 값이라, run이 길면 끝 무렵에 다시 벌어진 차이는 보이지 않을 수 있습니다.</p>
+          <div class="scroll">
+          <table>
+            <thead><tr><th>부하기</th><th>시계 차이</th><th>기록</th></tr></thead>
+            <tbody>
+              <tr><td><span class="label">부하기 1 · qa-load-01</span></td><td>+3 ms <span class="err">(±2 ms)</span></td><td class="rec-on">기록 맞춤</td></tr>
+              <tr><td><span class="label">부하기 2 · qa-load-02</span></td><td>+2.00초 <span class="err">(±3 ms)</span></td><td class="rec-on">기록 맞춤</td></tr>
+              <tr><td><span class="label">부하기 3 · qa-load-03</span></td><td>−1 ms <span class="err">(±2 ms)</span></td><td class="rec-on">기록 맞춤</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </details>
+    </div></div>
+  </div>
+</div>
+
+<h2 class="group">2. 옛 부하기가 섞임 — 맞추지 않은 부하기가 1.2초 앞섬 (주황)</h2>
+<div class="row">
+  <div class="frame">
+    <p class="cap">접힘 <small>남은 차이 1.20초 ≥ 0.5초 → 덧말 주황</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="plain">부하기 1대는 옛 버전이라 상태를 보내지 않았습니다.</p>
+      <details>
+        <summary>부하기 시계 차이<span class="sub amber">부하기 사이 최대 2.00초 (±5 ms) · 맞춘 뒤 남은 차이 1.20초</span></summary>
+      </details>
+    </div></div>
+  </div>
+  <div class="frame">
+    <p class="cap">펼침 <small>주황 안내 문구가 「맞춘 뒤에도 …」로 바뀜</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="plain">부하기 1대는 옛 버전이라 상태를 보내지 않았습니다.</p>
+      <details open>
+        <summary>부하기 시계 차이<span class="sub amber">부하기 사이 최대 2.00초 (±5 ms) · 맞춘 뒤 남은 차이 1.20초</span></summary>
+        <div class="dbody">
+          <p class="note">PC 시계가 컨트롤러 시계보다 앞선(+)·늦은(−) 정도입니다. …(1과 같음)</p>
+          <p class="note">「기록 맞춤」은 … (1과 같음)</p>
+          <p class="hint">맞춘 뒤에도 부하기끼리 0.5초 이상 어긋나 있습니다 — 실행 중 그래프의 오른쪽 끝이 떨어져 보일 수 있습니다.</p>
+          <div class="scroll">
+          <table>
+            <thead><tr><th>부하기</th><th>시계 차이</th><th>기록</th></tr></thead>
+            <tbody>
+              <tr><td><span class="label">부하기 1 · qa-load-01</span></td><td>+3 ms <span class="err">(±2 ms)</span></td><td class="rec-on">기록 맞춤</td></tr>
+              <tr><td><span class="label">부하기 2 · qa-load-02</span></td><td>+2.00초 <span class="err">(±3 ms)</span></td><td class="rec-on">기록 맞춤</td></tr>
+              <tr><td><span class="label">부하기 3</span></td><td>+1.20초 <span class="err">(±2 ms)</span></td><td class="rec-off">맞추지 않음</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </details>
+    </div></div>
+  </div>
+</div>
+<p class="diff">위 「부하기 3」은 Ping 시각 칸은 채우지만 할당 시계 값을 모르는 버전을 가정한 예(2a 버전 부하기). 2a보다 옛 부하기는 「모름 — 옛 버전 부하기」 + 「맞추지 않음」이고 남은 차이 셈에서 빠진다(「잴 수 없는 부하기 N대는 빠짐」).</p>
+
+<h2 class="group">3. 맞춘 부하기가 없음 — 옛 run · 이 PC 안 부하기 run (2a와 같은 제목 줄)</h2>
+<div class="row">
+  <div class="frame">
+    <p class="cap">펼침 <small>제목 줄·주황·뜻 안내는 2a 그대로, 셋째 칸만 「맞추지 않음」</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 2 ms · 부하기 CPU 최대 18%</p>
+      <div class="fake-charts">▸ 초마다 부하기 상태<span>부하기를 골라 그래프로</span></div>
+      <details open>
+        <summary>부하기 시계 차이<span class="sub">부하기 1대 · 0 ms (±1 ms)</span></summary>
+        <div class="dbody">
+          <p class="note">PC 시계가 컨트롤러 시계보다 앞선(+)·늦은(−) 정도입니다. 괄호는 잰 값의 최대 오차입니다. 부하기 사이 최대 차이는 가장 앞선 부하기와 가장 늦은 부하기의 차이이고, ±는 그 두 부하기의 오차를 더한 값입니다.</p>
+          <div class="scroll">
+          <table>
+            <thead><tr><th>부하기</th><th>시계 차이</th><th>기록</th></tr></thead>
+            <tbody>
+              <tr><td><span class="label">부하기 1 · sgj-macbook</span></td><td>0 ms <span class="err">(±1 ms)</span></td><td class="rec-off">맞추지 않음</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </details>
+    </div></div>
+  </div>
+</div>
+
+<h2 class="group">4. 보정이 빗나감 — 다시 잰 값이 기록에 쓴 값과 0.7초 다름 (드문 경우)</h2>
+<div class="row">
+  <div class="frame">
+    <p class="cap">펼침 <small>모두 「기록 맞춤」이지만 남은 차이 0.70초 → 주황. 「시계 차이」 칸은 다시 잰 값</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 4 ms · 부하기 CPU 최대 37%</p>
+      <div class="fake-charts">▸ 초마다 부하기 상태<span>부하기를 골라 그래프로</span></div>
+      <details open>
+        <summary>부하기 시계 차이<span class="sub amber">부하기 사이 최대 2.70초 (±9 ms) · 맞춘 뒤 남은 차이 700 ms</span></summary>
+        <div class="dbody">
+          <p class="note">…(1과 같음)</p>
+          <p class="hint">맞춘 뒤에도 부하기끼리 0.5초 이상 어긋나 있습니다 — 실행 중 그래프의 오른쪽 끝이 떨어져 보일 수 있습니다.</p>
+          <div class="scroll">
+          <table>
+            <thead><tr><th>부하기</th><th>시계 차이</th><th>기록</th></tr></thead>
+            <tbody>
+              <tr><td><span class="label">부하기 1 · qa-load-01</span></td><td>0 ms <span class="err">(±2 ms)</span></td><td class="rec-on">기록 맞춤</td></tr>
+              <tr><td><span class="label">부하기 2 · qa-load-02</span></td><td>+2.70초 <span class="err">(±7 ms)</span></td><td class="rec-on">기록 맞춤</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </details>
+    </div></div>
+  </div>
+</div>
+<p class="diff">이 예: 부하기 2는 할당 때 +2.00초로 맞췄고(그때 표본 하나가 지연이 튐), run 뒤 다시 잰 값이 +2.70초. 남은 차이 = 부하기 2 (2700 − 2000 = 700) − 부하기 1 (0 − 0 = 0) = 700 ms.</p>
+
+<h2 class="group">5. 극단값 — 360px · 부하기 9대 · 끊을 데 없는 255자 호스트 이름</h2>
+<div class="row">
+  <div class="frame narrow">
+    <p class="cap">접힘 <small>덧말은 줄바꿈 허용</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <details>
+        <summary>부하기 시계 차이<span class="sub amber">부하기 사이 최대 172800.00초 (±10002 ms) · 맞춘 뒤 남은 차이 172800.00초 · 잴 수 없는 부하기 7대는 빠짐</span></summary>
+      </details>
+    </div></div>
+  </div>
+  <div class="frame narrow">
+    <p class="cap">펼침 <small>이름 칸 120px 말줄임, 값은 값/오차 사이에서만 줄바꿈, 「기록」 칸 한 줄</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <details open>
+        <summary>부하기 시계 차이<span class="sub amber">부하기 사이 최대 172800.00초 (±10002 ms) · 맞춘 뒤 남은 차이 172800.00초 · 잴 수 없는 부하기 7대는 빠짐</span></summary>
+        <div class="dbody">
+          <p class="note">…(1과 같음)</p>
+          <p class="hint">맞춘 뒤에도 부하기끼리 0.5초 이상 어긋나 있습니다 — 실행 중 그래프의 오른쪽 끝이 떨어져 보일 수 있습니다.</p>
+          <div class="scroll">
+          <table>
+            <thead><tr><th>부하기</th><th>시계 차이</th><th>기록</th></tr></thead>
+            <tbody>
+              <tr><td><span class="label" title="부하기 1 · aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">부하기 1 · aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</span></td><td class="val"><span>+86400.00초</span> <span class="err">(±5001 ms)</span></td><td class="rec-on">기록 맞춤</td></tr>
+              <tr><td><span class="label">부하기 2 · bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</span></td><td class="val"><span>−86400.00초</span> <span class="err">(±5001 ms)</span></td><td class="rec-off">맞추지 않음</td></tr>
+              <tr><td><span class="label">부하기 3 · cccccccccccccccccccccccccccccccccccccccccccccccccc</span></td><td class="val unknown">모름 — 재지 못함</td><td class="rec-off">맞추지 않음</td></tr>
+              <tr><td><span class="label">부하기 4 · dddddddddddddddddddddddddddddddddddddddddddddddddd</span></td><td class="val unknown">모름 — 옛 버전 부하기</td><td class="rec-off">맞추지 않음</td></tr>
+              <tr><td><span class="label">부하기 5 · eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee</span></td><td class="val"><span>+86400.00초</span></td><td class="rec-on">기록 맞춤</td></tr>
+              <tr><td colspan="3" class="unknown">… 부하기 6–9 (모두 모름)</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </details>
+    </div></div>
+  </div>
+</div>
+<p class="diff">부하기 5 = 잰 값이 없고 기록에 쓴 값만 있는 경우(run이 다시 재기 전에 끝남) — 기록에 쓴 값을 ± 없이 보이고 「기록 맞춤」, 남은 차이 셈에서는 빠짐.</p>
+
+</body>
+</html>
