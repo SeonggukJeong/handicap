@@ -787,6 +787,17 @@ impl CoordinatorState {
             .count()
     }
 
+    /// Test helper: number of clock samples held for a pool worker (0 when no entry).
+    #[doc(hidden)]
+    pub async fn pool_clock_sample_count(&self, worker_id: &str) -> usize {
+        self.pool
+            .lock()
+            .await
+            .entries
+            .get(worker_id)
+            .map_or(0, |e| e.clock_samples.len())
+    }
+
     /// Read-only snapshot of all connected pool workers for the dashboard
     /// (LAN L2 R1). Copies display fields under the lock; never exposes `tx`.
     /// `now` is injected for testability with virtual clocks (LAN L6, R8).

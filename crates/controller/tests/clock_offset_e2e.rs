@@ -1,6 +1,7 @@
 //! 부하기 시계 차이 end-to-end(usage-fixes 2a, ADR-0069): 실제 워커 바이너리가 Ping에 Pong을
 //! 답하고, 컨트롤러가 `run_workers.clock_offset_ms`·`clock_error_ms`에 저장한다.
-//! 시험용 환경 변수 `HANDICAP_DEBUG_CLOCK_SKEW_MS`는 Pong 시각만 민다.
+//! 시험용 환경 변수 `HANDICAP_DEBUG_CLOCK_SKEW_MS`는 부하기 시계 전체를 민다(Pong 시각과 기록 시각 둘 다).
+//! 풀 부하기는 컨트롤러가 보낸 시계 값으로 초를 맞춰 기록하고 `clock_applied_ms`에 같은 값이 남는다.
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -141,6 +142,37 @@ async fn wait_idle(coord: &CoordinatorState, expected: usize) {
     }
 }
 
+/// 풀 부하기마다 시계 표본이 들어올 때까지 기다린다(없으면 `clock_applied_ms`가 NULL로 흔들린다).
+async fn wait_clock_samples(coord: &CoordinatorState) {
+    let now = tokio::time::Instant::now();
+    let ids: Vec<String> = coord
+        .pool_snapshot(now)
+        .await
+        .into_iter()
+        .map(|w| w.worker_id)
+        .collect();
+    for id in ids {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while coord.pool_clock_sample_count(&id).await < 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "표본이 2초 안에 들어오지 않음: {id}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+async fn metric_bounds(db: &sqlx::SqlitePool, run_id: &str) -> Vec<(String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT worker_id, MIN(ts_second), MAX(ts_second) FROM run_metrics WHERE run_id = ? GROUP BY worker_id",
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
 async fn hit_target(delay: Duration) -> MockServer {
     let target = MockServer::start().await;
     Mock::given(method("GET"))
@@ -219,6 +251,13 @@ async fn subprocess_run_with_dataset_records_clock() {
     let (_coord, db, rest_addr, _grpc, handles) = boot(Some(&worker_bin), 2000).await;
     let rest_base = format!("http://{rest_addr}");
     let http = reqwest::Client::new();
+    let wall = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    };
+    let start_wall = wall();
 
     let dataset_id = store::datasets::insert(
         &db,
@@ -265,6 +304,16 @@ async fn subprocess_run_with_dataset_records_clock() {
             w.clock_error_ms.expect("clock_error_ms must be set"),
         );
         assert!(off.abs() <= err, "{w:?}");
+        assert_eq!(w.clock_applied_ms, None, "subprocess must not be corrected");
+    }
+    let end_wall = wall();
+    let bounds = metric_bounds(&db, &run_id).await;
+    assert!(!bounds.is_empty());
+    for (id, lo, hi) in &bounds {
+        assert!(
+            *lo >= start_wall - 1 && *hi <= end_wall + 1,
+            "{id}: {lo}..{hi} outside wall {start_wall}..{end_wall}"
+        );
     }
     for h in handles {
         h.abort();
@@ -288,6 +337,7 @@ async fn pool_worker_with_skew_records_offset() {
         spawn_pool_worker(&worker_bin, grpc_addr, None),
     ];
     wait_idle(&coord, 2).await;
+    wait_clock_samples(&coord).await;
 
     let scenario_id = create_scenario(&http, &rest_base, &hit_scenario(&target.uri())).await;
     let run_id = create_run(
@@ -322,6 +372,24 @@ async fn pool_worker_with_skew_records_offset() {
     }
     assert_eq!((shifted, plain), (1, 1), "{workers:?}");
 
+    // 맞춘 값: 밀린 부하기 2000, 안 밀린 부하기 0 (오차, 최소 20 ms 허용).
+    for w in &workers {
+        let applied = w.clock_applied_ms.expect("clock_applied_ms set");
+        let err = w.clock_error_ms.unwrap().max(20);
+        let off = w.clock_offset_ms.unwrap();
+        let expect = if (off - 2000).abs() <= w.clock_error_ms.unwrap() {
+            2000
+        } else {
+            0
+        };
+        assert!((applied - expect).abs() <= err, "{w:?}");
+    }
+    // 같은 시각축: 두 부하기의 기록 초 MIN끼리·MAX끼리 차이 <= 1.
+    let bounds = metric_bounds(&db, &run_id).await;
+    assert_eq!(bounds.len(), 2, "{bounds:?}");
+    assert!((bounds[0].1 - bounds[1].1).abs() <= 1, "MIN {bounds:?}");
+    assert!((bounds[0].2 - bounds[1].2).abs() <= 1, "MAX {bounds:?}");
+
     let report: Value = http
         .get(format!("{rest_base}/api/runs/{run_id}/report"))
         .send()
@@ -337,6 +405,7 @@ async fn pool_worker_with_skew_records_offset() {
         let stored = workers.iter().find(|s| s.worker_id == id).unwrap();
         assert_eq!(w["clock_offset_ms"].as_i64(), stored.clock_offset_ms);
         assert_eq!(w["clock_error_ms"].as_i64(), stored.clock_error_ms);
+        assert_eq!(w["clock_applied_ms"].as_i64(), stored.clock_applied_ms);
     }
 
     kill_all(&mut children);
