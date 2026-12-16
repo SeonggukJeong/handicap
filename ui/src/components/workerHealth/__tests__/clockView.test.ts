@@ -11,6 +11,7 @@ function w(
   hostname: string | null = "h",
   id = "w",
   state: W["state"] = "measured",
+  applied: number | null = null,
 ): W {
   return {
     worker_id: id,
@@ -20,7 +21,7 @@ function w(
     total_mem_bytes: null,
     clock_offset_ms: off,
     clock_error_ms: err,
-    clock_applied_ms: null,
+    clock_applied_ms: applied,
     overloaded_seconds: 0,
     delay_max_us: null,
     proc_cpu_max_permille: null,
@@ -68,6 +69,7 @@ describe("clockBoxView", () => {
       offset: "+3 ms",
       err: "(±2 ms)",
       unknown: null,
+      recorded: false,
     });
   });
   it("warn boundary 499/500", () => {
@@ -124,5 +126,78 @@ describe("clockBoxView", () => {
   it("label without hostname", () => {
     const b = clockBoxView(wh([w(1, 1), w(2, 1, null)]))!;
     expect(b.rows[1].label).toBe("부하기 2");
+  });
+
+  it("no_corrected_worker_matches_2a_output", () => {
+    const b = clockBoxView(wh([w(3, 2, "pc"), w(2000, 3), w(-1, 2), w(null, null)]))!;
+    expect(b.summary).toBe("부하기 사이 최대 2.00초 (±5 ms) · 잴 수 없는 부하기 1대는 빠짐");
+    expect(b.warn).toBe(true);
+    expect(b.corrected).toBe(false);
+    expect(b.rows.every((r) => !r.recorded)).toBe(true);
+  });
+  it("recorded_column_follows_applied", () => {
+    const b = clockBoxView(wh([w(3, 2, "h", "a", "measured", 0), w(5, 1)]))!;
+    expect(b.rows.map((r) => r.recorded)).toEqual([true, false]);
+    expect(b.corrected).toBe(true);
+  });
+  it("applied_only_row_shows_value_without_err", () => {
+    const b = clockBoxView(wh([w(1, 1), w(null, null, "h", "b", "measured", 86400000)]))!;
+    expect(b.rows[1].offset).toBe("+86400.00초");
+    expect(b.rows[1].err).toBeNull();
+    expect(b.rows[1].unknown).toBeNull();
+    expect(b.rows[1].recorded).toBe(true);
+    expect(b.summary).toContain(" · 잴 수 없는 부하기 1대는 빠짐");
+  });
+  it("residual_summary_appended_when_two_known", () => {
+    const b = clockBoxView(
+      wh([
+        w(3, 2, "pc", "a", "measured", 0),
+        w(2000, 3, "h", "b", "measured", 1997),
+        w(-1, 2, "h", "c", "measured", 0),
+      ]),
+    )!;
+    expect(b.summary).toBe("부하기 사이 최대 2.00초 (±5 ms) · 맞춘 뒤 남은 차이 4 ms");
+    expect(b.warn).toBe(false);
+  });
+  it("residual_warn_boundary_499_500", () => {
+    const at = (applied: number) =>
+      clockBoxView(
+        wh([w(0, 1, "h", "a", "measured", 0), w(1000, 1, "h", "b", "measured", applied)]),
+      )!;
+    expect(at(501).warn).toBe(false);
+    expect(at(500).warn).toBe(true);
+  });
+  it("residual_needs_two_known", () => {
+    const b = clockBoxView(
+      wh([w(5, 1, "h", "a", "measured", 5), w(null, null, "h", "b", "measured", 86400000)]),
+    )!;
+    expect(b.summary).toBe("부하기 1대 · +5 ms (±1 ms) · 잴 수 없는 부하기 1대는 빠짐");
+    expect(b.warn).toBe(false);
+  });
+  it("residual_mixed_uncorrected", () => {
+    const b = clockBoxView(
+      wh([w(3, 2, "h", "a", "measured", 0), w(2000, 3, "h", "b", "measured", 2000), w(1200, 1)]),
+    )!;
+    expect(b.summary).toBe("부하기 사이 최대 2.00초 (±5 ms) · 맞춘 뒤 남은 차이 1.20초");
+    expect(b.warn).toBe(true);
+  });
+  it("summary_tail_order", () => {
+    const b = clockBoxView(
+      wh([
+        w(3, 2, "h", "a", "measured", 0),
+        w(2000, 3, "h", "b", "measured", 1990),
+        w(null, null, "h", "c", "measured", 86400000),
+      ]),
+    )!;
+    expect(b.summary).toBe(
+      "부하기 사이 최대 2.00초 (±5 ms) · 맞춘 뒤 남은 차이 7 ms · 잴 수 없는 부하기 1대는 빠짐",
+    );
+  });
+  it("applied_only_all_summary", () => {
+    const b = clockBoxView(
+      wh([w(null, null, "h", "a", "measured", 86400000), w(null, null, "h", "b", "measured", 0)]),
+    )!;
+    expect(b.summary).toBe(ko.workerHealth.clockAppliedOnly);
+    expect(b.warn).toBe(false);
   });
 });

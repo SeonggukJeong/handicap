@@ -4188,6 +4188,15 @@ export const ko = {
     clockUnknown: "모름 — 옛 버전 부하기",
     clockUnmeasured: "모름 — 재지 못함",
     clockColValue: "시계 차이",
+    clockColRecord: "기록",
+    clockRecorded: "기록 맞춤",
+    clockNotRecorded: "맞추지 않음",
+    clockResidual: (v: string) => ` · 맞춘 뒤 남은 차이 ${v}`,
+    clockNoteRecorded:
+      "「기록 맞춤」은 부하기가 이 차이를 빼고 컨트롤러 시계로 초를 기록했다는 뜻입니다. 맞춘 뒤 남은 차이는 기록에 쓴 값과 run을 시작한 뒤 다시 잰 값으로 본 추정값입니다. run 초반에 잰 값이라, run이 길면 끝 무렵에 다시 벌어진 차이는 보이지 않을 수 있습니다.",
+    clockWarnRecorded:
+      "맞춘 뒤에도 부하기끼리 0.5초 이상 어긋나 있습니다 — 실행 중 그래프의 오른쪽 끝이 떨어져 보일 수 있습니다.",
+    clockAppliedOnly: "다시 재지 못함 — 기록에 쓴 값만 있음",
     clockNote:
       "PC 시계가 컨트롤러 시계보다 앞선(+)·늦은(−) 정도입니다. 괄호는 잰 값의 최대 오차입니다. 부하기 사이 최대 차이는 가장 앞선 부하기와 가장 늦은 부하기의 차이이고, ±는 그 두 부하기의 오차를 더한 값입니다.",
     clockWarn:

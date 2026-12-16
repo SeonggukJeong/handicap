@@ -3,19 +3,20 @@ import { describe, expect, it } from "vitest";
 import { ko } from "../../../i18n/ko";
 import { ClockOffsetBox } from "../ClockOffsetBox";
 import type { ClockBox } from "../clockView";
-import { SUMMARY_SUB, SUMMARY_SUB_WARN } from "../styles";
+import { CLOCK_REC_OFF, CLOCK_REC_ON, SUMMARY_SUB, SUMMARY_SUB_WARN } from "../styles";
 
 const t = ko.workerHealth;
 
 function box(over: Partial<ClockBox> = {}): ClockBox {
   return {
     rows: [
-      { label: "부하기 1 · a", offset: "+3 ms", err: "(±2 ms)", unknown: null },
-      { label: "부하기 2", offset: null, err: null, unknown: "old" },
-      { label: "부하기 3", offset: null, err: null, unknown: "unmeasured" },
+      { label: "부하기 1 · a", offset: "+3 ms", err: "(±2 ms)", unknown: null, recorded: true },
+      { label: "부하기 2", offset: null, err: null, unknown: "old", recorded: false },
+      { label: "부하기 3", offset: null, err: null, unknown: "unmeasured", recorded: false },
     ],
     summary: "부하기 사이 최대 3 ms (±4 ms)",
     warn: false,
+    corrected: false,
     ...over,
   };
 }
@@ -53,13 +54,15 @@ describe("ClockOffsetBox", () => {
     const label = `부하기 1 · ${"h".repeat(255)}`;
     const { getByTitle } = render(
       <ClockOffsetBox
-        box={box({ rows: [{ label, offset: "+1 ms", err: "(±1 ms)", unknown: null }] })}
+        box={box({
+          rows: [{ label, offset: "+1 ms", err: "(±1 ms)", unknown: null, recorded: false }],
+        })}
       />,
     );
     const span = getByTitle(label);
     expect(span).toHaveTextContent(label);
     expect(span.className).toContain("truncate");
-    expect(span.className).toContain("max-w-[150px]");
+    expect(span.className).toContain("max-w-[120px]");
     expect(span.className).toContain("sm:max-w-[220px]");
   });
 
@@ -71,5 +74,46 @@ describe("ClockOffsetBox", () => {
     expect(err.className).toContain("whitespace-nowrap");
     expect(value.closest("td")!.className).toContain("sm:whitespace-nowrap");
     expect(value.closest("td")!.className).toContain("whitespace-normal");
+  });
+
+  it("헤더 셋과 줄마다 기록 칸, 맞춤/안 맞춤 클래스", () => {
+    const { container, getAllByText, getByText } = render(
+      <ClockOffsetBox
+        box={box({
+          rows: [
+            { label: "부하기 1", offset: "+3 ms", err: "(±2 ms)", unknown: null, recorded: true },
+            { label: "부하기 2", offset: "+9 ms", err: "(±2 ms)", unknown: null, recorded: false },
+          ],
+        })}
+      />,
+    );
+    const heads = [...container.querySelectorAll("th")].map((h) => h.textContent);
+    expect(heads).toEqual([t.colWorker, t.clockColValue, t.clockColRecord]);
+    expect(getAllByText(t.clockRecorded)[0].className).toContain(CLOCK_REC_ON);
+    expect(getByText(t.clockNotRecorded).className).toContain(CLOCK_REC_OFF);
+  });
+
+  it("corrected면 둘째 문단과 기록 맞춤 주황 안내, 아니면 2a 문단만", () => {
+    const a = render(<ClockOffsetBox box={box({ corrected: true, warn: true })} />);
+    expect(a.container).toHaveTextContent(t.clockNote);
+    expect(a.container).toHaveTextContent(t.clockNoteRecorded);
+    expect(a.container).toHaveTextContent(t.clockWarnRecorded);
+    expect(a.container).not.toHaveTextContent(t.clockWarn);
+    a.unmount();
+    const b = render(<ClockOffsetBox box={box({ corrected: false, warn: true })} />);
+    expect(b.container).not.toHaveTextContent(t.clockNoteRecorded);
+    expect(b.container).toHaveTextContent(t.clockWarn);
+    expect(b.container).not.toHaveTextContent(t.clockWarnRecorded);
+  });
+
+  it("값 칸 break-keep, 셋째 th·td는 pr-0", () => {
+    const { container, getByText } = render(<ClockOffsetBox box={box()} />);
+    expect(getByText("+3 ms").closest("td")!.className).toContain("break-keep");
+    const ths = container.querySelectorAll("th");
+    expect(ths[2].className).toContain("pr-0");
+    expect(ths[2].className).not.toContain("pr-3");
+    const tds = container.querySelector("tbody tr")!.querySelectorAll("td");
+    expect(tds[2].className).toContain("pr-0");
+    expect(tds[2].className).not.toContain("pr-3");
   });
 });

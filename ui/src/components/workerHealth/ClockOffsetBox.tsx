@@ -4,6 +4,10 @@ import type { ClockBox } from "./clockView";
 import {
   CLOCK_ERR,
   CLOCK_HINT,
+  CLOCK_REC_OFF,
+  CLOCK_REC_ON,
+  CLOCK_REC_TD,
+  CLOCK_REC_TH,
   CLOCK_TD,
   CLOCK_UNKNOWN,
   DETAILS,
@@ -27,13 +31,17 @@ export function ClockOffsetBox({ box }: { box: ClockBox }) {
         </summary>
         <div className="flex flex-col gap-2.5 px-3 pb-3">
           <p className={NOTE_TEXT}>{t.clockNote}</p>
-          {box.warn && <p className={CLOCK_HINT}>{t.clockWarn}</p>}
+          {box.corrected && <p className={NOTE_TEXT}>{t.clockNoteRecorded}</p>}
+          {box.warn && (
+            <p className={CLOCK_HINT}>{box.corrected ? t.clockWarnRecorded : t.clockWarn}</p>
+          )}
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-[13px]">
               <thead>
                 <tr>
                   <th className={TH}>{t.colWorker}</th>
                   <th className={TH}>{t.clockColValue}</th>
+                  <th className={CLOCK_REC_TH}>{t.clockColRecord}</th>
                 </tr>
               </thead>
               <tbody>
@@ -41,7 +49,7 @@ export function ClockOffsetBox({ box }: { box: ClockBox }) {
                   <tr key={r.label}>
                     <td className={TD}>
                       <span
-                        className="block max-w-[150px] truncate sm:max-w-[220px]"
+                        className="block max-w-[120px] truncate sm:max-w-[220px]"
                         title={r.label}
                       >
                         {r.label}
@@ -50,14 +58,24 @@ export function ClockOffsetBox({ box }: { box: ClockBox }) {
                     <td className={CLOCK_TD}>
                       {r.offset !== null ? (
                         <>
-                          <span className="whitespace-nowrap">{r.offset}</span>{" "}
-                          <span className={`whitespace-nowrap ${CLOCK_ERR}`}>{r.err}</span>
+                          <span className="whitespace-nowrap">{r.offset}</span>
+                          {r.err !== null && (
+                            <>
+                              {" "}
+                              <span className={`whitespace-nowrap ${CLOCK_ERR}`}>{r.err}</span>
+                            </>
+                          )}
                         </>
                       ) : (
                         <span className={CLOCK_UNKNOWN}>
                           {r.unknown === "old" ? t.clockUnknown : t.clockUnmeasured}
                         </span>
                       )}
+                    </td>
+                    <td className={CLOCK_REC_TD}>
+                      <span className={r.recorded ? CLOCK_REC_ON : CLOCK_REC_OFF}>
+                        {r.recorded ? t.clockRecorded : t.clockNotRecorded}
+                      </span>
                     </td>
                   </tr>
                 ))}
