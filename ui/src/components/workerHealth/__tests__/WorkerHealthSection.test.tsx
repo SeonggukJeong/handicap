@@ -29,6 +29,7 @@ function worker(id: string, over: Record<string, unknown> = {}) {
     total_mem_bytes: 1000,
     clock_offset_ms: null,
     clock_error_ms: null,
+    clock_applied_ms: null,
     overloaded_seconds: 0,
     delay_max_us: 100,
     proc_cpu_max_permille: 10,

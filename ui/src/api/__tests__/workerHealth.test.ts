@@ -44,6 +44,20 @@ describe("worker_health 와이어", () => {
       ).toThrow();
     }
   });
+  it("적용한 시계 값 칸을 읽고(2000·null), 없거나 모르는 키는 거부한다", () => {
+    const r = WorkerHealthReportSchema.parse(fixture);
+    expect(r.workers[0].clock_applied_ms).toBe(2000);
+    expect(r.workers[1].clock_applied_ms).toBeNull();
+    const w = { ...fixture.workers[0] };
+    delete w.clock_applied_ms;
+    expect(() =>
+      WorkerHealthReportSchema.parse({ ...fixture, workers: [w, fixture.workers[1]] }),
+    ).toThrow();
+    const x = { ...fixture.workers[0], extra_key: 1 };
+    expect(() =>
+      WorkerHealthReportSchema.parse({ ...fixture, workers: [x, fixture.workers[1]] }),
+    ).toThrow();
+  });
   it("낱말 목록이 서버와 같다", () => {
     expect(WorkerHealthCauseSchema.options).toEqual(enums.cause);
     expect(WorkerMeasuredSchema.options).toEqual(enums.worker_measured);

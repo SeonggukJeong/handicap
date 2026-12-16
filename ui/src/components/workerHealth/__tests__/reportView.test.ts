@@ -35,6 +35,7 @@ function worker(
     total_mem_bytes: null,
     clock_offset_ms: null,
     clock_error_ms: null,
+    clock_applied_ms: null,
     overloaded_seconds: 0,
     delay_max_us: null,
     proc_cpu_max_permille: null,

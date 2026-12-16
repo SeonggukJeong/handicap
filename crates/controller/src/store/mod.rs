@@ -109,6 +109,7 @@ pub async fn connect(db_url: &str) -> anyhow::Result<Db> {
     sqlx::query(MIGRATION_SQL_0032).execute(&pool).await?; // migration 0032: run_metrics_body
     sqlx::query(MIGRATION_SQL_0033).execute(&pool).await?; // migration 0033: run_worker_health
     ensure_run_workers_clock(&pool).await?; // migration 0034 (Rust-guarded; see fn)
+    ensure_run_workers_clock_applied(&pool).await?; // migration 0035 (Rust-guarded; see fn)
     Ok(pool)
 }
 
@@ -393,6 +394,22 @@ async fn ensure_run_workers_clock(db: &Db) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// migration 0035 (Rust-guarded): run_workers에 컨트롤러가 이 부하기 run에 적용하라고 준 시계 값(ms) 한 칸.
+/// NULL = 맞추지 않음. SQLite ADD COLUMN은 비멱등이라 먼저 감지.
+async fn ensure_run_workers_clock_applied(db: &Db) -> anyhow::Result<()> {
+    let has: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('run_workers') WHERE name = 'clock_applied_ms'",
+    )
+    .fetch_one(db)
+    .await?;
+    if has == 0 {
+        sqlx::query("ALTER TABLE run_workers ADD COLUMN clock_applied_ms INTEGER")
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
 pub fn url_from_path(path: &str) -> String {
     if path.starts_with("sqlite:") {
         path.to_string()
@@ -669,6 +686,34 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(n, 2);
+    }
+
+    #[tokio::test]
+    async fn migration_0035_is_idempotent() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        sqlx::query("INSERT INTO run_workers(run_id,worker_id,reports_health) VALUES('R','w',1)")
+            .execute(&db)
+            .await
+            .unwrap();
+        // 옛 스키마(칸 없음)를 만든다 — 첫 가드 호출이 진짜 ALTER 가지를 탄다.
+        sqlx::query("ALTER TABLE run_workers DROP COLUMN clock_applied_ms")
+            .execute(&db)
+            .await
+            .unwrap();
+        ensure_run_workers_clock_applied(&db).await.unwrap();
+        ensure_run_workers_clock_applied(&db).await.unwrap();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('run_workers') WHERE name = 'clock_applied_ms'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(n, 1);
+        let v: Option<i64> = sqlx::query_scalar("SELECT clock_applied_ms FROM run_workers")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(v, None, "옛 줄은 NULL");
     }
 
     #[tokio::test]

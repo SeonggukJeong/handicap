@@ -36,21 +36,37 @@ pub struct RunWorkerRow {
     pub total_mem_bytes: Option<i64>,
     pub clock_offset_ms: Option<i64>,
     pub clock_error_ms: Option<i64>,
+    pub clock_applied_ms: Option<i64>,
 }
 
-/// INSERT OR IGNORE — 다시 와도 첫 줄 유지.
+/// INSERT OR IGNORE — 다시 와도 첫 줄 유지. 시계 적용 값은 `None`(맞추지 않음).
 pub async fn insert_run_worker(
     db: &Db,
     run_id: &str,
     worker_id: &str,
     reports_health: bool,
 ) -> sqlx::Result<()> {
-    sqlx::query("INSERT OR IGNORE INTO run_workers(run_id,worker_id,reports_health) VALUES(?,?,?)")
-        .bind(run_id)
-        .bind(worker_id)
-        .bind(reports_health)
-        .execute(db)
-        .await?;
+    insert_run_member(db, run_id, worker_id, reports_health, None).await
+}
+
+/// INSERT OR IGNORE — 다시 와도 첫 줄(첫 `clock_applied_ms` 포함) 유지.
+pub async fn insert_run_member(
+    db: &Db,
+    run_id: &str,
+    worker_id: &str,
+    reports_health: bool,
+    clock_applied_ms: Option<i64>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO run_workers(run_id,worker_id,reports_health,clock_applied_ms) \
+         VALUES(?,?,?,?)",
+    )
+    .bind(run_id)
+    .bind(worker_id)
+    .bind(reports_health)
+    .bind(clock_applied_ms)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -228,7 +244,7 @@ pub async fn for_each_proc_cpu(
 pub async fn run_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<RunWorkerRow>> {
     let rows = sqlx::query(
         "SELECT worker_id,reports_health,hostname,cpu_count,total_mem_bytes,\
-         clock_offset_ms,clock_error_ms FROM run_workers \
+         clock_offset_ms,clock_error_ms,clock_applied_ms FROM run_workers \
          WHERE run_id = ? ORDER BY worker_id",
     )
     .bind(run_id)
@@ -244,6 +260,7 @@ pub async fn run_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<RunWorkerRow
             total_mem_bytes: r.get("total_mem_bytes"),
             clock_offset_ms: r.get("clock_offset_ms"),
             clock_error_ms: r.get("clock_error_ms"),
+            clock_applied_ms: r.get("clock_applied_ms"),
         })
         .collect())
 }
@@ -367,6 +384,28 @@ mod tests {
             used_mem_bytes: None,
             swap_used_bytes: None,
         }
+    }
+
+    #[tokio::test]
+    async fn insert_run_member_stores_clock_applied() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_run_member(&db, "R1", "w1", true, Some(2000))
+            .await
+            .unwrap();
+        insert_run_member(&db, "R1", "w2", true, None)
+            .await
+            .unwrap();
+        // 같은 줄을 다시 넣어도 첫 값 유지(OR IGNORE).
+        insert_run_member(&db, "R1", "w1", true, Some(5))
+            .await
+            .unwrap();
+        let rows = run_workers(&db, "R1").await.unwrap();
+        assert_eq!(rows[0].clock_applied_ms, Some(2000));
+        assert_eq!(rows[1].clock_applied_ms, None);
+        // 4인자 래퍼는 None.
+        insert_run_worker(&db, "R1", "w3", true).await.unwrap();
+        let rows = run_workers(&db, "R1").await.unwrap();
+        assert_eq!(rows[2].clock_applied_ms, None);
     }
 
     #[tokio::test]

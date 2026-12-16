@@ -20,6 +20,7 @@ function w(
     total_mem_bytes: null,
     clock_offset_ms: off,
     clock_error_ms: err,
+    clock_applied_ms: null,
     overloaded_seconds: 0,
     delay_max_us: null,
     proc_cpu_max_permille: null,

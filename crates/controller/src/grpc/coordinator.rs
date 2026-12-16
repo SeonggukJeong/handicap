@@ -481,7 +481,7 @@ impl CoordinatorState {
             let outcome = self.register(run_id, &worker_id, tx.clone()).await;
             if matches!(outcome, RegisterOutcome::Assigned { .. }) {
                 let reports_health = self.pool_reports_health(&worker_id).await;
-                self.note_run_member(run_id, &worker_id, reports_health)
+                self.note_run_member(run_id, &worker_id, reports_health, None)
                     .await;
             }
             let (shard_index, shard_count, vu_offset, vu_count, set_running) = match outcome {
@@ -673,12 +673,14 @@ impl CoordinatorState {
         run_id: &str,
         worker_id: &str,
         reports_health: bool,
+        clock_applied_ms: Option<i64>,
     ) {
-        if let Err(e) = crate::store::worker_health::insert_run_worker(
+        if let Err(e) = crate::store::worker_health::insert_run_member(
             &self.db,
             run_id,
             worker_id,
             reports_health,
+            clock_applied_ms,
         )
         .await
         {
@@ -2186,7 +2188,12 @@ impl Coordinator for CoordinatorService {
                             .await;
                         if matches!(outcome, RegisterOutcome::Assigned { .. }) {
                             state
-                                .note_run_member(&reg.run_id, &reg.worker_id, reg.reports_health)
+                                .note_run_member(
+                                    &reg.run_id,
+                                    &reg.worker_id,
+                                    reg.reports_health,
+                                    None,
+                                )
                                 .await;
                         }
                         let (shard_index, shard_count, vu_offset, vu_count, set_running) =
@@ -7877,7 +7884,7 @@ mod tests {
             st.register(&run_id, "w0", tx0).await,
             RegisterOutcome::Assigned { .. }
         ));
-        st.note_run_member(&run_id, "w0", true).await;
+        st.note_run_member(&run_id, "w0", true, None).await;
         let url = serve_coordinator(st.clone()).await;
         let mut client = CoordinatorClient::connect(url).await.unwrap();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
@@ -8947,7 +8954,7 @@ mod tests {
             st.register(&run_id, "w2", tx2).await,
             RegisterOutcome::Assigned { .. }
         ));
-        st.note_run_member(&run_id, "w2", true).await;
+        st.note_run_member(&run_id, "w2", true, None).await;
         let url = serve_coordinator(st).await;
         let mut client = CoordinatorClient::connect(url).await.unwrap();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
