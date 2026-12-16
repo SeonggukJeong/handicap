@@ -29,6 +29,8 @@ use crate::stair_monitor::{MonitorHandle, MonitorMsg, StairMonitor, run_monitor}
 use crate::store::Db;
 use crate::store::runs::{self, RunStatus};
 
+#[cfg_attr(not(test), allow(dead_code))] // Task 4가 처리기에 배선하며 지운다
+mod clock;
 mod worker_health;
 pub use worker_health::HealthLiveness;
 

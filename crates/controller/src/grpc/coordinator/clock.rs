@@ -1,0 +1,400 @@
+//! 부하기 시계 차이 계산 — Ping/Pong 네 시각(NTP 방식)으로 부하기 PC 시계와
+//! 컨트롤러 시계의 차이를 잰다. 순수 계산이라 DB·잠금·스트림에 닿지 않는다
+//! (처리기가 스트림마다 `ClockTracker` 하나를 지역으로 들고 있다). ADR-0069.
+
+use std::collections::VecDeque;
+
+use handicap_proto::v1 as pb;
+
+/// 스트림마다 두는 표본 수.
+pub(crate) const RING: usize = 8;
+/// 사슬로 보내는 Ping 수(nonce `1..=CHAIN_PINGS`).
+pub(crate) const CHAIN_PINGS: u64 = 5;
+/// 왕복 시간이 이보다 길면 버린다(ms).
+pub(crate) const MAX_RTT_MS: i64 = 10_000;
+/// 시계 차이의 절댓값이 이보다 크면 버린다(ms, 하루).
+pub(crate) const MAX_ABS_OFFSET_MS: i64 = 86_400_000;
+/// run을 안 순간 쓸 수 있는 표본의 나이(ms).
+pub(crate) const FRESH_MS: i64 = 600_000;
+
+/// 표본 하나. `offset_ms` = 부하기 시계 − 컨트롤러 시계, `err_ms` = 오차 상한.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClockSample {
+    pub offset_ms: i64,
+    pub err_ms: i64,
+    pub rtt_ms: i64,
+    /// 컨트롤러가 Pong을 받은 시각(t3).
+    pub at_ms: i64,
+}
+
+/// 네 시각으로 표본을 만든다. 0 칸 검사는 호출자가 한다 — 이 함수는 산술과
+/// 범위 버림만 한다. 와이어의 i64는 아무 값이나 올 수 있어 모든 연산이 checked다.
+pub(crate) fn sample_from_pong(t0: i64, t1: i64, t2: i64, t3: i64) -> Option<ClockSample> {
+    let held = t2.checked_sub(t1)?;
+    if held < 0 {
+        return None;
+    }
+    let rtt_ms = t3.checked_sub(t0)?.checked_sub(held)?;
+    if !(0..=MAX_RTT_MS).contains(&rtt_ms) {
+        return None;
+    }
+    let sum = t1.checked_sub(t0)?.checked_add(t2.checked_sub(t3)?)?;
+    let offset_ms = sum / 2;
+    if offset_ms.unsigned_abs() > MAX_ABS_OFFSET_MS.unsigned_abs() {
+        return None;
+    }
+    let err_ms = rtt_ms.checked_add(1)? / 2 + 1;
+    Some(ClockSample {
+        offset_ms,
+        err_ms,
+        rtt_ms,
+        at_ms: t3,
+    })
+}
+
+/// `on_pong`이 처리기에 돌려주는 일: 저장할 표본과 보낼 다음 사슬 Ping의 nonce.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PongStep {
+    pub write: Option<ClockSample>,
+    pub next_ping: Option<u64>,
+}
+
+/// 스트림 하나의 시계 상태.
+#[derive(Debug, Default)]
+pub(crate) struct ClockTracker {
+    samples: VecDeque<ClockSample>,
+    /// run을 안 뒤인가 — 그 전에는 아무것도 쓰지 않는다.
+    run_known: bool,
+    /// 마지막으로 쓰라고 돌려준 표본의 rtt.
+    written_rtt: Option<i64>,
+    chain_started: bool,
+    awaiting: Option<u64>,
+}
+
+impl ClockTracker {
+    /// `at_ms >= min_at_ms`인 표본 중 rtt가 가장 작은 것(같으면 나중 것).
+    pub(crate) fn best_since(&self, min_at_ms: i64) -> Option<ClockSample> {
+        self.samples.iter().filter(|s| s.at_ms >= min_at_ms).fold(
+            None,
+            |best: Option<ClockSample>, s| match best {
+                Some(b) if b.rtt_ms < s.rtt_ms => Some(b),
+                _ => Some(*s),
+            },
+        )
+    }
+
+    #[cfg(test)]
+    fn best(&self) -> Option<ClockSample> {
+        self.best_since(i64::MIN)
+    }
+
+    /// 이 스트림의 run을 안 순간. 이후 쓰기를 허용하고, 최근 `FRESH_MS` 안
+    /// 표본의 최선을 돌려주며 그 rtt를 「쓴 값」으로 기억한다.
+    pub(crate) fn note_run(&mut self, now_ms: i64) -> Option<ClockSample> {
+        self.run_known = true;
+        let best = self.best_since(now_ms.saturating_sub(FRESH_MS));
+        if let Some(b) = best {
+            self.written_rtt = Some(b.rtt_ms);
+        }
+        best
+    }
+
+    /// 사슬을 시작한다 — 스트림에서 처음 한 번만 첫 nonce를 돌려준다.
+    pub(crate) fn start_chain(&mut self) -> Option<u64> {
+        if self.chain_started {
+            return None;
+        }
+        self.chain_started = true;
+        self.awaiting = Some(1);
+        Some(1)
+    }
+
+    /// 사슬 Ping을 보내지 못했다 — 사슬을 끝낸다.
+    pub(crate) fn chain_send_failed(&mut self) {
+        self.awaiting = None;
+    }
+
+    pub(crate) fn on_pong(&mut self, pong: &pb::Pong, t3_ms: i64) -> PongStep {
+        let old_pong = pong.recv_ms == 0 || pong.send_ms == 0;
+        let sample = if old_pong || pong.ping_sent_ms == 0 {
+            None
+        } else {
+            sample_from_pong(pong.ping_sent_ms, pong.recv_ms, pong.send_ms, t3_ms)
+        };
+        if let Some(s) = sample {
+            if self.samples.len() == RING {
+                self.samples.pop_front();
+            }
+            self.samples.push_back(s);
+        }
+        let write =
+            sample.filter(|s| self.run_known && self.written_rtt.is_none_or(|w| s.rtt_ms < w));
+        if let Some(w) = write {
+            self.written_rtt = Some(w.rtt_ms);
+        }
+
+        let mut next_ping = None;
+        if pong.nonce != 0 && self.awaiting == Some(pong.nonce) {
+            if old_pong || pong.nonce >= CHAIN_PINGS {
+                self.awaiting = None;
+            } else {
+                self.awaiting = Some(pong.nonce + 1);
+                next_ping = self.awaiting;
+            }
+        }
+        PongStep { write, next_ping }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use handicap_proto::v1 as pb;
+
+    fn pong(nonce: u64, t0: i64, t1: i64, t2: i64) -> pb::Pong {
+        pb::Pong {
+            nonce,
+            ping_sent_ms: t0,
+            recv_ms: t1,
+            send_ms: t2,
+        }
+    }
+
+    /// rtt가 `rtt`인 깨끗한 Pong(부하기 처리 시간 0)과 그 t3.
+    fn pong_rtt(nonce: u64, rtt: i64) -> (pb::Pong, i64) {
+        (pong(nonce, 1000, 3000, 3000), 1000 + rtt)
+    }
+
+    fn s(offset_ms: i64, err_ms: i64, rtt_ms: i64, at_ms: i64) -> ClockSample {
+        ClockSample {
+            offset_ms,
+            err_ms,
+            rtt_ms,
+            at_ms,
+        }
+    }
+
+    #[test]
+    fn symmetric_delay_exact() {
+        assert_eq!(
+            sample_from_pong(1000, 3010, 3012, 1022),
+            Some(s(2000, 11, 20, 1022))
+        );
+    }
+
+    #[test]
+    fn asymmetric_delay_truth_within_err() {
+        let got = sample_from_pong(1000, 3030, 3031, 1033).unwrap();
+        assert_eq!((got.offset_ms, got.rtt_ms, got.err_ms), (2014, 32, 17));
+        assert!((got.offset_ms - 2000).abs() <= got.err_ms);
+    }
+
+    #[test]
+    fn sub_ms_truth_within_err() {
+        let got = sample_from_pong(1000, 3005, 3006, 1010).unwrap();
+        assert_eq!((got.rtt_ms, got.offset_ms, got.err_ms), (9, 2000, 6));
+        let (lo, hi) = (
+            (got.offset_ms - got.err_ms) as f64,
+            (got.offset_ms + got.err_ms) as f64,
+        );
+        assert!(lo <= 2000.7 && 2000.7 <= hi);
+    }
+
+    #[test]
+    fn plus_one_needed_at_zero_rtt() {
+        let got = sample_from_pong(1000, 3000, 3000, 1000).unwrap();
+        assert_eq!((got.rtt_ms, got.offset_ms, got.err_ms), (0, 2000, 1));
+        let (lo, hi) = (
+            (got.offset_ms - got.err_ms) as f64,
+            (got.offset_ms + got.err_ms) as f64,
+        );
+        assert!(lo <= 2000.7 && 2000.7 <= hi);
+    }
+
+    #[test]
+    fn negative_odd_sum_truncates_toward_zero() {
+        let got = sample_from_pong(3000, 1000, 1001, 3002).unwrap();
+        assert_eq!((got.rtt_ms, got.offset_ms, got.err_ms), (1, -2000, 2));
+    }
+
+    #[test]
+    fn discards() {
+        assert_eq!(sample_from_pong(1000, 3006, 3005, 1010), None, "t2 < t1");
+        assert_eq!(sample_from_pong(1000, 3005, 3006, 999), None, "rtt < 0");
+        assert_eq!(sample_from_pong(0, 5, 5, 10_001), None, "rtt 10_001");
+        assert!(sample_from_pong(0, 5, 5, 10_000).is_some(), "rtt 10_000");
+        assert_eq!(sample_from_pong(0, 86_400_001, 86_400_001, 0), None);
+        assert!(sample_from_pong(0, 86_400_000, 86_400_000, 0).is_some());
+        assert_eq!(
+            sample_from_pong(i64::MIN, i64::MAX, i64::MAX, i64::MIN),
+            None
+        );
+        assert_eq!(sample_from_pong(0, i64::MAX, 0, i64::MIN), None);
+    }
+
+    #[test]
+    fn on_pong_zero_field_no_sample() {
+        for p in [
+            pong(0, 0, 3000, 3000),
+            pong(0, 1000, 0, 3000),
+            pong(0, 1000, 3000, 0),
+        ] {
+            let mut t = ClockTracker::default();
+            t.on_pong(&p, 1000);
+            assert_eq!(t.best(), None, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn best_min_rtt_ties_later() {
+        let mut t = ClockTracker::default();
+        for (rtt, at) in [(10, 100), (4, 200), (4, 300), (9, 400)] {
+            t.on_pong(&pong(0, at - rtt, 3000, 3000), at);
+        }
+        let b = t.best().unwrap();
+        assert_eq!((b.rtt_ms, b.at_ms), (4, 300));
+    }
+
+    #[test]
+    fn ring_drops_oldest_after_8() {
+        let mut t = ClockTracker::default();
+        let (p, t3) = pong_rtt(0, 1);
+        t.on_pong(&p, t3);
+        for _ in 0..8 {
+            let (p, t3) = pong_rtt(0, 5);
+            t.on_pong(&p, t3);
+        }
+        assert_eq!(t.best().unwrap().rtt_ms, 5);
+    }
+
+    #[test]
+    fn first_sample_after_note_run_is_written() {
+        let mut t = ClockTracker::default();
+        assert_eq!(t.note_run(5000), None);
+        let (p, t3) = pong_rtt(0, 7);
+        let step = t.on_pong(&p, t3);
+        assert_eq!(step.write.map(|w| w.rtt_ms), Some(7));
+    }
+
+    #[test]
+    fn smaller_rtt_written_equal_or_larger_not() {
+        let mut t = ClockTracker::default();
+        t.note_run(5000);
+        let w = |t: &mut ClockTracker, rtt| {
+            let (p, t3) = pong_rtt(0, rtt);
+            t.on_pong(&p, t3).write.map(|w| w.rtt_ms)
+        };
+        assert_eq!(w(&mut t, 8), Some(8));
+        assert_eq!(w(&mut t, 8), None, "같은 rtt");
+        assert_eq!(w(&mut t, 9), None, "더 큰 rtt");
+        assert_eq!(w(&mut t, 3), Some(3), "더 작은 rtt");
+        assert_eq!(w(&mut t, 4), None, "쓴 값(3)보다 큼");
+    }
+
+    #[test]
+    fn note_run_returns_best_fresh_and_remembers_its_rtt() {
+        let mut t = ClockTracker::default();
+        let (p, t3) = pong_rtt(0, 6);
+        t.on_pong(&p, t3);
+        assert_eq!(t.note_run(t3).map(|w| w.rtt_ms), Some(6));
+        let (p, t3b) = pong_rtt(0, 6);
+        assert_eq!(t.on_pong(&p, t3b).write, None, "쓴 rtt 6과 같음");
+    }
+
+    #[test]
+    fn note_run_ignores_stale_samples() {
+        let mut t = ClockTracker::default();
+        let now = 2_000_000;
+        t.on_pong(&pong(0, now - 600_001 - 5, 3000, 3000), now - 600_001);
+        assert_eq!(t.note_run(now), None);
+        let (p, _) = pong_rtt(0, 5);
+        assert!(t.on_pong(&p, 1005).write.is_some());
+    }
+
+    #[test]
+    fn note_run_keeps_sample_exactly_at_fresh_edge() {
+        let mut t = ClockTracker::default();
+        let now = 2_000_000;
+        t.on_pong(&pong(0, now - 600_000 - 5, 3000, 3000), now - 600_000);
+        assert!(t.note_run(now).is_some());
+    }
+
+    #[test]
+    fn no_write_before_note_run() {
+        let mut t = ClockTracker::default();
+        for _ in 0..3 {
+            let (p, t3) = pong_rtt(0, 5);
+            assert_eq!(t.on_pong(&p, t3).write, None);
+        }
+    }
+
+    fn next(t: &mut ClockTracker, nonce: u64) -> Option<u64> {
+        let (p, t3) = pong_rtt(nonce, 5);
+        t.on_pong(&p, t3).next_ping
+    }
+
+    #[test]
+    fn chain_runs_one_to_five_then_stops() {
+        let mut t = ClockTracker::default();
+        assert_eq!(t.start_chain(), Some(1));
+        for n in 1..=4 {
+            assert_eq!(next(&mut t, n), Some(n + 1));
+        }
+        assert_eq!(next(&mut t, 5), None);
+        assert_eq!(next(&mut t, 5), None);
+    }
+
+    #[test]
+    fn chain_ignores_heartbeat_pong() {
+        let mut t = ClockTracker::default();
+        t.start_chain();
+        assert_eq!(next(&mut t, 0), None);
+        assert_eq!(next(&mut t, 1), Some(2), "기다림 유지");
+    }
+
+    #[test]
+    fn chain_ignores_duplicate_and_unexpected_nonce() {
+        let mut t = ClockTracker::default();
+        t.start_chain();
+        assert_eq!(next(&mut t, 1), Some(2));
+        assert_eq!(next(&mut t, 1), None, "중복");
+        assert_eq!(next(&mut t, 4), None, "기다림 2에 4");
+        assert_eq!(next(&mut t, 2), Some(3), "기다림 유지");
+    }
+
+    #[test]
+    fn old_pong_stops_chain() {
+        let mut t = ClockTracker::default();
+        t.start_chain();
+        assert_eq!(t.on_pong(&pong(1, 0, 0, 0), 1000).next_ping, None);
+        assert_eq!(next(&mut t, 2), None);
+    }
+
+    #[test]
+    fn discarded_sample_still_advances() {
+        let mut t = ClockTracker::default();
+        t.start_chain();
+        let (p, t3) = pong_rtt(1, 10_001);
+        let step = t.on_pong(&p, t3);
+        assert_eq!(step.next_ping, Some(2));
+        assert_eq!(t.best(), None);
+    }
+
+    #[test]
+    fn send_failed_stops_chain() {
+        let mut t = ClockTracker::default();
+        t.start_chain();
+        assert_eq!(next(&mut t, 1), Some(2));
+        t.chain_send_failed();
+        assert_eq!(next(&mut t, 2), None);
+    }
+
+    #[test]
+    fn start_chain_only_once() {
+        let mut t = ClockTracker::default();
+        assert_eq!(t.start_chain(), Some(1));
+        assert_eq!(t.start_chain(), None);
+        t.chain_send_failed();
+        assert_eq!(t.start_chain(), None);
+    }
+}
