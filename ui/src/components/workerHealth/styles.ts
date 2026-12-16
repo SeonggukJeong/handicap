@@ -7,6 +7,8 @@ export const SUMMARY_SUB = "ml-1.5 font-normal text-slate-500";
 export const TH =
   "whitespace-nowrap border-b border-slate-200 py-1.5 pl-0 pr-3 text-left font-medium text-slate-500";
 export const TD = "whitespace-nowrap border-b border-slate-100 py-1.5 pl-0 pr-3 tabular-nums";
+// 360 px 아래에서는 값과 (±…) 사이에서 줄을 바꿀 수 있게 한다.
+export const CLOCK_TD = TD.replace("whitespace-nowrap", "whitespace-normal sm:whitespace-nowrap");
 export const NOTE_TEXT = "text-[13px] text-slate-600";
 export const SUMMARY_SUB_WARN = "ml-1.5 font-normal text-amber-700";
 export const CLOCK_HINT =

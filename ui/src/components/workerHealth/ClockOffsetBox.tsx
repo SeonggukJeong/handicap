@@ -4,6 +4,7 @@ import type { ClockBox } from "./clockView";
 import {
   CLOCK_ERR,
   CLOCK_HINT,
+  CLOCK_TD,
   CLOCK_UNKNOWN,
   DETAILS,
   NOTE_TEXT,
@@ -40,19 +41,22 @@ export function ClockOffsetBox({ box }: { box: ClockBox }) {
                   <tr key={r.label}>
                     <td className={TD}>
                       <span
-                        className="block max-w-[170px] truncate sm:max-w-[220px]"
+                        className="block max-w-[150px] truncate sm:max-w-[220px]"
                         title={r.label}
                       >
                         {r.label}
                       </span>
                     </td>
-                    <td className={TD}>
+                    <td className={CLOCK_TD}>
                       {r.offset !== null ? (
                         <>
-                          {r.offset} <span className={CLOCK_ERR}>{r.err}</span>
+                          <span className="whitespace-nowrap">{r.offset}</span>{" "}
+                          <span className={`whitespace-nowrap ${CLOCK_ERR}`}>{r.err}</span>
                         </>
                       ) : (
-                        <span className={CLOCK_UNKNOWN}>{t.clockUnknown}</span>
+                        <span className={CLOCK_UNKNOWN}>
+                          {r.unknown === "old" ? t.clockUnknown : t.clockUnmeasured}
+                        </span>
                       )}
                     </td>
                   </tr>

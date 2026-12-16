@@ -10,8 +10,9 @@ const t = ko.workerHealth;
 function box(over: Partial<ClockBox> = {}): ClockBox {
   return {
     rows: [
-      { label: "부하기 1 · a", offset: "+3 ms", err: "(±2 ms)" },
-      { label: "부하기 2", offset: null, err: null },
+      { label: "부하기 1 · a", offset: "+3 ms", err: "(±2 ms)", unknown: null },
+      { label: "부하기 2", offset: null, err: null, unknown: "old" },
+      { label: "부하기 3", offset: null, err: null, unknown: "unmeasured" },
     ],
     summary: "부하기 사이 최대 3 ms (±4 ms)",
     warn: false,
@@ -34,6 +35,7 @@ describe("ClockOffsetBox", () => {
     const { container } = render(<ClockOffsetBox box={box()} />);
     expect(container).toHaveTextContent(t.clockNote);
     expect(container).toHaveTextContent("모름 — 옛 버전 부하기");
+    expect(container).toHaveTextContent("모름 — 재지 못함");
     expect(container).toHaveTextContent("+3 ms (±2 ms)");
   });
 
@@ -50,12 +52,24 @@ describe("ClockOffsetBox", () => {
   it("긴 이름 칸은 잘리고 title은 전체 라벨", () => {
     const label = `부하기 1 · ${"h".repeat(255)}`;
     const { getByTitle } = render(
-      <ClockOffsetBox box={box({ rows: [{ label, offset: "+1 ms", err: "(±1 ms)" }] })} />,
+      <ClockOffsetBox
+        box={box({ rows: [{ label, offset: "+1 ms", err: "(±1 ms)", unknown: null }] })}
+      />,
     );
     const span = getByTitle(label);
     expect(span).toHaveTextContent(label);
     expect(span.className).toContain("truncate");
-    expect(span.className).toContain("max-w-[170px]");
+    expect(span.className).toContain("max-w-[150px]");
     expect(span.className).toContain("sm:max-w-[220px]");
+  });
+
+  it("360 px: 값과 오차는 따로 줄바꿈될 수 있는 nowrap 조각", () => {
+    const { getByText } = render(<ClockOffsetBox box={box()} />);
+    const value = getByText("+3 ms");
+    const err = getByText("(±2 ms)");
+    expect(value.className).toContain("whitespace-nowrap");
+    expect(err.className).toContain("whitespace-nowrap");
+    expect(value.closest("td")!.className).toContain("sm:whitespace-nowrap");
+    expect(value.closest("td")!.className).toContain("whitespace-normal");
   });
 });

@@ -24,7 +24,13 @@ export function clockSpreadText(ms: number): string {
   return magnitudeText(Math.abs(ms));
 }
 
-export type ClockRow = { label: string; offset: string | null; err: string | null };
+export type ClockRow = {
+  label: string;
+  offset: string | null;
+  err: string | null;
+  // 값이 없는 까닭 — old = 시계 칸이 없던 옛 부하기, unmeasured = 새 부하기인데 재지 못함.
+  unknown: "old" | "unmeasured" | null;
+};
 export type ClockBox = { rows: ClockRow[]; summary: string; warn: boolean };
 
 export function clockBoxView(wh: WorkerHealthReport | undefined): ClockBox | null {
@@ -33,25 +39,35 @@ export function clockBoxView(wh: WorkerHealthReport | undefined): ClockBox | nul
   const rows: ClockRow[] = wh.workers.map((w, i) => {
     const label = workerLabel(i, w.hostname);
     if (w.clock_offset_ms === null || w.clock_error_ms === null) {
-      return { label, offset: null, err: null };
+      return { label, offset: null, err: null, unknown: w.state === "old" ? "old" : "unmeasured" };
     }
     known.push({ offset: w.clock_offset_ms, err: w.clock_error_ms });
-    return { label, offset: clockOffsetText(w.clock_offset_ms), err: t.clockErr(w.clock_error_ms) };
+    return {
+      label,
+      offset: clockOffsetText(w.clock_offset_ms),
+      err: t.clockErr(w.clock_error_ms),
+      unknown: null,
+    };
   });
   const unknown = wh.workers.length - known.length;
   const sorted = [...known].sort((a, b) => a.offset - b.offset);
+  // 오차 합은 보수적으로 — 같은 차이가 여럿이면 오차가 가장 큰 쪽을 끝값으로 본다.
+  const minOffset = sorted[0]?.offset;
+  const maxOffset = sorted[sorted.length - 1]?.offset;
+  const largestErr = (xs: { offset: number; err: number }[]) =>
+    xs.reduce((best, x) => (x.err > best.err ? x : best));
   let summary: string;
   let warn = false;
   if (sorted.length >= 2) {
-    const lo = sorted[0];
-    const hi = sorted[sorted.length - 1];
+    const lo = largestErr(sorted.filter((k) => k.offset === minOffset));
+    const hi = largestErr(sorted.filter((k) => k.offset === maxOffset && k !== lo));
     const spread = hi.offset - lo.offset;
     summary = t.clockSpread(clockSpreadText(spread), lo.err + hi.err);
     warn = spread >= CLOCK_WARN_MS;
   } else if (sorted.length === 1) {
     summary = t.clockOne(clockOffsetText(sorted[0].offset), sorted[0].err);
   } else {
-    summary = t.clockAllUnknown;
+    summary = rows.every((r) => r.unknown === "old") ? t.clockAllUnknown : t.clockAllUnmeasured;
   }
   if (sorted.length > 0 && unknown >= 1) summary += t.clockSkipped(unknown);
   return { rows, summary, warn };

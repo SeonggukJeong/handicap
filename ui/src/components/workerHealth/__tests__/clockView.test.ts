@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { WorkerHealthReport } from "../../../api/schemas";
-import { clockBoxView, clockOffsetText, clockSpreadText } from "../clockView";
+import { ko } from "../../../i18n/ko";
+import { CLOCK_WARN_MS, clockBoxView, clockOffsetText, clockSpreadText } from "../clockView";
 
 type W = WorkerHealthReport["workers"][number];
 
-function w(off: number | null, err: number | null, hostname: string | null = "h", id = "w"): W {
+function w(
+  off: number | null,
+  err: number | null,
+  hostname: string | null = "h",
+  id = "w",
+  state: W["state"] = "measured",
+): W {
   return {
     worker_id: id,
     hostname,
-    state: "measured",
+    state,
     cpu_count: null,
     total_mem_bytes: null,
     clock_offset_ms: off,
@@ -55,7 +62,12 @@ describe("clockBoxView", () => {
     const b = clockBoxView(wh([w(3, 2, "pc"), w(2000, 3), w(-1, 2)]))!;
     expect(b.summary).toBe("부하기 사이 최대 2.00초 (±5 ms)");
     expect(b.warn).toBe(true);
-    expect(b.rows[0]).toEqual({ label: "부하기 1 · pc", offset: "+3 ms", err: "(±2 ms)" });
+    expect(b.rows[0]).toEqual({
+      label: "부하기 1 · pc",
+      offset: "+3 ms",
+      err: "(±2 ms)",
+      unknown: null,
+    });
   });
   it("warn boundary 499/500", () => {
     expect(clockBoxView(wh([w(0, 1), w(499, 1)]))!.warn).toBe(false);
@@ -72,15 +84,41 @@ describe("clockBoxView", () => {
     expect(b.rows[1].offset).toBeNull();
     expect(b.rows[1].err).toBeNull();
   });
-  it("all unknown", () => {
-    const b = clockBoxView(wh([w(null, null), w(null, null)]))!;
+  it("all unknown, all old", () => {
+    const b = clockBoxView(wh([w(null, null, "h", "a", "old"), w(null, null, "h", "b", "old")]))!;
     expect(b.summary).toBe("모두 모름 — 옛 버전 부하기");
     expect(b.warn).toBe(false);
   });
+  it("all unknown, mixed old and measured", () => {
+    const b = clockBoxView(wh([w(null, null, "h", "a", "old"), w(null, null)]))!;
+    expect(b.summary).toBe("모두 모름 — 재지 못함");
+  });
+  it("unknown reason follows state", () => {
+    const b = clockBoxView(
+      wh([
+        w(null, null, "h", "a", "old"),
+        w(null, null, "h", "b", "measured"),
+        w(null, null, "h", "c", "pending"),
+        w(1, 1),
+      ]),
+    )!;
+    expect(b.rows.map((r) => r.unknown)).toEqual(["old", "unmeasured", "unmeasured", null]);
+  });
   it("spread_all_equal_uses_two_distinct_workers", () => {
     const b = clockBoxView(wh([w(5, 1), w(5, 2), w(5, 4)]))!;
-    expect(b.summary).toBe("부하기 사이 최대 0 ms (±5 ms)");
+    expect(b.summary).toBe("부하기 사이 최대 0 ms (±6 ms)");
     expect(b.warn).toBe(false);
+  });
+  it("spread tie-break does not depend on input order", () => {
+    const b = clockBoxView(wh([w(5, 4), w(5, 1), w(5, 2)]))!;
+    expect(b.summary).toBe("부하기 사이 최대 0 ms (±6 ms)");
+  });
+  it("spread tie among min and max offsets takes the largest err", () => {
+    const b = clockBoxView(wh([w(0, 1), w(0, 3), w(10, 2), w(10, 5)]))!;
+    expect(b.summary).toBe("부하기 사이 최대 10 ms (±8 ms)");
+  });
+  it("warn text matches CLOCK_WARN_MS", () => {
+    expect(ko.workerHealth.clockWarn).toContain(`${CLOCK_WARN_MS / 1000}초`);
   });
   it("label without hostname", () => {
     const b = clockBoxView(wh([w(1, 1), w(2, 1, null)]))!;

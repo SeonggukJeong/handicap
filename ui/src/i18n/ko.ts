@@ -4182,9 +4182,11 @@ export const ko = {
     clockSpread: (v: string, e: number) => `부하기 사이 최대 ${v} (±${e} ms)`,
     clockOne: (v: string, e: number) => `부하기 1대 · ${v} (±${e} ms)`,
     clockAllUnknown: "모두 모름 — 옛 버전 부하기",
+    clockAllUnmeasured: "모두 모름 — 재지 못함",
     clockSkipped: (n: number) => ` · 잴 수 없는 부하기 ${n}대는 빠짐`,
     clockErr: (e: number) => `(±${e} ms)`,
     clockUnknown: "모름 — 옛 버전 부하기",
+    clockUnmeasured: "모름 — 재지 못함",
     clockColValue: "시계 차이",
     clockNote:
       "PC 시계가 컨트롤러 시계보다 앞선(+)·늦은(−) 정도입니다. 괄호는 잰 값의 최대 오차입니다. 부하기 사이 최대 차이는 가장 앞선 부하기와 가장 늦은 부하기의 차이이고, ±는 그 두 부하기의 오차를 더한 값입니다.",
