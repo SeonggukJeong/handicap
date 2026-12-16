@@ -29,6 +29,7 @@ message Register {
   bool stable_id = 6;       // worker_id is operator-assigned (--worker-id) → durable control (LAN ops); false = ephemeral random ULID
   bool records_body = 7;    // 본문까지 응답 시간 분포를 보낸다; false = 옛 부하기
   bool reports_health = 8;  // 부하기 상태(WorkerHealth)를 보낼 줄 안다; false = 옛 부하기
+  bool applies_clock_offset = 9;  // 할당의 clock_offset_ms로 기록 시계를 맞출 줄 안다; false = 옛 부하기
 }
 
 message WorkerHealthSecond {
@@ -200,6 +201,7 @@ message RunAssignment {
   uint32 vu_count = 9;            // VUs this worker runs (= RunPlan.vus)
   repeated DataBinding data_bindings = 10;  // 다중 독립 바인딩 (binding_index 순서)
   bool wants_health = 11;    // 컨트롤러가 이 run의 부하기 상태를 받는다; false = 옛 컨트롤러
+  optional int64 clock_offset_ms = 12;  // 부하기 시계 − 컨트롤러 시계(ms); 부재 = 맞추지 않음
 }
 
 message ThinkTime {

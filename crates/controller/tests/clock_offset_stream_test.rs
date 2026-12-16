@@ -98,6 +98,7 @@ impl HandWorker {
                 token: TOKEN.into(),
                 records_body: false,
                 reports_health: false,
+                applies_clock_offset: false,
             })),
         })
         .await

@@ -1266,6 +1266,7 @@ impl CoordinatorState {
             });
         }
         let assignment = RunAssignment {
+            clock_offset_ms: None,
             run_id: run_id.to_string(),
             scenario_yaml: a.scenario_yaml.clone(),
             profile: Some({
@@ -4524,6 +4525,7 @@ mod tests {
                 token: "t".into(),
                 records_body: false,
                 reports_health: false,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -4590,6 +4592,7 @@ mod tests {
                 token: String::new(),
                 records_body: false,
                 reports_health: false,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -7144,6 +7147,7 @@ mod tests {
                 token: token.into(),
                 records_body: false,
                 reports_health: false,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -7830,6 +7834,7 @@ mod tests {
                 token: String::new(),
                 records_body: true,
                 reports_health,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -7886,6 +7891,7 @@ mod tests {
                 token: String::new(),
                 records_body: true,
                 reports_health: true,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -7928,6 +7934,7 @@ mod tests {
                 token: "t".into(),
                 records_body: false,
                 reports_health: false,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -8657,6 +8664,7 @@ mod tests {
                 token: String::new(),
                 records_body: true,
                 reports_health: false,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -8805,6 +8813,7 @@ mod tests {
                 token: String::new(),
                 records_body: false,
                 reports_health: false,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -8952,6 +8961,7 @@ mod tests {
                 token: String::new(),
                 records_body: true,
                 reports_health: true,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -9006,6 +9016,7 @@ mod tests {
                 token: String::new(),
                 records_body: true,
                 reports_health: true,
+                applies_clock_offset: false,
             })),
         })
         .await
@@ -9069,6 +9080,7 @@ mod tests {
                 token: String::new(),
                 records_body: true,
                 reports_health: false,
+                applies_clock_offset: false,
             })),
         })
         .await

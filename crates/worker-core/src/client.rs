@@ -190,6 +190,7 @@ fn register_message(
         stable_id: stable,
         records_body: true,
         reports_health: true,
+        applies_clock_offset: true,
     }
 }
 
@@ -762,5 +763,17 @@ mod load_tests {
             .unwrap();
         assert_eq!(out[0].len(), 1);
         assert_eq!(out[0][0].get("user").map(String::as_str), Some("a"));
+    }
+}
+
+#[cfg(test)]
+mod register_message_tests {
+    use super::register_message;
+
+    #[test]
+    fn register_message_applies_clock_offset() {
+        let r = register_message("w", "", 1, "", "h", false);
+        assert!(r.applies_clock_offset);
+        assert!(r.records_body && r.reports_health);
     }
 }

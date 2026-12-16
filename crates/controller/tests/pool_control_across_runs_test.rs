@@ -272,6 +272,7 @@ async fn raw_register(
             stable_id: false,
             records_body: false,
             reports_health: false,
+            applies_clock_offset: false,
         })),
     })
     .await

@@ -126,6 +126,11 @@ pub fn resolve_hostname() -> String {
         .unwrap_or_default()
 }
 
+/// 할당의 시계 값으로 기록 시계를 만든다. 값 없음 = 옛 컨트롤러 → 벽시계 + 밀기.
+fn run_clock_for(a: &pb::RunAssignment, skew_ms: i64) -> RunClock {
+    RunClock::new(skew_ms, a.clock_offset_ms)
+}
+
 /// Execute a single run assignment: parse scenario, load datasets, run engine,
 /// send terminal RunStatus. Ownership: the caller (run/run_pool) owns
 /// signal_task — execute_assignment does NOT hold or abort it.
@@ -142,6 +147,11 @@ async fn execute_assignment(
     let assignment = link.assignment;
     let run_id = assignment.run_id.clone();
     let wants_health = assignment.wants_health;
+    // 한 번만 만들어 엔진 계획과 부하기 상태에 같이 넘긴다 — 두 번 만들면 기준이 달라진다.
+    let run_clock = run_clock_for(&assignment, handicap_worker_core::clock::skew_ms());
+    if let Some(o) = assignment.clock_offset_ms {
+        info!(clock_offset_ms = o, "기록 시계를 컨트롤러에 맞춤");
+    }
     let tx = link.tx;
     let mut inbound_rx = link.inbound_rx;
     let inbound_fwd = link.inbound_fwd;
@@ -238,8 +248,6 @@ async fn execute_assignment(
     let is_open_loop = proto_is_open_loop(&profile);
     let is_vu_curve = proto_is_vu_curve(&profile);
 
-    // 한 번만 만들어 엔진 계획과 부하기 상태에 같이 넘긴다 — 두 번 만들면 기준이 달라진다.
-    let run_clock = RunClock::new(handicap_worker_core::clock::skew_ms(), None);
     let plan = to_run_plan(
         &profile,
         assignment.vu_count,
@@ -1515,6 +1523,18 @@ mod tests {
             scenario_yaml: format!("version: 1\nname: {yaml_name}\nsteps: []\n"),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn assignment_offset_aligns_run_clock() {
+        let with = pb::RunAssignment {
+            clock_offset_ms: Some(1500),
+            ..Default::default()
+        };
+        assert!(run_clock_for(&with, 7).is_aligned());
+        let without = pb::RunAssignment::default();
+        assert_eq!(run_clock_for(&without, 7), RunClock::new(7, None));
+        assert!(!run_clock_for(&without, 7).is_aligned());
     }
 
     #[test]

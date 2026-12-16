@@ -11,6 +11,7 @@ fn run_assignment_env_field_exists() {
     let mut env = HashMap::new();
     env.insert("BASE_URL".to_string(), "http://example.com".to_string());
     let a = RunAssignment {
+        clock_offset_ms: None,
         run_id: "r1".to_string(),
         scenario_yaml: "yaml: true".to_string(),
         profile: Some(Profile {
@@ -63,6 +64,7 @@ fn run_assignment_env_field_exists() {
 #[test]
 fn profile_stages_round_trip() {
     let original = RunAssignment {
+        clock_offset_ms: None,
         run_id: "r2".to_string(),
         scenario_yaml: "yaml: true".to_string(),
         profile: Some(Profile {
@@ -119,6 +121,7 @@ fn profile_stages_round_trip() {
 #[test]
 fn run_assignment_carries_multiple_bindings() {
     let a = RunAssignment {
+        clock_offset_ms: None,
         run_id: "r".into(),
         data_bindings: vec![
             DataBinding {
@@ -149,4 +152,24 @@ fn dataset_batch_carries_binding_index() {
     };
     let back = DatasetBatch::decode(b.encode_to_vec().as_slice()).unwrap();
     assert_eq!(back.binding_index, 2);
+}
+
+#[test]
+fn clock_offset_round_trips() {
+    for v in [Some(2000), Some(-86_400_000), None] {
+        let a = RunAssignment {
+            run_id: "r1".into(),
+            clock_offset_ms: v,
+            ..Default::default()
+        };
+        let back = RunAssignment::decode(a.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(back.clock_offset_ms, v);
+    }
+    // 필드 12가 없는 옛 바이트는 None.
+    let old = RunAssignment {
+        run_id: "r1".into(),
+        ..Default::default()
+    };
+    let back = RunAssignment::decode(old.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(back.clock_offset_ms, None);
 }
