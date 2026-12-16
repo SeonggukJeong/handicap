@@ -5,6 +5,7 @@
 //! 보낸다(`try_send`). ADR-0069.
 
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 
 use handicap_proto::v1 as pb;
 use handicap_proto::v1::ServerMessage;
@@ -17,8 +18,10 @@ use crate::store::worker_health::set_worker_clock;
 
 /// 스트림마다 두는 표본 수.
 pub(crate) const RING: usize = 8;
-/// 사슬로 보내는 Ping 수(nonce `1..=CHAIN_PINGS`).
-pub(crate) const CHAIN_PINGS: u64 = 5;
+/// 유휴 사슬(풀 수락 직후)의 nonce 범위.
+pub(crate) const IDLE_CHAIN: RangeInclusive<u64> = 1..=5;
+/// run 사슬(run을 안 때)의 nonce 범위.
+pub(crate) const RUN_CHAIN: RangeInclusive<u64> = 6..=10;
 /// 왕복 시간이 이보다 길면 버린다(ms).
 pub(crate) const MAX_RTT_MS: i64 = 10_000;
 /// 시계 차이의 절댓값이 이보다 크면 버린다(ms, 하루).
@@ -61,6 +64,20 @@ pub(crate) fn sample_from_pong(t0: i64, t1: i64, t2: i64, t3: i64) -> Option<Clo
     })
 }
 
+/// `at_ms >= min_at_ms`인 표본 중 rtt가 가장 작은 것(같으면 나중 것).
+pub(crate) fn best_since<'a>(
+    samples: impl IntoIterator<Item = &'a ClockSample>,
+    min_at_ms: i64,
+) -> Option<ClockSample> {
+    samples.into_iter().filter(|s| s.at_ms >= min_at_ms).fold(
+        None,
+        |best: Option<ClockSample>, s| match best {
+            Some(b) if b.rtt_ms < s.rtt_ms => Some(b),
+            _ => Some(*s),
+        },
+    )
+}
+
 /// `on_pong`이 처리기에 돌려주는 일: 저장할 표본과 보낼 다음 사슬 Ping의 nonce.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct PongStep {
@@ -83,13 +100,7 @@ pub(crate) struct ClockTracker {
 impl ClockTracker {
     /// `at_ms >= min_at_ms`인 표본 중 rtt가 가장 작은 것(같으면 나중 것).
     pub(crate) fn best_since(&self, min_at_ms: i64) -> Option<ClockSample> {
-        self.samples.iter().filter(|s| s.at_ms >= min_at_ms).fold(
-            None,
-            |best: Option<ClockSample>, s| match best {
-                Some(b) if b.rtt_ms < s.rtt_ms => Some(b),
-                _ => Some(*s),
-            },
-        )
+        best_since(&self.samples, min_at_ms)
     }
 
     #[cfg(test)]
@@ -97,10 +108,14 @@ impl ClockTracker {
         self.best_since(i64::MIN)
     }
 
-    /// 이 스트림의 run을 안 순간. 이후 쓰기를 허용하고, 최근 `FRESH_MS` 안
-    /// 표본의 최선을 돌려주며 그 rtt를 「쓴 값」으로 기억한다.
-    pub(crate) fn note_run(&mut self, now_ms: i64) -> Option<ClockSample> {
+    /// 이 스트림의 run을 안 순간. 이후 쓰기를 허용한다. `after_run_only`면 그 전 표본은
+    /// 쓰지 않고(「쓴 rtt」도 남기지 않음) `None`; 아니면 최근 `FRESH_MS` 안 표본의 최선을
+    /// 돌려주며 그 rtt를 「쓴 값」으로 기억한다.
+    pub(crate) fn note_run(&mut self, now_ms: i64, after_run_only: bool) -> Option<ClockSample> {
         self.run_known = true;
+        if after_run_only {
+            return None;
+        }
         let best = self.best_since(now_ms.saturating_sub(FRESH_MS));
         if let Some(b) = best {
             self.written_rtt = Some(b.rtt_ms);
@@ -108,14 +123,15 @@ impl ClockTracker {
         best
     }
 
-    /// 사슬을 시작한다 — 스트림에서 처음 한 번만 첫 nonce를 돌려준다.
+    /// run 사슬을 시작한다 — 스트림에서 처음 한 번만 첫 nonce(6)를 돌려준다.
     pub(crate) fn start_chain(&mut self) -> Option<u64> {
         if self.chain_started {
             return None;
         }
         self.chain_started = true;
-        self.awaiting = Some(1);
-        Some(1)
+        let first = *RUN_CHAIN.start();
+        self.awaiting = Some(first);
+        Some(first)
     }
 
     /// 사슬 Ping을 보내지 못했다 — 사슬을 끝낸다.
@@ -144,7 +160,7 @@ impl ClockTracker {
 
         let mut next_ping = None;
         if pong.nonce != 0 && self.awaiting == Some(pong.nonce) {
-            if old_pong || pong.nonce >= CHAIN_PINGS {
+            if old_pong || pong.nonce == *IDLE_CHAIN.end() || pong.nonce == *RUN_CHAIN.end() {
                 self.awaiting = None;
             } else {
                 self.awaiting = Some(pong.nonce + 1);
@@ -166,7 +182,7 @@ pub(crate) struct StreamClock {
 
 impl StreamClock {
     /// 이 스트림의 run을 안 순간. 첫 비어 있지 않은 run id만 받는다 — 최근 표본의 최선을 쓰고
-    /// 사슬 Ping(nonce 1)을 보낸다.
+    /// 사슬 Ping(nonce 6)을 보낸다.
     pub(crate) async fn run_known(
         &mut self,
         state: &CoordinatorState,
@@ -178,7 +194,7 @@ impl StreamClock {
             return;
         }
         self.run = Some(run_id.to_string());
-        if let Some(s) = self.tracker.note_run(now_ms()) {
+        if let Some(s) = self.tracker.note_run(now_ms(), false) {
             write_clock(state, run_id, worker_id, s).await;
         }
         if let Some(nonce) = self.tracker.start_chain() {
@@ -348,7 +364,7 @@ mod tests {
     #[test]
     fn first_sample_after_note_run_is_written() {
         let mut t = ClockTracker::default();
-        assert_eq!(t.note_run(5000), None);
+        assert_eq!(t.note_run(5000, false), None);
         let (p, t3) = pong_rtt(0, 7);
         let step = t.on_pong(&p, t3);
         assert_eq!(step.write.map(|w| w.rtt_ms), Some(7));
@@ -357,7 +373,7 @@ mod tests {
     #[test]
     fn smaller_rtt_written_equal_or_larger_not() {
         let mut t = ClockTracker::default();
-        t.note_run(5000);
+        t.note_run(5000, false);
         let w = |t: &mut ClockTracker, rtt| {
             let (p, t3) = pong_rtt(0, rtt);
             t.on_pong(&p, t3).write.map(|w| w.rtt_ms)
@@ -374,7 +390,7 @@ mod tests {
         let mut t = ClockTracker::default();
         let (p, t3) = pong_rtt(0, 6);
         t.on_pong(&p, t3);
-        assert_eq!(t.note_run(t3).map(|w| w.rtt_ms), Some(6));
+        assert_eq!(t.note_run(t3, false).map(|w| w.rtt_ms), Some(6));
         let (p, t3b) = pong_rtt(0, 6);
         assert_eq!(t.on_pong(&p, t3b).write, None, "쓴 rtt 6과 같음");
     }
@@ -384,7 +400,7 @@ mod tests {
         let mut t = ClockTracker::default();
         let now = 2_000_000;
         t.on_pong(&pong(0, now - 600_001 - 5, 3000, 3000), now - 600_001);
-        assert_eq!(t.note_run(now), None);
+        assert_eq!(t.note_run(now, false), None);
         let (p, _) = pong_rtt(0, 5);
         assert!(t.on_pong(&p, 1005).write.is_some());
     }
@@ -394,7 +410,7 @@ mod tests {
         let mut t = ClockTracker::default();
         let now = 2_000_000;
         t.on_pong(&pong(0, now - 600_000 - 5, 3000, 3000), now - 600_000);
-        assert!(t.note_run(now).is_some());
+        assert!(t.note_run(now, false).is_some());
     }
 
     #[test]
@@ -412,14 +428,14 @@ mod tests {
     }
 
     #[test]
-    fn chain_runs_one_to_five_then_stops() {
+    fn run_chain_starts_at_six_and_ends_at_ten() {
         let mut t = ClockTracker::default();
-        assert_eq!(t.start_chain(), Some(1));
-        for n in 1..=4 {
+        assert_eq!(t.start_chain(), Some(6));
+        for n in 6..=9 {
             assert_eq!(next(&mut t, n), Some(n + 1));
         }
-        assert_eq!(next(&mut t, 5), None);
-        assert_eq!(next(&mut t, 5), None);
+        assert_eq!(next(&mut t, 10), None);
+        assert_eq!(next(&mut t, 10), None);
     }
 
     #[test]
@@ -427,34 +443,50 @@ mod tests {
         let mut t = ClockTracker::default();
         t.start_chain();
         assert_eq!(next(&mut t, 0), None);
-        assert_eq!(next(&mut t, 1), Some(2), "기다림 유지");
+        assert_eq!(next(&mut t, 6), Some(7), "기다림 유지");
     }
 
     #[test]
     fn chain_ignores_duplicate_and_unexpected_nonce() {
         let mut t = ClockTracker::default();
         t.start_chain();
-        assert_eq!(next(&mut t, 1), Some(2));
-        assert_eq!(next(&mut t, 1), None, "중복");
-        assert_eq!(next(&mut t, 4), None, "기다림 2에 4");
-        assert_eq!(next(&mut t, 2), Some(3), "기다림 유지");
+        assert_eq!(next(&mut t, 6), Some(7));
+        assert_eq!(next(&mut t, 6), None, "중복");
+        assert_eq!(next(&mut t, 9), None, "기다림 7에 9");
+        assert_eq!(next(&mut t, 7), Some(8), "기다림 유지");
     }
 
     #[test]
     fn old_pong_stops_chain() {
         let mut t = ClockTracker::default();
         t.start_chain();
-        assert_eq!(t.on_pong(&pong(1, 0, 0, 0), 1000).next_ping, None);
-        assert_eq!(next(&mut t, 2), None);
+        assert_eq!(t.on_pong(&pong(6, 0, 0, 0), 1000).next_ping, None);
+        assert_eq!(next(&mut t, 7), None);
+    }
+
+    #[test]
+    fn old_pong_stops_run_chain() {
+        let mut t = ClockTracker::default();
+        assert_eq!(t.start_chain(), Some(6));
+        assert_eq!(t.on_pong(&pong(6, 0, 0, 0), 1000).next_ping, None);
+        assert_eq!(next(&mut t, 7), None);
+    }
+
+    #[test]
+    fn stray_low_nonce_does_not_move_run_chain() {
+        let mut t = ClockTracker::default();
+        t.start_chain();
+        assert_eq!(next(&mut t, 3), None);
+        assert_eq!(next(&mut t, 6), Some(7));
     }
 
     #[test]
     fn discarded_sample_still_advances() {
         let mut t = ClockTracker::default();
         t.start_chain();
-        let (p, t3) = pong_rtt(1, 10_001);
+        let (p, t3) = pong_rtt(6, 10_001);
         let step = t.on_pong(&p, t3);
-        assert_eq!(step.next_ping, Some(2));
+        assert_eq!(step.next_ping, Some(7));
         assert_eq!(t.best(), None);
     }
 
@@ -462,17 +494,42 @@ mod tests {
     fn send_failed_stops_chain() {
         let mut t = ClockTracker::default();
         t.start_chain();
-        assert_eq!(next(&mut t, 1), Some(2));
+        assert_eq!(next(&mut t, 6), Some(7));
         t.chain_send_failed();
-        assert_eq!(next(&mut t, 2), None);
+        assert_eq!(next(&mut t, 7), None);
     }
 
     #[test]
     fn start_chain_only_once() {
         let mut t = ClockTracker::default();
-        assert_eq!(t.start_chain(), Some(1));
+        assert_eq!(t.start_chain(), Some(6));
         assert_eq!(t.start_chain(), None);
         t.chain_send_failed();
         assert_eq!(t.start_chain(), None);
+    }
+
+    #[test]
+    fn after_run_only_ignores_pre_run_samples() {
+        let mut t = ClockTracker::default();
+        let (p, t3) = pong_rtt(0, 2);
+        t.on_pong(&p, t3);
+        assert_eq!(t.note_run(t3, true), None);
+        let (p, t3) = pong_rtt(0, 9);
+        assert_eq!(t.on_pong(&p, t3).write.map(|w| w.rtt_ms), Some(9));
+        let (p, t3) = pong_rtt(0, 12);
+        assert_eq!(t.on_pong(&p, t3).write, None, "나아질 때만");
+
+        let mut c = ClockTracker::default();
+        let (p, t3) = pong_rtt(0, 2);
+        c.on_pong(&p, t3);
+        assert_eq!(c.note_run(t3, false).map(|w| w.rtt_ms), Some(2));
+    }
+
+    #[test]
+    fn best_since_free_fn_ties_take_later() {
+        let v = [s(1, 3, 4, 100), s(2, 3, 4, 200), s(3, 3, 9, 300)];
+        assert_eq!(best_since(&v, 0), Some(v[1]));
+        assert_eq!(best_since(&v, 201), Some(v[2]));
+        assert_eq!(best_since(&v, 301), None);
     }
 }

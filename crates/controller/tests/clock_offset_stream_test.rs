@@ -130,7 +130,7 @@ impl HandWorker {
     }
 
     /// 다음 `Assignment`까지 읽는다(그 사이 Ping은 버린다 — 이 테스트는 사슬이 run을 안 뒤에만
-    /// 시작하므로 Assignment 전 Ping은 nonce 0뿐이다).
+    /// 시작하므로(run 사슬 nonce 6..=10) Assignment 전 Ping은 nonce 0뿐이다).
     async fn next_assignment(&mut self) -> pb::RunAssignment {
         loop {
             match self.next(Duration::from_secs(5)).await {
@@ -183,7 +183,7 @@ impl HandWorker {
         .await;
     }
 
-    /// `wait` 동안 nonce ≥ 1 Ping이 오지 않음을 확인한다.
+    /// `wait` 동안 사슬 Ping(nonce ≥ 1, run 사슬은 6..=10)이 오지 않음을 확인한다.
     async fn assert_no_chain_ping(&mut self, wait: Duration) {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
@@ -322,9 +322,9 @@ async fn old_pong_leaves_null_and_stops_chain() {
     let (mut w, run_id) = worker_with_run(&env, false).await;
     w.status(&run_id, Phase::Started).await;
     let p = w.next_ping().await;
-    assert_eq!(p.nonce, 1);
+    assert_eq!(p.nonce, 6);
     assert!(p.sent_ms > 0);
-    w.old_pong(1).await;
+    w.old_pong(6).await;
     w.assert_no_chain_ping(Duration::from_secs(1)).await;
     w.status(&run_id, Phase::Completed).await;
     wait_completed(&env, &run_id).await;
@@ -345,7 +345,7 @@ async fn chain_sends_exactly_five_with_heartbeat_pongs_mixed() {
         w.pong(p.nonce, p.sent_ms).await;
         nonces.push(p.nonce);
     }
-    assert_eq!(nonces, vec![1, 2, 3, 4, 5]);
+    assert_eq!(nonces, vec![6, 7, 8, 9, 10]);
     w.assert_no_chain_ping(Duration::from_secs(1)).await;
     w.status(&run_id, Phase::Completed).await;
     wait_completed(&env, &run_id).await;
