@@ -248,6 +248,11 @@ fn internal(msg: &str) -> ApiError {
     ApiError::Internal(anyhow::anyhow!("{msg}"))
 }
 
+/// 시계 안내: 부하기가 다른 PC이고, 모든 부하기를 맞춘 게 아닐 때만 켠다(줄이 없으면 켬).
+fn clock_note_for(workers_local: bool, rows: &[crate::store::worker_health::RunWorkerRow]) -> bool {
+    !workers_local && (rows.is_empty() || rows.iter().any(|r| r.clock_applied_ms.is_none()))
+}
+
 pub async fn run_metrics(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -286,7 +291,13 @@ pub async fn run_metrics(
         snapshot.poll_seconds,
         now_ms(),
     );
-    let clock_note = !snapshot.workers_local;
+    let rows = crate::store::worker_health::run_workers(db, &id)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(run_id = %id, error = %e, "run_workers unreadable; clock note stays on");
+            Vec::new()
+        });
+    let clock_note = clock_note_for(snapshot.workers_local, &rows);
     let Some(t0) = run.started_at else {
         return Ok(Json(RunJennifer {
             collecting,

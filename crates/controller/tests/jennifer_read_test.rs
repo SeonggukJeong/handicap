@@ -348,6 +348,45 @@ async fn clock_note_when_workers_not_local() {
     assert_eq!(v["clock_note"], json!(true));
 }
 
+async fn note_with_workers(local: bool, applied: &[Option<i64>]) -> Value {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = started_run(&db, Some(T0 + 20_000), local).await;
+    for (i, a) in applied.iter().enumerate() {
+        store::worker_health::insert_run_member(&db, &id, &format!("w{i}"), true, *a)
+            .await
+            .unwrap();
+    }
+    let app = make_app(db);
+    let (_, v, _) = get_json(&app, &id).await;
+    v["clock_note"].clone()
+}
+
+#[tokio::test]
+async fn clock_note_all_corrected_is_false() {
+    assert_eq!(
+        note_with_workers(false, &[Some(120), Some(-40)]).await,
+        json!(false)
+    );
+}
+
+#[tokio::test]
+async fn clock_note_one_uncorrected_is_true() {
+    assert_eq!(
+        note_with_workers(false, &[Some(120), None]).await,
+        json!(true)
+    );
+}
+
+#[tokio::test]
+async fn clock_note_no_rows_is_true() {
+    assert_eq!(note_with_workers(false, &[]).await, json!(true));
+}
+
+#[tokio::test]
+async fn clock_note_workers_local_is_false() {
+    assert_eq!(note_with_workers(true, &[None]).await, json!(false));
+}
+
 #[tokio::test]
 async fn open_run_end_ms_follows_latest_sample() {
     let db = store::connect("sqlite::memory:").await.unwrap();
