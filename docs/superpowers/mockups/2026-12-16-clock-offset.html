@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>부하기 시계 차이 — 목업 (usage-fixes 조각 2a)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color: #0f172a; background: #f1f5f9; font-size: 14px; }
+  h1 { font-size: 18px; margin: 24px 24px 4px; }
+  h2.group { font-size: 15px; margin: 8px 24px 8px; color: #334155; }
+  .lead { margin: 0 24px 16px; color: #475569; font-size: 13px; line-height: 1.6; max-width: 1100px; }
+  .row { display: flex; gap: 24px; padding: 0 24px 28px; flex-wrap: wrap; align-items: flex-start; }
+  .frame { width: 640px; }
+  .frame.narrow { width: 360px; }
+  .cap { font-weight: 600; margin: 0 0 8px; font-size: 13px; }
+  .cap small { font-weight: 400; color: #64748b; }
+  .page { background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; }
+  .narrow .page { padding: 12px; }
+
+  /* PageSection */
+  .sec h3 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
+  /* WorkerHealthSection 기존 클래스 */
+  .plain { border: 1px solid #e2e8f0; background: #fff; border-radius: 6px; padding: 8px 12px; font-size: 13px; color: #64748b; margin: 0; }
+  .ok { border: 1px solid #bbf7d0; background: #f0fdf4; border-radius: 6px; padding: 8px 12px; font-size: 13px; color: #15803d; margin: 0; }
+  .warn { display: flex; flex-direction: column; gap: 6px; border: 1px solid #fcd34d; background: #fffbeb; border-radius: 6px; padding: 10px 12px; font-size: 13px; color: #92400e; }
+  .warn b { font-size: 14px; }
+  b { font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { white-space: nowrap; border-bottom: 1px solid #e2e8f0; padding: 6px 12px 6px 0; text-align: left; font-weight: 500; color: #64748b; }
+  td { white-space: nowrap; border-bottom: 1px solid #f1f5f9; padding: 6px 12px 6px 0; font-variant-numeric: tabular-nums; }
+  /* DETAILS / SUMMARY / SUMMARY_SUB (styles.ts) */
+  details { margin-top: 8px; border: 1px solid #e2e8f0; border-radius: 6px; background: #fff; }
+  summary { cursor: pointer; padding: 8px 12px; font-size: 13px; font-weight: 600; color: #334155; }
+  .sub { margin-left: 6px; font-weight: 400; color: #64748b; }
+  .sub.amber { color: #b45309; }
+  .dbody { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .help { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 999px; border: 1px solid #cbd5e1; color: #64748b; font-size: 11px; font-weight: 600; margin-left: 4px; vertical-align: 1px; }
+  .note { font-size: 13px; color: #475569; margin: 0; }
+  .hint { font-size: 13px; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 6px; padding: 6px 10px; margin: 0; }
+  .label { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+  .narrow .label { max-width: 170px; }
+  .unknown { color: #94a3b8; }
+  .err { color: #64748b; }
+  .fake-charts { margin-top: 8px; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; font-size: 13px; font-weight: 600; color: #334155; }
+  .fake-charts span { font-weight: 400; color: #64748b; margin-left: 6px; }
+  .tip { margin-top: 6px; background: #1e293b; color: #f8fafc; border-radius: 6px; padding: 8px 10px; font-size: 12px; line-height: 1.5; max-width: 340px; }
+  .scroll { overflow-x: auto; }
+  .altbox { border-top: 1px solid #e2e8f0; margin-top: 10px; padding-top: 8px; }
+  .alttitle { font-size: 14px; font-weight: 600; color: #334155; margin: 0 0 4px; }
+</style>
+</head>
+<body>
+
+<h1>리포트 「부하기 상태」 — 부하기 시계 차이 (조각 2a)</h1>
+<p class="lead">
+  <b>안 A (추천)</b>: 절 맨 아래에 접힌 상자 하나. 접힌 채로도 제목 줄에 <b>「부하기 사이 최대 차이」</b>가 보여, 하강 원인을 가리는 데 펼칠 필요가 없다(US2). 펼치면 부하기마다 한 줄(US1). 기존 「초마다 부하기 상태」 상자와 같은 모양(<code>DETAILS</code>·<code>SUMMARY</code>·<code>SUMMARY_SUB</code>) — 선택 정보는 기본 접힘(사용자 선호).<br>
+  <b>안 B</b>: 접지 않고 늘 보이는 작은 표(맨 아래 비교용). 부하기가 많으면 절이 길어진다.<br>
+  <b>결정(2026-12-16)</b>: 안 A. 최대 차이가 <b>0.5초 이상</b>이면 제목 줄 덧말을 주황(amber-700)으로, 펼친 안에 「실행 중 그래프 오른쪽 끝이 떨어져 보일 수 있음」 안내 한 줄. 뜻 안내는 HelpTip이 아니라 펼친 안 맨 위 글(<code>&lt;summary&gt;</code> 안에 버튼을 두지 않음).
+</p>
+
+<h2 class="group">1. 과부하 없음(<code>ok</code>) — 부하기 3대, 1대가 2초 앞섬</h2>
+<div class="row">
+  <div class="frame">
+    <p class="cap">안 A · 접힘 <small>(기본)</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 3 ms · 부하기 CPU 최대 41%</p>
+      <div class="fake-charts">▸ 초마다 부하기 상태<span>부하기를 골라 그래프로</span></div>
+      <details>
+        <summary>부하기 시계 차이<span class="sub amber">부하기 사이 최대 2.00초 (±5 ms)</span></summary>
+      </details>
+    </div></div>
+  </div>
+  <div class="frame">
+    <p class="cap">안 A · 펼침 <small>뜻 안내는 펼친 안 맨 위 글 한 줄(제목 줄엔 버튼 없음)</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 3 ms · 부하기 CPU 최대 41%</p>
+      <div class="fake-charts">▸ 초마다 부하기 상태<span>부하기를 골라 그래프로</span></div>
+      <details open>
+        <summary>부하기 시계 차이<span class="sub amber">부하기 사이 최대 2.00초 (±5 ms)</span></summary>
+        <div class="dbody">
+          <p class="note">PC 시계가 컨트롤러 시계보다 앞선(+)·늦은(−) 정도입니다. 괄호는 잰 값의 최대 오차입니다. 부하기 사이 최대 차이는 가장 앞선 부하기와 가장 늦은 부하기의 차이이고, ±는 그 두 부하기의 오차를 더한 값입니다.</p>
+          <p class="hint">부하기끼리 시계가 0.5초 이상 어긋나 있습니다 — 실행 중 그래프의 오른쪽 끝이 떨어져 보일 수 있습니다.</p>
+          <table>
+            <thead><tr><th>부하기</th><th>시계 차이</th></tr></thead>
+            <tbody>
+              <tr><td><span class="label">부하기 1 · qa-load-01</span></td><td>+3 ms <span class="err">(±2 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 2 · qa-load-02</span></td><td>+2.00초 <span class="err">(±3 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 3 · qa-load-03</span></td><td>−1 ms <span class="err">(±2 ms)</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div></div>
+  </div>
+</div>
+
+<h2 class="group">2. 과부하 있음(<code>overloaded</code>) · 시계는 맞음</h2>
+<div class="row">
+  <div class="frame">
+    <p class="cap">안 A · 펼침 <small>최대 차이 0.5초 미만 → 덧말 회색, 안내 줄 없음</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <div class="warn"><b>부하기 과부하 2구간</b><span>이 구간의 응답 시간은 부하기 탓에 늘었을 수 있습니다.</span></div>
+      <div class="scroll" style="margin-top:8px"><table>
+        <thead><tr><th>부하기</th><th>구간</th><th>길이</th><th>원인</th><th>처리 지연 최대</th></tr></thead>
+        <tbody><tr><td>부하기 2 · qa-load-02</td><td>0:41–0:47</td><td>6초</td><td>부하가 너무 큼</td><td>320 ms</td></tr></tbody>
+      </table></div>
+      <div class="fake-charts">▸ 초마다 부하기 상태<span>부하기를 골라 그래프로</span></div>
+      <details open>
+        <summary>부하기 시계 차이<span class="sub">부하기 사이 최대 6 ms (±4 ms)</span></summary>
+        <div class="dbody">
+          <p class="note">PC 시계가 컨트롤러 시계보다 앞선(+)·늦은(−) 정도입니다. 괄호는 잰 값의 최대 오차입니다. 부하기 사이 최대 차이는 가장 앞선 부하기와 가장 늦은 부하기의 차이이고, ±는 그 두 부하기의 오차를 더한 값입니다.</p>
+          <table>
+            <thead><tr><th>부하기</th><th>시계 차이</th></tr></thead>
+            <tbody>
+              <tr><td><span class="label">부하기 1 · qa-load-01</span></td><td>+3 ms <span class="err">(±2 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 2 · qa-load-02</span></td><td>−3 ms <span class="err">(±2 ms)</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div></div>
+  </div>
+  <div class="frame">
+    <p class="cap">부하기 1대 <small>최대 차이 줄 없음 — 덧말에 그 값</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 2 ms · 부하기 CPU 최대 18%</p>
+      <div class="fake-charts">▸ 초마다 부하기 상태<span>부하기를 골라 그래프로</span></div>
+      <details>
+        <summary>부하기 시계 차이<span class="sub">부하기 1대 · 0 ms (±1 ms)</span></summary>
+      </details>
+    </div></div>
+  </div>
+</div>
+
+<h2 class="group">3. 「모름」이 있을 때</h2>
+<div class="row">
+  <div class="frame">
+    <p class="cap">일부 모름 <small>모름은 셈에서 빠짐 + 덧말</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 3 ms</p>
+      <details open>
+        <summary>부하기 시계 차이<span class="sub">부하기 사이 최대 12 ms (±4 ms) · 잴 수 없는 부하기 1대는 빠짐</span></summary>
+        <div class="dbody">
+          <p class="note">PC 시계가 컨트롤러 시계보다 앞선(+)·늦은(−) 정도입니다. 괄호는 잰 값의 최대 오차입니다. 부하기 사이 최대 차이는 가장 앞선 부하기와 가장 늦은 부하기의 차이이고, ±는 그 두 부하기의 오차를 더한 값입니다.</p>
+          <table>
+            <thead><tr><th>부하기</th><th>시계 차이</th></tr></thead>
+            <tbody>
+              <tr><td><span class="label">부하기 1 · qa-load-01</span></td><td>+8 ms <span class="err">(±2 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 2 · qa-load-02</span></td><td>−4 ms <span class="err">(±2 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 3</span></td><td class="unknown">모름 — 옛 버전 부하기</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div></div>
+  </div>
+  <div class="frame">
+    <p class="cap">모든 부하기가 옛 버전(<code>none</code>·<code>oldWorker</code>)</p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="plain"><b>부하기 상태를 측정하지 않은 run</b> — 부하기 상태를 측정하지 않는 옛 버전 부하기로 실행했습니다.</p>
+      <details>
+        <summary>부하기 시계 차이<span class="sub">모두 모름 — 옛 버전 부하기</span></summary>
+      </details>
+    </div></div>
+  </div>
+</div>
+
+<h2 class="group">4. 극단값 — 360px · 부하기 9대 · 끊을 데 없는 255자 호스트 이름</h2>
+<div class="row">
+  <div class="frame narrow">
+    <p class="cap">안 A · 펼침 <small>이름은 한 줄 말줄임(마우스를 올리면 전체 — 구간 표와 같은 방식), 값 칸은 줄바꿈 없음</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 3 ms</p>
+      <details open>
+        <summary>부하기 시계 차이<span class="sub amber">부하기 사이 최대 2.00초 (±5 ms)</span></summary>
+        <div class="dbody">
+          <p class="note">PC 시계가 컨트롤러 시계보다 앞선(+)·늦은(−) 정도입니다. 괄호는 잰 값의 최대 오차입니다. 부하기 사이 최대 차이는 가장 앞선 부하기와 가장 늦은 부하기의 차이이고, ±는 그 두 부하기의 오차를 더한 값입니다.</p>
+          <p class="hint">부하기끼리 시계가 0.5초 이상 어긋나 있습니다 — 실행 중 그래프의 오른쪽 끝이 떨어져 보일 수 있습니다.</p>
+          <table>
+            <thead><tr><th>부하기</th><th>시계 차이</th></tr></thead>
+            <tbody>
+              <tr><td><span class="label" title="부하기 1 · aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">부하기 1 · aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</span></td><td>+3 ms <span class="err">(±2 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 2 · bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</span></td><td>+2.00초 <span class="err">(±3 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 3 · cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc</span></td><td>−1 ms <span class="err">(±2 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 4 · dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd</span></td><td>+1 ms <span class="err">(±2 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 5 · eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee</span></td><td>−12 ms <span class="err">(±4 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 6 · ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff</span></td><td>0 ms <span class="err">(±1 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 7 · gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg</span></td><td>+999 ms <span class="err">(±3 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 8 · hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh</span></td><td>−1.05초 <span class="err">(±12 ms)</span></td></tr>
+              <tr><td><span class="label">부하기 9</span></td><td class="unknown">모름 — 옛 버전 부하기</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div></div>
+  </div>
+  <div class="frame">
+    <p class="cap">안 B · 늘 보이는 표 <small>(비교용 — 접지 않음)</small></p>
+    <div class="page"><div class="sec">
+      <h3>부하기 상태</h3>
+      <p class="ok"><b>부하기 과부하 없음</b> — 처리 지연 최대 3 ms · 부하기 CPU 최대 41%</p>
+      <div class="fake-charts">▸ 초마다 부하기 상태<span>부하기를 골라 그래프로</span></div>
+      <div class="altbox">
+        <p class="alttitle">부하기 시계 차이 <span class="sub amber" style="font-size:13px">부하기 사이 최대 2.00초 (±5 ms)</span></p>
+        <table>
+          <thead><tr><th>부하기</th><th>시계 차이</th></tr></thead>
+          <tbody>
+            <tr><td>부하기 1 · qa-load-01</td><td>+3 ms <span class="err">(±2 ms)</span></td></tr>
+            <tr><td>부하기 2 · qa-load-02</td><td>+2.00초 <span class="err">(±3 ms)</span></td></tr>
+            <tr><td>부하기 3 · qa-load-03</td><td>−1 ms <span class="err">(±2 ms)</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div></div>
+  </div>
+</div>
+
+</body>
+</html>
