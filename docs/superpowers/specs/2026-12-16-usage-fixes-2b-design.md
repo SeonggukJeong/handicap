@@ -31,7 +31,7 @@
   - ③ 준비 스텝이 끝난 시각 `chrono::Utc::now().timestamp_millis()`(`section.rs:408`, `run_section` — `runner.rs`에서만 부른다) — `last_done_ms`로 나가 컨트롤러 `coordinator.rs:2550`이 `plausible_start`로 거른다.
   - 요청 내용 속 시각(`reqgen.rs:131`·`genvars.rs` — 날짜 변수)은 서버로 보내는 값이다.
 - **부하기 상태의 초**(`worker/src/health/mod.rs`): `unix_now()`(`:216`, ns 정밀도 `Duration`)로 시작 초(`:230`)·초 경계까지 기다림(`:243` `subsec_nanos`)·줄의 초(`:252`)를 정한다. 상태 측정은 할당·데이터셋 읽기 뒤 엔진 시작 전에 띄운다(`worker/src/lib.rs:256`).
-- **엔진 계획 `RunPlan`**(`runner.rs:59`, `#[derive(Debug, Clone)]`)에 `Default`가 없고 직접 쓴 리터럴이 76곳(`let RunPlan {` 구조 분해·정의 제외)이다. 부하기는 `to_run_plan`(`worker/src/lib.rs:735`)에서 만든다. 데스크톱 crate는 `RunPlan`·`health::start`를 만들지 않는다.
+- **엔진 계획 `RunPlan`**(`runner.rs:59`, `#[derive(Debug, Clone)]`)에 `Default`가 없고 직접 쓴 리터럴이 54곳(`let RunPlan {` 구조 분해·정의·`-> RunPlan {` 반환형 줄 제외 — plan 리뷰에서 76은 반환형 22줄을 센 값으로 드러남)이다. 부하기는 `to_run_plan`(`worker/src/lib.rs:735`)에서 만든다. 데스크톱 crate는 `RunPlan`·`health::start`를 만들지 않는다.
 - **컨트롤러는 엔진 기록 경로를 쓰지 않는다** — 편집기 test-run·모니터 점검은 `trace_scenario` 계열(`Aggregator`·`RunPlan`·`run_section` 없음).
 - **시험용 시계 밀기** `HANDICAP_DEBUG_CLOCK_SKEW_MS`는 `worker-core/src/clock.rs`가 프로세스당 한 번 읽어(`skew_ms()`, 0이 아니면 경고 한 번) **Pong 시각에만** `saturating_add`로 더한다(2a R7).
 - **할당**: 풀은 `assign_pool_workers`(`coordinator.rs:474`)가 부하기마다 `register` → `note_run_member`(행 INSERT OR IGNORE) → `assignment_for`(`:1233`) → 송신. 부르는 곳은 `api/runs.rs:1062`·`:1152`(둘 다 `state.settings`가 있음)와 `coordinator.rs` 테스트들. run마다 띄운 부하기는 run id를 실은 `Register` 갈래에서 `assignment_for`로 보낸다 — 같은 부하기가 다시 등록하면 같은 몫을 다시 보낸다(`RegisterOutcome::Resend`, `:286`). 풀 할당 쪽의 `Resend`는 실패로 처리한다(`:495`).
@@ -70,7 +70,7 @@
     - `|o| > 86,400,000`(2a 버림 경계와 같음) 또는 기준이 유닉스 기점 앞이 되는 경우 → `Wall { skew_ms }` + 경고 한 번(와이어 i64는 아무 값이나 올 수 있다).
     - 밀기·차이의 더하기·빼기는 `pong_stamp`처럼 포화(넘쳐도 패닉 없음), 1970 이전이면 0(지금 `current_second()`·`epoch_millis()`의 `unwrap_or(0)`과 같음).
   - **`Wall { skew_ms: 0 }`은 낸 값이 지금과 같다**(1970 이후 범위): `now_s()` = `current_second()`, `now_ms()` = `epoch_millis()`이고, 준비 구간 `section.rs:408`의 `chrono` 값과도 같다(1970 이후에서 `timestamp_millis()` = 기점부터 ms). 시간 소스를 주입한 순수 함수로 동등성 테스트(working-rules §10).
-  - `RunPlan`에 `clock: RunClock`, 기본값 `Wall { skew_ms: 0 }`(`impl Default for RunClock`). 리터럴 76곳은 이 칸을 기계적으로 더한다(엔진 동작 불변).
+  - `RunPlan`에 `clock: RunClock`, 기본값 `Wall { skew_ms: 0 }`(`impl Default for RunClock`). 리터럴 54곳은 이 칸을 기계적으로 더한다(엔진 동작 불변).
   - 「지금 동작」 ①②③의 호출 자리 모두 `plan.clock`을 쓴다 — `Aggregator`·`OpenLoopCounters`·준비 구간 통계가 시계를 들고, 자유 함수 `current_second()`·`epoch_millis()`는 엔진 기록 경로에서 쓰지 않는다(테스트 도우미는 남아도 됨). 요청 내용 속 시각은 바꾸지 않는다.
 - **R3 부하기**(`crates/worker`, `crates/worker-core`)
   - `worker-core`의 `skew_ms()`를 공개해 run 시계에도 쓴다. **시험용 시계 밀기의 뜻이 「Pong 시각」에서 「이 부하기 PC의 벽시계 전체」로 넓어진다**(엔진 기록·부하기 상태 포함 — 시계가 밀린 PC를 흉내). 0이면 지금과 같다. 경고 문구를 「시험용 시계 밀기 N ms가 켜져 있음 — 이 부하기의 시각이 실제와 다름」으로 바꾼다.
@@ -145,7 +145,7 @@
 - 엔진·부하기 시각 함수와 호출 자리: `grep -rn -E 'SystemTime|Utc::now|current_second\(\)|epoch_millis\(\)|unix_now\(\)' crates/engine/src crates/worker/src crates/worker-core/src`(2026-12-16 — 위 「지금 동작」의 줄들 + 테스트 이름 + `genvars.rs`·`reqgen.rs`의 요청 내용 시각; `open_loop_counters.rs:116`은 `#[cfg(test)]` 안).
 - `run_section`은 runner에서만: `grep -rn 'run_section(' crates/engine/src`.
 - 컨트롤러는 엔진 기록 경로를 쓰지 않음: `grep -rn -E 'Aggregator|SectionStats|OpenLoopCounters|run_scenario|RunPlan' crates/controller/src`(0건).
-- `RunPlan` 리터럴 76곳: `grep -rn 'RunPlan {' crates desktop | grep -v 'let RunPlan {' | grep -v 'pub struct RunPlan' | wc -l`. `to_run_plan`: `grep -n 'fn to_run_plan' crates/worker/src/lib.rs`(`:735`).
+- `RunPlan` 리터럴 54곳: `grep -rn 'RunPlan {' crates desktop | grep -v 'let RunPlan {' | grep -v 'pub struct RunPlan' | grep -v -- '-> RunPlan {' | wc -l`. `to_run_plan`: `grep -n 'fn to_run_plan' crates/worker/src/lib.rs`(`:735`).
 - 부하기 상태를 엔진 전에 띄움: `grep -n 'health::start' crates/worker/src/lib.rs`(`:256`).
 - proto 마지막 칸: `grep -n 'message RunAssignment' -A12 crates/proto/proto/coordinator.proto`, `grep -n 'message Register ' -A10 crates/proto/proto/coordinator.proto`.
 - 2a 사슬·`note_run`: `grep -n 'fn start_chain\|fn note_run' -A8 crates/controller/src/grpc/coordinator/clock.rs`.
