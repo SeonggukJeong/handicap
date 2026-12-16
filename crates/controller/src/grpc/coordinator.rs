@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -31,6 +31,7 @@ use crate::store::runs::{self, RunStatus};
 
 mod clock;
 mod worker_health;
+pub(crate) use clock::pool_clock_max_age_ms;
 pub use worker_health::HealthLiveness;
 
 const DATASET_BATCH_ROWS: i64 = 1000;
@@ -154,6 +155,12 @@ struct PoolEntry {
     /// `Register.reports_health`: the worker sends per-second health messages. `false` = an
     /// older worker build; its run member row records that no health data will come.
     reports_health: bool,
+    /// `Register.applies_clock_offset`: the worker records with the assignment's clock offset.
+    /// `false` = an older worker build; its assignment carries no offset. (usage-fixes 2b)
+    applies_clock_offset: bool,
+    /// Clock samples this registration's stream accepted (last `clock::RING`), for the
+    /// assignment to pick the best fresh one. Cleared on every re-register (new generation).
+    clock_samples: VecDeque<clock::ClockSample>,
 }
 
 /// Everything the pool lock guards: the entries and the 「제외」 tombstones, so an
@@ -471,17 +478,27 @@ impl CoordinatorState {
     /// Push assignments to reserved pool workers, reusing register()/assignment_for()/
     /// stream_dataset(). On a closed tx (worker vanished between reserve and push),
     /// return Err so the caller fails the run fast (R7) — not the 60s watchdog.
+    ///
+    /// Each assignment carries the worker's best clock sample younger than `clock_max_age_ms`
+    /// (only for a worker that `applies_clock_offset`), and the member row records it.
     pub async fn assign_pool_workers(
         &self,
         run_id: &str,
         reserved: Vec<(String, WorkerTx)>,
+        clock_max_age_ms: i64,
     ) -> Result<(), PoolAssignFailed> {
         let ids: Vec<String> = reserved.iter().map(|(id, _)| id.clone()).collect();
         for (i, (worker_id, tx)) in reserved.into_iter().enumerate() {
             let outcome = self.register(run_id, &worker_id, tx.clone()).await;
+            let mut clock_offset_ms = None;
             if matches!(outcome, RegisterOutcome::Assigned { .. }) {
-                let reports_health = self.pool_reports_health(&worker_id).await;
-                self.note_run_member(run_id, &worker_id, reports_health, None)
+                let (reports_health, clock) = self
+                    .pool_assign_info(&worker_id, crate::store::now_ms(), clock_max_age_ms)
+                    .await;
+                clock_offset_ms = clock;
+                // 행(값 포함)을 할당 송신 *전에* 만든다 — 상태 메시지가 먼저 와서 행을 만들면
+                // INSERT OR IGNORE가 값을 버린다.
+                self.note_run_member(run_id, &worker_id, reports_health, clock)
                     .await;
             }
             let (shard_index, shard_count, vu_offset, vu_count, set_running) = match outcome {
@@ -519,6 +536,7 @@ impl CoordinatorState {
                     shard_count,
                     vu_offset,
                     vu_count,
+                    clock_offset_ms,
                 )
                 .await
             else {
@@ -568,7 +586,8 @@ impl CoordinatorState {
     /// reuse). Operator control fields (drained/capacity_override/label) are preserved
     /// across reconnects so operator settings survive transient disconnections. (R2)
     /// A 「제외」 tombstone for `worker_id` wins: it is consumed and nothing is inserted.
-    /// The worker is treated as a current build (`records_body = true`, `reports_health = true`).
+    /// The worker is treated as a current build (`records_body`, `reports_health` and
+    /// `applies_clock_offset` all `true`).
     pub async fn pool_register_idle(
         &self,
         worker_id: &str,
@@ -577,11 +596,22 @@ impl CoordinatorState {
         hostname: String,
         stable: bool,
     ) -> IdleRegister {
-        self.pool_register_idle_with(worker_id, tx, capacity_vus, hostname, stable, true, true)
-            .await
+        self.pool_register_idle_with(
+            worker_id,
+            tx,
+            capacity_vus,
+            hostname,
+            stable,
+            true,
+            true,
+            true,
+        )
+        .await
     }
 
-    /// `pool_register_idle` with the worker's `Register.records_body` and `Register.reports_health`.
+    /// `pool_register_idle` with the worker's `Register.records_body`, `Register.reports_health`
+    /// and `Register.applies_clock_offset`. Every registration (new generation) starts with an
+    /// empty clock-sample ring: a reconnected worker id may be a different PC.
     #[allow(clippy::too_many_arguments)]
     pub async fn pool_register_idle_with(
         &self,
@@ -592,6 +622,7 @@ impl CoordinatorState {
         stable: bool,
         records_body: bool,
         reports_health: bool,
+        applies_clock_offset: bool,
     ) -> IdleRegister {
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
@@ -629,6 +660,8 @@ impl CoordinatorState {
                 e.stable = stable;
                 e.records_body = records_body;
                 e.reports_health = reports_health;
+                e.applies_clock_offset = applies_clock_offset;
+                e.clock_samples.clear();
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
             None => {
@@ -653,6 +686,8 @@ impl CoordinatorState {
                         finished_part: false,
                         records_body,
                         reports_health,
+                        applies_clock_offset,
+                        clock_samples: VecDeque::with_capacity(clock::RING),
                     },
                 );
             }
@@ -660,10 +695,49 @@ impl CoordinatorState {
         IdleRegister::Registered { generation }
     }
 
-    /// Whether the pool worker registered with `reports_health`; `false` if it is not in the pool.
-    async fn pool_reports_health(&self, worker_id: &str) -> bool {
+    /// A clock sample accepted on the pool stream of registration `generation`. Kept in the
+    /// entry's ring (last `clock::RING`) only if the entry is still that registration; a sample
+    /// from an older stream is dropped. Takes only the `pool` lock, briefly.
+    pub(crate) async fn pool_note_clock_sample(
+        &self,
+        worker_id: &str,
+        generation: u64,
+        s: clock::ClockSample,
+    ) {
+        let mut g = self.pool.lock().await;
+        if let Some(e) = g
+            .entries
+            .get_mut(worker_id)
+            .filter(|e| e.generation == generation)
+        {
+            if e.clock_samples.len() == clock::RING {
+                e.clock_samples.pop_front();
+            }
+            e.clock_samples.push_back(s);
+        }
+    }
+
+    /// What a pool assignment needs from the entry: whether the worker registered with
+    /// `reports_health`, and — only if it `applies_clock_offset` — the offset of its best clock
+    /// sample (min rtt, ties later) not older than `clock_max_age_ms` at `now_ms`.
+    /// `(false, None)` if the worker is not in the pool. Takes only the `pool` lock (no DB).
+    async fn pool_assign_info(
+        &self,
+        worker_id: &str,
+        now_ms: i64,
+        clock_max_age_ms: i64,
+    ) -> (bool, Option<i64>) {
         let g = self.pool.lock().await;
-        g.entries.get(worker_id).is_some_and(|e| e.reports_health)
+        let Some(e) = g.entries.get(worker_id) else {
+            return (false, None);
+        };
+        let offset = if e.applies_clock_offset {
+            clock::best_since(&e.clock_samples, now_ms.saturating_sub(clock_max_age_ms))
+                .map(|s| s.offset_ms)
+        } else {
+            None
+        };
+        (e.reports_health, offset)
     }
 
     /// Record that `worker_id` is a member of `run_id` (and whether it reports health).
@@ -1231,7 +1305,8 @@ impl CoordinatorState {
 
     /// Read the run's base + a worker's shard so the handler can build the
     /// RunAssignment + stream the dataset after `register`. Returns None if the
-    /// run/worker vanished.
+    /// run/worker vanished. `clock_offset_ms` goes into the assignment as is (pool only).
+    #[allow(clippy::too_many_arguments)]
     async fn assignment_for(
         &self,
         run_id: &str,
@@ -1240,6 +1315,7 @@ impl CoordinatorState {
         shard_count: u32,
         vu_offset: u32,
         vu_count: u32,
+        clock_offset_ms: Option<i64>,
     ) -> Option<(RunAssignment, Vec<WorkerStream>)> {
         let g = self.runs.lock().await;
         let rw = g.get(run_id)?;
@@ -1268,7 +1344,7 @@ impl CoordinatorState {
             });
         }
         let assignment = RunAssignment {
-            clock_offset_ms: None,
+            clock_offset_ms,
             run_id: run_id.to_string(),
             scenario_yaml: a.scenario_yaml.clone(),
             profile: Some({
@@ -2133,11 +2209,13 @@ impl Coordinator for CoordinatorService {
                                     reg.stable_id,
                                     reg.records_body,
                                     reg.reports_health,
+                                    reg.applies_clock_offset,
                                 )
                                 .await;
-                            match registered {
+                            let generation = match registered {
                                 IdleRegister::Registered { generation } => {
                                     pool_gen = Some(generation);
+                                    generation
                                 }
                                 IdleRegister::Tombstoned { reason } => {
                                     info!(worker_id = %reg.worker_id, "excluded pool worker re-registered: sending Disconnect");
@@ -2150,7 +2228,7 @@ impl Coordinator for CoordinatorService {
                                         .await;
                                     break;
                                 }
-                            }
+                            };
                             info!(worker_id = %reg.worker_id, "pool worker registered idle");
                             // 수락 신호: 워커가 받는 첫 Ping = 풀에 등록됨(REST 목록에 보인다).
                             let _ = tx.try_send(Ok(ServerMessage {
@@ -2159,6 +2237,8 @@ impl Coordinator for CoordinatorService {
                                     sent_ms: crate::store::now_ms(),
                                 })),
                             }));
+                            // 유휴 사슬(nonce 1..=5) — 할당이 쓸 표본을 부하 없을 때 모은다.
+                            clock.pool_registered(&tx, generation, reg.applies_clock_offset);
                             pool_conn = true;
                             continue;
                         }
@@ -2259,6 +2339,8 @@ impl Coordinator for CoordinatorService {
                                 shard_count,
                                 vu_offset,
                                 vu_count,
+                                // run마다 띄운 부하기는 보정 없음(이 PC 안·K8s).
+                                None,
                             )
                             .await
                         else {
@@ -4733,7 +4815,10 @@ mod tests {
                 LONG,
             )
             .await;
-        coord.assign_pool_workers(&run_id, reserved).await.unwrap();
+        coord
+            .assign_pool_workers(&run_id, reserved, 600_000)
+            .await
+            .unwrap();
         // 두 워커가 각각 RunAssignment를 받았고 shard_index가 0/1
         let a0 = r0.try_recv().unwrap().unwrap();
         let a1 = r1.try_recv().unwrap().unwrap();
@@ -4777,7 +4862,10 @@ mod tests {
                 LONG,
             )
             .await;
-        coord.assign_pool_workers(&run_id, reserved).await.unwrap();
+        coord
+            .assign_pool_workers(&run_id, reserved, 600_000)
+            .await
+            .unwrap();
         coord.pool_stream_closed("w0", generation).await; // terminal 보고 없이 끊김
         assert_eq!(
             runs::get(&db, &run_id).await.unwrap().unwrap().status,
@@ -4808,7 +4896,10 @@ mod tests {
             )
             .await;
         assert!(
-            coord.assign_pool_workers(&run_id, reserved).await.is_err(),
+            coord
+                .assign_pool_workers(&run_id, reserved, 600_000)
+                .await
+                .is_err(),
             "닫힌 tx push는 즉시 Err (호출자가 cancel_dispatch_failed, R7)"
         );
     }
@@ -4832,7 +4923,12 @@ mod tests {
             .enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
             .await;
         coord.cancel_dispatch_failed(&run_id).await;
-        assert!(coord.assign_pool_workers(&run_id, reserved).await.is_err());
+        assert!(
+            coord
+                .assign_pool_workers(&run_id, reserved, 600_000)
+                .await
+                .is_err()
+        );
         assert_eq!(
             runs::get(&db, &run_id).await.unwrap().unwrap().status,
             RunStatus::Pending,
@@ -4866,7 +4962,12 @@ mod tests {
         coord
             .enqueue(run_id.clone(), base_assignment(), 4, 8, None, LONG, LONG)
             .await;
-        assert!(coord.assign_pool_workers(&run_id, reserved).await.is_err());
+        assert!(
+            coord
+                .assign_pool_workers(&run_id, reserved, 600_000)
+                .await
+                .is_err()
+        );
         let g = coord.pool.lock().await;
         let ar = |id: &str| g.entries.get(id).unwrap().assigned_run.clone();
         assert_eq!(ar("a"), Some(run_id.clone()), "배정 받음");
@@ -4910,7 +5011,12 @@ mod tests {
             coord.register(&run_id, "a", tx_dup).await,
             RegisterOutcome::Assigned { .. }
         ));
-        assert!(coord.assign_pool_workers(&run_id, reserved).await.is_err());
+        assert!(
+            coord
+                .assign_pool_workers(&run_id, reserved, 600_000)
+                .await
+                .is_err()
+        );
         let g = coord.pool.lock().await;
         let ar = |id: &str| g.entries.get(id).unwrap().assigned_run.clone();
         assert_eq!(
@@ -4976,7 +5082,10 @@ mod tests {
                 LONG,
             )
             .await;
-        coord.assign_pool_workers(&run_id, reserved).await.unwrap();
+        coord
+            .assign_pool_workers(&run_id, reserved, 600_000)
+            .await
+            .unwrap();
         coord
             .record_phase(&run_id, "w0", pb::run_status::Phase::Completed as i32, "")
             .await; // 완료
@@ -5490,7 +5599,10 @@ mod tests {
                 LONG,
             )
             .await;
-        coord.assign_pool_workers(&run_id, reserved).await.unwrap();
+        coord
+            .assign_pool_workers(&run_id, reserved, 600_000)
+            .await
+            .unwrap();
         (run_id, generation, stream_tx, rx0)
     }
 
@@ -5524,7 +5636,10 @@ mod tests {
         coord
             .enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
             .await;
-        coord.assign_pool_workers(&run_id, reserved).await.unwrap();
+        coord
+            .assign_pool_workers(&run_id, reserved, 600_000)
+            .await
+            .unwrap();
         let w1 = out.pop().unwrap();
         let w0 = out.pop().unwrap();
         (run_id, [w0, w1])
@@ -6160,7 +6275,10 @@ mod tests {
                 LONG,
             )
             .await;
-        coord.assign_pool_workers(&run_id, reserved).await.unwrap();
+        coord
+            .assign_pool_workers(&run_id, reserved, 600_000)
+            .await
+            .unwrap();
         // Advance past stale threshold and tick (synthetic future instant avoids
         // sqlx pool acquire-timeout from tokio::time::advance — see spec §B).
         coord
@@ -6288,6 +6406,8 @@ mod tests {
             finished_part: false,
             records_body: true,
             reports_health: true,
+            applies_clock_offset: true,
+            clock_samples: VecDeque::new(),
         };
         assert_eq!(e.effective_capacity_vus(), 25);
         let e2 = PoolEntry {
@@ -7372,7 +7492,15 @@ mod tests {
             panic!("expected Assigned");
         };
         coord
-            .assignment_for(run_id, w, shard_index, shard_count, vu_offset, vu_count)
+            .assignment_for(
+                run_id,
+                w,
+                shard_index,
+                shard_count,
+                vu_offset,
+                vu_count,
+                None,
+            )
             .await
             .expect("assignment");
         rx
@@ -7764,7 +7892,12 @@ mod tests {
             .enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
             .await;
         assert_eq!(coord.abort(&run_id).await, AbortOutcome::NotStarted);
-        assert!(coord.assign_pool_workers(&run_id, reserved).await.is_err());
+        assert!(
+            coord
+                .assign_pool_workers(&run_id, reserved, 600_000)
+                .await
+                .is_err()
+        );
         let snap = coord.pool_snapshot(tokio::time::Instant::now()).await;
         assert_eq!(snap.len(), 2);
         assert!(snap.iter().all(|w| w.assigned_run.is_none()), "{snap:?}");
@@ -7781,7 +7914,7 @@ mod tests {
         let (tx0, _r0) = fake_tx();
         coord.register(&run_id, "w0", tx0).await;
         let (a, _streams) = coord
-            .assignment_for(&run_id, "w0", 0, 1, 0, 4)
+            .assignment_for(&run_id, "w0", 0, 1, 0, 4, None)
             .await
             .unwrap();
         assert!(a.wants_health);
@@ -7795,17 +7928,20 @@ mod tests {
         let (tx_old, _r0) = fake_tx();
         let (tx_new, _r1) = fake_tx();
         coord
-            .pool_register_idle_with("old", tx_old, 100, "h0".into(), false, true, false)
+            .pool_register_idle_with("old", tx_old, 100, "h0".into(), false, true, false, true)
             .await;
         coord
-            .pool_register_idle_with("new", tx_new, 100, "h1".into(), false, true, true)
+            .pool_register_idle_with("new", tx_new, 100, "h1".into(), false, true, true, true)
             .await;
         let reserved = coord.reserve_idle_pool(&run_id, 4).await;
         assert_eq!(reserved.len(), 2);
         coord
             .enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
             .await;
-        coord.assign_pool_workers(&run_id, reserved).await.unwrap();
+        coord
+            .assign_pool_workers(&run_id, reserved, 600_000)
+            .await
+            .unwrap();
         let rows = crate::store::worker_health::run_workers(&db, &run_id)
             .await
             .unwrap();
@@ -8717,10 +8853,10 @@ mod tests {
         let (t2, _r2) = fake_tx();
         let (t3, _r3) = fake_tx();
         coord
-            .pool_register_idle_with("old-b", t1, 10, "h".into(), false, false, true)
+            .pool_register_idle_with("old-b", t1, 10, "h".into(), false, false, true, true)
             .await;
         coord
-            .pool_register_idle_with("new", t2, 10, "h".into(), false, true, true)
+            .pool_register_idle_with("new", t2, 10, "h".into(), false, true, true, true)
             .await;
         // 기존 함수 = 지금 버전 부하기.
         coord
@@ -8731,6 +8867,237 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(coord.pool_workers_without_body(&ids).await, vec!["old-b"]);
+    }
+
+    fn clock_s(offset_ms: i64, rtt_ms: i64, at_ms: i64) -> clock::ClockSample {
+        clock::ClockSample {
+            offset_ms,
+            err_ms: rtt_ms / 2 + 1,
+            rtt_ms,
+            at_ms,
+        }
+    }
+
+    async fn register_idle_gen(
+        coord: &CoordinatorState,
+        worker_id: &str,
+        applies_clock_offset: bool,
+    ) -> (
+        u64,
+        tokio::sync::mpsc::Receiver<Result<ServerMessage, Status>>,
+    ) {
+        let (tx, rx) = fake_tx();
+        let IdleRegister::Registered { generation } = coord
+            .pool_register_idle_with(
+                worker_id,
+                tx,
+                100,
+                "h".into(),
+                false,
+                true,
+                true,
+                applies_clock_offset,
+            )
+            .await
+        else {
+            panic!("tombstoned");
+        };
+        (generation, rx)
+    }
+
+    fn pool_ring_len(g: &PoolState, worker_id: &str) -> usize {
+        g.entries.get(worker_id).unwrap().clock_samples.len()
+    }
+
+    #[tokio::test]
+    async fn pool_sample_from_old_generation_dropped() {
+        let coord = CoordinatorState::new(crate::store::connect("sqlite::memory:").await.unwrap());
+        let (g1, _r1) = register_idle_gen(&coord, "w", true).await;
+        let (g2, _r2) = register_idle_gen(&coord, "w", true).await;
+        assert_ne!(g1, g2);
+        let now = crate::store::now_ms();
+        coord
+            .pool_note_clock_sample("w", g1, clock_s(5, 2, now))
+            .await;
+        assert_eq!(pool_ring_len(&*coord.pool.lock().await, "w"), 0);
+        coord
+            .pool_note_clock_sample("w", g2, clock_s(5, 2, now))
+            .await;
+        assert_eq!(pool_ring_len(&*coord.pool.lock().await, "w"), 1);
+        // 풀에 없는 부하기는 무시.
+        coord
+            .pool_note_clock_sample("gone", g2, clock_s(5, 2, now))
+            .await;
+    }
+
+    #[tokio::test]
+    async fn pool_ring_keeps_last_eight() {
+        let coord = CoordinatorState::new(crate::store::connect("sqlite::memory:").await.unwrap());
+        let (g, _r) = register_idle_gen(&coord, "w", true).await;
+        let now = crate::store::now_ms();
+        coord
+            .pool_note_clock_sample("w", g, clock_s(111, 1, now))
+            .await;
+        for i in 0..8 {
+            coord
+                .pool_note_clock_sample("w", g, clock_s(i, 5, now))
+                .await;
+        }
+        assert_eq!(pool_ring_len(&*coord.pool.lock().await, "w"), 8);
+        let (_, offset) = coord.pool_assign_info("w", now, 600_000).await;
+        assert_eq!(offset, Some(7), "rtt 1 표본은 밀려남 — 같은 rtt 5 중 나중");
+    }
+
+    #[tokio::test]
+    async fn reregister_clears_clock_samples() {
+        let coord = CoordinatorState::new(crate::store::connect("sqlite::memory:").await.unwrap());
+        let (g1, _r1) = register_idle_gen(&coord, "w", true).await;
+        let now = crate::store::now_ms();
+        for o in [10, 20, 30] {
+            coord
+                .pool_note_clock_sample("w", g1, clock_s(o, 3, now))
+                .await;
+        }
+        assert_eq!(
+            coord.pool_assign_info("w", now, 600_000).await,
+            (true, Some(30))
+        );
+        let (_g2, _r2) = register_idle_gen(&coord, "w", true).await;
+        assert_eq!(
+            coord.pool_assign_info("w", now, 600_000).await,
+            (true, None)
+        );
+    }
+
+    /// 풀 부하기 하나를 등록·표본을 넣고 할당해 (보낸 시계 값, 기록한 `clock_applied_ms`)를 돌려준다.
+    async fn assign_one_with_clock(
+        applies_clock_offset: bool,
+        samples: &[clock::ClockSample],
+        clock_max_age_ms: i64,
+    ) -> (Option<i64>, Option<i64>) {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let (generation, mut rx) = register_idle_gen(&coord, "w", applies_clock_offset).await;
+        for s in samples {
+            coord.pool_note_clock_sample("w", generation, *s).await;
+        }
+        let reserved = coord.reserve_idle_pool(&run_id, 4).await;
+        assert_eq!(reserved.len(), 1);
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 1, 4, None, LONG, LONG)
+            .await;
+        coord
+            .assign_pool_workers(&run_id, reserved, clock_max_age_ms)
+            .await
+            .unwrap();
+        let sent = loop {
+            match rx.try_recv().expect("assignment").unwrap().payload {
+                Some(ServerPayload::Assignment(a)) => break a.clock_offset_ms,
+                _ => continue,
+            }
+        };
+        let rows = crate::store::worker_health::run_workers(&db, &run_id)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        (sent, rows[0].clock_applied_ms)
+    }
+
+    #[tokio::test]
+    async fn assign_sends_best_fresh_offset_and_records_it() {
+        let now = crate::store::now_ms();
+        let samples = [
+            clock_s(2000, 8, now - 3),
+            clock_s(2010, 3, now - 2),
+            clock_s(1990, 3, now - 1),
+        ];
+        assert_eq!(
+            assign_one_with_clock(true, &samples, 600_000).await,
+            (Some(1990), Some(1990))
+        );
+    }
+
+    #[tokio::test]
+    async fn assign_old_worker_sends_none() {
+        let now = crate::store::now_ms();
+        let samples = [clock_s(2000, 3, now)];
+        assert_eq!(
+            assign_one_with_clock(false, &samples, 600_000).await,
+            (None, None)
+        );
+    }
+
+    #[tokio::test]
+    async fn assign_without_fresh_sample_sends_none() {
+        assert_eq!(
+            assign_one_with_clock(true, &[], 600_000).await,
+            (None, None)
+        );
+        let now = crate::store::now_ms();
+        let stale = [clock_s(2000, 3, now - 600_001)];
+        assert_eq!(
+            assign_one_with_clock(true, &stale, 600_000).await,
+            (None, None)
+        );
+        assert_eq!(
+            assign_one_with_clock(true, &stale, 1_800_000).await,
+            (Some(2000), Some(2000)),
+            "나이 상한은 인자를 따른다"
+        );
+    }
+
+    /// run id를 실은 Register(첫 등록과 `Resend`)는 시계 값을 싣지도 기록하지도 않는다 —
+    /// 같은 이름의 풀 항목에 새 표본이 있어도.
+    #[tokio::test]
+    async fn per_run_register_sends_no_clock() {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, None).await;
+        let (g, _pr) = register_idle_gen(&st, "w-a", true).await;
+        st.pool_note_clock_sample("w-a", g, clock_s(2000, 1, crate::store::now_ms()))
+            .await;
+        let url = serve_coordinator(st).await;
+        let mut keep = Vec::new();
+        for _ in 0..2 {
+            let mut client = CoordinatorClient::connect(url.clone()).await.unwrap();
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            tx.send(WorkerMessage {
+                payload: Some(WorkerPayload::Register(pb::Register {
+                    worker_id: "w-a".into(),
+                    run_id: run_id.clone(),
+                    capacity_vus: 0,
+                    hostname: String::new(),
+                    stable_id: false,
+                    token: String::new(),
+                    records_body: true,
+                    reports_health: true,
+                    applies_clock_offset: true,
+                })),
+            })
+            .await
+            .unwrap();
+            let mut stream = client
+                .channel(ReceiverStream::new(rx))
+                .await
+                .unwrap()
+                .into_inner();
+            let first = tokio::time::timeout(Duration::from_secs(5), stream.message())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let Some(ServerPayload::Assignment(a)) = first.payload else {
+                panic!("expected Assignment, got {:?}", first.payload);
+            };
+            assert_eq!(a.clock_offset_ms, None);
+            keep.push((tx, stream));
+        }
+        let rows = crate::store::worker_health::run_workers(&db, &run_id)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].clock_applied_ms, None);
     }
 
     /// (c) run마다 띄우는 모드: 본문까지 run + 옛 부하기 = 실패, 헤더까지 run = 그대로.

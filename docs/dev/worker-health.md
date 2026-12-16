@@ -236,7 +236,7 @@ run마다 바뀌지 않는 값은 상태 메시지(`WorkerHealth`)에 함께 실
 | 옛 부하기 + 새 컨트롤러 | 부하기는 `reports_health`를 보내지 않는다(거짓). `run_workers`에 `reports_health = 0` 줄만 생기고 초별 줄은 없다. 「측정하지 않음」과 「아직 안 옴」을 이 칸으로 가른다. |
 | 새 부하기 + 옛 컨트롤러 | 옛 컨트롤러는 `wants_health`를 보내지 않는다(거짓). 부하기는 상태 메시지를 보내지 않는다 — 옛 컨트롤러가 모르는 메시지를 받는 일이 없다. |
 
-풀 모드(`assign_pool_workers`)에서는 풀에 등록할 때 받은 `reports_health`를 풀 항목에서 읽어 구성원 줄에 적는다. 이때 풀 락을 짧게 잡는다(`pool_reports_health`, `runs` 락과 겹치지 않음).
+풀 모드(`assign_pool_workers`)에서는 풀에 등록할 때 받은 `reports_health`를 풀 항목에서 읽어 구성원 줄에 적는다. 이때 풀 락을 짧게 잡는다(`pool_assign_info` — 시계 값도 같이 읽는다, `runs` 락과 겹치지 않음).
 
 ## 빌드 확인 (spec R17)
 

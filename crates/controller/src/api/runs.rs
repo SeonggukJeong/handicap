@@ -9,7 +9,7 @@ use crate::api::scenarios::think_time_in_range;
 use crate::app::AppState;
 use crate::binding::{BindingPolicy, collect_var_names};
 use crate::error::ApiError;
-use crate::grpc::coordinator::AbortOutcome;
+use crate::grpc::coordinator::{AbortOutcome, pool_clock_max_age_ms};
 use crate::store::datasets;
 use crate::store::runs::{self, Profile, RunStatus};
 use crate::store::scenarios;
@@ -1059,7 +1059,11 @@ pub(crate) async fn spawn_run(
                     }
                     if state
                         .coord
-                        .assign_pool_workers(&row.id, workers)
+                        .assign_pool_workers(
+                            &row.id,
+                            workers,
+                            pool_clock_max_age_ms(state.settings.pool_heartbeat_interval_seconds()),
+                        )
                         .await
                         .is_err()
                     {
@@ -1149,7 +1153,11 @@ pub(crate) async fn spawn_run(
             }
             if state
                 .coord
-                .assign_pool_workers(&row.id, reserved)
+                .assign_pool_workers(
+                    &row.id,
+                    reserved,
+                    pool_clock_max_age_ms(state.settings.pool_heartbeat_interval_seconds()),
+                )
                 .await
                 .is_err()
             {

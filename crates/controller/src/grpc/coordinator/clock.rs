@@ -2,7 +2,8 @@
 //! 컨트롤러 시계의 차이를 잰다. `ClockTracker`·`sample_from_pong`은 순수 계산이라
 //! DB·잠금·스트림에 닿지 않는다. `StreamClock`은 스트림마다 하나씩 처리기가 지역으로
 //! 들고 있는 접착 층으로, 그 계산 결과를 DB(`set_worker_clock`)에 쓰고 사슬 Ping을
-//! 보낸다(`try_send`). ADR-0069.
+//! 보낸다(`try_send`). 풀 스트림은 받아들인 표본을 풀 항목의 공유 고리에도 넣는다
+//! (`pool_note_clock_sample` — 할당이 읽는다). ADR-0069.
 
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
@@ -16,7 +17,7 @@ use super::{CoordinatorState, WorkerTx};
 use crate::store::now_ms;
 use crate::store::worker_health::set_worker_clock;
 
-/// 스트림마다 두는 표본 수.
+/// 스트림마다(그리고 풀 항목 공유 고리에) 두는 표본 수.
 pub(crate) const RING: usize = 8;
 /// 유휴 사슬(풀 수락 직후)의 nonce 범위.
 pub(crate) const IDLE_CHAIN: RangeInclusive<u64> = 1..=5;
@@ -26,8 +27,15 @@ pub(crate) const RUN_CHAIN: RangeInclusive<u64> = 6..=10;
 pub(crate) const MAX_RTT_MS: i64 = 10_000;
 /// 시계 차이의 절댓값이 이보다 크면 버린다(ms, 하루).
 pub(crate) const MAX_ABS_OFFSET_MS: i64 = 86_400_000;
-/// run을 안 순간 쓸 수 있는 표본의 나이(ms).
+/// run을 안 순간 쓸 수 있는 표본의 나이(ms). 풀 할당 표본 나이 상한의 바닥이기도 하다.
 pub(crate) const FRESH_MS: i64 = 600_000;
+
+/// 풀 할당이 쓸 수 있는 표본의 나이 상한(ms) = `max(10분, 심장박동 간격 × 2)` — 간격이
+/// 길면 유휴 부하기의 마지막 심장박동 표본이 10분보다 오래될 수 있다. 넘치면 포화.
+pub(crate) fn pool_clock_max_age_ms(heartbeat_s: u64) -> i64 {
+    let twice = i64::try_from(heartbeat_s.saturating_mul(2_000)).unwrap_or(i64::MAX);
+    twice.max(FRESH_MS)
+}
 
 /// 표본 하나. `offset_ms` = 부하기 시계 − 컨트롤러 시계, `err_ms` = 오차 상한.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,9 +86,11 @@ pub(crate) fn best_since<'a>(
     )
 }
 
-/// `on_pong`이 처리기에 돌려주는 일: 저장할 표본과 보낼 다음 사슬 Ping의 nonce.
+/// `on_pong`이 처리기에 돌려주는 일: 이 Pong에서 받아들인 표본(run을 알기 전에도),
+/// 저장할 표본과 보낼 다음 사슬 Ping의 nonce.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct PongStep {
+    pub sample: Option<ClockSample>,
     pub write: Option<ClockSample>,
     pub next_ping: Option<u64>,
 }
@@ -93,6 +103,9 @@ pub(crate) struct ClockTracker {
     run_known: bool,
     /// 마지막으로 쓰라고 돌려준 표본의 rtt.
     written_rtt: Option<i64>,
+    /// 유휴 사슬(1..=5)을 시작했나 — 스트림에서 한 번.
+    idle_chain_started: bool,
+    /// run 사슬(6..=10)을 시작했나 — 스트림에서 한 번.
     chain_started: bool,
     awaiting: Option<u64>,
 }
@@ -123,7 +136,20 @@ impl ClockTracker {
         best
     }
 
-    /// run 사슬을 시작한다 — 스트림에서 처음 한 번만 첫 nonce(6)를 돌려준다.
+    /// 유휴 사슬을 시작한다 — 스트림에서 처음 한 번, run 사슬을 시작하기 전에만 첫
+    /// nonce(1)를 돌려준다.
+    pub(crate) fn start_idle_chain(&mut self) -> Option<u64> {
+        if self.idle_chain_started || self.chain_started {
+            return None;
+        }
+        self.idle_chain_started = true;
+        let first = *IDLE_CHAIN.start();
+        self.awaiting = Some(first);
+        Some(first)
+    }
+
+    /// run 사슬을 시작한다 — 스트림에서 처음 한 번만 첫 nonce(6)를 돌려준다. 유휴 사슬의
+    /// 기다림은 버린다(늦은 유휴 Pong은 run 사슬을 움직이지 않는다).
     pub(crate) fn start_chain(&mut self) -> Option<u64> {
         if self.chain_started {
             return None;
@@ -167,7 +193,11 @@ impl ClockTracker {
                 next_ping = self.awaiting;
             }
         }
-        PongStep { write, next_ping }
+        PongStep {
+            sample,
+            write,
+            next_ping,
+        }
     }
 }
 
@@ -178,11 +208,26 @@ impl ClockTracker {
 pub(crate) struct StreamClock {
     tracker: ClockTracker,
     run: Option<String>,
+    /// 풀 유휴 등록의 등록 세대 — 있으면 받아들인 표본을 풀 항목 고리에도 넣는다.
+    pool_gen: Option<u64>,
+    /// 부하기가 할당의 시계 값을 쓸 줄 안다(`Register.applies_clock_offset`).
+    applies: bool,
 }
 
 impl StreamClock {
+    /// 풀 유휴 등록이 받아들여진 순간(수락 Ping 뒤). 세대와 능력을 기억하고 유휴 사슬
+    /// Ping(nonce 1)을 보낸다.
+    pub(crate) fn pool_registered(&mut self, tx: &WorkerTx, generation: u64, applies: bool) {
+        self.pool_gen = Some(generation);
+        self.applies = applies;
+        if let Some(nonce) = self.tracker.start_idle_chain() {
+            self.send_chain_ping(tx, nonce);
+        }
+    }
+
     /// 이 스트림의 run을 안 순간. 첫 비어 있지 않은 run id만 받는다 — 최근 표본의 최선을 쓰고
-    /// 사슬 Ping(nonce 6)을 보낸다.
+    /// 사슬 Ping(nonce 6)을 보낸다. 할당의 시계 값을 쓰는 풀 스트림은 run 전 표본을 쓰지
+    /// 않는다 — 2a 열이 보정에 쓴 표본과 겹치지 않는 「할당 뒤 다시 잰 값」이 되게.
     pub(crate) async fn run_known(
         &mut self,
         state: &CoordinatorState,
@@ -194,7 +239,8 @@ impl StreamClock {
             return;
         }
         self.run = Some(run_id.to_string());
-        if let Some(s) = self.tracker.note_run(now_ms(), false) {
+        let after_run_only = self.applies && self.pool_gen.is_some();
+        if let Some(s) = self.tracker.note_run(now_ms(), after_run_only) {
             write_clock(state, run_id, worker_id, s).await;
         }
         if let Some(nonce) = self.tracker.start_chain() {
@@ -202,7 +248,8 @@ impl StreamClock {
         }
     }
 
-    /// Pong 하나. 다음 사슬 Ping을 먼저 보내고(쓰기를 기다리지 않게), 쓸 표본이 있으면 쓴다.
+    /// Pong 하나. 다음 사슬 Ping을 먼저 보내고(쓰기를 기다리지 않게), 풀 스트림이면 받아들인
+    /// 표본을 풀 항목 고리에 넣고(`pool` 잠금만 잠깐), 쓸 표본이 있으면 쓴다.
     pub(crate) async fn on_pong(
         &mut self,
         state: &CoordinatorState,
@@ -216,6 +263,9 @@ impl StreamClock {
         let step = self.tracker.on_pong(pong, now_ms());
         if let Some(nonce) = step.next_ping {
             self.send_chain_ping(tx, nonce);
+        }
+        if let (Some(s), Some(generation)) = (step.sample, self.pool_gen) {
+            state.pool_note_clock_sample(worker_id, generation, s).await;
         }
         if let (Some(s), Some(run_id)) = (step.write, self.run.as_deref()) {
             write_clock(state, run_id, worker_id, s).await;
@@ -523,6 +573,105 @@ mod tests {
         let (p, t3) = pong_rtt(0, 2);
         c.on_pong(&p, t3);
         assert_eq!(c.note_run(t3, false).map(|w| w.rtt_ms), Some(2));
+    }
+
+    #[test]
+    fn idle_chain_runs_one_to_five_then_stops() {
+        let mut t = ClockTracker::default();
+        assert_eq!(t.start_idle_chain(), Some(1));
+        assert_eq!(t.start_idle_chain(), None, "스트림에서 한 번");
+        for n in 1..=4 {
+            assert_eq!(next(&mut t, n), Some(n + 1));
+        }
+        assert_eq!(next(&mut t, 5), None);
+        assert_eq!(next(&mut t, 5), None);
+    }
+
+    #[test]
+    fn start_idle_chain_after_run_chain_is_none() {
+        let mut t = ClockTracker::default();
+        assert_eq!(t.start_chain(), Some(6));
+        assert_eq!(t.start_idle_chain(), None);
+        assert_eq!(next(&mut t, 6), Some(7), "run 사슬 그대로");
+    }
+
+    #[test]
+    fn late_idle_pong_does_not_move_run_chain() {
+        let mut t = ClockTracker::default();
+        assert_eq!(t.start_idle_chain(), Some(1));
+        assert_eq!(next(&mut t, 1), Some(2));
+        assert_eq!(next(&mut t, 2), Some(3));
+        assert_eq!(t.start_chain(), Some(6), "유휴 기다림을 버리고 run 사슬");
+        assert_eq!(next(&mut t, 3), None, "늦은 유휴 Pong");
+        assert_eq!(next(&mut t, 6), Some(7));
+    }
+
+    #[test]
+    fn total_chain_pings_at_most_ten() {
+        // 유휴 사슬을 어디서 끊고 run 사슬을 시작하든, 돌려받은 nonce는 10개 이하·각 한 번.
+        for idle_answered in 0..=5u64 {
+            let mut t = ClockTracker::default();
+            let mut sent = vec![t.start_idle_chain().unwrap()];
+            for n in 1..=idle_answered {
+                if let Some(p) = next(&mut t, n) {
+                    sent.push(p);
+                }
+            }
+            sent.push(t.start_chain().unwrap());
+            // 늦은 유휴 Pong을 전부 섞는다.
+            for n in 1..=5 {
+                assert_eq!(next(&mut t, n), None, "idle {n} after run chain");
+            }
+            for n in 6..=10 {
+                if let Some(p) = next(&mut t, n) {
+                    sent.push(p);
+                }
+                for late in 1..=5 {
+                    assert_eq!(next(&mut t, late), None);
+                }
+            }
+            assert_eq!(t.start_idle_chain(), None);
+            assert_eq!(t.start_chain(), None);
+            let mut uniq = sent.clone();
+            uniq.sort_unstable();
+            uniq.dedup();
+            assert_eq!(uniq.len(), sent.len(), "{sent:?}");
+            assert!(sent.len() <= 10, "{sent:?}");
+            assert!(sent.iter().filter(|n| RUN_CHAIN.contains(n)).count() == 5);
+        }
+    }
+
+    #[test]
+    fn old_pong_stops_idle_chain() {
+        let mut t = ClockTracker::default();
+        assert_eq!(t.start_idle_chain(), Some(1));
+        assert_eq!(t.on_pong(&pong(1, 0, 0, 0), 1000).next_ping, None);
+        assert_eq!(next(&mut t, 2), None);
+        assert_eq!(t.start_chain(), Some(6), "run 사슬은 따로 시작");
+    }
+
+    #[test]
+    fn pong_step_reports_accepted_sample() {
+        let mut t = ClockTracker::default();
+        let (p, t3) = pong_rtt(0, 4);
+        let step = t.on_pong(&p, t3);
+        assert_eq!(step.sample.map(|s| s.rtt_ms), Some(4), "run 전에도");
+        assert_eq!(step.write, None);
+        let (p, t3) = pong_rtt(0, 10_001);
+        assert_eq!(t.on_pong(&p, t3).sample, None, "버린 표본");
+        assert_eq!(t.on_pong(&pong(0, 0, 0, 0), 1000).sample, None, "옛 Pong");
+        t.note_run(t3, false);
+        let (p, t3) = pong_rtt(0, 9);
+        assert_eq!(t.on_pong(&p, t3).sample.map(|s| s.rtt_ms), Some(9));
+    }
+
+    #[test]
+    fn pool_clock_max_age_ms_values() {
+        assert_eq!(pool_clock_max_age_ms(10), 600_000);
+        assert_eq!(pool_clock_max_age_ms(300), 600_000);
+        assert_eq!(pool_clock_max_age_ms(301), 602_000);
+        assert_eq!(pool_clock_max_age_ms(900), 1_800_000);
+        assert_eq!(pool_clock_max_age_ms(u64::MAX), i64::MAX);
     }
 
     #[test]
