@@ -8,7 +8,7 @@ use handicap_proto::v1 as pb;
 use pb::coordinator_client::CoordinatorClient;
 use pb::server_message::Payload as ServerPayload;
 use pb::worker_message::Payload as WorkerPayload;
-use pb::{Pong, Register, RunAssignment, ServerMessage, WorkerMessage};
+use pb::{Register, RunAssignment, ServerMessage, WorkerMessage};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
@@ -132,10 +132,13 @@ async fn forward_inbound<S>(
                 // has dropped `tx` the upgrade fails and the Pong is skipped, so the
                 // outbound stream can end.
                 if let Some(ServerPayload::Ping(p)) = &m.payload {
+                    let recv_ms = crate::clock::stamp_now();
                     if let Some(out_tx) = out_tx.upgrade() {
                         let _ = out_tx
                             .send(WorkerMessage {
-                                payload: Some(WorkerPayload::Pong(Pong { nonce: p.nonce })),
+                                payload: Some(WorkerPayload::Pong(crate::clock::pong_for(
+                                    p, recv_ms,
+                                ))),
                             })
                             .await;
                     }
@@ -289,9 +292,10 @@ pub async fn connect_and_register_opts(
                     break a;
                 }
                 Some(ServerPayload::Ping(p)) => {
+                    let recv_ms = crate::clock::stamp_now();
                     fire_accepted();
                     tx.send(WorkerMessage {
-                        payload: Some(WorkerPayload::Pong(Pong { nonce: p.nonce })),
+                        payload: Some(WorkerPayload::Pong(crate::clock::pong_for(&p, recv_ms))),
                     })
                     .await
                     .map_err(|_| WorkerError::SendFailed)?;
@@ -440,7 +444,7 @@ mod forward_tests {
 
     fn ping(nonce: u64) -> ServerMessage {
         ServerMessage {
-            payload: Some(ServerPayload::Ping(pb::Ping { nonce })),
+            payload: Some(ServerPayload::Ping(pb::Ping { nonce, sent_ms: 0 })),
         }
     }
 
@@ -529,7 +533,10 @@ mod forward_tests {
         let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<WorkerMessage>(8);
         let inbound = tokio_stream::iter(vec![
             Ok(ServerMessage {
-                payload: Some(ServerPayload::Ping(pb::Ping { nonce: 7 })),
+                payload: Some(ServerPayload::Ping(pb::Ping {
+                    nonce: 7,
+                    sent_ms: 123,
+                })),
             }),
             Ok(ServerMessage {
                 payload: Some(ServerPayload::Abort(pb::AbortRun {
@@ -548,7 +555,13 @@ mod forward_tests {
         .await;
         // Pong(7) went out; Ping was NOT forwarded; Abort WAS forwarded.
         let pong = out_rx.try_recv().expect("pong");
-        assert!(matches!(pong.payload, Some(WorkerPayload::Pong(ref p)) if p.nonce == 7));
+        let Some(WorkerPayload::Pong(ref p)) = pong.payload else {
+            panic!("expected Pong");
+        };
+        assert_eq!(p.nonce, 7);
+        assert_eq!(p.ping_sent_ms, 123);
+        assert!(p.recv_ms > 1_700_000_000_000);
+        assert!(p.send_ms >= p.recv_ms);
         let fwd = fwd_rx.try_recv().expect("abort forwarded");
         assert!(matches!(fwd.payload, Some(ServerPayload::Abort(_))));
         assert!(fwd_rx.try_recv().is_err()); // Ping was NOT forwarded

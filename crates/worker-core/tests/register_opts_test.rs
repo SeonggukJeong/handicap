@@ -18,6 +18,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 struct Stub {
     script: Vec<SP>,
+    pongs: Option<mpsc::UnboundedSender<pb::Pong>>,
 }
 
 #[tonic::async_trait]
@@ -30,13 +31,23 @@ impl Coordinator for Stub {
         let mut inbound = req.into_inner();
         let (tx, rx) = mpsc::channel(16);
         let script = self.script.clone();
+        let pongs = self.pongs.clone();
         tokio::spawn(async move {
             // Register 수신 뒤 스크립트 전송, 이후 스트림을 열어 둔다.
             let _ = inbound.message().await;
             for p in script {
                 let _ = tx.send(Ok(pb::ServerMessage { payload: Some(p) })).await;
             }
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(30), async {
+                while let Ok(Some(m)) = inbound.message().await {
+                    if let (Some(pb::worker_message::Payload::Pong(p)), Some(c)) =
+                        (m.payload, &pongs)
+                    {
+                        let _ = c.send(p);
+                    }
+                }
+            })
+            .await;
             drop(tx);
         });
         Ok(Response::new(ReceiverStream::new(rx)))
@@ -44,11 +55,18 @@ impl Coordinator for Stub {
 }
 
 async fn spawn_stub(script: Vec<SP>) -> String {
+    spawn_stub_pongs(script, None).await
+}
+
+async fn spawn_stub_pongs(
+    script: Vec<SP>,
+    pongs: Option<mpsc::UnboundedSender<pb::Pong>>,
+) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move {
         tonic::transport::Server::builder()
-            .add_service(CoordinatorServer::new(Stub { script }))
+            .add_service(CoordinatorServer::new(Stub { script, pongs }))
             .serve_with_incoming(TcpListenerStream::new(l))
             .await
             .ok();
@@ -63,7 +81,10 @@ fn abort(reason: &str) -> SP {
     })
 }
 fn ping(n: u64) -> SP {
-    SP::Ping(pb::Ping { nonce: n })
+    SP::Ping(pb::Ping {
+        nonce: n,
+        sent_ms: 77,
+    })
 }
 fn assign() -> SP {
     SP::Assignment(pb::RunAssignment::default())
@@ -173,4 +194,19 @@ async fn connect_timeout_bounds_silent_listener() {
         r.err()
     );
     assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn wait_loop_pong_carries_stamps() {
+    let (ptx, mut prx) = mpsc::unbounded_channel();
+    let url = spawn_stub_pongs(vec![ping(1), assign()], Some(ptx)).await;
+    assert!(reg(&url, RegisterOpts::default()).await.is_ok());
+    let pong = tokio::time::timeout(Duration::from_secs(3), prx.recv())
+        .await
+        .expect("pong within 3s")
+        .expect("pong");
+    assert_eq!(pong.nonce, 1);
+    assert_eq!(pong.ping_sent_ms, 77);
+    assert!(pong.recv_ms > 0);
+    assert!(pong.send_ms >= pong.recv_ms);
 }

@@ -787,7 +787,10 @@ impl CoordinatorState {
                 continue;
             };
             let ping = ServerMessage {
-                payload: Some(ServerPayload::Ping(pb::Ping { nonce: 0 })),
+                payload: Some(ServerPayload::Ping(pb::Ping {
+                    nonce: 0,
+                    sent_ms: crate::store::now_ms(),
+                })),
             };
             match tx.try_send(Ok(ping)) {
                 Ok(()) => {}
@@ -2145,7 +2148,10 @@ impl Coordinator for CoordinatorService {
                             info!(worker_id = %reg.worker_id, "pool worker registered idle");
                             // 수락 신호: 워커가 받는 첫 Ping = 풀에 등록됨(REST 목록에 보인다).
                             let _ = tx.try_send(Ok(ServerMessage {
-                                payload: Some(ServerPayload::Ping(pb::Ping { nonce: 0 })),
+                                payload: Some(ServerPayload::Ping(pb::Ping {
+                                    nonce: 0,
+                                    sent_ms: crate::store::now_ms(),
+                                })),
                             }));
                             pool_conn = true;
                             continue;
@@ -6099,10 +6105,10 @@ mod tests {
         assert_eq!(coord.pool_idle_count().await, 1, "fresh worker not evicted");
         // fresh worker got a Ping (tick_pings_all_entries)
         let msg = rx.try_recv().expect("ping pushed");
-        assert!(
-            matches!(msg.unwrap().payload, Some(super::ServerPayload::Ping(_))),
-            "expected Ping payload"
-        );
+        let Some(super::ServerPayload::Ping(p)) = msg.unwrap().payload else {
+            panic!("expected Ping payload");
+        };
+        assert!(p.sent_ms > 0);
     }
 
     #[tokio::test]

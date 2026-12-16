@@ -71,11 +71,11 @@ async fn first_message(token: &str) -> ServerMessage {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn first_message_after_pool_register_is_ping() {
     let msg = first_message(TOKEN).await;
-    assert!(
-        matches!(msg.payload, Some(ServerPayload::Ping(_))),
-        "got {:?}",
-        msg.payload
-    );
+    let Some(ServerPayload::Ping(p)) = msg.payload else {
+        panic!("expected Ping, got {:?}", msg.payload);
+    };
+    assert_eq!(p.nonce, 0);
+    assert!(p.sent_ms > 1_700_000_000_000);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

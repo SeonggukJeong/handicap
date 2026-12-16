@@ -6,6 +6,7 @@
 //! host `#[tokio::test]` against private modules ergonomically.
 
 pub mod client;
+pub mod clock;
 pub mod error;
 pub mod pool_status;
 pub mod reconnect;

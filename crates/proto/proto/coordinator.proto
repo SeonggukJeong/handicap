@@ -52,6 +52,9 @@ message WorkerHealth {
 
 message Pong {
   uint64 nonce = 1;
+  int64 ping_sent_ms = 2;  // 받은 Ping.sent_ms 그대로, 0 = 없음
+  int64 recv_ms = 3;       // 부하기 벽시계(ms): Ping을 꺼낸 순간, 0 = 없음
+  int64 send_ms = 4;       // 부하기 벽시계(ms): Pong을 보내는 순간, 0 = 없음
 }
 
 message LoopStat {
@@ -235,6 +238,7 @@ message AbortRun {
 
 message Ping {
   uint64 nonce = 1;
+  int64 sent_ms = 2;  // 컨트롤러 벽시계(ms), 0 = 없음
 }
 
 message Disconnect {
