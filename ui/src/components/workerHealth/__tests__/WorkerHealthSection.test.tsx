@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -78,6 +78,12 @@ function manyIntervals(n: number) {
   return Array.from({ length: n }, (_, i) => interval(i * 10, 20 - i));
 }
 
+function intervalTable() {
+  return screen
+    .queryAllByRole("table")
+    .find((tb) => within(tb).queryByRole("columnheader", { name: t.colInterval }));
+}
+
 describe("WorkerHealthSection", () => {
   it("옛 run 한 줄", () => {
     section(undefined);
@@ -91,14 +97,16 @@ describe("WorkerHealthSection", () => {
     const region = screen.getByRole("region", { name: t.title });
     expect(within(region).getByText(t.reportOk)).toBeInTheDocument();
     expect(region).toHaveTextContent("실행하는 동안 부하기 처리 지연 최대 0.1ms");
-    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(intervalTable()).toBeUndefined();
   });
 
   it("과부하: 경고와 표", () => {
     section(wh([worker("a", { intervals: [interval(10, 20)] })], { overloaded_seconds: 20 }));
     expect(screen.getByText(/부하기 과부하 구간 1곳 · 모두 20초/)).toBeInTheDocument();
     expect(screen.getByText(t.reportWarnBody)).toBeInTheDocument();
-    expect(screen.queryByRole("columnheader", { name: t.colWorker })).not.toBeInTheDocument();
+    expect(
+      within(intervalTable()!).queryByRole("columnheader", { name: t.colWorker }),
+    ).not.toBeInTheDocument();
     for (const name of [
       t.colInterval,
       t.colLength,
@@ -108,9 +116,9 @@ describe("WorkerHealthSection", () => {
       t.sysCpu,
       t.colSwapGrowth,
     ]) {
-      expect(screen.getByRole("columnheader", { name })).toBeInTheDocument();
+      expect(within(intervalTable()!).getByRole("columnheader", { name })).toBeInTheDocument();
     }
-    const body = screen.getAllByRole("row")[1];
+    const body = within(intervalTable()!).getAllByRole("row")[1];
     expect(within(body).getByText("10초 – 29초")).toBeInTheDocument();
     expect(within(body).getByText("20초")).toBeInTheDocument();
     expect(within(body).getByText(t.causeLong.other_programs)).toBeInTheDocument();
@@ -127,23 +135,25 @@ describe("WorkerHealthSection", () => {
         worker("b", { hostname: "pc2" }),
       ]),
     );
-    expect(screen.getByRole("columnheader", { name: t.colWorker })).toBeInTheDocument();
-    const cell = screen.getByRole("cell", { name: "부하기 1 · pc1" });
+    expect(
+      within(intervalTable()!).getByRole("columnheader", { name: t.colWorker }),
+    ).toBeInTheDocument();
+    const cell = within(intervalTable()!).getByRole("cell", { name: "부하기 1 · pc1" });
     expect(cell).toBeInTheDocument();
   });
 
   it("구간 12곳: 10줄 + 「나머지 2곳 보기」 → 누르면 12줄, 단추 없음", async () => {
     const user = userEvent.setup();
     section(wh([worker("a", { intervals: manyIntervals(12) })], { interval_count: 12 }));
-    expect(screen.getAllByRole("row")).toHaveLength(1 + 10);
+    expect(within(intervalTable()!).getAllByRole("row")).toHaveLength(1 + 10);
     await user.click(screen.getByRole("button", { name: t.moreIntervals(2) }));
-    expect(screen.getAllByRole("row")).toHaveLength(1 + 12);
+    expect(within(intervalTable()!).getAllByRole("row")).toHaveLength(1 + 12);
     expect(screen.queryByRole("button", { name: /곳 보기/ })).not.toBeInTheDocument();
   });
 
   it("구간 10곳이면 단추가 없다", () => {
     section(wh([worker("a", { intervals: manyIntervals(10) })], { interval_count: 10 }));
-    expect(screen.getAllByRole("row")).toHaveLength(1 + 10);
+    expect(within(intervalTable()!).getAllByRole("row")).toHaveLength(1 + 10);
     expect(screen.queryByRole("button", { name: /곳 보기/ })).not.toBeInTheDocument();
   });
 
@@ -167,7 +177,7 @@ describe("WorkerHealthSection", () => {
       ]),
     );
     const label = `부하기 1 · ${host}`;
-    const span = screen.getByTitle(label);
+    const span = within(intervalTable()!).getByTitle(label);
     expect(span).toHaveTextContent(label);
     expect(span.className).toContain("max-w-[220px]");
     expect(span.className).toContain("truncate");
@@ -180,6 +190,43 @@ describe("WorkerHealthSection", () => {
       }),
     );
     expect(screen.getByText(t.reportPartial(2, 1))).toBeInTheDocument();
+  });
+});
+
+describe("WorkerHealthSection 시계 차이 상자", () => {
+  const boxSummary = () => screen.queryByText(t.clockTitle);
+
+  it("네 상태 모두 맨 아래에 상자", () => {
+    section(wh([worker("a", { state: "old" })], { state: "none" }));
+    expect(boxSummary()).toBeInTheDocument();
+    cleanup();
+    section(wh([worker("a", { state: "pending" })], { state: "none", origin_ts: null }));
+    expect(boxSummary()).toBeInTheDocument();
+    cleanup();
+    section(wh([worker("a")], { overloaded_seconds: 0, interval_count: 0 }));
+    expect(boxSummary()).toBeInTheDocument();
+    cleanup();
+    section(wh([worker("a", { intervals: [interval(10, 20)] })], { overloaded_seconds: 20 }));
+    expect(boxSummary()).toBeInTheDocument();
+  });
+
+  it("옛 run·부하기 0대에는 없다", () => {
+    section(undefined);
+    expect(boxSummary()).not.toBeInTheDocument();
+    cleanup();
+    section(wh([], { state: "none" }));
+    expect(boxSummary()).not.toBeInTheDocument();
+  });
+
+  it("부분 측정 안내 글의 class는 그대로", () => {
+    section(
+      wh([worker("a", { intervals: [interval(10, 20)] }), worker("b", { state: "old" })], {
+        state: "partial",
+      }),
+    );
+    expect(screen.getByText(t.reportPartial(2, 1)).className).toBe(
+      "mt-2 text-[13px] text-slate-600",
+    );
   });
 });
 

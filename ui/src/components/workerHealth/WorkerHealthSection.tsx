@@ -3,16 +3,18 @@ import { useState } from "react";
 import type { ReportBasis, WorkerHealthReport } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
 import { PageSection } from "../ui/PageSection";
+import { ClockOffsetBox } from "./ClockOffsetBox";
+import { clockBoxView } from "./clockView";
 import { INTERVAL_ROWS_SHOWN, sectionView, type IntervalRow } from "./reportView";
 import { SecondsCharts } from "./SecondsCharts";
-import { TD, TH, WARN_BASE } from "./styles";
+import { TD, TH, WARN_BASE, NOTE_TEXT } from "./styles";
 
 const t = ko.workerHealth;
 
 const TD_WRAP = TD.replace("whitespace-nowrap", "whitespace-normal");
 const PLAIN = "rounded-md border border-slate-200 bg-white px-3 py-2 text-[13px] text-slate-500";
 const OK = "rounded-md border border-green-200 bg-green-50 px-3 py-2 text-[13px] text-green-700";
-const NOTE = "mt-2 text-[13px] text-slate-600";
+const NOTE = `mt-2 ${NOTE_TEXT}`;
 const MORE =
   "mt-2 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-[13px] font-semibold text-accent-600";
 
@@ -140,9 +142,11 @@ export function WorkerHealthSection({
       </>
     );
   }
+  const box = clockBoxView(workerHealth);
   return (
     <PageSection ariaLabel={t.title} title={t.title}>
       {body}
+      {box && <ClockOffsetBox box={box} />}
     </PageSection>
   );
 }
