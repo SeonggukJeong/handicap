@@ -17,6 +17,7 @@ async fn run_with_offset(target: &str, vu_offset: u32, vus: u32) {
     );
     let scenario = Arc::new(Scenario::from_yaml(&yaml).expect("parse"));
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus,
         ramp_up: Duration::from_secs(0),
         // 2s (not 1s) so both VUs reliably fire at least once even on a loaded

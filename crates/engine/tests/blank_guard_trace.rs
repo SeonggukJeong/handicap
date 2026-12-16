@@ -211,6 +211,7 @@ async fn blocked_runner_ids(yaml: &str) -> BTreeSet<String> {
 async fn runner_flushes(yaml: &str) -> Vec<MetricFlush> {
     let scenario = Arc::new(Scenario::from_yaml(yaml).unwrap());
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(1000),

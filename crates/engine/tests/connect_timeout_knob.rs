@@ -105,6 +105,7 @@ fn plan(
     connect_timeout: Option<Duration>,
 ) -> RunPlan {
     let mut p = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         // 호출부가 dur_ms를 고른다 — closed-loop는 http_timeout보다 넉넉히 길게 둬야

@@ -27,6 +27,7 @@ steps:
 "#;
     let scenario = Arc::new(Scenario::from_yaml(yaml).unwrap());
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 3,
         ramp_up: std::time::Duration::from_secs(0),
         duration: Duration::from_millis(200),
@@ -85,6 +86,7 @@ steps:
 "#;
     let scenario = Arc::new(Scenario::from_yaml(yaml).unwrap());
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: std::time::Duration::from_secs(0),
         duration: Duration::from_millis(200),
@@ -159,6 +161,7 @@ steps:
     );
     let scenario = Arc::new(Scenario::from_yaml(&yaml).unwrap());
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: std::time::Duration::from_secs(0),
         duration: Duration::from_millis(200),

@@ -18,6 +18,7 @@ use crate::executor::{ErrorClass, ExtractMode, VuClient, execute_step_with};
 use crate::latency_basis::LatencyBasis;
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
 use crate::reqgen::ReqGen;
+use crate::run_clock::RunClock;
 use crate::scenario::Step;
 use crate::template::TemplateContext;
 
@@ -101,6 +102,8 @@ struct OutcomeAcc {
 #[derive(Default)]
 pub struct SectionStats {
     basis: LatencyBasis,
+    /// 완료 시각의 출처(본 집계기와 같은 시계).
+    clock: RunClock,
     steps: HashMap<(Section, String), SectionStepStat>,
     outcomes: HashMap<Section, OutcomeAcc>,
 }
@@ -108,15 +111,20 @@ pub struct SectionStats {
 pub type SharedSectionStats = Arc<Mutex<SectionStats>>;
 
 impl SectionStats {
-    pub fn with_basis(basis: LatencyBasis) -> Self {
+    pub fn with_basis(basis: LatencyBasis, clock: RunClock) -> Self {
         Self {
             basis,
+            clock,
             ..Default::default()
         }
     }
 
-    pub fn shared(basis: LatencyBasis) -> SharedSectionStats {
-        Arc::new(Mutex::new(Self::with_basis(basis)))
+    pub fn shared(basis: LatencyBasis, clock: RunClock) -> SharedSectionStats {
+        Arc::new(Mutex::new(Self::with_basis(basis, clock)))
+    }
+
+    pub fn clock(&self) -> RunClock {
+        self.clock
     }
 
     fn step(&mut self, section: Section, step_id: &str) -> &mut SectionStepStat {
@@ -405,7 +413,9 @@ pub(crate) async fn run_section(
             var,
         }));
     }
-    lock(stats).record_ok(section, chrono::Utc::now().timestamp_millis());
+    let mut s = lock(stats);
+    let done_ms = s.clock().now_ms();
+    s.record_ok(section, done_ms);
     Ok(SectionRun::Done(extracted_all))
 }
 
@@ -520,7 +530,7 @@ mod tests {
     }
 
     fn max_us_under(basis: LatencyBasis) -> u64 {
-        let mut s = SectionStats::with_basis(basis);
+        let mut s = SectionStats::with_basis(basis, RunClock::default());
         s.record_request(
             Section::Setup,
             ID_A,

@@ -11,6 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn plan(measure_phases: bool) -> RunPlan {
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 2,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(400),

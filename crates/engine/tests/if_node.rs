@@ -33,6 +33,7 @@ async fn run_and_count(yaml: &str) -> HashMap<String, u64> {
     let scenario = Arc::new(Scenario::from_yaml(yaml).expect("parses"));
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(400),
@@ -267,6 +268,7 @@ steps:
     let scenario = Arc::new(Scenario::from_yaml(&yaml).expect("parses"));
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         // Long enough to complete at least one full loop (2 iters × ~1ms each).
@@ -437,6 +439,7 @@ async fn run_and_branches(yaml: &str) -> HashMap<(String, String), u64> {
     let scenario = Arc::new(Scenario::from_yaml(yaml).expect("parses"));
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(400),

@@ -45,6 +45,7 @@ fn run_plan_env_and_ramp_up_wiring() {
 
     let env: BTreeMap<String, String> = env_map.clone().into_iter().collect();
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(5),
         duration: Duration::from_secs(10),
@@ -78,6 +79,7 @@ fn run_plan_env_and_ramp_up_wiring() {
 async fn cancelled_token_aborts_run() {
     let scenario = Arc::new(Scenario::from_yaml(minimal_yaml()).expect("parse yaml"));
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(30),

@@ -26,6 +26,7 @@ steps:
 
 fn base_plan(dur_ms: u64) -> RunPlan {
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(dur_ms),

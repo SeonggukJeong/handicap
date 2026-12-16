@@ -31,6 +31,7 @@ fn ms(n: u64) -> Duration {
 
 fn plan(mode: Mode, basis: LatencyBasis, dur_ms: u64) -> RunPlan {
     let mut p = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 2,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(dur_ms),

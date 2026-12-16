@@ -170,6 +170,7 @@ fn dataset(policy: BindingPolicy, rows: Vec<BTreeMap<String, String>>) -> Arc<Da
 
 fn plan(vus: u32, dur_ms: u64, bindings: Vec<Arc<DataSet>>) -> RunPlan {
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(dur_ms),

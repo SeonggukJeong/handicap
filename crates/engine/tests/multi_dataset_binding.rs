@@ -22,6 +22,7 @@ fn row(key: &str, val: &str) -> BTreeMap<String, String> {
 
 fn plan_with(bindings: Vec<Arc<DataSet>>, vus: u32, secs: u64) -> RunPlan {
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(secs),

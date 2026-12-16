@@ -28,6 +28,7 @@ fn ramp_down_serde_lowercase_round_trip() {
 fn curve_plan(stages: Vec<Stage>, ramp_down: RampDown) -> RunPlan {
     let secs: u64 = stages.iter().map(|s| u64::from(s.duration_seconds)).sum();
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 0, // curve ignores vus (controller-validated to 0)
         ramp_up: Duration::ZERO,
         duration: Duration::from_secs(secs), // worker invariant: sum(stage durations)
@@ -354,6 +355,7 @@ async fn run_curve_count(server_uri: &str, cap: Option<Duration>) -> u64 {
     //   capped   VU1 = cap(은퇴 t≈2 + 1s)에 t≈3s 취소 ≈ (3−0.75)/0.25 ≈ 9스텝
     //   → 결정적 gap ≈ 8. iteration이 remaining-run보다 길어야 gap이 벌어진다(핵심).
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         graceful_ramp_down: cap,
         ..curve_plan(vec![stage(2, 1), stage(0, 4)], RampDown::Graceful)
     };

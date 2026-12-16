@@ -10,6 +10,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn plan(target_rps: u32, max_in_flight: u32, secs: u64) -> RunPlan {
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 0, // open-loop ignores vus
         ramp_up: Duration::ZERO,
         duration: Duration::from_secs(secs),
@@ -124,6 +125,7 @@ async fn open_loop_stages_curve_runs_and_drops_nothing_when_capacity_ample() {
         .await;
     let (tx, mut rx) = mpsc::channel(64);
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 0,
         ramp_up: std::time::Duration::ZERO,
         duration: std::time::Duration::from_secs(2), // == sum(stages) invariant
@@ -217,6 +219,7 @@ fn st(target: u32, duration_seconds: u32) -> Stage {
 fn curve_plan(stages: Vec<Stage>, max_in_flight: u32) -> RunPlan {
     let secs: u64 = stages.iter().map(|s| u64::from(s.duration_seconds)).sum();
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         target_rps: None,
         stages: Some(stages),
         ..plan(1, max_in_flight, secs)

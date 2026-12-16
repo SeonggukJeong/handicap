@@ -740,6 +740,7 @@ fn to_run_plan(
     data_bindings: Vec<Arc<DataSet>>,
 ) -> RunPlan {
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: vu_count,
         ramp_up: Duration::from_secs(profile.ramp_up_seconds.into()),
         duration: Duration::from_secs(run_duration_secs(profile)),
@@ -2011,7 +2012,9 @@ mod tests {
             graceful_ramp_down,
             connect_timeout,
             latency_basis,
+            clock,
         } = plan;
+        assert_eq!(clock, handicap_engine::RunClock::default(), "clock");
 
         assert_eq!(
             vus, 233,

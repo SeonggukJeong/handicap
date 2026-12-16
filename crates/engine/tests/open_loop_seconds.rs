@@ -14,6 +14,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn plan(target_rps: u32, max_in_flight: u32, secs: u64) -> RunPlan {
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 0,
         ramp_up: Duration::ZERO,
         duration: Duration::from_secs(secs),

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::aggregator::current_second;
+use crate::run_clock::RunClock;
 use crate::runner::OpenLoopSecond;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,11 +27,14 @@ pub(crate) struct OpenLoopCounters {
     last_emitted: i64,
     /// 스케줄 루프가 끝난 초. 이 뒤의 빈 초는 0행으로 채우지 않는다.
     end_s: Option<i64>,
+    /// 지금 초의 출처 — run 하나가 한 시계.
+    clock: RunClock,
 }
 
 impl OpenLoopCounters {
-    pub(crate) fn new(start_second: i64) -> Self {
+    pub(crate) fn new(start_second: i64, clock: RunClock) -> Self {
         Self {
+            clock,
             seconds: BTreeMap::new(),
             start_second,
             last_emitted: start_second.saturating_sub(1),
@@ -55,7 +58,7 @@ impl OpenLoopCounters {
 
     /// 현재 초는 호출 시점(= 잠금 안)에 읽는다 — 이미 내보낸 초를 다시 만들지 않기 위해서다.
     pub(crate) fn record(&mut self, kind: CountKind) {
-        self.record_at(current_second(), kind);
+        self.record_at(self.clock.now_s(), kind);
     }
 
     pub(crate) fn end_scheduler(&mut self, now_s: i64) {
@@ -113,7 +116,7 @@ mod tests {
     use super::*;
 
     fn now_second() -> i64 {
-        current_second()
+        RunClock::default().now_s()
     }
 
     fn row(ts_second: i64, launched: u64, completed: u64, dropped: u64) -> OpenLoopSecond {
@@ -127,7 +130,7 @@ mod tests {
 
     #[test]
     fn drain_completed_excludes_current_second() {
-        let mut c = OpenLoopCounters::new(10);
+        let mut c = OpenLoopCounters::new(10, RunClock::default());
         c.record_at(10, CountKind::Launched);
         c.record_at(11, CountKind::Dropped);
         assert_eq!(c.drain_completed(11), vec![row(10, 1, 0, 0)]);
@@ -136,7 +139,7 @@ mod tests {
 
     #[test]
     fn zero_fill_between_records() {
-        let mut c = OpenLoopCounters::new(10);
+        let mut c = OpenLoopCounters::new(10, RunClock::default());
         c.record_at(13, CountKind::Completed);
         let rows = c.drain_completed(15);
         let ts: Vec<i64> = rows.iter().map(|r| r.ts_second).collect();
@@ -152,7 +155,7 @@ mod tests {
 
     #[test]
     fn no_zero_fill_after_scheduler_end() {
-        let mut c = OpenLoopCounters::new(10);
+        let mut c = OpenLoopCounters::new(10, RunClock::default());
         c.end_scheduler(12);
         c.record_at(14, CountKind::Completed);
         let ts: Vec<i64> = c.drain_all().iter().map(|r| r.ts_second).collect();
@@ -161,7 +164,7 @@ mod tests {
 
     #[test]
     fn forward_clock_jump_caps_zero_fill_and_never_reemits() {
-        let mut c = OpenLoopCounters::new(10);
+        let mut c = OpenLoopCounters::new(10, RunClock::default());
         c.record_at(10, CountKind::Launched);
         assert_eq!(c.drain_completed(11), vec![row(10, 1, 0, 0)]);
         // 벽시계가 1,000,000초 앞으로 뜀.
@@ -182,7 +185,7 @@ mod tests {
 
     #[test]
     fn record_uses_clock_and_is_counted_once() {
-        let mut c = OpenLoopCounters::new(now_second());
+        let mut c = OpenLoopCounters::new(now_second(), RunClock::default());
         c.record(CountKind::Launched);
         c.record(CountKind::Launched);
         let launched: u64 = c.drain_all().iter().map(|r| r.launched).sum();

@@ -52,6 +52,7 @@ steps:
         rows: vec![row("alice"), row("bob")],
     };
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 2,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(2),
@@ -128,6 +129,7 @@ steps:
         rows: vec![row("a0"), row("a1"), row("a2")],
     };
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(1),
@@ -204,6 +206,7 @@ steps:
         rows: (0..10).map(|i| row(&format!("u{i}"))).collect(),
     };
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(2),

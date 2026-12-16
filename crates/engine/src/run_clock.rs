@@ -1,0 +1,229 @@
+//! run 시계 — 엔진이 기록하는 모든 시각(초 창·open-loop 시작 ms·준비 구간 완료 ms)의 단일 출처.
+//!
+//! `Wall`은 PC 벽시계(+ 시험용 밀기). `Aligned`는 컨트롤러 시계에 맞춘 값으로, 시작 때 한 번
+//! `base`를 정하고 그 뒤로는 `Instant` 경과만 더한다 — 벽시계가 도중에 뛰어도 기록 시각은 안 튄다.
+//! 시간 소스를 주입하는 `*_at` 함수는 순수라 단위 시험이 시각을 고정해 쓴다.
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tracing::warn;
+
+/// 맞춤 값으로 믿는 한도(ms). 이보다 크면 잘못 잰 값으로 보고 맞추지 않는다.
+pub const MAX_ABS_OFFSET_MS: i64 = 86_400_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunClock {
+    /// PC 벽시계 + `skew_ms`(시험용 밀기, 보통 0).
+    Wall { skew_ms: i64 },
+    /// 컨트롤러 시계에 맞춤: `base`(시작 시점의 컨트롤러 시각) + `origin`부터의 경과.
+    Aligned { base: Duration, origin: Instant },
+}
+
+impl Default for RunClock {
+    fn default() -> Self {
+        RunClock::Wall { skew_ms: 0 }
+    }
+}
+
+fn wall_since_epoch() -> Option<Duration> {
+    SystemTime::now().duration_since(UNIX_EPOCH).ok()
+}
+
+impl RunClock {
+    /// `offset_ms` = 「부하기 시계 − 컨트롤러 시계」. 없으면 `Wall`.
+    pub fn new(skew_ms: i64, offset_ms: Option<i64>) -> Self {
+        Self::new_at(skew_ms, offset_ms, wall_since_epoch(), Instant::now())
+    }
+
+    /// 순수 생성. `wall: None` = 벽시계가 기점 앞. 맞출 수 없으면 경고만 내고 `Wall{skew_ms}`.
+    pub fn new_at(
+        skew_ms: i64,
+        offset_ms: Option<i64>,
+        wall: Option<Duration>,
+        origin: Instant,
+    ) -> Self {
+        let fallback = RunClock::Wall { skew_ms };
+        let Some(o) = offset_ms else {
+            return fallback;
+        };
+        if !(-MAX_ABS_OFFSET_MS..=MAX_ABS_OFFSET_MS).contains(&o) {
+            warn!(offset_ms = o, "시계 차이가 한도를 넘어 맞추지 않음");
+            return fallback;
+        }
+        // base = 벽시계 + skew − o (ms 단위 차이를 ns Duration에 더하고 뺀다).
+        let delta = skew_ms.saturating_sub(o);
+        let ms = Duration::from_millis(delta.unsigned_abs());
+        let base = wall.and_then(|w| {
+            if delta >= 0 {
+                Some(w.saturating_add(ms))
+            } else {
+                w.checked_sub(ms)
+            }
+        });
+        match base {
+            Some(base) => RunClock::Aligned { base, origin },
+            None => {
+                warn!(offset_ms = o, "맞춘 시각이 기점 앞이라 맞추지 않음");
+                fallback
+            }
+        }
+    }
+
+    pub fn now(&self) -> Duration {
+        self.now_at(wall_since_epoch(), Instant::now())
+    }
+
+    /// 순수. `Wall`: `(wall 또는 0) ± skew` 포화. `Aligned`: `base + (now − origin)` 포화.
+    pub fn now_at(&self, wall: Option<Duration>, now: Instant) -> Duration {
+        match *self {
+            RunClock::Wall { skew_ms } => {
+                let w = wall.unwrap_or(Duration::ZERO);
+                let ms = Duration::from_millis(skew_ms.unsigned_abs());
+                if skew_ms >= 0 {
+                    w.saturating_add(ms)
+                } else {
+                    w.saturating_sub(ms)
+                }
+            }
+            RunClock::Aligned { base, origin } => {
+                base.saturating_add(now.saturating_duration_since(origin))
+            }
+        }
+    }
+
+    pub fn now_ms_at(&self, wall: Option<Duration>, now: Instant) -> i64 {
+        i64::try_from(self.now_at(wall, now).as_millis()).unwrap_or(i64::MAX)
+    }
+
+    pub fn now_s_at(&self, wall: Option<Duration>, now: Instant) -> i64 {
+        i64::try_from(self.now_at(wall, now).as_secs()).unwrap_or(i64::MAX)
+    }
+
+    pub fn now_ms(&self) -> i64 {
+        self.now_ms_at(wall_since_epoch(), Instant::now())
+    }
+
+    pub fn now_s(&self) -> i64 {
+        self.now_s_at(wall_since_epoch(), Instant::now())
+    }
+
+    pub fn is_aligned(&self) -> bool {
+        matches!(self, RunClock::Aligned { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wall0() -> RunClock {
+        RunClock::Wall { skew_ms: 0 }
+    }
+
+    #[test]
+    fn wall_zero_matches_old_functions() {
+        let i = Instant::now();
+        let old_s = |w: Duration| w.as_secs() as i64;
+        let old_ms = |w: Duration| w.as_millis() as i64;
+        for w in [
+            Duration::new(1_765_000_000, 999_999_999),
+            Duration::new(1_765_000_000, 500_000),
+            Duration::ZERO,
+            Duration::from_millis(1_500),
+        ] {
+            assert_eq!(wall0().now_s_at(Some(w), i), old_s(w), "{w:?}");
+            assert_eq!(wall0().now_ms_at(Some(w), i), old_ms(w), "{w:?}");
+        }
+        assert_eq!(wall0().now_s_at(None, i), 0);
+        assert_eq!(wall0().now_ms_at(None, i), 0);
+        assert_eq!(
+            wall0().now_ms_at(Some(Duration::new(1_765_000_000, 999_999_999)), i),
+            1_765_000_000_999
+        );
+    }
+
+    #[test]
+    fn wall_skew_adds_and_saturates() {
+        let i = Instant::now();
+        let s10 = Some(Duration::from_secs(10));
+        assert_eq!(
+            RunClock::Wall { skew_ms: 2000 }.now_at(s10, i),
+            Duration::from_secs(12)
+        );
+        assert_eq!(
+            RunClock::Wall { skew_ms: -2000 }.now_at(Some(Duration::from_secs(1)), i),
+            Duration::ZERO
+        );
+        let _ = RunClock::Wall { skew_ms: i64::MAX }.now_at(s10, i);
+        let _ = RunClock::Wall { skew_ms: i64::MIN }.now_at(s10, i);
+        let _ = RunClock::Wall { skew_ms: i64::MAX }.now_ms_at(s10, i);
+    }
+
+    #[test]
+    fn aligned_base_subtracts_offset() {
+        let o = Instant::now();
+        let w = Some(Duration::from_secs(100));
+        assert_eq!(
+            RunClock::new_at(0, Some(2000), w, o).now_at(None, o),
+            Duration::from_secs(98)
+        );
+        assert_eq!(
+            RunClock::new_at(0, Some(-2000), w, o).now_at(None, o),
+            Duration::from_secs(102)
+        );
+        assert_eq!(
+            RunClock::new_at(2000, Some(2000), w, o).now_at(None, o),
+            Duration::from_secs(100)
+        );
+    }
+
+    #[test]
+    fn aligned_advances_by_elapsed_and_ignores_wall() {
+        let o = Instant::now();
+        let c = RunClock::new_at(0, Some(0), Some(Duration::from_secs(100)), o);
+        let later = o + Duration::from_millis(1500);
+        let want = Duration::from_millis(101_500);
+        assert_eq!(c.now_at(Some(Duration::from_secs(5)), later), want);
+        assert_eq!(c.now_at(Some(Duration::from_secs(9_999)), later), want);
+        assert_eq!(c.now_at(None, later), want);
+    }
+
+    #[test]
+    fn aligned_out_of_range_falls_back_to_wall() {
+        let o = Instant::now();
+        let w = Some(Duration::from_secs(100));
+        for off in [86_400_001, -86_400_001, i64::MAX, i64::MIN] {
+            assert_eq!(
+                RunClock::new_at(7, Some(off), w, o),
+                RunClock::Wall { skew_ms: 7 },
+                "{off}"
+            );
+        }
+        // 경계(±86_400_000 ms)는 포함 — 벽시계가 충분히 커서 base가 기점 뒤.
+        let big = Some(Duration::from_secs(1_765_000_000));
+        assert!(RunClock::new_at(0, Some(86_400_000), big, o).is_aligned());
+        assert!(RunClock::new_at(0, Some(-86_400_000), big, o).is_aligned());
+        assert!(!RunClock::new_at(0, None, big, o).is_aligned());
+    }
+
+    #[test]
+    fn aligned_base_before_epoch_falls_back() {
+        let o = Instant::now();
+        assert_eq!(
+            RunClock::new_at(0, Some(5000), Some(Duration::from_secs(1)), o),
+            wall0()
+        );
+        assert_eq!(RunClock::new_at(0, Some(0), None, o), wall0());
+    }
+
+    #[test]
+    fn now_ms_now_s_saturate() {
+        let o = Instant::now();
+        let c = RunClock::Aligned {
+            base: Duration::MAX,
+            origin: o,
+        };
+        assert_eq!(c.now_ms(), i64::MAX);
+        assert_eq!(c.now_s(), i64::MAX);
+    }
+}

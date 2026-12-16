@@ -62,6 +62,7 @@ steps:
     let scenario = Arc::new(Scenario::from_yaml(&yaml).expect("parses"));
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 4,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(2),
@@ -182,6 +183,7 @@ steps:
     let scenario = Arc::new(Scenario::from_yaml(&yaml).expect("parses"));
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 3,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(2),
@@ -256,6 +258,7 @@ steps:
         .collect();
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(1),
@@ -330,6 +333,7 @@ steps:
     let scenario = Arc::new(Scenario::from_yaml(&yaml).expect("parses"));
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 3,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(30),

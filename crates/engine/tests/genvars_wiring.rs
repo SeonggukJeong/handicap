@@ -44,6 +44,7 @@ async fn run_and_collect(mode: Mode, dur_ms: u64) -> Vec<HashMap<String, String>
     let yaml = TWO_STEP.replace("{URI}", &server.uri());
     let scenario = Arc::new(Scenario::from_yaml(&yaml).unwrap());
     let mut plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::ZERO,
         duration: Duration::from_millis(dur_ms),
@@ -224,6 +225,7 @@ async fn pick_array_json_body_closed_loop() {
     let scenario =
         Arc::new(Scenario::from_yaml(&PICK_BODY.replace("{URI}", &server.uri())).unwrap());
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::ZERO,
         duration: Duration::from_millis(300),

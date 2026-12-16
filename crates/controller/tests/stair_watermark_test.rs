@@ -39,6 +39,7 @@ async fn watermark_implies_windows_arrived() {
     });
     let secs: u32 = stages.iter().map(|s| s.duration_seconds).sum();
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 0,
         ramp_up: Duration::ZERO,
         duration: Duration::from_secs(u64::from(secs)),

@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap};
-use std::time::SystemTime;
 
 use hdrhistogram::Histogram;
 use hdrhistogram::serialization::{Serializer, V2Serializer};
@@ -7,6 +6,7 @@ use hdrhistogram::serialization::{Serializer, V2Serializer};
 use crate::error::{EngineError, Result};
 use crate::error_kind::ErrorKind;
 use crate::latency_basis::LatencyBasis;
+use crate::run_clock::RunClock;
 
 /// Overflow bucket key: any loop_index >= cap is folded here.
 pub const LOOP_OVERFLOW: u32 = u32::MAX;
@@ -294,16 +294,23 @@ pub struct Aggregator {
     active_vu: BTreeMap<i64, (u32, u32)>,
     /// `record`가 돌려주는 값을 고르는 응답 시간 기준.
     basis: LatencyBasis,
+    /// 초 창·활성 VU 표본의 시각 출처(run 하나가 한 시계).
+    clock: RunClock,
 }
 
 impl Aggregator {
     pub fn new(loop_breakdown_cap: u32) -> Self {
-        Self::with_basis(loop_breakdown_cap, LatencyBasis::Header)
+        Self::with_basis(
+            loop_breakdown_cap,
+            LatencyBasis::Header,
+            RunClock::default(),
+        )
     }
 
-    pub fn with_basis(loop_breakdown_cap: u32, basis: LatencyBasis) -> Self {
+    pub fn with_basis(loop_breakdown_cap: u32, basis: LatencyBasis, clock: RunClock) -> Self {
         Self {
             basis,
+            clock,
             windows: HashMap::new(),
             loop_counts: HashMap::new(),
             loop_cap: loop_breakdown_cap,
@@ -325,7 +332,7 @@ impl Aggregator {
         is_error: bool,
         loop_index: Option<u32>,
     ) -> u64 {
-        let ts = current_second();
+        let ts = self.clock.now_s();
         let key = (step_id.to_string(), ts);
         let w = self
             .windows
@@ -340,7 +347,7 @@ impl Aggregator {
     /// loop_index가 있으면 `record`와 같은 규칙으로 loop_counts도 +1.
     /// 히스토그램·status_counts는 건드리지 않는다.
     pub fn record_not_sent(&mut self, step_id: &str, loop_index: Option<u32>) {
-        let ts = current_second();
+        let ts = self.clock.now_s();
         let w = self
             .windows
             .entry((step_id.to_string(), ts))
@@ -588,13 +595,6 @@ impl Aggregator {
     }
 }
 
-pub(crate) fn current_second() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,8 +661,8 @@ mod tests {
 
     #[test]
     fn record_returns_value_of_the_basis() {
-        let mut h = Aggregator::with_basis(0, LatencyBasis::Header);
-        let mut b = Aggregator::with_basis(0, LatencyBasis::Body);
+        let mut h = Aggregator::with_basis(0, LatencyBasis::Header, RunClock::default());
+        let mut b = Aggregator::with_basis(0, LatencyBasis::Body, RunClock::default());
         assert_eq!(h.record("s", 10, 99, 200, false, None), 10);
         assert_eq!(b.record("s", 10, 99, 200, false, None), 99);
     }

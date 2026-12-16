@@ -13,6 +13,7 @@ fn plan(base: &str, secs: u64) -> RunPlan {
     let mut env = BTreeMap::new();
     env.insert("BASE".to_string(), base.to_string());
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_secs(secs),

@@ -14,7 +14,7 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::aggregator::{
     ActiveVuSample, Aggregator, BranchStat, ErrorKindStat, GroupStat, LOOP_SPLIT_PASS_SAMPLE_CAP,
-    LoopExitOutcome, LoopExitStat, LoopSplitClass, LoopStat, PhaseStat, StepWindow, current_second,
+    LoopExitOutcome, LoopExitStat, LoopSplitClass, LoopStat, PhaseStat, StepWindow,
 };
 use crate::blank_guard::{self, BlankTable};
 use crate::condition::eval_condition;
@@ -27,6 +27,7 @@ use crate::latency_basis::LatencyBasis;
 use crate::open_loop_counters::{CountKind, OpenLoopCounters};
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
 use crate::reqgen::{ReqGen, RequestGenPlan};
+use crate::run_clock::RunClock;
 use crate::scenario::{Scenario, Step};
 use crate::section::{
     Section, SectionOutcome, SectionRun, SectionStats, SectionStepStat, SharedSectionStats,
@@ -57,6 +58,8 @@ pub enum RampDown {
 
 #[derive(Debug, Clone)]
 pub struct RunPlan {
+    /// 기록하는 모든 시각(초 창·open-loop 시작·준비 구간 완료)의 출처. 기본 = PC 벽시계.
+    pub clock: RunClock,
     pub vus: u32,
     pub ramp_up: Duration,
     pub duration: Duration,
@@ -187,9 +190,10 @@ pub async fn run_scenario(
     let agg = Arc::new(Mutex::new(Aggregator::with_basis(
         plan.loop_breakdown_cap,
         plan.latency_basis,
+        plan.clock,
     )));
     let started_at = Instant::now();
-    let started_at_ms = epoch_millis();
+    let started_at_ms = plan.clock.now_ms();
     let deadline = started_at + plan.duration;
     let failed = Arc::new(AtomicU32::new(0));
     // Sample of the first non-Aborted VU failure cause (Task 2, US3). First
@@ -214,7 +218,7 @@ pub async fn run_scenario(
     let section_stats: Option<SharedSectionStats> = if scenario.setup_steps().is_empty() {
         None
     } else {
-        Some(SectionStats::shared(plan.latency_basis))
+        Some(SectionStats::shared(plan.latency_basis, plan.clock))
     };
 
     let mut set = JoinSet::new();
@@ -236,7 +240,7 @@ pub async fn run_scenario(
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            let now_s = current_second();
+            let now_s = plan.clock.now_s();
             let (
                 drained,
                 loop_stats,
@@ -1357,6 +1361,7 @@ pub async fn run_scenario_vu_curve(
     let agg = Arc::new(Mutex::new(Aggregator::with_basis(
         plan.loop_breakdown_cap,
         plan.latency_basis,
+        plan.clock,
     )));
     let started_at = Instant::now();
     let deadline = started_at + plan.duration;
@@ -1379,7 +1384,7 @@ pub async fn run_scenario_vu_curve(
     let section_stats: Option<SharedSectionStats> = if scenario.setup_steps().is_empty() {
         None
     } else {
-        Some(SectionStats::shared(plan.latency_basis))
+        Some(SectionStats::shared(plan.latency_basis, plan.clock))
     };
 
     // Desired active-VU count, broadcast to every VU task. VU `i` is active iff
@@ -1409,7 +1414,7 @@ pub async fn run_scenario_vu_curve(
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            let now_s = current_second();
+            let now_s = plan.clock.now_s();
             let (
                 drained,
                 loop_stats,
@@ -1563,7 +1568,7 @@ pub async fn run_scenario_vu_curve(
         // 4 ticks/sec; `record_active_vu` uses a BTreeMap keyed by second so multiple
         // ticks within the same second overwrite — drain always yields one entry/sec.
         // `desired` reuses the value computed above; `actual` counts live slab tokens.
-        let sample_second = current_second();
+        let sample_second = plan.clock.now_s();
         let actual = {
             let g = slab.lock().expect("slab mutex");
             g.iter().flatten().count() as u32
@@ -2023,14 +2028,16 @@ pub async fn run_scenario_open_loop(
     let agg = Arc::new(Mutex::new(Aggregator::with_basis(
         plan.loop_breakdown_cap,
         plan.latency_basis,
+        plan.clock,
     )));
     let started_at = Instant::now();
     // 스케줄 t=0(`started_at`, 고정 간격 첫 도착·`ArrivalSchedule` 시각의 기준)의 epoch ms.
     // 계단 경계의 기준이라 모든 open-loop flush에 싣는다(계단 시험 a).
-    let started_at_ms = epoch_millis();
+    let started_at_ms = plan.clock.now_ms();
     let deadline = started_at + plan.duration;
     let counters = Arc::new(std::sync::Mutex::new(OpenLoopCounters::new(
         started_at_ms.div_euclid(1000),
+        plan.clock,
     )));
     let env = Arc::new(plan.env);
     let datasets = plan.data_bindings.clone();
@@ -2078,7 +2085,7 @@ pub async fn run_scenario_open_loop(
         None
     } else {
         Some(Arc::new(OpenSetup {
-            stats: SectionStats::shared(plan.latency_basis),
+            stats: SectionStats::shared(plan.latency_basis, plan.clock),
             retired: AtomicUsize::new(0),
             ready: AtomicUsize::new(0),
             cause: OnceLock::new(),
@@ -2103,7 +2110,7 @@ pub async fn run_scenario_open_loop(
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            let now_s = current_second();
+            let now_s = plan.clock.now_s();
             let (
                 drained,
                 loop_stats,
@@ -2352,7 +2359,7 @@ pub async fn run_scenario_open_loop(
     counters
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .end_scheduler(current_second());
+        .end_scheduler(plan.clock.now_s());
 
     while let Some(res) = set.join_next().await {
         if let Err(e) = res {
@@ -2636,13 +2643,6 @@ pub(crate) fn select_branch<'a>(
         }
         sel
     }
-}
-
-fn epoch_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -37,6 +37,7 @@ async fn count_all(
     let yaml = yaml_tpl.replace("{URI}", &server.uri());
     let scenario = Arc::new(Scenario::from_yaml(&yaml).unwrap());
     let mut plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(dur_ms),
@@ -253,6 +254,7 @@ async fn count_requests(plan_think: Option<ThinkTime>, dur_ms: u64) -> u64 {
     );
     let scenario = Arc::new(Scenario::from_yaml(&yaml).unwrap());
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(dur_ms),
@@ -328,6 +330,7 @@ async fn per_step_think_time_reduces_requests() {
         );
         let scenario = Arc::new(Scenario::from_yaml(&yaml).unwrap());
         let plan = RunPlan {
+            clock: handicap_engine::RunClock::default(),
             vus: 1,
             ramp_up: Duration::from_secs(0),
             duration: Duration::from_millis(dur_ms),

@@ -39,6 +39,7 @@ steps:
     let scenario = Arc::new(Scenario::from_yaml(&yaml).expect("parses"));
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let plan = RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 20,
         ramp_up: Duration::from_secs(2),
         duration: Duration::from_secs(4),

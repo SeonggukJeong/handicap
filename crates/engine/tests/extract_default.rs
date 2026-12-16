@@ -27,6 +27,7 @@ enum Mode {
 
 fn plan(ms: u64) -> RunPlan {
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(ms),

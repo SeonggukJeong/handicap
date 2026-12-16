@@ -15,6 +15,7 @@ mod open_loop_counters;
 pub mod pacing;
 pub mod percentiles;
 mod reqgen;
+pub mod run_clock;
 pub mod runner;
 pub mod scenario;
 mod section;
@@ -47,6 +48,7 @@ pub use genvars::{
 };
 pub use latency_basis::LatencyBasis;
 pub use pacing::{PaceOutcome, ThinkTime, pace};
+pub use run_clock::RunClock;
 pub use runner::{
     MetricFlush, OpenLoopSecond, RampDown, RunPlan, Stage, run_scenario, run_scenario_open_loop,
     run_scenario_vu_curve,

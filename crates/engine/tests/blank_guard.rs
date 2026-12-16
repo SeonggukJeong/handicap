@@ -32,6 +32,7 @@ const MODES: [Mode; 3] = [Mode::Closed, Mode::Curve, Mode::Open];
 
 fn plan(ms: u64) -> RunPlan {
     RunPlan {
+        clock: handicap_engine::RunClock::default(),
         vus: 1,
         ramp_up: Duration::from_secs(0),
         duration: Duration::from_millis(ms),
