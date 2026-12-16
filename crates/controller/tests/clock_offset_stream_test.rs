@@ -364,16 +364,18 @@ async fn empty_run_id_does_not_lock_measurement() {
     assert!(offset.is_some() && err.is_some(), "{offset:?} {err:?}");
 }
 
-/// 스모크: 기능이 없어도 통과한다 — 유휴 Pong이 줄을 만들지 않고 처리기가 깨지지 않는다.
+/// run을 모르는 유휴 풀 스트림에서는 사슬 Ping(nonce ≥ 1)이 시작되지 않는다.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn idle_pool_stream_with_pongs_writes_nothing() {
+async fn idle_pool_stream_with_pongs_starts_no_chain() {
     let env = boot().await;
     let mut w = HandWorker::connect(&env, "clock-w1").await;
     let accept = w.next_ping().await;
+    assert_eq!(accept.nonce, 0);
     w.pong(0, accept.sent_ms).await;
     for _ in 0..3 {
         w.pong(0, store::now_ms()).await;
     }
+    w.assert_no_chain_ping(Duration::from_secs(1)).await;
     drop(w);
 
     let mut w2 = HandWorker::connect(&env, "clock-w2").await;

@@ -54,7 +54,9 @@ pub async fn insert_run_worker(
     Ok(())
 }
 
-/// 그 부하기 줄의 시계 차이·오차를 덮어쓴다. 줄이 없으면 아무것도 만들지 않고 `0`을 돌려준다.
+/// 그 부하기 줄의 시계 차이·오차를 쓴다. 이미 저장된 오차(`clock_error_ms`)보다 작을 때만
+/// 덮어쓴다 — 같은 run의 다른 스트림이 쓴 더 정확한 값을 나쁜 표본이 밀어내지 못한다.
+/// 줄이 없거나 덮지 않았으면 아무것도 바꾸지 않고 `0`을 돌려준다.
 pub async fn set_worker_clock(
     db: &Db,
     run_id: &str,
@@ -64,12 +66,13 @@ pub async fn set_worker_clock(
 ) -> sqlx::Result<u64> {
     let r = sqlx::query(
         "UPDATE run_workers SET clock_offset_ms = ?, clock_error_ms = ? \
-         WHERE run_id = ? AND worker_id = ?",
+         WHERE run_id = ? AND worker_id = ? AND (clock_error_ms IS NULL OR ? < clock_error_ms)",
     )
     .bind(offset_ms)
     .bind(err_ms)
     .bind(run_id)
     .bind(worker_id)
+    .bind(err_ms)
     .execute(db)
     .await?;
     Ok(r.rows_affected())
@@ -377,6 +380,21 @@ mod tests {
         let after = run_workers(&db, "R1").await.unwrap();
         assert_eq!(after[0].clock_offset_ms, Some(2310));
         assert_eq!(after[0].clock_error_ms, Some(3));
+    }
+
+    #[tokio::test]
+    async fn set_worker_clock_never_replaces_with_larger_error() {
+        let db = connect("sqlite::memory:").await.unwrap();
+        insert_run_worker(&db, "R1", "w1", true).await.unwrap();
+        assert_eq!(set_worker_clock(&db, "R1", "w1", 2310, 3).await.unwrap(), 1);
+        assert_eq!(set_worker_clock(&db, "R1", "w1", 100, 5).await.unwrap(), 0);
+        let rows = run_workers(&db, "R1").await.unwrap();
+        assert_eq!(rows[0].clock_offset_ms, Some(2310));
+        assert_eq!(rows[0].clock_error_ms, Some(3));
+        assert_eq!(set_worker_clock(&db, "R1", "w1", 50, 2).await.unwrap(), 1);
+        let rows = run_workers(&db, "R1").await.unwrap();
+        assert_eq!(rows[0].clock_offset_ms, Some(50));
+        assert_eq!(rows[0].clock_error_ms, Some(2));
     }
 
     #[tokio::test]
