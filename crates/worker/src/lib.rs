@@ -8,8 +8,8 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Args as ClapArgs;
 use handicap_engine::{
-    BindingPolicy, DataSet, EngineError, MetricFlush, RampDown, RunPlan, Scenario, run_scenario,
-    run_scenario_open_loop, run_scenario_vu_curve,
+    BindingPolicy, DataSet, EngineError, MetricFlush, RampDown, RunClock, RunPlan, Scenario,
+    run_scenario, run_scenario_open_loop, run_scenario_vu_curve,
 };
 use handicap_proto::run_duration_secs;
 use handicap_proto::v1 as pb;
@@ -238,12 +238,15 @@ async fn execute_assignment(
     let is_open_loop = proto_is_open_loop(&profile);
     let is_vu_curve = proto_is_vu_curve(&profile);
 
+    // 한 번만 만들어 엔진 계획과 부하기 상태에 같이 넘긴다 — 두 번 만들면 기준이 달라진다.
+    let run_clock = RunClock::new(handicap_worker_core::clock::skew_ms(), None);
     let plan = to_run_plan(
         &profile,
         assignment.vu_count,
         assignment.vu_offset,
         env,
         datasets,
+        run_clock,
     );
     info!(
         vus = plan.vus,
@@ -253,7 +256,8 @@ async fn execute_assignment(
     );
 
     // 엔진 시작 전에 띄운다 — 부하가 시작되는 순간부터 재야 한다.
-    let health = wants_health.then(|| health::start(tx.clone(), run_id.clone(), worker_id.clone()));
+    let health = wants_health
+        .then(|| health::start(tx.clone(), run_id.clone(), worker_id.clone(), run_clock));
 
     let (win_tx, mut win_rx) = mpsc::channel::<MetricFlush>(32);
 
@@ -738,9 +742,10 @@ fn to_run_plan(
     vu_offset: u32,
     env: BTreeMap<String, String>,
     data_bindings: Vec<Arc<DataSet>>,
+    clock: RunClock,
 ) -> RunPlan {
     RunPlan {
-        clock: handicap_engine::RunClock::default(),
+        clock,
         vus: vu_count,
         ramp_up: Duration::from_secs(profile.ramp_up_seconds.into()),
         duration: Duration::from_secs(run_duration_secs(profile)),
@@ -1329,13 +1334,29 @@ mod tests {
     }
 
     #[test]
+    fn to_run_plan_carries_clock() {
+        let p = pb::Profile::default();
+        let plan = to_run_plan(
+            &p,
+            1,
+            0,
+            BTreeMap::new(),
+            vec![],
+            RunClock::new(0, Some(1000)),
+        );
+        assert!(plan.clock.is_aligned());
+        let plan = to_run_plan(&p, 1, 0, BTreeMap::new(), vec![], RunClock::default());
+        assert!(!plan.clock.is_aligned());
+    }
+
+    #[test]
     fn plan_takes_basis_from_profile() {
         let plan_of = |basis: u32| {
             let p = pb::Profile {
                 latency_basis: basis,
                 ..Default::default()
             };
-            to_run_plan(&p, 1, 0, BTreeMap::new(), vec![])
+            to_run_plan(&p, 1, 0, BTreeMap::new(), vec![], RunClock::default())
         };
         assert_eq!(
             plan_of(1).latency_basis,
@@ -1984,12 +2005,14 @@ mod tests {
     fn c1_worker_all_fields_map_to_distinct_sentinels() {
         let env = BTreeMap::from([("E".to_string(), "1".to_string())]);
         let ds = c1_dataset();
+        let given_clock = RunClock::new(0, Some(1000));
         let plan = to_run_plan(
             &c1_pb_profile(),
             233,
             244,
             env.clone(),
             vec![Arc::clone(&ds)],
+            given_clock,
         );
 
         let RunPlan {
@@ -2014,7 +2037,7 @@ mod tests {
             latency_basis,
             clock,
         } = plan;
-        assert_eq!(clock, handicap_engine::RunClock::default(), "clock");
+        assert_eq!(clock, given_clock, "clock");
 
         assert_eq!(
             vus, 233,
@@ -2102,7 +2125,7 @@ mod tests {
             connect_timeout_seconds: None,
             latency_basis: 0,
         };
-        let plan = to_run_plan(&p, 0, 0, BTreeMap::new(), vec![]);
+        let plan = to_run_plan(&p, 0, 0, BTreeMap::new(), vec![], RunClock::default());
 
         assert_eq!(plan.stages, None, "빈 stages → None");
         assert_eq!(plan.vu_stages, None, "빈 vu_stages → None");
@@ -2134,7 +2157,7 @@ mod tests {
     fn c3_worker_ramp_down_immediate_maps_to_immediate() {
         let mut p = c1_pb_profile();
         p.ramp_down_immediate = true;
-        let plan = to_run_plan(&p, 1, 0, BTreeMap::new(), vec![]);
+        let plan = to_run_plan(&p, 1, 0, BTreeMap::new(), vec![], RunClock::default());
         assert_eq!(plan.ramp_down, RampDown::Immediate, "true → Immediate");
         // 다른 bool이 이 자리를 대신 채우고 있지 않은지 교차 확인.
         assert!(plan.measure_phases, "measure_phases는 여전히 true");
@@ -2146,7 +2169,7 @@ mod tests {
     fn c4_worker_http_timeout_zero_falls_back_to_30s() {
         let mut p = c1_pb_profile();
         p.http_timeout_seconds = 0;
-        let plan = to_run_plan(&p, 1, 0, BTreeMap::new(), vec![]);
+        let plan = to_run_plan(&p, 1, 0, BTreeMap::new(), vec![], RunClock::default());
         assert_eq!(plan.http_timeout, Duration::from_secs(30));
     }
 }

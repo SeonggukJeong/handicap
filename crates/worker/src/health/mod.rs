@@ -5,8 +5,9 @@ mod sys;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use handicap_engine::RunClock;
 use handicap_proto::WORKER_HEALTH_MAX_SECONDS;
 use handicap_proto::v1 as pb;
 use pb::WorkerMessage;
@@ -115,6 +116,7 @@ pub(crate) fn start(
     tx: mpsc::Sender<WorkerMessage>,
     run_id: String,
     worker_id: String,
+    clock: RunClock,
 ) -> HealthTask {
     start_with(
         tx,
@@ -122,6 +124,7 @@ pub(crate) fn start(
         worker_id,
         crate::resolve_hostname(),
         Box::new(|| Box::new(SysinfoReader::new())),
+        clock,
     )
 }
 
@@ -134,6 +137,7 @@ pub(crate) fn start_with(
     worker_id: String,
     hostname: String,
     make_reader: ReaderFactory,
+    clock: RunClock,
 ) -> HealthTask {
     let probe = Arc::new(DelayProbe::new(Instant::now()));
     let probe_task = {
@@ -152,7 +156,7 @@ pub(crate) fn start_with(
     let (line_tx, line_rx) = mpsc::unbounded_channel::<Reported>();
     let spawned = std::thread::Builder::new()
         .name("worker-health".into())
-        .spawn(move || measure_loop(make_reader, probe, stop_rx, line_tx));
+        .spawn(move || measure_loop(make_reader, probe, stop_rx, line_tx, clock));
     if let Err(e) = spawned {
         warn!(error = %e, "부하기 상태를 재는 스레드를 못 띄움 — 상태 없이 run을 진행");
     }
@@ -213,21 +217,15 @@ async fn send_health(
     }
 }
 
-fn unix_now() -> Duration {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-}
-
 /// tokio 밖의 스레드: 초 경계마다 한 줄을 읽어 보낸다.
 fn measure_loop(
     make_reader: ReaderFactory,
     probe: Arc<DelayProbe>,
     stop_rx: std::sync::mpsc::Receiver<()>,
     line_tx: mpsc::UnboundedSender<Reported>,
+    clock: RunClock,
 ) {
-    let mut clock =
-        SecondClock::starting_at(i64::try_from(unix_now().as_secs()).unwrap_or(i64::MAX));
+    let mut seconds = SecondClock::starting_at(clock.now_s());
     let mut reader = make_reader();
     let (cpu_count, total_mem_bytes) = reader.host();
     if line_tx
@@ -240,7 +238,7 @@ fn measure_loop(
         return;
     }
     loop {
-        let now = unix_now();
+        let now = clock.now();
         let until_boundary =
             Duration::from_secs(1) - Duration::from_nanos(u64::from(now.subsec_nanos()));
         if !matches!(
@@ -249,8 +247,8 @@ fn measure_loop(
         ) {
             return;
         }
-        let now_s = i64::try_from(unix_now().as_secs()).unwrap_or(i64::MAX);
-        let Some(ts) = clock.line_second(now_s) else {
+        let now_s = clock.now_s();
+        let Some(ts) = seconds.line_second(now_s) else {
             continue;
         };
         let delay = probe.take(Instant::now());
@@ -311,7 +309,7 @@ impl Drop for HealthTask {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use handicap_proto::v1 as pb;
     use pb::WorkerMessage;
@@ -342,6 +340,7 @@ mod tests {
             "w-1".into(),
             "host-x".into(),
             Box::new(|| Box::new(NoneReader)),
+            RunClock::default(),
         )
     }
 
@@ -390,6 +389,41 @@ mod tests {
         assert_eq!(c.line_second(101), Some(100));
         assert_eq!(c.line_second(101), None);
         assert_eq!(c.line_second(102), Some(101));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lines_follow_run_clock() {
+        let (tx, mut rx) = mpsc::channel::<WorkerMessage>(64);
+        let wall_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let task = start_with(
+            tx,
+            "run-1".into(),
+            "w-1".into(),
+            "host-x".into(),
+            Box::new(|| Box::new(NoneReader)),
+            RunClock::new(0, Some(-5000)),
+        );
+        tokio::time::sleep(Duration::from_millis(2_300)).await;
+        task.finish().await;
+        let end_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut seconds = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            seconds.extend(health_of(m).seconds.iter().map(|l| l.ts_second));
+        }
+        assert!(!seconds.is_empty(), "줄이 와야 한다");
+        // 줄은 run이 도는 동안 계속 찍히므로 시작~끝 벽시계 + 5초 범위 안이어야 한다(밀기가 없으면 이 범위 밖).
+        for ts in seconds {
+            assert!(
+                (wall_s + 4..=end_s + 6).contains(&ts),
+                "ts_second {ts}는 벽시계 {wall_s}..{end_s} + 5 근처여야 한다"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -479,6 +513,7 @@ mod tests {
                     first: true,
                 })
             }),
+            RunClock::default(),
         );
         tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(3)))
             .await
@@ -518,6 +553,7 @@ mod tests {
                 let _ = id_tx.send(cur.id());
                 Box::new(NoneReader)
             }),
+            RunClock::default(),
         );
         let built_on =
             tokio::task::spawn_blocking(move || id_rx.recv_timeout(Duration::from_secs(3)))

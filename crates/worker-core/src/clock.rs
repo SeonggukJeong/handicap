@@ -16,12 +16,13 @@ pub fn pong_stamp(now_ms: i64, skew_ms: i64) -> i64 {
     now_ms.saturating_add(skew_ms)
 }
 
-fn skew_ms() -> i64 {
+/// 시험용 시계 밀기(ms). 프로세스당 한 번 읽는다 — Pong 시각·엔진 기록 시각·부하기 상태 시각이 같은 값을 쓴다.
+pub fn skew_ms() -> i64 {
     static SKEW: OnceLock<i64> = OnceLock::new();
     *SKEW.get_or_init(|| {
         let n = parse_skew(std::env::var(SKEW_ENV).ok().as_deref());
         if n != 0 {
-            warn!("시험용 시계 밀기 {n} ms가 켜져 있음 — 시계 차이 값이 실제와 다름");
+            warn!("시험용 시계 밀기 {n} ms가 켜져 있음 — 이 부하기의 시각이 실제와 다름");
         }
         n
     })
@@ -47,6 +48,11 @@ pub fn pong_for(ping: &pb::Ping, recv_ms: i64) -> pb::Pong {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skew_ms_is_public_and_zero_without_env() {
+        assert_eq!(skew_ms(), 0);
+    }
 
     #[test]
     fn parse_skew_cases() {
