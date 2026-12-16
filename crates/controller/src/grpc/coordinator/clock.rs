@@ -5,6 +5,13 @@
 use std::collections::VecDeque;
 
 use handicap_proto::v1 as pb;
+use handicap_proto::v1::ServerMessage;
+use handicap_proto::v1::server_message::Payload as ServerPayload;
+use tracing::warn;
+
+use super::{CoordinatorState, WorkerTx};
+use crate::store::now_ms;
+use crate::store::worker_health::set_worker_clock;
 
 /// 스트림마다 두는 표본 수.
 pub(crate) const RING: usize = 8;
@@ -146,10 +153,79 @@ impl ClockTracker {
     }
 }
 
+/// 스트림 처리기 하나가 들고 있는 시계 상태 — 표본과 측정 run. 처리기의 `run_id`
+/// (run마다 띄운 스트림만 `Some`)와 따로, 이 스트림에서 처음 안 run id를 `run`에 둔다.
+/// `runs`/`pool` 잠금을 쥐지 않고 부른다(DB를 부른다).
+#[derive(Default)]
+pub(crate) struct StreamClock {
+    tracker: ClockTracker,
+    run: Option<String>,
+}
+
+impl StreamClock {
+    /// 이 스트림의 run을 안 순간. 첫 비어 있지 않은 run id만 받는다 — 최근 표본의 최선을 쓰고
+    /// 사슬 Ping(nonce 1)을 보낸다.
+    pub(crate) async fn run_known(
+        &mut self,
+        state: &CoordinatorState,
+        tx: &WorkerTx,
+        worker_id: &str,
+        run_id: &str,
+    ) {
+        if run_id.is_empty() || self.run.is_some() {
+            return;
+        }
+        self.run = Some(run_id.to_string());
+        if let Some(s) = self.tracker.note_run(now_ms()) {
+            write_clock(state, run_id, worker_id, s).await;
+        }
+        if let Some(nonce) = self.tracker.start_chain() {
+            self.send_chain_ping(tx, nonce);
+        }
+    }
+
+    /// Pong 하나. 다음 사슬 Ping을 먼저 보내고(쓰기를 기다리지 않게), 쓸 표본이 있으면 쓴다.
+    pub(crate) async fn on_pong(
+        &mut self,
+        state: &CoordinatorState,
+        tx: &WorkerTx,
+        worker_id: Option<&str>,
+        pong: &pb::Pong,
+    ) {
+        let Some(worker_id) = worker_id else {
+            return;
+        };
+        let step = self.tracker.on_pong(pong, now_ms());
+        if let Some(nonce) = step.next_ping {
+            self.send_chain_ping(tx, nonce);
+        }
+        if let (Some(s), Some(run_id)) = (step.write, self.run.as_deref()) {
+            write_clock(state, run_id, worker_id, s).await;
+        }
+    }
+
+    fn send_chain_ping(&mut self, tx: &WorkerTx, nonce: u64) {
+        let ping = ServerMessage {
+            payload: Some(ServerPayload::Ping(pb::Ping {
+                nonce,
+                sent_ms: now_ms(),
+            })),
+        };
+        if tx.try_send(Ok(ping)).is_err() {
+            self.tracker.chain_send_failed();
+        }
+    }
+}
+
+async fn write_clock(state: &CoordinatorState, run_id: &str, worker_id: &str, s: ClockSample) {
+    if let Err(e) = set_worker_clock(&state.db, run_id, worker_id, s.offset_ms, s.err_ms).await {
+        warn!(%run_id, %worker_id, error = %e, "failed to store worker clock offset");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use handicap_proto::v1 as pb;
 
     fn pong(nonce: u64, t0: i64, t1: i64, t2: i64) -> pb::Pong {
         pb::Pong {

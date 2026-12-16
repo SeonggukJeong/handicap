@@ -157,6 +157,7 @@ pub struct WorkerHealthWorker {
     pub total_mem_bytes: Option<i64>,
     /// 컨트롤러 시계 대비 이 부하기 시계 차이(ms, 부하기가 빠르면 +). 못 쟀으면 `None`(JSON `null`).
     pub clock_offset_ms: Option<i64>,
+    /// offset 오차 상한(ms, ≥1). 못 쟀으면 `None`(JSON `null`).
     pub clock_error_ms: Option<i64>,
     pub overloaded_seconds: u64,
     /// 판정받은 줄이 없으면 `None`.
@@ -1489,8 +1490,7 @@ mod tests {
 
     #[test]
     fn wire_fixture_matches() {
-        let a = wr("a", Some("pc1"), true, vec![hot(100), hot(101), calm(102)]);
-        let mut a = a;
+        let mut a = wr("a", Some("pc1"), true, vec![hot(100), hot(101), calm(102)]);
         a.worker.clock_offset_ms = Some(2310);
         a.worker.clock_error_ms = Some(3);
         let mut b = wr("b", None, false, vec![]);

@@ -29,7 +29,6 @@ use crate::stair_monitor::{MonitorHandle, MonitorMsg, StairMonitor, run_monitor}
 use crate::store::Db;
 use crate::store::runs::{self, RunStatus};
 
-#[cfg_attr(not(test), allow(dead_code))] // Task 4가 처리기에 배선하며 지운다
 mod clock;
 mod worker_health;
 pub use worker_health::HealthLiveness;
@@ -2069,6 +2068,8 @@ impl Coordinator for CoordinatorService {
             let mut worker_id: Option<String> = None;
             let mut pool_conn = false;
             let mut pool_gen: Option<u64> = None;
+            // 시계 재기의 run(`run_id`와 따로 — 풀 스트림은 run id를 메시지로 처음 안다).
+            let mut clock = clock::StreamClock::default();
             let streams_shutdown = state.streams_shutdown.clone();
             loop {
                 // Only pool / unregistered connections listen for the in-process
@@ -2285,6 +2286,11 @@ impl Coordinator for CoordinatorService {
                                 break;
                             }
                         }
+                        // 사슬은 데이터셋 스트리밍 뒤에 — 그 전 Ping의 Pong은 스트리밍 시간만큼
+                        // 늦게 읽혀 rtt가 부푼다.
+                        clock
+                            .run_known(&state, &tx, &reg.worker_id, &reg.run_id)
+                            .await;
                     }
                     Some(WorkerPayload::MetricBatch(batch)) => {
                         // 이 스트림이 등록한 부하기 이름을 단 묶음만 받는다. 부하기는 스트림마다
@@ -2294,6 +2300,9 @@ impl Coordinator for CoordinatorService {
                             // A3b: run_metrics is keyed by worker_id (per-worker rows, read-time
                             // merge). loop/if metrics accumulate (count + excluded), so N-worker
                             // sums are correct without per-worker keying.
+                            clock
+                                .run_known(&state, &tx, &batch.worker_id, &batch.run_id)
+                                .await;
                             ingest_and_forward(&state, batch).await;
                         } else {
                             warn!(
@@ -2307,18 +2316,23 @@ impl Coordinator for CoordinatorService {
                     Some(WorkerPayload::RunStatus(s)) => {
                         info!(run_id = %s.run_id, phase = ?s.phase, "worker run status");
                         if let Some(wid) = &worker_id {
+                            // record_phase 앞: run을 끝내는 상태면 UI가 리포트를 한 번만 받는다.
+                            clock.run_known(&state, &tx, wid, &s.run_id).await;
                             state
                                 .record_phase(&s.run_id, wid, s.phase, &s.message)
                                 .await;
                         }
                     }
-                    Some(WorkerPayload::Pong(_)) => {}
+                    Some(WorkerPayload::Pong(p)) => {
+                        clock.on_pong(&state, &tx, worker_id.as_deref(), &p).await;
+                    }
                     Some(WorkerPayload::Health(h)) => {
                         // 지표 묶음과 같은 규칙: 이 스트림이 등록한 이름의 메시지만 받는다.
                         // 지표 경로(`ingest_and_forward`)는 지나지 않는다.
                         // run마다 띄운 스트림(`run_id`가 Some — 풀 스트림은 None)은 그 run의 메시지만 받는다.
                         if worker_id.as_deref() == Some(h.worker_id.as_str()) {
                             if run_id.as_deref().is_none_or(|r| r == h.run_id) {
+                                clock.run_known(&state, &tx, &h.worker_id, &h.run_id).await;
                                 worker_health::ingest_health(&state, h).await;
                             } else {
                                 warn!(
