@@ -1,5 +1,6 @@
 # 사용 중 발견한 문제 조각 2b — 맞춘 시계로 기록 (usage-fixes 2b)
 
+- 상태: **구현·리뷰·라이브 끝**(코드 `ed47369f`..`f9b64f4f`, roadmap §B137 — 부재 중 판단·수치는 §B137 (0)·(1))
 - 날짜: 2026-12-16 · 워크트리 `usage-fixes-2b` · 유형: `correctness-bug` + `user-path`
 - 앞 조각: 2a(`docs/superpowers/specs/2026-12-16-usage-fixes-2-design.md`, ADR-0069, roadmap §B136) — 부하기 시계 차이를 Ping/Pong 네 시각으로 재서 `run_workers.clock_offset_ms`·`clock_error_ms`에 두고 리포트 「부하기 시계 차이」 상자에 보인다. 이 문서는 그 spec의 「후속 조각 2b」를 대신한다.
 - 출처: 사용자 사용 피드백(2026-12-15) 「실행 중 RPS 그래프 오른쪽 끝이 떨어진다」 + 2a spec 결정 ①(시계 맞춤은 **저장되는 모든 초**에 — A안).
