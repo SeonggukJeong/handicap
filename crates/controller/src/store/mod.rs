@@ -690,18 +690,27 @@ mod tests {
 
     #[tokio::test]
     async fn migration_0035_is_idempotent() {
-        let db = connect("sqlite::memory:").await.unwrap();
-        sqlx::query("INSERT INTO run_workers(run_id,worker_id,reports_health) VALUES('R','w',1)")
-            .execute(&db)
-            .await
-            .unwrap();
-        // 옛 스키마(칸 없음)를 만든다 — 첫 가드 호출이 진짜 ALTER 가지를 탄다.
+        use sqlx::Connection;
+        let dir = tempfile::tempdir().unwrap();
+        let url = url_from_path(dir.path().join("m.db").to_str().unwrap());
+        let db = connect(&url).await.unwrap();
+        // 칸이 생기기 전의 옛 스키마를 흉내낸다: 풀을 닫고 단일 연결로 칸을 지우고 옛 줄을 넣는다
+        // (풀 연결마다 스키마 캐시가 달라 DROP이 간헐 실패했다 — controller/CLAUDE.md).
+        db.close().await;
+        let mut c = sqlx::SqliteConnection::connect(&url).await.unwrap();
         sqlx::query("ALTER TABLE run_workers DROP COLUMN clock_applied_ms")
-            .execute(&db)
+            .execute(&mut c)
             .await
             .unwrap();
-        ensure_run_workers_clock_applied(&db).await.unwrap();
-        ensure_run_workers_clock_applied(&db).await.unwrap();
+        sqlx::query("INSERT INTO run_workers(run_id,worker_id,reports_health) VALUES('R','w',1)")
+            .execute(&mut c)
+            .await
+            .unwrap();
+        c.close().await.unwrap();
+        // 첫 connect = 진짜 ALTER 가지, 둘째 = 이미 있어 no-op 가지.
+        let db = connect(&url).await.unwrap();
+        db.close().await;
+        let db = connect(&url).await.unwrap();
         let n: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pragma_table_info('run_workers') WHERE name = 'clock_applied_ms'",
         )
