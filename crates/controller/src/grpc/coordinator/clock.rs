@@ -507,14 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn old_pong_stops_chain() {
-        let mut t = ClockTracker::default();
-        t.start_chain();
-        assert_eq!(t.on_pong(&pong(6, 0, 0, 0), 1000).next_ping, None);
-        assert_eq!(next(&mut t, 7), None);
-    }
-
-    #[test]
     fn old_pong_stops_run_chain() {
         let mut t = ClockTracker::default();
         assert_eq!(t.start_chain(), Some(6));

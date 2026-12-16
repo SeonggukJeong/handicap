@@ -493,7 +493,7 @@ impl CoordinatorState {
             let mut clock_offset_ms = None;
             if matches!(outcome, RegisterOutcome::Assigned { .. }) {
                 let (reports_health, clock) = self
-                    .pool_assign_info(&worker_id, crate::store::now_ms(), clock_max_age_ms)
+                    .pool_assign_info(&worker_id, &tx, crate::store::now_ms(), clock_max_age_ms)
                     .await;
                 clock_offset_ms = clock;
                 // 행(값 포함)을 할당 송신 *전에* 만든다 — 상태 메시지가 먼저 와서 행을 만들면
@@ -719,11 +719,15 @@ impl CoordinatorState {
 
     /// What a pool assignment needs from the entry: whether the worker registered with
     /// `reports_health`, and — only if it `applies_clock_offset` — the offset of its best clock
-    /// sample (min rtt, ties later) not older than `clock_max_age_ms` at `now_ms`.
-    /// `(false, None)` if the worker is not in the pool. Takes only the `pool` lock (no DB).
+    /// sample (min rtt, ties later) not older than `clock_max_age_ms` at `now_ms` — and only
+    /// from the entry whose live stream is `reserved_tx` (the one the assignment is sent on):
+    /// a worker that re-registered since the reservation has a new stream whose samples must
+    /// not travel on the old one. `(false, None)` if the worker is not in the pool.
+    /// Takes only the `pool` lock (no DB).
     async fn pool_assign_info(
         &self,
         worker_id: &str,
+        reserved_tx: &WorkerTx,
         now_ms: i64,
         clock_max_age_ms: i64,
     ) -> (bool, Option<i64>) {
@@ -731,7 +735,8 @@ impl CoordinatorState {
         let Some(e) = g.entries.get(worker_id) else {
             return (false, None);
         };
-        let offset = if e.applies_clock_offset {
+        let same_stream = e.tx.as_ref().is_some_and(|t| t.same_channel(reserved_tx));
+        let offset = if e.applies_clock_offset && same_stream {
             clock::best_since(&e.clock_samples, now_ms.saturating_sub(clock_max_age_ms))
                 .map(|s| s.offset_ms)
         } else {
@@ -8898,6 +8903,18 @@ mod tests {
         tokio::sync::mpsc::Receiver<Result<ServerMessage, Status>>,
     ) {
         let (tx, rx) = fake_tx();
+        (
+            register_idle_with_tx(coord, worker_id, applies_clock_offset, tx).await,
+            rx,
+        )
+    }
+
+    async fn register_idle_with_tx(
+        coord: &CoordinatorState,
+        worker_id: &str,
+        applies_clock_offset: bool,
+        tx: WorkerTx,
+    ) -> u64 {
         let IdleRegister::Registered { generation } = coord
             .pool_register_idle_with(
                 worker_id,
@@ -8913,7 +8930,11 @@ mod tests {
         else {
             panic!("tombstoned");
         };
-        (generation, rx)
+        generation
+    }
+
+    async fn live_tx(coord: &CoordinatorState, id: &str) -> WorkerTx {
+        coord.pool.lock().await.entries[id].tx.clone().unwrap()
     }
 
     fn pool_ring_len(g: &PoolState, worker_id: &str) -> usize {
@@ -8955,7 +8976,8 @@ mod tests {
                 .await;
         }
         assert_eq!(pool_ring_len(&*coord.pool.lock().await, "w"), 8);
-        let (_, offset) = coord.pool_assign_info("w", now, 600_000).await;
+        let tx = live_tx(&coord, "w").await;
+        let (_, offset) = coord.pool_assign_info("w", &tx, now, 600_000).await;
         assert_eq!(offset, Some(7), "rtt 1 표본은 밀려남 — 같은 rtt 5 중 나중");
     }
 
@@ -8969,13 +8991,15 @@ mod tests {
                 .pool_note_clock_sample("w", g1, clock_s(o, 3, now))
                 .await;
         }
+        let tx1 = live_tx(&coord, "w").await;
         assert_eq!(
-            coord.pool_assign_info("w", now, 600_000).await,
+            coord.pool_assign_info("w", &tx1, now, 600_000).await,
             (true, Some(30))
         );
         let (_g2, _r2) = register_idle_gen(&coord, "w", true).await;
+        let tx2 = live_tx(&coord, "w").await;
         assert_eq!(
-            coord.pool_assign_info("w", now, 600_000).await,
+            coord.pool_assign_info("w", &tx2, now, 600_000).await,
             (true, None)
         );
     }
@@ -9027,6 +9051,57 @@ mod tests {
             assign_one_with_clock(true, &samples, 600_000).await,
             (Some(1990), Some(1990))
         );
+    }
+
+    /// 예약한 뒤 같은 id가 새 스트림으로 다시 등록되면, 새 스트림의 표본은 옛 스트림(예약한 tx)
+    /// 으로 가는 할당에 실리지 않는다.
+    #[tokio::test]
+    async fn assign_ignores_clock_of_reregistered_stream() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let (g1, mut rx_a) = register_idle_gen(&coord, "w", true).await;
+        let now = crate::store::now_ms();
+        coord
+            .pool_note_clock_sample("w", g1, clock_s(111, 2, now))
+            .await;
+        let reserved = coord.reserve_idle_pool(&run_id, 4).await;
+        assert_eq!(reserved.len(), 1);
+        let tx_a = reserved[0].1.clone();
+        // 예약 뒤 다시 등록 — 새 세대·새 tx·새 표본(다른 값).
+        let (tx_b, _rx_b) = fake_tx();
+        let g2 = register_idle_with_tx(&coord, "w", true, tx_b.clone()).await;
+        coord
+            .pool_note_clock_sample("w", g2, clock_s(999, 1, now))
+            .await;
+        assert_eq!(
+            coord.pool_assign_info("w", &tx_a, now, 600_000).await.1,
+            None,
+            "예약한 스트림은 더 이상 항목의 살아 있는 스트림이 아니다"
+        );
+        assert_eq!(
+            coord.pool_assign_info("w", &tx_b, now, 600_000).await.1,
+            Some(999)
+        );
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 1, 4, None, LONG, LONG)
+            .await;
+        let _ = coord.assign_pool_workers(&run_id, reserved, 600_000).await;
+        let mut sent = None;
+        while let Ok(m) = rx_a.try_recv() {
+            if let Some(ServerPayload::Assignment(a)) = m.unwrap().payload {
+                sent = Some(a.clock_offset_ms);
+            }
+        }
+        if let Some(offset) = sent {
+            assert_eq!(offset, None, "새 스트림의 값이 옛 스트림 할당에 실림");
+        }
+        let rows = crate::store::worker_health::run_workers(&db, &run_id)
+            .await
+            .unwrap();
+        for r in rows {
+            assert_eq!(r.clock_applied_ms, None);
+        }
     }
 
     #[tokio::test]

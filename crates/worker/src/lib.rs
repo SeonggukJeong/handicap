@@ -131,6 +131,11 @@ fn run_clock_for(a: &pb::RunAssignment, skew_ms: i64) -> RunClock {
     RunClock::new(skew_ms, a.clock_offset_ms)
 }
 
+/// 「맞췄다」고 알릴 값 — 시계가 실제로 맞춰졌을 때만(범위 밖 값은 벽시계로 되돌아간다).
+fn aligned_offset(a: &pb::RunAssignment, clock: &RunClock) -> Option<i64> {
+    a.clock_offset_ms.filter(|_| clock.is_aligned())
+}
+
 /// Execute a single run assignment: parse scenario, load datasets, run engine,
 /// send terminal RunStatus. Ownership: the caller (run/run_pool) owns
 /// signal_task — execute_assignment does NOT hold or abort it.
@@ -149,7 +154,7 @@ async fn execute_assignment(
     let wants_health = assignment.wants_health;
     // 한 번만 만들어 엔진 계획과 부하기 상태에 같이 넘긴다 — 두 번 만들면 기준이 달라진다.
     let run_clock = run_clock_for(&assignment, handicap_worker_core::clock::skew_ms());
-    if let Some(o) = assignment.clock_offset_ms {
+    if let Some(o) = aligned_offset(&assignment, &run_clock) {
         info!(clock_offset_ms = o, "기록 시계를 컨트롤러에 맞춤");
     }
     let tx = link.tx;
@@ -1523,6 +1528,24 @@ mod tests {
             scenario_yaml: format!("version: 1\nname: {yaml_name}\nsteps: []\n"),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn aligned_log_offset_only_when_clock_really_aligned() {
+        let ok = pb::RunAssignment {
+            clock_offset_ms: Some(1500),
+            ..Default::default()
+        };
+        assert_eq!(aligned_offset(&ok, &run_clock_for(&ok, 7)), Some(1500));
+        // 하루를 넘는 값은 RunClock이 벽시계로 되돌린다 — 맞췄다고 알리면 안 된다.
+        let huge = pb::RunAssignment {
+            clock_offset_ms: Some(90_000_000),
+            ..Default::default()
+        };
+        assert!(!run_clock_for(&huge, 7).is_aligned());
+        assert_eq!(aligned_offset(&huge, &run_clock_for(&huge, 7)), None);
+        let none = pb::RunAssignment::default();
+        assert_eq!(aligned_offset(&none, &run_clock_for(&none, 7)), None);
     }
 
     #[test]
