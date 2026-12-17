@@ -56,10 +56,12 @@ impl SetupBundle {
             .sum()
     }
 
-    /// 서로 다른 쿠키 수 — (받은 호스트, 이름, `Domain`, `Path`)가 같으면 하나.
-    /// `Path`가 없거나 `/`로 시작하지 않으면 받은 주소 경로의 마지막 `/` 앞까지(없으면 `/`)를 쓴다.
+    /// 서로 다른 쿠키 수 — 쿠키 통과 같은 기준인 (유효 도메인, 이름, `Path`)가 같으면 하나.
+    /// 유효 도메인은 `Domain` 값이 비어 있지 않으면 그 값(소문자, 앞 `.` 하나 제거), 아니면
+    /// 받은 주소의 호스트다. `Path`가 없거나 `/`로 시작하지 않으면 받은 주소 경로의 마지막 `/`
+    /// 앞까지(없으면 `/`)를 쓴다. 쿠키 통이 거부할 쿠키도 센다.
     pub fn cookie_count(&self) -> usize {
-        let mut seen: HashSet<(String, String, String, String)> = HashSet::new();
+        let mut seen: HashSet<(String, String, String)> = HashSet::new();
         for c in &self.cookies {
             seen.insert(cookie_identity(c));
         }
@@ -67,7 +69,7 @@ impl SetupBundle {
     }
 }
 
-fn cookie_identity(c: &SetCookie) -> (String, String, String, String) {
+fn cookie_identity(c: &SetCookie) -> (String, String, String) {
     let (host, url_path) = match reqwest::Url::parse(&c.url) {
         Ok(u) => (
             u.host_str().unwrap_or("").to_ascii_lowercase(),
@@ -84,10 +86,16 @@ fn cookie_identity(c: &SetCookie) -> (String, String, String, String) {
     let mut domain = String::new();
     let mut path: Option<String> = None;
     for attr in parts {
-        let (k, v) = attr.split_once('=').unwrap_or((attr, ""));
+        // `=` 없는 속성과 빈 `Domain=`은 앞서 읽은 값을 지우지 않는다(cookie 크레이트 규칙).
+        // 빈 `Path=`는 덮어쓴다.
+        let Some((k, v)) = attr.split_once('=') else {
+            continue;
+        };
         let (k, v) = (k.trim(), v.trim());
         if k.eq_ignore_ascii_case("domain") {
-            domain = v.trim_start_matches('.').to_ascii_lowercase();
+            if !v.is_empty() {
+                domain = v.strip_prefix('.').unwrap_or(v).to_ascii_lowercase();
+            }
         } else if k.eq_ignore_ascii_case("path") {
             path = Some(v.to_string());
         }
@@ -96,7 +104,8 @@ fn cookie_identity(c: &SetCookie) -> (String, String, String, String) {
         Some(p) if p.starts_with('/') => p,
         _ => default_path(&url_path),
     };
-    (host, name, domain, path)
+    let domain = if domain.is_empty() { host } else { domain };
+    (domain, name, path)
 }
 
 /// 쿠키 규칙의 기본 경로: 마지막 `/` 앞까지, 남는 것이 없으면 `/`.
@@ -146,8 +155,11 @@ pub fn names_kept_for_main(scenario: &Scenario, extra: &[String]) -> BTreeSet<St
             names.extend(h.extract.iter().map(|e| e.var()));
         }
     }
-    names.remove("");
-    let main = serde_json::to_value(&scenario.steps).unwrap_or(serde_json::Value::Null);
+    // 본 스텝을 JSON으로 바꾸지 못하면 어느 이름이 쓰이는지 알 수 없다. 이름을 잃으면 값이
+    // 조용히 사라지므로 전부 남긴다(많이 남기는 쪽은 해가 없다, D4).
+    let Ok(main) = serde_json::to_value(&scenario.steps) else {
+        return names.into_iter().map(str::to_string).collect();
+    };
     let mut texts: Vec<&str> = Vec::new();
     collect_strings(&main, &mut texts);
     names
@@ -284,6 +296,55 @@ steps:
         };
         assert_eq!(b.byte_len(), 15);
         assert_eq!(b.cookie_byte_len(), 10);
+    }
+
+    #[test]
+    fn cookie_count_uses_jar_identity() {
+        // 같은 Domain 쿠키를 받은 호스트가 달라도 하나.
+        let sso = bundle(vec![
+            cookie("http://auth.corp.com/l", "sid=1; Domain=corp.com; Path=/"),
+            cookie("http://app.corp.com/l", "sid=1; Domain=corp.com; Path=/"),
+        ]);
+        assert_eq!(sso.cookie_count(), 1);
+        // 호스트 전용 쿠키와 같은 호스트를 Domain으로 적은 쿠키는 하나.
+        let host_only = bundle(vec![
+            cookie("http://h.com/l", "sid=1; Path=/"),
+            cookie("http://h.com/l", "sid=1; Domain=h.com; Path=/"),
+        ]);
+        assert_eq!(host_only.cookie_count(), 1);
+    }
+
+    #[test]
+    fn cookie_count_domain_case_and_leading_dot_ignored() {
+        let b = bundle(vec![
+            cookie("http://h.com/x", "sid=1; Path=/; Domain=H.com"),
+            cookie("http://h.com/x", "sid=1; Path=/; DOMAIN=.h.com"),
+        ]);
+        assert_eq!(b.cookie_count(), 1);
+    }
+
+    #[test]
+    fn cookie_count_path_without_slash_falls_back_to_default() {
+        let b = bundle(vec![
+            cookie("http://h/login/a", "sid=1; Path=rel"),
+            cookie("http://h/login/b", "sid=1"),
+            cookie("http://h/login/c", "sid=1; Path=/login"),
+        ]);
+        assert_eq!(b.cookie_count(), 1);
+    }
+
+    #[test]
+    fn cookie_count_bare_attributes_do_not_overwrite() {
+        let b = bundle(vec![
+            cookie("http://h/x", "sid=1; Path=/a; Path"),
+            cookie("http://h/x", "sid=1; Path=/b; Path"),
+        ]);
+        assert_eq!(b.cookie_count(), 2);
+        let d = bundle(vec![
+            cookie("http://h.com/x", "sid=1; Path=/; Domain=h.com; Domain="),
+            cookie("http://h.com/x", "sid=1; Path=/; Domain=h.com"),
+        ]);
+        assert_eq!(d.cookie_count(), 1);
     }
 
     #[test]

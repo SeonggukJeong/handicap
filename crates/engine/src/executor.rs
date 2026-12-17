@@ -36,9 +36,6 @@ impl VuClient {
     /// instrumentation. `run_vu`/`run_arrival`/`run_vu_curve` thread `RunPlan.http_timeout`,
     /// `RunPlan.measure_phases`, `RunPlan.connect_timeout`; `new` delegates here with
     /// the 30s default + off + None.
-    ///
-    /// `connect_timeout`이 `None`이면 `ClientBuilder::connect_timeout`을 **호출하지 않는다**
-    /// — 미설정 run의 byte-identical 불변식(spec §8).
     pub fn with_timeout(
         cookie_mode: CookieJarMode,
         timeout: Duration,
@@ -50,6 +47,9 @@ impl VuClient {
 
     /// `with_timeout`에 준비 벌의 쿠키를 먼저 넣은 새 jar를 붙인다. 쿠키는 순서대로
     /// `set_cookies`로 넣고, 읽을 수 없는 주소·헤더는 건너뛴다. `Off`면 쿠키를 무시한다.
+    ///
+    /// `connect_timeout`이 `None`이면 `ClientBuilder::connect_timeout`을 **호출하지 않는다**
+    /// — 미설정 run의 byte-identical 불변식(spec §8).
     pub fn with_cookies(
         cookie_mode: CookieJarMode,
         timeout: Duration,
