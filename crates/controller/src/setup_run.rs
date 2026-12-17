@@ -117,21 +117,14 @@ async fn run_one(plan: &SetupPlan, k: u32, cancel: &CancellationToken) -> One {
             match crate::store::datasets::get_rows_range(&plan.db, &src.dataset_id, idx, 1).await {
                 Ok(mut rows) if !rows.is_empty() => rows.remove(0),
                 Ok(_) => return One::Failed(ROW_READ_FAILED.to_string()),
-                Err(_) => {
-                    tracing::warn!("setup dataset row read failed");
+                Err(e) => {
+                    // sqlx 오류는 SQL·바인딩 값을 실을 수 있어 종류만 남긴다.
+                    tracing::warn!(kind = sqlx_error_kind(&e), "setup dataset row read failed");
                     return One::Failed(ROW_READ_FAILED.to_string());
                 }
             };
-        for m in &src.mappings {
-            match m {
-                Mapping::Column { var, column } => {
-                    data.insert(var.clone(), row.get(column).cloned().unwrap_or_default());
-                }
-                Mapping::Literal { var, value } => {
-                    data.insert(var.clone(), value.clone());
-                }
-            }
-        }
+        // 본 스텝에 행을 보낼 때와 같은 규칙(빈 칸은 빈 글자)을 쓴다.
+        data.extend(crate::binding::apply_mappings(&src.mappings, &row));
     }
     let mut injected = plan.literals.clone();
     injected.extend(data.iter().map(|(a, b)| (a.clone(), b.clone())));
@@ -158,8 +151,42 @@ async fn run_one(plan: &SetupPlan, k: u32, cancel: &CancellationToken) -> One {
             One::Failed(failure_text(plan.share, plan.count, k, name, &e))
         }
         Ok(SetupRunOutcome::Cancelled) => One::Cancelled,
-        // 엔진이 분류하지 못한 오류: 내용은 싣지 않는다.
-        Err(_) => One::Failed(HEAD.to_string()),
+        // 엔진이 분류하지 못한 오류: 내용(값·주소를 실을 수 있다)은 싣지 않고 종류만 남긴다.
+        Err(e) => {
+            tracing::warn!(
+                variant = engine_error_variant(&e),
+                "setup run failed with unclassified engine error"
+            );
+            One::Failed(HEAD.to_string())
+        }
+    }
+}
+
+fn engine_error_variant(e: &EngineError) -> &'static str {
+    match e {
+        EngineError::ScenarioParse(_) => "scenario_parse",
+        EngineError::UnknownVar(_) => "unknown_var",
+        EngineError::MalformedTemplate(_) => "malformed_template",
+        EngineError::Http(_) => "http",
+        EngineError::AllVusFailed { .. } => "all_vus_failed",
+        EngineError::Histogram(_) => "histogram",
+        EngineError::Io(_) => "io",
+        EngineError::ExtractFailed(_) => "extract_failed",
+        EngineError::CastFailed { .. } => "cast_failed",
+        EngineError::SetupFailed { .. } => "setup_failed",
+        EngineError::Aborted => "aborted",
+    }
+}
+
+fn sqlx_error_kind(e: &sqlx::Error) -> &'static str {
+    match e {
+        sqlx::Error::Database(_) => "database",
+        sqlx::Error::Io(_) => "io",
+        sqlx::Error::PoolTimedOut => "pool_timed_out",
+        sqlx::Error::PoolClosed => "pool_closed",
+        sqlx::Error::RowNotFound => "row_not_found",
+        sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_) => "decode",
+        _ => "other",
     }
 }
 
@@ -196,6 +223,11 @@ pub async fn execute(
                     end = Some(SetupEnd::Cancelled);
                     break;
                 }
+                // 다른 스레드가 방금 취소했다면 실패가 아니라 취소로 끝낸다.
+                One::Failed(_) if cancel.is_cancelled() => {
+                    end = Some(SetupEnd::Cancelled);
+                    break;
+                }
                 One::Failed(text) => {
                     failed += 1;
                     end = Some(SetupEnd::Failed(text));
@@ -210,6 +242,10 @@ pub async fn execute(
                         &bundle,
                         total,
                     ) {
+                        if cancel.is_cancelled() {
+                            end = Some(SetupEnd::Cancelled);
+                            break;
+                        }
                         failed += 1;
                         end = Some(SetupEnd::Failed(text));
                         break;
@@ -243,7 +279,10 @@ pub async fn save_stats(db: &Db, run_id: &str, s: &SetupSummary) -> sqlx::Result
         .step_stats
         .iter()
         .filter_map(|st| {
-            let hdr = st.serialize_histogram().ok()?;
+            let Ok(hdr) = st.serialize_histogram() else {
+                tracing::warn!("setup step stats dropped: histogram serialize failed");
+                return None;
+            };
             let status: BTreeMap<String, u64> = st
                 .status_counts
                 .iter()
@@ -263,8 +302,9 @@ pub async fn save_stats(db: &Db, run_id: &str, s: &SetupSummary) -> sqlx::Result
             })
         })
         .collect();
-    crate::store::section::insert_section_step_batch(db, &rows).await?;
-    crate::store::section::insert_section_outcome_batch(
+    // 둘 다 시도하고, 앞의 오류를 돌려준다.
+    let steps_res = crate::store::section::insert_section_step_batch(db, &rows).await;
+    let outcome_res = crate::store::section::insert_section_outcome_batch(
         db,
         &[SectionOutcomeRow {
             run_id: run_id.to_string(),
@@ -276,7 +316,8 @@ pub async fn save_stats(db: &Db, run_id: &str, s: &SetupSummary) -> sqlx::Result
             last_done_ms: 0,
         }],
     )
-    .await
+    .await;
+    steps_res.and(outcome_res)
 }
 
 /// 이름을 64자에서 자르고 `…`를 붙인다.
@@ -386,10 +427,13 @@ mod tests {
         status: u16,
         headers: Vec<String>,
         body: String,
+        /// 서버가 이만큼의 요청을 받을 때까지 답을 미룬다(최대 10초).
+        wait_hits: Option<usize>,
     }
     impl Reply {
         fn ok(body: &str) -> Self {
             Reply {
+                wait_hits: None,
                 delay: Duration::ZERO,
                 status: 200,
                 headers: vec![],
@@ -466,6 +510,12 @@ mod tests {
                         peak.fetch_max(now, Ordering::SeqCst);
                         bodies.lock().unwrap().push(body.clone());
                         let r = h(&Req { path, body });
+                        if let Some(n) = r.wait_hits {
+                            let limit = Instant::now() + Duration::from_secs(10);
+                            while hits.load(Ordering::SeqCst) < n && Instant::now() < limit {
+                                tokio::time::sleep(Duration::from_millis(2)).await;
+                            }
+                        }
                         tokio::time::sleep(r.delay).await;
                         let mut out = format!(
                             "HTTP/1.1 {} X\r\nContent-Length: {}\r\nContent-Type: application/json\r\n",
@@ -732,7 +782,7 @@ steps:
             failed_text(&s),
             "데이터셋 행을 읽지 못해 부하를 시작하지 않았습니다"
         );
-        assert!(s.failed >= 1);
+        assert_eq!(s.failed, 1);
     }
 
     #[tokio::test]
@@ -756,13 +806,15 @@ steps:
     #[tokio::test]
     async fn first_failure_stops_the_rest() {
         let db = db().await;
+        // k = 3은 열 건이 모두 도착한 뒤에야 401로 답하고, 나머지는 오래 붙잡는다.
         let srv = serve(Arc::new(|req| {
             if user_of(req) == "u3" {
-                let mut r = Reply::ok("{}").after(50);
+                let mut r = Reply::ok("{}");
                 r.status = 401;
+                r.wait_hits = Some(MAX_CONCURRENT_SETUPS);
                 r
             } else {
-                Reply::ok("{\"token\":\"t\",\"csrf\":\"c\"}").after(100)
+                Reply::ok("{\"token\":\"t\",\"csrf\":\"c\"}").after(30_000)
             }
         }))
         .await;
@@ -793,16 +845,43 @@ steps:
         );
         let cancel = CancellationToken::new();
         let c2 = cancel.clone();
+        let hits = srv.hits.clone();
+        let cancelled_at: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let at = cancelled_at.clone();
+        // 서버가 열 건을 받으면(넉넉히 10초 기다린다) 취소한다.
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let limit = Instant::now() + Duration::from_secs(10);
+            while hits.load(Ordering::SeqCst) < MAX_CONCURRENT_SETUPS && Instant::now() < limit {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            *at.lock().unwrap() = Some(Instant::now());
             c2.cancel();
         });
-        let t = Instant::now();
         let s = execute(&p, &cancel, || {}).await;
-        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        let at = cancelled_at.lock().unwrap().expect("cancelled");
+        assert!(at.elapsed() < Duration::from_secs(1), "{:?}", at.elapsed());
         assert!(matches!(s.end, SetupEnd::Cancelled));
+        assert_eq!(srv.hits.load(Ordering::SeqCst), MAX_CONCURRENT_SETUPS);
         assert_eq!(s.interrupted, 10);
         assert_eq!((s.ok, s.failed), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn cancel_set_while_serving_the_failure_ends_cancelled() {
+        let db = db().await;
+        let cancel = CancellationToken::new();
+        let c = cancel.clone();
+        let srv = serve(Arc::new(move |_| {
+            c.cancel();
+            let mut r = Reply::ok("{}");
+            r.status = 401;
+            r
+        }))
+        .await;
+        let p = std_plan(&db, &srv.base, 1, vec![]);
+        let s = execute(&p, &cancel, || {}).await;
+        assert!(matches!(s.end, SetupEnd::Cancelled), "{:?}", s.end);
+        assert_eq!(s.failed, 0);
     }
 
     // ── 상한 ──
@@ -837,10 +916,23 @@ steps:
         let s = run(&std_plan(&db, &srv.base, 1, vec![])).await;
         assert_eq!(s.ok, 1);
 
-        // 실행 60번이 쿠키를 2개씩 받아도 실행마다 따로 센다.
-        let srv = serve(cookie_server(distinct(2))).await;
+        // 실행 60번이 쿠키를 2개씩 받아도 실행마다 따로 센다. 요청마다 쿠키 이름이 달라서,
+        // 실행 사이에 쿠키가 이어지면 벌의 쿠키가 2개를 넘는다.
+        let n = Arc::new(AtomicUsize::new(0));
+        let srv = serve(Arc::new(move |_| {
+            let i = n.fetch_add(1, Ordering::SeqCst);
+            let mut r = Reply::ok("{\"token\":\"t\",\"csrf\":\"c\"}");
+            r.headers = vec![format!("r{i}a=1; Path=/"), format!("r{i}b=1; Path=/")];
+            r
+        }))
+        .await;
         let s = run(&std_plan(&db, &srv.base, 60, vec![])).await;
-        assert_eq!(ready(&s).len(), 60);
+        let bundles = ready(&s);
+        assert_eq!(bundles.len(), 60);
+        for (k, b) in bundles.iter().enumerate() {
+            assert_eq!(b.cookies.len(), 2, "k={k}");
+            assert_eq!(b.cookie_count(), 2, "k={k}");
+        }
     }
 
     #[tokio::test]
@@ -1035,29 +1127,52 @@ steps:
                 "version: 1\nname: t\nsetup:\n  steps:\n    - {{ id: \"{S1}\", name: s, type: http, request: {{ method: GET, url: \"{url}\" }}, assert: [{{ status: 200 }}]{extra} }}\nsteps: []\n"
             )
         };
+        // (이름, 시나리오, 실패한 스텝 이름, 낱말 + 괄호) — 맨 머리 글로 떨어지면 실패한다.
         let cases = vec![
             (
                 "transport",
                 step(&format!("http://127.0.0.1:{closed}/SECRET"), ""),
+                "s",
+                "연결 거부",
             ),
-            ("status", step(&format!("{b}/status/SECRET"), "")),
+            (
+                "status",
+                step(&format!("{b}/status/SECRET"), ""),
+                "s",
+                "상태 코드 검증 실패 (500)",
+            ),
             (
                 "extract",
                 step(
                     &format!("{b}/SECRET"),
                     ", extract: [{ var: y, from: body, path: \"$.missing\" }]",
                 ),
+                "s",
+                "값 추출 실패",
             ),
-            ("unknown", step(&format!("{b}/SECRET/{{{{nope}}}}"), "")),
-            ("malformed", step(&format!("{b}/SECRET/{{{{unclosed"), "")),
+            (
+                "unknown",
+                step(&format!("{b}/SECRET/{{{{nope}}}}"), ""),
+                "s",
+                "정의되지 않은 변수 (nope)",
+            ),
+            (
+                "malformed",
+                step(&format!("{b}/SECRET/{{{{unclosed"), ""),
+                "s",
+                "잘못된 변수 표기",
+            ),
             (
                 "cast",
                 format!(
                     "version: 1\nname: t\nsetup:\n  steps:\n    - {{ id: \"{S1}\", name: a, type: http, request: {{ method: GET, url: \"{b}/SECRET\" }}, assert: [{{ status: 200 }}], extract: [{{ var: x, from: body, path: \"$.x\" }}] }}\n    - {{ id: \"{S2}\", name: b, type: http, request: {{ method: POST, url: \"{b}/SECRET\", body: {{ json: {{ n: \"{{{{x:num}}}}\" }} }} }}, assert: [] }}\nsteps: []\n"
                 ),
+                "b",
+                // 엔진이 `CastFailed.var`에 토큰 글자(`{{x}}`)를 그대로 담는다.
+                "타입 변환 실패 ({{x}})",
             ),
         ];
-        for (name, yaml) in cases {
+        for (name, yaml, step_name, word) in cases {
             let p = plan(
                 &db,
                 yaml,
@@ -1068,7 +1183,7 @@ steps:
             );
             let s = run(&p).await;
             let t = failed_text(&s);
-            assert!(t.starts_with(HEAD), "{name}: {t}");
+            assert_eq!(t, format!("{HEAD} 「{step_name}」 스텝: {word}"), "{name}");
             assert!(!t.contains("SECRET"), "{name}: {t}");
             assert!(!t.contains("127.0.0.1"), "{name}: {t}");
         }
