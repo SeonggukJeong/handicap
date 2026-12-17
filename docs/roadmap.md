@@ -345,7 +345,7 @@
 ### B1. Slice 8c (data-driven) 연기 항목
 - ~~**단일 바인딩 한계 (한 run = 데이터셋 1개)**~~ — **✅ 완료 (다중 데이터셋 바인딩, 2026-06-16, ADR-0022 구조적 확장)**: 한 run에 N개 독립 바인딩(`Profile.data_binding: Option`→`data_bindings: Vec` + `data_bindings()` 접근자 단일소스). proto field 10 `data_bindings`+`DatasetBatch.binding_index` 가산(field 5 fallback), 엔진 3경로 break-on-first-None 주입, `validate_run_config` 교차검증(변수명중복·MAX_BINDINGS=8), UI 바인딩 카드 목록(RunDialog+ScheduleForm lockstep). migration/ADR 0, 무바인딩 byte-identical. 상세 → `docs/build-log.md`, spec/plan `2026-06-15-multi-dataset-binding*`. 연기(§2 비목표): 행 zip/join·데이터셋 네임스페이스(`{{tracks.name}}`)·cartesian·`on_exhaust:fail` 토글·UI 클라 MAX_BINDINGS 미러.
 - ~~**`unique` 바인딩 정책**~~ — **✅ 완료 (2026-06-02)**: 정적 disjoint 슬라이스(`shard_split`) + stop-VU on exhaust 방식. ADR-0022 갱신. 연기: `on_exhaust: fail` opt-in 토글.
-- **민감값 마스킹**: 데이터셋 값이 로그/리포트/UI에 노출되지 않게(비밀번호 컬럼 등). 8c는 값 비로깅까지만. → 보안 강화 슬라이스 또는 A4(리포트) 곁다리. **(2026-06-29 json-cast-extend 추가 발견)**: `${env}`/시스템 시크릿이 coerce 실패 시 strict 부하 경로 WARN 로그(`runner.rs:205/830/1300` `CastFailed` `?e` Debug)에 resolved 값으로 노출될 수 있음 — 같은 sink가 이미 flow/dataset 시크릿(비번 컬럼 포함) 노출·operator-logs-only(persisted run message/test-run trace/report 무관). 부분 redaction은 이 sink만 닫고 다른 sink(body_display 등)는 새므로, **일관 마스킹은 이 트랙이 소유**(사용자가 부분 fix 대신 연기 결정).
+- **민감값 마스킹**: 데이터셋 값이 로그/리포트/UI에 노출되지 않게(비밀번호 컬럼 등). 8c는 값 비로깅까지만. → 보안 강화 슬라이스 또는 A4(리포트) 곁다리. **(2026-06-29 json-cast-extend 추가 발견)**: `${env}`/시스템 시크릿이 coerce 실패 시 strict 부하 경로 WARN 로그(`runner.rs:205/830/1300` `CastFailed` `?e` Debug)에 resolved 값으로 노출될 수 있음 — 같은 sink가 이미 flow/dataset 시크릿(비번 컬럼 포함) 노출·operator-logs-only(persisted run message/test-run trace/report 무관). 부분 redaction은 이 sink만 닫고 다른 sink(body_display 등)는 새므로, **일관 마스킹은 이 트랙이 소유**(사용자가 부분 fix 대신 연기 결정). **(2026-12-18, setup-share A)**: `setup_share: once`면 이 sink에 닿는 값이 모든 VU가 함께 쓰는 토큰일 수 있다(지금 줄 = `runner.rs`의 `error = ?e` 세 곳, §B139 (0)).
 - ~~**JSON 숫자 주입**~~ — **✅ 완료 (2026-06-03, ADR-0029)**: flow `{{var:num}}`/`{{var:bool}}`(+`:str`) 캐스트 토큰으로 JSON body 문자열 leaf를 number/bool로 coerce(순수 단일 토큰 leaf만, leaf 레벨 파싱이라 `template.rs` 무변경, 엄격 실패=`CastFailed`, UI Zod 검증). **확장 ✅ (2026-06-29, json-cast-extend)**: `:json`(값을 임의 JSON으로 파싱→객체/배열/숫자/불리언/문자열/null·변수 기반 null 포함)·`${env}`/시스템 토큰 캐스트 완료(엔진 `parse_cast_leaf` 두 토큰군 일반화·UI `cast.ts` lockstep·발견성 HelpTip). 잔여 연기: form/쿼리/raw/URL 캐스트(와이어 전부 문자열=검증-only)·nullable 규칙(`:json?` empty/unbound→null).
 - **Helm `datasetMaxRows` 노출**: 8c가 추가한 `--dataset-max-rows` CLI 플래그를 Helm values로. → **A3** 또는 deploy 정리 시.
 - **바인딩 throughput 실측 벤치**: `just bench-throughput` 하네스가 `data_binding` profile을 못 구동(8c 이전 작성). 8c는 해석적 no-op 논증만. → 벤치 하네스 개선 + binding 시나리오 추가.
@@ -3732,3 +3732,42 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
   - 회귀: `just verify-measurement` 1194 / 1194 · 실행 실패 0 · `/perf-ab master`(기준 `49ccee8c` · 작업 `5672aff1` · VU 50 · 20초 × 6): 요청당 워커 CPU 26.69µs(26.38–26.96) → 26.58µs(26.48–26.74), 범위가 겹쳐 변화 없음(작업 쪽 6회차만 RPS가 80,537로 낮았고 요청당 CPU는 26.51µs로 같음 — 원인 모름) · 데스크톱 빌드 통과.
   - **보지 못한 것**: 진짜 서로 다른 PC(LAN 너머) · Windows 데스크톱 앱 · K8s 부하기.
 - **(5) 릴리즈 노트 줄**: "부하기 한 대의 보고가 늦어도 실행 중 그래프의 오른쪽 끝이 거짓으로 떨어지지 않습니다. 3초 넘게 늦으면 아직 다 오지 않은 구간을 노란색으로 표시하고 어느 PC가 늦는지 알려 줍니다. 중단하거나 실패한 run의 리포트는 마지막 보고까지 받으면 스스로 한 번 갱신됩니다. 「보고 늦음」은 부하기도 새 버전이어야 나옵니다(옛 부하기가 섞이면 전과 같은 그래프)."
+
+### B139. 준비 스텝 공유 조각 A — 서버·엔진·부하기 (setup-share A, 2026-12-18, 코드 `1bcb432d`..`e9761d8b`, spec `docs/superpowers/specs/2026-12-17-setup-share-design.md` D1–D14, plan `docs/superpowers/plans/2026-12-17-setup-share-a.md`, 목업 `docs/superpowers/mockups/2026-12-17-setup-share.html` 안 A(조각 B의 기준), ADR-0070) 판단·연기 — **구현·task 리뷰 열둘(Task 4·5·6·8·9는 opus, 11은 fable)·라이브 끝·마지막 리뷰 셋(브랜치 전체 fable = 머지 가능, Critical 0 · Important 0 · Minor 6 / `handicap-reviewer` APPROVE-WITH-FIXES / `security-reviewer` APPROVE-WITH-FIXES → 수정 묶음 `e9761d8b` → 범위 재리뷰 통과(여덟 모두 고침 확인, Critical·Important 0)) · proto 칸 셋(`Register.accepts_setup_bundles = 11`·`RunAssignment.setup_bundle_count = 14`·`ServerMessage.setup_bundle_batch = 6`) · migration 없음 · `ui/src`는 시험 파일 하나뿐. 조각 A만으로는 릴리즈하지 않는다.**
+- **(0) 사용자 확인 대기**(승인 아님)
+  - 쿠키 개수를 세는 구분 키가 설계 D4의 글과 다르다: (유효 도메인, 이름, Path)로 센다. 쿠키 라이브러리가 그렇게 저장하기 때문이다. 받은 호스트까지 넣으면 여러 호스트를 거치는 로그인에서 쿠키 하나를 둘로 세어 50개 상한에 일찍 걸린다. 쿠키 통이 거절하는 쿠키(이름 없음·도메인 안 맞음·지우기만 함)도 센다. 틀렸다면: 세는 수가 조금 달라진다(크기 상한 64 KiB는 따로 있다).
+  - 배정 전에 받은 `Abort`의 사유를 부하기 로그에 찍는다(D13은 종류 이름만). 안 찍으면 토큰이 틀린 부하기가 「연결 안 됨」처럼 보인다. 지금 사유는 고정 글과 부하기 이름뿐이다. 틀렸다면: 앞으로 사유에 값을 넣을 때 로그에 남는다.
+  - 본 스텝 JSON 본문의 타입 변환(`:num`·`:bool`·`:json`)이 실패하면 부하기 WARN 로그가 풀린 값을 찍는 것은 그대로 두었다(전부터 있던 동작, §B1의 마스킹이 맡는다 — 사용자 결정 2026-06-29). `once`면 그 값이 모두가 함께 쓰는 토큰일 수 있다. 고치려면 `crates/engine/src/runner.rs`의 `?e` 세 곳을 `safe_cause`로.
+  - 설계에 없던 글: 타입 변환 실패의 괄호 `({{x}})`(시나리오에 쓴 토큰 글자 그대로) · 「데이터셋 행을 읽지 못해 부하를 시작하지 않았습니다」 · 「준비 스텝을 실행하다 내부 오류가 발생하여 부하를 시작하지 못했습니다」 · 「실행을 시작하다 내부 오류가 발생했습니다」.
+- **(1) 고친 기존 버그 둘 — 키 없는 run도 달라진다**(사용자 2026-12-17: 「기존 동작은 그대로」는 정상 동작을 전제로 건 조건이라 기존 버그를 고치는 것은 문제없음)
+  - run을 만드는 요청이 도중에 끊기면 시작이 중간에 버려져 행이 `pending`에 남거나 풀 부하기가 묶였다 → `create`가 시작을 제 태스크에서 돌린다. 이제 연결이 끊겨도 run은 끝까지 시작된다.
+  - 중단 요청이 도중에 끊기면 행은 `aborted`인데 부하가 멈추지 않았다 → `abort_run`도 제 태스크에서.
+- **(2) 구현 중에 내가 정한 것과 비용**
+  - 중단 응답이 시작 순간과 겹치면 최대 2초 늦을 수 있다(저장과 예약 풀기를 기다린다).
+  - 멈춘 부하기에게 벌을 보내는 동안 뒤 부하기의 시작이 늦어진다(run이 끝나면 기다리기도 끝난다).
+  - 남은 좁은 틈 둘: ① 스스로 중단을 보고한 부하기 ② 끝 보고를 처리하는 도중 — 그 순간 `enqueue` 뒤 패닉이 겹치면 배정받은 부하기를 유휴로 볼 수 있다. 비용: 다음 run이 그 부하기를 예약했다가 시작에 실패한다(글이 남고 다시 실행하면 된다). 해소: 풀 항목에 「구성원」 표시.
+  - 꺼진 스케줄에 옛 버전이 저장한, 지금 파서가 못 읽는 시나리오가 있으면 저장이 400이다(전과 같다).
+  - 본 스텝을 JSON으로 바꾸지 못하면 이름을 모두 보내지 않고 내부 오류로 run을 실패시킨다(`setup_plan`). 실제로 이 길에 닿는 시나리오를 만들지 못해 컨트롤러 쪽은 시험이 없다. 준비 통계 행도 남기지 않는다(준비를 실행하지 않았다). 비용: 그 run의 리포트에 준비 칸이 없다(사유 글은 나온다).
+  - 쿠키 로그 필터는 대상 이름으로 적은 지시문을 모두 막지만 span 지시문(`RUST_LOG=[run_vu]=debug`)은 막지 못할 수 있다(리뷰어가 소스를 읽어 짐작, 돌려 보지 않음). 비용: 일부러 그 글자를 넣은 부하기의 로그에 `Secure`가 아닌 쿠키 값이 남을 수 있다.
+  - 커밋 몇 개의 공동 작성자 줄이 다른 모델 이름 — 이력을 다시 쓰지 않음.
+- **(3) 알려진 한계**(설계가 받아들인 것)
+  - 준비 요청은 컨트롤러 PC에서 나간다 — 토큰을 IP에 묶는 서버에서는 다른 PC의 부하기가 못 쓴다 · 동시에 10번까지 · 준비하는 동안 예약한 풀 부하기가 모두 묶인다 · 토큰을 다시 받지 않는다.
+  - 풀 배정은 부하기 한 대씩 벌을 다 보낸 뒤 다음으로 넘어가므로, 벌이 크고 망이 느리면 시작이 벌어지고 60초 등록 기한에 걸려 「등록 미완료」로 실패할 수 있다. run 길이·RPS에도 보내는 시간이 들어간다(데이터셋 행도 전부터 같다). 해소: 전원 등록을 먼저 하고 그다음 보내기.
+  - 최악의 메모리: 벌 합계 256 MiB는 run마다·프로세스마다이고, 여러 run이 함께 준비하면 더해진다 · 쿠키 상한(50개·64 KiB)에서 슬롯 10,000개면 부하기 794 MiB(계산).
+  - 준비 응답 본문을 크기 상한 없이 읽는다(동시에 10개) · 준비 전체의 시간 상한이 없다(중단은 된다).
+  - 앱이 준비 중에 끝나면 행은 `pending`으로 남아 다음 시작 때 정리된다(전부터 같다).
+- **(4) 약한 시험** — 쿠키 로그 필터를 설치하는 자리는 시험이 없다. 컨트롤러·부하기는 라이브로 확인했고 TUI는 확인하지 않았다. `old_worker_in_pool_is_rejected_before_setup`은 열 번 중 세 번 nextest 「leaky」 표시가 났다(통과, 원인 모름). 벌 받는 자리의 첫 할당 상한 시험은 1만 개 넘게 받는 쪽을 보지 않는다.
+- **(5) 다음 = 조각 B(화면)** — plan에 이름을 적어 넣을 것
+  - **첫 task: `ui/src/api/schemas.ts` `ProfileSchema`에 `setup_share`**. 지금 화면은 이 키를 조용히 버린다 — API로 만든 run을 다시 실행하거나 프리셋·스케줄을 저장하면 슬롯마다 준비로 돌아간다. 라이브로 「다시 실행해도 키가 남는다」를 본다.
+  - `SetupLiveSchema`에 `total` · 실행 중 「5 / 10명 완료」의 분모(준비 횟수로) · 유효성 배지 `setup_failed` 글(지금은 VU마다 준비하는 경우의 글) · `testdata/setup_used_vars.json`을 TS도 읽기 · `working-rules.md` 「로그인」 예외 줄.
+- **(6) 후보** — 준비 응답 본문 크기 상한(보안 리뷰의 첫 후속 추천) · 스텝마다 다른 준비 방식 · run 도중 토큰 다시 받기 · **`Connection: close`로 성능 재기**: 초당 2,000 · 30초에 헤더 없음 = 59,999건 오류 0·연결 1,000개, `close` = 성공 16,121건·`local_port_exhaustion` 43,878건(이 맥의 포트 16,384개). 사용자의 `close` run이 「RPS가 안 오르다가 전송 실패로 자동 중단」된 원인은 확인하지 못했다(리포트의 「Transport 실패 분류」를 부탁해 둠) · Windows에서 포트 부족이 `other_os_10055`·`other_os_10048`로 잡히면 포트 고갈 안내가 뜨지 않는다(`local_port_exhaustion`만 본다).
+- **(7) 라이브**(release, `d8982793`; 수정 묶음 `e9761d8b` 뒤에는 기능 확인만 다시 해 모두 같은 결과 — `close` 초당 2,000은 성공 16,934건·포트 부족 43,065건. 메모리·CPU는 다시 재지 않음)
+  - `once`·open-loop 슬롯 200·10초: 로그인 1 · 본 요청 4,000 모두 토큰·쿠키·계정 짝 맞음. 키 없음: 로그인 200(슬롯 수). `per_row` 계정 5·풀 부하기 2대: 로그인 5 · 계정마다 800 · 부하기마다 2,000 · 틀린 짝 0.
+  - 준비 실패: 본 요청 0 · 「5번 중 4번째 실행, 「login」 스텝: 상태 코드 검증 실패 (401)」 · 리포트·CSV·XLSX 200 · Jennifer를 켠 run은 수집 기록 없음(404 — 화면은 「기록 없음」으로 다룬다).
+  - 준비 중 중단: 부하기 둘이 바로 유휴 · 본 요청 0 · 다음 run 정상.
+  - `Connection: close`: 준비 스텝에만 = 로그인 200에 연결 200(없으면 10)·짝 같음 · 본 스텝에만, 초당 50·30초 = 1,500건에 연결 1,500·오류 0.
+  - `RUST_LOG=debug` 로그 네 개(약 30만 줄)와 DB 둘에 응답기가 준 토큰·쿠키 글자 0건.
+  - 메모리: 벌 하나 1 MiB 대 2 KiB(슬롯 1,000) 부하기 최고 95.9 대 93.3 MiB(한도 +64) · 초당 2,000 × 180초 60초 90.4 → 175초 90.6 MiB(한도 +32) · 벌 10,000개 × 2 KiB 준비 0.43초, 컨트롤러 21.0 → 73.3 MiB(한도 +128), 둘째 run 추가 1.7 MiB(한도 16).
+  - 요청당 부하기 CPU: 키 없는 run `/perf-ab`(기준 `f2a740ad`, VU 50·20초 × 6) 26.91 대 26.55µs · `once` 대 같은 토큰을 변수로 둔 run VU 50 27.34 대 27.34µs · VU 1,000 27.66 대 27.64µs — 모두 범위가 겹쳐 변화 없음.
+  - **보지 못한 것**: 진짜 서로 다른 PC(LAN 너머) · Windows · K8s 부하기 · 실제 로그인 서버 · 화면(조각 B).
+- **(8) 릴리즈 노트 줄**: 조각 B가 들어간 뒤에 쓴다. 고친 버그 둘((1))은 그때 함께 넣는다.
