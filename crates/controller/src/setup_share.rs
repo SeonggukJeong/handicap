@@ -86,12 +86,13 @@ pub fn prep_bindings(scenario: &Scenario, bindings: &[&DataBinding]) -> Vec<bool
 }
 
 /// 준비 스텝을 돌릴 횟수 K. `Once` = 1, `PerRow` = `min(준비 바인딩 행 수의 최댓값, units)`.
+/// 늘 1 이상이다 — 검사를 거치지 않은 0행 바인딩은 한 번 실행되어 「행을 읽지 못함」으로 실패한다.
 pub fn setup_run_count(share: SetupShare, prep_row_counts: &[u64], units: u32) -> u32 {
     match share {
         SetupShare::Once => 1,
         SetupShare::PerRow => {
             let rows = prep_row_counts.iter().copied().max().unwrap_or(0);
-            rows.min(u64::from(units)) as u32
+            rows.min(u64::from(units)).max(1) as u32
         }
     }
 }
@@ -282,6 +283,13 @@ steps:
         assert_eq!(setup_run_count(SetupShare::PerRow, &[3, 7], 50), 7);
         assert_eq!(setup_run_count(SetupShare::Once, &[5], 200), 1);
         assert_eq!(setup_run_count(SetupShare::Once, &[], 200), 1);
+    }
+
+    #[test]
+    fn setup_run_count_is_at_least_one() {
+        assert_eq!(setup_run_count(SetupShare::PerRow, &[0], 200), 1);
+        assert_eq!(setup_run_count(SetupShare::PerRow, &[], 200), 1);
+        assert_eq!(setup_run_count(SetupShare::PerRow, &[5], 0), 1);
     }
 
     #[test]

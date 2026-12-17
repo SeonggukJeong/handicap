@@ -4,12 +4,20 @@ use axum::http::StatusCode;
 use handicap_engine::{Scenario, Step, ThinkTime};
 use handicap_proto::v1 as pb;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio_util::sync::CancellationToken;
 
 use crate::api::scenarios::think_time_in_range;
 use crate::app::AppState;
-use crate::binding::{BindingPolicy, collect_var_names};
+use crate::binding::{BindingPolicy, DataBinding, Mapping, collect_var_names};
 use crate::error::ApiError;
-use crate::grpc::coordinator::{AbortOutcome, pool_clock_max_age_ms};
+use crate::grpc::coordinator::{AbortOutcome, SetupGuard, pool_clock_max_age_ms};
+use crate::setup_run::{
+    self, PrepSource, SetupEnd, SetupPlan, SetupSummary, save_stats, sqlx_error_kind,
+};
+use crate::setup_share::{SetupShare, prep_bindings, setup_run_count};
 use crate::store::datasets;
 use crate::store::runs::{self, Profile, RunStatus};
 use crate::store::scenarios;
@@ -60,7 +68,8 @@ pub struct RunResponse {
     /// 계단 run 실행 중 요약 — `GET /api/runs/{id}`가 running 계단 run에만 싣는다(아니면 키 생략).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_stop_live: Option<crate::stair_live::LiveState>,
-    /// 실행 중 run의 준비 구간 VU 결과 합 — `GET /api/runs/{id}`가 running이고 행이 있을 때만(아니면 키 생략).
+    /// `GET /api/runs/{id}`만 채운다: 부하 전에 준비 중인 pending run의 진행 수, 또는 running run의
+    /// 준비 구간 결과 합(행이 있을 때만). 그 밖은 키 생략.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup_live: Option<SetupLive>,
     /// 실행 중 run의 부하기 상태 — `GET /api/runs/{id}`가 running이고 구성원 줄이 있을 때만(아니면 키 생략).
@@ -77,6 +86,9 @@ pub struct SetupLive {
     pub ok: u64,
     pub failed: u64,
     pub interrupted: u64,
+    /// 부하 전에 준비 중일 때만: 준비를 실행할 횟수.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
 }
 
 pub(crate) fn loop_cap_ok(cap: u32, max: u32) -> bool {
@@ -659,20 +671,34 @@ fn pool_unique_floor_violation(
     })
 }
 
-/// Pool 경로 두 분기 공통 — 「본문까지」 run이 옛 부하기(본문까지를 재지 못함)를 예약했으면
-/// 실패 글. unique floor 검사 뒤·enqueue *전* 호출. 「헤더까지」 run은 풀을 보지 않는다.
+/// Pool 경로 두 분기 공통 — 예약한 부하기 중 이 run을 할 수 없는 옛 부하기가 있으면 실패 글:
+/// 「본문까지」 run인데 본문까지를 재지 못하거나, 준비 결과를 나눠 보내는 run(`shares_setup`)인데
+/// 그것을 받지 못하는 것. unique floor 검사 뒤·enqueue *전* 호출. 둘 다 아닌 run은 풀을 보지 않는다.
 async fn pool_old_worker_violation(
     coord: &crate::grpc::coordinator::CoordinatorState,
     profile: &Profile,
+    shares_setup: bool,
     reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
 ) -> Option<String> {
     use crate::latency_basis::LatencyBasis;
-    if LatencyBasis::of(profile) != LatencyBasis::Body {
+    let body = LatencyBasis::of(profile) == LatencyBasis::Body;
+    if !body && !shares_setup {
         return None;
     }
     let ids: Vec<String> = reserved.iter().map(|(id, _)| id.clone()).collect();
-    let old = coord.pool_workers_without_body(&ids).await;
-    (!old.is_empty()).then(|| crate::grpc::coordinator::old_worker_message(&old))
+    if body {
+        let old = coord.pool_workers_without_body(&ids).await;
+        if !old.is_empty() {
+            return Some(crate::grpc::coordinator::old_worker_message(&old));
+        }
+    }
+    if shares_setup {
+        let old = coord.pool_workers_without_bundles(&ids).await;
+        if !old.is_empty() {
+            return Some(crate::grpc::coordinator::old_worker_setup_message(&old));
+        }
+    }
+    None
 }
 
 const STARTUP_MARGIN: u64 = 15;
@@ -828,19 +854,48 @@ struct Launch {
     total_vus: u32,
     startup_grace: std::time::Duration,
     backstop_total: std::time::Duration,
+    /// 준비를 부하 전에 컨트롤러가 실행하는 run이면 그 재료. `spawn_run`이 꺼내 쓴다.
+    setup: Option<SetupInputs>,
 }
+
+/// 부하 전에 실행할 준비의 재료. 값을 담고 있어 `Debug`가 없다.
+struct SetupInputs {
+    share: SetupShare,
+    /// `setup`이 그대로 있고 think는 부하기에 보내는 것과 같게 처리한 시나리오.
+    scenario: Arc<Scenario>,
+    /// 준비 스텝이 쓰는 데이터 — 부하기에는 보내지 않는다.
+    prep: Vec<(DataBinding, datasets::DatasetMeta)>,
+    /// 나머지 바인딩의 고정값.
+    literals: BTreeMap<String, String>,
+    /// 준비를 실행할 횟수(1 이상).
+    count: u32,
+}
+
+type ReservedWorkers = Vec<(String, crate::grpc::coordinator::WorkerTx)>;
 
 /// `reserve_workers`의 결과. 풀이면 예약한 워커와(용량 배분 경로만) 워커별 몫.
 enum Reserved {
     NotPool,
     Pool {
-        workers: Vec<(String, crate::grpc::coordinator::WorkerTx)>,
+        workers: ReservedWorkers,
         counts: Option<Vec<(u32, u32)>>,
     },
 }
 
-/// 검증된 run을 발사: insert → data_binding 해석 → enqueue → dispatch.
-/// 풀 사전 실패·배정 실패·dispatch 실패(생성 실패)는 `fail_run_start` 하나를 지난다: 코디네이터 항목을
+impl Reserved {
+    /// 예약한 부하기(풀이 아니면 빈 목록).
+    fn workers(&self) -> &[(String, crate::grpc::coordinator::WorkerTx)] {
+        match self {
+            Reserved::NotPool => &[],
+            Reserved::Pool { workers, .. } => workers,
+        }
+    }
+}
+
+/// 검증된 run을 발사: insert → 배정 만들기 → 부하기 예약 → enqueue → dispatch.
+/// `setup_share` run은 예약까지만 하고 `pending`인 행을 돌려준다 — 준비와 부하 시작은
+/// 백그라운드(`spawn_prepare`)가 한다.
+/// 배정 만들기·풀 사전 실패·배정 실패·dispatch 실패(생성 실패)는 `fail_run_start` 하나를 지난다: 코디네이터 항목을
 /// 정리하고 활성 run만 failed로 마크한 뒤 Err, 행이 이미 aborted면 그 행을 Ok로 돌려준다. REST `create`(권위 게이트 통과 후 호출)와 스케줄러
 /// 루프(34b)가 공유한다. `validated_metas`는 `validate_run_config`가 돌려준
 /// 검증된 dataset meta(TOCTOU 회피 재사용) — `profile.data_bindings()`와 같은
@@ -884,15 +939,30 @@ pub(crate) async fn spawn_run(
         label,
     )
     .await?;
-    start_jennifer(state, &row.id, profile);
-    let launch = build_launch(
+    let mut launch = match build_launch(
         state,
         &scenario.yaml,
         profile,
         validated_metas,
         env,
         &row.id,
-    );
+    ) {
+        Ok(l) => l,
+        Err(err) => {
+            return fail_run_start(
+                &state.coord,
+                &state.db,
+                &row.id,
+                SETUP_INTERNAL_ERROR_MSG,
+                err,
+                StartFailedAt::BeforeEnqueue,
+            )
+            .await;
+        }
+    };
+    if launch.setup.is_none() {
+        start_jennifer(state, &row.id, profile);
+    }
     let reserved = match reserve_workers(state, &row.id, profile, &launch, force).await {
         Ok(r) => r,
         Err((msg, err)) => {
@@ -907,7 +977,277 @@ pub(crate) async fn spawn_run(
             .await;
         }
     };
-    begin_load(state, row, launch, reserved).await
+    let Some(setup) = launch.setup.take() else {
+        return begin_load(state, row, launch, reserved, None).await;
+    };
+    let guard = Arc::new(state.coord.setup_begin(&row.id, setup.count));
+    if let Some(done) = row_if_no_longer_pending(state, &row.id, reserved.workers()).await? {
+        return Ok(done);
+    }
+    spawn_prepare(
+        state.clone(),
+        SetupJob {
+            row: row.clone(),
+            launch,
+            reserved,
+            profile: profile.clone(),
+            setup,
+            guard,
+            enqueued: Arc::new(AtomicBool::new(false)),
+        },
+    );
+    Ok(row)
+}
+
+/// 백그라운드 준비 하나.
+struct SetupJob {
+    row: runs::RunRow,
+    launch: Launch,
+    reserved: Reserved,
+    profile: Profile,
+    setup: SetupInputs,
+    /// 바깥 태스크도 하나 쥔다 — 안쪽이 패닉해도 정리가 끝난 뒤에야 버려진다.
+    guard: Arc<SetupGuard>,
+    /// `begin_load`에 들어갔다: 이 뒤의 정리는 예약만 푸는 것으로 모자란다.
+    enqueued: Arc<AtomicBool>,
+}
+
+/// 준비 작업을 띄우고 지켜본다. 안쪽이 패닉하면 부하기를 풀고 run을 실패로 끝낸다.
+fn spawn_prepare(state: AppState, job: SetupJob) {
+    let run_id = job.row.id.clone();
+    let guard = job.guard.clone();
+    let enqueued = job.enqueued.clone();
+    // 예약 목록 사본이 송신자를 쥐므로 부하기 스트림은 `begin_load`가 끝날 때까지 열려 있다.
+    let held = job.reserved.workers().to_vec();
+    tokio::spawn(async move {
+        if tokio::spawn(prepare_then_load(state.clone(), job))
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        // JoinError에는 패닉 글이 들어 있을 수 있어 싣지 않는다.
+        tracing::error!(%run_id, "setup task panicked");
+        if enqueued.load(Ordering::SeqCst) {
+            state
+                .coord
+                .cancel_dispatch_and_release(&run_id, &held)
+                .await;
+        } else {
+            state.coord.release_pool_reservation(&run_id, &held).await;
+        }
+        if let Err(e) =
+            runs::mark_failed_if_active(&state.db, &run_id, SETUP_INTERNAL_ERROR_MSG).await
+        {
+            tracing::warn!(%run_id, kind = sqlx_error_kind(&e), "run could not be marked failed after setup panic");
+        }
+        drop(guard);
+    });
+}
+
+/// 준비를 실행하고, 성공하면 그 결과로 부하를 시작한다.
+///
+/// `begin_load`를 부르지 않고 끝나는 길은 모두 예약 풀기 → `mark_saved` → (이 코드가 정할
+/// 때만) 행 상태 순서다. 중단 토큰이 켜져 끝날 때는 행을 건드리지 않는다.
+async fn prepare_then_load(state: AppState, job: SetupJob) {
+    let SetupJob {
+        row,
+        mut launch,
+        reserved,
+        profile,
+        setup,
+        guard,
+        enqueued,
+    } = job;
+    let run_id = row.id.clone();
+    let token = guard.cancel_token();
+    let plan = setup_plan(&state.db, &launch.assignment, setup);
+    let (summary, left) = run_setup(plan, &guard, reserved.workers()).await;
+    if let Err(e) = save_stats(&state.db, &run_id, &summary).await {
+        tracing::warn!(%run_id, kind = sqlx_error_kind(&e), "setup stats write failed");
+    }
+    let outcome = match (left, summary.end) {
+        (Some(name), _) => Err(worker_left_message(&name)),
+        (None, SetupEnd::Failed(text)) => Err(text),
+        (None, SetupEnd::Ready(bundles)) if !bundles.is_empty() => {
+            match state
+                .coord
+                .lost_reservation(&run_id, reserved.workers())
+                .await
+            {
+                Some(name) => Err(worker_left_message(&name)),
+                None => Ok(bundles),
+            }
+        }
+        (None, SetupEnd::Ready(_) | SetupEnd::Cancelled) => {
+            Err(SETUP_INTERNAL_ERROR_MSG.to_string())
+        }
+    };
+    // 앱 종료는 부하기 채널도 닫는다 — 토큰을 맨 나중에 봐야 그것을 「빠짐」으로 적지 않는다.
+    let cancelled = token.is_cancelled();
+    let bundles = match outcome {
+        Ok(bundles) if !cancelled => bundles,
+        other => {
+            state
+                .coord
+                .release_pool_reservation(&run_id, reserved.workers())
+                .await;
+            guard.mark_saved();
+            if let (Err(reason), false) = (other, cancelled) {
+                fail_after_setup(&state, &run_id, &reason).await;
+            }
+            return;
+        }
+    };
+    start_jennifer(&state, &run_id, &profile);
+    launch.assignment.setup_bundles = Some(bundles);
+    #[cfg(test)]
+    state
+        .coord
+        .run_setup_test_hook(crate::grpc::coordinator::SetupHookAt::BeforeEnqueue)
+        .await;
+    enqueued.store(true, Ordering::SeqCst);
+    if begin_load(&state, row, launch, reserved, Some(&token))
+        .await
+        .is_err()
+    {
+        // 사유는 `begin_load`가 run의 message에 남겼다.
+        tracing::warn!(%run_id, "load did not start after setup");
+    }
+    #[cfg(test)]
+    state
+        .coord
+        .run_setup_test_hook(crate::grpc::coordinator::SetupHookAt::AfterBeginLoad)
+        .await;
+}
+
+/// 준비 뒤의 실패로 run을 끝낸다. 응답할 곳이 없어 돌아오는 행·오류는 버린다.
+async fn fail_after_setup(state: &AppState, run_id: &str, reason: &str) {
+    let failed = fail_run_start(
+        &state.coord,
+        &state.db,
+        run_id,
+        reason,
+        ApiError::Internal(anyhow::anyhow!("setup failed")),
+        StartFailedAt::BeforeEnqueue,
+    )
+    .await;
+    if let Err(ApiError::Db(e)) = failed {
+        tracing::warn!(%run_id, kind = sqlx_error_kind(&e), "run could not be marked failed after setup");
+    }
+}
+
+fn worker_left_message(name: &str) -> String {
+    format!("준비하는 동안 부하기 {name}이(가) 빠져 부하를 시작하지 않았습니다")
+}
+
+/// 준비를 실행하면서 예약한 부하기가 빠지는지 본다. 빠지면 준비를 끊고 그 이름을 함께 준다.
+async fn run_setup(
+    plan: SetupPlan,
+    guard: &SetupGuard,
+    reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
+) -> (SetupSummary, Option<String>) {
+    let cancel = guard.cancel_token().child_token();
+    let running = setup_run::execute(&plan, &cancel, || guard.one_done());
+    tokio::pin!(running);
+    tokio::select! {
+        biased;
+        summary = &mut running => (summary, None),
+        name = first_closed(reserved) => {
+            cancel.cancel();
+            (running.await, Some(name))
+        }
+    }
+}
+
+/// 예약한 부하기 중 먼저 채널이 닫히는 것의 이름. 예약이 없으면 끝나지 않는다.
+async fn first_closed(reserved: &[(String, crate::grpc::coordinator::WorkerTx)]) -> String {
+    if reserved.is_empty() {
+        return std::future::pending().await;
+    }
+    let waits = reserved.iter().map(|(id, tx)| {
+        Box::pin(async move {
+            tx.closed().await;
+            id.clone()
+        })
+    });
+    futures::future::select_all(waits).await.0
+}
+
+/// 준비 실행 계획. 요청 제한 시간·연결 제한 시간·응답 시간 기준은 부하기가 배정을 읽는 규칙과 같다.
+fn setup_plan(
+    db: &crate::store::Db,
+    assignment: &crate::grpc::coordinator::PendingAssignment,
+    setup: SetupInputs,
+) -> SetupPlan {
+    let SetupInputs {
+        share,
+        scenario,
+        prep,
+        literals,
+        count,
+    } = setup;
+    let p = &assignment.profile;
+    let http_timeout = std::time::Duration::from_secs(match p.http_timeout_seconds {
+        0 => 30,
+        s => u64::from(s),
+    });
+    let connect_timeout = p
+        .connect_timeout_seconds
+        .filter(|s| *s > 0)
+        .map(|s| std::time::Duration::from_secs(u64::from(s)));
+    let basis = match p.latency_basis {
+        1 => handicap_engine::LatencyBasis::Body,
+        _ => handicap_engine::LatencyBasis::Header,
+    };
+    let prep_vars: Vec<String> = prep
+        .iter()
+        .flat_map(|(b, _)| b.mappings.iter())
+        .map(|m| match m {
+            Mapping::Column { var, .. } | Mapping::Literal { var, .. } => var.clone(),
+        })
+        .collect();
+    let keep = handicap_engine::names_kept_for_main(&scenario, &prep_vars);
+    let step_names = scenario
+        .setup_steps()
+        .iter()
+        .filter_map(|s| match s {
+            Step::Http(h) => Some((h.id.clone(), h.name.clone())),
+            _ => None,
+        })
+        .collect();
+    let env = assignment
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    SetupPlan {
+        runner: handicap_engine::SetupRunner::new(
+            scenario,
+            env,
+            http_timeout,
+            connect_timeout,
+            basis,
+        ),
+        share,
+        count,
+        keep,
+        literals,
+        db: db.clone(),
+        prep: prep
+            .into_iter()
+            .map(|(b, meta)| PrepSource {
+                dataset_id: b.dataset_id,
+                mappings: b.mappings,
+                row_count: meta.row_count.max(0) as u64,
+            })
+            .collect(),
+        step_names,
+        cookies_max_count: setup_run::BUNDLE_COOKIES_MAX_COUNT,
+        cookies_max: setup_run::BUNDLE_COOKIES_MAX_BYTES,
+        bundle_max: setup_run::BUNDLE_MAX_BYTES,
+        total_max: setup_run::BUNDLES_TOTAL_MAX_BYTES,
+    }
 }
 
 /// Jennifer 연결 설정이 있으면 수집 작업을 띄운다(없으면 아무 일 없음).
@@ -927,7 +1267,27 @@ fn start_jennifer(state: &AppState, run_id: &str, profile: &Profile) {
     }
 }
 
+/// 준비를 나눠 쓰는 run이면 (방식, 부하기에 보낼 것과 같은 think 처리를 한 시나리오).
+/// 키가 없으면 시나리오를 읽지 않는다. 준비 스텝이 없으면 `None`.
+fn shared_setup_of(
+    worker_yaml: &str,
+    profile: &Profile,
+) -> Result<Option<(SetupShare, Scenario)>, ApiError> {
+    let Some(share) = SetupShare::of(profile) else {
+        return Ok(None);
+    };
+    let scenario = Scenario::from_yaml(worker_yaml).map_err(|_| setup_internal_error())?;
+    Ok((!scenario.setup_steps().is_empty()).then_some((share, scenario)))
+}
+
+/// 시나리오 내용이 섞이지 않는 고정 글의 500.
+fn setup_internal_error() -> ApiError {
+    ApiError::Internal(anyhow::anyhow!(SETUP_INTERNAL_ERROR_MSG))
+}
+
 /// 배정과 그 시작 값(워커 수·총 VU·기한)을 한 번에 만든다. DB·잠금을 만지지 않는다.
+/// 준비를 나눠 쓰는 run이면 준비 스텝과 그 데이터를 배정에서 빼 `Launch.setup`에 담는다 —
+/// 시나리오를 읽거나 다시 쓰지 못하면 준비가 든 원본을 보내지 않고 오류다(그 밖의 run은 늘 `Ok`).
 fn build_launch(
     state: &AppState,
     scenario_yaml: &str,
@@ -935,7 +1295,21 @@ fn build_launch(
     metas: Vec<datasets::DatasetMeta>,
     env: &std::collections::HashMap<String, String>,
     run_id: &str,
-) -> Launch {
+) -> Result<Launch, ApiError> {
+    // open-loop think 무시(§B21 ②): 워커-전송 복사본에서만 think strip. 스냅샷
+    // (runs::insert(&scenario.yaml))은 원본 유지 — 리포트 스텝 라벨·retry drift 정본.
+    let mut worker_yaml = maybe_strip_think(scenario_yaml, profile);
+    let shared = shared_setup_of(&worker_yaml, profile)?;
+    let bindings = profile.data_bindings();
+    let is_prep = match &shared {
+        Some((_, scenario)) => prep_bindings(scenario, &bindings),
+        None => vec![false; bindings.len()],
+    };
+    if let Some((_, scenario)) = &shared {
+        let mut main_only = scenario.clone();
+        main_only.setup = None;
+        worker_yaml = main_only.to_yaml().map_err(|_| setup_internal_error())?;
+    }
     // Resolve each binding for the workers (spec §4/§7): proto policy, a
     // deterministic seed folded from the run id, and the sliced row count.
     // Reuses the metas validate_run_config already fetched — no second DB call.
@@ -943,11 +1317,14 @@ fn build_launch(
     // is the single source of order — validate iterated it identically), so the
     // zip aligns each binding with its own meta.
     let seed = fold_seed(run_id);
-    let data_bindings: Vec<crate::grpc::coordinator::PendingDataBinding> = profile
-        .data_bindings()
+    let (prep, sent): (Vec<_>, Vec<_>) = bindings
         .iter()
         .zip(metas)
-        .map(|(b, meta)| {
+        .zip(is_prep)
+        .partition(|(_, prep)| *prep);
+    let data_bindings: Vec<crate::grpc::coordinator::PendingDataBinding> = sent
+        .iter()
+        .map(|((b, meta), _)| {
             let (policy, row_count) = match b.policy {
                 BindingPolicy::PerVu => {
                     // closed-loop: one row per VU; open-loop: one row per slot
@@ -989,10 +1366,6 @@ fn build_launch(
         })
         .collect();
 
-    // open-loop think 무시(§B21 ②): 워커-전송 복사본에서만 think strip. 스냅샷
-    // (runs::insert(&scenario.yaml))은 원본 유지 — 리포트 스텝 라벨·retry drift 정본.
-    let worker_yaml = maybe_strip_think(scenario_yaml, profile);
-
     // Enqueue the assignment so the coordinator can hand shards to N workers.
     let assignment = crate::grpc::coordinator::PendingAssignment {
         scenario_yaml: worker_yaml,
@@ -1002,10 +1375,9 @@ fn build_launch(
         stair: profile.stair.clone(),
         setup_bundles: None,
     };
-    // Per-run liveness grace (G1a). Computed from the proto Profile BEFORE
-    // `assignment` is moved into any enqueue branch. startup-A = floor (CLI ?? 90s)
-    // raised to HTTP-timeout + margin + leading idle; backstop-B = engine run
-    // duration + CLI grace (?? 120s).
+    // Per-run liveness grace (G1a), computed from the proto Profile. startup-A =
+    // floor (CLI ?? 90s) raised to HTTP-timeout + margin + leading idle;
+    // backstop-B = engine run duration + CLI grace (?? 120s).
     let startup_floor = std::time::Duration::from_secs(state.settings.run_startup_grace_seconds());
     let backstop_grace =
         std::time::Duration::from_secs(state.settings.run_backstop_grace_seconds());
@@ -1029,13 +1401,37 @@ fn build_launch(
     } else {
         profile.vus
     };
-    Launch {
+    let setup = shared.map(|(share, scenario)| {
+        let rows: Vec<u64> = prep
+            .iter()
+            .map(|((_, meta), _)| meta.row_count.max(0) as u64)
+            .collect();
+        SetupInputs {
+            share,
+            scenario: Arc::new(scenario),
+            count: setup_run_count(share, &rows, total_vus),
+            literals: sent
+                .iter()
+                .flat_map(|((b, _), _)| b.mappings.iter())
+                .filter_map(|m| match m {
+                    Mapping::Literal { var, value } => Some((var.clone(), value.clone())),
+                    Mapping::Column { .. } => None,
+                })
+                .collect(),
+            prep: prep
+                .into_iter()
+                .map(|((b, meta), _)| ((*b).clone(), meta))
+                .collect(),
+        }
+    });
+    Ok(Launch {
         assignment,
         n,
         total_vus,
         startup_grace,
         backstop_total,
-    }
+        setup,
+    })
 }
 
 /// Pool mode: use the always-on worker pool instead of spawning new workers.
@@ -1056,7 +1452,6 @@ async fn reserve_workers(
     let (workers, counts) = if !force {
         // Capacity-aware path (R2/R13): worker_cap limits worker count, slot_total is
         // the concurrency demand (max_in_flight for open-loop, vus for closed-loop).
-        // total_vus local (lines above) == concurrency_demand() for all modes — single source.
         match state
             .coord
             .reserve_idle_pool_capacity(
@@ -1107,15 +1502,17 @@ async fn reserve_workers(
         let msg = "연결된 LAN 워커가 없습니다 — 워커를 1대 이상 띄우세요".to_string();
         return Err((msg.clone(), ApiError::BadRequest(msg)));
     }
-    // R14: unique floor — reject before enqueue (assignment moved in).
-    // Release reservation first so workers return to idle without reconnecting.
+    // R14: unique floor — reject before enqueue. Release reservation first so workers return to idle without reconnecting.
     if let Some((rows, n)) = pool_unique_floor_violation(&launch.assignment, n_pool) {
         let msg =
             format!("unique 데이터셋 행 수가 풀 워커 수보다 적습니다: rows={rows} < workers={n}");
         state.coord.release_pool_reservation(run_id, &workers).await;
         return Err((msg.clone(), ApiError::BadRequest(msg)));
     }
-    if let Some(msg) = pool_old_worker_violation(&state.coord, profile, &workers).await {
+    let shares_setup = launch.setup.is_some();
+    if let Some(msg) =
+        pool_old_worker_violation(&state.coord, profile, shares_setup, &workers).await
+    {
         state.coord.release_pool_reservation(run_id, &workers).await;
         return Err((msg.clone(), ApiError::BadRequest(msg)));
     }
@@ -1123,12 +1520,13 @@ async fn reserve_workers(
 }
 
 /// `enqueue` → 그 사이 중단 확인 → 풀 배정 또는 워커 dispatch. 풀이면 `enqueue`의 워커 수는
-/// 예약한 워커 수, 아니면 fan-out 수 `launch.n`.
+/// 예약한 워커 수, 아니면 fan-out 수 `launch.n`. `cancel`은 부하 전에 준비한 run의 중단 토큰이다.
 async fn begin_load(
     state: &AppState,
     row: runs::RunRow,
     launch: Launch,
     reserved: Reserved,
+    cancel: Option<&CancellationToken>,
 ) -> Result<runs::RunRow, ApiError> {
     let Launch {
         assignment,
@@ -1136,6 +1534,7 @@ async fn begin_load(
         total_vus,
         startup_grace,
         backstop_total,
+        setup: _,
     } = launch;
     match reserved {
         Reserved::Pool { workers, counts } => {
@@ -1151,7 +1550,7 @@ async fn begin_load(
                     backstop_total,
                 )
                 .await;
-            if let Some(done) = row_if_no_longer_pending(state, &row.id, &workers).await? {
+            if let Some(done) = stopped_before_work(state, &row, &workers, cancel).await? {
                 return Ok(done);
             }
             if state
@@ -1181,7 +1580,7 @@ async fn begin_load(
                     backstop_total,
                 )
                 .await;
-            if let Some(done) = row_if_no_longer_pending(state, &row.id, &[]).await? {
+            if let Some(done) = stopped_before_work(state, &row, &[], cancel).await? {
                 return Ok(done);
             }
         }
@@ -1234,16 +1633,21 @@ pub async fn create(
     validate_step_criteria_targets(&body.profile, &scenario.yaml).map_err(ApiError::BadRequest)?;
     let label = normalize_label(body.label).map_err(ApiError::BadRequest)?;
 
-    let row = spawn_run(
-        &state,
-        &scenario,
-        &body.profile,
-        validated_meta,
-        &body.env,
-        q.force,
-        label.as_deref(),
-    )
-    .await?;
+    // 클라이언트가 끊으면 이 핸들러는 버려진다 — 따로 띄운 태스크라 run 시작은 끝까지 간다.
+    let row = tokio::spawn(async move {
+        spawn_run(
+            &state,
+            &scenario,
+            &body.profile,
+            validated_meta,
+            &body.env,
+            q.force,
+            label.as_deref(),
+        )
+        .await
+    })
+    .await
+    .map_err(|_| ApiError::Internal(anyhow::anyhow!(RUN_START_INTERNAL_ERROR_MSG)))??;
 
     Ok((StatusCode::CREATED, Json(to_response(row, None))))
 }
@@ -1266,6 +1670,22 @@ pub async fn get(
             handicap_engine::Section::Setup.as_str(),
         )
         .await?
+        .map(|t| SetupLive {
+            ok: t.ok.max(0) as u64,
+            failed: t.failed.max(0) as u64,
+            interrupted: t.interrupted.max(0) as u64,
+            total: None,
+        })
+    } else if row.status == RunStatus::Pending {
+        state
+            .coord
+            .setup_progress(&id)
+            .map(|(done, total)| SetupLive {
+                ok: u64::from(done),
+                failed: 0,
+                interrupted: 0,
+                total: Some(total),
+            })
     } else {
         None
     };
@@ -1286,11 +1706,7 @@ pub async fn get(
     resp.reports_pending = super::worker_refs::worker_refs(&state.db, &id, &pending).await;
     resp.worker_health_live = worker_health_live;
     resp.auto_stop_live = live;
-    resp.setup_live = setup_live.map(|t| SetupLive {
-        ok: t.ok.max(0) as u64,
-        failed: t.failed.max(0) as u64,
-        interrupted: t.interrupted.max(0) as u64,
-    });
+    resp.setup_live = setup_live;
     Ok(Json(resp))
 }
 
@@ -2089,6 +2505,11 @@ pub async fn list_for_scenario(
 
 const POOL_ASSIGN_FAILED_MSG: &str = "풀 워커 배정 실패(워커 이탈) — 재시도하세요";
 const RUN_START_READ_FAILED_MSG: &str = "실행 시작 확인 중 저장소 읽기에 실패했습니다";
+const RUN_START_INTERNAL_ERROR_MSG: &str = "실행을 시작하다 내부 오류가 발생했습니다";
+const SETUP_INTERNAL_ERROR_MSG: &str =
+    "준비 스텝을 실행하다 내부 오류가 발생하여 부하를 시작하지 못했습니다";
+/// 준비 중인 run을 중단할 때 정리가 끝나기를 기다리는 최대 시간.
+const ABORT_SETUP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// 생성 실패가 `enqueue` 전인지 후인지.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2176,6 +2597,29 @@ async fn row_if_no_longer_pending(
     ))
 }
 
+/// `enqueue` 뒤, 부하기나 dispatcher에 일을 주기 전의 확인. 행이 더는 `pending`이 아니거나
+/// `cancel`이 켜졌으면 정리하고 그 행을 준다. 앱 종료는 행을 `pending`으로 둔 채 토큰만 켜므로
+/// 행만 봐서는 알 수 없다 — 그때 행은 건드리지 않는다.
+async fn stopped_before_work(
+    state: &AppState,
+    row: &runs::RunRow,
+    reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
+    cancel: Option<&CancellationToken>,
+) -> Result<Option<runs::RunRow>, ApiError> {
+    if let Some(done) = row_if_no_longer_pending(state, &row.id, reserved).await? {
+        return Ok(Some(done));
+    }
+    if !cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Ok(None);
+    }
+    state
+        .coord
+        .release_pool_reservation(&row.id, reserved)
+        .await;
+    state.coord.cancel_dispatch_failed(&row.id).await;
+    Ok(Some(row.clone()))
+}
+
 pub async fn abort_run(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -2188,6 +2632,9 @@ pub async fn abort_run(
             row.status.as_str()
         )));
     }
+    // 준비 중이면 통계가 저장되고 부하기가 풀린 뒤에 답한다. `abort`가 준비를 끝내면 표에서
+    // 빠지므로 먼저 받아 둔다.
+    let saved = state.coord.setup_saved(&id);
     let reason = match state.coord.abort(&id).await {
         AbortOutcome::NotStarted => Some(runs::ABORT_MSG_NOT_STARTED.to_string()),
         AbortOutcome::Marked {
@@ -2196,6 +2643,9 @@ pub async fn abort_run(
         } if registered < expected => Some(runs::abort_msg_partial(registered, expected)),
         _ => None,
     };
+    if let Some(saved) = saved {
+        let _ = tokio::time::timeout(ABORT_SETUP_WAIT, saved.cancelled()).await;
+    }
     if let Some(reason) = reason {
         if let Err(e) = runs::set_abort_reason_if_absent(&state.db, &id, &reason).await {
             tracing::warn!(run_id = %id, error = %e, "abort reason write failed; run is already aborted");
@@ -4881,6 +5331,705 @@ steps:
         let id = seed_run_with(&state, stair_profile(), RunStatus::Running, false).await;
         let v = get_json(&state, &id).await;
         assert!(!v.as_object().unwrap().contains_key("auto_stop_live"));
+    }
+
+    // ---- 준비를 부하 전에 실행하는 run (`setup_share`) ----
+    mod setup_share {
+        use super::*;
+        use crate::binding::Mapping;
+        use crate::grpc::coordinator::{SetupHookAction, SetupHookAt, SetupTestHook};
+        use handicap_proto::v1::server_message::Payload;
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        use tokio::sync::Notify;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const INTERNAL_TEXT: &str =
+            "준비 스텝을 실행하다 내부 오류가 발생하여 부하를 시작하지 못했습니다";
+        const ROW_READ_TEXT: &str = "데이터셋 행을 읽지 못해 부하를 시작하지 않았습니다";
+
+        fn token_ok() -> ResponseTemplate {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"token": "tok"}))
+        }
+
+        async fn login_server(reply: ResponseTemplate) -> MockServer {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/login"))
+                .respond_with(reply)
+                .mount(&server)
+                .await;
+            server
+        }
+
+        async fn logins(server: &MockServer) -> usize {
+            server.received_requests().await.unwrap().len()
+        }
+
+        /// 로그인 하나(본문에 `{{username}}`을 쓸지 고른다) + 토큰을 쓰는 본 스텝.
+        fn yaml(base: &str, login_extra: &str) -> String {
+            format!(
+                r#"version: 1
+name: t
+setup:
+  steps:
+    - {{ id: "01HX0000000000000000000001", name: login, type: http, request: {{ method: POST, url: "{base}/login"{login_extra} }}, assert: [{{ status: 200 }}], extract: [{{ var: token, from: body, path: "$.token" }}] }}
+steps:
+  - {{ id: "01HX0000000000000000000002", name: me, type: http, request: {{ method: GET, url: "{base}/me", headers: {{ Authorization: "Bearer {{{{token}}}}", X-Acct: "{{{{username}}}}" }} }}, assert: [] }}
+"#
+            )
+        }
+
+        fn plain_yaml(base: &str) -> String {
+            yaml(base, "")
+        }
+
+        fn row_yaml(base: &str) -> String {
+            yaml(base, r#", body: { json: { username: "{{username}}" } }"#)
+        }
+
+        /// 저장할 때의 파싱을 거치지 않고 글자 그대로 시나리오 행을 만든다.
+        async fn scenario_row(db: &crate::store::Db, yaml: &str) -> scenarios::ScenarioRow {
+            let mut row = plain_scenario(db).await;
+            row.yaml = yaml.to_string();
+            row
+        }
+
+        fn share_profile(share: &str, vus: u32) -> Profile {
+            let mut p = plain_profile(vus);
+            p.setup_share = Some(share.to_string());
+            p
+        }
+
+        async fn spawn(
+            state: &AppState,
+            scenario: &scenarios::ScenarioRow,
+            profile: &Profile,
+            metas: Vec<datasets::DatasetMeta>,
+        ) -> Result<runs::RunRow, ApiError> {
+            spawn_run(
+                state,
+                scenario,
+                profile,
+                metas,
+                &HashMap::new(),
+                false,
+                None,
+            )
+            .await
+        }
+
+        /// `cond`가 참이 될 때까지 5 ms마다 본다(최대 10초).
+        async fn eventually(what: &str, cond: impl AsyncFn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !cond().await {
+                assert!(Instant::now() < deadline, "10초 안에 안 됨: {what}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        async fn row_of(state: &AppState, id: &str) -> runs::RunRow {
+            runs::get(&state.db, id).await.unwrap().unwrap()
+        }
+
+        async fn wait_status(state: &AppState, id: &str, want: RunStatus) -> runs::RunRow {
+            eventually(want.as_str(), async || {
+                row_of(state, id).await.status == want
+            })
+            .await;
+            row_of(state, id).await
+        }
+
+        /// 준비 작업이 끝나 준비 중 표에서 빠질 때까지.
+        async fn wait_prepared(state: &AppState, id: &str) {
+            eventually("준비 작업 끝", async || {
+                state.coord.setup_progress(id).is_none()
+            })
+            .await;
+        }
+
+        async fn setup_totals(
+            state: &AppState,
+            id: &str,
+        ) -> Option<crate::store::section::SectionTotals> {
+            crate::store::section::section_outcome_totals(&state.db, id, "setup")
+                .await
+                .unwrap()
+        }
+
+        async fn assigned(state: &AppState) -> Vec<Option<String>> {
+            let snap = state.coord.pool_snapshot(tokio::time::Instant::now()).await;
+            assert_eq!(snap.len(), 2);
+            snap.into_iter().map(|w| w.assigned_run).collect()
+        }
+
+        async fn assert_idle_and_untouched(state: &AppState, rxs: &mut [WorkerRx]) {
+            assert_eq!(assigned(state).await, [None, None], "두 대 모두 유휴");
+            for rx in rxs.iter_mut() {
+                assert!(rx.try_recv().is_err(), "부하기에 보낸 것이 없어야 한다");
+            }
+        }
+
+        async fn next_assignment(rx: &mut WorkerRx) -> pb::RunAssignment {
+            let msg = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .expect("10초 안에 배정이 없다")
+                .expect("채널 닫힘")
+                .expect("메시지");
+            match msg.payload {
+                Some(Payload::Assignment(a)) => a,
+                _ => panic!("첫 메시지가 배정이 아니다"),
+            }
+        }
+
+        fn install_hook(state: &AppState, at: SetupHookAt, action: SetupHookAction) -> Arc<Notify> {
+            let reached = Arc::new(Notify::new());
+            *state.coord.setup_test_hook.lock().unwrap() = Some(SetupTestHook {
+                at,
+                action,
+                reached: reached.clone(),
+            });
+            reached
+        }
+
+        async fn reached(n: &Notify) {
+            tokio::time::timeout(Duration::from_secs(10), n.notified())
+                .await
+                .expect("10초 안에 그 자리에 닿지 않았다");
+        }
+
+        fn col(var: &str) -> Mapping {
+            Mapping::Column {
+                var: var.to_string(),
+                column: var.to_string(),
+            }
+        }
+
+        async fn users(db: &crate::store::Db, n: usize) -> datasets::DatasetMeta {
+            let rows: Vec<Vec<String>> = (0..n).map(|i| vec![format!("u{i}")]).collect();
+            let id = datasets::insert(db, "users", &["username".to_string()], &rows, 0)
+                .await
+                .unwrap();
+            datasets::get_meta(db, &id).await.unwrap().unwrap()
+        }
+
+        fn users_binding(meta: &datasets::DatasetMeta, policy: BindingPolicy) -> DataBinding {
+            DataBinding {
+                dataset_id: meta.id.clone(),
+                policy,
+                mappings: vec![col("username")],
+            }
+        }
+
+        fn per_row_profile(meta: &datasets::DatasetMeta, vus: u32) -> Profile {
+            let mut p = share_profile("per_row", vus);
+            p.data_bindings = vec![users_binding(meta, BindingPolicy::Unique)];
+            p
+        }
+
+        /// `setup_progress`가 준 값.
+        type Progress = Option<(u32, u32)>;
+
+        /// dispatch되는 순간 준비 중 표에 있었는지를 적는다.
+        struct ProbeDispatcher {
+            coord: CoordinatorState,
+            seen: Arc<std::sync::Mutex<Vec<Progress>>>,
+        }
+        #[async_trait::async_trait]
+        impl crate::dispatcher::WorkerDispatcher for ProbeDispatcher {
+            async fn dispatch(&self, run_id: &str, _worker_count: u32) -> anyhow::Result<()> {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(self.coord.setup_progress(run_id));
+                Ok(())
+            }
+            async fn cleanup(&self, _run_id: &str) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        #[tokio::test]
+        async fn without_share_never_registers_as_preparing() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let mut state = state_with(db, 100).await;
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            state.dispatcher = Arc::new(ProbeDispatcher {
+                coord: state.coord.clone(),
+                seen: seen.clone(),
+            });
+            let row = spawn(&state, &scenario, &plain_profile(1), vec![])
+                .await
+                .unwrap();
+            assert_eq!(*seen.lock().unwrap(), [None], "dispatch 한 번, 표에 없음");
+            assert_eq!(state.coord.setup_progress(&row.id), None);
+            assert_eq!(logins(&server).await, 0);
+        }
+
+        #[tokio::test]
+        async fn shared_run_returns_pending_then_dispatches_once() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, dispatches) = state_with_counting(db, 100).await;
+            let row = spawn(&state, &scenario, &share_profile("once", 3), vec![])
+                .await
+                .unwrap();
+            assert_eq!(row.status, RunStatus::Pending);
+            assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+            assert_eq!(state.coord.setup_progress(&row.id), Some((0, 1)));
+            wait_prepared(&state, &row.id).await;
+            assert_eq!(dispatches.load(Ordering::SeqCst), 1);
+            assert_eq!(logins(&server).await, 1);
+            let t = setup_totals(&state, &row.id).await.unwrap();
+            assert_eq!((t.ok, t.failed, t.interrupted), (1, 0, 0));
+        }
+
+        #[tokio::test]
+        async fn setup_failure_never_dispatches() {
+            let want = "준비 스텝에 실패해 부하를 시작하지 않았습니다. 「login」 스텝: 상태 코드 검증 실패 (401)";
+            for pool in [false, true] {
+                let db = crate::store::connect("sqlite::memory:").await.unwrap();
+                let server = login_server(ResponseTemplate::new(401)).await;
+                let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+                let (mut state, mut rxs) = if pool {
+                    pool_state_with_two_workers(db).await
+                } else {
+                    (state_with(db, 100).await, vec![])
+                };
+                let dispatches = Arc::new(AtomicUsize::new(0));
+                state.dispatcher = Arc::new(CountingDispatcher {
+                    dispatches: dispatches.clone(),
+                    cleanups: Arc::new(AtomicUsize::new(0)),
+                });
+                let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                    .await
+                    .unwrap();
+                let done = wait_status(&state, &row.id, RunStatus::Failed).await;
+                assert_eq!(done.message.as_deref(), Some(want), "pool={pool}");
+                assert_eq!(done.started_at, None);
+                assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+                let t = setup_totals(&state, &row.id).await.unwrap();
+                assert_eq!((t.ok, t.failed, t.interrupted), (0, 1, 0));
+                if pool {
+                    assert_idle_and_untouched(&state, &mut rxs).await;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn worker_yaml_has_no_setup_and_snapshot_keeps_it() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let text = plain_yaml(&server.uri()).replace(
+                "name: login,",
+                "name: login, think_time: { min_ms: 60000, max_ms: 60000 },",
+            );
+            assert!(text.contains("60000"));
+            let scenario = scenario_row(&db, &text).await;
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            let mut p = share_profile("once", 0);
+            p.target_rps = Some(4);
+            p.max_in_flight = Some(4);
+            p.apply_scenario_think_time = false;
+            let row = spawn(&state, &scenario, &p, vec![]).await.unwrap();
+            let a = tokio::time::timeout(Duration::from_secs(5), next_assignment(&mut rxs[0]))
+                .await
+                .expect("준비가 think time을 기다렸다");
+            let sent = Scenario::from_yaml(&a.scenario_yaml).unwrap();
+            assert!(sent.setup_steps().is_empty());
+            assert_eq!(sent.steps.len(), 1);
+            assert_eq!(a.setup_bundle_count, 1);
+            assert_eq!(row_of(&state, &row.id).await.scenario_yaml, text);
+        }
+
+        #[tokio::test]
+        async fn prep_binding_is_not_sent() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &row_yaml(&server.uri())).await;
+            let accounts = users(&db, 5).await;
+            let items_id = datasets::insert(
+                &db,
+                "items",
+                &["item".to_string()],
+                &[vec!["i0".to_string()], vec!["i1".to_string()]],
+                0,
+            )
+            .await
+            .unwrap();
+            let items = datasets::get_meta(&db, &items_id).await.unwrap().unwrap();
+            let mut p = per_row_profile(&accounts, 8);
+            p.data_bindings.insert(
+                0,
+                DataBinding {
+                    dataset_id: items_id,
+                    policy: BindingPolicy::IterSequential,
+                    mappings: vec![col("item")],
+                },
+            );
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            spawn(&state, &scenario, &p, vec![items, accounts])
+                .await
+                .unwrap();
+            let a = next_assignment(&mut rxs[0]).await;
+            assert_eq!(a.data_bindings.len(), 1);
+            assert_eq!(
+                a.data_bindings[0].policy,
+                pb::data_binding::Policy::IterSequential as i32
+            );
+            assert_eq!(a.data_bindings[0].row_count, 2);
+            assert_eq!(logins(&server).await, 5);
+        }
+
+        #[tokio::test]
+        async fn panic_before_enqueue_releases_and_fails() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            install_hook(&state, SetupHookAt::BeforeEnqueue, SetupHookAction::Panic);
+            let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                .await
+                .unwrap();
+            let done = wait_status(&state, &row.id, RunStatus::Failed).await;
+            assert_eq!(done.message.as_deref(), Some(INTERNAL_TEXT));
+            assert_idle_and_untouched(&state, &mut rxs).await;
+            wait_prepared(&state, &row.id).await;
+        }
+
+        #[tokio::test]
+        async fn panic_after_enqueue_keeps_assigned_worker() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            install_hook(&state, SetupHookAt::AfterBeginLoad, SetupHookAction::Panic);
+            let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                .await
+                .unwrap();
+            let done = wait_status(&state, &row.id, RunStatus::Failed).await;
+            assert_eq!(done.message.as_deref(), Some(INTERNAL_TEXT));
+            let mine = Some(row.id.clone());
+            assert_eq!(assigned(&state).await, [mine.clone(), mine]);
+            for rx in rxs.iter_mut() {
+                next_assignment(rx).await;
+                let mut aborted = false;
+                while let Ok(Ok(m)) = rx.try_recv() {
+                    aborted |= matches!(m.payload, Some(Payload::Abort(_)));
+                }
+                assert!(aborted, "배정받은 부하기는 Abort를 받는다");
+            }
+        }
+
+        /// 패닉해도 `saved`는 정리(부하기·행)가 끝난 뒤에 켜진다.
+        #[tokio::test]
+        async fn panic_marks_saved_after_cleanup() {
+            for at in [SetupHookAt::BeforeEnqueue, SetupHookAt::AfterBeginLoad] {
+                let db = crate::store::connect("sqlite::memory:").await.unwrap();
+                let server = login_server(token_ok()).await;
+                let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+                let (state, _rxs) = pool_state_with_two_workers(db).await;
+                install_hook(&state, at, SetupHookAction::Panic);
+                let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                    .await
+                    .unwrap();
+                let saved = state.coord.setup_saved(&row.id).expect("준비 중");
+                // 띄운 태스크에서, 메모리만 읽어 본다: 시험 본문은 다른 태스크가 모두 돈 뒤에야
+                // 깨고 DB를 읽으면 차례를 넘기므로, 그 사이에 정리가 끝나 순서를 가르지 못한다.
+                let watched = state.clone();
+                let held = tokio::spawn(async move {
+                    saved.cancelled().await;
+                    assigned(&watched).await
+                });
+                let held = tokio::time::timeout(Duration::from_secs(10), held)
+                    .await
+                    .expect("10초 안에 켜지지 않았다")
+                    .unwrap();
+                assert_eq!(
+                    held.iter().all(Option::is_none),
+                    at == SetupHookAt::BeforeEnqueue,
+                    "{at:?}"
+                );
+                assert_eq!(
+                    row_of(&state, &row.id).await.status,
+                    RunStatus::Failed,
+                    "{at:?}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn unreadable_launch_fails_the_run() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let scenario = scenario_row(&db, "version: 1\nname: t\nsteps: {SECRET").await;
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            match spawn(&state, &scenario, &share_profile("once", 2), vec![]).await {
+                Err(ApiError::Internal(e)) => assert_eq!(e.to_string(), INTERNAL_TEXT),
+                _ => panic!("Internal이어야 한다"),
+            }
+            let row = only_run(&state).await;
+            assert_eq!(row.status, RunStatus::Failed);
+            assert_eq!(row.message.as_deref(), Some(INTERNAL_TEXT));
+            assert_idle_and_untouched(&state, &mut rxs).await;
+        }
+
+        #[tokio::test]
+        async fn missing_row_releases_workers() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &row_yaml(&server.uri())).await;
+            let mut meta = users(&db, 2).await;
+            meta.row_count = 5;
+            let p = per_row_profile(&meta, 5);
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            let row = spawn(&state, &scenario, &p, vec![meta]).await.unwrap();
+            let done = wait_status(&state, &row.id, RunStatus::Failed).await;
+            assert_eq!(done.message.as_deref(), Some(ROW_READ_TEXT));
+            assert_idle_and_untouched(&state, &mut rxs).await;
+        }
+
+        /// 검사를 거치지 않은 0행 바인딩: 빈 벌 목록으로 부하를 시작하지 않는다.
+        #[tokio::test]
+        async fn zero_row_binding_never_starts_load() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &row_yaml(&server.uri())).await;
+            let meta = users(&db, 0).await;
+            assert_eq!(meta.row_count, 0);
+            let p = per_row_profile(&meta, 5);
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            let row = spawn(&state, &scenario, &p, vec![meta]).await.unwrap();
+            let done = wait_status(&state, &row.id, RunStatus::Failed).await;
+            assert_eq!(done.message.as_deref(), Some(ROW_READ_TEXT));
+            assert_eq!(logins(&server).await, 0);
+            assert_idle_and_untouched(&state, &mut rxs).await;
+        }
+
+        #[tokio::test]
+        async fn jennifer_starts_after_setup() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok().set_delay(Duration::from_secs(1))).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, _) = state_with_counting(db.clone(), 100).await;
+            let mut p = jennifer_profile();
+            p.setup_share = Some("once".to_string());
+            let row = spawn(&state, &scenario, &p, vec![]).await.unwrap();
+            let rows = async || {
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM run_jennifer WHERE run_id = ?")
+                    .bind(&row.id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            };
+            eventually("로그인 도착", async || logins(&server).await == 1).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(state.coord.setup_progress(&row.id), Some((0, 1)));
+            assert_eq!(rows().await, 0, "준비 중에는 수집하지 않는다");
+            eventually("수집 시작", async || rows().await == 1).await;
+        }
+
+        // ---- 중단과 앱 종료 ----
+
+        async fn abort_api(state: &AppState, id: &str) {
+            let code = abort_run(State(state.clone()), Path(id.to_string()))
+                .await
+                .expect("200");
+            assert_eq!(code, StatusCode::OK);
+        }
+
+        #[tokio::test]
+        async fn abort_while_preparing() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok().set_delay(Duration::from_secs(30))).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                .await
+                .unwrap();
+            eventually("로그인 도착", async || logins(&server).await == 1).await;
+            let started = Instant::now();
+            abort_api(&state, &row.id).await;
+            assert!(started.elapsed() < Duration::from_secs(2));
+            // 중단 API가 답한 시점에 통계가 있고 부하기가 유휴다 — 기다리지 않고 본다.
+            let t = setup_totals(&state, &row.id).await.expect("통계 행");
+            assert!(t.interrupted >= 1, "{t:?}");
+            assert_idle_and_untouched(&state, &mut rxs).await;
+            let done = row_of(&state, &row.id).await;
+            assert_eq!(done.status, RunStatus::Aborted);
+            assert_eq!(done.message.as_deref(), Some(runs::ABORT_MSG_NOT_STARTED));
+        }
+
+        #[tokio::test]
+        async fn abort_before_preparing_is_registered() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            abort_on_insert_trigger(&db).await;
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            let got = spawn(&state, &scenario, &share_profile("once", 2), vec![]).await;
+            let row = assert_prefail_aborted(&state, got).await;
+            assert_eq!(state.coord.setup_progress(&row.id), None);
+            assert_idle_and_untouched(&state, &mut rxs).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(logins(&server).await, 0);
+        }
+
+        /// `enqueue` 바로 앞에 세워 두고 `stop`을 한 뒤 놓아준다. 준비 작업이 끝난 뒤의 행과
+        /// (dispatch 수, 풀이면 수신 큐)를 준다.
+        async fn stop_before_enqueue(
+            pool: bool,
+            stop: impl AsyncFn(&AppState, &str),
+        ) -> (AppState, runs::RunRow, usize, Vec<WorkerRx>) {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (mut state, rxs) = if pool {
+                pool_state_with_two_workers(db).await
+            } else {
+                (state_with(db, 100).await, vec![])
+            };
+            let dispatches = Arc::new(AtomicUsize::new(0));
+            state.dispatcher = Arc::new(CountingDispatcher {
+                dispatches: dispatches.clone(),
+                cleanups: Arc::new(AtomicUsize::new(0)),
+            });
+            let go = Arc::new(Notify::new());
+            let at = install_hook(
+                &state,
+                SetupHookAt::BeforeEnqueue,
+                SetupHookAction::Wait(go.clone()),
+            );
+            let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                .await
+                .unwrap();
+            reached(&at).await;
+            stop(&state, &row.id).await;
+            go.notify_one();
+            wait_prepared(&state, &row.id).await;
+            let row = row_of(&state, &row.id).await;
+            (state, row, dispatches.load(Ordering::SeqCst), rxs)
+        }
+
+        async fn assert_run_forgotten(state: &AppState, id: &str) {
+            let (tx, _rx) = tokio::sync::mpsc::channel(8);
+            assert!(matches!(
+                state.coord.register(id, "late", tx).await,
+                crate::grpc::coordinator::RegisterOutcome::NoRun
+            ));
+        }
+
+        #[tokio::test]
+        async fn abort_between_setup_and_enqueue() {
+            for pool in [false, true] {
+                let (state, row, dispatches, mut rxs) =
+                    stop_before_enqueue(pool, async |s: &AppState, id: &str| {
+                        abort_api(s, id).await;
+                    })
+                    .await;
+                assert_eq!(row.status, RunStatus::Aborted, "pool={pool}");
+                assert_eq!(row.message.as_deref(), Some(runs::ABORT_MSG_NOT_STARTED));
+                assert_eq!(dispatches, 0);
+                assert_run_forgotten(&state, &row.id).await;
+                if pool {
+                    assert_idle_and_untouched(&state, &mut rxs).await;
+                }
+            }
+        }
+
+        /// `begin_load` 안에서 예약을 푸는 길: 중단 API는 푼 뒤에 답하고, 2초 상한까지 가지 않는다.
+        #[tokio::test]
+        async fn abort_waits_for_release_inside_begin_load() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            let go = Arc::new(Notify::new());
+            let at = install_hook(
+                &state,
+                SetupHookAt::BeforeEnqueue,
+                SetupHookAction::Wait(go.clone()),
+            );
+            let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                .await
+                .unwrap();
+            reached(&at).await;
+            let started = Instant::now();
+            let (s, id) = (state.clone(), row.id.clone());
+            let abort = tokio::spawn(async move { abort_api(&s, &id).await });
+            wait_status(&state, &row.id, RunStatus::Aborted).await;
+            go.notify_one();
+            abort.await.unwrap();
+            assert!(started.elapsed() < Duration::from_millis(1500));
+            assert_idle_and_untouched(&state, &mut rxs).await;
+            let done = row_of(&state, &row.id).await;
+            assert_eq!(done.message.as_deref(), Some(runs::ABORT_MSG_NOT_STARTED));
+        }
+
+        #[tokio::test]
+        async fn shutdown_between_setup_and_enqueue() {
+            for pool in [false, true] {
+                let (state, row, dispatches, mut rxs) =
+                    stop_before_enqueue(pool, async |s: &AppState, id: &str| {
+                        s.coord.abort(id).await;
+                    })
+                    .await;
+                assert_eq!(row.status, RunStatus::Pending, "pool={pool}");
+                assert_eq!(row.message, None);
+                assert_eq!(dispatches, 0);
+                assert_run_forgotten(&state, &row.id).await;
+                if pool {
+                    assert_idle_and_untouched(&state, &mut rxs).await;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn abort_all_leaves_row_pending_but_stops_setup() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok().set_delay(Duration::from_millis(100))).await;
+            let scenario = scenario_row(&db, &row_yaml(&server.uri())).await;
+            let meta = users(&db, 100).await;
+            let p = per_row_profile(&meta, 100);
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            let row = spawn(&state, &scenario, &p, vec![meta]).await.unwrap();
+            eventually("로그인 도착", async || logins(&server).await >= 1).await;
+            state.coord.abort(&row.id).await;
+            wait_prepared(&state, &row.id).await;
+            // 이미 보낸 요청이 응답기에 닿을 틈을 준 뒤, 더 늘지 않는지 본다.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let n = logins(&server).await;
+            assert!(n < 100, "{n}");
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!(logins(&server).await, n);
+            let after = row_of(&state, &row.id).await;
+            assert_eq!(after.status, RunStatus::Pending);
+            assert_eq!(after.message, None);
+            assert_idle_and_untouched(&state, &mut rxs).await;
+        }
+
+        /// 앱 종료는 부하기 채널도 닫는다 — 「부하기가 빠졌다」로 적지 않는다.
+        #[tokio::test]
+        async fn shutdown_closing_channels_is_not_a_lost_worker() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok().set_delay(Duration::from_secs(30))).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, rxs) = pool_state_with_two_workers(db).await;
+            let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                .await
+                .unwrap();
+            eventually("로그인 도착", async || logins(&server).await == 1).await;
+            state.coord.shutdown_worker_streams();
+            drop(rxs);
+            wait_prepared(&state, &row.id).await;
+            let after = row_of(&state, &row.id).await;
+            assert_eq!(after.status, RunStatus::Pending);
+            assert_eq!(after.message, None);
+        }
     }
 }
 

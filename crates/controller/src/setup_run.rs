@@ -178,7 +178,7 @@ fn engine_error_variant(e: &EngineError) -> &'static str {
     }
 }
 
-fn sqlx_error_kind(e: &sqlx::Error) -> &'static str {
+pub(crate) fn sqlx_error_kind(e: &sqlx::Error) -> &'static str {
     match e {
         sqlx::Error::Database(_) => "database",
         sqlx::Error::Io(_) => "io",

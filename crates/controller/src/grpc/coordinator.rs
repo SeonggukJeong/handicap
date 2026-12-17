@@ -434,7 +434,7 @@ pub struct PoolCapacity {
 /// 준비 중인 run 하나.
 struct Preparing {
     cancel: CancellationToken,
-    /// 준비 통계를 다 썼거나 준비가 끝났다.
+    /// 준비 통계를 다 썼고, 부하기는 풀렸거나 부하를 시작했다.
     saved: CancellationToken,
     done: AtomicU32,
     total: u32,
@@ -473,7 +473,8 @@ impl SetupGuard {
         self.entry.done.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// 준비 통계를 다 썼다 — `setup_saved`를 기다리던 쪽을 푼다.
+    /// `setup_saved`를 기다리던 쪽을 푼다. 부하를 시작하지 않고 끝나는 길에서 통계를 쓰고
+    /// 예약한 부하기를 푼 *뒤에* 부른다. 부하를 시작하는 길은 부르지 않고, 가드를 버릴 때 풀린다.
     pub fn mark_saved(&self) {
         self.entry.saved.cancel();
     }
@@ -484,6 +485,33 @@ impl Drop for SetupGuard {
         preparing_lock(&self.table).remove(&self.run_id);
         self.entry.saved.cancel();
     }
+}
+
+/// 시험이 준비 작업을 세우거나 패닉시키는 자리.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SetupHookAt {
+    /// 준비 뒤의 확인을 모두 마치고 `begin_load`를 부르기 바로 앞.
+    BeforeEnqueue,
+    /// `begin_load`가 돌아온 바로 뒤.
+    AfterBeginLoad,
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) enum SetupHookAction {
+    /// 알림을 받을 때까지 기다린다.
+    Wait(Arc<tokio::sync::Notify>),
+    Panic,
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct SetupTestHook {
+    pub at: SetupHookAt,
+    pub action: SetupHookAction,
+    /// 준비 작업이 그 자리에 닿으면 알린다.
+    pub reached: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone)]
@@ -522,6 +550,8 @@ pub struct CoordinatorState {
     /// without this an idle pool worker stays attached to a dead coordinator.
     /// Never cancelled by the CLI binary (byte-identical there). Clones share it.
     streams_shutdown: CancellationToken,
+    #[cfg(test)]
+    pub(crate) setup_test_hook: Arc<std::sync::Mutex<Option<SetupTestHook>>>,
 }
 
 impl RunWorkers {
@@ -555,6 +585,22 @@ impl CoordinatorState {
             pool_mode: Arc::new(OnceLock::new()),
             next_generation: Arc::new(AtomicU64::new(1)),
             streams_shutdown: CancellationToken::new(),
+            #[cfg(test)]
+            setup_test_hook: Arc::default(),
+        }
+    }
+
+    /// 시험용 문: `at`에 문이 걸려 있으면 도착을 알리고 시킨 일을 한다.
+    #[cfg(test)]
+    pub(crate) async fn run_setup_test_hook(&self, at: SetupHookAt) {
+        let hook = self.setup_test_hook.lock().unwrap().clone();
+        let Some(hook) = hook.filter(|h| h.at == at) else {
+            return;
+        };
+        hook.reached.notify_one();
+        match hook.action {
+            SetupHookAction::Wait(go) => go.notified().await,
+            SetupHookAction::Panic => panic!("setup test hook"),
         }
     }
 
@@ -592,7 +638,7 @@ impl CoordinatorState {
         Some((p.done.load(Ordering::Relaxed), p.total))
     }
 
-    /// 준비 통계를 다 쓰거나 준비가 끝나면 켜지는 토큰. 준비 중이 아니면 `None`.
+    /// 준비 통계를 다 쓰고 부하기를 풀었거나 부하를 시작했을 때 켜지는 토큰. 준비 중이 아니면 `None`.
     pub fn setup_saved(&self, run_id: &str) -> Option<CancellationToken> {
         Some(self.preparing_of(run_id)?.saved.clone())
     }
@@ -2213,11 +2259,12 @@ impl CoordinatorState {
     /// immediately instead of advancing into the startup phase on an already-failed
     /// run), abort any worker that raced in before dispatch errored (subprocess
     /// N≥2 partial spawn), and release dispatcher resources. Does not touch the
-    /// DB row: `api/runs.rs::fail_run_start` (the seven run-creation failure
-    /// sites) calls it first and then marks the run `failed` with
-    /// `mark_failed_if_active`, or returns the row when it is already `aborted`;
-    /// `row_if_no_longer_pending` calls it for a run aborted during creation and
-    /// leaves that row `aborted`. Safe to call when the run is unknown (idempotent
+    /// DB row: `api/runs.rs::fail_run_start` (every run-start failure) calls it
+    /// first and then marks the run `failed` with `mark_failed_if_active`, or
+    /// returns the row when it is already `aborted`; `row_if_no_longer_pending`
+    /// calls it for a run aborted during creation and leaves that row `aborted`;
+    /// `stopped_before_work` calls it when the setup's cancel token is on and
+    /// leaves the row as it is. Safe to call when the run is unknown (idempotent
     /// no-op). (codex eval, item 2; G1a §3.1.)
     pub async fn cancel_dispatch_failed(&self, run_id: &str) {
         self.cancel_run_taking_members(run_id).await;

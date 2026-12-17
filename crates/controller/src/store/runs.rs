@@ -316,6 +316,7 @@ fn narrow_latency_rule(v: i64) -> u8 {
         .unwrap_or(LATENCY_RULE_LEGACY)
 }
 
+#[derive(Clone)]
 pub struct RunRow {
     pub id: String,
     pub scenario_id: String,
