@@ -820,6 +820,25 @@ fn strip_steps_think(steps: &mut [Step], root_default: Option<&ThinkTime>, keep:
     changed
 }
 
+/// `build_launch`가 만든 배정과 시작 값. `begin_load`가 소비한다.
+struct Launch {
+    assignment: crate::grpc::coordinator::PendingAssignment,
+    /// 풀이 아닐 때 fan-out 워커 수(풀이면 예약한 워커 수가 대신 쓰인다).
+    n: u32,
+    total_vus: u32,
+    startup_grace: std::time::Duration,
+    backstop_total: std::time::Duration,
+}
+
+/// `reserve_workers`의 결과. 풀이면 예약한 워커와(용량 배분 경로만) 워커별 몫.
+enum Reserved {
+    NotPool,
+    Pool {
+        workers: Vec<(String, crate::grpc::coordinator::WorkerTx)>,
+        counts: Option<Vec<(u32, u32)>>,
+    },
+}
+
 /// 검증된 run을 발사: insert → data_binding 해석 → enqueue → dispatch.
 /// 풀 사전 실패·배정 실패·dispatch 실패(생성 실패)는 `fail_run_start` 하나를 지난다: 코디네이터 항목을
 /// 정리하고 활성 run만 failed로 마크한 뒤 Err, 행이 이미 aborted면 그 행을 Ok로 돌려준다. REST `create`(권위 게이트 통과 후 호출)와 스케줄러
@@ -865,10 +884,38 @@ pub(crate) async fn spawn_run(
         label,
     )
     .await?;
+    start_jennifer(state, &row.id, profile);
+    let launch = build_launch(
+        state,
+        &scenario.yaml,
+        profile,
+        validated_metas,
+        env,
+        &row.id,
+    );
+    let reserved = match reserve_workers(state, &row.id, profile, &launch, force).await {
+        Ok(r) => r,
+        Err((msg, err)) => {
+            return fail_run_start(
+                &state.coord,
+                &state.db,
+                &row.id,
+                &msg,
+                err,
+                StartFailedAt::BeforeEnqueue,
+            )
+            .await;
+        }
+    };
+    begin_load(state, row, launch, reserved).await
+}
+
+/// Jennifer 연결 설정이 있으면 수집 작업을 띄운다(없으면 아무 일 없음).
+fn start_jennifer(state: &AppState, run_id: &str, profile: &Profile) {
     if let Some(cfg) = &profile.jennifer {
         crate::jennifer::collector::start(crate::jennifer::collector::StartArgs {
             db: state.db.clone(),
-            run_id: row.id.clone(),
+            run_id: run_id.to_string(),
             config: cfg.clone(),
             workers_local: state.dispatcher.workers_local() && !state.coord.is_pool_mode(),
             lifetime_cap: crate::jennifer::collector::lifetime_cap(
@@ -878,18 +925,28 @@ pub(crate) async fn spawn_run(
             ),
         });
     }
+}
 
+/// 배정과 그 시작 값(워커 수·총 VU·기한)을 한 번에 만든다. DB·잠금을 만지지 않는다.
+fn build_launch(
+    state: &AppState,
+    scenario_yaml: &str,
+    profile: &Profile,
+    metas: Vec<datasets::DatasetMeta>,
+    env: &std::collections::HashMap<String, String>,
+    run_id: &str,
+) -> Launch {
     // Resolve each binding for the workers (spec §4/§7): proto policy, a
     // deterministic seed folded from the run id, and the sliced row count.
     // Reuses the metas validate_run_config already fetched — no second DB call.
     // `data_bindings()` and `validated_metas` are in lockstep order (the accessor
     // is the single source of order — validate iterated it identically), so the
     // zip aligns each binding with its own meta.
-    let seed = fold_seed(&row.id);
+    let seed = fold_seed(run_id);
     let data_bindings: Vec<crate::grpc::coordinator::PendingDataBinding> = profile
         .data_bindings()
         .iter()
-        .zip(validated_metas)
+        .zip(metas)
         .map(|(b, meta)| {
             let (policy, row_count) = match b.policy {
                 BindingPolicy::PerVu => {
@@ -934,7 +991,7 @@ pub(crate) async fn spawn_run(
 
     // open-loop think 무시(§B21 ②): 워커-전송 복사본에서만 think strip. 스냅샷
     // (runs::insert(&scenario.yaml))은 원본 유지 — 리포트 스텝 라벨·retry drift 정본.
-    let worker_yaml = maybe_strip_think(&scenario.yaml, profile);
+    let worker_yaml = maybe_strip_think(scenario_yaml, profile);
 
     // Enqueue the assignment so the coordinator can hand shards to N workers.
     let assignment = crate::grpc::coordinator::PendingAssignment {
@@ -972,215 +1029,136 @@ pub(crate) async fn spawn_run(
     } else {
         profile.vus
     };
-    // Pool mode: use the always-on worker pool instead of spawning new workers.
-    // L3/L4/L5: fork by mode — closed-loop, open-loop (fixed+curve), AND vu-curve non-force use
-    // capacity-aware path (R2/R13); ?force uses legacy even-split (byte-identical L1).
-    if state.coord.is_pool_mode() {
-        // guarded = capacity-aware path applies to all pool modes (L5: curve now included).
-        let guarded = true;
-        if guarded && !force {
-            // Capacity-aware path (R2/R13): worker_cap limits worker count, slot_total is
-            // the concurrency demand (max_in_flight for open-loop, vus for closed-loop).
-            // total_vus local (lines above) == concurrency_demand() for all modes — single source.
-            match state
-                .coord
-                .reserve_idle_pool_capacity(
-                    &row.id,
-                    profile.pool_worker_cap(),
-                    profile.concurrency_demand(),
-                )
-                .await
-            {
-                crate::grpc::coordinator::PoolReservation::Reserved { workers, counts: _ }
-                    if workers.is_empty() =>
-                {
-                    // empty pool → existing 400 (idle 0).
-                    let msg = "연결된 LAN 워커가 없습니다 — 워커를 1대 이상 띄우세요".to_string();
-                    return fail_run_start(
-                        &state.coord,
-                        &state.db,
-                        &row.id,
-                        &msg,
-                        ApiError::BadRequest(msg.clone()),
-                        StartFailedAt::BeforeEnqueue,
-                    )
-                    .await;
-                }
-                crate::grpc::coordinator::PoolReservation::Insufficient { achievable } => {
-                    // 사전 검사 뒤 풀이 줄어든 드문 경합.
-                    let msg = format!(
-                        "풀 용량 부족 (가용 {achievable} VU < 요청 {} VU)",
-                        profile.concurrency_demand()
-                    );
-                    return fail_run_start(
-                        &state.coord,
-                        &state.db,
-                        &row.id,
-                        &msg,
-                        ApiError::Internal(anyhow::anyhow!(msg.clone())),
-                        StartFailedAt::BeforeEnqueue,
-                    )
-                    .await;
-                }
-                crate::grpc::coordinator::PoolReservation::Reserved { workers, counts } => {
-                    let n_pool = workers.len() as u32;
-                    // R14: unique floor — reject before enqueue (assignment moved in).
-                    // Release reservation first so workers return to idle without reconnecting.
-                    if let Some((rows, n)) = pool_unique_floor_violation(&assignment, n_pool) {
-                        let msg = format!(
-                            "unique 데이터셋 행 수가 풀 워커 수보다 적습니다: rows={rows} < workers={n}"
-                        );
-                        state
-                            .coord
-                            .release_pool_reservation(&row.id, &workers)
-                            .await;
-                        return fail_run_start(
-                            &state.coord,
-                            &state.db,
-                            &row.id,
-                            &msg,
-                            ApiError::BadRequest(msg.clone()),
-                            StartFailedAt::BeforeEnqueue,
-                        )
-                        .await;
-                    }
-                    if let Some(msg) =
-                        pool_old_worker_violation(&state.coord, profile, &workers).await
-                    {
-                        state
-                            .coord
-                            .release_pool_reservation(&row.id, &workers)
-                            .await;
-                        return fail_run_start(
-                            &state.coord,
-                            &state.db,
-                            &row.id,
-                            &msg,
-                            ApiError::BadRequest(msg.clone()),
-                            StartFailedAt::BeforeEnqueue,
-                        )
-                        .await;
-                    }
-                    state
-                        .coord
-                        .enqueue(
-                            row.id.clone(),
-                            assignment,
-                            n_pool,
-                            total_vus,
-                            Some(counts),
-                            startup_grace,
-                            backstop_total,
-                        )
-                        .await;
-                    if let Some(done) = row_if_no_longer_pending(state, &row.id, &workers).await? {
-                        return Ok(done);
-                    }
-                    if state
-                        .coord
-                        .assign_pool_workers(
-                            &row.id,
-                            workers,
-                            pool_clock_max_age_ms(state.settings.pool_heartbeat_interval_seconds()),
-                        )
-                        .await
-                        .is_err()
-                    {
-                        return fail_pool_assignment(&state.coord, &state.db, &row.id).await;
-                    }
-                    return Ok(row);
-                }
+    Launch {
+        assignment,
+        n,
+        total_vus,
+        startup_grace,
+        backstop_total,
+    }
+}
+
+/// Pool mode: use the always-on worker pool instead of spawning new workers.
+/// L3/L4/L5: fork by mode — closed-loop, open-loop (fixed+curve), AND vu-curve non-force use
+/// capacity-aware path (R2/R13); ?force uses legacy even-split (byte-identical L1).
+/// 풀이 아니면 `NotPool`. 실패하면 자기가 잡은 예약을 먼저 풀고 `(사유, 오류)`를 돌려준다 —
+/// `fail_run_start(… BeforeEnqueue)`는 부르는 쪽이 한 번.
+async fn reserve_workers(
+    state: &AppState,
+    run_id: &str,
+    profile: &Profile,
+    launch: &Launch,
+    force: bool,
+) -> Result<Reserved, (String, ApiError)> {
+    if !state.coord.is_pool_mode() {
+        return Ok(Reserved::NotPool);
+    }
+    let (workers, counts) = if !force {
+        // Capacity-aware path (R2/R13): worker_cap limits worker count, slot_total is
+        // the concurrency demand (max_in_flight for open-loop, vus for closed-loop).
+        // total_vus local (lines above) == concurrency_demand() for all modes — single source.
+        match state
+            .coord
+            .reserve_idle_pool_capacity(
+                run_id,
+                profile.pool_worker_cap(),
+                profile.concurrency_demand(),
+            )
+            .await
+        {
+            crate::grpc::coordinator::PoolReservation::Reserved { workers, counts } => {
+                (workers, Some(counts))
             }
-        } else {
-            // Legacy pool path: ?force (any mode) OR vu-curve (single-worker v1).
-            // Even split via register's shard_split (precomputed None) = byte-identical L1.
-            let n_cap: usize = if profile.is_vu_curve() {
-                profile.vu_curve_max() as usize // R6: force curve fans out (even-split), was 1
-            } else if profile.is_open_loop() {
-                let slots = profile.max_in_flight.unwrap_or(1);
-                let rate = profile.target_rps.unwrap_or_else(|| {
-                    profile
-                        .stages
-                        .as_deref()
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|s| s.target)
-                        .max()
-                        .unwrap_or(1)
-                });
-                (slots as usize).min(rate as usize)
-            } else {
-                profile.vus as usize
-            };
-            let reserved = state.coord.reserve_idle_pool(&row.id, n_cap).await;
-            let n_pool = reserved.len() as u32;
-            if n_pool == 0 {
-                let msg = "연결된 LAN 워커가 없습니다 — 워커를 1대 이상 띄우세요".to_string();
-                return fail_run_start(
-                    &state.coord,
-                    &state.db,
-                    &row.id,
-                    &msg,
-                    ApiError::BadRequest(msg.clone()),
-                    StartFailedAt::BeforeEnqueue,
-                )
-                .await;
-            }
-            // R14: unique floor — reject before enqueue (assignment moved in).
-            // Release reservation first so workers return to idle without reconnecting.
-            if let Some((rows, n)) = pool_unique_floor_violation(&assignment, n_pool) {
+            crate::grpc::coordinator::PoolReservation::Insufficient { achievable } => {
+                // 사전 검사 뒤 풀이 줄어든 드문 경합.
                 let msg = format!(
-                    "unique 데이터셋 행 수가 풀 워커 수보다 적습니다: rows={rows} < workers={n}"
+                    "풀 용량 부족 (가용 {achievable} VU < 요청 {} VU)",
+                    profile.concurrency_demand()
                 );
-                state
-                    .coord
-                    .release_pool_reservation(&row.id, &reserved)
-                    .await;
-                return fail_run_start(
-                    &state.coord,
-                    &state.db,
-                    &row.id,
-                    &msg,
-                    ApiError::BadRequest(msg.clone()),
-                    StartFailedAt::BeforeEnqueue,
-                )
-                .await;
+                return Err((msg.clone(), ApiError::Internal(anyhow::anyhow!(msg))));
             }
-            if let Some(msg) = pool_old_worker_violation(&state.coord, profile, &reserved).await {
-                state
-                    .coord
-                    .release_pool_reservation(&row.id, &reserved)
-                    .await;
-                return fail_run_start(
-                    &state.coord,
-                    &state.db,
-                    &row.id,
-                    &msg,
-                    ApiError::BadRequest(msg.clone()),
-                    StartFailedAt::BeforeEnqueue,
-                )
-                .await;
-            }
+        }
+    } else {
+        // Legacy pool path: ?force (any mode) OR vu-curve (single-worker v1).
+        // Even split via register's shard_split (precomputed None) = byte-identical L1.
+        let n_cap: usize = if profile.is_vu_curve() {
+            profile.vu_curve_max() as usize // R6: force curve fans out (even-split), was 1
+        } else if profile.is_open_loop() {
+            let slots = profile.max_in_flight.unwrap_or(1);
+            let rate = profile.target_rps.unwrap_or_else(|| {
+                profile
+                    .stages
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|s| s.target)
+                    .max()
+                    .unwrap_or(1)
+            });
+            (slots as usize).min(rate as usize)
+        } else {
+            profile.vus as usize
+        };
+        (state.coord.reserve_idle_pool(run_id, n_cap).await, None)
+    };
+    let n_pool = workers.len() as u32;
+    if n_pool == 0 {
+        // empty pool → existing 400 (idle 0).
+        let msg = "연결된 LAN 워커가 없습니다 — 워커를 1대 이상 띄우세요".to_string();
+        return Err((msg.clone(), ApiError::BadRequest(msg)));
+    }
+    // R14: unique floor — reject before enqueue (assignment moved in).
+    // Release reservation first so workers return to idle without reconnecting.
+    if let Some((rows, n)) = pool_unique_floor_violation(&launch.assignment, n_pool) {
+        let msg =
+            format!("unique 데이터셋 행 수가 풀 워커 수보다 적습니다: rows={rows} < workers={n}");
+        state.coord.release_pool_reservation(run_id, &workers).await;
+        return Err((msg.clone(), ApiError::BadRequest(msg)));
+    }
+    if let Some(msg) = pool_old_worker_violation(&state.coord, profile, &workers).await {
+        state.coord.release_pool_reservation(run_id, &workers).await;
+        return Err((msg.clone(), ApiError::BadRequest(msg)));
+    }
+    Ok(Reserved::Pool { workers, counts })
+}
+
+/// `enqueue` → 그 사이 중단 확인 → 풀 배정 또는 워커 dispatch. 풀이면 `enqueue`의 워커 수는
+/// 예약한 워커 수, 아니면 fan-out 수 `launch.n`.
+async fn begin_load(
+    state: &AppState,
+    row: runs::RunRow,
+    launch: Launch,
+    reserved: Reserved,
+) -> Result<runs::RunRow, ApiError> {
+    let Launch {
+        assignment,
+        n,
+        total_vus,
+        startup_grace,
+        backstop_total,
+    } = launch;
+    match reserved {
+        Reserved::Pool { workers, counts } => {
             state
                 .coord
                 .enqueue(
                     row.id.clone(),
                     assignment,
-                    n_pool,
+                    workers.len() as u32,
                     total_vus,
-                    None,
+                    counts,
                     startup_grace,
                     backstop_total,
                 )
                 .await;
-            if let Some(done) = row_if_no_longer_pending(state, &row.id, &reserved).await? {
+            if let Some(done) = row_if_no_longer_pending(state, &row.id, &workers).await? {
                 return Ok(done);
             }
             if state
                 .coord
                 .assign_pool_workers(
                     &row.id,
-                    reserved,
+                    workers,
                     pool_clock_max_age_ms(state.settings.pool_heartbeat_interval_seconds()),
                 )
                 .await
@@ -1190,22 +1168,23 @@ pub(crate) async fn spawn_run(
             }
             return Ok(row);
         }
-    }
-
-    state
-        .coord
-        .enqueue(
-            row.id.clone(),
-            assignment,
-            n,
-            total_vus,
-            None,
-            startup_grace,
-            backstop_total,
-        )
-        .await;
-    if let Some(done) = row_if_no_longer_pending(state, &row.id, &[]).await? {
-        return Ok(done);
+        Reserved::NotPool => {
+            state
+                .coord
+                .enqueue(
+                    row.id.clone(),
+                    assignment,
+                    n,
+                    total_vus,
+                    None,
+                    startup_grace,
+                    backstop_total,
+                )
+                .await;
+            if let Some(done) = row_if_no_longer_pending(state, &row.id, &[]).await? {
+                return Ok(done);
+            }
+        }
     }
 
     // Dispatch N workers (subprocess: N children; K8s: 1 Job, Indexed in A3c).

@@ -301,6 +301,73 @@ async fn preset_save_applies_the_same_checks() {
 }
 
 #[tokio::test]
+async fn run_create_drops_the_key_when_scenario_has_no_setup() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db.clone());
+    let (sid, _) = seed_scenario(&app, YAML_NO_SETUP).await;
+    let p = json!({ "vus": 1, "duration_seconds": 1, "setup_share": "once" });
+    let (st, v) = send(
+        &app,
+        Method::POST,
+        "/api/runs",
+        Some(json!({ "scenario_id": sid, "profile": p, "env": {} })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v:?}");
+    let id = v["id"].as_str().unwrap().to_string();
+
+    let (st, v) = send(&app, Method::GET, &format!("/api/runs/{id}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{v:?}");
+    assert!(
+        !v["profile"]
+            .as_object()
+            .unwrap()
+            .contains_key("setup_share"),
+        "{v:?}"
+    );
+    let stored: String = sqlx::query_scalar("SELECT profile_json FROM runs WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!stored.contains("setup_share"), "{stored}");
+}
+
+#[tokio::test]
+async fn schedule_save_drops_the_key_when_scenario_has_no_setup() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db.clone());
+    let (sid, _) = seed_scenario(&app, YAML_NO_SETUP).await;
+    let p = json!({ "vus": 1, "duration_seconds": 1, "setup_share": "once" });
+    let (st, v) = send(
+        &app,
+        Method::POST,
+        "/api/schedules",
+        Some(json!({
+            "name": "sch", "scenario_id": sid, "profile": p, "env": {},
+            "trigger": { "kind": "cron", "cron_expr": "0 2 * * *" },
+            "enabled": true,
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v:?}");
+    let id = v["id"].as_str().unwrap().to_string();
+    assert!(
+        !v["profile"]
+            .as_object()
+            .unwrap()
+            .contains_key("setup_share"),
+        "{v:?}"
+    );
+    let stored: String = sqlx::query_scalar("SELECT profile_json FROM schedules WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!stored.contains("setup_share"), "{stored}");
+}
+
+#[tokio::test]
 async fn disabled_schedule_can_always_be_saved() {
     let db = store::connect("sqlite::memory:").await.unwrap();
     let app = make_app(db.clone());
