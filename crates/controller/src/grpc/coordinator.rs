@@ -258,6 +258,9 @@ struct WorkerEntry {
     /// 이 부하기의 「몇 초까지 보냈음」 신호와 시계를 믿고 `live_edge`에 넣어도 되는가. `register`가
     /// 거짓으로 만들고, 할당을 보내기 *전에* 적는다. 지표 행 쓰기가 실패하면 다시 거짓이 된다.
     edge_ok: bool,
+    /// 이 부하기의 지표 행 쓰기가 한 번이라도 실패했다. 한 번 서면 `set_edge_ok`가 다시
+    /// 참으로 만들지 못한다(다시 등록해도 run이 끝날 때까지 늦음 판단이 꺼진 채).
+    write_failed: bool,
     /// 지금까지 받은 가장 큰 `ReportedThrough.through_second`(그 초 포함). 신호가 없으면 `None`.
     through: Option<i64>,
 }
@@ -532,6 +535,9 @@ impl CoordinatorState {
                     .pool_assign_info(&worker_id, &tx, crate::store::now_ms(), clock_max_age_ms)
                     .await;
                 clock_offset_ms = info.clock_offset_ms;
+                // `register`가 부하기를 표에 넣은 뒤 DB 쓰기를 기다리는 동안 폴링이 이 부하기를
+                // 믿을 수 없는 것으로 보지 않도록 `edge_ok`를 행 쓰기 *앞*에, 할당 송신 전에 적는다.
+                self.set_edge_ok(run_id, &worker_id, info.edge_ok).await;
                 // 행(값 포함)을 할당 송신 *전에* 만든다 — 상태 메시지가 먼저 와서 행을 만들면
                 // INSERT OR IGNORE가 값을 버린다.
                 self.note_run_member(
@@ -541,8 +547,6 @@ impl CoordinatorState {
                     info.clock_offset_ms,
                 )
                 .await;
-                // 신호가 할당보다 먼저 올 수 없도록 이것도 송신 전에.
-                self.set_edge_ok(run_id, &worker_id, info.edge_ok).await;
             }
             let (shard_index, shard_count, vu_offset, vu_count, set_running) = match outcome {
                 RegisterOutcome::Assigned {
@@ -811,7 +815,19 @@ impl CoordinatorState {
             .get_mut(run_id)
             .and_then(|rw| rw.workers.get_mut(worker_id))
         {
-            e.edge_ok = ok;
+            e.edge_ok = ok && !e.write_failed;
+        }
+    }
+
+    /// 지표 행 쓰기가 실패했다: 이 부하기의 신호를 더는 믿지 않는다(다시 등록해도 꺼진 채).
+    async fn note_write_failed(&self, run_id: &str, worker_id: &str) {
+        let mut g = self.runs.lock().await;
+        if let Some(e) = g
+            .get_mut(run_id)
+            .and_then(|rw| rw.workers.get_mut(worker_id))
+        {
+            e.write_failed = true;
+            e.edge_ok = false;
         }
     }
 
@@ -1419,6 +1435,7 @@ impl CoordinatorState {
                 health_seen: false,
                 health_last: None,
                 edge_ok: false,
+                write_failed: false,
                 through: None,
             },
         );
@@ -2566,7 +2583,8 @@ impl Coordinator for CoordinatorService {
                     }
                     Some(WorkerPayload::ReportedThrough(r)) => {
                         // 상태 메시지와 같은 두 검사: 이 스트림이 등록한 이름, run마다 띄운 스트림이면
-                        // 그 run. DB 쓰기·`first_load`·계단 감시·`last_metric_ts`에 닿지 않는다.
+                        // 그 run. `note_reported_through`는 메모리만 고친다(DB 쓰기·`first_load`·
+                        // 계단 감시·`last_metric_ts` 무접촉) — `clock.run_known`은 시계 칸을 쓸 수 있다.
                         if worker_id.as_deref() == Some(r.worker_id.as_str()) {
                             if run_id.as_deref().is_none_or(|x| x == r.run_id) {
                                 clock.run_known(&state, &tx, &r.worker_id, &r.run_id).await;
@@ -2970,7 +2988,7 @@ async fn ingest_metrics(
         warn!(run_id = %batch.run_id, error = %e, "failed to insert metric batch");
         // 「그 초까지 다 보냈다」는 신호를 더는 믿을 수 없다 → 이 run은 지금 방식으로.
         state
-            .set_edge_ok(&batch.run_id, &batch.worker_id, false)
+            .note_write_failed(&batch.run_id, &batch.worker_id)
             .await;
     }
     // 계단 리포트는 이 시각들로 계단 구간을 잡는다. 시계에서 하루 넘게 벗어난 값은
@@ -9854,6 +9872,9 @@ mod tests {
         db.close().await;
         // 창이 하나 든 묶음만 DB에 닿는다(창이 없으면 `Ok`).
         ingest_and_forward(&coord, err_batch(&run_id, "w", now - 1, 1, 0)).await;
+        assert_eq!(coord.live_edge(&run_id, now).await, None);
+        // 다시 등록(`Resend`)이 `edge_ok`를 참으로 적어도 run이 끝날 때까지 꺼진 채다.
+        coord.set_edge_ok(&run_id, "w", true).await;
         assert_eq!(coord.live_edge(&run_id, now).await, None);
     }
 }
