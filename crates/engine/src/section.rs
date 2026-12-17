@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{EngineError, Result};
 use crate::error_kind::ErrorKind;
 use crate::executor::{ErrorClass, ExtractMode, VuClient, execute_step_with};
+use crate::iter_vars::IterVars;
 use crate::latency_basis::LatencyBasis;
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
 use crate::reqgen::ReqGen;
@@ -227,24 +228,18 @@ pub(crate) fn drain_shared(
 #[derive(Default)]
 pub(crate) struct VuSetup {
     pub done: bool,
-    /// 준비가 추출한 이름과 값.
-    pub vars: BTreeMap<String, String>,
+    /// 준비가 추출한 이름과 값. 반복과 병렬 분기가 이 한 벌을 함께 읽는다.
+    pub vars: Arc<BTreeMap<String, String>>,
 }
 
 impl VuSetup {
-    /// 반복 머리 2단계: 준비 추출을 덮고 `req`에 「받은 값」 표시를 한다.
+    /// 반복 머리 2단계: 준비 추출을 덮고(값은 복사하지 않는다) `req`에 「받은 값」 표시를 한다.
     /// 준비가 안 됐거나 추출이 없으면 아무것도 하지 않는다.
-    pub(crate) fn overlay(
-        &self,
-        iter_vars: &mut BTreeMap<String, String>,
-        req: &mut Option<ReqGen>,
-    ) {
+    pub(crate) fn overlay(&self, iter_vars: &mut IterVars, req: &mut Option<ReqGen>) {
         if !self.done || self.vars.is_empty() {
             return;
         }
-        for (k, v) in &self.vars {
-            iter_vars.insert(k.clone(), v.clone());
-        }
+        iter_vars.share(&self.vars);
         if let Some(rg) = req.as_mut() {
             rg.mark_written(self.vars.keys());
         }
@@ -428,6 +423,7 @@ pub(crate) async fn run_section(
 mod tests {
     use super::*;
     use crate::error::safe_cause;
+    use crate::iter_vars::VarLookup;
     use crate::scenario::CookieJarMode;
     use rand::SeedableRng;
     use wiremock::matchers::{header, method, path};
@@ -719,15 +715,17 @@ mod tests {
 
     #[test]
     fn overlay_is_noop_until_done() {
-        let mut vars = BTreeMap::new();
+        let mut vars = IterVars::default();
         let mut req = None;
-        let mut s = VuSetup::default();
-        s.vars.insert("t".into(), "1".into());
+        let mut s = VuSetup {
+            done: false,
+            vars: Arc::new(BTreeMap::from([("t".to_string(), "1".to_string())])),
+        };
         s.overlay(&mut vars, &mut req);
-        assert!(vars.is_empty());
+        assert!(vars.to_map().is_empty());
         s.done = true;
         s.overlay(&mut vars, &mut req);
-        assert_eq!(vars.get("t").map(String::as_str), Some("1"));
+        assert_eq!(vars.lookup("t"), Some("1"));
     }
 
     #[tokio::test]

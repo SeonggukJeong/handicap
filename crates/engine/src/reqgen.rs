@@ -8,6 +8,7 @@ use rand::{Rng, SeedableRng};
 
 use crate::executor::request_flow_refs;
 use crate::genvars::{GenSpec, Refresh, VarDecl, eval_gen};
+use crate::iter_vars::VarStore;
 use crate::scenario::{HttpStep, Scenario, Step};
 
 /// run당 1회 계산(부하 3진입점은 VU spawn 전, test-run은 trace 호출당) — `Arc`로 VU 공유.
@@ -123,7 +124,7 @@ impl ReqGen {
     }
 
     /// 요청 직전: 이 스텝이 참조하는 살아 있는 refresh 변수만 새로 평가해 덮어쓴다.
-    pub(crate) fn refresh(&mut self, step_id: &str, vars: &mut BTreeMap<String, String>) {
+    pub(crate) fn refresh(&mut self, step_id: &str, vars: &mut impl VarStore) {
         let targets = self.plan.targets(step_id);
         if targets.is_empty() {
             return;
@@ -132,7 +133,7 @@ impl ReqGen {
         for &i in targets {
             if !self.dead[i] {
                 let v = eval_gen(&self.plan.specs[i], &mut self.rng, now);
-                vars.insert(self.plan.names[i].clone(), v);
+                vars.put(self.plan.names[i].clone(), v);
             }
         }
     }

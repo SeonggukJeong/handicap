@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::iter_vars::VarLookup;
 use crate::template::{TemplateContext, render_collecting_reads};
 
 /// 이름 → 그 값을 비운 http 스텝 id.
@@ -41,7 +42,7 @@ pub fn check(url_template: &str, ctx: &TemplateContext, table: &BlankTable) -> O
     let mut vars: Vec<String> = Vec::new();
     for name in reads {
         if table.contains_key(&name)
-            && ctx.vars.get(&name).is_some_and(|v| v.is_empty())
+            && ctx.vars.lookup(&name).is_some_and(|v| v.is_empty())
             && !vars.contains(&name)
         {
             vars.push(name);
@@ -84,10 +85,10 @@ pub fn merge_branch(
     branch_table: &BlankTable,
     branch_name: &str,
     names: &[&str],
-    branch_vars: &BTreeMap<String, String>,
+    branch_vars: &dyn VarLookup,
 ) {
     for k in names {
-        if !branch_vars.contains_key(*k) {
+        if branch_vars.lookup(k).is_none() {
             continue;
         }
         let key = format!("{branch_name}.{k}");

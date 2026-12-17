@@ -24,6 +24,7 @@ use crate::error_kind::ErrorKind;
 use crate::executor::{ExtractMode, VuClient, execute_step_with};
 use crate::extract::fill_missing_extracts;
 use crate::flush_progress::FlushProgress;
+use crate::iter_vars::{IterVars, VarLookup, VarStore};
 use crate::latency_basis::LatencyBasis;
 use crate::open_loop_counters::{CountKind, OpenLoopCounters};
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
@@ -537,8 +538,10 @@ async fn run_vu(
         }
         // Per-iteration flow vars: start fresh from the scenario base (re-seeded
         // per iteration — generator values re-evaluate every loop).
-        let mut iter_vars: BTreeMap<String, String> =
-            crate::genvars::seed_iter_vars(&scenario.variables, &mut gen_rng);
+        let mut iter_vars = IterVars::from(crate::genvars::seed_iter_vars(
+            &scenario.variables,
+            &mut gen_rng,
+        ));
         let mut blanked = BlankTable::new();
         let mut req = reqgen
             .as_ref()
@@ -560,7 +563,7 @@ async fn run_vu(
                         injected_rows.push(&ds.rows[idx]);
                     }
                     for (k, v) in &ds.rows[idx] {
-                        iter_vars.insert(k.clone(), v.clone());
+                        iter_vars.put(k.clone(), v.clone());
                     }
                     if let Some(rg) = req.as_mut() {
                         rg.mark_written(ds.rows[idx].keys());
@@ -577,7 +580,7 @@ async fn run_vu(
             break;
         }
         if let (Some(stats), Some(mut rebuilt)) = (setup_stats, seed_vars) {
-            let mut setup_vars = iter_vars.clone();
+            let mut setup_vars = iter_vars.to_map();
             let run = run_section(
                 Section::Setup,
                 scenario.setup_steps(),
@@ -598,12 +601,12 @@ async fn run_vu(
                 SectionRun::Done(extracted) => {
                     vu_setup = VuSetup {
                         done: true,
-                        vars: extracted,
+                        vars: Arc::new(extracted),
                     };
                     vu_setup.overlay(&mut rebuilt, &mut req);
                     for row in injected_rows {
                         for (k, v) in row {
-                            rebuilt.insert(k.clone(), v.clone());
+                            rebuilt.put(k.clone(), v.clone());
                         }
                     }
                     iter_vars = rebuilt;
@@ -745,7 +748,7 @@ fn flush_pass(a: &mut Aggregator, scratch: &mut Vec<PassSample>, class: LoopSpli
 async fn execute_steps(
     client: &VuClient,
     steps: &[Step],
-    iter_vars: &mut BTreeMap<String, String>,
+    iter_vars: &mut IterVars,
     // 추출 못 해 비워진 이름 → 그 스텝 id (반복마다 새로, blank-var-url-guard).
     blanked: &mut BlankTable,
     agg: &Arc<Mutex<Aggregator>>,
@@ -840,7 +843,9 @@ async fn execute_steps(
                         rg.mark_written(filled.defaulted.iter());
                     }
                     blank_guard::note_step(blanked, &http.id, &outcome.extracted, &filled.blanked);
-                    iter_vars.extend(outcome.extracted.clone());
+                    for (k, v) in &outcome.extracted {
+                        iter_vars.put(k.clone(), v.clone());
+                    }
                     let basis_us;
                     {
                         let mut a = agg.lock().await;
@@ -1115,7 +1120,8 @@ async fn execute_steps(
                 // Snapshot entry vars; each branch runs on its own clone (concurrent
                 // branches can't share &mut iter_vars). Reads see entry; writes
                 // (extracts) stay branch-local and are merged back namespaced (§3.2).
-                let entry: BTreeMap<String, String> = iter_vars.clone();
+                // 준비 값은 포인터만 복제된다(setup-share D14).
+                let entry: IterVars = iter_vars.clone();
                 let entry_blanked: BlankTable = blanked.clone();
                 // One deterministic seed per branch, drawn in declaration order from
                 // the VU rng (reproducible given think_seed). Concurrent branches
@@ -1186,9 +1192,9 @@ async fn execute_steps(
                         StepFlow::EndIteration => end_iteration = true,
                     }
                     for k in branch.output_var_names() {
-                        if let Some(v) = branch_vars.get(k) {
+                        if let Some(v) = branch_vars.lookup(k) {
                             let key = format!("{}.{}", branch.name, k);
-                            iter_vars.insert(key.clone(), v.clone());
+                            iter_vars.put(key.clone(), v.to_string());
                             if let Some(rg) = req.as_mut() {
                                 rg.mark_written(std::iter::once(&key));
                             }
@@ -1849,8 +1855,10 @@ async fn run_vu_curve(
                 break;
             }
             // Per-iteration flow vars: lockstep with run_vu.
-            let mut iter_vars: BTreeMap<String, String> =
-                crate::genvars::seed_iter_vars(&scenario.variables, &mut gen_rng);
+            let mut iter_vars = IterVars::from(crate::genvars::seed_iter_vars(
+                &scenario.variables,
+                &mut gen_rng,
+            ));
             let mut blanked = BlankTable::new();
             let mut req = reqgen
                 .as_ref()
@@ -1871,7 +1879,7 @@ async fn run_vu_curve(
                             injected_rows.push(&ds.rows[idx]);
                         }
                         for (k, v) in &ds.rows[idx] {
-                            iter_vars.insert(k.clone(), v.clone());
+                            iter_vars.put(k.clone(), v.clone());
                         }
                         if let Some(rg) = req.as_mut() {
                             rg.mark_written(ds.rows[idx].keys());
@@ -1889,7 +1897,7 @@ async fn run_vu_curve(
                 return Ok(());
             }
             if let (Some(stats), Some(mut rebuilt)) = (setup_stats, seed_vars) {
-                let mut setup_vars = iter_vars.clone();
+                let mut setup_vars = iter_vars.to_map();
                 let run = match run_section(
                     Section::Setup,
                     scenario.setup_steps(),
@@ -1917,12 +1925,12 @@ async fn run_vu_curve(
                     SectionRun::Done(extracted) => {
                         vu_setup = VuSetup {
                             done: true,
-                            vars: extracted,
+                            vars: Arc::new(extracted),
                         };
                         vu_setup.overlay(&mut rebuilt, &mut req);
                         for row in injected_rows {
                             for (k, v) in row {
-                                rebuilt.insert(k.clone(), v.clone());
+                                rebuilt.put(k.clone(), v.clone());
                             }
                         }
                         iter_vars = rebuilt;
@@ -2493,8 +2501,10 @@ async fn run_arrival(
     // 생성기 전용 rng — think_rng(호출자가 넘긴 `rng` 파라미터)와 분리 (spec §4).
     // arrival=1 반복이므로 per-arrival 생성이 곧 per-iteration 재평가.
     let mut gen_rng = StdRng::from_entropy();
-    let mut iter_vars: BTreeMap<String, String> =
-        crate::genvars::seed_iter_vars(&scenario.variables, &mut gen_rng);
+    let mut iter_vars = IterVars::from(crate::genvars::seed_iter_vars(
+        &scenario.variables,
+        &mut gen_rng,
+    ));
     let mut blanked = BlankTable::new();
     let mut req = reqgen.map(|p| ReqGen::new(p.clone(), &mut gen_rng));
     if open_setup.is_some() {
@@ -2521,7 +2531,7 @@ async fn run_arrival(
                     injected_rows.push(&ds.rows[idx]);
                 }
                 for (k, v) in &ds.rows[idx] {
-                    iter_vars.insert(k.clone(), v.clone());
+                    iter_vars.put(k.clone(), v.clone());
                 }
                 if let Some(rg) = req.as_mut() {
                     rg.mark_written(ds.rows[idx].keys());
@@ -2543,7 +2553,7 @@ async fn run_arrival(
     }
     if let (Some(o), Some(mut rebuilt)) = (setup_open, seed_vars) {
         let stats = &o.stats;
-        let mut setup_vars = iter_vars.clone();
+        let mut setup_vars = iter_vars.to_map();
         let run = run_section(
             Section::Setup,
             scenario.setup_steps(),
@@ -2565,13 +2575,13 @@ async fn run_arrival(
                 let mut state = slot_state.setup.lock().unwrap_or_else(|e| e.into_inner());
                 *state = VuSetup {
                     done: true,
-                    vars: extracted,
+                    vars: Arc::new(extracted),
                 };
                 state.overlay(&mut rebuilt, &mut req);
                 drop(state);
                 for row in injected_rows {
                     for (k, v) in row {
-                        rebuilt.insert(k.clone(), v.clone());
+                        rebuilt.put(k.clone(), v.clone());
                     }
                 }
                 iter_vars = rebuilt;

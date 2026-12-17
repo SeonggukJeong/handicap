@@ -10,6 +10,7 @@ pub mod executor;
 pub mod extract;
 mod flush_progress;
 mod genvars;
+mod iter_vars;
 pub mod json_unwrap;
 pub mod latency_basis;
 mod open_loop_counters;

@@ -10,6 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 
 use crate::error::{EngineError, Result};
+use crate::iter_vars::VarStore;
 use crate::json_unwrap::{has_unwrappable, unwrap_in_place, unwrap_json_str};
 use crate::scenario::{Decode, Extract, HttpStep};
 
@@ -429,7 +430,7 @@ pub struct Filled {
 pub fn fill_missing_extracts(
     step: &HttpStep,
     extracted: &mut BTreeMap<String, String>,
-    iter_vars: &mut BTreeMap<String, String>,
+    iter_vars: &mut impl VarStore,
     blank: bool,
 ) -> Filled {
     let any_default = has_default(&step.extract);
@@ -443,7 +444,7 @@ pub fn fill_missing_extracts(
             let var = e.var();
             if !extracted.contains_key(var) {
                 extracted.insert(var.to_string(), String::new());
-                iter_vars.insert(var.to_string(), String::new());
+                iter_vars.put(var.to_string(), String::new());
                 filled.blanked.push(var.to_string());
             }
         }
@@ -464,11 +465,11 @@ pub fn fill_missing_extracts(
         }
         if let Some(d) = defaults.get(var) {
             extracted.insert(var.to_string(), (*d).to_string());
-            iter_vars.insert(var.to_string(), (*d).to_string());
+            iter_vars.put(var.to_string(), (*d).to_string());
             filled.defaulted.push(var.to_string());
         } else if blank {
             extracted.insert(var.to_string(), String::new());
-            iter_vars.insert(var.to_string(), String::new());
+            iter_vars.put(var.to_string(), String::new());
             filled.blanked.push(var.to_string());
         }
     }

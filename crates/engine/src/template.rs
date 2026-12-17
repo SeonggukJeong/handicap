@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 
 use crate::error::{EngineError, Result};
+use crate::iter_vars::VarLookup;
 
 #[derive(Debug, Clone)]
 pub struct TemplateContext<'a> {
-    pub vars: &'a BTreeMap<String, String>,
+    pub vars: &'a dyn VarLookup,
     pub env: &'a BTreeMap<String, String>,
     pub vu_id: u32,
     pub iter_id: u32,
@@ -98,7 +99,7 @@ fn render_inner(
                     return Err(EngineError::MalformedTemplate("non-utf8 in {{ }}".into()));
                 }
             };
-            match ctx.vars.get(name) {
+            match ctx.vars.lookup(name) {
                 Some(value) => {
                     if let Some(sink) = reads.as_deref_mut() {
                         sink.push(name.to_string());
