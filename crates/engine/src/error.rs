@@ -33,6 +33,8 @@ pub enum EngineError {
         step_id: String,
         kind: &'static str,
         var: Option<String>,
+        /// 실패한 요청의 상태 코드 — `status_assert`·`http_status`일 때만. 글자(`Display`)에는 싣지 않는다.
+        status: Option<u16>,
     },
     #[error("aborted")]
     Aborted,

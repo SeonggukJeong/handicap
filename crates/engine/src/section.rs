@@ -346,9 +346,9 @@ pub(crate) async fn run_section(
             };
             execute_step_with(client, http, &ctx, ExtractMode::StrictNoDefaults).await
         };
-        let failure: (&'static str, Option<String>) = match result {
+        let failure: (&'static str, Option<String>, Option<u16>) = match result {
             Err(e) => match classify_engine_error(&e) {
-                Some(f) => f,
+                Some((kind, var)) => (kind, var, None),
                 None => {
                     lock(stats).record_failed(section);
                     return Err(e);
@@ -365,9 +365,11 @@ pub(crate) async fn run_section(
                         (None, Some(ErrorClass::Extract)) => KIND_EXTRACT,
                         (None, Some(ErrorClass::Send) | None) => ErrorKind::Other.as_str(),
                     };
-                    Some((kind, None))
+                    let status = matches!(kind, KIND_STATUS_ASSERT | KIND_HTTP_STATUS)
+                        .then_some(outcome.status);
+                    Some((kind, None, status))
                 } else if outcome.extracted.values().any(String::is_empty) {
-                    Some((KIND_EXTRACT, None))
+                    Some((KIND_EXTRACT, None, None))
                 } else {
                     None
                 };
@@ -401,7 +403,7 @@ pub(crate) async fn run_section(
                 }
             }
         };
-        let (kind, var) = failure;
+        let (kind, var, status) = failure;
         {
             let mut s = lock(stats);
             s.record_failure_kind(section, &http.id, kind);
@@ -411,6 +413,7 @@ pub(crate) async fn run_section(
             step_id: http.id.clone(),
             kind,
             var,
+            status,
         }));
     }
     {
@@ -509,9 +512,9 @@ mod tests {
 
     fn failed_parts(run: &SectionRun) -> (&str, &'static str, Option<&str>) {
         match run {
-            SectionRun::Failed(EngineError::SetupFailed { step_id, kind, var }) => {
-                (step_id.as_str(), *kind, var.as_deref())
-            }
+            SectionRun::Failed(EngineError::SetupFailed {
+                step_id, kind, var, ..
+            }) => (step_id.as_str(), *kind, var.as_deref()),
             other => panic!("expected Failed(SetupFailed), got {other:?}"),
         }
     }
@@ -911,6 +914,7 @@ mod tests {
             step_id: ID_A.to_string(),
             kind: "unknown_var",
             var: Some("nope".to_string()),
+            status: None,
         };
         assert_eq!(
             safe_cause(&e).as_deref(),
@@ -920,6 +924,7 @@ mod tests {
             step_id: ID_A.to_string(),
             kind: "extract",
             var: None,
+            status: None,
         };
         assert_eq!(
             safe_cause(&e).as_deref(),

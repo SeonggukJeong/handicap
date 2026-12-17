@@ -57,12 +57,7 @@ impl VuClient {
         connect_timeout: Option<Duration>,
         cookies: &[crate::setup_bundle::SetCookie],
     ) -> Result<Self> {
-        let mut builder = reqwest::Client::builder()
-            .timeout(timeout)
-            .user_agent("handicap/0.1");
-        if let Some(ct) = connect_timeout {
-            builder = builder.connect_timeout(ct);
-        }
+        let mut builder = Self::base_builder(timeout, connect_timeout);
         if let CookieJarMode::Auto = cookie_mode {
             let jar = Arc::new(Jar::default());
             for c in cookies {
@@ -84,6 +79,48 @@ impl VuClient {
             inner,
             measure_phases,
         })
+    }
+
+    /// 세 생성자가 공유하는 builder 몫. `connect_timeout`이 `None`이면 호출하지 않는다.
+    fn base_builder(
+        timeout: Duration,
+        connect_timeout: Option<Duration>,
+    ) -> reqwest::ClientBuilder {
+        let mut builder = reqwest::Client::builder()
+            .timeout(timeout)
+            .user_agent("handicap/0.1");
+        if let Some(ct) = connect_timeout {
+            builder = builder.connect_timeout(ct);
+        }
+        builder
+    }
+
+    /// 준비 실행용: 받은 `Set-Cookie`를 적는 jar를 붙이고(쿠키 `Auto`일 때만), 1초 넘게 쉰
+    /// 연결은 다시 쓰지 않는다(서버가 쉬는 연결을 끊는 순간에 보내 실패하지 않게).
+    /// 부하용 클라이언트는 이 설정을 받지 않는다.
+    pub(crate) fn recording(
+        cookie_mode: CookieJarMode,
+        timeout: Duration,
+        connect_timeout: Option<Duration>,
+    ) -> Result<(Self, Option<Arc<crate::setup_runner::RecordingJar>>)> {
+        let mut builder =
+            Self::base_builder(timeout, connect_timeout).pool_idle_timeout(Duration::from_secs(1));
+        let jar = match cookie_mode {
+            CookieJarMode::Auto => {
+                let jar = Arc::new(crate::setup_runner::RecordingJar::default());
+                builder = builder.cookie_provider(jar.clone());
+                Some(jar)
+            }
+            CookieJarMode::Off => None,
+        };
+        let inner = builder.build()?;
+        Ok((
+            Self {
+                inner,
+                measure_phases: false,
+            },
+            jar,
+        ))
     }
 }
 

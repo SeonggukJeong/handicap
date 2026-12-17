@@ -21,6 +21,7 @@ pub mod runner;
 pub mod scenario;
 mod section;
 mod setup_bundle;
+mod setup_runner;
 pub mod status_rule;
 pub mod template;
 pub mod trace;
@@ -64,6 +65,7 @@ pub use section::{
     SectionStepStat, SharedSectionStats, is_section_failure_kind,
 };
 pub use setup_bundle::{SetCookie, SetupBundle, names_kept_for_main, setup_used_names};
+pub use setup_runner::{SetupRunOutcome, SetupRunner};
 pub use status_rule::{StatusVerdict, judge_status, status_error_text, status_unchecked};
 pub use template::{TemplateContext, render, render_collecting, render_lenient};
 pub use trace::{
