@@ -102,7 +102,7 @@
   - `#[derive(Clone, Default, PartialEq, Eq)] pub struct SetupBundle { pub values: Arc<BTreeMap<String, String>>, pub cookies: Vec<SetCookie> }`
   - `#[derive(Clone, PartialEq, Eq)] pub struct SetCookie { pub url: String, pub header: Vec<u8> }`
   - 두 타입의 손으로 쓴 `Debug`: `SetupBundle { values: ["token"], cookies: 2 }`, `SetCookie { header_len: 31 }`. 값·주소·헤더 글자는 없다.
-  - `impl SetupBundle { pub fn byte_len(&self) -> usize; pub fn cookie_byte_len(&self) -> usize }` — 뒤의 것은 쿠키의 (주소 + 헤더) 바이트 합, 앞의 것은 거기에 값의 (이름 + 값) 바이트 합을 더한 것.
+  - `impl SetupBundle { pub fn byte_len(&self) -> usize; pub fn cookie_byte_len(&self) -> usize; pub fn cookie_count(&self) -> usize }` — `cookie_count`는 (받은 주소의 호스트, 이름, `Domain` 값, `Path` 값)이 서로 다른 쿠키 수다(속성 이름은 대소문자를 가리지 않고, `Path`가 없으면 받은 주소의 경로를 쓴다). 나머지 둘에서 뒤의 것은 쿠키의 (주소 + 헤더) 바이트 합, 앞의 것은 거기에 값의 (이름 + 값) 바이트 합을 더한 것.
   - `pub fn setup_used_names(scenario: &Scenario, candidates: &[String]) -> BTreeSet<String>` — 준비 스텝 순서대로 `request_flow_refs`를 부르고, 그 스텝보다 **앞선** 준비 스텝이 추출하는 이름을 뺀 합집합.
   - `pub fn names_kept_for_main(scenario: &Scenario, extra: &[String]) -> BTreeSet<String>` — (준비 스텝들이 추출하는 이름 ∪ `extra`) 중 본 스텝에 나오는 것. 판정은 `serde_json::to_value(&scenario.steps)`의 모든 글자 **값**에 이름이 부분 문자열로 들어 있는지다.
   - `VuClient::with_cookies(cookie_mode: CookieJarMode, timeout: Duration, measure_phases: bool, connect_timeout: Option<Duration>, cookies: &[SetCookie]) -> Result<Self>` — 새 `Jar`에 순서대로 `set_cookies`를 부른 뒤 만든다. 읽을 수 없는 주소·헤더는 건너뛴다. `Off`면 쿠키를 무시한다. `with_timeout`은 이 함수에 `&[]`를 넘긴다.
@@ -113,6 +113,7 @@
   - `kept_names_cover_every_main_position`: 이름 여덟 개를 각각 본 스텝의 주소, 헤더 값, JSON 본문, raw 본문, 조건 반복의 조건, if 조건, 병렬 분기의 주소, elif 안 스텝의 form 값에만 둔 시나리오 → 여덟 모두 남는다. 준비에서만 쓰는 `csrf`·`password`는 없다.
   - `debug_shows_names_and_counts_only`: 값 `SECRET_V`, 헤더 `sid=SECRET_C`, 주소 `http://h/SECRET_P` → `format!("{:?}")`에 세 글자가 없고 `token`은 있다.
   - `byte_len_counts_names_values_and_cookies`: `{"ab":"cde"}` + 주소 4바이트·헤더 6바이트 → `byte_len` 15, `cookie_byte_len` 10.
+  - `cookie_count_ignores_repeats`: 같은 쿠키를 60번 → 1. 이름·호스트·`Domain`·`Path` 중 하나만 다르면 2, `path=/`와 `Path=/`는 같은 것.
 - [ ] **Step 2: 실패하는 통합 테스트**(`setup_bundle_cookies.rs`, wiremock, 공개 함수만) — `with_cookies_skips_unreadable_entries`(주소 `"::"`, 헤더 `b"\xff\n"` → 오류 없이 나머지 쿠키는 간다)와 `cookie_off_ignores_bundle_cookies`.
 - [ ] **Step 3: RED** — `cargo nextest run -p handicap-engine -E 'test(used_names) + test(kept_names) + test(debug_shows) + test(byte_len) + test(cookie)'` → 컴파일 오류.
 - [ ] **Step 4: 구현** — `setup_used_names`는 `candidates`로 `index`(이름 → 자리)와 빈 값의 `dummy_env`를 한 번 만든다(`reqgen.rs:46-51`과 같은 모양).
@@ -132,7 +133,7 @@
 **Interfaces:**
 - Consumes: Task 2 `SetCookie`, `VuClient::with_cookies`(테스트).
 - Produces:
-  - `pub(crate) struct RecordingJar`(`reqwest::cookie::CookieStore` 구현, `setup_runner.rs`) + `pub(crate) fn VuClient::recording(cookie_mode, timeout, connect_timeout) -> Result<(Self, Option<Arc<RecordingJar>>)>`, `RecordingJar::take(&self) -> Vec<SetCookie>`. `set_cookies`는 헤더를 모아 적고 안쪽 `Jar`에 그대로 넘긴다. `take`는 적은 목록을 꺼내면서 안쪽 `Jar`도 빈 것으로 바꾼다. 적는 주소는 `set_username("")`·`set_password(None)`·`set_query(None)`·`set_fragment(None)`을 거친다.
+  - `pub(crate) struct RecordingJar`(`reqwest::cookie::CookieStore` 구현, `setup_runner.rs`) + `pub(crate) fn VuClient::recording(cookie_mode, timeout, connect_timeout) -> Result<(Self, Option<Arc<RecordingJar>>)>`, `RecordingJar::take(&self) -> Vec<SetCookie>`. `set_cookies`는 헤더를 모아 적고 안쪽 `Jar`에 그대로 넘긴다. `take`는 적은 목록을 꺼내면서 안쪽 `Jar`도 빈 것으로 바꾼다. `recording`은 `pool_idle_timeout(Duration::from_secs(1))`을 건다(부하용 클라이언트는 그대로). 적는 주소는 `set_username("")`·`set_password(None)`·`set_query(None)`·`set_fragment(None)`을 거친다.
   - `EngineError::SetupFailed { step_id: String, kind: &'static str, var: Option<String>, status: Option<u16> }`. `status`는 `KIND_STATUS_ASSERT`·`KIND_HTTP_STATUS`일 때만 `Some`. `Display`와 `safe_cause` 글자는 그대로다.
   - `pub struct SetupRunner`, `SetupRunner::new(scenario: Arc<Scenario>, env: BTreeMap<String, String>, http_timeout: Duration, connect_timeout: Option<Duration>, basis: LatencyBasis) -> Self`(통계 시계는 `RunClock::default()`). 클라이언트와 `RecordingJar` 짝을 `Mutex<Vec<_>>`에 두고 돌려쓴다: 실행이 하나를 꺼내고(없으면 만들고) `take`한 **뒤** 돌려놓는다. 실패·취소한 실행의 짝은 돌려놓지 않고 버린다.
   - `pub async fn run_once(&self, k: u32, injected: &BTreeMap<String, String>, cancel: &CancellationToken) -> Result<SetupRunOutcome>`.
@@ -144,17 +145,18 @@
   - `injected_values_win_over_scenario_vars_and_request_generators`: 시나리오 변수 `user: a`와 `refresh: request` 생성 변수 `tok`을 `injected`가 덮으면 두 준비 스텝의 요청이 모두 덮은 값이다.
   - `each_run_starts_with_an_empty_jar`: `/login`이 매번 쿠키를 주는 서버에 k = 0, 1 → 두 요청 모두 `Cookie` 헤더가 없고 `cookies`는 저마다 1개(클라이언트를 돌려쓰므로 `take`가 통을 비우는지 보는 시험이다).
   - `clients_are_reused`: 연결 수를 세는 손 응답기(keep-alive)에 k = 0..5를 차례로 → 연결 1개.
+  - `idle_connection_is_not_reused`: 같은 응답기에 k = 0, 1.5초 쉬고 k = 1 → 연결 2개.
   - `done_returns_extracts_and_cookies`, `cookie_off_returns_no_cookies`.
   - `failed_status_assert_carries_status`: `assert: status 200`에 401 → `SetupFailed { kind: "status_assert", status: Some(401), .. }`. 검사 없는 스텝의 500 → `kind "http_status", status Some(500)`. 추출 실패 → `status: None`.
   - `setup_failed_text_is_unchanged`: `status: Some(401)`을 넣은 `to_string()`이 `준비 스텝 s1 실패: status_assert`, 변수가 있으면 `준비 스텝 s1 실패: unknown_var (token)`.
   - `cancel_during_think_returns_cancelled`: 스텝 think 60초, 50 ms 뒤 취소 → 1초 안에 `Cancelled`.
   - `step_stats_merge_all_runs`: 세 번 실행 → 스텝 하나의 `count == 3`, `take_step_stats`를 다시 부르면 빈 목록.
   - (`setup_runner.rs` 인라인) `recorded_url_has_no_userinfo_or_query`: `http://u:p@h/x?t=1#f`에서 받은 쿠키 → 적힌 주소가 `http://h/x`.
-  - (인라인) `cookies_replay_to_the_same_requests`(wiremock. `recording`이 `pub(crate)`라 인라인에 둔다): 응답기가 `/a`에서 `Path=/a` 쿠키, `/r`에서 쿠키를 주고 `/a`로 302, `/del`에서 `x=; Max-Age=0`을 준다. 받아 적은 목록을 `with_cookies`에 넣은 클라이언트가 `/a`·`/b`·`/a/sub`에 보낸 `Cookie` 헤더가 원래 클라이언트와 같다(이름순으로 나눠 비교).
+  - (인라인) `cookies_replay_to_the_same_requests`(wiremock. `recording`이 `pub(crate)`라 인라인에 둔다): 응답기가 `/a`에서 `Path=/a` 쿠키, `/r`에서 쿠키를 주고 `/a`로 302, `/del`에서 `x=; Max-Age=0`을 준다. 받아 적은 목록을 `with_cookies`에 넣은 클라이언트가 `/a`·`/b`·`/a/sub`에 보낸 `Cookie` 헤더가 원래 클라이언트와 같다(이름순으로 나눠 비교). 원래 클라이언트의 비교 요청 셋은 `take`를 부르기 **전에** 보낸다 — `take`가 그 통을 비운다.
 - [ ] **Step 2: RED** — `cargo nextest run -p handicap-engine -E 'binary(setup_runner) + test(setup_runner::)'` → 컴파일 오류.
 - [ ] **Step 3: 구현** — `run_once`는 `run_scenario`의 반복 머리와 같은 순서로 만든다: `seed_iter_vars` → `ReqGen::new` → `injected`를 덮고 `mark_written` → `run_section(Section::Setup, …, vu_id: k, iter_id: 0, deadline: Instant::now() + Duration::from_secs(86_400), …)`. think 난수는 `StdRng::from_entropy()`. `RequestGenPlan::build`는 `new`에서 한 번. `SectionRun::Aborted` → `Cancelled`, `SectionRun::Deadline` → `Err(EngineError::Aborted)`(취소로 바꾸면 컨트롤러가 사용자의 중단으로 읽는다).
 - [ ] **Step 4: GREEN** — `cargo nextest run -p handicap-engine -p handicap-worker`.
-- [ ] **Step 5: 되돌려 확인** — ① `mark_written`을 빼면 둘째 테스트 RED ② `take`가 안쪽 통을 비우지 않으면 `each_run_starts_with_an_empty_jar` RED ③ 적는 주소에서 쿼리를 남기면 `recorded_url_has_no_userinfo_or_query` RED. 원복.
+- [ ] **Step 5: 되돌려 확인** — ① `mark_written`을 빼면 둘째 테스트 RED ② `take`가 안쪽 통을 비우지 않으면 `each_run_starts_with_an_empty_jar` RED ③ `pool_idle_timeout`을 빼면 `idle_connection_is_not_reused` RED(연결 1개) ④ 적는 주소에서 쿼리를 남기면 `recorded_url_has_no_userinfo_or_query` RED. 원복.
 - [ ] **Step 6: 커밋** — `feat(engine): 준비 스텝을 부하 밖에서 한 번 실행 (setup-share A)`
 
 ### Task 4: 엔진 — 준비 값을 복사하지 않고 함께 읽기 (D14)
@@ -312,7 +314,7 @@
   - `at_most_ten_at_once`: count 40, 응답 50 ms → 서버가 본 동시 요청 최댓값이 10. wiremock의 응답기는 지연 앞에서 끝나 동시 수를 못 보므로 들어올 때 더하고 나갈 때 빼는 작은 axum 핸들러를 쓴다.
   - `first_failure_stops_the_rest`: count 100, k = 3만 50 ms 뒤 401, 나머지 100 ms → `Failed("준비 스텝에 실패해 부하를 시작하지 않았습니다. 100번 중 4번째 실행, 「login」 스텝: 상태 코드 검증 실패 (401)")`, `failed == 1`, 요청 수 < 30, `ok + failed + interrupted` = 시작한 실행 수(응답기가 받은 로그인 수).
   - `cancel_drops_in_flight_requests`: 답하지 않는 서버, `http_timeout` 30초, 100 ms 뒤 취소 → 1초 안에 `Cancelled`, `interrupted == 10`.
-  - `cookie_count_over_limit_stops`(50개는 통과, 51개는 실패)·`cookies_over_limit_stops`·`bundle_over_limit_stops`·`total_over_limit_stops`: 뒤의 셋은 `cookies_max`·`bundle_max`·`total_max`를 저마다 100으로 → 문구 표의 네 글, 넘은 실행은 `failed`로 센다. `limits_are_checked_in_order`: 네 상한을 모두 넘는 벌에서 시작해 앞의 상한부터 하나씩 풀면 글이 개수 → 쿠키 크기 → 벌 → 합계로 바뀐다. `limit_counts_kept_values_only`: 본 스텝에 없는 10 KB 값은 세지 않는다.
+  - `cookie_count_over_limit_stops`(서로 다른 쿠키 50개는 통과, 51개는 실패, 같은 쿠키 60번은 통과)·`cookies_over_limit_stops`·`bundle_over_limit_stops`·`total_over_limit_stops`: 뒤의 셋은 `cookies_max`·`bundle_max`·`total_max`를 저마다 100으로 → 문구 표의 네 글, 넘은 실행은 `failed`로 센다. `limits_are_checked_in_order`: 네 상한을 모두 넘는 벌에서 시작해 앞의 상한부터 하나씩 풀면 글이 개수 → 쿠키 크기 → 벌 → 합계로 바뀐다. `limit_counts_kept_values_only`: 본 스텝에 없는 10 KB 값은 세지 않는다.
   - `once_text_has_no_position`, `failure_text_handles_empty_and_long_names`: 빈 이름이면 스텝 id, 이름은 64자에서 자르고 `…`. 전체가 1,000자 이하.
   - `failure_words_match_shared_table`: 표의 21개가 모두 같고, `ErrorKind::ALL`과 `SECTION_FIXED_FAILURE_KINDS`의 모든 글자가 표에 있으며, `other_os_10013`의 글이 같다.
   - `failure_text_never_contains_values_or_urls`: 본문·주소·추출 값에 `SECRET`을 넣은 실패 여섯 종류(전송·상태·추출·변수 없음·표기 오류·타입 변환) → 글에 `SECRET` 없음.
