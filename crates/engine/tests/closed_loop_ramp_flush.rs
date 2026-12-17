@@ -67,18 +67,17 @@ async fn metrics_flow_during_ramp_up() {
         CancellationToken::new(),
     ));
     // 창이 빈 flush(신호만 실린 것)는 건너뛰고 창이 든 첫 flush를 찾는다.
-    let first = loop {
+    loop {
         let f = rx.recv().await.expect("a flush with windows");
         if !f.windows.is_empty() {
-            break f;
+            break;
         }
-    };
+    }
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_millis(2500),
         "창이 든 첫 flush가 상승이 끝난 뒤({elapsed:?})에야 왔다"
     );
-    assert!(!first.windows.is_empty());
     while rx.recv().await.is_some() {}
     h.await.unwrap().unwrap();
 }

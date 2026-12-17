@@ -38,6 +38,6 @@ mod tests {
     #[test]
     fn advance_saturates() {
         let mut p = FlushProgress::default();
-        let _ = p.advance(i64::MIN);
+        assert_eq!(p.advance(i64::MIN), Some(i64::MIN));
     }
 }

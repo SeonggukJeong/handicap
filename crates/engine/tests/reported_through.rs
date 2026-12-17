@@ -175,3 +175,69 @@ async fn vu_curve_signal_contract() {
     h.await.unwrap().unwrap();
     assert_signal_contract(&flushes);
 }
+
+async fn slow_server(delay_ms: u64) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(delay_ms)))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn has_empty_signal_flush(flushes: &[MetricFlush]) -> bool {
+    flushes.iter().any(|f| {
+        f.windows.is_empty()
+            && f.open_loop_seconds.is_empty()
+            && f.active_vu_samples.is_empty()
+            && f.reported_through_second.is_some()
+    })
+}
+
+#[tokio::test]
+async fn open_loop_signals_while_only_requests_in_flight() {
+    let server = slow_server(4000).await;
+    let mut p = plan(1);
+    p.vus = 0;
+    p.target_rps = Some(5);
+    p.max_in_flight = Some(20);
+    let (tx, rx) = mpsc::channel::<MetricFlush>(256);
+    let h = tokio::spawn(run_scenario_open_loop(
+        scenario(&format!("{}/", server.uri())),
+        p,
+        tx,
+        CancellationToken::new(),
+    ));
+    let flushes = collect(rx).await;
+    h.await.unwrap().unwrap();
+    assert_signal_contract(&flushes);
+    assert!(
+        has_empty_signal_flush(&flushes),
+        "세 칸이 모두 빈 flush에 신호가 실리지 않았다"
+    );
+}
+
+#[tokio::test]
+async fn vu_curve_signals_while_only_requests_in_flight() {
+    let server = slow_server(4000).await;
+    let mut p = plan(1);
+    p.vus = 0;
+    p.vu_stages = Some(vec![Stage {
+        target: 2,
+        duration_seconds: 1,
+    }]);
+    let (tx, rx) = mpsc::channel::<MetricFlush>(256);
+    let h = tokio::spawn(run_scenario_vu_curve(
+        scenario(&format!("{}/", server.uri())),
+        p,
+        tx,
+        CancellationToken::new(),
+    ));
+    let flushes = collect(rx).await;
+    h.await.unwrap().unwrap();
+    assert_signal_contract(&flushes);
+    assert!(
+        has_empty_signal_flush(&flushes),
+        "세 칸이 모두 빈 flush에 신호가 실리지 않았다"
+    );
+}
