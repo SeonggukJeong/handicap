@@ -1,6 +1,6 @@
 # 사용 중 발견한 문제 조각 2c — 보고 늦음 (usage-fixes 2c)
 
-- 상태: `spec-plan-reviewer` APPROVE(3차) · 사용자 승인 2026-12-17
+- 상태: **구현·리뷰·라이브 끝(2026-12-17, 코드 `b84a767a`..`4b8448d0`, 판단·연기 roadmap §B138)** — `spec-plan-reviewer` APPROVE(3차) · 사용자 승인 2026-12-17
 - 날짜: 2026-12-17 · 워크트리 `usage-fixes-2c` · 유형: `correctness-bug` + `user-path`
 - 앞 조각: 2a(시계 차이 재기, §B136) · 2b(맞춘 시계로 기록, §B137), ADR-0069. 이 문서는 `2026-12-16-usage-fixes-2-design.md` 「후속 조각 2c」를 대신한다.
 - 목업(시각 기준): `docs/superpowers/mockups/2026-12-17-late-report-edge.html` **안 B(노란 구간)** + 「중단·실패한 run의 리포트」 — 사용자 승인 2026-12-17.
