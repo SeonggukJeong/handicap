@@ -1113,6 +1113,7 @@ mod tests {
             open_loop_started_at_ms: None,
             section_step_stats: vec![],
             section_outcomes: vec![],
+            reported_through_second: None,
         }
     }
 

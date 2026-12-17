@@ -1,0 +1,177 @@
+//! 플러셔 신호: 각 flush가 「몇 초까지 다 냈는지」를 싣는다(usage-fixes 2c R2).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use handicap_engine::{
+    MetricFlush, RampDown, RunPlan, Scenario, Stage, ThinkTime, run_scenario,
+    run_scenario_open_loop, run_scenario_vu_curve,
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn plan(secs: u64) -> RunPlan {
+    RunPlan {
+        clock: handicap_engine::RunClock::default(),
+        vus: 1,
+        ramp_up: Duration::ZERO,
+        duration: Duration::from_secs(secs),
+        env: BTreeMap::new(),
+        loop_breakdown_cap: 256,
+        vu_offset: 0,
+        data_bindings: vec![],
+        http_timeout: Duration::from_secs(30),
+        think_time: None,
+        think_seed: None,
+        target_rps: None,
+        max_in_flight: None,
+        stages: None,
+        measure_phases: false,
+        vu_stages: None,
+        ramp_down: RampDown::Graceful,
+        graceful_ramp_down: None,
+        connect_timeout: None,
+        latency_basis: handicap_engine::LatencyBasis::Header,
+    }
+}
+
+fn scenario(url: &str) -> Arc<Scenario> {
+    let yaml = format!(
+        "version: 1\nname: rt\nsteps:\n  - id: 01HX0000000000000000000010\n    name: get\n    type: http\n    request:\n      method: GET\n      url: {url}\n    assert:\n      - status: 200\n"
+    );
+    Arc::new(serde_yaml::from_str(&yaml).unwrap())
+}
+
+async fn server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn collect(mut rx: mpsc::Receiver<MetricFlush>) -> Vec<MetricFlush> {
+    let mut flushes = Vec::new();
+    while let Some(f) = rx.recv().await {
+        flushes.push(f);
+    }
+    flushes
+}
+
+/// 공통 신호 계약. 맨 마지막 flush는 (남은 값을 꺼낸 뒤 보내기 전에 플러셔가 한 번 더
+/// 도는 경우) 이전 신호 이하 초를 담을 수 있어 ② 검사에서 뺀다.
+fn assert_signal_contract(flushes: &[MetricFlush]) {
+    assert!(!flushes.is_empty(), "flush가 없다");
+    assert!(
+        flushes[0].reported_through_second.is_some(),
+        "첫 flush에 값이 없다"
+    );
+    let mut last: Option<i64> = None;
+    for f in flushes.iter() {
+        if let Some(s) = f.reported_through_second {
+            if let Some(prev) = last {
+                assert!(s > prev, "값이 강하게 커지지 않는다: {prev} -> {s}");
+            }
+            last = Some(s);
+        }
+    }
+    let body = &flushes[..flushes.len() - 1];
+    let mut signalled: Option<i64> = None;
+    for f in body {
+        if let Some(s) = signalled {
+            for w in &f.windows {
+                assert!(w.ts_second > s, "신호 {s} 뒤 flush에 {} 초 창", w.ts_second);
+            }
+            for o in &f.open_loop_seconds {
+                assert!(
+                    o.ts_second > s,
+                    "신호 {s} 뒤 flush에 {} 초 open-loop 행",
+                    o.ts_second
+                );
+            }
+        }
+        if f.reported_through_second.is_some() {
+            signalled = f.reported_through_second;
+        }
+    }
+}
+
+#[tokio::test]
+async fn closed_loop_signals_seconds_without_requests() {
+    let server = server().await;
+    let mut p = plan(7);
+    p.think_time = Some(ThinkTime {
+        min_ms: 3000,
+        max_ms: 3000,
+    });
+    let (tx, rx) = mpsc::channel::<MetricFlush>(256);
+    let h = tokio::spawn(run_scenario(
+        scenario(&format!("{}/", server.uri())),
+        p,
+        tx,
+        CancellationToken::new(),
+    ));
+    let flushes = collect(rx).await;
+    h.await.unwrap().unwrap();
+    assert_signal_contract(&flushes);
+    let signals = flushes
+        .iter()
+        .filter(|f| f.reported_through_second.is_some())
+        .count();
+    assert!(signals >= 5, "신호가 {signals}개뿐이다");
+    assert!(
+        flushes
+            .iter()
+            .any(|f| f.windows.is_empty() && f.reported_through_second.is_some()),
+        "창이 없는 flush에 신호가 실리지 않았다"
+    );
+}
+
+#[tokio::test]
+async fn open_loop_signal_contract() {
+    let server = server().await;
+    let mut p = plan(4);
+    p.vus = 0;
+    p.target_rps = Some(20);
+    p.max_in_flight = Some(20);
+    let (tx, rx) = mpsc::channel::<MetricFlush>(256);
+    let h = tokio::spawn(run_scenario_open_loop(
+        scenario(&format!("{}/", server.uri())),
+        p,
+        tx,
+        CancellationToken::new(),
+    ));
+    let flushes = collect(rx).await;
+    h.await.unwrap().unwrap();
+    assert_signal_contract(&flushes);
+    assert_eq!(
+        flushes.last().unwrap().reported_through_second,
+        None,
+        "마지막 flush의 값은 None이어야 한다"
+    );
+}
+
+#[tokio::test]
+async fn vu_curve_signal_contract() {
+    let server = server().await;
+    let mut p = plan(3);
+    p.vus = 0;
+    p.vu_stages = Some(vec![Stage {
+        target: 4,
+        duration_seconds: 3,
+    }]);
+    let (tx, rx) = mpsc::channel::<MetricFlush>(256);
+    let h = tokio::spawn(run_scenario_vu_curve(
+        scenario(&format!("{}/", server.uri())),
+        p,
+        tx,
+        CancellationToken::new(),
+    ));
+    let flushes = collect(rx).await;
+    h.await.unwrap().unwrap();
+    assert_signal_contract(&flushes);
+}

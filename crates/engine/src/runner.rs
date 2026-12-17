@@ -23,6 +23,7 @@ use crate::error::{EngineError, Result, safe_cause};
 use crate::error_kind::ErrorKind;
 use crate::executor::{ExtractMode, VuClient, execute_step_with};
 use crate::extract::fill_missing_extracts;
+use crate::flush_progress::FlushProgress;
 use crate::latency_basis::LatencyBasis;
 use crate::open_loop_counters::{CountKind, OpenLoopCounters};
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
@@ -152,6 +153,11 @@ pub struct MetricFlush {
     pub section_step_stats: Vec<SectionStepStat>,
     /// 준비 구간 실행 결과 수 델타. 준비가 없는 run은 항상 빈 Vec.
     pub section_outcomes: Vec<SectionOutcome>,
+    /// `Some(t)`: `t`초까지(포함)의 창·open-loop 초는 이 flush와 그 앞 flush에 모두 들었다 —
+    /// 그 초에 기록이 없었어도 그렇다. 예외: 실행 끝에서 남은 값을 꺼낸 뒤 보내기 전에
+    /// 플러셔가 한 번 더 돌면, 바로 이어 오는 마지막 flush에 `t` 이하 초가 들 수 있다.
+    /// 실행이 끝날 때 보내는 마지막 flush는 늘 `None`.
+    pub reported_through_second: Option<i64>,
 }
 
 /// 한 epoch 초의 open-loop 계수(계단 시험 a). `launched` = 슬롯을 얻어 시작한 도착,
@@ -238,6 +244,7 @@ pub async fn run_scenario(
     let flusher = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut progress = FlushProgress::default();
         loop {
             ticker.tick().await;
             let now_s = plan.clock.now_s();
@@ -262,6 +269,7 @@ pub async fn run_scenario(
                 )
             };
             let (section_step_stats, section_outcomes) = drain_shared(&flush_sections);
+            let reported = progress.advance(now_s);
             if !drained.is_empty()
                 || !loop_stats.is_empty()
                 || !branch_stats.is_empty()
@@ -271,14 +279,17 @@ pub async fn run_scenario(
                 || !loop_exit_stats.is_empty()
                 || !section_step_stats.is_empty()
                 || !section_outcomes.is_empty()
+                || reported.is_some()
             {
-                debug!(
-                    count = drained.len(),
-                    loops = loop_stats.len(),
-                    branches = branch_stats.len(),
-                    groups = group_stats.len(),
-                    "flushing windows"
-                );
+                if !drained.is_empty() {
+                    debug!(
+                        count = drained.len(),
+                        loops = loop_stats.len(),
+                        branches = branch_stats.len(),
+                        groups = group_stats.len(),
+                        "flushing windows"
+                    );
+                }
                 if flush_out
                     .send(MetricFlush {
                         windows: drained,
@@ -294,6 +305,7 @@ pub async fn run_scenario(
                         open_loop_started_at_ms: Some(started_at_ms),
                         section_step_stats,
                         section_outcomes,
+                        reported_through_second: reported,
                     })
                     .await
                     .is_err()
@@ -447,6 +459,7 @@ pub async fn run_scenario(
                 open_loop_started_at_ms: Some(started_at_ms),
                 section_step_stats,
                 section_outcomes,
+                reported_through_second: None,
             })
             .await;
     }
@@ -1412,6 +1425,7 @@ pub async fn run_scenario_vu_curve(
     let flusher = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut progress = FlushProgress::default();
         loop {
             ticker.tick().await;
             let now_s = plan.clock.now_s();
@@ -1438,6 +1452,7 @@ pub async fn run_scenario_vu_curve(
                 )
             };
             let (section_step_stats, section_outcomes) = drain_shared(&flush_sections);
+            let reported = progress.advance(now_s);
             if (!drained.is_empty()
                 || !loop_stats.is_empty()
                 || !branch_stats.is_empty()
@@ -1447,7 +1462,8 @@ pub async fn run_scenario_vu_curve(
                 || !error_kind_stats.is_empty()
                 || !loop_exit_stats.is_empty()
                 || !section_step_stats.is_empty()
-                || !section_outcomes.is_empty())
+                || !section_outcomes.is_empty()
+                || reported.is_some())
                 && flush_out
                     .send(MetricFlush {
                         windows: drained,
@@ -1463,6 +1479,7 @@ pub async fn run_scenario_vu_curve(
                         open_loop_started_at_ms: None,
                         section_step_stats,
                         section_outcomes,
+                        reported_through_second: reported,
                     })
                     .await
                     .is_err()
@@ -1650,6 +1667,7 @@ pub async fn run_scenario_vu_curve(
                 open_loop_started_at_ms: None,
                 section_step_stats,
                 section_outcomes,
+                reported_through_second: None,
             })
             .await;
     }
@@ -2108,6 +2126,7 @@ pub async fn run_scenario_open_loop(
     let flusher = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut progress = FlushProgress::default();
         loop {
             ticker.tick().await;
             let now_s = plan.clock.now_s();
@@ -2139,6 +2158,7 @@ pub async fn run_scenario_open_loop(
                 )
             };
             let (section_step_stats, section_outcomes) = drain_shared(&flush_sections);
+            let reported = progress.advance(now_s);
             let has_data = !drained.is_empty()
                 || !loop_stats.is_empty()
                 || !branch_stats.is_empty()
@@ -2148,15 +2168,18 @@ pub async fn run_scenario_open_loop(
                 || !loop_exit_stats.is_empty()
                 || !open_loop_seconds.is_empty()
                 || !section_step_stats.is_empty()
-                || !section_outcomes.is_empty();
+                || !section_outcomes.is_empty()
+                || reported.is_some();
             if has_data {
-                debug!(
-                    count = drained.len(),
-                    loops = loop_stats.len(),
-                    branches = branch_stats.len(),
-                    groups = group_stats.len(),
-                    "flushing windows"
-                );
+                if !drained.is_empty() {
+                    debug!(
+                        count = drained.len(),
+                        loops = loop_stats.len(),
+                        branches = branch_stats.len(),
+                        groups = group_stats.len(),
+                        "flushing windows"
+                    );
+                }
                 if flush_out
                     .send(MetricFlush {
                         windows: drained,
@@ -2172,6 +2195,7 @@ pub async fn run_scenario_open_loop(
                         open_loop_started_at_ms: Some(started_at_ms),
                         section_step_stats,
                         section_outcomes,
+                        reported_through_second: reported,
                     })
                     .await
                     .is_err()
@@ -2416,6 +2440,7 @@ pub async fn run_scenario_open_loop(
             open_loop_started_at_ms: Some(started_at_ms),
             section_step_stats,
             section_outcomes,
+            reported_through_second: None,
         })
         .await;
     drop(out);
