@@ -41,9 +41,9 @@
 | 준비 실패 `once` | `준비 스텝에 실패해 부하를 시작하지 않았습니다. 「{스텝}」 스텝: {낱말}{괄호}` |
 | 준비 실패 `per_row` | `준비 스텝에 실패해 부하를 시작하지 않았습니다. {K}번 중 {k+1}번째 실행, 「{스텝}」 스텝: {낱말}{괄호}` |
 | 분류되지 않은 엔진 오류 | `준비 스텝에 실패해 부하를 시작하지 않았습니다.` |
-| 쿠키 개수 상한 | `준비 스텝에서 받은 쿠키가 너무 많습니다(한 번에 50개까지)` |
-| 쿠키 크기 상한 | `준비 스텝에서 받은 쿠키가 너무 큽니다(한 번에 64 KiB까지)` |
-| 벌 하나 상한 | `준비 스텝에서 받은 값이 너무 큽니다(한 번에 1 MiB까지)` |
+| 쿠키 개수 상한 | `준비 스텝을 한 번 실행하는 동안 서버가 쿠키를 {n}개 보냈습니다. 실행 한 번에 50개까지만 쓸 수 있어 부하를 시작하지 않았습니다` |
+| 쿠키 크기 상한 | `준비 스텝에서 받은 쿠키가 너무 큽니다(실행 한 번에 64 KiB까지)` |
+| 벌 하나 상한 | `준비 스텝에서 받은 값이 너무 큽니다(실행 한 번에 1 MiB까지)` |
 | 벌 합계 상한 | `준비 스텝에서 받은 값의 합이 너무 큽니다(256 MiB까지)` |
 | 부하기 빠짐 | `준비하는 동안 부하기 {이름}이(가) 빠져 부하를 시작하지 않았습니다` |
 | 옛 부하기 | `부하기 {이름}이(가) 옛 버전이라 준비 스텝 결과를 나눠 받을 수 없습니다 — 그 부하기를 새 버전으로 올리거나 준비 스텝을 『슬롯마다(VU마다) 한 번씩』으로 실행하세요` |
@@ -314,7 +314,7 @@
   - `at_most_ten_at_once`: count 40, 응답 50 ms → 서버가 본 동시 요청 최댓값이 10. wiremock의 응답기는 지연 앞에서 끝나 동시 수를 못 보므로 들어올 때 더하고 나갈 때 빼는 작은 axum 핸들러를 쓴다.
   - `first_failure_stops_the_rest`: count 100, k = 3만 50 ms 뒤 401, 나머지 100 ms → `Failed("준비 스텝에 실패해 부하를 시작하지 않았습니다. 100번 중 4번째 실행, 「login」 스텝: 상태 코드 검증 실패 (401)")`, `failed == 1`, 요청 수 < 30, `ok + failed + interrupted` = 시작한 실행 수(응답기가 받은 로그인 수).
   - `cancel_drops_in_flight_requests`: 답하지 않는 서버, `http_timeout` 30초, 100 ms 뒤 취소 → 1초 안에 `Cancelled`, `interrupted == 10`.
-  - `cookie_count_over_limit_stops`(서로 다른 쿠키 50개는 통과, 51개는 실패, 같은 쿠키 60번은 통과)·`cookies_over_limit_stops`·`bundle_over_limit_stops`·`total_over_limit_stops`: 뒤의 셋은 `cookies_max`·`bundle_max`·`total_max`를 저마다 100으로 → 문구 표의 네 글, 넘은 실행은 `failed`로 센다. `limits_are_checked_in_order`: 네 상한을 모두 넘는 벌에서 시작해 앞의 상한부터 하나씩 풀면 글이 개수 → 쿠키 크기 → 벌 → 합계로 바뀐다. `limit_counts_kept_values_only`: 본 스텝에 없는 10 KB 값은 세지 않는다.
+  - `cookie_count_over_limit_stops`(서로 다른 쿠키 50개는 통과, 51개는 실패, 같은 쿠키 60번은 통과, 실행 60번이 쿠키를 2개씩 받는 run도 통과. 글의 `{n}`은 `cookie_count`)·`cookies_over_limit_stops`·`bundle_over_limit_stops`·`total_over_limit_stops`: 뒤의 셋은 `cookies_max`·`bundle_max`·`total_max`를 저마다 100으로 → 문구 표의 네 글, 넘은 실행은 `failed`로 센다. `limits_are_checked_in_order`: 네 상한을 모두 넘는 벌에서 시작해 앞의 상한부터 하나씩 풀면 글이 개수 → 쿠키 크기 → 벌 → 합계로 바뀐다. `limit_counts_kept_values_only`: 본 스텝에 없는 10 KB 값은 세지 않는다.
   - `once_text_has_no_position`, `failure_text_handles_empty_and_long_names`: 빈 이름이면 스텝 id, 이름은 64자에서 자르고 `…`. 전체가 1,000자 이하.
   - `failure_words_match_shared_table`: 표의 21개가 모두 같고, `ErrorKind::ALL`과 `SECTION_FIXED_FAILURE_KINDS`의 모든 글자가 표에 있으며, `other_os_10013`의 글이 같다.
   - `failure_text_never_contains_values_or_urls`: 본문·주소·추출 값에 `SECRET`을 넣은 실패 여섯 종류(전송·상태·추출·변수 없음·표기 오류·타입 변환) → 글에 `SECRET` 없음.
