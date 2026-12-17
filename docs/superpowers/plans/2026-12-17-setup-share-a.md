@@ -102,7 +102,7 @@
   - `#[derive(Clone, Default, PartialEq, Eq)] pub struct SetupBundle { pub values: Arc<BTreeMap<String, String>>, pub cookies: Vec<SetCookie> }`
   - `#[derive(Clone, PartialEq, Eq)] pub struct SetCookie { pub url: String, pub header: Vec<u8> }`
   - 두 타입의 손으로 쓴 `Debug`: `SetupBundle { values: ["token"], cookies: 2 }`, `SetCookie { header_len: 31 }`. 값·주소·헤더 글자는 없다.
-  - `impl SetupBundle { pub fn byte_len(&self) -> usize; pub fn cookie_byte_len(&self) -> usize; pub fn cookie_count(&self) -> usize }` — `cookie_count`는 (받은 주소의 호스트, 이름, `Domain` 값, `Path` 값)이 서로 다른 쿠키 수다(속성 이름은 대소문자를 가리지 않고, `Path`가 없으면 받은 주소의 경로를 쓴다). 나머지 둘에서 뒤의 것은 쿠키의 (주소 + 헤더) 바이트 합, 앞의 것은 거기에 값의 (이름 + 값) 바이트 합을 더한 것.
+  - `impl SetupBundle { pub fn byte_len(&self) -> usize; pub fn cookie_byte_len(&self) -> usize; pub fn cookie_count(&self) -> usize }` — `cookie_count`는 (받은 주소의 호스트, 이름, `Domain` 값, `Path` 값)이 서로 다른 쿠키 수다(속성 이름은 대소문자를 가리지 않고, `Path`가 없거나 `/`로 시작하지 않으면 받은 주소의 경로에서 마지막 `/` 앞까지를 쓰고 남는 것이 없으면 `/` — 쿠키 통의 규칙과 같다). 나머지 둘에서 뒤의 것은 쿠키의 (주소 + 헤더) 바이트 합, 앞의 것은 거기에 값의 (이름 + 값) 바이트 합을 더한 것.
   - `pub fn setup_used_names(scenario: &Scenario, candidates: &[String]) -> BTreeSet<String>` — 준비 스텝 순서대로 `request_flow_refs`를 부르고, 그 스텝보다 **앞선** 준비 스텝이 추출하는 이름을 뺀 합집합.
   - `pub fn names_kept_for_main(scenario: &Scenario, extra: &[String]) -> BTreeSet<String>` — (준비 스텝들이 추출하는 이름 ∪ `extra`) 중 본 스텝에 나오는 것. 판정은 `serde_json::to_value(&scenario.steps)`의 모든 글자 **값**에 이름이 부분 문자열로 들어 있는지다.
   - `VuClient::with_cookies(cookie_mode: CookieJarMode, timeout: Duration, measure_phases: bool, connect_timeout: Option<Duration>, cookies: &[SetCookie]) -> Result<Self>` — 새 `Jar`에 순서대로 `set_cookies`를 부른 뒤 만든다. 읽을 수 없는 주소·헤더는 건너뛴다. `Off`면 쿠키를 무시한다. `with_timeout`은 이 함수에 `&[]`를 넘긴다.
@@ -113,7 +113,7 @@
   - `kept_names_cover_every_main_position`: 이름 여덟 개를 각각 본 스텝의 주소, 헤더 값, JSON 본문, raw 본문, 조건 반복의 조건, if 조건, 병렬 분기의 주소, elif 안 스텝의 form 값에만 둔 시나리오 → 여덟 모두 남는다. 준비에서만 쓰는 `csrf`·`password`는 없다.
   - `debug_shows_names_and_counts_only`: 값 `SECRET_V`, 헤더 `sid=SECRET_C`, 주소 `http://h/SECRET_P` → `format!("{:?}")`에 세 글자가 없고 `token`은 있다.
   - `byte_len_counts_names_values_and_cookies`: `{"ab":"cde"}` + 주소 4바이트·헤더 6바이트 → `byte_len` 15, `cookie_byte_len` 10.
-  - `cookie_count_ignores_repeats`: 같은 쿠키를 60번 → 1. 이름·호스트·`Domain`·`Path` 중 하나만 다르면 2, `path=/`와 `Path=/`는 같은 것.
+  - `cookie_count_ignores_repeats`: 같은 쿠키를 60번 → 1. 이름·호스트·`Domain`·`Path` 중 하나만 다르면 2, `path=/`와 `Path=/`는 같은 것. `Path` 없는 같은 쿠키를 `/login/a`와 `/login/b`에서 받으면 1.
 - [ ] **Step 2: 실패하는 통합 테스트**(`setup_bundle_cookies.rs`, wiremock, 공개 함수만) — `with_cookies_skips_unreadable_entries`(주소 `"::"`, 헤더 `b"\xff\n"` → 오류 없이 나머지 쿠키는 간다)와 `cookie_off_ignores_bundle_cookies`.
 - [ ] **Step 3: RED** — `cargo nextest run -p handicap-engine -E 'test(used_names) + test(kept_names) + test(debug_shows) + test(byte_len) + test(cookie)'` → 컴파일 오류.
 - [ ] **Step 4: 구현** — `setup_used_names`는 `candidates`로 `index`(이름 → 자리)와 빈 값의 `dummy_env`를 한 번 만든다(`reqgen.rs:46-51`과 같은 모양).
