@@ -367,7 +367,7 @@
   - `SetupLive.total: Option<u32>`(`skip_serializing_if = "Option::is_none"`). `pending`이고 준비 표에 있으면 `{ok: 끝난 수, failed: 0, interrupted: 0, total: K}`. `running`일 때는 `total` 없이 지금 그대로.
   - `build_launch`: 공유 방식이면 준비 바인딩을 `data_bindings`에서 빼고, YAML은 `maybe_strip_think` 뒤 `setup`을 떼어 낸다. `setup`을 떼지 못하면(다시 읽기 실패) 원본을 보내지 않고 오류다. 그래서 반환은 `Result<Launch, ApiError>`로 바뀐다. 이 오류도 행을 만든 뒤에 나므로 `fail_run_start(…, BeforeEnqueue)`를 거친다 — `?`로 흘리면 행이 감시 없이 `pending`에 남는다.
   - `begin_load(…, cancel: Option<&CancellationToken>)`: `row_if_no_longer_pending`이 `None`을 준 뒤, 배정·dispatch **앞**에서 토큰이 켜져 있으면 예약을 풀고 `cancel_dispatch_failed`를 부르고 행은 그대로 돌려준다. 앱 종료는 행을 `pending`으로 두고 `coord.abort`만 부르므로(`in_process.rs` `abort_all`) 상태 재확인만으로는 부하가 시작된다. 키 없는 run은 `None`.
-  - 시험용 문: `#[cfg(test)]`로만 있는 `CoordinatorState.setup_test_hook: Arc<Mutex<Option<SetupTestHook>>>`. `SetupTestHook`은 자리(`BeforeEnqueue`·`AfterEnqueue`)와 할 일(기다리기 `Arc<Notify>` 또는 패닉)이다. `AppState`에는 칸을 더하지 않는다.
+  - 시험용 문: `#[cfg(test)]`로만 있는 `CoordinatorState.setup_test_hook: Arc<Mutex<Option<SetupTestHook>>>`. `SetupTestHook`은 자리(`BeforeEnqueue` = 9의 확인을 모두 마치고 `enqueue`를 부르기 바로 앞, `AfterBeginLoad` = `begin_load`가 돌아온 바로 뒤)와 할 일(기다리기 `Arc<Notify>` 또는 패닉)이다. `AppState`에는 칸을 더하지 않는다.
   - `async fn prepare_then_load(state: AppState, job: SetupJob)`(백그라운드 안쪽 태스크)와 그것을 지켜보는 바깥 태스크. `SetupJob { row, launch, reserved, profile, scenario, prep: Vec<(DataBinding, DatasetMeta)>, literals, count, guard: SetupGuard, enqueued: Arc<AtomicBool> }`.
 
 **`spawn_run`의 공유 갈래** — 키가 없으면 Task 9의 길 그대로다.
@@ -394,7 +394,7 @@
   - `setup_failure_never_dispatches`: 401 → dispatch 0회, 행 `failed`와 문구 표 글자, 통계 행 있음. 풀 모드로도: 배정 메시지 0개, 두 대 모두 유휴.
   - `worker_yaml_has_no_setup_and_snapshot_keeps_it`: 배정의 YAML을 읽으면 `setup_steps()`가 비고 `runs.scenario_yaml`은 원본 글자 그대로. 「think 무시」 open-loop이면 준비 요청도 think 없이 나간다(준비 스텝 think 60초인데 5초 안에 끝남).
   - `prep_binding_is_not_sent`: `unique` 5행 준비 바인딩 + 다른 `iter_sequential` 바인딩 → 배정의 `data_bindings` 1개.
-  - `panic_before_enqueue_releases_and_fails`·`panic_after_enqueue_keeps_assigned_worker`: `setup_test_hook`으로 안쪽 태스크를 두 자리에서 패닉시킨다.
+  - `panic_before_enqueue_releases_and_fails`·`panic_after_enqueue_keeps_assigned_worker`: `setup_test_hook`으로 안쪽 태스크를 두 자리에서 패닉시킨다(둘째는 두 대 모두 배정받은 뒤라 둘 다 `assigned_run == Some(run)`이어야 한다. 일부만 배정된 경우는 Task 8의 테스트가 본다).
   - `unreadable_launch_fails_the_run`: `build_launch`를 실패하게 만든 시나리오 글자(검사를 거치지 않고 `spawn_run`을 직접 부른다) → 오류가 돌아오고 행은 `failed`.
   - `jennifer_starts_after_setup`: 준비 중에는 수집 행 0개, 시작 뒤 생긴다.
 - [ ] **Step 2: 실패하는 중단 테스트**
@@ -404,9 +404,9 @@
   - `shutdown_between_setup_and_enqueue`: 같은 자리에 세워 두고 `coord.abort`만 → 배정·dispatch 0회, 부하기 유휴, 행은 `pending`. 풀과 비풀 둘 다.
   - `abort_all_leaves_row_pending_but_stops_setup`: `coord.abort`만 → 준비 요청이 멈추고 행은 `pending`.
 - [ ] **Step 3: 실패하는 통합 테스트**(`setup_share_run_test.rs`, 손 부하기 + REST)
-  - `preparing_run_shows_progress`: 5행, 응답 300 ms, 동시 10 → 폴링에서 `setup_live.total == 5`가 보이고, `running`이 된 뒤에는 `total` 키가 없다.
+  - `preparing_run_shows_progress`: 5행, 응답 2초 → 폴링에서 `setup_live.total == 5`가 보이고, `running`이 된 뒤에는 `total` 키가 없다.
   - `two_workers_get_matching_rows`: 부하기 둘(10 VU씩), open-loop 슬롯 20, 계정 5행 → 두 부하기가 받은 벌의 (토큰, `account_no`) 짝이 모두 같은 계정이고 `setup_bundle_count`는 각각 5.
-  - `worker_leaving_during_setup_stops_the_run`: 준비 중 한 대의 연결을 끊음 → `failed`와 그 이름, 남은 부하기 유휴, 로그인 수가 K보다 적다.
+  - `worker_leaving_during_setup_stops_the_run`: 100행(K = 100), 응답 500 ms, 첫 로그인이 도착한 뒤 한 대의 연결을 끊음 → `failed`와 그 이름, 남은 부하기 유휴, 로그인 수가 K보다 적다.
   - `reregistered_worker_is_not_assigned_on_old_channel`: 준비 중 같은 이름이 새 스트림으로 등록(옛 스트림은 열어 둔다) → `failed`, 두 스트림 모두 배정 0개.
   - `old_worker_in_pool_is_rejected_before_setup`: 400과 글자, 로그인 0건, `?force=true`도 같다.
   - `second_run_while_preparing_does_not_steal_workers`: 두 대를 모두 쓴 run1이 준비하는 동안 run2 생성 → 지금의 빈 풀 400, run1은 배정까지 간다.
