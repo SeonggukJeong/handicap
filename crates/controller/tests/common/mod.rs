@@ -271,6 +271,35 @@ impl HandWorker {
         .await;
     }
 
+    /// 이 부하기의 이름으로 `ts_second` 초에 `count`건(전부 200)을 센 지표 묶음 하나.
+    pub async fn batch(&self, run_id: &str, ts_second: i64, count: u64) {
+        use hdrhistogram::Histogram;
+        use hdrhistogram::serialization::{Serializer, V2Serializer};
+        let mut h = Histogram::<u64>::new_with_bounds(1, 60_000_000, 3).unwrap();
+        for _ in 0..count {
+            h.record(10_000).unwrap();
+        }
+        let mut bytes = Vec::new();
+        V2Serializer::new().serialize(&h, &mut bytes).unwrap();
+        self.send(WorkerPayload::MetricBatch(pb::MetricBatch {
+            run_id: run_id.into(),
+            worker_id: self.worker_id.clone(),
+            windows: vec![pb::MetricWindow {
+                ts_second,
+                step_id: "01HX0000000000000000000041".into(),
+                count,
+                error_count: 0,
+                hdr_histogram: bytes.clone(),
+                status_counts: [("200".to_string(), count)].into_iter().collect(),
+                failed_hdr_histogram: Some(Vec::new()),
+                body_hdr_histogram: Some(bytes),
+                body_failed_hdr_histogram: Some(Vec::new()),
+            }],
+            ..Default::default()
+        }))
+        .await;
+    }
+
     pub async fn status(&self, run_id: &str, phase: pb::run_status::Phase) {
         self.send(WorkerPayload::RunStatus(pb::RunStatus {
             run_id: run_id.into(),

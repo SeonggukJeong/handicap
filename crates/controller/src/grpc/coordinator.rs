@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -263,7 +263,29 @@ struct WorkerEntry {
     write_failed: bool,
     /// 지금까지 받은 가장 큰 `ReportedThrough.through_second`(그 초 포함). 신호가 없으면 `None`.
     through: Option<i64>,
+    /// 이 부하기의 스트림이 닫혔거나 같은 이름으로 유휴 재등록했다 — 더는 마지막 보고를 기다리지
+    /// 않는다(`pending_reports`가 건너뛴다).
+    stream_closed: bool,
 }
+
+/// run이 메모리 표를 떠난 뒤에도 마지막 보고를 기다리는 부하기(`take_run`이 옮긴다).
+/// `since`가 이 시간(60초)을 넘은 줄은 새 줄을 넣을 때 지운다.
+struct Draining {
+    workers: BTreeSet<String>,
+    since: tokio::time::Instant,
+}
+
+fn phase_is_end(p: pb::run_status::Phase) -> bool {
+    matches!(
+        p,
+        pb::run_status::Phase::Completed
+            | pb::run_status::Phase::Failed
+            | pb::run_status::Phase::Aborted
+    )
+}
+
+/// 옮긴 줄이 메모리에 남는 최대 시간. 새 줄을 넣을 때만 정리한다(타이머 없음).
+const DRAINING_KEEP: Duration = Duration::from_secs(60);
 
 /// Per-run coordination state across N workers (replaces single-assignment
 /// pending+active maps). (Spec §2.3.)
@@ -397,6 +419,9 @@ pub struct PoolCapacity {
 pub struct CoordinatorState {
     pub db: Db,
     runs: Arc<Mutex<HashMap<String, RunWorkers>>>,
+    /// 끝난(중단·실패) run에서 아직 마지막 보고를 안 보낸 부하기. 잠금 순서는 `runs` → `draining`
+    /// 하나뿐(거꾸로 잡지 않는다)이고, `.await` 없이 짧게만 쥔다.
+    draining: Arc<std::sync::Mutex<HashMap<String, Draining>>>,
     /// Set once at startup (main.rs) so finalize paths can tear down K8s Jobs /
     /// child processes. Unset in unit/e2e tests → cleanup is a no-op. (A3c spec §7,
     /// §8.) Interior mutability so all clones (AppState.coord, CoordinatorService)
@@ -433,6 +458,7 @@ impl CoordinatorState {
         Self {
             db,
             runs: Arc::new(Mutex::new(HashMap::new())),
+            draining: Arc::new(std::sync::Mutex::new(HashMap::new())),
             dispatcher: Arc::new(OnceLock::new()),
             worker_token: Arc::new(OnceLock::new()),
             pool: Arc::new(Mutex::new(PoolState {
@@ -854,6 +880,95 @@ impl CoordinatorState {
         {
             e.through = Some(e.through.map_or(second, |t| t.max(second)));
         }
+    }
+
+    fn draining_lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Draining>> {
+        self.draining.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `draining`에서 (run, 부하기) 짝을 뺀다. 줄이 비면 줄도 지운다. 호출자는 `runs` 잠금을 쥔다.
+    fn draining_remove(&self, run_id: &str, worker_id: &str) {
+        let mut d = self.draining_lock();
+        if let Some(line) = d.get_mut(run_id) {
+            line.workers.remove(worker_id);
+            if line.workers.is_empty() {
+                d.remove(run_id);
+            }
+        }
+    }
+
+    /// run을 메모리 표에서 지우고, 아직 끝 단계가 아니며 스트림이 닫히지 않은 부하기를 `draining`에
+    /// 옮긴다. `runs` 잠금을 쥔 채(`g`) 지우는 것과 옮기는 것이 한 번에 끝나야 `pending_reports`가
+    /// 사이를 보지 못한다. 옮길 부하기가 없으면 줄을 만들지 않는다. 넣을 때 60초 넘은 줄을 함께 지운다.
+    fn take_run(&self, g: &mut HashMap<String, RunWorkers>, run_id: &str) -> Option<RunWorkers> {
+        let rw = g.remove(run_id)?;
+        let pending: BTreeSet<String> = rw
+            .workers
+            .iter()
+            .filter(|(_, e)| !phase_is_end(e.phase) && !e.stream_closed)
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !pending.is_empty() {
+            let now = tokio::time::Instant::now();
+            let mut d = self.draining_lock();
+            d.retain(|_, line| now.duration_since(line.since) <= DRAINING_KEEP);
+            d.insert(
+                run_id.to_string(),
+                Draining {
+                    workers: pending,
+                    since: now,
+                },
+            );
+        }
+        Some(rw)
+    }
+
+    /// run에서 아직 마지막 보고를 안 보낸 부하기(worker_id 오름차순). 표에 있으면 끝 단계가
+    /// 아니고 스트림이 닫히지 않은 부하기, 없으면 `draining`의 것.
+    pub async fn pending_reports(&self, run_id: &str) -> Vec<String> {
+        let g = self.runs.lock().await;
+        if let Some(rw) = g.get(run_id) {
+            let mut v: Vec<String> = rw
+                .workers
+                .iter()
+                .filter(|(_, e)| !phase_is_end(e.phase) && !e.stream_closed)
+                .map(|(id, _)| id.clone())
+                .collect();
+            v.sort();
+            return v;
+        }
+        self.draining_lock()
+            .get(run_id)
+            .map(|line| line.workers.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// 이 부하기의 스트림이 닫혔다: 표에 있는 run이면 표시, 없으면 `draining`에서 짝을 뺀다.
+    async fn report_stream_closed(&self, run_id: &str, worker_id: &str) {
+        let mut g = self.runs.lock().await;
+        match g.get_mut(run_id) {
+            Some(rw) => {
+                if let Some(e) = rw.workers.get_mut(worker_id) {
+                    e.stream_closed = true;
+                }
+            }
+            None => self.draining_remove(run_id, worker_id),
+        }
+    }
+
+    /// 이 부하기가 같은 이름으로 유휴 재등록했다: 모든 run에서 같은 일(표의 줄은 표시, `draining`은 뺌).
+    async fn worker_reregistered(&self, worker_id: &str) {
+        let mut g = self.runs.lock().await;
+        for rw in g.values_mut() {
+            if let Some(e) = rw.workers.get_mut(worker_id) {
+                e.stream_closed = true;
+            }
+        }
+        let mut d = self.draining_lock();
+        d.retain(|_, line| {
+            line.workers.remove(worker_id);
+            !line.workers.is_empty()
+        });
     }
 
     /// 실행 중 run의 오른쪽 끝(`live_edge::live_edge`). 메모리 표에 없는 run은 `None`.
@@ -1437,6 +1552,7 @@ impl CoordinatorState {
                 edge_ok: false,
                 write_failed: false,
                 through: None,
+                stream_closed: false,
             },
         );
         if rw.workers.len() as u32 == rw.expected {
@@ -1572,6 +1688,9 @@ impl CoordinatorState {
             let mut g = self.runs.lock().await;
             let Some(rw) = g.get_mut(run_id) else {
                 // Run already finalized and removed: a late end-phase report still counts.
+                if is_end_phase {
+                    self.draining_remove(run_id, worker_id);
+                }
                 break 'classify (Finalize::None, is_end_phase);
             };
             let Some(e) = rw.workers.get_mut(worker_id) else {
@@ -1681,7 +1800,7 @@ impl CoordinatorState {
             };
             if !matches!(decision, Finalize::None) {
                 // Finalized: later messages for this run take the run-absent paths.
-                g.remove(run_id);
+                self.take_run(&mut g, run_id);
             }
             (decision, pool_mark)
         };
@@ -1797,6 +1916,8 @@ impl CoordinatorState {
         let siblings = {
             let mut g = self.runs.lock().await;
             let Some(rw) = g.get_mut(run_id) else {
+                // 이미 끝난 run: 이 부하기는 더 기다릴 보고가 없다.
+                self.draining_remove(run_id, worker_id);
                 return;
             };
             let was_terminal_phase = rw
@@ -1820,7 +1941,7 @@ impl CoordinatorState {
                     .values()
                     .filter_map(|e| e.tx.clone())
                     .collect::<Vec<_>>();
-                g.remove(run_id);
+                self.take_run(&mut g, run_id);
                 Some(siblings)
             }
         };
@@ -1848,7 +1969,7 @@ impl CoordinatorState {
     pub async fn fail_run_hung(&self, run_id: &str, reason: &str, abort_msg: &str) {
         let siblings = {
             let mut g = self.runs.lock().await;
-            let Some(rw) = g.remove(run_id) else {
+            let Some(rw) = self.take_run(&mut g, run_id) else {
                 return;
             };
             rw.done.cancel(); // finalize → stop the other run_watchdog phase (G1a)
@@ -1933,7 +2054,7 @@ impl CoordinatorState {
     pub async fn cancel_dispatch_failed(&self, run_id: &str) {
         let siblings = {
             let mut g = self.runs.lock().await;
-            g.remove(run_id).map(|rw| {
+            self.take_run(&mut g, run_id).map(|rw| {
                 // dispatch failure is a "stop" signal, not "registration complete":
                 // cancel `done` (not reg_deadline, which would wrongly advance the
                 // watchdog into Phase 2 and linger for the startup grace). (G1a §3.1.)
@@ -1968,7 +2089,7 @@ impl CoordinatorState {
                 return AbortOutcome::NoRun;
             };
             if rw.workers.is_empty() {
-                if let Some(rw) = g.remove(run_id) {
+                if let Some(rw) = self.take_run(&mut g, run_id) {
                     rw.done.cancel();
                 }
                 drop(g);
@@ -2348,6 +2469,9 @@ impl Coordinator for CoordinatorService {
                         }
                         worker_id = Some(reg.worker_id.clone());
                         if reg.run_id.is_empty() {
+                            // 같은 이름의 옛 스트림이 아직 마지막 보고를 기다리는 줄에서 뺀다 —
+                            // `pool_register_idle_with` *앞*에서(뒤면 그 사이 새로 예약된 run의 줄을 잘못 표시한다).
+                            state.worker_reregistered(&reg.worker_id).await;
                             // Pool mode: register idle, wait for push assignment from assign_pool_workers (Task 3).
                             let registered = state
                                 .pool_register_idle_with(
@@ -2418,6 +2542,21 @@ impl Coordinator for CoordinatorService {
                         let outcome = state
                             .register(&reg.run_id, &reg.worker_id, tx.clone())
                             .await;
+                        if matches!(
+                            outcome,
+                            RegisterOutcome::Assigned { .. } | RegisterOutcome::Resend { .. }
+                        ) {
+                            // 할당 송신 *전에*: 다시 등록(`Resend`)해도 다시 적는다. DB 쓰기
+                            // (`note_run_member`) *앞* — 이미 도는 run에 두 번째 부하기가 등록하는
+                            // 동안의 폴링이 `live_edge`를 잠깐 빠뜨리지 않게.
+                            state
+                                .set_edge_ok(
+                                    &reg.run_id,
+                                    &reg.worker_id,
+                                    reg.reports_through && state.workers_local(),
+                                )
+                                .await;
+                        }
                         if matches!(outcome, RegisterOutcome::Assigned { .. }) {
                             state
                                 .note_run_member(
@@ -2425,19 +2564,6 @@ impl Coordinator for CoordinatorService {
                                     &reg.worker_id,
                                     reg.reports_health,
                                     None,
-                                )
-                                .await;
-                        }
-                        if matches!(
-                            outcome,
-                            RegisterOutcome::Assigned { .. } | RegisterOutcome::Resend { .. }
-                        ) {
-                            // 할당 송신 *전에*: 다시 등록(`Resend`)해도 다시 적는다.
-                            state
-                                .set_edge_ok(
-                                    &reg.run_id,
-                                    &reg.worker_id,
-                                    reg.reports_through && state.workers_local(),
                                 )
                                 .await;
                         }
@@ -2650,6 +2776,11 @@ impl Coordinator for CoordinatorService {
             // Stream closed: route to pool or legacy fail-fast based on connection mode.
             if pool_conn {
                 if let (Some(wid), Some(generation)) = (worker_id.as_ref(), pool_gen) {
+                    // 마지막 보고를 기다리던 줄에서 빼는 것(`record_phase`·`worker_disconnected`가
+                    // 이미 한다)의 중복 안전망 — `pool_stream_closed` *앞*에서.
+                    if let Some(rid) = clock.run() {
+                        state.report_stream_closed(rid, wid).await;
+                    }
                     state.pool_stream_closed(wid, generation).await;
                 }
             } else if let (Some(rid), Some(wid)) = (run_id.as_ref(), worker_id.as_ref()) {
@@ -9876,5 +10007,167 @@ mod tests {
         // 다시 등록(`Resend`)이 `edge_ok`를 참으로 적어도 run이 끝날 때까지 꺼진 채다.
         coord.set_edge_ok(&run_id, "w", true).await;
         assert_eq!(coord.live_edge(&run_id, now).await, None);
+    }
+
+    // ---- usage-fixes 2c Task 4: 중단·실패한 run의 남은 마지막 보고 ----
+
+    /// 부하기 a·b가 등록한 2대 run(`enqueue` 뒤 `register`). tx 수신단은 살려 둔다.
+    async fn run_ab(
+        coord: &CoordinatorState,
+        db: &Db,
+    ) -> (
+        String,
+        [tokio::sync::mpsc::Receiver<Result<ServerMessage, Status>>; 2],
+    ) {
+        let run_id = seed_run(db).await;
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
+            .await;
+        let (ta, ra) = fake_tx();
+        let (tb, rb) = fake_tx();
+        coord.register(&run_id, "a", ta).await;
+        coord.register(&run_id, "b", tb).await;
+        (run_id, [ra, rb])
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn aborted_first_report_keeps_sibling_pending() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        let (run_id, _rx) = run_ab(&coord, &db).await;
+        coord.abort(&run_id).await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&["a", "b"]));
+        let aborted = pb::run_status::Phase::Aborted as i32;
+        coord.record_phase(&run_id, "a", aborted, "").await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&["b"]));
+        coord.record_phase(&run_id, "b", aborted, "").await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&[]));
+    }
+
+    #[tokio::test]
+    async fn failed_and_hung_and_disconnect_and_dispatch_failed_move_siblings() {
+        #[derive(Clone, Copy, Debug)]
+        enum Way {
+            Failed,
+            Disconnect,
+            Hung,
+            DispatchFailed,
+        }
+        let table: [(Way, &[&str]); 4] = [
+            (Way::Failed, &["b"]),
+            (Way::Disconnect, &["b"]),
+            (Way::Hung, &["a", "b"]),
+            (Way::DispatchFailed, &["a", "b"]),
+        ];
+        for (way, want) in table {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let coord = CoordinatorState::new(db.clone());
+            let (run_id, _rx) = run_ab(&coord, &db).await;
+            match way {
+                Way::Failed => {
+                    let failed = pb::run_status::Phase::Failed as i32;
+                    coord.record_phase(&run_id, "a", failed, "x").await;
+                }
+                Way::Disconnect => coord.worker_disconnected(&run_id, "a").await,
+                Way::Hung => coord.fail_run_hung(&run_id, "r", "m").await,
+                Way::DispatchFailed => coord.cancel_dispatch_failed(&run_id).await,
+            }
+            assert_eq!(coord.pending_reports(&run_id).await, ids(want), "{way:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_run_has_nothing_pending() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        let (run_id, _rx) = run_ab(&coord, &db).await;
+        let completed = pb::run_status::Phase::Completed as i32;
+        coord.record_phase(&run_id, "a", completed, "").await;
+        coord.record_phase(&run_id, "b", completed, "").await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&[]));
+    }
+
+    #[tokio::test]
+    async fn auto_stopped_completion_has_nothing_pending() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        let (run_id, _rx) = run_ab(&coord, &db).await;
+        assert!(coord.auto_stop(&run_id, saturation_stop(3)).await.is_some());
+        let completed = pb::run_status::Phase::Completed as i32;
+        coord.record_phase(&run_id, "a", completed, "").await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&["b"]));
+        coord.record_phase(&run_id, "b", completed, "").await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&[]));
+    }
+
+    #[tokio::test]
+    async fn reregistered_worker_leaves_pending() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        // 이미 옮겨진 줄에서 빠진다.
+        let (run_id, _rx) = run_ab(&coord, &db).await;
+        let failed = pb::run_status::Phase::Failed as i32;
+        coord.record_phase(&run_id, "a", failed, "x").await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&["b"]));
+        coord.worker_reregistered("b").await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&[]));
+        // run이 아직 표에 있을 때 불러도, 뒤에 run이 실패했을 때 b는 나오지 않는다.
+        let (run2, _rx2) = run_ab(&coord, &db).await;
+        coord.worker_reregistered("b").await;
+        assert_eq!(coord.pending_reports(&run2).await, ids(&["a"]));
+        coord.record_phase(&run2, "a", failed, "x").await;
+        assert_eq!(coord.pending_reports(&run2).await, ids(&[]));
+    }
+
+    #[tokio::test]
+    async fn late_close_of_old_stream_keeps_other_run() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        let (r1, _rx1) = run_ab(&coord, &db).await;
+        let (r2, _rx2) = run_ab(&coord, &db).await;
+        let failed = pb::run_status::Phase::Failed as i32;
+        coord.record_phase(&r1, "a", failed, "x").await;
+        coord.record_phase(&r2, "a", failed, "x").await;
+        assert_eq!(coord.pending_reports(&r1).await, ids(&["b"]));
+        assert_eq!(coord.pending_reports(&r2).await, ids(&["b"]));
+        coord.report_stream_closed(&r1, "b").await;
+        assert_eq!(coord.pending_reports(&r1).await, ids(&[]));
+        assert_eq!(coord.pending_reports(&r2).await, ids(&["b"]));
+        // 표에 남은 run의 줄은 지우지 않고 표시한다.
+        let (r3, _rx3) = run_ab(&coord, &db).await;
+        coord.report_stream_closed(&r3, "b").await;
+        assert_eq!(coord.pending_reports(&r3).await, ids(&["a"]));
+    }
+
+    #[tokio::test]
+    async fn disconnect_after_run_gone_drops_pair() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        let (run_id, _rx) = run_ab(&coord, &db).await;
+        let failed = pb::run_status::Phase::Failed as i32;
+        coord.record_phase(&run_id, "a", failed, "x").await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&["b"]));
+        coord.worker_disconnected(&run_id, "b").await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&[]));
+    }
+
+    #[tokio::test]
+    async fn old_draining_rows_are_purged_on_insert() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        let (r1, _rx1) = run_ab(&coord, &db).await;
+        let (r2, _rx2) = run_ab(&coord, &db).await;
+        // DB를 더 쓰지 않는 길만 가상 시계 위에서 부른다(sqlx 풀 시간 초과 회피).
+        tokio::time::pause();
+        coord.cancel_dispatch_failed(&r1).await;
+        assert_eq!(coord.pending_reports(&r1).await, ids(&["a", "b"]));
+        tokio::time::advance(Duration::from_secs(61)).await;
+        coord.cancel_dispatch_failed(&r2).await;
+        assert_eq!(coord.pending_reports(&r1).await, ids(&[]));
+        assert_eq!(coord.pending_reports(&r2).await, ids(&["a", "b"]));
     }
 }

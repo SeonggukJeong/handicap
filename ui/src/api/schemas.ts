@@ -1110,6 +1110,8 @@ export const ReportSchema = z
     latency_basis: LatencyBasisBlockSchema.optional(),
     // 부하기 상태 줄이 없는 옛 run은 키 없음. 서버 skip_serializing_if → .optional()
     worker_health: WorkerHealthReportSchema.optional(),
+    // 끝난 run에서 마지막 보고를 기다리는 부하기가 있을 때만 `true`. 서버 skip_serializing_if → .optional()
+    reports_pending: z.literal(true).optional(),
   })
   .strict();
 

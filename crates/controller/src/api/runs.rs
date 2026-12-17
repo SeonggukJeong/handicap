@@ -66,6 +66,10 @@ pub struct RunResponse {
     /// 실행 중 run의 부하기 상태 — `GET /api/runs/{id}`가 running이고 구성원 줄이 있을 때만(아니면 키 생략).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker_health_live: Option<crate::worker_health::WorkerHealthLive>,
+    /// 끝난(중단·실패) run에서 아직 마지막 보고를 안 보낸 부하기 — `GET /api/runs/{id}`만 채운다.
+    /// 비면 키 생략.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reports_pending: Vec<super::worker_refs::WorkerRef>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1264,7 +1268,16 @@ pub async fn get(
     } else {
         None
     };
+    let pending = reports_pending(
+        &state,
+        row.status,
+        row.ended_at,
+        &id,
+        crate::store::now_ms(),
+    )
+    .await;
     let mut resp = to_response(row, None);
+    resp.reports_pending = super::worker_refs::worker_refs(&state.db, &id, &pending).await;
     resp.worker_health_live = worker_health_live;
     resp.auto_stop_live = live;
     resp.setup_live = setup_live.map(|t| SetupLive {
@@ -1816,9 +1829,20 @@ pub async fn report(
 ) -> Result<Json<crate::report::ReportJson>, ApiError> {
     let basis = parse_basis(params.basis.as_deref())?;
     let sample = parse_sample(params.sample.as_deref())?;
-    Ok(Json(
-        build_report_for_run(&state.db, &id, basis, sample).await?,
-    ))
+    let row = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
+    // 판단은 리포트 행을 읽기 *전*에: 그 사이 마지막 묶음이 들어오면 「받는 중」이라고 한 번 더
+    // 말할 뿐이지만(UI가 다시 읽는다), 읽은 *뒤*에 판단하면 덜 찬 리포트를 「다 받음」으로 내보낸다.
+    let pending = reports_pending(
+        &state,
+        row.status,
+        row.ended_at,
+        &id,
+        crate::store::now_ms(),
+    )
+    .await;
+    let mut report = build_report_for_run(&state.db, &id, basis, sample).await?;
+    report.reports_pending = !pending.is_empty();
+    Ok(Json(report))
 }
 
 fn file_response(content_type: &str, filename: &str, bytes: Vec<u8>) -> axum::response::Response {
@@ -2187,6 +2211,26 @@ fn fold_seed(run_id: &str) -> u32 {
     h
 }
 
+/// 끝난(중단·실패) run이 끝난 뒤 마지막 보고를 기다려 주는 최대 시간(ms).
+const PENDING_REPORT_MAX_MS: i64 = 60_000;
+
+/// 끝난 run에서 아직 마지막 보고를 안 보낸 부하기(worker_id 오름차순). `Aborted`·`Failed`이고
+/// `ended_at`이 있고 끝난 지 60초가 안 됐을 때만 코디네이터에 묻는다 — 그 밖은 빈 목록.
+/// run 응답과 리포트 응답이 이 하나를 쓴다.
+pub(crate) async fn reports_pending(
+    state: &AppState,
+    status: RunStatus,
+    ended_at: Option<i64>,
+    run_id: &str,
+    now_ms: i64,
+) -> Vec<String> {
+    let in_window = ended_at.is_some_and(|e| now_ms.saturating_sub(e) < PENDING_REPORT_MAX_MS);
+    if !matches!(status, RunStatus::Aborted | RunStatus::Failed) || !in_window {
+        return Vec::new();
+    }
+    state.coord.pending_reports(run_id).await
+}
+
 fn to_response(r: runs::RunRow, last_metric_ts: Option<i64>) -> RunResponse {
     let auto_stop = if r.status == RunStatus::Completed {
         r.auto_stop
@@ -2211,6 +2255,7 @@ fn to_response(r: runs::RunRow, last_metric_ts: Option<i64>) -> RunResponse {
         auto_stop_live: None,
         setup_live: None,
         worker_health_live: None,
+        reports_pending: Vec::new(),
     }
 }
 
@@ -4725,6 +4770,86 @@ steps:
         let v = get_json(&state, &id).await;
         assert_eq!(v["status"], "pending");
         assert!(!v.as_object().unwrap().contains_key("setup_live"));
+    }
+
+    /// 부하기 a·b가 등록한 2대 run(DB 행은 running).
+    async fn two_worker_run(state: &AppState) -> String {
+        let id = seed_run_with(state, plain_profile(2), RunStatus::Running, false).await;
+        enqueue_expecting(state, &id, 2).await;
+        register_worker(state, &id, "a").await;
+        register_worker(state, &id, "b").await;
+        id
+    }
+
+    #[tokio::test]
+    async fn pending_expires_60s_after_end() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let state = state_with(db, 2000).await;
+        let ended = 1_700_000_000_000_i64;
+        let both = vec!["a".to_string(), "b".to_string()];
+        let aborted = RunStatus::Aborted;
+
+        // 표에 남은 중단 run(아직 아무 부하기도 끝 보고를 안 했다).
+        let in_table = two_worker_run(&state).await;
+        state.coord.abort(&in_table).await;
+        // 옮긴 run(a가 끝 보고를 해서 run이 표를 떠났다) — b만 남는다.
+        let moved = two_worker_run(&state).await;
+        state.coord.abort(&moved).await;
+        state
+            .coord
+            .record_phase(
+                &moved,
+                "a",
+                handicap_proto::v1::run_status::Phase::Aborted as i32,
+                "",
+            )
+            .await;
+
+        for (id, want) in [(&in_table, both.clone()), (&moved, vec!["b".to_string()])] {
+            let now = ended + 59_999;
+            assert_eq!(
+                reports_pending(&state, aborted, Some(ended), id, now).await,
+                want,
+                "{id}: 끝난 지 59_999 ms"
+            );
+            let now = ended + 60_000;
+            assert!(
+                reports_pending(&state, aborted, Some(ended), id, now)
+                    .await
+                    .is_empty(),
+                "{id}: 끝난 지 60_000 ms"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_only_for_aborted_or_failed_with_end_time() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let state = state_with(db, 2000).await;
+        let id = two_worker_run(&state).await;
+        state.coord.abort(&id).await;
+        let ended = 1_700_000_000_000_i64;
+        let now = ended + 1;
+        for status in [RunStatus::Pending, RunStatus::Running, RunStatus::Completed] {
+            assert!(
+                reports_pending(&state, status, Some(ended), &id, now)
+                    .await
+                    .is_empty(),
+                "{status:?}"
+            );
+        }
+        assert!(
+            reports_pending(&state, RunStatus::Aborted, None, &id, now)
+                .await
+                .is_empty(),
+            "ended_at 없음"
+        );
+        assert_eq!(
+            reports_pending(&state, RunStatus::Failed, Some(ended), &id, now)
+                .await
+                .len(),
+            2
+        );
     }
 
     #[tokio::test]

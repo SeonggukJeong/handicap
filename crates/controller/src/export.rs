@@ -1997,6 +1997,7 @@ mod tests {
             sample: Default::default(),
             latency_basis: None,
             worker_health: None,
+            reports_pending: false,
         }
     }
 

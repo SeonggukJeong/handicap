@@ -82,6 +82,50 @@ describe("ReportSchema", () => {
     const sample = { foo: 1 };
     expect(() => ReportSchema.parse(sample)).toThrow();
   });
+
+  // usage-fixes 2c: 서버가 마지막 보고를 기다리는 중이면 `reports_pending: true`를 보낸다
+  // (아니면 키 생략). `.strict()`라 스키마에 없으면 리포트 전체가 깨진다.
+  describe("reports_pending", () => {
+    const base = {
+      run: {
+        id: "R1",
+        scenario_id: "S1",
+        status: "aborted",
+        profile: { vus: 1, ramp_up_seconds: 0, duration_seconds: 2 },
+        env: {},
+        started_at: 100,
+        ended_at: 102,
+        created_at: 99,
+      },
+      scenario_yaml: "version: 1\nname: x\nsteps: []\n",
+      summary: {
+        count: 10,
+        errors: 1,
+        rps: 5,
+        duration_seconds: 2,
+        mean_ms: 10,
+        p50_ms: 10,
+        p95_ms: 20,
+        p99_ms: 30,
+      },
+      windows: [],
+      steps: [],
+      status_distribution: {},
+      dropped: 0,
+    };
+
+    it("accepts reports_pending: true", () => {
+      expect(ReportSchema.parse({ ...base, reports_pending: true }).reports_pending).toBe(true);
+    });
+
+    it("accepts a report without the key", () => {
+      expect(ReportSchema.parse(base).reports_pending).toBeUndefined();
+    });
+
+    it("rejects reports_pending: false (the server omits the key instead)", () => {
+      expect(ReportSchema.safeParse({ ...base, reports_pending: false }).success).toBe(false);
+    });
+  });
 });
 
 describe("if_breakdown schema", () => {

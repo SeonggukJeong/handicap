@@ -215,6 +215,11 @@ pub(crate) struct StreamClock {
 }
 
 impl StreamClock {
+    /// 이 스트림이 안 run(`run_known`이 처음 받은 비어 있지 않은 run id).
+    pub(crate) fn run(&self) -> Option<&str> {
+        self.run.as_deref()
+    }
+
     /// 풀 유휴 등록이 받아들여진 순간(수락 Ping 뒤). 세대와 능력을 기억하고 유휴 사슬
     /// Ping(nonce 1)을 보낸다.
     pub(crate) fn pool_registered(&mut self, tx: &WorkerTx, generation: u64, applies: bool) {

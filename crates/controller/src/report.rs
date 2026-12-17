@@ -83,6 +83,10 @@ pub struct ReportJson {
     /// 부하기 과부하 판정(worker-overload A2). 부하기 구성원 줄(`run_workers`)이 없는 옛 run은 키 없음.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_health: Option<crate::worker_health::WorkerHealthReport>,
+    /// 끝난 run에서 아직 마지막 보고를 안 보낸 부하기가 있다 — `report` 핸들러만 `true`로 한다
+    /// (`build_report`는 늘 `false`). 거짓이면 키 생략.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reports_pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1860,6 +1864,7 @@ pub fn build_report(
         },
         latency_basis: None,
         worker_health: None,
+        reports_pending: false,
     }
 }
 
