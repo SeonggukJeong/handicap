@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reqwest::cookie::Jar;
+use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::cast::{Cast, coerce_bool, coerce_json, coerce_num, parse_cast_leaf};
@@ -45,6 +45,18 @@ impl VuClient {
         measure_phases: bool,
         connect_timeout: Option<Duration>,
     ) -> Result<Self> {
+        Self::with_cookies(cookie_mode, timeout, measure_phases, connect_timeout, &[])
+    }
+
+    /// `with_timeout`에 준비 벌의 쿠키를 먼저 넣은 새 jar를 붙인다. 쿠키는 순서대로
+    /// `set_cookies`로 넣고, 읽을 수 없는 주소·헤더는 건너뛴다. `Off`면 쿠키를 무시한다.
+    pub fn with_cookies(
+        cookie_mode: CookieJarMode,
+        timeout: Duration,
+        measure_phases: bool,
+        connect_timeout: Option<Duration>,
+        cookies: &[crate::setup_bundle::SetCookie],
+    ) -> Result<Self> {
         let mut builder = reqwest::Client::builder()
             .timeout(timeout)
             .user_agent("handicap/0.1");
@@ -53,6 +65,15 @@ impl VuClient {
         }
         if let CookieJarMode::Auto = cookie_mode {
             let jar = Arc::new(Jar::default());
+            for c in cookies {
+                let (Ok(url), Ok(value)) = (
+                    reqwest::Url::parse(&c.url),
+                    HeaderValue::from_bytes(&c.header),
+                ) else {
+                    continue;
+                };
+                jar.set_cookies(&mut std::iter::once(&value), &url);
+            }
             builder = builder.cookie_provider(jar);
         }
         if measure_phases {

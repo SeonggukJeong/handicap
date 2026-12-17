@@ -20,6 +20,7 @@ pub mod run_clock;
 pub mod runner;
 pub mod scenario;
 mod section;
+mod setup_bundle;
 pub mod status_rule;
 pub mod template;
 pub mod trace;
@@ -62,6 +63,7 @@ pub use section::{
     SECTION_FIXED_FAILURE_KINDS, Section, SectionOutcome, SectionRun, SectionStats,
     SectionStepStat, SharedSectionStats, is_section_failure_kind,
 };
+pub use setup_bundle::{SetCookie, SetupBundle, names_kept_for_main, setup_used_names};
 pub use status_rule::{StatusVerdict, judge_status, status_error_text, status_unchecked};
 pub use template::{TemplateContext, render, render_collecting, render_lenient};
 pub use trace::{

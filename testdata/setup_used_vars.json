@@ -1,0 +1,68 @@
+[
+  {
+    "name": "url",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/{{a}}/x\" }, assert: [] }\nsteps: []\n",
+    "candidates": ["a", "b"],
+    "used": ["a"]
+  },
+  {
+    "name": "header_value",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/x\", headers: { X-Tok: \"Bearer {{tok}}\" } }, assert: [] }\nsteps: []\n",
+    "candidates": ["other", "tok"],
+    "used": ["tok"]
+  },
+  {
+    "name": "json_body",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: POST, url: \"http://h/x\", body: { json: { k: { deep: [\"{{j}}\"] } } } }, assert: [] }\nsteps: []\n",
+    "candidates": ["j", "z"],
+    "used": ["j"]
+  },
+  {
+    "name": "form_value",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: POST, url: \"http://h/x\", body: { form: { user: \"{{f}}\" } } }, assert: [] }\nsteps: []\n",
+    "candidates": ["f", "g"],
+    "used": ["f"]
+  },
+  {
+    "name": "raw_body",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: POST, url: \"http://h/x\", body: { raw: \"id={{r}}&x=1\" } }, assert: [] }\nsteps: []\n",
+    "candidates": ["q", "r"],
+    "used": ["r"]
+  },
+  {
+    "name": "cast_in_json",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: POST, url: \"http://h/x\", body: { json: { n: \"{{n:num}}\" } } }, assert: [] }\nsteps: []\n",
+    "candidates": ["n"],
+    "used": ["n"]
+  },
+  {
+    "name": "cast_in_url",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/{{x:num}}\" }, assert: [] }\nsteps: []\n",
+    "candidates": ["x"],
+    "used": []
+  },
+  {
+    "name": "extracted_by_earlier_step",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/a\" }, assert: [], extract: [{ var: t, from: body, path: \"$.t\" }] }\n    - { id: \"01HX0000000000000000000002\", name: s2, type: http, request: { method: GET, url: \"http://h/b?t={{t}}&u={{u}}\" }, assert: [] }\nsteps: []\n",
+    "candidates": ["t", "u"],
+    "used": ["u"]
+  },
+  {
+    "name": "extracted_by_later_step",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/a?t={{t}}\" }, assert: [] }\n    - { id: \"01HX0000000000000000000002\", name: s2, type: http, request: { method: GET, url: \"http://h/b\" }, assert: [], extract: [{ var: t, from: body, path: \"$.t\" }] }\nsteps: []\n",
+    "candidates": ["t"],
+    "used": ["t"]
+  },
+  {
+    "name": "used_and_extracted_by_same_step",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/a?t={{t}}\" }, assert: [], extract: [{ var: t, from: body, path: \"$.t\" }] }\nsteps: []\n",
+    "candidates": ["t"],
+    "used": ["t"]
+  },
+  {
+    "name": "env_with_same_name",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/${user}\" }, assert: [] }\nsteps: []\n",
+    "candidates": ["user"],
+    "used": []
+  }
+]
