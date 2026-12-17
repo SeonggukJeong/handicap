@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { liveBySecond } from "../liveSeries";
+import { liveBySecond, liveView } from "../liveSeries";
 import type { WindowSummary } from "../../api/schemas";
 
 // 기대 ts 값은 전부 하드코딩 리터럴 — LIVE_TRIM_TRAILING_SECONDS import 금지(자기참조 공허 차단, spec §7).
@@ -40,5 +40,45 @@ describe("liveBySecond", () => {
       { ts_second: 100, count: 1, errors: 0 },
       { ts_second: 105, count: 2, errors: 1 },
     ]);
+  });
+});
+
+describe("liveView", () => {
+  const wins = [100, 101, 102, 103, 104, 105].map((t) => w(t, "a", 1, 0));
+  const edge = (complete_through: number, shown_through: number) => ({
+    complete_through,
+    shown_through,
+    caught_up: false,
+    late_workers: [],
+  });
+  const secs = (v: { points: { ts_second: number }[] }) => v.points.map((p) => p.ts_second);
+
+  it("edge가 없으면 liveBySecond와 같다", () => {
+    const v = liveView(wins, undefined);
+    expect(secs(v)).toEqual([100, 101, 102, 103, 104]);
+    expect(v.partialFrom).toBeNull();
+  });
+  it("complete 103, shown 104 → 100–104, partialFrom 104", () => {
+    const v = liveView(wins, edge(103, 104));
+    expect(secs(v)).toEqual([100, 101, 102, 103, 104]);
+    expect(v.partialFrom).toBe(104);
+  });
+  it("complete = shown = 105 → 100–105, partialFrom null", () => {
+    const v = liveView(wins, edge(105, 105));
+    expect(secs(v)).toEqual([100, 101, 102, 103, 104, 105]);
+    expect(v.partialFrom).toBeNull();
+  });
+  it("요청 없는 뒤쪽 초(complete 110)는 partialFrom null", () => {
+    const v = liveView(wins, edge(110, 110));
+    expect(v.partialFrom).toBeNull();
+    expect(secs(v)).toEqual([100, 101, 102, 103, 104, 105]);
+  });
+  it("complete 99, shown 102 → partialFrom 100", () => {
+    const v = liveView(wins, edge(99, 102));
+    expect(secs(v)).toEqual([100, 101, 102]);
+    expect(v.partialFrom).toBe(100);
+  });
+  it("창이 없으면 빈 점", () => {
+    expect(liveView([], edge(1, 2))).toEqual({ points: [], partialFrom: null });
   });
 });

@@ -47,7 +47,9 @@ import { Input } from "../components/ui/Input";
 import { TimeSeriesChart } from "../components/report/TimeSeriesChart";
 import { WorkerHealthStrip } from "../components/workerHealth/WorkerHealthStrip";
 import { useStickyLive } from "../components/workerHealth/useStickyLive";
-import { liveBySecond } from "../runs/liveSeries";
+import { liveView } from "../runs/liveSeries";
+import { useStickyLate } from "../runs/useStickyLate";
+import { LateReportNotice } from "../components/run/LateReportNotice";
 import { profileSummary } from "../runs/profileSummary";
 import { runDisplayLabel, runShortLabel, RUN_LABEL_MAX_CHARS } from "../compare/runLabel";
 
@@ -138,7 +140,13 @@ export function RunDetailPage() {
     return m;
   }, [metrics.data]);
 
-  const liveSeconds = useMemo(() => liveBySecond(metrics.data?.windows ?? []), [metrics.data]);
+  const liveEdge = run.data?.status === "running" ? metrics.data?.live_edge : undefined;
+  const live = useMemo(
+    () => liveView(metrics.data?.windows ?? [], liveEdge),
+    [metrics.data, liveEdge],
+  );
+  const liveSeconds = live.points;
+  const lateWorkers = useStickyLate(id ?? "", run.data?.status === "running", liveEdge);
   const stickyLive = useStickyLive(
     id ?? "",
     run.data?.status === "running",
@@ -424,22 +432,29 @@ export function RunDetailPage() {
               <StairLivePanel live={r.auto_stop_live} stair={r.profile.stair} />
             </PageSection>
           )}
-          {liveSeconds.length > 0 && (
+          {(liveSeconds.length > 0 || lateWorkers.length > 0) && (
             <PageSection
               ariaLabel={ko.runDetail.liveSectionTitle}
               title={ko.runDetail.liveSectionTitle}
               className="mb-6"
             >
-              <TimeSeriesChart
-                title={ko.report.timeSeriesRequests}
-                yLabel="req/s"
-                data={liveSeconds.map((s) => ({ ts_second: s.ts_second, value: s.count }))}
-              />
-              <TimeSeriesChart
-                title={ko.report.timeSeriesErrors}
-                yLabel="errors"
-                data={liveSeconds.map((s) => ({ ts_second: s.ts_second, value: s.errors }))}
-              />
+              <LateReportNotice workers={lateWorkers} hasPartial={live.partialFrom !== null} />
+              {liveSeconds.length > 0 && (
+                <>
+                  <TimeSeriesChart
+                    title={ko.report.timeSeriesRequests}
+                    yLabel="req/s"
+                    data={liveSeconds.map((s) => ({ ts_second: s.ts_second, value: s.count }))}
+                    partialFrom={lateWorkers.length > 0 ? live.partialFrom : null}
+                  />
+                  <TimeSeriesChart
+                    title={ko.report.timeSeriesErrors}
+                    yLabel="errors"
+                    data={liveSeconds.map((s) => ({ ts_second: s.ts_second, value: s.errors }))}
+                    partialFrom={lateWorkers.length > 0 ? live.partialFrom : null}
+                  />
+                </>
+              )}
             </PageSection>
           )}
           <EnvBlock env={r.env} />

@@ -1996,6 +1996,10 @@ export const ko = {
       "상승·버림 구간까지 포함한 run 전체 값입니다. 유지 구간만 센 값은 아래 리포트에서 볼 수 있습니다.",
     // ── 섹션 제목/aria-label ──
     liveSectionTitle: "라이브 궤적",
+    lateReportHead: (n: number) => `부하기 ${n}대 보고 늦음`,
+    lateReportSub:
+      "노란 구간은 아직 다 오지 않은 값이라 실제보다 낮게 보입니다. 보고가 오면 사라집니다.",
+    workerNamesMore: (n: number) => ` 외 ${n}대`,
     profileLabel: "프로필",
     profileTitle: "프로필",
     profileVuStages: (peak: number, count: number) => `최대 ${peak} · ${count}단계`,

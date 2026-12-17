@@ -1,4 +1,6 @@
 // 부하기 상태 값 → 화면 글자(순수). 모두 내림. 없는 값(null)은 「—」.
+import type { WorkerRef } from "../../api/schemas";
+import { ko } from "../../i18n/ko";
 
 // testdata/worker_health_constants.json과 같아야 한다(format.test.ts가 맞춘다).
 export const STALL_US = 50_000;
@@ -58,4 +60,13 @@ export function intervalText(startS: number, endS: number): string {
 export function workerLabel(index: number, hostname: string | null): string {
   const base = `부하기 ${index + 1}`;
   return hostname ? `${base} · ${hostname}` : base;
+}
+
+// 늦은 부하기 이름 줄 — 둘까지 `부하기 N · 호스트`로 쓰고 나머지는 「외 N대」.
+// 번호가 없으면(null) worker_id를 그대로 쓴다.
+export function workerNames(refs: WorkerRef[]): string {
+  const name = (r: WorkerRef) =>
+    r.number === null ? r.worker_id : workerLabel(r.number - 1, r.hostname);
+  const shown = refs.slice(0, 2).map(name).join(", ");
+  return refs.length > 2 ? `${shown}${ko.runDetail.workerNamesMore(refs.length - 2)}` : shown;
 }

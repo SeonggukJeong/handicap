@@ -562,9 +562,25 @@ export const WindowSummarySchema = z.object({
 });
 export type WindowSummary = z.infer<typeof WindowSummarySchema>;
 
+export const WorkerRefSchema = z.object({
+  worker_id: z.string(),
+  number: z.number().int().nullable(),
+  hostname: z.string().nullable(),
+});
+export type WorkerRef = z.infer<typeof WorkerRefSchema>;
+
+export const LiveEdgeSchema = z.object({
+  complete_through: z.number().int(),
+  shown_through: z.number().int(),
+  caught_up: z.boolean(),
+  late_workers: z.array(WorkerRefSchema),
+});
+export type LiveEdge = z.infer<typeof LiveEdgeSchema>;
+
 export const MetricSummarySchema = z.object({
   run_id: z.string(),
   windows: z.array(WindowSummarySchema),
+  live_edge: LiveEdgeSchema.optional(),
 });
 export type MetricSummary = z.infer<typeof MetricSummarySchema>;
 

@@ -10,6 +10,7 @@ import {
   pctText,
   intervalText,
   workerLabel,
+  workerNames,
 } from "../format";
 
 describe("delayText", () => {
@@ -112,4 +113,24 @@ it("기준값이 서버 고정 파일과 같다", () => {
   );
   expect(STALL_US).toBe(f.stall_us);
   expect(CPU_SATURATED_PERMILLE).toBe(f.cpu_saturated_permille);
+});
+
+describe("workerNames", () => {
+  it("하나", () => {
+    expect(workerNames([{ worker_id: "x", number: 3, hostname: "QA-PC-07" }])).toBe(
+      "부하기 3 · QA-PC-07",
+    );
+  });
+  it("셋이면 둘까지 쓰고 외 1대", () => {
+    expect(
+      workerNames([
+        { worker_id: "a", number: 1, hostname: "A" },
+        { worker_id: "b", number: 2, hostname: null },
+        { worker_id: "c", number: 3, hostname: "C" },
+      ]),
+    ).toBe("부하기 1 · A, 부하기 2 외 1대");
+  });
+  it("number가 null이면 worker_id", () => {
+    expect(workerNames([{ worker_id: "w-9", number: null, hostname: null }])).toBe("w-9");
+  });
 });

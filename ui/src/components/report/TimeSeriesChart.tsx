@@ -26,12 +26,34 @@ type Props = {
   marks?: SteadyMarks | null;
   /** 표본을 바꿔 보는 동안의 표본 이름 — 제목 곁에 단다. */
   sampleTag?: string | null;
+  /** 아직 다 오지 않은 첫 초의 `ts_second` — 그 초부터는 옅은 선과 노란 바탕. 없으면 그리지 않는다. */
+  partialFrom?: number | null;
 };
 
-export function TimeSeriesChart({ title, data, yLabel, width, height, marks, sampleTag }: Props) {
+export function TimeSeriesChart({
+  title,
+  data,
+  yLabel,
+  width,
+  height,
+  marks,
+  sampleTag,
+  partialFrom,
+}: Props) {
   // ts_second is unix epoch. Subtract the first one so the X axis reads as elapsed seconds.
   const t0 = data.length > 0 ? data[0].ts_second : 0;
-  const series = data.map((p) => ({ x: p.ts_second - t0, y: p.value }));
+  // 옅은 구간은 마지막 진한 점에서 이어 그려 선이 끊기지 않는다(만나는 점은 y·p 둘 다 값을 가진다).
+  const split = partialFrom != null ? data.findIndex((p) => p.ts_second >= partialFrom) : -1;
+  const series =
+    split < 0
+      ? data.map((p) => ({ x: p.ts_second - t0, y: p.value }))
+      : data.map((p, i) => ({
+          x: p.ts_second - t0,
+          y: i < split ? p.value : null,
+          p: i >= split - 1 ? p.value : null,
+        }));
+  const bandFrom = split < 0 ? null : series[Math.max(split - 1, 0)].x;
+  const bandTo = split < 0 ? null : series[series.length - 1].x;
   const xMax = marks
     ? Math.max(
         series.length > 0 ? series[series.length - 1].x : 0,
@@ -57,7 +79,7 @@ export function TimeSeriesChart({ title, data, yLabel, width, height, marks, sam
         tickFormatter={formatAxisTick}
         label={{ value: yLabel, angle: -90, position: "insideLeft" }}
       />
-      <Tooltip />
+      <Tooltip payloadUniqBy={(e) => e.name} />
       {marks?.bands.map((b) => (
         <ReferenceArea
           key={b.kind}
@@ -71,6 +93,20 @@ export function TimeSeriesChart({ title, data, yLabel, width, height, marks, sam
       {marks?.lines.map((l) => (
         <ReferenceLine key={l.kind} x={l.x} stroke="#475569" strokeDasharray="4 3" />
       ))}
+      {bandFrom !== null && bandTo !== null && (
+        <ReferenceArea x1={bandFrom} x2={bandTo} fill="#f59e0b" fillOpacity={0.16} stroke="none" />
+      )}
+      {split >= 0 && (
+        <Line
+          type="monotone"
+          dataKey="p"
+          name="y"
+          stroke="#2563eb"
+          strokeOpacity={0.4}
+          dot={false}
+          isAnimationActive={false}
+        />
+      )}
       <Line type="monotone" dataKey="y" stroke="#2563eb" dot={false} isAnimationActive={false} />
     </LineChart>
   );

@@ -1,4 +1,4 @@
-import type { WindowSummary } from "../api/schemas";
+import type { LiveEdge, WindowSummary } from "../api/schemas";
 
 export type LiveSecond = { ts_second: number; count: number; errors: number };
 
@@ -23,4 +23,24 @@ export function liveBySecond(windows: WindowSummary[]): LiveSecond[] {
   return Array.from(buckets.values())
     .filter((s) => s.ts_second <= cutoff)
     .sort((a, b) => a.ts_second - b.ts_second);
+}
+
+// 서버가 알려 준 `live_edge`가 있으면 그 경계까지 1초 잘라냄 없이 그린다. 완전한 초(`complete_through`
+// 이하)는 진한 선, 그보다 큰 첫 초부터는 옅은 선(`partialFrom`). 없으면 지금 방식(최근 1초 숨김).
+export function liveView(
+  windows: WindowSummary[],
+  edge: LiveEdge | undefined,
+): { points: LiveSecond[]; partialFrom: number | null } {
+  if (!edge) return { points: liveBySecond(windows), partialFrom: null };
+  const buckets = new Map<number, LiveSecond>();
+  for (const win of windows) {
+    if (win.ts_second > edge.shown_through) continue;
+    const cur = buckets.get(win.ts_second) ?? { ts_second: win.ts_second, count: 0, errors: 0 };
+    cur.count += win.count;
+    cur.errors += win.error_count;
+    buckets.set(win.ts_second, cur);
+  }
+  const points = Array.from(buckets.values()).sort((a, b) => a.ts_second - b.ts_second);
+  const first = points.find((p) => p.ts_second > edge.complete_through);
+  return { points, partialFrom: first ? first.ts_second : null };
 }
