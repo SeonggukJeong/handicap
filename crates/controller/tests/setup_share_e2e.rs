@@ -272,8 +272,8 @@ async fn wait_terminal(env: &Env, run: &str) -> Value {
     }
 }
 
-/// 본 요청의 토큰(`tok-u<i>-<n>`)·쿠키·계정이 한 로그인·한 행의 짝인지 본다. `acct`가 `None`이면
-/// 계정 칸은 보지 않는다.
+/// 본 요청의 토큰(`tok-u<i>-<n>`)·쿠키가 한 로그인의 것인지 보고, `expect_acct`가 참이면 계정 칸
+/// (`X-Acct`)도 토큰의 계정과 같은 행인지 본다.
 fn assert_paired(m: &Main, expect_acct: bool) {
     let token = m
         .auth
@@ -344,6 +344,39 @@ async fn us2_per_row_two_workers() {
     assert!(mains.len() >= 20, "본 요청이 너무 적다: {}", mains.len());
     for m in &mains {
         assert_paired(m, true);
+    }
+    // 슬롯 20개가 모두 차례로 쓰이므로(빈 슬롯 큐는 먼저 반납된 것부터 내준다) 벌 다섯이 모두 쓰인다.
+    let mut per_account = std::collections::BTreeMap::<String, usize>::new();
+    for m in &mains {
+        *per_account.entry(m.acct.clone()).or_default() += 1;
+    }
+    eprintln!("us2 main requests per account: {per_account:?}");
+    let expected: Vec<String> = (0..5).map(|i| format!("acct-{i}")).collect();
+    assert_eq!(
+        per_account.keys().cloned().collect::<Vec<_>>(),
+        expected,
+        "본 요청에 나온 계정이 데이터셋의 다섯 계정과 다르다"
+    );
+    // 두 부하기가 모두 본 스텝 요청을 보냈다는 증거: 본 스텝의 지표 행이 부하기마다 있다.
+    let per_worker: Vec<(String, i64)> = sqlx::query(
+        "SELECT worker_id, SUM(count) AS n FROM run_metrics \
+         WHERE run_id = ? AND step_id = '01HX0000000000000000000002' GROUP BY worker_id",
+    )
+    .bind(&run)
+    .fetch_all(&env.db)
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| (row.get("worker_id"), row.get("n")))
+    .collect();
+    eprintln!("us2 main requests per worker: {per_worker:?}");
+    assert_eq!(
+        per_worker.len(),
+        2,
+        "부하기마다 본 요청 지표가 있어야 한다: {per_worker:?}"
+    );
+    for (w, n) in &per_worker {
+        assert!(*n > 0, "{w}가 본 요청을 보내지 않았다");
     }
     let workers: i64 = sqlx::query("SELECT COUNT(*) AS n FROM run_workers WHERE run_id = ?")
         .bind(&run)
