@@ -1,5 +1,5 @@
-//! 화면에 부하기를 가리키는 값(번호·이름) — `live_edge`의 늦은 부하기 목록이 쓴다
-//! (usage-fixes 2c). 번호는 `run_workers`의 `worker_id` 순서 자리 + 1, 리포트의 부하기 번호와 같다.
+//! 화면에 부하기를 가리키는 값(번호·이름) — `live_edge`의 늦은 부하기 목록과 run 응답의
+//! `reports_pending`이 쓴다(usage-fixes 2c). 번호는 `run_workers`의 `worker_id` 순서 자리 + 1, 리포트의 부하기 번호와 같다.
 
 use serde::Serialize;
 
@@ -22,7 +22,7 @@ pub(crate) async fn worker_refs(db: &Db, run_id: &str, ids: &[String]) -> Vec<Wo
     let rows = match crate::store::worker_health::run_workers(db, run_id).await {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!(run_id, error = %e, "run_workers read failed; late workers without number");
+            tracing::warn!(run_id, error = %e, "run_workers read failed; workers without number");
             Vec::new()
         }
     };

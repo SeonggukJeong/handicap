@@ -450,6 +450,18 @@ pub struct CoordinatorState {
     streams_shutdown: CancellationToken,
 }
 
+impl RunWorkers {
+    /// 아직 마지막 보고를 안 보낸 부하기: 끝 단계가 아니고 스트림이 닫히지 않은 것(worker_id 순).
+    /// `take_run`(옮길 때)과 `pending_reports`(표에 있을 때)가 같은 조건을 쓴다.
+    fn pending_ids(&self) -> BTreeSet<String> {
+        self.workers
+            .iter()
+            .filter(|(_, e)| !phase_is_end(e.phase) && !e.stream_closed)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+}
+
 impl CoordinatorState {
     /// Build a coordinator. Worker capacity is no longer the coordinator's
     /// concern — `SettingsState` (AppState) is the single authority and the
@@ -627,7 +639,10 @@ impl CoordinatorState {
                 .await
                 .is_err()
             {
-                // 워커 이탈 → 즉시 fail-fast (R7)
+                // 워커 이탈 → 즉시 fail-fast (R7). 이 부하기는 이미 `register`로 표에 들어갔으니
+                // 닫힌 것으로 표시한다 — 안 하면 실패 처리가 「남은 보고」로 옮겨 60초 동안
+                // 거짓으로 「받는 중」이 된다.
+                self.report_stream_closed(run_id, &worker_id).await;
                 self.release_unsent_reservations(
                     run_id,
                     &ids[release_start(AssignStep::SendFailed, i)..],
@@ -902,12 +917,7 @@ impl CoordinatorState {
     /// 사이를 보지 못한다. 옮길 부하기가 없으면 줄을 만들지 않는다. 넣을 때 60초 넘은 줄을 함께 지운다.
     fn take_run(&self, g: &mut HashMap<String, RunWorkers>, run_id: &str) -> Option<RunWorkers> {
         let rw = g.remove(run_id)?;
-        let pending: BTreeSet<String> = rw
-            .workers
-            .iter()
-            .filter(|(_, e)| !phase_is_end(e.phase) && !e.stream_closed)
-            .map(|(id, _)| id.clone())
-            .collect();
+        let pending = rw.pending_ids();
         if !pending.is_empty() {
             let now = tokio::time::Instant::now();
             let mut d = self.draining_lock();
@@ -928,14 +938,7 @@ impl CoordinatorState {
     pub async fn pending_reports(&self, run_id: &str) -> Vec<String> {
         let g = self.runs.lock().await;
         if let Some(rw) = g.get(run_id) {
-            let mut v: Vec<String> = rw
-                .workers
-                .iter()
-                .filter(|(_, e)| !phase_is_end(e.phase) && !e.stream_closed)
-                .map(|(id, _)| id.clone())
-                .collect();
-            v.sort();
-            return v;
+            return rw.pending_ids().into_iter().collect();
         }
         self.draining_lock()
             .get(run_id)
@@ -1734,9 +1737,7 @@ impl CoordinatorState {
                 // 자동 정지 run: 형제 워커의 마지막 flush가 리포트·verdict에 다 들어가도록 전원
                 // end-phase까지 미룬다. 외부 중단 여부는 결과만 정한다(R1 — 트리거는 그대로).
                 let all_ended = rw.workers.len() as u32 == rw.expected
-                    && rw.workers.values().all(|e| {
-                        matches!(e.phase, Phase::Completed | Phase::Failed | Phase::Aborted)
-                    });
+                    && rw.workers.values().all(|e| phase_is_end(e.phase));
                 if !all_ended {
                     Finalize::None
                 } else {
@@ -1767,12 +1768,7 @@ impl CoordinatorState {
                     Some(
                         rw.workers
                             .values()
-                            .filter(|e| {
-                                !matches!(
-                                    e.phase,
-                                    Phase::Completed | Phase::Failed | Phase::Aborted
-                                )
-                            })
+                            .filter(|e| !phase_is_end(e.phase))
                             .filter_map(|e| e.tx.clone())
                             .collect(),
                     )
@@ -1912,7 +1908,6 @@ impl CoordinatorState {
     /// reported a terminal phase, fail the run fast + abort siblings and remove
     /// the run. (Spec §8.2, §2.3 stream close.)
     pub async fn worker_disconnected(&self, run_id: &str, worker_id: &str) {
-        use pb::run_status::Phase;
         let siblings = {
             let mut g = self.runs.lock().await;
             let Some(rw) = g.get_mut(run_id) else {
@@ -1923,7 +1918,7 @@ impl CoordinatorState {
             let was_terminal_phase = rw
                 .workers
                 .get(worker_id)
-                .map(|e| matches!(e.phase, Phase::Completed | Phase::Failed | Phase::Aborted))
+                .map(|e| phase_is_end(e.phase))
                 .unwrap_or(true); // unknown worker → treat as harmless
             if was_terminal_phase {
                 // Terminal worker: KEEP its entry so the completion gate
@@ -10044,6 +10039,11 @@ mod tests {
         let aborted = pb::run_status::Phase::Aborted as i32;
         coord.record_phase(&run_id, "a", aborted, "").await;
         assert_eq!(coord.pending_reports(&run_id).await, ids(&["b"]));
+        // run이 표에서 사라진 뒤 끝 단계가 아닌 상태가 와도 b는 아직 마지막 보고를 안 했다.
+        coord
+            .record_phase(&run_id, "b", pb::run_status::Phase::Started as i32, "")
+            .await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&["b"]));
         coord.record_phase(&run_id, "b", aborted, "").await;
         assert_eq!(coord.pending_reports(&run_id).await, ids(&[]));
     }
@@ -10078,6 +10078,38 @@ mod tests {
             }
             assert_eq!(coord.pending_reports(&run_id).await, ids(want), "{way:?}");
         }
+    }
+
+    /// 예약된 부하기의 스트림이 할당 전에 이미 닫혔다: 송신이 실패해 배정이 무너져도, 그 부하기는
+    /// 「마지막 보고를 받는 중」에 남지 않는다(형제는 남는다).
+    #[tokio::test]
+    async fn send_failed_worker_is_not_pending() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        let run_id = seed_run(&db).await;
+        let (ta, _ra) = fake_tx();
+        let (tb, rb) = fake_tx();
+        for (id, tx) in [("a", ta), ("b", tb)] {
+            coord
+                .pool_register_idle(id, tx, 100, "host".into(), false)
+                .await;
+        }
+        drop(rb); // b의 스트림이 이미 닫혔다.
+        let mut reserved = coord.reserve_idle_pool(&run_id, 4).await;
+        assert_eq!(reserved.len(), 2);
+        // 풀 표는 HashMap 순서라 a가 먼저 배정되고 b에서 송신이 실패하도록 고정한다.
+        reserved.sort_by(|x, y| x.0.cmp(&y.0));
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
+            .await;
+        assert!(
+            coord
+                .assign_pool_workers(&run_id, reserved, 600_000)
+                .await
+                .is_err()
+        );
+        coord.cancel_dispatch_failed(&run_id).await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&["a"]));
     }
 
     #[tokio::test]
