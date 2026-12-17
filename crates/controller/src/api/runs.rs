@@ -6,7 +6,7 @@ use handicap_proto::v1 as pb;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::scenarios::think_time_in_range;
@@ -994,6 +994,7 @@ pub(crate) async fn spawn_run(
             setup,
             guard,
             enqueued: Arc::new(AtomicBool::new(false)),
+            progress: Arc::default(),
         },
     );
     Ok(row)
@@ -1010,6 +1011,48 @@ struct SetupJob {
     guard: Arc<SetupGuard>,
     /// `begin_load`에 들어갔다: 이 뒤의 정리는 예약만 푸는 것으로 모자란다.
     enqueued: Arc<AtomicBool>,
+    /// 안쪽이 패닉해도 바깥 태스크가 준비 결과 행을 쓸 수 있게 나눠 쥔다.
+    progress: Arc<SetupProgress>,
+}
+
+/// 준비 작업과 그것을 지켜보는 바깥 태스크가 함께 쥐는 몫.
+#[derive(Default)]
+struct SetupProgress {
+    /// 준비 실행 계획 — 그때까지의 스텝 통계를 쥔 실행기가 들어 있다.
+    plan: std::sync::OnceLock<Arc<SetupPlan>>,
+    /// 성공한 준비 실행 수.
+    ok: AtomicU32,
+    /// 준비 결과 행 쓰기를 마쳤다(쓰기 오류여도).
+    saved: AtomicBool,
+}
+
+impl SetupProgress {
+    /// 준비 결과 행을 쓰고 표시한다. 오류는 로그만 남긴다.
+    async fn save(&self, db: &crate::store::Db, run_id: &str, summary: &SetupSummary) {
+        if let Err(e) = save_stats(db, run_id, summary).await {
+            tracing::warn!(%run_id, kind = sqlx_error_kind(&e), "setup stats write failed");
+        }
+        self.saved.store(true, Ordering::SeqCst);
+    }
+
+    /// 아직 결과 행을 쓰지 않았으면 그때까지 모은 것(성공 수·스텝 통계)으로 쓴다.
+    async fn save_collected(&self, db: &crate::store::Db, run_id: &str) {
+        if self.saved.load(Ordering::SeqCst) {
+            return;
+        }
+        let summary = SetupSummary {
+            end: SetupEnd::Cancelled,
+            ok: self.ok.load(Ordering::SeqCst),
+            failed: 0,
+            interrupted: 0,
+            step_stats: self
+                .plan
+                .get()
+                .map(|p| p.runner.take_step_stats())
+                .unwrap_or_default(),
+        };
+        self.save(db, run_id, &summary).await;
+    }
 }
 
 /// 준비 작업을 띄우고 지켜본다. 안쪽이 패닉하면 부하기를 풀고 run을 실패로 끝낸다.
@@ -1017,23 +1060,25 @@ fn spawn_prepare(state: AppState, job: SetupJob) {
     let run_id = job.row.id.clone();
     let guard = job.guard.clone();
     let enqueued = job.enqueued.clone();
+    let progress = job.progress.clone();
     // 예약 목록 사본이 송신자를 쥐므로 부하기 스트림은 `begin_load`가 끝날 때까지 열려 있다.
     let held = job.reserved.workers().to_vec();
     tokio::spawn(async move {
         let work = tokio::spawn(prepare_then_load(state.clone(), job));
-        watch_setup(&state, &run_id, work, &held, &enqueued).await;
+        watch_setup(&state, &run_id, work, &held, &enqueued, &progress).await;
         drop(guard);
     });
 }
 
-/// 준비 작업 `work`가 끝나기를 기다린다. 끝까지 못 갔으면 부하기를 풀고, 패닉이었으면 run을
-/// 실패로 끝낸다. 취소는 런타임이 내려갈 때만 생긴다 — 행은 건드리지 않는다.
+/// 준비 작업 `work`가 끝나기를 기다린다. 끝까지 못 갔으면 부하기를 풀고, 패닉이었으면 준비 결과
+/// 행을 남기고 run을 실패로 끝낸다. 취소는 런타임이 내려갈 때만 생긴다 — 행은 건드리지 않는다.
 async fn watch_setup(
     state: &AppState,
     run_id: &str,
     work: tokio::task::JoinHandle<()>,
     held: &[(String, crate::grpc::coordinator::WorkerTx)],
     enqueued: &AtomicBool,
+    progress: &SetupProgress,
 ) {
     let Err(e) = work.await else {
         return;
@@ -1042,6 +1087,8 @@ async fn watch_setup(
     if panicked {
         // JoinError에는 패닉 글이 들어 있을 수 있어 싣지 않는다.
         tracing::error!(%run_id, "setup task panicked");
+        // 다른 실패 길처럼 통계 → 예약 풀기 → 행 순서.
+        progress.save_collected(&state.db, run_id).await;
     }
     if enqueued.load(Ordering::SeqCst) {
         state.coord.cancel_dispatch_and_release(run_id, held).await;
@@ -1069,21 +1116,36 @@ async fn prepare_then_load(state: AppState, job: SetupJob) {
         setup,
         guard,
         enqueued,
+        progress,
     } = job;
     let run_id = row.id.clone();
     let token = guard.cancel_token();
     let plan = setup_plan(&state.db, &launch.assignment, setup);
     let (summary, left) = match plan {
         Ok(plan) => {
-            let (summary, left) = run_setup(plan, &guard, reserved.workers()).await;
-            if let Err(e) = save_stats(&state.db, &run_id, &summary).await {
-                tracing::warn!(%run_id, kind = sqlx_error_kind(&e), "setup stats write failed");
-            }
+            let plan = Arc::new(plan);
+            let _ = progress.plan.set(plan.clone());
+            #[cfg(test)]
+            state
+                .coord
+                .run_setup_test_hook(crate::grpc::coordinator::SetupHookAt::BeforeSetupRun)
+                .await;
+            let on_done = || {
+                progress.ok.fetch_add(1, Ordering::SeqCst);
+                #[cfg(test)]
+                state
+                    .coord
+                    .run_setup_test_hook_sync(crate::grpc::coordinator::SetupHookAt::SetupRunDone);
+            };
+            let (summary, left) = run_setup(&plan, &guard, reserved.workers(), on_done).await;
+            progress.save(&state.db, &run_id, &summary).await;
             (summary, left)
         }
         Err(_) => {
             // 오류 글에 시나리오 조각이 들어 있을 수 있어 싣지 않는다.
             tracing::error!(%run_id, "setup plan could not be built");
+            // 준비를 시작하지 못했다: 성공·실패·중단 모두 0인 결과 행.
+            progress.save_collected(&state.db, &run_id).await;
             state
                 .coord
                 .release_pool_reservation(&run_id, reserved.workers())
@@ -1173,12 +1235,16 @@ fn worker_left_message(name: &str) -> String {
 
 /// 준비를 실행하면서 예약한 부하기가 빠지는지 본다. 빠지면 준비를 끊고 그 이름을 함께 준다.
 async fn run_setup(
-    plan: SetupPlan,
+    plan: &SetupPlan,
     guard: &SetupGuard,
     reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
+    on_done: impl Fn() + Send + Sync,
 ) -> (SetupSummary, Option<String>) {
     let cancel = guard.cancel_token().child_token();
-    let running = setup_run::execute(&plan, &cancel, || guard.one_done());
+    let running = setup_run::execute(plan, &cancel, || {
+        guard.one_done();
+        on_done();
+    });
     tokio::pin!(running);
     tokio::select! {
         biased;
@@ -5768,6 +5834,53 @@ steps:
             wait_prepared(&state, &row.id).await;
         }
 
+        /// 준비를 시작하기 전에 패닉해도 준비 결과 행(모두 0)이 남는다 — 리포트의 준비 칸이 빠지지 않게.
+        #[tokio::test]
+        async fn panic_before_setup_run_still_writes_zero_outcome_row() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, _rxs) = pool_state_with_two_workers(db).await;
+            install_hook(&state, SetupHookAt::BeforeSetupRun, SetupHookAction::Panic);
+            let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                .await
+                .unwrap();
+            let done = wait_status(&state, &row.id, RunStatus::Failed).await;
+            assert_eq!(done.message.as_deref(), Some(INTERNAL_TEXT));
+            wait_prepared(&state, &row.id).await;
+            assert_eq!(logins(&server).await, 0);
+            let t = setup_totals(&state, &row.id)
+                .await
+                .expect("준비 결과 행이 있어야 한다");
+            assert_eq!((t.ok, t.failed, t.interrupted), (0, 0, 0));
+        }
+
+        /// 준비 한 번이 성공한 뒤 패닉하면 그때까지의 성공 수와 스텝 통계를 남긴다.
+        #[tokio::test]
+        async fn panic_during_setup_run_keeps_collected_stats() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, _rxs) = pool_state_with_two_workers(db).await;
+            install_hook(&state, SetupHookAt::SetupRunDone, SetupHookAction::Panic);
+            let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                .await
+                .unwrap();
+            let done = wait_status(&state, &row.id, RunStatus::Failed).await;
+            assert_eq!(done.message.as_deref(), Some(INTERNAL_TEXT));
+            wait_prepared(&state, &row.id).await;
+            assert_eq!(logins(&server).await, 1);
+            let t = setup_totals(&state, &row.id)
+                .await
+                .expect("준비 결과 행이 있어야 한다");
+            assert_eq!((t.ok, t.failed, t.interrupted), (1, 0, 0));
+            let steps = crate::store::section::section_steps(&state.db, &row.id)
+                .await
+                .unwrap();
+            assert_eq!(steps.len(), 1, "준비 스텝 통계 한 줄");
+            assert_eq!((steps[0].section.as_str(), steps[0].count), ("setup", 1));
+        }
+
         #[tokio::test]
         async fn panic_after_enqueue_keeps_assigned_worker() {
             let db = crate::store::connect("sqlite::memory:").await.unwrap();
@@ -5854,7 +5967,15 @@ steps:
             work.abort();
             let logs = Logs::default();
             let guard = logs.capture();
-            watch_setup(&state, &id, work, &held, &AtomicBool::new(false)).await;
+            watch_setup(
+                &state,
+                &id,
+                work,
+                &held,
+                &AtomicBool::new(false),
+                &SetupProgress::default(),
+            )
+            .await;
             drop(guard);
             assert!(!logs.text().contains("panicked"), "{}", logs.text());
             let row = row_of(&state, &id).await;

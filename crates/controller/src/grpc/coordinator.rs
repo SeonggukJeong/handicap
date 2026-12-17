@@ -491,6 +491,10 @@ impl Drop for SetupGuard {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetupHookAt {
+    /// 준비 실행 계획을 만든 뒤, 준비를 실행하기 바로 앞.
+    BeforeSetupRun,
+    /// 준비 한 번이 성공한 바로 뒤(동기 자리 — `Panic`만 쓴다).
+    SetupRunDone,
     /// 준비 뒤의 확인을 모두 마치고 `begin_load`를 부르기 바로 앞.
     BeforeEnqueue,
     /// `begin_load`가 돌아온 바로 뒤.
@@ -601,6 +605,20 @@ impl CoordinatorState {
         match hook.action {
             SetupHookAction::Wait(go) => go.notified().await,
             SetupHookAction::Panic => panic!("setup test hook"),
+        }
+    }
+
+    /// 동기 자리의 시험 갈고리. 기다릴 수 없는 자리라 `Panic`만 받는다.
+    #[cfg(test)]
+    pub(crate) fn run_setup_test_hook_sync(&self, at: SetupHookAt) {
+        let hook = self.setup_test_hook.lock().unwrap().clone();
+        let Some(hook) = hook.filter(|h| h.at == at) else {
+            return;
+        };
+        hook.reached.notify_one();
+        match hook.action {
+            SetupHookAction::Panic => panic!("setup test hook"),
+            SetupHookAction::Wait(_) => panic!("동기 시험 자리 {at:?}에는 Wait를 쓸 수 없다"),
         }
     }
 

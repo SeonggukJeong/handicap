@@ -19,7 +19,7 @@ use crate::aggregator::{
 use crate::blank_guard::{self, BlankTable};
 use crate::condition::eval_condition;
 use crate::dataset::{BindingPolicy, DataSet};
-use crate::error::{EngineError, Result, safe_cause};
+use crate::error::{EngineError, Result, log_safe_text, safe_cause};
 use crate::error_kind::ErrorKind;
 use crate::executor::{ExtractMode, VuClient, execute_step_with};
 use crate::extract::fill_missing_extracts;
@@ -417,7 +417,7 @@ pub async fn run_scenario(
                 .await
                 {
                     if !matches!(e, EngineError::Aborted) {
-                        warn!(vu_id, error = ?e, "vu failed");
+                        warn!(vu_id, error = %log_safe_text(&e), "vu failed");
                         // Capture the first non-Aborted cause HERE, inside this
                         // gate, not after the JoinSet drain below. Defensive,
                         // not observable today: `if cancel.is_cancelled() {
@@ -435,9 +435,8 @@ pub async fn run_scenario(
                         // must never carry a resolved template value (security
                         // fix, see `error.rs::safe_cause` doc). A
                         // non-allowlisted variant yields `None` here (no-op on
-                        // `OnceLock`, byte-identical message) — the `warn!`
-                        // above still gets the full `Debug` for operators
-                        // reading logs (pre-existing, unaffected).
+                        // `OnceLock`, byte-identical message). The `warn!`
+                        // above logs `log_safe_text` — also value-free.
                         if let Some(msg) = safe_cause(&e) {
                             let _ = cause.set(msg);
                         }
@@ -1623,7 +1622,7 @@ pub async fn run_scenario_vu_curve(
                 .await
                 {
                     if !matches!(e, EngineError::Aborted) {
-                        warn!(vu_id, error = ?e, "vu failed");
+                        warn!(vu_id, error = %log_safe_text(&e), "vu failed");
                         // Capture the first non-Aborted cause HERE, inside this
                         // gate — mirror of run_scenario's placement (see that
                         // function's spawn closure for the full rationale).
@@ -2438,7 +2437,7 @@ pub async fn run_scenario_open_loop(
                     .await
                     {
                         Ok(()) | Err(EngineError::Aborted) => {}
-                        Err(e) => warn!(vu_id, error = ?e, "arrival failed"),
+                        Err(e) => warn!(vu_id, error = %log_safe_text(&e), "arrival failed"),
                     }
                 });
             }

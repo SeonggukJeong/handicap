@@ -42,7 +42,7 @@ pub use aggregator::{
 pub use blank_guard::{BLOCKED_ERROR, BlankTable, Blocked};
 pub use condition::{BranchEval, LeafEval, eval_condition, explain_branches};
 pub use dataset::{BindingPolicy, DataSet};
-pub use error::{EngineError, Result};
+pub use error::{EngineError, Result, log_safe_text};
 pub use error_kind::{ErrorKind, classify_send_error};
 pub use executor::{
     ErrorClass, ExecOutcome, ExtractMode, VuClient, execute_step, execute_step_traced,

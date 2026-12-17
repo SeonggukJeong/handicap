@@ -891,14 +891,70 @@ mod register_message_tests {
 mod setup_bundle_tests {
     use super::*;
 
-    #[test]
-    fn preallocation_is_capped_but_receiving_is_not() {
+    /// 미리 잡는 칸은 `PREALLOC_MAX`에서 멈추지만, 그보다 많이 약속하고 보내면 벌도 데이터셋 행도
+    /// 약속한 개수를 모두 받는다.
+    #[tokio::test]
+    async fn preallocation_is_capped_but_receiving_is_not() {
         let v: Vec<u8> = prealloc(1_000_000_000);
         assert!(v.capacity() <= PREALLOC_MAX, "{}", v.capacity());
         let v: Vec<u8> = prealloc(u64::MAX);
         assert!(v.capacity() <= PREALLOC_MAX);
         let v: Vec<u8> = prealloc(3);
         assert!(v.capacity() >= 3);
+
+        const N: usize = PREALLOC_MAX + 5;
+        const CHUNK: usize = 1_000;
+        let tags: Vec<String> = (0..N).map(|i| i.to_string()).collect();
+
+        // 준비 결과 벌.
+        let (tx, mut rx) = mpsc::channel::<ServerMessage>(4);
+        let chunks: Vec<Vec<String>> = tags.chunks(CHUNK).map(<[String]>::to_vec).collect();
+        let sender = tokio::spawn(async move {
+            for c in chunks {
+                let refs: Vec<&str> = c.iter().map(String::as_str).collect();
+                tx.send(batch("r", &refs)).await.unwrap();
+            }
+        });
+        let out = load_setup_bundles(&mut rx, N as u32, "r", &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(out.len(), N);
+        assert_eq!(tag(&out[N - 1]), tags[N - 1]);
+        drop(rx);
+        sender.await.unwrap();
+
+        // 데이터셋 행.
+        let (tx, mut rx) = mpsc::channel::<ServerMessage>(4);
+        let chunks: Vec<Vec<String>> = tags.chunks(CHUNK).map(<[String]>::to_vec).collect();
+        let sender = tokio::spawn(async move {
+            for c in chunks {
+                let rows = c
+                    .into_iter()
+                    .map(|u| pb::DatasetRow {
+                        values: HashMap::from([("user".to_string(), u)]),
+                    })
+                    .collect();
+                tx.send(ServerMessage {
+                    payload: Some(ServerPayload::DatasetBatch(pb::DatasetBatch {
+                        run_id: "r".to_string(),
+                        rows,
+                        binding_index: 0,
+                    })),
+                })
+                .await
+                .unwrap();
+            }
+        });
+        let out = load_datasets(&mut rx, &[N as u64], "r", &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(out[0].len(), N);
+        assert_eq!(
+            out[0][N - 1].get("user").map(String::as_str),
+            Some(tags[N - 1].as_str())
+        );
+        drop(rx);
+        sender.await.unwrap();
     }
     use std::collections::HashMap;
     use std::sync::Mutex;

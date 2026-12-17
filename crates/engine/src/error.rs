@@ -93,6 +93,37 @@ pub fn safe_cause(e: &EngineError) -> Option<String> {
     }
 }
 
+/// 로그 줄(`warn!` 등)에 싣는 값 없는 글. `safe_cause`가 글을 주면 그것, 아니면 종류 이름과
+/// 값이 없는 정보만 — `Http`는 `classify_send_error`의 종류(주소·응답 바이트 없음, ADR-0050),
+/// `Io`는 `ErrorKind` 이름, `ExtractFailed`는 글 없이 종류 이름. `Debug`·`Display`는 풀린 값
+/// (`CastFailed.value`)·주소(`Http`)·응답 본문 조각(`ExtractFailed`)을 실을 수 있어 로그에 쓰지 않는다.
+/// `_` 갈래가 없어 새 `EngineError` 종류는 여기서 컴파일이 막힌다.
+pub fn log_safe_text(e: &EngineError) -> String {
+    if let Some(text) = safe_cause(e) {
+        return text;
+    }
+    match e {
+        EngineError::Http(h) => {
+            format!(
+                "http: {}",
+                crate::error_kind::classify_send_error(h).as_str()
+            )
+        }
+        EngineError::Io(io) => format!("io: {:?}", io.kind()),
+        EngineError::ExtractFailed(_) => "extract_failed".to_string(),
+        // `cause`는 runner가 `safe_cause`의 글로만 채운다.
+        EngineError::AllVusFailed { .. } => e.to_string(),
+        EngineError::Aborted => "aborted".to_string(),
+        // 아래 종류는 `safe_cause`가 글을 준다 — 그 규칙이 바뀌어도 종류 이름만 나간다.
+        EngineError::ScenarioParse(_) => "scenario_parse".to_string(),
+        EngineError::UnknownVar(_) => "unknown_var".to_string(),
+        EngineError::MalformedTemplate(_) => "malformed_template".to_string(),
+        EngineError::Histogram(_) => "histogram".to_string(),
+        EngineError::CastFailed { .. } => "cast_failed".to_string(),
+        EngineError::SetupFailed { .. } => "setup_failed".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +194,85 @@ mod tests {
             !msg.contains(secret),
             "redacted cause must not contain the resolved value, got: {msg}"
         );
+    }
+
+    #[test]
+    fn log_safe_text_drops_cast_failed_value() {
+        let secret = "SECRET_CAST_VALUE_7f3a";
+        let e = EngineError::CastFailed {
+            var: "{{billing_token}}".to_string(),
+            cast: "num",
+            value: secret.to_string(),
+        };
+        assert!(
+            format!("{e:?}").contains(secret),
+            "전제: Debug는 값을 싣는다"
+        );
+        let text = log_safe_text(&e);
+        assert_eq!(text, "template: cannot cast {{billing_token}} to num");
+        assert!(!text.contains(secret), "{text}");
+    }
+
+    #[test]
+    fn log_safe_text_drops_extract_failed_text() {
+        let secret = "SECRET_BODY_SNIPPET_91c2";
+        let e = EngineError::ExtractFailed(format!("body not JSON: {secret}"));
+        let text = log_safe_text(&e);
+        assert_eq!(text, "extract_failed");
+        assert!(!text.contains(secret), "{text}");
+    }
+
+    #[test]
+    fn log_safe_text_keeps_io_kind_only() {
+        let e = EngineError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "/home/someone/SECRET_PATH_e4b1",
+        ));
+        let text = log_safe_text(&e);
+        assert_eq!(text, "io: NotFound");
+    }
+
+    #[test]
+    fn log_safe_text_all_vus_failed_keeps_counts_and_safe_cause() {
+        let e = EngineError::AllVusFailed {
+            failed: 2,
+            total: 3,
+            cause: Some("template: unknown variable token".to_string()),
+        };
+        assert_eq!(
+            log_safe_text(&e),
+            "all VUs failed (2/3): template: unknown variable token"
+        );
+        assert_eq!(log_safe_text(&EngineError::Aborted), "aborted");
+    }
+
+    /// 주소에 토큰이 든 진짜 `reqwest::Error`(닫힌 포트로 보내 연결 실패). `Display`·`Debug`는
+    /// 주소를 싣지만 로그 글에는 종류 이름만 남는다.
+    #[tokio::test]
+    async fn log_safe_text_drops_url_from_http_error() {
+        let secret = "SECRET_QUERY_TOKEN_5d0e";
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let err = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}/pay?token={secret}"))
+            .send()
+            .await
+            .expect_err("닫힌 포트");
+        let e = EngineError::Http(err);
+        assert!(
+            e.to_string().contains(secret),
+            "전제: Display는 주소를 싣는다: {e}"
+        );
+        assert!(
+            format!("{e:?}").contains(secret),
+            "전제: Debug도 주소를 싣는다"
+        );
+        let text = log_safe_text(&e);
+        assert!(!text.contains(secret), "{text}");
+        assert!(!text.contains("127.0.0.1"), "{text}");
+        assert_eq!(text, "http: connect_refused");
     }
 
     #[test]

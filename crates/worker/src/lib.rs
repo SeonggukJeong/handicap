@@ -403,7 +403,7 @@ async fn execute_assignment(
     if matches!(&run_res, Err(EngineError::Aborted)) {
         info!(run_id = %run_id, "run aborted");
     } else if let Err(e) = &run_res {
-        tracing::warn!(run_id = %run_id, error = ?e, "run failed");
+        tracing::warn!(run_id = %run_id, error = %handicap_engine::log_safe_text(e), "run failed");
     }
     let (phase, message) = phase_for_result(&run_res);
     let msg = WorkerMessage {
@@ -481,7 +481,9 @@ pub async fn run(args: WorkerArgs) -> anyhow::Result<()> {
 
     let res = execute_assignment(link, worker_id, cancel.clone()).await;
     signal_task.abort();
-    res
+    // 이 오류는 `main`(`Error: {:?}`)과 in-process 부하기(`error = ?e`)가 그대로 찍는다 — 엔진
+    // 오류의 값이 실리지 않게 로그 글로 바꿔 돌려준다.
+    res.map_err(|e| anyhow::Error::msg(assignment_error_log_text(&e)))
 }
 
 /// Pool mode: register idle (empty run_id), wait for assignment, execute,
@@ -522,7 +524,10 @@ pub async fn run_pool_until(args: WorkerArgs, cancel: CancellationToken) -> anyh
             Ok(link) => {
                 let run_cancel = cancel.child_token(); // per-run (abort cancels only this)
                 if let Err(e) = execute_assignment(link, worker_id.clone(), run_cancel).await {
-                    warn!(error = ?e, "pool assignment ended with error; back to idle");
+                    warn!(
+                        error = %assignment_error_log_text(&e),
+                        "pool assignment ended with error; back to idle"
+                    );
                 }
                 // After assignment ends, loop back to reconnect and idle-register again
                 // (reconnect-per-run).
@@ -708,7 +713,10 @@ where
                 if let Err(e) =
                     execute_assignment(link, worker_id.clone(), child.child_token()).await
                 {
-                    warn!(error = ?e, "desktop pool assignment ended with error; back to idle");
+                    warn!(
+                        error = %assignment_error_log_text(&e),
+                        "desktop pool assignment ended with error; back to idle"
+                    );
                 }
                 if cancel.is_cancelled() {
                     break;
@@ -1156,6 +1164,32 @@ fn resolve_worker_id(
 /// `Phase::Aborted` signals the controller to mark the run as aborted (matching
 /// the REST abort path). The store's `set_status` has a SQL guard against
 /// overwriting an already-aborted row, so the round-trip is idempotent.
+/// 배정 실행 오류의 로그 글. 사슬에 엔진 오류가 있으면 그 앞 고리의 글에 엔진 오류의
+/// `log_safe_text`를 붙인다 — `EngineError`의 `Debug`·`Display`는 풀린 값·주소·응답 조각을 실을 수
+/// 있다. 엔진 오류가 없는 사슬은 `Debug` 그대로.
+fn assignment_error_log_text(e: &anyhow::Error) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for link in e.chain() {
+        if let Some(engine) = engine_error_of(link) {
+            parts.push(handicap_engine::log_safe_text(engine));
+            return parts.join(": ");
+        }
+        parts.push(link.to_string());
+    }
+    format!("{e:?}")
+}
+
+/// 고리가 엔진 오류이거나 엔진 오류를 `Display`에 싣는 `WorkerError::Engine`이면 그 엔진 오류.
+fn engine_error_of<'a>(link: &'a (dyn std::error::Error + 'static)) -> Option<&'a EngineError> {
+    if let Some(engine) = link.downcast_ref::<EngineError>() {
+        return Some(engine);
+    }
+    match link.downcast_ref::<WorkerError>() {
+        Some(WorkerError::Engine(engine)) => Some(engine),
+        _ => None,
+    }
+}
+
 fn phase_for_result(res: &Result<(), EngineError>) -> (i32, String) {
     match res {
         Ok(()) => (pb::run_status::Phase::Completed as i32, String::new()),
@@ -1200,6 +1234,45 @@ pub(crate) async fn abort_listener_loop(
 mod tests {
     use super::*;
     use handicap_engine::EngineError;
+
+    const LOG_SECRET: &str = "SECRET_RESOLVED_VALUE_a62f";
+
+    fn cast_failed() -> EngineError {
+        EngineError::CastFailed {
+            var: "{{token}}".into(),
+            cast: "num",
+            value: LOG_SECRET.into(),
+        }
+    }
+
+    #[test]
+    fn assignment_error_log_text_drops_engine_values_in_chain() {
+        // 엔진 오류에 문맥을 단 사슬.
+        let e = anyhow::Error::new(cast_failed()).context("parse scenario YAML");
+        assert!(
+            format!("{e:?}").contains(LOG_SECRET),
+            "전제: Debug는 값을 싣는다"
+        );
+        let text = assignment_error_log_text(&e);
+        assert_eq!(
+            text,
+            "parse scenario YAML: template: cannot cast {{token}} to num"
+        );
+        // 엔진 오류 그대로.
+        let e = anyhow::Error::new(cast_failed());
+        assert_eq!(
+            assignment_error_log_text(&e),
+            "template: cannot cast {{token}} to num"
+        );
+        // 부하기 오류에 싸인 엔진 오류.
+        let e = anyhow::Error::new(WorkerError::Engine(cast_failed())).context("load");
+        let text = assignment_error_log_text(&e);
+        assert!(!text.contains(LOG_SECRET), "{text}");
+        assert_eq!(text, "load: template: cannot cast {{token}} to num");
+        // 엔진 오류가 없는 사슬은 예전 그대로(Debug).
+        let e = anyhow::anyhow!("plain").context("outer");
+        assert_eq!(assignment_error_log_text(&e), format!("{e:?}"));
+    }
 
     fn empty_flush() -> MetricFlush {
         MetricFlush {
