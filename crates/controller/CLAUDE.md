@@ -250,3 +250,10 @@
 - **응답 시간 기준(`latency_basis`)으로 분포를 고르는 자리는 `store::metrics::windows_with_hdr`와 계단 감시(`StairMonitor::with_basis`) 둘뿐이다 — 요약·스텝 표·판정 등 그 아래 계산에서 기준을 따로 가르지 말 것.** `basis_step_stats`(리포트 `latency_basis` 블록)만 두 기준을 함께 읽는다. 옛 부하기(`Register.records_body` 거짓)를 `body` run에서 막는 자리는 셋이다: `reject_old_worker`(등록 때, run마다 띄우는 모드), `pool_workers_without_body`(풀 모드 예약, `pool_old_worker_violation`이 호출), `ingest_metrics`(본문까지 칸 없는 창 묶음은 저장·계단 감시 전달 없이 버리고, 보낸 부하기가 그 run의 구성원(`rw.workers`)이면 run을 실패시킨다. 메모리 표를 떠난 run은 `stored_basis`로 DB의 기준을 읽는다). 스트림 처리기는 그 스트림이 Register한 이름과 같은 `worker_id`의 `MetricBatch`만 `ingest_and_forward`에 넘긴다(등록 전·다른 이름 = warn 후 버림). `pb::Register`는 prost 구조체라 리터럴에서 칸을 빠뜨리면 컴파일 오류다 — `records_body`가 빠질 수 있는 것은 `..Default::default()`로 채울 때뿐이고, 그러면 거짓(= 옛 부하기)으로 읽힌다 (body-timing)
 - **run을 메모리 표에서 지울 때는 `g.remove`가 아니라 `take_run`** (usage-fixes 2c, ADR-0069 「2c」): 끝나지 않은 부하기를 같은 `runs` 잠금 안에서 `draining`으로 옮긴다 — 그냥 지우면 「마지막 보고를 받는 중」이 빠지고 덜 찬 리포트가 안내 없이 남는다. 할당을 보내지 못한 부하기는 `report_stream_closed`로 먼저 닫힌 것으로 표시한다(안 하면 최대 60초 거짓 안내).
 - **엔진 flush는 이제 비어 있을 수 있다** (usage-fixes 2c): 요청 없는 초에도 `reported_through_second`만 든 flush가 나온다. 「flush가 왔다 = 부하가 나왔다」로 쓰지 말 것 — 시작 감시(`first_load`)는 `MetricBatch`만 본다.
+
+## 준비 스텝 공유 (`setup_share.rs`·`setup_run.rs`, ADR-0070) (setup-share A)
+
+- **axum은 클라이언트가 연결을 끊으면 handler future를 그 `.await`에서 버린다** — DB 쓰기 뒤에 예약·신호가 이어지는 handler(`create`·`abort_run`)는 몸통을 제 태스크에서 돌리고 기다린다. 안 그러면 행은 `aborted`인데 부하는 멈추지 않는다.
+- **준비가 있는 run은 `SetupGuard`를 `begin_load` 뒤까지 쥔다.** `begin_load` 앞에서 끝나는 길은 예약 풀기 → `mark_saved` → 행 순서이고, 중단은 `enqueue` 앞에서는 취소 토큰에만 남는다(`coord.abort`가 볼 구성원이 아직 없다).
+- **본 요청 수·토큰은 컨트롤러 상태가 아니라 응답기에서 센다** (`tests/setup_share_e2e.rs`): 로그인마다 다른 토큰·쿠키를 주면 본 요청 하나가 어느 로그인·어느 행의 것인지 응답기 기록만으로 가려진다. 진짜 부하기 시험은 `cargo build -p handicap-worker` 뒤에.
+- **상한 상수(`MAX_CONCURRENT_SETUPS` 10·쿠키 50개/64 KiB·벌 1 MiB·합계 256 MiB)는 `setup_run.rs` 한 곳** — 문구 표의 숫자와 같이 바꾼다.

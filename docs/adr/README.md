@@ -40,6 +40,7 @@
 | [0065](0065-latency-boundary-rule.md) | 응답 시간 경계 비교 규칙(µs) + run별 `latency_rule` + 평균·최대·임의 백분위 판정 | Accepted |
 | [0066](0066-jennifer-metrics-collection.md) | Jennifer 지표 수집 — 컨트롤러가 run 중 외부 APM을 불러 원문 저장 + 연결 등록으로 노출 | Accepted |
 | [0067](0067-latency-basis-header-body.md) | 응답 시간 기준 — 헤더까지와 본문 다 받을 때까지를 초마다 함께 기록하고, run마다 기준을 고른다 | Accepted |
+| [0070](0070-setup-share.md) | 준비 스텝 공유 — run 설정 `setup_share` + 컨트롤러가 부하 전에 실행 + 결과를 벌로 나눠 주기 | Accepted |
 
 ## 새 ADR 추가 절차
 
