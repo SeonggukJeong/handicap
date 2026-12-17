@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
+  TERMINAL_STATUSES,
   queryKeys,
   useAbortRun,
   useCreatePreset,
@@ -30,7 +31,7 @@ import { VerdictBadge } from "../components/VerdictBadge";
 import { ValidityBadge } from "../components/ValidityBadge";
 import { ReportView } from "../components/report/ReportView";
 import { WholeRunBadge } from "../components/report/WholeRunBadge";
-import type { Profile, ReportSampleName, RunStatus } from "../api/schemas";
+import type { Profile, ReportSampleName } from "../api/schemas";
 import { ko } from "../i18n/ko";
 import { markReportViewed } from "../onboarding/state";
 import { parseScenarioDoc } from "../scenario/yamlDoc";
@@ -58,8 +59,6 @@ import { PendingReportNotice } from "../components/run/PendingReportNotice";
 import { profileSummary } from "../runs/profileSummary";
 import { runDisplayLabel, runShortLabel, RUN_LABEL_MAX_CHARS } from "../compare/runLabel";
 
-const TERMINAL: ReadonlyArray<RunStatus> = ["completed", "failed", "aborted"];
-
 type StepMeta = { name: string; method: string; url: string };
 
 export function RunDetailPage() {
@@ -76,7 +75,7 @@ export function RunDetailPage() {
   const [labelEditing, setLabelEditing] = useState(false);
   const [labelDraft, setLabelDraft] = useState("");
   const labelEscapedRef = useRef(false);
-  const terminal = run.data ? TERMINAL.includes(run.data.status) : false;
+  const terminal = run.data ? TERMINAL_STATUSES.includes(run.data.status) : false;
   const metrics = useRunMetrics(id, terminal);
   const [searchParams, setSearchParams] = useSearchParams();
   const basisParam = searchParams.get("basis");

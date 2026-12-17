@@ -1,12 +1,9 @@
 import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { useRun, useRunReport, useScenario } from "../api/hooks";
-import type { RunStatus } from "../api/schemas";
+import { TERMINAL_STATUSES, useRun, useRunReport, useScenario } from "../api/hooks";
 import { ko } from "../i18n/ko";
 import { buildPrintDoc, type PrintKind } from "../print/buildPrintDoc";
 import { PrintDocument } from "../print/PrintDocument";
-
-const TERMINAL: ReadonlyArray<RunStatus> = ["completed", "failed", "aborted"];
 
 export const PAGE_RULE =
   "@page { size: A4; margin: 0 } @media print { html, body { margin: 0; background: #fff } }";
@@ -17,7 +14,7 @@ const BTN_ON = "px-3 py-1.5 text-sm border border-slate-700 rounded bg-slate-700
 export function RunPrintPage() {
   const { id } = useParams<{ id: string }>();
   const run = useRun(id);
-  const terminal = run.data ? TERMINAL.includes(run.data.status) : false;
+  const terminal = run.data ? TERMINAL_STATUSES.includes(run.data.status) : false;
   const [searchParams, setSearchParams] = useSearchParams();
   const basisParam = searchParams.get("basis");
   const basis = basisParam === "steady" || basisParam === "whole" ? basisParam : undefined;

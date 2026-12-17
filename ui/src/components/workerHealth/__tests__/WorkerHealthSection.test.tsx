@@ -184,6 +184,40 @@ describe("WorkerHealthSection", () => {
     expect(span.className).toContain("truncate");
   });
 
+  it("다시 읽어 정상에서 과부하로 바뀌어도 펼친 초별 그래프와 고른 부하기가 남는다", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => {})),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = (w: ReturnType<typeof wh>) => (
+      <QueryClientProvider client={qc}>
+        <WorkerHealthSection runId="R1" workerHealth={w} basis={undefined} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(
+      ui(wh([worker("a"), worker("b")], { overloaded_seconds: 0, interval_count: 0 })),
+    );
+    expect(screen.getByText(t.reportOk)).toBeInTheDocument();
+    const details = () => screen.getByText(t.secondsTitle).closest("details");
+    await user.click(screen.getByText(t.secondsTitle));
+    await user.selectOptions(screen.getByLabelText(t.pickWorker), "b");
+    expect(details()).toHaveAttribute("open");
+
+    rerender(ui(wh([worker("a", { intervals: [interval(10, 20)] }), worker("b")])));
+    expect(screen.getByText(t.reportWarnBody)).toBeInTheDocument();
+    expect(details()).toHaveAttribute("open");
+    expect(screen.getByLabelText(t.pickWorker)).toHaveValue("b");
+    // 자리는 그대로: 구간 표 아래, 시계 차이 상자 위.
+    const box = screen.getByText(t.clockTitle);
+    expect(intervalTable()!.compareDocumentPosition(details()!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(details()!.compareDocumentPosition(box)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    vi.unstubAllGlobals();
+  });
+
   it("일부만 측정한 run은 안내 줄", () => {
     section(
       wh([worker("a", { intervals: [interval(10, 20)] }), worker("b", { state: "old" })], {

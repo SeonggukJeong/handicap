@@ -132,16 +132,19 @@ const metricsBody = (count: number) => ({
 });
 
 type Reply = () => Response | Promise<Response>;
-const replies: { run: Reply; report: Reply; metrics: Reply } = {
+const replies: { run: Reply; report: Reply; metrics: Reply; runQ: Reply; reportQ: Reply } = {
   run: () => json({}, 404),
   report: () => json({}, 404),
   metrics: () => json({}, 404),
+  runQ: () => json({}, 404),
+  reportQ: () => json({}, 404),
 };
 
 let reportAt: number[] = [];
 let runAt: number[] = [];
 let metricsAt: number[] = [];
 let secondsCalls = 0;
+let metricsQCalls = 0;
 
 const fetchMock = vi.fn();
 
@@ -199,7 +202,10 @@ beforeEach(() => {
   runAt = [];
   metricsAt = [];
   secondsCalls = 0;
+  metricsQCalls = 0;
   replies.metrics = () => json(metricsBody(10));
+  replies.runQ = () => json(runBody("Q", "completed", null));
+  replies.reportQ = () => json(reportBody("Q", 5005, false));
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
   fetchMock.mockImplementation(async (url: string) => {
@@ -215,9 +221,12 @@ beforeEach(() => {
       metricsAt.push(Date.now());
       return replies.metrics();
     }
-    if (/\/runs\/Q$/.test(url)) return json(runBody("Q", "completed", null));
-    if (/\/runs\/Q\/report$/.test(url)) return json(reportBody("Q", 5005, false));
-    if (/\/runs\/Q\/metrics$/.test(url)) return json(metricsBody(3));
+    if (/\/runs\/Q$/.test(url)) return replies.runQ();
+    if (/\/runs\/Q\/report$/.test(url)) return replies.reportQ();
+    if (/\/runs\/Q\/metrics$/.test(url)) {
+      metricsQCalls += 1;
+      return json(metricsBody(3));
+    }
     if (url.includes("worker_id=")) {
       secondsCalls += 1;
       return json(SECONDS);
@@ -361,6 +370,37 @@ describe("RunDetailPage — 마지막 보고를 받는 동안", () => {
     expect({ report: reportAt.length, run: runAt.length }).toEqual(before);
   });
 
+  it("run 읽기가 실패해도 다 찬 리포트를 받았으면 안내가 없다", async () => {
+    const first = held();
+    replies.run = () => json(runBody("R", "aborted", [QA]));
+    replies.report = () => first.promise;
+    renderPage();
+    await pass(500);
+    replies.run = () => json({ error: "boom" }, 500);
+    await pass(4000);
+    expect(runAt).toHaveLength(3); // 첫 읽기 + 실패 + 재시도
+    first.release(json(reportBody("R", 9009, false)));
+    await pass(500);
+    expect(screen.getByText("9,009")).toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).toBeNull();
+    expect(notice()).toBeNull();
+  });
+
+  it("다른 run으로 옮기면 앞 run의 부하기 이름을 쓰지 않는다", async () => {
+    replies.run = () => json(runBody("R", "aborted", [QA]));
+    replies.report = () => json(reportBody("R", 7001, true));
+    replies.runQ = () => json(runBody("Q", "aborted", null));
+    replies.reportQ = () => json(reportBody("Q", 5005, true));
+    renderPage();
+    await pass(500);
+    expect(notice()).toHaveTextContent("QA-PC-07");
+    act(() => goto("/runs/Q"));
+    await pass(500);
+    expect(screen.getByText("5,005")).toBeInTheDocument();
+    expect(screen.getByText(READING)).toBeInTheDocument();
+    expect(notice()).toBeNull();
+  });
+
   it("report_key_persisting_is_paced", async () => {
     replies.run = () => json(runBody("R", "aborted", null));
     replies.report = () => json(reportBody("R", 7001, true));
@@ -478,6 +518,17 @@ describe("RunDetailPage — 끝난 뒤의 위쪽 카드", () => {
     await pass(3000);
     expect(metricsAt).toHaveLength(2);
     expect(totalCard()).toHaveTextContent("77");
+  });
+
+  it("실행 중인 run에서 이미 끝난 run으로 옮기면 지표를 한 번만 읽는다", async () => {
+    replies.run = () => json(runBody("R", "running", null));
+    renderPage();
+    await pass(500);
+    expect(totalCard()).toHaveTextContent("10");
+    act(() => goto("/runs/Q"));
+    await pass(5000);
+    expect(screen.getByText("5,005")).toBeInTheDocument();
+    expect(metricsQCalls).toBe(1);
   });
 
   it("처음부터 끝난 run은 지표를 한 번만 읽는다", async () => {

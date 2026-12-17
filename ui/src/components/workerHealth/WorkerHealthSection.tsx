@@ -116,15 +116,6 @@ export function WorkerHealthSection({
         {view.partial && (
           <p className={NOTE}>{t.reportPartial(view.partial.total, view.partial.unmeasured)}</p>
         )}
-        {view.chartWorkers.length >= 1 && (
-          <div className="mt-2">
-            <SecondsCharts
-              runId={runId}
-              workers={view.chartWorkers}
-              reportsPending={reportsPending}
-            />
-          </div>
-        )}
       </>
     );
   } else {
@@ -140,22 +131,20 @@ export function WorkerHealthSection({
           <p className={NOTE}>{t.reportPartial(view.partial.total, view.partial.unmeasured)}</p>
         )}
         <IntervalTable rows={view.rows} multi={view.multi} />
-        {view.chartWorkers.length >= 1 && (
-          <div className="mt-2">
-            <SecondsCharts
-              runId={runId}
-              workers={view.chartWorkers}
-              reportsPending={reportsPending}
-            />
-          </div>
-        )}
       </>
     );
   }
+  const chartWorkers = view.kind === "ok" || view.kind === "overloaded" ? view.chartWorkers : [];
   const box = clockBoxView(workerHealth);
   return (
     <PageSection ariaLabel={t.title} title={t.title}>
       {body}
+      {/* 펼침과 고른 부하기는 SecondsCharts 안에 있다 — 상태가 바뀌어도 같은 자리에 그려야 남는다. */}
+      {chartWorkers.length >= 1 && (
+        <div className="mt-2">
+          <SecondsCharts runId={runId} workers={chartWorkers} reportsPending={reportsPending} />
+        </div>
+      )}
       {box && <ClockOffsetBox box={box} />}
     </PageSection>
   );

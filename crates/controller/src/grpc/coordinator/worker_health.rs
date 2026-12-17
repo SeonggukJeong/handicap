@@ -10,7 +10,7 @@ use tracing::{debug, warn};
 
 use handicap_proto::v1 as pb;
 
-use super::{CoordinatorState, plausible_second};
+use super::{CoordinatorState, phase_is_end, plausible_second};
 use crate::store::worker_health::{
     HealthSecondValues, insert_health_seconds, member_host_missing, set_worker_host,
 };
@@ -51,7 +51,6 @@ impl CoordinatorState {
         run_id: &str,
         now: Instant,
     ) -> Option<HashMap<String, HealthLiveness>> {
-        use pb::run_status::Phase;
         let g = self.runs.lock().await;
         let rw = g.get(run_id)?;
         Some(
@@ -62,10 +61,7 @@ impl CoordinatorState {
                         id.clone(),
                         HealthLiveness {
                             silent_for: e.health_last.map(|t| now.saturating_duration_since(t)),
-                            finished: matches!(
-                                e.phase,
-                                Phase::Completed | Phase::Failed | Phase::Aborted
-                            ),
+                            finished: phase_is_end(e.phase),
                         },
                     )
                 })

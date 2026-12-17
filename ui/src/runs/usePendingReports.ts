@@ -49,5 +49,12 @@ export function usePendingReports(
   const workers = list.length > 0 ? list : last !== null && last.id === id ? last.workers : NONE;
 
   const unreadable = report.isError && !report.data;
-  return { visible: terminal && (runPending || reportPending) && !unreadable, failed, workers };
+  // run을 다시 읽지 못해 남은 보고 목록이 옛 값이어도, 이 run의 리포트에 표시가 없으면 다 찬 것이다.
+  const complete =
+    run.isError && report.data !== undefined && !report.isPlaceholderData && !reportPending;
+  return {
+    visible: terminal && (runPending || reportPending) && !unreadable && !complete,
+    failed,
+    workers,
+  };
 }
