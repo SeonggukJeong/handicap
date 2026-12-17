@@ -97,6 +97,8 @@
 
 ### 2c. 보고 완료 경계 + 3초 기다림 (사용자 결정 ②)
 
+- **자체 spec**: `docs/superpowers/specs/2026-12-17-usage-fixes-2c-design.md`(2026-12-17 — 신호는 `MetricBatch` 칸이 아니라 따로 된 메시지로 바뀜) — 아래는 2a 때 적은 넘길 지적(원문 보존).
+
 - `MetricBatch.reported_through_second`(16) + `Register.reports_through`(10 — 9는 2b의 `applies_clock_offset`). 컨트롤러가 run 중 부하기마다 신호 최고 초·끝남을 들고 `GET /api/runs/{id}/metrics`에 `live_edge { complete_through, shown_through, late_workers }`; 화면은 진하게/옅게/숨김 + 「부하기 N대 보고 늦음」, 없으면 지금처럼 1초 잘라냄. 상수 `LATE_WAIT_S = 3`(사용자 결정).
 - 넘길 리뷰 지적(2a spec 리뷰 1회차): 빈 flush는 **엔진이 먼저 버린다** — `MetricFlush` 새 칸(`runner.rs:124`, 리터럴 6곳 + `worker/src/lib.rs:1083`)과 엔진 송신 가드 5곳(`runner.rs:261-269`·`:421-429`·`:1436` 외 open-loop·곡선 끝)·워커 가드(`lib.rs:967`) 모두 · 신호만 든 배치가 시작 감시 G1a(`coordinator.rs:2605` 첫 배치에 `first_load` 취소)를 무력화 → 신호만 든 배치는 취소하지 않거나 할당 깃발(`wants_reported_through`)로 보낼지 결정 · `/metrics`는 **`live_edge`를 먼저 찍고 행을 읽는다**(사이에 쓰인 행이 진하게 그려지는 것 방지)와 행 쓰기 실패 시 신호를 올릴지 · 늦음 판정의 시작은 할당 시각이 아니라 엔진 시작(데이터셋 읽기 5초 넘으면 거짓 「늦음」) · `complete_through`/`shown_through` null 조합의 화면 규칙과 「늦은 부하기 0인데 옅은 구간」 금지 · `NORMAL_LAG_S` 근거(0.5초 flush + 전송 + `now_s − 1`, 폴링 무관) · US 성공 조건은 실측 수치·허용 폭으로(끝 지연 N초, 마지막 점이 10초 평균의 ±X%).
 
