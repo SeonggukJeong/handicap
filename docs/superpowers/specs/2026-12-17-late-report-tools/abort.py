@@ -16,6 +16,6 @@ while True:
     r=req('GET',f'/api/runs/{rid}')['status']
     if r!='running': break
     time.sleep(.1)
-print('terminal',r,round(time.time()-t,2),'s'); 
+print('terminal',r,round(time.time()-t,2),'s');
 for i in range(8): print(round(time.time()-t,1),tail()); time.sleep(1)
 open(F,'w').write('0')

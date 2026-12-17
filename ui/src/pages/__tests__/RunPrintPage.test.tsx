@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -222,6 +222,78 @@ describe("RunPrintPage", () => {
     expect(runCalls()).toBeGreaterThan(before);
     expect(screen.getByRole("img", CHART)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  describe("마지막 보고를 받은 뒤 다시 읽기", () => {
+    const PENDING = [{ worker_id: "w3", number: 3, hostname: "QA-PC-07" }];
+    let pending: typeof PENDING | null;
+    let report: () => Response;
+    const full = reportBody();
+    const withCount = (count: number, partial: boolean) =>
+      json({
+        ...full,
+        summary: { ...full.summary, count },
+        ...(partial ? { reports_pending: true } : {}),
+      });
+    const calls = (tail: string) =>
+      fetchMock.mock.calls.filter((c) => String(c[0]).endsWith(tail)).length;
+    // 100ms씩 넘긴다 — 한 번에 크게 넘기면 그 안에서 React가 다시 그리지 않는다.
+    const pass = async (ms: number) => {
+      for (let t = 0; t < ms; t += 100) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(100);
+        });
+      }
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      mockApi({ scenarioName: "현재이름" });
+      const base = fetchMock.getMockImplementation()!;
+      pending = PENDING;
+      report = () => withCount(7001, true);
+      fetchMock.mockImplementation((url: string) => {
+        if (url.endsWith("/api/runs/R1")) {
+          return Promise.resolve(
+            json({ ...runBody("aborted"), ...(pending ? { reports_pending: pending } : {}) }),
+          );
+        }
+        if (url.endsWith("/api/runs/R1/report")) return Promise.resolve(report());
+        return base(url);
+      });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("print_refetches_partial_report_once", async () => {
+      renderPage();
+      await pass(500);
+      expect(document.body).toHaveTextContent("7,001");
+      expect(screen.queryByText(/마지막 보고/)).toBeNull();
+
+      pending = null;
+      report = () => withCount(9009, false);
+      await pass(2000);
+      expect(document.body).toHaveTextContent("9,009");
+      expect(document.body).not.toHaveTextContent("7,001");
+      expect(screen.queryByText(/마지막 보고/)).toBeNull();
+      const runs = calls("/api/runs/R1");
+      await pass(5000);
+      expect(calls("/api/runs/R1/report")).toBe(2);
+      expect(calls("/api/runs/R1")).toBe(runs);
+    });
+
+    it("print_failed_refetch_stops", async () => {
+      renderPage();
+      await pass(500);
+      pending = null;
+      report = () => json({ error: "boom" }, 500);
+      await pass(2000);
+      expect(screen.getByRole("alert")).toHaveTextContent("보고서를 불러오지 못했습니다: boom");
+      const before = { report: calls("/api/runs/R1/report"), run: calls("/api/runs/R1") };
+      expect(before.report).toBe(2);
+      await pass(10_000);
+      expect({ report: calls("/api/runs/R1/report"), run: calls("/api/runs/R1") }).toEqual(before);
+    });
   });
 
   it("kind_toggle_via_query", async () => {

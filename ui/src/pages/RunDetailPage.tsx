@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  TERMINAL_STATUSES,
   queryKeys,
   useAbortRun,
   useCreatePreset,
@@ -54,6 +53,7 @@ import { liveView } from "../runs/liveSeries";
 import { useStickyLate } from "../runs/useStickyLate";
 import { LateReportNotice } from "../components/run/LateReportNotice";
 import { hasPendingReports } from "../runs/pendingReports";
+import { TERMINAL_STATUSES } from "../runs/runStatus";
 import { usePendingReports } from "../runs/usePendingReports";
 import { PendingReportNotice } from "../components/run/PendingReportNotice";
 import { profileSummary } from "../runs/profileSummary";

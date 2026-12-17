@@ -132,9 +132,17 @@ const metricsBody = (count: number) => ({
 });
 
 type Reply = () => Response | Promise<Response>;
-const replies: { run: Reply; report: Reply; metrics: Reply; runQ: Reply; reportQ: Reply } = {
+const replies: {
+  run: Reply;
+  report: Reply;
+  reportWhole: Reply;
+  metrics: Reply;
+  runQ: Reply;
+  reportQ: Reply;
+} = {
   run: () => json({}, 404),
   report: () => json({}, 404),
+  reportWhole: () => json({}, 404),
   metrics: () => json({}, 404),
   runQ: () => json({}, 404),
   reportQ: () => json({}, 404),
@@ -145,6 +153,7 @@ let runAt: number[] = [];
 let metricsAt: number[] = [];
 let secondsCalls = 0;
 let metricsQCalls = 0;
+let wholeCalls = 0;
 
 const fetchMock = vi.fn();
 
@@ -203,6 +212,7 @@ beforeEach(() => {
   metricsAt = [];
   secondsCalls = 0;
   metricsQCalls = 0;
+  wholeCalls = 0;
   replies.metrics = () => json(metricsBody(10));
   replies.runQ = () => json(runBody("Q", "completed", null));
   replies.reportQ = () => json(reportBody("Q", 5005, false));
@@ -216,6 +226,10 @@ beforeEach(() => {
     if (/\/runs\/R\/report$/.test(url)) {
       reportAt.push(Date.now());
       return replies.report();
+    }
+    if (/\/runs\/R\/report\?basis=whole$/.test(url)) {
+      wholeCalls += 1;
+      return replies.reportWhole();
     }
     if (/\/runs\/R\/metrics$/.test(url)) {
       metricsAt.push(Date.now());
@@ -384,6 +398,33 @@ describe("RunDetailPage — 마지막 보고를 받는 동안", () => {
     expect(screen.getByText("9,009")).toBeInTheDocument();
     expect(screen.queryByText(FAILED)).toBeNull();
     expect(notice()).toBeNull();
+  });
+
+  it("run 읽기가 실패한 뒤 기준을 바꿔 다시 읽는 동안에도 안내가 없다", async () => {
+    const first = held();
+    replies.run = () => json(runBody("R", "aborted", [QA]));
+    replies.report = () => first.promise;
+    renderPage();
+    await pass(500);
+    replies.run = () => json({ error: "boom" }, 500);
+    await pass(4000);
+    first.release(json(reportBody("R", 9009, false)));
+    await pass(500);
+    expect(screen.getByText("9,009")).toBeInTheDocument();
+
+    const whole = held();
+    replies.reportWhole = () => whole.promise;
+    act(() => goto("/runs/R?basis=whole"));
+    await pass(500);
+    expect(wholeCalls).toBe(1);
+    expect(screen.getByText("9,009")).toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).toBeNull();
+    expect(notice()).toBeNull();
+
+    whole.release(json(reportBody("R", 8008, false)));
+    await pass(500);
+    expect(screen.getByText("8,008")).toBeInTheDocument();
+    expect(screen.queryByText(FAILED)).toBeNull();
   });
 
   it("다른 run으로 옮기면 앞 run의 부하기 이름을 쓰지 않는다", async () => {

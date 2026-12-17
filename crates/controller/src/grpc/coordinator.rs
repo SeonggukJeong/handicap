@@ -2692,7 +2692,8 @@ impl Coordinator for CoordinatorService {
                     Some(WorkerPayload::RunStatus(s)) => {
                         info!(run_id = %s.run_id, phase = ?s.phase, "worker run status");
                         if let Some(wid) = &worker_id {
-                            // record_phase 앞: run을 끝내는 상태면 UI가 리포트를 한 번만 받는다.
+                            // record_phase 앞: 완료된 run은 UI가 리포트를 한 번만 받고, 중단·실패한 run도
+                            // `reports_pending`이 있을 때만 한 번 더 받는다.
                             clock.run_known(&state, &tx, wid, &s.run_id).await;
                             state
                                 .record_phase(&s.run_id, wid, s.phase, &s.message)

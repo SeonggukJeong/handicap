@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { TERMINAL_STATUSES, useRun, useRunReport, useScenario } from "../api/hooks";
+import { useRun, useRunReport, useScenario } from "../api/hooks";
+import { TERMINAL_STATUSES } from "../runs/runStatus";
+import { usePendingReports } from "../runs/usePendingReports";
 import { ko } from "../i18n/ko";
 import { buildPrintDoc, type PrintKind } from "../print/buildPrintDoc";
 import { PrintDocument } from "../print/PrintDocument";
@@ -19,6 +21,8 @@ export function RunPrintPage() {
   const basisParam = searchParams.get("basis");
   const basis = basisParam === "steady" || basisParam === "whole" ? basisParam : undefined;
   const report = useRunReport(id, terminal, basis);
+  // 마지막 보고를 다 받으면 리포트를 한 번 다시 읽는다. 인쇄 화면에는 안내를 그리지 않는다.
+  usePendingReports(id, run, report);
   const scenario = useScenario(run.data?.scenario_id);
   const [now] = useState(() => Date.now());
   const [ladder, setLadder] = useState(0);

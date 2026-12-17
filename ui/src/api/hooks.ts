@@ -56,6 +56,7 @@ import { listPoolWorkers, patchPoolWorker, excludePoolWorker } from "./pool";
 import type { Profile, Report, ReportSampleName, RunStatus } from "./schemas";
 import { markRunCreated } from "../onboarding/state";
 import { hasPendingReports } from "../runs/pendingReports";
+import { TERMINAL_STATUSES } from "../runs/runStatus";
 
 export const queryKeys = {
   scenarios: () => ["scenarios"] as const,
@@ -216,8 +217,6 @@ export function useCreateRun() {
     },
   });
 }
-
-export const TERMINAL_STATUSES: ReadonlyArray<RunStatus> = ["completed", "failed", "aborted"];
 
 export function useRun(id: string | undefined) {
   return useQuery({

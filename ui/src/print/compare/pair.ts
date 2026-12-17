@@ -1,4 +1,5 @@
 import type { Run } from "../../api/schemas";
+import { TERMINAL_STATUSES } from "../../runs/runStatus";
 
 export type RunMeta = Pick<Run, "id" | "status" | "started_at" | "ended_at" | "created_at"> & {
   label: string | null;
@@ -28,8 +29,6 @@ export type PairResult =
   | { kind: "tooFew" }
   | { kind: "foreign" }
   | { kind: "notTerminal"; candidates: RunMeta[]; picker: [string, string] };
-
-const TERMINAL: ReadonlySet<string> = new Set(["completed", "failed", "aborted"]);
 
 function compareMeasured(x: RunMeta, y: RunMeta): number {
   const xs = x.started_at ?? x.created_at;
@@ -85,7 +84,7 @@ export function resolvePair(a: {
 
   const [before, after] = orderByMeasured(pair[0], pair[1]);
   const picker: [string, string] = named ? [pair[0].id, pair[1].id] : [before.id, after.id];
-  if (!TERMINAL.has(before.status) || !TERMINAL.has(after.status)) {
+  if (!TERMINAL_STATUSES.includes(before.status) || !TERMINAL_STATUSES.includes(after.status)) {
     return { kind: "notTerminal", candidates, picker };
   }
   return { kind: "ok", before, after, candidates, picker };

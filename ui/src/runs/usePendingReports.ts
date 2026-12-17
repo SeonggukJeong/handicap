@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { TERMINAL_STATUSES } from "../api/hooks";
 import type { Report, Run, WorkerRef } from "../api/schemas";
 import { hasPendingReports, nextRefetch } from "./pendingReports";
+import { TERMINAL_STATUSES } from "./runStatus";
 
 const NONE: WorkerRef[] = [];
 const RUN_REFETCH_DELAY_MS = 1000;
@@ -50,8 +50,8 @@ export function usePendingReports(
 
   const unreadable = report.isError && !report.data;
   // run을 다시 읽지 못해 남은 보고 목록이 옛 값이어도, 이 run의 리포트에 표시가 없으면 다 찬 것이다.
-  const complete =
-    run.isError && report.data !== undefined && !report.isPlaceholderData && !reportPending;
+  // 기준·표본을 바꾸는 동안 남는 앞 리포트도 같은 run의 것이라 함께 본다.
+  const complete = run.isError && report.data !== undefined && !reportPending;
   return {
     visible: terminal && (runPending || reportPending) && !unreadable && !complete,
     failed,
