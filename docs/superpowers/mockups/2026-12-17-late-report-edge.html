@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>실행 중 그래프 — 보고 늦음 목업 (usage-fixes 조각 2c)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color: #0f172a; background: #f1f5f9; font-size: 14px; }
+  h1 { font-size: 18px; margin: 24px 24px 4px; }
+  h2 { font-size: 16px; margin: 20px 24px 4px; }
+  .lead { margin: 0 24px 12px; color: #475569; font-size: 13px; line-height: 1.6; max-width: 1200px; }
+  .row { display: flex; gap: 24px; padding: 8px 24px 20px; flex-wrap: wrap; align-items: flex-start; }
+  .frame { width: 640px; } .frame.narrow { width: 360px; }
+  .cap { font-weight: 600; margin: 0 0 8px; font-size: 13px; } .cap small { font-weight: 400; color: #64748b; }
+  .page { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; } .narrow .page { padding: 12px; }
+  h3 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
+  h4 { font-size: 14px; font-weight: 600; color: #334155; margin: 0 0 8px; }
+  .warn { border: 1px solid #fcd34d; background: #fffbeb; color: #92400e; border-radius: 6px; padding: 8px; font-size: 14px; line-height: 1.45; margin: 0 0 16px; overflow-wrap: anywhere; }
+  .info { border: 1px solid #c7d2fe; background: #eef2ff; color: #3730a3; border-radius: 6px; padding: 8px; font-size: 14px; line-height: 1.45; margin: 0 0 16px; }
+  .warn b, .info b { font-weight: 600; }
+  .chart { margin-bottom: 16px; } .chart:last-child { margin-bottom: 0; }
+  svg { display: block; width: 100%; } svg text { font-size: 12px; fill: #64748b; }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px; } .cards div { background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; font-size: 12px; color: #64748b; } .cards b { display: block; font-size: 16px; color: #0f172a; }
+</style>
+</head>
+<body>
+<h1>실행 중 그래프 — 보고 늦음 (조각 2c)</h1>
+<p class="lead">모두 보고한 초까지는 진한 선. 덜 온 초는 그 초가 끝난 뒤 3초까지 숨기고, 그 뒤엔 옅게 그린다. 예: 부하기 3대 가운데 1대의 보고가 늦은 run(초당 114–120건, 1대 몫 38–40건). 밀린 보고가 오면 진한 선으로 바뀌고 안내는 사라진다.</p>
+<div id="out"></div>
+<script>
+const base = [114,120,114,114,120,114,120,114,114,120,114,120,114,114,120,114,120,114,120,114,114,120,114,120,114,114,120,114,120,114];
+function chart(title, yl, vals, cut, opt, w, max) {
+  const H=220, L=56, R=8, T=8, B=34, n=vals.length, X=i=>L+(w-L-R)*i/(n-1), Y=v=>T+(H-T-B)*(1-v/max);
+  let s='';
+  for (const f of [0,.25,.5,.75,1]) { const y=T+(H-T-B)*(1-f); s+=`<line x1="${L}" x2="${w-R}" y1="${y}" y2="${y}" stroke="#ccc" stroke-dasharray="3 3"/><text x="${L-6}" y="${y+4}" text-anchor="end">${Math.round(max*f)}</text>`; }
+  for (let i=0;i<n;i+= w<400?10:5) s+=`<text x="${X(i)}" y="${H-B+16}" text-anchor="middle">${i}</text>`;
+  s+=`<line x1="${L}" x2="${L}" y1="${T}" y2="${H-B}" stroke="#666"/><line x1="${L}" x2="${w-R}" y1="${H-B}" y2="${H-B}" stroke="#666"/><text x="${(L+w-R)/2}" y="${H-3}" text-anchor="middle">seconds</text><text transform="translate(12 ${(T+H-B)/2}) rotate(-90)" text-anchor="middle">${yl}</text>`;
+  const path=(a,b)=>vals.slice(a,b+1).map((v,k)=>(k?'L':'M')+X(a+k)+' '+Y(v)).join('');
+  const last=cut<0?n-1:cut;
+  if (cut>=0 && opt==='B') s+=`<rect x="${X(cut)}" y="${T}" width="${X(n-1)-X(cut)}" height="${H-T-B}" fill="#f59e0b" fill-opacity=".16"/>`;
+  s+=`<path d="${path(0,last)}" fill="none" stroke="#2563eb"/>`;
+  if (cut>=0) s+=`<path d="${path(cut,n-1)}" fill="none" stroke="#2563eb" stroke-opacity=".4" ${opt==='A'?'stroke-dasharray="4 3"':''}/>`;
+  return `<div class="chart"><h4>${title}</h4><svg viewBox="0 0 ${w} ${H}" height="${H}">${s}</svg></div>`;
+}
+const late=(k)=>base.map((v,i)=>i>=30-k?Math.round(v*2/3):v);
+const errs=base.map((_,i)=>i%7===3?2:0), elate=(k)=>errs.map((v,i)=>i>=30-k?0:v);
+const N1='부하기 3 · QA-PC-07';
+const NX='부하기 1 · SEOUL-QA-LOADGEN-WINDOWS-11-PRO-BUILDING-A-FLOOR-07-SEAT-0123.corp.example.internal, 부하기 2 · QA-PC-02 외 7대';
+const note=(n,names)=>`<div class="warn"><b>부하기 ${n}대 보고 늦음</b> — ${names}<br>옅은 선은 아직 다 오지 않은 값이라 실제보다 낮게 보입니다. 보고가 오면 진한 선으로 바뀝니다.</div>`;
+const noteB=(n,names)=>`<div class="warn"><b>부하기 ${n}대 보고 늦음</b> — ${names}<br>노란 구간은 아직 다 오지 않은 값이라 실제보다 낮게 보입니다. 보고가 오면 사라집니다.</div>`;
+function frame(cap, small, opt, k, n, names, narrow) {
+  const w=narrow?334:606, cut=k?29-k:-1;
+  return `<div class="frame ${narrow?'narrow':''}"><p class="cap">${cap} <small>${small}</small></p><div class="page"><h3>라이브 궤적</h3>${k?(opt==='B'?noteB:note)(n,names):''}${chart('초당 요청 수 (RPS)','req/s',k?late(k):base,cut,opt,w,120)}${chart('초당 에러','errors',k?elate(k):errs,cut,opt,w,4)}</div></div>`;
+}
+let h='';
+h+=`<h2>0. 늦은 부하기 없음 — 지금과 같은 모양</h2><div class="row">${frame('평소','','A',0)}</div>`;
+for (const [o,t,d] of [['A','안 A — 옅은 점선','덜 온 구간의 선만 옅은 점선으로. 안내는 두 그래프 위에 한 번.'],['B','안 B — 노란 구간','덜 온 구간에 노란 바탕(리포트의 유지 구간 표시와 같은 방식) + 옅은 선. 안내는 같은 자리.']])
+  h+=`<h2>${t}</h2><p class="lead">${d}</p><div class="row">${frame('1대가 4초 늦음','— 덜 온 구간 2초',o,2,1,N1)}${frame('1대가 12초째 멈춤','— 덜 온 구간 9초',o,9,1,N1)}${frame('360px · 9대 · 긴 PC 이름','— 이름은 둘까지, 나머지는 「외 N대」',o,9,9,NX,true)}</div>`;
+h+=`<h2>중단·실패한 run의 리포트 (두 안 공통)</h2><p class="lead">리포트는 바로 보이고 맨 위에 이 줄이 뜬다. 다 오면 리포트를 한 번 다시 읽고 줄은 사라진다.</p><div class="row"><div class="frame"><div class="page"><div class="info" style="margin-bottom:16px"><b>부하기 1대의 마지막 보고를 받는 중</b> — ${N1}<br>다 받으면 아래 값이 한 번 갱신됩니다.</div><div class="cards"><div>요청 수<b>2,186</b></div><div>오류율<b>0.0%</b></div><div>초당 요청<b>109.3</b></div><div>p95<b>54 ms</b></div></div></div></div></div>`;
+document.getElementById('out').innerHTML=h;
+</script>
+</body>
+</html>
