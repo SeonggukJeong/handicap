@@ -1451,6 +1451,7 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "open",
+ "prost",
  "reqwest",
  "rust-embed",
  "rust_xlsxwriter",

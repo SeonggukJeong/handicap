@@ -32,6 +32,7 @@ flate2.workspace = true
 futures.workspace = true
 k8s-openapi.workspace = true
 kube.workspace = true
+prost.workspace = true
 # reqwest is used by the e2e_kind_driver bin (src/bin/e2e_kind_driver.rs) and
 # by jennifer/client.rs. Cargo bins only see [dependencies], not
 # [dev-dependencies], so it must live here.

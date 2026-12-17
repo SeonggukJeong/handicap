@@ -190,6 +190,16 @@ fn sqlx_error_kind(e: &sqlx::Error) -> &'static str {
     }
 }
 
+/// 실패 글을 받았을 때의 끝과 실패로 셀 수. 다른 스레드가 방금 취소했다면 실패가 아니라
+/// 취소로 끝내고 세지 않는다.
+fn end_of_failure(cancelled: bool, text: String) -> (SetupEnd, u32) {
+    if cancelled {
+        (SetupEnd::Cancelled, 0)
+    } else {
+        (SetupEnd::Failed(text), 1)
+    }
+}
+
 /// 준비를 `plan.count`번 실행한다. `on_done`은 성공한 실행마다 한 번 부른다.
 pub async fn execute(
     plan: &SetupPlan,
@@ -223,14 +233,10 @@ pub async fn execute(
                     end = Some(SetupEnd::Cancelled);
                     break;
                 }
-                // 다른 스레드가 방금 취소했다면 실패가 아니라 취소로 끝낸다.
-                One::Failed(_) if cancel.is_cancelled() => {
-                    end = Some(SetupEnd::Cancelled);
-                    break;
-                }
                 One::Failed(text) => {
-                    failed += 1;
-                    end = Some(SetupEnd::Failed(text));
+                    let (e, counted) = end_of_failure(cancel.is_cancelled(), text);
+                    failed += counted;
+                    end = Some(e);
                     break;
                 }
                 One::Done(bundle) => {
@@ -242,12 +248,9 @@ pub async fn execute(
                         &bundle,
                         total,
                     ) {
-                        if cancel.is_cancelled() {
-                            end = Some(SetupEnd::Cancelled);
-                            break;
-                        }
-                        failed += 1;
-                        end = Some(SetupEnd::Failed(text));
+                        let (e, counted) = end_of_failure(cancel.is_cancelled(), text);
+                        failed += counted;
+                        end = Some(e);
                         break;
                     }
                     total += bundle.byte_len();
@@ -866,8 +869,21 @@ steps:
         assert_eq!((s.ok, s.failed), (0, 0));
     }
 
+    #[test]
+    fn failure_after_cancel_is_not_counted() {
+        assert!(matches!(
+            end_of_failure(true, "t".to_string()),
+            (SetupEnd::Cancelled, 0)
+        ));
+        let (end, counted) = end_of_failure(false, "t".to_string());
+        assert!(matches!(&end, SetupEnd::Failed(t) if t == "t"), "{end:?}");
+        assert_eq!(counted, 1);
+    }
+
+    /// 실패 응답이 오기 전에 취소가 켜져 있으면 실행 고리가 취소를 먼저 본다. 실패를 받은 뒤의
+    /// 취소 확인은 `failure_after_cancel_is_not_counted`가 본다.
     #[tokio::test]
-    async fn cancel_set_while_serving_the_failure_ends_cancelled() {
+    async fn cancel_before_the_failure_reply_is_seen_first() {
         let db = db().await;
         let cancel = CancellationToken::new();
         let c = cancel.clone();

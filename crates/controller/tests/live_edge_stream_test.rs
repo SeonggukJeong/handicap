@@ -221,6 +221,7 @@ async fn signal_alone_does_not_cancel_first_load() {
                 env: Default::default(),
                 data_bindings: vec![],
                 stair: None,
+                setup_bundles: None,
             },
             1,
             1,

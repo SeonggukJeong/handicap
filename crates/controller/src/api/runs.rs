@@ -943,6 +943,7 @@ pub(crate) async fn spawn_run(
         env: env.clone(),
         data_bindings,
         stair: profile.stair.clone(),
+        setup_bundles: None,
     };
     // Per-run liveness grace (G1a). Computed from the proto Profile BEFORE
     // `assignment` is moved into any enqueue branch. startup-A = floor (CLI ?? 90s)
@@ -3850,6 +3851,7 @@ steps:
             env: std::collections::HashMap::new(),
             data_bindings: vec![],
             stair: None,
+            setup_bundles: None,
         }
     }
 
@@ -4666,6 +4668,7 @@ steps:
                 env: std::collections::HashMap::new(),
                 data_bindings: vec![],
                 stair: profile.stair.clone(),
+                setup_bundles: None,
             };
             state
                 .coord

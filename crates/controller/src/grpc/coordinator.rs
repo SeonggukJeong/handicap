@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use tonic::{Request, Response, Status, Streaming};
 use tracing::{error, info, warn};
 
+use handicap_engine::SetupBundle;
 use handicap_proto::v1 as pb;
 use pb::coordinator_server::Coordinator;
 use pb::server_message::Payload as ServerPayload;
@@ -21,6 +22,7 @@ use pb::{AbortRun, Profile, RunAssignment, ServerMessage, WorkerMessage};
 use crate::auto_stop::{AutoStopRecord, StopInfo, StopKind};
 use crate::binding::Mapping;
 use crate::dispatcher::SharedDispatcher;
+use crate::grpc::setup_bundles::{SetupSend, bundle_share, stream_setup_bundles};
 use crate::grpc::shard::{self, shard_split};
 use crate::latency_basis::LatencyBasis;
 use crate::stair::BandKind;
@@ -101,6 +103,9 @@ pub struct PendingAssignment {
     pub data_bindings: Vec<PendingDataBinding>,
     /// 계단 설정(proto엔 없다) — 자동 정지 감시를 띄울지 정한다.
     pub stair: Option<crate::stair::StairConfig>,
+    /// 부하 전에 실행한 준비의 결과 벌(자리 k = k번째 실행). 배정과 데이터셋 행 뒤에 부하기마다
+    /// 자기 몫을 보낸다. 준비를 나눠 쓰지 않는 run은 `None`. run이 표에서 빠질 때 함께 버려진다.
+    pub setup_bundles: Option<Arc<[Arc<SetupBundle>]>>,
 }
 
 pub(crate) type WorkerTx = tokio::sync::mpsc::Sender<Result<ServerMessage, Status>>;
@@ -381,7 +386,8 @@ pub enum RegisterOutcome {
 pub enum AbortOutcome {
     /// 그런 run이 없다(없었거나 이미 끝나 제거됨).
     NoRun,
-    /// 등록한 부하기가 없어 `abort`가 run을 직접 지우고 정리했다.
+    /// 등록한 부하기가 없어 `abort`가 run을 직접 지우고 정리했거나, 아직 준비 중인 run의
+    /// 준비를 취소했다.
     NotStarted,
     /// 중단을 표시하고 등록한 부하기에 Abort를 보냈다. 보낼 부하기가 없었을 수도 있다
     /// (등록한 부하기가 모두 이미 끝 단계를 보고한 경우).
@@ -425,10 +431,67 @@ pub struct PoolCapacity {
     pub achievable: u32,
 }
 
+/// 준비 중인 run 하나.
+struct Preparing {
+    cancel: CancellationToken,
+    /// 준비 통계를 다 썼거나 준비가 끝났다.
+    saved: CancellationToken,
+    done: AtomicU32,
+    total: u32,
+}
+
+/// 준비 중 표: run id → 준비 상태.
+type PreparingTable = Arc<std::sync::Mutex<HashMap<String, Arc<Preparing>>>>;
+
+fn preparing_lock(
+    table: &PreparingTable,
+) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Preparing>>> {
+    table.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `setup_begin`이 준다. 쥐고 있는 동안 run이 준비 중 표에 있고, 버리면(패닉에도) 표에서
+/// 빠지고 `setup_saved`를 기다리던 쪽이 풀린다.
+///
+/// `enqueue`가 끝난 *뒤에* 버려야 한다 — 먼저 버리면 그 사이의 `abort`가 run을 어느 표에서도
+/// 찾지 못한다. `enqueue` 앞에 온 `abort`는 토큰에만 남으므로, `enqueue` 뒤 부하기에 일을 주기
+/// 전에 `cancel_token`을 다시 봐야 한다.
+pub struct SetupGuard {
+    run_id: String,
+    entry: Arc<Preparing>,
+    table: PreparingTable,
+}
+
+impl SetupGuard {
+    /// `abort`나 앱 종료가 켜는 토큰.
+    pub fn cancel_token(&self) -> CancellationToken {
+        self.entry.cancel.clone()
+    }
+
+    /// 준비 한 번이 성공했다.
+    pub fn one_done(&self) {
+        self.entry.done.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 준비 통계를 다 썼다 — `setup_saved`를 기다리던 쪽을 푼다.
+    pub fn mark_saved(&self) {
+        self.entry.saved.cancel();
+    }
+}
+
+impl Drop for SetupGuard {
+    fn drop(&mut self) {
+        preparing_lock(&self.table).remove(&self.run_id);
+        self.entry.saved.cancel();
+    }
+}
+
 #[derive(Clone)]
 pub struct CoordinatorState {
     pub db: Db,
     runs: Arc<Mutex<HashMap<String, RunWorkers>>>,
+    /// 부하 전에 준비를 실행하고 있는 run. 잠금 순서는 `runs` → `preparing` 하나뿐(거꾸로 잡지
+    /// 않는다)이고, `.await` 없이 짧게만 쥔다.
+    preparing: PreparingTable,
     /// 끝난(중단·실패) run에서 아직 마지막 보고를 안 보낸 부하기. 잠금 순서는 `runs` → `draining`
     /// 하나뿐(거꾸로 잡지 않는다)이고, `.await` 없이 짧게만 쥔다.
     draining: Arc<std::sync::Mutex<HashMap<String, Draining>>>,
@@ -480,6 +543,7 @@ impl CoordinatorState {
         Self {
             db,
             runs: Arc::new(Mutex::new(HashMap::new())),
+            preparing: PreparingTable::default(),
             draining: Arc::new(std::sync::Mutex::new(HashMap::new())),
             dispatcher: Arc::new(OnceLock::new()),
             worker_token: Arc::new(OnceLock::new()),
@@ -498,6 +562,38 @@ impl CoordinatorState {
     /// on the Abort they were already sent. Idempotent.
     pub fn shutdown_worker_streams(&self) {
         self.streams_shutdown.cancel();
+    }
+
+    /// run을 준비 중 표에 올린다. `total` = 준비를 실행할 횟수. 돌려준 것을 버리면 표에서 빠진다.
+    /// 취소 토큰은 `streams_shutdown`의 자식이라, 앱이 꺼지는 중에 만든 것은 처음부터 켜져 있다.
+    pub fn setup_begin(&self, run_id: &str, total: u32) -> SetupGuard {
+        let entry = Arc::new(Preparing {
+            cancel: self.streams_shutdown.child_token(),
+            saved: CancellationToken::new(),
+            done: AtomicU32::new(0),
+            total,
+        });
+        preparing_lock(&self.preparing).insert(run_id.to_string(), entry.clone());
+        SetupGuard {
+            run_id: run_id.to_string(),
+            entry,
+            table: self.preparing.clone(),
+        }
+    }
+
+    fn preparing_of(&self, run_id: &str) -> Option<Arc<Preparing>> {
+        preparing_lock(&self.preparing).get(run_id).cloned()
+    }
+
+    /// 준비 중인 run의 (끝난 수, 전체). 준비 중이 아니면 `None`.
+    pub fn setup_progress(&self, run_id: &str) -> Option<(u32, u32)> {
+        let p = self.preparing_of(run_id)?;
+        Some((p.done.load(Ordering::Relaxed), p.total))
+    }
+
+    /// 준비 통계를 다 쓰거나 준비가 끝나면 켜지는 토큰. 준비 중이 아니면 `None`.
+    pub fn setup_saved(&self, run_id: &str) -> Option<CancellationToken> {
+        Some(self.preparing_of(run_id)?.saved.clone())
     }
 
     /// Install the dispatcher handle so finalize paths can clean up. Called once
@@ -623,7 +719,7 @@ impl CoordinatorState {
                     return Err(PoolAssignFailed);
                 }
             };
-            let Some((assignment, streams)) = self
+            let Some((assignment, streams, setup)) = self
                 .assignment_for(
                     run_id,
                     &worker_id,
@@ -670,11 +766,7 @@ impl CoordinatorState {
                 )
                 .await;
             }
-            for ws in &streams {
-                if ws.count > 0 && !stream_dataset(self, &tx, run_id, ws).await {
-                    break;
-                }
-            }
+            stream_run_data(self, &tx, run_id, &streams, setup.as_ref()).await;
         }
         Ok(())
     }
@@ -1621,6 +1713,8 @@ impl CoordinatorState {
     /// Read the run's base + a worker's shard so the handler can build the
     /// RunAssignment + stream the dataset after `register`. Returns None if the
     /// run/worker vanished. `clock_offset_ms` goes into the assignment as is (pool only).
+    /// The third value is this worker's share of the setup bundles (`None` = the run has none);
+    /// only the `Arc` is cloned under the runs lock.
     #[allow(clippy::too_many_arguments)]
     async fn assignment_for(
         &self,
@@ -1631,7 +1725,7 @@ impl CoordinatorState {
         vu_offset: u32,
         vu_count: u32,
         clock_offset_ms: Option<i64>,
-    ) -> Option<(RunAssignment, Vec<WorkerStream>)> {
+    ) -> Option<(RunAssignment, Vec<WorkerStream>, Option<SetupSend>)> {
         let g = self.runs.lock().await;
         let rw = g.get(run_id)?;
         let a = &rw.base;
@@ -1658,6 +1752,14 @@ impl CoordinatorState {
                 binding_index: i as u32,
             });
         }
+        let setup = a.setup_bundles.as_ref().map(|bundles| {
+            let (first, count) = bundle_share(bundles.len() as u32, vu_offset, vu_count);
+            SetupSend {
+                bundles: bundles.clone(),
+                first,
+                count,
+            }
+        });
         let assignment = RunAssignment {
             clock_offset_ms,
             run_id: run_id.to_string(),
@@ -1703,10 +1805,10 @@ impl CoordinatorState {
             data_bindings: proto_bindings,
             wants_health: true,
             wants_reported_through: true,
-            // 준비 결과 벌을 보내는 배선은 뒤 task가 채운다 — 0이면 부하기는 기다리지 않는다.
-            setup_bundle_count: 0,
+            // 0이면 부하기는 벌을 기다리지 않는다.
+            setup_bundle_count: setup.as_ref().map_or(0, |s| s.count),
         };
-        Some((assignment, streams))
+        Some((assignment, streams, setup))
     }
 
     /// Record a worker's terminal phase and finalize the run when all workers
@@ -2028,34 +2130,41 @@ impl CoordinatorState {
         self.cleanup_dispatcher(run_id).await;
     }
 
-    /// A per-run worker registering for `run_id`: when the run measures 「본문 다 받을
-    /// 때까지」 and the worker does not (`records_body == false`), fail the run with
-    /// `old_worker_message` (the `fail_run_hung` teardown, after the runs lock is
-    /// released) and return `true` — the caller sends the worker an AbortRun instead
-    /// of registering it. Otherwise (no such run, or a run the user aborted — `register`'s
-    /// `Aborted` arm handles that one) do nothing and return `false`.
+    /// A per-run worker registering for `run_id` that cannot do what the run needs: the run
+    /// measures 「본문 다 받을 때까지」 and the worker does not (`records_body == false`), or the
+    /// run hands out setup bundles and the worker cannot take them
+    /// (`accepts_setup_bundles == false`). Fails the run with that reason (the `fail_run_hung`
+    /// teardown, after the runs lock is released) and returns it — the caller sends the worker
+    /// an AbortRun carrying it instead of registering it. Otherwise (no such run, or a run the
+    /// user aborted — `register`'s `Aborted` arm handles that one) does nothing and returns
+    /// `None`.
     pub async fn reject_old_worker(
         &self,
         run_id: &str,
         worker_id: &str,
-        records_body: bool,
-    ) -> bool {
-        if records_body {
-            return false;
+        caps: WorkerCaps,
+    ) -> Option<String> {
+        if caps.records_body && caps.accepts_setup_bundles {
+            return None;
         }
-        let body = {
+        let (body, bundles) = {
             let g = self.runs.lock().await;
-            g.get(run_id).is_some_and(|rw| {
-                !rw.external_abort
-                    && LatencyBasis::from_wire(rw.base.profile.latency_basis) == LatencyBasis::Body
-            })
+            let rw = g.get(run_id).filter(|rw| !rw.external_abort)?;
+            (
+                LatencyBasis::from_wire(rw.base.profile.latency_basis) == LatencyBasis::Body,
+                rw.base.setup_bundles.is_some(),
+            )
         };
-        if !body {
-            return false;
-        }
-        let msg = old_worker_message(&[worker_id.to_string()]);
+        let ids = [worker_id.to_string()];
+        let msg = if body && !caps.records_body {
+            old_worker_message(&ids)
+        } else if bundles && !caps.accepts_setup_bundles {
+            old_worker_setup_message(&ids)
+        } else {
+            return None;
+        };
         self.fail_run_hung(run_id, &msg, &msg).await;
-        true
+        Some(msg)
     }
 
     /// Registration deadline expired: if the run is still active and fewer than
@@ -2097,27 +2206,49 @@ impl CoordinatorState {
     /// leaves that row `aborted`. Safe to call when the run is unknown (idempotent
     /// no-op). (codex eval, item 2; G1a §3.1.)
     pub async fn cancel_dispatch_failed(&self, run_id: &str) {
-        let siblings = {
+        self.cancel_run_taking_members(run_id).await;
+    }
+
+    /// `cancel_dispatch_failed`의 본체. 지운 run의 구성원 이름을 돌려준다 — 지우는 것과 같은
+    /// 잠금에서 읽어 그 사이에 등록한 부하기를 놓치지 않는다. 모르는 run이면 빈 집합.
+    async fn cancel_run_taking_members(&self, run_id: &str) -> BTreeSet<String> {
+        let taken = {
             let mut g = self.runs.lock().await;
             self.take_run(&mut g, run_id).map(|rw| {
                 // dispatch failure is a "stop" signal, not "registration complete":
                 // cancel `done` (not reg_deadline, which would wrongly advance the
                 // watchdog into Phase 2 and linger for the startup grace). (G1a §3.1.)
                 rw.done.cancel();
-                rw.workers
-                    .values()
-                    .filter_map(|e| e.tx.clone())
-                    .collect::<Vec<_>>()
+                let txs: Vec<WorkerTx> = rw.workers.values().filter_map(|e| e.tx.clone()).collect();
+                (txs, rw.workers.into_keys().collect::<BTreeSet<_>>())
             })
         };
-        if let Some(txs) = siblings {
-            fan_out_abort(run_id, &txs, "worker dispatch failed").await;
-            self.cleanup_dispatcher(run_id).await;
-        }
+        let Some((txs, members)) = taken else {
+            return BTreeSet::new();
+        };
+        fan_out_abort(run_id, &txs, "worker dispatch failed").await;
+        self.cleanup_dispatcher(run_id).await;
+        members
+    }
+
+    /// `enqueue` 뒤에 시작이 실패한 run의 정리: run을 지우고(`cancel_dispatch_failed`), 예약한
+    /// 부하기 중 이 run을 배정받지 않은 것만 유휴로 돌린다. 배정받은 부하기는 이 run의 Abort를
+    /// 받고 돌고 있으므로 다시 등록할 때까지 「사용 중」으로 둔다.
+    pub async fn cancel_dispatch_and_release(&self, run_id: &str, reserved: &[(String, WorkerTx)]) {
+        let members = self.cancel_run_taking_members(run_id).await;
+        let unsent: Vec<String> = reserved
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|id| !members.contains(*id))
+            .cloned()
+            .collect();
+        self.release_unsent_reservations(run_id, &unsent).await;
     }
 
     /// 사용자 중단. 한 잠금 블록에서 중단 표시(또는 run 제거)를 끝낸 뒤에야 Abort를 보낸다.
     ///
+    /// - 준비 중 표에 있으면 그 취소 토큰을 켠다 — `runs` 잠금을 쥔 채라 조회와 취소 사이에
+    ///   `enqueue`가 끼어들지 못한다. 결과는 아래 그대로이고, run이 아직 없으면 `NotStarted`.
     /// - run 없음 → `NoRun`.
     /// - 등록한 부하기가 없음 → run을 맵에서 지우고 `done`을 취소한 뒤 잠금 밖에서
     ///   `cleanup_dispatcher`. 보낼 Abort도, 정리를 맡을 `Aborted` 보고·끊김도 없으므로 여기서
@@ -2130,8 +2261,16 @@ impl CoordinatorState {
     pub async fn abort(&self, run_id: &str) -> AbortOutcome {
         let (txs, outcome) = {
             let mut g = self.runs.lock().await;
+            let preparing = self.preparing_of(run_id);
+            if let Some(p) = &preparing {
+                p.cancel.cancel();
+            }
             let Some(rw) = g.get_mut(run_id) else {
-                return AbortOutcome::NoRun;
+                return if preparing.is_some() {
+                    AbortOutcome::NotStarted
+                } else {
+                    AbortOutcome::NoRun
+                };
             };
             if rw.workers.is_empty() {
                 if let Some(rw) = self.take_run(&mut g, run_id) {
@@ -2325,10 +2464,27 @@ fn reduce_pool_profile(
 }
 
 /// 「본문까지」 run에 본문까지를 재지 못하는 옛 부하기가 꼈을 때의 실패 글 — 풀 배정·등록·받는 자리가
-/// 모두 이 글을 쓴다.
+/// 모두 이 글을 쓴다. 이름을 싣는 규칙은 `old_worker_subject`.
+pub fn old_worker_message(worker_ids: &[String]) -> String {
+    let subject = old_worker_subject(worker_ids);
+    format!(
+        "부하기 {subject} 옛 버전이라 『본문 다 받을 때까지』를 잴 수 없습니다 — 그 부하기를 새 버전으로 올리거나 응답 시간 기준을 『헤더까지』로 실행하세요"
+    )
+}
+
+/// 준비 결과를 나눠 쓰는 run에 벌을 받지 못하는 옛 부하기가 꼈을 때의 실패 글. 이름은
+/// `old_worker_message`와 같은 규칙으로 자른다.
+pub fn old_worker_setup_message(worker_ids: &[String]) -> String {
+    let subject = old_worker_subject(worker_ids);
+    format!(
+        "부하기 {subject} 옛 버전이라 준비 스텝 결과를 나눠 받을 수 없습니다 — 그 부하기를 새 버전으로 올리거나 준비 스텝을 『슬롯마다(VU마다) 한 번씩』으로 실행하세요"
+    )
+}
+
+/// 옛 부하기 실패 글의 주어: 「a, b이(가)」 또는 「a, b, c, d, e 외 2개가」.
 /// 이름은 앞에서부터 `OLD_WORKER_IDS_SHOWN`개까지 싣고 나머지는 「외 K개」로 센다. 이름 하나는
 /// `OLD_WORKER_ID_MAX_CHARS`자에서 자르고 `…`를 붙인다 — 글 전체가 `MESSAGE_MAX_CHARS` 안에 든다.
-pub fn old_worker_message(worker_ids: &[String]) -> String {
+fn old_worker_subject(worker_ids: &[String]) -> String {
     let shown: Vec<String> = worker_ids
         .iter()
         .take(OLD_WORKER_IDS_SHOWN)
@@ -2338,14 +2494,11 @@ pub fn old_worker_message(worker_ids: &[String]) -> String {
         })
         .collect();
     let rest = worker_ids.len().saturating_sub(OLD_WORKER_IDS_SHOWN);
-    let subject = if rest == 0 {
+    if rest == 0 {
         format!("{}이(가)", shown.join(", "))
     } else {
         format!("{} 외 {rest}개가", shown.join(", "))
-    };
-    format!(
-        "부하기 {subject} 옛 버전이라 『본문 다 받을 때까지』를 잴 수 없습니다 — 그 부하기를 새 버전으로 올리거나 응답 시간 기준을 『헤더까지』로 실행하세요"
-    )
+    }
 }
 
 /// 옛 부하기 실패 글에 이름을 싣는 부하기 수.
@@ -2513,6 +2666,13 @@ impl Coordinator for CoordinatorService {
                             break;
                         }
                         worker_id = Some(reg.worker_id.clone());
+                        let caps = WorkerCaps {
+                            records_body: reg.records_body,
+                            reports_health: reg.reports_health,
+                            applies_clock_offset: reg.applies_clock_offset,
+                            reports_through: reg.reports_through,
+                            accepts_setup_bundles: reg.accepts_setup_bundles,
+                        };
                         if reg.run_id.is_empty() {
                             // 같은 이름의 옛 스트림이 아직 마지막 보고를 기다리는 줄에서 뺀다 —
                             // `pool_register_idle_with` *앞*에서(뒤면 그 사이 새로 예약된 run의 줄을 잘못 표시한다).
@@ -2525,13 +2685,7 @@ impl Coordinator for CoordinatorService {
                                     reg.capacity_vus,
                                     reg.hostname.clone(),
                                     reg.stable_id,
-                                    WorkerCaps {
-                                        records_body: reg.records_body,
-                                        reports_health: reg.reports_health,
-                                        applies_clock_offset: reg.applies_clock_offset,
-                                        reports_through: reg.reports_through,
-                                        accepts_setup_bundles: reg.accepts_setup_bundles,
-                                    },
+                                    caps,
                                 )
                                 .await;
                             let generation = match registered {
@@ -2566,18 +2720,16 @@ impl Coordinator for CoordinatorService {
                         }
                         run_id = Some(reg.run_id.clone());
 
-                        if state
-                            .reject_old_worker(&reg.run_id, &reg.worker_id, reg.records_body)
+                        if let Some(reason) = state
+                            .reject_old_worker(&reg.run_id, &reg.worker_id, caps)
                             .await
                         {
-                            warn!(run_id = %reg.run_id, worker_id = %reg.worker_id, "rejecting old worker for a body-basis run");
+                            warn!(run_id = %reg.run_id, worker_id = %reg.worker_id, "rejecting old worker: it cannot do what this run needs");
                             let _ = tx
                                 .send(Ok(ServerMessage {
                                     payload: Some(ServerPayload::Abort(AbortRun {
                                         run_id: reg.run_id.clone(),
-                                        reason: old_worker_message(std::slice::from_ref(
-                                            &reg.worker_id,
-                                        )),
+                                        reason,
                                     })),
                                 }))
                                 .await;
@@ -2668,7 +2820,7 @@ impl Coordinator for CoordinatorService {
                                 }
                             };
 
-                        let Some((assignment, streams)) = state
+                        let Some((assignment, streams, setup)) = state
                             .assignment_for(
                                 &reg.run_id,
                                 &reg.worker_id,
@@ -2702,19 +2854,9 @@ impl Coordinator for CoordinatorService {
                             .await;
                         }
 
-                        // Stream each binding's dataset slice for this worker
-                        // (disjoint for unique, replicated otherwise), tagged with
-                        // its binding_index. Row values are NEVER logged (spec §11).
-                        // If any binding's stream comes up incomplete it already sent
-                        // AbortRun — stop streaming the rest (the worker aborts the
-                        // whole run on any incomplete binding).
-                        for ws in &streams {
-                            if ws.count > 0 && !stream_dataset(&state, &tx, &reg.run_id, ws).await {
-                                break;
-                            }
-                        }
-                        // 사슬은 데이터셋 스트리밍 뒤에 — 그 전 Ping의 Pong은 스트리밍 시간만큼
-                        // 늦게 읽혀 rtt가 부푼다.
+                        stream_run_data(&state, &tx, &reg.run_id, &streams, setup.as_ref()).await;
+                        // 사슬은 데이터셋 행·벌 스트리밍 뒤에 — 그 전 Ping의 Pong은 스트리밍
+                        // 시간만큼 늦게 읽혀 rtt가 부푼다.
                         clock
                             .run_known(&state, &tx, &reg.worker_id, &reg.run_id)
                             .await;
@@ -2838,6 +2980,29 @@ impl Coordinator for CoordinatorService {
 
         let out: ChannelStream = Box::pin(ReceiverStream::new(rx));
         Ok(Response::new(out))
+    }
+}
+
+/// What follows an assignment on the worker's channel: each binding's dataset slice
+/// (disjoint for unique, replicated otherwise), tagged with its binding_index, then
+/// the setup bundles. Row and bundle values are NEVER logged (spec §11). If any
+/// binding's stream comes up incomplete it already sent AbortRun — nothing more is
+/// sent (the worker aborts the whole run on any incomplete binding). A worker that
+/// leaves during the bundles is handled by its stream closing, as for the rows.
+async fn stream_run_data(
+    state: &CoordinatorState,
+    tx: &WorkerTx,
+    run_id: &str,
+    streams: &[WorkerStream],
+    setup: Option<&SetupSend>,
+) {
+    for ws in streams {
+        if ws.count > 0 && !stream_dataset(state, tx, run_id, ws).await {
+            return;
+        }
+    }
+    if let Some(send) = setup {
+        stream_setup_bundles(tx, run_id, send).await;
     }
 }
 
@@ -3878,6 +4043,7 @@ mod tests {
             env: HashMap::new(),
             data_bindings: vec![],
             stair: None,
+            setup_bundles: None,
         }
     }
 
@@ -8396,7 +8562,7 @@ mod tests {
             .await;
         let (tx0, _r0) = fake_tx();
         coord.register(&run_id, "w0", tx0).await;
-        let (a, _streams) = coord
+        let (a, _streams, _setup) = coord
             .assignment_for(&run_id, "w0", 0, 1, 0, 4, None)
             .await
             .unwrap();
@@ -9752,8 +9918,22 @@ mod tests {
     async fn reject_old_worker_fails_body_run_only() {
         let db = crate::store::connect("sqlite::memory:").await.unwrap();
         let (coord, body_run) = basis_run(&db, Some("body")).await;
-        assert!(!coord.reject_old_worker(&body_run, "w", true).await);
-        assert!(coord.reject_old_worker(&body_run, "w", false).await);
+        let caps = |records_body| WorkerCaps {
+            records_body,
+            ..WorkerCaps::CURRENT
+        };
+        assert!(
+            coord
+                .reject_old_worker(&body_run, "w", caps(true))
+                .await
+                .is_none()
+        );
+        assert!(
+            coord
+                .reject_old_worker(&body_run, "w", caps(false))
+                .await
+                .is_some()
+        );
         let row = runs::get(&db, &body_run).await.unwrap().unwrap();
         assert_eq!(row.status, RunStatus::Failed);
         assert_eq!(
@@ -9763,12 +9943,22 @@ mod tests {
         assert!(coord.runs.lock().await.get(&body_run).is_none());
 
         let (coord, header_run) = basis_run(&db, None).await;
-        assert!(!coord.reject_old_worker(&header_run, "w", false).await);
+        assert!(
+            coord
+                .reject_old_worker(&header_run, "w", caps(false))
+                .await
+                .is_none()
+        );
         let row = runs::get(&db, &header_run).await.unwrap().unwrap();
         assert_eq!(row.status, RunStatus::Pending);
         assert!(coord.runs.lock().await.get(&header_run).is_some());
 
-        assert!(!coord.reject_old_worker("no-such-run", "w", false).await);
+        assert!(
+            coord
+                .reject_old_worker("no-such-run", "w", caps(false))
+                .await
+                .is_none()
+        );
     }
 
     /// 사용자가 중단한 본문까지 run은 옛 부하기 검사가 건드리지 않는다 — 그 등록은 `register`의
@@ -9783,7 +9973,11 @@ mod tests {
             coord.abort(&run_id).await,
             AbortOutcome::Marked { .. }
         ));
-        assert!(!coord.reject_old_worker(&run_id, "w", false).await);
+        let old = WorkerCaps {
+            records_body: false,
+            ..WorkerCaps::CURRENT
+        };
+        assert!(coord.reject_old_worker(&run_id, "w", old).await.is_none());
         assert!(coord.runs.lock().await.get(&run_id).is_some());
         let row = runs::get(&db, &run_id).await.unwrap().unwrap();
         assert_ne!(row.status, RunStatus::Failed);
@@ -10409,5 +10603,461 @@ mod tests {
         coord.cancel_dispatch_failed(&r2).await;
         assert_eq!(coord.pending_reports(&r1).await, ids(&[]));
         assert_eq!(coord.pending_reports(&r2).await, ids(&["a", "b"]));
+    }
+
+    // ---- setup-share A: 벌 보내기 · 옛 부하기 · 준비 중 표 ----
+
+    /// 값이 `v0`, `v1`, …인 벌 `k`개.
+    fn test_bundles(k: usize) -> Arc<[Arc<SetupBundle>]> {
+        (0..k)
+            .map(|i| {
+                Arc::new(SetupBundle {
+                    values: Arc::new([("token".to_string(), format!("v{i}"))].into()),
+                    cookies: vec![],
+                })
+            })
+            .collect()
+    }
+
+    fn assignment_with_bundles(k: usize) -> PendingAssignment {
+        PendingAssignment {
+            setup_bundles: Some(test_bundles(k)),
+            ..base_assignment()
+        }
+    }
+
+    /// `f`를 돌리는 동안 줄을 계속 읽는다. `f`의 결과와 받은 payload 전부(순서대로).
+    async fn reading_while<F: std::future::Future>(
+        rx: &mut tokio::sync::mpsc::Receiver<Result<ServerMessage, Status>>,
+        f: F,
+    ) -> (F::Output, Vec<ServerPayload>) {
+        let mut got = Vec::new();
+        tokio::pin!(f);
+        let out = loop {
+            tokio::select! {
+                biased;
+                Some(m) = rx.recv() => got.extend(m.unwrap().payload),
+                out = &mut f => break out,
+            }
+        };
+        while let Ok(m) = rx.try_recv() {
+            got.extend(m.unwrap().payload);
+        }
+        (out, got)
+    }
+
+    fn payload_kind(p: &ServerPayload) -> &'static str {
+        match p {
+            ServerPayload::Assignment(_) => "assignment",
+            ServerPayload::DatasetBatch(_) => "rows",
+            ServerPayload::SetupBundleBatch(_) => "bundles",
+            ServerPayload::Abort(_) => "abort",
+            _ => "other",
+        }
+    }
+
+    fn assigned_bundle_count(got: &[ServerPayload]) -> u32 {
+        let Some(ServerPayload::Assignment(a)) = got.first() else {
+            panic!("첫 메시지가 배정이 아니다");
+        };
+        a.setup_bundle_count
+    }
+
+    /// 행이 `rows`개인 데이터셋을 만들고 `promised`개를 보낸다고 약속한 바인딩.
+    async fn binding_with_rows(db: &Db, rows: usize, promised: u64) -> PendingDataBinding {
+        let data: Vec<Vec<String>> = (0..rows).map(|i| vec![format!("u{i}")]).collect();
+        let id = crate::store::datasets::insert(db, "d", &["user".to_string()], &data, 0)
+            .await
+            .unwrap();
+        PendingDataBinding {
+            dataset_id: id,
+            policy: pb::data_binding::Policy::IterSequential,
+            seed: 0,
+            mappings: vec![Mapping::Column {
+                var: "user".into(),
+                column: "user".into(),
+            }],
+            row_count: promised,
+        }
+    }
+
+    /// 풀 부하기 한 대에 `base`를 배정하고 그 줄로 간 메시지를 돌려준다.
+    async fn pool_assign_one(db: &Db, base: PendingAssignment) -> Vec<ServerPayload> {
+        let run_id = seed_run(db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let (tx, mut rx) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx, 100, "h".into(), false)
+            .await;
+        let reserved = coord.reserve_idle_pool(&run_id, 1).await;
+        coord
+            .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+            .await;
+        let (out, got) = reading_while(
+            &mut rx,
+            coord.assign_pool_workers(&run_id, reserved, 600_000),
+        )
+        .await;
+        out.unwrap();
+        got
+    }
+
+    #[tokio::test]
+    async fn pool_assignment_sends_rows_then_bundles() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let mut base = assignment_with_bundles(3);
+        base.data_bindings = vec![binding_with_rows(&db, 2, 2).await];
+        let got = pool_assign_one(&db, base).await;
+        let kinds: Vec<_> = got.iter().map(payload_kind).collect();
+        assert_eq!(kinds, ["assignment", "rows", "bundles"]);
+        assert_eq!(assigned_bundle_count(&got), 3);
+        let Some(ServerPayload::SetupBundleBatch(b)) = got.last() else {
+            unreachable!()
+        };
+        let tokens: Vec<&str> = b
+            .bundles
+            .iter()
+            .map(|b| b.values["token"].as_str())
+            .collect();
+        assert_eq!(tokens, ["v0", "v1", "v2"]);
+    }
+
+    /// 두 부하기가 저마다 자기 몫(`vu_offset`부터)의 벌을 받는다.
+    #[tokio::test]
+    async fn each_pool_worker_gets_its_own_share() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let (tx0, mut r0) = fake_tx();
+        let (tx1, mut r1) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx0, 100, "h0".into(), false)
+            .await;
+        coord
+            .pool_register_idle("w1", tx1, 100, "h1".into(), false)
+            .await;
+        let mut reserved = coord.reserve_idle_pool(&run_id, 2).await;
+        reserved.sort_by(|a, b| a.0.cmp(&b.0));
+        let counts = Some(vec![(0, 3), (3, 2)]);
+        coord
+            .enqueue(
+                run_id.clone(),
+                assignment_with_bundles(4),
+                2,
+                5,
+                counts,
+                LONG,
+                LONG,
+            )
+            .await;
+        let ((out, got0), got1) = {
+            let assign = coord.assign_pool_workers(&run_id, reserved, 600_000);
+            let (inner, got1) = reading_while(&mut r1, reading_while(&mut r0, assign)).await;
+            (inner, got1)
+        };
+        out.unwrap();
+        let tokens = |got: &[ServerPayload]| -> Vec<String> {
+            got.iter()
+                .filter_map(|p| match p {
+                    ServerPayload::SetupBundleBatch(b) => Some(&b.bundles),
+                    _ => None,
+                })
+                .flatten()
+                .map(|b| b.values["token"].clone())
+                .collect()
+        };
+        assert_eq!(assigned_bundle_count(&got0), 3);
+        assert_eq!(tokens(&got0), ["v0", "v1", "v2"]);
+        assert_eq!(assigned_bundle_count(&got1), 2);
+        assert_eq!(tokens(&got1), ["v3", "v0"]);
+    }
+
+    #[tokio::test]
+    async fn assignment_without_bundles_has_no_bundle_messages() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let mut base = base_assignment();
+        base.data_bindings = vec![binding_with_rows(&db, 2, 2).await];
+        let got = pool_assign_one(&db, base).await;
+        let kinds: Vec<_> = got.iter().map(payload_kind).collect();
+        assert_eq!(kinds, ["assignment", "rows"]);
+        assert_eq!(assigned_bundle_count(&got), 0);
+    }
+
+    #[tokio::test]
+    async fn incomplete_dataset_stops_before_bundles() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let mut base = assignment_with_bundles(3);
+        base.data_bindings = vec![binding_with_rows(&db, 2, 5).await];
+        let got = pool_assign_one(&db, base).await;
+        let kinds: Vec<_> = got.iter().map(payload_kind).collect();
+        assert_eq!(kinds, ["assignment", "rows", "abort"]);
+    }
+
+    #[tokio::test]
+    async fn abort_cancels_preparing_run() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db);
+        let guard = coord.setup_begin("r", 3);
+        let other = coord.setup_begin("r-other", 3);
+        assert!(!guard.cancel_token().is_cancelled());
+        assert_eq!(coord.abort("r").await, AbortOutcome::NotStarted);
+        assert!(guard.cancel_token().is_cancelled());
+        assert!(!other.cancel_token().is_cancelled());
+        drop(guard);
+        assert_eq!(coord.abort("r").await, AbortOutcome::NoRun);
+    }
+
+    /// 중단이 `enqueue`와 준비 표에서 빠지는 것 사이에 와도 두 쪽이 모두 안다.
+    #[tokio::test]
+    async fn abort_after_enqueue_also_cancels_setup_token() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db);
+        let guard = coord.setup_begin(&run_id, 1);
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 1, 4, None, LONG, LONG)
+            .await;
+        assert_eq!(coord.abort(&run_id).await, AbortOutcome::NotStarted);
+        assert!(guard.cancel_token().is_cancelled());
+        assert!(coord.runs.lock().await.get(&run_id).is_none());
+    }
+
+    /// 등록한 부하기가 있으면 결과는 지금과 같은 `Marked`이고, 토큰도 켜진다.
+    #[tokio::test]
+    async fn abort_with_member_keeps_marked_outcome_and_cancels_token() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db);
+        let guard = coord.setup_begin(&run_id, 1);
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
+            .await;
+        let (tx, _rx) = fake_tx();
+        coord.register(&run_id, "w0", tx).await;
+        assert_eq!(
+            coord.abort(&run_id).await,
+            AbortOutcome::Marked {
+                registered: 1,
+                expected: 2
+            }
+        );
+        assert!(guard.cancel_token().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn dropping_guard_marks_saved() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db);
+        assert!(coord.setup_saved("r").is_none());
+        let guard = coord.setup_begin("r", 1);
+        let saved = coord.setup_saved("r").unwrap();
+        assert!(!saved.is_cancelled());
+        guard.mark_saved();
+        assert!(saved.is_cancelled());
+        drop(guard);
+
+        // 저장 표시 없이 패닉으로 버려져도 기다리는 쪽이 풀리고 표에서 빠진다.
+        let guard = coord.setup_begin("r2", 1);
+        let saved = coord.setup_saved("r2").unwrap();
+        let panicked = tokio::spawn(async move {
+            let _guard = guard;
+            panic!("setup task panic");
+        })
+        .await;
+        assert!(panicked.is_err());
+        assert!(saved.is_cancelled());
+        assert!(coord.setup_saved("r2").is_none());
+        assert_eq!(coord.setup_progress("r2"), None);
+    }
+
+    #[tokio::test]
+    async fn progress_counts_done() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db);
+        assert_eq!(coord.setup_progress("r"), None);
+        let guard = coord.setup_begin("r", 5);
+        assert_eq!(coord.setup_progress("r"), Some((0, 5)));
+        guard.one_done();
+        guard.one_done();
+        assert_eq!(coord.setup_progress("r"), Some((2, 5)));
+        drop(guard);
+        assert_eq!(coord.setup_progress("r"), None);
+    }
+
+    #[tokio::test]
+    async fn setup_begin_after_shutdown_is_cancelled() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db);
+        let before = coord.setup_begin("r0", 1);
+        coord.shutdown_worker_streams();
+        assert!(before.cancel_token().is_cancelled());
+        let after = coord.setup_begin("r1", 1);
+        assert!(after.cancel_token().is_cancelled());
+    }
+
+    /// 두 대를 예약하고 첫 대만 배정한 뒤의 정리: 배정받은 부하기는 이 run의 것으로 남는다.
+    #[tokio::test]
+    async fn cancel_and_release_keeps_assigned_member() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db);
+        let mut keep = Vec::new();
+        for id in ["w0", "w1"] {
+            let (tx, rx) = fake_tx();
+            coord
+                .pool_register_idle(id, tx, 100, id.into(), false)
+                .await;
+            keep.push(rx);
+        }
+        let mut reserved = coord.reserve_idle_pool(&run_id, 2).await;
+        reserved.sort_by(|a, b| a.0.cmp(&b.0));
+        coord
+            .enqueue(
+                run_id.clone(),
+                assignment_with_bundles(1),
+                2,
+                4,
+                None,
+                LONG,
+                LONG,
+            )
+            .await;
+        coord.register(&run_id, "w0", reserved[0].1.clone()).await;
+        coord.cancel_dispatch_and_release(&run_id, &reserved).await;
+        assert!(coord.runs.lock().await.get(&run_id).is_none());
+        assert_eq!(
+            assigned_of(&coord, "w0").await.as_deref(),
+            Some(run_id.as_str())
+        );
+        assert_eq!(assigned_of(&coord, "w1").await, None);
+        assert!(is_abort(keep[0].try_recv().unwrap()));
+        assert!(keep[1].try_recv().is_err());
+    }
+
+    /// `basis`로 재는 run에 벌 2개를 달아 `enqueue`한다.
+    async fn bundle_run(db: &Db, basis: LatencyBasis) -> (CoordinatorState, String) {
+        let run_id = seed_run(db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let mut base = assignment_with_bundles(2);
+        base.profile.latency_basis = basis.to_wire();
+        coord
+            .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+            .await;
+        (coord, run_id)
+    }
+
+    const NO_BUNDLES: WorkerCaps = WorkerCaps {
+        accepts_setup_bundles: false,
+        ..WorkerCaps::CURRENT
+    };
+
+    #[tokio::test]
+    async fn old_worker_is_rejected_for_bundle_run() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = bundle_run(&db, LatencyBasis::Header).await;
+        assert_eq!(
+            coord
+                .reject_old_worker(&run_id, "w", WorkerCaps::CURRENT)
+                .await,
+            None
+        );
+        let want = old_worker_setup_message(&["w".to_string()]);
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", NO_BUNDLES).await,
+            Some(want.clone())
+        );
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Failed);
+        assert_eq!(row.message.as_deref(), Some(want.as_str()));
+        assert!(coord.runs.lock().await.get(&run_id).is_none());
+
+        // 벌이 없는 run은 벌을 모르는 부하기도 그대로 받는다.
+        let (coord, run_id) = basis_run(&db, None).await;
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", NO_BUNDLES).await,
+            None
+        );
+        assert!(coord.runs.lock().await.get(&run_id).is_some());
+
+        // 둘 다 모르면 본문 글이 먼저다.
+        let (coord, run_id) = bundle_run(&db, LatencyBasis::Body).await;
+        let caps = WorkerCaps {
+            records_body: false,
+            ..NO_BUNDLES
+        };
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", caps).await,
+            Some(old_worker_message(&["w".to_string()]))
+        );
+    }
+
+    /// 스트림 처리기: 벌을 모르는 부하기가 벌 있는 run에 등록하면 그 까닭이 실린 Abort만 받는다.
+    #[tokio::test]
+    async fn old_worker_register_on_bundle_run_gets_setup_reason() {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = bundle_run(&db, LatencyBasis::Header).await;
+        let url = serve_coordinator(st).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w-old".into(),
+                run_id: run_id.clone(),
+                records_body: true,
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        let mut got = Vec::new();
+        while let Ok(Ok(Some(m))) =
+            tokio::time::timeout(Duration::from_secs(5), stream.message()).await
+        {
+            got.extend(m.payload);
+        }
+        let kinds: Vec<_> = got.iter().map(payload_kind).collect();
+        assert_eq!(kinds, ["abort"]);
+        let Some(ServerPayload::Abort(a)) = got.first() else {
+            unreachable!()
+        };
+        assert_eq!(a.reason, old_worker_setup_message(&["w-old".to_string()]));
+    }
+
+    #[test]
+    fn old_worker_setup_message_text() {
+        const TAIL: &str = " 옛 버전이라 준비 스텝 결과를 나눠 받을 수 없습니다 — 그 부하기를 새 버전으로 올리거나 준비 스텝을 『슬롯마다(VU마다) 한 번씩』으로 실행하세요";
+        assert_eq!(
+            old_worker_setup_message(&["w1".to_string()]),
+            format!("부하기 w1이(가){TAIL}")
+        );
+        let six: Vec<String> = (1..=6).map(|i| format!("w{i}")).collect();
+        assert_eq!(
+            old_worker_setup_message(&six),
+            format!("부하기 w1, w2, w3, w4, w5 외 1개가{TAIL}")
+        );
+    }
+
+    #[test]
+    fn pending_assignment_debug_hides_bundle_values() {
+        let secret = SetupBundle {
+            values: Arc::new([("token".to_string(), "SECRET_V".to_string())].into()),
+            cookies: vec![handicap_engine::SetCookie {
+                url: "http://h/SECRET_P".into(),
+                header: b"sid=SECRET_C".to_vec(),
+            }],
+        };
+        let a = PendingAssignment {
+            setup_bundles: Some([Arc::new(secret)].into()),
+            ..base_assignment()
+        };
+        let s = format!("{a:?}");
+        assert!(s.contains("token"), "{s}");
+        assert!(!s.contains("SECRET"), "{s}");
     }
 }
