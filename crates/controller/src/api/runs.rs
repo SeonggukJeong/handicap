@@ -1021,7 +1021,10 @@ pub(crate) async fn spawn_run(
                         let msg = format!(
                             "unique 데이터셋 행 수가 풀 워커 수보다 적습니다: rows={rows} < workers={n}"
                         );
-                        state.coord.release_pool_reservation(&workers).await;
+                        state
+                            .coord
+                            .release_pool_reservation(&row.id, &workers)
+                            .await;
                         return fail_run_start(
                             &state.coord,
                             &state.db,
@@ -1035,7 +1038,10 @@ pub(crate) async fn spawn_run(
                     if let Some(msg) =
                         pool_old_worker_violation(&state.coord, profile, &workers).await
                     {
-                        state.coord.release_pool_reservation(&workers).await;
+                        state
+                            .coord
+                            .release_pool_reservation(&row.id, &workers)
+                            .await;
                         return fail_run_start(
                             &state.coord,
                             &state.db,
@@ -1117,7 +1123,10 @@ pub(crate) async fn spawn_run(
                 let msg = format!(
                     "unique 데이터셋 행 수가 풀 워커 수보다 적습니다: rows={rows} < workers={n}"
                 );
-                state.coord.release_pool_reservation(&reserved).await;
+                state
+                    .coord
+                    .release_pool_reservation(&row.id, &reserved)
+                    .await;
                 return fail_run_start(
                     &state.coord,
                     &state.db,
@@ -1129,7 +1138,10 @@ pub(crate) async fn spawn_run(
                 .await;
             }
             if let Some(msg) = pool_old_worker_violation(&state.coord, profile, &reserved).await {
-                state.coord.release_pool_reservation(&reserved).await;
+                state
+                    .coord
+                    .release_pool_reservation(&row.id, &reserved)
+                    .await;
                 return fail_run_start(
                     &state.coord,
                     &state.db,
@@ -2152,7 +2164,7 @@ async fn row_if_no_longer_pending(
         return Ok(None);
     }
     if !reserved.is_empty() {
-        state.coord.release_pool_reservation(reserved).await;
+        state.coord.release_pool_reservation(run_id, reserved).await;
     }
     state.coord.cancel_dispatch_failed(run_id).await;
     if status.is_err() {

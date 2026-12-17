@@ -133,6 +133,11 @@ struct PoolAssignInfo {
     edge_ok: bool,
 }
 
+/// The entry is reserved by `run_id` and its sender is the channel that was reserved.
+fn reserved_by(e: &PoolEntry, run_id: &str, tx: &WorkerTx) -> bool {
+    e.assigned_run.as_deref() == Some(run_id) && e.tx.as_ref().is_some_and(|t| t.same_channel(tx))
+}
+
 /// An idle (or assigned) pool worker registered without a run_id. (LAN L1, R5.)
 struct PoolEntry {
     /// Consumed by `assign_pool_workers` to push RunAssignment. `None` while the
@@ -1394,15 +1399,36 @@ impl CoordinatorState {
 
     /// Release a capacity reservation that was made by `reserve_idle_pool_capacity`
     /// but never promoted to `enqueue` (e.g. unique-floor rejection after reserve).
-    /// Resets `assigned_run` to `None` for each worker_id in the reserved list so
-    /// they become idle again without needing to disconnect and reconnect. (R14.)
-    pub async fn release_pool_reservation(&self, workers: &[(String, WorkerTx)]) {
+    /// Resets `assigned_run` to `None` only for entries still reserved by `run_id` on the
+    /// very channel that was reserved, so a re-registered worker that another run has
+    /// since reserved is left alone. (R14.)
+    pub async fn release_pool_reservation(&self, run_id: &str, workers: &[(String, WorkerTx)]) {
         let mut g = self.pool.lock().await;
-        for (id, _) in workers {
+        for (id, tx) in workers {
             if let Some(e) = g.entries.get_mut(id) {
-                e.assigned_run = None;
+                if reserved_by(e, run_id, tx) {
+                    e.assigned_run = None;
+                }
             }
         }
+    }
+
+    /// The first reserved worker (reservation order) that `run_id` no longer holds on the
+    /// reserved channel, or `None` when every reservation is intact.
+    pub async fn lost_reservation(
+        &self,
+        run_id: &str,
+        workers: &[(String, WorkerTx)],
+    ) -> Option<String> {
+        let g = self.pool.lock().await;
+        workers
+            .iter()
+            .find(|(id, tx)| {
+                !g.entries
+                    .get(id)
+                    .is_some_and(|e| reserved_by(e, run_id, tx))
+            })
+            .map(|(id, _)| id.clone())
     }
 
     /// After a partial `assign_pool_workers` failure, free the reserved workers that
@@ -5473,6 +5499,99 @@ mod tests {
         let busy: Vec<_> = snap.iter().filter(|w| w.assigned_run.is_some()).collect();
         assert_eq!(busy.len(), 1);
         assert_eq!(busy[0].assigned_run.as_deref(), Some("run-1"));
+    }
+
+    async fn assigned_of(coord: &CoordinatorState, id: &str) -> Option<String> {
+        let snap = coord.pool_snapshot(tokio::time::Instant::now()).await;
+        snap.into_iter()
+            .find(|w| w.worker_id == id)
+            .unwrap()
+            .assigned_run
+    }
+
+    #[tokio::test]
+    async fn release_keeps_other_runs_reservation() {
+        let coord = CoordinatorState::new(crate::store::connect("sqlite::memory:").await.unwrap());
+        let (tx, _rx) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx, 100, "h".into(), false)
+            .await;
+        let r1 = coord.reserve_idle_pool("run1", 1).await;
+        coord.release_pool_reservation("run1", &r1).await;
+        let _r2 = coord.reserve_idle_pool("run2", 1).await;
+        coord.release_pool_reservation("run1", &r1).await;
+        assert_eq!(assigned_of(&coord, "w0").await.as_deref(), Some("run2"));
+    }
+
+    #[tokio::test]
+    async fn release_keeps_reservation_on_new_channel_of_other_run() {
+        let coord = CoordinatorState::new(crate::store::connect("sqlite::memory:").await.unwrap());
+        let (tx, _rx) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx, 100, "h".into(), false)
+            .await;
+        let r1 = coord.reserve_idle_pool("run1", 1).await;
+        let (tx2, _rx2) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx2, 100, "h".into(), false)
+            .await;
+        let _r2 = coord.reserve_idle_pool("run2", 1).await;
+        coord.release_pool_reservation("run1", &r1).await;
+        assert_eq!(assigned_of(&coord, "w0").await.as_deref(), Some("run2"));
+    }
+
+    #[tokio::test]
+    async fn release_frees_own_reservation() {
+        let coord = CoordinatorState::new(crate::store::connect("sqlite::memory:").await.unwrap());
+        let (tx, _rx) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx, 100, "h".into(), false)
+            .await;
+        let r1 = coord.reserve_idle_pool("run1", 1).await;
+        assert_eq!(coord.pool_idle_count().await, 0);
+        coord.release_pool_reservation("run1", &r1).await;
+        assert_eq!(coord.pool_idle_count().await, 1);
+    }
+
+    #[tokio::test]
+    async fn release_ignores_same_run_on_new_channel() {
+        let coord = CoordinatorState::new(crate::store::connect("sqlite::memory:").await.unwrap());
+        let (tx, _rx) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx, 100, "h".into(), false)
+            .await;
+        let old = coord.reserve_idle_pool("run1", 1).await;
+        let (tx2, _rx2) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx2, 100, "h".into(), false)
+            .await;
+        let _new = coord.reserve_idle_pool("run1", 1).await;
+        coord.release_pool_reservation("run1", &old).await;
+        assert_eq!(assigned_of(&coord, "w0").await.as_deref(), Some("run1"));
+    }
+
+    #[tokio::test]
+    async fn lost_reservation_names_reregistered_worker() {
+        let coord = CoordinatorState::new(crate::store::connect("sqlite::memory:").await.unwrap());
+        let (tx0, _rx0) = fake_tx();
+        let (tx1, _rx1) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx0, 100, "h".into(), false)
+            .await;
+        coord
+            .pool_register_idle("w1", tx1, 100, "h".into(), false)
+            .await;
+        let r = coord.reserve_idle_pool("run1", 2).await;
+        assert_eq!(r.len(), 2);
+        assert_eq!(coord.lost_reservation("run1", &r).await, None);
+        let (tx1b, _rx1b) = fake_tx();
+        coord
+            .pool_register_idle("w1", tx1b, 100, "h".into(), false)
+            .await;
+        assert_eq!(
+            coord.lost_reservation("run1", &r).await.as_deref(),
+            Some("w1")
+        );
     }
 
     #[tokio::test]
