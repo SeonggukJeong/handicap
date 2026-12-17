@@ -362,12 +362,14 @@ pub async fn run_scenario(
 
     let mut spawned: u32 = 0;
     let mut next_spawn = started_at;
+    // 벌로 시작하는 run에 본 스텝이 없으면 VU가 할 일이 없다 — 올리는 시간을 기다리며 띄우지 않는다.
+    let nothing_to_run = !plan.setup_bundles.is_empty() && scenario.steps.is_empty();
 
     loop {
         if cancel.is_cancelled() {
             break;
         }
-        if spawned >= plan.vus {
+        if spawned >= plan.vus || nothing_to_run {
             break;
         }
         if Instant::now() < next_spawn {
@@ -2177,17 +2179,20 @@ pub async fn run_scenario_open_loop(
     // 반복 머리에서 슬롯의 준비 값을 덮을지 — run당 한 번 정한다. 벌도 준비 스텝도 없는 run은
     // 반복마다 슬롯 잠금을 잡지 않는다.
     let overlay_slot = !setup_bundles.is_empty() || !scenario.setup_steps().is_empty();
-    // 준비 통계·빠진 슬롯 계수 — 준비 스텝이 있는 run만 만든다.
-    let open_setup: Option<Arc<OpenSetup>> = if scenario.setup_steps().is_empty() {
-        None
-    } else {
-        Some(Arc::new(OpenSetup {
-            stats: SectionStats::shared(plan.latency_basis, plan.clock),
-            retired: AtomicUsize::new(0),
-            ready: AtomicUsize::new(0),
-            cause: OnceLock::new(),
-        }))
-    };
+    // 준비 통계·빠진 슬롯 계수 — 이 부하기가 준비 스텝을 직접 돌리는 run만 만든다. 벌로 시작한
+    // 슬롯은 준비가 이미 끝났으므로 없다(도착은 슬롯 준비를 기다리지 않고 시작으로 세고, 본 스텝이
+    // 없으면 스케줄러가 곧바로 끝낸다).
+    let open_setup: Option<Arc<OpenSetup>> =
+        if !setup_bundles.is_empty() || scenario.setup_steps().is_empty() {
+            None
+        } else {
+            Some(Arc::new(OpenSetup {
+                stats: SectionStats::shared(plan.latency_basis, plan.clock),
+                retired: AtomicUsize::new(0),
+                ready: AtomicUsize::new(0),
+                cause: OnceLock::new(),
+            }))
+        };
     // 본 스텝이 없는 run은 슬롯마다 준비만 한 번 하고, 도착을 세지 않는다(spec D16).
     let no_main = scenario.steps.is_empty();
     let section_stats: Option<SharedSectionStats> = open_setup.as_ref().map(|o| o.stats.clone());

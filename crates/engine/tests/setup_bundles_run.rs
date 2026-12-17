@@ -246,34 +246,36 @@ async fn bundles_replace_setup_in_all_three_modes() {
 
 #[tokio::test]
 async fn vu_i_uses_bundle_i_mod_len() {
-    let (srv, log) = server().await;
-    let uri = srv.uri();
-    let mut p = plan(5, 1500);
-    p.vu_offset = 7;
-    p.setup_bundles = (0..3)
-        .map(|i| bundle(&uri, &format!("t{i}"), &format!("c{i}"), &[]))
+    for mode in MODES {
+        let (srv, log) = server().await;
+        let uri = srv.uri();
+        let mut p = plan_for(mode, 5);
+        p.vu_offset = 7;
+        p.setup_bundles = (0..3)
+            .map(|i| bundle(&uri, &format!("t{i}"), &format!("c{i}"), &[]))
+            .collect();
+        let (res, _) = run(mode, &main_yaml(&uri, "variables: { n: x }\n"), p).await;
+        res.unwrap();
+        let mut by_vu: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for r in orders(&log) {
+            by_vu.entry(r.vu).or_default().insert(r.token);
+        }
+        let got: Vec<(String, Vec<String>)> = by_vu
+            .into_iter()
+            .map(|(k, v)| (k, v.into_iter().collect()))
+            .collect();
+        let want: Vec<(String, Vec<String>)> = [
+            ("10", "t0"),
+            ("11", "t1"),
+            ("7", "t0"),
+            ("8", "t1"),
+            ("9", "t2"),
+        ]
+        .iter()
+        .map(|(vu, t)| ((*vu).to_string(), vec![(*t).to_string()]))
         .collect();
-    let (res, _) = run(Mode::Closed, &main_yaml(&uri, "variables: { n: x }\n"), p).await;
-    res.unwrap();
-    let mut by_vu: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for r in orders(&log) {
-        by_vu.entry(r.vu).or_default().insert(r.token);
+        assert_eq!(got, want, "{mode:?}");
     }
-    let got: Vec<(String, Vec<String>)> = by_vu
-        .into_iter()
-        .map(|(k, v)| (k, v.into_iter().collect()))
-        .collect();
-    let want: Vec<(String, Vec<String>)> = [
-        ("10", "t0"),
-        ("11", "t1"),
-        ("7", "t0"),
-        ("8", "t1"),
-        ("9", "t2"),
-    ]
-    .iter()
-    .map(|(vu, t)| ((*vu).to_string(), vec![(*t).to_string()]))
-    .collect();
-    assert_eq!(got, want);
 }
 
 #[tokio::test]
@@ -330,26 +332,37 @@ async fn remaining_binding_keeps_changing_and_beats_bundle() {
 async fn bundle_survives_park_and_resume() {
     let (srv, log) = server().await;
     let uri = srv.uri();
-    let mut p = stages_plan(&[(2, 1), (0, 1), (2, 1)]);
+    // 둘째 VU(vu 1)는 앞 두 구간에 활성 → 하나로 내려가며 은퇴해 두 구간(약 3초) 쉬고 → 다시 활성.
+    let mut p = stages_plan(&[(2, 1), (2, 1), (1, 1), (1, 2), (2, 1), (2, 1)]);
     p.setup_bundles = vec![bundle(&uri, "t0", "c0", &[]), bundle(&uri, "t1", "c1", &[])];
     let (res, _) = run(Mode::Curve, &main_yaml(&uri, "variables: { n: x }\n"), p).await;
     res.unwrap();
-    let mut by_vu: BTreeMap<String, (BTreeSet<String>, bool, bool)> = BTreeMap::new();
+    let mut by_vu: BTreeMap<String, (BTreeSet<String>, Vec<u128>)> = BTreeMap::new();
     for r in orders(&log) {
         let e = by_vu.entry(r.vu).or_default();
         e.0.insert(r.token);
-        e.1 |= r.at_ms < 1000;
-        e.2 |= r.at_ms > 2500;
+        e.1.push(r.at_ms);
     }
     assert_eq!(by_vu.len(), 2, "{by_vu:?}");
-    for (vu, (tokens, early, late)) in &by_vu {
+    // 한 VU의 요청 사이 가장 긴 틈 — 쉰 동안은 요청이 없다(요청 간격은 think 100ms + 응답 30ms).
+    let max_gap = |times: &mut Vec<u128>| {
+        times.sort_unstable();
+        times.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0)
+    };
+    for (vu, (tokens, times)) in by_vu.iter_mut() {
         assert_eq!(tokens.len(), 1, "vu {vu}: {tokens:?}");
-        assert!(*early && *late, "vu {vu} 내렸다 올라오지 않았다");
+        let gap = max_gap(times);
+        if vu == "1" {
+            // 쉬기 전과 뒤에 모두 요청이 있고(틈은 요청 사이에서만 잰다) 틈이 1.5초를 넘는다.
+            assert!(
+                gap > 1500,
+                "vu 1이 내려갔다 올라오지 않았다: 가장 긴 틈 {gap}ms"
+            );
+        } else {
+            assert!(gap < 600, "vu {vu}는 쉬지 않아야 한다: 가장 긴 틈 {gap}ms");
+        }
     }
-    assert_ne!(
-        by_vu.values().next().unwrap().0,
-        by_vu.values().nth(1).unwrap().0
-    );
+    assert_ne!(by_vu["0"].0, by_vu["1"].0);
 }
 
 #[tokio::test]
@@ -372,6 +385,91 @@ async fn no_main_steps_with_bundles_ends_at_once() {
             .await
             .unwrap_or_else(|_| panic!("{mode:?}: 3초 안에 끝나지 않았다"));
         res.0.unwrap();
+    }
+    // 준비 구간이 선언돼 있어도(벌이 대신한다) 본 스텝이 없으면 곧바로 끝난다.
+    for mode in MODES {
+        let (srv, log) = server().await;
+        let uri = srv.uri();
+        let mut p = match mode {
+            Mode::Closed => plan(4, 30_000),
+            Mode::Curve => stages_plan(&[(4, 30)]),
+            Mode::Open => {
+                let mut p = plan(0, 30_000);
+                p.target_rps = Some(10);
+                p.max_in_flight = Some(4);
+                p
+            }
+        };
+        p.setup_bundles = vec![bundle(&uri, "t0", "c0", &[]), bundle(&uri, "t1", "c1", &[])];
+        let yaml = no_main_setup_yaml(&uri);
+        let res = tokio::time::timeout(Duration::from_secs(3), run(mode, &yaml, p))
+            .await
+            .unwrap_or_else(|_| panic!("{mode:?}(준비 구간 선언): 3초 안에 끝나지 않았다"));
+        res.0.unwrap();
+        assert_eq!(log.logins.load(Ordering::SeqCst), 0, "{mode:?}");
+    }
+    // 올리는 시간(ramp_up)이 길어도 기다리지 않는다.
+    let (srv, _log) = server().await;
+    let uri = srv.uri();
+    let mut p = plan(60, 30_000);
+    p.ramp_up = Duration::from_secs(60);
+    p.setup_bundles = vec![bundle(&uri, "t0", "c0", &[]), bundle(&uri, "t1", "c1", &[])];
+    let res = tokio::time::timeout(
+        Duration::from_secs(3),
+        run(Mode::Closed, &no_main_yaml(), p),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("ramp_up 60초: 3초 안에 끝나지 않았다"));
+    res.0.unwrap();
+}
+
+fn no_main_setup_yaml(uri: &str) -> String {
+    format!(
+        r#"version: 1
+name: t
+setup:
+  steps:
+    - type: http
+      id: {LOGIN_ID}
+      name: login
+      request: {{ method: POST, url: "{uri}/login", body: {{ raw: "u" }} }}
+      extract:
+        - {{ from: body, var: token, path: "$.token" }}
+steps: []
+"#
+    )
+}
+
+#[tokio::test]
+async fn bundles_replace_declared_setup_in_all_three_modes() {
+    for mode in MODES {
+        let (srv, log) = server().await;
+        let uri = srv.uri();
+        let yaml = SETUP_YAML
+            .replace("@URI@", &uri)
+            .replace("@LOGIN@", LOGIN_ID)
+            .replace("@ORDERS@", ORDERS_ID)
+            .replace("@PAR@", PAR_ID)
+            .replace("@PARHTTP@", PAR_HTTP_ID);
+        let mut p = plan_for(mode, 4);
+        p.setup_bundles = vec![bundle(&uri, "t0", "c0", &[]), bundle(&uri, "t1", "c1", &[])];
+        let (res, _) = run(mode, &yaml, p).await;
+        res.unwrap();
+        assert_eq!(log.logins.load(Ordering::SeqCst), 0, "{mode:?}");
+        let rows: Vec<Row> = log.rows.lock().unwrap().clone();
+        for path in ["/orders", "/par"] {
+            let of: Vec<&Row> = rows.iter().filter(|r| r.path == path).collect();
+            assert!(of.len() >= 4, "{mode:?} {path}: {}", of.len());
+            let pairs: BTreeSet<(String, String)> = of
+                .iter()
+                .map(|r| (r.token.clone(), r.cookie.clone()))
+                .collect();
+            let want: BTreeSet<(String, String)> = [("t0", "sid=c0"), ("t1", "sid=c1")]
+                .iter()
+                .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+                .collect();
+            assert_eq!(pairs, want, "{mode:?} {path}");
+        }
     }
 }
 
@@ -431,7 +529,15 @@ async fn setup_value_beats_scenario_var_of_same_name() {
         let rows: Vec<Row> = log.rows.lock().unwrap().clone();
         for path in ["/orders", "/par"] {
             let of: Vec<&Row> = rows.iter().filter(|r| r.path == path).collect();
-            assert!(of.len() >= 2, "{mode:?} {path}: {}", of.len());
+            // 한 VU(슬롯)의 첫 반복과 뒤 반복이 모두 준비 값을 싣는지 보려면 한 곳이 두 번 이상 보내야 한다.
+            let mut per_vu: BTreeMap<&str, usize> = BTreeMap::new();
+            for r in &of {
+                *per_vu.entry(r.vu.as_str()).or_default() += 1;
+            }
+            assert!(
+                per_vu.values().any(|&n| n >= 2),
+                "{mode:?} {path}: VU·슬롯마다 한 번뿐 {per_vu:?}"
+            );
             for r in of {
                 assert!(
                     r.token.starts_with("tok-"),
