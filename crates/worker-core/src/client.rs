@@ -191,6 +191,7 @@ fn register_message(
         records_body: true,
         reports_health: true,
         applies_clock_offset: true,
+        reports_through: true,
     }
 }
 
@@ -775,5 +776,11 @@ mod register_message_tests {
         let r = register_message("w", "", 1, "", "h", false);
         assert!(r.applies_clock_offset);
         assert!(r.records_body && r.reports_health);
+    }
+
+    #[test]
+    fn register_message_reports_through() {
+        let r = register_message("w", "", 1, "", "h", false);
+        assert!(r.reports_through);
     }
 }

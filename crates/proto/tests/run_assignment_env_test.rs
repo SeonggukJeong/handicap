@@ -49,6 +49,7 @@ fn run_assignment_env_field_exists() {
         vu_count: 5,
         data_bindings: vec![],
         wants_health: false,
+        wants_reported_through: false,
     };
     assert_eq!(
         a.env.get("BASE_URL").map(String::as_str),
@@ -102,6 +103,7 @@ fn profile_stages_round_trip() {
         vu_count: 10,
         data_bindings: vec![],
         wants_health: false,
+        wants_reported_through: false,
     };
 
     // encode → decode round-trip

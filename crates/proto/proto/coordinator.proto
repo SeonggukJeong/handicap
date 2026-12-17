@@ -17,6 +17,7 @@ message WorkerMessage {
     MetricBatch metric_batch = 3;
     RunStatus run_status = 4;
     WorkerHealth health = 5;
+    ReportedThrough reported_through = 6;  // 지표 묶음 바로 뒤: 이 초까지 다 보냈다
   }
 }
 
@@ -30,6 +31,13 @@ message Register {
   bool records_body = 7;    // 본문까지 응답 시간 분포를 보낸다; false = 옛 부하기
   bool reports_health = 8;  // 부하기 상태(WorkerHealth)를 보낼 줄 안다; false = 옛 부하기
   bool applies_clock_offset = 9;  // 할당의 clock_offset_ms로 기록 시계를 맞출 줄 안다; false = 옛 부하기
+  bool reports_through = 10;      // ReportedThrough를 보낼 줄 안다; false = 옛 부하기
+}
+
+message ReportedThrough {
+  string run_id = 1;
+  string worker_id = 2;
+  int64 through_second = 3;  // 이 초까지(포함)의 지표를 이 메시지 앞에 다 보냈다
 }
 
 message WorkerHealthSecond {
@@ -202,6 +210,7 @@ message RunAssignment {
   repeated DataBinding data_bindings = 10;  // 다중 독립 바인딩 (binding_index 순서)
   bool wants_health = 11;    // 컨트롤러가 이 run의 부하기 상태를 받는다; false = 옛 컨트롤러
   optional int64 clock_offset_ms = 12;  // 부하기 시계 − 컨트롤러 시계(ms); 부재 = 맞추지 않음
+  bool wants_reported_through = 13;  // 컨트롤러가 ReportedThrough를 받는다; false = 옛 컨트롤러
 }
 
 message ThinkTime {

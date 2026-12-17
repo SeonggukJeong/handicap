@@ -55,3 +55,18 @@ fn new_flags_default_to_false() {
     assert!(!Register::default().reports_health);
     assert!(!RunAssignment::default().wants_health);
 }
+
+#[test]
+fn wants_reported_through_defaults_false() {
+    use prost::Message;
+    // 칸 13이 없는 옛 바이트 = 빈 할당.
+    let old = RunAssignment::decode(&[][..]).unwrap();
+    assert!(!old.wants_reported_through);
+    let a = RunAssignment {
+        wants_reported_through: true,
+        ..Default::default()
+    };
+    let back = RunAssignment::decode(a.encode_to_vec().as_slice()).unwrap();
+    assert!(back.wants_reported_through);
+    assert!(!Register::default().reports_through);
+}

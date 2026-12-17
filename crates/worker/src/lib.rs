@@ -152,6 +152,7 @@ async fn execute_assignment(
     let assignment = link.assignment;
     let run_id = assignment.run_id.clone();
     let wants_health = assignment.wants_health;
+    let wants_reported_through = assignment.wants_reported_through;
     // 한 번만 만들어 엔진 계획과 부하기 상태에 같이 넘긴다 — 두 번 만들면 기준이 달라진다.
     let run_clock = run_clock_for(&assignment, handicap_worker_core::clock::skew_ms());
     if let Some(o) = aligned_offset(&assignment, &run_clock) {
@@ -278,18 +279,17 @@ async fn execute_assignment(
     let worker_id_for_forwarder = worker_id.clone();
     let tx_metric = tx.clone();
     let forwarder = tokio::spawn(async move {
-        while let Some(flush) = win_rx.recv().await {
-            let Some(batch) =
-                flush_to_batch(flush, &run_id_for_forwarder, &worker_id_for_forwarder)
-            else {
-                continue;
-            };
-            let msg = WorkerMessage {
-                payload: Some(WorkerPayload::MetricBatch(batch)),
-            };
-            if tx_metric.send(msg).await.is_err() {
-                debug!("controller stream closed mid-run, dropping batch");
-                break;
+        'forward: while let Some(flush) = win_rx.recv().await {
+            for msg in flush_to_messages(
+                flush,
+                &run_id_for_forwarder,
+                &worker_id_for_forwarder,
+                wants_reported_through,
+            ) {
+                if tx_metric.send(msg).await.is_err() {
+                    debug!("controller stream closed mid-run, dropping batch");
+                    break 'forward;
+                }
             }
         }
     });
@@ -844,6 +844,33 @@ fn loop_exit_stats_to_proto(stats: Vec<handicap_engine::LoopExitStat>) -> Vec<Lo
             pass_sum: s.pass_sum,
         })
         .collect()
+}
+
+/// 엔진 flush 하나를 와이어 메시지로 옮긴다: 지표 묶음이 있으면 먼저, 그다음 (컨트롤러가 원했고
+/// flush에 값이 있으면) `ReportedThrough`. 신호는 묶음이 비어 건너뛰는 flush에서도 나간다.
+fn flush_to_messages(
+    flush: MetricFlush,
+    run_id: &str,
+    worker_id: &str,
+    wants_reported_through: bool,
+) -> Vec<WorkerMessage> {
+    let through = flush.reported_through_second;
+    let mut out = Vec::with_capacity(2);
+    if let Some(batch) = flush_to_batch(flush, run_id, worker_id) {
+        out.push(WorkerMessage {
+            payload: Some(WorkerPayload::MetricBatch(batch)),
+        });
+    }
+    if let Some(through_second) = through.filter(|_| wants_reported_through) {
+        out.push(WorkerMessage {
+            payload: Some(WorkerPayload::ReportedThrough(pb::ReportedThrough {
+                run_id: run_id.to_string(),
+                worker_id: worker_id.to_string(),
+                through_second,
+            })),
+        });
+    }
+    out
 }
 
 /// 엔진 flush 하나를 와이어 `MetricBatch`로 옮긴다. 보낼 내용이 하나도 없으면 `None`.
@@ -1448,6 +1475,58 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(w.encode_to_vec(), vec![0x3a, 0x00]);
+    }
+
+    fn window_flush() -> MetricFlush {
+        let mut f = empty_flush();
+        f.windows = vec![one_window()];
+        f.reported_through_second = Some(41);
+        f
+    }
+
+    #[test]
+    fn flush_messages_batch_then_signal() {
+        let msgs = flush_to_messages(window_flush(), "r", "w", true);
+        assert_eq!(msgs.len(), 2);
+        assert!(matches!(
+            msgs[0].payload,
+            Some(WorkerPayload::MetricBatch(_))
+        ));
+        match &msgs[1].payload {
+            Some(WorkerPayload::ReportedThrough(rt)) => {
+                assert_eq!(rt.run_id, "r");
+                assert_eq!(rt.worker_id, "w");
+                assert_eq!(rt.through_second, 41);
+            }
+            other => panic!("두 번째는 신호여야 한다: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_flush_with_signal_sends_signal_only() {
+        let mut f = empty_flush();
+        f.reported_through_second = Some(41);
+        f.open_loop_started_at_ms = Some(1);
+        let msgs = flush_to_messages(f, "r", "w", true);
+        assert_eq!(msgs.len(), 1);
+        assert!(matches!(
+            msgs[0].payload,
+            Some(WorkerPayload::ReportedThrough(_))
+        ));
+    }
+
+    #[test]
+    fn signal_is_not_sent_when_not_wanted() {
+        let msgs = flush_to_messages(window_flush(), "r", "w", false);
+        assert_eq!(msgs.len(), 1);
+        assert!(matches!(
+            msgs[0].payload,
+            Some(WorkerPayload::MetricBatch(_))
+        ));
+        let mut f = empty_flush();
+        f.reported_through_second = Some(41);
+        f.open_loop_started_at_ms = Some(1);
+        assert!(flush_to_messages(f, "r", "w", false).is_empty());
     }
 
     #[test]

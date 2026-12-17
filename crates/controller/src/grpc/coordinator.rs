@@ -1403,6 +1403,7 @@ impl CoordinatorState {
             vu_count,
             data_bindings: proto_bindings,
             wants_health: true,
+            wants_reported_through: false,
         };
         Some((assignment, streams))
     }
@@ -2432,6 +2433,8 @@ impl Coordinator for CoordinatorService {
                     Some(WorkerPayload::Pong(p)) => {
                         clock.on_pong(&state, &tx, worker_id.as_deref(), &p).await;
                     }
+                    // 자리만: Task 3이 채운다.
+                    Some(WorkerPayload::ReportedThrough(_)) => {}
                     Some(WorkerPayload::Health(h)) => {
                         // 지표 묶음과 같은 규칙: 이 스트림이 등록한 이름의 메시지만 받는다.
                         // 지표 경로(`ingest_and_forward`)는 지나지 않는다.
@@ -4631,6 +4634,7 @@ mod tests {
                 records_body: false,
                 reports_health: false,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -4698,6 +4702,7 @@ mod tests {
                 records_body: false,
                 reports_health: false,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -7291,6 +7296,7 @@ mod tests {
                 records_body: false,
                 reports_health: false,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -7994,6 +8000,7 @@ mod tests {
                 records_body: true,
                 reports_health,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -8051,6 +8058,7 @@ mod tests {
                 records_body: true,
                 reports_health: true,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -8094,6 +8102,7 @@ mod tests {
                 records_body: false,
                 reports_health: false,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -8824,6 +8833,7 @@ mod tests {
                 records_body: true,
                 reports_health: false,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -9159,6 +9169,7 @@ mod tests {
                     records_body: true,
                     reports_health: true,
                     applies_clock_offset: true,
+                    reports_through: false,
                 })),
             })
             .await
@@ -9274,6 +9285,7 @@ mod tests {
                 records_body: false,
                 reports_health: false,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -9422,6 +9434,7 @@ mod tests {
                 records_body: true,
                 reports_health: true,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -9477,6 +9490,7 @@ mod tests {
                 records_body: true,
                 reports_health: true,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
@@ -9541,6 +9555,7 @@ mod tests {
                 records_body: true,
                 reports_health: false,
                 applies_clock_offset: false,
+                reports_through: false,
             })),
         })
         .await
