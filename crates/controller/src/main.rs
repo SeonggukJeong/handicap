@@ -141,9 +141,9 @@ async fn main() -> anyhow::Result<()> {
 
     // 컨트롤러 경로: tracing init(과거 top-of-main에 있던 것과 동일 — byte-identical).
     tracing_subscriber::fmt()
-        .with_env_filter(
+        .with_env_filter(handicap_controller::quiet_cookie_log(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
+        ))
         .init();
 
     // bundle: run_in_process로 위임. 비-bundle: 현행 인라인 부트스트랩(byte-identical).

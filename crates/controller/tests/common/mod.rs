@@ -106,17 +106,19 @@ pub async fn boot(mode: Mode) -> Env {
     }
 }
 
-/// `Register`에 실을 능력 둘(나머지는 지금 버전 부하기와 같다).
+/// `Register`에 실을 능력 셋(나머지는 지금 버전 부하기와 같다).
 #[derive(Clone, Copy, Debug)]
 pub struct Caps {
     pub applies_clock_offset: bool,
     pub reports_through: bool,
+    pub accepts_setup_bundles: bool,
 }
 
 impl Caps {
     pub const CURRENT: Caps = Caps {
         applies_clock_offset: true,
         reports_through: true,
+        accepts_setup_bundles: true,
     };
 }
 
@@ -126,6 +128,8 @@ pub struct HandWorker {
     pub worker_id: String,
     tx: mpsc::Sender<WorkerMessage>,
     pub assignments: mpsc::UnboundedReceiver<pb::RunAssignment>,
+    /// 받은 준비 결과 벌(받은 순서). 값이 든 prost 타입이라 `Debug`로 찍지 말 것.
+    pub bundles: mpsc::UnboundedReceiver<pb::SetupBundle>,
     max_nonce: Arc<AtomicU64>,
     reader: tokio::task::JoinHandle<()>,
 }
@@ -162,6 +166,7 @@ impl HandWorker {
                 reports_health: true,
                 applies_clock_offset: caps.applies_clock_offset,
                 reports_through: caps.reports_through,
+                accepts_setup_bundles: caps.accepts_setup_bundles,
             })),
         })
         .await
@@ -172,6 +177,7 @@ impl HandWorker {
             .expect("channel")
             .into_inner();
         let (a_tx, assignments) = mpsc::unbounded_channel();
+        let (b_tx, bundles) = mpsc::unbounded_channel();
         let max_nonce = Arc::new(AtomicU64::new(0));
         let reader = {
             let tx = tx.clone();
@@ -198,6 +204,11 @@ impl HandWorker {
                         Some(ServerPayload::Assignment(a)) => {
                             let _ = a_tx.send(a);
                         }
+                        Some(ServerPayload::SetupBundleBatch(batch)) => {
+                            for b in batch.bundles {
+                                let _ = b_tx.send(b);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -207,6 +218,7 @@ impl HandWorker {
             worker_id: worker_id.into(),
             tx,
             assignments,
+            bundles,
             max_nonce,
             reader,
         }

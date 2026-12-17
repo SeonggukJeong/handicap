@@ -100,6 +100,7 @@ impl HandWorker {
                 reports_health: false,
                 applies_clock_offset,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await

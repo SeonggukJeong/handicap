@@ -25,6 +25,9 @@ pub enum WorkerError {
     /// rows. Treated as a run failure (the engine never started).
     #[error("dataset stream ended early ({got}/{expected} rows)")]
     DatasetIncomplete { got: u64, expected: u64 },
+    /// 컨트롤러가 약속한 준비 결과 벌을 다 보내기 전에 스트림을 닫았다. 엔진은 시작하지 않는다.
+    #[error("setup bundles incomplete: got {got} of {expected}")]
+    SetupBundlesIncomplete { got: u32, expected: u32 },
     /// 배정 전에 컨트롤러가 `Abort`를 보냈다(예: 토큰 거절). Display는 `NoAssignment`와
     /// 같아 로그가 불변이고, 사유는 `abort_reason()`으로만 얻는다. 사유는 200자로 잘림.
     #[error("missing assignment after register")]

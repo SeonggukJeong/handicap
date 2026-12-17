@@ -105,13 +105,14 @@ pub struct PendingAssignment {
 
 pub(crate) type WorkerTx = tokio::sync::mpsc::Sender<Result<ServerMessage, Status>>;
 
-/// 부하기가 `Register`에 실어 알리는 능력 넷. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
+/// 부하기가 `Register`에 실어 알리는 능력 다섯. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerCaps {
     pub records_body: bool,
     pub reports_health: bool,
     pub applies_clock_offset: bool,
     pub reports_through: bool,
+    pub accepts_setup_bundles: bool,
 }
 
 impl WorkerCaps {
@@ -121,6 +122,7 @@ impl WorkerCaps {
         reports_health: true,
         applies_clock_offset: true,
         reports_through: true,
+        accepts_setup_bundles: true,
     };
 }
 
@@ -194,6 +196,9 @@ struct PoolEntry {
     /// `Register.reports_through`: the worker sends 「몇 초까지 보냈음」 signals.
     /// `false` = an older worker build. (usage-fixes 2c)
     reports_through: bool,
+    /// `Register.accepts_setup_bundles`: the worker can receive and use setup bundles.
+    /// `false` = an older worker build; a run that needs bundles must not reserve it.
+    accepts_setup_bundles: bool,
     /// Clock samples this registration's stream accepted (last `clock::RING`), for the
     /// assignment to pick the best fresh one. Cleared on every re-register (new generation).
     clock_samples: VecDeque<clock::ClockSample>,
@@ -717,6 +722,7 @@ impl CoordinatorState {
             reports_health,
             applies_clock_offset,
             reports_through,
+            accepts_setup_bundles,
         } = caps;
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
@@ -756,6 +762,7 @@ impl CoordinatorState {
                 e.reports_health = reports_health;
                 e.applies_clock_offset = applies_clock_offset;
                 e.reports_through = reports_through;
+                e.accepts_setup_bundles = accepts_setup_bundles;
                 e.clock_samples.clear();
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
@@ -783,6 +790,7 @@ impl CoordinatorState {
                         reports_health,
                         applies_clock_offset,
                         reports_through,
+                        accepts_setup_bundles,
                         clock_samples: VecDeque::with_capacity(clock::RING),
                     },
                 );
@@ -1026,6 +1034,20 @@ impl CoordinatorState {
         let mut out: Vec<String> = ids
             .iter()
             .filter(|id| g.entries.get(*id).is_some_and(|e| !e.records_body))
+            .cloned()
+            .collect();
+        drop(g);
+        out.sort();
+        out
+    }
+
+    /// Of the given pool worker ids, those registered without `accepts_setup_bundles`, sorted.
+    /// Ids not in the pool are skipped.
+    pub async fn pool_workers_without_bundles(&self, ids: &[String]) -> Vec<String> {
+        let g = self.pool.lock().await;
+        let mut out: Vec<String> = ids
+            .iter()
+            .filter(|id| g.entries.get(*id).is_some_and(|e| !e.accepts_setup_bundles))
             .cloned()
             .collect();
         drop(g);
@@ -1681,6 +1703,8 @@ impl CoordinatorState {
             data_bindings: proto_bindings,
             wants_health: true,
             wants_reported_through: true,
+            // 준비 결과 벌을 보내는 배선은 뒤 task가 채운다 — 0이면 부하기는 기다리지 않는다.
+            setup_bundle_count: 0,
         };
         Some((assignment, streams))
     }
@@ -2506,6 +2530,7 @@ impl Coordinator for CoordinatorService {
                                         reports_health: reg.reports_health,
                                         applies_clock_offset: reg.applies_clock_offset,
                                         reports_through: reg.reports_through,
+                                        accepts_setup_bundles: reg.accepts_setup_bundles,
                                     },
                                 )
                                 .await;
@@ -4969,6 +4994,7 @@ mod tests {
                 reports_health: false,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -5037,6 +5063,7 @@ mod tests {
                 reports_health: false,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -6856,6 +6883,7 @@ mod tests {
             reports_health: true,
             applies_clock_offset: true,
             reports_through: true,
+            accepts_setup_bundles: true,
             clock_samples: VecDeque::new(),
         };
         assert_eq!(e.effective_capacity_vus(), 25);
@@ -7725,6 +7753,7 @@ mod tests {
                 reports_health: false,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -8439,6 +8468,7 @@ mod tests {
                 reports_health,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -8497,6 +8527,7 @@ mod tests {
                 reports_health: true,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -8541,6 +8572,7 @@ mod tests {
                 reports_health: false,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -9272,6 +9304,7 @@ mod tests {
                 reports_health: false,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -9341,6 +9374,52 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(coord.pool_workers_without_body(&ids).await, vec!["old-b"]);
+    }
+
+    #[tokio::test]
+    async fn pool_workers_without_bundles_lists_only_old_ones() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db);
+        let (t1, _r1) = fake_tx();
+        let (t2, _r2) = fake_tx();
+        let (t3, _r3) = fake_tx();
+        coord
+            .pool_register_idle_with(
+                "old-z",
+                t1,
+                10,
+                "h".into(),
+                false,
+                WorkerCaps {
+                    accepts_setup_bundles: false,
+                    ..WorkerCaps::CURRENT
+                },
+            )
+            .await;
+        coord
+            .pool_register_idle_with("new", t2, 10, "h".into(), false, WorkerCaps::CURRENT)
+            .await;
+        coord
+            .pool_register_idle_with(
+                "old-a",
+                t3,
+                10,
+                "h".into(),
+                false,
+                WorkerCaps {
+                    accepts_setup_bundles: false,
+                    ..WorkerCaps::CURRENT
+                },
+            )
+            .await;
+        let ids: Vec<String> = ["old-z", "new", "old-a", "gone"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            coord.pool_workers_without_bundles(&ids).await,
+            vec!["old-a", "old-z"]
+        );
     }
 
     fn clock_s(offset_ms: i64, rtt_ms: i64, at_ms: i64) -> clock::ClockSample {
@@ -9636,6 +9715,7 @@ mod tests {
                     reports_health: true,
                     applies_clock_offset: true,
                     reports_through: false,
+                    accepts_setup_bundles: false,
                 })),
             })
             .await
@@ -9752,6 +9832,7 @@ mod tests {
                 reports_health: false,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -9901,6 +9982,7 @@ mod tests {
                 reports_health: true,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -9957,6 +10039,7 @@ mod tests {
                 reports_health: true,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await
@@ -10022,6 +10105,7 @@ mod tests {
                 reports_health: false,
                 applies_clock_offset: false,
                 reports_through: false,
+                accepts_setup_bundles: false,
             })),
         })
         .await

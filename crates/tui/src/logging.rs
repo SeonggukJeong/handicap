@@ -74,7 +74,9 @@ pub fn init(dir: &Path, file_name: &str) -> anyhow::Result<PathBuf> {
         return Ok(p.clone());
     }
     let (file, path) = open_log(dir, file_name)?;
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = handicap_controller::quiet_cookie_log(
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+    );
     tracing_subscriber::fmt()
         .with_writer(Mutex::new(file))
         .with_ansi(false)

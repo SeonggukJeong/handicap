@@ -50,6 +50,7 @@ fn run_assignment_env_field_exists() {
         data_bindings: vec![],
         wants_health: false,
         wants_reported_through: false,
+        setup_bundle_count: 0,
     };
     assert_eq!(
         a.env.get("BASE_URL").map(String::as_str),
@@ -104,6 +105,7 @@ fn profile_stages_round_trip() {
         data_bindings: vec![],
         wants_health: false,
         wants_reported_through: false,
+        setup_bundle_count: 0,
     };
 
     // encode → decode round-trip
@@ -174,4 +176,64 @@ fn clock_offset_round_trips() {
     };
     let back = RunAssignment::decode(old.encode_to_vec().as_slice()).unwrap();
     assert_eq!(back.clock_offset_ms, None);
+}
+
+/// 새 칸(Register 11, RunAssignment 14)이 기본값이면 와이어에 나가지 않는다 —
+/// 비교 바이트는 새 칸이 없던 때의 고정 리터럴이다. 칸이 없는 옛 바이트는 false·0.
+#[test]
+fn bundle_fields_default_to_absent() {
+    use handicap_proto::v1::Register;
+
+    let reg = Register {
+        worker_id: "w".into(),
+        ..Default::default()
+    };
+    assert_eq!(reg.encode_to_vec(), [0x0a, 0x01, b'w']);
+    let asg = RunAssignment {
+        run_id: "r".into(),
+        ..Default::default()
+    };
+    assert_eq!(asg.encode_to_vec(), [0x0a, 0x01, b'r']);
+
+    let old_reg = Register::decode([0x0a, 0x01, b'w'].as_slice()).unwrap();
+    assert!(!old_reg.accepts_setup_bundles);
+    let old_asg = RunAssignment::decode([0x0a, 0x01, b'r'].as_slice()).unwrap();
+    assert_eq!(old_asg.setup_bundle_count, 0);
+
+    // 칸 번호: Register 11 = 태그 0x58, RunAssignment 14 = 태그 0x70.
+    let on = Register {
+        accepts_setup_bundles: true,
+        ..Default::default()
+    };
+    assert_eq!(on.encode_to_vec(), [0x58, 0x01]);
+    let three = RunAssignment {
+        setup_bundle_count: 3,
+        ..Default::default()
+    };
+    assert_eq!(three.encode_to_vec(), [0x70, 0x03]);
+}
+
+/// `ServerMessage.setup_bundle_batch = 6`, 묶음·쿠키 왕복.
+#[test]
+fn setup_bundle_batch_round_trips() {
+    use handicap_proto::v1::server_message::Payload;
+    use handicap_proto::v1::{ServerMessage, SetCookie, SetupBundle, SetupBundleBatch};
+
+    let msg = ServerMessage {
+        payload: Some(Payload::SetupBundleBatch(SetupBundleBatch {
+            run_id: "r".into(),
+            bundles: vec![SetupBundle {
+                values: HashMap::from([("token".to_string(), "t1".to_string())]),
+                cookies: vec![SetCookie {
+                    url: "http://h/".into(),
+                    header: b"sid=1; Path=/".to_vec(),
+                }],
+            }],
+        })),
+    };
+    let bytes = msg.encode_to_vec();
+    // 칸 6, 길이 구분 = 태그 0x32.
+    assert_eq!(bytes[0], 0x32);
+    let back = ServerMessage::decode(bytes.as_slice()).unwrap();
+    assert_eq!(back, msg);
 }

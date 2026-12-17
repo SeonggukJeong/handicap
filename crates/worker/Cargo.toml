@@ -26,3 +26,4 @@ sysinfo = { workspace = true }
 [dev-dependencies]
 prost.workspace = true
 hdrhistogram.workspace = true
+wiremock.workspace = true

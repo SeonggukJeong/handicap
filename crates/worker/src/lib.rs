@@ -9,7 +9,7 @@ use anyhow::Context;
 use clap::Args as ClapArgs;
 use handicap_engine::{
     BindingPolicy, DataSet, EngineError, MetricFlush, RampDown, RunClock, RunPlan, Scenario,
-    run_scenario, run_scenario_open_loop, run_scenario_vu_curve,
+    SetupBundle, run_scenario, run_scenario_open_loop, run_scenario_vu_curve,
 };
 use handicap_proto::run_duration_secs;
 use handicap_proto::v1 as pb;
@@ -20,7 +20,7 @@ use handicap_worker_core::pool_status::{
 };
 use handicap_worker_core::{
     RegisterOpts, RetryPolicy, WorkerError, WorkerLink, connect_and_register_opts,
-    connect_with_backoff, load_datasets,
+    connect_with_backoff, load_datasets, load_setup_bundles,
 };
 use pb::server_message::Payload as ServerPayload;
 use pb::worker_message::Payload as WorkerPayload;
@@ -62,10 +62,47 @@ pub struct WorkerArgs {
 /// fresh process, but keeping init out of `run()` makes that structural).
 pub fn init_worker_tracing() {
     tracing_subscriber::fmt()
-        .with_env_filter(
+        .with_env_filter(quiet_cookie_log(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
+        ))
         .init();
+}
+
+/// 필터에 쿠키 라이브러리 로그를 `info`로 묶는 지시문을 더한다 — 쿠키 값이 `debug`에 남지 않게.
+pub fn quiet_cookie_log(base: EnvFilter) -> EnvFilter {
+    base.add_directive(
+        handicap_engine::QUIET_COOKIE_LOG
+            .parse()
+            .expect("valid directive"),
+    )
+}
+
+/// 부하를 시작하기 전에 끝내는 길(데이터셋·준비 결과 적재 중 중단/실패): 마지막 `RunStatus`를 보내고
+/// 스트림을 정리한다. `Aborted`는 정상 종료라 `shutdown`을 세운다(끊김이 debug로 찍힌다). `Failed`는
+/// 이미 끊긴 진짜 비정상이라 세우지 않는다(warn 유지, worker-core CLAUDE.md).
+/// `signal_task`는 호출자 소유라 여기서 건드리지 않는다.
+async fn finish_before_load(
+    tx: mpsc::Sender<WorkerMessage>,
+    shutdown: &std::sync::atomic::AtomicBool,
+    inbound_fwd: handicap_worker_core::client::ForwarderTask,
+    run_id: &str,
+    status: pb::run_status::Phase,
+    message: String,
+) -> anyhow::Result<()> {
+    if status == pb::run_status::Phase::Aborted {
+        shutdown.store(true, Ordering::Relaxed);
+    }
+    let msg = WorkerMessage {
+        payload: Some(WorkerPayload::RunStatus(RunStatus {
+            run_id: run_id.to_string(),
+            phase: status as i32,
+            message,
+        })),
+    };
+    let _ = tx.send(msg).await;
+    drop(tx);
+    let _ = tokio::time::timeout(Duration::from_secs(2), inbound_fwd).await;
+    Ok(())
 }
 
 /// Spawn the SIGTERM handler task. Installs the signal handler BEFORE
@@ -211,40 +248,77 @@ async fn execute_assignment(
                 })
                 .collect(),
             Err(WorkerError::Cancelled) => {
-                // Abort/SIGTERM during loading: report Aborted + clean shutdown
-                // (mirror the end-of-main shutdown sequence).
                 info!(run_id = %run_id, "aborted during dataset load");
-                shutdown.store(true, Ordering::Relaxed);
-                let msg = WorkerMessage {
-                    payload: Some(WorkerPayload::RunStatus(RunStatus {
-                        run_id: run_id.clone(),
-                        phase: pb::run_status::Phase::Aborted as i32,
-                        message: String::new(),
-                    })),
-                };
-                let _ = tx.send(msg).await;
-                drop(tx);
-                let _ = tokio::time::timeout(Duration::from_secs(2), inbound_fwd).await;
-                // signal_task is NOT aborted here — caller owns it.
-                return Ok(());
+                return finish_before_load(
+                    tx,
+                    &shutdown,
+                    inbound_fwd,
+                    &run_id,
+                    pb::run_status::Phase::Aborted,
+                    String::new(),
+                )
+                .await;
             }
             Err(e) => {
-                // Stream closed early (e.g. controller crash mid-stream): report
-                // Failed + clean shutdown so the run doesn't sit "running".
+                // Stream closed early (e.g. controller crash mid-stream).
                 let emsg = e.to_string();
                 tracing::warn!(run_id = %run_id, error = %emsg, "dataset load failed");
-                let msg = WorkerMessage {
-                    payload: Some(WorkerPayload::RunStatus(RunStatus {
-                        run_id: run_id.clone(),
-                        phase: pb::run_status::Phase::Failed as i32,
-                        message: emsg,
-                    })),
-                };
-                let _ = tx.send(msg).await;
-                drop(tx);
-                let _ = tokio::time::timeout(Duration::from_secs(2), inbound_fwd).await;
-                // signal_task is NOT aborted here — caller owns it.
-                return Ok(());
+                return finish_before_load(
+                    tx,
+                    &shutdown,
+                    inbound_fwd,
+                    &run_id,
+                    pb::run_status::Phase::Failed,
+                    emsg,
+                )
+                .await;
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    // 준비 결과 벌(setup-share): 데이터셋 행 뒤, `abort_listener`가 `inbound_rx`를 가져가기 전.
+    // 0이면 기다리지 않는다(옛 컨트롤러·키 없는 run).
+    let setup_bundles = if assignment.setup_bundle_count > 0 {
+        info!(
+            bundles = assignment.setup_bundle_count,
+            run_id = %run_id,
+            "receiving setup bundles before run"
+        );
+        match load_setup_bundles(
+            &mut inbound_rx,
+            assignment.setup_bundle_count,
+            &run_id,
+            &run_cancel,
+        )
+        .await
+        {
+            Ok(b) => b,
+            Err(WorkerError::Cancelled) => {
+                info!(run_id = %run_id, "aborted during setup bundle load");
+                return finish_before_load(
+                    tx,
+                    &shutdown,
+                    inbound_fwd,
+                    &run_id,
+                    pb::run_status::Phase::Aborted,
+                    String::new(),
+                )
+                .await;
+            }
+            Err(e) => {
+                let emsg = e.to_string();
+                tracing::warn!(run_id = %run_id, error = %emsg, "setup bundle load failed");
+                return finish_before_load(
+                    tx,
+                    &shutdown,
+                    inbound_fwd,
+                    &run_id,
+                    pb::run_status::Phase::Failed,
+                    emsg,
+                )
+                .await;
             }
         }
     } else {
@@ -261,6 +335,7 @@ async fn execute_assignment(
         env,
         datasets,
         run_clock,
+        setup_bundles,
     );
     info!(
         vus = plan.vus,
@@ -756,6 +831,7 @@ fn to_run_plan(
     env: BTreeMap<String, String>,
     data_bindings: Vec<Arc<DataSet>>,
     clock: RunClock,
+    setup_bundles: Vec<Arc<SetupBundle>>,
 ) -> RunPlan {
     RunPlan {
         clock,
@@ -829,8 +905,8 @@ fn to_run_plan(
             1 => handicap_engine::LatencyBasis::Body,
             _ => handicap_engine::LatencyBasis::Header,
         },
-        // 컨트롤러가 벌을 보내는 배선은 뒤 task가 채운다 — 비면 지금 동작.
-        setup_bundles: Vec::new(),
+        // 로딩은 호출부(`execute_assignment`)가 한다 — 비면 지금 동작.
+        setup_bundles,
     }
 }
 
@@ -1386,9 +1462,18 @@ mod tests {
             BTreeMap::new(),
             vec![],
             RunClock::new(0, Some(1000)),
+            vec![],
         );
         assert!(plan.clock.is_aligned());
-        let plan = to_run_plan(&p, 1, 0, BTreeMap::new(), vec![], RunClock::default());
+        let plan = to_run_plan(
+            &p,
+            1,
+            0,
+            BTreeMap::new(),
+            vec![],
+            RunClock::default(),
+            vec![],
+        );
         assert!(!plan.clock.is_aligned());
     }
 
@@ -1399,7 +1484,15 @@ mod tests {
                 latency_basis: basis,
                 ..Default::default()
             };
-            to_run_plan(&p, 1, 0, BTreeMap::new(), vec![], RunClock::default())
+            to_run_plan(
+                &p,
+                1,
+                0,
+                BTreeMap::new(),
+                vec![],
+                RunClock::default(),
+                vec![],
+            )
         };
         assert_eq!(
             plan_of(1).latency_basis,
@@ -1601,6 +1694,70 @@ mod tests {
         let d = format!("{t:?}");
         assert!(!d.contains("s3cret-token"), "{d}");
         assert!(d.contains("[REDACTED]"), "{d}");
+    }
+
+    /// 약속한 벌보다 적게 받고 스트림이 닫히면 부하 없이 Failed 하나로 끝난다.
+    #[tokio::test]
+    async fn short_bundles_fail_before_load() {
+        use handicap_worker_core::client::ForwarderTask;
+        use wiremock::matchers::any;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let yaml = format!(
+            "version: 1\nname: short\nsteps:\n  - id: s1\n    name: s1\n    type: http\n    request:\n      method: GET\n      url: \"{}/x\"\n",
+            server.uri()
+        );
+        let assignment = pb::RunAssignment {
+            run_id: "r".into(),
+            scenario_yaml: yaml,
+            profile: Some(pb::Profile {
+                vus: 1,
+                duration_seconds: 5,
+                ..Default::default()
+            }),
+            vu_count: 1,
+            setup_bundle_count: 2,
+            ..Default::default()
+        };
+        let (tx, mut out_rx) = mpsc::channel::<WorkerMessage>(8);
+        let (in_tx, inbound_rx) = mpsc::channel::<pb::ServerMessage>(8);
+        in_tx
+            .send(pb::ServerMessage {
+                payload: Some(ServerPayload::SetupBundleBatch(pb::SetupBundleBatch {
+                    run_id: "r".into(),
+                    bundles: vec![pb::SetupBundle::default()],
+                })),
+            })
+            .await
+            .unwrap();
+        drop(in_tx);
+        let link = WorkerLink {
+            tx,
+            assignment,
+            inbound_rx,
+            inbound_fwd: ForwarderTask::new(tokio::spawn(async {})),
+            shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        execute_assignment(link, "w".into(), CancellationToken::new())
+            .await
+            .unwrap();
+
+        let mut sent = Vec::new();
+        while let Some(m) = out_rx.recv().await {
+            sent.push(m);
+        }
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let Some(WorkerPayload::RunStatus(st)) = &sent[0].payload else {
+            panic!("RunStatus가 아니다: {sent:?}");
+        };
+        assert_eq!(st.phase, pb::run_status::Phase::Failed as i32);
+        assert_eq!(st.message, "setup bundles incomplete: got 1 of 2");
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
     }
 
     /// `yaml_name`은 YAML 값 그대로(큰따옴표 이스케이프 가능).
@@ -2131,6 +2288,7 @@ mod tests {
         let env = BTreeMap::from([("E".to_string(), "1".to_string())]);
         let ds = c1_dataset();
         let given_clock = RunClock::new(0, Some(1000));
+        let given_bundle = Arc::new(handicap_engine::SetupBundle::default());
         let plan = to_run_plan(
             &c1_pb_profile(),
             233,
@@ -2138,6 +2296,7 @@ mod tests {
             env.clone(),
             vec![Arc::clone(&ds)],
             given_clock,
+            vec![Arc::clone(&given_bundle)],
         );
 
         let RunPlan {
@@ -2164,7 +2323,11 @@ mod tests {
             clock,
         } = plan;
         assert_eq!(clock, given_clock, "clock");
-        assert!(setup_bundles.is_empty(), "벌은 아직 와이어로 오지 않는다");
+        assert_eq!(setup_bundles.len(), 1, "setup_bundles.len");
+        assert!(
+            Arc::ptr_eq(&setup_bundles[0], &given_bundle),
+            "벌은 같은 Arc를 그대로 전달해야 한다"
+        );
 
         assert_eq!(
             vus, 233,
@@ -2252,7 +2415,15 @@ mod tests {
             connect_timeout_seconds: None,
             latency_basis: 0,
         };
-        let plan = to_run_plan(&p, 0, 0, BTreeMap::new(), vec![], RunClock::default());
+        let plan = to_run_plan(
+            &p,
+            0,
+            0,
+            BTreeMap::new(),
+            vec![],
+            RunClock::default(),
+            vec![],
+        );
 
         assert_eq!(plan.stages, None, "빈 stages → None");
         assert_eq!(plan.vu_stages, None, "빈 vu_stages → None");
@@ -2284,7 +2455,15 @@ mod tests {
     fn c3_worker_ramp_down_immediate_maps_to_immediate() {
         let mut p = c1_pb_profile();
         p.ramp_down_immediate = true;
-        let plan = to_run_plan(&p, 1, 0, BTreeMap::new(), vec![], RunClock::default());
+        let plan = to_run_plan(
+            &p,
+            1,
+            0,
+            BTreeMap::new(),
+            vec![],
+            RunClock::default(),
+            vec![],
+        );
         assert_eq!(plan.ramp_down, RampDown::Immediate, "true → Immediate");
         // 다른 bool이 이 자리를 대신 채우고 있지 않은지 교차 확인.
         assert!(plan.measure_phases, "measure_phases는 여전히 true");
@@ -2296,7 +2475,15 @@ mod tests {
     fn c4_worker_http_timeout_zero_falls_back_to_30s() {
         let mut p = c1_pb_profile();
         p.http_timeout_seconds = 0;
-        let plan = to_run_plan(&p, 1, 0, BTreeMap::new(), vec![], RunClock::default());
+        let plan = to_run_plan(
+            &p,
+            1,
+            0,
+            BTreeMap::new(),
+            vec![],
+            RunClock::default(),
+            vec![],
+        );
         assert_eq!(plan.http_timeout, Duration::from_secs(30));
     }
 }

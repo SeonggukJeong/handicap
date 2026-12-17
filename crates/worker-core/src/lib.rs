@@ -13,6 +13,7 @@ pub mod reconnect;
 
 pub use client::{
     RegisterOpts, WorkerLink, connect_and_register, connect_and_register_opts, load_datasets,
+    load_setup_bundles,
 };
 pub use error::WorkerError;
 pub use reconnect::{

@@ -62,6 +62,13 @@ impl std::future::Future for ForwarderTask {
     }
 }
 
+impl ForwarderTask {
+    /// 손으로 만든 `WorkerLink`(테스트)가 쓴다.
+    pub fn new(handle: tokio::task::JoinHandle<()>) -> Self {
+        Self(handle)
+    }
+}
+
 impl Drop for ForwarderTask {
     fn drop(&mut self) {
         // No-op if the task already finished.
@@ -144,7 +151,8 @@ async fn forward_inbound<S>(
                     }
                     continue;
                 }
-                tracing::debug!(?m.payload, "controller msg");
+                // 종류 이름만: 메시지에는 환경 변수·데이터셋 값·준비 결과 값이 든다.
+                tracing::debug!(payload = payload_name(&m.payload), "controller msg");
                 if fwd_tx.send(m).await.is_err() {
                     // Receiver dropped — main is done; stop forwarding.
                     break;
@@ -192,6 +200,20 @@ fn register_message(
         reports_health: true,
         applies_clock_offset: true,
         reports_through: true,
+        accepts_setup_bundles: true,
+    }
+}
+
+/// 로그에 찍을 메시지 종류 이름. prost 타입의 `Debug`는 값을 다 찍으므로 payload를 `?`로 찍지 않는다.
+fn payload_name(p: &Option<ServerPayload>) -> &'static str {
+    match p {
+        Some(ServerPayload::Assignment(_)) => "assignment",
+        Some(ServerPayload::Abort(_)) => "abort",
+        Some(ServerPayload::Ping(_)) => "ping",
+        Some(ServerPayload::DatasetBatch(_)) => "dataset_batch",
+        Some(ServerPayload::Disconnect(_)) => "disconnect",
+        Some(ServerPayload::SetupBundleBatch(_)) => "setup_bundle_batch",
+        None => "none",
     }
 }
 
@@ -267,22 +289,48 @@ pub async fn connect_and_register_opts(
         None => setup.await?,
     };
     info!(%worker_id, %run_id, "registered with controller");
+    let assignment = wait_for_assignment(&mut inbound, &tx, cancel, opts.on_accepted).await?;
+
+    // Forward all remaining inbound messages through a channel so that
+    // `main` can listen for AbortRun without blocking on the raw gRPC stream.
+    let (fwd_rx, fwd_handle, shutdown) = spawn_forwarder(inbound, &tx, cancel.clone());
+
+    Ok(WorkerLink {
+        tx,
+        assignment,
+        inbound_rx: fwd_rx,
+        inbound_fwd: fwd_handle,
+        shutdown,
+    })
+}
+
+/// Wait for the first RunAssignment, answering heartbeat Pings while we wait.
+/// Pool idle workers block here until the controller pushes an assignment; the
+/// reaper pings them periodically, so a single-shot wait would error on the
+/// first Ping. Legacy (run_id present) gets the assignment as the first message
+/// → returns immediately → byte-identical. (R2/R2b)
+///
+/// `on_accepted` fires exactly once, on the first `Ping` or the `Assignment`.
+/// 배정 아닌 메시지는 종류 이름만 로그에 남긴다(값이 든 메시지가 올 수 있다).
+async fn wait_for_assignment<S>(
+    inbound: &mut S,
+    tx: &mpsc::Sender<WorkerMessage>,
+    cancel: &CancellationToken,
+    on_accepted: Option<&(dyn Fn() + Send + Sync)>,
+) -> Result<RunAssignment, WorkerError>
+where
+    S: futures::Stream<Item = Result<ServerMessage, tonic::Status>> + Unpin,
+{
     let mut accepted = false;
     let mut fire_accepted = || {
         if !accepted {
             accepted = true;
-            if let Some(cb) = opts.on_accepted {
+            if let Some(cb) = on_accepted {
                 cb();
             }
         }
     };
-
-    // Wait for the first RunAssignment, answering heartbeat Pings while we wait.
-    // Pool idle workers block here until the controller pushes an assignment; the
-    // reaper pings them periodically, so a single-shot wait would error on the
-    // first Ping. Legacy (run_id present) gets the assignment as the first message
-    // → loop breaks immediately → byte-identical. (R2/R2b)
-    let assignment = loop {
+    loop {
         let next = tokio::select! {
             _ = cancel.cancelled() => return Err(WorkerError::Cancelled),
             m = inbound.next() => m,
@@ -291,7 +339,7 @@ pub async fn connect_and_register_opts(
             Some(Ok(msg)) => match msg.payload {
                 Some(ServerPayload::Assignment(a)) => {
                     fire_accepted();
-                    break a;
+                    return Ok(a);
                 }
                 Some(ServerPayload::Ping(p)) => {
                     let recv_ms = crate::clock::stamp_now();
@@ -309,7 +357,10 @@ pub async fn connect_and_register_opts(
                     return Err(WorkerError::Cancelled);
                 }
                 other => {
-                    warn!(?other, "expected RunAssignment, got something else");
+                    warn!(
+                        payload = payload_name(&other),
+                        "expected RunAssignment, got something else"
+                    );
                     if let Some(ServerPayload::Abort(a)) = other {
                         return Err(WorkerError::AbortedBeforeAssignment {
                             reason: crate::pool_status::sanitize_clip(
@@ -324,19 +375,58 @@ pub async fn connect_and_register_opts(
             Some(Err(e)) => return Err(WorkerError::from(e)),
             None => return Err(WorkerError::NoAssignment),
         }
-    };
+    }
+}
 
-    // Forward all remaining inbound messages through a channel so that
-    // `main` can listen for AbortRun without blocking on the raw gRPC stream.
-    let (fwd_rx, fwd_handle, shutdown) = spawn_forwarder(inbound, &tx, cancel.clone());
-
-    Ok(WorkerLink {
-        tx,
-        assignment,
-        inbound_rx: fwd_rx,
-        inbound_fwd: fwd_handle,
-        shutdown,
-    })
+/// 컨트롤러가 약속한 준비 결과 벌 `expected`개를 받은 순서대로 모은다. 데이터셋 행을 다 받은 뒤,
+/// 엔진 시작 전에 부른다. 이 run의 `Abort`나 `cancel`은 `Cancelled`, 약속보다 적게 받고 스트림이
+/// 닫히면 `SetupBundlesIncomplete`. 다른 run의 묶음·약속을 넘는 벌·Ping 등은 버린다.
+/// `expected == 0`이면 채널을 읽지 않고 바로 돌려준다. 받은 값은 복제하지 않고 옮겨 담는다.
+pub async fn load_setup_bundles(
+    inbound_rx: &mut mpsc::Receiver<ServerMessage>,
+    expected: u32,
+    run_id: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<Arc<handicap_engine::SetupBundle>>, WorkerError> {
+    let mut out: Vec<Arc<handicap_engine::SetupBundle>> = Vec::with_capacity(expected as usize);
+    while (out.len() as u32) < expected {
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(WorkerError::Cancelled),
+            msg = inbound_rx.recv() => match msg {
+                Some(sm) => match sm.payload {
+                    Some(ServerPayload::SetupBundleBatch(b)) if b.run_id == run_id => {
+                        for bundle in b.bundles {
+                            if out.len() as u32 >= expected {
+                                break;
+                            }
+                            out.push(Arc::new(handicap_engine::SetupBundle {
+                                values: Arc::new(bundle.values.into_iter().collect()),
+                                cookies: bundle
+                                    .cookies
+                                    .into_iter()
+                                    .map(|c| handicap_engine::SetCookie {
+                                        url: c.url,
+                                        header: c.header,
+                                    })
+                                    .collect(),
+                            }));
+                        }
+                    }
+                    Some(ServerPayload::Abort(a)) if a.run_id == run_id => {
+                        return Err(WorkerError::Cancelled);
+                    }
+                    _ => {} // Ping / 다른 run / 관계없는 메시지
+                },
+                None => {
+                    return Err(WorkerError::SetupBundlesIncomplete {
+                        got: out.len() as u32,
+                        expected,
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Accumulate `DatasetBatch` rows from the inbound stream into per-binding
@@ -782,5 +872,231 @@ mod register_message_tests {
     fn register_message_reports_through() {
         let r = register_message("w", "", 1, "", "h", false);
         assert!(r.reports_through);
+    }
+}
+
+#[cfg(test)]
+mod setup_bundle_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    fn batch(run_id: &str, tags: &[&str]) -> ServerMessage {
+        ServerMessage {
+            payload: Some(ServerPayload::SetupBundleBatch(pb::SetupBundleBatch {
+                run_id: run_id.to_string(),
+                bundles: tags
+                    .iter()
+                    .map(|t| pb::SetupBundle {
+                        values: HashMap::from([("tag".to_string(), t.to_string())]),
+                        cookies: vec![pb::SetCookie {
+                            url: "http://h/".into(),
+                            header: format!("sid={t}").into_bytes(),
+                        }],
+                    })
+                    .collect(),
+            })),
+        }
+    }
+
+    fn tag(b: &handicap_engine::SetupBundle) -> &str {
+        b.values.get("tag").map(String::as_str).unwrap()
+    }
+
+    #[tokio::test]
+    async fn bundles_arrive_in_order_across_batches() {
+        let (tx, mut rx) = mpsc::channel::<ServerMessage>(16);
+        tx.send(batch("r", &["a", "b"])).await.unwrap();
+        tx.send(ServerMessage {
+            payload: Some(ServerPayload::Ping(pb::Ping {
+                nonce: 1,
+                sent_ms: 0,
+            })),
+        })
+        .await
+        .unwrap();
+        tx.send(batch("other", &["x"])).await.unwrap();
+        tx.send(batch("r", &["c"])).await.unwrap();
+        let out = load_setup_bundles(&mut rx, 3, "r", &CancellationToken::new())
+            .await
+            .unwrap();
+        let tags: Vec<&str> = out.iter().map(|b| tag(b)).collect();
+        assert_eq!(tags, ["a", "b", "c"]);
+        assert_eq!(out[0].cookies.len(), 1);
+        assert_eq!(out[0].cookies[0].header, b"sid=a");
+        assert_eq!(out[0].cookies[0].url, "http://h/");
+    }
+
+    #[tokio::test]
+    async fn bundles_beyond_the_promise_are_dropped() {
+        let (tx, mut rx) = mpsc::channel::<ServerMessage>(16);
+        tx.send(batch("r", &["a", "b", "c"])).await.unwrap();
+        let out = load_setup_bundles(&mut rx, 2, "r", &CancellationToken::new())
+            .await
+            .unwrap();
+        let tags: Vec<&str> = out.iter().map(|b| tag(b)).collect();
+        assert_eq!(tags, ["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn bundles_abort_is_cancelled() {
+        let (tx, mut rx) = mpsc::channel::<ServerMessage>(16);
+        tx.send(batch("r", &["a"])).await.unwrap();
+        tx.send(ServerMessage {
+            payload: Some(ServerPayload::Abort(pb::AbortRun {
+                run_id: "r".into(),
+                reason: String::new(),
+            })),
+        })
+        .await
+        .unwrap();
+        let err = load_setup_bundles(&mut rx, 3, "r", &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, WorkerError::Cancelled), "{err:?}");
+
+        // 취소 토큰도 같다.
+        let (_tx2, mut rx2) = mpsc::channel::<ServerMessage>(1);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = load_setup_bundles(&mut rx2, 1, "r", &cancel)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, WorkerError::Cancelled), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn bundles_stream_close_reports_counts() {
+        let (tx, mut rx) = mpsc::channel::<ServerMessage>(16);
+        tx.send(batch("r", &["a"])).await.unwrap();
+        drop(tx);
+        let err = load_setup_bundles(&mut rx, 3, "r", &CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                WorkerError::SetupBundlesIncomplete {
+                    got: 1,
+                    expected: 3
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "setup bundles incomplete: got 1 of 3");
+    }
+
+    #[tokio::test]
+    async fn zero_bundles_do_not_wait() {
+        // 채널은 열린 채 비어 있다 — 기다리면 이 테스트는 멈춘다.
+        let (_tx, mut rx) = mpsc::channel::<ServerMessage>(1);
+        let out = tokio::time::timeout(
+            Duration::from_secs(1),
+            load_setup_bundles(&mut rx, 0, "r", &CancellationToken::new()),
+        )
+        .await
+        .expect("0 bundles must not wait")
+        .unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn register_message_accepts_bundles() {
+        let r = register_message("w", "r", 1, "", "h", false);
+        assert!(r.accepts_setup_bundles);
+    }
+
+    /// 이벤트의 이름·필드를 모두 글자로 모으는 subscriber.
+    struct FieldCapture(Arc<Mutex<String>>);
+    struct Collect<'a>(&'a mut String);
+    impl tracing::field::Visit for Collect<'_> {
+        fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+            self.0.push_str(&format!("{}={:?} ", f.name(), v));
+        }
+    }
+    impl tracing::Subscriber for FieldCapture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut s = self.0.lock().unwrap();
+            event.record(&mut Collect(&mut s));
+            s.push('\n');
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    fn secret_batch() -> ServerMessage {
+        ServerMessage {
+            payload: Some(ServerPayload::SetupBundleBatch(pb::SetupBundleBatch {
+                run_id: "r".into(),
+                bundles: vec![pb::SetupBundle {
+                    values: HashMap::from([("k".to_string(), "SECRET_V".to_string())]),
+                    cookies: vec![pb::SetCookie {
+                        url: "http://SECRET_V/".into(),
+                        header: b"sid=SECRET_V".to_vec(),
+                    }],
+                }],
+            })),
+        }
+    }
+
+    fn secret_dataset() -> ServerMessage {
+        ServerMessage {
+            payload: Some(ServerPayload::DatasetBatch(pb::DatasetBatch {
+                run_id: "r".into(),
+                rows: vec![pb::DatasetRow {
+                    values: HashMap::from([("k".to_string(), "SECRET_V".to_string())]),
+                }],
+                binding_index: 0,
+            })),
+        }
+    }
+
+    #[test]
+    fn inbound_logs_never_contain_payload_values() {
+        let text = Arc::new(Mutex::new(String::new()));
+        let guard = tracing::subscriber::set_default(FieldCapture(text.clone()));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // 전달 펌프: 값이 든 두 종류.
+            let (fwd_tx, _fwd_rx) = mpsc::channel::<ServerMessage>(8);
+            let (out_tx, _out_rx) = mpsc::channel::<WorkerMessage>(8);
+            forward_inbound(
+                tokio_stream::iter(vec![Ok(secret_batch()), Ok(secret_dataset())]),
+                fwd_tx,
+                Arc::new(AtomicBool::new(false)),
+                out_tx.downgrade(),
+                CancellationToken::new(),
+            )
+            .await;
+            // 배정 기다리기: 배정 아닌 메시지가 먼저 온다.
+            let mut stream = tokio_stream::iter(vec![Ok::<_, tonic::Status>(secret_batch())]);
+            let (tx, _rx) = mpsc::channel::<WorkerMessage>(8);
+            let err = wait_for_assignment(&mut stream, &tx, &CancellationToken::new(), None)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, WorkerError::NoAssignment), "{err:?}");
+        });
+        drop(guard);
+        let text = text.lock().unwrap().clone();
+        assert!(!text.contains("SECRET_V"), "값이 로그에 나왔다: {text}");
+        assert!(text.contains("setup_bundle_batch"), "{text}");
+        assert!(text.contains("dataset_batch"), "{text}");
+    }
+
+    #[test]
+    fn payload_name_covers_every_kind() {
+        assert_eq!(payload_name(&None), "none");
+        assert_eq!(payload_name(&secret_batch().payload), "setup_bundle_batch");
+        assert_eq!(payload_name(&secret_dataset().payload), "dataset_batch");
     }
 }

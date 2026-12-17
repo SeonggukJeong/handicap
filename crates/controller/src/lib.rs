@@ -31,3 +31,26 @@ pub mod steady;
 pub mod store;
 pub mod validity;
 pub mod worker_health;
+
+/// 필터에 쿠키 라이브러리 로그를 `info`로 묶는 지시문을 더한다 — 쿠키 값이 `debug`에 남지 않게.
+/// 컨트롤러 바이너리와 TUI가 로그 구독자를 설치할 때 쓴다(부하기는 `handicap_worker::quiet_cookie_log`).
+pub fn quiet_cookie_log(base: tracing_subscriber::EnvFilter) -> tracing_subscriber::EnvFilter {
+    base.add_directive(
+        handicap_engine::QUIET_COOKIE_LOG
+            .parse()
+            .expect("valid directive"),
+    )
+}
+
+#[cfg(test)]
+mod quiet_cookie_log_tests {
+    use tracing_subscriber::EnvFilter;
+
+    #[test]
+    fn quiet_cookie_log_adds_cookie_store_directive() {
+        let f = super::quiet_cookie_log(EnvFilter::new("debug"));
+        let s = f.to_string();
+        assert!(s.contains("cookie_store=info"), "{s}");
+        assert!(s.contains("debug"), "{s}");
+    }
+}

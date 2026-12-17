@@ -52,6 +52,7 @@ async fn first_message(token: &str) -> ServerMessage {
             reports_health: false,
             applies_clock_offset: false,
             reports_through: false,
+            accepts_setup_bundles: false,
         })),
     })
     .await

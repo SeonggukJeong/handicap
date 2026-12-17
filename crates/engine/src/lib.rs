@@ -27,6 +27,11 @@ pub mod status_rule;
 pub mod template;
 pub mod trace;
 
+/// 로그 필터에 더하는 지시문. 쿠키 라이브러리(`cookie_store`)는 `Secure`가 아닌 쿠키를 값까지
+/// `debug!`로 찍으므로(`RUST_LOG=debug`에서 세션 쿠키가 로그에 남는다) `info`로 묶는다.
+/// 로그 구독자를 설치하는 곳(컨트롤러·부하기·TUI)이 쓴다.
+pub const QUIET_COOKIE_LOG: &str = "cookie_store=info";
+
 pub use aggregator::{
     ActiveVuSample, Aggregator, BranchStat, ErrorKindStat, GroupStat, LOOP_EXIT_PASS_CAP,
     LOOP_SPLIT_PASS_SAMPLE_CAP, LoopExitOutcome, LoopExitStat, LoopSplitClass, LoopStat,

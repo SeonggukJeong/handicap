@@ -78,6 +78,7 @@ async fn old_worker_or_no_clock_has_no_edge() {
     let old = Caps {
         applies_clock_offset: true,
         reports_through: false,
+        accepts_setup_bundles: true,
     };
     let (env, a, b, run_id, _) = pool_run(old, true).await;
     for _ in 0..6 {
