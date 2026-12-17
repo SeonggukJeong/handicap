@@ -3,6 +3,8 @@
 mod common;
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -12,6 +14,10 @@ use handicap_controller::store::datasets;
 use handicap_proto::v1 as pb;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sqlx::Sqlite;
+use sqlx::pool::PoolConnection;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -399,6 +405,104 @@ enum CutAt {
     AfterReservation,
 }
 
+/// 답을 받기 전에 끊을 수 있는 POST 하나.
+struct CutRequest(TcpStream);
+
+impl CutRequest {
+    async fn post(env: &Env, path: &str, body: &str) -> CutRequest {
+        let addr = env.rest_base.strip_prefix("http://").unwrap();
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(body.as_bytes()).await.unwrap();
+        CutRequest(stream)
+    }
+
+    /// 보내는 쪽을 닫고 서버가 연결을 버릴 때까지 기다린다. 서버는 연결과 함께 그 요청의 처리도
+    /// 버린다. 서버가 끊김을 알아채지 못하면 시간 초과로 실패한다.
+    async fn cut(mut self) {
+        self.0.shutdown().await.unwrap();
+        let mut got = Vec::new();
+        // 닫힘은 EOF로도 연결 초기화 오류로도 온다.
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.0.read_to_end(&mut got))
+            .await
+            .expect("서버가 끊김을 알아채지 못했다");
+        assert!(got.is_empty(), "끊기 전에 이미 답했다");
+    }
+}
+
+type NextConnection = Pin<Box<dyn Future<Output = sqlx::Result<PoolConnection<Sqlite>>> + Send>>;
+
+/// 요청이 풀에 하나 남은 연결을 쥔 채 쓰기 잠금을 기다릴 때까지 기다린다 — 읽기는 연결을 곧
+/// 돌려주지만 잠금을 기다리는 쓰기는 1초가 지나도 돌려주지 않는다. 돌려준 것은 그 연결의 다음
+/// 차례라, 쥐고 있으면 그 쓰기 다음의 DB 호출은 연결을 얻지 못해 선다.
+async fn wait_write_is_stuck(env: &Env) -> NextConnection {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let mut next: NextConnection = Box::pin(env.db.acquire());
+        if tokio::time::timeout(Duration::from_secs(1), &mut next)
+            .await
+            .is_err()
+        {
+            return next;
+        }
+        assert!(Instant::now() < deadline, "요청이 쓰기에 닿지 않았다");
+        drop(next);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// 쓰기 잠금을 쥔 연결과, 풀의 연결 8개 중 하나만 남기도록 붙잡은 나머지 여섯.
+async fn lock_writes(env: &Env) -> (PoolConnection<Sqlite>, Vec<PoolConnection<Sqlite>>) {
+    let mut lock = env.db.acquire().await.unwrap();
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut held = Vec::new();
+    for _ in 0..6 {
+        held.push(env.db.acquire().await.unwrap());
+    }
+    (lock, held)
+}
+
+async fn unlock_writes(lock: &mut PoolConnection<Sqlite>) {
+    sqlx::query("ROLLBACK").execute(&mut **lock).await.unwrap();
+}
+
+/// 중단 요청이 DB를 고친 뒤 부하기에 알리기 전에 끊겨도 부하기는 `Abort`를 받는다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn abort_reaches_worker_after_client_disconnect() {
+    let env = boot(Mode::Pool).await;
+    let login = Login::start(Duration::ZERO, 200).await;
+    let sid = create_login_scenario(&env, &login).await;
+    let ds = accounts(&env, 5).await;
+    // Ping에 답하지 않으면 시계 표본을 쓰는 DB 호출이 없어, 막힌 쓰기는 중단 요청뿐이다.
+    let mut w = HandWorker::connect(&env, "w1", "", "h", Caps::CURRENT, false).await;
+    wait_pool(&env, 1).await;
+    let mut profile = per_row(&ds, json!({ "vus": 10 }));
+    profile.as_object_mut().unwrap().remove("setup_share");
+    let run = start_run(&env, &sid, &profile, false).await;
+    w.next_assignment().await;
+    wait_status(&env, &run, "running").await;
+
+    let (mut lock, held) = lock_writes(&env).await;
+    let request = CutRequest::post(&env, &format!("/api/runs/{run}/abort"), "").await;
+    let next = wait_write_is_stuck(&env).await;
+    request.cut().await;
+    unlock_writes(&mut lock).await;
+    drop((next, held, lock));
+
+    wait_status(&env, &run, "aborted").await;
+    let got = tokio::time::timeout(Duration::from_secs(5), w.aborts.recv())
+        .await
+        .expect("5초 안에 Abort가 오지 않았다");
+    assert_eq!(got.as_deref(), Some(run.as_str()));
+}
+
 /// run 생성 요청을 `at`에 세워 두고 클라이언트 연결을 끊는다. 그래도 run은 시작돼야 한다.
 async fn run_starts_after_client_disconnect(shared: bool, at: CutAt) {
     let env = boot(Mode::Pool).await;
@@ -412,43 +516,21 @@ async fn run_starts_after_client_disconnect(shared: bool, at: CutAt) {
         profile.as_object_mut().unwrap().remove("setup_share");
     }
 
-    let mut lock = env.db.acquire().await.unwrap();
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *lock)
-        .await
-        .unwrap();
-    // 풀의 연결 8개 중 요청이 쓸 하나만 남긴다.
-    let mut held = Vec::new();
-    for _ in 0..6 {
-        held.push(env.db.acquire().await.unwrap());
-    }
-    let client = reqwest::Client::new();
-    let url = format!("{}/api/runs", env.rest_base);
-    let body = json!({ "scenario_id": sid, "profile": profile, "env": {} });
-    let request = tokio::spawn(async move { client.post(url).json(&body).send().await.is_ok() });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    // 요청은 insert에서 마지막 연결을 쥐고 잠금을 기다린다. 그 연결의 다음 차례를 맡아 두면
-    // insert 다음의 DB 호출이 연결을 얻지 못해 선다.
-    let mut next = Box::pin(env.db.acquire());
-    assert!(
-        futures::poll!(&mut next).is_pending(),
-        "요청이 insert에서 기다리고 있지 않다"
-    );
+    let (mut lock, held) = lock_writes(&env).await;
+    let body = json!({ "scenario_id": sid, "profile": profile, "env": {} }).to_string();
+    let request = CutRequest::post(&env, "/api/runs", &body).await;
+    let next = wait_write_is_stuck(&env).await;
     assert_eq!(assigned(&env).await["w1"], None);
     if at == CutAt::AfterReservation {
-        sqlx::query("ROLLBACK").execute(&mut *lock).await.unwrap();
+        unlock_writes(&mut lock).await;
         poll(Duration::from_secs(5), || async {
             assigned(&env).await["w1"].is_some().then_some(())
         })
         .await;
     }
-    assert!(!request.is_finished(), "끊기 전에 이미 답했다");
-    request.abort();
-    let _ = request.await;
-    // 서버가 끊김을 알아챌 틈.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    request.cut().await;
     if at == CutAt::Insert {
-        sqlx::query("ROLLBACK").execute(&mut *lock).await.unwrap();
+        unlock_writes(&mut lock).await;
     }
     drop((next, held, lock));
 

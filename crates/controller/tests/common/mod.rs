@@ -130,6 +130,8 @@ pub struct HandWorker {
     pub assignments: mpsc::UnboundedReceiver<pb::RunAssignment>,
     /// 받은 준비 결과 벌(받은 순서). 값이 든 prost 타입이라 `Debug`로 찍지 말 것.
     pub bundles: mpsc::UnboundedReceiver<pb::SetupBundle>,
+    /// 받은 `Abort`의 run id.
+    pub aborts: mpsc::UnboundedReceiver<String>,
     max_nonce: Arc<AtomicU64>,
     reader: tokio::task::JoinHandle<()>,
 }
@@ -178,6 +180,7 @@ impl HandWorker {
             .into_inner();
         let (a_tx, assignments) = mpsc::unbounded_channel();
         let (b_tx, bundles) = mpsc::unbounded_channel();
+        let (abort_tx, aborts) = mpsc::unbounded_channel();
         let max_nonce = Arc::new(AtomicU64::new(0));
         let reader = {
             let tx = tx.clone();
@@ -209,6 +212,9 @@ impl HandWorker {
                                 let _ = b_tx.send(b);
                             }
                         }
+                        Some(ServerPayload::Abort(a)) => {
+                            let _ = abort_tx.send(a.run_id);
+                        }
                         _ => {}
                     }
                 }
@@ -219,6 +225,7 @@ impl HandWorker {
             tx,
             assignments,
             bundles,
+            aborts,
             max_nonce,
             reader,
         }

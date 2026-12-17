@@ -1020,29 +1020,40 @@ fn spawn_prepare(state: AppState, job: SetupJob) {
     // 예약 목록 사본이 송신자를 쥐므로 부하기 스트림은 `begin_load`가 끝날 때까지 열려 있다.
     let held = job.reserved.workers().to_vec();
     tokio::spawn(async move {
-        if tokio::spawn(prepare_then_load(state.clone(), job))
-            .await
-            .is_ok()
-        {
-            return;
-        }
-        // JoinError에는 패닉 글이 들어 있을 수 있어 싣지 않는다.
-        tracing::error!(%run_id, "setup task panicked");
-        if enqueued.load(Ordering::SeqCst) {
-            state
-                .coord
-                .cancel_dispatch_and_release(&run_id, &held)
-                .await;
-        } else {
-            state.coord.release_pool_reservation(&run_id, &held).await;
-        }
-        if let Err(e) =
-            runs::mark_failed_if_active(&state.db, &run_id, SETUP_INTERNAL_ERROR_MSG).await
-        {
-            tracing::warn!(%run_id, kind = sqlx_error_kind(&e), "run could not be marked failed after setup panic");
-        }
+        let work = tokio::spawn(prepare_then_load(state.clone(), job));
+        watch_setup(&state, &run_id, work, &held, &enqueued).await;
         drop(guard);
     });
+}
+
+/// 준비 작업 `work`가 끝나기를 기다린다. 끝까지 못 갔으면 부하기를 풀고, 패닉이었으면 run을
+/// 실패로 끝낸다. 취소는 런타임이 내려갈 때만 생긴다 — 행은 건드리지 않는다.
+async fn watch_setup(
+    state: &AppState,
+    run_id: &str,
+    work: tokio::task::JoinHandle<()>,
+    held: &[(String, crate::grpc::coordinator::WorkerTx)],
+    enqueued: &AtomicBool,
+) {
+    let Err(e) = work.await else {
+        return;
+    };
+    let panicked = e.is_panic();
+    if panicked {
+        // JoinError에는 패닉 글이 들어 있을 수 있어 싣지 않는다.
+        tracing::error!(%run_id, "setup task panicked");
+    }
+    if enqueued.load(Ordering::SeqCst) {
+        state.coord.cancel_dispatch_and_release(run_id, held).await;
+    } else {
+        state.coord.release_pool_reservation(run_id, held).await;
+    }
+    if !panicked {
+        return;
+    }
+    if let Err(e) = runs::mark_failed_if_active(&state.db, run_id, SETUP_INTERNAL_ERROR_MSG).await {
+        tracing::warn!(%run_id, kind = sqlx_error_kind(&e), "run could not be marked failed after setup panic");
+    }
 }
 
 /// 준비를 실행하고, 성공하면 그 결과로 부하를 시작한다.
@@ -1129,7 +1140,7 @@ async fn fail_after_setup(state: &AppState, run_id: &str, reason: &str) {
         run_id,
         reason,
         ApiError::Internal(anyhow::anyhow!("setup failed")),
-        StartFailedAt::BeforeEnqueue,
+        StartFailedAt::AfterSetup,
     )
     .await;
     if let Err(ApiError::Db(e)) = failed {
@@ -2506,6 +2517,7 @@ pub async fn list_for_scenario(
 const POOL_ASSIGN_FAILED_MSG: &str = "풀 워커 배정 실패(워커 이탈) — 재시도하세요";
 const RUN_START_READ_FAILED_MSG: &str = "실행 시작 확인 중 저장소 읽기에 실패했습니다";
 const RUN_START_INTERNAL_ERROR_MSG: &str = "실행을 시작하다 내부 오류가 발생했습니다";
+const RUN_ABORT_INTERNAL_ERROR_MSG: &str = "실행을 중단하다 내부 오류가 발생했습니다";
 const SETUP_INTERNAL_ERROR_MSG: &str =
     "준비 스텝을 실행하다 내부 오류가 발생하여 부하를 시작하지 못했습니다";
 /// 준비 중인 run을 중단할 때 정리가 끝나기를 기다리는 최대 시간.
@@ -2515,11 +2527,14 @@ const ABORT_SETUP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StartFailedAt {
     BeforeEnqueue,
+    /// `enqueue` 전, 준비 스텝을 실행한 뒤. 사유에 스텝 이름·상태 코드·변수 이름이 있어 로그에
+    /// 싣지 않는다.
+    AfterSetup,
     AfterEnqueue,
 }
 
 /// 생성 실패 처리. 활성 행이면 `failed` + `reason` 뒤 `err`. 이미 `aborted`면 그 행
-/// (`BeforeEnqueue`면 빈 사유에 `ABORT_MSG_NOT_STARTED`를 채운 뒤). 그 밖은 `err`.
+/// (`enqueue` 전이면 빈 사유에 `ABORT_MSG_NOT_STARTED`를 채운 뒤). 그 밖은 `err`.
 async fn fail_run_start(
     coord: &crate::grpc::coordinator::CoordinatorState,
     db: &crate::store::Db,
@@ -2532,16 +2547,20 @@ async fn fail_run_start(
     if runs::mark_failed_if_active(db, run_id, reason).await? {
         return Err(err);
     }
-    if at == StartFailedAt::BeforeEnqueue {
+    if at != StartFailedAt::AfterEnqueue {
         runs::set_abort_reason_if_absent(db, run_id, runs::ABORT_MSG_NOT_STARTED).await?;
     }
     match runs::get(db, run_id).await? {
         Some(row) if row.status == runs::RunStatus::Aborted => {
-            tracing::info!(
-                run_id,
-                reason,
-                "생성 실패 도중 중단된 run — 중단된 행을 돌려준다"
-            );
+            if at == StartFailedAt::AfterSetup {
+                tracing::info!(run_id, "생성 실패 도중 중단된 run — 중단된 행을 돌려준다");
+            } else {
+                tracing::info!(
+                    run_id,
+                    reason,
+                    "생성 실패 도중 중단된 run — 중단된 행을 돌려준다"
+                );
+            }
             Ok(row)
         }
         _ => Err(err),
@@ -2624,9 +2643,19 @@ pub async fn abort_run(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<axum::http::StatusCode, ApiError> {
+    // 클라이언트가 끊기면 이 future는 버려진다 — 행만 `aborted`가 되고 부하기가 `Abort`를 못
+    // 받는 일이 없게 따로 띄운다.
+    tokio::spawn(async move { abort_now(&state, &id).await })
+        .await
+        .map_err(|_| ApiError::Internal(anyhow::anyhow!(RUN_ABORT_INTERNAL_ERROR_MSG)))??;
+    Ok(axum::http::StatusCode::OK)
+}
+
+/// 중단 요청의 본문.
+async fn abort_now(state: &AppState, id: &str) -> Result<(), ApiError> {
     // 가드 UPDATE가 먼저다: 끝난 run의 상태는 덮지 않는다.
-    if !runs::abort_if_active(&state.db, &id).await? {
-        let row = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
+    if !runs::abort_if_active(&state.db, id).await? {
+        let row = runs::get(&state.db, id).await?.ok_or(ApiError::NotFound)?;
         return Err(ApiError::Conflict(format!(
             "run is {} and cannot be aborted",
             row.status.as_str()
@@ -2634,8 +2663,11 @@ pub async fn abort_run(
     }
     // 준비 중이면 통계가 저장되고 부하기가 풀린 뒤에 답한다. `abort`가 준비를 끝내면 표에서
     // 빠지므로 먼저 받아 둔다.
-    let saved = state.coord.setup_saved(&id);
-    let reason = match state.coord.abort(&id).await {
+    let saved = state.coord.setup_saved(id);
+    let outcome = state.coord.abort(id).await;
+    // `Marked`면 부하를 건네는 중이거나 건넨 뒤다: 통계는 이미 저장됐고 `Abort`도 나갔다.
+    let handed_out = matches!(outcome, AbortOutcome::Marked { .. });
+    let reason = match outcome {
         AbortOutcome::NotStarted => Some(runs::ABORT_MSG_NOT_STARTED.to_string()),
         AbortOutcome::Marked {
             registered,
@@ -2643,15 +2675,15 @@ pub async fn abort_run(
         } if registered < expected => Some(runs::abort_msg_partial(registered, expected)),
         _ => None,
     };
-    if let Some(saved) = saved {
+    if let Some(saved) = saved.filter(|_| !handed_out) {
         let _ = tokio::time::timeout(ABORT_SETUP_WAIT, saved.cancelled()).await;
     }
     if let Some(reason) = reason {
-        if let Err(e) = runs::set_abort_reason_if_absent(&state.db, &id, &reason).await {
+        if let Err(e) = runs::set_abort_reason_if_absent(&state.db, id, &reason).await {
             tracing::warn!(run_id = %id, error = %e, "abort reason write failed; run is already aborted");
         }
     }
-    Ok(axum::http::StatusCode::OK)
+    Ok(())
 }
 
 /// Fold a run id (ULID, 26 Crockford chars) into a u32 PRNG seed. Determinism
@@ -5742,8 +5774,10 @@ steps:
                 // 띄운 태스크에서, 메모리만 읽어 본다: 시험 본문은 다른 태스크가 모두 돈 뒤에야
                 // 깨고 DB를 읽으면 차례를 넘기므로, 그 사이에 정리가 끝나 순서를 가르지 못한다.
                 let watched = state.clone();
+                let id = row.id.clone();
                 let held = tokio::spawn(async move {
                     saved.cancelled().await;
+                    assert_run_forgotten(&watched, &id).await;
                     assigned(&watched).await
                 });
                 let held = tokio::time::timeout(Duration::from_secs(10), held)
@@ -5761,6 +5795,115 @@ steps:
                     "{at:?}"
                 );
             }
+        }
+
+        /// 런타임이 내려가며 취소된 준비 작업은 패닉이 아니다 — 부하기만 풀고 행은 그대로 둔다.
+        #[tokio::test]
+        async fn cancelled_setup_task_leaves_the_row() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let scenario = scenario_row(&db, &plain_yaml("http://x")).await;
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            let id = runs::insert(
+                &state.db,
+                &scenario.id,
+                &scenario.yaml,
+                &share_profile("once", 2),
+                &serde_json::json!({}),
+                None,
+            )
+            .await
+            .unwrap()
+            .id;
+            let held = state.coord.reserve_idle_pool(&id, 2).await;
+            assert_eq!(held.len(), 2);
+            let work = tokio::spawn(std::future::pending::<()>());
+            work.abort();
+            let logs = Logs::default();
+            let guard = logs.capture();
+            watch_setup(&state, &id, work, &held, &AtomicBool::new(false)).await;
+            drop(guard);
+            assert!(!logs.text().contains("panicked"), "{}", logs.text());
+            let row = row_of(&state, &id).await;
+            assert_eq!(row.status, RunStatus::Pending);
+            assert_eq!(row.message, None);
+            assert_idle_and_untouched(&state, &mut rxs).await;
+        }
+
+        /// 이 스레드의 로그를 모은다.
+        #[derive(Clone, Default)]
+        struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Logs {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl Logs {
+            fn capture(&self) -> tracing::subscriber::DefaultGuard {
+                let sink = self.clone();
+                tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .with_max_level(tracing::Level::TRACE)
+                        .with_ansi(false)
+                        .with_writer(move || sink.clone())
+                        .finish(),
+                )
+            }
+
+            fn text(&self) -> String {
+                String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+            }
+        }
+
+        /// 준비 실패 글에는 스텝 이름·상태 코드·변수 이름이 있다 — 로그로 나가지 않는다.
+        #[tokio::test]
+        async fn setup_failure_reason_is_not_logged() {
+            const REASON: &str = "준비 스텝 STEP_NAME이 실패했습니다";
+            const ABORTED_LINE: &str = "생성 실패 도중 중단된 run";
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let state = state_with(db, 100).await;
+            let aborted_run = async || {
+                let id = seed_plain_run(&state.db).await;
+                assert!(runs::abort_if_active(&state.db, &id).await.unwrap());
+                id
+            };
+
+            let id = aborted_run().await;
+            let logs = Logs::default();
+            let guard = logs.capture();
+            fail_after_setup(&state, &id, REASON).await;
+            drop(guard);
+            let text = logs.text();
+            assert!(text.contains(ABORTED_LINE) && text.contains(&id), "{text}");
+            assert!(!text.contains("STEP_NAME"), "{text}");
+            let row = row_of(&state, &id).await;
+            assert_eq!(row.message.as_deref(), Some(runs::ABORT_MSG_NOT_STARTED));
+
+            // 고정 글만 넘기는 다른 호출자의 줄에는 사유가 남는다.
+            let id = aborted_run().await;
+            let logs = Logs::default();
+            let guard = logs.capture();
+            let got = fail_run_start(
+                &state.coord,
+                &state.db,
+                &id,
+                "FIXED_TEXT",
+                ApiError::BadRequest("x".into()),
+                StartFailedAt::BeforeEnqueue,
+            )
+            .await;
+            drop(guard);
+            assert!(got.is_ok());
+            let text = logs.text();
+            assert!(
+                text.contains(ABORTED_LINE) && text.contains("FIXED_TEXT"),
+                "{text}"
+            );
         }
 
         #[tokio::test]
@@ -5968,6 +6111,45 @@ steps:
             assert_idle_and_untouched(&state, &mut rxs).await;
             let done = row_of(&state, &row.id).await;
             assert_eq!(done.message.as_deref(), Some(runs::ABORT_MSG_NOT_STARTED));
+        }
+
+        /// 부하를 건네는 동안의 중단은 `saved`를 기다리지 않는다 — `Abort`는 이미 나갔다.
+        #[tokio::test]
+        async fn abort_while_load_is_handed_out_does_not_wait() {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = login_server(token_ok()).await;
+            let scenario = scenario_row(&db, &plain_yaml(&server.uri())).await;
+            let (state, mut rxs) = pool_state_with_two_workers(db).await;
+            let go = Arc::new(Notify::new());
+            let at = install_hook(
+                &state,
+                SetupHookAt::AfterBeginLoad,
+                SetupHookAction::Wait(go.clone()),
+            );
+            let row = spawn(&state, &scenario, &share_profile("once", 2), vec![])
+                .await
+                .unwrap();
+            reached(&at).await;
+            let saved = state.coord.setup_saved(&row.id).expect("아직 건네는 중");
+            let started = Instant::now();
+            abort_api(&state, &row.id).await;
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(1), "{took:?}");
+            assert!(!saved.is_cancelled());
+            assert!(setup_totals(&state, &row.id).await.is_some(), "통계 행");
+            for rx in rxs.iter_mut() {
+                next_assignment(rx).await;
+                let mut aborted = false;
+                while let Ok(Ok(m)) = rx.try_recv() {
+                    aborted |= matches!(m.payload, Some(Payload::Abort(_)));
+                }
+                assert!(aborted, "답하기 전에 Abort가 나갔다");
+            }
+            go.notify_one();
+            wait_prepared(&state, &row.id).await;
+            let done = row_of(&state, &row.id).await;
+            assert_eq!(done.status, RunStatus::Aborted);
+            assert_eq!(done.message, None);
         }
 
         #[tokio::test]
