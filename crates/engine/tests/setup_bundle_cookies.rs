@@ -103,3 +103,38 @@ async fn cookie_off_ignores_bundle_cookies() {
     assert_eq!(reqs.len(), 1);
     assert!(reqs[0].headers.get("cookie").is_none());
 }
+
+#[tokio::test]
+async fn bundle_cookie_goes_only_to_the_host_that_set_it() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/who"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    // 쿠키는 포트를 가리지 않으므로 같은 서버를 두 호스트 이름(127.0.0.1·localhost)으로 부른다.
+    let host_a = server.uri();
+    let port = host_a.rsplit(':').next().unwrap().to_string();
+    let host_b = format!("http://localhost:{port}");
+    let cookies = vec![cookie(&host_a, "sid=from_a; Path=/")];
+    let client = VuClient::with_cookies(
+        CookieJarMode::Auto,
+        Duration::from_secs(5),
+        false,
+        None,
+        &cookies,
+    )
+    .unwrap();
+    send(&client, &host_b).await;
+    send(&client, &host_a).await;
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert!(
+        reqs[0].headers.get("cookie").is_none(),
+        "다른 호스트로 가는 요청에 쿠키가 실렸다"
+    );
+    assert_eq!(
+        reqs[1].headers.get("cookie").unwrap().to_str().unwrap(),
+        "sid=from_a"
+    );
+}

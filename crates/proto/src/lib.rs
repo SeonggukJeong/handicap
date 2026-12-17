@@ -10,6 +10,26 @@ pub use coordinator::v1;
 
 use coordinator::v1::Profile;
 
+/// 준비 결과의 값·쿠키는 로그에 나오면 안 된다 — 생성된 `Debug`는 `build.rs`가 빼고 이름·개수만 낸다.
+impl std::fmt::Debug for v1::SetupBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut names: Vec<&String> = self.values.keys().collect();
+        names.sort();
+        f.debug_struct("SetupBundle")
+            .field("values", &names)
+            .field("cookies", &self.cookies.len())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for v1::SetCookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SetCookie")
+            .field("header_len", &self.header.len())
+            .finish()
+    }
+}
+
 /// `AbortRun.reason` the controller sends when a worker's `Register.token` does not match.
 /// Shared so the worker side can recognise an authentication failure without string drift.
 pub const AUTH_FAILED_REASON: &str = "authentication failed";
@@ -39,6 +59,44 @@ pub fn run_duration_secs(p: &Profile) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::v1::{Profile, Stage};
+
+    #[test]
+    fn setup_bundle_debug_hides_values_headers_and_urls() {
+        use super::v1::{ServerMessage, SetCookie, SetupBundle, SetupBundleBatch, server_message};
+        let bundle = SetupBundle {
+            values: [("token".to_string(), "SECRET_V".to_string())].into(),
+            cookies: vec![SetCookie {
+                url: "http://h/SECRET_P".to_string(),
+                header: b"sid=SECRET_C".to_vec(),
+            }],
+        };
+        let batch = SetupBundleBatch {
+            run_id: "r".to_string(),
+            bundles: vec![bundle.clone()],
+        };
+        let msg = ServerMessage {
+            payload: Some(server_message::Payload::SetupBundleBatch(batch.clone())),
+        };
+        for text in [
+            format!("{bundle:?}"),
+            format!("{:?}", bundle.cookies[0]),
+            format!("{batch:?}"),
+            format!("{msg:?}"),
+            format!("{bundle:#?}"),
+        ] {
+            for secret in ["SECRET_V", "SECRET_C", "SECRET_P"] {
+                assert!(!text.contains(secret), "{text}");
+            }
+        }
+        assert_eq!(
+            format!("{bundle:?}"),
+            r#"SetupBundle { values: ["token"], cookies: 1 }"#
+        );
+        assert_eq!(
+            format!("{:?}", bundle.cookies[0]),
+            "SetCookie { header_len: 12 }"
+        );
+    }
 
     fn stage(dur: u32) -> Stage {
         Stage {

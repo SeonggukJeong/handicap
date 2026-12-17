@@ -384,6 +384,14 @@ where
     }
 }
 
+/// 받을 개수를 믿고 한 번에 잡는 칸 수의 상한. 약속한 개수가 이보다 커도 받는 수는 줄이지 않고
+/// 모자라면 `Vec`이 늘어난다.
+const PREALLOC_MAX: usize = 10_000;
+
+fn prealloc<T>(promised: u64) -> Vec<T> {
+    Vec::with_capacity(usize::try_from(promised).map_or(PREALLOC_MAX, |n| n.min(PREALLOC_MAX)))
+}
+
 /// 컨트롤러가 약속한 준비 결과 벌 `expected`개를 받은 순서대로 모은다. 데이터셋 행을 다 받은 뒤,
 /// 엔진 시작 전에 부른다. 이 run의 `Abort`나 `cancel`은 `Cancelled`, 약속보다 적게 받고 스트림이
 /// 닫히면 `SetupBundlesIncomplete`. 다른 run의 묶음·약속을 넘는 벌·Ping 등은 버린다.
@@ -394,7 +402,7 @@ pub async fn load_setup_bundles(
     run_id: &str,
     cancel: &CancellationToken,
 ) -> Result<Vec<Arc<handicap_engine::SetupBundle>>, WorkerError> {
-    let mut out: Vec<Arc<handicap_engine::SetupBundle>> = Vec::with_capacity(expected as usize);
+    let mut out: Vec<Arc<handicap_engine::SetupBundle>> = prealloc(u64::from(expected));
     while (out.len() as u32) < expected {
         tokio::select! {
             _ = cancel.cancelled() => return Err(WorkerError::Cancelled),
@@ -448,10 +456,8 @@ pub async fn load_datasets(
     run_id: &str,
     cancel: &CancellationToken,
 ) -> Result<Vec<Vec<BTreeMap<String, String>>>, WorkerError> {
-    let mut buckets: Vec<Vec<BTreeMap<String, String>>> = expected
-        .iter()
-        .map(|&n| Vec::with_capacity(n as usize))
-        .collect();
+    let mut buckets: Vec<Vec<BTreeMap<String, String>>> =
+        expected.iter().map(|&n| prealloc(n)).collect();
     let total_expected: u64 = expected.iter().sum();
     let mut total_got: u64 = 0;
     while total_got < total_expected {
@@ -884,6 +890,16 @@ mod register_message_tests {
 #[cfg(test)]
 mod setup_bundle_tests {
     use super::*;
+
+    #[test]
+    fn preallocation_is_capped_but_receiving_is_not() {
+        let v: Vec<u8> = prealloc(1_000_000_000);
+        assert!(v.capacity() <= PREALLOC_MAX, "{}", v.capacity());
+        let v: Vec<u8> = prealloc(u64::MAX);
+        assert!(v.capacity() <= PREALLOC_MAX);
+        let v: Vec<u8> = prealloc(3);
+        assert!(v.capacity() >= 3);
+    }
     use std::collections::HashMap;
     use std::sync::Mutex;
 

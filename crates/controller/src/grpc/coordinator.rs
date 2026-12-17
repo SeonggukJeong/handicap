@@ -2554,16 +2554,21 @@ fn old_worker_subject(worker_ids: &[String]) -> String {
     let shown: Vec<String> = worker_ids
         .iter()
         .take(OLD_WORKER_IDS_SHOWN)
-        .map(|id| match id.char_indices().nth(OLD_WORKER_ID_MAX_CHARS) {
-            Some((byte_idx, _)) => format!("{}…", &id[..byte_idx]),
-            None => id.clone(),
-        })
+        .map(|id| shortened_worker_id(id))
         .collect();
     let rest = worker_ids.len().saturating_sub(OLD_WORKER_IDS_SHOWN);
     if rest == 0 {
         format!("{}이(가)", shown.join(", "))
     } else {
         format!("{} 외 {rest}개가", shown.join(", "))
+    }
+}
+
+/// 실패 글에 싣는 부하기 이름: `OLD_WORKER_ID_MAX_CHARS`자를 넘으면 자르고 `…`를 붙인다.
+pub fn shortened_worker_id(id: &str) -> String {
+    match id.char_indices().nth(OLD_WORKER_ID_MAX_CHARS) {
+        Some((byte_idx, _)) => format!("{}…", &id[..byte_idx]),
+        None => id.to_string(),
     }
 }
 

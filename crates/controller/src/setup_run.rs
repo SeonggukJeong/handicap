@@ -77,6 +77,54 @@ enum One {
     Cancelled,
 }
 
+/// 바이트 수를 글에 싣는 모양: 1 MiB의 배수면 MiB, 1 KiB의 배수면 KiB, 그 밖은 B.
+fn size_text(n: usize) -> String {
+    if n != 0 && n % (1 << 20) == 0 {
+        format!("{} MiB", n >> 20)
+    } else if n != 0 && n % (1 << 10) == 0 {
+        format!("{} KiB", n >> 10)
+    } else {
+        format!("{n} B")
+    }
+}
+
+fn cookie_count_text(n: usize) -> String {
+    format!(
+        "준비 스텝을 한 번 실행하는 동안 서버가 서로 다른 쿠키를 {n}개 보냈습니다. 실행 한 번에 {BUNDLE_COOKIES_MAX_COUNT}개까지만 쓸 수 있어 부하를 시작하지 않았습니다"
+    )
+}
+
+fn cookie_size_text() -> String {
+    format!(
+        "준비 스텝에서 받은 쿠키가 너무 큽니다(실행 한 번에 {}까지)",
+        size_text(BUNDLE_COOKIES_MAX_BYTES)
+    )
+}
+
+fn bundle_size_text() -> String {
+    format!(
+        "준비 스텝에서 받은 값이 너무 큽니다(실행 한 번에 {}까지)",
+        size_text(BUNDLE_MAX_BYTES)
+    )
+}
+
+fn total_size_text() -> String {
+    format!(
+        "준비 스텝에서 받은 값의 합이 너무 큽니다({}까지)",
+        size_text(BUNDLES_TOTAL_MAX_BYTES)
+    )
+}
+
+#[cfg(test)]
+fn limit_texts() -> [String; 4] {
+    [
+        cookie_count_text(BUNDLE_COOKIES_MAX_COUNT + 1),
+        cookie_size_text(),
+        bundle_size_text(),
+        total_size_text(),
+    ]
+}
+
 /// 상한을 앞에서부터 본다: 쿠키 개수 → 쿠키 크기 → 벌 크기 → 합계. 넘으면 사용자 글.
 fn over_limit(
     cookies_max_count: usize,
@@ -88,19 +136,17 @@ fn over_limit(
 ) -> Option<String> {
     let n = b.cookie_count();
     if n > cookies_max_count {
-        return Some(format!(
-            "준비 스텝을 한 번 실행하는 동안 서버가 서로 다른 쿠키를 {n}개 보냈습니다. 실행 한 번에 50개까지만 쓸 수 있어 부하를 시작하지 않았습니다"
-        ));
+        return Some(cookie_count_text(n));
     }
     if b.cookie_byte_len() > cookies_max {
-        return Some("준비 스텝에서 받은 쿠키가 너무 큽니다(실행 한 번에 64 KiB까지)".to_string());
+        return Some(cookie_size_text());
     }
     let len = b.byte_len();
     if len > bundle_max {
-        return Some("준비 스텝에서 받은 값이 너무 큽니다(실행 한 번에 1 MiB까지)".to_string());
+        return Some(bundle_size_text());
     }
     if total.saturating_add(len) > total_max {
-        return Some("준비 스텝에서 받은 값의 합이 너무 큽니다(256 MiB까지)".to_string());
+        return Some(total_size_text());
     }
     None
 }
@@ -613,7 +659,7 @@ steps:
                 Mapping::Column { var, .. } | Mapping::Literal { var, .. } => var.clone(),
             })
             .collect();
-        let keep = handicap_engine::names_kept_for_main(&sc, &extra);
+        let keep = handicap_engine::names_kept_for_main(&sc, &extra).unwrap();
         let step_names = sc
             .setup_steps()
             .iter()
@@ -1008,6 +1054,23 @@ steps:
             "준비 스텝에서 받은 값의 합이 너무 큽니다(256 MiB까지)"
         );
         assert_eq!((s.ok, s.failed), (2, 1));
+    }
+
+    #[test]
+    fn limit_texts_follow_the_constants() {
+        assert_eq!(
+            limit_texts(),
+            [
+                "준비 스텝을 한 번 실행하는 동안 서버가 서로 다른 쿠키를 51개 보냈습니다. 실행 한 번에 50개까지만 쓸 수 있어 부하를 시작하지 않았습니다",
+                "준비 스텝에서 받은 쿠키가 너무 큽니다(실행 한 번에 64 KiB까지)",
+                "준비 스텝에서 받은 값이 너무 큽니다(실행 한 번에 1 MiB까지)",
+                "준비 스텝에서 받은 값의 합이 너무 큽니다(256 MiB까지)",
+            ]
+        );
+        assert_eq!(size_text(64 << 10), "64 KiB");
+        assert_eq!(size_text(3 << 20), "3 MiB");
+        assert_eq!(size_text(1536), "1536 B");
+        assert_eq!(size_text(0), "0 B");
     }
 
     #[test]

@@ -1073,10 +1073,28 @@ async fn prepare_then_load(state: AppState, job: SetupJob) {
     let run_id = row.id.clone();
     let token = guard.cancel_token();
     let plan = setup_plan(&state.db, &launch.assignment, setup);
-    let (summary, left) = run_setup(plan, &guard, reserved.workers()).await;
-    if let Err(e) = save_stats(&state.db, &run_id, &summary).await {
-        tracing::warn!(%run_id, kind = sqlx_error_kind(&e), "setup stats write failed");
-    }
+    let (summary, left) = match plan {
+        Ok(plan) => {
+            let (summary, left) = run_setup(plan, &guard, reserved.workers()).await;
+            if let Err(e) = save_stats(&state.db, &run_id, &summary).await {
+                tracing::warn!(%run_id, kind = sqlx_error_kind(&e), "setup stats write failed");
+            }
+            (summary, left)
+        }
+        Err(_) => {
+            // 오류 글에 시나리오 조각이 들어 있을 수 있어 싣지 않는다.
+            tracing::error!(%run_id, "setup plan could not be built");
+            state
+                .coord
+                .release_pool_reservation(&run_id, reserved.workers())
+                .await;
+            guard.mark_saved();
+            if !token.is_cancelled() {
+                fail_after_setup(&state, &run_id, SETUP_INTERNAL_ERROR_MSG).await;
+            }
+            return;
+        }
+    };
     let outcome = match (left, summary.end) {
         (Some(name), _) => Err(worker_left_message(&name)),
         (None, SetupEnd::Failed(text)) => Err(text),
@@ -1149,6 +1167,7 @@ async fn fail_after_setup(state: &AppState, run_id: &str, reason: &str) {
 }
 
 fn worker_left_message(name: &str) -> String {
+    let name = crate::grpc::coordinator::shortened_worker_id(name);
     format!("준비하는 동안 부하기 {name}이(가) 빠져 부하를 시작하지 않았습니다")
 }
 
@@ -1190,7 +1209,7 @@ fn setup_plan(
     db: &crate::store::Db,
     assignment: &crate::grpc::coordinator::PendingAssignment,
     setup: SetupInputs,
-) -> SetupPlan {
+) -> Result<SetupPlan, serde_json::Error> {
     let SetupInputs {
         share,
         scenario,
@@ -1218,7 +1237,7 @@ fn setup_plan(
             Mapping::Column { var, .. } | Mapping::Literal { var, .. } => var.clone(),
         })
         .collect();
-    let keep = handicap_engine::names_kept_for_main(&scenario, &prep_vars);
+    let keep = handicap_engine::names_kept_for_main(&scenario, &prep_vars)?;
     let step_names = scenario
         .setup_steps()
         .iter()
@@ -1232,7 +1251,7 @@ fn setup_plan(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    SetupPlan {
+    Ok(SetupPlan {
         runner: handicap_engine::SetupRunner::new(
             scenario,
             env,
@@ -1258,7 +1277,7 @@ fn setup_plan(
         cookies_max: setup_run::BUNDLE_COOKIES_MAX_BYTES,
         bundle_max: setup_run::BUNDLE_MAX_BYTES,
         total_max: setup_run::BUNDLES_TOTAL_MAX_BYTES,
-    }
+    })
 }
 
 /// Jennifer 연결 설정이 있으면 수집 작업을 띄운다(없으면 아무 일 없음).
@@ -2756,6 +2775,21 @@ mod tests {
     use crate::settings::SettingsState;
     use crate::store::runs::Profile;
     use std::sync::Arc;
+
+    #[test]
+    fn worker_left_message_cuts_long_names_like_old_worker_message() {
+        let long = "가".repeat(500);
+        let m = worker_left_message(&long);
+        let cut = format!("{}…", "가".repeat(64));
+        assert_eq!(
+            m,
+            format!("준비하는 동안 부하기 {cut}이(가) 빠져 부하를 시작하지 않았습니다")
+        );
+        assert_eq!(
+            worker_left_message("w-1"),
+            "준비하는 동안 부하기 w-1이(가) 빠져 부하를 시작하지 않았습니다"
+        );
+    }
 
     /// 준비 공유가 없는 run의 검사(기존 테스트의 두 인자 호출).
     async fn validate_run_config(

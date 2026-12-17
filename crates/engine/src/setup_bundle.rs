@@ -148,25 +148,35 @@ pub fn setup_used_names(scenario: &Scenario, candidates: &[String]) -> BTreeSet<
 
 /// (준비 스텝이 추출하는 이름 ∪ `extra`) 중 본 스텝에 나오는 것. 본 스텝을 JSON 값으로 바꿔
 /// 모든 글자 값에 이름이 부분 문자열로 들어 있는지로 가른다.
-pub fn names_kept_for_main(scenario: &Scenario, extra: &[String]) -> BTreeSet<String> {
+///
+/// 본 스텝을 JSON으로 바꾸지 못하면 어느 이름이 쓰이는지 알 수 없어 오류를 돌려준다 —
+/// 준비 안에서만 쓰는 값(CSRF 토큰·비밀번호)이 부하기로 가지 않아야 한다(D4).
+pub fn names_kept_for_main(
+    scenario: &Scenario,
+    extra: &[String],
+) -> Result<BTreeSet<String>, serde_json::Error> {
+    names_kept_in(scenario, extra, serde_json::to_value(&scenario.steps))
+}
+
+fn names_kept_in(
+    scenario: &Scenario,
+    extra: &[String],
+    main: Result<serde_json::Value, serde_json::Error>,
+) -> Result<BTreeSet<String>, serde_json::Error> {
+    let main = main?;
     let mut names: BTreeSet<&str> = extra.iter().map(String::as_str).collect();
     for step in scenario.setup_steps() {
         if let Step::Http(h) = step {
             names.extend(h.extract.iter().map(|e| e.var()));
         }
     }
-    // 본 스텝을 JSON으로 바꾸지 못하면 어느 이름이 쓰이는지 알 수 없다. 이름을 잃으면 값이
-    // 조용히 사라지므로 전부 남긴다(많이 남기는 쪽은 해가 없다, D4).
-    let Ok(main) = serde_json::to_value(&scenario.steps) else {
-        return names.into_iter().map(str::to_string).collect();
-    };
     let mut texts: Vec<&str> = Vec::new();
     collect_strings(&main, &mut texts);
-    names
+    Ok(names
         .into_iter()
         .filter(|n| texts.iter().any(|t| t.contains(n)))
         .map(str::to_string)
-        .collect()
+        .collect())
 }
 
 fn collect_strings<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a str>) {
@@ -243,10 +253,31 @@ steps:
             "n_url", "n_hdr", "n_json", "n_raw", "n_while", "n_if", "n_par", "n_elif",
         ];
         let extra: Vec<String> = eight.iter().map(|s| s.to_string()).collect();
-        let kept = names_kept_for_main(&sc, &extra);
+        let kept = names_kept_for_main(&sc, &extra).unwrap();
         let want: BTreeSet<String> = extra.iter().cloned().collect();
         assert_eq!(kept, want);
         assert!(!kept.contains("csrf") && !kept.contains("password"));
+    }
+
+    #[test]
+    fn kept_names_fail_when_main_cannot_be_read() {
+        let sc = Scenario::from_yaml(
+            r#"version: 1
+name: t
+steps:
+  - { id: "01HX0000000000000000000002", name: a, type: http, request: { method: GET, url: "http://h/{{n_url}}" }, assert: [] }
+"#,
+        )
+        .unwrap();
+        let extra = vec!["n_url".to_string()];
+        let broken = serde_json::from_str::<serde_json::Value>("x");
+        assert!(broken.is_err());
+        assert!(names_kept_in(&sc, &extra, broken).is_err());
+        let ok = names_kept_in(&sc, &extra, serde_json::to_value(&sc.steps)).unwrap();
+        assert_eq!(
+            ok.into_iter().collect::<Vec<_>>(),
+            vec!["n_url".to_string()]
+        );
     }
 
     fn cookie(url: &str, header: &str) -> SetCookie {

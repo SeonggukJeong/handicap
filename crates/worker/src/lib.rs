@@ -70,11 +70,9 @@ pub fn init_worker_tracing() {
 
 /// 필터에 쿠키 라이브러리 로그를 `info`로 묶는 지시문을 더한다 — 쿠키 값이 `debug`에 남지 않게.
 pub fn quiet_cookie_log(base: EnvFilter) -> EnvFilter {
-    base.add_directive(
-        handicap_engine::QUIET_COOKIE_LOG
-            .parse()
-            .expect("valid directive"),
-    )
+    handicap_engine::QUIET_COOKIE_LOG.iter().fold(base, |f, d| {
+        f.add_directive(d.parse().expect("valid directive"))
+    })
 }
 
 /// 부하를 시작하기 전에 끝내는 길(데이터셋·준비 결과 적재 중 중단/실패): 마지막 `RunStatus`를 보내고
