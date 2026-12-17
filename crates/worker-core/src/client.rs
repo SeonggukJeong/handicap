@@ -356,19 +356,25 @@ where
                     cancel.cancel();
                     return Err(WorkerError::Cancelled);
                 }
+                // 거절 사유(고정 문구 + 부하기 이름)는 명령줄 부하기가 사유를 볼 유일한 곳이라 로그에 남긴다.
+                // 다듬은 글자 하나를 로그와 오류가 같이 쓴다.
+                Some(ServerPayload::Abort(a)) => {
+                    let reason = crate::pool_status::sanitize_clip(
+                        &a.reason,
+                        crate::pool_status::ABORT_REASON_MAX_CHARS,
+                    );
+                    warn!(
+                        payload = "abort",
+                        reason = %reason,
+                        "expected RunAssignment, got something else"
+                    );
+                    return Err(WorkerError::AbortedBeforeAssignment { reason });
+                }
                 other => {
                     warn!(
                         payload = payload_name(&other),
                         "expected RunAssignment, got something else"
                     );
-                    if let Some(ServerPayload::Abort(a)) = other {
-                        return Err(WorkerError::AbortedBeforeAssignment {
-                            reason: crate::pool_status::sanitize_clip(
-                                &a.reason,
-                                crate::pool_status::ABORT_REASON_MAX_CHARS,
-                            ),
-                        });
-                    }
                     return Err(WorkerError::NoAssignment);
                 }
             },
@@ -1091,6 +1097,54 @@ mod setup_bundle_tests {
         assert!(!text.contains("SECRET_V"), "값이 로그에 나왔다: {text}");
         assert!(text.contains("setup_bundle_batch"), "{text}");
         assert!(text.contains("dataset_batch"), "{text}");
+        // `header`는 `Vec<u8>`라 Debug가 숫자로 찍힌다 — 글자 검사로는 안 보이니 숫자 꼴도 본다.
+        let header_debug = format!("{:?}", b"sid=SECRET_V".to_vec());
+        assert!(
+            !text.contains(&header_debug),
+            "쿠키 헤더가 로그에 나왔다: {text}"
+        );
+        assert!(
+            !text.contains("115, 105, 100"),
+            "쿠키 헤더가 로그에 나왔다: {text}"
+        );
+    }
+
+    /// 배정 전에 거절당하면 사유가 부하기 로그에 남는다(제어 글자는 바꿔서).
+    #[test]
+    fn abort_reason_is_logged_sanitized_while_waiting_for_assignment() {
+        let text = Arc::new(Mutex::new(String::new()));
+        let guard = tracing::subscriber::set_default(FieldCapture(text.clone()));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let err = rt.block_on(async {
+            let abort = ServerMessage {
+                payload: Some(ServerPayload::Abort(pb::AbortRun {
+                    run_id: String::new(),
+                    reason: "authentication failed\u{1b}[31m for w1".into(),
+                })),
+            };
+            let mut stream = tokio_stream::iter(vec![Ok::<_, tonic::Status>(abort)]);
+            let (tx, _rx) = mpsc::channel::<WorkerMessage>(8);
+            wait_for_assignment(&mut stream, &tx, &CancellationToken::new(), None)
+                .await
+                .unwrap_err()
+        });
+        drop(guard);
+        assert_eq!(
+            err.abort_reason(),
+            Some("authentication failed\u{FFFD}[31m for w1")
+        );
+        let text = text.lock().unwrap().clone();
+        assert!(
+            text.contains("authentication failed\u{FFFD}[31m for w1"),
+            "{text}"
+        );
+        assert!(
+            !text.contains('\u{1b}'),
+            "제어 글자가 그대로 찍혔다: {text:?}"
+        );
+        assert!(text.contains("abort"), "{text}");
     }
 
     #[test]

@@ -1760,6 +1760,151 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 0);
     }
 
+    /// 부하 시작 전 적재 단계만 돌려 본다: 보낸 메시지, `shutdown` 표지, 대상 서버가 받은 요청 수.
+    /// `close_after`가 참이면 보낼 메시지를 다 보낸 뒤 스트림을 닫고, 아니면 연 채로 둔다.
+    async fn run_until_load_ends(
+        mut assignment: pb::RunAssignment,
+        inbound: Vec<pb::ServerMessage>,
+        close_after: bool,
+    ) -> (Vec<WorkerMessage>, bool, usize) {
+        use handicap_worker_core::client::ForwarderTask;
+        use wiremock::matchers::any;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        assignment.run_id = "r".into();
+        assignment.scenario_yaml = format!(
+            "version: 1\nname: load\nsteps:\n  - id: s1\n    name: s1\n    type: http\n    request:\n      method: GET\n      url: \"{}/x\"\n",
+            server.uri()
+        );
+        assignment.profile = Some(pb::Profile {
+            vus: 1,
+            duration_seconds: 5,
+            ..Default::default()
+        });
+        assignment.vu_count = 1;
+        let (tx, mut out_rx) = mpsc::channel::<WorkerMessage>(8);
+        let (in_tx, inbound_rx) = mpsc::channel::<pb::ServerMessage>(8);
+        for m in inbound {
+            in_tx.send(m).await.unwrap();
+        }
+        let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let link = WorkerLink {
+            tx,
+            assignment,
+            inbound_rx,
+            inbound_fwd: ForwarderTask::new(tokio::spawn(async {})),
+            shutdown: shutdown.clone(),
+        };
+        if close_after {
+            drop(in_tx);
+            execute_assignment(link, "w".into(), CancellationToken::new())
+                .await
+                .unwrap();
+        } else {
+            execute_assignment(link, "w".into(), CancellationToken::new())
+                .await
+                .unwrap();
+            drop(in_tx);
+        }
+        let mut sent = Vec::new();
+        while let Some(m) = out_rx.recv().await {
+            sent.push(m);
+        }
+        let requests = server.received_requests().await.unwrap().len();
+        (sent, shutdown.load(Ordering::Relaxed), requests)
+    }
+
+    fn abort_for_r() -> pb::ServerMessage {
+        pb::ServerMessage {
+            payload: Some(ServerPayload::Abort(pb::AbortRun {
+                run_id: "r".into(),
+                reason: String::new(),
+            })),
+        }
+    }
+
+    fn only_status(sent: &[WorkerMessage]) -> &RunStatus {
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let Some(WorkerPayload::RunStatus(st)) = &sent[0].payload else {
+            panic!("RunStatus가 아니다: {sent:?}");
+        };
+        st
+    }
+
+    fn bundles_assignment() -> pb::RunAssignment {
+        pb::RunAssignment {
+            setup_bundle_count: 2,
+            ..Default::default()
+        }
+    }
+
+    fn dataset_assignment() -> pb::RunAssignment {
+        pb::RunAssignment {
+            data_bindings: vec![pb::DataBinding {
+                policy: pb::data_binding::Policy::PerVu as i32,
+                seed: 1,
+                row_count: 1,
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// 벌을 기다리는 동안 이 run의 Abort가 오면 Aborted 하나로 끝나고 부하는 나가지 않는다.
+    #[tokio::test]
+    async fn abort_while_waiting_for_bundles_reports_aborted() {
+        let (sent, shutdown, requests) =
+            run_until_load_ends(bundles_assignment(), vec![abort_for_r()], false).await;
+        let st = only_status(&sent);
+        assert_eq!(st.phase, pb::run_status::Phase::Aborted as i32);
+        assert_eq!(st.message, "");
+        assert!(shutdown, "Aborted는 정상 종료라 shutdown 표지를 세운다");
+        assert_eq!(requests, 0);
+    }
+
+    /// 데이터셋 행을 기다리는 동안 스트림이 닫히면 Failed(표지는 세우지 않는다).
+    #[tokio::test]
+    async fn dataset_stream_close_reports_failed_without_shutdown_mark() {
+        let (sent, shutdown, requests) =
+            run_until_load_ends(dataset_assignment(), vec![], true).await;
+        let st = only_status(&sent);
+        assert_eq!(st.phase, pb::run_status::Phase::Failed as i32);
+        assert_eq!(st.message, "dataset stream ended early (0/1 rows)");
+        assert!(
+            !shutdown,
+            "Failed는 이미 끊긴 비정상이라 표지를 세우지 않는다"
+        );
+        assert_eq!(requests, 0);
+    }
+
+    /// 데이터셋 행을 기다리는 동안 이 run의 Abort가 오면 Aborted 하나로 끝난다.
+    #[tokio::test]
+    async fn abort_while_waiting_for_dataset_reports_aborted() {
+        let (sent, shutdown, requests) =
+            run_until_load_ends(dataset_assignment(), vec![abort_for_r()], false).await;
+        let st = only_status(&sent);
+        assert_eq!(st.phase, pb::run_status::Phase::Aborted as i32);
+        assert_eq!(st.message, "");
+        assert!(shutdown);
+        assert_eq!(requests, 0);
+    }
+
+    /// 벌을 받는 동안 스트림이 닫혀도 `shutdown` 표지는 세우지 않는다(Failed).
+    #[tokio::test]
+    async fn bundle_stream_close_leaves_shutdown_mark_unset() {
+        let (sent, shutdown, requests) =
+            run_until_load_ends(bundles_assignment(), vec![], true).await;
+        let st = only_status(&sent);
+        assert_eq!(st.phase, pb::run_status::Phase::Failed as i32);
+        assert_eq!(st.message, "setup bundles incomplete: got 0 of 2");
+        assert!(!shutdown);
+        assert_eq!(requests, 0);
+    }
+
     /// `yaml_name`은 YAML 값 그대로(큰따옴표 이스케이프 가능).
     fn assignment_with(run_id: &str, yaml_name: &str) -> pb::RunAssignment {
         pb::RunAssignment {
