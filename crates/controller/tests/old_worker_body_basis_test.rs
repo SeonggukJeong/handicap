@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use handicap_controller::dispatcher::NoopDispatcher;
-use handicap_controller::grpc::coordinator::{CoordinatorState, old_worker_message};
+use handicap_controller::grpc::coordinator::{CoordinatorState, WorkerCaps, old_worker_message};
 use handicap_controller::{app, store};
 use handicap_proto::v1::ServerMessage;
 use handicap_proto::v1::server_message::Payload as ServerPayload;
@@ -74,7 +74,14 @@ async fn setup() -> (axum::Router, CoordinatorState, String, Rx, Rx) {
     let (tx_new, rx_new) = tokio::sync::mpsc::channel(8);
     let (tx_old, rx_old) = tokio::sync::mpsc::channel(8);
     coord
-        .pool_register_idle_with("w-new", tx_new, 10, "h-new".into(), false, true, true, true)
+        .pool_register_idle_with(
+            "w-new",
+            tx_new,
+            10,
+            "h-new".into(),
+            false,
+            WorkerCaps::CURRENT,
+        )
         .await;
     coord
         .pool_register_idle_with(
@@ -83,9 +90,10 @@ async fn setup() -> (axum::Router, CoordinatorState, String, Rx, Rx) {
             10,
             "h-old".into(),
             false,
-            false,
-            true,
-            true,
+            WorkerCaps {
+                records_body: false,
+                ..WorkerCaps::CURRENT
+            },
         )
         .await;
     assert_eq!(coord.pool_idle_count().await, 2);

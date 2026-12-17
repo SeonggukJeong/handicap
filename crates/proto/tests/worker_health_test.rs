@@ -70,3 +70,28 @@ fn wants_reported_through_defaults_false() {
     assert!(back.wants_reported_through);
     assert!(!Register::default().reports_through);
 }
+
+#[test]
+fn reported_through_fields_have_fixed_wire_numbers() {
+    use handicap_proto::v1::ReportedThrough;
+    // 칸 13(bool) = 태그 0x68, 칸 10(bool) = 태그 0x50.
+    let a = RunAssignment {
+        wants_reported_through: true,
+        ..Default::default()
+    };
+    assert_eq!(a.encode_to_vec(), [0x68, 0x01]);
+    let r = Register {
+        reports_through: true,
+        ..Default::default()
+    };
+    assert_eq!(r.encode_to_vec(), [0x50, 0x01]);
+    // WorkerMessage 칸 6 = 길이 구분 태그 0x32.
+    let m = WorkerMessage {
+        payload: Some(Payload::ReportedThrough(ReportedThrough {
+            run_id: "r".into(),
+            worker_id: "w".into(),
+            through_second: 5,
+        })),
+    };
+    assert_eq!(m.encode_to_vec()[0], 0x32);
+}

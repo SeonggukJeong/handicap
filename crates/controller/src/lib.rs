@@ -16,6 +16,7 @@ pub mod jennifer;
 pub mod latency_basis;
 pub mod latency_stats;
 pub mod launch;
+pub mod live_edge;
 pub mod monitor;
 pub mod percentile_name;
 pub mod report;

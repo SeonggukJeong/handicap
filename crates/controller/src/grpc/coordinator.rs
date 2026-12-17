@@ -105,6 +105,34 @@ pub struct PendingAssignment {
 
 pub(crate) type WorkerTx = tokio::sync::mpsc::Sender<Result<ServerMessage, Status>>;
 
+/// 부하기가 `Register`에 실어 알리는 능력 넷. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkerCaps {
+    pub records_body: bool,
+    pub reports_health: bool,
+    pub applies_clock_offset: bool,
+    pub reports_through: bool,
+}
+
+impl WorkerCaps {
+    /// 지금 버전 부하기: 능력 모두 참.
+    pub const CURRENT: WorkerCaps = WorkerCaps {
+        records_body: true,
+        reports_health: true,
+        applies_clock_offset: true,
+        reports_through: true,
+    };
+}
+
+/// 풀 할당이 항목에서 읽는 값 — `pool_assign_info`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PoolAssignInfo {
+    reports_health: bool,
+    clock_offset_ms: Option<i64>,
+    /// `reports_through` 이고 시계 값을 실었다 — 신호를 `live_edge`에 믿고 넣어도 된다.
+    edge_ok: bool,
+}
+
 /// An idle (or assigned) pool worker registered without a run_id. (LAN L1, R5.)
 struct PoolEntry {
     /// Consumed by `assign_pool_workers` to push RunAssignment. `None` while the
@@ -158,6 +186,9 @@ struct PoolEntry {
     /// `Register.applies_clock_offset`: the worker records with the assignment's clock offset.
     /// `false` = an older worker build; its assignment carries no offset. (usage-fixes 2b)
     applies_clock_offset: bool,
+    /// `Register.reports_through`: the worker sends 「몇 초까지 보냈음」 signals.
+    /// `false` = an older worker build. (usage-fixes 2c)
+    reports_through: bool,
     /// Clock samples this registration's stream accepted (last `clock::RING`), for the
     /// assignment to pick the best fresh one. Cleared on every re-register (new generation).
     clock_samples: VecDeque<clock::ClockSample>,
@@ -224,6 +255,11 @@ struct WorkerEntry {
     health_seen: bool,
     /// 마지막 상태 메시지를 받은 때. 첫 메시지 전에는 `None`(「기다리는 중」과 「값이 오지 않음」을 가른다).
     health_last: Option<tokio::time::Instant>,
+    /// 이 부하기의 「몇 초까지 보냈음」 신호와 시계를 믿고 `live_edge`에 넣어도 되는가. `register`가
+    /// 거짓으로 만들고, 할당을 보내기 *전에* 적는다. 지표 행 쓰기가 실패하면 다시 거짓이 된다.
+    edge_ok: bool,
+    /// 지금까지 받은 가장 큰 `ReportedThrough.through_second`(그 초 포함). 신호가 없으면 `None`.
+    through: Option<i64>,
 }
 
 /// Per-run coordination state across N workers (replaces single-assignment
@@ -492,14 +528,21 @@ impl CoordinatorState {
             let outcome = self.register(run_id, &worker_id, tx.clone()).await;
             let mut clock_offset_ms = None;
             if matches!(outcome, RegisterOutcome::Assigned { .. }) {
-                let (reports_health, clock) = self
+                let info = self
                     .pool_assign_info(&worker_id, &tx, crate::store::now_ms(), clock_max_age_ms)
                     .await;
-                clock_offset_ms = clock;
+                clock_offset_ms = info.clock_offset_ms;
                 // 행(값 포함)을 할당 송신 *전에* 만든다 — 상태 메시지가 먼저 와서 행을 만들면
                 // INSERT OR IGNORE가 값을 버린다.
-                self.note_run_member(run_id, &worker_id, reports_health, clock)
-                    .await;
+                self.note_run_member(
+                    run_id,
+                    &worker_id,
+                    info.reports_health,
+                    info.clock_offset_ms,
+                )
+                .await;
+                // 신호가 할당보다 먼저 올 수 없도록 이것도 송신 전에.
+                self.set_edge_ok(run_id, &worker_id, info.edge_ok).await;
             }
             let (shard_index, shard_count, vu_offset, vu_count, set_running) = match outcome {
                 RegisterOutcome::Assigned {
@@ -602,17 +645,14 @@ impl CoordinatorState {
             capacity_vus,
             hostname,
             stable,
-            true,
-            true,
-            true,
+            WorkerCaps::CURRENT,
         )
         .await
     }
 
-    /// `pool_register_idle` with the worker's `Register.records_body`, `Register.reports_health`
-    /// and `Register.applies_clock_offset`. Every registration (new generation) starts with an
-    /// empty clock-sample ring: a reconnected worker id may be a different PC.
-    #[allow(clippy::too_many_arguments)]
+    /// `pool_register_idle` with the worker's `Register` capabilities. Every registration
+    /// (new generation) starts with an empty clock-sample ring: a reconnected worker id may be
+    /// a different PC.
     pub async fn pool_register_idle_with(
         &self,
         worker_id: &str,
@@ -620,10 +660,14 @@ impl CoordinatorState {
         capacity_vus: u32,
         hostname: String,
         stable: bool,
-        records_body: bool,
-        reports_health: bool,
-        applies_clock_offset: bool,
+        caps: WorkerCaps,
     ) -> IdleRegister {
+        let WorkerCaps {
+            records_body,
+            reports_health,
+            applies_clock_offset,
+            reports_through,
+        } = caps;
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
         // restart, OR reconnect after the L6 reaper evicted a half-open worker. Warm reconnect
@@ -661,6 +705,7 @@ impl CoordinatorState {
                 e.records_body = records_body;
                 e.reports_health = reports_health;
                 e.applies_clock_offset = applies_clock_offset;
+                e.reports_through = reports_through;
                 e.clock_samples.clear();
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
@@ -687,6 +732,7 @@ impl CoordinatorState {
                         records_body,
                         reports_health,
                         applies_clock_offset,
+                        reports_through,
                         clock_samples: VecDeque::with_capacity(clock::RING),
                     },
                 );
@@ -722,18 +768,22 @@ impl CoordinatorState {
     /// sample (min rtt, ties later) not older than `clock_max_age_ms` at `now_ms` — and only
     /// from the entry whose live stream is `reserved_tx` (the one the assignment is sent on):
     /// a worker that re-registered since the reservation has a new stream whose samples must
-    /// not travel on the old one. `(false, None)` if the worker is not in the pool.
-    /// Takes only the `pool` lock (no DB).
+    /// not travel on the old one. `edge_ok` = `reports_through` and an offset was found.
+    /// All-false/`None` if the worker is not in the pool. Takes only the `pool` lock (no DB).
     async fn pool_assign_info(
         &self,
         worker_id: &str,
         reserved_tx: &WorkerTx,
         now_ms: i64,
         clock_max_age_ms: i64,
-    ) -> (bool, Option<i64>) {
+    ) -> PoolAssignInfo {
         let g = self.pool.lock().await;
         let Some(e) = g.entries.get(worker_id) else {
-            return (false, None);
+            return PoolAssignInfo {
+                reports_health: false,
+                clock_offset_ms: None,
+                edge_ok: false,
+            };
         };
         let same_stream = e.tx.as_ref().is_some_and(|t| t.same_channel(reserved_tx));
         let offset = if e.applies_clock_offset && same_stream {
@@ -742,7 +792,70 @@ impl CoordinatorState {
         } else {
             None
         };
-        (e.reports_health, offset)
+        PoolAssignInfo {
+            reports_health: e.reports_health,
+            clock_offset_ms: offset,
+            edge_ok: e.reports_through && offset.is_some(),
+        }
+    }
+
+    /// 이 PC의 subprocess 부하기(시계가 같다)인가: 풀 모드가 아니고 dispatcher가 `workers_local`.
+    fn workers_local(&self) -> bool {
+        !self.is_pool_mode() && self.dispatcher.get().is_some_and(|d| d.workers_local())
+    }
+
+    /// `register` 뒤·할당 송신 *전*에 부하기의 `edge_ok`를 적는다. 모르는 run·부하기는 무시.
+    pub(crate) async fn set_edge_ok(&self, run_id: &str, worker_id: &str, ok: bool) {
+        let mut g = self.runs.lock().await;
+        if let Some(e) = g
+            .get_mut(run_id)
+            .and_then(|rw| rw.workers.get_mut(worker_id))
+        {
+            e.edge_ok = ok;
+        }
+    }
+
+    /// `ReportedThrough`를 받아 부하기의 `through`를 키운다(커질 때만). 컨트롤러 시계에서 하루
+    /// 넘게 벗어난 값은 버린다. 모르는 run·부하기는 무시. DB·`first_load`·계단 감시에 닿지 않는다.
+    pub(crate) async fn note_reported_through(
+        &self,
+        run_id: &str,
+        worker_id: &str,
+        second: i64,
+        now_s: i64,
+    ) {
+        if !plausible_second(second, now_s) {
+            warn!(
+                run_id,
+                worker_id, second, "dropping reported-through far from controller clock"
+            );
+            return;
+        }
+        let mut g = self.runs.lock().await;
+        if let Some(e) = g
+            .get_mut(run_id)
+            .and_then(|rw| rw.workers.get_mut(worker_id))
+        {
+            e.through = Some(e.through.map_or(second, |t| t.max(second)));
+        }
+    }
+
+    /// 실행 중 run의 오른쪽 끝(`live_edge::live_edge`). 메모리 표에 없는 run은 `None`.
+    pub async fn live_edge(&self, run_id: &str, now_s: i64) -> Option<crate::live_edge::Edge> {
+        let inputs: Vec<crate::live_edge::EdgeInput> = {
+            let g = self.runs.lock().await;
+            g.get(run_id)?
+                .workers
+                .iter()
+                .map(|(id, e)| crate::live_edge::EdgeInput {
+                    worker_id: id.clone(),
+                    edge_ok: e.edge_ok,
+                    through: e.through,
+                    ended: e.phase != pb::run_status::Phase::Started,
+                })
+                .collect()
+        };
+        crate::live_edge::live_edge(&inputs, now_s)
     }
 
     /// Record that `worker_id` is a member of `run_id` (and whether it reports health).
@@ -1305,6 +1418,8 @@ impl CoordinatorState {
                 self_aborted: false,
                 health_seen: false,
                 health_last: None,
+                edge_ok: false,
+                through: None,
             },
         );
         if rw.workers.len() as u32 == rw.expected {
@@ -1403,7 +1518,7 @@ impl CoordinatorState {
             vu_count,
             data_bindings: proto_bindings,
             wants_health: true,
-            wants_reported_through: false,
+            wants_reported_through: true,
         };
         Some((assignment, streams))
     }
@@ -2224,9 +2339,12 @@ impl Coordinator for CoordinatorService {
                                     reg.capacity_vus,
                                     reg.hostname.clone(),
                                     reg.stable_id,
-                                    reg.records_body,
-                                    reg.reports_health,
-                                    reg.applies_clock_offset,
+                                    WorkerCaps {
+                                        records_body: reg.records_body,
+                                        reports_health: reg.reports_health,
+                                        applies_clock_offset: reg.applies_clock_offset,
+                                        reports_through: reg.reports_through,
+                                    },
                                 )
                                 .await;
                             let generation = match registered {
@@ -2290,6 +2408,19 @@ impl Coordinator for CoordinatorService {
                                     &reg.worker_id,
                                     reg.reports_health,
                                     None,
+                                )
+                                .await;
+                        }
+                        if matches!(
+                            outcome,
+                            RegisterOutcome::Assigned { .. } | RegisterOutcome::Resend { .. }
+                        ) {
+                            // 할당 송신 *전에*: 다시 등록(`Resend`)해도 다시 적는다.
+                            state
+                                .set_edge_ok(
+                                    &reg.run_id,
+                                    &reg.worker_id,
+                                    reg.reports_through && state.workers_local(),
                                 )
                                 .await;
                         }
@@ -2433,8 +2564,36 @@ impl Coordinator for CoordinatorService {
                     Some(WorkerPayload::Pong(p)) => {
                         clock.on_pong(&state, &tx, worker_id.as_deref(), &p).await;
                     }
-                    // 자리만: Task 3이 채운다.
-                    Some(WorkerPayload::ReportedThrough(_)) => {}
+                    Some(WorkerPayload::ReportedThrough(r)) => {
+                        // 상태 메시지와 같은 두 검사: 이 스트림이 등록한 이름, run마다 띄운 스트림이면
+                        // 그 run. DB 쓰기·`first_load`·계단 감시·`last_metric_ts`에 닿지 않는다.
+                        if worker_id.as_deref() == Some(r.worker_id.as_str()) {
+                            if run_id.as_deref().is_none_or(|x| x == r.run_id) {
+                                clock.run_known(&state, &tx, &r.worker_id, &r.run_id).await;
+                                state
+                                    .note_reported_through(
+                                        &r.run_id,
+                                        &r.worker_id,
+                                        r.through_second,
+                                        crate::store::now_ms().div_euclid(1000),
+                                    )
+                                    .await;
+                            } else {
+                                warn!(
+                                    registered_run = ?run_id,
+                                    through_run_id = ?r.run_id,
+                                    "dropping reported-through: not for the run this stream registered on"
+                                );
+                            }
+                        } else {
+                            warn!(
+                                registered = ?worker_id,
+                                through_worker_id = ?r.worker_id,
+                                run_id = ?r.run_id,
+                                "dropping reported-through: not from the worker registered on this stream"
+                            );
+                        }
+                    }
                     Some(WorkerPayload::Health(h)) => {
                         // 지표 묶음과 같은 규칙: 이 스트림이 등록한 이름의 메시지만 받는다.
                         // 지표 경로(`ingest_and_forward`)는 지나지 않는다.
@@ -2809,6 +2968,10 @@ async fn ingest_metrics(
         crate::store::metrics::insert_batch_with_body(&state.db, &rows, &body_rows).await
     {
         warn!(run_id = %batch.run_id, error = %e, "failed to insert metric batch");
+        // 「그 초까지 다 보냈다」는 신호를 더는 믿을 수 없다 → 이 run은 지금 방식으로.
+        state
+            .set_edge_ok(&batch.run_id, &batch.worker_id, false)
+            .await;
     }
     // 계단 리포트는 이 시각들로 계단 구간을 잡는다. 시계에서 하루 넘게 벗어난 값은
     // 부하기 시계 고장·조작으로 보고 버린다(리포트 산술도 포화로 막지만 행 자체를 남기지 않는다).
@@ -6428,6 +6591,7 @@ mod tests {
             records_body: true,
             reports_health: true,
             applies_clock_offset: true,
+            reports_through: true,
             clock_samples: VecDeque::new(),
         };
         assert_eq!(e.effective_capacity_vus(), 25);
@@ -7950,10 +8114,20 @@ mod tests {
         let (tx_old, _r0) = fake_tx();
         let (tx_new, _r1) = fake_tx();
         coord
-            .pool_register_idle_with("old", tx_old, 100, "h0".into(), false, true, false, true)
+            .pool_register_idle_with(
+                "old",
+                tx_old,
+                100,
+                "h0".into(),
+                false,
+                WorkerCaps {
+                    reports_health: false,
+                    ..WorkerCaps::CURRENT
+                },
+            )
             .await;
         coord
-            .pool_register_idle_with("new", tx_new, 100, "h1".into(), false, true, true, true)
+            .pool_register_idle_with("new", tx_new, 100, "h1".into(), false, WorkerCaps::CURRENT)
             .await;
         let reserved = coord.reserve_idle_pool(&run_id, 4).await;
         assert_eq!(reserved.len(), 2);
@@ -8879,10 +9053,20 @@ mod tests {
         let (t2, _r2) = fake_tx();
         let (t3, _r3) = fake_tx();
         coord
-            .pool_register_idle_with("old-b", t1, 10, "h".into(), false, false, true, true)
+            .pool_register_idle_with(
+                "old-b",
+                t1,
+                10,
+                "h".into(),
+                false,
+                WorkerCaps {
+                    records_body: false,
+                    ..WorkerCaps::CURRENT
+                },
+            )
             .await;
         coord
-            .pool_register_idle_with("new", t2, 10, "h".into(), false, true, true, true)
+            .pool_register_idle_with("new", t2, 10, "h".into(), false, WorkerCaps::CURRENT)
             .await;
         // 기존 함수 = 지금 버전 부하기.
         coord
@@ -8932,9 +9116,10 @@ mod tests {
                 100,
                 "h".into(),
                 false,
-                true,
-                true,
-                applies_clock_offset,
+                WorkerCaps {
+                    applies_clock_offset,
+                    ..WorkerCaps::CURRENT
+                },
             )
             .await
         else {
@@ -8987,7 +9172,10 @@ mod tests {
         }
         assert_eq!(pool_ring_len(&*coord.pool.lock().await, "w"), 8);
         let tx = live_tx(&coord, "w").await;
-        let (_, offset) = coord.pool_assign_info("w", &tx, now, 600_000).await;
+        let offset = coord
+            .pool_assign_info("w", &tx, now, 600_000)
+            .await
+            .clock_offset_ms;
         assert_eq!(offset, Some(7), "rtt 1 표본은 밀려남 — 같은 rtt 5 중 나중");
     }
 
@@ -9004,13 +9192,21 @@ mod tests {
         let tx1 = live_tx(&coord, "w").await;
         assert_eq!(
             coord.pool_assign_info("w", &tx1, now, 600_000).await,
-            (true, Some(30))
+            PoolAssignInfo {
+                reports_health: true,
+                clock_offset_ms: Some(30),
+                edge_ok: true
+            }
         );
         let (_g2, _r2) = register_idle_gen(&coord, "w", true).await;
         let tx2 = live_tx(&coord, "w").await;
         assert_eq!(
             coord.pool_assign_info("w", &tx2, now, 600_000).await,
-            (true, None)
+            PoolAssignInfo {
+                reports_health: true,
+                clock_offset_ms: None,
+                edge_ok: false
+            }
         );
     }
 
@@ -9085,12 +9281,18 @@ mod tests {
             .pool_note_clock_sample("w", g2, clock_s(999, 1, now))
             .await;
         assert_eq!(
-            coord.pool_assign_info("w", &tx_a, now, 600_000).await.1,
+            coord
+                .pool_assign_info("w", &tx_a, now, 600_000)
+                .await
+                .clock_offset_ms,
             None,
             "예약한 스트림은 더 이상 항목의 살아 있는 스트림이 아니다"
         );
         assert_eq!(
-            coord.pool_assign_info("w", &tx_b, now, 600_000).await.1,
+            coord
+                .pool_assign_info("w", &tx_b, now, 600_000)
+                .await
+                .clock_offset_ms,
             Some(999)
         );
         coord
@@ -9585,5 +9787,73 @@ mod tests {
             .await
             .unwrap();
         assert!(health.is_empty(), "{health:?}");
+    }
+
+    /// 부하기 하나(`w`)가 등록된 run — 신호를 믿는 부하기(`edge_ok`)로 둔다.
+    async fn edge_run(db: &Db, trusted: bool) -> (CoordinatorState, String) {
+        let run_id = seed_run(db).await;
+        let coord = CoordinatorState::new(db.clone());
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 1, 4, None, LONG, LONG)
+            .await;
+        let (tx, _rx) = fake_tx();
+        coord.register(&run_id, "w", tx).await;
+        coord.set_edge_ok(&run_id, "w", trusted).await;
+        (coord, run_id)
+    }
+
+    #[tokio::test]
+    async fn reported_through_keeps_max_and_drops_implausible() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = edge_run(&db, true).await;
+        let now = crate::store::now_ms().div_euclid(1000);
+        coord
+            .note_reported_through(&run_id, "w", now - 1, now)
+            .await;
+        coord
+            .note_reported_through(&run_id, "w", now - 10, now)
+            .await;
+        coord
+            .note_reported_through(&run_id, "w", now + 200_000, now)
+            .await;
+        let e = coord.live_edge(&run_id, now).await.expect("edge");
+        assert_eq!(e.complete_through, now - 1);
+        // 모르는 run·부하기는 아무 일 없다.
+        coord.note_reported_through("nope", "w", now, now).await;
+        coord.note_reported_through(&run_id, "nope", now, now).await;
+        let e = coord.live_edge(&run_id, now).await.expect("edge");
+        assert_eq!(e.complete_through, now - 1);
+    }
+
+    #[tokio::test]
+    async fn edge_ok_defaults_false() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 1, 4, None, LONG, LONG)
+            .await;
+        let (tx, _rx) = fake_tx();
+        coord.register(&run_id, "w", tx).await;
+        let now = crate::store::now_ms().div_euclid(1000);
+        coord
+            .note_reported_through(&run_id, "w", now - 1, now)
+            .await;
+        assert_eq!(coord.live_edge(&run_id, now).await, None);
+    }
+
+    #[tokio::test]
+    async fn insert_failure_disables_edge() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = edge_run(&db, true).await;
+        let now = crate::store::now_ms().div_euclid(1000);
+        coord
+            .note_reported_through(&run_id, "w", now - 1, now)
+            .await;
+        assert!(coord.live_edge(&run_id, now).await.is_some());
+        db.close().await;
+        // 창이 하나 든 묶음만 DB에 닿는다(창이 없으면 `Ok`).
+        ingest_and_forward(&coord, err_batch(&run_id, "w", now - 1, 1, 0)).await;
+        assert_eq!(coord.live_edge(&run_id, now).await, None);
     }
 }

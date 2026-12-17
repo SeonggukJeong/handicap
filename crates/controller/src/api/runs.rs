@@ -1295,14 +1295,49 @@ pub async fn update_label(
     Ok(Json(to_response(row, None)))
 }
 
+/// `GET /api/runs/{id}/metrics` 응답 — 창 목록과, 실행 중이면 오른쪽 끝(`live_edge`).
+#[derive(Debug, serde::Serialize)]
+pub struct MetricsResponse {
+    #[serde(flatten)]
+    summary: crate::store::metrics::MetricSummary,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_edge: Option<LiveEdgeJson>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct LiveEdgeJson {
+    complete_through: i64,
+    shown_through: i64,
+    caught_up: bool,
+    late_workers: Vec<super::worker_refs::WorkerRef>,
+}
+
 pub async fn metrics(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<crate::store::metrics::MetricSummary>, ApiError> {
+) -> Result<Json<MetricsResponse>, ApiError> {
     // 404 if the run doesn't exist.
-    let _ = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
-    let s = crate::store::metrics::summary(&state.db, &id).await?;
-    Ok(Json(s))
+    let row = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
+    // 끝을 먼저 찍고 그다음 행을 읽는다 — 그 사이 들어온 행이 진한 선에 덜 온 값으로 섞이지 않게.
+    let edge = if row.status == RunStatus::Running {
+        state
+            .coord
+            .live_edge(&id, crate::store::now_ms().div_euclid(1000))
+            .await
+    } else {
+        None
+    };
+    let summary = crate::store::metrics::summary(&state.db, &id).await?;
+    let live_edge = match edge {
+        Some(e) => Some(LiveEdgeJson {
+            late_workers: super::worker_refs::worker_refs(&state.db, &id, &e.late).await,
+            complete_through: e.complete_through,
+            shown_through: e.shown_through,
+            caught_up: e.caught_up,
+        }),
+        None => None,
+    };
+    Ok(Json(MetricsResponse { summary, live_edge }))
 }
 
 /// Fetch a run's metrics and build its full report. Shared by the `report`
