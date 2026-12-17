@@ -455,6 +455,7 @@ fn preparing_lock(
 /// `enqueue`가 끝난 *뒤에* 버려야 한다 — 먼저 버리면 그 사이의 `abort`가 run을 어느 표에서도
 /// 찾지 못한다. `enqueue` 앞에 온 `abort`는 토큰에만 남으므로, `enqueue` 뒤 부하기에 일을 주기
 /// 전에 `cancel_token`을 다시 봐야 한다.
+#[must_use = "버리면 run이 준비 중 표에서 바로 빠진다"]
 pub struct SetupGuard {
     run_id: String,
     entry: Arc<Preparing>,
@@ -1546,15 +1547,27 @@ impl CoordinatorState {
     }
 
     /// After a partial `assign_pool_workers` failure, free the reserved workers that
-    /// never received this run's assignment: only entries still reserved for
+    /// never received this run's assignment.
+    async fn release_unsent_reservations(&self, run_id: &str, worker_ids: &[String]) {
+        self.release_reservations_where(run_id, worker_ids, |_| true)
+            .await;
+    }
+
+    /// Free the listed workers for which `free` holds: only entries still reserved for
     /// `run_id` whose own sender is alive (a closed sender is a vanished worker —
     /// the heartbeat removes it).
-    async fn release_unsent_reservations(&self, run_id: &str, worker_ids: &[String]) {
+    async fn release_reservations_where(
+        &self,
+        run_id: &str,
+        worker_ids: &[String],
+        free: impl Fn(&PoolEntry) -> bool,
+    ) {
         let mut g = self.pool.lock().await;
         for id in worker_ids {
             if let Some(e) = g.entries.get_mut(id) {
                 if e.assigned_run.as_deref() == Some(run_id)
                     && e.tx.as_ref().is_some_and(|t| !t.is_closed())
+                    && free(e)
                 {
                     e.assigned_run = None;
                 }
@@ -1758,6 +1771,7 @@ impl CoordinatorState {
                 bundles: bundles.clone(),
                 first,
                 count,
+                done: rw.done.clone(),
             }
         });
         let assignment = RunAssignment {
@@ -2210,21 +2224,24 @@ impl CoordinatorState {
     }
 
     /// `cancel_dispatch_failed`의 본체. 지운 run의 구성원 이름을 돌려준다 — 지우는 것과 같은
-    /// 잠금에서 읽어 그 사이에 등록한 부하기를 놓치지 않는다. 모르는 run이면 빈 집합.
+    /// 잠금에서 읽어 그 사이에 등록한 부하기를 놓치지 않는다. run이 이미 표에서 빠졌으면
+    /// `draining`에 남은 구성원(아직 끝을 보고하지 않은 부하기)만 돌려준다.
     async fn cancel_run_taking_members(&self, run_id: &str) -> BTreeSet<String> {
-        let taken = {
+        let (txs, members) = {
             let mut g = self.runs.lock().await;
-            self.take_run(&mut g, run_id).map(|rw| {
-                // dispatch failure is a "stop" signal, not "registration complete":
-                // cancel `done` (not reg_deadline, which would wrongly advance the
-                // watchdog into Phase 2 and linger for the startup grace). (G1a §3.1.)
-                rw.done.cancel();
-                let txs: Vec<WorkerTx> = rw.workers.values().filter_map(|e| e.tx.clone()).collect();
-                (txs, rw.workers.into_keys().collect::<BTreeSet<_>>())
-            })
-        };
-        let Some((txs, members)) = taken else {
-            return BTreeSet::new();
+            let Some(rw) = self.take_run(&mut g, run_id) else {
+                return self
+                    .draining_lock()
+                    .get(run_id)
+                    .map(|line| line.workers.clone())
+                    .unwrap_or_default();
+            };
+            // dispatch failure is a "stop" signal, not "registration complete":
+            // cancel `done` (not reg_deadline, which would wrongly advance the
+            // watchdog into Phase 2 and linger for the startup grace). (G1a §3.1.)
+            rw.done.cancel();
+            let txs: Vec<WorkerTx> = rw.workers.values().filter_map(|e| e.tx.clone()).collect();
+            (txs, rw.workers.into_keys().collect())
         };
         fan_out_abort(run_id, &txs, "worker dispatch failed").await;
         self.cleanup_dispatcher(run_id).await;
@@ -2233,7 +2250,8 @@ impl CoordinatorState {
 
     /// `enqueue` 뒤에 시작이 실패한 run의 정리: run을 지우고(`cancel_dispatch_failed`), 예약한
     /// 부하기 중 이 run을 배정받지 않은 것만 유휴로 돌린다. 배정받은 부하기는 이 run의 Abort를
-    /// 받고 돌고 있으므로 다시 등록할 때까지 「사용 중」으로 둔다.
+    /// 받고 돌고 있으므로 다시 등록할 때까지 「사용 중」으로 둔다. run이 이미 표에서 빠진 뒤에
+    /// 불려도 같다 — 끝을 보고한 구성원은 `finished_part`로 알아본다.
     pub async fn cancel_dispatch_and_release(&self, run_id: &str, reserved: &[(String, WorkerTx)]) {
         let members = self.cancel_run_taking_members(run_id).await;
         let unsent: Vec<String> = reserved
@@ -2242,7 +2260,8 @@ impl CoordinatorState {
             .filter(|id| !members.contains(*id))
             .cloned()
             .collect();
-        self.release_unsent_reservations(run_id, &unsent).await;
+        self.release_reservations_where(run_id, &unsent, |e| !e.finished_part)
+            .await;
     }
 
     /// 사용자 중단. 한 잠금 블록에서 중단 표시(또는 run 제거)를 끝낸 뒤에야 Abort를 보낸다.
@@ -2724,7 +2743,7 @@ impl Coordinator for CoordinatorService {
                             .reject_old_worker(&reg.run_id, &reg.worker_id, caps)
                             .await
                         {
-                            warn!(run_id = %reg.run_id, worker_id = %reg.worker_id, "rejecting old worker: it cannot do what this run needs");
+                            warn!(run_id = %reg.run_id, worker_id = %reg.worker_id, %reason, "rejecting old worker: it cannot do what this run needs");
                             let _ = tx
                                 .send(Ok(ServerMessage {
                                     payload: Some(ServerPayload::Abort(AbortRun {
@@ -10895,9 +10914,16 @@ mod tests {
         assert!(after.cancel_token().is_cancelled());
     }
 
-    /// 두 대를 예약하고 첫 대만 배정한 뒤의 정리: 배정받은 부하기는 이 run의 것으로 남는다.
-    #[tokio::test]
-    async fn cancel_and_release_keeps_assigned_member() {
+    type ServerRx = tokio::sync::mpsc::Receiver<Result<ServerMessage, Status>>;
+
+    /// 풀 부하기 `w0`·`w1`을 예약하고 `w0`만 구성원으로 등록한 run:
+    /// (coord, run id, 예약, 부하기마다의 줄).
+    async fn two_reserved_w0_member() -> (
+        CoordinatorState,
+        String,
+        Vec<(String, WorkerTx)>,
+        Vec<ServerRx>,
+    ) {
         let db = crate::store::connect("sqlite::memory:").await.unwrap();
         let run_id = seed_run(&db).await;
         let coord = CoordinatorState::new(db);
@@ -10923,6 +10949,13 @@ mod tests {
             )
             .await;
         coord.register(&run_id, "w0", reserved[0].1.clone()).await;
+        (coord, run_id, reserved, keep)
+    }
+
+    /// 두 대를 예약하고 첫 대만 배정한 뒤의 정리: 배정받은 부하기는 이 run의 것으로 남는다.
+    #[tokio::test]
+    async fn cancel_and_release_keeps_assigned_member() {
+        let (coord, run_id, reserved, mut keep) = two_reserved_w0_member().await;
         coord.cancel_dispatch_and_release(&run_id, &reserved).await;
         assert!(coord.runs.lock().await.get(&run_id).is_none());
         assert_eq!(
@@ -10932,6 +10965,50 @@ mod tests {
         assert_eq!(assigned_of(&coord, "w1").await, None);
         assert!(is_abort(keep[0].try_recv().unwrap()));
         assert!(keep[1].try_recv().is_err());
+    }
+
+    /// run이 이미 표에서 빠졌어도, 배정받고 아직 끝을 보고하지 않은 부하기는 풀지 않는다.
+    #[tokio::test]
+    async fn cancel_and_release_after_run_gone_keeps_draining_member() {
+        let (coord, run_id, reserved, _keep) = two_reserved_w0_member().await;
+        coord.cancel_dispatch_failed(&run_id).await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&["w0"]));
+        coord.cancel_dispatch_and_release(&run_id, &reserved).await;
+        assert_eq!(
+            assigned_of(&coord, "w0").await.as_deref(),
+            Some(run_id.as_str())
+        );
+        assert_eq!(assigned_of(&coord, "w1").await, None);
+    }
+
+    /// 끝을 이미 보고한 구성원은 「남은 보고」에 없다. 다시 등록하기를 기다리므로 풀지 않는다.
+    #[tokio::test]
+    async fn cancel_and_release_after_run_gone_keeps_finished_member() {
+        let (coord, run_id, reserved, _keep) = two_reserved_w0_member().await;
+        let completed = pb::run_status::Phase::Completed as i32;
+        coord.record_phase(&run_id, "w0", completed, "").await;
+        coord.cancel_dispatch_failed(&run_id).await;
+        assert_eq!(coord.pending_reports(&run_id).await, ids(&[]));
+        coord.cancel_dispatch_and_release(&run_id, &reserved).await;
+        assert_eq!(
+            assigned_of(&coord, "w0").await.as_deref(),
+            Some(run_id.as_str())
+        );
+        assert_eq!(assigned_of(&coord, "w1").await, None);
+    }
+
+    /// `assign_pool_workers`의 실패 정리는 `finished_part`를 보지 않는다 — 같은 이름의 다른
+    /// 스트림이 끝낸 run 때문에 이 풀 스트림이 「사용 중」으로 남지 않는다.
+    #[tokio::test]
+    async fn release_unsent_frees_finished_entry() {
+        let (coord, run_id, _reserved, _keep) = two_reserved_w0_member().await;
+        let completed = pb::run_status::Phase::Completed as i32;
+        coord.record_phase(&run_id, "w0", completed, "").await;
+        assert_eq!(pool_finished_part(&coord, "w0").await, Some(true));
+        coord
+            .release_unsent_reservations(&run_id, &["w0".to_string()])
+            .await;
+        assert_eq!(assigned_of(&coord, "w0").await, None);
     }
 
     /// `basis`로 재는 run에 벌 2개를 달아 `enqueue`한다.

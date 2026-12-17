@@ -10,6 +10,7 @@ use handicap_proto::v1 as pb;
 use pb::ServerMessage;
 use pb::server_message::Payload as ServerPayload;
 use prost::Message;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::grpc::coordinator::WorkerTx;
@@ -33,6 +34,8 @@ pub struct SetupSend {
     pub bundles: Arc<[Arc<SetupBundle>]>,
     pub first: u32,
     pub count: u32,
+    /// run이 끝나면 켜지는 토큰 — 읽지 않는 부하기를 기다리던 보내기를 끝낸다.
+    pub done: CancellationToken,
 }
 
 impl SetupSend {
@@ -97,44 +100,73 @@ fn to_proto(b: &SetupBundle) -> pb::SetupBundle {
     }
 }
 
-/// 부하기가 줄을 `QUEUE_LEFT_MAX`개까지 비울 때까지 기다린다. 줄이 닫히면 `false`.
-async fn wait_for_room(tx: &WorkerTx) -> bool {
+/// 다 보내지 못하고 멈춘 까닭.
+enum Stop {
+    WorkerLeft,
+    RunEnded,
+}
+
+/// 부하기가 줄을 `QUEUE_LEFT_MAX`개까지 비울 때까지 기다린다. 줄이 닫히거나 run이 끝나면
+/// 멈춘다.
+async fn wait_for_room(tx: &WorkerTx, done: &CancellationToken) -> Result<(), Stop> {
     loop {
         if tx.is_closed() {
-            return false;
+            return Err(Stop::WorkerLeft);
+        }
+        if done.is_cancelled() {
+            return Err(Stop::RunEnded);
         }
         if tx.max_capacity() - tx.capacity() <= QUEUE_LEFT_MAX {
-            return true;
+            return Ok(());
         }
-        tokio::time::sleep(QUEUE_POLL).await;
+        tokio::select! {
+            _ = done.cancelled() => {}
+            _ = tokio::time::sleep(QUEUE_POLL) => {}
+        }
     }
 }
 
-/// 벌을 묶음으로 나눠 보낸다. 다 보냈으면 `true`, 부하기가 떠났으면 `false`.
+/// 벌을 묶음으로 나눠 보낸다. 다 보냈으면 `true`, 부하기가 떠났거나 run이 끝났으면 `false`.
 ///
-/// 앞 묶음이 나간 뒤에 다음 묶음을 만들므로 부하기가 느려도 묶음이 줄에 쌓이지 않고, 남은
-/// 칸으로 중단 메시지가 바로 들어간다.
+/// 줄에 메시지가 하나 이하일 때만 다음 묶음을 만들어 넣으므로, 넣은 직후에도 줄에는 많아야
+/// 둘이다. 부하기가 느려도 묶음이 쌓이지 않고, 남은 칸으로 중단 메시지가 바로 들어간다.
 pub(crate) async fn stream_setup_bundles(tx: &WorkerTx, run_id: &str, send: &SetupSend) -> bool {
     let total = send.count as usize;
     let mut sent = 0;
+    let mut stop = None;
     let mut batches = send.batches(run_id, SETUP_BATCH_MAX_BYTES);
-    while sent < total && wait_for_room(tx).await {
+    while sent < total {
+        if let Err(why) = wait_for_room(tx, &send.done).await {
+            stop = Some(why);
+            break;
+        }
         let Some(batch) = batches.next() else { break };
         let n = batch.bundles.len();
         let msg = ServerMessage {
             payload: Some(ServerPayload::SetupBundleBatch(batch)),
         };
         if tx.send(Ok(msg)).await.is_err() {
+            stop = Some(Stop::WorkerLeft);
             break;
         }
         sent += n;
     }
-    if sent < total {
-        warn!(
-            run_id,
-            sent, total, "worker disconnected during setup bundle stream"
-        );
-        return false;
+    match stop {
+        None => {}
+        Some(Stop::WorkerLeft) => {
+            warn!(
+                run_id,
+                sent, total, "worker disconnected during setup bundle stream"
+            );
+            return false;
+        }
+        Some(Stop::RunEnded) => {
+            warn!(
+                run_id,
+                sent, total, "run ended before all setup bundles were sent"
+            );
+            return false;
+        }
     }
     info!(
         run_id,
@@ -168,6 +200,7 @@ mod tests {
             bundles,
             first: 0,
             count,
+            done: CancellationToken::new(),
         }
     }
 
@@ -191,6 +224,7 @@ mod tests {
                         bundles: bundles.clone(),
                         first,
                         count,
+                        done: CancellationToken::new(),
                     };
                     let got: Vec<_> = send.batches("r", SETUP_BATCH_MAX_BYTES).collect();
                     let got = numbers(&got);
@@ -345,5 +379,25 @@ mod tests {
             .expect("sender still waiting on a closed stream")
             .unwrap();
         assert!(!ok);
+    }
+
+    /// 스트림은 열려 있지만 읽지 않는 부하기를 기다리던 보내기는 run이 끝나면 끝난다.
+    #[tokio::test]
+    async fn run_end_stops_waiting_for_a_worker_that_does_not_read() {
+        let (send, tx, rx) = one_mib_each(8);
+        let done = send.done.clone();
+        let sender = tokio::spawn(async move { stream_setup_bundles(&tx, "r", &send).await });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while rx.len() < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "no batch queued");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        done.cancel();
+        let ok = tokio::time::timeout(Duration::from_secs(10), sender)
+            .await
+            .expect("sender still waiting after the run ended")
+            .unwrap();
+        assert!(!ok);
+        assert_eq!(rx.len(), 2);
     }
 }
