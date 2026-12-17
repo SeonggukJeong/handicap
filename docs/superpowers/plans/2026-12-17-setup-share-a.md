@@ -22,7 +22,7 @@
 ## Global Constraints
 
 - `setup_share` 키가 없는 run은 `profile_json`·배정 바이트·`spawn_run` 순서·준비 횟수가 지금과 같다(spec §4). 기존 테스트의 **단언**을 고쳐야 통과하면 고치지 말고 멈춰 보고한다. 새 칸을 채우는 줄, 아래 task가 이름을 적은 서명 변경은 예외다.
-- 값: `"once"`·`"per_row"`. `K = 1` 또는 `min(준비 바인딩 row_count의 최댓값, Profile::concurrency_demand())`. 동시 실행 최대 `10`. 벌 하나 `1 MiB`(`1 << 20`), run 합계 `256 MiB`(`256 << 20`), 묶음은 인코딩 크기 `1 MiB`를 넘기 직전에 끊는다.
+- 값: `"once"`·`"per_row"`. `K = 1` 또는 `min(준비 바인딩 row_count의 최댓값, Profile::concurrency_demand())`. 동시 실행 최대 `10`. 벌 하나의 쿠키 `64 KiB`(`64 << 10`), 벌 하나 `1 MiB`(`1 << 20`), run 합계 `256 MiB`(`256 << 20`), 묶음은 인코딩 크기 `1 MiB`를 넘기 직전에 끊는다.
 - proto: `Register.accepts_setup_bundles = 11`(bool), `RunAssignment.setup_bundle_count = 14`(uint32), `ServerMessage.setup_bundle_batch = 6`. proto `Profile`에는 싣지 않는다.
 - 추출한 값·쿠키·주소·응답 본문은 로그·DB·오류 글·`Debug` 출력에 나오지 않는다. 새 로그 줄에는 run id, 부하기 이름, 개수, 고정 글자만 싣는다.
 - `runs`·`pool` 잠금을 쥔 채 DB를 부르거나 벌을 복사·인코딩하지 않는다. 준비 표의 잠금은 `std::sync::Mutex`로 짧게 쥐고 `.await`를 넘기지 않는다.
@@ -41,6 +41,7 @@
 | 준비 실패 `once` | `준비 스텝에 실패해 부하를 시작하지 않았습니다. 「{스텝}」 스텝: {낱말}{괄호}` |
 | 준비 실패 `per_row` | `준비 스텝에 실패해 부하를 시작하지 않았습니다. {K}번 중 {k+1}번째 실행, 「{스텝}」 스텝: {낱말}{괄호}` |
 | 분류되지 않은 엔진 오류 | `준비 스텝에 실패해 부하를 시작하지 않았습니다.` |
+| 쿠키 상한 | `준비 스텝에서 받은 쿠키가 너무 큽니다(한 번에 64 KiB까지)` |
 | 벌 하나 상한 | `준비 스텝에서 받은 값이 너무 큽니다(한 번에 1 MiB까지)` |
 | 벌 합계 상한 | `준비 스텝에서 받은 값의 합이 너무 큽니다(256 MiB까지)` |
 | 부하기 빠짐 | `준비하는 동안 부하기 {이름}이(가) 빠져 부하를 시작하지 않았습니다` |
@@ -100,7 +101,7 @@
   - `#[derive(Clone, Default, PartialEq, Eq)] pub struct SetupBundle { pub values: Arc<BTreeMap<String, String>>, pub cookies: Vec<SetCookie> }`
   - `#[derive(Clone, PartialEq, Eq)] pub struct SetCookie { pub url: String, pub header: Vec<u8> }`
   - 두 타입의 손으로 쓴 `Debug`: `SetupBundle { values: ["token"], cookies: 2 }`, `SetCookie { header_len: 31 }`. 값·주소·헤더 글자는 없다.
-  - `impl SetupBundle { pub fn byte_len(&self) -> usize }` = 값의 (이름 + 값) 바이트 합 + 쿠키의 (주소 + 헤더) 바이트 합.
+  - `impl SetupBundle { pub fn byte_len(&self) -> usize; pub fn cookie_byte_len(&self) -> usize }` — 뒤의 것은 쿠키의 (주소 + 헤더) 바이트 합, 앞의 것은 거기에 값의 (이름 + 값) 바이트 합을 더한 것.
   - `pub fn setup_used_names(scenario: &Scenario, candidates: &[String]) -> BTreeSet<String>` — 준비 스텝 순서대로 `request_flow_refs`를 부르고, 그 스텝보다 **앞선** 준비 스텝이 추출하는 이름을 뺀 합집합.
   - `pub fn names_kept_for_main(scenario: &Scenario, extra: &[String]) -> BTreeSet<String>` — (준비 스텝들이 추출하는 이름 ∪ `extra`) 중 본 스텝에 나오는 것. 판정은 `serde_json::to_value(&scenario.steps)`의 모든 글자 **값**에 이름이 부분 문자열로 들어 있는지다.
   - `VuClient::with_cookies(cookie_mode: CookieJarMode, timeout: Duration, measure_phases: bool, connect_timeout: Option<Duration>, cookies: &[SetCookie]) -> Result<Self>` — 새 `Jar`에 순서대로 `set_cookies`를 부른 뒤 만든다. 읽을 수 없는 주소·헤더는 건너뛴다. `Off`면 쿠키를 무시한다. `with_timeout`은 이 함수에 `&[]`를 넘긴다.
@@ -110,7 +111,7 @@
   - `used_names_match_shared_table`: 위 파일의 모든 사례에서 `setup_used_names`의 결과가 `used`와 같다. 사례 수 `== 11`도 본다.
   - `kept_names_cover_every_main_position`: 이름 여덟 개를 각각 본 스텝의 주소, 헤더 값, JSON 본문, raw 본문, 조건 반복의 조건, if 조건, 병렬 분기의 주소, elif 안 스텝의 form 값에만 둔 시나리오 → 여덟 모두 남는다. 준비에서만 쓰는 `csrf`·`password`는 없다.
   - `debug_shows_names_and_counts_only`: 값 `SECRET_V`, 헤더 `sid=SECRET_C`, 주소 `http://h/SECRET_P` → `format!("{:?}")`에 세 글자가 없고 `token`은 있다.
-  - `byte_len_counts_names_values_and_cookies`: `{"ab":"cde"}` + 주소 4바이트·헤더 6바이트 → `15`.
+  - `byte_len_counts_names_values_and_cookies`: `{"ab":"cde"}` + 주소 4바이트·헤더 6바이트 → `byte_len` 15, `cookie_byte_len` 10.
 - [ ] **Step 2: 실패하는 통합 테스트**(`setup_bundle_cookies.rs`, wiremock, 공개 함수만) — `with_cookies_skips_unreadable_entries`(주소 `"::"`, 헤더 `b"\xff\n"` → 오류 없이 나머지 쿠키는 간다)와 `cookie_off_ignores_bundle_cookies`.
 - [ ] **Step 3: RED** — `cargo nextest run -p handicap-engine -E 'test(used_names) + test(kept_names) + test(debug_shows) + test(byte_len) + test(cookie)'` → 컴파일 오류.
 - [ ] **Step 4: 구현** — `setup_used_names`는 `candidates`로 `index`(이름 → 자리)와 빈 값의 `dummy_env`를 한 번 만든다(`reqgen.rs:46-51`과 같은 모양).
@@ -293,8 +294,8 @@
 **Interfaces:**
 - Consumes: Task 2 `SetupBundle`·`names_kept_for_main`, Task 3 `SetupRunner`, Task 7 `SetupShare`.
 - Produces:
-  - `pub const MAX_CONCURRENT_SETUPS: usize = 10; pub const BUNDLE_MAX_BYTES: usize = 1 << 20; pub const BUNDLES_TOTAL_MAX_BYTES: usize = 256 << 20; pub const SETUP_WORKER_ID: &str = "(controller)";`
-  - `pub struct SetupPlan { pub runner: SetupRunner, pub share: SetupShare, pub count: u32, pub keep: BTreeSet<String>, pub literals: BTreeMap<String, String>, pub db: Db, pub prep: Vec<PrepSource>, pub step_names: HashMap<String, String>, pub bundle_max: usize, pub total_max: usize }` — `literals` = 준비 바인딩이 **아닌** 바인딩의 고정값 매핑. `pub struct PrepSource { pub dataset_id: String, pub mappings: Vec<Mapping>, pub row_count: u64 }`. k번째 실행이 시작할 때 준비 바인딩마다 `get_rows_range(db, id, k mod 행 수, 1)`로 **한 행만** 읽고 매핑을 적용한다 — 행을 미리 모두 읽어 두지 않는다(D14). 읽기 실패나 빈 결과는 「데이터 행 읽기 실패」 글로 끝낸다.
+  - `pub const MAX_CONCURRENT_SETUPS: usize = 10; pub const BUNDLE_COOKIES_MAX_BYTES: usize = 64 << 10; pub const BUNDLE_MAX_BYTES: usize = 1 << 20; pub const BUNDLES_TOTAL_MAX_BYTES: usize = 256 << 20; pub const SETUP_WORKER_ID: &str = "(controller)";`
+  - `pub struct SetupPlan { pub runner: SetupRunner, pub share: SetupShare, pub count: u32, pub keep: BTreeSet<String>, pub literals: BTreeMap<String, String>, pub db: Db, pub prep: Vec<PrepSource>, pub step_names: HashMap<String, String>, pub cookies_max: usize, pub bundle_max: usize, pub total_max: usize }` — `literals` = 준비 바인딩이 **아닌** 바인딩의 고정값 매핑. `pub struct PrepSource { pub dataset_id: String, pub mappings: Vec<Mapping>, pub row_count: u64 }`. k번째 실행이 시작할 때 준비 바인딩마다 `get_rows_range(db, id, k mod 행 수, 1)`로 **한 행만** 읽고 매핑을 적용한다 — 행을 미리 모두 읽어 두지 않는다(D14). 읽기 실패나 빈 결과는 「데이터 행 읽기 실패」 글로 끝낸다.
   - `pub enum SetupEnd { Ready(Arc<[Arc<SetupBundle>]>), Failed(String), Cancelled }`
   - `pub struct SetupSummary { pub end: SetupEnd, pub ok: u32, pub failed: u32, pub interrupted: u32, pub step_stats: Vec<SectionStepStat> }`
   - `pub async fn execute(plan: &SetupPlan, cancel: &CancellationToken, on_done: impl Fn() + Send + Sync) -> SetupSummary`
@@ -309,7 +310,7 @@
   - `at_most_ten_at_once`: count 40, 응답 50 ms → 서버가 본 동시 요청 최댓값이 10. wiremock의 응답기는 지연 앞에서 끝나 동시 수를 못 보므로 들어올 때 더하고 나갈 때 빼는 작은 axum 핸들러를 쓴다.
   - `first_failure_stops_the_rest`: count 100, k = 3만 50 ms 뒤 401, 나머지 100 ms → `Failed("준비 스텝에 실패해 부하를 시작하지 않았습니다. 100번 중 4번째 실행, 「login」 스텝: 상태 코드 검증 실패 (401)")`, `failed == 1`, 요청 수 < 30, `ok + failed + interrupted` = 시작한 실행 수(응답기가 받은 로그인 수).
   - `cancel_drops_in_flight_requests`: 답하지 않는 서버, `http_timeout` 30초, 100 ms 뒤 취소 → 1초 안에 `Cancelled`, `interrupted == 10`.
-  - `bundle_over_limit_stops`·`total_over_limit_stops`: `bundle_max` 100·`total_max` 100으로 → 문구 표의 두 글, 넘은 실행은 `failed`로 센다. `limit_counts_kept_values_only`: 본 스텝에 없는 10 KB 값은 세지 않는다.
+  - `cookies_over_limit_stops`·`bundle_over_limit_stops`·`total_over_limit_stops`: `cookies_max`·`bundle_max`·`total_max`를 저마다 100으로 → 문구 표의 세 글(검사 순서도 이 순서), 넘은 실행은 `failed`로 센다. `limit_counts_kept_values_only`: 본 스텝에 없는 10 KB 값은 세지 않는다.
   - `once_text_has_no_position`, `failure_text_handles_empty_and_long_names`: 빈 이름이면 스텝 id, 이름은 64자에서 자르고 `…`. 전체가 1,000자 이하.
   - `failure_words_match_shared_table`: 표의 21개가 모두 같고, `ErrorKind::ALL`과 `SECTION_FIXED_FAILURE_KINDS`의 모든 글자가 표에 있으며, `other_os_10013`의 글이 같다.
   - `failure_text_never_contains_values_or_urls`: 본문·주소·추출 값에 `SECRET`을 넣은 실패 여섯 종류(전송·상태·추출·변수 없음·표기 오류·타입 변환) → 글에 `SECRET` 없음.
@@ -472,10 +473,10 @@
 
 ## 마무리 (orchestrator)
 
-1. **요청당 CPU** — `/perf-ab`로 master와 견준다(키 없는 run). 느려졌으면 멈추고 원인을 본다.
+1. **요청당 CPU** — `/perf-ab`로 master와 견준다(키 없는 run). 이어서 작업 트리 바이너리로 `once` run과, 같은 토큰을 시나리오 변수에 넣고 준비를 뺀 run의 요청당 CPU를 견준다(VU 50과 1,000 — 벌 포인터를 여러 코어가 함께 고치는 비용). 느려졌으면 멈추고 원인을 본다.
 2. **라이브**(`/live-verify`, 요청을 세는 응답기, REST로 run 생성) — spec §6 「라이브」 중 A로 볼 수 있는 것: US1(슬롯 200), US2(부하기 2대, 슬롯 200), US4, US5, 준비 중 중단 뒤 부하기 유휴, 10,000행 × 슬롯 10,000의 준비 시간·컨트롤러 메모리, **메모리 셋**(릴리즈 빌드, RSS를 5초마다): ⓐ 값 1 MiB 벌 하나를 동시에 도는 슬롯 1,000개가 쓸 때(본 요청에는 싣지 않음) 값만 2 KiB로 줄인 같은 run보다 64 MiB 넘게 크지 않음 ⓑ 벌을 쓰는 초당 2,000 × 180초 run에서 60초와 180초의 부하기 RSS 차이가 32 MiB 이하(§B112의 쌓이는 문제가 없음) ⓒ 벌 10,000개(하나 2 KiB)를 만들고 보내는 동안 컨트롤러 RSS 증가 128 MiB 이하와 run이 끝난 뒤 벌이 풀리는지(넘으면 멈추고 원인을 본다), Jennifer를 켠 채 준비에 실패한 run의 응답. `RUST_LOG=debug`로 띄운 컨트롤러·부하기 로그에 응답기가 준 토큰·쿠키 글자가 0건인지 `grep -c`로 센다.
 3. **리뷰** — task마다 2단계(Task 2–6·8·9·11의 코드 품질은 opus), 끝에 `handicap-reviewer`와 **`security-reviewer`**(필수).
-4. **기록** — build-log 한 단락, roadmap §B(마지막 번호 + 1: spec §11의 판단과 비용, §5의 후보 둘, 문구 표의 spec에 없던 글 둘, 벌 합계 상한에서의 최악 메모리(부하기 프로세스마다 256 MiB), 풀 배정이 부하기 하나씩 차례로 보내므로 벌이 크면 60초 등록 기한에 걸릴 수 있음 — 데이터셋 행도 지금 같다), 현황판에 「다음 = 조각 B(화면), A만으로는 릴리즈하지 않음」. spec §11의 `working-rules.md` 「로그인」 예외 줄은 그 문구가 생기는 조각 B에서 적는다.
+4. **기록** — build-log 한 단락, roadmap §B(마지막 번호 + 1: spec §11의 판단과 비용, §5의 후보 둘, 문구 표의 spec에 없던 글 둘, 쿠키 상한 64 KiB에서의 최악 메모리(10,000 슬롯 704 MiB), 벌 합계 상한에서의 최악 메모리(부하기 프로세스마다 256 MiB), 풀 배정이 부하기 하나씩 차례로 보내므로 벌이 크면 60초 등록 기한에 걸릴 수 있음 — 데이터셋 행도 지금 같다), 현황판에 「다음 = 조각 B(화면), A만으로는 릴리즈하지 않음」. spec §11의 `working-rules.md` 「로그인」 예외 줄은 그 문구가 생기는 조각 B에서 적는다.
 5. 머지와 push는 사용자에게 묻는다.
 
 ## Spec 대응
