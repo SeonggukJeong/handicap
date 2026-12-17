@@ -83,10 +83,12 @@ export function WorkerHealthSection({
   runId,
   workerHealth,
   basis,
+  reportsPending = false,
 }: {
   runId: string;
   workerHealth: WorkerHealthReport | undefined;
   basis: ReportBasis | undefined;
+  reportsPending?: boolean;
 }) {
   const view = sectionView(workerHealth, basis);
   let body;
@@ -116,7 +118,11 @@ export function WorkerHealthSection({
         )}
         {view.chartWorkers.length >= 1 && (
           <div className="mt-2">
-            <SecondsCharts runId={runId} workers={view.chartWorkers} />
+            <SecondsCharts
+              runId={runId}
+              workers={view.chartWorkers}
+              reportsPending={reportsPending}
+            />
           </div>
         )}
       </>
@@ -136,7 +142,11 @@ export function WorkerHealthSection({
         <IntervalTable rows={view.rows} multi={view.multi} />
         {view.chartWorkers.length >= 1 && (
           <div className="mt-2">
-            <SecondsCharts runId={runId} workers={view.chartWorkers} />
+            <SecondsCharts
+              runId={runId}
+              workers={view.chartWorkers}
+              reportsPending={reportsPending}
+            />
           </div>
         )}
       </>

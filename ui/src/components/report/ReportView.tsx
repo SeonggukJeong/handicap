@@ -315,6 +315,7 @@ export function ReportView({
           runId={report.run.id}
           workerHealth={report.worker_health}
           basis={report.basis}
+          reportsPending={report.reports_pending === true}
         />
         <LoopRetryNotice views={loopExitViews} />
         {report.stair ? <StairResultSection stair={report.stair} /> : null}

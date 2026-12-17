@@ -58,7 +58,7 @@ export function RunPrintPage() {
   let body: JSX.Element;
   if (run.isLoading) {
     body = <p role="status">{ko.print.page.loading}</p>;
-  } else if (run.error) {
+  } else if (run.error && !terminal) {
     body = <p role="alert">{ko.print.page.loadFailed((run.error as Error).message)}</p>;
   } else if (!terminal) {
     body = <p>{ko.print.page.notTerminal}</p>;

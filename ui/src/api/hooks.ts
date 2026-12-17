@@ -53,8 +53,9 @@ import {
 import { useContext, useEffect } from "react";
 import { PodQueueContext } from "../jennifer/report/podQueueContext";
 import { listPoolWorkers, patchPoolWorker, excludePoolWorker } from "./pool";
-import type { Profile, ReportSampleName, RunStatus } from "./schemas";
+import type { Profile, Report, ReportSampleName, RunStatus } from "./schemas";
 import { markRunCreated } from "../onboarding/state";
+import { hasPendingReports } from "../runs/pendingReports";
 
 export const queryKeys = {
   scenarios: () => ["scenarios"] as const,
@@ -64,8 +65,8 @@ export const queryKeys = {
   runMetrics: (id: string) => ["runs", id, "metrics"] as const,
   runReport: (id: string, basis?: "steady" | "whole", sample?: ReportSampleName) =>
     ["runs", id, "report", basis ?? "default", sample ?? "default"] as const,
-  workerHealthSeconds: (runId: string, workerId: string) =>
-    ["run-worker-health-seconds", runId, workerId] as const,
+  workerHealthSeconds: (runId: string, workerId: string, reportsPending: boolean) =>
+    ["run-worker-health-seconds", runId, workerId, reportsPending] as const,
   datasets: () => ["datasets"] as const,
   dataset: (id: string) => ["datasets", id] as const,
   datasetRows: (id: string, offset: number, limit: number) =>
@@ -216,18 +217,22 @@ export function useCreateRun() {
   });
 }
 
-const TERMINAL: ReadonlyArray<RunStatus> = ["completed", "failed", "aborted"];
+export const TERMINAL_STATUSES: ReadonlyArray<RunStatus> = ["completed", "failed", "aborted"];
 
 export function useRun(id: string | undefined) {
   return useQuery({
     queryKey: id ? queryKeys.run(id) : ["runs", "missing"],
     queryFn: () => api.getRun(id!),
     enabled: Boolean(id),
-    // Poll at 1s while not terminal. Returning `false` stops polling.
+    // Poll at 1s while not terminal, or while a terminal run still awaits last reports.
+    // Returning `false` stops polling.
     refetchInterval: (q) => {
       const data = q.state.data;
       if (!data) return 1000;
-      return TERMINAL.includes(data.status) ? false : 1000;
+      if (!TERMINAL_STATUSES.includes(data.status)) return 1000;
+      // query-core는 실패 뒤에도 간격을 다시 건다 — 끝난 run은 실패하면 되풀이하지 않는다.
+      if (q.state.status === "error") return false;
+      return hasPendingReports(data) ? 1000 : false;
     },
   });
 }
@@ -283,6 +288,11 @@ export function sameRunPlaceholder(id: string | undefined) {
   return sameKeyPlaceholder(id);
 }
 
+/** 마지막 보고가 덜 들어온 리포트만 다음에 열 때 다시 읽는다. 다 찬 리포트는 바뀌지 않는다. */
+export function reportStaleTime(q: { state: { data?: Report } }): number {
+  return q.state.data?.reports_pending ? 0 : Infinity;
+}
+
 export function useRunReport(
   id: string | undefined,
   terminal: boolean,
@@ -294,19 +304,24 @@ export function useRunReport(
     queryFn: () => api.getRunReport(id!, basis, sample),
     placeholderData: sameRunPlaceholder(id),
     enabled: terminal && Boolean(id),
-    // Report is immutable after terminal — fetch once and cache forever.
     refetchInterval: false,
     refetchOnWindowFocus: false,
-    staleTime: Infinity,
+    staleTime: reportStaleTime,
   });
 }
 
-export function useWorkerHealthSeconds(runId: string, workerId: string | null, enabled: boolean) {
+export function useWorkerHealthSeconds(
+  runId: string,
+  workerId: string | null,
+  enabled: boolean,
+  reportsPending: boolean,
+) {
   return useQuery({
-    queryKey: queryKeys.workerHealthSeconds(runId, workerId ?? ""),
+    queryKey: queryKeys.workerHealthSeconds(runId, workerId ?? "", reportsPending),
     queryFn: () => api.getWorkerHealthSeconds(runId, workerId!),
     enabled: enabled && workerId !== null,
-    // 끝난 run의 값은 바뀌지 않는다.
+    placeholderData: sameKeyPlaceholder(runId, workerId),
+    // 마지막 보고까지 받은 run의 값은 바뀌지 않는다 — 받기 전후는 키의 마지막 칸이 가른다.
     refetchInterval: false,
     refetchOnWindowFocus: false,
     staleTime: Infinity,
@@ -318,7 +333,7 @@ export function useReports(runIds: string[]) {
     queries: runIds.map((id) => ({
       queryKey: queryKeys.runReport(id),
       queryFn: () => api.getRunReport(id),
-      staleTime: Infinity,
+      staleTime: reportStaleTime,
       refetchInterval: false as const,
     })),
   });

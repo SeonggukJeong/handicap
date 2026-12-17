@@ -141,8 +141,10 @@ function mockApi(o: Opts = {}) {
   });
 }
 
-function renderPage(path = "/runs/R1/print") {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPage(
+  path = "/runs/R1/print",
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[path]}>
@@ -190,6 +192,36 @@ describe("RunPrintPage", () => {
     renderPage();
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("보고서를 불러오지 못했습니다:");
+  });
+
+  it("print_survives_run_refetch_error", async () => {
+    mockApi({ status: "aborted", scenarioName: "현재이름" });
+    const base = fetchMock.getMockImplementation()!;
+    let runFails = false;
+    fetchMock.mockImplementation((url: string) => {
+      if (!url.endsWith("/api/runs/R1")) return base(url);
+      if (runFails) return Promise.resolve(json({ error: "boom" }, 500));
+      return Promise.resolve(
+        json({
+          ...runBody("aborted"),
+          reports_pending: [{ worker_id: "w3", number: 3, hostname: "QA-PC-07" }],
+        }),
+      );
+    });
+    const runCalls = () =>
+      fetchMock.mock.calls.filter((c) => String(c[0]).endsWith("/api/runs/R1")).length;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderPage("/runs/R1/print", qc);
+    expect(await screen.findByRole("img", CHART)).toBeInTheDocument();
+
+    runFails = true;
+    const before = runCalls();
+    await waitFor(() => expect(qc.getQueryState(["runs", "R1"])?.status).toBe("error"), {
+      timeout: 3000,
+    });
+    expect(runCalls()).toBeGreaterThan(before);
+    expect(screen.getByRole("img", CHART)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("kind_toggle_via_query", async () => {

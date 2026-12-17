@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { queryKeys } from "../../api/hooks";
 import { ScenarioComparePrintPage } from "../ScenarioComparePrintPage";
 import type { CompareDoc } from "../../print/compare/buildCompareDoc";
 
@@ -167,8 +168,10 @@ function Loc() {
   return <div data-testid="loc">{l.pathname + l.search}</div>;
 }
 
-function renderPage(path: string) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPage(
+  path: string,
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -238,6 +241,21 @@ describe("ScenarioComparePrintPage", () => {
     expect(alert.textContent).toMatch(/^보고서를 불러오지 못했습니다: /);
     expect(screen.queryByTestId("doc")).not.toBeInTheDocument();
     expect(reportCalls()).toHaveLength(2);
+  });
+
+  it("compare_print_shows_error_for_partial_report", async () => {
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string) =>
+      url.endsWith(`/api/runs/${LATE}/report`)
+        ? Promise.resolve(json({ error: "report exploded" }, 500))
+        : base(url),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(queryKeys.runReport(LATE), { ...reportBody(LATE), reports_pending: true });
+    renderPage(`/scenarios/S1/compare/print?runs=${EARLY},${LATE}`, client);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("보고서를 불러오지 못했습니다: report exploded");
+    expect(screen.queryByTestId("doc")).not.toBeInTheDocument();
   });
 
   it("run list loading is a status", async () => {

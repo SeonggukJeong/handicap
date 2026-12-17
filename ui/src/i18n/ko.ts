@@ -1999,6 +1999,11 @@ export const ko = {
     lateReportHead: (n: number) => `부하기 ${n}대 보고 늦음`,
     lateReportSub:
       "노란 구간은 아직 다 오지 않은 값이라 실제보다 낮게 보입니다. 보고가 오면 사라집니다.",
+    pendingReportHead: (n: number) => `부하기 ${n}대의 마지막 보고를 받는 중`,
+    pendingReportSub: "다 받으면 아래 값이 한 번 갱신됩니다.",
+    pendingReportReading: "마지막 보고까지 넣은 값을 읽는 중",
+    pendingReportFailed:
+      "마지막 보고까지 넣은 값을 읽지 못했습니다. 아래는 그 전까지의 값입니다. 화면을 새로고침해 주세요.",
     workerNamesMore: (n: number) => ` 외 ${n}대`,
     profileLabel: "프로필",
     profileTitle: "프로필",

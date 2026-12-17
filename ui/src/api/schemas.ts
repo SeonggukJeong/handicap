@@ -513,6 +513,13 @@ export const WorkerHealthLiveSchema = z
   .strict();
 export type WorkerHealthLive = z.infer<typeof WorkerHealthLiveSchema>;
 
+export const WorkerRefSchema = z.object({
+  worker_id: z.string(),
+  number: z.number().int().nullable(),
+  hostname: z.string().nullable(),
+});
+export type WorkerRef = z.infer<typeof WorkerRefSchema>;
+
 export const RunSchema = z.object({
   id: z.string(),
   scenario_id: z.string(),
@@ -546,6 +553,8 @@ export const RunSchema = z.object({
   setup_live: SetupLiveSchema.optional(),
   // 실행 중 run의 부하기 상태: 서버가 없으면 키 생략 → .optional().
   worker_health_live: WorkerHealthLiveSchema.optional(),
+  // 중단·실패한 run에서 아직 마지막 보고를 보내지 않은 부하기: 서버가 없으면 키 생략 → .optional().
+  reports_pending: z.array(WorkerRefSchema).optional(),
 });
 export type Run = z.infer<typeof RunSchema>;
 
@@ -561,13 +570,6 @@ export const WindowSummarySchema = z.object({
   status_counts: z.record(z.string(), z.number().int().nonnegative()),
 });
 export type WindowSummary = z.infer<typeof WindowSummarySchema>;
-
-export const WorkerRefSchema = z.object({
-  worker_id: z.string(),
-  number: z.number().int().nullable(),
-  hostname: z.string().nullable(),
-});
-export type WorkerRef = z.infer<typeof WorkerRefSchema>;
 
 export const LiveEdgeSchema = z.object({
   complete_through: z.number().int(),

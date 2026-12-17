@@ -177,11 +177,20 @@ function Charts({ w }: { w: WorkerSeconds }) {
   );
 }
 
-export function SecondsCharts({ runId, workers }: { runId: string; workers: ChartWorker[] }) {
+export function SecondsCharts({
+  runId,
+  workers,
+  reportsPending = false,
+}: {
+  runId: string;
+  workers: ChartWorker[];
+  /** 아직 마지막 보고를 받는 중인 run — 다 받으면(false) 초별 값을 다시 읽는다. */
+  reportsPending?: boolean;
+}) {
   const pickId = useId();
   const [opened, setOpened] = useState(false);
   const [workerId, setWorkerId] = useState(workers[0]?.workerId ?? null);
-  const q = useWorkerHealthSeconds(runId, workerId, opened);
+  const q = useWorkerHealthSeconds(runId, workerId, opened, reportsPending);
   const w = q.data?.workers.find((x) => x.worker_id === workerId);
 
   let body;

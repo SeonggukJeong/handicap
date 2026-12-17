@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
+  queryKeys,
   useAbortRun,
   useCreatePreset,
   useCreateRun,
@@ -50,6 +52,9 @@ import { useStickyLive } from "../components/workerHealth/useStickyLive";
 import { liveView } from "../runs/liveSeries";
 import { useStickyLate } from "../runs/useStickyLate";
 import { LateReportNotice } from "../components/run/LateReportNotice";
+import { hasPendingReports } from "../runs/pendingReports";
+import { usePendingReports } from "../runs/usePendingReports";
+import { PendingReportNotice } from "../components/run/PendingReportNotice";
 import { profileSummary } from "../runs/profileSummary";
 import { runDisplayLabel, runShortLabel, RUN_LABEL_MAX_CHARS } from "../compare/runLabel";
 
@@ -82,6 +87,23 @@ export function RunDetailPage() {
       ? sampleParam
       : undefined;
   const report = useRunReport(id, terminal, basis, sample);
+  const pendingReports = usePendingReports(id, run, report);
+
+  // run이 끝났고 남은 보고도 없게 되면 위쪽 카드의 지표를 한 번 다시 읽는다(마지막 초까지).
+  // 첫 요청이 도는 중이면 무효화가 그 요청을 그대로 쓰므로 먼저 취소한다.
+  const qc = useQueryClient();
+  const hasRun = run.data !== undefined;
+  const settled = terminal && !hasPendingReports(run.data);
+  const settledRef = useRef<{ id: string; settled: boolean } | null>(null);
+  useEffect(() => {
+    if (!id || !hasRun) return;
+    const prev = settledRef.current;
+    settledRef.current = { id, settled };
+    if (!settled || prev === null || prev.id !== id || prev.settled) return;
+    const queryKey = queryKeys.runMetrics(id);
+    void qc.cancelQueries({ queryKey }).then(() => qc.invalidateQueries({ queryKey }));
+  }, [id, hasRun, settled, qc]);
+
   const selectBasis = (b: "steady" | "whole") => {
     const next = new URLSearchParams(searchParams);
     if (b === report.data?.basis?.default) next.delete("basis");
@@ -154,7 +176,9 @@ export function RunDetailPage() {
   );
 
   if (run.isLoading) return <p className="text-slate-500">{ko.common.loading}</p>;
-  if (run.error) return <Callout variant="error">{(run.error as Error).message}</Callout>;
+  // 끝난 run은 다시 읽기가 실패해도 들고 있는 값과 리포트를 그대로 보인다.
+  if (run.error && !terminal)
+    return <Callout variant="error">{(run.error as Error).message}</Callout>;
   if (!run.data) return <p className="text-slate-500">{ko.common.notFound}</p>;
 
   const r = run.data;
@@ -397,6 +421,10 @@ export function RunDetailPage() {
         <Callout variant="warn" className="mb-4">
           <span className="font-semibold">{ko.runDetail.abortReason}:</span> {r.message}
         </Callout>
+      )}
+
+      {pendingReports.visible && (
+        <PendingReportNotice failed={pendingReports.failed} workers={pendingReports.workers} />
       )}
 
       {terminal && report.data ? (

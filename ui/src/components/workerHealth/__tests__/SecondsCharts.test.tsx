@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ko } from "../../../i18n/ko";
@@ -83,6 +83,45 @@ describe("SecondsCharts", () => {
     await user.selectOptions(screen.getByLabelText(t.pickWorker), "w1");
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     expect(String(fetchMock.mock.calls[1][0])).toContain("worker_id=w1");
+  });
+
+  it("마지막 보고를 다 받으면 한 번 더 읽고, 그동안 앞 그래프가 남는다", async () => {
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ui = (reportsPending: boolean) => (
+      <QueryClientProvider client={qc}>
+        <SecondsCharts runId="r1" workers={two} reportsPending={reportsPending} />
+      </QueryClientProvider>
+    );
+    const { rerender } = render(ui(true));
+    await user.click(screen.getByText(t.secondsTitle));
+    const chart = { name: t.chartAria(t.chartDelay) };
+    await screen.findByRole("img", chart);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    let release: (r: Response) => void = () => {};
+    fetchMock.mockImplementation(
+      () =>
+        new Promise<Response>((res) => {
+          release = res;
+        }),
+    );
+    rerender(ui(false));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("img", chart)).toBeTruthy();
+    expect(screen.queryByText(t.secondsLoading)).toBeNull();
+
+    // 다른 부하기로 바꾸면 앞 부하기의 그래프를 남기지 않는다.
+    release(new Response(JSON.stringify(body("w2")), { status: 200 }));
+    await waitFor(() =>
+      expect(qc.getQueryState(["run-worker-health-seconds", "r1", "w2", false])?.status).toBe(
+        "success",
+      ),
+    );
+    expect(screen.getByRole("img", chart)).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText(t.pickWorker), "w1");
+    expect(await screen.findByText(t.secondsLoading)).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("한 대면 고르기가 없다", async () => {

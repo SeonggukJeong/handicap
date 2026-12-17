@@ -77,6 +77,8 @@ export function ScenarioComparePrintPage() {
   const beforeReport = reports[0]?.data;
   const afterReport = reports[1]?.data;
   const reportError = reports.find((r) => r.error)?.error;
+  // 덜 찬 리포트를 다시 읽지 못했으면 앞 값으로 만든 보고서 대신 오류 글을 보인다.
+  const partialError = reports.find((r) => r.isError && r.data?.reports_pending)?.error;
   const scenarioName = scenario.data?.name ?? null;
 
   const doc = useMemo(
@@ -139,6 +141,8 @@ export function ScenarioComparePrintPage() {
     body = <p>{ko.print.cmp.page.foreign}</p>;
   } else if (pair.kind === "notTerminal") {
     body = <p>{ko.print.page.notTerminal}</p>;
+  } else if (partialError) {
+    body = <p role="alert">{ko.print.page.loadFailed((partialError as Error).message)}</p>;
   } else if (doc && !scenario.isLoading) {
     body = <CompareDocument key={kind} doc={doc} kind={kind} onLadder={setLadder} />;
   } else if (reportError) {
