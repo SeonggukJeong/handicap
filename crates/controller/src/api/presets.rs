@@ -83,7 +83,13 @@ pub async fn create(
     }
     crate::stair::normalize_stair(&mut body.profile).map_err(ApiError::BadRequest)?;
     crate::steady::normalize_steady(&mut body.profile).map_err(ApiError::BadRequest)?;
-    crate::api::runs::validate_run_config(&state, &body.profile).await?;
+    let setup = crate::setup_share::resolve_setup_share(
+        &mut body.profile,
+        &scenario.yaml,
+        crate::setup_share::SetupGate::Enforce,
+    )
+    .map_err(ApiError::BadRequest)?;
+    crate::api::runs::validate_run_config_with(&state, &body.profile, &setup).await?;
     crate::api::runs::validate_step_criteria_targets(&body.profile, &scenario.yaml)
         .map_err(ApiError::BadRequest)?;
     let env_value = serde_json::to_value(&body.env).expect("env map serializes to a JSON object");
@@ -145,7 +151,13 @@ pub async fn update(
         .ok_or(ApiError::NotFound)?;
     crate::stair::normalize_stair(&mut body.profile).map_err(ApiError::BadRequest)?;
     crate::steady::normalize_steady(&mut body.profile).map_err(ApiError::BadRequest)?;
-    crate::api::runs::validate_run_config(&state, &body.profile).await?;
+    let setup = crate::setup_share::resolve_setup_share(
+        &mut body.profile,
+        &scenario.yaml,
+        crate::setup_share::SetupGate::Enforce,
+    )
+    .map_err(ApiError::BadRequest)?;
+    crate::api::runs::validate_run_config_with(&state, &body.profile, &setup).await?;
     crate::api::runs::validate_step_criteria_targets(&body.profile, &scenario.yaml)
         .map_err(ApiError::BadRequest)?;
     let env_value = serde_json::to_value(&body.env).expect("env map serializes to a JSON object");

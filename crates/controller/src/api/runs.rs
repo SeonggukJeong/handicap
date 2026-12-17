@@ -301,9 +301,13 @@ fn fanout_worker_count(profile: &Profile, capacity: u32) -> u32 {
 /// `spawn_run` zips this vec back over `data_bindings()` in the same order — the
 /// accessor is the single source of order, so the alignment holds. Shared by
 /// `runs::create` (authoritative gate) and preset save (`api::presets`).
-pub(crate) async fn validate_run_config(
+///
+/// `setup`은 `setup_share::resolve_setup_share`의 결과다: 준비 바인딩(스트리밍되지 않음)과 꺼진
+/// 스케줄의 바인딩은 `unique` 행 < 부하기 수 검사와 `per_iteration` 상한 검사만 건너뛴다.
+pub(crate) async fn validate_run_config_with(
     state: &AppState,
     profile: &Profile,
+    setup: &crate::setup_share::SetupBindings,
 ) -> Result<Vec<datasets::DatasetMeta>, ApiError> {
     if let Some(j) = &profile.jennifer {
         crate::jennifer::config::validate(j).map_err(ApiError::BadRequest)?;
@@ -580,7 +584,8 @@ pub(crate) async fn validate_run_config(
     // Worker count — only consumed by the Unique row-count check below; hoisted so it's computed once.
     let n = fanout_worker_count(profile, state.settings.worker_capacity_vus());
     let mut metas = Vec::with_capacity(bindings.len());
-    for b in &bindings {
+    for (i, b) in bindings.iter().enumerate() {
+        let checks_rows = setup.checks_rows(i);
         let meta = datasets::get_meta(&state.db, &b.dataset_id)
             .await?
             .ok_or_else(|| {
@@ -608,7 +613,7 @@ pub(crate) async fn validate_run_config(
             }
             // Every worker must get at least one row, else a worker would generate
             // unbound load (dataset=None path). rows >= N ⟹ all shard counts >= 1.
-            if (meta.row_count as u64) < n as u64 {
+            if checks_rows && (meta.row_count as u64) < n as u64 {
                 return Err(ApiError::BadRequest(format!(
                     "unique 정책은 데이터셋 행 수가 워커 수 이상이어야 합니다: rows={} < workers={n}",
                     meta.row_count
@@ -622,7 +627,10 @@ pub(crate) async fn validate_run_config(
             b.policy,
             BindingPolicy::IterSequential | BindingPolicy::IterRandom | BindingPolicy::Unique
         );
-        if per_iteration && (meta.row_count as u64) > state.settings.dataset_max_rows() {
+        if checks_rows
+            && per_iteration
+            && (meta.row_count as u64) > state.settings.dataset_max_rows()
+        {
             return Err(ApiError::BadRequest(format!(
                 "per-iteration 바인딩 행 수 {}가 상한 {}을 초과합니다",
                 meta.row_count,
@@ -1236,7 +1244,13 @@ pub async fn create(
 
     crate::stair::normalize_stair(&mut body.profile).map_err(ApiError::BadRequest)?;
     crate::steady::normalize_steady(&mut body.profile).map_err(ApiError::BadRequest)?;
-    let validated_meta = validate_run_config(&state, &body.profile).await?;
+    let setup = crate::setup_share::resolve_setup_share(
+        &mut body.profile,
+        &scenario.yaml,
+        crate::setup_share::SetupGate::Enforce,
+    )
+    .map_err(ApiError::BadRequest)?;
+    let validated_meta = validate_run_config_with(&state, &body.profile, &setup).await?;
     validate_step_criteria_targets(&body.profile, &scenario.yaml).map_err(ApiError::BadRequest)?;
     let label = normalize_label(body.label).map_err(ApiError::BadRequest)?;
 
@@ -2281,6 +2295,14 @@ mod tests {
     use crate::store::runs::Profile;
     use std::sync::Arc;
 
+    /// 준비 공유가 없는 run의 검사(기존 테스트의 두 인자 호출).
+    async fn validate_run_config(
+        state: &AppState,
+        profile: &Profile,
+    ) -> Result<Vec<datasets::DatasetMeta>, ApiError> {
+        validate_run_config_with(state, profile, &crate::setup_share::SetupBindings::none()).await
+    }
+
     #[test]
     fn validates_loop_breakdown_cap_bounds() {
         let max = 10_000;
@@ -2454,6 +2476,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         }
     }
 
@@ -2743,6 +2766,7 @@ steps:
                 steady: None,
                 jennifer: None,
                 latency_basis: None,
+                setup_share: None,
             }
         }
         let mk = |target: &str| {
@@ -2820,6 +2844,7 @@ steps:
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         let err = validate_run_config(&state, &p).await.unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(_)), "0 must be rejected");
@@ -2876,6 +2901,7 @@ steps:
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         }
     }
 
@@ -2935,6 +2961,7 @@ steps:
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         }
     }
 
@@ -3726,6 +3753,7 @@ steps:
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         }
     }
 
@@ -5010,6 +5038,7 @@ steps:
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         }
     }
 

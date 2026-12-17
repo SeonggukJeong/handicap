@@ -184,7 +184,15 @@ async fn gate(
     // run/preset과 공유하는 권위 게이트(데이터셋/open-loop 검증).
     crate::stair::normalize_stair(&mut body.profile).map_err(ApiError::BadRequest)?;
     crate::steady::normalize_steady(&mut body.profile).map_err(ApiError::BadRequest)?;
-    crate::api::runs::validate_run_config(state, &body.profile).await?;
+    let setup_gate = if body.enabled {
+        crate::setup_share::SetupGate::Enforce
+    } else {
+        crate::setup_share::SetupGate::DisabledSchedule
+    };
+    let setup =
+        crate::setup_share::resolve_setup_share(&mut body.profile, &scenario.yaml, setup_gate)
+            .map_err(ApiError::BadRequest)?;
+    crate::api::runs::validate_run_config_with(state, &body.profile, &setup).await?;
     crate::api::runs::validate_step_criteria_targets(&body.profile, &scenario.yaml)
         .map_err(ApiError::BadRequest)?;
     let trigger = body.trigger.to_trigger()?;

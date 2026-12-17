@@ -213,6 +213,10 @@ pub struct Profile {
     /// 글자 칸으로 받아 `validate_run_config`가 검사한다(serde enum이면 모르는 값이 422).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_basis: Option<String>,
+    /// 준비 스텝 공유 방식: `"once"`(딱 한 번) | `"per_row"`(데이터 한 행에 한 번씩). 없음 = 슬롯·VU마다
+    /// 한 번씩(지금 동작). 컨트롤러 전용 — proto로 나가지 않는다. 글자 칸이라 `setup_share::resolve_setup_share`가 검사한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_share: Option<String>,
 }
 
 impl Profile {
@@ -739,6 +743,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         f(&mut p);
         p
@@ -870,6 +875,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
 
         // Labeled insert -> get round-trip.
@@ -958,6 +964,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         let run = insert(&db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1017,6 +1024,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         insert(db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1293,6 +1301,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         let s = serde_json::to_string(&p).unwrap();
         let back: Profile = serde_json::from_str(&s).unwrap();

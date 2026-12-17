@@ -3552,6 +3552,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         runs::insert(
             db,
@@ -3693,6 +3694,7 @@ mod tests {
             steady,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         let run_id = runs::insert(
             &db,
@@ -3806,6 +3808,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         let run_id = runs::insert(
             &db,
@@ -3910,6 +3913,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         let row = runs::insert(
             db,

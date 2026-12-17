@@ -23,6 +23,7 @@ pub mod report;
 pub mod sample;
 pub mod schedule;
 pub mod settings;
+pub mod setup_share;
 pub mod speed_bands;
 pub mod stair;
 pub mod stair_live;

@@ -1914,6 +1914,7 @@ mod tests {
                 steady: None,
                 jennifer: None,
                 latency_basis: None,
+                setup_share: None,
             },
             env: serde_json::Value::Object(serde_json::Map::new()),
             status: RunStatus::Completed,

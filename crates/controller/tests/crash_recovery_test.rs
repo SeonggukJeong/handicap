@@ -50,6 +50,7 @@ fn profile() -> Profile {
         steady: None,
         jennifer: None,
         latency_basis: None,
+        setup_share: None,
     }
 }
 

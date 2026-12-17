@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::api::runs::{spawn_run, validate_run_config, validate_step_criteria_targets};
+use crate::api::runs::{spawn_run, validate_run_config_with, validate_step_criteria_targets};
 use crate::app::AppState;
 use crate::schedule::trigger::{Trigger, next_fire_after};
 use crate::store::{now_ms, runs, scenarios, schedules};
@@ -165,7 +165,31 @@ pub(crate) async fn process_due_schedules(state: &AppState, now_ms: i64) -> Tick
             summary.errored += 1;
             continue;
         }
-        let validated_meta = match validate_run_config(state, &profile).await {
+        let setup = match crate::setup_share::resolve_setup_share(
+            &mut profile,
+            &scenario.yaml,
+            crate::setup_share::SetupGate::Enforce,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                let d = format!("검증 실패: {e}");
+                record(
+                    state,
+                    &sched.id,
+                    "error",
+                    None,
+                    None,
+                    Some(&d),
+                    adv_next,
+                    adv_enabled,
+                    now_ms,
+                )
+                .await;
+                summary.errored += 1;
+                continue;
+            }
+        };
+        let validated_meta = match validate_run_config_with(state, &profile, &setup).await {
             Ok(m) => m,
             Err(e) => {
                 let d = format!("검증 실패: {e}");
@@ -345,6 +369,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         }
     }
 
@@ -409,6 +434,43 @@ mod tests {
         let label = schedule_label(&name); // 300자 한국어: 바이트 슬라이스였다면 panic
         assert_eq!(label.chars().count(), 200);
         assert_eq!(schedule_label("  nightly  "), "nightly"); // trim
+    }
+
+    #[tokio::test]
+    async fn fire_records_setup_share_error() {
+        let state = test_state().await;
+        // 저장 뒤 시나리오가 바뀐 상황: 준비 스텝이 쓰는 값에 연결된 열이 없다.
+        let yaml = "version: 1\nname: s\nsetup:\n  steps:\n    - id: \"01HX0000000000000000000001\"\n      type: http\n      name: login\n      request: { method: POST, url: \"http://x/login/{{user}}\" }\nsteps: []\n";
+        let sc = handicap_engine::Scenario::from_yaml(yaml).unwrap();
+        let sid = store::scenarios::insert(&state.db, &sc, yaml)
+            .await
+            .unwrap()
+            .id;
+        let mut p = profile();
+        p.setup_share = Some("per_row".into());
+        let t = Trigger::Cron {
+            expr: "* * * * *".into(),
+        };
+        let id = insert_sched(&state.db, &sid, &p, &t, Some(NOW - 1_000)).await;
+
+        let sum = process_due_schedules(&state, NOW).await;
+        assert_eq!((sum.fired, sum.errored), (0, 1));
+        let evs = schedules::recent_events(&state.db, &id, 10).await.unwrap();
+        assert_eq!(evs[0].kind, "error");
+        assert!(
+            evs[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .starts_with("검증 실패: 준비 스텝에서 쓰는 값이"),
+            "{:?}",
+            evs[0].detail
+        );
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[tokio::test]

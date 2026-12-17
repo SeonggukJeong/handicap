@@ -6,12 +6,12 @@ use handicap_proto::v1 as pb;
 
 /// `spawn_run`이 워커에 보낼 `PendingAssignment.profile`을 만든다.
 ///
-/// store 24필드 중 16개가 와이어로 간다. 의도적 미매핑 8개:
+/// store 25필드 중 16개가 와이어로 간다. 의도적 미매핑 9개:
 /// `data_binding`/`data_bindings`(→ `PendingDataBinding` 경유) ·
 /// `criteria`(컨트롤러측 SLO 판정) · `worker_count`(컨트롤러가 register 시
 /// 분할) · `apply_scenario_think_time`(워커는 strip된 YAML을 받는다) ·
 /// `stair`(계단 설정 — 워커는 펼친 `stages`를 받는다) · `steady`(유지 구간,
-/// 리포트 쪽) · `jennifer`(컨트롤러가 수집).
+/// 리포트 쪽) · `jennifer`(컨트롤러가 수집) · `setup_share`(컨트롤러가 준비 스텝을 돌려 벌을 나눠 준다).
 pub(crate) fn to_proto_profile(p: &Profile) -> pb::Profile {
     pb::Profile {
         vus: p.vus,
@@ -61,7 +61,7 @@ mod tests {
 
     /// C1 sentinel 픽스처 — **필드마다 서로 다른 값**.
     ///
-    /// ⚠ `..Default::default()`를 절대 추가하지 말 것. 24필드를 전부 명시하는
+    /// ⚠ `..Default::default()`를 절대 추가하지 말 것. 25필드를 전부 명시하는
     /// 것이 이 픽스처의 목적이다: `store::Profile`에 필드가 추가되면 여기서
     /// 컴파일 에러가 나서 "이 값이 와이어로 가야 하는가"를 판단하게 만든다.
     /// (`store::Profile`은 `Default`를 파생하지 않으므로 그 탈출구는 타입
@@ -119,6 +119,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: Some("body".into()),
+            setup_share: Some("once".into()),
         }
     }
 
@@ -253,6 +254,7 @@ mod tests {
             steady: None,
             jennifer: None,
             latency_basis: None,
+            setup_share: None,
         };
         let expected = pb::Profile {
             vus: 0,
