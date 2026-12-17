@@ -51,7 +51,7 @@
 
 ## Review Focus
 
-1. **10,000 슬롯이 1 MiB짜리 벌 하나를 함께 씀** — 슬롯마다 복사하면 9.77 GiB가 된다. 값은 한 벌만 있어야 한다 → Task 4 `bundle_values_are_shared_not_copied`.
+1. **10,000 슬롯이 1 MiB짜리 벌 하나를 함께 씀** — 쉬는 슬롯은 값을 복사해 들고 있지 않아야 한다 → Task 4 `bundle_values_are_shared_not_copied`. 도는 반복은 지금의 준비 값처럼 자기 변수 표에 복사하므로(`VuSetup::overlay`) 동시에 도는 수만큼은 든다 — 마무리 2에서 재고 §B에 적는다.
 2. **부하기가 벌을 받는 도중 연결이 끊기거나 약속보다 적게 받음** — 토큰 없이 부하를 시작하면 안 되고 run이 실패로 끝나야 한다 → Task 5 `short_bundles_fail_before_load`.
 3. **준비하는 동안 다른 run을 만듦** — 묶인 부하기를 가져가지 않고 지금과 같은 「부하기 없음」 오류를 내며, 먼저 만든 run은 그대로 끝나야 한다 → Task 10 `second_run_while_preparing_does_not_steal_workers`.
 4. **로그인 서버가 답하지 않음** — run 조회는 진행 수를 계속 보여 주고, 중단은 `http_timeout`을 기다리지 않고 끝나야 한다 → Task 10 `abort_during_hung_setup_is_prompt`.
@@ -76,17 +76,18 @@
 - 두 함수가 같은 판정 도우미 `fn reserved_by(e: &PoolEntry, run_id: &str, tx: &WorkerTx) -> bool`를 쓴다.
 
 - [ ] **Step 1: 실패하는 테스트**
-  - `release_keeps_other_runs_reservation`: `w0`을 run1이 예약 → `w0`을 새 채널로 `pool_register_idle` → run2가 예약 → run1의 목록으로 `release_pool_reservation("run1", …)` → `pool_snapshot`에서 `w0.assigned_run == Some("run2")`.
+  - `release_keeps_other_runs_reservation`: **같은 채널**로 run1이 예약 → 풀기 → run2가 예약 → run1의 옛 목록으로 다시 `release_pool_reservation("run1", …)` → `pool_snapshot`에서 `w0.assigned_run == Some("run2")`.
+  - `release_keeps_reservation_on_new_channel_of_other_run`: run1이 예약 → `w0`이 새 채널로 다시 등록 → run2가 예약 → run1의 목록으로 풀기 → run2 그대로.
   - `release_frees_own_reservation`: 예약 → 풀기 → `pool_idle_count() == 1`.
   - `release_ignores_same_run_on_new_channel`: run1이 예약한 뒤 `w0`이 새 채널로 다시 등록하고 run1이 새 채널로 다시 예약한 상태에서 옛 목록으로 풀기 → `assigned_run == Some("run1")` 그대로.
   - `lost_reservation_names_reregistered_worker`: 두 대 예약 뒤 둘째만 새 채널로 다시 등록(옛 수신자는 살려 둔다) → `Some("w1")`, 등록 전에는 `None`.
 - [ ] **Step 2: RED** — `cargo nextest run -p handicap-controller --features in-process -E 'test(release_) + test(lost_reservation)'` → 컴파일 오류(인자 수).
 - [ ] **Step 3: 구현** — 호출 다섯 곳은 `&row.id`(2155는 `run_id`)를 넘긴다. 문서 주석의 「Resets … for each worker_id」를 새 조건으로 고친다.
 - [ ] **Step 4: GREEN** — 컨트롤러 전체 + 게이트 clippy.
-- [ ] **Step 5: 되돌려 확인** — `same_channel` 조건을 빼면 `release_ignores_same_run_on_new_channel` RED, run id 조건을 빼면 `release_keeps_other_runs_reservation` RED여야 한다(채널 조건만으로도 초록이면 테스트가 옛 채널 대신 새 채널 목록을 쓰도록 고친다). 원복.
+- [ ] **Step 5: 되돌려 확인** — `same_channel` 조건을 빼면 `release_ignores_same_run_on_new_channel` RED, run id 조건을 빼면 `release_keeps_other_runs_reservation` RED. 원복.
 - [ ] **Step 6: 커밋** — `fix(controller): 풀 예약 풀기는 그 run이 쥔 예약만 (setup-share A)`
 
-### Task 2: 엔진 — 벌 타입, 쿠키 받아 적기, 이름 고르기 (D4·D13)
+### Task 2: 엔진 — 벌 타입, 쿠키 넣고 시작하기, 이름 고르기 (D4·D13)
 
 **Files:**
 - Create: `crates/engine/src/setup_bundle.rs`, `testdata/setup_used_vars.json`
@@ -102,7 +103,6 @@
   - `pub fn setup_used_names(scenario: &Scenario, candidates: &[String]) -> BTreeSet<String>` — 준비 스텝 순서대로 `request_flow_refs`를 부르고, 그 스텝보다 **앞선** 준비 스텝이 추출하는 이름을 뺀 합집합.
   - `pub fn names_kept_for_main(scenario: &Scenario, extra: &[String]) -> BTreeSet<String>` — (준비 스텝들이 추출하는 이름 ∪ `extra`) 중 본 스텝에 나오는 것. 판정은 `serde_json::to_value(&scenario.steps)`의 모든 글자 **값**에 이름이 부분 문자열로 들어 있는지다.
   - `VuClient::with_cookies(cookie_mode: CookieJarMode, timeout: Duration, measure_phases: bool, connect_timeout: Option<Duration>, cookies: &[SetCookie]) -> Result<Self>` — 새 `Jar`에 순서대로 `set_cookies`를 부른 뒤 만든다. 읽을 수 없는 주소·헤더는 건너뛴다. `Off`면 쿠키를 무시한다. `with_timeout`은 이 함수에 `&[]`를 넘긴다.
-  - `pub(crate) struct RecordingJar`(`reqwest::cookie::CookieStore` 구현) + `pub(crate) fn VuClient::recording(cookie_mode, timeout, connect_timeout) -> Result<(Self, Option<Arc<RecordingJar>>)>`, `RecordingJar::take(&self) -> Vec<SetCookie>`. `set_cookies`는 헤더를 모아 적고 안쪽 `Jar`에 그대로 넘긴다. 적는 주소는 `set_username("")`·`set_password(None)`·`set_query(None)`·`set_fragment(None)`을 거친다.
 - `testdata/setup_used_vars.json`: `[{"name": 사례 이름, "scenario_yaml": 글자, "candidates": [..], "used": [..]}]`. `used`는 `candidates`의 부분집합이며 이름순이다. 조각 B의 TS가 같은 파일을 읽는다. 사례 열: `url`, `header_value`, `json_body`, `form_value`, `raw_body`, `cast_in_json`(`{{n:num}}` → `n`), `cast_in_url`(`{{x:num}}`이면 이름이 `x:num`이므로 후보 `x`는 쓰이지 않음), `extracted_by_earlier_step`(빠짐), `extracted_by_later_step`(남음), `used_and_extracted_by_same_step`(남음), 그리고 `env_with_same_name`(`${user}`만 있으면 후보 `user`는 쓰이지 않음)까지 열하나.
 
 - [ ] **Step 1: 실패하는 단위 테스트**(인라인)
@@ -110,26 +110,26 @@
   - `kept_names_cover_every_main_position`: 이름 여덟 개를 각각 본 스텝의 주소, 헤더 값, JSON 본문, raw 본문, 조건 반복의 조건, if 조건, 병렬 분기의 주소, elif 안 스텝의 form 값에만 둔 시나리오 → 여덟 모두 남는다. 준비에서만 쓰는 `csrf`·`password`는 없다.
   - `debug_shows_names_and_counts_only`: 값 `SECRET_V`, 헤더 `sid=SECRET_C`, 주소 `http://h/SECRET_P` → `format!("{:?}")`에 세 글자가 없고 `token`은 있다.
   - `byte_len_counts_names_values_and_cookies`: `{"ab":"cde"}` + 주소 4바이트·헤더 6바이트 → `15`.
-  - `recorded_url_has_no_userinfo_or_query`: `http://u:p@h/x?t=1#f`에서 받은 쿠키 → 적힌 주소가 `http://h/x`.
-  - `cookies_replay_to_the_same_requests`(wiremock. `recording`이 `pub(crate)`라 인라인에 둔다): 응답기가 `/a`에서 `Path=/a` 쿠키, `/r`에서 쿠키를 주고 `/a`로 302, `/del`에서 `x=; Max-Age=0`을 준다. 받아 적은 목록을 `with_cookies`에 넣은 클라이언트가 `/a`·`/b`·`/a/sub`에 보낸 `Cookie` 헤더가 원래 클라이언트와 같다(이름순으로 나눠 비교).
 - [ ] **Step 2: 실패하는 통합 테스트**(`setup_bundle_cookies.rs`, wiremock, 공개 함수만) — `with_cookies_skips_unreadable_entries`(주소 `"::"`, 헤더 `b"\xff\n"` → 오류 없이 나머지 쿠키는 간다)와 `cookie_off_ignores_bundle_cookies`.
-- [ ] **Step 3: RED** — `cargo nextest run -p handicap-engine -E 'test(used_names) + test(kept_names) + test(debug_shows) + test(byte_len) + test(recorded_url) + test(cookie)'` → 컴파일 오류.
+- [ ] **Step 3: RED** — `cargo nextest run -p handicap-engine -E 'test(used_names) + test(kept_names) + test(debug_shows) + test(byte_len) + test(cookie)'` → 컴파일 오류.
 - [ ] **Step 4: 구현** — `setup_used_names`는 `candidates`로 `index`(이름 → 자리)와 빈 값의 `dummy_env`를 한 번 만든다(`reqgen.rs:46-51`과 같은 모양).
 - [ ] **Step 5: GREEN** — `cargo nextest run -p handicap-engine`.
-- [ ] **Step 6: 되돌려 확인** — ① 「앞선 스텝이 추출한 이름 빼기」를 지우면 표 테스트 RED ② 적는 주소에서 쿼리를 남기면 `recorded_url_has_no_userinfo_or_query` RED. 원복.
-- [ ] **Step 7: 커밋** — `feat(engine): 준비 결과 한 벌 — 값·쿠키 받아 적기와 이름 고르기 (setup-share A)`
+- [ ] **Step 6: 되돌려 확인** — 「앞선 스텝이 추출한 이름 빼기」를 지우면 표 테스트 RED → 원복.
+- [ ] **Step 7: 커밋** — `feat(engine): 준비 결과 한 벌 — 값·쿠키 타입과 이름 고르기 (setup-share A)`
 
 ### Task 3: 엔진 — 준비 한 번 실행 (D3·D10)
 
 **Files:**
-- Modify: `crates/engine/src/error.rs:31-36`(`SetupFailed`에 `status`), `crates/engine/src/section.rs:400-415`, 인라인 테스트 리터럴 `:910·:919`
+- Modify: `crates/engine/src/error.rs:31-36`(`SetupFailed`에 `status`), `crates/engine/src/section.rs:400-415`, 인라인 테스트의 리터럴 `:910·:919`와 칸을 모두 적은 패턴 `:512`
+- Modify: `crates/engine/src/executor.rs`(`VuClient::recording`)
 - Create: `crates/engine/src/setup_runner.rs`
 - Modify: `crates/engine/src/lib.rs`
 - Test: `crates/engine/tests/setup_runner.rs`(새), `error.rs` 인라인
 
 **Interfaces:**
-- Consumes: Task 2 `VuClient::recording`, `RecordingJar::take`, `SetCookie`.
+- Consumes: Task 2 `SetCookie`, `VuClient::with_cookies`(테스트).
 - Produces:
+  - `pub(crate) struct RecordingJar`(`reqwest::cookie::CookieStore` 구현, `setup_runner.rs`) + `pub(crate) fn VuClient::recording(cookie_mode, timeout, connect_timeout) -> Result<(Self, Option<Arc<RecordingJar>>)>`, `RecordingJar::take(&self) -> Vec<SetCookie>`. `set_cookies`는 헤더를 모아 적고 안쪽 `Jar`에 그대로 넘긴다. 적는 주소는 `set_username("")`·`set_password(None)`·`set_query(None)`·`set_fragment(None)`을 거친다.
   - `EngineError::SetupFailed { step_id: String, kind: &'static str, var: Option<String>, status: Option<u16> }`. `status`는 `KIND_STATUS_ASSERT`·`KIND_HTTP_STATUS`일 때만 `Some`. `Display`와 `safe_cause` 글자는 그대로다.
   - `pub struct SetupRunner`, `SetupRunner::new(scenario: Arc<Scenario>, env: BTreeMap<String, String>, http_timeout: Duration, connect_timeout: Option<Duration>, basis: LatencyBasis) -> Self`(통계 시계는 `RunClock::default()`).
   - `pub async fn run_once(&self, k: u32, injected: &BTreeMap<String, String>, cancel: &CancellationToken) -> Result<SetupRunOutcome>`.
@@ -145,10 +145,12 @@
   - `setup_failed_text_is_unchanged`: `status: Some(401)`을 넣은 `to_string()`이 `준비 스텝 s1 실패: status_assert`, 변수가 있으면 `준비 스텝 s1 실패: unknown_var (token)`.
   - `cancel_during_think_returns_cancelled`: 스텝 think 60초, 50 ms 뒤 취소 → 1초 안에 `Cancelled`.
   - `step_stats_merge_all_runs`: 세 번 실행 → 스텝 하나의 `count == 3`, `take_step_stats`를 다시 부르면 빈 목록.
-- [ ] **Step 2: RED** — `cargo nextest run -p handicap-engine --test setup_runner` → 컴파일 오류.
+  - (`setup_runner.rs` 인라인) `recorded_url_has_no_userinfo_or_query`: `http://u:p@h/x?t=1#f`에서 받은 쿠키 → 적힌 주소가 `http://h/x`.
+  - (인라인) `cookies_replay_to_the_same_requests`(wiremock. `recording`이 `pub(crate)`라 인라인에 둔다): 응답기가 `/a`에서 `Path=/a` 쿠키, `/r`에서 쿠키를 주고 `/a`로 302, `/del`에서 `x=; Max-Age=0`을 준다. 받아 적은 목록을 `with_cookies`에 넣은 클라이언트가 `/a`·`/b`·`/a/sub`에 보낸 `Cookie` 헤더가 원래 클라이언트와 같다(이름순으로 나눠 비교).
+- [ ] **Step 2: RED** — `cargo nextest run -p handicap-engine -E 'binary(setup_runner) + test(setup_runner::)'` → 컴파일 오류.
 - [ ] **Step 3: 구현** — `run_once`는 `run_scenario`의 반복 머리와 같은 순서로 만든다: `seed_iter_vars` → `ReqGen::new` → `injected`를 덮고 `mark_written` → `run_section(Section::Setup, …, vu_id: k, iter_id: 0, deadline: Instant::now() + Duration::from_secs(86_400), …)`. think 난수는 `StdRng::from_entropy()`. `RequestGenPlan::build`는 `new`에서 한 번. `SectionRun::Aborted` → `Cancelled`, `SectionRun::Deadline` → `Err(EngineError::Aborted)`(취소로 바꾸면 컨트롤러가 사용자의 중단으로 읽는다).
 - [ ] **Step 4: GREEN** — `cargo nextest run -p handicap-engine -p handicap-worker`.
-- [ ] **Step 5: 되돌려 확인** — `mark_written`을 빼면 둘째 테스트 RED → 원복.
+- [ ] **Step 5: 되돌려 확인** — ① `mark_written`을 빼면 둘째 테스트 RED ② 적는 주소에서 쿼리를 남기면 `recorded_url_has_no_userinfo_or_query` RED. 원복.
 - [ ] **Step 6: 커밋** — `feat(engine): 준비 스텝을 부하 밖에서 한 번 실행 (setup-share A)`
 
 ### Task 4: 엔진 — 벌로 시작하는 VU·슬롯 (D5)
@@ -182,7 +184,7 @@
 - Modify: `crates/proto/proto/coordinator.proto`(spec D6의 칸과 메시지 — 주석 한 줄씩), `crates/worker/Cargo.toml`(`[dev-dependencies]`에 `wiremock.workspace = true`)
 - Modify: `crates/worker-core/src/client.rs`(`:147` `debug!`, `:193` `Register`, `:311` `warn!`, `load_datasets` :352 옆), `crates/worker-core/src/error.rs`
 - Modify: `crates/worker/src/lib.rs`(`execute_assignment` :147-262, `to_run_plan` :752, 로그 필터 :66)
-- Modify: `crates/controller/src/main.rs:145`, `crates/tui/src/logging.rs:77`(로그 필터), `crates/engine/src/lib.rs`(상수)
+- Modify: `crates/controller/src/main.rs:145`, `crates/tui/src/logging.rs:77`(로그 필터), `crates/engine/src/lib.rs`(상수), `crates/controller/src/lib.rs`
 - Modify: `crates/controller/src/grpc/coordinator.rs:110-125`(`WorkerCaps`)·`:1613`(`setup_bundle_count: 0`)·`:2478`(등록 읽기)·`PoolEntry`
 - Modify: `Register {`·`RunAssignment {` 리터럴(`grep -rn "Register {\|RunAssignment {" crates`), `crates/controller/tests/common/mod.rs`(`Caps`에 `accepts_setup_bundles`, 받은 벌을 모으는 `bundles: mpsc::UnboundedReceiver<pb::SetupBundle>`)
 - Test: `client.rs`·`worker/src/lib.rs` 인라인, `crates/proto/tests/run_assignment_env_test.rs`, `crates/worker/tests/cookie_log_test.rs`(새)
@@ -193,10 +195,10 @@
   - `pub async fn load_setup_bundles(inbound_rx: &mut mpsc::Receiver<ServerMessage>, expected: u32, run_id: &str, cancel: &CancellationToken) -> Result<Vec<Arc<SetupBundle>>, WorkerError>` — `expected`개를 받은 순서대로. 중단·취소는 `WorkerError::Cancelled`, 먼저 닫히면 `WorkerError::SetupBundlesIncomplete { got: u32, expected: u32 }`(글: `setup bundles incomplete: got {got} of {expected}`). run id가 다른 묶음과 약속을 넘는 벌은 버린다.
   - `to_run_plan(…, setup_bundles: Vec<Arc<SetupBundle>>)` — 마지막 인자.
   - `WorkerCaps.accepts_setup_bundles: bool`(`CURRENT`는 `true`), `PoolEntry.accepts_setup_bundles`, `pub async fn pool_workers_without_bundles(&self, ids: &[String]) -> Vec<String>`(`pool_workers_without_body`와 같은 모양, 이름순).
-  - `pub const QUIET_COOKIE_LOG: &str = "cookie_store=info";`(`handicap_engine`).
+  - `pub const QUIET_COOKIE_LOG: &str = "cookie_store=info";`(`handicap_engine`)와 그 줄을 더하는 `pub fn quiet_cookie_log(base: EnvFilter) -> EnvFilter` 둘 — `handicap_worker`의 것은 부하기가, `handicap_controller`의 것은 컨트롤러 바이너리와 TUI가 쓴다.
   - `fn payload_name(p: &Option<ServerPayload>) -> &'static str`(worker-core 안) — 종류 이름만: `assignment`·`abort`·`ping`·`dataset_batch`·`disconnect`·`setup_bundle_batch`·`none`.
 
-- [ ] **Step 1: 먼저 재현** — `cookie_log_test.rs`의 `cookie_store_debug_would_print_values`: 메모리 writer와 `EnvFilter::new("debug")`로 subscriber를 깔고(`tracing_subscriber::fmt().with_writer(..).init()` — 그 파일의 유일한 테스트) 쿠키 `sid=SECRET_C`를 주는 서버에 엔진 클라이언트로 요청 → 기록에 `SECRET_C`가 있는지 본다. **있으면** Step 4의 필터를 넣고 이 테스트를 「필터를 넣은 기록에는 없다」로 바꾼다. **없으면** 필터 세 곳을 고치지 않고, 테스트를 지우고, 실행한 명령과 결과를 report에 적는다(`QUIET_COOKIE_LOG`도 만들지 않는다).
+- [ ] **Step 1: 먼저 재현** — `cookie_log_test.rs`의 `cookie_store_debug_would_print_values`: 메모리 writer와 `EnvFilter::new("debug")`로 subscriber를 깔고(`tracing_subscriber::fmt().with_writer(..).init()` — 그 파일의 유일한 테스트) 쿠키 `sid=SECRET_C`를 주는 서버에 엔진 클라이언트로 요청 → 기록에 `SECRET_C`가 있는지 본다. **있으면** Step 4의 필터를 넣고 이 테스트를 「`quiet_cookie_log(EnvFilter::new("debug"))`를 쓴 기록에는 없다」로 바꾼다. 컨트롤러 쪽에는 같은 이름의 함수가 낸 필터의 `to_string()`에 `cookie_store=info`가 있는지 보는 인라인 테스트를 둔다. **없으면** 필터 세 곳을 고치지 않고, 테스트를 지우고, 실행한 명령과 결과를 report에 적는다(`QUIET_COOKIE_LOG`도 만들지 않는다).
 - [ ] **Step 2: 실패하는 테스트**
   - `bundles_arrive_in_order_across_batches`: 2개 + 1개 묶음, 사이에 `Ping`과 다른 run의 묶음 → 3개가 순서대로.
   - `bundles_abort_is_cancelled`, `bundles_stream_close_reports_counts`(got 1, expected 3), `zero_bundles_do_not_wait`(빈 채널이 열린 채 `expected` 0 → 바로 빈 목록).
@@ -205,7 +207,7 @@
   - `register_message_accepts_bundles`.
   - `inbound_logs_never_contain_payload_values`(`client.rs`의 `LevelCapture` 옆에 필드까지 모으는 subscriber): `forward_inbound`에 값 `SECRET_V`가 든 `SetupBundleBatch`·`DatasetBatch`, 배정 기다리기에 `SetupBundleBatch` → 모은 글자에 `SECRET_V` 없음, `setup_bundle_batch` 있음.
 - [ ] **Step 3: RED** — `cargo nextest run -p handicap-proto -p handicap-worker-core -p handicap-worker` → 컴파일 오류.
-- [ ] **Step 4: 구현** — `execute_assignment`의 데이터셋 적재 실패 두 갈래(중단·실패 보고 후 정리)를 `async fn finish_before_load(tx, shutdown, inbound_fwd, run_id, phase, message)` 하나로 묶고 벌 적재도 그것을 쓴다(메시지·순서 그대로). 벌은 데이터셋 행을 다 받은 **뒤**, `abort_listener`를 띄우기 **전**에 받는다. `info!`에는 개수만. 필터 세 곳은 `.add_directive(QUIET_COOKIE_LOG.parse().expect("valid directive"))`.
+- [ ] **Step 4: 구현** — `execute_assignment`의 데이터셋 적재 실패 두 갈래(중단·실패 보고 후 정리)를 `async fn finish_before_load(tx, shutdown, inbound_fwd, run_id, phase, message)` 하나로 묶고 벌 적재도 그것을 쓴다(메시지·순서 그대로). 벌은 데이터셋 행을 다 받은 **뒤**, `abort_listener`를 띄우기 **전**에 받는다. `info!`에는 개수만. 필터 세 곳은 지금 식을 `quiet_cookie_log(…)`로 감싼다(안은 `.add_directive(QUIET_COOKIE_LOG.parse().expect("valid directive"))`).
 - [ ] **Step 5: GREEN** — 위 세 크레이트 + 컨트롤러 전체 + `cargo build --manifest-path desktop/src-tauri/Cargo.toml` + 게이트 clippy.
 - [ ] **Step 6: 되돌려 확인** — `debug!(?m.payload, …)`를 되살리면 로그 테스트 RED → 원복.
 - [ ] **Step 7: 커밋** — `feat(worker): 준비 결과를 받아 부하를 시작 + 로그에서 메시지 값 제거 (setup-share A)`
@@ -214,7 +216,7 @@
 
 **Files:**
 - Create: `crates/controller/src/setup_share.rs`
-- Modify: `crates/controller/src/lib.rs`, `crates/controller/src/store/runs.rs:213`(`Profile`), `latency_basis: None`이 있는 모든 `Profile` 리터럴(`grep -rn "latency_basis: None" crates desktop`)에 `setup_share: None`
+- Modify: `crates/controller/src/lib.rs`, `crates/controller/src/store/runs.rs:213`(`Profile`), `latency_basis: None`이 있는 모든 `Profile` 리터럴(`grep -rn "latency_basis: None" crates desktop`)에 `setup_share: None`, `grpc/profile.rs:121`의 `c1_profile`에는 `Some("once".into())`. 그 파일 `:9·:64`의 「24필드」·「미매핑 8개」 주석을 25·9로 고치고 목록에 `setup_share`를 더한다
 - Modify: `crates/controller/src/api/runs.rs:304`(`validate_run_config`)·`:1227`, `api/presets.rs:86·:148`, `api/schedules.rs:187`(`gate`), `schedule/runner.rs:170-190`
 - Test: `setup_share.rs` 인라인, `crates/controller/tests/setup_share_api_test.rs`(새)
 
@@ -270,12 +272,12 @@
   - `pub fn failure_text(share: SetupShare, count: u32, k: u32, step_name: &str, err: &EngineError) -> String`, `pub fn failure_word(kind: &str) -> String`.
 - `testdata/setup_failure_words.json` = `{"labels": {지금 `ko.report.errorKinds.labels`의 21개 그대로}, "other_os": {"n": "10013", "text": "기타 (운영체제 오류 10013)"}}`. 운영 코드는 이 파일을 읽지 않는다(Docker 빌드에 `testdata/`가 없을 수 있다) — Rust `match`를 두고 테스트가 맞대어 본다.
 
-- [ ] **Step 1: 실패하는 테스트**(wiremock 응답기가 요청과 동시 수를 센다)
+- [ ] **Step 1: 실패하는 테스트**(wiremock, 동시 수를 재는 것만 axum)
   - `runs_exactly_count_times_with_row_k`: `per_row`, 5행(`username,password,account_no`), count 5 → 로그인 5건의 계정이 다섯 행이고, 벌 k의 `token`·`account_no`가 같은 행이다. `password`는 본 스텝에 없으므로 벌에 없다.
   - `two_prep_bindings_wrap_independently`: 행 수 3과 7, count 7 → 벌 4의 값이 첫 파일 1번 행(4 mod 3), 둘째 파일 4번 행.
   - `data_column_beats_extract_of_same_name`.
-  - `at_most_ten_at_once`: count 40, 응답 50 ms → 서버가 본 동시 요청 최댓값이 10.
-  - `first_failure_stops_the_rest`: count 100, k = 3만 401, 나머지 100 ms → `Failed("준비 스텝에 실패해 부하를 시작하지 않았습니다. 100번 중 4번째 실행, 「login」 스텝: 상태 코드 검증 실패 (401)")`, `failed == 1`, 요청 수 < 30, `ok + failed + interrupted` = 시작한 실행 수(응답기가 받은 로그인 수).
+  - `at_most_ten_at_once`: count 40, 응답 50 ms → 서버가 본 동시 요청 최댓값이 10. wiremock의 응답기는 지연 앞에서 끝나 동시 수를 못 보므로 들어올 때 더하고 나갈 때 빼는 작은 axum 핸들러를 쓴다.
+  - `first_failure_stops_the_rest`: count 100, k = 3만 50 ms 뒤 401, 나머지 100 ms → `Failed("준비 스텝에 실패해 부하를 시작하지 않았습니다. 100번 중 4번째 실행, 「login」 스텝: 상태 코드 검증 실패 (401)")`, `failed == 1`, 요청 수 < 30, `ok + failed + interrupted` = 시작한 실행 수(응답기가 받은 로그인 수).
   - `cancel_drops_in_flight_requests`: 답하지 않는 서버, `http_timeout` 30초, 100 ms 뒤 취소 → 1초 안에 `Cancelled`, `interrupted == 10`.
   - `bundle_over_limit_stops`·`total_over_limit_stops`: `bundle_max` 100·`total_max` 100으로 → 문구 표의 두 글, 넘은 실행은 `failed`로 센다. `limit_counts_kept_values_only`: 본 스텝에 없는 10 KB 값은 세지 않는다.
   - `once_text_has_no_position`, `failure_text_handles_empty_and_long_names`: 빈 이름이면 스텝 id, 이름은 64자에서 자르고 `…`. 전체가 1,000자 이하.
@@ -301,7 +303,7 @@
 - Consumes: Task 5 proto 칸과 `pool_workers_without_bundles`, Task 1.
 - Produces(`setup_bundles.rs`):
   - `pub fn bundle_share(k: u32, vu_offset: u32, vu_count: u32) -> (u32, u32)` = `(vu_offset mod k, min(vu_count, k))`.
-  - `pub struct SetupSend { pub bundles: Arc<[Arc<SetupBundle>]>, pub first: u32, pub count: u32 }` + `pub fn batches(&self, run_id: &str, max_bytes: usize) -> impl Iterator<Item = pb::SetupBundleBatch> + '_` — j번째 벌은 `(first + j) mod k`. 한 번에 묶음 하나만 만든다.
+  - `pub struct SetupSend { pub bundles: Arc<[Arc<SetupBundle>]>, pub first: u32, pub count: u32 }` + `pub fn batches<'a>(&'a self, run_id: &'a str, max_bytes: usize) -> impl Iterator<Item = pb::SetupBundleBatch> + 'a` — j번째 벌은 `(first + j) mod k`. 한 번에 묶음 하나만 만든다.
   - `pub const SETUP_BATCH_MAX_BYTES: usize = 1 << 20;`
 - Produces(`CoordinatorState`):
   - `assignment_for(…) -> Option<(RunAssignment, Vec<WorkerStream>, Option<SetupSend>)>` — 잠금 안에서는 `Arc`만 복제한다. `setup_bundle_count` = `count`, 벌이 없으면 0.
@@ -309,7 +311,7 @@
   - `pub fn setup_progress(&self, run_id: &str) -> Option<(u32, u32)>` = (끝난 수, 전체).
   - `pub fn setup_saved(&self, run_id: &str) -> Option<CancellationToken>`.
   - `pub async fn cancel_dispatch_and_release(&self, run_id: &str, reserved: &[(String, WorkerTx)])` — `runs` 잠금에서 구성원 이름을 읽은 **뒤** `cancel_dispatch_failed`, 그다음 예약에서 구성원을 뺀 것만 `release_unsent_reservations`.
-  - `abort`: `runs`에 없고 준비 표에 있으면 취소를 켜고 `AbortOutcome::NotStarted`, 둘 다 없으면 지금처럼 `NoRun`.
+  - `abort`: 준비 표에 있으면 **`runs` 잠금을 쥔 채** 취소를 켠다(run이 `runs`에 이미 있어도). 그래야 조회와 취소 사이에 `enqueue`가 끼어들지 못한다. 결과는 `runs`에 있으면 지금 그대로, 없고 준비 표에 있으면 `AbortOutcome::NotStarted`, 둘 다 없으면 `NoRun`. 잠금 순서는 `runs` → 준비 표뿐이다(준비 표를 쥐고 `runs`를 잡지 않는다).
   - `pub fn old_worker_setup_message(worker_ids: &[String]) -> String` — 이름 자르기는 `old_worker_message`와 같은 도우미 `fn old_worker_subject(ids: &[String]) -> String`.
   - `reject_old_worker(&self, run_id: &str, worker_id: &str, caps: WorkerCaps) -> Option<String>` — run을 실패시켰으면 그 글. 본문 검사 먼저, 그다음 `base.setup_bundles.is_some() && !caps.accepts_setup_bundles`. 처리기는 받은 글을 `Abort.reason`으로 쓴다.
 
@@ -321,6 +323,7 @@
   - `assignment_without_bundles_has_no_bundle_messages`: `setup_bundle_count == 0`, `SetupBundleBatch` 0개.
   - `incomplete_dataset_stops_before_bundles`.
   - `abort_cancels_preparing_run`: `setup_begin` → `abort` → `NotStarted`, 취소 토큰 켜짐. guard를 버리면 `NoRun`.
+  - `abort_after_enqueue_also_cancels_setup_token`: `setup_begin` → `enqueue` → `abort` → `NotStarted`이고 토큰도 켜짐.
   - `dropping_guard_marks_saved`, `progress_counts_done`.
   - `cancel_and_release_keeps_assigned_member`: 두 대 예약, `enqueue` 뒤 첫 대만 배정 → 호출 뒤 첫 대는 `assigned_run == Some(run)`, 둘째는 유휴.
   - `old_worker_is_rejected_for_bundle_run`·`old_worker_setup_message_text`(문구 표 글자, 6개 이름이면 `외 1개가`).
@@ -345,7 +348,7 @@
   - `fn start_jennifer(state: &AppState, run_id: &str, profile: &Profile)`(설정이 없으면 아무 일 없음)
   - `fn build_launch(state: &AppState, scenario_yaml: &str, profile: &Profile, metas: Vec<DatasetMeta>, env: &HashMap<String, String>, run_id: &str) -> Launch`
   - `async fn reserve_workers(state: &AppState, run_id: &str, profile: &Profile, launch: &Launch, force: bool) -> Result<Reserved, (String, ApiError)>` — 오류를 내기 전에 자기가 잡은 예약을 푼다. `fail_run_start(… BeforeEnqueue)`는 부르는 쪽이 한 번.
-  - `async fn begin_load(state: &AppState, row: RunRow, launch: Launch, reserved: Reserved) -> Result<RunRow, ApiError>` — `enqueue` → `row_if_no_longer_pending` → 배정 또는 dispatch.
+  - `async fn begin_load(state: &AppState, row: RunRow, launch: Launch, reserved: Reserved) -> Result<RunRow, ApiError>` — `enqueue` → `row_if_no_longer_pending` → 배정 또는 dispatch. Task 10이 취소 토큰 인자를 더한다.
 
 - [ ] **Step 1: 기준 기록** — `cargo nextest run -p handicap-controller --features in-process`의 테스트 수와 결과를 적는다.
 - [ ] **Step 2: 나누기** — `spawn_run` 본문은 용량 사전 검사 → `insert` → `start_jennifer` → `build_launch` → `reserve_workers` → `begin_load`가 된다. 로그·오류 글·HTTP 코드·순서는 그대로다.
@@ -362,7 +365,9 @@
 - Consumes: Task 1 `release_pool_reservation`·`lost_reservation`, Task 6 `SetupShare::of`·`prep_bindings`·`setup_run_count`, Task 7 `SetupPlan`·`execute`·`save_stats`, Task 8의 `CoordinatorState` 함수들, Task 9의 토막.
 - Produces:
   - `SetupLive.total: Option<u32>`(`skip_serializing_if = "Option::is_none"`). `pending`이고 준비 표에 있으면 `{ok: 끝난 수, failed: 0, interrupted: 0, total: K}`. `running`일 때는 `total` 없이 지금 그대로.
-  - `build_launch`: 공유 방식이면 준비 바인딩을 `data_bindings`에서 빼고, YAML은 `maybe_strip_think` 뒤 `setup`을 떼어 낸다. `setup`을 떼지 못하면(다시 읽기 실패) 원본을 보내지 않고 오류다. 그래서 반환은 `Result<Launch, ApiError>`로 바뀐다.
+  - `build_launch`: 공유 방식이면 준비 바인딩을 `data_bindings`에서 빼고, YAML은 `maybe_strip_think` 뒤 `setup`을 떼어 낸다. `setup`을 떼지 못하면(다시 읽기 실패) 원본을 보내지 않고 오류다. 그래서 반환은 `Result<Launch, ApiError>`로 바뀐다. 이 오류도 행을 만든 뒤에 나므로 `fail_run_start(…, BeforeEnqueue)`를 거친다 — `?`로 흘리면 행이 감시 없이 `pending`에 남는다.
+  - `begin_load(…, cancel: Option<&CancellationToken>)`: `row_if_no_longer_pending`이 `None`을 준 뒤, 배정·dispatch **앞**에서 토큰이 켜져 있으면 예약을 풀고 `cancel_dispatch_failed`를 부르고 행은 그대로 돌려준다. 앱 종료는 행을 `pending`으로 두고 `coord.abort`만 부르므로(`in_process.rs` `abort_all`) 상태 재확인만으로는 부하가 시작된다. 키 없는 run은 `None`.
+  - 시험용 문: `#[cfg(test)]`로만 있는 `CoordinatorState.setup_test_hook: Arc<Mutex<Option<SetupTestHook>>>`. `SetupTestHook`은 자리(`BeforeEnqueue`·`AfterEnqueue`)와 할 일(기다리기 `Arc<Notify>` 또는 패닉)이다. `AppState`에는 칸을 더하지 않는다.
   - `async fn prepare_then_load(state: AppState, job: SetupJob)`(백그라운드 안쪽 태스크)와 그것을 지켜보는 바깥 태스크. `SetupJob { row, launch, reserved, profile, scenario, prep: Vec<(DataBinding, DatasetMeta)>, literals, count, guard: SetupGuard, enqueued: Arc<AtomicBool> }`.
 
 **`spawn_run`의 공유 갈래** — 키가 없으면 Task 9의 길 그대로다.
@@ -374,12 +379,12 @@
 **백그라운드**
 
 4. 준비 바인딩마다 `get_rows_range(db, id, 0, min(행 수, K))`. 실패하거나 모자라면 「데이터 행 읽기 실패」.
-5. `execute`를 돌리면서 예약한 채널들의 `closed()`를 함께 기다린다. 하나가 닫히면 실행용 자식 취소 토큰을 켜고 `execute`의 결과를 받은 뒤 「부하기 빠짐」.
-6. `save_stats`(실패는 `warn!`만) → `guard.mark_saved()`.
-7. 끝이 `Cancelled`이고 부하기가 빠진 것도 아니면: 예약을 풀고 끝낸다. **행의 상태는 건드리지 않는다**(중단 API·앱 종료가 이미 정했다).
-8. 실패면: 예약을 풀고 `fail_run_start(…, BeforeEnqueue)`(응답할 곳이 없으니 결과는 버린다).
+5. `execute`를 돌리면서 예약한 채널들의 `closed()`를 함께 기다린다(`select_all`은 빈 목록에서 패닉하므로 예약이 없으면 `std::future::pending()`). 하나가 닫히면 실행용 자식 취소 토큰을 켜고 `execute`의 결과를 받은 뒤 「부하기 빠짐」. 단 중단 토큰이 켜져 있으면 7로 간다 — 앱 종료도 채널을 닫으므로 「빠짐」이라고 적으면 안 된다. 9의 `lost_reservation` 앞에서도 중단 토큰을 먼저 본다.
+6. `save_stats`(실패는 `warn!`만) → 성공이 아니면 예약 풀기 → `guard.mark_saved()`. 중단 API가 답할 때 부하기도 유휴여야 하므로 이 순서다.
+7. 사용자의 중단·앱 종료면(중단 토큰): 여기서 끝낸다. **행의 상태는 건드리지 않는다**(중단 API·앱 종료가 이미 정했다).
+8. 실패·부하기 빠짐이면: `fail_run_start(…, BeforeEnqueue)`(응답할 곳이 없으니 결과는 버린다).
 9. 성공이면: `lost_reservation` 확인 → `start_jennifer` → `launch.assignment.setup_bundles = Some(..)` → `enqueued`를 켜고 `begin_load`. guard는 `begin_load`가 끝난 뒤 버린다(그 사이의 중단은 `runs` 표를 먼저 본다).
-10. 바깥 태스크: 안쪽이 패닉이면 `enqueued`가 꺼져 있을 때 `release_pool_reservation`, 켜져 있을 때 `cancel_dispatch_and_release`, 그다음 `mark_failed_if_active(「내부 오류」)`.
+10. 바깥 태스크: 안쪽이 패닉이면 `enqueued`가 꺼져 있을 때 `release_pool_reservation`, 켜져 있을 때 `cancel_dispatch_and_release`, 그다음 `mark_failed_if_active(「내부 오류」)`. 바깥이 예약 목록 사본을 쥐므로 부하기 스트림은 `begin_load`가 끝날 때까지 열려 있다(해는 없다 — 주석 한 줄).
 
 `abort_run`은 `coord.setup_saved(&id)`를 `coord.abort` **앞**에서 받아 두고, 있으면 `abort` 뒤 `tokio::time::timeout(2초, token.cancelled())`로 기다린 다음 사유를 쓴다.
 
@@ -389,12 +394,14 @@
   - `setup_failure_never_dispatches`: 401 → dispatch 0회, 행 `failed`와 문구 표 글자, 통계 행 있음. 풀 모드로도: 배정 메시지 0개, 두 대 모두 유휴.
   - `worker_yaml_has_no_setup_and_snapshot_keeps_it`: 배정의 YAML을 읽으면 `setup_steps()`가 비고 `runs.scenario_yaml`은 원본 글자 그대로. 「think 무시」 open-loop이면 준비 요청도 think 없이 나간다(준비 스텝 think 60초인데 5초 안에 끝남).
   - `prep_binding_is_not_sent`: `unique` 5행 준비 바인딩 + 다른 `iter_sequential` 바인딩 → 배정의 `data_bindings` 1개.
-  - `panic_before_enqueue_releases_and_fails`·`panic_after_enqueue_keeps_assigned_worker`: `#[cfg(test)]` 칸으로 안쪽 태스크를 정한 자리에서 패닉시킨다.
+  - `panic_before_enqueue_releases_and_fails`·`panic_after_enqueue_keeps_assigned_worker`: `setup_test_hook`으로 안쪽 태스크를 두 자리에서 패닉시킨다.
+  - `unreadable_launch_fails_the_run`: `build_launch`를 실패하게 만든 시나리오 글자(검사를 거치지 않고 `spawn_run`을 직접 부른다) → 오류가 돌아오고 행은 `failed`.
   - `jennifer_starts_after_setup`: 준비 중에는 수집 행 0개, 시작 뒤 생긴다.
 - [ ] **Step 2: 실패하는 중단 테스트**
   - `abort_while_preparing`: 응답 30초인 로그인에서 100 ms 뒤 `abort_run` → 2초 안에 200, 행 `aborted`·「부하를 시작하기 전에 중단했습니다」, 돌아온 시점에 통계 행(`interrupted ≥ 1`)이 있다, 부하기 유휴, 배정 0개.
   - `abort_before_preparing_is_registered`: `AFTER INSERT ON runs` 트리거로 행을 `aborted`로 → 준비 요청 0건, 예약 풀림, 그 행을 돌려준다.
-  - `abort_between_setup_and_enqueue`: 준비가 끝난 뒤 `enqueue` 앞에서 멈추는 `#[cfg(test)]` 문(notify)으로 → 중단 뒤 배정·dispatch 0회, `aborted`.
+  - `abort_between_setup_and_enqueue`: `setup_test_hook`으로 `enqueue` 앞에 세워 두고 `abort_run` → 배정·dispatch 0회, `aborted`.
+  - `shutdown_between_setup_and_enqueue`: 같은 자리에 세워 두고 `coord.abort`만 → 배정·dispatch 0회, 부하기 유휴, 행은 `pending`. 풀과 비풀 둘 다.
   - `abort_all_leaves_row_pending_but_stops_setup`: `coord.abort`만 → 준비 요청이 멈추고 행은 `pending`.
 - [ ] **Step 3: 실패하는 통합 테스트**(`setup_share_run_test.rs`, 손 부하기 + REST)
   - `preparing_run_shows_progress`: 5행, 응답 300 ms, 동시 10 → 폴링에서 `setup_live.total == 5`가 보이고, `running`이 된 뒤에는 `total` 키가 없다.
@@ -409,7 +416,7 @@
 - [ ] **Step 4: RED** — 새 테스트 이름으로 실행해 실패(준비 요청이 슬롯 수만큼이거나 값이 없음)를 본다.
 - [ ] **Step 5: 구현.**
 - [ ] **Step 6: GREEN** — 컨트롤러 전체 + 게이트 clippy + 새 통합 파일을 10번 반복(`--test-threads 1` 없이)해 흔들림이 없는지 본다.
-- [ ] **Step 7: 되돌려 확인** — ① `lost_reservation` 확인을 빼면 `reregistered_worker_…` RED ② `closed()` 기다리기를 빼면 `worker_leaving_…`의 로그인 수 단언 RED ③ `abort_run`의 기다리기를 빼면 `abort_while_preparing`의 통계 단언 RED. 세 번째가 초록이면 통계 저장 앞에 시험용 지연을 넣어 다시 본다. 원복.
+- [ ] **Step 7: 되돌려 확인** — ⓪ `begin_load`의 토큰 확인을 빼면 `shutdown_between_setup_and_enqueue` RED ① `lost_reservation` 확인을 빼면 `reregistered_worker_…` RED ② `closed()` 기다리기를 빼면 `worker_leaving_…`의 로그인 수 단언 RED ③ `abort_run`의 기다리기를 빼면 `abort_while_preparing`의 통계 단언 RED. 세 번째가 초록이면 통계 저장 앞에 시험용 지연을 넣어 다시 본다. 원복.
 - [ ] **Step 8: 커밋** — `feat(controller): 준비 스텝을 먼저 실행하고 결과로 부하 시작 (setup-share A)`
 
 ### Task 11: 진짜 부하기로 끝까지 + 기록 (US1·US2·US4·US5)
@@ -432,9 +439,9 @@
 ## 마무리 (orchestrator)
 
 1. **요청당 CPU** — `/perf-ab`로 master와 견준다(키 없는 run). 느려졌으면 멈추고 원인을 본다.
-2. **라이브**(`/live-verify`, 요청을 세는 응답기, REST로 run 생성) — spec §6 「라이브」 중 A로 볼 수 있는 것: US1(슬롯 200), US2(부하기 2대, 슬롯 200), US4, US5, 준비 중 중단 뒤 부하기 유휴, 10,000행 × 슬롯 10,000의 준비 시간·컨트롤러 메모리, Jennifer를 켠 채 준비에 실패한 run의 응답. `RUST_LOG=debug`로 띄운 컨트롤러·부하기 로그에 응답기가 준 토큰·쿠키 글자가 0건인지 `grep -c`로 센다.
+2. **라이브**(`/live-verify`, 요청을 세는 응답기, REST로 run 생성) — spec §6 「라이브」 중 A로 볼 수 있는 것: US1(슬롯 200), US2(부하기 2대, 슬롯 200), US4, US5, 준비 중 중단 뒤 부하기 유휴, 10,000행 × 슬롯 10,000의 준비 시간·컨트롤러 메모리, 큰 벌(값 1 MiB) 하나를 동시에 도는 슬롯 1,000개가 쓸 때의 부하기 메모리, Jennifer를 켠 채 준비에 실패한 run의 응답. `RUST_LOG=debug`로 띄운 컨트롤러·부하기 로그에 응답기가 준 토큰·쿠키 글자가 0건인지 `grep -c`로 센다.
 3. **리뷰** — task마다 2단계(Task 2–5·7·8·10의 코드 품질은 opus), 끝에 `handicap-reviewer`와 **`security-reviewer`**(필수).
-4. **기록** — build-log 한 단락, roadmap §B(마지막 번호 + 1: spec §11의 판단과 비용, §5의 후보 둘, 문구 표의 spec에 없던 글 둘), 현황판에 「다음 = 조각 B(화면), A만으로는 릴리즈하지 않음」.
+4. **기록** — build-log 한 단락, roadmap §B(마지막 번호 + 1: spec §11의 판단과 비용, §5의 후보 둘, 문구 표의 spec에 없던 글 둘, 도는 반복마다 벌 값이 복사되는 메모리, 풀 배정이 부하기 하나씩 차례로 보내므로 벌이 크면 60초 등록 기한에 걸릴 수 있음 — 데이터셋 행도 지금 같다), 현황판에 「다음 = 조각 B(화면), A만으로는 릴리즈하지 않음」. spec §11의 `working-rules.md` 「로그인」 예외 줄은 그 문구가 생기는 조각 B에서 적는다.
 5. 머지와 push는 사용자에게 묻는다.
 
 ## Spec 대응
