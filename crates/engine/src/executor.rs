@@ -81,7 +81,7 @@ impl VuClient {
         })
     }
 
-    /// 세 생성자가 공유하는 builder 몫. `connect_timeout`이 `None`이면 호출하지 않는다.
+    /// `with_cookies`와 `recording`이 공유하는 builder 몫. `connect_timeout`이 `None`이면 호출하지 않는다.
     fn base_builder(
         timeout: Duration,
         connect_timeout: Option<Duration>,

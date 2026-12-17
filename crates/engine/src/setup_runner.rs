@@ -115,10 +115,7 @@ impl SetupRunner {
             connect_timeout,
             plan,
             pool: Mutex::new(Vec::new()),
-            stats: Arc::new(Mutex::new(SectionStats::with_basis(
-                basis,
-                RunClock::default(),
-            ))),
+            stats: SectionStats::shared(basis, RunClock::default()),
         }
     }
 

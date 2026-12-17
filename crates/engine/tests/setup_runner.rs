@@ -27,6 +27,11 @@ struct Server {
 type Reply = Arc<dyn Fn(&str) -> (u16, Vec<String>, String) + Send + Sync>;
 
 async fn serve(reply: Reply) -> Server {
+    serve_delayed(reply, Duration::ZERO).await
+}
+
+/// 응답 전에 `delay`만큼 쉬는 응답기(실행이 서로 겹치게 한다).
+async fn serve_delayed(reply: Reply, delay: Duration) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let conns = Arc::new(AtomicUsize::new(0));
@@ -68,6 +73,9 @@ async fn serve(reply: Reply) -> Server {
                         .map(|(_, v)| v.trim().to_string());
                     s.lock().unwrap().push((target.clone(), cookie));
                     let (status, set, body) = reply(&target);
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
                     let mut out =
                         format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\n", body.len());
                     for h in set {
@@ -409,4 +417,110 @@ async fn step_stats_merge_all_runs() {
     assert_eq!(stats.len(), 1);
     assert_eq!(stats[0].count, 3);
     assert!(r.take_step_stats().is_empty());
+}
+
+#[tokio::test]
+async fn failed_run_client_is_not_reused() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let srv = serve(Arc::new(move |_| {
+        let n = c.fetch_add(1, Ordering::SeqCst);
+        let status = if n == 0 { 401 } else { 200 };
+        (status, vec!["sid=1; Path=/".to_string()], String::new())
+    }))
+    .await;
+    let steps = http_step(
+        S1,
+        &format!(
+            "name: a, request: {{ method: GET, url: \"{}/login\" }}, assert: [{{ status: 200 }}]",
+            srv.base
+        ),
+    );
+    let r = runner(scenario("", &steps, "auto"));
+    failed(once(&r, 0).await);
+    done(once(&r, 1).await);
+    let seen = srv.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1].1.is_none(), "{seen:?}");
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn cancelled_run_client_is_not_reused() {
+    let srv = serve(Arc::new(|_| {
+        (200, vec!["sid=1; Path=/".to_string()], String::new())
+    }))
+    .await;
+    let steps = http_step(
+        S1,
+        &format!(
+            "name: a, request: {{ method: GET, url: \"{}/login\" }}, think_time: {{ min_ms: 60000, max_ms: 60000 }}",
+            srv.base
+        ),
+    );
+    let r = runner(scenario("", &steps, "auto"));
+    for k in 0..2 {
+        let cancel = CancellationToken::new();
+        let c2 = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            c2.cancel();
+        });
+        let o = r.run_once(k, &BTreeMap::new(), &cancel).await.unwrap();
+        assert!(matches!(o, SetupRunOutcome::Cancelled), "run {k}");
+    }
+    let seen = srv.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[1].1.is_none(), "{seen:?}");
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn concurrent_runs_keep_cookies_apart() {
+    let srv = serve_delayed(
+        Arc::new(|target| {
+            let v = target.rsplit('=').next().unwrap_or("").to_string();
+            (
+                200,
+                vec![format!("sid={v}; Path=/")],
+                format!("{{\"token\":\"tok{v}\"}}"),
+            )
+        }),
+        Duration::from_millis(100),
+    )
+    .await;
+    let steps = http_step(
+        S1,
+        &format!(
+            "name: a, request: {{ method: GET, url: \"{}/login?v=${{vu_id}}\" }}, extract: [{{ from: body, var: token, path: \"$.token\" }}]",
+            srv.base
+        ),
+    );
+    let r = runner(scenario("", &steps, "auto"));
+    for batch in 0..2 {
+        let started = Instant::now();
+        let outcomes = futures::future::join_all((0..10u32).map(|k| {
+            let r = &r;
+            async move { (k, once(r, k).await) }
+        }))
+        .await;
+        // 겹쳐 돌았다면 10번이 차례로 도는 1초보다 훨씬 빨리 끝난다.
+        assert!(
+            started.elapsed() < Duration::from_millis(700),
+            "batch {batch}"
+        );
+        for (k, o) in outcomes {
+            let (extracted, cookies) = done(o);
+            assert_eq!(
+                extracted.get("token").map(String::as_str),
+                Some(format!("tok{k}").as_str()),
+                "batch {batch} k {k}"
+            );
+            assert_eq!(cookies.len(), 1, "batch {batch} k {k}");
+            assert_eq!(cookies[0].header, format!("sid={k}; Path=/").into_bytes());
+        }
+    }
+    let seen = srv.seen.lock().unwrap();
+    assert_eq!(seen.len(), 20);
+    assert!(seen.iter().all(|(_, c)| c.is_none()), "{seen:?}");
 }
