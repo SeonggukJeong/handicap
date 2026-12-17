@@ -72,6 +72,7 @@ steps:
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     };
 
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(16);
@@ -149,6 +150,7 @@ steps:
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     };
 
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(16);
@@ -226,6 +228,7 @@ steps:
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     };
 
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(16);

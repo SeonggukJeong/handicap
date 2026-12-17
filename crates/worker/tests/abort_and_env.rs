@@ -65,6 +65,7 @@ fn run_plan_env_and_ramp_up_wiring() {
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     };
 
     assert_eq!(plan.ramp_up, Duration::from_secs(5));
@@ -99,6 +100,7 @@ async fn cancelled_token_aborts_run() {
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     };
     let (win_tx, _win_rx) = mpsc::channel::<MetricFlush>(8);
     let cancel = CancellationToken::new();

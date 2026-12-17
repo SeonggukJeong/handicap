@@ -51,6 +51,7 @@ fn plan(mode: Mode, basis: LatencyBasis, dur_ms: u64) -> RunPlan {
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: basis,
+        setup_bundles: Vec::new(),
     };
     match mode {
         Mode::Closed => {}

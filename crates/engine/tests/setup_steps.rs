@@ -190,6 +190,7 @@ fn plan(vus: u32, dur_ms: u64, bindings: Vec<Arc<DataSet>>) -> RunPlan {
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     }
 }
 

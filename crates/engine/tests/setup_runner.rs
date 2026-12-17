@@ -22,6 +22,8 @@ struct Server {
     base: String,
     conns: Arc<AtomicUsize>,
     seen: Seen,
+    /// 응답을 기다리게 한 요청이 동시에 최대 몇 개였나(`peak.store(0)`으로 다시 잰다).
+    peak: Arc<AtomicUsize>,
 }
 
 type Reply = Arc<dyn Fn(&str) -> (u16, Vec<String>, String) + Send + Sync>;
@@ -36,7 +38,9 @@ async fn serve_delayed(reply: Reply, delay: Duration) -> Server {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let conns = Arc::new(AtomicUsize::new(0));
     let seen: Seen = Arc::default();
-    let (c, s) = (conns.clone(), seen.clone());
+    let peak = Arc::new(AtomicUsize::new(0));
+    let inflight = Arc::new(AtomicUsize::new(0));
+    let (c, s, pk) = (conns.clone(), seen.clone(), peak.clone());
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
@@ -44,6 +48,7 @@ async fn serve_delayed(reply: Reply, delay: Duration) -> Server {
             };
             c.fetch_add(1, Ordering::SeqCst);
             let (s, reply) = (s.clone(), reply.clone());
+            let (pk, inflight) = (pk.clone(), inflight.clone());
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -73,9 +78,12 @@ async fn serve_delayed(reply: Reply, delay: Duration) -> Server {
                         .map(|(_, v)| v.trim().to_string());
                     s.lock().unwrap().push((target.clone(), cookie));
                     let (status, set, body) = reply(&target);
+                    let now = inflight.fetch_add(1, Ordering::SeqCst) + 1;
+                    pk.fetch_max(now, Ordering::SeqCst);
                     if !delay.is_zero() {
                         tokio::time::sleep(delay).await;
                     }
+                    inflight.fetch_sub(1, Ordering::SeqCst);
                     let mut out =
                         format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\n", body.len());
                     for h in set {
@@ -90,7 +98,12 @@ async fn serve_delayed(reply: Reply, delay: Duration) -> Server {
             });
         }
     });
-    Server { base, conns, seen }
+    Server {
+        base,
+        conns,
+        seen,
+        peak,
+    }
 }
 
 fn http_step(id: &str, extra: &str) -> String {
@@ -498,17 +511,14 @@ async fn concurrent_runs_keep_cookies_apart() {
     );
     let r = runner(scenario("", &steps, "auto"));
     for batch in 0..2 {
-        let started = Instant::now();
+        srv.peak.store(0, Ordering::SeqCst);
         let outcomes = futures::future::join_all((0..10u32).map(|k| {
             let r = &r;
             async move { (k, once(r, k).await) }
         }))
         .await;
-        // 겹쳐 돌았다면 10번이 차례로 도는 1초보다 훨씬 빨리 끝난다.
-        assert!(
-            started.elapsed() < Duration::from_millis(700),
-            "batch {batch}"
-        );
+        // 겹쳐 돌았다면 응답기가 동시에 둘 이상을 들고 있던 때가 있다.
+        assert!(srv.peak.load(Ordering::SeqCst) > 1, "batch {batch}");
         for (k, o) in outcomes {
             let (extracted, cookies) = done(o);
             assert_eq!(

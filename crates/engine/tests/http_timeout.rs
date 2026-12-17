@@ -59,6 +59,7 @@ steps:
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move {
@@ -148,6 +149,7 @@ steps:
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move {

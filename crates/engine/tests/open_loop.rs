@@ -30,6 +30,7 @@ fn plan(target_rps: u32, max_in_flight: u32, secs: u64) -> RunPlan {
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     }
 }
 
@@ -154,6 +155,7 @@ async fn open_loop_stages_curve_runs_and_drops_nothing_when_capacity_ample() {
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
+        setup_bundles: Vec::new(),
     };
     let cancel = CancellationToken::new();
     let mut total: u64 = 0;

@@ -35,6 +35,7 @@ use crate::section::{
     Section, SectionOutcome, SectionRun, SectionStats, SectionStepStat, SharedSectionStats,
     VuSetup, drain_shared, run_section,
 };
+use crate::setup_bundle::SetupBundle;
 use crate::template::TemplateContext;
 
 /// One stage of an open-loop rate curve: ramp the arrival rate to `target` (iterations/s)
@@ -120,6 +121,44 @@ pub struct RunPlan {
     /// `None` = 미설정(오늘과 byte-identical — 빌더 호출 자체가 없음).
     /// 컨트롤러가 `connect_timeout_seconds < http_timeout_seconds`를 강제한다.
     pub connect_timeout: Option<Duration>,
+    /// 컨트롤러가 부하 전에 준비 스텝을 돌려 받은 결과 벌. 비면 지금 동작(VU·슬롯마다 준비).
+    /// 비어 있지 않으면 이 부하기의 i번째(0부터, `vu_offset`을 더하기 전) VU·슬롯이
+    /// `setup_bundles[i % len]`의 값·쿠키로 시작해 run 끝까지 쓴다.
+    pub setup_bundles: Vec<Arc<SetupBundle>>,
+}
+
+/// 이 부하기의 `i`번째 VU·슬롯이 쓸 벌. `vu_offset`은 더하지 않은 번호다.
+pub(crate) fn bundle_for(bundles: &[Arc<SetupBundle>], i: usize) -> Option<&Arc<SetupBundle>> {
+    if bundles.is_empty() {
+        None
+    } else {
+        Some(&bundles[i % bundles.len()])
+    }
+}
+
+/// 벌이 있으면 그 쿠키를 담은 클라이언트, 없으면 지금처럼 빈 클라이언트.
+fn client_for(
+    scenario: &Scenario,
+    http_timeout: Duration,
+    measure_phases: bool,
+    connect_timeout: Option<Duration>,
+    bundle: Option<&Arc<SetupBundle>>,
+) -> Result<VuClient> {
+    match bundle {
+        Some(b) => VuClient::with_cookies(
+            scenario.cookie_jar,
+            http_timeout,
+            measure_phases,
+            connect_timeout,
+            &b.cookies,
+        ),
+        None => VuClient::with_timeout(
+            scenario.cookie_jar,
+            http_timeout,
+            measure_phases,
+            connect_timeout,
+        ),
+    }
 }
 
 /// One flush from the engine to the worker: a batch of completed 1s windows
@@ -353,6 +392,7 @@ pub async fn run_scenario(
             let seq_counters = seq_counters.clone();
             let reqgen = reqgen.clone();
             let section_stats = section_stats.clone();
+            let bundle = bundle_for(&plan.setup_bundles, spawned as usize).cloned();
             set.spawn(async move {
                 if let Err(e) = run_vu(
                     scenario,
@@ -370,6 +410,7 @@ pub async fn run_scenario(
                     connect_timeout,
                     reqgen,
                     section_stats,
+                    bundle,
                 )
                 .await
                 {
@@ -496,7 +537,16 @@ pub async fn run_scenario(
 
 #[allow(clippy::too_many_arguments)]
 #[instrument(
-    skip(scenario, agg, env, datasets, seq_counters, reqgen, section_stats),
+    skip(
+        scenario,
+        agg,
+        env,
+        datasets,
+        seq_counters,
+        reqgen,
+        section_stats,
+        bundle
+    ),
     fields(vu_id)
 )]
 async fn run_vu(
@@ -515,12 +565,14 @@ async fn run_vu(
     connect_timeout: Option<Duration>,
     reqgen: Option<Arc<RequestGenPlan>>,
     section_stats: Option<SharedSectionStats>,
+    bundle: Option<Arc<SetupBundle>>,
 ) -> Result<()> {
-    let client = VuClient::with_timeout(
-        scenario.cookie_jar,
+    let client = client_for(
+        &scenario,
         http_timeout,
         measure_phases,
         connect_timeout,
+        bundle.as_ref(),
     )?;
     let mut think_rng = match think_seed {
         Some(s) => StdRng::seed_from_u64(crate::dataset::mix(s, vu_id, 0)),
@@ -529,7 +581,9 @@ async fn run_vu(
     // 생성기 전용 rng — think_rng와 분리 (spec §4: 난수열 교란·의도치 않은 재현성 방지).
     let mut gen_rng = StdRng::from_entropy();
     let mut iter_id: u32 = 0;
-    let mut vu_setup = VuSetup::default();
+    let mut vu_setup = bundle
+        .as_deref()
+        .map_or_else(VuSetup::default, VuSetup::started_with);
     // 본 스텝이 없으면 VU는 준비 구간(없으면 첫 반복 머리)까지만 하고 끝난다(spec D16).
     let no_main = scenario.steps.is_empty();
     while Instant::now() < deadline {
@@ -1378,6 +1432,7 @@ pub async fn run_scenario_vu_curve(
         .clone()
         .expect("worker selects this path only when vu_stages is non-empty");
     let max_vus: u32 = stages.iter().map(|s| s.target).max().unwrap_or(0);
+    let bundled = !plan.setup_bundles.is_empty();
     let agg = Arc::new(Mutex::new(Aggregator::with_basis(
         plan.loop_breakdown_cap,
         plan.latency_basis,
@@ -1512,10 +1567,10 @@ pub async fn run_scenario_vu_curve(
         }
         // 본 스텝이 없는 run: 곡선 최고점까지 VU를 다 띄웠고 그 VU가 모두 끝났으면 끝낸다.
         // 최고점 전에는 끝내지 않는다 — 뒤에 시작할 VU도 준비를 한 번 해야 한다.
-        if ended
-            .as_ref()
-            .is_some_and(|e| spawned >= max_vus && e.load(Ordering::Acquire) >= spawned)
-        {
+        // 벌로 시작하는 run은 준비를 하지 않으므로 기다릴 이유가 없어 곧바로 끝낸다.
+        if ended.as_ref().is_some_and(|e| {
+            (bundled || spawned >= max_vus) && e.load(Ordering::Acquire) >= spawned
+        }) {
             break;
         }
         let elapsed = now.duration_since(started_at).as_secs_f64();
@@ -1538,6 +1593,7 @@ pub async fn run_scenario_vu_curve(
             let reqgen = reqgen.clone();
             let section_stats = section_stats.clone();
             let end_guard = ended.clone().map(VuEnded);
+            let bundle = bundle_for(&plan.setup_bundles, index as usize).cloned();
             set.spawn(async move {
                 // 태스크가 어떻게 끝나든(panic 포함) future가 버려질 때 센다.
                 let _end_guard = end_guard;
@@ -1560,6 +1616,7 @@ pub async fn run_scenario_vu_curve(
                     connect_timeout,
                     reqgen,
                     section_stats,
+                    bundle,
                 )
                 .await
                 {
@@ -1795,14 +1852,16 @@ async fn run_vu_curve(
     connect_timeout: Option<Duration>,
     reqgen: Option<Arc<RequestGenPlan>>,
     section_stats: Option<SharedSectionStats>,
+    bundle: Option<Arc<SetupBundle>>,
 ) -> Result<()> {
     // Client + rng + iter_id persist across park (Park & 재사용, spec §2):
     // the cookie jar IS the session, and iter_id stays monotonic.
-    let client = VuClient::with_timeout(
-        scenario.cookie_jar,
+    let client = client_for(
+        &scenario,
         http_timeout,
         measure_phases,
         connect_timeout,
+        bundle.as_ref(),
     )?;
     let mut think_rng = match think_seed {
         Some(s) => StdRng::seed_from_u64(crate::dataset::mix(s, vu_id, 0)),
@@ -1812,7 +1871,9 @@ async fn run_vu_curve(
     let mut gen_rng = StdRng::from_entropy();
     let mut iter_id: u32 = 0;
     // 준비 상태는 park 밖 — 재활성화에서 다시 하지 않는다.
-    let mut vu_setup = VuSetup::default();
+    let mut vu_setup = bundle
+        .as_deref()
+        .map_or_else(VuSetup::default, VuSetup::started_with);
     // 본 스텝이 없으면 준비 구간 뒤 그 자리에서 끝난다(spec D16) — 자리는 다시 채워지지 않는다.
     let no_main = scenario.steps.is_empty();
     let deadline_tokio = tokio::time::Instant::from_std(deadline);
@@ -2081,13 +2142,15 @@ pub async fn run_scenario_open_loop(
     let reqgen = RequestGenPlan::build(&scenario);
 
     // Slot pool: max_in_flight reusable clients, index = vu_id (offset applied at use).
+    let setup_bundles = plan.setup_bundles;
     let pool: Vec<Arc<VuClient>> = (0..max_in_flight)
-        .map(|_| {
-            Ok(Arc::new(VuClient::with_timeout(
-                scenario.cookie_jar,
+        .map(|i| {
+            Ok(Arc::new(client_for(
+                &scenario,
                 http_timeout,
                 measure_phases,
                 connect_timeout,
+                bundle_for(&setup_bundles, i),
             )?))
         })
         .collect::<Result<_>>()?;
@@ -2098,15 +2161,22 @@ pub async fn run_scenario_open_loop(
         slot_tx.try_send(i).expect("capacity == max_in_flight");
     }
 
+    // 벌로 시작한 슬롯은 처음부터 준비가 끝난 슬롯이다.
     let slots: Vec<Arc<SlotState>> = (0..max_in_flight)
-        .map(|_| {
+        .map(|i| {
+            let bundle = bundle_for(&setup_bundles, i);
             Arc::new(SlotState {
-                ready: AtomicBool::new(false),
+                ready: AtomicBool::new(bundle.is_some()),
                 retired: AtomicBool::new(false),
-                setup: std::sync::Mutex::new(VuSetup::default()),
+                setup: std::sync::Mutex::new(
+                    bundle.map_or_else(VuSetup::default, |b| VuSetup::started_with(b)),
+                ),
             })
         })
         .collect();
+    // 반복 머리에서 슬롯의 준비 값을 덮을지 — run당 한 번 정한다. 벌도 준비 스텝도 없는 run은
+    // 반복마다 슬롯 잠금을 잡지 않는다.
+    let overlay_slot = !setup_bundles.is_empty() || !scenario.setup_steps().is_empty();
     // 준비 통계·빠진 슬롯 계수 — 준비 스텝이 있는 run만 만든다.
     let open_setup: Option<Arc<OpenSetup>> = if scenario.setup_steps().is_empty() {
         None
@@ -2358,6 +2428,7 @@ pub async fn run_scenario_open_loop(
                         open_setup.as_deref(),
                         &slot_state,
                         slot,
+                        overlay_slot,
                     )
                     .await
                     {
@@ -2497,6 +2568,7 @@ async fn run_arrival(
     open_setup: Option<&OpenSetup>,
     slot_state: &SlotState,
     slot: usize,
+    overlay_slot: bool,
 ) -> Result<()> {
     // 생성기 전용 rng — think_rng(호출자가 넘긴 `rng` 파라미터)와 분리 (spec §4).
     // arrival=1 반복이므로 per-arrival 생성이 곧 per-iteration 재평가.
@@ -2507,7 +2579,7 @@ async fn run_arrival(
     ));
     let mut blanked = BlankTable::new();
     let mut req = reqgen.map(|p| ReqGen::new(p.clone(), &mut gen_rng));
-    if open_setup.is_some() {
+    if overlay_slot {
         slot_state
             .setup
             .lock()
@@ -3033,5 +3105,42 @@ mod graceful_cap_tests {
         retire_expired(&slab, &mut since, 1, 2, cap, base + Duration::from_secs(5));
         assert!(since[1].is_none());
         assert!(!toks[1].is_cancelled());
+    }
+}
+
+#[cfg(test)]
+mod bundle_start_tests {
+    use super::*;
+    use crate::setup_bundle::SetupBundle;
+
+    #[test]
+    fn bundle_values_are_shared_not_copied() {
+        let bundle = Arc::new(SetupBundle {
+            values: Arc::new(BTreeMap::from([("token".to_string(), "t".repeat(1 << 20))])),
+            cookies: vec![],
+        });
+        let bundles = vec![bundle.clone()];
+        let slots: Vec<VuSetup> = (0..10_000)
+            .map(|i| VuSetup::started_with(bundle_for(&bundles, i).unwrap()))
+            .collect();
+        assert!(slots.iter().all(|s| s.done));
+        assert_eq!(Arc::strong_count(&bundle.values), 10_001);
+    }
+
+    #[test]
+    fn bundle_for_wraps_and_is_none_when_empty() {
+        let mk = |t: &str| {
+            Arc::new(SetupBundle {
+                values: Arc::new(BTreeMap::from([("token".to_string(), t.to_string())])),
+                cookies: vec![],
+            })
+        };
+        let bundles = vec![mk("a"), mk("b"), mk("c")];
+        let tok = |i| bundle_for(&bundles, i).unwrap().values["token"].clone();
+        assert_eq!(
+            [tok(0), tok(1), tok(2), tok(3), tok(4)],
+            ["a", "b", "c", "a", "b"]
+        );
+        assert!(bundle_for(&[], 5).is_none());
     }
 }

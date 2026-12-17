@@ -46,6 +46,7 @@ fn base_plan(clock: RunClock) -> RunPlan {
         graceful_ramp_down: None,
         connect_timeout: None,
         latency_basis: LatencyBasis::Header,
+        setup_bundles: Vec::new(),
         clock,
     }
 }

@@ -829,6 +829,8 @@ fn to_run_plan(
             1 => handicap_engine::LatencyBasis::Body,
             _ => handicap_engine::LatencyBasis::Header,
         },
+        // 컨트롤러가 벌을 보내는 배선은 뒤 task가 채운다 — 비면 지금 동작.
+        setup_bundles: Vec::new(),
     }
 }
 
@@ -2158,9 +2160,11 @@ mod tests {
             graceful_ramp_down,
             connect_timeout,
             latency_basis,
+            setup_bundles,
             clock,
         } = plan;
         assert_eq!(clock, given_clock, "clock");
+        assert!(setup_bundles.is_empty(), "벌은 아직 와이어로 오지 않는다");
 
         assert_eq!(
             vus, 233,

@@ -233,6 +233,14 @@ pub(crate) struct VuSetup {
 }
 
 impl VuSetup {
+    /// 미리 받은 벌로 시작한 상태: 값은 벌과 같은 한 벌을 함께 읽는다(포인터 복사).
+    pub(crate) fn started_with(bundle: &crate::setup_bundle::SetupBundle) -> Self {
+        Self {
+            done: true,
+            vars: bundle.values.clone(),
+        }
+    }
+
     /// 반복 머리 2단계: 준비 추출을 덮고(값은 복사하지 않는다) `req`에 「받은 값」 표시를 한다.
     /// 준비가 안 됐거나 추출이 없으면 아무것도 하지 않는다.
     pub(crate) fn overlay(&self, iter_vars: &mut IterVars, req: &mut Option<ReqGen>) {
