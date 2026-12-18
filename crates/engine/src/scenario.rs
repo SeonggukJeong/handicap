@@ -4,6 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::checks::BodyCheck;
 use crate::error::{EngineError, Result};
 use crate::genvars::VarDecl;
 use crate::pacing::ThinkTime;
@@ -121,6 +122,16 @@ pub struct HttpStep {
     /// interpreter). Authoring-validated (min<=max<=600000) UI-side; engine lenient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub think_time: Option<ThinkTime>,
+}
+
+impl HttpStep {
+    /// 본문 검사 줄(`assert`의 `body:`)을 적힌 순서대로.
+    pub fn body_checks(&self) -> impl Iterator<Item = &BodyCheck> {
+        self.assert.iter().filter_map(|a| match a {
+            Assertion::Body(b) => Some(b),
+            Assertion::Status(_) => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -388,12 +399,14 @@ pub const MAX_STATUS_CODES: usize = 64;
 /// Assertion variant. Serializes/deserializes as a YAML map `{status: <expect>}`
 /// where `<expect>` is one code (`200`), a list (`[200, 409]`), or `any`. A
 /// one-element list reads as one code; an empty list, any other word, or more
-/// than `MAX_STATUS_CODES` codes is an error.
+/// than `MAX_STATUS_CODES` codes is an error. `{body: {path, op, value, …}}` is a
+/// response-body check line (body-check A1, `crate::checks`).
 /// Manual impl required because serde_yaml 0.9 does not support externally-tagged
 /// enums backed by map values (it expects a `!tag` anchor instead).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Assertion {
     Status(StatusExpect),
+    Body(BodyCheck),
 }
 
 /// 상태 코드 검사의 기대값: 숫자 하나 · 숫자 목록 · `any`(무엇이든).
@@ -457,6 +470,11 @@ impl Serialize for Assertion {
                 map.serialize_entry("status", expect)?;
                 map.end()
             }
+            Assertion::Body(check) => {
+                let mut map = s.serialize_map(Some(1))?;
+                map.serialize_entry("body", check)?;
+                map.end()
+            }
         }
     }
 }
@@ -467,7 +485,7 @@ impl<'de> Deserialize<'de> for Assertion {
         impl<'de> Visitor<'de> for AssertionVisitor {
             type Value = Assertion;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a map with a single key: status")
+                f.write_str("a map with a single key: status or body")
             }
             fn visit_map<M: MapAccess<'de>>(
                 self,
@@ -485,7 +503,14 @@ impl<'de> Deserialize<'de> for Assertion {
                         }
                         Ok(Assertion::Status(expect))
                     }
-                    other => Err(de::Error::unknown_field(other, &["status"])),
+                    "body" => {
+                        let check: BodyCheck = map.next_value()?;
+                        if map.next_key::<String>()?.is_some() {
+                            return Err(de::Error::custom("unknown field in assertion"));
+                        }
+                        Ok(Assertion::Body(check))
+                    }
+                    other => Err(de::Error::unknown_field(other, &["status", "body"])),
                 }
             }
         }
@@ -762,8 +787,13 @@ impl<'de> Deserialize<'de> for Condition {
 }
 
 impl Scenario {
+    /// 읽은 뒤 본문 검사 줄을 모두(준비 스텝·loop·if·parallel 안 포함) 검사하고 준비한다
+    /// (body-check R6·R9) — 잘못된 줄은 `EngineError::BodyCheckInvalid`.
     pub fn from_yaml(s: &str) -> Result<Self> {
-        Ok(serde_yaml::from_str(s)?)
+        let sc: Scenario = serde_yaml::from_str(s)?;
+        crate::checks::prepare_steps(sc.setup_steps())?;
+        crate::checks::prepare_steps(&sc.steps)?;
+        Ok(sc)
     }
 
     pub fn to_yaml(&self) -> Result<String> {

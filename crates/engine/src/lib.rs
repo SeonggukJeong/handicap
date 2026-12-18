@@ -41,6 +41,9 @@ pub use aggregator::{
     PHASE_LOOP_RETRY_ERR, PhaseStat, StepWindow,
 };
 pub use blank_guard::{BLOCKED_ERROR, BlankTable, Blocked};
+pub use checks::{
+    BodyCheck, BodyCheckSpec, CheckOp, CheckValue, ValueKind, prepare_steps, steps_have_body_checks,
+};
 pub use condition::{BranchEval, LeafEval, eval_condition, explain_branches};
 pub use dataset::{BindingPolicy, DataSet};
 pub use error::{EngineError, Result, log_safe_text};

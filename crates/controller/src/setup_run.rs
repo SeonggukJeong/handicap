@@ -221,6 +221,7 @@ fn engine_error_variant(e: &EngineError) -> &'static str {
         EngineError::CastFailed { .. } => "cast_failed",
         EngineError::SetupFailed { .. } => "setup_failed",
         EngineError::Aborted => "aborted",
+        EngineError::BodyCheckInvalid(_) => "body_check_invalid",
     }
 }
 

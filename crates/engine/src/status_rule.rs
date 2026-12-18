@@ -30,6 +30,8 @@ pub fn judge_status(asserts: &[Assertion], status: u16) -> StatusVerdict {
     }
     let all = asserts.iter().all(|a| match a {
         Assertion::Status(e) => satisfies(e, status),
+        // 본문 검사 줄은 상태 코드 판정에서 건너뛴다.
+        Assertion::Body(_) => true,
     });
     if all {
         StatusVerdict::Pass
@@ -46,6 +48,7 @@ pub fn status_unchecked(asserts: &[Assertion]) -> bool {
                 StatusExpect::Any => true,
                 StatusExpect::One(_) | StatusExpect::AnyOf(_) => false,
             },
+            Assertion::Body(_) => true,
         })
 }
 
@@ -63,6 +66,7 @@ pub fn status_error_text(asserts: &[Assertion], status: u16, v: StatusVerdict) -
                 }
                 StatusExpect::One(_) | StatusExpect::AnyOf(_) | StatusExpect::Any => None,
             },
+            Assertion::Body(_) => None,
         }),
     }
 }

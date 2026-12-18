@@ -1691,65 +1691,25 @@ mod tests {
         }
     }
 
+    /// 경로 목록은 `testdata/jsonpath_simple_cases.json` — UI 이식(`bodyCheck.ts`)이 같은 파일을 읽는다.
     #[test]
     fn jsonpath_is_simple_allowlist() {
-        for path in [
-            "$",
-            "$.a",
-            "$.a.b[0]",
-            "$['a b'][0]",
-            "$[\"x\\\"y\"]",
-            "$.data.items[-1].code",
-            "$.*",
-            "$[*]",
-            "$..a",
-            "$..*",
-            "$..['k']",
-            "$..[0]",
-            "$.가나",
-            "$['a?$b']",
-            "$['a,b']",
-            // Every shape the UI click flow `segmentsToPath` (ui/src/scenario/jsonPath.ts)
-            // emits: `$`, `.ident`, `[index]`, and `['…']` with `\\`/`\'`/`\uXXXX` escapes.
-            "$.data.token",
-            "$.items[0].sku",
-            "$['weird.key']",
-            "$['has space']",
-            "$['it\\'s']",
-            "$['a\\\\b']",
-            "$['a\\u0009b']",
-            "$['a\\u000ab']",
-            "$['']",
-            "$['가나']",
-            "$['0abc']",
-            "$[2147483647]",
-        ] {
+        #[derive(serde::Deserialize)]
+        struct Cases {
+            simple: Vec<String>,
+            not_simple: Vec<String>,
+        }
+        let cases: Cases = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/jsonpath_simple_cases.json"
+        )))
+        .expect("jsonpath_simple_cases.json");
+        assert!(!cases.simple.is_empty() && !cases.not_simple.is_empty());
+        for path in &cases.simple {
             assert!(jsonpath_is_valid(path), "{path} must parse");
             assert!(jsonpath_is_simple(path), "{path} must be simple");
         }
-        for path in [
-            "$..a..b",
-            "$[?@.a]",
-            "$..[?match(@,'x')]",
-            "$[?$[*]]",
-            "$[0,0]",
-            "$[*,*]",
-            "$['a','b']",
-            "$[0:2]",
-            "$.a ",
-            "$ .a",
-            "a.b",
-            "$[",
-            "$.",
-            "$[a]",
-            "$...a",
-            "$..",
-            "$['a'",
-            "$[-]",
-            "$['a']x",
-            "$[0]]",
-            "",
-        ] {
+        for path in &cases.not_simple {
             assert!(!jsonpath_is_simple(path), "{path} must not be simple");
         }
     }

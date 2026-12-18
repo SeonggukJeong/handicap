@@ -38,6 +38,9 @@ pub enum EngineError {
     },
     #[error("aborted")]
     Aborted,
+    /// 잘못된 본문 검사 줄 (body-check R9). 글은 스텝 이름·id·줄 번호·적힌 규칙의 사유뿐이다.
+    #[error("{0}")]
+    BodyCheckInvalid(String),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -74,6 +77,8 @@ pub fn safe_cause(e: &EngineError) -> Option<String> {
         | EngineError::Histogram(_) => Some(e.to_string()),
         // 스텝 id + 고정 분류 글자 + 변수 이름뿐이다(값 없음).
         EngineError::SetupFailed { .. } => Some(e.to_string()),
+        // 스텝 이름·id·줄 번호 + 적힌 규칙의 사유 — 서버 값·렌더한 값은 없다.
+        EngineError::BodyCheckInvalid(_) => Some(e.to_string()),
         // Name + target type only — never the resolved value. `value` is the
         // post-render, fully-resolved secret this function exists to drop
         // (see executor.rs::render_json_value).
@@ -121,6 +126,7 @@ pub fn log_safe_text(e: &EngineError) -> String {
         EngineError::Histogram(_) => "histogram".to_string(),
         EngineError::CastFailed { .. } => "cast_failed".to_string(),
         EngineError::SetupFailed { .. } => "setup_failed".to_string(),
+        EngineError::BodyCheckInvalid(_) => "body check invalid".to_string(),
     }
 }
 
