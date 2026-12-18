@@ -2,7 +2,7 @@
 //!
 //! 본문 검사 줄 하나는 「적힌 것」(`BodyCheckSpec`)과 「준비된 것」(`Prepared`: 컴파일한 경로·정규식,
 //! 정규화한 기대값, 미리 읽은 숫자)을 함께 든다. 준비는 `Scenario::from_yaml`이 읽은 뒤 한 번 훑어
-//! (`prepare_steps`) 채우고, 그 길을 거치지 않은 줄은 처음 쓸 때 채운다(`BodyCheck::prepared`).
+//! (`prepare_scenario_steps`) 채우고, 그 길을 거치지 않은 줄은 처음 쓸 때 채운다(`BodyCheck::prepared`).
 
 pub mod cmp;
 pub mod limits;
@@ -556,7 +556,7 @@ fn regex_line_count(steps: &[Step]) -> usize {
 
 /// 시나리오 전체(준비 스텝과 본 스텝을 함께)의 정규식 줄 수 상한(R9). 정규식은 읽을 때 모두
 /// 컴파일하므로 [`prepare_steps`]보다 먼저 — 넘으면 하나도 컴파일하지 않는다.
-pub fn check_regex_line_budget(groups: &[&[Step]]) -> Result<(), EngineError> {
+fn check_regex_line_budget(groups: &[&[Step]]) -> Result<(), EngineError> {
     let n: usize = groups.iter().map(|g| regex_line_count(g)).sum();
     if n > MAX_REGEX_LINES_PER_SCENARIO {
         return Err(EngineError::BodyCheckInvalid(format!(
@@ -566,10 +566,22 @@ pub fn check_regex_line_budget(groups: &[&[Step]]) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// 본문 검사 줄을 읽는 자리(시나리오 `from_yaml`·스텝 템플릿 저장)의 단 하나의 입구(R9).
+/// `groups` = 한 시나리오(또는 템플릿)를 이루는 스텝 목록들(준비 스텝·본 스텝). 시나리오 전체 정규식
+/// 줄 상한을 **먼저** 보고(넘으면 아무것도 컴파일하지 않는다) 그다음 목록마다 검사·준비한다 —
+/// 상한 없는 `prepare_steps`는 이 모듈 밖에서 부를 수 없다.
+pub fn prepare_scenario_steps(groups: &[&[Step]]) -> Result<(), EngineError> {
+    check_regex_line_budget(groups)?;
+    for steps in groups {
+        prepare_steps(steps)?;
+    }
+    Ok(())
+}
+
 /// 모든 http 스텝(loop·if·parallel 안 포함)의 본문 검사 줄을 검사하고 준비한다.
 /// 첫 오류를 스텝 이름·id·줄 번호(그 스텝 본문 줄 중 1부터)와 함께 돌려준다.
-/// 준비 스텝은 호출자가 `Scenario::setup_steps()`로 따로 넘긴다.
-pub fn prepare_steps(steps: &[Step]) -> Result<(), EngineError> {
+/// 시나리오 전체 정규식 줄 상한은 보지 않으므로 [`prepare_scenario_steps`]로만 부른다.
+fn prepare_steps(steps: &[Step]) -> Result<(), EngineError> {
     for step in steps {
         match step {
             Step::Http(h) => prepare_http(h)?,

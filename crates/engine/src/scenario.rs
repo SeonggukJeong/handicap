@@ -791,9 +791,7 @@ impl Scenario {
     /// (body-check R6·R9) — 잘못된 줄은 `EngineError::BodyCheckInvalid`.
     pub fn from_yaml(s: &str) -> Result<Self> {
         let sc: Scenario = serde_yaml::from_str(s)?;
-        crate::checks::check_regex_line_budget(&[sc.setup_steps(), &sc.steps])?;
-        crate::checks::prepare_steps(sc.setup_steps())?;
-        crate::checks::prepare_steps(&sc.steps)?;
+        crate::checks::prepare_scenario_steps(&[sc.setup_steps(), &sc.steps])?;
         Ok(sc)
     }
 

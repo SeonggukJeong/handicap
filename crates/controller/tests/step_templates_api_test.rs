@@ -321,3 +321,65 @@ async fn test_run_bad_body_check_is_422() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {v}");
 }
+
+/// 스텝마다 정규식 줄 `counts[i]`개(`matches`·`not_matches` 번갈아)를 든 스텝 템플릿 YAML.
+fn regex_steps(counts: &[usize]) -> String {
+    let mut y = String::new();
+    for (s, n) in counts.iter().enumerate() {
+        y.push_str(&format!(
+            "- id: 01HX00000000000000000000{s:02}\n  name: r{s}\n  type: http\n  request:\n    method: GET\n    url: /r\n  assert:\n"
+        ));
+        for i in 0..*n {
+            let op = if i % 2 == 0 { "matches" } else { "not_matches" };
+            y.push_str(&format!("    - body: {{ op: {op}, value: \"a{i}\" }}\n"));
+        }
+    }
+    y
+}
+
+/// 정규식 줄 시나리오 상한(64)은 스텝 템플릿 저장(POST·PUT)에도 걸린다 — 넘으면 컴파일 전에 422.
+#[tokio::test]
+async fn template_regex_line_budget_is_enforced_on_post_and_put() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let want = "정규식 검사 줄은 시나리오 전체에서 64개까지입니다(지금 65개)";
+    let over = regex_steps(&[22, 22, 21]);
+    let (status, v) = send(
+        &app,
+        Method::POST,
+        "/api/step-templates",
+        Some(body("over", &over)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {v}");
+    assert!(v.to_string().contains(want), "body: {v}");
+
+    let (status, created) = send(
+        &app,
+        Method::POST,
+        "/api/step-templates",
+        Some(body("fits", &regex_steps(&[22, 21, 21]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {created}");
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let (status, v) = send(
+        &app,
+        Method::PUT,
+        &format!("/api/step-templates/{id}"),
+        Some(body("fits", &over)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {v}");
+    assert!(v.to_string().contains(want), "body: {v}");
+
+    let (status, v) = send(
+        &app,
+        Method::PUT,
+        &format!("/api/step-templates/{id}"),
+        Some(body("fits", &regex_steps(&[32, 32]))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {v}");
+}

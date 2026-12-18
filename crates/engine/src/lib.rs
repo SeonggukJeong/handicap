@@ -42,7 +42,8 @@ pub use aggregator::{
 };
 pub use blank_guard::{BLOCKED_ERROR, BlankTable, Blocked};
 pub use checks::{
-    BodyCheck, BodyCheckSpec, CheckOp, CheckValue, ValueKind, prepare_steps, steps_have_body_checks,
+    BodyCheck, BodyCheckSpec, CheckOp, CheckValue, ValueKind, prepare_scenario_steps,
+    steps_have_body_checks,
 };
 pub use condition::{BranchEval, LeafEval, eval_condition, explain_branches};
 pub use dataset::{BindingPolicy, DataSet};
