@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { flattenHttpSteps } from "../../scenario/model";
 import { parseScenarioDoc } from "../../scenario/yamlDoc";
-import { bodyChecksText, readScenarioFacts } from "../scenarioFacts";
+import { readScenarioFacts } from "../scenarioFacts";
 
 const U = (c: string) => `01HZZZZZZZZZZZZZZZZZZZZZZ${c}`;
 
@@ -226,12 +226,5 @@ steps:
     expect(f.steps.map((s) => s.bodyChecks)).toEqual([3, 0]);
     expect(f.steps[0].statusChecks).toEqual(["any"]);
     expect(f.steps[0].bodyKeys).toHaveLength(3);
-  });
-
-  it("본문 검사 줄이 있는 시나리오 전체 줄 수를 인쇄 요약 글로 만든다", () => {
-    expect(bodyChecksText([{ bodyChecks: 2 }, { bodyChecks: 0 }, { bodyChecks: 1 }])).toBe(
-      "본문 검사 3개",
-    );
-    expect(bodyChecksText([{ bodyChecks: 0 }])).toBeNull();
   });
 });

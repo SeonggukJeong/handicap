@@ -3562,7 +3562,6 @@ export const ko = {
       targetMore: (n: number) => ` 외 ${n}곳`,
     },
     table: {
-      bodyChecksSummary: (n: number) => `본문 검사 ${n}개`,
       class2xx: "2xx",
       class2xxSub: "성공 계열",
       class3xx: "3xx",

@@ -1,5 +1,4 @@
 import { parse } from "yaml";
-import { ko } from "../i18n/ko";
 
 export type StatusCheck = number[] | "any";
 
@@ -55,12 +54,6 @@ export function bodyKeyOf(b: unknown): string {
     out[k] = Array.isArray(v) ? v.map(scalar) : scalar(v);
   }
   return JSON.stringify(out);
-}
-
-/** 인쇄 요약용 글 — 본문 검사 줄이 하나도 없으면 null. */
-export function bodyChecksText(steps: ReadonlyArray<Pick<StepFacts, "bodyChecks">>): string | null {
-  const n = steps.reduce((sum, s) => sum + s.bodyChecks, 0);
-  return n > 0 ? ko.print.table.bodyChecksSummary(n) : null;
 }
 
 function factsOf(s: Obj, request: Obj): StepFacts {
