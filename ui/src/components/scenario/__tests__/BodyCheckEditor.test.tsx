@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BodyCheckEditor } from "../BodyCheckEditor";
@@ -478,6 +478,32 @@ ${regexLines(20, "          ")}
     expect(isRed(line(1))).toBe(true);
     expect(within(line(1)).getByText(CAP)).toBeInTheDocument();
     expect(st().bodyDraftIssues()).toBe(1);
+  });
+
+  it("막힌 초안은 다른 곳에서 정규식 줄이 줄면 바로 쓴다(열려 있는 스텝)", async () => {
+    loadBudget(24);
+    render(<Host />);
+    await addRegexLine(26);
+    expect(stepAssert()).toHaveLength(25);
+    act(() => st().setStepBodyCheck(ID3, 0, null)); // 준비 스텝 정규식 줄 하나 지우기 → 63
+    expect(stepAssert()).toHaveLength(26);
+    expect(stepAssert()[25]).toEqual({ kind: "body", path: "$.m", op: "matches", value: "" });
+    expect(st().bodyDrafts).toEqual({});
+    expect(st().bodyDraftIssues()).toBe(0);
+  });
+
+  it("막힌 정규식 초안은 상한 아래가 되어도 쓰기 전까지 고칠 곳으로 센다 — 그 스텝을 열면 쓴다", () => {
+    loadBudget(24);
+    const draft = { kind: "body" as const, path: "$.m", op: "matches" as const, value: "" };
+    st().setBodyDraft(ID1, 25, draft);
+    expect(st().bodyDraftIssues()).toBe(1);
+    st().setStepBodyCheck(ID3, 0, null); // 63 — 에디터가 닫혀 있어 아직 YAML에 없다
+    expect(stepAssert()).toHaveLength(25);
+    expect(st().bodyDraftIssues()).toBe(1);
+    expect(st().bodyDraftIssueStepIds()).toEqual([ID1]);
+    render(<Host />);
+    expect(stepAssert()).toHaveLength(26);
+    expect(st().bodyDraftIssues()).toBe(0);
   });
 
   it("정규식 줄을 정규식 줄로 고치는 것은 막지 않는다 — YAML로 이미 넘은 시나리오도(서버가 저장 때 막는다)", () => {

@@ -18,7 +18,7 @@ import {
 import { newStepId } from "./ulid";
 import { applyEdit, parseScenarioDoc, serializeDoc, type Edit, type BranchSel } from "./yamlDoc";
 import type { GenSpec } from "./genVars";
-import { bodyDraftIssue, bodyLines } from "./bodyCheck";
+import { bodyDraftIssue, bodyLines, opValueKind } from "./bodyCheck";
 import {
   collectProducedVars,
   collectNamespacedProducers,
@@ -590,6 +590,8 @@ function draftKey(stepId: string, index: number): string {
 }
 
 /** 고칠 곳이 있는 건드린 초안의 키 — 줄 규칙과 시나리오 전체 정규식 줄 상한(`bodyDraftIssue`).
+ *  정규식 초안은 문제가 없어 보여도 센다: 상한으로 막혔다가 다른 곳 편집으로 상한 아래가 된 줄은
+ *  아직 YAML에 없고(그 스텝의 에디터가 열리면 쓴다 — `BodyCheckEditor`), 그대로 저장하면 사라진다.
  *  키는 `${stepId}:${index}`. */
 function draftIssueKeys(
   state: Pick<ScenarioEditorState, "bodyDrafts" | "untouchedBodyDrafts" | "model">,
@@ -600,7 +602,8 @@ function draftIssueKeys(
     .filter(([k, d]) => {
       if (k in untouched) return false;
       const at = k.lastIndexOf(":");
-      return bodyDraftIssue(http, k.slice(0, at), Number(k.slice(at + 1)), d) !== null;
+      const issue = bodyDraftIssue(http, k.slice(0, at), Number(k.slice(at + 1)), d);
+      return issue !== null || opValueKind(d.op) === "regex";
     })
     .map(([k]) => k);
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ko } from "../../i18n/ko";
 import {
   BODY_CHECK_LIMITS,
@@ -132,6 +132,16 @@ export function BodyCheckEditor({ step }: { step: HttpStep }) {
       setBodyDraft(step.id, index, next);
     }
   };
+  // 상한으로 막혔던 초안이 다른 곳 편집으로 상한 아래가 되면 바로 쓴다 — 빨갛지 않은 초안을 남겨 두면
+  // 저장 때 조용히 사라진다(그때까지 store는 그 초안을 고칠 곳으로 센다). 한 번에 한 줄, 쓰면 초안이 지워져
+  // 다시 그린 뒤 다음 줄을 본다.
+  useEffect(() => {
+    if (locked) return;
+    const stale = rows.find(
+      (r) => r.touched && drafts[keyOf(r.index)] !== undefined && issueAt(r.index, r.line) === null,
+    );
+    if (stale) update(stale.index, stale.line);
+  });
   // × 로 줄을 지우면 뒤 줄이 앞으로 당겨진다 — 줄 안 상태(「값 더하기」 글자)를 물려받지 않게
   // 지울 때마다 줄 key를 새로 만든다.
   const [removals, setRemovals] = useState(0);
