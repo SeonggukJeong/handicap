@@ -217,7 +217,7 @@ describe("SetupShareField", () => {
   it("pool_and_binding_notes", () => {
     setup({ bindings: [acctExtra], selected: "once", poolMode: true });
     expect(screen.getByText(/^accounts\.csv/).textContent).toBe(
-      "accounts.csv(은)는 첫 행만 씁니다. 데이터셋 칸에서 고른 방식은 쓰지 않습니다. 계속 바꿀 열이 있으면 그 파일을 데이터셋에 한 번 더 연결하세요.",
+      "accounts.csv는 첫 행만 씁니다. 데이터셋 칸에서 고른 방식은 쓰지 않습니다. 계속 바꿀 열이 있으면 그 파일을 데이터셋에 한 번 더 연결하세요.",
     );
     expect(
       screen.getByText(

@@ -58,4 +58,15 @@ describe("josa", () => {
     expect(josa("", "을/를")).toBe("(을)를");
     expect(josa("●", "으로/로")).toBe("(으)로");
   });
+
+  it("데이터 파일 확장자(.csv .tsv .xls .xlsx)는 글자로 읽어 받침이 없다", () => {
+    expect(josa("accounts.csv", "은/는")).toBe("는");
+    expect(josa("accounts.csv", "이/가")).toBe("가");
+    expect(josa("accounts.csv", "을/를")).toBe("를");
+    expect(josa("accounts.csv", "으로/로")).toBe("로");
+    expect(josa("DATA.XLSX", "은/는")).toBe("는");
+    expect(josa("a.tsv", "은/는")).toBe("는");
+    expect(josa("a.xls", "은/는")).toBe("는");
+    expect(josa("accounts", "은/는")).toBe("(은)는");
+  });
 });

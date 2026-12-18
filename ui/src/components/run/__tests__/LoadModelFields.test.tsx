@@ -1084,3 +1084,46 @@ describe("LoadModelFields — 계단", () => {
     });
   });
 });
+
+describe("LoadModelFields — setupLine (setup-share B)", () => {
+  const LINE = <p data-testid="setup-line">준비 줄</p>;
+
+  it("닫힌 곡선(상세): 곡선 편집기 바로 뒤에 한 번 그린다", () => {
+    setup({ loadModel: "closed", rateMode: "curve", setupLine: LINE });
+    const line = screen.getAllByTestId("setup-line");
+    expect(line).toHaveLength(1);
+    const editor = screen.getByRole("img", { name: /곡선|단계/ });
+    expect(editor.compareDocumentPosition(line[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("닫힌 곡선(간단 모드): 그리지 않는다", () => {
+    setup({ loadModel: "closed", rateMode: "curve", simpleMode: true, setupLine: LINE });
+    expect(screen.queryByTestId("setup-line")).not.toBeInTheDocument();
+  });
+
+  it("열린 계단: 한 번 그린다", () => {
+    setup({
+      loadModel: "open",
+      rateMode: "stair",
+      stair: STAIR_DEFAULTS,
+      setStair: vi.fn(),
+      setupLine: LINE,
+    });
+    expect(screen.getAllByTestId("setup-line")).toHaveLength(1);
+  });
+
+  it("닫힌 고정: 상승 오류 문구 뒤에 그린다", () => {
+    setup({ errs: { ...noErrs, rampInvalid: true }, setupLine: LINE });
+    const err = document.getElementById("ramp-up-error")!;
+    expect(
+      err.compareDocumentPosition(screen.getByTestId("setup-line")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("prop을 안 주면 어느 모드에서도 없다", () => {
+    setup({ loadModel: "closed", rateMode: "curve" });
+    setup({ loadModel: "open", rateMode: "fixed" });
+    expect(screen.queryByTestId("setup-line")).not.toBeInTheDocument();
+  });
+});

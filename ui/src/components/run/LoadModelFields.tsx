@@ -762,12 +762,12 @@ export function LoadModelFields({
                 />
               </Field>
             </div>
-            {setupLine}
             {errs.rampInvalid && (
               <p id="ramp-up-error" className="mb-3 text-red-600 text-sm">
                 {ko.validation.rampUp}
               </p>
             )}
+            {setupLine}
             {!simpleMode && (
               <div className="grid grid-cols-3 gap-4 mb-3">
                 <Field

@@ -245,7 +245,7 @@ export function RunDialog({
     initial ? profileBasis(initial.profile) : null,
   );
   const latencyBasis = basisChoice ?? defaultBasis;
-  // 준비 스텝 실행 방식. 칸은 Task 4·5가 붙인다 — 지금은 들어온 값을 그대로 돌려보낸다.
+  // 준비 스텝 실행 방식(null = 슬롯·VU마다). 실행 창의 「준비 스텝」 칸이 고르고, 프리셋·다시 실행 값으로 시작한다.
   const [setupShare, setSetupShare] = useState<SetupShare | null>(
     initial?.profile.setup_share ?? null,
   );
@@ -588,7 +588,15 @@ export function RunDialog({
   const focusSetupChoice = () => {
     document.getElementById(setupSectionId)?.scrollIntoView({ block: "center" });
     const v = setupShare === null ? "unit" : setupShare;
-    document.getElementById(`${setupRadioName}-${v}`)?.focus();
+    const chosen = document.getElementById(`${setupRadioName}-${v}`) as HTMLInputElement | null;
+    // 고른 줄을 쓸 수 없으면(비활성 라디오는 초점을 못 받는다) 고를 수 있는 첫 줄로
+    const target =
+      chosen && !chosen.disabled
+        ? chosen
+        : document.querySelector<HTMLInputElement>(
+            `input[name="${setupRadioName}"]:not(:disabled)`,
+          );
+    target?.focus();
   };
   const canSubmit =
     !conflict &&

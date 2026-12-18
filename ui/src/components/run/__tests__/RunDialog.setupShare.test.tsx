@@ -198,6 +198,18 @@ describe("RunDialog — 준비 스텝 칸 (setup-share B)", () => {
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
   });
 
+  it("change_link_focuses_enabled_radio_when_selected_is_disabled", async () => {
+    const user = userEvent.setup();
+    renderDialog(model("http://x/login?u={{user}}"), {
+      profile: { ...BASE_PROFILE, setup_share: "per_row" },
+      env: {},
+    });
+    await toDetailed(user);
+    expect(screen.getByRole("radio", { name: "데이터 한 행에 한 번씩" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "바꾸기" }));
+    expect(document.activeElement).toBe(screen.getAllByRole("radio", { name: /마다 한 번씩$/ })[0]);
+  });
+
   it("simple_mode_switch_link", async () => {
     const user = userEvent.setup();
     renderDialog(model("http://x/login?u={{user}}"));

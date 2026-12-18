@@ -223,7 +223,7 @@ export function SetupRunsLine(props: {
         ? T.onceTitle
         : T.perRowTitle;
   return (
-    <p className="mt-2 text-sm text-slate-700">
+    <p className="mt-2 mb-3 text-sm text-slate-700">
       {c.count === null ? (
         T.runsLineUnknown(title)
       ) : (

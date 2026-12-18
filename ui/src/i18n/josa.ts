@@ -37,6 +37,8 @@ function finalOf(word: string): Final | null {
   if (end === 0) return null;
   const text = word.slice(0, end);
   if (text.endsWith("ms")) return "none"; // 밀리초
+  // 데이터 파일 확장자는 글자로 읽는다: 씨에스브이·티에스브이·엑스엘에스(엑스)
+  if (/\.(csv|tsv|xls|xlsx)$/i.test(text)) return "none";
   const ch = text[end - 1];
   if (ch === "%") return "none"; // 퍼센트
   if (ch >= "0" && ch <= "9") return DIGIT_FINAL[Number(ch)];
