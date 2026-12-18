@@ -49,15 +49,18 @@ pub fn got_from_json(v: &Value) -> Got<'static> {
     }
 }
 
-/// [`got_from_json`]의 빌려 읽는 판(부하 경로): 글자 값·`null`·불은 복사하지 않는다. 숫자·배열·객체만
-/// 글자를 만든다. 결과는 [`got_from_json`]과 같다(테스트 `borrowed_got_matches_owned`).
+/// [`got_from_json`]의 빌려 읽는 판(부하·trace 경로의 비교 줄): 글자 값·`null`·불은 복사하지 않는다.
+/// 숫자·배열·객체만 글자를 만든다. `text`·`num`은 [`got_from_json`]과 같다(테스트
+/// `borrowed_got_matches_owned`). 글자 값의 `empty_container`는 늘 거짓이다 — 이 경로는 비어 있음을
+/// [`json_is_empty`]로만 판정하므로(`empty`/`not_empty` 경로 줄은 `Got`을 만들지 않는다), 감싼 JSON
+/// 글자를 요청마다 복사·파싱하지 않는다(spec R6).
 pub fn got_from_json_ref(v: &Value) -> Got<'_> {
     match v {
         Value::Number(_) | Value::Array(_) | Value::Object(_) => got_from_json(v),
         Value::String(s) => Got {
             text: Cow::Borrowed(s),
             num: None,
-            empty_container: str_is_empty_container(s),
+            empty_container: false,
         },
         Value::Null => Got {
             text: Cow::Borrowed(""),
@@ -382,7 +385,9 @@ mod tests {
         ];
         for v in &values {
             let owned = got_from_json(v);
-            assert_eq!(got_from_json_ref(v), owned, "{v}");
+            let borrowed = got_from_json_ref(v);
+            assert_eq!(borrowed.text, owned.text, "{v}");
+            assert_eq!(borrowed.num, owned.num, "{v}");
             assert_eq!(
                 json_is_empty(v),
                 owned.text.is_empty() || owned.empty_container,

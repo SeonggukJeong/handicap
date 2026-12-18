@@ -731,8 +731,21 @@ fn op_passes(spec: &BodyCheckSpec, prep: &Prepared, got: &Got, lookup: &Lookup<'
     match spec.op {
         CheckOp::Exists => true,
         CheckOp::NotExists => false,
-        CheckOp::NotEmpty => !got.text.is_empty() && !got.empty_container,
-        CheckOp::Empty => got.text.is_empty() || got.empty_container,
+        // 경로 줄의 비어 있음은 `judge_line`이 `json_is_empty`로 판정한다 — 여기는 본문 전체 줄만.
+        CheckOp::NotEmpty => {
+            debug_assert!(
+                prep.path.is_none(),
+                "path-line not_empty must use json_is_empty"
+            );
+            !got.text.is_empty() && !got.empty_container
+        }
+        CheckOp::Empty => {
+            debug_assert!(
+                prep.path.is_none(),
+                "path-line empty must use json_is_empty"
+            );
+            got.text.is_empty() || got.empty_container
+        }
         CheckOp::Eq => first.is_some_and(|e| lookup.eq(0, e, got, opts)),
         CheckOp::Ne => first.is_some_and(|e| !lookup.eq(0, e, got, opts)),
         CheckOp::Contains => first.is_some_and(|e| lookup.contains(e, &got.text, opts)),

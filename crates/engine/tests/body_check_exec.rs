@@ -177,9 +177,10 @@ async fn non_json_body_fails_path_lines_including_not_exists() {
     assert_eq!(o.error_class, Some(ErrorClass::BodyCheck));
 }
 
+/// 지키는 것: 본문 줄이 없으면 JSON이 아닌 본문도 오류가 아니다. 「파싱·할당 0」 자체는 바깥에서 볼 수
+/// 없다 — 코드 확인(`execute_step_with`의 `body_checks().next().is_some()` 갈래)과 Task 13 `/perf-ab`가 맡는다.
 #[tokio::test]
 async fn no_body_lines_no_parse() {
-    // 본문 줄·추출이 없으면 본문을 JSON으로 읽지 않는다 — JSON이 아닌 본문도 오류가 아니다.
     let srv = serve(200, "<html>not json</html>").await;
     let s = step(&format!("{}/o", srv.uri()), "      []", NO_EXTRACT);
     let o = exec(&s, &BTreeMap::new(), ExtractMode::Strict).await;
