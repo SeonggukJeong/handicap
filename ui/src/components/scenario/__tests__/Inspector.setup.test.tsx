@@ -92,7 +92,7 @@ describe("Inspector 준비 스텝", () => {
     render(<Inspector />);
     expect(screen.getByTitle(ko.common.moveUp)).toBeInTheDocument();
     expect(screen.getByTitle(ko.common.moveDown)).toBeInTheDocument();
-    const hint = screen.getByText("VU마다 한 번만 실행됩니다.");
+    const hint = screen.getByText("본 스텝보다 먼저 실행됩니다. 몇 번 실행할지는 실행 창에서 고릅니다.");
     expect(within(hint).getByText("준비")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "본 스텝으로 옮기기" })).toBeInTheDocument();
   });

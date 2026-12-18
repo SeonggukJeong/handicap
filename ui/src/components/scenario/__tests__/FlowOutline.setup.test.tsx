@@ -36,7 +36,7 @@ setup:
   steps:
 ${HTTP(S1, "준비 요청")}${BODY}`;
 
-const GROUP_NAME = "준비 스텝 — VU마다 한 번만 실행";
+const GROUP_NAME = "준비 스텝 — 본 스텝보다 먼저 실행";
 
 describe("FlowOutline 준비 구획", () => {
   beforeEach(reset);

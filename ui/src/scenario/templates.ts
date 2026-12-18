@@ -45,7 +45,7 @@ const LOGIN_FLOW_YAML = `version: 1
 name: "로그인 흐름"
 cookie_jar: auto
 variables: {}
-# 준비 스텝: VU마다 한 번만 실행합니다 — 로그인으로 토큰을 받아 둡니다.
+# 준비 스텝: 본 스텝보다 먼저 실행합니다 — 로그인으로 토큰을 받아 둡니다.
 setup:
   steps:
     - id: 01HX0000000000000000000320
