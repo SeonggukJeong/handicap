@@ -23,15 +23,19 @@ export function setupUsedVars(scenario: Scenario): string[] {
   return out;
 }
 
-/** 준비 요청 글자 전부(url·헤더 값·form 값·raw·JSON 잎) — 변수 이름 판정과 `${vu_id}` 검사가 같이 쓴다. */
-export function setupRequestTexts(step: HttpStep): string[] {
+/**
+ * 준비 요청이 템플릿으로 렌더되는 글자 — `plain`(url·헤더 값·form 값·raw)과 JSON 본문의 문자열 잎.
+ * 변수 이름 판정과 `${vu_id}` 검사가 둘 다 이 한 곳을 쓴다(새 렌더 필드는 여기에만 더한다).
+ */
+export function setupRequestTexts(step: HttpStep): { plain: string[]; jsonLeaves: string[] } {
   const r = step.request;
-  const texts = [r.url, ...Object.values(r.headers)];
+  const plain = [r.url, ...Object.values(r.headers)];
+  const leaves: string[] = [];
   const b = r.body;
-  if (b?.kind === "form") texts.push(...Object.values(b.value));
-  else if (b?.kind === "raw") texts.push(b.value);
-  else if (b?.kind === "json") jsonLeaves(b.value, texts);
-  return texts;
+  if (b?.kind === "form") plain.push(...Object.values(b.value));
+  else if (b?.kind === "raw") plain.push(b.value);
+  else if (b?.kind === "json") jsonLeaves(b.value, leaves);
+  return { plain, jsonLeaves: leaves };
 }
 
 function jsonLeaves(v: unknown, out: string[]): void {
@@ -42,26 +46,18 @@ function jsonLeaves(v: unknown, out: string[]): void {
 }
 
 function tokenNames(text: string): string[] {
-  return Array.from(text.matchAll(FLOW_TOKEN), (m) => m[1].trim());
+  return Array.from(text.matchAll(FLOW_TOKEN), (m) => m[1].trim()).filter((n) => n !== "");
 }
 
 function requestFlowNames(step: HttpStep): string[] {
-  const r = step.request;
+  const { plain, jsonLeaves: leaves } = setupRequestTexts(step);
   const names: string[] = [];
-  const b = r.body;
-  const plain = [r.url, ...Object.values(r.headers)];
-  if (b?.kind === "form") plain.push(...Object.values(b.value));
-  else if (b?.kind === "raw") plain.push(b.value);
   for (const t of plain) names.push(...tokenNames(t));
-  if (b?.kind === "json") {
-    const leaves: string[] = [];
-    jsonLeaves(b.value, leaves);
-    for (const leaf of leaves) {
-      const pure = PURE_FLOW.exec(leaf.trim());
-      const split = pure ? splitFlowToken(pure[1]) : null;
-      if (split && split.cast !== null) names.push(split.base);
-      else names.push(...tokenNames(leaf));
-    }
+  for (const leaf of leaves) {
+    const pure = PURE_FLOW.exec(leaf.trim());
+    const split = pure ? splitFlowToken(pure[1]) : null;
+    if (split && split.cast !== null) names.push(split.base);
+    else names.push(...tokenNames(leaf));
   }
   return names;
 }

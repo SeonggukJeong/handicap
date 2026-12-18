@@ -44,4 +44,15 @@ steps: []
 `;
     expect(setupUsedVars(scenarioOf(yaml))).toEqual(["b", "a"]);
   });
+
+  it("empty_token_is_not_a_name", () => {
+    const yaml = `version: 1
+name: t
+setup:
+  steps:
+    - { id: "01HX0000000000000000000001", name: s1, type: http, request: { method: GET, url: "http://h/{{ }}/{{a}}" }, assert: [] }
+steps: []
+`;
+    expect(setupUsedVars(scenarioOf(yaml))).toEqual(["a"]);
+  });
 });

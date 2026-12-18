@@ -94,9 +94,10 @@ export function setupShareView(i: SetupShareInput): SetupShareView {
     const v = i.scenario.variables[n];
     return v !== undefined && typeof v !== "string";
   });
-  const usesVuId = setupSteps(i.scenario).some((s) =>
-    setupRequestTexts(s).some((t) => VU_ID_TOKEN.test(t)),
-  );
+  const usesVuId = setupSteps(i.scenario).some((s) => {
+    const { plain, jsonLeaves } = setupRequestTexts(s);
+    return [...plain, ...jsonLeaves].some((t) => VU_ID_TOKEN.test(t));
+  });
   const sameValuesHint =
     i.selected === null &&
     setupBindings.length === 0 &&
