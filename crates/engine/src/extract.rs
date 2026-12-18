@@ -31,8 +31,18 @@ pub fn evaluate(
     extracts: &[Extract],
     facts: &ResponseFacts<'_>,
 ) -> Result<BTreeMap<String, String>> {
+    evaluate_seeded(extracts, facts, ParsedBody::new())
+}
+
+/// [`evaluate`] with a body parse that may already have happened (body checks read
+/// `seed.shallow(facts.body)` first — R6 "JSON 한 번"). `seed` must belong to `facts.body`.
+pub(crate) fn evaluate_seeded(
+    extracts: &[Extract],
+    facts: &ResponseFacts<'_>,
+    seed: ParsedBody,
+) -> Result<BTreeMap<String, String>> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
-    let body_json = BodyCache::new(extracts);
+    let body_json = BodyCache::from_seed(extracts, seed);
     for (idx, e) in extracts.iter().enumerate() {
         let v = strict_item(e, facts, &body_json, idx)?;
         out.insert(e.var().to_string(), v);
@@ -75,6 +85,40 @@ impl BodyHit {
     }
 }
 
+/// 응답 본문을 JSON으로 한 번만 읽은 결과 — 본문 검사(`checks::judge_body`)가 먼저 읽고, 같은
+/// 요청의 추출이 [`BodyCache::from_seed`]로 넘겨받는다. 검사는 값을 바꾸지 않는다(추출의 제자리 풀기는
+/// 넘겨받은 뒤에만).
+#[derive(Default)]
+pub(crate) struct ParsedBody {
+    /// 날 파싱 결과. 오류는 `serde_json` 오류 글(`e.to_string()`).
+    raw: std::cell::OnceCell<std::result::Result<serde_json::Value, String>>,
+    /// 날 파싱 결과가 글자이고 객체·배열로 풀릴 때만 Some(추출의 2단계 뿌리와 같은 값).
+    root: std::cell::OnceCell<Option<serde_json::Value>>,
+}
+
+impl ParsedBody {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// 얕은 값 — 날 파싱 결과의 뿌리가 감싼 JSON 글자로 풀리면 그 푼 값, 아니면 날 파싱 결과
+    /// (`json_unwrap::parse_body_json`과 같다). JSON이 아니면 `None`. 처음 부를 때만 읽는다 —
+    /// `body`는 늘 같은 응답 본문이어야 한다.
+    pub(crate) fn shallow(&self, body: &[u8]) -> Option<&serde_json::Value> {
+        let raw = self
+            .raw
+            .get_or_init(|| serde_json::from_slice(body).map_err(|e| e.to_string()))
+            .as_ref()
+            .ok()?;
+        if let serde_json::Value::String(s) = raw
+            && let Some(root) = self.root.get_or_init(|| unwrap_json_str(s))
+        {
+            return Some(root);
+        }
+        Some(raw)
+    }
+}
+
 /// 본문 JSON 읽기 결과(평가 한 번에 한 번만, Body 항목들이 공유). 찾기는 세 단계다 —
 /// 원래 본문 → 뿌리가 감싼 문자열이면 푼 값 → 안쪽 필드까지 푼 값. 앞 단계에서 찾으면(`null` 포함) 멈춘다.
 /// 3단계로 넘어가면 든 본문 값이 풀린 값으로 바뀐다 — 그 전에 뒤 본문 항목의 1·2단계를 구해 둔다(`early`).
@@ -104,6 +148,21 @@ impl<'a> BodyCache<'a> {
             root: std::cell::OnceCell::new(),
             nested: std::cell::RefCell::new(Nested::NotTried),
         }
+    }
+
+    /// 본문 검사가 이미 읽은 결과를 넘겨받는다 — 읽은 칸만 채우고, 안 읽은 칸은 지금처럼 처음 쓸 때 읽는다.
+    fn from_seed(extracts: &'a [Extract], seed: ParsedBody) -> Self {
+        let cache = Self::new(extracts);
+        if let Some(raw) = seed.raw.into_inner() {
+            let _ = cache.parsed.set(
+                raw.map(std::cell::RefCell::new)
+                    .map_err(|e| format!("body not JSON: {e}")),
+            );
+        }
+        if let Some(root) = seed.root.into_inner() {
+            let _ = cache.root.set(root.map(std::cell::RefCell::new));
+        }
+        cache
     }
 
     /// 1단계(파싱된 본문) → 뿌리가 문자열이면 2단계(뿌리를 푼 값).
@@ -301,9 +360,18 @@ pub fn evaluate_lenient(
     extracts: &[Extract],
     facts: &ResponseFacts<'_>,
 ) -> BTreeMap<String, String> {
+    evaluate_lenient_seeded(extracts, facts, ParsedBody::new())
+}
+
+/// [`evaluate_lenient`] with a possibly pre-read body (see [`evaluate_seeded`]).
+pub(crate) fn evaluate_lenient_seeded(
+    extracts: &[Extract],
+    facts: &ResponseFacts<'_>,
+    seed: ParsedBody,
+) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     // Body JSON parse outcome, computed once and shared by every Body item.
-    let body_json = BodyCache::new(extracts);
+    let body_json = BodyCache::from_seed(extracts, seed);
     for (idx, e) in extracts.iter().enumerate() {
         if let Some(v) = lenient_item(e, facts, &body_json, idx) {
             out.insert(e.var().to_string(), v);
@@ -379,10 +447,19 @@ pub struct StrictOutcome {
 /// [`evaluate`]'s rules and messages; the first such failure becomes `error`.
 /// On error `extracted` keeps only values from `default` items.
 pub fn evaluate_with_defaults(extracts: &[Extract], facts: &ResponseFacts<'_>) -> StrictOutcome {
+    evaluate_with_defaults_seeded(extracts, facts, ParsedBody::new())
+}
+
+/// [`evaluate_with_defaults`] with a possibly pre-read body (see [`evaluate_seeded`]).
+pub(crate) fn evaluate_with_defaults_seeded(
+    extracts: &[Extract],
+    facts: &ResponseFacts<'_>,
+    seed: ParsedBody,
+) -> StrictOutcome {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     let mut from_default_items: BTreeMap<String, String> = BTreeMap::new();
     let mut error: Option<EngineError> = None;
-    let body_json = BodyCache::new(extracts);
+    let body_json = BodyCache::from_seed(extracts, seed);
     for (idx, e) in extracts.iter().enumerate() {
         if e.default_value().is_some() {
             if let Some(v) = lenient_item(e, facts, &body_json, idx) {
@@ -1234,6 +1311,119 @@ mod tests {
             }
         }
         assert!(calls >= 60, "compared calls: {calls}");
+    }
+
+    /// 본문 검사가 먼저 `shallow()`로 읽은 `ParsedBody`를 넘겨받은 추출이 혼자 읽은 추출과
+    /// 결과·오류 글이 같다(body-check R6 — JSON 한 번 읽기).
+    #[test]
+    fn seeded_extract_matches_unseeded() {
+        let fx: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/nested_json_vectors.json"
+        )))
+        .unwrap();
+        let mut bodies: Vec<(String, Vec<String>)> = Vec::new();
+        for key in ["cases", "known_divergence"] {
+            for case in fx[key].as_array().unwrap() {
+                let body = case["body"].as_str().unwrap().to_owned();
+                let leaves: Vec<String> = match case.get("leaves") {
+                    Some(l) => l
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| x[0].as_str().unwrap().to_owned())
+                        .collect(),
+                    None => vec![case["path"].as_str().unwrap().to_owned()],
+                };
+                let mut p = vector_paths(&body, leaves);
+                p.push("$.__none__".into());
+                bodies.push((body, p));
+            }
+        }
+        // 비 JSON·뿌리가 감싼 글자·안 풀리는 뿌리 글자
+        for body in ["<html>err</html>", ROOT_STR, r#""plain""#, "", B1] {
+            bodies.push((
+                body.to_owned(),
+                vec![
+                    "$".into(),
+                    "$.id".into(),
+                    "$.w.k".into(),
+                    "$.data.id".into(),
+                ],
+            ));
+        }
+        let mut compared = 0;
+        for (body, paths) in &bodies {
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let mut reversed = refs.clone();
+            reversed.reverse();
+            let mut with_default = vec![body_default("d0", "$.__none__")];
+            with_default.extend(body_list(&refs));
+            for xs in [body_list(&refs), body_list(&reversed), with_default] {
+                let facts = lenient_facts(body.as_bytes(), &[]);
+                let seed = || {
+                    let s = ParsedBody::new();
+                    let _ = s.shallow(body.as_bytes());
+                    s
+                };
+                assert_eq!(
+                    evaluate_seeded(&xs, &facts, seed()).map_err(|e| e.to_string()),
+                    evaluate(&xs, &facts).map_err(|e| e.to_string()),
+                    "strict body={body:?} xs={xs:?}"
+                );
+                assert_eq!(
+                    evaluate_lenient_seeded(&xs, &facts, seed()),
+                    evaluate_lenient(&xs, &facts),
+                    "lenient body={body:?}"
+                );
+                let a = evaluate_with_defaults_seeded(&xs, &facts, seed());
+                let b = evaluate_with_defaults(&xs, &facts);
+                assert_eq!(
+                    (a.extracted, a.error.map(|e| e.to_string())),
+                    (b.extracted, b.error.map(|e| e.to_string())),
+                    "defaults body={body:?}"
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared >= 60, "{compared}");
+        // 비 JSON 본문의 오류 글
+        let xs = body_list(&["$.a"]);
+        let facts = lenient_facts(b"<html>", &[]);
+        let seeded = ParsedBody::new();
+        assert!(seeded.shallow(b"<html>").is_none());
+        let e = evaluate_seeded(&xs, &facts, seeded)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("body not JSON: "), "{e}");
+        assert_eq!(e, evaluate(&xs, &facts).unwrap_err().to_string());
+    }
+
+    #[test]
+    fn parsed_body_shallow_is_parse_body_json() {
+        for body in [
+            r#"{"a":1}"#,
+            ROOT_STR,
+            r#""plain""#,
+            r#""\"[1,2]\"""#,
+            "[1]",
+            "1",
+            "null",
+            "<html>",
+            "",
+        ] {
+            let p = ParsedBody::new();
+            assert_eq!(
+                p.shallow(body.as_bytes()).cloned(),
+                crate::json_unwrap::parse_body_json(body),
+                "{body:?}"
+            );
+            // 두 번째 호출도 같은 값(한 번만 읽는다)
+            assert_eq!(
+                p.shallow(body.as_bytes()).cloned(),
+                crate::json_unwrap::parse_body_json(body)
+            );
+        }
     }
 
     fn wrap_text(v: &serde_json::Value, times: usize, spaced: bool) -> String {

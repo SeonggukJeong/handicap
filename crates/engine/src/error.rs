@@ -126,7 +126,7 @@ pub fn log_safe_text(e: &EngineError) -> String {
         EngineError::Histogram(_) => "histogram".to_string(),
         EngineError::CastFailed { .. } => "cast_failed".to_string(),
         EngineError::SetupFailed { .. } => "setup_failed".to_string(),
-        EngineError::BodyCheckInvalid(_) => "body check invalid".to_string(),
+        EngineError::BodyCheckInvalid(_) => "body_check_invalid".to_string(),
     }
 }
 
@@ -250,6 +250,14 @@ mod tests {
             "all VUs failed (2/3): template: unknown variable token"
         );
         assert_eq!(log_safe_text(&EngineError::Aborted), "aborted");
+    }
+
+    /// 적힌 규칙의 사유뿐이라 `safe_cause`가 글을 준다(종류 이름 `body_check_invalid` 갈래는 그 규칙이
+    /// 바뀔 때의 대비).
+    #[test]
+    fn log_safe_text_body_check_invalid_keeps_authoring_text() {
+        let e = EngineError::BodyCheckInvalid("본문 검사 오류 — 스텝 「x」".into());
+        assert_eq!(log_safe_text(&e), e.to_string());
     }
 
     /// 주소에 토큰이 든 진짜 `reqwest::Error`(닫힌 포트로 보내 연결 실패). `Display`·`Debug`는

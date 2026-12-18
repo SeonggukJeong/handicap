@@ -156,6 +156,31 @@ fn gt_accepts_number() {
     assert_eq!(specs[0].value, Some(CheckValue::One("5".into())));
 }
 
+/// 크다/작다 줄: 숫자로 적은 값과 변수 든 값이 쓰고 다시 읽어도 같다.
+#[test]
+fn roundtrip_order_lines() {
+    let sc = Scenario::from_yaml(&scenario_with_asserts(
+        "      - body: { path: $.n, op: gt, value: 5 }\n      - body: { path: $.n, op: lte, value: \"{{n}}\" }\n      - body: { path: $.n, op: gte, value: -1.5 }",
+    ))
+    .expect("크다/작다 줄");
+    let specs = body_specs(&sc);
+    assert_eq!(
+        specs
+            .iter()
+            .map(|s| (s.op, s.value.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            (CheckOp::Gt, Some(CheckValue::One("5".into()))),
+            (CheckOp::Lte, Some(CheckValue::One("{{n}}".into()))),
+            (CheckOp::Gte, Some(CheckValue::One("-1.5".into()))),
+        ]
+    );
+    let out = sc.to_yaml().expect("쓰기");
+    let again = Scenario::from_yaml(&out).unwrap_or_else(|e| panic!("다시 읽기 {e}:\n{out}"));
+    assert_eq!(again, sc);
+    assert_eq!(body_specs(&again), specs);
+}
+
 #[test]
 fn unknown_key_rejected() {
     let e = parse_err("      - body: { op: contains, value: \"x\", foo: 1 }");

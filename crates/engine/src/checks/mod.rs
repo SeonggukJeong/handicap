@@ -4,9 +4,12 @@
 //! 정규화한 기대값, 미리 읽은 숫자)을 함께 든다. 준비는 `Scenario::from_yaml`이 읽은 뒤 한 번 훑어
 //! (`prepare_steps`) 채우고, 그 길을 거치지 않은 줄은 처음 쓸 때 채운다(`BodyCheck::prepared`).
 
+pub mod cmp;
 pub mod limits;
 pub mod number;
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -15,13 +18,21 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::EngineError;
+use crate::extract::ParsedBody;
 use crate::scenario::{HttpStep, Step};
+use crate::template::{TemplateContext, render_lenient};
+use cmp::{
+    BodyJson, CmpOpts, Got, contains_passes, eq_passes, got_from_json, normalize, order_passes,
+    parse_finite,
+};
 use limits::{
     MAX_BODY_CHECKS_PER_STEP, MAX_CHECK_PATH_CHARS, MAX_CHECK_VALUE_CHARS, MAX_ONE_OF_ITEMS,
-    MAX_REGEX_CHARS, REGEX_SIZE_LIMIT,
+    MAX_REGEX_CHARS, MAX_SHOWN_ACTUAL_CHARS, REGEX_SIZE_LIMIT,
 };
 
-/// 따옴표 규칙 거부 글 — `0001`을 따옴표 없이 쓰면 YAML 숫자 1로 읽혀 모든 요청이 실패한다(R1).
+/// 따옴표 규칙 거부 글(R1). 따옴표 없는 `1`·`1.5`·`true`·`null`은 serde_yaml 0.9·UI `yaml` 2.x 모두
+/// 글자가 아닌 값으로 읽어 기대한 글자와 맞지 않는다(모든 요청 실패) — 그래서 거부한다. 앞자리 0인
+/// `0001`은 UI `yaml`만 숫자 1로 읽는다(serde_yaml 0.9는 글자 "0001").
 pub const QUOTE_VALUE_HINT: &str = "값을 따옴표로 감싸세요(예: \"0001\")";
 
 /// 본문 검사의 비교(`op`). 화면 이름은 [`CheckOp::label`].
@@ -248,10 +259,9 @@ impl<'de> Deserialize<'de> for BodyCheckSpec {
 
 /// 준비한 기대값 하나.
 #[derive(Debug)]
-#[cfg_attr(not(test), allow(dead_code))] // 판정기(`judge_body`)가 읽는다 — body-check A1 Task 3
 pub(crate) enum Expected {
-    /// 변수 없는 글자: 적힌 글자, 옵션대로 정규화한 글자(`trim` → 앞뒤 공백 제거,
-    /// `ignore_case` → `to_lowercase`), 유한한 숫자로 읽히면 그 수.
+    /// 변수 없는 글자: 적힌 글자, 옵션대로 정규화한 글자(`cmp::normalize` — `trim` → 앞뒤 공백 제거,
+    /// `ignore_case` → `to_lowercase`), 유한한 숫자로 읽히면 그 수(`cmp::parse_finite`).
     Static {
         raw: String,
         norm: String,
@@ -263,7 +273,6 @@ pub(crate) enum Expected {
 
 /// 한 번 준비한 검사 줄.
 #[derive(Debug)]
-#[cfg_attr(not(test), allow(dead_code))] // 판정기(`judge_body`)가 읽는다 — body-check A1 Task 3
 pub(crate) struct Prepared {
     /// 컴파일한 JSON 경로. `None` = 본문 전체.
     pub(crate) path: Option<serde_json_path::JsonPath>,
@@ -356,16 +365,10 @@ fn has_template(s: &str) -> bool {
     s.contains("{{") || s.contains("${")
 }
 
-fn finite(s: &str) -> Option<f64> {
-    s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
-}
-
-fn normalize(s: &str, spec: &BodyCheckSpec) -> String {
-    let s = if spec.trim { s.trim() } else { s };
-    if spec.ignore_case {
-        s.to_lowercase()
-    } else {
-        s.to_string()
+fn opts_of(spec: &BodyCheckSpec) -> CmpOpts {
+    CmpOpts {
+        ignore_case: spec.ignore_case,
+        trim: spec.trim,
     }
 }
 
@@ -375,8 +378,8 @@ fn expected_of(s: &str, spec: &BodyCheckSpec) -> Expected {
     } else {
         Expected::Static {
             raw: s.to_string(),
-            norm: normalize(s, spec),
-            num: finite(s),
+            norm: normalize(s, opts_of(spec)).into_owned(),
+            num: parse_finite(s),
         }
     }
 }
@@ -483,7 +486,7 @@ fn prepare(spec: &BodyCheckSpec) -> Result<Prepared, String> {
         (ValueKind::Number, Some(CheckValue::One(v))) => {
             value_len_ok(v)?;
             if !has_template(v) {
-                let Some(n) = finite(v) else {
+                let Some(n) = parse_finite(v) else {
                     return Err("크다·작다 비교의 값은 숫자여야 합니다".to_string());
                 };
                 prepared.order_num = Some(n);
@@ -563,6 +566,256 @@ pub fn steps_have_body_checks(steps: &[Step]) -> bool {
         }
         Step::Parallel(p) => p.branches.iter().any(|b| steps_have_body_checks(&b.steps)),
     })
+}
+
+/// 본문 검사 줄의 변수 든 기대값을 푸는 길.
+// 부하 경로(Task 5)·trace 경로(Task 6)가 부를 때까지 이 파일의 테스트만 쓴다.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum CheckValues<'a> {
+    /// 요청마다 너그럽게 렌더한다(`render_lenient` — 풀리지 않은 토큰 = 빈 글자).
+    Ctx(&'a TemplateContext<'a>),
+    /// trace가 미리 푼 값: 바깥 자리 = 줄 자리(0부터), 안 자리 = 그 줄 `Prepared::expected`의 자리.
+    /// `Expected::Template` 칸만 읽는다(변수 없는 칸은 준비한 값). 없는 칸은 빈 글자.
+    Pre(&'a [Vec<String>]),
+}
+
+/// 처음 실패한 본문 검사 줄.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug)]
+pub(crate) struct CheckFailure {
+    /// 그 스텝 본문 검사 줄의 1부터 센 자리.
+    pub line: usize,
+    /// trace 글 `body check #{line}: …`(R2) — `detail: true`일 때만.
+    pub detail: Option<String>,
+}
+
+/// 실패 이유 — 글은 `detail`일 때만 만든다(부하 경로는 할당 없음).
+enum Why<'p> {
+    /// 준비 실패(검사를 거치지 않은 줄) — 늘 실패(fail-closed).
+    Invalid(&'p str),
+    /// 경로 줄인데 본문이 JSON이 아님(`not_exists` 포함 — fail-closed).
+    NotJson,
+    /// 경로가 값을 찾지 못함.
+    Missing,
+    /// `not_exists`인데 값이 있음.
+    Present(Got<'static>),
+    /// 비교 실패. 경로 줄이면 받은 값, 본문 전체면 `None`(본문은 싣지 않는다).
+    Failed(Option<Got<'static>>),
+}
+
+/// 스텝의 본문 검사 줄을 적힌 순서로 판정해 처음 실패한 줄을 돌려준다(그 뒤 줄은 보지 않는다).
+/// 본문 전체 글자는 `from_utf8_lossy`로 빌려 읽고, 경로 줄은 `parsed.shallow(body)`(처음 경로 줄에서
+/// 한 번 읽음)에서 찾는다 — 같은 `parsed`를 추출(`evaluate_*_seeded`)에 넘기면 JSON을 다시 읽지 않는다.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn judge_body<'s>(
+    checks: impl Iterator<Item = &'s BodyCheck>,
+    body: &[u8],
+    parsed: &ParsedBody,
+    values: CheckValues<'_>,
+    detail: bool,
+) -> Option<CheckFailure> {
+    let text: OnceCell<Cow<'_, str>> = OnceCell::new();
+    let json: OnceCell<Option<BodyJson<'_>>> = OnceCell::new();
+    for (idx, check) in checks.enumerate() {
+        let why = match check.prepared() {
+            Err(reason) => Why::Invalid(reason),
+            Ok(prep) => {
+                let lookup = Lookup {
+                    values: &values,
+                    line: idx,
+                };
+                match judge_line(check.spec(), prep, body, parsed, &text, &json, &lookup) {
+                    None => continue,
+                    Some(why) => why,
+                }
+            }
+        };
+        let line = idx + 1;
+        return Some(CheckFailure {
+            line,
+            detail: detail.then(|| format!("body check #{line}: {}", describe(check.spec(), &why))),
+        });
+    }
+    None
+}
+
+/// 줄 하나의 변수 든 기대값 찾기.
+struct Lookup<'v> {
+    values: &'v CheckValues<'v>,
+    line: usize,
+}
+
+impl Lookup<'_> {
+    fn rendered(&self, j: usize, template: &str) -> Cow<'_, str> {
+        match self.values {
+            CheckValues::Ctx(ctx) => Cow::Owned(render_lenient(template, ctx)),
+            CheckValues::Pre(pre) => Cow::Borrowed(
+                pre.get(self.line)
+                    .and_then(|v| v.get(j))
+                    .map_or("", String::as_str),
+            ),
+        }
+    }
+
+    fn eq(&self, j: usize, e: &Expected, got: &Got, opts: CmpOpts) -> bool {
+        match e {
+            Expected::Static { raw, norm, num } => eq_passes(got, raw, norm, *num, opts),
+            Expected::Template(t) => {
+                let r = self.rendered(j, t);
+                eq_passes(got, &r, &normalize(&r, opts), parse_finite(&r), opts)
+            }
+        }
+    }
+
+    fn contains(&self, e: &Expected, hay: &str, opts: CmpOpts) -> bool {
+        match e {
+            Expected::Static { raw, norm, .. } => contains_passes(hay, raw, norm, opts),
+            Expected::Template(t) => {
+                let r = self.rendered(0, t);
+                contains_passes(hay, &r, &normalize(&r, opts), opts)
+            }
+        }
+    }
+}
+
+/// 줄 하나. `None` = 통과.
+fn judge_line<'p, 'b>(
+    spec: &BodyCheckSpec,
+    prep: &'p Prepared,
+    body: &'b [u8],
+    parsed: &'b ParsedBody,
+    text: &OnceCell<Cow<'b, str>>,
+    json: &OnceCell<Option<BodyJson<'b>>>,
+    lookup: &Lookup<'_>,
+) -> Option<Why<'p>> {
+    let op = spec.op;
+    match &prep.path {
+        Some(path) => {
+            let Some(j) = json.get_or_init(|| parsed.shallow(body).map(BodyJson::borrowed)) else {
+                return Some(Why::NotJson);
+            };
+            match (j.find(path), op) {
+                (None, CheckOp::NotExists) => None,
+                (None, _) => Some(Why::Missing),
+                (Some(v), CheckOp::NotExists) => Some(Why::Present(got_from_json(v))),
+                (Some(_), CheckOp::Exists) => None,
+                (Some(v), _) => {
+                    let got = got_from_json(v);
+                    (!op_passes(spec, prep, &got, lookup)).then_some(Why::Failed(Some(got)))
+                }
+            }
+        }
+        None => {
+            let t = text.get_or_init(|| String::from_utf8_lossy(body));
+            let got = Got {
+                text: Cow::Borrowed(t),
+                num: None,
+                empty_container: false,
+            };
+            (!op_passes(spec, prep, &got, lookup)).then_some(Why::Failed(None))
+        }
+    }
+}
+
+/// 값을 찾은 뒤의 비교(R1 표·R2). 준비가 기대한 칸이 비어 있으면 실패.
+fn op_passes(spec: &BodyCheckSpec, prep: &Prepared, got: &Got, lookup: &Lookup<'_>) -> bool {
+    let opts = opts_of(spec);
+    let first = prep.expected.first();
+    match spec.op {
+        CheckOp::Exists => true,
+        CheckOp::NotExists => false,
+        CheckOp::NotEmpty => !got.text.is_empty() && !got.empty_container,
+        CheckOp::Empty => got.text.is_empty() || got.empty_container,
+        CheckOp::Eq => first.is_some_and(|e| lookup.eq(0, e, got, opts)),
+        CheckOp::Ne => first.is_some_and(|e| !lookup.eq(0, e, got, opts)),
+        CheckOp::Contains => first.is_some_and(|e| lookup.contains(e, &got.text, opts)),
+        CheckOp::NotContains => first.is_some_and(|e| !lookup.contains(e, &got.text, opts)),
+        CheckOp::OneOf => {
+            (prep.expected.iter().enumerate()).any(|(j, e)| lookup.eq(j, e, got, opts))
+        }
+        CheckOp::NotOneOf => {
+            !prep.expected.is_empty()
+                && !(prep.expected.iter().enumerate()).any(|(j, e)| lookup.eq(j, e, got, opts))
+        }
+        CheckOp::Matches => prep.regex.as_ref().is_some_and(|re| re.is_match(&got.text)),
+        CheckOp::NotMatches => prep
+            .regex
+            .as_ref()
+            .is_some_and(|re| !re.is_match(&got.text)),
+        CheckOp::Gt | CheckOp::Gte | CheckOp::Lt | CheckOp::Lte => {
+            let expected = prep.order_num.or_else(|| match first {
+                Some(Expected::Template(t)) => parse_finite(&lookup.rendered(0, t)),
+                _ => None,
+            });
+            expected.is_some_and(|n| order_passes(spec.op, &got.text, n))
+        }
+    }
+}
+
+/// `MAX_SHOWN_ACTUAL_CHARS`자(코드포인트)에서 자르고 `…`.
+fn shown(s: &str) -> Cow<'_, str> {
+    match s.char_indices().nth(MAX_SHOWN_ACTUAL_CHARS) {
+        None => Cow::Borrowed(s),
+        Some((at, _)) => Cow::Owned(format!("{}…", &s[..at])),
+    }
+}
+
+/// 받은 값·기대값 하나: 자른 뒤 Rust `{:?}` 따옴표(한글 그대로, 제어 문자만 이스케이프).
+fn quoted(s: &str) -> String {
+    format!("{:?}", shown(s))
+}
+
+/// 적힌 기대값 글자(변수는 푼 값이 아니라 적힌 그대로 — R2). 목록은 `["a", "b"]` 꼴 전체를 자른다.
+fn written_value(spec: &BodyCheckSpec, quote: bool) -> String {
+    match &spec.value {
+        None => String::new(),
+        Some(CheckValue::One(v)) if quote => quoted(v),
+        Some(CheckValue::One(v)) => shown(v).into_owned(),
+        Some(CheckValue::List(items)) => {
+            let all = items
+                .iter()
+                .map(|i| format!("{i:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            shown(&format!("[{all}]")).into_owned()
+        }
+    }
+}
+
+/// trace 글의 `body check #N: ` 뒤(R2): `{대상} {규칙}`.
+fn describe(spec: &BodyCheckSpec, why: &Why<'_>) -> String {
+    let path = spec.path.as_deref().unwrap_or_default();
+    let got = match why {
+        Why::Invalid(reason) => return format!("invalid: {reason}"),
+        Why::NotJson => return "body not JSON".to_string(),
+        Why::Missing => return format!("{path} missing"),
+        Why::Present(got) => return format!("{path} present {}", quoted(&got.text)),
+        Why::Failed(got) => got,
+    };
+    let subject = match got {
+        // 「비어 있지 않음」 실패 = 받은 값이 비어 있다 — 따로 싣지 않는다.
+        Some(_) if spec.op == CheckOp::NotEmpty => path.to_string(),
+        Some(g) => format!("{path} {}", quoted(&g.text)),
+        None => "body".to_string(),
+    };
+    let rule = match spec.op {
+        CheckOp::Exists | CheckOp::NotExists => String::new(),
+        CheckOp::NotEmpty => "empty".to_string(),
+        CheckOp::Empty => "not empty".to_string(),
+        CheckOp::Eq => format!("!= {}", written_value(spec, true)),
+        CheckOp::Ne => format!("== {}", written_value(spec, true)),
+        CheckOp::Contains => format!("does not contain {}", written_value(spec, true)),
+        CheckOp::NotContains => format!("contains {}", written_value(spec, true)),
+        CheckOp::OneOf => format!("not in {}", written_value(spec, true)),
+        CheckOp::NotOneOf => format!("in {}", written_value(spec, true)),
+        CheckOp::Matches => format!("does not match /{}/", written_value(spec, false)),
+        CheckOp::NotMatches => format!("matches /{}/", written_value(spec, false)),
+        CheckOp::Gt => format!("not > {}", written_value(spec, false)),
+        CheckOp::Gte => format!("not >= {}", written_value(spec, false)),
+        CheckOp::Lt => format!("not < {}", written_value(spec, false)),
+        CheckOp::Lte => format!("not <= {}", written_value(spec, false)),
+    };
+    format!("{subject} {rule}")
 }
 
 #[cfg(test)]
@@ -1017,5 +1270,564 @@ mod tests {
         assert_eq!(a, b, "준비 여부와 관계없이 같다");
         assert_eq!(format!("{a:?}"), format!("{b:?}"));
         assert_eq!(a.spec(), &spec);
+    }
+
+    // ---- 판정기 (judge_body) ----
+
+    fn run_with(
+        lines: &[BodyCheck],
+        body: &str,
+        vars: &[(&str, &str)],
+        detail: bool,
+    ) -> Option<CheckFailure> {
+        let vars: std::collections::BTreeMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let env = std::collections::BTreeMap::new();
+        let ctx = crate::template::TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        let parsed = crate::extract::ParsedBody::new();
+        judge_body(
+            lines.iter(),
+            body.as_bytes(),
+            &parsed,
+            CheckValues::Ctx(&ctx),
+            detail,
+        )
+    }
+
+    fn passes_with(line: &str, body: &str, vars: &[(&str, &str)]) -> bool {
+        run_with(&[prepared_of(line)], body, vars, false).is_none()
+    }
+
+    fn passes(line: &str, body: &str) -> bool {
+        passes_with(line, body, &[])
+    }
+
+    fn detail_of(lines: &[&str], body: &str, vars: &[(&str, &str)]) -> String {
+        let lines: Vec<BodyCheck> = lines.iter().map(|l| prepared_of(l)).collect();
+        run_with(&lines, body, vars, true)
+            .expect("실패해야 한다")
+            .detail
+            .expect("trace 글")
+    }
+
+    #[test]
+    fn one_of_codes() {
+        let l = r#"{path: $.code, op: one_of, value: ["0000", "0001"]}"#;
+        assert!(passes(l, r#"{"code":"0001"}"#));
+        assert!(!passes(l, r#"{"code":"E1001"}"#));
+        let ic = r#"{path: $.c, op: one_of, value: [" AbC "], ignore_case: true, trim: true}"#;
+        assert!(passes(ic, r#"{"c":"abc"}"#));
+        let tpl =
+            r#"{path: $.c, op: one_of, value: ["x", "{{v}}"], ignore_case: true, trim: true}"#;
+        assert!(passes_with(tpl, r#"{"c":" abc"}"#, &[("v", "AbC ")]));
+        assert!(!passes_with(tpl, r#"{"c":"abc"}"#, &[]));
+        let not = r#"{path: $.code, op: not_one_of, value: ["0000", "0001"]}"#;
+        assert!(passes(not, r#"{"code":"E1001"}"#));
+        assert!(!passes(not, r#"{"code":"0000"}"#));
+    }
+
+    #[test]
+    fn not_exists_on_non_json_fails() {
+        let l = r#"{path: $.error, op: not_exists}"#;
+        assert!(!passes(l, "<html>err</html>"));
+        assert!(passes(l, "{}"));
+        assert!(!passes(l, r#"{"error":null}"#));
+        assert!(!passes(
+            r#"{path: $.error, op: exists}"#,
+            "<html>err</html>"
+        ));
+        assert!(passes(
+            r#"{path: $.error, op: exists}"#,
+            r#"{"error":null}"#
+        ));
+    }
+
+    #[test]
+    fn first_value_wins() {
+        let body = r#"{"a":["x","y"]}"#;
+        assert!(passes(r#"{path: "$.a[*]", op: eq, value: "x"}"#, body));
+        assert!(!passes(r#"{path: "$.a[*]", op: eq, value: "y"}"#, body));
+    }
+
+    #[test]
+    fn shallow_first_then_nested() {
+        // `$..x`: 얕은 값에서는 b.x, 안쪽까지 풀면 a.x가 먼저 — 얕은 값에 있으면 그 값.
+        let both = r#"{"a":"{\"x\":\"inner\"}","b":{"x":"outer"}}"#;
+        assert!(passes(r#"{path: $..x, op: eq, value: "outer"}"#, both));
+        assert!(!passes(r#"{path: $..x, op: eq, value: "inner"}"#, both));
+        // 얕은 값에 없을 때만 안쪽
+        let inner_only = r#"{"a":"{\"x\":\"inner\"}"}"#;
+        assert!(passes(
+            r#"{path: $..x, op: eq, value: "inner"}"#,
+            inner_only
+        ));
+        assert!(passes(
+            r#"{path: $.a.x, op: eq, value: "inner"}"#,
+            inner_only
+        ));
+        assert!(!passes(r#"{path: $.a.x, op: not_exists}"#, inner_only));
+    }
+
+    #[test]
+    fn numeric_eq() {
+        assert!(passes(r#"{path: $.n, op: eq, value: "1"}"#, r#"{"n":1.0}"#));
+        assert!(!passes(
+            r#"{path: $.c, op: eq, value: "0"}"#,
+            r#"{"c":"0000"}"#
+        ));
+        assert!(!passes(
+            r#"{path: $.n, op: ne, value: "1.0"}"#,
+            r#"{"n":1}"#
+        ));
+    }
+
+    #[test]
+    fn empty_rules() {
+        for v in ["null", "[]", "{}", r#""[]""#, r#""{}""#, r#""""#] {
+            let body = format!(r#"{{"v":{v}}}"#);
+            assert!(passes(r#"{path: $.v, op: empty}"#, &body), "{v}");
+            assert!(!passes(r#"{path: $.v, op: not_empty}"#, &body), "{v}");
+        }
+        for v in ["0", "false", r#""x""#, "[1]", r#"{"a":1}"#] {
+            let body = format!(r#"{{"v":{v}}}"#);
+            assert!(!passes(r#"{path: $.v, op: empty}"#, &body), "{v}");
+            assert!(passes(r#"{path: $.v, op: not_empty}"#, &body), "{v}");
+        }
+        assert!(passes(r#"{op: empty}"#, ""));
+        assert!(
+            passes(r#"{op: not_empty}"#, "[]"),
+            "본문 전체는 글자로 본다"
+        );
+    }
+
+    #[test]
+    fn order_ops() {
+        assert!(passes(r#"{path: $.n, op: gte, value: "5"}"#, r#"{"n":5}"#));
+        assert!(!passes(
+            r#"{path: $.n, op: gt, value: "1"}"#,
+            r#"{"n":"abc"}"#
+        ));
+        assert!(passes(r#"{path: $.n, op: gt, value: 5}"#, r#"{"n":"5.5"}"#));
+        assert!(passes(r#"{path: $.n, op: lt, value: 5}"#, r#"{"n":4}"#));
+        assert!(!passes(r#"{path: $.n, op: lte, value: 5}"#, r#"{"n":6}"#));
+        let tpl = r#"{path: $.n, op: gt, value: "{{lim}}"}"#;
+        assert!(passes_with(tpl, r#"{"n":3}"#, &[("lim", "1")]));
+        assert!(!passes_with(tpl, r#"{"n":3}"#, &[("lim", "x")]));
+        assert!(!passes_with(tpl, r#"{"n":3}"#, &[]));
+    }
+
+    #[test]
+    fn regex_anywhere() {
+        let body = "xx Error 42 yy";
+        assert!(passes(r#"{op: matches, value: "Error\\s+\\d+"}"#, body));
+        assert!(!passes(
+            r#"{op: not_matches, value: "Error\\s+\\d+"}"#,
+            body
+        ));
+        assert!(passes(
+            r#"{op: matches, value: "error", ignore_case: true}"#,
+            body
+        ));
+        assert!(!passes(r#"{op: matches, value: "error"}"#, body));
+        assert!(passes(
+            r#"{path: $.m, op: matches, value: "^E\\d"}"#,
+            r#"{"m":"E1"}"#
+        ));
+    }
+
+    #[test]
+    fn trim_both_sides() {
+        assert!(passes(
+            r#"{path: $.m, op: eq, value: " ok", trim: true}"#,
+            r#"{"m":" ok "}"#
+        ));
+        assert!(!passes(
+            r#"{path: $.m, op: eq, value: " ok"}"#,
+            r#"{"m":" ok "}"#
+        ));
+        assert!(passes(
+            r#"{path: $.m, op: contains, value: "k ", trim: true}"#,
+            r#"{"m":" ok "}"#
+        ));
+    }
+
+    #[test]
+    fn contains_body_and_path() {
+        assert!(passes(r#"{op: contains, value: "오류"}"#, "처리 오류 발생"));
+        assert!(!passes(
+            r#"{op: not_contains, value: "Exception"}"#,
+            "java.lang.Exception"
+        ));
+        assert!(passes(
+            r#"{op: not_contains, value: "exception"}"#,
+            "java.lang.Exception"
+        ));
+        assert!(!passes(
+            r#"{op: not_contains, value: "exception", ignore_case: true}"#,
+            "java.lang.Exception"
+        ));
+        assert!(passes(
+            r#"{path: $.m, op: contains, value: "B", ignore_case: true}"#,
+            r#"{"m":"abc"}"#
+        ));
+        let tpl = r#"{op: contains, value: "{{t}}", ignore_case: true}"#;
+        assert!(passes_with(tpl, "id=ABC", &[("t", "abc")]));
+    }
+
+    #[test]
+    fn unbound_value_is_empty() {
+        let l = r#"{path: $.a, op: eq, value: "{{x}}"}"#;
+        assert!(!passes(l, r#"{"a":"a"}"#));
+        assert!(passes_with(l, r#"{"a":"a"}"#, &[("x", "a")]));
+        assert!(passes(l, r#"{"a":""}"#), "풀리지 않은 변수 = 빈 글자");
+    }
+
+    #[test]
+    fn string_wrapped_root() {
+        assert!(passes(
+            r#"{path: $.code, op: eq, value: "0000"}"#,
+            r#""{\"code\":\"0000\"}""#
+        ));
+    }
+
+    fn invalid_line() -> BodyCheck {
+        // 본문 전체에 eq — 준비가 실패한다(검사를 거치지 않은 줄).
+        BodyCheck::new(BodyCheckSpec {
+            path: None,
+            op: CheckOp::Eq,
+            value: Some(CheckValue::One("x".into())),
+            ignore_case: false,
+            trim: false,
+        })
+    }
+
+    #[test]
+    fn stops_at_first_failure() {
+        let lines = vec![
+            prepared_of(r#"{path: $.a, op: exists}"#),
+            prepared_of(r#"{path: $.a, op: eq, value: "nope"}"#),
+            invalid_line(),
+        ];
+        let f = run_with(&lines, r#"{"a":"x"}"#, &[], false).expect("실패");
+        assert_eq!(f.line, 2);
+        assert!(f.detail.is_none(), "부하 경로는 글을 만들지 않는다");
+        // 앞 두 줄이 통과하면 잘못 준비된 셋째 줄에서 실패(fail-closed)
+        let f = run_with(&lines, r#"{"a":"nope"}"#, &[], false).expect("실패");
+        assert_eq!(f.line, 3);
+        let f = run_with(&[invalid_line()], "{}", &[], false).expect("실패");
+        assert_eq!(f.line, 1);
+        assert!(run_with(&lines[..1], r#"{"a":1}"#, &[], false).is_none());
+        assert!(run_with(&[], "<html>", &[], true).is_none());
+    }
+
+    #[test]
+    fn pre_rendered_values() {
+        let lines = [
+            prepared_of(r#"{path: $.a, op: exists}"#),
+            prepared_of(r#"{path: $.a, op: one_of, value: ["x", "{{v}}"]}"#),
+        ];
+        let pre = vec![vec![], vec!["x".to_string(), "y".to_string()]];
+        let judge = |body: &str, pre: &[Vec<String>]| {
+            let parsed = crate::extract::ParsedBody::new();
+            judge_body(
+                lines.iter(),
+                body.as_bytes(),
+                &parsed,
+                CheckValues::Pre(pre),
+                false,
+            )
+        };
+        assert!(judge(r#"{"a":"y"}"#, &pre).is_none());
+        assert!(judge(r#"{"a":"x"}"#, &pre).is_none());
+        assert_eq!(judge(r#"{"a":"z"}"#, &pre).map(|f| f.line), Some(2));
+        // 미리 푼 값이 없으면 빈 글자
+        assert_eq!(judge(r#"{"a":"y"}"#, &[]).map(|f| f.line), Some(2));
+        assert!(judge(r#"{"a":""}"#, &[]).is_none());
+    }
+
+    #[test]
+    fn judge_reads_json_once_and_hands_it_to_extract() {
+        let lines = [prepared_of(r#"{path: $.a, op: exists}"#)];
+        let parsed = crate::extract::ParsedBody::new();
+        let body = br#"{"a":1}"#;
+        let env = std::collections::BTreeMap::new();
+        let vars = std::collections::BTreeMap::new();
+        let ctx = crate::template::TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        assert!(judge_body(lines.iter(), body, &parsed, CheckValues::Ctx(&ctx), false).is_none());
+        // 판정이 읽은 값을 그대로 돌려준다(다시 읽지 않는다 — 다른 본문을 줘도 첫 값).
+        assert_eq!(
+            parsed.shallow(b"<html>"),
+            Some(&serde_json::json!({"a": 1}))
+        );
+    }
+
+    #[test]
+    fn detail_texts() {
+        type Row<'a> = (Vec<&'a str>, &'a str, Vec<(&'a str, &'a str)>, &'a str);
+        let rows: Vec<Row> = vec![
+            (
+                vec![r#"{path: $.code, op: one_of, value: ["0000", "0001"]}"#],
+                r#"{"code":"E1001"}"#,
+                vec![],
+                r#"body check #1: $.code "E1001" not in ["0000", "0001"]"#,
+            ),
+            (
+                vec![
+                    r#"{path: $.code, op: exists}"#,
+                    r#"{op: not_contains, value: Exception}"#,
+                ],
+                r#"{"code":1,"m":"Exception"}"#,
+                vec![],
+                r#"body check #2: body contains "Exception""#,
+            ),
+            (
+                vec![r#"{path: $.orderId, op: eq, value: "{{orderId}}"}"#],
+                r#"{"orderId":"A-9"}"#,
+                vec![("orderId", "A-1")],
+                r#"body check #1: $.orderId "A-9" != "{{orderId}}""#,
+            ),
+            (
+                vec![r#"{path: $.code, op: eq, value: "x"}"#],
+                "{}",
+                vec![],
+                "body check #1: $.code missing",
+            ),
+            (
+                vec![r#"{path: $.code, op: exists}"#],
+                "{}",
+                vec![],
+                "body check #1: $.code missing",
+            ),
+            (
+                vec![r#"{path: $.code, op: eq, value: "x"}"#],
+                "<html>",
+                vec![],
+                "body check #1: body not JSON",
+            ),
+            (
+                vec![r#"{path: $.x, op: not_exists}"#],
+                "<html>",
+                vec![],
+                "body check #1: body not JSON",
+            ),
+            (
+                vec![r#"{path: $.x, op: not_exists}"#],
+                r#"{"x":1}"#,
+                vec![],
+                r#"body check #1: $.x present "1""#,
+            ),
+            (
+                vec![r#"{path: $.x, op: not_empty}"#],
+                r#"{"x":""}"#,
+                vec![],
+                "body check #1: $.x empty",
+            ),
+            (
+                vec![r#"{path: $.x, op: empty}"#],
+                r#"{"x":"v"}"#,
+                vec![],
+                r#"body check #1: $.x "v" not empty"#,
+            ),
+            (
+                vec![r#"{op: not_empty}"#],
+                "",
+                vec![],
+                "body check #1: body empty",
+            ),
+            (
+                vec![r#"{op: empty}"#],
+                "x",
+                vec![],
+                "body check #1: body not empty",
+            ),
+            (
+                vec![r#"{path: $.x, op: ne, value: "a"}"#],
+                r#"{"x":"a"}"#,
+                vec![],
+                r#"body check #1: $.x "a" == "a""#,
+            ),
+            (
+                vec![r#"{path: $.x, op: contains, value: "b"}"#],
+                r#"{"x":"a"}"#,
+                vec![],
+                r#"body check #1: $.x "a" does not contain "b""#,
+            ),
+            (
+                vec![r#"{op: contains, value: "zz"}"#],
+                "a",
+                vec![],
+                r#"body check #1: body does not contain "zz""#,
+            ),
+            (
+                vec![r#"{path: $.x, op: not_contains, value: "a"}"#],
+                r#"{"x":"a"}"#,
+                vec![],
+                r#"body check #1: $.x "a" contains "a""#,
+            ),
+            (
+                vec![r#"{path: $.m, op: not_contains, value: "오류"}"#],
+                r#"{"m":"처리 오류"}"#,
+                vec![],
+                r#"body check #1: $.m "처리 오류" contains "오류""#,
+            ),
+            (
+                vec![r#"{path: $.code, op: not_one_of, value: ["0000"]}"#],
+                r#"{"code":"0000"}"#,
+                vec![],
+                r#"body check #1: $.code "0000" in ["0000"]"#,
+            ),
+            (
+                vec![r#"{path: $.x, op: matches, value: "b"}"#],
+                r#"{"x":"a"}"#,
+                vec![],
+                r#"body check #1: $.x "a" does not match /b/"#,
+            ),
+            (
+                vec![r#"{op: matches, value: "zz"}"#],
+                "a",
+                vec![],
+                "body check #1: body does not match /zz/",
+            ),
+            (
+                vec![r#"{op: not_matches, value: "Err"}"#],
+                "Err!",
+                vec![],
+                "body check #1: body matches /Err/",
+            ),
+            (
+                vec![r#"{path: $.x, op: not_matches, value: "a"}"#],
+                r#"{"x":"a"}"#,
+                vec![],
+                r#"body check #1: $.x "a" matches /a/"#,
+            ),
+            (
+                vec![r#"{path: $.n, op: gt, value: 5}"#],
+                r#"{"n":3}"#,
+                vec![],
+                r#"body check #1: $.n "3" not > 5"#,
+            ),
+            (
+                vec![r#"{path: $.n, op: gte, value: 5}"#],
+                r#"{"n":3}"#,
+                vec![],
+                r#"body check #1: $.n "3" not >= 5"#,
+            ),
+            (
+                vec![r#"{path: $.n, op: lt, value: 5}"#],
+                r#"{"n":7}"#,
+                vec![],
+                r#"body check #1: $.n "7" not < 5"#,
+            ),
+            (
+                vec![r#"{path: $.n, op: lte, value: 5}"#],
+                r#"{"n":7}"#,
+                vec![],
+                r#"body check #1: $.n "7" not <= 5"#,
+            ),
+            (
+                vec![r#"{path: $.n, op: gt, value: "{{lim}}"}"#],
+                r#"{"n":3}"#,
+                vec![("lim", "9")],
+                r#"body check #1: $.n "3" not > {{lim}}"#,
+            ),
+            (
+                vec![r#"{path: $.m, op: eq, value: "x"}"#],
+                "{\"m\":\"a\\nb\"}",
+                vec![],
+                r#"body check #1: $.m "a\nb" != "x""#,
+            ),
+        ];
+        for (lines, body, vars, want) in rows {
+            let got = detail_of(&lines, body, &vars);
+            assert_eq!(got, want, "lines={lines:?} body={body:?}");
+        }
+        let d = detail_of(
+            &[r#"{path: $.orderId, op: eq, value: "{{orderId}}"}"#],
+            r#"{"orderId":"A-9"}"#,
+            &[("orderId", "A-1")],
+        );
+        assert!(!d.contains("A-1"), "푼 변수 값은 글에 싣지 않는다: {d}");
+    }
+
+    #[test]
+    fn invalid_line_detail() {
+        let f = run_with(&[invalid_line()], "{}", &[], true).expect("실패");
+        assert_eq!(f.line, 1);
+        let d = f.detail.expect("글");
+        assert!(d.starts_with("body check #1: invalid: "), "{d}");
+    }
+
+    #[test]
+    fn detail_text_is_bounded() {
+        let item = "a".repeat(1000);
+        let list = BodyCheck::new(BodyCheckSpec {
+            path: Some("$.c".into()),
+            op: CheckOp::OneOf,
+            value: Some(CheckValue::List(vec![item.clone(); 64])),
+            ignore_case: false,
+            trim: false,
+        });
+        let d = run_with(&[list], r#"{"c":"x"}"#, &[], true)
+            .unwrap()
+            .detail
+            .unwrap();
+        assert!(d.chars().count() <= 500, "{}", d.chars().count());
+        assert!(d.ends_with('…'), "{d}");
+        assert!(
+            d.starts_with(r#"body check #1: $.c "x" not in ["aaa"#),
+            "{d}"
+        );
+        // 긴 받은 값·긴 기대값
+        let eq = BodyCheck::new(BodyCheckSpec {
+            path: Some("$.c".into()),
+            op: CheckOp::Eq,
+            value: Some(CheckValue::One(item.clone())),
+            ignore_case: false,
+            trim: false,
+        });
+        let long_got = format!(r#"{{"c":"{}"}}"#, "가".repeat(5000));
+        let d = run_with(&[eq], &long_got, &[], true)
+            .unwrap()
+            .detail
+            .unwrap();
+        assert!(d.chars().count() <= 500, "{}", d.chars().count());
+        let shown_got = format!("\"{}…\"", "가".repeat(limits::MAX_SHOWN_ACTUAL_CHARS));
+        assert!(d.contains(&shown_got), "{d}");
+        let shown_exp = format!("\"{}…\"", "a".repeat(limits::MAX_SHOWN_ACTUAL_CHARS));
+        assert!(d.ends_with(&format!("!= {shown_exp}")), "{d}");
+        // 정확히 200자는 자르지 않는다
+        let exact = format!(
+            r#"{{"c":"{}"}}"#,
+            "b".repeat(limits::MAX_SHOWN_ACTUAL_CHARS)
+        );
+        let d = detail_of(&[r#"{path: $.c, op: eq, value: "x"}"#], &exact, &[]);
+        assert!(!d.contains('…'), "{d}");
+    }
+
+    #[test]
+    fn detail_false_has_no_text() {
+        let f = run_with(
+            &[prepared_of(r#"{path: $.code, op: eq, value: "x"}"#)],
+            r#"{"code":"y"}"#,
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(f.line, 1);
+        assert!(f.detail.is_none());
     }
 }

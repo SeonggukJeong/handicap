@@ -1,5 +1,6 @@
-//! 모니터가 숫자를 글자로 바꾸는 한 곳 — JavaScript `String(number)`와 같은 글자
-//! (spec `2026-11-12-tui-2b-width-number-design.md` §2.5). 서버 판정(`monitor/check.rs`)과 TUI 값 고르기가 같이 쓴다.
+//! 받은 JSON 숫자를 글자로 바꾸는 엔진의 한 곳 — JavaScript `String(number)`와 같은 글자
+//! (spec `2026-11-12-tui-2b-width-number-design.md` §2.5). 본문 검사(`checks::cmp::got_from_json`)와
+//! 운영 모니터(서버 판정·TUI 값 고르기 — 컨트롤러 `monitor::number`가 다시 내보낸다)가 같이 쓴다.
 
 /// 정수로 읽힌 값(`i64`·`u64`)은 본문 글자 그대로, 그 밖은 [`float_text`].
 pub fn number_text(n: &serde_json::Number) -> String {
