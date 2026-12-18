@@ -617,6 +617,33 @@ ${assertBlock}`;
     expect(chip.className).toContain("text-amber-800");
   });
 
+  it("본문 줄 2개 — 회색 「본문 검사 2」 칩, 추출 칩 앞", () => {
+    const row = renderChip(
+      '    assert:\n      - body: { op: contains, value: "a" }\n      - body: { op: empty }\n    extract:\n      - var: t\n        from: body\n        path: "$.t"\n',
+    );
+    const chip = within(row).getByText(/^본문 검사 2$/);
+    expect(chip.className).toContain("text-slate-600");
+    const extract = within(row).getByText(ko.editor.wideChipExtract(1));
+    expect(chip.compareDocumentPosition(extract) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 상태 코드 줄이 없으면 검증 칩은 없다
+    expect(within(row).queryByText(/^검증/)).not.toBeInTheDocument();
+  });
+
+  it("any + 본문 줄 — 노란 칩도 그대로, 본문 검사 칩은 그 뒤", () => {
+    const row = renderChip(
+      '    assert:\n      - status: any\n      - body: { op: contains, value: "a" }\n',
+    );
+    const any = within(row).getByText(ko.editor.chipAssertAny);
+    expect(any.className).toContain("text-amber-800");
+    const chip = within(row).getByText(/^본문 검사 1$/);
+    expect(any.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("본문 줄 없는 스텝 — 본문 검사 칩 없음", () => {
+    const row = renderChip("    assert:\n      - status: 200\n");
+    expect(within(row).queryByText(/^본문 검사/)).not.toBeInTheDocument();
+  });
+
   it("비-wide: 칩·data-step-id 부재 (byte-identical, R9)", () => {
     seedRich();
     render(<FlowOutline />);

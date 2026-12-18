@@ -38,10 +38,17 @@ vi.mock("../TestRunPanel", () => ({
 
 // Stub the scenario store so addStepExtract doesn't blow up.
 const select = vi.fn();
+// 고칠 곳이 있는 본문 검사 초안 수(body-check A1) — 테스트마다 바꿀 수 있게.
+const draft = { issues: 0 };
 vi.mock("../../../scenario/store", () => ({
   useScenarioEditor: Object.assign(
-    vi.fn((selector?: (s: { selectedStepId: string | null }) => unknown) =>
-      selector ? selector({ selectedStepId: null }) : undefined,
+    vi.fn(
+      (
+        selector?: (s: { selectedStepId: string | null; bodyDraftIssues: () => number }) => unknown,
+      ) =>
+        selector
+          ? selector({ selectedStepId: null, bodyDraftIssues: () => draft.issues })
+          : undefined,
     ),
     {
       getState: () => ({ addStepExtract: vi.fn(), select }),
@@ -66,6 +73,7 @@ beforeEach(() => {
   testRunError = null;
   capturedOnAddExtract = undefined;
   select.mockReset();
+  draft.issues = 0;
 });
 afterEach(() => {
   vi.clearAllMocks();
@@ -91,6 +99,20 @@ describe("TestRunSection apply_think_time toggle", () => {
 
     expect(mutate).toHaveBeenCalledTimes(1);
     expect(mutate.mock.calls[0][0]).toMatchObject({ apply_think_time: false });
+  });
+});
+
+describe("TestRunSection — 고칠 곳이 있는 본문 검사 초안 (body-check A1, US5)", () => {
+  it("초안 문제가 있으면 미리 실행 비활성 + 안내, 없으면 안내 없음", () => {
+    draft.issues = 1;
+    const { unmount } = render(<TestRunSection yamlText={VALID_YAML} />);
+    expect(screen.getByRole("button", { name: /미리 실행/i })).toBeDisabled();
+    expect(screen.getByText(ko.editor.bodyDraftBlocked)).toBeInTheDocument();
+    unmount();
+    draft.issues = 0;
+    render(<TestRunSection yamlText={VALID_YAML} />);
+    expect(screen.getByRole("button", { name: /미리 실행/i })).toBeEnabled();
+    expect(screen.queryByText(ko.editor.bodyDraftBlocked)).not.toBeInTheDocument();
   });
 });
 

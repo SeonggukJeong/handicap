@@ -3,7 +3,6 @@ import type { StoreApi } from "zustand";
 import { Document } from "yaml";
 import {
   type Extract,
-  type Assertion,
   type BodyLine,
   type StatusLine,
   type Scenario,
@@ -59,6 +58,9 @@ export interface ScenarioEditorState {
    *  `loadFromString`은 모두, YAML 패널 편집은 그 스텝의 본문 줄이 바뀐 초안을, 스텝이 지워지면
    *  그 스텝 초안을 버린다. */
   bodyDrafts: Record<string, BodyLine>;
+  /** 아직 건드리지 않은 초안의 키(「+ 본문 검사 추가」 직후의 빈 줄) — `bodyDraftIssues()`가 세지
+   *  않는다(빨간 줄 없이 단추만 회색이 되는 일 방지). 한 번 건드리면 빠진다. */
+  untouchedBodyDrafts: Record<string, true>;
 
   loadFromString(yaml: string): void;
   resetEmpty(): void;
@@ -113,14 +115,16 @@ export interface ScenarioEditorState {
   /** 최상위 http 스텝을 준비/본 구획 사이로 옮긴다(끝에 붙음). 선택은 그대로. */
   moveStepToSection(stepId: string, to: "setup" | "steps"): void;
   setStepField(stepId: string, path: ReadonlyArray<string>, value: unknown): void;
-  setStepAssert(stepId: string, asserts: ReadonlyArray<Assertion>): void;
   /** 상태 코드 줄만 바꾼다 — 본문 검사 줄 노드(주석 포함)는 그대로. */
   setStepStatusLines(stepId: string, lines: ReadonlyArray<StatusLine>): void;
-  /** 본문 검사 줄 `index`번째를 쓰거나(`index === 개수`면 덧붙임) `null`이면 지운다. */
+  /** 본문 검사 줄 `index`번째를 쓰거나(`index === 개수`면 덧붙임) `null`이면 지운다. 지우면 그
+   *  스텝의 다른 초안을 모두 버린다(줄 번호가 밀려 키가 다른 줄을 가리키게 되므로). */
   setStepBodyCheck(stepId: string, index: number, line: BodyLine | null): void;
-  /** 초안을 두거나(`null`이면) 지운다. */
-  setBodyDraft(stepId: string, index: number, line: BodyLine | null): void;
-  /** 문제가 있는 초안 수 — 0보다 크면 저장·실행을 막는다. */
+  /** 초안을 두거나(`null`이면) 지운다. `touched === false`면 건드리지 않은 초안으로 둔다. */
+  setBodyDraft(stepId: string, index: number, line: BodyLine | null, touched?: boolean): void;
+  /** 그 초안을 건드렸는가(초안이 없으면 false). */
+  isBodyDraftTouched(stepId: string, index: number): boolean;
+  /** 건드린 초안 가운데 문제가 있는 것의 수 — 0보다 크면 저장·실행을 막는다. */
   bodyDraftIssues(): number;
   setStepExtract(stepId: string, extract: ReadonlyArray<Extract>): void;
   /** Append one extract to an http step (response-based extract authoring).
@@ -156,6 +160,7 @@ const INITIAL: Pick<
   | "renameEpoch"
   | "testRunEpoch"
   | "bodyDrafts"
+  | "untouchedBodyDrafts"
 > = {
   doc: null,
   model: null,
@@ -166,6 +171,7 @@ const INITIAL: Pick<
   renameEpoch: 0,
   testRunEpoch: 0,
   bodyDrafts: {},
+  untouchedBodyDrafts: {},
 };
 
 export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
@@ -182,6 +188,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
         selectedStepId: null,
         pendingYamlText: null,
         bodyDrafts: {},
+        untouchedBodyDrafts: {},
       });
       return;
     }
@@ -193,6 +200,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       selectedStepId: null,
       pendingYamlText: null,
       bodyDrafts: {},
+      untouchedBodyDrafts: {},
     });
   },
 
@@ -444,24 +452,40 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
   setStepField(stepId, path, value) {
     dispatch(set, get, { type: "setStepField", stepId, path, value });
   },
-  setStepAssert(stepId, asserts) {
-    dispatch(set, get, { type: "setStepAssert", stepId, asserts });
-  },
   setStepStatusLines(stepId, lines) {
     dispatch(set, get, { type: "setStepStatusLines", stepId, lines });
   },
   setStepBodyCheck(stepId, index, line) {
+    const before = get().model;
     dispatch(set, get, { type: "setStepBodyCheck", stepId, index, line });
+    if (line !== null || get().model === before) return; // 쓰기거나 바뀐 것이 없으면 초안 그대로
+    const prefix = `${stepId}:`;
+    const keep = <T>(m: Record<string, T>): Record<string, T> =>
+      Object.fromEntries(Object.entries(m).filter(([k]) => !k.startsWith(prefix)));
+    set({
+      bodyDrafts: keep(get().bodyDrafts),
+      untouchedBodyDrafts: keep(get().untouchedBodyDrafts),
+    });
   },
-  setBodyDraft(stepId, index, line) {
+  setBodyDraft(stepId, index, line, touched = true) {
     const key = draftKey(stepId, index);
     const next = { ...get().bodyDrafts };
+    const untouched = { ...get().untouchedBodyDrafts };
     if (line === null) delete next[key];
     else next[key] = line;
-    set({ bodyDrafts: next });
+    if (line === null || touched) delete untouched[key];
+    else untouched[key] = true;
+    set({ bodyDrafts: next, untouchedBodyDrafts: untouched });
+  },
+  isBodyDraftTouched(stepId, index) {
+    const key = draftKey(stepId, index);
+    return key in get().bodyDrafts && !(key in get().untouchedBodyDrafts);
   },
   bodyDraftIssues() {
-    return Object.values(get().bodyDrafts).filter((d) => bodyCheckIssue(d) !== null).length;
+    const untouched = get().untouchedBodyDrafts;
+    return Object.entries(get().bodyDrafts).filter(
+      ([k, d]) => !(k in untouched) && bodyCheckIssue(d) !== null,
+    ).length;
   },
   setStepExtract(stepId, extract) {
     dispatch(set, get, { type: "setStepExtract", stepId, extract });
@@ -519,7 +543,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       yamlText: serializeDoc(result.doc),
       yamlError: null,
       pendingYamlText: null,
-      bodyDrafts: pruneBodyDrafts(get().bodyDrafts, get().model, result.model, true),
+      ...pruneBodyDrafts(get(), result.model, true),
     });
   },
   clearPendingYaml() {
@@ -550,7 +574,7 @@ function dispatch(
     model: reparsed.model,
     yamlText: serializeDoc(reparsed.doc),
     yamlError: null,
-    bodyDrafts: pruneBodyDrafts(get().bodyDrafts, get().model, reparsed.model, false),
+    ...pruneBodyDrafts(get(), reparsed.model, false),
   });
 }
 
@@ -561,13 +585,14 @@ function draftKey(stepId: string, index: number): string {
 /** 초안 버리기: 스텝이 없어진 초안은 늘, `linesChanged`면 그 스텝 본문 줄이 바뀐 초안도.
  *  키는 `${stepId}:${index}` — ULID에는 `:`가 없어 마지막 `:` 앞이 스텝 id다. */
 function pruneBodyDrafts(
-  drafts: Record<string, BodyLine>,
-  prev: Scenario | null,
+  state: Pick<ScenarioEditorState, "bodyDrafts" | "untouchedBodyDrafts" | "model">,
   next: Scenario,
   linesChanged: boolean,
-): Record<string, BodyLine> {
+): Pick<ScenarioEditorState, "bodyDrafts" | "untouchedBodyDrafts"> {
+  const drafts = state.bodyDrafts;
+  const prev = state.model;
   const keys = Object.keys(drafts);
-  if (keys.length === 0) return drafts;
+  if (keys.length === 0) return { bodyDrafts: drafts, untouchedBodyDrafts: state.untouchedBodyDrafts };
   const linesOf = (m: Scenario | null, id: string): string | null => {
     const s = m ? findStepById(allSteps(m), id) : null;
     return s && s.type === "http" ? JSON.stringify(bodyLines(s.assert)) : null;
@@ -581,7 +606,13 @@ function pruneBodyDrafts(
     if (keep) out[key] = drafts[key];
     else dropped = true;
   }
-  return dropped ? out : drafts;
+  if (!dropped) return { bodyDrafts: drafts, untouchedBodyDrafts: state.untouchedBodyDrafts };
+  const untouched = Object.fromEntries(
+    Object.keys(state.untouchedBodyDrafts)
+      .filter((k) => k in out)
+      .map((k) => [k, true as const]),
+  );
+  return { bodyDrafts: out, untouchedBodyDrafts: untouched };
 }
 
 // Zustand v5 does not expose getInitialState() out of the box.
@@ -633,10 +664,10 @@ const actions = (() => {
     reparentStep: s.reparentStep,
     moveStepToSection: s.moveStepToSection,
     setStepField: s.setStepField,
-    setStepAssert: s.setStepAssert,
     setStepStatusLines: s.setStepStatusLines,
     setStepBodyCheck: s.setStepBodyCheck,
     setBodyDraft: s.setBodyDraft,
+    isBodyDraftTouched: s.isBodyDraftTouched,
     bodyDraftIssues: s.bodyDraftIssues,
     setStepExtract: s.setStepExtract,
     addStepExtract: s.addStepExtract,

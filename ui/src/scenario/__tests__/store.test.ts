@@ -418,6 +418,39 @@ steps:
     expect(st().bodyDrafts[`${ID}:1`]).toEqual(bad);
   });
 
+  it("건드리지 않은 초안(touched=false)은 세지 않고, 한 번 건드리면 센다", () => {
+    const fresh = { kind: "body" as const, path: "", op: "eq" as const, value: "" };
+    st().setBodyDraft(ID, 1, fresh, false);
+    expect(st().bodyDrafts[`${ID}:1`]).toEqual(fresh);
+    expect(st().bodyDraftIssues()).toBe(0);
+    expect(st().isBodyDraftTouched(ID, 1)).toBe(false);
+    st().setBodyDraft(ID, 1, { ...fresh, op: "ne" });
+    expect(st().isBodyDraftTouched(ID, 1)).toBe(true);
+    expect(st().bodyDraftIssues()).toBe(1);
+    // 지우면 건드림 표시도 사라진다 — 같은 자리 새 초안은 다시 건드리지 않은 상태
+    st().setBodyDraft(ID, 1, null);
+    st().setBodyDraft(ID, 1, fresh, false);
+    expect(st().bodyDraftIssues()).toBe(0);
+  });
+
+  it("GUI에서 본문 줄을 지우면(setStepBodyCheck null) 그 스텝 다른 초안을 모두 버린다", () => {
+    st().setStepBodyCheck(ID, 0, good);
+    st().setStepBodyCheck(ID, 1, good);
+    st().setBodyDraft(ID, 1, bad);
+    st().setBodyDraft(ID, 2, bad, false);
+    st().setBodyDraft(ID2, 0, bad);
+    st().setStepBodyCheck(ID, 0, null);
+    expect(firstAssert()).toEqual([{ kind: "status", codes: [200] }, good]);
+    expect(Object.keys(st().bodyDrafts)).toEqual([`${ID2}:0`]);
+    expect(st().bodyDraftIssues()).toBe(1);
+  });
+
+  it("본문 줄을 쓰기(null 아님)는 다른 초안을 남긴다", () => {
+    st().setBodyDraft(ID, 1, bad);
+    st().setStepBodyCheck(ID, 0, good);
+    expect(st().bodyDrafts[`${ID}:1`]).toEqual(bad);
+  });
+
   it("스텝이 지워지면 그 스텝 초안을 버린다 · loadFromString은 모두 버린다", () => {
     st().setBodyDraft(ID, 0, bad);
     st().setBodyDraft(ID2, 0, bad);

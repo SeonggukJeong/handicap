@@ -12,6 +12,7 @@ export function UnsavedChangesDialog({
   open,
   body,
   saving = false,
+  saveDisabled = false,
   onStay,
   onDiscard,
   onSave,
@@ -19,6 +20,8 @@ export function UnsavedChangesDialog({
   open: boolean;
   body: string;
   saving?: boolean;
+  /** 저장 단추만 막는다(예: 고칠 곳이 있는 본문 검사 초안 — 저장하면 그 줄이 빠진다). */
+  saveDisabled?: boolean;
   onStay: () => void;
   onDiscard: () => void;
   onSave?: () => void;
@@ -39,7 +42,7 @@ export function UnsavedChangesDialog({
               <Button variant="secondary" onClick={onDiscard} disabled={saving}>
                 {ko.editor.leaveDiscard}
               </Button>
-              <Button onClick={onSave} disabled={saving}>
+              <Button onClick={onSave} disabled={saving || saveDisabled}>
                 {saving ? ko.common.saving : ko.editor.leaveSave}
               </Button>
             </>

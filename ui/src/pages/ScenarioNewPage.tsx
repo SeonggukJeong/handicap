@@ -37,13 +37,15 @@ export function ScenarioNewPage() {
   const editorModel = useScenarioEditor((s) => s.model);
   const editorYamlError = useScenarioEditor((s) => s.yamlError);
   const tplReady = editorModel !== null && editorYamlError === null;
+  // 고칠 곳이 있는 본문 검사 초안(YAML에 안 쓰임) — 만들면 그 줄이 조용히 빠지므로 막는다(US5).
+  const draftIssues = useScenarioEditor((s) => s.bodyDraftIssues());
 
   const handleEditorChange = useCallback((next: string) => {
     setYamlText(next);
   }, []);
 
   const dirty = yamlText !== originalYaml;
-  const { blocker, bypassNext } = useUnsavedGuard(dirty);
+  const { blocker, bypassNext } = useUnsavedGuard(dirty || draftIssues > 0);
 
   // dirty baseline은 여기서 선험 확정한다. EditorShell의 첫 onChange는 mount-렌더에
   // 캡처된 *pre-load* store 텍스트(싱글톤 잔존물)라 baseline 시딩에 쓸 수 없다 —
@@ -134,6 +136,9 @@ export function ScenarioNewPage() {
           >
             {ko.stepTemplates.insertButton}
           </Button>
+          {draftIssues > 0 && (
+            <span className="text-xs text-amber-700">{ko.editor.bodyDraftBlocked}</span>
+          )}
           <Button
             onClick={() =>
               mutation.mutate(
@@ -147,7 +152,7 @@ export function ScenarioNewPage() {
                 },
               )
             }
-            disabled={mutation.isPending || yamlText.trim().length === 0}
+            disabled={mutation.isPending || yamlText.trim().length === 0 || draftIssues > 0}
           >
             {mutation.isPending ? ko.editor.creating : ko.editor.create}
           </Button>

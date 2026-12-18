@@ -18,7 +18,6 @@ import {
   type Step,
   type Condition,
   type Extract,
-  type Assertion,
   type BodyLine,
   type StatusLine,
   type ThinkTime,
@@ -87,11 +86,6 @@ export type Edit =
       stepId: string;
       path: ReadonlyArray<string>;
       value: unknown;
-    }
-  | {
-      type: "setStepAssert";
-      stepId: string;
-      asserts: ReadonlyArray<Assertion>;
     }
   | {
       /** 상태 코드 줄 노드만 지우고 새 상태 줄을 맨 앞에 넣는다. 본문 줄 노드(주석 포함)는 그대로. */
@@ -607,17 +601,11 @@ export function applyEdit(doc: Document, edit: Edit): void {
       }
       return;
     }
-    case "setStepAssert": {
-      const path = findStepPath(doc, edit.stepId);
-      if (path === null) return;
-      doc.setIn([...path, "assert"], statusSeqNode(doc, edit.asserts.filter(isStatusLine)));
-      return;
-    }
     case "setStepStatusLines": {
       const path = findStepPath(doc, edit.stepId);
       if (path === null) return;
       const cur = doc.getIn([...path, "assert"], true);
-      // 본문 줄이 없으면 옛 setStepAssert와 바이트 같게 통째로 쓴다(R1).
+      // 본문 줄이 없으면 assert 노드를 통째로 쓴다(지운 옛 setStepAssert와 바이트 같다 — R1).
       if (!isSeq(cur) || !cur.items.some(isBodyNode)) {
         doc.setIn([...path, "assert"], statusSeqNode(doc, edit.lines));
         return;
@@ -778,8 +766,8 @@ export function applyEdit(doc: Document, edit: Edit): void {
   }
 }
 
-const isStatusLine = (a: Assertion): a is StatusLine => a.kind !== "body";
-const isStatusNode = (n: unknown): boolean => isMap(n) && n.has("status");
+// `body`도 가진 항목은 상태 줄이 아니다(모델이 거절하는 꼴 — 상태 단추가 지우지 않게).
+const isStatusNode = (n: unknown): boolean => isMap(n) && n.has("status") && !n.has("body");
 const isBodyNode = (n: unknown): boolean => isMap(n) && n.has("body");
 
 /** 상태 코드 줄 하나의 노드 — 코드 하나는 숫자, 여럿은 flow 목록, any는 평문. */
@@ -794,7 +782,7 @@ function statusItemNode(doc: Document, l: StatusLine): Node {
   return node;
 }
 
-/** `assert` 목록 통째(상태 줄만) — 옛 setStepAssert 그대로의 노드. */
+/** `assert` 목록 통째(상태 줄만) — 지운 옛 setStepAssert와 같은 노드. */
 function statusSeqNode(doc: Document, lines: ReadonlyArray<StatusLine>): Node {
   const arr = lines.map((a) => ({
     status: a.kind === "status_any" ? "any" : a.codes.length === 1 ? a.codes[0] : a.codes,
@@ -1168,6 +1156,12 @@ function normalizeAssertion(a: unknown): unknown {
     const out: Record<string, unknown> = { kind: "body", ...rest };
     // 엔진은 `kind` 키를 모른다 — 조용히 먹지 말고 모르는 키로 드러낸다.
     if (kind !== undefined) out["body.kind"] = kind;
+    // 한 항목에 `body` 말고 다른 키(`status` 등)가 있으면 엔진은 거절한다 — 조용히 버리지 말고
+    // 모르는 키로 실어 strict 모델이 거절하게 한다(안쪽 키와 겹치면 `assert.` 접두).
+    for (const [k, v] of Object.entries(src)) {
+      if (k === "body") continue;
+      out[k in out ? `assert.${k}` : k] = v;
+    }
     if (ORDER_OPS.has(String(rest.op))) {
       const num = (v: unknown): unknown => (typeof v === "number" ? String(v) : v);
       out.value = Array.isArray(rest.value) ? rest.value.map(num) : num(rest.value);

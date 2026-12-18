@@ -73,7 +73,14 @@ export type BodyCheckOp = (typeof BODY_CHECK_OPS)[number];
 
 // 숫자·참거짓·빈 값도 기본 파싱을 통과시킨다 — 그래야 union `.superRefine`이 `value_quote`를 낸다
 // (기본 파싱에서 떨어지면 「Expected string」만 남는다).
-const ScalarValue = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+// map 꼴 값(`value: {a: 1}`)도 같은 까닭으로 기본 파싱을 통과시킨다(엔진도 따옴표 안내를 낸다).
+const ScalarValue = z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  z.record(z.string(), z.unknown()),
+]);
 
 /** 본문 검사 줄 (YAML `body: {path, op, value, ignore_case, trim}`, 엔진 `BodyCheckSpec`). */
 export const BodyCheckModel = z

@@ -172,3 +172,57 @@ describe("응답 검증 구획 — 열린 상태의 머리 덧글", () => {
     expect(screen.getByRole("group", { name: "응답 검증" })).toBeInTheDocument();
   });
 });
+
+describe("응답 검증 구획 — 본문 검사 (body-check A1)", () => {
+  const ID = "01HX0000000000000000000001";
+  const yamlOf = (method: string, assert: string) => `version: 1
+name: "demo"
+cookie_jar: auto
+variables: {}
+steps:
+  - id: "${ID}"
+    name: "s"
+    type: http
+    request:
+      method: ${method}
+      url: "/s"
+${assert}
+`;
+  const TWO_BODY =
+    '    assert:\n      - body: { path: $.code, op: one_of, value: ["0000"] }\n      - body: { op: not_contains, value: "x" }';
+  function load(method: string, assert: string) {
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+    useScenarioEditor.getState().loadFromString(yamlOf(method, assert));
+    expect(useScenarioEditor.getState().model).not.toBeNull();
+    useScenarioEditor.getState().select(ID);
+  }
+  beforeEach(() => window.localStorage.clear());
+
+  it("접힌 머리에 「본문 검사 2개」, 펼치면 구획 안에 본문 검사 줄", async () => {
+    const user = userEvent.setup();
+    load("GET", TWO_BODY);
+    render(<Inspector />);
+    const legend = screen.getByRole("button", { name: "응답 검증" }).closest("legend")!;
+    expect(legend.textContent).toContain("본문 검사 2개");
+    expect(screen.queryByRole("group", { name: "본문 검사 1" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "응답 검증" }));
+    const section = screen.getByRole("group", { name: "응답 검증" });
+    expect(section).toContainElement(screen.getByRole("group", { name: "본문 검사 2" }));
+  });
+
+  it("HEAD + 본문 줄 → amber 안내, 본문 줄 없으면 없음, GET이면 없음", () => {
+    const NOTE = "HEAD 응답에는 본문이 없습니다. 본문 검사는 빈 본문을 보고 판정합니다.";
+    load("HEAD", TWO_BODY);
+    const { unmount } = render(<Inspector />);
+    const note = screen.getByText(NOTE);
+    expect(note).toHaveClass("border-amber-300", "bg-amber-50", "text-amber-800");
+    unmount();
+    load("HEAD", "    assert:\n      - status: 200");
+    const r2 = render(<Inspector />);
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+    r2.unmount();
+    load("GET", TWO_BODY);
+    render(<Inspector />);
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+  });
+});

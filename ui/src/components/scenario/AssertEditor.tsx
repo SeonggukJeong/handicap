@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { ko } from "../../i18n/ko";
 import { assertionLabel } from "../../scenario/assertLabel";
-import { MAX_STATUS_CODES, type Assertion, type HttpStep } from "../../scenario/model";
+import { MAX_STATUS_CODES, type HttpStep, type StatusLine } from "../../scenario/model";
 import { useScenarioEditor } from "../../scenario/store";
 import { mergeStatusLines, passingCodes, statusMode } from "../../scenario/statusMode";
 import { Input } from "../ui/Input";
 import { Segmented } from "../ui/Segmented";
+import { BodyCheckEditor } from "./BodyCheckEditor";
 
 type ModeKey = "default" | "codes" | "any";
 
@@ -21,8 +22,18 @@ function canAdd(raw: string, count: number): boolean {
   return Number.isInteger(n) && n >= 100 && n <= 599 && count < MAX_STATUS_CODES;
 }
 
+/** 「응답 검증」 구획 본문: 상태 코드(위)와 본문 검사 줄(아래). */
 export function AssertEditor({ step }: { step: HttpStep }) {
-  const setStepAssert = useScenarioEditor((s) => s.setStepAssert);
+  return (
+    <>
+      <StatusEditor step={step} />
+      <BodyCheckEditor step={step} />
+    </>
+  );
+}
+
+function StatusEditor({ step }: { step: HttpStep }) {
+  const setStepStatusLines = useScenarioEditor((s) => s.setStepStatusLines);
   const yamlError = useScenarioEditor((s) => s.yamlError);
   const locked = yamlError !== null;
   const [newCode, setNewCode] = useState("");
@@ -39,7 +50,8 @@ export function AssertEditor({ step }: { step: HttpStep }) {
     }
   });
 
-  const write = (asserts: Assertion[]) => setStepAssert(step.id, asserts);
+  // 상태 코드 줄만 바꾼다 — 본문 검사 줄(주석 포함)은 그대로(R4).
+  const write = (lines: StatusLine[]) => setStepStatusLines(step.id, lines);
 
   if (mode.kind === "multi") {
     const labels = mode.lines.map(assertionLabel).join(" / ");

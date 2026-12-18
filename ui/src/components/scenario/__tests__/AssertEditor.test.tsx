@@ -297,3 +297,48 @@ describe("AssertEditor — 깨진 YAML·손대지 않은 스텝", () => {
     expect(screen.getByPlaceholderText("예: 201")).toHaveValue(null);
   });
 });
+
+describe("AssertEditor — 상태 코드 단추는 본문 검사 줄을 지우지 않는다 (R4)", () => {
+  beforeEach(() => window.localStorage.clear());
+  const B1 = '      - body: { path: $.code, op: one_of, value: ["0000", "0001"] }';
+  const B2 = '      - body: { op: not_contains, value: "오류" }';
+  const BODY = [
+    { kind: "body", path: "$.code", op: "one_of", value: ["0000", "0001"] },
+    { kind: "body", op: "not_contains", value: "오류" },
+  ];
+
+  it("「400 이상은 오류」(기본) → 본문 줄 2개 그대로", async () => {
+    const user = userEvent.setup();
+    load(`    assert:\n      - status: any\n${B1}\n${B2}`);
+    render(<Host />);
+    await user.click(radio("400 이상은 오류"));
+    expect(stepAssert()).toEqual(BODY);
+  });
+
+  it("코드 더하기 → 상태 줄 + 본문 줄 2개", async () => {
+    const user = userEvent.setup();
+    load(`    assert:\n      - status: 200\n${B1}\n${B2}`);
+    render(<Host />);
+    // 본문 줄의 목록 칸에도 「추가」가 있어 Enter로 더한다
+    await user.type(screen.getByPlaceholderText("예: 201"), "409{Enter}");
+    expect(stepAssert()).toEqual([{ kind: "status", codes: [200, 409] }, ...BODY]);
+  });
+
+  it("코드 빼기(마지막) → 본문 줄 2개만", async () => {
+    const user = userEvent.setup();
+    load(`    assert:\n      - status: 200\n${B1}\n${B2}`);
+    render(<Host />);
+    await user.click(screen.getByRole("button", { name: "200 빼기" }));
+    expect(stepAssert()).toEqual(BODY);
+  });
+
+  it("여러 줄 합치기 → 상태 줄 하나 + 본문 줄 2개", async () => {
+    const user = userEvent.setup();
+    load(`    assert:\n      - status: [200, 409]\n${B1}\n      - status: 200\n${B2}`);
+    render(<Host />);
+    await user.click(
+      screen.getByRole("button", { name: "「200, 409 가운데 하나면 통과」로 합치기" }),
+    );
+    expect(stepAssert()).toEqual([{ kind: "status", codes: [200, 409] }, ...BODY]);
+  });
+});

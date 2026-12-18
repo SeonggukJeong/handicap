@@ -173,7 +173,7 @@ describe("준비 스텝 쓰기 경로", () => {
     st().loadFromString(SETUP_ONE);
     st().setStepExtract(S1, []);
     expect(st().model!.setup!.steps[0].extract).toEqual([]);
-    st().setStepAssert(S1, [{ kind: "status", codes: [201] }]);
+    st().setStepStatusLines(S1, [{ kind: "status", codes: [201] }]);
     expect(st().model!.setup!.steps[0].assert).toEqual([{ kind: "status", codes: [201] }]);
   });
 

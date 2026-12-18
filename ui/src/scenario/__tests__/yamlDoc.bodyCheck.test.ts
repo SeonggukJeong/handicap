@@ -72,6 +72,45 @@ describe("normalizeAssertion — body 줄 읽기", () => {
     expect(banner.some((m) => m.includes(QUOTE_TEXT))).toBe(true);
   });
 
+  it("한 항목에 status와 body가 함께 있으면 거절(status를 조용히 버리지 않는다)", () => {
+    const out = parseScenarioDoc(
+      mk("    assert:\n      - status: 200\n        body: { op: exists, path: $.a }"),
+    );
+    expect("error" in out).toBe(true);
+    if ("error" in out) expect(out.error).toContain("status");
+  });
+
+  it("isStatusNode는 body도 가진 항목을 상태 줄로 보지 않는다 — 상태 단추가 그 항목을 지우지 않는다", () => {
+    // 모델이 거절하므로 문서를 직접 편집해 본다(applyEdit는 Zod를 거치지 않는다).
+    const good = parsed(mk("    assert:\n      - body: { op: exists, path: $.a }"));
+    const step = good.doc.getIn(["steps", 0, "assert"], true) as {
+      items: unknown[];
+    };
+    const both = good.doc.createNode({ status: 200, body: { op: "empty" } });
+    step.items.push(both);
+    applyEdit(good.doc, { type: "setStepStatusLines", stepId: ID1, lines: [] });
+    const y = serializeDoc(good.doc);
+    expect(y).toContain("status: 200");
+    expect(y).toMatch(/op: empty/);
+  });
+
+  it("map 꼴 value는 따옴표 안내(value_quote)", () => {
+    const banner = gateBanner(
+      mk("    assert:\n      - body: { op: eq, value: { a: 1 }, path: $.c }"),
+    );
+    expect(
+      banner.some((m) => m.includes(QUOTE_TEXT)),
+      banner.join(" / "),
+    ).toBe(true);
+    const listBanner = gateBanner(
+      mk('    assert:\n      - body: { op: one_of, value: [{ a: 1 }, "x"], path: $.c }'),
+    );
+    expect(
+      listBanner.some((m) => m.includes(QUOTE_TEXT)),
+      listBanner.join(" / "),
+    ).toBe(true);
+  });
+
   it("body 안의 kind 키는 모르는 키로 거절", () => {
     const out = parseScenarioDoc(
       mk("    assert:\n      - body: { op: exists, path: $.a, kind: status }"),
@@ -161,19 +200,19 @@ describe("setStepStatusLines", () => {
     expect(y).toMatch(/- status: \[ ?200, 409 ?\]$/m);
   });
 
-  it("no_body_lines_yaml_unchanged — 본문 줄 없으면 setStepAssert와 바이트 같다", () => {
-    const cases: StatusLine[][] = [
-      [{ kind: "status", codes: [200] }],
-      [{ kind: "status", codes: [200, 409] }],
-      [{ kind: "status_any" }],
-      [],
+  // 기대 글은 지운 옛 `setStepAssert`가 같은 입력에 낸 글 그대로(2026-12-18 실행 결과를 옮겨 적음).
+  it("no_body_lines_yaml_unchanged — 본문 줄 없으면 옛 setStepAssert와 바이트 같다", () => {
+    const cases: Array<[StatusLine[], string]> = [
+      [[{ kind: "status", codes: [200] }], "    assert:\n      - status: 200"],
+      [[{ kind: "status", codes: [200, 409] }], "    assert:\n      - status: [ 200, 409 ]"],
+      [[{ kind: "status_any" }], "    assert:\n      - status: any"],
+      [[], "    assert: []"],
     ];
     const inputs = [mk(""), mk("    assert:\n      - status: 201  # 옛"), mk("    assert: []")];
     for (const src of inputs) {
-      for (const lines of cases) {
-        const a = edit(src, { type: "setStepAssert", stepId: ID1, asserts: lines });
+      for (const [lines, block] of cases) {
         const b = edit(src, { type: "setStepStatusLines", stepId: ID1, lines });
-        expect(b, JSON.stringify(lines)).toBe(a);
+        expect(b, JSON.stringify(lines)).toBe(mk(block));
       }
     }
     expect(edit(mk(""), { type: "setStepStatusLines", stepId: ID1, lines: [] })).toMatch(

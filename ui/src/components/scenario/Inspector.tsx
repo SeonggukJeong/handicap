@@ -30,6 +30,7 @@ import {
 import { classifyThink, formatThink } from "../../scenario/thinkTime";
 import { loopCountLabel } from "../../scenario/loopLabel";
 import { assertHeadHint } from "../../scenario/statusMode";
+import { bodyLines } from "../../scenario/bodyCheck";
 import { AssertEditor } from "./AssertEditor";
 import { useThinkTimePair } from "./useThinkTimePair";
 import type { BranchSel } from "../../scenario/yamlDoc";
@@ -323,6 +324,11 @@ function HttpStepInspector({
             </Select>
           </div>
         </Field>
+        {step.request.method === "HEAD" && bodyLines(step.assert).length > 0 && (
+          <p className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-800">
+            {ko.editor.bodyCheckHeadNotice}
+          </p>
+        )}
         <Field label={ko.editor.urlLabel}>
           <Input
             size="sm"

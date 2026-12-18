@@ -58,18 +58,18 @@ describe("상태 코드 검사 — 읽기", () => {
 describe("상태 코드 검사 — 쓰기", () => {
   it("코드 하나는 숫자", () => {
     const y = write({
-      type: "setStepAssert",
+      type: "setStepStatusLines",
       stepId: ID1,
-      asserts: [{ kind: "status", codes: [200] }],
+      lines: [{ kind: "status", codes: [200] }],
     });
     expect(y).toMatch(/- status: 200$/m);
   });
 
   it("코드 둘은 flow 목록", () => {
     const y = write({
-      type: "setStepAssert",
+      type: "setStepStatusLines",
       stepId: ID1,
-      asserts: [{ kind: "status", codes: [200, 409] }],
+      lines: [{ kind: "status", codes: [200, 409] }],
     });
     expect(y).toMatch(/- status: \[ ?200, 409 ?\]$/m);
     expect(firstAssert(y)).toEqual([{ kind: "status", codes: [200, 409] }]);
@@ -87,13 +87,13 @@ describe("상태 코드 검사 — 쓰기", () => {
   });
 
   it("any는 따옴표 없이", () => {
-    const y = write({ type: "setStepAssert", stepId: ID1, asserts: [{ kind: "status_any" }] });
+    const y = write({ type: "setStepStatusLines", stepId: ID1, lines: [{ kind: "status_any" }] });
     expect(y).toMatch(/- status: any$/m);
     expect(firstAssert(y)).toEqual([{ kind: "status_any" }]);
   });
 
   it("빈 배열은 assert: []", () => {
-    const y = write({ type: "setStepAssert", stepId: ID1, asserts: [] });
+    const y = write({ type: "setStepStatusLines", stepId: ID1, lines: [] });
     expect(y).toMatch(/assert: \[\]/);
   });
 });
