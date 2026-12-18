@@ -517,7 +517,7 @@ describe("시나리오 내용", () => {
 
   it("병렬 분기 name이 바뀌면 다르다", () => {
     const par = (n: string) =>
-      `version: 1\nname: "n"\nsteps:\n  - id: "01HZZZZZZZZZZZZZZZZZZZ0001"\n    type: parallel\n    branches:\n      - name: "${n}"\n        steps:\n          - id: "s1"\n            request:\n              method: GET\n              url: "https://x"\n`;
+      `version: 1\nname: "n"\nsteps:\n  - id: "p1"\n    type: parallel\n    branches:\n      - name: "${n}"\n        steps:\n          - id: "s1"\n            request:\n              method: GET\n              url: "https://x"\n`;
     const f = fair({ yaml: par("a") }, { yaml: par("b") });
     expect(card(f, "scenario").same).toBe(false);
   });
@@ -1020,6 +1020,29 @@ describe("준비 스텝 실행 방식 (setup-share B)", () => {
     expect(r?.differs).toBe(true);
     expect(r?.before).toContain("슬롯마다 한 행 고정");
     expect(r?.after).toContain("VU마다 한 행 고정");
+  });
+  it("once_open_vs_closed_same: 방식 이름에 단위가 없으면 열린·닫힌 부하여도 행이 같다", () => {
+    for (const share of ["once", "per_row"]) {
+      const f = fair(
+        { yaml: SETUP_YAML, profile: prof({ target_rps: 10, setup_share: share }) },
+        { yaml: SETUP_YAML, profile: prof({ setup_share: share }) },
+      );
+      const r = row(f, "준비 스텝 실행");
+      expect(r?.differs, share).toBe(false);
+      expect(r?.before, share).toBe(r?.after);
+      expect(r?.after.endsWith("다름"), share).toBe(false);
+    }
+  });
+  it("keyless_slot_vs_vu_differs: 키 없음은 슬롯 대 VU가 다르다", () => {
+    const f = fair(
+      { yaml: SETUP_YAML, profile: prof({ target_rps: 10 }) },
+      { yaml: SETUP_YAML, profile: prof({}) },
+    );
+    expect(row(f, "준비 스텝 실행")).toMatchObject({
+      before: "슬롯마다 한 번씩",
+      after: "VU마다 한 번씩",
+      differs: true,
+    });
   });
   it("준비에서 안 쓰는 변수만 연결한 바인딩은 정책을 그대로 쓴다", () => {
     const f = fair(

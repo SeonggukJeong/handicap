@@ -213,7 +213,7 @@ function itemValues(
     maxInFlight: p.max_in_flight,
     workers,
     data: dataBindingsOf(p, ctx).map((x) => (x.setup ? { ...x.b, policy: sharedPolicy } : x.b)),
-    setupShare: ctx.hasSetup ? `${p.setup_share ?? "per_unit"}:${unit}` : null,
+    setupShare: ctx.hasSetup ? (p.setup_share ?? `per_unit:${unit}`) : null,
     stair: p.stair,
   };
 }
