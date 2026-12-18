@@ -32,6 +32,8 @@ const sf = (id: string, over: Partial<StepFacts> = {}): StepFacts => ({
   url: `/p/${id}`,
   statusChecks: [],
   fallibleExtract: false,
+  bodyChecks: 0,
+  bodyKeys: [],
   ...over,
 });
 
@@ -113,6 +115,20 @@ describe("classifyCell", () => {
     [101, F([[200]]), "counted"],
   ])("classify_table_rows(rule 2) %i %j -> %s", (code, facts, expected) => {
     expect(classifyCell(code, facts, 2)).toBe(expected);
+  });
+
+  it("규칙 2 + any + 본문 검사: 503은 확정할 수 없다(본문 검사가 오류로 셌을 수 있다)", () => {
+    const fx = (bodyChecks: number) => ({
+      statusChecks: ["any" as const],
+      fallibleExtract: false,
+      bodyChecks,
+    });
+    expect(classifyCell(503, fx(1), 2)).toBe("unknown");
+    expect(classifyCell(503, fx(0), 2)).toBe("uncounted");
+    // 코드 줄이 있으면 본문 검사 유무와 상관없이 코드 줄이 판정한다.
+    expect(classifyCell(503, { ...fx(1), statusChecks: [[200]] }, 2)).toBe("counted");
+    // 규칙 1은 그대로.
+    expect(classifyCell(503, fx(1), 1)).toBe("uncounted");
   });
 
   it("buildStepTable은 규칙 번호를 분류에 넘긴다", () => {

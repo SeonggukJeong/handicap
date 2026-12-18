@@ -14,6 +14,7 @@ import { branchText } from "../../scenario/chipResults";
 import { allSteps, flattenHttpSteps } from "../../scenario/model";
 import { DefaultRuleNote } from "../response/DefaultRuleNote";
 import { defaultedText, traceErrorText } from "../../scenario/blockedText";
+import { TraceErrorText } from "../scenario/TraceErrorText";
 import { loopJudgeMeta, type LoopJudgeMeta } from "../../scenario/loopJudgeMeta";
 import { SetupBadge } from "../scenario/SetupBadge";
 import { LoopJudgeRow } from "../scenario/LoopJudgeRow";
@@ -246,7 +247,11 @@ function StepRow({
         <span className="font-mono">{summary}</span>
       </button>
       <DefaultRuleNote error={step.error} className="mx-2 mb-1" />
-      {errorText && <div className="px-2 pb-1 text-xs text-red-600">{errorText}</div>}
+      {errorText && (
+        <div className="px-2 pb-1 text-xs text-red-600">
+          <TraceErrorText text={errorText} />
+        </div>
+      )}
       {defaulted && <div className="px-2 pb-1 text-xs break-all text-slate-600">{defaulted}</div>}
       {open && (
         <div className="space-y-2 border-t border-slate-200 p-2">

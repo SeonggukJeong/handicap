@@ -24,6 +24,8 @@ export const ko = {
     failedToLoad: (msg: string) => `불러오기 실패: ${msg}`,
     notFound: "찾을 수 없습니다.",
     jsonUnwrappedNotice: "문자열로 감싼 JSON을 풀어서 표시 중",
+    /** 미리 실행 오류 `body check #N: …`의 머리(목업 ⑥) — 뒤의 값·규칙은 엔진 글 그대로. */
+    bodyCheckHead: (n: number) => `본문 검사 ${n}번째 줄`,
     blockedByBlank: (step: string, vars: string) =>
       `앞 스텝 ${step}이(가) ${vars} 값을 주지 않아 요청을 보내지 않음`,
     defaultRuleExplain: (n: number) =>
@@ -3208,6 +3210,7 @@ export const ko = {
         assertAdded: (no: string) => `${no}에 응답 코드 검사 추가됨`,
         assertRemoved: (no: string) => `${no}에서 응답 코드 검사 제거됨`,
         assertChanged: (no: string) => `${no}의 응답 코드 검사 바뀜`,
+        bodyChanged: (no: string) => `${no}의 본문 검사 바뀜`,
         extractAdded: (no: string) => `${no}에 값 꺼내기 추가됨`,
         extractRemoved: (no: string) => `${no}에서 값 꺼내기 제거됨`,
         criteriaSame: (n: number) => (n === 0 ? "기준 없음" : `기준 ${n}개 같음`),
@@ -3559,6 +3562,7 @@ export const ko = {
       targetMore: (n: number) => ` 외 ${n}곳`,
     },
     table: {
+      bodyChecksSummary: (n: number) => `본문 검사 ${n}개`,
       class2xx: "2xx",
       class2xxSub: "성공 계열",
       class3xx: "3xx",
@@ -3622,7 +3626,7 @@ export const ko = {
       uncountedRule2: (items: string, a: string, b: string) =>
         `확인 필요: ${items}은 상태 코드를 보지 않도록 정한 단계라 오류율에 포함되지 않았습니다. 포함하면 오류율은 ${a} → ${b}${b.endsWith("%") ? "가" : "이"} 됩니다.`,
       unknownRule2: (items: string) =>
-        `${items}은 오류에 포함됐는지 확정할 수 없습니다(상태 코드를 보지 않고 값을 꺼내는 단계).`,
+        `${items}은 오류에 포함됐는지 확정할 수 없습니다(상태 코드를 보지 않고 값을 꺼내거나 본문을 검사하는 단계).`,
       unknown: (items: string) =>
         `${items}은 오류에 포함됐는지 확정할 수 없습니다(응답 코드 검사 없이 값을 꺼내는 단계). 응답 코드 검사를 추가하면 정확히 판정할 수 있습니다.`,
       item: (name: string, code: number, n: string) => `'${name}'의 ${code} 응답 ${n}건`,

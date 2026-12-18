@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { flattenHttpSteps } from "../../scenario/model";
 import { parseScenarioDoc } from "../../scenario/yamlDoc";
-import { readScenarioFacts } from "../scenarioFacts";
+import { bodyChecksText, readScenarioFacts } from "../scenarioFacts";
 
 const U = (c: string) => `01HZZZZZZZZZZZZZZZZZZZZZZ${c}`;
 
@@ -200,5 +200,38 @@ steps:
       steps: [],
       setupSteps: [],
     });
+  });
+
+  it("본문 검사 줄을 센다 — 상태 줄로는 세지 않는다", () => {
+    const y = `version: 1
+name: n
+steps:
+  - id: s1
+    name: x
+    type: http
+    request: { method: GET, url: "/x" }
+    assert:
+      - body: { path: "$.code", op: one_of, value: ["0000", "0001"] }
+      - status: any
+      - body: { op: contains, value: "오류", ignore_case: true }
+      - body: { path: "$.ok", op: exists }
+  - id: s2
+    name: y
+    type: http
+    request: { method: GET, url: "/y" }
+`;
+    const f = readScenarioFacts(y);
+    expect(f.ok).toBe(true);
+    if (!f.ok) return;
+    expect(f.steps.map((s) => s.bodyChecks)).toEqual([3, 0]);
+    expect(f.steps[0].statusChecks).toEqual(["any"]);
+    expect(f.steps[0].bodyKeys).toHaveLength(3);
+  });
+
+  it("본문 검사 줄이 있는 시나리오 전체 줄 수를 인쇄 요약 글로 만든다", () => {
+    expect(bodyChecksText([{ bodyChecks: 2 }, { bodyChecks: 0 }, { bodyChecks: 1 }])).toBe(
+      "본문 검사 3개",
+    );
+    expect(bodyChecksText([{ bodyChecks: 0 }])).toBeNull();
   });
 });

@@ -627,4 +627,22 @@ describe("TestRunPanel 상태 코드 칩 색 (엔진 판정을 따른다)", () =
     render(<TestRunPanel trace={rowTrace(404, "status 404 (>= 400)")} />);
     expect(tokens(screen.getByText("404"))).toContain("bg-red-200");
   });
+
+  it("본문 검사 오류는 굵은 머리 + 나머지 글로 나뉜다", () => {
+    const trace: ScenarioTrace = {
+      ...TRACE,
+      steps: [
+        {
+          ...TRACE.steps[1],
+          error: 'body check #1: $.code "E1001" not in ["0000", "0001"]',
+        },
+      ],
+    };
+    render(<TestRunPanel trace={trace} />);
+    const head = screen.getByText("본문 검사 1번째 줄");
+    expect(head.className).toMatch(/font-semibold/);
+    expect(head.parentElement?.textContent).toBe(
+      '본문 검사 1번째 줄 — $.code "E1001" not in ["0000", "0001"]',
+    );
+  });
 });

@@ -515,3 +515,14 @@ describe("PreviewResult 기본 규칙 오류 이유 글", () => {
     expect(screen.queryByText(/오류로 셌습니다/)).not.toBeInTheDocument();
   });
 });
+
+describe("PreviewResult 본문 검사 오류 머리", () => {
+  it("body check #2 오류는 굵은 「본문 검사 2번째 줄」 머리로 보인다", () => {
+    const p = preview("");
+    p.trace!.steps = [{ ...p.trace!.steps[0], error: 'body check #2: body contains "오류"' }];
+    render(<PreviewResult preview={p} stepNames={{ [STEP]: "로그인" }} />);
+    expect(screen.getByText("본문 검사 2번째 줄").className).toMatch(/font-semibold/);
+    expect(screen.queryByText(/body check #2/)).toBeNull();
+    expect(screen.getByText(/body contains "오류"/)).toBeInTheDocument();
+  });
+});

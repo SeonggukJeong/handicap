@@ -586,6 +586,38 @@ describe("상태 코드 규칙 안내", () => {
   });
 });
 
+describe("본문 검사 차이", () => {
+  const yml = (bodies: string[], status = "") =>
+    `version: 1\nname: "n"\nsteps:\n  - id: "s1"\n    name: "a"\n    request:\n      method: GET\n      url: "https://x/s1"\n${
+      bodies.length + (status ? 1 : 0) > 0
+        ? `    assert:\n${status}${bodies.map((b) => `      - body: ${b}\n`).join("")}`
+        : ""
+    }`;
+  const A = '{ path: "$.code", op: one_of, value: ["0000", "0001"] }';
+  const B = '{ path: "$.code", op: one_of, value: ["0000"] }';
+  const text = (a: string, b: string, ra: 1 | 2 = 2, rb: 1 | 2 = 2) =>
+    card(fair({ yaml: a, statusRule: ra }, { yaml: b, statusRule: rb }), "scenario");
+
+  it("본문 줄이 다르면 안내 한 줄, 같으면 없다", () => {
+    expect(text(yml([A]), yml([B])).line).toBe("1곳 다름: ①의 본문 검사 바뀜");
+    expect(text(yml([A]), yml([A])).same).toBe(true);
+    expect(text(yml([]), yml([A])).line).toBe("1곳 다름: ①의 본문 검사 바뀜");
+  });
+  it("줄 순서만 다르면 같다", () => {
+    expect(text(yml([A, B]), yml([B, A])).same).toBe(true);
+  });
+  it("본문 줄은 상태 줄로 세지 않는다 — 상태 방식 안내가 나오지 않는다", () => {
+    const l = text(yml([A]), yml([B])).line;
+    expect(l).not.toContain("상태 코드");
+    expect(l).not.toContain("그 밖의");
+    const s = text(yml([A], "      - status: 200\n"), yml([B], "      - status: 200\n")).line;
+    expect(s).toBe("1곳 다름: ①의 본문 검사 바뀜");
+  });
+  it("두 run 모두 규칙 1이어도 안내된다", () => {
+    expect(text(yml([A]), yml([B]), 1, 1).line).toBe("1곳 다름: ①의 본문 검사 바뀜");
+  });
+});
+
 describe("검사 방식 차이 (R28)", () => {
   const yml = (lines: Array<number[] | "any">, emptyKey = false) => {
     const a = lines

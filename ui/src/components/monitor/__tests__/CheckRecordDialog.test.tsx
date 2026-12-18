@@ -174,6 +174,16 @@ describe("CheckRecordDialog", () => {
     expect(err.className).toMatch(/red/);
   });
 
+  it("body_check_error_has_korean_head", async () => {
+    getRecord.mockResolvedValue(
+      rec({}, [http({ error: 'body check #3: $.code "E1" not in ["0"]' })]),
+    );
+    wrap(dlg());
+    const head = await screen.findByText("본문 검사 3번째 줄");
+    expect(head.className).toMatch(/font-semibold/);
+    expect(head.parentElement?.textContent).toBe('본문 검사 3번째 줄 — $.code "E1" not in ["0"]');
+  });
+
   it("default_rule_note_before_error", async () => {
     getRecord.mockResolvedValue(rec({}, [http({ error: "status 404 (>= 400)" })]));
     wrap(dlg());

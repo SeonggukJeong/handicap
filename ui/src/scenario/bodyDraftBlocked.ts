@@ -5,8 +5,11 @@ import { useScenarioEditor, type ScenarioEditorState } from "./store";
 /** 안내에 넣는 스텝 이름의 최대 글자 수 — 넘으면 줄이고 「…」. */
 const NAME_MAX = 20;
 
-const shorten = (name: string) =>
-  name.length > NAME_MAX ? `${name.slice(0, NAME_MAX).trimEnd()}…` : name;
+// 코드 포인트로 자른다 — UTF-16 단위로 자르면 이모지 같은 서로게이트 쌍이 반쪽만 남는다.
+const shorten = (name: string) => {
+  const chars = Array.from(name);
+  return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX).join("").trimEnd()}…` : name;
+};
 
 /**
  * 고칠 곳이 있는 본문 검사 초안이 있으면 저장·실행을 막는 이유 글(스텝 이름 포함), 없으면 null.

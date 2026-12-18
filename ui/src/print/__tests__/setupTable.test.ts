@@ -31,6 +31,8 @@ const facts = (id: string, name: string, method = "POST", url = "/api/x"): StepF
   url,
   statusChecks: [],
   fallibleExtract: false,
+  bodyChecks: 0,
+  bodyKeys: [],
 });
 
 const TAIL_CLOSED =

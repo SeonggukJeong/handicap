@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { ko } from "../i18n/ko";
 
 export type StatusCheck = number[] | "any";
 
@@ -10,6 +11,10 @@ export type StepFacts = {
   /** 줄마다 하나: 코드 목록(`status: 200`·`status: [200, 409]`) 또는 "any"(`status: any`). */
   statusChecks: StatusCheck[];
   fallibleExtract: boolean;
+  /** 본문 검사 줄 수(`assert`의 `body:` 항목). 상태 줄(`statusChecks`)에는 들지 않는다. */
+  bodyChecks: number;
+  /** 본문 검사 줄마다 판정이 같으면 같은 글자(키 순서·꺼진 옵션·숫자/글자 표기 무관), 정렬됨 — 비교 안내용. */
+  bodyKeys: string[];
 };
 
 export type ScenarioFacts =
@@ -39,11 +44,35 @@ export function checkOf(v: unknown): StatusCheck | null {
   return n === null ? null : [n];
 }
 
+/** 본문 검사 줄 하나의 비교용 글자. 줄 안 목록 순서는 판정에 영향이 있으므로(첫 값 등) 그대로 둔다. */
+export function bodyKeyOf(b: unknown): string {
+  if (!isObj(b)) return JSON.stringify(b ?? null);
+  const scalar = (v: unknown): unknown => (typeof v === "number" ? String(v) : v);
+  const out: Obj = {};
+  for (const k of Object.keys(b).sort()) {
+    const v = b[k];
+    if ((k === "ignore_case" || k === "trim") && v === false) continue;
+    out[k] = Array.isArray(v) ? v.map(scalar) : scalar(v);
+  }
+  return JSON.stringify(out);
+}
+
+/** 인쇄 요약용 글 — 본문 검사 줄이 하나도 없으면 null. */
+export function bodyChecksText(steps: ReadonlyArray<Pick<StepFacts, "bodyChecks">>): string | null {
+  const n = steps.reduce((sum, s) => sum + s.bodyChecks, 0);
+  return n > 0 ? ko.print.table.bodyChecksSummary(n) : null;
+}
+
 function factsOf(s: Obj, request: Obj): StepFacts {
   const statusChecks: StatusCheck[] = [];
+  const bodyKeys: string[] = [];
   if (Array.isArray(s.assert)) {
     for (const a of s.assert) {
       if (!isObj(a)) continue;
+      if ("body" in a || a.kind === "body") {
+        bodyKeys.push(bodyKeyOf("body" in a ? a.body : a));
+        continue;
+      }
       let c: StatusCheck | null;
       if ("status" in a) c = checkOf(a.status);
       else if (a.kind === "status") c = checkOf(a.codes);
@@ -64,6 +93,8 @@ function factsOf(s: Obj, request: Obj): StepFacts {
     url: typeof request.url === "string" ? request.url : "",
     statusChecks,
     fallibleExtract,
+    bodyChecks: bodyKeys.length,
+    bodyKeys: bodyKeys.sort(),
   };
 }
 

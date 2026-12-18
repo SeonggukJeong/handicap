@@ -4,6 +4,7 @@ import { ko } from "../../i18n/ko";
 import { formatMs } from "../../monitor/logic";
 import { DefaultRuleNote } from "../response/DefaultRuleNote";
 import { defaultedText, traceErrorText } from "../../scenario/blockedText";
+import { TraceErrorText } from "../scenario/TraceErrorText";
 import {
   defaultCondition,
   isSecretName,
@@ -217,7 +218,9 @@ function StepRow({
             <dt className="text-slate-500">{k.previewError}</dt>
             <dd className="break-all text-red-700">
               <DefaultRuleNote error={s.error} className="mb-1" />
-              <span>{traceErrorText(s, (id) => stepNames[id])}</span>
+              <span>
+                <TraceErrorText text={traceErrorText(s, (id) => stepNames[id]) ?? ""} />
+              </span>
             </dd>
           </>
         )}

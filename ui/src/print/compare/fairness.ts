@@ -419,6 +419,9 @@ function stepDiffs(before: StepFacts[], after: StepFacts[], rules: Rules): StepD
     }
     const ad = assertDiff(no, prev, s, rules);
     if (ad) out.push(ad);
+    if (prev.bodyKeys.join("\n") !== s.bodyKeys.join("\n")) {
+      out.push({ kind: "assert", text: F.bodyChanged(no) });
+    }
     if (!prev.fallibleExtract && s.fallibleExtract) {
       out.push({ kind: "extract", text: F.extractAdded(no) });
     } else if (prev.fallibleExtract && !s.fallibleExtract) {
@@ -445,6 +448,8 @@ function normalizeAssert(a: unknown): unknown[] {
     }
     if (c === "any") anyLines.push("any");
     else if (c !== null) codeLines.push(JSON.stringify([...c].sort((p, q) => p - q)));
+    // 본문 줄은 상태 줄이 아니다 — `raw`에 넣지 않는다(본문 비교는 `stepDiffs`가 따로 한다).
+    else if (isObj(item) && ("body" in item || item.kind === "body")) continue;
     else raw.push(JSON.stringify(item));
   }
   return [...(codeLines.length > 0 ? [] : anyLines), ...codeLines, ...raw].sort();

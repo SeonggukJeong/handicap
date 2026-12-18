@@ -57,4 +57,13 @@ describe("bodyDraftBlockedText — 고칠 곳이 있는 스텝 이름을 넣은 
       "본문 검사 줄에 고칠 곳이 있습니다 — 스텝 「아주아주아주아주아주아주아주 긴 스텝…」",
     );
   });
+
+  it("긴 이름은 코드 포인트로 줄인다 — 이모지(서로게이트 쌍) 가운데를 자르지 않는다", () => {
+    const name = `${"가".repeat(19)}😀나나나`; // 코드 포인트 22개, UTF-16 단위 23개
+    st().loadFromString(YAML.replace("아주아주아주아주아주아주아주 긴 스텝 이름입니다", name));
+    st().setBodyDraft(ids[2], 0, bad);
+    const text = bodyDraftBlockedText(st()) ?? "";
+    expect(text).toBe(`본문 검사 줄에 고칠 곳이 있습니다 — 스텝 「${"가".repeat(19)}😀…」`);
+    expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
+  });
 });

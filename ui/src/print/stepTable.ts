@@ -26,7 +26,7 @@ export function codeFamily(code: number): Family {
  */
 export function classifyCell(
   code: number,
-  facts: Pick<StepFacts, "statusChecks" | "fallibleExtract"> | null,
+  facts: (Pick<StepFacts, "statusChecks" | "fallibleExtract"> & { bodyChecks?: number }) | null,
   rule: 1 | 2,
 ): CellClass {
   if (code === 0) return "counted";
@@ -38,7 +38,9 @@ export function classifyCell(
   if (lines.length > 0) return lines.some((l) => !l.includes(code)) ? "counted" : "expected";
   if (mild) return "plain";
   if (rule === 2 && facts.statusChecks.length === 0) return "counted";
-  return facts.fallibleExtract ? "unknown" : "uncounted";
+  // 규칙 2의 `any`: 본문 검사가 있으면 그 응답을 오류로 셌을 수 있어 「포함되지 않았습니다」가 거짓일 수 있다.
+  const bodyMayCount = rule === 2 && (facts.bodyChecks ?? 0) > 0;
+  return facts.fallibleExtract || bodyMayCount ? "unknown" : "uncounted";
 }
 
 function strongestOf(classes: CellClass[]): CellClass {
