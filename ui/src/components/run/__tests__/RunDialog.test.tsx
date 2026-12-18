@@ -5050,6 +5050,36 @@ describe("RunDialog — setup_share 보존 (setup-share B Task 1)", () => {
     expect(postedBody().profile.setup_share).toBe("once");
   });
 
+  it("setup_steps_keep_setup_share — 준비 스텝 있는 시나리오는 once를 유지한다", async () => {
+    mockPost();
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onCreated = vi.fn();
+    const step = {
+      id: "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+      name: "준비",
+      type: "http" as const,
+      request: { method: "GET" as const, url: "http://x/a", headers: {} },
+      assert: [],
+      extract: [],
+    };
+    render(
+      <QueryClientProvider client={qc}>
+        <RunDialog
+          scenarioId="S1"
+          hasLoop={false}
+          scenario={{ ...newEmptyScenario("s"), setup: { steps: [step] } }}
+          initial={{ profile: { ...baseProfile, setup_share: "once" }, env: {} }}
+          onCreated={onCreated}
+          onCancel={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(postedBody().profile.setup_share).toBe("once");
+  });
+
   it("no_setup_steps_drops_key_from_payload", async () => {
     mockPost();
     const user = userEvent.setup();

@@ -29,6 +29,9 @@ function jsonResponse(body: unknown, status = 200): Response {
 const SCENARIO_YAML =
   "version: 1\nname: demo\ncookie_jar: auto\nvariables: {}\nsteps:\n  - id: a\n    name: a\n    type: http\n    request:\n      method: GET\n      url: http://x\n";
 
+const SETUP_YAML =
+  "version: 1\nname: demo\ncookie_jar: auto\nvariables: {}\nsetup:\n  steps:\n    - id: 01ARZ3NDEKTSV4RRFFQ69G5FA1\n      name: s\n      type: http\n      request:\n        method: GET\n        url: http://x/s\nsteps:\n  - id: 01ARZ3NDEKTSV4RRFFQ69G5FA2\n    name: a\n    type: http\n    request:\n      method: GET\n      url: http://x\n";
+
 function runRow(over: Record<string, unknown> = {}) {
   return {
     id: "R1",
@@ -175,6 +178,23 @@ describe("ScenarioRunsPage — retry (A1)", () => {
         setup_share: "per_row",
       },
     });
+    // 파싱된 시나리오 경로 — 준비 스텝이 있는 YAML을 준다(없으면 키가 빠진다).
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith("/api/scenarios/S1") && (!init || init.method === "GET")
+        ? Promise.resolve(
+            jsonResponse({
+              id: "S1",
+              name: "demo",
+              yaml: SETUP_YAML,
+              version: 1,
+              created_at: 1,
+              updated_at: 1,
+              group: null,
+            }),
+          )
+        : base(url, init),
+    );
     renderPage("/scenarios/S1/runs?retry=R1");
     expect(await screen.findByRole("spinbutton", { name: /동시 사용자/ })).toHaveValue(4);
     await user.click(screen.getByRole("button", { name: "실행하기" }));

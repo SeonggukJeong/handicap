@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ScheduleForm } from "../ScheduleForm";
@@ -672,6 +672,50 @@ describe("ScheduleForm — 새 판정 항목 다시 열기", () => {
     );
     await user.click(screen.getByRole("button", { name: /저장/ }));
     expect(onSubmit.mock.calls[0][0].profile.setup_share).toBe("once");
+  });
+
+  describe("setup_share와 파싱된 시나리오", () => {
+    const withShare = { ...initial, profile: { ...initial.profile, setup_share: "once" as const } };
+    async function saveWith(yaml: string) {
+      stubScenarioYaml(yaml);
+      const user = userEvent.setup();
+      const onSubmit = vi.fn();
+      wrap(
+        <ScheduleForm
+          scenarioOptions={[{ id: "s1", name: "scn" }]}
+          onSubmit={onSubmit}
+          submitting={false}
+          initial={withShare}
+        />,
+      );
+      // 시나리오 읽기가 끝날 때까지(파싱된 시나리오 경로) 기다린다.
+      await waitFor(() =>
+        expect(
+          (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.some((c) =>
+            String(c[0]).includes("/api/scenarios/s1"),
+          ),
+        ).toBe(true),
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      await user.click(screen.getByRole("button", { name: /저장/ }));
+      return onSubmit.mock.calls[0][0].profile;
+    }
+
+    it("setup_steps_keep_setup_share — 준비 스텝 있는 시나리오는 once를 유지한다", async () => {
+      const profile = await saveWith(
+        `version: 1\nname: s\nsetup:\n  steps:\n${SETUP_STEP_YAML}steps:\n${SETUP_STEP_YAML.replace("FA1", "FA2")}`,
+      );
+      expect(profile.setup_share).toBe("once");
+    });
+
+    it("no_setup_steps_drops_setup_share — 준비 스텝 없는 시나리오는 키를 뺀다", async () => {
+      const profile = await saveWith(
+        `version: 1\nname: s\nsteps:\n${SETUP_STEP_YAML.replace("FA1", "FA2")}`,
+      );
+      expect(profile).not.toHaveProperty("setup_share");
+    });
   });
 
   it("새 스케줄: SLO 기준에 최대·백분위를 적어 저장한다", async () => {
