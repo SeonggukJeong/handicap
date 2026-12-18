@@ -11,7 +11,7 @@ import {
   useUpdatePreset,
   queryKeys,
 } from "../../api/hooks";
-import type { DataBinding, Profile } from "../../api/schemas";
+import type { DataBinding, Profile, SetupShare } from "../../api/schemas";
 import { DEFAULT_HTTP_TIMEOUT_SECONDS } from "../../api/schemas";
 import type { Scenario } from "../../scenario/model";
 import { flattenHttpSteps, scenarioHasThink, setupSteps } from "../../scenario/model";
@@ -242,6 +242,10 @@ export function RunDialog({
     initial ? profileBasis(initial.profile) : null,
   );
   const latencyBasis = basisChoice ?? defaultBasis;
+  // 준비 스텝 실행 방식. 칸은 Task 4·5가 붙인다 — 지금은 들어온 값을 그대로 돌려보낸다.
+  const [setupShare, setSetupShare] = useState<SetupShare | null>(
+    initial?.profile.setup_share ?? null,
+  );
   // 상세 모드를 열어야 하는지 판단 — profile + env 기준. loadPreset과 mode 초기값에서 공유.
   // 단방향 전환(상세→간단은 이 술어로 강제하지 않음).
   function opensDetailed(profile: Profile, env: Record<string, string>): boolean {
@@ -357,6 +361,7 @@ export function RunDialog({
       const prof = normalizeProfile(p.profile);
       basisSeeded.current = true;
       setBasisChoice(profileBasis(prof));
+      setSetupShare(prof.setup_share ?? null);
       setVus(prof.vus);
       const pseed = steadyFormSeed(prof);
       setDuration(pseed.duration);
@@ -635,6 +640,8 @@ export function RunDialog({
     });
   };
 
+  const hasSetupOrUnknown = scenario === null || setupSteps(scenario).length > 0;
+
   function buildProfile(): Profile {
     return buildProfileShared({
       hasLoop,
@@ -649,6 +656,8 @@ export function RunDialog({
       connectTimeout,
       jennifer: jen.config,
       latencyBasis,
+      // 시나리오를 못 읽으면(null) 시드된 값을 그대로, 준비 스텝이 없으면 키를 싣지 않는다.
+      setupShare: hasSetupOrUnknown ? (setupShare ?? undefined) : undefined,
     });
   }
 

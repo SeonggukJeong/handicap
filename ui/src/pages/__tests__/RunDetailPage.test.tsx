@@ -370,6 +370,21 @@ describe("RunDetailPage — retry (A1)", () => {
     });
   });
 
+  it("immediate_rerun_keeps_setup_share", async () => {
+    const user = userEvent.setup();
+    mockTerminalRun({ setup_share: "once" });
+    renderWithRouter("R1");
+    await user.click(await screen.findByRole("button", { name: "동일 설정 즉시 재실행" }));
+    await waitFor(() => {
+      const posted = fetchMock.mock.calls.find(
+        ([u, i]) => String(u).endsWith("/api/runs") && (i as RequestInit)?.method === "POST",
+      );
+      expect(posted).toBeTruthy();
+      const body = JSON.parse((posted![1] as RequestInit).body as string);
+      expect(body.profile.setup_share).toBe("once");
+    });
+  });
+
   it("'동일 설정 즉시 재실행'은 응답 시간 기준을 적어 보낸다 — 기준 없는 run은 header, body인 run은 body", async () => {
     for (const [basis, expected] of [
       [undefined, "header"],

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ReportSchema, RunSchema } from "../schemas";
+import { ProfileSchema, ReportSchema, RunSchema } from "../schemas";
 
 describe("RunSchema.setup_live", () => {
   const run = {
@@ -88,5 +88,15 @@ describe("ReportSchema.setup", () => {
 
   it("setup: null 은 받지 않는다(서버는 키를 생략한다)", () => {
     expect(ReportSchema.safeParse({ ...base, setup: null }).success).toBe(false);
+  });
+});
+
+describe("ProfileSchema.setup_share", () => {
+  const min = { vus: 1, duration_seconds: 5 };
+  it("profile_schema_keeps_setup_share", () => {
+    expect(ProfileSchema.parse({ ...min, setup_share: "once" }).setup_share).toBe("once");
+    expect(ProfileSchema.parse({ ...min, setup_share: "per_row" }).setup_share).toBe("per_row");
+    expect(ProfileSchema.parse(min).setup_share).toBeUndefined();
+    expect(ProfileSchema.safeParse({ ...min, setup_share: "x" }).success).toBe(false);
   });
 });

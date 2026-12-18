@@ -4972,3 +4972,103 @@ describe("RunDialog — 연결 수립 타임아웃 기본값 (error-kind-detail)
     expect(screen.getByText(ko.runDialog.appliedDetail(1))).toBeInTheDocument();
   });
 });
+
+describe("RunDialog — setup_share 보존 (setup-share B Task 1)", () => {
+  const baseProfile = {
+    vus: 2,
+    duration_seconds: 5,
+    ramp_up_seconds: 0,
+    loop_breakdown_cap: 256,
+    http_timeout_seconds: 30,
+    measure_phases: false,
+  };
+  function mockPost() {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/scenarios/S1/presets") && (!init || init.method === "GET")) {
+        return Promise.resolve(
+          jsonResponse({
+            presets: [
+              {
+                id: "P1",
+                name: "loadme",
+                vus: 2,
+                duration_seconds: 5,
+                created_at: 1,
+                updated_at: 1,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith("/api/presets/P1") && (!init || init.method === "GET")) {
+        return Promise.resolve(
+          jsonResponse({
+            id: "P1",
+            scenario_id: "S1",
+            name: "loadme",
+            profile: { ...baseProfile, setup_share: "once" },
+            env: {},
+            created_at: 1,
+            updated_at: 1,
+          }),
+        );
+      }
+      if (url.endsWith("/api/runs") && init?.method === "POST") {
+        return Promise.resolve(
+          jsonResponse({
+            id: "R1",
+            scenario_id: "S1",
+            scenario_yaml: "version: 1\nname: t\nsteps: []\n",
+            status: "pending",
+            profile: baseProfile,
+            env: {},
+            started_at: null,
+            ended_at: null,
+            created_at: 1,
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+  }
+  function postedBody() {
+    const call = fetchMock.mock.calls.find(
+      ([u, i]) =>
+        String(u).endsWith("/api/runs") && (i as RequestInit | undefined)?.method === "POST",
+    );
+    expect(call).toBeDefined();
+    return JSON.parse((call![1] as RequestInit).body as string);
+  }
+
+  it("preset_load_keeps_setup_share", async () => {
+    mockPost();
+    const user = userEvent.setup();
+    const { onCreated } = renderDialog(false, null);
+    await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "P1");
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(postedBody().profile.setup_share).toBe("once");
+  });
+
+  it("no_setup_steps_drops_key_from_payload", async () => {
+    mockPost();
+    const user = userEvent.setup();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onCreated = vi.fn();
+    render(
+      <QueryClientProvider client={qc}>
+        <RunDialog
+          scenarioId="S1"
+          hasLoop={false}
+          scenario={newEmptyScenario("s")}
+          initial={{ profile: { ...baseProfile, setup_share: "once" }, env: {} }}
+          onCreated={onCreated}
+          onCancel={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(postedBody().profile).not.toHaveProperty("setup_share");
+  });
+});

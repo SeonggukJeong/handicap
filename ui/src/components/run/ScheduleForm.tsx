@@ -1,6 +1,6 @@
 import { useCallback, useId, useMemo, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import type { DataBinding, Profile } from "../../api/schemas";
+import type { DataBinding, Profile, SetupShare } from "../../api/schemas";
 import { DEFAULT_HTTP_TIMEOUT_SECONDS } from "../../api/schemas";
 import type { ScheduleInput, TriggerInput } from "../../api/schedules";
 import { useDefaultLatencyBasis, useEnvironment, useScenario } from "../../api/hooks";
@@ -213,6 +213,8 @@ export function ScheduleForm({
     init ? profileBasis(init) : null,
   );
   const latencyBasis = basisChoice ?? defaultBasis;
+  // 준비 스텝 실행 방식 — 칸은 Task 5가 붙인다. 지금은 들어온 값을 그대로 돌려보낸다.
+  const [setupShare] = useState<SetupShare | null>(init?.setup_share ?? null);
   const [measurePhases, setMeasurePhases] = useState(init?.measure_phases ?? false);
   const [advancedOpen, setAdvancedOpen] = useState(() => init?.measure_phases ?? false);
 
@@ -296,6 +298,9 @@ export function ScheduleForm({
         : vus >= 1 && duration >= 1 && !loadErrs.rampInvalid && !loadErrs.steadyInvalid) &&
     !submitting;
 
+  // 시나리오를 못 읽으면(null) 시드된 값을 그대로, 준비 스텝이 없으면 키를 싣지 않는다.
+  const hasSetupOrUnknown = parsedScenario === null || setupSteps(parsedScenario).length > 0;
+
   function buildProfile(): Profile {
     return buildProfileShared({
       hasLoop,
@@ -308,6 +313,7 @@ export function ScheduleForm({
       connectTimeout,
       jennifer: jen.config,
       latencyBasis,
+      setupShare: hasSetupOrUnknown ? (setupShare ?? undefined) : undefined,
     });
   }
 

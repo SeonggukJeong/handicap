@@ -1,4 +1,10 @@
-import type { Criteria, DataBinding, JenniferRunConfig, Profile } from "../../api/schemas";
+import type {
+  Criteria,
+  DataBinding,
+  JenniferRunConfig,
+  Profile,
+  SetupShare,
+} from "../../api/schemas";
 import type { LatencyBasis } from "../../api/latencyBasis";
 import { buildLoadProfile, type LoadModelState } from "./loadModel";
 import { parsePercentileMetric, percentileMetricName } from "../../api/percentileName";
@@ -282,6 +288,8 @@ export type ProfileFormInput = {
   jennifer?: JenniferRunConfig;
   /** 응답 시간 기준. 없으면 `latency_basis` 키 자체를 싣지 않는다. */
   latencyBasis?: LatencyBasis;
+  /** 준비 스텝 실행 방식. 없으면 `setup_share` 키 자체를 싣지 않는다. */
+  setupShare?: SetupShare;
 };
 
 export function buildProfile(i: ProfileFormInput): Profile {
@@ -306,6 +314,7 @@ export function buildProfile(i: ProfileFormInput): Profile {
       : {}),
     ...(i.jennifer ? { jennifer: i.jennifer } : {}),
     ...(i.latencyBasis ? { latency_basis: i.latencyBasis } : {}),
+    ...(i.setupShare ? { setup_share: i.setupShare } : {}),
   };
 }
 

@@ -72,6 +72,24 @@ describe("buildProfile — latency_basis", () => {
   });
 });
 
+describe("buildProfile — setup_share", () => {
+  const base = {
+    hasLoop: false,
+    loopCap: 256,
+    httpTimeout: 30,
+    bindings: [],
+    loadState: closedLoad,
+    criteria: EMPTY_CRITERIA,
+    measurePhases: false,
+  };
+  it("setup_share_is_spread_only_when_set", () => {
+    expect(buildProfile({ ...base, setupShare: "per_row" }).setup_share).toBe("per_row");
+    expect(buildProfile({ ...base, setupShare: "once" }).setup_share).toBe("once");
+    expect(buildProfile(base)).not.toHaveProperty("setup_share");
+    expect(buildProfile({ ...base, setupShare: undefined })).not.toHaveProperty("setup_share");
+  });
+});
+
 describe("buildProfile", () => {
   it("composes load profile + criteria + loop/http/binding", () => {
     const p = buildProfile({

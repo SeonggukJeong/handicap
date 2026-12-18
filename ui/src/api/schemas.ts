@@ -321,9 +321,14 @@ export type JenniferRunConfig = z.infer<typeof JenniferRunConfigSchema>;
 
 export const LatencyBasisNameSchema = z.enum(["header", "body"]);
 
+export const SetupShareSchema = z.enum(["once", "per_row"]);
+export type SetupShare = z.infer<typeof SetupShareSchema>;
+
 export const ProfileSchema = z.object({
   // 서버 skip_serializing_if → 옛 설정은 키 없음. .default()를 달면 옛 run이 다른 기준으로 다시 실행된다.
   latency_basis: LatencyBasisNameSchema.optional(),
+  // 서버 skip_serializing_if → 키 없음 = 슬롯·VU마다. .default()·.nullish() 금지.
+  setup_share: SetupShareSchema.optional(),
   vus: z.number().int().nonnegative(),
   ramp_up_seconds: z.number().int().nonnegative().default(0),
   duration_seconds: z.number().int().nonnegative(),

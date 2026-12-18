@@ -136,6 +136,55 @@ describe("SchedulesPage", () => {
     });
   });
 
+  it("schedule_toggle_keeps_setup_share", async () => {
+    const json = (b: unknown) =>
+      Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(b) });
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "PUT") return json({});
+      if (url.endsWith("/api/schedules/sch1")) {
+        return json({
+          id: "sch1",
+          name: "nightly",
+          scenario_id: "s1",
+          profile: { vus: 2, duration_seconds: 10, setup_share: "per_row" },
+          env: {},
+          trigger: { kind: "cron", cron_expr: "0 2 * * *" },
+          enabled: true,
+          created_at: 1,
+          updated_at: 2,
+        });
+      }
+      if (url.endsWith("/api/schedules")) {
+        return json({
+          schedules: [
+            {
+              id: "sch1",
+              name: "nightly",
+              scenario_id: "s1",
+              trigger: { kind: "cron", cron_expr: "0 2 * * *" },
+              enabled: true,
+            },
+          ],
+        });
+      }
+      return json({ scenarios: [] });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    wrap(<SchedulesPage />);
+    await user.click(
+      await screen.findByRole("button", { name: ko.schedule.toggleEnabledAria("nightly") }),
+    );
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        (c) => (c[1] as RequestInit | undefined)?.method === "PUT",
+      );
+      expect(put).toBeDefined();
+      const body = JSON.parse((put![1] as RequestInit).body as string);
+      expect(body.profile.setup_share).toBe("per_row");
+    });
+  });
+
   it("새 스케줄 버튼 클릭 시 폼 카드(region) 노출 — Callout 변환 가드 (ds-spread)", async () => {
     const user = userEvent.setup();
     wrap(<SchedulesPage />);

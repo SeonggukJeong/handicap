@@ -164,6 +164,28 @@ describe("ScenarioRunsPage — retry (A1)", () => {
     expect(body.label).toBe("이전 라벨");
   });
 
+  it("rerun_keeps_setup_share — ?retry= 길의 실행 창이 setup_share를 그대로 보낸다", async () => {
+    const user = userEvent.setup();
+    mockApi({
+      profile: {
+        vus: 4,
+        ramp_up_seconds: 1,
+        duration_seconds: 8,
+        loop_breakdown_cap: 256,
+        setup_share: "per_row",
+      },
+    });
+    renderPage("/scenarios/S1/runs?retry=R1");
+    expect(await screen.findByRole("spinbutton", { name: /동시 사용자/ })).toHaveValue(4);
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(screen.getByText("run page")).toBeInTheDocument());
+    const posted = fetchMock.mock.calls.find(
+      ([u, i]) => String(u).endsWith("/api/runs") && (i as RequestInit)?.method === "POST",
+    );
+    const body = JSON.parse((posted![1] as RequestInit).body as string);
+    expect(body.profile.setup_share).toBe("per_row");
+  });
+
   it("shows the drift warning when the run snapshot differs from the live scenario", async () => {
     const user = userEvent.setup();
     mockApi({ scenario_yaml: SCENARIO_YAML.replace("http://x", "http://OLD") });

@@ -659,6 +659,21 @@ describe("ScheduleForm — 새 판정 항목 다시 열기", () => {
     expect(onSubmit.mock.calls[0][0].profile.criteria).toEqual(criteria);
   });
 
+  it("schedule_edit_keeps_setup_share", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    wrap(
+      <ScheduleForm
+        scenarioOptions={[{ id: "s1", name: "scn" }]}
+        onSubmit={onSubmit}
+        submitting={false}
+        initial={{ ...initial, profile: { ...initial.profile, setup_share: "once" } }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /저장/ }));
+    expect(onSubmit.mock.calls[0][0].profile.setup_share).toBe("once");
+  });
+
   it("새 스케줄: SLO 기준에 최대·백분위를 적어 저장한다", async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
