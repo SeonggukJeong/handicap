@@ -28,7 +28,7 @@ use cmp::{
 };
 use limits::{
     MAX_BODY_CHECKS_PER_STEP, MAX_CHECK_PATH_CHARS, MAX_CHECK_VALUE_CHARS, MAX_ONE_OF_ITEMS,
-    MAX_REGEX_CHARS, MAX_SHOWN_ACTUAL_CHARS, REGEX_SIZE_LIMIT,
+    MAX_REGEX_CHARS, MAX_REGEX_LINES_PER_SCENARIO, MAX_SHOWN_ACTUAL_CHARS, REGEX_SIZE_LIMIT,
 };
 
 /// 따옴표 규칙 거부 글(R1). 따옴표 없는 `1`·`1.5`·`true`·`null`은 serde_yaml 0.9·UI `yaml` 2.x 모두
@@ -412,14 +412,16 @@ fn prepare(spec: &BodyCheckSpec) -> Result<Prepared, String> {
             if n == 0 || n > MAX_CHECK_PATH_CHARS {
                 return Err(format!("JSON 경로는 1–{MAX_CHECK_PATH_CHARS}자여야 합니다"));
             }
-            let parsed = serde_json_path::JsonPath::parse(p)
-                .map_err(|_| "JSON 경로를 읽을 수 없습니다".to_string())?;
+            // 허용 문법(글자 한 번 훑기)을 먼저 본다 — serde_json_path 파서는 중첩 필터에 겹마다
+            // 시간이 두 배로 들어(500자 안에서 몇 시간) 허용 문법 밖 경로는 파싱하지 않는다.
             if !crate::extract::jsonpath_is_simple(p) {
                 return Err(
                     "이 JSON 경로 문법은 쓸 수 없습니다(필터·여러 선택·`..` 두 번 이상)"
                         .to_string(),
                 );
             }
+            let parsed = serde_json_path::JsonPath::parse(p)
+                .map_err(|_| "JSON 경로를 읽을 수 없습니다".to_string())?;
             Some(parsed)
         }
     };
@@ -525,6 +527,41 @@ fn prepare_http(step: &HttpStep) -> Result<(), EngineError> {
         check
             .prepared()
             .map_err(|reason| invalid_line(step, n, reason))?;
+    }
+    Ok(())
+}
+
+/// 스텝 목록(loop·if·parallel 안 포함)의 정규식 줄(`matches`·`not_matches`) 수.
+fn regex_line_count(steps: &[Step]) -> usize {
+    steps
+        .iter()
+        .map(|step| match step {
+            Step::Http(h) => h
+                .body_checks()
+                .filter(|c| matches!(c.spec().op, CheckOp::Matches | CheckOp::NotMatches))
+                .count(),
+            Step::Loop(l) => regex_line_count(&l.do_),
+            Step::If(i) => {
+                regex_line_count(&i.then_)
+                    + i.elif
+                        .iter()
+                        .map(|e| regex_line_count(&e.then_))
+                        .sum::<usize>()
+                    + regex_line_count(&i.else_)
+            }
+            Step::Parallel(p) => p.branches.iter().map(|b| regex_line_count(&b.steps)).sum(),
+        })
+        .sum()
+}
+
+/// 시나리오 전체(준비 스텝과 본 스텝을 함께)의 정규식 줄 수 상한(R9). 정규식은 읽을 때 모두
+/// 컴파일하므로 [`prepare_steps`]보다 먼저 — 넘으면 하나도 컴파일하지 않는다.
+pub fn check_regex_line_budget(groups: &[&[Step]]) -> Result<(), EngineError> {
+    let n: usize = groups.iter().map(|g| regex_line_count(g)).sum();
+    if n > MAX_REGEX_LINES_PER_SCENARIO {
+        return Err(EngineError::BodyCheckInvalid(format!(
+            "본문 검사 오류 — 정규식 검사 줄은 시나리오 전체에서 {MAX_REGEX_LINES_PER_SCENARIO}개까지입니다(지금 {n}개)"
+        )));
     }
     Ok(())
 }
@@ -910,7 +947,16 @@ fn describe(spec: &BodyCheckSpec, why: &Why<'_, '_>) -> String {
     };
     let subject = match got {
         // 「비어 있지 않음」 실패 = 받은 값이 비어 있다 — 따로 싣지 않는다.
-        Some(_) if spec.op == CheckOp::NotEmpty => path.to_string(),
+        // 부정 비교(`ne`·`not_one_of`·`not_contains`) 실패 = 받은 값이 *푼* 기대값과 같다(또는 그것을
+        // 품는다) — 받은 값을 실으면 `${API_KEY}`·`{{tok}}`의 값이 글로 샌다. 적힌 값(규칙 쪽)만 싣는다.
+        Some(_)
+            if matches!(
+                spec.op,
+                CheckOp::NotEmpty | CheckOp::Ne | CheckOp::NotOneOf | CheckOp::NotContains
+            ) =>
+        {
+            path.to_string()
+        }
         Some(g) => format!("{path} {}", quoted(&g.text)),
         None => "body".to_string(),
     };
@@ -1035,7 +1081,8 @@ mod tests {
                 "JSON 경로는 1–500자여야 합니다".into(),
             ),
             (
-                r#"{path: "$[", op: exists}"#.into(),
+                // 허용 문법(글자) 안이지만 RFC 9535로 읽히지 않는 경로 — 알 수 없는 이스케이프.
+                format!("{{path: {}, op: exists}}", quoted(r"$['\q']")),
                 "JSON 경로를 읽을 수 없습니다".into(),
             ),
             (
@@ -1096,7 +1143,7 @@ mod tests {
         for (line, reason) in rows {
             assert_eq!(second_line(&line), full(2, &reason), "{line}");
         }
-        for p in ["$..a..b", "$[?@.a]", "$[0,1]"] {
+        for p in ["$..a..b", "$[?@.a]", "$[0,1]", "$["] {
             assert_eq!(
                 second_line(&format!("{{path: {}, op: exists}}", quoted(p))),
                 full(
@@ -1157,6 +1204,33 @@ mod tests {
         }
         assert_eq!(lines.len(), limits::MAX_BODY_CHECKS_PER_STEP);
         Scenario::from_yaml(&scenario(&lines)).expect("모두 맞는 줄");
+    }
+
+    /// `n`겹 중첩 필터 경로 `$[?$[?…@]…]`. serde_json_path 0.7.2 파서는 이 모양에 겹마다 시간이
+    /// 두 배로 든다 — 허용 문법 검사(`jsonpath_is_simple`, 글자 한 번 훑기)가 먼저여야 한다.
+    pub(crate) fn nested_filter_path(n: usize) -> String {
+        let mut p = String::from("@");
+        for _ in 0..n {
+            p = format!("$[?{p}]");
+        }
+        p
+    }
+
+    #[test]
+    fn nested_filter_path_is_rejected_without_parsing() {
+        let p = nested_filter_path(30);
+        assert!(p.chars().count() <= MAX_CHECK_PATH_CHARS, "{}", p.len());
+        let started = std::time::Instant::now();
+        let m = second_line(&format!("{{path: {}, op: exists}}", quoted(&p)));
+        let took = started.elapsed();
+        assert_eq!(
+            m,
+            full(
+                2,
+                "이 JSON 경로 문법은 쓸 수 없습니다(필터·여러 선택·`..` 두 번 이상)"
+            )
+        );
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     }
 
     #[test]
@@ -1237,6 +1311,60 @@ mod tests {
                 Ok(_) => panic!("{place}: 거부되어야 한다\n{y}"),
             }
         }
+    }
+
+    /// 정규식 줄 `n`개(`matches`·`not_matches` 번갈아)를 든 http 스텝.
+    fn regex_step(id: &str, n: usize) -> String {
+        let mut s = format!(
+            "- id: \"{id}\"\n  name: 정규식{n}\n  type: http\n  request:\n    method: GET\n    url: \"http://127.0.0.1/\"\n  assert:\n"
+        );
+        for i in 0..n {
+            let op = if i % 2 == 0 { "matches" } else { "not_matches" };
+            s.push_str(&format!("    - body: {{op: {op}, value: \"a{i}\"}}\n"));
+        }
+        s
+    }
+
+    /// 준비 스텝 하나(`setup`개) + 본 스텝 하나(`top`개) + loop 안 스텝 하나(`nested`개).
+    fn regex_scenario(setup: usize, top: usize, nested: usize) -> String {
+        let mut y = String::from("version: 1\nname: t\n");
+        if setup > 0 {
+            y.push_str("setup:\n  steps:\n");
+            y.push_str(&indent(&regex_step("01HX00000000000000000000S1", setup), 4));
+        }
+        y.push_str("steps:\n");
+        y.push_str(&indent(&regex_step("01HX00000000000000000000A1", top), 2));
+        y.push_str(&format!(
+            "  - id: \"01HX00000000000000000000C1\"\n    name: 반복\n    type: loop\n    repeat: 2\n    do:\n{}",
+            indent(&regex_step("01HX00000000000000000000B1", nested), 6)
+        ));
+        y
+    }
+
+    #[test]
+    fn regex_lines_capped_per_scenario() {
+        assert_eq!(limits::MAX_REGEX_LINES_PER_SCENARIO, 64);
+        // 32 + 32 = 64 — 상한 안(본 스텝 + loop 안).
+        Scenario::from_yaml(&regex_scenario(0, 32, 32)).expect("64줄은 받는다");
+        let want = "본문 검사 오류 — 정규식 검사 줄은 시나리오 전체에서 64개까지입니다(지금 65개)";
+        // 준비 스텝의 줄도 센다: 1 + 32 + 32 = 65.
+        for (setup, top, nested) in [(1, 32, 32), (0, 33, 32), (0, 32, 33)] {
+            let y = regex_scenario(setup, top, nested);
+            match Scenario::from_yaml(&y) {
+                Err(EngineError::BodyCheckInvalid(m)) => {
+                    assert_eq!(m, want, "{setup}+{top}+{nested}")
+                }
+                Err(other) => panic!("{other}"),
+                Ok(_) => panic!("{setup}+{top}+{nested}: 거부되어야 한다"),
+            }
+        }
+        // 정규식 아닌 줄은 세지 않는다: 본문 줄 32 + 32(전부 정규식) 옆에 다른 줄이 있어도 받는다.
+        let mut y = regex_scenario(0, 32, 32);
+        y.push_str(&indent(
+            "- id: \"01HX00000000000000000000D1\"\n  name: 다른\n  type: http\n  request:\n    method: GET\n    url: \"http://127.0.0.1/\"\n  assert:\n    - body: {op: contains, value: \"a\"}\n",
+            2,
+        ));
+        Scenario::from_yaml(&y).expect("정규식 아닌 줄은 세지 않는다");
     }
 
     #[test]
@@ -1690,6 +1818,84 @@ mod tests {
         );
     }
 
+    /// 부정 비교(`ne`·`not_one_of`·`not_contains`)가 실패했다 = 받은 값이 *푼* 기대값과 같다(또는 그것을
+    /// 품는다) — 받은 값을 실으면 `${API_KEY}`·`{{tok}}`의 비밀 값이 trace 글로 샌다. 적힌 값만 싣는다.
+    #[test]
+    fn negative_op_failure_never_quotes_the_rendered_secret() {
+        const SECRET: &str = "s3cr3t-K3y";
+        let vars: std::collections::BTreeMap<String, String> =
+            [("tok".to_string(), SECRET.to_string())].into();
+        let env: std::collections::BTreeMap<String, String> =
+            [("API_KEY".to_string(), SECRET.to_string())].into();
+        let ctx = crate::template::TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        let echo = |v: &str| serde_json::json!({ "echo": v }).to_string();
+        let mut rows: Vec<(String, String, String)> = Vec::new();
+        for written in ["${API_KEY}", "{{tok}}"] {
+            let w = quoted(written);
+            rows.extend([
+                (
+                    format!("{{path: $.echo, op: ne, value: {w}}}"),
+                    echo(SECRET),
+                    format!("body check #1: $.echo == {w}"),
+                ),
+                (
+                    format!("{{path: $.echo, op: ne, value: {w}, ignore_case: true}}"),
+                    echo(&SECRET.to_uppercase()),
+                    format!("body check #1: $.echo == {w}"),
+                ),
+                (
+                    format!("{{path: $.echo, op: ne, value: {w}, trim: true}}"),
+                    echo(&format!("  {SECRET} ")),
+                    format!("body check #1: $.echo == {w}"),
+                ),
+                (
+                    format!("{{path: $.echo, op: ne, value: {w}, ignore_case: true, trim: true}}"),
+                    echo(&format!(" {} ", SECRET.to_lowercase())),
+                    format!("body check #1: $.echo == {w}"),
+                ),
+                (
+                    format!("{{path: $.echo, op: not_one_of, value: [\"x\", {w}]}}"),
+                    echo(SECRET),
+                    format!("body check #1: $.echo in [\"x\", {w}]"),
+                ),
+                (
+                    format!("{{path: $.echo, op: not_contains, value: {w}}}"),
+                    echo(&format!("before-{SECRET}-after")),
+                    format!("body check #1: $.echo contains {w}"),
+                ),
+                (
+                    format!("{{op: not_contains, value: {w}}}"),
+                    format!("<p>before-{SECRET}-after</p>"),
+                    format!("body check #1: body contains {w}"),
+                ),
+            ]);
+        }
+        for (line, body, want) in rows {
+            let lines = [prepared_of(&line)];
+            let parsed = crate::extract::ParsedBody::new();
+            let text = judge_body(
+                lines.iter(),
+                body.as_bytes(),
+                &parsed,
+                CheckValues::Ctx(&ctx),
+                true,
+            )
+            .unwrap_or_else(|| panic!("실패해야 한다: {line} / {body}"))
+            .trace_text();
+            assert!(
+                !text.to_lowercase().contains(&SECRET.to_lowercase()),
+                "{line}: {text}"
+            );
+            assert_eq!(text, want, "{line}");
+        }
+    }
+
     #[test]
     fn detail_texts() {
         type Row<'a> = (Vec<&'a str>, &'a str, Vec<(&'a str, &'a str)>, &'a str);
@@ -1773,7 +1979,7 @@ mod tests {
                 vec![r#"{path: $.x, op: ne, value: "a"}"#],
                 r#"{"x":"a"}"#,
                 vec![],
-                r#"body check #1: $.x "a" == "a""#,
+                r#"body check #1: $.x == "a""#,
             ),
             (
                 vec![r#"{path: $.x, op: contains, value: "b"}"#],
@@ -1791,19 +1997,19 @@ mod tests {
                 vec![r#"{path: $.x, op: not_contains, value: "a"}"#],
                 r#"{"x":"a"}"#,
                 vec![],
-                r#"body check #1: $.x "a" contains "a""#,
+                r#"body check #1: $.x contains "a""#,
             ),
             (
                 vec![r#"{path: $.m, op: not_contains, value: "오류"}"#],
                 r#"{"m":"처리 오류"}"#,
                 vec![],
-                r#"body check #1: $.m "처리 오류" contains "오류""#,
+                r#"body check #1: $.m contains "오류""#,
             ),
             (
                 vec![r#"{path: $.code, op: not_one_of, value: ["0000"]}"#],
                 r#"{"code":"0000"}"#,
                 vec![],
-                r#"body check #1: $.code "0000" in ["0000"]"#,
+                r#"body check #1: $.code in ["0000"]"#,
             ),
             (
                 vec![r#"{path: $.x, op: matches, value: "b"}"#],

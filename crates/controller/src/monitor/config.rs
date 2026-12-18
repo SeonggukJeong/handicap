@@ -515,13 +515,14 @@ fn validate_conditions(conds: &mut [Condition]) -> Result<(), String> {
                 if !(1..=500).contains(&c.path.chars().count()) {
                     return Err("본문 경로는 1~500자여야 합니다".into());
                 }
-                if !handicap_engine::extract::jsonpath_is_valid(&c.path) {
-                    return Err("본문 경로(JSONPath)가 올바르지 않습니다".into());
-                }
                 // Conditions run unattended every interval inside the controller, and
                 // the evaluator neither caches nor dedups (filters, selector lists,
-                // chained `..` blow up) — allow only the simple-path subset.
-                if !handicap_engine::extract::jsonpath_is_simple(&c.path) {
+                // chained `..` blow up) — allow only the simple-path subset. The lexical
+                // check runs first: the serde_json_path parser itself doubles its time per
+                // nested filter level, so only simple paths are parsed.
+                if !handicap_engine::extract::jsonpath_is_simple(&c.path)
+                    || !handicap_engine::extract::jsonpath_is_valid(&c.path)
+                {
                     return Err("본문 경로(JSONPath)가 올바르지 않습니다".into());
                 }
             }
@@ -590,9 +591,10 @@ fn validate_display_items(items: &mut [DisplayItem]) -> Result<(), String> {
                 if !(1..=500).contains(&it.path.chars().count()) {
                     return Err("화면 표시 항목 본문 경로는 1~500자여야 합니다".into());
                 }
-                // Same unattended-evaluation cost argument as conditions: simple subset only.
-                if !handicap_engine::extract::jsonpath_is_valid(&it.path)
-                    || !handicap_engine::extract::jsonpath_is_simple(&it.path)
+                // Same unattended-evaluation cost argument as conditions: simple subset only,
+                // checked before parsing.
+                if !handicap_engine::extract::jsonpath_is_simple(&it.path)
+                    || !handicap_engine::extract::jsonpath_is_valid(&it.path)
                 {
                     return Err("화면 표시 항목 본문 경로(JSONPath)가 올바르지 않습니다".into());
                 }
@@ -1290,6 +1292,39 @@ mod tests {
         assert!(validate_panel(&mut p).is_ok());
         let mut p = with_items(vec![ditem(D::Header, &"h".repeat(200))]);
         assert!(validate_panel(&mut p).is_ok());
+    }
+
+    /// `n`겹 중첩 필터 경로 `$[?$[?…@]…]` — serde_json_path 0.7.2 파서는 겹마다 시간이 두 배.
+    fn nested_filter_path(n: usize) -> String {
+        let mut p = String::from("@");
+        for _ in 0..n {
+            p = format!("$[?{p}]");
+        }
+        p
+    }
+
+    #[test]
+    fn nested_filter_body_path_is_rejected_without_parsing() {
+        let p = nested_filter_path(30);
+        assert!(p.chars().count() <= 500, "{}", p.len());
+        let started = std::time::Instant::now();
+        let c = validate_panel(&mut with(cond(
+            ConditionSource::Body,
+            ConditionOp::Exists,
+            &p,
+            "",
+        )));
+        let d = validate_panel(&mut with_items(vec![ditem(DisplaySource::Body, &p)]));
+        let took = started.elapsed();
+        assert_eq!(
+            c,
+            Err("본문 경로(JSONPath)가 올바르지 않습니다".to_string())
+        );
+        assert_eq!(
+            d,
+            Err("화면 표시 항목 본문 경로(JSONPath)가 올바르지 않습니다".to_string())
+        );
+        assert!(took < std::time::Duration::from_secs(1), "{took:?}");
     }
 
     const FORBID: &str = "에 쓸 수 없는 글자(제어·방향 제어·줄 구분 문자)가 있습니다";

@@ -11,6 +11,8 @@ export const BODY_CHECK_LIMITS = {
   regex_max: 1000,
   regex_size_limit: 1 << 20,
   shown_actual_max: 200,
+  /** 시나리오 전체 정규식 줄 수 — 에디터는 줄마다 막지 않고 저장 때 서버가 거부한다. */
+  regex_lines_max: 64,
 } as const;
 
 /** 에디터가 미리 잡는 본문 검사 줄의 문제(엔진 `checks::prepare` 사유와 짝). */

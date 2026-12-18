@@ -118,7 +118,7 @@ describe("bodyCheckIssue — 엔진 검증 표(checks::tests::validation_table)�
     ["gt trim", line({ path: "$.a", op: "gt", value: "1", trim: true }), "trim_na"],
     ["빈 경로", line({ path: "", op: "exists" }), "path_len"],
     ["501자 경로", line({ path: path501, op: "exists" }), "path_len"],
-    // 엔진은 「읽을 수 없습니다」(jsonpath_is_valid)로 막는다 — UI는 허용 문법 밖이라 path_syntax로 먼저 잡는다.
+    // 엔진도 허용 문법 검사(jsonpath_is_simple)를 파싱보다 먼저 해 「이 JSON 경로 문법은 쓸 수 없습니다」로 막는다.
     ["읽을 수 없는 경로 $[", line({ path: "$[", op: "exists" }), "path_syntax"],
     ["1,001자 값", line({ path: "$.a", op: "eq", value: a1001 }), "value_len"],
     ["한글 1,001자 값", line({ path: "$.a", op: "eq", value: "가".repeat(1001) }), "value_len"],

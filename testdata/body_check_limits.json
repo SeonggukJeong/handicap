@@ -1,1 +1,1 @@
-{"max_per_step":32,"path_max":500,"value_max":1000,"one_of_max":64,"regex_max":1000,"regex_size_limit":1048576,"shown_actual_max":200}
+{"max_per_step":32,"path_max":500,"value_max":1000,"one_of_max":64,"regex_max":1000,"regex_size_limit":1048576,"shown_actual_max":200,"regex_lines_max":64}
