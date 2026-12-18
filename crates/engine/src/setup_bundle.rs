@@ -213,7 +213,9 @@ mod tests {
     }
 
     /// 준비 스텝 본문 검사 값에만 쓴 이름도 준비가 쓰는 이름이다(body-check A1 R1) — 정규식 값은 렌더하지
-    /// 않으므로 아니다. 공용 골든 행은 UI 모델이 본문 줄을 아는 Task 10에서 더한다.
+    /// 않으므로 아니다. UI와 함께 보는 공용 골든 행은 `testdata/setup_used_vars.json`의 `body_check_value`·
+    /// `body_check_regex_excluded`(위 `used_names_match_shared_table`과
+    /// `ui/src/scenario/__tests__/setupUsedVars.test.ts`가 읽는다).
     #[test]
     fn used_names_include_body_check_values() {
         let yaml = r#"

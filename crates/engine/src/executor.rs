@@ -2171,4 +2171,102 @@ mod tests {
         // from_utf8_lossy can add a U+FFFD (3 bytes) at the boundary → not strict ==.
         assert!(resp.body.len() <= MAX_TRACE_BODY_BYTES + 2);
     }
+
+    // ---- 본문 JSON 읽기 횟수 (body-check R6 「JSON 한 번」, 본문 줄 없으면 옛 길) ----
+
+    fn reset_parse_counts() {
+        crate::extract::BODY_JSON_PARSES.with(|c| c.set(0));
+        crate::extract::JUDGE_BODY_CALLS.with(|c| c.set(0));
+    }
+
+    /// (본문 JSON을 읽은 횟수, 본문 검사 판정기에 들어간 횟수) — 이 스레드에서.
+    fn parse_counts() -> (usize, usize) {
+        (
+            crate::extract::BODY_JSON_PARSES.with(|c| c.get()),
+            crate::extract::JUDGE_BODY_CALLS.with(|c| c.get()),
+        )
+    }
+
+    fn body_line(path: &str, value: &str) -> Assertion {
+        Assertion::Body(crate::checks::BodyCheck::new(
+            crate::checks::BodyCheckSpec {
+                path: Some(path.into()),
+                op: crate::checks::CheckOp::Eq,
+                value: Some(crate::checks::CheckValue::One(value.into())),
+                ignore_case: false,
+                trim: false,
+            },
+        ))
+    }
+
+    /// (본문 줄, 상태 코드) → (부하 경로 횟수, trace 경로 횟수). `#[tokio::test]`는 현재 스레드
+    /// 런타임이라 실행이 모두 이 스레드에서 돌아 스레드별 수가 빠지지 않는다.
+    async fn parse_counts_for(
+        asserts: Vec<Assertion>,
+        status: u16,
+    ) -> ((usize, usize), (usize, usize)) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/j"))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_string(r#"{"code":"OK","orderId":"A-1"}"#),
+            )
+            .mount(&server)
+            .await;
+        let step = lenient_step(format!("{}/j", server.uri()), asserts);
+        let vars = BTreeMap::new();
+        let env = empty_env();
+        let ctx = TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        let client = VuClient::new(crate::scenario::CookieJarMode::Off).unwrap();
+        reset_parse_counts();
+        let outcome = execute_step_with(&client, &step, &ctx, ExtractMode::Strict)
+            .await
+            .unwrap();
+        let load = parse_counts();
+        reset_parse_counts();
+        let trace = execute_step_traced_with(&client, &step, &ctx, ExtractMode::Strict).await;
+        let traced = parse_counts();
+        if status < 400 {
+            assert!(outcome.error.is_none(), "{:?}", outcome.error);
+            assert!(trace.error.is_none(), "{:?}", trace.error);
+            assert_eq!(
+                outcome.extracted.get("orderId").map(String::as_str),
+                Some("A-1")
+            );
+        } else {
+            assert!(outcome.error.is_some() && trace.error.is_some());
+        }
+        (load, traced)
+    }
+
+    #[tokio::test]
+    async fn no_body_lines_keeps_the_unseeded_extract_path() {
+        // 본문 줄 없음 + 본문 추출 2개: 추출이 제 길로 한 번 읽고, 판정기에는 들어가지 않는다
+        // (`executor.rs`의 `step.body_checks().next().is_some()` 가드).
+        let (load, trace) = parse_counts_for(vec![], 200).await;
+        assert_eq!(load, (1, 0), "부하 경로");
+        assert_eq!(trace, (1, 0), "trace 경로");
+    }
+
+    #[tokio::test]
+    async fn body_lines_and_extracts_read_json_once() {
+        // 본문 줄 2개 + 본문 추출 2개: 판정기가 한 번 읽고 추출은 그 값을 넘겨받는다(R6).
+        let lines = vec![body_line("$.code", "OK"), body_line("$.orderId", "A-1")];
+        let (load, trace) = parse_counts_for(lines, 200).await;
+        assert_eq!(load, (1, 1), "부하 경로");
+        assert_eq!(trace, (1, 1), "trace 경로");
+    }
+
+    #[tokio::test]
+    async fn status_failure_skips_body_lines_and_parsing() {
+        let (load, trace) = parse_counts_for(vec![body_line("$.code", "OK")], 500).await;
+        assert_eq!(load, (0, 0), "부하 경로");
+        assert_eq!(trace, (0, 0), "trace 경로");
+    }
 }

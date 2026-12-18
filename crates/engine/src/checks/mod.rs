@@ -701,6 +701,8 @@ pub(crate) fn judge_body<'s>(
     values: CheckValues<'_>,
     detail: bool,
 ) -> Option<CheckFailure> {
+    #[cfg(test)]
+    crate::extract::bump(&crate::extract::JUDGE_BODY_CALLS);
     let text: OnceCell<Cow<'_, str>> = OnceCell::new();
     let json: OnceCell<Option<BodyJson<'_>>> = OnceCell::new();
     for (idx, check) in checks.enumerate() {

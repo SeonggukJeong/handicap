@@ -85,6 +85,20 @@ impl BodyHit {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 테스트 전용: 이 스레드에서 응답 본문을 JSON으로 읽은 횟수(본문 검사의 [`ParsedBody::shallow`]와
+    /// 추출의 `body_path_first` 둘 다) — 「본문 줄 없으면 옛 길」·「JSON 한 번」(body-check R6) 잠금.
+    pub(crate) static BODY_JSON_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 테스트 전용: 본문 검사 판정기(`checks::judge_body`)에 들어간 횟수.
+    pub(crate) static JUDGE_BODY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn bump(counter: &'static std::thread::LocalKey<std::cell::Cell<usize>>) {
+    counter.with(|c| c.set(c.get() + 1));
+}
+
 /// 응답 본문을 JSON으로 한 번만 읽은 결과 — 본문 검사(`checks::judge_body`)가 먼저 읽고, 같은
 /// 요청의 추출이 [`BodyCache::from_seed`]로 넘겨받는다. 검사는 값을 바꾸지 않는다(추출의 제자리 풀기는
 /// 넘겨받은 뒤에만).
@@ -107,7 +121,11 @@ impl ParsedBody {
     pub(crate) fn shallow(&self, body: &[u8]) -> Option<&serde_json::Value> {
         let raw = self
             .raw
-            .get_or_init(|| serde_json::from_slice(body).map_err(|e| e.to_string()))
+            .get_or_init(|| {
+                #[cfg(test)]
+                bump(&BODY_JSON_PARSES);
+                serde_json::from_slice(body).map_err(|e| e.to_string())
+            })
             .as_ref()
             .ok()?;
         if let serde_json::Value::String(s) = raw
@@ -226,6 +244,8 @@ fn body_path_first(
     let parsed = cache
         .parsed
         .get_or_init(|| {
+            #[cfg(test)]
+            bump(&BODY_JSON_PARSES);
             serde_json::from_slice(facts.body)
                 .map(std::cell::RefCell::new)
                 .map_err(|e| format!("body not JSON: {e}"))
