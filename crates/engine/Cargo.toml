@@ -13,6 +13,7 @@ chrono.workspace = true
 chrono-tz.workspace = true
 futures.workspace = true
 hdrhistogram.workspace = true
+memchr.workspace = true
 rand = { workspace = true }
 regex = { workspace = true }
 reqwest.workspace = true

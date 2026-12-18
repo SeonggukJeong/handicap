@@ -1496,6 +1496,7 @@ dependencies = [
  "flate2",
  "futures",
  "hdrhistogram",
+ "memchr",
  "proptest",
  "rand 0.8.6",
  "regex",

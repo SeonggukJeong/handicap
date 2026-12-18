@@ -36,6 +36,7 @@ prost = "0.13"
 prost-types = "0.13"
 proptest = "1.5"
 rand = "0.8"
+memchr = "2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json", "gzip"] }
 serde = { version = "1", features = ["derive"] }

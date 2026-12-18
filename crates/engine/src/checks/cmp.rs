@@ -147,10 +147,30 @@ pub fn contains_passes(hay: &str, needle_raw: &str, needle_norm: &str, opts: Cmp
     if needle_norm.chars().all(is_caseless) {
         return hay.contains(needle_norm);
     }
-    if needle_norm.is_ascii() && !hay.contains(['\u{212A}', '\u{130}']) {
+    if needle_norm.is_ascii() && !has_kelvin_or_dotted_i(hay) {
         return ascii_contains_ignore_case(hay.as_bytes(), needle_norm.as_bytes());
     }
     hay.to_lowercase().contains(needle_norm)
+}
+
+/// 본문에 U+212A(켈빈 K)·U+0130(İ)가 있는가. 올바른 UTF-8에서 바이트열 일치는 글자 일치와 같다 —
+/// 둘의 UTF-8은 `E2 84 AA`·`C4 B0`이고 앞 바이트(`E2`·`C4`)로 건너뛴 뒤 뒤따르는 바이트만 본다.
+fn has_kelvin_or_dotted_i(hay: &str) -> bool {
+    let b = hay.as_bytes();
+    let mut from = 0;
+    while let Some(off) = memchr::memchr2(0xE2, 0xC4, &b[from..]) {
+        let i = from + off;
+        let hit = if b[i] == 0xE2 {
+            b[i + 1..].starts_with(&[0x84, 0xAA])
+        } else {
+            b[i + 1..].starts_with(&[0xB0])
+        };
+        if hit {
+            return true;
+        }
+        from = i + 1;
+    }
+    false
 }
 
 /// 대소문자 없는 글자 — 빠른 길 1의 바늘 조건. U+0307(윗점)은 `İ`의 소문자에 나오므로 뺀다.
@@ -172,15 +192,24 @@ fn ascii_contains_ignore_case(hay: &[u8], needle: &[u8]) -> bool {
     if hay.len() < needle.len() {
         return false;
     }
-    let last_start = hay.len() - needle.len();
+    // 맞는 창의 첫 바이트(대·소문자 둘)로만 건너뛰고, 후보에서만 창 전체를 비교한다.
+    let (lo, hi) = (first.to_ascii_lowercase(), first.to_ascii_uppercase());
+    let search_end = hay.len() - needle.len() + 1; // 후보 시작 위치는 이 값 미만
     let mut i = 0;
-    while i <= last_start {
-        if hay[i].eq_ignore_ascii_case(&first)
-            && hay[i..i + needle.len()].eq_ignore_ascii_case(needle)
-        {
+    while i < search_end {
+        let found = if lo == hi {
+            memchr::memchr(lo, &hay[i..search_end])
+        } else {
+            memchr::memchr2(lo, hi, &hay[i..search_end])
+        };
+        let Some(off) = found else {
+            return false;
+        };
+        let at = i + off;
+        if hay[at..at + needle.len()].eq_ignore_ascii_case(needle) {
             return true;
         }
-        i += 1;
+        i = at + 1;
     }
     false
 }
@@ -456,6 +485,160 @@ mod tests {
         assert!(ascii_contains_ignore_case(b"", b""));
         assert!(!ascii_contains_ignore_case(b"ab", b"abc"));
         assert!(ascii_contains_ignore_case("가XyZ".as_bytes(), b"xyz"));
+    }
+
+    /// 옛 구현(글자 하나씩 도는 바이트 루프) — 새 구현과 같은 답인지 대조하는 기준.
+    fn old_ascii_contains_ignore_case(hay: &[u8], needle: &[u8]) -> bool {
+        let Some(&first) = needle.first() else {
+            return true;
+        };
+        if hay.len() < needle.len() {
+            return false;
+        }
+        let last_start = hay.len() - needle.len();
+        let mut i = 0;
+        while i <= last_start {
+            if hay[i].eq_ignore_ascii_case(&first)
+                && hay[i..i + needle.len()].eq_ignore_ascii_case(needle)
+            {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// 새 ASCII 대소문자 무시 검색·켈빈/İ 검사가 옛 구현과 모든 입력에서 같은 답.
+    #[test]
+    fn ascii_search_and_special_scan_match_old() {
+        let pieces = [
+            "a",
+            "A",
+            "k",
+            "K",
+            "\u{212A}",
+            "\u{130}",
+            "i",
+            "I",
+            "한",
+            "글",
+            "0",
+            "9",
+            "-",
+            " ",
+            "é",
+            "Status OK",
+            "status ok",
+            "STATUS",
+            "ok",
+            "OK",
+            "\u{307}",
+            "😀",
+            "ab",
+            "aB",
+            "Ab",
+        ];
+        let needles = [
+            "",
+            "a",
+            "k",
+            "i",
+            "0",
+            "-",
+            " ",
+            "ab",
+            "abab",
+            "status ok",
+            "ok",
+            "status",
+            "k-",
+            "0a",
+            "-a",
+            "9",
+            "tus o",
+            "aa",
+            "aaa",
+            "ka",
+            "ik",
+        ];
+        let mut hays: Vec<String> = vec![String::new()];
+        for a in pieces {
+            for b in pieces {
+                hays.push(format!("{a}{b}"));
+                for c in pieces {
+                    hays.push(format!("{a}{b}{c}"));
+                }
+            }
+        }
+        // 긴 본문: 끝·시작·중간·근접 실패
+        let filler = "한글 본문 가나다 ".repeat(50);
+        for n in ["status ok", "k-", "ab"] {
+            let up = n.to_uppercase();
+            hays.push(format!("{filler}{n}"));
+            hays.push(format!("{filler}{up}"));
+            hays.push(format!("{n}{filler}"));
+            hays.push(format!("{filler}{n}{filler}"));
+            hays.push(format!("{filler}{}", &n[..n.len() - 1]));
+            hays.push(format!("{filler}{}x", &n[..n.len() - 1]));
+            hays.push(format!("{filler}\u{212A}{n}"));
+        }
+        hays.push("aaaaaaaaab".repeat(20));
+        let mut checked = 0usize;
+        for hay in &hays {
+            assert_eq!(
+                has_kelvin_or_dotted_i(hay),
+                hay.contains(['\u{212A}', '\u{130}']),
+                "special {hay:?}"
+            );
+            for needle in needles {
+                assert_eq!(
+                    ascii_contains_ignore_case(hay.as_bytes(), needle.as_bytes()),
+                    old_ascii_contains_ignore_case(hay.as_bytes(), needle.as_bytes()),
+                    "hay={hay:?} needle={needle:?}"
+                );
+                for opts in [IC, BOTH] {
+                    let norm = slow_norm(needle, opts);
+                    assert_eq!(
+                        contains_passes(hay, needle, &norm, opts),
+                        slow_norm(hay, opts).contains(norm.as_str()),
+                        "hay={hay:?} needle={needle:?} opts={opts:?}"
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 100_000, "{checked}");
+    }
+
+    /// 수동 측정(`--ignored --nocapture`): 한글 135,149바이트(끝에 바늘)·ASCII 96,000바이트(바늘 없음).
+    #[test]
+    #[ignore]
+    fn perf_ascii_ignore_case() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        let mut korean = "가나다라 본문 응답 ".repeat(5_000);
+        while korean.len() < 135_149 - 9 {
+            korean.push('x');
+        }
+        korean.push_str("Status OK");
+        let ascii = "abcdefghij klmnop ".repeat(6_000)[..96_000].to_string();
+        for (name, hay) in [("korean135149", &korean), ("ascii96000", &ascii)] {
+            let mut best = f64::MAX;
+            for _ in 0..7 {
+                let reps = 2_000;
+                let t = Instant::now();
+                for _ in 0..reps {
+                    black_box(contains_passes(
+                        black_box(hay),
+                        "status ok",
+                        "status ok",
+                        IC,
+                    ));
+                }
+                best = best.min(t.elapsed().as_secs_f64() * 1e6 / reps as f64);
+            }
+            println!("{name} len={} best_us_per_call={best:.2}", hay.len());
+        }
     }
 
     /// 빠른 길 셋이 `to_lowercase` 길(모니터 규칙)과 모든 조합에서 같은 답인지.
