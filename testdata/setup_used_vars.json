@@ -70,5 +70,17 @@
     "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/{{ a }}/x\" }, assert: [] }\nsteps: []\n",
     "candidates": ["a"],
     "used": ["a"]
+  },
+  {
+    "name": "body_check_value",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/x\" }, assert: [ { body: { path: $.c, op: eq, value: \"{{a}}\" } } ] }\nsteps: []\n",
+    "candidates": ["a", "b"],
+    "used": ["a"]
+  },
+  {
+    "name": "body_check_regex_excluded",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/x\" }, assert: [ { body: { path: $.c, op: matches, value: \"[{{b}}]\" } } ] }\nsteps: []\n",
+    "candidates": ["a", "b"],
+    "used": []
   }
 ]

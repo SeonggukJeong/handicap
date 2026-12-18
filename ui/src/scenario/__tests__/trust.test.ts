@@ -54,13 +54,17 @@ describe("evaluateTrust — 진리표 (spec §5)", () => {
   });
 
   it("행 4: 검증 부분 + C 실패 = caution (행 2와의 차이는 A의 전무/부분뿐)", () => {
-    const r = evaluateTrust(sc({ steps: [step(A, { assert: OK }), step(B, { ...DANGLING, assert: ANY })] }));
+    const r = evaluateTrust(
+      sc({ steps: [step(A, { assert: OK }), step(B, { ...DANGLING, assert: ANY })] }),
+    );
     expect(r.noValidationAtAll).toBe(false);
     expect(r.level).toBe("caution");
   });
 
   it("행 5: 검증 부분 + C 통과/na = caution", () => {
-    expect(evaluateTrust(sc({ steps: [step(A, { assert: OK }), step(B, { assert: ANY })] })).level).toBe("caution");
+    expect(
+      evaluateTrust(sc({ steps: [step(A, { assert: OK }), step(B, { assert: ANY })] })).level,
+    ).toBe("caution");
   });
 
   it("행 6: A 통과 + C 실패 = caution", () => {
@@ -276,7 +280,9 @@ describe("C 모집단 확장 — 선언-충돌 dangling (trust-check-precision U
   });
 
   it("등급 파급(caution→weak): 검증 전무 + 선언-충돌 dangling → 증폭 경유 weak", () => {
-    const r = evaluateTrust(sc({ variables: { tok: "" }, steps: [step(A, { ...DANGLING, assert: ANY })] }));
+    const r = evaluateTrust(
+      sc({ variables: { tok: "" }, steps: [step(A, { ...DANGLING, assert: ANY })] }),
+    );
     expect(r.noValidationAtAll).toBe(true);
     expect(r.level).toBe("weak");
   });
@@ -297,5 +303,22 @@ describe("C 모집단 확장 — 선언-충돌 dangling (trust-check-precision U
     );
     expect(cOf(r).status).toBe("fail");
     expect(cOf(r).count).toBe(1);
+  });
+});
+
+describe("evaluateTrust — A는 본문 검사 줄도 검증으로 센다 (body-check R3)", () => {
+  const a = (r: ReturnType<typeof evaluateTrust>) =>
+    r.checks.find((c) => c.id === "response_validation")!;
+  const BODY = { kind: "body", op: "not_contains", value: "Exception" };
+
+  it("[any, body] 스텝 → A 통과, 검증 전무 아님", () => {
+    const r = evaluateTrust(sc({ steps: [step(A, { assert: [...ANY, BODY] })] }));
+    expect(a(r).status).toBe("pass");
+    expect(r.noValidationAtAll).toBe(false);
+  });
+
+  it("[any] 스텝 → A 실패", () => {
+    const r = evaluateTrust(sc({ steps: [step(A, { assert: ANY })] }));
+    expect(a(r).status).toBe("fail");
   });
 });

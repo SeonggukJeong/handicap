@@ -204,7 +204,7 @@ mod tests {
     fn used_names_match_shared_table() {
         let raw = include_str!("../../../testdata/setup_used_vars.json");
         let cases: Vec<Case> = serde_json::from_str(raw).unwrap();
-        assert_eq!(cases.len(), 12);
+        assert_eq!(cases.len(), 14);
         for c in cases {
             let sc = Scenario::from_yaml(&c.scenario_yaml).unwrap_or_else(|_| panic!("{}", c.name));
             let got: Vec<String> = setup_used_names(&sc, &c.candidates).into_iter().collect();

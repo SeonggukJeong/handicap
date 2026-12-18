@@ -335,3 +335,95 @@ describe("useScenarioEditor — parallel addBranch", () => {
     expect(step.branches[2].name).toBe("branch4");
   });
 });
+
+describe("본문 검사 줄 store 액션·초안 (body-check A1)", () => {
+  const ID = "01HX0000000000000000000001";
+  const ID2 = "01HX0000000000000000000002";
+  const TWO = `version: 1
+name: "demo"
+cookie_jar: auto
+variables: {}
+steps:
+  - id: "${ID}"
+    name: "a"
+    type: http
+    request:
+      method: GET
+      url: "http://h/a"
+    assert:
+      - status: 200
+  - id: "${ID2}"
+    name: "b"
+    type: http
+    request:
+      method: GET
+      url: "http://h/b"
+`;
+  const st = () => useScenarioEditor.getState();
+  const firstAssert = () => {
+    const s = st().model!.steps[0];
+    if (s.type !== "http") throw new Error("expected http");
+    return s.assert;
+  };
+  const bad = { kind: "body" as const, op: "matches" as const, value: "(?=a)" };
+  const good = { kind: "body" as const, op: "contains" as const, value: "ok" };
+
+  beforeEach(() => {
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+    st().loadFromString(TWO);
+    expect(st().model).not.toBeNull();
+  });
+
+  it("setStepBodyCheck·setStepStatusLines가 문서를 고친다", () => {
+    st().setStepBodyCheck(ID, 0, good);
+    expect(firstAssert()).toEqual([{ kind: "status", codes: [200] }, good]);
+    st().setStepStatusLines(ID, []);
+    expect(firstAssert()).toEqual([good]);
+    st().setStepBodyCheck(ID, 0, null);
+    expect(firstAssert()).toEqual([]);
+  });
+
+  it("초안: setBodyDraft 후 bodyDraftIssues() 1, 올바른 초안은 세지 않는다, null이면 지운다", () => {
+    expect(st().bodyDraftIssues()).toBe(0);
+    st().setBodyDraft(ID, 0, bad);
+    expect(st().bodyDrafts[`${ID}:0`]).toEqual(bad);
+    expect(st().bodyDraftIssues()).toBe(1);
+    st().setBodyDraft(ID2, 0, good);
+    expect(st().bodyDraftIssues()).toBe(1);
+    st().setBodyDraft(ID, 0, null);
+    expect(st().bodyDraftIssues()).toBe(0);
+    expect(st().bodyDrafts[`${ID}:0`]).toBeUndefined();
+  });
+
+  it("YAML 패널에서 그 스텝의 assert를 바꾸면 그 스텝 초안만 사라진다", () => {
+    st().setBodyDraft(ID, 1, bad);
+    st().setBodyDraft(ID2, 0, bad);
+    st().setPendingYamlText(
+      st().yamlText.replace(
+        "      - status: 200",
+        "      - status: 200\n      - body: { op: empty }",
+      ),
+    );
+    st().commitPendingYaml();
+    expect(st().yamlError).toBeNull();
+    expect(st().bodyDrafts[`${ID}:1`]).toBeUndefined();
+    expect(st().bodyDrafts[`${ID2}:0`]).toEqual(bad);
+    expect(st().bodyDraftIssues()).toBe(1);
+  });
+
+  it("YAML 패널에서 다른 곳만 바꾸면 초안은 남는다", () => {
+    st().setBodyDraft(ID, 1, bad);
+    st().setPendingYamlText(st().yamlText.replace('name: "demo"', 'name: "demo2"'));
+    st().commitPendingYaml();
+    expect(st().bodyDrafts[`${ID}:1`]).toEqual(bad);
+  });
+
+  it("스텝이 지워지면 그 스텝 초안을 버린다 · loadFromString은 모두 버린다", () => {
+    st().setBodyDraft(ID, 0, bad);
+    st().setBodyDraft(ID2, 0, bad);
+    st().removeStep(ID2);
+    expect(Object.keys(st().bodyDrafts)).toEqual([`${ID}:0`]);
+    st().loadFromString(TWO);
+    expect(st().bodyDrafts).toEqual({});
+  });
+});

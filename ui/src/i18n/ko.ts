@@ -757,6 +757,32 @@ export const ko = {
         : `${codes[0]}, ${codes[1]} 외 ${codes.length - 2}개만 통과`,
     assertHeadAny: "상태 코드를 보지 않음",
     assertHeadMulti: "확인 필요",
+    assertHeadBody: (n: number) => `본문 검사 ${n}개`,
+    assertHeadWithBody: (status: string, n: number) => `${status} · 본문 검사 ${n}개`,
+    // 본문 검사 줄 문제(엔진 `checks::prepare` 사유와 같은 말 — 서버 400 글과 맞춘다).
+    bodyCheckIssue: {
+      fixed: {
+        target_op: "이 비교는 본문 전체에 쓸 수 없습니다 — JSON 경로를 적으세요",
+        value_required: "값이 필요합니다",
+        value_forbidden: "이 비교에는 값을 적지 않습니다",
+        value_shape: "목록 중 하나·목록에 없음은 목록으로, 나머지는 글자 하나로 적습니다",
+        value_quote: '값을 따옴표로 감싸세요(예: "0001")',
+        ignore_case_na: "이 비교에는 「대소문자 무시」를 쓸 수 없습니다",
+        trim_na: "이 비교에는 「앞뒤 공백 무시」를 쓸 수 없습니다",
+        path_syntax:
+          "이 JSON 경로는 읽을 수 없거나 쓸 수 없는 문법입니다($로 시작 · 필터·여러 선택·`..` 두 번 이상은 쓸 수 없습니다)",
+        contains_empty: "「포함」·「포함하지 않음」의 값은 비울 수 없습니다",
+        regex_lookaround:
+          "이 정규식은 쓸 수 없습니다 — 앞뒤 살피기(`(?=`·`(?!`)는 지원하지 않습니다.",
+        regex_backref: "이 정규식은 쓸 수 없습니다 — 역참조(`\\1`)는 지원하지 않습니다.",
+        order_not_number: "크다·작다 비교의 값은 숫자여야 합니다",
+      },
+      pathLen: (max: number) => `JSON 경로는 1–${max}자여야 합니다`,
+      valueLen: (max: number) => `값은 ${max.toLocaleString("en-US")}자까지입니다`,
+      listLen: (max: number) => `목록은 1–${max}개여야 합니다`,
+      regexLen: (max: number) => `정규식은 ${max.toLocaleString("en-US")}자까지입니다`,
+      tooMany: (max: number) => `본문 검사는 스텝마다 ${max}줄까지입니다`,
+    },
     assertMultiFails: (k: number, labels: string) =>
       `상태 코드 검사가 ${k}줄입니다(${labels}). 줄을 모두 만족해야 통과라서 이 스텝은 항상 실패합니다.`,
     assertMultiPassing: (k: number, labels: string, codes: ReadonlyArray<number>) =>
@@ -1045,6 +1071,7 @@ export const ko = {
       `${path}: 기본값에는 {{변수}}나 ${"${ENV}"}를 적을 수 없습니다`,
     gateExtractDefaultLong: (path: string) => `${path}: 기본값은 256자까지입니다`,
     gateExtractDefaultControl: (path: string) => `${path}: 기본값에는 제어 문자를 적을 수 없습니다`,
+    gateBodyCheck: (path: string, reason: string) => `${path}: 본문 검사 — ${reason}`,
     // ── Inspector 필드 라벨 ──
     fieldName: "이름",
     fieldMethod: "메서드",

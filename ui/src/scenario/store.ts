@@ -4,6 +4,8 @@ import { Document } from "yaml";
 import {
   type Extract,
   type Assertion,
+  type BodyLine,
+  type StatusLine,
   type Scenario,
   type Condition,
   type ThinkTime,
@@ -17,6 +19,7 @@ import {
 import { newStepId } from "./ulid";
 import { applyEdit, parseScenarioDoc, serializeDoc, type Edit, type BranchSel } from "./yamlDoc";
 import type { GenSpec } from "./genVars";
+import { bodyCheckIssue, bodyLines } from "./bodyCheck";
 import {
   collectProducedVars,
   collectNamespacedProducers,
@@ -51,6 +54,11 @@ export interface ScenarioEditorState {
    *  기반 신뢰 배지(Task 5)가 이 값을 dep에 넣어 재선택 없이 재조회한다(localStorage
    *  write는 React를 통지하지 않으므로 반응성은 이 카운터가 대신 짊어진다). */
   testRunEpoch: number;
+  /** 본문 검사 줄 초안(YAML에 아직 쓰지 않은 편집) — 키 `${stepId}:${index}`(index = 그 스텝 본문
+   *  줄 중 0부터, 새 줄은 본문 줄 개수). 화면은 초안이 올바를 때만 `setStepBodyCheck`로 쓴다.
+   *  `loadFromString`은 모두, YAML 패널 편집은 그 스텝의 본문 줄이 바뀐 초안을, 스텝이 지워지면
+   *  그 스텝 초안을 버린다. */
+  bodyDrafts: Record<string, BodyLine>;
 
   loadFromString(yaml: string): void;
   resetEmpty(): void;
@@ -106,6 +114,14 @@ export interface ScenarioEditorState {
   moveStepToSection(stepId: string, to: "setup" | "steps"): void;
   setStepField(stepId: string, path: ReadonlyArray<string>, value: unknown): void;
   setStepAssert(stepId: string, asserts: ReadonlyArray<Assertion>): void;
+  /** 상태 코드 줄만 바꾼다 — 본문 검사 줄 노드(주석 포함)는 그대로. */
+  setStepStatusLines(stepId: string, lines: ReadonlyArray<StatusLine>): void;
+  /** 본문 검사 줄 `index`번째를 쓰거나(`index === 개수`면 덧붙임) `null`이면 지운다. */
+  setStepBodyCheck(stepId: string, index: number, line: BodyLine | null): void;
+  /** 초안을 두거나(`null`이면) 지운다. */
+  setBodyDraft(stepId: string, index: number, line: BodyLine | null): void;
+  /** 문제가 있는 초안 수 — 0보다 크면 저장·실행을 막는다. */
+  bodyDraftIssues(): number;
   setStepExtract(stepId: string, extract: ReadonlyArray<Extract>): void;
   /** Append one extract to an http step (response-based extract authoring).
    *  Commits any pending Monaco buffer first; no-ops if the buffer is unparseable
@@ -139,6 +155,7 @@ const INITIAL: Pick<
   | "pendingYamlText"
   | "renameEpoch"
   | "testRunEpoch"
+  | "bodyDrafts"
 > = {
   doc: null,
   model: null,
@@ -148,6 +165,7 @@ const INITIAL: Pick<
   pendingYamlText: null,
   renameEpoch: 0,
   testRunEpoch: 0,
+  bodyDrafts: {},
 };
 
 export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
@@ -163,6 +181,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
         yamlError: result.error,
         selectedStepId: null,
         pendingYamlText: null,
+        bodyDrafts: {},
       });
       return;
     }
@@ -173,6 +192,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       yamlError: null,
       selectedStepId: null,
       pendingYamlText: null,
+      bodyDrafts: {},
     });
   },
 
@@ -427,6 +447,22 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
   setStepAssert(stepId, asserts) {
     dispatch(set, get, { type: "setStepAssert", stepId, asserts });
   },
+  setStepStatusLines(stepId, lines) {
+    dispatch(set, get, { type: "setStepStatusLines", stepId, lines });
+  },
+  setStepBodyCheck(stepId, index, line) {
+    dispatch(set, get, { type: "setStepBodyCheck", stepId, index, line });
+  },
+  setBodyDraft(stepId, index, line) {
+    const key = draftKey(stepId, index);
+    const next = { ...get().bodyDrafts };
+    if (line === null) delete next[key];
+    else next[key] = line;
+    set({ bodyDrafts: next });
+  },
+  bodyDraftIssues() {
+    return Object.values(get().bodyDrafts).filter((d) => bodyCheckIssue(d) !== null).length;
+  },
   setStepExtract(stepId, extract) {
     dispatch(set, get, { type: "setStepExtract", stepId, extract });
   },
@@ -483,6 +519,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       yamlText: serializeDoc(result.doc),
       yamlError: null,
       pendingYamlText: null,
+      bodyDrafts: pruneBodyDrafts(get().bodyDrafts, get().model, result.model, true),
     });
   },
   clearPendingYaml() {
@@ -513,7 +550,38 @@ function dispatch(
     model: reparsed.model,
     yamlText: serializeDoc(reparsed.doc),
     yamlError: null,
+    bodyDrafts: pruneBodyDrafts(get().bodyDrafts, get().model, reparsed.model, false),
   });
+}
+
+function draftKey(stepId: string, index: number): string {
+  return `${stepId}:${index}`;
+}
+
+/** 초안 버리기: 스텝이 없어진 초안은 늘, `linesChanged`면 그 스텝 본문 줄이 바뀐 초안도.
+ *  키는 `${stepId}:${index}` — ULID에는 `:`가 없어 마지막 `:` 앞이 스텝 id다. */
+function pruneBodyDrafts(
+  drafts: Record<string, BodyLine>,
+  prev: Scenario | null,
+  next: Scenario,
+  linesChanged: boolean,
+): Record<string, BodyLine> {
+  const keys = Object.keys(drafts);
+  if (keys.length === 0) return drafts;
+  const linesOf = (m: Scenario | null, id: string): string | null => {
+    const s = m ? findStepById(allSteps(m), id) : null;
+    return s && s.type === "http" ? JSON.stringify(bodyLines(s.assert)) : null;
+  };
+  const out: Record<string, BodyLine> = {};
+  let dropped = false;
+  for (const key of keys) {
+    const id = key.slice(0, key.lastIndexOf(":"));
+    const now = linesOf(next, id);
+    const keep = now !== null && (!linesChanged || linesOf(prev, id) === now);
+    if (keep) out[key] = drafts[key];
+    else dropped = true;
+  }
+  return dropped ? out : drafts;
 }
 
 // Zustand v5 does not expose getInitialState() out of the box.
@@ -566,6 +634,10 @@ const actions = (() => {
     moveStepToSection: s.moveStepToSection,
     setStepField: s.setStepField,
     setStepAssert: s.setStepAssert,
+    setStepStatusLines: s.setStepStatusLines,
+    setStepBodyCheck: s.setStepBodyCheck,
+    setBodyDraft: s.setBodyDraft,
+    bodyDraftIssues: s.bodyDraftIssues,
     setStepExtract: s.setStepExtract,
     addStepExtract: s.addStepExtract,
     insertTemplateSteps: s.insertTemplateSteps,

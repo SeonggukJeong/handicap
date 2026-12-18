@@ -1,6 +1,7 @@
 import { flowTokenRegex, PURE_FLOW } from "./cast";
 import { splitFlowToken } from "./flowToken";
 import { setupSteps, type HttpStep, type Scenario } from "./model";
+import { bodyCheckTemplateTexts } from "./bodyCheck";
 
 /**
  * 준비 스텝이 `{{이름}}`으로 부르는 변수 이름 — 엔진 `setup_bundle::setup_used_names`
@@ -24,7 +25,7 @@ export function setupUsedVars(scenario: Scenario): string[] {
 }
 
 /**
- * 준비 요청이 템플릿으로 렌더되는 글자 — `plain`(url·헤더 값·form 값·raw)과 JSON 본문의 문자열 잎.
+ * 준비 요청이 템플릿으로 렌더되는 글자 — `plain`(url·헤더 값·form 값·raw·본문 검사 값)과 JSON 본문의 문자열 잎.
  * 변수 이름 판정과 `${vu_id}` 검사가 둘 다 이 한 곳을 쓴다(새 렌더 필드는 여기에만 더한다).
  */
 export function setupRequestTexts(step: HttpStep): { plain: string[]; jsonLeaves: string[] } {
@@ -35,6 +36,8 @@ export function setupRequestTexts(step: HttpStep): { plain: string[]; jsonLeaves
   if (b?.kind === "form") plain.push(...Object.values(b.value));
   else if (b?.kind === "raw") plain.push(b.value);
   else if (b?.kind === "json") jsonLeaves(b.value, leaves);
+  // 본문 검사 값(정규식 제외)도 렌더된다 — 엔진 `request_flow_refs`와 짝(body-check A1).
+  plain.push(...bodyCheckTemplateTexts(step.assert));
   return { plain, jsonLeaves: leaves };
 }
 

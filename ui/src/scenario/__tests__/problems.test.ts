@@ -3,6 +3,7 @@ import { ko } from "../../i18n/ko";
 import type { Step } from "../model";
 import { collectProblems, formatGateMessages, normalizeList } from "../problems";
 import { parseScenarioDoc } from "../yamlDoc";
+import { bodyCheckIssueText } from "../bodyCheck";
 
 const ULID_A = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
 const ULID_B = "01ARZ3NDEKTSV4RRFFQ69G5FA2";
@@ -496,5 +497,38 @@ steps:
         default: ${lit}
 `);
     expect(formatGateMessages(err)).toContain(ko.editor[key]("steps.0.extract.0.default"));
+  });
+});
+
+describe("본문 검사 게이트 글 (body-check A1)", () => {
+  it("손-세그먼트: body check: <code> → 한국어 사유", () => {
+    expect(formatGateMessages("steps.0.assert.1: body check: value_quote")).toEqual([
+      ko.editor.gateBodyCheck("steps.0.assert.1", bodyCheckIssueText("value_quote")),
+    ]);
+    expect(formatGateMessages("steps.0.assert.1: body check: value_quote")[0]).toBe(
+      'steps.0.assert.1: 본문 검사 — 값을 따옴표로 감싸세요(예: "0001")',
+    );
+    // 모르는 코드는 원문 그대로(영어 fallback 보존).
+    expect(formatGateMessages("x: body check: bogus")).toEqual(["x: body check: bogus"]);
+  });
+
+  it("실-Zod: 정규식 앞뒤 살피기", () => {
+    const parsed = parseScenarioDoc(`version: 1
+name: s
+steps:
+  - type: http
+    id: ${ULID_A}
+    name: x
+    request:
+      method: GET
+      url: "http://h/"
+    assert:
+      - status: 200
+      - body: { op: matches, value: "(?=a)" }
+`);
+    if (!("error" in parsed)) throw new Error("fixture must fail to parse");
+    expect(formatGateMessages(parsed.error)).toContain(
+      ko.editor.gateBodyCheck("steps.0.assert.1", bodyCheckIssueText("regex_lookaround")),
+    );
   });
 });

@@ -81,3 +81,39 @@ describe("assertHeadHint — 응답 검증 구획 머리 덧글", () => {
     expect(assertHeadHint([one(200), one(201)])).toEqual({ text: "확인 필요", tone: "warn" });
   });
 });
+
+describe("상태 코드 규칙은 상태 코드 줄만 본다 (body-check R3)", () => {
+  const body: Assertion = { kind: "body", op: "not_contains", value: "Exception" };
+
+  it("[body] → default", () => {
+    expect(statusMode([body])).toEqual({ kind: "default" });
+    expect(statusUnchecked([body])).toBe(false);
+    expect(passingCodes([body])).toBe("any");
+    expect(mergeStatusLines([body])).toEqual([]);
+  });
+
+  it("[status 200, body] → codes [200]", () => {
+    expect(statusMode([one(200), body])).toEqual({ kind: "codes", codes: [200] });
+    expect(statusMode([body, one(200)])).toEqual({ kind: "codes", codes: [200] });
+    expect(passingCodes([body, one(200, 409)])).toEqual([200, 409]);
+    expect(mergeStatusLines([one(200), body, one(201)])).toEqual([one(200, 201)]);
+  });
+
+  it("[any, body] → any · statusUnchecked 참", () => {
+    expect(statusMode([any, body])).toEqual({ kind: "any" });
+    expect(statusUnchecked([any, body])).toBe(true);
+    expect(statusMode([any, any, body])).toEqual({ kind: "multi", lines: [any, any] });
+  });
+
+  it("머리 덧글에 본문 검사 개수", () => {
+    expect(assertHeadHint([body, body, body])).toEqual({ text: "본문 검사 3개", tone: "muted" });
+    expect(assertHeadHint([one(200, 409), body])).toEqual({
+      text: "200, 409만 통과 · 본문 검사 1개",
+      tone: "muted",
+    });
+    expect(assertHeadHint([any, body, body])).toEqual({
+      text: "상태 코드를 보지 않음 · 본문 검사 2개",
+      tone: "warn",
+    });
+  });
+});

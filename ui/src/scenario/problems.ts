@@ -1,5 +1,6 @@
 import { ko } from "../i18n/ko";
 import { flattenHttpSteps, type HttpStep, type Step } from "./model";
+import { bodyCheckIssueText, isBodyCheckIssue } from "./bodyCheck";
 
 /** 배너 한 줄 (spec §5.4). step 항목 = 모델-가용(클릭 시 해당 스텝 선택),
  *  gate 항목 = YAML 파싱/Zod 게이트 실패(모델 stale — 스텝 선택 비활성). */
@@ -134,5 +135,7 @@ function formatSegment(seg: string): string {
   if (m) return ko.editor.gateExtractDefaultLong(m[1]);
   m = /^(.+): default must not contain control characters$/.exec(seg);
   if (m) return ko.editor.gateExtractDefaultControl(m[1]);
+  m = /^(.+): body check: ([a-z_]+)$/.exec(seg);
+  if (m && isBodyCheckIssue(m[2])) return ko.editor.gateBodyCheck(m[1], bodyCheckIssueText(m[2]));
   return seg;
 }

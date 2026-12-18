@@ -25,7 +25,7 @@ describe("setupUsedVars", () => {
         "utf8",
       ),
     );
-    expect(cases).toHaveLength(12);
+    expect(cases).toHaveLength(14);
     for (const c of cases) {
       const r = parseScenarioDoc(c.scenario_yaml);
       expect("model" in r, `parse ${c.name}`).toBe(true);

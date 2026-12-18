@@ -215,9 +215,16 @@ function httpStepToYaml(st: HttpStep): Record<string, unknown> {
       url: st.request.url,
       headers: st.request.headers ?? {},
     },
-    assert: st.assert.map((a) => ({
-      status: a.kind === "status_any" ? "any" : a.codes.length === 1 ? a.codes[0] : a.codes,
-    })),
+    assert: st.assert.map((a) => {
+      if (a.kind === "body") {
+        const rest: Record<string, unknown> = { ...a };
+        delete rest.kind;
+        return { body: rest };
+      }
+      return {
+        status: a.kind === "status_any" ? "any" : a.codes.length === 1 ? a.codes[0] : a.codes,
+      };
+    }),
   };
   if (st.extract && st.extract.length > 0) {
     out.extract = st.extract.map((e) => {

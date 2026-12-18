@@ -1,5 +1,6 @@
 import { allSteps, flattenHttpSteps, type Scenario } from "./model";
 import { statusUnchecked } from "./statusMode";
+import { bodyLines } from "./bodyCheck";
 import { undefinedVarRefs } from "./scanVars";
 import { buildVarRows } from "./varRows";
 
@@ -57,9 +58,12 @@ export function isTrustApplicable(scenario: Scenario): boolean {
 export function evaluateTrust(scenario: Scenario): TrustReport {
   const https = flattenHttpSteps(allSteps(scenario));
 
-  // A — 상태 코드를 보지 않는(`status_any`뿐인) http 스텝이 하나라도 있으면 실패.
+  // A — 상태 코드를 보지 않고(`status_any`뿐) 본문 검사 줄도 없는 http 스텝이 하나라도 있으면 실패.
   // 검사 줄이 없는 스텝은 4xx·5xx를 오류로 잡으니 통과다(엔진 `status_unchecked`와 같은 판정).
-  const unchecked = https.filter((s) => statusUnchecked(s.assert));
+  // 본문 검사 줄이 있으면 응답을 본문으로 검증하는 스텝이다(body-check R3 — 「검증 없음」만 바뀐다).
+  const unchecked = https.filter(
+    (s) => statusUnchecked(s.assert) && bodyLines(s.assert).length === 0,
+  );
   const a: TrustCheck =
     https.length === 0
       ? { id: "response_validation", status: "na", steps: [], count: 0, vars: [] }

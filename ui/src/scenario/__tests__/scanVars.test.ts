@@ -1553,3 +1553,73 @@ describe("조건 반복(loop while)의 변수 참조 (loop-do-while T7)", () => 
     expect(idx.get("b")).toEqual(["01HX0000000000000000000090"]);
   });
 });
+
+describe("본문 검사 값의 변수 참조 (body-check A1 R1)", () => {
+  const S = "01HX00000000000000000000B";
+  const mkSc = (over: Record<string, unknown>): Scenario =>
+    ScenarioModel.parse({ version: 1, name: "t", cookie_jar: "auto", variables: {}, ...over });
+  const http = (id: string, asserts: unknown[]) => ({
+    id,
+    name: "s",
+    type: "http",
+    request: { method: "GET", url: "https://e.test/a", headers: {} },
+    assert: asserts,
+    extract: [],
+  });
+  const eqTok = { kind: "body", path: "$.t", op: "eq", value: "{{tok}}" };
+  const oneOf = { kind: "body", path: "$.c", op: "one_of", value: ["{{a}}", "x"] };
+  const regex = { kind: "body", op: "matches", value: "{{tok}}" };
+  const env = { kind: "body", op: "contains", value: "${HOST}" };
+
+  it("본문 줄 값 {{tok}}는 undefinedVarRefs에 잡히고, matches 값은 안 잡힌다", () => {
+    expect(undefinedVarRefs(mkSc({ steps: [http(`${S}1`, [eqTok])] })).has("tok")).toBe(true);
+    expect(undefinedVarRefs(mkSc({ steps: [http(`${S}1`, [regex])] })).has("tok")).toBe(false);
+  });
+
+  it("본문 줄 값은 너그러운 렌더 → hasStrictRef=false", () => {
+    const undef = undefinedVarRefs(mkSc({ steps: [http(`${S}1`, [eqTok])] }));
+    expect(undef.get("tok")?.hasStrictRef).toBe(false);
+  });
+
+  it("요청과 본문 줄에 같은 이름 → 스텝 한 번, strict", () => {
+    const step = {
+      ...http(`${S}1`, [eqTok]),
+      request: { method: "GET", url: "https://e.test/{{tok}}", headers: {} },
+    };
+    const undef = undefinedVarRefs(mkSc({ steps: [step] }));
+    expect(undef.get("tok")?.stepIds).toEqual([`${S}1`]);
+    expect(undef.get("tok")?.hasStrictRef).toBe(true);
+    const setup = undefinedVarRefs(
+      mkSc({ setup: { steps: [{ ...step, id: `${S}2` }] }, steps: [] }),
+    );
+    expect(setup.get("tok")?.stepIds).toEqual([`${S}2`]);
+  });
+
+  it("목록 원소도 훑는다 · 준비 스텝도", () => {
+    expect(undefinedVarRefs(mkSc({ steps: [http(`${S}1`, [oneOf])] })).has("a")).toBe(true);
+    const setup = undefinedVarRefs(mkSc({ setup: { steps: [http(`${S}2`, [eqTok])] }, steps: [] }));
+    expect(setup.get("tok")?.stepIds).toEqual([`${S}2`]);
+    expect(setup.get("tok")?.hasStrictRef).toBe(false);
+  });
+
+  it("scanFlowVars·buildVarRefIndex·collectBranchInternalRefs도 같은 자리를 훑는다", () => {
+    const sc = mkSc({ steps: [http(`${S}1`, [eqTok, oneOf, regex])] });
+    expect([...scanFlowVars(sc)].sort()).toEqual(["a", "tok"]);
+    expect(buildVarRefIndex(sc).get("tok")).toEqual([`${S}1`]);
+    const par = mkSc({
+      steps: [
+        {
+          id: `${S}3`,
+          name: "p",
+          type: "parallel",
+          branches: [{ name: "B", steps: [http(`${S}4`, [eqTok])] }],
+        },
+      ],
+    });
+    expect(collectBranchInternalRefs(par).get("B.tok")).toEqual([`${S}4`]);
+  });
+
+  it("scanEnvVars도 본문 줄 값을 훑는다", () => {
+    expect(scanEnvVars(mkSc({ steps: [http(`${S}1`, [env])] })).has("HOST")).toBe(true);
+  });
+});

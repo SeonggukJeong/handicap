@@ -19,6 +19,8 @@ import {
   type Condition,
   type Extract,
   type Assertion,
+  type BodyLine,
+  type StatusLine,
   type ThinkTime,
 } from "./model";
 import { CAST_KEYWORDS } from "./cast";
@@ -90,6 +92,19 @@ export type Edit =
       type: "setStepAssert";
       stepId: string;
       asserts: ReadonlyArray<Assertion>;
+    }
+  | {
+      /** 상태 코드 줄 노드만 지우고 새 상태 줄을 맨 앞에 넣는다. 본문 줄 노드(주석 포함)는 그대로. */
+      type: "setStepStatusLines";
+      stepId: string;
+      lines: ReadonlyArray<StatusLine>;
+    }
+  | {
+      /** 본문 줄 중 `index`(0부터)번째 노드만 새 노드로(`null`이면 삭제, `index === 개수`면 맨 뒤에 붙임). */
+      type: "setStepBodyCheck";
+      stepId: string;
+      index: number;
+      line: BodyLine | null;
     }
   | {
       type: "setStepExtract";
@@ -595,19 +610,51 @@ export function applyEdit(doc: Document, edit: Edit): void {
     case "setStepAssert": {
       const path = findStepPath(doc, edit.stepId);
       if (path === null) return;
-      const arr = edit.asserts.map((a) => ({
-        status: a.kind === "status_any" ? "any" : a.codes.length === 1 ? a.codes[0] : a.codes,
-      }));
-      const node = doc.createNode(arr);
-      if (isSeq(node)) {
-        node.items.forEach((item, i) => {
-          const a = edit.asserts[i];
-          if (!isMap(item) || a.kind !== "status" || a.codes.length === 1) return;
-          const list = item.get("status", true);
-          if (isSeq(list)) list.flow = true;
-        });
+      doc.setIn([...path, "assert"], statusSeqNode(doc, edit.asserts.filter(isStatusLine)));
+      return;
+    }
+    case "setStepStatusLines": {
+      const path = findStepPath(doc, edit.stepId);
+      if (path === null) return;
+      const cur = doc.getIn([...path, "assert"], true);
+      // 본문 줄이 없으면 옛 setStepAssert와 바이트 같게 통째로 쓴다(R1).
+      if (!isSeq(cur) || !cur.items.some(isBodyNode)) {
+        doc.setIn([...path, "assert"], statusSeqNode(doc, edit.lines));
+        return;
       }
-      doc.setIn([...path, "assert"], node);
+      cur.items = [
+        ...edit.lines.map((l) => statusItemNode(doc, l)),
+        ...cur.items.filter((it) => !isStatusNode(it)),
+      ];
+      return;
+    }
+    case "setStepBodyCheck": {
+      const path = findStepPath(doc, edit.stepId);
+      if (path === null) return;
+      let seq = doc.getIn([...path, "assert"], true);
+      if (!isSeq(seq)) {
+        if (edit.line === null) return;
+        doc.setIn([...path, "assert"], new YAMLSeq());
+        seq = doc.getIn([...path, "assert"], true);
+        if (!isSeq(seq)) return;
+      }
+      const at: number[] = [];
+      seq.items.forEach((it, i) => {
+        if (isBodyNode(it)) at.push(i);
+      });
+      if (edit.index < 0 || edit.index > at.length) return;
+      if (edit.line === null) {
+        if (edit.index < at.length) seq.items.splice(at[edit.index], 1);
+        return;
+      }
+      const node = bodyCheckNode(edit.line);
+      if (edit.index < at.length) {
+        seq.items[at[edit.index]] = node;
+      } else {
+        // flow 꼴(`assert: []`·`assert: [ { status: 200 } ]`)에 줄을 더하면 블록 꼴로.
+        seq.flow = false;
+        seq.items.push(node);
+      }
       return;
     }
     case "setStepExtract": {
@@ -729,6 +776,72 @@ export function applyEdit(doc: Document, edit: Edit): void {
       return;
     }
   }
+}
+
+const isStatusLine = (a: Assertion): a is StatusLine => a.kind !== "body";
+const isStatusNode = (n: unknown): boolean => isMap(n) && n.has("status");
+const isBodyNode = (n: unknown): boolean => isMap(n) && n.has("body");
+
+/** 상태 코드 줄 하나의 노드 — 코드 하나는 숫자, 여럿은 flow 목록, any는 평문. */
+function statusItemNode(doc: Document, l: StatusLine): Node {
+  const node = doc.createNode({
+    status: l.kind === "status_any" ? "any" : l.codes.length === 1 ? l.codes[0] : l.codes,
+  });
+  if (l.kind === "status" && l.codes.length > 1 && isMap(node)) {
+    const list = node.get("status", true);
+    if (isSeq(list)) list.flow = true;
+  }
+  return node;
+}
+
+/** `assert` 목록 통째(상태 줄만) — 옛 setStepAssert 그대로의 노드. */
+function statusSeqNode(doc: Document, lines: ReadonlyArray<StatusLine>): Node {
+  const arr = lines.map((a) => ({
+    status: a.kind === "status_any" ? "any" : a.codes.length === 1 ? a.codes[0] : a.codes,
+  }));
+  const node = doc.createNode(arr);
+  if (isSeq(node)) {
+    node.items.forEach((item, i) => {
+      const a = lines[i];
+      if (!isMap(item) || a.kind !== "status" || a.codes.length === 1) return;
+      const list = item.get("status", true);
+      if (isSeq(list)) list.flow = true;
+    });
+  }
+  return node;
+}
+
+function quoted(text: string): Scalar {
+  const s = new Scalar(text);
+  s.type = Scalar.QUOTE_DOUBLE;
+  return s;
+}
+
+/** 본문 줄 노드: 블록 항목 `body:` 아래 flow map. 키 순서 path, op, value, ignore_case, trim.
+ *  값 글자는 늘 큰따옴표(UI `yaml`은 따옴표 없는 `0001`을 숫자로 읽는다), 경로는 `$`·`.`·낱말
+ *  글자뿐이면 평문, 아니면 큰따옴표. `false`·빈 경로는 쓰지 않는다. */
+function bodyCheckNode(line: BodyLine): YAMLMap {
+  const inner = new YAMLMap();
+  inner.flow = true;
+  if (line.path !== undefined && line.path !== "") {
+    inner.set("path", /^\$[.\w]*$/.test(line.path) ? plainScalar(line.path) : quoted(line.path));
+  }
+  inner.set("op", plainScalar(line.op));
+  const value = (v: unknown): unknown =>
+    typeof v === "string" ? quoted(v) : typeof v === "number" ? quoted(String(v)) : v;
+  if (Array.isArray(line.value)) {
+    const list = new YAMLSeq();
+    list.flow = true;
+    list.items = line.value.map(value);
+    inner.set("value", list);
+  } else if (line.value !== undefined) {
+    inner.set("value", value(line.value));
+  }
+  if (line.ignore_case === true) inner.set("ignore_case", true);
+  if (line.trim === true) inner.set("trim", true);
+  const outer = new YAMLMap();
+  outer.set("body", inner);
+  return outer;
 }
 
 /** Create a PLAIN (unquoted) scalar to avoid inheriting the original node's quote style. */
@@ -1042,9 +1155,26 @@ function normalizeBody(b: unknown): unknown {
   return b;
 }
 
+// 크다·작다 비교만 숫자 값을 받는다 — 그 글자로 담는다(엔진 `value_text`와 같다).
+const ORDER_OPS = new Set(["gt", "gte", "lt", "lte"]);
+
 function normalizeAssertion(a: unknown): unknown {
   if (typeof a !== "object" || a === null) return a;
   const src = a as Record<string, unknown>;
+  if ("body" in src) {
+    const b = src.body;
+    if (typeof b !== "object" || b === null || Array.isArray(b)) return { kind: "body" };
+    const { kind, ...rest } = b as Record<string, unknown>;
+    const out: Record<string, unknown> = { kind: "body", ...rest };
+    // 엔진은 `kind` 키를 모른다 — 조용히 먹지 말고 모르는 키로 드러낸다.
+    if (kind !== undefined) out["body.kind"] = kind;
+    if (ORDER_OPS.has(String(rest.op))) {
+      const num = (v: unknown): unknown => (typeof v === "number" ? String(v) : v);
+      out.value = Array.isArray(rest.value) ? rest.value.map(num) : num(rest.value);
+      if (!("value" in rest)) delete out.value;
+    }
+    return out;
+  }
   if ("status" in src) {
     const s = src.status;
     if (s === "any") return { kind: "status_any" };

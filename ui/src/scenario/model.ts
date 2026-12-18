@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { jsonBodyCastErrors } from "./cast";
 import { GenSpecModel } from "./genVars";
+import { BODY_CHECK_LIMITS, bodyCheckIssue } from "./bodyCheck";
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -41,16 +42,76 @@ export type RequestSpec = z.infer<typeof RequestModel>;
 /** 엔진 `MAX_STATUS_CODES`와 같은 값 — 오류 글자에 목록이 통째로 실리므로 길이를 묶는다. */
 export const MAX_STATUS_CODES = 64;
 
-export const AssertionModel = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("status"),
-      codes: z.array(z.number().int().min(100).max(599)).min(1).max(MAX_STATUS_CODES),
-    })
-    .strict(),
-  z.object({ kind: z.literal("status_any") }).strict(),
-]);
+const StatusCodesLineModel = z
+  .object({
+    kind: z.literal("status"),
+    codes: z.array(z.number().int().min(100).max(599)).min(1).max(MAX_STATUS_CODES),
+  })
+  .strict();
+const StatusAnyLineModel = z.object({ kind: z.literal("status_any") }).strict();
+
+/** 엔진 `checks::CheckOp` 낱말 — 같은 순서. */
+export const BODY_CHECK_OPS = [
+  "exists",
+  "not_exists",
+  "not_empty",
+  "empty",
+  "eq",
+  "ne",
+  "contains",
+  "not_contains",
+  "one_of",
+  "not_one_of",
+  "matches",
+  "not_matches",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+] as const;
+export type BodyCheckOp = (typeof BODY_CHECK_OPS)[number];
+
+// 숫자·참거짓·빈 값도 기본 파싱을 통과시킨다 — 그래야 union `.superRefine`이 `value_quote`를 낸다
+// (기본 파싱에서 떨어지면 「Expected string」만 남는다).
+const ScalarValue = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+
+/** 본문 검사 줄 (YAML `body: {path, op, value, ignore_case, trim}`, 엔진 `BodyCheckSpec`). */
+export const BodyCheckModel = z
+  .object({
+    kind: z.literal("body"),
+    path: z.string().optional(),
+    op: z.enum(BODY_CHECK_OPS),
+    value: z.union([ScalarValue, z.array(ScalarValue)]).optional(),
+    ignore_case: z.boolean().optional(),
+    trim: z.boolean().optional(),
+  })
+  .strict();
+
+export type StatusLine = z.infer<typeof StatusCodesLineModel> | z.infer<typeof StatusAnyLineModel>;
+export type BodyLine = z.infer<typeof BodyCheckModel>;
+
+export const AssertionModel = z
+  .discriminatedUnion("kind", [StatusCodesLineModel, StatusAnyLineModel, BodyCheckModel])
+  // 멤버가 아니라 union 전체에 — 멤버 refine은 ZodEffects라 discriminatedUnion이 거부한다.
+  // 영어 코드 글, problems.ts가 한국어로 바꾼다.
+  .superRefine((a, ctx) => {
+    if (a.kind !== "body") return;
+    const issue = bodyCheckIssue(a);
+    if (issue !== null) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: `body check: ${issue}` });
+    }
+  });
 export type Assertion = z.infer<typeof AssertionModel>;
+
+// 스텝당 본문 줄 상한(`too_many`) — 한 줄 검사로는 못 내므로 배열에서. 33번째 본문 줄에 건다.
+const AssertListModel = z.array(AssertionModel).superRefine((list, ctx) => {
+  let n = 0;
+  list.forEach((a, i) => {
+    if (a.kind === "body" && ++n === BODY_CHECK_LIMITS.max_per_step + 1) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [i], message: "body check: too_many" });
+    }
+  });
+});
 
 export const ExtractDecodeModel = z.enum(["base64", "jwt"]);
 export type ExtractDecode = z.infer<typeof ExtractDecodeModel>;
@@ -155,7 +216,7 @@ export const HttpStepModel = z
     name: z.string().min(1, "step name required"),
     type: z.literal("http"),
     request: RequestModel,
-    assert: z.array(AssertionModel).default([]),
+    assert: AssertListModel.default([]),
     extract: z.array(ExtractModel).default([]),
     timeout_seconds: z.number().int().min(1).max(600).optional(),
     think_time: ThinkTimeModel.optional(),

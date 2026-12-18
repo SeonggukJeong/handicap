@@ -5,9 +5,11 @@ import {
   type Scenario,
   type Step,
   type Condition,
+  type HttpStep,
 } from "./model";
 import { splitFlowToken } from "./flowToken";
 import { PURE_FLOW } from "./cast";
+import { bodyCheckTemplateTexts } from "./bodyCheck";
 
 const FLOW_VAR_RE = /\{\{\s*([^}]+?)\s*\}\}/g;
 
@@ -40,6 +42,7 @@ export function scanEnvVars(scenario: Scenario): Set<string> {
     else if (body?.kind === "form")
       for (const v of Object.values(body.value)) collectEnvFromString(v, out);
     else if (body?.kind === "json") collectEnvFromJson(body.value, out);
+    for (const t of bodyCheckTemplateTexts(step.assert)) collectEnvFromString(t, out);
   }
   return out;
 }
@@ -61,6 +64,29 @@ function collectFromJson(value: unknown, out: Set<string>): void {
   }
 }
 
+/** http 스텝 요청이 strict 렌더하는 글자(url·헤더 값·본문)의 `{{var}}` 참조. */
+function collectRequestRefs(step: HttpStep, out: Set<string>): void {
+  collectFromString(step.request.url, out);
+  for (const v of Object.values(step.request.headers)) collectFromString(v, out);
+  const body = step.request.body;
+  if (body?.kind === "raw") collectFromString(body.value, out);
+  else if (body?.kind === "form")
+    for (const v of Object.values(body.value)) collectFromString(v, out);
+  else if (body?.kind === "json") collectFromJson(body.value, out);
+}
+
+/** 본문 검사 줄 값(목록 원소 포함, `matches` 계열 제외)의 `{{var}}` 참조 — 너그러운 렌더 자리. */
+function collectBodyCheckRefs(step: HttpStep, out: Set<string>): void {
+  for (const t of bodyCheckTemplateTexts(step.assert)) collectFromString(t, out);
+}
+
+/** http 스텝 한 개가 렌더하는 모든 자리의 `{{var}}` 참조 — url·헤더·본문 + 본문 검사 값.
+ *  엔진 `request_flow_refs`(executor.rs)와 같은 자리; 새 렌더 자리는 여기에만 더한다. */
+export function collectHttpStepRefs(step: HttpStep, out: Set<string>): void {
+  collectRequestRefs(step, out);
+  collectBodyCheckRefs(step, out);
+}
+
 /**
  * All distinct `{{var}}` names referenced by a scenario, across url, header
  * values, form body values, and JSON body string leaves — recursing into loop
@@ -69,17 +95,7 @@ function collectFromJson(value: unknown, out: Set<string>): void {
  */
 export function scanFlowVars(scenario: Scenario): Set<string> {
   const out = new Set<string>();
-  for (const step of flattenHttpSteps(allSteps(scenario))) {
-    collectFromString(step.request.url, out);
-    for (const v of Object.values(step.request.headers)) collectFromString(v, out);
-    const body = step.request.body;
-    if (body?.kind === "raw") collectFromString(body.value, out);
-    else if (body?.kind === "form") {
-      for (const v of Object.values(body.value)) collectFromString(v, out);
-    } else if (body?.kind === "json") {
-      collectFromJson(body.value, out);
-    }
-  }
+  for (const step of flattenHttpSteps(allSteps(scenario))) collectHttpStepRefs(step, out);
   return out;
 }
 
@@ -116,13 +132,7 @@ export function buildVarRefIndex(scenario: Scenario): Map<string, string[]> {
     for (const s of steps) {
       if (s.type === "http") {
         const refs = new Set<string>();
-        collectFromString(s.request.url, refs);
-        for (const v of Object.values(s.request.headers)) collectFromString(v, refs);
-        const body = s.request.body;
-        if (body?.kind === "raw") collectFromString(body.value, refs);
-        else if (body?.kind === "form")
-          for (const v of Object.values(body.value)) collectFromString(v, refs);
-        else if (body?.kind === "json") collectFromJson(body.value, refs);
+        collectHttpStepRefs(s, refs);
         record(s.id, refs);
       } else if (s.type === "loop") {
         walk(s.do);
@@ -247,13 +257,7 @@ export function collectBranchInternalRefs(scenario: Scenario): Map<string, strin
     for (const b of s.branches) {
       for (const step of flattenHttpSteps(b.steps)) {
         const refs = new Set<string>();
-        collectFromString(step.request.url, refs);
-        for (const v of Object.values(step.request.headers)) collectFromString(v, refs);
-        const body = step.request.body;
-        if (body?.kind === "raw") collectFromString(body.value, refs);
-        else if (body?.kind === "form")
-          for (const v of Object.values(body.value)) collectFromString(v, refs);
-        else if (body?.kind === "json") collectFromJson(body.value, refs);
+        collectHttpStepRefs(step, refs);
         for (const base of refs) {
           const key = `${b.name}.${base}`;
           const arr = index.get(key);
@@ -409,14 +413,14 @@ export function undefinedVarRefs(scenario: Scenario): Map<string, UndefinedRef> 
     for (const s of steps) {
       if (s.type === "http") {
         const refs = new Set<string>();
-        collectFromString(s.request.url, refs);
-        for (const v of Object.values(s.request.headers)) collectFromString(v, refs);
-        const body = s.request.body;
-        if (body?.kind === "raw") collectFromString(body.value, refs);
-        else if (body?.kind === "form")
-          for (const v of Object.values(body.value)) collectFromString(v, refs);
-        else if (body?.kind === "json") collectFromJson(body.value, refs);
+        collectRequestRefs(s, refs);
         judge(refs, s.id, own, true);
+        // 본문 검사 값은 너그럽게 렌더된다(풀리지 않으면 그 줄 실패, VU 생존) → strict=false.
+        // 요청에도 쓴 이름은 위에서 이미 셌다(한 스텝은 이름마다 한 번).
+        const checkRefs = new Set<string>();
+        collectBodyCheckRefs(s, checkRefs);
+        for (const n of refs) checkRefs.delete(n);
+        judge(checkRefs, s.id, own, false);
       } else if (s.type === "loop") {
         walk(s.do, own);
         // 조건 반복: 본문 뒤에 `while` 조건을 판정(lenient 평가 → strict=false).
@@ -451,14 +455,12 @@ export function undefinedVarRefs(scenario: Scenario): Map<string, UndefinedRef> 
   for (const s of setupSteps(scenario)) for (const e of s.extract) setupBase.add(e.var);
   for (const s of setupSteps(scenario)) {
     const refs = new Set<string>();
-    collectFromString(s.request.url, refs);
-    for (const v of Object.values(s.request.headers)) collectFromString(v, refs);
-    const body = s.request.body;
-    if (body?.kind === "raw") collectFromString(body.value, refs);
-    else if (body?.kind === "form")
-      for (const v of Object.values(body.value)) collectFromString(v, refs);
-    else if (body?.kind === "json") collectFromJson(body.value, refs);
+    collectRequestRefs(s, refs);
     for (const name of refs) if (!setupBase.has(name)) record(name, s.id, false, null, true);
+    const checkRefs = new Set<string>();
+    collectBodyCheckRefs(s, checkRefs);
+    for (const n of refs) checkRefs.delete(n);
+    for (const name of checkRefs) if (!setupBase.has(name)) record(name, s.id, false, null, false);
   }
   walk(scenario.steps, null);
 
