@@ -309,6 +309,7 @@ export function ReportView({
           narrative={report.narrative}
           stepNames={stepNames}
           statusRule={reportStatusRule(report)}
+          setupShared={profile.setup_share !== undefined}
         />
         <WorkerHealthSection
           key={report.run.id}
@@ -441,6 +442,8 @@ export function ReportView({
             loadModel={rampLoad.loadModel === "open" ? "open" : "vu"}
             steadyNote={rampLoad.loadModel === "open" && report.basis != null}
             mixedSample={mixedSample}
+            share={profile.setup_share}
+            loadStarted={report.run.started_at !== null}
           />
         )}
         <LoopExitSummary views={loopExitViews} wholeRunBadge={wholeRunBadge} />

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { partsText } from "../../i18n/lineParts";
-import type { ReportSetup } from "../../api/schemas";
+import type { ReportSetup, SetupShare } from "../../api/schemas";
 import type { StepFacts } from "../scenarioFacts";
 import { buildSetupModel } from "../setupTable";
 
@@ -175,5 +175,35 @@ describe("buildSetupModel 실패 종류 줄", () => {
       open: false,
     });
     expect(m.kindsLine).toBeNull();
+  });
+});
+
+describe("buildSetupModel 공유 실행 요약 줄", () => {
+  const TAIL =
+    "준비 스텝은 본 스텝보다 먼저 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.";
+  const sl = (s: ReportSetup, share: SetupShare, loadStarted?: boolean) =>
+    buildSetupModel({ setup: s, facts: [], open: false, share, loadStarted }).lead;
+
+  it("share_lead", () => {
+    expect(partsText(sl(setupOf(1, 0, 0), "once"))).toBe(
+      `준비 스텝을 한 번 실행해 그 결과를 모두가 함께 썼습니다. ${TAIL}`,
+    );
+    const per = sl(setupOf(5, 0, 0), "per_row");
+    expect(partsText(per)).toBe(
+      `준비 스텝을 데이터 5행에 한 번씩 실행해 결과를 나눠 썼습니다. ${TAIL}`,
+    );
+    expect(per).toContainEqual({ text: "5", strong: true });
+    expect(partsText(sl(setupOf(3, 1, 1), "per_row", true))).toBe(
+      `준비 스텝 실행 5번 중 1번이 실패해 부하를 시작하지 않았습니다. ${TAIL}`,
+    );
+    expect(partsText(sl(setupOf(3, 0, 0), "per_row", false))).toBe(
+      `준비 스텝을 3번 마친 뒤 run이 멈춰 부하를 시작하지 않았습니다. ${TAIL}`,
+    );
+  });
+
+  it("키 없으면 예전 글 그대로", () => {
+    expect(partsText(lead(setupOf(50, 0, 0)))).toBe(
+      `가상 사용자 50명이 모두 준비를 마쳤습니다. ${TAIL_CLOSED}`,
+    );
   });
 });

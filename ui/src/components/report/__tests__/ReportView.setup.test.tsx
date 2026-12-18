@@ -239,3 +239,69 @@ describe("ReportView 상태 코드 규칙과 유효성 안내", () => {
     ).not.toBeInTheDocument();
   });
 });
+
+describe("ReportView 준비 스텝 공유 실행(setup-share)", () => {
+  const SHARED_SETUP = (ok: number, failed: number) => ({
+    ok,
+    failed,
+    interrupted: 0,
+    steps: [
+      {
+        step_id: SETUP_ID,
+        count: ok + failed,
+        errors: failed,
+        p50_ms: 5,
+        p95_ms: 6,
+        max_ms: 7,
+        status_counts: { "200": ok },
+        failure_kinds: {},
+      },
+    ],
+  });
+  const withShare = (share: "once" | "per_row") => ({ ...PROFILE, setup_share: share }) as Profile;
+  const renderShared = (report: Report, profile: Profile) =>
+    render(
+      <MemoryRouter>
+        <ReportView report={report} profile={profile} />
+      </MemoryRouter>,
+    );
+
+  it("report_view_passes_share", () => {
+    renderShared({ ...BASE, setup: SHARED_SETUP(1, 0) }, withShare("once"));
+    expect(
+      screen.getByRole("button", { name: "준비 스텝 1개 · 한 번 실행해 모두 함께 씀" }),
+    ).toBeInTheDocument();
+  });
+
+  it("report_view_passes_share: 유효성 배지 글이 공유 글", () => {
+    renderShared(
+      {
+        ...BASE,
+        setup: SHARED_SETUP(0, 1),
+        validity: {
+          level: "limited",
+          reasons: [{ kind: "setup_failed", severity: "warning", count: 1 }],
+        },
+      },
+      withShare("once"),
+    );
+    expect(screen.getByText("준비 스텝에 실패해 부하를 시작하지 않았습니다")).toBeInTheDocument();
+    expect(
+      screen.queryByText("준비 스텝 실패로 부하가 설정보다 적었습니다"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("report_view_passes_share: started_at null이면 부하를 시작하지 않음", () => {
+    renderShared(
+      {
+        ...BASE,
+        run: { ...BASE.run, started_at: null },
+        setup: SHARED_SETUP(0, 1),
+      },
+      withShare("once"),
+    );
+    expect(
+      screen.getByRole("button", { name: "준비 스텝 1개 · 부하를 시작하지 않음" }),
+    ).toBeInTheDocument();
+  });
+});

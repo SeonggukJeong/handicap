@@ -1383,6 +1383,13 @@ export const ko = {
       interrupted: (n: number, open: boolean) =>
         `${open ? "슬롯" : "VU"} ${n}개는 준비 도중 run이 끝났습니다.`,
       steadyNote: "유지 구간 안에서도 준비가 실행됐을 수 있습니다.",
+      // setup-share: 공유 실행(once/per_row)이면 숫자는 슬롯·VU가 아니라 실행 횟수다.
+      headlineOnce: (steps: number) => `준비 스텝 ${steps}개 · 한 번 실행해 모두 함께 씀`,
+      headlinePerRow: (steps: number, rows: number) =>
+        `준비 스텝 ${steps}개 · 데이터 ${rows}행을 한 번씩 실행해 나눠 씀`,
+      headlineNotStarted: (steps: number) => `준비 스텝 ${steps}개 · 부하를 시작하지 않음`,
+      failedShared: (n: number) => `준비 스텝 실행 ${n}번이 실패해 부하를 시작하지 않았습니다.`,
+      interruptedShared: (n: number) => `준비 스텝 실행 ${n}번은 끝나기 전에 run이 멈췄습니다.`,
       summaryLine:
         "요약·판정에는 준비 스텝이 들어 있지 않습니다. 본 스텝은 준비 스텝을 마친 상태에서 측정했습니다.",
       colMax: "최대 ms",
@@ -1948,6 +1955,7 @@ export const ko = {
         `상태 코드를 보지 않는 스텝 「${name}」이 4xx·5xx 응답 ${count}건을 받았습니다. 상태 코드로는 오류로 세지 않았습니다`,
       load_not_delivered: "목표한 부하를 다 걸지 못했습니다(도착 실패/드롭)",
       setup_failed: "준비 스텝 실패로 부하가 설정보다 적었습니다",
+      setup_failed_shared: "준비 스텝에 실패해 부하를 시작하지 않았습니다",
       loadgen_port_exhaustion: (count: string) =>
         `부하 발생기 머신의 포트가 부족했습니다 (${count}건) — 대상 서버(SUT) 문제가 아니며 이 run의 수치는 오염됐습니다`,
     },
@@ -3781,6 +3789,14 @@ export const ko = {
         eun: "는",
         failedSentence: "실패한 슬롯은 run에서 빠졌습니다. ",
         tail: "준비 스텝은 슬롯마다 한 번 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.",
+      },
+      // setup-share: 공유 실행 run의 요약 줄 (숫자 = 실행 횟수). 끝의 공백은 글자의 일부.
+      shared: {
+        onceDone: "준비 스텝을 한 번 실행해 그 결과를 모두가 함께 썼습니다. ",
+        perRowDone: ["준비 스텝을 데이터 ", "행에 한 번씩 실행해 결과를 나눠 썼습니다. "] as const,
+        failed: ["준비 스텝 실행 ", "번 중 ", "번이 실패해 부하를 시작하지 않았습니다. "] as const,
+        stopped: ["준비 스텝을 ", "번 마친 뒤 run이 멈춰 부하를 시작하지 않았습니다. "] as const,
+        tail: "준비 스텝은 본 스텝보다 먼저 실행하며, 위 단계별 결과와 요약 숫자에는 들어가지 않습니다.",
       },
       of: " 중 ",
       doneAll: " 모두 준비를 마쳤습니다. ",

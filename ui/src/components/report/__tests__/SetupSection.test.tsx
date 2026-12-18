@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { ReportSetup } from "../../../api/schemas";
+import type { ReportSetup, SetupShare } from "../../../api/schemas";
 import { ko } from "../../../i18n/ko";
 import { SetupSection } from "../SetupSection";
 
@@ -37,6 +37,8 @@ function renderIt(
     meta: Map<string, { name: string }>;
     loadModel: "vu" | "open";
     steadyNote: boolean;
+    share: SetupShare;
+    loadStarted: boolean;
   }> = {},
 ) {
   return render(
@@ -45,6 +47,8 @@ function renderIt(
       stepMeta={extra.meta ?? META}
       loadModel={extra.loadModel ?? "vu"}
       steadyNote={extra.steadyNote ?? false}
+      share={extra.share}
+      loadStarted={extra.loadStarted}
     />,
   );
 }
@@ -161,5 +165,58 @@ describe("SetupSection", () => {
     expect(name).toHaveAttribute("title", long);
     expect(name.className).toContain("truncate");
     expect(screen.getAllByRole("row")).toHaveLength(6);
+  });
+});
+
+describe("SetupSection 공유 실행(setup-share)", () => {
+  const two = (over: Partial<ReportSetup> = {}): ReportSetup => {
+    const base = mk();
+    return mk({ steps: [base.steps[0], { ...base.steps[0], step_id: ID2 }], ...over });
+  };
+
+  it("share_headlines", () => {
+    const { unmount } = renderIt(two({ ok: 1 }), { share: "once", loadStarted: true });
+    expect(
+      screen.getByRole("button", { name: "준비 스텝 2개 · 한 번 실행해 모두 함께 씀" }),
+    ).toBeInTheDocument();
+    unmount();
+    const r2 = renderIt(two({ ok: 5 }), { share: "per_row", loadStarted: true });
+    expect(
+      screen.getByRole("button", { name: "준비 스텝 2개 · 데이터 5행을 한 번씩 실행해 나눠 씀" }),
+    ).toBeInTheDocument();
+    r2.unmount();
+    renderIt(two({ ok: 200 }), { loadModel: "open" });
+    expect(
+      screen.getByRole("button", { name: "준비 스텝 2개 · 슬롯 200개 준비 완료" }),
+    ).toBeInTheDocument();
+  });
+
+  it("share_failure_texts", () => {
+    renderIt(two({ ok: 3, failed: 1, interrupted: 1 }), {
+      share: "per_row",
+      loadStarted: false,
+      steadyNote: true,
+    });
+    expect(
+      screen.getByText("준비 스텝 실행 1번이 실패해 부하를 시작하지 않았습니다."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("준비 스텝 실행 1번은 끝나기 전에 run이 멈췄습니다."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/유지 구간 안에서도/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/VU 1개/)).not.toBeInTheDocument();
+  });
+
+  it("share_not_started_headline", () => {
+    renderIt(two({ ok: 0, failed: 1 }), { share: "once", loadStarted: false });
+    expect(
+      screen.getByRole("button", { name: "준비 스텝 2개 · 부하를 시작하지 않음" }),
+    ).toBeInTheDocument();
+  });
+
+  it("공유 run이 부하까지 갔으면 유지 구간 안내는 그리지 않는다", async () => {
+    renderIt(two(), { share: "once", steadyNote: true });
+    await userEvent.setup().click(screen.getByRole("button", { name: /준비 스텝 2개/ }));
+    expect(screen.queryByText(/유지 구간 안에서도/)).not.toBeInTheDocument();
   });
 });

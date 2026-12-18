@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ReportSetup } from "../../api/schemas";
+import type { ReportSetup, SetupShare } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
 import { errorKindLabel } from "../../report/errorKindLabel";
 import { MixedSampleBadge } from "./MixedSampleBadge";
@@ -12,11 +12,23 @@ type Props = {
   steadyNote: boolean;
   /** 응답 시간 표본을 나눈 run이면 이 구획의 값이 실패한 요청도 포함함을 표지로 알린다. */
   mixedSample?: boolean;
+  /** 준비 스텝 실행 방식. 있으면 숫자는 실행 횟수(슬롯·VU 수 아님)라 글이 달라진다. */
+  share?: SetupShare;
+  /** 부하를 시작했나(`report.run.started_at !== null`). 없으면 참. */
+  loadStarted?: boolean;
 };
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
-export function SetupSection({ setup, stepMeta, loadModel, steadyNote, mixedSample }: Props) {
+export function SetupSection({
+  setup,
+  stepMeta,
+  loadModel,
+  steadyNote,
+  mixedSample,
+  share,
+  loadStarted = true,
+}: Props) {
   const t = ko.report.setup;
   const open = loadModel === "open";
   const [expanded, setExpanded] = useState(setup.failed > 0);
@@ -35,19 +47,33 @@ export function SetupSection({ setup, stepMeta, loadModel, steadyNote, mixedSamp
           className="text-left text-sm font-semibold text-slate-700 hover:underline"
         >
           <span aria-hidden="true">{expanded ? "▾" : "▸"} </span>
-          {t.headline(setup.steps.length, setup.ok, open)}
+          {share === undefined
+            ? t.headline(setup.steps.length, setup.ok, open)
+            : !loadStarted
+              ? t.headlineNotStarted(setup.steps.length)
+              : share === "once"
+                ? t.headlineOnce(setup.steps.length)
+                : t.headlinePerRow(setup.steps.length, setup.ok)}
         </button>
         {mixedSample && <MixedSampleBadge />}
       </div>
       {setup.failed > 0 && (
         <p className="mt-1 text-sm text-amber-800">
-          {open ? t.warnOpen(setup.failed) : t.warnVu(setup.failed)}
+          {share !== undefined
+            ? t.failedShared(setup.failed)
+            : open
+              ? t.warnOpen(setup.failed)
+              : t.warnVu(setup.failed)}
         </p>
       )}
       {expanded && (
         <div className="mt-2">
           {setup.interrupted > 0 && (
-            <p className="mb-2 text-sm text-slate-600">{t.interrupted(setup.interrupted, open)}</p>
+            <p className="mb-2 text-sm text-slate-600">
+              {share !== undefined
+                ? t.interruptedShared(setup.interrupted)
+                : t.interrupted(setup.interrupted, open)}
+            </p>
           )}
           <table aria-label={t.stepsLabel} className="min-w-full text-sm">
             <thead className="border-b border-slate-200 text-left text-slate-600">
@@ -98,7 +124,9 @@ export function SetupSection({ setup, stepMeta, loadModel, steadyNote, mixedSamp
               </ul>
             </div>
           )}
-          {steadyNote && <p className="mt-3 text-xs text-slate-500">{t.steadyNote}</p>}
+          {steadyNote && share === undefined && (
+            <p className="mt-3 text-xs text-slate-500">{t.steadyNote}</p>
+          )}
         </div>
       )}
     </section>

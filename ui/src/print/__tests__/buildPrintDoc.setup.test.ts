@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { partsText } from "../../i18n/lineParts";
 import { buildPrintDoc, standardBlocks, summaryBlocks } from "../buildPrintDoc";
 import { ko } from "../../i18n/ko";
 import type { Report, Run } from "../../api/schemas";
@@ -187,5 +188,24 @@ describe("buildPrintDoc 준비 스텝 절", () => {
       expect(got).not.toContain("setup:kinds");
     }
     expect(d.meta.setupNote).toBeDefined();
+  });
+});
+
+describe("buildPrintDoc 준비 스텝 공유 실행(setup-share)", () => {
+  const shared = (ok: number, failed: number, started: number | null): Report => {
+    const r = report({
+      setup: { ok, failed, interrupted: 0, steps: [] },
+    });
+    return {
+      ...r,
+      run: { ...r.run, profile: { ...profile, setup_share: "per_row" }, started_at: started },
+    } as Report;
+  };
+
+  it("print_doc_passes_share", () => {
+    const d = build(shared(5, 0, 1_700_000_000_000));
+    expect(partsText(d.setup!.lead)).toContain("데이터 5행에 한 번씩");
+    const d2 = build(shared(3, 0, null));
+    expect(partsText(d2.setup!.lead)).toContain("마친 뒤 run이 멈춰 부하를 시작하지 않았습니다");
   });
 });

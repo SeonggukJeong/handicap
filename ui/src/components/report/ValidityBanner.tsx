@@ -14,6 +14,7 @@ function reasonText(
   r: ValidityReason,
   stepNames: ReadonlyMap<string, string> | undefined,
   statusRule: 1 | 2,
+  setupShared: boolean,
 ): string {
   switch (r.kind) {
     case "zero_requests":
@@ -39,7 +40,7 @@ function reasonText(
     case "load_not_delivered":
       return ko.validity.reason.load_not_delivered;
     case "setup_failed":
-      return ko.validity.reason.setup_failed;
+      return setupShared ? ko.validity.reason.setup_failed_shared : ko.validity.reason.setup_failed;
     case "loadgen_port_exhaustion":
       return ko.validity.reason.loadgen_port_exhaustion((r.count ?? 0).toLocaleString("en-US"));
     default:
@@ -93,6 +94,7 @@ export function ValidityBanner({
   narrative,
   stepNames,
   statusRule = 1,
+  setupShared = false,
 }: {
   validity?: Validity | null;
   narrative?: Narrative | null;
@@ -100,6 +102,8 @@ export function ValidityBanner({
   stepNames?: ReadonlyMap<string, string>;
   /** 오류를 세는 규칙. 없으면 1(옛 글). */
   statusRule?: 1 | 2;
+  /** 준비 스텝을 공유 실행(setup_share)한 run이면 true — 실패 글이 달라진다. */
+  setupShared?: boolean;
 }) {
   const [open, setOpen] = useState(validity?.level === "suspect");
 
@@ -121,7 +125,7 @@ export function ValidityBanner({
       {validity.reasons.length > 0 ? (
         <ul className="list-disc space-y-0.5 pl-5">
           {validity.reasons.map((r, idx) => (
-            <li key={`${r.kind}-${idx}`}>{reasonText(r, stepNames, statusRule)}</li>
+            <li key={`${r.kind}-${idx}`}>{reasonText(r, stepNames, statusRule, setupShared)}</li>
           ))}
         </ul>
       ) : null}

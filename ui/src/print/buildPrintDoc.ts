@@ -215,6 +215,8 @@ export function buildPrintDoc(a: {
         setup: report.setup,
         facts: facts.ok ? facts.setupSteps : [],
         open: parsed.success ? deriveLoadMode(parsed.data).loadModel === "open" : false,
+        share: parsed.success ? parsed.data.setup_share : undefined,
+        loadStarted: report.run.started_at !== null,
       })
     : null;
 
