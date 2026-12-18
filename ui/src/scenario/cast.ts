@@ -6,7 +6,7 @@
  */
 export const CAST_KEYWORDS: readonly string[] = ["str", "num", "bool", "json"];
 
-const FLOW_TOKEN = /\{\{\s*([^{}]*?)\s*\}\}/g;
+export const FLOW_TOKEN = /\{\{\s*([^{}]*?)\s*\}\}/g;
 const ENV_TOKEN = /\$\{([^}]*)\}/g;
 export const PURE_FLOW = /^\{\{\s*([^{}]*?)\s*\}\}$/;
 const PURE_ENV = /^\$\{([^}]*)\}$/;

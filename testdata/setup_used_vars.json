@@ -64,5 +64,11 @@
     "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/${user}\" }, assert: [] }\nsteps: []\n",
     "candidates": ["user"],
     "used": []
+  },
+  {
+    "name": "whitespace_in_token",
+    "scenario_yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - { id: \"01HX0000000000000000000001\", name: s1, type: http, request: { method: GET, url: \"http://h/{{ a }}/x\" }, assert: [] }\nsteps: []\n",
+    "candidates": ["a"],
+    "used": ["a"]
   }
 ]
