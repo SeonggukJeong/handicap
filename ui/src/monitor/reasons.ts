@@ -19,6 +19,7 @@ export const WIDEST_REASON_CANDIDATES: readonly string[] = [
   "분기 값 없음",
   "요청 구성 오류",
   "응답 본문 읽기 실패",
+  "본문 검사 실패",
   "값 추출 실패",
   "요청 실패",
   "변수 미설정",

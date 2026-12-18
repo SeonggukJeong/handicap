@@ -8,8 +8,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use handicap_engine::extract::{jsonpath_first, stringify};
-use handicap_engine::json_unwrap::{parse_body_json, unwrap_json_str, unwrap_nested};
+use handicap_engine::checks::CheckOp;
+use handicap_engine::checks::cmp::{
+    BodyJson, CmpOpts, Got, contains_passes, eq_passes, got_from_json, normalize, order_passes,
+};
 use handicap_engine::{
     HttpStep, Scenario, ScenarioTrace, StatusVerdict, Step, StepKind, StepTrace, TraceOptions,
     TracedResponse, judge_status, trace_scenario,
@@ -35,6 +37,8 @@ pub const REASON_LOOP_EXHAUSTED: &str = "조건 반복 최대 횟수 도달";
 pub const REASON_JUDGE_ROW_CAP: &str = "판정 줄 상한 초과";
 pub const REASON_BAD_REQUEST_BUILD: &str = "요청 구성 오류";
 pub const REASON_READ_BODY: &str = "응답 본문 읽기 실패";
+/// 본문 검사 줄 실패(trace 오류 글이 `body check`로 시작) — 받은 값은 싣지 않는다(R8).
+pub const REASON_BODY_CHECK: &str = "본문 검사 실패";
 pub const REASON_EXTRACT: &str = "값 추출 실패";
 pub const REASON_REQUEST_FAILED: &str = "요청 실패";
 pub const REASON_UNBOUND_VAR: &str = "변수 미설정";
@@ -87,14 +91,6 @@ fn normalize_chars(s: &str) -> String {
             }
         })
         .collect()
-}
-
-/// 받은 값의 글자 — 숫자는 `monitor::number`(GUI `String(v)`와 같은 글자), 그 밖은 엔진 `stringify`.
-fn value_text(v: &serde_json::Value) -> String {
-    match v {
-        serde_json::Value::Number(n) => super::number::number_text(n),
-        other => stringify(other),
-    }
 }
 
 /// 벽 화면에 나가는 사용자 값의 정규화 + 200자(문자 경계) 상한(`…`).
@@ -285,43 +281,30 @@ fn condition_step_missing(
     ))
 }
 
-/// 조건·표시 값이 읽는 본문 JSON. 경로는 원래 본문(바깥만 푼 것)에서 먼저 찾고,
-/// 없을 때만 안쪽 필드의 감싼 JSON까지 푼 본문에서 다시 찾는다 — 기존에 찾히던 경로의 값은 그대로.
-pub(crate) struct BodyJson {
-    shallow: serde_json::Value,
-    nested: std::cell::OnceCell<Option<serde_json::Value>>,
-}
-
-impl BodyJson {
-    pub(crate) fn parse(body: &str) -> Option<Self> {
-        parse_body_json(body).map(|shallow| Self {
-            shallow,
-            nested: std::cell::OnceCell::new(),
-        })
-    }
-
-    pub(crate) fn path_first(&self, path: &str) -> Option<serde_json::Value> {
-        jsonpath_first(&self.shallow, path).or_else(|| {
-            self.nested
-                .get_or_init(|| unwrap_nested(&self.shallow))
-                .as_ref()
-                .and_then(|n| jsonpath_first(n, path))
-        })
-    }
-}
-
-enum Actual {
+/// 받은 값 — 고정 사유(본문이 너무 큼·JSON 아님), 경로·헤더 없음, 또는 비교할 값.
+/// 비교 규칙은 엔진 `checks::cmp` 한 곳(부하 run의 본문 검사 줄과 같은 판정기, spec R6).
+enum Actual<'r> {
     Fixed(&'static str),
     Missing,
-    Val {
-        text: String,
-        num: Option<f64>,
-        /// 본문 값이 빈 배열·빈 객체(`[]`·`{}`) — "값 있음"은 이를 비어 있음으로 본다.
-        empty_container: bool,
-    },
+    Val(Got<'r>),
 }
 
-fn actual_value(c: &Condition, resp: &TracedResponse, json: Option<&BodyJson>) -> Actual {
+/// 헤더·상태 코드·본문 전체의 받은 값(글자뿐 — 수·빈 그릇 아님).
+fn text_got(text: std::borrow::Cow<'_, str>) -> Got<'_> {
+    Got {
+        text,
+        num: None,
+        empty_container: false,
+    }
+}
+
+/// 본문 JSON은 `BodyJson::parse(&resp.body)` — 엔진 부하 경로처럼 바이트가 아니라 trace 응답 글자에서
+/// 읽는다(옛 모니터와 같은 입력). 헤더 값·본문 전체는 빌려 읽는다(복사 없음).
+fn actual_value<'r>(
+    c: &Condition,
+    resp: &'r TracedResponse,
+    json: Option<&BodyJson<'static>>,
+) -> Actual<'r> {
     match c.source {
         ConditionSource::Body => {
             if resp.body_truncated {
@@ -332,23 +315,7 @@ fn actual_value(c: &Condition, resp: &TracedResponse, json: Option<&BodyJson>) -
             };
             match json.path_first(&c.path) {
                 None => Actual::Missing,
-                Some(v) => Actual::Val {
-                    empty_container: match &v {
-                        serde_json::Value::Array(a) => a.is_empty(),
-                        serde_json::Value::Object(o) => o.is_empty(),
-                        // `"[]"`·`"{}"`처럼 문자열로 감싼 빈 배열·객체도 비어 있음("값 있음" 전용).
-                        serde_json::Value::String(s) => unwrap_json_str(s).is_some_and(|u| {
-                            u.as_array().is_some_and(Vec::is_empty)
-                                || u.as_object().is_some_and(serde_json::Map::is_empty)
-                        }),
-                        _ => false,
-                    },
-                    text: value_text(&v),
-                    num: match &v {
-                        serde_json::Value::Number(n) => n.as_f64(),
-                        _ => None,
-                    },
-                },
+                Some(v) => Actual::Val(got_from_json(&v)),
             }
         }
         ConditionSource::Header => {
@@ -358,78 +325,65 @@ fn actual_value(c: &Condition, resp: &TracedResponse, json: Option<&BodyJson>) -
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
             {
-                Some((_, v)) => Actual::Val {
-                    text: v.clone(),
-                    num: None,
-                    empty_container: false,
-                },
+                Some((_, v)) => Actual::Val(text_got(std::borrow::Cow::Borrowed(v))),
                 None => Actual::Missing,
             }
         }
-        ConditionSource::Status => Actual::Val {
-            text: resp.status.to_string(),
-            num: None,
-            empty_container: false,
-        },
+        ConditionSource::Status => {
+            Actual::Val(text_got(std::borrow::Cow::Owned(resp.status.to_string())))
+        }
         ConditionSource::BodyText => {
             if resp.body_truncated {
                 Actual::Fixed(REASON_BODY_TOO_LARGE)
             } else {
-                Actual::Val {
-                    text: resp.body.clone(),
-                    num: None,
-                    empty_container: false,
-                }
+                Actual::Val(text_got(std::borrow::Cow::Borrowed(&resp.body)))
             }
         }
     }
 }
 
-fn normalize_cmp(s: &str, c: &Condition) -> String {
-    let s = if c.trim { s.trim() } else { s };
-    if c.ignore_case {
-        s.to_lowercase()
-    } else {
-        s.to_string()
+/// 크다/작다 연산자 → 엔진 `CheckOp`.
+fn order_op(op: ConditionOp) -> Option<CheckOp> {
+    match op {
+        ConditionOp::Gt => Some(CheckOp::Gt),
+        ConditionOp::Lt => Some(CheckOp::Lt),
+        ConditionOp::Gte => Some(CheckOp::Gte),
+        ConditionOp::Lte => Some(CheckOp::Lte),
+        _ => None,
     }
 }
 
-fn op_passes(c: &Condition, text: &str, num: Option<f64>, empty_container: bool) -> bool {
+/// 칸 조건 하나의 통과 — 연산자를 엔진 비교 함수에 잇는다. `one_of`는 지금처럼 후보를 늘 trim한
+/// 목록(`one_of_candidates`) 각각을 같음으로 본다.
+fn op_passes(c: &Condition, got: &Got) -> bool {
+    let opts = CmpOpts {
+        ignore_case: c.ignore_case,
+        trim: c.trim,
+    };
+    let eq = |expected: &str| {
+        eq_passes(
+            got,
+            expected,
+            &normalize(expected, opts),
+            parse_finite(expected),
+            opts,
+        )
+    };
     match c.op {
         ConditionOp::Exists => true,
-        ConditionOp::NotEmpty => !text.is_empty() && !empty_container,
-        ConditionOp::Eq | ConditionOp::Ne => {
-            let eq = if let Some(n) = num
-                && let Some(v) = parse_finite(&c.value)
-            {
-                n == v
-            } else {
-                normalize_cmp(text, c) == normalize_cmp(&c.value, c)
-            };
-            if c.op == ConditionOp::Eq { eq } else { !eq }
+        ConditionOp::NotEmpty => !got.text.is_empty() && !got.empty_container,
+        ConditionOp::Eq => eq(&c.value),
+        ConditionOp::Ne => !eq(&c.value),
+        ConditionOp::Contains => {
+            contains_passes(&got.text, &c.value, &normalize(&c.value, opts), opts)
         }
-        ConditionOp::Contains => normalize_cmp(text, c).contains(&normalize_cmp(&c.value, c)),
         ConditionOp::Gt | ConditionOp::Lt | ConditionOp::Gte | ConditionOp::Lte => {
-            match (parse_finite(text), parse_finite(&c.value)) {
-                (Some(a), Some(b)) => match c.op {
-                    ConditionOp::Gt => a > b,
-                    ConditionOp::Lt => a < b,
-                    ConditionOp::Gte => a >= b,
-                    ConditionOp::Lte => a <= b,
-                    _ => unreachable!("outer arm limits c.op to Gt/Lt/Gte/Lte"),
-                },
+            match (order_op(c.op), parse_finite(&c.value)) {
+                (Some(op), Some(b)) => order_passes(op, &got.text, b),
                 _ => false,
             }
         }
-        ConditionOp::OneOf => one_of_candidates(&c.value).into_iter().any(|cand| {
-            if let Some(n) = num
-                && let Some(v) = parse_finite(cand)
-            {
-                n == v
-            } else {
-                normalize_cmp(text, c) == normalize_cmp(cand, c)
-            }
-        }),
+        ConditionOp::OneOf => one_of_candidates(&c.value).into_iter().any(eq),
     }
 }
 
@@ -441,7 +395,7 @@ pub(crate) fn eval_conditions(
     at_ms: i64,
 ) -> Option<CheckResult> {
     // 스텝 trace 인덱스 → 본문 JSON(한 판정 안에서 한 번만 파싱).
-    let mut json_cache: std::collections::HashMap<usize, Option<BodyJson>> =
+    let mut json_cache: std::collections::HashMap<usize, Option<BodyJson<'static>>> =
         std::collections::HashMap::new();
     for c in &panel.conditions {
         let name = (all.len() >= 2)
@@ -480,18 +434,14 @@ pub(crate) fn eval_conditions(
         match actual_value(c, resp, json) {
             Actual::Fixed(r) => return fail(r),
             Actual::Missing => return fail(REASON_NO_VALUE),
-            Actual::Val {
-                text,
-                num,
-                empty_container,
-            } => {
-                if op_passes(c, &text, num, empty_container) {
+            Actual::Val(got) => {
+                if op_passes(c, &got) {
                     continue;
                 }
                 if c.source == ConditionSource::BodyText && c.op == ConditionOp::Contains {
                     return fail(&reason_not_contained(&c.value));
                 }
-                if text.is_empty() || empty_container {
+                if got.text.is_empty() || got.empty_container {
                     return fail(REASON_EMPTY);
                 }
                 // 인증 헤더의 실제 값은 사유(벽 큰 줄·보관 기록·REST)에 싣지 않는다.
@@ -503,7 +453,7 @@ pub(crate) fn eval_conditions(
                 {
                     return fail(REASON_VALUE_DIFFERS);
                 }
-                return fail(&text);
+                return fail(&got.text);
             }
         }
     }
@@ -557,7 +507,8 @@ fn status_mismatch(http: Option<&HttpStep>, st: &StepTrace) -> Option<u16> {
 }
 
 /// 실패한 스텝 한 개의 사유(접미 제외). 분류 순서는 task-2 brief 정본:
-/// ① invalid header ② 상태 코드 판정 실패(검사 불일치·기본 규칙) ③ read body ④ 그 외(응답 있음) ⑤ 응답 없음.
+/// ① invalid header ② 상태 코드 판정 실패(검사 불일치·기본 규칙) ③ 본문 검사 줄(`body check`) ④ read body
+/// ⑤ 그 외(응답 있음) ⑥ 응답 없음.
 pub(crate) fn classify(http: Option<&HttpStep>, st: &StepTrace, err: &str) -> String {
     if err.starts_with("invalid header") {
         return REASON_BAD_REQUEST_BUILD.to_string();
@@ -567,6 +518,9 @@ pub(crate) fn classify(http: Option<&HttpStep>, st: &StepTrace, err: &str) -> St
     };
     if status_mismatch(http, st).is_some() {
         return reason_http(resp.status);
+    }
+    if err.starts_with("body check") {
+        return REASON_BODY_CHECK.to_string();
     }
     if err.starts_with("read body:") {
         return REASON_READ_BODY.to_string();
@@ -685,7 +639,7 @@ pub fn judge(
 
 /// 표시 전용 항목 값 추출 — 조건과 같은 "마지막 http 실행" 응답에서. 없으면 `None`.
 pub(crate) fn display_values(panel: &PanelConfig, trace: &ScenarioTrace) -> Vec<Option<String>> {
-    let mut json_cache: std::collections::HashMap<usize, Option<BodyJson>> =
+    let mut json_cache: std::collections::HashMap<usize, Option<BodyJson<'static>>> =
         std::collections::HashMap::new();
     panel
         .display_items
@@ -706,7 +660,8 @@ pub(crate) fn display_values(panel: &PanelConfig, trace: &ScenarioTrace) -> Vec<
                         .entry(idx)
                         .or_insert_with(|| BodyJson::parse(&resp.body))
                         .as_ref()?;
-                    json.path_first(&it.path).map(|v| shown(&value_text(&v)))
+                    json.path_first(&it.path)
+                        .map(|v| shown(&got_from_json(&v).text))
                 }
                 DisplaySource::Header => resp
                     .headers
@@ -784,9 +739,275 @@ pub async fn run_check(db: &Db, panel: &PanelConfig) -> (Option<ScenarioTrace>, 
     }
 }
 
+/// 이 슬라이스(body-check A1) 전의 모니터 칸 조건 판정 코드 — 동등성 테스트
+/// (`equivalence_all_sources_ops_options`) 전용 사본. 고치지 말 것: 새 판정기(엔진 `checks::cmp`)가
+/// 옛 결과(통과/실패·사유 글)를 그대로 내는지 대조하는 기준이다. 바뀌지 않은 도우미
+/// (`condition_detail`·`reason_not_contained`·`CheckResult::cond_result`)는 상위 모듈 것을 쓴다.
+#[cfg(test)]
+mod reference {
+    use handicap_engine::extract::{jsonpath_first, stringify};
+    use handicap_engine::json_unwrap::{parse_body_json, unwrap_json_str, unwrap_nested};
+    use handicap_engine::{HttpStep, ScenarioTrace, StepKind, TracedResponse};
+
+    use super::super::config::{
+        AUTH_HEADERS, Condition, ConditionOp, ConditionSource, PanelConfig, one_of_candidates,
+    };
+    use super::{
+        CheckResult, REASON_BODY_NOT_JSON, REASON_BODY_TOO_LARGE, REASON_COND_STEP_NOT_RUN,
+        REASON_EMPTY, REASON_NO_VALUE, REASON_VALUE_DIFFERS, Verdict, condition_detail,
+        reason_not_contained,
+    };
+
+    /// 옛 `config::parse_finite`.
+    pub(super) fn parse_finite(s: &str) -> Option<f64> {
+        s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+    }
+
+    /// 받은 값의 글자 — 숫자는 `monitor::number`(GUI `String(v)`와 같은 글자), 그 밖은 엔진 `stringify`.
+    fn value_text(v: &serde_json::Value) -> String {
+        match v {
+            serde_json::Value::Number(n) => super::super::number::number_text(n),
+            other => stringify(other),
+        }
+    }
+
+    /// 조건·표시 값이 읽는 본문 JSON. 경로는 원래 본문(바깥만 푼 것)에서 먼저 찾고,
+    /// 없을 때만 안쪽 필드의 감싼 JSON까지 푼 본문에서 다시 찾는다 — 기존에 찾히던 경로의 값은 그대로.
+    pub(crate) struct BodyJson {
+        shallow: serde_json::Value,
+        nested: std::cell::OnceCell<Option<serde_json::Value>>,
+    }
+
+    impl BodyJson {
+        pub(crate) fn parse(body: &str) -> Option<Self> {
+            parse_body_json(body).map(|shallow| Self {
+                shallow,
+                nested: std::cell::OnceCell::new(),
+            })
+        }
+
+        pub(crate) fn path_first(&self, path: &str) -> Option<serde_json::Value> {
+            jsonpath_first(&self.shallow, path).or_else(|| {
+                self.nested
+                    .get_or_init(|| unwrap_nested(&self.shallow))
+                    .as_ref()
+                    .and_then(|n| jsonpath_first(n, path))
+            })
+        }
+    }
+
+    enum Actual {
+        Fixed(&'static str),
+        Missing,
+        Val {
+            text: String,
+            num: Option<f64>,
+            /// 본문 값이 빈 배열·빈 객체(`[]`·`{}`) — "값 있음"은 이를 비어 있음으로 본다.
+            empty_container: bool,
+        },
+    }
+
+    fn actual_value(c: &Condition, resp: &TracedResponse, json: Option<&BodyJson>) -> Actual {
+        match c.source {
+            ConditionSource::Body => {
+                if resp.body_truncated {
+                    return Actual::Fixed(REASON_BODY_TOO_LARGE);
+                }
+                let Some(json) = json else {
+                    return Actual::Fixed(REASON_BODY_NOT_JSON);
+                };
+                match json.path_first(&c.path) {
+                    None => Actual::Missing,
+                    Some(v) => Actual::Val {
+                        empty_container: match &v {
+                            serde_json::Value::Array(a) => a.is_empty(),
+                            serde_json::Value::Object(o) => o.is_empty(),
+                            // `"[]"`·`"{}"`처럼 문자열로 감싼 빈 배열·객체도 비어 있음("값 있음" 전용).
+                            serde_json::Value::String(s) => unwrap_json_str(s).is_some_and(|u| {
+                                u.as_array().is_some_and(Vec::is_empty)
+                                    || u.as_object().is_some_and(serde_json::Map::is_empty)
+                            }),
+                            _ => false,
+                        },
+                        text: value_text(&v),
+                        num: match &v {
+                            serde_json::Value::Number(n) => n.as_f64(),
+                            _ => None,
+                        },
+                    },
+                }
+            }
+            ConditionSource::Header => {
+                let name = c.path.trim();
+                match resp
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                {
+                    Some((_, v)) => Actual::Val {
+                        text: v.clone(),
+                        num: None,
+                        empty_container: false,
+                    },
+                    None => Actual::Missing,
+                }
+            }
+            ConditionSource::Status => Actual::Val {
+                text: resp.status.to_string(),
+                num: None,
+                empty_container: false,
+            },
+            ConditionSource::BodyText => {
+                if resp.body_truncated {
+                    Actual::Fixed(REASON_BODY_TOO_LARGE)
+                } else {
+                    Actual::Val {
+                        text: resp.body.clone(),
+                        num: None,
+                        empty_container: false,
+                    }
+                }
+            }
+        }
+    }
+
+    fn normalize_cmp(s: &str, c: &Condition) -> String {
+        let s = if c.trim { s.trim() } else { s };
+        if c.ignore_case {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    }
+
+    fn op_passes(c: &Condition, text: &str, num: Option<f64>, empty_container: bool) -> bool {
+        match c.op {
+            ConditionOp::Exists => true,
+            ConditionOp::NotEmpty => !text.is_empty() && !empty_container,
+            ConditionOp::Eq | ConditionOp::Ne => {
+                let eq = if let Some(n) = num
+                    && let Some(v) = parse_finite(&c.value)
+                {
+                    n == v
+                } else {
+                    normalize_cmp(text, c) == normalize_cmp(&c.value, c)
+                };
+                if c.op == ConditionOp::Eq { eq } else { !eq }
+            }
+            ConditionOp::Contains => normalize_cmp(text, c).contains(&normalize_cmp(&c.value, c)),
+            ConditionOp::Gt | ConditionOp::Lt | ConditionOp::Gte | ConditionOp::Lte => {
+                match (parse_finite(text), parse_finite(&c.value)) {
+                    (Some(a), Some(b)) => match c.op {
+                        ConditionOp::Gt => a > b,
+                        ConditionOp::Lt => a < b,
+                        ConditionOp::Gte => a >= b,
+                        ConditionOp::Lte => a <= b,
+                        _ => unreachable!("outer arm limits c.op to Gt/Lt/Gte/Lte"),
+                    },
+                    _ => false,
+                }
+            }
+            ConditionOp::OneOf => one_of_candidates(&c.value).into_iter().any(|cand| {
+                if let Some(n) = num
+                    && let Some(v) = parse_finite(cand)
+                {
+                    n == v
+                } else {
+                    normalize_cmp(text, c) == normalize_cmp(cand, c)
+                }
+            }),
+        }
+    }
+
+    /// 조건을 위에서부터 평가 — 처음 깨진 하나만. 전부 통과면 `None`.
+    pub(crate) fn eval_conditions(
+        all: &[&HttpStep],
+        panel: &PanelConfig,
+        trace: &ScenarioTrace,
+        at_ms: i64,
+    ) -> Option<CheckResult> {
+        // 스텝 trace 인덱스 → 본문 JSON(한 판정 안에서 한 번만 파싱).
+        let mut json_cache: std::collections::HashMap<usize, Option<BodyJson>> =
+            std::collections::HashMap::new();
+        for c in &panel.conditions {
+            let name = (all.len() >= 2)
+                .then(|| {
+                    all.iter()
+                        .find(|h| h.id == c.step_id)
+                        .map(|h| h.name.as_str())
+                })
+                .flatten();
+            let detail = condition_detail(c, name);
+            let fail = |reason: &str| {
+                Some(CheckResult::cond_result(
+                    at_ms,
+                    Verdict::Fail,
+                    reason,
+                    &detail,
+                ))
+            };
+            let Some((idx, resp)) = trace
+                .steps
+                .iter()
+                .enumerate()
+                .rfind(|(_, s)| s.kind == StepKind::Http && s.step_id == c.step_id)
+                .and_then(|(i, s)| s.response.as_ref().map(|r| (i, r)))
+            else {
+                return fail(REASON_COND_STEP_NOT_RUN);
+            };
+            let json = if c.source == ConditionSource::Body && !resp.body_truncated {
+                json_cache
+                    .entry(idx)
+                    .or_insert_with(|| BodyJson::parse(&resp.body))
+                    .as_ref()
+            } else {
+                None
+            };
+            match actual_value(c, resp, json) {
+                Actual::Fixed(r) => return fail(r),
+                Actual::Missing => return fail(REASON_NO_VALUE),
+                Actual::Val {
+                    text,
+                    num,
+                    empty_container,
+                } => {
+                    if op_passes(c, &text, num, empty_container) {
+                        continue;
+                    }
+                    if c.source == ConditionSource::BodyText && c.op == ConditionOp::Contains {
+                        return fail(&reason_not_contained(&c.value));
+                    }
+                    if text.is_empty() || empty_container {
+                        return fail(REASON_EMPTY);
+                    }
+                    // 인증 헤더의 실제 값은 사유(벽 큰 줄·보관 기록·REST)에 싣지 않는다.
+                    // 조건 자체는 허용(`set-cookie 키 있음`은 정당) — 값 대신 고정 문구만.
+                    if c.source == ConditionSource::Header
+                        && AUTH_HEADERS
+                            .iter()
+                            .any(|h| c.path.trim().eq_ignore_ascii_case(h))
+                    {
+                        return fail(REASON_VALUE_DIFFERS);
+                    }
+                    return fail(&text);
+                }
+            }
+        }
+        None
+    }
+
+    /// 표시 전용 항목의 본문 값 글자(옛 `display_values`의 본문 가지).
+    pub(super) fn display_body_value(body: &str, path: &str) -> Option<String> {
+        BodyJson::parse(body)?
+            .path_first(path)
+            .map(|v| super::shown(&value_text(&v)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use handicap_engine::json_unwrap::{parse_body_json, unwrap_nested};
     use handicap_engine::{TracedRequest, TracedResponse};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -2548,5 +2769,495 @@ steps:
         let (trace, r) = run_check(&db, &p).await;
         assert!(trace.is_none());
         assert!(r.display.is_empty());
+    }
+
+    // ---- 동등성: 새 판정기(엔진 `checks::cmp`) == 옛 모니터 코드(`mod reference`) (body-check A1, R6) ----
+
+    const ALL_SRCS: [Src; 4] = [Src::Body, Src::Header, Src::Status, Src::BodyText];
+    const ALL_OPS: [Op; 10] = [
+        Op::Exists,
+        Op::NotEmpty,
+        Op::Eq,
+        Op::Ne,
+        Op::Contains,
+        Op::Gt,
+        Op::Lt,
+        Op::Gte,
+        Op::Lte,
+        Op::OneOf,
+    ];
+    const ALL_FLAGS: [(bool, bool); 4] =
+        [(false, false), (true, false), (false, true), (true, true)];
+
+    /// 비교값·헤더 값·본문 글자로 쓰는 입력 — ASCII·한글·ß·İ·K(U+212A)·Σ/ς·빈 글자·숫자 글자·
+    /// 감싼 JSON 글자·목록 글자.
+    const EQ_TEXTS: &[&str] = &[
+        "",
+        "  ",
+        "Hello World",
+        "hello world",
+        " HELLO ",
+        "hello",
+        "한글",
+        "한글 본문",
+        "Straße",
+        "STRASSE",
+        "ß",
+        "ẞ",
+        "İstanbul",
+        "i\u{307}stanbul",
+        "istanbul",
+        "İ",
+        "\u{212A}elvin",
+        "kelvin",
+        "KELVIN",
+        "ΣΑΣ",
+        "σας",
+        "σασ",
+        "ς",
+        "12",
+        " 12 ",
+        "12.0",
+        "1.0",
+        "1e21",
+        "1000000000000000000000",
+        "-3.5",
+        "NaN",
+        "inf",
+        "abc",
+        "0000",
+        "\"0000\"",
+        "0000, 0001",
+        "x, , hello world",
+        "[]",
+        "{}",
+        "true",
+        "null",
+        r#"{"code":"0000"}"#,
+        r#""{\"code\":\"0000\"}""#,
+    ];
+
+    /// 본문 — JSON 객체(숫자 `1.0`/`1e21`·감싼 JSON 필드·중첩 감싼 JSON)·뿌리가 감싼 JSON 글자·
+    /// 배열·숫자 뿌리·공백 두른 JSON·JSON 아님·빈 본문.
+    fn eq_bodies() -> Vec<String> {
+        let wrap = |v: &serde_json::Value| serde_json::to_string(v).unwrap();
+        let deep = serde_json::json!({"c": "[1,2]"});
+        let nested = serde_json::json!({"b": "x", "code": "0000", "deep": wrap(&deep)});
+        let big = serde_json::json!({
+            "a": "Hello World", "code": "0000", "n": 1.0, "i": 12, "big": 1e21, "neg": -3.5,
+            "s": "Straße", "k": "\u{212A}elvin", "di": "İstanbul", "g": "ΣΑΣ", "h": "한글 본문",
+            "e": "", "z": null, "t": true, "arr": [], "obj": {}, "sarr": "[]", "sobj": "{}",
+            "nested": wrap(&nested), "num_s": " 12 ", "list": [1, "x", {"a": 2}],
+        });
+        vec![
+            wrap(&big),
+            // 뿌리가 감싼 JSON 글자
+            wrap(&serde_json::Value::String(r#"{"code":"0000"}"#.into())),
+            r#"[1,"x",{"a":2}]"#.into(),
+            "12".into(),
+            "1.0".into(),
+            "1e21".into(),
+            "  {\"code\":\" 0000 \", \"n\": 12}  ".into(),
+            "Hello World 한글 Straße İstanbul \u{212A}elvin ΣΑΣ".into(),
+            String::new(),
+        ]
+    }
+
+    const EQ_PATHS: &[&str] = &[
+        "$",
+        "$.a",
+        "$.code",
+        "$.n",
+        "$.i",
+        "$.big",
+        "$.neg",
+        "$.s",
+        "$.k",
+        "$.di",
+        "$.g",
+        "$.h",
+        "$.e",
+        "$.z",
+        "$.t",
+        "$.arr",
+        "$.obj",
+        "$.sarr",
+        "$.sobj",
+        "$.nested.b",
+        "$.nested.code",
+        "$.nested.deep.c[1]",
+        "$.num_s",
+        "$[2].a",
+        "$.missing",
+    ];
+
+    /// Body 경로에서 쓰는 비교값 — 본문 경로마다 `EQ_TEXTS` 전부를 돌리면 debug에서 너무 느려
+    /// 받은 값과 겹치는 글자 위주로 고른다(대소문자·숫자 표기·감싼 JSON 포함).
+    const EQ_BODY_VALUES: &[&str] = &[
+        "",
+        "hello world",
+        " HELLO ",
+        "한글",
+        "STRASSE",
+        "straße",
+        "istanbul",
+        "i\u{307}stanbul",
+        "kelvin",
+        "σας",
+        "12",
+        " 12 ",
+        "1",
+        "1e21",
+        "1000000000000000000000",
+        "-3.5",
+        "0000",
+        "0000, 0001",
+        "[]",
+        "true",
+        "x",
+        r#"{"code":"0000"}"#,
+    ];
+
+    fn eq_cond(src: Src, path: &str, op: Op, value: &str, (ic, tm): (bool, bool)) -> Condition {
+        Condition {
+            ignore_case: ic,
+            trim: tm,
+            ..cond(A, src, path, op, value)
+        }
+    }
+
+    /// 한 응답에 대해 조건 목록 각각을 옛·새 판정기로 평가해 같은지. 평가한 조합 수를 돌려준다.
+    fn eq_compare(
+        resp: TracedResponse,
+        conds: impl Iterator<Item = Condition>,
+        seen: &mut Vec<Src>,
+    ) -> usize {
+        let sc = one_step();
+        let mut all = Vec::new();
+        collect_scenario_http_steps(&sc, &mut all);
+        let t = tr(vec![st(A, Some(resp), None)]);
+        let mut p = panel(LatencySource::Total);
+        let mut n = 0;
+        for c in conds {
+            if !seen.contains(&c.source) {
+                seen.push(c.source);
+            }
+            p.conditions = vec![c];
+            let live = eval_conditions(&all, &p, &t, 1);
+            let old = reference::eval_conditions(&all, &p, &t, 1);
+            assert_eq!(
+                live, old,
+                "{:?} / {:?}",
+                p.conditions[0], t.steps[0].response
+            );
+            n += 1;
+        }
+        n
+    }
+
+    fn values_for(op: Op, values: &'static [&'static str]) -> &'static [&'static str] {
+        if op.needs_value() { values } else { &[""] }
+    }
+
+    #[test]
+    fn equivalence_all_sources_ops_options() {
+        let mut n = 0usize;
+        let mut seen = Vec::new();
+        // Body·BodyText: 본문마다, 잘린 본문(`body_truncated`)도.
+        for body in eq_bodies() {
+            for truncated in [false, true] {
+                let mut r = resp_with(200, &body, &[]);
+                r.body_truncated = truncated;
+                let body_conds = EQ_PATHS.iter().flat_map(|path| {
+                    ALL_OPS.iter().flat_map(move |&op| {
+                        ALL_FLAGS.iter().flat_map(move |&f| {
+                            values_for(op, EQ_BODY_VALUES)
+                                .iter()
+                                .map(move |v| eq_cond(Src::Body, path, op, v, f))
+                        })
+                    })
+                });
+                n += eq_compare(r.clone(), body_conds, &mut seen);
+                let text_conds = ALL_OPS.iter().flat_map(|&op| {
+                    ALL_FLAGS.iter().flat_map(move |&f| {
+                        values_for(op, EQ_TEXTS)
+                            .iter()
+                            .map(move |v| eq_cond(Src::BodyText, "", op, v, f))
+                    })
+                });
+                n += eq_compare(r, text_conds, &mut seen);
+            }
+        }
+        // BodyText: 입력 글자 각각이 본문 전체일 때.
+        for body in EQ_TEXTS {
+            let conds = ALL_OPS.iter().flat_map(|&op| {
+                ALL_FLAGS.iter().flat_map(move |&f| {
+                    values_for(op, EQ_TEXTS)
+                        .iter()
+                        .map(move |v| eq_cond(Src::BodyText, "", op, v, f))
+                })
+            });
+            n += eq_compare(resp_with(200, body, &[]), conds, &mut seen);
+        }
+        // Header: 입력 글자 각각이 헤더 값일 때 — 이름 대소문자·앞뒤 공백·없는 헤더·인증 헤더.
+        for hv in EQ_TEXTS {
+            let r = resp_with(200, "", &[("X-A", hv), ("Authorization", hv)]);
+            let conds = ["x-a", " X-A ", "x-none", "authorization"]
+                .iter()
+                .flat_map(|path| {
+                    ALL_OPS.iter().flat_map(move |&op| {
+                        ALL_FLAGS.iter().flat_map(move |&f| {
+                            values_for(op, EQ_TEXTS)
+                                .iter()
+                                .map(move |v| eq_cond(Src::Header, path, op, v, f))
+                        })
+                    })
+                });
+            n += eq_compare(r, conds, &mut seen);
+        }
+        // Status.
+        for status in [200u16, 404, 503] {
+            let conds = ALL_OPS.iter().flat_map(|&op| {
+                ALL_FLAGS.iter().flat_map(move |&f| {
+                    [
+                        "200", " 200 ", "200.0", "2", "20", "404, 200", "503, x", "abc", "",
+                    ]
+                    .iter()
+                    .map(move |v| eq_cond(Src::Status, "", op, v, f))
+                })
+            });
+            n += eq_compare(resp_with(status, "", &[]), conds, &mut seen);
+        }
+        // 네 출처 × 열 연산 × 옵션 넷이 모두 돌았는지 — 조합 수를 고정한다(표를 줄이면 RED).
+        let bodies = eq_bodies().len();
+        let per_op = |vals: usize| (2 + 8 * vals) * 4; // Exists·NotEmpty는 비교값 1개
+        let body_n = bodies * 2 * EQ_PATHS.len() * per_op(EQ_BODY_VALUES.len());
+        let text_n = (bodies * 2 + EQ_TEXTS.len()) * per_op(EQ_TEXTS.len());
+        let header_n = EQ_TEXTS.len() * 4 * per_op(EQ_TEXTS.len());
+        let status_n = 3 * (10 * 9 * 4);
+        assert_eq!(n, body_n + text_n + header_n + status_n);
+        assert!(ALL_SRCS.iter().all(|s| seen.contains(s)), "{seen:?}");
+        eprintln!(
+            "equivalence: {n} 조합 (body {body_n} · body_text {text_n} · header {header_n} · status {status_n})"
+        );
+    }
+
+    /// 여러 조건이 한 판정에서 본문 JSON 캐시를 나눠 쓸 때도 같다 — 처음 깨진 조건이 같다.
+    #[test]
+    fn equivalence_multi_condition_panels() {
+        let mut n = 0usize;
+        for body in eq_bodies() {
+            for &f in &ALL_FLAGS {
+                for &op in &ALL_OPS {
+                    for v in values_for(op, EQ_BODY_VALUES) {
+                        let conds: Vec<Condition> = EQ_PATHS
+                            .iter()
+                            .map(|p| eq_cond(Src::Body, p, op, v, f))
+                            .chain(std::iter::once(eq_cond(Src::BodyText, "", op, v, f)))
+                            .collect();
+                        let sc = one_step();
+                        let mut all = Vec::new();
+                        collect_scenario_http_steps(&sc, &mut all);
+                        let t = tr(vec![st(A, Some(resp_with(200, &body, &[])), None)]);
+                        let p = PanelConfig {
+                            conditions: conds,
+                            ..panel(LatencySource::Total)
+                        };
+                        assert_eq!(
+                            eval_conditions(&all, &p, &t, 1),
+                            reference::eval_conditions(&all, &p, &t, 1),
+                            "{body} {op:?} {v:?} {f:?}"
+                        );
+                        n += 1;
+                    }
+                }
+            }
+        }
+        assert!(n > 0);
+    }
+
+    /// 표시 전용 본문 값도 옛 글자와 같다(`value_text` → 엔진 `got_from_json`).
+    #[test]
+    fn equivalence_display_body_values() {
+        for body in eq_bodies() {
+            let t = tr(vec![st(A, Some(resp_with(200, &body, &[])), None)]);
+            let items: Vec<DisplayItem> = EQ_PATHS.iter().map(|p| ditem(A, Dsp::Body, p)).collect();
+            let live = display_values(&dpanel(items), &t);
+            let old: Vec<Option<String>> = EQ_PATHS
+                .iter()
+                .map(|p| reference::display_body_value(&body, p))
+                .collect();
+            assert_eq!(live, old, "{body}");
+        }
+    }
+
+    // ---- 본문 검사 실패 사유 (body-check A1, R8) ----
+
+    #[test]
+    fn classify_body_check() {
+        let one = one_step();
+        let mut all = Vec::new();
+        collect_scenario_http_steps(&one, &mut all);
+        let h = all.first().copied();
+        for err in [
+            r#"body check #1: $.code "E1001" != "0000""#,
+            r#"body check #2: body contains "Exception""#,
+            "body check #3: invalid: 값을 따옴표로 감싸세요(예: \"0001\")",
+        ] {
+            let row = st(A, Some(resp(200, 10)), Some(err));
+            assert_eq!(classify(h, &row, err), "본문 검사 실패", "{err}");
+            assert_eq!(classify(h, &row, err), REASON_BODY_CHECK, "{err}");
+        }
+        // 상태 코드 판정 실패가 먼저다(R2 — 상태 코드에서 실패한 요청은 본문 검사를 안 한다).
+        let err = r#"body check #1: $.code "E1001" != "0000""#;
+        assert_eq!(
+            classify(h, &st(A, Some(resp(500, 10)), Some(err)), err),
+            "HTTP 500"
+        );
+        // 잘못된 헤더가 가장 먼저, 응답 없음은 요청 실패 — 그대로.
+        assert_eq!(
+            classify(
+                h,
+                &st(A, Some(resp(200, 10)), Some("invalid header x")),
+                "invalid header x"
+            ),
+            REASON_BAD_REQUEST_BUILD
+        );
+        assert_eq!(
+            classify(h, &st(A, None, Some(err)), err),
+            REASON_REQUEST_FAILED
+        );
+        // 본문 읽기 실패·추출 실패는 그대로.
+        let rb = "read body: reset";
+        assert_eq!(
+            classify(h, &st(A, Some(resp(200, 10)), Some(rb)), rb),
+            REASON_READ_BODY
+        );
+        let ex = "no match: $.t";
+        assert_eq!(
+            classify(h, &st(A, Some(resp(200, 10)), Some(ex)), ex),
+            REASON_EXTRACT
+        );
+    }
+
+    fn yaml_body_check(url: &str, line: &str) -> String {
+        format!(
+            "version: 1\nname: s\nsteps:\n  - id: \"{A}\"\n    name: 인증\n    type: http\n    request: {{ method: GET, url: \"{url}\" }}\n    assert:\n      - status: 200\n      - {line}\n"
+        )
+    }
+
+    const SERVER_BODY: &str = r#"{"code":"E1001-SERVER-VALUE","msg":"한글 오류 메시지"}"#;
+
+    async fn server_with_body() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(SERVER_BODY))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[tokio::test]
+    async fn monitor_body_check_reason_has_no_value() {
+        let server = server_with_body().await;
+        let yaml = yaml_body_check(
+            &format!("{}/a", server.uri()),
+            r#"body: { path: $.code, op: eq, value: "0000" }"#,
+        );
+        let (db, id) = db_with(&yaml).await;
+        let p = PanelConfig {
+            scenario_id: id,
+            ..PanelConfig::default()
+        };
+        let (trace, r) = run_check(&db, &p).await;
+        // 점검 기록의 trace에는 서버 값이 든 오류 글이 남는다(값은 거기서 본다).
+        let err = trace.unwrap().steps[0].error.clone().unwrap();
+        assert!(err.starts_with("body check #1:"), "{err}");
+        assert!(err.contains("E1001-SERVER-VALUE"), "{err}");
+        // 사유는 고정 글뿐 — 받은 값은 싣지 않는다.
+        assert_eq!(r.verdict, Verdict::Fail);
+        assert_eq!(r.reason.as_deref(), Some("본문 검사 실패"));
+        assert_eq!(r.detail, None);
+
+        // 스텝이 둘 이상이면 기존 꼴대로 「· 스텝 이름」이 붙는다.
+        let t = tr(vec![st(A, Some(resp(200, 10)), Some(&err))]);
+        let reason = fail_reason(&two_steps(), &t);
+        assert_eq!(reason, "본문 검사 실패 · 인증");
+        assert!(!reason.contains("E1001"), "{reason}");
+    }
+
+    #[tokio::test]
+    async fn monitor_unbound_check_value_is_unbound_reason() {
+        let server = server_with_body().await;
+        let yaml = yaml_body_check(
+            &format!("{}/a", server.uri()),
+            r#"body: { path: $.code, op: eq, value: "{{tok}}" }"#,
+        );
+        let (db, id) = db_with(&yaml).await;
+        let p = PanelConfig {
+            scenario_id: id,
+            ..PanelConfig::default()
+        };
+        let (trace, r) = run_check(&db, &p).await;
+        let row = &trace.unwrap().steps[0];
+        assert!(row.error.as_deref().unwrap().starts_with("body check"));
+        assert_eq!(row.unbound_vars, vec!["tok".to_string()]);
+        assert_eq!(r.verdict, Verdict::ConfigError);
+        assert_eq!(r.reason.as_deref(), Some(REASON_UNBOUND_VAR));
+    }
+
+    #[tokio::test]
+    async fn record_body_unchanged_on_body_check_failure() {
+        use super::super::record::build_record_body;
+        let server = server_with_body().await;
+        let url = format!("{}/a", server.uri());
+        // ① 본문 검사 줄이 실패한 점검
+        let (db, id) = db_with(&yaml_body_check(
+            &url,
+            r#"body: { op: not_contains, value: "오류" }"#,
+        ))
+        .await;
+        let p = PanelConfig {
+            scenario_id: id,
+            ..PanelConfig::default()
+        };
+        let (trace, r) = run_check(&db, &p).await;
+        assert_eq!(r.reason.as_deref(), Some("본문 검사 실패"));
+        let rec = build_record_body(trace, 1024);
+        let body = &rec.trace.as_ref().unwrap().steps[0]
+            .response
+            .as_ref()
+            .unwrap()
+            .body;
+        assert_eq!(body, SERVER_BODY);
+        assert!(rec.clipped.is_empty());
+
+        // ② 칸 조건이 실패한 점검(본문 검사 줄 없음)
+        let (db, id) = db_with(&yaml_for(&url)).await;
+        let p = PanelConfig {
+            scenario_id: id,
+            conditions: vec![cond(A, Src::Body, "$.code", Op::Eq, "0000")],
+            ..PanelConfig::default()
+        };
+        let (trace, r) = run_check(&db, &p).await;
+        assert_eq!(r.reason.as_deref(), Some("E1001-SERVER-VALUE"));
+        let rec = build_record_body(trace, 1024);
+        let body = &rec.trace.as_ref().unwrap().steps[0]
+            .response
+            .as_ref()
+            .unwrap()
+            .body;
+        assert_eq!(body, SERVER_BODY);
+    }
+
+    #[test]
+    fn reference_parse_finite_matches_config() {
+        for s in EQ_TEXTS.iter().chain(EQ_BODY_VALUES) {
+            assert_eq!(
+                parse_finite(s).map(f64::to_bits),
+                reference::parse_finite(s).map(f64::to_bits),
+                "{s:?}"
+            );
+        }
     }
 }

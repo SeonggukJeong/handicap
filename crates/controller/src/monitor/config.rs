@@ -105,10 +105,8 @@ impl ConditionSource {
     }
 }
 
-/// `s.trim().parse::<f64>()`, finite only.
-pub fn parse_finite(s: &str) -> Option<f64> {
-    s.trim().parse::<f64>().ok().filter(|v| v.is_finite())
-}
+/// `s.trim().parse::<f64>()`, finite only — 엔진 판정기와 같은 규칙 한 곳(spec R6).
+pub use handicap_engine::checks::cmp::parse_finite;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
