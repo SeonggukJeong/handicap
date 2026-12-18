@@ -1,5 +1,5 @@
 import { ko } from "../i18n/ko";
-import type { Assertion, BodyCheckOp, BodyLine, StatusLine } from "./model";
+import type { Assertion, BodyCheckOp, BodyLine, HttpStep, StatusLine } from "./model";
 import { jsonPathIsSimple } from "./jsonPathSimple";
 
 /** 엔진 `checks::limits`와 같은 값 — 공용 픽스처 `testdata/body_check_limits.json`이 묶는다. */
@@ -11,7 +11,8 @@ export const BODY_CHECK_LIMITS = {
   regex_max: 1000,
   regex_size_limit: 1 << 20,
   shown_actual_max: 200,
-  /** 시나리오 전체 정규식 줄 수 — 에디터는 줄마다 막지 않고 저장 때 서버가 거부한다. */
+  /** 시나리오 전체 정규식 줄 수 — 에디터는 상한을 새로 넘기는 편집만 초안으로 막고(`bodyDraftIssue`),
+   *  YAML로 이미 넘은 줄은 저장 때 서버가 거부한다. */
   regex_lines_max: 64,
 } as const;
 
@@ -33,7 +34,8 @@ export type BodyCheckIssue =
   | "regex_lookaround"
   | "regex_backref"
   | "order_not_number"
-  | "too_many";
+  | "too_many"
+  | "regex_lines";
 
 const ISSUES: ReadonlySet<string> = new Set<BodyCheckIssue>([
   "target_op",
@@ -53,6 +55,7 @@ const ISSUES: ReadonlySet<string> = new Set<BodyCheckIssue>([
   "regex_backref",
   "order_not_number",
   "too_many",
+  "regex_lines",
 ]);
 
 export function isBodyCheckIssue(s: string): s is BodyCheckIssue {
@@ -243,6 +246,34 @@ export function bodyCheckIssue(line: BodyLine): BodyCheckIssue | null {
   }
 }
 
+/** 정규식 줄(`matches`·`not_matches`) 수 — 엔진 `checks::regex_line_count`와 같은 셈. */
+export function regexLineCount(httpSteps: ReadonlyArray<HttpStep>): number {
+  let n = 0;
+  for (const s of httpSteps) for (const l of bodyLines(s.assert)) if (opValueKind(l.op) === "regex") n++;
+  return n;
+}
+
+/**
+ * 스텝 `stepId`의 `index`번째 자리에 둘 초안 줄의 첫 문제: 줄 규칙(`bodyCheckIssue`) 다음, 시나리오
+ * 전체 정규식 줄 상한(엔진 `check_regex_line_budget`). `httpSteps` = 시나리오의 모든 http 스텝(준비
+ * 스텝·loop·if·parallel 안 포함 — `flattenHttpSteps(allSteps(model))`). 상한은 이 편집이 정규식 줄을
+ * **늘릴 때만**(새 줄이거나 정규식 아닌 줄을 정규식으로 바꿀 때) 본다 — YAML로 이미 넘은 줄을 고치는
+ * 편집은 막지 않고 저장 때 서버 사유 글에 맡긴다.
+ */
+export function bodyDraftIssue(
+  httpSteps: ReadonlyArray<HttpStep>,
+  stepId: string,
+  index: number,
+  line: BodyLine,
+): BodyCheckIssue | null {
+  const own = bodyCheckIssue(line);
+  if (own !== null || opValueKind(line.op) !== "regex") return own;
+  const step = httpSteps.find((s) => s.id === stepId);
+  const old = step ? bodyLines(step.assert)[index] : undefined;
+  if (old !== undefined && opValueKind(old.op) === "regex") return null;
+  return regexLineCount(httpSteps) >= BODY_CHECK_LIMITS.regex_lines_max ? "regex_lines" : null;
+}
+
 /** 문제 코드의 한국어 사유 — 엔진 사유 글과 같은 말(에디터·서버 400이 같게 읽힌다). */
 export function bodyCheckIssueText(issue: BodyCheckIssue): string {
   const t = ko.editor.bodyCheckIssue;
@@ -258,6 +289,8 @@ export function bodyCheckIssueText(issue: BodyCheckIssue): string {
       return t.regexLen(L.regex_max);
     case "too_many":
       return t.tooMany(L.max_per_step);
+    case "regex_lines":
+      return t.regexLines(L.regex_lines_max);
     default:
       return t.fixed[issue];
   }

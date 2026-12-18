@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ko } from "../../i18n/ko";
 import {
   BODY_CHECK_LIMITS,
-  bodyCheckIssue,
+  bodyDraftIssue,
   bodyCheckIssueText,
   bodyLines,
   opAllowsBodyText,
@@ -11,7 +11,13 @@ import {
   opValueKind,
   type BodyCheckIssue,
 } from "../../scenario/bodyCheck";
-import type { BodyCheckOp, BodyLine, HttpStep } from "../../scenario/model";
+import {
+  allSteps,
+  flattenHttpSteps,
+  type BodyCheckOp,
+  type BodyLine,
+  type HttpStep,
+} from "../../scenario/model";
 import { useScenarioEditor } from "../../scenario/store";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
@@ -53,6 +59,7 @@ function issueField(issue: BodyCheckIssue): Field | null {
     case "path_syntax":
       return "path";
     case "target_op":
+    case "regex_lines":
       return "op";
     case "ignore_case_na":
     case "trim_na":
@@ -98,6 +105,10 @@ export function BodyCheckEditor({ step }: { step: HttpStep }) {
   const setStepBodyCheck = useScenarioEditor((s) => s.setStepBodyCheck);
   const yamlError = useScenarioEditor((s) => s.yamlError);
   const locked = yamlError !== null;
+  // 시나리오 전체 정규식 줄 상한은 모든 http 스텝(준비·중첩 포함)을 본다.
+  const model = useScenarioEditor((s) => s.model);
+  const httpSteps = useMemo(() => (model ? flattenHttpSteps(allSteps(model)) : []), [model]);
+  const issueAt = (index: number, l: BodyLine) => bodyDraftIssue(httpSteps, step.id, index, l);
 
   const lines = bodyLines(step.assert);
   const count = lines.length;
@@ -114,7 +125,7 @@ export function BodyCheckEditor({ step }: { step: HttpStep }) {
   // 쓰기 규칙: 올바른 줄만 YAML에 쓰고 초안을 지운다. 잘못된 줄은 초안으로만 둔다 — 쓰면 dispatch가
   // 문서를 바꾼 뒤 Zod 실패로 yamlError만 세워 문서↔모델이 어긋난다(ui/src/scenario/CLAUDE.md).
   const update = (index: number, next: BodyLine) => {
-    if (bodyCheckIssue(next) === null) {
+    if (issueAt(index, next) === null) {
       setStepBodyCheck(step.id, index, next);
       if (useScenarioEditor.getState().yamlError === null) setBodyDraft(step.id, index, null);
     } else {
@@ -142,7 +153,7 @@ export function BodyCheckEditor({ step }: { step: HttpStep }) {
           key={`${step.id}:${r.index}:${removals}`}
           n={r.index + 1}
           line={r.line}
-          touched={r.touched}
+          issue={r.touched ? issueAt(r.index, r.line) : null}
           locked={locked}
           onChange={(next) => update(r.index, next)}
           onRemove={() => remove(r.index)}
@@ -164,20 +175,20 @@ export function BodyCheckEditor({ step }: { step: HttpStep }) {
 function BodyCheckRow({
   n,
   line,
-  touched,
+  issue,
   locked,
   onChange,
   onRemove,
 }: {
   n: number;
   line: BodyLine;
-  touched: boolean;
+  /** 건드린 줄의 첫 문제(건드리지 않았으면 null). */
+  issue: BodyCheckIssue | null;
   locked: boolean;
   onChange: (next: BodyLine) => void;
   onRemove: () => void;
 }) {
   const [newItem, setNewItem] = useState("");
-  const issue = touched ? bodyCheckIssue(line) : null;
   const bad = issue !== null;
   const badField = issue !== null ? issueField(issue) : null;
   const target = line.path === undefined ? "body" : "path";

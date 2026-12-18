@@ -364,3 +364,134 @@ describe("BodyCheckEditor — 지우기", () => {
     expect(st().yamlText).toBe(before);
   });
 });
+
+describe("BodyCheckEditor — 시나리오 전체 정규식 줄 상한 64 (F8)", () => {
+  const ID3 = "01HX0000000000000000000003"; // 준비 스텝
+  const ID4 = "01HX0000000000000000000004"; // 반복
+  const ID5 = "01HX0000000000000000000005"; // 반복 안 스텝
+  const regexLines = (n: number, indent: string) =>
+    Array.from(
+      { length: n },
+      (_, i) => `${indent}- body: { op: ${i % 2 ? "not_matches" : "matches"}, value: "r${i}" }`,
+    ).join("\n");
+  /** 준비 20 + 스텝 a `top` + 반복 안 20 = 정규식 줄 40+top. 스텝 a의 1번 줄은 「있음」(정규식 아님). */
+  const budgetYaml = (top: number) => `version: 1
+name: "budget"
+cookie_jar: auto
+variables: {}
+setup:
+  steps:
+    - id: "${ID3}"
+      name: "s"
+      type: http
+      request:
+        method: GET
+        url: "/s"
+      assert:
+${regexLines(20, "        ")}
+steps:
+  - id: "${ID1}"
+    name: "a"
+    type: http
+    request:
+      method: GET
+      url: "/a"
+    assert:
+      - body: { path: $.code, op: exists }
+${regexLines(top, "      ")}
+  - id: "${ID4}"
+    name: "l"
+    type: loop
+    repeat: 1
+    do:
+      - id: "${ID5}"
+        name: "in"
+        type: http
+        request:
+          method: GET
+          url: "/in"
+        assert:
+${regexLines(20, "          ")}
+`;
+  const loadBudget = (top: number) => {
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+    st().loadFromString(budgetYaml(top));
+    expect(st().model).not.toBeNull();
+    expect(stepAssert()).toHaveLength(1 + top);
+  };
+  const CAP = "정규식 검사 줄은 시나리오 전체에서 64개까지입니다";
+  /** 새 줄을 더해 「정규식과 맞음」·경로 $.m으로 만든다(줄 규칙으로는 올바른 줄). */
+  const addRegexLine = async (n: number) => {
+    const user = userEvent.setup();
+    await user.click(addBtn());
+    fireEvent.change(within(line(n)).getByRole("combobox", { name: "비교" }), {
+      target: { value: "matches" },
+    });
+    fireEvent.change(within(line(n)).getByRole("textbox", { name: "JSON 경로" }), {
+      target: { value: "$.m" },
+    });
+  };
+
+  it("63개에서 새 정규식 줄 → 64번째는 쓴다", async () => {
+    loadBudget(23);
+    render(<Host />);
+    await addRegexLine(25);
+    expect(stepAssert()).toHaveLength(25);
+    expect(stepAssert()[24]).toEqual({ kind: "body", path: "$.m", op: "matches", value: "" });
+    expect(st().bodyDrafts).toEqual({});
+    expect(screen.queryByText(CAP)).not.toBeInTheDocument();
+  });
+
+  it("64개에서 새 정규식 줄 → 65번째는 쓰지 않고 빨강 + 문구, 고칠 곳으로 센다", async () => {
+    loadBudget(24);
+    const before = st().yamlText;
+    render(<Host />);
+    await addRegexLine(26);
+    expect(st().yamlText).toBe(before);
+    expect(stepAssert()).toHaveLength(25);
+    expect(isRed(line(26))).toBe(true);
+    expect(within(line(26)).getByText(CAP)).toBeInTheDocument();
+    expect(within(line(26)).getByRole("combobox", { name: "비교" })).toHaveAttribute(
+      "aria-invalid",
+      "true",
+    );
+    expect(st().bodyDraftIssues()).toBe(1);
+    expect(st().bodyDraftIssueStepIds()).toEqual([ID1]);
+    // 정규식이 아닌 비교로 바꾸면 쓴다
+    fireEvent.change(within(line(26)).getByRole("combobox", { name: "비교" }), {
+      target: { value: "exists" },
+    });
+    expect(stepAssert()).toHaveLength(26);
+    expect(st().bodyDraftIssues()).toBe(0);
+  });
+
+  it("64개에서 정규식 아닌 줄의 비교를 정규식으로 바꾸면 쓰지 않는다", () => {
+    loadBudget(24);
+    const before = st().yamlText;
+    const spy = spyWrites();
+    render(<Host />);
+    fireEvent.change(within(line(1)).getByRole("combobox", { name: "비교" }), {
+      target: { value: "not_matches" },
+    });
+    expect(spy).not.toHaveBeenCalled();
+    expect(st().yamlText).toBe(before);
+    expect(isRed(line(1))).toBe(true);
+    expect(within(line(1)).getByText(CAP)).toBeInTheDocument();
+    expect(st().bodyDraftIssues()).toBe(1);
+  });
+
+  it("정규식 줄을 정규식 줄로 고치는 것은 막지 않는다 — YAML로 이미 넘은 시나리오도(서버가 저장 때 막는다)", () => {
+    loadBudget(25); // 65개
+    render(<Host />);
+    fireEvent.change(within(line(2)).getByRole("textbox", { name: "값" }), {
+      target: { value: "z" },
+    });
+    expect(stepAssert()[1]).toEqual({ kind: "body", op: "matches", value: "z" });
+    fireEvent.change(within(line(3)).getByRole("combobox", { name: "비교" }), {
+      target: { value: "matches" },
+    });
+    expect(stepAssert()[2]).toEqual({ kind: "body", op: "matches", value: "r1" });
+    expect(isRed(line(2))).toBe(false);
+    expect(st().bodyDraftIssues()).toBe(0);
+  });
+});

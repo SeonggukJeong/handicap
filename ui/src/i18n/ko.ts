@@ -836,6 +836,7 @@ export const ko = {
       listLen: (max: number) => `목록은 1–${max}개여야 합니다`,
       regexLen: (max: number) => `정규식은 ${max.toLocaleString("en-US")}자까지입니다`,
       tooMany: (max: number) => `본문 검사는 스텝마다 ${max}줄까지입니다`,
+      regexLines: (max: number) => `정규식 검사 줄은 시나리오 전체에서 ${max}개까지입니다`,
     },
     assertMultiFails: (k: number, labels: string) =>
       `상태 코드 검사가 ${k}줄입니다(${labels}). 줄을 모두 만족해야 통과라서 이 스텝은 항상 실패합니다.`,

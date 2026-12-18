@@ -18,7 +18,7 @@ import {
 import { newStepId } from "./ulid";
 import { applyEdit, parseScenarioDoc, serializeDoc, type Edit, type BranchSel } from "./yamlDoc";
 import type { GenSpec } from "./genVars";
-import { bodyCheckIssue, bodyLines } from "./bodyCheck";
+import { bodyDraftIssue, bodyLines } from "./bodyCheck";
 import {
   collectProducedVars,
   collectNamespacedProducers,
@@ -484,16 +484,11 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     return key in get().bodyDrafts && !(key in get().untouchedBodyDrafts);
   },
   bodyDraftIssues() {
-    const untouched = get().untouchedBodyDrafts;
-    return Object.entries(get().bodyDrafts).filter(
-      ([k, d]) => !(k in untouched) && bodyCheckIssue(d) !== null,
-    ).length;
+    return draftIssueKeys(get()).length;
   },
   bodyDraftIssueStepIds() {
-    const untouched = get().untouchedBodyDrafts;
     const ids: string[] = [];
-    for (const [k, d] of Object.entries(get().bodyDrafts)) {
-      if (k in untouched || bodyCheckIssue(d) === null) continue;
+    for (const k of draftIssueKeys(get())) {
       const id = k.slice(0, k.lastIndexOf(":"));
       if (!ids.includes(id)) ids.push(id);
     }
@@ -592,6 +587,22 @@ function dispatch(
 
 function draftKey(stepId: string, index: number): string {
   return `${stepId}:${index}`;
+}
+
+/** 고칠 곳이 있는 건드린 초안의 키 — 줄 규칙과 시나리오 전체 정규식 줄 상한(`bodyDraftIssue`).
+ *  키는 `${stepId}:${index}`. */
+function draftIssueKeys(
+  state: Pick<ScenarioEditorState, "bodyDrafts" | "untouchedBodyDrafts" | "model">,
+): string[] {
+  const untouched = state.untouchedBodyDrafts;
+  const http = state.model ? flattenHttpSteps(allSteps(state.model)) : [];
+  return Object.entries(state.bodyDrafts)
+    .filter(([k, d]) => {
+      if (k in untouched) return false;
+      const at = k.lastIndexOf(":");
+      return bodyDraftIssue(http, k.slice(0, at), Number(k.slice(at + 1)), d) !== null;
+    })
+    .map(([k]) => k);
 }
 
 /** 초안 버리기: 스텝이 없어진 초안은 늘, `linesChanged`면 그 스텝 본문 줄이 바뀐 초안도.
