@@ -1,4 +1,4 @@
-import { FLOW_TOKEN, PURE_FLOW } from "./cast";
+import { flowTokenRegex, PURE_FLOW } from "./cast";
 import { splitFlowToken } from "./flowToken";
 import { setupSteps, type HttpStep, type Scenario } from "./model";
 
@@ -46,7 +46,7 @@ function jsonLeaves(v: unknown, out: string[]): void {
 }
 
 function tokenNames(text: string): string[] {
-  return Array.from(text.matchAll(FLOW_TOKEN), (m) => m[1].trim()).filter((n) => n !== "");
+  return Array.from(text.matchAll(flowTokenRegex()), (m) => m[1].trim()).filter((n) => n !== "");
 }
 
 function requestFlowNames(step: HttpStep): string[] {
@@ -56,8 +56,9 @@ function requestFlowNames(step: HttpStep): string[] {
   for (const leaf of leaves) {
     const pure = PURE_FLOW.exec(leaf.trim());
     const split = pure ? splitFlowToken(pure[1]) : null;
-    if (split && split.cast !== null) names.push(split.base);
-    else names.push(...tokenNames(leaf));
+    if (split && split.cast !== null) {
+      if (split.base !== "") names.push(split.base);
+    } else names.push(...tokenNames(leaf));
   }
   return names;
 }

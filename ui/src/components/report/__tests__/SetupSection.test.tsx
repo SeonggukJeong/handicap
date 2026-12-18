@@ -191,6 +191,15 @@ describe("SetupSection 공유 실행(setup-share)", () => {
     ).toBeInTheDocument();
   });
 
+  it("share_numbers_use_thousands_separator", () => {
+    renderIt(two({ ok: 10000 }), { share: "per_row", loadStarted: true });
+    expect(
+      screen.getByRole("button", {
+        name: "준비 스텝 2개 · 데이터 10,000행을 한 번씩 실행해 나눠 씀",
+      }),
+    ).toBeInTheDocument();
+  });
+
   it("share_failure_texts", () => {
     renderIt(two({ ok: 3, failed: 1, interrupted: 1 }), {
       share: "per_row",

@@ -169,12 +169,21 @@ export function basisCondText(m: RunModel): string | null {
 }
 
 /** 시나리오의 준비 정보: 준비 스텝이 있는가, 준비가 쓰는 변수. 읽기 실패 = 없음. */
-type SetupCtx = { hasSetup: boolean; used: ReadonlySet<string> };
+type SetupCtx = {
+  hasSetup: boolean;
+  used: ReadonlySet<string>;
+  /** 「준비 스텝 실행」 행을 보인다 — 두 run 중 한쪽이라도 `setup_share` 키가 있을 때만(옛 run끼리는 행이 없다). */
+  showShare: boolean;
+};
 
 function setupCtxOf(m: RunModel): SetupCtx {
   const r = parseScenarioDoc(m.report.scenario_yaml);
-  if ("error" in r) return { hasSetup: false, used: new Set() };
-  return { hasSetup: setupSteps(r.model).length > 0, used: new Set(setupUsedVars(r.model)) };
+  if ("error" in r) return { hasSetup: false, used: new Set(), showShare: false };
+  return {
+    hasSetup: setupSteps(r.model).length > 0,
+    used: new Set(setupUsedVars(r.model)),
+    showShare: false,
+  };
 }
 
 const unitOf = (p: Profile): "slot" | "vu" =>
@@ -213,7 +222,7 @@ function itemValues(
     maxInFlight: p.max_in_flight,
     workers,
     data: dataBindingsOf(p, ctx).map((x) => (x.setup ? { ...x.b, policy: sharedPolicy } : x.b)),
-    setupShare: ctx.hasSetup ? (p.setup_share ?? `per_unit:${unit}`) : null,
+    setupShare: ctx.hasSetup && ctx.showShare ? (p.setup_share ?? `per_unit:${unit}`) : null,
     stair: p.stair,
   };
 }
@@ -314,7 +323,7 @@ function itemText(
       return b.length > 0 ? C.dataLine(b.length, b.map(name).join(C.policyJoin)) : null;
     }
     case "setupShare":
-      return ctx.hasSetup ? setupShareName(p) : null;
+      return ctx.hasSetup && ctx.showShare ? setupShareName(p) : null;
     case "stair":
       return p.stair
         ? C.stairLine(p.stair.targets.length, formatDurationKo(p.stair.hold_seconds))
@@ -514,8 +523,9 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
   const pb = after.profile;
   const profileReadable = pa !== null && pb !== null;
 
-  const ctxA = setupCtxOf(before);
-  const ctxB = setupCtxOf(after);
+  const showShare = pa?.setup_share !== undefined || pb?.setup_share !== undefined;
+  const ctxA = { ...setupCtxOf(before), showShare };
+  const ctxB = { ...setupCtxOf(after), showShare };
   const boxA = boxOf(before);
   const boxB = boxOf(after);
   const basisA = basisCondText(before);

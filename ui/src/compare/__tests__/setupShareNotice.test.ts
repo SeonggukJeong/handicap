@@ -26,6 +26,10 @@ describe("setupShareNotice", () => {
     const n = setupShareNotice([rep("a", open), rep("b", { ...open, setup_share: "once" })], "a");
     expect(n?.text).toContain("「슬롯마다 한 번씩」");
   });
+  it("키 없는 열린 부하 vs 키 없는 닫힌 부하는 같은 방식이라 null", () => {
+    const open = { ...closed, target_rps: 10 };
+    expect(setupShareNotice([rep("a", open), rep("b", closed)], "a")).toBeNull();
+  });
   it("기준 run이 뒤에 있어도 기준 쪽이 {a}다", () => {
     const n = setupShareNotice(
       [rep("a", closed), rep("b", { ...closed, setup_share: "once" })],

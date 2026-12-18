@@ -1033,14 +1033,22 @@ describe("준비 스텝 실행 방식 (setup-share B)", () => {
       expect(r?.after.endsWith("다름"), share).toBe(false);
     }
   });
-  it("keyless_slot_vs_vu_differs: 키 없음은 슬롯 대 VU가 다르다", () => {
+  it("keyless_both_no_row: 둘 다 키 없으면 열린 대 닫힌이어도 행이 없고 다름 목록에도 없다", () => {
     const f = fair(
       { yaml: SETUP_YAML, profile: prof({ target_rps: 10 }) },
       { yaml: SETUP_YAML, profile: prof({}) },
     );
+    expect(row(f, "준비 스텝 실행")).toBeUndefined();
+    expect(JSON.stringify(f)).not.toContain("준비 스텝 실행");
+  });
+  it("keyless_vs_keyed_row_shown: 한쪽이라도 키가 있으면 행이 있다", () => {
+    const f = fair(
+      { yaml: SETUP_YAML, profile: prof({ target_rps: 10 }) },
+      { yaml: SETUP_YAML, profile: prof({ setup_share: "once" }) },
+    );
     expect(row(f, "준비 스텝 실행")).toMatchObject({
       before: "슬롯마다 한 번씩",
-      after: "VU마다 한 번씩",
+      after: "딱 한 번만",
       differs: true,
     });
   });

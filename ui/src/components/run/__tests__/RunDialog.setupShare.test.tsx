@@ -170,6 +170,33 @@ describe("RunDialog — 준비 스텝 칸 (setup-share B)", () => {
     expect(screen.getByRole("button", { name: "실행하기" })).toBeEnabled();
   });
 
+  it("preset_save_disabled_while_per_row_blocked", async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderDialog(model("http://x/login?u={{user}}"), {
+      profile: { ...BASE_PROFILE, setup_share: "per_row" },
+      env: {},
+    });
+    await toDetailed(user);
+    expect(screen.getByRole("button", { name: "프리셋으로 저장" })).toBeDisabled();
+    unmount();
+    renderDialog(model("http://x/login?u={{user}}"), {
+      profile: {
+        ...BASE_PROFILE,
+        setup_share: "per_row",
+        data_bindings: [
+          {
+            dataset_id: "DS1",
+            policy: "per_vu",
+            mappings: [{ kind: "column", var: "user", column: "user" }],
+          },
+        ],
+      },
+      env: {},
+    });
+    await toDetailed(user);
+    expect(screen.getByRole("button", { name: "프리셋으로 저장" })).toBeEnabled();
+  });
+
   it("load_line_follows_model_change", async () => {
     const user = userEvent.setup();
     renderDialog(model("http://x/login"));

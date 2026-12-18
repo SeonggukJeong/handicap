@@ -1339,7 +1339,8 @@ export function RunDialog({
                 createPreset.isPending ||
                 updatePreset.isPending ||
                 deletePreset.isPending ||
-                criteriaInvalid
+                criteriaInvalid ||
+                setupBlocked
               }
               className="px-2 py-1 text-sm border border-slate-300 rounded disabled:opacity-50"
             >

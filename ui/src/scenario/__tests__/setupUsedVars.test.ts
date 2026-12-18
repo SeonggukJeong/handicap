@@ -20,7 +20,10 @@ function scenarioOf(yaml: string) {
 describe("setupUsedVars", () => {
   it("matches_shared_table", () => {
     const cases: Case[] = JSON.parse(
-      readFileSync(nodePath.resolve(__dirname, "../../../../testdata/setup_used_vars.json"), "utf8"),
+      readFileSync(
+        nodePath.resolve(__dirname, "../../../../testdata/setup_used_vars.json"),
+        "utf8",
+      ),
     );
     expect(cases).toHaveLength(12);
     for (const c of cases) {
@@ -51,6 +54,17 @@ name: t
 setup:
   steps:
     - { id: "01HX0000000000000000000001", name: s1, type: http, request: { method: GET, url: "http://h/{{ }}/{{a}}" }, assert: [] }
+steps: []
+`;
+    expect(setupUsedVars(scenarioOf(yaml))).toEqual(["a"]);
+  });
+
+  it("empty_cast_token_is_not_a_name", () => {
+    const yaml = `version: 1
+name: t
+setup:
+  steps:
+    - { id: "01HX0000000000000000000001", name: s1, type: http, request: { method: POST, url: "http://h/x", headers: {}, body: { kind: json, value: { n: "{{ :num }}", m: "{{a:num}}" } } }, assert: [] }
 steps: []
 `;
     expect(setupUsedVars(scenarioOf(yaml))).toEqual(["a"]);

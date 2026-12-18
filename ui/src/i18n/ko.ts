@@ -117,8 +117,8 @@ export const ko = {
       burst: "준비 스텝이 VU 수만큼 한꺼번에 나갑니다. 상승 시간을 두면 나눠서 나갑니다.",
       sharedRows: (rows: number, units: number, unit: "vu" | "slot") =>
         unit === "vu"
-          ? `데이터 ${rows}행을 VU ${units}개가 나눠 씁니다. 같은 행으로 준비 스텝이 여러 번 실행됩니다. 값 하나가 틀리면 그 행을 받은 VU가 모두 준비에 실패합니다.`
-          : `데이터 ${rows}행을 슬롯 ${units}개가 나눠 씁니다. 같은 행으로 준비 스텝이 여러 번 실행됩니다. 값 하나가 틀리면 그 행을 받은 슬롯이 모두 준비에 실패합니다.`,
+          ? `데이터 ${rows.toLocaleString("en-US")}행을 VU ${units.toLocaleString("en-US")}개가 나눠 씁니다. 같은 행으로 준비 스텝이 여러 번 실행됩니다. 값 하나가 틀리면 그 행을 받은 VU가 모두 준비에 실패합니다.`
+          : `데이터 ${rows.toLocaleString("en-US")}행을 슬롯 ${units.toLocaleString("en-US")}개가 나눠 씁니다. 같은 행으로 준비 스텝이 여러 번 실행됩니다. 값 하나가 틀리면 그 행을 받은 슬롯이 모두 준비에 실패합니다.`,
       notPerVu: (vars: string[]) =>
         `준비 스텝은 VU마다 첫 반복의 값으로 한 번만 실행됩니다. ${vars.map((v) => `\`${v}\``).join(", ")} 값이 VU마다 고정돼야 한다면 데이터셋 방식을 '${ko.binding.policyPerVu}'으로 두세요.`,
     },
@@ -1384,12 +1384,16 @@ export const ko = {
         `${open ? "슬롯" : "VU"} ${n}개는 준비 도중 run이 끝났습니다.`,
       steadyNote: "유지 구간 안에서도 준비가 실행됐을 수 있습니다.",
       // setup-share: 공유 실행(once/per_row)이면 숫자는 슬롯·VU가 아니라 실행 횟수다.
-      headlineOnce: (steps: number) => `준비 스텝 ${steps}개 · 한 번 실행해 모두 함께 씀`,
+      headlineOnce: (steps: number) =>
+        `준비 스텝 ${steps.toLocaleString("en-US")}개 · 한 번 실행해 모두 함께 씀`,
       headlinePerRow: (steps: number, rows: number) =>
-        `준비 스텝 ${steps}개 · 데이터 ${rows}행을 한 번씩 실행해 나눠 씀`,
-      headlineNotStarted: (steps: number) => `준비 스텝 ${steps}개 · 부하를 시작하지 않음`,
-      failedShared: (n: number) => `준비 스텝 실행 ${n}번이 실패해 부하를 시작하지 않았습니다.`,
-      interruptedShared: (n: number) => `준비 스텝 실행 ${n}번은 끝나기 전에 run이 멈췄습니다.`,
+        `준비 스텝 ${steps.toLocaleString("en-US")}개 · 데이터 ${rows.toLocaleString("en-US")}행을 한 번씩 실행해 나눠 씀`,
+      headlineNotStarted: (steps: number) =>
+        `준비 스텝 ${steps.toLocaleString("en-US")}개 · 부하를 시작하지 않음`,
+      failedShared: (n: number) =>
+        `준비 스텝 실행 ${n.toLocaleString("en-US")}번이 실패해 부하를 시작하지 않았습니다.`,
+      interruptedShared: (n: number) =>
+        `준비 스텝 실행 ${n.toLocaleString("en-US")}번은 끝나기 전에 run이 멈췄습니다.`,
       summaryLine:
         "요약·판정에는 준비 스텝이 들어 있지 않습니다. 본 스텝은 준비 스텝을 마친 상태에서 측정했습니다.",
       colMax: "최대 ms",

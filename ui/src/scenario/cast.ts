@@ -6,7 +6,11 @@
  */
 export const CAST_KEYWORDS: readonly string[] = ["str", "num", "bool", "json"];
 
-export const FLOW_TOKEN = /\{\{\s*([^{}]*?)\s*\}\}/g;
+const FLOW_TOKEN = /\{\{\s*([^{}]*?)\s*\}\}/g;
+/** 새 정규식(전역 `lastIndex` 상태를 공유하지 않는다). */
+export function flowTokenRegex(): RegExp {
+  return new RegExp(FLOW_TOKEN.source, FLOW_TOKEN.flags);
+}
 const ENV_TOKEN = /\$\{([^}]*)\}/g;
 export const PURE_FLOW = /^\{\{\s*([^{}]*?)\s*\}\}$/;
 const PURE_ENV = /^\$\{([^}]*)\}$/;
