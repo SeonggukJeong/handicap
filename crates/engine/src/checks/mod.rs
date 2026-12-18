@@ -16,14 +16,15 @@ use std::sync::{Arc, OnceLock};
 use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 
 use crate::error::EngineError;
 use crate::extract::ParsedBody;
 use crate::scenario::{HttpStep, Step};
 use crate::template::{TemplateContext, render_lenient};
 use cmp::{
-    BodyJson, CmpOpts, Got, contains_passes, eq_passes, got_from_json, normalize, order_passes,
-    parse_finite,
+    BodyJson, CmpOpts, Got, contains_passes, eq_passes, got_from_json, got_from_json_ref,
+    json_is_empty, normalize, order_passes, parse_finite,
 };
 use limits::{
     MAX_BODY_CHECKS_PER_STEP, MAX_CHECK_PATH_CHARS, MAX_CHECK_VALUE_CHARS, MAX_ONE_OF_ITEMS,
@@ -569,19 +570,20 @@ pub fn steps_have_body_checks(steps: &[Step]) -> bool {
 }
 
 /// 본문 검사 줄의 변수 든 기대값을 푸는 길.
-// 부하 경로(Task 5)·trace 경로(Task 6)가 부를 때까지 이 파일의 테스트만 쓴다.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum CheckValues<'a> {
     /// 요청마다 너그럽게 렌더한다(`render_lenient` — 풀리지 않은 토큰 = 빈 글자).
     Ctx(&'a TemplateContext<'a>),
     /// trace가 미리 푼 값: 바깥 자리 = 줄 자리(0부터), 안 자리 = 그 줄 `Prepared::expected`의 자리.
     /// `Expected::Template` 칸만 읽는다(변수 없는 칸은 준비한 값). 없는 칸은 빈 글자.
+    // trace 경로(Task 6)가 부를 때까지 이 파일의 테스트만 쓴다.
+    #[cfg_attr(not(test), allow(dead_code))]
     Pre(&'a [Vec<String>]),
 }
 
 /// 처음 실패한 본문 검사 줄.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug)]
+// 부하 경로는 `is_some()`만 읽는다 — 두 칸은 trace 경로(Task 6)가 부를 때까지 이 파일의 테스트만 읽는다.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct CheckFailure {
     /// 그 스텝 본문 검사 줄의 1부터 센 자리.
     pub line: usize,
@@ -590,23 +592,24 @@ pub(crate) struct CheckFailure {
 }
 
 /// 실패 이유 — 글은 `detail`일 때만 만든다(부하 경로는 할당 없음).
-enum Why<'p> {
+enum Why<'p, 'v> {
     /// 준비 실패(검사를 거치지 않은 줄) — 늘 실패(fail-closed).
     Invalid(&'p str),
     /// 경로 줄인데 본문이 JSON이 아님(`not_exists` 포함 — fail-closed).
     NotJson,
     /// 경로가 값을 찾지 못함.
     Missing,
-    /// `not_exists`인데 값이 있음.
-    Present(Got<'static>),
+    /// `not_exists`인데 값이 있음(받은 값의 글자는 `describe`에서만 만든다).
+    Present(&'v Value),
+    /// 경로 줄의 `empty`/`not_empty` 실패(받은 값의 글자는 `describe`에서만 만든다).
+    Emptiness(&'v Value),
     /// 비교 실패. 경로 줄이면 받은 값, 본문 전체면 `None`(본문은 싣지 않는다).
-    Failed(Option<Got<'static>>),
+    Failed(Option<Got<'v>>),
 }
 
 /// 스텝의 본문 검사 줄을 적힌 순서로 판정해 처음 실패한 줄을 돌려준다(그 뒤 줄은 보지 않는다).
 /// 본문 전체 글자는 `from_utf8_lossy`로 빌려 읽고, 경로 줄은 `parsed.shallow(body)`(처음 경로 줄에서
 /// 한 번 읽음)에서 찾는다 — 같은 `parsed`를 추출(`evaluate_*_seeded`)에 넘기면 JSON을 다시 읽지 않는다.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn judge_body<'s>(
     checks: impl Iterator<Item = &'s BodyCheck>,
     body: &[u8],
@@ -678,16 +681,17 @@ impl Lookup<'_> {
     }
 }
 
-/// 줄 하나. `None` = 통과.
-fn judge_line<'p, 'b>(
+/// 줄 하나. `None` = 통과. 받은 값은 빌려 읽는다 — 글자 값은 복사하지 않고, `empty`/`not_empty`는
+/// 글자를 만들지 않고 판정한다(R6 「요청마다 복사 없음」).
+fn judge_line<'p, 'b, 'j>(
     spec: &BodyCheckSpec,
     prep: &'p Prepared,
     body: &'b [u8],
     parsed: &'b ParsedBody,
-    text: &OnceCell<Cow<'b, str>>,
-    json: &OnceCell<Option<BodyJson<'b>>>,
+    text: &'j OnceCell<Cow<'b, str>>,
+    json: &'j OnceCell<Option<BodyJson<'b>>>,
     lookup: &Lookup<'_>,
-) -> Option<Why<'p>> {
+) -> Option<Why<'p, 'j>> {
     let op = spec.op;
     match &prep.path {
         Some(path) => {
@@ -697,10 +701,13 @@ fn judge_line<'p, 'b>(
             match (j.find(path), op) {
                 (None, CheckOp::NotExists) => None,
                 (None, _) => Some(Why::Missing),
-                (Some(v), CheckOp::NotExists) => Some(Why::Present(got_from_json(v))),
+                (Some(v), CheckOp::NotExists) => Some(Why::Present(v)),
                 (Some(_), CheckOp::Exists) => None,
+                (Some(v), CheckOp::Empty | CheckOp::NotEmpty) => {
+                    (json_is_empty(v) != (op == CheckOp::Empty)).then_some(Why::Emptiness(v))
+                }
                 (Some(v), _) => {
-                    let got = got_from_json(v);
+                    let got = got_from_json_ref(v);
                     (!op_passes(spec, prep, &got, lookup)).then_some(Why::Failed(Some(got)))
                 }
             }
@@ -783,13 +790,18 @@ fn written_value(spec: &BodyCheckSpec, quote: bool) -> String {
 }
 
 /// trace 글의 `body check #N: ` 뒤(R2): `{대상} {규칙}`.
-fn describe(spec: &BodyCheckSpec, why: &Why<'_>) -> String {
+fn describe(spec: &BodyCheckSpec, why: &Why<'_, '_>) -> String {
     let path = spec.path.as_deref().unwrap_or_default();
+    let owned;
     let got = match why {
         Why::Invalid(reason) => return format!("invalid: {reason}"),
         Why::NotJson => return "body not JSON".to_string(),
         Why::Missing => return format!("{path} missing"),
-        Why::Present(got) => return format!("{path} present {}", quoted(&got.text)),
+        Why::Present(v) => return format!("{path} present {}", quoted(&got_from_json(v).text)),
+        Why::Emptiness(v) => {
+            owned = Some(got_from_json(v));
+            &owned
+        }
         Why::Failed(got) => got,
     };
     let subject = match got {

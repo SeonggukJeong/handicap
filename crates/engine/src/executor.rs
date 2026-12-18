@@ -6,10 +6,12 @@ use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::cast::{Cast, coerce_bool, coerce_json, coerce_num, parse_cast_leaf};
+use crate::checks::{CheckValues, judge_body};
 use crate::error::{EngineError, Result};
 use crate::extract::{
-    ResponseFacts, evaluate as evaluate_extracts, evaluate_lenient, evaluate_with_defaults,
-    has_default,
+    ParsedBody, ResponseFacts, evaluate as evaluate_extracts, evaluate_lenient,
+    evaluate_lenient_seeded, evaluate_seeded, evaluate_with_defaults,
+    evaluate_with_defaults_seeded, has_default,
 };
 use crate::scenario::{Body, CookieJarMode, HttpMethod, HttpStep};
 use crate::status_rule::{StatusVerdict, judge_status, status_error_text};
@@ -159,6 +161,8 @@ pub enum ErrorClass {
     ReadBody,
     StatusAssert,
     HttpStatus,
+    /// 본문 검사 줄 실패(body-check A1, spec R2) — 상태 코드 판정을 통과한 뒤에만.
+    BodyCheck,
     Extract,
 }
 
@@ -389,6 +393,25 @@ pub async fn execute_step_with(
                 }
             }
 
+            // 본문 검사(spec R2): 상태 코드를 통과한 요청만, 적힌 순서로 처음 실패한 줄에서 멈춘다.
+            // 본문 줄이 없으면 여기서 아무것도 만들지 않는다(파싱·할당 0 — 아래 추출도 옛 길 그대로).
+            let mut seed: Option<ParsedBody> = None;
+            if error.is_none() && step.body_checks().next().is_some() {
+                let parsed = ParsedBody::new();
+                let failed = judge_body(
+                    step.body_checks(),
+                    &body_bytes,
+                    &parsed,
+                    CheckValues::Ctx(ctx),
+                    false,
+                );
+                if failed.is_some() {
+                    error = Some("body check".to_string());
+                    error_class = Some(ErrorClass::BodyCheck);
+                }
+                seed = Some(parsed);
+            }
+
             let mut extracted = BTreeMap::new();
             if error.is_none() && !step.extract.is_empty() {
                 let facts = ResponseFacts {
@@ -397,21 +420,34 @@ pub async fn execute_step_with(
                     set_cookies: &set_cookies,
                     body: &body_bytes,
                 };
+                // 본문 검사가 읽은 JSON(`seed`)은 추출이 넘겨받아 다시 읽지 않는다(R6 「JSON 한 번」).
                 match mode {
                     ExtractMode::Strict if has_default(&step.extract) => {
-                        let o = evaluate_with_defaults(&step.extract, &facts);
+                        let o = match seed {
+                            Some(p) => evaluate_with_defaults_seeded(&step.extract, &facts, p),
+                            None => evaluate_with_defaults(&step.extract, &facts),
+                        };
                         extracted = o.extracted;
                         if let Some(e) = o.error {
                             error = Some(e.to_string());
                         }
                     }
                     ExtractMode::Strict | ExtractMode::StrictNoDefaults => {
-                        match evaluate_extracts(&step.extract, &facts) {
+                        let r = match seed {
+                            Some(p) => evaluate_seeded(&step.extract, &facts, p),
+                            None => evaluate_extracts(&step.extract, &facts),
+                        };
+                        match r {
                             Ok(map) => extracted = map,
                             Err(e) => error = Some(e.to_string()),
                         }
                     }
-                    ExtractMode::Lenient => extracted = evaluate_lenient(&step.extract, &facts),
+                    ExtractMode::Lenient => {
+                        extracted = match seed {
+                            Some(p) => evaluate_lenient_seeded(&step.extract, &facts, p),
+                            None => evaluate_lenient(&step.extract, &facts),
+                        }
+                    }
                 }
                 if error.is_some() {
                     error_class = Some(ErrorClass::Extract);

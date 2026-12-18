@@ -261,9 +261,10 @@ pub const KIND_EXTRACT: &str = "extract";
 pub const KIND_UNKNOWN_VAR: &str = "unknown_var";
 pub const KIND_MALFORMED_TEMPLATE: &str = "malformed_template";
 pub const KIND_CAST_FAILED: &str = "cast_failed";
+pub const KIND_BODY_CHECK: &str = "body_check";
 
-/// 구간 실패 종류 중 전송 실패(`ErrorKind`)가 아닌 고정 분류 일곱.
-pub const SECTION_FIXED_FAILURE_KINDS: [&str; 7] = [
+/// 구간 실패 종류 중 전송 실패(`ErrorKind`)가 아닌 고정 분류 여덟.
+pub const SECTION_FIXED_FAILURE_KINDS: [&str; 8] = [
     KIND_READ_BODY,
     KIND_STATUS_ASSERT,
     KIND_HTTP_STATUS,
@@ -271,9 +272,10 @@ pub const SECTION_FIXED_FAILURE_KINDS: [&str; 7] = [
     KIND_UNKNOWN_VAR,
     KIND_MALFORMED_TEMPLATE,
     KIND_CAST_FAILED,
+    KIND_BODY_CHECK,
 ];
 
-/// 구간 통계의 `failure_kinds`에 실릴 수 있는 글자인가: 전송 실패 kind 전부 + 고정 분류 일곱.
+/// 구간 통계의 `failure_kinds`에 실릴 수 있는 글자인가: 전송 실패 kind 전부 + 고정 분류 여덟.
 pub fn is_section_failure_kind(k: &str) -> bool {
     SECTION_FIXED_FAILURE_KINDS.contains(&k)
         || ErrorKind::ALL.iter().any(|e| e.as_str() == k)
@@ -366,6 +368,7 @@ pub(crate) async fn run_section(
                         (None, Some(ErrorClass::ReadBody)) => KIND_READ_BODY,
                         (None, Some(ErrorClass::StatusAssert)) => KIND_STATUS_ASSERT,
                         (None, Some(ErrorClass::HttpStatus)) => KIND_HTTP_STATUS,
+                        (None, Some(ErrorClass::BodyCheck)) => KIND_BODY_CHECK,
                         (None, Some(ErrorClass::Extract)) => KIND_EXTRACT,
                         (None, Some(ErrorClass::Send) | None) => ErrorKind::Other.as_str(),
                     };
@@ -449,7 +452,8 @@ mod tests {
                 "extract",
                 "unknown_var",
                 "malformed_template",
-                "cast_failed"
+                "cast_failed",
+                "body_check"
             ]
         );
         for k in ErrorKind::ALL {
@@ -803,6 +807,55 @@ mod tests {
         assert_eq!(kind, "http_status");
         let (st, _) = lock(&ran.stats).drain();
         assert_eq!(st[0].failure_kinds.get("http_status"), Some(&1));
+    }
+
+    /// 준비 스텝의 본문 검사 실패 → 실패 종류 `body_check`(body-check A1, spec R2). 상태 코드는 싣지 않는다.
+    #[tokio::test]
+    async fn setup_section_kind() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/h"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"code":"E1"}"#))
+            .mount(&server)
+            .await;
+        let yaml = format!(
+            r#"
+- type: http
+  id: {ID_A}
+  name: h
+  request: {{ method: GET, url: "{}/h" }}
+  assert:
+    - body: {{ path: $.code, op: eq, value: "0000" }}
+  extract:
+    - {{ from: body, var: code, path: "$.code" }}
+"#,
+            server.uri()
+        );
+        let ran = run_simple(&steps(&yaml)).await;
+        match &ran.run {
+            SectionRun::Failed(EngineError::SetupFailed {
+                step_id,
+                kind,
+                var,
+                status,
+                ..
+            }) => {
+                assert_eq!(step_id, ID_A);
+                assert_eq!(*kind, "body_check");
+                assert_eq!(*var, None);
+                assert_eq!(*status, None);
+            }
+            other => panic!("expected Failed(SetupFailed), got {other:?}"),
+        }
+        assert!(
+            ran.vars.is_empty(),
+            "추출을 건너뛰어야 한다: {:?}",
+            ran.vars
+        );
+        let (st, outcomes) = lock(&ran.stats).drain();
+        assert_eq!(st[0].failure_kinds.get("body_check"), Some(&1));
+        assert_eq!(st[0].error_count, 1);
+        assert_eq!(outcomes[0].failed, 1);
     }
 
     #[tokio::test]

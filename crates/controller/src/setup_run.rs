@@ -438,6 +438,7 @@ pub fn failure_word(kind: &str) -> String {
         "unknown_var" => "정의되지 않은 변수",
         "malformed_template" => "잘못된 변수 표기",
         "cast_failed" => "타입 변환 실패",
+        "body_check" => "본문 검사 실패",
         "connection_aborted" => "연결 중단(abort)",
         "network_unreachable" => "네트워크 도달 불가",
         "permission_denied" => "연결 차단됨(권한)",
@@ -1177,7 +1178,7 @@ steps:
         let raw = include_str!("../../../testdata/setup_failure_words.json");
         let table: serde_json::Value = serde_json::from_str(raw).unwrap();
         let labels = table["labels"].as_object().unwrap();
-        assert_eq!(labels.len(), 21);
+        assert_eq!(labels.len(), 22);
         for (k, v) in labels {
             assert_eq!(failure_word(k), v.as_str().unwrap(), "{k}");
         }

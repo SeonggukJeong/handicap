@@ -448,3 +448,52 @@ steps:
         .count();
     assert_eq!(group_rows, 0, "EndIteration 블록에 group_stats 행이 남았다");
 }
+
+/// 본문 검사 실패(body-check A1, spec R2): 상태 코드 실패와 같다 — 오류로 세고 그 스텝의 추출을
+/// 건너뛰며, 조건 반복의 너그러운 추출 규칙으로 `code`가 빈 값이 되어 반복을 벗어난다.
+#[tokio::test]
+async fn while_body_check_failure_counts_error() {
+    async fn state_server() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(path("/order"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"code":"WAIT","state":"ok"}"#),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/order"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"code":"WAIT","state":"bad"}"#),
+            )
+            .mount(&server)
+            .await;
+        mount_after(&server).await;
+        server
+    }
+    const ORDER_ASSERT: &str = "order?i=${loop_index}\" }\n        assert: []";
+
+    let server = state_server().await;
+    let base = scenario_yaml(&server.uri(), WHILE_WAIT, "", false);
+    let y = base.replace(
+        ORDER_ASSERT,
+        "order?i=${loop_index}\" }\n        assert:\n          - body: { path: $.state, op: eq, value: \"ok\" }",
+    );
+    assert_ne!(y, base, "본문 검사 줄을 넣지 못했다");
+    let out = run(&y, 400).await;
+    assert!(out.ok);
+    let p = paths(&server).await;
+    // i=0 통과(code=WAIT → 다시) → i=1 본문 검사 실패 → 추출 건너뜀·code 비움 → 탈출(i=2 없음).
+    assert_eq!(&p[0..2], &["/order?i=0", "/order?i=1"]);
+    assert_eq!(count(&p, "/order?i=2"), 0, "loop kept retrying: {p:?}");
+    assert_eq!(count(&p, "/after"), 0, "blank url was sent: {p:?}");
+    assert!(errors_of(&out, ORDER_ID) >= 1);
+
+    // 대조: 본문 검사 줄이 없으면 code가 늘 WAIT이라 계속 다시 보낸다.
+    let server2 = state_server().await;
+    let out = run(&scenario_yaml(&server2.uri(), WHILE_WAIT, "", false), 400).await;
+    assert!(out.ok);
+    let p = paths(&server2).await;
+    assert!(count(&p, "/order?i=2") >= 1, "{p:?}");
+    assert_eq!(errors_of(&out, ORDER_ID), 0);
+}

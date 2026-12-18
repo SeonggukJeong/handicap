@@ -43,13 +43,52 @@ pub fn got_from_json(v: &Value) -> Got<'static> {
             Value::Array(a) => a.is_empty(),
             Value::Object(o) => o.is_empty(),
             // `"[]"`·`"{}"`처럼 글자로 감싼 빈 배열·객체도 비어 있음.
-            Value::String(s) => unwrap_json_str(s).is_some_and(|u| {
-                u.as_array().is_some_and(Vec::is_empty)
-                    || u.as_object().is_some_and(serde_json::Map::is_empty)
-            }),
+            Value::String(s) => str_is_empty_container(s),
             _ => false,
         },
     }
+}
+
+/// [`got_from_json`]의 빌려 읽는 판(부하 경로): 글자 값·`null`·불은 복사하지 않는다. 숫자·배열·객체만
+/// 글자를 만든다. 결과는 [`got_from_json`]과 같다(테스트 `borrowed_got_matches_owned`).
+pub fn got_from_json_ref(v: &Value) -> Got<'_> {
+    match v {
+        Value::Number(_) | Value::Array(_) | Value::Object(_) => got_from_json(v),
+        Value::String(s) => Got {
+            text: Cow::Borrowed(s),
+            num: None,
+            empty_container: str_is_empty_container(s),
+        },
+        Value::Null => Got {
+            text: Cow::Borrowed(""),
+            num: None,
+            empty_container: false,
+        },
+        Value::Bool(b) => Got {
+            text: Cow::Borrowed(if *b { "true" } else { "false" }),
+            num: None,
+            empty_container: false,
+        },
+    }
+}
+
+/// `empty`/`not_empty`가 보는 「비어 있음」(`text.is_empty() || empty_container`)을 글자를 만들지 않고.
+pub fn json_is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Bool(_) | Value::Number(_) => false,
+        Value::String(s) => s.is_empty() || str_is_empty_container(s),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+    }
+}
+
+/// `"[]"`·`"{}"`처럼 글자로 감싼 빈 배열·객체인가.
+fn str_is_empty_container(s: &str) -> bool {
+    unwrap_json_str(s).is_some_and(|u| {
+        u.as_array().is_some_and(Vec::is_empty)
+            || u.as_object().is_some_and(serde_json::Map::is_empty)
+    })
 }
 
 /// `s.trim().parse::<f64>()`, 유한한 수만.
@@ -308,6 +347,55 @@ mod tests {
         }
         let g = got_from_json(&json!({"b": 1, "a": [2]}));
         assert_eq!(g.text, json!({"b": 1, "a": [2]}).to_string());
+    }
+
+    /// 부하 경로의 빌려 읽는 길(`got_from_json_ref`·`json_is_empty`)이 `got_from_json`과 같은 답.
+    #[test]
+    fn borrowed_got_matches_owned() {
+        let values = [
+            json!(1.0),
+            json!(10),
+            json!(-0.5),
+            json!(1e300),
+            json!(u64::MAX),
+            json!(i64::MIN),
+            json!(null),
+            json!(""),
+            json!("x"),
+            json!(" 오류 "),
+            json!("K\u{212A}İ"),
+            json!(true),
+            json!(false),
+            json!([]),
+            json!({}),
+            json!("[]"),
+            json!("{}"),
+            json!(" [ ] "),
+            json!("[1]"),
+            json!("\"[]\""),
+            json!([1]),
+            json!([[]]),
+            json!({"a": 1}),
+            json!({"b": 1, "a": [2]}),
+            json!([null]),
+            json!({"": ""}),
+        ];
+        for v in &values {
+            let owned = got_from_json(v);
+            assert_eq!(got_from_json_ref(v), owned, "{v}");
+            assert_eq!(
+                json_is_empty(v),
+                owned.text.is_empty() || owned.empty_container,
+                "{v}"
+            );
+        }
+        // 글자·null·불은 빌린다(복사 없음).
+        for v in [json!("x"), json!(null), json!(true), json!(false)] {
+            assert!(
+                matches!(got_from_json_ref(&v).text, Cow::Borrowed(_)),
+                "{v}"
+            );
+        }
     }
 
     fn got(text: &str, num: Option<f64>) -> Got<'static> {

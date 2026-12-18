@@ -1399,6 +1399,35 @@ mod tests {
         assert_eq!(e, evaluate(&xs, &facts).unwrap_err().to_string());
     }
 
+    /// 넘겨받은 `ParsedBody`를 정말 쓴다(다시 읽지 않는다): 본문 A로 읽어 둔 seed + `facts.body` = B
+    /// → 추출은 A의 값을 본다. `from_seed`가 seed를 버리고 `Self::new`가 되면 B를 읽어 RED.
+    #[test]
+    fn seeded_extract_reuses_seed_not_facts_body() {
+        let xs = body_list(&["$.id"]);
+        let b = br#"{"id":"B"}"#;
+        let facts = lenient_facts(b, &[]);
+        for (a, want) in [(r#"{"id":"A"}"#, "A"), (ROOT_STR, "7")] {
+            let seed = || {
+                let s = ParsedBody::new();
+                assert!(s.shallow(a.as_bytes()).is_some());
+                s
+            };
+            let got = evaluate_seeded(&xs, &facts, seed()).unwrap();
+            assert_eq!(got.get("v0").map(String::as_str), Some(want), "strict {a}");
+            let got = evaluate_lenient_seeded(&xs, &facts, seed());
+            assert_eq!(got.get("v0").map(String::as_str), Some(want), "lenient {a}");
+            let got = evaluate_with_defaults_seeded(&xs, &facts, seed());
+            assert_eq!(
+                got.extracted.get("v0").map(String::as_str),
+                Some(want),
+                "defaults {a}"
+            );
+        }
+        // 읽지 않은 seed는 `facts.body`를 처음 쓸 때 읽는다.
+        let got = evaluate_seeded(&xs, &facts, ParsedBody::new()).unwrap();
+        assert_eq!(got.get("v0").map(String::as_str), Some("B"));
+    }
+
     #[test]
     fn parsed_body_shallow_is_parse_body_json() {
         for body in [
