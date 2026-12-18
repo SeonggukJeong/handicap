@@ -235,4 +235,52 @@ describe("SaveTemplateDialog", () => {
       screen.queryByText(ko.stepTemplates.overwriteConfirm("my-template")),
     ).not.toBeInTheDocument();
   });
+
+  describe("본문 검사 초안 — 고칠 곳이 있으면 저장하지 않는다", () => {
+    const bad = { kind: "body" as const, op: "matches" as const, value: "(?=a)" };
+    const A1 = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
+    const A2 = "01ARZ3NDEKTSV4RRFFQ69G5FA2";
+    const saveBtn = () => screen.getByRole("button", { name: ko.stepTemplates.saveAction });
+
+    it("체크한 스텝에 건드린 문제 초안이 있으면 저장 비활성 + 이유 표시", async () => {
+      const user = userEvent.setup();
+      useScenarioEditor.getState().loadFromString(TWO_STEP_YAML);
+      useScenarioEditor.getState().setBodyDraft(A1, 0, bad);
+      render(<SaveTemplateDialog onClose={vi.fn()} />);
+      await user.type(screen.getByLabelText(ko.stepTemplates.nameLabel), "t");
+      expect(saveBtn()).toBeDisabled();
+      expect(screen.getByText(ko.editor.bodyDraftBlocked(["ping"]))).toBeInTheDocument();
+    });
+
+    it("문제 초안이 체크 안 한 다른 스텝에 있으면 저장 가능", async () => {
+      const user = userEvent.setup();
+      useScenarioEditor.getState().loadFromString(TWO_STEP_YAML);
+      useScenarioEditor.getState().setBodyDraft(A1, 0, bad);
+      render(<SaveTemplateDialog onClose={vi.fn()} />);
+      await user.type(screen.getByLabelText(ko.stepTemplates.nameLabel), "t");
+      await user.click(screen.getAllByRole("checkbox")[0]); // ping 해제
+      expect(saveBtn()).toBeEnabled();
+      expect(screen.queryByText(ko.editor.bodyDraftBlocked(["ping"]))).toBeNull();
+      await user.click(screen.getAllByRole("checkbox")[0]); // 다시 체크
+      expect(saveBtn()).toBeDisabled();
+    });
+
+    it("초안이 없거나 건드리지 않은 초안뿐이면 저장 가능", async () => {
+      const user = userEvent.setup();
+      useScenarioEditor.getState().loadFromString(TWO_STEP_YAML);
+      useScenarioEditor.getState().setBodyDraft(A2, 0, bad, false);
+      render(<SaveTemplateDialog onClose={vi.fn()} />);
+      await user.type(screen.getByLabelText(ko.stepTemplates.nameLabel), "t");
+      expect(saveBtn()).toBeEnabled();
+    });
+
+    it("loop 안쪽 스텝의 문제 초안도 그 loop를 체크하면 막는다", async () => {
+      const user = userEvent.setup();
+      useScenarioEditor.getState().loadFromString(NESTED_STEP_YAML);
+      useScenarioEditor.getState().setBodyDraft("01ARZ3NDEKTSV4RRFFQ69G5FA4", 0, bad);
+      render(<SaveTemplateDialog onClose={vi.fn()} />);
+      await user.type(screen.getByLabelText(ko.stepTemplates.nameLabel), "t");
+      expect(saveBtn()).toBeDisabled();
+    });
+  });
 });

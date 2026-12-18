@@ -12,7 +12,7 @@ import { Input } from "../ui/Input";
 import { Callout } from "../ui/Callout";
 import { ko } from "../../i18n/ko";
 import { useScenarioEditor } from "../../scenario/store";
-import { topAncestorIndex } from "../../scenario/model";
+import { findStepById, topAncestorIndex } from "../../scenario/model";
 import { extractStepsYaml } from "../../scenario/yamlDoc";
 
 interface Props {
@@ -48,7 +48,16 @@ export function SaveTemplateDialog({ onClose }: Props) {
   const isPending = createMutation.isPending || updateMutation.isPending;
 
   const checkedCount = checked.filter(Boolean).length;
-  const canSave = name.trim().length > 0 && checkedCount > 0;
+  // 고칠 곳이 있는 본문 검사 초안이 체크한 스텝(안쪽 스텝 포함)에 있으면 저장하지 않는다 —
+  // 저장하는 YAML에는 그 줄이 빠져 있다. 문자열 하나로 구독해 셀렉터가 새 배열을 만들지 않게 한다.
+  const issueKey = useScenarioEditor((s) => s.bodyDraftIssueStepIds().join("\n"));
+  const blockedNames = (issueKey === "" ? [] : issueKey.split("\n")).flatMap((id) => {
+    const i = steps.findIndex((top) => findStepById([top], id) !== null);
+    const step = i >= 0 && checked[i] ? findStepById(steps, id) : null;
+    return step ? [step.name] : [];
+  });
+  const draftBlocked = blockedNames.length > 0 ? ko.editor.bodyDraftBlocked(blockedNames) : null;
+  const canSave = name.trim().length > 0 && checkedCount > 0 && draftBlocked === null;
 
   // 이름 변경 시 conflict 무효화 + 비-conflict 에러 클리어
   const handleNameChange = (next: string) => {
@@ -152,6 +161,8 @@ export function SaveTemplateDialog({ onClose }: Props) {
             ))}
           </div>
         </fieldset>
+
+        {draftBlocked !== null && <Callout variant="warn">{draftBlocked}</Callout>}
 
         {/* 409 덮어쓰기 확인 */}
         {showOverwriteConfirm && (
