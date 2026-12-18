@@ -194,10 +194,11 @@ fn ascii_contains_ignore_case(hay: &[u8], needle: &[u8]) -> bool {
     }
     // 맞는 창의 첫 바이트(대·소문자 둘)로만 건너뛰고, 후보에서만 창 전체를 비교한다.
     let (lo, hi) = (first.to_ascii_lowercase(), first.to_ascii_uppercase());
+    let caseless_first = lo == hi;
     let search_end = hay.len() - needle.len() + 1; // 후보 시작 위치는 이 값 미만
     let mut i = 0;
     while i < search_end {
-        let found = if lo == hi {
+        let found = if caseless_first {
             memchr::memchr(lo, &hay[i..search_end])
         } else {
             memchr::memchr2(lo, hi, &hay[i..search_end])
@@ -608,6 +609,38 @@ mod tests {
             }
         }
         assert!(checked > 100_000, "{checked}");
+    }
+
+    /// 켈빈·İ 검사의 거짓 양성 방향 — 앞 바이트(E2·C4)만 같은 가까운 글자에서도 `contains`와 같은 답.
+    #[test]
+    fn special_scan_near_misses_match_contains() {
+        let near = ["\u{2126}", "\u{212B}", "\u{2026}", "\u{100}", "\u{131}"];
+        let real = ["\u{212A}", "\u{130}"];
+        let mut cases: Vec<String> = Vec::new();
+        for a in near {
+            cases.push(a.to_string());
+            cases.push(format!("가{a}나"));
+            for r in real {
+                cases.push(format!("{a}{r}"));
+                cases.push(format!("{r}{a}"));
+                cases.push(format!("x{a}y{r}z"));
+            }
+            for b in near {
+                cases.push(format!("{a}{b}"));
+            }
+        }
+        for r in real {
+            cases.push(r.to_string());
+        }
+        for c in &cases {
+            assert_eq!(
+                has_kelvin_or_dotted_i(c),
+                c.contains(['\u{212A}', '\u{130}']),
+                "{c:?}"
+            );
+        }
+        assert!(!has_kelvin_or_dotted_i("\u{2026}"));
+        assert!(!has_kelvin_or_dotted_i("\u{131}"));
     }
 
     /// 수동 측정(`--ignored --nocapture`): 한글 135,149바이트(끝에 바늘)·ASCII 96,000바이트(바늘 없음).
