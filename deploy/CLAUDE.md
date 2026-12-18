@@ -7,7 +7,7 @@ kind 단일 노드 + Helm chart 1개로 controller + worker가 K8s Job 로 동�
 ## Helm chart (`deploy/helm/handicap`)
 
 - **`{Release.Name}-{Chart.Name}-controller` Service 이름 collision** (Slice 6): 표준 `handicap.fullname` helper 는 `release-chart` 를 쓰므로, release 이름을 chart 이름과 같게 `handicap` 으로 잡으면 controller Service 이름이 `handicap-handicap-controller` 가 된다. README/runbook 에서 무심코 `handicap-controller` 로 적으면 port-forward 가 조용히 fail. 두 가지 다 명시: release ≠ chart name 으로 가거나, fullname 그대로 쓰거나. Slice 6 은 후자.
-- **Helm RWO PVC 는 `strategy.type: Recreate` 필수** (Slice 6): 기본 RollingUpdate 로 가면 새 pod 가 PVC 를 attach 하지 못해(ReadWriteOnce 가 이미 old pod 한테 잡힘) deploy 가 deadlock. `templates/controller-deployment.yaml` 에 인라인 주석으로 이유를 박아뒀다 — 무심결에 RollingUpdate 로 되돌리는 회귀 방지.
+- **Helm RWO PVC 는 `strategy.type: Recreate` 필수** (Slice 6): 기본 RollingUpdate 로 가면 새 pod 가 PVC 를 attach 하지 못해(ReadWriteOnce 가 이미 old pod 한테 잡힘) deploy 가 deadlock. `templates/deployment.yaml` 에 인라인 주석으로 이유를 박아뒀다 — 무심결에 RollingUpdate 로 되돌리는 회귀 방지.
 - **`helm get manifest | grep -A1 'kind: Deployment$'` 는 `-A2` 가 맞음** (Slice 6): `scripts/deploy-kind.sh` 1차 구현이 plan 의 한 줄짜리 awk pipe 를 그대로 베꼈는데, 렌더된 chart 의 Deployment 블록은 `kind: Deployment\nmetadata:\n  name: …` 3줄 구조라 `-A1` 로는 `name:` 라인이 안 잡혀 wait target 이 빈 문자열. 항상 freshly rendered chart 로 dry-run 해서 grep 출력 확인하고 커밋.
 - **Snapshot test 는 label/format drift 도 잡는다** (Slice 6): `deploy/helm/handicap/tests/snapshot_test.sh` 가 default + custom values 두 시나리오로 rendered manifest 비교. 1차 run 에서 `_helpers.tpl` 의 표준 label set 에 `app.kubernetes.io/instance` 가 빠져 있었는데 snapshot diff 가 바로 잡았다. **의도된 변경 후엔 `UPDATE_SNAPSHOTS=1 ./snapshot_test.sh` 로 재생성** — 안 하면 다음 PR 의 CI 가 빨갛게.
 

@@ -5,7 +5,7 @@ description: Run a SCOPED cargo-mutants mutation-testing audit to find where the
 
 # mutation-audit — 테스트 스위트가 correctness를 속이는 지점 찾기
 
-`cargo-mutants`(이미 설치됨, `~/.cargo/bin/cargo-mutants`)가 코드에 mutant(`>`→`>=`, `&&`→`||`, `return x`→`return Default`, 상수 제거 등)를 주입하고 테스트가 그걸 잡는지 본다. **살아남은(MISSED) mutant = line coverage는 통과하지만 테스트가 실제로 검증 안 하는 분기 = 진짜 테스트 구멍.** 이 repo의 명시 철학("coverage≠correctness", 루트 CLAUDE.md)을 기계적으로 검증하는 도구.
+`cargo-mutants`(이미 설치됨, `~/.cargo/bin/cargo-mutants`)가 코드에 mutant(`>`→`>=`, `&&`→`||`, `return x`→`return Default`, 상수 제거 등)를 주입하고 테스트가 그걸 잡는지 본다. **살아남은(MISSED) mutant = line coverage는 통과하지만 테스트가 실제로 검증 안 하는 분기 = 진짜 테스트 구멍.** line coverage가 정확성을 보증하지 않는다는 점을 기계적으로 확인하는 도구.
 
 > **게이트가 아니라 *감사*다.** pre-commit/CI 필수 게이트로 넣지 말 것 — mutant 하나당 테스트 스위트를 1회씩 돌려 워크스페이스 전체면 수십 분~시간. 가끔, 스코프해서 돌린다.
 
@@ -48,15 +48,14 @@ cargo mutants -p handicap-engine --list | head -50
 
 ## 정리
 
-`cargo mutants`는 `mutants.out/`(+ `mutants.out.old/`) 디렉토리에 리포트를 남긴다 — **gitignore 안 돼 있으면 untracked 잔류**. 감사 후:
+`cargo mutants`는 `mutants.out/`(+ `mutants.out.old/`) 디렉토리에 리포트를 남긴다(`.gitignore`에 이미 있어 커밋되지 않는다). 디스크를 비우려면:
 ```bash
 rm -rf mutants.out mutants.out.old
 git status --porcelain   # 잔류 0 확인
 ```
-(반복적으로 쓸 거면 `.gitignore`에 `mutants.out*/` 한 줄 추가 권장.)
 
 ## 비목표
 
-- pre-commit/CI 게이트화(느림 — remote 붙는 날 CI에 *주간 schedule non-blocking job*으로는 가능).
+- pre-commit/CI 게이트화(느림 — 넣는다면 `.github/workflows/`에 *주간 schedule non-blocking job*으로).
 - 워크스페이스 전체 일괄(스코프해서 크레이트/파일 단위로).
 - missed=0 강박(equivalent mutant·의도적 미검증은 정상).

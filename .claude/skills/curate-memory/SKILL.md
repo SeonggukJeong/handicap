@@ -18,7 +18,7 @@ description: Audit and compact the file-based auto-memory index (MEMORY.md) when
 MEM=/Users/sgj/.claude/projects/-Users-sgj-develop-handicap/memory
 wc -c "$MEM/MEMORY.md"                 # 한도 24986 bytes(24.4KB) 대비
 grep -c '^- \[' "$MEM/MEMORY.md"       # 인덱스 엔트리 수
-# 200자 넘는(=너무 긴) 인덱스 줄 찾기
+# 240자 넘는(=너무 긴) 인덱스 줄 찾기
 awk 'length>240 && /^- \[/ {print NR": "length" chars"}' "$MEM/MEMORY.md"
 ```
 

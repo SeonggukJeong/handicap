@@ -41,7 +41,7 @@ You review code changes in the **handicap** repo (사내 부하 테스트 도구
 - `run_metrics` is a full per-second snapshot → `ON CONFLICT DO NOTHING` (keep-first). `run_loop_metrics` is delta → UPSERT-accumulate. Don't mix the two semantics.
 
 **engine / worker**
-- Editing `crates/engine` / `worker-core` / `proto` requires `cargo build -p handicap-worker` before manual runs (`cargo run -p handicap-controller` doesn't rebuild `target/debug/worker`). A subprocess worker crash currently leaves the run stuck in `running` (open followup A) — flag changes that could trigger that path.
+- Editing `crates/engine` / `worker-core` / `proto` requires `cargo build -p handicap-worker` before manual runs (`cargo run -p handicap-controller` doesn't rebuild `target/debug/worker`). A subprocess worker that exits non-zero has its run marked `failed` by the reaper in `crates/controller/src/dispatcher/subprocess.rs`; a worker that hangs without exiting still leaves the run in `running` — flag changes that could hang a worker or bypass the reaper.
 - `handicap-controller` has two bins → must run as `cargo run -p handicap-controller --bin controller`.
 - Template `render` applies to url / headers / raw body and (Slice 8a onward) form values + JSON string leaves. Number/bool/null and object keys are preserved.
 
@@ -50,7 +50,7 @@ You review code changes in the **handicap** repo (사내 부하 테스트 도구
 
 **UI**
 - `pnpm build` (`tsc -b && vite build`) is the REAL gate — `pnpm test` (esbuild) misses TS strict errors (e.g. fast-check `constantFrom` widening to `Arbitrary<string>`). Require the build to be green for UI changes.
-- flex row overflow: a `flex-1` input needs `min-w-0`, the trailing button `shrink-0`; Tailwind `truncate` needs a bounded-width ancestor (set node `style.width` for React Flow nodes).
+- flex row overflow: a `flex-1` input needs `min-w-0`, the trailing button `shrink-0`; Tailwind `truncate` needs a bounded-width ancestor.
 - Report step labeling is UI-side (`build_report` groups by step_id only); `flattenHttpSteps` walks loop `do:`. Test ULIDs must be Crockford base32 (no `I`/`L`/`O`/`U`).
 
 ## Output

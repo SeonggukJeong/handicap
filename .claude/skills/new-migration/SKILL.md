@@ -7,7 +7,7 @@ description: Scaffold the next handicap controller SQLite migration with the cor
 
 마이그레이션은 `crates/controller/src/store/mod.rs::connect()`가 **순서대로** 실행한다. 두 형태가 섞여 있다:
 - **`.sql` 파일** (`const MIGRATION_SQL_NNNN = include_str!(…)` + `sqlx::query(…).execute(&pool)`) — `CREATE TABLE IF NOT EXISTS`처럼 **멱등한** DDL.
-- **Rust-guarded `ensure_*` 함수** — SQLite `ALTER TABLE ADD COLUMN`은 비멱등이라 `pragma_table_info` 가드가 필요한 경우. `.sql` 번호 시퀀스에 **구멍**으로 나타난다(0008/0009/0012/0014).
+- **Rust-guarded `ensure_*` 함수** — SQLite `ALTER TABLE ADD COLUMN`은 비멱등이라 `pragma_table_info` 가드가 필요한 경우. `.sql` 번호 시퀀스에 **구멍**으로 나타난다(예: 0008/0009/0012/0014 — 전체는 아래 1)의 스캔으로).
 
 ## 0) 먼저: 정말 마이그레이션이 필요한가?
 
@@ -40,7 +40,7 @@ printf 'next = %04d\n' $((10#$last + 1))
 ## 3a) `.sql` 경로 (새 테이블/인덱스)
 
 1. `crates/controller/src/store/migrations/NNNN_<short_name>.sql` 생성 — `CREATE TABLE IF NOT EXISTS …`(멱등 필수). PK·FK·인덱스 포함.
-2. `mod.rs`에 const 추가 (0015 줄 아래):
+2. `mod.rs`에 const 추가 (마지막 `const MIGRATION_SQL_` 줄 아래):
    ```rust
    const MIGRATION_SQL_NNNN: &str = include_str!("migrations/NNNN_<short_name>.sql");
    ```

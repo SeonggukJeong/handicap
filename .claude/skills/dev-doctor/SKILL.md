@@ -20,7 +20,7 @@ ps -o pid=,command= -p <PID>
 ```bash
 cargo build -p handicap-worker
 ```
-`cargo run -p handicap-controller`는 `target/debug/worker`(subprocess가 spawn하는 그 바이너리)를 재빌드하지 않는다. 옛 워커가 새 스텝/필드를 못 읽어 run이 시작 직후 exit → run이 `running` + 요청수 0으로 멈춘다(코드/네트워크 아님 — controller 로그의 worker exit를 먼저 본다).
+`cargo run -p handicap-controller`는 `target/debug/worker`(subprocess가 spawn하는 그 바이너리)를 재빌드하지 않는다. 옛 워커가 새 스텝/필드를 못 읽어 시작 직후 exit하면 컨트롤러가 run을 곧바로 `failed`로 바꾼다(사유는 `GET /api/runs/{id}`의 `message`). run이 `running` + 요청수 0으로 멈춰 있으면 워커가 죽지 않고 멈춘 경우다 — 어느 쪽이든 controller 로그의 worker exit를 먼저 본다.
 
 ## 3) 컨트롤러 + UI 시작 — 정확한 명령
 ```bash

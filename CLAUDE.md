@@ -6,7 +6,7 @@
 
 > **작업 규칙 정본(cloud 세션 포함 — 자동메모리를 못 읽는 세션도 지켜야 할 것)** → **[`docs/dev/working-rules.md`](docs/dev/working-rules.md)**: cloud↔로컬 머지 절차·§B 번호(`grep -n '^### B'`로 마지막+1)·판단 비용 기록·공용 개념 범위 질문·보안 grep은 하한선·극단값/모든 진입 화면 라이브·소형 수정 경로·UI 접힘 선호·TUI 사용자 결정(칸 1–9 검증 등). 세션 시작 시 한 번 읽을 것.
 
-**상태: MVP 1단계(슬라이스 1–9) 완료 + post-MVP1 영역 A(프리셋·멀티워커 fan-out·Parallel·리포트 export/insights)·B(환경·SLO criteria·리포트 깊이)·C(에디터 test-run)·D(부하모델·페이싱: 타임아웃/think-time/open-loop/stages/VU 곡선) + Run 스케줄러 + 영역 U(UX, ADR-0035) + 운영 모니터 모드 ①a·①b(ADR-0053) + 후속 다수까지 구현·머지 완료. 최신 = setup-share B(2026-12-18, `40adbdf1`, §B140). 그 전 = setup-share A·usage-fixes 2c·2b·2a·1·mutation-audit·worker-overload B·A2·A1·verify-tools C·B·A·verify-print B2·B1·A2·A1·verify-stall·verify-insights·verify-export-compare B·A·verify-export B·A·verify-timeaxis B·verify-memory·verify-timeaxis A·verify-structure B·A. 판단·연기 §B58–§B140). 완료 이력·구현 결과·함정 출처 → `docs/build-log.md`(단일 소스), 다음 작업 → `docs/roadmap-status.md`(현황판), 후보·연기 상세 → `docs/roadmap.md`, 결정 → [알아둘 결정들](#알아둘-결정들)·`docs/adr/`, 설계 → `docs/superpowers/specs/`(MVP1 = `2026-05-27-handicap-mvp1-design.md`), 계획 → `docs/superpowers/plans/`.**
+**상태: MVP 1단계(슬라이스 1–9) 완료 + post-MVP1 영역 A(프리셋·멀티워커 fan-out·Parallel·리포트 export/insights)·B(환경·SLO criteria·리포트 깊이)·C(에디터 test-run)·D(부하모델·페이싱: 타임아웃/think-time/open-loop/stages/VU 곡선) + Run 스케줄러 + 영역 U(UX, ADR-0035) + 운영 모니터 모드 ①a·①b(ADR-0053) + 후속 다수까지 구현·머지 완료. 최신 = setup-share B(2026-12-18, `40adbdf1`, §B140). 판단·연기 §B58–§B140). 완료 이력·구현 결과·함정 출처 → `docs/build-log.md`(단일 소스), 다음 작업 → `docs/roadmap-status.md`(현황판), 후보·연기 상세 → `docs/roadmap.md`, 결정 → [알아둘 결정들](#알아둘-결정들)·`docs/adr/`, 설계 → `docs/superpowers/specs/`(MVP1 = `2026-05-27-handicap-mvp1-design.md`), 계획 → `docs/superpowers/plans/`.**
 
 ## 한 줄 아키텍처
 
@@ -69,6 +69,7 @@ crates/
   worker-core/   Rust 라이브러리, 재연결/backoff/시그널 (단위 테스트용) — 함정: crates/worker-core/CLAUDE.md
   tui/           Rust 바이너리 `handicap-tui`, 터미널 운영 모니터 (컨트롤러 in-process, ADR-0055)
   verify/        Rust 바이너리 `handicap-verify`, 측정 검증(정답 서버 대조) — 함정: crates/verify/CLAUDE.md
+  desktop-core/  Rust 라이브러리, 데스크톱 셸의 순수 로직(Tauri 비의존 — 게이트가 nextest로 검증)
   proto/         gRPC 정의 (controller↔worker)
 ui/              TypeScript/React 웹앱 (Vite + Monaco + dnd-kit; 에디터=FlowOutline 아웃라인, ADR-0044) — 함정: ui/CLAUDE.md
 deploy/

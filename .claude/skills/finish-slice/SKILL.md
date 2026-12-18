@@ -12,7 +12,7 @@ CLAUDE.md에 흩어진 머지·마무리 체크리스트를 순서대로 실행�
 **순서 원칙**: 문서·함정 기록(§2–§3)은 **머지 전에 워크트리 안에서** 커밋한다(그래야 머지 한 번에 코드+기록이 같이 landed — build-log의 "finish head" SHA가 이것). 워크트리-격리 세션은 **메인 체크아웃을 겨누는 git 명령(`git -C <메인> …`)을 거부**하므로, 머지(§5)는 `ExitWorktree(keep)`로 세션을 메인에 되돌린 **뒤** 메인에서 실행한다. `ExitWorktree(remove)`는 머지 전에 부르면 커밋을 버리고, 머지 후엔 이미 세션이 메인에 있어 쓸 일이 없다 — 정리는 §6의 수동 명령으로.
 
 ## 0) 전제 확인 — 하나라도 빠졌으면 먼저 수행
-- [ ] 최종 `handicap-reviewer` 리뷰 READY-TO-MERGE
+- [ ] 최종 `handicap-reviewer` 리뷰 판정이 **`APPROVED`** — `APPROVED-WITH-NITS`·`CHANGES-REQUESTED`는 머지하지 않는다(사용자 결정 2026-12-18, 정본 `docs/dev/working-rules.md` §12). ① 각 finding은 `receiving-code-review`로 타당성 먼저 판정, 타당한 것만 고친다 ② 납득 못 할 finding은 고치지 말고 근거를 같은 리뷰어에게 `SendMessage`로 되돌린다 — 리뷰어가 철회하면 `APPROVED` ③ 리뷰어가 계속 고집하거나 5회를 넘기면 억지로 고치지도, 스스로 통과 처리하지도 말고 남은 finding과 양쪽 근거를 정리해 사용자에게 묻는다.
 - [ ] **보안 표면 게이트(path-gated — blanket 아님)**: 슬라이스 diff가 보안 민감 표면(요청 실행·템플릿/캐스트·env/데이터셋 바인딩·업로드 파싱·trace/body 뷰어 = SSRF·시크릿 누출·템플릿 인젝션이 사는 곳)을 건드리면 `security-reviewer` APPROVE 필수. 기계적으로 판정:
   ```bash
   git diff master...HEAD --name-only | grep -E \
