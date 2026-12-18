@@ -176,24 +176,43 @@ describe("ScenarioRunsPage — retry (A1)", () => {
         duration_seconds: 8,
         loop_breakdown_cap: 256,
         setup_share: "per_row",
+        data_bindings: [
+          {
+            dataset_id: "D1",
+            policy: "per_vu",
+            mappings: [{ kind: "column", var: "username", column: "username" }],
+          },
+        ],
       },
     });
     // 파싱된 시나리오 경로 — 준비 스텝이 있는 YAML을 준다(없으면 키가 빠진다).
     const base = fetchMock.getMockImplementation()!;
+    const d1 = {
+      id: "D1",
+      name: "users",
+      columns: ["username"],
+      row_count: 5,
+      byte_size: 10,
+      created_at: 1,
+    };
     fetchMock.mockImplementation((url: string, init?: RequestInit) =>
-      url.endsWith("/api/scenarios/S1") && (!init || init.method === "GET")
-        ? Promise.resolve(
-            jsonResponse({
-              id: "S1",
-              name: "demo",
-              yaml: SETUP_YAML,
-              version: 1,
-              created_at: 1,
-              updated_at: 1,
-              group: null,
-            }),
-          )
-        : base(url, init),
+      url.endsWith("/api/datasets")
+        ? Promise.resolve(jsonResponse({ datasets: [d1] }))
+        : url.endsWith("/api/datasets/D1")
+          ? Promise.resolve(jsonResponse({ ...d1, sample: [{ username: "a" }] }))
+          : url.endsWith("/api/scenarios/S1") && (!init || init.method === "GET")
+            ? Promise.resolve(
+                jsonResponse({
+                  id: "S1",
+                  name: "demo",
+                  yaml: SETUP_YAML.replace("http://x/s", "http://x/s?u={{username}}"),
+                  version: 1,
+                  created_at: 1,
+                  updated_at: 1,
+                  group: null,
+                }),
+              )
+            : base(url, init),
     );
     renderPage("/scenarios/S1/runs?retry=R1");
     expect(await screen.findByRole("spinbutton", { name: /동시 사용자/ })).toHaveValue(4);
@@ -204,6 +223,7 @@ describe("ScenarioRunsPage — retry (A1)", () => {
     );
     const body = JSON.parse((posted![1] as RequestInit).body as string);
     expect(body.profile.setup_share).toBe("per_row");
+    expect(body.profile.data_bindings).toHaveLength(1);
   });
 
   it("shows the drift warning when the run snapshot differs from the live scenario", async () => {

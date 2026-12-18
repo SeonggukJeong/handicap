@@ -1,4 +1,11 @@
-import { useId, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useId,
+  useMemo,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 import { isWholeSeconds, steadyPlan, type LoadModelErrors, type LoadModelState } from "./loadModel";
 import { LOAD_SHAPES } from "./loadShapes";
 import { StageCurvePreview } from "./StageCurvePreview";
@@ -21,6 +28,8 @@ import { parseTargets, stairErrors, STAIR_DEFAULTS, type StairDraft } from "./st
 type StageRow = { target: string; duration_seconds: string };
 
 type Props = {
+  // 준비 스텝 횟수 줄(RunDialog 전용 — ScheduleForm 미전달=미렌더). 세 자리에 그린다.
+  setupLine?: ReactNode;
   loadModel: "closed" | "open";
   setLoadModel: (m: "closed" | "open") => void;
   rateMode: LoadModelState["rateMode"];
@@ -127,6 +136,7 @@ export function LoadModelFields({
   onApplyScenarioThinkChange,
   scenarioHasThink,
   simpleMode,
+  setupLine,
   loadModelTiles,
   numeric,
 }: Props) {
@@ -595,6 +605,7 @@ export function LoadModelFields({
           simpleMode ? null : (
             <>
               {curveEditor}
+              {setupLine}
               {/* ramp_down 라디오 — HelpTip은 그룹 라벨 밖 형제 (U3 accname 오염 방지);
                 radiogroup+aria-label로 그룹 접근명 제공(파일 idiom: label+HelpTip 한 행) */}
               <div className="mb-3">
@@ -751,6 +762,7 @@ export function LoadModelFields({
                 />
               </Field>
             </div>
+            {setupLine}
             {errs.rampInvalid && (
               <p id="ramp-up-error" className="mb-3 text-red-600 text-sm">
                 {ko.validation.rampUp}
@@ -829,6 +841,7 @@ export function LoadModelFields({
               {ko.validation.maxInFlight}
             </p>
           )}
+          {setupLine}
           {!simpleMode && inertWarn && (
             <p role="status" className="mb-3 max-w-xs text-amber-700 text-sm">
               {ko.openLoopCheck.inertSlots}

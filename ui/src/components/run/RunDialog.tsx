@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   useCreatePreset,
   useCreateRun,
+  useDatasets,
   useDeletePreset,
   useDefaultLatencyBasis,
   useEnvironment,
@@ -17,6 +18,8 @@ import type { Scenario } from "../../scenario/model";
 import { flattenHttpSteps, scenarioHasThink, setupSteps } from "../../scenario/model";
 import { NoMainStepsWarning } from "./NoMainStepsWarning";
 import { SetupNotices } from "./SetupNotices";
+import { SetupRunsLine, SetupShareField } from "./SetupShareField";
+import { setupShareView } from "./setupShareView";
 import { loadFieldsForNotices } from "./setupNoticeRules";
 import { bFailMode, evaluateTrust, isTrustApplicable } from "../../scenario/trust";
 import { DataBindingPanel } from "./DataBindingPanel";
@@ -336,6 +339,9 @@ export function RunDialog({
   const presets = usePresets(scenarioId);
   const sizePresetAnchor = usePriorClosedRunAnchor(scenarioId);
   const pool = usePoolWorkers();
+  const datasetsQ = useDatasets();
+  const setupRadioName = useId();
+  const setupSectionId = useId();
   const qc = useQueryClient();
 
   // Stable ids for Field+Input pairs (B3). Must be at hook call site (Rules of Hooks).
@@ -565,8 +571,28 @@ export function RunDialog({
   const criteriaInvalid = hasCriteriaErrors(criteriaErrs);
   const jenErrors = jenniferErrors(jenValue);
   const jenShown = regConn !== null || jenValue.kind === "orphan";
+  const hasSetup = scenario !== null && setupSteps(scenario).length > 0;
+  const setupView =
+    hasSetup && scenario
+      ? setupShareView({
+          scenario,
+          ...loadFieldsForNotices({ loadModel, rateMode, vus, rampUp, stages, maxInFlight }),
+          bindings,
+          datasets: datasetsQ.data?.datasets ?? null,
+          simpleMode: mode === "simple",
+          poolMode: pool.data?.pool_mode === true,
+          selected: setupShare,
+        })
+      : null;
+  const setupBlocked = setupView?.blocked === true;
+  const focusSetupChoice = () => {
+    document.getElementById(setupSectionId)?.scrollIntoView({ block: "center" });
+    const v = setupShare === null ? "unit" : setupShare;
+    document.getElementById(`${setupRadioName}-${v}`)?.focus();
+  };
   const canSubmit =
     !conflict &&
+    !setupBlocked &&
     !criteriaInvalid &&
     jenErrors.length === 0 &&
     !savingBaselines &&
@@ -856,6 +882,11 @@ export function RunDialog({
       >
         <p className="mb-2 text-xs text-accent-700">{ko.runDialog.recommendedNotice}</p>
         <LoadModelFields
+          setupLine={
+            setupView ? (
+              <SetupRunsLine view={setupView} selected={setupShare} onChange={focusSetupChoice} />
+            ) : undefined
+          }
           loadModel={loadModel}
           setLoadModel={setLoadModel}
           rateMode={rateMode}
@@ -1008,10 +1039,47 @@ export function RunDialog({
         </Section>
       )}
 
+      {/* 준비 스텝 칸 — 시나리오에 준비 스텝이 있을 때만(간단·상세 공통, setup-share) */}
+      {setupView && (
+        <Section
+          index={mode === "detailed" ? 4 : 3}
+          divider
+          title={<span className={eyebrowCls}>{ko.runDialog.setupShare.sectionTitle}</span>}
+          badge={<Badge tone="optional">{ko.common.optional}</Badge>}
+        >
+          <div id={setupSectionId}>
+            <SetupShareField
+              view={setupView}
+              selected={setupShare}
+              onSelect={setSetupShare}
+              onSwitchToDetailed={() => setMode("detailed")}
+              radioName={setupRadioName}
+              notices={
+                scenario && (
+                  <SetupNotices
+                    variant="embedded"
+                    scenario={scenario}
+                    {...loadFieldsForNotices({
+                      loadModel,
+                      rateMode,
+                      vus,
+                      rampUp,
+                      stages,
+                      maxInFlight,
+                    })}
+                    bindings={bindings}
+                  />
+                )
+              }
+            />
+          </div>
+        </Section>
+      )}
+
       {/* 그룹 4: 측정 — 상세-only (R13·R14③) */}
       {mode === "detailed" && (
         <Section
-          index={4}
+          index={hasSetup ? 5 : 4}
           divider
           title={<span className={eyebrowCls}>{ko.runDialog.sectionMeasureTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}
@@ -1051,7 +1119,7 @@ export function RunDialog({
       {/* 그룹 5: 판정·고급 — Section 접힘(Section이 open 게이트 소유) */}
       {mode === "detailed" && (
         <Section
-          index={5}
+          index={hasSetup ? 6 : 5}
           divider
           title={<span className={eyebrowCls}>{ko.runDialog.sectionAdvancedTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}
@@ -1217,7 +1285,7 @@ export function RunDialog({
       {/* 그룹 6: Jennifer 지표 수집 — 연결이 있거나 불러온 값이 있을 때만 */}
       {mode === "detailed" && jenShown && (
         <Section
-          index={6}
+          index={hasSetup ? 7 : 6}
           divider
           title={<span className={eyebrowCls}>{ko.jennifer.sectionTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}
@@ -1243,7 +1311,7 @@ export function RunDialog({
       {/* 그룹 6/7: 이 설정 저장 — 상세-only, 본문 최하단 (R7) */}
       {mode === "detailed" && (
         <Section
-          index={jenShown ? 7 : 6}
+          index={(jenShown ? 7 : 6) + (hasSetup ? 1 : 0)}
           divider
           title={<span className={eyebrowCls}>{ko.runDialog.sectionSaveTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}
@@ -1323,6 +1391,7 @@ export function RunDialog({
         // advancedOpen(펼침)이면 인라인 에러가 이미 보이므로 중복 표시 안 함.
         // 간단 모드(mode==="simple")에서도 숨겨진 invalid 값을 표면화 (R5).
         const blockedReasons: string[] = [
+          ...(setupBlocked ? [ko.runDialog.setupShare.blockedReason] : []),
           ...(!bindingBlock.ok
             ? bindingBlock.reasons.map((r) => ko.runDialog.bindingReasonPrefix + r)
             : []),
@@ -1368,13 +1437,6 @@ export function RunDialog({
       })()}
 
       <NoMainStepsWarning scenario={scenario} />
-      {scenario && setupSteps(scenario).length > 0 && (
-        <SetupNotices
-          scenario={scenario}
-          {...loadFieldsForNotices({ loadModel, rateMode, vus, rampUp, stages, maxInFlight })}
-          bindings={bindings}
-        />
-      )}
 
       {trust && trust.level !== "good" && (
         <Callout variant="warn" role="status" className="mb-3">
