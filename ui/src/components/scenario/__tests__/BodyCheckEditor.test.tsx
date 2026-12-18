@@ -269,6 +269,19 @@ describe("BodyCheckEditor — 목록 값", () => {
     expect(text).toHaveAttribute("title", long);
   });
 
+  it("× 로 줄을 지우면 다음 줄이 지운 줄의 「값 더하기」 글자를 물려받지 않는다", () => {
+    load(
+      '    assert:\n      - body: { path: $.a, op: one_of, value: ["1"] }\n      - body: { path: $.b, op: one_of, value: ["2"] }',
+    );
+    render(<Host />);
+    fireEvent.change(within(line(1)).getByRole("textbox", { name: "값 더하기" }), {
+      target: { value: "반쯤 친 값" },
+    });
+    fireEvent.click(within(line(1)).getByRole("button", { name: "본문 검사 1 지우기" }));
+    expect(within(line(1)).getByRole("textbox", { name: "JSON 경로" })).toHaveValue("$.b");
+    expect(within(line(1)).getByRole("textbox", { name: "값 더하기" })).toHaveValue("");
+  });
+
   it("64개면 「64개 · 더 넣을 수 없음」, 추가 비활성", () => {
     const vals = Array.from({ length: 64 }, (_, i) => `"${1000 + i}"`).join(", ");
     load(`    assert:\n      - body: { path: $.code, op: one_of, value: [${vals}] }`);

@@ -87,6 +87,7 @@ async function openBodyCheck() {
 const valueOf = (row: HTMLElement) => within(row).getByRole("textbox", { name: "값" });
 const saveBtn = () => screen.getByRole("button", { name: ko.common.save });
 const runBtn = () => screen.getByRole("button", { name: ko.editor.testRunRun });
+const BLOCKED = "본문 검사 줄에 고칠 곳이 있습니다 — 스텝 「ping」";
 
 describe("ScenarioEditPage — 잘못된 본문 검사 초안은 저장·미리 실행을 막는다 (US5)", () => {
   it("앞뒤 살피기 → YAML 그대로·저장/미리 실행 비활성·안내, 고치면 활성", async () => {
@@ -101,13 +102,13 @@ describe("ScenarioEditPage — 잘못된 본문 검사 초안은 저장·미리 
     expect(useScenarioEditor.getState().yamlText).toBe(yamlBefore);
     expect(saveBtn()).toBeDisabled();
     expect(runBtn()).toBeDisabled();
-    expect(screen.getAllByText(ko.editor.bodyDraftBlocked)).toHaveLength(2);
+    expect(screen.getAllByText(BLOCKED)).toHaveLength(2);
 
     fireEvent.change(valueOf(row), { target: { value: "ok" } });
     expect(writes).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(saveBtn()).toBeEnabled());
     expect(runBtn()).toBeEnabled();
-    expect(screen.queryByText(ko.editor.bodyDraftBlocked)).not.toBeInTheDocument();
+    expect(screen.queryByText(BLOCKED)).not.toBeInTheDocument();
   });
 
   it("고칠 곳이 있는 초안은 YAML이 그대로여도 떠남 가드가 막고, 다이얼로그 저장은 비활성", async () => {
@@ -115,9 +116,22 @@ describe("ScenarioEditPage — 잘못된 본문 검사 초안은 저장·미리 
     const row = await openBodyCheck();
     fireEvent.change(valueOf(row), { target: { value: "(?=a)" } });
     await user.click(screen.getByRole("button", { name: ko.pages.runsBtn }));
-    expect(await screen.findByRole("dialog", { name: ko.editor.unsavedTitle })).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: ko.editor.unsavedTitle });
     expect(screen.getByRole("button", { name: ko.editor.leaveSave })).toBeDisabled();
+    // 막힌 이유를 창 안에서도 보인다
+    expect(within(dialog).getByText(BLOCKED)).toBeInTheDocument();
     expect(screen.queryByText("RUNS")).not.toBeInTheDocument();
+  });
+
+  it("고칠 곳이 있는 초안 + YAML 그대로에서 복제 → 바로 떠나지 않고 확인 창, 「저장 후 복제」 비활성", async () => {
+    const user = userEvent.setup();
+    const row = await openBodyCheck();
+    fireEvent.change(valueOf(row), { target: { value: "(?=a)" } });
+    await user.click(screen.getByRole("button", { name: ko.pages.duplicateBtn }));
+    expect(await screen.findByRole("dialog", { name: "시나리오 복제" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "저장 후 복제" })).toBeDisabled();
+    const posts = fetchMock.mock.calls.filter(([, i]) => (i as RequestInit)?.method === "POST");
+    expect(posts).toHaveLength(0);
   });
 
   it("UI가 못 잡는 정규식 `(`는 써지고, 저장 때 서버 400 글이 저장 오류 자리에 그대로", async () => {

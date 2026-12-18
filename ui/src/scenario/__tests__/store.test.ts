@@ -433,6 +433,16 @@ steps:
     expect(st().bodyDraftIssues()).toBe(0);
   });
 
+  it("bodyDraftIssueStepIds — 고칠 곳이 있는 건드린 초안의 스텝 id(겹침 없이, 처음 나온 순서)", () => {
+    expect(st().bodyDraftIssueStepIds()).toEqual([]);
+    st().setBodyDraft(ID2, 0, bad);
+    st().setBodyDraft(ID, 1, bad);
+    st().setBodyDraft(ID, 2, bad);
+    st().setBodyDraft(ID, 3, bad, false); // 건드리지 않은 초안은 빼고
+    st().setBodyDraft(ID, 4, good); // 문제 없는 초안도 빼고
+    expect(st().bodyDraftIssueStepIds()).toEqual([ID2, ID]);
+  });
+
   it("GUI에서 본문 줄을 지우면(setStepBodyCheck null) 그 스텝 다른 초안을 모두 버린다", () => {
     st().setStepBodyCheck(ID, 0, good);
     st().setStepBodyCheck(ID, 1, good);

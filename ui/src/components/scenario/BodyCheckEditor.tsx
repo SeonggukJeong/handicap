@@ -91,8 +91,9 @@ function IssueText({ text }: { text: string }) {
 }
 
 export function BodyCheckEditor({ step }: { step: HttpStep }) {
+  // 초안 맵을 구독해 다시 그리고(건드림 표시는 초안과 함께만 바뀐다), 건드림 판정은 store 액션 하나로.
   const drafts = useScenarioEditor((s) => s.bodyDrafts);
-  const untouched = useScenarioEditor((s) => s.untouchedBodyDrafts);
+  const isTouched = useScenarioEditor((s) => s.isBodyDraftTouched);
   const setBodyDraft = useScenarioEditor((s) => s.setBodyDraft);
   const setStepBodyCheck = useScenarioEditor((s) => s.setStepBodyCheck);
   const yamlError = useScenarioEditor((s) => s.yamlError);
@@ -103,11 +104,11 @@ export function BodyCheckEditor({ step }: { step: HttpStep }) {
   const keyOf = (i: number) => `${step.id}:${i}`;
   const rows: Array<{ index: number; line: BodyLine; touched: boolean }> = lines.map((l, i) => {
     const d = drafts[keyOf(i)];
-    return { index: i, line: d ?? l, touched: d !== undefined && !(keyOf(i) in untouched) };
+    return { index: i, line: d ?? l, touched: isTouched(step.id, i) };
   });
   const pending = drafts[keyOf(count)];
   if (pending !== undefined) {
-    rows.push({ index: count, line: pending, touched: !(keyOf(count) in untouched) });
+    rows.push({ index: count, line: pending, touched: isTouched(step.id, count) });
   }
 
   // 쓰기 규칙: 올바른 줄만 YAML에 쓰고 초안을 지운다. 잘못된 줄은 초안으로만 둔다 — 쓰면 dispatch가
@@ -120,7 +121,11 @@ export function BodyCheckEditor({ step }: { step: HttpStep }) {
       setBodyDraft(step.id, index, next);
     }
   };
+  // × 로 줄을 지우면 뒤 줄이 앞으로 당겨진다 — 줄 안 상태(「값 더하기」 글자)를 물려받지 않게
+  // 지울 때마다 줄 key를 새로 만든다.
+  const [removals, setRemovals] = useState(0);
   const remove = (index: number) => {
+    setRemovals((n) => n + 1);
     if (index >= count) setBodyDraft(step.id, index, null);
     else setStepBodyCheck(step.id, index, null);
   };
@@ -134,7 +139,7 @@ export function BodyCheckEditor({ step }: { step: HttpStep }) {
       </div>
       {rows.map((r) => (
         <BodyCheckRow
-          key={`${step.id}:${r.index}`}
+          key={`${step.id}:${r.index}:${removals}`}
           n={r.index + 1}
           line={r.line}
           touched={r.touched}

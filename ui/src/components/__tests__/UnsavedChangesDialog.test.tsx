@@ -23,6 +23,35 @@ describe("UnsavedChangesDialog", () => {
     expect(screen.queryByRole("button", { name: ko.editor.stayEditing })).not.toBeInTheDocument();
   });
 
+  it("saveBlockedReason이 있으면 저장 단추를 막고 그 이유를 창 안에 보인다", () => {
+    const reason = "본문 검사 줄에 고칠 곳이 있습니다 — 스텝 「로그인」";
+    const { rerender } = render(
+      <UnsavedChangesDialog
+        open
+        body={ko.editor.unsavedBodyEdit}
+        saveBlockedReason={reason}
+        onStay={vi.fn()}
+        onDiscard={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    const dialog = screen.getByRole("dialog", { name: ko.editor.unsavedTitle });
+    expect(screen.getByRole("button", { name: ko.editor.leaveSave })).toBeDisabled();
+    expect(dialog).toContainElement(screen.getByText(reason));
+    rerender(
+      <UnsavedChangesDialog
+        open
+        body={ko.editor.unsavedBodyEdit}
+        saveBlockedReason={null}
+        onStay={vi.fn()}
+        onDiscard={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: ko.editor.leaveSave })).toBeEnabled();
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+  });
+
   it("onSave 없으면 2버튼([계속 편집][버리고 이동]) (R3)", () => {
     render(
       <UnsavedChangesDialog

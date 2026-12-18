@@ -126,6 +126,8 @@ export interface ScenarioEditorState {
   isBodyDraftTouched(stepId: string, index: number): boolean;
   /** 건드린 초안 가운데 문제가 있는 것의 수 — 0보다 크면 저장·실행을 막는다. */
   bodyDraftIssues(): number;
+  /** 고칠 곳이 있는 건드린 초안을 가진 스텝 id — 겹침 없이 처음 나온 순서(안내 문구용). */
+  bodyDraftIssueStepIds(): string[];
   setStepExtract(stepId: string, extract: ReadonlyArray<Extract>): void;
   /** Append one extract to an http step (response-based extract authoring).
    *  Commits any pending Monaco buffer first; no-ops if the buffer is unparseable
@@ -487,6 +489,16 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       ([k, d]) => !(k in untouched) && bodyCheckIssue(d) !== null,
     ).length;
   },
+  bodyDraftIssueStepIds() {
+    const untouched = get().untouchedBodyDrafts;
+    const ids: string[] = [];
+    for (const [k, d] of Object.entries(get().bodyDrafts)) {
+      if (k in untouched || bodyCheckIssue(d) === null) continue;
+      const id = k.slice(0, k.lastIndexOf(":"));
+      if (!ids.includes(id)) ids.push(id);
+    }
+    return ids;
+  },
   setStepExtract(stepId, extract) {
     dispatch(set, get, { type: "setStepExtract", stepId, extract });
   },
@@ -669,6 +681,7 @@ const actions = (() => {
     setBodyDraft: s.setBodyDraft,
     isBodyDraftTouched: s.isBodyDraftTouched,
     bodyDraftIssues: s.bodyDraftIssues,
+    bodyDraftIssueStepIds: s.bodyDraftIssueStepIds,
     setStepExtract: s.setStepExtract,
     addStepExtract: s.addStepExtract,
     insertTemplateSteps: s.insertTemplateSteps,

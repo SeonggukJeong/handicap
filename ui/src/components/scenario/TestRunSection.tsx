@@ -1,3 +1,4 @@
+import { useBodyDraftBlocked } from "../../scenario/bodyDraftBlocked";
 import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useEnvironment, useTestRun, useTestRunSequential } from "../../api/hooks";
@@ -56,7 +57,7 @@ export function TestRunSection({ yamlText }: { yamlText: string }) {
   const isPending = testRun.isPending || testRunSeq.isPending;
   const dsIncomplete = dsState?.kind === "incomplete";
   // 고칠 곳이 있는 본문 검사 초안은 버퍼에 없다 — 그대로 돌리면 그 검사가 조용히 빠진다(US5).
-  const draftIssues = useScenarioEditor((s) => s.bodyDraftIssues());
+  const draftBlocked = useBodyDraftBlocked();
   const seqData = testRunSeq.data ?? null;
   const chipTrace = useMemo<ScenarioTrace | null>(() => {
     if (!seqData) return testRun.data ?? null;
@@ -174,12 +175,10 @@ export function TestRunSection({ yamlText }: { yamlText: string }) {
           <span className="text-slate-600">{ko.editor.testRunThinkTime}</span>
         </label>
         <div className="flex items-center gap-2">
-          <Button onClick={fire} disabled={isPending || dsIncomplete || draftIssues > 0}>
+          <Button onClick={fire} disabled={isPending || dsIncomplete || draftBlocked !== null}>
             {isPending ? ko.editor.testRunRunning : ko.editor.testRunRun}
           </Button>
-          {draftIssues > 0 && (
-            <span className="text-xs text-amber-700">{ko.editor.bodyDraftBlocked}</span>
-          )}
+          {draftBlocked !== null && <span className="text-xs text-amber-700">{draftBlocked}</span>}
           {dsState?.kind === "incomplete" && (
             <span className="text-xs text-amber-700">{dsState.reason}</span>
           )}

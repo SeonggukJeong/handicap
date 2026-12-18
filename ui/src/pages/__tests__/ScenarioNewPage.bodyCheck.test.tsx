@@ -7,6 +7,8 @@ import { ko } from "../../i18n/ko";
 import { useScenarioEditor } from "../../scenario/store";
 import { ScenarioNewPage } from "../ScenarioNewPage";
 
+const BLOCKED = "본문 검사 줄에 고칠 곳이 있습니다 — 스텝 「헬스체크」";
+
 const fetchMock = vi.fn();
 beforeEach(() => {
   window.localStorage.clear();
@@ -49,40 +51,40 @@ function renderPage() {
 }
 
 describe("ScenarioNewPage — 잘못된 본문 검사 초안은 만들기·미리 실행을 막는다 (US5)", () => {
-  it("앞뒤 살피기 → 만들기·미리 실행 비활성 + 안내, 떠남 가드, 고치면 활성", async () => {
+  it("YAML이 그대로(dirty 아님)여도 고칠 곳이 있는 초안이면 만들기·미리 실행 비활성 + 안내 + 떠남 가드", async () => {
     const user = userEvent.setup();
     renderPage();
     await user.click(await screen.findByRole("button", { name: new RegExp(ko.templates.getName) }));
     const create = await screen.findByRole("button", { name: ko.editor.create });
     await act(async () => {});
     const id = useScenarioEditor.getState().model!.steps[0].id;
-    act(() => {
-      useScenarioEditor
-        .getState()
-        .setStepBodyCheck(id, 0, { kind: "body", op: "matches", value: "ok" });
-      useScenarioEditor.getState().select(id);
-    });
+    act(() => useScenarioEditor.getState().select(id));
     await user.click(screen.getByRole("button", { name: ko.editor.assertionsLegend }));
-    const value = within(screen.getByRole("group", { name: "본문 검사 1" })).getByRole("textbox", {
-      name: "값",
-    });
     const yamlBefore = useScenarioEditor.getState().yamlText;
 
-    fireEvent.change(value, { target: { value: "(?=a)" } });
-    expect(useScenarioEditor.getState().yamlText).toBe(yamlBefore);
-    expect(useScenarioEditor.getState().yamlError).toBeNull();
+    // 새 초안(경로 빈 글자)을 건드려 고칠 곳이 생기게 — YAML에는 쓰이지 않는다
+    await user.click(screen.getByRole("button", { name: "+ 본문 검사 추가" }));
+    const row = screen.getByRole("group", { name: "본문 검사 1" });
+    fireEvent.change(within(row).getByRole("combobox", { name: "비교" }), {
+      target: { value: "ne" },
+    });
+    expect(useScenarioEditor.getState().yamlText).toBe(yamlBefore); // dirty 아님
+    expect(useScenarioEditor.getState().bodyDraftIssues()).toBe(1);
     expect(create).toBeDisabled();
     expect(screen.getByRole("button", { name: ko.editor.testRunRun })).toBeDisabled();
-    expect(screen.getAllByText(ko.editor.bodyDraftBlocked)).toHaveLength(2);
+    expect(screen.getAllByText(BLOCKED)).toHaveLength(2);
 
-    // 떠남 가드: 취소 → 다이얼로그
+    // 떠남 가드: dirty가 아니어도 초안 때문에 창이 뜬다
     await user.click(screen.getByRole("button", { name: ko.editor.cancel }));
     expect(await screen.findByRole("dialog", { name: ko.editor.unsavedTitle })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: ko.editor.stayEditing }));
+    expect(screen.queryByText("HOME")).not.toBeInTheDocument();
 
-    fireEvent.change(value, { target: { value: "ok2" } });
+    fireEvent.change(within(row).getByRole("textbox", { name: "JSON 경로" }), {
+      target: { value: "$.ok" },
+    });
     await waitFor(() => expect(create).toBeEnabled());
     expect(screen.getByRole("button", { name: ko.editor.testRunRun })).toBeEnabled();
-    expect(screen.queryByText(ko.editor.bodyDraftBlocked)).not.toBeInTheDocument();
+    expect(screen.queryByText(BLOCKED)).not.toBeInTheDocument();
   });
 });

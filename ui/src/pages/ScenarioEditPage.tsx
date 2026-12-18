@@ -18,6 +18,7 @@ import { TestRunSection } from "../components/scenario/TestRunSection";
 import { UnsavedChangesDialog } from "../components/UnsavedChangesDialog";
 import { Callout } from "../components/ui/Callout";
 import { Input } from "../components/ui/Input";
+import { useBodyDraftBlocked } from "../scenario/bodyDraftBlocked";
 import { useUnsavedGuard } from "../hooks/useUnsavedGuard";
 import { ko } from "../i18n/ko";
 import { groupNames } from "../scenario/grouping";
@@ -51,7 +52,8 @@ export function ScenarioEditPage() {
   const editorYamlError = useScenarioEditor((s) => s.yamlError);
   const tplReady = editorModel !== null && editorYamlError === null;
   // 고칠 곳이 있는 본문 검사 초안(YAML에 안 쓰임) — 저장하면 그 줄이 조용히 빠지므로 막는다(US5).
-  const draftIssues = useScenarioEditor((s) => s.bodyDraftIssues());
+  // 막는 이유 글(스텝 이름 포함), 없으면 null.
+  const draftBlocked = useBodyDraftBlocked();
 
   // ScenarioNewPage.chooseTemplate 선적재 패턴(U3 B1): EditorShell 마운트 전에
   // store를 로드 텍스트로 적재하고 그 시점 canonical을 yamlText/originalYaml
@@ -77,7 +79,7 @@ export function ScenarioEditPage() {
   const nameEscapedRef = useRef(false);
 
   const dirty = originalYaml !== yamlText;
-  const { blocker, bypassNext } = useUnsavedGuard(dirty || draftIssues > 0);
+  const { blocker, bypassNext } = useUnsavedGuard(dirty || draftBlocked !== null);
 
   if (isLoading) return <p className="text-slate-500">{ko.common.loading}</p>;
   if (error)
@@ -145,7 +147,8 @@ export function ScenarioEditPage() {
   };
 
   const onCloneClick = () => {
-    if (!dirty) {
+    // 고칠 곳이 있는 초안은 YAML에 없다 — 묻지 않고 떠나면 그 줄을 조용히 잃는다.
+    if (!dirty && draftBlocked === null) {
       void cloneAndGo(data.yaml, data.name, data.group);
       return;
     }
@@ -282,10 +285,8 @@ export function ScenarioEditPage() {
             >
               {ko.stepTemplates.insertButton}
             </Button>
-            {draftIssues > 0 && (
-              <span className="whitespace-normal text-xs text-amber-700">
-                {ko.editor.bodyDraftBlocked}
-              </span>
+            {draftBlocked !== null && (
+              <span className="whitespace-normal text-xs text-amber-700">{draftBlocked}</span>
             )}
             <Button
               onClick={() =>
@@ -300,7 +301,7 @@ export function ScenarioEditPage() {
                   },
                 )
               }
-              disabled={!dirty || update.isPending || loadedVersion === null || draftIssues > 0}
+              disabled={!dirty || update.isPending || loadedVersion === null || draftBlocked !== null}
             >
               {update.isPending ? ko.common.saving : ko.common.save}
             </Button>
@@ -358,7 +359,7 @@ export function ScenarioEditPage() {
             </Button>
             <Button
               onClick={() => void saveThenClone()}
-              disabled={update.isPending || clone.isPending || draftIssues > 0}
+              disabled={update.isPending || clone.isPending || draftBlocked !== null}
             >
               저장 후 복제
             </Button>
@@ -397,7 +398,7 @@ export function ScenarioEditPage() {
         onStay={() => blocker.reset?.()}
         onDiscard={() => blocker.proceed?.()}
         onSave={() => void saveThenLeave()}
-        saveDisabled={draftIssues > 0}
+        saveBlockedReason={draftBlocked}
       />
     </div>
   );

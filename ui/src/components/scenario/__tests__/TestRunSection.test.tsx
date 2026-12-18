@@ -38,17 +38,25 @@ vi.mock("../TestRunPanel", () => ({
 
 // Stub the scenario store so addStepExtract doesn't blow up.
 const select = vi.fn();
-// 고칠 곳이 있는 본문 검사 초안 수(body-check A1) — 테스트마다 바꿀 수 있게.
-const draft = { issues: 0 };
+// 고칠 곳이 있는 본문 검사 초안의 스텝 id(body-check A1) — 테스트마다 바꿀 수 있게.
+const draft: { ids: string[] } = { ids: [] };
+const DRAFT_MODEL = {
+  version: 1,
+  name: "s",
+  cookie_jar: "auto",
+  variables: {},
+  steps: [{ id: "a", name: "로그인", type: "http", request: { method: "GET", url: "/" } }],
+};
 vi.mock("../../../scenario/store", () => ({
   useScenarioEditor: Object.assign(
-    vi.fn(
-      (
-        selector?: (s: { selectedStepId: string | null; bodyDraftIssues: () => number }) => unknown,
-      ) =>
-        selector
-          ? selector({ selectedStepId: null, bodyDraftIssues: () => draft.issues })
-          : undefined,
+    vi.fn((selector?: (s: never) => unknown) =>
+      selector
+        ? selector({
+            selectedStepId: null,
+            model: DRAFT_MODEL,
+            bodyDraftIssueStepIds: () => draft.ids,
+          } as never)
+        : undefined,
     ),
     {
       getState: () => ({ addStepExtract: vi.fn(), select }),
@@ -73,7 +81,7 @@ beforeEach(() => {
   testRunError = null;
   capturedOnAddExtract = undefined;
   select.mockReset();
-  draft.issues = 0;
+  draft.ids = [];
 });
 afterEach(() => {
   vi.clearAllMocks();
@@ -103,16 +111,17 @@ describe("TestRunSection apply_think_time toggle", () => {
 });
 
 describe("TestRunSection — 고칠 곳이 있는 본문 검사 초안 (body-check A1, US5)", () => {
-  it("초안 문제가 있으면 미리 실행 비활성 + 안내, 없으면 안내 없음", () => {
-    draft.issues = 1;
+  const BLOCKED = "본문 검사 줄에 고칠 곳이 있습니다 — 스텝 「로그인」";
+  it("초안 문제가 있으면 미리 실행 비활성 + 스텝 이름을 넣은 안내, 없으면 안내 없음", () => {
+    draft.ids = ["a"];
     const { unmount } = render(<TestRunSection yamlText={VALID_YAML} />);
     expect(screen.getByRole("button", { name: /미리 실행/i })).toBeDisabled();
-    expect(screen.getByText(ko.editor.bodyDraftBlocked)).toBeInTheDocument();
+    expect(screen.getByText(BLOCKED)).toBeInTheDocument();
     unmount();
-    draft.issues = 0;
+    draft.ids = [];
     render(<TestRunSection yamlText={VALID_YAML} />);
     expect(screen.getByRole("button", { name: /미리 실행/i })).toBeEnabled();
-    expect(screen.queryByText(ko.editor.bodyDraftBlocked)).not.toBeInTheDocument();
+    expect(screen.queryByText(BLOCKED)).not.toBeInTheDocument();
   });
 });
 

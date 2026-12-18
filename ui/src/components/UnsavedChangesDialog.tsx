@@ -12,7 +12,7 @@ export function UnsavedChangesDialog({
   open,
   body,
   saving = false,
-  saveDisabled = false,
+  saveBlockedReason = null,
   onStay,
   onDiscard,
   onSave,
@@ -20,8 +20,9 @@ export function UnsavedChangesDialog({
   open: boolean;
   body: string;
   saving?: boolean;
-  /** 저장 단추만 막는다(예: 고칠 곳이 있는 본문 검사 초안 — 저장하면 그 줄이 빠진다). */
-  saveDisabled?: boolean;
+  /** 있으면 저장 단추만 막고 그 이유를 창 안에 보인다(예: 고칠 곳이 있는 본문 검사 초안 —
+   *  저장하면 그 줄이 빠진다). */
+  saveBlockedReason?: string | null;
   onStay: () => void;
   onDiscard: () => void;
   onSave?: () => void;
@@ -33,6 +34,9 @@ export function UnsavedChangesDialog({
     <Modal open={open} onClose={dismiss} title={ko.editor.unsavedTitle}>
       <div className="flex flex-col gap-4">
         <p>{body}</p>
+        {onSave && saveBlockedReason && (
+          <p className="text-xs text-amber-700">{saveBlockedReason}</p>
+        )}
         <div className="flex justify-end gap-2">
           {onSave ? (
             <>
@@ -42,7 +46,7 @@ export function UnsavedChangesDialog({
               <Button variant="secondary" onClick={onDiscard} disabled={saving}>
                 {ko.editor.leaveDiscard}
               </Button>
-              <Button onClick={onSave} disabled={saving || saveDisabled}>
+              <Button onClick={onSave} disabled={saving || Boolean(saveBlockedReason)}>
                 {saving ? ko.common.saving : ko.editor.leaveSave}
               </Button>
             </>

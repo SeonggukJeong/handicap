@@ -800,7 +800,17 @@ export const ko = {
       lte: "이하",
     },
     bodyCheckHeadNotice: "HEAD 응답에는 본문이 없습니다. 본문 검사는 빈 본문을 보고 판정합니다.",
-    bodyDraftBlocked: "본문 검사 줄에 고칠 곳이 있습니다",
+    /** 저장·실행을 막는 이유 — 고칠 곳이 있는 스텝 이름(둘까지, 나머지는 「외 N개」). */
+    bodyDraftBlocked: (names: ReadonlyArray<string>) => {
+      const base = "본문 검사 줄에 고칠 곳이 있습니다";
+      if (names.length === 0) return base;
+      const shown = names
+        .slice(0, 2)
+        .map((n) => `「${n}」`)
+        .join("·");
+      const more = names.length > 2 ? ` 외 ${names.length - 2}개` : "";
+      return `${base} — 스텝 ${shown}${more}`;
+    },
     // 본문 검사 줄 문제(엔진 `checks::prepare` 사유와 같은 말 — 서버 400 글과 맞춘다).
     bodyCheckIssue: {
       fixed: {
