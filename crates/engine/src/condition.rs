@@ -141,7 +141,13 @@ fn eval_compare(left: &str, op: CompareOp, right: Option<&str>, ctx: &TemplateCo
                         Err(e) => {
                             // Runtime safety net (spec §3.3): bad regex → lenient false.
                             // The authoring guard is UI 9b (`new RegExp` smoke check).
-                            tracing::warn!(pattern = %r, error = %e, "invalid regex in condition; treating as false");
+                            // 로그에는 채우기 전 글자와 오류 종류만 — `r`은 채운 값(공유 토큰일
+                            // 수 있다)이고 `regex::Error`의 글도 그 패턴을 되풀이한다.
+                            tracing::warn!(
+                                pattern_template = right.unwrap_or_default(),
+                                kind = regex_error_kind(&e),
+                                "invalid regex in condition; treating as false"
+                            );
                             false
                         }
                     }
@@ -162,6 +168,15 @@ fn eval_compare(left: &str, op: CompareOp, right: Option<&str>, ctx: &TemplateCo
                 CompareOp::Exists | CompareOp::Empty => unreachable!("handled above"),
             }
         }
+    }
+}
+
+/// 정규식 오류의 고정 낱말 — 오류 글(패턴을 되풀이한다)을 싣지 않으려고.
+fn regex_error_kind(e: &regex::Error) -> &'static str {
+    match e {
+        regex::Error::Syntax(_) => "syntax",
+        regex::Error::CompiledTooBig(_) => "compiled_too_big",
+        _ => "other",
     }
 }
 
@@ -257,6 +272,50 @@ mod tests {
             &cmp("{{s}}", CompareOp::Matches, Some("[")),
             &ctx
         ));
+    }
+
+    /// 잘못된 정규식 경고 줄에는 채우기 전 글자(템플릿)만 — 채운 값은 공유 토큰일 수 있다.
+    /// `regex::Error`의 글도 채운 패턴을 되풀이하므로 싣지 않는다.
+    #[test]
+    fn bad_regex_log_carries_template_not_rendered_value() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone)]
+        struct Mem(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Mem {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        const SECRET: &str = "SECRET_SHARED_TOKEN_(9b4e";
+        let v = vars(&[("s", "x"), ("p", SECRET)]);
+        let e = BTreeMap::new();
+        let ctx = ctx_with(&v, &e);
+        assert!(regex::Regex::new(&v["p"]).is_err(), "전제: 잘못된 정규식");
+
+        // 이 스레드에만 붙는 구독자 — 여러 줄에 걸친 글까지 버퍼 전체를 본다.
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let sink = Mem(buf.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let passed = tracing::subscriber::with_default(subscriber, || {
+            eval_condition(&cmp("{{s}}", CompareOp::Matches, Some("pre {{p}}")), &ctx)
+        });
+        assert!(!passed);
+
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(out.contains("invalid regex in condition"), "경고 줄: {out}");
+        assert!(out.contains("pre {{p}}"), "템플릿 원문을 싣는다: {out}");
+        assert!(out.contains("syntax"), "오류 종류는 고정 낱말: {out}");
+        assert!(!out.contains("SECRET_SHARED_TOKEN"), "채운 값: {out}");
     }
 
     #[test]

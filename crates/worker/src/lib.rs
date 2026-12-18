@@ -1159,11 +1159,6 @@ fn resolve_worker_id(
     }
 }
 
-/// Map an engine result to the gRPC `Phase` discriminant and error message string.
-///
-/// `Phase::Aborted` signals the controller to mark the run as aborted (matching
-/// the REST abort path). The store's `set_status` has a SQL guard against
-/// overwriting an already-aborted row, so the round-trip is idempotent.
 /// 배정 실행 오류의 로그 글. 사슬에 엔진 오류가 있으면 그 앞 고리의 글에 엔진 오류의
 /// `log_safe_text`를 붙인다 — `EngineError`의 `Debug`·`Display`는 풀린 값·주소·응답 조각을 실을 수
 /// 있다. 엔진 오류가 없는 사슬은 `Debug` 그대로.
@@ -1190,11 +1185,21 @@ fn engine_error_of<'a>(link: &'a (dyn std::error::Error + 'static)) -> Option<&'
     }
 }
 
+/// Map an engine result to the gRPC `Phase` discriminant and error message string.
+///
+/// `Phase::Aborted` signals the controller to mark the run as aborted (matching
+/// the REST abort path). The store's `set_status` has a SQL guard against
+/// overwriting an already-aborted row, so the round-trip is idempotent.
+/// 실패 글은 `runs.message`(DB·화면)로 가므로 `log_safe_text` — `Display`는 주소(`Http`)·응답
+/// 조각(`ExtractFailed`)·풀린 값(`CastFailed`)을 실을 수 있다.
 fn phase_for_result(res: &Result<(), EngineError>) -> (i32, String) {
     match res {
         Ok(()) => (pb::run_status::Phase::Completed as i32, String::new()),
         Err(EngineError::Aborted) => (pb::run_status::Phase::Aborted as i32, String::new()),
-        Err(e) => (pb::run_status::Phase::Failed as i32, e.to_string()),
+        Err(e) => (
+            pb::run_status::Phase::Failed as i32,
+            handicap_engine::log_safe_text(e),
+        ),
     }
 }
 
@@ -2131,6 +2136,46 @@ mod tests {
         let (phase, msg) = phase_for_result(&res);
         assert_eq!(phase, pb::run_status::Phase::Failed as i32);
         assert!(!msg.is_empty(), "failure message should be non-empty");
+    }
+
+    /// 실패 글은 `runs.message`(DB·화면)로 간다 — 주소의 비밀·호스트가 실리면 안 된다.
+    #[tokio::test]
+    async fn phase_for_http_error_drops_url() {
+        let secret = "SECRET_QUERY_TOKEN_7a31";
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let err = reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}/pay?token={secret}"))
+            .send()
+            .await
+            .expect_err("닫힌 포트");
+        let res: Result<(), EngineError> = Err(EngineError::Http(err));
+        assert!(
+            res.as_ref().unwrap_err().to_string().contains(secret),
+            "전제: Display는 주소를 싣는다"
+        );
+        let (phase, msg) = phase_for_result(&res);
+        assert_eq!(phase, pb::run_status::Phase::Failed as i32);
+        assert!(msg.starts_with("http: "), "{msg}");
+        assert!(!msg.contains(secret), "{msg}");
+        assert!(!msg.contains("127.0.0.1"), "{msg}");
+    }
+
+    /// 화면에 그대로 나가는 실패 글(모든 VU 실패의 원인)은 바뀌지 않는다.
+    #[test]
+    fn phase_for_all_vus_failed_keeps_display() {
+        let res: Result<(), EngineError> = Err(EngineError::AllVusFailed {
+            failed: 5,
+            total: 5,
+            cause: Some("template: cannot cast {{token}} to num".to_string()),
+        });
+        let (_, msg) = phase_for_result(&res);
+        assert_eq!(
+            msg,
+            "all VUs failed (5/5): template: cannot cast {{token}} to num"
+        );
     }
 
     #[test]

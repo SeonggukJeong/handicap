@@ -246,10 +246,12 @@ fn end_of_failure(cancelled: bool, text: String) -> (SetupEnd, u32) {
     }
 }
 
-/// 준비를 `plan.count`번 실행한다. `on_done`은 성공한 실행마다 한 번 부른다.
+/// 준비를 `plan.count`번 실행한다. `on_start`는 실행을 시작할 때마다, `on_done`은 성공한 실행마다
+/// 한 번 부른다.
 pub async fn execute(
     plan: &SetupPlan,
     cancel: &CancellationToken,
+    on_start: impl Fn() + Send + Sync,
     on_done: impl Fn() + Send + Sync,
 ) -> SetupSummary {
     let started = AtomicU32::new(0);
@@ -258,9 +260,11 @@ pub async fn execute(
     let mut end: Option<SetupEnd> = None;
     {
         let started = &started;
+        let on_start = &on_start;
         let mut results = futures::stream::iter(0..plan.count)
             .map(|k| async move {
                 started.fetch_add(1, Ordering::SeqCst);
+                on_start();
                 (k, run_one(plan, k, cancel).await)
             })
             .buffer_unordered(MAX_CONCURRENT_SETUPS);
@@ -719,7 +723,7 @@ steps:
     const ACCOUNT_COLS: [&str; 3] = ["username", "password", "account_no"];
 
     async fn run(p: &SetupPlan) -> SetupSummary {
-        execute(p, &CancellationToken::new(), || {}).await
+        execute(p, &CancellationToken::new(), || {}, || {}).await
     }
 
     fn ready(s: &SetupSummary) -> &Arc<[Arc<SetupBundle>]> {
@@ -752,9 +756,14 @@ steps:
         let p = std_plan(&db, &srv.base, 5, vec![prep]);
         let done = Arc::new(AtomicU32::new(0));
         let d2 = done.clone();
-        let s = execute(&p, &CancellationToken::new(), move || {
-            d2.fetch_add(1, Ordering::SeqCst);
-        })
+        let s = execute(
+            &p,
+            &CancellationToken::new(),
+            || {},
+            move || {
+                d2.fetch_add(1, Ordering::SeqCst);
+            },
+        )
         .await;
         let b = ready(&s);
         assert_eq!(b.len(), 5);
@@ -906,7 +915,7 @@ steps:
             *at.lock().unwrap() = Some(Instant::now());
             c2.cancel();
         });
-        let s = execute(&p, &cancel, || {}).await;
+        let s = execute(&p, &cancel, || {}, || {}).await;
         let at = cancelled_at.lock().unwrap().expect("cancelled");
         assert!(at.elapsed() < Duration::from_secs(1), "{:?}", at.elapsed());
         assert!(matches!(s.end, SetupEnd::Cancelled));
@@ -941,7 +950,7 @@ steps:
         }))
         .await;
         let p = std_plan(&db, &srv.base, 1, vec![]);
-        let s = execute(&p, &cancel, || {}).await;
+        let s = execute(&p, &cancel, || {}, || {}).await;
         assert!(matches!(s.end, SetupEnd::Cancelled), "{:?}", s.end);
         assert_eq!(s.failed, 0);
     }

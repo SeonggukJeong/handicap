@@ -1020,6 +1020,8 @@ struct SetupJob {
 struct SetupProgress {
     /// 준비 실행 계획 — 그때까지의 스텝 통계를 쥔 실행기가 들어 있다.
     plan: std::sync::OnceLock<Arc<SetupPlan>>,
+    /// 시작한 준비 실행 수.
+    started: AtomicU32,
     /// 성공한 준비 실행 수.
     ok: AtomicU32,
     /// 준비 결과 행 쓰기를 마쳤다(쓰기 오류여도).
@@ -1035,16 +1037,19 @@ impl SetupProgress {
         self.saved.store(true, Ordering::SeqCst);
     }
 
-    /// 아직 결과 행을 쓰지 않았으면 그때까지 모은 것(성공 수·스텝 통계)으로 쓴다.
+    /// 아직 결과 행을 쓰지 않았으면 그때까지 모은 것(성공 수·스텝 통계)으로 쓴다. 실패가 나면
+    /// `execute`가 곧바로 끝나 `save`가 쓰므로 여기서 실패는 늘 0이고, 시작했지만 성공하지 못한
+    /// 실행은 작업과 함께 버려졌으니 중단으로 센다.
     async fn save_collected(&self, db: &crate::store::Db, run_id: &str) {
         if self.saved.load(Ordering::SeqCst) {
             return;
         }
+        let ok = self.ok.load(Ordering::SeqCst);
         let summary = SetupSummary {
             end: SetupEnd::Cancelled,
-            ok: self.ok.load(Ordering::SeqCst),
+            ok,
             failed: 0,
-            interrupted: 0,
+            interrupted: self.started.load(Ordering::SeqCst).saturating_sub(ok),
             step_stats: self
                 .plan
                 .get()
@@ -1137,7 +1142,11 @@ async fn prepare_then_load(state: AppState, job: SetupJob) {
                     .coord
                     .run_setup_test_hook_sync(crate::grpc::coordinator::SetupHookAt::SetupRunDone);
             };
-            let (summary, left) = run_setup(&plan, &guard, reserved.workers(), on_done).await;
+            let on_start = || {
+                progress.started.fetch_add(1, Ordering::SeqCst);
+            };
+            let (summary, left) =
+                run_setup(&plan, &guard, reserved.workers(), on_start, on_done).await;
             progress.save(&state.db, &run_id, &summary).await;
             (summary, left)
         }
@@ -1238,10 +1247,11 @@ async fn run_setup(
     plan: &SetupPlan,
     guard: &SetupGuard,
     reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
+    on_start: impl Fn() + Send + Sync,
     on_done: impl Fn() + Send + Sync,
 ) -> (SetupSummary, Option<String>) {
     let cancel = guard.cancel_token().child_token();
-    let running = setup_run::execute(plan, &cancel, || {
+    let running = setup_run::execute(plan, &cancel, on_start, || {
         guard.one_done();
         on_done();
     });
@@ -5879,6 +5889,41 @@ steps:
                 .unwrap();
             assert_eq!(steps.len(), 1, "준비 스텝 통계 한 줄");
             assert_eq!((steps[0].section.as_str(), steps[0].count), ("setup", 1));
+        }
+
+        /// 행마다 세 번 — 첫 로그인만 바로 답하고 나머지 둘은 늦게 답한다. 첫 성공 뒤 패닉하면
+        /// 나가 있던 둘은 끊긴 것으로 센다. 셋은 첫 poll에서 모두 시작한다(동시 상한 10).
+        #[tokio::test]
+        async fn panic_with_setups_in_flight_counts_them_interrupted() {
+            use wiremock::matchers::body_string_contains;
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/login"))
+                .and(body_string_contains("u0"))
+                .respond_with(token_ok())
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/login"))
+                .respond_with(token_ok().set_delay(Duration::from_secs(5)))
+                .with_priority(2)
+                .mount(&server)
+                .await;
+            let scenario = scenario_row(&db, &row_yaml(&server.uri())).await;
+            let meta = users(&db, 3).await;
+            let p = per_row_profile(&meta, 3);
+            let (state, _rxs) = pool_state_with_two_workers(db).await;
+            install_hook(&state, SetupHookAt::SetupRunDone, SetupHookAction::Panic);
+            let row = spawn(&state, &scenario, &p, vec![meta]).await.unwrap();
+            let done = wait_status(&state, &row.id, RunStatus::Failed).await;
+            assert_eq!(done.message.as_deref(), Some(INTERNAL_TEXT));
+            wait_prepared(&state, &row.id).await;
+            let t = setup_totals(&state, &row.id)
+                .await
+                .expect("준비 결과 행이 있어야 한다");
+            assert_eq!((t.ok, t.failed, t.interrupted), (1, 0, 2));
         }
 
         #[tokio::test]

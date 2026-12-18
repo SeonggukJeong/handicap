@@ -26,4 +26,5 @@ sysinfo = { workspace = true }
 [dev-dependencies]
 prost.workspace = true
 hdrhistogram.workspace = true
+reqwest.workspace = true
 wiremock.workspace = true
