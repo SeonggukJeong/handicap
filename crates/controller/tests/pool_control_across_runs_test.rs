@@ -275,6 +275,7 @@ async fn raw_register(
             applies_clock_offset: false,
             reports_through: false,
             accepts_setup_bundles: false,
+            checks_body: false,
         })),
     })
     .await

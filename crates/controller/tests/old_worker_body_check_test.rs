@@ -1,0 +1,166 @@
+//! 본문 검사 줄이 든 run은 본문 검사를 모르는 옛 부하기(`Register.checks_body` 거짓)를 부하 전에
+//! 막는다 — 풀 모드 예약 자리(`pool_old_worker_violation`). 준비를 컨트롤러가 나눠 실행하는 run의
+//! 준비 스텝 본문 줄은 부하기로 가지 않으므로 옛 부하기를 막지 않는다. (body-check A1 R9)
+
+mod common;
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use common::{Caps, Env, HandWorker, Mode, boot, wait_pool};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const OLD: Caps = Caps {
+    checks_body: false,
+    ..Caps::CURRENT
+};
+
+const BODY_CHECK_TAIL: &str = " 옛 버전이라 응답 본문 검사를 할 수 없습니다 — 그 부하기를 새 버전으로 올리거나 본문 검사 줄을 빼고 실행하세요";
+
+async fn create_scenario(env: &Env, yaml: &str) -> String {
+    let resp = env
+        .http
+        .post(format!("{}/api/scenarios", env.rest_base))
+        .json(&json!({ "yaml": yaml }))
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let v: Value = resp.json().await.unwrap();
+    assert!(status.is_success(), "{status}: {v}");
+    v["id"].as_str().expect("scenario id").to_string()
+}
+
+/// 본 스텝 하나. `body_check`면 그 스텝에 본문 검사 줄이 하나 있다.
+fn main_only_yaml(body_check: bool) -> String {
+    let assert = if body_check {
+        r#"[{ status: 200 }, { body: { path: "$.code", op: eq, value: "0000" } }]"#
+    } else {
+        "[{ status: 200 }]"
+    };
+    format!(
+        "version: 1\nname: t\nsteps:\n  - {{ id: \"01HX0000000000000000000002\", name: me, type: http, request: {{ method: GET, url: \"http://127.0.0.1:1/me\" }}, assert: {assert} }}\n"
+    )
+}
+
+async fn post_run(env: &Env, sid: &str, profile: &Value, force: bool) -> (StatusCode, Value) {
+    let q = if force { "?force=true" } else { "" };
+    let resp = env
+        .http
+        .post(format!("{}/api/runs{q}", env.rest_base))
+        .json(&json!({ "scenario_id": sid, "profile": profile, "env": {} }))
+        .send()
+        .await
+        .unwrap();
+    (resp.status(), resp.json().await.unwrap())
+}
+
+/// 풀의 부하기 이름 → 묶인 run.
+async fn assigned(env: &Env) -> HashMap<String, Option<String>> {
+    env.coord
+        .pool_snapshot(tokio::time::Instant::now())
+        .await
+        .into_iter()
+        .map(|w| (w.worker_id, w.assigned_run))
+        .collect()
+}
+
+/// run 행 전부(생성 순서): (status, message).
+async fn run_rows(env: &Env) -> Vec<(String, Option<String>)> {
+    sqlx::query_as("SELECT status, message FROM runs ORDER BY created_at, id")
+        .fetch_all(&env.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pool_old_worker_body_check_rejected_before_load() {
+    let env = boot(Mode::Pool).await;
+    let sid = create_scenario(&env, &main_only_yaml(true)).await;
+    let _new = HandWorker::connect(&env, "w-new", "", "h", Caps::CURRENT, true).await;
+    let mut old = HandWorker::connect(&env, "w-old", "", "h", OLD, true).await;
+    wait_pool(&env, 2).await;
+
+    let want = format!("부하기 w-old이(가){BODY_CHECK_TAIL}");
+    let profile = json!({ "vus": 20, "duration_seconds": 60 });
+    for (i, force) in [false, true].into_iter().enumerate() {
+        let (st, body) = post_run(&env, &sid, &profile, force).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "force={force}: {body}");
+        assert_eq!(body["error"], want.as_str());
+        // 예약이 풀렸다.
+        assert!(assigned(&env).await.values().all(Option::is_none));
+        // run 행은 사유와 함께 failed.
+        let rows = run_rows(&env).await;
+        assert_eq!(rows.len(), i + 1);
+        assert_eq!(rows[i].0, "failed");
+        assert_eq!(rows[i].1.as_deref(), Some(want.as_str()));
+    }
+    assert!(old.assignments.try_recv().is_err());
+
+    // 본문 검사 줄이 없는 run은 옛 부하기로도 그대로 시작한다.
+    let plain = create_scenario(&env, &main_only_yaml(false)).await;
+    let (st, body) = post_run(&env, &plain, &profile, false).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        old.next_assignment().await.run_id,
+        body["id"].as_str().unwrap()
+    );
+}
+
+/// 준비 스텝에만 본문 검사 줄이 있는 시나리오: 준비를 컨트롤러가 실행하는 run(`setup_share`)은
+/// 옛 부하기도 받고, 준비가 부하기로 가는 run은 막는다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_share_body_check_only_in_setup_allows_old_worker() {
+    let env = boot(Mode::Pool).await;
+    let login = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "token": "t", "code": "0000" })),
+        )
+        .mount(&login)
+        .await;
+    let base = login.uri();
+    let yaml = format!(
+        r#"version: 1
+name: shared
+setup:
+  steps:
+    - {{ id: "01HX0000000000000000000001", name: login, type: http, request: {{ method: POST, url: "{base}/login" }}, assert: [{{ status: 200 }}, {{ body: {{ path: "$.code", op: eq, value: "0000" }} }}], extract: [{{ var: token, from: body, path: "$.token" }}] }}
+steps:
+  - {{ id: "01HX0000000000000000000002", name: me, type: http, request: {{ method: GET, url: "{base}/me", headers: {{ Authorization: "Bearer {{{{token}}}}" }} }}, assert: [] }}
+"#
+    );
+    let sid = create_scenario(&env, &yaml).await;
+    let mut old = HandWorker::connect(&env, "w-old", "", "h", OLD, true).await;
+    wait_pool(&env, 1).await;
+
+    // 준비가 부하기로 가는 run: 그 본문 줄 때문에 막힌다.
+    let (st, body) = post_run(
+        &env,
+        &sid,
+        &json!({ "vus": 2, "duration_seconds": 60 }),
+        false,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        format!("부하기 w-old이(가){BODY_CHECK_TAIL}")
+    );
+    assert!(assigned(&env).await.values().all(Option::is_none));
+
+    // 준비를 컨트롤러가 나눠 실행하는 run: 옛 부하기도 받는다.
+    let shared = json!({ "vus": 2, "duration_seconds": 60, "setup_share": "once" });
+    let (st, body) = post_run(&env, &sid, &shared, false).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let a = tokio::time::timeout(Duration::from_secs(10), old.assignments.recv())
+        .await
+        .expect("no Assignment within 10s")
+        .expect("stream closed");
+    assert_eq!(a.run_id, body["id"].as_str().unwrap());
+    assert!(!a.scenario_yaml.contains("setup"), "{}", a.scenario_yaml);
+}

@@ -106,11 +106,15 @@ pub struct PendingAssignment {
     /// 부하 전에 실행한 준비의 결과 벌(자리 k = k번째 실행). 배정과 데이터셋 행 뒤에 부하기마다
     /// 자기 몫을 보낸다. 준비를 나눠 쓰지 않는 run은 `None`. run이 표에서 빠질 때 함께 버려진다.
     pub setup_bundles: Option<Arc<[Arc<SetupBundle>]>>,
+    /// 부하기로 가는 스텝에 응답 본문 검사 줄이 있다 — 본문 검사를 모르는 옛 부하기
+    /// (`Register.checks_body` 거짓)는 부하 전에 막는다. 준비를 컨트롤러가 나눠 실행하는 run의
+    /// 준비 스텝은 부하기로 가지 않으므로 세지 않는다(`api::runs::build_launch`가 정한다).
+    pub checks_body: bool,
 }
 
 pub(crate) type WorkerTx = tokio::sync::mpsc::Sender<Result<ServerMessage, Status>>;
 
-/// 부하기가 `Register`에 실어 알리는 능력 다섯. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
+/// 부하기가 `Register`에 실어 알리는 능력 여섯. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerCaps {
     pub records_body: bool,
@@ -118,6 +122,7 @@ pub struct WorkerCaps {
     pub applies_clock_offset: bool,
     pub reports_through: bool,
     pub accepts_setup_bundles: bool,
+    pub checks_body: bool,
 }
 
 impl WorkerCaps {
@@ -128,6 +133,7 @@ impl WorkerCaps {
         applies_clock_offset: true,
         reports_through: true,
         accepts_setup_bundles: true,
+        checks_body: true,
     };
 }
 
@@ -204,6 +210,9 @@ struct PoolEntry {
     /// `Register.accepts_setup_bundles`: the worker can receive and use setup bundles.
     /// `false` = an older worker build; a run that needs bundles must not reserve it.
     accepts_setup_bundles: bool,
+    /// `Register.checks_body`: the worker judges response body check lines. `false` = an
+    /// older worker build; a run whose worker-bound steps have body checks must not reserve it.
+    checks_body: bool,
     /// Clock samples this registration's stream accepted (last `clock::RING`), for the
     /// assignment to pick the best fresh one. Cleared on every re-register (new generation).
     clock_samples: VecDeque<clock::ClockSample>,
@@ -880,6 +889,7 @@ impl CoordinatorState {
             applies_clock_offset,
             reports_through,
             accepts_setup_bundles,
+            checks_body,
         } = caps;
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
@@ -920,6 +930,7 @@ impl CoordinatorState {
                 e.applies_clock_offset = applies_clock_offset;
                 e.reports_through = reports_through;
                 e.accepts_setup_bundles = accepts_setup_bundles;
+                e.checks_body = checks_body;
                 e.clock_samples.clear();
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
@@ -948,6 +959,7 @@ impl CoordinatorState {
                         applies_clock_offset,
                         reports_through,
                         accepts_setup_bundles,
+                        checks_body,
                         clock_samples: VecDeque::with_capacity(clock::RING),
                     },
                 );
@@ -1205,6 +1217,20 @@ impl CoordinatorState {
         let mut out: Vec<String> = ids
             .iter()
             .filter(|id| g.entries.get(*id).is_some_and(|e| !e.accepts_setup_bundles))
+            .cloned()
+            .collect();
+        drop(g);
+        out.sort();
+        out
+    }
+
+    /// Of the given pool worker ids, those registered without `checks_body`, sorted.
+    /// Ids not in the pool are skipped.
+    pub async fn pool_workers_without_body_checks(&self, ids: &[String]) -> Vec<String> {
+        let g = self.pool.lock().await;
+        let mut out: Vec<String> = ids
+            .iter()
+            .filter(|id| g.entries.get(*id).is_some_and(|e| !e.checks_body))
             .cloned()
             .collect();
         drop(g);
@@ -2211,7 +2237,8 @@ impl CoordinatorState {
     /// A per-run worker registering for `run_id` that cannot do what the run needs: the run
     /// measures 「본문 다 받을 때까지」 and the worker does not (`records_body == false`), or the
     /// run hands out setup bundles and the worker cannot take them
-    /// (`accepts_setup_bundles == false`). Fails the run with that reason (the `fail_run_hung`
+    /// (`accepts_setup_bundles == false`), or the run's steps have body check lines and the
+    /// worker cannot judge them (`checks_body == false`). Fails the run with that reason (the `fail_run_hung`
     /// teardown, after the runs lock is released) and returns it — the caller sends the worker
     /// an AbortRun carrying it instead of registering it. Otherwise (no such run, or a run the
     /// user aborted — `register`'s `Aborted` arm handles that one) does nothing and returns
@@ -2222,15 +2249,16 @@ impl CoordinatorState {
         worker_id: &str,
         caps: WorkerCaps,
     ) -> Option<String> {
-        if caps.records_body && caps.accepts_setup_bundles {
+        if caps.records_body && caps.accepts_setup_bundles && caps.checks_body {
             return None;
         }
-        let (body, bundles) = {
+        let (body, bundles, checks) = {
             let g = self.runs.lock().await;
             let rw = g.get(run_id).filter(|rw| !rw.external_abort)?;
             (
                 LatencyBasis::from_wire(rw.base.profile.latency_basis) == LatencyBasis::Body,
                 rw.base.setup_bundles.is_some(),
+                rw.base.checks_body,
             )
         };
         let ids = [worker_id.to_string()];
@@ -2238,6 +2266,8 @@ impl CoordinatorState {
             old_worker_message(&ids)
         } else if bundles && !caps.accepts_setup_bundles {
             old_worker_setup_message(&ids)
+        } else if checks && !caps.checks_body {
+            old_worker_body_check_message(&ids)
         } else {
             return None;
         };
@@ -2565,6 +2595,15 @@ pub fn old_worker_setup_message(worker_ids: &[String]) -> String {
     )
 }
 
+/// 응답 본문 검사 줄이 든 run에 본문 검사를 모르는 옛 부하기가 꼈을 때의 실패 글. 이름은
+/// `old_worker_message`와 같은 규칙으로 자른다.
+pub fn old_worker_body_check_message(worker_ids: &[String]) -> String {
+    let subject = old_worker_subject(worker_ids);
+    format!(
+        "부하기 {subject} 옛 버전이라 응답 본문 검사를 할 수 없습니다 — 그 부하기를 새 버전으로 올리거나 본문 검사 줄을 빼고 실행하세요"
+    )
+}
+
 /// 옛 부하기 실패 글의 주어: 「a, b이(가)」 또는 「a, b, c, d, e 외 2개가」.
 /// 이름은 앞에서부터 `OLD_WORKER_IDS_SHOWN`개까지 싣고 나머지는 「외 K개」로 센다. 이름 하나는
 /// `OLD_WORKER_ID_MAX_CHARS`자에서 자르고 `…`를 붙인다 — 글 전체가 `MESSAGE_MAX_CHARS` 안에 든다.
@@ -2761,6 +2800,7 @@ impl Coordinator for CoordinatorService {
                             applies_clock_offset: reg.applies_clock_offset,
                             reports_through: reg.reports_through,
                             accepts_setup_bundles: reg.accepts_setup_bundles,
+                            checks_body: reg.checks_body,
                         };
                         if reg.run_id.is_empty() {
                             // 같은 이름의 옛 스트림이 아직 마지막 보고를 기다리는 줄에서 뺀다 —
@@ -4133,6 +4173,7 @@ mod tests {
             data_bindings: vec![],
             stair: None,
             setup_bundles: None,
+            checks_body: false,
         }
     }
 
@@ -5254,6 +5295,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -5323,6 +5365,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -7143,6 +7186,7 @@ mod tests {
             applies_clock_offset: true,
             reports_through: true,
             accepts_setup_bundles: true,
+            checks_body: true,
             clock_samples: VecDeque::new(),
         };
         assert_eq!(e.effective_capacity_vus(), 25);
@@ -8013,6 +8057,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -8728,6 +8773,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -8787,6 +8833,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -8832,6 +8879,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -9564,6 +9612,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -9975,6 +10024,7 @@ mod tests {
                     applies_clock_offset: true,
                     reports_through: false,
                     accepts_setup_bundles: false,
+                    checks_body: false,
                 })),
             })
             .await
@@ -10120,6 +10170,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -10270,6 +10321,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -10327,6 +10379,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -10393,6 +10446,7 @@ mod tests {
                 applies_clock_offset: false,
                 reports_through: false,
                 accepts_setup_bundles: false,
+                checks_body: false,
             })),
         })
         .await
@@ -11206,5 +11260,173 @@ mod tests {
         let s = format!("{a:?}");
         assert!(s.contains("token"), "{s}");
         assert!(!s.contains("SECRET"), "{s}");
+    }
+
+    // ---- 본문 검사(A1 R9): 옛 부하기 막기 ----
+
+    /// 본문 검사 줄이 든(`checks_body`) run 하나를 `enqueue`한다(헤더까지·벌 없음).
+    async fn body_check_run(db: &Db, checks_body: bool) -> (CoordinatorState, String) {
+        let run_id = seed_run(db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let base = PendingAssignment {
+            checks_body,
+            ..base_assignment()
+        };
+        coord
+            .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+            .await;
+        (coord, run_id)
+    }
+
+    const NO_BODY_CHECKS: WorkerCaps = WorkerCaps {
+        checks_body: false,
+        ..WorkerCaps::CURRENT
+    };
+
+    #[tokio::test]
+    async fn reject_old_worker_fails_body_check_run() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = body_check_run(&db, true).await;
+        assert_eq!(
+            coord
+                .reject_old_worker(&run_id, "w", WorkerCaps::CURRENT)
+                .await,
+            None
+        );
+        let want = old_worker_body_check_message(&["w".to_string()]);
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", NO_BODY_CHECKS).await,
+            Some(want.clone())
+        );
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Failed);
+        assert_eq!(row.message.as_deref(), Some(want.as_str()));
+        assert!(coord.runs.lock().await.get(&run_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn old_worker_runs_scenario_without_body_checks() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = body_check_run(&db, false).await;
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", NO_BODY_CHECKS).await,
+            None
+        );
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Pending);
+        assert!(coord.runs.lock().await.get(&run_id).is_some());
+    }
+
+    /// 여러 능력이 모자라면 앞선 글(본문까지 → 벌 → 본문 검사)이 먼저다.
+    #[tokio::test]
+    async fn old_worker_body_check_message_comes_after_older_reasons() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let mut base = assignment_with_bundles(2);
+        base.checks_body = true;
+        coord
+            .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+            .await;
+        let caps = WorkerCaps {
+            accepts_setup_bundles: false,
+            ..NO_BODY_CHECKS
+        };
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", caps).await,
+            Some(old_worker_setup_message(&["w".to_string()]))
+        );
+    }
+
+    #[tokio::test]
+    async fn pool_workers_without_body_checks_lists_only_old_ones() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db);
+        let (t1, _r1) = fake_tx();
+        let (t2, _r2) = fake_tx();
+        let (t3, _r3) = fake_tx();
+        coord
+            .pool_register_idle_with("old-z", t1, 10, "h".into(), false, NO_BODY_CHECKS)
+            .await;
+        coord
+            .pool_register_idle_with("new", t2, 10, "h".into(), false, WorkerCaps::CURRENT)
+            .await;
+        coord
+            .pool_register_idle_with("old-a", t3, 10, "h".into(), false, NO_BODY_CHECKS)
+            .await;
+        let ids: Vec<String> = ["old-z", "new", "old-a", "gone"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            coord.pool_workers_without_body_checks(&ids).await,
+            vec!["old-a", "old-z"]
+        );
+        // 다시 등록하면 새 값이 된다.
+        let (t4, _r4) = fake_tx();
+        coord
+            .pool_register_idle_with("old-a", t4, 10, "h".into(), false, WorkerCaps::CURRENT)
+            .await;
+        assert_eq!(
+            coord.pool_workers_without_body_checks(&ids).await,
+            vec!["old-z"]
+        );
+    }
+
+    /// 스트림 처리기: `Register.checks_body`가 없는 부하기가 본문 검사 run에 등록하면 그 까닭이
+    /// 실린 Abort만 받는다.
+    #[tokio::test]
+    async fn old_worker_register_on_body_check_run_gets_reason() {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = body_check_run(&db, true).await;
+        let url = serve_coordinator(st).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w-old".into(),
+                run_id: run_id.clone(),
+                records_body: true,
+                accepts_setup_bundles: true,
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        let mut got = Vec::new();
+        while let Ok(Ok(Some(m))) =
+            tokio::time::timeout(Duration::from_secs(5), stream.message()).await
+        {
+            got.extend(m.payload);
+        }
+        let kinds: Vec<_> = got.iter().map(payload_kind).collect();
+        assert_eq!(kinds, ["abort"]);
+        let Some(ServerPayload::Abort(a)) = got.first() else {
+            unreachable!()
+        };
+        assert_eq!(
+            a.reason,
+            old_worker_body_check_message(&["w-old".to_string()])
+        );
+    }
+
+    #[test]
+    fn old_worker_body_check_message_text() {
+        const TAIL: &str = " 옛 버전이라 응답 본문 검사를 할 수 없습니다 — 그 부하기를 새 버전으로 올리거나 본문 검사 줄을 빼고 실행하세요";
+        assert_eq!(
+            old_worker_body_check_message(&["w1".to_string()]),
+            format!("부하기 w1이(가){TAIL}")
+        );
+        let six: Vec<String> = (1..=6).map(|i| format!("w{i}")).collect();
+        assert_eq!(
+            old_worker_body_check_message(&six),
+            format!("부하기 w1, w2, w3, w4, w5 외 1개가{TAIL}")
+        );
     }
 }

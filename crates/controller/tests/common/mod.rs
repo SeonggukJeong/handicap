@@ -112,6 +112,7 @@ pub struct Caps {
     pub applies_clock_offset: bool,
     pub reports_through: bool,
     pub accepts_setup_bundles: bool,
+    pub checks_body: bool,
 }
 
 impl Caps {
@@ -119,6 +120,7 @@ impl Caps {
         applies_clock_offset: true,
         reports_through: true,
         accepts_setup_bundles: true,
+        checks_body: true,
     };
 }
 
@@ -169,6 +171,7 @@ impl HandWorker {
                 applies_clock_offset: caps.applies_clock_offset,
                 reports_through: caps.reports_through,
                 accepts_setup_bundles: caps.accepts_setup_bundles,
+                checks_body: caps.checks_body,
             })),
         })
         .await

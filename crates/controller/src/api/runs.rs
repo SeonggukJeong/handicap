@@ -673,16 +673,18 @@ fn pool_unique_floor_violation(
 
 /// Pool 경로 두 분기 공통 — 예약한 부하기 중 이 run을 할 수 없는 옛 부하기가 있으면 실패 글:
 /// 「본문까지」 run인데 본문까지를 재지 못하거나, 준비 결과를 나눠 보내는 run(`shares_setup`)인데
-/// 그것을 받지 못하는 것. unique floor 검사 뒤·enqueue *전* 호출. 둘 다 아닌 run은 풀을 보지 않는다.
+/// 그것을 받지 못하거나, 부하기로 가는 스텝에 본문 검사 줄이 있는 run(`checks_body`)인데 그것을
+/// 판정하지 못하는 것. unique floor 검사 뒤·enqueue *전* 호출. 셋 다 아닌 run은 풀을 보지 않는다.
 async fn pool_old_worker_violation(
     coord: &crate::grpc::coordinator::CoordinatorState,
     profile: &Profile,
     shares_setup: bool,
+    checks_body: bool,
     reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
 ) -> Option<String> {
     use crate::latency_basis::LatencyBasis;
     let body = LatencyBasis::of(profile) == LatencyBasis::Body;
-    if !body && !shares_setup {
+    if !body && !shares_setup && !checks_body {
         return None;
     }
     let ids: Vec<String> = reserved.iter().map(|(id, _)| id.clone()).collect();
@@ -696,6 +698,14 @@ async fn pool_old_worker_violation(
         let old = coord.pool_workers_without_bundles(&ids).await;
         if !old.is_empty() {
             return Some(crate::grpc::coordinator::old_worker_setup_message(&old));
+        }
+    }
+    if checks_body {
+        let old = coord.pool_workers_without_body_checks(&ids).await;
+        if !old.is_empty() {
+            return Some(crate::grpc::coordinator::old_worker_body_check_message(
+                &old,
+            ));
         }
     }
     None
@@ -927,6 +937,10 @@ pub(crate) async fn spawn_run(
         }
     }
 
+    // 시나리오를 한 번 읽는다(본문 검사 줄이 있으면 옛 부하기를 막는다 — `build_launch`). 저장 검증을
+    // 지난 시나리오라 실패하지 않지만, 실패하면 run 행을 만들기 전에 400.
+    let parsed = Scenario::from_yaml(&scenario.yaml).map_err(ApiError::Scenario)?;
+
     // env is already map<string,string> (rejected at the API boundary otherwise).
     // Serialize back to a JSON object for storage; clone the map for the proto.
     let env_value = serde_json::to_value(env).expect("env map serializes to a JSON object");
@@ -942,6 +956,7 @@ pub(crate) async fn spawn_run(
     let mut launch = match build_launch(
         state,
         &scenario.yaml,
+        &parsed,
         profile,
         validated_metas,
         env,
@@ -1394,9 +1409,11 @@ fn setup_internal_error() -> ApiError {
 /// 배정과 그 시작 값(워커 수·총 VU·기한)을 한 번에 만든다. DB·잠금을 만지지 않는다.
 /// 준비를 나눠 쓰는 run이면 준비 스텝과 그 데이터를 배정에서 빼 `Launch.setup`에 담는다 —
 /// 시나리오를 읽거나 다시 쓰지 못하면 준비가 든 원본을 보내지 않고 오류다(그 밖의 run은 늘 `Ok`).
+/// `scenario`는 `scenario_yaml`을 읽은 것 — 부하기로 가는 스텝에 본문 검사 줄이 있는지 정한다.
 fn build_launch(
     state: &AppState,
     scenario_yaml: &str,
+    scenario: &Scenario,
     profile: &Profile,
     metas: Vec<datasets::DatasetMeta>,
     env: &std::collections::HashMap<String, String>,
@@ -1406,6 +1423,9 @@ fn build_launch(
     // (runs::insert(&scenario.yaml))은 원본 유지 — 리포트 스텝 라벨·retry drift 정본.
     let mut worker_yaml = maybe_strip_think(scenario_yaml, profile);
     let shared = shared_setup_of(&worker_yaml, profile)?;
+    // 준비를 컨트롤러가 나눠 실행하면 준비 스텝은 부하기로 가지 않는다 — 그 본문 줄은 세지 않는다.
+    let checks_body = handicap_engine::steps_have_body_checks(&scenario.steps)
+        || (shared.is_none() && handicap_engine::steps_have_body_checks(scenario.setup_steps()));
     let bindings = profile.data_bindings();
     let is_prep = match &shared {
         Some((_, scenario)) => prep_bindings(scenario, &bindings),
@@ -1480,6 +1500,7 @@ fn build_launch(
         data_bindings,
         stair: profile.stair.clone(),
         setup_bundles: None,
+        checks_body,
     };
     // Per-run liveness grace (G1a), computed from the proto Profile. startup-A =
     // floor (CLI ?? 90s) raised to HTTP-timeout + margin + leading idle;
@@ -1616,8 +1637,9 @@ async fn reserve_workers(
         return Err((msg.clone(), ApiError::BadRequest(msg)));
     }
     let shares_setup = launch.setup.is_some();
+    let checks_body = launch.assignment.checks_body;
     if let Some(msg) =
-        pool_old_worker_violation(&state.coord, profile, shares_setup, &workers).await
+        pool_old_worker_violation(&state.coord, profile, shares_setup, checks_body, &workers).await
     {
         state.coord.release_pool_reservation(run_id, &workers).await;
         return Err((msg.clone(), ApiError::BadRequest(msg)));
@@ -4423,6 +4445,7 @@ steps:
             data_bindings: vec![],
             stair: None,
             setup_bundles: None,
+            checks_body: false,
         }
     }
 
@@ -4790,6 +4813,34 @@ steps:
                 .is_none()
         );
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_jennifer")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    /// 저장 검증을 지나지 않고 DB에 들어간 잘못된 시나리오(본문 검사 줄의 `contains` 빈 값):
+    /// run 생성이 한 번 읽어 400으로 막고 run 행을 남기지 않는다.
+    #[tokio::test]
+    async fn spawn_run_unparsable_scenario_is_400() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let row = plain_scenario(&db).await;
+        let bad = "version: 1\nname: t\nsteps:\n  - id: \"01HX0000000000000000000001\"\n    name: s\n    type: http\n    request: { method: GET, url: \"http://x/\" }\n    assert:\n      - body: { op: contains, value: \"\" }\n";
+        assert!(handicap_engine::Scenario::from_yaml(bad).is_err());
+        sqlx::query("UPDATE scenarios SET yaml = ? WHERE id = ?")
+            .bind(bad)
+            .bind(&row.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let scenario = scenarios::get(&db, &row.id).await.unwrap().unwrap();
+        assert_eq!(scenario.yaml, bad);
+        let (state, _) = state_with_counting(db.clone(), 100).await;
+        let Err(err) = call_spawn_run(&state, &scenario, 1, false).await else {
+            panic!("unparsable scenario must not start");
+        };
+        assert!(matches!(err, ApiError::Scenario(_)), "{err:?}");
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
             .fetch_one(&db)
             .await
             .unwrap();
@@ -5240,6 +5291,7 @@ steps:
                 data_bindings: vec![],
                 stair: profile.stair.clone(),
                 setup_bundles: None,
+                checks_body: false,
             };
             state
                 .coord
@@ -6106,18 +6158,23 @@ steps:
             );
         }
 
+        /// 읽지 못하는 시나리오는 run 생성이 행을 만들기 전에 읽어 400으로 막는다(body-check A1 R9 —
+        /// 전에는 준비를 나누는 run만 읽어 500·failed 행이었다). 부하기는 예약되지 않는다.
         #[tokio::test]
-        async fn unreadable_launch_fails_the_run() {
+        async fn unreadable_scenario_is_rejected_before_run_row() {
             let db = crate::store::connect("sqlite::memory:").await.unwrap();
             let scenario = scenario_row(&db, "version: 1\nname: t\nsteps: {SECRET").await;
             let (state, mut rxs) = pool_state_with_two_workers(db).await;
             match spawn(&state, &scenario, &share_profile("once", 2), vec![]).await {
-                Err(ApiError::Internal(e)) => assert_eq!(e.to_string(), INTERNAL_TEXT),
-                _ => panic!("Internal이어야 한다"),
+                Err(ApiError::Scenario(_)) => {}
+                Err(e) => panic!("Scenario(400)이어야 한다: {e:?}"),
+                Ok(_) => panic!("Scenario(400)이어야 한다: Ok"),
             }
-            let row = only_run(&state).await;
-            assert_eq!(row.status, RunStatus::Failed);
-            assert_eq!(row.message.as_deref(), Some(INTERNAL_TEXT));
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+            assert_eq!(n, 0);
             assert_idle_and_untouched(&state, &mut rxs).await;
         }
 

@@ -237,3 +237,18 @@ fn setup_bundle_batch_round_trips() {
     let back = ServerMessage::decode(bytes.as_slice()).unwrap();
     assert_eq!(back, msg);
 }
+
+/// `Register.checks_body`(12, 본문 검사): 기본값이면 와이어에 나가지 않고, 칸이 없는 옛 바이트는
+/// false, 켜면 태그 0x60(= 12 << 3).
+#[test]
+fn checks_body_field_is_12() {
+    use handicap_proto::v1::Register;
+
+    let old_reg = Register::decode([0x0a, 0x01, b'w'].as_slice()).unwrap();
+    assert!(!old_reg.checks_body);
+    let on = Register {
+        checks_body: true,
+        ..Default::default()
+    };
+    assert_eq!(on.encode_to_vec(), [0x60, 0x01]);
+}

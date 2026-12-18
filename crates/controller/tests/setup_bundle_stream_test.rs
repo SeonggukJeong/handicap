@@ -73,6 +73,7 @@ async fn registered_worker_receives_bundles_and_resend_repeats_them() {
                 data_bindings: vec![],
                 stair: None,
                 setup_bundles: Some(bundles),
+                checks_body: false,
             },
             1,
             4,

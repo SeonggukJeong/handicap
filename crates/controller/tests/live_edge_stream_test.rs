@@ -79,6 +79,7 @@ async fn old_worker_or_no_clock_has_no_edge() {
         applies_clock_offset: true,
         reports_through: false,
         accepts_setup_bundles: true,
+        checks_body: true,
     };
     let (env, a, b, run_id, _) = pool_run(old, true).await;
     for _ in 0..6 {
@@ -222,6 +223,7 @@ async fn signal_alone_does_not_cancel_first_load() {
                 data_bindings: vec![],
                 stair: None,
                 setup_bundles: None,
+                checks_body: false,
             },
             1,
             1,
