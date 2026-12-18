@@ -6,8 +6,6 @@ import type { SetupShareView } from "./setupShareView";
 
 const T = ko.runDialog.setupShare;
 
-const unitWord = (v: SetupShareView) => (v.unit === "slot" ? "슬롯" : "VU");
-
 function Names({ names }: { names: string[] }) {
   return <span className="font-mono break-all">{names.join(", ")}</span>;
 }
@@ -82,7 +80,7 @@ export function SetupShareField(props: {
   radioName: string; // 한 화면에 칸이 둘 생기지 않게
 }) {
   const { view, selected, radioName } = props;
-  const u = unitWord(view);
+  const u = view.unit;
   const pr = view.perRow;
   const ready = pr.kind === "ready";
 
@@ -220,7 +218,7 @@ export function SetupRunsLine(props: {
   const c = view.selectedCount;
   const title =
     selected === null
-      ? T.perUnitTitle(unitWord(view))
+      ? T.perUnitTitle(view.unit)
       : selected === "once"
         ? T.onceTitle
         : T.perRowTitle;

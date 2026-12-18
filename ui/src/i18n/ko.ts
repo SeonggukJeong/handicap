@@ -1,4 +1,5 @@
 import type { BindingPolicy } from "../api/schemas";
+import type { SetupUnit } from "../components/run/setupShareView";
 import { josa } from "./josa";
 import { plain, strong, type LinePart } from "./lineParts";
 
@@ -10,6 +11,9 @@ import { plain, strong, type LinePart } from "./lineParts";
  */
 /** 「스텝별로 보기」 단추 이름 — 포화 안내(`saturation.stall`)가 같은 이름을 가리킨다. */
 const STEP_LATENCY_TOGGLE = "스텝별로 보기";
+
+// 준비 스텝 칸의 단위 낱말(setup-share B). 컴포넌트는 SetupUnit만 넘긴다.
+const SETUP_UNIT_WORD: Record<SetupUnit, string> = { slot: "슬롯", vu: "VU" };
 
 export const ko = {
   // 크로스커팅 UI 동작/상태 — 의미가 어디서나 동일한 것만(ADR-0035, spec R2).
@@ -122,16 +126,16 @@ export const ko = {
     setupShare: {
       sectionTitle: "준비 스텝",
       question: "준비 스텝을 몇 번 실행할까요?",
-      perUnitTitle: (u: string) => `${u}마다 한 번씩`,
+      perUnitTitle: (u: SetupUnit) => `${SETUP_UNIT_WORD[u]}마다 한 번씩`,
       onceTitle: "딱 한 번만",
       perRowTitle: "데이터 한 행에 한 번씩",
       runs: (n: number, max: boolean) => `${max ? "최대 " : ""}${n.toLocaleString("en-US")}번 실행`,
-      perUnitExample: (u: string, n: number | null) =>
+      perUnitExample: (u: SetupUnit, n: number | null) =>
         n === null
-          ? `예: 로그인이라면 ${u}마다 각자 로그인합니다.`
-          : u === "슬롯"
+          ? `예: 로그인이라면 ${SETUP_UNIT_WORD[u]}마다 각자 로그인합니다.`
+          : u === "slot"
             ? `예: 로그인이라면 슬롯(동시 요청 상한) ${n.toLocaleString("en-US")}개가 각자 로그인합니다.`
-            : `예: 로그인이라면 ${u} ${n.toLocaleString("en-US")}개가 각자 로그인합니다.`,
+            : `예: 로그인이라면 ${SETUP_UNIT_WORD[u]} ${n.toLocaleString("en-US")}개가 각자 로그인합니다.`,
       onceExample: "예: 한 번 로그인해서 받은 토큰을 모두가 함께 씁니다.",
       perRowExample: (k: number | null) =>
         k === null
@@ -144,15 +148,15 @@ export const ko = {
       simpleGuide: "상세 모드에서 데이터셋을 연결하면 고를 수 있습니다.",
       switchToDetailed: "상세 모드로 바꾸기",
       noVars: "준비 스텝에 데이터로 바꿀 값이 없습니다. 다른 방식을 고르세요.",
-      manyRows: (rows: number, n: number, u: string) =>
-        `데이터 ${rows.toLocaleString("en-US")}행 중 앞의 ${n.toLocaleString("en-US")}행만 씁니다. ${u} 하나가 한 행을 쓰기 때문입니다.`,
-      bindingPerRow: (file: string, u: string) =>
-        `${file}${josa(file, "은/는")} ${u}마다 한 행을 끝까지 씁니다. 데이터셋 칸에서 고른 방식은 쓰지 않습니다.`,
+      manyRows: (rows: number, n: number, u: SetupUnit) =>
+        `데이터 ${rows.toLocaleString("en-US")}행 중 앞의 ${n.toLocaleString("en-US")}행만 씁니다. ${SETUP_UNIT_WORD[u]} 하나가 한 행을 쓰기 때문입니다.`,
+      bindingPerRow: (file: string, u: SetupUnit) =>
+        `${file}${josa(file, "은/는")} ${SETUP_UNIT_WORD[u]}마다 한 행을 끝까지 씁니다. 데이터셋 칸에서 고른 방식은 쓰지 않습니다.`,
       bindingOnce: (file: string) =>
         `${file}${josa(file, "은/는")} 첫 행만 씁니다. 데이터셋 칸에서 고른 방식은 쓰지 않습니다.`,
       bindingExtra: " 계속 바꿀 열이 있으면 그 파일을 데이터셋에 한 번 더 연결하세요.",
-      poolNote: (u: string) =>
-        `준비 요청은 컨트롤러가 켜진 PC에서 보냅니다. 받은 값을 요청한 PC에서만 쓸 수 있는 서버라면 「${u}마다 한 번씩」을 고르세요.`,
+      poolNote: (u: SetupUnit) =>
+        `준비 요청은 컨트롤러가 켜진 PC에서 보냅니다. 받은 값을 요청한 PC에서만 쓸 수 있는 서버라면 「${SETUP_UNIT_WORD[u]}마다 한 번씩」을 고르세요.`,
       sameValues: (n: number, max: boolean) =>
         `모두 같은 값으로 ${max ? "최대 " : ""}${n.toLocaleString("en-US")}번 실행됩니다. 한 번 실행한 결과를 함께 써도 된다면 「딱 한 번만」을 고르세요.`,
       runsLineLead: "준비 스텝 ",
