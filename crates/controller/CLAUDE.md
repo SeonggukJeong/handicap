@@ -74,6 +74,7 @@
 - **prost 구조체는 exhaustive라 proto 필드 추가 시 literal construction 사이트를 모두 고쳐야 한다** (Slice 7-1): `MetricBatch`에 `loop_stats` 필드를 추가하면 `MetricBatch { windows: ..., /* loop_stats 빠짐 */ }` 형태의 struct literal이 전부 컴파일 에러를 낸다. prost-generated 타입은 `Default`를 구현하므로 `..Default::default()`로 나머지를 채운 literal(테스트 `stair_monitor.rs`·`grpc/coordinator.rs`의 `pb::MetricBatch { …, ..Default::default() }`)은 그대로 컴파일되고, 모든 필드를 적은 literal 사이트에만 `loop_stats: vec![]`(또는 실제 값)를 명시해야 한다. **새 proto 필드 추가 = crate-wide grep 필수** (engine/worker-core/controller/테스트 전부). (8c도 동일: `RunPlan.data_binding`/`RunAssignment` 추가 시 worker·engine 테스트의 struct literal 전부에 `data_binding: None` 명시.)
 - **proto enum 값 추가는 backward-compat 안전** (Slice 4 F3): `Phase::ABORTED = 4` 추가 시 기존 클라이언트가 새 값을 모르면 `unspecified`로 떨어진다. 새 worker→옛 controller, 옛 worker→새 controller 조합은 둘을 같이 배포하므로 일어날 일이 없다. 새 phase가 필요하면 그냥 추가.
 - **abort 흐름의 belt-and-suspenders는 의도된 중복** (Slice 4 F4): REST endpoint가 DB에 'aborted'를 찍고(Task 10), worker는 `EngineError::Aborted`를 `Phase::Aborted`로 보내고(F3), `set_status` SQL은 `WHERE status != 'aborted'` guard를 가진다. REST 경로는 worker가 닿지 않을 때(crash, network 단절)도 abort UX가 동작하게 하고, gRPC 경로는 worker가 자기 상태를 정확히 보고하게 한다. e2e로 회귀를 잡으려면 두 safeguard를 동시에 깨야 RED가 난다.
+- **비밀 값을 싣는 proto 메시지는 `crates/proto/build.rs`의 `skip_debug`에 넣고 `Debug`를 손으로 쓴다**(이름·개수·길이만). 생성된 `Debug`는 값을 그대로 찍고, 그것을 담은 `ServerMessage`를 찍어도 나온다. (setup-share A)
 
 ## 데이터 바인딩 / 주입 (8c, `binding.rs`, run-create handler)
 
@@ -256,4 +257,4 @@
 - **axum은 클라이언트가 연결을 끊으면 handler future를 그 `.await`에서 버린다** — DB 쓰기 뒤에 예약·신호가 이어지는 handler(`create`·`abort_run`)는 몸통을 제 태스크에서 돌리고 기다린다. 안 그러면 행은 `aborted`인데 부하는 멈추지 않는다.
 - **준비가 있는 run은 `SetupGuard`를 `begin_load` 뒤까지 쥔다.** `begin_load` 앞에서 끝나는 길은 예약 풀기 → `mark_saved` → 행 순서이고, 중단은 `enqueue` 앞에서는 취소 토큰에만 남는다(`coord.abort`가 볼 구성원이 아직 없다).
 - **본 요청 수·토큰은 컨트롤러 상태가 아니라 응답기에서 센다** (`tests/setup_share_e2e.rs`): 로그인마다 다른 토큰·쿠키를 주면 본 요청 하나가 어느 로그인·어느 행의 것인지 응답기 기록만으로 가려진다. 진짜 부하기 시험은 `cargo build -p handicap-worker` 뒤에.
-- **상한 상수(`MAX_CONCURRENT_SETUPS` 10·쿠키 50개/64 KiB·벌 1 MiB·합계 256 MiB)는 `setup_run.rs` 한 곳** — 문구 표의 숫자와 같이 바꾼다.
+- **상한 상수(`MAX_CONCURRENT_SETUPS` 10·쿠키 50개/64 KiB·벌 1 MiB·합계 256 MiB)는 `setup_run.rs` 한 곳** — 안내 글의 숫자도 이 상수에서 나온다. 상수를 바꾸면 글을 고정한 시험 `limit_texts_follow_the_constants`도 고친다.

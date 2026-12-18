@@ -27,6 +27,7 @@
 ## transport 실패 유발 시 RPS 조이기 · 미발행≠억제
 
 - **라이브 검증에서 transport 실패를 유발할 땐 RPS를 조여라 — 안 그러면 *내* 머신의 ephemeral 포트를 고갈시켜 결과를 오염시킨다** (error-taxonomy E2): localhost 2 VU 무제한이면 ~2k rps × 40s ≈ 8만 커넥션인데 macOS 포트 범위는 ~16k·TIME_WAIT 15s라, RST를 쏘는 responder 시나리오가 **검증 대상이 아닌 `local_port_exhaustion`을 자가 유발**한다. 시나리오 `think_time`으로 ~20 rps까지 낮출 것(그래도 60초면 onset 판정에 충분). **그리고 "X 인사이트가 안 떴다"를 억제(suppression)의 증거로 쓰지 말 것** — 애초에 발행 조건 미달이었을 수 있다(E2: `status_temporal` 부재는 첫 5xx가 run 중점 *이전*이라 원래 미발행 케이스였고, 진짜 억제 증거는 첫 5xx가 중점 이후인 별개 run이었다. 전자를 증거로 보고하면 false PASS).
+- **macOS 접속 대기열은 128(`kern.ipc.somaxconn`)** — VU 1,000을 한꺼번에 붙이면 첫 1초에 `connection_reset`이 난다. 상승 시간 10초로 오류 0이었다. TIME_WAIT는 셸의 `netstat`으로 센다(Homebrew 파이썬에서 부르면 빈 결과였다). (setup-share A)
 
 ## 게이트 로그 stale — 고정 `/tmp/x.log` 거짓 FAIL
 

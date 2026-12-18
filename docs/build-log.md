@@ -2034,10 +2034,10 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 
 ## setup-share A — 준비 스텝 공유: 서버·엔진·부하기 (2026-12-18, roadmap §B139, ADR-0070) — 머지 대기
 
-- **파이프라인**: 설계·목업·plan을 앞 세션에서 검토 통과까지 → 이번 세션에 subagent 구현 Task 1–12(각 task 리뷰) → 라이브(내가 직접, 스크립트) → 마지막 리뷰 셋(브랜치 전체 fable · `handicap-reviewer` · `security-reviewer`) → 수정 묶음 `e9761d8b` → 범위 재리뷰. 코드 `1bcb432d`..`e9761d8b`.
+- **파이프라인**: 설계·목업·plan을 앞 세션에서 검토 통과까지 → 이번 세션에 subagent 구현 Task 1–12(각 task 리뷰) → 라이브(내가 직접, 스크립트) → 마지막 리뷰 셋(브랜치 전체 fable · `handicap-reviewer` · `security-reviewer`) → 수정 묶음 `e9761d8b` → 범위 재리뷰 → 사용자 요청 수정 `dcbdd03b`(엔진 오류 로그에서 값 빼기·준비 결과 행 늘 남기기·받는 수 시험) → 리뷰 → `9252fa78`(조건 정규식 경고·`runs.message`·패닉 뒤 중단 수) → 범위 재리뷰. 코드 `1bcb432d`..`9252fa78`.
 - **한 일**: run 설정 `setup_share`(`once`·`per_row`, `profile_json`에만)가 있으면 컨트롤러가 부하 전에 준비 스텝을 정한 횟수만 실행한다(엔진 `SetupRunner`, 동시 10). 준비 한 번의 결과(본 스텝에 나오는 값 + 그 데이터 행 전체 + 받은 `Set-Cookie`)가 「벌」이고, 1 MiB 묶음으로 모든 부하기에 보내 전역 번호 `g mod K`번째 벌을 VU·슬롯이 run 끝까지 쓴다. 엔진 `IterVars`가 벌 값을 `Arc`로 함께 읽어 프로세스마다 한 벌만 둔다. `spawn_run`은 준비(`build_launch`)·예약(`reserve_workers`)·시작(`begin_load`)으로 나뉘었고, 준비하는 동안의 중단·부하기 이탈·패닉은 `SetupGuard`가 「예약 풀기 → 저장 표시 → 행」 순서로 닫는다. 하나라도 실패하면 본 요청은 0건이다. ADR-0070.
-- **고친 기존 버그 둘**: run을 만드는 요청과 중단 요청은 클라이언트가 끊으면 axum이 handler를 버려 중간에 멈췄다(행이 `pending`에 남거나, `aborted`인데 부하가 계속됨) — 둘 다 제 태스크에서 끝까지 돈다. 키 없는 run에도 적용된다.
+- **고친 기존 버그 셋**: run을 만드는 요청과 중단 요청은 클라이언트가 끊으면 axum이 handler를 버려 중간에 멈췄다(행이 `pending`에 남거나, `aborted`인데 부하가 계속됨) — 둘 다 제 태스크에서 끝까지 돈다. 엔진 오류가 부하기 로그·`runs.message`에 풀린 값(타입 변환 실패의 값, HTTP 오류의 주소)을 실었다 — 값 없는 글 `log_safe_text`로. 키 없는 run에도 적용된다.
 - **라이브**: `once` 로그인 1 · 본 4,000 짝 틀림 0 · 부하기 2대 `per_row` 로그인 5 · 실패 때 본 0건 · 준비 중 중단 뒤 부하기 바로 유휴 · debug 로그 약 30만 줄과 DB에 토큰·쿠키 0건 · 메모리 셋 모두 한도 안 · 요청당 CPU 변화 없음(키 없는 run 26.91 대 26.55µs, `once` VU 1,000 27.66 대 27.64µs) · `Connection: close` 초당 2,000에서 이 맥의 포트가 바닥남(43,878건). 상세 §B139 (7).
 - **US**: US1·US2·US4·US5를 API로 만든 run으로 라이브 확인. US3과 네 US의 화면 쪽은 조각 B.
-- **보안 표면**: `security-reviewer` 실행(요청 실행·데이터셋 바인딩) — 새 sink 없음. 생성된 proto 타입의 `Debug`·쿠키 로그 필터의 더 좁은 지시문을 막음. 타입 변환 실패 로그의 기존 노출은 예외로 ADR-0070에 적음.
+- **보안 표면**: `security-reviewer` 실행(요청 실행·데이터셋 바인딩) — 새 sink 없음. 생성된 proto 타입의 `Debug`·쿠키 로그 필터의 더 좁은 지시문을 막음. 타입 변환 실패 로그의 기존 노출도 고침(사용자 결정, 라이브로 토큰 0건 확인).
 - **함정**: ① axum은 클라이언트가 끊으면 handler future를 `.await`에서 버린다. ② `cookie_store`는 `debug`에서 `Secure`가 아닌 쿠키 값을 찍는다. ③ 끝난 run의 정리가 일하는 부하기를 유휴로 돌릴 수 있다 — 예약은 run id와 채널이 모두 맞을 때만 푼다. ④ 부하기마다·계정마다 썼는지 세지 않는 종단 시험은 한 대·한 계정만 써도 통과한다. ⑤ 라이브 측정 쪽: macOS 접속 대기열은 128이라 VU 1,000을 한꺼번에 붙이면 첫 1초에 `connection_reset`(상승 10초로) · 새 연결 10,000개짜리 run을 이어 돌리면 포트가 모자란다 · Homebrew 파이썬에서 부른 `netstat`은 빈 결과를 준다(셸에서 셀 것).
