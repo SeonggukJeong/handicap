@@ -270,3 +270,54 @@ async fn missing_id_is_404() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+// ---- 본문 검사 줄 검증 (body-check A1 R9) ----
+
+const BAD_BODY_CHECK_STEPS: &str = "- id: 01HX0000000000000000000001\n  name: Login\n  type: http\n  request:\n    method: POST\n    url: /login\n  assert:\n    - body: { path: $.code, op: matches, value: \"(\" }\n";
+
+fn bad_body_check_scenario() -> String {
+    format!("version: 1\nname: bc\nsteps:\n{BAD_BODY_CHECK_STEPS}")
+}
+
+#[tokio::test]
+async fn template_with_bad_body_check_is_422() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let (status, v) = send(
+        &app,
+        Method::POST,
+        "/api/step-templates",
+        Some(body("bad-bc", BAD_BODY_CHECK_STEPS)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {v}");
+    assert!(v.to_string().contains("본문 검사 오류"), "body: {v}");
+}
+
+#[tokio::test]
+async fn scenario_save_bad_body_check_is_400() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let (status, v) = send(
+        &app,
+        Method::POST,
+        "/api/scenarios",
+        Some(json!({ "yaml": bad_body_check_scenario() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {v}");
+}
+
+#[tokio::test]
+async fn test_run_bad_body_check_is_422() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let (status, v) = send(
+        &app,
+        Method::POST,
+        "/api/test-runs",
+        Some(json!({ "scenario_yaml": bad_body_check_scenario(), "env": {} })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {v}");
+}

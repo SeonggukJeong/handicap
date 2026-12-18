@@ -330,9 +330,11 @@ pub fn parse_bundle_value(v: Value) -> Result<ValidBundle, String> {
                     EngineError::ScenarioParse(y) => y.location().map(|l| l.line()),
                     _ => None,
                 };
-                let detail = match line {
-                    Some(l) => format!("YAML 형식이 올바르지 않습니다({l}번째 줄)"),
-                    None => "YAML 형식이 올바르지 않습니다".to_string(),
+                let detail = match (&e, line) {
+                    // 본문 검사 오류 글은 스텝 이름·줄 번호·사유뿐이다(서버 값 없음).
+                    (EngineError::BodyCheckInvalid(m), _) => m.clone(),
+                    (_, Some(l)) => format!("YAML 형식이 올바르지 않습니다({l}번째 줄)"),
+                    (_, None) => "YAML 형식이 올바르지 않습니다".to_string(),
                 };
                 return Err(format!("시나리오 '{}': {detail}", s.id));
             }
@@ -763,6 +765,20 @@ mod tests {
             err_of(v),
             "파일 내용이 서로 맞지 않습니다(보드 '야간 결제 점검' 칸 1의 환경이 파일에 없습니다)"
         );
+    }
+
+    #[test]
+    fn board_import_bad_body_check_shows_reason() {
+        let mut v = ok_file();
+        let bad = yaml().replacen(
+            "request: { method: GET, url: \"http://x/ping\" }\n",
+            "request: { method: GET, url: \"http://x/ping\" }\n    assert:\n      - body: { path: $.code, op: matches, value: \"(\" }\n",
+            1,
+        );
+        assert_ne!(bad, yaml());
+        v["scenarios"][0]["yaml"] = json!(bad);
+        let e = err_of(v);
+        assert!(e.contains("본문 검사 오류 — 스텝"), "got: {e}");
     }
 
     #[test]

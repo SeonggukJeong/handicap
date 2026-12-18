@@ -748,9 +748,12 @@ pub(crate) fn http_step_has_status_assert(steps: &[Step], id: &str) -> bool {
     })
 }
 
-/// 상태 코드 검사 줄이 모두 `any`뿐인(상태를 확인하지 않는) http 스텝인가 (규칙 2 유효성).
-pub(crate) fn http_step_status_unchecked(steps: &[Step], id: &str) -> bool {
-    find_http_step(steps, id).is_some_and(|h| handicap_engine::status_unchecked(&h.assert))
+/// 규칙 2의 「검증 없음」: 상태를 확인하지 않고(`status_unchecked`) 본문 검사 줄도 없는 http 스텝.
+/// `status_unchecked_errors`는 본문 줄과 무관하게 `collect_status_unchecked`를 쓴다.
+pub(crate) fn http_step_unvalidated(steps: &[Step], id: &str) -> bool {
+    find_http_step(steps, id).is_some_and(|h| {
+        handicap_engine::status_unchecked(&h.assert) && !handicap_engine::has_body_checks(&h.assert)
+    })
 }
 
 /// 스텝 트리(loop·if·parallel 안 포함) 전체에서 `status_unchecked`인 http 스텝 id를

@@ -298,7 +298,7 @@ fn text_got(text: std::borrow::Cow<'_, str>) -> Got<'_> {
     }
 }
 
-/// 본문 JSON은 `BodyJson::parse(&resp.body)` — 엔진 부하 경로처럼 바이트가 아니라 trace 응답 글자에서
+/// 본문 JSON은 `BodyJson::parse(&resp.body)` — 엔진 부하 경로와 달리 바이트가 아니라 trace 응답 글자에서
 /// 읽는다(옛 모니터와 같은 입력). 헤더 값·본문 전체는 빌려 읽는다(복사 없음).
 fn actual_value<'r>(
     c: &Condition,

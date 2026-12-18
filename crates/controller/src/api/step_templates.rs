@@ -88,6 +88,9 @@ fn validate_steps_yaml(steps_yaml: &str) -> Result<i64, ApiError> {
             "스텝이 한 개 이상 필요합니다".into(),
         ));
     }
+    // 본문 검사 줄(정규식·경로·상한)은 저장 때 거른다 — 시나리오 저장·미리 실행과 같은 엔진 판정.
+    handicap_engine::checks::prepare_steps(&steps)
+        .map_err(|e| ApiError::Unprocessable(e.to_string()))?;
     Ok(steps.len() as i64)
 }
 

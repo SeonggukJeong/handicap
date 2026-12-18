@@ -2,7 +2,7 @@
 //! Pure: orthogonal to run status and SLO verdict. Spec §4–§5.
 use crate::insights::{
     Insight, collect_status_unchecked, collect_unconditional, http_step_has_status_assert,
-    http_step_status_unchecked,
+    http_step_unvalidated,
 };
 use crate::report::{
     ReportStep, ReportSummary, SetupReport, http_response_total, status_class_count,
@@ -167,9 +167,8 @@ pub fn derive_validity(
                 !ids.iter()
                     .any(|id| http_step_has_status_assert(&sc.steps, id))
             } else {
-                // 규칙 2: 검사 없는 스텝은 400 이상이 오류라 보는 스텝이다 — 모두 `any`일 때만.
-                ids.iter()
-                    .all(|id| http_step_status_unchecked(&sc.steps, id))
+                // 규칙 2: 검사 없는 스텝은 400 이상이 오류라 보는 스텝이다 — 모두 `any`이고 본문 검사 줄도 없을 때만.
+                ids.iter().all(|id| http_step_unvalidated(&sc.steps, id))
             };
             if none_checked && !has_active_criteria {
                 reasons.push(reason_base("no_response_validation", "warning"));
@@ -1172,6 +1171,50 @@ steps:
             !kinds(&v).contains(&"no_response_validation"),
             "기준 있으면 없음"
         );
+    }
+
+    const YAML_ANY_PLUS_BODY: &str = r#"
+version: 1
+name: t
+steps:
+  - type: http
+    id: A
+    name: a
+    request: { method: GET, url: "http://x/" }
+    assert:
+      - status: any
+      - body: { path: $.code, op: eq, value: "0000" }
+"#;
+
+    #[test]
+    fn rule2_any_plus_body_is_validated() {
+        let d = dist(&[("200", 100)]);
+        let v = rule2(&d, YAML_ANY_PLUS_BODY, false, &[], None, 0);
+        assert!(
+            !kinds(&v).contains(&"no_response_validation"),
+            "any + 본문 줄 → 검증 있음"
+        );
+    }
+
+    #[test]
+    fn rule2_any_only_still_warns() {
+        let d = dist(&[("200", 100)]);
+        let v = rule2(&d, YAML_ALL_ANY, false, &[], None, 0);
+        assert!(kinds(&v).contains(&"no_response_validation"));
+    }
+
+    #[test]
+    fn status_unchecked_errors_unchanged() {
+        let d = dist(&[("200", 7), ("404", 3)]);
+        let steps = vec![rstep("A", &[("200", 7), ("404", 3)])];
+        let v = rule2(&d, YAML_ANY_PLUS_BODY, false, &steps, None, 0);
+        let got: Vec<(&str, u64)> = v
+            .reasons
+            .iter()
+            .filter(|r| r.kind == "status_unchecked_errors")
+            .map(|r| (r.step_id.as_deref().unwrap(), r.count.unwrap()))
+            .collect();
+        assert_eq!(got, vec![("A", 3)], "본문 줄이 있어도 4xx 경고는 그대로");
     }
 
     #[test]
