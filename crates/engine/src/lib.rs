@@ -77,7 +77,9 @@ pub use section::{
 };
 pub use setup_bundle::{SetCookie, SetupBundle, names_kept_for_main, setup_used_names};
 pub use setup_runner::{SetupRunOutcome, SetupRunner};
-pub use status_rule::{StatusVerdict, judge_status, status_error_text, status_unchecked};
+pub use status_rule::{
+    StatusVerdict, has_body_checks, judge_status, status_error_text, status_unchecked,
+};
 pub use template::{TemplateContext, render, render_collecting, render_lenient};
 pub use trace::{
     BlockedInfo, HttpTrace, RowTrace, RowsTrace, ScenarioTrace, StepKind, StepTrace, TraceOptions,

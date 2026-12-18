@@ -243,3 +243,55 @@ mod status_rule_paths {
         assert!(t.error.is_none(), "error: {:?}", t.error);
     }
 }
+
+mod body_only_step {
+    use handicap_engine::{
+        CookieJarMode, ErrorClass, Scenario, TemplateContext, VuClient, execute_step,
+    };
+    use std::collections::BTreeMap;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn body_only_step_500_is_http_status() {
+        let srv = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/p"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .mount(&srv)
+            .await;
+        let yaml = format!(
+            r#"
+version: 1
+name: body-only
+steps:
+  - id: "01HX0000000000000000000060"
+    name: s
+    type: http
+    request:
+      method: GET
+      url: "{}/p"
+    assert:
+      - body: {{op: not_contains, value: "x"}}
+"#,
+            srv.uri()
+        );
+        let sc = Scenario::from_yaml(&yaml).expect("parses");
+        let step = match &sc.steps[0] {
+            handicap_engine::Step::Http(h) => h,
+            _ => panic!("http step"),
+        };
+        let (vars, env) = (BTreeMap::new(), BTreeMap::new());
+        let ctx = TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        let client = VuClient::new(CookieJarMode::Off).unwrap();
+        let o = execute_step(&client, step, &ctx).await.unwrap();
+        assert_eq!(o.error.as_deref(), Some("status 500 (>= 400)"));
+        assert_eq!(o.error_class, Some(ErrorClass::HttpStatus));
+    }
+}

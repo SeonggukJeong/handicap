@@ -19,54 +19,54 @@ fn satisfies(expect: &StatusExpect, status: u16) -> bool {
     }
 }
 
-/// 응답 상태 코드 판정. 할당 없음.
+/// 본문 검사 줄이 하나라도 있는가.
+pub fn has_body_checks(asserts: &[Assertion]) -> bool {
+    asserts.iter().any(|a| matches!(a, Assertion::Body(_)))
+}
+
+/// 상태 코드 줄만 걸러 낸다(할당 없음). 본문 검사 줄은 상태 코드 규칙과 무관.
+fn status_lines(asserts: &[Assertion]) -> impl Iterator<Item = &StatusExpect> {
+    asserts.iter().filter_map(|a| match a {
+        Assertion::Status(e) => Some(e),
+        Assertion::Body(_) => None,
+    })
+}
+
+/// 응답 상태 코드 판정. 할당 없음. 상태 줄이 없으면(본문 줄만 있어도) 기본 규칙.
 pub fn judge_status(asserts: &[Assertion], status: u16) -> StatusVerdict {
-    if asserts.is_empty() {
+    let mut lines = status_lines(asserts).peekable();
+    if lines.peek().is_none() {
         return if status >= 400 {
             StatusVerdict::DefaultRule
         } else {
             StatusVerdict::Pass
         };
     }
-    let all = asserts.iter().all(|a| match a {
-        Assertion::Status(e) => satisfies(e, status),
-        // 본문 검사 줄은 상태 코드 판정에서 건너뛴다.
-        Assertion::Body(_) => true,
-    });
-    if all {
+    if lines.all(|e| satisfies(e, status)) {
         StatusVerdict::Pass
     } else {
         StatusVerdict::Mismatch
     }
 }
 
-/// 검사 줄이 모두 `any`뿐(1개 이상)이라 상태 코드를 확인하지 않는 스텝인가.
+/// 상태 줄이 모두 `any`뿐(1개 이상)이라 상태 코드를 확인하지 않는 스텝인가.
 pub fn status_unchecked(asserts: &[Assertion]) -> bool {
-    !asserts.is_empty()
-        && asserts.iter().all(|a| match a {
-            Assertion::Status(e) => match e {
-                StatusExpect::Any => true,
-                StatusExpect::One(_) | StatusExpect::AnyOf(_) => false,
-            },
-            Assertion::Body(_) => true,
-        })
+    let mut lines = status_lines(asserts).peekable();
+    lines.peek().is_some() && lines.all(|e| matches!(e, StatusExpect::Any))
 }
 
-/// 판정에 대응하는 오류 글. `Pass`면 `None`. 불일치 글은 처음 어긋난 줄의 기대값.
+/// 판정에 대응하는 오류 글. `Pass`면 `None`. 불일치 글은 처음 어긋난 상태 줄의 기대값.
 pub fn status_error_text(asserts: &[Assertion], status: u16, v: StatusVerdict) -> Option<String> {
     match v {
         StatusVerdict::Pass => None,
         StatusVerdict::DefaultRule => Some(format!("status {status} (>= 400)")),
-        StatusVerdict::Mismatch => asserts.iter().find_map(|a| match a {
-            Assertion::Status(e) => match e {
-                StatusExpect::One(c) if *c != status => Some(format!("status {status} != {c}")),
-                StatusExpect::AnyOf(cs) if !cs.contains(&status) => {
-                    let list = cs.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
-                    Some(format!("status {status} not in [{list}]"))
-                }
-                StatusExpect::One(_) | StatusExpect::AnyOf(_) | StatusExpect::Any => None,
-            },
-            Assertion::Body(_) => None,
+        StatusVerdict::Mismatch => status_lines(asserts).find_map(|e| match e {
+            StatusExpect::One(c) if *c != status => Some(format!("status {status} != {c}")),
+            StatusExpect::AnyOf(cs) if !cs.contains(&status) => {
+                let list = cs.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                Some(format!("status {status} not in [{list}]"))
+            }
+            StatusExpect::One(_) | StatusExpect::AnyOf(_) | StatusExpect::Any => None,
         }),
     }
 }
@@ -204,5 +204,43 @@ mod tests {
             status_error_text(&[list(&[200, 409]), one(201)], 200, Mismatch).as_deref(),
             Some("status 200 != 201")
         );
+    }
+
+    fn body() -> Assertion {
+        read(r#"body: {op: not_contains, value: "x"}"#).unwrap()
+    }
+
+    #[test]
+    fn body_only_step_uses_default_rule() {
+        assert_eq!(judge_status(&[body()], 500), DefaultRule);
+        assert_eq!(judge_status(&[body()], 200), Pass);
+        assert_eq!(
+            status_error_text(&[body()], 500, DefaultRule).as_deref(),
+            Some("status 500 (>= 400)")
+        );
+    }
+
+    #[test]
+    fn body_lines_do_not_affect_unchecked() {
+        assert!(status_unchecked(&[any(), body()]));
+        assert!(!status_unchecked(&[body()]));
+        assert!(!status_unchecked(&[one(200), body()]));
+    }
+
+    #[test]
+    fn codes_plus_body() {
+        assert_eq!(judge_status(&[one(200), body()], 200), Pass);
+        assert_eq!(judge_status(&[body(), one(200)], 500), Mismatch);
+        assert_eq!(
+            status_error_text(&[body(), one(200)], 500, Mismatch).as_deref(),
+            Some("status 500 != 200")
+        );
+    }
+
+    #[test]
+    fn has_body_checks_table() {
+        assert!(!has_body_checks(&[]));
+        assert!(!has_body_checks(&[one(200)]));
+        assert!(has_body_checks(&[one(200), body()]));
     }
 }
