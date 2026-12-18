@@ -1,6 +1,7 @@
 pub mod aggregator;
 pub mod blank_guard;
 mod cast;
+pub mod checks;
 pub mod condition;
 mod conn_timing;
 pub mod dataset;
