@@ -20,6 +20,9 @@ Options:
   --seconds N       run length (default 20)
   --scenario FILE   scenario YAML; `{RESPONDER}` is replaced by the responder URL
                     (default: one GET step, no think time)
+  --base-scenario FILE  run this scenario on the base side instead (head keeps --scenario);
+                    with --base-ref HEAD it measures what a scenario feature costs on the
+                    same build (e.g. checks vs no checks), interleaved like any A/B
   --work DIR        scratch dir for base source/target, DBs, logs
                     (default /tmp/perf-ab-<head dir name>); kept between invocations
                     so the base build is reused
@@ -214,6 +217,7 @@ def main():
     ap.add_argument("--vus", type=int, default=50)
     ap.add_argument("--seconds", type=int, default=20)
     ap.add_argument("--scenario")
+    ap.add_argument("--base-scenario")
     ap.add_argument("--work")
     ap.add_argument("--port-shift", type=int, default=0)
     ap.add_argument("--skip-build", action="store_true")
@@ -243,13 +247,17 @@ def main():
         run(BUILD, cwd=head_dir)
     head_target = os.environ.get("CARGO_TARGET_DIR") or os.path.join(head_dir, "target")
     print("base = %s (%s)   head = %s%s" % (base_sha[:12], a.base_ref, head_sha[:12], " + uncommitted changes" if dirty else ""))
-    if base_sha == head_sha and not dirty:
+    if base_sha == head_sha and not dirty and not a.base_scenario:
         print("NOTE: base and head are the same commit — this is an A/A run (shows the noise floor only)")
 
     sides = {"base": Side("base", base_target, ports["base_rest"], ports["base_grpc"], work),
              "head": Side("head", head_target, ports["head_rest"], ports["head_grpc"], work)}
     responder_url = "http://127.0.0.1:%d" % ports["responder"]
     yaml_text = (open(a.scenario).read() if a.scenario else DEFAULT_SCENARIO).replace("{RESPONDER}", responder_url)
+    yaml_texts = {"base": open(a.base_scenario).read().replace("{RESPONDER}", responder_url) if a.base_scenario
+                  else yaml_text, "head": yaml_text}
+    if a.base_scenario:
+        print("base side runs --base-scenario %s; head runs %s" % (a.base_scenario, a.scenario or "the default scenario"))
     ncpu = os.cpu_count() or 1
     load0 = os.getloadavg()[0]
     note = ""
@@ -272,7 +280,7 @@ def main():
         time.sleep(0.5)
         if procs[0].poll() is not None:
             die("responder exited")
-        sids = {k: http("POST", s.base + "/api/scenarios", {"yaml": yaml_text})["id"] for k, s in sides.items()}
+        sids = {k: http("POST", s.base + "/api/scenarios", {"yaml": yaml_texts[k]})["id"] for k, s in sides.items()}
         total = a.warmup + a.rounds
         for i in range(total):
             for k in (("base", "head") if i % 2 == 0 else ("head", "base")):
