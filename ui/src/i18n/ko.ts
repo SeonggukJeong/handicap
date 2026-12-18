@@ -111,14 +111,58 @@ export const ko = {
       noMainEmpty: "본 스텝이 없습니다. 보낼 요청이 없어 run이 바로 끝납니다.",
       title: "준비 스텝 안내",
       burst: "준비 스텝이 VU 수만큼 한꺼번에 나갑니다. 상승 시간을 두면 나눠서 나갑니다.",
-      perSlot: (n: number) =>
-        `준비 스텝은 슬롯마다 한 번 실행됩니다. 슬롯이 ${n}개면 준비 스텝이 최대 ${n}번 나갑니다.`,
       sharedRows: (rows: number, units: number, unit: "vu" | "slot") =>
         unit === "vu"
           ? `데이터 ${rows}행을 VU ${units}개가 나눠 씁니다. 같은 행으로 준비 스텝이 여러 번 실행됩니다. 값 하나가 틀리면 그 행을 받은 VU가 모두 준비에 실패합니다.`
           : `데이터 ${rows}행을 슬롯 ${units}개가 나눠 씁니다. 같은 행으로 준비 스텝이 여러 번 실행됩니다. 값 하나가 틀리면 그 행을 받은 슬롯이 모두 준비에 실패합니다.`,
       notPerVu: (vars: string[]) =>
         `준비 스텝은 VU마다 첫 반복의 값으로 한 번만 실행됩니다. ${vars.map((v) => `\`${v}\``).join(", ")} 값이 VU마다 고정돼야 한다면 데이터셋 방식을 '${ko.binding.policyPerVu}'으로 두세요.`,
+    },
+    // setup-share B: 준비 스텝 실행 방식 칸 (spec D11). {u} = 슬롯 | VU.
+    setupShare: {
+      sectionTitle: "준비 스텝",
+      question: "준비 스텝을 몇 번 실행할까요?",
+      perUnitTitle: (u: string) => `${u}마다 한 번씩`,
+      onceTitle: "딱 한 번만",
+      perRowTitle: "데이터 한 행에 한 번씩",
+      runs: (n: number, max: boolean) => `${max ? "최대 " : ""}${n.toLocaleString("en-US")}번 실행`,
+      perUnitExample: (u: string, n: number | null) =>
+        n === null
+          ? `예: 로그인이라면 ${u}마다 각자 로그인합니다.`
+          : u === "슬롯"
+            ? `예: 로그인이라면 슬롯(동시 요청 상한) ${n.toLocaleString("en-US")}개가 각자 로그인합니다.`
+            : `예: 로그인이라면 ${u} ${n.toLocaleString("en-US")}개가 각자 로그인합니다.`,
+      onceExample: "예: 한 번 로그인해서 받은 토큰을 모두가 함께 씁니다.",
+      perRowExample: (k: number | null) =>
+        k === null
+          ? "예: 계정마다 한 번씩 로그인하고, 받은 토큰을 나눠 씁니다."
+          : `예: 계정 ${k.toLocaleString("en-US")}개로 한 번씩 로그인하고, 토큰 ${k.toLocaleString("en-US")}개를 나눠 씁니다.`,
+      varyingLabel: "행마다 바뀌는 값: ",
+      fixedLabel: " · 고정된 값: ",
+      unconnectedLead: "준비 스텝에서 쓰는 값(",
+      unconnectedTail: ") 중 행마다 달라질 값을 위에서 데이터셋에 연결하세요.",
+      simpleGuide: "상세 모드에서 데이터셋을 연결하면 고를 수 있습니다.",
+      switchToDetailed: "상세 모드로 바꾸기",
+      noVars: "준비 스텝에 데이터로 바꿀 값이 없습니다. 다른 방식을 고르세요.",
+      manyRows: (rows: number, n: number, u: string) =>
+        `데이터 ${rows.toLocaleString("en-US")}행 중 앞의 ${n.toLocaleString("en-US")}행만 씁니다. ${u} 하나가 한 행을 쓰기 때문입니다.`,
+      bindingPerRow: (file: string, u: string) =>
+        `${file}${josa(file, "은/는")} ${u}마다 한 행을 끝까지 씁니다. 데이터셋 칸에서 고른 방식은 쓰지 않습니다.`,
+      bindingOnce: (file: string) =>
+        `${file}${josa(file, "은/는")} 첫 행만 씁니다. 데이터셋 칸에서 고른 방식은 쓰지 않습니다.`,
+      bindingExtra: " 계속 바꿀 열이 있으면 그 파일을 데이터셋에 한 번 더 연결하세요.",
+      poolNote: (u: string) =>
+        `준비 요청은 컨트롤러가 켜진 PC에서 보냅니다. 받은 값을 요청한 PC에서만 쓸 수 있는 서버라면 「${u}마다 한 번씩」을 고르세요.`,
+      sameValues: (n: number, max: boolean) =>
+        `모두 같은 값으로 ${max ? "최대 " : ""}${n.toLocaleString("en-US")}번 실행됩니다. 한 번 실행한 결과를 함께 써도 된다면 「딱 한 번만」을 고르세요.`,
+      runsLineLead: "준비 스텝 ",
+      runsLineCount: (n: number, max: boolean) =>
+        `${max ? "최대 " : ""}${n.toLocaleString("en-US")}번`,
+      runsLineTail: " 실행 · ",
+      runsLineUnknown: (title: string) => `준비 스텝 실행 방식: ${title} · `,
+      change: "바꾸기",
+      blockedReason:
+        "준비 스텝: '데이터 한 행에 한 번씩'을 지금은 쓸 수 없습니다 — 준비 스텝 칸의 안내를 보세요",
     },
     title: "실행 설정",
     run: "실행하기",

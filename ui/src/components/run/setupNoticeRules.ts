@@ -1,11 +1,10 @@
 import type { DataBinding } from "../../api/schemas";
 import type { Scenario } from "../../scenario/model";
 import { setupSteps } from "../../scenario/model";
-import { scanFlowVars } from "../../scenario/scanVars";
+import { setupUsedVars } from "../../scenario/setupUsedVars";
 
 export type SetupNotice =
   | { kind: "burst" }
-  | { kind: "per_slot"; slots: number }
   | { kind: "shared_rows"; rows: number; units: number; unit: "vu" | "slot" }
   | { kind: "not_per_vu"; vars: string[] };
 
@@ -29,14 +28,11 @@ export function setupNotices(input: SetupNoticeInput): SetupNotice[] {
   if (loadModel === "closed" && rateMode === "fixed" && input.rampUpSeconds === 0) {
     out.push({ kind: "burst" });
   }
-  if (loadModel === "open" && input.maxInFlight !== null) {
-    out.push({ kind: "per_slot", slots: input.maxInFlight });
-  }
 
   const unit: "vu" | "slot" = loadModel === "open" ? "slot" : "vu";
   const units =
     loadModel === "open" ? input.maxInFlight : rateMode === "curve" ? input.vuPeak : input.vus;
-  const setupVars = scanFlowVars({ ...scenario, steps: [] });
+  const setupVars = new Set(setupUsedVars(scenario));
 
   for (const b of bindings) {
     if (b.policy !== "per_vu") continue;

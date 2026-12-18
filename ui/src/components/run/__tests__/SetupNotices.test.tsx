@@ -59,25 +59,13 @@ describe("SetupNotices", () => {
     rerender(
       <SetupNotices
         {...BASE}
-        scenario={model("http://x/login", "http://x/o")}
-        loadModel="open"
-        maxInFlight={30}
-      />,
-    );
-    const slot = screen.getByRole("listitem");
-    expect(slot.textContent).toContain("30개");
-    expect(slot.textContent).toContain("30번");
-
-    rerender(
-      <SetupNotices
-        {...BASE}
         scenario={model("http://x/{{user}}", "http://x/o")}
         loadModel="open"
         maxInFlight={8}
         bindings={[binding("per_vu", "user")]}
       />,
     );
-    const shared = screen.getAllByRole("listitem")[1];
+    const shared = screen.getByRole("listitem");
     expect(shared.textContent).toContain("슬롯 8개가 나눠");
     expect(shared.textContent).toContain("그 행을 받은 슬롯이 모두");
 
@@ -111,6 +99,32 @@ describe("SetupNotices", () => {
     const dup = spy.mock.calls.filter((c) => String(c[0]).includes("same key"));
     spy.mockRestore();
     expect(dup).toHaveLength(0);
+  });
+
+  it("slot_count_notice_is_gone: open-loop 슬롯 수 안내(per_slot)는 더 나오지 않는다", () => {
+    const { container } = render(
+      <SetupNotices
+        {...BASE}
+        scenario={model("http://x/login", "http://x/o")}
+        loadModel="open"
+        maxInFlight={30}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("embedded: 제목 상자 없이 목록만 그린다", () => {
+    const { container } = render(
+      <SetupNotices
+        {...BASE}
+        variant="embedded"
+        scenario={model("http://x/login", "http://x/o")}
+        rampUpSeconds={0}
+      />,
+    );
+    expect(screen.queryByText("준비 스텝 안내")).not.toBeInTheDocument();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+    expect(screen.getByRole("listitem").textContent).toContain("VU 수만큼 한꺼번에");
   });
 
   it("안내가 없으면 아무것도 그리지 않는다", () => {

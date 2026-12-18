@@ -83,16 +83,13 @@ describe("setupNotices", () => {
     expect(curve.map((n) => n.kind)).not.toContain("burst");
   });
 
-  it("open-loop이면 슬롯 수 안내", () => {
-    expect(setupNotices(input({ loadModel: "open", maxInFlight: 30 }))).toEqual([
-      { kind: "per_slot", slots: 30 },
-    ]);
-    expect(setupNotices(input({ loadModel: "open", maxInFlight: null }))).toEqual([]);
+  it("open-loop이어도 슬롯 수 안내는 더 없다(준비 칸의 횟수 줄이 대신한다)", () => {
+    expect(setupNotices(input({ loadModel: "open", maxInFlight: 30 }))).toEqual([]);
     expect(
       setupNotices(
         input({ loadModel: "open", rateMode: "stair", rampUpSeconds: 0, maxInFlight: 30 }),
       ),
-    ).toEqual([{ kind: "per_slot", slots: 30 }]);
+    ).toEqual([]);
   });
 
   it("준비 스텝이 쓰는 per_vu 데이터의 행이 VU보다 적으면 shared_rows", () => {
@@ -138,10 +135,7 @@ describe("setupNotices", () => {
       setupNotices(
         input({ scenario, bindings, loadModel: "open", maxInFlight: 8, rowCounts: { D1: 5 } }),
       ),
-    ).toEqual([
-      { kind: "per_slot", slots: 8 },
-      { kind: "shared_rows", rows: 5, units: 8, unit: "slot" },
-    ]);
+    ).toEqual([{ kind: "shared_rows", rows: 5, units: 8, unit: "slot" }]);
   });
 
   it("per_vu가 아닌 바인딩의 변수를 준비 스텝이 쓰면 not_per_vu", () => {
@@ -166,7 +160,7 @@ describe("setupNotices", () => {
     ).toEqual([]);
   });
 
-  it("순서는 burst → per_slot → shared_rows → not_per_vu", () => {
+  it("순서는 burst → shared_rows → not_per_vu", () => {
     const scenario = model("http://x/{{user}}/{{pw}}", "http://x/orders");
     const bindings = [
       { ...binding("per_vu", "user"), dataset_id: "D1" },
@@ -177,10 +171,19 @@ describe("setupNotices", () => {
       input({ scenario, bindings, rampUpSeconds: 0, rowCounts: { D1: 5 } }),
     ).map((n) => n.kind);
     expect(closed).toEqual(["burst", "shared_rows", "not_per_vu"]);
-    // open: per_slot, shared_rows, not_per_vu
+    // open: shared_rows, not_per_vu
     const open = setupNotices(
       input({ scenario, bindings, loadModel: "open", maxInFlight: 8, rowCounts: { D1: 5 } }),
     ).map((n) => n.kind);
-    expect(open).toEqual(["per_slot", "shared_rows", "not_per_vu"]);
+    expect(open).toEqual(["shared_rows", "not_per_vu"]);
+  });
+
+  it("준비 URL의 {{n:num}}은 준비 변수 n이 아니라 캐스트 토큰이다(scanFlowVars가 아닌 setupUsedVars)", () => {
+    // scanFlowVars는 캐스트를 떼어 n을 준비 변수로 본다 → not_per_vu가 떴을 것이다.
+    // setupUsedVars는 엔진처럼 캐스트 달린 이름을 준비 변수로 세지 않는다.
+    const scenario = model("http://x/{{n:num}}", "http://x/orders");
+    expect(setupNotices(input({ scenario, bindings: [binding("iter_sequential", "n")] }))).toEqual(
+      [],
+    );
   });
 });
