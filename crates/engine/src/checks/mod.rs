@@ -622,8 +622,20 @@ pub(crate) enum CheckValues<'a> {
 pub(crate) struct CheckFailure {
     /// 그 스텝 본문 검사 줄의 1부터 센 자리.
     pub line: usize,
-    /// trace 글 `body check #{line}: …`(R2) — `detail: true`일 때만.
+    /// trace 글의 설명 부분 `{대상} {규칙}`(R2) — `detail: true`일 때만. 온전한 글은 [`Self::trace_text`].
     pub detail: Option<String>,
+}
+
+impl CheckFailure {
+    /// trace 행 `error`에 싣는 온전한 글 `body check #{line}: {detail}`(R2). 접두 `body check`는 모니터
+    /// `classify`가 가르는 표지다. `detail: true`로 판정한 결과에 부른다.
+    pub(crate) fn trace_text(&self) -> String {
+        format!(
+            "body check #{}: {}",
+            self.line,
+            self.detail.as_deref().unwrap_or_default()
+        )
+    }
 }
 
 /// 실패 이유 — 글은 `detail`일 때만 만든다(부하 경로는 할당 없음).
@@ -671,7 +683,7 @@ pub(crate) fn judge_body<'s>(
         let line = idx + 1;
         return Some(CheckFailure {
             line,
-            detail: detail.then(|| format!("body check #{line}: {}", describe(check.spec(), &why))),
+            detail: detail.then(|| describe(check.spec(), &why)),
         });
     }
     None
@@ -1418,8 +1430,7 @@ mod tests {
         let lines: Vec<BodyCheck> = lines.iter().map(|l| prepared_of(l)).collect();
         run_with(&lines, body, vars, true)
             .expect("실패해야 한다")
-            .detail
-            .expect("trace 글")
+            .trace_text()
     }
 
     #[test]
@@ -1871,7 +1882,8 @@ mod tests {
     fn invalid_line_detail() {
         let f = run_with(&[invalid_line()], "{}", &[], true).expect("실패");
         assert_eq!(f.line, 1);
-        let d = f.detail.expect("글");
+        assert!(f.detail.is_some());
+        let d = f.trace_text();
         assert!(d.starts_with("body check #1: invalid: "), "{d}");
     }
 
@@ -1887,8 +1899,7 @@ mod tests {
         });
         let d = run_with(&[list], r#"{"c":"x"}"#, &[], true)
             .unwrap()
-            .detail
-            .unwrap();
+            .trace_text();
         assert!(d.chars().count() <= 500, "{}", d.chars().count());
         assert!(d.ends_with('…'), "{d}");
         assert!(
@@ -1907,10 +1918,7 @@ mod tests {
             trim: false,
         });
         let long_got = format!(r#"{{"c":"{}"}}"#, "가".repeat(5000));
-        let d = run_with(&[eq], &long_got, &[], true)
-            .unwrap()
-            .detail
-            .unwrap();
+        let d = run_with(&[eq], &long_got, &[], true).unwrap().trace_text();
         assert!(d.chars().count() <= 500, "{}", d.chars().count());
         // 값 하나(따옴표 안, `…` 포함)는 MAX_SHOWN_ACTUAL_CHARS 코드포인트 이하 — 모니터 `shown`과 같은 관례.
         let shown_got = format!("\"{}…\"", "가".repeat(limits::MAX_SHOWN_ACTUAL_CHARS - 1));
@@ -1959,8 +1967,7 @@ mod tests {
         });
         let d = run_with(&[list], r#"{"c":"x"}"#, &[], true)
             .unwrap()
-            .detail
-            .unwrap();
+            .trace_text();
         let shown_list = d
             .strip_prefix(r#"body check #1: $.c "x" not in "#)
             .unwrap_or_else(|| panic!("{d}"));

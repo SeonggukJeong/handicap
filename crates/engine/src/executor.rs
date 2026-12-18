@@ -863,10 +863,7 @@ pub(crate) async fn send_rendered_trace(
             CheckValues::Pre(&check_values),
             true,
         ) {
-            error = Some(
-                f.detail
-                    .unwrap_or_else(|| format!("body check #{}", f.line)),
-            );
+            error = Some(f.trace_text());
         }
         seed = Some(parsed);
     }
