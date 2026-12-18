@@ -1409,11 +1409,11 @@ fn setup_internal_error() -> ApiError {
 /// 배정과 그 시작 값(워커 수·총 VU·기한)을 한 번에 만든다. DB·잠금을 만지지 않는다.
 /// 준비를 나눠 쓰는 run이면 준비 스텝과 그 데이터를 배정에서 빼 `Launch.setup`에 담는다 —
 /// 시나리오를 읽거나 다시 쓰지 못하면 준비가 든 원본을 보내지 않고 오류다(그 밖의 run은 늘 `Ok`).
-/// `scenario`는 `scenario_yaml`을 읽은 것 — 부하기로 가는 스텝에 본문 검사 줄이 있는지 정한다.
+/// `parsed`는 `scenario_yaml`을 읽은 것 — 부하기로 가는 스텝에 본문 검사 줄이 있는지 정한다.
 fn build_launch(
     state: &AppState,
     scenario_yaml: &str,
-    scenario: &Scenario,
+    parsed: &Scenario,
     profile: &Profile,
     metas: Vec<datasets::DatasetMeta>,
     env: &std::collections::HashMap<String, String>,
@@ -1424,8 +1424,8 @@ fn build_launch(
     let mut worker_yaml = maybe_strip_think(scenario_yaml, profile);
     let shared = shared_setup_of(&worker_yaml, profile)?;
     // 준비를 컨트롤러가 나눠 실행하면 준비 스텝은 부하기로 가지 않는다 — 그 본문 줄은 세지 않는다.
-    let checks_body = handicap_engine::steps_have_body_checks(&scenario.steps)
-        || (shared.is_none() && handicap_engine::steps_have_body_checks(scenario.setup_steps()));
+    let checks_body = handicap_engine::steps_have_body_checks(&parsed.steps)
+        || (shared.is_none() && handicap_engine::steps_have_body_checks(parsed.setup_steps()));
     let bindings = profile.data_bindings();
     let is_prep = match &shared {
         Some((_, scenario)) => prep_bindings(scenario, &bindings),

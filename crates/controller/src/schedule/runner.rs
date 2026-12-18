@@ -473,6 +473,44 @@ mod tests {
         assert_eq!(n, 0);
     }
 
+    /// 저장 검증을 지나지 않고 DB에 들어간 읽지 못하는 시나리오(본문 검사 `contains` 빈 값): 발사가
+    /// run 행을 만들기 전에 막혀(`spawn_run`의 시나리오 읽기, body-check A1 R9) `error` 기록이 남는다.
+    #[tokio::test]
+    async fn fire_unparsable_scenario_records_error_without_run() {
+        let state = test_state().await;
+        let ok = "version: 1\nname: s\nsteps: []\n";
+        let sc = handicap_engine::Scenario::from_yaml(ok).unwrap();
+        let bad = "version: 1\nname: s\nsteps:\n  - id: \"01HX0000000000000000000001\"\n    name: a\n    type: http\n    request: { method: GET, url: \"http://x/\" }\n    assert:\n      - body: { op: contains, value: \"\" }\n";
+        assert!(handicap_engine::Scenario::from_yaml(bad).is_err());
+        let sid = store::scenarios::insert(&state.db, &sc, bad)
+            .await
+            .unwrap()
+            .id;
+        let t = Trigger::Cron {
+            expr: "* * * * *".into(),
+        };
+        let id = insert_sched(&state.db, &sid, &profile(), &t, Some(NOW - 1_000)).await;
+
+        let sum = process_due_schedules(&state, NOW).await;
+        assert_eq!((sum.fired, sum.errored), (0, 1));
+        let evs = schedules::recent_events(&state.db, &id, 10).await.unwrap();
+        assert_eq!(evs[0].kind, "error");
+        assert!(
+            evs[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .starts_with("발사 실패: scenario: "),
+            "{:?}",
+            evs[0].detail
+        );
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
     #[tokio::test]
     async fn cron_missed_does_not_fire_but_advances() {
         let state = test_state().await;
