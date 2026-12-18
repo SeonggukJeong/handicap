@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::error::EngineError;
 use crate::extract::ParsedBody;
 use crate::scenario::{HttpStep, Step};
-use crate::template::{TemplateContext, render_lenient};
+use crate::template::{TemplateContext, render_collecting, render_lenient};
 use cmp::{
     BodyJson, CmpOpts, Got, contains_passes, eq_passes, got_from_json, got_from_json_ref,
     json_is_empty, normalize, order_passes, parse_finite,
@@ -569,21 +569,56 @@ pub fn steps_have_body_checks(steps: &[Step]) -> bool {
     })
 }
 
+/// 본문 검사 줄에서 요청마다 렌더하는 값(R1): 값 칸 글자(목록은 원소마다). 정규식(`matches` 계열)은
+/// 변수를 쓰지 않으므로 비어 있다.
+fn rendered_values(spec: &BodyCheckSpec) -> &[String] {
+    if matches!(spec.op, CheckOp::Matches | CheckOp::NotMatches) {
+        return &[];
+    }
+    match &spec.value {
+        None => &[],
+        Some(CheckValue::One(v)) => std::slice::from_ref(v),
+        Some(CheckValue::List(items)) => items,
+    }
+}
+
+/// 본문 검사 값을 `render_collecting`으로 미리 푼다 — trace([`CheckValues::Pre`])와 요청 단위 생성
+/// 변수의 렌더 자리 계산(`executor::request_flow_refs`)이 같이 쓴다(렌더 자리 lockstep).
+/// 줄마다 한 칸: 변수 든 값이 하나라도 있는 줄은 값 자리마다 푼 글자(자리 = `Prepared::expected`의
+/// 자리 — `One`은 0, 목록은 원소 자리), 없는 줄은 빈 `Vec`(판정은 준비한 값을 쓴다).
+/// 풀리지 않은 이름은 `unbound`에 더한다.
+pub(crate) fn render_check_values<'s>(
+    checks: impl Iterator<Item = &'s BodyCheck>,
+    ctx: &TemplateContext<'_>,
+    unbound: &mut Vec<String>,
+) -> Vec<Vec<String>> {
+    checks
+        .map(|check| {
+            let values = rendered_values(check.spec());
+            if values.iter().any(|v| has_template(v)) {
+                values
+                    .iter()
+                    .map(|v| render_collecting(v, ctx, unbound))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
 /// 본문 검사 줄의 변수 든 기대값을 푸는 길.
 pub(crate) enum CheckValues<'a> {
     /// 요청마다 너그럽게 렌더한다(`render_lenient` — 풀리지 않은 토큰 = 빈 글자).
     Ctx(&'a TemplateContext<'a>),
     /// trace가 미리 푼 값: 바깥 자리 = 줄 자리(0부터), 안 자리 = 그 줄 `Prepared::expected`의 자리.
     /// `Expected::Template` 칸만 읽는다(변수 없는 칸은 준비한 값). 없는 칸은 빈 글자.
-    // trace 경로(Task 6)가 부를 때까지 이 파일의 테스트만 쓴다.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// 만드는 곳은 [`render_check_values`].
     Pre(&'a [Vec<String>]),
 }
 
 /// 처음 실패한 본문 검사 줄.
 #[derive(Debug)]
-// 부하 경로는 `is_some()`만 읽는다 — 두 칸은 trace 경로(Task 6)가 부를 때까지 이 파일의 테스트만 읽는다.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct CheckFailure {
     /// 그 스텝 본문 검사 줄의 1부터 센 자리.
     pub line: usize,
@@ -772,17 +807,56 @@ fn op_passes(spec: &BodyCheckSpec, prep: &Prepared, got: &Got, lookup: &Lookup<'
     }
 }
 
-/// `MAX_SHOWN_ACTUAL_CHARS`자(코드포인트)에서 자르고 `…`.
-fn shown(s: &str) -> Cow<'_, str> {
-    match s.char_indices().nth(MAX_SHOWN_ACTUAL_CHARS) {
-        None => Cow::Borrowed(s),
-        Some((at, _)) => Cow::Owned(format!("{}…", &s[..at])),
+/// 글 조각(이스케이프 단위)들을 이어 붙이되 `MAX_SHOWN_ACTUAL_CHARS` 코드포인트(`…` 포함)를 넘으면
+/// 그 안에 드는 단위까지만 남기고 `…` — 단위 하나(`\u{1b}` 같은 이스케이프)를 가르지 않는다.
+/// 모니터 `check.rs` `shown`과 같은 관례(값 하나 = 200자 이하). 넘는 순간 멈추므로 큰 값도 앞만 본다.
+fn bounded<'a>(units: impl IntoIterator<Item = Cow<'a, str>>) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    // `…`를 붙일 때 남길 길이(바이트) — 코드포인트 `MAX_SHOWN_ACTUAL_CHARS - 1` 이하인 마지막 단위 경계.
+    let mut keep = 0usize;
+    for unit in units {
+        let n = unit.chars().count();
+        if count + n > MAX_SHOWN_ACTUAL_CHARS {
+            out.truncate(keep);
+            out.push('…');
+            return out;
+        }
+        out.push_str(&unit);
+        count += n;
+        if count < MAX_SHOWN_ACTUAL_CHARS {
+            keep = out.len();
+        }
     }
+    out
 }
 
-/// 받은 값·기대값 하나: 자른 뒤 Rust `{:?}` 따옴표(한글 그대로, 제어 문자만 이스케이프).
+/// 글자 하나씩 Rust `{:?}`(str) 이스케이프 단위 — 이어 붙이면 `format!("{s:?}")`에서 바깥 따옴표를 뺀
+/// 것과 같다(str의 `Debug`는 글자마다 따로 이스케이프한다 — 테스트 `detail_text_bounded_after_escaping`).
+fn escaped_units(s: &str) -> impl Iterator<Item = Cow<'_, str>> {
+    s.char_indices().map(|(i, c)| {
+        let one = &s[i..i + c.len_utf8()];
+        if c.is_ascii() && !c.is_ascii_control() && c != '"' && c != '\\' {
+            Cow::Borrowed(one)
+        } else {
+            let d = format!("{one:?}");
+            Cow::Owned(d[1..d.len() - 1].to_string())
+        }
+    })
+}
+
+/// 따옴표 없이 보이는 값(정규식·숫자): 글자 그대로, 상한에서 자른다.
+fn shown(s: &str) -> String {
+    bounded(
+        s.char_indices()
+            .map(|(i, c)| Cow::Borrowed(&s[i..i + c.len_utf8()])),
+    )
+}
+
+/// 받은 값·기대값 하나: Rust `{:?}` 따옴표(한글 그대로, 제어 문자만 이스케이프) — 이스케이프한 뒤
+/// 따옴표 안을 상한에서 자른다.
 fn quoted(s: &str) -> String {
-    format!("{:?}", shown(s))
+    format!("\"{}\"", bounded(escaped_units(s)))
 }
 
 /// 적힌 기대값 글자(변수는 푼 값이 아니라 적힌 그대로 — R2). 목록은 `["a", "b"]` 꼴 전체를 자른다.
@@ -790,14 +864,19 @@ fn written_value(spec: &BodyCheckSpec, quote: bool) -> String {
     match &spec.value {
         None => String::new(),
         Some(CheckValue::One(v)) if quote => quoted(v),
-        Some(CheckValue::One(v)) => shown(v).into_owned(),
+        Some(CheckValue::One(v)) => shown(v),
         Some(CheckValue::List(items)) => {
-            let all = items
-                .iter()
-                .map(|i| format!("{i:?}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            shown(&format!("[{all}]")).into_owned()
+            let units = std::iter::once(Cow::Borrowed("["))
+                .chain(items.iter().enumerate().flat_map(|(i, item)| {
+                    (i > 0)
+                        .then_some(Cow::Borrowed(", "))
+                        .into_iter()
+                        .chain(std::iter::once(Cow::Borrowed("\"")))
+                        .chain(escaped_units(item))
+                        .chain(std::iter::once(Cow::Borrowed("\"")))
+                }))
+                .chain(std::iter::once(Cow::Borrowed("]")));
+            bounded(units)
         }
     }
 }
@@ -1816,6 +1895,9 @@ mod tests {
             d.starts_with(r#"body check #1: $.c "x" not in ["aaa"#),
             "{d}"
         );
+        // 목록 글 전체(`[`부터 `…`까지)도 MAX_SHOWN_ACTUAL_CHARS 코드포인트 이하
+        let shown_list = d.strip_prefix(r#"body check #1: $.c "x" not in "#).unwrap();
+        assert_eq!(shown_list.chars().count(), limits::MAX_SHOWN_ACTUAL_CHARS);
         // 긴 받은 값·긴 기대값
         let eq = BodyCheck::new(BodyCheckSpec {
             path: Some("$.c".into()),
@@ -1830,10 +1912,12 @@ mod tests {
             .detail
             .unwrap();
         assert!(d.chars().count() <= 500, "{}", d.chars().count());
-        let shown_got = format!("\"{}…\"", "가".repeat(limits::MAX_SHOWN_ACTUAL_CHARS));
+        // 값 하나(따옴표 안, `…` 포함)는 MAX_SHOWN_ACTUAL_CHARS 코드포인트 이하 — 모니터 `shown`과 같은 관례.
+        let shown_got = format!("\"{}…\"", "가".repeat(limits::MAX_SHOWN_ACTUAL_CHARS - 1));
         assert!(d.contains(&shown_got), "{d}");
-        let shown_exp = format!("\"{}…\"", "a".repeat(limits::MAX_SHOWN_ACTUAL_CHARS));
+        let shown_exp = format!("\"{}…\"", "a".repeat(limits::MAX_SHOWN_ACTUAL_CHARS - 1));
         assert!(d.ends_with(&format!("!= {shown_exp}")), "{d}");
+
         // 정확히 200자는 자르지 않는다
         let exact = format!(
             r#"{{"c":"{}"}}"#,
@@ -1841,6 +1925,85 @@ mod tests {
         );
         let d = detail_of(&[r#"{path: $.c, op: eq, value: "x"}"#], &exact, &[]);
         assert!(!d.contains('…'), "{d}");
+    }
+
+    /// 자르기는 `{:?}` 이스케이프 뒤에, 이스케이프 하나를 가르지 않고 — 제어 문자가 많은 값도
+    /// 값 하나(`…` 포함)가 MAX_SHOWN_ACTUAL_CHARS 코드포인트 이하이고 `\u{…}` 중간에서 끝나지 않는다.
+    #[test]
+    fn detail_text_bounded_after_escaping() {
+        let max = limits::MAX_SHOWN_ACTUAL_CHARS;
+        // 받은 값: 제어 문자(이스케이프 6자 `\u{1b}`) 300개
+        let ctrl = "\u{1b}".repeat(300);
+        let body = serde_json::json!({ "c": ctrl }).to_string();
+        let d = detail_of(&[r#"{path: $.c, op: eq, value: "x"}"#], &body, &[]);
+        let got = d
+            .strip_prefix("body check #1: $.c \"")
+            .and_then(|r| r.strip_suffix("\" != \"x\""))
+            .unwrap_or_else(|| panic!("{d}"));
+        assert!(got.chars().count() <= max, "{}", got.chars().count());
+        assert!(got.ends_with("\\u{1b}…"), "{got}");
+        let unit = "\\u{1b}";
+        assert_eq!(got.trim_end_matches('…').len() % unit.len(), 0, "{got}");
+        assert_eq!(
+            got.trim_end_matches('…'),
+            unit.repeat((max - 1) / unit.chars().count())
+        );
+        // 기대값 목록: 원소마다 제어 문자 — 목록 글 전체도 상한 안, 이스케이프 중간에서 끝나지 않음
+        let item = "\n\t\u{7}".repeat(100);
+        let list = BodyCheck::new(BodyCheckSpec {
+            path: Some("$.c".into()),
+            op: CheckOp::OneOf,
+            value: Some(CheckValue::List(vec![item.clone(); 3])),
+            ignore_case: false,
+            trim: false,
+        });
+        let d = run_with(&[list], r#"{"c":"x"}"#, &[], true)
+            .unwrap()
+            .detail
+            .unwrap();
+        let shown_list = d
+            .strip_prefix(r#"body check #1: $.c "x" not in "#)
+            .unwrap_or_else(|| panic!("{d}"));
+        assert!(
+            shown_list.chars().count() <= max,
+            "{}",
+            shown_list.chars().count()
+        );
+        let head = shown_list
+            .strip_suffix('…')
+            .unwrap_or_else(|| panic!("{shown_list}"));
+        let full = format!("{:?}", [item.as_str(); 3]);
+        assert!(full.starts_with(head), "{head}");
+        // 머리 뒤가 이스케이프 단위의 시작이어야 한다(`\n`·`\t`·`\u{7}` 중간이 아님)
+        let rest = &full[head.len()..];
+        assert!(
+            rest.starts_with("\\n") || rest.starts_with("\\t") || rest.starts_with("\\u{7}"),
+            "{rest}"
+        );
+        // 자르지 않는 값은 `{:?}`와 바이트 같다(작은따옴표·큰따옴표·역슬래시·결합 문자·한글)
+        for v in [
+            "it's",
+            "say \"hi\"",
+            "a\\b",
+            "e\u{301}",
+            "\u{301}x",
+            "한글",
+            "\u{202e}",
+        ] {
+            assert_eq!(super::quoted(v), format!("{v:?}"), "{v:?}");
+        }
+        let short_list = CheckValue::List(vec!["a\"b".into(), "\u{1b}".into()]);
+        let spec = BodyCheckSpec {
+            path: Some("$.c".into()),
+            op: CheckOp::OneOf,
+            value: Some(short_list),
+            ignore_case: false,
+            trim: false,
+        };
+        assert_eq!(
+            written_value(&spec, true),
+            format!("{:?}", ["a\"b", "\u{1b}"])
+        );
     }
 
     #[test]

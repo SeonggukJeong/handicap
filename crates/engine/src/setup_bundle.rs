@@ -135,7 +135,7 @@ pub fn setup_used_names(scenario: &Scenario, candidates: &[String]) -> BTreeSet<
     let mut used = BTreeSet::new();
     for step in scenario.setup_steps() {
         let Step::Http(h) = step else { continue };
-        for i in request_flow_refs(&h.request, &dummy_env, &index) {
+        for i in request_flow_refs(h, &dummy_env, &index) {
             let name = &candidates[i];
             if !extracted_before.contains(name.as_str()) {
                 used.insert(name.clone());
@@ -210,6 +210,30 @@ mod tests {
             let got: Vec<String> = setup_used_names(&sc, &c.candidates).into_iter().collect();
             assert_eq!(got, c.used, "case {}", c.name);
         }
+    }
+
+    /// 준비 스텝 본문 검사 값에만 쓴 이름도 준비가 쓰는 이름이다(body-check A1 R1) — 정규식 값은 렌더하지
+    /// 않으므로 아니다. 공용 골든 행은 UI 모델이 본문 줄을 아는 Task 10에서 더한다.
+    #[test]
+    fn used_names_include_body_check_values() {
+        let yaml = r#"
+version: 1
+name: t
+setup:
+  steps:
+    - id: "01HX0000000000000000000001"
+      name: s1
+      type: http
+      request: { method: GET, url: "http://h/x" }
+      assert:
+        - body: { path: $.code, op: eq, value: "{{a}}" }
+        - body: { op: matches, value: "[{{b}}]" }
+steps: []
+"#;
+        let sc = Scenario::from_yaml(yaml).unwrap();
+        let candidates = vec!["a".to_string(), "b".to_string()];
+        let got: Vec<String> = setup_used_names(&sc, &candidates).into_iter().collect();
+        assert_eq!(got, vec!["a".to_string()]);
     }
 
     #[test]

@@ -51,7 +51,7 @@ impl RequestGenPlan {
             names.iter().map(|n| (n.clone(), String::new())).collect();
         let mut union: HashMap<String, BTreeSet<usize>> = HashMap::new();
         for h in https {
-            let refs = request_flow_refs(&h.request, &dummy_env, &index);
+            let refs = request_flow_refs(h, &dummy_env, &index);
             if refs.is_empty() {
                 continue;
             }
@@ -248,6 +248,22 @@ mod tests {
         let p = RequestGenPlan::build(&s).unwrap();
         assert_eq!(names_for(&p, ID_A), vec!["f".to_string()]);
         assert!(p.targets(ID_B).is_empty());
+    }
+
+    /// 본문 검사 값도 렌더 자리다(body-check A1 R1) — 정규식 값은 렌더하지 않으므로 대상이 아니다.
+    #[test]
+    fn body_check_values_are_render_sites() {
+        let step = format!(
+            "  - id: \"{ID_A}\"\n    name: s\n    type: http\n    request: {{ method: GET, url: \"http://x/\" }}\n    assert:\n      - body: {{ path: $.id, op: eq, value: \"{{{{rid}}}}\" }}\n      - body: {{ path: $.id, op: one_of, value: [\"a\", \"p-{{{{lid}}}}\"] }}\n      - body: {{ op: matches, value: \"[{{{{re}}}}]\" }}\n"
+        );
+        let s = sc(
+            "  rid: {gen: uuid, refresh: request}\n  lid: {gen: uuid, refresh: request}\n  re: {gen: uuid, refresh: request}",
+            &step,
+        );
+        let p = RequestGenPlan::build(&s).unwrap();
+        let mut got = names_for(&p, ID_A);
+        got.sort();
+        assert_eq!(got, vec!["lid".to_string(), "rid".to_string()]);
     }
 
     #[test]

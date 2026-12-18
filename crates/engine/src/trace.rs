@@ -623,9 +623,11 @@ async fn trace_section(
             iter_id: state.iter_id,
             loop_index: None,
         };
-        // 미바인딩 이름이 하나라도 있으면 보내지 않는다(부하 경로의 엄격 렌더와 같은 결과).
+        // 요청(url·헤더·본문)에 미바인딩 이름이 하나라도 있으면 보내지 않는다(부하 경로의 엄격 렌더와
+        // 같은 결과). 본문 검사 값의 미바인딩은 부하에서도 너그럽게 렌더하므로 보내고 판정한다 — 이름은
+        // 행 `unbound_vars`에 남는다.
         let rendered = render_traced(client, http, &ctx);
-        if !rendered.unbound_vars.is_empty() {
+        if rendered.request_has_unbound() {
             state.steps.push(StepTrace {
                 step_id: http.id.clone(),
                 kind: StepKind::Http,

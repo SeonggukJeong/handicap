@@ -6,7 +6,7 @@ use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::cast::{Cast, coerce_bool, coerce_json, coerce_num, parse_cast_leaf};
-use crate::checks::{CheckValues, judge_body};
+use crate::checks::{CheckValues, judge_body, render_check_values};
 use crate::error::{EngineError, Result};
 use crate::extract::{
     ParsedBody, ResponseFacts, evaluate as evaluate_extracts, evaluate_lenient,
@@ -547,7 +547,7 @@ fn render_json_collecting(
 
 /// 요청이 참조하는 `names`(refresh: request 변수) 인덱스 — 실행 시작 시 1회
 /// (spec 2026-10-17-genvar-per-request §4.3). **렌더러 자신의 수집 경로를 재사용**하고,
-/// `execute_step`의 렌더 지점(url·헤더 값·JSON·form 값·raw)과 lockstep이다 — 새 렌더
+/// `execute_step`의 렌더 지점(url·헤더 값·JSON·form 값·raw·본문 검사 값)과 lockstep이다 — 새 렌더
 /// 필드를 추가하면 여기도 추가할 것(빠뜨리면 그 필드에서만 반복 값이 나간다).
 /// 수집 sink는 미해결 `{{x}}`와 `${X}`를 구분 없이 담으므로, env에 `names`를 더미로
 /// 넣어 `${f}`가 수집되지 않게 하고 `loop_index: Some(0)`로 `${loop_index}`도 막은 뒤
@@ -555,7 +555,7 @@ fn render_json_collecting(
 /// `dummy_env`(names를 빈 값으로 담은 맵)와 `index`(name→인덱스)는 호출부가 run당 1회
 /// 만들어 넘긴다 — 수집분을 `index`로 1회 순회해 O(토큰 수), 결과는 정렬·중복 제거된 인덱스.
 pub(crate) fn request_flow_refs(
-    req: &crate::scenario::Request,
+    step: &HttpStep,
     dummy_env: &BTreeMap<String, String>,
     index: &std::collections::HashMap<String, usize>,
 ) -> Vec<usize> {
@@ -567,6 +567,7 @@ pub(crate) fn request_flow_refs(
         iter_id: 0,
         loop_index: Some(0),
     };
+    let req = &step.request;
     let mut unbound: Vec<String> = Vec::new();
     render_collecting(&req.url, &ctx, &mut unbound);
     for v in req.headers.values() {
@@ -586,6 +587,8 @@ pub(crate) fn request_flow_refs(
         }
         None => {}
     }
+    // 본문 검사 값(정규식 제외)도 요청마다 렌더한다(body-check A1 R1).
+    render_check_values(step.body_checks(), &ctx, &mut unbound);
     let hit: std::collections::BTreeSet<usize> = unbound
         .iter()
         .filter_map(|u| index.get(u).copied())
@@ -640,10 +643,23 @@ pub async fn execute_step_traced_with(
 /// 아직 아무것도 보내지 않는다. 보내는 절반은 [`send_rendered_trace`].
 pub(crate) struct RenderedTrace {
     pub(crate) request: TracedRequest,
-    /// 요청 전체에서 모은 미바인딩 이름(첫 등장 순, 중복 없음).
+    /// 요청 전체와 본문 검사 값에서 모은 미바인딩 이름(첫 등장 순, 중복 없음). 요청에서 모은
+    /// 이름이 앞에 오고(`request_unbound`개), 본문 검사 값에만 나온 이름이 그 뒤에 온다.
     pub(crate) unbound_vars: Vec<String>,
+    /// `unbound_vars` 앞쪽 중 요청 렌더(url·헤더·본문)에서 나온 이름 수.
+    request_unbound: usize,
+    /// 본문 검사 줄마다 미리 푼 기대값([`render_check_values`] — 변수 없는 줄은 빈 `Vec`).
+    pub(crate) check_values: Vec<Vec<String>>,
     builder: reqwest::RequestBuilder,
     build_error: Option<String>,
+}
+
+impl RenderedTrace {
+    /// 요청 자체(url·헤더·본문)에 풀리지 않은 이름이 있는가 — 부하 경로의 엄격 렌더가 실패할 자리.
+    /// 본문 검사 값은 부하에서도 너그럽게 렌더하므로(R1) 세지 않는다.
+    pub(crate) fn request_has_unbound(&self) -> bool {
+        self.request_unbound > 0
+    }
 }
 
 pub(crate) fn render_traced(
@@ -717,6 +733,15 @@ pub(crate) fn render_traced(
     // De-duplicate order-preservingly (keep first occurrence) so unbound_vars is a set.
     let mut seen = std::collections::HashSet::new();
     unbound.retain(|name| seen.insert(name.clone()));
+    let request_unbound = unbound.len();
+    // 본문 검사 값(정규식 제외)도 렌더해 미바인딩 이름을 더한다(R1) — 요청 쪽 이름 뒤, 중복 없이.
+    let mut check_unbound: Vec<String> = Vec::new();
+    let check_values = render_check_values(step.body_checks(), ctx, &mut check_unbound);
+    unbound.extend(
+        check_unbound
+            .into_iter()
+            .filter(|name| seen.insert(name.clone())),
+    );
     let request = TracedRequest {
         method: method_str.to_string(),
         url,
@@ -726,6 +751,8 @@ pub(crate) fn render_traced(
     RenderedTrace {
         request,
         unbound_vars: unbound,
+        request_unbound,
+        check_values,
         builder: req,
         build_error,
     }
@@ -740,6 +767,8 @@ pub(crate) async fn send_rendered_trace(
     let RenderedTrace {
         request,
         unbound_vars: unbound,
+        request_unbound: _,
+        check_values,
         builder: req,
         build_error,
     } = rendered;
@@ -821,6 +850,27 @@ pub(crate) async fn send_rendered_trace(
         error = status_error_text(&step.assert, status, verdict);
     }
 
+    // 본문 검사(R2·R8): 부하 경로(`execute_step_with`)와 같은 자리·같은 판정기. 화면용 `body`는
+    // 잘렸어도 판정은 잘리지 않은 `body_bytes` 전체로 한다(부하와 같은 답). 실패 글은 R2 trace 꼴 —
+    // 기대값은 적힌 글자 그대로(미리 푼 `check_values`는 판정에만 쓰고 글에 싣지 않는다).
+    let mut seed: Option<ParsedBody> = None;
+    if error.is_none() && step.body_checks().next().is_some() {
+        let parsed = ParsedBody::new();
+        if let Some(f) = judge_body(
+            step.body_checks(),
+            &body_bytes,
+            &parsed,
+            CheckValues::Pre(&check_values),
+            true,
+        ) {
+            error = Some(
+                f.detail
+                    .unwrap_or_else(|| format!("body check #{}", f.line)),
+            );
+        }
+        seed = Some(parsed);
+    }
+
     let mut extracted = BTreeMap::new();
     if error.is_none() && !step.extract.is_empty() {
         let facts = ResponseFacts {
@@ -829,21 +879,34 @@ pub(crate) async fn send_rendered_trace(
             set_cookies: &set_cookies,
             body: &body_bytes,
         };
+        // 본문 검사가 읽은 JSON(`seed`)은 추출이 넘겨받아 다시 읽지 않는다(부하 경로와 같다).
         match mode {
             ExtractMode::Strict if has_default(&step.extract) => {
-                let o = evaluate_with_defaults(&step.extract, &facts);
+                let o = match seed {
+                    Some(p) => evaluate_with_defaults_seeded(&step.extract, &facts, p),
+                    None => evaluate_with_defaults(&step.extract, &facts),
+                };
                 extracted = o.extracted;
                 if let Some(e) = o.error {
                     error = Some(e.to_string());
                 }
             }
             ExtractMode::Strict | ExtractMode::StrictNoDefaults => {
-                match evaluate_extracts(&step.extract, &facts) {
+                let r = match seed {
+                    Some(p) => evaluate_seeded(&step.extract, &facts, p),
+                    None => evaluate_extracts(&step.extract, &facts),
+                };
+                match r {
                     Ok(map) => extracted = map,
                     Err(e) => error = Some(e.to_string()),
                 }
             }
-            ExtractMode::Lenient => extracted = evaluate_lenient(&step.extract, &facts),
+            ExtractMode::Lenient => {
+                extracted = match seed {
+                    Some(p) => evaluate_lenient_seeded(&step.extract, &facts, p),
+                    None => evaluate_lenient(&step.extract, &facts),
+                }
+            }
         }
     }
 
