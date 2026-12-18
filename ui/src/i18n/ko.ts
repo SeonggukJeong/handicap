@@ -3211,6 +3211,7 @@ export const ko = {
         assertRemoved: (no: string) => `${no}에서 응답 코드 검사 제거됨`,
         assertChanged: (no: string) => `${no}의 응답 코드 검사 바뀜`,
         bodyChanged: (no: string) => `${no}의 본문 검사 바뀜`,
+        setupBodyChanged: (no: string) => `준비 스텝 ${no}의 본문 검사 바뀜`,
         extractAdded: (no: string) => `${no}에 값 꺼내기 추가됨`,
         extractRemoved: (no: string) => `${no}에서 값 꺼내기 제거됨`,
         criteriaSame: (n: number) => (n === 0 ? "기준 없음" : `기준 ${n}개 같음`),

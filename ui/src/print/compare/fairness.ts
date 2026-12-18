@@ -431,6 +431,19 @@ function stepDiffs(before: StepFacts[], after: StepFacts[], rules: Rules): StepD
   return out;
 }
 
+/** 준비 스텝의 본문 검사 차이 — 두 run에 같은 id로 있는 스텝만 본다(추가·삭제·순서는 「그 밖의 설정」 몫). */
+function setupBodyDiffs(before: StepFacts[], after: StepFacts[]): StepDiff[] {
+  const bIdx = new Map(before.map((s) => [s.id, s]));
+  const out: StepDiff[] = [];
+  after.forEach((s, i) => {
+    const prev = bIdx.get(s.id);
+    if (prev && prev.bodyKeys.join("\n") !== s.bodyKeys.join("\n")) {
+      out.push({ kind: "assert", text: F.setupBodyChanged(stepNo(i)) });
+    }
+  });
+  return out;
+}
+
 type ScenarioResult = { readable: false } | { readable: true; diffs: StepDiff[]; other: boolean };
 
 /** 규칙 2 쪽 비교용: 판정이 같은 `assert` 표기를 하나로 맞춘다(빈 값 삭제·줄 안 코드 정렬·코드 줄이 있으면 any 줄 삭제·줄 정렬). */
@@ -494,7 +507,10 @@ function compareScenario(before: RunModel, after: RunModel, rules: Rules): Scena
   if (before.yamlObj === null || after.yamlObj === null) return { readable: false };
   const diffs =
     before.facts.ok && after.facts.ok
-      ? stepDiffs(before.facts.steps, after.facts.steps, rules)
+      ? [
+          ...stepDiffs(before.facts.steps, after.facts.steps, rules),
+          ...setupBodyDiffs(before.facts.setupSteps, after.facts.setupSteps),
+        ]
       : [];
   const bothRule1 = rules.before === 1 && rules.after === 1;
   const prep = (m: RunModel) =>

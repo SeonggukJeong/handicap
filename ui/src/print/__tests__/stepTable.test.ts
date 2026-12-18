@@ -64,10 +64,11 @@ describe("codeFamily", () => {
 
 describe("classifyCell", () => {
   type SC = number[] | "any";
-  type Fx = { statusChecks: SC[]; fallibleExtract: boolean };
+  type Fx = { statusChecks: SC[]; fallibleExtract: boolean; bodyChecks: number };
   const F = (statusChecks: SC[], fallibleExtract = false): Fx => ({
     statusChecks,
     fallibleExtract,
+    bodyChecks: 0,
   });
   it.each<[number, Fx | null, CellClass]>([
     [0, F([[200]]), "counted"],

@@ -613,6 +613,21 @@ describe("본문 검사 차이", () => {
     const s = text(yml([A], "      - status: 200\n"), yml([B], "      - status: 200\n")).line;
     expect(s).toBe("1곳 다름: ①의 본문 검사 바뀜");
   });
+  describe("준비 스텝", () => {
+    const setupYml = (body: string) =>
+      `version: 1\nname: "n"\nsetup:\n  steps:\n    - id: "p1"\n      type: http\n      name: "로그인"\n      request:\n        method: POST\n        url: "https://x/login"\n      assert:\n        - body: ${body}\n` +
+      yml([]).replace(/^version: 1\nname: "n"\n/, "");
+    it("규칙 2에서도 준비 스텝 본문 줄 차이가 안내된다", () => {
+      const c = text(setupYml(A), setupYml(B), 2, 2);
+      expect(c.same).toBe(false);
+      expect(c.line).toBe("1곳 다름: 준비 스텝 ①의 본문 검사 바뀜");
+      expect(text(setupYml(A), setupYml(A), 2, 2).same).toBe(true);
+    });
+    it("한쪽만 규칙 2여도, 둘 다 규칙 1이어도 안내된다", () => {
+      expect(text(setupYml(A), setupYml(B), 1, 2).same).toBe(false);
+      expect(text(setupYml(A), setupYml(B), 1, 1).same).toBe(false);
+    });
+  });
   it("두 run 모두 규칙 1이어도 안내된다", () => {
     expect(text(yml([A]), yml([B]), 1, 1).line).toBe("1곳 다름: ①의 본문 검사 바뀜");
   });
