@@ -12,6 +12,7 @@ import { InsightCompareMatrix } from "../components/compare/InsightCompareMatrix
 import { runDisplayLabel } from "../compare/runLabel";
 import { basisNotice } from "../compare/basisNotice";
 import { latencyBasisNotice } from "../compare/latencyBasisNotice";
+import { setupShareNotice } from "../compare/setupShareNotice";
 import { LatencyBasisNote } from "../components/compare/LatencyBasisNote";
 import { sampleNotice } from "../compare/sampleNotice";
 import { ruleNotice } from "../compare/statusRuleNotice";
@@ -195,6 +196,10 @@ function ScenarioCompareInner({
     () => latencyBasisNotice(reports, baseline),
     [reports, baseline],
   );
+  const setupShareMismatch = useMemo(
+    () => setupShareNotice(reports, baseline),
+    [reports, baseline],
+  );
   const sampleNote = useMemo(() => sampleNotice(reports), [reports]);
   const ruleNote = useMemo(() => ruleNotice(reports), [reports]);
 
@@ -297,7 +302,16 @@ function ScenarioCompareInner({
         </Callout>
       )}
 
-      {latencyBasisMismatch && <LatencyBasisNote notice={latencyBasisMismatch} labels={runLabels} />}
+      {latencyBasisMismatch && (
+        <LatencyBasisNote notice={latencyBasisMismatch} labels={runLabels} />
+      )}
+      {setupShareMismatch && (
+        <div className="mb-4">
+          <Callout variant="warn" role="status">
+            {setupShareMismatch.text}
+          </Callout>
+        </div>
+      )}
 
       {sampleNote && (
         <Callout variant="info" role="status" className="mb-4">

@@ -2416,6 +2416,10 @@ export const ko = {
       "응답 시간 기준이 다릅니다 — 아래에서 run마다 적힌 기준을 펼쳐 확인하세요. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.",
     latencyBasisListToggle: (header: number, body: number) =>
       `run별 응답 시간 기준 — 헤더까지 ${header}개 · 본문 다 받을 때까지 ${body}개`,
+    setupShareNoticePair: (base: string, other: string) =>
+      `기준 run은 준비 스텝을 「${base}」, 비교 run은 「${other}」 실행했습니다. 「준비 성공」·「준비 실패」는 방식에 따라 슬롯·VU 수이거나 실행 횟수라 그대로 비교할 수 없습니다.`,
+    setupShareNoticeMany:
+      "run마다 준비 스텝 실행 방식이 다릅니다. 「준비 성공」·「준비 실패」는 방식에 따라 슬롯·VU 수이거나 실행 횟수라 그대로 비교할 수 없습니다.",
     latencyBasisBaseRun: "기준 run",
     latencyBasisOtherRun: "비교 run",
     sampleNotice:
@@ -3097,6 +3101,7 @@ export const ko = {
         connect: "연결 제한 시간",
         maxInFlight: "동시 요청 상한",
         data: "데이터 연결",
+        setupShare: "준비 스텝 실행",
         stair: "계단 시험 설정",
         basis: "집계 기준",
         other: "그 밖의 설정",
@@ -3168,6 +3173,8 @@ export const ko = {
           unique: "한 번씩만 사용",
         } satisfies Record<BindingPolicy, string>,
         policyJoin: "·",
+        setupBindingPerRow: (u: "slot" | "vu") => `${u === "slot" ? "슬롯" : "VU"}마다 한 행 고정`,
+        setupBindingOnce: "첫 행만",
         dataLine: (n: number, policies: string) => `${n}개 연결(${policies})`,
         stairLine: (steps: number, hold: string) => `${steps}계단 · 계단마다 ${hold} 유지`,
         basisSteady: (ramp: number, discard: number) => {

@@ -227,7 +227,15 @@ export function cmpSummaryLines(a: {
   }
   const bs = a.before.report.setup;
   const afterSetup = a.after.report.setup;
-  if (answer !== "incomparable" && bs && afterSetup && bs.failed !== afterSetup.failed) {
+  // 공유 방식의 실패 수는 실행 횟수라 슬롯·VU 수와 견줄 수 없다 — 문장을 쓰지 않는다.
+  const sharedSetup = a.before.profile?.setup_share || a.after.profile?.setup_share;
+  if (
+    answer !== "incomparable" &&
+    bs &&
+    afterSetup &&
+    !sharedSetup &&
+    bs.failed !== afterSetup.failed
+  ) {
     const kinds = [a.before, a.after].map((r) =>
       r.profile ? deriveLoadMode(r.profile).loadModel : null,
     );

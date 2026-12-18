@@ -3,7 +3,12 @@ import { ruleNotice } from "../../compare/statusRuleNotice";
 import { ko } from "../../i18n/ko";
 import { formatDurationKo } from "../../i18n/duration";
 import { reportLatencyBasis } from "../../api/latencyBasis";
-import { reportLatencyRule, reportStatusRule, type Profile } from "../../api/schemas";
+import {
+  reportLatencyRule,
+  reportStatusRule,
+  type DataBinding,
+  type Profile,
+} from "../../api/schemas";
 import { profileDurationSeconds, seedBindingsFrom } from "../../api/runPrefill";
 import { deriveLoadMode, fixedTarget } from "../../components/run/loadModel";
 import { conditionsBox, rampSeconds } from "../conditions";
@@ -11,6 +16,10 @@ import { stepNo } from "../format";
 import { checkOf, type StatusCheck, type StepFacts } from "../scenarioFacts";
 import { expandCriteria } from "../verdict";
 import type { RunModel } from "./runModel";
+import { setupShareName } from "../../compare/setupShareNotice";
+import { setupSteps } from "../../scenario/model";
+import { setupUsedVars } from "../../scenario/setupUsedVars";
+import { parseScenarioDoc } from "../../scenario/yamlDoc";
 
 export type FairKey = "load" | "env" | "scenario" | "criteria";
 export type FairCard = { key: FairKey; title: string; same: boolean; line: string };
@@ -103,6 +112,7 @@ type ItemKey =
   | "maxInFlight"
   | "workers"
   | "data"
+  | "setupShare"
   | "stair";
 
 const ITEM_ORDER: ItemKey[] = [
@@ -117,6 +127,7 @@ const ITEM_ORDER: ItemKey[] = [
   "maxInFlight",
   "workers",
   "data",
+  "setupShare",
   "stair",
 ];
 
@@ -139,6 +150,7 @@ const NAMED_PROFILE_KEYS = [
   "think_seed",
   "data_binding",
   "data_bindings",
+  "setup_share",
 ];
 
 function sizeValue(p: Profile): unknown {
@@ -156,8 +168,39 @@ export function basisCondText(m: RunModel): string | null {
     : C.basisWhole;
 }
 
-function itemValues(p: Profile, workers: number, basis: string | null): Record<ItemKey, unknown> {
+/** 시나리오의 준비 정보: 준비 스텝이 있는가, 준비가 쓰는 변수. 읽기 실패 = 없음. */
+type SetupCtx = { hasSetup: boolean; used: ReadonlySet<string> };
+
+function setupCtxOf(m: RunModel): SetupCtx {
+  const r = parseScenarioDoc(m.report.scenario_yaml);
+  if ("error" in r) return { hasSetup: false, used: new Set() };
+  return { hasSetup: setupSteps(r.model).length > 0, used: new Set(setupUsedVars(r.model)) };
+}
+
+const unitOf = (p: Profile): "slot" | "vu" =>
+  deriveLoadMode(p).loadModel === "open" ? "slot" : "vu";
+
+/** 준비 바인딩(열 매핑 변수가 준비에서 쓰이는 바인딩)의 정책은 실행 방식이 정한다. 키 없으면 그대로. */
+function dataBindingsOf(p: Profile, ctx: SetupCtx): Array<{ b: DataBinding; setup: boolean }> {
+  return seedBindingsFrom(p).map((b) => ({
+    b,
+    setup:
+      ctx.hasSetup &&
+      p.setup_share !== undefined &&
+      b.mappings.some((m) => m.kind === "column" && ctx.used.has(m.var)),
+  }));
+}
+
+function itemValues(
+  p: Profile,
+  workers: number,
+  basis: string | null,
+  ctx: SetupCtx,
+): Record<ItemKey, unknown> {
   const { loadModel, rateMode } = deriveLoadMode(p);
+  // 글이 단위(슬롯·VU)로 갈리는 값은 단위도 값에 넣어야 「글이 다르면 다름」이 선다.
+  const unit = unitOf(p);
+  const sharedPolicy = p.setup_share === "per_row" ? `fixed_row:${unit}` : "first_row";
   return {
     model: `${loadModel}/${rateMode}`,
     size: sizeValue(p),
@@ -169,7 +212,8 @@ function itemValues(p: Profile, workers: number, basis: string | null): Record<I
     connect: p.connect_timeout_seconds,
     maxInFlight: p.max_in_flight,
     workers,
-    data: seedBindingsFrom(p),
+    data: dataBindingsOf(p, ctx).map((x) => (x.setup ? { ...x.b, policy: sharedPolicy } : x.b)),
+    setupShare: ctx.hasSetup ? `${p.setup_share ?? "per_unit"}:${unit}` : null,
     stair: p.stair,
   };
 }
@@ -212,6 +256,8 @@ function itemLabel(key: ItemKey, size: string): string {
       return L.workers;
     case "data":
       return F.data;
+    case "setupShare":
+      return F.setupShare;
     case "stair":
       return F.stair;
   }
@@ -232,6 +278,7 @@ function itemText(
   p: Profile,
   key: ItemKey,
   basis: string | null,
+  ctx: SetupCtx,
 ): string | null {
   const boxRow = (label: string): string | null =>
     box.ok ? (box.rows.find((r) => r.label === label)?.value ?? null) : null;
@@ -257,11 +304,17 @@ function itemText(
     case "maxInFlight":
       return p.max_in_flight != null ? C.inFlight(p.max_in_flight) : null;
     case "data": {
-      const b = seedBindingsFrom(p);
-      return b.length > 0
-        ? C.dataLine(b.length, b.map((x) => C.policyNames[x.policy]).join(C.policyJoin))
-        : null;
+      const b = dataBindingsOf(p, ctx);
+      const name = (x: (typeof b)[number]): string =>
+        !x.setup
+          ? C.policyNames[x.b.policy]
+          : p.setup_share === "per_row"
+            ? C.setupBindingPerRow(unitOf(p))
+            : C.setupBindingOnce;
+      return b.length > 0 ? C.dataLine(b.length, b.map(name).join(C.policyJoin)) : null;
     }
+    case "setupShare":
+      return ctx.hasSetup ? setupShareName(p) : null;
     case "stair":
       return p.stair
         ? C.stairLine(p.stair.targets.length, formatDurationKo(p.stair.hold_seconds))
@@ -461,6 +514,8 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
   const pb = after.profile;
   const profileReadable = pa !== null && pb !== null;
 
+  const ctxA = setupCtxOf(before);
+  const ctxB = setupCtxOf(after);
   const boxA = boxOf(before);
   const boxB = boxOf(after);
   const basisA = basisCondText(before);
@@ -479,8 +534,8 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
       };
     }
     const size = sizeName(pa, pb);
-    const va = itemValues(pa, before.workers, basisA);
-    const vb = itemValues(pb, after.workers, basisB);
+    const va = itemValues(pa, before.workers, basisA, ctxA);
+    const vb = itemValues(pb, after.workers, basisB, ctxB);
     const differs = new Set<ItemKey>();
     for (const k of ITEM_ORDER) if (!deepEqualLoose(va[k], vb[k])) differs.add(k);
     if (va.model !== vb.model) differs.add("size");
@@ -490,7 +545,10 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
     const same = names.length === 0;
     const { head, rest } = joinNames(names);
     const line = same
-      ? [itemText(boxB, pb, "model", basisTextB), itemText(boxB, pb, "size", basisTextB)]
+      ? [
+          itemText(boxB, pb, "model", basisTextB, ctxB),
+          itemText(boxB, pb, "size", basisTextB, ctxB),
+        ]
           .filter((s): s is string => s !== null)
           .join(F.itemJoin)
       : F.loadDiff(head, rest);
@@ -613,13 +671,14 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
       "maxInFlight",
       "workers",
       "data",
+      "setupShare",
       "stair",
     ]);
     for (const k of ITEM_ORDER) {
       addRow(
         itemLabel(k, load.size),
-        itemText(boxA, pa, k, basisTextA),
-        itemText(boxB, pb, k, basisTextB),
+        itemText(boxA, pa, k, basisTextA, ctxA),
+        itemText(boxB, pb, k, basisTextB, ctxB),
         load.differs.has(k),
         optional.has(k),
       );

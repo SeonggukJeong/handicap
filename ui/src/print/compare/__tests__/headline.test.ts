@@ -418,6 +418,18 @@ describe("cmpSummaryLines 5번 줄 (준비 실패 수 차이)", () => {
     expect(r.text).toBe("준비 실패가 0에서 3으로 늘었습니다.");
   });
 
+  it("no_setup_failed_sentence_with_share: 한쪽이라도 공유 방식이면 준비 실패 문장이 없다", () => {
+    const ids = (l: CmpSummaryLine[]) => l.map((x) => x.id);
+    const shared = critProfile({ setup_share: "per_row" });
+    expect(
+      ids(setupScene({ setup: setupWith(0), profile: shared }, { setup: setupWith(1) })),
+    ).not.toContain(5);
+    expect(
+      ids(setupScene({ setup: setupWith(0) }, { setup: setupWith(1), profile: shared })),
+    ).not.toContain(5);
+    expect(ids(setupScene({ setup: setupWith(0) }, { setup: setupWith(1) }))).toContain(5);
+  });
+
   it("실패 수가 같거나 한쪽만 준비가 있거나 비교 불가면 5번 줄이 없다", () => {
     const ids = (l: CmpSummaryLine[]) => l.map((x) => x.id);
     expect(ids(setupScene({ setup: setupWith(2) }, { setup: setupWith(2) }))).not.toContain(5);

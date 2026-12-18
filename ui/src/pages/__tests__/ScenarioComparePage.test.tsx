@@ -160,6 +160,26 @@ describe("ScenarioComparePage", () => {
     expect(screen.queryByText(/집계 기준이 다릅니다/)).not.toBeInTheDocument();
   });
 
+  it("shows_setup_share_notice: 준비 스텝 실행 방식이 다르면 안내가 보인다", async () => {
+    const setup = { ok: 3, failed: 0, interrupted: 0, steps: [] };
+    const a = { ...baseReport, setup };
+    const b = {
+      ...reportB,
+      setup,
+      run: { ...reportB.run, profile: { ...reportB.run.profile, setup_share: "once" } },
+    };
+    vi.spyOn(api, "getRunReport").mockImplementation((id: string) =>
+      Promise.resolve((id === "A" ? a : b) as never),
+    );
+    renderPage("/scenarios/S1/compare?runs=A,B&baseline=A");
+    await screen.findByText("p95_ms");
+    expect(
+      screen.getByText(
+        /기준 run은 준비 스텝을 「VU마다 한 번씩」, 비교 run은 「딱 한 번만」 실행했습니다/,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("응답 시간 기준이 같으면(둘 다 블록 없음) 그 안내가 없다", async () => {
     vi.spyOn(api, "getRunReport").mockImplementation((id: string) =>
       Promise.resolve(id === "A" ? baseReport : reportB),

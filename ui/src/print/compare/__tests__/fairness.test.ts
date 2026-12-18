@@ -517,7 +517,7 @@ describe("시나리오 내용", () => {
 
   it("병렬 분기 name이 바뀌면 다르다", () => {
     const par = (n: string) =>
-      `version: 1\nname: "n"\nsteps:\n  - id: "p1"\n    type: parallel\n    branches:\n      - name: "${n}"\n        steps:\n          - id: "s1"\n            request:\n              method: GET\n              url: "https://x"\n`;
+      `version: 1\nname: "n"\nsteps:\n  - id: "01HZZZZZZZZZZZZZZZZZZZ0001"\n    type: parallel\n    branches:\n      - name: "${n}"\n        steps:\n          - id: "s1"\n            request:\n              method: GET\n              url: "https://x"\n`;
     const f = fair({ yaml: par("a") }, { yaml: par("b") });
     expect(card(f, "scenario").same).toBe(false);
   });
@@ -951,5 +951,87 @@ describe("응답 시간 기준 행과 안내", () => {
     );
     expect(f.condRows.some((r) => r.label === ko.print.cmp.fair.other)).toBe(false);
     expect(f.condRows.filter((r) => r.differs).map((r) => r.label)).toEqual(["응답 시간 기준"]);
+  });
+});
+
+describe("준비 스텝 실행 방식 (setup-share B)", () => {
+  const SETUP_YAML =
+    'version: 1\nname: "x"\nvariables:\n  acct: ""\nsetup:\n  steps:\n    - id: "01HZZZZZZZZZZZZZZZZZZZ0001"\n      type: http\n      name: "로그인"\n      request:\n        method: POST\n        url: "https://api.example.com/login?u={{acct}}"\nsteps:\n  - id: "01HZZZZZZZZZZZZZZZZZZZ0002"\n    type: http\n    name: "조회"\n    request:\n      method: GET\n      url: "https://api.example.com/s1"\n';
+  const col = (v: string) => ({ kind: "column", var: v, column: v });
+  const bnd = (policy: string, vars = ["acct"]) => ({
+    dataset_id: "ds1",
+    policy,
+    mappings: vars.map(col),
+  });
+  const row = (f: Fairness, label: string) => f.condRows.find((r) => r.label === label);
+
+  it("setup_share_row_differs: 키 없음 vs once, 둘 다 준비 스텝 있음", () => {
+    const f = fair(
+      { yaml: SETUP_YAML, profile: prof({}) },
+      { yaml: SETUP_YAML, profile: prof({ setup_share: "once" }) },
+    );
+    expect(row(f, "준비 스텝 실행")).toEqual({
+      label: "준비 스텝 실행",
+      before: "VU마다 한 번씩",
+      after: "딱 한 번만",
+      differs: true,
+    });
+    expect(row(f, "그 밖의 설정")).toBeUndefined();
+  });
+  it("setup_share_row_absent_without_setup: 준비 스텝이 없으면 행이 없다", () => {
+    const f = fair({ profile: prof({}) }, { profile: prof({ setup_share: "once" }) });
+    expect(row(f, "준비 스텝 실행")).toBeUndefined();
+  });
+  it("data_same_when_only_unused_policy_differs: 준비 바인딩 정책은 per_row에서 안 쓰인다", () => {
+    const f = fair(
+      {
+        yaml: SETUP_YAML,
+        profile: prof({ setup_share: "per_row", data_bindings: [bnd("per_vu")] }),
+      },
+      {
+        yaml: SETUP_YAML,
+        profile: prof({ setup_share: "per_row", data_bindings: [bnd("unique")] }),
+      },
+    );
+    const r = row(f, "데이터 연결");
+    expect(r?.differs).toBe(false);
+    expect(r?.before).toContain("VU마다 한 행 고정");
+  });
+  it("data_differs_absent_vs_once: 키 없음(per_vu) vs once", () => {
+    const f = fair(
+      { yaml: SETUP_YAML, profile: prof({ data_bindings: [bnd("per_vu")] }) },
+      { yaml: SETUP_YAML, profile: prof({ setup_share: "once", data_bindings: [bnd("per_vu")] }) },
+    );
+    expect(row(f, "데이터 연결")?.differs).toBe(true);
+    expect(row(f, "데이터 연결")?.after).toContain("첫 행만");
+  });
+  it("data_differs_by_unit: per_row인데 열린 부하 vs 닫힌 부하", () => {
+    const f = fair(
+      {
+        yaml: SETUP_YAML,
+        profile: prof({ target_rps: 10, setup_share: "per_row", data_bindings: [bnd("per_vu")] }),
+      },
+      {
+        yaml: SETUP_YAML,
+        profile: prof({ setup_share: "per_row", data_bindings: [bnd("per_vu")] }),
+      },
+    );
+    const r = row(f, "데이터 연결");
+    expect(r?.differs).toBe(true);
+    expect(r?.before).toContain("슬롯마다 한 행 고정");
+    expect(r?.after).toContain("VU마다 한 행 고정");
+  });
+  it("준비에서 안 쓰는 변수만 연결한 바인딩은 정책을 그대로 쓴다", () => {
+    const f = fair(
+      {
+        yaml: SETUP_YAML,
+        profile: prof({ setup_share: "once", data_bindings: [bnd("per_vu", ["other"])] }),
+      },
+      {
+        yaml: SETUP_YAML,
+        profile: prof({ setup_share: "once", data_bindings: [bnd("unique", ["other"])] }),
+      },
+    );
+    expect(row(f, "데이터 연결")?.differs).toBe(true);
   });
 });
