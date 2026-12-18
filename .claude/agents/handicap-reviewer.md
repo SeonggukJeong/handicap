@@ -41,7 +41,7 @@ You review code changes in the **handicap** repo (사내 부하 테스트 도구
 - `run_metrics` is a full per-second snapshot → `ON CONFLICT DO NOTHING` (keep-first). `run_loop_metrics` is delta → UPSERT-accumulate. Don't mix the two semantics.
 
 **engine / worker**
-- Editing `crates/engine` / `worker-core` / `proto` requires `cargo build -p handicap-worker` before manual runs (`cargo run -p handicap-controller` doesn't rebuild `target/debug/worker`). A subprocess worker that exits non-zero has its run marked `failed` by the reaper in `crates/controller/src/dispatcher/subprocess.rs`; a worker that hangs without exiting still leaves the run in `running` — flag changes that could hang a worker or bypass the reaper.
+- Editing `crates/engine` / `worker-core` / `proto` requires `cargo build -p handicap-worker` before manual runs (`cargo run -p handicap-controller` doesn't rebuild `target/debug/worker`). A subprocess worker that exits non-zero has its run marked `failed` by the reaper in `crates/controller/src/dispatcher/subprocess.rs`; a worker that hangs without exiting stays `running` until the run watchdog (`run_watchdog` in `crates/controller/src/grpc/coordinator.rs`) fails it — no registration within 60s, no first metric within the startup grace (default 90s, longer per run), or past the run duration + backstop grace. Flag changes that could hang a worker, bypass the reaper, or skip the watchdog's `first_load`/`done` signals.
 - `handicap-controller` has two bins → must run as `cargo run -p handicap-controller --bin controller`.
 - Template `render` applies to url / headers / raw body and (Slice 8a onward) form values + JSON string leaves. Number/bool/null and object keys are preserved.
 

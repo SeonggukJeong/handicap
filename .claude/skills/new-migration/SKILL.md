@@ -40,7 +40,7 @@ printf 'next = %04d\n' $((10#$last + 1))
 ## 3a) `.sql` 경로 (새 테이블/인덱스)
 
 1. `crates/controller/src/store/migrations/NNNN_<short_name>.sql` 생성 — `CREATE TABLE IF NOT EXISTS …`(멱등 필수). PK·FK·인덱스 포함.
-2. `mod.rs`에 const 추가 (마지막 `const MIGRATION_SQL_` 줄 아래):
+2. `mod.rs`에 const 추가 (마지막 `include_str!` const 줄 아래 — 0017은 번호 순서 밖의 인라인 const라 기준이 아니다):
    ```rust
    const MIGRATION_SQL_NNNN: &str = include_str!("migrations/NNNN_<short_name>.sql");
    ```

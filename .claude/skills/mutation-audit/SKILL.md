@@ -51,7 +51,7 @@ cargo mutants -p handicap-engine --list | head -50
 `cargo mutants`는 `mutants.out/`(+ `mutants.out.old/`) 디렉토리에 리포트를 남긴다(`.gitignore`에 이미 있어 커밋되지 않는다). 디스크를 비우려면:
 ```bash
 rm -rf mutants.out mutants.out.old
-git status --porcelain   # 잔류 0 확인
+ls -d mutants.out* 2>/dev/null   # 출력 없으면 정리 끝 (gitignore라 git status로는 안 보인다)
 ```
 
 ## 비목표

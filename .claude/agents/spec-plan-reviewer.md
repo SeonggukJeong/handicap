@@ -22,7 +22,7 @@ You adversarially review a design spec or implementation plan for the **handicap
 - Engine: `crates/engine/src/{scenario,template,executor,runner}.rs`.
 - proto: `crates/proto/proto/coordinator.proto` (oneof named `payload`; RunAssignment/ServerMessage/Profile/MetricBatch messages).
 - Controller: `crates/controller/src/{app,api,grpc,store}` — run config is `runs.profile_json` (serde_json); scenarios are YAML (ADR-0013).
-- Worker: `crates/worker-core/src/` (testable lib) + `crates/worker/src/main.rs` (wiring). In `client.rs`, the wait for an assignment also accepts `Ping` and `Abort` before the `RunAssignment`; only the legacy path (run_id given at register) gets the assignment as the first message.
+- Worker: `crates/worker-core/src/` (testable lib) + `crates/worker/src/main.rs` (wiring). In `client.rs`'s wait for the first `RunAssignment` (both pool and legacy paths), a `Ping` is answered and the wait continues; `Abort`/`Disconnect` end it with an error; any other payload (e.g. `DatasetBatch`, `SetupBundleBatch`) fails with `NoAssignment` — so a plan must not send a new server message before `RunAssignment`.
 - UI: `ui/src/scenario/{model.ts (flattenHttpSteps), template.ts (resolveForDisplay handles ${ENV} only)}`, RunDialog gets `scenarioId`+`hasLoop` + the parsed `scenario` model (or `null`), not the YAML text.
 
 ## Output (structured)

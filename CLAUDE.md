@@ -103,7 +103,7 @@ docs/
 먼저 `dev-doctor` 스킬로 자동 진단 가능. 핵심 footgun:
 
 - **`cargo run -p handicap-controller`만 쓰면 깨진다**: 바이너리가 둘(`controller` + `e2e_kind_driver`)이라 `error: could not determine which binary to run`. 항상 **`cargo run -p handicap-controller --bin controller -- …`**(또는 `just run-controller`/`run-controller-with-ui`).
-- **엔진/시나리오 모델 변경 브랜치 pull·merge 후엔 `cargo build -p handicap-worker` 필수**: `cargo run -p handicap-controller`는 `target/debug/worker`(subprocess가 spawn)를 안 빌드 → 옛 워커가 새 스텝 타입을 못 읽어 exit 1 → run 즉시 `failed`(사유는 `GET /api/runs/{id}`의 `message`). "영영 running + 0 req"는 hung 워커 한정(G1) — controller 로그의 worker exit를 먼저 본다. 상세 → `docs/dev/ui-slice-7-manual-check.md`.
+- **엔진/시나리오 모델 변경 브랜치 pull·merge 후엔 `cargo build -p handicap-worker` 필수**: `cargo run -p handicap-controller`는 `target/debug/worker`(subprocess가 spawn)를 안 빌드 → 옛 워커가 새 스텝 타입을 못 읽어 exit 1 → run 즉시 `failed`(사유는 `GET /api/runs/{id}`의 `message`). `running` + 0 req가 계속되면 워커가 죽지 않고 멈춘 것(시작 감시가 기본 90초부터 기다린 뒤 `failed`로 바꾼다, G1) — controller 로그의 worker exit를 먼저 본다. 상세 → `docs/dev/ui-slice-7-manual-check.md`.
 - **status=0 + 비정상적으로 높은 RPS = HTTP 도달 전 단계 실패**: connection refused / URL parse / DNS 등 fail-fast. 진짜 5xx는 RPS가 정상 범위. 점검 순서: 시나리오 URL이 host 없는 `/login`인지, wiremock이 죽었는지, env가 빈 채로 `${BASE_URL}`이 unresolved인지.
 - **포트 선점(5173 `pnpm dev`·8080 controller) — 죽이기 전 소유자 확인**: 다른 워크트리 프로세스가 stale 번들·잘못된 DB를 서빙한다(curl 200인데 UI 새 기능 무동작). cwd 확인은 `lsof -a -p <PID> -d cwd -Fn` — **`ps -o cwd= -p <PID>`는 macOS 미지원**(조용히 오판). 남의 프로세스면 죽이지 말고 컨트롤러를 `--rest 127.0.0.1:8099 --grpc 127.0.0.1:8098`로 옮긴다(옮길 포트도 `lsof` 출력이 비었는지 **읽고** 기동 — 8099도 남의 것일 수 있다). kill은 `pgrep -f "target/debug/controller --db /tmp/<slug>.db"`로 내 것만 — `kill $(lsof -ti …)` 금지(리스너+클라이언트·브라우저 탭 혼입). kind port-forward 충돌은 `deploy/CLAUDE.md`.
 - **워크트리 백엔드 라이브 검증은 그 워크트리 *자체* 바이너리로**: 워크트리 root에서 빌드 후 상대경로 `./target/debug/controller --db /tmp/x.db --ui-dir ui/dist …`(메인 절대경로 = 다른 브랜치 stale, spawn되는 worker도 cwd-상대). `ui/dist` 없는 백엔드-only 슬라이스는 `--ui-dir` 생략(없는 경로면 fail-fast).
@@ -164,7 +164,7 @@ worktree 슬라이스의 고정 순서. **어느 단계도 "작아서/dogfood라
    **spec/plan 사실 주장 규율**: ① 부재·유일성 주장("유일한"·"0건")은 **경계 없는 전수 명령으로만**(`grep -A N`·`sed -n` spot-check는 잘라서 거짓 전칭을 만든다) ② 사실 주장마다 그것을 만든 명령을 남기고 디스패치 전 일괄 재실행(claims-ledger) ③ 게이트/검증 명령은 **baseline + 변경-후 예상 상태 두 상태**에서 ④ 리뷰 fix는 같은 패턴을 **문서 전체 sweep** ⑤ 한 절이 두 번 틀리면 "이 절이 무엇을 지탱하나"를 먼저 — 하중 0이면 삭제, 하중이 있으면 정밀도 말고 **검증 방식·서술 층위**를 바꾼다.
    **이 5항(및 새로 도입한 모든 프로세스 규칙)도 점검 대상** — 마찰(결함은 못 잡고 시간만 먹음·충족용 형식·매 슬라이스 예외·빈손 sweep)이 보이면 우회·인내 말고 **즉시 사용자에게 보고 + 해결안**(기본 처방은 삭감). → [[spec-plan-authoring-selfcheck]]
 3. **구현** `superpowers:subagent-driven-development` — task별 fresh subagent(plan의 인라인 acceptance 전달), 각 task **독립 green 커밋**.
-4. **최종 리뷰** `handicap-reviewer` APPROVE(크로스커팅·repo 함정·와이어 1:1). **+ 보안 표면 게이트**: `finish-slice` §0 grep이 매치하면(요청실행·템플릿/캐스트·env/데이터셋 바인딩·업로드파싱·trace/body 뷰어) `security-reviewer` APPROVE 필수 — plan/spec의 "N/A 예상"보다 grep이 지배하니 직접 돌릴 것.
+4. **최종 리뷰** `handicap-reviewer` **`APPROVED`만**(`APPROVED-WITH-NITS` 미통과 · 납득 못 할 finding은 리뷰어에게 되돌림, working-rules §12)(크로스커팅·repo 함정·와이어 1:1). **+ 보안 표면 게이트**: `finish-slice` §0 grep이 매치하면(요청실행·템플릿/캐스트·env/데이터셋 바인딩·업로드파싱·trace/body 뷰어) `security-reviewer` APPROVE 필수 — plan/spec의 "N/A 예상"보다 grep이 지배하니 직접 돌릴 것.
 5. **라이브 검증** — run-생성/report-파싱/엔진 경로를 건드리면 **필수**(`/live-verify`, S-D 갭). production diff 0(docs/테스트-only)이면 생략 + 근거를 build-log에.
 6. **마무리** `/finish-slice` — build-log·roadmap·CLAUDE 상태줄·메모리 기록 → ff-merge → `ExitWorktree(remove, discard_changes:true)`.
 

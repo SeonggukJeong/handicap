@@ -77,7 +77,7 @@ for i in $(seq 1 30); do
   sleep 1
 done
 ```
-> 워커가 시작 직후 죽으면 run은 곧바로 `failed`다(사유는 `GET /api/runs/{id}`의 `message` — 엔진/시나리오 모델 변경 뒤 `cargo build -p handicap-worker` 누락이 흔한 원인). "영영 running + 0 req"면 워커가 죽지 않고 멈춘 것. 어느 쪽이든 **controller 로그의 worker exit**를 먼저 본다. status=0 + 비정상 높은 RPS = HTTP 도달 전 fail-fast(connection refused/URL parse).
+> 워커가 시작 직후 죽으면 run은 곧바로 `failed`다(사유는 `GET /api/runs/{id}`의 `message` — 엔진/시나리오 모델 변경 뒤 `cargo build -p handicap-worker` 누락이 흔한 원인). `running` + 0 req가 계속되면 워커가 죽지 않고 멈춘 것 — 시작 감시(기본 90초부터, run마다 늘어남)가 곧 `failed`로 바꾼다. 어느 쪽이든 **controller 로그의 worker exit**를 먼저 본다. status=0 + 비정상 높은 RPS = HTTP 도달 전 fail-fast(connection refused/URL parse).
 
 ## 5) 리포트 확인
 ```bash
