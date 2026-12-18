@@ -3,7 +3,13 @@ import type { Dispatch, SetStateAction } from "react";
 import type { DataBinding, Profile, SetupShare } from "../../api/schemas";
 import { DEFAULT_HTTP_TIMEOUT_SECONDS } from "../../api/schemas";
 import type { ScheduleInput, TriggerInput } from "../../api/schedules";
-import { useDefaultLatencyBasis, useEnvironment, useScenario } from "../../api/hooks";
+import {
+  useDatasets,
+  useDefaultLatencyBasis,
+  useEnvironment,
+  usePoolWorkers,
+  useScenario,
+} from "../../api/hooks";
 import { profileBasis, type LatencyBasis } from "../../api/latencyBasis";
 import { LatencyBasisField } from "./LatencyBasisField";
 import { normalizeProfile, seedBindingsFrom } from "../../api/runPrefill";
@@ -12,6 +18,8 @@ import { parseScenarioDoc } from "../../scenario/yamlDoc";
 import { isLoopStep, flattenHttpSteps, setupSteps } from "../../scenario/model";
 import { NoMainStepsWarning } from "./NoMainStepsWarning";
 import { SetupNotices } from "./SetupNotices";
+import { SetupShareField } from "./SetupShareField";
+import { setupShareView } from "./setupShareView";
 import { loadFieldsForNotices } from "./setupNoticeRules";
 import { LoadModelFields } from "./LoadModelFields";
 import {
@@ -214,7 +222,7 @@ export function ScheduleForm({
   );
   const latencyBasis = basisChoice ?? defaultBasis;
   // 준비 스텝 실행 방식 — 칸은 Task 5가 붙인다. 지금은 들어온 값을 그대로 돌려보낸다.
-  const [setupShare] = useState<SetupShare | null>(init?.setup_share ?? null);
+  const [setupShare, setSetupShare] = useState<SetupShare | null>(init?.setup_share ?? null);
   const [measurePhases, setMeasurePhases] = useState(init?.measure_phases ?? false);
   const [advancedOpen, setAdvancedOpen] = useState(() => init?.measure_phases ?? false);
 
@@ -274,7 +282,26 @@ export function ScheduleForm({
   const env: Record<string, string> = resolveEnv(baseVars, envEntries);
 
   const criteriaInvalid = hasCriteriaErrors(criteriaErrs);
+  const datasetsQ = useDatasets();
+  const pool = usePoolWorkers();
+  const setupRadioName = useId();
+  const hasSetup = parsedScenario !== null && setupSteps(parsedScenario).length > 0;
+  const setupView =
+    hasSetup && parsedScenario
+      ? setupShareView({
+          scenario: parsedScenario,
+          ...loadFieldsForNotices({ loadModel, rateMode, vus, rampUp, stages, maxInFlight }),
+          bindings,
+          datasets: datasetsQ.data?.datasets ?? null,
+          simpleMode: false,
+          poolMode: pool.data?.pool_mode === true,
+          selected: setupShare,
+        })
+      : null;
+  // 꺼진 스케줄은 서버도 이 검사를 하지 않는다(spec D1) — 켜진 채일 때만 막는다.
+  const setupBlocked = enabled && setupView?.blocked === true;
   const canSubmit =
+    !setupBlocked &&
     !criteriaInvalid &&
     name.trim() !== "" &&
     scenarioId !== "" &&
@@ -560,6 +587,29 @@ export function ScheduleForm({
         />
       )}
 
+      {/* 준비 스텝 칸 — 준비 스텝이 있는 시나리오만 */}
+      {setupView && parsedScenario && (
+        <fieldset className="mb-3">
+          <legend className="mb-1 text-sm font-semibold text-slate-900">
+            {ko.runDialog.setupShare.sectionTitle}
+          </legend>
+          <SetupShareField
+            view={setupView}
+            selected={setupShare}
+            onSelect={setSetupShare}
+            radioName={setupRadioName}
+            notices={
+              <SetupNotices
+                variant="embedded"
+                scenario={parsedScenario}
+                {...loadFieldsForNotices({ loadModel, rateMode, vus, rampUp, stages, maxInFlight })}
+                bindings={bindings}
+              />
+            }
+          />
+        </fieldset>
+      )}
+
       {/* 활성화 */}
       <label className="mb-3 flex items-center gap-2 text-sm">
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
@@ -571,6 +621,7 @@ export function ScheduleForm({
         // ScheduleForm은 접힘 섹션이 없어 인라인 aria-invalid만 있고 에러 p가 없다.
         // 따라서 httpTimeout/loopCap invalid도 블록에 포함(중복 없음).
         const blockedReasons: string[] = [
+          ...(setupBlocked ? [ko.runDialog.setupShare.blockedReason] : []),
           ...(!bindingBlock.ok
             ? bindingBlock.reasons.map((r) => ko.runDialog.bindingReasonPrefix + r)
             : []),
@@ -583,13 +634,6 @@ export function ScheduleForm({
         return (
           <>
             <NoMainStepsWarning scenario={parsedScenario} />
-            {parsedScenario && setupSteps(parsedScenario).length > 0 && (
-              <SetupNotices
-                scenario={parsedScenario}
-                {...loadFieldsForNotices({ loadModel, rateMode, vus, rampUp, stages, maxInFlight })}
-                bindings={bindings}
-              />
-            )}
             {blockedReasons.length > 0 && (
               <Callout variant="warn" role="status" className="mb-3">
                 <p className="font-medium">{ko.runDialog.blockedReasonsIntro}</p>

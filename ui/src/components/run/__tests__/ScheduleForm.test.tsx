@@ -1,11 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ScheduleForm } from "../ScheduleForm";
 import type { Profile } from "../../../api/schemas";
 import * as schedApi from "../../../api/schedules";
 import { ko } from "../../../i18n/ko";
+import { usePoolWorkers } from "../../../api/hooks";
+
+const mockUsePoolWorkers = vi.fn();
+vi.mock("../../../api/hooks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../api/hooks")>();
+  return { ...actual, usePoolWorkers: () => mockUsePoolWorkers() };
+});
 
 function wrap(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -13,6 +20,9 @@ function wrap(ui: React.ReactElement) {
 }
 
 beforeEach(() => {
+  mockUsePoolWorkers.mockReturnValue({ data: undefined } as unknown as ReturnType<
+    typeof usePoolWorkers
+  >);
   vi.spyOn(schedApi, "previewNext").mockResolvedValue([1]);
   vi.stubGlobal(
     "fetch",
@@ -908,5 +918,88 @@ describe("ScheduleForm — 연결 수립 타임아웃 기본값 (error-kind-deta
     await user.click(screen.getByRole("button", { name: /저장/ }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(onSubmit.mock.calls[0][0].profile).not.toHaveProperty("connect_timeout_seconds");
+  });
+});
+
+describe("ScheduleForm — 준비 스텝 실행 방식 (setup-share B)", () => {
+  const SETUP_VAR_YAML = `version: 1\nname: s\nsetup:\n  steps:\n  - id: 01ARZ3NDEKTSV4RRFFQ69G5FA1\n    name: a\n    type: http\n    request:\n      method: GET\n      url: "http://x/{{u}}"\nsteps:\n  - id: 01ARZ3NDEKTSV4RRFFQ69G5FA2\n    name: b\n    type: http\n    request:\n      method: GET\n      url: "http://x/b"\n`;
+  const initialProfile = {
+    vus: 3,
+    duration_seconds: 10,
+    ramp_up_seconds: 0,
+    loop_breakdown_cap: 256,
+    http_timeout_seconds: 30,
+  } as Profile;
+
+  it("schedule_shows_setup_field_and_submits", async () => {
+    stubScenarioYaml(SETUP_VAR_YAML);
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    wrap(
+      <ScheduleForm
+        scenarioOptions={[{ id: "s1", name: "scn" }]}
+        onSubmit={onSubmit}
+        submitting={false}
+      />,
+    );
+    await user.type(screen.getByLabelText(/이름/), "n");
+    await user.selectOptions(screen.getByLabelText(/시나리오/), "s1");
+    const group = await screen.findByRole("group", { name: /준비 스텝/ });
+    await user.click(within(group).getByRole("radio", { name: "딱 한 번만" }));
+    await user.click(screen.getByRole("button", { name: /저장/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].profile.setup_share).toBe("once");
+  });
+
+  it("disabled_schedule_can_save_unusable_per_row", async () => {
+    stubScenarioYaml(SETUP_VAR_YAML);
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    wrap(
+      <ScheduleForm
+        scenarioOptions={[{ id: "s1", name: "scn" }]}
+        onSubmit={onSubmit}
+        submitting={false}
+        initial={{
+          name: "x",
+          scenario_id: "s1",
+          profile: { ...initialProfile, setup_share: "per_row" } as Profile,
+          env: {},
+          trigger: { kind: "cron", cron_expr: "0 2 * * *" },
+          enabled: true,
+        }}
+      />,
+    );
+    const group = await screen.findByRole("group", { name: /준비 스텝/ });
+    expect(within(group).getByRole("radio", { name: "데이터 한 행에 한 번씩" })).toBeChecked();
+    expect(screen.getByRole("button", { name: /저장/ })).toBeDisabled();
+    expect(screen.getByText(ko.runDialog.setupShare.blockedReason)).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: /활성화/ }));
+    expect(screen.getByRole("button", { name: /저장/ })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: /저장/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].profile.setup_share).toBe("per_row");
+    expect(onSubmit.mock.calls[0][0].enabled).toBe(false);
+  });
+
+  it("schedule_pool_note", async () => {
+    mockUsePoolWorkers.mockReturnValue({
+      data: { pool_mode: true },
+    } as unknown as ReturnType<typeof usePoolWorkers>);
+    stubScenarioYaml(SETUP_VAR_YAML);
+    const user = userEvent.setup();
+    wrap(
+      <ScheduleForm
+        scenarioOptions={[{ id: "s1", name: "scn" }]}
+        onSubmit={vi.fn()}
+        submitting={false}
+      />,
+    );
+    await user.selectOptions(screen.getByLabelText(/시나리오/), "s1");
+    const group = await screen.findByRole("group", { name: /준비 스텝/ });
+    await user.click(within(group).getByRole("radio", { name: "딱 한 번만" }));
+    expect(
+      within(group).getByText(/준비 요청은 컨트롤러가 켜진 PC에서 보냅니다/),
+    ).toBeInTheDocument();
   });
 });
