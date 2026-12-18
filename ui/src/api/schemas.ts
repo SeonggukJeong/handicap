@@ -462,6 +462,8 @@ export const SetupLiveSchema = z.object({
   ok: z.number().int(),
   failed: z.number().int(),
   interrupted: z.number().int(),
+  // 부하 전 준비 중(pending)일 때만 서버가 싣는다.
+  total: z.number().int().optional(),
 });
 export type SetupLive = z.infer<typeof SetupLiveSchema>;
 

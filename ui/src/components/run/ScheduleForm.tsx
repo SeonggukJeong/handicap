@@ -221,7 +221,8 @@ export function ScheduleForm({
     init ? profileBasis(init) : null,
   );
   const latencyBasis = basisChoice ?? defaultBasis;
-  // 준비 스텝 실행 방식 — 칸은 Task 5가 붙인다. 지금은 들어온 값을 그대로 돌려보낸다.
+  // 준비 스텝 실행 방식. null = 슬롯·VU마다(키를 보내지 않음). 스케줄의 profile 값으로 시드하고,
+  // 칸은 시나리오에 준비 스텝이 있을 때만 보인다.
   const [setupShare, setSetupShare] = useState<SetupShare | null>(init?.setup_share ?? null);
   const [measurePhases, setMeasurePhases] = useState(init?.measure_phases ?? false);
   const [advancedOpen, setAdvancedOpen] = useState(() => init?.measure_phases ?? false);

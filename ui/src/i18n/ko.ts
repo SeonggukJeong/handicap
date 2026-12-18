@@ -1982,6 +1982,12 @@ export const ko = {
     },
   },
   runDetail: {
+    setupPending: {
+      label: "준비 스텝",
+      ofTotal: (total: string) => ` / ${total}번 완료`,
+      tail: "모두 끝나면 부하를 시작합니다",
+      barAria: "준비 스텝 진행",
+    },
     setupLive: {
       label: "준비 스텝",
       ofTotal: (total: string, slot: boolean) =>

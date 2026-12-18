@@ -35,6 +35,7 @@ import { ko } from "../i18n/ko";
 import { markReportViewed } from "../onboarding/state";
 import { parseScenarioDoc } from "../scenario/yamlDoc";
 import { flattenHttpSteps, setupSteps } from "../scenario/model";
+import { SetupPendingLine } from "../components/run/SetupPendingLine";
 import { SetupLiveLine } from "../components/run/SetupLiveLine";
 import { setupLiveView } from "../components/run/setupLive";
 import { resolveForDisplay } from "../scenario/template";
@@ -250,7 +251,7 @@ export function RunDetailPage() {
           <ValidityBadge validity={report.data?.validity} />
         </div>
         <div className="flex items-center gap-2">
-          {r.status === "running" && (
+          {(r.status === "running" || (r.status === "pending" && r.setup_live !== undefined)) && (
             <button
               type="button"
               onClick={() => abort.mutate()}
@@ -405,7 +406,11 @@ export function RunDetailPage() {
         </div>
       </div>
 
-      {r.status === "running" && hasSetup && (
+      {r.status === "pending" && r.setup_live?.total !== undefined && (
+        <SetupPendingLine ok={r.setup_live.ok} total={r.setup_live.total} />
+      )}
+
+      {r.status === "running" && hasSetup && r.profile.setup_share === undefined && (
         <SetupLiveLine view={setupLiveView(r.profile, r.setup_live)} />
       )}
 
