@@ -20,7 +20,7 @@ worktree 슬라이스의 고정 순서. **어느 단계도 "작아서/dogfood라
 
 ## 4단계 최종 리뷰 — 보안 표면 게이트
 
-4. **최종 리뷰** `handicap-reviewer` APPROVE(크로스커팅·repo 함정·와이어 1:1). **+ 보안 표면 게이트(path-gated)**: diff가 요청실행·템플릿/캐스트·env/데이터셋 바인딩·업로드파싱·trace/body 뷰어를 건드리면 `security-reviewer`도 APPROVE 필수(blanket 아님 — `finish-slice` §0의 grep이 트리거; 매치 없으면 N/A 스킵). `security-reviewer`는 "쓸지 기억"이 아니라 diff가 결정. **plan/spec이 "N/A 예상"이라 적어놨어도 grep이 지배한다**(think-time-defaults: plan은 "think time은 페이싱뿐이라 무매치 예상"이라 썼으나 diff가 `crates/engine/src/trace.rs`를 건드려 매치 → security-reviewer 필수. 예측을 신뢰해 스킵하지 말고 `finish-slice §0`의 grep을 직접 돌릴 것).
+4. **최종 리뷰** `handicap-reviewer` `APPROVED`만(working-rules §12)(크로스커팅·repo 함정·와이어 1:1). **+ 보안 표면 게이트(path-gated)**: diff가 요청실행·템플릿/캐스트·env/데이터셋 바인딩·업로드파싱·trace/body 뷰어를 건드리면 `security-reviewer`도 `APPROVED`만(blanket 아님 — `finish-slice` §0의 grep이 트리거; 매치 없으면 N/A 스킵). `security-reviewer`는 "쓸지 기억"이 아니라 diff가 결정. **plan/spec이 "N/A 예상"이라 적어놨어도 grep이 지배한다**(think-time-defaults: plan은 "think time은 페이싱뿐이라 무매치 예상"이라 썼으나 diff가 `crates/engine/src/trace.rs`를 건드려 매치 → security-reviewer 필수. 예측을 신뢰해 스킵하지 말고 `finish-slice §0`의 grep을 직접 돌릴 것).
 
 ## 재개 판정
 

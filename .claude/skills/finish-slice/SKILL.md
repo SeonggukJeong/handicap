@@ -13,12 +13,12 @@ CLAUDE.md에 흩어진 머지·마무리 체크리스트를 순서대로 실행�
 
 ## 0) 전제 확인 — 하나라도 빠졌으면 먼저 수행
 - [ ] 최종 `handicap-reviewer` 리뷰 판정이 **`APPROVED`** — `APPROVED-WITH-NITS`·`CHANGES-REQUESTED`는 머지하지 않는다(사용자 결정 2026-12-18, 정본 `docs/dev/working-rules.md` §12). ① 각 finding은 `receiving-code-review`로 타당성 먼저 판정, 타당한 것만 고친다 ② 납득 못 할 finding은 고치지 말고 근거를 같은 리뷰어에게 `SendMessage`로 되돌린다 — 리뷰어가 철회하면 `APPROVED` ③ 리뷰어가 계속 고집하거나 5회를 넘기면 억지로 고치지도, 스스로 통과 처리하지도 말고 남은 finding과 양쪽 근거를 정리해 사용자에게 묻는다.
-- [ ] **보안 표면 게이트(path-gated — blanket 아님)**: 슬라이스 diff가 보안 민감 표면(요청 실행·템플릿/캐스트·env/데이터셋 바인딩·업로드 파싱·trace/body 뷰어 = SSRF·시크릿 누출·템플릿 인젝션이 사는 곳)을 건드리면 `security-reviewer` APPROVE 필수. 기계적으로 판정:
+- [ ] **보안 표면 게이트(path-gated — blanket 아님)**: 슬라이스 diff가 보안 민감 표면(요청 실행·템플릿/캐스트·env/데이터셋 바인딩·업로드 파싱·trace/body 뷰어 = SSRF·시크릿 누출·템플릿 인젝션이 사는 곳)을 건드리면 `security-reviewer` `APPROVED` 필수. 기계적으로 판정:
   ```bash
   git diff master...HEAD --name-only | grep -E \
     'crates/engine/src/(template|cast|extract|executor|dataset|trace)\.rs|crates/controller/src/binding\.rs|crates/controller/src/api/test_runs\.rs|crates/controller/src/datasets/|ui/src/components/scenario/TestRunPanel\.tsx|ui/src/pages/ScenarioImportPage\.tsx'
   ```
-  매치 있음 → `security-reviewer` 실행, **clean APPROVE를 목표로 fix→(그 fix만) focused 재검토 반복**. ① 각 finding은 `receiving-code-review`로 타당성 먼저 판정 — 틀림·과설계·범위밖(예: §7 연기 항목)은 근거 1줄로 **기각**(맹종이 루프를 늘린다), 타당한 건 fix하며 APPROVE로 수렴. ② **무한 루프 valve: 루프가 5회를 초과하면(6라운드째) 자동 진행/포기 말고 사용자에게 질문** — 남은 finding 요약 + "더 돌릴지" 판단 요청(품질 목표는 유지, 무한만 차단). 매치 없음 → **build-log에 "보안 표면 무관(N/A)" 한 줄로 명시 스킵**(UI 폴리시·리포트·docs 슬라이스는 대부분 여기). (`scenario.rs` URL-검증 변경 등 set 밖이라도 요청 구성에 닿으면 판단으로 추가.) 이 게이트가 `security-reviewer`의 트리거 — "쓸지 기억"이 아니라 diff가 결정.
+  매치 있음 → `security-reviewer` 실행. **판정이 `APPROVED`일 때만 머지** — 위 `handicap-reviewer`와 같은 규칙(①–③, working-rules §12, 사용자 결정 2026-12-18): 타당한 finding만 고치고 그 fix만 focused 재검토, 납득 못 할 finding은 근거를 같은 리뷰어에게 되돌리고, 끝까지 갈리거나 5회를 넘기면 사용자에게 묻는다. 매치 없음 → **build-log에 "보안 표면 무관(N/A)" 한 줄로 명시 스킵**(UI 폴리시·리포트·docs 슬라이스는 대부분 여기). (`scenario.rs` URL-검증 변경 등 set 밖이라도 요청 구성에 닿으면 판단으로 추가.) 이 게이트가 `security-reviewer`의 트리거 — "쓸지 기억"이 아니라 diff가 결정.
 - [ ] **라이브 검증 1회** — 합격 기준: run 1개 생성→리포트 확인 + 브라우저 콘솔 Zod 에러 0 (S-D 함정: RTL·tsc는 서버-`null` Zod 미스매치를 못 잡음). UI 변경이면 Playwright로, 백엔드면 워크트리 *자체* 바이너리(`./target/debug/controller --db /tmp/x.db`, 먼저 `cargo build -p handicap-worker`)로 curl run. **단, production diff 0인 슬라이스(테스트/문서-only)는 성립 대상 없음 — 생략하고 근거를 build-log에 기록**(skip/todo 정리 2026-06-12).
 - [ ] UI 변경 시: `cd ui && pnpm lint && pnpm test && pnpm build` (pre-commit은 cargo만 돌린다)
 

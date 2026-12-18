@@ -95,7 +95,7 @@
 
 ## 12. 최종 리뷰 머지 규칙 (사용자 결정 2026-12-18)
 
-- 슬라이스는 최종 `handicap-reviewer` 판정이 **`APPROVED`일 때만** 머지한다. `APPROVED-WITH-NITS`·`CHANGES-REQUESTED`는 머지하지 않는다.
+- 슬라이스는 최종 `handicap-reviewer` 판정이 **`APPROVED`일 때만** 머지한다. 보안 표면 게이트(`finish-slice` §0)가 걸린 슬라이스는 `security-reviewer` 판정도 `APPROVED`여야 한다 — 아래 규칙도 두 리뷰어에 똑같이 적용한다. `APPROVED-WITH-NITS`·`CHANGES-REQUESTED`는 머지하지 않는다.
 - 각 finding은 먼저 타당성을 판정하고(`receiving-code-review`), 타당한 것만 고친다.
 - 납득할 수 없는 finding은 고치지 않는다. 근거를 같은 리뷰어에게 되돌리고, 리뷰어가 철회하면 그것으로 `APPROVED`다.
 - 리뷰어가 계속 고집하거나 주고받기가 5회를 넘기면, 억지로 고치지도 스스로 통과 처리하지도 않는다 — 남은 finding과 양쪽 근거를 정리해 사용자에게 묻는다.
