@@ -31,7 +31,7 @@ export type IntervalRow = {
 export type ChartWorker = { workerId: string; label: string; overloadedSeconds: number };
 type Partial_ = { total: number; unmeasured: number } | null;
 export type SectionView =
-  | { kind: "none"; reason: "oldRun" | "oldWorker" }
+  | { kind: "none"; reason: "oldRun" | "oldWorker" | "notStarted" }
   | { kind: "noSeconds"; reason: "noWindow" | "inWindow" }
   | { kind: "ok"; maxParts: string[]; partial: Partial_; chartWorkers: ChartWorker[] }
   | {
@@ -53,7 +53,9 @@ function maxOf(values: (number | null)[]): number | null {
 export function sectionView(
   wh: WorkerHealthReport | undefined,
   basis: ReportBasis | undefined,
+  notStarted = false,
 ): SectionView {
+  if (notStarted) return { kind: "none", reason: "notStarted" };
   if (wh === undefined) return { kind: "none", reason: "oldRun" };
   const workers = wh.workers;
   if (workers.length > 0 && workers.every((w) => w.state === "old")) {

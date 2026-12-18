@@ -123,6 +123,15 @@ describe("ReportView 준비 스텝", () => {
     expect(screen.getByText("로그인 준비")).toBeInTheDocument();
   });
 
+  it("부하를 시작하지 않은 run(started_at null)이면 안내 줄이 없다", () => {
+    renderIt({
+      ...BASE,
+      run: { ...BASE.run, started_at: null },
+      setup: { ok: 0, failed: 1, interrupted: 0, steps: [] },
+    });
+    expect(screen.queryByText(SUMMARY_LINE)).not.toBeInTheDocument();
+  });
+
   const ZERO_SUMMARY = { ...BASE.summary, count: 0, errors: 0, rps: 0 };
   const SETUP_ONLY_LINE = "본 스텝이 없어서 준비 스텝만 실행했습니다.";
   const NO_REQUESTS_LINE = "요청이 기록되지 않았습니다 — 시나리오 URL과 워커 상태를 확인하세요.";

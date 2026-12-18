@@ -197,6 +197,41 @@ describe("RunDialog — 준비 스텝 칸 (setup-share B)", () => {
     expect(screen.getByRole("button", { name: "프리셋으로 저장" })).toBeEnabled();
   });
 
+  it("preset_rename_disabled_while_per_row_blocked", async () => {
+    const user = userEvent.setup();
+    const presetProfile = { ...BASE_PROFILE, setup_share: "per_row" };
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return jsonResponse(RUN_RESPONSE);
+      if (typeof url === "string" && url.endsWith("/api/scenarios/S1/presets"))
+        return jsonResponse({
+          presets: [
+            { id: "P1", name: "loadme", vus: 2, duration_seconds: 5, created_at: 1, updated_at: 1 },
+          ],
+        });
+      if (typeof url === "string" && url.endsWith("/api/presets/P1"))
+        return jsonResponse({
+          id: "P1",
+          scenario_id: "S1",
+          name: "loadme",
+          profile: presetProfile,
+          env: {},
+          created_at: 1,
+          updated_at: 1,
+        });
+      if (typeof url === "string" && url.includes("/api/datasets"))
+        return jsonResponse({ datasets: [] });
+      return jsonResponse(RUN_RESPONSE);
+    });
+    renderDialog(model("http://x/login?u={{user}}"));
+    await toDetailed(user);
+    await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "P1");
+    const rename = await screen.findByRole("button", { name: "이름 변경" });
+    expect(screen.getByRole("radio", { name: "데이터 한 행에 한 번씩" })).toBeChecked();
+    expect(rename).toBeDisabled();
+    await user.click(screen.getByRole("radio", { name: "딱 한 번만" }));
+    expect(screen.getByRole("button", { name: "이름 변경" })).toBeEnabled();
+  });
+
   it("load_line_follows_model_change", async () => {
     const user = userEvent.setup();
     renderDialog(model("http://x/login"));
@@ -242,6 +277,17 @@ describe("RunDialog — 준비 스텝 칸 (setup-share B)", () => {
     renderDialog(model("http://x/login?u={{user}}"));
     await user.click(screen.getByRole("button", { name: "상세 모드로 바꾸기" }));
     expect(screen.getByRole("group", { name: /데이터셋 바인딩/ })).toBeInTheDocument();
+  });
+
+  it("simple_mode_switch_moves_focus_into_setup_radios", async () => {
+    const user = userEvent.setup();
+    renderDialog(model("http://x/login?u={{user}}"));
+    await user.click(screen.getByRole("button", { name: "상세 모드로 바꾸기" }));
+    const field = screen.getByRole("group", { name: /준비 스텝/ });
+    const active = document.activeElement as HTMLElement;
+    expect(active.tagName).toBe("INPUT");
+    expect(active.getAttribute("type")).toBe("radio");
+    expect(field.contains(active)).toBe(true);
   });
 
   it("notices_moved_into_section", async () => {

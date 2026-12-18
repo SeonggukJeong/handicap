@@ -199,6 +199,9 @@ describe("buildSetupModel 공유 실행 요약 줄", () => {
     expect(partsText(sl(setupOf(3, 0, 0), "per_row", false))).toBe(
       `준비 스텝을 3번 마친 뒤 run이 멈춰 부하를 시작하지 않았습니다. ${TAIL}`,
     );
+    expect(partsText(sl(setupOf(0, 0, 0), "per_row", false))).toBe(
+      `준비 스텝을 마치기 전에 run이 멈춰 부하를 시작하지 않았습니다. ${TAIL}`,
+    );
   });
 
   it("키 없으면 예전 글 그대로", () => {

@@ -1041,6 +1041,22 @@ describe("준비 스텝 실행 방식 (setup-share B)", () => {
     expect(row(f, "준비 스텝 실행")).toBeUndefined();
     expect(JSON.stringify(f)).not.toContain("준비 스텝 실행");
   });
+  it("keyless_both_hidden_item_not_counted: 키 없는 두 run은 준비 스텝 유무와 상관없이 부하 카드의 다름 줄이 같다", () => {
+    const NO_SETUP_YAML = SETUP_YAML.replace(
+      /setup:\n {2}steps:\n {4}- id[\s\S]*?\nsteps:/,
+      "steps:",
+    );
+    expect(NO_SETUP_YAML).not.toContain("setup:");
+    const withSetup = fair(
+      { yaml: SETUP_YAML, profile: prof({ target_rps: 10 }) },
+      { yaml: SETUP_YAML, profile: prof({}) },
+    );
+    const without = fair(
+      { yaml: NO_SETUP_YAML, profile: prof({ target_rps: 10 }) },
+      { yaml: NO_SETUP_YAML, profile: prof({}) },
+    );
+    expect(card(withSetup, "load").line).toBe(card(without, "load").line);
+  });
   it("keyless_vs_keyed_row_shown: 한쪽이라도 키가 있으면 행이 있다", () => {
     const f = fair(
       { yaml: SETUP_YAML, profile: prof({ target_rps: 10 }) },

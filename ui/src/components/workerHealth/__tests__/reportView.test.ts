@@ -75,6 +75,14 @@ function overloadedReport(workers: unknown[], over: Record<string, unknown> = {}
 describe("sectionView", () => {
   it("키가 없으면 옛 run", () => {
     expect(sectionView(undefined, undefined)).toEqual({ kind: "none", reason: "oldRun" });
+    expect(sectionView(undefined, undefined, false)).toEqual({ kind: "none", reason: "oldRun" });
+  });
+
+  it("부하를 시작하지 않은 run은 키가 없어도 notStarted", () => {
+    expect(sectionView(undefined, undefined, true)).toEqual({
+      kind: "none",
+      reason: "notStarted",
+    });
   });
 
   it("모든 부하기가 old일 때만 옛 부하기", () => {

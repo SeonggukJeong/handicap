@@ -317,6 +317,7 @@ export function ReportView({
           workerHealth={report.worker_health}
           basis={report.basis}
           reportsPending={report.reports_pending === true}
+          notStarted={report.run.started_at === null}
         />
         <LoopRetryNotice views={loopExitViews} />
         {report.stair ? <StairResultSection stair={report.stair} /> : null}
@@ -343,7 +344,7 @@ export function ReportView({
             report.basis,
           )}
         />
-        {report.setup && (
+        {report.setup && report.run.started_at !== null && (
           <p className="mb-2 text-sm text-slate-500">{ko.report.setup.summaryLine}</p>
         )}
         {marks ? (

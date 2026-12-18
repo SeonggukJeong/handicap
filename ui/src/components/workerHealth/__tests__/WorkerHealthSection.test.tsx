@@ -93,6 +93,57 @@ describe("WorkerHealthSection", () => {
     expect(within(region).getByText(new RegExp(t.reportNoneOldRun))).toBeInTheDocument();
   });
 
+  it("부하를 시작하지 않은 run은 「옛 버전」 대신 시작 안 함 문장", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <WorkerHealthSection runId="R1" workerHealth={undefined} basis={undefined} notStarted />
+      </QueryClientProvider>,
+    );
+    const region = screen.getByRole("region", { name: t.title });
+    expect(within(region).getByText(new RegExp(t.reportNoneNotStarted))).toBeInTheDocument();
+    expect(within(region).queryByText(new RegExp(t.reportNoneOldRun))).not.toBeInTheDocument();
+  });
+
+  it("ReportView는 started_at이 null이면 시작 안 함 문장을 쓴다", () => {
+    const report = {
+      run: {
+        id: "R1",
+        scenario_id: "S1",
+        status: "failed",
+        profile: { vus: 1, ramp_up_seconds: 0, duration_seconds: 2 },
+        env: {},
+        started_at: null,
+        ended_at: 102,
+        created_at: 99,
+      },
+      scenario_yaml: "version: 1\nname: x\ncookie_jar: auto\nvariables: {}\nsteps: []\n",
+      summary: {
+        count: 0,
+        errors: 0,
+        rps: 0,
+        duration_seconds: 0,
+        mean_ms: 0,
+        p50_ms: 0,
+        p95_ms: 0,
+        p99_ms: 0,
+      },
+      windows: [],
+      steps: [],
+      status_distribution: {},
+      dropped: 0,
+    } as unknown as Report;
+    render(
+      withQuery(
+        <MemoryRouter>
+          <ReportView report={report} profile={report.run.profile as never} />
+        </MemoryRouter>,
+      ),
+    );
+    const region = screen.getByRole("region", { name: t.title });
+    expect(within(region).getByText(new RegExp(t.reportNoneNotStarted))).toBeInTheDocument();
+  });
+
   it("과부하 없음 한 줄", () => {
     section(wh([worker("a")], { overloaded_seconds: 0, interval_count: 0 }));
     const region = screen.getByRole("region", { name: t.title });

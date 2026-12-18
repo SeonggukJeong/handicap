@@ -84,19 +84,27 @@ export function WorkerHealthSection({
   workerHealth,
   basis,
   reportsPending = false,
+  notStarted = false,
 }: {
   runId: string;
   workerHealth: WorkerHealthReport | undefined;
   basis: ReportBasis | undefined;
   reportsPending?: boolean;
+  notStarted?: boolean;
 }) {
-  const view = sectionView(workerHealth, basis);
+  const view = sectionView(workerHealth, basis, notStarted);
   let body;
   if (view.kind === "none") {
     body = (
       <Plain
         title={t.reportNone}
-        body={view.reason === "oldRun" ? t.reportNoneOldRun : t.reportNoneOldWorker}
+        body={
+          view.reason === "notStarted"
+            ? t.reportNoneNotStarted
+            : view.reason === "oldRun"
+              ? t.reportNoneOldRun
+              : t.reportNoneOldWorker
+        }
       />
     );
   } else if (view.kind === "noSeconds") {

@@ -254,7 +254,9 @@ export function buildPrintDoc(a: {
       latencyBasis: ko.latencyBasis.name[reportLatencyBasis(report)],
       ...(basis ? { basis: basisLine(basis) } : {}),
       ...(basisOther !== null ? { basisOther } : {}),
-      ...(report.setup ? { setupNote: ko.report.setup.summaryLine } : {}),
+      ...(report.setup && report.run.started_at !== null
+        ? { setupNote: ko.report.setup.summaryLine }
+        : {}),
       ...(sampleNote !== null ? { sampleNote } : {}),
     },
     sample,

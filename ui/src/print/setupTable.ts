@@ -47,7 +47,10 @@ function sharedLeadParts(s: ReportSetup, share: SetupShare, loadStarted: boolean
       plain(v.failed[2]),
     ];
   } else if (!loadStarted) {
-    head = [plain(v.stopped[0]), strong(times(s.ok)), plain(v.stopped[1])];
+    head =
+      s.ok === 0
+        ? [plain(v.stoppedNone)]
+        : [plain(v.stopped[0]), strong(times(s.ok)), plain(v.stopped[1])];
   } else if (share === "once") {
     head = [plain(v.onceDone)];
   } else {

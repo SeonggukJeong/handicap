@@ -598,6 +598,14 @@ export function RunDialog({
           );
     target?.focus();
   };
+  // 「상세 모드로 바꾸기」: 누른 단추가 사라지므로 모드가 바뀐 뒤 같은 칸의 라디오로 초점을 옮긴다
+  const focusAfterSwitch = useRef(false);
+  useEffect(() => {
+    if (mode === "detailed" && focusAfterSwitch.current) {
+      focusAfterSwitch.current = false;
+      focusSetupChoice();
+    }
+  });
   const canSubmit =
     !conflict &&
     !setupBlocked &&
@@ -1060,7 +1068,10 @@ export function RunDialog({
               view={setupView}
               selected={setupShare}
               onSelect={setSetupShare}
-              onSwitchToDetailed={() => setMode("detailed")}
+              onSwitchToDetailed={() => {
+                focusAfterSwitch.current = true;
+                setMode("detailed");
+              }}
               radioName={setupRadioName}
               notices={
                 scenario && (
@@ -1351,7 +1362,7 @@ export function RunDialog({
                 <button
                   type="button"
                   onClick={renamePreset}
-                  disabled={updatePreset.isPending || criteriaInvalid}
+                  disabled={updatePreset.isPending || criteriaInvalid || setupBlocked}
                   className="text-slate-700 hover:underline text-sm disabled:opacity-50"
                 >
                   이름 변경

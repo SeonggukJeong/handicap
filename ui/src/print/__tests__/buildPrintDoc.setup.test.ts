@@ -81,6 +81,12 @@ describe("buildPrintDoc 준비 스텝 배선", () => {
     expect(doc.meta.setupNote).toContain("준비 스텝");
   });
 
+  it("부하를 시작하지 않은 run(started_at null)이면 setupNote가 없다", () => {
+    const r = report({ setup: { ok: 1, failed: 0, interrupted: 0, steps: [] } });
+    const notStarted = { ...r, run: { ...r.run, started_at: null } } as Report;
+    expect("setupNote" in build(notStarted).meta).toBe(false);
+  });
+
   it("report.setup이 없으면 setupNote 키가 없다", () => {
     expect("setupNote" in build(report()).meta).toBe(false);
   });
