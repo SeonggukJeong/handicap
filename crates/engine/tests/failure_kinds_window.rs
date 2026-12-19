@@ -42,7 +42,12 @@ fn base_plan(dur_ms: u64) -> RunPlan {
     }
 }
 
-async fn collect_flushes(mode: Mode, yaml: &str, dur_ms: u64) -> Vec<MetricFlush> {
+/// 실행 결과도 함께 돌려준다 — 준비 구간이 실패하는 시나리오만 `Err`(AllVusFailed)를 기대한다.
+async fn collect_flushes(
+    mode: Mode,
+    yaml: &str,
+    dur_ms: u64,
+) -> (Vec<MetricFlush>, handicap_engine::Result<()>) {
     let scenario = Arc::new(Scenario::from_yaml(yaml).unwrap());
     let mut plan = base_plan(dur_ms);
     if let Mode::Open = mode {
@@ -66,9 +71,7 @@ async fn collect_flushes(mode: Mode, yaml: &str, dur_ms: u64) -> Vec<MetricFlush
     while let Some(f) = rx.recv().await {
         out.push(f);
     }
-    // 준비 구간이 실패하는 시나리오는 AllVusFailed로 끝난다 — flush는 그래도 모두 모은다.
-    let _ = h.await.unwrap();
-    out
+    (out, h.await.unwrap())
 }
 
 async fn server() -> MockServer {
@@ -87,12 +90,8 @@ async fn server() -> MockServer {
     s
 }
 
-fn refused_url() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = l.local_addr().unwrap();
-    drop(l);
-    format!("http://{addr}/")
-}
+/// 고정 포트 1 — 포트 0으로 잡았다 놓은 포트는 병렬 테스트의 서버가 가져갈 수 있다.
+const REFUSED_URL: &str = "http://127.0.0.1:1/";
 
 const CHECK: &str = r#"assert: [{ body: { path: $.code, op: one_of, value: ["0000"] } }]"#;
 
@@ -121,6 +120,8 @@ steps:
         steps:
           - {{ id: "01HX0000000000000000000032", name: py, type: http, request: {{ method: GET, url: "{base}/err" }} }}
   - {{ id: "01HX0000000000000000000050", name: refused, type: http, request: {{ method: GET, url: "{refused}" }} }}
+  # refused는 wh보다 앞에 둔다: 조건이 계속 참인 채 회차를 다 쓴 while은 EndIteration으로
+  # 그 반복을 끝내(ADR-0056) 뒤 스텝이 돌지 않는다.
   - id: "01HX0000000000000000000040"
     name: wh
     type: loop
@@ -145,9 +146,10 @@ fn kind_sum(flushes: &[MetricFlush], kind: &str) -> u64 {
 #[tokio::test]
 async fn window_kinds_sum_to_error_count_all_modes() {
     let s = server().await;
-    let yaml = mixed_yaml(&s.uri(), &refused_url());
+    let yaml = mixed_yaml(&s.uri(), REFUSED_URL);
     for mode in [Mode::Closed, Mode::Curve, Mode::Open] {
-        let flushes = collect_flushes(mode, &yaml, 2000).await;
+        let (flushes, res) = collect_flushes(mode, &yaml, 2000).await;
+        res.unwrap_or_else(|e| panic!("{mode:?}: run failed: {e}"));
         let mut windows = 0;
         for w in flushes.iter().flat_map(|f| f.windows.iter()) {
             windows += 1;
@@ -181,7 +183,11 @@ async fn section_and_window_share_words() {
         step("01HX0000000000000000000099", &s.uri()),
         step("01HX0000000000000000000010", &s.uri())
     );
-    let flushes = collect_flushes(Mode::Closed, &setup_yaml, 1000).await;
+    let (flushes, res) = collect_flushes(Mode::Closed, &setup_yaml, 1000).await;
+    assert!(
+        matches!(res, Err(handicap_engine::EngineError::AllVusFailed { .. })),
+        "{res:?}"
+    );
     let mut section: BTreeMap<&str, u64> = BTreeMap::new();
     for st in flushes.iter().flat_map(|f| f.section_step_stats.iter()) {
         for (k, v) in &st.failure_kinds {
@@ -194,7 +200,8 @@ async fn section_and_window_share_words() {
         "version: 1\nname: sw\nsteps:\n  - {}\n",
         step("01HX0000000000000000000010", &s.uri())
     );
-    let flushes = collect_flushes(Mode::Closed, &main_yaml, 1000).await;
+    let (flushes, res) = collect_flushes(Mode::Closed, &main_yaml, 1000).await;
+    res.unwrap();
     assert!(kind_sum(&flushes, "body_check") > 0);
     let words: Vec<&str> = flushes
         .iter()

@@ -651,11 +651,17 @@ mod tests {
         a.record("s", 1_000, 1_000, 200, Some("body_check"), None);
         a.record_not_sent("s", None);
         let ws = a.drain_all();
-        assert_eq!(ws.len(), 1);
-        assert_eq!(ws[0].error_count, 3);
+        // 초 경계를 넘으면 창이 둘일 수 있다 — 전 창을 합쳐 본다.
+        let mut kinds: HashMap<&'static str, u64> = HashMap::new();
+        for w in &ws {
+            for (k, v) in &w.failure_kinds {
+                *kinds.entry(k).or_insert(0) += v;
+            }
+        }
+        assert_eq!(ws.iter().map(|w| w.error_count).sum::<u64>(), 3);
         let want: HashMap<&'static str, u64> =
             [("http_status", 1), ("body_check", 1), ("blank_var", 1)].into();
-        assert_eq!(ws[0].failure_kinds, want);
+        assert_eq!(kinds, want);
     }
 
     #[test]
@@ -663,7 +669,8 @@ mod tests {
         let mut a = Aggregator::new(0);
         a.record("s", 1_000, 1_000, 200, None, None);
         let ws = a.drain_all();
-        assert!(ws[0].failure_kinds.is_empty());
+        assert!(!ws.is_empty());
+        assert!(ws.iter().all(|w| w.failure_kinds.is_empty()));
     }
 
     #[test]
