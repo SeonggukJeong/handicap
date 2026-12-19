@@ -63,7 +63,7 @@ export function Section({
                 type="button"
                 onClick={onToggle}
                 aria-expanded={open}
-                className="hover:underline"
+                className="shrink-0 hover:underline"
               >
                 <span aria-hidden="true">{open ? "▾" : "▸"}</span> {title}
               </button>

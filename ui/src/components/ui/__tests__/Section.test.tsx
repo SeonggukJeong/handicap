@@ -172,3 +172,23 @@ describe("Section — card hintAlways·hintTone", () => {
     expect(screen.getByText("200만 통과")).toHaveClass("text-slate-400");
   });
 });
+
+describe("Section — card 접힘 머리 이름 (A3 목업 ③)", () => {
+  it("제목 단추는 shrink-0 — 긴 덧글에 밀려 이름이 줄바꿈되지 않는다", () => {
+    render(
+      <Section
+        variant="card"
+        collapsible
+        open={false}
+        onToggle={() => {}}
+        title="응답 검증"
+        hint="x"
+      >
+        <p>본문</p>
+      </Section>,
+    );
+    expect(screen.getByRole("button", { name: "응답 검증" }).className.split(/\s+/)).toContain(
+      "shrink-0",
+    );
+  });
+});
