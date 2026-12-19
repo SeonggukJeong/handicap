@@ -66,15 +66,114 @@ fn content_type_charset(ct: &str) -> Option<&str> {
 }
 
 fn is_json_content_type(ct: &str) -> bool {
-    let essence = ct
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    essence.ends_with("/json") || essence.ends_with("+json")
+    let essence = ct.split(';').next().unwrap_or("").trim().as_bytes();
+    let ends_with = |suffix: &[u8]| {
+        essence.len() >= suffix.len()
+            && essence[essence.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    };
+    ends_with(b"/json") || ends_with(b"+json")
 }
 
+/// `<meta>`를 찾는 창 — 본문 앞 이만큼만 본다.
+const META_WINDOW: usize = 1024;
+/// 아래 위치 표의 「없음」.
+const NO_POS: u16 = u16::MAX;
+
+#[cfg(test)]
+thread_local! {
+    /// 테스트 전용: [`meta_charset`]이 들여다본 위치·태그 수 — 일이 창 크기에 비례하는지 잠금.
+    pub(crate) static META_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn meta_step() {
+    #[cfg(test)]
+    META_STEPS.with(|c| c.set(c.get() + 1));
+}
+
+/// `from`부터 처음 나오는 `<meta`(대소문자 무시).
+fn next_meta(head: &[u8], from: usize) -> Option<usize> {
+    let last = head.len().checked_sub(5)?;
+    (from..=last).find(|&q| {
+        meta_step();
+        head[q..q + 5].eq_ignore_ascii_case(b"<meta")
+    })
+}
+
+/// `charset` 값이 끝나는 글자.
+fn ends_value(b: u8) -> bool {
+    matches!(b, b'"' | b'\'' | b';' | b'>' | b'/') || b.is_ascii_whitespace()
+}
+
+/// 본문 앞 1024바이트의 `<meta ...>` 태그 안 `charset=` 값. UTF-16을 가리키면 UTF-8로 본다.
+///
+/// 태그마다 처음 `charset` 하나만 본다. 창 안에서 한 번 오른쪽부터 훑어 위치마다 「다음 `>`」·「다음 값
+/// 끝」·「다음 공백 아닌 글자」·「다음 `charset`」을 적어 두고 태그는 그 표로 읽는다 — 끝나지 않은
+/// `<meta`가 창을 채워도 일은 창 크기에 비례한다. 같은 `charset`을 가리키는 태그들은 끝(`>`)도 같아
+/// 답이 같으므로, 한 번 못 읽은 `charset`은 다시 읽지 않는다.
+fn meta_charset(body: &[u8]) -> Option<&'static Encoding> {
+    let head = &body[..body.len().min(META_WINDOW)];
+    let mut i = next_meta(head, 0)?;
+    let n = head.len();
+    let mut next_gt = [0u16; META_WINDOW + 1];
+    let mut next_stop = [0u16; META_WINDOW + 1];
+    let mut next_text = [0u16; META_WINDOW + 1];
+    let mut next_cs = [0u16; META_WINDOW + 1];
+    // n ≤ 1024라 u16에 든다.
+    let at = |q: usize| q as u16;
+    next_gt[n] = at(n);
+    next_stop[n] = at(n);
+    next_text[n] = at(n);
+    next_cs[n] = NO_POS;
+    for q in (i..n).rev() {
+        meta_step();
+        let b = head[q];
+        next_gt[q] = if b == b'>' { at(q) } else { next_gt[q + 1] };
+        next_stop[q] = if ends_value(b) {
+            at(q)
+        } else {
+            next_stop[q + 1]
+        };
+        next_text[q] = if b.is_ascii_whitespace() {
+            next_text[q + 1]
+        } else {
+            at(q)
+        };
+        next_cs[q] = if q + 7 <= n && head[q..q + 7].eq_ignore_ascii_case(b"charset") {
+            at(q)
+        } else {
+            next_cs[q + 1]
+        };
+    }
+    let mut tried = NO_POS;
+    loop {
+        meta_step();
+        let end = usize::from(next_gt[i]);
+        let c = next_cs[i];
+        if c != NO_POS && c != tried && usize::from(c) + 7 <= end {
+            tried = c;
+            // `charset` 뒤: 공백 → `=` → 공백 → 따옴표 하나(있으면) → 값.
+            let p = usize::from(next_text[usize::from(c) + 7]).min(end);
+            if p < end && head[p] == b'=' {
+                let mut v = usize::from(next_text[p + 1]).min(end);
+                if v < end && matches!(head[v], b'"' | b'\'') {
+                    v += 1;
+                }
+                let stop = usize::from(next_stop[v]).min(end);
+                if let Some(enc) = Encoding::for_label_no_replacement(&head[v..stop]) {
+                    return Some(if enc == UTF_16LE || enc == UTF_16BE {
+                        UTF_8
+                    } else {
+                        enc
+                    });
+                }
+            }
+        }
+        i = next_meta(head, i + 5)?;
+    }
+}
+
+#[cfg(test)]
 fn find_ci(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() || from > hay.len() - needle.len() {
         return None;
@@ -83,8 +182,9 @@ fn find_ci(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .find(|&i| hay[i..i + needle.len()].eq_ignore_ascii_case(needle))
 }
 
-/// 본문 앞 1024바이트의 `<meta ...>` 태그 안 `charset=` 값. UTF-16을 가리키면 UTF-8로 본다.
-fn meta_charset(body: &[u8]) -> Option<&'static Encoding> {
+/// 옛 [`meta_charset`](태그마다 `>`·`charset`을 다시 찾던 것) — 같은 답 확인용.
+#[cfg(test)]
+fn meta_charset_reference(body: &[u8]) -> Option<&'static Encoding> {
     let head = &body[..body.len().min(1024)];
     let mut pos = 0;
     while let Some(i) = find_ci(head, b"<meta", pos) {
@@ -304,6 +404,13 @@ mod tests {
                 meta1.clone(),
                 "UTF-8",
             ),
+            (None, hdr("Application/JSON"), meta1.clone(), "UTF-8"),
+            (
+                None,
+                hdr(" application/Problem+Json ; x=1"),
+                meta1.clone(),
+                "UTF-8",
+            ),
             (None, hdr("text/html; charset=foo"), meta1.clone(), "EUC-KR"),
             (None, hdr("text/html; charset=euc-kr"), meta_w, "EUC-KR"),
             (
@@ -362,6 +469,177 @@ mod tests {
         b.extend_from_slice("오류".as_bytes());
         let (s, _) = decode_body(None, &[], &b);
         assert_eq!(s, "\u{feff}오류");
+    }
+
+    /// 옛 `is_json_content_type`(소문자 사본을 만들던 것) — 같은 답 확인용.
+    fn is_json_content_type_reference(ct: &str) -> bool {
+        let essence = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        essence.ends_with("/json") || essence.ends_with("+json")
+    }
+
+    #[test]
+    fn json_content_type_ignores_case_like_before() {
+        for ct in [
+            "application/json",
+            "Application/JSON",
+            "application/Problem+Json; charset=utf-8",
+            "  TEXT/JSON ; x=1",
+            "text/html",
+            "json",
+            "/json",
+            "+JSON",
+            "application/jsonx",
+            "application/x-json\u{a0}",
+            "응답/JSON",
+            "",
+        ] {
+            assert_eq!(
+                is_json_content_type(ct),
+                is_json_content_type_reference(ct),
+                "{ct:?}"
+            );
+        }
+    }
+
+    /// 무작위 글 조각 — `<meta` 꼴 태그를 쪼개고 섞는 토큰 + 아무 바이트 + 여러 바이트 UTF-8.
+    fn meta_corpus_case(rng: &mut rand::rngs::StdRng) -> Vec<u8> {
+        use rand::Rng;
+        const TOKENS: &[&[u8]] = &[
+            b"<meta",
+            b"<META",
+            b"<Meta ",
+            b"<meta charset=",
+            b" charset=\"",
+            b"charset=",
+            b"charset",
+            b"CharSet",
+            b"CHARSET",
+            b"=",
+            b"\"",
+            b"'",
+            b" ",
+            b"\t",
+            b"\n",
+            b">",
+            b"/",
+            b";",
+            b"euc-kr",
+            b"EUC-KR",
+            b"utf-16le",
+            b"utf-16",
+            b"utf-8",
+            b"windows-1252",
+            b"bogus",
+            b"x",
+            b"<",
+            b"content=\"text/html; ",
+            "가".as_bytes(),
+            "é".as_bytes(),
+        ];
+        let mut out = Vec::new();
+        // 창 경계(1024) 앞뒤에 태그가 걸리도록 앞을 채우기도 한다.
+        if rng.gen_bool(0.3) {
+            out.resize(rng.gen_range(980..1030), b' ');
+        }
+        let target = match rng.gen_range(0..4) {
+            0 => rng.gen_range(0..64),
+            1 => rng.gen_range(0..400),
+            2 => rng.gen_range(1000..1060),
+            _ => rng.gen_range(0..1400),
+        } + out.len();
+        while out.len() < target {
+            if rng.gen_bool(0.1) {
+                out.push(rng.r#gen::<u8>());
+            } else {
+                out.extend_from_slice(TOKENS[rng.gen_range(0..TOKENS.len())]);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn meta_charset_matches_reference() {
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0xA3_5EED);
+        let mut found = 0usize;
+        for case in 0..20_000 {
+            let body = meta_corpus_case(&mut rng);
+            let want = meta_charset_reference(&body);
+            assert_eq!(
+                meta_charset(&body).map(Encoding::name),
+                want.map(Encoding::name),
+                "case {case}: {:?}",
+                String::from_utf8_lossy(&body)
+            );
+            found += usize::from(want.is_some());
+        }
+        // 무작위 글이 「찾음」 갈래도 넉넉히 밟는지.
+        assert!(found > 2_000, "found {found}");
+        // 손으로 고른 경계.
+        for body in [
+            &b"<meta charset=bogus <meta charset=euc-kr"[..],
+            b"<meta<meta<meta charset=euc-kr",
+            b"<meta charset=x<metacharset=euc-kr",
+            b"<meta charset=\"euc-kr",
+            b"<meta charset = 'euc-kr'>",
+            b"<meta charset=>",
+            b"<meta charset",
+            b"<meta",
+            b"<met",
+            b"",
+        ] {
+            assert_eq!(
+                meta_charset(body).map(Encoding::name),
+                meta_charset_reference(body).map(Encoding::name),
+                "{:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        let mut edge = vec![b' '; 1024 - 22];
+        edge.extend_from_slice(b"<meta charset=euc-kr>");
+        assert_eq!(edge.len(), 1023);
+        assert_eq!(meta_charset(&edge).map(Encoding::name), Some("EUC-KR"));
+        edge.insert(0, b' ');
+        edge.insert(0, b' ');
+        // 창 끝에서 값이 `euc-k`로 잘린다 — 옛 함수와 같은 답(못 찾음).
+        assert_eq!(
+            meta_charset(&edge).map(Encoding::name),
+            meta_charset_reference(&edge).map(Encoding::name)
+        );
+    }
+
+    /// 끝나지 않은 `<meta`가 창을 채워도 일은 창 크기에 비례한다(고정 시간 상한 대신 걸음 수).
+    #[test]
+    fn meta_charset_work_is_linear_in_window() {
+        let mut cases: Vec<Vec<u8>> = vec![
+            b"<meta".repeat(205),
+            b"<meta charset".repeat(80),
+            b"<meta charset=x".repeat(70),
+            b"<metacharset=x".repeat(74),
+            b"<meta charset=\"".repeat(64),
+        ];
+        let mut tail = b"<meta".repeat(204);
+        tail.extend_from_slice(b"charset=bogus");
+        cases.push(tail);
+        for body in &cases {
+            META_STEPS.with(|c| c.set(0));
+            let got = meta_charset(body);
+            let steps = META_STEPS.with(|c| c.get());
+            assert!(
+                steps <= 4 * 1024,
+                "steps {steps} for {:?}…",
+                String::from_utf8_lossy(&body[..20])
+            );
+            assert_eq!(
+                got.map(Encoding::name),
+                meta_charset_reference(body).map(Encoding::name)
+            );
+        }
     }
 
     #[test]
