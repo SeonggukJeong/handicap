@@ -989,6 +989,7 @@ steps:
             wait: None,
             loop_split: None,
             not_sent: None,
+            failure_kinds: None,
         }
     }
 

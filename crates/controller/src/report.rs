@@ -319,6 +319,10 @@ pub struct ReportStep {
     /// 보내지 않은 요청 수(분류 blank_var의 스텝별 건수). 0건이면 None(직렬화 생략).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_sent: Option<u64>,
+    /// 실패 종류별 건수(집계에 든 행의 합, 0건 종류 없음). None = 기록 없음(옛 부하기 행이
+    /// 섞였거나 읽을 수 없는 칸) — 키 생략.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kinds: Option<BTreeMap<String, u64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1105,6 +1109,8 @@ pub fn build_report(
     let mut overall = SplitHist::default();
     let mut per_step: BTreeMap<String, SplitHist> = BTreeMap::new();
     // (count, error_count, status_counts, 범위가 있을 때 응답 수 합 Σ status_counts)
+    // 스텝별 실패 종류 합. None = 기록 없음(NULL·읽을 수 없는 행이 하나라도 있음).
+    let mut per_step_kinds: BTreeMap<String, Option<BTreeMap<String, u64>>> = BTreeMap::new();
     let mut per_step_count: BTreeMap<String, (u64, u64, BTreeMap<String, u64>, u64)> =
         BTreeMap::new();
     let mut status_dist: BTreeMap<String, u64> = BTreeMap::new();
@@ -1210,6 +1216,25 @@ pub fn build_report(
         add_status(&mut step_acc.2, &sc);
         if scope.is_some() {
             step_acc.3 += sc.values().sum::<u64>();
+        }
+        let kinds_acc = per_step_kinds
+            .entry(r.step_id.clone())
+            .or_insert_with(|| Some(BTreeMap::new()));
+        if let Some(acc) = kinds_acc {
+            match r.failure_kinds.as_deref() {
+                None => *kinds_acc = None,
+                // 실패 없는 창(대부분의 행)은 파싱하지 않는다.
+                Some("{}") => {}
+                Some(text) => match serde_json::from_str::<BTreeMap<String, u64>>(text) {
+                    Ok(m) => {
+                        for (k, v) in m.into_iter().filter(|(_, v)| *v > 0) {
+                            let slot = acc.entry(k).or_insert(0);
+                            *slot = slot.saturating_add(v);
+                        }
+                    }
+                    Err(_) => *kinds_acc = None,
+                },
+            }
         }
     }
 
@@ -1519,6 +1544,7 @@ pub fn build_report(
             } else {
                 not_sent_by_step.get(&step_id).copied()
             };
+            let failure_kinds = per_step_kinds.remove(&step_id).flatten();
             ReportStep {
                 step_id,
                 count,
@@ -1533,6 +1559,7 @@ pub fn build_report(
                 wait,
                 loop_split,
                 not_sent,
+                failure_kinds,
             }
         })
         .collect();
@@ -3393,6 +3420,7 @@ steps:
             wait: None,
             loop_split: None,
             not_sent: None,
+            failure_kinds: None,
         }
     }
 
@@ -9025,6 +9053,101 @@ steps:
             }
         }
     }
+    // ---- 스텝별 실패 종류(A2) ----
+    fn fk_row(ts: i64, step: &str, worker: &str, fk: Option<&str>) -> WindowWithHdr {
+        WindowWithHdr {
+            worker_id: worker.into(),
+            failure_kinds: fk.map(str::to_owned),
+            ..steady_row(ts, step, worker, 5, 0, r#"{"200":5}"#, 10_000)
+        }
+    }
+
+    fn step_kinds<'a>(rep: &'a ReportJson, id: &str) -> &'a Option<BTreeMap<String, u64>> {
+        &rep.steps
+            .iter()
+            .find(|s| s.step_id == id)
+            .unwrap()
+            .failure_kinds
+    }
+
+    fn kinds(pairs: &[(&str, u64)]) -> Option<BTreeMap<String, u64>> {
+        Some(pairs.iter().map(|(k, v)| ((*k).to_string(), *v)).collect())
+    }
+
+    #[test]
+    fn failure_kinds_sum_per_step_across_seconds_and_workers() {
+        let rows = vec![
+            fk_row(100, "a", "w-0", Some(r#"{"body_check":2}"#)),
+            fk_row(100, "a", "w-1", Some(r#"{"body_check":1,"http_status":1}"#)),
+            fk_row(101, "a", "w-0", Some("{}")),
+            fk_row(101, "a", "w-1", Some("{}")),
+        ];
+        let rep = build_whole(&run_row(), &rows);
+        assert_eq!(
+            *step_kinds(&rep, "a"),
+            kinds(&[("body_check", 3), ("http_status", 1)])
+        );
+    }
+
+    #[test]
+    fn failure_kinds_mixed_null_row_makes_step_unrecorded() {
+        let rows = vec![
+            fk_row(100, "a", "w-0", Some(r#"{"body_check":2}"#)),
+            fk_row(100, "a", "w-1", None),
+            fk_row(100, "b", "w-0", Some(r#"{"body_check":1}"#)),
+            fk_row(100, "b", "w-1", Some("{}")),
+        ];
+        let rep = build_whole(&run_row(), &rows);
+        assert_eq!(*step_kinds(&rep, "a"), None);
+        assert_eq!(*step_kinds(&rep, "b"), kinds(&[("body_check", 1)]));
+    }
+
+    #[test]
+    fn failure_kinds_follow_counted_scope() {
+        let run = steady_run(130);
+        let rows = vec![
+            fk_row(100, "a", "w-0", None),
+            fk_row(110, "a", "w-0", Some(r#"{"body_check":2}"#)),
+            fk_row(111, "a", "w-0", Some(r#"{"body_check":1}"#)),
+            fk_row(130, "a", "w-0", None),
+        ];
+        let whole = build_whole(&run, &rows);
+        assert_eq!(*step_kinds(&whole, "a"), None);
+        let sc = closed_scope(&whole, 110, 130, 0);
+        let rep = build_steady(&run, &rows, &[], &[], &[], Some(&sc));
+        assert_eq!(*step_kinds(&rep, "a"), kinds(&[("body_check", 3)]));
+    }
+
+    #[test]
+    fn failure_kinds_unreadable_json_makes_step_unrecorded() {
+        let rows = vec![
+            fk_row(100, "a", "w-0", Some("{not json")),
+            fk_row(101, "a", "w-0", Some(r#"{"body_check":1}"#)),
+        ];
+        let rep = build_whole(&run_row(), &rows);
+        assert_eq!(*step_kinds(&rep, "a"), None);
+    }
+
+    #[test]
+    fn failure_kinds_zero_counts_dropped() {
+        let rows = vec![fk_row(
+            100,
+            "a",
+            "w-0",
+            Some(r#"{"http_status":0,"body_check":1}"#),
+        )];
+        let rep = build_whole(&run_row(), &rows);
+        assert_eq!(*step_kinds(&rep, "a"), kinds(&[("body_check", 1)]));
+    }
+
+    #[test]
+    fn failure_kinds_absent_key_for_old_run() {
+        let rows = vec![fk_row(100, "a", "w-0", None), fk_row(101, "a", "w-0", None)];
+        let rep = build_whole(&run_row(), &rows);
+        let v = serde_json::to_value(&rep.steps[0]).unwrap();
+        assert!(!v.as_object().unwrap().contains_key("failure_kinds"));
+    }
+
     mod stream_windows {
         use super::*;
         use crate::sample::Sample;

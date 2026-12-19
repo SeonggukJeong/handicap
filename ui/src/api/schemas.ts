@@ -725,6 +725,8 @@ export const ReportStepSchema = z
     loop_split: LoopSplitSchema.optional(),
     not_sent: z.number().int().optional(),
     stats: LatencyStatsSchema.optional(),
+    // 서버는 null을 보내지 않는다(없으면 키 생략) — .nullish() 아님.
+    failure_kinds: z.record(z.string(), z.number().int().nonnegative()).optional(),
   })
   .strict();
 
