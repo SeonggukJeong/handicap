@@ -864,6 +864,80 @@ fn write_setup_sheet(
     }
 }
 
+/// 실패 종류를 기록하지 못한 스텝(옛 부하기·옛 run)의 줄 낱말.
+const NOT_RECORDED: &str = "not_recorded";
+
+/// 한 스텝의 실패 종류 — 건수 많은 것부터, 같으면 낱말 오름차순. CSV·XLSX가 같이 쓴다.
+fn sorted_failure_kinds(m: &std::collections::BTreeMap<String, u64>) -> Vec<(&str, u64)> {
+    let mut v: Vec<(&str, u64)> = m.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    v
+}
+
+/// 실패 종류 묶음·시트의 줄 `(step_id, 낱말, 건수)` — 스텝 순서대로. 건수 None = 기록 없음
+/// (`not_recorded`, 키가 없고 오류가 있는 스텝). 키를 가진 스텝이 하나도 없으면(옛 run) None.
+fn failure_kind_rows(report: &ReportJson) -> Option<Vec<(&str, &str, Option<u64>)>> {
+    if !report.steps.iter().any(|s| s.failure_kinds.is_some()) {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for s in &report.steps {
+        match &s.failure_kinds {
+            Some(m) => rows.extend(
+                sorted_failure_kinds(m)
+                    .into_iter()
+                    .map(|(k, n)| (s.step_id.as_str(), k, Some(n))),
+            ),
+            None if s.error_count > 0 => rows.push((s.step_id.as_str(), NOT_RECORDED, None)),
+            None => {}
+        }
+    }
+    Some(rows)
+}
+
+/// 본 스텝(http, loop·if·parallel 안 포함) `id → name`. 시나리오를 못 읽으면 빈 맵.
+fn main_step_names(scenario_yaml: &str) -> std::collections::HashMap<String, String> {
+    match handicap_engine::Scenario::from_yaml(scenario_yaml) {
+        Ok(sc) => {
+            let mut all = Vec::new();
+            crate::monitor::check::collect_http_steps(&sc.steps, &mut all);
+            all.iter().map(|h| (h.id.clone(), h.name.clone())).collect()
+        }
+        Err(_) => std::collections::HashMap::new(),
+    }
+}
+
+/// `FailureKinds` 시트: 머리 줄 → 스텝 순서대로 종류마다 한 줄.
+fn write_failure_kinds_sheet(
+    wb: &mut Workbook,
+    rows: &[(&str, &str, Option<u64>)],
+    names: &std::collections::HashMap<String, String>,
+) {
+    let ws = wb.add_worksheet();
+    ws.set_name("FailureKinds").expect("sheet name");
+    for (c, h) in ["step_id", "name", "failure_kind", "label", "count"]
+        .iter()
+        .enumerate()
+    {
+        put_text(ws, 0, c as u16, h);
+    }
+    for (i, (sid, kind, n)) in rows.iter().enumerate() {
+        let r = (i + 1) as u32;
+        put_text(ws, r, 0, sid);
+        if let Some(name) = names.get(*sid) {
+            put_text(ws, r, 1, name);
+        }
+        put_text(ws, r, 2, kind);
+        match n {
+            Some(n) => {
+                put_text(ws, r, 3, &crate::setup_run::failure_word(kind));
+                ws.write_number(r, 4, *n as f64).expect("w");
+            }
+            None => put_text(ws, r, 3, "기록 없음"),
+        }
+    }
+}
+
 /// Single-run CSV = the per-step headline table (fixed columns) + 모든 스텝 합계 `*` 줄.
 pub fn report_to_csv(report: &ReportJson) -> Vec<u8> {
     let mut w = csv::Writer::from_writer(Vec::new());
@@ -888,6 +962,21 @@ pub fn report_to_csv(report: &ReportJson) -> Vec<u8> {
     rec.extend(stat_csv_cells(sm.stats.as_ref(), missing));
     w.write_record(&rec).expect("csv row");
     let mut out = w.into_inner().expect("csv flush");
+    if let Some(rows) = failure_kind_rows(report) {
+        out.push(b'\n');
+        let mut w = csv::Writer::from_writer(out);
+        w.write_record(["step_id", "failure_kind", "count"])
+            .expect("csv header");
+        for (sid, kind, n) in rows {
+            w.write_record([
+                csv_text(sid).into_owned(),
+                csv_text(kind).into_owned(),
+                n.map(|n| n.to_string()).unwrap_or_default(),
+            ])
+            .expect("csv row");
+        }
+        out = w.into_inner().expect("csv flush");
+    }
     let Some(s) = &report.setup else {
         return append_latency_basis_block(out, report);
     };
@@ -1296,6 +1385,10 @@ pub fn report_to_xlsx(report: &ReportJson, other: Option<&ReportJson>) -> Vec<u8
     let ws = wb.add_worksheet();
     ws.set_name("Steps").expect("sheet name");
     write_steps_table(ws, 0, &report.steps, &report.summary, &report.sample);
+
+    if let Some(rows) = failure_kind_rows(report) {
+        write_failure_kinds_sheet(&mut wb, &rows, &main_step_names(&report.scenario_yaml));
+    }
 
     if let Some(s) = &report.setup {
         write_setup_sheet(&mut wb, s, &setup_step_names(&report.scenario_yaml));
@@ -5808,5 +5901,277 @@ steps:
         for (c, h) in [(6, "basis"), (7, "latency_sample"), (8, "latency_basis")] {
             assert_eq!(runs.get_value((0, c)), Some(&Data::String(h.into())));
         }
+    }
+
+    // ---- 스텝별 실패 종류 묶음(CSV)·시트(XLSX) — A2 ----
+
+    fn kinds_of(pairs: &[(&str, u64)]) -> Option<BTreeMap<String, u64>> {
+        Some(pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect())
+    }
+
+    fn kind_step(id: &str, errors: u64, kinds: Option<BTreeMap<String, u64>>) -> ReportStep {
+        let mut s = step(id, 1000, 50);
+        s.error_count = errors;
+        s.failure_kinds = kinds;
+        s
+    }
+
+    /// 스텝 표(`*` 줄까지) 뒤의 글자 — 스텝 표 안에는 빈 줄이 없다.
+    fn after_steps_table(csv: &str) -> &str {
+        csv.split_once("\n\n").map_or("", |(_, rest)| rest)
+    }
+
+    #[test]
+    fn csv_appends_failure_kind_block_sorted() {
+        let r = report_with_steps(vec![
+            kind_step("01JLOGIN", 0, kinds_of(&[])),
+            kind_step(
+                "01JORDERS",
+                208,
+                kinds_of(&[("body_check", 196), ("http_status", 12)]),
+            ),
+            kind_step(
+                "01JPAY",
+                57,
+                kinds_of(&[
+                    ("timeout", 20),
+                    ("status_assert", 14),
+                    ("connect_refused", 11),
+                    ("extract", 9),
+                    ("blank_var", 3),
+                ]),
+            ),
+        ]);
+        let csv = String::from_utf8(report_to_csv(&r)).unwrap();
+        assert_eq!(
+            after_steps_table(&csv),
+            "step_id,failure_kind,count\n\
+             01JORDERS,body_check,196\n\
+             01JORDERS,http_status,12\n\
+             01JPAY,timeout,20\n\
+             01JPAY,status_assert,14\n\
+             01JPAY,connect_refused,11\n\
+             01JPAY,extract,9\n\
+             01JPAY,blank_var,3\n"
+        );
+    }
+
+    #[test]
+    fn csv_kinds_same_count_sorted_by_word() {
+        let r = report_with_steps(vec![kind_step(
+            "a",
+            17,
+            kinds_of(&[("timeout", 5), ("dns", 5), ("tls", 7)]),
+        )]);
+        let csv = String::from_utf8(report_to_csv(&r)).unwrap();
+        assert_eq!(
+            after_steps_table(&csv),
+            "step_id,failure_kind,count\na,tls,7\na,dns,5\na,timeout,5\n"
+        );
+    }
+
+    #[test]
+    fn csv_not_recorded_rows_only_for_steps_with_errors() {
+        let r = report_with_steps(vec![
+            kind_step("a", 2, kinds_of(&[("body_check", 2)])),
+            kind_step("b", 3, None),
+            kind_step("c", 0, None),
+        ]);
+        let csv = String::from_utf8(report_to_csv(&r)).unwrap();
+        assert_eq!(
+            after_steps_table(&csv),
+            "step_id,failure_kind,count\na,body_check,2\nb,not_recorded,\n"
+        );
+    }
+
+    #[test]
+    fn csv_kinds_block_header_only_when_no_errors() {
+        let r = report_with_steps(vec![
+            kind_step("a", 0, kinds_of(&[])),
+            kind_step("b", 0, kinds_of(&[])),
+        ]);
+        let csv = String::from_utf8(report_to_csv(&r)).unwrap();
+        assert_eq!(after_steps_table(&csv), "step_id,failure_kind,count\n");
+    }
+
+    #[test]
+    fn csv_no_kinds_block_without_any_key() {
+        let r = report_with_steps(vec![kind_step("a", 3, None), kind_step("b", 0, None)]);
+        let csv = String::from_utf8(report_to_csv(&r)).unwrap();
+        assert!(!csv.contains("failure_kind"), "{csv}");
+        assert!(!csv.contains("\n\n"), "{csv}");
+    }
+
+    #[test]
+    fn csv_kinds_block_before_setup_block() {
+        let mut r = report_with_setup();
+        r.steps[0].failure_kinds = kinds_of(&[]);
+        r.steps[1].error_count = 4;
+        let r = with_basis(r, LatencyBasis::Body);
+        let csv = String::from_utf8(report_to_csv(&r)).unwrap();
+        let expected = format!(
+            "step_id,count,error_count,min_ms,mean_ms,p50_ms,p90_ms,p95_ms,p99_ms,max_ms,stdev_ms,capped\n\
+             a,10,0,0.500,1.000,1.000,50.000,50.000,50.000,50.000,5.000,false\n\
+             b,20,4,0.500,1.000,1.000,99.000,99.000,99.000,99.000,9.900,false\n\
+             *,0,0,,,,,,,,,\n\
+             \n\
+             step_id,failure_kind,count\n\
+             b,not_recorded,\n\
+             \n\
+             setup_ok,setup_failed,setup_interrupted\n\
+             47,3,0\n\
+             setup_step_id,count,error_count,p50_ms,p95_ms,max_ms,capped\n\
+             {SETUP_ID_A},50,3,92,410,5004,false\n\
+             {SETUP_ID_B},47,0,33,51,70,false\n\
+             \n\
+             latency_basis,body\n"
+        );
+        assert_eq!(csv, expected);
+    }
+
+    #[test]
+    fn csv_kinds_step_id_guarded() {
+        let r = report_with_steps(vec![kind_step("=cmd", 1, kinds_of(&[("timeout", 1)]))]);
+        let csv = String::from_utf8(report_to_csv(&r)).unwrap();
+        assert_eq!(
+            after_steps_table(&csv),
+            "step_id,failure_kind,count\n'=cmd,timeout,1\n"
+        );
+    }
+
+    fn kinds_yaml() -> String {
+        "version: 1
+name: s
+steps:
+  - type: loop
+    id: 01JLOOP
+    name: 반복
+    repeat: 2
+    do:
+      - type: http
+        id: 01JORDERS
+        name: 주문 조회
+        request: { method: GET, url: \"http://x/orders\" }
+  - type: http
+    id: 01JPAY
+    name: 결제
+    request: { method: POST, url: \"http://x/pay\" }
+"
+        .to_string()
+    }
+
+    #[test]
+    fn xlsx_failure_kinds_sheet_after_steps() {
+        use calamine::{Data, Reader};
+        let mut r = report_with_steps(vec![
+            kind_step("01JLOGIN", 0, kinds_of(&[])),
+            kind_step(
+                "01JORDERS",
+                208,
+                kinds_of(&[("http_status", 12), ("body_check", 196)]),
+            ),
+            kind_step("01JPAY", 5, None),
+            kind_step("01JGONE", 1, kinds_of(&[("timeout", 1)])),
+        ]);
+        r.scenario_yaml = kinds_yaml();
+        let mut wb = read_xlsx(report_to_xlsx(&r, None));
+        assert_eq!(
+            wb.sheet_names(),
+            vec!["Summary", "Steps", "FailureKinds", "Windows", "Status"]
+        );
+        let ws = wb.worksheet_range("FailureKinds").unwrap();
+        for (c, h) in ["step_id", "name", "failure_kind", "label", "count"]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(cell(&ws, 0, c as u32), Some(&Data::String((*h).into())));
+        }
+        let s = |v: &str| Some(Data::String(v.into()));
+        let rows: [[Option<Data>; 5]; 4] = [
+            [
+                s("01JORDERS"),
+                s("주문 조회"),
+                s("body_check"),
+                s("본문 검사 실패"),
+                Some(Data::Float(196.0)),
+            ],
+            [
+                s("01JORDERS"),
+                s("주문 조회"),
+                s("http_status"),
+                s("상태 코드 400 이상"),
+                Some(Data::Float(12.0)),
+            ],
+            [
+                s("01JPAY"),
+                s("결제"),
+                s("not_recorded"),
+                s("기록 없음"),
+                None,
+            ],
+            [
+                s("01JGONE"),
+                None,
+                s("timeout"),
+                s("요청 타임아웃"),
+                Some(Data::Float(1.0)),
+            ],
+        ];
+        for (i, row) in rows.iter().enumerate() {
+            let r = 1 + i as u32;
+            for (c, want) in row.iter().enumerate() {
+                match want {
+                    Some(w) => assert_eq!(cell(&ws, r, c as u32), Some(w), "({r}, {c})"),
+                    None => assert!(is_blank(cell(&ws, r, c as u32)), "({r}, {c})"),
+                }
+            }
+        }
+        assert!(is_blank(cell(&ws, 5, 0)));
+    }
+
+    #[test]
+    fn xlsx_failure_kinds_sheet_header_only_and_unreadable_yaml() {
+        use calamine::{Data, Reader};
+        let r = report_with_steps(vec![kind_step("a", 0, kinds_of(&[]))]);
+        let mut wb = read_xlsx(report_to_xlsx(&r, None));
+        let ws = wb.worksheet_range("FailureKinds").unwrap();
+        assert_eq!(cell(&ws, 0, 4), Some(&Data::String("count".into())));
+        assert!(is_blank(cell(&ws, 1, 0)));
+    }
+
+    #[test]
+    fn xlsx_no_failure_kinds_sheet_without_any_key() {
+        use calamine::Reader;
+        let r = report_with_steps(vec![kind_step("a", 3, None)]);
+        let wb = read_xlsx(report_to_xlsx(&r, None));
+        assert_eq!(
+            wb.sheet_names(),
+            vec!["Summary", "Steps", "Windows", "Status"]
+        );
+    }
+
+    #[test]
+    fn failure_kinds_not_in_comparison_or_other_basis() {
+        use calamine::Reader;
+        let keyed = |id: &str| {
+            let mut r = report_with_steps(vec![kind_step("a", 3, kinds_of(&[("timeout", 3)]))]);
+            r.run.id = id.into();
+            r
+        };
+        let pair = [keyed("r1"), keyed("r2")];
+        let csv = String::from_utf8(comparison_to_csv(&pair, 0)).unwrap();
+        assert!(!csv.contains("failure_kind"), "{csv}");
+        let wb = read_xlsx(comparison_to_xlsx(&pair, 0));
+        assert!(!wb.sheet_names().iter().any(|n| n == "FailureKinds"));
+        // 「다른 기준」 시트에도 넣지 않는다.
+        let plain = report_with_steps(vec![kind_step("a", 3, None)]);
+        let mut wb = read_xlsx(report_to_xlsx(&plain, Some(&keyed("r1"))));
+        assert!(!wb.sheet_names().iter().any(|n| n == "FailureKinds"));
+        let other = wb.worksheet_range("Other basis").unwrap();
+        assert!(
+            other
+                .cells()
+                .all(|(_, _, v)| v != &calamine::Data::String("failure_kind".into()))
+        );
     }
 }

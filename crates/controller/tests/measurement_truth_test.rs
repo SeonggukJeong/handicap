@@ -227,22 +227,26 @@ async fn short_suite_matches_truth() {
         let want: &[&str] = if c.id == "steady" {
             &[
                 "run 전체 기준 CSV · 스텝 표와 전체 줄",
+                "run 전체 기준 CSV · 실패 종류 묶음",
                 "run 전체 기준 CSV · 응답 시간 기준 줄",
                 "run 전체 기준 진단 CSV · 진단 줄",
                 "run 전체 기준 진단 CSV · 응답 시간 기준 줄",
                 "run 전체 기준 XLSX · 시트 구성",
                 "run 전체 기준 XLSX · 요약 시트",
                 "run 전체 기준 XLSX · 스텝 시트",
+                "run 전체 기준 XLSX · 실패 종류 시트",
                 "run 전체 기준 XLSX · 초별 값 시트",
                 "run 전체 기준 XLSX · 상태 코드 시트",
                 "run 전체 기준 XLSX · 다른 기준 시트",
                 "유지 구간 기준 CSV · 스텝 표와 전체 줄",
+                "유지 구간 기준 CSV · 실패 종류 묶음",
                 "유지 구간 기준 CSV · 응답 시간 기준 줄",
                 "유지 구간 기준 진단 CSV · 진단 줄",
                 "유지 구간 기준 진단 CSV · 응답 시간 기준 줄",
                 "유지 구간 기준 XLSX · 시트 구성",
                 "유지 구간 기준 XLSX · 요약 시트",
                 "유지 구간 기준 XLSX · 스텝 시트",
+                "유지 구간 기준 XLSX · 실패 종류 시트",
                 "유지 구간 기준 XLSX · 초별 값 시트",
                 "유지 구간 기준 XLSX · 상태 코드 시트",
                 "유지 구간 기준 XLSX · 다른 기준 시트",
@@ -250,12 +254,14 @@ async fn short_suite_matches_truth() {
         } else {
             &[
                 "CSV · 스텝 표와 전체 줄",
+                "CSV · 실패 종류 묶음",
                 "CSV · 응답 시간 기준 줄",
                 "진단 CSV · 진단 줄",
                 "진단 CSV · 응답 시간 기준 줄",
                 "XLSX · 시트 구성",
                 "XLSX · 요약 시트",
                 "XLSX · 스텝 시트",
+                "XLSX · 실패 종류 시트",
                 "XLSX · 초별 값 시트",
                 "XLSX · 상태 코드 시트",
             ]
@@ -628,6 +634,11 @@ fn export_fixture() -> handicap_controller::report::ReportJson {
             "stats": stats(7001, false), "loop_breakdown": []
         })
     };
+    // 첫 스텝만 실패 종류 키를 갖는다 — 둘째 스텝(오류 10)은 `not_recorded` 줄이 된다.
+    let kinds = |mut s: serde_json::Value| {
+        s["failure_kinds"] = serde_json::json!({ "body_check": 2, "http_status": 1 });
+        s
+    };
     serde_json::from_value(serde_json::json!({
         "run": {
             "id": "01HX0000000000000000000001", "scenario_id": "01HX0000000000000000000002",
@@ -642,7 +653,7 @@ fn export_fixture() -> handicap_controller::report::ReportJson {
         },
         "windows": [],
         "steps": [
-            step("01HX0000000000000000000011", 20, 3),
+            kinds(step("01HX0000000000000000000011", 20, 3)),
             step("01HX0000000000000000000012", 10, 10)
         ],
         "status_distribution": {},
@@ -825,6 +836,7 @@ fn real_report_to_csv_matches_verify() {
         labels,
         [
             "CSV · 스텝 표와 전체 줄",
+            "CSV · 실패 종류 묶음",
             "CSV · 준비 스텝 블록",
             "CSV · 응답 시간 기준 줄",
             "CSV · 전체 줄의 최대",
@@ -843,6 +855,33 @@ fn real_report_to_csv_matches_verify() {
     assert_eq!(items[0].measured, 1.0);
     let mut other = json.clone();
     other["setup"]["steps"][0]["p95_ms"] = serde_json::json!(59_999);
+    let items = compare_csv(&rows, &other, "", true, false).items;
+    assert_eq!(items[2].verdict, Verdict::Mismatch);
+
+    // 실패 종류 묶음: 건수 칸 + 머리글 3칸이 실제 파일과 맞고, 건수 하나를 바꾸면 그 묶음만 불일치다.
+    assert!(
+        text.contains(
+            "\n\nstep_id,failure_kind,count\n\
+             01HX0000000000000000000011,body_check,2\n\
+             01HX0000000000000000000011,http_status,1\n\
+             01HX0000000000000000000012,not_recorded,\n\n"
+        ),
+        "{text}"
+    );
+    let items = compare_csv(&rows, &json, "", true, false).items;
+    assert_eq!(items[1].cells, Some(3 + 3));
+    let mut other = json.clone();
+    other["steps"][0]["failure_kinds"]["http_status"] = serde_json::json!(2);
+    let items = compare_csv(&rows, &other, "", true, false).items;
+    let bad: Vec<&str> = items
+        .iter()
+        .filter(|i| i.verdict != Verdict::Match)
+        .map(|i| i.label.as_str())
+        .collect();
+    assert_eq!(bad, ["CSV · 실패 종류 묶음"]);
+    // 되돌려 확인: 둘째 스텝에도 키를 주면 파일의 `not_recorded` 줄이 리포트에 없는 줄이 된다.
+    let mut other = json.clone();
+    other["steps"][1]["failure_kinds"] = serde_json::json!({ "timeout": 10 });
     let items = compare_csv(&rows, &other, "", true, false).items;
     assert_eq!(items[1].verdict, Verdict::Mismatch);
 }
@@ -1154,6 +1193,10 @@ fn xlsx_fixtures() -> (
         "ts_second": 1_700_000_001_i64, "step_id": s1, "count": 5, "error_count": 0,
         "status_counts": {}, "p50_ms": 1, "p95_ms": 2, "p99_ms": 3, "capped": true
     });
+    let keyed = |mut s: serde_json::Value, kinds: serde_json::Value| {
+        s["failure_kinds"] = kinds;
+        s
+    };
     let whole = build(
         "whole",
         30,
@@ -1162,7 +1205,13 @@ fn xlsx_fixtures() -> (
         3,
         60_000_000,
         true,
-        [step(s1, 20, 3), step(s2, 10, 10)],
+        [
+            keyed(
+                step(s1, 20, 3),
+                serde_json::json!({ "body_check": 2, "timeout": 1 }),
+            ),
+            step(s2, 10, 10),
+        ],
         vec![w0, w1, w2.clone()],
         serde_json::json!({ "200": 17, "500": 13 }),
     );
@@ -1174,7 +1223,10 @@ fn xlsx_fixtures() -> (
         2,
         7_001,
         false,
-        [step(s1, 8, 1), step(s2, 4, 1)],
+        [
+            keyed(step(s1, 8, 1), serde_json::json!({ "body_check": 1 })),
+            step(s2, 4, 1),
+        ],
         vec![w2],
         serde_json::json!({ "200": 10, "500": 2 }),
     );
@@ -1200,6 +1252,7 @@ fn real_report_to_xlsx_matches_verify() {
         [
             "Summary",
             "Steps",
+            "FailureKinds",
             "Setup",
             "Windows",
             "Status",
@@ -1216,6 +1269,7 @@ fn real_report_to_xlsx_matches_verify() {
             "run 전체 기준 XLSX · 시트 구성",
             "run 전체 기준 XLSX · 요약 시트",
             "run 전체 기준 XLSX · 스텝 시트",
+            "run 전체 기준 XLSX · 실패 종류 시트",
             "run 전체 기준 XLSX · 준비 스텝 시트",
             "run 전체 기준 XLSX · 초별 값 시트",
             "run 전체 기준 XLSX · 상태 코드 시트",
@@ -1298,4 +1352,13 @@ fn real_report_to_xlsx_matches_verify() {
     let mut o = js.clone();
     o["steps"][0]["count"] = serde_json::json!(o["steps"][0]["count"].as_u64().unwrap() + 1);
     only_bad(&jw, &o, "run 전체 기준 XLSX · 다른 기준 시트");
+    // 실패 종류 시트: 머리글 5칸 + 줄 셋(`not_recorded` 포함)의 건수 칸.
+    let items = compare_xlsx(&book, &jw, Some(&js), Some(&frame), "whole", true, false).items;
+    assert_eq!(
+        item(&items, "run 전체 기준 XLSX · 실패 종류 시트").cells,
+        Some(5 + 3)
+    );
+    let mut r = jw.clone();
+    r["steps"][0]["failure_kinds"]["timeout"] = serde_json::json!(2);
+    only_bad(&r, &js, "run 전체 기준 XLSX · 실패 종류 시트");
 }

@@ -1156,18 +1156,20 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 | 묶음 | 있어야 하는 때 | 줄의 열쇠 | 맞대는 리포트 값 |
 |---|---|---|---|
 | 스텝 표와 전체 줄 | 늘 | `step_id`(전체 줄은 `*`) | `steps[]`·`summary`의 건수·오류 수·`stats` |
+| 실패 종류 묶음 | 리포트에 `failure_kinds` 키를 가진 스텝이 하나라도 있을 때만(없는 옛 run은 묶음이 없어야 한다) | (`step_id`, `failure_kind`) — 머리 첫 두 칸이 `step_id`·`failure_kind`인 블록 | 스텝별 `failure_kinds`의 건수, 키가 없고 `error_count` > 0인 스텝은 `not_recorded` 줄(건수 칸 비움). 머리글 3칸도 맞댄 칸으로 센다 |
 | 준비 스텝 블록 | 리포트에 `setup`이 있을 때만 | `setup_step_id` | `setup.ok`·`failed`·`interrupted`, `setup.steps[]` |
 | 응답 시간 기준 줄 | 리포트에 `latency_basis`가 있을 때만 | — | `latency_basis.selected` |
-| XLSX · 시트 구성 | 늘 | 시트 이름 | 있어야 하는 시트(`Summary`·`Steps`·`Windows`·`Status`는 늘, `Setup`은 `setup`이 있을 때, `Branches`는 `if_breakdown`이 비지 않을 때, `Insights`는 `insights`가 비지 않을 때, `Stairs`는 `stair`가 있을 때, `Other basis`는 `basis.window`가 있을 때) · 아는 이름 아홉 밖의 시트 · 같은 이름이 둘 |
+| XLSX · 시트 구성 | 늘 | 시트 이름 | 있어야 하는 시트(`Summary`·`Steps`·`Windows`·`Status`는 늘, `FailureKinds`는 `failure_kinds` 키를 가진 스텝이 있을 때, `Setup`은 `setup`이 있을 때, `Branches`는 `if_breakdown`이 비지 않을 때, `Insights`는 `insights`가 비지 않을 때, `Stairs`는 `stair`가 있을 때, `Other basis`는 `basis.window`가 있을 때) · 아는 이름 열 밖의 시트 · 같은 이름이 둘 |
 | XLSX · 요약 시트 | 늘 | 이름(첫 칸) | 요약 숫자 13줄, `validity_level`·`validity_reason_kinds`, 기준 이름·상태·구간 줄, `latency_sample`·`latency_basis` |
 | XLSX · 스텝 시트 | 늘 | `step_id`(전체 줄은 `*`) | CSV 스텝 표와 같다 |
+| XLSX · 실패 종류 시트 | CSV 실패 종류 묶음과 같은 때 | (`step_id`, `failure_kind`) | CSV 실패 종류 묶음과 같다(`count`는 숫자 칸, `not_recorded` 줄은 빈 칸). 머리글 5칸도 맞댄 칸으로 센다 |
 | XLSX · 준비 스텝 시트 | 리포트에 `setup`이 있을 때만 | `step_id` · 실패 종류 표는 `failure_kind` | 앞 세 줄, 스텝 줄 일곱 칸(`status_counts` 포함), 실패 종류 표 |
 | XLSX · 초별 값 시트 | 늘 | (`ts_second`, `step_id`) | `windows[]` |
 | XLSX · 상태 코드 시트 | 늘 | `status` | `status_distribution` |
 | XLSX · 분기 시트 | `if_breakdown`의 분기가 하나라도 있을 때만 | (`step_id`, `branch`) | `if_breakdown[].branches[]` |
 | XLSX · 다른 기준 시트 | 리포트에 `basis.window`가 있을 때만 | 이름 · `step_id` | 첫 줄의 기준 이름 = 반대 기준, 반대 기준 리포트의 `summary`·`steps[]` |
 
-XLSX 줄은 같은 기준의 CSV 줄 뒤에 붙는다. 맞대는 시트는 여덟(`Summary`·`Steps`·`Setup`·`Windows`·`Status`·`Branches`·`Insights`·`Other basis`)이고 `Stairs`는 있고 없음만 본다. `Insights` 시트의 약속은 아래 「진단 내보내기」 소절에 있다. 파일의 칸은 「형을 담은 글자」로 바꿔 CSV와 같은 틀(`Bundle`)에서 맞댄다.
+XLSX 줄은 같은 기준의 CSV 줄 뒤에 붙는다. 맞대는 시트는 아홉(`Summary`·`Steps`·`FailureKinds`·`Setup`·`Windows`·`Status`·`Branches`·`Insights`·`Other basis`)이고 `Stairs`는 있고 없음만 본다. `Insights` 시트의 약속은 아래 「진단 내보내기」 소절에 있다. 파일의 칸은 「형을 담은 글자」로 바꿔 CSV와 같은 틀(`Bundle`)에서 맞댄다.
 
 | XLSX 칸 | 약속 |
 |---|---|
@@ -1180,7 +1182,7 @@ XLSX 줄은 같은 기준의 CSV 줄 뒤에 붙는다. 맞대는 시트는 여�
 | 실패 종류 표 | 준비 스텝별 `failure_kinds`를 더한 맵의 줄이다 |
 | `Other basis`의 기준 이름과 모양 | `basis` 줄의 값이 반대 기준 이름이다. 이름·값 줄은 첫 `step_id` 머리 줄 앞에서 이름으로 찾고, 스텝 표는 그 머리 줄 뒤에서 맞댄다. 줄의 순서와 사이의 빈 줄은 보지 않는다 |
 | `over60`의 XLSX 줄 둘 | 「XLSX · 전체 줄의 최대」(60,000을 기대) · 「XLSX · 전체 줄의 잘림 표시」(참을 기대). `Steps` 시트 `*` 줄의 값을 읽는다 |
-| 맞대지 않는 칸 | `Setup` 시트의 `name` 칸 |
+| 맞대지 않는 칸 | `Setup` 시트의 `name` 칸, `FailureKinds` 시트의 `name`·`label` 칸 |
 
 리포트의 값을 읽지 못하면(정수가 아님 · 2^53 초과 · 유한하지 않음 · 글자가 아닌 `kind` · 참거짓이 아닌 `capped` · 배열이 아닌 `reasons` · 준비 스텝의 `status_counts` 열쇠에 든 `", "`나 `": "`) 기다리는 글자가 없고 그 칸은 어떤 파일 값과도 같지 않다. `capped` 키가 없으면 거짓으로 본다. `capped`를 읽는 규칙(없으면 거짓, 참거짓이 아니면 어떤 칸과도 같지 않음)은 CSV와 XLSX가 같은 함수(`capped_flag`)로 쓴다.
 
@@ -1200,6 +1202,8 @@ XLSX 줄은 같은 기준의 CSV 줄 뒤에 붙는다. 맞대는 시트는 여�
 | 리포트의 상태 코드 줄이 너무 많음(10,000 초과) | 상태 코드 시트 |
 | 리포트의 분기 줄이 너무 많음(분기 합 10,000 초과) | 분기 시트 |
 | 리포트의 실패 종류가 너무 많음(10,000 초과) | 준비 스텝 시트 |
+| 리포트의 failure_kinds를 읽지 못함(객체가 아님) | 실패 종류 묶음·실패 종류 시트 |
+| 리포트의 스텝 줄이 너무 많음(10,000 초과) · 리포트의 실패 종류 줄이 너무 많음(100,000 초과) | 실패 종류 묶음·실패 종류 시트 |
 
 CSV 칸의 약속은 다음과 같다.
 

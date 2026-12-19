@@ -13,6 +13,7 @@ use crate::exports::{
 };
 use crate::exports_compare::masked;
 use crate::exports_insights::insights_sheet_bundle;
+use crate::exports_kinds::{kinds_wanted, xlsx_kinds_bundle};
 use crate::xlsx_read::{XBook, XCell, XSheet};
 
 pub const BUNDLE_SHEETS: &str = "시트 구성";
@@ -24,9 +25,10 @@ pub const BUNDLE_X_STATUS: &str = "상태 코드 시트";
 pub const BUNDLE_X_BRANCHES: &str = "분기 시트";
 pub const BUNDLE_X_OTHER: &str = "다른 기준 시트";
 
-pub const KNOWN_SHEETS: [&str; 9] = [
+pub const KNOWN_SHEETS: [&str; 10] = [
     "Summary",
     "Steps",
+    "FailureKinds",
     "Setup",
     "Windows",
     "Status",
@@ -183,8 +185,8 @@ pub(crate) enum KeyRule<'s> {
     Text(&'s str),
     /// `ts_second` 칸이 정수 `Num`이고 `step_id` 칸이 `Text`. 초는 번호로만 적는다.
     Second(Option<&'s SecondFrame>),
-    /// 두 칸이 모두 `Text`.
-    Pair(&'s str, &'s str),
+    /// 두 칸이 모두 `Text`. 셋째는 열쇠가 되지 못한 줄의 이름.
+    Pair(&'s str, &'s str, &'s str),
 }
 
 const UNREAD_SECOND: &str = "초를 읽지 못한 줄";
@@ -214,7 +216,7 @@ fn second_name(ts: i64, step: &str, frame: Option<&SecondFrame>) -> String {
     }
 }
 
-fn pair_id(first: &str, second: &str) -> String {
+pub(crate) fn pair_id(first: &str, second: &str) -> String {
     format!("{}:{first}{second}", first.len())
 }
 
@@ -251,14 +253,14 @@ impl KeyRule<'_> {
                     },
                 }
             }
-            KeyRule::Pair(first, second) => match (text_in(first), text_in(second)) {
+            KeyRule::Pair(first, second, unread) => match (text_in(first), text_in(second)) {
                 (Some(a), Some(b)) => Located {
                     id: Some(pair_id(a, b)),
                     name: format!("{a} · {b}"),
                 },
                 _ => Located {
                     id: None,
-                    name: UNREAD_BRANCH.to_string(),
+                    name: unread.to_string(),
                 },
             },
         }
@@ -284,7 +286,7 @@ pub(crate) struct TableSpec<'s> {
 const NON_TEXT_HEADER: &str = "글자가 아닌 머리글";
 
 impl<'s> TableSpec<'s> {
-    fn new(known: &'s [&'s str], rule: KeyRule<'s>, table: &ExpTable) -> Self {
+    pub(crate) fn new(known: &'s [&'s str], rule: KeyRule<'s>, table: &ExpTable) -> Self {
         TableSpec {
             known,
             rule,
@@ -297,13 +299,13 @@ impl<'s> TableSpec<'s> {
 
 /// 열쇠(`id`)가 겹치면 첫 줄만 두는, 기다리는 줄들.
 #[derive(Default)]
-struct ExpTable {
-    rows: Vec<ExpRow>,
+pub(crate) struct ExpTable {
+    pub(crate) rows: Vec<ExpRow>,
     index: HashMap<String, usize>,
 }
 
 impl ExpTable {
-    fn push(&mut self, id: String, key: String, cells: Vec<ExpCell>) {
+    pub(crate) fn push(&mut self, id: String, key: String, cells: Vec<ExpCell>) {
         push_exp_row_id(&mut self.rows, &mut self.index, id, key, cells);
     }
 
@@ -381,7 +383,7 @@ pub(crate) fn xlsx_header_index<'a>(
 }
 
 /// 파일의 표를 기다리는 줄들과 맞댄다. 기다리는 줄 하나하나가 파일에서 만났는지 센다.
-fn compare_table_with(
+pub(crate) fn compare_table_with(
     b: &mut Bundle<'_>,
     header: Option<&Row<'_>>,
     body: &[Row<'_>],
@@ -710,6 +712,7 @@ fn non_empty_array(report: &Value, key: &str) -> bool {
 
 fn sheet_wanted(report: &Value, name: &str) -> bool {
     match name {
+        "FailureKinds" => kinds_wanted(report),
         "Setup" => non_null(report, "setup").is_some(),
         "Branches" => non_empty_array(report, "if_breakdown"),
         "Insights" => non_empty_array(report, "insights"),
@@ -1084,7 +1087,7 @@ fn branches_bundle(
     };
     let spec = TableSpec::new(
         &["step_id", "branch", "count"],
-        KeyRule::Pair("step_id", "branch"),
+        KeyRule::Pair("step_id", "branch", UNREAD_BRANCH),
         &table,
     );
     let mut b = Bundle::new("xlsx", BUNDLE_X_BRANCHES, basis, keep, budget);
@@ -1358,6 +1361,9 @@ pub fn compare_xlsx(
     take(sheets_bundle(book, report, basis, keep_checks, &budget));
     take(summary_bundle(book, report, basis, keep_checks, &budget));
     take(steps_bundle(book, report, basis, keep_checks, &budget));
+    if let Some(bundle) = xlsx_kinds_bundle(book, report, basis, keep_checks, &budget) {
+        take(bundle);
+    }
     if let Some(setup) = non_null(report, "setup") {
         take(setup_bundle(book, setup, basis, keep_checks, &budget));
     }

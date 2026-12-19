@@ -1320,3 +1320,179 @@ fn insights_csv_too_many_cells() {
     assert_eq!(note.as_deref(), Some(REASON_CSV_TOO_MANY_CELLS));
     assert_eq!(REASON_CSV_TOO_MANY_CELLS, "CSV 칸이 너무 많음");
 }
+
+// ---- 실패 종류 묶음 (A2) ----
+
+use handicap_verify::exports_kinds::BUNDLE_FAILURE_KINDS;
+
+/// 첫 스텝에 실패 종류 키가 있고 둘째 스텝(오류 10)은 키가 없는 리포트.
+fn kinds_report() -> serde_json::Value {
+    let mut r = report();
+    r["steps"][0]["failure_kinds"] = serde_json::json!({ "body_check": 2, "timeout": 1 });
+    r
+}
+
+const KINDS_BLOCK: &str = "\
+step_id,failure_kind,count
+01HX0000000000000000000011,body_check,2
+01HX0000000000000000000011,timeout,1
+01HX0000000000000000000012,not_recorded,
+";
+
+/// `CSV`의 스텝 표 뒤에 실패 종류 묶음 `block`을 끼운 파일.
+fn with_kinds(block: &str) -> String {
+    CSV.replacen(STAR_ROW, &format!("{STAR_ROW}\n{block}"), 1)
+}
+
+#[test]
+fn kinds_matching_pair_is_all_match() {
+    let items = run(&with_kinds(KINDS_BLOCK), &kinds_report());
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "CSV · 스텝 표와 전체 줄",
+            "CSV · 실패 종류 묶음",
+            "CSV · 준비 스텝 블록",
+            "CSV · 응답 시간 기준 줄",
+        ]
+    );
+    for i in &items {
+        assert_eq!(i.verdict, Verdict::Match, "{} {:?}", i.label, i.details);
+    }
+    // 머리글 3칸 + 줄 셋의 건수 칸.
+    assert_eq!(bundle(&items, BUNDLE_FAILURE_KINDS).cells, Some(6));
+}
+
+#[test]
+fn kinds_count_changed_is_mismatch() {
+    let csv = with_kinds(&KINDS_BLOCK.replace("body_check,2", "body_check,3"));
+    let items = run(&csv, &kinds_report());
+    let i = bundle(&items, BUNDLE_FAILURE_KINDS);
+    assert_eq!((i.verdict, i.measured), (Verdict::Mismatch, 1.0));
+    assert_eq!(
+        i.details,
+        ["01HX0000000000000000000011 · body_check · count: 파일 3, 리포트 2"]
+    );
+    assert_eq!(bundle(&items, BUNDLE_STEPS).verdict, Verdict::Match);
+}
+
+#[test]
+fn kinds_block_missing_is_mismatch() {
+    let items = run(CSV, &kinds_report());
+    let i = bundle(&items, BUNDLE_FAILURE_KINDS);
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert_eq!((i.cells, i.measured), (Some(6), 6.0));
+}
+
+#[test]
+fn kinds_not_recorded_row_missing_is_mismatch() {
+    let csv = with_kinds(&KINDS_BLOCK.replace("01HX0000000000000000000012,not_recorded,\n", ""));
+    let items = run(&csv, &kinds_report());
+    let i = bundle(&items, BUNDLE_FAILURE_KINDS);
+    assert_eq!((i.verdict, i.measured), (Verdict::Mismatch, 1.0));
+    assert_eq!(
+        i.details,
+        ["01HX0000000000000000000012 · not_recorded: 파일에 없는 줄"]
+    );
+}
+
+#[test]
+fn kinds_not_recorded_with_count_is_mismatch() {
+    let csv = with_kinds(&KINDS_BLOCK.replace("not_recorded,", "not_recorded,0"));
+    let i = bundle(&run(&csv, &kinds_report()), BUNDLE_FAILURE_KINDS).clone();
+    assert_eq!((i.verdict, i.measured), (Verdict::Mismatch, 1.0));
+}
+
+#[test]
+fn kinds_row_not_in_report_is_mismatch() {
+    let csv = with_kinds(&format!("{KINDS_BLOCK}01HX0000000000000000000011,dns,1\n"));
+    let items = run(&csv, &kinds_report());
+    let i = bundle(&items, BUNDLE_FAILURE_KINDS);
+    assert_eq!((i.verdict, i.measured), (Verdict::Mismatch, 1.0));
+    assert_eq!(
+        i.details,
+        ["01HX0000000000000000000011 · dns: 리포트에 없는 줄"]
+    );
+}
+
+#[test]
+fn kinds_row_twice_is_mismatch() {
+    let csv = with_kinds(&format!(
+        "{KINDS_BLOCK}01HX0000000000000000000011,timeout,1\n"
+    ));
+    let i = bundle(&run(&csv, &kinds_report()), BUNDLE_FAILURE_KINDS).clone();
+    assert_eq!((i.verdict, i.measured), (Verdict::Mismatch, 1.0));
+}
+
+#[test]
+fn kinds_header_renamed_is_mismatch() {
+    let csv = with_kinds(&KINDS_BLOCK.replace("failure_kind,count", "failure_kind,n"));
+    let i = bundle(&run(&csv, &kinds_report()), BUNDLE_FAILURE_KINDS).clone();
+    assert_eq!(i.verdict, Verdict::Mismatch);
+}
+
+#[test]
+fn kinds_header_only_when_no_errors_is_match() {
+    let mut r = report();
+    r["steps"][0]["failure_kinds"] = serde_json::json!({});
+    r["steps"][1]["failure_kinds"] = serde_json::json!({});
+    let items = run(&with_kinds("step_id,failure_kind,count\n"), &r);
+    let i = bundle(&items, BUNDLE_FAILURE_KINDS);
+    assert_eq!((i.verdict, i.cells), (Verdict::Match, Some(3)));
+}
+
+#[test]
+fn old_report_without_kinds_has_no_kinds_line() {
+    let items = run(CSV, &report());
+    assert!(
+        items
+            .iter()
+            .all(|i| i.label != format!("CSV · {BUNDLE_FAILURE_KINDS}"))
+    );
+    // 옛 run 리포트에 묶음이 붙은 파일: 묶음 네 줄이 스텝 표의 모르는 줄이다.
+    let items = run(&with_kinds(KINDS_BLOCK), &report());
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!((i.verdict, i.measured), (Verdict::Mismatch, 4.0));
+}
+
+#[test]
+fn kinds_not_an_object_is_one_line() {
+    for bad in [
+        serde_json::json!(null),
+        serde_json::json!("x"),
+        serde_json::json!([1]),
+    ] {
+        let mut r = kinds_report();
+        r["steps"][1]["failure_kinds"] = bad.clone();
+        let items = run(&with_kinds(KINDS_BLOCK), &r);
+        let i = bundle(&items, BUNDLE_FAILURE_KINDS);
+        assert_eq!(i.verdict, Verdict::Mismatch, "{bad}");
+        assert!(i.measured.is_nan(), "{bad}");
+        assert_eq!(i.cells, Some(0), "{bad}");
+        assert_eq!(
+            i.note.as_deref(),
+            Some("리포트의 failure_kinds를 읽지 못함")
+        );
+    }
+}
+
+#[test]
+fn kinds_count_not_an_integer_never_matches() {
+    let mut r = kinds_report();
+    r["steps"][0]["failure_kinds"]["timeout"] = serde_json::json!("1");
+    let i = bundle(&run(&with_kinds(KINDS_BLOCK), &r), BUNDLE_FAILURE_KINDS).clone();
+    assert_eq!((i.verdict, i.measured), (Verdict::Mismatch, 1.0));
+}
+
+#[test]
+fn kinds_report_steps_over_the_cap_are_one_line() {
+    let (mut r, csv) = many_steps(MAX_REPORT_STEPS + 1);
+    r["steps"][0]["failure_kinds"] = serde_json::json!({});
+    let out = compare_csv(&rows(&csv), &r, "", false, true);
+    let i = bundle(&out.items, BUNDLE_FAILURE_KINDS);
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.note.as_deref(), Some("리포트의 스텝 줄이 너무 많음"));
+    assert_eq!(i.cells, Some(0));
+}

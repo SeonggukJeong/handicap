@@ -45,9 +45,10 @@ pub struct XBook {
     pub sheets: BTreeMap<String, XSheet>,
 }
 
-pub const READ_SHEETS: [&str; 8] = [
+pub const READ_SHEETS: [&str; 9] = [
     "Summary",
     "Steps",
+    "FailureKinds",
     "Setup",
     "Windows",
     "Status",

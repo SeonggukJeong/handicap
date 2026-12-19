@@ -1003,14 +1003,22 @@ pub fn compare_csv(
         .filter(|v| !v.is_null())
         .map(|l| l.get("selected").and_then(Value::as_str));
 
+    let kinds_wanted = crate::exports_kinds::kinds_wanted(report);
+    let mut kinds_block: Option<&[Vec<String>]> = None;
     let mut setup_block: Option<(usize, &[Vec<String>])> = None;
     let mut latency_row: Option<&[String]> = None;
     // 파일의 블록 순서(`n`)와 함께 모르는 줄들을 모은다.
     let mut unknown: Vec<(usize, &[String])> = Vec::new();
     for (n, blk) in blocks.iter().copied().enumerate().skip(1) {
         let first = blk.first().and_then(|r| r.first()).map(String::as_str);
+        let kinds_head = blk.first().is_some_and(|h| {
+            h.first().map(String::as_str) == Some("step_id")
+                && h.get(1).map(String::as_str) == Some("failure_kind")
+        });
         if first == Some("setup_ok") && setup_wanted && setup_block.is_none() {
             setup_block = Some((n, blk));
+        } else if kinds_head && kinds_wanted && kinds_block.is_none() {
+            kinds_block = Some(blk);
         } else if blk.len() == 1
             && first == Some("latency_basis")
             && latency_want.is_some()
@@ -1061,6 +1069,11 @@ pub fn compare_csv(
             header_index(head)
         }
     };
+    if let Some(bundle) =
+        crate::exports_kinds::csv_kinds_bundle(kinds_block, report, basis, keep_checks, &budget)
+    {
+        take(bundle);
+    }
     if setup_over {
         take((
             no_rows_item("CSV", basis, BUNDLE_SETUP, REPORT_STEPS_TOO_MANY),

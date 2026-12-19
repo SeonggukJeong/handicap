@@ -346,7 +346,7 @@ fn cell_text_shapes() {
 fn matching_first_bundles() {
     let items = run(&book(), &report());
     for (name, cells) in [
-        (BUNDLE_SHEETS, 9),
+        (BUNDLE_SHEETS, 10),
         (BUNDLE_X_SUMMARY, 25),
         (BUNDLE_X_STEPS, 33),
         (BUNDLE_X_OTHER, 47),
@@ -995,7 +995,7 @@ fn matching_pair_is_all_match() {
     assert_eq!(
         got,
         [
-            ("XLSX · 시트 구성", Some(9)),
+            ("XLSX · 시트 구성", Some(10)),
             ("XLSX · 요약 시트", Some(25)),
             ("XLSX · 스텝 시트", Some(33)),
             ("XLSX · 준비 스텝 시트", Some(11)),
@@ -1017,7 +1017,7 @@ fn matching_pair_is_all_match() {
         false,
         true,
     );
-    assert_eq!(c.checks.len(), 9 + 25 + 33 + 11 + 21 + 2 + 2 + 47);
+    assert_eq!(c.checks.len(), 10 + 25 + 33 + 11 + 21 + 2 + 2 + 47);
     assert!(c.checks.iter().all(|c| c.same));
 }
 
@@ -1791,4 +1791,217 @@ fn status_code_with_a_separator_never_equals() {
     r["setup"]["steps"][0]["status_counts"] = json!({ "0, 1": 1 });
     let (m, _) = bad(&with("Setup", (5, 7), t("0, 1: 1")), &r, BUNDLE_X_SETUP);
     assert_eq!(m, 1.0);
+}
+
+// ---- 실패 종류 시트 (A2) ----
+
+use handicap_verify::exports_kinds::BUNDLE_X_FAILURE_KINDS;
+
+/// 첫 스텝에 실패 종류 키가 있고 둘째 스텝(오류 10)은 키가 없는 리포트.
+fn kinds_report() -> Value {
+    let mut r = report();
+    r["steps"][0]["failure_kinds"] = json!({ "body_check": 2, "timeout": 1 });
+    r
+}
+
+fn kinds_rows() -> Vec<Vec<C>> {
+    vec![
+        head(&["step_id", "name", "failure_kind", "label", "count"]),
+        vec![
+            t(S11),
+            t("주문"),
+            t("body_check"),
+            t("본문 검사 실패"),
+            n(2.0),
+        ],
+        vec![t(S11), t("주문"), t("timeout"), t("요청 타임아웃"), n(1.0)],
+        vec![t(S12), E, t("not_recorded"), t("기록 없음"), E],
+    ]
+}
+
+/// `book()`의 `Steps` 뒤에 `FailureKinds` 시트(`rows`)를 넣은 책.
+fn kinds_book_of(rows: Vec<Vec<C>>) -> XBook {
+    let mut bk = book();
+    bk.names.insert(2, "FailureKinds".to_string());
+    bk.sheets
+        .insert("FailureKinds".to_string(), XSheet::from_rows(rows));
+    bk
+}
+
+fn kinds_book() -> XBook {
+    kinds_book_of(kinds_rows())
+}
+
+/// `kinds_book()`의 `FailureKinds` 칸 하나를 바꾼 책. `cell`이 None이면 그 칸을 지운다.
+fn kinds_with(pos: (u32, u32), cell: C) -> XBook {
+    let mut bk = kinds_book();
+    let s = bk.sheets.get_mut("FailureKinds").unwrap();
+    match cell {
+        Some(c) => {
+            s.cells.insert(pos, c);
+        }
+        None => {
+            assert!(s.cells.remove(&pos).is_some(), "지울 칸이 없다: {pos:?}");
+        }
+    }
+    bk
+}
+
+#[test]
+fn kinds_sheet_matching_pair_is_all_match() {
+    let items = run(&kinds_book(), &kinds_report());
+    let got: Vec<(&str, Option<u64>)> = items.iter().map(|i| (i.label.as_str(), i.cells)).collect();
+    assert_eq!(
+        got,
+        [
+            ("XLSX · 시트 구성", Some(10)),
+            ("XLSX · 요약 시트", Some(25)),
+            ("XLSX · 스텝 시트", Some(33)),
+            ("XLSX · 실패 종류 시트", Some(8)),
+            ("XLSX · 준비 스텝 시트", Some(11)),
+            ("XLSX · 초별 값 시트", Some(21)),
+            ("XLSX · 상태 코드 시트", Some(2)),
+            ("XLSX · 분기 시트", Some(2)),
+            ("XLSX · 다른 기준 시트", Some(47)),
+        ]
+    );
+    for i in &items {
+        assert_eq!(i.verdict, Verdict::Match, "{} {:?}", i.label, i.details);
+    }
+}
+
+#[test]
+fn kinds_sheet_count_changed_is_mismatch() {
+    let (m, d) = bad(
+        &kinds_with((1, 4), n(3.0)),
+        &kinds_report(),
+        BUNDLE_X_FAILURE_KINDS,
+    );
+    assert_eq!(m, 1.0);
+    assert_eq!(d, [format!("{S11} · body_check · count: 파일 3, 리포트 2")]);
+}
+
+#[test]
+fn kinds_sheet_count_as_text_is_mismatch() {
+    let (m, _) = bad(
+        &kinds_with((1, 4), t("2")),
+        &kinds_report(),
+        BUNDLE_X_FAILURE_KINDS,
+    );
+    assert_eq!(m, 1.0);
+}
+
+#[test]
+fn kinds_sheet_missing_is_mismatch() {
+    let items = run(&book(), &kinds_report());
+    let i = bundle(&items, BUNDLE_X_FAILURE_KINDS);
+    assert_eq!(
+        (i.verdict, i.measured, i.cells),
+        (Verdict::Mismatch, 8.0, Some(8))
+    );
+    let s = bundle(&items, BUNDLE_SHEETS);
+    assert_eq!((s.verdict, s.measured), (Verdict::Mismatch, 1.0));
+}
+
+#[test]
+fn kinds_sheet_not_recorded_row_missing_is_mismatch() {
+    let mut rows = kinds_rows();
+    rows.pop();
+    let (m, d) = bad(
+        &kinds_book_of(rows),
+        &kinds_report(),
+        BUNDLE_X_FAILURE_KINDS,
+    );
+    assert_eq!(m, 1.0);
+    assert_eq!(d, [format!("{S12} · not_recorded: 파일에 없는 줄")]);
+}
+
+#[test]
+fn kinds_sheet_not_recorded_with_count_is_mismatch() {
+    let (m, _) = bad(
+        &kinds_with((3, 4), n(0.0)),
+        &kinds_report(),
+        BUNDLE_X_FAILURE_KINDS,
+    );
+    assert_eq!(m, 1.0);
+}
+
+#[test]
+fn kinds_sheet_row_not_in_report_is_mismatch() {
+    let mut rows = kinds_rows();
+    rows.push(vec![t(S11), E, t("dns"), E, n(1.0)]);
+    let (m, d) = bad(
+        &kinds_book_of(rows),
+        &kinds_report(),
+        BUNDLE_X_FAILURE_KINDS,
+    );
+    assert_eq!(m, 1.0);
+    assert_eq!(d, [format!("{S11} · dns: 리포트에 없는 줄")]);
+}
+
+#[test]
+fn kinds_sheet_header_swapped_is_mismatch() {
+    let bk = kinds_with((0, 1), t("label"));
+    let bk = {
+        let mut bk = bk;
+        let s = bk.sheets.get_mut("FailureKinds").unwrap();
+        s.cells.insert((0, 3), XCell::Text("name".to_string()));
+        bk
+    };
+    let (m, _) = bad(&bk, &kinds_report(), BUNDLE_X_FAILURE_KINDS);
+    assert_eq!(m, 2.0);
+}
+
+#[test]
+fn kinds_sheet_name_and_label_are_not_compared() {
+    let bk = kinds_with((1, 1), t("다른 이름"));
+    let bk = {
+        let mut bk = bk;
+        let s = bk.sheets.get_mut("FailureKinds").unwrap();
+        s.cells.insert((2, 3), XCell::Text("다른 낱말".to_string()));
+        s.cells.remove(&(1, 3));
+        bk
+    };
+    let (m, d) = bad(&bk, &kinds_report(), BUNDLE_X_FAILURE_KINDS);
+    assert_eq!(m, 0.0, "{d:?}");
+}
+
+#[test]
+fn kinds_sheet_header_only_when_no_errors_is_match() {
+    let mut r = report();
+    r["steps"][0]["failure_kinds"] = json!({});
+    r["steps"][1]["failure_kinds"] = json!({});
+    let items = run(&kinds_book_of(vec![kinds_rows().remove(0)]), &r);
+    let i = bundle(&items, BUNDLE_X_FAILURE_KINDS);
+    assert_eq!((i.verdict, i.cells), (Verdict::Match, Some(5)));
+}
+
+#[test]
+fn old_report_without_kinds_has_no_kinds_sheet_line() {
+    let items = run(&book(), &report());
+    assert!(
+        items
+            .iter()
+            .all(|i| i.label != format!("XLSX · {BUNDLE_X_FAILURE_KINDS}"))
+    );
+    // 옛 run 리포트에 시트가 붙은 파일: 시트 구성만 어긋난다.
+    let items = run(&kinds_book(), &report());
+    let s = bundle(&items, BUNDLE_SHEETS);
+    assert_eq!((s.verdict, s.measured), (Verdict::Mismatch, 1.0));
+    assert_eq!(s.details, ["FailureKinds · 있음: 파일 true, 리포트 false"]);
+}
+
+#[test]
+fn kinds_sheet_not_an_object_is_one_line() {
+    let mut r = kinds_report();
+    r["steps"][1]["failure_kinds"] = json!(null);
+    let items = run(&kinds_book(), &r);
+    let i = bundle(&items, BUNDLE_X_FAILURE_KINDS);
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.cells, Some(0));
+    assert_eq!(
+        i.note.as_deref(),
+        Some("리포트의 failure_kinds를 읽지 못함")
+    );
 }
