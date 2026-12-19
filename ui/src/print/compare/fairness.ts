@@ -393,6 +393,15 @@ function assertDiff(no: string, prev: StepFacts, s: StepFacts, rules: Rules): St
   return null;
 }
 
+/**
+ * 본문 검사가 같은지 견주는 글자: 줄 글자 + (줄이 있으면) 응답 글자 인코딩. 인코딩은 본문 검사 줄의
+ * 판정을 바꾸지만, 줄이 없으면 미리 실행 화면 글자만 바꾸고 run 결과는 그대로다(A3).
+ */
+function bodyIdentity(s: StepFacts): string {
+  if (s.bodyKeys.length === 0) return "";
+  return [...s.bodyKeys, `response_charset:${s.responseCharset}`].join("\n");
+}
+
 function stepDiffs(before: StepFacts[], after: StepFacts[], rules: Rules): StepDiff[] {
   const out: StepDiff[] = [];
   const bIdx = new Map(before.map((s, i) => [s.id, i]));
@@ -419,7 +428,7 @@ function stepDiffs(before: StepFacts[], after: StepFacts[], rules: Rules): StepD
     }
     const ad = assertDiff(no, prev, s, rules);
     if (ad) out.push(ad);
-    if (prev.bodyKeys.join("\n") !== s.bodyKeys.join("\n")) {
+    if (bodyIdentity(prev) !== bodyIdentity(s)) {
       out.push({ kind: "assert", text: F.bodyChanged(no) });
     }
     if (!prev.fallibleExtract && s.fallibleExtract) {
@@ -437,7 +446,7 @@ function setupBodyDiffs(before: StepFacts[], after: StepFacts[]): StepDiff[] {
   const out: StepDiff[] = [];
   after.forEach((s, i) => {
     const prev = bIdx.get(s.id);
-    if (prev && prev.bodyKeys.join("\n") !== s.bodyKeys.join("\n")) {
+    if (prev && bodyIdentity(prev) !== bodyIdentity(s)) {
       out.push({ kind: "assert", text: F.setupBodyChanged(stepNo(i)) });
     }
   });

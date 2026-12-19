@@ -18,6 +18,7 @@ const step = (url: string): StepFacts => ({
   fallibleExtract: false,
   bodyChecks: 0,
   bodyKeys: [],
+  responseCharset: "auto",
 });
 
 describe("hostOf", () => {

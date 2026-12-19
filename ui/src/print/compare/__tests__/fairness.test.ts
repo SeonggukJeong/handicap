@@ -631,6 +631,42 @@ describe("본문 검사 차이", () => {
   it("두 run 모두 규칙 1이어도 안내된다", () => {
     expect(text(yml([A]), yml([B]), 1, 1).line).toBe("1곳 다름: ①의 본문 검사 바뀜");
   });
+  describe("응답 글자 인코딩 (A3)", () => {
+    /** 스텝 `s1`에 `response_charset`을 단다(없으면 자동). */
+    const withCs = (y: string, cs?: string) =>
+      cs ? y.replace('    name: "a"\n', `    name: "a"\n    response_charset: ${cs}\n`) : y;
+    it("본문 줄이 있는 스텝은 인코딩만 바뀌어도 본문 검사 바뀜", () => {
+      expect(withCs(yml([A]), "euc-kr")).toContain("response_charset: euc-kr");
+      expect(text(yml([A]), withCs(yml([A]), "euc-kr")).line).toBe("1곳 다름: ①의 본문 검사 바뀜");
+      expect(text(withCs(yml([A]), "utf-8"), withCs(yml([A]), "euc-kr")).line).toBe(
+        "1곳 다름: ①의 본문 검사 바뀜",
+      );
+      expect(text(withCs(yml([A]), "euc-kr"), withCs(yml([A]), "euc-kr")).same).toBe(true);
+    });
+    it("다른 스텝 차이가 함께 있어도 본문 검사 바뀜이 빠지지 않는다", () => {
+      const moved = withCs(yml([A]), "euc-kr").replace(
+        'url: "https://x/s1"',
+        'url: "https://x/s9"',
+      );
+      // 요청 바뀜 + 본문 검사 바뀜 = 2곳(본문 검사를 못 보면 「1곳 다름」).
+      expect(text(yml([A]), moved).line).toBe("2곳 다름: ① 요청(방식·주소) 바뀜 외 1곳");
+    });
+    it("본문 줄이 없는 스텝의 인코딩은 본문 검사 바뀜이 아니다", () => {
+      const l = text(yml([]), withCs(yml([]), "euc-kr")).line;
+      expect(l).not.toContain("본문 검사");
+    });
+    it("준비 스텝도 본문 줄이 있으면 인코딩만 바뀌어도 안내된다", () => {
+      const setupCs = (cs?: string) =>
+        `version: 1\nname: "n"\nsetup:\n  steps:\n    - id: "p1"\n      type: http\n      name: "로그인"\n${
+          cs ? `      response_charset: ${cs}\n` : ""
+        }      request:\n        method: POST\n        url: "https://x/login"\n      assert:\n        - body: ${A}\n` +
+        yml([]).replace(/^version: 1\nname: "n"\n/, "");
+      expect(text(setupCs(), setupCs("euc-kr")).line).toBe(
+        "1곳 다름: 준비 스텝 ①의 본문 검사 바뀜",
+      );
+      expect(text(setupCs("euc-kr"), setupCs("euc-kr")).same).toBe(true);
+    });
+  });
 });
 
 describe("검사 방식 차이 (R28)", () => {

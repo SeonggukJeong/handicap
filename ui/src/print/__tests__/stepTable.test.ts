@@ -34,6 +34,7 @@ const sf = (id: string, over: Partial<StepFacts> = {}): StepFacts => ({
   fallibleExtract: false,
   bodyChecks: 0,
   bodyKeys: [],
+  responseCharset: "auto",
   ...over,
 });
 

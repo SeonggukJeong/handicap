@@ -14,6 +14,8 @@ export type StepFacts = {
   bodyChecks: number;
   /** 본문 검사 줄마다 판정이 같으면 같은 글자(키 순서·꺼진 옵션·숫자/글자 표기 무관), 정렬됨 — 비교 안내용. */
   bodyKeys: string[];
+  /** 스텝의 `response_charset` 적힌 그대로, 없으면 "auto" — 본문 검사 줄의 판정을 바꾼다(A3, 비교 안내용). */
+  responseCharset: string;
 };
 
 export type ScenarioFacts =
@@ -88,6 +90,10 @@ function factsOf(s: Obj, request: Obj): StepFacts {
     fallibleExtract,
     bodyChecks: bodyKeys.length,
     bodyKeys: bodyKeys.sort(),
+    responseCharset:
+      s.response_charset === undefined || s.response_charset === null
+        ? "auto"
+        : String(s.response_charset),
   };
 }
 

@@ -33,6 +33,7 @@ const facts = (id: string, name: string, method = "POST", url = "/api/x"): StepF
   fallibleExtract: false,
   bodyChecks: 0,
   bodyKeys: [],
+  responseCharset: "auto",
 });
 
 const TAIL_CLOSED =
