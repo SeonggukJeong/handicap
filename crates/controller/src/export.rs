@@ -5549,6 +5549,7 @@ steps:
         let cut: String = long.chars().take(32_767).collect();
         let mut r = report_with_setup();
         r.steps[0].step_id = long.clone();
+        r.steps[0].failure_kinds = Some(BTreeMap::from([("timeout".to_string(), 1)]));
         r.setup.as_mut().unwrap().steps[0].step_id = long.clone();
         r.windows = vec![ReportWindow {
             n: 0,
@@ -5574,7 +5575,14 @@ steps:
         ins.step_id = Some(long.clone());
         r.insights = vec![ins];
         let mut rd = read_xlsx(report_to_xlsx(&r, None));
-        for sheet in ["Steps", "Windows", "Branches", "Insights", "Setup"] {
+        for sheet in [
+            "Steps",
+            "FailureKinds",
+            "Windows",
+            "Branches",
+            "Insights",
+            "Setup",
+        ] {
             let ws = rd.worksheet_range(sheet).unwrap();
             assert!(
                 ws.cells().any(|(_, _, v)| v == &Data::String(cut.clone())),
@@ -6132,11 +6140,27 @@ steps:
     #[test]
     fn xlsx_failure_kinds_sheet_header_only_and_unreadable_yaml() {
         use calamine::{Data, Reader};
+        // 오류 0인 run: 머리 줄만.
         let r = report_with_steps(vec![kind_step("a", 0, kinds_of(&[]))]);
         let mut wb = read_xlsx(report_to_xlsx(&r, None));
         let ws = wb.worksheet_range("FailureKinds").unwrap();
         assert_eq!(cell(&ws, 0, 4), Some(&Data::String("count".into())));
         assert!(is_blank(cell(&ws, 1, 0)));
+        // 시나리오를 못 읽으면 이름 칸만 비고 나머지 칸은 찬다.
+        let mut r = report_with_steps(vec![
+            kind_step("a", 0, kinds_of(&[])),
+            kind_step("b", 2, kinds_of(&[("timeout", 2)])),
+        ]);
+        r.scenario_yaml = "steps: [".into();
+        assert!(handicap_engine::Scenario::from_yaml(&r.scenario_yaml).is_err());
+        let mut wb = read_xlsx(report_to_xlsx(&r, None));
+        let ws = wb.worksheet_range("FailureKinds").unwrap();
+        assert_eq!(cell(&ws, 1, 0), Some(&Data::String("b".into())));
+        assert!(is_blank(cell(&ws, 1, 1)));
+        assert_eq!(cell(&ws, 1, 2), Some(&Data::String("timeout".into())));
+        assert_eq!(cell(&ws, 1, 3), Some(&Data::String("요청 타임아웃".into())));
+        assert_eq!(cell(&ws, 1, 4), Some(&Data::Float(2.0)));
+        assert!(is_blank(cell(&ws, 2, 0)));
     }
 
     #[test]

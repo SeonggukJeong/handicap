@@ -1496,3 +1496,20 @@ fn kinds_report_steps_over_the_cap_are_one_line() {
     assert_eq!(i.note.as_deref(), Some("리포트의 스텝 줄이 너무 많음"));
     assert_eq!(i.cells, Some(0));
 }
+
+#[test]
+fn kinds_rows_over_the_cap_are_one_line() {
+    use handicap_verify::exports_xlsx::MAX_REPORT_WINDOWS;
+    let mut r = kinds_report();
+    let many: serde_json::Map<String, serde_json::Value> = (0..=MAX_REPORT_WINDOWS)
+        .map(|i| (format!("k{i}"), serde_json::json!(1)))
+        .collect();
+    r["steps"][0]["failure_kinds"] = serde_json::Value::Object(many);
+    let out = compare_csv(&rows(&with_kinds(KINDS_BLOCK)), &r, "", false, true);
+    let i = bundle(&out.items, BUNDLE_FAILURE_KINDS);
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured.is_nan());
+    assert_eq!(i.cells, Some(0));
+    assert_eq!(i.note.as_deref(), Some("리포트의 실패 종류 줄이 너무 많음"));
+    assert!(out.checks.iter().all(|c| c.bundle != BUNDLE_FAILURE_KINDS));
+}

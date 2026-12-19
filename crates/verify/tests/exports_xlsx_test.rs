@@ -2005,3 +2005,17 @@ fn kinds_sheet_not_an_object_is_one_line() {
         Some("리포트의 failure_kinds를 읽지 못함")
     );
 }
+
+/// 맞대는 시트는 모두 읽어야 한다 — `KNOWN_SHEETS`에 넣고 `READ_SHEETS`에 빠뜨리면 실제 파일에서
+/// 「시트: 파일에 없음」이 난다(`XBook`을 손으로 만드는 이 파일의 다른 테스트로는 안 보인다).
+/// `Stairs`만 예외다: `compare_xlsx`는 그 시트의 있고 없음만 본다(`sheet_wanted`의 "Stairs" 갈래, 묶음 없음).
+#[test]
+fn every_compared_sheet_is_read() {
+    use handicap_verify::exports_xlsx::KNOWN_SHEETS;
+    use handicap_verify::xlsx_read::READ_SHEETS;
+    for name in KNOWN_SHEETS.iter().filter(|n| **n != "Stairs") {
+        assert!(READ_SHEETS.contains(name), "READ_SHEETS에 {name}가 없다");
+    }
+    assert!(!READ_SHEETS.contains(&"Stairs"));
+    assert_eq!(READ_SHEETS.len(), KNOWN_SHEETS.len() - 1);
+}

@@ -202,7 +202,7 @@ setup_ok,setup_failed,setup_interrupted
 <p class="mt-1 text-xs text-slate-500">오류 0인 스텝은 줄이 없다. 묶음 자리 = 스텝 표 바로 뒤(준비 스텝·응답 시간 기준 묶음보다 앞). 오류가 하나도 없는 run이면 머리 줄만.</p>
 <pre class="csv mt-3">step_id,failure_kind,count
 01JORDERS…,not_recorded,</pre>
-<p class="mt-1 text-xs text-slate-500">옛 run: 오류가 있는 스텝마다 <code>not_recorded</code>, 건수 칸 비움.</p>
+<p class="mt-1 text-xs text-slate-500">새 run에서 실패 종류 기록이 없는 스텝(예: 옛 부하기가 섞임)은 오류가 있으면 <code>not_recorded</code> 한 줄, 건수 칸 비움. 옛 run(어느 스텝에도 기록이 없음)은 이 묶음이 없다 — 파일이 바이트 그대로.</p>
 </div>
 <div><p class="mb-1 text-xs font-semibold text-slate-500">report.xlsx — 새 시트 <code>FailureKinds</code></p>
 <table class="min-w-full border border-slate-300 bg-white text-xs">
@@ -213,7 +213,7 @@ setup_ok,setup_failed,setup_interrupted
 <tr><td class="border border-slate-300 px-2 py-1 font-mono">01JPAY…</td><td class="border border-slate-300 px-2 py-1">결제</td><td class="border border-slate-300 px-2 py-1 font-mono">timeout</td><td class="border border-slate-300 px-2 py-1">요청 타임아웃</td><td class="border border-slate-300 px-2 py-1 text-right">20</td></tr>
 <tr><td class="border border-slate-300 px-2 py-1 text-slate-400" colspan="5">…</td></tr>
 </tbody></table>
-<p class="mt-1 text-xs text-slate-500">사람이 여는 파일이라 화면 낱말(<code>label</code>)과 스텝 이름을 곁에 둔다(지금 <code>Setup</code> 시트의 <code>name</code> 열과 같은 생각). 숫자 칸은 수로 저장. 실패가 하나도 없는 run은 머리 줄만, 옛 run은 <code>not_recorded</code> 줄(건수 칸 비움).</p>
+<p class="mt-1 text-xs text-slate-500">사람이 여는 파일이라 화면 낱말(<code>label</code>)과 스텝 이름을 곁에 둔다(지금 <code>Setup</code> 시트의 <code>name</code> 열과 같은 생각). 숫자 칸은 수로 저장. 실패가 하나도 없는 run은 머리 줄만, 새 run에서 기록이 없는 스텝은 <code>not_recorded</code> 줄(건수 칸 비움), 옛 run은 이 시트가 없다.</p>
 </div>
 </div>
 </section>
