@@ -252,3 +252,19 @@ fn checks_body_field_is_12() {
     };
     assert_eq!(on.encode_to_vec(), [0x60, 0x01]);
 }
+
+/// `Register.decodes_charset`(13, 응답 글자 인코딩 자동 판단): 기본값이면 와이어에 나가지 않고,
+/// 칸이 없는 옛 바이트는 false, 켜면 태그 0x68(= 13 << 3).
+#[test]
+fn decodes_charset_field_is_13() {
+    use handicap_proto::v1::Register;
+
+    let old_reg = Register::decode([0x0a, 0x01, b'w'].as_slice()).unwrap();
+    assert!(!old_reg.decodes_charset);
+    assert!(Register::default().encode_to_vec().is_empty());
+    let on = Register {
+        decodes_charset: true,
+        ..Default::default()
+    };
+    assert_eq!(on.encode_to_vec(), [0x68, 0x01]);
+}

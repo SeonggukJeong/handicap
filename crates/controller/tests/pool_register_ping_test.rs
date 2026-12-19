@@ -54,6 +54,7 @@ async fn first_message(token: &str) -> ServerMessage {
             reports_through: false,
             accepts_setup_bundles: false,
             checks_body: false,
+            decodes_charset: false,
         })),
     })
     .await

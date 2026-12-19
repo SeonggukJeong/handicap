@@ -3250,6 +3250,40 @@ steps:
         assert_eq!(body, SERVER_BODY);
     }
 
+    #[tokio::test]
+    async fn record_body_decoded_on_euc_kr_body_check_failure() {
+        use super::super::record::build_record_body;
+        let (bytes, _, _) = encoding_rs::EUC_KR.encode("오류 발생");
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/html; charset=euc-kr")
+                    .set_body_bytes(bytes.into_owned()),
+            )
+            .mount(&server)
+            .await;
+        let (db, id) = db_with(&yaml_body_check(
+            &format!("{}/a", server.uri()),
+            r#"body: { op: not_contains, value: "오류" }"#,
+        ))
+        .await;
+        let p = PanelConfig {
+            scenario_id: id,
+            ..PanelConfig::default()
+        };
+        let (trace, r) = run_check(&db, &p).await;
+        assert_eq!(r.reason.as_deref(), Some("본문 검사 실패"));
+        let rec = build_record_body(trace, 1024);
+        let body = &rec.trace.as_ref().unwrap().steps[0]
+            .response
+            .as_ref()
+            .unwrap()
+            .body;
+        assert_eq!(body, "오류 발생");
+        assert!(rec.clipped.is_empty());
+    }
+
     #[test]
     fn reference_parse_finite_matches_config() {
         for s in EQ_TEXTS.iter().chain(EQ_BODY_VALUES) {

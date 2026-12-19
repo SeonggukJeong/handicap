@@ -202,6 +202,7 @@ fn register_message(
         reports_through: true,
         accepts_setup_bundles: true,
         checks_body: true,
+        decodes_charset: true,
     }
 }
 
@@ -1091,6 +1092,14 @@ mod setup_bundle_tests {
         assert!(r.checks_body);
         let idle = register_message("w", "", 1, "", "h", true);
         assert!(idle.checks_body);
+    }
+
+    #[test]
+    fn register_announces_decodes_charset() {
+        let r = register_message("w", "r", 1, "", "h", false);
+        assert!(r.decodes_charset);
+        let idle = register_message("w", "", 1, "", "h", true);
+        assert!(idle.decodes_charset);
     }
 
     /// 이벤트의 이름·필드를 모두 글자로 모으는 subscriber.

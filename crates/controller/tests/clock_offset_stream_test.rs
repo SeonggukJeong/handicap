@@ -102,6 +102,7 @@ impl HandWorker {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await

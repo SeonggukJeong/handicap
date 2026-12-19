@@ -110,11 +110,15 @@ pub struct PendingAssignment {
     /// (`Register.checks_body` 거짓)는 부하 전에 막는다. 준비를 컨트롤러가 나눠 실행하는 run의
     /// 준비 스텝은 부하기로 가지 않으므로 세지 않는다(`api::runs::build_launch`가 정한다).
     pub checks_body: bool,
+    /// 부하기로 가는 스텝에 응답 글자 인코딩이 걸린 게 있다(본문 검사 줄 또는 `response_charset`) —
+    /// 자동 판단을 모르는 옛 부하기(`Register.decodes_charset` 거짓)는 부하 전에 막는다.
+    /// `checks_body`와 같은 규칙으로 준비 스텝을 센다(`api::runs::build_launch`).
+    pub decodes_charset: bool,
 }
 
 pub(crate) type WorkerTx = tokio::sync::mpsc::Sender<Result<ServerMessage, Status>>;
 
-/// 부하기가 `Register`에 실어 알리는 능력 여섯. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
+/// 부하기가 `Register`에 실어 알리는 능력 일곱. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerCaps {
     pub records_body: bool,
@@ -123,6 +127,7 @@ pub struct WorkerCaps {
     pub reports_through: bool,
     pub accepts_setup_bundles: bool,
     pub checks_body: bool,
+    pub decodes_charset: bool,
 }
 
 impl WorkerCaps {
@@ -134,6 +139,7 @@ impl WorkerCaps {
         reports_through: true,
         accepts_setup_bundles: true,
         checks_body: true,
+        decodes_charset: true,
     };
 }
 
@@ -213,6 +219,9 @@ struct PoolEntry {
     /// `Register.checks_body`: the worker judges response body check lines. `false` = an
     /// older worker build; a run whose worker-bound steps have body checks must not reserve it.
     checks_body: bool,
+    /// `Register.decodes_charset`: the worker applies the response charset choice (A3).
+    /// `false` = an older worker build; a run whose worker-bound steps need it must not reserve it.
+    decodes_charset: bool,
     /// Clock samples this registration's stream accepted (last `clock::RING`), for the
     /// assignment to pick the best fresh one. Cleared on every re-register (new generation).
     clock_samples: VecDeque<clock::ClockSample>,
@@ -890,6 +899,7 @@ impl CoordinatorState {
             reports_through,
             accepts_setup_bundles,
             checks_body,
+            decodes_charset,
         } = caps;
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
@@ -931,6 +941,7 @@ impl CoordinatorState {
                 e.reports_through = reports_through;
                 e.accepts_setup_bundles = accepts_setup_bundles;
                 e.checks_body = checks_body;
+                e.decodes_charset = decodes_charset;
                 e.clock_samples.clear();
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
@@ -960,6 +971,7 @@ impl CoordinatorState {
                         reports_through,
                         accepts_setup_bundles,
                         checks_body,
+                        decodes_charset,
                         clock_samples: VecDeque::with_capacity(clock::RING),
                     },
                 );
@@ -1217,6 +1229,20 @@ impl CoordinatorState {
         let mut out: Vec<String> = ids
             .iter()
             .filter(|id| g.entries.get(*id).is_some_and(|e| !e.accepts_setup_bundles))
+            .cloned()
+            .collect();
+        drop(g);
+        out.sort();
+        out
+    }
+
+    /// Of the given pool worker ids, those registered without `decodes_charset`, sorted.
+    /// Ids not in the pool are skipped.
+    pub async fn pool_workers_without_charset(&self, ids: &[String]) -> Vec<String> {
+        let g = self.pool.lock().await;
+        let mut out: Vec<String> = ids
+            .iter()
+            .filter(|id| g.entries.get(*id).is_some_and(|e| !e.decodes_charset))
             .cloned()
             .collect();
         drop(g);
@@ -2238,7 +2264,10 @@ impl CoordinatorState {
     /// measures 「본문 다 받을 때까지」 and the worker does not (`records_body == false`), or the
     /// run hands out setup bundles and the worker cannot take them
     /// (`accepts_setup_bundles == false`), or the run's steps have body check lines and the
-    /// worker cannot judge them (`checks_body == false`). Fails the run with that reason (the `fail_run_hung`
+    /// worker cannot judge them (`checks_body == false`), or the run's steps need the response
+    /// charset choice (body check lines or `response_charset`) and the worker does not know it
+    /// (`decodes_charset == false`; a body-check run with a pre-A1 worker gets the body check
+    /// reason first). Fails the run with that reason (the `fail_run_hung`
     /// teardown, after the runs lock is released) and returns it — the caller sends the worker
     /// an AbortRun carrying it instead of registering it. Otherwise (no such run, or a run the
     /// user aborted — `register`'s `Aborted` arm handles that one) does nothing and returns
@@ -2249,16 +2278,21 @@ impl CoordinatorState {
         worker_id: &str,
         caps: WorkerCaps,
     ) -> Option<String> {
-        if caps.records_body && caps.accepts_setup_bundles && caps.checks_body {
+        if caps.records_body
+            && caps.accepts_setup_bundles
+            && caps.checks_body
+            && caps.decodes_charset
+        {
             return None;
         }
-        let (body, bundles, checks) = {
+        let (body, bundles, checks, decodes) = {
             let g = self.runs.lock().await;
             let rw = g.get(run_id).filter(|rw| !rw.external_abort)?;
             (
                 LatencyBasis::from_wire(rw.base.profile.latency_basis) == LatencyBasis::Body,
                 rw.base.setup_bundles.is_some(),
                 rw.base.checks_body,
+                rw.base.decodes_charset,
             )
         };
         let ids = [worker_id.to_string()];
@@ -2268,6 +2302,8 @@ impl CoordinatorState {
             old_worker_setup_message(&ids)
         } else if checks && !caps.checks_body {
             old_worker_body_check_message(&ids)
+        } else if decodes && !caps.decodes_charset {
+            old_worker_charset_message(&ids)
         } else {
             return None;
         };
@@ -2604,6 +2640,15 @@ pub fn old_worker_body_check_message(worker_ids: &[String]) -> String {
     )
 }
 
+/// 응답 글자 인코딩(본문 검사 줄 또는 `response_charset`)이 걸린 run에 자동 판단을 모르는 옛
+/// 부하기가 꼈을 때의 실패 글. 이름은 `old_worker_message`와 같은 규칙으로 자른다.
+pub fn old_worker_charset_message(worker_ids: &[String]) -> String {
+    let subject = old_worker_subject(worker_ids);
+    format!(
+        "부하기 {subject} 옛 버전이라 응답 글자 인코딩을 이 버전과 같게 읽지 못합니다 — 그 부하기를 새 버전으로 올리거나 본문 검사 줄과 응답 글자 인코딩을 빼고 실행하세요"
+    )
+}
+
 /// 옛 부하기 실패 글의 주어: 「a, b이(가)」 또는 「a, b, c, d, e 외 2개가」.
 /// 이름은 앞에서부터 `OLD_WORKER_IDS_SHOWN`개까지 싣고 나머지는 「외 K개」로 센다. 이름 하나는
 /// `OLD_WORKER_ID_MAX_CHARS`자에서 자르고 `…`를 붙인다 — 글 전체가 `MESSAGE_MAX_CHARS` 안에 든다.
@@ -2801,6 +2846,7 @@ impl Coordinator for CoordinatorService {
                             reports_through: reg.reports_through,
                             accepts_setup_bundles: reg.accepts_setup_bundles,
                             checks_body: reg.checks_body,
+                            decodes_charset: reg.decodes_charset,
                         };
                         if reg.run_id.is_empty() {
                             // 같은 이름의 옛 스트림이 아직 마지막 보고를 기다리는 줄에서 뺀다 —
@@ -4285,6 +4331,7 @@ mod tests {
             stair: None,
             setup_bundles: None,
             checks_body: false,
+            decodes_charset: false,
         }
     }
 
@@ -5618,6 +5665,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -5688,6 +5736,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -7509,6 +7558,7 @@ mod tests {
             reports_through: true,
             accepts_setup_bundles: true,
             checks_body: true,
+            decodes_charset: true,
             clock_samples: VecDeque::new(),
         };
         assert_eq!(e.effective_capacity_vus(), 25);
@@ -8380,6 +8430,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -9097,6 +9148,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -9157,6 +9209,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -9203,6 +9256,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -9938,6 +9992,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -10350,6 +10405,7 @@ mod tests {
                     reports_through: false,
                     accepts_setup_bundles: false,
                     checks_body: false,
+                    decodes_charset: false,
                 })),
             })
             .await
@@ -10496,6 +10552,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -10647,6 +10704,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -10705,6 +10763,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -10772,6 +10831,7 @@ mod tests {
                 reports_through: false,
                 accepts_setup_bundles: false,
                 checks_body: false,
+                decodes_charset: false,
             })),
         })
         .await
@@ -11605,6 +11665,7 @@ mod tests {
 
     const NO_BODY_CHECKS: WorkerCaps = WorkerCaps {
         checks_body: false,
+        decodes_charset: false,
         ..WorkerCaps::CURRENT
     };
 
@@ -11660,6 +11721,124 @@ mod tests {
         assert_eq!(
             coord.reject_old_worker(&run_id, "w", caps).await,
             Some(old_worker_setup_message(&["w".to_string()]))
+        );
+    }
+
+    // ---- 응답 글자 인코딩(A3): Register.decodes_charset ----
+
+    async fn charset_run(
+        db: &Db,
+        checks_body: bool,
+        decodes_charset: bool,
+    ) -> (CoordinatorState, String) {
+        let run_id = seed_run(db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let base = PendingAssignment {
+            checks_body,
+            decodes_charset,
+            ..base_assignment()
+        };
+        coord
+            .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+            .await;
+        (coord, run_id)
+    }
+
+    const NO_CHARSET: WorkerCaps = WorkerCaps {
+        decodes_charset: false,
+        ..WorkerCaps::CURRENT
+    };
+
+    const PRE_A1: WorkerCaps = WorkerCaps {
+        checks_body: false,
+        decodes_charset: false,
+        ..WorkerCaps::CURRENT
+    };
+
+    #[tokio::test]
+    async fn reject_old_worker_charset_body_check_run() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = charset_run(&db, true, true).await;
+        let caps = WorkerCaps {
+            checks_body: true,
+            decodes_charset: false,
+            ..WorkerCaps::CURRENT
+        };
+        let want = old_worker_charset_message(&["w".to_string()]);
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", caps).await,
+            Some(want.clone())
+        );
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Failed);
+        assert_eq!(row.message.as_deref(), Some(want.as_str()));
+    }
+
+    #[tokio::test]
+    async fn reject_old_worker_charset_only_run() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = charset_run(&db, false, true).await;
+        let want = old_worker_charset_message(&["w".to_string()]);
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", NO_CHARSET).await,
+            Some(want.clone())
+        );
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Failed);
+        assert_eq!(row.message.as_deref(), Some(want.as_str()));
+    }
+
+    #[tokio::test]
+    async fn pre_a1_worker_gets_body_check_message_first() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = charset_run(&db, true, true).await;
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", PRE_A1).await,
+            Some(old_worker_body_check_message(&["w".to_string()]))
+        );
+    }
+
+    #[tokio::test]
+    async fn old_worker_runs_scenario_without_charset_needs() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = charset_run(&db, false, false).await;
+        assert_eq!(coord.reject_old_worker(&run_id, "w", PRE_A1).await, None);
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Pending);
+    }
+
+    #[tokio::test]
+    async fn pool_workers_without_charset_lists_only_old_ones() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db);
+        let (t1, _r1) = fake_tx();
+        let (t2, _r2) = fake_tx();
+        let (t3, _r3) = fake_tx();
+        coord
+            .pool_register_idle_with("old-z", t1, 10, "h".into(), false, NO_CHARSET)
+            .await;
+        coord
+            .pool_register_idle_with("new", t2, 10, "h".into(), false, WorkerCaps::CURRENT)
+            .await;
+        coord
+            .pool_register_idle_with("old-a", t3, 10, "h".into(), false, NO_CHARSET)
+            .await;
+        let ids: Vec<String> = ["old-z", "new", "old-a", "gone"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            coord.pool_workers_without_charset(&ids).await,
+            vec!["old-a", "old-z"]
+        );
+    }
+
+    #[test]
+    fn old_worker_charset_message_text() {
+        const TAIL: &str = " 옛 버전이라 응답 글자 인코딩을 이 버전과 같게 읽지 못합니다 — 그 부하기를 새 버전으로 올리거나 본문 검사 줄과 응답 글자 인코딩을 빼고 실행하세요";
+        assert_eq!(
+            old_worker_charset_message(&["w1".to_string()]),
+            format!("부하기 w1이(가){TAIL}")
         );
     }
 

@@ -113,6 +113,7 @@ pub struct Caps {
     pub reports_through: bool,
     pub accepts_setup_bundles: bool,
     pub checks_body: bool,
+    pub decodes_charset: bool,
 }
 
 impl Caps {
@@ -121,6 +122,7 @@ impl Caps {
         reports_through: true,
         accepts_setup_bundles: true,
         checks_body: true,
+        decodes_charset: true,
     };
 }
 
@@ -172,6 +174,7 @@ impl HandWorker {
                 reports_through: caps.reports_through,
                 accepts_setup_bundles: caps.accepts_setup_bundles,
                 checks_body: caps.checks_body,
+                decodes_charset: caps.decodes_charset,
             })),
         })
         .await

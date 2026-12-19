@@ -15,6 +15,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const OLD: Caps = Caps {
     checks_body: false,
+    decodes_charset: false,
     ..Caps::CURRENT
 };
 
@@ -163,4 +164,41 @@ steps:
         .expect("stream closed");
     assert_eq!(a.run_id, body["id"].as_str().unwrap());
     assert!(!a.scenario_yaml.contains("setup"), "{}", a.scenario_yaml);
+}
+
+const CHARSET_TAIL: &str = " 옛 버전이라 응답 글자 인코딩을 이 버전과 같게 읽지 못합니다 — 그 부하기를 새 버전으로 올리거나 본문 검사 줄과 응답 글자 인코딩을 빼고 실행하세요";
+
+/// `response_charset`만 든 run(본문 검사 줄 없음): 본문 검사는 아는 부하기여도 인코딩 판단을
+/// 모르면(`decodes_charset` 거짓) 부하 전에 막힌다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pool_old_worker_charset_rejected_before_load() {
+    let env = boot(Mode::Pool).await;
+    let yaml = "version: 1\nname: t\nsteps:\n  - { id: \"01HX0000000000000000000002\", name: me, type: http, request: { method: GET, url: \"http://127.0.0.1:1/me\" }, assert: [{ status: 200 }], response_charset: euc-kr }\n";
+    let sid = create_scenario(&env, yaml).await;
+    let _new = HandWorker::connect(&env, "w-new", "", "h", Caps::CURRENT, true).await;
+    let mut old = HandWorker::connect(
+        &env,
+        "w-old",
+        "",
+        "h",
+        Caps {
+            decodes_charset: false,
+            ..Caps::CURRENT
+        },
+        true,
+    )
+    .await;
+    wait_pool(&env, 2).await;
+
+    let want = format!("부하기 w-old이(가){CHARSET_TAIL}");
+    let profile = json!({ "vus": 20, "duration_seconds": 60 });
+    let (st, body) = post_run(&env, &sid, &profile, false).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], want.as_str());
+    assert!(assigned(&env).await.values().all(Option::is_none));
+    let rows = run_rows(&env).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "failed");
+    assert_eq!(rows[0].1.as_deref(), Some(want.as_str()));
+    assert!(old.assignments.try_recv().is_err());
 }

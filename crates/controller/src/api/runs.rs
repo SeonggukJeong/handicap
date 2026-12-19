@@ -674,17 +674,20 @@ fn pool_unique_floor_violation(
 /// Pool 경로 두 분기 공통 — 예약한 부하기 중 이 run을 할 수 없는 옛 부하기가 있으면 실패 글:
 /// 「본문까지」 run인데 본문까지를 재지 못하거나, 준비 결과를 나눠 보내는 run(`shares_setup`)인데
 /// 그것을 받지 못하거나, 부하기로 가는 스텝에 본문 검사 줄이 있는 run(`checks_body`)인데 그것을
-/// 판정하지 못하는 것. unique floor 검사 뒤·enqueue *전* 호출. 셋 다 아닌 run은 풀을 보지 않는다.
+/// 판정하지 못하거나, 응답 글자 인코딩이 걸린(본문 검사 줄 또는 `response_charset`) run
+/// (`decodes_charset`)인데 자동 판단을 모르는 것. unique floor 검사 뒤·enqueue *전* 호출.
+/// 넷 다 아닌 run은 풀을 보지 않는다.
 async fn pool_old_worker_violation(
     coord: &crate::grpc::coordinator::CoordinatorState,
     profile: &Profile,
     shares_setup: bool,
     checks_body: bool,
+    decodes_charset: bool,
     reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
 ) -> Option<String> {
     use crate::latency_basis::LatencyBasis;
     let body = LatencyBasis::of(profile) == LatencyBasis::Body;
-    if !body && !shares_setup && !checks_body {
+    if !body && !shares_setup && !checks_body && !decodes_charset {
         return None;
     }
     let ids: Vec<String> = reserved.iter().map(|(id, _)| id.clone()).collect();
@@ -706,6 +709,12 @@ async fn pool_old_worker_violation(
             return Some(crate::grpc::coordinator::old_worker_body_check_message(
                 &old,
             ));
+        }
+    }
+    if decodes_charset {
+        let old = coord.pool_workers_without_charset(&ids).await;
+        if !old.is_empty() {
+            return Some(crate::grpc::coordinator::old_worker_charset_message(&old));
         }
     }
     None
@@ -1426,6 +1435,9 @@ fn build_launch(
     // 준비를 컨트롤러가 나눠 실행하면 준비 스텝은 부하기로 가지 않는다 — 그 본문 줄은 세지 않는다.
     let checks_body = handicap_engine::steps_have_body_checks(&parsed.steps)
         || (shared.is_none() && handicap_engine::steps_have_body_checks(parsed.setup_steps()));
+    // 응답 글자 인코딩(본문 검사 줄 또는 `response_charset`)도 같은 규칙으로 준비 스텝을 센다.
+    let decodes_charset = handicap_engine::steps_need_charset(&parsed.steps)
+        || (shared.is_none() && handicap_engine::steps_need_charset(parsed.setup_steps()));
     let bindings = profile.data_bindings();
     let is_prep = match &shared {
         Some((_, scenario)) => prep_bindings(scenario, &bindings),
@@ -1501,6 +1513,7 @@ fn build_launch(
         stair: profile.stair.clone(),
         setup_bundles: None,
         checks_body,
+        decodes_charset,
     };
     // Per-run liveness grace (G1a), computed from the proto Profile. startup-A =
     // floor (CLI ?? 90s) raised to HTTP-timeout + margin + leading idle;
@@ -1638,8 +1651,16 @@ async fn reserve_workers(
     }
     let shares_setup = launch.setup.is_some();
     let checks_body = launch.assignment.checks_body;
-    if let Some(msg) =
-        pool_old_worker_violation(&state.coord, profile, shares_setup, checks_body, &workers).await
+    let decodes_charset = launch.assignment.decodes_charset;
+    if let Some(msg) = pool_old_worker_violation(
+        &state.coord,
+        profile,
+        shares_setup,
+        checks_body,
+        decodes_charset,
+        &workers,
+    )
+    .await
     {
         state.coord.release_pool_reservation(run_id, &workers).await;
         return Err((msg.clone(), ApiError::BadRequest(msg)));
@@ -4446,6 +4467,7 @@ steps:
             stair: None,
             setup_bundles: None,
             checks_body: false,
+            decodes_charset: false,
         }
     }
 
@@ -5292,6 +5314,7 @@ steps:
                 stair: profile.stair.clone(),
                 setup_bundles: None,
                 checks_body: false,
+                decodes_charset: false,
             };
             state
                 .coord
@@ -6469,6 +6492,52 @@ steps:
             assert_eq!(after.status, RunStatus::Pending);
             assert_eq!(after.message, None);
         }
+    }
+    // ---- 응답 글자 인코딩(A3): 부하기로 가는 스텝에 칸이 있는지 ----
+
+    fn charset_yaml(setup_charset: bool, main_charset: bool) -> String {
+        let cs = |on: bool| if on { ", response_charset: euc-kr" } else { "" };
+        format!(
+            "version: 1\nname: s\nsetup:\n  steps:\n    - {{ id: \"01HX0000000000000000000001\", name: login, type: http, request: {{ method: POST, url: \"http://127.0.0.1:1/l\" }}{} }}\nsteps:\n  - {{ id: \"01HX0000000000000000000002\", name: me, type: http, request: {{ method: GET, url: \"http://127.0.0.1:1/me\" }}{} }}\n",
+            cs(setup_charset),
+            cs(main_charset)
+        )
+    }
+
+    async fn launch_flags(yaml: &str, setup_share: Option<&str>) -> (bool, bool) {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let state = state_with(db, 100).await;
+        let parsed = Scenario::from_yaml(yaml).unwrap();
+        let mut profile = plain_profile(2);
+        profile.setup_share = setup_share.map(str::to_string);
+        let l = build_launch(
+            &state,
+            yaml,
+            &parsed,
+            &profile,
+            vec![],
+            &std::collections::HashMap::new(),
+            "01HX00000000000000000000RR",
+        )
+        .map_err(|_| ())
+        .unwrap();
+        (l.assignment.decodes_charset, l.assignment.checks_body)
+    }
+
+    #[tokio::test]
+    async fn build_launch_charset_only_scenario_sets_decodes_charset() {
+        let (cs, body) = launch_flags(&charset_yaml(false, true), None).await;
+        assert!(cs);
+        assert!(!body);
+        let (cs, _) = launch_flags(&charset_yaml(false, false), None).await;
+        assert!(!cs);
+    }
+
+    #[tokio::test]
+    async fn build_launch_charset_in_setup_only_counts_when_setup_goes_to_workers() {
+        let yaml = charset_yaml(true, false);
+        assert!(launch_flags(&yaml, None).await.0);
+        assert!(!launch_flags(&yaml, Some("once")).await.0);
     }
 }
 

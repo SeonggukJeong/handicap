@@ -74,6 +74,7 @@ async fn registered_worker_receives_bundles_and_resend_repeats_them() {
                 stair: None,
                 setup_bundles: Some(bundles),
                 checks_body: false,
+                decodes_charset: false,
             },
             1,
             4,
