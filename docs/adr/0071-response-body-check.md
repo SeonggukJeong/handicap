@@ -29,6 +29,14 @@
 4. **받기**: 허용 목록 밖 낱말은 `other`에 더하고 0건은 뺀 뒤 Σ ≠ `error_count`이면 그 창은 NULL. 합치기는 `checked_add`, 낱말 64개 초과도 NULL(부하기 입력은 믿지 않는다).
 5. **리포트**: `ReportStep.failure_kinds`는 집계에 든 행 중 하나라도 NULL이면 `None`(부분 합을 보이지 않는다). 옛 run 리포트 JSON·내보내기는 바이트 그대로. 종류 순서는 건수 내림차순, 같으면 낱말 오름차순.
 
+### A3: 응답 글자 인코딩
+
+1. **YAML 칸**: `HttpStep.response_charset`(`utf-8` | `euc-kr`, 대소문자 구별, 다른 낱말은 읽기 오류, 없으면 자동). 없는 시나리오는 다시 써도 바이트가 같다.
+2. **자동 판단 순서**: ① 본문이 UTF-16 BOM이면 그 UTF-16(BOM 떼고), UTF-8 BOM은 글자로 남는다 ② 본문 전체가 올바른 UTF-8이면 UTF-8 ③ `Content-Type`의 `charset`(`Encoding::for_label_no_replacement` — `for_label`은 `iso-2022-kr` 등을 replacement 인코딩으로 알아봐 어떤 본문이든 U+FFFD 한 글자가 된다) ④ `Content-Type`이 JSON이 아니면 앞 1024바이트의 `<meta>` charset(UTF-16을 가리키면 UTF-8로 본다) ⑤ 손실 UTF-8. 직접 지정은 `utf-8`이면 늘 손실 UTF-8, `euc-kr`이면 늘 EUC-KR.
+3. **쓰는 곳 셋**: 본문 전체 검사 글자 · JSON 경로 검사 · 미리 실행 응답 본문 글자. 미리 실행은 전체 바이트로 인코딩을 고르고 앞 1 MiB 바이트만 풀되 푼 글자는 자르지 않는다(`body_truncated`는 바이트 길이 기준 그대로).
+4. **값 추출은 바꾸지 않는다**: 추출은 바이트 파싱 그대로라 EUC-KR JSON은 경로 검사는 통과해도 추출은 「본문이 JSON이 아님」으로 실패할 수 있다.
+5. **옛 부하기**: `Register.decodes_charset`가 없는 부하기에는 본문 검사 줄이나 `response_charset`이 든 run을 배정하지 않고 이유와 함께 거절한다(A1 글이 먼저 이긴다).
+
 ## Alternatives
 
 - **② 스텝에 따로 `check_body:` 칸**: 상태 코드 판정을 건드리지 않아 위험은 가장 작지만 검사 종류마다 칸이 늘어난다. 사용자가 ①을 골랐다.

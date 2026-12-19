@@ -29,6 +29,7 @@ fn step(url: String) -> HttpStep {
         extract: vec![],
         timeout_seconds: None,
         think_time: None,
+        response_charset: None,
     }
 }
 

@@ -122,6 +122,10 @@ pub struct HttpStep {
     /// interpreter). Authoring-validated (min<=max<=600000) UI-side; engine lenient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub think_time: Option<ThinkTime>,
+    /// 응답 본문 글자 인코딩 직접 지정(`utf-8` | `euc-kr`). 없으면 자동 판단
+    /// (`charset` 모듈). 본문 검사·미리 실행 화면에만 쓰이고 값 추출은 바뀌지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_charset: Option<crate::charset::ResponseCharset>,
 }
 
 impl HttpStep {
@@ -1092,6 +1096,28 @@ steps:
     }
 
     #[test]
+    fn response_charset_round_trips() {
+        let y = |extra: &str| {
+            format!(
+                "version: 1\nname: x\nsteps:\n  - id: \"01HX0000000000000000000001\"\n    name: x\n    type: http\n    request: {{ method: GET, url: \"/\" }}\n{extra}"
+            )
+        };
+        let s = Scenario::from_yaml(&y("    response_charset: euc-kr\n")).expect("parses");
+        let Step::Http(h) = &s.steps[0] else {
+            panic!("http");
+        };
+        assert_eq!(
+            h.response_charset,
+            Some(crate::charset::ResponseCharset::EucKr)
+        );
+        assert!(s.to_yaml().unwrap().contains("response_charset: euc-kr"));
+        assert!(Scenario::from_yaml(&y("    response_charset: EUC-KR\n")).is_err());
+        assert!(Scenario::from_yaml(&y("    response_charset: shift_jis\n")).is_err());
+        let s = Scenario::from_yaml(&y("")).expect("parses");
+        assert!(!s.to_yaml().unwrap().contains("response_charset"));
+    }
+
+    #[test]
     fn extract_decode_fields_round_trip() {
         let y = r#"
 version: 1
@@ -1795,6 +1821,7 @@ steps:
                 ],
                 timeout_seconds: None,
                 think_time: None,
+                response_charset: None,
             })],
         };
         assert_eq!(b.output_var_names(), vec!["id", "code"]);
@@ -1823,6 +1850,7 @@ steps:
             }],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         })
     }
 

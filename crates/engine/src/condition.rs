@@ -527,6 +527,7 @@ mod tests {
                 extract: vec![],
                 timeout_seconds: None,
                 think_time: None,
+                response_charset: None,
             })]
         };
         IfStep {

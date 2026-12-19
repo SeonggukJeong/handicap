@@ -59,6 +59,7 @@ async fn narrow_directive_cannot_bring_cookie_values_back() {
         extract: Vec::new(),
         timeout_seconds: None,
         think_time: None,
+        response_charset: None,
     };
     let vars: BTreeMap<String, String> = BTreeMap::new();
     let env: BTreeMap<String, String> = BTreeMap::new();

@@ -28,6 +28,7 @@ fn step(url: String, assert: Vec<Assertion>, default: Option<&str>) -> HttpStep 
         }],
         timeout_seconds: None,
         think_time: None,
+        response_charset: None,
     }
 }
 

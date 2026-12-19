@@ -1,6 +1,7 @@
 pub mod aggregator;
 pub mod blank_guard;
 mod cast;
+pub mod charset;
 pub mod checks;
 pub mod condition;
 mod conn_timing;
@@ -41,6 +42,7 @@ pub use aggregator::{
     PHASE_LOOP_RETRY_ERR, PhaseStat, StepWindow,
 };
 pub use blank_guard::{BLOCKED_ERROR, BlankTable, Blocked};
+pub use charset::ResponseCharset;
 pub use checks::{
     BodyCheck, BodyCheckSpec, CheckOp, CheckValue, ValueKind, prepare_scenario_steps,
     steps_have_body_checks,

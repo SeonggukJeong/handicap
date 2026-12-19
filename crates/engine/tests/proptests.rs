@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use handicap_engine::ResponseCharset;
 use handicap_engine::extract::ResponseFacts;
 use handicap_engine::scenario::{
     Assertion, Body, CompareOp, Condition, CookieJarMode, Decode, DisabledRows, ElifBranch,
@@ -113,9 +114,14 @@ fn arb_http_step() -> impl Strategy<Value = HttpStep> {
         option::of(arb_body()),
         vec(arb_assertion(), 0..3),
         vec(arb_extract(), 0..3),
+        prop_oneof![
+            Just(None),
+            Just(Some(ResponseCharset::Utf8)),
+            Just(Some(ResponseCharset::EucKr))
+        ],
     )
         .prop_map(
-            |(id, name, method, url, headers, body, assert, extract)| HttpStep {
+            |(id, name, method, url, headers, body, assert, extract, response_charset)| HttpStep {
                 id,
                 name,
                 request: Request {
@@ -129,6 +135,7 @@ fn arb_http_step() -> impl Strategy<Value = HttpStep> {
                 extract,
                 timeout_seconds: None,
                 think_time: None,
+                response_charset,
             },
         )
 }

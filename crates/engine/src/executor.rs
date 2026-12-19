@@ -957,6 +957,7 @@ mod tests {
             extract: vec![body_ex("code", "$.code"), body_ex("orderId", "$.orderId")],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         }
     }
 
@@ -1089,6 +1090,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         }
     }
 
@@ -1155,6 +1157,7 @@ mod tests {
             }],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1221,6 +1224,7 @@ mod tests {
             ],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1276,6 +1280,7 @@ mod tests {
             }],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1319,6 +1324,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let mut vars = BTreeMap::new();
         vars.insert("username".to_string(), "alice".to_string());
@@ -1367,6 +1373,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let mut vars = BTreeMap::new();
         vars.insert("username".to_string(), "alice".to_string());
@@ -1405,6 +1412,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1439,6 +1447,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1486,6 +1495,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1533,6 +1543,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1578,6 +1589,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1917,6 +1929,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1974,6 +1987,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -2013,6 +2027,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -2048,6 +2063,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -2089,6 +2105,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -2154,6 +2171,7 @@ mod tests {
             extract: vec![],
             timeout_seconds: None,
             think_time: None,
+            response_charset: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
