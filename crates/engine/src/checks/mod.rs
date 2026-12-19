@@ -1606,6 +1606,30 @@ mod tests {
             indent(&http("01HX00000000000000000000A1", "안", false), 6)
         );
         assert!(steps_need_charset(&Scenario::from_yaml(&y).unwrap().steps));
+        // if: 인코딩 칸이 then·elif·else 중 한 갈래에만 있어도 참, 어느 갈래에도 없으면 거짓.
+        let plain_arm = http_plain("01HX00000000000000000000A1", "가", None);
+        let cs_arm = http_plain("01HX00000000000000000000A2", "나", Some("euc-kr"));
+        let iff = |place: &str| {
+            let arm = |which: &str| {
+                if which == place {
+                    indent(&cs_arm, 6)
+                } else {
+                    indent(&plain_arm, 6)
+                }
+            };
+            format!(
+                "version: 1\nname: t\nsteps:\n  - id: \"01HX00000000000000000000C1\"\n    name: 갈래\n    type: if\n    cond: {{left: \"a\", op: eq, right: \"a\"}}\n    then:\n{}    elif:\n      - cond: {{left: \"a\", op: eq, right: \"b\"}}\n        then:\n{}    else:\n{}",
+                arm("then"),
+                indent(&arm("elif"), 4),
+                arm("else")
+            )
+        };
+        for place in ["then", "elif", "else"] {
+            let sc = Scenario::from_yaml(&iff(place)).unwrap();
+            assert!(steps_need_charset(&sc.steps), "{place}");
+        }
+        let sc = Scenario::from_yaml(&iff("none")).unwrap();
+        assert!(!steps_need_charset(&sc.steps));
     }
 
     #[test]
@@ -1992,9 +2016,12 @@ mod tests {
         let e = euc(r#"{"msg":"성공"}"#);
         assert!(judge_how(&lines, &e, BodyText::new(None, &euc_hdr)).is_none());
         assert_eq!(json_parses(), 1);
-        // 헤더 없는 EUC-KR은 손실 UTF-8이라 지금처럼 JSON이 아님.
+        // 「JSON이 아님」만 따로 가르는 줄: 손실 글자 `{"msg":"\u{FFFD}…"}`를 다시 읽으면 `exists`는
+        // 통과해 버린다 — 실패해야 「다시 읽지 않았다」.
+        let exists_only = [prepared_of(r#"{path: $.msg, op: exists}"#)];
+        // 헤더 없는 EUC-KR은 고른 인코딩이 UTF-8(손실)이라 다시 읽지 않는다 — 지금처럼 JSON이 아님.
         assert_eq!(
-            judge_how(&lines, &e, BodyText::new(None, &none)).map(|f| f.line),
+            judge_how(&exists_only, &e, BodyText::new(None, &none)).map(|f| f.line),
             Some(1)
         );
         // 지정 EucKr: 바이트 파싱을 하지 않는다.
@@ -2004,7 +2031,7 @@ mod tests {
         assert_eq!(json_parses(), 0);
         // 지정 Utf8: 바이트 파싱만(실패해도 다시 읽지 않는다 — 지금 동작).
         let how = BodyText::new(Some(crate::charset::ResponseCharset::Utf8), &euc_hdr);
-        assert_eq!(judge_how(&lines, &e, how).map(|f| f.line), Some(1));
+        assert_eq!(judge_how(&exists_only, &e, how).map(|f| f.line), Some(1));
     }
 
     #[test]
