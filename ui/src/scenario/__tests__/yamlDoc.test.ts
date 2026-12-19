@@ -1552,7 +1552,10 @@ steps:
 
 describe("response_charset (body-check A3)", () => {
   // 둘째 스텝(맨 끝)에만 칸을 붙인다 — 첫 스텝 assert 뒤에는 extract가 와서 이 꼴로 안 맞는다.
-  const YAML_WITH = VALID_YAML.replace(/(url: "\{\{base_url\}\}\/me"\n[\s\S]*?- status: 200\n)$/, "$1    response_charset: euc-kr\n");
+  const YAML_WITH = VALID_YAML.replace(
+    /(url: "\{\{base_url\}\}\/me"\n[\s\S]*?- status: 200\n)$/,
+    "$1    response_charset: euc-kr\n",
+  );
   const ID = "01HX0000000000000000000002";
 
   it("YAML의 response_charset을 모델로 읽는다", () => {

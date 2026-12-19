@@ -195,7 +195,9 @@ describe("AssertEditor — 여러 줄", () => {
     const user = userEvent.setup();
     load("    assert:\n      - status: 200\n      - status: 201");
     render(<Host />);
-    expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("radiogroup", { name: "상태 코드 검사 방식" }),
+    ).not.toBeInTheDocument();
     const note = screen.getByText(
       "상태 코드 검사가 2줄입니다(200 / 201). 줄을 모두 만족해야 통과라서 이 스텝은 항상 실패합니다.",
     );
@@ -340,5 +342,21 @@ describe("AssertEditor — 상태 코드 단추는 본문 검사 줄을 지우�
       screen.getByRole("button", { name: "「200, 409 가운데 하나면 통과」로 합치기" }),
     );
     expect(stepAssert()).toEqual([{ kind: "status", codes: [200, 409] }, ...BODY]);
+  });
+});
+
+describe("AssertEditor — 구획 순서 (A3)", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  it("상태 코드 → 본문 검사 → 응답 글자 인코딩 순서", () => {
+    load('    assert:\n      - status: 200\n      - body: { op: not_contains, value: "x" }');
+    const { container } = render(<Host />);
+    const text = container.textContent ?? "";
+    const a = text.indexOf("상태 코드");
+    const b = text.indexOf("본문 검사");
+    const c = text.indexOf("응답 글자 인코딩");
+    expect(a).toBeGreaterThanOrEqual(0);
+    expect(b).toBeGreaterThan(a);
+    expect(c).toBeGreaterThan(b);
   });
 });

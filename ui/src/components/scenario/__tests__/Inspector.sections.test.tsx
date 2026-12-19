@@ -210,6 +210,16 @@ ${assert}
     expect(section).toContainElement(screen.getByRole("group", { name: "본문 검사 2" }));
   });
 
+  it("접힌 머리에 본문 검사 1개 · EUC-KR (A3)", () => {
+    load(
+      "GET",
+      '    assert:\n      - body: { op: not_contains, value: "x" }\n    response_charset: euc-kr',
+    );
+    render(<Inspector />);
+    const legend = screen.getByRole("button", { name: "응답 검증" }).closest("legend")!;
+    expect(legend.textContent).toContain("본문 검사 1개 · EUC-KR");
+  });
+
   it("HEAD + 본문 줄 → amber 안내, 본문 줄 없으면 없음, GET이면 없음", () => {
     const NOTE = "HEAD 응답에는 본문이 없습니다. 본문 검사는 빈 본문을 보고 판정합니다.";
     load("HEAD", TWO_BODY);

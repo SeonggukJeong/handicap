@@ -7,6 +7,7 @@ import { mergeStatusLines, passingCodes, statusMode } from "../../scenario/statu
 import { Input } from "../ui/Input";
 import { Segmented } from "../ui/Segmented";
 import { BodyCheckEditor } from "./BodyCheckEditor";
+import { CharsetEditor } from "./CharsetEditor";
 
 type ModeKey = "default" | "codes" | "any";
 
@@ -22,12 +23,13 @@ function canAdd(raw: string, count: number): boolean {
   return Number.isInteger(n) && n >= 100 && n <= 599 && count < MAX_STATUS_CODES;
 }
 
-/** 「응답 검증」 구획 본문: 상태 코드(위)와 본문 검사 줄(아래). */
+/** 「응답 검증」 구획 본문: 상태 코드(위)·본문 검사 줄(가운데)·응답 글자 인코딩(아래). */
 export function AssertEditor({ step }: { step: HttpStep }) {
   return (
     <>
       <StatusEditor step={step} />
       <BodyCheckEditor step={step} />
+      <CharsetEditor step={step} />
     </>
   );
 }

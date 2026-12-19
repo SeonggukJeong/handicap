@@ -763,6 +763,19 @@ export const ko = {
     assertHeadWithBody: (status: string, n: number) => `${status} · 본문 검사 ${n}개`,
     assertHeadWithCharset: (head: string, name: string) => `${head} · ${name}`,
     charsetNames: { "utf-8": "UTF-8", "euc-kr": "EUC-KR" } as const,
+    charsetLabel: "응답 글자 인코딩",
+    charsetAuto: "자동",
+    charsetUtf8: "UTF-8",
+    charsetEucKr: "EUC-KR",
+    charsetHelpAutoBefore: "본문이 올바른 UTF-8이면 UTF-8로, 아니면 응답 헤더나 HTML ",
+    charsetHelpAutoAfter:
+      "에 적힌 인코딩으로 읽습니다. 미리 실행에서 한글이 깨져 보이면 EUC-KR로 바꿔 보세요.",
+    charsetHelpUtf8:
+      "응답을 늘 UTF-8로 읽습니다. 서버가 헤더에 다른 인코딩을 적었어도 이것을 따릅니다.",
+    charsetHelpEucKr:
+      "응답을 늘 EUC-KR로 읽습니다. 서버가 헤더에 다른 인코딩을 적었어도 이것을 따릅니다.",
+    charsetHelpScope:
+      "본문 검사와 미리 실행 화면에 쓰입니다. 값 추출은 늘 UTF-8로 읽어서, EUC-KR로 된 JSON에서는 값 추출이 「본문이 JSON이 아님」으로 실패할 수 있습니다.",
     // ── 본문 검사 줄 편집(body-check A1, 목업 ①–④) ──
     bodyCheckLabel: "본문 검사",
     bodyCheckAllMustPass: "모든 줄을 통과해야 성공",
