@@ -39,11 +39,11 @@ fn hdr(samples: &[u64]) -> Vec<u8> {
     buf
 }
 
-fn kinds_text(shape: Shape, row_index: u64) -> Option<String> {
+fn kinds_text(shape: Shape, ts: i64, step: u64) -> Option<String> {
     match shape {
         Shape::AllNull => None,
         Shape::AllEmpty => Some("{}".into()),
-        Shape::TenPercent => Some(if row_index % 10 == 0 {
+        Shape::TenPercent => Some(if (ts as u64 + step) % 10 == 0 {
             format!(r#"{{"body_check":{BODY_CHECK},"http_status":{HTTP_STATUS}}}"#)
         } else {
             "{}".into()
@@ -60,11 +60,10 @@ fn kinds_text(shape: Shape, row_index: u64) -> Option<String> {
 fn rows(shape: Shape) -> Vec<WindowWithHdr> {
     let h = hdr(&(0..100_u64).map(|i| 1_000 + i * 97).collect::<Vec<_>>());
     let mut out = Vec::with_capacity((SECS as u64 * STEPS) as usize);
-    let mut n = 0_u64;
     for ts in 0..SECS {
         for s in 0..STEPS {
             out.push(WindowWithHdr {
-                failure_kinds: kinds_text(shape, n),
+                failure_kinds: kinds_text(shape, ts, s),
                 ts_second: ts,
                 step_id: format!("s{s:02}"),
                 worker_id: "w-0".into(),
@@ -74,7 +73,6 @@ fn rows(shape: Shape) -> Vec<WindowWithHdr> {
                 hdr_histogram: h.clone(),
                 failed_hdr_histogram: Some(hdr(&[1_000; 5])),
             });
-            n += 1;
         }
     }
     out
@@ -223,17 +221,21 @@ fn failure_kinds_cost() {
         eprintln!("COST build_report {name}: 최소 {best:?}");
         eprintln!("COST db_bytes {name}: {}", rt.block_on(db_bytes(&rs)));
         if let Shape::TenPercent = shape {
-            // 36,000행 중 10% = 행 3,600개 → 스텝마다 360행(행 번호 % 10 == 0, 스텝 수 10이라
-            // 같은 스텝이 늘 같은 자리) — 합이 한 스텝에 몰리므로 전체 합으로 검산한다.
+            // (ts + 스텝 번호) % 10 == 0인 행이 실패 행 — 스텝마다 SECS / 10행(SECS는 10의 배수).
+            let fail_rows_per_step = SECS as u64 / 10;
             let rep = last.unwrap();
-            let (mut body, mut http) = (0, 0);
+            assert_eq!(rep.steps.len() as u64, STEPS);
             for s in &rep.steps {
                 let k = s.failure_kinds.as_ref().expect("c 꼴은 모든 행이 기록됨");
-                body += k.get("body_check").copied().unwrap_or(0);
-                http += k.get("http_status").copied().unwrap_or(0);
+                assert_eq!(
+                    k.get("body_check").copied(),
+                    Some(fail_rows_per_step * BODY_CHECK)
+                );
+                assert_eq!(
+                    k.get("http_status").copied(),
+                    Some(fail_rows_per_step * HTTP_STATUS)
+                );
             }
-            assert_eq!(body, (SECS as u64 / 10 * 10) * BODY_CHECK);
-            assert_eq!(http, (SECS as u64 / 10 * 10) * HTTP_STATUS);
         }
     }
 }

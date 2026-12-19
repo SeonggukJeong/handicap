@@ -1108,9 +1108,9 @@ pub fn build_report(
     let mut sink = WindowSink::new(selected);
     let mut overall = SplitHist::default();
     let mut per_step: BTreeMap<String, SplitHist> = BTreeMap::new();
-    // (count, error_count, status_counts, 범위가 있을 때 응답 수 합 Σ status_counts)
     // 스텝별 실패 종류 합. None = 기록 없음(NULL·읽을 수 없는 행이 하나라도 있음).
     let mut per_step_kinds: BTreeMap<String, Option<BTreeMap<String, u64>>> = BTreeMap::new();
+    // (count, error_count, status_counts, 범위가 있을 때 응답 수 합 Σ status_counts)
     let mut per_step_count: BTreeMap<String, (u64, u64, BTreeMap<String, u64>, u64)> =
         BTreeMap::new();
     let mut status_dist: BTreeMap<String, u64> = BTreeMap::new();
