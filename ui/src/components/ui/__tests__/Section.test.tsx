@@ -191,4 +191,23 @@ describe("Section — card 접힘 머리 이름 (A3 목업 ③)", () => {
       "shrink-0",
     );
   });
+  it("덧글은 띄어쓰기 없는 긴 이름도 구획 안에서 감긴다 (min-w-0 · overflow-wrap:anywhere)", () => {
+    render(
+      <Section
+        variant="card"
+        collapsible
+        open={false}
+        onToggle={() => {}}
+        title="데이터셋 (선택)"
+        hint="customer_login_accounts_list_2026_12_full_qa_verification_large_final · 특정 행"
+      >
+        <p>본문</p>
+      </Section>,
+    );
+    const cls = screen
+      .getByText("customer_login_accounts_list_2026_12_full_qa_verification_large_final · 특정 행")
+      .className.split(/\s+/);
+    expect(cls).toContain("min-w-0");
+    expect(cls).toContain("[overflow-wrap:anywhere]");
+  });
 });

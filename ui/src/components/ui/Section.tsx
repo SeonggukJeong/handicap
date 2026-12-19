@@ -68,7 +68,10 @@ export function Section({
                 <span aria-hidden="true">{open ? "▾" : "▸"}</span> {title}
               </button>
               {showHint && (
-                <span id={hintAlways ? hintId : undefined} className={`font-normal ${hintColor}`}>
+                <span
+                  id={hintAlways ? hintId : undefined}
+                  className={`min-w-0 [overflow-wrap:anywhere] font-normal ${hintColor}`}
+                >
                   {hint}
                 </span>
               )}
