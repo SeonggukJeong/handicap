@@ -907,11 +907,38 @@ fn main_step_names(scenario_yaml: &str) -> std::collections::HashMap<String, Str
     }
 }
 
+/// XLSX 시트 한 장의 최대 줄 수(Excel 규격). 넘겨 쓰면 `write_*`가 오류를 내고 `expect`가 패닉한다.
+const XLSX_MAX_ROWS: usize = 1_048_576;
+
+/// 자료 `total`줄을 머리 줄 포함 `max_rows`줄 시트에 담는 계획: `(쓸 자료 줄 수, 잘린 줄 수)`.
+/// 넘치면 자료 `max_rows - 2`줄 + 마지막 줄에 표지 한 줄.
+fn failure_kinds_plan(total: usize, max_rows: usize) -> (usize, Option<usize>) {
+    if total < max_rows {
+        (total, None)
+    } else {
+        let keep = max_rows.saturating_sub(2);
+        (keep, Some(total - keep))
+    }
+}
+
+fn failure_kinds_truncated_text(dropped: usize) -> String {
+    format!("… (잘림: 나머지 {dropped}줄)")
+}
+
 /// `FailureKinds` 시트: 머리 줄 → 스텝 순서대로 종류마다 한 줄.
 fn write_failure_kinds_sheet(
     wb: &mut Workbook,
     rows: &[(&str, &str, Option<u64>)],
     names: &std::collections::HashMap<String, String>,
+) {
+    write_failure_kinds_sheet_limited(wb, rows, names, XLSX_MAX_ROWS);
+}
+
+fn write_failure_kinds_sheet_limited(
+    wb: &mut Workbook,
+    rows: &[(&str, &str, Option<u64>)],
+    names: &std::collections::HashMap<String, String>,
+    max_rows: usize,
 ) {
     let ws = wb.add_worksheet();
     ws.set_name("FailureKinds").expect("sheet name");
@@ -921,7 +948,8 @@ fn write_failure_kinds_sheet(
     {
         put_text(ws, 0, c as u16, h);
     }
-    for (i, (sid, kind, n)) in rows.iter().enumerate() {
+    let (keep, dropped) = failure_kinds_plan(rows.len(), max_rows);
+    for (i, (sid, kind, n)) in rows.iter().take(keep).enumerate() {
         let r = (i + 1) as u32;
         put_text(ws, r, 0, sid);
         if let Some(name) = names.get(*sid) {
@@ -935,6 +963,9 @@ fn write_failure_kinds_sheet(
             }
             None => put_text(ws, r, 3, "기록 없음"),
         }
+    }
+    if let Some(d) = dropped {
+        put_text(ws, (keep + 1) as u32, 0, &failure_kinds_truncated_text(d));
     }
 }
 
@@ -1992,6 +2023,41 @@ fn write_stairs_sheet(wb: &mut Workbook, st: &crate::stair::StairReport) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failure_kinds_plan_caps_rows_with_marker() {
+        // 한도 5줄 = 머리 1 + 자료 4. 자료 4줄까지는 그대로.
+        assert_eq!(failure_kinds_plan(0, 5), (0, None));
+        assert_eq!(failure_kinds_plan(4, 5), (4, None));
+        // 5줄이면 자료 3줄 + 표지 1줄(나머지 2줄).
+        assert_eq!(failure_kinds_plan(5, 5), (3, Some(2)));
+        assert_eq!(failure_kinds_plan(100, 5), (3, Some(97)));
+        assert_eq!(failure_kinds_truncated_text(97), "… (잘림: 나머지 97줄)");
+    }
+
+    #[test]
+    fn xlsx_failure_kinds_sheet_respects_row_limit() {
+        use calamine::{Data, Reader};
+        let rows: Vec<(&str, &str, Option<u64>)> = (0..10)
+            .map(|_| ("01JA", "http_status", Some(1u64)))
+            .collect();
+        let names = std::collections::HashMap::new();
+        let mut wb = Workbook::new();
+        write_failure_kinds_sheet_limited(&mut wb, &rows, &names, 6);
+        let bytes = wb.save_to_buffer().unwrap();
+        let mut x: calamine::Xlsx<std::io::Cursor<Vec<u8>>> =
+            calamine::open_workbook_from_rs(std::io::Cursor::new(bytes)).unwrap();
+        let ws = x.worksheet_range("FailureKinds").unwrap();
+        assert_eq!(ws.height(), 6);
+        assert_eq!(
+            ws.get_value((5, 0)),
+            Some(&Data::String("… (잘림: 나머지 6줄)".to_string()))
+        );
+        assert_eq!(
+            ws.get_value((3, 0)),
+            Some(&Data::String("01JA".to_string()))
+        );
+    }
+
     use super::*;
     use crate::report::*;
     use std::collections::BTreeMap;
