@@ -192,13 +192,15 @@ async fn pool_old_worker_charset_rejected_before_load() {
 
     let want = format!("부하기 w-old이(가){CHARSET_TAIL}");
     let profile = json!({ "vus": 20, "duration_seconds": 60 });
-    let (st, body) = post_run(&env, &sid, &profile, false).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["error"], want.as_str());
-    assert!(assigned(&env).await.values().all(Option::is_none));
-    let rows = run_rows(&env).await;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0, "failed");
-    assert_eq!(rows[0].1.as_deref(), Some(want.as_str()));
+    for (i, force) in [false, true].into_iter().enumerate() {
+        let (st, body) = post_run(&env, &sid, &profile, force).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "force={force}: {body}");
+        assert_eq!(body["error"], want.as_str());
+        assert!(assigned(&env).await.values().all(Option::is_none));
+        let rows = run_rows(&env).await;
+        assert_eq!(rows.len(), i + 1);
+        assert_eq!(rows[i].0, "failed");
+        assert_eq!(rows[i].1.as_deref(), Some(want.as_str()));
+    }
     assert!(old.assignments.try_recv().is_err());
 }
