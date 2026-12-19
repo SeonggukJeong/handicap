@@ -1800,6 +1800,11 @@ export const ko = {
       } as Record<string, string>,
       otherOs: (n: string) => `기타 (운영체제 오류 ${n})`,
     },
+    failureKinds: {
+      listLabel: (step: string) => `${step} 실패 종류`,
+      unrecorded:
+        "이 run에는 스텝별 실패 종류 기록이 없습니다 — 실패 종류를 기록하기 전 버전에서 돌린 run이거나, 옛 버전 부하기가 섞였습니다. 오류 수는 그대로 맞습니다.",
+    },
     latencyTitle: "지연",
     latencyHistogramLabel: "지연 분포",
     latencyDistTitle: "지연 분포",

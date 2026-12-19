@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import type { ReportSampleName, ReportStep, ReportSummary } from "../../api/schemas";
 import type { LatencyBasis } from "../../api/latencyBasis";
 import { hasLatency, stepCounts } from "../../report/hasLatency";
+import { kindsUnrecorded, stepFailureKinds } from "../../report/failureKinds";
 import { ko } from "../../i18n/ko";
 import {
   CAP_US,
@@ -45,6 +46,11 @@ const STAT_BG = "bg-slate-50";
 // 펼친 표는 표 전체가 줄바꿈 금지라, 긴 주소·스텝 이름 칸만 다시 줄바꿈을 허용한다.
 const NAME_WRAP = " whitespace-normal min-w-[10rem]";
 const URL_WRAP = " whitespace-normal min-w-[16rem]";
+// 접힌 표: 메서드·숫자 칸은 줄바꿈 금지, 스텝 이름·주소 칸은 최소 폭(종류 줄이 오류 칸을 넓혀도 안 꺾인다).
+const NAME_MIN = " min-w-[8rem]";
+const URL_MIN = " min-w-[12rem]";
+const NOWRAP = " whitespace-nowrap";
+const NUM = " whitespace-nowrap tabular-nums";
 const TOTAL_TOP = "border-t border-slate-300";
 
 // 통계 열 한 칸 — µs 값이 없으면 「—」.
@@ -101,8 +107,8 @@ export function StepStatsTable({
   // With download: +3 (다운로드 p50, p95, p99)
   // With wait: +1 (대기 p50)
   // 통계 더 보기: +5 (최소·평균·최대·표준편차·p90)
-  const nameWrap = statsOpen ? NAME_WRAP : "";
-  const urlWrap = statsOpen ? URL_WRAP : "";
+  const nameWrap = statsOpen ? NAME_WRAP : NAME_MIN;
+  const urlWrap = statsOpen ? URL_WRAP : URL_MIN;
   const colSpan = 8 + (statsOpen ? 5 : 0) + (anyDownload ? 3 : 0) + (anyWait ? 1 : 0);
 
   // 렌더하는 p50·p95·p99 칸 중 하나라도 「≥ 60,000」이면 표 아래에 안내를 단다.
@@ -195,10 +201,10 @@ export function StepStatsTable({
           <thead className="border-b border-slate-200 text-left text-slate-600">
             <tr>
               <th className={`py-2 pr-4 font-medium${nameWrap}`}>{ko.report.colStep}</th>
-              <th className="py-2 pr-4 font-medium">{ko.report.colMethod}</th>
+              <th className={`py-2 pr-4 font-medium${NOWRAP}`}>{ko.report.colMethod}</th>
               <th className={`py-2 pr-4 font-medium${urlWrap}`}>URL</th>
-              <th className="py-2 pr-4 font-medium">{ko.report.colRequests}</th>
-              <th className="py-2 pr-4 font-medium">{ko.report.colErrors}</th>
+              <th className={`py-2 pr-4 font-medium${NOWRAP}`}>{ko.report.colRequests}</th>
+              <th className={`py-2 pr-4 font-medium${NOWRAP}`}>{ko.report.colErrors}</th>
               {statsOpen && (
                 <>
                   <th className={`${STAT_BG} py-2 pr-4 font-medium`}>{ko.report.stats.colMin}</th>
@@ -216,7 +222,7 @@ export function StepStatsTable({
                   </th>
                 </>
               )}
-              <th className="py-2 pr-4 font-medium">
+              <th className={`py-2 pr-4 font-medium${NOWRAP}`}>
                 p50 ms<HelpTip label="p50 설명">{ko.glossary.p50}</HelpTip>
               </th>
               {statsOpen && (
@@ -224,10 +230,10 @@ export function StepStatsTable({
                   p90 ms<HelpTip label="p90 설명">{ko.glossary.p90}</HelpTip>
                 </th>
               )}
-              <th className="py-2 pr-4 font-medium">
+              <th className={`py-2 pr-4 font-medium${NOWRAP}`}>
                 p95 ms<HelpTip label="p95 설명">{ko.glossary.p95}</HelpTip>
               </th>
-              <th className="py-2 pr-4 font-medium">
+              <th className={`py-2 pr-4 font-medium${NOWRAP}`}>
                 p99 ms<HelpTip label="p99 설명">{ko.glossary.p99}</HelpTip>
               </th>
               {anyWait && (
@@ -258,13 +264,14 @@ export function StepStatsTable({
               const hasBreakdown = breakdown.length > 0;
               const ls = s.loop_split;
               const isOpen = open.has(s.step_id);
+              const kinds = stepFailureKinds(s);
               // 새 통계 칸 — p 칸과 같이 하나도 보내지 않은 스텝은 「—」.
               const sent = hasLatency(stepCounts(s), sample);
               const shownStat = (us: number | undefined, round: TimeRound) =>
                 sent ? statText(us, round) : "—";
               return (
                 <Fragment key={s.step_id}>
-                  <tr className="border-b border-slate-100">
+                  <tr className="border-b border-slate-100 align-top">
                     <td className={`py-2 pr-4 font-medium${nameWrap}`}>
                       {hasBreakdown && (
                         <button
@@ -280,12 +287,29 @@ export function StepStatsTable({
                       {m?.name ?? s.step_id}
                       {retriedStepIds?.has(s.step_id) && <RetryBadge />}
                     </td>
-                    <td className="py-2 pr-4 font-mono text-xs">{m?.method ?? ""}</td>
+                    <td className={`py-2 pr-4 font-mono text-xs${NOWRAP}`}>{m?.method ?? ""}</td>
                     <td className={`py-2 pr-4 font-mono text-xs break-all${urlWrap}`}>
                       {m?.url ?? ""}
                     </td>
-                    <td className="py-2 pr-4">{s.count}</td>
-                    <td className="py-2 pr-4">{s.error_count}</td>
+                    <td className={`py-2 pr-4${NUM}`}>{s.count}</td>
+                    <td className="py-2 pr-4">
+                      <div className="whitespace-nowrap tabular-nums">{s.error_count}</div>
+                      {kinds !== null && kinds.length > 0 && (
+                        <ul
+                          aria-label={ko.report.failureKinds.listLabel(m?.name ?? s.step_id)}
+                          className="mt-0.5 space-y-0.5 text-xs text-slate-600"
+                        >
+                          {kinds.map((k) => (
+                            <li key={k.kind} className="whitespace-nowrap">
+                              {k.label}{" "}
+                              <span className="tabular-nums font-semibold text-red-700">
+                                {k.count.toLocaleString("en-US")}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </td>
                     {statsOpen && (
                       <>
                         <td className={`${STAT_BG} py-2 pr-4`}>
@@ -302,14 +326,20 @@ export function StepStatsTable({
                         </td>
                       </>
                     )}
-                    <td className="py-2 pr-4">{latency(s, s.p50_ms, s.stats?.p50_us, sample)}</td>
+                    <td className={`py-2 pr-4${NUM}`}>
+                      {latency(s, s.p50_ms, s.stats?.p50_us, sample)}
+                    </td>
                     {statsOpen && (
                       <td className={`${STAT_BG} py-2 pr-4`}>
                         {shownStat(s.stats?.p90_us, "floor")}
                       </td>
                     )}
-                    <td className="py-2 pr-4">{latency(s, s.p95_ms, s.stats?.p95_us, sample)}</td>
-                    <td className="py-2 pr-4">{latency(s, s.p99_ms, s.stats?.p99_us, sample)}</td>
+                    <td className={`py-2 pr-4${NUM}`}>
+                      {latency(s, s.p95_ms, s.stats?.p95_us, sample)}
+                    </td>
+                    <td className={`py-2 pr-4${NUM}`}>
+                      {latency(s, s.p99_ms, s.stats?.p99_us, sample)}
+                    </td>
                     {anyWait && <td className="py-2 pr-4">{s.wait?.p50_ms ?? "—"}</td>}
                     {anyDownload && (
                       <>
@@ -447,6 +477,9 @@ export function StepStatsTable({
           </tbody>
         </table>
       </div>
+      {kindsUnrecorded(steps) && (
+        <p className="mt-2 text-xs text-slate-500">{ko.report.failureKinds.unrecorded}</p>
+      )}
       {(cappedShown || cappedExpanded) && (
         <p
           role="note"
