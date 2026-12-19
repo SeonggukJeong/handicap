@@ -3263,13 +3263,68 @@ fn sanitize_failure_kinds(m: &std::collections::HashMap<String, u64>) -> String 
 /// 몇 개라 닿지 않는다. 부하기 입력(`other_os_<n>`이 수만 개)으로 한 창이 커지는 것을 막는다.
 const WINDOW_KINDS_MAX_WORDS: usize = 64;
 
-/// 본 초 창의 실패 종류 맵을 저장 글자로 — `None` = 「기록 없음」(NULL).
-/// 허용 목록 밖 낱말은 `other`에 더하고(Σ 유지), 0건은 뺀다. 더하기는 `checked_add`(넘치면 None),
-/// 남긴 낱말이 상한을 넘거나 Σ ≠ `error_count`이면 None. 로그는 고정 문구만(부하기 글자 없음).
+/// 창 실패 종류 맵을 저장하지 못하는 이유 — 고정 낱말만(부하기 글자 없음).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum WindowKindsReject {
+    SumMismatch,
+    Overflow,
+    TooManyWords,
+}
+
+impl WindowKindsReject {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SumMismatch => "sum_mismatch",
+            Self::Overflow => "overflow",
+            Self::TooManyWords => "too_many_words",
+        }
+    }
+}
+
+/// 한 배치에서 이유마다 거른 창 수 — 경고는 배치당 이유마다 한 줄.
+#[derive(Default)]
+struct WindowRejectTally {
+    sum_mismatch: u64,
+    overflow: u64,
+    too_many_words: u64,
+}
+
+impl WindowRejectTally {
+    fn note(&mut self, r: WindowKindsReject) {
+        match r {
+            WindowKindsReject::SumMismatch => self.sum_mismatch += 1,
+            WindowKindsReject::Overflow => self.overflow += 1,
+            WindowKindsReject::TooManyWords => self.too_many_words += 1,
+        }
+    }
+
+    fn warn_all(&self, run_id: &str, worker_id: &str) {
+        for (reason, count) in [
+            (WindowKindsReject::SumMismatch, self.sum_mismatch),
+            (WindowKindsReject::Overflow, self.overflow),
+            (WindowKindsReject::TooManyWords, self.too_many_words),
+        ] {
+            if count > 0 {
+                warn!(
+                    run_id = %run_id,
+                    worker_id = %worker_id,
+                    reason = reason.as_str(),
+                    count,
+                    "window failure kinds rejected; storing as unrecorded"
+                );
+            }
+        }
+    }
+}
+
+/// 본 초 창의 실패 종류 맵을 저장 글자로 — `Err` = 「기록 없음」(NULL).
+/// 허용 목록 밖 낱말은 `other`에 더하고(Σ 유지), 0건은 뺀다. 더하기는 `checked_add`(넘치면 Err),
+/// 남긴 낱말이 상한을 넘으면(넘는 순간 바로) 또는 Σ ≠ `error_count`이면 Err. 로그는 호출자가 배치 단위로.
 fn sanitize_window_kinds(
     m: &std::collections::HashMap<String, u64>,
     error_count: u64,
-) -> Option<String> {
+) -> Result<String, WindowKindsReject> {
+    use WindowKindsReject::{Overflow, SumMismatch, TooManyWords};
     let mut kept: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
     let mut other: u64 = 0;
     for (k, &v) in m {
@@ -3278,26 +3333,28 @@ fn sanitize_window_kinds(
         }
         if handicap_engine::is_section_failure_kind(k) {
             kept.insert(k.as_str(), v);
+            if kept.len() > WINDOW_KINDS_MAX_WORDS {
+                return Err(TooManyWords);
+            }
         } else {
-            other = other.checked_add(v)?;
+            other = other.checked_add(v).ok_or(Overflow)?;
         }
     }
     if other > 0 {
         let slot = kept.entry("other").or_insert(0);
-        *slot = slot.checked_add(other)?;
+        *slot = slot.checked_add(other).ok_or(Overflow)?;
     }
     if kept.len() > WINDOW_KINDS_MAX_WORDS {
-        return None;
+        return Err(TooManyWords);
     }
     let mut sum: u64 = 0;
     for v in kept.values() {
-        sum = sum.checked_add(*v)?;
+        sum = sum.checked_add(*v).ok_or(Overflow)?;
     }
     if sum != error_count {
-        warn!("window failure kinds do not sum to error_count; storing as unrecorded");
-        return None;
+        return Err(SumMismatch);
     }
-    serde_json::to_string(&kept).ok()
+    serde_json::to_string(&kept).map_err(|_| SumMismatch)
 }
 
 /// 준비 구간 통계 두 필드를 저장한다. 워커 입력은 믿지 않는다 — 모르는 구간 이름의 행은
@@ -3460,6 +3517,7 @@ async fn ingest_metrics(
             }
         }
     }
+    let mut reject_tally = WindowRejectTally::default();
     let rows: Vec<crate::store::metrics::MetricRow> = batch
         .windows
         .iter()
@@ -3476,13 +3534,19 @@ async fn ingest_metrics(
                 hdr_histogram: w.hdr_histogram.clone(),
                 status_counts: status_json,
                 failed_hdr_histogram: w.failed_hdr_histogram.clone(),
-                failure_kinds: w
-                    .failure_kinds
-                    .as_ref()
-                    .and_then(|f| sanitize_window_kinds(&f.kinds, w.error_count)),
+                failure_kinds: w.failure_kinds.as_ref().and_then(|f| {
+                    match sanitize_window_kinds(&f.kinds, w.error_count) {
+                        Ok(text) => Some(text),
+                        Err(r) => {
+                            reject_tally.note(r);
+                            None
+                        }
+                    }
+                }),
             }
         })
         .collect();
+    reject_tally.warn_all(&batch.run_id, &batch.worker_id);
     let body_rows: Vec<crate::store::metrics::BodyMetricRow> = batch
         .windows
         .iter()
@@ -4771,11 +4835,31 @@ mod tests {
         assert_eq!(d, 8, "runs.dropped accumulation unchanged");
     }
 
-    /// 창 하나를 받아 `run_metrics.failure_kinds` 글자를 돌려준다.
-    async fn ingest_window_kinds(
+    type Kinds = Option<Vec<(String, u64)>>;
+
+    fn window_with(
+        ts: i64,
         error_count: u64,
         kinds: Option<Vec<(String, u64)>>,
-    ) -> Option<String> {
+    ) -> pb::MetricWindow {
+        pb::MetricWindow {
+            ts_second: ts,
+            step_id: "_all".to_string(),
+            count: 1,
+            error_count,
+            hdr_histogram: vec![1],
+            status_counts: Default::default(),
+            failed_hdr_histogram: None,
+            body_hdr_histogram: None,
+            body_failed_hdr_histogram: None,
+            failure_kinds: kinds.map(|k| pb::FailureKinds {
+                kinds: k.into_iter().collect(),
+            }),
+        }
+    }
+
+    /// 창들을 한 배치로 받아 `run_metrics.failure_kinds` 글자들을 ts 순으로 돌려준다.
+    async fn ingest_windows_kinds(windows: Vec<(u64, Kinds)>) -> Vec<Option<String>> {
         let db = crate::store::connect("sqlite::memory:").await.unwrap();
         let run_id = seed_run(&db).await;
         let coord = CoordinatorState::new(db.clone());
@@ -4785,20 +4869,11 @@ mod tests {
             section_outcomes: vec![],
             run_id: run_id.clone(),
             worker_id: "w0".to_string(),
-            windows: vec![pb::MetricWindow {
-                ts_second: now_ms / 1000,
-                step_id: "_all".to_string(),
-                count: 1,
-                error_count,
-                hdr_histogram: vec![1],
-                status_counts: Default::default(),
-                failed_hdr_histogram: None,
-                body_hdr_histogram: None,
-                body_failed_hdr_histogram: None,
-                failure_kinds: kinds.map(|k| pb::FailureKinds {
-                    kinds: k.into_iter().collect(),
-                }),
-            }],
+            windows: windows
+                .into_iter()
+                .enumerate()
+                .map(|(i, (e, k))| window_with(now_ms / 1000 + i as i64, e, k))
+                .collect(),
             loop_stats: vec![],
             branch_stats: vec![],
             group_stats: vec![],
@@ -4811,11 +4886,23 @@ mod tests {
             dropped: 0,
         };
         ingest_metrics(&coord, &batch).await;
-        sqlx::query_scalar("SELECT failure_kinds FROM run_metrics WHERE run_id = ?")
-            .bind(&run_id)
-            .fetch_one(&db)
+        sqlx::query_scalar(
+            "SELECT failure_kinds FROM run_metrics WHERE run_id = ? ORDER BY ts_second",
+        )
+        .bind(&run_id)
+        .fetch_all(&db)
+        .await
+        .unwrap()
+    }
+
+    /// 창 하나를 받아 `run_metrics.failure_kinds` 글자를 돌려준다.
+    async fn ingest_window_kinds(
+        error_count: u64,
+        kinds: Option<Vec<(String, u64)>>,
+    ) -> Option<String> {
+        ingest_windows_kinds(vec![(error_count, kinds)])
             .await
-            .unwrap()
+            .remove(0)
     }
 
     fn kv(items: &[(&str, u64)]) -> Option<Vec<(String, u64)>> {
@@ -4866,6 +4953,95 @@ mod tests {
         let got = ingest_window_kinds(64, many(64)).await.unwrap();
         let parsed: std::collections::BTreeMap<String, u64> = serde_json::from_str(&got).unwrap();
         assert_eq!(parsed.len(), 64);
+    }
+
+    fn map(items: &[(&str, u64)]) -> std::collections::HashMap<String, u64> {
+        items.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn sanitize_window_kinds_reject_reasons() {
+        assert_eq!(
+            sanitize_window_kinds(&map(&[("body_check", 2)]), 5),
+            Err(WindowKindsReject::SumMismatch)
+        );
+        assert_eq!(
+            sanitize_window_kinds(&map(&[("body_check", u64::MAX), ("http_status", 1)]), 0),
+            Err(WindowKindsReject::Overflow)
+        );
+        let many: std::collections::HashMap<String, u64> =
+            (1..=65).map(|i| (format!("other_os_{i}"), 1)).collect();
+        assert_eq!(
+            sanitize_window_kinds(&many, 65),
+            Err(WindowKindsReject::TooManyWords)
+        );
+        assert_eq!(
+            sanitize_window_kinds(&map(&[("body_check", 1)]), 1).as_deref(),
+            Ok("{\"body_check\":1}")
+        );
+    }
+
+    /// 낱말 수 초과는 합 검사보다 먼저 판정된다(이유 우선순위). 일찍 멈추는 것(맵을 끝까지
+    /// 안 만드는 것) 자체는 결과로 보이지 않아 이 테스트가 잡지 못한다.
+    #[test]
+    fn sanitize_window_kinds_too_many_words_wins_over_later_overflow() {
+        let mut m: std::collections::HashMap<String, u64> =
+            (1..=65).map(|i| (format!("other_os_{i}"), 1)).collect();
+        m.insert("other_os_66".to_string(), u64::MAX);
+        assert_eq!(
+            sanitize_window_kinds(&m, 0),
+            Err(WindowKindsReject::TooManyWords)
+        );
+    }
+
+    /// 어긋난 창이 여럿이어도 한 배치에 이유마다 경고 한 줄 — 개수만 늘고 줄은 늘지 않는다.
+    #[tokio::test]
+    async fn ingest_logs_one_warn_per_reason_per_batch() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
+            type Writer = Buf;
+            fn make_writer(&'a self) -> Buf {
+                self.clone()
+            }
+        }
+        let buf = Buf::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _g = tracing::subscriber::set_default(sub);
+        let got = ingest_windows_kinds(vec![
+            (5, kv(&[("body_check", 2)])),
+            (7, kv(&[("body_check", 1)])),
+            (9, kv(&[("evil<script>", 1)])),
+            (1, kv(&[("body_check", 1)])),
+        ])
+        .await;
+        assert_eq!(got.len(), 4);
+        assert_eq!(&got[..3], &[None, None, None]);
+        assert_eq!(got[3].as_deref(), Some("{\"body_check\":1}"));
+        let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("window failure kinds"))
+            .collect();
+        assert_eq!(lines.len(), 1, "one reason, one line: {text}");
+        assert!(lines[0].contains("sum_mismatch"), "{}", lines[0]);
+        assert!(lines[0].contains("count=3"), "{}", lines[0]);
+        assert!(lines[0].contains("w0"), "{}", lines[0]);
+        assert!(!lines[0].contains("evil"), "{}", lines[0]);
     }
 
     #[tokio::test]

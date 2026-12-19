@@ -1101,12 +1101,12 @@ describe("스텝별 실패 종류 줄", () => {
   ];
 
   it("오류 있는 행에만 .p-kinds — 라벨과 쉼표 건수, .p-name 밖", async () => {
-    const doc = makeDoc({ steps: fx({ body_assert_failed: 1196, status_unexpected: 12 }) });
+    const doc = makeDoc({ steps: fx({ body_check: 1184, http_status: 12 }) });
     const { root, container } = renderDoc(doc);
     await ready(root);
     const lines = Array.from(container.querySelectorAll(".p-steps .p-kinds"));
     expect(lines).toHaveLength(1);
-    expect(lines[0].textContent).toMatch(/^실패 종류: .+ 1,196 · .+ 12$/);
+    expect(lines[0].textContent).toBe("실패 종류: 본문 검사 실패 1,184 · 상태 코드 400 이상 12");
     expect(lines[0].querySelectorAll("b")).toHaveLength(2);
     expect(lines[0].closest(".p-name")).toBeNull();
     expect(container.querySelector(".p-steps .p-name .p-kinds")).toBeNull();

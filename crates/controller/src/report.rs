@@ -1217,9 +1217,12 @@ pub fn build_report(
         if scope.is_some() {
             step_acc.3 += sc.values().sum::<u64>();
         }
+        if !per_step_kinds.contains_key(&r.step_id) {
+            per_step_kinds.insert(r.step_id.clone(), Some(BTreeMap::new()));
+        }
         let kinds_acc = per_step_kinds
-            .entry(r.step_id.clone())
-            .or_insert_with(|| Some(BTreeMap::new()));
+            .get_mut(&r.step_id)
+            .expect("inserted just above");
         if let Some(acc) = kinds_acc {
             match r.failure_kinds.as_deref() {
                 None => *kinds_acc = None,
