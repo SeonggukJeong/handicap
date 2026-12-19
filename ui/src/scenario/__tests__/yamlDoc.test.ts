@@ -1549,3 +1549,44 @@ steps:
     expect(l.keep_think).toBe(false);
   });
 });
+
+describe("response_charset (body-check A3)", () => {
+  // 둘째 스텝(맨 끝)에만 칸을 붙인다 — 첫 스텝 assert 뒤에는 extract가 와서 이 꼴로 안 맞는다.
+  const YAML_WITH = VALID_YAML.replace(/(url: "\{\{base_url\}\}\/me"\n[\s\S]*?- status: 200\n)$/, "$1    response_charset: euc-kr\n");
+  const ID = "01HX0000000000000000000002";
+
+  it("YAML의 response_charset을 모델로 읽는다", () => {
+    const out = parseScenarioDoc(YAML_WITH);
+    if ("error" in out) throw new Error(out.error);
+    const st = out.model.steps.find((s) => s.id === ID);
+    if (!st || st.type !== "http") throw new Error("expected http step");
+    expect(st.response_charset).toBe("euc-kr");
+  });
+
+  it("setStepField로 쓰면 따옴표 없는 줄, 다시 읽으면 같은 값; undefined면 원래 YAML과 바이트 같다", () => {
+    const out = parseScenarioDoc(VALID_YAML);
+    if ("error" in out) throw new Error(out.error);
+    const untouched = serializeDoc(out.doc); // yaml 재직렬화가 원문과 다를 수 있어 이것이 기준
+    applyEdit(out.doc, {
+      type: "setStepField",
+      stepId: ID,
+      path: ["response_charset"],
+      value: "utf-8",
+    });
+    const written = serializeDoc(out.doc);
+    expect(written).toMatch(/^ {4}response_charset: utf-8$/m);
+    const again = parseScenarioDoc(written);
+    if ("error" in again) throw new Error(again.error);
+    const st = again.model.steps.find((s) => s.id === ID);
+    if (!st || st.type !== "http") throw new Error("expected http step");
+    expect(st.response_charset).toBe("utf-8");
+
+    applyEdit(out.doc, {
+      type: "setStepField",
+      stepId: ID,
+      path: ["response_charset"],
+      value: undefined,
+    });
+    expect(serializeDoc(out.doc)).toBe(untouched);
+  });
+});

@@ -196,7 +196,7 @@ function HttpStepInspector({
   onToggleSection: (k: SectionKey) => void;
 }) {
   const setStepField = useScenarioEditor((s) => s.setStepField);
-  const assertHead = assertHeadHint(step.assert);
+  const assertHead = assertHeadHint(step.assert, step.response_charset);
   const removeStep = useScenarioEditor((s) => s.removeStep);
   const moveStepToSection = useScenarioEditor((s) => s.moveStepToSection);
   const yamlError = useScenarioEditor((s) => s.yamlError);

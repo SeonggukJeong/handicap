@@ -1,5 +1,5 @@
 import { ko } from "../i18n/ko";
-import type { Assertion, StatusLine } from "./model";
+import type { Assertion, ResponseCharset, StatusLine } from "./model";
 import { bodyLines, statusLines } from "./bodyCheck";
 
 /** 에디터가 다루는 시나리오의 판정 규칙 번호(서버 `STATUS_RULE_CURRENT`와 같은 값). */
@@ -58,6 +58,17 @@ export function passingCodes(asserts: ReadonlyArray<Assertion>): number[] | "any
 /** 「응답 검증」 구획 머리 덧글. 기본(검사 없음)은 덧글이 없다. 본문 검사 줄이 있으면 개수를 덧붙인다
  *  (상태 쪽이 기본이면 개수만, muted). */
 export function assertHeadHint(
+  asserts: ReadonlyArray<Assertion>,
+  charset?: ResponseCharset,
+): { text: string; tone: "muted" | "warn" } | null {
+  const base = assertHeadHintBase(asserts);
+  if (charset === undefined) return base;
+  const name = ko.editor.charsetNames[charset];
+  if (base === null) return { text: name, tone: "muted" };
+  return { text: ko.editor.assertHeadWithCharset(base.text, name), tone: base.tone };
+}
+
+function assertHeadHintBase(
   asserts: ReadonlyArray<Assertion>,
 ): { text: string; tone: "muted" | "warn" } | null {
   const status = statusHeadHint(asserts);

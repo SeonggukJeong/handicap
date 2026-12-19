@@ -217,6 +217,9 @@ export const ThinkTimeModel = z
   });
 export type ThinkTime = z.infer<typeof ThinkTimeModel>;
 
+export const ResponseCharsetModel = z.enum(["utf-8", "euc-kr"]);
+export type ResponseCharset = z.infer<typeof ResponseCharsetModel>;
+
 export const HttpStepModel = z
   .object({
     id: z.string().regex(ULID_RE, "step id must be a ULID"),
@@ -227,6 +230,7 @@ export const HttpStepModel = z
     extract: z.array(ExtractModel).default([]),
     timeout_seconds: z.number().int().min(1).max(600).optional(),
     think_time: ThinkTimeModel.optional(),
+    response_charset: ResponseCharsetModel.optional(),
   })
   .strict();
 export type HttpStep = z.infer<typeof HttpStepModel>;

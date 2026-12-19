@@ -761,6 +761,8 @@ export const ko = {
     assertHeadMulti: "확인 필요",
     assertHeadBody: (n: number) => `본문 검사 ${n}개`,
     assertHeadWithBody: (status: string, n: number) => `${status} · 본문 검사 ${n}개`,
+    assertHeadWithCharset: (head: string, name: string) => `${head} · ${name}`,
+    charsetNames: { "utf-8": "UTF-8", "euc-kr": "EUC-KR" } as const,
     // ── 본문 검사 줄 편집(body-check A1, 목업 ①–④) ──
     bodyCheckLabel: "본문 검사",
     bodyCheckAllMustPass: "모든 줄을 통과해야 성공",

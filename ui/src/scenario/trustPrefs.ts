@@ -59,9 +59,12 @@ function canonStep(s: Step): string {
     // (execute_step_traced, crates/engine/src/executor.rs:392)가 이를 실제로
     // request builder에 적용한다. 부재는 안정 토큰 "none"으로 표현(undefined 직렬화 회피).
     const timeout = s.timeout_seconds === undefined ? "none" : String(s.timeout_seconds);
+    // 응답 글자 인코딩은 미리 실행 본문 글자·본문 검사에 쓰이므로 포함 — 칸이 없으면 글자를 붙이지 않아
+    // 옛 지문이 바이트 그대로다(body-check A3).
+    const cs = s.response_charset === undefined ? "" : `|cs:${s.response_charset}`;
     return `http(${r.method}|${JSON.stringify(r.url)}|${canonRecord(r.headers)}|${body}|${timeout}|${canonJson(
       s.assert,
-    )}|${canonJson(s.extract)})`;
+    )}|${canonJson(s.extract)}${cs})`;
   }
   if (s.type === "loop") {
     // while이 없으면 옛 글자 그대로(R0) — 조건 반복만 while·keep을 덧붙인다.

@@ -117,3 +117,29 @@ describe("상태 코드 규칙은 상태 코드 줄만 본다 (body-check R3)", 
     });
   });
 });
+
+describe("assertHeadHint — 응답 글자 인코딩 조각 (body-check A3)", () => {
+  const body: Assertion = { kind: "body", op: "not_contains", value: "Exception" };
+
+  it("앞 덧글 뒤 맨 끝에 붙는다", () => {
+    expect(assertHeadHint([body], "euc-kr")).toEqual({
+      text: "본문 검사 1개 · EUC-KR",
+      tone: "muted",
+    });
+  });
+  it("앞 덧글이 없으면 이름만, muted", () => {
+    expect(assertHeadHint([], "euc-kr")).toEqual({ text: "EUC-KR", tone: "muted" });
+    expect(assertHeadHint([], "utf-8")).toEqual({ text: "UTF-8", tone: "muted" });
+  });
+  it("앞 덧글의 tone을 그대로 둔다", () => {
+    expect(assertHeadHint([any, ...Array.from({ length: 32 }, () => body)], "utf-8")).toEqual({
+      text: "상태 코드를 보지 않음 · 본문 검사 32개 · UTF-8",
+      tone: "warn",
+    });
+  });
+  it("인코딩 없음(자동)이면 지금 결과와 같다", () => {
+    expect(assertHeadHint([body])).toEqual({ text: "본문 검사 1개", tone: "muted" });
+    expect(assertHeadHint([])).toBeNull();
+    expect(assertHeadHint([body], undefined)).toEqual({ text: "본문 검사 1개", tone: "muted" });
+  });
+});

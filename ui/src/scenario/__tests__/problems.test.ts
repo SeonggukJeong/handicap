@@ -532,3 +532,24 @@ steps:
     );
   });
 });
+
+describe("response_charset 낱말 오류 (body-check A3)", () => {
+  it("실-Zod 드리프트 가드: EUC-KR(대문자)은 기존 enum 갈래의 한국어 글로 나온다", () => {
+    const parsed = parseScenarioDoc(`version: 1
+name: s
+steps:
+  - type: http
+    id: ${ULID_A}
+    name: ping
+    request:
+      method: GET
+      url: http://x
+    response_charset: EUC-KR
+`);
+    if (!("error" in parsed)) throw new Error("must fail");
+    expect(parsed.error).toContain("response_charset");
+    expect(formatGateMessages(parsed.error).join("\n")).toContain(
+      ko.editor.gateInvalidChoiceReceived("steps.0.response_charset", "utf-8, euc-kr", "EUC-KR"),
+    );
+  });
+});

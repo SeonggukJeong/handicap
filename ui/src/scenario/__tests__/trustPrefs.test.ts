@@ -471,7 +471,17 @@ const FINGERPRINT_SHAPES: Array<{ model: string; shape: object; keys: string[] }
   {
     model: "HttpStepModel",
     shape: HttpStepModel.shape,
-    keys: ["assert", "extract", "id", "name", "request", "think_time", "timeout_seconds", "type"],
+    keys: [
+      "assert",
+      "extract",
+      "id",
+      "name",
+      "request",
+      "response_charset",
+      "think_time",
+      "timeout_seconds",
+      "type",
+    ],
   },
   {
     model: "LoopStepModel",
@@ -520,5 +530,27 @@ const FINGERPRINT_SHAPES: Array<{ model: string; shape: object; keys: string[] }
 describe("지문 필드 커버리지 핀", () => {
   it.each(FINGERPRINT_SHAPES)("$model 필드 집합이 고정돼 있다", ({ shape, keys }) => {
     expect(Object.keys(shape).sort()).toEqual(keys);
+  });
+});
+
+describe("executionFingerprint — 응답 글자 인코딩 (body-check A3)", () => {
+  const withCs = (cs?: string) =>
+    sc({ steps: [step(A, cs === undefined ? {} : { response_charset: cs })] });
+
+  it("칸 없는 스텝의 지문은 이 칸이 생기기 전과 바이트가 같다", () => {
+    expect(executionFingerprint(base())).toBe(
+      'v1|rule:2|jar:auto|vars:{}|steps:[http(GET|"https://e.test/a"|{"A":"2","X":"1"}|none|none|[]|[])]',
+    );
+  });
+  it("euc-kr이면 달라지고 끝이 |cs:euc-kr", () => {
+    const fp = executionFingerprint(withCs("euc-kr"));
+    expect(fp).not.toBe(executionFingerprint(base()));
+    expect(fp).toContain("|cs:euc-kr");
+    expect(fp.endsWith("|cs:euc-kr)]")).toBe(true);
+  });
+  it("utf-8과 euc-kr 지문이 서로 다르고 칸 없음과도 다르다", () => {
+    const u = executionFingerprint(withCs("utf-8"));
+    expect(u).not.toBe(executionFingerprint(withCs("euc-kr")));
+    expect(u).not.toBe(executionFingerprint(base()));
   });
 });
