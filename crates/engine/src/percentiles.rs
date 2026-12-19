@@ -262,9 +262,16 @@ mod tests {
             (999_999, 1_500_000, true),
             (70_000_000, 90_000_000, false),
         ] {
-            agg.record("s", h, b, if err { 500 } else { 200 }, err, None);
+            agg.record(
+                "s",
+                h,
+                b,
+                if err { 500 } else { 200 },
+                err.then_some("http_status"),
+                None,
+            );
         }
-        agg.record("ok-only", 1234, 5678, 200, false, None);
+        agg.record("ok-only", 1234, 5678, 200, None, None);
         let windows = agg.drain_all();
         assert!(!windows.is_empty());
         for w in &windows {

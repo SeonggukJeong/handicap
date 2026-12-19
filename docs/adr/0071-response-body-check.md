@@ -19,6 +19,16 @@
 6. **상한은 넓히기만 한다.** 경로 길이·값 길이·목록 원소 수·스텝당 줄 수·시나리오 전체 정규식 줄 수(처음 값 64 — 정규식은 읽을 때 모두 컴파일하므로) 같은 상한은 큰 환경을 생각해 넉넉히 잡고, 나중에 늘릴 수는 있어도 줄이지 않는다. 옛 run 스냅샷(저장된 시나리오)을 읽는 리포트가 상한이 줄어든 탓에 조용히 스텝 이름을 잃는 일이 없어야 한다.
 7. **옛 부하기는 부하 전에 막는다.** `Register.checks_body`를 받지 않은(거짓인) 부하기에는 본문 검사가 든 run을 배정하지 않고 이유와 함께 거절한다(ADR-0067과 같은 방식). 검사가 조용히 무시되는 run을 만들지 않는다.
 
+### A2: 창 단위 실패 종류
+
+스텝별로 「무엇이 몇 건 실패했는가」를 초 창마다 센다. 준비 구간과 같은 낱말을 쓴다.
+
+1. **불변식·기록**: 창마다 `Σ failure_kinds == error_count`. 기록 함수가 `bool` 대신 실패 낱말(`Option<&'static str>`)을 받아, 낱말 없이 `error_count`를 올리는 길이 없다. 「보내지 않음」은 `blank_var`. 낱말 분류는 준비 구간과 한 함수(`section::failure_kind_of`)를 쓴다.
+2. **와이어**: `message FailureKinds { map<string, uint64> kinds = 1; }` + `MetricWindow.optional FailureKinds failure_kinds = 10`. 새 부하기는 늘 채우고(빈 맵 포함) 옛 부하기는 없음. 컨트롤러는 부하기 능력이 아니라 이 칸의 있음/없음만 본다(옛 부하기를 막지 않는다).
+3. **DB**: `run_metrics.failure_kinds TEXT` NULL 허용(migration 0036). 있음 = JSON 객체(빈 맵 `{}`), 없음 = NULL(「기록 없음」).
+4. **받기**: 허용 목록 밖 낱말은 `other`에 더하고 0건은 뺀 뒤 Σ ≠ `error_count`이면 그 창은 NULL. 합치기는 `checked_add`, 낱말 64개 초과도 NULL(부하기 입력은 믿지 않는다).
+5. **리포트**: `ReportStep.failure_kinds`는 집계에 든 행 중 하나라도 NULL이면 `None`(부분 합을 보이지 않는다). 옛 run 리포트 JSON·내보내기는 바이트 그대로. 종류 순서는 건수 내림차순, 같으면 낱말 오름차순.
+
 ## Alternatives
 
 - **② 스텝에 따로 `check_body:` 칸**: 상태 코드 판정을 건드리지 않아 위험은 가장 작지만 검사 종류마다 칸이 늘어난다. 사용자가 ①을 골랐다.

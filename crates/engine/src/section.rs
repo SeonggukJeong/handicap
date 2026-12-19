@@ -275,6 +275,22 @@ pub const SECTION_FIXED_FAILURE_KINDS: [&str; 8] = [
     KIND_BODY_CHECK,
 ];
 
+/// 실패한 요청의 낱말(준비 구간 `failure_kinds`·본 초 창 `failure_kinds` 공용 분류, A2).
+pub(crate) fn failure_kind_of(
+    error_kind: Option<ErrorKind>,
+    error_class: Option<ErrorClass>,
+) -> &'static str {
+    match (error_kind, error_class) {
+        (Some(k), _) => k.as_str(),
+        (None, Some(ErrorClass::ReadBody)) => KIND_READ_BODY,
+        (None, Some(ErrorClass::StatusAssert)) => KIND_STATUS_ASSERT,
+        (None, Some(ErrorClass::HttpStatus)) => KIND_HTTP_STATUS,
+        (None, Some(ErrorClass::BodyCheck)) => KIND_BODY_CHECK,
+        (None, Some(ErrorClass::Extract)) => KIND_EXTRACT,
+        (None, Some(ErrorClass::Send) | None) => ErrorKind::Other.as_str(),
+    }
+}
+
 /// 구간 통계의 `failure_kinds`에 실릴 수 있는 글자인가: 전송 실패 kind 전부 + 고정 분류 여덟.
 pub fn is_section_failure_kind(k: &str) -> bool {
     SECTION_FIXED_FAILURE_KINDS.contains(&k)
@@ -363,15 +379,7 @@ pub(crate) async fn run_section(
             Ok(outcome) => {
                 // 실패 판정을 먼저 — 빈 값 추출도 이 요청의 오류로 센다(trace 준비 행과 같은 판정).
                 let failure = if outcome.error.is_some() {
-                    let kind = match (outcome.error_kind, outcome.error_class) {
-                        (Some(k), _) => k.as_str(),
-                        (None, Some(ErrorClass::ReadBody)) => KIND_READ_BODY,
-                        (None, Some(ErrorClass::StatusAssert)) => KIND_STATUS_ASSERT,
-                        (None, Some(ErrorClass::HttpStatus)) => KIND_HTTP_STATUS,
-                        (None, Some(ErrorClass::BodyCheck)) => KIND_BODY_CHECK,
-                        (None, Some(ErrorClass::Extract)) => KIND_EXTRACT,
-                        (None, Some(ErrorClass::Send) | None) => ErrorKind::Other.as_str(),
-                    };
+                    let kind = failure_kind_of(outcome.error_kind, outcome.error_class);
                     let status = matches!(kind, KIND_STATUS_ASSERT | KIND_HTTP_STATUS)
                         .then_some(outcome.status);
                     Some((kind, None, status))

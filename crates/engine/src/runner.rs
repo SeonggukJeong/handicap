@@ -903,13 +903,16 @@ async fn execute_steps(
                     }
                     let basis_us;
                     {
+                        let failure = outcome.error.as_ref().map(|_| {
+                            crate::section::failure_kind_of(outcome.error_kind, outcome.error_class)
+                        });
                         let mut a = agg.lock().await;
                         basis_us = a.record(
                             &outcome.step_id,
                             outcome.latency.as_micros().min(u64::MAX as u128) as u64,
                             outcome.total.as_micros().min(u64::MAX as u128) as u64,
                             outcome.status,
-                            outcome.error.is_some(),
+                            failure,
                             loop_index,
                         );
                         if let Some(k) = outcome.error_kind {

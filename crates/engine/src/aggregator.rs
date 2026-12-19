@@ -193,6 +193,9 @@ pub struct StepWindow {
     pub body_histogram: Histogram<u64>,
     /// 실패한 요청의 본문까지 응답 시간 분포. 실패가 없으면 `None`.
     pub body_failed_histogram: Option<Histogram<u64>>,
+    /// 실패 낱말별 건수. 항상 `Σ == error_count`(`error_count`를 올리는 길은 낱말을 함께 센다).
+    /// 실패가 없는 창은 빈 맵(할당 없음).
+    pub failure_kinds: HashMap<&'static str, u64>,
 }
 
 impl StepWindow {
@@ -209,17 +212,26 @@ impl StepWindow {
             failed_histogram: None,
             body_histogram: h,
             body_failed_histogram: None,
+            failure_kinds: HashMap::new(),
         }
     }
 
-    pub fn record(&mut self, header_us: u64, body_us: u64, status: u16, is_error: bool) {
+    /// `failure`가 `Some(낱말)`이면 실패한 요청 — `error_count`와 그 낱말 건수를 함께 올린다.
+    pub fn record(
+        &mut self,
+        header_us: u64,
+        body_us: u64,
+        status: u16,
+        failure: Option<&'static str>,
+    ) {
         let v = header_us.clamp(1, 60_000_000);
         let b = body_us.clamp(1, 60_000_000);
         let _ = self.histogram.record(v);
         let _ = self.body_histogram.record(b);
         self.count += 1;
-        if is_error {
+        if let Some(word) = failure {
             self.error_count += 1;
+            *self.failure_kinds.entry(word).or_insert(0) += 1;
             let f = self.failed_histogram.get_or_insert_with(|| {
                 Histogram::<u64>::new_with_bounds(1, 60_000_000, 3).expect("valid bounds")
             });
@@ -236,6 +248,10 @@ impl StepWindow {
     pub fn record_not_sent(&mut self) {
         self.count += 1;
         self.error_count += 1;
+        *self
+            .failure_kinds
+            .entry(ErrorKind::BlankVar.as_str())
+            .or_insert(0) += 1;
     }
 
     fn serialize_v2(h: &Histogram<u64>) -> Result<Vec<u8>> {
@@ -329,7 +345,7 @@ impl Aggregator {
         header_us: u64,
         body_us: u64,
         status: u16,
-        is_error: bool,
+        failure: Option<&'static str>,
         loop_index: Option<u32>,
     ) -> u64 {
         let ts = self.clock.now_s();
@@ -338,8 +354,8 @@ impl Aggregator {
             .windows
             .entry(key)
             .or_insert_with(|| StepWindow::new(step_id.to_string(), ts));
-        w.record(header_us, body_us, status, is_error);
-        self.count_loop(step_id, loop_index, is_error);
+        w.record(header_us, body_us, status, failure);
+        self.count_loop(step_id, loop_index, failure.is_some());
         self.basis.pick(header_us, body_us)
     }
 
@@ -602,9 +618,9 @@ mod tests {
     #[test]
     fn window_records_both_bases_with_equal_counts() {
         let mut a = Aggregator::new(0);
-        a.record("s", 10_000, 310_000, 200, false, None);
-        a.record("s", 12_000, 12_500, 500, true, None);
-        a.record("s", 11_000, 200_000, 0, true, None);
+        a.record("s", 10_000, 310_000, 200, None, None);
+        a.record("s", 12_000, 12_500, 500, Some("http_status"), None);
+        a.record("s", 11_000, 200_000, 0, Some("connect_refused"), None);
         a.record_not_sent("s", None);
         let ws = a.drain_all();
         assert_eq!(ws.iter().map(|w| w.count).sum::<u64>(), 4);
@@ -628,9 +644,32 @@ mod tests {
     }
 
     #[test]
+    fn window_counts_failure_words() {
+        let mut a = Aggregator::new(0);
+        a.record("s", 1_000, 1_000, 200, None, None);
+        a.record("s", 1_000, 1_000, 500, Some("http_status"), None);
+        a.record("s", 1_000, 1_000, 200, Some("body_check"), None);
+        a.record_not_sent("s", None);
+        let ws = a.drain_all();
+        assert_eq!(ws.len(), 1);
+        assert_eq!(ws[0].error_count, 3);
+        let want: HashMap<&'static str, u64> =
+            [("http_status", 1), ("body_check", 1), ("blank_var", 1)].into();
+        assert_eq!(ws[0].failure_kinds, want);
+    }
+
+    #[test]
+    fn window_without_failures_has_empty_kinds() {
+        let mut a = Aggregator::new(0);
+        a.record("s", 1_000, 1_000, 200, None, None);
+        let ws = a.drain_all();
+        assert!(ws[0].failure_kinds.is_empty());
+    }
+
+    #[test]
     fn body_failed_histogram_absent_without_failures() {
         let mut a = Aggregator::new(0);
-        a.record("s", 10_000, 20_000, 200, false, None);
+        a.record("s", 10_000, 20_000, 200, None, None);
         let ws = a.drain_all();
         assert!(!ws.is_empty());
         for w in &ws {
@@ -644,9 +683,9 @@ mod tests {
     fn four_serializers_round_trip_counts() {
         use hdrhistogram::serialization::Deserializer;
         let mut w = StepWindow::new("s".into(), 1);
-        w.record(1_000, 5_000, 200, false);
-        w.record(2_000, 6_000, 500, true);
-        w.record(3_000, 7_000, 500, true);
+        w.record(1_000, 5_000, 200, None);
+        w.record(2_000, 6_000, 500, Some("http_status"));
+        w.record(3_000, 7_000, 500, Some("http_status"));
         let len = |b: Vec<u8>| -> u64 {
             Deserializer::new()
                 .deserialize::<u64, _>(&mut b.as_slice())
@@ -663,15 +702,15 @@ mod tests {
     fn record_returns_value_of_the_basis() {
         let mut h = Aggregator::with_basis(0, LatencyBasis::Header, RunClock::default());
         let mut b = Aggregator::with_basis(0, LatencyBasis::Body, RunClock::default());
-        assert_eq!(h.record("s", 10, 99, 200, false, None), 10);
-        assert_eq!(b.record("s", 10, 99, 200, false, None), 99);
+        assert_eq!(h.record("s", 10, 99, 200, None, None), 10);
+        assert_eq!(b.record("s", 10, 99, 200, None, None), 99);
     }
 
     #[test]
     fn failed_histogram_absent_when_no_errors() {
         let mut w = StepWindow::new("s".into(), 1);
-        w.record(1_000, 1_000, 200, false);
-        w.record(2_000, 2_000, 200, false);
+        w.record(1_000, 1_000, 200, None);
+        w.record(2_000, 2_000, 200, None);
         assert!(w.failed_histogram.is_none());
         assert_eq!(w.serialize_failed_histogram().unwrap(), Vec::<u8>::new());
         assert_eq!(w.histogram.len(), 2);
@@ -680,9 +719,9 @@ mod tests {
     #[test]
     fn failed_histogram_holds_only_error_samples() {
         let mut w = StepWindow::new("s".into(), 1);
-        w.record(40_000, 40_000, 200, false);
-        w.record(2_000, 2_000, 500, true);
-        w.record(90_000_000, 90_000_000, 0, true); // 60초로 잘린다
+        w.record(40_000, 40_000, 200, None);
+        w.record(2_000, 2_000, 500, Some("http_status"));
+        w.record(90_000_000, 90_000_000, 0, Some("connect_refused")); // 60초로 잘린다
         w.record_not_sent(); // 표본 없음
         let f = w.failed_histogram.as_ref().expect("first error creates it");
         assert_eq!(f.len(), 2);
@@ -695,9 +734,9 @@ mod tests {
     #[test]
     fn records_and_serializes() {
         let mut a = Aggregator::new(256);
-        a.record("step1", 1_000, 1_000, 200, false, None);
-        a.record("step1", 2_000, 2_000, 200, false, None);
-        a.record("step1", 50_000, 50_000, 500, true, None);
+        a.record("step1", 1_000, 1_000, 200, None, None);
+        a.record("step1", 2_000, 2_000, 200, None, None);
+        a.record("step1", 50_000, 50_000, 500, Some("http_status"), None);
         let mut all = a.drain_all();
         assert_eq!(all.len(), 1);
         let w = all.pop().unwrap();
@@ -715,9 +754,9 @@ mod tests {
         let mut a = Aggregator::new(256);
         // Manually insert two windows at different seconds to be deterministic.
         let mut old = StepWindow::new("s".into(), 1_000);
-        old.record(500, 500, 200, false);
+        old.record(500, 500, 200, None);
         let mut new_w = StepWindow::new("s".into(), 1_001);
-        new_w.record(500, 500, 200, false);
+        new_w.record(500, 500, 200, None);
         a.windows.insert(("s".into(), 1_000), old);
         a.windows.insert(("s".into(), 1_001), new_w);
 
@@ -762,7 +801,7 @@ mod tests {
     #[test]
     fn not_sent_mixed_with_real() {
         let mut a = Aggregator::new(8);
-        a.record("s", 5_000, 5_000, 200, false, None);
+        a.record("s", 5_000, 5_000, 200, None, None);
         a.record_not_sent("s", None);
         let ws = a.drain_all();
         assert_eq!(ws.iter().map(|w| w.count).sum::<u64>(), 2);
@@ -778,9 +817,9 @@ mod tests {
     #[test]
     fn loop_counts_by_index_within_cap() {
         let mut a = Aggregator::new(256);
-        a.record("s", 1_000, 1_000, 200, false, Some(0));
-        a.record("s", 1_000, 1_000, 200, false, Some(0));
-        a.record("s", 1_000, 1_000, 500, true, Some(1));
+        a.record("s", 1_000, 1_000, 200, None, Some(0));
+        a.record("s", 1_000, 1_000, 200, None, Some(0));
+        a.record("s", 1_000, 1_000, 500, Some("http_status"), Some(1));
         let deltas = a.drain_loop_deltas();
         let mut m: std::collections::HashMap<(String, u32), (u64, u64)> = Default::default();
         for d in deltas {
@@ -793,9 +832,9 @@ mod tests {
     #[test]
     fn loop_index_at_or_above_cap_folds_into_overflow_sentinel() {
         let mut a = Aggregator::new(4);
-        a.record("s", 1_000, 1_000, 200, false, Some(4)); // == cap -> overflow
-        a.record("s", 1_000, 1_000, 200, false, Some(99)); // > cap  -> overflow
-        a.record("s", 1_000, 1_000, 200, false, Some(3)); // < cap  -> own bucket
+        a.record("s", 1_000, 1_000, 200, None, Some(4)); // == cap -> overflow
+        a.record("s", 1_000, 1_000, 200, None, Some(99)); // > cap  -> overflow
+        a.record("s", 1_000, 1_000, 200, None, Some(3)); // < cap  -> own bucket
         let deltas = a.drain_loop_deltas();
         let by: std::collections::HashMap<u32, u64> = deltas
             .into_iter()
@@ -808,8 +847,8 @@ mod tests {
     #[test]
     fn cap_zero_disables_breakdown() {
         let mut a = Aggregator::new(0);
-        a.record("s", 1_000, 1_000, 200, false, Some(0));
-        a.record("s", 1_000, 1_000, 200, false, Some(5));
+        a.record("s", 1_000, 1_000, 200, None, Some(0));
+        a.record("s", 1_000, 1_000, 200, None, Some(5));
         assert!(
             a.drain_loop_deltas().is_empty(),
             "cap=0 records no loop stats"
@@ -819,14 +858,14 @@ mod tests {
     #[test]
     fn none_loop_index_records_no_breakdown() {
         let mut a = Aggregator::new(256);
-        a.record("s", 1_000, 1_000, 200, false, None);
+        a.record("s", 1_000, 1_000, 200, None, None);
         assert!(a.drain_loop_deltas().is_empty());
     }
 
     #[test]
     fn drain_loop_deltas_resets_between_drains() {
         let mut a = Aggregator::new(256);
-        a.record("s", 1_000, 1_000, 200, false, Some(0));
+        a.record("s", 1_000, 1_000, 200, None, Some(0));
         assert_eq!(a.drain_loop_deltas().len(), 1);
         assert!(
             a.drain_loop_deltas().is_empty(),

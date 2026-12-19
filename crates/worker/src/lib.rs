@@ -1425,6 +1425,7 @@ mod tests {
             histogram,
             failed_histogram: None,
             body_failed_histogram: None,
+            failure_kinds: Default::default(),
         }];
         f.dropped = 1;
         let bytes = flush_to_batch(f, "r", "w").unwrap().encode_to_vec();
@@ -1482,6 +1483,7 @@ mod tests {
             body_histogram: hdrhistogram::Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
                 .unwrap(),
             body_failed_histogram: None,
+            failure_kinds: Default::default(),
         }
     }
 
@@ -1496,7 +1498,7 @@ mod tests {
     #[test]
     fn batch_carries_body_histograms() {
         let mut w = one_window();
-        w.record(10_000, 300_000, 200, false);
+        w.record(10_000, 300_000, 200, None);
         let mut f = empty_flush();
         f.windows = vec![w];
         let batch = flush_to_batch(f, "R", "W").unwrap();
@@ -1511,7 +1513,7 @@ mod tests {
     #[test]
     fn batch_carries_body_failed_histogram_when_failed() {
         let mut w = one_window();
-        w.record(10_000, 300_000, 500, true);
+        w.record(10_000, 300_000, 500, Some("http_status"));
         let mut f = empty_flush();
         f.windows = vec![w];
         let batch = flush_to_batch(f, "R", "W").unwrap();
@@ -1610,6 +1612,7 @@ mod tests {
             body_histogram: hdrhistogram::Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
                 .unwrap(),
             body_failed_histogram: None,
+            failure_kinds: Default::default(),
         };
         ok.histogram.record(1_000).unwrap();
         let mut bad = handicap_engine::StepWindow {
@@ -1623,8 +1626,9 @@ mod tests {
             body_histogram: hdrhistogram::Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)
                 .unwrap(),
             body_failed_histogram: None,
+            failure_kinds: Default::default(),
         };
-        bad.record(2_000, 2_000, 500, true);
+        bad.record(2_000, 2_000, 500, Some("http_status"));
         let mut f = empty_flush();
         f.windows = vec![ok, bad];
         let batch = flush_to_batch(f, "r", "w").unwrap();
