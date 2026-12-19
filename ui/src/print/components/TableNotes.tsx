@@ -76,3 +76,7 @@ export function FoldNotes({ notes }: { notes: FoldNote[] }) {
 export function UnreadableNote() {
   return <div className="p-note">{C.unreadable}</div>;
 }
+
+export function KindsUnrecordedNote() {
+  return <div className="p-note">{C.kindsUnrecorded}</div>;
+}

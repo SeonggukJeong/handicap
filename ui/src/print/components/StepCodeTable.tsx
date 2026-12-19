@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { ko } from "../../i18n/ko";
 import { fmtCount, fmtMs, fmtPct } from "../format";
 import { middleEllipsis, requestLineBudget } from "../redact";
@@ -118,6 +119,17 @@ function StepRowView(props: {
         <div className="p-name">{`${row.no} ${row.name}`}</div>
         {row.requestLine !== null && (
           <div className="p-req">{middleEllipsis(row.requestLine, budget)}</div>
+        )}
+        {row.kinds !== null && row.kinds.length > 0 && (
+          <div className="p-kinds">
+            {ko.print.columns.kindsLead}
+            {row.kinds.map((k, i) => (
+              <Fragment key={k.kind}>
+                {i > 0 && ko.print.columns.kindsSep}
+                {k.label} <b>{fmtCount(k.count)}</b>
+              </Fragment>
+            ))}
+          </div>
         )}
       </td>
       <td>{fmtCount(row.count)}</td>

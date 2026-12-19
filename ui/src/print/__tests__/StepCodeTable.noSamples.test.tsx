@@ -22,6 +22,7 @@ const row = (over: Partial<StepRow>): RankedRow => {
     residualUncertain: false,
     notSent: 0,
     factsKnown: true,
+    kinds: null,
     ...over,
   };
   return { ...r, status: stepStatus(r, null, null) };

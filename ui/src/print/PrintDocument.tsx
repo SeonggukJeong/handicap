@@ -22,7 +22,14 @@ import { VerdictSection } from "./components/VerdictSection";
 import { KpiGrid } from "./components/KpiGrid";
 import { AppendixTable, AppendixTitle, OtherCriteria } from "./components/OtherCriteriaTable";
 import { StepTable, StepTableTitle, type TableItem } from "./components/StepCodeTable";
-import { CalloutLine, Callouts, FoldNotes, Legend, UnreadableNote } from "./components/TableNotes";
+import {
+  CalloutLine,
+  Callouts,
+  FoldNotes,
+  KindsUnrecordedNote,
+  Legend,
+  UnreadableNote,
+} from "./components/TableNotes";
 import { LatencyChart } from "./components/LatencyChart";
 import { ErrorChart } from "./components/ErrorChart";
 import { ConditionsSection } from "./components/ConditionsSection";
@@ -110,6 +117,8 @@ function AtomicContent({ id, doc }: { id: string; doc: PrintDoc }): ReactNode {
       return <FoldNotes notes={doc.table.foldNotes} />;
     case "notes:unreadable":
       return <UnreadableNote />;
+    case "notes:kindsUnrecorded":
+      return <KindsUnrecordedNote />;
     case "setup:kinds":
       return doc.setup?.kindsLine ? <p className="p-setup-kinds">{doc.setup.kindsLine}</p> : null;
     case "stats:note":

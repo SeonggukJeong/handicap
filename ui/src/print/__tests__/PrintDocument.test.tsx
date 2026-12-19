@@ -39,6 +39,7 @@ type StepSpec = {
   errors: number;
   p95?: number;
   notSent?: number;
+  kinds?: Record<string, number>;
 };
 
 const q = (s: string) => JSON.stringify(s);
@@ -127,6 +128,7 @@ function makeDoc(f: Fixture): PrintDoc {
       p95_ms: s.p95 ?? 600,
       p99_ms: 900,
       ...(s.notSent ? { not_sent: s.notSent } : {}),
+      ...(s.kinds ? { failure_kinds: s.kinds } : {}),
     })),
     status_distribution: {},
     verdict: f.verdict ?? null,
@@ -1089,5 +1091,36 @@ describe("단계별 응답 시간 통계 절", () => {
     expect(titles.some((x) => x === "3. 단계별 응답 시간 통계 (이어짐)")).toBe(true);
     expect(container.querySelectorAll(".p-stats-caption")).toHaveLength(1);
     expect(container.querySelectorAll(".p-stats tbody tr")).toHaveLength(3);
+  });
+});
+
+describe("스텝별 실패 종류 줄", () => {
+  const fx = (kinds?: Record<string, number>): StepSpec[] => [
+    { id: "s1", name: "주문 조회", counts: { "200": 1000, "400": 5 }, errors: 1196, kinds },
+    { id: "s2", name: "결제", counts: { "200": 10 }, errors: 0, kinds: {} },
+  ];
+
+  it("오류 있는 행에만 .p-kinds — 라벨과 쉼표 건수, .p-name 밖", async () => {
+    const doc = makeDoc({ steps: fx({ body_assert_failed: 1196, status_unexpected: 12 }) });
+    const { root, container } = renderDoc(doc);
+    await ready(root);
+    const lines = Array.from(container.querySelectorAll(".p-steps .p-kinds"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toMatch(/^실패 종류: .+ 1,196 · .+ 12$/);
+    expect(lines[0].querySelectorAll("b")).toHaveLength(2);
+    expect(lines[0].closest(".p-name")).toBeNull();
+    expect(container.querySelector(".p-steps .p-name .p-kinds")).toBeNull();
+  });
+
+  it("키 없는 run은 줄 없이 안내 한 줄(표준판·요약판)", async () => {
+    const doc = makeDoc({ steps: fx(undefined) });
+    expect(doc.table.kindsUnrecorded).toBe(true);
+    for (const kind of ["standard", "summary"] as PrintKind[]) {
+      const { root, container, unmount } = renderDoc(doc, kind);
+      await ready(root);
+      expect(container.querySelectorAll(".p-kinds")).toHaveLength(0);
+      expect(container.textContent).toContain(ko.print.columns.kindsUnrecorded);
+      unmount();
+    }
   });
 });

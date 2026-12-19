@@ -4026,6 +4026,9 @@ export const ko = {
       foldNote: (label: string, parts: string) => `※ ${label}: ${parts}`,
       foldPart: (code: number, n: string) => `${code} ${n}건`,
       unreadable: "시나리오를 읽지 못해 일부 응답의 오류 여부를 확정하지 못했습니다",
+      kindsLead: "실패 종류: ",
+      kindsSep: " · ",
+      kindsUnrecorded: "이 run에는 스텝별 실패 종류 기록이 없습니다.",
     },
     claims: {
       title: "결과 해석의 범위와 한계",

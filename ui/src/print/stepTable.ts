@@ -2,6 +2,11 @@ import { ko } from "../i18n/ko";
 import type { LatencyStats, Report } from "../api/schemas";
 import { stepNo } from "./format";
 import { requestLine } from "./redact";
+import {
+  kindsUnrecorded as kindsUnrecordedIn,
+  stepFailureKinds,
+  type FailureKindPart,
+} from "../report/failureKinds";
 import type { ScenarioFacts, StepFacts } from "./scenarioFacts";
 
 const T = ko.print.table;
@@ -172,6 +177,8 @@ export type StepRow = {
   notSent: number;
   residualUncertain: boolean;
   factsKnown: boolean;
+  /** 실패 종류 — 키 없음(옛 run)은 null, 오류 0 스텝은 빈 목록. */
+  kinds: FailureKindPart[] | null;
 };
 
 /**
@@ -189,6 +196,8 @@ export type StepTableModel = {
   rows: StepRow[];
   foldNotes: FoldNote[];
   scenarioUnreadable: boolean;
+  /** 오류가 있는데 종류 기록이 없는 스텝이 있다 — 안내 한 줄. */
+  kindsUnrecorded: boolean;
 };
 
 type RStep = Report["steps"][number];
@@ -243,6 +252,7 @@ export function buildStepTable(
       notSent,
       residualUncertain: residual > 0 && perCode.some((p) => p.cls === "unknown"),
       factsKnown: f !== null,
+      kinds: r ? stepFailureKinds(r) : null,
     };
   });
 
@@ -294,5 +304,11 @@ export function buildStepTable(
     });
   }
 
-  return { columns, rows, foldNotes, scenarioUnreadable: !facts.ok };
+  return {
+    columns,
+    rows,
+    foldNotes,
+    scenarioUnreadable: !facts.ok,
+    kindsUnrecorded: kindsUnrecordedIn(steps),
+  };
 }

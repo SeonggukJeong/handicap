@@ -35,6 +35,7 @@ const row = (index: number, over: Partial<StepRow> = {}): StepRow => ({
   residualUncertain: false,
   notSent: 0,
   factsKnown: true,
+  kinds: null,
   ...over,
 });
 

@@ -318,6 +318,15 @@ describe("buildPrintDoc", () => {
     ]);
   });
 
+  it("keyless_errors_add_kindsUnrecorded_note_in_both_kinds", () => {
+    const doc = build(mkRun(), mkReport(2));
+    expect(doc.table.kindsUnrecorded).toBe(true);
+    expect(idsOf(standardBlocks(doc, new Map()))).toContain("notes:kindsUnrecorded");
+    expect(idsOf(summaryBlocks(doc, new Map(), 0))).toContain("notes:kindsUnrecorded");
+    const recorded: PrintDoc = { ...doc, table: { ...doc.table, kindsUnrecorded: false } };
+    expect(idsOf(standardBlocks(recorded, new Map()))).not.toContain("notes:kindsUnrecorded");
+  });
+
   it("broken_yaml_sets_unreadable_and_note_block", () => {
     const doc = build(mkRun(), mkReport(2, { scenario_yaml: "a: [unclosed" }));
     expect(doc.table.scenarioUnreadable).toBe(true);
@@ -333,6 +342,7 @@ const ladderDoc = (): PrintDoc => {
     ...base,
     table: {
       ...base.table,
+      kindsUnrecorded: false,
       foldNotes: [{ columnLabel: "기타 5xx", parts: [{ code: 502, count: 3 }] }],
     },
     callouts: { uncounted: "확인 필요: 가", unknown: null, affectedSteps: 2 },
@@ -360,6 +370,7 @@ const heights = (doc: PrintDoc): Heights => {
     "table:header",
     "notes:fold",
     "notes:unreadable",
+    "notes:kindsUnrecorded",
     "chart",
     "conditions",
     "glossary",

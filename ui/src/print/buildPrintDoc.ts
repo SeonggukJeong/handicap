@@ -412,6 +412,7 @@ export function standardBlocks(doc: PrintDoc, h: Heights): Block[] {
   if (hasCallouts(doc)) out.push(atom(h, "callouts:full"));
   if (doc.table.foldNotes.length > 0) out.push(atom(h, "notes:fold"));
   if (doc.table.scenarioUnreadable) out.push(atom(h, "notes:unreadable"));
+  if (doc.table.kindsUnrecorded) out.push(atom(h, "notes:kindsUnrecorded"));
   if (doc.stats !== null) {
     out.push({
       kind: "table",
@@ -508,6 +509,7 @@ export function summaryBlocks(doc: PrintDoc, h: Heights, level: LadderLevel): Bl
   if (hasCallouts(doc)) out.push(atom(h, level >= 3 ? "callouts:line" : "callouts:full"));
   if (level < 1 && doc.table.foldNotes.length > 0) out.push(atom(h, "notes:fold"));
   if (doc.table.scenarioUnreadable) out.push(atom(h, "notes:unreadable"));
+  if (doc.table.kindsUnrecorded) out.push(atom(h, "notes:kindsUnrecorded"));
   return out;
 }
 

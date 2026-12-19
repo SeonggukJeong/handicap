@@ -33,6 +33,7 @@ const row = (index: number, over: Partial<StepRow> = {}): StepRow => ({
   residualUncertain: false,
   notSent: 0,
   factsKnown: true,
+  kinds: null,
   ...over,
 });
 
@@ -419,6 +420,7 @@ const model = (columns: StepTableModel["columns"], rows: StepRow[]): StepTableMo
   rows,
   foldNotes: [],
   scenarioUnreadable: false,
+  kindsUnrecorded: false,
 });
 
 describe("glossary_only_present", () => {

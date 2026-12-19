@@ -321,6 +321,15 @@
   font-size: 6.8pt;
   color: var(--sub);
 }
+.p-root .p-kinds {
+  font-size: 7.5pt;
+  color: #334155;
+  margin-top: 0.6mm;
+}
+.p-root .p-kinds b {
+  font-weight: 600;
+  color: #b91c1c;
+}
 .p-root .p-status {
   font-weight: 700;
 }

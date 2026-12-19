@@ -47,6 +47,7 @@ const mkRow = (
   residualUncertain: false,
   notSent: 0,
   factsKnown: true,
+  kinds: null,
   ...over,
   status: { tags: ["ok"], grade: 1, errorRate: 0, ...status },
 });

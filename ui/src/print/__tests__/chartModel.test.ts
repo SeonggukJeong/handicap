@@ -55,6 +55,7 @@ const row = (index: number, id: string): StepRow => ({
   residualUncertain: false,
   notSent: 0,
   factsKnown: true,
+  kinds: null,
 });
 
 const rows = ["A", "B", "C", "D", "E"].map((id, i) => row(i, id));

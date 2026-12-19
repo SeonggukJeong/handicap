@@ -39,6 +39,7 @@ export function rr(
     notSent: o.notSent ?? 0,
     residualUncertain: false,
     factsKnown: true,
+    kinds: null,
   };
   return { ...base, status: stepStatus(base, criteria, null) };
 }
