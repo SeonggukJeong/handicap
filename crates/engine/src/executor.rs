@@ -6,7 +6,8 @@ use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::cast::{Cast, coerce_bool, coerce_json, coerce_num, parse_cast_leaf};
-use crate::checks::{CheckValues, judge_body, render_check_values};
+use crate::charset;
+use crate::checks::{BodyText, CheckValues, judge_body, render_check_values};
 use crate::error::{EngineError, Result};
 use crate::extract::{
     ParsedBody, ResponseFacts, evaluate as evaluate_extracts, evaluate_lenient,
@@ -402,6 +403,7 @@ pub async fn execute_step_with(
                     step.body_checks(),
                     &body_bytes,
                     &parsed,
+                    BodyText::new(step.response_charset, &resp_headers),
                     CheckValues::Ctx(ctx),
                     false,
                 );
@@ -839,10 +841,12 @@ pub(crate) async fn send_rendered_trace(
     };
     let download_ms = Some(dl_start.elapsed().as_millis().min(u64::MAX as u128) as u64);
 
+    // 화면 글자(A3): 인코딩은 전체 바이트로 고르고 앞 1 MiB만 푼다. 푼 글자는 자르지 않는다 —
+    // `body_truncated`는 바이트 길이 기준 그대로(모니터가 「응답 본문이 너무 큼」으로 쓴다).
     let full_len = body_bytes.len();
     let body_truncated = full_len > MAX_TRACE_BODY_BYTES;
-    let body =
-        String::from_utf8_lossy(&body_bytes[..full_len.min(MAX_TRACE_BODY_BYTES)]).into_owned();
+    let choice = charset::choose(step.response_charset, &resp_headers, &body_bytes);
+    let body = charset::trace_text(choice, &body_bytes, MAX_TRACE_BODY_BYTES);
 
     let mut error: Option<String> = build_error;
     if error.is_none() {
@@ -860,6 +864,7 @@ pub(crate) async fn send_rendered_trace(
             step.body_checks(),
             &body_bytes,
             &parsed,
+            BodyText::new(step.response_charset, &resp_headers),
             CheckValues::Pre(&check_values),
             true,
         ) {
@@ -2188,6 +2193,79 @@ mod tests {
         assert!(resp.body_truncated, "body over cap must be truncated");
         // from_utf8_lossy can add a U+FFFD (3 bytes) at the boundary → not strict ==.
         assert!(resp.body.len() <= MAX_TRACE_BODY_BYTES + 2);
+    }
+
+    /// 미리 실행 화면 글자(A3): `body`(바이트)를 `content_type`으로 돌려주는 응답기에 GET 하나를 trace.
+    async fn trace_raw(body: Vec<u8>, content_type: &str) -> TracedResponse {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/raw"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, content_type))
+            .mount(&server)
+            .await;
+        let step = HttpStep {
+            id: "01HX0000000000000000000023".into(),
+            name: "raw".into(),
+            request: Request {
+                method: HttpMethod::Get,
+                url: format!("{}/raw", server.uri()),
+                headers: BTreeMap::new(),
+                body: None,
+                disabled: DisabledRows::default(),
+            },
+            assert: vec![],
+            extract: vec![],
+            timeout_seconds: None,
+            think_time: None,
+            response_charset: None,
+        };
+        let vars = BTreeMap::new();
+        let env = empty_env();
+        let ctx = TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        let client = VuClient::new(crate::scenario::CookieJarMode::Off).unwrap();
+        execute_step_traced(&client, &step, &ctx)
+            .await
+            .response
+            .expect("response captured")
+    }
+
+    /// Tomcat식 `charset=ISO-8859-1` + 1 MiB를 넘는 올바른 UTF-8 한글, 1 MiB 경계가 3바이트 글자 가운데:
+    /// 전체가 올바른 UTF-8이라 UTF-8로 고르고, 앞 1 MiB를 지금 식으로 풀어 끝에만 U+FFFD 하나.
+    #[tokio::test]
+    async fn trace_utf8_over_cap_with_latin1_header_stays_utf8() {
+        // 349,526 × 3 = 1,048,578바이트 > 1 MiB + 1. 1 MiB 경계 = 349,526째 글자의 첫 바이트 뒤.
+        let n = MAX_TRACE_BODY_BYTES / 3 + 1;
+        assert_ne!(MAX_TRACE_BODY_BYTES % 3, 0, "경계가 글자 가운데여야 한다");
+        let big = "가".repeat(n);
+        assert!(big.len() > MAX_TRACE_BODY_BYTES + 1);
+        let resp = trace_raw(big.into_bytes(), "text/html; charset=ISO-8859-1").await;
+        assert!(resp.body_truncated);
+        let full = MAX_TRACE_BODY_BYTES / 3;
+        let want = format!("{}\u{FFFD}", "가".repeat(full));
+        assert_eq!(resp.body.chars().filter(|&c| c == '\u{FFFD}').count(), 1);
+        assert!(
+            resp.body == want,
+            "앞 {full}자는 모두 「가」, 끝에만 U+FFFD"
+        );
+    }
+
+    /// 1 MiB 이하 EUC-KR 본문이 풀면 1 MiB를 넘어도 화면 글자는 전부, `body_truncated` 거짓
+    /// (모니터가 `body_truncated`를 「응답 본문이 너무 큼」으로 쓴다).
+    #[tokio::test]
+    async fn trace_euc_kr_under_cap_not_truncated() {
+        let text = "가".repeat(400_000);
+        let bytes = encoding_rs::EUC_KR.encode(&text).0.into_owned();
+        assert_eq!(bytes.len(), 800_000);
+        let resp = trace_raw(bytes, "text/html; charset=euc-kr").await;
+        assert!(!resp.body_truncated);
+        assert_eq!(resp.body.len(), 1_200_000);
+        assert!(resp.body == text, "「가」 400,000자 전부");
     }
 
     // ---- 본문 JSON 읽기 횟수 (body-check R6 「JSON 한 번」, 본문 줄 없으면 옛 길) ----

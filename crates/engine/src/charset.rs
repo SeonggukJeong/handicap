@@ -196,12 +196,21 @@ pub fn choose(
     pick(explicit, headers, body, utf8_ok)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 테스트 전용: 이 스레드에서 [`decode_body`]를 부른 횟수 — 「경로 줄만 있는 UTF-8 JSON은 UTF-8
+    /// 확인을 따로 하지 않는다」(A3 부하 경로 비용) 잠금.
+    pub(crate) static BODY_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// 판정용 전체 풀기. 올바른 UTF-8이면 확인한 `&str`을 그대로 빌린다(UTF-8 확인 1회).
 pub fn decode_body<'b>(
     explicit: Option<ResponseCharset>,
     headers: &[(String, String)],
     body: &'b [u8],
 ) -> (Cow<'b, str>, Choice) {
+    #[cfg(test)]
+    BODY_DECODES.with(|c| c.set(c.get() + 1));
     let utf8 = if explicit == Some(ResponseCharset::EucKr) {
         None
     } else {

@@ -18,6 +18,7 @@ use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+use crate::charset::{self, Choice, ResponseCharset};
 use crate::error::EngineError;
 use crate::extract::ParsedBody;
 use crate::scenario::{HttpStep, Step};
@@ -618,6 +619,22 @@ pub fn steps_have_body_checks(steps: &[Step]) -> bool {
     })
 }
 
+/// 스텝 목록(loop·if·parallel 안 포함)에 응답 글자를 풀어 읽는 스텝 — 본문 검사 줄이나
+/// `response_charset`이 있는 http 스텝 — 이 하나라도 있는가(옛 부하기 막기, A3).
+/// 준비 스텝은 호출자가 `Scenario::setup_steps()`로 따로 넘긴다.
+pub fn steps_need_charset(steps: &[Step]) -> bool {
+    steps.iter().any(|step| match step {
+        Step::Http(h) => h.body_checks().next().is_some() || h.response_charset.is_some(),
+        Step::Loop(l) => steps_need_charset(&l.do_),
+        Step::If(i) => {
+            steps_need_charset(&i.then_)
+                || i.elif.iter().any(|e| steps_need_charset(&e.then_))
+                || steps_need_charset(&i.else_)
+        }
+        Step::Parallel(p) => p.branches.iter().any(|b| steps_need_charset(&b.steps)),
+    })
+}
+
 /// 본문 검사 줄에서 요청마다 렌더하는 값(R1): 값 칸 글자(목록은 원소마다). 정규식(`matches` 계열)은
 /// 변수를 쓰지 않으므로 비어 있다.
 fn rendered_values(spec: &BodyCheckSpec) -> &[String] {
@@ -703,19 +720,37 @@ enum Why<'p, 'v> {
     Failed(Option<Got<'v>>),
 }
 
+/// 응답 본문 글자를 어떻게 풀지(A3): 스텝의 `response_charset` + 응답 헤더(이름은 소문자).
+#[derive(Clone, Copy)]
+pub(crate) struct BodyText<'h> {
+    explicit: Option<ResponseCharset>,
+    headers: &'h [(String, String)],
+}
+
+impl<'h> BodyText<'h> {
+    pub(crate) fn new(explicit: Option<ResponseCharset>, headers: &'h [(String, String)]) -> Self {
+        BodyText { explicit, headers }
+    }
+}
+
 /// 스텝의 본문 검사 줄을 적힌 순서로 판정해 처음 실패한 줄을 돌려준다(그 뒤 줄은 보지 않는다).
-/// 본문 전체 글자는 `from_utf8_lossy`로 빌려 읽고, 경로 줄은 `parsed.shallow(body)`(처음 경로 줄에서
-/// 한 번 읽음)에서 찾는다 — 같은 `parsed`를 추출(`evaluate_*_seeded`)에 넘기면 JSON을 다시 읽지 않는다.
+/// 본문 글자는 줄 사이에 한 번만 푼다(`how`로 고른 인코딩 — 자동·올바른 UTF-8이면 확인한 글자를 빌린다).
+/// 본문 전체 줄은 그 푼 글자를 읽는다. 경로 줄은 지정이 `euc-kr`이 아니면 먼저 바이트에서
+/// `parsed.shallow(body)`(처음 경로 줄에서 한 번 읽음)로 찾는다 — 같은 `parsed`를 추출
+/// (`evaluate_*_seeded`)에 넘기면 JSON을 다시 읽지 않는다. 바이트로 못 읽었고 자동이면 인코딩을 골라
+/// UTF-8이 아닐 때만, 지정 `euc-kr`이면 곧장, 푼 글자를 다시 읽는다 — 그 값은 판정 안에만 두고
+/// `parsed`(추출에 넘기는 바이트 파싱 결과)에는 넣지 않는다.
 pub(crate) fn judge_body<'s>(
     checks: impl Iterator<Item = &'s BodyCheck>,
     body: &[u8],
     parsed: &ParsedBody,
+    how: BodyText<'_>,
     values: CheckValues<'_>,
     detail: bool,
 ) -> Option<CheckFailure> {
     #[cfg(test)]
     crate::extract::bump(&crate::extract::JUDGE_BODY_CALLS);
-    let text: OnceCell<Cow<'_, str>> = OnceCell::new();
+    let text: OnceCell<(Cow<'_, str>, Choice)> = OnceCell::new();
     let json: OnceCell<Option<BodyJson<'_>>> = OnceCell::new();
     for (idx, check) in checks.enumerate() {
         let why = match check.prepared() {
@@ -725,7 +760,7 @@ pub(crate) fn judge_body<'s>(
                     values: &values,
                     line: idx,
                 };
-                match judge_line(check.spec(), prep, body, parsed, &text, &json, &lookup) {
+                match judge_line(check.spec(), prep, body, parsed, how, &text, &json, &lookup) {
                     None => continue,
                     Some(why) => why,
                 }
@@ -781,19 +816,41 @@ impl Lookup<'_> {
 
 /// 줄 하나. `None` = 통과. 받은 값은 빌려 읽는다 — 글자 값은 복사하지 않고, `empty`/`not_empty`는
 /// 글자를 만들지 않고 판정한다(R6 「요청마다 복사 없음」).
+#[allow(clippy::too_many_arguments)]
 fn judge_line<'p, 'b, 'j>(
     spec: &BodyCheckSpec,
     prep: &'p Prepared,
     body: &'b [u8],
     parsed: &'b ParsedBody,
-    text: &'j OnceCell<Cow<'b, str>>,
+    how: BodyText<'_>,
+    text: &'j OnceCell<(Cow<'b, str>, Choice)>,
     json: &'j OnceCell<Option<BodyJson<'b>>>,
     lookup: &Lookup<'_>,
 ) -> Option<Why<'p, 'j>> {
     let op = spec.op;
+    let decoded =
+        move || text.get_or_init(|| charset::decode_body(how.explicit, how.headers, body));
     match &prep.path {
         Some(path) => {
-            let Some(j) = json.get_or_init(|| parsed.shallow(body).map(BodyJson::borrowed)) else {
+            let j = json.get_or_init(|| {
+                if how.explicit != Some(ResponseCharset::EucKr) {
+                    if let Some(v) = parsed.shallow(body) {
+                        return Some(BodyJson::borrowed(v));
+                    }
+                    if how.explicit.is_some() {
+                        return None;
+                    }
+                    // 자동: 바이트로 못 읽었을 때만 인코딩을 고른다. UTF-8이면 바이트 파싱과 같은 답.
+                    let (t, choice) = decoded();
+                    return if choice.is_utf8() {
+                        None
+                    } else {
+                        BodyJson::parse(t)
+                    };
+                }
+                BodyJson::parse(&decoded().0)
+            });
+            let Some(j) = j else {
                 return Some(Why::NotJson);
             };
             match (j.find(path), op) {
@@ -811,7 +868,7 @@ fn judge_line<'p, 'b, 'j>(
             }
         }
         None => {
-            let t = text.get_or_init(|| String::from_utf8_lossy(body));
+            let (t, _) = decoded();
             let got = Got {
                 text: Cow::Borrowed(t),
                 num: None,
@@ -1513,6 +1570,44 @@ mod tests {
         assert!(!steps_have_body_checks(nested.setup_steps()));
     }
 
+    /// 본문 줄 없는 http 스텝(`response_charset` 줄을 붙일 수 있다).
+    fn http_plain(id: &str, name: &str, charset: Option<&str>) -> String {
+        let cs = charset.map_or(String::new(), |c| format!("  response_charset: {c}\n"));
+        format!(
+            "- id: \"{id}\"\n  name: {name}\n  type: http\n  request:\n    method: GET\n    url: \"http://127.0.0.1/\"\n{cs}"
+        )
+    }
+
+    #[test]
+    fn steps_need_charset_walks_nested() {
+        let plain =
+            Scenario::from_yaml(include_str!("../../tests/fixtures/two_step.yaml")).unwrap();
+        assert!(!steps_need_charset(&plain.steps));
+        let par = |a: &str, b: &str| {
+            format!(
+                "version: 1\nname: t\nsteps:\n  - id: \"01HX00000000000000000000C1\"\n    name: 동시\n    type: parallel\n    branches:\n      - name: a\n        steps:\n{}      - name: b\n        steps:\n{}",
+                indent(a, 10),
+                indent(b, 10)
+            )
+        };
+        let a = http_plain("01HX00000000000000000000A1", "가", None);
+        // 본문 줄 없이 parallel 갈래 안 스텝에만 인코딩 칸.
+        let b = http_plain("01HX00000000000000000000A2", "나", Some("euc-kr"));
+        let sc = Scenario::from_yaml(&par(&a, &b)).unwrap();
+        assert!(!steps_have_body_checks(&sc.steps));
+        assert!(steps_need_charset(&sc.steps));
+        // 둘 다 없으면 거짓.
+        let b0 = http_plain("01HX00000000000000000000A2", "나", None);
+        let sc = Scenario::from_yaml(&par(&a, &b0)).unwrap();
+        assert!(!steps_need_charset(&sc.steps));
+        // 본문 줄만 있어도 참(loop 안).
+        let y = format!(
+            "version: 1\nname: t\nsteps:\n  - id: \"01HX00000000000000000000C1\"\n    name: 반복\n    type: loop\n    repeat: 2\n    do:\n{}",
+            indent(&http("01HX00000000000000000000A1", "안", false), 6)
+        );
+        assert!(steps_need_charset(&Scenario::from_yaml(&y).unwrap().steps));
+    }
+
     #[test]
     fn debug_and_eq_look_only_at_spec() {
         let spec = BodyCheckSpec {
@@ -1555,6 +1650,7 @@ mod tests {
             lines.iter(),
             body.as_bytes(),
             &parsed,
+            BodyText::new(None, &[]),
             CheckValues::Ctx(&ctx),
             detail,
         )
@@ -1798,6 +1894,7 @@ mod tests {
                 lines.iter(),
                 body.as_bytes(),
                 &parsed,
+                BodyText::new(None, &[]),
                 CheckValues::Pre(pre),
                 false,
             )
@@ -1824,12 +1921,107 @@ mod tests {
             iter_id: 0,
             loop_index: None,
         };
-        assert!(judge_body(lines.iter(), body, &parsed, CheckValues::Ctx(&ctx), false).is_none());
+        assert!(
+            judge_body(
+                lines.iter(),
+                body,
+                &parsed,
+                BodyText::new(None, &[]),
+                CheckValues::Ctx(&ctx),
+                false
+            )
+            .is_none()
+        );
         // 판정이 읽은 값을 그대로 돌려준다(다시 읽지 않는다 — 다른 본문을 줘도 첫 값).
         assert_eq!(
             parsed.shallow(b"<html>"),
             Some(&serde_json::json!({"a": 1}))
         );
+    }
+
+    // ---- 응답 글자 인코딩 (A3) ----
+
+    fn euc(s: &str) -> Vec<u8> {
+        encoding_rs::EUC_KR.encode(s).0.into_owned()
+    }
+
+    /// 빈 변수로 `how`에 따라 판정.
+    fn judge_how(lines: &[BodyCheck], body: &[u8], how: BodyText<'_>) -> Option<CheckFailure> {
+        let vars = std::collections::BTreeMap::new();
+        let env = std::collections::BTreeMap::new();
+        let ctx = crate::template::TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        let parsed = crate::extract::ParsedBody::new();
+        judge_body(
+            lines.iter(),
+            body,
+            &parsed,
+            how,
+            CheckValues::Ctx(&ctx),
+            false,
+        )
+    }
+
+    fn json_parses() -> usize {
+        crate::extract::BODY_JSON_PARSES.with(|c| c.get())
+    }
+
+    #[test]
+    fn utf8_path_check_reuses_parsed_seed() {
+        let lines = [
+            prepared_of(r#"{path: $.msg, op: eq, value: "성공"}"#),
+            prepared_of(r#"{path: $.msg, op: exists}"#),
+        ];
+        let none: Vec<(String, String)> = vec![];
+        let euc_hdr = vec![(
+            "content-type".to_string(),
+            "application/json; charset=euc-kr".to_string(),
+        )];
+        // 자동·UTF-8: 바이트 파싱 한 번(지금과 같음).
+        crate::extract::BODY_JSON_PARSES.with(|c| c.set(0));
+        let utf8 = r#"{"msg":"성공"}"#.as_bytes();
+        assert!(judge_how(&lines, utf8, BodyText::new(None, &none)).is_none());
+        assert_eq!(json_parses(), 1);
+        // 자동·EUC-KR 헤더: 바이트 파싱 시도 한 번(실패) 뒤 푼 글자로 다시 읽어 통과.
+        crate::extract::BODY_JSON_PARSES.with(|c| c.set(0));
+        let e = euc(r#"{"msg":"성공"}"#);
+        assert!(judge_how(&lines, &e, BodyText::new(None, &euc_hdr)).is_none());
+        assert_eq!(json_parses(), 1);
+        // 헤더 없는 EUC-KR은 손실 UTF-8이라 지금처럼 JSON이 아님.
+        assert_eq!(
+            judge_how(&lines, &e, BodyText::new(None, &none)).map(|f| f.line),
+            Some(1)
+        );
+        // 지정 EucKr: 바이트 파싱을 하지 않는다.
+        crate::extract::BODY_JSON_PARSES.with(|c| c.set(0));
+        let how = BodyText::new(Some(crate::charset::ResponseCharset::EucKr), &none);
+        assert!(judge_how(&lines, &e, how).is_none());
+        assert_eq!(json_parses(), 0);
+        // 지정 Utf8: 바이트 파싱만(실패해도 다시 읽지 않는다 — 지금 동작).
+        let how = BodyText::new(Some(crate::charset::ResponseCharset::Utf8), &euc_hdr);
+        assert_eq!(judge_how(&lines, &e, how).map(|f| f.line), Some(1));
+    }
+
+    #[test]
+    fn path_only_utf8_skips_validation() {
+        let none: Vec<(String, String)> = vec![];
+        let body = r#"{"msg":"성공"}"#.as_bytes();
+        let path_only = [prepared_of(r#"{path: $.msg, op: exists}"#)];
+        crate::charset::BODY_DECODES.with(|c| c.set(0));
+        assert!(judge_how(&path_only, body, BodyText::new(None, &none)).is_none());
+        assert_eq!(crate::charset::BODY_DECODES.with(|c| c.get()), 0);
+        // 대조: 본문 전체 줄은 한 번 푼다(두 줄이어도 한 번).
+        let whole = [
+            prepared_of(r#"{op: contains, value: "성공"}"#),
+            prepared_of(r#"{op: not_contains, value: "오류"}"#),
+        ];
+        assert!(judge_how(&whole, body, BodyText::new(None, &none)).is_none());
+        assert_eq!(crate::charset::BODY_DECODES.with(|c| c.get()), 1);
     }
 
     /// 부정 비교(`ne`·`not_one_of`·`not_contains`)가 실패했다 = 받은 값이 *푼* 기대값과 같다(또는 그것을
@@ -1897,6 +2089,7 @@ mod tests {
                 lines.iter(),
                 body.as_bytes(),
                 &parsed,
+                BodyText::new(None, &[]),
                 CheckValues::Ctx(&ctx),
                 true,
             )

@@ -45,7 +45,7 @@ pub use blank_guard::{BLOCKED_ERROR, BlankTable, Blocked};
 pub use charset::ResponseCharset;
 pub use checks::{
     BodyCheck, BodyCheckSpec, CheckOp, CheckValue, ValueKind, prepare_scenario_steps,
-    steps_have_body_checks,
+    steps_have_body_checks, steps_need_charset,
 };
 pub use condition::{BranchEval, LeafEval, eval_condition, explain_branches};
 pub use dataset::{BindingPolicy, DataSet};

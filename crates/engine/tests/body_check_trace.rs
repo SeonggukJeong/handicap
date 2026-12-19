@@ -449,3 +449,44 @@ steps: []
     assert_eq!(row.error, None);
     assert_eq!(row.unbound_vars, vec!["nope".to_string()]);
 }
+
+// ---- 응답 글자 인코딩 (body-check A3, spec R5) — 미리 실행 화면 글자 ----
+
+fn euc(s: &str) -> Vec<u8> {
+    encoding_rs::EUC_KR.encode(s).0.into_owned()
+}
+
+async fn serve_raw(body: Vec<u8>, ct: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/o"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, ct))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn trace_body_text_decoded_from_header() {
+    let srv = serve_raw(euc("오류 발생"), "text/html; charset=euc-kr").await;
+    let assert = line(r#"{ op: not_contains, value: "오류" }"#);
+    let s = step(&format!("{}/o", srv.uri()), &assert, NO_EXTRACT);
+    let t = trace(&s, &BTreeMap::new()).await;
+    let resp = t.response.as_ref().expect("응답");
+    assert_eq!(resp.body, "오류 발생");
+    assert!(!resp.body_truncated);
+    assert_eq!(
+        t.error.as_deref(),
+        Some(r#"body check #1: body contains "오류""#)
+    );
+}
+
+/// 화면 글자 풀기(③)는 판정과 별개 — 본문 검사 줄 없는 스텝도 풀린다.
+#[tokio::test]
+async fn trace_body_text_without_checks_also_decoded() {
+    let srv = serve_raw(euc("정상 처리"), "text/html; charset=euc-kr").await;
+    let s = step(&format!("{}/o", srv.uri()), NO_EXTRACT, NO_EXTRACT);
+    let t = trace(&s, &BTreeMap::new()).await;
+    assert_eq!(t.error, None);
+    assert_eq!(t.response.expect("응답").body, "정상 처리");
+}

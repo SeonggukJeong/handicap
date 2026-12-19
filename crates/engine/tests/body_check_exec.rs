@@ -2,8 +2,8 @@
 use std::collections::BTreeMap;
 
 use handicap_engine::{
-    CookieJarMode, ErrorClass, ExecOutcome, ExtractMode, HttpStep, Scenario, Step, TemplateContext,
-    VuClient, execute_step_with,
+    CookieJarMode, ErrorClass, ExecOutcome, ExtractMode, HttpStep, ResponseCharset, Scenario, Step,
+    TemplateContext, VuClient, execute_step_with,
 };
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -195,4 +195,99 @@ async fn no_body_lines_non_json_is_not_error() {
     );
     let o = exec(&s, &BTreeMap::new(), ExtractMode::Strict).await;
     assert_eq!(o.error, None);
+}
+
+// ---- 응답 글자 인코딩 (body-check A3, spec R5) ----
+
+fn euc(s: &str) -> Vec<u8> {
+    encoding_rs::EUC_KR.encode(s).0.into_owned()
+}
+
+/// 경로마다 (본문 바이트, `Content-Type` — `None`이면 헤더 없음)을 돌려주는 응답기.
+async fn serve_raw(routes: Vec<(&str, Vec<u8>, Option<&str>)>) -> MockServer {
+    let server = MockServer::start().await;
+    for (p, body, ct) in routes {
+        let t = match ct {
+            Some(ct) => ResponseTemplate::new(200).set_body_raw(body, ct),
+            None => ResponseTemplate::new(200).set_body_bytes(body),
+        };
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(t)
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+const NOT_CONTAINS_ERR: &str = r#"      - body: { op: not_contains, value: "오류" }"#;
+
+#[tokio::test]
+async fn euc_kr_header_body_check_counts_only_error_responses() {
+    let ct = Some("text/html; charset=euc-kr");
+    let srv = serve_raw(vec![
+        ("/ok", euc("정상 처리"), ct),
+        ("/bad", euc("오류 발생"), ct),
+    ])
+    .await;
+    let ok = step(&format!("{}/ok", srv.uri()), NOT_CONTAINS_ERR, NO_EXTRACT);
+    let o = exec(&ok, &BTreeMap::new(), ExtractMode::Strict).await;
+    assert_eq!(o.error, None);
+    assert_eq!(o.error_class, None);
+    let bad = step(&format!("{}/bad", srv.uri()), NOT_CONTAINS_ERR, NO_EXTRACT);
+    let o = exec(&bad, &BTreeMap::new(), ExtractMode::Strict).await;
+    assert_eq!(o.error.as_deref(), Some("body check"));
+    assert_eq!(o.error_class, Some(ErrorClass::BodyCheck));
+}
+
+#[tokio::test]
+async fn explicit_euc_kr_beats_missing_header() {
+    let srv = serve_raw(vec![("/o", euc("오류 발생"), None)]).await;
+    let mut s = step(&format!("{}/o", srv.uri()), NOT_CONTAINS_ERR, NO_EXTRACT);
+    // 지정 없음: 헤더·<meta> 없음 → 손실 UTF-8(지금 동작) — 깨진 글자에 「오류」가 없어 통과.
+    let o = exec(&s, &BTreeMap::new(), ExtractMode::Strict).await;
+    assert_eq!(o.error_class, None);
+    s.response_charset = Some(ResponseCharset::EucKr);
+    let o = exec(&s, &BTreeMap::new(), ExtractMode::Strict).await;
+    assert_eq!(o.error_class, Some(ErrorClass::BodyCheck));
+}
+
+#[tokio::test]
+async fn latin1_header_valid_utf8_unchanged() {
+    let srv = serve_raw(vec![(
+        "/o",
+        "오류 발생".as_bytes().to_vec(),
+        Some("text/html; charset=ISO-8859-1"),
+    )])
+    .await;
+    let s = step(&format!("{}/o", srv.uri()), NOT_CONTAINS_ERR, NO_EXTRACT);
+    let o = exec(&s, &BTreeMap::new(), ExtractMode::Strict).await;
+    assert_eq!(o.error_class, Some(ErrorClass::BodyCheck));
+}
+
+#[tokio::test]
+async fn euc_kr_json_path_check_passes_extract_unchanged() {
+    let json = r#"{"msg":"성공"}"#;
+    let srv = serve_raw(vec![
+        ("/euc", euc(json), Some("application/json; charset=euc-kr")),
+        ("/utf8", json.as_bytes().to_vec(), Some("application/json")),
+    ])
+    .await;
+    let assert = r#"      - body: { path: $.msg, op: eq, value: "성공" }"#;
+    let extract = r#"      - { var: msg, from: body, path: "$.msg" }"#;
+    // 판정만: 푼 글자로 통과.
+    let s = step(&format!("{}/euc", srv.uri()), assert, NO_EXTRACT);
+    let o = exec(&s, &BTreeMap::new(), ExtractMode::Strict).await;
+    assert_eq!(o.error, None);
+    // 같은 스텝에 추출: 추출은 바이트 그대로라 지금처럼 「body not JSON」.
+    let s = step(&format!("{}/euc", srv.uri()), assert, extract);
+    let o = exec(&s, &BTreeMap::new(), ExtractMode::Strict).await;
+    assert_eq!(o.error_class, Some(ErrorClass::Extract), "{:?}", o.error);
+    let e = o.error.expect("추출 오류");
+    assert!(e.contains("body not JSON"), "{e}");
+    // UTF-8 본문이면 옛 길 그대로 — 추출 값 「성공」.
+    let s = step(&format!("{}/utf8", srv.uri()), assert, extract);
+    let o = exec(&s, &BTreeMap::new(), ExtractMode::Strict).await;
+    assert_eq!(o.error, None);
+    assert_eq!(o.extracted.get("msg").map(String::as_str), Some("성공"));
 }
