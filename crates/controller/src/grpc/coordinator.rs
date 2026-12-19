@@ -11831,6 +11831,15 @@ mod tests {
             coord.pool_workers_without_charset(&ids).await,
             vec!["old-a", "old-z"]
         );
+        // 같은 id로 새 버전이 다시 등록하면(재연결 갱신 자리) 더 막히지 않는다.
+        let (t4, _r4) = fake_tx();
+        coord
+            .pool_register_idle_with("old-a", t4, 10, "h".into(), false, WorkerCaps::CURRENT)
+            .await;
+        assert_eq!(
+            coord.pool_workers_without_charset(&ids).await,
+            vec!["old-z"]
+        );
     }
 
     #[test]
