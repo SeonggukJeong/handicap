@@ -108,6 +108,7 @@ async fn seed_plain(db: &store::Db) {
         for (step, base) in [("stepA", 10_000_u64), ("stepB", 30_000_u64)] {
             let k = (ts - 100) as u64;
             rows.push(MetricRow {
+                failure_kinds: None,
                 run_id: RUN_PLAIN.to_string(),
                 ts_second: ts,
                 step_id: step.to_string(),
@@ -151,6 +152,7 @@ async fn seed_steady(db: &store::Db) {
                 (r#"{"200":3}"#, 0, Some(Vec::new()))
             };
             rows.push(MetricRow {
+                failure_kinds: None,
                 run_id: RUN_STEADY.to_string(),
                 ts_second: ts,
                 step_id: step.to_string(),

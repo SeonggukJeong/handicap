@@ -105,6 +105,7 @@ async fn live_cost_nine_workers_eight_hours() {
         .unwrap();
     // 지표 창 한 줄: 기준점(origin) = 첫 초 = 첫 상태 줄의 초.
     let metric = MetricRow {
+        failure_kinds: None,
         failed_hdr_histogram: None,
         run_id: run_id.clone(),
         ts_second: BASE,

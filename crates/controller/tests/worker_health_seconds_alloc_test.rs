@@ -136,6 +136,7 @@ fn one_worker_seconds_peak_is_bounded() {
         .await
         .unwrap();
         let metric = MetricRow {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: run_id.clone(),
             ts_second: BASE,

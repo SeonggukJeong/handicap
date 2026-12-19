@@ -586,6 +586,7 @@ mod window_tests {
 
     fn row(worker: &str, ts: i64) -> WindowWithHdr {
         WindowWithHdr {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             ts_second: ts,
             step_id: "s".into(),

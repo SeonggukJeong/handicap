@@ -3259,6 +3259,47 @@ fn sanitize_failure_kinds(m: &std::collections::HashMap<String, u64>) -> String 
     serde_json::to_string(&kept).unwrap_or_else(|_| "{}".to_string())
 }
 
+/// 한 번에 저장하는 실패 종류 낱말 수 상한 — 실제 run은 고정 여덟 + `ErrorKind` 낱말 + OS 코드
+/// 몇 개라 닿지 않는다. 부하기 입력(`other_os_<n>`이 수만 개)으로 한 창이 커지는 것을 막는다.
+const WINDOW_KINDS_MAX_WORDS: usize = 64;
+
+/// 본 초 창의 실패 종류 맵을 저장 글자로 — `None` = 「기록 없음」(NULL).
+/// 허용 목록 밖 낱말은 `other`에 더하고(Σ 유지), 0건은 뺀다. 더하기는 `checked_add`(넘치면 None),
+/// 남긴 낱말이 상한을 넘거나 Σ ≠ `error_count`이면 None. 로그는 고정 문구만(부하기 글자 없음).
+fn sanitize_window_kinds(
+    m: &std::collections::HashMap<String, u64>,
+    error_count: u64,
+) -> Option<String> {
+    let mut kept: std::collections::BTreeMap<&str, u64> = std::collections::BTreeMap::new();
+    let mut other: u64 = 0;
+    for (k, &v) in m {
+        if v == 0 {
+            continue;
+        }
+        if handicap_engine::is_section_failure_kind(k) {
+            kept.insert(k.as_str(), v);
+        } else {
+            other = other.checked_add(v)?;
+        }
+    }
+    if other > 0 {
+        let slot = kept.entry("other").or_insert(0);
+        *slot = slot.checked_add(other)?;
+    }
+    if kept.len() > WINDOW_KINDS_MAX_WORDS {
+        return None;
+    }
+    let mut sum: u64 = 0;
+    for v in kept.values() {
+        sum = sum.checked_add(*v)?;
+    }
+    if sum != error_count {
+        warn!("window failure kinds do not sum to error_count; storing as unrecorded");
+        return None;
+    }
+    serde_json::to_string(&kept).ok()
+}
+
 /// 준비 구간 통계 두 필드를 저장한다. 워커 입력은 믿지 않는다 — 모르는 구간 이름의 행은
 /// 버리고, 허용 목록 밖 실패 종류 키는 버리고, 말이 안 되는 완료 시각은 0으로 둔다.
 /// 로그에는 run·worker id와 고정 문구만 싣는다.
@@ -3435,6 +3476,10 @@ async fn ingest_metrics(
                 hdr_histogram: w.hdr_histogram.clone(),
                 status_counts: status_json,
                 failed_hdr_histogram: w.failed_hdr_histogram.clone(),
+                failure_kinds: w
+                    .failure_kinds
+                    .as_ref()
+                    .and_then(|f| sanitize_window_kinds(&f.kinds, w.error_count)),
             }
         })
         .collect();
@@ -4008,6 +4053,7 @@ mod tests {
             .map(|o| {
                 let slow = o < 15;
                 crate::store::metrics::MetricRow {
+                    failure_kinds: None,
                     failed_hdr_histogram: None,
                     run_id: run_id.clone(),
                     ts_second: T0_MS / 1000 + o,
@@ -4117,6 +4163,7 @@ mod tests {
         .id;
         let rows: Vec<crate::store::metrics::MetricRow> = (0..3)
             .map(|o| crate::store::metrics::MetricRow {
+                failure_kinds: None,
                 run_id: run_id.clone(),
                 ts_second: 1_700_000_000 + o,
                 step_id: "s".to_string(),
@@ -4724,6 +4771,103 @@ mod tests {
         assert_eq!(d, 8, "runs.dropped accumulation unchanged");
     }
 
+    /// 창 하나를 받아 `run_metrics.failure_kinds` 글자를 돌려준다.
+    async fn ingest_window_kinds(
+        error_count: u64,
+        kinds: Option<Vec<(String, u64)>>,
+    ) -> Option<String> {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let now_ms = crate::store::now_ms();
+        let batch = pb::MetricBatch {
+            section_step_stats: vec![],
+            section_outcomes: vec![],
+            run_id: run_id.clone(),
+            worker_id: "w0".to_string(),
+            windows: vec![pb::MetricWindow {
+                ts_second: now_ms / 1000,
+                step_id: "_all".to_string(),
+                count: 1,
+                error_count,
+                hdr_histogram: vec![1],
+                status_counts: Default::default(),
+                failed_hdr_histogram: None,
+                body_hdr_histogram: None,
+                body_failed_hdr_histogram: None,
+                failure_kinds: kinds.map(|k| pb::FailureKinds {
+                    kinds: k.into_iter().collect(),
+                }),
+            }],
+            loop_stats: vec![],
+            branch_stats: vec![],
+            group_stats: vec![],
+            phase_stats: vec![],
+            active_vu_samples: vec![],
+            error_kind_stats: vec![],
+            loop_exit_stats: vec![],
+            open_loop_seconds: vec![],
+            open_loop_started_at_ms: now_ms,
+            dropped: 0,
+        };
+        ingest_metrics(&coord, &batch).await;
+        sqlx::query_scalar("SELECT failure_kinds FROM run_metrics WHERE run_id = ?")
+            .bind(&run_id)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    }
+
+    fn kv(items: &[(&str, u64)]) -> Option<Vec<(String, u64)>> {
+        Some(items.iter().map(|(k, v)| (k.to_string(), *v)).collect())
+    }
+
+    #[tokio::test]
+    async fn ingest_window_kinds_none_vs_empty() {
+        assert_eq!(ingest_window_kinds(0, None).await, None);
+        assert_eq!(ingest_window_kinds(0, kv(&[])).await.as_deref(), Some("{}"));
+    }
+
+    #[tokio::test]
+    async fn ingest_window_kinds_fold_unknown_into_other() {
+        let got = ingest_window_kinds(11, kv(&[("body_check", 2), ("evil<script>", 9)])).await;
+        assert_eq!(got.as_deref(), Some("{\"body_check\":2,\"other\":9}"));
+    }
+
+    #[tokio::test]
+    async fn ingest_window_kinds_drop_zero() {
+        let got = ingest_window_kinds(1, kv(&[("body_check", 1), ("http_status", 0)])).await;
+        assert_eq!(got.as_deref(), Some("{\"body_check\":1}"));
+    }
+
+    #[tokio::test]
+    async fn ingest_window_kinds_sum_mismatch_is_null() {
+        assert_eq!(ingest_window_kinds(5, kv(&[("body_check", 2)])).await, None);
+    }
+
+    #[tokio::test]
+    async fn ingest_window_kinds_sum_overflow_is_null() {
+        let got = ingest_window_kinds(0, kv(&[("body_check", u64::MAX), ("http_status", 1)])).await;
+        assert_eq!(got, None);
+        // 모르는 낱말 둘이 `other`로 합쳐지다 넘치는 경우도 NULL.
+        let got = ingest_window_kinds(0, kv(&[("zz1", u64::MAX), ("zz2", 1)])).await;
+        assert_eq!(got, None);
+        // 허용 낱말 `other`가 이미 꽉 찬 채 모르는 낱말이 접히는 경우도 NULL.
+        let got = ingest_window_kinds(0, kv(&[("other", u64::MAX), ("zz", 1)])).await;
+        assert_eq!(got, None);
+    }
+
+    #[tokio::test]
+    async fn ingest_window_kinds_too_many_words_is_null() {
+        let many = |n: u64| -> Option<Vec<(String, u64)>> {
+            Some((1..=n).map(|i| (format!("other_os_{i}"), 1)).collect())
+        };
+        assert_eq!(ingest_window_kinds(65, many(65)).await, None);
+        let got = ingest_window_kinds(64, many(64)).await.unwrap();
+        let parsed: std::collections::BTreeMap<String, u64> = serde_json::from_str(&got).unwrap();
+        assert_eq!(parsed.len(), 64);
+    }
+
     #[tokio::test]
     async fn closed_loop_batch_start_time_is_stored() {
         use hdrhistogram::serialization::{Serializer, V2Serializer};
@@ -4743,6 +4887,7 @@ mod tests {
             run_id: run_id.clone(),
             worker_id: "w0".to_string(),
             windows: vec![pb::MetricWindow {
+                failure_kinds: None,
                 ts_second: now_ms / 1000,
                 step_id: "_all".to_string(),
                 count: 1,
@@ -4780,6 +4925,7 @@ mod tests {
         let run_id = seed_run(&db).await;
         let coord = CoordinatorState::new(db.clone());
         let win = |ts: i64, body: Option<Vec<u8>>, bfailed: Option<Vec<u8>>| pb::MetricWindow {
+            failure_kinds: None,
             ts_second: ts,
             step_id: "_all".to_string(),
             count: 1,
@@ -8209,6 +8355,7 @@ mod tests {
             worker_id: w.into(),
             windows: (from..=to)
                 .map(|ts| pb::MetricWindow {
+                    failure_kinds: None,
                     ts_second: ts,
                     step_id: "_all".into(),
                     count: 60,
@@ -9152,6 +9299,7 @@ mod tests {
             run_id: run_id.into(),
             worker_id: w.into(),
             windows: vec![pb::MetricWindow {
+                failure_kinds: None,
                 ts_second: ts,
                 step_id: "s1".into(),
                 count,
@@ -9428,6 +9576,7 @@ mod tests {
             run_id: run_id.into(),
             worker_id: worker_id.into(),
             windows: vec![pb::MetricWindow {
+                failure_kinds: None,
                 ts_second: 100,
                 step_id: "_all".into(),
                 count: 1,

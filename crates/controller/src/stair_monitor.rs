@@ -852,6 +852,7 @@ mod tests {
             windows: win
                 .iter()
                 .map(|&(ts, count, err, p99)| pb::MetricWindow {
+                    failure_kinds: None,
                     ts_second: ts,
                     step_id: "_all".into(),
                     count,
@@ -1467,6 +1468,7 @@ mod tests {
                             Some(f) => (hdr_of(&[passed_us, f]), Some(hdr(f))),
                         };
                         b.windows.push(pb::MetricWindow {
+                            failure_kinds: None,
                             ts_second: ts,
                             step_id: (*step).into(),
                             count: count as u64,
@@ -1478,6 +1480,7 @@ mod tests {
                             body_failed_hdr_histogram: None,
                         });
                         rows.push(WindowWithHdr {
+                            failure_kinds: None,
                             failed_hdr_histogram: failed,
                             ts_second: ts,
                             step_id: (*step).into(),
@@ -1676,6 +1679,7 @@ mod tests {
                 });
                 let h = hdr(p99);
                 b.windows.push(pb::MetricWindow {
+                    failure_kinds: None,
                     ts_second: ts,
                     step_id: "a".into(),
                     count: 100,
@@ -1687,6 +1691,7 @@ mod tests {
                     body_failed_hdr_histogram: None,
                 });
                 rows.push(WindowWithHdr {
+                    failure_kinds: None,
                     failed_hdr_histogram: None,
                     ts_second: ts,
                     step_id: "a".into(),
@@ -2630,6 +2635,7 @@ mod perf {
                     for k in 0..16 {
                         let (all, failed) = &pairs[(ts as usize + k + w) % pairs.len()];
                         windows.push(pb::MetricWindow {
+                            failure_kinds: None,
                             ts_second: ts,
                             step_id: format!("s{k}"),
                             count: (per / 16).max(1),

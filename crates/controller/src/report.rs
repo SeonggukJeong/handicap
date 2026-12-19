@@ -1941,6 +1941,7 @@ mod tests {
         samples: &[u64],
     ) -> WindowWithHdr {
         WindowWithHdr {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             ts_second: ts,
             step_id: step.into(),
@@ -1990,6 +1991,7 @@ mod tests {
                     let lat = base_us + (ts as u64 - 100) * 1_000;
                     let samples: Vec<u64> = (0..n as u64).map(|i| lat + i * 5_000).collect();
                     rows.push(WindowWithHdr {
+                        failure_kinds: None,
                         failed_hdr_histogram: None,
                         ts_second: ts,
                         step_id: step.into(),
@@ -2154,6 +2156,7 @@ mod tests {
         lat_us: u64,
     ) -> WindowWithHdr {
         WindowWithHdr {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             ts_second: ts,
             step_id: step.into(),
@@ -2769,6 +2772,7 @@ mod tests {
         // A3a keep-first would drop one row -> undercount + half the histogram.
         let rows = vec![
             WindowWithHdr {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 ts_second: 100,
                 step_id: "s".into(),
@@ -2779,6 +2783,7 @@ mod tests {
                 hdr_histogram: make_hdr_bytes(&[10_000, 10_000, 10_000]),
             },
             WindowWithHdr {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 ts_second: 100,
                 step_id: "s".into(),
@@ -3098,6 +3103,7 @@ steps:
     fn build_report_tolerates_bad_hdr_blob() {
         let r = run_row();
         let bad = WindowWithHdr {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             ts_second: 100,
             step_id: "stepA".into(),
@@ -6580,6 +6586,7 @@ steps:
         // Same (ts,step), two workers, distinct counts + latencies; rows out of worker order.
         let rows = vec![
             WindowWithHdr {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 ts_second: 100,
                 step_id: "s".into(),
@@ -6590,6 +6597,7 @@ steps:
                 hdr_histogram: make_hdr_bytes(&[40_000, 40_000, 40_000, 40_000, 40_000]),
             },
             WindowWithHdr {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 ts_second: 100,
                 step_id: "s".into(),
@@ -6675,6 +6683,7 @@ steps:
         let r = run_row();
         // legacy '' sentinel only -> 0 distinct non-empty -> no breakdown.
         let rows = vec![WindowWithHdr {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             ts_second: 100,
             step_id: "s".into(),
@@ -6711,6 +6720,7 @@ steps:
         let r = run_row();
         let rows = vec![
             WindowWithHdr {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 ts_second: 100,
                 step_id: "s".into(),
@@ -6721,6 +6731,7 @@ steps:
                 hdr_histogram: vec![0xff, 0xff, 0xff, 0xff], // undecodable
             },
             WindowWithHdr {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 ts_second: 100,
                 step_id: "s".into(),
@@ -7347,6 +7358,7 @@ steps:
             pairs: &[(u64, u64)],
         ) -> WindowWithHdr {
             WindowWithHdr {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 ts_second: ts,
                 step_id: step.into(),
@@ -9027,6 +9039,7 @@ steps:
                 sc.insert("500".into(), serde_json::json!(failed.len()));
             }
             WindowWithHdr {
+                failure_kinds: None,
                 ts_second: ts,
                 step_id: step.into(),
                 worker_id: worker.into(),
@@ -9040,6 +9053,7 @@ steps:
 
         fn broken(ts: i64, step: &str, worker: &str) -> WindowWithHdr {
             WindowWithHdr {
+                failure_kinds: None,
                 ts_second: ts,
                 step_id: step.into(),
                 worker_id: worker.into(),

@@ -90,6 +90,7 @@ fn report_rows(secs: i64) -> Vec<WindowWithHdr> {
                 .map(|i| 1_000 + (i * 997 + s * 31 + ts as u64 * 7) % 90_000)
                 .collect();
             rows.push(WindowWithHdr {
+                failure_kinds: None,
                 ts_second: ts,
                 step_id: format!("s{s:02}"),
                 worker_id: "w-0".into(),
@@ -191,6 +192,7 @@ fn stair_inputs(secs: i64) -> (Vec<WindowWithHdr>, StairInputs) {
                 .map(|j| 10_000 + (ts as u64 * 13 + j * 101) % 50_000)
                 .collect();
             rows.push(WindowWithHdr {
+                failure_kinds: None,
                 ts_second: ts,
                 step_id: "s".into(),
                 worker_id: w.into(),
@@ -264,6 +266,7 @@ fn basis_peak(rt: &tokio::runtime::Runtime, secs: i64) -> usize {
         let metric: Vec<MetricRow> = rows
             .iter()
             .map(|r| MetricRow {
+                failure_kinds: None,
                 run_id: run.id.clone(),
                 ts_second: r.ts_second,
                 step_id: r.step_id.clone(),

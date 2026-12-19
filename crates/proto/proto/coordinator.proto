@@ -173,6 +173,12 @@ message MetricWindow {
   optional bytes body_hdr_histogram = 8;
   // 본문까지 기준 실패 요청 분포. 없음 = 옛 부하기, 빈 값 = 실패 없음.
   optional bytes body_failed_hdr_histogram = 9;
+  // 실패 종류별 건수(낱말 → 건수, 합 = error_count). 없음 = 옛 부하기, 빈 맵 = 실패 없음.
+  optional FailureKinds failure_kinds = 10;
+}
+
+message FailureKinds {
+  map<string, uint64> kinds = 1;
 }
 
 message RunStatus {

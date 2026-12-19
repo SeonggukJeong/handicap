@@ -74,6 +74,7 @@ async fn seed_run(db: &store::Db) -> String {
     let rows: Vec<MetricRow> = [(100_i64, 5_i64), (101, 2)]
         .iter()
         .map(|&(ts, count)| MetricRow {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: row.id.clone(),
             ts_second: ts,

@@ -45,6 +45,7 @@ fn same(a: &Histogram<u64>, b: &Histogram<u64>) {
 
 fn win(all: Vec<u8>, failed: Option<Vec<u8>>) -> WindowWithHdr {
     WindowWithHdr {
+        failure_kinds: None,
         ts_second: 0,
         step_id: "s".into(),
         worker_id: "w".into(),

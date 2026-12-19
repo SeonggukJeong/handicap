@@ -16,6 +16,8 @@ pub struct MetricRow {
     pub status_counts: String,
     /// None = 옛 워커(칸 NULL), Some(빈 벡터) = 실패 없음(길이 0 BLOB), Some(bytes) = V2 직렬화.
     pub failed_hdr_histogram: Option<Vec<u8>>,
+    /// None = 옛 부하기·걸러진 창(기록 없음), Some = JSON 객체 글자(빈 맵 `{}` = 실패 없음).
+    pub failure_kinds: Option<String>,
 }
 
 /// 창마다 한 행 — `run_metrics`와 같은 열쇠. 본문까지 응답 시간 분포(와이어 `body_hdr_histogram`).
@@ -50,8 +52,8 @@ pub async fn insert_batch_with_body(
     let mut tx = db.begin().await?;
     for r in rows {
         sqlx::query(
-            "INSERT INTO run_metrics(run_id,ts_second,step_id,worker_id,count,error_count,hdr_histogram,status_counts,failed_hdr_histogram) \
-             VALUES(?,?,?,?,?,?,?,?,?) \
+            "INSERT INTO run_metrics(run_id,ts_second,step_id,worker_id,count,error_count,hdr_histogram,status_counts,failed_hdr_histogram,failure_kinds) \
+             VALUES(?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(run_id,ts_second,step_id,worker_id) DO NOTHING",
         )
         .bind(&r.run_id)
@@ -63,6 +65,7 @@ pub async fn insert_batch_with_body(
         .bind(&r.hdr_histogram)
         .bind(&r.status_counts)
         .bind(r.failed_hdr_histogram.as_deref())
+        .bind(r.failure_kinds.as_deref())
         .execute(&mut *tx)
         .await?;
     }
@@ -152,6 +155,8 @@ pub struct WindowWithHdr {
     pub status_counts: String, // raw JSON text — same as the column
     pub hdr_histogram: Vec<u8>,
     pub failed_hdr_histogram: Option<Vec<u8>>,
+    /// DB 글자 그대로(NULL = 기록 없음).
+    pub failure_kinds: Option<String>,
 }
 
 pub async fn windows_with_hdr(
@@ -164,7 +169,7 @@ pub async fn windows_with_hdr(
         return windows_with_body_hdr(db, run_id).await;
     }
     let rows = sqlx::query(
-        "SELECT ts_second, step_id, worker_id, count, error_count, status_counts, hdr_histogram, failed_hdr_histogram \
+        "SELECT ts_second, step_id, worker_id, count, error_count, status_counts, hdr_histogram, failed_hdr_histogram, failure_kinds \
          FROM run_metrics WHERE run_id = ? ORDER BY ts_second, step_id, worker_id",
     )
     .bind(run_id)
@@ -181,6 +186,7 @@ pub async fn windows_with_hdr(
             status_counts: r.get("status_counts"),
             hdr_histogram: r.get("hdr_histogram"),
             failed_hdr_histogram: r.get("failed_hdr_histogram"),
+            failure_kinds: r.get("failure_kinds"),
         })
         .collect())
 }
@@ -191,6 +197,7 @@ async fn windows_with_body_hdr(db: &Db, run_id: &str) -> sqlx::Result<Vec<Window
     let rows = sqlx::query(
         "SELECT m.ts_second AS ts_second, m.step_id AS step_id, m.worker_id AS worker_id, \
                 m.count AS count, m.error_count AS error_count, m.status_counts AS status_counts, \
+                m.failure_kinds AS failure_kinds, \
                 b.hdr_histogram AS body_hdr, b.failed_hdr_histogram AS body_failed, \
                 (b.run_id IS NOT NULL) AS has_body \
          FROM run_metrics m LEFT JOIN run_metrics_body b \
@@ -221,6 +228,7 @@ async fn windows_with_body_hdr(db: &Db, run_id: &str) -> sqlx::Result<Vec<Window
                 status_counts: r.get("status_counts"),
                 hdr_histogram: hdr,
                 failed_hdr_histogram: failed,
+                failure_kinds: r.get("failure_kinds"),
             }
         })
         .collect();
@@ -738,6 +746,7 @@ mod tests {
             .unwrap();
         }
         let row = |run: &str| MetricRow {
+            failure_kinds: None,
             run_id: run.into(),
             ts_second: 100,
             step_id: "s".into(),
@@ -762,6 +771,76 @@ mod tests {
         assert!(has_body_rows(&db, "R-with").await.unwrap());
         assert!(!has_body_rows(&db, "R-without").await.unwrap());
         assert!(!has_body_rows(&db, "R-absent").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn insert_and_read_keep_failure_kinds() {
+        let db = pool().await;
+        sqlx::query(
+            "INSERT INTO scenarios(id, name, yaml, created_at, updated_at, version) \
+             VALUES('S-k','t','version: 1\nname: t\nsteps: []\n',1,1,1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runs(id, scenario_id, scenario_yaml, profile_json, env_json, status, created_at) \
+             VALUES('R-k','S-k','y','{}','{}','completed',1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let mk = |step: &str, fk: Option<&str>| MetricRow {
+            run_id: "R-k".into(),
+            ts_second: 100,
+            step_id: step.into(),
+            worker_id: "".into(),
+            count: 1,
+            error_count: 1,
+            hdr_histogram: vec![9],
+            status_counts: "{}".into(),
+            failed_hdr_histogram: None,
+            failure_kinds: fk.map(str::to_string),
+        };
+        let body = |step: &str| BodyMetricRow {
+            run_id: "R-k".into(),
+            ts_second: 100,
+            step_id: step.into(),
+            worker_id: "".into(),
+            hdr_histogram: vec![9],
+            failed_hdr_histogram: None,
+        };
+        insert_batch_with_body(
+            &db,
+            &[
+                mk("a", Some("{\"http_status\":1}")),
+                mk("b", Some("{}")),
+                mk("c", None),
+            ],
+            &[body("a"), body("b"), body("c")],
+        )
+        .await
+        .unwrap();
+        for basis in [
+            crate::latency_basis::LatencyBasis::Header,
+            crate::latency_basis::LatencyBasis::Body,
+        ] {
+            let got: Vec<(String, Option<String>)> = windows_with_hdr(&db, "R-k", basis)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|w| (w.step_id, w.failure_kinds))
+                .collect();
+            assert_eq!(
+                got,
+                vec![
+                    ("a".to_string(), Some("{\"http_status\":1}".to_string())),
+                    ("b".to_string(), Some("{}".to_string())),
+                    ("c".to_string(), None),
+                ],
+                "{basis:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -796,6 +875,7 @@ mod tests {
         .unwrap();
 
         let mk = |step: &str, failed: Option<Vec<u8>>| MetricRow {
+            failure_kinds: None,
             run_id: "R-f".into(),
             ts_second: 100,
             step_id: step.into(),
@@ -866,6 +946,7 @@ mod tests {
             .unwrap();
         }
         let mk = |run: &str, ts: i64, worker: &str, step: &str, count: i64| MetricRow {
+            failure_kinds: None,
             run_id: run.into(),
             ts_second: ts,
             step_id: step.into(),
@@ -948,6 +1029,7 @@ mod tests {
         // 3) Insert two metric windows out of order (verify ORDER BY).
         let rows = vec![
             MetricRow {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R1".into(),
                 ts_second: 101,
@@ -959,6 +1041,7 @@ mod tests {
                 status_counts: r#"{"200":5}"#.into(),
             },
             MetricRow {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R1".into(),
                 ts_second: 100,
@@ -1028,6 +1111,7 @@ mod tests {
 
         // First insert: count=5, error_count=0
         let first = vec![MetricRow {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: "R-idem".into(),
             ts_second: 1,
@@ -1042,6 +1126,7 @@ mod tests {
 
         // Duplicate resend (same key, different payload — simulates at-least-once gRPC resend)
         let second = vec![MetricRow {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: "R-idem".into(),
             ts_second: 1,
@@ -1130,6 +1215,7 @@ mod tests {
         // rows must survive.
         let rows = vec![
             MetricRow {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
                 ts_second: 1,
@@ -1141,6 +1227,7 @@ mod tests {
                 status_counts: r#"{"200":5}"#.into(),
             },
             MetricRow {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
                 ts_second: 1,
@@ -1162,6 +1249,7 @@ mod tests {
 
         // Same worker_id resend (same key, different payload) -> keep-first per worker.
         let resend = vec![MetricRow {
+            failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: "R".into(),
             ts_second: 1,
@@ -1215,6 +1303,7 @@ mod tests {
         // Two workers, same (ts_second=1, step_id="s"); plus a distinct window.
         let rows = vec![
             MetricRow {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
                 ts_second: 1,
@@ -1226,6 +1315,7 @@ mod tests {
                 status_counts: r#"{"200":5}"#.into(),
             },
             MetricRow {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
                 ts_second: 1,
@@ -1237,6 +1327,7 @@ mod tests {
                 status_counts: r#"{"200":1,"500":2}"#.into(),
             },
             MetricRow {
+                failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
                 ts_second: 2,
@@ -1484,6 +1575,7 @@ mod tests {
             &db,
             &[
                 MetricRow {
+                    failure_kinds: None,
                     failed_hdr_histogram: None,
                     run_id: "RUN_R".into(),
                     ts_second: 100,
@@ -1495,6 +1587,7 @@ mod tests {
                     status_counts: "{}".into(),
                 },
                 MetricRow {
+                    failure_kinds: None,
                     failed_hdr_histogram: None,
                     run_id: "RUN_R".into(),
                     ts_second: 250,
@@ -1506,6 +1599,7 @@ mod tests {
                     status_counts: "{}".into(),
                 },
                 MetricRow {
+                    failure_kinds: None,
                     failed_hdr_histogram: None,
                     run_id: "RUN_T".into(),
                     ts_second: 999,
@@ -1703,6 +1797,7 @@ mod tests {
 
     fn hdr_mk(run: &str, ts: i64) -> MetricRow {
         MetricRow {
+            failure_kinds: None,
             run_id: run.into(),
             ts_second: ts,
             step_id: "a".into(),

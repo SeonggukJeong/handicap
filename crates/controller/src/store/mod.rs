@@ -110,6 +110,7 @@ pub async fn connect(db_url: &str) -> anyhow::Result<Db> {
     sqlx::query(MIGRATION_SQL_0033).execute(&pool).await?; // migration 0033: run_worker_health
     ensure_run_workers_clock(&pool).await?; // migration 0034 (Rust-guarded; see fn)
     ensure_run_workers_clock_applied(&pool).await?; // migration 0035 (Rust-guarded; see fn)
+    ensure_run_metrics_failure_kinds(&pool).await?; // migration 0036 (Rust-guarded; see fn)
     Ok(pool)
 }
 
@@ -149,6 +150,23 @@ async fn ensure_runs_latency_rule(db: &Db) -> anyhow::Result<()> {
         ))
         .execute(db)
         .await?;
+    }
+    Ok(())
+}
+
+/// migration 0036: run_metrics.failure_kinds (nullable TEXT). 창마다 실패 종류별 건수의 JSON
+/// 객체 글자(빈 맵 `{}` = 실패 없음). NULL = 옛 부하기가 보낸 행·받을 때 걸러진 행(기록 없음).
+/// ADD COLUMN은 SQLite에서 멱등이 아니므로 pragma로 가드.
+async fn ensure_run_metrics_failure_kinds(db: &Db) -> anyhow::Result<()> {
+    let has: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('run_metrics') WHERE name = 'failure_kinds'",
+    )
+    .fetch_one(db)
+    .await?;
+    if has == 0 {
+        sqlx::query("ALTER TABLE run_metrics ADD COLUMN failure_kinds TEXT")
+            .execute(db)
+            .await?;
     }
     Ok(())
 }
@@ -723,6 +741,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(v, None, "옛 줄은 NULL");
+    }
+
+    #[tokio::test]
+    async fn ensure_run_metrics_failure_kinds_is_idempotent_and_null_for_old_rows() {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query(MIGRATION_SQL_0001)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // 칸 없는 옛 모양: 0001 뒤 worker_id 재구성(0008)까지.
+        ensure_run_metrics_worker_id(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO scenarios(id,name,yaml,created_at,updated_at,version) VALUES('S1','n','y',1,1,1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runs(id,scenario_id,scenario_yaml,profile_json,env_json,status,created_at) \
+             VALUES('R1','S1','y','{}','{}','completed',1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO run_metrics(run_id,ts_second,step_id,worker_id,count,error_count,hdr_histogram,status_counts) \
+             VALUES('R1',1,'_all','w',1,0,x'00','{}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let has = |pool: sqlx::SqlitePool| async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM pragma_table_info('run_metrics') WHERE name = 'failure_kinds'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(has(pool.clone()).await, 0);
+        ensure_run_metrics_failure_kinds(&pool).await.unwrap();
+        ensure_run_metrics_failure_kinds(&pool).await.unwrap();
+        assert_eq!(has(pool.clone()).await, 1);
+        let v: Option<String> =
+            sqlx::query_scalar("SELECT failure_kinds FROM run_metrics WHERE run_id='R1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(v, None);
     }
 
     #[tokio::test]

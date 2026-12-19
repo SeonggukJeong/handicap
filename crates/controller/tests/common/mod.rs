@@ -307,6 +307,7 @@ impl HandWorker {
             run_id: run_id.into(),
             worker_id: self.worker_id.clone(),
             windows: vec![pb::MetricWindow {
+                failure_kinds: Some(pb::FailureKinds::default()),
                 ts_second,
                 step_id: "01HX0000000000000000000041".into(),
                 count,

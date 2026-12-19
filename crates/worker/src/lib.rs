@@ -25,8 +25,8 @@ use handicap_worker_core::{
 use pb::server_message::Payload as ServerPayload;
 use pb::worker_message::Payload as WorkerPayload;
 use pb::{
-    ActiveVuSample, BranchStat, ErrorKindStat, GroupStat, LoopExitStat, LoopStat, MetricBatch,
-    MetricWindow, PhaseStat, RunStatus, WorkerMessage,
+    ActiveVuSample, BranchStat, ErrorKindStat, FailureKinds, GroupStat, LoopExitStat, LoopStat,
+    MetricBatch, MetricWindow, PhaseStat, RunStatus, WorkerMessage,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -982,6 +982,13 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
                 failed_hdr_histogram: Some(failed_hdr),
                 body_hdr_histogram: Some(body_hdr),
                 body_failed_hdr_histogram: Some(body_failed_hdr),
+                failure_kinds: Some(FailureKinds {
+                    kinds: w
+                        .failure_kinds
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v))
+                        .collect(),
+                }),
             })
         })
         .collect();
@@ -1449,6 +1456,7 @@ mod tests {
             run_id: "r".into(),
             worker_id: "w".into(),
             windows: vec![MetricWindow {
+                failure_kinds: None,
                 ts_second: 5,
                 step_id: "_all".into(),
                 count: 3,
@@ -1597,6 +1605,28 @@ mod tests {
         assert_eq!(w.encode_to_vec(), bytes);
         let old = MetricWindow::decode(&[][..]).unwrap();
         assert!(old.body_hdr_histogram.is_none() && old.body_failed_hdr_histogram.is_none());
+    }
+
+    #[test]
+    fn flush_carries_failure_kinds() {
+        let mut bad = one_window();
+        bad.record(2_000, 2_000, 200, Some("body_check"));
+        bad.record(2_000, 2_000, 200, Some("body_check"));
+        let mut ok = one_window();
+        ok.step_id = "ok".into();
+        ok.record(1_000, 1_000, 200, None);
+        let mut f = empty_flush();
+        f.windows = vec![bad, ok];
+        let batch = flush_to_batch(f, "r", "w").unwrap();
+        let bad = batch.windows.iter().find(|w| w.step_id == "s").unwrap();
+        let ok = batch.windows.iter().find(|w| w.step_id == "ok").unwrap();
+        assert_eq!(
+            bad.failure_kinds,
+            Some(FailureKinds {
+                kinds: [("body_check".to_string(), 2u64)].into_iter().collect()
+            })
+        );
+        assert_eq!(ok.failure_kinds, Some(FailureKinds::default()));
     }
 
     #[test]

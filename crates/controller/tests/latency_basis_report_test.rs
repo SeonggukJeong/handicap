@@ -148,6 +148,7 @@ async fn seed(db: &store::Db, s: Seed) -> String {
         let mut body_all = vec![BODY_OK_US; OK_PER_SEC as usize];
         body_all.extend(vec![BODY_FAIL_US; fails as usize]);
         rows.push(MetricRow {
+            failure_kinds: None,
             run_id: row.id.clone(),
             ts_second: base + o,
             step_id: STEP.into(),
