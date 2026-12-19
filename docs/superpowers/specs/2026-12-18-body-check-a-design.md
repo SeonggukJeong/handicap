@@ -1,6 +1,6 @@
 # 응답 본문 검사 조각 A — 본문으로 통과·실패 판정 (body-check A)
 
-- 상태: **A1 구현 완료**(2026-12-19, 코드 `0fe20286`..`7816c810`, 판단·연기 roadmap §B142) · A2·A3 남음 — 설계는 spec-plan-reviewer APPROVE(3회차, 2026-12-18)
+- 상태: **A1 구현 완료**(2026-12-19, 코드 `0fe20286`..`7816c810`, 판단·연기 roadmap §B142) · **A2 구현 완료**(2026-12-19, 코드 `1b99fce9`..`67a63b3f`, 판단·연기 roadmap §B143) · A3 남음 — 설계는 spec-plan-reviewer APPROVE(3회차, 2026-12-18)
 - 날짜: 2026-12-18 · 워크트리 `body-check` · 유형: `user-path` + `correctness-bug`(200으로 실패를 알리는 서버의 거짓 통과)
 - 출처: roadmap §A18 항목 1 「응답 본문 검사」(2026-11-24 등록). 사용자가 2026-12-18 `/start-slice A18-1`로 지정했다(현황판의 「다음 = 항목 3」보다 먼저).
 - 다른 도구 대조(2026-12-18, 공식 문서): JMeter Response Assertion(대상 칸 여럿·Contains/Matches/Equals/Substring·NOT·OR·Ignore status)·JSON Assertion(경로·값·정규식·Invert, 여러 값이면 하나라도 맞으면 통과) · Gatling check(`bodyString`·`substring`·`regex`·`jsonPath`·`header`·`bodyLength`, `find`/`findAll`/`count`, `is`/`not`/`in`/`exists`/`notExists`) · k6 `check`(실패해도 요청·run을 실패시키지 않음 — 임계값과 묶어야 함). LoadRunner `web_reg_find` 문서는 페이지가 비어 와서 확인하지 못했다.
