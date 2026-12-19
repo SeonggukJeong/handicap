@@ -38,6 +38,8 @@ impl Choice {
     }
 
     pub fn decode<'b>(self, bytes: &'b [u8]) -> Cow<'b, str> {
+        #[cfg(test)]
+        BODY_DECODES.with(|c| c.set(c.get() + 1));
         if self.is_utf8() {
             return String::from_utf8_lossy(bytes);
         }
@@ -234,95 +236,109 @@ fn meta_charset_reference(body: &[u8]) -> Option<&'static Encoding> {
     None
 }
 
-fn pick(
+#[cfg(test)]
+thread_local! {
+    /// 테스트 전용: 이 스레드에서 실제로 본문을 푼 횟수([`Choice::decode`] — 손실 UTF-8·다른 인코딩
+    /// 사본을 만드는 자리). 「경로 줄만 있으면 풀지 않는다」(A3 부하 경로 비용) 잠금.
+    pub(crate) static BODY_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 테스트 전용: 고르는 길에서 본문 전체를 UTF-8로 확인한 횟수.
+    pub(crate) static UTF8_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 인코딩을 고른다. 고르는 길에 본문 전체를 올바른 UTF-8로 확인했다면 그 글자도 돌려준다(그때 고른
+/// 것은 늘 UTF-8).
+///
+/// 「본문 전체가 올바른 UTF-8」은 다른 후보(헤더 `charset` 또는 `<meta>`)가 UTF-8이 아닐 때만 답을
+/// 바꾼다 — 후보가 없거나 UTF-8이면 어느 쪽이든 UTF-8이므로 확인하지 않는다.
+pub fn choose_checked<'b>(
     explicit: Option<ResponseCharset>,
     headers: &[(String, String)],
-    body: &[u8],
-    utf8_ok: bool,
-) -> Choice {
+    body: &'b [u8],
+) -> (Choice, Option<&'b str>) {
     match explicit {
-        Some(ResponseCharset::Utf8) => return Choice::UTF8,
+        Some(ResponseCharset::Utf8) => return (Choice::UTF8, None),
         Some(ResponseCharset::EucKr) => {
-            return Choice {
-                encoding: EUC_KR,
-                bom_len: 0,
-            };
+            return (
+                Choice {
+                    encoding: EUC_KR,
+                    bom_len: 0,
+                },
+                None,
+            );
         }
         None => {}
     }
     if body.starts_with(&[0xFF, 0xFE]) {
-        return Choice {
-            encoding: UTF_16LE,
-            bom_len: 2,
-        };
+        return (
+            Choice {
+                encoding: UTF_16LE,
+                bom_len: 2,
+            },
+            None,
+        );
     }
     if body.starts_with(&[0xFE, 0xFF]) {
-        return Choice {
-            encoding: UTF_16BE,
-            bom_len: 2,
-        };
-    }
-    if utf8_ok {
-        return Choice::UTF8;
+        return (
+            Choice {
+                encoding: UTF_16BE,
+                bom_len: 2,
+            },
+            None,
+        );
     }
     let ct = header_value(headers, "content-type");
-    if let Some(enc) = ct
+    let candidate = match ct
         .and_then(content_type_charset)
         .and_then(|l| Encoding::for_label_no_replacement(l.as_bytes()))
     {
-        return Choice {
-            encoding: enc,
-            bom_len: 0,
-        };
+        Some(enc) => Some(enc),
+        None if !ct.is_some_and(is_json_content_type) => meta_charset(body),
+        None => None,
+    };
+    match candidate {
+        Some(enc) if enc != UTF_8 => {
+            #[cfg(test)]
+            UTF8_CHECKS.with(|c| c.set(c.get() + 1));
+            match std::str::from_utf8(body) {
+                Ok(s) => (Choice::UTF8, Some(s)),
+                Err(_) => (
+                    Choice {
+                        encoding: enc,
+                        bom_len: 0,
+                    },
+                    None,
+                ),
+            }
+        }
+        _ => (Choice::UTF8, None),
     }
-    if !ct.is_some_and(is_json_content_type)
-        && let Some(enc) = meta_charset(body)
-    {
-        return Choice {
-            encoding: enc,
-            bom_len: 0,
-        };
-    }
-    Choice::UTF8
 }
 
-/// 인코딩만 고른다. 자동이면 본문 전체의 UTF-8 확인을 한 번 한다.
+/// 인코딩만 고른다.
 pub fn choose(
     explicit: Option<ResponseCharset>,
     headers: &[(String, String)],
     body: &[u8],
 ) -> Choice {
-    let utf8_ok = explicit.is_none() && std::str::from_utf8(body).is_ok();
-    pick(explicit, headers, body, utf8_ok)
+    choose_checked(explicit, headers, body).0
 }
 
-#[cfg(test)]
-thread_local! {
-    /// 테스트 전용: 이 스레드에서 [`decode_body`]를 부른 횟수 — 「경로 줄만 있는 UTF-8 JSON은 UTF-8
-    /// 확인을 따로 하지 않는다」(A3 부하 경로 비용) 잠금.
-    pub(crate) static BODY_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// [`choose_checked`]의 결과로 본문 전체를 푼다. 확인한 UTF-8 글자가 있으면 그대로 빌린다.
+pub fn text_of<'b>(choice: Choice, checked: Option<&'b str>, body: &'b [u8]) -> Cow<'b, str> {
+    match checked {
+        Some(s) => Cow::Borrowed(s),
+        None => choice.decode(body),
+    }
 }
 
-/// 판정용 전체 풀기. 올바른 UTF-8이면 확인한 `&str`을 그대로 빌린다(UTF-8 확인 1회).
+/// 판정용 전체 풀기 = 고르기 + 풀기. 올바른 UTF-8이면 빌린다.
 pub fn decode_body<'b>(
     explicit: Option<ResponseCharset>,
     headers: &[(String, String)],
     body: &'b [u8],
 ) -> (Cow<'b, str>, Choice) {
-    #[cfg(test)]
-    BODY_DECODES.with(|c| c.set(c.get() + 1));
-    let utf8 = if explicit == Some(ResponseCharset::EucKr) {
-        None
-    } else {
-        std::str::from_utf8(body).ok()
-    };
-    let choice = pick(explicit, headers, body, utf8.is_some());
-    if choice.is_utf8()
-        && let Some(s) = utf8
-    {
-        return (Cow::Borrowed(s), choice);
-    }
-    (choice.decode(body), choice)
+    let (choice, checked) = choose_checked(explicit, headers, body);
+    (text_of(choice, checked, body), choice)
 }
 
 /// 미리 실행 화면 글자: 앞 `min(len, cap)` 바이트만 풀고 자르지 않는다.
@@ -640,6 +656,186 @@ mod tests {
                 meta_charset_reference(body).map(Encoding::name)
             );
         }
+    }
+
+    /// 옛 고르기(자동이면 늘 본문 전체 UTF-8 확인을 먼저 한 것) — 같은 답 확인용.
+    mod reference {
+        use super::super::*;
+
+        fn pick(
+            explicit: Option<ResponseCharset>,
+            headers: &[(String, String)],
+            body: &[u8],
+            utf8_ok: bool,
+        ) -> Choice {
+            match explicit {
+                Some(ResponseCharset::Utf8) => return Choice::UTF8,
+                Some(ResponseCharset::EucKr) => {
+                    return Choice {
+                        encoding: EUC_KR,
+                        bom_len: 0,
+                    };
+                }
+                None => {}
+            }
+            if body.starts_with(&[0xFF, 0xFE]) {
+                return Choice {
+                    encoding: UTF_16LE,
+                    bom_len: 2,
+                };
+            }
+            if body.starts_with(&[0xFE, 0xFF]) {
+                return Choice {
+                    encoding: UTF_16BE,
+                    bom_len: 2,
+                };
+            }
+            if utf8_ok {
+                return Choice::UTF8;
+            }
+            let ct = header_value(headers, "content-type");
+            if let Some(enc) = ct
+                .and_then(content_type_charset)
+                .and_then(|l| Encoding::for_label_no_replacement(l.as_bytes()))
+            {
+                return Choice {
+                    encoding: enc,
+                    bom_len: 0,
+                };
+            }
+            if !ct.is_some_and(is_json_content_type)
+                && let Some(enc) = meta_charset_reference(body)
+            {
+                return Choice {
+                    encoding: enc,
+                    bom_len: 0,
+                };
+            }
+            Choice::UTF8
+        }
+
+        pub(super) fn choose(
+            explicit: Option<ResponseCharset>,
+            headers: &[(String, String)],
+            body: &[u8],
+        ) -> Choice {
+            let utf8_ok = explicit.is_none() && std::str::from_utf8(body).is_ok();
+            pick(explicit, headers, body, utf8_ok)
+        }
+
+        pub(super) fn decode_body<'b>(
+            explicit: Option<ResponseCharset>,
+            headers: &[(String, String)],
+            body: &'b [u8],
+        ) -> (Cow<'b, str>, Choice) {
+            let utf8 = if explicit == Some(ResponseCharset::EucKr) {
+                None
+            } else {
+                std::str::from_utf8(body).ok()
+            };
+            let choice = pick(explicit, headers, body, utf8.is_some());
+            if choice.is_utf8()
+                && let Some(s) = utf8
+            {
+                return (Cow::Borrowed(s), choice);
+            }
+            (choice.decode(body), choice)
+        }
+    }
+
+    /// 고르기를 「다른 후보가 UTF-8이 아닐 때만 UTF-8 확인」으로 바꿔도 고른 인코딩·푼 글자가 옛 것과 같다.
+    #[test]
+    fn choose_and_decode_match_reference() {
+        use rand::SeedableRng;
+        let e = euc("오류가 있습니다");
+        let cat = |a: &[u8], b: &[u8]| [a, b].concat();
+        let mut bodies: Vec<Vec<u8>> = vec![
+            vec![],
+            "오류 ok".as_bytes().to_vec(),
+            e.clone(),
+            utf16le("오류"),
+            vec![0xFE, 0xFF, 0x00, 0x41],
+            cat(&[0xEF, 0xBB, 0xBF], "오류".as_bytes()),
+            vec![0x80; 300],
+            cat(b"<meta charset=\"euc-kr\">", &e),
+            cat(b"<meta charset=\"euc-kr\">", "오류".as_bytes()),
+            cat(b"<meta charset=\"utf-8\">", &e),
+            cat(b"<meta charset=\"utf-16\">", &e),
+            cat(b"<meta charset=\"windows-1252\">", &e),
+            cat(&[b' '; 1100], &cat(b"<meta charset=\"euc-kr\">", &e)),
+            r#"{"msg":"성공"}"#.as_bytes().to_vec(),
+            euc(r#"{"msg":"성공"}"#),
+        ];
+        let mut rng = rand::rngs::StdRng::seed_from_u64(0xA3_F1);
+        for _ in 0..400 {
+            bodies.push(meta_corpus_case(&mut rng));
+        }
+        let headers: Vec<Vec<(String, String)>> = vec![
+            vec![],
+            hdr("text/html"),
+            hdr("text/html; charset=euc-kr"),
+            hdr("text/html; charset=utf-8"),
+            hdr("text/html; charset=ISO-8859-1"),
+            hdr("text/html; charset=foo"),
+            hdr("text/html; charset=utf-16le"),
+            hdr("text/html; charset=iso-2022-kr"),
+            hdr("application/json"),
+            hdr("Application/JSON"),
+            hdr("application/problem+json; charset=euc-kr"),
+            vec![
+                ("content-type".into(), "text/html; charset=euc-kr".into()),
+                (
+                    "content-type".into(),
+                    "text/html; charset=windows-1252".into(),
+                ),
+            ],
+        ];
+        let mut checked = 0usize;
+        for b in &bodies {
+            for h in &headers {
+                for ex in [
+                    None,
+                    Some(ResponseCharset::Utf8),
+                    Some(ResponseCharset::EucKr),
+                ] {
+                    let want = reference::choose(ex, h, b);
+                    assert_eq!(choose(ex, h, b), want, "{ex:?} {h:?} {b:?}");
+                    let (wt, wc) = reference::decode_body(ex, h, b);
+                    let (gt, gc) = decode_body(ex, h, b);
+                    assert_eq!(gc, wc);
+                    assert_eq!(gt, wt);
+                    let (cc, s) = choose_checked(ex, h, b);
+                    assert_eq!(cc, want);
+                    if let Some(s) = s {
+                        assert!(cc.is_utf8());
+                        assert_eq!(Some(s), std::str::from_utf8(b).ok());
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        // 「다른 후보가 있어 UTF-8 확인을 한」 갈래를 밟았는지.
+        assert!(checked > 100, "checked {checked}");
+    }
+
+    /// UTF-8 확인은 다른 후보(헤더 charset·`<meta>`)가 UTF-8이 아닐 때만 한다(A3 최종 리뷰 F1·N3).
+    #[test]
+    fn utf8_check_only_when_another_candidate_exists() {
+        let ok = "오류 ok".as_bytes();
+        let count = |ex: Option<ResponseCharset>, h: &[(String, String)], b: &[u8]| {
+            UTF8_CHECKS.with(|c| c.set(0));
+            let _ = choose(ex, h, b);
+            UTF8_CHECKS.with(|c| c.get())
+        };
+        assert_eq!(count(None, &[], ok), 0);
+        assert_eq!(count(None, &hdr("text/html; charset=utf-8"), ok), 0);
+        assert_eq!(count(None, &hdr("application/json"), ok), 0);
+        assert_eq!(count(None, &hdr("text/html; charset=foo"), ok), 0);
+        assert_eq!(count(Some(ResponseCharset::Utf8), &[], ok), 0);
+        assert_eq!(count(None, &hdr("text/html; charset=euc-kr"), ok), 1);
+        let meta = [&b"<meta charset=euc-kr>"[..], ok].concat();
+        assert_eq!(count(None, &[], &meta), 1);
+        assert_eq!(count(None, &hdr("application/json"), &meta), 0);
     }
 
     #[test]

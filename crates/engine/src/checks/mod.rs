@@ -750,7 +750,8 @@ pub(crate) fn judge_body<'s>(
 ) -> Option<CheckFailure> {
     #[cfg(test)]
     crate::extract::bump(&crate::extract::JUDGE_BODY_CALLS);
-    let text: OnceCell<(Cow<'_, str>, Choice)> = OnceCell::new();
+    let chosen: OnceCell<(Choice, Option<&str>)> = OnceCell::new();
+    let text: OnceCell<Cow<'_, str>> = OnceCell::new();
     let json: OnceCell<Option<BodyJson<'_>>> = OnceCell::new();
     for (idx, check) in checks.enumerate() {
         let why = match check.prepared() {
@@ -760,7 +761,12 @@ pub(crate) fn judge_body<'s>(
                     values: &values,
                     line: idx,
                 };
-                match judge_line(check.spec(), prep, body, parsed, how, &text, &json, &lookup) {
+                let cache = BodyCache {
+                    chosen: &chosen,
+                    text: &text,
+                    json: &json,
+                };
+                match judge_line(check.spec(), prep, body, parsed, how, cache, &lookup) {
                     None => continue,
                     Some(why) => why,
                 }
@@ -814,22 +820,35 @@ impl Lookup<'_> {
     }
 }
 
+/// 줄 사이에 한 번만 구하는 것: 고른 인코딩(+ 확인한 UTF-8 글자) · 푼 글자 · 읽은 JSON.
+#[derive(Clone, Copy)]
+struct BodyCache<'j, 'b> {
+    chosen: &'j OnceCell<(Choice, Option<&'b str>)>,
+    text: &'j OnceCell<Cow<'b, str>>,
+    json: &'j OnceCell<Option<BodyJson<'b>>>,
+}
+
 /// 줄 하나. `None` = 통과. 받은 값은 빌려 읽는다 — 글자 값은 복사하지 않고, `empty`/`not_empty`는
 /// 글자를 만들지 않고 판정한다(R6 「요청마다 복사 없음」).
-#[allow(clippy::too_many_arguments)]
 fn judge_line<'p, 'b, 'j>(
     spec: &BodyCheckSpec,
     prep: &'p Prepared,
     body: &'b [u8],
     parsed: &'b ParsedBody,
     how: BodyText<'_>,
-    text: &'j OnceCell<(Cow<'b, str>, Choice)>,
-    json: &'j OnceCell<Option<BodyJson<'b>>>,
+    cache: BodyCache<'j, 'b>,
     lookup: &Lookup<'_>,
 ) -> Option<Why<'p, 'j>> {
     let op = spec.op;
-    let decoded =
-        move || text.get_or_init(|| charset::decode_body(how.explicit, how.headers, body));
+    let BodyCache { chosen, text, json } = cache;
+    let chosen =
+        move || *chosen.get_or_init(|| charset::choose_checked(how.explicit, how.headers, body));
+    let decoded = move || {
+        text.get_or_init(|| {
+            let (choice, checked) = chosen();
+            charset::text_of(choice, checked, body)
+        })
+    };
     match &prep.path {
         Some(path) => {
             let j = json.get_or_init(|| {
@@ -840,15 +859,15 @@ fn judge_line<'p, 'b, 'j>(
                     if how.explicit.is_some() {
                         return None;
                     }
-                    // 자동: 바이트로 못 읽었을 때만 인코딩을 고른다. UTF-8이면 바이트 파싱과 같은 답.
-                    let (t, choice) = decoded();
-                    return if choice.is_utf8() {
+                    // 자동: 바이트로 못 읽었을 때만 인코딩을 고른다. UTF-8이면 바이트 파싱과 같은 답이라
+                    // 풀지 않는다 — UTF-8이 아닐 때만 푼 글자를 다시 읽는다.
+                    return if chosen().0.is_utf8() {
                         None
                     } else {
-                        BodyJson::parse(t)
+                        BodyJson::parse(decoded())
                     };
                 }
-                BodyJson::parse(&decoded().0)
+                BodyJson::parse(decoded())
             });
             let Some(j) = j else {
                 return Some(Why::NotJson);
@@ -868,7 +887,7 @@ fn judge_line<'p, 'b, 'j>(
             }
         }
         None => {
-            let (t, _) = decoded();
+            let t = decoded();
             let got = Got {
                 text: Cow::Borrowed(t),
                 num: None,
@@ -2048,6 +2067,54 @@ mod tests {
             prepared_of(r#"{op: not_contains, value: "오류"}"#),
         ];
         assert!(judge_how(&whole, body, BodyText::new(None, &none)).is_none());
+        assert_eq!(crate::charset::BODY_DECODES.with(|c| c.get()), 1);
+    }
+
+    /// 자동 + 경로 줄 + 바이트로 못 읽는 본문 + 단서 없음(BOM·헤더 charset·`<meta>` 모두 없음): 고르는
+    /// 인코딩이 UTF-8이라 「JSON이 아님」으로 끝난다 — 본문을 풀지도(손실 UTF-8 사본), UTF-8 확인을
+    /// 따로 하지도 않는다(A3 최종 리뷰 F1).
+    #[test]
+    fn auto_path_line_on_invalid_body_does_not_decode() {
+        let body = vec![0x80u8; 1024 * 1024];
+        let none: Vec<(String, String)> = vec![];
+        let lines = [prepared_of(r#"{path: $.msg, op: exists}"#)];
+        let vars = std::collections::BTreeMap::new();
+        let env = std::collections::BTreeMap::new();
+        let ctx = crate::template::TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        crate::charset::BODY_DECODES.with(|c| c.set(0));
+        crate::charset::UTF8_CHECKS.with(|c| c.set(0));
+        let parsed = crate::extract::ParsedBody::new();
+        let f = judge_body(
+            lines.iter(),
+            &body,
+            &parsed,
+            BodyText::new(None, &none),
+            CheckValues::Ctx(&ctx),
+            true,
+        )
+        .expect("not JSON fails");
+        assert_eq!(f.trace_text(), "body check #1: body not JSON");
+        assert_eq!(crate::charset::BODY_DECODES.with(|c| c.get()), 0);
+        assert_eq!(crate::charset::UTF8_CHECKS.with(|c| c.get()), 0);
+        // 경로 줄이 UTF-8 아닌 인코딩을 골라 푼 글자를 같은 스텝의 본문 전체 줄이 다시 쓴다(한 번만 푼다).
+        let euc_hdr = vec![(
+            "content-type".to_string(),
+            "application/json; charset=euc-kr".to_string(),
+        )];
+        let e = euc(r#"{"msg":"성공"}"#);
+        let both = [
+            prepared_of(r#"{path: $.msg, op: eq, value: "성공"}"#),
+            prepared_of(r#"{op: contains, value: "성공"}"#),
+            prepared_of(r#"{op: not_empty}"#),
+        ];
+        crate::charset::BODY_DECODES.with(|c| c.set(0));
+        assert!(judge_how(&both, &e, BodyText::new(None, &euc_hdr)).is_none());
         assert_eq!(crate::charset::BODY_DECODES.with(|c| c.get()), 1);
     }
 
