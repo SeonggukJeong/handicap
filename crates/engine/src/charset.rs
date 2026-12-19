@@ -224,8 +224,6 @@ pub fn trace_text(choice: Choice, body: &[u8], cap: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use encoding_rs::EUC_KR;
-    use std::borrow::Cow;
 
     fn euc(s: &str) -> Vec<u8> {
         EUC_KR.encode(s).0.into_owned()
@@ -258,6 +256,15 @@ mod tests {
         let mut bom8 = vec![0xEF, 0xBB, 0xBF];
         bom8.extend_from_slice("오류".as_bytes());
         let none: Vec<(String, String)> = vec![];
+        let mut meta_w = b"<meta charset=\"windows-1252\">".to_vec();
+        meta_w.extend_from_slice(&e);
+        let two_ct: Vec<(String, String)> = vec![
+            ("content-type".into(), "text/html; charset=euc-kr".into()),
+            (
+                "content-type".into(),
+                "text/html; charset=windows-1252".into(),
+            ),
+        ];
 
         #[allow(clippy::type_complexity)]
         let rows: Vec<(
@@ -289,6 +296,14 @@ mod tests {
                 "UTF-8",
             ),
             (None, hdr("text/html; charset=foo"), meta1.clone(), "EUC-KR"),
+            (None, hdr("text/html; charset=euc-kr"), meta_w, "EUC-KR"),
+            (
+                None,
+                hdr("text/html; charset=euc-kr"),
+                utf16le("오류"),
+                "UTF-16LE",
+            ),
+            (None, two_ct, e.clone(), "EUC-KR"),
             (
                 None,
                 hdr("text/html; charset=iso-2022-kr"),
