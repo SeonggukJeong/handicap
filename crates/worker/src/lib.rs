@@ -990,9 +990,11 @@ fn split_field_values(values: &mut Vec<pb::FailureFieldValue>) -> Vec<Vec<pb::Fa
     split_by_budget(values, 16, MAX_BATCH_FIELD_VALUE_BYTES)
 }
 
-/// 창을 `MAX_BATCH_WINDOW_BYTES`로 나눈다. 예산 안이면 손대지 않는다(순서 그대로). 나눌 때는 먼저
-/// 초 순으로 안정 정렬한다 — 계단 감시는 앞 배치의 가장 늦은 초보다 이른 창을 버리므로, 엔진이 맵
-/// 순서로 내보낸 창을 그대로 자르면 뒤 배치의 이른 초가 사라진다.
+/// 창을 `MAX_BATCH_WINDOW_BYTES`로 나눈다. 예산 안이면 손대지 않는다(순서 그대로, 빈 벡터를 돌려준다).
+/// 나눌 때는 초 순으로 안정 정렬해 예산만큼씩 자르고, **가장 늦은** 조각을 `windows`에 남기고 그 앞
+/// 조각들을 순서대로 돌려준다 — 호출자는 앞 조각(창만 든 배치)을 먼저, 남은 조각을 다른 칸과 함께 뒤에
+/// 보낸다. 계단 감시는 앞 배치의 가장 늦은 초보다 이른 창을 버리고(그래서 정렬), 수위를 다른 칸 배치의
+/// open-loop 초로만 올리므로(그래서 다른 칸이 맨 뒤) 창이 다 오기 전에는 계단·초를 판정하지 않는다.
 fn split_windows(windows: &mut Vec<MetricWindow>) -> Vec<Vec<MetricWindow>> {
     let total: usize = windows
         .iter()
@@ -1002,7 +1004,15 @@ fn split_windows(windows: &mut Vec<MetricWindow>) -> Vec<Vec<MetricWindow>> {
         return Vec::new();
     }
     windows.sort_by_key(|w| w.ts_second);
-    split_by_budget(windows, 3, MAX_BATCH_WINDOW_BYTES)
+    let mut rest = split_by_budget(windows, 3, MAX_BATCH_WINDOW_BYTES);
+    match rest.pop() {
+        Some(last) => {
+            let first = std::mem::replace(windows, last);
+            rest.insert(0, first);
+            rest
+        }
+        None => rest,
+    }
 }
 
 /// 엔진 flush 하나를 와이어 메시지로 옮긴다: 지표 묶음이 있으면 먼저, 그다음 (컨트롤러가 원했고
@@ -1025,7 +1035,7 @@ fn flush_to_messages(
 }
 
 /// 묶음 하나(있으면)를 받기 한도 안의 배치들로 나누고, 신호(있으면)를 맨 뒤에 붙인다.
-/// 첫 배치 = 창·다른 칸 + 들어가는 만큼, 그다음 창만 든 배치, 그다음 사전 항목만 든 배치.
+/// 순서 = 창만 든 배치(이른 초) → 가장 늦은 창·다른 칸 전부·들어가는 사전 항목 → 사전 항목만 든 배치.
 fn batch_to_messages(
     batch: Option<MetricBatch>,
     through: Option<i64>,
@@ -1034,11 +1044,8 @@ fn batch_to_messages(
 ) -> Vec<WorkerMessage> {
     let mut out = Vec::with_capacity(2);
     if let Some(mut batch) = batch {
-        let rest_windows = split_windows(&mut batch.windows);
+        let head_windows = split_windows(&mut batch.windows);
         let rest_values = split_field_values(&mut batch.failure_field_values);
-        out.push(WorkerMessage {
-            payload: Some(WorkerPayload::MetricBatch(batch)),
-        });
         let only = |windows, failure_field_values| WorkerMessage {
             payload: Some(WorkerPayload::MetricBatch(MetricBatch {
                 run_id: run_id.to_string(),
@@ -1048,9 +1055,12 @@ fn batch_to_messages(
                 ..Default::default()
             })),
         };
-        for windows in rest_windows {
+        for windows in head_windows {
             out.push(only(windows, Vec::new()));
         }
+        out.push(WorkerMessage {
+            payload: Some(WorkerPayload::MetricBatch(batch)),
+        });
         for values in rest_values {
             out.push(only(Vec::new(), values));
         }
@@ -2010,8 +2020,10 @@ mod tests {
                 .collect()
         }
 
-        /// 창 인코딩 합이 예산을 넘으면 창만 든 배치로 잇는다 — 다른 칸은 첫 배치에만,
-        /// 창은 초 순(뒤 배치의 창이 앞 배치보다 이른 초가 아니다), 신호는 맨 뒤.
+        /// 창 인코딩 합이 예산을 넘으면 창을 초 순으로 정렬해 앞(이른 초) 창부터 창만 든 배치로 먼저
+        /// 보내고, 가장 늦은 창 + 다른 칸 전부를 든 배치를 그 뒤에, 넘친 사전 항목만 든 배치를 그 뒤에,
+        /// 신호를 맨 뒤에 둔다 — 계단 감시의 수위는 open-loop 초(다른 칸 배치)에서만 오르므로, 창이 다
+        /// 오기 전에 계단·초를 판정하지 않게.
         #[test]
         fn windows_split_by_window_budget() {
             let ts = [9, 3, 7, 1, 5, 2, 8, 4, 6, 0, 3, 1];
@@ -2020,12 +2032,27 @@ mod tests {
                 window_bytes(&windows) > MAX_BATCH_WINDOW_BYTES,
                 "전제: 예산을 넘는다"
             );
+            let values: Vec<pb::FailureFieldValue> = (0..300)
+                .map(|i| pb::FailureFieldValue {
+                    step_id: "s".into(),
+                    slot: 0,
+                    id: i,
+                    text: "x".repeat(4_000),
+                    truncated: false,
+                })
+                .collect();
             let batch = MetricBatch {
                 run_id: "r".into(),
                 worker_id: "w".into(),
                 windows: windows.clone(),
                 dropped: 7,
                 open_loop_started_at_ms: 11,
+                open_loop_seconds: vec![pb::OpenLoopSecond {
+                    ts_second: 9,
+                    launched: 1,
+                    completed: 1,
+                    dropped: 0,
+                }],
                 loop_stats: vec![LoopStat {
                     step_id: "s".into(),
                     loop_index: 0,
@@ -2037,56 +2064,66 @@ mod tests {
                     ok: 1,
                     ..Default::default()
                 }],
-                failure_field_values: vec![pb::FailureFieldValue {
-                    step_id: "s".into(),
-                    slot: 0,
-                    id: 0,
-                    text: "E".into(),
-                    truncated: false,
-                }],
+                failure_field_values: values.clone(),
                 ..Default::default()
             };
             let msgs = batch_to_messages(Some(batch.clone()), Some(9), "r", "w");
             let batches = metric_batches(&msgs);
-            assert!(batches.len() >= 2, "배치 수 {}", batches.len());
+            let blank = MetricBatch {
+                run_id: "r".into(),
+                worker_id: "w".into(),
+                ..Default::default()
+            };
+            let strip = |b: &MetricBatch| MetricBatch {
+                windows: vec![],
+                failure_field_values: vec![],
+                ..b.clone()
+            };
+            // 다른 칸이 든 배치는 하나뿐이고, 창이 든 배치들 가운데 맨 뒤다.
+            let main: Vec<usize> = (0..batches.len())
+                .filter(|&n| strip(batches[n]) != blank)
+                .collect();
+            assert_eq!(main.len(), 1, "다른 칸이 든 배치 {main:?}");
+            let k = main[0];
+            assert_eq!(strip(batches[k]), strip(&batch), "다른 칸 전부");
+            assert!(k >= 1, "창만 든 배치가 앞에 있다");
             for (n, b) in batches.iter().enumerate() {
                 assert!(
                     window_bytes(&b.windows) <= MAX_BATCH_WINDOW_BYTES,
                     "배치 {n} 창 합 {}",
                     window_bytes(&b.windows)
                 );
-                assert!(!b.windows.is_empty(), "배치 {n}에 창이 있다");
-            }
-            // 첫 배치 = 다른 칸 전부(창만 뺀 나머지가 입력과 같다).
-            assert_eq!(
-                MetricBatch {
-                    windows: vec![],
-                    ..batches[0].clone()
-                },
-                MetricBatch {
-                    windows: vec![],
-                    ..batch
+                let sum: usize = b
+                    .failure_field_values
+                    .iter()
+                    .map(|v| prost::encoding::message::encoded_len(16, v))
+                    .sum();
+                assert!(sum <= MAX_BATCH_FIELD_VALUE_BYTES, "배치 {n} 사전 합 {sum}");
+                if n < k {
+                    // 앞 배치 = 창만.
+                    assert!(!b.windows.is_empty(), "배치 {n}");
+                    assert!(b.failure_field_values.is_empty(), "배치 {n}");
+                } else if n > k {
+                    // 뒤 배치 = 사전 항목만.
+                    assert!(b.windows.is_empty(), "배치 {n}");
+                    assert!(!b.failure_field_values.is_empty(), "배치 {n}");
+                } else {
+                    assert!(!b.windows.is_empty(), "다른 칸 배치에도 가장 늦은 창");
                 }
-            );
-            // 뒤 배치는 창만.
-            for b in &batches[1..] {
-                assert_eq!(
-                    MetricBatch {
-                        windows: vec![],
-                        ..(*b).clone()
-                    },
-                    MetricBatch {
-                        run_id: "r".into(),
-                        worker_id: "w".into(),
-                        ..Default::default()
-                    }
-                );
             }
-            // 총수 보존 + 초 순(같은 초 안에서는 원래 순서).
+            assert!(k + 1 < batches.len(), "전제: 사전 항목도 넘쳤다");
+            // 창: 총수 보존 + 초 순(같은 초 안에서는 원래 순서) — 가장 늦은 창이 다른 칸 배치에.
             let got: Vec<MetricWindow> = batches.iter().flat_map(|b| b.windows.clone()).collect();
             let mut want = windows;
             want.sort_by_key(|w| w.ts_second);
             assert_eq!(got, want);
+            assert_eq!(batches[k].windows.last(), want.last());
+            // 사전 항목: 순서·총수 보존.
+            let got: Vec<pb::FailureFieldValue> = batches
+                .iter()
+                .flat_map(|b| b.failure_field_values.clone())
+                .collect();
+            assert_eq!(got, values);
             assert!(matches!(
                 msgs.last().unwrap().payload,
                 Some(WorkerPayload::ReportedThrough(_))

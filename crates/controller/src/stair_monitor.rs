@@ -1848,6 +1848,120 @@ mod tests {
         o.iter().map(|o| o.newly_suspended).sum()
     }
 
+    /// 부하기가 받기 한도 때문에 한 flush를 나눠 보내는 순서(`worker` `batch_to_messages`): 초 순으로
+    /// 정렬한 창을 앞에서부터 창만 든 배치로 먼저, 마지막(가장 늦은 창 + open-loop 초·시작 시각 등
+    /// 다른 칸 전부) 배치를 맨 뒤에. `old_order`는 고치기 전 순서(다른 칸 + 앞 창이 먼저).
+    fn split_flush(
+        w: &str,
+        t0_ms: i64,
+        from: i64,
+        to: i64,
+        cut: usize,
+        old_order: bool,
+    ) -> Vec<MonitorMsg> {
+        let win = |ts: i64, step: &str| pb::MetricWindow {
+            ts_second: ts,
+            step_id: step.into(),
+            count: 30,
+            error_count: 0,
+            hdr_histogram: hdr(2000),
+            ..Default::default()
+        };
+        // 초마다 스텝 둘 — `cut`이 홀수면 한 초가 두 배치로 갈린다.
+        let windows: Vec<pb::MetricWindow> = (from..=to)
+            .flat_map(|ts| [win(ts, "a"), win(ts, "b")])
+            .collect();
+        let chunks: Vec<Vec<pb::MetricWindow>> = windows.chunks(cut).map(<[_]>::to_vec).collect();
+        let ol: Vec<pb::OpenLoopSecond> = (from..=to)
+            .map(|ts| pb::OpenLoopSecond {
+                ts_second: ts,
+                launched: 60,
+                completed: 60,
+                dropped: 0,
+            })
+            .collect();
+        let main = |windows| {
+            MonitorMsg::Batch(pb::MetricBatch {
+                run_id: "R".into(),
+                worker_id: w.into(),
+                windows,
+                open_loop_seconds: ol.clone(),
+                open_loop_started_at_ms: t0_ms,
+                ..Default::default()
+            })
+        };
+        let only = |windows| {
+            MonitorMsg::Batch(pb::MetricBatch {
+                run_id: "R".into(),
+                worker_id: w.into(),
+                windows,
+                ..Default::default()
+            })
+        };
+        let n = chunks.len();
+        let mut it = chunks.into_iter();
+        if old_order {
+            let mut out = vec![main(it.next().unwrap())];
+            out.extend(it.map(only));
+            out
+        } else {
+            let mut out: Vec<MonitorMsg> = it.by_ref().take(n - 1).map(only).collect();
+            out.push(main(it.next().unwrap()));
+            out
+        }
+    }
+
+    /// 나뉜 flush의 앞 배치들로는 계단·초를 판정하지 않고, 마지막 배치가 오면 나누지 않은 것과 같은 숫자로
+    /// 판정한다(앞 배치에서 판정하면 뒤 창이 누적기·초 버퍼에서 버려진다).
+    fn split_flush_judges_only_after_last_batch_with(old_order: bool) {
+        let mut cfg = cfg_em(Some(FirstFail));
+        cfg.auto_stop
+            .as_mut()
+            .unwrap()
+            .emergency
+            .as_mut()
+            .unwrap()
+            .min_requests = 1_000_000;
+        // 기준: 나누지 않은 같은 데이터.
+        let mut reference = StairMonitor::new(&cfg, 1);
+        reference.on_msg(span("w", T0MS, T0, T0, |_| OK), NOW2);
+        for msg in split_flush("w", T0MS, T0 + 1, end(0), usize::MAX, false) {
+            reference.on_msg(msg, NOW2);
+        }
+        assert_eq!(reference.judged_through(), 0, "전제: 계단 0 판정");
+        assert_eq!(reference.secs_done, Some(end(0)), "전제: 초 판정");
+
+        let mut m = StairMonitor::new(&cfg, 1);
+        m.on_msg(span("w", T0MS, T0, T0, |_| OK), NOW2);
+        let before = m.secs_done;
+        let msgs = split_flush("w", T0MS, T0 + 1, end(0), 7, old_order);
+        assert!(msgs.len() >= 3, "전제: 여러 배치");
+        let last = msgs.len() - 1;
+        for (i, msg) in msgs.into_iter().enumerate() {
+            let out = m.on_msg(msg, NOW2);
+            if i < last {
+                assert!(out.stop.is_none(), "배치 {i}");
+                assert_eq!(m.judged_through(), -1, "배치 {i}에서 계단을 판정했다");
+                assert_eq!(m.secs_done, before, "배치 {i}에서 초를 판정했다");
+            }
+        }
+        assert_eq!(m.judged_through(), 0);
+        assert_eq!(m.secs_done, Some(end(0)));
+        assert_eq!(m.judged_numbers(), reference.judged_numbers());
+        let ls = |m: &StairMonitor| m.last_second.map(|l| (l.ts, l.count, l.errors, l.p99_us));
+        assert_eq!(ls(&m), ls(&reference));
+        assert_eq!(
+            ls(&m).map(|l| l.1),
+            Some(60),
+            "마지막 초의 두 스텝 창이 모두 셈에 든다"
+        );
+    }
+
+    #[test]
+    fn split_flush_judges_only_after_last_batch() {
+        split_flush_judges_only_after_last_batch_with(false);
+    }
+
     #[test]
     fn emergency_stops_after_n_bad_seconds() {
         let mut m = StairMonitor::new(&cfg_em(None), 1);
