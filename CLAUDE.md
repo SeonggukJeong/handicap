@@ -6,7 +6,7 @@
 
 > **작업 규칙 정본(cloud 세션 포함 — 자동메모리를 못 읽는 세션도 지켜야 할 것)** → **[`docs/dev/working-rules.md`](docs/dev/working-rules.md)**: cloud↔로컬 머지 절차·§B 번호(`grep -n '^### B'`로 마지막+1)·판단 비용 기록·공용 개념 범위 질문·보안 grep은 하한선·극단값/모든 진입 화면 라이브·소형 수정 경로·UI 접힘 선호·TUI 사용자 결정(칸 1–9 검증 등). 세션 시작 시 한 번 읽을 것.
 
-**상태: MVP 1단계(슬라이스 1–9) 완료 + post-MVP1 영역 A(프리셋·멀티워커 fan-out·Parallel·리포트 export/insights)·B(환경·SLO criteria·리포트 깊이)·C(에디터 test-run)·D(부하모델·페이싱: 타임아웃/think-time/open-loop/stages/VU 곡선) + Run 스케줄러 + 영역 U(UX, ADR-0035) + 운영 모니터 모드 ①a·①b(ADR-0053) + 후속 다수까지 구현·머지 완료. 최신 = 응답 본문 검사 A3 응답 글자 인코딩(2026-12-19, `5cff3920`, §B144). 판단·연기 §B58–§B144). 완료 이력·구현 결과·함정 출처 → `docs/build-log.md`(단일 소스), 다음 작업 → `docs/roadmap-status.md`(현황판), 후보·연기 상세 → `docs/roadmap.md`, 결정 → [알아둘 결정들](#알아둘-결정들)·`docs/adr/`, 설계 → `docs/superpowers/specs/`(MVP1 = `2026-05-27-handicap-mvp1-design.md`), 계획 → `docs/superpowers/plans/`.**
+**상태: MVP 1단계(슬라이스 1–9) 완료 + post-MVP1 영역 A(프리셋·멀티워커 fan-out·Parallel·리포트 export/insights)·B(환경·SLO criteria·리포트 깊이)·C(에디터 test-run)·D(부하모델·페이싱: 타임아웃/think-time/open-loop/stages/VU 곡선) + Run 스케줄러 + 영역 U(UX, ADR-0035) + 운영 모니터 모드 ①a·①b(ADR-0053) + 후속 다수까지 구현·머지 완료. 최신 = 응답 본문 검사 B1 실패 응답 칸 집계(2026-12-20, `cf80fee4`, §B145). 판단·연기 §B58–§B145). 완료 이력·구현 결과·함정 출처 → `docs/build-log.md`(단일 소스), 다음 작업 → `docs/roadmap-status.md`(현황판), 후보·연기 상세 → `docs/roadmap.md`, 결정 → [알아둘 결정들](#알아둘-결정들)·`docs/adr/`, 설계 → `docs/superpowers/specs/`(MVP1 = `2026-05-27-handicap-mvp1-design.md`), 계획 → `docs/superpowers/plans/`.**
 
 ## 한 줄 아키텍처
 
@@ -245,6 +245,7 @@ worktree 슬라이스의 고정 순서. **어느 단계도 "작아서/dogfood라
 - **0069** 부하기 시계 차이: Ping/Pong 4시각 min-rtt 측정 + run_workers 저장 + 리포트 표시(2b·2c가 시계 맞춤·보고 경계로 확장)
 - **0070** 준비 스텝 공유: run 설정 `setup_share`(once/per_row) + 컨트롤러가 부하 전에 실행 + 벌 나눠 주기
 - **0071** 응답 본문 검사: `assert` 목록의 `body:` 줄 + 상태 규칙은 상태 줄만 + 판정기 엔진 단일 원본(모니터 이전)
+- **0072** 실패 응답 고른 칸 집계: 스텝 `failure_fields` + 부하기별 값 사전(상한 K·L) + 창 단위 번호 집계 + run 스냅샷
 
 ## 코딩 컨벤션
 

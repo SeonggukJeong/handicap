@@ -45,6 +45,7 @@ python3 .claude/skills/perf-ab/perf_ab.py --base-ref master
 - 흔들림 폭이 몇 %씩 나오면 `--rounds`·`--seconds`를 늘린다. 기준과 작업이 같은 커밋이면 A/A(흔들림 바닥 확인용)라고 스스로 알린다 — 작은 차이를 주장하기 전에 한 번 돌려 볼 값.
 - 번들 응답기는 asyncio 단일 스레드로 지연 0에서 초당 약 10만 건까지 받는다. 기본값(VU 50)이면 RPS가 그 한계에 붙는다(실측 초당 10.6만 건, 워커 CPU 약 2.7코어) — **그래서 `rps`는 두 쪽을 가르는 값이 아니고 `cpu/req`만 본다.** 요청당 CPU는 응답기가 한계여도 유효하다.
 - 빌드 직후에는 load 평균이 빌드 여파로 높게 찍힌다(안내 줄이 그렇게 말한다) — 그때는 흔들림 폭으로 판단하고, `--skip-build`인데 `WARNING`이면 진짜 바쁜 것.
+- **기준 빌드 디렉토리(`/tmp/perf-ab-<디렉토리명>/base-target`)는 ref 사이에 재사용된다** — `git archive`가 파일 시각을 커밋 시각으로 두므로, 기준 ref를 바꾸면 새 소스의 시각(커밋 시각)이 직전 빌드 시각보다 이르기 쉬워 cargo가 옛 크레이트를 그대로 쓴다 — master 기준 뒤 `--base-ref HEAD`에서 컴파일 오류 28개(body-check B1). 스크립트는 SHA 표지만 보고 다시 빌드를 부르므로 막지 못한다. 기준 ref를 바꿀 때는 `--work <다른 디렉토리>`.
 - 메인 체크아웃의 `target/debug`·`target/release`는 다른 브랜치 것일 수 있다 — `--skip-build`는 직전 실행 뒤 소스를 안 바꿨을 때만.
 - macOS 전용(`/usr/bin/time -l` 줄 형식). 끝나면 띄운 프로세스는 스크립트가 내린다. 디스크를 비우려면 `rm -rf /tmp/perf-ab-<디렉토리명>`(기준 빌드 수 GB).
 - 빌드 플래그만 다른 두 벌 비교처럼 「ref 대 작업 트리」가 아닌 경우의 손 절차 → `docs/dev/live-verify-backend.md` §워커 CPU 비용 A/B.
