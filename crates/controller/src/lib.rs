@@ -8,6 +8,7 @@ pub mod datasets;
 pub mod dispatcher;
 pub mod error;
 pub mod export;
+pub mod failure_fields;
 pub mod grpc;
 #[cfg(feature = "in-process")]
 pub mod in_process;

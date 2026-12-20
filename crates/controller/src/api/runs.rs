@@ -675,19 +675,21 @@ fn pool_unique_floor_violation(
 /// 「본문까지」 run인데 본문까지를 재지 못하거나, 준비 결과를 나눠 보내는 run(`shares_setup`)인데
 /// 그것을 받지 못하거나, 부하기로 가는 스텝에 본문 검사 줄이 있는 run(`checks_body`)인데 그것을
 /// 판정하지 못하거나, 응답 글자 인코딩이 걸린(본문 검사 줄 또는 `response_charset`) run
-/// (`decodes_charset`)인데 자동 판단을 모르는 것. unique floor 검사 뒤·enqueue *전* 호출.
-/// 넷 다 아닌 run은 풀을 보지 않는다.
+/// (`decodes_charset`)인데 자동 판단을 모르는 것, 부하기로 가는 본 스텝에 실패 응답 칸을 고른
+/// run(`failure_fields`)인데 그것을 모으지 못하는 것. unique floor 검사 뒤·enqueue *전* 호출.
+/// 다섯 다 아닌 run은 풀을 보지 않는다.
 async fn pool_old_worker_violation(
     coord: &crate::grpc::coordinator::CoordinatorState,
     profile: &Profile,
     shares_setup: bool,
     checks_body: bool,
     decodes_charset: bool,
+    failure_fields: bool,
     reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
 ) -> Option<String> {
     use crate::latency_basis::LatencyBasis;
     let body = LatencyBasis::of(profile) == LatencyBasis::Body;
-    if !body && !shares_setup && !checks_body && !decodes_charset {
+    if !body && !shares_setup && !checks_body && !decodes_charset && !failure_fields {
         return None;
     }
     let ids: Vec<String> = reserved.iter().map(|(id, _)| id.clone()).collect();
@@ -715,6 +717,14 @@ async fn pool_old_worker_violation(
         let old = coord.pool_workers_without_charset(&ids).await;
         if !old.is_empty() {
             return Some(crate::grpc::coordinator::old_worker_charset_message(&old));
+        }
+    }
+    if failure_fields {
+        let old = coord.pool_workers_without_failure_fields(&ids).await;
+        if !old.is_empty() {
+            return Some(crate::grpc::coordinator::old_worker_failure_fields_message(
+                &old,
+            ));
         }
     }
     None
@@ -953,13 +963,22 @@ pub(crate) async fn spawn_run(
     // env is already map<string,string> (rejected at the API boundary otherwise).
     // Serialize back to a JSON object for storage; clone the map for the proto.
     let env_value = serde_json::to_value(env).expect("env map serializes to a JSON object");
-    let row = runs::insert(
+    // 실패 응답 칸: 지금의 상한 두 값과 칸을 고른 본 스텝을 run 행에 고정한다(바뀐 설정은 다음 run부터).
+    let failure_fields = crate::failure_fields::snapshot_of(
+        &parsed,
+        state.settings.failure_field_max_values(),
+        state.settings.failure_field_max_chars(),
+    )
+    .map(Arc::new);
+    let snapshot_json = failure_fields.as_deref().map(|s| s.to_json());
+    let row = runs::insert_with_failure_fields(
         &state.db,
         &scenario.id,
         &scenario.yaml,
         profile,
         &env_value,
         label,
+        snapshot_json.as_deref(),
     )
     .await?;
     let mut launch = match build_launch(
@@ -970,6 +989,7 @@ pub(crate) async fn spawn_run(
         validated_metas,
         env,
         &row.id,
+        failure_fields,
     ) {
         Ok(l) => l,
         Err(err) => {
@@ -1419,6 +1439,8 @@ fn setup_internal_error() -> ApiError {
 /// 준비를 나눠 쓰는 run이면 준비 스텝과 그 데이터를 배정에서 빼 `Launch.setup`에 담는다 —
 /// 시나리오를 읽거나 다시 쓰지 못하면 준비가 든 원본을 보내지 않고 오류다(그 밖의 run은 늘 `Ok`).
 /// `parsed`는 `scenario_yaml`을 읽은 것 — 부하기로 가는 스텝에 본문 검사 줄이 있는지 정한다.
+// 호출처가 `spawn_run` 한 곳(+단위 테스트)이고 인자는 서로 독립한 입력이라 묶음 구조체를 만들지 않는다.
+#[allow(clippy::too_many_arguments)]
 fn build_launch(
     state: &AppState,
     scenario_yaml: &str,
@@ -1427,6 +1449,7 @@ fn build_launch(
     metas: Vec<datasets::DatasetMeta>,
     env: &std::collections::HashMap<String, String>,
     run_id: &str,
+    failure_fields: Option<Arc<crate::failure_fields::FailureFieldsSnapshot>>,
 ) -> Result<Launch, ApiError> {
     // open-loop think 무시(§B21 ②): 워커-전송 복사본에서만 think strip. 스냅샷
     // (runs::insert(&scenario.yaml))은 원본 유지 — 리포트 스텝 라벨·retry drift 정본.
@@ -1514,6 +1537,7 @@ fn build_launch(
         setup_bundles: None,
         checks_body,
         decodes_charset,
+        failure_fields,
     };
     // Per-run liveness grace (G1a), computed from the proto Profile. startup-A =
     // floor (CLI ?? 90s) raised to HTTP-timeout + margin + leading idle;
@@ -1652,12 +1676,14 @@ async fn reserve_workers(
     let shares_setup = launch.setup.is_some();
     let checks_body = launch.assignment.checks_body;
     let decodes_charset = launch.assignment.decodes_charset;
+    let failure_fields = launch.assignment.failure_fields.is_some();
     if let Some(msg) = pool_old_worker_violation(
         &state.coord,
         profile,
         shares_setup,
         checks_body,
         decodes_charset,
+        failure_fields,
         &workers,
     )
     .await
@@ -4468,6 +4494,7 @@ steps:
             setup_bundles: None,
             checks_body: false,
             decodes_charset: false,
+            failure_fields: None,
         }
     }
 
@@ -5315,6 +5342,7 @@ steps:
                 setup_bundles: None,
                 checks_body: false,
                 decodes_charset: false,
+                failure_fields: None,
             };
             state
                 .coord
@@ -6518,10 +6546,97 @@ steps:
             vec![],
             &std::collections::HashMap::new(),
             "01HX00000000000000000000RR",
+            None,
         )
         .map_err(|_| ())
         .unwrap();
         (l.assignment.decodes_charset, l.assignment.checks_body)
+    }
+
+    // ---- 실패 응답 칸(B1): 스냅샷이 배정에 실리는지 ----
+
+    const FIELDS_YAML: &str = "version: 1\nname: s\nsteps:\n  - { id: \"01HX0000000000000000000002\", name: me, type: http, request: { method: GET, url: \"http://127.0.0.1:1/me\" }, failure_fields: { code: $.code } }\n";
+
+    #[tokio::test]
+    async fn build_launch_carries_failure_fields() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let state = state_with(db, 100).await;
+        let parsed = Scenario::from_yaml(FIELDS_YAML).unwrap();
+        let snap = Arc::new(crate::failure_fields::snapshot_of(&parsed, 7, 9).unwrap());
+        let l = build_launch(
+            &state,
+            FIELDS_YAML,
+            &parsed,
+            &plain_profile(2),
+            vec![],
+            &std::collections::HashMap::new(),
+            "01HX00000000000000000000RR",
+            Some(snap.clone()),
+        )
+        .map_err(|_| ())
+        .unwrap();
+        assert_eq!(l.assignment.failure_fields.as_deref(), Some(&*snap));
+        // 칸 없는 시나리오는 스냅샷이 없어 배정에도 없다.
+        let plain = charset_yaml(false, false);
+        let parsed = Scenario::from_yaml(&plain).unwrap();
+        assert!(crate::failure_fields::snapshot_of(&parsed, 7, 9).is_none());
+        let l = build_launch(
+            &state,
+            &plain,
+            &parsed,
+            &plain_profile(2),
+            vec![],
+            &std::collections::HashMap::new(),
+            "01HX00000000000000000000RR",
+            None,
+        )
+        .map_err(|_| ())
+        .unwrap();
+        assert!(l.assignment.failure_fields.is_none());
+    }
+
+    #[tokio::test]
+    async fn spawn_run_snapshots_current_limits() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (state, _) = state_with_counting(db.clone(), 100).await;
+        let mut first_scenario = plain_scenario(&db).await;
+        first_scenario.yaml = FIELDS_YAML.to_string();
+        state.settings.apply_override("failure_field_max_values", 7);
+        state.settings.apply_override("failure_field_max_chars", 9);
+        let spawn = |state: AppState, scenario: scenarios::ScenarioRow| async move {
+            super::spawn_run(
+                &state,
+                &scenario,
+                &plain_profile(1),
+                vec![],
+                &std::collections::HashMap::new(),
+                false,
+                None,
+            )
+            .await
+            .unwrap()
+        };
+        let first = spawn(state.clone(), first_scenario).await;
+        let want = r#"{"max_values":7,"max_chars":9,"steps":[{"step_id":"01HX0000000000000000000002","code":"$.code","message":null}]}"#;
+        assert_eq!(first.failure_fields_snapshot.as_deref(), Some(want));
+        // 설정을 다시 바꿔도 그 행은 그대로, 다음 run부터 새 상한.
+        state
+            .settings
+            .apply_override("failure_field_max_values", 11);
+        let stored = runs::get(&db, &first.id).await.unwrap().unwrap();
+        assert_eq!(stored.failure_fields_snapshot.as_deref(), Some(want));
+        let mut second_scenario = plain_scenario(&db).await;
+        second_scenario.yaml = FIELDS_YAML.to_string();
+        let second = spawn(state.clone(), second_scenario).await;
+        let snap = crate::failure_fields::FailureFieldsSnapshot::from_json(
+            second.failure_fields_snapshot.as_deref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!((snap.max_values, snap.max_chars), (11, 9));
+        // 칸 없는 시나리오는 NULL.
+        let plain = plain_scenario(&db).await;
+        let third = spawn(state, plain).await;
+        assert_eq!(third.failure_fields_snapshot, None);
     }
 
     #[tokio::test]

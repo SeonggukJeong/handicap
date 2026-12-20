@@ -831,7 +831,7 @@ fn proto_connect_timeout(p: &pb::Profile) -> Option<std::time::Duration> {
 /// `execute_assignment`에서 추출한 순수 매핑이라 18필드를 단위 테스트로
 /// 잠글 수 있다(추출 전엔 0건이었다). `profile`은 참조 — 호출부가 리터럴
 /// 뒤에서 `profile.ramp_up_seconds`를 로그로 다시 읽기 때문이다.
-// 인자마다 와이어 한 칸에 대응하는 순수 매핑이라 묶음 구조체로 감싸지 않는다.
+// 순수 매핑이고 단위 테스트 호출처가 많아 인자 묶음 구조체로 감싸지 않는다.
 #[allow(clippy::too_many_arguments)]
 fn to_run_plan(
     profile: &pb::Profile,
@@ -921,7 +921,7 @@ fn to_run_plan(
     }
 }
 
-/// 할당의 실패 응답 칸 상한 → 엔진 상한. 없으면 기본(100·200). 있으면 1..=1,000으로 묶는다 —
+/// 할당의 실패 응답 칸 상한 → 엔진 상한. 없으면 기본(100·200). 있으면 `MIN..=MAX`(1..=1,000)로 묶는다 —
 /// 메모리가 K × 4L에 묶이는 근거라 컨트롤러 검증만 믿지 않는다.
 fn failure_field_limits_from_wire(
     l: Option<&pb::FailureFieldLimits>,
@@ -929,8 +929,14 @@ fn failure_field_limits_from_wire(
     match l {
         None => handicap_engine::FailureFieldLimits::DEFAULT,
         Some(l) => handicap_engine::FailureFieldLimits {
-            max_values: l.max_values.clamp(1, 1_000),
-            max_chars: l.max_chars.clamp(1, 1_000),
+            max_values: l.max_values.clamp(
+                handicap_engine::FailureFieldLimits::MIN,
+                handicap_engine::FailureFieldLimits::MAX,
+            ),
+            max_chars: l.max_chars.clamp(
+                handicap_engine::FailureFieldLimits::MIN,
+                handicap_engine::FailureFieldLimits::MAX,
+            ),
         },
     }
 }
@@ -1806,7 +1812,7 @@ mod tests {
                 .iter()
                 .filter(|w| w.failure_fields.is_some())
                 .collect();
-            assert!(with.len() >= 2, "창 칸이 있는 창 둘 이상: {}", with.len());
+            assert_eq!(with.len(), 2, "창 칸이 있는 창 둘: {}", with.len());
             // 첫 창: 메시지 번호 0.
             let c0 = &with[0].failure_fields.as_ref().unwrap().codes;
             assert_eq!(

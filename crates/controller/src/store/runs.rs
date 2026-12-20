@@ -343,6 +343,9 @@ pub struct RunRow {
     pub status_rule: u8,
     /// 응답 시간 판정 비교 규칙 번호(`LATENCY_RULE_*`). 옛 행 = 1.
     pub latency_rule: u8,
+    /// run 생성 때 고정한 실패 응답 칸 스냅샷 JSON(`failure_fields::FailureFieldsSnapshot`).
+    /// NULL = 칸을 고른 본 스텝이 없는 run·옛 run.
+    pub failure_fields_snapshot: Option<String>,
 }
 
 pub async fn insert(
@@ -353,13 +356,26 @@ pub async fn insert(
     env: &serde_json::Value,
     label: Option<&str>,
 ) -> sqlx::Result<RunRow> {
+    insert_with_failure_fields(db, scenario_id, scenario_yaml, profile, env, label, None).await
+}
+
+/// `insert` + 실패 응답 칸 스냅샷 JSON(없으면 NULL).
+pub async fn insert_with_failure_fields(
+    db: &Db,
+    scenario_id: &str,
+    scenario_yaml: &str,
+    profile: &Profile,
+    env: &serde_json::Value,
+    label: Option<&str>,
+    failure_fields_snapshot: Option<&str>,
+) -> sqlx::Result<RunRow> {
     let id = Ulid::new().to_string();
     let now = super::now_ms();
     let profile_json = serde_json::to_string(profile).expect("serialize profile");
     let env_json = serde_json::to_string(env).expect("serialize env");
     sqlx::query(
-        "INSERT INTO runs(id,scenario_id,scenario_yaml,profile_json,env_json,status,created_at,label,status_rule,latency_rule) \
-         VALUES(?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO runs(id,scenario_id,scenario_yaml,profile_json,env_json,status,created_at,label,status_rule,latency_rule,failure_fields_snapshot) \
+         VALUES(?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(&id)
     .bind(scenario_id)
@@ -371,6 +387,7 @@ pub async fn insert(
     .bind(label)
     .bind(STATUS_RULE_CURRENT as i64)
     .bind(LATENCY_RULE_CURRENT as i64)
+    .bind(failure_fields_snapshot)
     .execute(db)
     .await?;
     Ok(RunRow {
@@ -390,6 +407,7 @@ pub async fn insert(
         auto_stop: None,
         status_rule: STATUS_RULE_CURRENT,
         latency_rule: LATENCY_RULE_CURRENT,
+        failure_fields_snapshot: failure_fields_snapshot.map(str::to_string),
     })
 }
 
@@ -399,7 +417,7 @@ fn parse_auto_stop(raw: Option<String>) -> Option<crate::auto_stop::AutoStopReco
 
 pub async fn get(db: &Db, id: &str) -> sqlx::Result<Option<RunRow>> {
     let row = sqlx::query(
-        "SELECT id,scenario_id,scenario_yaml,profile_json,env_json,status,started_at,ended_at,created_at,message,dropped,verdict_json,label,auto_stop_json,status_rule,latency_rule \
+        "SELECT id,scenario_id,scenario_yaml,profile_json,env_json,status,started_at,ended_at,created_at,message,dropped,verdict_json,label,auto_stop_json,status_rule,latency_rule,failure_fields_snapshot \
          FROM runs WHERE id = ?",
     )
     .bind(id)
@@ -431,12 +449,13 @@ pub async fn get(db: &Db, id: &str) -> sqlx::Result<Option<RunRow>> {
         auto_stop: parse_auto_stop(r.get("auto_stop_json")),
         status_rule: narrow_status_rule(r.get::<i64, _>("status_rule")),
         latency_rule: narrow_latency_rule(r.get::<i64, _>("latency_rule")),
+        failure_fields_snapshot: r.get("failure_fields_snapshot"),
     }))
 }
 
 pub async fn list_by_scenario(db: &Db, scenario_id: &str) -> sqlx::Result<Vec<RunRow>> {
     let rows = sqlx::query(
-        "SELECT id,scenario_id,scenario_yaml,profile_json,env_json,status,started_at,ended_at,created_at,message,dropped,verdict_json,label,auto_stop_json,status_rule,latency_rule \
+        "SELECT id,scenario_id,scenario_yaml,profile_json,env_json,status,started_at,ended_at,created_at,message,dropped,verdict_json,label,auto_stop_json,status_rule,latency_rule,failure_fields_snapshot \
          FROM runs WHERE scenario_id = ? ORDER BY created_at DESC",
     )
     .bind(scenario_id)
@@ -469,6 +488,7 @@ pub async fn list_by_scenario(db: &Db, scenario_id: &str) -> sqlx::Result<Vec<Ru
             auto_stop: parse_auto_stop(r.get("auto_stop_json")),
             status_rule: narrow_status_rule(r.get::<i64, _>("status_rule")),
             latency_rule: narrow_latency_rule(r.get::<i64, _>("latency_rule")),
+            failure_fields_snapshot: r.get("failure_fields_snapshot"),
         });
     }
     Ok(out)
@@ -838,6 +858,46 @@ mod tests {
         let back: Criteria = serde_json::from_str(&json).unwrap();
         assert_eq!(c2, back);
         assert!(c2.has_any(), "step_criteria만 있어도 has_any는 true");
+    }
+
+    #[tokio::test]
+    async fn insert_with_failure_fields_round_trip() {
+        use crate::store::scenarios;
+        use handicap_engine::Scenario;
+
+        let db = test_db().await;
+        let yaml = "version: 1\nname: ff-sc\nsteps: []";
+        let scenario: Scenario = serde_yaml::from_str(yaml).unwrap();
+        let sc = scenarios::insert(&db, &scenario, yaml).await.unwrap();
+        let profile = profile_fixture(|_| {});
+        let snap = r#"{"max_values":7,"max_chars":9,"steps":[{"step_id":"S","code":"$.c","message":null}]}"#;
+
+        let with = insert_with_failure_fields(
+            &db,
+            &sc.id,
+            "y",
+            &profile,
+            &serde_json::json!({}),
+            None,
+            Some(snap),
+        )
+        .await
+        .unwrap();
+        assert_eq!(with.failure_fields_snapshot.as_deref(), Some(snap));
+        let got = get(&db, &with.id).await.unwrap().unwrap();
+        assert_eq!(got.failure_fields_snapshot.as_deref(), Some(snap));
+
+        let bare = insert(&db, &sc.id, "y", &profile, &serde_json::json!({}), None)
+            .await
+            .unwrap();
+        assert_eq!(bare.failure_fields_snapshot, None);
+
+        let listed = list_by_scenario(&db, &sc.id).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        for r in &listed {
+            let want = if r.id == with.id { Some(snap) } else { None };
+            assert_eq!(r.failure_fields_snapshot.as_deref(), want);
+        }
     }
 
     #[tokio::test]

@@ -227,6 +227,7 @@ async fn signal_alone_does_not_cancel_first_load() {
                 setup_bundles: None,
                 checks_body: false,
                 decodes_charset: false,
+                failure_fields: None,
             },
             1,
             1,

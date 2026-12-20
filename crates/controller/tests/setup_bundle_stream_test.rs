@@ -75,6 +75,7 @@ async fn registered_worker_receives_bundles_and_resend_repeats_them() {
                 setup_bundles: Some(bundles),
                 checks_body: false,
                 decodes_charset: false,
+                failure_fields: None,
             },
             1,
             4,

@@ -489,6 +489,9 @@ pub struct FailureFieldLimits {
 }
 
 impl FailureFieldLimits {
+    /// 두 상한이 받는 범위(설정 등록부·부하기의 할당 묶기가 함께 쓴다) — 메모리가 K × 4L에 묶이는 근거.
+    pub const MIN: u32 = 1;
+    pub const MAX: u32 = 1_000;
     pub const DEFAULT: Self = Self {
         max_values: 100,
         max_chars: 200,
@@ -758,6 +761,16 @@ fn count_in(
 mod tests {
     use super::*;
     use crate::scenario::Scenario;
+
+    #[test]
+    fn limits_range_constants() {
+        assert_eq!(FailureFieldLimits::MIN, 1);
+        assert_eq!(FailureFieldLimits::MAX, 1_000);
+        const {
+            assert!(FailureFieldLimits::DEFAULT.max_values <= FailureFieldLimits::MAX);
+            assert!(FailureFieldLimits::DEFAULT.max_chars >= FailureFieldLimits::MIN);
+        }
+    }
 
     fn http(id: &str, with: bool) -> String {
         let ff = if with {

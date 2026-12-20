@@ -205,3 +205,51 @@ async fn pool_old_worker_charset_rejected_before_load() {
     }
     assert!(old.assignments.try_recv().is_err());
 }
+
+const FAILURE_FIELDS_TAIL: &str = " 옛 버전이라 실패 응답 칸을 모으지 못합니다 — 그 부하기를 새 버전으로 올리거나 스텝의 실패 응답 칸을 빼고 실행하세요";
+
+/// 본 스텝에 실패 응답 칸(`failure_fields`)만 고른 run(본문 검사 줄 없음): 칸을 모으지 못하는
+/// 부하기(`collects_failure_fields` 거짓)는 부하 전에 막힌다. 칸 없는 run은 옛 부하기도 받는다. (body-check B1 R8)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_worker_blocked_for_failure_fields_scenario() {
+    let env = boot(Mode::Pool).await;
+    let yaml = "version: 1\nname: t\nsteps:\n  - { id: \"01HX0000000000000000000002\", name: me, type: http, request: { method: GET, url: \"http://127.0.0.1:1/me\" }, assert: [{ status: 200 }], failure_fields: { code: $.code } }\n";
+    let sid = create_scenario(&env, yaml).await;
+    let _new = HandWorker::connect(&env, "w-new", "", "h", Caps::CURRENT, true).await;
+    let mut old = HandWorker::connect(
+        &env,
+        "w-old",
+        "",
+        "h",
+        Caps {
+            collects_failure_fields: false,
+            ..Caps::CURRENT
+        },
+        true,
+    )
+    .await;
+    wait_pool(&env, 2).await;
+
+    let want = format!("부하기 w-old이(가){FAILURE_FIELDS_TAIL}");
+    let profile = json!({ "vus": 20, "duration_seconds": 60 });
+    for (i, force) in [false, true].into_iter().enumerate() {
+        let (st, body) = post_run(&env, &sid, &profile, force).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "force={force}: {body}");
+        assert_eq!(body["error"], want.as_str());
+        assert!(assigned(&env).await.values().all(Option::is_none));
+        let rows = run_rows(&env).await;
+        assert_eq!(rows.len(), i + 1);
+        assert_eq!(rows[i].0, "failed");
+        assert_eq!(rows[i].1.as_deref(), Some(want.as_str()));
+    }
+    assert!(old.assignments.try_recv().is_err());
+
+    // 칸 없는 run은 옛 부하기로도 그대로 시작한다.
+    let plain = create_scenario(&env, &main_only_yaml(false)).await;
+    let (st, body) = post_run(&env, &plain, &profile, false).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        old.next_assignment().await.run_id,
+        body["id"].as_str().unwrap()
+    );
+}

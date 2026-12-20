@@ -122,6 +122,7 @@ fn run_row() -> RunRow {
         auto_stop: None,
         status_rule: STATUS_RULE_LEGACY,
         latency_rule: LATENCY_RULE_LEGACY,
+        failure_fields_snapshot: None,
     }
 }
 

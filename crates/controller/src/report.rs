@@ -1959,6 +1959,7 @@ mod tests {
             auto_stop: None,
             status_rule: crate::store::runs::STATUS_RULE_LEGACY,
             latency_rule: crate::store::runs::LATENCY_RULE_LEGACY,
+            failure_fields_snapshot: None,
         }
     }
 

@@ -114,11 +114,16 @@ pub struct PendingAssignment {
     /// 자동 판단을 모르는 옛 부하기(`Register.decodes_charset` 거짓)는 부하 전에 막는다.
     /// `checks_body`와 같은 규칙으로 준비 스텝을 센다(`api::runs::build_launch`).
     pub decodes_charset: bool,
+    /// 부하기로 가는 본 스텝에 실패 응답 칸(`failure_fields`)을 고른 게 있다 — 칸을 모으지 못하는
+    /// 옛 부하기(`Register.collects_failure_fields` 거짓)는 부하 전에 막는다. 칸은 본 스텝에만 있을 수
+    /// 있어(준비 스텝은 시나리오 읽기에서 거절) 준비를 나눠 실행해도 이 값과 무관하다. `Some`이면
+    /// 할당에 상한(`failure_field_limits`)도 싣는다. `api::runs::spawn_run`이 만든 스냅샷을 그대로 받는다.
+    pub failure_fields: Option<Arc<crate::failure_fields::FailureFieldsSnapshot>>,
 }
 
 pub(crate) type WorkerTx = tokio::sync::mpsc::Sender<Result<ServerMessage, Status>>;
 
-/// 부하기가 `Register`에 실어 알리는 능력 일곱. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
+/// 부하기가 `Register`에 실어 알리는 능력 여덟. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerCaps {
     pub records_body: bool,
@@ -128,6 +133,7 @@ pub struct WorkerCaps {
     pub accepts_setup_bundles: bool,
     pub checks_body: bool,
     pub decodes_charset: bool,
+    pub collects_failure_fields: bool,
 }
 
 impl WorkerCaps {
@@ -140,6 +146,7 @@ impl WorkerCaps {
         accepts_setup_bundles: true,
         checks_body: true,
         decodes_charset: true,
+        collects_failure_fields: true,
     };
 }
 
@@ -222,6 +229,9 @@ struct PoolEntry {
     /// `Register.decodes_charset`: the worker applies the response charset choice (A3).
     /// `false` = an older worker build; a run whose worker-bound steps need it must not reserve it.
     decodes_charset: bool,
+    /// `Register.collects_failure_fields`: the worker collects the chosen failure-response fields (B1).
+    /// `false` = an older worker build; a run whose worker-bound steps choose such fields must not reserve it.
+    collects_failure_fields: bool,
     /// Clock samples this registration's stream accepted (last `clock::RING`), for the
     /// assignment to pick the best fresh one. Cleared on every re-register (new generation).
     clock_samples: VecDeque<clock::ClockSample>,
@@ -900,6 +910,7 @@ impl CoordinatorState {
             accepts_setup_bundles,
             checks_body,
             decodes_charset,
+            collects_failure_fields,
         } = caps;
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
@@ -942,6 +953,7 @@ impl CoordinatorState {
                 e.accepts_setup_bundles = accepts_setup_bundles;
                 e.checks_body = checks_body;
                 e.decodes_charset = decodes_charset;
+                e.collects_failure_fields = collects_failure_fields;
                 e.clock_samples.clear();
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
@@ -972,6 +984,7 @@ impl CoordinatorState {
                         accepts_setup_bundles,
                         checks_body,
                         decodes_charset,
+                        collects_failure_fields,
                         clock_samples: VecDeque::with_capacity(clock::RING),
                     },
                 );
@@ -1243,6 +1256,24 @@ impl CoordinatorState {
         let mut out: Vec<String> = ids
             .iter()
             .filter(|id| g.entries.get(*id).is_some_and(|e| !e.decodes_charset))
+            .cloned()
+            .collect();
+        drop(g);
+        out.sort();
+        out
+    }
+
+    /// Of the given pool worker ids, those registered without `collects_failure_fields`, sorted.
+    /// Ids not in the pool are skipped.
+    pub async fn pool_workers_without_failure_fields(&self, ids: &[String]) -> Vec<String> {
+        let g = self.pool.lock().await;
+        let mut out: Vec<String> = ids
+            .iter()
+            .filter(|id| {
+                g.entries
+                    .get(*id)
+                    .is_some_and(|e| !e.collects_failure_fields)
+            })
             .cloned()
             .collect();
         drop(g);
@@ -1937,7 +1968,10 @@ impl CoordinatorState {
             wants_reported_through: true,
             // 0이면 부하기는 벌을 기다리지 않는다.
             setup_bundle_count: setup.as_ref().map_or(0, |s| s.count),
-            failure_field_limits: None,
+            failure_field_limits: a.failure_fields.as_ref().map(|s| pb::FailureFieldLimits {
+                max_values: s.max_values,
+                max_chars: s.max_chars,
+            }),
         };
         Some((assignment, streams, setup))
     }
@@ -2268,7 +2302,8 @@ impl CoordinatorState {
     /// worker cannot judge them (`checks_body == false`), or the run's steps need the response
     /// charset choice (body check lines or `response_charset`) and the worker does not know it
     /// (`decodes_charset == false`; a body-check run with a pre-A1 worker gets the body check
-    /// reason first). Fails the run with that reason (the `fail_run_hung`
+    /// reason first), or the run's steps choose failure-response fields and the worker cannot collect
+    /// them (`collects_failure_fields == false`; reported after the charset reason). Fails the run with that reason (the `fail_run_hung`
     /// teardown, after the runs lock is released) and returns it — the caller sends the worker
     /// an AbortRun carrying it instead of registering it. Otherwise (no such run, or a run the
     /// user aborted — `register`'s `Aborted` arm handles that one) does nothing and returns
@@ -2283,10 +2318,11 @@ impl CoordinatorState {
             && caps.accepts_setup_bundles
             && caps.checks_body
             && caps.decodes_charset
+            && caps.collects_failure_fields
         {
             return None;
         }
-        let (body, bundles, checks, decodes) = {
+        let (body, bundles, checks, decodes, fields) = {
             let g = self.runs.lock().await;
             let rw = g.get(run_id).filter(|rw| !rw.external_abort)?;
             (
@@ -2294,6 +2330,7 @@ impl CoordinatorState {
                 rw.base.setup_bundles.is_some(),
                 rw.base.checks_body,
                 rw.base.decodes_charset,
+                rw.base.failure_fields.is_some(),
             )
         };
         let ids = [worker_id.to_string()];
@@ -2305,6 +2342,8 @@ impl CoordinatorState {
             old_worker_body_check_message(&ids)
         } else if decodes && !caps.decodes_charset {
             old_worker_charset_message(&ids)
+        } else if fields && !caps.collects_failure_fields {
+            old_worker_failure_fields_message(&ids)
         } else {
             return None;
         };
@@ -2650,6 +2689,15 @@ pub fn old_worker_charset_message(worker_ids: &[String]) -> String {
     )
 }
 
+/// 실패 응답 칸을 고른 스텝이 있는 run에 칸을 모으지 못하는 옛 부하기가 꼈을 때의 실패 글. 이름은
+/// `old_worker_message`와 같은 규칙으로 자른다.
+pub fn old_worker_failure_fields_message(worker_ids: &[String]) -> String {
+    let subject = old_worker_subject(worker_ids);
+    format!(
+        "부하기 {subject} 옛 버전이라 실패 응답 칸을 모으지 못합니다 — 그 부하기를 새 버전으로 올리거나 스텝의 실패 응답 칸을 빼고 실행하세요"
+    )
+}
+
 /// 옛 부하기 실패 글의 주어: 「a, b이(가)」 또는 「a, b, c, d, e 외 2개가」.
 /// 이름은 앞에서부터 `OLD_WORKER_IDS_SHOWN`개까지 싣고 나머지는 「외 K개」로 센다. 이름 하나는
 /// `OLD_WORKER_ID_MAX_CHARS`자에서 자르고 `…`를 붙인다 — 글 전체가 `MESSAGE_MAX_CHARS` 안에 든다.
@@ -2848,6 +2896,7 @@ impl Coordinator for CoordinatorService {
                             accepts_setup_bundles: reg.accepts_setup_bundles,
                             checks_body: reg.checks_body,
                             decodes_charset: reg.decodes_charset,
+                            collects_failure_fields: reg.collects_failure_fields,
                         };
                         if reg.run_id.is_empty() {
                             // 같은 이름의 옛 스트림이 아직 마지막 보고를 기다리는 줄에서 뺀다 —
@@ -4333,6 +4382,7 @@ mod tests {
             setup_bundles: None,
             checks_body: false,
             decodes_charset: false,
+            failure_fields: None,
         }
     }
 
@@ -7574,6 +7624,7 @@ mod tests {
             accepts_setup_bundles: true,
             checks_body: true,
             decodes_charset: true,
+            collects_failure_fields: true,
             clock_samples: VecDeque::new(),
         };
         assert_eq!(e.effective_capacity_vus(), 25);
@@ -11968,6 +12019,173 @@ mod tests {
         assert_eq!(
             old_worker_body_check_message(&six),
             format!("부하기 w1, w2, w3, w4, w5 외 1개가{TAIL}")
+        );
+    }
+
+    // ---- 실패 응답 칸(B1 R6·R8): 상한 할당 · 옛 부하기 막기 ----
+
+    fn ff_snapshot() -> Arc<crate::failure_fields::FailureFieldsSnapshot> {
+        Arc::new(crate::failure_fields::FailureFieldsSnapshot {
+            max_values: 7,
+            max_chars: 9,
+            steps: vec![crate::failure_fields::SnapshotStep {
+                step_id: "S1".into(),
+                code: "$.code".into(),
+                message: None,
+            }],
+        })
+    }
+
+    /// 칸을 고른 스텝이 있는(`with_fields`) run 하나를 `enqueue`한다.
+    async fn failure_fields_run(db: &Db, with_fields: bool) -> (CoordinatorState, String) {
+        let run_id = seed_run(db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let base = PendingAssignment {
+            failure_fields: with_fields.then(ff_snapshot),
+            ..base_assignment()
+        };
+        coord
+            .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+            .await;
+        (coord, run_id)
+    }
+
+    const NO_FAILURE_FIELDS: WorkerCaps = WorkerCaps {
+        collects_failure_fields: false,
+        ..WorkerCaps::CURRENT
+    };
+
+    #[tokio::test]
+    async fn reject_old_worker_failure_fields_run_only() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = failure_fields_run(&db, true).await;
+        assert_eq!(
+            coord
+                .reject_old_worker(&run_id, "w", WorkerCaps::CURRENT)
+                .await,
+            None
+        );
+        let want = old_worker_failure_fields_message(&["w".to_string()]);
+        assert_eq!(
+            coord
+                .reject_old_worker(&run_id, "w", NO_FAILURE_FIELDS)
+                .await,
+            Some(want.clone())
+        );
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Failed);
+        assert_eq!(row.message.as_deref(), Some(want.as_str()));
+        assert!(coord.runs.lock().await.get(&run_id).is_none());
+
+        // 칸 없는 run은 옛 부하기도 받는다.
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = failure_fields_run(&db, false).await;
+        assert_eq!(
+            coord
+                .reject_old_worker(&run_id, "w", NO_FAILURE_FIELDS)
+                .await,
+            None
+        );
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Pending);
+        assert!(coord.runs.lock().await.get(&run_id).is_some());
+    }
+
+    /// 여러 능력이 모자라면 앞선 글(글자 인코딩)이 먼저다.
+    #[tokio::test]
+    async fn failure_fields_message_comes_after_charset() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let base = PendingAssignment {
+            decodes_charset: true,
+            failure_fields: Some(ff_snapshot()),
+            ..base_assignment()
+        };
+        coord
+            .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+            .await;
+        let caps = WorkerCaps {
+            decodes_charset: false,
+            collects_failure_fields: false,
+            ..WorkerCaps::CURRENT
+        };
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", caps).await,
+            Some(old_worker_charset_message(&["w".to_string()]))
+        );
+    }
+
+    #[tokio::test]
+    async fn assignment_carries_failure_field_limits() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = failure_fields_run(&db, true).await;
+        let (tx0, _r0) = fake_tx();
+        coord.register(&run_id, "w0", tx0).await;
+        let (a, _streams, _setup) = coord
+            .assignment_for(&run_id, "w0", 0, 1, 0, 4, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            a.failure_field_limits,
+            Some(pb::FailureFieldLimits {
+                max_values: 7,
+                max_chars: 9,
+            })
+        );
+
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = failure_fields_run(&db, false).await;
+        let (tx0, _r0) = fake_tx();
+        coord.register(&run_id, "w0", tx0).await;
+        let (a, _streams, _setup) = coord
+            .assignment_for(&run_id, "w0", 0, 1, 0, 4, None)
+            .await
+            .unwrap();
+        assert_eq!(a.failure_field_limits, None);
+    }
+
+    #[tokio::test]
+    async fn pool_reregister_updates_collects_failure_fields() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let coord = CoordinatorState::new(db);
+        let (t1, _r1) = fake_tx();
+        let (t2, _r2) = fake_tx();
+        let (t3, _r3) = fake_tx();
+        coord
+            .pool_register_idle_with("old-z", t1, 10, "h".into(), false, NO_FAILURE_FIELDS)
+            .await;
+        coord
+            .pool_register_idle_with("new", t2, 10, "h".into(), false, WorkerCaps::CURRENT)
+            .await;
+        coord
+            .pool_register_idle_with("old-a", t3, 10, "h".into(), false, NO_FAILURE_FIELDS)
+            .await;
+        let ids: Vec<String> = ["old-z", "new", "old-a", "gone"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            coord.pool_workers_without_failure_fields(&ids).await,
+            vec!["old-a", "old-z"]
+        );
+        // 같은 id로 새 버전이 다시 등록하면(재연결 갱신 자리) 더 막히지 않는다.
+        let (t4, _r4) = fake_tx();
+        coord
+            .pool_register_idle_with("old-a", t4, 10, "h".into(), false, WorkerCaps::CURRENT)
+            .await;
+        assert_eq!(
+            coord.pool_workers_without_failure_fields(&ids).await,
+            vec!["old-z"]
+        );
+    }
+
+    #[test]
+    fn old_worker_failure_fields_message_text() {
+        const TAIL: &str = " 옛 버전이라 실패 응답 칸을 모으지 못합니다 — 그 부하기를 새 버전으로 올리거나 스텝의 실패 응답 칸을 빼고 실행하세요";
+        assert_eq!(
+            old_worker_failure_fields_message(&["w1".to_string()]),
+            format!("부하기 w1이(가){TAIL}")
         );
     }
 }

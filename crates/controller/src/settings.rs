@@ -60,6 +60,26 @@ pub static SETTINGS: &[SettingDef] = &[
         default: 64,
     },
     SettingDef {
+        key: "failure_field_max_values",
+        label: "실패 응답 칸 값 종류 수 상한",
+        group: Group::Limits,
+        min: handicap_engine::FailureFieldLimits::MIN as i64,
+        max: handicap_engine::FailureFieldLimits::MAX as i64,
+        unit: "개",
+        mutable: true,
+        default: handicap_engine::FailureFieldLimits::DEFAULT.max_values as i64,
+    },
+    SettingDef {
+        key: "failure_field_max_chars",
+        label: "실패 응답 칸 값 길이 상한",
+        group: Group::Limits,
+        min: handicap_engine::FailureFieldLimits::MIN as i64,
+        max: handicap_engine::FailureFieldLimits::MAX as i64,
+        unit: "자",
+        mutable: true,
+        default: handicap_engine::FailureFieldLimits::DEFAULT.max_chars as i64,
+    },
+    SettingDef {
         key: "max_data_bindings",
         label: "run당 데이터셋 바인딩 최대 개수",
         group: Group::Limits,
@@ -304,6 +324,14 @@ impl SettingsState {
     pub fn max_open_loop_worker_count(&self) -> u32 {
         self.get("max_open_loop_worker_count") as u32
     }
+    /// 실패 응답 칸 값 종류 수 상한 K — run 생성 때 스냅샷한다.
+    pub fn failure_field_max_values(&self) -> u32 {
+        self.get("failure_field_max_values") as u32
+    }
+    /// 실패 응답 칸 값 길이 상한 L(코드포인트) — run 생성 때 스냅샷한다.
+    pub fn failure_field_max_chars(&self) -> u32 {
+        self.get("failure_field_max_chars") as u32
+    }
     pub fn max_data_bindings(&self) -> usize {
         self.get("max_data_bindings") as usize
     }
@@ -500,6 +528,25 @@ mod tests {
         assert!(s.mutable && s.min == 2 && s.max == 86400 && s.default == 30);
         let k = def("pool_keepalive_seconds").expect("keepalive key");
         assert!(!k.mutable && k.default == 20);
+    }
+
+    #[test]
+    fn failure_field_limits_registered() {
+        let v = def("failure_field_max_values").expect("values key");
+        assert_eq!(v.label, "실패 응답 칸 값 종류 수 상한");
+        assert!(matches!(v.group, Group::Limits));
+        assert!(v.mutable);
+        assert_eq!((v.min, v.max, v.default), (1, 1_000, 100));
+        assert_eq!(v.unit, "개");
+        let c = def("failure_field_max_chars").expect("chars key");
+        assert_eq!(c.label, "실패 응답 칸 값 길이 상한");
+        assert!(matches!(c.group, Group::Limits));
+        assert!(c.mutable);
+        assert_eq!((c.min, c.max, c.default), (1, 1_000, 200));
+        assert_eq!(c.unit, "자");
+        let s = SettingsState::seeded_for_test();
+        assert_eq!(s.failure_field_max_values(), 100);
+        assert_eq!(s.failure_field_max_chars(), 200);
     }
 
     #[test]

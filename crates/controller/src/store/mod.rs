@@ -111,6 +111,7 @@ pub async fn connect(db_url: &str) -> anyhow::Result<Db> {
     ensure_run_workers_clock(&pool).await?; // migration 0034 (Rust-guarded; see fn)
     ensure_run_workers_clock_applied(&pool).await?; // migration 0035 (Rust-guarded; see fn)
     ensure_run_metrics_failure_kinds(&pool).await?; // migration 0036 (Rust-guarded; see fn)
+    ensure_failure_fields(&pool).await?; // migration 0037 (Rust-guarded; see fn)
     Ok(pool)
 }
 
@@ -150,6 +151,23 @@ async fn ensure_runs_latency_rule(db: &Db) -> anyhow::Result<()> {
         ))
         .execute(db)
         .await?;
+    }
+    Ok(())
+}
+
+/// migration 0037 (Rust-guarded): 실패 응답 칸. 이 단계는 `runs.failure_fields_snapshot`(nullable TEXT —
+/// run 생성 때 고정한 상한·칸 스냅샷 JSON, NULL = 칸 없음·옛 run)만 더한다. 창 칸 BLOB·값 사전 표는 같은
+/// 가드에 이어 붙는다. ADD COLUMN은 SQLite에서 멱등이 아니므로 pragma로 가드.
+async fn ensure_failure_fields(db: &Db) -> anyhow::Result<()> {
+    let has: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'failure_fields_snapshot'",
+    )
+    .fetch_one(db)
+    .await?;
+    if has == 0 {
+        sqlx::query("ALTER TABLE runs ADD COLUMN failure_fields_snapshot TEXT")
+            .execute(db)
+            .await?;
     }
     Ok(())
 }
@@ -1104,5 +1122,53 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(has, 1, "guard must not duplicate the column");
+    }
+
+    #[tokio::test]
+    async fn ensure_failure_fields_is_idempotent_and_null_for_old_rows() {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query(MIGRATION_SQL_0001)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO scenarios(id,name,yaml,created_at,updated_at,version) VALUES('S1','n','y',1,1,1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runs(id,scenario_id,scenario_yaml,profile_json,env_json,status,created_at) \
+             VALUES('R1','S1','y','{}','{}','completed',1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let has = |pool: sqlx::SqlitePool| async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'failure_fields_snapshot'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(has(pool.clone()).await, 0);
+        ensure_failure_fields(&pool).await.unwrap();
+        ensure_failure_fields(&pool).await.unwrap();
+        assert_eq!(has(pool.clone()).await, 1);
+        let v: Option<String> =
+            sqlx::query_scalar("SELECT failure_fields_snapshot FROM runs WHERE id='R1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(v, None, "옛 줄은 NULL");
     }
 }

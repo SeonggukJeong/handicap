@@ -481,3 +481,23 @@ async fn default_latency_basis_put_range() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// 실패 응답 칸 상한 두 줄: 범위 밖은 이유와 함께 400, 경계값은 200 (US3).
+#[tokio::test]
+async fn failure_field_limits_put_range() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    for key in ["failure_field_max_values", "failure_field_max_chars"] {
+        let uri = format!("/api/settings/{key}");
+        let (status, body) = send(&app, Method::PUT, &uri, Some(json!({ "value": 1001 }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}");
+        assert!(
+            body.to_string().contains("1~1000 범위"),
+            "{key}: 사유 글에 범위: {body}"
+        );
+        let (status, _) = send(&app, Method::PUT, &uri, Some(json!({ "value": 0 }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}");
+        let (status, _) = send(&app, Method::PUT, &uri, Some(json!({ "value": 1000 }))).await;
+        assert_eq!(status, StatusCode::OK, "{key}");
+    }
+}
