@@ -272,6 +272,8 @@ async fn steady_basis_uses_range() {
     );
     // B의 NULL 행(o=7)은 유지 구간 밖이면 그 기준에선 기록 있음.
     let b_steady = &step(&steady, B)["failure_fields"]["counts"];
+    // NULL 행(o == 7)이 유지 구간 밖이어야 이 단언이 「범위 밖 NULL 행은 무시」를 잠근다.
+    assert!(!in_window(7), "window {lo}..{hi}");
     assert_eq!(!in_window(7), !b_steady.is_null(), "window {lo}..{hi}");
     assert!(step(&whole, B)["failure_fields"]["counts"].is_null());
 }

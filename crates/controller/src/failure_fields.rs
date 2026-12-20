@@ -208,12 +208,16 @@ struct StepAcc {
     other: u64,
     /// (부하기 색인, 코드 번호)
     codes: std::collections::HashMap<(u32, u32), CodeAcc>,
+    /// 흐름에서 본 모든 메시지 번호(≥0) — (부하기 색인, 번호). 하나라도 사전에 없으면 기록 없음(R5).
+    /// 크기 상한 = 부하기 수 × 메시지 사전 상한(번호만, 글자 없음).
+    msg_ids: std::collections::HashSet<(u32, i32)>,
 }
 
 impl StepAcc {
     fn mark_unrecorded(&mut self) {
         self.unrecorded = true;
         self.codes = std::collections::HashMap::new();
+        self.msg_ids = std::collections::HashSet::new();
     }
 
     /// 창 칸 하나를 더한다. 어긋난 칸(풀 수 없음·메시지 모양·범위 밖·Σ ≠ error_count)이면 false.
@@ -258,6 +262,9 @@ impl StepAcc {
             e.count = e.count.saturating_add(c.count);
             e.varies |= c.varies;
             if let Some(m) = c.message {
+                if m >= 0 {
+                    self.msg_ids.insert((worker, m));
+                }
                 if m == MSG_UNRECORDED {
                     e.unrecorded = true;
                 } else {
@@ -333,6 +340,15 @@ fn merge_step(
 ) -> Option<crate::report::FailureFieldCounts> {
     use crate::report::{FailureCodeRow, FailureFieldCounts, MessageState};
     use std::collections::BTreeMap;
+    // 흐름에서 본 메시지 번호가 하나라도 사전에 없으면 기록 없음 — 처음·기록 번호만 보면
+    // 뒤 창의 다른 번호가 빠진 것을 「여러 가지」로 잘못 보인다.
+    if acc
+        .msg_ids
+        .iter()
+        .any(|&(w, m)| !dict.contains_key(&(w, 1, i64::from(m))))
+    {
+        return None;
+    }
     // 열쇠 순서 = 글자 오름차순, 같으면 잘림 거짓 먼저 — 건수 정렬의 동점 순서가 된다.
     let mut merged: BTreeMap<(&str, bool), (u64, Option<MsgMerge<'_>>)> = BTreeMap::new();
     for (&(w, code_id), c) in &acc.codes {
@@ -531,6 +547,11 @@ pub async fn attach_failure_fields(
         return Ok(());
     };
     let Some(snap) = FailureFieldsSnapshot::from_json(raw) else {
+        // 스냅샷 글자는 찍지 않는다(경로·상한뿐이어도 사용자 글).
+        tracing::warn!(
+            run_id = %run.id,
+            "실패 응답 칸 스냅샷을 읽지 못해 리포트에 싣지 않습니다"
+        );
         return Ok(());
     };
     for (step_id, ff) in step_reports(db, &run.id, &snap, range).await? {
@@ -1362,6 +1383,39 @@ mod report_tests {
         // 다른 스텝의 같은 번호도.
         let cells = [cell(10, B, "w1", vec![code(0, 1, None, false)], [0; 5])];
         assert_eq!(report_of(&cells, &vals, B).await.counts, None);
+    }
+
+    #[tokio::test]
+    async fn unknown_later_message_id_makes_step_unrecorded() {
+        // 처음 번호 0은 사전에 있고, 뒤 창의 번호 1은 없다 — 「여러 가지」가 아니라 기록 없음.
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(11, A, "w1", vec![code(0, 1, Some(1), false)], [0; 5]),
+        ];
+        let vals = [("w1", A, 0, 0, "E", false), ("w1", A, 1, 0, "M", false)];
+        assert_eq!(report_of(&cells, &vals, A).await.counts, None);
+        // 셋째 번호(같은 창 안 처음·기록과 다름)도 확인한다.
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(11, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(12, A, "w1", vec![code(0, 1, Some(2), false)], [0; 5]),
+        ];
+        assert_eq!(report_of(&cells, &vals, A).await.counts, None);
+        // 둘 다 사전에 있으면 「여러 가지」.
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(11, A, "w1", vec![code(0, 1, Some(1), false)], [0; 5]),
+        ];
+        let vals = [
+            ("w1", A, 0, 0, "E", false),
+            ("w1", A, 1, 0, "M", false),
+            ("w1", A, 1, 1, "N", false),
+        ];
+        let c = report_of(&cells, &vals, A).await.counts.expect("counts");
+        assert!(matches!(
+            c.codes[0].message,
+            Some(crate::report::MessageState::Varies { .. })
+        ));
     }
 
     #[tokio::test]

@@ -1103,8 +1103,22 @@ function normalizeStep(s: unknown): unknown {
     ...(src.timeout_seconds != null ? { timeout_seconds: src.timeout_seconds } : {}),
     ...(src.think_time != null ? { think_time: src.think_time } : {}),
     ...(src.response_charset != null ? { response_charset: src.response_charset } : {}),
-    ...(src.failure_fields != null ? { failure_fields: src.failure_fields } : {}),
+    ...(src.failure_fields != null
+      ? { failure_fields: normalizeFailureFields(src.failure_fields) }
+      : {}),
   };
+}
+
+// 엔진은 `message`가 `Option` + `#[serde(default)]`라 `message:`(값 없음)·`null`을 「메시지 칸 없음」으로
+// 받는다 — 모델에서도 키를 뺀다(문서 글자는 그대로라 왕복은 바뀌지 않는다). 다른 모양은 그대로 넘겨
+// Zod가 판정한다.
+function normalizeFailureFields(ff: unknown): unknown {
+  if (typeof ff !== "object" || ff === null || Array.isArray(ff)) return ff;
+  const rec = ff as Record<string, unknown>;
+  if (!("message" in rec) || rec.message != null) return ff;
+  const rest = { ...rec };
+  delete rest.message;
+  return rest;
 }
 
 function normalizeElif(e: unknown): unknown {

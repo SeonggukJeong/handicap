@@ -114,3 +114,84 @@ describe("yamlDoc failure_fields 왕복", () => {
     expect(a2.failure_fields).toEqual({ code: "$.result.code", message: "$.result.message" });
   });
 });
+
+describe("yamlDoc failure_fields 빈 message", () => {
+  // 엔진은 `message: Option` + `#[serde(default)]`라 `message:`(값 없음)·`message: null`을 받는다 —
+  // UI도 읽기를 거부하지 않고 모델에서는 「메시지 칸 없음」으로 본다.
+  for (const [label, line] of [
+    ["값 없음", "message:"],
+    ["null", "message: null"],
+    ["~", "message: ~"],
+  ] as const) {
+    it(`message ${label}`, () => {
+      const text = `version: 1
+name: "demo"
+cookie_jar: auto
+variables: {}
+steps:
+  - id: "${ID1}"
+    name: "a"
+    type: http
+    request:
+      method: GET
+      url: "/a"
+    failure_fields:
+      code: $.code
+      ${line}
+`;
+      const out = parseScenarioDoc(text);
+      if ("error" in out) throw new Error(out.error);
+      const a = out.model.steps[0];
+      if (a.type !== "http") throw new Error("http");
+      expect(a.failure_fields).toEqual({ code: "$.code" });
+      expect("message" in (a.failure_fields ?? {})).toBe(false);
+      // 다른 칸을 고쳐도 적힌 글자는 그대로.
+      applyEdit(out.doc, { type: "setStepField", stepId: ID1, path: ["name"], value: "a2" });
+      expect(serializeDoc(out.doc)).toBe(text.replace('name: "a"', 'name: "a2"'));
+    });
+  }
+
+  it("flow 모양 { code, message: null }", () => {
+    const text = `version: 1
+name: "demo"
+cookie_jar: auto
+variables: {}
+steps:
+  - id: "${ID1}"
+    name: "a"
+    type: http
+    request:
+      method: GET
+      url: "/a"
+    failure_fields: { code: $.code, message: null }
+`;
+    const out = parseScenarioDoc(text);
+    if ("error" in out) throw new Error(out.error);
+    const a = out.model.steps[0];
+    if (a.type !== "http") throw new Error("http");
+    expect(a.failure_fields).toEqual({ code: "$.code" });
+  });
+
+  it("빈 message를 지워도 다른 잘못은 그대로 거부", () => {
+    for (const ff of [
+      "{ code: null, message: null }",
+      "{ message: null }",
+      "{ code: $.c, x: null }",
+    ]) {
+      const text = `version: 1
+name: "demo"
+cookie_jar: auto
+variables: {}
+steps:
+  - id: "${ID1}"
+    name: "a"
+    type: http
+    request:
+      method: GET
+      url: "/a"
+    failure_fields: ${ff}
+`;
+      expect("error" in parseScenarioDoc(text), ff).toBe(true);
+    }
+  });
+});
