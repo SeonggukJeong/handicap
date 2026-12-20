@@ -226,10 +226,19 @@ async fn seed(
     (db, run.id, pages * size)
 }
 
-/// 리포트 골격(스텝 열 개)은 칸 없이 만들어 두고, 재는 구간엔 `attach_failure_fields`만 넣는다.
+/// 리포트 골격(스텝 열 개). `build_report_for_run`이 이미 `failure_fields`를 붙이므로 아래 `fresh`가
+/// 읽을 때마다 그 칸을 비운다 — 재는 구간의 `attach_failure_fields`가 아무 일도 안 하면 단언이 깨진다.
 async fn skeleton(db: &handicap_controller::store::Db, run_id: &str) -> ReportJson {
-    // 스텝 골격만 얻으려 같은 경로로 만든다(칸이 이미 붙어 있어도 attach가 덮어쓴다 — Value로 두고 매번 새로 읽는다).
     build_report_for_run(db, run_id, None, None).await.unwrap()
+}
+
+/// 골격 Value에서 새 리포트를 읽고 모든 스텝의 `failure_fields`를 비운다.
+fn fresh(base: &serde_json::Value) -> ReportJson {
+    let mut r: ReportJson = serde_json::from_value(base.clone()).unwrap();
+    for s in &mut r.steps {
+        s.failure_fields = None;
+    }
+    r
 }
 
 #[test]
@@ -259,12 +268,12 @@ fn report_scan_cost() {
                     .unwrap();
             };
             // 최고 할당(첫 호출).
-            let mut rep: ReportJson = serde_json::from_value(base.clone()).unwrap();
+            let mut rep = fresh(&base);
             let (peak, ()) = measure(|| attach(&mut rep));
             // 최소 시간(5회).
             let mut best = std::time::Duration::MAX;
             for _ in 0..5 {
-                let mut r: ReportJson = serde_json::from_value(base.clone()).unwrap();
+                let mut r = fresh(&base);
                 let t = Instant::now();
                 attach(&mut r);
                 best = best.min(t.elapsed());
@@ -279,18 +288,24 @@ fn report_scan_cost() {
                     peak_d.1 = peak;
                 }
             }
-            if shape == Shape::TenPercentFive && secs == SECS {
-                // (ts + 스텝) % 10 == 0인 초 = 스텝마다 SECS / 10개, 행마다 5건.
-                let want = (SECS as u64 / 10) * 5;
+            // 스텝마다 Σ(코드 건수)의 기대값 — 시드에서 구한다. (c) (ts + 스텝) % 10 == 0인 초 = SECS / 10개 x 5건,
+            // (d) 모든 초 x 100건.
+            let expected = match shape {
+                Shape::TenPercentFive => Some((secs as u64 / 10 * 5, 5)),
+                Shape::AllHundred => Some((secs as u64 * 100, 100)),
+                _ => None,
+            };
+            if let Some((want, rows)) = expected {
+                assert_eq!(rep.steps.len() as u64, STEPS);
                 for s in &rep.steps {
                     let c = s
                         .failure_fields
                         .as_ref()
                         .and_then(|f| f.counts.as_ref())
-                        .expect("c 꼴은 모든 스텝에 counts가 있다");
+                        .expect("c·d 꼴은 모든 스텝에 counts가 있다");
                     let sum: u64 = c.codes.iter().map(|r| r.count).sum();
-                    assert_eq!(sum, want, "{}", s.step_id);
-                    assert_eq!(c.codes.len(), 5);
+                    assert_eq!(sum, want, "{} {name} {secs}s", s.step_id);
+                    assert_eq!(c.codes.len(), rows, "{}", s.step_id);
                 }
             }
         }

@@ -332,13 +332,18 @@ async fn chosen_fields_only_are_stored() {
     // 대조: 칸은 실제로 모였다 — 아래 부재 확인이 빈 저장소에 대한 공허한 통과가 아니게.
     let f = &step(&report, FF_STEP)["failure_fields"];
     assert!(f["counts"].is_object(), "{f}");
-    let value_rows: Vec<(String,)> =
-        sqlx::query_as("SELECT text FROM run_failure_field_values WHERE run_id = ?")
+    let value_rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT text, slot FROM run_failure_field_values WHERE run_id = ?")
             .bind(&run_id)
             .fetch_all(&s.db)
             .await
             .unwrap();
     assert!(!value_rows.is_empty());
+    assert!(
+        value_rows.iter().any(|(t, slot)| t == "E1" && *slot == 0),
+        "코드 칸(slot 0)에 E1이 저장돼야 한다: {} 행",
+        value_rows.len()
+    );
     let blobs: Vec<(Option<Vec<u8>>,)> =
         sqlx::query_as("SELECT failure_fields FROM run_metrics WHERE run_id = ?")
             .bind(&run_id)
@@ -350,7 +355,7 @@ async fn chosen_fields_only_are_stored() {
     let report_text = serde_json::to_string(&report).unwrap();
     assert!(!report_text.contains(MARKER), "리포트에 표지 글자");
     assert!(
-        value_rows.iter().all(|(t,)| !t.contains(MARKER)),
+        value_rows.iter().all(|(t, _)| !t.contains(MARKER)),
         "값 표에 표지 글자"
     );
     let needle = MARKER.as_bytes();
