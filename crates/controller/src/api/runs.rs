@@ -2263,7 +2263,9 @@ async fn build_reports_from_row(
             sample,
         )
     };
-    let whole = build(None);
+    let mut whole = build(None);
+    // 실패 응답 칸은 창 칸을 따로 흘려 읽는다(스냅샷이 NULL이면 읽지 않음) — 각 리포트의 범위로.
+    crate::failure_fields::attach_failure_fields(db, row, None, &mut whole).await?;
     let Some((cfg, starts, open_loop_rows)) = steady_inputs else {
         return Ok((whole, None, None));
     };
@@ -2291,7 +2293,7 @@ async fn build_reports_from_row(
         &setup_done,
     );
     let mut dropped_whole_run = false;
-    let steady_report = w.range.map(|(lo, hi)| {
+    let mut steady_report = w.range.map(|(lo, hi)| {
         let warmup_seconds = row
             .profile
             .criteria
@@ -2332,6 +2334,9 @@ async fn build_reports_from_row(
         };
         build(Some(&scope))
     });
+    if let (Some(r), Some(range)) = (steady_report.as_mut(), w.range) {
+        crate::failure_fields::attach_failure_fields(db, row, Some(range), r).await?;
+    }
 
     let default = if steady_report.is_some() {
         Basis::Steady
@@ -2371,11 +2376,9 @@ async fn build_reports_from_row(
         other,
     };
     let Some(mut steady) = steady_report else {
-        let mut whole = whole;
         whole.basis = Some(block(selected, None));
         return Ok((whole, None, None));
     };
-    let mut whole = whole;
     let steady_other = other_of(&steady.summary);
     let whole_other = other_of(&whole.summary);
     steady.basis = Some(block(Basis::Steady, Some(whole_other)));

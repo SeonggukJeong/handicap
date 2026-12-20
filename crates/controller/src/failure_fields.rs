@@ -174,6 +174,373 @@ pub fn sanitize_window_fields(
     Store(f.encode_to_vec())
 }
 
+// ---- 리포트(R5): 창 칸을 한 번 흘려 읽고, 스텝 하나씩 사전을 읽어 글자로 합친다 ----
+
+/// 메시지 참조 숫자(와이어·DB 공통): `≥0` 사전 번호 · `-1` 메시지 없음 · `-2` 기록 못 함.
+const MSG_NONE: i32 = -1;
+const MSG_UNRECORDED: i32 = -2;
+
+/// (스텝, 부하기, 코드 번호)마다 훑는 동안 드는 숫자 — 글자는 들지 않는다(R11).
+struct CodeAcc {
+    count: u64,
+    /// 이 (부하기, 번호)가 처음 나온 창의 초 — 흐름이 초 순이라 처음 본 것이 가장 이르다.
+    first_ts: i64,
+    /// 그 창의 처음 메시지 참조(메시지 칸을 고르지 않았으면 None).
+    first_msg: Option<i32>,
+    /// 처음 본 「기록된 메시지」(번호 또는 -1).
+    recorded: Option<i32>,
+    /// 같은 부하기 안에서 다른 기록된 메시지가 나왔다(다른 번호 = 다른 글자).
+    recorded_multi: bool,
+    /// 「기록 못 함」이 나왔다.
+    unrecorded: bool,
+    /// 어느 창에 「다른 메시지」 표시가 있었다.
+    varies: bool,
+}
+
+#[derive(Default)]
+struct StepAcc {
+    seen: bool,
+    unrecorded: bool,
+    no_body: u64,
+    not_json: u64,
+    missing: u64,
+    not_scalar: u64,
+    other: u64,
+    /// (부하기 색인, 코드 번호)
+    codes: std::collections::HashMap<(u32, u32), CodeAcc>,
+}
+
+impl StepAcc {
+    fn mark_unrecorded(&mut self) {
+        self.unrecorded = true;
+        self.codes = std::collections::HashMap::new();
+    }
+
+    /// 창 칸 하나를 더한다. 어긋난 칸(풀 수 없음·메시지 모양·범위 밖·Σ ≠ error_count)이면 false.
+    fn add_cell(&mut self, worker: u32, ts: i64, has_msg: bool, ec: u64, bytes: &[u8]) -> bool {
+        let Ok(f) = pb::FailureFields::decode(bytes) else {
+            return false;
+        };
+        let mut sum: u64 = 0;
+        for c in &f.codes {
+            match (has_msg, c.message) {
+                (false, None) => {}
+                (true, Some(m)) if m >= MSG_UNRECORDED => {}
+                _ => return false,
+            }
+            let Some(n) = sum.checked_add(c.count) else {
+                return false;
+            };
+            sum = n;
+        }
+        for n in [f.no_body, f.not_json, f.missing, f.not_scalar, f.other] {
+            let Some(t) = sum.checked_add(n) else {
+                return false;
+            };
+            sum = t;
+        }
+        if sum != ec {
+            return false;
+        }
+        for c in &f.codes {
+            let e = self
+                .codes
+                .entry((worker, c.code_id))
+                .or_insert_with(|| CodeAcc {
+                    count: 0,
+                    first_ts: ts,
+                    first_msg: c.message,
+                    recorded: None,
+                    recorded_multi: false,
+                    unrecorded: false,
+                    varies: false,
+                });
+            e.count = e.count.saturating_add(c.count);
+            e.varies |= c.varies;
+            if let Some(m) = c.message {
+                if m == MSG_UNRECORDED {
+                    e.unrecorded = true;
+                } else {
+                    match e.recorded {
+                        None => e.recorded = Some(m),
+                        Some(r) if r != m => e.recorded_multi = true,
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+        self.no_body = self.no_body.saturating_add(f.no_body);
+        self.not_json = self.not_json.saturating_add(f.not_json);
+        self.missing = self.missing.saturating_add(f.missing);
+        self.not_scalar = self.not_scalar.saturating_add(f.not_scalar);
+        self.other = self.other.saturating_add(f.other);
+        true
+    }
+}
+
+/// 사전에서 푼 메시지 — 글자는 그 스텝의 사전을 빌린다.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Msg<'a> {
+    Text(&'a str, bool),
+    NoMessage,
+    Unrecorded,
+}
+
+impl Msg<'_> {
+    fn first(self) -> crate::report::FirstMessage {
+        use crate::report::FirstMessage;
+        match self {
+            Msg::Text(t, truncated) => FirstMessage::Text {
+                text: t.to_string(),
+                truncated,
+            },
+            Msg::NoMessage => FirstMessage::NoMessage,
+            Msg::Unrecorded => FirstMessage::Unrecorded,
+        }
+    }
+}
+
+/// 글자로 합친 코드 한 줄의 메시지 상태 재료.
+struct MsgMerge<'a> {
+    varies: bool,
+    recorded: Option<Msg<'a>>,
+    unrecorded: bool,
+    /// (초, 부하기 id, 처음 메시지) — 가장 이른 것.
+    first: (i64, &'a str, Msg<'a>),
+}
+
+/// 사전 열쇠: (부하기 색인, 슬롯, 번호) → (글자, 잘림).
+type Dict = std::collections::HashMap<(u32, i64, i64), (String, bool)>;
+
+fn resolve<'a>(dict: &'a Dict, w: u32, m: i32) -> Option<Msg<'a>> {
+    match m {
+        MSG_NONE => Some(Msg::NoMessage),
+        MSG_UNRECORDED => Some(Msg::Unrecorded),
+        m if m >= 0 => dict
+            .get(&(w, 1, i64::from(m)))
+            .map(|(t, tr)| Msg::Text(t.as_str(), *tr)),
+        _ => None,
+    }
+}
+
+/// 스텝 하나를 글자로 합쳐 건수를 낸다. 쓰인 번호가 사전에 없으면 None(기록 없음).
+fn merge_step(
+    acc: &StepAcc,
+    dict: &Dict,
+    workers: &[String],
+    has_msg: bool,
+    max_values: u32,
+) -> Option<crate::report::FailureFieldCounts> {
+    use crate::report::{FailureCodeRow, FailureFieldCounts, MessageState};
+    use std::collections::BTreeMap;
+    // 열쇠 순서 = 글자 오름차순, 같으면 잘림 거짓 먼저 — 건수 정렬의 동점 순서가 된다.
+    let mut merged: BTreeMap<(&str, bool), (u64, Option<MsgMerge<'_>>)> = BTreeMap::new();
+    for (&(w, code_id), c) in &acc.codes {
+        let (text, truncated) = dict.get(&(w, 0, i64::from(code_id)))?;
+        let wid = workers[w as usize].as_str();
+        let slot = merged
+            .entry((text.as_str(), *truncated))
+            .or_insert((0, None));
+        slot.0 = slot.0.saturating_add(c.count);
+        if !has_msg {
+            continue;
+        }
+        let first = resolve(dict, w, c.first_msg?)?;
+        let recorded = match c.recorded {
+            Some(r) => Some(resolve(dict, w, r)?),
+            None => None,
+        };
+        // 규칙 2·3(같은 부하기 안)·4: 이 부하기만으로 「여러 가지」인가.
+        let own_varies = c.varies || c.recorded_multi || (c.recorded.is_some() && c.unrecorded);
+        match &mut slot.1 {
+            None => {
+                slot.1 = Some(MsgMerge {
+                    varies: own_varies,
+                    recorded,
+                    unrecorded: c.unrecorded,
+                    first: (c.first_ts, wid, first),
+                });
+            }
+            Some(mm) => {
+                mm.varies |= own_varies;
+                // 규칙 3(부하기 사이): 기록된 메시지는 글자로 비교한다.
+                if let Some(r) = recorded {
+                    match mm.recorded {
+                        None => mm.recorded = Some(r),
+                        Some(p) if p != r => mm.varies = true,
+                        Some(_) => {}
+                    }
+                }
+                mm.unrecorded |= c.unrecorded;
+                if (c.first_ts, wid) < (mm.first.0, mm.first.1) {
+                    mm.first = (c.first_ts, wid, first);
+                }
+            }
+        }
+    }
+    let mut codes: Vec<FailureCodeRow> = merged
+        .into_iter()
+        .map(|((text, truncated), (count, mm))| FailureCodeRow {
+            value: text.to_string(),
+            truncated,
+            count,
+            message: mm.map(|mm| {
+                if mm.varies {
+                    MessageState::Varies {
+                        first: mm.first.2.first(),
+                    }
+                } else if mm.unrecorded {
+                    MessageState::Unknown
+                } else {
+                    match mm.recorded {
+                        Some(Msg::Text(t, truncated)) => MessageState::Same {
+                            text: t.to_string(),
+                            truncated,
+                        },
+                        Some(Msg::NoMessage) => MessageState::NoMessage,
+                        // 창마다 처음 메시지가 있으므로 「기록 못 함」이 없으면 기록된 것이 있다.
+                        Some(Msg::Unrecorded) | None => MessageState::Unknown,
+                    }
+                }
+            }),
+        })
+        .collect();
+    // 안정 정렬 — 같은 건수는 위 글자 순서를 지킨다.
+    codes.sort_by_key(|c| std::cmp::Reverse(c.count));
+    let mut other = acc.other;
+    let k = max_values as usize;
+    if codes.len() > k {
+        let rest = codes[k..]
+            .iter()
+            .fold(0u64, |s, c| s.saturating_add(c.count));
+        other = other.saturating_add(rest);
+        codes.truncate(k);
+    }
+    Some(FailureFieldCounts {
+        codes,
+        no_body: acc.no_body,
+        not_json: acc.not_json,
+        missing: acc.missing,
+        not_scalar: acc.not_scalar,
+        other,
+    })
+}
+
+/// 스냅샷 스텝 중 범위 안 행이 하나라도 있는 스텝의 집계(스냅샷 순서). `range` = `[lo, hi)` 초 —
+/// `build_report`의 `counted`와 같은 식. 창 칸은 한 번만 흘려 읽고(숫자만 든다), 흐름이 끝난 뒤
+/// 스텝 하나씩 사전을 읽어 맞추고 버린다.
+pub(crate) async fn step_reports(
+    db: &crate::store::Db,
+    run_id: &str,
+    snap: &FailureFieldsSnapshot,
+    range: Option<(i64, i64)>,
+) -> sqlx::Result<Vec<(String, crate::report::FailureFieldsReport)>> {
+    use futures::StreamExt;
+    use std::collections::HashMap;
+    let index: HashMap<&str, usize> = snap
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.step_id.as_str(), i))
+        .collect();
+    let mut accs: Vec<StepAcc> = snap.steps.iter().map(|_| StepAcc::default()).collect();
+    let mut workers: Vec<String> = Vec::new();
+    let mut worker_ix: HashMap<String, u32> = HashMap::new();
+    {
+        let mut cells = std::pin::pin!(crate::store::metrics::failure_field_cells(
+            db, run_id, range
+        ));
+        while let Some(row) = cells.next().await {
+            let row = row?;
+            let Some(&si) = index.get(row.step_id.as_str()) else {
+                continue;
+            };
+            let acc = &mut accs[si];
+            acc.seen = true;
+            if acc.unrecorded {
+                continue;
+            }
+            let ec = u64::try_from(row.error_count).unwrap_or(0);
+            let Some(bytes) = row.failure_fields.as_deref() else {
+                // NULL + 실패 없음 = 빈 기록, NULL + 실패 있음 = 기록 없음(R4 NULL 풀이).
+                if ec > 0 {
+                    acc.mark_unrecorded();
+                }
+                continue;
+            };
+            let w = match worker_ix.get(row.worker_id.as_str()) {
+                Some(&w) => w,
+                None => {
+                    let w = workers.len() as u32;
+                    workers.push(row.worker_id.clone());
+                    worker_ix.insert(row.worker_id, w);
+                    w
+                }
+            };
+            let has_msg = snap.steps[si].message.is_some();
+            if !acc.add_cell(w, row.ts_second, has_msg, ec, bytes) {
+                acc.mark_unrecorded();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (st, acc) in snap.steps.iter().zip(accs) {
+        if !acc.seen {
+            continue;
+        }
+        let has_msg = st.message.is_some();
+        let counts = if acc.unrecorded {
+            None
+        } else if acc.codes.is_empty() {
+            merge_step(&acc, &Dict::new(), &workers, has_msg, snap.max_values)
+        } else {
+            let mut dict = Dict::new();
+            for v in crate::store::metrics::failure_values_for_step(db, run_id, &st.step_id).await?
+            {
+                // 창에 나오지 않은 부하기의 항목은 쓰이지 않는다.
+                if let Some(&w) = worker_ix.get(v.worker_id.as_str()) {
+                    dict.insert((w, v.slot, v.id), (v.text, v.truncated));
+                }
+            }
+            merge_step(&acc, &dict, &workers, has_msg, snap.max_values)
+        };
+        out.push((
+            st.step_id.clone(),
+            crate::report::FailureFieldsReport {
+                code_path: st.code.clone(),
+                message_path: st.message.clone(),
+                max_values: snap.max_values,
+                max_chars: snap.max_chars,
+                counts,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// 리포트 스텝에 `failure_fields`를 붙인다(R5). 스냅샷이 NULL이거나 읽을 수 없으면 아무것도
+/// 읽지 않고 돌아간다(옛 run 리포트 바이트 그대로). `range`는 그 리포트의 범위(유지 구간 `[lo, hi)`,
+/// 전체면 None) — `build_report`에 준 범위와 같아야 불변식이 맞는다.
+pub async fn attach_failure_fields(
+    db: &crate::store::Db,
+    run: &crate::store::runs::RunRow,
+    range: Option<(i64, i64)>,
+    report: &mut crate::report::ReportJson,
+) -> sqlx::Result<()> {
+    let Some(raw) = run.failure_fields_snapshot.as_deref() else {
+        return Ok(());
+    };
+    let Some(snap) = FailureFieldsSnapshot::from_json(raw) else {
+        return Ok(());
+    };
+    for (step_id, ff) in step_reports(db, &run.id, &snap, range).await? {
+        if let Some(s) = report.steps.iter_mut().find(|s| s.step_id == step_id) {
+            s.failure_fields = Some(ff);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,5 +821,795 @@ mod tests {
             NullRejected("step_not_in_snapshot")
         );
         assert_eq!(sanitize_window_fields(&s, "ZZ", 1, None), Null);
+    }
+}
+
+#[cfg(test)]
+mod report_tests {
+    //! 리포트 붙이기(R5) — 행 픽스처 + 메모리 DB.
+    use super::*;
+    use crate::report::{
+        FailureCodeRow, FailureFieldCounts, FailureFieldsReport, FirstMessage, MessageState,
+    };
+    use crate::store::metrics::{MetricRow, insert_batch_with_fields};
+    use crate::store::runs::RunRow;
+    use crate::store::{self, Db};
+
+    /// 메시지 칸을 고른 스텝.
+    const A: &str = "A";
+    /// 코드 칸만 고른 스텝.
+    const B: &str = "B";
+
+    fn snap(k: u32) -> FailureFieldsSnapshot {
+        FailureFieldsSnapshot {
+            max_values: k,
+            max_chars: 200,
+            steps: vec![
+                SnapshotStep {
+                    step_id: A.into(),
+                    code: "$.code".into(),
+                    message: Some("$.message".into()),
+                },
+                SnapshotStep {
+                    step_id: B.into(),
+                    code: "$.err".into(),
+                    message: None,
+                },
+            ],
+        }
+    }
+
+    fn code(id: u32, count: u64, message: Option<i32>, varies: bool) -> pb::FailureCode {
+        pb::FailureCode {
+            code_id: id,
+            count,
+            message,
+            varies,
+        }
+    }
+
+    #[derive(Clone)]
+    struct Cell {
+        ts: i64,
+        step: &'static str,
+        worker: &'static str,
+        ec: u64,
+        bytes: Option<Vec<u8>>,
+    }
+
+    /// 불변식이 맞는 칸 — `rest` = [본문 없음, JSON 아님, 칸 없음, 객체·배열·null, 그 밖의 값].
+    fn cell(
+        ts: i64,
+        step: &'static str,
+        worker: &'static str,
+        codes: Vec<pb::FailureCode>,
+        rest: [u64; 5],
+    ) -> Cell {
+        let ec = codes.iter().map(|c| c.count).sum::<u64>() + rest.iter().sum::<u64>();
+        let f = pb::FailureFields {
+            codes,
+            no_body: rest[0],
+            not_json: rest[1],
+            missing: rest[2],
+            not_scalar: rest[3],
+            other: rest[4],
+        };
+        Cell {
+            ts,
+            step,
+            worker,
+            ec,
+            bytes: Some(f.encode_to_vec()),
+        }
+    }
+
+    fn raw(
+        ts: i64,
+        step: &'static str,
+        worker: &'static str,
+        ec: u64,
+        bytes: Option<Vec<u8>>,
+    ) -> Cell {
+        Cell {
+            ts,
+            step,
+            worker,
+            ec,
+            bytes,
+        }
+    }
+
+    /// (부하기, 스텝, 슬롯, 번호, 글자, 잘림)
+    type Val = (&'static str, &'static str, i64, i64, &'static str, bool);
+
+    async fn seed(
+        snapshot: Option<&FailureFieldsSnapshot>,
+        cells: &[Cell],
+        vals: &[Val],
+    ) -> (Db, RunRow) {
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let yaml = "version: 1\nname: ff\nsteps: []\n";
+        sqlx::query(
+            "INSERT INTO scenarios(id, name, yaml, created_at, updated_at, version) \
+             VALUES('S-ff','ff',?,1,1,1)",
+        )
+        .bind(yaml)
+        .execute(&db)
+        .await
+        .unwrap();
+        let profile: crate::store::runs::Profile =
+            serde_json::from_value(serde_json::json!({"vus": 1, "duration_seconds": 10})).unwrap();
+        let json = snapshot.map(FailureFieldsSnapshot::to_json);
+        let run = crate::store::runs::insert_with_failure_fields(
+            &db,
+            "S-ff",
+            yaml,
+            &profile,
+            &serde_json::json!({}),
+            None,
+            json.as_deref(),
+        )
+        .await
+        .unwrap();
+        let rows: Vec<MetricRow> = cells
+            .iter()
+            .map(|c| MetricRow {
+                run_id: run.id.clone(),
+                ts_second: c.ts,
+                step_id: c.step.into(),
+                worker_id: c.worker.into(),
+                count: c.ec as i64,
+                error_count: c.ec as i64,
+                hdr_histogram: Vec::new(),
+                status_counts: "{}".into(),
+                failed_hdr_histogram: None,
+                failure_kinds: None,
+                failure_fields: c.bytes.clone(),
+            })
+            .collect();
+        let values: Vec<FailureValueRow> = vals
+            .iter()
+            .map(|&(w, s, slot, id, text, truncated)| FailureValueRow {
+                run_id: run.id.clone(),
+                worker_id: w.into(),
+                step_id: s.into(),
+                slot,
+                id,
+                text: text.into(),
+                truncated,
+            })
+            .collect();
+        insert_batch_with_fields(&db, &rows, &[], &values)
+            .await
+            .unwrap();
+        (db, run)
+    }
+
+    /// 불변식(R5): 기록 있음이면 Σ 코드 + 갈래 넷 + 그 밖의 값 = 범위 안 그 스텝 error_count.
+    fn assert_invariant(
+        r: &FailureFieldsReport,
+        cells: &[Cell],
+        step: &str,
+        range: Option<(i64, i64)>,
+    ) {
+        let Some(c) = &r.counts else { return };
+        let want: u64 = cells
+            .iter()
+            .filter(|x| x.step == step && range.is_none_or(|(lo, hi)| x.ts >= lo && x.ts < hi))
+            .map(|x| x.ec)
+            .sum();
+        let got = c.codes.iter().map(|r| r.count).sum::<u64>()
+            + c.no_body
+            + c.not_json
+            + c.missing
+            + c.not_scalar
+            + c.other;
+        assert_eq!(got, want, "invariant for {step}");
+    }
+
+    async fn report_k(
+        k: u32,
+        cells: &[Cell],
+        vals: &[Val],
+        range: Option<(i64, i64)>,
+        step: &str,
+    ) -> FailureFieldsReport {
+        let s = snap(k);
+        let (db, run) = seed(Some(&s), cells, vals).await;
+        let out = step_reports(&db, &run.id, &s, range).await.unwrap();
+        let r = out
+            .into_iter()
+            .find(|(id, _)| id == step)
+            .map(|(_, r)| r)
+            .expect("step report");
+        assert_eq!(r.max_values, k);
+        assert_eq!(r.max_chars, 200);
+        assert_invariant(&r, cells, step, range);
+        r
+    }
+
+    async fn report_of(cells: &[Cell], vals: &[Val], step: &str) -> FailureFieldsReport {
+        report_k(100, cells, vals, None, step).await
+    }
+
+    fn counts(r: &FailureFieldsReport) -> &FailureFieldCounts {
+        r.counts.as_ref().expect("recorded")
+    }
+
+    fn text(t: &str) -> MessageState {
+        MessageState::Same {
+            text: t.into(),
+            truncated: false,
+        }
+    }
+
+    fn varies_first(t: &str) -> MessageState {
+        MessageState::Varies {
+            first: FirstMessage::Text {
+                text: t.into(),
+                truncated: false,
+            },
+        }
+    }
+
+    fn crow(value: &str, count: u64, message: Option<MessageState>) -> FailureCodeRow {
+        FailureCodeRow {
+            value: value.into(),
+            truncated: false,
+            count,
+            message,
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_by_text_across_workers() {
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 2, Some(0), false)], [0; 5]),
+            cell(10, A, "w2", vec![code(3, 3, Some(1), false)], [0; 5]),
+            cell(
+                11,
+                A,
+                "w2",
+                vec![code(3, 1, Some(1), false)],
+                [1, 0, 0, 0, 0],
+            ),
+        ];
+        let vals = [
+            ("w1", A, 0, 0, "E1", false),
+            ("w1", A, 1, 0, "M", false),
+            ("w2", A, 0, 3, "E1", false),
+            ("w2", A, 1, 1, "M", false),
+        ];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(r.code_path, "$.code");
+        assert_eq!(r.message_path.as_deref(), Some("$.message"));
+        let c = counts(&r);
+        assert_eq!(c.codes, vec![crow("E1", 6, Some(text("M")))]);
+        assert_eq!(c.no_body, 1);
+    }
+
+    #[tokio::test]
+    async fn same_message_is_same() {
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 2, Some(0), false)], [0; 5]),
+            cell(12, A, "w1", vec![code(0, 4, Some(0), false)], [0; 5]),
+        ];
+        let vals = [("w1", A, 0, 0, "E", false), ("w1", A, 1, 0, "M", true)];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow(
+                "E",
+                6,
+                Some(MessageState::Same {
+                    text: "M".into(),
+                    truncated: true
+                })
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn message_none_is_no_message() {
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 2, Some(-1), false)], [0; 5]),
+            cell(10, A, "w2", vec![code(5, 1, Some(-1), false)], [0; 5]),
+        ];
+        let vals = [("w1", A, 0, 0, "E", false), ("w2", A, 0, 5, "E", false)];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 3, Some(MessageState::NoMessage))]
+        );
+    }
+
+    #[tokio::test]
+    async fn no_message_slot_has_no_state() {
+        let cells = [cell(
+            10,
+            B,
+            "w1",
+            vec![code(0, 2, None, false)],
+            [0, 1, 1, 1, 1],
+        )];
+        let vals = [("w1", B, 0, 0, "E", false)];
+        let r = report_of(&cells, &vals, B).await;
+        assert_eq!(r.code_path, "$.err");
+        assert_eq!(r.message_path, None);
+        let c = counts(&r);
+        assert_eq!(c.codes, vec![crow("E", 2, None)]);
+        assert_eq!(
+            (c.no_body, c.not_json, c.missing, c.not_scalar, c.other),
+            (0, 1, 1, 1, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn varies_flag_in_any_window_is_varies() {
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(11, A, "w1", vec![code(0, 3, Some(0), true)], [0; 5]),
+        ];
+        let vals = [("w1", A, 0, 0, "E", false), ("w1", A, 1, 0, "M", false)];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 4, Some(varies_first("M")))]
+        );
+    }
+
+    #[tokio::test]
+    async fn two_recorded_texts_across_workers_is_varies() {
+        // 부하기 사이: 글자로 비교.
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(11, A, "w2", vec![code(0, 1, Some(0), false)], [0; 5]),
+        ];
+        let vals = [
+            ("w1", A, 0, 0, "E", false),
+            ("w1", A, 1, 0, "M1", false),
+            ("w2", A, 0, 0, "E", false),
+            ("w2", A, 1, 0, "M2", false),
+        ];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 2, Some(varies_first("M1")))]
+        );
+        // 같은 부하기 안: 다른 번호 = 다른 글자.
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(11, A, "w1", vec![code(0, 1, Some(1), false)], [0; 5]),
+        ];
+        let vals = [
+            ("w1", A, 0, 0, "E", false),
+            ("w1", A, 1, 0, "M1", false),
+            ("w1", A, 1, 1, "M2", false),
+        ];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 2, Some(varies_first("M1")))]
+        );
+        // 메시지 없음도 하나의 값.
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 1, Some(-1), false)], [0; 5]),
+            cell(11, A, "w2", vec![code(0, 1, Some(0), false)], [0; 5]),
+        ];
+        let vals = [
+            ("w1", A, 0, 0, "E", false),
+            ("w2", A, 0, 0, "E", false),
+            ("w2", A, 1, 0, "M", false),
+        ];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow(
+                "E",
+                2,
+                Some(MessageState::Varies {
+                    first: FirstMessage::NoMessage
+                })
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn recorded_and_unrecorded_same_worker_is_varies() {
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(11, A, "w1", vec![code(0, 1, Some(-2), false)], [0; 5]),
+        ];
+        let vals = [("w1", A, 0, 0, "E", false), ("w1", A, 1, 0, "M", false)];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 2, Some(varies_first("M")))]
+        );
+        // 기록 못 함이 먼저 — 처음 받은 것 = 기록 못 함.
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 1, Some(-2), false)], [0; 5]),
+            cell(11, A, "w1", vec![code(0, 1, Some(-1), false)], [0; 5]),
+        ];
+        let vals = [("w1", A, 0, 0, "E", false)];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow(
+                "E",
+                2,
+                Some(MessageState::Varies {
+                    first: FirstMessage::Unrecorded
+                })
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn unrecorded_on_one_worker_is_unknown_not_varies() {
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 2, Some(-2), false)], [0; 5]),
+            cell(11, A, "w2", vec![code(4, 1, Some(0), false)], [0; 5]),
+        ];
+        let vals = [
+            ("w1", A, 0, 0, "E", false),
+            ("w2", A, 0, 4, "E", false),
+            ("w2", A, 1, 0, "X", false),
+        ];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 3, Some(MessageState::Unknown))]
+        );
+        // 기록 못 함만 있어도 알 수 없음.
+        let cells = [cell(10, A, "w1", vec![code(0, 2, Some(-2), false)], [0; 5])];
+        let vals = [("w1", A, 0, 0, "E", false)];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 2, Some(MessageState::Unknown))]
+        );
+    }
+
+    #[tokio::test]
+    async fn first_message_is_earliest_window() {
+        // 가장 이른 초가 이긴다(부하기 id가 뒤여도).
+        let cells = [
+            cell(9, A, "w2", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(10, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+        ];
+        let vals = [
+            ("w1", A, 0, 0, "E", false),
+            ("w1", A, 1, 0, "M1", false),
+            ("w2", A, 0, 0, "E", false),
+            ("w2", A, 1, 0, "M2", false),
+        ];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 2, Some(varies_first("M2")))]
+        );
+        // 같은 초면 부하기 id 오름차순.
+        let cells = [
+            cell(10, A, "w2", vec![code(0, 1, Some(0), false)], [0; 5]),
+            cell(10, A, "w1", vec![code(0, 1, Some(0), false)], [0; 5]),
+        ];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 2, Some(varies_first("M1")))]
+        );
+    }
+
+    #[tokio::test]
+    async fn null_row_with_errors_makes_step_unrecorded() {
+        let cells = [
+            cell(10, A, "w1", vec![code(0, 2, Some(-1), false)], [0; 5]),
+            raw(11, A, "w2", 3, None),
+        ];
+        let vals = [("w1", A, 0, 0, "E", false)];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(r.counts, None);
+        assert_eq!(r.message_path.as_deref(), Some("$.message"));
+    }
+
+    #[tokio::test]
+    async fn null_row_without_errors_is_fine() {
+        let cells = [
+            raw(9, A, "w1", 0, None),
+            cell(10, A, "w1", vec![code(0, 2, Some(-1), false)], [0; 5]),
+            raw(11, A, "w2", 0, None),
+        ];
+        let vals = [("w1", A, 0, 0, "E", false)];
+        let r = report_of(&cells, &vals, A).await;
+        assert_eq!(
+            counts(&r).codes,
+            vec![crow("E", 2, Some(MessageState::NoMessage))]
+        );
+        // 실패가 하나도 없는 스텝 — 빈 기록.
+        let r = report_of(&[raw(9, B, "w1", 0, None)], &[], B).await;
+        assert_eq!(
+            r.counts,
+            Some(FailureFieldCounts {
+                codes: vec![],
+                no_body: 0,
+                not_json: 0,
+                missing: 0,
+                not_scalar: 0,
+                other: 0,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_id_makes_step_unrecorded() {
+        // 코드 번호가 사전에 없음.
+        let cells = [cell(
+            10,
+            A,
+            "w1",
+            vec![code(0, 1, Some(-1), false), code(1, 1, Some(-1), false)],
+            [0; 5],
+        )];
+        let vals = [("w1", A, 0, 0, "E", false)];
+        assert_eq!(report_of(&cells, &vals, A).await.counts, None);
+        // 메시지 번호가 사전에 없음.
+        let cells = [cell(10, A, "w1", vec![code(0, 1, Some(2), false)], [0; 5])];
+        assert_eq!(report_of(&cells, &vals, A).await.counts, None);
+        // 다른 부하기의 같은 번호는 대신 쓰지 않는다.
+        let cells = [cell(10, A, "w2", vec![code(0, 1, Some(-1), false)], [0; 5])];
+        assert_eq!(report_of(&cells, &vals, A).await.counts, None);
+        // 다른 스텝의 같은 번호도.
+        let cells = [cell(10, B, "w1", vec![code(0, 1, None, false)], [0; 5])];
+        assert_eq!(report_of(&cells, &vals, B).await.counts, None);
+    }
+
+    #[tokio::test]
+    async fn sum_mismatch_row_makes_step_unrecorded() {
+        let good = cell(10, A, "w1", vec![code(0, 2, Some(-1), false)], [0; 5]);
+        let mut bad = cell(11, A, "w1", vec![code(0, 2, Some(-1), false)], [0; 5]);
+        bad.ec = 3;
+        let vals = [("w1", A, 0, 0, "E", false)];
+        assert_eq!(report_of(&[good.clone(), bad], &vals, A).await.counts, None);
+        // 풀 수 없는 바이트.
+        let junk = raw(11, A, "w1", 1, Some(vec![0xff, 0xff, 0xff]));
+        assert_eq!(
+            report_of(&[good.clone(), junk], &vals, A).await.counts,
+            None
+        );
+        // 메시지 칸을 고른 스텝에 메시지 참조가 없는 항목 / 범위 밖 메시지 참조.
+        let shape = cell(11, A, "w1", vec![code(0, 1, None, false)], [0; 5]);
+        assert_eq!(
+            report_of(&[good.clone(), shape], &vals, A).await.counts,
+            None
+        );
+        let neg = cell(11, A, "w1", vec![code(0, 1, Some(-3), false)], [0; 5]);
+        assert_eq!(report_of(&[good, neg], &vals, A).await.counts, None);
+    }
+
+    #[tokio::test]
+    async fn follows_range() {
+        let cells = [
+            raw(5, A, "w1", 2, None),
+            cell(10, A, "w1", vec![code(0, 2, Some(-1), false)], [0; 5]),
+            cell(
+                11,
+                A,
+                "w1",
+                vec![code(0, 3, Some(-1), false)],
+                [0, 0, 1, 0, 0],
+            ),
+            cell(12, A, "w1", vec![code(0, 7, Some(-1), false)], [0; 5]),
+        ];
+        let vals = [("w1", A, 0, 0, "E", false)];
+        let r = report_k(100, &cells, &vals, Some((10, 12)), A).await;
+        let c = counts(&r);
+        assert_eq!(c.codes, vec![crow("E", 5, Some(MessageState::NoMessage))]);
+        assert_eq!(c.missing, 1);
+        // 전체 기준이면 범위 밖 NULL 행 때문에 기록 없음.
+        assert_eq!(report_k(100, &cells, &vals, None, A).await.counts, None);
+    }
+
+    #[tokio::test]
+    async fn top_k_after_merge_moves_rest_to_other() {
+        let cells = [
+            cell(
+                10,
+                B,
+                "w1",
+                vec![code(0, 5, None, false), code(1, 2, None, false)],
+                [0, 0, 0, 0, 2],
+            ),
+            cell(
+                10,
+                B,
+                "w2",
+                vec![code(0, 1, None, false), code(1, 1, None, false)],
+                [0; 5],
+            ),
+        ];
+        let vals = [
+            ("w1", B, 0, 0, "E1", false),
+            ("w1", B, 0, 1, "E2", false),
+            ("w2", B, 0, 0, "E3", false),
+            ("w2", B, 0, 1, "E2", false),
+        ];
+        let r = report_k(2, &cells, &vals, None, B).await;
+        let c = counts(&r);
+        assert_eq!(c.codes, vec![crow("E1", 5, None), crow("E2", 3, None)]);
+        assert_eq!(c.other, 3);
+    }
+
+    #[tokio::test]
+    async fn sort_ties_by_text() {
+        let cells = [cell(
+            10,
+            B,
+            "w1",
+            vec![
+                code(0, 2, None, false),
+                code(1, 2, None, false),
+                code(2, 2, None, false),
+                code(3, 3, None, false),
+            ],
+            [0; 5],
+        )];
+        let vals = [
+            ("w1", B, 0, 0, "b", false),
+            ("w1", B, 0, 1, "a", true),
+            ("w1", B, 0, 2, "a", false),
+            ("w1", B, 0, 3, "c", false),
+        ];
+        let r = report_of(&cells, &vals, B).await;
+        let got: Vec<(&str, bool, u64)> = counts(&r)
+            .codes
+            .iter()
+            .map(|c| (c.value.as_str(), c.truncated, c.count))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("c", false, 3),
+                ("a", false, 2),
+                ("a", true, 2),
+                ("b", false, 2)
+            ]
+        );
+    }
+
+    fn report_with_steps(run: &RunRow, steps: &[&str]) -> crate::report::ReportJson {
+        let rows: Vec<crate::store::metrics::WindowWithHdr> = steps
+            .iter()
+            .map(|s| crate::store::metrics::WindowWithHdr {
+                ts_second: 10,
+                step_id: (*s).into(),
+                worker_id: "w1".into(),
+                count: 1,
+                error_count: 1,
+                status_counts: "{}".into(),
+                hdr_histogram: Vec::new(),
+                failed_hdr_histogram: None,
+                failure_kinds: None,
+            })
+            .collect();
+        crate::report::build_report(
+            run,
+            &run.scenario_yaml,
+            &rows,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::stair::StairInputs::default(),
+            &[],
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn no_snapshot_reads_nothing() {
+        let (db, run) = seed(None, &[], &[]).await;
+        let mut report = report_with_steps(&run, &[A]);
+        let before = serde_json::to_string(&report).unwrap();
+        sqlx::query("DROP TABLE run_failure_field_values")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("DROP TABLE run_metrics")
+            .execute(&db)
+            .await
+            .unwrap();
+        attach_failure_fields(&db, &run, None, &mut report)
+            .await
+            .unwrap();
+        assert_eq!(serde_json::to_string(&report).unwrap(), before);
+        let v = serde_json::to_value(&report).unwrap();
+        assert!(
+            !v["steps"][0]
+                .as_object()
+                .unwrap()
+                .contains_key("failure_fields")
+        );
+        // 되돌려 확인: 스냅샷이 있으면 같은 DB에서 읽으려다 실패한다.
+        let mut with = run.clone();
+        with.failure_fields_snapshot = Some(snap(100).to_json());
+        assert!(
+            attach_failure_fields(&db, &with, None, &mut report)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn attach_sets_only_snapshot_steps() {
+        let s = snap(100);
+        let cells = [cell(10, A, "w1", vec![code(0, 1, Some(-1), false)], [0; 5])];
+        let vals = [("w1", A, 0, 0, "E", false)];
+        let (db, run) = seed(Some(&s), &cells, &vals).await;
+        let mut report = report_with_steps(&run, &[A, "C"]);
+        attach_failure_fields(&db, &run, None, &mut report)
+            .await
+            .unwrap();
+        let a = report.steps.iter().find(|x| x.step_id == A).unwrap();
+        assert_eq!(
+            a.failure_fields
+                .as_ref()
+                .and_then(|f| f.counts.as_ref())
+                .map(|c| c.codes.len()),
+            Some(1)
+        );
+        let c = report.steps.iter().find(|x| x.step_id == "C").unwrap();
+        assert!(c.failure_fields.is_none());
+        // 읽지 못하는 스냅샷 글자 = 옛 run.
+        let mut broken = run.clone();
+        broken.failure_fields_snapshot = Some("not json".into());
+        let mut r2 = report_with_steps(&run, &[A]);
+        attach_failure_fields(&db, &broken, None, &mut r2)
+            .await
+            .unwrap();
+        assert!(r2.steps[0].failure_fields.is_none());
+    }
+
+    #[tokio::test]
+    async fn invariant_holds() {
+        // 갈래 다섯 + 여러 부하기·초 + K 자르기 — 기록 있음이면 합이 맞는다(assert_invariant).
+        let cells = [
+            cell(
+                10,
+                B,
+                "w1",
+                vec![
+                    code(0, 4, None, false),
+                    code(1, 2, None, false),
+                    code(2, 1, None, false),
+                ],
+                [1, 2, 3, 4, 5],
+            ),
+            cell(11, B, "w2", vec![code(0, 9, None, false)], [0, 0, 0, 0, 1]),
+            raw(12, B, "w1", 0, None),
+            cell(13, B, "w1", vec![code(2, 6, None, false)], [2, 0, 0, 0, 0]),
+        ];
+        let vals = [
+            ("w1", B, 0, 0, "x", false),
+            ("w1", B, 0, 1, "y", false),
+            ("w1", B, 0, 2, "z", false),
+            ("w2", B, 0, 0, "q", false),
+        ];
+        for k in [1, 2, 3, 4, 100] {
+            for range in [None, Some((10, 12)), Some((11, 14)), Some((13, 14))] {
+                let r = report_k(k, &cells, &vals, range, B).await;
+                let c = counts(&r);
+                assert!(c.codes.len() <= k as usize, "k={k}");
+                for w in c.codes.windows(2) {
+                    assert!(w[0].count >= w[1].count);
+                }
+            }
+        }
     }
 }

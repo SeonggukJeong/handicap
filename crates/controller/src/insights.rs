@@ -871,6 +871,7 @@ mod tests {
             loop_split: None,
             not_sent: None,
             failure_kinds: None,
+            failure_fields: None,
         }
     }
     fn summary() -> ReportSummary {

@@ -323,6 +323,110 @@ pub struct ReportStep {
     /// 섞였거나 읽을 수 없는 칸) — 키 생략.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_kinds: Option<BTreeMap<String, u64>>,
+    /// 실패 응답 칸 집계(body-check B1 R5). run 스냅샷이 NULL이거나 이 스텝이 스냅샷에 없으면
+    /// None — 키 생략(옛 run 바이트 그대로). `build_report`가 아니라 `failure_fields::attach_failure_fields`가 채운다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_fields: Option<FailureFieldsReport>,
+}
+
+/// 스텝 하나의 실패 응답 칸 집계(R5). 경로는 시나리오에 적힌 글자, 상한은 run 스냅샷의 것.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailureFieldsReport {
+    pub code_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_path: Option<String>,
+    pub max_values: u32,
+    pub max_chars: u32,
+    /// None = 기록 없음(직렬화는 `null` — 키는 늘 있다).
+    pub counts: Option<FailureFieldCounts>,
+}
+
+/// 기록 있음일 때의 건수. Σ `codes[].count` + 네 갈래 + `other` = 그 스텝 `error_count`(같은 기준).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailureFieldCounts {
+    /// 건수 내림차순, 같으면 글자 오름차순(잘림 거짓 먼저). 스냅샷 상한 K줄 이하.
+    pub codes: Vec<FailureCodeRow>,
+    pub no_body: u64,
+    pub not_json: u64,
+    pub missing: u64,
+    pub not_scalar: u64,
+    /// 그 밖의 값 — 부하기 사전이 차서 못 남긴 값 + 합친 뒤 K줄을 넘은 값.
+    pub other: u64,
+}
+
+/// 코드 한 줄 — 서버가 돌려준 값이라 `Debug`는 글자 수만 보인다.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailureCodeRow {
+    pub value: String,
+    pub truncated: bool,
+    pub count: u64,
+    /// None = 메시지 칸을 고르지 않음(키 생략).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<MessageState>,
+}
+
+impl std::fmt::Debug for FailureCodeRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FailureCodeRow")
+            .field("chars", &self.value.chars().count())
+            .field("truncated", &self.truncated)
+            .field("count", &self.count)
+            .field("message", &self.message)
+            .finish()
+    }
+}
+
+/// 코드 하나의 메시지 상태(R5 여섯 규칙).
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MessageState {
+    /// 모든 창이 같은 기록된 메시지.
+    Same { text: String, truncated: bool },
+    /// 모든 창이 「메시지 없음」.
+    NoMessage,
+    /// 여러 가지 — 가장 이른 창(같은 초면 부하기 id 오름차순)의 처음 메시지.
+    Varies { first: FirstMessage },
+    /// 기록 못 함이 섞여 같은지 알 수 없음(메시지 상한).
+    Unknown,
+}
+
+impl std::fmt::Debug for MessageState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MessageState::Same { text, truncated } => f
+                .debug_struct("Same")
+                .field("chars", &text.chars().count())
+                .field("truncated", truncated)
+                .finish(),
+            MessageState::NoMessage => f.write_str("NoMessage"),
+            MessageState::Varies { first } => {
+                f.debug_struct("Varies").field("first", first).finish()
+            }
+            MessageState::Unknown => f.write_str("Unknown"),
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FirstMessage {
+    Text { text: String, truncated: bool },
+    NoMessage,
+    Unrecorded,
+}
+
+impl std::fmt::Debug for FirstMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FirstMessage::Text { text, truncated } => f
+                .debug_struct("Text")
+                .field("chars", &text.chars().count())
+                .field("truncated", truncated)
+                .finish(),
+            FirstMessage::NoMessage => f.write_str("NoMessage"),
+            FirstMessage::Unrecorded => f.write_str("Unrecorded"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1563,6 +1667,7 @@ pub fn build_report(
                 loop_split,
                 not_sent,
                 failure_kinds,
+                failure_fields: None,
             }
         })
         .collect();
@@ -3425,6 +3530,7 @@ steps:
             loop_split: None,
             not_sent: None,
             failure_kinds: None,
+            failure_fields: None,
         }
     }
 

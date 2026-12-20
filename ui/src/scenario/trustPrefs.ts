@@ -55,6 +55,7 @@ function canonStep(s: Step): string {
             ? `raw:${JSON.stringify(r.body.value)}`
             : `json:${canonJson(r.body.value)}`;
     // 스텝 name·id·think_time·request.disabled는 제외(실행 표면 아님 / test-run 미행사).
+    // failure_fields도 제외 — 부하 run의 실패 응답 집계만 바꾸고 미리 실행(trace)은 행사하지 않는다(body-check B1).
     // timeout_seconds는 **포함** — test-run이 실행하는 트레이스 경로
     // (execute_step_traced, crates/engine/src/executor.rs:392)가 이를 실제로
     // request builder에 적용한다. 부재는 안정 토큰 "none"으로 표현(undefined 직렬화 회피).

@@ -474,6 +474,7 @@ const FINGERPRINT_SHAPES: Array<{ model: string; shape: object; keys: string[] }
     keys: [
       "assert",
       "extract",
+      "failure_fields",
       "id",
       "name",
       "request",

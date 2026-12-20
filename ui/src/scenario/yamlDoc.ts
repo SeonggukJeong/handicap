@@ -1103,6 +1103,7 @@ function normalizeStep(s: unknown): unknown {
     ...(src.timeout_seconds != null ? { timeout_seconds: src.timeout_seconds } : {}),
     ...(src.think_time != null ? { think_time: src.think_time } : {}),
     ...(src.response_charset != null ? { response_charset: src.response_charset } : {}),
+    ...(src.failure_fields != null ? { failure_fields: src.failure_fields } : {}),
   };
 }
 

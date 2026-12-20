@@ -220,6 +220,17 @@ export type ThinkTime = z.infer<typeof ThinkTimeModel>;
 export const ResponseCharsetModel = z.enum(["utf-8", "euc-kr"]);
 export type ResponseCharset = z.infer<typeof ResponseCharsetModel>;
 
+// 실패 응답 칸(body-check B1): 실패한 응답에서 코드·메시지 칸을 모은다. 값은 JSON 경로 글자만 —
+// 맵 값은 엔진과 같이 거부. 길이 상한은 두지 않는다(Zod `.max`는 UTF-16 단위라 엔진의 코드포인트
+// 500자와 어긋난다 — 길이·문법 안내는 B2 에디터가 `cpLen`으로).
+export const FailureFieldsModel = z
+  .object({
+    code: z.string().min(1),
+    message: z.string().min(1).optional(),
+  })
+  .strict();
+export type FailureFields = z.infer<typeof FailureFieldsModel>;
+
 export const HttpStepModel = z
   .object({
     id: z.string().regex(ULID_RE, "step id must be a ULID"),
@@ -231,6 +242,7 @@ export const HttpStepModel = z
     timeout_seconds: z.number().int().min(1).max(600).optional(),
     think_time: ThinkTimeModel.optional(),
     response_charset: ResponseCharsetModel.optional(),
+    failure_fields: FailureFieldsModel.optional(),
   })
   .strict();
 export type HttpStep = z.infer<typeof HttpStepModel>;

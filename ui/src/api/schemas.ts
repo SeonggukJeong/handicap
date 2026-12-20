@@ -702,6 +702,55 @@ export const LatencyBasisBlockSchema = z
   .strict();
 export type LatencyBasisBlock = z.infer<typeof LatencyBasisBlockSchema>;
 
+// 실패 응답 칸 집계(body-check B1 R5, 서버 `report::FailureFieldsReport`).
+const FirstMessageSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("text"), text: z.string(), truncated: z.boolean() }).strict(),
+  z.object({ kind: z.literal("no_message") }).strict(),
+  z.object({ kind: z.literal("unrecorded") }).strict(),
+]);
+
+const MessageStateSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("same"), text: z.string(), truncated: z.boolean() }).strict(),
+  z.object({ state: z.literal("no_message") }).strict(),
+  z.object({ state: z.literal("varies"), first: FirstMessageSchema }).strict(),
+  z.object({ state: z.literal("unknown") }).strict(),
+]);
+export type FailureMessageState = z.infer<typeof MessageStateSchema>;
+
+const failureCount = z.number().int().nonnegative();
+
+export const FailureFieldsReportSchema = z
+  .object({
+    code_path: z.string(),
+    // 서버 skip_serializing_if — 메시지 칸을 고르지 않으면 키 없음.
+    message_path: z.string().optional(),
+    max_values: failureCount,
+    max_chars: failureCount,
+    // 기록 없음 = null(서버는 키를 늘 싣는다 — .nullish() 아님).
+    counts: z
+      .object({
+        codes: z.array(
+          z
+            .object({
+              value: z.string(),
+              truncated: z.boolean(),
+              count: failureCount,
+              message: MessageStateSchema.optional(),
+            })
+            .strict(),
+        ),
+        no_body: failureCount,
+        not_json: failureCount,
+        missing: failureCount,
+        not_scalar: failureCount,
+        other: failureCount,
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+export type FailureFieldsReport = z.infer<typeof FailureFieldsReportSchema>;
+
 export const ReportStepSchema = z
   .object({
     step_id: z.string(),
@@ -727,6 +776,8 @@ export const ReportStepSchema = z
     stats: LatencyStatsSchema.optional(),
     // 서버는 null을 보내지 않는다(없으면 키 생략) — .nullish() 아님.
     failure_kinds: z.record(z.string(), z.number().int().nonnegative()).optional(),
+    // 스냅샷 없는 run·칸 안 고른 스텝은 키 없음(null 아님).
+    failure_fields: FailureFieldsReportSchema.optional(),
   })
   .strict();
 
