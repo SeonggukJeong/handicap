@@ -108,6 +108,7 @@ async fn seed_run_with_stair(
 
     let metric_rows = vec![
         MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: row.id.clone(),
@@ -120,6 +121,7 @@ async fn seed_run_with_stair(
             status_counts: r#"{"200":5}"#.to_string(),
         },
         MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: row.id.clone(),
@@ -355,6 +357,7 @@ async fn seed_two_runs(db: &handicap_controller::store::Db) -> (String, String, 
         .await
         .unwrap();
     let metrics_a = vec![MetricRow {
+        failure_fields: None,
         failure_kinds: None,
         failed_hdr_histogram: None,
         run_id: run_a.id.clone(),
@@ -383,6 +386,7 @@ async fn seed_two_runs(db: &handicap_controller::store::Db) -> (String, String, 
         .await
         .unwrap();
     let metrics_b = vec![MetricRow {
+        failure_fields: None,
         failure_kinds: None,
         failed_hdr_histogram: None,
         run_id: run_b.id.clone(),

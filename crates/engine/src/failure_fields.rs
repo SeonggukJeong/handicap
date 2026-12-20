@@ -767,8 +767,10 @@ mod tests {
         assert_eq!(FailureFieldLimits::MIN, 1);
         assert_eq!(FailureFieldLimits::MAX, 1_000);
         const {
+            assert!(FailureFieldLimits::DEFAULT.max_values >= FailureFieldLimits::MIN);
             assert!(FailureFieldLimits::DEFAULT.max_values <= FailureFieldLimits::MAX);
             assert!(FailureFieldLimits::DEFAULT.max_chars >= FailureFieldLimits::MIN);
+            assert!(FailureFieldLimits::DEFAULT.max_chars <= FailureFieldLimits::MAX);
         }
     }
 

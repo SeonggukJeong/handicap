@@ -171,6 +171,7 @@ async fn db_bytes(rows: &[WindowWithHdr]) -> i64 {
         let batch: Vec<MetricRow> = chunk
             .iter()
             .map(|r| MetricRow {
+                failure_fields: None,
                 run_id: run.id.clone(),
                 ts_second: r.ts_second,
                 step_id: r.step_id.clone(),

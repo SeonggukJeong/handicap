@@ -87,6 +87,7 @@ async fn seed_metric_rows(db: &store::Db, run_id: &str) {
         "INSERT INTO run_section_outcomes(run_id,worker_id,section,ok,failed,interrupted,last_done_ms) VALUES(?,'w0','setup',1,0,0,0)",
         "INSERT INTO run_worker_health_seconds(run_id,worker_id,ts_second,delay_max_us) VALUES(?,'w0',0,1)",
         "INSERT INTO run_workers(run_id,worker_id,reports_health) VALUES(?,'w0',1)",
+        "INSERT INTO run_failure_field_values(run_id,worker_id,step_id,slot,id,text,truncated) VALUES(?,'w0','S',0,0,'E1',0)",
     ] {
         sqlx::query(sql).bind(run_id).execute(db).await.unwrap();
     }
@@ -179,6 +180,7 @@ async fn delete_cascade_removes_full_graph_and_spares_other_scenarios() {
         "run_section_outcomes",
         "run_worker_health_seconds",
         "run_workers",
+        "run_failure_field_values",
     ] {
         assert_eq!(count(&db, t, "run_id", "R1").await, 0, "{t} orphan");
         assert_eq!(count(&db, t, "run_id", "R2").await, 1, "{t} bystander");

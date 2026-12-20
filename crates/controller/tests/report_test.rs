@@ -113,6 +113,7 @@ async fn seed_run_with_metrics(db: &handicap_controller::store::Db) -> (String, 
 
     let metric_rows = vec![
         MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: row.id.clone(),
@@ -125,6 +126,7 @@ async fn seed_run_with_metrics(db: &handicap_controller::store::Db) -> (String, 
             status_counts: r#"{"200":5}"#.to_string(),
         },
         MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: row.id.clone(),
@@ -331,6 +333,7 @@ async fn report_endpoint_includes_stair_for_stair_run() {
     let metric_rows: Vec<MetricRow> = ol
         .iter()
         .map(|&(ts, _, c, _)| MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: row.id.clone(),
@@ -439,6 +442,7 @@ async fn record_ignored_unless_completed() {
         let metric_rows: Vec<MetricRow> = ol
             .iter()
             .map(|&(ts, _, c, _)| MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: row.id.clone(),
@@ -525,6 +529,7 @@ async fn insert_stall_repro_windows(db: &handicap_controller::store::Db, run_id:
     let rows: Vec<MetricRow> = stall_repro_rows()
         .iter()
         .map(|&(s, _, c, _)| MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: run_id.to_string(),
@@ -786,6 +791,7 @@ async fn seed_steady(db: &handicap_controller::store::Db, s: SteadySeed) -> Stri
                 (10, 0, 20_000, r#"{"200":10}"#)
             };
             MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: row.id.clone(),
@@ -1518,6 +1524,7 @@ async fn seed_sample_run(db: &handicap_controller::store::Db, split: bool) -> St
     all.extend(vec![2_000_u64; 6]);
     let rows: Vec<MetricRow> = (0..2)
         .map(|o| MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: split.then(|| make_hdr_bytes(&[2_000; 6])),
             run_id: id.clone(),

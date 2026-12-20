@@ -2303,11 +2303,11 @@ impl CoordinatorState {
     /// charset choice (body check lines or `response_charset`) and the worker does not know it
     /// (`decodes_charset == false`; a body-check run with a pre-A1 worker gets the body check
     /// reason first), or the run's steps choose failure-response fields and the worker cannot collect
-    /// them (`collects_failure_fields == false`; reported after the charset reason). Fails the run with that reason (the `fail_run_hung`
-    /// teardown, after the runs lock is released) and returns it — the caller sends the worker
-    /// an AbortRun carrying it instead of registering it. Otherwise (no such run, or a run the
-    /// user aborted — `register`'s `Aborted` arm handles that one) does nothing and returns
-    /// `None`.
+    /// them (`collects_failure_fields == false`; reported after the charset reason). Fails the run
+    /// with that reason (the `fail_run_hung` teardown, after the runs lock is released) and returns
+    /// it — the caller sends the worker an AbortRun carrying it instead of registering it.
+    /// Otherwise (no such run, or a run the user aborted — `register`'s `Aborted` arm handles that
+    /// one) does nothing and returns `None`.
     pub async fn reject_old_worker(
         &self,
         run_id: &str,
@@ -3413,6 +3413,62 @@ impl WindowRejectTally {
     }
 }
 
+/// 한 배치에서 거른 창 칸을 사유(고정 낱말)별로 센다 — 경고는 배치당 사유마다 한 줄, 값 글자 없음.
+#[derive(Default)]
+struct FieldRejectTally(Vec<(&'static str, u64)>);
+
+impl FieldRejectTally {
+    fn note(&mut self, reason: &'static str) {
+        match self.0.iter_mut().find(|(r, _)| *r == reason) {
+            Some((_, n)) => *n += 1,
+            None => self.0.push((reason, 1)),
+        }
+    }
+
+    fn warn_all(&self, run_id: &str, worker_id: &str, dropped_values: usize) {
+        for (reason, count) in &self.0 {
+            warn!(
+                run_id = %run_id,
+                worker_id = %worker_id,
+                reason = *reason,
+                count,
+                "window failure fields rejected; storing as unrecorded"
+            );
+        }
+        if dropped_values > 0 {
+            warn!(
+                run_id = %run_id,
+                worker_id = %worker_id,
+                count = dropped_values,
+                "failure field values dropped (not in the run snapshot or over its limits)"
+            );
+        }
+    }
+}
+
+/// 창 칸을 스냅샷으로 거른 저장 바이트 — 스냅샷이 없으면(칸 없는 run·읽지 못함) 부하기가 실었어도 NULL.
+fn window_failure_fields(
+    snapshot: Option<&crate::failure_fields::FailureFieldsSnapshot>,
+    w: &pb::MetricWindow,
+    tally: &mut FieldRejectTally,
+) -> Option<Vec<u8>> {
+    use crate::failure_fields::{WindowFieldsVerdict, sanitize_window_fields};
+    let Some(snap) = snapshot else {
+        if w.failure_fields.is_some() {
+            tally.note("no_snapshot");
+        }
+        return None;
+    };
+    match sanitize_window_fields(snap, &w.step_id, w.error_count, w.failure_fields.as_ref()) {
+        WindowFieldsVerdict::Store(b) => Some(b),
+        WindowFieldsVerdict::Null => None,
+        WindowFieldsVerdict::NullRejected(r) => {
+            tally.note(r);
+            None
+        }
+    }
+}
+
 /// 본 초 창의 실패 종류 맵을 저장 글자로 — `Err` = 「기록 없음」(NULL).
 /// 허용 목록 밖 낱말은 `other`에 더하고(Σ 유지), 0건은 뺀다. 더하기는 `checked_add`(넘치면 Err),
 /// 남긴 낱말이 상한을 넘으면(넘는 순간 바로) 또는 Σ ≠ `error_count`이면 Err. 로그는 호출자가 배치 단위로.
@@ -3566,23 +3622,24 @@ async fn ingest_metrics(
     // stores nothing from that batch (and fails, if still active).
     // ~1-2 batches/sec/worker, so the per-batch runs lock is not contention.
     let missing_body = batch.windows.iter().any(|w| w.body_hdr_histogram.is_none());
-    let (monitor, live_basis, member) = {
+    let (monitor, live_basis, member, live_snapshot) = {
         let g = state.runs.lock().await;
         match g.get(&batch.run_id) {
             Some(rw) => {
                 let basis = LatencyBasis::from_wire(rw.base.profile.latency_basis);
                 let member = rw.workers.contains_key(&batch.worker_id);
+                let snap = rw.base.failure_fields.clone();
                 if missing_body && basis == LatencyBasis::Body {
-                    (None, Some(basis), member)
+                    (None, Some(basis), member, snap)
                 } else {
                     // First batch from this run's workers = the engine flusher produced
                     // output = not hung at startup. Cancel first_load (idempotent — no-op
                     // after the first).
                     rw.first_load.cancel();
-                    (rw.monitor.clone(), Some(basis), member)
+                    (rw.monitor.clone(), Some(basis), member, snap)
                 }
             }
-            None => (None, None, false),
+            None => (None, None, false, None),
         }
     };
     if missing_body {
@@ -3614,6 +3671,26 @@ async fn ingest_metrics(
         }
     }
     let mut reject_tally = WindowRejectTally::default();
+    let mut field_tally = FieldRejectTally::default();
+    // 실패 응답 칸: 부하기가 칸을 실었을 때만 스냅샷을 찾는다(메모리 표 → 없으면 DB 한 번).
+    let sent_fields = batch.windows.iter().any(|w| w.failure_fields.is_some())
+        || !batch.failure_field_values.is_empty();
+    let snapshot: Option<Arc<crate::failure_fields::FailureFieldsSnapshot>> = if !sent_fields {
+        None
+    } else if live_basis.is_some() {
+        live_snapshot
+    } else {
+        match crate::store::metrics::stored_failure_fields_snapshot(&state.db, &batch.run_id).await
+        {
+            Ok(text) => text
+                .and_then(|t| crate::failure_fields::FailureFieldsSnapshot::from_json(&t))
+                .map(Arc::new),
+            Err(e) => {
+                warn!(run_id = %batch.run_id, error = %e, "failure fields snapshot read failed; storing without failure fields");
+                None
+            }
+        }
+    };
     let rows: Vec<crate::store::metrics::MetricRow> = batch
         .windows
         .iter()
@@ -3621,6 +3698,7 @@ async fn ingest_metrics(
             let status_json =
                 serde_json::to_string(&w.status_counts).unwrap_or_else(|_| "{}".to_string());
             crate::store::metrics::MetricRow {
+                failure_fields: window_failure_fields(snapshot.as_deref(), w, &mut field_tally),
                 run_id: batch.run_id.clone(),
                 ts_second: w.ts_second,
                 step_id: w.step_id.clone(),
@@ -3643,6 +3721,16 @@ async fn ingest_metrics(
         })
         .collect();
     reject_tally.warn_all(&batch.run_id, &batch.worker_id);
+    let (value_rows, dropped_values) = match snapshot.as_deref() {
+        Some(snap) => crate::failure_fields::sanitize_values(
+            snap,
+            &batch.run_id,
+            &batch.worker_id,
+            &batch.failure_field_values,
+        ),
+        None => (Vec::new(), batch.failure_field_values.len()),
+    };
+    field_tally.warn_all(&batch.run_id, &batch.worker_id, dropped_values);
     let body_rows: Vec<crate::store::metrics::BodyMetricRow> = batch
         .windows
         .iter()
@@ -3660,7 +3748,8 @@ async fn ingest_metrics(
         })
         .collect();
     if let Err(e) =
-        crate::store::metrics::insert_batch_with_body(&state.db, &rows, &body_rows).await
+        crate::store::metrics::insert_batch_with_fields(&state.db, &rows, &body_rows, &value_rows)
+            .await
     {
         warn!(run_id = %batch.run_id, error = %e, "failed to insert metric batch");
         // 「그 초까지 다 보냈다」는 신호를 더는 믿을 수 없다 → 이 run은 지금 방식으로.
@@ -4213,6 +4302,7 @@ mod tests {
             .map(|o| {
                 let slow = o < 15;
                 crate::store::metrics::MetricRow {
+                    failure_fields: None,
                     failure_kinds: None,
                     failed_hdr_histogram: None,
                     run_id: run_id.clone(),
@@ -4323,6 +4413,7 @@ mod tests {
         .id;
         let rows: Vec<crate::store::metrics::MetricRow> = (0..3)
             .map(|o| crate::store::metrics::MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 run_id: run_id.clone(),
                 ts_second: 1_700_000_000 + o,
@@ -12187,5 +12278,218 @@ mod tests {
             old_worker_failure_fields_message(&["w1".to_string()]),
             format!("부하기 w1이(가){TAIL}")
         );
+    }
+
+    // ---- 실패 응답 칸 받기·거르기·저장(B1 R4) ----
+
+    fn ff_window(ts: i64, error_count: u64, f: Option<pb::FailureFields>) -> pb::MetricWindow {
+        pb::MetricWindow {
+            failure_kinds: None,
+            ts_second: ts,
+            step_id: "S1".to_string(),
+            count: error_count.max(1),
+            error_count,
+            hdr_histogram: vec![1],
+            status_counts: Default::default(),
+            failed_hdr_histogram: None,
+            body_hdr_histogram: None,
+            body_failed_hdr_histogram: None,
+            failure_fields: f,
+        }
+    }
+
+    fn ff_code(id: u32, count: u64) -> pb::FailureCode {
+        pb::FailureCode {
+            code_id: id,
+            count,
+            message: None,
+            varies: false,
+        }
+    }
+
+    fn ff_val(id: u32, text: &str) -> pb::FailureFieldValue {
+        pb::FailureFieldValue {
+            step_id: "S1".to_string(),
+            slot: 0,
+            id,
+            text: text.to_string(),
+            truncated: false,
+        }
+    }
+
+    fn ff_batch(
+        run_id: &str,
+        windows: Vec<pb::MetricWindow>,
+        values: Vec<pb::FailureFieldValue>,
+    ) -> pb::MetricBatch {
+        pb::MetricBatch {
+            run_id: run_id.to_string(),
+            worker_id: "w0".to_string(),
+            windows,
+            failure_field_values: values,
+            ..Default::default()
+        }
+    }
+
+    async fn stored_cells(db: &Db, run_id: &str) -> Vec<(i64, Option<Vec<u8>>)> {
+        sqlx::query_as(
+            "SELECT ts_second, failure_fields FROM run_metrics WHERE run_id = ? ORDER BY ts_second",
+        )
+        .bind(run_id)
+        .fetch_all(db)
+        .await
+        .unwrap()
+    }
+
+    async fn stored_values(db: &Db, run_id: &str) -> Vec<(i64, String, bool)> {
+        sqlx::query_as(
+            "SELECT id, text, truncated FROM run_failure_field_values WHERE run_id = ? ORDER BY id",
+        )
+        .bind(run_id)
+        .fetch_all(db)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ingest_stores_fields_and_values() {
+        use prost::Message;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = failure_fields_run(&db, true).await; // K=7, L=9
+        let good = pb::FailureFields {
+            codes: vec![ff_code(0, 2), ff_code(6, 1)],
+            other: 1,
+            ..Default::default()
+        };
+        let bad = pb::FailureFields {
+            codes: vec![ff_code(7, 4)], // id >= K
+            ..Default::default()
+        };
+        let batch = ff_batch(
+            &run_id,
+            vec![
+                ff_window(10, 4, Some(good.clone())),
+                ff_window(11, 4, Some(bad)),
+                ff_window(12, 0, None),
+            ],
+            vec![
+                ff_val(0, "E1"),
+                ff_val(6, "0123456789ABC"), // L=9로 다시 잘림
+                ff_val(7, "넘침"),          // id == K는 버림
+            ],
+        );
+        ingest_metrics(&coord, &batch).await;
+        let cells = stored_cells(&db, &run_id).await;
+        assert_eq!(cells.len(), 3, "다른 칸은 그대로 저장");
+        assert_eq!(
+            pb::FailureFields::decode(cells[0].1.as_deref().unwrap()).unwrap(),
+            good
+        );
+        assert_eq!(cells[1].1, None, "거른 창은 NULL");
+        assert_eq!(cells[2].1, None);
+        assert_eq!(
+            stored_values(&db, &run_id).await,
+            vec![
+                (0, "E1".to_string(), false),
+                (6, "012345678".to_string(), true)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ingest_without_snapshot_drops_fields() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = failure_fields_run(&db, false).await;
+        let f = pb::FailureFields {
+            codes: vec![ff_code(0, 1)],
+            ..Default::default()
+        };
+        let batch = ff_batch(
+            &run_id,
+            vec![ff_window(10, 1, Some(f))],
+            vec![ff_val(0, "E")],
+        );
+        ingest_metrics(&coord, &batch).await;
+        assert_eq!(stored_cells(&db, &run_id).await, vec![(10, None)]);
+        assert!(stored_values(&db, &run_id).await.is_empty());
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_metrics WHERE run_id = ?")
+            .bind(&run_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 1, "다른 칸은 저장");
+    }
+
+    #[tokio::test]
+    async fn late_values_after_run_left_memory_are_stored() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await; // 메모리 표에 없다
+        sqlx::query("UPDATE runs SET failure_fields_snapshot = ? WHERE id = ?")
+            .bind(ff_snapshot().to_json())
+            .bind(&run_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        // 사전 항목만 든 배치(창 없음).
+        let batch = ff_batch(&run_id, vec![], vec![ff_val(2, "늦음"), ff_val(9, "버림")]);
+        ingest_metrics(&coord, &batch).await;
+        assert_eq!(
+            stored_values(&db, &run_id).await,
+            vec![(2, "늦음".to_string(), false)]
+        );
+        // 창도 DB 스냅샷으로 거른다.
+        let f = pb::FailureFields {
+            codes: vec![ff_code(2, 1)],
+            ..Default::default()
+        };
+        let batch = ff_batch(&run_id, vec![ff_window(10, 1, Some(f))], vec![]);
+        ingest_metrics(&coord, &batch).await;
+        assert!(stored_cells(&db, &run_id).await[0].1.is_some());
+    }
+
+    #[tokio::test]
+    async fn warn_has_no_value_text() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
+            type Writer = Buf;
+            fn make_writer(&'a self) -> Buf {
+                self.clone()
+            }
+        }
+        let buf = Buf::default();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(buf.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let _g = tracing::subscriber::set_default(sub);
+        // 다른 테스트가 먼저 이 경고 자리를 「구독자 없음」으로 굳혔을 수 있다 — 관심 캐시를 다시 만든다.
+        tracing::callsite::rebuild_interest_cache();
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = failure_fields_run(&db, true).await;
+        let bad = pb::FailureFields {
+            codes: vec![ff_code(0, 1)],
+            ..Default::default()
+        };
+        let mut v = ff_val(0, "SECRET-VALUE");
+        v.step_id = "SECRET-STEP".to_string();
+        let batch = ff_batch(&run_id, vec![ff_window(10, 9, Some(bad))], vec![v]);
+        ingest_metrics(&coord, &batch).await;
+        let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("sum_mismatch"), "{text}");
+        assert!(text.contains("failure field"), "{text}");
+        assert!(!text.contains("SECRET"), "{text}");
     }
 }

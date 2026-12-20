@@ -18,6 +18,31 @@ pub struct MetricRow {
     pub failed_hdr_histogram: Option<Vec<u8>>,
     /// None = 옛 부하기·걸러진 창(기록 없음), Some = JSON 객체 글자(빈 맵 `{}` = 실패 없음).
     pub failure_kinds: Option<String>,
+    /// 거른 `FailureFields`의 prost 바이트. None = 칸 없는 스텝·실패 없는 창·옛 부하기·걸러진 창.
+    /// (`WindowWithHdr`에는 두지 않는다 — 읽기는 `failure_field_cells` 스트림으로만.)
+    pub failure_fields: Option<Vec<u8>>,
+}
+
+/// 값 사전 한 줄 — 부하기가 처음 본 값에 붙인 번호와 글자. 열쇠 `(run_id, step_id, worker_id, slot, id)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureValueRow {
+    pub run_id: String,
+    pub worker_id: String,
+    pub step_id: String,
+    pub slot: i64,
+    pub id: i64,
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// `failure_field_cells`가 흘려 주는 창 한 칸.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldCellRow {
+    pub ts_second: i64,
+    pub step_id: String,
+    pub worker_id: String,
+    pub error_count: i64,
+    pub failure_fields: Option<Vec<u8>>,
 }
 
 /// 창마다 한 행 — `run_metrics`와 같은 열쇠. 본문까지 응답 시간 분포(와이어 `body_hdr_histogram`).
@@ -40,7 +65,18 @@ pub async fn insert_batch_with_body(
     rows: &[MetricRow],
     body_rows: &[BodyMetricRow],
 ) -> sqlx::Result<()> {
-    if rows.is_empty() && body_rows.is_empty() {
+    insert_batch_with_fields(db, rows, body_rows, &[]).await
+}
+
+/// `insert_batch_with_body` + 값 사전 항목 — 창과 사전은 한 트랜잭션(둘 중 하나만 남지 않는다).
+/// 사전 항목만 든 배치(창 없음)도 저장한다.
+pub async fn insert_batch_with_fields(
+    db: &Db,
+    rows: &[MetricRow],
+    body_rows: &[BodyMetricRow],
+    values: &[FailureValueRow],
+) -> sqlx::Result<()> {
+    if rows.is_empty() && body_rows.is_empty() && values.is_empty() {
         return Ok(());
     }
     // Each window is a complete per-second snapshot emitted once per worker. A duplicate
@@ -52,8 +88,8 @@ pub async fn insert_batch_with_body(
     let mut tx = db.begin().await?;
     for r in rows {
         sqlx::query(
-            "INSERT INTO run_metrics(run_id,ts_second,step_id,worker_id,count,error_count,hdr_histogram,status_counts,failed_hdr_histogram,failure_kinds) \
-             VALUES(?,?,?,?,?,?,?,?,?,?) \
+            "INSERT INTO run_metrics(run_id,ts_second,step_id,worker_id,count,error_count,hdr_histogram,status_counts,failed_hdr_histogram,failure_kinds,failure_fields) \
+             VALUES(?,?,?,?,?,?,?,?,?,?,?) \
              ON CONFLICT(run_id,ts_second,step_id,worker_id) DO NOTHING",
         )
         .bind(&r.run_id)
@@ -66,6 +102,7 @@ pub async fn insert_batch_with_body(
         .bind(&r.status_counts)
         .bind(r.failed_hdr_histogram.as_deref())
         .bind(r.failure_kinds.as_deref())
+        .bind(r.failure_fields.as_deref())
         .execute(&mut *tx)
         .await?;
     }
@@ -84,7 +121,93 @@ pub async fn insert_batch_with_body(
         .execute(&mut *tx)
         .await?;
     }
+    for v in values {
+        // 같은 열쇠는 부하기가 다시 보낸 같은 값(at-least-once)이라 처음 것을 둔다.
+        sqlx::query(
+            "INSERT OR IGNORE INTO run_failure_field_values(run_id,worker_id,step_id,slot,id,text,truncated) \
+             VALUES(?,?,?,?,?,?,?)",
+        )
+        .bind(&v.run_id)
+        .bind(&v.worker_id)
+        .bind(&v.step_id)
+        .bind(v.slot)
+        .bind(v.id)
+        .bind(&v.text)
+        .bind(v.truncated)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await
+}
+
+/// 창 칸을 `(ts_second, step_id, worker_id)` 순으로 한 행씩 흘려 보낸다 — 행을 쌓지 않는다
+/// (칸이 run 길이 × 스텝 수만큼 있어 `fetch_all`이면 한꺼번에 메모리에 오른다).
+/// `range` = `[lo, hi)`(초). 호출자는 스냅샷이 있을 때만 부른다.
+pub fn failure_field_cells<'a>(
+    db: &'a Db,
+    run_id: &'a str,
+    range: Option<(i64, i64)>,
+) -> impl futures::Stream<Item = sqlx::Result<FieldCellRow>> + 'a {
+    use futures::StreamExt;
+    let sql = if range.is_some() {
+        "SELECT ts_second, step_id, worker_id, error_count, failure_fields FROM run_metrics \
+         WHERE run_id = ? AND ts_second >= ? AND ts_second < ? \
+         ORDER BY ts_second, step_id, worker_id"
+    } else {
+        "SELECT ts_second, step_id, worker_id, error_count, failure_fields FROM run_metrics \
+         WHERE run_id = ? ORDER BY ts_second, step_id, worker_id"
+    };
+    let mut q = sqlx::query(sql).bind(run_id);
+    if let Some((lo, hi)) = range {
+        q = q.bind(lo).bind(hi);
+    }
+    q.fetch(db).map(|r| {
+        r.map(|row| FieldCellRow {
+            ts_second: row.get("ts_second"),
+            step_id: row.get("step_id"),
+            worker_id: row.get("worker_id"),
+            error_count: row.get("error_count"),
+            failure_fields: row.get("failure_fields"),
+        })
+    })
+}
+
+/// 한 스텝의 값 사전 전부(두 슬롯) — `worker_id, slot, id` 순.
+pub async fn failure_values_for_step(
+    db: &Db,
+    run_id: &str,
+    step_id: &str,
+) -> sqlx::Result<Vec<FailureValueRow>> {
+    let rows = sqlx::query(
+        "SELECT run_id, worker_id, step_id, slot, id, text, truncated FROM run_failure_field_values \
+         WHERE run_id = ? AND step_id = ? ORDER BY worker_id, slot, id",
+    )
+    .bind(run_id)
+    .bind(step_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| FailureValueRow {
+            run_id: r.get("run_id"),
+            worker_id: r.get("worker_id"),
+            step_id: r.get("step_id"),
+            slot: r.get("slot"),
+            id: r.get("id"),
+            text: r.get("text"),
+            truncated: r.get("truncated"),
+        })
+        .collect())
+}
+
+/// 메모리 표를 떠난 run의 스냅샷 글자. `Ok(None)` = run 행이 없거나 스냅샷 NULL.
+pub async fn stored_failure_fields_snapshot(db: &Db, run_id: &str) -> sqlx::Result<Option<String>> {
+    let v: Option<Option<String>> =
+        sqlx::query_scalar("SELECT failure_fields_snapshot FROM runs WHERE id = ?")
+            .bind(run_id)
+            .fetch_optional(db)
+            .await?;
+    Ok(v.flatten())
 }
 
 #[derive(Debug, Serialize)]
@@ -746,6 +869,7 @@ mod tests {
             .unwrap();
         }
         let row = |run: &str| MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             run_id: run.into(),
             ts_second: 100,
@@ -791,6 +915,7 @@ mod tests {
         .await
         .unwrap();
         let mk = |step: &str, fk: Option<&str>| MetricRow {
+            failure_fields: None,
             run_id: "R-k".into(),
             ts_second: 100,
             step_id: step.into(),
@@ -875,6 +1000,7 @@ mod tests {
         .unwrap();
 
         let mk = |step: &str, failed: Option<Vec<u8>>| MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             run_id: "R-f".into(),
             ts_second: 100,
@@ -946,6 +1072,7 @@ mod tests {
             .unwrap();
         }
         let mk = |run: &str, ts: i64, worker: &str, step: &str, count: i64| MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             run_id: run.into(),
             ts_second: ts,
@@ -1029,6 +1156,7 @@ mod tests {
         // 3) Insert two metric windows out of order (verify ORDER BY).
         let rows = vec![
             MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R1".into(),
@@ -1041,6 +1169,7 @@ mod tests {
                 status_counts: r#"{"200":5}"#.into(),
             },
             MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R1".into(),
@@ -1111,6 +1240,7 @@ mod tests {
 
         // First insert: count=5, error_count=0
         let first = vec![MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: "R-idem".into(),
@@ -1126,6 +1256,7 @@ mod tests {
 
         // Duplicate resend (same key, different payload — simulates at-least-once gRPC resend)
         let second = vec![MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: "R-idem".into(),
@@ -1215,6 +1346,7 @@ mod tests {
         // rows must survive.
         let rows = vec![
             MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
@@ -1227,6 +1359,7 @@ mod tests {
                 status_counts: r#"{"200":5}"#.into(),
             },
             MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
@@ -1249,6 +1382,7 @@ mod tests {
 
         // Same worker_id resend (same key, different payload) -> keep-first per worker.
         let resend = vec![MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             failed_hdr_histogram: None,
             run_id: "R".into(),
@@ -1303,6 +1437,7 @@ mod tests {
         // Two workers, same (ts_second=1, step_id="s"); plus a distinct window.
         let rows = vec![
             MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
@@ -1315,6 +1450,7 @@ mod tests {
                 status_counts: r#"{"200":5}"#.into(),
             },
             MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
@@ -1327,6 +1463,7 @@ mod tests {
                 status_counts: r#"{"200":1,"500":2}"#.into(),
             },
             MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 failed_hdr_histogram: None,
                 run_id: "R".into(),
@@ -1575,6 +1712,7 @@ mod tests {
             &db,
             &[
                 MetricRow {
+                    failure_fields: None,
                     failure_kinds: None,
                     failed_hdr_histogram: None,
                     run_id: "RUN_R".into(),
@@ -1587,6 +1725,7 @@ mod tests {
                     status_counts: "{}".into(),
                 },
                 MetricRow {
+                    failure_fields: None,
                     failure_kinds: None,
                     failed_hdr_histogram: None,
                     run_id: "RUN_R".into(),
@@ -1599,6 +1738,7 @@ mod tests {
                     status_counts: "{}".into(),
                 },
                 MetricRow {
+                    failure_fields: None,
                     failure_kinds: None,
                     failed_hdr_histogram: None,
                     run_id: "RUN_T".into(),
@@ -1797,6 +1937,7 @@ mod tests {
 
     fn hdr_mk(run: &str, ts: i64) -> MetricRow {
         MetricRow {
+            failure_fields: None,
             failure_kinds: None,
             run_id: run.into(),
             ts_second: ts,
@@ -1961,5 +2102,152 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(n, 6);
+    }
+
+    fn frow(run: &str, ts: i64, step: &str, worker: &str, ff: Option<Vec<u8>>) -> MetricRow {
+        MetricRow {
+            run_id: run.into(),
+            ts_second: ts,
+            step_id: step.into(),
+            worker_id: worker.into(),
+            count: 1,
+            error_count: 1,
+            hdr_histogram: vec![9],
+            status_counts: "{}".into(),
+            failed_hdr_histogram: None,
+            failure_kinds: None,
+            failure_fields: ff,
+        }
+    }
+
+    fn fval(run: &str, step: &str, id: i64, text: &str) -> FailureValueRow {
+        FailureValueRow {
+            run_id: run.into(),
+            worker_id: "w0".into(),
+            step_id: step.into(),
+            slot: 0,
+            id,
+            text: text.into(),
+            truncated: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn insert_and_stream_failure_fields() {
+        use futures::StreamExt;
+        let db = pool().await;
+        seed_run_row(&db, "R").await;
+        seed_run_row(&db, "Q").await;
+        insert_batch_with_fields(
+            &db,
+            &[
+                frow("R", 12, "b", "w1", None),
+                frow("R", 10, "b", "w0", Some(vec![1, 2])),
+                frow("R", 10, "a", "w0", Some(vec![3])),
+                frow("R", 11, "a", "w0", Some(vec![4])),
+                frow("R", 13, "a", "w0", Some(vec![5])),
+                frow("Q", 10, "a", "w0", Some(vec![6])),
+            ],
+            &[],
+            &[],
+        )
+        .await
+        .unwrap();
+        let all: Vec<FieldCellRow> = failure_field_cells(&db, "R", None)
+            .map(|r| r.unwrap())
+            .collect()
+            .await;
+        let key = |c: &FieldCellRow| (c.ts_second, c.step_id.clone(), c.worker_id.clone());
+        assert_eq!(
+            all.iter().map(key).collect::<Vec<_>>(),
+            vec![
+                (10, "a".to_string(), "w0".to_string()),
+                (10, "b".to_string(), "w0".to_string()),
+                (11, "a".to_string(), "w0".to_string()),
+                (12, "b".to_string(), "w1".to_string()),
+                (13, "a".to_string(), "w0".to_string()),
+            ]
+        );
+        assert_eq!(all[1].failure_fields, Some(vec![1, 2]));
+        assert_eq!(all[3].failure_fields, None);
+        assert_eq!(all[0].error_count, 1);
+        let ranged: Vec<i64> = failure_field_cells(&db, "R", Some((11, 13)))
+            .map(|r| r.unwrap().ts_second)
+            .collect()
+            .await;
+        assert_eq!(ranged, vec![11, 12]);
+    }
+
+    #[tokio::test]
+    async fn values_insert_or_ignore_first_wins() {
+        let db = pool().await;
+        seed_run_row(&db, "R").await;
+        insert_batch_with_fields(&db, &[], &[], &[fval("R", "s", 0, "첫째")])
+            .await
+            .unwrap();
+        insert_batch_with_fields(
+            &db,
+            &[],
+            &[],
+            &[fval("R", "s", 0, "둘째"), fval("R", "s", 1, "다른 번호")],
+        )
+        .await
+        .unwrap();
+        let got = failure_values_for_step(&db, "R", "s").await.unwrap();
+        assert_eq!(
+            got.iter()
+                .map(|v| (v.id, v.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(0, "첫째"), (1, "다른 번호")],
+            "값만 든 배치도 저장되고, 같은 열쇠는 처음 것"
+        );
+    }
+
+    #[tokio::test]
+    async fn values_and_windows_same_transaction() {
+        let db = pool().await;
+        seed_run_row(&db, "R").await;
+        sqlx::query("DROP TABLE run_failure_field_values")
+            .execute(&db)
+            .await
+            .unwrap();
+        let r = insert_batch_with_fields(
+            &db,
+            &[frow("R", 10, "a", "w0", Some(vec![1]))],
+            &[],
+            &[fval("R", "a", 0, "x")],
+        )
+        .await;
+        assert!(r.is_err());
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM run_metrics WHERE run_id = 'R'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0, "사전 쓰기가 실패하면 창 행도 남지 않는다");
+    }
+
+    #[tokio::test]
+    async fn stored_snapshot_reads_text_or_none() {
+        let db = pool().await;
+        seed_run_row(&db, "R").await;
+        assert_eq!(
+            stored_failure_fields_snapshot(&db, "R").await.unwrap(),
+            None
+        );
+        sqlx::query("UPDATE runs SET failure_fields_snapshot = '{\"a\":1}' WHERE id = 'R'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_failure_fields_snapshot(&db, "R")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("{\"a\":1}")
+        );
+        assert_eq!(
+            stored_failure_fields_snapshot(&db, "nope").await.unwrap(),
+            None
+        );
     }
 }

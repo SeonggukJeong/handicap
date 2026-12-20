@@ -1439,7 +1439,8 @@ fn setup_internal_error() -> ApiError {
 /// 준비를 나눠 쓰는 run이면 준비 스텝과 그 데이터를 배정에서 빼 `Launch.setup`에 담는다 —
 /// 시나리오를 읽거나 다시 쓰지 못하면 준비가 든 원본을 보내지 않고 오류다(그 밖의 run은 늘 `Ok`).
 /// `parsed`는 `scenario_yaml`을 읽은 것 — 부하기로 가는 스텝에 본문 검사 줄이 있는지 정한다.
-// 호출처가 `spawn_run` 한 곳(+단위 테스트)이고 인자는 서로 독립한 입력이라 묶음 구조체를 만들지 않는다.
+// 인자가 많은 까닭: run 행에 적는 실패 응답 칸 스냅샷과 배정에 싣는 것은 같은 값이어야 해서 호출처가
+// 한 번 만들어 넘긴다 — 안에서 설정을 다시 읽으면 그 사이 설정 PUT과 어긋날 수 있다.
 #[allow(clippy::too_many_arguments)]
 fn build_launch(
     state: &AppState,

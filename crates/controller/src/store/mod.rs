@@ -155,9 +155,10 @@ async fn ensure_runs_latency_rule(db: &Db) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// migration 0037 (Rust-guarded): 실패 응답 칸. 이 단계는 `runs.failure_fields_snapshot`(nullable TEXT —
-/// run 생성 때 고정한 상한·칸 스냅샷 JSON, NULL = 칸 없음·옛 run)만 더한다. 창 칸 BLOB·값 사전 표는 같은
-/// 가드에 이어 붙는다. ADD COLUMN은 SQLite에서 멱등이 아니므로 pragma로 가드.
+/// migration 0037 (Rust-guarded): 실패 응답 칸. `runs.failure_fields_snapshot`(nullable TEXT — run 생성 때
+/// 고정한 상한·칸 스냅샷 JSON, NULL = 칸 없음·옛 run) · `run_metrics.failure_fields`(nullable BLOB — 거른
+/// 창 칸, NULL = 칸 없음·실패 없음·옛 부하기·걸러진 창) · 표 `run_failure_field_values`(값 사전).
+/// ADD COLUMN은 SQLite에서 멱등이 아니므로 pragma로 가드; 표는 `CREATE TABLE IF NOT EXISTS`.
 async fn ensure_failure_fields(db: &Db) -> anyhow::Result<()> {
     let has: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'failure_fields_snapshot'",
@@ -169,6 +170,24 @@ async fn ensure_failure_fields(db: &Db) -> anyhow::Result<()> {
             .execute(db)
             .await?;
     }
+    let has: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('run_metrics') WHERE name = 'failure_fields'",
+    )
+    .fetch_one(db)
+    .await?;
+    if has == 0 {
+        sqlx::query("ALTER TABLE run_metrics ADD COLUMN failure_fields BLOB")
+            .execute(db)
+            .await?;
+    }
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS run_failure_field_values(\
+         run_id TEXT NOT NULL, worker_id TEXT NOT NULL, step_id TEXT NOT NULL, \
+         slot INTEGER NOT NULL, id INTEGER NOT NULL, text TEXT NOT NULL, truncated INTEGER NOT NULL, \
+         PRIMARY KEY(run_id, step_id, worker_id, slot, id))",
+    )
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -1170,5 +1189,33 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(v, None, "옛 줄은 NULL");
+        // 창 칸 열과 값 사전 표 — 두 번 불러도 열 하나·표 하나, 옛 창 행은 NULL.
+        let n_col: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('run_metrics') WHERE name = 'failure_fields'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n_col, 1);
+        let n_tab: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='run_failure_field_values'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n_tab, 1);
+        sqlx::query(
+            "INSERT INTO run_metrics(run_id,ts_second,step_id,count,error_count,hdr_histogram,status_counts) \
+             VALUES('R1',1,'S',1,0,x'00','{}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let w: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT failure_fields FROM run_metrics WHERE run_id='R1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(w, None, "옛 창 행은 NULL");
     }
 }

@@ -267,6 +267,7 @@ fn basis_peak(rt: &tokio::runtime::Runtime, secs: i64) -> usize {
         let metric: Vec<MetricRow> = rows
             .iter()
             .map(|r| MetricRow {
+                failure_fields: None,
                 failure_kinds: None,
                 run_id: run.id.clone(),
                 ts_second: r.ts_second,
