@@ -963,6 +963,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         }
     }
 
@@ -1096,6 +1097,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         }
     }
 
@@ -1163,6 +1165,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1230,6 +1233,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1286,6 +1290,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1330,6 +1335,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let mut vars = BTreeMap::new();
         vars.insert("username".to_string(), "alice".to_string());
@@ -1379,6 +1385,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let mut vars = BTreeMap::new();
         vars.insert("username".to_string(), "alice".to_string());
@@ -1418,6 +1425,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1453,6 +1461,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1501,6 +1510,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1549,6 +1559,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1595,6 +1606,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1935,6 +1947,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -1993,6 +2006,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -2033,6 +2047,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -2069,6 +2084,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -2111,6 +2127,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -2177,6 +2194,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();
@@ -2218,6 +2236,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let vars = BTreeMap::new();
         let env = empty_env();

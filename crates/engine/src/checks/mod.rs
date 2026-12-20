@@ -396,6 +396,22 @@ fn value_len_ok(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 본문 검사·실패 응답 칸이 같이 쓰는 JSON 경로 검사·컴파일. `Err` = 사유 글.
+pub(crate) fn compile_check_path(p: &str) -> Result<serde_json_path::JsonPath, String> {
+    let n = p.chars().count();
+    if n == 0 || n > MAX_CHECK_PATH_CHARS {
+        return Err(format!("JSON 경로는 1–{MAX_CHECK_PATH_CHARS}자여야 합니다"));
+    }
+    // 허용 문법(글자 한 번 훑기)을 먼저 본다 — serde_json_path 파서는 중첩 필터에 겹마다
+    // 시간이 두 배로 들어(500자 안에서 몇 시간) 허용 문법 밖 경로는 파싱하지 않는다.
+    if !crate::extract::jsonpath_is_simple(p) {
+        return Err(
+            "이 JSON 경로 문법은 쓸 수 없습니다(필터·여러 선택·`..` 두 번 이상)".to_string(),
+        );
+    }
+    serde_json_path::JsonPath::parse(p).map_err(|_| "JSON 경로를 읽을 수 없습니다".to_string())
+}
+
 /// 검사 줄 하나를 검사하고 준비한다. `Err` = 사유 글(R9).
 fn prepare(spec: &BodyCheckSpec) -> Result<Prepared, String> {
     let op = spec.op;
@@ -408,23 +424,7 @@ fn prepare(spec: &BodyCheckSpec) -> Result<Prepared, String> {
     }
     let path = match &spec.path {
         None => None,
-        Some(p) => {
-            let n = p.chars().count();
-            if n == 0 || n > MAX_CHECK_PATH_CHARS {
-                return Err(format!("JSON 경로는 1–{MAX_CHECK_PATH_CHARS}자여야 합니다"));
-            }
-            // 허용 문법(글자 한 번 훑기)을 먼저 본다 — serde_json_path 파서는 중첩 필터에 겹마다
-            // 시간이 두 배로 들어(500자 안에서 몇 시간) 허용 문법 밖 경로는 파싱하지 않는다.
-            if !crate::extract::jsonpath_is_simple(p) {
-                return Err(
-                    "이 JSON 경로 문법은 쓸 수 없습니다(필터·여러 선택·`..` 두 번 이상)"
-                        .to_string(),
-                );
-            }
-            let parsed = serde_json_path::JsonPath::parse(p)
-                .map_err(|_| "JSON 경로를 읽을 수 없습니다".to_string())?;
-            Some(parsed)
-        }
+        Some(p) => Some(compile_check_path(p)?),
     };
     let kind = op.value_kind();
     match (kind, &spec.value) {
@@ -529,6 +529,7 @@ fn prepare_http(step: &HttpStep) -> Result<(), EngineError> {
             .prepared()
             .map_err(|reason| invalid_line(step, n, reason))?;
     }
+    crate::failure_fields::prepare_http_fields(step)?;
     Ok(())
 }
 

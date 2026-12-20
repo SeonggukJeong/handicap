@@ -58,6 +58,7 @@ async fn quiet_cookie_log_keeps_cookie_values_out_of_debug_logs() {
         timeout_seconds: None,
         think_time: None,
         response_charset: None,
+        failure_fields: None,
     };
     let vars: BTreeMap<String, String> = BTreeMap::new();
     let env: BTreeMap<String, String> = BTreeMap::new();

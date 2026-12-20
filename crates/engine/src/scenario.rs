@@ -126,6 +126,9 @@ pub struct HttpStep {
     /// (`charset` 모듈). 본문 검사·미리 실행 화면에만 쓰이고 값 추출은 바뀌지 않는다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_charset: Option<crate::charset::ResponseCharset>,
+    /// 실패한 응답 본문에서 고를 칸(코드·메시지 JSON 경로). 없으면 모으지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_fields: Option<crate::failure_fields::FailureFields>,
 }
 
 impl HttpStep {
@@ -796,6 +799,7 @@ impl Scenario {
     pub fn from_yaml(s: &str) -> Result<Self> {
         let sc: Scenario = serde_yaml::from_str(s)?;
         crate::checks::prepare_scenario_steps(&[sc.setup_steps(), &sc.steps])?;
+        crate::failure_fields::reject_setup_failure_fields(sc.setup_steps())?;
         Ok(sc)
     }
 
@@ -1822,6 +1826,7 @@ steps:
                 timeout_seconds: None,
                 think_time: None,
                 response_charset: None,
+                failure_fields: None,
             })],
         };
         assert_eq!(b.output_var_names(), vec!["id", "code"]);
@@ -1851,6 +1856,7 @@ steps:
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         })
     }
 

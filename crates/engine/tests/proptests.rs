@@ -12,6 +12,7 @@ use handicap_engine::scenario::{
     Extract, HttpMethod, HttpStep, IfStep, LoopStep, Request, StatusExpect, Step,
 };
 use handicap_engine::template::{TemplateContext, render};
+use handicap_engine::{FailureFields, FailureFieldsSpec, FieldSource};
 use handicap_engine::{
     GenSpec, RandomIntGen, RandomStringGen, Refresh, Scenario, VarDecl, evaluate_extracts,
 };
@@ -119,9 +120,31 @@ fn arb_http_step() -> impl Strategy<Value = HttpStep> {
             Just(Some(ResponseCharset::Utf8)),
             Just(Some(ResponseCharset::EucKr))
         ],
+        prop_oneof![
+            Just(None),
+            Just(Some(FailureFields::new(FailureFieldsSpec {
+                code: FieldSource::JsonPath("$.code".into()),
+                message: None,
+            }))),
+            Just(Some(FailureFields::new(FailureFieldsSpec {
+                code: FieldSource::JsonPath("$.code".into()),
+                message: Some(FieldSource::JsonPath("$.result.message".into())),
+            })))
+        ],
     )
         .prop_map(
-            |(id, name, method, url, headers, body, assert, extract, response_charset)| HttpStep {
+            |(
+                id,
+                name,
+                method,
+                url,
+                headers,
+                body,
+                assert,
+                extract,
+                response_charset,
+                failure_fields,
+            )| HttpStep {
                 id,
                 name,
                 request: Request {
@@ -136,6 +159,7 @@ fn arb_http_step() -> impl Strategy<Value = HttpStep> {
                 timeout_seconds: None,
                 think_time: None,
                 response_charset,
+                failure_fields,
             },
         )
 }

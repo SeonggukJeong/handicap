@@ -1883,6 +1883,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         };
         let mut extracted = BTreeMap::from([("code".to_string(), "WAIT".to_string())]);
         let mut iter_vars = BTreeMap::from([
@@ -2525,6 +2526,7 @@ mod tests {
             timeout_seconds: None,
             think_time: None,
             response_charset: None,
+            failure_fields: None,
         }
     }
 

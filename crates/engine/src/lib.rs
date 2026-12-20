@@ -10,6 +10,7 @@ pub mod error;
 pub mod error_kind;
 pub mod executor;
 pub mod extract;
+pub mod failure_fields;
 mod flush_progress;
 mod genvars;
 mod iter_vars;
@@ -58,6 +59,10 @@ pub use executor::{
 pub use extract::{
     Filled, ResponseFacts, StrictOutcome, evaluate as evaluate_extracts, evaluate_lenient,
     evaluate_with_defaults, fill_missing_extracts, has_default,
+};
+pub use failure_fields::{
+    FailureFields, FailureFieldsSpec, FieldSource, Slot, collect_failure_fields,
+    steps_have_failure_fields,
 };
 pub use genvars::{
     GenSpec, PICK_ARRAY_MAX_LEN, POSITIONS_MAX_CHARS, PickArrayGen, RandomIntGen, RandomStringGen,

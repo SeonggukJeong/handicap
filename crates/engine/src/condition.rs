@@ -528,6 +528,7 @@ mod tests {
                 timeout_seconds: None,
                 think_time: None,
                 response_charset: None,
+                failure_fields: None,
             })]
         };
         IfStep {
