@@ -24,7 +24,7 @@ pub struct MetricRow {
 }
 
 /// 값 사전 한 줄 — 부하기가 처음 본 값에 붙인 번호와 글자. 열쇠 `(run_id, step_id, worker_id, slot, id)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FailureValueRow {
     pub run_id: String,
     pub worker_id: String,
@@ -33,6 +33,21 @@ pub struct FailureValueRow {
     pub id: i64,
     pub text: String,
     pub truncated: bool,
+}
+
+/// 값 글자는 서버가 돌려준 것이라 로그에 나오면 안 된다 — 글자 수만.
+impl std::fmt::Debug for FailureValueRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FailureValueRow")
+            .field("run_id", &self.run_id)
+            .field("worker_id", &self.worker_id)
+            .field("step_id", &self.step_id)
+            .field("slot", &self.slot)
+            .field("id", &self.id)
+            .field("chars", &self.text.chars().count())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
 }
 
 /// `failure_field_cells`가 흘려 주는 창 한 칸.
@@ -841,6 +856,23 @@ pub async fn requests_by_second(db: &Db, run_id: &str) -> sqlx::Result<Vec<(i64,
 mod tests {
     use super::*;
     use crate::store;
+
+    #[test]
+    fn failure_value_row_debug_has_no_text() {
+        let row = FailureValueRow {
+            run_id: "R1".into(),
+            worker_id: "W1".into(),
+            step_id: "S1".into(),
+            slot: 2,
+            id: 7,
+            text: "비밀응답SECRET".into(),
+            truncated: true,
+        };
+        let dbg = format!("{row:?}");
+        assert!(!dbg.contains("SECRET"), "{dbg}");
+        assert!(!dbg.contains("비밀"), "{dbg}");
+        assert!(dbg.contains("chars: 10"), "{dbg}");
+    }
 
     async fn pool() -> Db {
         store::connect("sqlite::memory:")

@@ -5215,6 +5215,8 @@ mod tests {
             .with_max_level(tracing::Level::WARN)
             .finish();
         let _g = tracing::subscriber::set_default(sub);
+        // 다른 테스트가 먼저 이 경고 자리를 「구독자 없음」으로 굳혔을 수 있다 — 관심 캐시를 다시 만든다.
+        tracing::callsite::rebuild_interest_cache();
         let got = ingest_windows_kinds(vec![
             (5, kv(&[("body_check", 2)])),
             (7, kv(&[("body_check", 1)])),

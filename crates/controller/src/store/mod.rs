@@ -1171,6 +1171,14 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        // 옛 창 행 — 칸을 더하기 전에 만든다.
+        sqlx::query(
+            "INSERT INTO run_metrics(run_id,ts_second,step_id,count,error_count,hdr_histogram,status_counts) \
+             VALUES('R1',1,'S',1,0,x'00','{}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let has = |pool: sqlx::SqlitePool| async move {
             sqlx::query_scalar::<_, i64>(
                 "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'failure_fields_snapshot'",
@@ -1204,13 +1212,6 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(n_tab, 1);
-        sqlx::query(
-            "INSERT INTO run_metrics(run_id,ts_second,step_id,count,error_count,hdr_histogram,status_counts) \
-             VALUES('R1',1,'S',1,0,x'00','{}')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
         let w: Option<Vec<u8>> =
             sqlx::query_scalar("SELECT failure_fields FROM run_metrics WHERE run_id='R1'")
                 .fetch_one(&pool)

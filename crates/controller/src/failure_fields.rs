@@ -330,8 +330,17 @@ mod tests {
     #[test]
     fn sanitize_window_fields_accepts_and_round_trips() {
         let s = snap(4, 10);
-        let f = ff(vec![fcode(0, 2, Some(1)), fcode(3, 1, Some(-1))], 1, 1);
-        match sanitize_window_fields(&s, "A", 5, Some(&f)) {
+        // 메시지 번호 -1(없음)·-2(기록 못 함)는 경계 안.
+        let f = ff(
+            vec![
+                fcode(0, 2, Some(1)),
+                fcode(3, 1, Some(-1)),
+                fcode(2, 1, Some(-2)),
+            ],
+            1,
+            1,
+        );
+        match sanitize_window_fields(&s, "A", 6, Some(&f)) {
             WindowFieldsVerdict::Store(b) => {
                 assert_eq!(pb::FailureFields::decode(b.as_slice()).unwrap(), f)
             }
@@ -361,6 +370,19 @@ mod tests {
         let rej = |step: &str, ec: u64, f: pb::FailureFields| {
             sanitize_window_fields(&s, step, ec, Some(&f))
         };
+        // 코드 합이 넘치는 경우(첫 합산 루프).
+        assert_eq!(
+            rej(
+                "A",
+                0,
+                ff(
+                    vec![fcode(0, u64::MAX, Some(0)), fcode(1, 1, Some(0))],
+                    0,
+                    0
+                )
+            ),
+            NullRejected("overflow")
+        );
         assert_eq!(
             rej(
                 "A",
