@@ -334,6 +334,7 @@ async fn execute_assignment(
         datasets,
         run_clock,
         setup_bundles,
+        assignment.failure_field_limits.as_ref(),
     );
     info!(
         vus = plan.vus,
@@ -830,6 +831,8 @@ fn proto_connect_timeout(p: &pb::Profile) -> Option<std::time::Duration> {
 /// `execute_assignment`에서 추출한 순수 매핑이라 18필드를 단위 테스트로
 /// 잠글 수 있다(추출 전엔 0건이었다). `profile`은 참조 — 호출부가 리터럴
 /// 뒤에서 `profile.ramp_up_seconds`를 로그로 다시 읽기 때문이다.
+// 인자마다 와이어 한 칸에 대응하는 순수 매핑이라 묶음 구조체로 감싸지 않는다.
+#[allow(clippy::too_many_arguments)]
 fn to_run_plan(
     profile: &pb::Profile,
     vu_count: u32,
@@ -838,6 +841,7 @@ fn to_run_plan(
     data_bindings: Vec<Arc<DataSet>>,
     clock: RunClock,
     setup_bundles: Vec<Arc<SetupBundle>>,
+    failure_field_limits: Option<&pb::FailureFieldLimits>,
 ) -> RunPlan {
     RunPlan {
         clock,
@@ -913,7 +917,21 @@ fn to_run_plan(
         },
         // 로딩은 호출부(`execute_assignment`)가 한다 — 비면 지금 동작.
         setup_bundles,
-        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        failure_field_limits: failure_field_limits_from_wire(failure_field_limits),
+    }
+}
+
+/// 할당의 실패 응답 칸 상한 → 엔진 상한. 없으면 기본(100·200). 있으면 1..=1,000으로 묶는다 —
+/// 메모리가 K × 4L에 묶이는 근거라 컨트롤러 검증만 믿지 않는다.
+fn failure_field_limits_from_wire(
+    l: Option<&pb::FailureFieldLimits>,
+) -> handicap_engine::FailureFieldLimits {
+    match l {
+        None => handicap_engine::FailureFieldLimits::DEFAULT,
+        Some(l) => handicap_engine::FailureFieldLimits {
+            max_values: l.max_values.clamp(1, 1_000),
+            max_chars: l.max_chars.clamp(1, 1_000),
+        },
     }
 }
 
@@ -931,6 +949,32 @@ fn loop_exit_stats_to_proto(stats: Vec<handicap_engine::LoopExitStat>) -> Vec<Lo
         .collect()
 }
 
+/// 한 `MetricBatch`에 싣는 `failure_field_values`의 prost 인코딩 크기 합 상한(gRPC 받기 한도 4 MiB 안에서
+/// 창·다른 칸을 위한 여유).
+pub const MAX_BATCH_FIELD_VALUE_BYTES: usize = 1_048_576;
+
+/// `values`를 앞에서부터 예산(`MAX_BATCH_FIELD_VALUE_BYTES`)까지만 남기고, 나머지를 같은 규칙으로
+/// 나눈 묶음들을 돌려준다. 항목 하나가 예산보다 커도 그 하나는 자기 묶음에 든다(순서 보존).
+fn split_field_values(values: &mut Vec<pb::FailureFieldValue>) -> Vec<Vec<pb::FailureFieldValue>> {
+    let all = std::mem::take(values);
+    let mut batches: Vec<Vec<pb::FailureFieldValue>> = vec![Vec::new()];
+    let mut used = 0usize;
+    for v in all {
+        let n = prost::encoding::message::encoded_len(16, &v);
+        if used + n > MAX_BATCH_FIELD_VALUE_BYTES && !batches.last().is_some_and(Vec::is_empty) {
+            batches.push(Vec::new());
+            used = 0;
+        }
+        used += n;
+        if let Some(last) = batches.last_mut() {
+            last.push(v);
+        }
+    }
+    let mut it = batches.into_iter();
+    *values = it.next().unwrap_or_default();
+    it.collect()
+}
+
 /// 엔진 flush 하나를 와이어 메시지로 옮긴다: 지표 묶음이 있으면 먼저, 그다음 (컨트롤러가 원했고
 /// flush에 값이 있으면) `ReportedThrough`. 신호는 묶음이 비어 건너뛰는 flush에서도 나간다.
 fn flush_to_messages(
@@ -941,10 +985,22 @@ fn flush_to_messages(
 ) -> Vec<WorkerMessage> {
     let through = flush.reported_through_second;
     let mut out = Vec::with_capacity(2);
-    if let Some(batch) = flush_to_batch(flush, run_id, worker_id) {
+    if let Some(mut batch) = flush_to_batch(flush, run_id, worker_id) {
+        // 사전 항목이 예산을 넘으면 첫 배치엔 들어가는 만큼, 나머지는 항목만 든 배치로 잇는다.
+        let rest = split_field_values(&mut batch.failure_field_values);
         out.push(WorkerMessage {
             payload: Some(WorkerPayload::MetricBatch(batch)),
         });
+        for values in rest {
+            out.push(WorkerMessage {
+                payload: Some(WorkerPayload::MetricBatch(MetricBatch {
+                    run_id: run_id.to_string(),
+                    worker_id: worker_id.to_string(),
+                    failure_field_values: values,
+                    ..Default::default()
+                })),
+            });
+        }
     }
     if let Some(through_second) = through.filter(|_| wants_reported_through) {
         out.push(WorkerMessage {
@@ -973,6 +1029,7 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), v))
                 .collect();
+            let fields = w.failure_fields.as_deref().map(window_fields_to_proto);
             Some(MetricWindow {
                 ts_second: w.ts_second,
                 step_id: w.step_id,
@@ -990,6 +1047,7 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
                         .map(|(k, v)| (k.to_string(), v))
                         .collect(),
                 }),
+                failure_fields: fields,
             })
         })
         .collect();
@@ -1092,6 +1150,17 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
             last_done_ms: o.last_done_ms.unwrap_or(0),
         })
         .collect();
+    let failure_field_values: Vec<pb::FailureFieldValue> = flush
+        .failure_field_values
+        .into_iter()
+        .map(|v| pb::FailureFieldValue {
+            step_id: v.step_id,
+            slot: v.slot.wire(),
+            id: v.id,
+            text: v.text.to_string(),
+            truncated: v.truncated,
+        })
+        .collect();
     let error_kind_stats = error_kind_stats_to_proto(flush.error_kind_stats);
     let loop_exit_stats = loop_exit_stats_to_proto(flush.loop_exit_stats);
     // Keep the `flush.dropped == 0` term: the open-loop final flush may carry the
@@ -1113,6 +1182,7 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
         && flush.open_loop_seconds.is_empty()
         && section_step_stats.is_empty()
         && section_outcomes.is_empty()
+        && failure_field_values.is_empty()
         && flush.dropped == 0
     {
         return None;
@@ -1133,7 +1203,34 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
         open_loop_started_at_ms: flush.open_loop_started_at_ms.unwrap_or(0),
         section_step_stats,
         section_outcomes,
+        failure_field_values,
     })
+}
+
+/// 창 칸 하나 → 와이어. 코드는 번호 오름차순(`BTreeMap` 순), 메시지 참조는
+/// `Id(n)` → n · `NoMessage` → -1 · `Unrecorded` → -2 · 칸 없음 → 비움.
+fn window_fields_to_proto(w: &handicap_engine::WindowFields) -> pb::FailureFields {
+    pb::FailureFields {
+        codes: w
+            .codes
+            .iter()
+            .map(|(id, c)| pb::FailureCode {
+                code_id: *id,
+                count: c.count,
+                message: c.first_message.map(|m| match m {
+                    handicap_engine::MsgRef::Id(n) => n as i32,
+                    handicap_engine::MsgRef::NoMessage => -1,
+                    handicap_engine::MsgRef::Unrecorded => -2,
+                }),
+                varies: c.varies,
+            })
+            .collect(),
+        no_body: w.no_body,
+        not_json: w.not_json,
+        missing: w.missing,
+        not_scalar: w.not_scalar,
+        other: w.other,
+    }
 }
 
 /// send-실패 분류 delta counts (E1): engine `ErrorKindStat` → proto wire
@@ -1460,6 +1557,7 @@ mod tests {
             worker_id: "w".into(),
             windows: vec![MetricWindow {
                 failure_kinds: None,
+                failure_fields: None,
                 ts_second: 5,
                 step_id: "_all".into(),
                 count: 3,
@@ -1553,6 +1651,7 @@ mod tests {
             vec![],
             RunClock::new(0, Some(1000)),
             vec![],
+            None,
         );
         assert!(plan.clock.is_aligned());
         let plan = to_run_plan(
@@ -1563,6 +1662,7 @@ mod tests {
             vec![],
             RunClock::default(),
             vec![],
+            None,
         );
         assert!(!plan.clock.is_aligned());
     }
@@ -1582,6 +1682,7 @@ mod tests {
                 vec![],
                 RunClock::default(),
                 vec![],
+                None,
             )
         };
         assert_eq!(
@@ -1631,6 +1732,265 @@ mod tests {
             })
         );
         assert_eq!(ok.failure_kinds, Some(FailureKinds::default()));
+    }
+
+    /// 실패 응답 칸 시험: 엔진의 `Aggregator`로 창을 만든다(`CodeCell`은 밖에서 리터럴로 못 짓는다).
+    mod failure_fields_wire {
+        use super::*;
+        use handicap_engine::failure_fields::{CodeObs, FieldText, FieldsObs, MsgObs};
+        use prost::Message;
+
+        fn t(text: &str) -> FieldText<'_> {
+            FieldText {
+                text,
+                truncated: false,
+            }
+        }
+
+        fn fail(a: &mut handicap_engine::Aggregator, obs: FieldsObs<'_>) {
+            a.record_observed("s", 1_000, 1_000, 500, Some("http_status"), None, Some(obs));
+        }
+
+        fn code_msg<'a>(c: &'a str, m: Option<&'a str>) -> FieldsObs<'a> {
+            FieldsObs {
+                code: CodeObs::Value(t(c)),
+                message: match m {
+                    Some(m) => MsgObs::Value(t(m)),
+                    None => MsgObs::NoMessage,
+                },
+            }
+        }
+
+        fn agg(k: u32) -> handicap_engine::Aggregator {
+            handicap_engine::Aggregator::new(0).with_failure_field_limits(
+                handicap_engine::FailureFieldLimits {
+                    max_values: k,
+                    max_chars: 200,
+                },
+            )
+        }
+
+        fn flush_of(windows: Vec<handicap_engine::StepWindow>) -> MetricFlush {
+            let mut f = empty_flush();
+            f.windows = windows;
+            f
+        }
+
+        #[test]
+        fn flush_carries_window_fields() {
+            // K=1: 코드 "a"·메시지 "m1" → 번호 0·0. 창을 비운 뒤 같은 코드 + 다른 메시지 "m2"
+            // → 메시지 사전이 차서 「기록 못 함」(-2).
+            let mut a = agg(1);
+            fail(&mut a, code_msg("a", Some("m1")));
+            let first = a.drain_all();
+            fail(&mut a, code_msg("a", Some("m2")));
+            fail(&mut a, code_msg("a", Some("m3")));
+            fail(
+                &mut a,
+                FieldsObs {
+                    code: CodeObs::NotJson,
+                    message: MsgObs::NotChosen,
+                },
+            );
+            let second = a.drain_all();
+            let mut f = flush_of(first.into_iter().chain(second).collect());
+            // 칸 없는 창.
+            let mut plain = one_window();
+            plain.step_id = "plain".into();
+            plain.record(1_000, 1_000, 500, Some("http_status"));
+            f.windows.push(plain);
+
+            let batch = flush_to_batch(f, "r", "w").unwrap();
+            let with: Vec<&MetricWindow> = batch
+                .windows
+                .iter()
+                .filter(|w| w.failure_fields.is_some())
+                .collect();
+            assert!(with.len() >= 2, "창 칸이 있는 창 둘 이상: {}", with.len());
+            // 첫 창: 메시지 번호 0.
+            let c0 = &with[0].failure_fields.as_ref().unwrap().codes;
+            assert_eq!(
+                c0,
+                &vec![pb::FailureCode {
+                    code_id: 0,
+                    count: 1,
+                    message: Some(0),
+                    varies: false
+                }]
+            );
+            // 둘째 창: 기록 못 함 −2, 다름(m2 ≠ m3), 뽑지 못함 not_json 1.
+            let f1 = with[1].failure_fields.as_ref().unwrap();
+            assert_eq!(
+                f1.codes,
+                vec![pb::FailureCode {
+                    code_id: 0,
+                    count: 2,
+                    message: Some(-2),
+                    varies: true
+                }]
+            );
+            assert_eq!(f1.not_json, 1);
+            let none = batch.windows.iter().find(|w| w.step_id == "plain").unwrap();
+            assert!(none.failure_fields.is_none());
+        }
+
+        #[test]
+        fn message_refs_map_to_wire_numbers() {
+            // 메시지 칸을 고르지 않음 → None, 메시지 없음 → -1.
+            let mut a = agg(5);
+            fail(
+                &mut a,
+                FieldsObs {
+                    code: CodeObs::Value(t("a")),
+                    message: MsgObs::NotChosen,
+                },
+            );
+            fail(&mut a, code_msg("b", None));
+            let batch = flush_to_batch(flush_of(a.drain_all()), "r", "w").unwrap();
+            let codes: Vec<pb::FailureCode> = batch
+                .windows
+                .iter()
+                .flat_map(|w| w.failure_fields.clone().unwrap().codes)
+                .collect();
+            assert_eq!(codes.len(), 2);
+            assert_eq!(codes[0].code_id, 0);
+            assert_eq!(codes[0].message, None);
+            assert_eq!(codes[1].code_id, 1);
+            assert_eq!(codes[1].message, Some(-1));
+        }
+
+        fn value(i: u32, bytes: usize) -> handicap_engine::FailureFieldValue {
+            handicap_engine::FailureFieldValue {
+                step_id: "s".into(),
+                slot: handicap_engine::Slot::Code,
+                id: i,
+                text: "x".repeat(bytes).into(),
+                truncated: false,
+            }
+        }
+
+        #[test]
+        fn field_values_split_by_byte_budget() {
+            let mut f = empty_flush();
+            f.windows = vec![{
+                let mut w = one_window();
+                w.record(1_000, 1_000, 200, None);
+                w
+            }];
+            f.failure_field_values = (0..300).map(|i| value(i, 4_000)).collect();
+            f.reported_through_second = Some(9);
+            f.open_loop_started_at_ms = Some(1);
+            let msgs = flush_to_messages(f, "r", "w", true);
+            let batches: Vec<&MetricBatch> = msgs
+                .iter()
+                .filter_map(|m| match &m.payload {
+                    Some(WorkerPayload::MetricBatch(b)) => Some(b),
+                    _ => None,
+                })
+                .collect();
+            assert!(batches.len() >= 2, "배치 수 {}", batches.len());
+            let mut ids = vec![];
+            for (n, b) in batches.iter().enumerate() {
+                let sum: usize = b
+                    .failure_field_values
+                    .iter()
+                    .map(|v| prost::encoding::message::encoded_len(16, v))
+                    .sum();
+                assert!(sum <= MAX_BATCH_FIELD_VALUE_BYTES, "배치 {n} 합 {sum}");
+                assert_eq!(b.run_id, "r");
+                assert_eq!(b.worker_id, "w");
+                // 창은 첫 배치에만.
+                assert_eq!(b.windows.len(), usize::from(n == 0), "배치 {n} 창");
+                ids.extend(b.failure_field_values.iter().map(|v| v.id));
+            }
+            assert_eq!(ids, (0..300).collect::<Vec<u32>>(), "순서·총수 보존");
+            // ReportedThrough는 맨 뒤.
+            assert!(matches!(
+                msgs.last().unwrap().payload,
+                Some(WorkerPayload::ReportedThrough(_))
+            ));
+            assert_eq!(
+                msgs.iter()
+                    .filter(|m| matches!(m.payload, Some(WorkerPayload::ReportedThrough(_))))
+                    .count(),
+                1
+            );
+            // 나머지 배치는 사전 항목만 든다.
+            for b in &batches[1..] {
+                assert_eq!(
+                    MetricBatch {
+                        failure_field_values: vec![],
+                        ..(*b).clone()
+                    },
+                    MetricBatch {
+                        run_id: "r".into(),
+                        worker_id: "w".into(),
+                        ..Default::default()
+                    }
+                );
+            }
+        }
+
+        #[test]
+        fn small_values_stay_in_one_batch() {
+            let mut f = empty_flush();
+            f.failure_field_values = (0..3).map(|i| value(i, 5)).collect();
+            let msgs = flush_to_messages(f, "r", "w", true);
+            assert_eq!(msgs.len(), 1);
+            let Some(WorkerPayload::MetricBatch(b)) = &msgs[0].payload else {
+                panic!("배치여야 한다");
+            };
+            assert_eq!(b.failure_field_values.len(), 3);
+            assert_eq!(b.failure_field_values[2].slot, 0);
+            assert_eq!(&b.failure_field_values[2].text, "xxxxx");
+        }
+
+        #[test]
+        fn values_only_flush_is_sent() {
+            let mut f = empty_flush();
+            f.failure_field_values = vec![value(0, 3)];
+            let b = flush_to_batch(f, "r", "w").expect("사전 항목만 든 flush도 보낸다");
+            assert_eq!(b.failure_field_values.len(), 1);
+            assert!(top_level_field_numbers(&b.encode_to_vec()).contains(&16));
+        }
+
+        #[test]
+        fn to_run_plan_takes_assignment_limits() {
+            let p = pb::Profile::default();
+            let plan_of = |l: Option<pb::FailureFieldLimits>| {
+                to_run_plan(
+                    &p,
+                    1,
+                    0,
+                    BTreeMap::new(),
+                    vec![],
+                    RunClock::default(),
+                    vec![],
+                    l.as_ref(),
+                )
+                .failure_field_limits
+            };
+            let lim = |max_values, max_chars| handicap_engine::FailureFieldLimits {
+                max_values,
+                max_chars,
+            };
+            assert_eq!(plan_of(None), lim(100, 200));
+            assert_eq!(
+                plan_of(Some(pb::FailureFieldLimits {
+                    max_values: 7,
+                    max_chars: 9
+                })),
+                lim(7, 9)
+            );
+            // 부하기도 1..=1,000으로 묶는다.
+            assert_eq!(
+                plan_of(Some(pb::FailureFieldLimits {
+                    max_values: 0,
+                    max_chars: 5000
+                })),
+                lim(1, 1000)
+            );
+        }
     }
 
     #[test]
@@ -2598,6 +2958,10 @@ mod tests {
             vec![Arc::clone(&ds)],
             given_clock,
             vec![Arc::clone(&given_bundle)],
+            Some(&pb::FailureFieldLimits {
+                max_values: 37,
+                max_chars: 411,
+            }),
         );
 
         let RunPlan {
@@ -2625,10 +2989,12 @@ mod tests {
             failure_field_limits,
         } = plan;
         assert_eq!(clock, given_clock, "clock");
-        // Task 4가 할당 값으로 바꾼다 — 지금은 기본값.
         assert_eq!(
             failure_field_limits,
-            handicap_engine::FailureFieldLimits::DEFAULT,
+            handicap_engine::FailureFieldLimits {
+                max_values: 37,
+                max_chars: 411
+            },
             "failure_field_limits"
         );
         assert_eq!(setup_bundles.len(), 1, "setup_bundles.len");
@@ -2731,6 +3097,7 @@ mod tests {
             vec![],
             RunClock::default(),
             vec![],
+            None,
         );
 
         assert_eq!(plan.stages, None, "빈 stages → None");
@@ -2771,6 +3138,7 @@ mod tests {
             vec![],
             RunClock::default(),
             vec![],
+            None,
         );
         assert_eq!(plan.ramp_down, RampDown::Immediate, "true → Immediate");
         // 다른 bool이 이 자리를 대신 채우고 있지 않은지 교차 확인.
@@ -2791,6 +3159,7 @@ mod tests {
             vec![],
             RunClock::default(),
             vec![],
+            None,
         );
         assert_eq!(plan.http_timeout, Duration::from_secs(30));
     }

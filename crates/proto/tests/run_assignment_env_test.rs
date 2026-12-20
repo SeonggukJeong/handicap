@@ -51,6 +51,7 @@ fn run_assignment_env_field_exists() {
         wants_health: false,
         wants_reported_through: false,
         setup_bundle_count: 0,
+        failure_field_limits: None,
     };
     assert_eq!(
         a.env.get("BASE_URL").map(String::as_str),
@@ -106,6 +107,7 @@ fn profile_stages_round_trip() {
         wants_health: false,
         wants_reported_through: false,
         setup_bundle_count: 0,
+        failure_field_limits: None,
     };
 
     // encode → decode round-trip

@@ -30,6 +30,19 @@ impl std::fmt::Debug for v1::SetCookie {
     }
 }
 
+/// 실패 응답 칸 값은 서버가 돌려준 글자라 로그에 나오면 안 된다 — 번호와 글자 수만.
+impl std::fmt::Debug for v1::FailureFieldValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FailureFieldValue")
+            .field("step_id", &self.step_id)
+            .field("slot", &self.slot)
+            .field("id", &self.id)
+            .field("chars", &self.text.chars().count())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
 /// `AbortRun.reason` the controller sends when a worker's `Register.token` does not match.
 /// Shared so the worker side can recognise an authentication failure without string drift.
 pub const AUTH_FAILED_REASON: &str = "authentication failed";

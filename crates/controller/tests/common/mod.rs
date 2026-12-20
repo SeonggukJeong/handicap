@@ -114,6 +114,7 @@ pub struct Caps {
     pub accepts_setup_bundles: bool,
     pub checks_body: bool,
     pub decodes_charset: bool,
+    pub collects_failure_fields: bool,
 }
 
 impl Caps {
@@ -123,6 +124,7 @@ impl Caps {
         accepts_setup_bundles: true,
         checks_body: true,
         decodes_charset: true,
+        collects_failure_fields: true,
     };
 }
 
@@ -175,6 +177,7 @@ impl HandWorker {
                 accepts_setup_bundles: caps.accepts_setup_bundles,
                 checks_body: caps.checks_body,
                 decodes_charset: caps.decodes_charset,
+                collects_failure_fields: caps.collects_failure_fields,
             })),
         })
         .await
@@ -320,6 +323,7 @@ impl HandWorker {
                 failed_hdr_histogram: Some(Vec::new()),
                 body_hdr_histogram: Some(bytes),
                 body_failed_hdr_histogram: Some(Vec::new()),
+                failure_fields: None,
             }],
             ..Default::default()
         }))

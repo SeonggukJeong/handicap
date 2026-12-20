@@ -1937,6 +1937,7 @@ impl CoordinatorState {
             wants_reported_through: true,
             // 0이면 부하기는 벌을 기다리지 않는다.
             setup_bundle_count: setup.as_ref().map_or(0, |s| s.count),
+            failure_field_limits: None,
         };
         Some((assignment, streams, setup))
     }
@@ -4800,6 +4801,7 @@ mod tests {
             open_loop_seconds: vec![],
             open_loop_started_at_ms: 0,
             dropped: d,
+            failure_field_values: vec![],
         };
         ingest_metrics(&coord, &mk(3)).await;
         ingest_metrics(&coord, &mk(5)).await;
@@ -4834,6 +4836,7 @@ mod tests {
             open_loop_seconds: secs,
             open_loop_started_at_ms: started,
             dropped: 4,
+            failure_field_values: vec![],
         };
         let now_s = crate::store::now_ms() / 1000;
         let started = (now_s - 2) * 1000 + 300;
@@ -4902,6 +4905,7 @@ mod tests {
             failure_kinds: kinds.map(|k| pb::FailureKinds {
                 kinds: k.into_iter().collect(),
             }),
+            failure_fields: None,
         }
     }
 
@@ -4931,6 +4935,7 @@ mod tests {
             open_loop_seconds: vec![],
             open_loop_started_at_ms: now_ms,
             dropped: 0,
+            failure_field_values: vec![],
         };
         ingest_metrics(&coord, &batch).await;
         sqlx::query_scalar(
@@ -5120,6 +5125,7 @@ mod tests {
                 failed_hdr_histogram: None,
                 body_hdr_histogram: None,
                 body_failed_hdr_histogram: None,
+                failure_fields: None,
             }],
             loop_stats: vec![],
             branch_stats: vec![],
@@ -5131,6 +5137,7 @@ mod tests {
             open_loop_seconds: vec![],
             open_loop_started_at_ms: now_ms,
             dropped: 0,
+            failure_field_values: vec![],
         };
         ingest_metrics(&coord, &batch).await;
 
@@ -5158,6 +5165,7 @@ mod tests {
             failed_hdr_histogram: None,
             body_hdr_histogram: body,
             body_failed_hdr_histogram: bfailed,
+            failure_fields: None,
         };
         let batch = pb::MetricBatch {
             section_step_stats: vec![],
@@ -5179,6 +5187,7 @@ mod tests {
             open_loop_seconds: vec![],
             open_loop_started_at_ms: 0,
             dropped: 0,
+            failure_field_values: vec![],
         };
         ingest_metrics(&coord, &batch).await;
         type BodyRow = (i64, String, Vec<u8>, Option<Vec<u8>>);
@@ -5233,6 +5242,7 @@ mod tests {
             open_loop_seconds: secs,
             open_loop_started_at_ms: started,
             dropped: 0,
+            failure_field_values: vec![],
         };
         let secs = vec![
             sec(i64::MAX / 2),
@@ -5286,6 +5296,7 @@ mod tests {
             open_loop_seconds: vec![],
             open_loop_started_at_ms: started,
             dropped: 0,
+            failure_field_values: vec![],
         };
         ingest_metrics(&coord, &mk(now_ms - 2 * day_ms, "past")).await;
         ingest_metrics(&coord, &mk(now_ms + 2 * day_ms, "future")).await;
@@ -5348,6 +5359,7 @@ mod tests {
             open_loop_seconds: vec![],
             open_loop_started_at_ms: 0,
             dropped: 0,
+            failure_field_values: vec![],
         };
         ingest_metrics(&coord, &batch).await;
 
@@ -5606,6 +5618,7 @@ mod tests {
             open_loop_seconds: vec![],
             open_loop_started_at_ms: 0,
             dropped: 0,
+            failure_field_values: vec![],
         };
         ingest_metrics(&coord, &batch).await;
 
@@ -5666,6 +5679,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -5737,6 +5751,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -8431,6 +8446,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -8592,6 +8608,7 @@ mod tests {
                     failed_hdr_histogram: None,
                     body_hdr_histogram: None,
                     body_failed_hdr_histogram: None,
+                    failure_fields: None,
                 })
                 .collect(),
             open_loop_seconds: (from..=to)
@@ -9149,6 +9166,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -9210,6 +9228,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -9257,6 +9276,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -9539,6 +9559,7 @@ mod tests {
                 failed_hdr_histogram: None,
                 body_hdr_histogram: None,
                 body_failed_hdr_histogram: None,
+                failure_fields: None,
             }],
             ..Default::default()
         }
@@ -9816,6 +9837,7 @@ mod tests {
                 failed_hdr_histogram: Some(vec![]),
                 body_hdr_histogram: body.then(|| hdr_bytes(3000)),
                 body_failed_hdr_histogram: body.then(Vec::new),
+                failure_fields: None,
             }],
             dropped: 5,
             ..Default::default()
@@ -9993,6 +10015,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -10406,6 +10429,7 @@ mod tests {
                     accepts_setup_bundles: false,
                     checks_body: false,
                     decodes_charset: false,
+                    collects_failure_fields: false,
                 })),
             })
             .await
@@ -10553,6 +10577,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -10705,6 +10730,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -10764,6 +10790,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await
@@ -10832,6 +10859,7 @@ mod tests {
                 accepts_setup_bundles: false,
                 checks_body: false,
                 decodes_charset: false,
+                collects_failure_fields: false,
             })),
         })
         .await

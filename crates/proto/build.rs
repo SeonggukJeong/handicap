@@ -4,6 +4,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.skip_debug([
         ".handicap.coordinator.v1.SetupBundle",
         ".handicap.coordinator.v1.SetCookie",
+        ".handicap.coordinator.v1.FailureFieldValue",
     ]);
     tonic_build::configure()
         .build_server(true)

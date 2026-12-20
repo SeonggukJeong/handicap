@@ -16,6 +16,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const OLD: Caps = Caps {
     checks_body: false,
     decodes_charset: false,
+    collects_failure_fields: false,
     ..Caps::CURRENT
 };
 

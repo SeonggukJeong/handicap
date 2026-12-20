@@ -35,6 +35,7 @@ message Register {
   bool accepts_setup_bundles = 11;  // 준비 결과를 받아 쓸 줄 안다; false = 옛 부하기
   bool checks_body = 12;            // 응답 본문 검사 줄을 판정할 줄 안다; false = 옛 부하기
   bool decodes_charset = 13;        // 응답 글자 인코딩 자동 판단(A3)을 안다; false = 옛 부하기
+  bool collects_failure_fields = 14;  // 실패 응답 칸을 모은다(B1); false = 옛 부하기
 }
 
 message ReportedThrough {
@@ -134,6 +135,7 @@ message MetricBatch {
   int64 open_loop_started_at_ms = 13;  // open-loop 스케줄 t=0 또는 closed-loop 고정의 VU 기동 시작 epoch ms, 0 = 없음
   repeated SectionStepStat section_step_stats = 14;  // 반복 밖 구간(지금은 "setup")의 스텝 통계 (delta, controller가 더한다)
   repeated SectionOutcome section_outcomes = 15;     // 구간 실행 결과 수 (delta). 보낼 것이 없으면 비운다
+  repeated FailureFieldValue failure_field_values = 16;  // 실패 응답 칸 값 사전의 새 항목 (한 묶음 인코딩 크기 합 ≤ 1 MiB)
 }
 
 message SectionOutcome {
@@ -176,6 +178,39 @@ message MetricWindow {
   optional bytes body_failed_hdr_histogram = 9;
   // 실패 종류별 건수(낱말 → 건수, 합 = error_count). 없음 = 옛 부하기, 빈 맵 = 실패 없음.
   optional FailureKinds failure_kinds = 10;
+  // 칸을 고른 스텝의 실패 있는 창에만: 코드별 건수·뽑지 못함 갈래. 없음 = 칸 없음·실패 없음·옛 부하기.
+  optional FailureFields failure_fields = 11;
+}
+
+// 이 메시지가 DB 창 칸(`run_metrics.failure_fields`)의 저장 모양이기도 하다.
+message FailureFields {
+  repeated FailureCode codes = 1;
+  uint64 no_body = 2;      // 뽑지 못함 넷 — 0이면 인코딩에서 빠진다
+  uint64 not_json = 3;
+  uint64 missing = 4;
+  uint64 not_scalar = 5;   // 객체·배열·null
+  uint64 other = 6;        // 그 밖의 값
+}
+
+message FailureCode {
+  uint32 code_id = 1;            // 부하기 안 번호 0..K-1
+  uint64 count = 2;
+  optional sint32 message = 3;   // 없음 = 메시지 칸을 고르지 않음 · ≥0 메시지 사전 번호 · -1 메시지 없음 · -2 기록 못 함
+  bool varies = 4;               // 그 창에서 다른 메시지가 나왔는가
+}
+
+// 값 사전에 새로 들어간 값. 같은 (step_id, slot, id)는 부하기가 한 번만 보낸다. slot: 0 = 코드, 1 = 메시지.
+message FailureFieldValue {
+  string step_id = 1;
+  uint32 slot = 2;
+  uint32 id = 3;
+  string text = 4;
+  bool truncated = 5;
+}
+
+message FailureFieldLimits {
+  uint32 max_values = 1;   // 스텝·슬롯마다 값 종류 수 상한 K
+  uint32 max_chars = 2;    // 값 길이 상한 L(코드포인트)
 }
 
 message FailureKinds {
@@ -240,6 +275,7 @@ message RunAssignment {
   optional int64 clock_offset_ms = 12;  // 부하기 시계 − 컨트롤러 시계(ms); 부재 = 맞추지 않음
   bool wants_reported_through = 13;  // 컨트롤러가 ReportedThrough를 받는다; false = 옛 컨트롤러
   uint32 setup_bundle_count = 14;    // 이 부하기가 데이터셋 행 뒤에 받을 벌 수; 0 = 없음(기다리지 않는다)
+  optional FailureFieldLimits failure_field_limits = 15;  // 실패 응답 칸 값 사전 상한; 없음 = 부하기 기본값(100·200)
 }
 
 message ThinkTime {

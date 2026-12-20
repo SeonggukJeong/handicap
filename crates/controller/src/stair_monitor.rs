@@ -862,6 +862,7 @@ mod tests {
                     failed_hdr_histogram: None,
                     body_hdr_histogram: None,
                     body_failed_hdr_histogram: None,
+                    failure_fields: None,
                 })
                 .collect(),
             open_loop_seconds: ol
@@ -1478,6 +1479,7 @@ mod tests {
                             failed_hdr_histogram: failed.clone(),
                             body_hdr_histogram: None,
                             body_failed_hdr_histogram: None,
+                            failure_fields: None,
                         });
                         rows.push(WindowWithHdr {
                             failure_kinds: None,
@@ -1689,6 +1691,7 @@ mod tests {
                     failed_hdr_histogram: None,
                     body_hdr_histogram: None,
                     body_failed_hdr_histogram: None,
+                    failure_fields: None,
                 });
                 rows.push(WindowWithHdr {
                     failure_kinds: None,
@@ -2645,6 +2648,7 @@ mod perf {
                             failed_hdr_histogram: failed.clone(),
                             body_hdr_histogram: None,
                             body_failed_hdr_histogram: None,
+                            failure_fields: None,
                         });
                     }
                 }
