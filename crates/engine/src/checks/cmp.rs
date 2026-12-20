@@ -246,6 +246,14 @@ impl<'a> BodyJson<'a> {
         })
     }
 
+    /// 이미 읽은 얕은 값을 소유한다(실패 응답 칸 — executor가 옮겨 준 값, 복사 없음).
+    pub fn owned(v: Value) -> BodyJson<'static> {
+        BodyJson {
+            shallow: Cow::Owned(v),
+            nested: OnceCell::new(),
+        }
+    }
+
     /// 이미 읽은 얕은 값을 빌린다(부하 경로 — 복사 없음).
     pub fn borrowed(v: &'a Value) -> Self {
         BodyJson {

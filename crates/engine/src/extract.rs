@@ -135,6 +135,28 @@ impl ParsedBody {
         }
         Some(raw)
     }
+
+    /// [`Self::shallow`]와 같은 값을 소유로 — 이미 읽었으면 다시 읽지 않고 값을 옮긴다(복사 없음).
+    pub(crate) fn into_shallow(self, body: &[u8]) -> Option<serde_json::Value> {
+        let raw = match self.raw.into_inner() {
+            Some(r) => r.ok()?,
+            None => {
+                #[cfg(test)]
+                bump(&BODY_JSON_PARSES);
+                serde_json::from_slice(body).ok()?
+            }
+        };
+        if let serde_json::Value::String(s) = &raw {
+            let root = match self.root.into_inner() {
+                Some(r) => r,
+                None => unwrap_json_str(s),
+            };
+            if let Some(root) = root {
+                return Some(root);
+            }
+        }
+        Some(raw)
+    }
 }
 
 /// 본문 JSON 읽기 결과(평가 한 번에 한 번만, Body 항목들이 공유). 찾기는 세 단계다 —
@@ -1472,6 +1494,22 @@ mod tests {
                 p.shallow(body.as_bytes()).cloned(),
                 crate::json_unwrap::parse_body_json(body)
             );
+            // 옮겨도 같은 값 — 이미 읽었으면 다시 읽지 않는다.
+            BODY_JSON_PARSES.with(|c| c.set(0));
+            assert_eq!(
+                p.into_shallow(body.as_bytes()),
+                crate::json_unwrap::parse_body_json(body),
+                "{body:?}"
+            );
+            assert_eq!(BODY_JSON_PARSES.with(|c| c.get()), 0, "{body:?}");
+            // 읽지 않은 것을 옮기면 그때 한 번 읽는다.
+            BODY_JSON_PARSES.with(|c| c.set(0));
+            assert_eq!(
+                ParsedBody::new().into_shallow(body.as_bytes()),
+                crate::json_unwrap::parse_body_json(body),
+                "{body:?}"
+            );
+            assert_eq!(BODY_JSON_PARSES.with(|c| c.get()), 1, "{body:?}");
         }
     }
 

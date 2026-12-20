@@ -829,6 +829,65 @@ struct BodyCache<'j, 'b> {
     json: &'j OnceCell<Option<BodyJson<'b>>>,
 }
 
+/// 본문 JSON을 어디서 읽나 — 본문 검사 경로 줄과 실패 응답 칸(`failure_json`)이 같이 쓴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JsonFrom {
+    /// 본문 바이트를 그대로 읽은 값.
+    Bytes,
+    /// 고른 인코딩으로 푼 글자를 읽는다.
+    Decoded,
+    NotJson,
+}
+
+/// 지정이 `euc-kr`이면 곧장 푼 글자. 아니면 바이트로 읽히면(`bytes_ok`) 그 값. 지정(`utf-8`)이
+/// 있으면 JSON 아님. 자동이면 인코딩을 골라(`chosen_is_utf8`) UTF-8이면 바이트 파싱과 같은 답이라
+/// 풀지 않고 JSON 아님, UTF-8이 아닐 때만 푼 글자.
+fn json_from(
+    explicit: Option<ResponseCharset>,
+    bytes_ok: impl FnOnce() -> bool,
+    chosen_is_utf8: impl FnOnce() -> bool,
+) -> JsonFrom {
+    if explicit == Some(ResponseCharset::EucKr) {
+        return JsonFrom::Decoded;
+    }
+    if bytes_ok() {
+        return JsonFrom::Bytes;
+    }
+    if explicit.is_some() || chosen_is_utf8() {
+        return JsonFrom::NotJson;
+    }
+    JsonFrom::Decoded
+}
+
+/// 실패한 요청의 응답 본문 JSON(spec R2) — 본문 검사 경로 줄과 같은 규칙([`json_from`])으로 읽는다.
+/// `seed`는 본문 검사가 이미 읽은 것(바이트로 읽은 JSON은 옮긴다 — 다시 읽지 않음), 없으면 새로 읽는다.
+/// 푼 글자는 `BodyJson::parse`와 같은 얕은 값(`json_unwrap::parse_body_json`)이다.
+pub(crate) fn failure_json(
+    body: &[u8],
+    seed: Option<ParsedBody>,
+    how: BodyText<'_>,
+) -> crate::failure_fields::FailureBody {
+    use crate::failure_fields::FailureBody;
+    let parsed = seed.unwrap_or_default();
+    let chosen: OnceCell<(Choice, Option<&str>)> = OnceCell::new();
+    let choose =
+        || *chosen.get_or_init(|| charset::choose_checked(how.explicit, how.headers, body));
+    let from = json_from(
+        how.explicit,
+        || parsed.shallow(body).is_some(),
+        || choose().0.is_utf8(),
+    );
+    let value = match from {
+        JsonFrom::Bytes => parsed.into_shallow(body),
+        JsonFrom::Decoded => {
+            let (choice, checked) = choose();
+            crate::json_unwrap::parse_body_json(&charset::text_of(choice, checked, body))
+        }
+        JsonFrom::NotJson => None,
+    };
+    value.map_or(FailureBody::NotJson, FailureBody::Json)
+}
+
 /// 줄 하나. `None` = 통과. 받은 값은 빌려 읽는다 — 글자 값은 복사하지 않고, `empty`/`not_empty`는
 /// 글자를 만들지 않고 판정한다(R6 「요청마다 복사 없음」).
 fn judge_line<'p, 'b, 'j>(
@@ -853,22 +912,16 @@ fn judge_line<'p, 'b, 'j>(
     match &prep.path {
         Some(path) => {
             let j = json.get_or_init(|| {
-                if how.explicit != Some(ResponseCharset::EucKr) {
-                    if let Some(v) = parsed.shallow(body) {
-                        return Some(BodyJson::borrowed(v));
-                    }
-                    if how.explicit.is_some() {
-                        return None;
-                    }
-                    // 자동: 바이트로 못 읽었을 때만 인코딩을 고른다. UTF-8이면 바이트 파싱과 같은 답이라
-                    // 풀지 않는다 — UTF-8이 아닐 때만 푼 글자를 다시 읽는다.
-                    return if chosen().0.is_utf8() {
-                        None
-                    } else {
-                        BodyJson::parse(decoded())
-                    };
+                match json_from(
+                    how.explicit,
+                    || parsed.shallow(body).is_some(),
+                    || chosen().0.is_utf8(),
+                ) {
+                    // 방금 읽은 값(두 번째 `shallow`는 다시 읽지 않는다).
+                    JsonFrom::Bytes => parsed.shallow(body).map(BodyJson::borrowed),
+                    JsonFrom::Decoded => BodyJson::parse(decoded()),
+                    JsonFrom::NotJson => None,
                 }
-                BodyJson::parse(decoded())
             });
             let Some(j) = j else {
                 return Some(Why::NotJson);
@@ -2013,6 +2066,28 @@ mod tests {
 
     fn json_parses() -> usize {
         crate::extract::BODY_JSON_PARSES.with(|c| c.get())
+    }
+
+    #[test]
+    fn json_from_rule_table() {
+        use ResponseCharset::{EucKr, Utf8};
+        // (지정, 바이트로 읽힘, 고른 인코딩이 UTF-8) → 갈래. 부르지 않을 질문은 panic으로 잠근다.
+        let ask = |b: Option<bool>| move || b.expect("묻지 않아야 한다");
+        let cases = [
+            (Some(EucKr), None, None, JsonFrom::Decoded),
+            (Some(Utf8), Some(true), None, JsonFrom::Bytes),
+            (Some(Utf8), Some(false), None, JsonFrom::NotJson),
+            (None, Some(true), None, JsonFrom::Bytes),
+            (None, Some(false), Some(true), JsonFrom::NotJson),
+            (None, Some(false), Some(false), JsonFrom::Decoded),
+        ];
+        for (explicit, bytes_ok, utf8, want) in cases {
+            assert_eq!(
+                json_from(explicit, ask(bytes_ok), ask(utf8)),
+                want,
+                "{explicit:?} {bytes_ok:?} {utf8:?}"
+            );
+        }
     }
 
     #[test]

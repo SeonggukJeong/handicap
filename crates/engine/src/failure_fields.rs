@@ -1,13 +1,16 @@
 //! 스텝의 실패 응답 칸(`failure_fields`) — 실패한 응답 본문에서 고를 JSON 경로(코드·메시지) 모델과
-//! 검사 (body-check B1, spec R1). 값을 뽑아 세는 일은 뒤 조각이 얹는다.
+//! 검사 (body-check B1, spec R1), 실패한 응답 본문에서 고른 칸의 값을 관찰하기(spec R2).
+//! 값을 세는 일은 집계(`aggregator`)가 얹는다.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 use serde_json_path::JsonPath;
 
+use crate::checks::cmp::BodyJson;
 use crate::error::EngineError;
 use crate::scenario::{HttpStep, Step};
 
@@ -77,8 +80,7 @@ pub struct FailureFieldsSpec {
     pub message: Option<FieldSource>,
 }
 
-/// 준비한(컴파일한) 경로. 값을 뽑는 조각(B1 다음 task)이 읽는다.
-#[allow(dead_code)]
+/// 준비한(컴파일한) 경로 — [`observe`]가 읽는다.
 pub(crate) struct PreparedFields {
     pub(crate) code: JsonPath,
     pub(crate) message: Option<JsonPath>,
@@ -243,6 +245,213 @@ pub(crate) fn reject_setup_failure_fields(steps: &[Step]) -> Result<(), EngineEr
     }
 }
 
+/// 실패한 요청의 응답 본문 — executor가 그 요청이 실패했고 스텝에 칸이 있을 때만 싣는다(spec R2).
+/// `Json`은 얕은 값(바깥만 푼 본문)이다. 값은 서버가 보낸 것이라 `Debug`는 갈래 이름만 찍는다.
+#[derive(Clone)]
+pub enum FailureBody {
+    Json(Value),
+    /// 본문을 JSON으로 읽지 못함.
+    NotJson,
+    /// 본문이 없음(보내기 실패·본문 읽기 실패).
+    NoBody,
+}
+
+impl fmt::Debug for FailureBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            FailureBody::Json(_) => "Json(..)",
+            FailureBody::NotJson => "NotJson",
+            FailureBody::NoBody => "NoBody",
+        })
+    }
+}
+
+/// 칸에서 뽑은 값의 글자(L 코드포인트에서 자름). `Debug`는 글자 수만.
+pub struct FieldText<'a> {
+    pub text: &'a str,
+    pub truncated: bool,
+}
+
+impl fmt::Debug for FieldText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FieldText")
+            .field("chars", &self.text.chars().count())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+/// 코드 칸의 결과 다섯 갈래 — 값 · 본문 없음 · JSON 아님 · 칸 없음 · 객체·배열·null.
+#[derive(Debug)]
+pub enum CodeObs<'a> {
+    Value(FieldText<'a>),
+    NoBody,
+    NotJson,
+    Missing,
+    NotScalar,
+}
+
+/// 메시지 칸의 결과. 코드 칸이 값일 때만 본다 — 그 밖에는(메시지 칸이 없을 때도) `NotChosen`.
+#[derive(Debug)]
+pub enum MsgObs<'a> {
+    NotChosen,
+    Value(FieldText<'a>),
+    /// 칸 없음·객체·배열·null 모두.
+    NoMessage,
+}
+
+#[derive(Debug)]
+pub struct FieldsObs<'a> {
+    pub code: CodeObs<'a>,
+    pub message: MsgObs<'a>,
+}
+
+/// 숫자 값의 글자를 쓰는 그릇. 정수는 스택(할당 없음), 소수는 `number_text`의 `String`.
+/// 값 글자를 들므로 `Debug`는 길이만.
+#[derive(Default)]
+pub struct NumBuf(NumRepr);
+
+#[derive(Default)]
+enum NumRepr {
+    #[default]
+    Empty,
+    /// 십진 글자가 `buf[start..]`에 있다(`u64::MAX`·`i64::MIN` 모두 20바이트).
+    Int {
+        buf: [u8; 20],
+        start: u8,
+    },
+    Float(String),
+}
+
+impl NumBuf {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn text(&self) -> &str {
+        match &self.0 {
+            NumRepr::Empty => "",
+            NumRepr::Int { buf, start } => {
+                std::str::from_utf8(&buf[usize::from(*start)..]).unwrap_or("")
+            }
+            NumRepr::Float(s) => s,
+        }
+    }
+
+    /// 정수를 십진 글자로(할당 없음).
+    fn int(&mut self, neg: bool, mut mag: u64) -> &str {
+        let mut buf = [0u8; 20];
+        let mut i = buf.len();
+        loop {
+            i -= 1;
+            buf[i] = b'0' + (mag % 10) as u8;
+            mag /= 10;
+            if mag == 0 {
+                break;
+            }
+        }
+        if neg {
+            i -= 1;
+            buf[i] = b'-';
+        }
+        self.0 = NumRepr::Int {
+            buf,
+            start: i as u8,
+        };
+        self.text()
+    }
+
+    /// JSON 숫자의 글자 — `checks::number::number_text`와 같은 글자.
+    fn number(&mut self, n: &serde_json::Number) -> &str {
+        if let Some(u) = n.as_u64() {
+            return self.int(false, u);
+        }
+        if let Some(i) = n.as_i64() {
+            return self.int(i < 0, i.unsigned_abs());
+        }
+        self.0 = NumRepr::Float(crate::checks::number::number_text(n));
+        self.text()
+    }
+}
+
+impl fmt::Debug for NumBuf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NumBuf")
+            .field("len", &self.text().len())
+            .finish()
+    }
+}
+
+/// 값 하나의 글자. 객체·배열·`null`이면 `None`.
+fn scalar_text<'a>(v: &'a Value, buf: &'a mut NumBuf) -> Option<&'a str> {
+    match v {
+        Value::String(s) => Some(s),
+        Value::Number(n) => Some(buf.number(n)),
+        Value::Bool(true) => Some("true"),
+        Value::Bool(false) => Some("false"),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
+    }
+}
+
+/// 코드포인트 `max_chars`개에서 자른다(빌린 조각).
+fn cut(text: &str, max_chars: u32) -> FieldText<'_> {
+    match text.char_indices().nth(max_chars as usize) {
+        Some((at, _)) => FieldText {
+            text: &text[..at],
+            truncated: true,
+        },
+        None => FieldText {
+            text,
+            truncated: false,
+        },
+    }
+}
+
+/// 읽은 응답 JSON에서 고른 칸의 값을 관찰한다. 찾기는 본문 검사 경로 줄과 같은 [`BodyJson::find`]
+/// (얕은 값 → 없으면 안쪽 감싼 JSON까지 푼 사본). 숫자 글자는 `code_buf`·`msg_buf`에 쓴다.
+/// 경로는 시나리오를 읽을 때 검사했다 — 준비가 실패한 칸이면 `Missing`.
+pub fn observe<'a>(
+    fields: &FailureFields,
+    body: &'a BodyJson<'_>,
+    max_chars: u32,
+    code_buf: &'a mut NumBuf,
+    msg_buf: &'a mut NumBuf,
+) -> FieldsObs<'a> {
+    let not_chosen = |code: CodeObs<'a>| FieldsObs {
+        code,
+        message: MsgObs::NotChosen,
+    };
+    let Ok(prep) = fields.prepared() else {
+        return not_chosen(CodeObs::Missing);
+    };
+    let code = match body.find(&prep.code) {
+        None => return not_chosen(CodeObs::Missing),
+        Some(v) => match scalar_text(v, code_buf) {
+            None => return not_chosen(CodeObs::NotScalar),
+            Some(t) => cut(t, max_chars),
+        },
+    };
+    let message = match &prep.message {
+        None => MsgObs::NotChosen,
+        Some(p) => match body.find(p).and_then(|v| scalar_text(v, msg_buf)) {
+            Some(t) => MsgObs::Value(cut(t, max_chars)),
+            None => MsgObs::NoMessage,
+        },
+    };
+    FieldsObs {
+        code: CodeObs::Value(code),
+        message,
+    }
+}
+
+/// 보내지 않은 요청의 관찰 — 코드 = 본문 없음, 메시지는 보지 않는다(코드가 값이 아니므로).
+pub fn not_sent_obs(_fields: &FailureFields) -> FieldsObs<'static> {
+    FieldsObs {
+        code: CodeObs::NoBody,
+        message: MsgObs::NotChosen,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +550,254 @@ mod tests {
         });
         let s: Vec<_> = f.slots().map(|(s, _)| (s.wire(), s.label())).collect();
         assert_eq!(s, [(0, "코드"), (1, "메시지")]);
+    }
+
+    fn ff(code: &str, message: Option<&str>) -> FailureFields {
+        FailureFields::new(FailureFieldsSpec {
+            code: FieldSource::JsonPath(code.into()),
+            message: message.map(|m| FieldSource::JsonPath(m.into())),
+        })
+    }
+
+    /// 코드 칸 `$.code`(메시지 없음)의 관찰을 (글자, 잘림) 또는 갈래 이름으로.
+    fn code_of(body: Value, max_chars: u32) -> Result<(String, bool), &'static str> {
+        let f = ff("$.code", None);
+        let j = BodyJson::owned(body);
+        let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+        match observe(&f, &j, max_chars, &mut a, &mut b).code {
+            CodeObs::Value(t) => Ok((t.text.to_string(), t.truncated)),
+            CodeObs::NoBody => Err("NoBody"),
+            CodeObs::NotJson => Err("NotJson"),
+            CodeObs::Missing => Err("Missing"),
+            CodeObs::NotScalar => Err("NotScalar"),
+        }
+    }
+
+    fn val(s: &str) -> Result<(String, bool), &'static str> {
+        Ok((s.to_string(), false))
+    }
+
+    #[test]
+    fn observe_string_value() {
+        assert_eq!(
+            code_of(serde_json::json!({"code": "E1001"}), 200),
+            val("E1001")
+        );
+    }
+
+    #[test]
+    fn observe_integers_match_number_text() {
+        use crate::checks::number::number_text;
+        for raw in [
+            "1001",
+            "-5",
+            "0",
+            "18446744073709551615",
+            "-9223372036854775808",
+        ] {
+            let body: Value = serde_json::from_str(&format!(r#"{{"code":{raw}}}"#)).unwrap();
+            let Value::Number(n) = &body["code"] else {
+                panic!("숫자")
+            };
+            let want = number_text(n);
+            assert_eq!(want, raw);
+            assert_eq!(code_of(body.clone(), 200), val(&want), "{raw}");
+        }
+        assert_eq!(u64::MAX.to_string(), "18446744073709551615");
+    }
+
+    #[test]
+    fn observe_floats_match_number_text() {
+        use crate::checks::number::number_text;
+        for raw in ["1.5", "1e21", "-0.000001", "100.0"] {
+            let body: Value = serde_json::from_str(&format!(r#"{{"code":{raw}}}"#)).unwrap();
+            let Value::Number(n) = &body["code"] else {
+                panic!("숫자")
+            };
+            let want = number_text(n);
+            assert_eq!(code_of(body.clone(), 200), val(&want), "{raw}");
+        }
+        assert_eq!(code_of(serde_json::json!({"code": 1.5}), 200), val("1.5"));
+        assert_eq!(
+            code_of(serde_json::from_str(r#"{"code":1e21}"#).unwrap(), 200),
+            val("1e+21")
+        );
+    }
+
+    #[test]
+    fn observe_bool_and_not_scalar_and_missing() {
+        assert_eq!(code_of(serde_json::json!({"code": true}), 200), val("true"));
+        assert_eq!(
+            code_of(serde_json::json!({"code": false}), 200),
+            val("false")
+        );
+        for v in [
+            serde_json::json!(null),
+            serde_json::json!({}),
+            serde_json::json!([]),
+        ] {
+            assert_eq!(
+                code_of(serde_json::json!({ "code": v }), 200),
+                Err("NotScalar")
+            );
+        }
+        assert_eq!(
+            code_of(serde_json::json!({"other": 1}), 200),
+            Err("Missing")
+        );
+    }
+
+    #[test]
+    fn observe_finds_inside_wrapped_json_text() {
+        // 본문 검사 경로 줄과 같은 찾기 — 얕은 값에 없으면 안쪽 감싼 JSON까지 푼다.
+        let f = ff("$.data.code", None);
+        let j = BodyJson::owned(serde_json::json!({"data": "{\"code\":\"E9\"}"}));
+        let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+        match observe(&f, &j, 200, &mut a, &mut b).code {
+            CodeObs::Value(t) => assert_eq!((t.text, t.truncated), ("E9", false)),
+            other => panic!("값이어야 한다: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn observe_truncates_at_code_points() {
+        assert_eq!(
+            code_of(serde_json::json!({"code": "가나다"}), 3),
+            val("가나다")
+        );
+        assert_eq!(
+            code_of(serde_json::json!({"code": "가나다라"}), 3),
+            Ok(("가나다".to_string(), true))
+        );
+        // 숫자도 같은 규칙.
+        assert_eq!(
+            code_of(serde_json::json!({"code": 12345}), 3),
+            Ok(("123".to_string(), true))
+        );
+    }
+
+    #[test]
+    fn observe_message_rules() {
+        let f = ff("$.code", Some("$.message"));
+        let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+        // 코드 값 + 메시지 값.
+        let j = BodyJson::owned(serde_json::json!({"code": "E1", "message": "잘못된 요청"}));
+        let o = observe(&f, &j, 200, &mut a, &mut b);
+        assert!(matches!(o.code, CodeObs::Value(_)));
+        match o.message {
+            MsgObs::Value(t) => assert_eq!((t.text, t.truncated), ("잘못된 요청", false)),
+            other => panic!("{other:?}"),
+        }
+        // 코드 값 + 메시지 없음·null·객체·배열 → NoMessage.
+        for m in [
+            None,
+            Some(serde_json::json!(null)),
+            Some(serde_json::json!({})),
+            Some(serde_json::json!([1])),
+        ] {
+            let mut body = serde_json::json!({"code": "E1"});
+            if let Some(m) = m {
+                body["message"] = m;
+            }
+            let j = BodyJson::owned(body);
+            let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+            let o = observe(&f, &j, 200, &mut a, &mut b);
+            assert!(matches!(o.message, MsgObs::NoMessage), "{:?}", o.message);
+        }
+        // 숫자 메시지는 메시지 그릇에.
+        let j = BodyJson::owned(serde_json::json!({"code": 7, "message": 42}));
+        let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+        let o = observe(&f, &j, 200, &mut a, &mut b);
+        match (o.code, o.message) {
+            (CodeObs::Value(c), MsgObs::Value(m)) => assert_eq!((c.text, m.text), ("7", "42")),
+            other => panic!("{other:?}"),
+        }
+        // 코드 칸 없음 → 메시지는 보지 않는다.
+        let j = BodyJson::owned(serde_json::json!({"message": "x"}));
+        let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+        let o = observe(&f, &j, 200, &mut a, &mut b);
+        assert!(matches!(o.code, CodeObs::Missing));
+        assert!(matches!(o.message, MsgObs::NotChosen));
+        // 코드가 객체 → 메시지는 보지 않는다.
+        let j = BodyJson::owned(serde_json::json!({"code": {}, "message": "x"}));
+        let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+        let o = observe(&f, &j, 200, &mut a, &mut b);
+        assert!(matches!(o.code, CodeObs::NotScalar));
+        assert!(matches!(o.message, MsgObs::NotChosen));
+        // 메시지 칸을 고르지 않으면 NotChosen.
+        let f1 = ff("$.code", None);
+        let j = BodyJson::owned(serde_json::json!({"code": "E1", "message": "x"}));
+        let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+        let o = observe(&f1, &j, 200, &mut a, &mut b);
+        assert!(matches!(o.message, MsgObs::NotChosen));
+    }
+
+    #[test]
+    fn not_sent_is_no_body_without_message() {
+        let o = not_sent_obs(&ff("$.code", Some("$.message")));
+        assert!(matches!(o.code, CodeObs::NoBody));
+        assert!(matches!(o.message, MsgObs::NotChosen));
+    }
+
+    #[test]
+    fn observe_integer_does_not_allocate() {
+        let f = ff("$.code", Some("$.message"));
+        let j =
+            BodyJson::owned(serde_json::json!({"code": -1001, "message": 18446744073709551615u64}));
+        let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+        let o = observe(&f, &j, 200, &mut a, &mut b);
+        assert!(matches!(o.code, CodeObs::Value(_)));
+        assert!(
+            matches!(a.0, NumRepr::Int { .. }),
+            "정수 코드는 String을 쓰지 않는다"
+        );
+        assert!(matches!(b.0, NumRepr::Int { .. }), "정수 메시지도");
+        assert_eq!((a.text(), b.text()), ("-1001", "18446744073709551615"));
+        // 소수는 number_text의 String.
+        let j = BodyJson::owned(serde_json::json!({"code": 1.5}));
+        let (mut a, mut b) = (NumBuf::new(), NumBuf::new());
+        let _ = observe(&f, &j, 200, &mut a, &mut b);
+        assert!(matches!(a.0, NumRepr::Float(_)));
+    }
+
+    #[test]
+    fn failure_body_slot_is_one_pointer() {
+        // `ExecOutcome.failure_body`는 8 B(성공이면 `None`, 할당 없음) — spec R2.
+        assert_eq!(
+            std::mem::size_of::<Option<Box<FailureBody>>>(),
+            std::mem::size_of::<usize>()
+        );
+    }
+
+    #[test]
+    fn debug_hides_observed_text() {
+        let secret = "SECRET-7731";
+        let mut buf = NumBuf::new();
+        buf.int(false, 987_654_321);
+        let dbg = format!("{buf:?}");
+        assert!(!dbg.contains("987654321"), "{dbg}");
+        let t = FieldText {
+            text: secret,
+            truncated: false,
+        };
+        let dbg = format!("{t:?}");
+        assert!(!dbg.contains(secret), "{dbg}");
+        let obs = FieldsObs {
+            code: CodeObs::Value(FieldText {
+                text: secret,
+                truncated: true,
+            }),
+            message: MsgObs::Value(FieldText {
+                text: secret,
+                truncated: false,
+            }),
+        };
+        let dbg = format!("{obs:?}");
+        assert!(!dbg.contains(secret), "{dbg}");
+        let fb = FailureBody::Json(serde_json::json!({"code": secret}));
+        let dbg = format!("{fb:?}");
+        assert_eq!(dbg, "Json(..)");
+        assert_eq!(format!("{:?}", FailureBody::NotJson), "NotJson");
+        assert_eq!(format!("{:?}", FailureBody::NoBody), "NoBody");
     }
 }

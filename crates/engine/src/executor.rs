@@ -7,13 +7,14 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::cast::{Cast, coerce_bool, coerce_json, coerce_num, parse_cast_leaf};
 use crate::charset;
-use crate::checks::{BodyText, CheckValues, judge_body, render_check_values};
+use crate::checks::{BodyText, CheckValues, failure_json, judge_body, render_check_values};
 use crate::error::{EngineError, Result};
 use crate::extract::{
     ParsedBody, ResponseFacts, evaluate as evaluate_extracts, evaluate_lenient,
     evaluate_lenient_seeded, evaluate_seeded, evaluate_with_defaults,
     evaluate_with_defaults_seeded, has_default,
 };
+use crate::failure_fields::FailureBody;
 use crate::scenario::{Body, CookieJarMode, HttpMethod, HttpStep};
 use crate::status_rule::{StatusVerdict, judge_status, status_error_text};
 use crate::template::{TemplateContext, render, render_collecting};
@@ -153,6 +154,9 @@ pub struct ExecOutcome {
     /// Coarse failure class — `Some` exactly when `error` is `Some`.
     pub error_class: Option<ErrorClass>,
     pub extracted: BTreeMap<String, String>,
+    /// 실패 응답 칸(body-check B1, spec R2): 그 요청이 실패했고 스텝에 `failure_fields`가 있을 때만
+    /// 읽은 응답 JSON(옮김) 또는 「JSON 아님」·「본문 없음」. 성공·칸 없는 스텝이면 `None`(할당 없음).
+    pub failure_body: Option<Box<FailureBody>>,
 }
 
 /// Where in [`execute_step_with`] a step failed.
@@ -374,6 +378,7 @@ pub async fn execute_step_with(
                         error_kind: None, // post-send body-read failure — not a send-failure classification target
                         error_class: Some(ErrorClass::ReadBody),
                         extracted: BTreeMap::new(),
+                        failure_body: no_body(step),
                     });
                 }
             };
@@ -425,7 +430,7 @@ pub async fn execute_step_with(
                 // 본문 검사가 읽은 JSON(`seed`)은 추출이 넘겨받아 다시 읽지 않는다(R6 「JSON 한 번」).
                 match mode {
                     ExtractMode::Strict if has_default(&step.extract) => {
-                        let o = match seed {
+                        let o = match seed.take() {
                             Some(p) => evaluate_with_defaults_seeded(&step.extract, &facts, p),
                             None => evaluate_with_defaults(&step.extract, &facts),
                         };
@@ -435,7 +440,7 @@ pub async fn execute_step_with(
                         }
                     }
                     ExtractMode::Strict | ExtractMode::StrictNoDefaults => {
-                        let r = match seed {
+                        let r = match seed.take() {
                             Some(p) => evaluate_seeded(&step.extract, &facts, p),
                             None => evaluate_extracts(&step.extract, &facts),
                         };
@@ -445,7 +450,7 @@ pub async fn execute_step_with(
                         }
                     }
                     ExtractMode::Lenient => {
-                        extracted = match seed {
+                        extracted = match seed.take() {
                             Some(p) => evaluate_lenient_seeded(&step.extract, &facts, p),
                             None => evaluate_lenient(&step.extract, &facts),
                         }
@@ -455,6 +460,16 @@ pub async fn execute_step_with(
                     error_class = Some(ErrorClass::Extract);
                 }
             }
+
+            // 실패 응답 칸: 실패했고 칸이 있을 때만 JSON을 읽어 넘긴다. 본문 검사 실패면 그 판정이 읽은
+            // `seed`를, 상태 코드 실패·추출 실패면(추출이 `seed`를 가져갔다) 새로 읽는다.
+            let failure_body = (error.is_some() && step.failure_fields.is_some()).then(|| {
+                Box::new(failure_json(
+                    &body_bytes,
+                    seed,
+                    BodyText::new(step.response_charset, &resp_headers),
+                ))
+            });
 
             Ok(ExecOutcome {
                 step_id: step.id.clone(),
@@ -469,6 +484,7 @@ pub async fn execute_step_with(
                 error_kind: None,
                 error_class,
                 extracted,
+                failure_body,
             })
         }
         Err(e) => {
@@ -492,9 +508,17 @@ pub async fn execute_step_with(
                 error_kind: Some(error_kind),
                 error_class: Some(ErrorClass::Send),
                 extracted: BTreeMap::new(),
+                failure_body: no_body(step),
             })
         }
     }
+}
+
+/// 본문이 없는 실패(보내기·본문 읽기 실패) — 칸이 있을 때만 「본문 없음」.
+fn no_body(step: &HttpStep) -> Option<Box<FailureBody>> {
+    step.failure_fields
+        .as_ref()
+        .map(|_| Box::new(FailureBody::NoBody))
 }
 
 /// Response bodies larger than this are truncated in the trace. UI display cap:
@@ -2383,5 +2407,222 @@ mod tests {
         let (load, trace) = parse_counts_for(vec![body_line("$.code", "OK")], 500).await;
         assert_eq!(load, (0, 0), "부하 경로");
         assert_eq!(trace, (0, 0), "trace 경로");
+    }
+
+    // ---- 실패 응답 칸의 파싱 횟수 (body-check B1, spec R2 표) ----
+
+    /// (바이트 JSON, 글자 풀기, 푼 JSON) — 이 스레드에서.
+    type Counts3 = (usize, usize, usize);
+
+    fn reset_counts3() {
+        crate::extract::BODY_JSON_PARSES.with(|c| c.set(0));
+        crate::charset::BODY_DECODES.with(|c| c.set(0));
+        crate::json_unwrap::DECODED_JSON_PARSES.with(|c| c.set(0));
+    }
+
+    fn counts3() -> Counts3 {
+        (
+            crate::extract::BODY_JSON_PARSES.with(|c| c.get()),
+            crate::charset::BODY_DECODES.with(|c| c.get()),
+            crate::json_unwrap::DECODED_JSON_PARSES.with(|c| c.get()),
+        )
+    }
+
+    /// 인코딩 열(spec R2 표).
+    #[derive(Clone, Copy, Debug)]
+    enum Enc {
+        /// 올바른 UTF-8 본문, 지정 없음.
+        Utf8,
+        /// EUC-KR 바이트 + `charset=euc-kr` 헤더, 지정 없음.
+        AutoNonUtf8,
+        /// EUC-KR 바이트 + `response_charset: euc-kr`.
+        EucKr,
+    }
+
+    /// 실패 갈래(spec R2 표의 줄).
+    #[derive(Clone, Copy, Debug)]
+    enum Row {
+        Success,
+        BodyCheckReadJson,
+        BodyCheckNoJson,
+        Status,
+        Extract,
+        NoBody,
+    }
+
+    const FF_BODY: &str = r#"{"code":"E1","message":"오류"}"#;
+
+    fn path_eq(path: &str, value: &str) -> Assertion {
+        body_line(path, value)
+    }
+
+    fn whole_contains(value: &str) -> Assertion {
+        Assertion::Body(crate::checks::BodyCheck::new(
+            crate::checks::BodyCheckSpec {
+                path: None,
+                op: crate::checks::CheckOp::Contains,
+                value: Some(crate::checks::CheckValue::One(value.into())),
+                ignore_case: false,
+                trim: false,
+            },
+        ))
+    }
+
+    fn fields() -> crate::failure_fields::FailureFields {
+        use crate::failure_fields::{FailureFields, FailureFieldsSpec, FieldSource};
+        FailureFields::new(FailureFieldsSpec {
+            code: FieldSource::JsonPath("$.code".into()),
+            message: Some(FieldSource::JsonPath("$.message".into())),
+        })
+    }
+
+    /// 한 사례를 칸 있는 스텝·없는 스텝으로 한 번씩 보내 (칸 있음 결과, 칸 있음 셈, 칸 없음 셈).
+    async fn ff_counts(row: Row, enc: Enc) -> (ExecOutcome, Counts3, Counts3) {
+        let bytes = match enc {
+            Enc::Utf8 => FF_BODY.as_bytes().to_vec(),
+            Enc::AutoNonUtf8 | Enc::EucKr => encoding_rs::EUC_KR.encode(FF_BODY).0.into_owned(),
+        };
+        assert_eq!(
+            std::str::from_utf8(&bytes).is_ok(),
+            matches!(enc, Enc::Utf8),
+            "{enc:?}"
+        );
+        let content_type = match enc {
+            Enc::AutoNonUtf8 => "application/json; charset=euc-kr",
+            Enc::Utf8 | Enc::EucKr => "application/json",
+        };
+        let status = if matches!(row, Row::Status) { 500 } else { 200 };
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/ff"))
+            .respond_with(ResponseTemplate::new(status).set_body_raw(bytes, content_type))
+            .mount(&server)
+            .await;
+        let url = match row {
+            Row::NoBody => {
+                let port = {
+                    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                    l.local_addr().unwrap().port()
+                };
+                format!("http://127.0.0.1:{port}/ff")
+            }
+            _ => format!("{}/ff", server.uri()),
+        };
+        let assert = match row {
+            Row::BodyCheckReadJson => vec![path_eq("$.code", "0000")],
+            Row::BodyCheckNoJson => vec![whole_contains("ZZZ"), path_eq("$.code", "E1")],
+            _ => vec![path_eq("$.code", "E1")],
+        };
+        let extract = match row {
+            Row::Extract => vec![Extract::Body {
+                decode: None,
+                claim: None,
+                var: "v".into(),
+                path: "$.nope".into(),
+                default: None,
+            }],
+            _ => vec![],
+        };
+        let mut step = HttpStep {
+            id: "01HX0000000000000000000031".into(),
+            name: "ff".into(),
+            request: Request {
+                method: HttpMethod::Get,
+                url,
+                headers: BTreeMap::new(),
+                body: None,
+                disabled: DisabledRows::default(),
+            },
+            assert,
+            extract,
+            timeout_seconds: None,
+            think_time: None,
+            response_charset: matches!(enc, Enc::EucKr).then_some(charset::ResponseCharset::EucKr),
+            failure_fields: None,
+        };
+        let vars = BTreeMap::new();
+        let env = empty_env();
+        let ctx = TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        let client = VuClient::new(crate::scenario::CookieJarMode::Off).unwrap();
+        reset_counts3();
+        let plain = execute_step_with(&client, &step, &ctx, ExtractMode::Strict)
+            .await
+            .unwrap();
+        let without = counts3();
+        step.failure_fields = Some(fields());
+        reset_counts3();
+        let with = execute_step_with(&client, &step, &ctx, ExtractMode::Strict)
+            .await
+            .unwrap();
+        let with_counts = counts3();
+        assert_eq!(plain.error_class, with.error_class, "{row:?} {enc:?}");
+        assert!(plain.failure_body.is_none(), "칸 없는 스텝 {row:?} {enc:?}");
+        (with, with_counts, without)
+    }
+
+    #[tokio::test]
+    async fn success_parse_counts_unchanged() {
+        for enc in [Enc::Utf8, Enc::AutoNonUtf8, Enc::EucKr] {
+            let (o, with, without) = ff_counts(Row::Success, enc).await;
+            assert_eq!(o.error, None, "{enc:?}");
+            assert!(o.failure_body.is_none(), "{enc:?}");
+            assert_eq!(with, without, "성공 경로 불변 {enc:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn parse_counts_follow_table() {
+        use crate::failure_fields::FailureBody;
+        // spec R2 표: (바이트 JSON, 풀기, 푼 JSON) — 「본문 검사 + 칸」 − 「본문 검사만」.
+        const Z: Counts3 = (0, 0, 0);
+        const BYTES: Counts3 = (1, 0, 0);
+        const DEC: Counts3 = (0, 1, 1);
+        const ALL: Counts3 = (1, 1, 1);
+        let table: [(Row, [Counts3; 3]); 6] = [
+            (Row::Success, [Z, Z, Z]),
+            (Row::BodyCheckReadJson, [Z, DEC, DEC]),
+            (Row::BodyCheckNoJson, [BYTES, ALL, DEC]),
+            (Row::Status, [BYTES, ALL, DEC]),
+            (Row::Extract, [BYTES, ALL, DEC]),
+            (Row::NoBody, [Z, Z, Z]),
+        ];
+        let want_class = |row: Row| match row {
+            Row::Success => None,
+            Row::BodyCheckReadJson | Row::BodyCheckNoJson => Some(ErrorClass::BodyCheck),
+            Row::Status => Some(ErrorClass::HttpStatus),
+            Row::Extract => Some(ErrorClass::Extract),
+            Row::NoBody => Some(ErrorClass::Send),
+        };
+        for (row, cells) in table {
+            for (enc, want) in [Enc::Utf8, Enc::AutoNonUtf8, Enc::EucKr]
+                .into_iter()
+                .zip(cells)
+            {
+                let (o, with, without) = ff_counts(row, enc).await;
+                assert_eq!(o.error_class, want_class(row), "{row:?} {enc:?}");
+                let diff = (with.0 - without.0, with.1 - without.1, with.2 - without.2);
+                assert_eq!(
+                    diff, want,
+                    "{row:?} {enc:?} (칸 있음 {with:?}, 없음 {without:?})"
+                );
+                // 읽은 값도 맞다 — 한글 메시지까지 바르게 푼다.
+                match (row, o.failure_body.as_deref()) {
+                    (Row::Success, None) => {}
+                    (Row::NoBody, Some(FailureBody::NoBody)) => {}
+                    (_, Some(FailureBody::Json(v))) => assert_eq!(
+                        v,
+                        &serde_json::json!({"code": "E1", "message": "오류"}),
+                        "{row:?} {enc:?}"
+                    ),
+                    (_, other) => panic!("{row:?} {enc:?}: {other:?}"),
+                }
+            }
+        }
     }
 }

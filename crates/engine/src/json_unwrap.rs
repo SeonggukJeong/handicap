@@ -23,7 +23,17 @@ pub fn unwrap_json_str(s: &str) -> Option<Value> {
     None
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 테스트 전용: 이 스레드에서 푼 글자를 JSON으로 읽은 횟수([`parse_body_json`] — 본문 검사의
+    /// `BodyJson::parse`와 실패 응답 칸의 `checks::failure_json`이 이 함수를 부른다). 바이트 JSON
+    /// (`extract::BODY_JSON_PARSES`)과 겹치지 않는다.
+    pub(crate) static DECODED_JSON_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn parse_body_json(body: &str) -> Option<Value> {
+    #[cfg(test)]
+    crate::extract::bump(&DECODED_JSON_PARSES);
     let first: Value = serde_json::from_str(body).ok()?;
     // 평범한 객체/배열(대부분)은 복제 없이 그대로 — 문자열일 때만 풀기 시도.
     if let Value::String(s0) = &first
