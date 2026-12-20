@@ -96,3 +96,45 @@ fn code_entry_sizes() {
     };
     assert_eq!(common.encoded_len(), 12);
 }
+
+/// 최악 창 칸(번호 0..K, 건수 `u64::MAX`, 메시지 번호 999, 여러 가지, 갈래 다섯 `u64::MAX`)의 크기.
+/// 0은 기본값이라 칸이 빠지고 127 이하 번호는 varint 1바이트라 spec R11의 상한(2,155·21,055)보다 작다.
+fn worst_cell(k: u32) -> FailureFields {
+    FailureFields {
+        codes: (0..k)
+            .map(|id| FailureCode {
+                code_id: id,
+                count: u64::MAX,
+                message: Some(999),
+                varies: true,
+            })
+            .collect(),
+        no_body: u64::MAX,
+        not_json: u64::MAX,
+        missing: u64::MAX,
+        not_scalar: u64::MAX,
+        other: u64::MAX,
+    }
+}
+
+#[test]
+fn window_cell_bytes() {
+    assert_eq!(worst_cell(100).encoded_len(), 2_053);
+    assert_eq!(worst_cell(1_000).encoded_len(), 20_925);
+    // spec R11 상한 안.
+    assert!(worst_cell(100).encoded_len() <= 2_155);
+    assert!(worst_cell(1_000).encoded_len() <= 21_055);
+    // 흔한 칸: 코드 5개, 건수 999,999.
+    let common = FailureFields {
+        codes: (0..5)
+            .map(|id| FailureCode {
+                code_id: id,
+                count: 999_999,
+                message: Some(999),
+                varies: false,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    assert!(common.encoded_len() <= 80, "{}", common.encoded_len());
+}
