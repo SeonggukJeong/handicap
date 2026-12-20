@@ -831,7 +831,6 @@ fn proto_connect_timeout(p: &pb::Profile) -> Option<std::time::Duration> {
 /// `execute_assignment`에서 추출한 순수 매핑이라 18필드를 단위 테스트로
 /// 잠글 수 있다(추출 전엔 0건이었다). `profile`은 참조 — 호출부가 리터럴
 /// 뒤에서 `profile.ramp_up_seconds`를 로그로 다시 읽기 때문이다.
-// 순수 매핑이고 단위 테스트 호출처가 많아 인자 묶음 구조체로 감싸지 않는다.
 #[allow(clippy::too_many_arguments)]
 fn to_run_plan(
     profile: &pb::Profile,
@@ -959,15 +958,20 @@ fn loop_exit_stats_to_proto(stats: Vec<handicap_engine::LoopExitStat>) -> Vec<Lo
 /// 창·다른 칸을 위한 여유).
 pub const MAX_BATCH_FIELD_VALUE_BYTES: usize = 1_048_576;
 
-/// `values`를 앞에서부터 예산(`MAX_BATCH_FIELD_VALUE_BYTES`)까지만 남기고, 나머지를 같은 규칙으로
-/// 나눈 묶음들을 돌려준다. 항목 하나가 예산보다 커도 그 하나는 자기 묶음에 든다(순서 보존).
-fn split_field_values(values: &mut Vec<pb::FailureFieldValue>) -> Vec<Vec<pb::FailureFieldValue>> {
-    let all = std::mem::take(values);
-    let mut batches: Vec<Vec<pb::FailureFieldValue>> = vec![Vec::new()];
+/// 한 `MetricBatch`에 싣는 `windows`의 prost 인코딩 크기 합 상한. 사전 항목 1 MiB + 창 2.5 MiB +
+/// 다른 칸이 gRPC 받기 한도 4 MiB 안에 들게 한다 — 넘으면 컨트롤러가 스트림을 끊어 run이 실패한다.
+pub const MAX_BATCH_WINDOW_BYTES: usize = 2_621_440;
+
+/// `items`를 앞에서부터 예산까지만 남기고, 나머지를 같은 규칙으로 나눈 묶음들을 돌려준다
+/// (`tag` = `MetricBatch` 안의 칸 번호, 크기는 그 칸 머리까지 센다). 항목 하나가 예산보다 커도
+/// 그 하나는 자기 묶음에 든다(순서 보존).
+fn split_by_budget<T: prost::Message>(items: &mut Vec<T>, tag: u32, budget: usize) -> Vec<Vec<T>> {
+    let all = std::mem::take(items);
+    let mut batches: Vec<Vec<T>> = vec![Vec::new()];
     let mut used = 0usize;
     for v in all {
-        let n = prost::encoding::message::encoded_len(16, &v);
-        if used + n > MAX_BATCH_FIELD_VALUE_BYTES && !batches.last().is_some_and(Vec::is_empty) {
+        let n = prost::encoding::message::encoded_len(tag, &v);
+        if used + n > budget && !batches.last().is_some_and(Vec::is_empty) {
             batches.push(Vec::new());
             used = 0;
         }
@@ -977,8 +981,28 @@ fn split_field_values(values: &mut Vec<pb::FailureFieldValue>) -> Vec<Vec<pb::Fa
         }
     }
     let mut it = batches.into_iter();
-    *values = it.next().unwrap_or_default();
+    *items = it.next().unwrap_or_default();
     it.collect()
+}
+
+/// 사전 항목을 `MAX_BATCH_FIELD_VALUE_BYTES`로 나눈다.
+fn split_field_values(values: &mut Vec<pb::FailureFieldValue>) -> Vec<Vec<pb::FailureFieldValue>> {
+    split_by_budget(values, 16, MAX_BATCH_FIELD_VALUE_BYTES)
+}
+
+/// 창을 `MAX_BATCH_WINDOW_BYTES`로 나눈다. 예산 안이면 손대지 않는다(순서 그대로). 나눌 때는 먼저
+/// 초 순으로 안정 정렬한다 — 계단 감시는 앞 배치의 가장 늦은 초보다 이른 창을 버리므로, 엔진이 맵
+/// 순서로 내보낸 창을 그대로 자르면 뒤 배치의 이른 초가 사라진다.
+fn split_windows(windows: &mut Vec<MetricWindow>) -> Vec<Vec<MetricWindow>> {
+    let total: usize = windows
+        .iter()
+        .map(|w| prost::encoding::message::encoded_len(3, w))
+        .sum();
+    if total <= MAX_BATCH_WINDOW_BYTES {
+        return Vec::new();
+    }
+    windows.sort_by_key(|w| w.ts_second);
+    split_by_budget(windows, 3, MAX_BATCH_WINDOW_BYTES)
 }
 
 /// 엔진 flush 하나를 와이어 메시지로 옮긴다: 지표 묶음이 있으면 먼저, 그다음 (컨트롤러가 원했고
@@ -989,26 +1013,49 @@ fn flush_to_messages(
     worker_id: &str,
     wants_reported_through: bool,
 ) -> Vec<WorkerMessage> {
-    let through = flush.reported_through_second;
+    let through = flush
+        .reported_through_second
+        .filter(|_| wants_reported_through);
+    batch_to_messages(
+        flush_to_batch(flush, run_id, worker_id),
+        through,
+        run_id,
+        worker_id,
+    )
+}
+
+/// 묶음 하나(있으면)를 받기 한도 안의 배치들로 나누고, 신호(있으면)를 맨 뒤에 붙인다.
+/// 첫 배치 = 창·다른 칸 + 들어가는 만큼, 그다음 창만 든 배치, 그다음 사전 항목만 든 배치.
+fn batch_to_messages(
+    batch: Option<MetricBatch>,
+    through: Option<i64>,
+    run_id: &str,
+    worker_id: &str,
+) -> Vec<WorkerMessage> {
     let mut out = Vec::with_capacity(2);
-    if let Some(mut batch) = flush_to_batch(flush, run_id, worker_id) {
-        // 사전 항목이 예산을 넘으면 첫 배치엔 들어가는 만큼, 나머지는 항목만 든 배치로 잇는다.
-        let rest = split_field_values(&mut batch.failure_field_values);
+    if let Some(mut batch) = batch {
+        let rest_windows = split_windows(&mut batch.windows);
+        let rest_values = split_field_values(&mut batch.failure_field_values);
         out.push(WorkerMessage {
             payload: Some(WorkerPayload::MetricBatch(batch)),
         });
-        for values in rest {
-            out.push(WorkerMessage {
-                payload: Some(WorkerPayload::MetricBatch(MetricBatch {
-                    run_id: run_id.to_string(),
-                    worker_id: worker_id.to_string(),
-                    failure_field_values: values,
-                    ..Default::default()
-                })),
-            });
+        let only = |windows, failure_field_values| WorkerMessage {
+            payload: Some(WorkerPayload::MetricBatch(MetricBatch {
+                run_id: run_id.to_string(),
+                worker_id: worker_id.to_string(),
+                windows,
+                failure_field_values,
+                ..Default::default()
+            })),
+        };
+        for windows in rest_windows {
+            out.push(only(windows, Vec::new()));
+        }
+        for values in rest_values {
+            out.push(only(Vec::new(), values));
         }
     }
-    if let Some(through_second) = through.filter(|_| wants_reported_through) {
+    if let Some(through_second) = through {
         out.push(WorkerMessage {
             payload: Some(WorkerPayload::ReportedThrough(pb::ReportedThrough {
                 run_id: run_id.to_string(),
@@ -1935,6 +1982,191 @@ mod tests {
                     }
                 );
             }
+        }
+
+        fn big_window(ts: i64, hdr_bytes: usize) -> MetricWindow {
+            MetricWindow {
+                ts_second: ts,
+                step_id: "s".into(),
+                count: 1,
+                error_count: 1,
+                hdr_histogram: vec![7; hdr_bytes],
+                ..Default::default()
+            }
+        }
+
+        fn window_bytes(ws: &[MetricWindow]) -> usize {
+            ws.iter()
+                .map(|w| prost::encoding::message::encoded_len(3, w))
+                .sum()
+        }
+
+        fn metric_batches(msgs: &[WorkerMessage]) -> Vec<&MetricBatch> {
+            msgs.iter()
+                .filter_map(|m| match &m.payload {
+                    Some(WorkerPayload::MetricBatch(b)) => Some(b),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// 창 인코딩 합이 예산을 넘으면 창만 든 배치로 잇는다 — 다른 칸은 첫 배치에만,
+        /// 창은 초 순(뒤 배치의 창이 앞 배치보다 이른 초가 아니다), 신호는 맨 뒤.
+        #[test]
+        fn windows_split_by_window_budget() {
+            let ts = [9, 3, 7, 1, 5, 2, 8, 4, 6, 0, 3, 1];
+            let windows: Vec<MetricWindow> = ts.iter().map(|&t| big_window(t, 300_000)).collect();
+            assert!(
+                window_bytes(&windows) > MAX_BATCH_WINDOW_BYTES,
+                "전제: 예산을 넘는다"
+            );
+            let batch = MetricBatch {
+                run_id: "r".into(),
+                worker_id: "w".into(),
+                windows: windows.clone(),
+                dropped: 7,
+                open_loop_started_at_ms: 11,
+                loop_stats: vec![LoopStat {
+                    step_id: "s".into(),
+                    loop_index: 0,
+                    count: 1,
+                    error_count: 0,
+                }],
+                section_outcomes: vec![pb::SectionOutcome {
+                    section: "setup".into(),
+                    ok: 1,
+                    ..Default::default()
+                }],
+                failure_field_values: vec![pb::FailureFieldValue {
+                    step_id: "s".into(),
+                    slot: 0,
+                    id: 0,
+                    text: "E".into(),
+                    truncated: false,
+                }],
+                ..Default::default()
+            };
+            let msgs = batch_to_messages(Some(batch.clone()), Some(9), "r", "w");
+            let batches = metric_batches(&msgs);
+            assert!(batches.len() >= 2, "배치 수 {}", batches.len());
+            for (n, b) in batches.iter().enumerate() {
+                assert!(
+                    window_bytes(&b.windows) <= MAX_BATCH_WINDOW_BYTES,
+                    "배치 {n} 창 합 {}",
+                    window_bytes(&b.windows)
+                );
+                assert!(!b.windows.is_empty(), "배치 {n}에 창이 있다");
+            }
+            // 첫 배치 = 다른 칸 전부(창만 뺀 나머지가 입력과 같다).
+            assert_eq!(
+                MetricBatch {
+                    windows: vec![],
+                    ..batches[0].clone()
+                },
+                MetricBatch {
+                    windows: vec![],
+                    ..batch
+                }
+            );
+            // 뒤 배치는 창만.
+            for b in &batches[1..] {
+                assert_eq!(
+                    MetricBatch {
+                        windows: vec![],
+                        ..(*b).clone()
+                    },
+                    MetricBatch {
+                        run_id: "r".into(),
+                        worker_id: "w".into(),
+                        ..Default::default()
+                    }
+                );
+            }
+            // 총수 보존 + 초 순(같은 초 안에서는 원래 순서).
+            let got: Vec<MetricWindow> = batches.iter().flat_map(|b| b.windows.clone()).collect();
+            let mut want = windows;
+            want.sort_by_key(|w| w.ts_second);
+            assert_eq!(got, want);
+            assert!(matches!(
+                msgs.last().unwrap().payload,
+                Some(WorkerPayload::ReportedThrough(_))
+            ));
+            assert_eq!(msgs.len(), batches.len() + 1, "신호는 한 번");
+        }
+
+        /// 예산 안의 배치는 그대로 하나 — 창 순서도 바꾸지 않는다(바이트 같음).
+        #[test]
+        fn windows_under_budget_stay_one_batch_unchanged() {
+            let batch = MetricBatch {
+                run_id: "r".into(),
+                worker_id: "w".into(),
+                windows: [5, 1, 3].iter().map(|&t| big_window(t, 1_000)).collect(),
+                dropped: 2,
+                ..Default::default()
+            };
+            let msgs = batch_to_messages(Some(batch.clone()), None, "r", "w");
+            assert_eq!(msgs.len(), 1);
+            let Some(WorkerPayload::MetricBatch(b)) = &msgs[0].payload else {
+                panic!("배치여야 한다");
+            };
+            assert_eq!(b.encode_to_vec(), batch.encode_to_vec());
+        }
+
+        /// 창 합이 정확히 예산이면 한 배치, 한 바이트 넘으면 나뉜다.
+        #[test]
+        fn window_budget_boundary() {
+            let first = big_window(1, 1_000_000);
+            let rest = MAX_BATCH_WINDOW_BYTES - window_bytes(std::slice::from_ref(&first));
+            let n = (0..rest)
+                .rev()
+                .find(|&n| window_bytes(&[big_window(2, n)]) == rest)
+                .expect("정확히 맞는 길이");
+            let exact = vec![first.clone(), big_window(2, n)];
+            assert_eq!(window_bytes(&exact), MAX_BATCH_WINDOW_BYTES);
+            let mut ws = exact.clone();
+            assert!(split_windows(&mut ws).is_empty(), "정확히 예산 = 한 배치");
+            assert_eq!(ws, exact);
+            let mut ws = vec![first, big_window(2, n + 1)];
+            assert_eq!(split_windows(&mut ws).len(), 1, "한 바이트 넘으면 나뉜다");
+            assert_eq!(ws.len(), 1);
+        }
+
+        /// 사전 항목 합이 정확히 1 MiB면 한 배치, 한 바이트 넘으면 나뉜다.
+        #[test]
+        fn value_budget_boundary() {
+            let v = |id: u32, n: usize| pb::FailureFieldValue {
+                step_id: "s".into(),
+                slot: 0,
+                id,
+                text: "x".repeat(n),
+                truncated: false,
+            };
+            let len = |v: &pb::FailureFieldValue| prost::encoding::message::encoded_len(16, v);
+            let head: Vec<pb::FailureFieldValue> = (0..100).map(|i| v(i, 10_000)).collect();
+            let used: usize = head.iter().map(len).sum();
+            let rest = MAX_BATCH_FIELD_VALUE_BYTES - used;
+            let n = (0..rest)
+                .rev()
+                .find(|&n| len(&v(100, n)) == rest)
+                .expect("정확히 맞는 길이");
+            let mut exact = head.clone();
+            exact.push(v(100, n));
+            assert_eq!(
+                exact.iter().map(len).sum::<usize>(),
+                MAX_BATCH_FIELD_VALUE_BYTES
+            );
+            let mut vs = exact.clone();
+            assert!(
+                split_field_values(&mut vs).is_empty(),
+                "정확히 예산 = 한 배치"
+            );
+            assert_eq!(vs, exact);
+            let mut vs = head;
+            vs.push(v(100, n + 1));
+            let rest = split_field_values(&mut vs);
+            assert_eq!(rest.len(), 1, "한 바이트 넘으면 나뉜다");
+            assert_eq!(rest[0].len(), 1);
+            assert_eq!(vs.len(), 100);
         }
 
         #[test]

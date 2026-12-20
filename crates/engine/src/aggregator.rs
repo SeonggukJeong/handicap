@@ -432,7 +432,9 @@ impl Aggregator {
     }
 
     /// 주기 flush: 사전 항목은 끝난 창과 함께만 내보낸다. `windows`가 비면 빈 벡터를 돌려주고
-    /// 쌓인 항목은 다음 flush로 남긴다(끝난 창도 `reported`도 없는 틱에 꺼내면 송신 가드에 걸려 버려진다).
+    /// 쌓인 항목은 다음 flush로 남긴다 — 항목은 그것을 처음 쓰는 끝난 창과 같이 가므로, 500 ms 주기
+    /// flusher가 끝난 창이 없는 틱마다 사전 항목만 든 메시지를 따로 내지 않게 된다(송신 가드의 사전 항목
+    /// 조건은 방어용이다).
     pub fn take_values_with(&mut self, windows: &[StepWindow]) -> Vec<FailureFieldValue> {
         if windows.is_empty() {
             Vec::new()

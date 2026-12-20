@@ -150,6 +150,10 @@ pub fn sanitize_window_fields(
         if c.count == 0 {
             return NullRejected("zero_count");
         }
+        // 메시지 칸이 없는 스텝은 메시지 참조도 「다른 메시지」 표시도 갖지 않는다.
+        if st.message.is_none() && c.varies {
+            return NullRejected("message_shape");
+        }
         match (st.message.is_some(), c.message) {
             (false, Some(_)) | (true, None) => return NullRejected("message_shape"),
             (true, Some(m)) if m < -2 || i64::from(m) >= i64::from(snap.max_values) => {
@@ -814,6 +818,22 @@ mod tests {
         );
         assert_eq!(
             rej("A", 1, ff(vec![fcode(0, 1, None)], 0, 0)),
+            NullRejected("message_shape")
+        );
+        // 메시지 칸 없는 스텝에 「다른 메시지」 표시.
+        assert_eq!(
+            rej(
+                "B",
+                1,
+                ff(
+                    vec![pb::FailureCode {
+                        varies: true,
+                        ..fcode(0, 1, None)
+                    }],
+                    0,
+                    0
+                )
+            ),
             NullRejected("message_shape")
         );
         assert_eq!(

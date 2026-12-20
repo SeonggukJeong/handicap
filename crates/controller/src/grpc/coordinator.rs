@@ -3675,7 +3675,37 @@ async fn ingest_metrics(
     // 실패 응답 칸: 부하기가 칸을 실었을 때만 스냅샷을 찾는다(메모리 표 → 없으면 DB 한 번).
     let sent_fields = batch.windows.iter().any(|w| w.failure_fields.is_some())
         || !batch.failure_field_values.is_empty();
-    let snapshot: Option<Arc<crate::failure_fields::FailureFieldsSnapshot>> = if !sent_fields {
+    // 실패 응답 칸(창 칸·사전 항목)은 그 run의 구성원이 보낸 것만 받는다 — 메모리 표의 run은
+    // `rw.workers`, 떠난 run은 `run_workers` 줄로(상태 메시지와 같은 확인). 다른 창 칸은 그대로 둔다.
+    let fields_member = if !sent_fields {
+        false
+    } else if live_basis.is_some() {
+        member
+    } else {
+        match crate::store::worker_health::member_host_missing(
+            &state.db,
+            &batch.run_id,
+            &batch.worker_id,
+        )
+        .await
+        {
+            Ok(row) => row.is_some(),
+            Err(e) => {
+                warn!(run_id = %batch.run_id, error = %e, "run member lookup failed; storing without failure fields");
+                false
+            }
+        }
+    };
+    if sent_fields && !fields_member {
+        warn!(
+            run_id = %batch.run_id,
+            worker_id = %batch.worker_id,
+            cells = batch.windows.iter().filter(|w| w.failure_fields.is_some()).count(),
+            values = batch.failure_field_values.len(),
+            "dropping failure fields from a worker not registered on this run"
+        );
+    }
+    let snapshot: Option<Arc<crate::failure_fields::FailureFieldsSnapshot>> = if !fields_member {
         None
     } else if live_basis.is_some() {
         live_snapshot
@@ -3698,7 +3728,11 @@ async fn ingest_metrics(
             let status_json =
                 serde_json::to_string(&w.status_counts).unwrap_or_else(|_| "{}".to_string());
             crate::store::metrics::MetricRow {
-                failure_fields: window_failure_fields(snapshot.as_deref(), w, &mut field_tally),
+                failure_fields: if fields_member {
+                    window_failure_fields(snapshot.as_deref(), w, &mut field_tally)
+                } else {
+                    None
+                },
                 run_id: batch.run_id.clone(),
                 ts_second: w.ts_second,
                 step_id: w.step_id.clone(),
@@ -3728,6 +3762,8 @@ async fn ingest_metrics(
             &batch.worker_id,
             &batch.failure_field_values,
         ),
+        // 구성원이 아니면 위에서 한 줄로 알렸다.
+        None if !fields_member => (Vec::new(), 0),
         None => (Vec::new(), batch.failure_field_values.len()),
     };
     field_tally.warn_all(&batch.run_id, &batch.worker_id, dropped_values);
@@ -12143,6 +12179,14 @@ mod tests {
         (coord, run_id)
     }
 
+    /// `failure_fields_run(true)` + 부하기 `w0`을 구성원으로 등록한다.
+    async fn ff_member_run(db: &Db) -> (CoordinatorState, String) {
+        let (coord, run_id) = failure_fields_run(db, true).await;
+        let (tx, _rx) = fake_tx();
+        coord.register(&run_id, "w0", tx).await;
+        (coord, run_id)
+    }
+
     const NO_FAILURE_FIELDS: WorkerCaps = WorkerCaps {
         collects_failure_fields: false,
         ..WorkerCaps::CURRENT
@@ -12357,7 +12401,7 @@ mod tests {
     async fn ingest_stores_fields_and_values() {
         use prost::Message;
         let db = crate::store::connect("sqlite::memory:").await.unwrap();
-        let (coord, run_id) = failure_fields_run(&db, true).await; // K=7, L=9
+        let (coord, run_id) = ff_member_run(&db).await; // K=7, L=9
         let good = pb::FailureFields {
             codes: vec![ff_code(0, 2), ff_code(6, 1)],
             other: 1,
@@ -12432,6 +12476,9 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
+        crate::store::worker_health::insert_run_member(&db, &run_id, "w0", false, None)
+            .await
+            .unwrap();
         let coord = CoordinatorState::new(db.clone());
         // 사전 항목만 든 배치(창 없음).
         let batch = ff_batch(&run_id, vec![], vec![ff_val(2, "늦음"), ff_val(9, "버림")]);
@@ -12448,6 +12495,85 @@ mod tests {
         let batch = ff_batch(&run_id, vec![ff_window(10, 1, Some(f))], vec![]);
         ingest_metrics(&coord, &batch).await;
         assert!(stored_cells(&db, &run_id).await[0].1.is_some());
+    }
+
+    /// 구성원이 아닌 부하기가 보낸 실패 응답 칸(창 칸·사전 항목)은 버리고 다른 창 칸은 저장한다.
+    #[tokio::test]
+    async fn ingest_drops_failure_fields_from_non_member() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = ff_member_run(&db).await;
+        let f = pb::FailureFields {
+            codes: vec![ff_code(0, 1)],
+            ..Default::default()
+        };
+        let mut stranger = ff_batch(
+            &run_id,
+            vec![ff_window(10, 1, Some(f.clone()))],
+            vec![ff_val(0, "남의 값")],
+        );
+        stranger.worker_id = "wX".to_string();
+        ingest_metrics(&coord, &stranger).await;
+        assert_eq!(
+            stored_cells(&db, &run_id).await,
+            vec![(10, None)],
+            "창은 저장, 칸은 NULL"
+        );
+        assert!(stored_values(&db, &run_id).await.is_empty());
+        // 구성원의 것은 저장한다.
+        let batch = ff_batch(
+            &run_id,
+            vec![ff_window(11, 1, Some(f))],
+            vec![ff_val(0, "E")],
+        );
+        ingest_metrics(&coord, &batch).await;
+        let cells = stored_cells(&db, &run_id).await;
+        assert!(cells[1].1.is_some(), "구성원의 칸은 저장");
+        assert_eq!(
+            stored_values(&db, &run_id).await,
+            vec![(0, "E".to_string(), false)]
+        );
+    }
+
+    /// 메모리 표를 떠난 run: `run_workers` 줄이 있는 부하기의 칸만 저장한다.
+    #[tokio::test]
+    async fn late_failure_fields_need_run_workers_row() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await; // 메모리 표에 없다
+        sqlx::query("UPDATE runs SET failure_fields_snapshot = ? WHERE id = ?")
+            .bind(ff_snapshot().to_json())
+            .bind(&run_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        crate::store::worker_health::insert_run_member(&db, &run_id, "w0", false, None)
+            .await
+            .unwrap();
+        let coord = CoordinatorState::new(db.clone());
+        let f = pb::FailureFields {
+            codes: vec![ff_code(2, 1)],
+            ..Default::default()
+        };
+        let mut stranger = ff_batch(
+            &run_id,
+            vec![ff_window(10, 1, Some(f.clone()))],
+            vec![ff_val(2, "남의 값")],
+        );
+        stranger.worker_id = "wX".to_string();
+        ingest_metrics(&coord, &stranger).await;
+        assert_eq!(stored_cells(&db, &run_id).await, vec![(10, None)]);
+        assert!(stored_values(&db, &run_id).await.is_empty());
+        let batch = ff_batch(
+            &run_id,
+            vec![ff_window(11, 1, Some(f))],
+            vec![ff_val(2, "늦음")],
+        );
+        ingest_metrics(&coord, &batch).await;
+        let cells = stored_cells(&db, &run_id).await;
+        assert!(cells[1].1.is_some(), "구성원 줄이 있는 부하기의 칸은 저장");
+        assert_eq!(
+            stored_values(&db, &run_id).await,
+            vec![(2, "늦음".to_string(), false)]
+        );
     }
 
     #[tokio::test]
@@ -12480,7 +12606,7 @@ mod tests {
         // 다른 테스트가 먼저 이 경고 자리를 「구독자 없음」으로 굳혔을 수 있다 — 관심 캐시를 다시 만든다.
         tracing::callsite::rebuild_interest_cache();
         let db = crate::store::connect("sqlite::memory:").await.unwrap();
-        let (coord, run_id) = failure_fields_run(&db, true).await;
+        let (coord, run_id) = ff_member_run(&db).await;
         let bad = pb::FailureFields {
             codes: vec![ff_code(0, 1)],
             ..Default::default()
