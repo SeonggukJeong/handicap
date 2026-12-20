@@ -48,6 +48,7 @@ fn base_plan(clock: RunClock) -> RunPlan {
         latency_basis: LatencyBasis::Header,
         setup_bundles: Vec::new(),
         clock,
+        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
     }
 }
 

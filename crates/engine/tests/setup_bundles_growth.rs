@@ -147,6 +147,7 @@ async fn bundle_run_memory_does_not_grow_with_arrivals() {
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: bundles,
+        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(32);
     let cancel = CancellationToken::new();

@@ -61,8 +61,8 @@ pub use extract::{
     evaluate_with_defaults, fill_missing_extracts, has_default,
 };
 pub use failure_fields::{
-    FailureFields, FailureFieldsSpec, FieldSource, Slot, collect_failure_fields,
-    steps_have_failure_fields,
+    CodeCell, FailureFieldLimits, FailureFieldValue, FailureFields, FailureFieldsSpec, FieldSource,
+    MsgRef, Slot, WindowFields, collect_failure_fields, steps_have_failure_fields,
 };
 pub use genvars::{
     GenSpec, PICK_ARRAY_MAX_LEN, POSITIONS_MAX_CHARS, PickArrayGen, RandomIntGen, RandomStringGen,

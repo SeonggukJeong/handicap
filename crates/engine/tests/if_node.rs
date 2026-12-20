@@ -54,6 +54,7 @@ async fn run_and_count(yaml: &str) -> HashMap<String, u64> {
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
+        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move { run_scenario(scenario, plan, tx, cancel).await });
@@ -292,6 +293,7 @@ steps:
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
+        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move { run_scenario(scenario, plan, tx, cancel).await });
@@ -462,6 +464,7 @@ async fn run_and_branches(yaml: &str) -> HashMap<(String, String), u64> {
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
+        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move { run_scenario(scenario, plan, tx, cancel).await });

@@ -2,6 +2,7 @@
 //! 검사 (body-check B1, spec R1), 실패한 응답 본문에서 고른 칸의 값을 관찰하기(spec R2).
 //! 값을 세는 일은 집계(`aggregator`)가 얹는다.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
@@ -332,7 +333,7 @@ impl NumBuf {
         match &self.0 {
             NumRepr::Empty => "",
             NumRepr::Int { buf, start } => {
-                std::str::from_utf8(&buf[usize::from(*start)..]).unwrap_or("")
+                std::str::from_utf8(&buf[usize::from(*start)..]).expect("십진 숫자 글자는 ASCII")
             }
             NumRepr::Float(s) => s,
         }
@@ -422,6 +423,7 @@ pub fn observe<'a>(
         message: MsgObs::NotChosen,
     };
     let Ok(prep) = fields.prepared() else {
+        debug_assert!(false, "실패 응답 칸 경로는 시나리오를 읽을 때 검사한다");
         return not_chosen(CodeObs::Missing);
     };
     let code = match body.find(&prep.code) {
@@ -444,11 +446,292 @@ pub fn observe<'a>(
     }
 }
 
+/// executor가 넘긴 실패 본문의 관찰 — `Json`이면 그 값을 `json`에 옮겨 두고 [`observe`],
+/// `NotJson`·`NoBody`면 그 갈래(메시지는 보지 않는다). 돌려준 관찰은 `json`의 값을 빌리므로
+/// 호출자는 `json`을 관찰과 같이 둔다(`BodyJson`은 `!Sync` — `&BodyJson`을 `.await` 너머로 쥐지 말 것).
+pub fn observe_failure<'a>(
+    fields: &FailureFields,
+    body: FailureBody,
+    json: &'a mut Option<BodyJson<'static>>,
+    max_chars: u32,
+    code_buf: &'a mut NumBuf,
+    msg_buf: &'a mut NumBuf,
+) -> FieldsObs<'a> {
+    let code = match body {
+        FailureBody::Json(v) => {
+            let bj: &'a BodyJson<'static> = json.insert(BodyJson::owned(v));
+            return observe(fields, bj, max_chars, code_buf, msg_buf);
+        }
+        FailureBody::NotJson => CodeObs::NotJson,
+        FailureBody::NoBody => CodeObs::NoBody,
+    };
+    FieldsObs {
+        code,
+        message: MsgObs::NotChosen,
+    }
+}
+
 /// 보내지 않은 요청의 관찰 — 코드 = 본문 없음, 메시지는 보지 않는다(코드가 값이 아니므로).
-pub fn not_sent_obs(_fields: &FailureFields) -> FieldsObs<'static> {
+pub fn not_sent_obs() -> FieldsObs<'static> {
     FieldsObs {
         code: CodeObs::NoBody,
         message: MsgObs::NotChosen,
+    }
+}
+
+/// 값 사전·창 칸의 상한(spec R6). 할당에 없으면 [`FailureFieldLimits::DEFAULT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FailureFieldLimits {
+    /// 스텝·슬롯마다 사전에 드는 값 종류 수 K.
+    pub max_values: u32,
+    /// 값 길이 L(코드포인트).
+    pub max_chars: u32,
+}
+
+impl FailureFieldLimits {
+    pub const DEFAULT: Self = Self {
+        max_values: 100,
+        max_chars: 200,
+    };
+}
+
+impl Default for FailureFieldLimits {
+    /// `Aggregator`가 `Default`를 derive한다 — 0·0이면 사전이 늘 차 있게 된다.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// 사전에 새로 들어간 값 하나 — 부하기는 같은 (스텝, 슬롯, 번호)를 한 번만 내보낸다.
+/// 값 글자를 들므로 `Debug`는 번호와 글자 수만.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FailureFieldValue {
+    pub step_id: String,
+    pub slot: Slot,
+    pub id: u32,
+    pub text: Arc<str>,
+    pub truncated: bool,
+}
+
+impl fmt::Debug for FailureFieldValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FailureFieldValue")
+            .field("step_id", &self.step_id)
+            .field("slot", &self.slot)
+            .field("id", &self.id)
+            .field("chars", &self.text.chars().count())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+/// 코드 번호 칸의 「처음 받은 메시지」.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MsgRef {
+    /// 메시지 사전 번호.
+    Id(u32),
+    /// 메시지 칸이 값을 뽑지 못함.
+    NoMessage,
+    /// 메시지 사전이 차서 기록하지 못함.
+    Unrecorded,
+}
+
+/// 창 하나에서 코드 번호 하나의 칸.
+pub struct CodeCell {
+    pub count: u64,
+    /// `None` = 메시지 칸을 고르지 않음.
+    pub first_message: Option<MsgRef>,
+    /// 그 창에서 처음 것과 다른 메시지가 나왔는가.
+    pub varies: bool,
+    /// 처음 메시지가 `Unrecorded`일 때 그 글자 — 같은 창의 뒤 메시지와 비교만 하고 와이어로 보내지 않는다.
+    unrecorded_first: Option<Box<str>>,
+}
+
+impl CodeCell {
+    fn new(m: Option<MsgRef>, text: Option<&str>) -> Self {
+        Self {
+            count: 1,
+            first_message: m,
+            varies: false,
+            unrecorded_first: match m {
+                Some(MsgRef::Unrecorded) => text.map(Box::from),
+                _ => None,
+            },
+        }
+    }
+
+    /// 같은 코드의 다음 메시지(`text` = `Unrecorded`일 때 그 글자).
+    fn add(&mut self, m: Option<MsgRef>, text: Option<&str>) {
+        self.count += 1;
+        if self.varies {
+            return;
+        }
+        self.varies = match (self.first_message, m) {
+            (None, None) => false,
+            (Some(MsgRef::Id(a)), Some(MsgRef::Id(b))) => a != b,
+            (Some(MsgRef::NoMessage), Some(MsgRef::NoMessage)) => false,
+            (Some(MsgRef::Unrecorded), Some(MsgRef::Unrecorded)) => {
+                self.unrecorded_first.as_deref() != text
+            }
+            // 사전에 없는 값은 사전의 어느 값과도, 「메시지 없음」과도 다르다.
+            _ => true,
+        };
+    }
+}
+
+impl fmt::Debug for CodeCell {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodeCell")
+            .field("count", &self.count)
+            .field("first_message", &self.first_message)
+            .field("varies", &self.varies)
+            .field(
+                "unrecorded_first_chars",
+                &self.unrecorded_first.as_deref().map(|t| t.chars().count()),
+            )
+            .finish()
+    }
+}
+
+/// 칸을 고른 스텝의 창 하나(스텝 × 초) — 그 창의 첫 실패 때 만든다.
+/// 불변식: Σ `codes[].count` + `no_body` + `not_json` + `missing` + `not_scalar` + `other` = 창 `error_count`.
+#[derive(Debug, Default)]
+pub struct WindowFields {
+    pub codes: BTreeMap<u32, CodeCell>,
+    pub no_body: u64,
+    pub not_json: u64,
+    pub missing: u64,
+    pub not_scalar: u64,
+    /// 코드 사전이 차서 번호를 받지 못한 값.
+    pub other: u64,
+}
+
+/// 슬롯 하나의 값 사전(값 → 부하기 안 번호). 키 = (잘린 글자, 잘림 여부).
+#[derive(Default)]
+struct Dict {
+    /// `[잘림 거짓, 잘림 참]`.
+    by_text: [HashMap<Arc<str>, u32>; 2],
+    len: u32,
+}
+
+enum Lookup {
+    Known(u32),
+    Added(u32, Arc<str>),
+    Full,
+}
+
+impl Dict {
+    fn lookup(&mut self, t: &FieldText<'_>, max_values: u32) -> Lookup {
+        let map = &mut self.by_text[usize::from(t.truncated)];
+        if let Some(&id) = map.get(t.text) {
+            return Lookup::Known(id);
+        }
+        if self.len >= max_values {
+            return Lookup::Full;
+        }
+        let id = self.len;
+        let text: Arc<str> = Arc::from(t.text);
+        map.insert(text.clone(), id);
+        self.len += 1;
+        Lookup::Added(id, text)
+    }
+}
+
+impl fmt::Debug for Dict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Dict").field("len", &self.len).finish()
+    }
+}
+
+#[derive(Debug, Default)]
+struct StepDicts {
+    code: Dict,
+    message: Dict,
+}
+
+/// 부하기의 값 사전 전부 + 아직 내보내지 않은 새 항목. `Aggregator` 안에 산다.
+#[derive(Debug, Default)]
+pub(crate) struct FieldDicts {
+    pub(crate) limits: FailureFieldLimits,
+    steps: HashMap<String, StepDicts>,
+    pending: Vec<FailureFieldValue>,
+}
+
+impl FieldDicts {
+    /// 실패 요청 하나의 관찰을 사전과 창 칸에 센다(잠금 안 — 사전 찾기와 메시지 비교만).
+    pub(crate) fn count(&mut self, step_id: &str, obs: FieldsObs<'_>, w: &mut WindowFields) {
+        let branch = match obs.code {
+            CodeObs::Value(t) => {
+                self.count_value(step_id, t, &obs.message, w);
+                return;
+            }
+            CodeObs::NoBody => &mut w.no_body,
+            CodeObs::NotJson => &mut w.not_json,
+            CodeObs::Missing => &mut w.missing,
+            CodeObs::NotScalar => &mut w.not_scalar,
+        };
+        *branch += 1;
+    }
+
+    fn count_value(
+        &mut self,
+        step_id: &str,
+        code: FieldText<'_>,
+        message: &MsgObs<'_>,
+        w: &mut WindowFields,
+    ) {
+        let max = self.limits.max_values;
+        if !self.steps.contains_key(step_id) {
+            self.steps.insert(step_id.to_string(), StepDicts::default());
+        }
+        let sd = self.steps.get_mut(step_id).expect("방금 넣었다");
+        let code_id = match sd.code.lookup(&code, max) {
+            Lookup::Known(id) => id,
+            Lookup::Added(id, text) => {
+                self.pending.push(FailureFieldValue {
+                    step_id: step_id.to_string(),
+                    slot: Slot::Code,
+                    id,
+                    text,
+                    truncated: code.truncated,
+                });
+                id
+            }
+            Lookup::Full => {
+                w.other += 1;
+                return;
+            }
+        };
+        let (m, unrecorded_text) = match message {
+            MsgObs::NotChosen => (None, None),
+            MsgObs::NoMessage => (Some(MsgRef::NoMessage), None),
+            MsgObs::Value(t) => match sd.message.lookup(t, max) {
+                Lookup::Known(id) => (Some(MsgRef::Id(id)), None),
+                Lookup::Added(id, text) => {
+                    self.pending.push(FailureFieldValue {
+                        step_id: step_id.to_string(),
+                        slot: Slot::Message,
+                        id,
+                        text,
+                        truncated: t.truncated,
+                    });
+                    (Some(MsgRef::Id(id)), None)
+                }
+                Lookup::Full => (Some(MsgRef::Unrecorded), Some(t.text)),
+            },
+        };
+        match w.codes.entry(code_id) {
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(CodeCell::new(m, unrecorded_text));
+            }
+            std::collections::btree_map::Entry::Occupied(mut e) => {
+                e.get_mut().add(m, unrecorded_text);
+            }
+        }
+    }
+
+    pub(crate) fn take_pending(&mut self) -> Vec<FailureFieldValue> {
+        std::mem::take(&mut self.pending)
     }
 }
 
@@ -734,7 +1017,7 @@ mod tests {
 
     #[test]
     fn not_sent_is_no_body_without_message() {
-        let o = not_sent_obs(&ff("$.code", Some("$.message")));
+        let o = not_sent_obs();
         assert!(matches!(o.code, CodeObs::NoBody));
         assert!(matches!(o.message, MsgObs::NotChosen));
     }

@@ -36,6 +36,7 @@ fn plan(secs: u64) -> RunPlan {
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
+        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
     }
 }
 

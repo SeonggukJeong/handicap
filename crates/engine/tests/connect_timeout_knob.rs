@@ -130,6 +130,7 @@ fn plan(
         connect_timeout,
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
+        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
     };
     // Curve/open은 base 리터럴 이후 mode별 필드를 켠다 — E1 `error_kind_flush.rs`의
     // `base_plan`+`if let Mode::Open/Curve`(리뷰 B-1이 지정한 정본) 모양을 그대로 따른다.

@@ -5,6 +5,9 @@ use hdrhistogram::serialization::{Serializer, V2Serializer};
 
 use crate::error::{EngineError, Result};
 use crate::error_kind::ErrorKind;
+use crate::failure_fields::{
+    FailureFieldLimits, FailureFieldValue, FieldDicts, FieldsObs, WindowFields,
+};
 use crate::latency_basis::LatencyBasis;
 use crate::run_clock::RunClock;
 
@@ -196,6 +199,9 @@ pub struct StepWindow {
     /// 실패 낱말별 건수. 항상 `Σ == error_count`(`error_count`를 올리는 길은 낱말을 함께 센다).
     /// 실패가 없는 창은 빈 맵(할당 없음).
     pub failure_kinds: HashMap<&'static str, u64>,
+    /// 실패 응답 칸을 고른 스텝의 코드 번호·갈래 건수. 그 창의 첫 실패 때 만든다 —
+    /// 실패 없는 창·칸 없는 스텝은 `None`(`failed_histogram`과 같은 규칙).
+    pub failure_fields: Option<Box<WindowFields>>,
 }
 
 impl StepWindow {
@@ -213,6 +219,7 @@ impl StepWindow {
             body_histogram: h,
             body_failed_histogram: None,
             failure_kinds: HashMap::new(),
+            failure_fields: None,
         }
     }
 
@@ -312,6 +319,8 @@ pub struct Aggregator {
     basis: LatencyBasis,
     /// 초 창·활성 VU 표본의 시각 출처(run 하나가 한 시계).
     clock: RunClock,
+    /// 실패 응답 칸 값 사전(스텝·슬롯마다 K개까지) + 아직 내보내지 않은 새 항목.
+    failure_dicts: FieldDicts,
 }
 
 impl Aggregator {
@@ -336,7 +345,14 @@ impl Aggregator {
             group_hists: HashMap::new(),
             phase_hists: HashMap::new(),
             active_vu: BTreeMap::new(),
+            failure_dicts: FieldDicts::default(),
         }
+    }
+
+    /// 실패 응답 칸 상한(기본 [`FailureFieldLimits::DEFAULT`]).
+    pub fn with_failure_field_limits(mut self, l: FailureFieldLimits) -> Self {
+        self.failure_dicts.limits = l;
+        self
     }
 
     pub fn record(
@@ -348,6 +364,24 @@ impl Aggregator {
         failure: Option<&'static str>,
         loop_index: Option<u32>,
     ) -> u64 {
+        self.record_observed(
+            step_id, header_us, body_us, status, failure, loop_index, None,
+        )
+    }
+
+    /// [`Aggregator::record`] + 실패 응답 칸 관찰. `fields`는 실패한 요청(`failure.is_some()`)일 때만
+    /// 센다 — 같은 창의 `error_count`와 함께 올려 창마다 칸 합이 `error_count`와 같다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_observed(
+        &mut self,
+        step_id: &str,
+        header_us: u64,
+        body_us: u64,
+        status: u16,
+        failure: Option<&'static str>,
+        loop_index: Option<u32>,
+        fields: Option<FieldsObs<'_>>,
+    ) -> u64 {
         let ts = self.clock.now_s();
         let key = (step_id.to_string(), ts);
         let w = self
@@ -355,6 +389,12 @@ impl Aggregator {
             .entry(key)
             .or_insert_with(|| StepWindow::new(step_id.to_string(), ts));
         w.record(header_us, body_us, status, failure);
+        if failure.is_some() {
+            if let Some(obs) = fields {
+                let wf = w.failure_fields.get_or_insert_with(Default::default);
+                self.failure_dicts.count(step_id, obs, wf);
+            }
+        }
         self.count_loop(step_id, loop_index, failure.is_some());
         self.basis.pick(header_us, body_us)
     }
@@ -363,13 +403,42 @@ impl Aggregator {
     /// loop_index가 있으면 `record`와 같은 규칙으로 loop_counts도 +1.
     /// 히스토그램·status_counts는 건드리지 않는다.
     pub fn record_not_sent(&mut self, step_id: &str, loop_index: Option<u32>) {
+        self.record_not_sent_observed(step_id, loop_index, None);
+    }
+
+    /// [`Aggregator::record_not_sent`] + 실패 응답 칸 관찰(보내지 않음 = 본문 없음).
+    pub fn record_not_sent_observed(
+        &mut self,
+        step_id: &str,
+        loop_index: Option<u32>,
+        fields: Option<FieldsObs<'_>>,
+    ) {
         let ts = self.clock.now_s();
         let w = self
             .windows
             .entry((step_id.to_string(), ts))
             .or_insert_with(|| StepWindow::new(step_id.to_string(), ts));
         w.record_not_sent();
+        if let Some(obs) = fields {
+            let wf = w.failure_fields.get_or_insert_with(Default::default);
+            self.failure_dicts.count(step_id, obs, wf);
+        }
         self.count_loop(step_id, loop_index, true);
+    }
+
+    /// 사전에 새로 들어간 값을 전부 꺼낸다(마지막 flush).
+    pub fn drain_failure_field_values(&mut self) -> Vec<FailureFieldValue> {
+        self.failure_dicts.take_pending()
+    }
+
+    /// 주기 flush: 사전 항목은 끝난 창과 함께만 내보낸다. `windows`가 비면 빈 벡터를 돌려주고
+    /// 쌓인 항목은 다음 flush로 남긴다(끝난 창도 `reported`도 없는 틱에 꺼내면 송신 가드에 걸려 버려진다).
+    pub fn take_values_with(&mut self, windows: &[StepWindow]) -> Vec<FailureFieldValue> {
+        if windows.is_empty() {
+            Vec::new()
+        } else {
+            self.drain_failure_field_values()
+        }
     }
 
     fn count_loop(&mut self, step_id: &str, loop_index: Option<u32>, is_error: bool) {
@@ -1154,5 +1223,332 @@ mod tests {
                 actual: 6
             }]
         );
+    }
+
+    mod failure_fields {
+        use super::*;
+        use crate::failure_fields::{CodeObs, FieldText, MsgObs, MsgRef, Slot};
+
+        fn t(text: &str) -> FieldText<'_> {
+            FieldText {
+                text,
+                truncated: false,
+            }
+        }
+
+        fn code(text: &str) -> FieldsObs<'_> {
+            FieldsObs {
+                code: CodeObs::Value(t(text)),
+                message: MsgObs::NotChosen,
+            }
+        }
+
+        fn code_msg<'a>(c: &'a str, m: Option<&'a str>) -> FieldsObs<'a> {
+            FieldsObs {
+                code: CodeObs::Value(t(c)),
+                message: match m {
+                    Some(m) => MsgObs::Value(t(m)),
+                    None => MsgObs::NoMessage,
+                },
+            }
+        }
+
+        fn branch(c: CodeObs<'static>) -> FieldsObs<'static> {
+            FieldsObs {
+                code: c,
+                message: MsgObs::NotChosen,
+            }
+        }
+
+        fn fail(a: &mut Aggregator, step: &str, obs: FieldsObs<'_>) {
+            a.record_observed(
+                step,
+                1_000,
+                1_000,
+                500,
+                Some("http_status"),
+                None,
+                Some(obs),
+            );
+        }
+
+        fn limits(k: u32) -> Aggregator {
+            Aggregator::new(0).with_failure_field_limits(FailureFieldLimits {
+                max_values: k,
+                max_chars: 200,
+            })
+        }
+
+        /// 한 창만 있다고 보고 그 창의 칸(초 경계를 넘으면 창이 둘 — 그때는 합쳐 볼 수 없는 테스트라
+        /// 같은 초 안에 기록하도록 짧게 둔다).
+        fn one_window(a: &mut Aggregator, step: &str) -> Vec<StepWindow> {
+            a.drain_all()
+                .into_iter()
+                .filter(|w| w.step_id == step)
+                .collect()
+        }
+
+        fn sum(f: &WindowFields) -> u64 {
+            f.codes.values().map(|c| c.count).sum::<u64>()
+                + f.no_body
+                + f.not_json
+                + f.missing
+                + f.not_scalar
+                + f.other
+        }
+
+        #[test]
+        fn limits_default_is_100_200() {
+            assert_eq!(
+                FailureFieldLimits::default(),
+                FailureFieldLimits {
+                    max_values: 100,
+                    max_chars: 200
+                }
+            );
+            assert_eq!(FailureFieldLimits::DEFAULT, FailureFieldLimits::default());
+            // Aggregator::default()도 같은 상한 — 0이면 첫 값부터 「그 밖의 값」이 된다.
+            let mut a = Aggregator::default();
+            fail(&mut a, "s", code("E1"));
+            assert_eq!(a.drain_failure_field_values().len(), 1);
+        }
+
+        #[test]
+        fn values_wait_for_completed_window() {
+            let mut a = Aggregator::new(0);
+            fail(&mut a, "s", code("E1"));
+            let none = a.drain_completed(i64::MIN);
+            assert!(none.is_empty());
+            assert!(a.take_values_with(&none).is_empty());
+            let done = a.drain_completed(i64::MAX);
+            assert!(!done.is_empty());
+            let v = a.take_values_with(&done);
+            assert_eq!(v.len(), 1);
+            assert_eq!(
+                (v[0].step_id.as_str(), v[0].slot, v[0].id),
+                ("s", Slot::Code, 0)
+            );
+            assert_eq!(&*v[0].text, "E1");
+            assert!(a.drain_failure_field_values().is_empty());
+        }
+
+        #[test]
+        fn window_fields_sum_to_error_count() {
+            let mut a = limits(3);
+            fail(&mut a, "s", code("a"));
+            fail(&mut a, "s", code("b"));
+            fail(&mut a, "s", code("b"));
+            fail(&mut a, "s", code("b"));
+            fail(&mut a, "s", branch(CodeObs::NoBody));
+            fail(&mut a, "s", branch(CodeObs::NotJson));
+            fail(&mut a, "s", branch(CodeObs::Missing));
+            fail(&mut a, "s", branch(CodeObs::NotScalar));
+            fail(&mut a, "s", code("c"));
+            fail(&mut a, "s", code("d")); // 사전 참 → 그 밖의 값
+            a.record_not_sent_observed("s", None, Some(crate::failure_fields::not_sent_obs()));
+            a.record("s", 1_000, 1_000, 200, None, None); // 성공
+            // 칸 없는 스텝의 실패.
+            a.record("plain", 1_000, 1_000, 500, Some("http_status"), None);
+            let ws = a.drain_all();
+            let mut total_err = 0;
+            let mut total_fields = 0;
+            let (mut no_body, mut other, mut codes, mut unparsed) = (0, 0, 0, [0u64; 3]);
+            for w in &ws {
+                if w.step_id == "plain" {
+                    assert!(w.failure_fields.is_none());
+                    continue;
+                }
+                total_err += w.error_count;
+                if let Some(f) = &w.failure_fields {
+                    assert_eq!(sum(f), w.error_count);
+                    total_fields += sum(f);
+                    no_body += f.no_body;
+                    other += f.other;
+                    codes += f.codes.values().map(|c| c.count).sum::<u64>();
+                    for (u, n) in unparsed
+                        .iter_mut()
+                        .zip([f.not_json, f.missing, f.not_scalar])
+                    {
+                        *u += n;
+                    }
+                }
+            }
+            assert_eq!(total_err, 11);
+            assert_eq!(total_fields, 11);
+            assert_eq!((no_body, other, codes, unparsed), (2, 1, 5, [1, 1, 1]));
+        }
+
+        #[test]
+        fn success_creates_no_window_fields() {
+            let mut a = Aggregator::new(0);
+            a.record_observed("s", 1_000, 1_000, 200, None, None, Some(code("E1")));
+            let ws = a.drain_all();
+            assert!(!ws.is_empty());
+            assert!(ws.iter().all(|w| w.failure_fields.is_none()));
+            assert!(a.drain_failure_field_values().is_empty());
+        }
+
+        #[test]
+        fn dictionary_first_come_bounded() {
+            let mut a = limits(2);
+            for v in ["a", "b", "c", "a"] {
+                fail(&mut a, "s", code(v));
+            }
+            let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
+            let mut other = 0;
+            for w in one_window(&mut a, "s") {
+                let f = w.failure_fields.unwrap();
+                other += f.other;
+                for (id, c) in &f.codes {
+                    *counts.entry(*id).or_default() += c.count;
+                }
+            }
+            assert_eq!(other, 1);
+            assert_eq!(counts, BTreeMap::from([(0, 2), (1, 1)]));
+            let v = a.drain_failure_field_values();
+            let got: Vec<(u32, &str)> = v.iter().map(|x| (x.id, &*x.text)).collect();
+            assert_eq!(got, [(0, "a"), (1, "b")]);
+            assert!(a.drain_failure_field_values().is_empty());
+            // 같은 값 a는 다시 사전에 들지 않는다.
+            fail(&mut a, "s", code("a"));
+            assert!(a.drain_failure_field_values().is_empty());
+            // 스텝마다 따로.
+            fail(&mut a, "t", code("c"));
+            assert_eq!(a.drain_failure_field_values().len(), 1);
+        }
+
+        #[test]
+        fn truncated_and_exact_are_distinct() {
+            let mut a = Aggregator::new(0);
+            fail(
+                &mut a,
+                "s",
+                FieldsObs {
+                    code: CodeObs::Value(FieldText {
+                        text: "abc",
+                        truncated: false,
+                    }),
+                    message: MsgObs::NotChosen,
+                },
+            );
+            fail(
+                &mut a,
+                "s",
+                FieldsObs {
+                    code: CodeObs::Value(FieldText {
+                        text: "abc",
+                        truncated: true,
+                    }),
+                    message: MsgObs::NotChosen,
+                },
+            );
+            let v = a.drain_failure_field_values();
+            let got: Vec<(u32, &str, bool)> =
+                v.iter().map(|x| (x.id, &*x.text, x.truncated)).collect();
+            assert_eq!(got, [(0, "abc", false), (1, "abc", true)]);
+        }
+
+        /// 같은 코드 두 번(메시지 `m1`, `m2`; `None` = 메시지 없음)을 한 창에 기록하고 그 칸을 본다.
+        /// 실시계 초 경계가 둘을 갈라 놓으면 다시 기록한다(사전은 그대로라 결과가 같다).
+        fn pair(
+            a: &mut Aggregator,
+            step: &str,
+            m1: Option<&str>,
+            m2: Option<&str>,
+        ) -> (Option<MsgRef>, bool, u64) {
+            loop {
+                fail(a, step, code_msg("E", m1));
+                fail(a, step, code_msg("E", m2));
+                let ws = one_window(a, step);
+                if ws.len() == 1 {
+                    let f = ws.into_iter().next().unwrap().failure_fields.unwrap();
+                    let c = &f.codes[&0];
+                    return (c.first_message, c.varies, c.count);
+                }
+            }
+        }
+
+        #[test]
+        fn message_first_and_varies() {
+            let mut a = Aggregator::new(0);
+            let x = Some("x");
+            assert_eq!(pair(&mut a, "s", x, x), (Some(MsgRef::Id(0)), false, 2));
+            assert_eq!(
+                pair(&mut a, "s", x, Some("y")),
+                (Some(MsgRef::Id(0)), true, 2)
+            );
+            assert_eq!(pair(&mut a, "s", x, None), (Some(MsgRef::Id(0)), true, 2));
+            assert_eq!(
+                pair(&mut a, "s", None, None),
+                (Some(MsgRef::NoMessage), false, 2)
+            );
+            assert_eq!(
+                pair(&mut a, "s", None, x),
+                (Some(MsgRef::NoMessage), true, 2)
+            );
+            // 메시지 칸을 고르지 않은 스텝.
+            loop {
+                fail(&mut a, "n", code("E"));
+                fail(&mut a, "n", code("E"));
+                let ws = one_window(&mut a, "n");
+                if ws.len() == 1 {
+                    let f = ws.into_iter().next().unwrap().failure_fields.unwrap();
+                    let c = &f.codes[&0];
+                    assert_eq!((c.first_message, c.varies, c.count), (None, false, 2));
+                    break;
+                }
+            }
+        }
+
+        #[test]
+        fn unrecorded_message_compared_by_text_in_window() {
+            let mut a = limits(1);
+            fail(&mut a, "s", code_msg("E", Some("x")));
+            a.drain_all();
+            let (x, y, z) = (Some("x"), Some("y"), Some("z"));
+            let u = Some(MsgRef::Unrecorded);
+            // 메시지 사전 = {x}. 새 창에서 y,y → 기록 못 함·같음.
+            assert_eq!(pair(&mut a, "s", y, y), (u, false, 2));
+            // y,z → 다름(글자 비교).
+            assert_eq!(pair(&mut a, "s", y, z), (u, true, 2));
+            // 기록 못 함 ↔ 사전 번호·메시지 없음은 늘 다름.
+            assert_eq!(pair(&mut a, "s", y, x), (u, true, 2));
+            assert_eq!(pair(&mut a, "s", x, y), (Some(MsgRef::Id(0)), true, 2));
+            assert_eq!(pair(&mut a, "s", y, None), (u, true, 2));
+            assert_eq!(
+                pair(&mut a, "s", None, y),
+                (Some(MsgRef::NoMessage), true, 2)
+            );
+            // 처음 기록 못 한 글자는 창이 비워지면 버린다 — 다음 창의 z,z는 같음.
+            assert_eq!(pair(&mut a, "s", z, z), (u, false, 2));
+        }
+
+        #[test]
+        fn unrecorded_text_not_in_drained_values() {
+            let mut a = limits(1);
+            fail(&mut a, "s", code_msg("E", Some("x")));
+            fail(&mut a, "s", code_msg("E", Some("SECRET-unrecorded")));
+            let v = a.drain_failure_field_values();
+            assert_eq!(v.len(), 2);
+            assert!(v.iter().all(|x| &*x.text != "SECRET-unrecorded"));
+            let ws = a.drain_all();
+            assert!(ws.iter().all(|w| !format!("{w:?}").contains("SECRET")));
+        }
+
+        #[test]
+        fn debug_hides_values() {
+            let secret = "SECRET-4471";
+            let mut a = limits(1);
+            fail(&mut a, "s", code_msg(secret, Some(secret)));
+            fail(&mut a, "s", code_msg(secret, Some("SECRET-other")));
+            let dbg = format!("{a:?}");
+            assert!(!dbg.contains("SECRET"), "{dbg}");
+            let v = a.drain_failure_field_values();
+            let dbg = format!("{v:?}");
+            assert!(!dbg.contains("SECRET"), "{dbg}");
+            let ws = a.drain_all();
+            let dbg = format!("{ws:?}");
+            assert!(!dbg.contains("SECRET"), "{dbg}");
+        }
     }
 }

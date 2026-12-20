@@ -23,6 +23,9 @@ use crate::error::{EngineError, Result, log_safe_text, safe_cause};
 use crate::error_kind::ErrorKind;
 use crate::executor::{ExtractMode, VuClient, execute_step_with};
 use crate::extract::fill_missing_extracts;
+use crate::failure_fields::{
+    FailureFieldLimits, FailureFieldValue, NumBuf, not_sent_obs, observe_failure,
+};
 use crate::flush_progress::FlushProgress;
 use crate::iter_vars::{IterVars, VarLookup, VarStore};
 use crate::latency_basis::LatencyBasis;
@@ -125,6 +128,8 @@ pub struct RunPlan {
     /// 비어 있지 않으면 이 부하기의 i번째(0부터, `vu_offset`을 더하기 전) VU·슬롯이
     /// `setup_bundles[i % len]`의 값·쿠키로 시작해 run 끝까지 쓴다.
     pub setup_bundles: Vec<Arc<SetupBundle>>,
+    /// 실패 응답 칸 상한(값 종류 수 K·값 길이 L, body-check B1). 할당에 없으면 `DEFAULT`(100·200).
+    pub failure_field_limits: FailureFieldLimits,
 }
 
 /// 이 부하기의 `i`번째 VU·슬롯이 쓸 벌. `vu_offset`은 더하지 않은 번호다.
@@ -167,6 +172,9 @@ fn client_for(
 #[derive(Debug)]
 pub struct MetricFlush {
     pub windows: Vec<StepWindow>,
+    /// 실패 응답 칸 사전에 새로 들어간 값(body-check B1). 주기 flush는 끝난 창이 있을 때만 싣고
+    /// (`Aggregator::take_values_with`), 마지막 flush는 남은 것을 전부 싣는다. 칸 없는 run은 늘 빈 Vec.
+    pub failure_field_values: Vec<FailureFieldValue>,
     pub loop_stats: Vec<LoopStat>,
     pub branch_stats: Vec<BranchStat>,
     pub group_stats: Vec<GroupStat>,
@@ -234,11 +242,10 @@ pub async fn run_scenario(
     out: mpsc::Sender<MetricFlush>,
     cancel: CancellationToken,
 ) -> Result<()> {
-    let agg = Arc::new(Mutex::new(Aggregator::with_basis(
-        plan.loop_breakdown_cap,
-        plan.latency_basis,
-        plan.clock,
-    )));
+    let agg = Arc::new(Mutex::new(
+        Aggregator::with_basis(plan.loop_breakdown_cap, plan.latency_basis, plan.clock)
+            .with_failure_field_limits(plan.failure_field_limits),
+    ));
     let started_at = Instant::now();
     let started_at_ms = plan.clock.now_ms();
     let deadline = started_at + plan.duration;
@@ -256,6 +263,7 @@ pub async fn run_scenario(
     let think_time = plan.think_time;
     let think_seed = plan.think_seed;
     let measure_phases = plan.measure_phases;
+    let max_chars = plan.failure_field_limits.max_chars;
     // One shared worker-local counter per binding (IterSequential | Unique only),
     // created once per run; index = binding order.
     let seq_counters = make_seq_counters(&datasets);
@@ -291,6 +299,7 @@ pub async fn run_scenario(
             let now_s = plan.clock.now_s();
             let (
                 drained,
+                failure_field_values,
                 loop_stats,
                 branch_stats,
                 group_stats,
@@ -299,8 +308,12 @@ pub async fn run_scenario(
                 loop_exit_stats,
             ) = {
                 let mut g = flush_agg.lock().await;
+                // 사전 항목은 끝난 창과 함께만 나간다(`take_values_with`).
+                let drained = g.drain_completed(now_s);
+                let failure_field_values = g.take_values_with(&drained);
                 (
-                    g.drain_completed(now_s),
+                    drained,
+                    failure_field_values,
                     g.drain_loop_deltas(),
                     g.drain_branch_deltas(),
                     g.drain_group_deltas(),
@@ -320,6 +333,7 @@ pub async fn run_scenario(
                 || !loop_exit_stats.is_empty()
                 || !section_step_stats.is_empty()
                 || !section_outcomes.is_empty()
+                || !failure_field_values.is_empty()
                 || reported.is_some()
             {
                 if !drained.is_empty() {
@@ -334,6 +348,7 @@ pub async fn run_scenario(
                 if flush_out
                     .send(MetricFlush {
                         windows: drained,
+                        failure_field_values,
                         loop_stats,
                         branch_stats,
                         group_stats,
@@ -413,6 +428,7 @@ pub async fn run_scenario(
                     reqgen,
                     section_stats,
                     bundle,
+                    max_chars,
                 )
                 .await
                 {
@@ -459,6 +475,7 @@ pub async fn run_scenario(
 
     let (
         final_windows,
+        final_values,
         final_loops,
         final_branches,
         final_groups,
@@ -469,6 +486,7 @@ pub async fn run_scenario(
         let mut g = agg.lock().await;
         (
             g.drain_all(),
+            g.drain_failure_field_values(),
             g.drain_loop_deltas(),
             g.drain_branch_deltas(),
             g.drain_group_deltas(),
@@ -479,6 +497,7 @@ pub async fn run_scenario(
     };
     let (section_step_stats, section_outcomes) = drain_shared(&section_stats);
     if !final_windows.is_empty()
+        || !final_values.is_empty()
         || !final_loops.is_empty()
         || !final_branches.is_empty()
         || !final_groups.is_empty()
@@ -491,6 +510,7 @@ pub async fn run_scenario(
         let _ = out
             .send(MetricFlush {
                 windows: final_windows,
+                failure_field_values: final_values,
                 loop_stats: final_loops,
                 branch_stats: final_branches,
                 group_stats: final_groups,
@@ -567,6 +587,8 @@ async fn run_vu(
     reqgen: Option<Arc<RequestGenPlan>>,
     section_stats: Option<SharedSectionStats>,
     bundle: Option<Arc<SetupBundle>>,
+    // 실패 응답 칸 값 길이 L — 자르기는 잠금 밖 일이라 기록 자리까지 넘긴다.
+    max_chars: u32,
 ) -> Result<()> {
     let client = client_for(
         &scenario,
@@ -697,6 +719,7 @@ async fn run_vu(
             scenario.default_think_time,
             &mut req,
             None,
+            max_chars,
         )
         .await?;
         match flow {
@@ -823,6 +846,8 @@ async fn execute_steps(
     // 조건 반복(while) 본문 안이면 Some: 본문 http 스텝은 너그러운 추출을 쓰고 빠진 값은 빈 문자열로
     // 채운다. 가리키는 버퍼는 그 회차의 응답 표본 — 회차가 끝날 때 조건 반복 가지가 갈래를 정한다.
     cond_pass: Option<&PassSamples>,
+    // 실패 응답 칸 값 길이 L(코드포인트). 관찰(찾기·자르기)은 `Aggregator` 잠금 전에 끝낸다.
+    max_chars: u32,
 ) -> Result<StepFlow> {
     for step in steps {
         if Instant::now() >= deadline {
@@ -866,7 +891,11 @@ async fn execute_steps(
                         );
                     }
                     let mut a = agg.lock().await;
-                    a.record_not_sent(&http.id, loop_index);
+                    a.record_not_sent_observed(
+                        &http.id,
+                        loop_index,
+                        http.failure_fields.as_ref().map(|_| not_sent_obs()),
+                    );
                     a.record_error_kind(&http.id, ErrorKind::BlankVar);
                     drop(a);
                     // 보내지 않은 스텝은 await할 곳이 없다 — 같은 실행기의 다른 task가 굶지 않게 한다.
@@ -906,14 +935,31 @@ async fn execute_steps(
                         let failure = outcome.error.as_ref().map(|_| {
                             crate::section::failure_kind_of(outcome.error_kind, outcome.error_class)
                         });
+                        // 실패 응답 칸 관찰은 잠금 전에(찾기는 본문 크기에 비례). executor는 실패했고
+                        // 칸이 있을 때만 `failure_body`를 싣는다 — 성공 경로는 여기서 할 일이 없다.
+                        // `fail_json`(값)과 빌린 글자만 잠금 너머로 산다(`&BodyJson`은 `!Send`).
+                        let mut fail_json = None;
+                        let (mut code_buf, mut msg_buf) = (NumBuf::new(), NumBuf::new());
+                        let obs = match (&http.failure_fields, outcome.failure_body.take()) {
+                            (Some(ff), Some(fb)) => Some(observe_failure(
+                                ff,
+                                *fb,
+                                &mut fail_json,
+                                max_chars,
+                                &mut code_buf,
+                                &mut msg_buf,
+                            )),
+                            _ => None,
+                        };
                         let mut a = agg.lock().await;
-                        basis_us = a.record(
+                        basis_us = a.record_observed(
                             &outcome.step_id,
                             outcome.latency.as_micros().min(u64::MAX as u128) as u64,
                             outcome.total.as_micros().min(u64::MAX as u128) as u64,
                             outcome.status,
                             failure,
                             loop_index,
+                            obs,
                         );
                         if let Some(k) = outcome.error_kind {
                             a.record_error_kind(&outcome.step_id, k);
@@ -1020,6 +1066,7 @@ async fn execute_steps(
                             default_think,
                             req,
                             Some(&samples),
+                            max_chars,
                         ))
                         .await;
                         match res {
@@ -1117,6 +1164,7 @@ async fn execute_steps(
                             default_think,
                             req,
                             cond_pass,
+                            max_chars,
                         ))
                         .await?;
                         match flow {
@@ -1167,6 +1215,7 @@ async fn execute_steps(
                     default_think,
                     req,
                     cond_pass,
+                    max_chars,
                 ))
                 .await?;
                 match flow {
@@ -1221,6 +1270,7 @@ async fn execute_steps(
                                 None,
                                 &mut branch_req,
                                 cond_pass,
+                                max_chars,
                             ))
                             .await;
                             let branch_us = bt0.elapsed().as_micros() as u64;
@@ -1437,11 +1487,10 @@ pub async fn run_scenario_vu_curve(
         .expect("worker selects this path only when vu_stages is non-empty");
     let max_vus: u32 = stages.iter().map(|s| s.target).max().unwrap_or(0);
     let bundled = !plan.setup_bundles.is_empty();
-    let agg = Arc::new(Mutex::new(Aggregator::with_basis(
-        plan.loop_breakdown_cap,
-        plan.latency_basis,
-        plan.clock,
-    )));
+    let agg = Arc::new(Mutex::new(
+        Aggregator::with_basis(plan.loop_breakdown_cap, plan.latency_basis, plan.clock)
+            .with_failure_field_limits(plan.failure_field_limits),
+    ));
     let started_at = Instant::now();
     let deadline = started_at + plan.duration;
     let failed = Arc::new(AtomicU32::new(0));
@@ -1455,6 +1504,7 @@ pub async fn run_scenario_vu_curve(
     let think_time = plan.think_time;
     let think_seed = plan.think_seed;
     let measure_phases = plan.measure_phases;
+    let max_chars = plan.failure_field_limits.max_chars;
     let immediate = plan.ramp_down == RampDown::Immediate;
     let graceful_ramp_down = plan.graceful_ramp_down;
     let seq_counters = make_seq_counters(&datasets);
@@ -1497,6 +1547,7 @@ pub async fn run_scenario_vu_curve(
             let now_s = plan.clock.now_s();
             let (
                 drained,
+                failure_field_values,
                 loop_stats,
                 branch_stats,
                 group_stats,
@@ -1506,8 +1557,12 @@ pub async fn run_scenario_vu_curve(
                 loop_exit_stats,
             ) = {
                 let mut g = flush_agg.lock().await;
+                // 사전 항목은 끝난 창과 함께만 나간다(`take_values_with`).
+                let drained = g.drain_completed(now_s);
+                let failure_field_values = g.take_values_with(&drained);
                 (
-                    g.drain_completed(now_s),
+                    drained,
+                    failure_field_values,
                     g.drain_loop_deltas(),
                     g.drain_branch_deltas(),
                     g.drain_group_deltas(),
@@ -1529,10 +1584,12 @@ pub async fn run_scenario_vu_curve(
                 || !loop_exit_stats.is_empty()
                 || !section_step_stats.is_empty()
                 || !section_outcomes.is_empty()
+                || !failure_field_values.is_empty()
                 || reported.is_some())
                 && flush_out
                     .send(MetricFlush {
                         windows: drained,
+                        failure_field_values,
                         loop_stats,
                         branch_stats,
                         group_stats,
@@ -1621,6 +1678,7 @@ pub async fn run_scenario_vu_curve(
                     reqgen,
                     section_stats,
                     bundle,
+                    max_chars,
                 )
                 .await
                 {
@@ -1688,6 +1746,7 @@ pub async fn run_scenario_vu_curve(
     // Final flush (MetricFlush drain site #6, guarded — dropped always 0 here).
     let (
         final_windows,
+        final_values,
         final_loops,
         final_branches,
         final_groups,
@@ -1699,6 +1758,7 @@ pub async fn run_scenario_vu_curve(
         let mut g = agg.lock().await;
         (
             g.drain_all(),
+            g.drain_failure_field_values(),
             g.drain_loop_deltas(),
             g.drain_branch_deltas(),
             g.drain_group_deltas(),
@@ -1710,6 +1770,7 @@ pub async fn run_scenario_vu_curve(
     };
     let (section_step_stats, section_outcomes) = drain_shared(&section_stats);
     if !final_windows.is_empty()
+        || !final_values.is_empty()
         || !final_loops.is_empty()
         || !final_branches.is_empty()
         || !final_groups.is_empty()
@@ -1723,6 +1784,7 @@ pub async fn run_scenario_vu_curve(
         let _ = out
             .send(MetricFlush {
                 windows: final_windows,
+                failure_field_values: final_values,
                 loop_stats: final_loops,
                 branch_stats: final_branches,
                 group_stats: final_groups,
@@ -1857,6 +1919,8 @@ async fn run_vu_curve(
     reqgen: Option<Arc<RequestGenPlan>>,
     section_stats: Option<SharedSectionStats>,
     bundle: Option<Arc<SetupBundle>>,
+    // 실패 응답 칸 값 길이 L — 자르기는 잠금 밖 일이라 기록 자리까지 넘긴다.
+    max_chars: u32,
 ) -> Result<()> {
     // Client + rng + iter_id persist across park (Park & 재사용, spec §2):
     // the cookie jar IS the session, and iter_id stays monotonic.
@@ -2040,6 +2104,7 @@ async fn run_vu_curve(
                 scenario.default_think_time,
                 &mut req,
                 None,
+                max_chars,
             )
             .await
             {
@@ -2117,11 +2182,10 @@ pub async fn run_scenario_open_loop(
 ) -> Result<()> {
     let max_in_flight = plan.max_in_flight.unwrap_or(1).max(1) as usize;
     let target_rps = plan.target_rps.unwrap_or(1).max(1);
-    let agg = Arc::new(Mutex::new(Aggregator::with_basis(
-        plan.loop_breakdown_cap,
-        plan.latency_basis,
-        plan.clock,
-    )));
+    let agg = Arc::new(Mutex::new(
+        Aggregator::with_basis(plan.loop_breakdown_cap, plan.latency_basis, plan.clock)
+            .with_failure_field_limits(plan.failure_field_limits),
+    ));
     let started_at = Instant::now();
     // 스케줄 t=0(`started_at`, 고정 간격 첫 도착·`ArrivalSchedule` 시각의 기준)의 epoch ms.
     // 계단 경계의 기준이라 모든 open-loop flush에 싣는다(계단 시험 a).
@@ -2138,6 +2202,7 @@ pub async fn run_scenario_open_loop(
     let think_seed = plan.think_seed;
     let vu_offset = plan.vu_offset;
     let measure_phases = plan.measure_phases;
+    let max_chars = plan.failure_field_limits.max_chars;
     let mut dropped: u64 = 0;
     let mut arrival_counter: u64 = 0;
     let exhausted = Arc::new(AtomicBool::new(false));
@@ -2218,6 +2283,7 @@ pub async fn run_scenario_open_loop(
             let now_s = plan.clock.now_s();
             let (
                 drained,
+                failure_field_values,
                 loop_stats,
                 branch_stats,
                 group_stats,
@@ -2227,10 +2293,14 @@ pub async fn run_scenario_open_loop(
                 open_loop_seconds,
             ) = {
                 let mut g = flush_agg.lock().await;
+                // 사전 항목은 끝난 창과 함께만 나간다(`take_values_with`).
+                let drained = g.drain_completed(now_s);
+                let failure_field_values = g.take_values_with(&drained);
                 // 계수 행은 agg 잠금을 얻은 뒤에 꺼낸다 — 잠금을 기다리는 동안 꺼낸 행을
                 // 들고 있으면, 그 사이 최종 drain·`flusher.abort()`가 끝나 행이 사라진다.
                 (
-                    g.drain_completed(now_s),
+                    drained,
+                    failure_field_values,
                     g.drain_loop_deltas(),
                     g.drain_branch_deltas(),
                     g.drain_group_deltas(),
@@ -2255,6 +2325,7 @@ pub async fn run_scenario_open_loop(
                 || !open_loop_seconds.is_empty()
                 || !section_step_stats.is_empty()
                 || !section_outcomes.is_empty()
+                || !failure_field_values.is_empty()
                 || reported.is_some();
             if has_data {
                 if !drained.is_empty() {
@@ -2269,6 +2340,7 @@ pub async fn run_scenario_open_loop(
                 if flush_out
                     .send(MetricFlush {
                         windows: drained,
+                        failure_field_values,
                         loop_stats,
                         branch_stats,
                         group_stats,
@@ -2436,6 +2508,7 @@ pub async fn run_scenario_open_loop(
                         &slot_state,
                         slot,
                         overlay_slot,
+                        max_chars,
                     )
                     .await
                     {
@@ -2485,6 +2558,7 @@ pub async fn run_scenario_open_loop(
     let total_dropped = dropped;
     let (
         final_windows,
+        final_values,
         final_loops,
         final_branches,
         final_groups,
@@ -2495,6 +2569,7 @@ pub async fn run_scenario_open_loop(
         let mut g = agg.lock().await;
         (
             g.drain_all(),
+            g.drain_failure_field_values(),
             g.drain_loop_deltas(),
             g.drain_branch_deltas(),
             g.drain_group_deltas(),
@@ -2511,10 +2586,11 @@ pub async fn run_scenario_open_loop(
     // open-loop final flush is UNGUARDED (always sent — carries run-total `dropped`
     // unconditionally, pre-existing behavior). No `|| !error_kind_stats.is_empty()`
     // guard term here by design (spec 2026-08-01 §3.3 — the 5 send-guards exclude this site);
-    // likewise no `loop_exit_stats` guard term (loop-while-report).
+    // likewise no `loop_exit_stats` guard term (loop-while-report), nor `failure_field_values` (B1).
     let _ = out
         .send(MetricFlush {
             windows: final_windows,
+            failure_field_values: final_values,
             loop_stats: final_loops,
             branch_stats: final_branches,
             group_stats: final_groups,
@@ -2576,6 +2652,7 @@ async fn run_arrival(
     slot_state: &SlotState,
     slot: usize,
     overlay_slot: bool,
+    max_chars: u32,
 ) -> Result<()> {
     // 생성기 전용 rng — think_rng(호출자가 넘긴 `rng` 파라미터)와 분리 (spec §4).
     // arrival=1 반복이므로 per-arrival 생성이 곧 per-iteration 재평가.
@@ -2721,6 +2798,7 @@ async fn run_arrival(
         scenario.default_think_time,
         &mut req,
         None,
+        max_chars,
     )
     .await;
     // 결과와 무관하게 끝난 반복으로 센다 — 엔진 오류·취소도 `?`보다 먼저 기록한다(spec §4.2).

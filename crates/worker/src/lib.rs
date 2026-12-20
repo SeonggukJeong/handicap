@@ -913,6 +913,7 @@ fn to_run_plan(
         },
         // 로딩은 호출부(`execute_assignment`)가 한다 — 비면 지금 동작.
         setup_bundles,
+        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
     }
 }
 
@@ -1302,6 +1303,7 @@ mod tests {
             section_step_stats: vec![],
             section_outcomes: vec![],
             reported_through_second: None,
+            failure_field_values: vec![],
         }
     }
 
@@ -1433,6 +1435,7 @@ mod tests {
             failed_histogram: None,
             body_failed_histogram: None,
             failure_kinds: Default::default(),
+            failure_fields: None,
         }];
         f.dropped = 1;
         let bytes = flush_to_batch(f, "r", "w").unwrap().encode_to_vec();
@@ -1492,6 +1495,7 @@ mod tests {
                 .unwrap(),
             body_failed_histogram: None,
             failure_kinds: Default::default(),
+            failure_fields: None,
         }
     }
 
@@ -1643,6 +1647,7 @@ mod tests {
                 .unwrap(),
             body_failed_histogram: None,
             failure_kinds: Default::default(),
+            failure_fields: None,
         };
         ok.histogram.record(1_000).unwrap();
         let mut bad = handicap_engine::StepWindow {
@@ -1657,6 +1662,7 @@ mod tests {
                 .unwrap(),
             body_failed_histogram: None,
             failure_kinds: Default::default(),
+            failure_fields: None,
         };
         bad.record(2_000, 2_000, 500, Some("http_status"));
         let mut f = empty_flush();
@@ -2616,8 +2622,15 @@ mod tests {
             latency_basis,
             setup_bundles,
             clock,
+            failure_field_limits,
         } = plan;
         assert_eq!(clock, given_clock, "clock");
+        // Task 4가 할당 값으로 바꾼다 — 지금은 기본값.
+        assert_eq!(
+            failure_field_limits,
+            handicap_engine::FailureFieldLimits::DEFAULT,
+            "failure_field_limits"
+        );
         assert_eq!(setup_bundles.len(), 1, "setup_bundles.len");
         assert!(
             Arc::ptr_eq(&setup_bundles[0], &given_bundle),

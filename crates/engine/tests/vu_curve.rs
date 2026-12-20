@@ -49,6 +49,7 @@ fn curve_plan(stages: Vec<Stage>, ramp_down: RampDown) -> RunPlan {
         connect_timeout: None,
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
+        failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
     }
 }
 
