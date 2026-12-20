@@ -543,25 +543,26 @@ pub struct CodeCell {
     pub first_message: Option<MsgRef>,
     /// 그 창에서 처음 것과 다른 메시지가 나왔는가.
     pub varies: bool,
-    /// 처음 메시지가 `Unrecorded`일 때 그 글자 — 같은 창의 뒤 메시지와 비교만 하고 와이어로 보내지 않는다.
-    unrecorded_first: Option<Box<str>>,
+    /// 처음 메시지가 `Unrecorded`일 때 그 (잘린 글자, 잘림 여부) — 사전 키와 같은 모양.
+    /// 같은 창의 뒤 메시지와 비교만 하고 와이어로 보내지 않는다.
+    unrecorded_first: Option<(Box<str>, bool)>,
 }
 
 impl CodeCell {
-    fn new(m: Option<MsgRef>, text: Option<&str>) -> Self {
+    fn new(m: Option<MsgRef>, text: Option<&FieldText<'_>>) -> Self {
         Self {
             count: 1,
             first_message: m,
             varies: false,
             unrecorded_first: match m {
-                Some(MsgRef::Unrecorded) => text.map(Box::from),
+                Some(MsgRef::Unrecorded) => text.map(|t| (Box::from(t.text), t.truncated)),
                 _ => None,
             },
         }
     }
 
-    /// 같은 코드의 다음 메시지(`text` = `Unrecorded`일 때 그 글자).
-    fn add(&mut self, m: Option<MsgRef>, text: Option<&str>) {
+    /// 같은 코드의 다음 메시지(`text` = `Unrecorded`일 때 그 글자와 잘림 여부).
+    fn add(&mut self, m: Option<MsgRef>, text: Option<&FieldText<'_>>) {
         self.count += 1;
         if self.varies {
             return;
@@ -571,7 +572,8 @@ impl CodeCell {
             (Some(MsgRef::Id(a)), Some(MsgRef::Id(b))) => a != b,
             (Some(MsgRef::NoMessage), Some(MsgRef::NoMessage)) => false,
             (Some(MsgRef::Unrecorded), Some(MsgRef::Unrecorded)) => {
-                self.unrecorded_first.as_deref() != text
+                self.unrecorded_first.as_ref().map(|(t, cut)| (&**t, *cut))
+                    != text.map(|t| (t.text, t.truncated))
             }
             // 사전에 없는 값은 사전의 어느 값과도, 「메시지 없음」과도 다르다.
             _ => true,
@@ -587,7 +589,10 @@ impl fmt::Debug for CodeCell {
             .field("varies", &self.varies)
             .field(
                 "unrecorded_first_chars",
-                &self.unrecorded_first.as_deref().map(|t| t.chars().count()),
+                &self
+                    .unrecorded_first
+                    .as_ref()
+                    .map(|(t, _)| t.chars().count()),
             )
             .finish()
     }
@@ -681,57 +686,71 @@ impl FieldDicts {
         w: &mut WindowFields,
     ) {
         let max = self.limits.max_values;
-        if !self.steps.contains_key(step_id) {
-            self.steps.insert(step_id.to_string(), StepDicts::default());
+        // 아는 스텝은 찾기 한 번(스텝 id 글자 할당 없음), 처음 본 스텝만 넣는다.
+        if let Some(sd) = self.steps.get_mut(step_id) {
+            return count_in(sd, &mut self.pending, max, step_id, code, message, w);
         }
-        let sd = self.steps.get_mut(step_id).expect("방금 넣었다");
-        let code_id = match sd.code.lookup(&code, max) {
-            Lookup::Known(id) => id,
-            Lookup::Added(id, text) => {
-                self.pending.push(FailureFieldValue {
-                    step_id: step_id.to_string(),
-                    slot: Slot::Code,
-                    id,
-                    text,
-                    truncated: code.truncated,
-                });
-                id
-            }
-            Lookup::Full => {
-                w.other += 1;
-                return;
-            }
-        };
-        let (m, unrecorded_text) = match message {
-            MsgObs::NotChosen => (None, None),
-            MsgObs::NoMessage => (Some(MsgRef::NoMessage), None),
-            MsgObs::Value(t) => match sd.message.lookup(t, max) {
-                Lookup::Known(id) => (Some(MsgRef::Id(id)), None),
-                Lookup::Added(id, text) => {
-                    self.pending.push(FailureFieldValue {
-                        step_id: step_id.to_string(),
-                        slot: Slot::Message,
-                        id,
-                        text,
-                        truncated: t.truncated,
-                    });
-                    (Some(MsgRef::Id(id)), None)
-                }
-                Lookup::Full => (Some(MsgRef::Unrecorded), Some(t.text)),
-            },
-        };
-        match w.codes.entry(code_id) {
-            std::collections::btree_map::Entry::Vacant(e) => {
-                e.insert(CodeCell::new(m, unrecorded_text));
-            }
-            std::collections::btree_map::Entry::Occupied(mut e) => {
-                e.get_mut().add(m, unrecorded_text);
-            }
-        }
+        let sd = self.steps.entry(step_id.to_string()).or_default();
+        count_in(sd, &mut self.pending, max, step_id, code, message, w);
     }
 
     pub(crate) fn take_pending(&mut self) -> Vec<FailureFieldValue> {
         std::mem::take(&mut self.pending)
+    }
+}
+
+/// 스텝 하나의 사전에서 코드·메시지 번호를 찾고(새 값은 `pending`에) 창 칸을 갱신한다.
+fn count_in(
+    sd: &mut StepDicts,
+    pending: &mut Vec<FailureFieldValue>,
+    max: u32,
+    step_id: &str,
+    code: FieldText<'_>,
+    message: &MsgObs<'_>,
+    w: &mut WindowFields,
+) {
+    let code_id = match sd.code.lookup(&code, max) {
+        Lookup::Known(id) => id,
+        Lookup::Added(id, text) => {
+            pending.push(FailureFieldValue {
+                step_id: step_id.to_string(),
+                slot: Slot::Code,
+                id,
+                text,
+                truncated: code.truncated,
+            });
+            id
+        }
+        Lookup::Full => {
+            w.other += 1;
+            return;
+        }
+    };
+    let (m, unrecorded_text) = match message {
+        MsgObs::NotChosen => (None, None),
+        MsgObs::NoMessage => (Some(MsgRef::NoMessage), None),
+        MsgObs::Value(t) => match sd.message.lookup(t, max) {
+            Lookup::Known(id) => (Some(MsgRef::Id(id)), None),
+            Lookup::Added(id, text) => {
+                pending.push(FailureFieldValue {
+                    step_id: step_id.to_string(),
+                    slot: Slot::Message,
+                    id,
+                    text,
+                    truncated: t.truncated,
+                });
+                (Some(MsgRef::Id(id)), None)
+            }
+            Lookup::Full => (Some(MsgRef::Unrecorded), Some(t)),
+        },
+    };
+    match w.codes.entry(code_id) {
+        std::collections::btree_map::Entry::Vacant(e) => {
+            e.insert(CodeCell::new(m, unrecorded_text));
+        }
+        std::collections::btree_map::Entry::Occupied(mut e) => {
+            e.get_mut().add(m, unrecorded_text);
+        }
     }
 }
 

@@ -1279,9 +1279,8 @@ mod tests {
             })
         }
 
-        /// 한 창만 있다고 보고 그 창의 칸(초 경계를 넘으면 창이 둘 — 그때는 합쳐 볼 수 없는 테스트라
-        /// 같은 초 안에 기록하도록 짧게 둔다).
-        fn one_window(a: &mut Aggregator, step: &str) -> Vec<StepWindow> {
+        /// 그 스텝의 창 전부를 꺼낸다(실시계 초 경계를 넘으면 둘 이상 — 합쳐 보거나 개수를 확인할 것).
+        fn step_windows(a: &mut Aggregator, step: &str) -> Vec<StepWindow> {
             a.drain_all()
                 .into_iter()
                 .filter(|w| w.step_id == step)
@@ -1396,7 +1395,7 @@ mod tests {
             }
             let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
             let mut other = 0;
-            for w in one_window(&mut a, "s") {
+            for w in step_windows(&mut a, "s") {
                 let f = w.failure_fields.unwrap();
                 other += f.other;
                 for (id, c) in &f.codes {
@@ -1459,7 +1458,7 @@ mod tests {
             loop {
                 fail(a, step, code_msg("E", m1));
                 fail(a, step, code_msg("E", m2));
-                let ws = one_window(a, step);
+                let ws = step_windows(a, step);
                 if ws.len() == 1 {
                     let f = ws.into_iter().next().unwrap().failure_fields.unwrap();
                     let c = &f.codes[&0];
@@ -1490,7 +1489,7 @@ mod tests {
             loop {
                 fail(&mut a, "n", code("E"));
                 fail(&mut a, "n", code("E"));
-                let ws = one_window(&mut a, "n");
+                let ws = step_windows(&mut a, "n");
                 if ws.len() == 1 {
                     let f = ws.into_iter().next().unwrap().failure_fields.unwrap();
                     let c = &f.codes[&0];
@@ -1521,6 +1520,35 @@ mod tests {
             );
             // 처음 기록 못 한 글자는 창이 비워지면 버린다 — 다음 창의 z,z는 같음.
             assert_eq!(pair(&mut a, "s", z, z), (u, false, 2));
+            // 사전 키 = (잘린 글자, 잘림 여부): 정확히 "abc"와 잘려서 "abc"는 다른 메시지다.
+            let msg = |truncated: bool| FieldsObs {
+                code: CodeObs::Value(t("E")),
+                message: MsgObs::Value(FieldText {
+                    text: "abc",
+                    truncated,
+                }),
+            };
+            for (first, second, varies) in [
+                (false, true, true),
+                (true, false, true),
+                (true, true, false),
+            ] {
+                loop {
+                    fail(&mut a, "s", msg(first));
+                    fail(&mut a, "s", msg(second));
+                    let ws = step_windows(&mut a, "s");
+                    if ws.len() == 1 {
+                        let f = ws.into_iter().next().unwrap().failure_fields.unwrap();
+                        let c = &f.codes[&0];
+                        assert_eq!(
+                            (c.first_message, c.varies, c.count),
+                            (u, varies, 2),
+                            "잘림 {first} → {second}"
+                        );
+                        break;
+                    }
+                }
+            }
         }
 
         #[test]
