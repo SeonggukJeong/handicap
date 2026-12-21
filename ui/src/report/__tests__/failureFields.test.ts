@@ -103,3 +103,35 @@ describe("long and clip", () => {
     expect(clipPrintValue("😀".repeat(25))).toBe("😀".repeat(24) + "…");
   });
 });
+
+describe("visibleText ranges", () => {
+  const esc = (cp: number) => `[U+${cp.toString(16).toUpperCase().padStart(4, "0")}]`;
+  // [첫, 끝] 대상 범위(닫힘) — 양끝은 가려지고 바깥 이웃은 그대로.
+  const ranges: [number, number][] = [
+    [0x00, 0x1f],
+    [0x7f, 0x9f],
+    [0xad, 0xad],
+    [0x34f, 0x34f],
+    [0x61c, 0x61c],
+    [0x180e, 0x180e],
+    [0x200b, 0x200f],
+    [0x2028, 0x2029],
+    [0x202a, 0x202e],
+    [0x2060, 0x2069],
+    [0xfeff, 0xfeff],
+    [0xfff9, 0xfffb],
+    [0xe0000, 0xe007f],
+  ];
+  const inAny = (cp: number) => ranges.some(([a, b]) => cp >= a && cp <= b);
+  it("visible_text_range_edges", () => {
+    for (const [a, b] of ranges) {
+      for (const cp of [a, b]) {
+        expect(visibleText(String.fromCodePoint(cp))).toBe(esc(cp));
+      }
+      for (const cp of [a - 1, b + 1]) {
+        if (cp < 0 || inAny(cp)) continue;
+        expect(visibleText(String.fromCodePoint(cp))).toBe(String.fromCodePoint(cp));
+      }
+    }
+  });
+});
