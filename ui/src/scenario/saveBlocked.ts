@@ -13,13 +13,12 @@ const shorten = (name: string) => {
 };
 
 /**
- * 저장·실행을 막는 이유 글(스텝 이름 포함), 없으면 null. 이름은 그대로 두고 뜻만 넓혔다.
- * 이유는 셋이다 — 본문 검사 초안, 실패 응답 칸 초안, 준비 스텝에 든 실패 응답 칸 — 있는 것만 ` · `로 잇는다.
+ * 저장·실행을 막는 이유 글(스텝 이름 포함), 없으면 null.
+ * 이유는 셋이다 — 본문 검사 초안, 실패 응답 칸 초안, 준비 스텝에 든 실패 응답 칸 — 이 순서로, 있는 것만 ` · `로 잇는다.
  * 초안은 스텝을 바꿔도 남으므로 어느 스텝을 고쳐야 하는지 이름을 붙인다.
- * 준비 스텝 칸이 이탈 확인에 들어가도 괜찮다: 서버가 그런 시나리오의 저장을 거절하므로(400)
- * 그 상태는 늘 저장 안 된 편집이다.
+ * 준비 스텝 칸이 있는 상태는 늘 저장 안 된 편집이다 — 서버가 그런 시나리오의 저장을 400으로 거절한다(`reject_setup_failure_fields`).
  */
-export function bodyDraftBlockedText(
+export function saveBlockedText(
   s: Pick<ScenarioEditorState, "model" | "bodyDraftIssueStepIds" | "failureFieldDraftIssueStepIds">,
 ): string | null {
   const steps = s.model ? allSteps(s.model) : [];
@@ -40,6 +39,6 @@ export function bodyDraftBlockedText(
 }
 
 /** 위 글을 구독한다 — 글자(원시값)를 돌려주므로 셀렉터가 매번 새 객체를 만들지 않는다. */
-export function useBodyDraftBlocked(): string | null {
-  return useScenarioEditor(bodyDraftBlockedText);
+export function useSaveBlocked(): string | null {
+  return useScenarioEditor(saveBlockedText);
 }

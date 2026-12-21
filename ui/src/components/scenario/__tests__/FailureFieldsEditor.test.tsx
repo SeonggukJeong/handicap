@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { AssertEditor } from "../AssertEditor";
 import { FailureFieldsEditor } from "../FailureFieldsEditor";
 import { useScenarioEditor } from "../../../scenario/store";
-import { bodyDraftBlockedText } from "../../../scenario/bodyDraftBlocked";
+import { saveBlockedText } from "../../../scenario/saveBlocked";
 import type { HttpStep } from "../../../scenario/model";
 
 const ID1 = "01HX0000000000000000000001";
@@ -164,10 +164,10 @@ describe("FailureFieldsEditor", () => {
     render(<Host />);
     await user.click(openBtn());
     await user.type(codeInput(), "$..a..b");
-    expect(bodyDraftBlockedText(st())).not.toBeNull();
+    expect(saveBlockedText(st())).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "모으지 않기" }));
     expect(openBtn()).toBeInTheDocument();
-    expect(bodyDraftBlockedText(st())).toBeNull();
+    expect(saveBlockedText(st())).toBeNull();
   });
 
   it("erase_code_only_stays_open: 코드만 있던 스텝에서 코드를 다 지워도 칸이 남아 다시 칠 수 있다", async () => {
@@ -285,11 +285,11 @@ steps:
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("코드 $.code · 메시지 $.message")).toBeInTheDocument();
-    expect(bodyDraftBlockedText(st())).not.toBeNull();
+    expect(saveBlockedText(st())).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "칸 지우기" }));
     expect(fields(ID2)).toBeUndefined();
     expect(screen.queryByText("실패 응답에서 모을 칸")).toBeNull();
-    expect(bodyDraftBlockedText(st())).toBeNull();
+    expect(saveBlockedText(st())).toBeNull();
   });
 
   it("setup_no_fields_renders_nothing: 칸 없는 준비 스텝에는 아무것도 보이지 않는다", () => {

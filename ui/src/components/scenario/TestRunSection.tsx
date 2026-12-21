@@ -1,4 +1,4 @@
-import { useBodyDraftBlocked } from "../../scenario/bodyDraftBlocked";
+import { useSaveBlocked } from "../../scenario/saveBlocked";
 import { useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { useEnvironment, useTestRun, useTestRunSequential } from "../../api/hooks";
@@ -57,7 +57,7 @@ export function TestRunSection({ yamlText }: { yamlText: string }) {
   const isPending = testRun.isPending || testRunSeq.isPending;
   const dsIncomplete = dsState?.kind === "incomplete";
   // 고칠 곳이 있는 본문 검사 초안은 버퍼에 없다 — 그대로 돌리면 그 검사가 조용히 빠진다(US5).
-  const draftBlocked = useBodyDraftBlocked();
+  const draftBlocked = useSaveBlocked();
   const seqData = testRunSeq.data ?? null;
   const chipTrace = useMemo<ScenarioTrace | null>(() => {
     if (!seqData) return testRun.data ?? null;

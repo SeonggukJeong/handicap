@@ -772,7 +772,7 @@ export const ko = {
     assertHeadMulti: "확인 필요",
     assertHeadBody: (n: number) => `본문 검사 ${n}개`,
     assertHeadWithBody: (status: string, n: number) => `${status} · 본문 검사 ${n}개`,
-    assertHeadWithCharset: (head: string, name: string) => `${head} · ${name}`,
+    assertHeadWith: (head: string, piece: string) => `${head} · ${piece}`,
     assertHeadFailureFields: "실패 칸 모음",
     assertHeadFailureFieldsSetup: "실패 칸 쓸 수 없음",
     charsetNames: { "utf-8": "UTF-8", "euc-kr": "EUC-KR" } as const,

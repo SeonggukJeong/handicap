@@ -18,7 +18,7 @@ import { TestRunSection } from "../components/scenario/TestRunSection";
 import { UnsavedChangesDialog } from "../components/UnsavedChangesDialog";
 import { Callout } from "../components/ui/Callout";
 import { Input } from "../components/ui/Input";
-import { useBodyDraftBlocked } from "../scenario/bodyDraftBlocked";
+import { useSaveBlocked } from "../scenario/saveBlocked";
 import { useUnsavedGuard } from "../hooks/useUnsavedGuard";
 import { ko } from "../i18n/ko";
 import { groupNames } from "../scenario/grouping";
@@ -53,7 +53,7 @@ export function ScenarioEditPage() {
   const tplReady = editorModel !== null && editorYamlError === null;
   // 고칠 곳이 있는 본문 검사 초안(YAML에 안 쓰임) — 저장하면 그 줄이 조용히 빠지므로 막는다(US5).
   // 막는 이유 글(스텝 이름 포함), 없으면 null.
-  const draftBlocked = useBodyDraftBlocked();
+  const draftBlocked = useSaveBlocked();
 
   // ScenarioNewPage.chooseTemplate 선적재 패턴(U3 B1): EditorShell 마운트 전에
   // store를 로드 텍스트로 적재하고 그 시점 canonical을 yamlText/originalYaml

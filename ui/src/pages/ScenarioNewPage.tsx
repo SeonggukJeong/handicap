@@ -10,7 +10,7 @@ import { SaveTemplateDialog } from "../components/scenario/SaveTemplateDialog";
 import { TestRunSection } from "../components/scenario/TestRunSection";
 import { UnsavedChangesDialog } from "../components/UnsavedChangesDialog";
 import { Callout } from "../components/ui/Callout";
-import { useBodyDraftBlocked } from "../scenario/bodyDraftBlocked";
+import { useSaveBlocked } from "../scenario/saveBlocked";
 import { useUnsavedGuard } from "../hooks/useUnsavedGuard";
 import { ko } from "../i18n/ko";
 import { groupNames } from "../scenario/grouping";
@@ -40,7 +40,7 @@ export function ScenarioNewPage() {
   const tplReady = editorModel !== null && editorYamlError === null;
   // 고칠 곳이 있는 본문 검사 초안(YAML에 안 쓰임) — 만들면 그 줄이 조용히 빠지므로 막는다(US5).
   // 막는 이유 글(스텝 이름 포함), 없으면 null.
-  const draftBlocked = useBodyDraftBlocked();
+  const draftBlocked = useSaveBlocked();
 
   const handleEditorChange = useCallback((next: string) => {
     setYamlText(next);

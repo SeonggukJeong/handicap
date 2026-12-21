@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { bodyDraftBlockedText } from "../bodyDraftBlocked";
+import { saveBlockedText } from "../saveBlocked";
 import { useScenarioEditor } from "../store";
 import { isSetupStep, type Scenario } from "../model";
 
@@ -119,7 +119,7 @@ describe("editFailureFields — 판정·초안 (body-check B2)", () => {
     st().editFailureFields(B, BAD);
     st().select(C);
     expect(st().failureFieldDrafts[B]).toEqual(BAD);
-    expect(bodyDraftBlockedText(st())).toBe("실패 응답 칸에 고칠 곳이 있습니다 — 스텝 「b」");
+    expect(saveBlockedText(st())).toBe("실패 응답 칸에 고칠 곳이 있습니다 — 스텝 「b」");
   });
 
   it("스텝을 지우면 그 초안이 버려진다", () => {
@@ -143,20 +143,20 @@ describe("editFailureFields — 판정·초안 (body-check B2)", () => {
     const m = st().model as Scenario;
     expect(isSetupStep(m, A)).toBe(true);
     expect(m.setup?.steps.map((s) => s.id)).toContain(A);
-    expect(bodyDraftBlockedText(st())).toBe(
+    expect(saveBlockedText(st())).toBe(
       "준비 스텝에서는 실패 응답 칸을 모을 수 없습니다 — 스텝 「a」",
     );
     st().clearFailureFields(A);
-    expect(bodyDraftBlockedText(st())).toBeNull();
+    expect(saveBlockedText(st())).toBeNull();
   });
 
   it("drag_into_setup_drops_draft: 칸 없고 잘못된 초안만 있는 스텝을 준비 구간으로 끌면 초안을 버린다", () => {
     st().editFailureFields(B, BAD);
-    expect(bodyDraftBlockedText(st())).not.toBeNull();
+    expect(saveBlockedText(st())).not.toBeNull();
     st().reparentStep(B, { parentId: null, band: "setup", index: 0 });
     expect(isSetupStep(st().model as Scenario, B)).toBe(true);
     expect(st().failureFieldDrafts).toEqual({});
-    expect(bodyDraftBlockedText(st())).toBeNull();
+    expect(saveBlockedText(st())).toBeNull();
   });
 
   it("loadFromString 뒤 초안 {}", () => {

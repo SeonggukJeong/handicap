@@ -72,15 +72,12 @@ export function assertHeadHint(
     hint =
       hint === null
         ? { text: piece, tone }
-        : {
-            text: ko.editor.assertHeadWithCharset(hint.text, piece),
-            tone: failureFields === "setup" ? "warn" : hint.tone,
-          };
+        : { text: ko.editor.assertHeadWith(hint.text, piece), tone };
   }
   if (charset === undefined) return hint;
   const name = ko.editor.charsetNames[charset];
   if (hint === null) return { text: name, tone: "muted" };
-  return { text: ko.editor.assertHeadWithCharset(hint.text, name), tone: hint.tone };
+  return { text: ko.editor.assertHeadWith(hint.text, name), tone: hint.tone };
 }
 
 function assertHeadHintBase(
