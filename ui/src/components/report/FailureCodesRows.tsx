@@ -107,7 +107,12 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
         {long && (
           <>
             {" "}
-            <button type="button" onClick={() => toggleFull(key)} className={LINK}>
+            <button
+              type="button"
+              aria-expanded={isFull}
+              onClick={() => toggleFull(key)}
+              className={LINK}
+            >
               {isFull ? t.showLess : t.showFull}
             </button>
           </>
@@ -234,7 +239,9 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
                 <thead className="text-slate-500">
                   <tr>
                     <th className="pb-0.5 pr-6 text-left font-medium">{t.colCode}</th>
-                    <th className="pb-0.5 pr-6 text-right font-medium">{t.colCount}</th>
+                    <th className="pb-0.5 pr-6 text-right font-medium whitespace-nowrap">
+                      {t.colCount}
+                    </th>
                     {hasMsg && <th className="pb-0.5 text-left font-medium">{t.colMessage}</th>}
                   </tr>
                 </thead>
@@ -265,6 +272,7 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
                       <td colSpan={tableCols} className="pt-1">
                         <button
                           type="button"
+                          aria-expanded={all}
                           onClick={() => setAll((v) => !v)}
                           className="rounded text-xs text-accent-700 underline decoration-dotted underline-offset-2"
                         >

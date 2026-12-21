@@ -1046,5 +1046,8 @@ describe("StepStatsTable 실패 응답 코드 줄 (body-check B3)", () => {
     await user.click(screen.getByRole("button", { name: ko.report.stats.toggleMore }));
     const sticky = tbody.children[1].querySelector(".sticky") as HTMLElement;
     expect(sticky).toHaveClass("whitespace-normal");
+    await user.click(screen.getByRole("button", { name: "실패 응답 코드 1가지" }));
+    const panel = tbody.children[2].querySelector(".sticky") as HTMLElement;
+    expect(panel).toHaveClass("whitespace-normal");
   });
 });

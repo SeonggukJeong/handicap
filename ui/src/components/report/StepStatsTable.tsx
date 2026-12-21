@@ -102,6 +102,7 @@ export function StepStatsTable({
     });
   }
 
+  const codesList = steps.map((s) => stepCodesView(s));
   const anyDownload = steps.some((s) => s.download != null);
   const anyWait = steps.some((s) => s.wait != null);
 
@@ -199,7 +200,7 @@ export function StepStatsTable({
         <p className="mb-2 text-xs text-slate-500">{ko.report.phaseCaveat(latencyBasis)}</p>
       )}
       <div
-        className={`overflow-x-auto${steps.some((s) => stepCodesView(s) !== null) ? " [container-type:inline-size]" : ""}`}
+        className={`overflow-x-auto${codesList.some((c) => c !== null) ? " [container-type:inline-size]" : ""}`}
       >
         <table className={`min-w-full text-sm${statsOpen ? " whitespace-nowrap" : ""}`}>
           <thead className="border-b border-slate-200 text-left text-slate-600">
@@ -262,14 +263,14 @@ export function StepStatsTable({
             </tr>
           </thead>
           <tbody>
-            {steps.map((s) => {
+            {steps.map((s, idx) => {
               const m = meta.get(s.step_id);
               const breakdown = s.loop_breakdown ?? [];
               const hasBreakdown = breakdown.length > 0;
               const ls = s.loop_split;
               const isOpen = open.has(s.step_id);
               const kinds = stepFailureKinds(s);
-              const codes = stepCodesView(s);
+              const codes = codesList[idx];
               // 새 통계 칸 — p 칸과 같이 하나도 보내지 않은 스텝은 「—」.
               const sent = hasLatency(stepCounts(s), sample);
               const shownStat = (us: number | undefined, round: TimeRound) =>

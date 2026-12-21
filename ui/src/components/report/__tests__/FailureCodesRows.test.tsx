@@ -73,6 +73,11 @@ describe("FailureCodesRows", () => {
       expect(within(btn).getByText(t)).toBeInTheDocument();
     }
     expect(screen.queryByRole("table", { name: "주문 조회 실패 응답 코드" })).toBeNull();
+    expect(btn.textContent?.replace(/\s+/g, " ")).toContain(
+      "E1001 150 · E2002 40 · E3003 6 · 값을 뽑지 못함 12",
+    );
+    const units = [...btn.querySelectorAll(".whitespace-nowrap")].map((e) => e.textContent);
+    expect(units).toEqual(["E1001 150", "E2002 40", "E3003 6", "값을 뽑지 못함 12"]);
   });
 
   it("summary_more_and_other", () => {
@@ -178,8 +183,16 @@ describe("FailureCodesRows", () => {
       (screen.getByRole("table", { name: "주문 조회 실패 응답 코드" }) as HTMLTableElement)
         .tBodies[0].rows.length;
     expect(codeRows()).toBe(10);
+    expect(screen.getByRole("button", { name: "모두 보기 (12가지)" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
     await user.click(screen.getByRole("button", { name: "모두 보기 (12가지)" }));
     expect(codeRows()).toBe(12);
+    expect(screen.getByRole("button", { name: "처음 10줄만 보기" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
     await user.click(screen.getByRole("button", { name: "처음 10줄만 보기" }));
     expect(codeRows()).toBe(10);
   });
@@ -191,6 +204,13 @@ describe("FailureCodesRows", () => {
     expect(screen.queryByRole("button", { name: /모두 보기/ })).toBeNull();
   });
 
+  it("count_header_nowrap", async () => {
+    const user = userEvent.setup();
+    mount(mockup());
+    await user.click(screen.getByRole("button", { name: head3 }));
+    expect(screen.getByRole("columnheader", { name: "건수" })).toHaveClass("whitespace-nowrap");
+  });
+
   it("long_value_clamped", async () => {
     const user = userEvent.setup();
     mount(view({ codes: [row("a".repeat(121), 3), row("b".repeat(120), 2)] }));
@@ -199,7 +219,9 @@ describe("FailureCodesRows", () => {
     expect(long).not.toBeNull();
     const buttons = screen.getAllByRole("button", { name: "전체 보기" });
     expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveAttribute("aria-expanded", "false");
     await user.click(buttons[0]);
+    expect(screen.getByRole("button", { name: "줄이기" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("a".repeat(121)).closest(".line-clamp-3")).toBeNull();
     expect(screen.getByRole("button", { name: "줄이기" })).toBeInTheDocument();
     expect(screen.getByText("b".repeat(120)).closest(".line-clamp-3")).toBeNull();
@@ -213,6 +235,8 @@ describe("FailureCodesRows", () => {
       "그 밖의 값이 1,234,567건입니다. 코드 칸이 시각·ID처럼 매번 다른 값을 가리키고 있지 않은지 확인하세요.",
     );
     expect(screen.getByText("(종류 상한 100가지를 넘음)")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: ko.report.failureFields.otherShort }));
+    expect(screen.getByText(ko.report.failureFields.otherHelp(100))).toBeInTheDocument();
     unmount();
     mount(view({ codes: [row("A", 1)], other: 0 }));
     await user.click(screen.getByRole("button", { name: ko.report.failureFields.summaryHead(1) }));
