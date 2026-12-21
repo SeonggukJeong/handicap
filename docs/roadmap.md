@@ -3895,3 +3895,19 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
   - Task 3 Minor: 준비 스텝에서 `editFailureFields`로 만든 초안은 다음 dispatch까지 남음(UI가 부르지 않음) · 무관한 prettier 줄바꿈 하나.
   - Task 5 Minor: 설정 테스트 픽스처 기본값 50(실제 100) · Inspector setup 테스트가 YAML을 인라인으로 씀.
   - 마지막 리뷰 Out-of-Scope: `FailureFieldsEditor` 머리 주석에서 `key` 문장이 blur 문장 사이에 끼어 있음.
+
+### B147. 응답 본문 검사 조각 B3 — 실패 응답 코드 보여 주기 (body-check B3, 2026-12-21, 코드 `8a87d1cf`..`9685bcdf`, spec `docs/superpowers/specs/2026-12-20-body-check-b-design.md` R9·R10, plan `docs/superpowers/plans/2026-12-21-body-check-b3.md`, 목업 `docs/superpowers/mockups/2026-12-21-body-check-b3.html` 안 B, ADR-0072 §B3) 판단·연기 — **구현 task 넷(sonnet 구현, Task 4 리뷰 opus; 네 task 모두 첫 리뷰 Approved + Minor 수정 한 번)·마지막 리뷰 둘(`handicap-reviewer` NEEDS-FIXES → `d56775ac` → NEEDS-FIXES(인쇄 건수 잘림) → `9685bcdf` → APPROVED, `security-reviewer` nit → `d56775ac` → Should-fix(같은 것) → `9685bcdf` → APPROVED)·라이브 L1–L6 + 극단값 통과 · migration·proto 없음. 조각 B(B1·B2·B3) 끝 — 릴리즈는 사용자와 정한다.**
+- **(0) 사용자 확인 대기(써 보며 판단)**: 펼친 코드 표의 바탕 `bg-slate-50`이 페이지 바탕과 같아 안 보임(plan은 흰 카드 위라고 가정 — 실제는 body `bg-slate-50`; 기존 loop_index 펼친 줄과 같게 둠, 바꾸려면 class 하나) · 인쇄에서 500자 코드 경로 머리가 이름 칸 안에서 9줄쯤 차지(읽을 수는 있음) · Mac 데스크톱(WKWebView)·Windows 글꼴 인쇄는 미측정 · 이모지 변형 선택자(`⚠️`)도 코드·메시지에서 `⚠[U+FE0F]`로 보임(폭 없는 글자 넓힘의 대가).
+- **(1) 판단(틀렸을 때 비용 + 해소)**
+  - `visibleText`를 plan 목록에 더해 `\p{Default_Ignorable_Code_Point}`까지 넓힘(보안 리뷰 N2 — `E1001`과 `E1001\uFE0F`가 같아 보이며 건수가 갈림; §B145 (3)이 「폭 없는 글자」를 이름 댐). 비용: 이모지·한글 채움 글자가 `[U+…]`로 보여 조금 시끄러움. 해소: 이모지 변형 선택자만 예외로.
+  - 홀로 남은 서로게이트는 그대로 둠(Task 1) — 브라우저가 U+FFFD로 그림, 속임 없음. 비용: 범위 하나 더. 해소: `hidden()`에 범위 추가.
+  - 펼친 값 「전체 보기」 상태를 줄 순서가 아니라 값+잘림으로 기억(마지막 리뷰 I2) — 기준 바꿔 순서가 바뀌어도 같은 값이 펼쳐진 채.
+  - `scripts/verify-print/src/words.mjs`에 master부터(A2 뒤) 빠져 있던 `body_check: "본문 검사 실패"`를 이 슬라이스에서 넣음 — plan 게이트 `just verify-print-test`가 1/560 실패했고 본문 검사 run 인쇄 대조에 필요. 비용: 한 줄.
+  - 기록된 스텝인데 실패 0건이면 CSV·XLSX에는 갈래 0줄 다섯이 남고 화면·인쇄는 아무것도 안 보임 — spec CSV 규칙 그대로라 결함 아님(마지막 리뷰 동의). 해소: 원하면 실패 0이면 묶음 줄 빼기.
+  - 인쇄 짝을 `inline-flex`로(코드만 줄임표, 건수 `flex: none`) — 처음 수정의 `.p-codes { overflow: hidden }`이 38 mm 이름 칸에서 건수를 잘라 작은 숫자로 보이게 함(orchestrator가 35 mm로 좁혀 159 px 짝·132 px 칸 실측). 화면의 자르는 상자도 값 글자만 감싸게(포커스 테두리 잘림 실측).
+  - `PrintDocument` 테스트가 `print.css`를 cwd 기준 경로로 읽음 — vitest는 늘 `ui/`에서 돎. 비용: 루트에서 돌리면 그 테스트만 실패. 해소: `nodePath.resolve(__dirname, …)`.
+  - 보안 게이트: §0 grep 매치 없음이지만 판단으로 `security-reviewer` 실행(서버 글자의 새 sink 넷).
+- **(2) 연기(record-only — 재개 신호가 생기면)**
+  - 같은 이름 「전체 보기」 단추들이 어느 줄인지 접근 이름에 없음(nit) — 화면 읽기 사용자 신호가 오면 `aria-label`에 코드.
+  - 20자리 건수(64비트 최대)는 38 mm 칸에서 건수만으로 넘침 — 현실 값 아님.
+  - prettier만 바뀐 두 파일(`ui/src/components/report/CLAUDE.md`·`stairPointLabels.test.ts` — master 사본이 이미 `prettier --check` 실패).
