@@ -3879,3 +3879,19 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
 - **(4) 측정·라이브**(2026-12-20, 이 Mac): `/perf-ab` 요청당 CPU, VU 50·20 s·6회 — ① master `dfa767f5` 대 head `cf80fee4` 기본 시나리오 27.59(27.38–27.89) → 26.97(26.66–27.47) µs · ② 성공 JSON 응답, master 칸 없음 대 head 칸 있음 27.00(26.81–27.20) → 26.75(26.30–27.01) µs — 둘 다 범위 겹침(변화 없음) · ③ 같은 빌드(HEAD), 실패만(`assert status 201`, 52 B JSON) 칸 없음 27.15(26.78–27.53) 대 칸 있음 28.30(28.05–28.58) µs = 실패한 요청마다 +1.15 µs(+4.3%), 범위 안 겹침(실패 본문 JSON 읽기 + 사전 찾기 값). 라이브 표는 build-log B1 단락.
 - **(5) 이 조각에서 본 함정·flake**: ① `/perf-ab --base-ref HEAD`를 master 기준 빌드 뒤 같은 작업 디렉토리로 돌리면 `git archive`가 파일 시각을 커밋 시각으로 두어 cargo가 옛 엔진을 그대로 써 컴파일 오류 28개 — `--work <다른 디렉토리>`로 피함(스크립트 고침 후보: ref마다 `base-target`을 나누거나 꺼낸 파일 시각을 지금으로) ② 커밋 게이트 flake 둘 — `pool_vu_curve_capacity_test::pool_unique_rows_ge_workers_ok` 「worker spawn failed: NotFound」·`setup_share_e2e::us1_once_open_loop` 「failed to dispatch workers: No such file」, 둘 다 게이트 중 워커 다시 빌드 경합(§B65 (3)·§B95 (3) 옆) — 게이트 전 `cargo build -p handicap-worker`로 피함.
 - **(6) 릴리즈 노트 줄**(B3 뒤 함께): 「스텝마다 실패 응답의 코드·메시지 칸(`failure_fields`)을 골라 리포트에서 코드별 건수와 메시지(모두 같음·여러 가지 — 처음 받은 것)를 본다」 · 「값 종류 수·값 길이 상한은 설정에서(기본 100·200, 최대 1,000·1,000), run에 저장」 · 「`failure_fields`가 든 시나리오는 옛 버전 앱·컨트롤러가 읽지 못하고, 그 run은 옛 부하기에서 시작 전에 막힘」.
+
+### B146. 응답 본문 검사 조각 B2 — 실패 응답 칸 고르기 에디터 (body-check B2, 2026-12-21, 코드 `6be31d25`..`45cd7d64`, spec `docs/superpowers/specs/2026-12-20-body-check-b-design.md` R7·R11, plan `docs/superpowers/plans/2026-12-21-body-check-b2.md`, 목업 `docs/superpowers/mockups/2026-12-21-body-check-b2.html` 안 B, ADR-0072 §B2) 판단·연기 — **구현 task 다섯(sonnet 구현·리뷰, 모두 첫 리뷰 Approved; Task 4 Minor 수정 한 번)·마지막 `handicap-reviewer` CHANGES-REQUESTED → `45cd7d64` → APPROVED · 보안 표면 N/A · 목업 대조·라이브 L1–L11 통과 · UI만(migration·proto 없음). B3가 끝나기 전에는 릴리즈하지 않는다.**
+- **(0) 사용자 확인 대기(써 보며 판단)**: 묶음이 접혀 있다 열리는 모양(안 B)·열린 안내 세 문장의 길이 · 한 글자씩 칠 때 중간의 맞는 경로(`$..a`)가 YAML에 먼저 쓰이는 것(저장은 초안이 막으므로 잘못 저장되지는 않음).
+- **(1) 판단(틀렸을 때 비용 + 해소)**
+  - spec R7 두 줄 정정(Task 1): GUI 칸은 같은 판정 함수로 초안에서 막고 YAML 창만 Zod, 준비 스텝 칸은 Zod가 아니라 저장·실행 막기 — Zod로 막으면 `moveStepToSection`·`reparentStep`이 결과를 못 읽어 옮기기가 조용히 무시된다. 비용: 서버 400과 같은 막힘을 UI가 따로 셈. 해소: 없음.
+  - 마지막 리뷰 Should-fix로 `bodyDraftBlockedText`/`useBodyDraftBlocked`(+파일)를 `saveBlockedText`/`useSaveBlocked`로 바꿈 — plan은 「이름 유지(소비처 셋 변경 피함)」였지만 working-rules §7(넓어진 뜻을 변호하는 주석 = 결함)이 이긴다. 비용: 소비처 셋·테스트 기계적 변경. 해소: 없음. store의 `bodyDrafts`·ko `bodyDraftBlocked`는 본문 초안 뜻 그대로라 두었다.
+  - 목업 ④는 「안 A 모양」(칸 위 캡션)이라 쓰지 않고 ③′ 줄 모양 + 회색 상자 안 빨간 줄(Task 4 리뷰 질문 → orchestrator 판단). 비용: 캡션 「이 값으로 묶어 셉니다」가 화면에 없음. 해소: 원하면 ③′에 캡션 줄.
+  - Task 4 테스트 `invalid_path_marks_and_holds`는 한 글자씩 쳐서 접두사 `$..a`가 모델에 남는 것을 기대값으로 바꿈(plan은 「모델 그대로」). 리뷰어가 맞다고 봄 — 최종 잘못된 값이 쓰이지 않음·표시·막힘은 그대로 단언.
+  - 새 UI a11y·일관성 Minor(오류 줄 `aria-describedby`, 스텝 전환 깜빡임 → `key={step.id}`, 같은 이름 테스트·잠금 테스트 넓힘)는 사용자 선호대로 슬라이스 안에서 고침.
+  - 보안 게이트: grep 매치 없음 + 판단 N/A(경로 글자는 YAML로만, 서버 재검사 — B1 sink). 비용: UI-only diff 리뷰 한 번 누락. 해소: B3에서 화면에 서버 값을 보일 때 `security-reviewer`.
+- **(2) 연기(record-only — 재개 신호가 생기면)**
+  - 창 360 px에서 에디터 인스펙터 칸이 26 px로 눌림(선재 레이아웃, 모든 구획 공통 — 이 슬라이스와 무관). 해소: 좁은 창에서 인스펙터를 아래로 쌓거나 모달로.
+  - Task 2 Minor: `failure_fields: # 주석`처럼 맵이 아닌 값은 통째로 바뀌어 주석을 잃음 · 비 http 스텝 경로에 쓸 수 있음(UI는 http에만 부름) · 한 줄 픽스처의 앵커 없는 줄 세기.
+  - Task 3 Minor: 준비 스텝에서 `editFailureFields`로 만든 초안은 다음 dispatch까지 남음(UI가 부르지 않음) · 무관한 prettier 줄바꿈 하나.
+  - Task 5 Minor: 설정 테스트 픽스처 기본값 50(실제 100) · Inspector setup 테스트가 YAML을 인라인으로 씀.
+  - 마지막 리뷰 Out-of-Scope: `FailureFieldsEditor` 머리 주석에서 `key` 문장이 blur 문장 사이에 끼어 있음.
