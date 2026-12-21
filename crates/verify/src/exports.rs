@@ -1004,6 +1004,8 @@ pub fn compare_csv(
         .map(|l| l.get("selected").and_then(Value::as_str));
 
     let kinds_wanted = crate::exports_kinds::kinds_wanted(report);
+    let fields_wanted = crate::exports_kinds::fields_wanted(report);
+    let mut fields_seen = false;
     let mut kinds_block: Option<&[Vec<String>]> = None;
     let mut setup_block: Option<(usize, &[Vec<String>])> = None;
     let mut latency_row: Option<&[String]> = None;
@@ -1015,8 +1017,15 @@ pub fn compare_csv(
             h.first().map(String::as_str) == Some("step_id")
                 && h.get(1).map(String::as_str) == Some("failure_kind")
         });
+        let fields_head = blk.first().is_some_and(|h| {
+            h.first().map(String::as_str) == Some("step_id")
+                && h.get(1).map(String::as_str) == Some("kind")
+        });
         if first == Some("setup_ok") && setup_wanted && setup_block.is_none() {
             setup_block = Some((n, blk));
+        } else if fields_head && fields_wanted && !fields_seen {
+            // 실패 응답 코드 묶음(body-check B3): 알려진 묶음으로 건너뛴다 — 내용은 맞대지 않는다.
+            fields_seen = true;
         } else if kinds_head && kinds_wanted && kinds_block.is_none() {
             kinds_block = Some(blk);
         } else if blk.len() == 1

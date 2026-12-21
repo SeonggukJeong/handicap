@@ -52,3 +52,15 @@ QA가 인스펙터 「응답 검증」 구획에서 두 칸을 고르면 YAML에
 - **YAML**: 코드 칸이 비면 `failure_fields` 키를 지우고, 메시지가 비면 `message` 키(`message: null` 포함)를 지운다. 칸 없는 스텝의 YAML·머리 덧글·넓은 칩은 바이트·화면 모두 예전과 같다.
 - **표시**: 접힌 머리 덧글 조각 「실패 칸 모음」(상태 · 본문 검사 · 실패 칸 · 인코딩 순), 넓은 아웃라인 회색 칩 「실패 칸」(`title` = 요약 줄), 설정 화면의 두 줄(설명 + ⓘ ⬆·⬇). 열린 안내 마지막 문장은 메시지에 요청 값이 섞이면 그대로 저장된다는 경고다(보안 노트 §B145 (3)).
 - 리포트 화면·내보내기·인쇄는 B3. B3가 끝나기 전에는 릴리즈하지 않는다.
+
+## B3 — 보여 주기 (2026-12-21)
+
+리포트 화면·인쇄·CSV·XLSX가 B1이 만든 `failure_fields`를 같은 숫자로 보인다(새 계산 없음 — 서버가 준 그 기준의 리포트를 그대로 그린다). 목업 `docs/superpowers/mockups/2026-12-21-body-check-b3.html`.
+
+- **화면은 안 B**(목업 경로): 스텝 줄 바로 아래 요약 줄을 두고 누르면 그 자리에서 펼친다. 칸 없는 스텝·옛 run은 화면 DOM이 예전과 같다(키가 없거나 `error_count`가 0이면 아무것도 그리지 않는다). 막대(waterfall) 보기에는 실패 종류처럼 넣지 않고 표 보기 「칩」에서 보인다.
+- **숫자(사용자 결정)**: 펼친 표 처음 10줄 + 「모두 보기」 · 접힌 줄·인쇄의 상위 코드 3개 · 화면에서 120 코드포인트를 넘는 값은 3줄 + 「전체 보기」 · 인쇄 코드 24 코드포인트 + `…`. 접힌 줄·인쇄는 숨은 건수가 없게 같은 조각(상위 코드 · 값을 뽑지 못함 · 그 밖의 값)으로 잇는다.
+- **인쇄에는 메시지가 없다** — 코드와 건수만(A4에서 서버 글자를 줄이고, 메시지는 화면·CSV·XLSX에서 본다).
+- **CSV**: 스텝 표·실패 종류 묶음 뒤 빈 줄 + 머리 `step_id,kind,code,code_truncated,count,message_state,message,message_truncated`. 서버 값이 `not_json` 같은 실제 낱말과 겹치지 않게 줄 종류는 `kind` 열(`code`·`no_body`·`not_json`·`missing`·`not_scalar`·`other`·`not_recorded`)이 가르고, 0건 갈래도 줄을 쓴다(기계가 읽는 파일이라 합 검산이 늘 된다). 기록 없음은 오류가 있을 때만 `not_recorded` 한 줄. 글자 칸(`step_id`·`code`·`message`)은 `csv_text`(수식 머리 `'` 가드). 키 가진 스텝이 없으면 묶음이 없고 옛 run CSV·XLSX는 바이트 그대로다.
+- **XLSX `FailureFields` 시트**(`FailureKinds` 바로 뒤): 같은 줄 + `name`·`label`·`code_path`·`message_path`·`max_values`·`max_chars` 열. 목업 덧말은 경로·상한을 시트 머리 위 두 줄에만 싣자고 했으나 스텝마다 경로가 달라 줄마다 열로 싣는다(「목업에서 바뀌는 것」). 글자는 `put_text`, 행 한도는 `failure_kinds_plan`을 그대로 쓴다.
+- **서버 글자**: 화면·인쇄는 React 글자 노드로만 그리고(`innerHTML` 없음) `visibleText`가 보이지 않거나 방향을 바꾸는 글자를 `[U+XXXX]`로 바꾸며 `<bdi>`로 감싼다. 파일은 위 `csv_text`·`put_text`.
+- **검증 도구(`handicap-verify`)는 아는 것으로만**: CSV 묶음은 머리 첫 두 칸 `step_id`·`kind`이고 리포트에 `failure_fields` 키가 있으면 알려진 묶음으로 건너뛰고, XLSX는 `FailureFields` 시트가 있고 없음만 본다(`KNOWN_SHEETS` 11개, `READ_SHEETS`에는 넣지 않는다 — `Stairs`와 같다). 내용은 맞대지 않는다 — 검증 도구의 시험 시나리오는 칸을 고르지 않아 이 묶음·시트가 생기지 않는다.

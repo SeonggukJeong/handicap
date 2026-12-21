@@ -3446,7 +3446,7 @@ fn xlsx_rows() -> Vec<Item> {
 fn xlsx_rows_render() {
     let html = render_html(&with_exports(xlsx_rows()));
     assert!(html.contains("XLSX · 시트 구성"));
-    assert!(html.contains("맞댄 칸 10"));
+    assert!(html.contains("맞댄 칸 11"));
     assert!(html.contains(
         "<div class=\"note\">01HX0000000000000000000011 · count: 파일 3, 리포트 2</div>"
     ));

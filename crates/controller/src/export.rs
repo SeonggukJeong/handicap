@@ -8,6 +8,8 @@ use crate::steady::{Basis, BasisState};
 use rust_xlsxwriter::{Color, Format, Workbook, Worksheet};
 use serde::Serialize;
 
+mod failure_codes;
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Polarity {
@@ -1008,6 +1010,7 @@ pub fn report_to_csv(report: &ReportJson) -> Vec<u8> {
         }
         out = w.into_inner().expect("csv flush");
     }
+    out = failure_codes::write_csv_block(out, report);
     let Some(s) = &report.setup else {
         return append_latency_basis_block(out, report);
     };
@@ -1417,9 +1420,11 @@ pub fn report_to_xlsx(report: &ReportJson, other: Option<&ReportJson>) -> Vec<u8
     ws.set_name("Steps").expect("sheet name");
     write_steps_table(ws, 0, &report.steps, &report.summary, &report.sample);
 
+    let step_names = main_step_names(&report.scenario_yaml);
     if let Some(rows) = failure_kind_rows(report) {
-        write_failure_kinds_sheet(&mut wb, &rows, &main_step_names(&report.scenario_yaml));
+        write_failure_kinds_sheet(&mut wb, &rows, &step_names);
     }
+    failure_codes::write_sheet(&mut wb, report, &step_names);
 
     if let Some(s) = &report.setup {
         write_setup_sheet(&mut wb, s, &setup_step_names(&report.scenario_yaml));
@@ -2086,7 +2091,7 @@ mod tests {
         r.summary.stats = Some(lat_stats(p50, p95, p99));
     }
 
-    fn step(id: &str, count: u64, p95: u64) -> ReportStep {
+    pub fn step(id: &str, count: u64, p95: u64) -> ReportStep {
         ReportStep {
             stats: Some(lat_stats(1, p95, p95)),
             step_id: id.into(),

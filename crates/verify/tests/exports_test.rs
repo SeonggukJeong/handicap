@@ -1513,3 +1513,38 @@ fn kinds_rows_over_the_cap_are_one_line() {
     assert_eq!(i.note.as_deref(), Some("리포트의 실패 종류 줄이 너무 많음"));
     assert!(out.checks.iter().all(|c| c.bundle != BUNDLE_FAILURE_KINDS));
 }
+
+// ---- 실패 응답 코드 묶음 (body-check B3) ----
+
+const FIELDS_BLOCK: &str = "\
+step_id,kind,code,code_truncated,count,message_state,message,message_truncated
+01HX0000000000000000000011,code,E1001,false,3,same,재고,false
+01HX0000000000000000000011,no_body,,,0,,,
+";
+
+/// 리포트에 `failure_fields` 키가 있으면 이 묶음은 알려진 묶음이라 「모르는 줄」이 없다 — 내용은
+/// 맞대지 않는다. 키가 없으면(옛 run) 스텝 표 묶음에 모르는 줄로 잡힌다.
+#[test]
+fn csv_failure_fields_block_known() {
+    let csv = with_kinds(FIELDS_BLOCK);
+    let mut r = report();
+    r["steps"][0]["failure_fields"] = serde_json::json!({ "code_path": "$.code", "counts": null });
+    let items = run(&csv, &r);
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(
+        (i.verdict, i.measured),
+        (Verdict::Match, 0.0),
+        "{:?}",
+        i.details
+    );
+
+    let items = run(&csv, &report());
+    let i = bundle(&items, BUNDLE_STEPS);
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert!(i.measured >= 1.0);
+    assert!(
+        i.details.iter().any(|d| d.contains("모르는 줄")),
+        "{:?}",
+        i.details
+    );
+}

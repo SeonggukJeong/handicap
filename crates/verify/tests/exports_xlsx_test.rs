@@ -346,7 +346,7 @@ fn cell_text_shapes() {
 fn matching_first_bundles() {
     let items = run(&book(), &report());
     for (name, cells) in [
-        (BUNDLE_SHEETS, 10),
+        (BUNDLE_SHEETS, 11),
         (BUNDLE_X_SUMMARY, 25),
         (BUNDLE_X_STEPS, 33),
         (BUNDLE_X_OTHER, 47),
@@ -995,7 +995,7 @@ fn matching_pair_is_all_match() {
     assert_eq!(
         got,
         [
-            ("XLSX · 시트 구성", Some(10)),
+            ("XLSX · 시트 구성", Some(11)),
             ("XLSX · 요약 시트", Some(25)),
             ("XLSX · 스텝 시트", Some(33)),
             ("XLSX · 준비 스텝 시트", Some(11)),
@@ -1017,7 +1017,7 @@ fn matching_pair_is_all_match() {
         false,
         true,
     );
-    assert_eq!(c.checks.len(), 10 + 25 + 33 + 11 + 21 + 2 + 2 + 47);
+    assert_eq!(c.checks.len(), 11 + 25 + 33 + 11 + 21 + 2 + 2 + 47);
     assert!(c.checks.iter().all(|c| c.same));
 }
 
@@ -1854,7 +1854,7 @@ fn kinds_sheet_matching_pair_is_all_match() {
     assert_eq!(
         got,
         [
-            ("XLSX · 시트 구성", Some(10)),
+            ("XLSX · 시트 구성", Some(11)),
             ("XLSX · 요약 시트", Some(25)),
             ("XLSX · 스텝 시트", Some(33)),
             ("XLSX · 실패 종류 시트", Some(8)),
@@ -2008,14 +2008,48 @@ fn kinds_sheet_not_an_object_is_one_line() {
 
 /// 맞대는 시트는 모두 읽어야 한다 — `KNOWN_SHEETS`에 넣고 `READ_SHEETS`에 빠뜨리면 실제 파일에서
 /// 「시트: 파일에 없음」이 난다(`XBook`을 손으로 만드는 이 파일의 다른 테스트로는 안 보인다).
-/// `Stairs`만 예외다: `compare_xlsx`는 그 시트의 있고 없음만 본다(`sheet_wanted`의 "Stairs" 갈래, 묶음 없음).
+/// `Stairs`·`FailureFields`만 예외다: `compare_xlsx`는 그 시트들의 있고 없음만 본다(`sheet_wanted`의 갈래, 묶음 없음).
 #[test]
 fn every_compared_sheet_is_read() {
     use handicap_verify::exports_xlsx::KNOWN_SHEETS;
     use handicap_verify::xlsx_read::READ_SHEETS;
-    for name in KNOWN_SHEETS.iter().filter(|n| **n != "Stairs") {
+    for name in KNOWN_SHEETS
+        .iter()
+        .filter(|n| **n != "Stairs" && **n != "FailureFields")
+    {
         assert!(READ_SHEETS.contains(name), "READ_SHEETS에 {name}가 없다");
     }
     assert!(!READ_SHEETS.contains(&"Stairs"));
-    assert_eq!(READ_SHEETS.len(), KNOWN_SHEETS.len() - 1);
+    assert!(!READ_SHEETS.contains(&"FailureFields"));
+    assert_eq!(READ_SHEETS.len(), KNOWN_SHEETS.len() - 2);
+}
+
+/// `FailureFields` 시트(body-check B3)는 있고 없음만 본다 — 내용은 맞대지 않는다(검증 도구의 시험
+/// 시나리오는 칸을 고르지 않아 이 시트가 생기지 않는다).
+#[test]
+fn failure_fields_sheet_known() {
+    let mut r = report();
+    r["steps"][0]["failure_fields"] = json!({ "code_path": "$.code", "counts": null });
+    let mut bk = book();
+    bk.names.push("FailureFields".to_string());
+    let items = run(&bk, &r);
+    let s = bundle(&items, BUNDLE_SHEETS);
+    assert!(
+        !s.details.iter().any(|d| d.contains("모르는 시트")),
+        "{:?}",
+        s.details
+    );
+    assert!(
+        !s.details.iter().any(|d| d.contains("FailureFields")),
+        "{:?}",
+        s.details
+    );
+    // 키 없는 리포트에 그 시트가 있으면 있음 칸이 어긋난다.
+    let (m, d) = bad(&bk, &report(), BUNDLE_SHEETS);
+    assert_eq!(m, 1.0);
+    assert_eq!(d, ["FailureFields · 있음: 파일 true, 리포트 false"]);
+    // 키 있는 리포트에 시트가 없으면 반대로 어긋난다.
+    let (m, d) = bad(&book(), &r, BUNDLE_SHEETS);
+    assert_eq!(m, 1.0);
+    assert_eq!(d, ["FailureFields · 있음: 파일 false, 리포트 true"]);
 }

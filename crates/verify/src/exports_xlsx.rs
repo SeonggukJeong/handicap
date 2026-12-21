@@ -25,10 +25,11 @@ pub const BUNDLE_X_STATUS: &str = "상태 코드 시트";
 pub const BUNDLE_X_BRANCHES: &str = "분기 시트";
 pub const BUNDLE_X_OTHER: &str = "다른 기준 시트";
 
-pub const KNOWN_SHEETS: [&str; 10] = [
+pub const KNOWN_SHEETS: [&str; 11] = [
     "Summary",
     "Steps",
     "FailureKinds",
+    "FailureFields",
     "Setup",
     "Windows",
     "Status",
@@ -713,6 +714,7 @@ fn non_empty_array(report: &Value, key: &str) -> bool {
 fn sheet_wanted(report: &Value, name: &str) -> bool {
     match name {
         "FailureKinds" => kinds_wanted(report),
+        "FailureFields" => crate::exports_kinds::fields_wanted(report),
         "Setup" => non_null(report, "setup").is_some(),
         "Branches" => non_empty_array(report, "if_breakdown"),
         "Insights" => non_empty_array(report, "insights"),

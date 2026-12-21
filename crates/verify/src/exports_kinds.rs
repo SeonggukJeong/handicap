@@ -44,6 +44,15 @@ pub(crate) fn kinds_wanted(report: &Value) -> bool {
         .is_some_and(|steps| steps.iter().any(|s| s.get("failure_kinds").is_some()))
 }
 
+/// 리포트에 `failure_fields` 키를 가진 스텝이 하나라도 있는가 — 실패 응답 코드 묶음·시트를 기다리는가.
+/// 내용은 맞대지 않고 있고 없음만 본다(검증 도구의 시험 시나리오는 칸을 고르지 않는다).
+pub(crate) fn fields_wanted(report: &Value) -> bool {
+    report
+        .get("steps")
+        .and_then(Value::as_array)
+        .is_some_and(|steps| steps.iter().any(|s| s.get("failure_fields").is_some()))
+}
+
 /// 기다리는 건수 칸.
 enum Want<'a> {
     /// 리포트의 건수 값(정수가 아니면 어떤 칸과도 같지 않다).
