@@ -55,6 +55,7 @@ vi.mock("../../../scenario/store", () => ({
             selectedStepId: null,
             model: DRAFT_MODEL,
             bodyDraftIssueStepIds: () => draft.ids,
+            failureFieldDraftIssueStepIds: () => [],
           } as never)
         : undefined,
     ),

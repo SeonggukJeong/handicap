@@ -20,6 +20,7 @@ import { newStepId } from "./ulid";
 import { applyEdit, parseScenarioDoc, serializeDoc, type Edit, type BranchSel } from "./yamlDoc";
 import type { GenSpec } from "./genVars";
 import { bodyDraftIssue, bodyLines, opValueKind } from "./bodyCheck";
+import { resolveDraft, type FailureFieldsDraft } from "./failureFields";
 import {
   collectProducedVars,
   collectNamespacedProducers,
@@ -59,6 +60,10 @@ export interface ScenarioEditorState {
    *  `loadFromString`은 모두, YAML 패널 편집은 그 스텝의 본문 줄이 바뀐 초안을, 스텝이 지워지면
    *  그 스텝 초안을 버린다. */
   bodyDrafts: Record<string, BodyLine>;
+  /** 실패 응답 칸 초안(스텝 id → 글자) — YAML과 다르게 보여야 하는 글자만(코드 칸 빔·잘못된 경로).
+   *  스텝을 바꿔도 남는다. 스텝이 지워지거나 준비 스텝이 되거나 그 스텝의 `failure_fields`가
+   *  YAML 창에서 바뀌면 버린다. */
+  failureFieldDrafts: Record<string, FailureFieldsDraft>;
   /** 아직 건드리지 않은 초안의 키(「+ 본문 검사 추가」 직후의 빈 줄) — `bodyDraftIssues()`가 세지
    *  않는다(빨간 줄 없이 단추만 회색이 되는 일 방지). 한 번 건드리면 빠진다. */
   untouchedBodyDrafts: Record<string, true>;
@@ -123,6 +128,13 @@ export interface ScenarioEditorState {
   setStepBodyCheck(stepId: string, index: number, line: BodyLine | null): void;
   /** 실패 응답 칸 쓰기(`null`이면 지움). 잠금(yamlError)이면 아무 일 없음. */
   setStepFailureFields(stepId: string, fields: FailureFields | null): void;
+  /** 실패 응답 칸 입력이 바뀔 때마다 부른다 — 초안을 판정해 쓰거나(write)·지우거나(clear/code_empty)·
+   *  초안만 둔다(invalid). 잠금이면 아무 일 없다. */
+  editFailureFields(stepId: string, next: FailureFieldsDraft): void;
+  /** 그 스텝의 초안을 늘 버리고, 칸이 있으면 지운다(`모으지 않기`·`칸 지우기`). */
+  clearFailureFields(stepId: string): void;
+  /** 잘못된 경로가 든 실패 응답 칸 초안의 스텝 id — 넣은 순서. */
+  failureFieldDraftIssueStepIds(): string[];
   /** 초안을 두거나(`null`이면) 지운다. `touched === false`면 건드리지 않은 초안으로 둔다. */
   setBodyDraft(stepId: string, index: number, line: BodyLine | null, touched?: boolean): void;
   /** 그 초안을 건드렸는가(초안이 없으면 false). */
@@ -165,6 +177,7 @@ const INITIAL: Pick<
   | "renameEpoch"
   | "testRunEpoch"
   | "bodyDrafts"
+  | "failureFieldDrafts"
   | "untouchedBodyDrafts"
 > = {
   doc: null,
@@ -176,6 +189,7 @@ const INITIAL: Pick<
   renameEpoch: 0,
   testRunEpoch: 0,
   bodyDrafts: {},
+  failureFieldDrafts: {},
   untouchedBodyDrafts: {},
 };
 
@@ -193,6 +207,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
         selectedStepId: null,
         pendingYamlText: null,
         bodyDrafts: {},
+        failureFieldDrafts: {},
         untouchedBodyDrafts: {},
       });
       return;
@@ -205,6 +220,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       selectedStepId: null,
       pendingYamlText: null,
       bodyDrafts: {},
+      failureFieldDrafts: {},
       untouchedBodyDrafts: {},
     });
   },
@@ -432,6 +448,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       model: reparsed.model,
       yamlText: serializeDoc(reparsed.doc),
       yamlError: null,
+      ...pruneFailureFieldDrafts(get(), reparsed.model, false),
     });
   },
   moveStepToSection(stepId, to) {
@@ -452,6 +469,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       model: reparsed.model,
       yamlText: serializeDoc(reparsed.doc),
       yamlError: null,
+      ...pruneFailureFieldDrafts(get(), reparsed.model, false),
     });
   },
   setStepField(stepId, path, value) {
@@ -462,6 +480,41 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
   },
   setStepFailureFields(stepId, fields) {
     dispatch(set, get, { type: "setStepFailureFields", stepId, fields });
+  },
+  editFailureFields(stepId, next) {
+    if (get().yamlError !== null) return;
+    const verdict = resolveDraft(next);
+    const hadFields = () => {
+      const m = get().model;
+      const step = m ? findStepById(allSteps(m), stepId) : null;
+      return step?.type === "http" && step.failure_fields !== undefined;
+    };
+    if (verdict.kind === "write") {
+      get().setStepFailureFields(stepId, verdict.fields);
+      set({ failureFieldDrafts: withoutKey(get().failureFieldDrafts, stepId) });
+      return;
+    }
+    if (verdict.kind === "clear") {
+      if (hadFields()) get().setStepFailureFields(stepId, null);
+      set({ failureFieldDrafts: withoutKey(get().failureFieldDrafts, stepId) });
+      return;
+    }
+    if (verdict.kind === "code_empty" && hadFields()) get().setStepFailureFields(stepId, null);
+    set({ failureFieldDrafts: { ...get().failureFieldDrafts, [stepId]: next } });
+  },
+  clearFailureFields(stepId) {
+    if (get().yamlError !== null) return;
+    const m = get().model;
+    const step = m ? findStepById(allSteps(m), stepId) : null;
+    if (step?.type === "http" && step.failure_fields !== undefined) {
+      get().setStepFailureFields(stepId, null);
+    }
+    set({ failureFieldDrafts: withoutKey(get().failureFieldDrafts, stepId) });
+  },
+  failureFieldDraftIssueStepIds() {
+    return Object.entries(get().failureFieldDrafts)
+      .filter(([, d]) => resolveDraft(d).kind === "invalid")
+      .map(([id]) => id);
   },
   setStepBodyCheck(stepId, index, line) {
     const before = get().model;
@@ -557,6 +610,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       yamlError: null,
       pendingYamlText: null,
       ...pruneBodyDrafts(get(), result.model, true),
+      ...pruneFailureFieldDrafts(get(), result.model, true),
     });
   },
   clearPendingYaml() {
@@ -588,6 +642,7 @@ function dispatch(
     yamlText: serializeDoc(reparsed.doc),
     yamlError: null,
     ...pruneBodyDrafts(get(), reparsed.model, false),
+    ...pruneFailureFieldDrafts(get(), reparsed.model, false),
   });
 }
 
@@ -624,7 +679,8 @@ function pruneBodyDrafts(
   const drafts = state.bodyDrafts;
   const prev = state.model;
   const keys = Object.keys(drafts);
-  if (keys.length === 0) return { bodyDrafts: drafts, untouchedBodyDrafts: state.untouchedBodyDrafts };
+  if (keys.length === 0)
+    return { bodyDrafts: drafts, untouchedBodyDrafts: state.untouchedBodyDrafts };
   const linesOf = (m: Scenario | null, id: string): string | null => {
     const s = m ? findStepById(allSteps(m), id) : null;
     return s && s.type === "http" ? JSON.stringify(bodyLines(s.assert)) : null;
@@ -645,6 +701,39 @@ function pruneBodyDrafts(
       .map((k) => [k, true as const]),
   );
   return { bodyDrafts: out, untouchedBodyDrafts: untouched };
+}
+
+function withoutKey<T>(m: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in m)) return m;
+  const rest = { ...m };
+  delete rest[key];
+  return rest;
+}
+
+/** 실패 응답 칸 초안 버리기: 그 스텝이 http로 없어졌거나, 준비 스텝이 됐거나(묶음이 그려지지 않아 고칠 길이
+ *  없다), `changed`이면서 그 스텝의 `failure_fields`가 바뀌었을 때. 바뀐 것이 없으면 같은 객체. */
+function pruneFailureFieldDrafts(
+  state: Pick<ScenarioEditorState, "failureFieldDrafts" | "model">,
+  next: Scenario,
+  changed: boolean,
+): Pick<ScenarioEditorState, "failureFieldDrafts"> {
+  const drafts = state.failureFieldDrafts;
+  const ids = Object.keys(drafts);
+  if (ids.length === 0) return { failureFieldDrafts: drafts };
+  const fieldsOf = (m: Scenario | null, id: string): string | null => {
+    const s = m ? findStepById(allSteps(m), id) : null;
+    return s && s.type === "http" ? JSON.stringify(s.failure_fields ?? null) : null;
+  };
+  const out: Record<string, FailureFieldsDraft> = {};
+  let dropped = false;
+  for (const id of ids) {
+    const now = fieldsOf(next, id);
+    const keep =
+      now !== null && !isSetupStep(next, id) && (!changed || fieldsOf(state.model, id) === now);
+    if (keep) out[id] = drafts[id];
+    else dropped = true;
+  }
+  return { failureFieldDrafts: dropped ? out : drafts };
 }
 
 // Zustand v5 does not expose getInitialState() out of the box.
@@ -699,6 +788,9 @@ const actions = (() => {
     setStepStatusLines: s.setStepStatusLines,
     setStepBodyCheck: s.setStepBodyCheck,
     setStepFailureFields: s.setStepFailureFields,
+    editFailureFields: s.editFailureFields,
+    clearFailureFields: s.clearFailureFields,
+    failureFieldDraftIssueStepIds: s.failureFieldDraftIssueStepIds,
     setBodyDraft: s.setBodyDraft,
     isBodyDraftTouched: s.isBodyDraftTouched,
     bodyDraftIssues: s.bodyDraftIssues,

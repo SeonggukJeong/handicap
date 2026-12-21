@@ -66,4 +66,38 @@ describe("bodyDraftBlockedText — 고칠 곳이 있는 스텝 이름을 넣은 
     expect(text).toBe(`본문 검사 줄에 고칠 곳이 있습니다 — 스텝 「${"가".repeat(19)}😀…」`);
     expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
   });
+
+  it("세 이유(본문 → 실패 칸 초안 → 준비 스텝 칸)를 ` · `로 잇는다", () => {
+    const SETUP_ID = "01HX0000000000000000000009";
+    st().loadFromString(`version: 1
+name: demo
+setup:
+  steps:
+    - id: "${SETUP_ID}"
+      name: "준비"
+      type: http
+      request:
+        method: GET
+        url: "http://h/s"
+      failure_fields:
+        code: $.c
+steps:
+${step(ids[0], "로그인")}${step(ids[1], "주문")}`);
+    st().setBodyDraft(ids[0], 0, bad);
+    st().editFailureFields(ids[1], { code: "$..a..b", message: "" });
+    expect(bodyDraftBlockedText(st())).toBe(
+      "본문 검사 줄에 고칠 곳이 있습니다 — 스텝 「로그인」" +
+        " · 실패 응답 칸에 고칠 곳이 있습니다 — 스텝 「주문」" +
+        " · 준비 스텝에서는 실패 응답 칸을 모을 수 없습니다 — 스텝 「준비」",
+    );
+  });
+
+  it("실패 칸 이유만 있어도 막는다(둘째·셋째 이유 이름은 ` 외 N개`)", () => {
+    st().editFailureFields(ids[0], { code: "$..a..b", message: "" });
+    st().editFailureFields(ids[1], { code: "$..a..b", message: "" });
+    st().editFailureFields(ids[2], { code: "$..a..b", message: "" });
+    expect(bodyDraftBlockedText(st())).toBe(
+      "실패 응답 칸에 고칠 곳이 있습니다 — 스텝 「로그인」·「주문」 외 1개",
+    );
+  });
 });

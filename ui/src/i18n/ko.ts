@@ -15,6 +15,17 @@ const STEP_LATENCY_TOGGLE = "스텝별로 보기";
 // 준비 스텝 칸의 단위 낱말(setup-share B). 컴포넌트는 SetupUnit만 넘긴다.
 const SETUP_UNIT_WORD: Record<SetupUnit, string> = { slot: "슬롯", vu: "VU" };
 
+/** 저장·실행 막기 이유 글 — 스텝 이름은 둘까지, 나머지는 「외 N개」. */
+function blockedWithNames(base: string, names: ReadonlyArray<string>): string {
+  if (names.length === 0) return base;
+  const shown = names
+    .slice(0, 2)
+    .map((n) => `「${n}」`)
+    .join("·");
+  const more = names.length > 2 ? ` 외 ${names.length - 2}개` : "";
+  return `${base} — 스텝 ${shown}${more}`;
+}
+
 export const ko = {
   // 크로스커팅 UI 동작/상태 — 의미가 어디서나 동일한 것만(ADR-0035, spec R2).
   // 도메인 한정 라벨(Name/Method/VUs/표 헤더 등)은 여기 두지 말고 도메인 네임스페이스로.
@@ -818,16 +829,14 @@ export const ko = {
     },
     bodyCheckHeadNotice: "HEAD 응답에는 본문이 없습니다. 본문 검사는 빈 본문을 보고 판정합니다.",
     /** 저장·실행을 막는 이유 — 고칠 곳이 있는 스텝 이름(둘까지, 나머지는 「외 N개」). */
-    bodyDraftBlocked: (names: ReadonlyArray<string>) => {
-      const base = "본문 검사 줄에 고칠 곳이 있습니다";
-      if (names.length === 0) return base;
-      const shown = names
-        .slice(0, 2)
-        .map((n) => `「${n}」`)
-        .join("·");
-      const more = names.length > 2 ? ` 외 ${names.length - 2}개` : "";
-      return `${base} — 스텝 ${shown}${more}`;
-    },
+    bodyDraftBlocked: (names: ReadonlyArray<string>) =>
+      blockedWithNames("본문 검사 줄에 고칠 곳이 있습니다", names),
+    /** 실패 응답 칸 초안에 고칠 곳이 있을 때(저장·실행 막기). */
+    failureFieldsBlocked: (names: ReadonlyArray<string>) =>
+      blockedWithNames("실패 응답 칸에 고칠 곳이 있습니다", names),
+    /** 준비 스텝에 실패 응답 칸이 있을 때(저장·실행 막기). */
+    failureFieldsSetupBlocked: (names: ReadonlyArray<string>) =>
+      blockedWithNames("준비 스텝에서는 실패 응답 칸을 모을 수 없습니다", names),
     // 본문 검사 줄 문제(엔진 `checks::prepare` 사유와 같은 말 — 서버 400 글과 맞춘다).
     bodyCheckIssue: {
       fixed: {

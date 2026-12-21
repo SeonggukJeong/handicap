@@ -48,15 +48,31 @@ export function SaveTemplateDialog({ onClose }: Props) {
   const isPending = createMutation.isPending || updateMutation.isPending;
 
   const checkedCount = checked.filter(Boolean).length;
-  // 고칠 곳이 있는 본문 검사 초안이 체크한 스텝(안쪽 스텝 포함)에 있으면 저장하지 않는다 —
-  // 저장하는 YAML에는 그 줄이 빠져 있다. 문자열 하나로 구독해 셀렉터가 새 배열을 만들지 않게 한다.
-  const issueKey = useScenarioEditor((s) => s.bodyDraftIssueStepIds().join("\n"));
-  const blockedNames = (issueKey === "" ? [] : issueKey.split("\n")).flatMap((id) => {
-    const i = steps.findIndex((top) => findStepById([top], id) !== null);
-    const step = i >= 0 && checked[i] ? findStepById(steps, id) : null;
-    return step ? [step.name] : [];
-  });
-  const draftBlocked = blockedNames.length > 0 ? ko.editor.bodyDraftBlocked(blockedNames) : null;
+  // 고칠 곳이 있는 본문 검사·실패 응답 칸 초안이 체크한 스텝(안쪽 스텝 포함)에 있으면 저장하지 않는다 —
+  // 저장하는 YAML에는 그 줄이 빠져 있다. 글자 하나로 구독해 셀렉터가 새 배열을 만들지 않게 한다.
+  // (준비 스텝 칸 규칙은 쓰지 않는다 — 템플릿은 본 스텝만 담는다.)
+  const issueKey = useScenarioEditor(
+    (s) =>
+      `${s.bodyDraftIssueStepIds().join("\n")}\u0000${s.failureFieldDraftIssueStepIds().join("\n")}`,
+  );
+  const [bodyKey, fieldKey] = issueKey.split("\u0000");
+  const checkedNames = (key: string) =>
+    (key === "" ? [] : key.split("\n")).flatMap((id) => {
+      const i = steps.findIndex((top) => findStepById([top], id) !== null);
+      const step = i >= 0 && checked[i] ? findStepById(steps, id) : null;
+      return step ? [step.name] : [];
+    });
+  const bodyNames = checkedNames(bodyKey);
+  const fieldNames = checkedNames(fieldKey);
+  const draftBlocked =
+    bodyNames.length + fieldNames.length > 0
+      ? [
+          bodyNames.length > 0 ? ko.editor.bodyDraftBlocked(bodyNames) : null,
+          fieldNames.length > 0 ? ko.editor.failureFieldsBlocked(fieldNames) : null,
+        ]
+          .filter((r): r is string => r !== null)
+          .join(" · ")
+      : null;
   const canSave = name.trim().length > 0 && checkedCount > 0 && draftBlocked === null;
 
   // 이름 변경 시 conflict 무효화 + 비-conflict 에러 클리어

@@ -236,6 +236,61 @@ describe("SaveTemplateDialog", () => {
     ).not.toBeInTheDocument();
   });
 
+  describe("실패 응답 칸 — 초안만 막고 준비 스텝 규칙은 쓰지 않는다", () => {
+    const A1 = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
+    const badFields = { code: "$..a..b", message: "" };
+    const saveBtn = () => screen.getByRole("button", { name: ko.stepTemplates.saveAction });
+
+    it("체크한 스텝에 잘못된 실패 칸 초안 → 저장 비활성 + 경고", async () => {
+      const user = userEvent.setup();
+      useScenarioEditor.getState().loadFromString(TWO_STEP_YAML);
+      useScenarioEditor.getState().editFailureFields(A1, badFields);
+      render(<SaveTemplateDialog onClose={vi.fn()} />);
+      await user.type(screen.getByLabelText(ko.stepTemplates.nameLabel), "t");
+      expect(saveBtn()).toBeDisabled();
+      expect(
+        screen.getByText("실패 응답 칸에 고칠 곳이 있습니다 — 스텝 「ping」"),
+      ).toBeInTheDocument();
+    });
+
+    it("체크하지 않은 스텝의 초안은 막지 않는다", async () => {
+      const user = userEvent.setup();
+      useScenarioEditor.getState().loadFromString(TWO_STEP_YAML);
+      useScenarioEditor.getState().editFailureFields(A1, badFields);
+      render(<SaveTemplateDialog onClose={vi.fn()} />);
+      await user.type(screen.getByLabelText(ko.stepTemplates.nameLabel), "t");
+      await user.click(screen.getAllByRole("checkbox")[0]); // ping 해제
+      expect(saveBtn()).toBeEnabled();
+    });
+
+    it("준비 스텝에 칸이 있어도 본 스텝 템플릿 저장은 막지 않는다", async () => {
+      const user = userEvent.setup();
+      useScenarioEditor.getState().loadFromString(`version: 1
+name: "s"
+setup:
+  steps:
+    - type: http
+      id: 01ARZ3NDEKTSV4RRFFQ69G5FA9
+      name: prep
+      request:
+        method: GET
+        url: http://x/prep
+      failure_fields:
+        code: $.c
+steps:
+  - type: http
+    id: 01ARZ3NDEKTSV4RRFFQ69G5FA1
+    name: ping
+    request:
+      method: GET
+      url: http://x/ping
+`);
+      render(<SaveTemplateDialog onClose={vi.fn()} />);
+      await user.type(screen.getByLabelText(ko.stepTemplates.nameLabel), "t");
+      expect(saveBtn()).toBeEnabled();
+    });
+  });
+
   describe("본문 검사 초안 — 고칠 곳이 있으면 저장하지 않는다", () => {
     const bad = { kind: "body" as const, op: "matches" as const, value: "(?=a)" };
     const A1 = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
