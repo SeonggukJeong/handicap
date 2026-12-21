@@ -335,6 +335,7 @@
   color: #334155;
   margin-top: 0.4mm;
   overflow-wrap: anywhere;
+  overflow: hidden;
 }
 .p-root .p-codes b {
   font-weight: 600;

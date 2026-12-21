@@ -65,8 +65,11 @@ export function codesSummary(
   };
 }
 
+const DEFAULT_IGNORABLE = /\p{Default_Ignorable_Code_Point}/u;
+
 function hidden(cp: number): boolean {
   return (
+    DEFAULT_IGNORABLE.test(String.fromCodePoint(cp)) ||
     cp <= 0x1f ||
     (cp >= 0x7f && cp <= 0x9f) ||
     cp === 0x00ad ||

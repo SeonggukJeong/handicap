@@ -260,4 +260,57 @@ describe("FailureCodesRows", () => {
     expect(tag.textContent).toBe("<b>x</b>");
     expect(tag.children.length).toBe(0);
   });
+
+  it("path_header_hidden_chars_bdi", async () => {
+    const user = userEvent.setup();
+    mount(
+      view({ codes: [row("A", 1)] }, { code_path: "$['a\u202E']", message_path: "$.m\u200Bx" }),
+    );
+    await user.click(screen.getByRole("button", { name: ko.report.failureFields.summaryHead(1) }));
+    expect(screen.getByText("$['a[U+202E]']").tagName).toBe("BDI");
+    expect(screen.getByText("$.m[U+200B]x").tagName).toBe("BDI");
+  });
+
+  it("value_cells_clip_overflow", async () => {
+    const user = userEvent.setup();
+    mount(
+      view({
+        codes: [
+          row("E" + "\u0301".repeat(100), 1, {
+            message: { state: "same", text: "m", truncated: false },
+          }),
+        ],
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: ko.report.failureFields.summaryHead(1) }));
+    const table = screen.getByRole("table", { name: "주문 조회 실패 응답 코드" });
+    const codeDiv = within(table)
+      .getByText(/^E\u0301/)
+      .closest("div");
+    expect(codeDiv).toHaveClass("overflow-hidden");
+    expect(within(table).getByText("m").closest("div")).toHaveClass("overflow-hidden");
+  });
+
+  it("full_expansion_follows_value_not_index", async () => {
+    const user = userEvent.setup();
+    const a = "a".repeat(121);
+    const b = "b".repeat(121);
+    const v1 = view({ codes: [row(a, 3), row(b, 2)] });
+    const v2 = view({ codes: [row(b, 2), row(a, 3)] });
+    const wrap = (v: StepCodesView) => (
+      <table>
+        <tbody>
+          <FailureCodesRows view={v} stepName="주문 조회" colSpan={8} />
+        </tbody>
+      </table>
+    );
+    const { rerender } = render(wrap(v1));
+    await user.click(screen.getByRole("button", { name: ko.report.failureFields.summaryHead(2) }));
+    await user.click(screen.getAllByRole("button", { name: "전체 보기" })[0]);
+    expect(screen.getByText(a).closest(".line-clamp-3")).toBeNull();
+    expect(screen.getByText(b).closest(".line-clamp-3")).not.toBeNull();
+    rerender(wrap(v2));
+    expect(screen.getByText(a).closest(".line-clamp-3")).toBeNull();
+    expect(screen.getByText(b).closest(".line-clamp-3")).not.toBeNull();
+  });
 });

@@ -89,7 +89,7 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
   const tableCols = hasMsg ? 3 : 2;
 
   // 값 하나 + 잘림 칩 + (긴 값이면) 3줄 접기·전체 보기.
-  const valueCell = (key: string, text: string, truncated: boolean, extra?: ReactNode) => {
+  const valueCell = (key: string, text: string, truncated: boolean) => {
     const shown = visibleText(text);
     const long = isLongValue(shown);
     const isFull = full.has(key);
@@ -102,7 +102,6 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
         ) : (
           <Shown s={text} />
         )}{" "}
-        {extra}
         {truncated && <span className={CHIP}>{t.truncated(view.maxChars)}</span>}
         {long && (
           <>
@@ -121,7 +120,7 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
     );
   };
 
-  const messageCell = (c: FailureCodeRow, i: number) => {
+  const messageCell = (c: FailureCodeRow, rk: string) => {
     const m = c.message;
     if (m === undefined) return null;
     if (m.state === "no_message") return <span className="text-slate-500">{t.noMessage}</span>;
@@ -138,7 +137,7 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
           <span className="mr-1.5 rounded bg-slate-200 px-1 py-px text-[11px] text-slate-700">
             {t.same}
           </span>
-          {valueCell(`m${i}`, m.text, m.truncated)}
+          {valueCell(`m${rk}`, m.text, m.truncated)}
         </>
       );
     const chip = (
@@ -164,7 +163,7 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
       <>
         {chip}
         <span className="text-slate-500">{t.firstReceived}</span>{" "}
-        {valueCell(`m${i}`, m.first.text, m.first.truncated)}
+        {valueCell(`m${rk}`, m.first.text, m.first.truncated)}
       </>
     );
   };
@@ -226,11 +225,15 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
             <div className="sticky left-0 w-[100cqw] max-w-full whitespace-normal px-6 py-2">
               <p className="mb-1.5 text-xs text-slate-500 [overflow-wrap:anywhere]">
                 {t.codePathLabel}
-                <code className="font-mono text-slate-700">{view.codePath}</code>
+                <code className="font-mono text-slate-700">
+                  <Shown s={view.codePath} />
+                </code>
                 {hasMsg && (
                   <>
                     {t.messagePathLabel}
-                    <code className="font-mono text-slate-700">{view.messagePath}</code>
+                    <code className="font-mono text-slate-700">
+                      <Shown s={view.messagePath ?? ""} />
+                    </code>
                   </>
                 )}
                 {t.limits(view.maxValues, view.maxChars)}
@@ -246,25 +249,29 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
                   </tr>
                 </thead>
                 <tbody className="align-top">
-                  {shownCodes.map((c, i) => (
-                    <tr key={i}>
-                      <td className="py-0.5 pr-6 font-mono">
-                        <div className="max-w-[24rem] [overflow-wrap:anywhere]">
-                          {valueCell(`c${i}`, c.value, c.truncated)}
-                        </div>
-                      </td>
-                      <td className={`py-0.5 pr-6 text-right whitespace-nowrap ${COUNT}`}>
-                        {n(c.count)}
-                      </td>
-                      {hasMsg && (
-                        <td className="py-0.5">
-                          <div className="max-w-[36rem] [overflow-wrap:anywhere]">
-                            {messageCell(c, i)}
+                  {shownCodes.map((c, i) => {
+                    // 펼침 상태는 줄 위치가 아니라 값으로 — 기준을 바꿔 순서가 달라져도 같은 값이 펼쳐진 채.
+                    const rk = `${c.truncated ? 1 : 0}:${c.value}`;
+                    return (
+                      <tr key={i}>
+                        <td className="py-0.5 pr-6 font-mono">
+                          <div className="max-w-[24rem] overflow-hidden [overflow-wrap:anywhere]">
+                            {valueCell(`c${rk}`, c.value, c.truncated)}
                           </div>
                         </td>
-                      )}
-                    </tr>
-                  ))}
+                        <td className={`py-0.5 pr-6 text-right whitespace-nowrap ${COUNT}`}>
+                          {n(c.count)}
+                        </td>
+                        {hasMsg && (
+                          <td className="py-0.5">
+                            <div className="max-w-[36rem] overflow-hidden [overflow-wrap:anywhere]">
+                              {messageCell(c, rk)}
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
                 </tbody>
                 {view.codes.length > CODES_FIRST_ROWS && (
                   <tbody>

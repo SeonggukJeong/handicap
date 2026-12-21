@@ -91,6 +91,16 @@ describe("visibleText", () => {
     expect(visibleText("\u{E0041}")).toBe("[U+E0041]");
     expect(visibleText("a\u2028b")).toBe("a[U+2028]b");
   });
+
+  it("visible_text_default_ignorable", () => {
+    expect(visibleText("E1001\uFE0F")).toBe("E1001[U+FE0F]");
+    expect(visibleText("a\u3164b")).toBe("a[U+3164]b");
+    expect(visibleText("x\u{E0100}")).toBe("x[U+E0100]");
+    expect(visibleText("a\u206Ab")).toBe("a[U+206A]b");
+    expect(visibleText("가나다")).toBe("가나다");
+    expect(visibleText("\u00e9")).toBe("\u00e9");
+    expect(visibleText("😀")).toBe("😀");
+  });
 });
 
 describe("long and clip", () => {
@@ -122,6 +132,8 @@ describe("visibleText ranges", () => {
     [0xfff9, 0xfffb],
     [0xe0000, 0xe007f],
   ];
+  const ignorable = (cp: number) =>
+    /\p{Default_Ignorable_Code_Point}/u.test(String.fromCodePoint(cp));
   const inAny = (cp: number) => ranges.some(([a, b]) => cp >= a && cp <= b);
   it("visible_text_range_edges", () => {
     for (const [a, b] of ranges) {
@@ -130,7 +142,9 @@ describe("visibleText ranges", () => {
       }
       for (const cp of [a - 1, b + 1]) {
         if (cp < 0 || inAny(cp)) continue;
-        expect(visibleText(String.fromCodePoint(cp))).toBe(String.fromCodePoint(cp));
+        expect(visibleText(String.fromCodePoint(cp))).toBe(
+          ignorable(cp) ? esc(cp) : String.fromCodePoint(cp),
+        );
       }
     }
   });
