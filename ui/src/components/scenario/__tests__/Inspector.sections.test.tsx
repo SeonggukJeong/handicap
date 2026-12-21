@@ -210,6 +210,41 @@ ${assert}
     expect(section).toContainElement(screen.getByRole("group", { name: "본문 검사 2" }));
   });
 
+  it("칸 든 스텝의 접힌 머리에 「실패 칸 모음」 (B2)", () => {
+    load(
+      "GET",
+      '    assert:\n      - body: { op: not_contains, value: "x" }\n    failure_fields:\n      code: $.code',
+    );
+    render(<Inspector />);
+    const legend = screen.getByRole("button", { name: "응답 검증" }).closest("legend")!;
+    expect(legend.textContent).toContain("본문 검사 1개 · 실패 칸 모음");
+  });
+
+  it("준비 스텝에 든 칸은 「실패 칸 쓸 수 없음」 (B2)", () => {
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+    useScenarioEditor.getState().loadFromString(`version: 1
+name: "demo"
+cookie_jar: auto
+variables: {}
+setup:
+  steps:
+    - id: "${ID}"
+      name: "s"
+      type: http
+      request:
+        method: GET
+        url: "/s"
+      failure_fields:
+        code: $.code
+steps: []
+`);
+    expect(useScenarioEditor.getState().model).not.toBeNull();
+    useScenarioEditor.getState().select(ID);
+    render(<Inspector />);
+    const legend = screen.getByRole("button", { name: "응답 검증" }).closest("legend")!;
+    expect(legend.textContent).toContain("실패 칸 쓸 수 없음");
+  });
+
   it("접힌 머리에 본문 검사 1개 · EUC-KR (A3)", () => {
     load(
       "GET",

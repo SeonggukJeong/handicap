@@ -210,6 +210,59 @@ describe("SettingsPage", () => {
     expect(lines.length).toBeGreaterThan(0);
   });
 
+  it("실패 응답 칸 두 줄 — 설명 글·도움말 ⬆⬇ 두 블록 (body-check B2)", async () => {
+    const row = (key: string, label: string, value: number, def: number, max: number) => ({
+      key,
+      label,
+      group: "limits",
+      value,
+      default: def,
+      min: 1,
+      max,
+      unit: "개",
+      mutable: true,
+      source: "default",
+    });
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        settings: [
+          row("failure_field_max_values", "실패 응답 값 종류 수", 50, 50, 1000),
+          row("failure_field_max_chars", "실패 응답 값 길이", 200, 200, 1000),
+        ],
+      }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText(
+      "스텝마다 부하기 한 대가 따로 세는 코드 값의 가짓수. 넘친 값은 리포트에서 「그 밖의 값」으로 합쳐 셉니다. 바꾼 값은 다음 run부터 쓰입니다.",
+    );
+    expect(
+      screen.getByText(
+        "코드·메시지 값을 몇 자까지 남길지. 더 긴 값은 이 길이에서 자르고 리포트에 「잘림」으로 표시합니다. 바꾼 값은 다음 run부터 쓰입니다.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "실패 응답 값 종류 수 도움말" }));
+    expect(
+      screen.getByText(
+        "⬆ 올리면 코드가 많은 서버도 「그 밖의 값」 없이 셀 수 있습니다. 서로 다른 코드가 이만큼 매초 되풀이되면 run 결과 DB가 커질 수 있습니다 — 기본값으로도 대부분 충분합니다.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("⬇ 내리면 가볍지만, 코드가 많으면 「그 밖의 값」이 늘어납니다."),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "실패 응답 값 길이 도움말" }));
+    expect(
+      screen.getByText(
+        "⬆ 올리면 긴 메시지를 자르지 않고 볼 수 있습니다. 길이는 run 결과 DB가 run 길이에 따라 커지게 하지 않습니다(값마다 한 번만 저장).",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "⬇ 내리면 가볍지만, 긴 메시지가 잘리고 앞부분이 같은 값은 한 줄로 합쳐집니다.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("draft is cleared after 저장 succeeds — input reflects server value on refetch (Fix 1)", async () => {
     const UPDATED_ROW = { ...MUTABLE_ROW, value: 1500, source: "override" };
     let putCalled = false;

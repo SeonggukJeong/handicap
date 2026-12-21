@@ -629,6 +629,36 @@ ${assertBlock}`;
     expect(within(row).queryByText(/^검증/)).not.toBeInTheDocument();
   });
 
+  it("칸 든 스텝 — 회색 「실패 칸」 칩, title = 요약 줄, 본문 검사 칩 뒤 (B2)", () => {
+    const row = renderChip(
+      '    assert:\n      - body: { op: contains, value: "a" }\n    failure_fields:\n      code: $.code\n      message: $.message\n',
+    );
+    const chip = within(row).getByText("실패 칸");
+    expect(chip).toHaveAttribute("title", "코드 $.code · 메시지 $.message");
+    expect(chip.className).toContain("text-slate-600");
+    const body = within(row).getByText(/^본문 검사 1$/);
+    expect(body.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("칸만 든 스텝도 칩 묶음이 나온다 (B2)", () => {
+    const row = renderChip("    failure_fields:\n      code: $.code\n");
+    expect(within(row).getByText("실패 칸")).toHaveAttribute("title", "코드 $.code");
+  });
+
+  it("칸 없는 스텝은 칩 없음 (B2)", () => {
+    const row = renderChip("");
+    expect(within(row).queryByText("실패 칸")).not.toBeInTheDocument();
+  });
+
+  it("넓게 보기가 아니면 칸이 있어도 칩 없음 (B2)", () => {
+    reset();
+    useScenarioEditor
+      .getState()
+      .loadFromString(chipYaml("    failure_fields:\n      code: $.code\n"));
+    render(<FlowOutline />);
+    expect(screen.queryByText("실패 칸")).not.toBeInTheDocument();
+  });
+
   it("any + 본문 줄 — 노란 칩도 그대로, 본문 검사 칩은 그 뒤", () => {
     const row = renderChip(
       '    assert:\n      - status: any\n      - body: { op: contains, value: "a" }\n',

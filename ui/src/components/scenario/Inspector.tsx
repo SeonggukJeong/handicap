@@ -196,7 +196,6 @@ function HttpStepInspector({
   onToggleSection: (k: SectionKey) => void;
 }) {
   const setStepField = useScenarioEditor((s) => s.setStepField);
-  const assertHead = assertHeadHint(step.assert, step.response_charset);
   const removeStep = useScenarioEditor((s) => s.removeStep);
   const moveStepToSection = useScenarioEditor((s) => s.moveStepToSection);
   const yamlError = useScenarioEditor((s) => s.yamlError);
@@ -209,6 +208,11 @@ function HttpStepInspector({
   const defaultThink = model?.default_think_time;
   const insideParallel = model ? isInsideParallelBranch(model.steps, step.id) : false;
   const inSetup = model ? isSetupStep(model, step.id) : false;
+  const assertHead = assertHeadHint(
+    step.assert,
+    step.response_charset,
+    step.failure_fields === undefined ? undefined : inSetup ? "setup" : "collect",
+  );
   const topLevelMain = model ? model.steps.some((s) => s.id === step.id) : false;
   // 판정 단일 소스 = thinkTime.ts(엔진 규칙 미러). insideParallel은 state에서 유도하면
   // 안 된다 — 분기 안에 값이 지정된 스텝은 override/no_wait라 amber 안내가 사라진다.

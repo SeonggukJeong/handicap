@@ -143,3 +143,40 @@ describe("assertHeadHint — 응답 글자 인코딩 조각 (body-check A3)", ()
     expect(assertHeadHint([body], undefined)).toEqual({ text: "본문 검사 1개", tone: "muted" });
   });
 });
+
+describe("assertHeadHint — 실패 칸 조각 (body-check B2)", () => {
+  const body: Assertion = { kind: "body", op: "contains", value: "x" } as Assertion;
+  it("칸만 있으면 이름만, muted", () => {
+    expect(assertHeadHint([], undefined, "collect")).toEqual({
+      text: "실패 칸 모음",
+      tone: "muted",
+    });
+  });
+  it("본문 검사 뒤에 붙는다", () => {
+    expect(assertHeadHint([body], undefined, "collect")).toEqual({
+      text: "본문 검사 1개 · 실패 칸 모음",
+      tone: "muted",
+    });
+  });
+  it("상태·본문·칸·인코딩 순서, tone은 앞 덧글", () => {
+    expect(
+      assertHeadHint([any, ...Array.from({ length: 32 }, () => body)], "utf-8", "collect"),
+    ).toEqual({
+      text: "상태 코드를 보지 않음 · 본문 검사 32개 · 실패 칸 모음 · UTF-8",
+      tone: "warn",
+    });
+  });
+  it("준비 스텝이면 쓸 수 없음 + warn", () => {
+    expect(assertHeadHint([body], undefined, "setup")).toEqual({
+      text: "본문 검사 1개 · 실패 칸 쓸 수 없음",
+      tone: "warn",
+    });
+  });
+  it("셋째 인자가 없으면 지금 결과와 같다", () => {
+    expect(assertHeadHint([body], "euc-kr")).toEqual({
+      text: "본문 검사 1개 · EUC-KR",
+      tone: "muted",
+    });
+    expect(assertHeadHint([])).toBeNull();
+  });
+});

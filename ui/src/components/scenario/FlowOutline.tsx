@@ -37,6 +37,7 @@ import { resolveDrop } from "../../scenario/reorder";
 import { formatThink } from "../../scenario/thinkTime";
 import { statusMode } from "../../scenario/statusMode";
 import { bodyLines } from "../../scenario/bodyCheck";
+import { failureFieldsSummary } from "../../scenario/failureFields";
 import { loopCountLabel } from "../../scenario/loopLabel";
 import { loopWarnings } from "../../scenario/loopWarnings";
 import {
@@ -224,6 +225,7 @@ function RowContent({ step, wide = false }: { step: Step; wide?: boolean }) {
       {wide &&
         (mode.kind !== "default" ||
           bodyCount > 0 ||
+          step.failure_fields !== undefined ||
           step.extract.length > 0 ||
           step.think_time !== undefined) && (
           <span className="ml-auto flex shrink-0 items-center gap-1">
@@ -240,6 +242,14 @@ function RowContent({ step, wide = false }: { step: Step; wide?: boolean }) {
             {bodyCount > 0 && (
               <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600">
                 {ko.editor.wideChipBody(bodyCount)}
+              </span>
+            )}
+            {step.failure_fields !== undefined && (
+              <span
+                title={failureFieldsSummary(step.failure_fields)}
+                className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-600"
+              >
+                {ko.editor.wideChipFailureFields}
               </span>
             )}
             {step.extract.length > 0 && (

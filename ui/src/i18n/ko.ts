@@ -773,6 +773,8 @@ export const ko = {
     assertHeadBody: (n: number) => `본문 검사 ${n}개`,
     assertHeadWithBody: (status: string, n: number) => `${status} · 본문 검사 ${n}개`,
     assertHeadWithCharset: (head: string, name: string) => `${head} · ${name}`,
+    assertHeadFailureFields: "실패 칸 모음",
+    assertHeadFailureFieldsSetup: "실패 칸 쓸 수 없음",
     charsetNames: { "utf-8": "UTF-8", "euc-kr": "EUC-KR" } as const,
     charsetLabel: "응답 글자 인코딩",
     charsetAuto: "자동",
@@ -930,6 +932,7 @@ export const ko = {
     chipAssertAny: "상태 코드 안 봄",
     chipAssertMulti: "검증 확인 필요",
     wideChipBody: (n: number) => `본문 검사 ${n}`,
+    wideChipFailureFields: "실패 칸",
     wideChipExtract: (n: number) => `추출 ${n}`,
     wideChipThink: (formatted: string) => `think ${formatted}`,
     containerLoop: "반복",
@@ -2698,6 +2701,10 @@ export const ko = {
         "등록 후 첫 메트릭(부하 시작)을 기다리는 최소 시간(초). 실제 적용값은 이 값과 HTTP 타임아웃+여유·선두 무부하 구간 중 큰 값입니다. 이 안에 부하가 안 잡히면 hung으로 보고 run을 실패 처리합니다.",
       run_backstop_grace_seconds:
         "run 예상 종료 시각을 넘어 완료를 기다리는 여유 시간(초). 이 시간을 넘기면 hung으로 보고 run을 실패 처리합니다.",
+      failure_field_max_values:
+        "스텝마다 부하기 한 대가 따로 세는 코드 값의 가짓수. 넘친 값은 리포트에서 「그 밖의 값」으로 합쳐 셉니다. 바꾼 값은 다음 run부터 쓰입니다.",
+      failure_field_max_chars:
+        "코드·메시지 값을 몇 자까지 남길지. 더 긴 값은 이 길이에서 자르고 리포트에 「잘림」으로 표시합니다. 바꾼 값은 다음 run부터 쓰입니다.",
     },
     effect: {
       worker_capacity_vus:
@@ -2720,6 +2727,10 @@ export const ko = {
         "⬆ 올리면 느리게 시작하는 SUT·콜드스타트에 관대해집니다. 대신 정말 멈춘(hung) run을 늦게 감지합니다.\n⬇ 내리면 빨리 감지하지만, 정상이지만 느린 시작을 잘못 실패 처리할 수 있습니다(실제 적용값은 HTTP 타임아웃+15초 이상으로 보호).",
       run_backstop_grace_seconds:
         "⬆ 올리면 종료가 늦는 run에 관대해집니다. 대신 멈춘 run이 오래 남습니다.\n⬇ 내리면 멈춘 run을 빨리 정리하지만, 정상이지만 조금 늦게 끝나는 run을 잘못 실패 처리할 수 있습니다.",
+      failure_field_max_values:
+        "⬆ 올리면 코드가 많은 서버도 「그 밖의 값」 없이 셀 수 있습니다. 서로 다른 코드가 이만큼 매초 되풀이되면 run 결과 DB가 커질 수 있습니다 — 기본값으로도 대부분 충분합니다.\n⬇ 내리면 가볍지만, 코드가 많으면 「그 밖의 값」이 늘어납니다.",
+      failure_field_max_chars:
+        "⬆ 올리면 긴 메시지를 자르지 않고 볼 수 있습니다. 길이는 run 결과 DB가 run 길이에 따라 커지게 하지 않습니다(값마다 한 번만 저장).\n⬇ 내리면 가볍지만, 긴 메시지가 잘리고 앞부분이 같은 값은 한 줄로 합쳐집니다.",
     },
   },
   trust: {

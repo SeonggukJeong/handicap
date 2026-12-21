@@ -60,12 +60,27 @@ export function passingCodes(asserts: ReadonlyArray<Assertion>): number[] | "any
 export function assertHeadHint(
   asserts: ReadonlyArray<Assertion>,
   charset?: ResponseCharset,
+  failureFields?: "collect" | "setup",
 ): { text: string; tone: "muted" | "warn" } | null {
-  const base = assertHeadHintBase(asserts);
-  if (charset === undefined) return base;
+  let hint = assertHeadHintBase(asserts);
+  if (failureFields !== undefined) {
+    const piece =
+      failureFields === "setup"
+        ? ko.editor.assertHeadFailureFieldsSetup
+        : ko.editor.assertHeadFailureFields;
+    const tone = failureFields === "setup" ? "warn" : (hint?.tone ?? "muted");
+    hint =
+      hint === null
+        ? { text: piece, tone }
+        : {
+            text: ko.editor.assertHeadWithCharset(hint.text, piece),
+            tone: failureFields === "setup" ? "warn" : hint.tone,
+          };
+  }
+  if (charset === undefined) return hint;
   const name = ko.editor.charsetNames[charset];
-  if (base === null) return { text: name, tone: "muted" };
-  return { text: ko.editor.assertHeadWithCharset(base.text, name), tone: base.tone };
+  if (hint === null) return { text: name, tone: "muted" };
+  return { text: ko.editor.assertHeadWithCharset(hint.text, name), tone: hint.tone };
 }
 
 function assertHeadHintBase(
