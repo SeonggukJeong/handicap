@@ -40,6 +40,7 @@ export function rr(
     residualUncertain: false,
     factsKnown: true,
     kinds: null,
+    codes: null,
   };
   return { ...base, status: stepStatus(base, criteria, null) };
 }

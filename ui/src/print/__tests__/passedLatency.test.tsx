@@ -143,6 +143,7 @@ const row = (over: Partial<StepRow>): RankedRow => {
     notSent: 0,
     factsKnown: true,
     kinds: null,
+    codes: null,
     ...over,
   };
   return { ...r, status: stepStatus(r, null, null) };

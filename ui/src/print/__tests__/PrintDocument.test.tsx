@@ -12,7 +12,7 @@ import {
 import { PX_PER_MM, type LadderLevel } from "../paginate";
 import { requestLineBudget } from "../redact";
 import { LABEL_CHAR_MM, PLOT_X1_MM } from "../chartModel";
-import type { Report, Run } from "../../api/schemas";
+import type { FailureFieldsReport, Report, Run } from "../../api/schemas";
 import { build as buildSpeed, case1Input } from "./speedFixtures";
 import { buildSetupModel } from "../setupTable";
 import { ko } from "../../i18n/ko";
@@ -40,6 +40,7 @@ type StepSpec = {
   p95?: number;
   notSent?: number;
   kinds?: Record<string, number>;
+  ff?: FailureFieldsReport;
 };
 
 const q = (s: string) => JSON.stringify(s);
@@ -129,6 +130,7 @@ function makeDoc(f: Fixture): PrintDoc {
       p99_ms: 900,
       ...(s.notSent ? { not_sent: s.notSent } : {}),
       ...(s.kinds ? { failure_kinds: s.kinds } : {}),
+      ...(s.ff ? { failure_fields: s.ff } : {}),
     })),
     status_distribution: {},
     verdict: f.verdict ?? null,
@@ -1122,5 +1124,112 @@ describe("스텝별 실패 종류 줄", () => {
       expect(container.textContent).toContain(ko.print.columns.kindsUnrecorded);
       unmount();
     }
+  });
+});
+
+describe("인쇄 실패 코드 줄 (body-check B3)", () => {
+  const code = (value: string, count: number, truncated = false) => ({
+    value,
+    truncated,
+    count,
+    message: { state: "same" as const, text: "메시지비밀", truncated: false },
+  });
+  const ff = (
+    codes: ReturnType<typeof code>[],
+    over: Partial<NonNullable<FailureFieldsReport["counts"]>> = {},
+  ): FailureFieldsReport => ({
+    code_path: "$.code",
+    message_path: "$.message",
+    max_values: 100,
+    max_chars: 200,
+    counts: {
+      codes,
+      no_body: 0,
+      not_json: 0,
+      missing: 0,
+      not_scalar: 0,
+      other: 0,
+      ...over,
+    },
+  });
+  const step = (ffv?: FailureFieldsReport, errors = 208): StepSpec => ({
+    id: "s1",
+    name: "주문 조회",
+    assert: [200],
+    counts: { "200": 100, "500": errors },
+    errors,
+    ...(ffv ? { ff: ffv } : {}),
+  });
+  const norm = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ");
+  const render1 = async (st: StepSpec) => {
+    const { root, container } = renderDoc(makeDoc({ steps: [st] }));
+    await ready(root);
+    return container;
+  };
+  const codesEl = (c: HTMLElement) => c.querySelector(".p-steps .p-codes");
+
+  it("print_codes_line", async () => {
+    const c = await render1(
+      step(
+        ff([code("E1001", 150), code("E2002", 40), code("E3003", 6)], {
+          no_body: 5,
+          not_json: 7,
+        }),
+      ),
+    );
+    const el = codesEl(c);
+    expect(norm(el?.textContent)).toBe(
+      "실패 코드($.code): E1001 150 · E2002 40 · E3003 6 · 값을 뽑지 못함 12",
+    );
+  });
+
+  it("print_codes_more_other_clip", async () => {
+    const first = "A".repeat(30);
+    const c = await render1(
+      step(
+        ff(
+          [code(first, 50), code("B", 40), code("C", 30), code("D", 20), code("E", 10)],
+          { other: 3 },
+        ),
+      ),
+    );
+    const t = norm(codesEl(c)?.textContent);
+    expect(t).toContain("A".repeat(24) + "…");
+    expect(t).not.toContain("A".repeat(25));
+    expect(t).toContain("외 2가지");
+    expect(t).toContain("그 밖의 값 3");
+    expect(c.textContent).not.toContain("메시지비밀");
+  });
+
+  it("print_unrecorded_line", async () => {
+    const c = await render1(step({ ...ff([]), counts: null }));
+    expect(norm(codesEl(c)?.textContent)).toBe("실패 코드($.code): 기록 없음");
+  });
+
+  it("칸 없는 스텝·오류 0 스텝은 .p-codes 없음", async () => {
+    expect(codesEl(await render1(step(undefined)))).toBeNull();
+    expect(codesEl(await render1(step(ff([code("E1", 1)]), 0)))).toBeNull();
+  });
+
+  it("print_pairs_and_bdi", async () => {
+    const c = await render1(
+      step(ff([code("E1", 5), code("E2", 4), code("E3", 3), code("E4", 2)], { no_body: 1 })),
+    );
+    const root = codesEl(c) as HTMLElement;
+    const pairs = root.querySelectorAll(".p-code-pair");
+    expect(pairs.length).toBe(3);
+    for (const p of Array.from(pairs)) {
+      expect(p.querySelector("bdi")).not.toBeNull();
+      expect(p.querySelector("b")).not.toBeNull();
+      expect(p.textContent).not.toContain(" · ");
+    }
+    expect(norm(root.textContent)).toContain("E1 5 · E2 4 · E3 3 외 1가지 · 값을 뽑지 못함 1");
+  });
+
+  it("코드 0개면 ): 바로 뒤가 값을 뽑지 못함", async () => {
+    const c = await render1(step(ff([], { missing: 4 })));
+    const t = norm(codesEl(c)?.textContent);
+    expect(t).toBe("실패 코드($.code): 값을 뽑지 못함 4");
+    expect(c.querySelectorAll(".p-code-pair").length).toBe(0);
   });
 });

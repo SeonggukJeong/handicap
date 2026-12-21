@@ -330,6 +330,23 @@
   font-weight: 600;
   color: #b91c1c;
 }
+.p-root .p-codes {
+  font-size: 7.5pt;
+  color: #334155;
+  margin-top: 0.4mm;
+  overflow-wrap: anywhere;
+}
+.p-root .p-codes b {
+  font-weight: 600;
+  color: #b91c1c;
+}
+.p-root .p-codes code {
+  font-family: ui-monospace, monospace;
+  font-size: 7pt;
+}
+.p-root .p-code-pair {
+  white-space: nowrap;
+}
 .p-root .p-status {
   font-weight: 700;
 }

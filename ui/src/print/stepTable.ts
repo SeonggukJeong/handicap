@@ -1,6 +1,7 @@
 import { ko } from "../i18n/ko";
 import type { LatencyStats, Report } from "../api/schemas";
 import { stepNo } from "./format";
+import { stepCodesView, type StepCodesView } from "../report/failureFields";
 import { requestLine } from "./redact";
 import {
   kindsUnrecorded as kindsUnrecordedIn,
@@ -179,6 +180,8 @@ export type StepRow = {
   factsKnown: boolean;
   /** 실패 종류 — 키 없음(옛 run)은 null, 오류 0 스텝은 빈 목록. */
   kinds: FailureKindPart[] | null;
+  /** 실패 응답 코드(body-check B3) — 키 없음·오류 0이면 null. */
+  codes: StepCodesView | null;
 };
 
 /**
@@ -253,6 +256,7 @@ export function buildStepTable(
       residualUncertain: residual > 0 && perCode.some((p) => p.cls === "unknown"),
       factsKnown: f !== null,
       kinds: r ? stepFailureKinds(r) : null,
+      codes: r ? stepCodesView(r) : null,
     };
   });
 

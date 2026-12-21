@@ -52,4 +52,21 @@ describe("buildStepTable 실패 종류", () => {
     const keylessClean = buildStepTable([rs("a", { error_count: 0 })], noFacts, 1);
     expect(keylessClean.kindsUnrecorded).toBe(false);
   });
+
+  it("print_unrecorded_and_zero", () => {
+    const base = { code_path: "$.code", max_values: 10, max_chars: 20 };
+    const counts = { codes: [], no_body: 0, not_json: 0, missing: 0, not_scalar: 0, other: 0 };
+    const t = buildStepTable(
+      [
+        rs("a", { error_count: 3 }),
+        rs("b", { error_count: 0, failure_fields: { ...base, counts } }),
+        rs("c", { error_count: 2, failure_fields: { ...base, counts: null } }),
+      ],
+      noFacts,
+      1,
+    );
+    expect(t.rows[0].codes).toBeNull();
+    expect(t.rows[1].codes).toBeNull();
+    expect(t.rows[2].codes?.kind).toBe("unrecorded");
+  });
 });

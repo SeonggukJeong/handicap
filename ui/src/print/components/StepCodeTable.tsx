@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import { ko } from "../../i18n/ko";
 import { fmtCount, fmtMs, fmtPct } from "../format";
 import { middleEllipsis, requestLineBudget } from "../redact";
@@ -7,6 +7,13 @@ import type { ReportSampleName } from "../../api/schemas";
 import { hasLatency } from "../../report/hasLatency";
 import type { Column } from "../stepTable";
 import { MEASURE_IDS } from "../buildPrintDoc";
+import {
+  clipPrintValue,
+  codesSummary,
+  CODES_SUMMARY_TOP,
+  visibleText,
+  type StepCodesView,
+} from "../../report/failureFields";
 
 const C = ko.print.columns;
 const S = ko.print.status;
@@ -99,6 +106,62 @@ function CodeCell({ row, col }: { row: RankedRow; col: Column }) {
   return <td>{n}</td>;
 }
 
+/** 실패 응답 코드 줄 — 조각을 ` · `로 잇고 코드·건수는 한 덩어리(.p-code-pair)로 묶는다. 메시지는 찍지 않는다. */
+function CodesLine({ v }: { v: StepCodesView }) {
+  const head = (
+    <>
+      {C.codesLead}
+      <code>
+        <bdi>{visibleText(v.codePath)}</bdi>
+      </code>
+      {C.codesTail}
+    </>
+  );
+  if (v.kind === "unrecorded") {
+    return (
+      <div className="p-codes">
+        {head}
+        {C.codesUnrecorded}
+      </div>
+    );
+  }
+  const sum = codesSummary(v, CODES_SUMMARY_TOP);
+  const pieces: ReactNode[] = sum.top.map((c, i) => (
+    <Fragment key={`c${i}`}>
+      <span className="p-code-pair">
+        <code>
+          <bdi>{clipPrintValue(visibleText(c.value))}</bdi>
+        </code>{" "}
+        <b>{fmtCount(c.count)}</b>
+      </span>
+      {i === sum.top.length - 1 && sum.more > 0 && C.codesMore(sum.more)}
+    </Fragment>
+  ));
+  if (sum.unextracted > 0)
+    pieces.push(
+      <Fragment key="u">
+        {C.codesUnextracted} <b>{fmtCount(sum.unextracted)}</b>
+      </Fragment>,
+    );
+  if (sum.other > 0)
+    pieces.push(
+      <Fragment key="o">
+        {C.codesOther} <b>{fmtCount(sum.other)}</b>
+      </Fragment>,
+    );
+  return (
+    <div className="p-codes">
+      {head}
+      {pieces.map((p, i) => (
+        <Fragment key={i}>
+          {i > 0 && C.kindsSep}
+          {p}
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
 function StepRowView(props: {
   row: RankedRow;
   columns: Column[];
@@ -131,6 +194,7 @@ function StepRowView(props: {
             ))}
           </div>
         )}
+        {row.codes !== null && <CodesLine v={row.codes} />}
       </td>
       <td>{fmtCount(row.count)}</td>
       <td className="p-nowrap">{row.executed && hasTime ? fmtMs(row.p95Ms) : DASH}</td>

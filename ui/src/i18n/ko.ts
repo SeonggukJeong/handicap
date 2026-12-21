@@ -4128,6 +4128,12 @@ export const ko = {
       kindsLead: "실패 종류: ",
       kindsSep: " · ",
       kindsUnrecorded: "이 run에는 스텝별 실패 종류 기록이 없습니다.",
+      codesLead: "실패 코드(",
+      codesTail: "): ",
+      codesMore: (n: number) => ` 외 ${n}가지`,
+      codesUnextracted: "값을 뽑지 못함",
+      codesOther: "그 밖의 값",
+      codesUnrecorded: "기록 없음",
     },
     claims: {
       title: "결과 해석의 범위와 한계",

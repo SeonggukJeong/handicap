@@ -48,6 +48,7 @@ const mkRow = (
   notSent: 0,
   factsKnown: true,
   kinds: null,
+  codes: null,
   ...over,
   status: { tags: ["ok"], grade: 1, errorRate: 0, ...status },
 });
