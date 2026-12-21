@@ -306,6 +306,7 @@ export const ERROR_KIND_LABELS = {
   unknown_var: "정의되지 않은 변수",
   malformed_template: "잘못된 변수 표기",
   cast_failed: "타입 변환 실패",
+  body_check: "본문 검사 실패",
   connection_aborted: "연결 중단(abort)",
   network_unreachable: "네트워크 도달 불가",
   permission_denied: "연결 차단됨(권한)",
