@@ -990,3 +990,61 @@ describe("StepStatsTable", () => {
     expect(screen.getByRole("table")).toBeInTheDocument();
   });
 });
+
+describe("StepStatsTable 실패 응답 코드 줄 (body-check B3)", () => {
+  const meta = new Map([
+    ["a", { id: "a", name: "주문 조회", method: "GET", url: "/o" }],
+    ["b", { id: "b", name: "결제", method: "POST", url: "/p" }],
+  ]);
+  const plain = { loop_breakdown: [], p50_ms: 1, p95_ms: 2, p99_ms: 3, status_counts: {} };
+  const ff = {
+    code_path: "$.code",
+    max_values: 100,
+    max_chars: 200,
+    counts: {
+      codes: [{ value: "E1", truncated: false, count: 5 }],
+      no_body: 0,
+      not_json: 0,
+      missing: 0,
+      not_scalar: 0,
+      other: 0,
+    },
+  };
+
+  it("no_key_dom_unchanged", () => {
+    const { container } = render(
+      <StepStatsTable
+        steps={[
+          { ...plain, step_id: "a", count: 10, error_count: 5 },
+          { ...plain, step_id: "b", count: 10, error_count: 0 },
+        ]}
+        meta={meta}
+      />,
+    );
+    const tbody = container.querySelector("tbody") as HTMLElement;
+    expect(tbody.children).toHaveLength(2);
+    expect(tbody.children[0].className).toBe("border-b border-slate-100 align-top");
+    expect(container.querySelector("div.overflow-x-auto")?.className).toBe("overflow-x-auto");
+  });
+
+  it("keyed_box_and_row", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <StepStatsTable
+        steps={[{ ...plain, step_id: "a", count: 10, error_count: 5, failure_fields: ff }]}
+        meta={meta}
+      />,
+    );
+    expect(container.querySelector("div.overflow-x-auto")?.className).toBe(
+      "overflow-x-auto [container-type:inline-size]",
+    );
+    const tbody = container.querySelector("tbody") as HTMLElement;
+    expect(tbody.children[0].className).toBe("align-top");
+    const next = tbody.children[1] as HTMLElement;
+    expect(next.tagName).toBe("TR");
+    expect(within(next).getByRole("button", { name: "실패 응답 코드 1가지" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: ko.report.stats.toggleMore }));
+    const sticky = tbody.children[1].querySelector(".sticky") as HTMLElement;
+    expect(sticky).toHaveClass("whitespace-normal");
+  });
+});

@@ -13,7 +13,9 @@ import {
   statMsText,
   type TimeRound,
 } from "./format";
+import { stepCodesView } from "../../report/failureFields";
 import { HelpTip } from "../HelpTip";
+import { FailureCodesRows } from "./FailureCodesRows";
 import { PageSection } from "../ui/PageSection";
 import { RetryBadge } from "./LoopExitSummary";
 import { MixedSampleBadge } from "./MixedSampleBadge";
@@ -196,7 +198,9 @@ export function StepStatsTable({
       {anyDownload && (
         <p className="mb-2 text-xs text-slate-500">{ko.report.phaseCaveat(latencyBasis)}</p>
       )}
-      <div className="overflow-x-auto">
+      <div
+        className={`overflow-x-auto${steps.some((s) => stepCodesView(s) !== null) ? " [container-type:inline-size]" : ""}`}
+      >
         <table className={`min-w-full text-sm${statsOpen ? " whitespace-nowrap" : ""}`}>
           <thead className="border-b border-slate-200 text-left text-slate-600">
             <tr>
@@ -265,13 +269,18 @@ export function StepStatsTable({
               const ls = s.loop_split;
               const isOpen = open.has(s.step_id);
               const kinds = stepFailureKinds(s);
+              const codes = stepCodesView(s);
               // 새 통계 칸 — p 칸과 같이 하나도 보내지 않은 스텝은 「—」.
               const sent = hasLatency(stepCounts(s), sample);
               const shownStat = (us: number | undefined, round: TimeRound) =>
                 sent ? statText(us, round) : "—";
               return (
                 <Fragment key={s.step_id}>
-                  <tr className="border-b border-slate-100 align-top">
+                  <tr
+                    className={
+                      codes !== null && !ls ? "align-top" : "border-b border-slate-100 align-top"
+                    }
+                  >
                     <td className={`py-2 pr-4 font-medium${nameWrap}`}>
                       {hasBreakdown && (
                         <button
@@ -400,6 +409,13 @@ export function StepStatsTable({
                         </tr>
                       );
                     })}
+                  {codes !== null && (
+                    <FailureCodesRows
+                      view={codes}
+                      stepName={m?.name ?? s.step_id}
+                      colSpan={colSpan}
+                    />
+                  )}
                   {hasBreakdown && isOpen && (
                     <tr className="bg-slate-50">
                       <td colSpan={colSpan} className="px-6 py-2">

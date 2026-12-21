@@ -56,6 +56,32 @@ describe("StepPhaseBreakdown", () => {
     expect(screen.getByText(/대기/)).toBeInTheDocument();
   });
 
+  it("chips_view_shows_codes", async () => {
+    const user = userEvent.setup();
+    const withCodes = [
+      {
+        ...steps[0],
+        error_count: 4,
+        failure_fields: {
+          code_path: "$.code",
+          max_values: 100,
+          max_chars: 200,
+          counts: {
+            codes: [{ value: "E1", truncated: false, count: 4 }],
+            no_body: 0,
+            not_json: 0,
+            missing: 0,
+            not_scalar: 0,
+            other: 0,
+          },
+        },
+      },
+    ];
+    render(<StepPhaseBreakdown steps={withCodes as never} meta={meta} />);
+    await user.click(screen.getByRole("button", { name: "칩" }));
+    expect(screen.getByRole("button", { name: "실패 응답 코드 1가지" })).toBeInTheDocument();
+  });
+
   it("칩 보기에도 「스텝」 제목과 같은 이름 구역이 하나뿐", async () => {
     const user = userEvent.setup();
     render(<StepPhaseBreakdown steps={steps as never} meta={meta} sampleTag="통과" />);
