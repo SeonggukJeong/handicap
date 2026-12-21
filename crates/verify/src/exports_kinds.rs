@@ -19,6 +19,7 @@ use crate::exports_xlsx::{
 use crate::xlsx_read::XBook;
 
 pub const BUNDLE_FAILURE_KINDS: &str = "실패 종류 묶음";
+pub const BUNDLE_FAILURE_FIELDS: &str = "실패 응답 코드 묶음";
 pub const BUNDLE_X_FAILURE_KINDS: &str = "실패 종류 시트";
 pub(crate) const KINDS_SHEET: &str = "FailureKinds";
 

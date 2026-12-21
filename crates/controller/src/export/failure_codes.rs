@@ -50,7 +50,7 @@ struct Line<'a> {
     message_truncated: Option<bool>,
 }
 
-fn has_fields(report: &ReportJson) -> bool {
+pub(super) fn has_fields(report: &ReportJson) -> bool {
     report.steps.iter().any(|s| s.failure_fields.is_some())
 }
 
@@ -436,6 +436,33 @@ mod tests {
             ws.get_value((5, 0)),
             Some(&Data::String("… (잘림: 나머지 3줄)".into()))
         );
+    }
+
+    #[test]
+    fn xlsx_not_recorded_row() {
+        use calamine::{Data, Reader};
+        let r = report_with_steps(vec![fstep("sid", 3, None, None)]);
+        let mut wb = Workbook::new();
+        write_sheet(&mut wb, &r, &HashMap::new());
+        let mut x: calamine::Xlsx<std::io::Cursor<Vec<u8>>> =
+            calamine::open_workbook_from_rs(std::io::Cursor::new(wb.save_to_buffer().unwrap()))
+                .unwrap();
+        let ws = x.worksheet_range("FailureFields").unwrap();
+        assert_eq!(ws.height(), 2);
+        let cell = |c| ws.get_value((1, c));
+        assert_eq!(cell(0), Some(&Data::String("sid".into())));
+        assert_eq!(cell(2), Some(&Data::String("not_recorded".into())));
+        assert_eq!(cell(3), Some(&Data::String("기록 없음".into())));
+        assert_eq!(cell(10), Some(&Data::String("$.code".into())));
+        assert_eq!(cell(12), Some(&Data::Float(100.0)));
+        assert_eq!(cell(13), Some(&Data::Float(200.0)));
+        // 이름(1)·코드(4)·잘림(5)·건수(6)·메시지 상태(7)·메시지(8)·메시지 잘림(9)·메시지 경로(11)는 빈 칸.
+        for c in [1, 4, 5, 6, 7, 8, 9, 11] {
+            assert!(
+                matches!(cell(c), None | Some(Data::Empty)),
+                "열 {c}는 비어야 한다"
+            );
+        }
     }
 
     #[test]

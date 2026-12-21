@@ -1548,3 +1548,20 @@ fn csv_failure_fields_block_known() {
         i.details
     );
 }
+
+/// 리포트에 `failure_fields` 키가 있는데 파일에 그 묶음이 없으면 불일치다(XLSX의 시트 있음 칸과 짝).
+#[test]
+fn csv_failure_fields_block_missing_is_mismatch() {
+    let mut r = report();
+    r["steps"][0]["failure_fields"] = serde_json::json!({ "code_path": "$.code", "counts": null });
+    let items = run(CSV, &r);
+    let i = bundle(&items, "실패 응답 코드 묶음");
+    assert_eq!(i.verdict, Verdict::Mismatch);
+    assert_eq!(i.cells, Some(0));
+    // 묶음이 있으면 이 줄은 나오지 않는다.
+    let items = run(&with_kinds(FIELDS_BLOCK), &r);
+    assert!(items.iter().all(|i| i.label != "CSV · 실패 응답 코드 묶음"));
+    // 키가 없는 리포트에도 나오지 않는다.
+    let items = run(CSV, &report());
+    assert!(items.iter().all(|i| i.label != "CSV · 실패 응답 코드 묶음"));
+}

@@ -1083,6 +1083,18 @@ pub fn compare_csv(
     {
         take(bundle);
     }
+    if fields_wanted && !fields_seen {
+        // 리포트에 키가 있는데 파일에 묶음이 없다 — XLSX의 시트 「있음」 칸과 같은 뜻의 불일치.
+        take((
+            no_rows_item(
+                "CSV",
+                basis,
+                crate::exports_kinds::BUNDLE_FAILURE_FIELDS,
+                "파일에 묶음이 없음",
+            ),
+            Vec::new(),
+        ));
+    }
     if setup_over {
         take((
             no_rows_item("CSV", basis, BUNDLE_SETUP, REPORT_STEPS_TOO_MANY),

@@ -1420,11 +1420,15 @@ pub fn report_to_xlsx(report: &ReportJson, other: Option<&ReportJson>) -> Vec<u8
     ws.set_name("Steps").expect("sheet name");
     write_steps_table(ws, 0, &report.steps, &report.summary, &report.sample);
 
-    let step_names = main_step_names(&report.scenario_yaml);
-    if let Some(rows) = failure_kind_rows(report) {
-        write_failure_kinds_sheet(&mut wb, &rows, &step_names);
+    // 시나리오 YAML은 이름을 쓰는 두 시트 중 하나라도 쓸 때만, 한 번만 읽는다.
+    let kind_rows = failure_kind_rows(report);
+    if kind_rows.is_some() || failure_codes::has_fields(report) {
+        let step_names = main_step_names(&report.scenario_yaml);
+        if let Some(rows) = &kind_rows {
+            write_failure_kinds_sheet(&mut wb, rows, &step_names);
+        }
+        failure_codes::write_sheet(&mut wb, report, &step_names);
     }
-    failure_codes::write_sheet(&mut wb, report, &step_names);
 
     if let Some(s) = &report.setup {
         write_setup_sheet(&mut wb, s, &setup_step_names(&report.scenario_yaml));
@@ -2091,7 +2095,7 @@ mod tests {
         r.summary.stats = Some(lat_stats(p50, p95, p99));
     }
 
-    pub fn step(id: &str, count: u64, p95: u64) -> ReportStep {
+    pub(super) fn step(id: &str, count: u64, p95: u64) -> ReportStep {
         ReportStep {
             stats: Some(lat_stats(1, p95, p95)),
             step_id: id.into(),
