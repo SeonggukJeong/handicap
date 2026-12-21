@@ -335,7 +335,6 @@
   color: #334155;
   margin-top: 0.4mm;
   overflow-wrap: anywhere;
-  overflow: hidden;
 }
 .p-root .p-codes b {
   font-weight: 600;
@@ -345,8 +344,23 @@
   font-family: ui-monospace, monospace;
   font-size: 7pt;
 }
+/* 코드·건수 짝: 건수는 늘 온전히, 좁은 칸에서는 코드만 말줄임(쌓인 결합 부호도 코드 상자가 자른다).
+   inline-flex는 코드·건수 사이 공백 글자를 그리지 않으므로 b의 margin-left가 그 공백을 대신한다. */
 .p-root .p-code-pair {
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: baseline;
   white-space: nowrap;
+}
+.p-root .p-code-pair code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.p-root .p-code-pair b {
+  flex: none;
+  margin-left: 0.25em;
 }
 .p-root .p-status {
   font-weight: 700;

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { PrintDocument } from "../PrintDocument";
@@ -1187,10 +1188,9 @@ describe("인쇄 실패 코드 줄 (body-check B3)", () => {
     const first = "A".repeat(30);
     const c = await render1(
       step(
-        ff(
-          [code(first, 50), code("B", 40), code("C", 30), code("D", 20), code("E", 10)],
-          { other: 3 },
-        ),
+        ff([code(first, 50), code("B", 40), code("C", 30), code("D", 20), code("E", 10)], {
+          other: 3,
+        }),
       ),
     );
     const t = norm(codesEl(c)?.textContent);
@@ -1224,6 +1224,25 @@ describe("인쇄 실패 코드 줄 (body-check B3)", () => {
       expect(p.textContent).not.toContain(" · ");
     }
     expect(norm(root.textContent)).toContain("E1 5 · E2 4 · E3 3 외 1가지 · 값을 뽑지 못함 1");
+  });
+
+  it("print_code_pair_css_keeps_count_whole", () => {
+    // jsdom은 배치를 못 재므로 규칙 글자로 고정 — 건수 b는 줄지 않고 코드만 말줄임, .p-codes 자체는 자르지 않는다.
+    const css = readFileSync("src/print/print.css", "utf8");
+    const rule = (sel: string) => {
+      const m = css.match(
+        new RegExp(`\\n${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`),
+      );
+      expect(m, sel).not.toBeNull();
+      return (m as RegExpMatchArray)[1];
+    };
+    expect(rule(".p-root .p-codes")).not.toMatch(/overflow\s*:\s*hidden/);
+    expect(rule(".p-root .p-code-pair")).toMatch(/display:\s*inline-flex/);
+    expect(rule(".p-root .p-code-pair")).toMatch(/max-width:\s*100%/);
+    expect(rule(".p-root .p-code-pair code")).toMatch(/overflow:\s*hidden/);
+    expect(rule(".p-root .p-code-pair code")).toMatch(/text-overflow:\s*ellipsis/);
+    expect(rule(".p-root .p-code-pair b")).toMatch(/flex:\s*none/);
+    expect(rule(".p-root .p-code-pair b")).toMatch(/margin-left:\s*0\.25em/);
   });
 
   it("코드 정확히 3개면 외 N가지 없음", async () => {

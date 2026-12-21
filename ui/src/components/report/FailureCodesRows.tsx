@@ -100,7 +100,10 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
             <Shown s={text} />
           </div>
         ) : (
-          <Shown s={text} />
+          // 글자만 자른다(쌓인 결합 부호) — 단추·칩은 이 상자 밖이라 포커스 테두리가 잘리지 않는다.
+          <span className="inline-block max-w-full overflow-hidden align-bottom">
+            <Shown s={text} />
+          </span>
         )}{" "}
         {truncated && <span className={CHIP}>{t.truncated(view.maxChars)}</span>}
         {long && (
@@ -255,7 +258,7 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
                     return (
                       <tr key={i}>
                         <td className="py-0.5 pr-6 font-mono">
-                          <div className="max-w-[24rem] overflow-hidden [overflow-wrap:anywhere]">
+                          <div className="max-w-[24rem] [overflow-wrap:anywhere]">
                             {valueCell(`c${rk}`, c.value, c.truncated)}
                           </div>
                         </td>
@@ -264,7 +267,7 @@ export function FailureCodesRows({ view, stepName, colSpan }: Props) {
                         </td>
                         {hasMsg && (
                           <td className="py-0.5">
-                            <div className="max-w-[36rem] overflow-hidden [overflow-wrap:anywhere]">
+                            <div className="max-w-[36rem] [overflow-wrap:anywhere]">
                               {messageCell(c, rk)}
                             </div>
                           </td>

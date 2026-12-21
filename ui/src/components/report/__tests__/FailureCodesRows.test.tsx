@@ -273,22 +273,27 @@ describe("FailureCodesRows", () => {
 
   it("value_cells_clip_overflow", async () => {
     const user = userEvent.setup();
+    const stacked = "E" + "\u0301".repeat(100);
     mount(
       view({
         codes: [
-          row("E" + "\u0301".repeat(100), 1, {
-            message: { state: "same", text: "m", truncated: false },
-          }),
+          row(stacked, 1, { message: { state: "same", text: "m", truncated: true } }),
+          row("a".repeat(121), 1),
         ],
       }),
     );
-    await user.click(screen.getByRole("button", { name: ko.report.failureFields.summaryHead(1) }));
+    await user.click(screen.getByRole("button", { name: ko.report.failureFields.summaryHead(2) }));
     const table = screen.getByRole("table", { name: "주문 조회 실패 응답 코드" });
-    const codeDiv = within(table)
-      .getByText(/^E\u0301/)
-      .closest("div");
-    expect(codeDiv).toHaveClass("overflow-hidden");
-    expect(within(table).getByText("m").closest("div")).toHaveClass("overflow-hidden");
+    // 글자만 자른다 — 단추·칩이 든 칸 div는 자르지 않아야 포커스 테두리가 안 잘린다.
+    const codeText = within(table).getByText(/^E\u0301/).parentElement as HTMLElement;
+    expect(codeText).toHaveClass("overflow-hidden");
+    expect(codeText.closest("div")).not.toHaveClass("overflow-hidden");
+    const msgText = within(table).getByText("m").parentElement as HTMLElement;
+    expect(msgText).toHaveClass("overflow-hidden");
+    expect(msgText.closest("div")).not.toHaveClass("overflow-hidden");
+    const btn = within(table).getByRole("button", { name: "전체 보기" });
+    for (let el: HTMLElement | null = btn; el && el !== table; el = el.parentElement)
+      expect(el).not.toHaveClass("overflow-hidden");
   });
 
   it("full_expansion_follows_value_not_index", async () => {
