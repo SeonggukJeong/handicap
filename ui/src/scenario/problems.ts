@@ -1,6 +1,7 @@
 import { ko } from "../i18n/ko";
 import { flattenHttpSteps, type HttpStep, type Step } from "./model";
 import { bodyCheckIssueText, isBodyCheckIssue } from "./bodyCheck";
+import { failureFieldPathIssueText, type FailureFieldPathIssue } from "./failureFields";
 
 /** 배너 한 줄 (spec §5.4). step 항목 = 모델-가용(클릭 시 해당 스텝 선택),
  *  gate 항목 = YAML 파싱/Zod 게이트 실패(모델 stale — 스텝 선택 비활성). */
@@ -137,5 +138,12 @@ function formatSegment(seg: string): string {
   if (m) return ko.editor.gateExtractDefaultControl(m[1]);
   m = /^(.+): body check: ([a-z_]+)$/.exec(seg);
   if (m && isBodyCheckIssue(m[2])) return ko.editor.gateBodyCheck(m[1], bodyCheckIssueText(m[2]));
+  m = /^(.+): failure fields: (path_len|path_syntax)$/.exec(seg);
+  if (m) {
+    return ko.editor.gateFailureFields(
+      m[1],
+      failureFieldPathIssueText(m[2] as FailureFieldPathIssue),
+    );
+  }
   return seg;
 }

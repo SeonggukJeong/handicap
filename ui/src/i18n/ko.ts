@@ -1143,6 +1143,9 @@ export const ko = {
     gateExtractDefaultLong: (path: string) => `${path}: 기본값은 256자까지입니다`,
     gateExtractDefaultControl: (path: string) => `${path}: 기본값에는 제어 문자를 적을 수 없습니다`,
     gateBodyCheck: (path: string, reason: string) => `${path}: 본문 검사 — ${reason}`,
+    gateFailureFields: (path: string, reason: string) => `${path}: 실패 응답 칸 — ${reason}`,
+    failureFieldsSummaryCode: (code: string) => `코드 ${code}`,
+    failureFieldsSummaryBoth: (code: string, message: string) => `코드 ${code} · 메시지 ${message}`,
     // ── Inspector 필드 라벨 ──
     fieldName: "이름",
     fieldMethod: "메서드",

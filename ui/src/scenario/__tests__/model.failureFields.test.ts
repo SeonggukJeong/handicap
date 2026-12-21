@@ -195,3 +195,46 @@ steps:
     }
   });
 });
+
+describe("failure_fields 경로 규칙 (body-check B2)", () => {
+  const issuesOf = (extra: Record<string, unknown>) => {
+    const r = ScenarioModel.safeParse(scenario(extra));
+    return r.success ? [] : r.error.issues;
+  };
+
+  it("code 501 코드포인트 → path_len", () => {
+    const issues = issuesOf({ failure_fields: { code: "$." + "가".repeat(499) } });
+    expect(issues).toHaveLength(1);
+    expect(issues[0].path.slice(-2)).toEqual(["failure_fields", "code"]);
+    expect(issues[0].message).toBe("failure fields: path_len");
+  });
+
+  it("message 문법 → path_syntax", () => {
+    const issues = issuesOf({ failure_fields: { code: "$.c", message: "$..a..b" } });
+    expect(issues).toHaveLength(1);
+    expect(issues[0].path[issues[0].path.length - 1]).toBe("message");
+    expect(issues[0].message).toBe("failure fields: path_syntax");
+  });
+
+  it("500 코드포인트 통과", () => {
+    expect(
+      ScenarioModel.safeParse(scenario({ failure_fields: { code: "$." + "가".repeat(498) } }))
+        .success,
+    ).toBe(true);
+  });
+
+  it("empty_code_one_issue: code '' 이슈는 정확히 1개", () => {
+    const issues = issuesOf({ failure_fields: { code: "" } });
+    expect(issues.filter((i) => i.path.join(".").endsWith("failure_fields.code"))).toHaveLength(1);
+  });
+
+  it("gate_setup_not_zod: 준비 스텝의 failure_fields도 Zod는 통과", () => {
+    const r = ScenarioModel.safeParse({
+      version: 1,
+      name: "d",
+      setup: { steps: [step({ failure_fields: { code: "$.c" } })] },
+      steps: [],
+    });
+    expect(r.success).toBe(true);
+  });
+});

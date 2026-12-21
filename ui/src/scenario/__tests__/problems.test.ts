@@ -4,6 +4,7 @@ import type { Step } from "../model";
 import { collectProblems, formatGateMessages, normalizeList } from "../problems";
 import { parseScenarioDoc } from "../yamlDoc";
 import { bodyCheckIssueText } from "../bodyCheck";
+import { failureFieldPathIssueText } from "../failureFields";
 
 const ULID_A = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
 const ULID_B = "01ARZ3NDEKTSV4RRFFQ69G5FA2";
@@ -551,5 +552,46 @@ steps:
     expect(formatGateMessages(parsed.error).join("\n")).toContain(
       ko.editor.gateInvalidChoiceReceived("steps.0.response_charset", "utf-8, euc-kr", "EUC-KR"),
     );
+  });
+});
+
+describe("실패 응답 칸 검증 배너 (body-check B2)", () => {
+  const yamlWith = (code: string) => `version: 1
+name: s
+steps:
+  - type: http
+    id: ${ULID_A}
+    name: ping
+    request:
+      method: GET
+      url: /a
+      headers: {}
+    failure_fields:
+      code: ${code}
+`;
+  const lines = (code: string) => {
+    const parsed = parseScenarioDoc(yamlWith(code));
+    if (!("error" in parsed)) throw new Error("fixture must fail to parse");
+    return formatGateMessages(parsed.error);
+  };
+
+  it("손 세그먼트", () => {
+    expect(formatGateMessages("steps.0.failure_fields.code: failure fields: path_syntax")).toEqual([
+      ko.editor.gateFailureFields(
+        "steps.0.failure_fields.code",
+        failureFieldPathIssueText("path_syntax"),
+      ),
+    ]);
+  });
+
+  it("gate_failure_fields_real_zod", () => {
+    const out = lines("$..a..b");
+    expect(out).toHaveLength(1);
+    expect(out[0]).toContain("실패 응답 칸 — ");
+  });
+
+  it("empty_code_one_banner_line", () => {
+    const out = lines('""').filter((l) => l.includes("failure_fields.code"));
+    expect(out).toHaveLength(1);
   });
 });

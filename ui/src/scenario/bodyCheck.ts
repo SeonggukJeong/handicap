@@ -142,7 +142,7 @@ export function bodyCheckTemplateTexts(asserts: ReadonlyArray<Assertion>): strin
   return out;
 }
 
-const cpLen = (s: string): number => [...s].length;
+export const cpLen = (s: string): number => [...s].length;
 
 function hasTemplate(s: string): boolean {
   return s.includes("{{") || s.includes("${");

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { jsonBodyCastErrors } from "./cast";
 import { GenSpecModel } from "./genVars";
 import { BODY_CHECK_LIMITS, bodyCheckIssue } from "./bodyCheck";
+import { failureFieldPathIssue } from "./failureFields";
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -221,14 +222,30 @@ export const ResponseCharsetModel = z.enum(["utf-8", "euc-kr"]);
 export type ResponseCharset = z.infer<typeof ResponseCharsetModel>;
 
 // 실패 응답 칸(body-check B1): 실패한 응답에서 코드·메시지 칸을 모은다. 값은 JSON 경로 글자만 —
-// 맵 값은 엔진과 같이 거부. 길이 상한은 두지 않는다(Zod `.max`는 UTF-16 단위라 엔진의 코드포인트
-// 500자와 어긋난다 — 길이·문법 안내는 B2 에디터가 `cpLen`으로).
+// 맵 값은 엔진과 같이 거부. 길이·문법은 superRefine이 코드포인트로 본다(Zod `.max`는 UTF-16 단위라
+// 엔진의 코드포인트 500자와 어긋난다) — 영어 코드 글, problems.ts가 한국어로 바꾼다.
+// 준비 스텝의 칸은 여기서 거절하지 않는다(옮기기가 조용히 무시되므로) — 저장·실행 막기가 맡는다.
 export const FailureFieldsModel = z
   .object({
     code: z.string().min(1),
     message: z.string().min(1).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((ff, ctx) => {
+    for (const key of ["code", "message"] as const) {
+      const v = ff[key];
+      // ""는 `.min(1)`이 이미 거절 — 건너뛰지 않으면 같은 칸에 줄이 둘 생긴다.
+      if (v === undefined || v === "") continue;
+      const issue = failureFieldPathIssue(v);
+      if (issue !== null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: `failure fields: ${issue}`,
+        });
+      }
+    }
+  });
 export type FailureFields = z.infer<typeof FailureFieldsModel>;
 
 export const HttpStepModel = z
