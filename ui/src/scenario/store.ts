@@ -4,6 +4,7 @@ import { Document } from "yaml";
 import {
   type Extract,
   type BodyLine,
+  type FailureFields,
   type StatusLine,
   type Scenario,
   type Condition,
@@ -120,6 +121,8 @@ export interface ScenarioEditorState {
   /** 본문 검사 줄 `index`번째를 쓰거나(`index === 개수`면 덧붙임) `null`이면 지운다. 지우면 그
    *  스텝의 다른 초안을 모두 버린다(줄 번호가 밀려 키가 다른 줄을 가리키게 되므로). */
   setStepBodyCheck(stepId: string, index: number, line: BodyLine | null): void;
+  /** 실패 응답 칸 쓰기(`null`이면 지움). 잠금(yamlError)이면 아무 일 없음. */
+  setStepFailureFields(stepId: string, fields: FailureFields | null): void;
   /** 초안을 두거나(`null`이면) 지운다. `touched === false`면 건드리지 않은 초안으로 둔다. */
   setBodyDraft(stepId: string, index: number, line: BodyLine | null, touched?: boolean): void;
   /** 그 초안을 건드렸는가(초안이 없으면 false). */
@@ -457,6 +460,9 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
   setStepStatusLines(stepId, lines) {
     dispatch(set, get, { type: "setStepStatusLines", stepId, lines });
   },
+  setStepFailureFields(stepId, fields) {
+    dispatch(set, get, { type: "setStepFailureFields", stepId, fields });
+  },
   setStepBodyCheck(stepId, index, line) {
     const before = get().model;
     dispatch(set, get, { type: "setStepBodyCheck", stepId, index, line });
@@ -692,6 +698,7 @@ const actions = (() => {
     setStepField: s.setStepField,
     setStepStatusLines: s.setStepStatusLines,
     setStepBodyCheck: s.setStepBodyCheck,
+    setStepFailureFields: s.setStepFailureFields,
     setBodyDraft: s.setBodyDraft,
     isBodyDraftTouched: s.isBodyDraftTouched,
     bodyDraftIssues: s.bodyDraftIssues,

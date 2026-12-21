@@ -19,6 +19,7 @@ import {
   type Condition,
   type Extract,
   type BodyLine,
+  type FailureFields,
   type StatusLine,
   type ThinkTime,
 } from "./model";
@@ -92,6 +93,12 @@ export type Edit =
       type: "setStepStatusLines";
       stepId: string;
       lines: ReadonlyArray<StatusLine>;
+    }
+  | {
+      /** `failure_fields` 칸 쓰기(`null`이면 키 삭제). 기존 맵은 노드를 살려 주석을 보존한다. */
+      type: "setStepFailureFields";
+      stepId: string;
+      fields: FailureFields | null;
     }
   | {
       /** 본문 줄 중 `index`(0부터)번째 노드만 새 노드로(`null`이면 삭제, `index === 개수`면 맨 뒤에 붙임). */
@@ -614,6 +621,28 @@ export function applyEdit(doc: Document, edit: Edit): void {
         ...edit.lines.map((l) => statusItemNode(doc, l)),
         ...cur.items.filter((it) => !isStatusNode(it)),
       ];
+      return;
+    }
+    case "setStepFailureFields": {
+      const path = findStepPath(doc, edit.stepId);
+      if (path === null) return;
+      const full: Array<string | number> = [...path, "failure_fields"];
+      if (edit.fields === null) {
+        doc.deleteIn(full);
+        return;
+      }
+      const cur = doc.getIn(full, true);
+      if (!isMap(cur)) {
+        doc.setIn(full, doc.createNode(edit.fields));
+        return;
+      }
+      doc.setIn([...full, "code"], edit.fields.code);
+      if (edit.fields.message === undefined) {
+        // `message: null`·`message:` 줄까지 맵에서 지운다(setIn(undefined)은 줄을 남긴다).
+        cur.delete("message");
+      } else {
+        doc.setIn([...full, "message"], edit.fields.message);
+      }
       return;
     }
     case "setStepBodyCheck": {

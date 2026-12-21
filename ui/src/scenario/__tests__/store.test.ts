@@ -383,6 +383,24 @@ steps:
     expect(firstAssert()).toEqual([]);
   });
 
+  it("setStepFailureFields가 문서를 고치고, yamlError면 아무 일도 하지 않는다 (B2)", () => {
+    st().setStepFailureFields(ID, { code: "$.code", message: "$.message" });
+    expect(st().model).not.toBeNull();
+    expect(st().yamlText).toContain("failure_fields:");
+    const s0 = st().model!.steps[0];
+    if (s0.type !== "http") throw new Error("expected http");
+    expect(s0.failure_fields).toEqual({ code: "$.code", message: "$.message" });
+    st().setStepFailureFields(ID, null);
+    expect(st().yamlText).not.toContain("failure_fields");
+
+    st().setPendingYamlText(":\n::");
+    st().commitPendingYaml();
+    expect(st().yamlError).not.toBeNull();
+    const before = st().yamlText;
+    st().setStepFailureFields(ID, { code: "$.x" });
+    expect(st().yamlText).toBe(before);
+  });
+
   it("초안: setBodyDraft 후 bodyDraftIssues() 1, 올바른 초안은 세지 않는다, null이면 지운다", () => {
     expect(st().bodyDraftIssues()).toBe(0);
     st().setBodyDraft(ID, 0, bad);

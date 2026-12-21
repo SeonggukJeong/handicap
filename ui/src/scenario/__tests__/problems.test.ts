@@ -590,6 +590,14 @@ steps:
     expect(out[0]).toContain("실패 응답 칸 — ");
   });
 
+  it("path_len_real_zod: 501자 경로는 한 줄, 길이 이유 글", () => {
+    const out = lines("$." + "가".repeat(499));
+    expect(out).toHaveLength(1);
+    expect(out[0]).toContain("failure_fields.code");
+    expect(out[0]).toContain("실패 응답 칸 — ");
+    expect(out[0]).toContain(ko.editor.bodyCheckIssue.pathLen(500));
+  });
+
   it("empty_code_one_banner_line", () => {
     const out = lines('""').filter((l) => l.includes("failure_fields.code"));
     expect(out).toHaveLength(1);
