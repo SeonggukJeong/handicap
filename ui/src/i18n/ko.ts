@@ -786,7 +786,27 @@ export const ko = {
     charsetHelpEucKr:
       "응답을 늘 EUC-KR로 읽습니다. 서버가 헤더에 다른 인코딩을 적었어도 이것을 따릅니다.",
     charsetHelpScope:
-      "본문 검사와 미리 실행 화면에 쓰입니다. 값 추출은 늘 UTF-8로 읽어서, EUC-KR로 된 JSON에서는 값 추출이 「본문이 JSON이 아님」으로 실패할 수 있습니다.",
+      "본문 검사·실패 응답 칸·미리 실행 화면에 쓰입니다. 값 추출은 늘 UTF-8로 읽어서, EUC-KR로 된 JSON에서는 값 추출이 「본문이 JSON이 아님」으로 실패할 수 있습니다.",
+    // ── 실패 응답 칸 고르기 묶음(body-check B2, 목업 ③·③′·②′·⑤) ──
+    failureFieldsLabel: "실패 응답에서 모을 칸",
+    failureFieldsOff: "모으지 않음",
+    failureFieldsOpen: "+ 코드 칸 고르기",
+    failureFieldsClosedHintBefore: "실패한 응답의 코드 칸(예: ",
+    failureFieldsClosedHintAfter: ")을 고르면 리포트에 코드별 건수가 나옵니다.",
+    failureFieldsRemove: "모으지 않기",
+    failureFieldsCodeName: "코드",
+    failureFieldsMessageName: "메시지",
+    failureFieldsCodePlaceholder: "$.code",
+    failureFieldsMessagePlaceholder: "(선택)",
+    failureFieldsCodeAria: "코드 칸 JSON 경로",
+    failureFieldsMessageAria: "메시지 칸 JSON 경로",
+    failureFieldsOpenHint:
+      "실패한 요청에서만 이 칸의 값을 모아 리포트에 코드별 건수로 보여 줍니다. 고른 칸의 값은 run 리포트와 내보내기 파일에 저장됩니다. 메시지에 토큰 같은 요청 값이 섞여 있으면 그대로 저장됩니다.",
+    failureFieldsCodeEmpty:
+      "코드 칸이 비어 있어 모으지 않습니다. 코드 칸을 채우면 메시지 칸도 함께 저장됩니다.",
+    failureFieldsSetupWarn:
+      "준비 스텝에서는 실패 응답 칸을 모을 수 없습니다. 이대로는 저장·실행이 막힙니다.",
+    failureFieldsClear: "칸 지우기",
     // ── 본문 검사 줄 편집(body-check A1, 목업 ①–④) ──
     bodyCheckLabel: "본문 검사",
     bodyCheckAllMustPass: "모든 줄을 통과해야 성공",

@@ -424,7 +424,7 @@ function HttpStepInspector({
         open={sectionPrefs.assert}
         onToggle={() => onToggleSection("assert")}
       >
-        <AssertEditor step={step} />
+        <AssertEditor step={step} inSetup={inSetup} />
       </Section>
       <Section
         variant="card"

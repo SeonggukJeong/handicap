@@ -14,7 +14,7 @@ const UTF8_HELP =
 const EUC_HELP =
   "응답을 늘 EUC-KR로 읽습니다. 서버가 헤더에 다른 인코딩을 적었어도 이것을 따릅니다.";
 const SCOPE =
-  "본문 검사와 미리 실행 화면에 쓰입니다. 값 추출은 늘 UTF-8로 읽어서, EUC-KR로 된 JSON에서는 값 추출이 「본문이 JSON이 아님」으로 실패할 수 있습니다.";
+  "본문 검사·실패 응답 칸·미리 실행 화면에 쓰입니다. 값 추출은 늘 UTF-8로 읽어서, EUC-KR로 된 JSON에서는 값 추출이 「본문이 JSON이 아님」으로 실패할 수 있습니다.";
 
 function load(extra: string) {
   useScenarioEditor.setState(useScenarioEditor.getInitialState());

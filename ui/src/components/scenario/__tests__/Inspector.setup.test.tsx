@@ -146,6 +146,28 @@ describe("Inspector 준비 스텝", () => {
     expect(steps[steps.length - 1].id).toBe(B1);
   });
 
+  it("칸 든 본 스텝을 준비 스텝으로 옮기면 응답 검증 구획에 경고가 보인다", async () => {
+    const user = userEvent.setup();
+    st().loadFromString(
+      TWO_MAIN.replace(
+        `        url: "http://x/조회"\n`,
+        `        url: "http://x/조회"\n      failure_fields:\n        code: $.code\n`,
+      ),
+    );
+    expect(st().yamlError).toBeNull();
+    st().select(B1);
+    render(<Inspector />);
+    await user.click(screen.getByRole("button", { name: "준비 스텝으로 옮기기" }));
+    expect(st().model!.setup!.steps.map((s) => s.id)).toEqual([B1]);
+    const head = screen.getByRole("button", { name: "응답 검증" });
+    if (head.getAttribute("aria-expanded") !== "true") await user.click(head);
+    expect(
+      screen.getByText(
+        "준비 스텝에서는 실패 응답 칸을 모을 수 없습니다. 이대로는 저장·실행이 막힙니다.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("loop 안의 http 스텝과 컨테이너에는 옮기기 버튼이 없다", () => {
     st().loadFromString(WITH_LOOP);
     st().select(C1);

@@ -8,6 +8,7 @@ import { Input } from "../ui/Input";
 import { Segmented } from "../ui/Segmented";
 import { BodyCheckEditor } from "./BodyCheckEditor";
 import { CharsetEditor } from "./CharsetEditor";
+import { FailureFieldsEditor } from "./FailureFieldsEditor";
 
 type ModeKey = "default" | "codes" | "any";
 
@@ -23,12 +24,13 @@ function canAdd(raw: string, count: number): boolean {
   return Number.isInteger(n) && n >= 100 && n <= 599 && count < MAX_STATUS_CODES;
 }
 
-/** 「응답 검증」 구획 본문: 상태 코드(위)·본문 검사 줄(가운데)·응답 글자 인코딩(아래). */
-export function AssertEditor({ step }: { step: HttpStep }) {
+/** 「응답 검증」 구획 본문, 위에서부터: 상태 코드 → 본문 검사 → 실패 응답 칸 → 응답 글자 인코딩. */
+export function AssertEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) {
   return (
     <>
       <StatusEditor step={step} />
       <BodyCheckEditor step={step} />
+      <FailureFieldsEditor step={step} inSetup={inSetup} />
       <CharsetEditor step={step} />
     </>
   );

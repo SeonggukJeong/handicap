@@ -41,7 +41,7 @@ function load(assert1: string, assert2?: string) {
 function Host({ id = ID1 }: { id?: string }) {
   const model = useScenarioEditor((s) => s.model);
   const step = model!.steps.find((s) => s.id === id) as HttpStep;
-  return <AssertEditor step={step} />;
+  return <AssertEditor step={step} inSetup={false} />;
 }
 
 const yamlText = () => useScenarioEditor.getState().yamlText;
