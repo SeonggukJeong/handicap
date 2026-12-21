@@ -1,6 +1,8 @@
+import { useLayoutEffect } from "react";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
+import { AssertEditor } from "../AssertEditor";
 import { FailureFieldsEditor } from "../FailureFieldsEditor";
 import { useScenarioEditor } from "../../../scenario/store";
 import { bodyDraftBlockedText } from "../../../scenario/bodyDraftBlocked";
@@ -125,6 +127,7 @@ describe("FailureFieldsEditor", () => {
     await user.type(codeInput(), "$..a..b");
     expect(codeInput()).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByText(/읽을 수 없거나 쓸 수 없는 문법/)).toBeInTheDocument();
+    expect(codeInput()).toHaveAccessibleDescription(/읽을 수 없거나 쓸 수 없는 문법/);
     // 한 글자씩 치므로 모델에는 마지막으로 올바랐던 `$..a`가 남고, 잘못된 `$..a..b`는 쓰이지 않는다.
     expect(fields()).toEqual({ code: "$..a" });
     expect(st().yamlText).not.toContain("..b");
@@ -146,7 +149,7 @@ describe("FailureFieldsEditor", () => {
     expect(msgInput()).toHaveValue("$.message");
   });
 
-  it("remove_button_clears: 모으지 않기는 키를 지우고 접는다", async () => {
+  it("remove_button_clears_key: 모으지 않기는 키를 지우고 접는다", async () => {
     const user = userEvent.setup();
     load(BOTH);
     render(<Host />);
@@ -155,7 +158,7 @@ describe("FailureFieldsEditor", () => {
     expect(openBtn()).toBeInTheDocument();
   });
 
-  it("remove_button_clears: 칸 없는 스텝의 잘못된 초안도 모으지 않기로 버린다", async () => {
+  it("remove_button_drops_bad_draft: 칸 없는 스텝의 잘못된 초안도 모으지 않기로 버린다", async () => {
     const user = userEvent.setup();
     load("");
     render(<Host />);
@@ -190,18 +193,89 @@ describe("FailureFieldsEditor", () => {
     expect(st().yamlText.match(/message:/g)).toHaveLength(1);
   });
 
-  it("locked_disables: 깨진 YAML에서는 단추가 잠긴다", () => {
+  it("locked_disables: 깨진 YAML에서는 단추·입력이 잠긴다", () => {
     load("");
     act(() => {
       st().setPendingYamlText("steps: [");
       st().commitPendingYaml();
     });
     expect(st().yamlError).not.toBeNull();
-    render(<Host />);
+    const { unmount } = render(<Host />);
     expect(openBtn()).toBeDisabled();
+    unmount();
+    load(BOTH);
+    act(() => {
+      st().setPendingYamlText("steps: [");
+      st().commitPendingYaml();
+    });
+    render(<Host />);
+    expect(codeInput()).toBeDisabled();
+    expect(msgInput()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "모으지 않기" })).toBeDisabled();
   });
 
-  it("setup_warning_and_clear: 칸 든 준비 스텝은 경고와 요약, 칸 지우기로 묶음째 사라진다", async () => {
+  it("locked_disables_setup: 깨진 YAML에서는 칸 지우기도 잠긴다", () => {
+    load("", BOTH.replace(/^ {4}/gm, "      "));
+    act(() => {
+      st().setPendingYamlText("steps: [");
+      st().commitPendingYaml();
+    });
+    render(<Host id={ID2} />);
+    expect(screen.getByRole("button", { name: "칸 지우기" })).toBeDisabled();
+  });
+
+  it("step_switch_resets_open: 다른 스텝으로 바꾸면 첫 렌더부터 접혀 있다", async () => {
+    const user = userEvent.setup();
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+    st().loadFromString(`version: 1
+name: "demo"
+cookie_jar: auto
+variables: {}
+steps:
+  - id: "${ID1}"
+    name: "a"
+    type: http
+    request:
+      method: GET
+      url: "/a"
+  - id: "${ID2}"
+    name: "b"
+    type: http
+    request:
+      method: GET
+      url: "/b"
+`);
+    st().select(ID1);
+    function Switch() {
+      const model = useScenarioEditor((x) => x.model);
+      const sel = useScenarioEditor((x) => x.selectedStepId);
+      const step = model!.steps.find((x) => x.id === sel) as HttpStep;
+      return (
+        <>
+          <AssertEditor step={step} inSetup={false} />
+          <Probe id={sel} />
+        </>
+      );
+    }
+    // 커밋 직후(passive effect보다 먼저) DOM을 본다 — effect로 접으면 한 렌더 동안 이전 스텝의 열림이 비친다.
+    const seen: Array<[string | null, boolean]> = [];
+    function Probe({ id }: { id: string | null }) {
+      useLayoutEffect(() => {
+        seen.push([id, screen.queryByLabelText("코드 칸 JSON 경로") !== null]);
+      });
+      return null;
+    }
+    render(<Switch />);
+    await user.click(openBtn());
+    expect(codeInput()).toBeInTheDocument();
+    act(() => st().select(ID2));
+    expect(screen.queryByLabelText("코드 칸 JSON 경로")).toBeNull();
+    expect(openBtn()).toBeInTheDocument();
+    expect(seen.filter(([id]) => id === ID2).every(([, open]) => !open)).toBe(true);
+    expect(seen.some(([id]) => id === ID2)).toBe(true);
+  });
+
+  it("setup_warning_and_clear_fields: 칸 든 준비 스텝은 경고와 요약, 칸 지우기로 묶음째 사라진다", async () => {
     const user = userEvent.setup();
     load("", BOTH.replace(/^ {4}/gm, "      "));
     render(<Host id={ID2} />);
@@ -218,7 +292,7 @@ describe("FailureFieldsEditor", () => {
     expect(bodyDraftBlockedText(st())).toBeNull();
   });
 
-  it("setup_warning_and_clear: 칸 없는 준비 스텝에는 아무것도 보이지 않는다", () => {
+  it("setup_no_fields_renders_nothing: 칸 없는 준비 스텝에는 아무것도 보이지 않는다", () => {
     load("", "      assert: []\n");
     const { container } = render(<Host id={ID2} />);
     expect(screen.queryByText(/실패 응답에서 모을 칸/)).toBeNull();

@@ -30,7 +30,7 @@ export function AssertEditor({ step, inSetup }: { step: HttpStep; inSetup: boole
     <>
       <StatusEditor step={step} />
       <BodyCheckEditor step={step} />
-      <FailureFieldsEditor step={step} inSetup={inSetup} />
+      <FailureFieldsEditor key={step.id} step={step} inSetup={inSetup} />
       <CharsetEditor step={step} />
     </>
   );

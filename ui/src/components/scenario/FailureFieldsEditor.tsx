@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ko } from "../../i18n/ko";
 import {
   draftFromFields,
@@ -23,6 +23,7 @@ const FIELD = "min-w-0 bg-white font-mono";
 /**
  * 「응답 검증」 구획의 「실패 응답에서 모을 칸」 묶음(body-check B2, 안 B — 접혀 있다 열기).
  * 입력은 store 초안을 그대로 보이는 제어 입력이다. 칸에서 나가도 접지 않는다 —
+ * 스텝이 바뀌면 상태가 새로 시작하도록 쓰는 쪽(AssertEditor)이 key={step.id}로 세운다.
  * blur로 접으면 아래 인코딩 단추 클릭이 삼켜진다(extract-default 함정, scenario CLAUDE.md).
  */
 export function FailureFieldsEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) {
@@ -32,11 +33,10 @@ export function FailureFieldsEditor({ step, inSetup }: { step: HttpStep; inSetup
   const yamlError = useScenarioEditor((s) => s.yamlError);
   const locked = yamlError !== null;
   const [opened, setOpened] = useState(false);
+  const codeIssueId = useId();
+  const messageIssueId = useId();
   const codeRef = useRef<HTMLInputElement>(null);
   const focusCode = useRef(false);
-  useEffect(() => {
-    setOpened(false);
-  }, [step.id]);
   useEffect(() => {
     if (focusCode.current && opened) {
       focusCode.current = false;
@@ -133,6 +133,7 @@ export function FailureFieldsEditor({ step, inSetup }: { step: HttpStep; inSetup
             className={FIELD}
             aria-label={ko.editor.failureFieldsCodeAria}
             aria-invalid={codeIssue !== null ? true : undefined}
+            aria-describedby={codeIssue !== null ? codeIssueId : undefined}
             placeholder={ko.editor.failureFieldsCodePlaceholder}
             disabled={locked}
             value={shown.code}
@@ -140,7 +141,9 @@ export function FailureFieldsEditor({ step, inSetup }: { step: HttpStep; inSetup
           />
         </label>
         {codeIssue !== null && (
-          <p className="text-xs text-red-700">{failureFieldPathIssueText(codeIssue)}</p>
+          <p id={codeIssueId} className="text-xs text-red-700">
+            {failureFieldPathIssueText(codeIssue)}
+          </p>
         )}
         <label className={ROW}>
           <span className={NAME}>{ko.editor.failureFieldsMessageName}</span>
@@ -150,6 +153,7 @@ export function FailureFieldsEditor({ step, inSetup }: { step: HttpStep; inSetup
             className={FIELD}
             aria-label={ko.editor.failureFieldsMessageAria}
             aria-invalid={messageIssue !== null ? true : undefined}
+            aria-describedby={messageIssue !== null ? messageIssueId : undefined}
             placeholder={ko.editor.failureFieldsMessagePlaceholder}
             disabled={locked || shown.code === ""}
             value={shown.message}
@@ -157,7 +161,9 @@ export function FailureFieldsEditor({ step, inSetup }: { step: HttpStep; inSetup
           />
         </label>
         {messageIssue !== null && (
-          <p className="text-xs text-red-700">{failureFieldPathIssueText(messageIssue)}</p>
+          <p id={messageIssueId} className="text-xs text-red-700">
+            {failureFieldPathIssueText(messageIssue)}
+          </p>
         )}
       </div>
       {shown.code === "" && shown.message !== "" && (
