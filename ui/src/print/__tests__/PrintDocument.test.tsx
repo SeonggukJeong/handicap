@@ -1226,6 +1226,19 @@ describe("인쇄 실패 코드 줄 (body-check B3)", () => {
     expect(norm(root.textContent)).toContain("E1 5 · E2 4 · E3 3 외 1가지 · 값을 뽑지 못함 1");
   });
 
+  it("코드 정확히 3개면 외 N가지 없음", async () => {
+    const c = await render1(step(ff([code("E1", 5), code("E2", 4), code("E3", 3)])));
+    const el = codesEl(c) as HTMLElement;
+    expect(norm(el.textContent)).not.toContain(" 외 ");
+    expect(el.querySelectorAll(".p-code-pair").length).toBe(3);
+  });
+
+  it("코드 0개·그 밖의 값만이면 그 한 조각", async () => {
+    const c = await render1(step(ff([], { other: 5 })));
+    expect(norm(codesEl(c)?.textContent)).toBe("실패 코드($.code): 그 밖의 값 5");
+    expect(c.querySelectorAll(".p-code-pair").length).toBe(0);
+  });
+
   it("코드 0개면 ): 바로 뒤가 값을 뽑지 못함", async () => {
     const c = await render1(step(ff([], { missing: 4 })));
     const t = norm(codesEl(c)?.textContent);
