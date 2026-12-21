@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>응답 본문 검사 B3 목업 — 실패 응답 칸 보여 주기</title>
+<style>*,:after,:before{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgba(59,130,246,.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/*! tailwindcss v3.4.19 | MIT License | https://tailwindcss.com*/*,:after,:before{box-sizing:border-box;border:0 solid #e5e7eb}:after,:before{--tw-content:""}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;-o-tab-size:4;tab-size:4;font-family:ui-sans-serif,system-ui,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0}fieldset,legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::-moz-placeholder,textarea::-moz-placeholder{opacity:1;color:#9ca3af}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.sticky{position:sticky}.left-0{left:0}.mb-1{margin-bottom:.25rem}.mb-1\.5{margin-bottom:.375rem}.mb-10{margin-bottom:2.5rem}.mb-2{margin-bottom:.5rem}.mb-3{margin-bottom:.75rem}.mb-6{margin-bottom:1.5rem}.ml-1{margin-left:.25rem}.ml-auto{margin-left:auto}.mr-1{margin-right:.25rem}.mr-1\.5{margin-right:.375rem}.mt-0\.5{margin-top:.125rem}.mt-1{margin-top:.25rem}.mt-2{margin-top:.5rem}.mt-3{margin-top:.75rem}.mt-5{margin-top:1.25rem}.line-clamp-3{overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3}.flex{display:flex}.inline-flex{display:inline-flex}.table{display:table}.h-4{height:1rem}.w-4{width:1rem}.w-\[336px\]{width:336px}.w-\[360px\]{width:360px}.w-\[45\%\]{width:45%}.w-\[5\.5rem\]{width:5.5rem}.w-full{width:100%}.min-w-0{min-width:0}.min-w-\[12rem\]{min-width:12rem}.min-w-\[8rem\]{min-width:8rem}.min-w-full{min-width:100%}.max-w-4xl{max-width:56rem}.max-w-6xl{max-width:72rem}.max-w-\[24rem\]{max-width:24rem}.max-w-\[36rem\]{max-width:36rem}.max-w-\[44rem\]{max-width:44rem}.shrink-0{flex-shrink:0}.table-fixed{table-layout:fixed}.list-decimal{list-style-type:decimal}.items-center{align-items:center}.items-baseline{align-items:baseline}.justify-center{justify-content:center}.gap-1{gap:.25rem}.gap-2{gap:.5rem}.space-y-0\.5>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.125rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.125rem*var(--tw-space-y-reverse))}.space-y-1>:not([hidden])~:not([hidden]){--tw-space-y-reverse:0;margin-top:calc(.25rem*(1 - var(--tw-space-y-reverse)));margin-bottom:calc(.25rem*var(--tw-space-y-reverse))}.overflow-x-auto{overflow-x:auto}.truncate{overflow:hidden;text-overflow:ellipsis}.truncate,.whitespace-nowrap{white-space:nowrap}.break-all{word-break:break-all}.rounded{border-radius:.25rem}.rounded-full{border-radius:9999px}.rounded-md{border-radius:.375rem}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-t{border-top-width:1px}.border-amber-300{--tw-border-opacity:1;border-color:rgb(252 211 77/var(--tw-border-opacity,1))}.border-emerald-300{--tw-border-opacity:1;border-color:rgb(110 231 183/var(--tw-border-opacity,1))}.border-slate-100{--tw-border-opacity:1;border-color:rgb(241 245 249/var(--tw-border-opacity,1))}.border-slate-200{--tw-border-opacity:1;border-color:rgb(226 232 240/var(--tw-border-opacity,1))}.border-slate-300{--tw-border-opacity:1;border-color:rgb(203 213 225/var(--tw-border-opacity,1))}.bg-amber-100{--tw-bg-opacity:1;background-color:rgb(254 243 199/var(--tw-bg-opacity,1))}.bg-amber-50{--tw-bg-opacity:1;background-color:rgb(255 251 235/var(--tw-bg-opacity,1))}.bg-emerald-100{--tw-bg-opacity:1;background-color:rgb(209 250 229/var(--tw-bg-opacity,1))}.bg-emerald-50{--tw-bg-opacity:1;background-color:rgb(236 253 245/var(--tw-bg-opacity,1))}.bg-slate-100{--tw-bg-opacity:1;background-color:rgb(241 245 249/var(--tw-bg-opacity,1))}.bg-slate-200{--tw-bg-opacity:1;background-color:rgb(226 232 240/var(--tw-bg-opacity,1))}.bg-slate-50{--tw-bg-opacity:1;background-color:rgb(248 250 252/var(--tw-bg-opacity,1))}.bg-white{--tw-bg-opacity:1;background-color:rgb(255 255 255/var(--tw-bg-opacity,1))}.p-0{padding:0}.p-2{padding:.5rem}.p-3{padding:.75rem}.p-4{padding:1rem}.p-6{padding:1.5rem}.px-1{padding-left:.25rem;padding-right:.25rem}.px-1\.5{padding-left:.375rem;padding-right:.375rem}.px-2\.5{padding-left:.625rem;padding-right:.625rem}.px-3{padding-left:.75rem;padding-right:.75rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-0\.5{padding-top:.125rem;padding-bottom:.125rem}.py-1\.5{padding-top:.375rem;padding-bottom:.375rem}.py-2{padding-top:.5rem;padding-bottom:.5rem}.py-px{padding-top:1px;padding-bottom:1px}.pb-0\.5{padding-bottom:.125rem}.pb-1{padding-bottom:.25rem}.pb-2{padding-bottom:.5rem}.pl-5{padding-left:1.25rem}.pl-6{padding-left:1.5rem}.pr-2{padding-right:.5rem}.pr-4{padding-right:1rem}.pr-6{padding-right:1.5rem}.pt-1{padding-top:.25rem}.text-left{text-align:left}.text-right{text-align:right}.align-top{vertical-align:top}.font-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation Mono,Courier New,monospace}.font-sans{font-family:ui-sans-serif,system-ui,sans-serif,Apple Color Emoji,Segoe UI Emoji,Segoe UI Symbol,Noto Color Emoji}.text-\[10px\]{font-size:10px}.text-\[11px\]{font-size:11px}.text-\[13px\]{font-size:13px}.text-base{font-size:1rem;line-height:1.5rem}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:.875rem;line-height:1.25rem}.text-xs{font-size:.75rem;line-height:1rem}.font-medium{font-weight:500}.font-semibold{font-weight:600}.tabular-nums{--tw-numeric-spacing:tabular-nums;font-variant-numeric:var(--tw-ordinal) var(--tw-slashed-zero) var(--tw-numeric-figure) var(--tw-numeric-spacing) var(--tw-numeric-fraction)}.text-accent-700{--tw-text-opacity:1;color:rgb(67 56 202/var(--tw-text-opacity,1))}.text-amber-800{--tw-text-opacity:1;color:rgb(146 64 14/var(--tw-text-opacity,1))}.text-emerald-700{--tw-text-opacity:1;color:rgb(4 120 87/var(--tw-text-opacity,1))}.text-emerald-900{--tw-text-opacity:1;color:rgb(6 78 59/var(--tw-text-opacity,1))}.text-red-700{--tw-text-opacity:1;color:rgb(185 28 28/var(--tw-text-opacity,1))}.text-slate-400{--tw-text-opacity:1;color:rgb(148 163 184/var(--tw-text-opacity,1))}.text-slate-500{--tw-text-opacity:1;color:rgb(100 116 139/var(--tw-text-opacity,1))}.text-slate-600{--tw-text-opacity:1;color:rgb(71 85 105/var(--tw-text-opacity,1))}.text-slate-700{--tw-text-opacity:1;color:rgb(51 65 85/var(--tw-text-opacity,1))}.text-slate-900{--tw-text-opacity:1;color:rgb(15 23 42/var(--tw-text-opacity,1))}.underline{text-decoration-line:underline}.decoration-dotted{text-decoration-style:dotted}.underline-offset-2{text-underline-offset:2px}.\[overflow-wrap\:anywhere\]{overflow-wrap:anywhere}.hover\:bg-slate-50:hover{--tw-bg-opacity:1;background-color:rgb(248 250 252/var(--tw-bg-opacity,1))}</style>
+<style>
+.p-page{width:180mm;font-size:8.5pt;line-height:1.35;font-family:ui-sans-serif,system-ui,sans-serif;background:#fff;padding:6mm}
+.p-page table{width:100%;border-collapse:collapse}
+.p-page th{font-weight:600;text-align:right;border-bottom:1px solid #94a3b8;padding:1.2mm 1.5mm;color:#334155;font-size:7.5pt}
+.p-page th.p-l,.p-page td.p-l{text-align:left}
+.p-page td{text-align:right;border-bottom:1px solid #e2e8f0;padding:1.2mm 1.5mm;vertical-align:top;font-variant-numeric:tabular-nums}
+.p-name{font-weight:600}
+.p-req{font-family:ui-monospace,monospace;font-size:7pt;color:#64748b}
+.p-kinds{font-size:7.5pt;color:#334155;margin-top:.6mm}
+.p-kinds b{font-weight:600;color:#b91c1c}
+.p-codes{font-size:7.5pt;color:#334155;margin-top:.4mm;overflow-wrap:anywhere}
+.p-codes b{font-weight:600;color:#b91c1c}
+.p-codes code{font-family:ui-monospace,monospace;font-size:7pt}
+.p-row--bad td{background:#fef2f2}
+.p-bad{color:#b91c1c;font-weight:600;white-space:nowrap}
+pre.csv{font-family:ui-monospace,monospace;font-size:12px;line-height:1.5;background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:6px;overflow:auto;white-space:pre}
+</style>
+</head>
+<body class="bg-slate-100 p-6 text-slate-900">
+<h1 class="text-lg font-semibold">응답 본문 검사 B3 — 실패 응답 칸 보여 주기 목업 (2026-12-21)</h1>
+<p class="mb-2 max-w-4xl text-sm text-slate-600">리포트 「스텝」 표(<code>StepStatsTable</code>, 흰 카드 위)에서 칸(<code>failure_fields</code>)을 고른 스텝의 <b>코드별 건수</b>를 보인다(spec R9). 실패 종류 목록(A2 안 A — 「오류」 칸 아래 작은 글)은 지금 그대로 두고, 코드 표는 <b>기본 접힘</b>(대량 표 자동 노출 금지). 표 클래스는 지금 리포트 표(<code>py-2 pr-4 text-sm</code>, 펼친 줄 <code>bg-slate-50 px-6 py-2</code> — 반복 횟수별 집계와 같음)를 그대로 쓴다.</p>
+<p class="mb-2 max-w-4xl text-sm text-slate-600">예시 run: 「주문 조회」 스텝 — 오류 208건(본문 검사 실패 196 · 상태 코드 400 이상 12), 코드 칸 <code>$.code</code>·메시지 칸 <code>$.message</code>, 상한 100가지·200자. 코드 E1001 150(메시지 모두 같음) · E2002 40(메시지 여러 가지) · E3003 6(메시지 없음) · 값을 뽑지 못함: JSON 아님 8 · 칸 없음 4 → 합 208 = 오류 수. 「결제」는 칸을 고르지 않은 스텝(지금 화면 그대로).</p>
+<p class="mb-2 max-w-4xl rounded border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900"><b>사용자 고름(2026-12-21): 안 B</b> · 숫자 그대로(펼친 표 10줄 + 모두 보기 · 120자 넘는 값 3줄 + 전체 보기 · 인쇄 상위 3개 · 인쇄 코드 24자) · 인쇄는 코드·건수만(메시지 없음) · CSV·XLSX는 0건 갈래도 줄을 씀.</p>
+<p class="mb-6 max-w-4xl text-sm text-slate-600"><b>고를 것: 안 A / 안 B</b>(접힌 단추를 어디에 두나). ③–⑦은 두 안 공통(③ 이하는 안 B 모양으로 그렸다). 맨 아래 「물어볼 것」.</p>
+
+<!-- ============ 안 A ============ -->
+<section class="mb-10">
+<h2 class="mb-1 text-base font-semibold">① 안 A — 「오류」 칸 안 실패 종류 아래에 「▸ 코드 3가지」 단추, 누르면 스텝 줄 아래에 펼침</h2>
+<p class="mb-3 max-w-4xl text-sm text-slate-600">표 높이는 단추 한 줄만 는다. 대가: 단추는 좁은 「오류」 칸에 있고 표는 줄 전체 폭으로 열려서, 누른 자리와 열린 자리가 떨어져 있다. 접힌 상태에서는 어떤 코드인지 보이지 않는다.</p>
+<div class="max-w-6xl rounded-md bg-white p-4">
+  <div class="mb-2 flex items-center gap-2"><h3 class="text-sm font-semibold text-slate-700">스텝</h3><button class="ml-auto rounded border border-slate-300 bg-white px-2.5 py-0.5 text-[13px] text-slate-600">▸ 통계 더 보기</button></div>
+  <div class="overflow-x-auto">
+  <table class="min-w-full text-sm">
+    <thead class="border-b border-slate-200 text-left text-slate-600"><tr>
+      <th class="py-2 pr-4 font-medium min-w-[8rem]">스텝</th><th class="py-2 pr-4 font-medium whitespace-nowrap">메서드</th><th class="py-2 pr-4 font-medium min-w-[12rem]">URL</th><th class="py-2 pr-4 font-medium whitespace-nowrap">요청</th><th class="py-2 pr-4 font-medium whitespace-nowrap">오류</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p50 ms</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p95 ms</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p99 ms</th>
+    </tr></thead>
+    <tbody>
+      <tr class="border-b border-slate-100 align-top"><td class="py-2 pr-4 font-medium min-w-[8rem]">주문 조회</td><td class="py-2 pr-4 font-mono text-xs whitespace-nowrap">GET</td><td class="py-2 pr-4 font-mono text-xs break-all min-w-[12rem]">${BASE_URL}/api/orders/{{orderId}}</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">588</td>
+        <td class="py-2 pr-4"><div class="whitespace-nowrap tabular-nums">208</div>
+          <ul class="mt-0.5 space-y-0.5 text-xs text-slate-600">
+            <li class="whitespace-nowrap">본문 검사 실패 <span class="tabular-nums font-semibold text-red-700">196</span></li>
+            <li class="whitespace-nowrap">상태 코드 400 이상 <span class="tabular-nums font-semibold text-red-700">12</span></li>
+          </ul>
+          <button class="mt-1 inline-flex items-center gap-1 whitespace-nowrap rounded text-xs text-accent-700 underline decoration-dotted underline-offset-2" aria-expanded="false"><span aria-hidden="true">▸</span> 코드 3가지</button>
+        </td>
+        <td class="py-2 pr-4 whitespace-nowrap tabular-nums">22</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">58</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">103</td></tr>
+      <tr class="border-b border-slate-100 align-top"><td class="py-2 pr-4 font-medium min-w-[8rem]">결제</td><td class="py-2 pr-4 font-mono text-xs whitespace-nowrap">POST</td><td class="py-2 pr-4 font-mono text-xs break-all min-w-[12rem]">${BASE_URL}/api/pay</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">380</td>
+        <td class="py-2 pr-4"><div class="whitespace-nowrap tabular-nums">57</div>
+          <ul class="mt-0.5 space-y-0.5 text-xs text-slate-600"><li class="whitespace-nowrap">요청 타임아웃 <span class="tabular-nums font-semibold text-red-700">20</span></li><li class="whitespace-nowrap">상태 코드 검증 실패 <span class="tabular-nums font-semibold text-red-700">37</span></li></ul></td>
+        <td class="py-2 pr-4 whitespace-nowrap tabular-nums">31</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">2,840</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">5,002</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="mt-3 text-xs text-slate-500">↓ 「▸ 코드 3가지」를 누른 뒤(단추가 「▾ 코드 3가지」로, 펼친 내용은 ② 안 B의 펼친 줄과 같다)</p>
+</div>
+</section>
+
+<!-- ============ 안 B ============ -->
+<section class="mb-10">
+<h2 class="mb-1 text-base font-semibold">② 안 B — 스텝 줄 바로 아래 한 줄 요약(누르지 않아도 상위 코드가 보임), 누르면 그 자리에서 펼침 <span class="ml-1 rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-semibold text-emerald-700">추천</span></h2>
+<p class="mb-3 max-w-4xl text-sm text-slate-600">반복 횟수별 집계(▸ loop_index)·반복 마지막/재시도 줄(└)과 같은 「스텝 아래 줄」. 접힌 줄에 「코드 N가지」 + 건수 많은 코드 셋까지 보여, 「서버가 어떤 코드로 실패했나」를 찾으러 온 QA가 누르기 전에 답을 본다(US1). 누른 자리 바로 밑에서 열린다. 대가: 칸 고른 스텝마다(실패가 있을 때만) 한 줄이 는다. 실패 0건이면 줄 없음.</p>
+<div class="max-w-6xl rounded-md bg-white p-4">
+  <div class="mb-2 flex items-center gap-2"><h3 class="text-sm font-semibold text-slate-700">스텝</h3><button class="ml-auto rounded border border-slate-300 bg-white px-2.5 py-0.5 text-[13px] text-slate-600">▸ 통계 더 보기</button></div>
+  <div class="overflow-x-auto">
+  <table class="min-w-full text-sm">
+    <thead class="border-b border-slate-200 text-left text-slate-600"><tr>
+      <th class="py-2 pr-4 font-medium min-w-[8rem]">스텝</th><th class="py-2 pr-4 font-medium whitespace-nowrap">메서드</th><th class="py-2 pr-4 font-medium min-w-[12rem]">URL</th><th class="py-2 pr-4 font-medium whitespace-nowrap">요청</th><th class="py-2 pr-4 font-medium whitespace-nowrap">오류</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p50 ms</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p95 ms</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p99 ms</th>
+    </tr></thead>
+    <tbody>
+      <!-- 접힌 상태 -->
+      <tr class="align-top"><td class="py-2 pr-4 font-medium min-w-[8rem]">주문 조회</td><td class="py-2 pr-4 font-mono text-xs whitespace-nowrap">GET</td><td class="py-2 pr-4 font-mono text-xs break-all min-w-[12rem]">${BASE_URL}/api/orders/{{orderId}}</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">588</td>
+        <td class="py-2 pr-4"><div class="whitespace-nowrap tabular-nums">208</div>
+          <ul class="mt-0.5 space-y-0.5 text-xs text-slate-600">
+            <li class="whitespace-nowrap">본문 검사 실패 <span class="tabular-nums font-semibold text-red-700">196</span></li>
+            <li class="whitespace-nowrap">상태 코드 400 이상 <span class="tabular-nums font-semibold text-red-700">12</span></li>
+          </ul></td>
+        <td class="py-2 pr-4 whitespace-nowrap tabular-nums">22</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">58</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">103</td></tr>
+      <tr class="border-b border-slate-100"><td colspan="8" class="pb-2 pl-6 pr-4">
+        <button class="flex w-full min-w-0 items-baseline gap-2 rounded text-left text-xs text-slate-600 hover:bg-slate-50" aria-expanded="false">
+          <span class="shrink-0 font-medium text-accent-700"><span aria-hidden="true">▸ </span>실패 응답 코드 3가지</span>
+          <span class="min-w-0 truncate"><span class="font-mono">E1001</span> <b class="tabular-nums font-semibold text-red-700">150</b> · <span class="font-mono">E2002</span> <b class="tabular-nums font-semibold text-red-700">40</b> · <span class="font-mono">E3003</span> <b class="tabular-nums font-semibold text-red-700">6</b> · 값을 뽑지 못함 <b class="tabular-nums font-semibold text-red-700">12</b></span>
+        </button>
+      </td></tr>
+      <tr class="border-b border-slate-100 align-top"><td class="py-2 pr-4 font-medium min-w-[8rem]">결제</td><td class="py-2 pr-4 font-mono text-xs whitespace-nowrap">POST</td><td class="py-2 pr-4 font-mono text-xs break-all min-w-[12rem]">${BASE_URL}/api/pay</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">380</td>
+        <td class="py-2 pr-4"><div class="whitespace-nowrap tabular-nums">57</div>
+          <ul class="mt-0.5 space-y-0.5 text-xs text-slate-600"><li class="whitespace-nowrap">요청 타임아웃 <span class="tabular-nums font-semibold text-red-700">20</span></li><li class="whitespace-nowrap">상태 코드 검증 실패 <span class="tabular-nums font-semibold text-red-700">37</span></li></ul></td>
+        <td class="py-2 pr-4 whitespace-nowrap tabular-nums">31</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">2,840</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">5,002</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <p class="mb-2 mt-5 text-xs font-semibold text-slate-500">펼친 상태 (요약 줄을 누름 — 머리 줄은 「▾ 실패 응답 코드 3가지」만 남고 요약 글자는 빠진다)</p>
+  <div class="overflow-x-auto">
+  <table class="min-w-full text-sm">
+    <thead class="border-b border-slate-200 text-left text-slate-600"><tr>
+      <th class="py-2 pr-4 font-medium min-w-[8rem]">스텝</th><th class="py-2 pr-4 font-medium whitespace-nowrap">메서드</th><th class="py-2 pr-4 font-medium min-w-[12rem]">URL</th><th class="py-2 pr-4 font-medium whitespace-nowrap">요청</th><th class="py-2 pr-4 font-medium whitespace-nowrap">오류</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p50 ms</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p95 ms</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p99 ms</th>
+    </tr></thead>
+    <tbody>
+      <tr class="align-top"><td class="py-2 pr-4 font-medium min-w-[8rem]">주문 조회</td><td class="py-2 pr-4 font-mono text-xs whitespace-nowrap">GET</td><td class="py-2 pr-4 font-mono text-xs break-all min-w-[12rem]">${BASE_URL}/api/orders/{{orderId}}</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">588</td>
+        <td class="py-2 pr-4"><div class="whitespace-nowrap tabular-nums">208</div>
+          <ul class="mt-0.5 space-y-0.5 text-xs text-slate-600">
+            <li class="whitespace-nowrap">본문 검사 실패 <span class="tabular-nums font-semibold text-red-700">196</span></li>
+            <li class="whitespace-nowrap">상태 코드 400 이상 <span class="tabular-nums font-semibold text-red-700">12</span></li>
+          </ul></td>
+        <td class="py-2 pr-4 whitespace-nowrap tabular-nums">22</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">58</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">103</td></tr>
+      <tr><td colspan="8" class="pb-1 pl-6 pr-4">
+        <button class="flex items-baseline gap-2 rounded text-left text-xs text-slate-600" aria-expanded="true"><span class="font-medium text-accent-700"><span aria-hidden="true">▾ </span>실패 응답 코드 3가지</span></button>
+      </td></tr>
+      <tr class="border-b border-slate-100 bg-slate-50"><td colspan="8" class="px-6 py-2">
+        <!-- PANEL -->
+        <p class="mb-1.5 text-xs text-slate-500">코드 칸 <code class="font-mono text-slate-700">$.code</code> · 메시지 칸 <code class="font-mono text-slate-700">$.message</code> · 이 run의 상한: 값 100가지 · 값 길이 200자</p>
+        <table class="text-xs" aria-label="주문 조회 실패 응답 코드">
+          <thead class="text-slate-500"><tr><th class="pb-0.5 pr-6 text-left font-medium">코드</th><th class="pb-0.5 pr-6 text-right font-medium">건수</th><th class="pb-0.5 text-left font-medium">메시지</th></tr></thead>
+          <tbody class="align-top">
+            <tr><td class="py-0.5 pr-6 font-mono [overflow-wrap:anywhere]">E1001</td><td class="py-0.5 pr-6 text-right tabular-nums font-semibold text-red-700">150</td>
+              <td class="max-w-[36rem] py-0.5 [overflow-wrap:anywhere]"><span class="mr-1.5 rounded bg-slate-200 px-1 py-px text-[11px] text-slate-700">모두 같음</span>재고가 부족합니다</td></tr>
+            <tr><td class="py-0.5 pr-6 font-mono [overflow-wrap:anywhere]">E2002</td><td class="py-0.5 pr-6 text-right tabular-nums font-semibold text-red-700">40</td>
+              <td class="max-w-[36rem] py-0.5 [overflow-wrap:anywhere]"><span class="mr-1.5 rounded bg-amber-100 px-1 py-px text-[11px] text-amber-800">여러 가지</span><span class="text-slate-500">처음 받은 것:</span> 주문 user_4821의 결제 수단이 만료되었습니다</td></tr>
+            <tr><td class="py-0.5 pr-6 font-mono [overflow-wrap:anywhere]">E3003</td><td class="py-0.5 pr-6 text-right tabular-nums font-semibold text-red-700">6</td>
+              <td class="max-w-[36rem] py-0.5 text-slate-500">메시지 없음</td></tr>
+          </tbody>
+          <tbody class="border-t border-slate-200 align-top text-slate-600">
+            <tr><td class="pt-1 pr-6">값을 뽑지 못함 — JSON 아님</td><td class="pt-1 pr-6 text-right tabular-nums">8</td><td></td></tr>
+            <tr><td class="py-0.5 pr-6">값을 뽑지 못함 — 칸 없음</td><td class="py-0.5 pr-6 text-right tabular-nums">4</td><td></td></tr>
+          </tbody>
+        </table>
+      </td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="mt-2 max-w-4xl text-xs text-slate-500">「값을 뽑지 못함」 네 갈래 중 0건인 갈래(여기서는 본문 없음·객체·배열·null)와 0건인 「그 밖의 값」은 줄을 숨긴다. 코드 줄 + 아래 줄의 합 = 「오류」 칸 숫자(150+40+6+8+4 = 208). 메시지 칸을 고르지 않은 스텝은 「메시지」 열이 없다.</p>
+</div>
+</section>
+
+<!-- ============ ③ 극단값 ============ -->
+<section class="mb-10">
+<h2 class="mb-1 text-base font-semibold">③ 극단값 — 코드 100가지 · 띄어쓰기 없는 1,000자 값(잘림) · 메시지 상한 · 그 밖의 값 (두 안 공통 펼친 줄)</h2>
+<p class="mb-3 max-w-4xl text-sm text-slate-600">상한 1,000가지·1,000자 run. 처음 <b>10줄</b>만 보이고 「모두 보기(100가지)」를 누르면 나머지(리포트 JSON은 스텝마다 K줄 이하 — 최대 1,000줄). 긴 값은 글자 어디서든 꺾고(<code>overflow-wrap:anywhere</code>), <b>120자가 넘는 값은 3줄까지만 + 「전체 보기」</b>(띄어쓰기 없는 1,000자가 표를 20줄 넘게 차지하지 않게 — 첫 그림에서 고침). 코드 열 최대 24rem, 메시지 열 최대 36rem. 서버가 상한에서 자른 값에는 「앞 1,000자」 표(상한 L만큼). 「그 밖의 값」이 0이 아니면 노란 안내.</p>
+<div class="max-w-6xl rounded-md bg-white p-4">
+  <table class="min-w-full text-sm"><tbody>
+  <tr><td class="pb-1 pl-6 pr-4"><button class="flex items-baseline gap-2 rounded text-left text-xs text-slate-600" aria-expanded="true"><span class="font-medium text-accent-700"><span aria-hidden="true">▾ </span>실패 응답 코드 100가지</span></button></td></tr>
+  <tr class="border-b border-slate-100 bg-slate-50"><td class="px-6 py-2">
+    <p class="mb-1.5 text-xs text-slate-500">코드 칸 <code class="font-mono text-slate-700">$.error.detail.code</code> · 메시지 칸 <code class="font-mono text-slate-700">$.error.detail.message</code> · 이 run의 상한: 값 1,000가지 · 값 길이 1,000자</p>
+    <table class="text-xs">
+      <thead class="text-slate-500"><tr><th class="pb-0.5 pr-6 text-left font-medium">코드</th><th class="pb-0.5 pr-6 text-right font-medium">건수</th><th class="pb-0.5 text-left font-medium">메시지</th></tr></thead>
+      <tbody class="align-top" id="xcodes"></tbody>
+      <tbody><tr><td colspan="3" class="pt-1"><button class="rounded text-xs text-accent-700 underline decoration-dotted underline-offset-2">모두 보기 (100가지)</button></td></tr></tbody>
+      <tbody class="border-t border-slate-200 align-top text-slate-600">
+        <tr><td class="pt-1 pr-6">값을 뽑지 못함 — 본문 없음 <span class="text-slate-400">(보내기·본문 읽기 실패, 보내지 않음)</span></td><td class="pt-1 pr-6 text-right tabular-nums">5,432,100</td><td></td></tr>
+        <tr><td class="py-0.5 pr-6">값을 뽑지 못함 — JSON 아님</td><td class="py-0.5 pr-6 text-right tabular-nums">1,111,111</td><td></td></tr>
+        <tr><td class="py-0.5 pr-6">값을 뽑지 못함 — 객체·배열·null</td><td class="py-0.5 pr-6 text-right tabular-nums">48,286</td><td></td></tr>
+        <tr><td class="py-0.5 pr-6">그 밖의 값 <span class="text-slate-400">(종류 상한 1,000가지를 넘음)</span> <span class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-300 text-[10px] text-slate-500" title="HelpTip">?</span></td><td class="py-0.5 pr-6 text-right tabular-nums">1,234,567</td><td></td></tr>
+      </tbody>
+    </table>
+    <div class="mt-2 max-w-[44rem] rounded border border-slate-200 bg-white p-2 text-[11px] text-slate-600">
+      <b class="font-semibold">? 펼침(HelpTip)</b> — 「그 밖의 값」: 부하기마다 먼저 나온 1,000가지만 기억하고 그 뒤 새 값은 여기에 셉니다. 여러 부하기를 합친 뒤에는 건수 많은 1,000가지만 보이고 나머지도 여기에 더합니다.
+    </div>
+    <p role="note" class="mt-2 max-w-[44rem] rounded-md border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-800">그 밖의 값이 1,234,567건입니다. 코드 칸이 시각·ID처럼 매번 다른 값을 가리키고 있지 않은지 확인하세요.</p>
+  </td></tr>
+  </tbody></table>
+</div>
+<p class="mt-2 max-w-4xl text-xs text-slate-500">「알 수 없음(메시지 상한)」 = 부하기의 메시지 사전이 차서 이 코드의 메시지를 다 남기지 못함(? 안내). 「여러 가지」의 처음 받은 것이 「메시지 없음」·「기록 못 함」일 수도 있다(셋째·넷째 줄).</p>
+</section>
+
+<!-- ============ ④ 기록 없음 ============ -->
+<section class="mb-10">
+<h2 class="mb-1 text-base font-semibold">④ 기록 없음 — 0건과 다른 문구 (두 안 공통)</h2>
+<p class="mb-3 max-w-4xl text-sm text-slate-600">칸은 골랐지만 집계에 든 1초 기록 하나라도 맞지 않으면(옛 부하기 줄·풀 수 없는 기록·합이 오류 수와 다름·사전에 없는 번호) 그 스텝은 부분 합을 보이지 않는다(R5). 안 B에서는 요약 줄 자리에 단추 없이 글만, 안 A에서는 「오류」 칸 단추 자리에 「코드 기록 없음」.</p>
+<div class="max-w-6xl rounded-md bg-white p-4">
+  <table class="min-w-full text-sm"><tbody>
+    <tr class="align-top"><td class="py-2 pr-4 font-medium min-w-[8rem]">주문 조회</td><td class="py-2 pr-4 font-mono text-xs whitespace-nowrap">GET</td><td class="py-2 pr-4 font-mono text-xs break-all min-w-[12rem]">${BASE_URL}/api/orders/{{orderId}}</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">588</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">208</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">22</td></tr>
+    <tr class="border-b border-slate-100"><td colspan="6" class="pb-2 pl-6 pr-4 text-xs text-slate-500">실패 응답 코드 — 기록 없음: 이 스텝의 1초 기록 일부가 없거나 맞지 않아 코드별 건수를 보이지 않습니다(옛 버전 부하기가 섞였거나 받을 때 맞지 않는 기록을 뺀 경우). 오류 수는 그대로 맞습니다.</td></tr>
+  </tbody></table>
+</div>
+</section>
+
+<!-- ============ ⑤ 360px ============ -->
+<section class="mb-10">
+<h2 class="mb-1 text-base font-semibold">⑤ 360px 폭 — 표는 지금처럼 가로 스크롤, 펼친 줄 글자는 꺾여 넘치지 않음</h2>
+<p class="mb-3 max-w-4xl text-sm text-slate-600">안 B 요약 줄과 펼친 줄은 스크롤 상자 안에서 <b>왼쪽에 붙어(sticky left)</b> 상자 폭만큼만 쓴다 — 스텝 표가 넓어도 코드 표를 읽으려 가로로 밀 필요가 없다. 요약 줄은 한 줄 말줄임(…).</p>
+<div class="w-[360px] rounded-md bg-white p-3">
+  <div class="overflow-x-auto" id="narrowbox">
+  <table class="min-w-full text-sm">
+    <thead class="border-b border-slate-200 text-left text-slate-600"><tr><th class="py-2 pr-4 font-medium min-w-[8rem]">스텝</th><th class="py-2 pr-4 font-medium whitespace-nowrap">메서드</th><th class="py-2 pr-4 font-medium min-w-[12rem]">URL</th><th class="py-2 pr-4 font-medium whitespace-nowrap">요청</th><th class="py-2 pr-4 font-medium whitespace-nowrap">오류</th><th class="py-2 pr-4 font-medium whitespace-nowrap">p50 ms</th></tr></thead>
+    <tbody>
+      <tr class="align-top"><td class="py-2 pr-4 font-medium min-w-[8rem]">주문 조회</td><td class="py-2 pr-4 font-mono text-xs whitespace-nowrap">GET</td><td class="py-2 pr-4 font-mono text-xs break-all min-w-[12rem]">${BASE_URL}/api/orders/{{orderId}}</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">588</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">208</td><td class="py-2 pr-4 whitespace-nowrap tabular-nums">22</td></tr>
+      <tr><td colspan="6" class="p-0">
+        <div class="sticky left-0 w-[336px] pb-1 pl-6 pr-4">
+          <button class="flex w-full min-w-0 items-baseline gap-2 rounded text-left text-xs text-slate-600" aria-expanded="true"><span class="shrink-0 font-medium text-accent-700"><span aria-hidden="true">▾ </span>실패 응답 코드 2가지</span></button>
+        </div></td></tr>
+      <tr class="border-b border-slate-100 bg-slate-50"><td colspan="6" class="p-0">
+        <div class="sticky left-0 w-[336px] px-3 py-2">
+          <p class="mb-1.5 text-xs text-slate-500 [overflow-wrap:anywhere]">코드 칸 <code class="font-mono text-slate-700">$.code</code> · 메시지 칸 <code class="font-mono text-slate-700">$.message</code> · 상한: 값 1,000가지 · 값 길이 1,000자</p>
+          <table class="w-full table-fixed text-xs">
+            <colgroup><col class="w-[45%]"><col class="w-[5.5rem]"><col></colgroup>
+            <thead class="text-slate-500"><tr><th class="pb-0.5 pr-2 text-left font-medium">코드</th><th class="pb-0.5 pr-2 text-right font-medium">건수</th><th class="pb-0.5 text-left font-medium">메시지</th></tr></thead>
+            <tbody class="align-top">
+              <tr><td class="py-0.5 pr-2 font-mono"><div class="line-clamp-3 [overflow-wrap:anywhere]" id="longcode"></div><span class="whitespace-nowrap rounded bg-amber-100 px-1 py-px font-sans text-[11px] text-amber-800">앞 1,000자</span> <button class="font-sans text-[11px] text-accent-700 underline decoration-dotted underline-offset-2">전체 보기</button></td><td class="py-0.5 pr-2 text-right tabular-nums font-semibold text-red-700">12,345,678</td><td class="py-0.5"><div class="line-clamp-3 [overflow-wrap:anywhere]"><span class="mr-1 rounded bg-slate-200 px-1 py-px text-[11px] text-slate-700">모두 같음</span><span id="longmsg"></span></div><button class="text-[11px] text-accent-700 underline decoration-dotted underline-offset-2">전체 보기</button></td></tr>
+              <tr><td class="py-0.5 pr-2 font-mono [overflow-wrap:anywhere]">E1001</td><td class="py-0.5 pr-2 text-right tabular-nums font-semibold text-red-700">150</td><td class="py-0.5 text-slate-500">알 수 없음(메시지 상한)</td></tr>
+            </tbody>
+          </table>
+        </div></td></tr>
+    </tbody>
+  </table>
+  </div>
+</div>
+<p class="mt-2 max-w-4xl text-xs text-slate-500">좁은 폭에서는 코드 표가 상자 폭에 맞춰 칸을 나눈다(코드 45% · 건수 5.5rem · 메시지 나머지). 넓은 폭(①·②·③)에서는 내용 폭. 둘 다 띄어쓰기 없는 1,000자가 칸을 넘지 않는다 — 라이브에서 <code>scrollWidth ≤ clientWidth</code> 실측.</p>
+</section>
+
+<!-- ============ ⑥ 인쇄 ============ -->
+<section class="mb-10">
+<h2 class="mb-1 text-base font-semibold">⑥ 인쇄 보고서 — 단계 표, 실패 종류 줄 아래 한 줄 (A4 본문 폭 180mm)</h2>
+<p class="mb-3 max-w-4xl text-sm text-slate-600">자리는 spec R10이 정했다(A2 「실패 종류:」 줄과 같은 칸) — 다른 자리 안은 없다(인쇄는 접을 수 없고 표 아래 부록은 스텝과 떨어진다). 건수 많은 코드 <b>3개</b> + 「외 N가지」, 그 뒤 「값을 뽑지 못함」(네 갈래 합)·「그 밖의 값」(0건이면 생략). 메시지는 인쇄하지 않는다(길이·민감 — 화면·CSV·XLSX에서). 코드 글자는 인쇄에서 24자로 줄임(…). 기록 없음은 「실패 코드: 기록 없음」.</p>
+<div class="p-page">
+  <table>
+    <thead><tr><th class="p-l">스텝</th><th>요청</th><th>p95 ms</th><th>2xx</th><th>4xx</th><th>5xx</th><th class="p-l">상태</th></tr></thead>
+    <tbody>
+      <tr class="p-row--bad"><td class="p-l"><div class="p-name">2 주문 조회</div><div class="p-req">GET ${BASE_URL}/api/orders/{{orderId}}</div>
+        <div class="p-kinds">실패 종류: 본문 검사 실패 <b>196</b> · 상태 코드 400 이상 <b>12</b></div>
+        <div class="p-codes">실패 코드(<code>$.code</code>): <code>E1001</code> <b>150</b> · <code>E2002</code> <b>40</b> · <code>E3003</code> <b>6</b> · 값을 뽑지 못함 <b>12</b></div></td>
+        <td>588</td><td>58</td><td>576</td><td>12</td><td>0</td><td class="p-l"><span class="p-bad">오류 많음</span></td></tr>
+      <tr class="p-row--bad"><td class="p-l"><div class="p-name">3 상품 상세</div><div class="p-req">GET ${BASE_URL}/api/products/{{productId}}/detail</div>
+        <div class="p-kinds">실패 종류: 본문 검사 실패 <b>12,345,678</b> · 상태 코드 400 이상 <b>11,111,111</b> · …</div>
+        <div class="p-codes">실패 코드(<code>$.error.detail.code</code>): <code>ERR_AAAAAAAAAAAAAAAAAAA…</code> <b>12,345,678</b> · <code>E1042</code> <b>9,876,543</b> · <code>E1043</code> <b>5,432,100</b> 외 97가지 · 값을 뽑지 못함 <b>6,591,497</b> · 그 밖의 값 <b>1,234,567</b></div></td>
+        <td>98,765,432</td><td>≥ 60,000</td><td>53,086,531</td><td>11,111,111</td><td>0</td><td class="p-l"><span class="p-bad">오류 많음</span></td></tr>
+      <tr><td class="p-l"><div class="p-name">4 결제</div><div class="p-req">POST ${BASE_URL}/api/pay</div><div class="p-kinds">실패 종류: 요청 타임아웃 <b>20</b> · 상태 코드 검증 실패 <b>37</b></div></td>
+        <td>380</td><td>2,840</td><td>343</td><td>0</td><td>0</td><td class="p-l"></td></tr>
+    </tbody>
+  </table>
+</div>
+</section>
+
+<!-- ============ ⑦ CSV·XLSX ============ -->
+<section class="mb-10">
+<h2 class="mb-1 text-base font-semibold">⑦ 내보내기 — CSV 덧붙인 묶음 · XLSX <code>FailureFields</code> 시트 (같은 줄)</h2>
+<p class="mb-3 max-w-4xl text-sm text-slate-600">A2 실패 종류 묶음 뒤에 빈 줄 하나 + 새 묶음(<code>failure_fields</code> 키가 있는 스텝이 하나라도 있을 때만 — 옛 run·칸 없는 run은 바이트 그대로). 서버 값이 실제 코드 낱말(예: <code>not_json</code>)과 겹치지 않게 <b><code>kind</code> 열</b>로 줄 종류를 가른다: <code>code</code> · <code>no_body</code> · <code>not_json</code> · <code>missing</code> · <code>not_scalar</code> · <code>other</code> · <code>not_recorded</code>. 0건 갈래도 줄을 쓴다(기계가 읽는 파일 — 합 검산이 늘 된다). 서버 값은 <code>csv_text</code>(수식 머리 <code>'</code> 가드).</p>
+<pre class="csv">step_id,kind,code,code_truncated,count,message_state,message,message_truncated
+01J9ORDER,code,E1001,false,150,same,재고가 부족합니다,false
+01J9ORDER,code,E2002,false,40,varies,주문 user_4821의 결제 수단이 만료되었습니다,false
+01J9ORDER,code,E3003,false,6,no_message,,
+01J9ORDER,no_body,,,0,,,
+01J9ORDER,not_json,,,8,,,
+01J9ORDER,missing,,,4,,,
+01J9ORDER,not_scalar,,,0,,,
+01J9ORDER,other,,,0,,,
+01J9DETAIL,code,'=HYPERLINK(""x""),false,3,unknown,,
+01J9DETAIL,not_recorded,,,,,,</pre>
+<p class="mt-2 max-w-4xl text-xs text-slate-500"><code>message_state</code> = <code>same</code> · <code>varies</code>(message = 처음 받은 것; 처음 받은 것이 메시지 없음이면 빈 칸 + <code>varies_no_message</code>, 기록 못 함이면 <code>varies_unrecorded</code>) · <code>no_message</code> · <code>unknown</code>, 메시지 칸을 안 고른 스텝은 빈 칸. 코드 칸·메시지 칸 경로와 상한(K·L)은 XLSX 시트 머리 위 두 줄에만 싣는다(CSV는 한 묶음 한 머리). XLSX 시트는 같은 열 + 행 한도 가드(<code>failure_kinds_plan</code>과 같은 「… (잘림: 나머지 N줄)」).</p>
+</section>
+
+<!-- ============ 물어볼 것 ============ -->
+<section class="mb-10 max-w-4xl rounded-md border border-slate-300 bg-white p-4">
+<h2 class="mb-2 text-base font-semibold">물어볼 것</h2>
+<ol class="list-decimal space-y-1 pl-5 text-sm text-slate-700">
+  <li><b>안 A / 안 B</b> — 추천 B(접힌 줄에서 상위 코드가 보이고 누른 자리에서 열림).</li>
+  <li>펼친 표 처음 <b>10줄</b> + 「모두 보기」, 긴 값 <b>120자 넘으면 3줄</b> + 「전체 보기」, 인쇄 상위 <b>3개</b>, 인쇄 코드 <b>24자</b> 줄임 — 숫자 괜찮은지.</li>
+  <li>인쇄에 <b>메시지를 싣지 않음</b> — 화면·CSV·XLSX에만.</li>
+  <li>CSV는 0건 갈래도 줄을 씀(화면은 숨김).</li>
+</ol>
+</section>
+
+<script>
+// 극단값 글자 채우기(목업 파일을 작게 두려고 스크립트로).
+const A = "ERR_" + "A".repeat(996);
+document.getElementById("longcode").textContent = A;
+document.getElementById("longmsg").textContent = "메시지가띄어쓰기없이아주길게이어지는경우_" + "가".repeat(300);
+const rows = [
+  [A, "12,345,678", "same", "재고가 부족합니다"],
+  ["E1042", "9,876,543", "varies", "사용자 user_00000017 요청이 2026-12-21T10:42:17.112Z에 거절되었습니다"],
+  ["E1043", "5,432,100", "varies_none", ""],
+  ["E1044", "3,210,987", "varies_unrec", ""],
+  ["E1045", "2,000,001", "unknown", ""],
+  ["E1046", "1,234,567", "none", ""],
+  ["E1047", "987,654", "same", "잠시 후 다시 시도해 주세요"],
+  ["E1048", "876,543", "same", "세션이 만료되었습니다"],
+  ["E1049", "65,432", "same", "권한이 없습니다"],
+  ["E1050", "48,286", "same", "요청 형식이 올바르지 않습니다"],
+];
+const chip = (cls, t) => `<span class="mr-1.5 rounded ${cls} px-1 py-px text-[11px]">${t}</span>`;
+const SAME = chip("bg-slate-200 text-slate-700", "모두 같음");
+const VAR = chip("bg-amber-100 text-amber-800", "여러 가지");
+const tb = document.getElementById("xcodes");
+for (const [c, n, st, m] of rows) {
+  const tr = document.createElement("tr");
+  const td1 = document.createElement("td"); td1.className = "max-w-[24rem] py-0.5 pr-6 font-mono [overflow-wrap:anywhere]";
+  if (c.length > 120) {
+    const d = document.createElement("div"); d.className = "line-clamp-3 [overflow-wrap:anywhere]"; d.textContent = c; td1.append(d);
+    td1.insertAdjacentHTML("beforeend", '<span class="whitespace-nowrap rounded bg-amber-100 px-1 py-px font-sans text-[11px] text-amber-800">앞 1,000자</span> <button class="font-sans text-[11px] text-accent-700 underline decoration-dotted underline-offset-2">전체 보기</button>');
+  } else td1.textContent = c;
+  const td2 = document.createElement("td"); td2.className = "py-0.5 pr-6 text-right tabular-nums font-semibold text-red-700"; td2.textContent = n;
+  const td3 = document.createElement("td"); td3.className = "max-w-[36rem] py-0.5 [overflow-wrap:anywhere]";
+  if (st === "same") td3.innerHTML = SAME + m;
+  else if (st === "varies") td3.innerHTML = VAR + '<span class="text-slate-500">처음 받은 것:</span> ' + m;
+  else if (st === "varies_none") td3.innerHTML = VAR + '<span class="text-slate-500">처음 받은 것: 메시지 없음</span>';
+  else if (st === "varies_unrec") td3.innerHTML = VAR + '<span class="text-slate-500">처음 받은 것: 기록 못 함(메시지 상한)</span>';
+  else if (st === "unknown") td3.innerHTML = '<span class="text-slate-500">알 수 없음(메시지 상한)</span> <span class="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-300 text-[10px] text-slate-500">?</span>';
+  else td3.innerHTML = '<span class="text-slate-500">메시지 없음</span>';
+  tr.append(td1, td2, td3); tb.append(tr);
+}
+</script>
+</body></html>
