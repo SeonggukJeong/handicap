@@ -254,7 +254,7 @@
 - **항목** (각 줄 끝 = 빠졌음을 확인한 명령, 2026-11-24 master `467a1033`):
   1. ~~**응답 본문 검사**~~ ✅ **조각 A1 완료(2026-12-19, `0fe20286`..`7816c810`, §B142 — `assert`의 `body:` 줄·에디터·미리 실행·모니터·옛 부하기 막기). A2 실패 종류 기록(§B143)·A3 응답 글자 인코딩(§B144)도 끝. 조각 B1 실패 응답 칸 기록(2026-12-20, `1bdde080`..`cf80fee4`, §B145, ADR-0072) 끝 — 남은 것: B2 에디터·B3 보여 주기(spec `2026-12-20-body-check-b-design.md`), 셋이 끝나기 전 릴리즈 안 함.** — 「본문에 X가 있어야 통과」(LR `web_reg_find`, JMeter Response Assertion, k6 `check`, Gatling `check`). 검사는 상태 코드뿐이라 200으로 오류 화면을 주는 서버는 성공으로 센다. `grep -n 'pub enum Assertion' -A 3 crates/engine/src/scenario.rs`(변형 `Status` 하나).
   2. **여러 스텝을 묶은 트랜잭션 시간** — 「로그인 전체」「결제 전체」(LR `lr_start/end_transaction`, JMeter Transaction Controller, Gatling `group`). 묶음 시간은 Parallel에만 있다. `grep -n 'pub enum Step' -A 6 crates/engine/src/scenario.rs`(Http·Loop·If·Parallel).
-  3. **한 run에 여러 시나리오를 비율로 섞기** — 「조회 70%·주문 20%·관리 10%」(LR 시나리오 그룹, JMeter 스레드 그룹 여럿, k6 `scenarios`). run은 시나리오 하나. `grep -n 'pub struct CreateRunRequest' -A 8 crates/controller/src/api/runs.rs`(`scenario_id` 하나). §A13-e(페르소나 믹스)와 같은 것 — 착수 때 합친다. **사용자가 가장 가치 있다고 본 항목.**
+  3. **(순서 — 사용자 결정 2026-12-22: 「비율 선택」 스텝(시나리오 하나 안에서 갈래를 비율로 고르는 노드)을 먼저 만들고, 이 항목은 그 뒤. 시나리오들이 함께 쓰는 준비 스텝은 한 번만 실행해 나눠 주는 설계로)** **한 run에 여러 시나리오를 비율로 섞기** — 「조회 70%·주문 20%·관리 10%」(LR 시나리오 그룹, JMeter 스레드 그룹 여럿, k6 `scenarios`). run은 시나리오 하나. `grep -n 'pub struct CreateRunRequest' -A 8 crates/controller/src/api/runs.rs`(`scenario_id` 하나). §A13-e(페르소나 믹스)와 같은 것 — 착수 때 합친다. **사용자가 가장 가치 있다고 본 항목.**
   4. **전송량(바이트/초) 지표·그래프** (LR Throughput, JMeter Received/Sent KB/sec). 바이트를 세지 않는다. `grep -rn 'bytes_received\|bytes_sent' crates/proto crates/engine/src` → 0건.
   5. **파일 업로드(multipart)** (넷 다 지원). `grep -n 'pub enum Body' -A 5 crates/engine/src/scenario.rs`(Json·Form·Raw).
   6. **TLS·프록시 설정** — 자체 서명 인증서 허용·클라이언트 인증서·프록시 지정(넷 다 지원). `grep -rn 'danger_accept_invalid\|add_root_certificate\|Identity::\|Proxy::' crates/` → 0건. reqwest 기본값으로 `HTTPS_PROXY` 환경 변수를 따르는지는 미확인.
@@ -3911,3 +3911,12 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
   - 같은 이름 「전체 보기」 단추들이 어느 줄인지 접근 이름에 없음(nit) — 화면 읽기 사용자 신호가 오면 `aria-label`에 코드.
   - 20자리 건수(64비트 최대)는 38 mm 칸에서 건수만으로 넘침 — 현실 값 아님.
   - prettier만 바뀐 두 파일(`ui/src/components/report/CLAUDE.md`·`stairPointLabels.test.ts` — master 사본이 이미 `prettier --check` 실패).
+
+### B148. 준비 스텝을 몇 번 실행할지 미리 골라 두기 (setup-share-auto, 2026-12-22, 코드 `7863b884`, 사용자 요청 소형 수정, ADR-0070) 판단·연기
+- **(1) 판단(틀렸을 때 비용 + 해소)**
+  - 새 스케줄에도 같은 규칙을 적용(사용자에게는 실행 창으로만 설명했음 — 같은 칸이라 두 화면이 다르면 헷갈림). 해소: `ScheduleForm`의 `setupAuto`를 null로.
+  - 본 스텝이 없는 시나리오는 고르지 않음 — 준비 요청이 곧 보내는 전부라 줄이면 부하가 사라진다.
+  - 행이 적어도 데이터셋 방식이 `unique`이거나, 반복마다 행을 바꾸는 값을 본 스텝도 쓰면 고르지 않음 — 「데이터 한 행에 한 번씩」은 행을 고정해 본 스텝이 보내는 데이터를 바꾼다. 비용: 이때는 예전처럼 같은 계정으로 여러 번 로그인할 수 있다(직접 고르면 됨).
+  - 풀 모드에서도 똑같이 고름 — 준비 요청이 컨트롤러 PC에서 나가므로 받은 값을 IP에 묶는 서버에서는 본 요청이 실패할 수 있다. 고른 줄 아래에 그 안내가 이미 보인다. 해소: 풀 모드면 고르지 않기.
+  - 토큰이 run 도중 만료되면 다시 받지 않는 것(ADR-0070)은 그대로라, 긴 run에서는 「딱 한 번만」이 기본이 되면서 더 자주 드러날 수 있다. 해소: 토큰 갱신(ADR-0070 후보).
+- **(2) 릴리즈 노트 줄**: 「새 실행 창에서 준비 스텝이 모두 같은 값을 쓰면 「딱 한 번만」, 연결한 데이터 행이 슬롯보다 적으면 「데이터 한 행에 한 번씩」이 미리 골라져 있습니다. 저장된 프리셋·스케줄·다시 실행은 그대로입니다.」 — §B140 (5)와 함께.
