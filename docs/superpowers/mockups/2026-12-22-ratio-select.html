@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>비율 선택 스텝 목업</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8fafc;color:#0f172a;font:14px/1.5 ui-sans-serif,system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 48px}h1{font-size:18px;margin:0 0 2px}.sub{color:#475569;margin:0 0 14px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}.tabs button{border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer}
+.tabs button[aria-pressed=true]{background:#4f46e5;border-color:#4f46e5;color:#fff;font-weight:600}
+.about{background:#eef2ff;border:1px solid #c7d2fe;border-radius:8px;padding:9px 12px;margin-bottom:14px}
+.cols{display:grid;grid-template-columns:330px minmax(0,1fr);gap:16px;align-items:start}@media(max-width:860px){.cols{grid-template-columns:minmax(0,1fr)}}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:12px}
+.lab{font-size:11px;color:#64748b;margin:0 0 6px 2px}.node{border:2px solid #6366f1;border-radius:6px;padding:9px}
+.node>b{display:block;margin-bottom:6px}.flow{border-left:2px solid #c7d2fe;margin:10px 0 0 4px;padding-left:9px}
+.fh{display:flex;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;color:#3730a3;margin-bottom:4px}
+.st{display:flex;gap:8px;align-items:center;border:1px solid #e2e8f0;border-radius:5px;padding:5px 7px;margin-top:4px}.st div{min-width:0}.st small{display:block;color:#64748b;font:11px ui-monospace,Menlo,monospace}
+.m{flex:none;font-size:11px;font-weight:700;border-radius:4px;padding:2px 6px;background:#d1fae5;color:#065f46}.m.POST{background:#dbeafe;color:#1d4ed8}
+h2{font-size:14px;margin:0 0 4px}.hint{color:#475569;font-size:13px;margin:0 0 10px}section+section{border-top:1px solid #e2e8f0;margin-top:18px;padding-top:16px}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:600px}th{font-size:12px;font-weight:500;color:#475569;text-align:right;padding:4px 8px;border-bottom:1px solid #e2e8f0;white-space:nowrap}th:first-child,td:first-child{text-align:left;padding-left:0}
+td{padding:7px 8px;border-bottom:1px solid #f1f5f9;text-align:right;font-variant-numeric:tabular-nums;vertical-align:top}
+td input{width:104px;border:1px solid #94a3b8;border-radius:6px;padding:5px 8px;font:inherit;text-align:right}input:focus,button:focus-visible{outline:2px solid #6366f1;outline-offset:1px}
+.nm{display:block;font-weight:600;margin-bottom:3px}.u{font:12.5px ui-monospace,Menlo,monospace}.note{display:block;font-size:12px;color:#475569}.link{border:0;background:none;color:#4338ca;text-decoration:underline;font:inherit;font-size:12px;cursor:pointer;padding:0}
+.big{font-weight:700}.off{color:#b45309;font-weight:700}.ok{color:#047857;font-weight:600}
+.msg{border-radius:6px;padding:9px 12px;margin-top:12px;border:1px solid #a7f3d0;background:#ecfdf5}.msg.w{border-color:#fcd34d;background:#fffbeb}.msg button.act{margin-top:8px;border:1px solid #94a3b8;background:#fff;border-radius:6px;padding:5px 10px;font:inherit;cursor:pointer}
+.bar{display:grid;grid-template-columns:minmax(0,1fr) 170px 58px;gap:10px;align-items:center;margin-top:7px}.bar i{display:block;height:10px;border-radius:5px;background:#6366f1}.bar span:nth-child(2){background:#eef2ff;border-radius:5px}.bar b{text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:520px){.bar{grid-template-columns:minmax(0,1fr) 80px 52px}}
+</style></head><body><div class="wrap">
+<h1>「비율 선택」 스텝 목업</h1><p class="sub">목표 숫자를 바꿔 보세요. 계산이 바로 따라옵니다.</p>
+<div class="tabs" id="tabs"></div><div class="about" id="about"></div>
+<div class="cols"><div class="card" id="left"></div><div class="card" id="right"></div></div></div>
+<script>
+const s=(name,m,url)=>({name,m,url});
+const L=s("상품 목록","GET","/products"),D=s("상품 상세","GET","/products/{{id}}"),O=s("주문하기","POST","/orders");
+const mk=()=>[
+ {t:"① 요청끼리 관계없을 때",about:"가장 간단한 경우입니다. URL마다 흐름을 하나씩 만들고, 목표 숫자를 그대로 적습니다.",
+  flows:[["상품 목록",[L]],["공지 조회",[s("공지","GET","/notices")]],["검색",[s("검색","GET","/search?q={{word}}")]]],in:[70,20,10]},
+ {t:"② 앞 요청의 결과가 필요할 때",about:"주문하려면 먼저 상품을 봐야 하는 경우입니다. 그래도 URL별 목표 숫자만 적으면 됩니다. 각 흐름을 얼마나 실행할지는 Handicap이 계산합니다. % 대신 건수를 적어도 됩니다.",
+  flows:[["목록만 보고 나감",[L]],["상세까지 봄",[L,D]],["주문까지 함",[L,D,O]]],in:[45000,40000,15000]},
+ {t:"③ 목표대로 만들 수 없을 때",about:"지금 흐름으로는 목표 비율을 만들 수 없는 경우입니다. 실행하기 전에 이유와 해결 방법을 보여 줍니다.",
+  flows:[["목록만 보고 나감",[L]],["상세까지 봄",[L,D]],["주문까지 함",[L,D,O]]],in:[20,70,10]},
+ {t:"④ 비슷한 URL이 여러 개일 때",about:"끝에 / 가 붙은 것과 변수 이름만 다른 것은 자동으로 합칩니다. ? 뒤에 적은 글자가 다르면 다른 기능일 수 있어 나눠 보여 주고, 같은 기능이면 직접 합칠 수 있습니다.",
+  flows:[["웹에서 목록",[L]],["앱에서 목록",[s("상품 목록(앱)","GET","/products/")]],["회원 조회",[s("회원 조회","GET","/api?cmd=member")]],["포인트 조회",[s("포인트 조회","GET","/api?cmd=point")]]],in:[60,25,15]}];
+let T=mk(),cur=1;
+const esc=x=>x.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function parts(st){let [p,q=""]=st.url.split("?");p=p.replace(/\{\{.*?\}\}/g,"{값}").replace(/(.)\/+$/,"$1");
+  q=q.split("&").filter(x=>x&&!x.includes("{{")).sort().join("&");return{base:st.m+" "+p,q}}
+function rows(tab){const map=new Map();tab.flows.forEach(([,steps],f)=>steps.forEach(st=>{const{base,q}=parts(st);const k=(tab.merged||{})[base]?base:base+(q?"?"+q:"");
+  if(!map.has(k))map.set(k,{k,base,m:st.m,cnt:tab.flows.map(()=>0),urls:new Set(),names:new Set()});const r=map.get(k);r.cnt[f]++;r.urls.add(st.url);r.names.add(st.name)}));return[...map.values()]}
+function solve(R,t){const n=R[0].cnt.length,x=Array(n).fill(1);for(let it=0;it<20000;it++){let mv=0;for(let j=0;j<n;j++){let a=0,b=0;R.forEach((r,i)=>{if(t[i]==null)return;let v=t[i];for(let k=0;k<n;k++)if(k!==j)v-=r.cnt[k]*x[k];a+=r.cnt[j]*v;b+=r.cnt[j]**2});const nx=b?Math.max(0,a/b):0;mv=Math.max(mv,Math.abs(nx-x[j]));x[j]=nx}if(mv<1e-10)break}const g={};x.forEach((v,k)=>{const q=R.map(r=>r.cnt[k]).join();(g[q]??=[]).push(k)});Object.values(g).forEach(ks=>{const m=ks.reduce((a,k)=>a+x[k],0)/ks.length;ks.forEach(k=>x[k]=m)});return x}
+const nms=r=>{const a=[...r.names];return esc(a.slice(0,2).join(", "))+(a.length>2?` 외 ${a.length-2}개`:"")};
+const pc=v=>v.toFixed(1)+"%";
+function calc(tab){const R=rows(tab);const raw=R.map((_,i)=>tab.in[i]==null||tab.in[i]===""?null:Math.max(0,Number(tab.in[i])||0));const sum=raw.reduce((a,b)=>a+(b||0),0);
+  const t=raw.map(v=>v==null?null:sum?v/sum*100:0),x=solve(R,t),out=R.map(r=>r.cnt.reduce((a,c,k)=>a+c*x[k],0)),os=out.reduce((a,b)=>a+b,0),xs=x.reduce((a,b)=>a+b,0);
+  return{R,t,sum,out:out.map(v=>os?v/os*100:0),x:x.map(v=>xs?v/xs*100:0)}}
+function draw(keep){const tab=T[cur],c=calc(tab);
+ tabs.innerHTML=T.map((x,i)=>`<button aria-pressed="${i===cur}" onclick="cur=${i};draw()">${x.t}</button>`).join("");about.textContent=tab.about;
+ left.innerHTML=`<p class="lab">본 스텝 — 반복 실행</p><div class="node"><b>비율 선택</b><span class="note">한 번 반복할 때 아래 흐름 중 하나만 실행합니다.</span>${tab.flows.map(([n,st],f)=>`<div class="flow"><div class="fh"><span>${n}</span><span data-x="${f}"></span></div>${st.map(q=>`<div class="st"><span class="m ${q.m}">${q.m}</span><div>${q.name}<small>${esc(q.url)}</small></div></div>`).join("")}</div>`).join("")}</div>`;
+ right.innerHTML=`<section><h2>URL별 목표 비율</h2><p class="hint">흐름에 있는 URL이 자동으로 나옵니다. 건수로 적어도 되고 %로 적어도 됩니다.</p><div class="tw"><table><thead><tr><th>요청</th><th>목표 입력</th><th>목표 비율</th><th>예상 비율</th><th>차이</th></tr></thead><tbody>${c.R.map((r,i)=>{const o=c.R.filter(z=>z.base===r.base).length>1,mg=(tab.merged||{})[r.base];
+  return`<tr><td><b class="nm">${nms(r)}</b><span class="m ${r.m}">${r.m}</span> <span class="u">${esc(r.k.slice(r.m.length+1))}</span>${r.urls.size>1?`<span class="note">${[...r.urls].map(esc).join(" , ")} 를 합침</span>`:""}${o?`<span class="note">? 뒤가 다른 요청이 있습니다. <button class="link" onclick="mrg('${r.base}',1)">하나로 합치기</button></span>`:""}${mg?`<button class="link" onclick="mrg('${r.base}',0)">다시 나누기</button>`:""}</td><td><input inputmode="decimal" aria-label="${nms(r)} 목표 입력" value="${tab.in[i]??""}" oninput="T[cur].in[${i}]=this.value.replace(/[,%\\s]/g,'');upd()"></td><td data-t="${i}"></td><td class="big" data-o="${i}"></td><td data-d="${i}"></td></tr>`}).join("")}</tbody></table></div><div id="msg"></div></section>
+ <section><h2>흐름을 실행할 비율</h2><p class="hint">위 비율이 나오도록 자동으로 계산한 값입니다. 직접 적지 않아도 됩니다.</p>${tab.flows.map(([n],f)=>`<div class="bar"><span>${n}</span><span><i data-w="${f}"></i></span><b data-x="${f}"></b></div>`).join("")}</section>`;upd()}
+function upd(){const tab=T[cur],c=calc(tab),q=(a,i)=>document.querySelectorAll(`[data-${a}="${i}"]`);let bad=false;
+ c.R.forEach((r,i)=>{const d=c.t[i]==null?null:c.out[i]-c.t[i],off=d!=null&&Math.abs(d)>=.05;if(off)bad=true;q("t",i)[0].textContent=c.t[i]==null?"–":pc(c.t[i]);q("o",i)[0].textContent=pc(c.out[i]);q("d",i)[0].innerHTML=d==null?"–":off?`<span class="off">${d>0?"+":"−"}${Math.abs(d).toFixed(1)}%p</span>`:`<span class="ok">같음</span>`});
+ c.x.forEach((v,f)=>{q("x",f).forEach(e=>e.textContent=pc(v));q("w",f)[0].style.width=v+"%"});
+ let h;if(!c.sum)h=`<div class="msg w">목표 숫자를 적어 주세요.</div>`;else if(!bad)h=`<div class="msg">목표 비율과 똑같이 나갑니다.</div>`;else{let why="지금 있는 흐름으로는 목표 비율을 똑같이 만들 수 없습니다. 가장 가까운 비율로 계산했습니다.",act="";
+  outer:for(let i=0;i<c.R.length;i++)for(let j=0;j<c.R.length;j++)if(i!==j&&c.t[i]!=null&&c.t[j]!=null&&c.t[i]>c.t[j]+1e-9&&c.R[i].cnt.every((v,k)=>v<=c.R[j].cnt[k])){const nm=z=>tab.flows.flatMap(f=>f[1]).find(st=>c.R[z].urls.has(st.url)).name;
+   why=`<b>목표 비율을 똑같이 만들 수 없습니다.</b> 「${nm(i)}」를 보내는 흐름은 모두 「${nm(j)}」도 보냅니다. 그래서 「${nm(i)}」를 「${nm(j)}」보다 많이 보낼 수 없습니다. 지금은 가장 가까운 비율로 계산했습니다.`;act=`<br><button class="act" onclick="addf(${i})">「${nm(i)}」만 보내는 흐름 추가</button><span class="note">추가하면 그 요청에 필요한 값(상품 ID 등)은 데이터셋이나 변수에서 받아야 합니다.</span>`;break outer}
+  h=`<div class="msg w">${why}${act}</div>`}msg.innerHTML=h}
+function addf(i){const tab=T[cur],r=calc(tab).R[i],st=tab.flows.flatMap(f=>f[1]).find(z=>r.urls.has(z.url));tab.flows.push([st.name+"만 봄",[st]]);draw()}
+function mrg(b,on){const tab=T[cur],o=rows(tab),old=o.map((r,i)=>[r,tab.in[i]]);tab.merged={...tab.merged,[b]:on};tab.split??={};const now=rows(tab);
+ if(on)tab.split[b]=old.filter(([r])=>r.base===b).map(([r,v])=>[r.k,v]);
+ tab.in=now.map(r=>r.base===b?(on?old.filter(([z])=>z.base===b).reduce((a,[,v])=>a+(Number(v)||0),0):(tab.split[b]||[]).find(([k])=>k===r.k)?.[1]??""):old.find(([z])=>z.k===r.k)?.[1]);draw()}
+draw();
+</script></body></html>

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>요청별로 양을 다르게 보내기 목업</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8fafc;color:#0f172a;font:14px/1.5 ui-sans-serif,system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+.wrap{max-width:1100px;margin:0 auto;padding:22px 16px 48px}h1{font-size:19px;margin:0 0 2px}.sub{color:#475569;margin:0 0 16px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin-bottom:16px}h2{font-size:15px;margin:0}
+.top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:center;margin-bottom:8px}
+.seg{display:flex;gap:6px;align-items:center}.seg button{border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:5px 11px;font:inherit;cursor:pointer}.seg button[aria-pressed=true]{background:#4f46e5;border-color:#4f46e5;color:#fff;font-weight:600}
+svg{display:block;width:100%;height:auto;touch-action:none}svg text{font:12px ui-sans-serif,system-ui,sans-serif;fill:#475569}
+input[type=range]{display:block;width:calc(94.42% + 16px);accent-color:#4f46e5;margin:6px 0 0 calc(4.42% - 8px)}
+.now{display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;margin:10px 0 10px}.now b{font-size:20px}
+.bar{display:flex;gap:2px;height:26px}.bar i{display:block;border-radius:4px;min-width:0}
+.lg{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:10px}@media(max-width:700px){.lg{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.k{display:flex;gap:8px}.k s{flex:none;width:12px;height:12px;border-radius:3px;margin-top:5px}.k b{font-size:18px;font-variant-numeric:tabular-nums}.k span{display:block;color:#475569;font-size:13px}
+.hint{color:#475569;margin:2px 0 10px}.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:680px}th,td{padding:7px 6px;border-bottom:1px solid #f1f5f9;text-align:right;font-variant-numeric:tabular-nums}th:first-child,td:first-child{text-align:left;padding-left:0;min-width:150px}th{font-weight:600;border-bottom-color:#cbd5e1}
+td input{width:76px;border:1px solid #94a3b8;border-radius:6px;padding:5px 8px;font:inherit;text-align:right}input:focus-visible,button:focus-visible{outline:2px solid #6366f1;outline-offset:1px}
+td s{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:7px}tr.sum td{font-weight:700;border-bottom:0}th small{display:block;font-weight:400;color:#475569}
+.seg{flex-wrap:wrap}.seg span{color:#475569}th input{border:1px solid #cbd5e1;border-radius:6px;padding:4px 6px;font:inherit;text-align:right}th .nm{width:100px;font-weight:600}th .mi{width:46px;font-weight:400}th small{margin-top:4px}.x{border:0;background:none;color:#64748b;cursor:pointer;font:inherit;padding:0 2px}
+tr.tot td{background:#eef2ff;font-weight:600}tr.sum td{color:#475569;font-weight:400}.add{border:1px dashed #94a3b8;background:#fff;border-radius:6px;padding:6px 12px;font:inherit;cursor:pointer;margin-top:10px}
+.flows{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:10px}@media(max-width:700px){.flows{grid-template-columns:repeat(2,minmax(0,1fr))}}.fl{border:1px solid #e2e8f0;border-radius:6px;padding:8px 10px}.fl b{display:block;font-size:13px;margin-bottom:4px}.fl div{border:1px solid #e2e8f0;border-radius:5px;padding:3px 8px;margin-top:3px;font-size:13px}.fl em{display:block;text-align:center;font-style:normal;color:#64748b;font-size:11px;line-height:1;margin-top:3px}
+label.ck{display:flex;gap:8px;align-items:center;cursor:pointer;margin-top:10px}.warn{border:1px solid #fcd34d;background:#fffbeb;border-radius:6px;padding:10px 12px;margin-top:12px}.warn button{display:block;margin-top:8px;border:1px solid #94a3b8;background:#fff;border-radius:6px;padding:5px 10px;font:inherit;cursor:pointer}.ok{border:1px solid #a7f3d0;background:#ecfdf5;border-radius:6px;padding:10px 12px;margin-top:12px}
+</style></head><body><div class="wrap">
+<h1>요청별로 양을 다르게 보내기</h1><p class="sub">목업입니다. 숫자는 모두 예시이고, 바꾸면 그림이 바로 따라옵니다.</p>
+<div class="seg" id="ex" style="margin-bottom:14px"></div>
+<div class="card"><div class="top"><h2>초당 요청 수</h2><div class="seg" id="seg"></div></div><div id="ch"></div>
+<input type="range" id="sl" min="0" step="0.05" aria-label="볼 시점(분)"><div class="now" id="now"></div><div class="bar" id="bar" aria-hidden="true"></div><div class="lg" id="lg"></div></div>
+<div class="card"><div class="top"><h2>얼마나 보낼지 적기</h2><div class="seg" id="md"></div></div><p class="hint" id="hint"></p><div class="tw"><table id="tb"></table></div><button class="add" onclick="addP()">+ 시점 추가</button><div id="msg"></div></div>
+<div class="card"><h2>시나리오에 만들어 둔 흐름</h2><p class="hint" style="margin-bottom:0">흐름은 시나리오 편집 화면에서 만듭니다. 순서가 필요 없는 요청은 하나씩 따로 둡니다.</p><div class="flows" id="fl"></div><label class="ck"><input type="checkbox" id="ck"> 구매하기 전에 배당률 조회가 꼭 필요한 경우로 바꿔 보기</label></div>
+</div><script>
+const C=["#257de0","#f47230","#00b894","#f2a600"],N=["경주 목록","배당률 조회","구매하기","구매 내역 조회"],W=1040,H=300,l=46,r=12,t=26,b=30,$=i=>document.getElementById(i),K=[0,1,2,3];
+const EX={flat:{n:"평소 비율 (시점 1개)",mode:"pct",R:1,P:[{n:"처음부터 끝까지",m:0,t:500,w:[45,40,5,10]}]},surge:{n:"마감에 급증 (시점 5개)",mode:"abs",R:2,P:[["발매 시작",0,[40,40,5,5]],["마감 5분 전",5,[40,60,20,10]],["마감 1분 전",9,[40,100,150,40]],["마감",10,[40,120,300,80]],["마감 1분 뒤",11,[40,30,0,60]]].map(([n,m,w])=>({n,m,w,t:w.reduce((a,c)=>a+c,0)}))}};
+let P,R,mode,exk,at=0,need=false;const sum=a=>a.reduce((x,y)=>x+y,0),abs=p=>{const q=sum(p.w);return p.w.map(v=>q?p.t*v/q:0)},f1=v=>String(+v.toFixed(1)),len=()=>P.length<2?10:P[P.length-1].m;
+const num=v=>Math.max(0,Number(String(v).replace(/[,%\s]/g,""))||0),esc=x=>String(x).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function load(k){exk=k;const e=EX[k];P=JSON.parse(JSON.stringify(e.P));R=e.R;mode=e.mode;at=k==="surge"?9.5:5;all()}
+function all(){$("ex").innerHTML="<span>예시</span>"+Object.keys(EX).map(k=>`<button aria-pressed="${k===exk}" onclick="load('${k}')">${EX[k].n}</button>`).join("");
+ $("seg").innerHTML="<span>반복</span>"+[1,2,3].map(q=>`<button aria-pressed="${q===R}" onclick="R=${q};all()">${q}번</button>`).join("");
+ $("md").innerHTML=[["pct","전체 RPS와 비율로"],["abs","요청별 횟수로"]].map(([k,n])=>`<button aria-pressed="${k===mode}" onclick="setM('${k}')">${n}</button>`).join("");
+ $("hint").textContent=(mode==="pct"?"시점마다 전체 RPS를 적고, 요청별로 비율을 나눕니다. 비율 칸에는 %나 건수 중 편한 것을 적으세요.":"시점마다 요청별로 초당 몇 번 보낼지 적습니다.")+(P.length>1?" 시점과 시점 사이는 조금씩 늘거나 줄어듭니다.":" 시점이 하나면 처음부터 끝까지 그대로 나갑니다.");table();draw()}
+function setM(k){if(k===mode)return;P.forEach(p=>{const a=abs(p),q=sum(a);p.w=k==="abs"?a:a.map(v=>q?v/q*100:0);if(k==="abs")p.t=q});mode=k;all()}
+function table(){const pc=mode==="pct";$("tb").innerHTML=`<thead><tr><th>요청</th>${P.map((p,j)=>`<th><input class="nm" aria-label="${j+1}번째 시점 이름" value="${esc(p.n)}" onchange="P[${j}].n=this.value;draw()"><small>${P.length>1?`<input class="mi" inputmode="decimal" aria-label="${j+1}번째 시점 분" value="${p.m}" onchange="P[${j}].m=num(this.value);P.sort((a,b)=>a.m-b.m);all()">분 <button class="x" aria-label="${esc(p.n)} 지우기" onclick="P.splice(${j},1);all()">×</button>`:"&nbsp;"}</small></th>`).join("")}</tr></thead><tbody>${pc?`<tr class="tot"><td>전체 RPS</td>${P.map((p,j)=>`<td><input inputmode="decimal" aria-label="전체 RPS ${esc(p.n)}" value="${f1(p.t)}" data-t="${j}"></td>`).join("")}</tr>`:""}${N.map((n,k)=>`<tr><td><s style="background:${C[k]}"></s>${n}</td>${P.map((p,j)=>`<td><input inputmode="decimal" aria-label="${n} ${esc(p.n)}" value="${f1(p.w[k])}" data-k="${k}" data-j="${j}"><small class="c" id="c${k}_${j}" style="display:block;color:#475569"></small></td>`).join("")}</tr>`).join("")}<tr class="sum"><td>합계</td>${P.map((_,j)=>`<td id="s${j}"></td>`).join("")}</tr></tbody>`}
+$("tb").oninput=e=>{const d=e.target.dataset;if(d.t!==undefined)P[d.t].t=num(e.target.value);else if(d.k!==undefined){P[d.j].w[d.k]=num(e.target.value);if(mode==="abs")P[d.j].t=sum(P[d.j].w)}else return;draw()};
+function addP(){const q=P[P.length-1];P.push({...JSON.parse(JSON.stringify(q)),n:"새 시점",m:q.m+5});all()}
+function series(){const L=len(),o=[];for(let i=0;i<R;i++){if(P.length<2){o.push({m:i*L,v:abs(P[0])},{m:(i+1)*L,v:abs(P[0])});continue}if(P[0].m>0)o.push({m:i*L,v:abs(P[0])});P.forEach(p=>o.push({m:i*L+p.m,v:abs(p)}))}return o}
+const val=m=>{const T=series();let j=T.findIndex((q,i)=>i<T.length-1&&m<=T[i+1].m+1e-9);if(j<0)j=T.length-2;const a=T[j],c=T[j+1],f=c.m>a.m?(m-a.m)/(c.m-a.m):1;return K.map(k=>a.v[k]+(c.v[k]-a.v[k])*f)};
+function nice(m){const e=10**Math.floor(Math.log10(m||1));return[1,2,2.5,5,10].map(q=>q*e).find(q=>q>=m)||10*e}
+function draw(){const L=len(),T=series(),mx0=Math.max(1,...T.map(q=>sum(q.v))),st=nice(mx0/4),mx=Math.ceil(mx0/st)*st,X=m=>l+(W-l-r)*m/(L*R||1),Y=v=>H-b-(H-t-b)*v/mx;let s="";
+ for(let v=0;v<=mx+1e-9;v+=st)s+=`<line x1="${l}" x2="${W-r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e2e8f0"/><text x="${l-8}" y="${Y(v)+4}" text-anchor="end">${+v.toFixed(1)}</text>`;
+ let base=T.map(()=>0);K.forEach(k=>{const up=T.map((q,i)=>base[i]+q.v[k]);s+=`<path d="M${T.map((q,i)=>X(q.m)+","+Y(up[i])).join("L")}L${T.map((q,i)=>X(q.m)+","+Y(base[i])).reverse().join("L")}Z" fill="${C[k]}" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>`;base=up});
+ if(P.length>1){const q=P.reduce((a,p)=>p.t>a.t?p:a);for(let i=0;i<R;i++){const x=X(i*L+q.m);s+=`<line x1="${x}" x2="${x}" y1="${t-6}" y2="${H-b}" stroke="#0f172a" stroke-dasharray="4 4"/><text x="${x}" y="${t-12}" text-anchor="${x>W-60?"end":x<l+60?"start":"middle"}" style="fill:#0f172a;font-weight:600">${esc(q.n)}</text>`}}
+ const g=nice(L*R/8);for(let m=0;m<=L*R+1e-9;m+=g)s+=`<text x="${X(m)}" y="${H-9}" text-anchor="${m?X(m)>W-24?"end":"middle":"start"}">${+m.toFixed(1)}분</text>`;
+ $("ch").innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="시간에 따른 요청별 초당 요청 수">${s}<g id="cur"></g></svg>`;const sv=$("ch").firstChild;sv.onpointermove=sv.onpointerdown=e=>{const q=sv.getBoundingClientRect();at=Math.max(0,Math.min(L*R,((e.clientX-q.left)/q.width*W-l)/(W-l-r)*L*R));$("sl").value=at;now()};
+ $("sl").max=L*R;at=Math.min(at,L*R);$("sl").value=at;draw.X=X;now();
+ P.forEach((p,j)=>{const a=abs(p),q=sum(a);K.forEach(k=>$("c"+k+"_"+j).textContent=mode==="pct"?`초당 ${f1(a[k])}번`:q?`${Math.round(a[k]/q*100)}%`:"–");$("s"+j).textContent=mode==="pct"?(Math.abs(sum(p.w)-100)<.05?"100%":`${f1(sum(p.w))} → 100%로 맞춤`):`초당 ${f1(q)}번`});flows()}
+function now(){const v=val(at),s=sum(v),x=draw.X(at),L=len();$("cur").innerHTML=`<line x1="${x}" x2="${x}" y1="${t}" y2="${H-b}" stroke="#4f46e5" stroke-width="2"/>`;const i=Math.min(Math.floor(at/L),R-1),sec=Math.round((at-i*L)*60);
+ $("now").innerHTML=`<b>${R>1?i+1+"번째 반복 · ":""}${Math.floor(sec/60)}분${sec%60?" "+sec%60+"초":""}</b><span>전체 ${Math.round(s)} RPS</span>`;$("bar").innerHTML=v.map((q,k)=>q>0?`<i style="flex:${q} 0 0;background:${C[k]}"></i>`:"").join("");
+ $("lg").innerHTML=v.map((q,k)=>`<div class="k"><s style="background:${C[k]}"></s><div><span>${N[k]}</span><b>${s?Math.round(q/s*100):0}%</b><span>초당 ${Math.round(q)}번</span></div></div>`).join("")}
+function flows(){$("fl").innerHTML=[["목록 보기",[0]],["배당률 보기",[1]],["구매",need?[1,2]:[2]],["구매 내역 보기",[3]]].map(([n,q])=>`<div class="fl"><b>${n}</b>${q.map(k=>`<div>${N[k]}</div>`).join("<em>↓</em>")}</div>`).join("");
+ const bad=need?P.filter(p=>{const a=abs(p);return a[2]>a[1]+.05}):[];$("msg").innerHTML=!need?"":bad.length?`<div class="warn"><b>${bad.map(p=>`「${esc(p.n)}」`).join(", ")} 시점은 이대로 보낼 수 없습니다.</b><br>구매하기를 보낼 때마다 배당률 조회도 한 번 나갑니다. 그래서 배당률 조회가 구매하기보다 적을 수 없습니다.<button onclick="fix()">배당률 조회를 구매하기만큼 올리기</button></div>`:`<div class="ok">모든 시점을 적은 대로 보낼 수 있습니다.</div>`}
+function fix(){P.forEach(p=>{const a=abs(p);if(a[2]>a[1]){a[1]=a[2];const q=sum(a);p.t=q;p.w=mode==="abs"?a:a.map(v=>v/q*100)}});all()}
+$("sl").oninput=e=>{at=+e.target.value;now()};$("ck").onchange=e=>{need=e.target.checked;flows()};load("surge");setM("pct");
+</script></body></html>
