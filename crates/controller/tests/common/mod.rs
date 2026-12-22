@@ -106,7 +106,7 @@ pub async fn boot(mode: Mode) -> Env {
     }
 }
 
-/// `Register`에 실을 능력 셋(나머지는 지금 버전 부하기와 같다).
+/// `Register`에 실을 능력(나머지는 지금 버전 부하기와 같다).
 #[derive(Clone, Copy, Debug)]
 pub struct Caps {
     pub applies_clock_offset: bool,

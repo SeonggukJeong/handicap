@@ -42,6 +42,19 @@ pub enum StepKind {
     Loop,
 }
 
+/// 흐름별 마지막 변수 값(`FlowTrace.final_vars`)을 담는 바이트 상한 — 전 행·흐름 공유.
+pub const MAX_FLOW_VARS_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 항목 하나의 고정 어림(바이트) — `BTreeMap` 항목의 두 `String`.
+const FLOW_VAR_ENTRY_BYTES: u64 = 48;
+
+/// 흐름 하나의 마지막 변수 값이 `flows[]`에서 차지하는 바이트 어림.
+fn flow_vars_size(vars: &BTreeMap<String, String>) -> u64 {
+    vars.iter()
+        .map(|(k, v)| k.len() as u64 + v.len() as u64 + FLOW_VAR_ENTRY_BYTES)
+        .sum()
+}
+
 /// 조건 반복 판정 행의 전 행 공유 상한 (`max_requests`처럼 데이터 행 사이에 초기화하지 않는다).
 pub const MAX_LOOP_JUDGE_ROWS: u32 = 200;
 
@@ -197,7 +210,8 @@ pub struct ScenarioTrace {
     /// Flow vars at end of the pass (scenario.variables + all extracts).
     /// 흐름 나누기가 있으면 마지막으로 돈 흐름의 것(흐름별 값은 `flows`).
     pub final_vars: BTreeMap<String, String>,
-    /// `max_requests`·판정 줄 상한(줄 수·바이트) 또는 시간 상한이 패스를 끊었을 때 true.
+    /// `max_requests`·판정 줄 상한(줄 수·바이트)·흐름별 변수 바이트 상한 또는 시간 상한이
+    /// 패스를 끊었을 때 true.
     pub truncated: bool,
     /// Setup-level failure (e.g. HTTP client build) — distinct from per-step errors.
     pub error: Option<String>,
@@ -245,6 +259,9 @@ struct TraceState {
     if_rows: u32,
     /// 지금까지 넣은 판정 줄(If·Loop)의 바이트 어림 합 — 전 행 공유 예산(`judge_byte_budget`).
     judge_bytes: u64,
+    /// 지금까지 `flows[]`에 넣은 흐름별 변수 값의 바이트 어림 합 — 전 행·흐름 공유 예산
+    /// (`MAX_FLOW_VARS_BYTES`). 흐름 나누기가 없으면 0.
+    flow_vars_bytes: u64,
     /// 조건 반복이 최대 횟수로 끝났다면 그 loop id. 이 값이 있으면 바깥 재귀가 모두 빠져나온다.
     ended_by_loop: Option<String>,
 }
@@ -324,6 +341,7 @@ pub async fn trace_scenario_with_seed(
         judge_rows: 0,
         if_rows: 0,
         judge_bytes: 0,
+        flow_vars_bytes: 0,
         ended_by_loop: None,
     };
     let mut setup_rows = Vec::new();
@@ -388,7 +406,7 @@ pub async fn trace_scenario_with_seed(
 
 /// 시나리오를 시드 행마다 1회씩 순차 실행 (1 VU iter_sequential 미러 — ADR-0047).
 /// 클라이언트(cookie jar)는 1회 빌드해 행 간 공유(R5), `max_requests`·wall-clock
-/// deadline·if 판정 줄 수·조건 반복 판정 줄 수·판정 줄 바이트는 전 행 공유 단일 예산(R6). 실패 행에서도
+/// deadline·if 판정 줄 수·조건 반복 판정 줄 수·판정 줄 바이트·흐름별 변수 바이트는 전 행 공유 단일 예산(R6). 실패 행에서도
 /// 계속(R10). 예산이 행 시작 전에 소진되면 그 행부터 `rows`에 없다(R6). Never returns `Err` — 극히 드문
 /// 클라이언트 빌드 실패는 `ok=false`·빈 `rows`로 축약(R8 와이어에 error 채널 없음).
 pub async fn trace_scenario_rows(
@@ -421,6 +439,7 @@ pub async fn trace_scenario_rows(
         judge_rows: 0,
         if_rows: 0,
         judge_bytes: 0,
+        flow_vars_bytes: 0,
         ended_by_loop: None,
     };
     let mut setup_steps = Vec::new();
@@ -512,12 +531,14 @@ fn charge_judge_row(state: &mut TraceState, opts: &TraceOptions) -> bool {
     state.judge_bytes > judge_byte_budget(opts.max_requests)
 }
 
-/// 다음 행·흐름을 시작할 예산(요청 수·시간·if 판정 줄 수·조건 반복 판정 줄 수)이 없는가.
+/// 다음 행·흐름을 시작할 예산(요청 수·시간·if 판정 줄 수·조건 반복 판정 줄 수·흐름별 변수
+/// 바이트)이 없는가.
 fn budget_spent(state: &TraceState, opts: &TraceOptions, deadline: Instant) -> bool {
     state.requests >= opts.max_requests
         || Instant::now() >= deadline
         || state.if_rows >= if_judge_row_cap(opts.max_requests)
         || state.judge_rows >= MAX_LOOP_JUDGE_ROWS
+        || state.flow_vars_bytes >= MAX_FLOW_VARS_BYTES
 }
 
 /// 패스 하나. 흐름 나누기가 있으면 모든 흐름을 선언 순서로 한 번씩 `trace_once`로 실행해
@@ -561,6 +582,8 @@ async fn trace_pass(
             merged.truncated = true;
             break;
         }
+        // 요청 없는 흐름이 실행기 스레드를 계속 쥐지 않게 한다.
+        tokio::task::yield_now().await;
         let pass = trace_once(
             client,
             scenario,
@@ -575,6 +598,9 @@ async fn trace_pass(
             Some((at, i)),
         )
         .await;
+        state.flow_vars_bytes = state
+            .flow_vars_bytes
+            .saturating_add(flow_vars_size(&pass.final_vars));
         merged.ok &= pass.ok;
         merged.steps.extend(pass.steps);
         merged.flows.push(FlowTrace {
@@ -594,7 +620,7 @@ async fn trace_pass(
 }
 
 /// 클라이언트 하나로 시나리오를 1패스 실행하는 내부 코어. `state.requests`
-/// (공유 요청 예산)와 `if_rows`·`judge_rows`·`judge_bytes`(판정 줄 예산)는 호출 간 이월되고 `steps`/`truncated`/`iter_id`는 진입 시
+/// (공유 요청 예산)·`if_rows`·`judge_rows`·`judge_bytes`(판정 줄 예산)·`flow_vars_bytes`는 호출 간 이월되고 `steps`/`truncated`/`iter_id`는 진입 시
 /// 리셋된다 — `trace_scenario_rows`(Task 2)가 행 루프에서 재사용 (R6).
 #[allow(clippy::too_many_arguments)]
 async fn trace_once(

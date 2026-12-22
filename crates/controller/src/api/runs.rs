@@ -242,7 +242,7 @@ pub(crate) fn validate_criteria(c: &crate::store::runs::Criteria) -> Result<(), 
 }
 
 /// 시나리오 트리에서 http-leaf step_id를 수집(중첩 loop/if/parallel/mix 하강).
-/// container 노드 id(loop/if/parallel)는 제외 — ReportStep latency가 없어 target 불가.
+/// container 노드 id(loop/if/parallel/mix)는 제외 — ReportStep latency가 없어 target 불가.
 fn collect_http_step_ids(steps: &[Step], out: &mut std::collections::HashSet<String>) {
     for step in steps {
         match step {

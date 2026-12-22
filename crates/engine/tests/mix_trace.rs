@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use handicap_engine::{
-    Scenario, ScenarioTrace, StepTrace, TraceOptions, trace_scenario, trace_scenario_rows,
+    MAX_FLOW_VARS_BYTES, Scenario, ScenarioTrace, StepTrace, TraceOptions, VarDecl, trace_scenario,
+    trace_scenario_rows,
 };
 use wiremock::matchers::{any, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -344,4 +345,72 @@ async fn failure_in_an_earlier_flow_keeps_the_trace_failed() {
     );
     assert_eq!(t.flows.len(), 2);
     assert!(!t.ok, "{t:?}");
+}
+
+const MIB: usize = 1024 * 1024;
+
+/// 요청을 하나도 보내지 않는 흐름(`repeat: 0`).
+fn idle_loop() -> String {
+    format!(
+        "{{ id: \"{LOOP}\", name: l, type: loop, repeat: 0, do: [{}] }}",
+        http("http://127.0.0.1:9", "w", "/w", "")
+    )
+}
+
+/// 큰 문자열 변수 하나를 든 시나리오. YAML로 만들지 않고 값을 바꿔 넣는다.
+fn with_big_var(y: &str, bytes: usize) -> Scenario {
+    let mut s = parse(y);
+    s.variables
+        .insert("big".to_string(), VarDecl::Static("x".repeat(bytes)));
+    s
+}
+
+fn idle_flows(count: usize, bytes: usize) -> Scenario {
+    let flows: Vec<String> = (0..count)
+        .map(|i| format!("{{ name: f{i}, steps: [{}] }}", idle_loop()))
+        .collect();
+    with_big_var(
+        &format!(
+            "version: 1\nname: t\nsteps: [{{ id: \"{MIX}\", name: m, type: mix, flows: [{}] }}]\n",
+            flows.join(", ")
+        ),
+        bytes,
+    )
+}
+
+#[tokio::test]
+async fn empty_flows_stop_at_the_vars_budget() {
+    let size = 30 * MIB;
+    assert!(2 * size < MAX_FLOW_VARS_BYTES as usize && 3 * size > MAX_FLOW_VARS_BYTES as usize);
+    let t = trace_scenario(&idle_flows(5, size), &opts(1)).await;
+    assert_eq!(t.flows.len(), 3);
+    assert!(t.truncated && t.ok);
+}
+
+#[tokio::test]
+async fn vars_budget_is_shared_across_rows() {
+    let seeds: Vec<(u64, BTreeMap<String, String>)> =
+        (0..4).map(|i| (i, BTreeMap::new())).collect();
+    let rt = trace_scenario_rows(&idle_flows(2, 30 * MIB), &opts(1), &seeds).await;
+    assert_eq!(rt.rows.len(), 2);
+    assert_eq!(rt.rows[0].trace.flows.len(), 2);
+    assert!(!rt.rows[0].trace.truncated);
+    assert_eq!(rt.rows[1].trace.flows.len(), 1);
+    assert!(rt.rows[1].trace.truncated && rt.truncated);
+}
+
+#[tokio::test]
+async fn rows_without_mix_are_not_cut_by_the_vars_budget() {
+    let size = 22 * MIB;
+    // 세 행의 합이 상한을 넘어, 셌다면 넷째 행이 돌지 않는다.
+    assert!(3 * size > MAX_FLOW_VARS_BYTES as usize);
+    let s = with_big_var(
+        &format!("version: 1\nname: t\nsteps: [{}]\n", idle_loop()),
+        size,
+    );
+    let seeds: Vec<(u64, BTreeMap<String, String>)> =
+        (0..4).map(|i| (i, BTreeMap::new())).collect();
+    let rt = trace_scenario_rows(&s, &opts(1), &seeds).await;
+    assert_eq!(rt.rows.len(), 4);
+    assert!(rt.ok && !rt.truncated);
 }
