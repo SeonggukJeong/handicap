@@ -3448,6 +3448,23 @@ steps:
         assert!(validate_step_criteria_targets(&mk("NOPE"), yaml).is_err());
         // step_criteria 비면 시나리오 파싱 없이 Ok(빈 yaml이어도)
         assert!(validate_step_criteria_targets(&profile_with(None), "").is_ok());
+        // 흐름 안 http leaf도 대상이 된다.
+        let in_flow = r#"
+version: 1
+name: t
+steps:
+  - id: 0AAAAAAAAAAAAAAAAAAAAAAAB1
+    type: mix
+    name: m
+    flows:
+      - name: one
+        steps:
+          - { id: 0AAAAAAAAAAAAAAAAAAAAAAAB2, type: http, name: inner, request: { method: GET, url: "http://x/" } }
+"#;
+        assert!(validate_step_criteria_targets(&mk("0AAAAAAAAAAAAAAAAAAAAAAAB2"), in_flow).is_ok());
+        assert!(
+            validate_step_criteria_targets(&mk("0AAAAAAAAAAAAAAAAAAAAAAAB1"), in_flow).is_err()
+        );
     }
 
     #[tokio::test]
@@ -6912,6 +6929,7 @@ steps:
         let yaml = r#"
 version: 1
 name: t
+default_think_time: { min_ms: 100, max_ms: 100 }
 steps:
   - id: 01HX0000000000000000000BBB
     type: mix
@@ -6920,6 +6938,12 @@ steps:
       - name: one
         steps:
           - { id: 01HX0000000000000000000CCC, type: http, name: inner, request: { method: GET, url: "http://x/" }, think_time: { min_ms: 300, max_ms: 300 } }
+          - id: 01HX0000000000000000000DDD
+            type: loop
+            name: keep
+            while: { left: "{{code}}", op: eq, right: WAIT }
+            do:
+              - { id: 01HX0000000000000000000EEE, type: http, name: poll, request: { method: GET, url: "http://x/" } }
 "#;
         let out = maybe_strip_think(yaml, &open_profile(false));
         let sc = Scenario::from_yaml(&out).unwrap();
@@ -6927,6 +6951,10 @@ steps:
             panic!("expected mix step");
         };
         assert_eq!(http_think(&m.flows[0].steps[0]), None);
+        let Step::Loop(l) = &m.flows[0].steps[1] else {
+            panic!("expected loop step");
+        };
+        assert_eq!(http_think(&l.do_[0]), Some((100, 100)), "root default copy");
     }
 
     fn http_think(st: &Step) -> Option<(u32, u32)> {

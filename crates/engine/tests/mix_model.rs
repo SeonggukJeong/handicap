@@ -1,9 +1,17 @@
 //! 흐름 나누기(`type: mix`) 스텝의 모델과 검사 (request-mix A1, ADR-0073).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use handicap_engine::mix::{MAX_FLOW_NAME_CHARS, MAX_FLOWS, contains_mix, main_mix};
-use handicap_engine::{Scenario, Step, TraceOptions, collect_failure_fields, trace_scenario};
+use handicap_engine::{
+    FailureFieldLimits, LatencyBasis, MetricFlush, RampDown, RunClock, RunPlan, Scenario, Step,
+    TraceOptions, collect_failure_fields, run_scenario, trace_scenario,
+};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use wiremock::matchers::any;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const A: &str = "01HX00000000000000000000A1";
 const Z: &str = "01HX00000000000000000000Z1";
@@ -300,4 +308,55 @@ async fn trace_reports_nested_mix_as_an_error_row() {
     assert_eq!(t.steps[0].step_id, INNER);
     let e = t.steps[0].error.as_deref().unwrap();
     assert!(e.contains("맨 위 본 스텝에만"), "{e}");
+}
+
+/// 부하 실행 경로도 검사를 거치지 않은 중첩 `mix`를 조용히 건너뛰지 않는다.
+#[tokio::test]
+async fn load_run_fails_on_nested_mix() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let step = http(C, "c").replace("http://x", &server.uri());
+    let sc: Scenario = serde_yaml::from_str(&scenario_yaml(&[format!(
+        "{{ id: \"{Z}\", name: l, type: loop, repeat: 1, do: [{}] }}",
+        mix(INNER, "안쪽", &[flow("x", &[step])])
+    )]))
+    .unwrap();
+    let plan = RunPlan {
+        clock: RunClock::default(),
+        vus: 1,
+        ramp_up: Duration::ZERO,
+        duration: Duration::from_millis(200),
+        env: Default::default(),
+        loop_breakdown_cap: 0,
+        vu_offset: 0,
+        data_bindings: vec![],
+        http_timeout: Duration::from_secs(5),
+        think_time: None,
+        think_seed: None,
+        target_rps: None,
+        max_in_flight: None,
+        stages: None,
+        measure_phases: false,
+        vu_stages: None,
+        ramp_down: RampDown::Graceful,
+        graceful_ramp_down: None,
+        connect_timeout: None,
+        latency_basis: LatencyBasis::Header,
+        setup_bundles: Vec::new(),
+        failure_field_limits: FailureFieldLimits::DEFAULT,
+    };
+    let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
+    let run = tokio::spawn(run_scenario(
+        Arc::new(sc),
+        plan,
+        tx,
+        CancellationToken::new(),
+    ));
+    while rx.recv().await.is_some() {}
+    let e = run.await.unwrap().expect_err("실패해야 한다").to_string();
+    assert!(e.contains("맨 위 본 스텝에만"), "{e}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
 }

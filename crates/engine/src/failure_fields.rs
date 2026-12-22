@@ -824,6 +824,13 @@ mod tests {
         )
     }
 
+    fn mix_of(inner: &str) -> String {
+        format!(
+            "- id: \"M1\"\n  name: M\n  type: mix\n  flows:\n    - name: a\n      steps:\n{}",
+            indent(inner, 8)
+        )
+    }
+
     #[test]
     fn steps_have_failure_fields_walks_nested() {
         assert!(!steps_have_failure_fields(&sc(&http("H1", false)).steps));
@@ -845,6 +852,12 @@ mod tests {
         ));
         assert!(steps_have_failure_fields(
             &sc(&par_of(&http("H1", false), &http("H2", true))).steps
+        ));
+        assert!(!steps_have_failure_fields(
+            &sc(&mix_of(&http("H1", false))).steps
+        ));
+        assert!(steps_have_failure_fields(
+            &sc(&mix_of(&http("H1", true))).steps
         ));
     }
 

@@ -1649,6 +1649,18 @@ mod tests {
         let nested = Scenario::from_yaml(&y).unwrap();
         assert!(steps_have_body_checks(&nested.steps));
         assert!(!steps_have_body_checks(nested.setup_steps()));
+        let in_flow = mix_of(&http("01HX00000000000000000000A1", "안", false));
+        assert!(steps_have_body_checks(
+            &Scenario::from_yaml(&in_flow).unwrap().steps
+        ));
+    }
+
+    /// 흐름 하나짜리 `mix`에 `step`을 담은 시나리오.
+    fn mix_of(step: &str) -> String {
+        format!(
+            "version: 1\nname: t\nsteps:\n  - id: \"01HX00000000000000000000M1\"\n    name: 흐름\n    type: mix\n    flows:\n      - name: a\n        steps:\n{}",
+            indent(step, 10)
+        )
     }
 
     /// 본문 줄 없는 http 스텝(`response_charset` 줄을 붙일 수 있다).
@@ -1710,6 +1722,11 @@ mod tests {
             assert!(steps_need_charset(&sc.steps), "{place}");
         }
         let sc = Scenario::from_yaml(&iff("none")).unwrap();
+        assert!(!steps_need_charset(&sc.steps));
+        // mix: 흐름 안 스텝에만 있어도 참.
+        let sc = Scenario::from_yaml(&mix_of(&cs_arm)).unwrap();
+        assert!(steps_need_charset(&sc.steps));
+        let sc = Scenario::from_yaml(&mix_of(&plain_arm)).unwrap();
         assert!(!steps_need_charset(&sc.steps));
     }
 

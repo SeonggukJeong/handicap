@@ -291,7 +291,7 @@ impl Branch {
 }
 
 /// Walker shared by [`Branch::output_var_names`] — see that method's doc for the
-/// recursion rules (Loop/If yes, nested Parallel no).
+/// recursion rules (Loop/If yes, `mix`는 모든 흐름으로 내려감, nested Parallel no).
 fn collect_output_var_names<'a>(steps: &'a [Step], out: &mut Vec<&'a str>) {
     for s in steps {
         match s {
@@ -820,8 +820,9 @@ impl<'de> Deserialize<'de> for Condition {
 }
 
 impl Scenario {
-    /// 읽은 뒤 본문 검사 줄을 모두(준비 스텝·loop·if·parallel 안 포함) 검사하고 준비한다
-    /// (body-check R6·R9) — 잘못된 줄은 `EngineError::BodyCheckInvalid`.
+    /// 읽은 뒤 흐름 나누기(`mix`)의 자리·개수·흐름 이름을 검사하고, 본문 검사 줄을 모두(준비 스텝·
+    /// loop·if·parallel·흐름 안 포함) 검사해 준비한다(body-check R6·R9, request-mix) — 어기면
+    /// `EngineError::BodyCheckInvalid`.
     pub fn from_yaml(s: &str) -> Result<Self> {
         let sc: Scenario = serde_yaml::from_str(s)?;
         crate::mix::validate_main_steps(&sc.steps)?;
