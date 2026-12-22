@@ -89,7 +89,17 @@ export function normalizeList(s: string): string {
  *  알려진 한계: 메시지 자체에 "; "가 들어 있으면(YAML 라이브러리 멀티 에러 등) 둘로
  *  쪼개진다 — 둘 다 매핑 불가 fallback으로 떨어질 뿐 정보 손실은 없다. */
 export function formatGateMessages(yamlError: string): string[] {
-  return yamlError.split("; ").map(formatSegment);
+  const segments = yamlError.split("; ");
+  // http만 두는 자리의 `mix`는 request 없음·모르는 키까지 함께 나온다 — 이유 한 줄만 남긴다.
+  const notTop = segments.flatMap((seg) => {
+    const m = /^(.+)\.type: mix: not_top$/.exec(seg);
+    return m ? [m[1]] : [];
+  });
+  return segments
+    .filter(
+      (seg) => !notTop.some((p) => seg.startsWith(`${p}: `) || seg.startsWith(`${p}.request: `)),
+    )
+    .map(formatSegment);
 }
 
 function formatSegment(seg: string): string {

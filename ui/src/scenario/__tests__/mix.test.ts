@@ -208,6 +208,18 @@ ${flows}`;
       ],
       ["흐름 안", doc(mixStep(`      - { name: a, steps: [${inner}] }\n`)), R.mixReasonNotTop],
       [
+        "if 가지 바로 안",
+        doc(
+          `  - { id: "${nthId(5)}", name: i, type: if, cond: { left: a, op: eq, right: b }, then: [${inner}] }\n`,
+        ),
+        R.mixReasonNotTop,
+      ],
+      [
+        "준비 스텝",
+        `version: 1\nname: m\nsetup:\n  steps:\n    - ${inner}\nsteps: []\n`,
+        R.mixReasonNotTop,
+      ],
+      [
         "동시 분기 안",
         doc(
           `  - { id: "${nthId(5)}", name: p, type: parallel, branches: [{ name: a, steps: [${inner}] }] }\n`,
@@ -225,6 +237,60 @@ ${flows}`;
       expect(msgs.join(" | "), label).toContain(reason);
       expect(msgs.join(" | "), label).not.toMatch(/\bflow\b|\brequired\b|\bmix:/i);
     }
+  });
+
+  it("name length counts code points", () => {
+    const emoji = (n: number) => doc(mixStep(flow("😀".repeat(n), nthId(1))));
+    expect("model" in parseScenarioDoc(emoji(100))).toBe(true);
+    expect(errorsOf(emoji(101)).join()).toContain(ko.editor.mixReasonNameLong(1));
+  });
+
+  it("misplaced mix reports only the reason", () => {
+    const inner = `{ id: "${nthId(90)}", name: in, type: mix, flows: [{ name: z, steps: [{ id: "${nthId(91)}", name: s, type: http, request: { method: GET, url: /s } }] }] }`;
+    const places: Array<[string, string, string]> = [
+      [
+        "동시 분기 안",
+        doc(
+          `  - { id: "${nthId(5)}", name: p, type: parallel, branches: [{ name: a, steps: [${inner}] }] }\n`,
+        ),
+        "steps.0.branches.0.steps.0.type",
+      ],
+      [
+        "준비 스텝",
+        `version: 1\nname: m\nsetup:\n  steps:\n    - ${inner}\nsteps: []\n`,
+        "setup.steps.0.type",
+      ],
+      [
+        "loop 안 if의 가지",
+        doc(
+          `  - { id: "${nthId(5)}", name: l, type: loop, repeat: 1, do: [{ id: "${nthId(6)}", name: i, type: if, cond: { left: a, op: eq, right: b }, then: [${inner}] }] }\n`,
+        ),
+        "steps.0.do.0.then.0.type",
+      ],
+    ];
+    for (const [label, yaml, path] of places) {
+      expect(errorsOf(yaml), label).toEqual([ko.editor.gateMix(path, ko.editor.mixReasonNotTop)]);
+    }
+  });
+
+  it("misplaced mix keeps other steps' errors", () => {
+    const inner = `{ id: "${nthId(90)}", name: in, type: mix, flows: [] }`;
+    const msgs = errorsOf(
+      doc(
+        `  - { id: "${nthId(5)}", name: p, type: parallel, branches: [{ name: a, steps: [${inner}] }] }\n  - { id: "${nthId(7)}", name: bad, type: http }\n`,
+      ),
+    );
+    expect(msgs).toContain(ko.editor.gateRequired("steps.1.request"));
+    expect(msgs).toHaveLength(2);
+  });
+
+  it("value edit and rename keep flow comments and reach both flows", () => {
+    load(YAML.replace("url: /list\n", "url: /list?t={{token}}\n"));
+    st().setStepField(BUY, ["request", "url"], "/purchase?t={{token}}");
+    expect(st().renameVariable("token", "ticket")).toBeNull();
+    expect(text()).toContain("url: /list?t={{ticket}}");
+    expect(text()).toContain("url: /purchase?t={{ticket}}");
+    expect(text()).toContain("# 흐름 안 주석");
   });
 
   it("rejects unknown keys on the step and on a flow", () => {

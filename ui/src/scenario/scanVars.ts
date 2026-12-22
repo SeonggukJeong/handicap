@@ -117,7 +117,7 @@ function collectCondRefs(c: Condition, out: Set<string>): void {
 /**
  * refName → 그 ref를 참조하는 STEP들의 문서순 stepId 배열. 표면 = 각 http 스텝의
  * url/header/body PLUS if/elif 조건 오퍼랜드(scanFlowVars가 건너뛰는). loop `do`,
- * if `then`/`elif[].then`/`else`, parallel `branches[].steps`를 재귀한다. 한 스텝에서
+ * if `then`/`elif[].then`/`else`, parallel `branches[].steps`, mix `flows[].steps`를 재귀한다. 한 스텝에서
  * 같은 ref를 여러 번 써도 그 스텝은 1회만 기록(Set). refName은 splitFlowToken.base로
  * 정규화되고 bare `{{x}}`→`x`, namespaced `{{b.v}}`→`b.v`로 등장 형태대로 키된다.
  */
@@ -444,7 +444,7 @@ export function undefinedVarRefs(scenario: Scenario): Map<string, UndefinedRef> 
         // `walk` recurses into, any depth, while `branchOwn` only scans
         // `parallelSteps` (top level and directly under a flow). Currently equivalent
         // by construction (ADR-0033 forbids authoring a parallel nested inside
-        // a branch), so this only ever fires for top-level parallels too — see
+        // a branch), so this only ever fires for those same parallels — see
         // the `branchOwn` comment above for the invariant this depends on.
         for (const b of s.branches)
           walk(b.steps, { nodeId: s.id, names: collectSubtreeExtractNames(b.steps) });

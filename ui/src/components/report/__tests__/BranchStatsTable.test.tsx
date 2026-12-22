@@ -44,6 +44,21 @@ describe("BranchStatsTable", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it("흐름은 번호 순서다(10 이상 포함)", async () => {
+    const user = userEvent.setup();
+    const names = Array.from({ length: 12 }, (_, i) => `flow_${i}`);
+    render(
+      <BranchStatsTable
+        breakdown={[
+          { step_id: "m1", branches: [...names].sort().map((branch) => ({ branch, count: 1 })) },
+        ]}
+        meta={new Map([["m1", { name: "n", mix: true }]])}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: /n 분기|n/ }));
+    expect(screen.getAllByTestId("branch-label").map((e) => e.textContent)).toEqual(names);
+  });
+
   it("흐름 나누기 줄은 if라고 적지 않는다", () => {
     render(
       <BranchStatsTable

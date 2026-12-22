@@ -8,12 +8,13 @@ import { WholeRunBadge } from "./WholeRunBadge";
 type IfMeta = { name: string; mix?: boolean };
 type Props = { breakdown: IfBreakdown[]; meta: Map<string, IfMeta>; wholeRunBadge?: boolean };
 
-/** Display order: then (0) < elif_n (1+n) < else < none. SQL returns branches in
+/** Display order: then (0) < elif_n (1+n) < else < none; flow_n (1+n). SQL returns branches in
  *  lexicographic TEXT order, which is not the authoring order — re-sort here. */
 function branchRank(branch: string): number {
   if (branch === "then") return 0;
-  if (branch.startsWith("elif_")) {
-    const n = Number(branch.slice("elif_".length));
+  const numbered = /^(?:elif|flow)_(\d+)$/.exec(branch);
+  if (numbered) {
+    const n = Number(numbered[1]);
     return Number.isFinite(n) ? 1 + n : 1_000;
   }
   if (branch === "else") return 1_000_000;
