@@ -14,7 +14,7 @@ use serde::de::IgnoredAny;
 use crate::session::strip_bom;
 
 /// GUI `flattenHttpSteps`와 같은 순서: http → loop.do → if(then, elif[].then, else) →
-/// parallel(branches[].steps), 깊이 우선.
+/// parallel(branches[].steps) → mix(flows[].steps), 깊이 우선.
 pub fn flatten_http_steps(steps: &[Step]) -> Vec<&HttpStep> {
     let mut out = Vec::new();
     collect(steps, &mut out);
@@ -37,6 +37,11 @@ fn collect<'a>(steps: &'a [Step], out: &mut Vec<&'a HttpStep>) {
             Step::Parallel(p) => {
                 for b in &p.branches {
                     collect(&b.steps, out);
+                }
+            }
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    collect(&f.steps, out);
                 }
             }
         }
@@ -64,6 +69,11 @@ fn flatten_with_hint(steps: &[Step]) -> Vec<(&HttpStep, Option<&str>)> {
                 Step::Parallel(p) => {
                     for b in &p.branches {
                         walk(&b.steps, hint, out);
+                    }
+                }
+                Step::Mix(m) => {
+                    for f in &m.flows {
+                        walk(&f.steps, hint, out);
                     }
                 }
             }
@@ -295,5 +305,47 @@ impl Names {
     /// 그 시나리오 `variables`의 (키, 종류), 키 순. 못 읽은 시나리오면 None.
     pub fn scenario_vars(&self, scenario_id: &str) -> Option<&[(String, VarKind)]> {
         self.scenarios.get(scenario_id).map(|s| s.vars.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatten_walks_flows() {
+        let http = |id: &str| {
+            format!(
+                "{{ id: \"{id}\", name: {id}, type: http, request: {{ method: GET, url: \"http://x/\" }} }}"
+            )
+        };
+        let sc = Scenario::from_yaml(&format!(
+            "version: 1\nname: t\nsteps:\n  - {a}\n  - id: m\n    name: m\n    type: mix\n    flows:\n      - name: one\n        steps:\n          - {b}\n          - {{ id: i, name: 바깥 IF, type: if, cond: {{ left: a, op: eq, right: b }}, then: [{c}] }}\n      - name: two\n        steps: [{d}]\n  - {z}\n",
+            a = http("a"),
+            b = http("b"),
+            c = http("c"),
+            d = http("d"),
+            z = http("z"),
+        ))
+        .unwrap();
+        let flat: Vec<&str> = flatten_http_steps(&sc.steps)
+            .iter()
+            .map(|h| h.id.as_str())
+            .collect();
+        assert_eq!(flat, ["a", "b", "c", "d", "z"]);
+        let hinted: Vec<(&str, Option<&str>)> = flatten_with_hint(&sc.steps)
+            .into_iter()
+            .map(|(h, hint)| (h.id.as_str(), hint))
+            .collect();
+        assert_eq!(
+            hinted,
+            [
+                ("a", None),
+                ("b", None),
+                ("c", Some("바깥 IF")),
+                ("d", None),
+                ("z", None),
+            ]
+        );
     }
 }

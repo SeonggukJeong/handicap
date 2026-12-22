@@ -93,6 +93,11 @@ fn walk_http_mut(steps: &mut [Step], f: &mut impl FnMut(&mut handicap_engine::Ht
                     walk_http_mut(&mut b.steps, f);
                 }
             }
+            Step::Mix(m) => {
+                for flow in &mut m.flows {
+                    walk_http_mut(&mut flow.steps, f);
+                }
+            }
         }
     }
 }

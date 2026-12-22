@@ -179,7 +179,7 @@ pub(crate) fn prepare_http_fields(step: &HttpStep) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// 스텝 목록(loop·if·parallel 안 포함)에 실패 응답 칸을 고른 http 스텝이 하나라도 있는가.
+/// 스텝 목록(loop·if·parallel·흐름 안 포함)에 실패 응답 칸을 고른 http 스텝이 하나라도 있는가.
 /// 준비 스텝은 호출자가 `Scenario::setup_steps()`로 따로 넘긴다.
 pub fn steps_have_failure_fields(steps: &[Step]) -> bool {
     steps.iter().any(|step| match step {
@@ -194,6 +194,7 @@ pub fn steps_have_failure_fields(steps: &[Step]) -> bool {
             .branches
             .iter()
             .any(|b| steps_have_failure_fields(&b.steps)),
+        Step::Mix(m) => m.flows.iter().any(|f| steps_have_failure_fields(&f.steps)),
     })
 }
 
@@ -214,11 +215,16 @@ fn walk<'a>(steps: &'a [Step], f: &mut dyn FnMut(&'a HttpStep)) {
                     walk(&b.steps, f);
                 }
             }
+            Step::Mix(m) => {
+                for flow in &m.flows {
+                    walk(&flow.steps, f);
+                }
+            }
         }
     }
 }
 
-/// 칸을 고른 http 스텝(스텝 id, 칸)을 시나리오 순서로(loop 본문·if `then`→`elif`→`else`·parallel 분기 순).
+/// 칸을 고른 http 스텝(스텝 id, 칸)을 시나리오 순서로(loop 본문·if `then`→`elif`→`else`·parallel 분기·흐름 순).
 pub fn collect_failure_fields(steps: &[Step]) -> Vec<(&str, &FailureFields)> {
     let mut out = Vec::new();
     walk(steps, &mut |h| {

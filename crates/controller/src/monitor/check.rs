@@ -466,7 +466,7 @@ pub(crate) fn collect_scenario_http_steps<'a>(scenario: &'a Scenario, out: &mut 
     collect_http_steps(&scenario.steps, out);
 }
 
-/// 스텝 목록의 http 스텝 전부(loop/if/parallel 재귀).
+/// 스텝 목록의 http 스텝 전부(loop/if/parallel/mix 재귀).
 pub(crate) fn collect_http_steps<'a>(steps: &'a [Step], out: &mut Vec<&'a HttpStep>) {
     for s in steps {
         match s {
@@ -482,6 +482,11 @@ pub(crate) fn collect_http_steps<'a>(steps: &'a [Step], out: &mut Vec<&'a HttpSt
             Step::Parallel(p) => {
                 for b in &p.branches {
                     collect_http_steps(&b.steps, out);
+                }
+            }
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    collect_http_steps(&f.steps, out);
                 }
             }
         }

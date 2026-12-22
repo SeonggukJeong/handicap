@@ -395,22 +395,7 @@ fn is_hex_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// 보드 글자 칸에 둘 수 없는 글자: 제어 문자(C0·DEL·C1)·줄/문단 구분(U+2028/2029)·
-/// 방향 제어(U+061C·200E/F·202A–202E·2066–2069). ZWJ·ZWNJ는 허용.
-/// TUI `input::accept_char`와 같은 집합(동기화 테스트가 전 글자를 대조한다).
-pub fn is_forbidden_text_char(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{2028}'
-                | '\u{2029}'
-                | '\u{061C}'
-                | '\u{200E}'
-                | '\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-        )
-}
+pub use handicap_engine::text_guard::is_forbidden_text_char;
 
 /// 금지 글자를 `\u{FFFD}`로 바꾼 사본 — 오류 문구에 이름을 되울릴 때 쓴다.
 pub fn replace_forbidden(s: &str) -> String {

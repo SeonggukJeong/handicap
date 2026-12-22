@@ -91,6 +91,11 @@ fn collect_http<'a>(steps: impl IntoIterator<Item = &'a Step>, out: &mut Vec<&'a
                     collect_http(&b.steps, out);
                 }
             }
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    collect_http(&f.steps, out);
+                }
+            }
         }
     }
 }
@@ -182,6 +187,18 @@ mod tests {
             .iter()
             .map(|&i| plan.names[i].clone())
             .collect()
+    }
+
+    #[test]
+    fn steps_inside_flows_are_targets() {
+        let s = sc(
+            "  f: {gen: uuid, refresh: request}",
+            &format!(
+                "  - {{ id: \"{ID_B}\", name: m, type: mix, flows: [{{ name: x, steps: [{{ id: \"{ID_A}\", name: s, type: http, request: {{ method: GET, url: \"http://x/{{{{f}}}}\" }} }}] }}] }}\n"
+            ),
+        );
+        let plan = RequestGenPlan::build(&s).unwrap();
+        assert_eq!(names_for(&plan, ID_A), ["f"]);
     }
 
     /// 필드별 lockstep(spec §4.3): url·헤더 값·JSON leaf·JSON 캐스트 leaf·form 값·raw·공백 토큰.

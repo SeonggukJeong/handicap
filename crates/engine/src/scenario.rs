@@ -80,6 +80,7 @@ pub enum Step {
     Loop(LoopStep),
     If(IfStep),
     Parallel(ParallelStep),
+    Mix(MixStep),
 }
 
 impl Step {
@@ -89,6 +90,7 @@ impl Step {
             Step::Loop(l) => &l.id,
             Step::If(i) => &i.id,
             Step::Parallel(p) => &p.id,
+            Step::Mix(m) => &m.id,
         }
     }
     pub fn name(&self) -> &str {
@@ -97,6 +99,7 @@ impl Step {
             Step::Loop(l) => &l.name,
             Step::If(i) => &i.name,
             Step::Parallel(p) => &p.name,
+            Step::Mix(m) => &m.name,
         }
     }
 }
@@ -232,6 +235,24 @@ pub struct Branch {
     pub steps: Vec<Step>,
 }
 
+/// 흐름 나누기(ADR-0073): 한 번의 시나리오 반복은 `flows` 중 하나만 지난다.
+/// 맨 위 본 스텝에만, 시나리오에 하나만(`mix::validate_main_steps`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MixStep {
+    pub id: String,
+    pub name: String,
+    pub flows: Vec<Flow>,
+}
+
+/// `MixStep`의 흐름 하나. `name`은 그 노드 안에서 서로 다르다. `Branch`처럼 id가 없다.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Flow {
+    pub name: String,
+    pub steps: Vec<Step>,
+}
+
 impl Branch {
     /// Variable names this branch declares as extract outputs. The parallel merge
     /// namespaces exactly these keys (key-origin, not value-diff — a branch that
@@ -288,6 +309,11 @@ fn collect_output_var_names<'a>(steps: &'a [Step], out: &mut Vec<&'a str>) {
                 collect_output_var_names(&i.else_, out);
             }
             Step::Parallel(_) => {}
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    collect_output_var_names(&f.steps, out);
+                }
+            }
         }
     }
 }
@@ -798,6 +824,7 @@ impl Scenario {
     /// (body-check R6·R9) — 잘못된 줄은 `EngineError::BodyCheckInvalid`.
     pub fn from_yaml(s: &str) -> Result<Self> {
         let sc: Scenario = serde_yaml::from_str(s)?;
+        crate::mix::validate_main_steps(&sc.steps)?;
         crate::checks::prepare_scenario_steps(&[sc.setup_steps(), &sc.steps])?;
         crate::failure_fields::reject_setup_failure_fields(sc.setup_steps())?;
         Ok(sc)

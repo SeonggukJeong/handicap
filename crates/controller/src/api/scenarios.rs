@@ -46,6 +46,11 @@ pub(crate) fn validate_parallel_branch_names(steps: &[Step]) -> Result<(), Strin
                     validate_parallel_branch_names(&b.steps)?;
                 }
             }
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    validate_parallel_branch_names(&f.steps)?;
+                }
+            }
         }
     }
     Ok(())
@@ -59,7 +64,7 @@ pub(crate) fn think_time_in_range(tt: &ThinkTime) -> bool {
 }
 
 /// Validate the scenario's root `default_think_time` and every step's
-/// `think_time` (recursing loop/if/parallel — the engine allows free nesting,
+/// `think_time` (recursing loop/if/parallel/mix — the engine allows free nesting,
 /// and a parallel branch step's *explicit* think still degrades if out of range,
 /// so no step is exempt). Mirrors `validate_parallel_branch_names`' exhaustive walk.
 pub(crate) fn validate_scenario_think_times(sc: &Scenario) -> Result<(), String> {
@@ -99,6 +104,11 @@ fn validate_steps_think(steps: &[Step]) -> Result<(), String> {
             Step::Parallel(p) => {
                 for b in &p.branches {
                     validate_steps_think(&b.steps)?;
+                }
+            }
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    validate_steps_think(&f.steps)?;
                 }
             }
         }

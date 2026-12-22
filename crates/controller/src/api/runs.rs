@@ -241,7 +241,7 @@ pub(crate) fn validate_criteria(c: &crate::store::runs::Criteria) -> Result<(), 
     Ok(())
 }
 
-/// 시나리오 트리에서 http-leaf step_id를 수집(중첩 loop/if/parallel 하강).
+/// 시나리오 트리에서 http-leaf step_id를 수집(중첩 loop/if/parallel/mix 하강).
 /// container 노드 id(loop/if/parallel)는 제외 — ReportStep latency가 없어 target 불가.
 fn collect_http_step_ids(steps: &[Step], out: &mut std::collections::HashSet<String>) {
     for step in steps {
@@ -260,6 +260,11 @@ fn collect_http_step_ids(steps: &[Step], out: &mut std::collections::HashSet<Str
             Step::Parallel(p) => {
                 for b in &p.branches {
                     collect_http_step_ids(&b.steps, out);
+                }
+            }
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    collect_http_step_ids(&f.steps, out);
                 }
             }
         }
@@ -866,6 +871,14 @@ fn strip_steps_think(steps: &mut [Step], root_default: Option<&ThinkTime>, keep:
                 // 엔진은 parallel 분기에 시나리오 기본 think를 적용하지 않는다 — 복사 금지.
                 for b in &mut p.branches {
                     if strip_steps_think(&mut b.steps, None, keep) {
+                        changed = true;
+                    }
+                }
+            }
+            Step::Mix(m) => {
+                // 흐름은 차례로 도는 본 스텝이라 시나리오 기본 think가 그대로 적용된다.
+                for f in &mut m.flows {
+                    if strip_steps_think(&mut f.steps, root_default, keep) {
                         changed = true;
                     }
                 }
@@ -6892,6 +6905,28 @@ steps:
         } else {
             panic!("expected http step inside parallel branch");
         }
+    }
+
+    #[test]
+    fn strip_think_walks_flows() {
+        let yaml = r#"
+version: 1
+name: t
+steps:
+  - id: 01HX0000000000000000000BBB
+    type: mix
+    name: mixstep
+    flows:
+      - name: one
+        steps:
+          - { id: 01HX0000000000000000000CCC, type: http, name: inner, request: { method: GET, url: "http://x/" }, think_time: { min_ms: 300, max_ms: 300 } }
+"#;
+        let out = maybe_strip_think(yaml, &open_profile(false));
+        let sc = Scenario::from_yaml(&out).unwrap();
+        let Step::Mix(m) = &sc.steps[0] else {
+            panic!("expected mix step");
+        };
+        assert_eq!(http_think(&m.flows[0].steps[0]), None);
     }
 
     fn http_think(st: &Step) -> Option<(u32, u32)> {

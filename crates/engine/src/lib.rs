@@ -16,6 +16,7 @@ mod genvars;
 mod iter_vars;
 pub mod json_unwrap;
 pub mod latency_basis;
+pub mod mix;
 mod open_loop_counters;
 pub mod pacing;
 pub mod percentiles;
@@ -28,6 +29,7 @@ mod setup_bundle;
 mod setup_runner;
 pub mod status_rule;
 pub mod template;
+pub mod text_guard;
 pub mod trace;
 
 /// 로그 필터에 더하는 지시문. 쿠키 라이브러리(`cookie_store` 0.22.1)는 `Secure`가 아닌 쿠키를 값까지
@@ -76,8 +78,9 @@ pub use runner::{
     run_scenario_vu_curve,
 };
 pub use scenario::{
-    Assertion, Body, Branch, CompareOp, Condition, CookieJarMode, ElifBranch, HttpMethod, HttpStep,
-    IfStep, LoopStep, ParallelStep, Request, Scenario, SetupSection, StatusExpect, Step,
+    Assertion, Body, Branch, CompareOp, Condition, CookieJarMode, ElifBranch, Flow, HttpMethod,
+    HttpStep, IfStep, LoopStep, MixStep, ParallelStep, Request, Scenario, SetupSection,
+    StatusExpect, Step,
 };
 pub use section::{
     SECTION_FIXED_FAILURE_KINDS, Section, SectionOutcome, SectionRun, SectionStats,

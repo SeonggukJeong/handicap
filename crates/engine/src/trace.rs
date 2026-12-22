@@ -202,6 +202,7 @@ use crate::executor::{
     send_rendered_trace,
 };
 use crate::extract::fill_missing_extracts;
+use crate::mix;
 use crate::pacing::ThinkTime;
 use crate::reqgen::{ReqGen, RequestGenPlan};
 use crate::runner::select_branch;
@@ -1194,6 +1195,26 @@ async fn trace_steps(
                         &branch_vars,
                     );
                 }
+            }
+            // 맨 위가 아닌 `mix`(`from_yaml`을 거치지 않은 시나리오)는 오류 행 하나를 남긴다.
+            Step::Mix(m) => {
+                state.steps.push(StepTrace {
+                    step_id: m.id.clone(),
+                    kind: StepKind::Http,
+                    loop_index,
+                    branch: None,
+                    request: None,
+                    response: None,
+                    extracted: BTreeMap::new(),
+                    unbound_vars: Vec::new(),
+                    error: Some(mix::nested_error(m).to_string()),
+                    branch_eval: Vec::new(),
+                    timed_out: false,
+                    blocked: None,
+                    defaulted: Vec::new(),
+                    section: None,
+                });
+                return;
             }
         }
     }

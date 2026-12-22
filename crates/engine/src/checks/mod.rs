@@ -533,7 +533,7 @@ fn prepare_http(step: &HttpStep) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// 스텝 목록(loop·if·parallel 안 포함)의 정규식 줄(`matches`·`not_matches`) 수.
+/// 스텝 목록(loop·if·parallel·흐름 안 포함)의 정규식 줄(`matches`·`not_matches`) 수.
 fn regex_line_count(steps: &[Step]) -> usize {
     steps
         .iter()
@@ -552,6 +552,7 @@ fn regex_line_count(steps: &[Step]) -> usize {
                     + regex_line_count(&i.else_)
             }
             Step::Parallel(p) => p.branches.iter().map(|b| regex_line_count(&b.steps)).sum(),
+            Step::Mix(m) => m.flows.iter().map(|f| regex_line_count(&f.steps)).sum(),
         })
         .sum()
 }
@@ -580,7 +581,7 @@ pub fn prepare_scenario_steps(groups: &[&[Step]]) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// 모든 http 스텝(loop·if·parallel 안 포함)의 본문 검사 줄을 검사하고 준비한다.
+/// 모든 http 스텝(loop·if·parallel·흐름 안 포함)의 본문 검사 줄을 검사하고 준비한다.
 /// 첫 오류를 스텝 이름·id·줄 번호(그 스텝 본문 줄 중 1부터)와 함께 돌려준다.
 /// 시나리오 전체 정규식 줄 상한은 보지 않으므로 [`prepare_scenario_steps`]로만 부른다.
 fn prepare_steps(steps: &[Step]) -> Result<(), EngineError> {
@@ -600,12 +601,17 @@ fn prepare_steps(steps: &[Step]) -> Result<(), EngineError> {
                     prepare_steps(&b.steps)?;
                 }
             }
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    prepare_steps(&f.steps)?;
+                }
+            }
         }
     }
     Ok(())
 }
 
-/// 스텝 목록(loop·if·parallel 안 포함)에 본문 검사 줄이 하나라도 있는가.
+/// 스텝 목록(loop·if·parallel·흐름 안 포함)에 본문 검사 줄이 하나라도 있는가.
 /// 준비 스텝은 호출자가 `Scenario::setup_steps()`로 따로 넘긴다.
 pub fn steps_have_body_checks(steps: &[Step]) -> bool {
     steps.iter().any(|step| match step {
@@ -617,10 +623,11 @@ pub fn steps_have_body_checks(steps: &[Step]) -> bool {
                 || steps_have_body_checks(&i.else_)
         }
         Step::Parallel(p) => p.branches.iter().any(|b| steps_have_body_checks(&b.steps)),
+        Step::Mix(m) => m.flows.iter().any(|f| steps_have_body_checks(&f.steps)),
     })
 }
 
-/// 스텝 목록(loop·if·parallel 안 포함)에 응답 글자를 풀어 읽는 스텝 — 본문 검사 줄이나
+/// 스텝 목록(loop·if·parallel·흐름 안 포함)에 응답 글자를 풀어 읽는 스텝 — 본문 검사 줄이나
 /// `response_charset`이 있는 http 스텝 — 이 하나라도 있는가(옛 부하기 막기, A3).
 /// 준비 스텝은 호출자가 `Scenario::setup_steps()`로 따로 넘긴다.
 pub fn steps_need_charset(steps: &[Step]) -> bool {
@@ -633,6 +640,7 @@ pub fn steps_need_charset(steps: &[Step]) -> bool {
                 || steps_need_charset(&i.else_)
         }
         Step::Parallel(p) => p.branches.iter().any(|b| steps_need_charset(&b.steps)),
+        Step::Mix(m) => m.flows.iter().any(|f| steps_need_charset(&f.steps)),
     })
 }
 

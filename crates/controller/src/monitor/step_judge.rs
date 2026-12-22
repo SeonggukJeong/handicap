@@ -72,6 +72,11 @@ fn auth_var_names(scenario: &Scenario) -> HashSet<String> {
                         out.extend(inner);
                     }
                 }
+                Step::Mix(m) => {
+                    for f in &m.flows {
+                        walk(&f.steps, out);
+                    }
+                }
             }
         }
     }
@@ -162,6 +167,11 @@ fn ancestors(scenario: &Scenario) -> HashMap<&str, Vec<Anc<'_>>> {
                         stack.push(Anc::Par(p.id.as_str(), bi));
                         walk(&b.steps, stack, out);
                         stack.pop();
+                    }
+                }
+                Step::Mix(m) => {
+                    for f in &m.flows {
+                        walk(&f.steps, stack, out);
                     }
                 }
             }
@@ -364,6 +374,11 @@ fn loop_body_http_ids<'a>(steps: &'a [Step], loop_id: &str) -> HashSet<&'a str> 
                         collect(&b.steps, out);
                     }
                 }
+                Step::Mix(m) => {
+                    for f in &m.flows {
+                        collect(&f.steps, out);
+                    }
+                }
             }
         }
     }
@@ -385,6 +400,7 @@ fn loop_body_http_ids<'a>(steps: &'a [Step], loop_id: &str) -> HashSet<&'a str> 
                         || find(&i.else_, loop_id, out)
                 }
                 Step::Parallel(p) => p.branches.iter().any(|b| find(&b.steps, loop_id, out)),
+                Step::Mix(m) => m.flows.iter().any(|f| find(&f.steps, loop_id, out)),
             };
             if found {
                 return true;

@@ -175,3 +175,67 @@ steps:
     let msg = body["error"].as_str().unwrap();
     assert!(msg.contains("branch name"), "got: {msg}");
 }
+
+const MIX_HTTP: &str = r#"{ id: "01HX0000000000000000000031", name: get, type: http, request: { method: GET, url: "http://x/a" } }"#;
+
+fn mix_yaml(flow_steps: &str) -> String {
+    format!(
+        r#"
+version: 1
+name: mixed
+steps:
+  - {{ id: "01HX0000000000000000000030", name: 하는 일, type: mix, flows: [{{ name: 목록, steps: [{flow_steps}] }}] }}
+"#
+    )
+}
+
+#[tokio::test]
+async fn mix_nested_in_loop_is_400_with_step_name() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let yaml = format!(
+        r#"
+version: 1
+name: mix-in-loop
+steps:
+  - id: "01HX0000000000000000000032"
+    name: outer
+    type: loop
+    repeat: 2
+    do:
+      - {{ id: "01HX0000000000000000000033", name: 안쪽 나누기, type: mix, flows: [{{ name: x, steps: [{MIX_HTTP}] }}] }}
+"#
+    );
+    let (status, body) = post_scenario(&app, &yaml).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    let msg = body["error"].as_str().unwrap();
+    assert!(msg.contains("맨 위 본 스텝에만"), "got: {msg}");
+    assert!(msg.contains("안쪽 나누기"), "got: {msg}");
+
+    let (status, body) = post_scenario(&app, &mix_yaml(MIX_HTTP)).await;
+    assert_eq!(status, StatusCode::CREATED, "body: {body}");
+}
+
+#[tokio::test]
+async fn think_time_inside_flow_is_validated() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let step = r#"{ id: "01HX0000000000000000000031", name: get, type: http, request: { method: GET, url: "http://x/a" }, think_time: { min_ms: 2, max_ms: 1 } }"#;
+    let (status, body) = post_scenario(&app, &mix_yaml(step)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    let msg = body["error"].as_str().unwrap();
+    assert!(msg.contains("think_time"), "got: {msg}");
+}
+
+#[tokio::test]
+async fn parallel_branch_names_inside_flow_are_validated() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let step = format!(
+        r#"{{ id: "01HX0000000000000000000034", name: fan, type: parallel, branches: [{{ name: "", steps: [{MIX_HTTP}] }}] }}"#
+    );
+    let (status, body) = post_scenario(&app, &mix_yaml(&step)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+    let msg = body["error"].as_str().unwrap();
+    assert!(msg.contains("branch name"), "got: {msg}");
+}

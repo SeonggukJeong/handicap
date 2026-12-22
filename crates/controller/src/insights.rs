@@ -701,8 +701,8 @@ fn saturation_onset(by_sec: &BTreeMap<i64, u64>, peak: u64) -> Option<i64> {
 }
 
 /// Collect ids of http steps that ALWAYS run: top-level + loop bodies (repeat>=1).
-/// if/elif/else branch steps are excluded — 0 requests there is expected (branch
-/// not taken), not a defect.
+/// if/elif/else branch steps and mix flow steps are excluded — 0 requests there is
+/// expected (not taken), not a defect.
 ///
 /// Shared with `validity` for `no_response_validation` (same walk rules — H6).
 pub(crate) fn collect_unconditional(steps: &[Step], conditional: bool, out: &mut Vec<String>) {
@@ -731,13 +731,19 @@ pub(crate) fn collect_unconditional(steps: &[Step], conditional: bool, out: &mut
                     collect_unconditional(&b.steps, conditional, out);
                 }
             }
+            Step::Mix(m) => {
+                // 반복마다 흐름 하나만 지난다 → 흐름 안은 조건부.
+                for f in &m.flows {
+                    collect_unconditional(&f.steps, true, out);
+                }
+            }
         }
     }
 }
 
 /// True if the http step with `id` has at least one `Assertion::Status` in its
 /// assert list. Walks the full step tree (including if branches / loop bodies /
-/// parallel) to locate the step — callers should only pass ids from
+/// parallel / mix flows) to locate the step — callers should only pass ids from
 /// [`collect_unconditional`] so conditional-only steps are not consulted for
 /// validity (plan H6).
 pub(crate) fn http_step_has_status_assert(steps: &[Step], id: &str) -> bool {
@@ -756,7 +762,7 @@ pub(crate) fn http_step_unvalidated(steps: &[Step], id: &str) -> bool {
     })
 }
 
-/// 스텝 트리(loop·if·parallel 안 포함) 전체에서 `status_unchecked`인 http 스텝 id를
+/// 스텝 트리(loop·if·parallel·흐름 안 포함) 전체에서 `status_unchecked`인 http 스텝 id를
 /// 시나리오 순서대로 모은다. 조건부 스텝도 포함한다(실제로 받은 응답을 세므로).
 pub(crate) fn collect_status_unchecked(steps: &[Step], out: &mut Vec<String>) {
     for s in steps {
@@ -777,6 +783,11 @@ pub(crate) fn collect_status_unchecked(steps: &[Step], out: &mut Vec<String>) {
             Step::Parallel(p) => {
                 for b in &p.branches {
                     collect_status_unchecked(&b.steps, out);
+                }
+            }
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    collect_status_unchecked(&f.steps, out);
                 }
             }
         }
@@ -809,6 +820,13 @@ fn find_http_step<'a>(steps: &'a [Step], id: &str) -> Option<&'a handicap_engine
             Step::Parallel(p) => {
                 for b in &p.branches {
                     if let Some(h) = find_http_step(&b.steps, id) {
+                        return Some(h);
+                    }
+                }
+            }
+            Step::Mix(m) => {
+                for f in &m.flows {
+                    if let Some(h) = find_http_step(&f.steps, id) {
                         return Some(h);
                     }
                 }
@@ -967,6 +985,39 @@ mod tests {
         let p = got.iter().find(|i| i.kind == "slo_pass").expect("slo_pass");
         assert_eq!(p.severity, "info");
         assert!(got.iter().all(|i| i.kind != "slo_failure"));
+    }
+
+    #[test]
+    fn flow_steps_are_conditional() {
+        let sc = handicap_engine::Scenario::from_yaml(
+            r#"
+version: 1
+name: t
+steps:
+  - { id: "a", name: a, type: http, request: { method: GET, url: "http://x/" } }
+  - id: "m"
+    name: m
+    type: mix
+    flows:
+      - name: one
+        steps:
+          - { id: "f", name: f, type: http, request: { method: GET, url: "http://x/" } }
+      - name: two
+        steps:
+          - { id: "g", name: g, type: http, request: { method: GET, url: "http://x/" }, assert: [{ status: any }] }
+  - { id: "z", name: z, type: http, request: { method: GET, url: "http://x/" } }
+"#,
+        )
+        .unwrap();
+        let mut unconditional = Vec::new();
+        collect_unconditional(&sc.steps, false, &mut unconditional);
+        assert_eq!(unconditional, ["a", "z"]);
+        let mut unchecked = Vec::new();
+        collect_status_unchecked(&sc.steps, &mut unchecked);
+        assert_eq!(unchecked, ["g"]);
+        assert!(http_step_unvalidated(&sc.steps, "g"));
+        assert!(!http_step_unvalidated(&sc.steps, "f"));
+        assert!(http_step_has_status_assert(&sc.steps, "g"));
     }
 
     fn step_err(id: &str, errors: u64) -> ReportStep {

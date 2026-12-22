@@ -29,6 +29,7 @@ use crate::failure_fields::{
 use crate::flush_progress::FlushProgress;
 use crate::iter_vars::{IterVars, VarLookup, VarStore};
 use crate::latency_basis::LatencyBasis;
+use crate::mix;
 use crate::open_loop_counters::{CountKind, OpenLoopCounters};
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
 use crate::reqgen::{ReqGen, RequestGenPlan};
@@ -1339,6 +1340,8 @@ async fn execute_steps(
                     return Ok(StepFlow::EndIteration);
                 }
             }
+            // `from_yaml`이 맨 위가 아닌 `mix`를 거절하므로 검사를 거치지 않은 시나리오만 온다.
+            Step::Mix(m) => return Err(mix::nested_error(m)),
         }
     }
     Ok(StepFlow::Continue)
