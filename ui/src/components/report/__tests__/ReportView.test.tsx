@@ -399,7 +399,7 @@ describe("ReportView", () => {
         profile={TEST_PROFILE}
       />,
     );
-    expect(screen.queryByText("분기 결정")).not.toBeInTheDocument();
+    expect(screen.queryByText(ko.report.branchDecisionsTitle)).not.toBeInTheDocument();
   });
 
   it("renders the Transport 실패 분류 section when error_kinds is present", () => {

@@ -168,6 +168,17 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn a_panic_in_the_work_is_internal_without_its_text() {
+        const USER_TEXT: &str = "비밀-흐름-이름";
+        let got = compute::<()>(|| panic!("{USER_TEXT}")).await;
+        let Err(ApiError::Internal(e)) = got else {
+            panic!("internal error expected: {got:?}");
+        };
+        let text = format!("{e} {e:?}");
+        assert!(!text.contains(USER_TEXT), "{text}");
+    }
+
     #[test]
     fn snapshot_shape_and_round_trip() {
         let plan = MixPlan {

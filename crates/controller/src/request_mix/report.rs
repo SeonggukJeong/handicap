@@ -472,8 +472,7 @@ pub fn split_flow_starts(
                 count: branches
                     .iter()
                     .filter(|r| r.step_id == mix.id && r.branch == label)
-                    .map(|r| r.count.max(0) as u64)
-                    .sum(),
+                    .fold(0u64, |sum, r| sum.saturating_add(r.count.max(0) as u64)),
             }
         })
         .collect();
@@ -1191,6 +1190,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn flow_start_counts_saturate() {
+        let scenario = Scenario::from_yaml(
+            "version: 1\nname: s\nsteps:\n  - { id: \"01HX0000000000000000000009\", name: m, type: mix, flows: [{ name: a, steps: [{ id: \"01HX0000000000000000000001\", name: a, type: http, request: { method: GET, url: \"http://h/a\" } }] }] }\n",
+        )
+        .unwrap();
+        let branches = (0..3)
+            .map(|_| IfBranchRow {
+                run_id: "r".into(),
+                step_id: "01HX0000000000000000000009".into(),
+                branch: flow_label(0),
+                count: i64::MAX,
+            })
+            .collect();
+        let (rest, starts) = split_flow_starts(Some(&scenario), branches);
+        assert!(rest.is_empty());
+        assert_eq!(
+            starts.unwrap().iter().map(|f| f.count).collect::<Vec<_>>(),
+            [u64::MAX]
+        );
     }
 
     #[test]

@@ -2296,7 +2296,11 @@ async fn request_mix_report(
     };
     let flow_starts: Vec<u64> = match &whole.flow_starts {
         Some(flows) => flows.iter().map(|f| f.count).collect(),
-        None => vec![launched.iter().map(|t| t.launched.max(0) as u64).sum()],
+        None => vec![
+            launched
+                .iter()
+                .fold(0u64, |sum, t| sum.saturating_add(t.launched.max(0) as u64)),
+        ],
     };
     let started_at_ms = crate::store::open_loop::worker_starts(db, &row.id)
         .await?
