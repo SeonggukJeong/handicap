@@ -2504,16 +2504,15 @@ async fn run_open_loop(
             _ => deadline,
         }
     };
-    // 다음 도착의 흐름 — `Arrivals::Flows`만 정한다.
-    let mut next_flow: Option<usize> = None;
-    let mut next = match &mut arrivals {
-        Arrivals::Fixed(_) => started_at,
-        Arrivals::Curve(s) => instant_at(s.time_at(0.5)),
-        Arrivals::Flows(own) => {
-            let arrival = own.next();
-            next_flow = arrival.map(|(_, flow)| flow);
-            instant_at(arrival.map(|(at, _)| at))
-        }
+    let next_of_flows = |own: &mut OwnArrivals| {
+        let (at, flow) = own.next().filter(|(at, _)| *at < duration_secs)?;
+        Some((instant_at(Some(at)), Some(flow)))
+    };
+    // 다음 도착의 때와 흐름. 흐름은 `Arrivals::Flows`만 정하고, 남은 도착이 없으면 `None`도 그쪽만이다.
+    let mut upcoming = match &mut arrivals {
+        Arrivals::Fixed(_) => Some((started_at, None)),
+        Arrivals::Curve(s) => Some((instant_at(s.time_at(0.5)), None)),
+        Arrivals::Flows(own) => next_of_flows(own),
     };
     loop {
         // 끝난 도착 태스크를 그때그때 거둔다. `JoinSet`은 join할 때까지 끝난 태스크의 칸을 쥐고
@@ -2545,6 +2544,14 @@ async fn run_open_loop(
             }
         }
         let now = Instant::now();
+        let Some((next, next_flow)) = upcoming else {
+            // 이 부하기가 보낼 도착이 끝났다. run은 마감까지다.
+            tokio::select! {
+                _ = tokio::time::sleep(deadline.saturating_duration_since(now)) => {}
+                _ = cancel.cancelled() => {}
+            }
+            break;
+        };
         if now < next {
             // Clamp the wait to the run deadline (curve mode parks `next` at `deadline`
             // once its arrivals are exhausted, e.g. a curve ending at rate 0).
@@ -2661,18 +2668,14 @@ async fn run_open_loop(
                 tokio::task::yield_now().await;
             }
         }
-        match &mut arrivals {
-            Arrivals::Fixed(interval) => next += *interval,
+        upcoming = match &mut arrivals {
+            Arrivals::Fixed(interval) => Some((next + *interval, None)),
             Arrivals::Curve(s) => {
                 tick += 1;
-                next = instant_at(s.time_at(tick as f64 + 0.5));
+                Some((instant_at(s.time_at(tick as f64 + 0.5)), None))
             }
-            Arrivals::Flows(own) => {
-                let arrival = own.next();
-                next_flow = arrival.map(|(_, flow)| flow);
-                next = instant_at(arrival.map(|(at, _)| at));
-            }
-        }
+            Arrivals::Flows(own) => next_of_flows(own),
+        };
     }
     // 스케줄러가 끝난 초: 이 뒤의 빈 초는 0행으로 채우지 않는다(완료 계수만 남는다).
     counters

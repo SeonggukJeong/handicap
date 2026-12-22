@@ -156,7 +156,10 @@ fn flows<const N: usize>(want: [u64; N]) -> BTreeMap<(String, String), u64> {
 async fn flow_starts_match_the_plan() {
     let server = server(Duration::ZERO).await;
     let segments = steady(2, &[30.0, 10.0, 5.0]);
+    let started = Instant::now();
     let out = run_alone(&mix_yaml(&server.uri(), 3, ""), &segments, 50).await;
+    // 도착은 2초 전에 끝나지만 run은 계획한 3초를 채운다.
+    assert!(started.elapsed() >= Duration::from_secs(3));
     out.result.unwrap();
     assert_eq!(
         hits(&server).await,

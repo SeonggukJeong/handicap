@@ -400,10 +400,11 @@ async fn execute_assignment(
         run_cancel.clone(),
     ));
 
-    let run_res = if is_vu_curve {
-        run_scenario_vu_curve(scenario, plan, win_tx, run_cancel).await
-    } else if let Some(own) = own_arrivals {
+    // `run_duration_secs`가 길이를 고르는 순서와 같다.
+    let run_res = if let Some(own) = own_arrivals {
         run_scenario_request_mix(scenario, plan, own, win_tx, run_cancel).await
+    } else if is_vu_curve {
+        run_scenario_vu_curve(scenario, plan, win_tx, run_cancel).await
     } else if is_open_loop {
         run_scenario_open_loop(scenario, plan, win_tx, run_cancel).await
     } else {
@@ -2799,6 +2800,25 @@ mod tests {
         assert_eq!(requests, 10);
     }
 
+    /// 길이(`run_duration_secs`)와 실행이 같은 칸을 고른다.
+    #[tokio::test]
+    async fn request_mix_wins_over_vu_stages() {
+        let profile = pb::Profile {
+            vu_stages: vec![pb::Stage {
+                target: 1,
+                duration_seconds: 9,
+            }],
+            ..request_mix_profile(&[10.0])
+        };
+        assert_eq!(run_duration_secs(&profile), 2);
+        let assignment = pb::RunAssignment {
+            profile: Some(profile),
+            ..Default::default()
+        };
+        let (_, _, requests) = run_until_load_ends(assignment, vec![], false).await;
+        assert_eq!(requests, 10);
+    }
+
     /// `yaml_name`은 YAML 값 그대로(큰따옴표 이스케이프 가능).
     fn assignment_with(run_id: &str, yaml_name: &str) -> pb::RunAssignment {
         pb::RunAssignment {
@@ -3039,8 +3059,8 @@ mod tests {
         assert!(proto_is_vu_curve(&p));
         assert!(!proto_is_open_loop(&p));
 
-        // Priority tie-break: when both vu_stages and stages are set, the VU curve wins
-        // (run_duration_secs and dispatch both check vu_stages first).
+        // When both vu_stages and stages are set, the VU curve wins: run_duration_secs and
+        // dispatch both check request_mix, then vu_stages, then stages.
         let p2 = pb::Profile {
             vu_stages: p.vu_stages.clone(),
             stages: vec![pb::Stage {
@@ -3051,9 +3071,7 @@ mod tests {
         };
         assert_eq!(run_duration_secs(&p2), 7); // vu_stages sum (3+4), not stages' 99
         assert!(proto_is_vu_curve(&p2));
-        // proto_is_open_loop = target_rps.is_some() || !stages.is_empty();
-        // stages is non-empty here, so this is true — but dispatch checks is_vu_curve first,
-        // so the VU-curve path wins regardless.
+        // Non-empty stages make this true; dispatch checks is_vu_curve before it.
         assert!(proto_is_open_loop(&p2));
     }
 
