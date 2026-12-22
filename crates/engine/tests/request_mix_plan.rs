@@ -658,6 +658,8 @@ struct Table {
     counts: Vec<Vec<u32>>,
     s: Scenario,
     rows: Vec<Row>,
+    /// 한 표 안에 작은 횟수와 큰 횟수를 섞어 뽑았다.
+    mixed: bool,
 }
 
 impl Table {
@@ -685,18 +687,25 @@ impl Table {
             counts,
             s: scenario(vec![mix_step(steps)]),
             rows,
+            mixed: false,
         }
     }
 
     /// 줄마다·흐름마다 적어도 한 번은 나가는 무작위 표.
     fn random(rng: &mut StdRng) -> Self {
         let (rows, flows) = (rng.gen_range(1..=12), rng.gen_range(1..=10));
-        let top = if rng.gen_bool(0.25) { 1000 } else { 3 };
+        // 0·1은 작은 횟수, 2는 큰 횟수, 3은 한 표 안에 둘을 섞는다.
+        let shape = rng.gen_range(0..4);
         let one_in = rng.gen_range(2..=5);
         let mut t = vec![vec![0u32; flows]; rows];
         for f in 0..flows {
             for row in t.iter_mut() {
                 if rng.gen_ratio(1, one_in) {
+                    let top = match shape {
+                        2 => 1000,
+                        3 if rng.gen_bool(0.5) => 100,
+                        _ => 3,
+                    };
                     row[f] = rng.gen_range(1..=top);
                 }
             }
@@ -720,7 +729,10 @@ impl Table {
                 }
             }
         }
-        Self::new(t)
+        Self {
+            mixed: shape == 3,
+            ..Self::new(t)
+        }
     }
 
     fn times(&self, x: &[f64]) -> Vec<f64> {
@@ -790,9 +802,15 @@ fn broken(t: &Table, targets: &[f64], known: Option<&[f64]>) -> String {
         }
     }
     let more: Vec<f64> = targets.iter().map(|v| v * 7.3).collect();
-    let x7 = &t.plan(&more).points[0].starts;
-    for (a, b) in x7.iter().zip(x) {
-        let e = (a - 7.3 * b).abs() / (7.3 * largest(x));
+    let p7 = t.plan(&more);
+    // 답이 여럿인 표에서 횟수 크기가 섞이면 배분은 달라질 수 있고 나갈 수는 같다.
+    let (got, once, scale) = if t.mixed {
+        (&p7.points[0].actual, &p.points[0].actual, total)
+    } else {
+        (&p7.points[0].starts, x, largest(x))
+    };
+    for (a, b) in got.iter().zip(once) {
+        let e = (a - 7.3 * b).abs() / (7.3 * scale);
         if e > 1e-9 {
             let _ = write!(out, " 7.3배 오차 {e:e}");
         }
