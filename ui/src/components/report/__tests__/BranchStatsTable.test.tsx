@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { ko } from "../../../i18n/ko";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect } from "vitest";
 import { BranchStatsTable } from "../BranchStatsTable";
@@ -55,7 +56,7 @@ describe("BranchStatsTable", () => {
         meta={new Map([["m1", { name: "n", mix: true }]])}
       />,
     );
-    await user.click(screen.getByRole("button", { name: /n 분기|n/ }));
+    await user.click(screen.getByRole("button", { name: ko.report.toggleBranchBreakdown("n") }));
     expect(screen.getAllByTestId("branch-label").map((e) => e.textContent)).toEqual(names);
   });
 

@@ -120,35 +120,16 @@ export function PanelEditor({
   const previewSeq = useRef(0);
 
   const scenario = scenarios.find((s) => s.id === (group?.scenario_id ?? panel.scenario_id));
-  const steps = useMemo(() => {
-    if (!scenario) return [];
+  const model = useMemo(() => {
+    if (!scenario) return null;
     const parsed = parseScenarioDoc(scenario.yaml);
-    if ("error" in parsed) return [];
-    return flattenHttpSteps(parsed.model.steps);
+    return "error" in parsed ? null : parsed.model;
   }, [scenario]);
-  const loopMeta = useMemo(() => {
-    if (!scenario) return {};
-    const parsed = parseScenarioDoc(scenario.yaml);
-    if ("error" in parsed) return {};
-    return loopJudgeMeta(parsed.model);
-  }, [scenario]);
-  const namedSteps = useMemo(() => {
-    if (!scenario) return [];
-    const parsed = parseScenarioDoc(scenario.yaml);
-    if ("error" in parsed) return [];
-    return flattenHttpSteps(allSteps(parsed.model));
-  }, [scenario]);
-  const setupIds = useMemo(() => {
-    if (!scenario) return new Set<string>();
-    const parsed = parseScenarioDoc(scenario.yaml);
-    if ("error" in parsed) return new Set<string>();
-    return new Set(setupSteps(parsed.model).map((s) => s.id));
-  }, [scenario]);
-  const hasMix = useMemo(() => {
-    if (!scenario) return false;
-    const parsed = parseScenarioDoc(scenario.yaml);
-    return !("error" in parsed) && findMix(parsed.model.steps) !== null;
-  }, [scenario]);
+  const steps = useMemo(() => (model ? flattenHttpSteps(model.steps) : []), [model]);
+  const loopMeta = useMemo(() => (model ? loopJudgeMeta(model) : {}), [model]);
+  const namedSteps = useMemo(() => (model ? flattenHttpSteps(allSteps(model)) : []), [model]);
+  const setupIds = useMemo(() => new Set(model ? setupSteps(model).map((s) => s.id) : []), [model]);
+  const hasMix = model !== null && findMix(model.steps) !== null;
   const stepNames = useMemo(
     () => Object.fromEntries(namedSteps.map((s) => [s.id, s.name])) as Record<string, string>,
     [namedSteps],

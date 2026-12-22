@@ -173,6 +173,7 @@ function MixInspector({ step }: { step: MixStep }) {
   return (
     <aside aria-label={ko.editor.inspectorAria} className="flex min-w-0 flex-col gap-3 text-sm">
       <h3 className="font-medium [overflow-wrap:anywhere]">{step.name}</h3>
+      <p className="text-slate-500">{ko.editor.mixYamlOnly}</p>
       {step.flows.map((f, i) => (
         <div key={i} className="min-w-0">
           <div className="mb-1 text-xs font-semibold text-slate-600 [overflow-wrap:anywhere]">
@@ -187,7 +188,6 @@ function MixInspector({ step }: { step: MixStep }) {
           </ul>
         </div>
       ))}
-      <p className="text-slate-500">{ko.editor.mixYamlOnly}</p>
     </aside>
   );
 }

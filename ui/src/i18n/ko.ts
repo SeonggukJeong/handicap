@@ -943,7 +943,7 @@ export const ko = {
     containerIf: "조건",
     containerParallel: "동시",
     containerMix: "흐름 나누기",
-    mixFlows: (n: number, names: ReadonlyArray<string>) => ` — 흐름 ${n}개: ${names.join(", ")}`,
+    mixFlows: (n: number, names: ReadonlyArray<string>) => `흐름 ${n}개: ${names.join(", ")}`,
     mixYamlOnly: "YAML에서 고칩니다",
     mixLocked: "흐름 나누기 안의 스텝은 YAML에서 옮기거나 지웁니다",
     gateMix: (path: string, reason: string) => `${path}: ${reason}`,

@@ -209,7 +209,7 @@ function RowContent({ step, wide = false }: { step: Step; wide?: boolean }) {
           <span className="truncate whitespace-pre text-xs text-slate-500" title={summary}>
             {summary}
           </span>
-          <span className="shrink-0 text-xs text-slate-400">{ko.editor.mixYamlOnly}</span>
+          <span className="text-xs text-slate-400">{ko.editor.mixYamlOnly}</span>
         </div>
       </>
     );

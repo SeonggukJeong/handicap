@@ -890,7 +890,8 @@ ${names
     render(<FlowOutline />);
 
     const summary = ko.editor.mixFlows(50, names);
-    const el = screen.getByTitle((t) => t === summary.trim() || t === summary, {
+    expect(summary.startsWith("흐름 50개: ")).toBe(true);
+    const el = screen.getByTitle((t) => t === summary, {
       normalizer: (x) => x,
     });
     expect(el.className.split(/\s+/)).toContain("truncate");
@@ -904,7 +905,6 @@ ${names
     expect(screen.getAllByRole("option")).toHaveLength(2);
 
     const note = screen.getByText(ko.editor.mixYamlOnly);
-    expect(note.className.split(/\s+/)).toContain("shrink-0");
     expect(el.contains(note)).toBe(false);
   });
 });

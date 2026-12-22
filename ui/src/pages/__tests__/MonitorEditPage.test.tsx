@@ -233,6 +233,31 @@ describe("MonitorEditPage", () => {
     expect(screen.queryByLabelText(MS_LABEL)).not.toBeInTheDocument();
   });
 
+  it("mix_scenario_panel_shows_note_and_still_saves", async () => {
+    const user = userEvent.setup();
+    const mixYaml = `version: 1
+name: m
+steps:
+  - id: 01HZZZZZZZZZZZZZZZZZZZZZM1
+    name: mix
+    type: mix
+    flows:
+      - name: a
+        steps:
+          - { id: ${STEP_A}, name: s, type: http, request: { method: GET, url: /s } }
+`;
+    handlers["GET /api/scenarios"] = () =>
+      json({ scenarios: [{ ...scenarios.scenarios[0], yaml: mixYaml }] });
+    handlers["GET /api/monitor-boards/B1"] = () => json(board());
+    handlers["PUT /api/monitor-boards/B1"] = (b) =>
+      json(board({ config: (b as { config: unknown }).config }));
+    renderAt("/monitors/B1");
+    await expandAll();
+    expect(await screen.findByText(ko.monitor.mixScenarioNote)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: ko.monitor.save }));
+    await waitFor(() => expect(sent("PUT", "/api/monitor-boards/B1")).toHaveLength(1));
+  });
+
   it("record_limit_field_shows_hint_and_range_error", async () => {
     renderAt("/monitors/new");
     const input = await screen.findByLabelText(ko.monitor.recordLimit);

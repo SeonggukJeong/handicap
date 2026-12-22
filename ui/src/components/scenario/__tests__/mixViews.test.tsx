@@ -20,7 +20,7 @@ steps:
         steps:
           - { id: "01HX0000000000000000000004", name: 구매하기, type: http, request: { method: GET, url: /buy } }
 `;
-const SUMMARY = " — 흐름 2개: 목록 보기, 구매";
+const SUMMARY = "흐름 2개: 목록 보기, 구매";
 
 beforeEach(() => {
   useScenarioEditor.setState(useScenarioEditor.getInitialState());
@@ -33,6 +33,8 @@ describe("흐름 나누기 화면", () => {
     const row = screen.getByRole("option", { name: "스텝: 하는 일" });
     expect(row).toHaveTextContent("흐름 나누기");
     expect(row.textContent).toContain(`하는 일${SUMMARY}`);
+    // 요약이 이름 아랫줄이라 잇는 줄표가 없다.
+    expect(row.textContent).not.toContain("—");
   });
 
   it("칩은 흐름 이름 뒤에 그 흐름의 칩들이다", () => {

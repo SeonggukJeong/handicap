@@ -2474,7 +2474,12 @@ steps:
     for (const name of ["list", "l", "i", "p"]) {
       expect(screen.getByRole("button", { name: new RegExp(`^${name} `) })).toBeEnabled();
     }
-    expect(screen.getByText(ko.editor.mixYamlOnly)).toBeInTheDocument();
+    // 흐름이 많아도 보이도록 흐름 목록보다 앞이다.
+    const note = screen.getByText(ko.editor.mixYamlOnly);
+    expect(
+      note.compareDocumentPosition(screen.getByText("목록 보기")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     for (const name of [ko.common.delete, "↑", "↓"]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
