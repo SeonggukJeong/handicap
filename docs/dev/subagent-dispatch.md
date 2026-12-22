@@ -89,6 +89,12 @@ task 리뷰(read-only)와 다음 task 구현을 서로 다른 파일에서 병�
 
 implementer가 커밋을 백그라운드로 돌리고 `until ! pgrep -f "pre-commit"; do sleep 5; done`으로 기다리다 끝나지 않았다 — Playwright용 Chrome 프로세스 인자의 `--allow-pre-commit-input`이 그 패턴에 걸린다. 커밋은 이미 들어가 있었고, orchestrator가 `git log -1`·`git status --porcelain`을 직접 보고 깨웠다. brief에는 "커밋은 단일 foreground 호출, 하네스가 백그라운드로 넘기면 완료 알림만 기다린다(`pgrep`·`sleep` 대기 금지)"를 적는다. 하네스는 foreground 호출도 180초 뒤 백그라운드로 넘긴다(이 repo의 cargo 게이트는 늘 넘는다) — 그 자체는 정상이다. subagent가 "게이트 대기 중"으로 여러 번 멈춰 있으면 orchestrator가 git 상태를 직접 확인한다.
 
+같은 일이 request-mix A3(2026-12-23)에서 다시 났다: implementer가 `until ! pgrep -f "cargo-nextest nextest run"` 루프를 거듭 띄웠는데, 루프를 도는 셸의 명령줄에 그 글자가 들어 있어 **자기 자신에 매치돼** 끝나지 않는다. 10개가 남았고 그중 하나는 비용 측정 중에도 CPU를 썼다. brief에 「`pgrep -f`로 기다리지 말 것 — 백그라운드 명령의 완료 알림이나 `while kill -0 <PID>`」를 적고, 시간을 재기 전에 남은 루프가 없는지 `pgrep -fl "until "`로 본다.
+
+## 반복 확인은 필요한 테스트 바이너리만 (request-mix A3, 2026-12-23)
+
+`cargo nextest run -p handicap-controller <필터>`는 필터와 상관없이 그 crate의 테스트 바이너리 86개를 모두 링크한다(약 3분). 구현 중 반복 확인은 `--lib --test <파일>`로 좁힌다. 전체 테스트는 커밋 게이트가 돈다.
+
 ## implementer에게 git 되돌리기·포맷터 규칙을 적어 줄 것 (print-compare-report 2026-11-21)
 
 수정 작업자가 포맷터(`prettier`)를 돌리자, 포맷이 어긋난 채 커밋돼 있던 다른 파일 두 개가 함께 바뀌었다. 작업자는 그것을 `git checkout -- <파일>`로 되돌리려 했고 `git-guard`가 사용자 확인 창을 띄웠다(사용자: "왜 또 checkout을 하지"). 앞 라운드에서도 같은 찌꺼기가 남아 orchestrator가 `git restore`로 치웠는데, 원인(어긋난 커밋 파일)을 최종 묶음으로 미뤄 재발했다.

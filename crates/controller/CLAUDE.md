@@ -263,3 +263,5 @@
 - **부하기가 보낸 낱말 맵을 허용 목록으로 거를 때 모르는 낱말을 버리지 말고 `other`에 더한다** (body-check A2 `sanitize_window_kinds`): 창마다 Σ = `error_count` 불변식이 있으면 버리는 순간 그 창 전체를 「기록 없음」으로 잃는다(섞인 버전 풀). 합은 `checked_add`, 넘침·낱말 수 초과·Σ 불일치는 NULL + 배치마다 사유별 경고 한 줄(run·부하기 id, 고정 글 — 창마다 찍으면 초당 스텝 수만큼 쏟아진다).
 - **부하기 배치를 크기로 나눌 때 진행 신호를 싣는 칸(`open_loop_seconds` 등 첫 배치 전용 칸)이 든 배치는 *마지막*으로** (body-check B1, 계단 감시): `StairMonitor`는 진행 수준을 그 칸으로만 올리고 배치마다 판정하므로, 앞에 두면 남은 창이 오기 전에 계단·초를 판정하고 늦은 창을 `accepts`에서 버린다(저장 행·리포트는 멀쩡 — 실행 중 자동 정지만 틀림). 넘을 때만 초 순서 안정 정렬(`prev_metric` 거르기 통과). `split_flush_judges_only_after_last_batch`.
 - **부하기 입력을 저장하는 새 칸은 보낸 부하기가 그 run의 구성원인지 따로 확인** (body-check B1, 보안 N2): 메모리 표에 있으면 `rw.workers`, 떠났으면 `run_workers` 줄(`member_host_missing`), 읽기 실패는 버림. 기존 `run_metrics` 창은 확인 없이 저장하는 선재 틈이라, 새 칸이 그 틈에 부하기 id × 스텝 × 상한만큼 곱해진다.
+
+- **초 단위 창에서 모은 수를 「시점 사이의 넓이」와 바로 견주지 말 것** (request-mix A3, `request_mix/report.rs`): run은 초 중간에 시작하므로 경계의 초가 늘 앞 구간으로 가서, 정확히 보낸 run도 짧고 가파른 구간에서 크게 모자라 보인다(라이브 −16%). 구간 목표는 `cover_held_seconds`가 그 구간에 든 초들의 넓이로 옮긴다 — 새 구간별 수를 더할 때도 같은 범위로 셈한다.
