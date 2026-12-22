@@ -2284,6 +2284,10 @@ async fn request_mix_report(
     else {
         return Ok(None);
     };
+    // 흐름이 있는데 흐름별 시작 수를 모르면(시나리오를 못 읽음) 셀 수 없어 블록을 싣지 않는다.
+    if whole.flow_starts.is_none() && snapshot.flows != [None] {
+        return Ok(None);
+    }
     // 흐름 나누기가 없으면 분기 통계가 없어, 시작 수는 초별 시작 수의 합이다.
     let launched = if whole.flow_starts.is_none() && launched.is_empty() {
         crate::store::open_loop::open_loop_totals(db, &row.id).await?
@@ -2301,8 +2305,8 @@ async fn request_mix_report(
         .min();
     let sample = whole.sample;
     // 줄과 창이 많으면 수십 초가 걸리는 계산이라 비동기 실행기 밖에서 돌린다.
-    tokio::task::spawn_blocking(move || {
-        crate::request_mix::report::build(
+    crate::request_mix::compute(move || {
+        Ok(crate::request_mix::report::build(
             &snapshot,
             &crate::request_mix::report::MixInput {
                 windows: &windows,
@@ -2311,15 +2315,10 @@ async fn request_mix_report(
                 started_at_ms,
                 sample,
             },
-        )
+        ))
     })
     .await
     .map(Some)
-    .map_err(|_| {
-        ApiError::Internal(anyhow::anyhow!(
-            "요청별 목표 리포트 계산이 끝나지 못했습니다"
-        ))
-    })
 }
 
 /// 리포트(들)와 유지 구간 창(`[lo, hi)` 초 — 유지 구간 리포트가 있을 때만).

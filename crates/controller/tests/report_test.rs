@@ -1718,6 +1718,39 @@ async fn set_snapshot(db: &handicap_controller::store::Db, id: &str, snapshot: &
         .unwrap();
 }
 
+/// 시나리오를 못 읽으면 흐름별 시작 수를 모른다. 흐름이 있는 run은 블록을 싣지 않고, 흐름
+/// 나누기가 없는 run은 초별 시작 수의 합으로 셀 수 있다.
+#[tokio::test]
+async fn unreadable_scenario_leaves_the_request_mix_block_out() {
+    use handicap_controller::api::runs::{BasisBlock, build_report_for_run_with};
+
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = seed_request_mix_run(&db).await;
+    sqlx::query("UPDATE runs SET scenario_yaml = '::' WHERE id = ?")
+        .bind(&id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let build = || build_report_for_run_with(&db, &id, None, None, BasisBlock::Attach);
+    assert!(build().await.unwrap().request_mix.is_some(), "흐름 없음");
+
+    let snapshot = serde_json::json!({
+        "flows": ["a", "b"],
+        "rows": [{ "flow": 0 }, { "flow": 1 }],
+        "points": [
+            { "name": "", "at_seconds": 0, "targets": [5.0, 5.0], "actual": [5.0, 5.0],
+              "starts": [5.0, 5.0] }
+        ],
+        "length_seconds": 2,
+        "repeat": 1,
+        "counts": [[1, 0], [0, 1]]
+    });
+    set_snapshot(&db, &id, &snapshot.to_string()).await;
+    let report = build().await.unwrap();
+    assert!(report.request_mix.is_none(), "{:?}", report.request_mix);
+    assert_eq!(report.summary.count, 7);
+}
+
 #[tokio::test]
 async fn request_mix_block_only_on_the_report_screen_path() {
     use handicap_controller::api::runs::{BasisBlock, build_report_for_run_with};

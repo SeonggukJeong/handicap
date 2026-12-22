@@ -148,7 +148,7 @@ pub struct SplitHist<'r> {
     failed: Option<Histogram<u64>>,
     fed: bool,
     clean_rows: usize,
-    fail_rows: Vec<(&'r [u8], &'r [u8])>,
+    fail_rows: Vec<RawBlobs<'r>>,
     /// 실패 표본이 있는데 `raw`를 받지 못한 행의 수.
     rows_without_raw: usize,
 }
@@ -157,7 +157,7 @@ impl<'r> SplitHist<'r> {
     /// 디코드된 행을 합친다. `raw`는 그 행에 실패 표본이 있을 때만 (전체 BLOB, 실패 BLOB)을 넘긴다.
     /// 실패 표본은 `raw`와 상관없이 실패 분포에 합쳐진다. `raw` 없이 들어온 실패 행은 행 단위로
     /// 다시 계산할 수 없으므로, 합친 분포끼리 빼기가 실패하면 이 자리의 통과 표본은 `Broken`이다.
-    pub fn add(&mut self, row: &DecodedRow, raw: Option<(&'r [u8], &'r [u8])>) {
+    pub fn add(&mut self, row: &DecodedRow, raw: Option<RawBlobs<'r>>) {
         self.fed = true;
         merge(&mut self.all, &row.all);
         match &row.failed {

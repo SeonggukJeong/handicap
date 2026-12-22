@@ -36,7 +36,15 @@ pub(crate) async fn compute<T: Send + 'static>(
 ) -> Result<T, ApiError> {
     tokio::task::spawn_blocking(work)
         .await
-        .map_err(|_| ApiError::Internal(anyhow::anyhow!("요청별 목표 계산이 끝나지 못했습니다")))?
+        .map_err(|e| {
+            // `JoinError`의 글(패닉 메시지)에는 사용자 글자가 들 수 있어 종류만 남긴다.
+            tracing::error!(
+                panicked = e.is_panic(),
+                cancelled = e.is_cancelled(),
+                "요청별 목표 계산 작업이 끝나지 못함"
+            );
+            ApiError::Internal(anyhow::anyhow!("요청별 목표 계산이 끝나지 못했습니다"))
+        })?
         .map_err(ApiError::BadRequest)
 }
 
