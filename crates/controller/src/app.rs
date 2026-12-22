@@ -8,7 +8,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::api::{
     datasets as datasets_api, environments as environments_api, jennifer as jennifer_api,
     monitor_boards as monitor_boards_api, monitor_transfer as monitor_transfer_api,
-    pool as pool_api, presets as presets_api, runs as runs_api,
+    pool as pool_api, presets as presets_api, request_mix as request_mix_api, runs as runs_api,
     scenario_groups as scenario_groups_api, scenarios as scenarios_api, schedules as schedules_api,
     settings as settings_api, step_templates as step_templates_api, test_runs as test_runs_api,
     worker_health as worker_health_api,
@@ -57,6 +57,10 @@ pub fn router(state: AppState) -> Router {
                 .delete(scenarios_api::delete),
         )
         .route("/scenarios/{id}/runs", get(runs_api::list_for_scenario))
+        .route(
+            "/scenarios/{id}/request-mix/preview",
+            post(request_mix_api::preview),
+        )
         .route(
             "/scenarios/{id}/runs/compare.csv",
             get(runs_api::compare_csv),

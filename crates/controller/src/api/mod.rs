@@ -5,6 +5,7 @@ pub mod monitor_boards;
 pub mod monitor_transfer;
 pub mod pool;
 pub mod presets;
+pub mod request_mix;
 pub mod runs;
 pub mod scenario_groups;
 pub mod scenarios;

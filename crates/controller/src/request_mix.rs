@@ -19,15 +19,22 @@ pub async fn validate(profile: &Profile, yaml: &str) -> Result<Option<Arc<MixPla
         return Ok(None);
     };
     let yaml = yaml.to_owned();
-    let planned = tokio::task::spawn_blocking(move || {
-        let scenario =
-            Scenario::from_yaml(&yaml).map_err(|e| format!("시나리오 파싱 실패: {e}"))?;
-        plan(&scenario, &mix)
-    })
-    .await
-    .map_err(|_| ApiError::Internal(anyhow::anyhow!("요청별 목표 계산이 끝나지 못했습니다")))?;
-    planned
+    compute(move || plan(&parse_scenario(&yaml)?, &mix))
+        .await
         .map(|p| Some(Arc::new(p)))
+}
+
+pub(crate) fn parse_scenario(yaml: &str) -> Result<Scenario, String> {
+    Scenario::from_yaml(yaml).map_err(|e| format!("시나리오 파싱 실패: {e}"))
+}
+
+/// 무거운 계산을 `spawn_blocking`에서 돌린다. `Err` 글은 400이 된다.
+pub(crate) async fn compute<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| ApiError::Internal(anyhow::anyhow!("요청별 목표 계산이 끝나지 못했습니다")))?
         .map_err(ApiError::BadRequest)
 }
 

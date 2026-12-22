@@ -421,3 +421,310 @@ async fn mismatched_schedule_can_be_turned_off() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
 }
+
+/// 답을 그대로 JSON으로 읽는다 — bundle 구성에서는 없는 라우트가 200 HTML이다.
+async fn preview(app: &axum::Router, sid: &str, body: Value) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/scenarios/{sid}/request-mix/preview"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).expect("JSON"))
+}
+
+async fn seed(app: &axum::Router, yaml: &str) -> String {
+    let (status, v) = send(app, Method::POST, "/api/scenarios", json!({ "yaml": yaml })).await;
+    assert_eq!(status, StatusCode::CREATED, "{v}");
+    v["id"].as_str().unwrap().to_string()
+}
+
+fn http_step(base: &str, id: &str, name: &str) -> String {
+    format!(
+        "{{ id: \"{id}\", name: \"{name}\", type: http, request: {{ method: GET, url: \"{base}/{id}\" }} }}"
+    )
+}
+
+/// 흐름 넷: 목록 · 배당률 · 배당률 → 구매 · 구매 내역. 스텝 id는 `list`·`odds`·`odds2`·`buy`·`history`.
+fn race_yaml(base: &str) -> String {
+    let step = |id, name| http_step(base, id, name);
+    format!(
+        "version: 1\nname: race\nsteps:\n  - {{ id: m, name: m, type: mix, flows: [{{ name: 목록, steps: [{}] }}, {{ name: 배당률, steps: [{}] }}, {{ name: 구매, steps: [{}, {}] }}, {{ name: 내역, steps: [{}] }}] }}\n",
+        step("list", "목록 조회"),
+        step("odds", "배당률 조회"),
+        step("odds2", "구매 전 배당률"),
+        step("buy", "구매하기"),
+        step("history", "구매 내역"),
+    )
+}
+
+/// 줄: 목록 · 배당률(두 스텝) · 구매 · 구매 내역.
+fn race_rows() -> Value {
+    let step = |id: &str| json!({ "id": id, "url": format!("GET /{id}") });
+    json!([
+        { "steps": [step("list")] },
+        { "steps": [step("odds"), step("odds2")] },
+        { "steps": [step("buy")] },
+        { "steps": [step("history")] },
+    ])
+}
+
+const RACE: [(u32, [f64; 4]); 5] = [
+    (0, [40.0, 40.0, 5.0, 5.0]),
+    (300, [40.0, 60.0, 20.0, 10.0]),
+    (540, [40.0, 100.0, 150.0, 40.0]),
+    (600, [40.0, 120.0, 300.0, 80.0]),
+    (660, [40.0, 30.0, 0.0, 60.0]),
+];
+
+/// `share`의 비율은 횟수를 그대로, 전체는 그 합.
+fn race_mix(entry: &str) -> Value {
+    let points: Vec<Value> = RACE
+        .iter()
+        .map(|(at, values)| {
+            let mut p = json!({ "name": "", "at_seconds": at, "values": values });
+            if entry == "share" {
+                p["total_rps"] = json!(values.iter().sum::<f64>());
+            }
+            p
+        })
+        .collect();
+    json!({ "entry": entry, "rows": race_rows(), "points": points, "repeat": 1 })
+}
+
+#[track_caller]
+fn assert_numbers(got: &Value, want: &[f64]) {
+    let got: Vec<f64> = serde_json::from_value(got.clone()).unwrap();
+    assert!(
+        got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6),
+        "got {got:?} want {want:?}"
+    );
+}
+
+#[tokio::test]
+async fn preview_without_targets_lists_counts() {
+    let app = make_app().await;
+    let step = |id, name| http_step("http://x", id, name);
+    let odd = format!(
+        "{{ id: i, name: i, type: if, cond: {{ left: x, op: eq, right: y }}, then: [{}] }}, {{ id: l, name: l, type: loop, repeat: 0, do: [{}] }}",
+        step("01B", "재확인"),
+        step("01C", "안 씀"),
+    );
+    let idle = format!(
+        "{{ id: l2, name: l2, type: loop, repeat: 0, do: [{}] }}",
+        step("01D", "쉼")
+    );
+    let yaml = format!(
+        "version: 1\nname: p\nsteps:\n  - {{ id: m, name: m, type: mix, flows: [{{ name: 구매, steps: [{}, {odd}] }}, {{ name: 빈 흐름, steps: [{}] }}] }}\n",
+        step("01A", "구매하기"),
+        idle,
+    );
+    let sid = seed(&app, &yaml).await;
+    let (status, v) = preview(&app, &sid, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(
+        v,
+        json!({
+            "flows": [
+                { "name": "구매", "needs_flow_row": false },
+                { "name": "빈 흐름", "needs_flow_row": true }
+            ],
+            "needs_start_row": false,
+            "steps": [
+                { "id": "01A", "name": "구매하기", "counts": [1, 0] },
+                { "id": "01B", "name": "재확인", "uncounted": "conditional" },
+                { "id": "01C", "name": "안 씀", "uncounted": "never" },
+                { "id": "01D", "name": "쉼", "uncounted": "never" }
+            ]
+        })
+    );
+
+    let yaml = format!(
+        "version: 1\nname: s\nsteps:\n  - {}\n",
+        step("01A", "구매하기")
+    );
+    let sid = seed(&app, &yaml).await;
+    let (status, v) = preview(&app, &sid, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(
+        v,
+        json!({
+            "flows": [{ "name": null, "needs_flow_row": false }],
+            "needs_start_row": false,
+            "steps": [{ "id": "01A", "name": "구매하기", "counts": [1] }]
+        })
+    );
+}
+
+#[tokio::test]
+async fn preview_reports_points_reasons_and_fix() {
+    let app = make_app().await;
+    let sid = seed(&app, &race_yaml("http://x")).await;
+    let (status, v) = preview(&app, &sid, json!({ "request_mix": race_mix("rate") })).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let plan = &v["plan"];
+    let points = plan["points"].as_array().unwrap();
+    assert_eq!(points.len(), 5);
+    let with_problem: Vec<usize> = (0..5)
+        .filter(|i| points[*i].get("problem").is_some())
+        .collect();
+    assert_eq!(with_problem, [2, 3]);
+    for (point, (at, values)) in points.iter().zip(RACE) {
+        assert_eq!(point["name"], "");
+        assert_eq!(point["at_seconds"], at);
+        assert_numbers(&point["targets"], &values);
+        assert_eq!(point["starts"].as_array().unwrap().len(), 4);
+    }
+
+    assert_numbers(&points[3]["actual"], &[40.0, 210.0, 210.0, 80.0]);
+    let fixed = &points[3]["problem"]["fixed"];
+    assert_numbers(&fixed["values"], &[40.0, 300.0, 300.0, 80.0]);
+    assert!(fixed.get("total_rps").is_none(), "{fixed}");
+    for (point, short) in [(2, 50.0), (3, 180.0)] {
+        let reasons = points[point]["problem"]["reasons"].as_array().unwrap();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        let mut reason = reasons[0].clone();
+        let got = reason.as_object_mut().unwrap().remove("short").unwrap();
+        assert!((got.as_f64().unwrap() - short).abs() < 1e-6, "{got}");
+        assert_eq!(
+            reason,
+            json!({ "kind": "pair", "row": 2, "needs": 1, "per": [1, 1] })
+        );
+    }
+
+    // 최고 초당 시작은 600초: 흐름 시작 = 40 + 0 + 210 + 80.
+    assert!(
+        (plan["peak_starts"].as_f64().unwrap() - 330.0).abs() < 1e-6,
+        "{plan}"
+    );
+    assert_eq!(plan["total_seconds"], 660);
+    assert_eq!(plan["expected_requests"].as_array().unwrap().len(), 4);
+}
+
+/// 묶인 이유는 줄 번호 목록이다.
+#[tokio::test]
+async fn preview_reports_a_tied_reason() {
+    let app = make_app().await;
+    let step = |id, name| http_step("http://x", id, name);
+    // a·b, b·c, c·a를 지나는 흐름 셋 — 어느 요청도 다른 요청에 늘 따라붙지 않는다.
+    let yaml = format!(
+        "version: 1\nname: t\nsteps:\n  - {{ id: m, name: m, type: mix, flows: [{{ name: f1, steps: [{}, {}] }}, {{ name: f2, steps: [{}, {}] }}, {{ name: f3, steps: [{}, {}] }}] }}\n",
+        step("a", "a"),
+        step("b", "b"),
+        step("b", "b"),
+        step("c", "c"),
+        step("c", "c"),
+        step("a", "a"),
+    );
+    let sid = seed(&app, &yaml).await;
+    let mix = mix_of(
+        ["a", "b", "c"]
+            .iter()
+            .map(|id| json!({ "steps": [{ "id": id, "url": "GET /" }] }))
+            .collect(),
+        vec![10.0, 1.0, 1.0],
+    );
+    let (status, v) = preview(&app, &sid, json!({ "request_mix": mix })).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let reason = &v["plan"]["points"][0]["problem"]["reasons"][0];
+    assert_eq!(reason["kind"], "tied", "{v}");
+    assert_eq!(reason["short"], json!([0]), "{v}");
+    assert_eq!(reason["more"], json!([1, 2]), "{v}");
+}
+
+#[tokio::test]
+async fn fixed_values_preview_clean() {
+    let app = make_app().await;
+    let sid = seed(&app, &race_yaml("http://x")).await;
+    for entry in ["rate", "share"] {
+        let mut mix = race_mix(entry);
+        let (status, v) = preview(&app, &sid, json!({ "request_mix": mix })).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let mut fixed_points = 0;
+        for (i, point) in v["plan"]["points"].as_array().unwrap().iter().enumerate() {
+            let Some(problem) = point.get("problem") else {
+                continue;
+            };
+            fixed_points += 1;
+            mix["points"][i]["values"] = problem["fixed"]["values"].clone();
+            let total = problem["fixed"].get("total_rps");
+            assert_eq!(total.is_some(), entry == "share", "{problem}");
+            if let Some(total) = total {
+                mix["points"][i]["total_rps"] = total.clone();
+            }
+        }
+        assert_eq!(fixed_points, 2, "{entry}: {v}");
+
+        let (status, v) = preview(&app, &sid, json!({ "request_mix": mix })).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        let points = v["plan"]["points"].as_array().unwrap();
+        assert_eq!(points.len(), 5);
+        assert!(
+            points.iter().all(|p| p.get("problem").is_none()),
+            "{entry}: {v}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn preview_and_run_reject_with_the_same_text() {
+    let app = make_app().await;
+    let sid = seed_scenario(&app).await;
+    let mut share = mix_of(vec![row_a(), row_b()], vec![0.0, 0.0]);
+    share["entry"] = json!("share");
+    share["points"][0]["total_rps"] = json!(10.0);
+    let cases = [
+        (
+            mix_of(vec![row_a()], vec![2.0]),
+            "스텝 「구매하기」의 목표가 없습니다",
+        ),
+        (
+            mix_of(vec![row_a(); 201], vec![1.0; 201]),
+            "요청이 200가지를 넘어 이 방식으로 실행할 수 없습니다",
+        ),
+        (share, "1번째 시점의 비율 합이 0입니다"),
+    ];
+    for (mix, want) in cases {
+        let (status, from_preview) = preview(&app, &sid, json!({ "request_mix": mix })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{from_preview}");
+        assert_eq!(error_of(&from_preview), want);
+        let (status, from_run) = send(
+            &app,
+            Method::POST,
+            "/api/runs",
+            run_body(&sid, json!({ "request_mix": mix, "max_in_flight": 3 })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{from_run}");
+        assert_eq!(from_preview, from_run);
+    }
+
+    let (status, v) = preview(&app, "nope", json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
+}
+
+#[tokio::test]
+async fn preview_saves_and_sends_nothing() {
+    let target = wiremock::MockServer::start().await;
+    let app = make_app().await;
+    let sid = seed(&app, &race_yaml(&target.uri())).await;
+    let (status, v) = preview(&app, &sid, json!({ "request_mix": race_mix("rate") })).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v["plan"].is_object(), "{v}");
+
+    let (status, runs) = send(
+        &app,
+        Method::GET,
+        &format!("/api/scenarios/{sid}/runs"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{runs}");
+    assert_eq!(runs["runs"], json!([]));
+    assert!(target.received_requests().await.unwrap().is_empty());
+}
