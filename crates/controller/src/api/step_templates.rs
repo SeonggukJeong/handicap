@@ -88,6 +88,11 @@ fn validate_steps_yaml(steps_yaml: &str) -> Result<i64, ApiError> {
             "스텝이 한 개 이상 필요합니다".into(),
         ));
     }
+    if handicap_engine::mix::contains_mix(&steps) {
+        return Err(ApiError::Unprocessable(
+            "스텝 템플릿에는 흐름 나누기를 담을 수 없습니다".into(),
+        ));
+    }
     // 본문 검사 줄(정규식·경로·상한 — 템플릿 전체 정규식 줄 상한 포함)은 저장 때 거른다 —
     // 시나리오 저장·미리 실행과 같은 엔진 입구.
     handicap_engine::checks::prepare_scenario_steps(&[&steps])

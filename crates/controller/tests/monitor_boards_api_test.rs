@@ -332,6 +332,44 @@ async fn preview_check_returns_trace_and_result() {
     assert!(v["trace"].is_object());
 }
 
+/// 흐름 나누기 시나리오는 흐름 전체 칸·스텝 칸 미리 실행 둘 다 요청 없이 설정 오류다.
+#[tokio::test]
+async fn preview_check_mix_scenario_sends_nothing() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let (app, _) = make_app(db);
+    let srv = mock(200).await;
+    let yaml = format!(
+        "version: 1\nname: mixed\nsteps:\n  - id: 01J0000000000000000000000M\n    name: 비율\n    type: mix\n    flows:\n      - name: 조회\n        steps:\n          - id: {STEP_ID}\n            name: ping\n            type: http\n            request: {{ method: GET, url: \"{}\" }}\n",
+        srv.uri()
+    );
+    let (st, v) = send(
+        &app,
+        Method::POST,
+        "/api/scenarios",
+        Some(json!({ "yaml": yaml })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    for panel in [
+        json!({"title":"t","scenario_id":sid}),
+        json!({"title":"t","scenario_id":sid,"step_id":STEP_ID}),
+    ] {
+        let (st, v) = send(
+            &app,
+            Method::POST,
+            "/api/monitor-boards/preview-check",
+            Some(panel),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["result"]["verdict"], "config_error", "{v}");
+        assert_eq!(v["result"]["reason"], "흐름 나누기 지원 안 함");
+        assert!(v["trace"].is_null(), "{v}");
+    }
+    assert!(srv.received_requests().await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn preview_check_400_on_invalid_panel() {
     let db = store::connect("sqlite::memory:").await.unwrap();

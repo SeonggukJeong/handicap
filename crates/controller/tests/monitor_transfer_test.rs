@@ -425,6 +425,48 @@ async fn imported_board_config_equals_exported() {
     assert_eq!(va["config"], vb["config"]);
 }
 
+/// 점검은 못 해도 흐름 나누기 시나리오를 쓰는 보드는 가져오고 저장할 수 있다.
+#[tokio::test]
+async fn import_keeps_board_with_mix_scenario() {
+    let a = new_pc().await;
+    let yaml = format!(
+        "version: 1\nname: mixed\nsteps:\n  - id: 01J0000000000000000000000M\n    name: 비율\n    type: mix\n    flows:\n      - name: 조회\n        steps:\n          - id: {STEP_ID}\n            name: ping\n            type: http\n            request:\n              method: GET\n              url: http://127.0.0.1:1/ping\n"
+    );
+    let (st, v) = send(
+        &a.app,
+        Method::POST,
+        "/api/scenarios",
+        Some(json!({ "yaml": yaml })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let sid = v["id"].as_str().unwrap().to_string();
+    let bid = create_board(&a.app, "흐름 보드", simple_config(&sid, None)).await;
+    let (st, file) = send_raw(
+        &a.app,
+        Method::POST,
+        EXPORT,
+        Some(json!({"board_ids": [bid]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let b = new_pc().await;
+    let (st, v) = import_file(&b.app, &file).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let uri = format!("/api/monitor-boards/{bid}");
+    let (st, board) = send(&b.app, Method::GET, &uri, None).await;
+    assert_eq!(st, StatusCode::OK, "{board}");
+    let (st, v) = send(
+        &b.app,
+        Method::PUT,
+        &uri,
+        Some(json!({"name": "흐름 보드", "config": board["config"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+}
+
 #[tokio::test]
 async fn second_import_of_same_file_is_rejected_unchanged() {
     let a = new_pc().await;

@@ -12,6 +12,7 @@ export const WIDEST_REASON_CANDIDATES: readonly string[] = [
   "응답 시간 기준 스텝 없음",
   "요청 수 상한(50) 초과",
   "시나리오 실행 오류",
+  "흐름 나누기 지원 안 함",
   "조건 반복 최대 횟수 도달",
   "판정 줄 상한 초과",
   "값 다름",

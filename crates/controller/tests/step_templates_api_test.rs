@@ -383,3 +383,47 @@ async fn template_regex_line_budget_is_enforced_on_post_and_put() {
     .await;
     assert_eq!(status, StatusCode::OK, "body: {v}");
 }
+
+// ---- 흐름 나누기는 템플릿에 담지 않는다 (request-mix A1) ----
+
+const MIX_STEPS: &str = "- id: 01HX0000000000000000000002\n  name: 비율\n  type: mix\n  flows:\n    - name: 조회\n      steps:\n        - id: 01HX0000000000000000000001\n          name: Login\n          type: http\n          request:\n            method: GET\n            url: /x\n";
+
+const LOOP_MIX_STEPS: &str = "- id: 01HX0000000000000000000003\n  name: 반복\n  type: loop\n  repeat: 2\n  do:\n    - id: 01HX0000000000000000000002\n      name: 비율\n      type: mix\n      flows:\n        - name: 조회\n          steps:\n            - id: 01HX0000000000000000000001\n              name: Login\n              type: http\n              request:\n                method: GET\n                url: /x\n";
+
+#[tokio::test]
+async fn template_with_mix_is_422() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let want = "스텝 템플릿에는 흐름 나누기를 담을 수 없습니다";
+    let (status, created) = send(
+        &app,
+        Method::POST,
+        "/api/step-templates",
+        Some(body("plain", VALID_STEPS)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "body: {created}");
+    let id = created["id"].as_str().unwrap().to_string();
+
+    for steps in [MIX_STEPS, LOOP_MIX_STEPS] {
+        let (status, v) = send(
+            &app,
+            Method::POST,
+            "/api/step-templates",
+            Some(body("mixed", steps)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {v}");
+        assert_eq!(v["error"], want, "body: {v}");
+
+        let (status, v) = send(
+            &app,
+            Method::PUT,
+            &format!("/api/step-templates/{id}"),
+            Some(body("plain", steps)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {v}");
+        assert_eq!(v["error"], want, "body: {v}");
+    }
+}

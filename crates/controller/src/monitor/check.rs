@@ -12,6 +12,7 @@ use handicap_engine::checks::CheckOp;
 use handicap_engine::checks::cmp::{
     BodyJson, CmpOpts, Got, contains_passes, eq_passes, got_from_json, normalize, order_passes,
 };
+use handicap_engine::mix::main_mix;
 use handicap_engine::{
     HttpStep, Scenario, ScenarioTrace, StatusVerdict, Step, StepKind, StepTrace, TraceOptions,
     TracedResponse, judge_status, trace_scenario,
@@ -33,6 +34,7 @@ pub const REASON_SCENARIO_INVALID: &str = "시나리오 오류";
 pub const REASON_LATENCY_STEP_MISSING: &str = "응답 시간 기준 스텝 없음";
 pub const REASON_REQUEST_CAP: &str = "요청 수 상한(50) 초과";
 pub const REASON_TRACE_ERROR: &str = "시나리오 실행 오류";
+pub const REASON_MIX_UNSUPPORTED: &str = "흐름 나누기 지원 안 함";
 pub const REASON_LOOP_EXHAUSTED: &str = "조건 반복 최대 횟수 도달";
 pub const REASON_JUDGE_ROW_CAP: &str = "판정 줄 상한 초과";
 pub const REASON_BAD_REQUEST_BUILD: &str = "요청 구성 오류";
@@ -691,6 +693,9 @@ pub(crate) async fn load_scenario_env(
     let Ok(scenario) = Scenario::from_yaml(&row.yaml) else {
         return Err(REASON_SCENARIO_INVALID);
     };
+    if main_mix(&scenario.steps).is_some() {
+        return Err(REASON_MIX_UNSUPPORTED);
+    }
     let env: BTreeMap<String, String> = match environment_id {
         None => BTreeMap::new(),
         Some(id) => match store::environments::get(db, id).await {
@@ -1638,6 +1643,29 @@ steps:
         assert_eq!(r.verdict, Verdict::Fail);
         assert_eq!(r.reason.as_deref(), Some("시간 초과(1초)"));
         assert_eq!(r.latency_ms, None);
+    }
+
+    #[tokio::test]
+    async fn config_error_when_scenario_has_mix_sends_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let url = format!("{}/a", server.uri());
+        let yaml = format!(
+            "version: 1\nname: s\nsteps:\n  - id: \"01HX0000000000000000000090\"\n    name: 비율\n    type: mix\n    flows:\n      - name: 조회\n        steps:\n          - id: \"{A}\"\n            name: 인증\n            type: http\n            request: {{ method: GET, url: \"{url}\" }}\n"
+        );
+        let (db, id) = db_with(&yaml).await;
+        let p = PanelConfig {
+            scenario_id: id,
+            ..PanelConfig::default()
+        };
+        let (trace, r) = run_check(&db, &p).await;
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert!(trace.is_none());
+        assert_eq!(r.verdict, Verdict::ConfigError);
+        assert_eq!(r.reason.as_deref(), Some("흐름 나누기 지원 안 함"));
     }
 
     #[tokio::test]

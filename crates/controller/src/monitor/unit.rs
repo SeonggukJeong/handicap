@@ -570,4 +570,37 @@ mod tests {
         assert_eq!(out.results[1].verdict, Verdict::ConfigError);
         drop(server); // expect(1) 검증
     }
+
+    #[tokio::test]
+    async fn run_unit_check_mix_scenario_sends_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/x"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let yaml = format!(
+            "version: 1\nname: s\nsteps:\n  - id: \"{}\"\n    name: 비율\n    type: mix\n    flows:\n      - name: 조회\n        steps:\n          - id: \"{}\"\n            name: s1\n            type: http\n            request: {{ method: GET, url: \"{}/x\" }}\n",
+            id(90),
+            id(1),
+            server.uri()
+        );
+        let db = store::connect("sqlite::memory:").await.unwrap();
+        let sc = Scenario::from_yaml(&yaml).unwrap();
+        let row = store::scenarios::insert(&db, &sc, &yaml).await.unwrap();
+        let mut panels = vec![sp("a", 1, 5), sp("b", 99, 5)];
+        for p in &mut panels {
+            p.scenario_id = row.id.clone();
+        }
+        let mut u = unit(panels);
+        u.scenario_id = row.id;
+        let out = run_unit_check(&db, &u).await;
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert!(out.trace.is_none());
+        assert_eq!(out.results.len(), 2);
+        for r in &out.results {
+            assert_eq!(r.verdict, Verdict::ConfigError, "{r:?}");
+            assert_eq!(r.reason.as_deref(), Some("흐름 나누기 지원 안 함"));
+        }
+    }
 }
