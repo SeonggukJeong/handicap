@@ -116,37 +116,33 @@ async fn conflicting_fields_are_400() {
     let app = make_app().await;
     let sid = seed_scenario(&app).await;
     let stages = json!([{ "target": 1, "duration_seconds": 1 }]);
-    // (칸, 값, 글까지 보는가)
+    // (칸, 값)
     let cases = [
         (
             "stair",
             json!({ "targets": [1, 2], "hold_seconds": 20, "ramp_seconds": 1, "discard_seconds": 0 }),
-            false,
         ),
         (
             "steady",
-            json!({ "ramp_seconds": 1, "hold_seconds": 30, "discard_seconds": 0 }),
-            false,
+            json!({ "ramp_seconds": 0, "hold_seconds": 30, "discard_seconds": 5 }),
         ),
-        ("vu_stages", stages.clone(), true),
-        ("stages", stages, true),
-        ("target_rps", json!(5), true),
-        ("vus", json!(1), true),
-        ("duration_seconds", json!(1), true),
-        ("ramp_up_seconds", json!(1), true),
-        ("think_time", json!({ "min_ms": 1, "max_ms": 2 }), true),
+        ("vu_stages", stages.clone()),
+        ("stages", stages),
+        ("target_rps", json!(5)),
+        ("vus", json!(1)),
+        ("duration_seconds", json!(1)),
+        ("ramp_up_seconds", json!(1)),
+        ("think_time", json!({ "min_ms": 1, "max_ms": 2 })),
     ];
-    for (field, value, check_text) in cases {
+    for (field, value) in cases {
         let mut p = profile();
         p[field] = value;
         let (status, v) = send(&app, Method::POST, "/api/runs", run_body(&sid, p)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {v}");
-        if check_text {
-            assert_eq!(
-                error_of(&v),
-                format!("요청별 목표(request_mix)에는 {field}을 함께 쓸 수 없습니다")
-            );
-        }
+        assert_eq!(
+            error_of(&v),
+            format!("요청별 목표(request_mix)에는 {field}을 함께 쓸 수 없습니다")
+        );
     }
 
     let (status, v) = send(
@@ -325,6 +321,18 @@ async fn mismatched_schedule_can_be_turned_off() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = send(
+        &app,
+        Method::PUT,
+        &uri,
+        schedule_body(&sid, json!({ "request_mix": mix() }), false),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(
+        error_of(&v),
+        "요청별 목표(request_mix)는 max_in_flight가 필요합니다"
+    );
     let (status, v) = send(
         &app,
         Method::PUT,

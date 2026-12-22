@@ -424,8 +424,6 @@ pub(crate) async fn validate_run_config_with(
             ));
         }
     }
-    // ── closed-loop VU curve (spec §3.2 ①–⑧): open-loop 분기보다 먼저 — curve
-    //    규칙이 open-loop 필드 배제를 포함하므로 에러 메시지의 권위가 여기다 ──
     if profile.request_mix.is_some() {
         if let Some(field) = request_mix_conflict(profile) {
             return Err(ApiError::BadRequest(format!(
@@ -442,6 +440,8 @@ pub(crate) async fn validate_run_config_with(
         }
         check_worker_slots(profile)?;
     } else if profile.is_vu_curve() {
+        // ── closed-loop VU curve (spec §3.2 ①–⑧): open-loop 분기보다 먼저 — curve
+        //    규칙이 open-loop 필드 배제를 포함하므로 에러 메시지의 권위가 여기다 ──
         if profile.target_rps.is_some() {
             return Err(ApiError::BadRequest(
                 "vu_stages와 target_rps는 함께 쓸 수 없습니다 (VU 곡선 vs RPS 지정 충돌)".into(),
