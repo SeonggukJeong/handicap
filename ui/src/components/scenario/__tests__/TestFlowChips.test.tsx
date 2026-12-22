@@ -543,3 +543,34 @@ ${extra}
     expect(screen.getByText("× 3")).toBeInTheDocument();
   });
 });
+
+describe("TestFlowChips 흐름 이름", () => {
+  it("긴 흐름 이름은 상자 안에서 줄이고 전체는 title에 둔다", () => {
+    const name = "가".repeat(100);
+    const r = parseScenarioDoc(`version: 1
+name: m
+steps:
+  - id: "01HX0000000000000000000090"
+    name: mix
+    type: mix
+    flows:
+      - name: "${name}"
+        steps:
+          - { id: "01HX0000000000000000000091", name: in, type: http, request: { method: GET, url: /i } }
+`);
+    if ("error" in r) throw new Error(r.error);
+    render(
+      <TestFlowChips
+        steps={r.model.steps}
+        trace={null}
+        selectedStepId={null}
+        onSelect={() => {}}
+      />,
+    );
+    const label = screen.getByTitle(name);
+    expect(label.textContent).toBe(`${name}:`);
+    expect(label.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(["truncate", "max-w-[12rem]"]),
+    );
+  });
+});

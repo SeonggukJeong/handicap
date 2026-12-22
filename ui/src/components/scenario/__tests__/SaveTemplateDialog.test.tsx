@@ -339,3 +339,53 @@ steps:
     });
   });
 });
+
+describe("SaveTemplateDialog 흐름 나누기", () => {
+  const MIX_YAML = `version: 1
+name: "s"
+steps:
+  - { id: 01ARZ3NDEKTSV4RRFFQ69G5FA1, name: before, type: http, request: { method: GET, url: /b } }
+  - id: 01ARZ3NDEKTSV4RRFFQ69G5FA2
+    name: split
+    type: mix
+    flows:
+      - name: one
+        steps:
+          - { id: 01ARZ3NDEKTSV4RRFFQ69G5FA3, name: inner, type: http, request: { method: GET, url: /i } }
+  - { id: 01ARZ3NDEKTSV4RRFFQ69G5FA4, name: after, type: http, request: { method: GET, url: /after } }
+`;
+  const boxes = () => screen.getAllByRole("checkbox") as HTMLInputElement[];
+  const open = (selected?: string) => {
+    useScenarioEditor.getState().loadFromString(MIX_YAML);
+    expect(useScenarioEditor.getState().yamlError).toBeNull();
+    if (selected) useScenarioEditor.getState().select(selected);
+    render(<SaveTemplateDialog onClose={vi.fn()} />);
+  };
+
+  it("mix 줄은 꺼진 칸과 이유, 전체 체크에서도 체크되지 않는다", () => {
+    open();
+    expect(boxes().map((b) => [b.checked, b.disabled])).toEqual([
+      [true, false],
+      [false, true],
+      [true, false],
+    ]);
+    expect(screen.getByText(ko.stepTemplates.mixExcluded)).toBeInTheDocument();
+  });
+
+  it("mix 안 스텝을 골라 둔 채 열어도 mix는 체크되지 않는다", () => {
+    open("01ARZ3NDEKTSV4RRFFQ69G5FA3");
+    expect(boxes().map((b) => b.checked)).toEqual([false, false, false]);
+  });
+
+  it("mix 뒤 스텝만 저장하면 그 스텝이 담긴다", async () => {
+    const user = userEvent.setup();
+    mutateAsyncCreate.mockResolvedValueOnce({ id: "t", name: "n" });
+    open("01ARZ3NDEKTSV4RRFFQ69G5FA4");
+    await user.type(screen.getByLabelText(ko.stepTemplates.nameLabel), "n");
+    await user.click(screen.getByRole("button", { name: ko.stepTemplates.saveAction }));
+    const arg = mutateAsyncCreate.mock.calls[0][0] as { steps_yaml: string };
+    expect(arg.steps_yaml).toContain("/after");
+    expect(arg.steps_yaml).not.toContain("split");
+    expect(arg.steps_yaml).not.toContain("/b");
+  });
+});

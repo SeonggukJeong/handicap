@@ -202,12 +202,15 @@ function RowContent({ step, wide = false }: { step: Step; wide?: boolean }) {
     return (
       <>
         <ContainerTag glyph="⑂" label={ko.editor.containerMix} />
-        <span className="shrink-0 max-w-[40%] truncate font-medium" title={step.name}>
-          {step.name}
-        </span>
-        <span className="min-w-0 truncate whitespace-pre text-xs text-slate-500" title={summary}>
-          {summary}
-        </span>
+        <div className="flex min-w-0 flex-col">
+          <span className="truncate font-medium" title={step.name}>
+            {step.name}
+          </span>
+          <span className="truncate whitespace-pre text-xs text-slate-500" title={summary}>
+            {summary}
+          </span>
+          <span className="shrink-0 text-xs text-slate-400">{ko.editor.mixYamlOnly}</span>
+        </div>
       </>
     );
   }
@@ -381,11 +384,13 @@ function OutlineRow({
   const selectedStepId = useScenarioEditor((s) => s.selectedStepId);
   const select = useScenarioEditor((s) => s.select);
   const editLocked = useScenarioEditor((s) => s.yamlError) !== null; // 편집 게이트(R3)
+  const mixLocked = isMixStep(step); // 흐름 안 스텝은 아웃라인에 줄이 없다
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, isDragging } =
     useSortable({
       id: step.id,
       data: { parentId: band.parentId, band: band.band, index },
-      disabled: editLocked,
+      // 흐름 나누기 줄은 끌지 못해도 다른 스텝을 앞뒤에 놓는 자리는 된다.
+      disabled: { draggable: editLocked || mixLocked, droppable: editLocked },
     });
   const selected = step.id === selectedStepId;
   const accent = selected ? "border-accent-500 ring-1 ring-accent-500" : "border-slate-200";
@@ -429,12 +434,15 @@ function OutlineRow({
   const dragHandle = (
     <button
       type="button"
-      disabled={editLocked}
+      disabled={editLocked || mixLocked}
+      title={mixLocked ? ko.editor.mixLocked : undefined}
       ref={setActivatorNodeRef}
       {...attributes}
       {...listeners}
       aria-label={ko.editor.dragHandleAria(step.name)}
-      className="shrink-0 cursor-grab text-slate-400 hover:text-slate-600"
+      className={`shrink-0 text-slate-400 ${
+        mixLocked ? "cursor-not-allowed opacity-40" : "cursor-grab hover:text-slate-600"
+      }`}
     >
       ⠿
     </button>

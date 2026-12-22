@@ -83,3 +83,106 @@ describe("edit gate while yamlError is set (R1)", () => {
     expect(useScenarioEditor.getState().addStep("Step 2")).not.toBeNull();
   });
 });
+
+describe("shape edits in a mix", () => {
+  const id = (n: number) => `01HX00000000000000000000${String(n).padStart(2, "0")}`;
+  const http = (n: number) =>
+    `{ id: "${id(n)}", name: s${n}, type: http, request: { method: GET, url: /s${n} } }`;
+  // 흐름 안(1x)과 밖(2x)에 같은 모양의 컨테이너를 둔다: loop·if(elif·else)·parallel.
+  const containers = (base: number) => [
+    `{ id: "${id(base)}", name: l, type: loop, repeat: 1, do: [${http(base + 1)}, ${http(base + 2)}] }`,
+    `{ id: "${id(base + 3)}", name: i, type: if, cond: { left: a, op: eq, right: b }, then: [${http(base + 4)}], elif: [{ cond: { left: a, op: eq, right: c }, then: [${http(base + 5)}] }], else: [] }`,
+    `{ id: "${id(base + 6)}", name: p, type: parallel, branches: [{ name: a, steps: [${http(base + 7)}] }, { name: b, steps: [${http(base + 8)}] }] }`,
+  ];
+  const MIX = id(90);
+  const BEFORE = id(91);
+  const FLOW_A = id(92);
+  const FLOW_B = id(93);
+  const inFlow = { loop: id(10), loopChild: id(11), if: id(13), par: id(16) };
+  const out = { loop: id(20), loopChild: id(21), if: id(23), par: id(26) };
+  const YAML = `version: 1
+name: m
+steps:
+  - ${http(91)}
+  - id: "${MIX}"
+    name: mix
+    type: mix
+    flows:
+      - name: one
+        steps:
+          - ${http(92)}
+          - ${http(93)}
+          - ${containers(10).join("\n          - ")}
+  - ${containers(20).join("\n  - ")}
+`;
+  type State = ReturnType<typeof useScenarioEditor.getState>;
+  type Case = [string, (s: State) => unknown, string?];
+  const load = () => {
+    useScenarioEditor.getState().loadFromString(YAML);
+    expect(useScenarioEditor.getState().yamlError).toBeNull();
+  };
+  const cases = (t: typeof inFlow): Case[] => [
+    ["removeStep", (s) => s.removeStep(t.loopChild), t.loopChild],
+    ["moveStep", (s) => s.moveStep(t.loopChild, 1)],
+    [
+      "reparentStep out",
+      (s) => s.reparentStep(t.loopChild, { parentId: null, band: "top", index: 0 }),
+    ],
+    ["reparentStep in", (s) => s.reparentStep(BEFORE, { parentId: t.loop, band: "do", index: 0 })],
+    ["addStepInLoop", (s) => s.addStepInLoop(t.loop, "n")],
+    ["addIfInLoop", (s) => s.addIfInLoop(t.loop, "n")],
+    ["addStepInBranch", (s) => s.addStepInBranch(t.if, { kind: "then" }, "n")],
+    ["addLoopInBranch", (s) => s.addLoopInBranch(t.if, { kind: "then" }, "n")],
+    ["addElif", (s) => s.addElif(t.if)],
+    ["removeElif", (s) => s.removeElif(t.if, 0)],
+    ["addBranch", (s) => s.addBranch(t.par)],
+    ["removeBranch", (s) => s.removeBranch(t.par, 0)],
+    ["addStepInParallelBranch", (s) => s.addStepInParallelBranch(t.par, 0, "n")],
+  ];
+  const idReturning = [
+    "addStepInLoop",
+    "addIfInLoop",
+    "addStepInBranch",
+    "addLoopInBranch",
+    "addStepInParallelBranch",
+  ];
+  const mixCases: Case[] = [
+    ...cases(inFlow),
+    ["removeStep mix", (s) => s.removeStep(MIX), MIX],
+    ["removeStep flow step", (s) => s.removeStep(FLOW_A), FLOW_A],
+    ["moveStep mix", (s) => s.moveStep(MIX, 0)],
+    ["moveStep flow step", (s) => s.moveStep(FLOW_A, 1)],
+    ["moveStepToSection mix", (s) => s.moveStepToSection(MIX, "setup")],
+    ["moveStepToSection flow step", (s) => s.moveStepToSection(FLOW_B, "setup")],
+    ["reparentStep mix", (s) => s.reparentStep(MIX, { parentId: null, band: "top", index: 0 })],
+  ];
+
+  it("shape_edits_in_mix_are_noops", () => {
+    for (const [label, run, selected] of mixCases) {
+      load();
+      if (selected) useScenarioEditor.getState().select(selected);
+      const before = useScenarioEditor.getState().yamlText;
+      const result = run(useScenarioEditor.getState());
+      const after = useScenarioEditor.getState();
+      expect(after.yamlText, label).toBe(before);
+      expect(after.yamlError, label).toBeNull();
+      if (idReturning.includes(label)) expect(result, label).toBeNull();
+      if (selected) expect(after.selectedStepId, label).toBe(selected);
+    }
+  });
+
+  it("the same edits outside the mix change the yaml", () => {
+    const controls: Case[] = [
+      ...cases(out),
+      ["moveStep past the mix", (s) => s.moveStep(BEFORE, 1)],
+      ["moveStepToSection", (s) => s.moveStepToSection(BEFORE, "setup")],
+    ];
+    for (const [label, run] of controls) {
+      load();
+      const before = useScenarioEditor.getState().yamlText;
+      run(useScenarioEditor.getState());
+      expect(useScenarioEditor.getState().yamlText, label).not.toBe(before);
+      expect(useScenarioEditor.getState().yamlError, label).toBeNull();
+    }
+  });
+});

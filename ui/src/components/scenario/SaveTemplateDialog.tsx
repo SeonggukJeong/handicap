@@ -12,7 +12,7 @@ import { Input } from "../ui/Input";
 import { Callout } from "../ui/Callout";
 import { ko } from "../../i18n/ko";
 import { useScenarioEditor } from "../../scenario/store";
-import { findStepById, topAncestorIndex } from "../../scenario/model";
+import { findStepById, isMixStep, topAncestorIndex } from "../../scenario/model";
 import { extractStepsYaml } from "../../scenario/yamlDoc";
 
 interface Props {
@@ -28,8 +28,9 @@ export function SaveTemplateDialog({ onClose }: Props) {
 
   // 기본 체크: 선택 스텝의 최상위 조상만, 없으면 전체
   const defaultCheckedIndex = topAncestorIndex(steps, selectedStepId);
-  const initialChecked = steps.map((_, i) =>
-    defaultCheckedIndex === null ? true : i === defaultCheckedIndex,
+  // 흐름 나누기는 템플릿에 담지 않는다.
+  const initialChecked = steps.map(
+    (s, i) => !isMixStep(s) && (defaultCheckedIndex === null || i === defaultCheckedIndex),
   );
 
   const [name, setName] = useState("");
@@ -166,13 +167,21 @@ export function SaveTemplateDialog({ onClose }: Props) {
                 <input
                   type="checkbox"
                   checked={checked[i] ?? false}
+                  disabled={isMixStep(s)}
                   onChange={(e) => {
                     const next = [...checked];
                     next[i] = e.target.checked;
                     setChecked(next);
                   }}
                 />
-                {stepLabel(i)}
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {stepLabel(i)}
+                  {isMixStep(s) && (
+                    <span className="block text-xs text-slate-500">
+                      {ko.stepTemplates.mixExcluded}
+                    </span>
+                  )}
+                </span>
               </label>
             ))}
           </div>

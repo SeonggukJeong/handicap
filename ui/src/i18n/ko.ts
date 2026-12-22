@@ -945,6 +945,7 @@ export const ko = {
     containerMix: "흐름 나누기",
     mixFlows: (n: number, names: ReadonlyArray<string>) => ` — 흐름 ${n}개: ${names.join(", ")}`,
     mixYamlOnly: "YAML에서 고칩니다",
+    mixLocked: "흐름 나누기 안의 스텝은 YAML에서 옮기거나 지웁니다",
     gateMix: (path: string, reason: string) => `${path}: ${reason}`,
     // 엔진 `mix.rs`의 사유와 같은 글. 번호는 1부터.
     mixReasonFlowCount: "흐름은 1개 이상 50개 이하여야 합니다",
@@ -1491,6 +1492,7 @@ export const ko = {
       parallel: "동시 실행",
       mix: "흐름 나누기",
     } as Record<string, string>,
+    mixExcluded: "흐름 나누기는 템플릿에 담을 수 없습니다",
     // ── 관리 페이지 ──
     colName: "이름",
     colSteps: "스텝 수",
@@ -2978,6 +2980,8 @@ export const ko = {
       name.trimEnd().endsWith("분기") ? `(${name} 안)` : `(${name} 분기 안)`,
     stepRequired: "볼 스텝을 선택하세요",
     stepMissingInScenario: "이 스텝이 시나리오에 없습니다",
+    mixScenarioNote:
+      "이 시나리오에는 흐름 나누기가 있어 운영 모니터에서 점검할 수 없습니다. 칸에는 「흐름 나누기 지원 안 함」으로 보입니다.",
     branchStepsHelp: "분기에 따라 달라지는 스텝은 점검 묶음 칸으로 보세요",
     soloPrefix: "단독 실행",
     wholeScenario: "시나리오 전체",

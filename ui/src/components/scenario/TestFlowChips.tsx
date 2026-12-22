@@ -105,7 +105,8 @@ function ChipNode({ step, results, selectedStepId, onSelect }: NodeProps) {
             <Fragment key={b.key}>
               {b.label != null && (
                 <span
-                  className={`shrink-0 text-[11px] font-semibold ${
+                  title={isMixStep(step) ? b.label : undefined}
+                  className={`${isMixStep(step) ? "max-w-[12rem] truncate" : "shrink-0"} text-[11px] font-semibold ${
                     isTaken ? "text-violet-700" : isDimmed ? "text-slate-300" : "text-slate-400"
                   }`}
                 >

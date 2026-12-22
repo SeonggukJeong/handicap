@@ -2426,3 +2426,107 @@ describe("Inspector — 조건 반복 경고 (US3)", () => {
     expect(text).not.toContain("최대 횟수도 없어");
   });
 });
+
+describe("Inspector 흐름 나누기", () => {
+  const id = (n: number) => `01HX00000000000000000000${String(n).padStart(2, "0")}`;
+  const http = (n: number, name: string) =>
+    `{ id: "${id(n)}", name: ${name}, type: http, request: { method: GET, url: /${name} } }`;
+  const YAML = `version: 1
+name: m
+steps:
+  - id: "${id(90)}"
+    name: 하는 일
+    type: mix
+    flows:
+      - name: 목록 보기
+        steps:
+          - ${http(10, "list")}
+          - { id: "${id(20)}", name: l, type: loop, repeat: 1, do: [${http(21, "a")}] }
+      - name: 구매
+        steps:
+          - { id: "${id(30)}", name: i, type: if, cond: { left: a, op: eq, right: b }, then: [${http(31, "t")}], elif: [{ cond: { left: a, op: eq, right: c }, then: [${http(32, "e")}] }], else: [] }
+          - { id: "${id(40)}", name: p, type: parallel, branches: [{ name: a, steps: [${http(41, "pa")}] }, { name: b, steps: [${http(42, "pb")}] }] }
+  - { id: "${id(50)}", name: outer, type: loop, repeat: 1, do: [${http(51, "o")}] }
+`;
+  const open = (n: number) => {
+    useScenarioEditor.getState().loadFromString(YAML);
+    expect(useScenarioEditor.getState().yamlError).toBeNull();
+    useScenarioEditor.getState().select(id(n));
+    render(<Inspector />);
+  };
+  const expectLocked = (name: string) => {
+    const b = screen.getByRole("button", { name });
+    expect(b, name).toBeDisabled();
+    expect(b, name).toHaveAttribute("title", ko.editor.mixLocked);
+  };
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+  });
+
+  it("mix는 이름·흐름·스텝 이름을 보이고 지우기·옮기기 단추가 없다", async () => {
+    const user = userEvent.setup();
+    open(90);
+    expect(screen.getByText("하는 일")).toBeInTheDocument();
+    expect(screen.getByText("목록 보기")).toBeInTheDocument();
+    expect(screen.getByText("구매")).toBeInTheDocument();
+    for (const name of ["list", "l", "i", "p"]) {
+      expect(screen.getByRole("button", { name: new RegExp(`^${name} `) })).toBeEnabled();
+    }
+    expect(screen.getByText(ko.editor.mixYamlOnly)).toBeInTheDocument();
+    for (const name of [ko.common.delete, "↑", "↓"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^list / }));
+    expect(useScenarioEditor.getState().selectedStepId).toBe(id(10));
+  });
+
+  it("흐름 안 http는 값을 고칠 수 있고 모양 단추는 막힌다", () => {
+    open(10);
+    for (const name of [ko.common.delete, "↑", "↓", ko.editor.moveToSetup]) expectLocked(name);
+    fireEvent.change(screen.getByDisplayValue("/list"), { target: { value: "/changed" } });
+    expect(useScenarioEditor.getState().yamlText).toContain("/changed");
+  });
+
+  it("흐름 안 loop의 더하기 단추", () => {
+    open(20);
+    expectLocked(ko.editor.addStepToLoopBody);
+    expectLocked(ko.common.delete);
+  });
+
+  it("흐름 안 if의 더하기·빼기 단추", () => {
+    open(30);
+    for (const name of [
+      ko.editor.addStepToLabel(ko.editor.condThen),
+      ko.editor.addStepToLabel(ko.editor.elifLabel(1)),
+      ko.editor.removeElif(1),
+      ko.editor.addElif,
+      ko.editor.addStepToLabel(ko.editor.condElse),
+      ko.common.delete,
+    ]) {
+      expectLocked(name);
+    }
+  });
+
+  it("흐름 안 parallel의 더하기·빼기 단추, 분기 이름은 고칠 수 있다", () => {
+    open(40);
+    for (const name of [
+      ko.editor.addBranch,
+      ko.editor.removeBranch(0),
+      ko.editor.addStepToLabel("분기 0"),
+      ko.common.delete,
+    ]) {
+      expectLocked(name);
+    }
+    const nameInput = screen.getByRole("textbox", { name: ko.editor.branchNameAria(0) });
+    expect(nameInput).toBeEnabled();
+  });
+
+  it("흐름 밖 loop의 단추는 막지 않는다", () => {
+    open(50);
+    expect(screen.getByRole("button", { name: ko.editor.addStepToLoopBody })).toBeEnabled();
+    expect(screen.getByRole("button", { name: ko.common.delete })).toBeEnabled();
+  });
+});

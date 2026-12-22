@@ -14,6 +14,7 @@ import {
   flattenHttpSteps,
   isParallelStep,
   isSetupStep,
+  isInMix,
   topAncestorIndex,
 } from "./model";
 import { newStepId } from "./ulid";
@@ -337,6 +338,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     return id;
   },
   addStepInLoop(loopId, name) {
+    if (lockedByMix(get(), loopId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     dispatch(set, get, { type: "addStepInLoop", loopId, id, name });
@@ -365,12 +367,14 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     dispatch(set, get, { type: "setElifCond", ifId, index, cond });
   },
   addStepInBranch(ifId, branch, name) {
+    if (lockedByMix(get(), ifId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     dispatch(set, get, { type: "addStepInBranch", ifId, branch, id, name });
     return id;
   },
   addLoopInBranch(ifId, branch, name) {
+    if (lockedByMix(get(), ifId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     const childId = newStepId();
@@ -378,6 +382,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     return id;
   },
   addIfInLoop(loopId, name) {
+    if (lockedByMix(get(), loopId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     const childId = newStepId();
@@ -385,10 +390,12 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     return id;
   },
   addElif(ifId) {
+    if (lockedByMix(get(), ifId)) return;
     const childId = newStepId();
     dispatch(set, get, { type: "addElif", ifId, childId });
   },
   removeElif(ifId, index) {
+    if (lockedByMix(get(), ifId)) return;
     dispatch(set, get, { type: "removeElif", ifId, index });
   },
   addParallelStep(name) {
@@ -400,6 +407,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     return id;
   },
   addBranch(parallelId) {
+    if (lockedByMix(get(), parallelId)) return;
     // Generate a non-colliding default name branch{N}
     const model = get().model;
     const found = model ? findStepById(model.steps, parallelId) : null;
@@ -413,9 +421,11 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     dispatch(set, get, { type: "addBranch", parallelId, name, childId });
   },
   removeBranch(parallelId, index) {
+    if (lockedByMix(get(), parallelId)) return;
     dispatch(set, get, { type: "removeBranch", parallelId, index });
   },
   addStepInParallelBranch(parallelId, branchIndex, name) {
+    if (lockedByMix(get(), parallelId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     dispatch(set, get, { type: "addStepInParallelBranch", parallelId, branchIndex, id, name });
@@ -425,14 +435,18 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     dispatch(set, get, { type: "setBranchName", parallelId, branchIndex, name });
   },
   removeStep(stepId) {
+    if (lockedByMix(get(), stepId)) return;
     if (get().yamlError !== null) return; // 편집 게이트(R1) — selection clear 이전
     if (get().selectedStepId === stepId) set({ selectedStepId: null });
     dispatch(set, get, { type: "removeStep", stepId });
   },
   moveStep(stepId, toIndex) {
+    if (lockedByMix(get(), stepId)) return;
     dispatch(set, get, { type: "moveStep", stepId, toIndex });
   },
   reparentStep(stepId, target) {
+    const moved = target.parentId === null ? [stepId] : [stepId, target.parentId];
+    if (lockedByMix(get(), ...moved)) return;
     const doc = get().doc;
     if (!doc) return;
     if (get().yamlError !== null) return; // 편집 게이트(R1)
@@ -644,6 +658,12 @@ function dispatch(
     ...pruneBodyDrafts(get(), reparsed.model, false),
     ...pruneFailureFieldDrafts(get(), reparsed.model, false),
   });
+}
+
+/** 흐름 나누기와 그 안의 스텝은 모양(옮기기·지우기·더하기)을 YAML에서만 바꾼다. */
+function lockedByMix(state: Pick<ScenarioEditorState, "model">, ...ids: string[]): boolean {
+  const { model } = state;
+  return model !== null && ids.some((id) => isInMix(model.steps, id));
 }
 
 function draftKey(stepId: string, index: number): string {

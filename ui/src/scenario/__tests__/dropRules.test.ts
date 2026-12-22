@@ -289,6 +289,37 @@ steps:
   });
 });
 
+describe("흐름 나누기", () => {
+  const MIX = "01HX0000000000000000000091";
+  const INNER = "01HX0000000000000000000092";
+  const BEFORE = "01HX0000000000000000000090";
+  const r = parseScenarioDoc(`version: 1
+name: m
+steps:
+  - { id: "${BEFORE}", name: before, type: http, request: { method: GET, url: /b } }
+  - id: "${MIX}"
+    name: mix
+    type: mix
+    flows:
+      - name: one
+        steps:
+          - { id: "${INNER}", name: in, type: http, request: { method: GET, url: /i } }
+`);
+  if ("error" in r) throw new Error(r.error);
+  const steps = r.model.steps;
+
+  it("흐름 나누기와 그 안의 스텝은 끌 수 없다", () => {
+    expect([...legalTargetBands(steps, MIX)]).toEqual([]);
+    expect([...legalTargetBands(steps, INNER)]).toEqual([]);
+  });
+
+  it("맨 위 다른 스텝은 흐름 나누기 앞뒤로 옮길 수 있다", () => {
+    const legal = legalTargetBands(steps, BEFORE);
+    expect(legal.has("top")).toBe(true);
+    expect(filterDropCandidates([MIX], legal, bandIndex(steps))).toEqual([MIX]);
+  });
+});
+
 describe("filterDropCandidates / keyboardCandidateIds", () => {
   it("포인터 후보 = 합법 밴드의 행 + 합법 placeholder만", () => {
     const legal = legalTargetBands(STEPS, S1);

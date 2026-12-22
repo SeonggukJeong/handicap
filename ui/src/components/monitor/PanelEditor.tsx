@@ -18,7 +18,7 @@ import { ko } from "../../i18n/ko";
 import { ScenarioOptions } from "../scenario-groups/ScenarioOptions";
 import { loopJudgeMeta } from "../../scenario/loopJudgeMeta";
 import { parseScenarioDoc } from "../../scenario/yamlDoc";
-import { allSteps, flattenHttpSteps, setupSteps } from "../../scenario/model";
+import { allSteps, findMix, flattenHttpSteps, setupSteps } from "../../scenario/model";
 import { SetupBadge } from "../scenario/SetupBadge";
 import { PreviewResult } from "./PreviewResult";
 import { ConditionRow } from "./ConditionRow";
@@ -143,6 +143,11 @@ export function PanelEditor({
     const parsed = parseScenarioDoc(scenario.yaml);
     if ("error" in parsed) return new Set<string>();
     return new Set(setupSteps(parsed.model).map((s) => s.id));
+  }, [scenario]);
+  const hasMix = useMemo(() => {
+    if (!scenario) return false;
+    const parsed = parseScenarioDoc(scenario.yaml);
+    return !("error" in parsed) && findMix(parsed.model.steps) !== null;
   }, [scenario]);
   const stepNames = useMemo(
     () => Object.fromEntries(namedSteps.map((s) => [s.id, s.name])) as Record<string, string>,
@@ -292,6 +297,11 @@ export function PanelEditor({
       </div>
 
       <div hidden={!expanded}>
+        {hasMix && (
+          <Callout variant="warn" className="mb-3">
+            {ko.monitor.mixScenarioNote}
+          </Callout>
+        )}
         <div className="grid gap-x-4 sm:grid-cols-2">
           <Field label={ko.monitor.panelTitle} htmlFor={`${pid}-title`}>
             <Input

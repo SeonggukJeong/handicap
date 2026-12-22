@@ -2,6 +2,7 @@ import {
   findStepById,
   findStepSiblings,
   isIfStep,
+  isInMix,
   isLoopStep,
   isParallelStep,
   type Step,
@@ -165,7 +166,7 @@ export function legalTargetBands(
   const out = new Set<string>();
   const dragged = findStepById([...setup, ...steps], activeId);
   const own = findParentBand(steps, activeId, setup);
-  if (!dragged || !own) return out;
+  if (!dragged || !own || isInMix(steps, activeId)) return out;
   out.add(bandKey(own));
   const siblings = bandChildren(steps, own, setup) ?? [];
   const min1Source = own.parentId !== null && own.band !== "else";
