@@ -372,6 +372,36 @@ describe("ReportView", () => {
     expect(screen.getByText(/branchy/)).toBeInTheDocument();
   });
 
+  it("요청별 목표 리포트에 목표(피크)·달성 도착률·드롭 카드를 보인다", () => {
+    const report: Report = {
+      ...FIXTURE,
+      run: { ...FIXTURE.run, profile: { max_in_flight: 10 } },
+      insights: [{ kind: "load_gen_saturated", severity: "warning", achieved_per_sec: 7.5 }],
+      request_mix: {
+        flows: [null],
+        points: [{ name: "", at_seconds: 0, targets: [12], actual: [12], starts: [12] }],
+        length_seconds: 2,
+        repeat: 1,
+        rows: [],
+        segments: [],
+      },
+    };
+    render(<ReportView report={report} profile={TEST_PROFILE} />);
+    expect(screen.getByText(ko.report.cardTargetRatePeak)).toBeInTheDocument();
+    expect(screen.getByText(ko.report.cardAchievedRate)).toBeInTheDocument();
+    expect(screen.getByText(ko.report.cardDropped)).toBeInTheDocument();
+  });
+
+  it("flow_starts만 있고 if_breakdown이 비면 분기 절이 없다", () => {
+    render(
+      <ReportView
+        report={{ ...FIXTURE, flow_starts: [{ flow: 0, name: "a", count: 3 }] }}
+        profile={TEST_PROFILE}
+      />,
+    );
+    expect(screen.queryByText("분기 결정")).not.toBeInTheDocument();
+  });
+
   it("renders the Transport 실패 분류 section when error_kinds is present", () => {
     const report: Report = {
       ...FIXTURE,

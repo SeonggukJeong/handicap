@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { openLoopRates } from "../openLoopRates";
-import type { Insight } from "../../../api/schemas";
+import type { Insight, ReportRequestMix } from "../../../api/schemas";
 
 const sat = (achieved: number): Insight[] => [
   { kind: "load_gen_saturated", severity: "warning", achieved_per_sec: achieved } as Insight,
@@ -89,6 +89,29 @@ describe("openLoopRates", () => {
         curve: false,
         achieved: 75,
       });
+    });
+  });
+  describe("요청별 목표", () => {
+    // 그 방식의 profile에는 target_rps·stages가 없다.
+    const mix = (...starts: number[][]) =>
+      ({ points: starts.map((s) => ({ starts: s })) }) as unknown as ReportRequestMix;
+    const rates = (m: ReportRequestMix, insights: Insight[] = []) =>
+      openLoopRates({ max_in_flight: 10 }, 100, 20, insights, undefined, m);
+
+    it("목표 = 시점별 시작 횟수 합의 최댓값(피크), 인사이트 없으면 달성 null", () => {
+      expect(rates(mix([6, 4], [12.5, 8]))).toEqual({ target: 21, curve: true, achieved: null });
+    });
+    it("포화 진단이 있으면 달성 = achieved_per_sec", () => {
+      expect(rates(mix([6, 4]), sat(7.5))?.achieved).toBe(7.5);
+    });
+    it("합의 부동소수 오차는 올림하지 않는다(서버 starts_ceil과 같은 식)", () => {
+      expect(rates(mix([540, 0.0000001]))?.target).toBe(540);
+    });
+    it("목표는 1 이상이다", () => {
+      expect(rates(mix([0, 0]))?.target).toBe(1);
+    });
+    it("mix가 없으면 지금과 같다", () => {
+      expect(openLoopRates({ max_in_flight: 10 }, 100, 20, [])).toBeNull();
     });
   });
   it("profile null/unknown 형태 관대 처리 → null", () => {

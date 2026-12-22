@@ -1174,6 +1174,90 @@ export const WorkerHealthSecondsSchema = z
   .strict();
 export type WorkerHealthSeconds = z.infer<typeof WorkerHealthSecondsSchema>;
 
+// 흐름 나누기의 흐름별 시작 수(run 전체).
+export const ReportFlowStartSchema = z
+  .object({
+    flow: z.number().int().nonnegative(),
+    name: z.string(),
+    count: z.number().int().nonnegative(),
+  })
+  .strict();
+export type ReportFlowStart = z.infer<typeof ReportFlowStartSchema>;
+
+// 요청별 목표의 목표·실제 숫자. 선택 키는 서버 skip_serializing_if → .optional()(null 없음).
+const MixRowKeySchema = z.union([
+  z.object({ steps: z.array(z.object({ id: z.string(), name: z.string() }).strict()) }).strict(),
+  z.object({ flow: z.number().int().nonnegative() }).strict(),
+  z.object({ start: z.boolean() }).strict(),
+]);
+
+const MixPointSchema = z
+  .object({
+    name: z.string(),
+    at_seconds: z.number().int().nonnegative(),
+    targets: z.array(z.number()),
+    actual: z.array(z.number()),
+    starts: z.array(z.number()),
+  })
+  .strict();
+
+const MixSecondSchema = z
+  .object({
+    ts_second: z.number().int(),
+    sent: z.number().int().nonnegative(),
+    errors: z.number().int().nonnegative().optional(),
+    p95_us: z.number().int().nonnegative().optional(),
+    capped: z.boolean().optional(),
+  })
+  .strict();
+
+const MixRowSchema = z
+  .object({
+    row: MixRowKeySchema,
+    target: z.number(),
+    planned: z.number(),
+    started: z.number().int().nonnegative(),
+    sent: z.number().int().nonnegative(),
+    errors: z.number().int().nonnegative().optional(),
+    stats: LatencyStatsSchema.optional(),
+    seconds: z.array(MixSecondSchema),
+  })
+  .strict();
+
+const MixSegmentRowSchema = z
+  .object({
+    target: z.number(),
+    planned: z.number(),
+    sent: z.number().int().nonnegative().optional(),
+    errors: z.number().int().nonnegative().optional(),
+    p95_us: z.number().int().nonnegative().optional(),
+    capped: z.boolean().optional(),
+  })
+  .strict();
+
+const MixSegmentSchema = z
+  .object({
+    from: z.number().int().nonnegative().optional(),
+    to: z.number().int().nonnegative().optional(),
+    start_seconds: z.number().int().nonnegative(),
+    end_seconds: z.number().int().nonnegative(),
+    rows: z.array(MixSegmentRowSchema),
+  })
+  .strict();
+
+export const ReportRequestMixSchema = z
+  .object({
+    flows: z.array(z.string().nullable()),
+    points: z.array(MixPointSchema),
+    length_seconds: z.number().int().nonnegative(),
+    repeat: z.number().int().nonnegative(),
+    started_at_ms: z.number().int().optional(),
+    rows: z.array(MixRowSchema),
+    segments: z.array(MixSegmentSchema),
+  })
+  .strict();
+export type ReportRequestMix = z.infer<typeof ReportRequestMixSchema>;
+
 export const ReportSchema = z
   .object({
     run: ReportRunSchema,
@@ -1185,6 +1269,9 @@ export const ReportSchema = z
     steps: z.array(ReportStepSchema),
     status_distribution: StatusDistributionSchema,
     if_breakdown: z.array(IfBreakdownSchema).optional(),
+    // 흐름 나누기가 있는 run만 / 요청별 목표 run만. 서버 skip_serializing_if → .optional()
+    flow_starts: z.array(ReportFlowStartSchema).optional(),
+    request_mix: ReportRequestMixSchema.optional(),
     // E1: server skip_serializing_if = Vec::is_empty → absent when no transport
     // errors → .optional() (never null, per schemas.ts:98-106 convention).
     error_kinds: z.array(ErrorKindCountSchema).optional(),
