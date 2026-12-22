@@ -25,6 +25,8 @@ pub struct MixPlan {
     pub points: Vec<PointPlan>,
     /// 한 번의 구간.
     pub segments: Vec<FlowSegment>,
+    /// `[줄][흐름]` — 흐름을 한 번 돌 때 그 줄의 횟수.
+    pub counts: Vec<Vec<u32>>,
     /// 한 번의 길이.
     pub length_seconds: u32,
     pub repeat: u32,
@@ -258,6 +260,7 @@ pub fn plan(scenario: &Scenario, mix: &RequestMix) -> Result<MixPlan, String> {
         rows,
         points,
         segments,
+        counts,
         length_seconds,
         repeat: mix.repeat,
         peak_starts,

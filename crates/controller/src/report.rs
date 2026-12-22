@@ -935,7 +935,7 @@ pub fn evaluate_criteria(c: &crate::store::runs::Criteria, input: &JudgeInput<'_
     Verdict { passed, criteria }
 }
 
-fn parse_status_counts(s: &str) -> BTreeMap<String, u64> {
+pub(crate) fn parse_status_counts(s: &str) -> BTreeMap<String, u64> {
     serde_json::from_str(s).unwrap_or_default()
 }
 
@@ -6557,6 +6557,7 @@ steps:
             points: vec![point(0, [30.0, 10.0]), point(40, [60.0, 40.0])],
             length_seconds: 40,
             repeat: 2,
+            counts: vec![],
         }
     }
 

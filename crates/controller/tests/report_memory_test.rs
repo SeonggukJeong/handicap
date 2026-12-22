@@ -2,6 +2,9 @@
 //! 전역 할당기가 최대치를 하나만 세므로 이 파일엔 `#[test]`가 하나뿐이다.
 
 use handicap_controller::report::build_report;
+use handicap_controller::request_mix::report::{MixInput, build};
+use handicap_controller::request_mix::{Snapshot, SnapshotPoint, SnapshotRow, SnapshotStep};
+use handicap_controller::sample::{Sample, SampleBlock};
 use handicap_controller::stair::{StairConfig, StairInputs, build_stair_report, expand_stair};
 use handicap_controller::store::metrics::WindowWithHdr;
 use handicap_controller::store::open_loop::{OpenLoopSecondRow, WorkerStartRow};
@@ -23,6 +26,7 @@ const STAIR_GROWTH: usize = 8 * MIB;
 const N_B: i64 = 240;
 const BASIS_ABS: usize = 32 * MIB;
 const BASIS_GROWTH: usize = MIB / 4;
+const MIX_ABS: usize = 8 * MIB;
 
 static CUR: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -316,8 +320,78 @@ fn stair_peak(secs: i64) -> usize {
     measure(|| build_stair_report(&profile, 0, &rows, &inp))
 }
 
+/// 요청별 목표 숫자: 줄 `n_rows`개(스텝 하나씩) × `secs`초의 창, 시점 100개(1초 간격), 통과 표본.
+/// 누적 분포를 줄이나 구간마다 들면 최대 할당이 수십 MiB가 된다.
+fn mix_peak(n_rows: usize, secs: i64) -> usize {
+    let snapshot = Snapshot {
+        flows: vec![None],
+        rows: (0..n_rows)
+            .map(|i| {
+                SnapshotRow::Steps(vec![SnapshotStep {
+                    id: format!("s{i:03}"),
+                    name: String::new(),
+                }])
+            })
+            .collect(),
+        points: (0..100)
+            .map(|at_seconds| SnapshotPoint {
+                name: String::new(),
+                at_seconds,
+                targets: vec![1.0; n_rows],
+                actual: vec![1.0; n_rows],
+                starts: vec![1.0],
+            })
+            .collect(),
+        length_seconds: 99,
+        repeat: 1,
+        counts: vec![vec![1]; n_rows],
+    };
+    let (ok, bad) = (hdr(&[1_000, 2_000]), hdr(&[2_000]));
+    let mut windows = Vec::new();
+    for ts in 0..secs {
+        for i in 0..n_rows {
+            windows.push(WindowWithHdr {
+                failure_kinds: None,
+                ts_second: ts,
+                step_id: format!("s{i:03}"),
+                worker_id: "w-0".into(),
+                count: 2,
+                error_count: 1,
+                status_counts: r#"{"200":1,"500":1}"#.into(),
+                hdr_histogram: ok.clone(),
+                failed_hdr_histogram: Some(bad.clone()),
+            });
+        }
+    }
+    let input = MixInput {
+        windows: &windows,
+        flow_starts: &[1],
+        launched: &[],
+        started_at_ms: Some(0),
+        sample: SampleBlock {
+            selected: Sample::Passed,
+            default: Sample::Passed,
+            split: true,
+        },
+    };
+    measure(|| {
+        let report = build(&snapshot, &input);
+        assert_eq!(report.rows.len(), n_rows);
+        assert_eq!(report.segments.len(), 99);
+        assert!(report.rows.iter().all(|r| r.sent == 2 * secs as u64));
+        report
+    })
+}
+
 #[test]
 fn report_memory_does_not_scale_with_run_length() {
+    let many_rows = mix_peak(200, 2);
+    let many_segments = mix_peak(1, 99);
+    eprintln!("MIX peak 200 rows x 2 s: {many_rows} B, 1 row x 99 s: {many_segments} B");
+    assert!(
+        many_rows <= MIX_ABS && many_segments <= MIX_ABS,
+        "request_mix peak: 200 rows={many_rows} B, 99 segments={many_segments} B"
+    );
     let (r1, r2) = (report_rows(N_R), report_rows(2 * N_R));
     let p1 = report_peak(&r1);
     let p2 = report_peak(&r2);

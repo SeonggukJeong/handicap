@@ -559,6 +559,43 @@ fn tied_reasons() {
 }
 
 #[test]
+fn plan_keeps_the_count_table() {
+    let s = scenario(vec![
+        http("앞"),
+        flow_steps(&[&["배당률"], &["배당률", "구매"]]),
+    ]);
+    let mix = rate(&s, &[(0, &[30.0, 30.0, 10.0]), (60, &[60.0, 60.0, 45.0])]);
+    let p = plan(&s, &mix).unwrap();
+    assert_eq!(p.counts, [[1, 1], [1, 1], [0, 1]]);
+    for point in &p.points {
+        let made: Vec<f64> = p
+            .counts
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .zip(&point.starts)
+                    .map(|(c, x)| f64::from(*c) * x)
+                    .sum()
+            })
+            .collect();
+        assert_near(&made, &point.actual, "횟수표 × 시작 횟수");
+    }
+
+    let s = scenario(vec![mix_step(vec![
+        vec![http("a")],
+        vec![while_loop(None, vec![http("w")])],
+    ])]);
+    let mut mix = rate(&s, &[(0, &[5.0, 0.3])]);
+    mix.rows.push(flow_row("흐름2"));
+    assert_eq!(plan(&s, &mix).unwrap().counts, [[1, 0], [0, 1]]);
+
+    let s = scenario(vec![while_loop(None, vec![http("w")])]);
+    let mut mix = rate(&s, &[(0, &[20.0])]);
+    mix.rows = vec![start_row()];
+    assert_eq!(plan(&s, &mix).unwrap().counts, [[1]]);
+}
+
+#[test]
 fn flow_and_start_rows() {
     let s = scenario(vec![mix_step(vec![
         vec![http("a")],

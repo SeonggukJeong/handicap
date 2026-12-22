@@ -50,6 +50,8 @@ pub struct Snapshot {
     /// 한 번의 길이.
     pub length_seconds: u32,
     pub repeat: u32,
+    /// `[줄][흐름]` — 흐름을 한 번 돌 때 그 줄의 횟수.
+    pub counts: Vec<Vec<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -142,6 +144,7 @@ impl From<&MixPlan> for Snapshot {
             points,
             length_seconds: plan.length_seconds,
             repeat: plan.repeat,
+            counts: plan.counts.clone(),
         }
     }
 }
@@ -178,6 +181,7 @@ mod tests {
                 problem: None,
             }],
             segments: vec![],
+            counts: vec![vec![1, 2], vec![0, 1], vec![1, 0]],
             length_seconds: 10,
             repeat: 2,
             peak_starts: 3.0,
@@ -202,10 +206,14 @@ mod tests {
                     "starts": [2.0, 1.0]
                 }],
                 "length_seconds": 10,
-                "repeat": 2
+                "repeat": 2,
+                "counts": [[1, 2], [0, 1], [1, 0]]
             })
         );
         assert_eq!(Snapshot::parse(&text), Some(Snapshot::from(&plan)));
         assert_eq!(Snapshot::parse("{"), None);
+        let mut without: serde_json::Value = serde_json::from_str(&text).unwrap();
+        without.as_object_mut().unwrap().remove("counts");
+        assert_eq!(Snapshot::parse(&without.to_string()), None);
     }
 }

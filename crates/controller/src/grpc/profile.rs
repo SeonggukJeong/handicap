@@ -166,6 +166,7 @@ mod tests {
                     end: vec![6.75, 0.0],
                 },
             ],
+            counts: vec![],
             length_seconds: 455,
             repeat: 7,
             peak_starts: 9.75,

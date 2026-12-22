@@ -964,6 +964,7 @@ mod tests {
             rows: vec![],
             points: vec![],
             segments: vec![],
+            counts: vec![],
             length_seconds: 1,
             repeat: 1,
             peak_starts,

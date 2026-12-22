@@ -758,9 +758,10 @@ pub(crate) fn collect_unconditional(
 
 /// True if the http step with `id` has at least one `Assertion::Status` in its
 /// assert list. Walks the full step tree (including if branches / loop bodies /
-/// parallel / mix flows) to locate the step — callers should only pass ids from
-/// [`collect_unconditional`] so conditional-only steps are not consulted for
-/// validity (plan H6).
+/// parallel / mix flows) to locate the step, so which steps are consulted is up
+/// to the caller: pass ids from [`collect_unconditional`] to leave out
+/// conditional-only steps; its [`FlowSteps`] decides whether mix flow steps
+/// are among them.
 pub(crate) fn http_step_has_status_assert(steps: &[Step], id: &str) -> bool {
     find_http_step(steps, id).is_some_and(|h| {
         h.assert
