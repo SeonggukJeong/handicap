@@ -565,7 +565,9 @@ async fn preview_without_targets_lists_counts() {
 async fn preview_reports_points_reasons_and_fix() {
     let app = make_app().await;
     let sid = seed(&app, &race_yaml("http://x")).await;
-    let (status, v) = preview(&app, &sid, json!({ "request_mix": race_mix("rate") })).await;
+    let mut mix = race_mix("rate");
+    mix["points"][3]["name"] = json!("마감");
+    let (status, v) = preview(&app, &sid, json!({ "request_mix": mix })).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     let plan = &v["plan"];
     let points = plan["points"].as_array().unwrap();
@@ -574,8 +576,9 @@ async fn preview_reports_points_reasons_and_fix() {
         .filter(|i| points[*i].get("problem").is_some())
         .collect();
     assert_eq!(with_problem, [2, 3]);
+    let names: Vec<&str> = points.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["", "", "", "마감", ""]);
     for (point, (at, values)) in points.iter().zip(RACE) {
-        assert_eq!(point["name"], "");
         assert_eq!(point["at_seconds"], at);
         assert_numbers(&point["targets"], &values);
         assert_eq!(point["starts"].as_array().unwrap().len(), 4);
@@ -597,13 +600,19 @@ async fn preview_reports_points_reasons_and_fix() {
         );
     }
 
+    // 흐름 순서는 목록 · 배당률 · 구매 · 내역.
+    assert_numbers(&points[3]["starts"], &[40.0, 0.0, 210.0, 80.0]);
     // 최고 초당 시작은 600초: 흐름 시작 = 40 + 0 + 210 + 80.
     assert!(
         (plan["peak_starts"].as_f64().unwrap() - 330.0).abs() < 1e-6,
         "{plan}"
     );
     assert_eq!(plan["total_seconds"], 660);
-    assert_eq!(plan["expected_requests"].as_array().unwrap().len(), 4);
+    // 줄마다 구간(300·240·60·60초)의 사다리꼴 넓이를 더한다. 값은 나갈 수다.
+    assert_numbers(
+        &plan["expected_requests"],
+        &[26400.0, 54450.0, 37500.0, 16050.0],
+    );
 }
 
 /// 묶인 이유는 줄 번호 목록이다.
@@ -669,6 +678,21 @@ async fn fixed_values_preview_clean() {
             "{entry}: {v}"
         );
     }
+}
+
+#[tokio::test]
+async fn preview_rejects_unknown_keys() {
+    let app = make_app().await;
+    let sid = seed_scenario(&app).await;
+    // 거절 본문은 axum의 평문이라 `preview`를 쓰지 않는다.
+    let (status, v) = send(
+        &app,
+        Method::POST,
+        &format!("/api/scenarios/{sid}/request-mix/preview"),
+        json!({ "request_mx": {} }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
 }
 
 #[tokio::test]
