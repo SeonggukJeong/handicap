@@ -228,3 +228,27 @@ steps:
     expect(f.steps[0].bodyKeys).toHaveLength(3);
   });
 });
+
+describe("readScenarioFacts — 흐름 나누기", () => {
+  it("흐름 안 스텝을 적힌 순서로 낸다", () => {
+    const h = (id: string) =>
+      `{ id: ${id}, name: ${id}, type: http, request: { method: GET, url: u } }`;
+    const f = readScenarioFacts(`version: 1
+name: n
+steps:
+  - ${h("A")}
+  - id: M
+    name: m
+    type: mix
+    flows:
+      - name: x
+        steps:
+          - ${h("B")}
+      - name: y
+        steps:
+          - ${h("C")}
+  - ${h("D")}
+`);
+    expect(f.ok && f.steps.map((s) => s.id)).toEqual(["A", "B", "C", "D"]);
+  });
+});

@@ -1165,3 +1165,38 @@ describe("준비 스텝 실행 방식 (setup-share B)", () => {
     expect(row(f, "데이터 연결")?.differs).toBe(true);
   });
 });
+
+describe("흐름 나누기 시나리오 비교", () => {
+  const mix = (flowName: string, stepName: string, assert: string) =>
+    `version: 1
+name: "n"
+steps:
+  - id: "m"
+    name: "mix"
+    type: mix
+    flows:
+      - name: "${flowName}"
+        steps:
+          - id: "s1"
+            name: "${stepName}"
+            type: http
+            request: { method: GET, url: "https://x/s1" }
+            assert:
+              - status: ${assert}
+`;
+  const scenarioCard = (a: string, b: string) => card(fair({ yaml: a }, { yaml: b }), "scenario");
+
+  it("흐름 안 스텝 이름만 다르면 같다", () => {
+    expect(scenarioCard(mix("a", "one", "200"), mix("a", "two", "200")).same).toBe(true);
+  });
+  it("흐름 이름이 다르면 다르다", () => {
+    expect(scenarioCard(mix("a", "one", "200"), mix("b", "one", "200")).same).toBe(false);
+  });
+  it("흐름 안 검사 줄의 표기만 다르면 같다", () => {
+    const a = fair(
+      { yaml: mix("a", "one", "[200]"), statusRule: 2 },
+      { yaml: mix("a", "one", '"200"') },
+    );
+    expect(card(a, "scenario").same).toBe(true);
+  });
+});

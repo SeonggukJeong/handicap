@@ -739,30 +739,26 @@ export function applyEdit(doc: Document, edit: Edit): void {
         `\\{\\{(\\s*)${escapeRegExp(oldName)}(?=\\s*\\}\\}|\\s*:\\s*(?:${castAlt})\\s*\\}\\})`,
         "g",
       );
-      // (a)+(b): 이름이 branchName인 모든 top-level parallel branch(여러 노드 포함).
-      const steps = doc.getIn(["steps"]);
-      if (isSeq(steps)) {
-        for (const node of steps.items) {
-          if (!isMap(node)) continue;
-          const branches = node.get("branches");
-          if (!isSeq(branches)) continue;
-          for (const br of branches.items) {
-            if (!isMap(br)) continue;
-            if (br.get("name") !== branchName) continue;
-            const brSteps = br.get("steps");
-            if (!isSeq(brSteps)) continue;
-            // (a) 구조적 extract var — branch-스코프.
-            renameExtractVars(brSteps, oldName, newName);
-            // (b) 분기 내부 bare {{oldName}} base만 재작성(map 키 미오염).
-            visit(brSteps, {
-              Scalar(key, n) {
-                if (key === "key") return;
-                if (typeof n.value !== "string") return;
-                const next = n.value.replace(bareRe, (_m, ws: string) => `{{${ws}${newName}`);
-                if (next !== n.value) n.value = next;
-              },
-            });
-          }
+      // (a)+(b): 이름이 branchName인 모든 parallel branch(맨 위·흐름 안, 여러 노드 포함).
+      for (const node of parallelNodeCandidates(doc.getIn(["steps"]))) {
+        const branches = node.get("branches");
+        if (!isSeq(branches)) continue;
+        for (const br of branches.items) {
+          if (!isMap(br)) continue;
+          if (br.get("name") !== branchName) continue;
+          const brSteps = br.get("steps");
+          if (!isSeq(brSteps)) continue;
+          // (a) 구조적 extract var — branch-스코프.
+          renameExtractVars(brSteps, oldName, newName);
+          // (b) 분기 내부 bare {{oldName}} base만 재작성(map 키 미오염).
+          visit(brSteps, {
+            Scalar(key, n) {
+              if (key === "key") return;
+              if (typeof n.value !== "string") return;
+              const next = n.value.replace(bareRe, (_m, ws: string) => `{{${ws}${newName}`);
+              if (next !== n.value) n.value = next;
+            },
+          });
         }
       }
       // (c) 다운스트림 {{branchName.oldName}} → {{branchName.newName}}, 전-doc, base 정확일치.
@@ -868,8 +864,23 @@ function plainScalar(value: string): Scalar {
   return s;
 }
 
+/** parallel 노드가 있을 수 있는 자리 — 맨 위와 흐름 바로 아래의 스텝 맵. */
+function parallelNodeCandidates(steps: unknown): YAMLMap[] {
+  if (!isSeq(steps)) return [];
+  const out: YAMLMap[] = [];
+  for (const node of steps.items) {
+    if (!isMap(node)) continue;
+    out.push(node);
+    const flows = node.get("flows");
+    if (isSeq(flows))
+      for (const f of flows.items)
+        if (isMap(f)) out.push(...parallelNodeCandidates(f.get("steps")));
+  }
+  return out;
+}
+
 // extract[].var를 구조적으로만 rename — 스텝 트리를 searchSeq처럼 하강(loop do / if
-// then·elif[].then·else / parallel branches[].steps). 헤더/URL이 우연히 oldName과
+// then·elif[].then·else / parallel branches[].steps / mix flows[].steps). 헤더/URL이 우연히 oldName과
 // 같아도 건드리지 않는다(bare-scalar-any-match 금지, ui/CLAUDE.md "id 키 일괄 교체" 클래스).
 function renameExtractVars(steps: unknown, oldName: string, newName: string): void {
   if (!isSeq(steps)) return;
@@ -894,6 +905,10 @@ function renameExtractVars(steps: unknown, oldName: string, newName: string): vo
     if (isSeq(branches))
       for (const br of branches.items)
         if (isMap(br)) renameExtractVars(br.get("steps"), oldName, newName);
+    const flows = item.get("flows");
+    if (isSeq(flows))
+      for (const f of flows.items)
+        if (isMap(f)) renameExtractVars(f.get("steps"), oldName, newName);
   }
 }
 
@@ -1029,6 +1044,15 @@ function searchSeq(
         if (inBr) return inBr;
       }
     }
+    const flows = item.get("flows");
+    if (isSeq(flows)) {
+      for (let j = 0; j < flows.items.length; j++) {
+        const f = flows.items[j] as Node;
+        if (!isMap(f)) continue;
+        const inFlow = searchSeq(f.get("steps"), [...path, "flows", j, "steps"], stepId);
+        if (inFlow) return inFlow;
+      }
+    }
   }
   return null;
 }
@@ -1108,6 +1132,10 @@ function normalizeStep(s: unknown): unknown {
       else: Array.isArray(src.else) ? src.else.map(normalizeStep) : [],
     };
   }
+  if (src.type === "mix") {
+    // 모르는 키는 그대로 넘겨 Zod가 거절한다(setup과 같은 꼴).
+    return { ...src, flows: Array.isArray(src.flows) ? src.flows.map(normalizeFlow) : src.flows };
+  }
   if (src.type === "parallel") {
     return {
       id: src.id,
@@ -1157,6 +1185,12 @@ function normalizeElif(e: unknown): unknown {
     cond: src.cond,
     then: Array.isArray(src.then) ? src.then.map(normalizeStep) : [],
   };
+}
+
+function normalizeFlow(f: unknown): unknown {
+  if (typeof f !== "object" || f === null) return f;
+  const src = f as Record<string, unknown>;
+  return { ...src, steps: Array.isArray(src.steps) ? src.steps.map(normalizeStep) : src.steps };
 }
 
 function normalizeBranch(b: unknown): unknown {
@@ -1273,7 +1307,7 @@ export function extractStepsYaml(doc: Document, indices: ReadonlyArray<number>):
 /** 삽입 직전 fragment의 모든 스텝 id를 구조-인지 walk로 재발급, 첫 스텝 id 반환.
  *  ⚠ "모든 id 키 일괄 교체" 금지 — request.headers에 `id`라는 헤더 키가 있으면
  *  오염된다. 스텝 맵의 top-level id만, 컨테이너는 do/then·elif[].then·else/
- *  branches[].steps로만 하강 (spec §5.2). 모델 객체가 아니라 노드 레벨인 이유 = 주석 보존. */
+ *  branches[].steps·flows[].steps로만 하강 (spec §5.2). 모델 객체가 아니라 노드 레벨인 이유 = 주석 보존. */
 export function reissueStepIdsInFragment(doc: Document, genId: () => string): string | null {
   const root = doc.contents;
   if (!isSeq(root)) return null;
@@ -1306,6 +1340,13 @@ function reissueStepNode(node: unknown, genId: () => string): string | null {
     if (isSeq(branches)) {
       for (const br of branches.items) {
         if (isMap(br)) reissueSeq(br.get("steps"), genId);
+      }
+    }
+  } else if (type === "mix") {
+    const flows = node.get("flows");
+    if (isSeq(flows)) {
+      for (const f of flows.items) {
+        if (isMap(f)) reissueSeq(f.get("steps"), genId);
       }
     }
   }

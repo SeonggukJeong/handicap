@@ -19,6 +19,7 @@ import {
   findStepById,
   isLoopStep,
   isIfStep,
+  isMixStep,
   isParallelStep,
   isInsideParallelBranch,
   allSteps,
@@ -104,6 +105,14 @@ export function Inspector() {
   if (isLoopStep(step)) return <LoopInspector step={step} topLevel={topLevel} />;
   if (isIfStep(step)) return <IfInspector step={step} topLevel={topLevel} />;
   if (isParallelStep(step)) return <ParallelInspector step={step} topLevel={topLevel} />;
+  if (isMixStep(step)) {
+    return (
+      <aside aria-label={ko.editor.inspectorAria} className="flex flex-col gap-2 text-sm">
+        <h3 className="font-medium [overflow-wrap:anywhere]">{step.name}</h3>
+        <p className="text-slate-500">{ko.editor.mixYamlOnly}</p>
+      </aside>
+    );
+  }
   return (
     <HttpStepInspector step={step} sectionPrefs={sectionPrefs} onToggleSection={toggleSection} />
   );

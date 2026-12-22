@@ -86,10 +86,15 @@ function stripStep(s: unknown): unknown {
       isObj(b) && "steps" in b ? { ...b, steps: stripSteps(b.steps) } : b,
     );
   }
+  if (Array.isArray(out.flows)) {
+    out.flows = out.flows.map((f) =>
+      isObj(f) && "steps" in f ? { ...f, steps: stripSteps(f.steps) } : f,
+    );
+  }
   return out;
 }
 
-/** 최상위와 단계 객체의 name·notes만 지운다. 그 밖의 name(본문 필드·값 꺼내기·분기 이름)은 동작을 바꾸므로 남긴다. */
+/** 최상위와 단계 객체의 name·notes만 지운다. 그 밖의 name(본문 필드·값 꺼내기·분기 이름·흐름 이름)은 동작을 바꾸므로 남긴다. */
 export function stripScenarioNames(yamlObj: unknown): unknown {
   if (!isObj(yamlObj)) return yamlObj;
   const out = omitNameNotes(yamlObj);
@@ -496,6 +501,11 @@ function normalizeStepAsserts(v: unknown): unknown {
     if (Array.isArray(out.branches)) {
       out.branches = out.branches.map((b) =>
         isObj(b) && "steps" in b ? { ...b, steps: normalizeStepAsserts(b.steps) } : b,
+      );
+    }
+    if (Array.isArray(out.flows)) {
+      out.flows = out.flows.map((f) =>
+        isObj(f) && "steps" in f ? { ...f, steps: normalizeStepAsserts(f.steps) } : f,
       );
     }
     return out;

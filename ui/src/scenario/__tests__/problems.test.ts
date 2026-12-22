@@ -365,7 +365,7 @@ steps:
     name: x
 `);
     expect(formatGateMessages(err)).toContain(
-      ko.editor.gateInvalidChoice("steps.0.type", "http, loop, if, parallel"),
+      ko.editor.gateInvalidChoice("steps.0.type", "http, loop, if, parallel, mix"),
     );
   });
 

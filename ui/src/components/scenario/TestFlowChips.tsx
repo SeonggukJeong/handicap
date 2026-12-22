@@ -1,6 +1,6 @@
 import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ScenarioTrace } from "../../api/schemas";
-import { isIfStep, isLoopStep, isParallelStep, type Step } from "../../scenario/model";
+import { isIfStep, isLoopStep, isMixStep, isParallelStep, type Step } from "../../scenario/model";
 import { branchText, deriveChipResults, type ChipResult } from "../../scenario/chipResults";
 import { loopCountLabel } from "../../scenario/loopLabel";
 import { METHOD_BADGE } from "./methodBadge";
@@ -46,7 +46,7 @@ interface NodeProps {
 }
 
 // 분기 밴드(구조 키 = 엔진 select_branch와 1:1 — then/elif_{i}(0-based)/else).
-// taken: true=타짐(violet 강조+→), false=안 타짐(run 후 dimmed), null=중립(loop 본문·parallel 분기).
+// taken: true=타짐(violet 강조+→), false=안 타짐(run 후 dimmed), null=중립(loop 본문·parallel 분기·흐름).
 function containerBands(step: Step): { key: string; label: string | null; children: Step[] }[] {
   if (isLoopStep(step)) return [{ key: "do", label: null, children: step.do }];
   if (isIfStep(step)) {
@@ -65,17 +65,20 @@ function containerBands(step: Step): { key: string; label: string | null; childr
   if (isParallelStep(step)) {
     return step.branches.map((b) => ({ key: b.name, label: b.name, children: b.steps }));
   }
+  if (isMixStep(step)) {
+    return step.flows.map((f, i) => ({ key: `flow_${i}`, label: f.name, children: f.steps }));
+  }
   return [];
 }
 
 function ChipNode({ step, results, selectedStepId, onSelect }: NodeProps) {
   const selected = step.id === selectedStepId;
 
-  if (isLoopStep(step) || isIfStep(step) || isParallelStep(step)) {
+  if (isLoopStep(step) || isIfStep(step) || isParallelStep(step) || isMixStep(step)) {
     const r = results?.get(step.id);
     const taken = r?.kind === "if" ? r.branches : [];
     const hasIfResult = r?.kind === "if";
-    const glyph = isLoopStep(step) ? "⟳" : isIfStep(step) ? "⎇" : "⇉";
+    const glyph = isLoopStep(step) ? "⟳" : isIfStep(step) ? "⎇" : isMixStep(step) ? "⑂" : "⇉";
     return (
       <span
         data-group={step.id}

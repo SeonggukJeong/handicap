@@ -4,7 +4,8 @@ import { ko } from "../../i18n/ko";
 import { PageSection } from "../ui/PageSection";
 import { WholeRunBadge } from "./WholeRunBadge";
 
-type IfMeta = { name: string };
+/** `mix`: 흐름 나누기 스텝의 줄(엔진이 고른 흐름을 분기 횟수로 센다). */
+type IfMeta = { name: string; mix?: boolean };
 type Props = { breakdown: IfBreakdown[]; meta: Map<string, IfMeta>; wholeRunBadge?: boolean };
 
 /** Display order: then (0) < elif_n (1+n) < else < none. SQL returns branches in
@@ -71,7 +72,10 @@ export function BranchStatsTable({ breakdown, meta, wholeRunBadge }: Props) {
                     >
                       {isOpen ? "▾" : "▸"}
                     </button>
-                    {m?.name ?? b.step_id} <span className="text-slate-400">(if)</span>
+                    {m?.name ?? b.step_id}{" "}
+                    <span className="text-slate-400">
+                      ({m?.mix ? ko.editor.containerMix : "if"})
+                    </span>
                   </td>
                   <td className="py-2 pr-4">{total}</td>
                 </tr>

@@ -33,7 +33,7 @@ import { classifyRunStall } from "../api/runStall";
 import { VerdictBadge } from "../components/VerdictBadge";
 import { RunVuCell } from "../components/run/RunVuCell";
 import { ko } from "../i18n/ko";
-import { isLoopStep } from "../scenario/model";
+import { scenarioHasLoop } from "../scenario/model";
 import { parseScenarioDoc } from "../scenario/yamlDoc";
 import { runDisplayLabel, runShortLabel, RUN_LABEL_MAX_CHARS } from "../compare/runLabel";
 import {
@@ -127,7 +127,7 @@ export function ScenarioRunsPage() {
     return "model" in parsed ? parsed.model : null;
   }, [scenario.data?.yaml]);
 
-  const hasLoop = parsedScenario?.steps.some(isLoopStep) ?? false;
+  const hasLoop = scenarioHasLoop(parsedScenario?.steps ?? []);
 
   // ?retry=<runId> deep-link: open the dialog prefilled from that run.
   // consumedRetry guards against re-opening when the runs list refetches

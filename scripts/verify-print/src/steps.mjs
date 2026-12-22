@@ -17,6 +17,8 @@ function walk(arr, out) {
       walk(s.else, out);
     } else if (s.type === "parallel") {
       if (Array.isArray(s.branches)) for (const b of s.branches) if (isObj(b)) walk(b.steps, out);
+    } else if (s.type === "mix") {
+      if (Array.isArray(s.flows)) for (const f of s.flows) if (isObj(f)) walk(f.steps, out);
     } else if (isObj(s.request)) {
       const id = str(s.id);
       out.push({ id, name: str(s.name) || id });
@@ -24,7 +26,7 @@ function walk(arr, out) {
   }
 }
 
-/** 요청을 보내는 단계(반복·분기·동시 분기 안 포함)를 적힌 순서로. YAML을 못 읽으면 빈 목록. */
+/** 요청을 보내는 단계(반복·분기·동시 분기·흐름 안 포함)를 적힌 순서로. YAML을 못 읽으면 빈 목록. */
 export function scenarioSteps(yamlText) {
   let root;
   try {

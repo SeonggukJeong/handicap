@@ -109,6 +109,9 @@ export function buildThinkRows(sc: Scenario): ThinkRow[] {
       } else if (s.type === "parallel") {
         // 분기 서브트리에는 시나리오 기본값이 적용되지 않는다(ADR-0033) — insideParallel=true.
         for (const b of s.branches) visit(b.steps, [...path, `${s.name}·${b.name}`], true, setup);
+      } else if (s.type === "mix") {
+        for (const f of s.flows)
+          visit(f.steps, [...path, `${s.name}·${f.name}`], insideParallel, setup);
       } else {
         visit(s.then, [...path, `${s.name}·${ko.editor.condThen}`], insideParallel, setup);
         s.elif.forEach((e, i) =>

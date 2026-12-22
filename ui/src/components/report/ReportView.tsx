@@ -135,12 +135,12 @@ export function ReportView({
   );
 
   const ifMeta = useMemo(() => {
-    const m = new Map<string, { name: string }>();
+    const m = new Map<string, { name: string; mix: boolean }>();
     const parsed = parseScenarioDoc(report.scenario_yaml);
     if ("model" in parsed) {
       for (const b of report.if_breakdown ?? []) {
         const step = findStepById(parsed.model.steps, b.step_id);
-        m.set(b.step_id, { name: step?.name ?? b.step_id });
+        m.set(b.step_id, { name: step?.name ?? b.step_id, mix: step?.type === "mix" });
       }
     }
     return m;

@@ -82,3 +82,25 @@ test("pairRows does not reuse a step for a third row of the same name", () => {
     unpaired: [2],
   });
 });
+
+test("scenarioSteps reads steps inside flows in order", () => {
+  const h = (id) => `{ id: ${id}, name: ${id}, type: http, request: { method: GET, url: u } }`;
+  const y = `version: 1
+steps:
+  - ${h("A")}
+  - id: M
+    name: m
+    type: mix
+    flows:
+      - name: x
+        steps:
+          - ${h("B")}
+      - name: y
+        steps:
+          - ${h("C")}
+`;
+  assert.deepEqual(
+    scenarioSteps(y).main.map((s) => s.id),
+    ["A", "B", "C"],
+  );
+});

@@ -113,6 +113,10 @@ function walk(arr: unknown, out: StepFacts[]): void {
       if (Array.isArray(s.branches)) {
         for (const b of s.branches) if (isObj(b)) walk(b.steps, out);
       }
+    } else if (s.type === "mix") {
+      if (Array.isArray(s.flows)) {
+        for (const f of s.flows) if (isObj(f)) walk(f.steps, out);
+      }
     } else if (isObj(s.request)) {
       out.push(factsOf(s, s.request));
     }

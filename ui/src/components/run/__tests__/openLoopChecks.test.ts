@@ -269,3 +269,16 @@ describe("stair (계단)", () => {
     expect(w).toContainEqual({ kind: "inert_slots", maxInFlight: 10000, threshold: 400 });
   });
 });
+
+describe("iterationTimeUpperBoundSeconds — 흐름 나누기", () => {
+  it("가장 긴 흐름", () => {
+    const mix = {
+      type: "mix",
+      flows: [
+        { name: "a", steps: [http({ timeout_seconds: 2 })] },
+        { name: "b", steps: [http({ timeout_seconds: 3 }), http({ timeout_seconds: 4 })] },
+      ],
+    } as unknown as Step;
+    expect(iterationTimeUpperBoundSeconds([http({ timeout_seconds: 1 }), mix], 30)).toBe(8);
+  });
+});

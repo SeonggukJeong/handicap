@@ -1,11 +1,13 @@
 import {
   allSteps,
   flattenHttpSteps,
+  isParallelStep,
   setupSteps,
   type Scenario,
   type Step,
   type Condition,
   type HttpStep,
+  type ParallelStep,
 } from "./model";
 import { splitFlowToken } from "./flowToken";
 import { PURE_FLOW } from "./cast";
@@ -144,6 +146,8 @@ export function buildVarRefIndex(scenario: Scenario): Map<string, string[]> {
         }
       } else if (s.type === "parallel") {
         for (const b of s.branches) walk(b.steps);
+      } else if (s.type === "mix") {
+        for (const f of s.flows) walk(f.steps);
       } else {
         const refs = new Set<string>();
         collectCondRefs(s.cond, refs);
@@ -180,15 +184,20 @@ export function collectProducedVars(scenario: Scenario): Set<string> {
   return out;
 }
 
+/** 분기 값이 생기는 parallel 노드 — 맨 위와 흐름 바로 아래, 문서순. */
+function parallelSteps(scenario: Scenario): ParallelStep[] {
+  return scenario.steps
+    .flatMap((s): Step[] => (s.type === "mix" ? s.flows.flatMap((f) => f.steps) : [s]))
+    .filter(isParallelStep);
+}
+
 /** parallel 분기 B의 http extract var마다 `${B.name}.${var}` → 구조적 분해(R3/R4).
- *  parallel은 top-level-only(ADR-0033)이라 최상위 스텝만 훑는다.
  *  **문자열 분해 금지의 단일 소스** — 분기명에 점이 있어도 안전하다. */
 export function namespacedProducerIndex(
   scenario: Scenario,
 ): Map<string, { branchName: string; varName: string }> {
   const out = new Map<string, { branchName: string; varName: string }>();
-  for (const s of scenario.steps) {
-    if (s.type !== "parallel") continue;
+  for (const s of parallelSteps(scenario)) {
     for (const b of s.branches)
       for (const step of flattenHttpSteps(b.steps))
         for (const e of step.extract) {
@@ -207,8 +216,7 @@ export function collectNamespacedProducers(scenario: Scenario): Set<string> {
 /** parallel 분기에서 추출되는 bare 이름 집합 (R8 shadow 판정). */
 export function parallelExtractNames(scenario: Scenario): Set<string> {
   const out = new Set<string>();
-  for (const s of scenario.steps) {
-    if (s.type !== "parallel") continue;
+  for (const s of parallelSteps(scenario)) {
     for (const b of s.branches)
       for (const step of flattenHttpSteps(b.steps)) for (const e of step.extract) out.add(e.var);
   }
@@ -230,6 +238,8 @@ export function flatExtractNames(scenario: Scenario): Set<string> {
         walk(s.then);
         for (const e of s.elif) walk(e.then);
         walk(s.else);
+      } else if (s.type === "mix") {
+        for (const f of s.flows) walk(f.steps);
       }
       // parallel: NOT descended (branch extracts are namespaced, not flat).
     }
@@ -252,8 +262,7 @@ export function flatProducerNames(scenario: Scenario): Set<string> {
  *  담고, 다운스트림 `{{B.s}}`(base `B.s`)는 buildVarRefIndex가 담당한다(R4에서 합류). */
 export function collectBranchInternalRefs(scenario: Scenario): Map<string, string[]> {
   const index = new Map<string, string[]>();
-  for (const s of scenario.steps) {
-    if (s.type !== "parallel") continue;
+  for (const s of parallelSteps(scenario)) {
     for (const b of s.branches) {
       for (const step of flattenHttpSteps(b.steps)) {
         const refs = new Set<string>();
@@ -305,6 +314,7 @@ function collectSubtreeExtractNames(steps: ReadonlyArray<Step>): Set<string> {
         for (const e of s.elif) walk(e.then);
         walk(s.else);
       }
+      // mix: 맨 위에만 있어 분기 안에는 없다.
       // parallel: 분기 안 재중첩은 비목표(ADR-0033 top-level-only) — 하강 안 함.
     }
   };
@@ -329,16 +339,15 @@ export function undefinedVarRefs(scenario: Scenario): Map<string, UndefinedRef> 
   const flatBase = flatProducerNames(scenario); // 선언 ∪ 비-parallel extract
   const namespaced = collectNamespacedProducers(scenario);
 
-  // 최상위 parallel 노드 각 분기의 자기 extract 집합 — candidates 산출 전용, 문서순.
+  // 최상위·흐름 바로 아래 parallel 노드 각 분기의 자기 extract 집합 — candidates 산출 전용, 문서순.
   // `collectSubtreeExtractNames`가 여기와 아래 `walk`의 parallel arm 두 곳에서 각자
-  // 다시 호출된다(공유 메모 없음) — 여긴 `scenario.steps`만 스캔해 **최상위** parallel만
+  // 다시 호출된다(공유 메모 없음) — 여긴 `parallelSteps`(최상위·흐름 바로 아래)만
   // 보고, `walk`는 자신이 순회하며 만나는 parallel(어떤 깊이든)을 전부 본다. 둘이 지금
   // 일치하는 건 ADR-0033의 top-level-only 강제(분기 안 재중첩 parallel을 UI가 만들 수
   // 없음) 덕분 — 이 강제가 풀려 분기 안에 parallel을 authoring할 수 있게 되면 이 둘의
   // 스캔 범위가 갈라진다(재검토 필요, 아래 `walk` parallel arm의 짝 주석 참고).
   const branchOwn: { name: string; nodeId: string; names: Set<string> }[] = [];
-  for (const s of scenario.steps) {
-    if (s.type !== "parallel") continue;
+  for (const s of parallelSteps(scenario)) {
     for (const b of s.branches)
       branchOwn.push({ name: b.name, nodeId: s.id, names: collectSubtreeExtractNames(b.steps) });
   }
@@ -433,12 +442,14 @@ export function undefinedVarRefs(scenario: Scenario): Map<string, UndefinedRef> 
         // `collectSubtreeExtractNames` re-derived here (no shared memo with the
         // `branchOwn` precompute above) — this call sees *whatever* parallel
         // `walk` recurses into, any depth, while `branchOwn` only scans
-        // `scenario.steps`-level (top-level) parallels. Currently equivalent
+        // `parallelSteps` (top level and directly under a flow). Currently equivalent
         // by construction (ADR-0033 forbids authoring a parallel nested inside
         // a branch), so this only ever fires for top-level parallels too — see
         // the `branchOwn` comment above for the invariant this depends on.
         for (const b of s.branches)
           walk(b.steps, { nodeId: s.id, names: collectSubtreeExtractNames(b.steps) });
+      } else if (s.type === "mix") {
+        for (const f of s.flows) walk(f.steps, own);
       } else {
         const refs = new Set<string>();
         collectCondRefs(s.cond, refs);
@@ -507,7 +518,7 @@ export interface ParallelVarIdentity {
   namespacedRefIds: string[];
 }
 
-/** top-level parallel 노드의 각 branch × 각 http extract var마다 1 identity (R1/R4).
+/** 최상위·흐름 바로 아래 parallel 노드의 각 branch × 각 http extract var마다 1 identity (R1/R4).
  *  display로 dedup(동명 branch·여러 스텝의 같은 var). 문자열 분해 없이 구조적 branch/var 유지. */
 export function parallelVarIdentities(scenario: Scenario): ParallelVarIdentity[] {
   const flat = flatProducerNames(scenario);
@@ -515,8 +526,7 @@ export function parallelVarIdentities(scenario: Scenario): ParallelVarIdentity[]
   const refIndex = buildVarRefIndex(scenario);
   const out: ParallelVarIdentity[] = [];
   const seen = new Set<string>();
-  for (const s of scenario.steps) {
-    if (s.type !== "parallel") continue;
+  for (const s of parallelSteps(scenario)) {
     for (const b of s.branches) {
       for (const step of flattenHttpSteps(b.steps)) {
         for (const e of step.extract) {

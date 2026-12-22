@@ -255,3 +255,23 @@ describe("monitor groups helpers", () => {
     ]);
   });
 });
+
+describe("stepOptionsFor — 흐름 나누기", () => {
+  it("흐름 안 http 스텝을 차례로 낸다", () => {
+    const http = (id: string) => ({ id, name: id, type: "http" });
+    const mix = {
+      id: "m",
+      name: "m",
+      type: "mix",
+      flows: [
+        { name: "x", steps: [http("a")] },
+        { name: "y", steps: [http("b"), http("c")] },
+      ],
+    };
+    expect(stepOptionsFor([mix as unknown as Step]).map((o) => [o.id, o.branchHint])).toEqual([
+      ["a", null],
+      ["b", null],
+      ["c", null],
+    ]);
+  });
+});

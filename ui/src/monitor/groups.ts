@@ -128,7 +128,7 @@ export function groupNumber(cfg: BoardConfig, groupId: string): number {
 
 export type StepOption = { id: string; name: string; branchHint: string | null };
 
-/** Every http step (recursing loop/if/parallel); branchHint = innermost enclosing IF name. */
+/** Every http step (recursing loop/if/parallel/mix); branchHint = innermost enclosing IF name. */
 export function stepOptionsFor(steps: ReadonlyArray<Step>): StepOption[] {
   const out: StepOption[] = [];
   const walk = (list: ReadonlyArray<Step>, hint: string | null) => {
@@ -136,6 +136,7 @@ export function stepOptionsFor(steps: ReadonlyArray<Step>): StepOption[] {
       if (s.type === "http") out.push({ id: s.id, name: s.name, branchHint: hint });
       else if (s.type === "loop") walk(s.do, hint);
       else if (s.type === "parallel") for (const b of s.branches) walk(b.steps, hint);
+      else if (s.type === "mix") for (const f of s.flows) walk(f.steps, hint);
       else {
         walk(s.then, s.name);
         for (const e of s.elif) walk(e.then, s.name);

@@ -1043,3 +1043,44 @@ describe("ScheduleForm — 준비 스텝 실행 방식 (setup-share B)", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("ScheduleForm — 흐름·조건 안에만 있는 loop", () => {
+  const leaf =
+    '{ id: 01ARZ3NDEKTSV4RRFFQ69G5FA5, name: a, type: http, request: { method: GET, url: "http://x" } }';
+  const loop = `{ id: 01ARZ3NDEKTSV4RRFFQ69G5FA4, name: l, type: loop, repeat: 2, do: [${leaf}] }`;
+  const head = "version: 1\nname: s\nsteps:\n  - id: 01ARZ3NDEKTSV4RRFFQ69G5FA3\n    name: n\n";
+
+  it.each([
+    ["흐름", `${head}    type: mix\n    flows:\n      - { name: x, steps: [${loop}] }\n`],
+    ["조건", `${head}    type: if\n    cond: { left: a, op: eq, right: a }\n    then: [${loop}]\n`],
+  ])("%s 안 loop도 집계 상한 칸이 보이고 256을 보낸다", async (_, yaml) => {
+    stubScenarioYaml(yaml);
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    wrap(
+      <ScheduleForm
+        scenarioOptions={[{ id: "s1", name: "scn" }]}
+        onSubmit={onSubmit}
+        submitting={false}
+        initial={{
+          name: "n",
+          scenario_id: "s1",
+          profile: {
+            vus: 1,
+            duration_seconds: 5,
+            ramp_up_seconds: 0,
+            loop_breakdown_cap: 256,
+            http_timeout_seconds: 30,
+          } as Profile,
+          env: {},
+          trigger: { kind: "cron", cron_expr: "0 2 * * *" },
+          enabled: true,
+        }}
+      />,
+    );
+    expect(await screen.findByLabelText(ko.loadModel.loopCap)).toHaveValue(256);
+    await user.click(screen.getByRole("button", { name: /저장/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0][0].profile.loop_breakdown_cap).toBe(256);
+  });
+});

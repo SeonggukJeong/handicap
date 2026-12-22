@@ -9,6 +9,8 @@ import {
 } from "../trustPrefs";
 import {
   BranchModel,
+  MixFlowModel,
+  MixStepModel,
   ElifBranchModel,
   HttpStepModel,
   IfStepModel,
@@ -512,6 +514,8 @@ const FINGERPRINT_SHAPES: Array<{ model: string; shape: object; keys: string[] }
     shape: ParallelStepModel.shape,
     keys: ["branches", "id", "name", "type"],
   },
+  { model: "MixFlowModel", shape: MixFlowModel.shape, keys: ["name", "steps"] },
+  { model: "MixStepModel", shape: MixStepModel.shape, keys: ["flows", "id", "name", "type"] },
   {
     model: "ScenarioModel",
     shape: ScenarioModel.shape,

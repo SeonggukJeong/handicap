@@ -283,6 +283,13 @@ function stepToYaml(st: Step): Record<string, unknown> {
       type: "parallel",
       branches: st.branches.map((b) => ({ name: b.name, steps: b.steps.map(httpStepToYaml) })),
     };
+  if (st.type === "mix")
+    return {
+      id: st.id,
+      name: st.name,
+      type: "mix",
+      flows: st.flows.map((f) => ({ name: f.name, steps: f.steps.map(stepToYaml) })),
+    };
   return httpStepToYaml(st);
 }
 

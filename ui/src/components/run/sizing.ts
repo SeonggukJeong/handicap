@@ -114,6 +114,11 @@ export function iterationHoldMs(
         mx = Math.max(mx, iterationHoldMs(b.steps, perStepP50, fallbackMs));
       }
       total += mx;
+    } else if (s.type === "mix") {
+      // 반복 한 번은 흐름 하나만 지난다 → 가장 긴 흐름.
+      total += Math.max(
+        ...s.flows.map((f) => iterationHoldMs(f.steps, perStepP50, fallbackMs, defaultThink)),
+      );
     } else {
       // if — 단일 분기만 실행 → max 분기 (iterationTimeUpperBoundSeconds와 동일 정책)
       let mx = iterationHoldMs(s.then, perStepP50, fallbackMs, defaultThink);
@@ -131,6 +136,7 @@ export type RequestRange = { min: number; max: number };
 
 /** 반복 1회가 발사하는 HTTP 요청 수 범위 — iterationHoldMs(위)와 동형 재귀지만 집계 축이 다르다:
  *  시간은 parallel=분기 max(동시 실행)지만 **요청 수는 parallel=분기 합**(전 분기 모두 실행).
+ *  mix는 흐름 하나만 → 흐름들의 최소–최대.
  *  if는 정확히 한 분기만 실행 → [분기별 min의 최소, 분기별 max의 최대](else 부재=빈 배열=0건).
  *  loop = repeat ×. http leaf 0개면 {min:0,max:0} → 호출부 skip(환산 힌트 미표시).
  *  ADR-0046 슬라이스 ② — "≈ 초당 요청 N건" 환산의 반복당 요청 수. */
@@ -151,6 +157,11 @@ export function iterationRequestRange(steps: ReadonlyArray<Step>): RequestRange 
         min += r.min;
         max += r.max;
       }
+    } else if (s.type === "mix") {
+      // 반복 한 번은 흐름 하나만 지난다.
+      const ranges = s.flows.map((f) => iterationRequestRange(f.steps));
+      min += Math.min(...ranges.map((r) => r.min));
+      max += Math.max(...ranges.map((r) => r.max));
     } else {
       // if — 단일 분기 실행: then / elif[].then / else 전체에서 min/max
       const branches = [s.then, ...s.elif.map((e) => e.then), s.else];

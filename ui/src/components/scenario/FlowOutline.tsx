@@ -26,6 +26,7 @@ import { ko } from "../../i18n/ko";
 import {
   isLoopStep,
   isIfStep,
+  isMixStep,
   isParallelStep,
   summarizeCondition,
   findStepById,
@@ -189,6 +190,23 @@ function RowContent({ step, wide = false }: { step: Step; wide?: boolean }) {
         <ContainerTag glyph="⇉" label={ko.editor.containerParallel} />
         <span className="min-w-0 truncate font-medium" title={step.name}>
           {step.name}
+        </span>
+      </>
+    );
+  }
+  if (isMixStep(step)) {
+    const summary = ko.editor.mixFlows(
+      step.flows.length,
+      step.flows.map((f) => f.name),
+    );
+    return (
+      <>
+        <ContainerTag glyph="⑂" label={ko.editor.containerMix} />
+        <span className="shrink-0 max-w-[40%] truncate font-medium" title={step.name}>
+          {step.name}
+        </span>
+        <span className="min-w-0 truncate whitespace-pre text-xs text-slate-500" title={summary}>
+          {summary}
         </span>
       </>
     );

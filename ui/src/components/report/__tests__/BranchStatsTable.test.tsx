@@ -43,4 +43,15 @@ describe("BranchStatsTable", () => {
     const { container } = render(<BranchStatsTable breakdown={[]} meta={new Map()} />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  it("흐름 나누기 줄은 if라고 적지 않는다", () => {
+    render(
+      <BranchStatsTable
+        breakdown={breakdown}
+        meta={new Map([["if1", { name: "n", mix: true }]])}
+      />,
+    );
+    expect(screen.getByText("(흐름 나누기)")).toBeInTheDocument();
+    expect(screen.queryByText("(if)")).not.toBeInTheDocument();
+  });
 });

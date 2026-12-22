@@ -28,7 +28,7 @@ export type OpenLoopInput = {
 
 /** 한 반복(전체 시나리오)의 월-타임 *상한*(초). 과대추정이라 ②가 over-warn하지 않는다(R3):
  *  http leaf = (step timeout ?? httpTimeout) + per-step think max; 순차=합; loop=repeat×;
- *  if=분기 max(한 분기만 실행); parallel=분기 max(한 슬롯서 동시). flattenHttpSteps와 동형 재귀.
+ *  if=분기 max(한 분기만 실행); mix=가장 긴 흐름; parallel=분기 max(한 슬롯서 동시). flattenHttpSteps와 동형 재귀.
  *  http leaf 없으면 0 → 호출부가 ② skip(fail-safe). */
 export function iterationTimeUpperBoundSeconds(
   steps: ReadonlyArray<Step>,
@@ -52,6 +52,12 @@ export function iterationTimeUpperBoundSeconds(
         mx = Math.max(mx, iterationTimeUpperBoundSeconds(b.steps, httpTimeoutSec)); // 분기엔 기본값 미적용
       }
       total += mx;
+    } else if (s.type === "mix") {
+      total += Math.max(
+        ...s.flows.map((f) =>
+          iterationTimeUpperBoundSeconds(f.steps, httpTimeoutSec, defaultThink),
+        ),
+      );
     } else {
       // if — 단일 분기만 실행 → 상한 = then/elif[].then/else 중 max
       let mx = iterationTimeUpperBoundSeconds(s.then, httpTimeoutSec, defaultThink);

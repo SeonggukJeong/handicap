@@ -79,6 +79,11 @@ function canonStep(s: Step): string {
     return `par(${s.branches
       .map((b) => `${JSON.stringify(b.name)}:${canonSteps(b.steps)}`)
       .join(",")})`;
+  // 흐름 name은 분기 name처럼 넣는다 — 순서·이름이 바뀌면 다시 돌려 본다.
+  if (s.type === "mix")
+    return `mix(${s.flows
+      .map((f) => `${JSON.stringify(f.name)}:${canonSteps(f.steps)}`)
+      .join(",")})`;
   // if — then / elif[i].then / else를 **구분해** 직렬화한다. 라벨 없이 자식 목록만
   // 이어 붙이면 then↔else 이동이 지문에 안 잡혀 거짓 verified가 된다.
   return `if(cond:${canonJson(s.cond)}|then:${canonSteps(s.then)}|elif:[${s.elif

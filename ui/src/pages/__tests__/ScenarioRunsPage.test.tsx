@@ -32,6 +32,11 @@ const SCENARIO_YAML =
 const SETUP_YAML =
   "version: 1\nname: demo\ncookie_jar: auto\nvariables: {}\nsetup:\n  steps:\n    - id: 01ARZ3NDEKTSV4RRFFQ69G5FA1\n      name: s\n      type: http\n      request:\n        method: GET\n        url: http://x/s\nsteps:\n  - id: 01ARZ3NDEKTSV4RRFFQ69G5FA2\n    name: a\n    type: http\n    request:\n      method: GET\n      url: http://x\n";
 
+const MIX_LOOP_YAML =
+  'version: 1\nname: demo\nsteps:\n  - id: 01ARZ3NDEKTSV4RRFFQ69G5FA3\n    name: m\n    type: mix\n    flows:\n      - name: x\n        steps:\n          - { id: 01ARZ3NDEKTSV4RRFFQ69G5FA4, name: l, type: loop, repeat: 2, do: [{ id: 01ARZ3NDEKTSV4RRFFQ69G5FA5, name: a, type: http, request: { method: GET, url: "http://x" } }] }\n';
+const IF_LOOP_YAML =
+  'version: 1\nname: demo\nsteps:\n  - id: 01ARZ3NDEKTSV4RRFFQ69G5FA3\n    name: i\n    type: if\n    cond: { left: a, op: eq, right: a }\n    then:\n      - { id: 01ARZ3NDEKTSV4RRFFQ69G5FA4, name: l, type: loop, repeat: 2, do: [{ id: 01ARZ3NDEKTSV4RRFFQ69G5FA5, name: a, type: http, request: { method: GET, url: "http://x" } }] }\n';
+
 function runRow(over: Record<string, unknown> = {}) {
   return {
     id: "R1",
@@ -1252,5 +1257,42 @@ describe("ScenarioRunsPage — 즉시 재실행 풀 용량 팝업 (usage-fixes 1
     renderPage();
     await rerun();
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/api/pool/workers"))).toBe(false);
+  });
+});
+
+describe("ScenarioRunsPage — 흐름·조건 안에만 있는 loop", () => {
+  it.each([
+    ["흐름", MIX_LOOP_YAML],
+    ["조건", IF_LOOP_YAML],
+  ])("%s 안 loop도 집계 상한 칸이 보이고 256을 보낸다", async (_, yaml) => {
+    const user = userEvent.setup();
+    mockApi({ scenario_yaml: yaml });
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith("/api/scenarios/S1") && (!init || init.method === "GET")
+        ? Promise.resolve(
+            jsonResponse({
+              id: "S1",
+              name: "demo",
+              yaml,
+              version: 1,
+              created_at: 1,
+              updated_at: 1,
+              group: null,
+            }),
+          )
+        : base(url, init),
+    );
+    renderPage("/scenarios/S1/runs?retry=R1");
+    await screen.findByRole("spinbutton", { name: /동시 사용자/ });
+    await user.click(screen.getByRole("radio", { name: "상세" }));
+    expect(await screen.findByLabelText(ko.loadModel.loopCap)).toHaveValue(256);
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(screen.getByText("run page")).toBeInTheDocument());
+    const posted = fetchMock.mock.calls.find(
+      ([u, i]) => String(u).endsWith("/api/runs") && (i as RequestInit)?.method === "POST",
+    );
+    const body = JSON.parse((posted![1] as RequestInit).body as string);
+    expect(body.profile.loop_breakdown_cap).toBe(256);
   });
 });

@@ -15,7 +15,7 @@ import { LatencyBasisField } from "./LatencyBasisField";
 import { normalizeProfile, seedBindingsFrom } from "../../api/runPrefill";
 import { resolveEnv, type EnvEntry } from "../../api/envOverlay";
 import { parseScenarioDoc } from "../../scenario/yamlDoc";
-import { isLoopStep, flattenHttpSteps, setupSteps } from "../../scenario/model";
+import { scenarioHasLoop, flattenHttpSteps, setupSteps } from "../../scenario/model";
 import { NoMainStepsWarning } from "./NoMainStepsWarning";
 import { SetupNotices } from "./SetupNotices";
 import { SetupShareField } from "./SetupShareField";
@@ -118,7 +118,7 @@ export function ScheduleForm({
     const parsed = parseScenarioDoc(yaml);
     return "model" in parsed ? parsed.model : null;
   }, [scenarioQuery.data?.yaml]);
-  const hasLoop = parsedScenario?.steps.some(isLoopStep) ?? false;
+  const hasLoop = scenarioHasLoop(parsedScenario?.steps ?? []);
 
   // ── load model state (mirrors RunDialog EXACTLY, deriveLoadMode 단일화) ──────
   const initMode = deriveLoadMode(init ?? {});

@@ -942,6 +942,21 @@ export const ko = {
     containerLoop: "반복",
     containerIf: "조건",
     containerParallel: "동시",
+    containerMix: "흐름 나누기",
+    mixFlows: (n: number, names: ReadonlyArray<string>) => ` — 흐름 ${n}개: ${names.join(", ")}`,
+    mixYamlOnly: "YAML에서 고칩니다",
+    gateMix: (path: string, reason: string) => `${path}: ${reason}`,
+    // 엔진 `mix.rs`의 사유와 같은 글. 번호는 1부터.
+    mixReasonFlowCount: "흐름은 1개 이상 50개 이하여야 합니다",
+    mixReasonNameEmpty: (n: number) => `${n}번째 흐름의 이름이 비어 있습니다`,
+    mixReasonNameLong: (n: number) => `${n}번째 흐름의 이름은 100자 이하여야 합니다`,
+    mixReasonNameForbidden: (n: number) =>
+      `${n}번째 흐름의 이름에 쓸 수 없는 글자(제어·방향 제어·줄 구분 문자)가 있습니다`,
+    mixReasonNameDup: (a: number, b: number) => `${a}번째와 ${b}번째 흐름의 이름이 같습니다`,
+    mixReasonNoSteps: (n: number) => `${n}번째 흐름에 스텝이 없습니다`,
+    mixReasonNotTop:
+      "맨 위 본 스텝에만 둘 수 있습니다(반복·조건·동시·다른 흐름 안에는 둘 수 없습니다)",
+    mixReasonOnlyOne: "시나리오에 하나만 둘 수 있습니다",
     // ── 캔버스 (§5.1) ──
     canvasEmpty: "HTTP 스텝을 추가해 시작하세요. 스텝은 부하 중 반복 실행될 HTTP 요청 1개입니다.",
     addHttpStep: "+ HTTP 스텝",
@@ -1474,6 +1489,7 @@ export const ko = {
       loop: "반복",
       if: "조건",
       parallel: "동시 실행",
+      mix: "흐름 나누기",
     } as Record<string, string>,
     // ── 관리 페이지 ──
     colName: "이름",

@@ -510,3 +510,38 @@ describe("measuredIteration", () => {
     ).toBeNull();
   });
 });
+
+describe("흐름 나누기 — 흐름은 더하지 않는다", () => {
+  const leaf = (id: string) => ({ id, type: "http" }) as unknown as Step;
+  const mix = (flows: Step[][]) =>
+    ({
+      id: "m",
+      type: "mix",
+      flows: flows.map((steps, i) => ({ name: `f${i}`, steps })),
+    }) as unknown as Step;
+
+  it("iterationHoldMs는 가장 긴 흐름", () => {
+    const steps = [leaf("pre"), mix([[leaf("a")], [leaf("b")]]), leaf("post")];
+    const p50 = new Map([
+      ["pre", 50],
+      ["a", 100],
+      ["b", 300],
+      ["post", 50],
+    ]);
+    expect(iterationHoldMs(steps, p50, 0)).toBe(400);
+  });
+
+  it("iterationHoldMs는 흐름 안 스텝에도 기본 think time을 더한다", () => {
+    const steps = [mix([[leaf("a")]])];
+    expect(iterationHoldMs(steps, new Map(), 100, { min_ms: 10, max_ms: 30 })).toBe(120);
+  });
+
+  it("iterationRequestRange는 흐름들의 최소–최대", () => {
+    const steps = [
+      leaf("pre"),
+      mix([[leaf("a")], [leaf("b"), leaf("c"), leaf("d")]]),
+      leaf("post"),
+    ];
+    expect(iterationRequestRange(steps)).toEqual({ min: 3, max: 5 });
+  });
+});

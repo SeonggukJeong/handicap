@@ -64,6 +64,7 @@ function collectNodeIds(steps: ReadonlyArray<Step>): string[] {
     if (s.type === "loop") out.push(...collectNodeIds(s.do));
     else if (s.type === "parallel")
       for (const b of s.branches) out.push(...collectNodeIds(b.steps));
+    else if (s.type === "mix") for (const f of s.flows) out.push(...collectNodeIds(f.steps));
     else if (s.type === "if") {
       out.push(...collectNodeIds(s.then));
       for (const e of s.elif) out.push(...collectNodeIds(e.then));
@@ -145,5 +146,33 @@ function formatSegment(seg: string): string {
       failureFieldPathIssueText(m[2] as FailureFieldPathIssue),
     );
   }
+  m = /^(.+): mix: ([a-z_]+)(?: (\d+))?(?: (\d+))?$/.exec(seg);
+  if (m) {
+    const reason = mixReason(m[2], Number(m[3]), Number(m[4]));
+    if (reason !== null) return ko.editor.gateMix(m[1], reason);
+  }
   return seg;
+}
+
+function mixReason(code: string, a: number, b: number): string | null {
+  switch (code) {
+    case "flow_count":
+      return ko.editor.mixReasonFlowCount;
+    case "name_empty":
+      return ko.editor.mixReasonNameEmpty(a);
+    case "name_long":
+      return ko.editor.mixReasonNameLong(a);
+    case "name_forbidden":
+      return ko.editor.mixReasonNameForbidden(a);
+    case "name_dup":
+      return ko.editor.mixReasonNameDup(a, b);
+    case "no_steps":
+      return ko.editor.mixReasonNoSteps(a);
+    case "not_top":
+      return ko.editor.mixReasonNotTop;
+    case "only_one":
+      return ko.editor.mixReasonOnlyOne;
+    default:
+      return null;
+  }
 }

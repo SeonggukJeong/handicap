@@ -3,6 +3,7 @@ import { jsonBodyCastErrors } from "./cast";
 import { GenSpecModel } from "./genVars";
 import { BODY_CHECK_LIMITS, bodyCheckIssue } from "./bodyCheck";
 import { failureFieldPathIssue } from "./failureFields";
+import { isForbiddenTextChar } from "./jsonPath";
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -248,11 +249,18 @@ export const FailureFieldsModel = z
   });
 export type FailureFields = z.infer<typeof FailureFieldsModel>;
 
+/** 맨 위 본 스텝이 아닌 자리의 `mix` — `problems.ts`가 엔진 사유 글로 옮긴다. */
+const MIX_NOT_TOP = "mix: not_top";
+
 export const HttpStepModel = z
   .object({
     id: z.string().regex(ULID_RE, "step id must be a ULID"),
     name: z.string().min(1, "step name required"),
-    type: z.literal("http"),
+    type: z.literal("http", {
+      errorMap: (_issue, ctx) => ({
+        message: ctx.data === "mix" ? MIX_NOT_TOP : ctx.defaultError,
+      }),
+    }),
     request: RequestModel,
     assert: AssertListModel.default([]),
     extract: z.array(ExtractModel).default([]),
@@ -333,8 +341,15 @@ export type NestedIfStep = z.infer<typeof NestedIfStepModel>;
 // Body-element unions enforcing the §5 gate by construction:
 //   loop.do      = http | nested-if   (NEVER a loop → no loop-in-loop)
 //   if.branches  = http | nested-loop (NEVER an if  → no if-in-if)
-const LoopBodyStep = z.discriminatedUnion("type", [HttpStepModel, NestedIfStepModel]);
-const IfBranchStep = z.discriminatedUnion("type", [HttpStepModel, NestedLoopStepModel]);
+const rejectMix: z.ZodErrorMap = (_issue, ctx) => ({
+  message: (ctx.data as { type?: unknown } | null)?.type === "mix" ? MIX_NOT_TOP : ctx.defaultError,
+});
+const LoopBodyStep = z.discriminatedUnion("type", [HttpStepModel, NestedIfStepModel], {
+  errorMap: rejectMix,
+});
+const IfBranchStep = z.discriminatedUnion("type", [HttpStepModel, NestedLoopStepModel], {
+  errorMap: rejectMix,
+});
 
 // ── Top-level container forms: accept exactly one level of the OTHER type. ──
 export const LoopStepModel = z
@@ -419,39 +434,96 @@ function checkLoop(
   }
 }
 
-export const StepModel = z
-  .discriminatedUnion("type", [HttpStepModel, LoopStepModel, IfStepModel, ParallelStepModel])
-  .superRefine((s, ctx) => {
-    if (s.type === "loop") checkLoop(s, [], ctx);
-    if (s.type === "if") {
-      const branches: Array<[ReadonlyArray<{ type: string }>, Array<string | number>]> = [
-        [s.then, ["then"]],
-        ...s.elif.map((e, i): [ReadonlyArray<{ type: string }>, Array<string | number>] => [
-          e.then,
-          ["elif", i, "then"],
-        ]),
-        [s.else, ["else"]],
-      ];
-      for (const [steps, base] of branches) {
-        steps.forEach((c, i) => {
-          if (c.type === "loop") checkLoop(c as NestedLoopStep, [...base, i], ctx);
-        });
-      }
+// ── 흐름 나누기: 맨 위에만. 반복마다 흐름 하나를 돈다. ──
+const FlowStepModel = z.discriminatedUnion(
+  "type",
+  [HttpStepModel, LoopStepModel, IfStepModel, ParallelStepModel],
+  { errorMap: rejectMix },
+);
+export type FlowStep = z.infer<typeof FlowStepModel>;
+
+/** 엔진 `mix::MAX_FLOWS`·`MAX_FLOW_NAME_CHARS`와 같은 값. */
+export const MAX_FLOWS = 50;
+export const MAX_FLOW_NAME_CHARS = 100;
+
+// 개수·이름 규칙은 흐름 번호를 실어야 해서 StepModel의 superRefine에 있다(checkFlows).
+export const MixFlowModel = z.object({ name: z.string(), steps: z.array(FlowStepModel) }).strict();
+export type MixFlow = z.infer<typeof MixFlowModel>;
+
+export const MixStepModel = z
+  .object({
+    id: z.string().regex(ULID_RE, "step id must be a ULID"),
+    name: z.string().min(1, "step name required"),
+    type: z.literal("mix"),
+    flows: z.array(MixFlowModel),
+  })
+  .strict();
+export type MixStep = z.infer<typeof MixStepModel>;
+
+function checkStep(s: FlowStep, path: Array<string | number>, ctx: z.RefinementCtx): void {
+  if (s.type === "loop") checkLoop(s, path, ctx);
+  if (s.type === "if") {
+    const branches: Array<[ReadonlyArray<{ type: string }>, Array<string | number>]> = [
+      [s.then, ["then"]],
+      ...s.elif.map((e, i): [ReadonlyArray<{ type: string }>, Array<string | number>] => [
+        e.then,
+        ["elif", i, "then"],
+      ]),
+      [s.else, ["else"]],
+    ];
+    for (const [steps, base] of branches) {
+      steps.forEach((c, i) => {
+        if (c.type === "loop") checkLoop(c as NestedLoopStep, [...path, ...base, i], ctx);
+      });
     }
-    // Branch names must be unique within a parallel node — they are the namespace
-    // keys for {{branch.var}}; duplicates would silently collapse downstream vars.
-    if (s.type !== "parallel") return;
-    const seen = new Set<string>();
-    s.branches.forEach((b, i) => {
-      if (seen.has(b.name)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: `duplicate branch name "${b.name}"`,
-          path: ["branches", i, "name"],
-        });
-      }
-      seen.add(b.name);
-    });
+  }
+  // Branch names must be unique within a parallel node — they are the namespace
+  // keys for {{branch.var}}; duplicates would silently collapse downstream vars.
+  if (s.type !== "parallel") return;
+  const seen = new Set<string>();
+  s.branches.forEach((b, i) => {
+    if (seen.has(b.name)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `duplicate branch name "${b.name}"`,
+        path: [...path, "branches", i, "name"],
+      });
+    }
+    seen.add(b.name);
+  });
+}
+
+/** 엔진 `mix::validate_flows`와 같은 규칙·같은 순서. 번호는 1부터. */
+function checkFlows(mix: MixStep, ctx: z.RefinementCtx): void {
+  const issue = (message: string, path: Array<string | number>): void => {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: `mix: ${message}`, path });
+  };
+  if (mix.flows.length < 1 || mix.flows.length > MAX_FLOWS) issue("flow_count", ["flows"]);
+  mix.flows.forEach((flow, i) => {
+    const n = i + 1;
+    const at = ["flows", i, "name"];
+    const chars = [...flow.name];
+    const first = mix.flows.findIndex((f) => f.name === flow.name);
+    if (/^\p{White_Space}*$/u.test(flow.name)) issue(`name_empty ${n}`, at);
+    else if (chars.length > MAX_FLOW_NAME_CHARS) issue(`name_long ${n}`, at);
+    else if (chars.some(isForbiddenTextChar)) issue(`name_forbidden ${n}`, at);
+    else if (first < i) issue(`name_dup ${first + 1} ${n}`, at);
+    if (flow.steps.length === 0) issue(`no_steps ${n}`, ["flows", i, "steps"]);
+    flow.steps.forEach((s, j) => checkStep(s, ["flows", i, "steps", j], ctx));
+  });
+}
+
+export const StepModel = z
+  .discriminatedUnion("type", [
+    HttpStepModel,
+    LoopStepModel,
+    IfStepModel,
+    ParallelStepModel,
+    MixStepModel,
+  ])
+  .superRefine((s, ctx) => {
+    if (s.type === "mix") checkFlows(s, ctx);
+    else checkStep(s, [], ctx);
   });
 export type Step = z.infer<typeof StepModel>;
 
@@ -480,6 +552,31 @@ export function isIfStep(s: Step): s is IfStep {
 export function isParallelStep(s: Step): s is ParallelStep {
   return s.type === "parallel";
 }
+export function isMixStep(s: Step): s is MixStep {
+  return s.type === "mix";
+}
+
+/** 맨 위의 흐름 나누기 스텝. */
+export function findMix(steps: ReadonlyArray<Step>): MixStep | null {
+  return steps.find(isMixStep) ?? null;
+}
+
+/** `stepId`가 흐름 나누기 자신이거나 그 흐름 안의 스텝인가. */
+export function isInMix(steps: ReadonlyArray<Step>, stepId: string): boolean {
+  const mix = findMix(steps);
+  return mix !== null && findStepById([mix], stepId) !== null;
+}
+
+/** 어느 깊이에든 loop가 있는가 — 회차별 집계 상한 칸을 보일지 정한다. */
+export function scenarioHasLoop(steps: ReadonlyArray<Step>): boolean {
+  return steps.some((s) => {
+    if (s.type === "loop") return true;
+    if (s.type === "if")
+      return [s.then, ...s.elif.map((e) => e.then), s.else].some(scenarioHasLoop);
+    if (s.type === "mix") return s.flows.some((f) => scenarioHasLoop(f.steps));
+    return false;
+  });
+}
 
 /** Depth-first list of every http leaf, recursing through both container types
  *  to any depth (9c: bodies/branches are now Step[]). Return type unchanged. */
@@ -490,6 +587,8 @@ export function flattenHttpSteps(steps: ReadonlyArray<Step>): HttpStep[] {
     else if (s.type === "loop") out.push(...flattenHttpSteps(s.do));
     else if (s.type === "parallel") {
       for (const b of s.branches) out.push(...flattenHttpSteps(b.steps));
+    } else if (s.type === "mix") {
+      for (const f of s.flows) out.push(...flattenHttpSteps(f.steps));
     } else {
       // if
       out.push(...flattenHttpSteps(s.then));
@@ -523,6 +622,11 @@ function siblingsOrNull(steps: ReadonlyArray<Step>, stepId: string): ReadonlyArr
     } else if (s.type === "parallel") {
       for (const b of s.branches) {
         const r = siblingsOrNull(b.steps, stepId);
+        if (r) return r;
+      }
+    } else if (s.type === "mix") {
+      for (const f of s.flows) {
+        const r = siblingsOrNull(f.steps, stepId);
         if (r) return r;
       }
     } else if (s.type === "if") {
@@ -564,6 +668,11 @@ export function findStepById(steps: ReadonlyArray<Step>, stepId: string | null):
         const r = findStepById(b.steps, stepId);
         if (r) return r;
       }
+    } else if (s.type === "mix") {
+      for (const f of s.flows) {
+        const r = findStepById(f.steps, stepId);
+        if (r) return r;
+      }
     } else if (s.type === "if") {
       let r = findStepById(s.then, stepId);
       if (r) return r;
@@ -591,6 +700,11 @@ export function isInsideParallelBranch(steps: ReadonlyArray<Step>, stepId: strin
       } else if (s.type === "parallel") {
         for (const b of s.branches) {
           const r = walk(b.steps, true);
+          if (r !== null) return r;
+        }
+      } else if (s.type === "mix") {
+        for (const f of s.flows) {
+          const r = walk(f.steps, inBranch);
           if (r !== null) return r;
         }
       } else if (s.type === "if") {
@@ -631,7 +745,22 @@ export const ScenarioModel = z
       .object({ steps: z.array(HttpStepModel) })
       .strict()
       .optional(),
-    steps: z.array(StepModel).default([]),
+    steps: z
+      .array(StepModel)
+      .superRefine((steps, ctx) => {
+        // 흐름 나누기는 시나리오에 하나만.
+        steps
+          .flatMap((s, i) => (s.type === "mix" ? [i] : []))
+          .slice(1)
+          .forEach((i) => {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: "mix: only_one",
+              path: [i],
+            });
+          });
+      })
+      .default([]),
   })
   .strict();
 export type Scenario = z.infer<typeof ScenarioModel>;
