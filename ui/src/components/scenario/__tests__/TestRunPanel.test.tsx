@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ScenarioTrace } from "../../../api/schemas";
+import { ScenarioTraceSchema, type ScenarioTrace } from "../../../api/schemas";
 import type { Step } from "../../../scenario/model";
 import { TestRunPanel } from "../TestRunPanel";
 import { ko } from "../../../i18n/ko";
@@ -644,5 +644,190 @@ describe("TestRunPanel 상태 코드 칩 색 (엔진 판정을 따른다)", () =
     expect(head.parentElement?.textContent).toBe(
       '본문 검사 1번째 줄 — $.code "E1001" not in ["0000", "0001"]',
     );
+  });
+});
+
+describe("TestRunPanel 흐름 나누기", () => {
+  const id = (n: number) => `01HX00000000000000000000${n}`;
+  const LOOP = id(50);
+  const http = (n: number, name: string): Step => ({
+    id: id(n),
+    name,
+    type: "http",
+    request: { method: "GET", url: `/${name}`, headers: {} },
+    assert: [],
+    extract: [],
+  });
+  const loop: Step = {
+    id: LOOP,
+    name: "주문 재시도",
+    type: "loop",
+    repeat: 2,
+    while: { left: "{{code}}", op: "eq", right: "WAIT" },
+    do: [http(51, "wait") as never],
+  };
+  const LONG = "가".repeat(100);
+  const scenarioSteps = (names: [string, string]): Step[] => [
+    loop,
+    {
+      id: id(90),
+      name: "하는 일",
+      type: "mix",
+      flows: [
+        { name: names[0], steps: [http(10, "list") as never] },
+        { name: names[1], steps: [http(11, "buy") as never] },
+      ],
+    },
+  ];
+  type Row = ScenarioTrace["steps"][number];
+  const row = (url: string, over: Partial<Row> = {}): Row => ({
+    step_id: id(10),
+    kind: "http",
+    loop_index: null,
+    branch: null,
+    request: { method: "GET", url, headers: {}, body: null },
+    response: null,
+    extracted: {},
+    unbound_vars: [],
+    error: null,
+    ...over,
+  });
+  const judge = (flow: number, branch: string): Row => ({
+    ...row(""),
+    step_id: LOOP,
+    kind: "loop",
+    request: null,
+    loop_index: 0,
+    branch,
+    flow,
+  });
+  const trace = (over: Partial<ScenarioTrace>): ScenarioTrace => ({
+    ok: true,
+    total_ms: 9,
+    steps: [],
+    final_vars: {},
+    truncated: false,
+    error: null,
+    ...over,
+  });
+  const flow = (n: number, ended?: string) => ({
+    flow: n,
+    total_ms: 3,
+    final_vars: {},
+    ...(ended ? { ended_by_loop: ended } : {}),
+  });
+  const TWO = trace({
+    steps: [
+      row("/setup", { section: "setup" }),
+      row("/list", { flow: 0 }),
+      row("/buy", { flow: 1 }),
+    ],
+    flows: [flow(0), flow(1)],
+  });
+  const before = (a: Element, b: Element) =>
+    Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  it("흐름이 바뀌는 자리에 머리를 두고 준비 행은 첫 머리 앞이다", () => {
+    render(<TestRunPanel trace={TWO} steps={scenarioSteps(["목록 보기", "구매"])} />);
+    const h1 = screen.getByText("흐름 1/2: 목록 보기");
+    const h2 = screen.getByText("흐름 2/2: 구매");
+    expect(before(screen.getByText("/setup"), h1)).toBe(true);
+    expect(before(h1, screen.getByText("/list"))).toBe(true);
+    expect(before(screen.getByText("/list"), h2)).toBe(true);
+    expect(before(h2, screen.getByText("/buy"))).toBe(true);
+    // 준비 구분선은 흐름 머리가 끼어도 그대로다.
+    expect(screen.getByText("/setup").closest("li")).toHaveClass("border-b-2");
+  });
+
+  it("긴 흐름 이름은 잘리지 않고 상자 안에서 줄바꿈된다", () => {
+    render(<TestRunPanel trace={TWO} steps={scenarioSteps([LONG, "구매"])} />);
+    const head = screen.getByText(`흐름 1/2: ${LONG}`);
+    expect(head.className.split(/\s+/)).toContain("[overflow-wrap:anywhere]");
+  });
+
+  it("시나리오를 못 읽으면 머리는 이름 없이", () => {
+    render(<TestRunPanel trace={TWO} steps={[]} />);
+    expect(screen.getByText("흐름 1/2")).toBeInTheDocument();
+    expect(screen.getByText("흐름 2/2")).toBeInTheDocument();
+  });
+
+  it("돌지 않은 흐름이 있어도 분모는 시나리오의 흐름 수다", () => {
+    render(
+      <TestRunPanel
+        trace={trace({ truncated: true, steps: [row("/list", { flow: 0 })], flows: [flow(0)] })}
+        steps={scenarioSteps(["목록 보기", "구매"])}
+      />,
+    );
+    expect(screen.getByText("흐름 1/2: 목록 보기")).toBeInTheDocument();
+    expect(screen.queryByText(/흐름 2\/2/)).not.toBeInTheDocument();
+  });
+
+  it("준비가 요청 상한을 다 써 흐름에 행이 없어도 머리와 잘림 안내가 나온다", () => {
+    render(
+      <TestRunPanel
+        trace={trace({
+          truncated: true,
+          steps: [row("/setup", { section: "setup" })],
+          flows: [flow(0)],
+        })}
+        steps={scenarioSteps(["목록 보기", "구매"])}
+      />,
+    );
+    expect(screen.getByText("흐름 1/2: 목록 보기")).toBeInTheDocument();
+    expect(screen.getByText(ko.editor.testRunTruncated)).toBeInTheDocument();
+  });
+
+  it("행이 하나도 없는 흐름만 있어도 머리를 보인다", () => {
+    render(
+      <TestRunPanel
+        trace={trace({ truncated: true, flows: [flow(0)] })}
+        steps={scenarioSteps(["목록 보기", "구매"])}
+      />,
+    );
+    expect(screen.getByText("흐름 1/2: 목록 보기")).toBeInTheDocument();
+  });
+
+  it("조건 반복 종료 안내는 그 흐름 머리 아래에, 최대 횟수 여부는 그 흐름의 행에서만 본다", () => {
+    render(
+      <TestRunPanel
+        trace={trace({
+          steps: [judge(0, "exhausted"), judge(1, "again")],
+          flows: [flow(0, LOOP), flow(1, LOOP)],
+        })}
+        steps={scenarioSteps(["목록 보기", "구매"])}
+      />,
+    );
+    const h1 = screen.getByText("흐름 1/2: 목록 보기");
+    const h2 = screen.getByText("흐름 2/2: 구매");
+    const max = screen.getByText(ko.editor.endedByLoop("주문 재시도"));
+    const notSent = screen.getByText(ko.editor.endedByLoopNotSent("주문 재시도"));
+    expect(before(h1, max) && before(max, h2) && before(h2, notSent)).toBe(true);
+  });
+
+  it("끝나지 않은 흐름에는 종료 안내가 없다", () => {
+    render(
+      <TestRunPanel
+        trace={trace({ steps: [judge(1, "exhausted")], flows: [flow(0), flow(1, LOOP)] })}
+        steps={scenarioSteps(["목록 보기", "구매"])}
+      />,
+    );
+    const note = screen.getByText(ko.editor.endedByLoop("주문 재시도"));
+    expect(before(screen.getByText("흐름 2/2: 구매"), note)).toBe(true);
+  });
+
+  it("mix 없는 trace는 머리가 없다", () => {
+    render(<TestRunPanel trace={trace({ steps: [row("/list")] })} />);
+    expect(screen.queryByText(/^흐름 /)).not.toBeInTheDocument();
+  });
+
+  it("Zod: flow·flows 키가 없어도 있어도 통과하고 값이 남는다", () => {
+    const plain = ScenarioTraceSchema.parse(trace({ steps: [row("/list")] }));
+    expect(plain.flows).toBeUndefined();
+    expect(plain.steps[0].flow).toBeUndefined();
+    const mixed = ScenarioTraceSchema.parse(
+      trace({ steps: [row("/list", { flow: 0 })], flows: [flow(0, LOOP), flow(1)] }),
+    );
+    expect(mixed.steps[0].flow).toBe(0);
+    expect(mixed.flows).toEqual([flow(0, LOOP), flow(1)]);
   });
 });

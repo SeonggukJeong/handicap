@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useScenario, useScenarioRuns, useRunReport, useTestRun } from "../../api/hooks";
 import type { Run } from "../../api/schemas";
 import type { Scenario } from "../../scenario/model";
-import { flattenHttpSteps } from "../../scenario/model";
+import { iterationLeafAverage } from "../../scenario/model";
 import {
   measuredIteration,
   pickLatestClosedRun,
@@ -72,7 +72,7 @@ export function VuSizingHelper({ scenarioId, scenario, env, onApply }: Props) {
   const truncated = trace?.truncated ?? false;
   const setupFailed = trace?.setup_failed ?? false;
 
-  const staticReqPerIter = scenario ? flattenHttpSteps(scenario.steps).length : 0;
+  const staticReqPerIter = scenario ? iterationLeafAverage(scenario.steps) : 0;
   const estMsNum = Number(estMs);
 
   // 처리량 출처 우선순위: prior > 수동 추정(estMs 입력) > 측정.
@@ -159,7 +159,10 @@ export function VuSizingHelper({ scenarioId, scenario, env, onApply }: Props) {
           )}
           {measured && (
             <p className="text-xs text-slate-500 mt-1">
-              {ko.sizing.measured(measured.reqPerIter, measured.iterMs)}
+              {ko.sizing.measured(
+                Math.round(measured.reqPerIter * 10) / 10,
+                Math.round(measured.iterMs),
+              )}
             </p>
           )}
         </div>

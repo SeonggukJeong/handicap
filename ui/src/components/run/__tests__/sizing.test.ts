@@ -13,6 +13,7 @@ import {
   iterationRequestRange,
   measuredIteration,
 } from "../sizing";
+import { iterationLeafAverage, testRunLeafCount } from "../../../scenario/model";
 import type { Run, ScenarioTrace } from "../../../api/schemas";
 import type { Step } from "../../../scenario/model";
 import { ko } from "../../../i18n/ko";
@@ -493,12 +494,12 @@ describe("measuredIteration", () => {
       setup_ms: 200,
       steps: [row("setup"), row(), row()],
     });
-    expect(measuredIteration(t)).toEqual({ requests: 2, holdMs: 300 });
+    expect(measuredIteration(t)).toEqual({ requests: 2, holdMs: 300, maxHoldMs: 300, flows: 0 });
   });
 
   it("준비가 없으면 지금과 같다", () => {
     const t = trace({ truncated: false, total_ms: 500, steps: [row(), row()] });
-    expect(measuredIteration(t)).toEqual({ requests: 2, holdMs: 500 });
+    expect(measuredIteration(t)).toEqual({ requests: 2, holdMs: 500, maxHoldMs: 500, flows: 0 });
   });
 
   it("잘렸거나 준비가 실패한 trace는 측정이 아니다", () => {
@@ -543,5 +544,77 @@ describe("흐름 나누기 — 흐름은 더하지 않는다", () => {
       leaf("post"),
     ];
     expect(iterationRequestRange(steps)).toEqual({ min: 3, max: 5 });
+  });
+});
+
+describe("흐름 나누기 — 미리 실행은 흐름마다 한 번이라 더하지 않는다", () => {
+  const row = (flow?: number, section?: string) => ({
+    response: { status: 200 },
+    ...(flow === undefined ? {} : { flow }),
+    ...(section ? { section } : {}),
+  });
+  // 흐름 둘(요청 3개·200ms, 요청 5개·600ms) + 준비 1개(100ms).
+  const two = {
+    truncated: false,
+    total_ms: 900,
+    setup_ms: 100,
+    steps: [
+      row(undefined, "setup"),
+      ...Array.from({ length: 3 }, () => row(0)),
+      ...Array.from({ length: 5 }, () => row(1)),
+    ],
+    flows: [
+      { flow: 0, total_ms: 200, final_vars: {} },
+      { flow: 1, total_ms: 600, final_vars: {} },
+    ],
+  };
+  const trace = (o: Record<string, unknown>) => o as unknown as ScenarioTrace;
+
+  it("measuredIteration은 흐름 평균과 가장 긴 흐름", () => {
+    expect(measuredIteration(trace(two))).toEqual({
+      requests: 4,
+      holdMs: 400,
+      maxHoldMs: 600,
+      flows: 2,
+    });
+  });
+
+  it("잘렸거나 준비가 실패하면 흐름이 있어도 null", () => {
+    expect(measuredIteration(trace({ ...two, truncated: true }))).toBeNull();
+    expect(measuredIteration(trace({ ...two, setup_failed: true }))).toBeNull();
+  });
+
+  it("VU 권장은 평균(목표 100 → 10), 슬롯 권장은 가장 긴 흐름(목표 10 → 6)", () => {
+    const m = measuredIteration(trace(two))!;
+    expect(
+      recommendVus(100, { kind: "measured", reqPerIter: m.requests, iterMs: m.holdMs })
+        ?.recommendedVus,
+    ).toBe(10);
+    expect(recommendSlots(10, m.maxHoldMs)?.recommendedSlots).toBe(6);
+  });
+
+  const leaf = (id: string) => ({ id, type: "http" }) as unknown as Step;
+  const mixed = [
+    leaf("pre"),
+    {
+      id: "m",
+      type: "mix",
+      flows: [
+        { name: "a", steps: [leaf("a")] },
+        { name: "b", steps: [leaf("b"), leaf("c"), leaf("d")] },
+      ],
+    } as unknown as Step,
+    leaf("post"),
+  ];
+
+  it("iterationLeafAverage는 앞뒤 + 흐름 평균, testRunLeafCount는 앞뒤 × n + 흐름 합", () => {
+    expect(iterationLeafAverage(mixed)).toBe(4);
+    expect(testRunLeafCount(mixed)).toBe(8);
+  });
+
+  it("mix가 없으면 둘 다 http 스텝 수", () => {
+    const plain = [leaf("x"), leaf("y"), leaf("z")];
+    expect(iterationLeafAverage(plain)).toBe(3);
+    expect(testRunLeafCount(plain)).toBe(3);
   });
 });

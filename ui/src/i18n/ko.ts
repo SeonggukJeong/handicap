@@ -1359,6 +1359,8 @@ export const ko = {
       `상한 도달로 ${requested}행 중 ${done}행만 실행됨`,
     testRunSetupCount: (n: number) => `준비 ${n}`,
     testRunSetupFailed: "준비 스텝이 실패해 본 스텝을 실행하지 않았습니다",
+    flowHead: (i: number, n: number, name: string | undefined) =>
+      name === undefined ? `흐름 ${i}/${n}` : `흐름 ${i}/${n}: ${name}`,
     seqSetupTitle: "준비 스텝 — 첫 행 앞에 한 번 실행",
     seqRowTruncated: "이 행은 상한 도달로 중간에 잘렸습니다",
     // ── 테스트 흐름 칩 스트립 (B13 슬라이스 2) ──
@@ -2471,6 +2473,7 @@ export const ko = {
     fromPriorRunWalk: (holdMs: number) =>
       `지난 실행의 스텝별 응답시간으로 계산한 반복 1회 ~${holdMs}ms 기준 추정이에요.`,
     measured: (req: number, holdMs: number) => `측정됨: 요청 ${req}개 · 반복 1회 ~${holdMs}ms`,
+    measuredLongestFlow: (holdMs: number) => `측정됨: 가장 긴 흐름 기준 반복 1회 ~${holdMs}ms`,
     recommend: (n: number) => `max_in_flight를 최소 ~${n}(으)로 설정하세요`,
     formula: (targetRps: number, holdMs: number, n: number) =>
       `목표 도착 초당 ${targetRps}회 × 반복 1회 ${holdMs}ms ≈ 동시 ${n}슬롯`,

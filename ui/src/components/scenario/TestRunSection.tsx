@@ -5,7 +5,7 @@ import { useEnvironment, useTestRun, useTestRunSequential } from "../../api/hook
 import { ko } from "../../i18n/ko";
 import { resolveEnv, type EnvEntry } from "../../api/envOverlay";
 import { parseScenarioDoc } from "../../scenario/yamlDoc";
-import { allSteps, flattenHttpSteps, setupSteps, type Step } from "../../scenario/model";
+import { allSteps, setupSteps, testRunLeafCount, type Step } from "../../scenario/model";
 import type { ScenarioTrace } from "../../api/schemas";
 import { useScenarioEditor } from "../../scenario/store";
 import { DRAFT_KEY, fingerprintHash, recordVerified } from "../../scenario/trustPrefs";
@@ -53,7 +53,7 @@ export function TestRunSection({ yamlText }: { yamlText: string }) {
     };
   }, [yamlText]);
   // 행마다 도는 요청 수 = 본 스텝만. 준비 요청은 한 번뿐이라 setupCount로 따로 센다.
-  const leafCount = useMemo(() => flattenHttpSteps(bodySteps).length, [bodySteps]);
+  const leafCount = useMemo(() => testRunLeafCount(bodySteps), [bodySteps]);
   const isPending = testRun.isPending || testRunSeq.isPending;
   const dsIncomplete = dsState?.kind === "incomplete";
   // 고칠 곳이 있는 본문 검사 초안은 버퍼에 없다 — 그대로 돌리면 그 검사가 조용히 빠진다(US5).

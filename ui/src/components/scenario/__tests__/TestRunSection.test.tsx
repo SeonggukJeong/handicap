@@ -36,6 +36,15 @@ vi.mock("../TestRunPanel", () => ({
   },
 }));
 
+// 데이터셋 칸이 받는 「행마다 도는 요청 수」를 잡는다.
+const leafCounts: number[] = [];
+vi.mock("../TestRunDatasetSection", () => ({
+  TestRunDatasetSection: (props: { expectedLeafCount: number }) => {
+    leafCounts.push(props.expectedLeafCount);
+    return null;
+  },
+}));
+
 // Stub the scenario store so addStepExtract doesn't blow up.
 const select = vi.fn();
 // 고칠 곳이 있는 본문 검사 초안의 스텝 id(body-check A1) — 테스트마다 바꿀 수 있게.
@@ -234,5 +243,30 @@ describe("TestRunSection 칩 스트립 캡+펼치기 토글 (editor-wide-view-ov
     expect(
       within(strip).getByRole("button", { name: ko.editor.chipStripExpand }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("TestRunSection 흐름 나누기", () => {
+  it("행마다 도는 요청 수는 앞뒤 스텝 × 흐름 수 + 흐름 안 스텝", () => {
+    const http = (n: number) =>
+      `{ id: "01HX00000000000000000000${n}", name: s${n}, type: http, request: { method: GET, url: /s } }`;
+    leafCounts.length = 0;
+    render(
+      <TestRunSection
+        yamlText={`version: 1
+name: m
+steps:
+  - ${http(10)}
+  - id: "01HX0000000000000000000090"
+    name: mix
+    type: mix
+    flows:
+      - { name: a, steps: [${http(11)}] }
+      - { name: b, steps: [${http(12)}, ${http(13)}, ${http(14)}] }
+  - ${http(15)}
+`}
+      />,
+    );
+    expect(leafCounts.at(-1)).toBe(8);
   });
 });

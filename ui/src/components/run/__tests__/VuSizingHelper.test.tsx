@@ -200,4 +200,53 @@ describe("VuSizingHelper", () => {
     await user.click(screen.getByRole("button", { name: "test-run으로 측정" }));
     expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ apply_think_time: true }));
   });
+
+  // 흐름 둘: 요청 3개·200ms, 4개·601ms → 평균 3.5개, 400.5ms(화면은 정수 401ms).
+  const mixTrace = {
+    truncated: false,
+    total_ms: 801,
+    steps: [0, 0, 0, 1, 1, 1, 1].map((flow) => ({ flow, response: { status: 200 } })),
+    flows: [
+      { flow: 0, total_ms: 200, final_vars: {} },
+      { flow: 1, total_ms: 601, final_vars: {} },
+    ],
+  };
+
+  it("흐름 나누기 측정: 흐름 평균을 소수 첫째 자리·정수 ms로 보이고 평균으로 권장", async () => {
+    const user = userEvent.setup();
+    setHooks({
+      runs: [],
+      reportRps: null,
+      testRun: { mutate: vi.fn(), isPending: false, isError: false, data: mixTrace },
+    });
+    render(<VuSizingHelper scenarioId="s1" scenario={scenario} env={{}} onApply={vi.fn()} />);
+    await user.type(screen.getByLabelText("목표 RPS"), "100");
+    expect(screen.getByText("측정됨: 1회 반복에 요청 3.5개 · 401ms")).toBeInTheDocument();
+    // 100 ÷ (3.5 ÷ 0.4005) = 11.44… → 12
+    expect(screen.getByText(/권장 VU: 최소 ~12개부터/)).toBeInTheDocument();
+  });
+
+  it("흐름 나누기 추정 지연: 반복당 요청 수는 흐름 평균이다", async () => {
+    const user = userEvent.setup();
+    setHooks({ runs: [], reportRps: null });
+    const step = (scenario as unknown as { steps: unknown[] }).steps[0];
+    const mixed = {
+      version: 1,
+      steps: [
+        {
+          id: "m",
+          type: "mix",
+          flows: [
+            { name: "a", steps: [step] },
+            { name: "b", steps: [step, step, step] },
+          ],
+        },
+      ],
+    } as unknown as Scenario;
+    render(<VuSizingHelper scenarioId="s1" scenario={mixed} env={{}} onApply={vi.fn()} />);
+    await user.type(screen.getByLabelText("목표 RPS"), "400");
+    await user.type(screen.getByLabelText("1회 반복 예상 지연(ms)"), "250");
+    // 평균 2개 → VU당 8 RPS → 50. 흐름을 더하면(4개) 25.
+    expect(screen.getByText(/권장 VU: 최소 ~50개부터/)).toBeInTheDocument();
+  });
 });

@@ -1,6 +1,12 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import type { ScenarioTrace, StepTrace } from "../../api/schemas";
-import { findStepById, isIfStep, summarizeCondition, type Step } from "../../scenario/model";
+import {
+  findMix,
+  findStepById,
+  isIfStep,
+  summarizeCondition,
+  type Step,
+} from "../../scenario/model";
 import { suggestVarName } from "../../scenario/jsonPath";
 import type { Extract } from "../../scenario/model";
 import { branchText } from "../../scenario/chipResults";
@@ -301,53 +307,79 @@ export function TraceStepList({
   setupEndDivider?: boolean;
 }) {
   const meta = useMemo(() => loopJudgeMeta({ steps: steps ?? [] }), [steps]);
-  if (trace.steps.length === 0) {
+  const flows = trace.flows ?? [];
+  if (trace.steps.length === 0 && flows.length === 0) {
     return <p className="text-sm text-slate-500">실행할 스텝이 없습니다.</p>;
   }
   const hasSetupRow = trace.steps.some((s) => s.section === "setup");
-  const endedId = trace.ended_by_loop;
-  // 최대 횟수로 끝나면 그 loop의 `exhausted` 판정 줄이 있다. 없으면 요청을 못 보낸 회차로 끝난 것.
-  const exhausted = trace.steps.some(
-    (s) => s.kind === "loop" && s.step_id === endedId && s.branch === "exhausted",
-  );
+  const mix = findMix(steps ?? []);
+  // 분모는 시나리오의 흐름 수 — 잘려서 돌지 않은 흐름이 있음이 보인다.
+  const flowCount = mix?.flows.length ?? flows.length;
+  const indexed = trace.steps.map((step, i) => ({ step, i }));
+
+  // 최대 횟수로 끝나면 그 loop의 `exhausted` 판정 줄이 같은 실행의 행에 있다. 없으면 요청을 못
+  // 보낸 회차로 끝난 것.
+  const endedNote = (endedId: string, rows: ReadonlyArray<StepTrace>) => {
+    const exhausted = rows.some(
+      (s) => s.kind === "loop" && s.step_id === endedId && s.branch === "exhausted",
+    );
+    return (
+      <Callout variant="warn" className="mb-2">
+        {(exhausted ? ko.editor.endedByLoop : ko.editor.endedByLoopNotSent)(
+          meta[endedId]?.name ?? endedId,
+        )}
+      </Callout>
+    );
+  };
+
+  const renderRow = ({ step, i }: { step: StepTrace; i: number }) => {
+    const key = `${step.step_id}-${i}`;
+    if (step.kind === "if") return <IfRow key={key} step={step} steps={steps} />;
+    if (step.kind === "loop") {
+      const m = meta[step.step_id];
+      return (
+        <li key={key} className="border-b border-slate-100 py-2">
+          <LoopJudgeRow step={step} loopName={m?.name ?? step.step_id} maxPasses={m?.maxPasses} />
+        </li>
+      );
+    }
+    const next = trace.steps[i + 1];
+    return (
+      <HttpRow
+        key={key}
+        step={step}
+        steps={steps}
+        onAddExtract={onAddExtract}
+        showName={hasSetupRow}
+        divider={
+          step.section === "setup" &&
+          (next !== undefined ? next.section !== "setup" : setupEndDivider || flows.length > 0)
+        }
+      />
+    );
+  };
+
   return (
     <>
-      {endedId !== undefined && (
-        <Callout variant="warn" className="mb-2">
-          {(exhausted ? ko.editor.endedByLoop : ko.editor.endedByLoopNotSent)(
-            meta[endedId]?.name ?? endedId,
-          )}
-        </Callout>
-      )}
+      {trace.ended_by_loop !== undefined && endedNote(trace.ended_by_loop, trace.steps)}
       <ul>
-        {trace.steps.map((step, i) => {
-          const key = `${step.step_id}-${i}`;
-          if (step.kind === "if") return <IfRow key={key} step={step} steps={steps} />;
-          if (step.kind === "loop") {
-            const m = meta[step.step_id];
-            return (
-              <li key={key} className="border-b border-slate-100 py-2">
-                <LoopJudgeRow
-                  step={step}
-                  loopName={m?.name ?? step.step_id}
-                  maxPasses={m?.maxPasses}
-                />
-              </li>
-            );
-          }
-          const next = trace.steps[i + 1];
+        {indexed.filter(({ step }) => flows.length === 0 || step.flow === undefined).map(renderRow)}
+        {flows.map((f) => {
+          const rows = indexed.filter(({ step }) => step.flow === f.flow);
           return (
-            <HttpRow
-              key={key}
-              step={step}
-              steps={steps}
-              onAddExtract={onAddExtract}
-              showName={hasSetupRow}
-              divider={
-                step.section === "setup" &&
-                (next !== undefined ? next.section !== "setup" : setupEndDivider)
-              }
-            />
+            <Fragment key={`flow-${f.flow}`}>
+              <li className="pt-3">
+                <p className="mb-1 text-[13px] font-semibold text-slate-700 [overflow-wrap:anywhere]">
+                  {ko.editor.flowHead(f.flow + 1, flowCount, mix?.flows[f.flow]?.name)}
+                </p>
+                {f.ended_by_loop !== undefined &&
+                  endedNote(
+                    f.ended_by_loop,
+                    rows.map((r) => r.step),
+                  )}
+              </li>
+              {rows.map(renderRow)}
+            </Fragment>
           );
         })}
       </ul>

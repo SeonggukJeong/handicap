@@ -180,14 +180,25 @@ export function iterationRequestRange(steps: ReadonlyArray<Step>): RequestRange 
 }
 
 /** test-run trace에서 반복 1회 측정값 — 준비 구간(행·시간)은 뺀다. 잘렸거나 준비가 실패한
- *  trace는 측정이 아니므로 null. */
+ *  trace는 측정이 아니므로 null. 흐름 나누기의 미리 실행은 흐름마다 한 번씩이고 반복은 한 흐름만
+ *  돌므로 `requests`·`holdMs`는 흐름 평균, `maxHoldMs`는 가장 긴 흐름이다(`flows` = 흐름 수,
+ *  흐름 나누기가 없으면 0). */
 export function measuredIteration(
   trace: ScenarioTrace,
-): { requests: number; holdMs: number } | null {
+): { requests: number; holdMs: number; maxHoldMs: number; flows: number } | null {
   if (trace.truncated || trace.setup_failed) return null;
   const requests = trace.steps.filter((s) => s.section !== "setup" && s.response !== null).length;
-  const holdMs = Math.max(0, trace.total_ms - (trace.setup_ms ?? 0));
-  return { requests, holdMs };
+  const flows = trace.flows ?? [];
+  if (flows.length === 0) {
+    const holdMs = Math.max(0, trace.total_ms - (trace.setup_ms ?? 0));
+    return { requests, holdMs, maxHoldMs: holdMs, flows: 0 };
+  }
+  return {
+    requests: requests / flows.length,
+    holdMs: flows.reduce((sum, f) => sum + f.total_ms, 0) / flows.length,
+    maxHoldMs: Math.max(...flows.map((f) => f.total_ms)),
+    flows: flows.length,
+  };
 }
 
 export type SlotSizingResult = { recommendedSlots: number };

@@ -599,6 +599,22 @@ export function flattenHttpSteps(steps: ReadonlyArray<Step>): HttpStep[] {
   return out;
 }
 
+/** 반복 1회의 http 스텝 수. 흐름 나누기는 반복마다 한 흐름만 돌므로 흐름 평균이다. */
+export function iterationLeafAverage(steps: ReadonlyArray<Step>): number {
+  const mix = findMix(steps);
+  if (mix === null) return flattenHttpSteps(steps).length;
+  const outside = flattenHttpSteps(steps.filter((s) => s !== mix)).length;
+  return outside + flattenHttpSteps([mix]).length / mix.flows.length;
+}
+
+/** 미리 실행 1회의 http 스텝 수. 흐름마다 앞 스텝 → 흐름 → 뒤 스텝을 한 번씩 돈다. */
+export function testRunLeafCount(steps: ReadonlyArray<Step>): number {
+  const mix = findMix(steps);
+  if (mix === null) return flattenHttpSteps(steps).length;
+  const outside = flattenHttpSteps(steps.filter((s) => s !== mix)).length;
+  return outside * mix.flows.length + flattenHttpSteps([mix]).length;
+}
+
 /** True when the scenario applies any think time — root default or any (nested)
  *  step's think_time. Drives the open-loop ignore toggle's visibility and the
  *  buildProfile field gate (spec §6.4). */

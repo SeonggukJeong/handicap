@@ -88,14 +88,14 @@ export function SlotSizingHelper({
   const testRun = useTestRun();
   const [estMs, setEstMs] = useState("");
 
-  // test-run 측정(비-truncated): 1회 패스 wall-clock total_ms를 반복 점유시간(hold)로 직접 사용
-  // (÷R 없음 — apply_think_time:true로 발사해 think time까지 포함된 전체 반복 시간).
+  // test-run 측정(비-truncated): 반복 1회의 wall-clock을 점유시간(hold)으로 직접 사용
+  // (÷R 없음 — apply_think_time:true로 발사해 think time까지 포함). 흐름 나누기는 가장 긴 흐름.
   const trace = testRun.data;
   const truncated = trace?.truncated ?? false;
   const setupFailed = trace?.setup_failed ?? false;
   const iteration = trace ? measuredIteration(trace) : null;
   const measuredR = iteration ? iteration.requests : 0;
-  const measuredHold = iteration && iteration.holdMs > 0 ? iteration.holdMs : null;
+  const measuredHold = iteration && iteration.maxHoldMs > 0 ? iteration.maxHoldMs : null;
 
   const anchorHold = anchor && anchor.kind !== "stall" ? anchor.holdMs : null;
   const estMsNum = Number(estMs);
@@ -169,7 +169,9 @@ export function SlotSizingHelper({
           )}
           {measuredR > 0 && measuredHold != null && (
             <p className="text-xs text-slate-500 mt-1">
-              {ko.slotSizing.measured(measuredR, Math.round(measuredHold))}
+              {iteration && iteration.flows > 0
+                ? ko.slotSizing.measuredLongestFlow(Math.round(measuredHold))
+                : ko.slotSizing.measured(measuredR, Math.round(measuredHold))}
             </p>
           )}
         </div>

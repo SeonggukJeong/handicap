@@ -285,6 +285,30 @@ describe("SlotSizingHelper", () => {
     expect(screen.getByText(/측정됨: 요청 1개 · 반복 1회 ~1105ms/)).toBeInTheDocument();
   });
 
+  it("흐름 나누기 측정: 가장 긴 흐름의 시간으로 권장(목표 10 → 6)", () => {
+    setHooks({
+      runs: [],
+      report: undefined,
+      testRun: {
+        mutate: vi.fn(),
+        isPending: false,
+        isError: false,
+        data: {
+          truncated: false,
+          total_ms: 800,
+          steps: [0, 0, 0, 1, 1, 1, 1, 1].map((flow) => ({ flow, response: { status: 200 } })),
+          flows: [
+            { flow: 0, total_ms: 200, final_vars: {} },
+            { flow: 1, total_ms: 600, final_vars: {} },
+          ],
+        },
+      },
+    });
+    render(<SlotSizingHelper scenarioId="s1" env={{}} targetRps="10" onApply={vi.fn()} />);
+    expect(screen.getByText("측정됨: 가장 긴 흐름 기준 반복 1회 ~600ms")).toBeInTheDocument();
+    expect(screen.getByText(/max_in_flight를 최소 ~6\(으\)로 설정하세요/)).toBeInTheDocument();
+  });
+
   it("준비가 있는 시나리오의 측정 점유 시간은 준비를 뺀 값이다", () => {
     setHooks({
       runs: [],

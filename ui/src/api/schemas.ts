@@ -1293,8 +1293,19 @@ export const StepTraceSchema = z.object({
   defaulted: z.array(z.string()).optional(),
   // 준비 구간 행이면 "setup" — 서버는 본 행이면 키를 생략한다(null 아님). 모르는 구간 이름도 글자로 읽는다.
   section: z.string().optional(),
+  // 흐름 번호(0부터) — 준비 행과 흐름 나누기가 없는 시나리오는 서버가 키를 생략한다.
+  flow: z.number().int().optional(),
 });
 export type StepTrace = z.infer<typeof StepTraceSchema>;
+
+/** 흐름 하나를 한 번 실행한 결과 — `total_ms`에 준비는 빠진다. */
+export const FlowTraceSchema = z.object({
+  flow: z.number().int(),
+  total_ms: z.number().int(),
+  ended_by_loop: z.string().optional(),
+  final_vars: z.record(z.string(), z.string()),
+});
+export type FlowTrace = z.infer<typeof FlowTraceSchema>;
 
 export const ScenarioTraceSchema = z.object({
   ok: z.boolean(),
@@ -1308,6 +1319,8 @@ export const ScenarioTraceSchema = z.object({
   // 준비 구간이 있는 실행에서만 — 서버는 없으면 키를 생략한다.
   setup_failed: z.boolean().optional(),
   setup_ms: z.number().int().optional(),
+  // 흐름 나누기가 든 시나리오에서만 — 이때 맨 위 `ended_by_loop`는 없고 흐름마다 싣는다.
+  flows: z.array(FlowTraceSchema).optional(),
 });
 export type ScenarioTrace = z.infer<typeof ScenarioTraceSchema>;
 

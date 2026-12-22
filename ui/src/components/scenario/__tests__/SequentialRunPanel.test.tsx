@@ -258,3 +258,23 @@ describe("SequentialRunPanel", () => {
     expect(onExpandRow).toHaveBeenCalledWith(2);
   });
 });
+
+describe("SequentialRunPanel 흐름 나누기", () => {
+  it("펼친 행 안에도 흐름 머리가 나온다", () => {
+    const t = rowTrace("http://x/a0", true);
+    const mixedRow = {
+      ...t,
+      steps: [{ ...t.steps[0], flow: 0 }],
+      flows: [{ flow: 0, total_ms: 7, final_vars: {} }],
+    };
+    render(
+      <SequentialRunPanel
+        seq={{ ok: true, truncated: false, total_ms: 7, rows: [{ row_index: 0, trace: mixedRow }] }}
+        requestedRows={1}
+        expandedRow={0}
+        onExpandRow={() => {}}
+      />,
+    );
+    expect(screen.getByText("흐름 1/1")).toBeInTheDocument();
+  });
+});
