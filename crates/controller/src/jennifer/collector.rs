@@ -508,30 +508,6 @@ mod tests {
         assert_eq!(lifetime_cap(60, 100, 90, 120), Duration::from_secs(475));
     }
 
-    /// 요청별 목표 run: 구간 60초 × 반복 3 = 180초.
-    #[test]
-    fn lifetime_cap_covers_every_repeat_of_a_request_mix() {
-        let profile = handicap_proto::v1::Profile {
-            request_mix: Some(handicap_proto::v1::RequestMix {
-                segments: vec![handicap_proto::v1::FlowSegment {
-                    duration_seconds: 60,
-                    start: vec![1.0],
-                    end: vec![1.0],
-                }],
-                repeat: 3,
-                owner_weights: vec![],
-                owner_index: 0,
-            }),
-            ..Default::default()
-        };
-        let run_seconds = handicap_proto::run_duration_secs(&profile);
-        // 180 + 90 + 120 + 180 = 570
-        assert_eq!(
-            lifetime_cap(run_seconds, 30, 90, 120),
-            Duration::from_secs(570)
-        );
-    }
-
     #[test]
     fn timing_from_poll_seconds() {
         assert_eq!(

@@ -1111,7 +1111,7 @@ pub(crate) async fn spawn_run(
         }
     };
     if launch.setup.is_none() {
-        start_jennifer(state, &row.id, profile, launch.run_seconds);
+        start_jennifer(state, &row.id, profile, &launch);
     }
     let reserved = match reserve_workers(state, &row.id, profile, mix, &launch, force).await {
         Ok(r) => r,
@@ -1349,7 +1349,7 @@ async fn prepare_then_load(state: AppState, job: SetupJob) {
             return;
         }
     };
-    start_jennifer(&state, &run_id, &profile, launch.run_seconds);
+    start_jennifer(&state, &run_id, &profile, &launch);
     launch.assignment.setup_bundles = Some(bundles);
     #[cfg(test)]
     state
@@ -1506,18 +1506,32 @@ fn setup_plan(
     })
 }
 
-/// Jennifer 연결 설정이 있으면 수집 작업을 띄운다(없으면 아무 일 없음). `run_seconds`는
-/// `Launch.run_seconds`다.
-fn start_jennifer(state: &AppState, run_id: &str, profile: &Profile, run_seconds: u64) {
+/// 수집 작업의 수명 상한. 길이는 `Launch.run_seconds`다(요청별 목표는 `duration_seconds`가 0).
+fn jennifer_lifetime_cap(
+    launch: &Launch,
+    profile: &Profile,
+    startup_grace_s: u64,
+    backstop_grace_s: u64,
+) -> std::time::Duration {
+    crate::jennifer::collector::lifetime_cap(
+        launch.run_seconds,
+        profile.http_timeout_seconds,
+        startup_grace_s,
+        backstop_grace_s,
+    )
+}
+
+/// Jennifer 연결 설정이 있으면 수집 작업을 띄운다(없으면 아무 일 없음).
+fn start_jennifer(state: &AppState, run_id: &str, profile: &Profile, launch: &Launch) {
     if let Some(cfg) = &profile.jennifer {
         crate::jennifer::collector::start(crate::jennifer::collector::StartArgs {
             db: state.db.clone(),
             run_id: run_id.to_string(),
             config: cfg.clone(),
             workers_local: state.dispatcher.workers_local() && !state.coord.is_pool_mode(),
-            lifetime_cap: crate::jennifer::collector::lifetime_cap(
-                run_seconds,
-                profile.http_timeout_seconds,
+            lifetime_cap: jennifer_lifetime_cap(
+                launch,
+                profile,
                 state.settings.run_startup_grace_seconds(),
                 state.settings.run_backstop_grace_seconds(),
             ),
@@ -5481,6 +5495,35 @@ steps:
         assert_eq!(launch.run_seconds, 3_600);
         assert_eq!(launch.backstop_total, secs(3_600 + 120));
         assert_eq!(launch.total_vus, 5);
+    }
+
+    /// 요청별 목표 run의 수집 수명은 반복 전체(구간 60초 × 3)를 덮는다.
+    #[tokio::test]
+    async fn jennifer_lifetime_cap_covers_every_repeat_of_a_request_mix() {
+        let profile = request_targets_profile(&[(0, 1.0), (60, 1.0)], 3, 5);
+        let mix = crate::request_mix::validate(&profile, TARGETS_YAML)
+            .await
+            .unwrap()
+            .unwrap();
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let state = state_with(db, 100).await;
+        let launch = build_launch(
+            &state,
+            TARGETS_YAML,
+            &Scenario::from_yaml(TARGETS_YAML).unwrap(),
+            &profile,
+            vec![],
+            Some(&mix),
+            &std::collections::HashMap::new(),
+            "01HX0000000000000000000001",
+            None,
+        )
+        .unwrap();
+        // 180 + max(90, 30 + 15) + 120 + 180 = 570
+        assert_eq!(
+            jennifer_lifetime_cap(&launch, &profile, 90, 120),
+            std::time::Duration::from_secs(570)
+        );
     }
 
     /// 유휴 부하기 4대, 최고 초당 2번, 슬롯 100.

@@ -359,10 +359,38 @@ async fn old_worker_blocked_for_request_targets_in_pool() {
     one["max_in_flight"] = json!(10);
     let (st, body) = post_run(&env, &sid, &one, false).await;
     assert_eq!(st, StatusCode::CREATED, "{body}");
-    assert_eq!(
-        new.next_assignment().await.run_id,
-        body["id"].as_str().unwrap()
-    );
+    let assignment = new.next_assignment().await;
+    assert_eq!(assignment.run_id, body["id"].as_str().unwrap());
+    let mix = assignment.profile.unwrap().request_mix.unwrap();
+    assert_eq!(mix.owner_weights, [10]);
+    assert_eq!(mix.owner_index, 0);
+}
+
+/// 부하기 두 대는 같은 몫 목록을 받고, 번호와 그 번호의 슬롯 수가 다르다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_pool_workers_get_their_own_request_target_share() {
+    let env = boot(Mode::Pool).await;
+    let sid = create_scenario(&env, &main_only_yaml(false)).await;
+    let mut a = HandWorker::connect(&env, "w-a", "", "h", Caps::CURRENT, true).await;
+    let mut b = HandWorker::connect(&env, "w-b", "", "h", Caps::CURRENT, true).await;
+    wait_pool(&env, 2).await;
+
+    let mut profile = request_targets_profile(20.0);
+    profile["max_in_flight"] = json!(11);
+    let (st, body) = post_run(&env, &sid, &profile, false).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+
+    let mut shares = Vec::new();
+    for assignment in [a.next_assignment().await, b.next_assignment().await] {
+        let profile = assignment.profile.unwrap();
+        let slots = profile.max_in_flight.unwrap();
+        let mix = profile.request_mix.unwrap();
+        assert_eq!(mix.owner_weights, [6, 5]);
+        assert_eq!(slots, mix.owner_weights[mix.owner_index as usize]);
+        shares.push(mix.owner_index);
+    }
+    shares.sort_unstable();
+    assert_eq!(shares, [0, 1]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -2495,8 +2495,8 @@ async fn run_open_loop(
     // dropped attempt consumes its schedule slot, like the fixed path's `next += interval`;
     // driving the schedule by fired count would pin `next` in the past and storm drops.
     let mut tick: u64 = 0;
-    // Seconds since `started_at` → instant. Once no attempt remains before the deadline,
-    // `next` parks at `deadline`.
+    // Seconds since `started_at` → instant. Once a curve has no attempt left before the
+    // deadline, its `next` parks at `deadline`.
     let duration_secs = plan.duration.as_secs_f64();
     let instant_at = move |at: Option<f64>| -> Instant {
         match at {
