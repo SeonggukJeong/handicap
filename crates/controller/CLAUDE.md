@@ -209,6 +209,7 @@
 - **감독자 `reconcile`은 존재하는 id에만** — 슬롯을 만들고 지우지 않으므로 REST 핸들러는 DB 쓰기의 `Option`(없음=404)을 확인한 **뒤** reconcile 호출(그 사이 다른 `.await` 금지). reconcile 본체는 spawn이라 핸들러 취소에도 고아 task 없음.
 - **CLI bundle 바이너리(`--features bundle`)는 SIGTERM/SIGINT에 즉사**(`rc.join()`만) — `RunningController::shutdown()`(감독자 `stop_all` 포함)은 데스크톱 창 닫기에서만 실행되어 CLI로 라이브 검증 불가, bundle 단위 테스트로만. in-process **자동 재개**는 `CARGO_TARGET_DIR=<절대경로>/target/<x> cargo build -p handicap-controller --features bundle --bin controller` 바이너리로 라이브 검증 가능.
 - **사용자 JSONPath를 무인 반복 평가에 넣을 땐 허용 문법 `jsonpath_is_simple`로** (ops-monitor-1b): serde_json_path는 선택자 목록 중복 미제거(`[0,0]` 지수)·filter 안 `$` 노드마다 재평가·`match()` 노드마다 정규식 컴파일·`..` 연쇄 조합 폭발 — 블랙리스트는 3연속 우회됐다. 가져오기 등 새 입력 경로도 `validate_and_normalize` 경유 필수(`judge`는 실행 시 재검사 안 함).
+- **trace에 변수 값을 싣는 칸을 더하면 점검 기록에서도 지운다** (request-mix A1): `monitor/record.rs`가 `final_vars`를 지우는 자리에서 `flows[].final_vars`도 지운다 — 처음엔 빠져 흐름별 토큰이 기록에 남았다(리뷰 적발).
 - **표시 전용 보드 필드(`show_latency_stats`)는 reconcile 없이 `json_set` 원자 갱신 — 칸 목록·점검 설정 필드엔 이 경로 금지(감독자와 DB 어긋남)** (ops-monitor-polish)
 - **`monitor_boards` 행을 DB에서 직접 고치면 실행 중 보드엔 반영 안 됨** — 감독자가 설정을 메모리에 들고 있어 stop/start(또는 API PUT=reconcile) 후에야 적용(라이브 검증 시 행 조작 뒤 재시작) (ops-monitor-1b).
 - **URL 사용자정보 가림은 `://` 문자열 스캔만으론 새다 — 가린 뒤 `reqwest::Url`로 재파싱해 남은 자격 증명 확인** (ops-monitor-polish-2): `url` 2.5가 http(s)에 대해 `http:user:SECRET@h`·`http:/…`·`http:\\…`·스킴 안 탭·대문자 스킴도 사용자정보로 파싱하고 reqwest는 이를 Basic 인증으로 전송한다. 쿼리 속 `://`도 1차 스캔을 속인다. 재스플라이스는 정규화 URL에 리터럴 `••••`(`set_password`는 `%E2%80%A2…`로 인코딩). 빈 비밀번호(`tok:@`)면 사용자명이 자격 증명.
