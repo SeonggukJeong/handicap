@@ -13,6 +13,7 @@ import {
   iterationRequestRange,
   measuredIteration,
 } from "../sizing";
+import { RATE_MIX } from "../../../api/__tests__/requestMixFixtures";
 import { iterationLeafAverage, testRunLeafCount } from "../../../scenario/model";
 import type { Run, ScenarioTrace } from "../../../api/schemas";
 import type { Step } from "../../../scenario/model";
@@ -127,6 +128,13 @@ describe("pickLatestOpenRun", () => {
   it("VU곡선(vu_stages, target_rps/stages 없음) 제외", () => {
     const runs = [mk({ vus: 0, vu_stages: [{ target: 10, duration_seconds: 5 }] }, 100)];
     expect(pickLatestOpenRun(runs)).toBeNull();
+  });
+
+  it("요청별 목표 run은 고르지 않는다", () => {
+    const mix = mk({ request_mix: RATE_MIX, max_in_flight: 30 }, 300);
+    const fixed = mk({ target_rps: 100, max_in_flight: 50 }, 100);
+    expect(pickLatestOpenRun([mix, fixed])?.created_at).toBe(100);
+    expect(pickLatestOpenRun([mix])).toBeNull();
   });
 
   it("해당 run 없으면 null", () => {

@@ -911,7 +911,9 @@ export function RunDialog({
         title={<span className={eyebrowCls}>{ko.runDialog.sectionLoadTitle}</span>}
         badge={<Badge tone="required">{ko.common.required}</Badge>}
       >
-        <p className="mb-2 text-xs text-accent-700">{ko.runDialog.recommendedNotice}</p>
+        {!mixBlocked && (
+          <p className="mb-2 text-xs text-accent-700">{ko.runDialog.recommendedNotice}</p>
+        )}
         <LoadModelFields
           setupLine={
             setupView ? (

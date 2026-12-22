@@ -109,6 +109,7 @@ const saveButton = () => screen.getByRole("button", { name: "프리셋으로 저
 async function expectBlocked(user: ReturnType<typeof userEvent.setup>) {
   expect(await screen.findByRole("alert")).toHaveTextContent(BLOCKED);
   expect(runButton()).toBeDisabled();
+  expect(screen.queryByText(ko.runDialog.recommendedNotice)).not.toBeInTheDocument();
   const name = screen.getByLabelText("프리셋 이름");
   await user.clear(name);
   await user.type(name, "brand-new");
@@ -159,9 +160,11 @@ describe("RunDialog — 요청별 목표", () => {
     const user = userEvent.setup();
     renderDialog({ profile: ProfileSchema.parse(mixProfile()), env: {} });
     expect(await screen.findByRole("alert")).toHaveTextContent(BLOCKED);
+    expect(screen.queryByText(ko.runDialog.recommendedNotice)).not.toBeInTheDocument();
     await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "F");
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     await waitFor(() => expect(runButton()).toBeEnabled());
+    expect(screen.getByText(ko.runDialog.recommendedNotice)).toBeInTheDocument();
     await user.click(runButton());
     await waitFor(() => expect(writes()).toHaveLength(1));
     const body = JSON.parse((writes()[0][1] as RequestInit).body as string);

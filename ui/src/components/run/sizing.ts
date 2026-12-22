@@ -214,11 +214,11 @@ export function recommendSlots(targetRps: number, holdMs: number): SlotSizingRes
   return { recommendedSlots };
 }
 
-/** 가장 최근 종료(completed)된 open-loop run.
- *  open-loop 판별 = is_open_loop 양성 식(target_rps 있음 OR stages 비어있지 않음) —
- *  컨트롤러 Profile::is_open_loop()(store/runs.rs:149-151)와 1:1. max_in_flight는 판별자로
- *  쓰지 않는다(closed+fixed가 stray max_in_flight를 달 수 있음 — spec §5.1). closed+fixed(vus>0)·
- *  VU곡선(vu_stages)을 모두 제외. 없으면 null. */
+/** 가장 최근 종료(completed)된 도착률 고정·곡선 run(`fixedTarget(profile) != null` 또는
+ *  stages가 비어있지 않음). 요청별 목표(request_mix) run은 고르지 않는다 — 실행 창이 그 방식을
+ *  아직 고를 수 없으므로 기준으로 쓰지 않는다. max_in_flight는 판별자로 쓰지 않는다(closed+fixed가
+ *  stray max_in_flight를 달 수 있음 — spec §5.1). closed+fixed(vus>0)·VU곡선(vu_stages)도 제외.
+ *  없으면 null. */
 export function pickLatestOpenRun(runs: Run[]): Run | null {
   let best: Run | null = null;
   for (const r of runs) {
