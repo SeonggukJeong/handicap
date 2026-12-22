@@ -332,3 +332,16 @@ async fn no_mix_json_has_no_new_keys() {
         assert!(!row.as_object().unwrap().contains_key("flow"), "{v}");
     }
 }
+
+#[tokio::test]
+async fn failure_in_an_earlier_flow_keeps_the_trace_failed() {
+    let server = server().await;
+    respond(&server, "/a", ResponseTemplate::new(500)).await;
+    let t = run(&basic(&server.uri(), ""), 50).await;
+    assert_eq!(
+        paths(&server).await,
+        ["/pre", "/a", "/post", "/pre", "/b1", "/b2", "/post"]
+    );
+    assert_eq!(t.flows.len(), 2);
+    assert!(!t.ok, "{t:?}");
+}

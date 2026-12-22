@@ -76,7 +76,7 @@ pub fn build_record(
 /// (있으면) trace로 보관용 기록 본문을 만든다 — spec §3.2 1–7. 여러 칸이 공유한다.
 ///
 /// 인증 헤더 4종(요청·응답)·`set_cookies`·URL 사용자정보의 비어 있지 않은 비밀 부분을
-/// `MASK`로 가리고, 흐름 변수(`final_vars`·`extracted`)와 `branch_eval`을 비우고, 본문을
+/// `MASK`로 가리고, 흐름 변수(`final_vars`·`flows[].final_vars`·`extracted`)와 `branch_eval`을 비우고, 본문을
 /// `limit_kb × 1024`바이트 예산 안으로 자른다(스텝 순서, 스텝마다 요청 → 응답).
 /// 요청 본문은 가리지 않는다(화면에서 기본 가림 — spec §5.3).
 pub fn build_record_body(trace: Option<ScenarioTrace>, limit_kb: u32) -> RecordBody {
@@ -84,6 +84,9 @@ pub fn build_record_body(trace: Option<ScenarioTrace>, limit_kb: u32) -> RecordB
     let trace = trace.map(|mut t| {
         let mut budget = limit_kb as usize * 1024;
         t.final_vars.clear();
+        for f in t.flows.iter_mut() {
+            f.final_vars.clear();
+        }
         for (i, s) in t.steps.iter_mut().enumerate() {
             s.extracted.clear();
             s.branch_eval.clear();
@@ -289,7 +292,7 @@ fn clip_body(body: &mut String, budget: &mut usize) -> bool {
 mod tests {
     use std::collections::BTreeMap;
 
-    use handicap_engine::{StepKind, StepTrace};
+    use handicap_engine::{FlowTrace, StepKind, StepTrace};
 
     use super::super::check::Verdict;
     use super::*;
@@ -530,9 +533,21 @@ mod tests {
         t.final_vars.insert("token".into(), "secret".into());
         t.truncated = true;
         t.error = Some("setup".into());
+        t.flows = [0, 1]
+            .map(|flow| FlowTrace {
+                flow,
+                total_ms: 7,
+                ended_by_loop: None,
+                final_vars: BTreeMap::from([("tok".into(), format!("flow-secret_{flow}"))]),
+            })
+            .into();
         let rec = build_record(&result(), Some(t), BIG);
+        let json = serde_json::to_string(&rec).unwrap();
+        assert!(!json.contains("flow-secret_"), "{json}");
         let t = rec.body.trace.clone().unwrap();
         assert!(t.final_vars.is_empty());
+        assert_eq!(t.flows.len(), 2);
+        assert!(t.flows.iter().all(|f| f.final_vars.is_empty()));
         assert!(t.steps[0].extracted.is_empty());
         assert_eq!(t.steps[0].unbound_vars, vec!["missing".to_string()]);
         assert_eq!(t.steps[0].error.as_deref(), Some("요청 실패"));
