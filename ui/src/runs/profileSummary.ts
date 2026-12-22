@@ -11,6 +11,14 @@ export function requestMixPeakText(mix: NonNullable<Profile["request_mix"]>): st
   return kind === "rps" ? ko.runSummary.peakRps(n) : ko.runSummary.peakStarts(n);
 }
 
+/** 요청별 목표의 부하 한 줄. 화면 요약과 인쇄가 같이 쓴다. */
+export function requestMixLine(
+  mix: NonNullable<Profile["request_mix"]>,
+  durationSeconds: number,
+): string {
+  return `${ko.runSummary.requestMix} · ${requestMixPeakText(mix)} · ${formatDurationKo(durationSeconds)}`;
+}
+
 /** 압축 설정 요약(spec §8). 모드 판정은 deriveLoadMode 단일 소스, 강도 값은 모드별
  *  허용 직접 읽기(open rate는 profileVuDisplay가 안 준다 — spec C27). Math.max가
  *  안전한 근거: deriveLoadMode는 curve를 비어있지 않은 배열에서만 반환(loadModel.ts
@@ -31,8 +39,7 @@ function baseSummary(
 ): string {
   const { loadModel, rateMode } = deriveLoadMode(p);
   const dur = profileDurationSeconds(p);
-  if (p.request_mix)
-    return `${ko.runSummary.requestMix} · ${requestMixPeakText(p.request_mix)} · ${formatDurationKo(dur)}`;
+  if (p.request_mix) return requestMixLine(p.request_mix, dur);
   if (loadModel === "open") {
     if (rateMode === "stair" && p.stair)
       return ko.runSummary.openStair(p.stair.targets.length, Math.max(...p.stair.targets));

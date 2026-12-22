@@ -54,7 +54,7 @@ describe("ScheduleForm — 요청별 목표", () => {
     const onSubmit = renderForm(mixProfile());
     expect(screen.getByRole("alert")).toHaveTextContent(BLOCKED);
     expect(screen.getByRole("button", { name: "저장" })).toBeDisabled();
-    await user.type(screen.getByLabelText("이름"), "{Enter}");
+    await user.click(screen.getByRole("button", { name: "저장" }));
     expect(onSubmit).not.toHaveBeenCalled();
   });
 

@@ -143,9 +143,16 @@ describe("RunDialog — 요청별 목표", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("막힌 창은 실행 요약에 지어낸 부하를 적지 않는다", () => {
+  it("막힌 창은 실행 요약에 지어낸 부하를 적지 않는다", async () => {
+    const user = userEvent.setup();
     renderDialog({ profile: ProfileSchema.parse(mixProfile()), env: {} });
-    expect(document.body.textContent).not.toContain(ko.runDialog.summaryOpenSub("30"));
+    // 저장본의 시간이 0이라, 숨기지 않으면 요약은 입력을 고치라는 글이 된다
+    expect(document.body.textContent).not.toContain(ko.runDialog.summaryInvalid);
+    expect(document.body.textContent).not.toContain(ko.runDialog.summaryWarnOpenSub);
+    await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "F");
+    await waitFor(() =>
+      expect(document.body.textContent).toContain(ko.runDialog.summaryOpenSub("20")),
+    );
   });
 
   it("loading_another_preset_lifts_the_block", async () => {

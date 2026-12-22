@@ -3,7 +3,7 @@ import { formatDurationKo } from "../i18n/duration";
 import { ProfileSchema, type Profile } from "../api/schemas";
 import { deriveLoadMode, fixedTarget } from "../components/run/loadModel";
 import { profileDurationSeconds } from "../api/runPrefill";
-import { requestMixPeakText } from "../runs/profileSummary";
+import { requestMixLine, requestMixPeakText } from "../runs/profileSummary";
 import { fmtDate, fmtDateTime, fmtDurMs, fmtTime } from "./format";
 
 const c = ko.print.conditions;
@@ -38,10 +38,9 @@ function peak(stages: { target: number }[] | undefined): number {
 
 export function loadConditionLine(profile: Profile): string {
   const { loadModel, rateMode } = deriveLoadMode(profile);
-  const d = formatDurationKo(profileDurationSeconds(profile));
-  if (profile.request_mix) {
-    return `${ko.runSummary.requestMix} · ${requestMixPeakText(profile.request_mix)} · ${d}`;
-  }
+  const seconds = profileDurationSeconds(profile);
+  if (profile.request_mix) return requestMixLine(profile.request_mix, seconds);
+  const d = formatDurationKo(seconds);
   if (loadModel === "closed") {
     return rateMode === "curve"
       ? c.lineClosedCurve(peak(profile.vu_stages), d)
