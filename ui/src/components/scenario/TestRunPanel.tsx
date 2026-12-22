@@ -314,7 +314,7 @@ export function TraceStepList({
   const hasSetupRow = trace.steps.some((s) => s.section === "setup");
   const mix = findMix(steps ?? []);
   // 분모는 시나리오의 흐름 수 — 잘려서 돌지 않은 흐름이 있음이 보인다.
-  const flowCount = mix?.flows.length ?? flows.length;
+  const flowCount = Math.max(mix?.flows.length ?? 0, flows.length);
   const indexed = trace.steps.map((step, i) => ({ step, i }));
 
   // 최대 횟수로 끝나면 그 loop의 `exhausted` 판정 줄이 같은 실행의 행에 있다. 없으면 요청을 못

@@ -762,6 +762,16 @@ describe("TestRunPanel 흐름 나누기", () => {
     expect(screen.queryByText(/흐름 2\/2/)).not.toBeInTheDocument();
   });
 
+  it("trace의 흐름이 시나리오보다 많으면 분모는 trace의 흐름 수다", () => {
+    render(
+      <TestRunPanel
+        trace={trace({ flows: [flow(0), flow(1), flow(2)] })}
+        steps={scenarioSteps(["목록 보기", "구매"])}
+      />,
+    );
+    expect(screen.getByText("흐름 3/3")).toBeInTheDocument();
+  });
+
   it("준비가 요청 상한을 다 써 흐름에 행이 없어도 머리와 잘림 안내가 나온다", () => {
     render(
       <TestRunPanel
