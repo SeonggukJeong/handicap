@@ -116,6 +116,7 @@ fn plan(
         env: Default::default(),
         loop_breakdown_cap: 0,
         vu_offset: 0,
+        shard_index: 0,
         data_bindings: vec![],
         http_timeout,
         think_time: None,

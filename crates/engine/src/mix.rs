@@ -111,3 +111,117 @@ pub fn main_mix(steps: &[Step]) -> Option<(usize, &MixStep)> {
         _ => None,
     })
 }
+
+/// 동시 사용자 방식의 흐름 번호: `(vu_id + 그 VU의 반복 번호) mod 흐름 수`.
+pub fn closed_flow(vu_id: u32, iter_id: u32, flows: usize) -> usize {
+    ((u64::from(vu_id) + u64::from(iter_id)) % flows as u64) as usize
+}
+
+/// 도착률 방식의 흐름 번호: `(부하기 번호 + 그 부하기의 시작 순번) mod 흐름 수`.
+pub fn arrival_flow(shard_index: u32, arrival: u32, flows: usize) -> usize {
+    ((u64::from(shard_index) + u64::from(arrival)) % flows as u64) as usize
+}
+
+/// `i`번째(0부터) 흐름의 갈래 이름.
+pub fn flow_label(i: usize) -> String {
+    format!("flow_{i}")
+}
+
+/// 본 스텝을 앞·고른 흐름·뒤 세 조각으로 나눈다. `flow`는 `(mix 자리, 흐름 번호)`이고,
+/// 없으면 첫 조각이 전체다.
+pub fn segments(steps: &[Step], flow: Option<(usize, usize)>) -> [&[Step]; 3] {
+    if let Some((at, i)) = flow
+        && let Some(Step::Mix(mix)) = steps.get(at)
+    {
+        [&steps[..at], &mix.flows[i].steps, &steps[at + 1..]]
+    } else {
+        [steps, &[], &[]]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::Scenario;
+
+    #[test]
+    fn four_shards_split_every_tick_evenly() {
+        for tick in 0..100u32 {
+            let first = (0..4u32).filter(|s| arrival_flow(*s, tick, 2) == 0).count();
+            assert_eq!(first, 2, "tick={tick}");
+        }
+    }
+
+    #[test]
+    fn sums_do_not_wrap() {
+        assert_eq!(
+            closed_flow(u32::MAX, 1, 3),
+            (u64::from(u32::MAX) + 1) as usize % 3
+        );
+        assert_eq!(
+            arrival_flow(1, u32::MAX, 3),
+            (u64::from(u32::MAX) + 1) as usize % 3
+        );
+    }
+
+    #[test]
+    fn flow_labels_count_from_zero() {
+        assert_eq!(flow_label(0), "flow_0");
+        assert_eq!(flow_label(12), "flow_12");
+    }
+
+    fn http(name: &str) -> String {
+        format!(
+            "{{ id: \"{name}\", name: {name}, type: http, request: {{ method: GET, url: \"http://x/\" }} }}"
+        )
+    }
+
+    fn ids(part: &[Step]) -> Vec<&str> {
+        part.iter().map(Step::id).collect()
+    }
+
+    /// `before` 뒤에 흐름 둘짜리 `mix`, 그 뒤에 `after`.
+    fn steps(before: &[&str], after: &[&str]) -> Vec<Step> {
+        let mix = format!(
+            "{{ id: M, name: m, type: mix, flows: [{{ name: a, steps: [{}] }}, {{ name: b, steps: [{}] }}] }}",
+            http("A"),
+            http("B")
+        );
+        let all: Vec<String> = before
+            .iter()
+            .map(|n| http(n))
+            .chain([mix])
+            .chain(after.iter().map(|n| http(n)))
+            .collect();
+        let yaml = format!("version: 1\nname: t\nsteps: [{}]\n", all.join(", "));
+        Scenario::from_yaml(&yaml).unwrap().steps
+    }
+
+    #[test]
+    fn segments_keep_empty_parts_in_place() {
+        let first = steps(&[], &["z"]);
+        let [pre, flow, post] = segments(&first, Some((0, 0)));
+        assert_eq!(
+            (ids(pre), ids(flow), ids(post)),
+            (vec![], vec!["A"], vec!["z"])
+        );
+
+        let middle = steps(&["a"], &["z"]);
+        let [pre, flow, post] = segments(&middle, Some((1, 1)));
+        assert_eq!(
+            (ids(pre), ids(flow), ids(post)),
+            (vec!["a"], vec!["B"], vec!["z"])
+        );
+
+        let last = steps(&["a"], &[]);
+        let [pre, flow, post] = segments(&last, Some((1, 0)));
+        assert_eq!(
+            (ids(pre), ids(flow), ids(post)),
+            (vec!["a"], vec!["A"], vec![])
+        );
+
+        let [whole, flow, post] = segments(&middle, None);
+        assert_eq!(whole.len(), middle.len());
+        assert!(flow.is_empty() && post.is_empty());
+    }
+}

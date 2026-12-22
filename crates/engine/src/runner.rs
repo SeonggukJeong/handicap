@@ -75,6 +75,8 @@ pub struct RunPlan {
     /// Global VU id offset for this shard: `vu_id = vu_offset + spawned`.
     /// `0` for a single-worker run (legacy numbering). (A3a spec §3.)
     pub vu_offset: u32,
+    /// 이 부하기의 번호(0부터). 도착률 방식이 흐름 나누기의 시작 흐름을 정할 때 쓴다.
+    pub shard_index: u32,
     /// Data-driven bindings, injected per VU iteration in declared order
     /// (spec §2). Empty → no injection (back-compat). N>1 binds multiple datasets
     /// into the same iteration; the first binding whose `Unique` slice is
@@ -277,6 +279,9 @@ pub async fn run_scenario(
         Some(SectionStats::shared(plan.latency_basis, plan.clock))
     };
 
+    // 흐름 나누기의 자리와 흐름 수 — run마다 한 번.
+    let mix_at = mix::main_mix(&scenario.steps).map(|(at, m)| (at, m.flows.len()));
+
     let mut set = JoinSet::new();
 
     let ramp_secs = plan.ramp_up.as_secs();
@@ -430,6 +435,7 @@ pub async fn run_scenario(
                     section_stats,
                     bundle,
                     max_chars,
+                    mix_at,
                 )
                 .await
                 {
@@ -590,6 +596,8 @@ async fn run_vu(
     bundle: Option<Arc<SetupBundle>>,
     // 실패 응답 칸 값 길이 L — 자르기는 잠금 밖 일이라 기록 자리까지 넘긴다.
     max_chars: u32,
+    // 흐름 나누기 run의 `(mix 자리, 흐름 수)`.
+    mix_at: Option<(usize, usize)>,
 ) -> Result<()> {
     let client = client_for(
         &scenario,
@@ -703,9 +711,13 @@ async fn run_vu(
         if no_main {
             break;
         }
-        let flow = execute_steps(
+        let picked = mix_at.map(|(at, n)| (at, mix::closed_flow(vu_id, iter_id, n)));
+        if let Some(picked) = picked {
+            record_flow(&mut *agg.lock().await, &scenario.steps, picked);
+        }
+        let flow = run_main_steps(
             &client,
-            &scenario.steps,
+            mix::segments(&scenario.steps, picked),
             &mut iter_vars,
             &mut blanked,
             &agg,
@@ -737,6 +749,64 @@ async fn run_vu(
         iter_id = iter_id.wrapping_add(1);
     }
     Ok(())
+}
+
+/// 흐름 나누기 run에서 반복 하나가 고른 흐름을 센다. `picked`는 `(mix 자리, 흐름 번호)`.
+fn record_flow(agg: &mut Aggregator, steps: &[Step], picked: (usize, usize)) {
+    agg.record_branch(steps[picked.0].id(), &mix::flow_label(picked.1));
+}
+
+/// 본 스텝 한 바퀴: `mix::segments`의 세 조각을 차례로 돌린다. 빈 조각은 건너뛰고,
+/// `Continue`가 아닌 신호가 오면 그대로 돌려주며 멈춘다.
+#[allow(clippy::too_many_arguments)]
+async fn run_main_steps(
+    client: &VuClient,
+    segments: [&[Step]; 3],
+    iter_vars: &mut IterVars,
+    blanked: &mut BlankTable,
+    agg: &Arc<Mutex<Aggregator>>,
+    deadline: Instant,
+    env: &Arc<BTreeMap<String, String>>,
+    vu_id: u32,
+    iter_id: u32,
+    loop_index: Option<u32>,
+    cancel: &CancellationToken,
+    rng: &mut StdRng,
+    measure_phases: bool,
+    default_think: Option<ThinkTime>,
+    req: &mut Option<ReqGen>,
+    cond_pass: Option<&PassSamples>,
+    max_chars: u32,
+) -> Result<StepFlow> {
+    for steps in segments {
+        if steps.is_empty() {
+            continue;
+        }
+        let flow = execute_steps(
+            client,
+            steps,
+            iter_vars,
+            blanked,
+            agg,
+            deadline,
+            env,
+            vu_id,
+            iter_id,
+            loop_index,
+            cancel,
+            rng,
+            measure_phases,
+            default_think,
+            req,
+            cond_pass,
+            max_chars,
+        )
+        .await?;
+        if !matches!(flow, StepFlow::Continue) {
+            return Ok(flow);
+        }
+    }
+    Ok(StepFlow::Continue)
 }
 
 /// Control-flow signal threaded back up the recursive step tree.
@@ -1527,6 +1597,9 @@ pub async fn run_scenario_vu_curve(
     let slab: Arc<std::sync::Mutex<Vec<Option<CancellationToken>>>> =
         Arc::new(std::sync::Mutex::new(vec![None; max_vus as usize]));
 
+    // 흐름 나누기의 자리와 흐름 수 — run마다 한 번.
+    let mix_at = mix::main_mix(&scenario.steps).map(|(at, m)| (at, m.flows.len()));
+
     let mut set = JoinSet::new();
     let mut spawned: u32 = 0;
     let mut retire_since: Vec<Option<Instant>> = vec![None; max_vus as usize];
@@ -1682,6 +1755,7 @@ pub async fn run_scenario_vu_curve(
                     section_stats,
                     bundle,
                     max_chars,
+                    mix_at,
                 )
                 .await
                 {
@@ -1924,6 +1998,8 @@ async fn run_vu_curve(
     bundle: Option<Arc<SetupBundle>>,
     // 실패 응답 칸 값 길이 L — 자르기는 잠금 밖 일이라 기록 자리까지 넘긴다.
     max_chars: u32,
+    // 흐름 나누기 run의 `(mix 자리, 흐름 수)`.
+    mix_at: Option<(usize, usize)>,
 ) -> Result<()> {
     // Client + rng + iter_id persist across park (Park & 재사용, spec §2):
     // the cookie jar IS the session, and iter_id stays monotonic.
@@ -2090,9 +2166,13 @@ async fn run_vu_curve(
                 clear_slot(&slab, index);
                 return Ok(());
             }
-            let flow = match execute_steps(
+            let picked = mix_at.map(|(at, n)| (at, mix::closed_flow(vu_id, iter_id, n)));
+            if let Some(picked) = picked {
+                record_flow(&mut *agg.lock().await, &scenario.steps, picked);
+            }
+            let flow = match run_main_steps(
                 &client,
-                &scenario.steps,
+                mix::segments(&scenario.steps, picked),
                 &mut iter_vars,
                 &mut blanked,
                 &agg,
@@ -2204,6 +2284,7 @@ pub async fn run_scenario_open_loop(
     let connect_timeout = plan.connect_timeout;
     let think_seed = plan.think_seed;
     let vu_offset = plan.vu_offset;
+    let shard_index = plan.shard_index;
     let measure_phases = plan.measure_phases;
     let max_chars = plan.failure_field_limits.max_chars;
     let mut dropped: u64 = 0;
@@ -2267,6 +2348,8 @@ pub async fn run_scenario_open_loop(
     let no_main = scenario.steps.is_empty();
     let section_stats: Option<SharedSectionStats> = open_setup.as_ref().map(|o| o.stats.clone());
 
+    // 흐름 나누기의 자리와 흐름 수 — run마다 한 번.
+    let mix_at = mix::main_mix(&scenario.steps).map(|(at, m)| (at, m.flows.len()));
     let mut set = JoinSet::new();
 
     // Flusher: drain windows until the run ends. Sends dropped: 0 throughout; the
@@ -2452,6 +2535,7 @@ pub async fn run_scenario_open_loop(
                 let vu_id = vu_offset.saturating_add(slot as u32);
                 let iter_id = arrival_counter as u32;
                 arrival_counter += 1;
+                let picked = mix_at.map(|(at, n)| (at, mix::arrival_flow(shard_index, iter_id, n)));
                 let client = pool[slot].clone();
                 let scenario = scenario.clone();
                 let agg = agg.clone();
@@ -2512,6 +2596,7 @@ pub async fn run_scenario_open_loop(
                         slot,
                         overlay_slot,
                         max_chars,
+                        picked,
                     )
                     .await
                     {
@@ -2656,7 +2741,18 @@ async fn run_arrival(
     slot: usize,
     overlay_slot: bool,
     max_chars: u32,
+    // 흐름 나누기 run에서 이 도착이 돌 `(mix 자리, 흐름 번호)`.
+    picked: Option<(usize, usize)>,
 ) -> Result<()> {
+    // 준비가 있고 이 슬롯이 아직 준비 전이면 이 도착이 준비를 한다.
+    let setup_open = open_setup.filter(|_| !slot_state.ready.load(Ordering::Acquire));
+    // 흐름별 합 = 「시작」 수: 스케줄러가 이미 센 도착은 여기서, 준비를 하는 도착은 아래에서
+    // 태스크가 「시작」을 셀 때 함께 센다.
+    if setup_open.is_none()
+        && let Some(picked) = picked
+    {
+        record_flow(&mut *agg.lock().await, &scenario.steps, picked);
+    }
     // 생성기 전용 rng — think_rng(호출자가 넘긴 `rng` 파라미터)와 분리 (spec §4).
     // arrival=1 반복이므로 per-arrival 생성이 곧 per-iteration 재평가.
     let mut gen_rng = StdRng::from_entropy();
@@ -2673,8 +2769,6 @@ async fn run_arrival(
             .unwrap_or_else(|e| e.into_inner())
             .overlay(&mut iter_vars, &mut req);
     }
-    // 준비가 있고 이 슬롯이 아직 준비 전이면 이 도착이 준비를 한다.
-    let setup_open = open_setup.filter(|_| !slot_state.ready.load(Ordering::Acquire));
     // 본 스텝이 없는 run의 도착은 준비만 하고 시작·완료 어디에도 세지 않는다(spec D16).
     let no_main = scenario.steps.is_empty();
     let seed_vars = setup_open.map(|_| iter_vars.clone());
@@ -2705,6 +2799,9 @@ async fn run_arrival(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .record(CountKind::Launched);
+                    if let Some(picked) = picked {
+                        record_flow(&mut *agg.lock().await, &scenario.steps, picked);
+                    }
                 }
                 return Ok(());
             }
@@ -2731,13 +2828,15 @@ async fn run_arrival(
         .await;
         let failure = match run {
             Ok(SectionRun::Done(extracted)) => {
-                let mut state = slot_state.setup.lock().unwrap_or_else(|e| e.into_inner());
-                *state = VuSetup {
-                    done: true,
-                    vars: Arc::new(extracted),
-                };
-                state.overlay(&mut rebuilt, &mut req);
-                drop(state);
+                // 블록으로 닫는다 — 아래에 await가 있어 std 잠금이 future에 남으면 안 된다.
+                {
+                    let mut state = slot_state.setup.lock().unwrap_or_else(|e| e.into_inner());
+                    *state = VuSetup {
+                        done: true,
+                        vars: Arc::new(extracted),
+                    };
+                    state.overlay(&mut rebuilt, &mut req);
+                }
                 for row in injected_rows {
                     for (k, v) in row {
                         rebuilt.put(k.clone(), v.clone());
@@ -2751,6 +2850,9 @@ async fn run_arrival(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .record(CountKind::Launched);
+                    if let Some(picked) = picked {
+                        record_flow(&mut *agg.lock().await, &scenario.steps, picked);
+                    }
                 }
                 None
             }
@@ -2784,9 +2886,9 @@ async fn run_arrival(
         return Ok(());
     }
     // No run-level think time in open-loop (arrival rate governs inter-iteration pacing).
-    let r = execute_steps(
+    let r = run_main_steps(
         client,
-        &scenario.steps,
+        mix::segments(&scenario.steps, picked),
         &mut iter_vars,
         &mut blanked,
         agg,

@@ -21,6 +21,7 @@ fn plan(ms: u64) -> RunPlan {
         env: BTreeMap::new(),
         loop_breakdown_cap: 0,
         vu_offset: 0,
+        shard_index: 0,
         data_bindings: vec![],
         http_timeout: Duration::from_secs(30),
         think_time: None,

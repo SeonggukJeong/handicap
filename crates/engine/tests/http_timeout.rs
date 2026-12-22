@@ -46,6 +46,7 @@ steps:
         env: BTreeMap::new(),
         loop_breakdown_cap: 0,
         vu_offset: 0,
+        shard_index: 0,
         data_bindings: vec![],
         http_timeout,
         think_time: None,
@@ -137,6 +138,7 @@ steps:
         env: BTreeMap::new(),
         loop_breakdown_cap: 0,
         vu_offset: 0,
+        shard_index: 0,
         data_bindings: vec![],
         http_timeout: Duration::from_secs(30), // generous client default
         think_time: None,

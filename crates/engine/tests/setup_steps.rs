@@ -177,6 +177,7 @@ fn plan(vus: u32, dur_ms: u64, bindings: Vec<Arc<DataSet>>) -> RunPlan {
         env: Default::default(),
         loop_breakdown_cap: 0,
         vu_offset: 0,
+        shard_index: 0,
         data_bindings: bindings,
         http_timeout: Duration::from_secs(30),
         think_time: None,

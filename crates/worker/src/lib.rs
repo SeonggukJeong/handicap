@@ -330,6 +330,7 @@ async fn execute_assignment(
         &profile,
         assignment.vu_count,
         assignment.vu_offset,
+        assignment.shard_index,
         env,
         datasets,
         run_clock,
@@ -836,6 +837,7 @@ fn to_run_plan(
     profile: &pb::Profile,
     vu_count: u32,
     vu_offset: u32,
+    shard_index: u32,
     env: BTreeMap<String, String>,
     data_bindings: Vec<Arc<DataSet>>,
     clock: RunClock,
@@ -850,6 +852,7 @@ fn to_run_plan(
         env,
         loop_breakdown_cap: profile.loop_breakdown_cap,
         vu_offset,
+        shard_index,
         // N independent bindings: field 10 (data_bindings) when present, else the
         // legacy field-5 binding as a 1-element list. 로딩은 호출부
         // (`execute_assignment`)가 하고 여기엔 결과만 전달된다.
@@ -1704,11 +1707,28 @@ mod tests {
     }
 
     #[test]
+    fn to_run_plan_carries_shard_index() {
+        let plan = to_run_plan(
+            &pb::Profile::default(),
+            1,
+            0,
+            3,
+            BTreeMap::new(),
+            vec![],
+            RunClock::default(),
+            vec![],
+            None,
+        );
+        assert_eq!(plan.shard_index, 3);
+    }
+
+    #[test]
     fn to_run_plan_carries_clock() {
         let p = pb::Profile::default();
         let plan = to_run_plan(
             &p,
             1,
+            0,
             0,
             BTreeMap::new(),
             vec![],
@@ -1720,6 +1740,7 @@ mod tests {
         let plan = to_run_plan(
             &p,
             1,
+            0,
             0,
             BTreeMap::new(),
             vec![],
@@ -1740,6 +1761,7 @@ mod tests {
             to_run_plan(
                 &p,
                 1,
+                0,
                 0,
                 BTreeMap::new(),
                 vec![],
@@ -2236,6 +2258,7 @@ mod tests {
                 to_run_plan(
                     &p,
                     1,
+                    0,
                     0,
                     BTreeMap::new(),
                     vec![],
@@ -3229,6 +3252,7 @@ mod tests {
             &c1_pb_profile(),
             233,
             244,
+            255,
             env.clone(),
             vec![Arc::clone(&ds)],
             given_clock,
@@ -3246,6 +3270,7 @@ mod tests {
             env: plan_env,
             loop_breakdown_cap,
             vu_offset,
+            shard_index,
             data_bindings,
             http_timeout,
             think_time,
@@ -3283,6 +3308,7 @@ mod tests {
             "vus는 첫 u32 인자에서 온다 — 호출부 전치는 e2e가 잡는다"
         );
         assert_eq!(vu_offset, 244, "vu_offset");
+        assert_eq!(shard_index, 255, "shard_index");
         assert_eq!(ramp_up, Duration::from_secs(22), "ramp_up");
         // 파생값: run_duration_secs가 vu_stages 우선 → 155 + 177 = 332.
         // (입력 duration_seconds=33이 아니다.)
@@ -3368,6 +3394,7 @@ mod tests {
             &p,
             0,
             0,
+            0,
             BTreeMap::new(),
             vec![],
             RunClock::default(),
@@ -3409,6 +3436,7 @@ mod tests {
             &p,
             1,
             0,
+            0,
             BTreeMap::new(),
             vec![],
             RunClock::default(),
@@ -3429,6 +3457,7 @@ mod tests {
         let plan = to_run_plan(
             &p,
             1,
+            0,
             0,
             BTreeMap::new(),
             vec![],
