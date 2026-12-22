@@ -33,6 +33,7 @@ use crate::mix;
 use crate::open_loop_counters::{CountKind, OpenLoopCounters};
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
 use crate::reqgen::{ReqGen, RequestGenPlan};
+use crate::request_mix::ramp_tau;
 use crate::run_clock::RunClock;
 use crate::scenario::{Scenario, Step};
 use crate::section::{
@@ -1517,16 +1518,7 @@ impl ArrivalSchedule {
                 self.scans += 1;
             }
             if seg.area > 0.0 && m <= seg.cum0 + seg.area {
-                let delta = (m - seg.cum0).max(0.0);
-                if delta == 0.0 {
-                    return Some(seg.t0);
-                }
-                // slope/2·τ² + r0·τ = Δ in the cancellation-free form — one expression for
-                // rising, falling and flat segments. Δ ≤ area keeps the discriminant ≥ min(r0², target²) ≥ 0,
-                // so `max(0, ·)` only guards float noise; denominator > 0 because Δ > 0.
-                let disc = (seg.r0 * seg.r0 + 2.0 * seg.slope * delta).max(0.0);
-                let tau = 2.0 * delta / (seg.r0 + disc.sqrt());
-                return Some(seg.t0 + tau.min(seg.dur));
+                return Some(seg.t0 + ramp_tau(seg.r0, seg.slope, m - seg.cum0, seg.dur));
             }
             self.cursor += 1;
         }
@@ -3225,6 +3217,106 @@ mod tests {
                 got.is_finite() && (got - want).abs() <= want * 1e-9,
                 "m={m} got={got} want={want}"
             );
+        }
+    }
+
+    /// 식을 `ramp_tau`로 옮기기 전의 `ArrivalSchedule`.
+    mod reference {
+        use super::Stage;
+
+        #[derive(Clone, Copy)]
+        struct Seg {
+            t0: f64,
+            dur: f64,
+            r0: f64,
+            slope: f64,
+            cum0: f64,
+            area: f64,
+        }
+
+        pub struct ArrivalSchedule {
+            segs: Vec<Seg>,
+            cursor: usize,
+            end_t: f64,
+            end_cum: f64,
+            tail_rate: f64,
+        }
+
+        impl ArrivalSchedule {
+            pub fn new(stages: &[Stage]) -> Self {
+                let mut segs = Vec::with_capacity(stages.len());
+                let mut t0 = 0.0_f64;
+                let mut cum0 = 0.0_f64;
+                let mut r0 = 0.0_f64;
+                for stage in stages {
+                    let dur = f64::from(stage.duration_seconds);
+                    let target = f64::from(stage.target);
+                    let (slope, area) = if dur > 0.0 {
+                        ((target - r0) / dur, (r0 + target) / 2.0 * dur)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    segs.push(Seg {
+                        t0,
+                        dur,
+                        r0,
+                        slope,
+                        cum0,
+                        area,
+                    });
+                    t0 += dur;
+                    cum0 += area;
+                    r0 = target;
+                }
+                Self {
+                    segs,
+                    cursor: 0,
+                    end_t: t0,
+                    end_cum: cum0,
+                    tail_rate: r0,
+                }
+            }
+
+            pub fn time_at(&mut self, m: f64) -> Option<f64> {
+                while let Some(seg) = self.segs.get(self.cursor).copied() {
+                    if seg.area > 0.0 && m <= seg.cum0 + seg.area {
+                        let delta = (m - seg.cum0).max(0.0);
+                        if delta == 0.0 {
+                            return Some(seg.t0);
+                        }
+                        let disc = (seg.r0 * seg.r0 + 2.0 * seg.slope * delta).max(0.0);
+                        let tau = 2.0 * delta / (seg.r0 + disc.sqrt());
+                        return Some(seg.t0 + tau.min(seg.dur));
+                    }
+                    self.cursor += 1;
+                }
+                if self.tail_rate > 0.0 {
+                    Some(self.end_t + (m - self.end_cum).max(0.0) / self.tail_rate)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stages_times_are_bit_identical() {
+        use rand::Rng;
+        let mut rng = StdRng::seed_from_u64(20_261_222);
+        for curve in 0..300 {
+            let stages: Vec<Stage> = (0..rng.gen_range(1..=8))
+                .map(|_| st(rng.gen_range(0..=2_000), rng.gen_range(0..=30)))
+                .collect();
+            let mut now = ArrivalSchedule::new(&stages);
+            let mut before = reference::ArrivalSchedule::new(&stages);
+            for k in 0..2_000u64 {
+                let m = k as f64 + 0.5;
+                assert_eq!(
+                    now.time_at(m).map(f64::to_bits),
+                    before.time_at(m).map(f64::to_bits),
+                    "곡선 {curve} {stages:?} k={k}"
+                );
+            }
         }
     }
 }

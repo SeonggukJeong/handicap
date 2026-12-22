@@ -4,6 +4,7 @@
 mod counts;
 mod explain;
 mod plan;
+mod schedule;
 mod solve;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,8 @@ pub use explain::{Fixed, Problem, Reason};
 pub use plan::{
     FlowSegment, MixPlan, PlanRow, PlanStep, PointPlan, arrivals_until, plan, segments_of,
 };
+pub(crate) use schedule::ramp_tau;
+pub use schedule::{FlowSchedule, OwnArrivals, check_wire};
 
 pub const MAX_ROWS: usize = 200;
 pub const MAX_POINTS: usize = 100;

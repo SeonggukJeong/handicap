@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use super::counts::{Counts, StepCounts, step_counts};
 use super::explain::{self, Fixed, Problem};
+use super::schedule::ramp_tau;
 use super::solve::{Solver, Table};
 use super::{
     Entry, MAX_POINTS, MAX_RATE, MAX_REPEAT, MAX_ROW_URL_CHARS, MAX_ROWS, MAX_TOTAL_SECONDS, Point,
@@ -71,7 +72,7 @@ pub struct FlowSegment {
 
 impl FlowSegment {
     /// 모든 흐름을 더한 처음 값·초당 변화·길이·넓이.
-    fn sum(&self) -> SumSegment {
+    pub(super) fn sum(&self) -> SumSegment {
         let seconds = f64::from(self.duration_seconds);
         let start: f64 = self.start.iter().sum();
         let end: f64 = self.end.iter().sum();
@@ -84,11 +85,11 @@ impl FlowSegment {
     }
 }
 
-struct SumSegment {
-    seconds: f64,
-    start: f64,
-    slope: f64,
-    area: f64,
+pub(super) struct SumSegment {
+    pub(super) seconds: f64,
+    pub(super) start: f64,
+    pub(super) slope: f64,
+    pub(super) area: f64,
 }
 
 impl MixPlan {
@@ -169,9 +170,7 @@ fn first_arrival(segments: &[FlowSegment], repeat: u32) -> Option<f64> {
     for _ in 0..repeat {
         for s in &sums {
             if s.area > 0.0 && 0.5 <= before + s.area {
-                let left = 0.5 - before;
-                let root = (s.start * s.start + 2.0 * s.slope * left).max(0.0).sqrt();
-                return Some(at + (2.0 * left / (s.start + root)).min(s.seconds));
+                return Some(at + ramp_tau(s.start, s.slope, 0.5 - before, s.seconds));
             }
             before += s.area;
             at += s.seconds;
