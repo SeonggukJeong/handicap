@@ -2147,6 +2147,7 @@ mod tests {
             steps,
             status_distribution: BTreeMap::new(),
             if_breakdown: vec![],
+            flow_starts: None,
             error_kinds: vec![],
             loop_exits: vec![],
             verdict: None,

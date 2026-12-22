@@ -1,8 +1,8 @@
 //! Soft validity + narrative derived from a built report (A11 trustworthy open test).
 //! Pure: orthogonal to run status and SLO verdict. Spec §4–§5.
 use crate::insights::{
-    Insight, collect_status_unchecked, collect_unconditional, http_step_has_status_assert,
-    http_step_unvalidated,
+    FlowSteps, Insight, collect_status_unchecked, collect_unconditional,
+    http_step_has_status_assert, http_step_unvalidated,
 };
 use crate::report::{
     ReportStep, ReportSummary, SetupReport, http_response_total, status_class_count,
@@ -160,7 +160,7 @@ pub fn derive_validity(
     // 4. no_response_validation (§4.3) — fail-soft on YAML parse
     if let Some(sc) = &parsed {
         let mut ids: Vec<String> = Vec::new();
-        collect_unconditional(&sc.steps, false, &mut ids);
+        collect_unconditional(&sc.steps, false, FlowSteps::Include, &mut ids);
         if !ids.is_empty() {
             let none_checked = if legacy {
                 // 규칙 1: 상태 검사 줄이 하나도 없다.
@@ -1196,6 +1196,56 @@ steps:
             !kinds(&v).contains(&"no_response_validation"),
             "any + 본문 줄 → 검증 있음"
         );
+    }
+
+    #[test]
+    fn flow_steps_count_for_no_response_validation() {
+        // 흐름 안 스텝에 검사가 있고 밖의 스텝이 `any`뿐.
+        const CHECKED_IN_FLOW: &str = r#"
+version: 1
+name: t
+steps:
+  - id: m
+    name: m
+    type: mix
+    flows:
+      - name: one
+        steps:
+          - { id: F, name: f, type: http, request: { method: GET, url: "http://x/" }, assert: [{ status: 200 }] }
+  - { id: T, name: t, type: http, request: { method: GET, url: "http://x/" }, assert: [{ status: any }] }
+"#;
+        const FLOW_ONLY_ANY: &str = r#"
+version: 1
+name: t
+steps:
+  - id: m
+    name: m
+    type: mix
+    flows:
+      - name: one
+        steps:
+          - { id: F, name: f, type: http, request: { method: GET, url: "http://x/" }, assert: [{ status: any }] }
+"#;
+        const ALL_ANY_WITH_TAIL: &str = r#"
+version: 1
+name: t
+steps:
+  - id: m
+    name: m
+    type: mix
+    flows:
+      - name: one
+        steps:
+          - { id: F, name: f, type: http, request: { method: GET, url: "http://x/" }, assert: [{ status: any }] }
+  - { id: T, name: t, type: http, request: { method: GET, url: "http://x/" }, assert: [{ status: any }] }
+"#;
+        let d = dist(&[("200", 100)]);
+        let warns = |yaml: &str| {
+            kinds(&rule2(&d, yaml, false, &[], None, 0)).contains(&"no_response_validation")
+        };
+        assert!(!warns(CHECKED_IN_FLOW));
+        assert!(warns(FLOW_ONLY_ANY));
+        assert!(warns(ALL_ANY_WITH_TAIL));
     }
 
     #[test]

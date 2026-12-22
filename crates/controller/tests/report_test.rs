@@ -1559,6 +1559,108 @@ async fn sample_param_selects_latency_sample() {
     assert_eq!(both["sample"]["selected"], "all");
 }
 
+const MIX_ID: &str = "01HX0000000000000000000M01";
+const IF_ID: &str = "01HX0000000000000000000F01";
+
+/// 흐름 셋(`목록`·`배당률`·`구매`)인 `mix` 하나와 그 뒤의 `if` 하나.
+const MIX_SCENARIO_YAML: &str = r#"version: 1
+name: mix
+steps:
+  - id: "01HX0000000000000000000M01"
+    name: m
+    type: mix
+    flows:
+      - name: "목록"
+        steps:
+          - { id: "01HX0000000000000000000M11", name: a, type: http, request: { method: GET, url: "http://x/a" } }
+      - name: "배당률"
+        steps:
+          - { id: "01HX0000000000000000000M12", name: b, type: http, request: { method: GET, url: "http://x/b" } }
+      - name: "구매"
+        steps:
+          - { id: "01HX0000000000000000000M13", name: c, type: http, request: { method: GET, url: "http://x/c" } }
+  - id: "01HX0000000000000000000F01"
+    name: f
+    type: if
+    cond: { op: eq, left: "1", right: "1" }
+    then:
+      - { id: "01HX0000000000000000000F11", name: d, type: http, request: { method: GET, url: "http://x/d" } }
+"#;
+
+async fn seed_branches(db: &handicap_controller::store::Db, id: &str, rows: &[(&str, &str, i64)]) {
+    use handicap_controller::store::metrics::{IfBranchRow, insert_if_branch_batch};
+    let rows: Vec<IfBranchRow> = rows
+        .iter()
+        .map(|(step, branch, count)| IfBranchRow {
+            run_id: id.to_string(),
+            step_id: step.to_string(),
+            branch: branch.to_string(),
+            count: *count,
+        })
+        .collect();
+    insert_if_branch_batch(db, &rows).await.unwrap();
+}
+
+fn flows(a: u64, b: u64, c: u64) -> Value {
+    serde_json::json!([
+        {"flow": 0, "name": "목록", "count": a},
+        {"flow": 1, "name": "배당률", "count": b},
+        {"flow": 2, "name": "구매", "count": c}
+    ])
+}
+
+async fn seed_mix_run(db: &handicap_controller::store::Db, mut seed: SteadySeed) -> String {
+    seed.yaml = MIX_SCENARIO_YAML;
+    seed_steady(db, seed).await
+}
+
+#[tokio::test]
+async fn flow_starts_replace_the_mix_row() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = seed_mix_run(&db, SteadySeed::without_steady()).await;
+    seed_branches(
+        &db,
+        &id,
+        &[
+            (MIX_ID, "flow_0", 7),
+            (MIX_ID, "flow_2", 3),
+            (IF_ID, "then", 4),
+        ],
+    )
+    .await;
+    let json = report_json(&db, &format!("/api/runs/{id}/report")).await;
+    assert_eq!(json["flow_starts"], flows(7, 0, 3));
+    let ifs = json["if_breakdown"].as_array().unwrap();
+    assert_eq!(ifs.len(), 1);
+    assert_eq!(ifs[0]["step_id"], IF_ID);
+    let typed: ReportJson = serde_json::from_value(json).unwrap();
+    assert_eq!(typed.flow_starts.unwrap()[2].count, 3);
+}
+
+#[tokio::test]
+async fn flow_starts_key_only_with_a_mix_step() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let plain = seed_steady(&db, SteadySeed::without_steady()).await;
+    let json = report_json(&db, &format!("/api/runs/{plain}/report")).await;
+    assert!(!json.as_object().unwrap().contains_key("flow_starts"));
+    let mixed = seed_mix_run(&db, SteadySeed::without_steady()).await;
+    let json = report_json(&db, &format!("/api/runs/{mixed}/report")).await;
+    assert_eq!(json["flow_starts"], flows(0, 0, 0));
+}
+
+#[tokio::test]
+async fn flow_starts_on_both_bases() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = seed_mix_run(&db, SteadySeed::closed()).await;
+    seed_branches(&db, &id, &[(MIX_ID, "flow_0", 7), (MIX_ID, "flow_1", 2)]).await;
+    let base = format!("/api/runs/{id}/report");
+    let whole = report_json(&db, &format!("{base}?basis=whole")).await;
+    let steady = report_json(&db, &format!("{base}?basis=steady")).await;
+    assert_eq!(steady["basis"]["selected"], "steady");
+    assert_eq!(whole["flow_starts"], flows(7, 2, 0));
+    assert_eq!(steady["flow_starts"], whole["flow_starts"]);
+}
+
 #[tokio::test]
 async fn invalid_sample_param_is_400() {
     let db = store::connect("sqlite::memory:").await.unwrap();

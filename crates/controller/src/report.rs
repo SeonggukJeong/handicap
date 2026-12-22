@@ -28,6 +28,10 @@ pub struct ReportJson {
     pub steps: Vec<ReportStep>,
     pub status_distribution: BTreeMap<String, u64>,
     pub if_breakdown: Vec<IfBreakdown>,
+    /// 흐름 나누기(`mix`) 스텝의 흐름별 시작 수(run 전체). `mix`가 없으면 키를 내지 않는다.
+    /// `build_reports_for_run`이 붙인다(`build_report`는 늘 `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_starts: Option<Vec<crate::request_mix::report::FlowStart>>,
     /// E1: run-level rollup of send-failure transport error kinds (count desc,
     /// kind asc on ties). Omitted entirely when empty (byte-identical for runs
     /// with no transport errors).
@@ -1985,6 +1989,7 @@ pub fn build_report(
         steps: shown_steps.unwrap_or(steps),
         status_distribution: status_dist,
         if_breakdown,
+        flow_starts: None,
         error_kinds: error_kinds_rolled,
         loop_exits: loop_exits_rolled,
         verdict,

@@ -2291,6 +2291,10 @@ async fn build_reports_from_row(
     .await?;
     let loops = crate::store::metrics::loop_breakdown(db, run_id).await?;
     let branches = crate::store::metrics::if_breakdown(db, run_id).await?;
+    let parsed = handicap_engine::Scenario::from_yaml(&row.scenario_yaml).ok();
+    // 흐름 나누기의 흐름별 시작 수는 분기 표가 아니라 따로 난 키로 싣는다.
+    let (branches, flow_starts) =
+        crate::request_mix::report::split_flow_starts(parsed.as_ref(), branches);
     let groups = crate::store::metrics::group_breakdown(db, run_id).await?;
     let phases = crate::store::metrics::phase_breakdown(db, run_id).await?;
     let active_vu = crate::store::metrics::active_vu_series(db, run_id).await?;
@@ -2343,7 +2347,6 @@ async fn build_reports_from_row(
     };
     let scenario_yaml = row.scenario_yaml.clone();
     // 준비 스텝이 있는 시나리오만 구간 통계 두 표를 읽는다(없으면 조회 0회).
-    let parsed = handicap_engine::Scenario::from_yaml(&scenario_yaml).ok();
     let setup_steps = parsed.as_ref().map_or(&[][..], |sc| sc.setup_steps());
     let (section_steps, section_outcomes) = if setup_steps.is_empty() {
         (Vec::new(), Vec::new())
@@ -2356,7 +2359,7 @@ async fn build_reports_from_row(
     let setup_report =
         crate::report::build_setup_report(setup_steps, &section_steps, &section_outcomes);
     let build = |scope: Option<&crate::report::SteadyScope<'_>>| {
-        crate::report::build_report(
+        let mut report = crate::report::build_report(
             row,
             &scenario_yaml,
             &rows,
@@ -2373,7 +2376,9 @@ async fn build_reports_from_row(
             setup_report.as_ref(),
             scope,
             sample,
-        )
+        );
+        report.flow_starts = flow_starts.clone();
+        report
     };
     let mut whole = build(None);
     // 실패 응답 칸은 창 칸을 따로 흘려 읽는다(스냅샷이 NULL이면 읽지 않음) — 각 리포트의 범위로.

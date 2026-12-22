@@ -560,7 +560,7 @@ pub fn derive_insights(
     if let Ok(sc) = Scenario::from_yaml(scenario_yaml) {
         let present: BTreeSet<&str> = steps.iter().map(|s| s.step_id.as_str()).collect();
         let mut expected: Vec<String> = Vec::new();
-        collect_unconditional(&sc.steps, false, &mut expected);
+        collect_unconditional(&sc.steps, false, FlowSteps::Skip, &mut expected);
         expected.sort();
         expected.dedup();
         for id in expected {
@@ -700,12 +700,26 @@ fn saturation_onset(by_sec: &BTreeMap<i64, u64>, peak: u64) -> Option<i64> {
     Some(t_peak - secs[0])
 }
 
+/// 흐름 나누기의 흐름 안 스텝을 [`collect_unconditional`]이 넣을지.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlowSteps {
+    /// 뺀다 — 고르지 않은 흐름의 0건은 결함이 아니다(`no_request_step`).
+    Skip,
+    /// 넣는다 — 흐름 안 스텝의 응답 검사도 센다(`no_response_validation`).
+    Include,
+}
+
 /// Collect ids of http steps that ALWAYS run: top-level + loop bodies (repeat>=1).
-/// if/elif/else branch steps and mix flow steps are excluded — 0 requests there is
-/// expected (not taken), not a defect.
+/// if/elif/else branch steps are excluded — 0 requests there is expected (not
+/// taken), not a defect. Mix flow steps follow `flows`.
 ///
 /// Shared with `validity` for `no_response_validation` (same walk rules — H6).
-pub(crate) fn collect_unconditional(steps: &[Step], conditional: bool, out: &mut Vec<String>) {
+pub(crate) fn collect_unconditional(
+    steps: &[Step],
+    conditional: bool,
+    flows: FlowSteps,
+    out: &mut Vec<String>,
+) {
     for s in steps {
         match s {
             Step::Http(h) => {
@@ -715,26 +729,27 @@ pub(crate) fn collect_unconditional(steps: &[Step], conditional: bool, out: &mut
             }
             Step::Loop(l) => {
                 let cond = conditional || (l.while_.is_none() && l.repeat == Some(0));
-                collect_unconditional(&l.do_, cond, out);
+                collect_unconditional(&l.do_, cond, flows, out);
             }
             Step::If(i) => {
-                collect_unconditional(&i.then_, true, out);
+                collect_unconditional(&i.then_, true, flows, out);
                 for e in &i.elif {
-                    collect_unconditional(&e.then_, true, out);
+                    collect_unconditional(&e.then_, true, flows, out);
                 }
-                collect_unconditional(&i.else_, true, out);
+                collect_unconditional(&i.else_, true, flows, out);
             }
             Step::Parallel(p) => {
                 // All branches always run → unconditional (pass the flag through,
                 // like the loop arm). ADR-0033.
                 for b in &p.branches {
-                    collect_unconditional(&b.steps, conditional, out);
+                    collect_unconditional(&b.steps, conditional, flows, out);
                 }
             }
             Step::Mix(m) => {
-                // 반복마다 흐름 하나만 지난다 → 흐름 안은 조건부.
-                for f in &m.flows {
-                    collect_unconditional(&f.steps, true, out);
+                if flows == FlowSteps::Include {
+                    for f in &m.flows {
+                        collect_unconditional(&f.steps, conditional, flows, out);
+                    }
                 }
             }
         }
@@ -988,7 +1003,46 @@ mod tests {
     }
 
     #[test]
-    fn flow_steps_are_conditional() {
+    fn no_request_step_ignores_flow_steps() {
+        const YAML_MIX: &str = r#"
+version: 1
+name: t
+steps:
+  - { id: "a", name: a, type: http, request: { method: GET, url: "http://x/" } }
+  - id: "m"
+    name: m
+    type: mix
+    flows:
+      - name: one
+        steps:
+          - { id: "f", name: f, type: http, request: { method: GET, url: "http://x/" } }
+  - { id: "z", name: z, type: http, request: { method: GET, url: "http://x/" } }
+"#;
+        let flagged = |recorded: &[ReportStep]| -> Vec<String> {
+            derive_insights(
+                &summary(),
+                recorded,
+                &[],
+                &BTreeMap::new(),
+                None,
+                YAML_MIX,
+                0,
+                None,
+                None,
+                None,
+                &[],
+            )
+            .into_iter()
+            .filter(|i| i.kind == "no_request_step")
+            .map(|i| i.step_id.unwrap())
+            .collect()
+        };
+        assert!(flagged(&[step("a", 10), step("z", 10)]).is_empty());
+        assert_eq!(flagged(&[step("z", 10)]), ["a"]);
+    }
+
+    #[test]
+    fn flow_steps_by_diagnosis() {
         let sc = handicap_engine::Scenario::from_yaml(
             r#"
 version: 1
@@ -1002,6 +1056,12 @@ steps:
       - name: one
         steps:
           - { id: "f", name: f, type: http, request: { method: GET, url: "http://x/" } }
+          - id: "i"
+            name: i
+            type: if
+            cond: { op: eq, left: "1", right: "1" }
+            then:
+              - { id: "h", name: h, type: http, request: { method: GET, url: "http://x/" } }
       - name: two
         steps:
           - { id: "g", name: g, type: http, request: { method: GET, url: "http://x/" }, assert: [{ status: any }] }
@@ -1010,8 +1070,11 @@ steps:
         )
         .unwrap();
         let mut unconditional = Vec::new();
-        collect_unconditional(&sc.steps, false, &mut unconditional);
+        collect_unconditional(&sc.steps, false, FlowSteps::Skip, &mut unconditional);
         assert_eq!(unconditional, ["a", "z"]);
+        let mut with_flows = Vec::new();
+        collect_unconditional(&sc.steps, false, FlowSteps::Include, &mut with_flows);
+        assert_eq!(with_flows, ["a", "f", "g", "z"]);
         let mut unchecked = Vec::new();
         collect_status_unchecked(&sc.steps, &mut unchecked);
         assert_eq!(unchecked, ["g"]);
@@ -1911,7 +1974,7 @@ steps:
 "#;
         let sc = handicap_engine::Scenario::from_yaml(yaml).unwrap();
         let mut out = Vec::new();
-        collect_unconditional(&sc.steps, false, &mut out);
+        collect_unconditional(&sc.steps, false, FlowSteps::Skip, &mut out);
         assert_eq!(out, vec!["in_while_loop".to_string()]);
     }
 
@@ -1964,7 +2027,7 @@ steps:
 "#,
         )
         .unwrap();
-        super::collect_unconditional(&sc.steps, false, &mut out);
+        super::collect_unconditional(&sc.steps, false, super::FlowSteps::Skip, &mut out);
         assert_eq!(out, vec!["01HX0000000000000000000011".to_string()]);
     }
 

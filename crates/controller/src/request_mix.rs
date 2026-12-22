@@ -1,6 +1,8 @@
 //! 요청별 목표(run 설정 `request_mix`, ADR-0073)의 컨트롤러 쪽: 저장 전 검사와 run에 고정하는
 //! 계산 결과 스냅샷. 계산은 `handicap_engine::request_mix::plan` 한 곳이다.
 
+pub mod report;
+
 use std::sync::Arc;
 
 use handicap_engine::Scenario;
