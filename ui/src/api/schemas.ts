@@ -324,6 +324,30 @@ export const LatencyBasisNameSchema = z.enum(["header", "body"]);
 export const SetupShareSchema = z.enum(["once", "per_row"]);
 export type SetupShare = z.infer<typeof SetupShareSchema>;
 
+/** run 설정 `request_mix`(요청별 목표). 서버는 없는 선택 키를 생략한다. 값 범위는 서버가 검사한다 —
+ *  여기서 거절하면 run 목록 전체가 읽히지 않는다. */
+export const RequestMixSchema = z.object({
+  entry: z.enum(["rate", "share"]),
+  rows: z.array(
+    z.object({
+      steps: z.array(z.object({ id: z.string(), url: z.string() })).optional(),
+      flow: z.string().optional(),
+      start: z.boolean().optional(),
+    }),
+  ),
+  points: z.array(
+    z.object({
+      name: z.string(),
+      at_seconds: z.number(),
+      total_rps: z.number().optional(),
+      values: z.array(z.number()),
+    }),
+  ),
+  repeat: z.number(),
+  length_seconds: z.number().optional(),
+});
+export type RequestMix = z.infer<typeof RequestMixSchema>;
+
 export const ProfileSchema = z.object({
   // 서버 skip_serializing_if → 옛 설정은 키 없음. .default()를 달면 옛 run이 다른 기준으로 다시 실행된다.
   latency_basis: LatencyBasisNameSchema.optional(),
@@ -374,6 +398,8 @@ export const ProfileSchema = z.object({
   steady: SteadyConfigSchema.optional(),
   // Jennifer 지표 수집 설정. 서버 skip_serializing_if → absent → .optional()
   jennifer: JenniferRunConfigSchema.optional(),
+  // 요청별 목표. 서버 skip_serializing_if → absent → .optional()
+  request_mix: RequestMixSchema.optional(),
 });
 export type Profile = z.infer<typeof ProfileSchema>;
 

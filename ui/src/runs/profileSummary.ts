@@ -1,7 +1,15 @@
 import type { Profile } from "../api/schemas";
-import { deriveLoadMode, fixedTarget } from "../components/run/loadModel";
+import { deriveLoadMode, fixedTarget, requestMixPeak } from "../components/run/loadModel";
 import { profileDurationSeconds } from "../api/runPrefill";
 import { ko } from "../i18n/ko";
+import { formatDurationKo } from "../i18n/duration";
+
+/** 요청별 목표의 최고점 글. 소수 첫째 자리까지. */
+export function requestMixPeakText(mix: NonNullable<Profile["request_mix"]>): string {
+  const { kind, value } = requestMixPeak(mix);
+  const n = Math.round(value * 10) / 10;
+  return kind === "rps" ? ko.runSummary.peakRps(n) : ko.runSummary.peakStarts(n);
+}
 
 /** 압축 설정 요약(spec §8). 모드 판정은 deriveLoadMode 단일 소스, 강도 값은 모드별
  *  허용 직접 읽기(open rate는 profileVuDisplay가 안 준다 — spec C27). Math.max가
@@ -9,7 +17,7 @@ import { ko } from "../i18n/ko";
  *  :179-180 — vuSortValue와 같은 불변식). */
 export function profileSummary(
   p: Pick<Profile, "vus" | "target_rps" | "stages" | "vu_stages" | "duration_seconds"> &
-    Partial<Pick<Profile, "stair" | "steady">>,
+    Partial<Pick<Profile, "stair" | "steady" | "request_mix">>,
 ): string {
   const base = baseSummary(p);
   if (!p.steady) return base;
@@ -19,10 +27,12 @@ export function profileSummary(
 
 function baseSummary(
   p: Pick<Profile, "vus" | "target_rps" | "stages" | "vu_stages" | "duration_seconds"> &
-    Partial<Pick<Profile, "stair" | "steady">>,
+    Partial<Pick<Profile, "stair" | "steady" | "request_mix">>,
 ): string {
   const { loadModel, rateMode } = deriveLoadMode(p);
   const dur = profileDurationSeconds(p);
+  if (p.request_mix)
+    return `${ko.runSummary.requestMix} · ${requestMixPeakText(p.request_mix)} · ${formatDurationKo(dur)}`;
   if (loadModel === "open") {
     if (rateMode === "stair" && p.stair)
       return ko.runSummary.openStair(p.stair.targets.length, Math.max(...p.stair.targets));

@@ -186,6 +186,8 @@ export const ko = {
         "준비 스텝: '데이터 한 행에 한 번씩'을 지금은 쓸 수 없습니다 — 준비 스텝 칸의 안내를 보세요",
     },
     title: "실행 설정",
+    requestMixBlocked:
+      "이 설정은 요청별 목표로 실행합니다. 이 화면에서는 아직 고칠 수 없어 저장과 실행을 막았습니다.",
     run: "실행하기",
     running: "시작 중…",
     cancel: "취소",
@@ -2065,6 +2067,8 @@ export const ko = {
       errPct: string;
     }) =>
       `${p.duration} 동안 목표 도착률 초당 ${p.targetRps}회로 ${p.count}회 요청 — ${p.latency}, 에러 ${p.errPct}`,
+    headlineRequestMix: (p: { duration: string; count: string; latency: string; errPct: string }) =>
+      `${p.duration} 동안 요청별 목표로 ${p.count}회 요청 — ${p.latency}, 에러 ${p.errPct}`,
     headlineStairTotals: (p: { duration: string; count: string; errPct: string }) =>
       `전체 ${p.duration} 동안 ${p.count}회 요청 · 에러 ${p.errPct}`,
     headlineOpenCurve: (p: { duration: string; count: string; latency: string; errPct: string }) =>
@@ -2323,6 +2327,9 @@ export const ko = {
     openFixed: (rps: number, s: number) => `열린 ${rps}/s · ${s}s`,
     openCurve: (peak: number, s: number) => `열린 곡선 최대 ${peak}/s · ${s}s`,
     openStair: (steps: number, peak: number) => `계단 ${steps}개 · 최대 ${peak}/s`,
+    requestMix: "요청별",
+    peakRps: (n: number) => `최고 ${n} RPS`,
+    peakStarts: (n: number) => `최고 초당 ${n}번 시작`,
     steadySuffix: (ramp: number, discard: number) =>
       [ramp > 0 ? `상승 ${ramp}초` : "", discard > 0 ? `버림 ${discard}초` : ""]
         .filter((x) => x !== "")
@@ -2354,6 +2361,7 @@ export const ko = {
     modeOpenFixed: "열린+고정",
     modeOpenCurve: "열린+곡선",
     modeOpenStair: "계단",
+    modeRequestMix: "요청별",
     dateAll: "전체",
     dateToday: "오늘",
     date7d: "최근 7일",

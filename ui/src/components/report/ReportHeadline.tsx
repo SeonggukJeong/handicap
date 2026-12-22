@@ -88,13 +88,15 @@ export function ReportHeadline({
   const sentence =
     summary.count === 0
       ? zeroSentence(setupOnly, setup)
-      : fixed != null
-        ? ko.report.headlineOpenFixed({ ...common, targetRps: fixed })
-        : isCurve
-          ? ko.report.headlineOpenCurve(common)
-          : isVuCurve
-            ? ko.report.headlineClosedCurve(common)
-            : ko.report.headlineClosed({ ...common, vus: profile.vus });
+      : profile.request_mix
+        ? ko.report.headlineRequestMix(common)
+        : fixed != null
+          ? ko.report.headlineOpenFixed({ ...common, targetRps: fixed })
+          : isCurve
+            ? ko.report.headlineOpenCurve(common)
+            : isVuCurve
+              ? ko.report.headlineClosedCurve(common)
+              : ko.report.headlineClosed({ ...common, vus: profile.vus });
 
   // 계단 run: 낮은 계단·높은 계단·상승 구간이 섞인 전체 값 대신 계단 판정. 표본을 바꿔 보는 중이면 기존 문장.
   const stairText =

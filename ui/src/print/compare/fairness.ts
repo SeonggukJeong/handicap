@@ -156,10 +156,12 @@ const NAMED_PROFILE_KEYS = [
   "data_binding",
   "data_bindings",
   "setup_share",
+  "request_mix",
 ];
 
 function sizeValue(p: Profile): unknown {
   const { loadModel, rateMode } = deriveLoadMode(p);
+  if (rateMode === "mix") return p.request_mix;
   if (rateMode === "stair") return p.stair?.targets;
   if (loadModel === "closed") return rateMode === "curve" ? p.vu_stages : p.vus;
   return rateMode === "curve" ? p.stages : fixedTarget(p);

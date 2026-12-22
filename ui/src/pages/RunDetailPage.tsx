@@ -625,6 +625,17 @@ function ProfileLoadLines({
       {ko.runDetail.profileSteady(profile.steady.ramp_seconds, profile.steady.discard_seconds)}
     </li>
   ) : null;
+  const maxInFlight =
+    profile.max_in_flight != null ? <li>max_in_flight = {profile.max_in_flight}</li> : null;
+  if (rateMode === "mix") {
+    return (
+      <>
+        <li>{profileSummary(profile)}</li>
+        {duration}
+        {maxInFlight}
+      </>
+    );
+  }
   if (loadModel === "open") {
     return (
       <>
@@ -650,7 +661,7 @@ function ProfileLoadLines({
           <li>target_rps = {fixedTarget(profile) ?? 0}/s</li>
         )}
         {duration}
-        {profile.max_in_flight != null && <li>max_in_flight = {profile.max_in_flight}</li>}
+        {maxInFlight}
         {steadyLine}
       </>
     );

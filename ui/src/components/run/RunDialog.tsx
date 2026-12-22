@@ -49,6 +49,7 @@ import { LoadModelFields } from "./LoadModelFields";
 import {
   loadModelErrors,
   deriveLoadMode,
+  formLoadMode,
   fixedTarget,
   steadyFormSeed,
   steadyPlan,
@@ -140,9 +141,12 @@ export function RunDialog({
 }: Props) {
   const regConn = jenniferConnection.registered ? jenniferConnection : null;
   // Load model: "closed" = closed-loop (VUs), "open" = open-loop (arrival rate).
-  // deriveLoadMode is the single source of truth for reverse-derivation (RunDialog init /
+  // formLoadMode is the single source of truth for reverse-derivation (RunDialog init /
   // RunDialog loadPreset / ScheduleForm init).
-  const initMode = deriveLoadMode(initial?.profile ?? {});
+  const initMode = formLoadMode(initial?.profile ?? {});
+  // 이 창이 담지 못하는 설정(요청별 목표) — 실행·저장하면 그 설정이 빠진 본문이 나간다.
+  // 다른 프리셋을 불러올 때만 바뀐다.
+  const [mixBlocked, setMixBlocked] = useState(initMode.blocked);
   const [loadModel, setLoadModel] = useState<"closed" | "open">(initMode.loadModel);
   const [rateMode, setRateMode] = useState<LoadModelState["rateMode"]>(initMode.rateMode);
   const [stair, setStair] = useState<StairDraft>(
@@ -411,8 +415,9 @@ export function RunDialog({
       ) {
         setAdvancedOpen(true);
       }
-      // 모드 역도출은 deriveLoadMode 단일화 (vu_stages → closed+curve, stages → open+curve, etc.)
-      const mode = deriveLoadMode(prof);
+      // 모드 역도출은 formLoadMode 단일화 (vu_stages → closed+curve, stages → open+curve, etc.)
+      const mode = formLoadMode(prof);
+      setMixBlocked(mode.blocked);
       setLoadModel(mode.loadModel);
       setRateMode(mode.rateMode);
       setStair(prof.stair ? stairDraftFromConfig(prof.stair) : STAIR_DEFAULTS);
@@ -610,6 +615,7 @@ export function RunDialog({
     }
   });
   const canSubmit =
+    !mixBlocked &&
     !conflict &&
     !setupBlocked &&
     !criteriaInvalid &&
@@ -709,7 +715,7 @@ export function RunDialog({
   // 오류 검사 → 고친 기준선 저장 → run 생성. 저장이 실패하면 run을 만들지 않는다.
   // 기준선은 저장에 성공하면 비우므로 풀 용량 부족 뒤의 다시 제출은 두 번 저장하지 않는다.
   async function startRun(profile: Profile, force = false) {
-    if (jenErrors.length > 0) return;
+    if (mixBlocked || jenErrors.length > 0) return;
     setJenSaveError(null);
     const edits = jen.baselineEdits;
     if (Object.keys(edits).length > 0) {
@@ -756,6 +762,7 @@ export function RunDialog({
   }
 
   function savePreset() {
+    if (mixBlocked) return;
     const name = presetName.trim();
     if (!name) {
       setPresetError("프리셋 이름을 입력하세요");
@@ -791,7 +798,7 @@ export function RunDialog({
   // those edits ("save current state under a new name", not a pure metadata
   // rename). Intentional and safe (rename only offered when a preset is loaded).
   function renamePreset() {
-    if (!loadedPresetId) return;
+    if (mixBlocked || !loadedPresetId) return;
     const next = window.prompt("새 이름", presetName)?.trim();
     if (!next) return;
     setPresetError(null);
@@ -891,6 +898,11 @@ export function RunDialog({
       {presetError && (
         <Callout variant="error" role="alert" className="mb-3">
           프리셋 오류: {presetError}
+        </Callout>
+      )}
+      {mixBlocked && (
+        <Callout variant="warn" role="alert" className="mb-3">
+          {ko.runDialog.requestMixBlocked}
         </Callout>
       )}
       {/* 그룹 1: 부하 정의 — 항상 펼침 */}
@@ -1355,7 +1367,8 @@ export function RunDialog({
                 updatePreset.isPending ||
                 deletePreset.isPending ||
                 criteriaInvalid ||
-                setupBlocked
+                setupBlocked ||
+                mixBlocked
               }
               className="px-2 py-1 text-sm border border-slate-300 rounded disabled:opacity-50"
             >
@@ -1366,7 +1379,7 @@ export function RunDialog({
                 <button
                   type="button"
                   onClick={renamePreset}
-                  disabled={updatePreset.isPending || criteriaInvalid || setupBlocked}
+                  disabled={updatePreset.isPending || criteriaInvalid || setupBlocked || mixBlocked}
                   className="text-slate-700 hover:underline text-sm disabled:opacity-50"
                 >
                   이름 변경
@@ -1499,39 +1512,45 @@ export function RunDialog({
         {/* 좌측: 강조 바 + 선택적 곡선 미리보기 + 요약 텍스트 */}
         <div className="flex items-center gap-3 min-w-0">
           <span className="w-0.5 self-stretch rounded bg-accent-600" />
-          {sum.tone !== "warn" && (
-            <LoadShapePreview
-              kind={sum.curve ? "curve" : "flat"}
-              stages={sum.curve ? previewStages : undefined}
-              width={60}
-              height={30}
-              role="img"
-              aria-label={
-                sum.curve
-                  ? loadModel === "closed"
-                    ? ko.loadModel.curvePreviewAriaVu
-                    : ko.loadModel.curvePreviewAriaRps
-                  : ko.runDialog.loadShapeAria
-              }
-              className="shrink-0"
-            />
-          )}
-          <span
-            className={sum.tone === "warn" ? "text-amber-700 text-sm" : "text-slate-900 text-sm"}
-          >
-            <span>
-              {sum.main.map((seg, i) =>
-                seg.bold ? (
-                  <b key={i} className="font-bold tabular-nums">
-                    {seg.text}
-                  </b>
-                ) : (
-                  <span key={i}>{seg.text}</span>
-                ),
+          {!mixBlocked && (
+            <>
+              {sum.tone !== "warn" && (
+                <LoadShapePreview
+                  kind={sum.curve ? "curve" : "flat"}
+                  stages={sum.curve ? previewStages : undefined}
+                  width={60}
+                  height={30}
+                  role="img"
+                  aria-label={
+                    sum.curve
+                      ? loadModel === "closed"
+                        ? ko.loadModel.curvePreviewAriaVu
+                        : ko.loadModel.curvePreviewAriaRps
+                      : ko.runDialog.loadShapeAria
+                  }
+                  className="shrink-0"
+                />
               )}
-            </span>
-            {sum.sub && <span className="block text-xs text-slate-500">{sum.sub}</span>}
-          </span>
+              <span
+                className={
+                  sum.tone === "warn" ? "text-amber-700 text-sm" : "text-slate-900 text-sm"
+                }
+              >
+                <span>
+                  {sum.main.map((seg, i) =>
+                    seg.bold ? (
+                      <b key={i} className="font-bold tabular-nums">
+                        {seg.text}
+                      </b>
+                    ) : (
+                      <span key={i}>{seg.text}</span>
+                    ),
+                  )}
+                </span>
+                {sum.sub && <span className="block text-xs text-slate-500">{sum.sub}</span>}
+              </span>
+            </>
+          )}
         </div>
         {/* 우측: Run/취소 */}
         <div ref={footerActionsRef} className="flex gap-2 shrink-0">

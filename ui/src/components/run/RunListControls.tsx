@@ -37,6 +37,7 @@ const MODE_LABEL: Record<ModeKey, string> = {
   open_fixed: ko.runFilter.modeOpenFixed,
   open_curve: ko.runFilter.modeOpenCurve,
   open_stair: ko.runFilter.modeOpenStair,
+  open_mix: ko.runFilter.modeRequestMix,
 };
 const DATE_LABEL: Record<DatePreset, string> = {
   all: ko.runFilter.dateAll,

@@ -1,4 +1,4 @@
-import type { Profile, StairConfig, SteadyConfig } from "../../api/schemas";
+import type { Profile, RequestMix, StairConfig, SteadyConfig } from "../../api/schemas";
 import { draftToStairConfig, stairErrors, type StairDraft } from "./stair";
 
 /** RunDialog가 소유하는 부하-모델 관련 state(정규화 전 — 숫자/문자열 혼재). */
@@ -292,7 +292,11 @@ export function loadModelErrors(s: LoadModelState): LoadModelErrors {
   };
 }
 
-export type LoadMode = { loadModel: "closed" | "open"; rateMode: "fixed" | "curve" | "stair" };
+export type LoadMode = {
+  loadModel: "closed" | "open";
+  /** "mix" = 요청별 목표. 폼에는 이 모드의 편집기가 없다(`formLoadMode`). */
+  rateMode: LoadModelState["rateMode"] | "mix";
+};
 
 /** profile → (loadModel, rateMode) 역도출 — RunDialog init / RunDialog loadPreset /
  *  ScheduleForm init 3사이트가 공유. 한 곳이라도 빠지면 vu_stages 든 프리셋이
@@ -303,7 +307,9 @@ export function deriveLoadMode(p: {
   target_rps?: number | null;
   stages?: { target: number; duration_seconds: number }[] | null;
   vu_stages?: { target: number; duration_seconds: number }[] | null;
+  request_mix?: RequestMix | null;
 }): LoadMode {
+  if (p.request_mix) return { loadModel: "open", rateMode: "mix" };
   // 저장본엔 stair와 서버가 펼친 stages가 함께 있다 — stair를 가장 먼저 본다.
   if (p.stair) return { loadModel: "open", rateMode: "stair" };
   if (p.steady) {
@@ -318,6 +324,28 @@ export function deriveLoadMode(p: {
   return { loadModel: "closed", rateMode: "fixed" };
 }
 
+/** 폼이 보여 줄 부하 모드. `blocked`면 폼이 그 설정을 담지 못하니 저장·실행을 막아야 한다. */
+export function formLoadMode(profile: Parameters<typeof deriveLoadMode>[0]): {
+  loadModel: LoadModelState["loadModel"];
+  rateMode: LoadModelState["rateMode"];
+  blocked: boolean;
+} {
+  const { loadModel, rateMode } = deriveLoadMode(profile);
+  if (rateMode === "mix") return { loadModel: "open", rateMode: "fixed", blocked: true };
+  return { loadModel, rateMode, blocked: false };
+}
+
+/** 요청별 목표의 최고점. 요청 줄이 있으면 초당 요청 수(흐름 줄은 뺀다), 없으면 초당 시작 횟수. */
+export function requestMixPeak(mix: RequestMix): { kind: "rps" | "starts"; value: number } {
+  const isRequest = mix.rows.map((r) => r.steps !== undefined);
+  const hasRequest = isRequest.includes(true);
+  const atPoint = (p: RequestMix["points"][number]) =>
+    hasRequest && mix.entry === "share"
+      ? (p.total_rps ?? 0)
+      : p.values.reduce((sum, v, i) => (!hasRequest || isRequest[i] ? sum + v : sum), 0);
+  return { kind: hasRequest ? "rps" : "starts", value: Math.max(0, ...mix.points.map(atPoint)) };
+}
+
 export type VuDisplay =
   | { kind: "fixed"; vus: number } // closed+fixed → 숫자 그대로
   | { kind: "curve"; peak: number } // closed+curve → "최대 N (곡선)"
@@ -330,7 +358,7 @@ export type VuDisplay =
  *  패턴 — 이 4필드는 .default()가 없어 leak-free). */
 export function profileVuDisplay(
   profile: Pick<Profile, "vus" | "target_rps" | "stages" | "vu_stages"> &
-    Partial<Pick<Profile, "stair">>,
+    Partial<Pick<Profile, "stair" | "request_mix">>,
 ): VuDisplay {
   const { loadModel, rateMode } = deriveLoadMode(profile);
   if (loadModel === "open") return { kind: "open" };

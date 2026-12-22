@@ -41,8 +41,15 @@ export function normalizeProfile(profile: unknown): Profile {
  *  `number|undefined` on other fields — ui/CLAUDE.md) is assignable without
  *  `normalizeProfile`. */
 export function profileDurationSeconds(
-  profile: Pick<Profile, "duration_seconds" | "stages" | "vu_stages">,
+  profile: Pick<Profile, "duration_seconds" | "stages" | "vu_stages"> &
+    Partial<Pick<Profile, "request_mix">>,
 ): number {
+  const mix = profile.request_mix;
+  if (mix) {
+    // 시점이 하나면 `length_seconds`, 둘 이상이면 마지막 시점이 한 번의 길이다.
+    const once = mix.length_seconds ?? mix.points[mix.points.length - 1]?.at_seconds ?? 0;
+    return once * mix.repeat;
+  }
   const curve = profile.vu_stages?.length ? profile.vu_stages : profile.stages;
   if (curve && curve.length > 0) {
     return curve.reduce((acc, s) => acc + s.duration_seconds, 0);

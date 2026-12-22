@@ -8,7 +8,8 @@ import { profileVuDisplay } from "./loadModel";
 export function RunVuCell({
   profile,
 }: {
-  profile: Pick<Profile, "vus" | "target_rps" | "stages" | "vu_stages">;
+  profile: Pick<Profile, "vus" | "target_rps" | "stages" | "vu_stages"> &
+    Partial<Pick<Profile, "request_mix">>;
 }) {
   const vu = profileVuDisplay(profile);
   if (vu.kind === "curve") return <>{ko.report.vusCurvePeak(vu.peak)}</>;

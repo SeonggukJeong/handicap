@@ -4,6 +4,7 @@ import { ProfileSchema } from "../../../api/schemas";
 import {
   buildLoadProfile,
   deriveLoadMode,
+  formLoadMode,
   fixedTarget,
   loadModelErrors,
   profileVuDisplay,
@@ -628,7 +629,7 @@ describe("steady (상승·버림)", () => {
     const t = fixedTarget(p);
     const s: LoadModelState = {
       ...base(),
-      ...deriveLoadMode(p),
+      ...formLoadMode(p),
       ...steadyFormSeed(p),
       vus: p.vus,
       targetRps: t != null ? String(t) : "",

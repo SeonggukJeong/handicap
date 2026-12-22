@@ -3,7 +3,13 @@ import { deriveLoadMode } from "../components/run/loadModel";
 import { profileDurationSeconds } from "../api/runPrefill";
 
 export type VerdictKey = "pass" | "fail" | "none";
-export type ModeKey = "closed_fixed" | "closed_curve" | "open_fixed" | "open_curve" | "open_stair";
+export type ModeKey =
+  | "closed_fixed"
+  | "closed_curve"
+  | "open_fixed"
+  | "open_curve"
+  | "open_stair"
+  | "open_mix";
 export type StatusKey = "pending" | "running" | "completed" | "failed" | "aborted";
 export type DatePreset = "all" | "today" | "7d" | "30d";
 export type SortField = "created" | "duration" | "vu" | "verdict" | "status";
@@ -30,6 +36,7 @@ export const MODE_KEYS: ModeKey[] = [
   "open_fixed",
   "open_curve",
   "open_stair",
+  "open_mix",
 ];
 export const DATE_PRESETS: DatePreset[] = ["all", "today", "7d", "30d"];
 export const SORT_FIELDS: SortField[] = ["created", "duration", "vu", "verdict", "status"];
@@ -69,7 +76,8 @@ export function verdictKey(v: Verdict | null | undefined): VerdictKey {
 }
 
 export function modeKey(
-  p: Pick<Profile, "target_rps" | "stages" | "vu_stages"> & Partial<Pick<Profile, "stair">>,
+  p: Pick<Profile, "target_rps" | "stages" | "vu_stages"> &
+    Partial<Pick<Profile, "stair" | "request_mix">>,
 ): ModeKey {
   const { loadModel, rateMode } = deriveLoadMode(p);
   return `${loadModel}_${rateMode}` as ModeKey;
@@ -78,7 +86,8 @@ export function modeKey(
 /** VU/peak 정렬값 — 닫힌+고정=vus, 닫힌+곡선=max(vu_stages.target), 열린루프=null(nulls-last). R10.
  *  deriveLoadMode로 분기해 도출 — profileVuDisplay().peak를 읽지 않아 빈 곡선 -Infinity 회피(FR1). */
 function vuSortValue(
-  p: Pick<Profile, "vus" | "target_rps" | "stages" | "vu_stages">,
+  p: Pick<Profile, "vus" | "target_rps" | "stages" | "vu_stages"> &
+    Partial<Pick<Profile, "request_mix">>,
 ): number | null {
   const { loadModel, rateMode } = deriveLoadMode(p);
   if (loadModel === "open") return null;

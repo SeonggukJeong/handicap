@@ -24,7 +24,7 @@ import { loadFieldsForNotices } from "./setupNoticeRules";
 import { LoadModelFields } from "./LoadModelFields";
 import {
   loadModelErrors,
-  deriveLoadMode,
+  formLoadMode,
   fixedTarget,
   steadyFormSeed,
   type LoadModelState,
@@ -120,8 +120,10 @@ export function ScheduleForm({
   }, [scenarioQuery.data?.yaml]);
   const hasLoop = scenarioHasLoop(parsedScenario?.steps ?? []);
 
-  // ── load model state (mirrors RunDialog EXACTLY, deriveLoadMode 단일화) ──────
-  const initMode = deriveLoadMode(init ?? {});
+  // ── load model state (mirrors RunDialog EXACTLY, formLoadMode 단일화) ──────
+  const initMode = formLoadMode(init ?? {});
+  // 이 폼이 담지 못하는 설정(요청별 목표) — 저장하면 그 설정이 지워진다.
+  const [mixBlocked] = useState(initMode.blocked);
   const [loadModel, setLoadModel] = useState<"closed" | "open">(initMode.loadModel);
   const [rateMode, setRateMode] = useState<LoadModelState["rateMode"]>(initMode.rateMode);
   const [stair, setStair] = useState<StairDraft>(
@@ -306,6 +308,7 @@ export function ScheduleForm({
   // 꺼진 스케줄은 서버도 이 검사를 하지 않는다(spec D1) — 켜진 채일 때만 막는다.
   const setupBlocked = enabled && setupView?.blocked === true;
   const canSubmit =
+    !mixBlocked &&
     !setupBlocked &&
     !criteriaInvalid &&
     name.trim() !== "" &&
@@ -350,7 +353,7 @@ export function ScheduleForm({
   }
 
   const submit = () => {
-    if (!canSubmit || !trigger) return;
+    if (mixBlocked || !canSubmit || !trigger) return;
     onSubmit(
       {
         name: name.trim(),
@@ -368,6 +371,12 @@ export function ScheduleForm({
 
   return (
     <div className="border border-slate-200 rounded-md p-4 bg-white">
+      {mixBlocked && (
+        <Callout variant="warn" role="alert" className="mb-3">
+          {ko.runDialog.requestMixBlocked}
+        </Callout>
+      )}
+
       {/* 기본 정보 */}
       <div className="grid grid-cols-2 gap-3 mb-3 max-w-2xl">
         <label className="block text-sm">
