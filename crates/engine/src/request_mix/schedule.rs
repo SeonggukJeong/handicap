@@ -251,6 +251,10 @@ pub fn check_wire(
     index: usize,
     flows: usize,
 ) -> bool {
+    // 부하기 수는 슬롯 수를 넘지 않는다. 목록을 훑기 전에 본다.
+    if weights.len() as u64 > MAX_TOTAL_SLOTS {
+        return false;
+    }
     let values_ok = |values: &[f64]| {
         values.len() == flows
             && values.iter().all(|v| v.is_finite() && *v >= 0.0)

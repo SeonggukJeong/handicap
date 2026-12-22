@@ -269,6 +269,14 @@ fn check_wire_rejects() {
     assert!(check_wire(&good(), MAX_REPEAT, &[max - 1, 0, 1], 2, 2));
     assert!(check_wire(&vec![seg(1, &zero, &zero); 100], 1, &[1], 0, 2));
     assert!(check_wire(&[seg(long, &zero, &zero)], 1, &[1], 0, 2));
+    let mut workers = vec![0; MAX_TOTAL_SLOTS as usize];
+    workers[0] = 1;
+    assert!(check_wire(&good(), 1, &workers, 0, 2), "부하기 수가 상한");
+    workers.push(0);
+    assert!(
+        !check_wire(&good(), 1, &workers, 0, 2),
+        "부하기 수가 상한보다 1 큼"
+    );
 
     let most = MAX_RATE * MAX_ROWS as f64;
     let split = [most / 2.0, most / 2.0];
