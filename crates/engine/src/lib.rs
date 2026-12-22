@@ -21,6 +21,7 @@ mod open_loop_counters;
 pub mod pacing;
 pub mod percentiles;
 mod reqgen;
+pub mod request_mix;
 pub mod run_clock;
 pub mod runner;
 pub mod scenario;
