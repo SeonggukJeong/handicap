@@ -279,8 +279,7 @@ pub async fn run_scenario(
         Some(SectionStats::shared(plan.latency_basis, plan.clock))
     };
 
-    // 흐름 나누기의 자리와 흐름 수 — run마다 한 번.
-    let mix_at = mix::main_mix(&scenario.steps).map(|(at, m)| (at, m.flows.len()));
+    let mix_at = mix::main_mix_shape(&scenario.steps);
 
     let mut set = JoinSet::new();
 
@@ -1597,8 +1596,7 @@ pub async fn run_scenario_vu_curve(
     let slab: Arc<std::sync::Mutex<Vec<Option<CancellationToken>>>> =
         Arc::new(std::sync::Mutex::new(vec![None; max_vus as usize]));
 
-    // 흐름 나누기의 자리와 흐름 수 — run마다 한 번.
-    let mix_at = mix::main_mix(&scenario.steps).map(|(at, m)| (at, m.flows.len()));
+    let mix_at = mix::main_mix_shape(&scenario.steps);
 
     let mut set = JoinSet::new();
     let mut spawned: u32 = 0;
@@ -2348,8 +2346,7 @@ pub async fn run_scenario_open_loop(
     let no_main = scenario.steps.is_empty();
     let section_stats: Option<SharedSectionStats> = open_setup.as_ref().map(|o| o.stats.clone());
 
-    // 흐름 나누기의 자리와 흐름 수 — run마다 한 번.
-    let mix_at = mix::main_mix(&scenario.steps).map(|(at, m)| (at, m.flows.len()));
+    let mix_at = mix::main_mix_shape(&scenario.steps);
     let mut set = JoinSet::new();
 
     // Flusher: drain windows until the run ends. Sends dropped: 0 throughout; the

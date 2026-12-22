@@ -112,6 +112,11 @@ pub fn main_mix(steps: &[Step]) -> Option<(usize, &MixStep)> {
     })
 }
 
+/// 맨 위 `mix`의 `(자리, 흐름 수)`. 부하 진입점이 run마다 한 번 부른다.
+pub(crate) fn main_mix_shape(steps: &[Step]) -> Option<(usize, usize)> {
+    main_mix(steps).map(|(at, m)| (at, m.flows.len()))
+}
+
 /// 동시 사용자 방식의 흐름 번호: `(vu_id + 그 VU의 반복 번호) mod 흐름 수`.
 pub fn closed_flow(vu_id: u32, iter_id: u32, flows: usize) -> usize {
     ((u64::from(vu_id) + u64::from(iter_id)) % flows as u64) as usize

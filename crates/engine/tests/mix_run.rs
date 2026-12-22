@@ -192,16 +192,41 @@ fn assert_cycles(got: &[String], cycle: &[&str], ctx: &str) {
     assert!(got.len() >= cycle.len(), "{ctx}: {got:?}");
 }
 
+/// 흐름별 기록이 서버가 받은 흐름 첫 요청 수와 맞는가.
+/// 기한에 잘린 마지막 반복 하나는 기록만 되고 요청이 없을 수 있다.
+fn assert_flow_counts(out: &Out, got: &[String], ctx: &str) {
+    let keys: Vec<(&str, &str)> = out
+        .branches
+        .keys()
+        .map(|(id, b)| (id.as_str(), b.as_str()))
+        .collect();
+    assert_eq!(keys, [(MIX, "flow_0"), (MIX, "flow_1")], "{ctx}");
+    let extra: Vec<i128> = [("flow_0", "/a"), ("flow_1", "/b1")]
+        .iter()
+        .map(|(flow, first)| {
+            let recorded = out.branches[&(MIX.to_string(), flow.to_string())];
+            i128::from(recorded) - count(got, first) as i128
+        })
+        .collect();
+    assert!(
+        extra.iter().all(|d| *d >= 0) && extra.iter().sum::<i128>() <= 1,
+        "{ctx}: 기록 - 요청 = {extra:?}, {:?}",
+        out.branches
+    );
+}
+
 #[tokio::test]
 async fn each_iteration_runs_one_flow_between_pre_and_post() {
     for mode in ALL_MODES {
         let server = server().await;
-        run(mode, &basic(&server.uri(), ""), plan(mode, 500)).await;
+        let out = run(mode, &basic(&server.uri(), ""), plan(mode, 500)).await;
+        let got = paths(&server).await;
         assert_cycles(
-            &paths(&server).await,
+            &got,
             &["/pre", "/a", "/post", "/pre", "/b1", "/b2", "/post"],
             &format!("{mode:?}"),
         );
+        assert_flow_counts(&out, &got, &format!("{mode:?}"));
     }
 }
 
@@ -211,8 +236,12 @@ async fn closed_start_flow_follows_vu_id() {
         let server = server().await;
         let mut p = plan(mode, 300);
         p.vu_offset = 1;
-        run(mode, &basic(&server.uri(), ""), p).await;
-        assert_eq!(paths(&server).await[1], "/b1", "{mode:?}");
+        let out = run(mode, &basic(&server.uri(), ""), p).await;
+        let got = paths(&server).await;
+        assert_eq!(got[1], "/b1", "{mode:?}");
+        assert_flow_counts(&out, &got, &format!("{mode:?}"));
+        let of = |flow: &str| out.branches[&(MIX.to_string(), flow.to_string())];
+        assert!(of("flow_1") >= of("flow_0"), "{mode:?}: {:?}", out.branches);
     }
 }
 
