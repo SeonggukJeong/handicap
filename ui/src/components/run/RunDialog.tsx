@@ -19,7 +19,7 @@ import { flattenHttpSteps, scenarioHasThink, setupSteps } from "../../scenario/m
 import { NoMainStepsWarning } from "./NoMainStepsWarning";
 import { SetupNotices } from "./SetupNotices";
 import { SetupRunsLine, SetupShareField } from "./SetupShareField";
-import { setupShareView } from "./setupShareView";
+import { autoSetupShare, setupShareView } from "./setupShareView";
 import { loadFieldsForNotices } from "./setupNoticeRules";
 import { bFailMode, evaluateTrust, isTrustApplicable } from "../../scenario/trust";
 import { DataBindingPanel } from "./DataBindingPanel";
@@ -245,9 +245,10 @@ export function RunDialog({
     initial ? profileBasis(initial.profile) : null,
   );
   const latencyBasis = basisChoice ?? defaultBasis;
-  // 준비 스텝 실행 방식(null = 슬롯·VU마다). 실행 창의 「준비 스텝」 칸이 고르고, 프리셋·다시 실행 값으로 시작한다.
-  const [setupShare, setSetupShare] = useState<SetupShare | null>(
-    initial?.profile.setup_share ?? null,
+  // 준비 스텝 실행 방식. null = 아직 고르지 않음 → 매 렌더 `autoSetupShare`가 정한 것을 쓴다.
+  // 고른 값 안의 `share: null`은 「슬롯·VU마다 한 번씩」을 고른 것이다. 프리셋·다시 실행은 저장된 값이 고른 값이다.
+  const [setupChoice, setSetupChoice] = useState<{ share: SetupShare | null } | null>(
+    initial ? { share: initial.profile.setup_share ?? null } : null,
   );
   // 상세 모드를 열어야 하는지 판단 — profile + env 기준. loadPreset과 mode 초기값에서 공유.
   // 단방향 전환(상세→간단은 이 술어로 강제하지 않음).
@@ -367,7 +368,7 @@ export function RunDialog({
       const prof = normalizeProfile(p.profile);
       basisSeeded.current = true;
       setBasisChoice(profileBasis(prof));
-      setSetupShare(prof.setup_share ?? null);
+      setSetupChoice({ share: prof.setup_share ?? null });
       setVus(prof.vus);
       const pseed = steadyFormSeed(prof);
       setDuration(pseed.duration);
@@ -572,18 +573,20 @@ export function RunDialog({
   const jenErrors = jenniferErrors(jenValue);
   const jenShown = regConn !== null || jenValue.kind === "orphan";
   const hasSetup = scenario !== null && setupSteps(scenario).length > 0;
-  const setupView =
+  const setupInput =
     hasSetup && scenario
-      ? setupShareView({
+      ? {
           scenario,
           ...loadFieldsForNotices({ loadModel, rateMode, vus, rampUp, stages, maxInFlight }),
           bindings,
           datasets: datasetsQ.data?.datasets ?? null,
           simpleMode: mode === "simple",
           poolMode: pool.data?.pool_mode === true,
-          selected: setupShare,
-        })
+        }
       : null;
+  const setupAuto = setupChoice === null && setupInput ? autoSetupShare(setupInput) : null;
+  const setupShare = setupChoice ? setupChoice.share : (setupAuto?.share ?? null);
+  const setupView = setupInput ? setupShareView({ ...setupInput, selected: setupShare }) : null;
   const setupBlocked = setupView?.blocked === true;
   const focusSetupChoice = () => {
     document.getElementById(setupSectionId)?.scrollIntoView({ block: "center" });
@@ -1067,7 +1070,8 @@ export function RunDialog({
             <SetupShareField
               view={setupView}
               selected={setupShare}
-              onSelect={setSetupShare}
+              auto={setupAuto}
+              onSelect={(share) => setSetupChoice({ share })}
               onSwitchToDetailed={() => {
                 focusAfterSwitch.current = true;
                 setMode("detailed");

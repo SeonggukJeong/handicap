@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { SetupShare } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
 import { Callout } from "../ui/Callout";
-import type { SetupShareView } from "./setupShareView";
+import type { AutoSetupShare, SetupShareView } from "./setupShareView";
 
 const T = ko.runDialog.setupShare;
 
@@ -19,12 +19,18 @@ function Row(props: {
   checked: boolean;
   disabled?: boolean;
   onPick: () => void;
+  autoReason?: string | null; // 미리 골라 둔 이유
   children?: ReactNode;
 }) {
   const id = `${props.radioName}-${props.value}`;
   const countId = `${id}-count`;
   const exampleId = `${id}-example`;
-  const describedBy = [props.count !== null ? countId : null, exampleId]
+  const reasonId = `${id}-reason`;
+  const describedBy = [
+    props.count !== null ? countId : null,
+    exampleId,
+    props.autoReason ? reasonId : null,
+  ]
     .filter((x) => x !== null)
     .join(" ");
   return (
@@ -42,6 +48,8 @@ function Row(props: {
         disabled={props.disabled}
         aria-describedby={describedBy}
         onChange={props.onPick}
+        // 미리 골라 둔 줄을 눌러도 「직접 고름」이다 — 이미 켜진 라디오는 change가 나지 않는다
+        onClick={props.checked ? props.onPick : undefined}
       />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex items-baseline gap-3">
@@ -65,6 +73,11 @@ function Row(props: {
         <span id={exampleId} className="text-xs text-slate-600">
           {props.example}
         </span>
+        {props.autoReason && (
+          <span id={reasonId} className="break-keep text-xs font-medium text-accent-700">
+            {props.autoReason}
+          </span>
+        )}
         {props.children}
       </div>
     </div>
@@ -74,6 +87,7 @@ function Row(props: {
 export function SetupShareField(props: {
   view: SetupShareView;
   selected: SetupShare | null;
+  auto?: AutoSetupShare | null; // `selected`가 사용자가 고른 것이 아니라 미리 골라 둔 것일 때
   onSelect: (v: SetupShare | null) => void;
   onSwitchToDetailed?: () => void; // 간단 모드 「상세 모드로 바꾸기」
   notices?: ReactNode; // 첫 줄을 골랐을 때만 그린다(SetupNotices)
@@ -83,6 +97,7 @@ export function SetupShareField(props: {
   const u = view.unit;
   const pr = view.perRow;
   const ready = pr.kind === "ready";
+  const auto = props.auto ?? null;
 
   const perUnitCount =
     view.perUnit.count === null ? null : T.runs(view.perUnit.count, view.perUnit.max);
@@ -180,6 +195,7 @@ export function SetupShareField(props: {
           example={T.onceExample}
           checked={selected === "once"}
           onPick={() => props.onSelect("once")}
+          autoReason={auto?.share === "once" ? T.autoOnce(u) : null}
         >
           {selected === "once" && sharedNotes}
         </Row>
@@ -193,6 +209,7 @@ export function SetupShareField(props: {
             checked={selected === "per_row"}
             disabled={!ready}
             onPick={() => props.onSelect("per_row")}
+            autoReason={auto?.share === "per_row" ? T.autoPerRow(auto.rows, auto.units, u) : null}
           >
             {perRowExtra}
             {selected === "per_row" && sharedNotes}

@@ -237,6 +237,7 @@ describe("RunDialog — 준비 스텝 칸 (setup-share B)", () => {
     renderDialog(model("http://x/login"));
     await toDetailed(user);
     const line = () => screen.getByText(/준비 스텝 .*실행 ·/);
+    await user.click(screen.getByRole("radio", { name: "VU마다 한 번씩" }));
     expect(line()).toHaveTextContent("준비 스텝 2번 실행");
     expect(screen.getByRole("radio", { name: "VU마다 한 번씩" })).toBeChecked();
     const vus = screen.getByRole("spinbutton", { name: /동시 사용자/ });
@@ -296,8 +297,112 @@ describe("RunDialog — 준비 스텝 칸 (setup-share B)", () => {
     await toDetailed(user);
     const burst = "준비 스텝이 VU 수만큼 한꺼번에 나갑니다";
     const sec = () => screen.getByRole("group", { name: /준비 스텝/ });
+    await user.click(screen.getByRole("radio", { name: "VU마다 한 번씩" }));
     expect(within(sec()).getByText(new RegExp(burst))).toBeInTheDocument();
     await user.click(screen.getByRole("radio", { name: "딱 한 번만" }));
     expect(screen.queryByText(new RegExp(burst))).not.toBeInTheDocument();
+  });
+});
+
+describe("RunDialog — 준비 방식을 미리 골라 둔다", () => {
+  const ONCE = { name: "딱 한 번만" };
+  const PER_VU = { name: "VU마다 한 번씩" };
+  const PER_ROW = { name: "데이터 한 행에 한 번씩" };
+  const onceReason = /모두 같은 값을 쓰기 때문에 한 번만 실행하도록 골라 두었습니다/;
+  const rowReason = /같은 행으로 여러 번 실행하지 않도록 골라 두었습니다/;
+
+  function withDataset(rowCount: number) {
+    const meta = {
+      id: "D1",
+      name: "accounts.csv",
+      columns: ["user"],
+      row_count: rowCount,
+      byte_size: 10,
+      created_at: 1,
+    };
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return jsonResponse(RUN_RESPONSE);
+      if (url.includes("/api/datasets/"))
+        return jsonResponse({ ...meta, sample: [{ user: "u1" }] });
+      if (url.includes("/api/datasets")) return jsonResponse({ datasets: [meta] });
+      if (url.includes("/presets")) return jsonResponse({ presets: [] });
+      return jsonResponse(RUN_RESPONSE);
+    });
+  }
+
+  it("new_run_with_same_values_submits_once_untouched", async () => {
+    const user = userEvent.setup();
+    renderDialog(model("http://x/login"));
+    expect(screen.getByRole("radio", ONCE)).toBeChecked();
+    expect(screen.getByText(onceReason)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile().setup_share).toBe("once"));
+  });
+
+  it("rerun_and_preset_without_the_key_stay_per_unit", async () => {
+    const user = userEvent.setup();
+    renderDialog(model("http://x/login"), { profile: BASE_PROFILE, env: {} });
+    expect(screen.getByRole("radio", PER_VU)).toBeChecked();
+    expect(screen.queryByText(onceReason)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile()).not.toHaveProperty("setup_share"));
+  });
+
+  it("loading_a_preset_without_the_key_replaces_the_auto_choice", async () => {
+    const user = userEvent.setup();
+    const preset = { id: "P1", name: "p", created_at: 1, updated_at: 1 };
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return jsonResponse(RUN_RESPONSE);
+      if (url.includes("/api/presets/P1"))
+        return jsonResponse({ ...preset, scenario_id: "S1", profile: BASE_PROFILE, env: {} });
+      if (url.includes("/presets")) return jsonResponse({ presets: [{ ...preset, vus: 2, duration_seconds: 5 }] });
+      if (url.includes("/api/datasets")) return jsonResponse({ datasets: [] });
+      return jsonResponse(RUN_RESPONSE);
+    });
+    renderDialog(model("http://x/login"));
+    expect(screen.getByRole("radio", ONCE)).toBeChecked();
+    await screen.findByRole("option", { name: "p" });
+    await user.selectOptions(screen.getByLabelText("프리셋 불러오기"), "P1");
+    await waitFor(() => expect(screen.getByRole("radio", PER_VU)).toBeChecked());
+  });
+
+  it("connecting_fewer_accounts_switches_to_per_row", async () => {
+    withDataset(1);
+    const user = userEvent.setup();
+    renderDialog(model("http://x/login?u={{user}}"));
+    await toDetailed(user);
+    expect(screen.getByRole("radio", ONCE)).toBeChecked();
+    await screen.findByRole("option", { name: /accounts\.csv/ });
+    await user.selectOptions(screen.getByLabelText("데이터셋"), "D1");
+    await waitFor(() => expect(screen.getByRole("radio", PER_ROW)).toBeChecked());
+    expect(screen.getByText(rowReason)).toHaveTextContent("데이터가 1행이라 VU 2개보다 적습니다");
+    await user.click(screen.getByRole("button", { name: "실행하기" }));
+    await waitFor(() => expect(postedProfile().setup_share).toBe("per_row"));
+  });
+
+  it("a_manual_choice_survives_later_edits", async () => {
+    withDataset(1);
+    const user = userEvent.setup();
+    renderDialog(model("http://x/login?u={{user}}"));
+    await toDetailed(user);
+    await user.click(screen.getByRole("radio", PER_VU));
+    expect(screen.queryByText(onceReason)).not.toBeInTheDocument();
+    await screen.findByRole("option", { name: /accounts\.csv/ });
+    await user.selectOptions(screen.getByLabelText("데이터셋"), "D1");
+    await waitFor(() => expect(screen.getByRole("radio", PER_ROW)).toBeEnabled());
+    expect(screen.getByRole("radio", PER_VU)).toBeChecked();
+  });
+
+  it("clicking_the_preselected_row_counts_as_a_manual_choice", async () => {
+    withDataset(1);
+    const user = userEvent.setup();
+    renderDialog(model("http://x/login?u={{user}}"));
+    await toDetailed(user);
+    await user.click(screen.getByRole("radio", ONCE));
+    expect(screen.queryByText(onceReason)).not.toBeInTheDocument();
+    await screen.findByRole("option", { name: /accounts\.csv/ });
+    await user.selectOptions(screen.getByLabelText("데이터셋"), "D1");
+    await waitFor(() => expect(screen.getByRole("radio", PER_ROW)).toBeEnabled());
+    expect(screen.getByRole("radio", ONCE)).toBeChecked();
   });
 });

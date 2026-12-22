@@ -172,6 +172,10 @@ export const ko = {
         `준비 요청은 컨트롤러가 켜진 PC에서 보냅니다. 받은 값을 요청한 PC에서만 쓸 수 있는 서버라면 「${SETUP_UNIT_WORD[u]}마다 한 번씩」을 고르세요.`,
       sameValues: (n: number, max: boolean) =>
         `모두 같은 값으로 ${max ? "최대 " : ""}${n.toLocaleString("en-US")}번 실행됩니다. 한 번 실행한 결과를 함께 써도 된다면 「딱 한 번만」을 고르세요.`,
+      autoOnce: (u: SetupUnit) =>
+        `준비 스텝이 모두 같은 값을 쓰기 때문에 한 번만 실행하도록 골라 두었습니다. ${SETUP_UNIT_WORD[u]}마다 결과를 따로 받아야 하면 「${SETUP_UNIT_WORD[u]}마다 한 번씩」을 고르세요.`,
+      autoPerRow: (rows: number, units: number, u: SetupUnit) =>
+        `데이터가 ${rows.toLocaleString("en-US")}행이라 ${SETUP_UNIT_WORD[u]} ${units.toLocaleString("en-US")}개보다 적습니다. 같은 행으로 여러 번 실행하지 않도록 골라 두었습니다. ${SETUP_UNIT_WORD[u]}마다 결과를 따로 받아야 하면 「${SETUP_UNIT_WORD[u]}마다 한 번씩」을 고르세요.`,
       runsLineLead: "준비 스텝 ",
       runsLineCount: (n: number, max: boolean) =>
         `${max ? "최대 " : ""}${n.toLocaleString("en-US")}번`,

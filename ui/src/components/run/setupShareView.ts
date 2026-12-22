@@ -1,6 +1,7 @@
 import type { DataBinding, SetupShare } from "../../api/schemas";
 import type { Scenario } from "../../scenario/model";
 import { setupSteps } from "../../scenario/model";
+import { buildVarRefIndex } from "../../scenario/scanVars";
 import { setupRequestTexts, setupUsedVars } from "../../scenario/setupUsedVars";
 
 export type SetupUnit = "slot" | "vu";
@@ -67,7 +68,8 @@ export function setupShareView(i: SetupShareInput): SetupShareView {
   const fixed = usedVars.filter((v) => !varyingSet.has(v));
 
   let perRow: PerRowState;
-  if (usedVars.length === 0) perRow = i.selected === "per_row" ? { kind: "no_vars" } : { kind: "hidden" };
+  if (usedVars.length === 0)
+    perRow = i.selected === "per_row" ? { kind: "no_vars" } : { kind: "hidden" };
   else if (setupBindings.length > 0) {
     // 하나라도 목록에 없으면 모른다(아는 것만의 최댓값은 모르는 쪽보다 작을 수 있다)
     let rows: number | null = null;
@@ -124,4 +126,43 @@ export function setupShareView(i: SetupShareInput): SetupShareView {
     blocked: i.selected === "per_row" && perRow.kind !== "ready",
     selectedCount,
   };
+}
+
+export type AutoSetupShare = { share: "once" } | { share: "per_row"; rows: number; units: number };
+
+/**
+ * 사용자가 아직 고르지 않은 새 설정에서 미리 골라 둘 방식. null = 슬롯·VU마다 한 번씩.
+ * 같은 값으로 준비를 되풀이하는 것이 확실할 때만 줄인다 — 행 수나 슬롯 수를 모르면 null.
+ */
+export function autoSetupShare(i: Omit<SetupShareInput, "selected">): AutoSetupShare | null {
+  // 본 스텝이 없으면 준비 요청이 곧 이 run이 보내는 전부라 줄이지 않는다
+  if (setupSteps(i.scenario).length === 0 || i.scenario.steps.length === 0) return null;
+  const v = setupShareView({ ...i, selected: null });
+  if (v.sameValuesHint) return { share: "once" };
+  const rows = v.perRow.kind === "ready" ? v.perRow.rows : null;
+  const units = v.perUnit.count;
+  if (rows === null || rows < 1 || units === null || rows >= units) return null;
+  return perRowChangesMainData(i.scenario, i.bindings, v.usedVars)
+    ? null
+    : { share: "per_row", rows, units };
+}
+
+/**
+ * `per_row`는 준비 바인딩의 행을 슬롯·VU마다 끝까지 고정한다. 반복마다 행을 바꾸던 값을 본 스텝도
+ * 쓰고 있으면 보내는 데이터가 달라지고, `unique`는 행을 다 쓰면 멈추던 동작이 사라진다.
+ */
+function perRowChangesMainData(
+  scenario: Scenario,
+  bindings: ReadonlyArray<DataBinding>,
+  usedVars: string[],
+): boolean {
+  const used = new Set(usedVars);
+  const setupIds = new Set(setupSteps(scenario).map((s) => s.id));
+  const refs = buildVarRefIndex(scenario);
+  const inMain = (name: string) => (refs.get(name) ?? []).some((id) => !setupIds.has(id));
+  return bindings.some((b) => {
+    const columns = b.mappings.filter((m) => m.kind === "column").map((m) => m.var);
+    if (b.policy === "per_vu" || !columns.some((c) => used.has(c))) return false;
+    return b.policy === "unique" || columns.some(inMain);
+  });
 }

@@ -4444,9 +4444,11 @@ describe("RunDialog — 준비 스텝 안내", () => {
     fetchMock.mockImplementation(() => jsonResponse([]));
   });
 
-  it("준비 스텝이 있는 시나리오는 기본 상태에서 burst 안내가 뜨고 상승 시간을 두면 사라진다", async () => {
+  it("VU마다 한 번씩을 고르면 burst 안내가 뜨고 상승 시간을 두면 사라진다", async () => {
     const user = userEvent.setup();
     renderDialog(false, withSetup);
+    expect(screen.queryByText(BURST)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "VU마다 한 번씩" }));
     expect(screen.getByText(BURST)).toBeInTheDocument();
     const ramp = screen.getByLabelText("상승 시간(초)");
     await user.clear(ramp);

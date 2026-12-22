@@ -19,7 +19,7 @@ import { isLoopStep, flattenHttpSteps, setupSteps } from "../../scenario/model";
 import { NoMainStepsWarning } from "./NoMainStepsWarning";
 import { SetupNotices } from "./SetupNotices";
 import { SetupShareField } from "./SetupShareField";
-import { setupShareView } from "./setupShareView";
+import { autoSetupShare, setupShareView } from "./setupShareView";
 import { loadFieldsForNotices } from "./setupNoticeRules";
 import { LoadModelFields } from "./LoadModelFields";
 import {
@@ -221,9 +221,11 @@ export function ScheduleForm({
     init ? profileBasis(init) : null,
   );
   const latencyBasis = basisChoice ?? defaultBasis;
-  // 준비 스텝 실행 방식. null = 슬롯·VU마다(키를 보내지 않음). 스케줄의 profile 값으로 시드하고,
-  // 칸은 시나리오에 준비 스텝이 있을 때만 보인다.
-  const [setupShare, setSetupShare] = useState<SetupShare | null>(init?.setup_share ?? null);
+  // 준비 스텝 실행 방식. null = 아직 고르지 않음 → 매 렌더 `autoSetupShare`가 정한 것을 쓴다.
+  // 고른 값 안의 `share: null`은 「슬롯·VU마다 한 번씩」을 고른 것이다. 저장된 스케줄은 그 값이 고른 값이다.
+  const [setupChoice, setSetupChoice] = useState<{ share: SetupShare | null } | null>(
+    init ? { share: init.setup_share ?? null } : null,
+  );
   const [measurePhases, setMeasurePhases] = useState(init?.measure_phases ?? false);
   const [advancedOpen, setAdvancedOpen] = useState(() => init?.measure_phases ?? false);
 
@@ -287,18 +289,20 @@ export function ScheduleForm({
   const pool = usePoolWorkers();
   const setupRadioName = useId();
   const hasSetup = parsedScenario !== null && setupSteps(parsedScenario).length > 0;
-  const setupView =
+  const setupInput =
     hasSetup && parsedScenario
-      ? setupShareView({
+      ? {
           scenario: parsedScenario,
           ...loadFieldsForNotices({ loadModel, rateMode, vus, rampUp, stages, maxInFlight }),
           bindings,
           datasets: datasetsQ.data?.datasets ?? null,
           simpleMode: false,
           poolMode: pool.data?.pool_mode === true,
-          selected: setupShare,
-        })
+        }
       : null;
+  const setupAuto = setupChoice === null && setupInput ? autoSetupShare(setupInput) : null;
+  const setupShare = setupChoice ? setupChoice.share : (setupAuto?.share ?? null);
+  const setupView = setupInput ? setupShareView({ ...setupInput, selected: setupShare }) : null;
   // 꺼진 스케줄은 서버도 이 검사를 하지 않는다(spec D1) — 켜진 채일 때만 막는다.
   const setupBlocked = enabled && setupView?.blocked === true;
   const canSubmit =
@@ -597,7 +601,8 @@ export function ScheduleForm({
           <SetupShareField
             view={setupView}
             selected={setupShare}
-            onSelect={setSetupShare}
+            auto={setupAuto}
+            onSelect={(share) => setSetupChoice({ share })}
             radioName={setupRadioName}
             notices={
               <SetupNotices

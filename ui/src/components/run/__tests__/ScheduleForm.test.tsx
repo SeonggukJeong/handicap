@@ -82,6 +82,7 @@ describe("ScheduleForm — 준비 스텝 안내", () => {
     await pick(
       `version: 1\nname: s\nsetup:\n  steps:\n${SETUP_STEP_YAML}steps:\n${SETUP_STEP_YAML.replace("FA1", "FA2")}`,
     );
+    await userEvent.click(await screen.findByRole("radio", { name: "VU마다 한 번씩" }));
     expect(
       await screen.findByText(
         "준비 스텝이 VU 수만큼 한꺼번에 나갑니다. 상승 시간을 두면 나눠서 나갑니다.",
@@ -682,6 +683,45 @@ describe("ScheduleForm — 새 판정 항목 다시 열기", () => {
     );
     await user.click(screen.getByRole("button", { name: /저장/ }));
     expect(onSubmit.mock.calls[0][0].profile.setup_share).toBe("once");
+  });
+
+  describe("준비 방식을 미리 골라 둔다", () => {
+    const WITH_SETUP = `version: 1\nname: s\nsetup:\n  steps:\n${SETUP_STEP_YAML}steps:\n${SETUP_STEP_YAML.replace("FA1", "FA2")}`;
+
+    it("새 스케줄은 모두 같은 값이면 「딱 한 번만」으로 저장된다", async () => {
+      stubScenarioYaml(WITH_SETUP);
+      const user = userEvent.setup();
+      const onSubmit = vi.fn();
+      wrap(
+        <ScheduleForm
+          scenarioOptions={[{ id: "s1", name: "scn" }]}
+          onSubmit={onSubmit}
+          submitting={false}
+        />,
+      );
+      await user.type(screen.getByLabelText(/이름/), "nightly");
+      await user.selectOptions(screen.getByLabelText(/시나리오/), "s1");
+      expect(await screen.findByRole("radio", { name: "딱 한 번만" })).toBeChecked();
+      await user.click(screen.getByRole("button", { name: /저장/ }));
+      expect(onSubmit.mock.calls[0][0].profile.setup_share).toBe("once");
+    });
+
+    it("저장된 스케줄에 키가 없으면 그대로 VU마다 한 번씩이다", async () => {
+      stubScenarioYaml(WITH_SETUP);
+      const user = userEvent.setup();
+      const onSubmit = vi.fn();
+      wrap(
+        <ScheduleForm
+          scenarioOptions={[{ id: "s1", name: "scn" }]}
+          onSubmit={onSubmit}
+          submitting={false}
+          initial={{ ...initial, profile: { ...initial.profile, vus: 2 } }}
+        />,
+      );
+      expect(await screen.findByRole("radio", { name: /마다 한 번씩$/ })).toBeChecked();
+      await user.click(screen.getByRole("button", { name: /저장/ }));
+      expect(onSubmit.mock.calls[0][0].profile).not.toHaveProperty("setup_share");
+    });
   });
 
   describe("setup_share와 파싱된 시나리오", () => {
