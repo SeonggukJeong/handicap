@@ -1,6 +1,6 @@
 # 요청별로 양을 다르게 보내기 (request-mix)
 
-- 상태: **조각 A1 구현 끝(2026-12-22, `daaae017`..`cb00b815`, 판단·연기 roadmap §B149) — 다음 A2(plan `docs/superpowers/plans/2026-12-22-request-mix-a2.md` 리뷰 3회차 `APPROVE`, 구현 전)** · 설계(spec 리뷰 5회차 `APPROVE` · 사용자 승인 2026-12-22 · 그 뒤 더한 조각 E(R11)도 7회차 `APPROVE`) · 날짜 2026-12-22 · 워크트리 `scenario-mix`(master `0596e8ef`에서 분기) · 유형 `user-path`
+- 상태: **조각 A1 구현 끝(2026-12-22, `daaae017`..`cb00b815`, 판단·연기 roadmap §B149) · 조각 A2 구현 끝(2026-12-22, `71af5c5d`..`8e70fcda`, 판단·연기 §B150) — 다음 A3** · 설계(spec 리뷰 5회차 `APPROVE` · 사용자 승인 2026-12-22 · 그 뒤 더한 조각 E(R11)도 7회차 `APPROVE`) · 날짜 2026-12-22 · 워크트리 `scenario-mix`(master `0596e8ef`에서 분기) · 유형 `user-path`
 - 출처: roadmap §A18 항목 3 · §A13-e. 사용자가 2026-12-22 「단일 시나리오 안에서 비율로 돌리기」를 먼저 하기로 정했고, 실제 상황(경마 — 마감이 가까워지면 구매 요청만 급증, 되풀이)을 듣고 「고정 비율」에서 「시점마다 요청별 목표」로 바뀌었다.
 - 시각 기준: `docs/superpowers/mockups/2026-12-22-ratio-over-time.html`(양 적기·그림·경고 — **최종 승인본**) · `2026-12-22-ratio-select.html`(흐름 모양·URL 합치기 ④). 승인본과 다르면 앞의 것이 이긴다.
 - ADR: 새 **ADR-0073**(조각 A1 첫 task). migration **0038**.
