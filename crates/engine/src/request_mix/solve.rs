@@ -176,9 +176,15 @@ impl Solver {
             .map(|(r, x)| x - dot(r, &t))
             .collect();
         let mut working: Vec<usize> = Vec::new();
+        let mut basis = self.basis_of(&working);
         for (f, x) in x.iter().enumerate() {
-            if *x == 0.0 && self.independent(&working, f) {
-                working.push(f);
+            if *x == 0.0 {
+                if let Some(v) = self.extend(basis.as_deref(), f) {
+                    working.push(f);
+                    if let Some(basis) = basis.as_mut() {
+                        basis.push(v);
+                    }
+                }
             }
         }
         for _ in 0..20 * flows + 20 {
@@ -195,18 +201,22 @@ impl Solver {
                 let at_goal = p[f] + dot(&rows[f], &goal);
                 if slope < 0.0 && at_goal < 0.0 {
                     let r = (x[f] / -slope).min(1.0);
-                    if (r < ratio || (blocking.is_none() && r <= ratio))
-                        && self.independent(&working, f)
-                    {
-                        ratio = r;
-                        blocking = Some(f);
+                    if r < ratio || (blocking.is_none() && r <= ratio) {
+                        if let Some(v) = self.extend(basis.as_deref(), f) {
+                            ratio = r;
+                            blocking = Some((f, v));
+                        }
                     }
                 }
             }
+            let blocked = blocking.is_some();
             match blocking {
-                Some(f) => {
+                Some((f, v)) => {
                     add_scaled(&mut t, ratio, &step);
                     working.push(f);
+                    if let Some(basis) = basis.as_mut() {
+                        basis.push(v);
+                    }
                 }
                 None => t = goal,
             }
@@ -217,7 +227,7 @@ impl Solver {
                     (p[f] + dot(&rows[f], &t)).max(0.0)
                 };
             }
-            if blocking.is_some() {
+            if blocked {
                 continue;
             }
             // 묶음을 풀면 제곱합이 줄어드는 흐름.
@@ -232,27 +242,36 @@ impl Solver {
             }
             let Some(at) = release else { return };
             working.remove(at);
+            basis = self.basis_of(&working);
         }
     }
 
-    /// null 공간 기저에서 흐름 `f`의 줄이 `working`의 줄들과 독립인가.
-    fn independent(&self, working: &[usize], f: usize) -> bool {
-        let mut basis: Vec<Vec<f64>> = Vec::with_capacity(working.len() + 1);
-        for &i in working.iter().chain([&f]) {
-            let mut v = self.null_rows[i].clone();
-            let before = norm(&v);
-            if before <= RANK_TOLERANCE {
-                return false;
-            }
-            orthogonalize(&mut v, &basis);
-            let left = norm(&v);
-            if left <= INDEPENDENT_TOLERANCE * before {
-                return false;
-            }
-            divide(&mut v, left);
+    /// 흐름 `f`의 null 줄을 `basis`에 직교화한 단위 벡터. 독립이 아니거나 `basis`가 없으면 `None`.
+    fn extend(&self, basis: Option<&[Vec<f64>]>, f: usize) -> Option<Vec<f64>> {
+        let basis = basis?;
+        let mut v = self.null_rows[f].clone();
+        let before = norm(&v);
+        if before <= RANK_TOLERANCE {
+            return None;
+        }
+        orthogonalize(&mut v, basis);
+        let left = norm(&v);
+        if left <= INDEPENDENT_TOLERANCE * before {
+            return None;
+        }
+        divide(&mut v, left);
+        Some(v)
+    }
+
+    /// `working`의 null 줄을 든 순서대로 직교화한 기저. 앞의 것들과 독립이 아닌 줄이 있으면
+    /// `None` — 그 줄이 빠지기 전에는 어느 흐름도 더 묶지 않는다.
+    fn basis_of(&self, working: &[usize]) -> Option<Vec<Vec<f64>>> {
+        let mut basis = Vec::with_capacity(working.len());
+        for &f in working {
+            let v = self.extend(Some(&basis), f)?;
             basis.push(v);
         }
-        true
+        Some(basis)
     }
 
     /// `working`의 흐름을 0으로 묶었을 때(`N_W t = −p_W`) `|t|`가 가장 작은 `t`와,

@@ -308,6 +308,51 @@ fn same_id_twice_is_one_step() {
     assert_eq!(counts_of(&s, "a"), Counts::Conditional);
 }
 
+/// 겹친 id를 합친 뒤의 횟수가 흐름 줄·시작 줄이 필요한지를 정한다.
+#[test]
+fn flow_and_start_rows_follow_the_merged_counts() {
+    let typed = |rows: Vec<Row>, values: &[f64]| RequestMix {
+        entry: Entry::Rate,
+        rows,
+        points: vec![point(0, values)],
+        repeat: 1,
+        length_seconds: Some(60),
+    };
+
+    let s = scenario(vec![mix_step(vec![
+        vec![http("a")],
+        vec![if_step(vec![http("a")])],
+    ])]);
+    assert!(step_counts(&s).flows.iter().all(|f| f.needs_flow_row));
+    assert_eq!(
+        plan(&s, &typed(vec![flow_row("흐름2")], &[5.0])).unwrap_err(),
+        "1번째 흐름에는 목표를 적을 수 있는 요청이 없어 흐름 줄이 필요합니다"
+    );
+    let both = typed(vec![flow_row("흐름1"), flow_row("흐름2")], &[3.0, 5.0]);
+    assert_near(
+        &plan(&s, &both).unwrap().points[0].starts,
+        &[3.0, 5.0],
+        "흐름",
+    );
+
+    let s = scenario(vec![http("a"), if_step(vec![http("a")])]);
+    assert!(step_counts(&s).needs_start_row);
+    let start = typed(vec![start_row()], &[5.0]);
+    assert_near(&plan(&s, &start).unwrap().points[0].starts, &[5.0], "시작");
+
+    // 다른 흐름에서만 나가는 겹친 id는 이 흐름의 요청으로 세지 않는다.
+    let s = scenario(vec![mix_step(vec![
+        vec![http("a")],
+        vec![repeat(0, vec![http("a")])],
+    ])]);
+    let needs: Vec<bool> = step_counts(&s)
+        .flows
+        .iter()
+        .map(|f| f.needs_flow_row)
+        .collect();
+    assert_eq!(needs, [false, true]);
+}
+
 // ---------- 정해진 목표 ----------
 
 struct Known<'a> {
@@ -1005,6 +1050,13 @@ fn rejects() {
             "2번째 시점의 이름은 100자 이하여야 합니다",
         ),
         (
+            Box::new(|m| {
+                m.points[0].name = "\n".into();
+                m.points[1].name = "가".repeat(101);
+            }),
+            "2번째 시점의 이름은 100자 이하여야 합니다",
+        ),
+        (
             Box::new(|m| m.points[1].name = "가\u{2028}".into()),
             "2번째 시점의 이름에 쓸 수 없는 글자(제어·방향 제어·줄 구분 문자)가 있습니다",
         ),
@@ -1317,28 +1369,36 @@ fn config_round_trip() {
 
 // ---------- 시간 ----------
 
-/// 흐름 50 × 줄 200 × 시점 100, 모두 만들 수 없는 목표. 세 모양에서 `plan` 한 번의 최댓값을 찍는다.
+/// 흐름 50 × 시점 100. 다섯 모양에서 `plan` 한 번의 최댓값을 찍는다. 줄 200의 셋은 모두 만들 수
+/// 없는 목표이고, 줄이 흐름보다 적은 둘은 흐름 대부분이 0인 만들 수 있는 목표다(`smallest`의 걸음이 많다).
 #[test]
 #[ignore = "시간 재기 — release에서 --nocapture로"]
 fn plan_cost() {
-    for (what, distinct_rows, top) in [
-        ("빽빽함", 200, 3),
-        ("계수 부족", 30, 3),
-        ("횟수 1–1000", 200, 1000),
+    for (what, rows, distinct_rows, top, one_in) in [
+        ("빽빽함", 200, 200, 3, 5),
+        ("계수 부족", 200, 30, 3, 5),
+        ("횟수 1–1000", 200, 200, 1000, 5),
+        ("줄 20 빽빽함", 20, 20, 3, 1),
+        ("줄 25 횟수 u32::MAX까지 섞음", 25, 25, u32::MAX, 3),
     ] {
+        let few_rows = rows < 50;
         let mut worst = 0.0f64;
         for seed in 0..6 {
             let mut rng = StdRng::seed_from_u64(12_345 + seed * 7_919);
             let mut counts: Vec<Vec<u32>> = vec![];
-            for r in 0..200 {
+            for r in 0..rows {
                 let row = if r < distinct_rows {
                     let mut row: Vec<u32> = (0..50)
                         .map(|_| {
-                            if rng.gen_ratio(1, 5) {
-                                rng.gen_range(1..=top)
-                            } else {
-                                0
+                            if !rng.gen_ratio(1, one_in) {
+                                return 0;
                             }
+                            let top = if top == u32::MAX && rng.gen_bool(0.5) {
+                                3
+                            } else {
+                                top
+                            };
+                            rng.gen_range(1..=top)
                         })
                         .collect();
                     if row.iter().all(|c| *c == 0) {
@@ -1353,8 +1413,22 @@ fn plan_cost() {
             let t = Table::new(counts);
             let points: Vec<Point> = (0..100)
                 .map(|i| {
-                    let v: Vec<f64> = (0..200).map(|_| rng.gen_range(0.0..300.0)).collect();
-                    point(i * 10, &v)
+                    let v: Vec<f64> = if few_rows {
+                        let mut x: Vec<f64> = (0..50)
+                            .map(|_| {
+                                if rng.gen_ratio(1, 10) {
+                                    rng.r#gen()
+                                } else {
+                                    0.0
+                                }
+                            })
+                            .collect();
+                        x[i as usize % 50] = 1.0;
+                        scaled(t.times(&x), 500_000.0).unwrap()
+                    } else {
+                        (0..rows).map(|_| rng.gen_range(0.0..300.0)).collect()
+                    };
+                    point(i * 26_000, &v)
                 })
                 .collect();
             let mix = RequestMix {
@@ -1367,7 +1441,7 @@ fn plan_cost() {
             let began = Instant::now();
             let p = plan(&t.s, &mix).unwrap();
             worst = worst.max(began.elapsed().as_secs_f64());
-            assert!(p.points.iter().all(|p| p.problem.is_some()));
+            assert!(few_rows || p.points.iter().all(|p| p.problem.is_some()));
         }
         println!("{what}: 최댓값 {worst:.3}초");
     }

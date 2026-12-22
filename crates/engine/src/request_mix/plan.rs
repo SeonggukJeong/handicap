@@ -473,6 +473,9 @@ fn check_times(mix: &RequestMix) -> Result<u32, String> {
                 "{n}번째 시점의 이름은 {MAX_FLOW_NAME_CHARS}자 이하여야 합니다"
             ));
         }
+    }
+    for (i, point) in points.iter().enumerate() {
+        let n = i + 1;
         if point.name.chars().any(is_forbidden_text_char) {
             return Err(format!(
                 "{n}번째 시점의 이름에 쓸 수 없는 글자(제어·방향 제어·줄 구분 문자)가 있습니다"
