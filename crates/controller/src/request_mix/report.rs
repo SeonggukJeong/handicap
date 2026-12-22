@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{Snapshot, SnapshotPoint, SnapshotRow};
 use crate::latency_stats::{LatencyStats, latency_stats, value_at_milli_capped};
 use crate::report::parse_status_counts;
-use crate::sample::{SampleBlock, SplitHist, decode_row};
+use crate::sample::{SampleBlock, SplitHist, decode_split};
 use crate::store::metrics::{IfBranchRow, WindowWithHdr};
 use crate::store::open_loop::OpenLoopTotal;
 
@@ -146,7 +146,10 @@ pub fn build(snapshot: &Snapshot, input: &MixInput<'_>) -> MixReport {
                     input,
                     &clock,
                 ),
-                SnapshotRow::Start(_) => fill_start(&mut out, &mut segments, i, input, &clock),
+                SnapshotRow::Start(_) => {
+                    let clock = started_at_ms.map(|_| &clock);
+                    fill_start(&mut out, &mut segments, i, input, clock);
+                }
                 SnapshotRow::Flow(_) => {}
             }
             out.seconds.sort_by_key(|s| s.ts_second);
@@ -317,18 +320,11 @@ fn fill_steps(
                     acc.count(sent, errors);
                 }
                 // 창은 한 번만 풀어 세 자리가 같이 쓴다. 못 푼 창은 분포에서만 빠진다.
-                let failed_blob = if input.sample.split {
-                    w.failed_hdr_histogram.as_deref()
-                } else {
-                    None
-                };
-                if let Some(d) = decode_row(&w.hdr_histogram, failed_blob) {
-                    let raw = match (&d.failed, failed_blob) {
-                        (Some(f), Some(fb)) if !f.is_empty() => {
-                            Some((w.hdr_histogram.as_slice(), fb))
-                        }
-                        _ => None,
-                    };
+                if let Some((d, raw)) = decode_split(
+                    &w.hdr_histogram,
+                    w.failed_hdr_histogram.as_deref(),
+                    input.sample.split,
+                ) {
                     second.hist.add(&d, raw);
                     segment.hist.add(&d, raw);
                     whole.hist.add(&d, raw);
@@ -359,16 +355,18 @@ fn fill_steps(
         .and_then(|h| latency_stats(&h));
 }
 
-/// 시작 줄의 초별·구간별 값은 초별 시작 수다.
+/// 시작 줄의 초별·구간별 값은 초별 시작 수다. 시작 시각을 모르면(`clock` 없음) 구간별 값은 없다.
 fn fill_start(
     out: &mut MixRow,
     segments: &mut [MixSegment],
     row: usize,
     input: &MixInput<'_>,
-    clock: &Clock,
+    clock: Option<&Clock>,
 ) {
-    for segment in segments.iter_mut() {
-        segment.rows[row].sent = Some(0);
+    if clock.is_some() {
+        for segment in segments.iter_mut() {
+            segment.rows[row].sent = Some(0);
+        }
     }
     for total in input.launched {
         let launched = total.launched.max(0) as u64;
@@ -379,7 +377,8 @@ fn fill_start(
             p95_us: None,
             capped: false,
         });
-        if let Some(s) = segments.get_mut(clock.segment(total.ts_second))
+        if let Some(clock) = clock
+            && let Some(s) = segments.get_mut(clock.segment(total.ts_second))
             && let Some(sent) = &mut s.rows[row].sent
         {
             *sent = sent.saturating_add(launched);
@@ -630,6 +629,94 @@ mod tests {
         assert_eq!(row.seconds[0].sent, 100);
         assert_eq!(got.segments[1].rows[1].p95_us, Some(want));
         assert_eq!(row.stats, latency_stats(&merged));
+    }
+
+    #[test]
+    fn each_place_merges_only_its_own_windows() {
+        // 101초는 앞 구간, 103·104초는 둘째 구간.
+        let mut windows = vec![
+            window(101, "b", &[1_000; 2_000], &[]),
+            window(103, "b", &[50_000; 97], &[]),
+            window(104, "c", &[100_000; 3], &[]),
+        ];
+        let merged = |parts: &[(u64, u64)]| {
+            let mut h = hist(&[]);
+            for &(value, count) in parts {
+                h.record_n(value, count).unwrap();
+            }
+            h
+        };
+        let p95 = |parts: &[(u64, u64)]| value_at_milli_capped(&merged(parts), 95_000).unwrap().0;
+        let second_segment = p95(&[(50_000, 97), (100_000, 3)]);
+        let whole = [(1_000, 2_000), (50_000, 97), (100_000, 3)];
+        // 초(104)·구간(둘째)·줄의 p95가 서로 다르다.
+        assert_eq!(
+            (p95(&[(100_000, 3)]), second_segment, p95(&whole)),
+            (cell(100_000), cell(50_000), cell(1_000))
+        );
+        let got = run(&snapshot(), &windows);
+        let row = &got.rows[1];
+        let seconds: Vec<_> = row
+            .seconds
+            .iter()
+            .map(|s| (s.ts_second, s.sent, s.p95_us))
+            .collect();
+        assert_eq!(
+            seconds,
+            [
+                (101, 2_000, Some(cell(1_000))),
+                (103, 97, Some(cell(50_000))),
+                (104, 3, Some(cell(100_000))),
+            ]
+        );
+        let segments: Vec<_> = got
+            .segments
+            .iter()
+            .map(|s| (s.rows[1].sent, s.rows[1].p95_us))
+            .collect();
+        assert_eq!(
+            segments,
+            [
+                (Some(2_000), Some(cell(1_000))),
+                (Some(100), Some(second_segment)),
+            ]
+        );
+        assert_eq!(row.sent, 2_100);
+        assert_eq!(row.stats, latency_stats(&merged(&whole)));
+
+        windows.push(window(103, "x", &[10_000_000; 5_000], &[]));
+        assert_eq!(run(&snapshot(), &windows), got);
+    }
+
+    #[test]
+    fn unknown_start_leaves_the_start_row_unsplit() {
+        let snapshot = Snapshot {
+            flows: vec![None],
+            rows: vec![SnapshotRow::Start(true)],
+            points: vec![point(0, &[1.0], &[1.0])],
+            length_seconds: 30,
+            repeat: 1,
+            counts: vec![vec![1]],
+        };
+        let launched = |ts_second, launched| OpenLoopTotal {
+            ts_second,
+            launched,
+            completed: 0,
+            dropped: 0,
+        };
+        let got = build(
+            &snapshot,
+            &MixInput {
+                windows: &[],
+                flow_starts: &[8],
+                launched: &[launched(100, 3), launched(101, 5)],
+                started_at_ms: None,
+                sample: sample(Sample::Passed, true),
+            },
+        );
+        assert_eq!((got.rows[0].sent, got.rows[0].seconds.len()), (8, 2));
+        assert_eq!(got.segments[0].rows[0].sent, None);
+        assert!(!keys(&got.segments[0].rows[0]).contains(&"sent".to_string()));
     }
 
     #[test]

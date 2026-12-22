@@ -86,6 +86,25 @@ pub fn decode_row(all: &[u8], failed: Option<&[u8]>) -> Option<DecodedRow> {
     Some(DecodedRow { all, failed })
 }
 
+/// 행의 (전체 BLOB, 실패 BLOB). `SplitHist::add`의 `raw`다.
+pub type RawBlobs<'a> = (&'a [u8], &'a [u8]);
+
+/// 창 행 하나를 풀어 `SplitHist::add`의 인자 둘을 만든다. `split`이 아니면 실패 칸을 읽지 않고,
+/// BLOB 짝은 실패 표본이 있는 행에만 붙는다. None = 못 푸는 행.
+pub fn decode_split<'a>(
+    all: &'a [u8],
+    failed: Option<&'a [u8]>,
+    split: bool,
+) -> Option<(DecodedRow, Option<RawBlobs<'a>>)> {
+    let failed = failed.filter(|_| split);
+    let row = decode_row(all, failed)?;
+    let raw = match (&row.failed, failed) {
+        (Some(f), Some(blob)) if !f.is_empty() => Some((all, blob)),
+        _ => None,
+    };
+    Some((row, raw))
+}
+
 #[derive(Debug)]
 pub enum Resolved<'a> {
     /// 표본이 1개 이상
@@ -249,9 +268,60 @@ fn borrowed(h: Option<&Histogram<u64>>) -> Resolved<'_> {
 
 /// 계단용: 실패 칸이 있으면(Some) 통과 표본, 없으면 전체. 계산 실패·표본 0은 None.
 pub fn window_hist_per_window(all: &[u8], failed: Option<&[u8]>) -> Option<Histogram<u64>> {
-    let row = decode_row(all, failed)?;
+    let (row, raw) = decode_split(all, failed, true)?;
     let mut sh = SplitHist::default();
-    let raw = failed.map(|f| (all, f));
     sh.add(&row, raw);
     sh.into_hist(Sample::Passed)
+}
+
+#[cfg(test)]
+mod tests {
+    use hdrhistogram::serialization::{Serializer, V2Serializer};
+
+    use super::*;
+
+    fn blob(samples: &[u64]) -> Vec<u8> {
+        let mut h = empty_hist();
+        for &v in samples {
+            h.record(v).unwrap();
+        }
+        let mut buf = Vec::new();
+        V2Serializer::new().serialize(&h, &mut buf).unwrap();
+        buf
+    }
+
+    #[test]
+    fn no_split_does_not_read_the_failed_blob() {
+        let all = blob(&[1_000, 2_000]);
+        let (row, raw) = decode_split(&all, Some(&[1, 2, 3]), false).unwrap();
+        assert_eq!(row.all.len(), 2);
+        assert!(row.failed.is_none());
+        assert!(raw.is_none());
+    }
+
+    #[test]
+    fn empty_failed_sample_has_no_raw() {
+        let all = blob(&[1_000]);
+        for failed in [blob(&[]), Vec::new()] {
+            let (row, raw) = decode_split(&all, Some(&failed), true).unwrap();
+            assert!(row.failed.is_none_or(|h| h.is_empty()));
+            assert!(raw.is_none());
+        }
+    }
+
+    #[test]
+    fn failed_sample_keeps_both_blobs() {
+        let all = blob(&[1_000, 2_000]);
+        let failed = blob(&[2_000]);
+        let (row, raw) = decode_split(&all, Some(&failed), true).unwrap();
+        assert_eq!(row.failed.map(|h| h.len()), Some(1));
+        assert_eq!(raw, Some((all.as_slice(), failed.as_slice())));
+    }
+
+    #[test]
+    fn broken_blob_gives_nothing() {
+        let good = blob(&[1_000]);
+        assert!(decode_split(&[1, 2, 3], None, true).is_none());
+        assert!(decode_split(&good, Some(&[1, 2, 3]), true).is_none());
+    }
 }

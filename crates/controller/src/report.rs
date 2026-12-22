@@ -1286,16 +1286,9 @@ pub fn build_report(
             w.errors += r.error_count as u64;
         }
         // 행 BLOB은 한 번만 디코드해 네 자리(창·전체·스텝·워커)가 같이 쓴다. 깨진 행은 분포에서만 빠진다.
-        let failed_blob = if split {
-            r.failed_hdr_histogram.as_deref()
-        } else {
-            None
-        };
-        if let Some(d) = crate::sample::decode_row(&r.hdr_histogram, failed_blob) {
-            let raw = match (&d.failed, failed_blob) {
-                (Some(f), Some(fb)) if !f.is_empty() => Some((r.hdr_histogram.as_slice(), fb)),
-                _ => None,
-            };
+        if let Some((d, raw)) =
+            crate::sample::decode_split(&r.hdr_histogram, r.failed_hdr_histogram.as_deref(), split)
+        {
             acc.hist.add(&d, raw);
             if counted {
                 overall.add(&d, raw);
