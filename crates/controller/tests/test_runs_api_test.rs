@@ -531,3 +531,65 @@ async fn dataset_omitted_stays_byte_identical() {
     assert!(v.get("steps").is_some());
     assert!(v.get("rows").is_none());
 }
+
+#[tokio::test]
+async fn test_run_with_mix_runs_all_flows() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let yaml = r#"
+version: 1
+name: s
+steps:
+  - type: mix
+    id: 01HX00000000000000000000M1
+    name: m
+    flows:
+      - name: a
+        steps:
+          - { type: http, id: 01HX0000000000000000000010, name: a, request: { method: GET, url: "http://127.0.0.1:1/a" } }
+      - name: b
+        steps:
+          - { type: http, id: 01HX0000000000000000000011, name: b, request: { method: GET, url: "http://127.0.0.1:1/b" } }
+"#;
+    let (status, body) = post(
+        &app,
+        "/api/test-runs",
+        json!({ "scenario_yaml": yaml, "env": {} }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["flows"].as_array().unwrap().len(), 2);
+    assert_eq!(body["steps"][0]["flow"], json!(0));
+    assert_eq!(body["steps"][1]["flow"], json!(1));
+}
+
+#[tokio::test]
+async fn test_run_with_nested_mix_is_422() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let app = make_app(db);
+    let yaml = r#"
+version: 1
+name: s
+steps:
+  - type: loop
+    id: 01HX0000000000000000000020
+    name: l
+    repeat: 2
+    do:
+      - type: mix
+        id: 01HX00000000000000000000M1
+        name: m
+        flows:
+          - name: a
+            steps:
+              - { type: http, id: 01HX0000000000000000000010, name: a, request: { method: GET, url: "http://127.0.0.1:1/a" } }
+"#;
+    let (status, body) = post(
+        &app,
+        "/api/test-runs",
+        json!({ "scenario_yaml": yaml, "env": {} }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.to_string().contains("흐름 나누기 오류"), "{body}");
+}

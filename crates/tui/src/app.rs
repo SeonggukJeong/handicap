@@ -4821,6 +4821,7 @@ mod body_input_tests {
             blocked,
             defaulted: Vec::new(),
             section: None,
+            flow: None,
         }
     }
 
@@ -4846,6 +4847,7 @@ mod body_input_tests {
                 ended_by_loop: None,
                 setup_failed: false,
                 setup_ms: None,
+                flows: Vec::new(),
             }),
             clipped: vec![],
         }

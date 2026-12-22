@@ -460,6 +460,7 @@ fn blocked_field_roundtrip() {
         }),
         defaulted: Vec::new(),
         section: None,
+        flow: None,
     };
     let json = serde_json::to_string(&s).unwrap();
     let back: StepTrace = serde_json::from_str(&json).unwrap();

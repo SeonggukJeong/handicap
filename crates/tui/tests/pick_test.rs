@@ -762,6 +762,7 @@ fn http_step(id: &str, status: Option<u16>) -> StepTrace {
         blocked: None,
         defaulted: Vec::new(),
         section: None,
+        flow: None,
     }
 }
 fn trace(steps: Vec<StepTrace>) -> ScenarioTrace {
@@ -775,6 +776,7 @@ fn trace(steps: Vec<StepTrace>) -> ScenarioTrace {
         ended_by_loop: None,
         setup_failed: false,
         setup_ms: None,
+        flows: Vec::new(),
     }
 }
 

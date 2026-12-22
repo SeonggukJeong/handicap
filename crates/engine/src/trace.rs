@@ -161,6 +161,24 @@ pub struct StepTrace {
     /// 준비 구간에서 실행한 행이면 `Some(Section::Setup)`, 본 스텝이면 `None`(직렬화 생략).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<Section>,
+    /// 흐름 나누기가 든 시나리오의 본 스텝 행이 몇 번째 흐름의 실행에서 나왔는지(0부터).
+    /// 준비 행과 흐름 나누기가 없는 시나리오는 `None`(직렬화 생략).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<u32>,
+}
+
+/// 흐름 하나를 한 번 실행한 결과 요약.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FlowTrace {
+    /// 0부터 센 흐름 번호(선언 순서).
+    pub flow: u32,
+    /// 이 흐름의 실행(앞 스텝 → 흐름 → 뒤 스텝)에 걸린 시간 ms. 준비는 빠진다.
+    pub total_ms: u64,
+    /// 조건 반복이 최대 횟수에 닿아 이 흐름의 실행을 끝냈다면 그 loop 스텝 id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by_loop: Option<String>,
+    /// 이 흐름의 실행이 끝난 시점의 변수.
+    pub final_vars: BTreeMap<String, String>,
 }
 
 /// 보내지 않은 http 행의 사유 — 변수 이름과 값을 못 준 스텝 id만 싣는다(값 없음).
@@ -177,6 +195,7 @@ pub struct ScenarioTrace {
     pub total_ms: u64,
     pub steps: Vec<StepTrace>,
     /// Flow vars at end of the pass (scenario.variables + all extracts).
+    /// 흐름 나누기가 있으면 마지막으로 돈 흐름의 것(흐름별 값은 `flows`).
     pub final_vars: BTreeMap<String, String>,
     /// `max_requests`·판정 줄 상한(줄 수·바이트) 또는 시간 상한이 패스를 끊었을 때 true.
     pub truncated: bool,
@@ -191,6 +210,10 @@ pub struct ScenarioTrace {
     /// 준비에 걸린 시간 ms (준비가 있을 때만).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_ms: Option<u64>,
+    /// 흐름 나누기가 든 시나리오에서 실행을 시작한 흐름들(비면 직렬화 생략). 이때 맨 위
+    /// `ended_by_loop`는 `None`이다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flows: Vec<FlowTrace>,
 }
 
 use std::sync::Arc;
@@ -227,6 +250,7 @@ struct TraceState {
 }
 
 /// Run `scenario` once (1 VU, single pass) and capture a per-request trace.
+/// 흐름 나누기가 있으면 흐름마다 한 번씩 실행해 한 trace로 합친다(`trace_pass`).
 /// Never returns `Err` — setup failures land in `ScenarioTrace.error`, per-step
 /// failures in each `StepTrace.error`.
 pub async fn trace_scenario(scenario: &Scenario, opts: &TraceOptions) -> ScenarioTrace {
@@ -288,6 +312,7 @@ pub async fn trace_scenario_with_seed(
                 ended_by_loop: None,
                 setup_failed: false,
                 setup_ms: None,
+                flows: Vec::new(),
             };
         }
     };
@@ -334,11 +359,12 @@ pub async fn trace_scenario_with_seed(
                     ended_by_loop: None,
                     setup_failed: matches!(stopped, TraceSectionRun::Failed),
                     setup_ms: Some(setup.ms),
+                    flows: Vec::new(),
                 };
             }
         }
     }
-    let mut trace = trace_once(
+    let mut trace = trace_pass(
         &client,
         scenario,
         opts,
@@ -437,17 +463,12 @@ pub async fn trace_scenario_rows(
     let mut rows: Vec<RowTrace> = Vec::with_capacity(seeded_rows.len());
     let mut truncated = false;
     for (i, (row_index, seed)) in seeded_rows.iter().enumerate() {
-        // 행 시작 전 예산 소진(요청 수·시간·if 판정 줄 수·조건 반복 판정 줄 수) → 이 행부터
-        // 미실행 (rows에 없음 — R6).
-        if state.requests >= opts.max_requests
-            || Instant::now() >= deadline
-            || state.if_rows >= if_judge_row_cap(opts.max_requests)
-            || state.judge_rows >= MAX_LOOP_JUDGE_ROWS
-        {
+        // 행 시작 전 예산 소진 → 이 행부터 미실행 (rows에 없음 — R6).
+        if budget_spent(&state, opts, deadline) {
             truncated = true;
             break;
         }
-        let trace = trace_once(
+        let trace = trace_pass(
             &client,
             scenario,
             opts,
@@ -491,6 +512,87 @@ fn charge_judge_row(state: &mut TraceState, opts: &TraceOptions) -> bool {
     state.judge_bytes > judge_byte_budget(opts.max_requests)
 }
 
+/// 다음 행·흐름을 시작할 예산(요청 수·시간·if 판정 줄 수·조건 반복 판정 줄 수)이 없는가.
+fn budget_spent(state: &TraceState, opts: &TraceOptions, deadline: Instant) -> bool {
+    state.requests >= opts.max_requests
+        || Instant::now() >= deadline
+        || state.if_rows >= if_judge_row_cap(opts.max_requests)
+        || state.judge_rows >= MAX_LOOP_JUDGE_ROWS
+}
+
+/// 패스 하나. 흐름 나누기가 있으면 모든 흐름을 선언 순서로 한 번씩 `trace_once`로 실행해
+/// 합친다. 흐름마다 변수·비움 표는 새로 만들고, 클라이언트(cookie jar)와 예산은 함께 쓴다.
+/// 흐름 사이에 예산이 없으면 남은 흐름은 실행하지 않고 `truncated`가 선다.
+#[allow(clippy::too_many_arguments)]
+async fn trace_pass(
+    client: &VuClient,
+    scenario: &Scenario,
+    opts: &TraceOptions,
+    seed_vars: &BTreeMap<String, String>,
+    iter_id: u32,
+    deadline: Instant,
+    state: &mut TraceState,
+    reqgen: Option<&Arc<RequestGenPlan>>,
+    setup_vars: &BTreeMap<String, String>,
+    mut reuse_seed: Option<BTreeMap<String, String>>,
+) -> ScenarioTrace {
+    let Some((at, count)) = mix::main_mix_shape(&scenario.steps) else {
+        return trace_once(
+            client, scenario, opts, seed_vars, iter_id, deadline, state, reqgen, setup_vars,
+            reuse_seed, None,
+        )
+        .await;
+    };
+    let started = Instant::now();
+    let mut merged = ScenarioTrace {
+        ok: true,
+        total_ms: 0,
+        steps: Vec::new(),
+        final_vars: BTreeMap::new(),
+        truncated: false,
+        error: None,
+        ended_by_loop: None,
+        setup_failed: false,
+        setup_ms: None,
+        flows: Vec::with_capacity(count),
+    };
+    for i in 0..count {
+        if i > 0 && budget_spent(state, opts, deadline) {
+            merged.truncated = true;
+            break;
+        }
+        let pass = trace_once(
+            client,
+            scenario,
+            opts,
+            seed_vars,
+            iter_id,
+            deadline,
+            state,
+            reqgen,
+            setup_vars,
+            reuse_seed.take(),
+            Some((at, i)),
+        )
+        .await;
+        merged.ok &= pass.ok;
+        merged.steps.extend(pass.steps);
+        merged.flows.push(FlowTrace {
+            flow: i as u32,
+            total_ms: pass.total_ms,
+            ended_by_loop: pass.ended_by_loop,
+            final_vars: pass.final_vars.clone(),
+        });
+        merged.final_vars = pass.final_vars;
+        if pass.truncated {
+            merged.truncated = true;
+            break;
+        }
+    }
+    merged.total_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    merged
+}
+
 /// 클라이언트 하나로 시나리오를 1패스 실행하는 내부 코어. `state.requests`
 /// (공유 요청 예산)와 `if_rows`·`judge_rows`·`judge_bytes`(판정 줄 예산)는 호출 간 이월되고 `steps`/`truncated`/`iter_id`는 진입 시
 /// 리셋된다 — `trace_scenario_rows`(Task 2)가 행 루프에서 재사용 (R6).
@@ -508,6 +610,8 @@ async fn trace_once(
     setup_vars: &BTreeMap<String, String>,
     // Some이면 이 패스의 시나리오 변수로 다시 시드하지 않고 이 값을 쓴다(첫 패스, 준비 때 시드한 값).
     reuse_seed: Option<BTreeMap<String, String>>,
+    // `(mix 자리, 흐름 번호)`. None이면 본 스텝 전체를 실행한다.
+    flow: Option<(usize, usize)>,
 ) -> ScenarioTrace {
     let started = Instant::now();
     state.steps = Vec::new();
@@ -535,22 +639,32 @@ async fn trace_once(
     }
     // 행/반복마다 새 비움 표 — 앞 행에서 비워진 이름이 다음 행의 정당한 요청을 막지 않는다.
     let mut blanked = BlankTable::new();
-    Box::pin(trace_steps(
-        client,
-        &scenario.steps,
-        &mut iter_vars,
-        &opts.env,
-        None,
-        opts,
-        deadline,
-        state,
-        scenario.default_think_time,
-        &mut req,
-        &mut blanked,
-        false,
-        false,
-    ))
-    .await;
+    for segment in mix::segments(&scenario.steps, flow) {
+        Box::pin(trace_steps(
+            client,
+            segment,
+            &mut iter_vars,
+            &opts.env,
+            None,
+            opts,
+            deadline,
+            state,
+            scenario.default_think_time,
+            &mut req,
+            &mut blanked,
+            false,
+            false,
+        ))
+        .await;
+        if state.truncated || state.ended_by_loop.is_some() {
+            break;
+        }
+    }
+    if let Some((_, i)) = flow {
+        for row in &mut state.steps {
+            row.flow = Some(i as u32);
+        }
+    }
     let ok = state.steps.iter().all(|s| s.error.is_none());
     ScenarioTrace {
         ok,
@@ -562,6 +676,7 @@ async fn trace_once(
         ended_by_loop: state.ended_by_loop.take(),
         setup_failed: false,
         setup_ms: None,
+        flows: Vec::new(),
     }
 }
 
@@ -607,6 +722,7 @@ async fn trace_section(
                 blocked: None,
                 defaulted: Vec::new(),
                 section: Some(section),
+                flow: None,
             });
             return TraceSectionRun::Failed;
         };
@@ -644,6 +760,7 @@ async fn trace_section(
                 blocked: None,
                 defaulted: Vec::new(),
                 section: Some(section),
+                flow: None,
             });
             return TraceSectionRun::Failed;
         }
@@ -669,6 +786,7 @@ async fn trace_section(
             blocked: None,
             defaulted: Vec::new(),
             section: Some(section),
+            flow: None,
         });
         if failed {
             return TraceSectionRun::Failed;
@@ -870,6 +988,7 @@ async fn trace_steps(
                         }),
                         defaulted: filled.defaulted,
                         section: None,
+                        flow: None,
                     });
                 } else {
                     let ctx = TemplateContext {
@@ -911,6 +1030,7 @@ async fn trace_steps(
                         blocked: None,
                         defaulted: filled.defaulted,
                         section: None,
+                        flow: None,
                     });
                 }
                 if opts.apply_think_time || force_think {
@@ -1011,6 +1131,7 @@ async fn trace_steps(
                             blocked: None,
                             defaulted: Vec::new(),
                             section: None,
+                            flow: None,
                         });
                         state.judge_rows += 1;
                         if charge_judge_row(state, opts) {
@@ -1108,6 +1229,7 @@ async fn trace_steps(
                     blocked: None,
                     defaulted: Vec::new(),
                     section: None,
+                    flow: None,
                 });
                 state.if_rows += 1;
                 if charge_judge_row(state, opts) {
@@ -1213,6 +1335,7 @@ async fn trace_steps(
                     blocked: None,
                     defaulted: Vec::new(),
                     section: None,
+                    flow: None,
                 });
                 return;
             }
@@ -1257,6 +1380,7 @@ mod tests {
                 blocked: None,
                 defaulted: Vec::new(),
                 section: None,
+                flow: None,
             }],
             final_vars: BTreeMap::new(),
             truncated: false,
@@ -1264,6 +1388,7 @@ mod tests {
             ended_by_loop: None,
             setup_failed: false,
             setup_ms: None,
+            flows: Vec::new(),
         };
         let json = serde_json::to_value(&t).unwrap();
         let back: ScenarioTrace = serde_json::from_value(json).unwrap();
@@ -1293,6 +1418,7 @@ mod tests {
                     ended_by_loop: None,
                     setup_failed: false,
                     setup_ms: None,
+                    flows: Vec::new(),
                 },
             }],
             setup_steps: Vec::new(),
@@ -1834,6 +1960,7 @@ steps:
             blocked: None,
             defaulted: Vec::new(),
             section: None,
+            flow: None,
         }
     }
 

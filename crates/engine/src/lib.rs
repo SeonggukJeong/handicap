@@ -93,6 +93,7 @@ pub use status_rule::{
 };
 pub use template::{TemplateContext, render, render_collecting, render_lenient};
 pub use trace::{
-    BlockedInfo, HttpTrace, RowTrace, RowsTrace, ScenarioTrace, StepKind, StepTrace, TraceOptions,
-    TracedRequest, TracedResponse, trace_scenario, trace_scenario_rows, trace_scenario_with_seed,
+    BlockedInfo, FlowTrace, HttpTrace, RowTrace, RowsTrace, ScenarioTrace, StepKind, StepTrace,
+    TraceOptions, TracedRequest, TracedResponse, trace_scenario, trace_scenario_rows,
+    trace_scenario_with_seed,
 };

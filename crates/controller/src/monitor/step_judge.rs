@@ -769,6 +769,7 @@ mod tests {
             blocked: None,
             defaulted: Vec::new(),
             section: None,
+            flow: None,
         }
     }
 
@@ -816,6 +817,7 @@ mod tests {
             blocked: None,
             defaulted: Vec::new(),
             section: None,
+            flow: None,
         }
     }
 
@@ -857,6 +859,7 @@ mod tests {
             ended_by_loop: None,
             setup_failed: false,
             setup_ms: None,
+            flows: Vec::new(),
         }
     }
 

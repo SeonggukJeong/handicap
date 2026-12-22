@@ -1114,6 +1114,7 @@ steps:
             blocked: None,
             defaulted: Vec::new(),
             section: None,
+            flow: None,
         }
     }
 
@@ -1128,6 +1129,7 @@ steps:
             ended_by_loop: None,
             setup_failed: false,
             setup_ms: None,
+            flows: Vec::new(),
         }
     }
 
@@ -1492,6 +1494,7 @@ steps:
                 blocked: None,
                 defaulted: Vec::new(),
                 section: None,
+                flow: None,
             })
             .collect()
     }
