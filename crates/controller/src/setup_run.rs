@@ -222,6 +222,7 @@ fn engine_error_variant(e: &EngineError) -> &'static str {
         EngineError::SetupFailed { .. } => "setup_failed",
         EngineError::Aborted => "aborted",
         EngineError::BodyCheckInvalid(_) => "body_check_invalid",
+        EngineError::RequestMixMismatch => "request_mix_mismatch",
     }
 }
 

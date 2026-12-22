@@ -1,7 +1,9 @@
 //! 흐름별 도착 순서와 부하기 차례. 모든 부하기가 같은 순서를 계산하고 자기 차례만 보내므로
 //! 도착 계산에는 `+ − × ÷ √`만, 차례에는 정수만 쓴다(운영체제가 달라도 비트까지 같다).
 
-use super::{FlowSegment, MAX_POINTS, MAX_REPEAT, MAX_TOTAL_SECONDS, MAX_TOTAL_SLOTS};
+use super::{
+    FlowSegment, MAX_POINTS, MAX_RATE, MAX_REPEAT, MAX_ROWS, MAX_TOTAL_SECONDS, MAX_TOTAL_SLOTS,
+};
 
 /// 초당 `r0`에서 `slope`로 변하는 구간에서 누적 도착이 `delta`가 되는 때(구간 시작부터 초).
 ///
@@ -166,15 +168,20 @@ pub struct OwnArrivals {
     /// 흐름 × 부하기마다 맡은 수와 흐름마다의 합.
     flow_owned: Vec<i64>,
     flow_total: Vec<i64>,
+    /// 만들 때 [`check_wire`]를 통과했는지.
+    valid: bool,
 }
 
 impl OwnArrivals {
-    /// `weights`는 부하기마다의 슬롯 수, `index`는 이 부하기의 자리([`check_wire`]).
+    /// `weights`는 부하기마다의 슬롯 수, `index`는 이 부하기의 자리. [`check_wire`]를 통과하지
+    /// 못하는 값이면 `next`를 부르면 안 된다([`Self::fits`]가 거짓이다).
     pub fn new(segments: &[FlowSegment], repeat: u32, weights: &[u32], index: usize) -> Self {
         let schedule = FlowSchedule::new(segments, repeat);
         let flows = schedule.once.len();
+        let valid = check_wire(segments, repeat, weights, index, flows);
         let weights: Vec<i64> = weights.iter().map(|w| i64::from(*w)).collect();
         Self {
+            valid,
             schedule,
             index,
             weight_sum: weights.iter().sum(),
@@ -184,6 +191,11 @@ impl OwnArrivals {
             flow_total: vec![0; flows],
             weights,
         }
+    }
+
+    /// 흐름이 `flows`개인 시나리오를 이 순서로 돌릴 수 있는지.
+    pub(crate) fn fits(&self, flows: usize) -> bool {
+        self.valid && self.flow_total.len() == flows
     }
 
     /// 다음 도착(흐름 `flow`)을 맡는 부하기.
@@ -239,8 +251,11 @@ pub fn check_wire(
     index: usize,
     flows: usize,
 ) -> bool {
-    let values_ok =
-        |values: &[f64]| values.len() == flows && values.iter().all(|v| v.is_finite() && *v >= 0.0);
+    let values_ok = |values: &[f64]| {
+        values.len() == flows
+            && values.iter().all(|v| v.is_finite() && *v >= 0.0)
+            && values.iter().sum::<f64>() <= MAX_RATE * MAX_ROWS as f64
+    };
     let length: u64 = segments.iter().map(|s| u64::from(s.duration_seconds)).sum();
     let slots: u64 = weights.iter().map(|w| u64::from(*w)).sum();
     (1..=MAX_POINTS).contains(&segments.len())
@@ -261,6 +276,18 @@ mod tests {
     fn ramp_tau_at_zero() {
         assert_eq!(ramp_tau(0.0, 5.0, 0.0, 10.0), 0.0);
         assert_eq!(ramp_tau(0.0, 0.0, 0.0, 10.0), 0.0);
+    }
+
+    /// 초당 28.3에서 0으로 내려가는 13초의 끝에서 판별식이 -1.1e-13이 된다. 0으로 올리지 않으면
+    /// `√`가 NaN이라 답이 `dur`이 된다.
+    #[test]
+    fn ramp_tau_lifts_a_negative_discriminant() {
+        let (r0, dur) = (28.3, 13.0);
+        let (slope, delta) = (-r0 / dur, 183.95);
+        assert!(r0 * r0 + 2.0 * slope * delta < 0.0);
+        assert!(delta <= r0 / 2.0 * dur);
+        let tau = ramp_tau(r0, slope, delta, dur);
+        assert_eq!(tau.to_bits(), 12.999999999999998f64.to_bits(), "{tau}");
     }
 
     #[test]

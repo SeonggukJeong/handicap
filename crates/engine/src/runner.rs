@@ -33,7 +33,7 @@ use crate::mix;
 use crate::open_loop_counters::{CountKind, OpenLoopCounters};
 use crate::pacing::{PaceOutcome, ThinkTime, pace};
 use crate::reqgen::{ReqGen, RequestGenPlan};
-use crate::request_mix::ramp_tau;
+use crate::request_mix::{OwnArrivals, ramp_tau};
 use crate::run_clock::RunClock;
 use crate::scenario::{Scenario, Step};
 use crate::section::{
@@ -2243,18 +2243,67 @@ struct OpenSetup {
     cause: OnceLock<String>,
 }
 
-/// Drive open-loop arrival-rate load: schedule iteration *starts* at `target_rps`
-/// against a fixed pool of `max_in_flight` reusable VU clients (slot index = vu_id,
-/// cookie jar persists per slot). Arrivals that find no free slot are dropped and
-/// counted. Isolated from `run_scenario` — closed-loop code is untouched.
+/// Where the open-loop scheduler gets its next arrival from.
+enum Arrivals {
+    /// Fixed-rate interval (S-C): precomputed integer nanos.
+    Fixed(Duration),
+    /// Curve mode (§B34): the k-th arrival *attempt* fires at the absolute time Λ⁻¹(k + ½),
+    /// Λ(t) = ∫rate_at(stages). 0-rate stretches are skipped by the inverse itself.
+    Curve(ArrivalSchedule),
+    /// 요청별 목표(ADR-0073): 이 부하기 차례인 도착의 시각과 흐름.
+    Flows(Box<OwnArrivals>),
+}
+
+/// Drive open-loop arrival-rate load at `target_rps`, or along `stages` when present.
 pub async fn run_scenario_open_loop(
     scenario: Arc<Scenario>,
     plan: RunPlan,
     out: mpsc::Sender<MetricFlush>,
     cancel: CancellationToken,
 ) -> Result<()> {
+    let arrivals = match plan.stages.as_deref() {
+        // No empty-stages filter: `Some(vec![])` has no arrivals and waits for the deadline
+        // (the worker maps empty proto stages to None anyway).
+        Some(stages) => Arrivals::Curve(ArrivalSchedule::new(stages)),
+        None => {
+            let target_rps = plan.target_rps.unwrap_or(1).max(1);
+            let nanos = (1_000_000_000u64 / u64::from(target_rps)).max(1);
+            Arrivals::Fixed(Duration::from_nanos(nanos))
+        }
+    };
+    run_open_loop(scenario, plan, arrivals, out, cancel).await
+}
+
+/// 요청별 목표로 부하를 건다: `arrivals`가 정한 때에 정한 흐름을 시작한다. `plan`의
+/// `target_rps`·`stages`는 보지 않고, `duration`은 구간 길이 합 × 반복이어야 한다.
+/// `arrivals`가 시나리오와 맞지 않으면 부하 없이 [`EngineError::RequestMixMismatch`].
+pub async fn run_scenario_request_mix(
+    scenario: Arc<Scenario>,
+    plan: RunPlan,
+    arrivals: OwnArrivals,
+    out: mpsc::Sender<MetricFlush>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let flows = mix::main_mix_shape(&scenario.steps).map_or(1, |(_, n)| n);
+    if !arrivals.fits(flows) {
+        return Err(EngineError::RequestMixMismatch);
+    }
+    let arrivals = Arrivals::Flows(Box::new(arrivals));
+    run_open_loop(scenario, plan, arrivals, out, cancel).await
+}
+
+/// Schedule iteration *starts* from `arrivals` against a fixed pool of `max_in_flight`
+/// reusable VU clients (slot index = vu_id, cookie jar persists per slot). Arrivals that
+/// find no free slot are dropped and counted. Isolated from `run_scenario` — closed-loop
+/// code is untouched.
+async fn run_open_loop(
+    scenario: Arc<Scenario>,
+    plan: RunPlan,
+    mut arrivals: Arrivals,
+    out: mpsc::Sender<MetricFlush>,
+    cancel: CancellationToken,
+) -> Result<()> {
     let max_in_flight = plan.max_in_flight.unwrap_or(1).max(1) as usize;
-    let target_rps = plan.target_rps.unwrap_or(1).max(1);
     let agg = Arc::new(Mutex::new(
         Aggregator::with_basis(plan.loop_breakdown_cap, plan.latency_basis, plan.clock)
             .with_failure_field_limits(plan.failure_field_limits),
@@ -2442,28 +2491,29 @@ pub async fn run_scenario_open_loop(
         }
     });
 
-    // Fixed-rate interval (S-C): precomputed integer nanos → byte-identical when curve is None.
-    let fixed_interval = Duration::from_nanos((1_000_000_000u64 / u64::from(target_rps)).max(1));
-    // Curve mode (§B34): the k-th arrival *attempt* fires at the absolute time Λ⁻¹(k + ½),
-    // Λ(t) = ∫rate_at(stages). 0-rate stretches are skipped by the inverse itself (no
-    // poll-step); once no attempt remains before the deadline, `next` parks at `deadline`.
-    // No empty-stages filter: `Some(vec![])` → `time_at` None → deadline, the same
-    // observable behavior as before (the worker maps empty proto stages to None anyway).
-    let mut schedule = plan.stages.as_deref().map(ArrivalSchedule::new);
     // Attempt index including drops — NOT `arrival_counter` (fired only, = iter_id). A
-    // dropped attempt consumes its schedule slot, like the fixed path's `next += fixed_interval`;
+    // dropped attempt consumes its schedule slot, like the fixed path's `next += interval`;
     // driving the schedule by fired count would pin `next` in the past and storm drops.
     let mut tick: u64 = 0;
+    // Seconds since `started_at` → instant. Once no attempt remains before the deadline,
+    // `next` parks at `deadline`.
     let duration_secs = plan.duration.as_secs_f64();
-    let curve_time = move |schedule: &mut ArrivalSchedule, k: u64| -> Instant {
-        match schedule.time_at(k as f64 + 0.5) {
+    let instant_at = move |at: Option<f64>| -> Instant {
+        match at {
             Some(s) if s < duration_secs => started_at + Duration::from_secs_f64(s),
             _ => deadline,
         }
     };
-    let mut next = match schedule.as_mut() {
-        None => started_at,
-        Some(s) => curve_time(s, 0),
+    // 다음 도착의 흐름 — `Arrivals::Flows`만 정한다.
+    let mut next_flow: Option<usize> = None;
+    let mut next = match &mut arrivals {
+        Arrivals::Fixed(_) => started_at,
+        Arrivals::Curve(s) => instant_at(s.time_at(0.5)),
+        Arrivals::Flows(own) => {
+            let arrival = own.next();
+            next_flow = arrival.map(|(_, flow)| flow);
+            instant_at(arrival.map(|(at, _)| at))
+        }
     };
     loop {
         // 끝난 도착 태스크를 그때그때 거둔다. `JoinSet`은 join할 때까지 끝난 태스크의 칸을 쥐고
@@ -2524,7 +2574,10 @@ pub async fn run_scenario_open_loop(
                 let vu_id = vu_offset.saturating_add(slot as u32);
                 let iter_id = arrival_counter as u32;
                 arrival_counter += 1;
-                let picked = mix_at.map(|(at, n)| (at, mix::arrival_flow(shard_index, iter_id, n)));
+                let picked = mix_at.map(|(at, n)| {
+                    let turn = || mix::arrival_flow(shard_index, iter_id, n);
+                    (at, next_flow.unwrap_or_else(turn))
+                });
                 let client = pool[slot].clone();
                 let scenario = scenario.clone();
                 let agg = agg.clone();
@@ -2608,11 +2661,16 @@ pub async fn run_scenario_open_loop(
                 tokio::task::yield_now().await;
             }
         }
-        match schedule.as_mut() {
-            None => next += fixed_interval,
-            Some(s) => {
+        match &mut arrivals {
+            Arrivals::Fixed(interval) => next += *interval,
+            Arrivals::Curve(s) => {
                 tick += 1;
-                next = curve_time(s, tick);
+                next = instant_at(s.time_at(tick as f64 + 0.5));
+            }
+            Arrivals::Flows(own) => {
+                let arrival = own.next();
+                next_flow = arrival.map(|(_, flow)| flow);
+                next = instant_at(arrival.map(|(at, _)| at));
             }
         }
     }
@@ -3309,7 +3367,10 @@ mod tests {
                 .collect();
             let mut now = ArrivalSchedule::new(&stages);
             let mut before = reference::ArrivalSchedule::new(&stages);
-            for k in 0..2_000u64 {
+            // 앞 2,000개는 빠짐없이, 그 뒤는 곡선 넓이를 조금 넘는 데까지 건너뛰며.
+            let end = ((lambda_ref(&stages) * 1.01) as u64 + 10).max(2_000);
+            let step = (end / 2_000) as usize + 1;
+            for k in (0..2_000).chain((2_000..end).step_by(step)).chain([end]) {
                 let m = k as f64 + 0.5;
                 assert_eq!(
                     now.time_at(m).map(f64::to_bits),
@@ -3317,6 +3378,7 @@ mod tests {
                     "곡선 {curve} {stages:?} k={k}"
                 );
             }
+            assert_eq!(now.cursor, now.segs.len(), "곡선 {curve}의 끝을 지났다");
         }
     }
 }

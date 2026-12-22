@@ -76,7 +76,7 @@ pub use pacing::{PaceOutcome, ThinkTime, pace};
 pub use run_clock::RunClock;
 pub use runner::{
     MetricFlush, OpenLoopSecond, RampDown, RunPlan, Stage, run_scenario, run_scenario_open_loop,
-    run_scenario_vu_curve,
+    run_scenario_request_mix, run_scenario_vu_curve,
 };
 pub use scenario::{
     Assertion, Body, Branch, CompareOp, Condition, CookieJarMode, ElifBranch, Flow, HttpMethod,

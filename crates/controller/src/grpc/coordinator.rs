@@ -4543,6 +4543,7 @@ mod tests {
                 graceful_ramp_down_seconds: None,
                 connect_timeout_seconds: None,
                 latency_basis: 0,
+                request_mix: None,
             },
             env: HashMap::new(),
             data_bindings: vec![],

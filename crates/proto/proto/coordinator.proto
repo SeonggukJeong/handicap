@@ -306,6 +306,22 @@ message Profile {
   optional uint32 graceful_ramp_down_seconds = 14;  // VU-curve graceful ramp-down 상한(초); 부재 = 무상한
   optional uint32 connect_timeout_seconds = 15;  // E3: connect 단계 전용 타임아웃(초); 부재 = 미설정
   uint32 latency_basis = 16;       // 응답 시간 기준: 0 = 헤더까지, 1 = 본문까지, 그 밖의 값 = 헤더까지
+  optional RequestMix request_mix = 17;  // 요청별 목표의 흐름 시작 계획(ADR-0073); 부재 = 다른 부하 방식
+}
+
+// 흐름별 초당 시작 횟수. 모든 부하기가 같은 계획을 받아 같은 순서를 계산하고 자기 차례만 보낸다.
+message RequestMix {
+  repeated FlowSegment segments = 1;   // 한 번의 구간
+  uint32 repeat = 2;
+  repeated uint32 owner_weights = 3;   // 부하기별 슬롯 수 — 배정 때 채운다
+  uint32 owner_index = 4;              // 이 부하기의 자리(0부터) — 배정 때 채운다
+}
+
+// 초당 시작 횟수가 start에서 end로 곧게 변하는 구간.
+message FlowSegment {
+  uint32 duration_seconds = 1;
+  repeated double start = 2;           // 시나리오의 흐름 순서
+  repeated double end = 3;
 }
 
 message AbortRun {

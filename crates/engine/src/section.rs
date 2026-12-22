@@ -309,6 +309,7 @@ fn classify_engine_error(e: &EngineError) -> Option<(&'static str, Option<String
         | EngineError::AllVusFailed { .. }
         | EngineError::Histogram(_)
         | EngineError::BodyCheckInvalid(_)
+        | EngineError::RequestMixMismatch
         | EngineError::Io(_)
         | EngineError::ExtractFailed(_)
         | EngineError::SetupFailed { .. }

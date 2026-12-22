@@ -9,7 +9,8 @@ use anyhow::Context;
 use clap::Args as ClapArgs;
 use handicap_engine::{
     BindingPolicy, DataSet, EngineError, MetricFlush, RampDown, RunClock, RunPlan, Scenario,
-    SetupBundle, run_scenario, run_scenario_open_loop, run_scenario_vu_curve,
+    SetupBundle, mix, request_mix, run_scenario, run_scenario_open_loop, run_scenario_request_mix,
+    run_scenario_vu_curve,
 };
 use handicap_proto::run_duration_secs;
 use handicap_proto::v1 as pb;
@@ -75,9 +76,10 @@ pub fn quiet_cookie_log(base: EnvFilter) -> EnvFilter {
     })
 }
 
-/// 부하를 시작하기 전에 끝내는 길(데이터셋·준비 결과 적재 중 중단/실패): 마지막 `RunStatus`를 보내고
-/// 스트림을 정리한다. `Aborted`는 정상 종료라 `shutdown`을 세운다(끊김이 debug로 찍힌다). `Failed`는
-/// 이미 끊긴 진짜 비정상이라 세우지 않는다(warn 유지, worker-core CLAUDE.md).
+/// 부하를 시작하기 전에 끝내는 길(맞지 않는 요청별 목표, 데이터셋·준비 결과 적재 중 중단/실패): 마지막
+/// `RunStatus`를 보내고 스트림을 정리한다. `Aborted`는 정상 종료라 `shutdown`을 세운다(끊김이 debug로
+/// 찍힌다). 적재 중 `Failed`는 이미 끊긴 진짜 비정상이라 세우지 않는다(warn 유지, worker-core CLAUDE.md).
+/// 연결이 살아 있는 `Failed`는 호출자가 먼저 세운다.
 /// `signal_task`는 호출자 소유라 여기서 건드리지 않는다.
 async fn finish_before_load(
     tx: mpsc::Sender<WorkerMessage>,
@@ -204,6 +206,25 @@ async fn execute_assignment(
         Scenario::from_yaml(&assignment.scenario_yaml).context("parse scenario YAML")?;
     let scenario = Arc::new(scenario);
     let profile = assignment.profile.expect("assignment must include profile");
+
+    // 데이터셋·준비 결과를 받기 전에 본다 — 맞지 않으면 기다릴 것이 없다.
+    let own_arrivals = match own_arrivals(&profile, &scenario) {
+        Ok(own) => own,
+        Err(e) => {
+            let emsg = handicap_engine::log_safe_text(&e);
+            warn!(run_id = %run_id, error = %emsg, "request mix rejected before load");
+            shutdown.store(true, Ordering::Relaxed);
+            return finish_before_load(
+                tx,
+                &shutdown,
+                inbound_fwd,
+                &run_id,
+                pb::run_status::Phase::Failed,
+                emsg,
+            )
+            .await;
+        }
+    };
 
     // Wire env and ramp_up from the assignment into RunPlan.
     let env: BTreeMap<String, String> = assignment.env.clone().into_iter().collect();
@@ -381,6 +402,8 @@ async fn execute_assignment(
 
     let run_res = if is_vu_curve {
         run_scenario_vu_curve(scenario, plan, win_tx, run_cancel).await
+    } else if let Some(own) = own_arrivals {
+        run_scenario_request_mix(scenario, plan, own, win_tx, run_cancel).await
     } else if is_open_loop {
         run_scenario_open_loop(scenario, plan, win_tx, run_cancel).await
     } else {
@@ -800,10 +823,41 @@ fn map_policy(policy: i32) -> BindingPolicy {
     }
 }
 
-/// Open-loop when fixed rate OR a non-empty stage curve is set (S-D §3.5 predicate,
-/// proto side). Empty `stages` ≡ absent.
+/// Open-loop when fixed rate OR a non-empty stage curve OR a request mix is set (S-D §3.5
+/// predicate, proto side). Empty `stages` ≡ absent.
 fn proto_is_open_loop(p: &pb::Profile) -> bool {
-    p.target_rps.is_some() || !p.stages.is_empty()
+    p.target_rps.is_some() || !p.stages.is_empty() || p.request_mix.is_some()
+}
+
+/// 요청별 목표 run에서 이 부하기가 보낼 도착. 다른 부하 방식이면 `None`, 받은 계획이 시나리오와
+/// 맞지 않으면 오류.
+fn own_arrivals(
+    p: &pb::Profile,
+    scenario: &Scenario,
+) -> Result<Option<request_mix::OwnArrivals>, EngineError> {
+    let Some(wire) = &p.request_mix else {
+        return Ok(None);
+    };
+    let segments: Vec<request_mix::FlowSegment> = wire
+        .segments
+        .iter()
+        .map(|s| request_mix::FlowSegment {
+            duration_seconds: s.duration_seconds,
+            start: s.start.clone(),
+            end: s.end.clone(),
+        })
+        .collect();
+    let flows = mix::main_mix(&scenario.steps).map_or(1, |(_, m)| m.flows.len());
+    let index = wire.owner_index as usize;
+    if !request_mix::check_wire(&segments, wire.repeat, &wire.owner_weights, index, flows) {
+        return Err(EngineError::RequestMixMismatch);
+    }
+    Ok(Some(request_mix::OwnArrivals::new(
+        &segments,
+        wire.repeat,
+        &wire.owner_weights,
+        index,
+    )))
 }
 
 /// Closed-loop VU curve when vu_stages is non-empty (spec §3.1). Empty ≡ absent.
@@ -2555,13 +2609,13 @@ mod tests {
             "version: 1\nname: load\nsteps:\n  - id: s1\n    name: s1\n    type: http\n    request:\n      method: GET\n      url: \"{}/x\"\n",
             server.uri()
         );
-        assignment.profile = Some(pb::Profile {
+        assignment.profile.get_or_insert_with(|| pb::Profile {
             vus: 1,
             duration_seconds: 5,
             ..Default::default()
         });
         assignment.vu_count = 1;
-        let (tx, mut out_rx) = mpsc::channel::<WorkerMessage>(8);
+        let (tx, mut out_rx) = mpsc::channel::<WorkerMessage>(64);
         let (in_tx, inbound_rx) = mpsc::channel::<pb::ServerMessage>(8);
         for m in inbound {
             in_tx.send(m).await.unwrap();
@@ -2677,6 +2731,72 @@ mod tests {
         assert_eq!(st.message, "setup bundles incomplete: got 0 of 2");
         assert!(!shutdown);
         assert_eq!(requests, 0);
+    }
+
+    /// 흐름마다 초당 `rates`인 1초와 값이 0인 1초.
+    fn request_mix_profile(rates: &[f64]) -> pb::Profile {
+        let segment = |rates: Vec<f64>| pb::FlowSegment {
+            duration_seconds: 1,
+            start: rates.clone(),
+            end: rates,
+        };
+        pb::Profile {
+            max_in_flight: Some(5),
+            request_mix: Some(pb::RequestMix {
+                segments: vec![segment(rates.to_vec()), segment(vec![0.0; rates.len()])],
+                repeat: 1,
+                owner_weights: vec![5],
+                owner_index: 0,
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// 계획이 시나리오와 어긋나면 데이터셋 행을 기다리지도, 부하를 걸지도 않고 Failed로 끝난다.
+    #[tokio::test]
+    async fn request_mix_shape_mismatch_fails_before_load() {
+        let mut no_owner = request_mix_profile(&[10.0]);
+        no_owner.request_mix.as_mut().unwrap().owner_index = 1;
+        for (what, profile) in [
+            ("흐름 수", request_mix_profile(&[10.0, 10.0])),
+            ("NaN", request_mix_profile(&[f64::NAN])),
+            ("부하기 자리", no_owner),
+        ] {
+            for assignment in [pb::RunAssignment::default(), dataset_assignment()] {
+                let assignment = pb::RunAssignment {
+                    profile: Some(profile.clone()),
+                    ..assignment
+                };
+                let (sent, shutdown, requests) = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    run_until_load_ends(assignment, vec![], false),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("{what}: 적재를 기다린다"));
+                let st = only_status(&sent);
+                assert_eq!(st.phase, pb::run_status::Phase::Failed as i32, "{what}");
+                assert_eq!(
+                    st.message, "요청별 목표 계획이 시나리오와 맞지 않아 실행하지 않았습니다",
+                    "{what}"
+                );
+                assert!(shutdown, "{what}: 연결이 살아 있는 정상 종료다");
+                assert_eq!(requests, 0, "{what}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn request_mix_assignment_sends_the_planned_count() {
+        let assignment = pb::RunAssignment {
+            profile: Some(request_mix_profile(&[10.0])),
+            ..Default::default()
+        };
+        let (sent, _, requests) = run_until_load_ends(assignment, vec![], false).await;
+        let Some(WorkerPayload::RunStatus(st)) = &sent.last().unwrap().payload else {
+            panic!("RunStatus로 끝나지 않았다: {sent:?}");
+        };
+        assert_eq!(st.phase, pb::run_status::Phase::Completed as i32);
+        assert_eq!(requests, 10);
     }
 
     /// `yaml_name`은 YAML 값 그대로(큰따옴표 이스케이프 가능).
@@ -2961,6 +3081,10 @@ mod tests {
         };
         assert!(proto_is_open_loop(&p_with_stages));
         assert_eq!(run_duration_secs(&p_with_stages), 60);
+
+        let mixed = request_mix_profile(&[10.0]);
+        assert!(mixed.target_rps.is_none() && mixed.stages.is_empty());
+        assert!(proto_is_open_loop(&mixed));
     }
 
     // ---- pool worker id tests ----
@@ -3223,6 +3347,7 @@ mod tests {
             graceful_ramp_down_seconds: Some(188),
             connect_timeout_seconds: Some(199),
             latency_basis: 1,
+            request_mix: None,
         }
     }
 
@@ -3389,6 +3514,7 @@ mod tests {
             graceful_ramp_down_seconds: None,
             connect_timeout_seconds: None,
             latency_basis: 0,
+            request_mix: None,
         };
         let plan = to_run_plan(
             &p,

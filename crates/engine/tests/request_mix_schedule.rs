@@ -6,8 +6,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use handicap_engine::request_mix::{
-    FlowSchedule, FlowSegment, MAX_REPEAT, MAX_TOTAL_SECONDS, MAX_TOTAL_SLOTS, OwnArrivals,
-    check_wire,
+    FlowSchedule, FlowSegment, MAX_RATE, MAX_REPEAT, MAX_ROWS, MAX_TOTAL_SECONDS, MAX_TOTAL_SLOTS,
+    OwnArrivals, check_wire,
 };
 
 fn seg(duration_seconds: u32, start: &[f64], end: &[f64]) -> FlowSegment {
@@ -269,6 +269,20 @@ fn check_wire_rejects() {
     assert!(check_wire(&good(), MAX_REPEAT, &[max - 1, 0, 1], 2, 2));
     assert!(check_wire(&vec![seg(1, &zero, &zero); 100], 1, &[1], 0, 2));
     assert!(check_wire(&[seg(long, &zero, &zero)], 1, &[1], 0, 2));
+
+    let most = MAX_RATE * MAX_ROWS as f64;
+    let split = [most / 2.0, most / 2.0];
+    assert!(check_wire(&[seg(1, &[most, 0.0], &split)], 1, &[1], 0, 2));
+    let over = [most / 2.0, most / 2.0 + 1.0];
+    for (what, bad) in [
+        ("1e300", [1e300, 0.0]),
+        ("합이 무한", [f64::MAX, f64::MAX]),
+        ("합이 상한보다 1 큼", over),
+    ] {
+        for segment in [seg(1, &bad, &zero), seg(1, &zero, &bad)] {
+            assert!(!check_wire(&[segment], 1, &[1], 0, 2), "{what}");
+        }
+    }
 
     let bad_value = |v: f64| {
         let mut in_start = good();

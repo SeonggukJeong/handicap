@@ -51,13 +51,21 @@ pub const AUTH_FAILED_REASON: &str = "authentication failed";
 /// 부하기는 이 크기로 나눠 보내고, 컨트롤러는 앞의 이만큼만 읽는다.
 pub const WORKER_HEALTH_MAX_SECONDS: usize = 600;
 
-/// Total run duration the engine will run for: VU-curve stage sum > rate-curve
-/// stage sum > flat `duration_seconds`. **Invariant: engine deadline = this value.**
+/// Total run duration the engine will run for: request-mix segment sum × repeat >
+/// VU-curve stage sum > rate-curve stage sum > flat `duration_seconds`.
+/// **Invariant: engine deadline = this value.**
 /// Single source shared by the worker (builds `RunPlan.duration`) and the
 /// controller's run-progress watchdog (B backstop). Mirrors the formula formerly
 /// private in `crates/worker/src/lib.rs`.
 pub fn run_duration_secs(p: &Profile) -> u64 {
-    if !p.vu_stages.is_empty() {
+    if let Some(mix) = &p.request_mix {
+        let once: u64 = mix
+            .segments
+            .iter()
+            .map(|s| u64::from(s.duration_seconds))
+            .sum();
+        once.saturating_mul(u64::from(mix.repeat))
+    } else if !p.vu_stages.is_empty() {
         p.vu_stages
             .iter()
             .map(|s| u64::from(s.duration_seconds))
@@ -71,7 +79,7 @@ pub fn run_duration_secs(p: &Profile) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::v1::{Profile, Stage};
+    use super::v1::{FlowSegment, Profile, RequestMix, Stage};
 
     #[test]
     fn setup_bundle_debug_hides_values_headers_and_urls() {
@@ -146,5 +154,24 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(super::run_duration_secs(&p), 10);
+    }
+
+    #[test]
+    fn run_duration_covers_request_mix() {
+        let segments = [27, 21, 6, 6].map(|duration_seconds| FlowSegment {
+            duration_seconds,
+            ..Default::default()
+        });
+        let mut p = Profile {
+            request_mix: Some(RequestMix {
+                segments: segments.to_vec(),
+                repeat: 3,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(super::run_duration_secs(&p), 180);
+        p.stages = vec![stage(100)];
+        assert_eq!(super::run_duration_secs(&p), 180);
     }
 }

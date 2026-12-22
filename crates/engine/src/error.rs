@@ -41,6 +41,9 @@ pub enum EngineError {
     /// 잘못된 본문 검사 줄 (body-check R9). 글은 스텝 이름·id·줄 번호·적힌 규칙의 사유뿐이다.
     #[error("{0}")]
     BodyCheckInvalid(String),
+    /// 받은 요청별 목표 계획으로 이 시나리오를 실행할 수 없다(흐름 수·값·부하기 자리).
+    #[error("요청별 목표 계획이 시나리오와 맞지 않아 실행하지 않았습니다")]
+    RequestMixMismatch,
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -79,6 +82,8 @@ pub fn safe_cause(e: &EngineError) -> Option<String> {
         EngineError::SetupFailed { .. } => Some(e.to_string()),
         // 스텝 이름·id·줄 번호 + 적힌 규칙의 사유 — 서버 값·렌더한 값은 없다.
         EngineError::BodyCheckInvalid(_) => Some(e.to_string()),
+        // 고정 글이다.
+        EngineError::RequestMixMismatch => Some(e.to_string()),
         // Name + target type only — never the resolved value. `value` is the
         // post-render, fully-resolved secret this function exists to drop
         // (see executor.rs::render_json_value).
@@ -127,6 +132,7 @@ pub fn log_safe_text(e: &EngineError) -> String {
         EngineError::CastFailed { .. } => "cast_failed".to_string(),
         EngineError::SetupFailed { .. } => "setup_failed".to_string(),
         EngineError::BodyCheckInvalid(_) => "body_check_invalid".to_string(),
+        EngineError::RequestMixMismatch => "request_mix_mismatch".to_string(),
     }
 }
 
