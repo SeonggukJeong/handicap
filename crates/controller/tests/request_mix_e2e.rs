@@ -230,8 +230,13 @@ async fn assert_run_sends_the_plan(profile: Value, think: &str, workers: usize) 
         .map(|s| (u(&s["start_seconds"]), u(&s["end_seconds"])))
         .collect();
     assert_eq!(ends, [(0, 2), (2, 4)]);
-    let want_rows = [(90, [60.0, 30.0]), (30, [20.0, 10.0]), (15, [10.0, 5.0])];
-    for (i, (row, (n, by_segment))) in rows.iter().zip(want_rows).enumerate() {
+    // 구간 목표는 그 구간에 든 초들의 넓이다. 초는 시작 `lead`초 뒤부터 1초씩이고, 초당 값은
+    // 0–2초 일정, 2–4초 일직선으로 0이 된다.
+    let lead = (-mix["started_at_ms"].as_i64().unwrap()).rem_euclid(1_000) as f64 / 1_000.0;
+    let want_rows = [(90, 30.0), (30, 10.0), (15, 5.0)];
+    for (i, (row, (n, rate))) in rows.iter().zip(want_rows).enumerate() {
+        let moved = rate * (lead - lead * lead / 4.0);
+        let by_segment = [2.0 * rate + moved, rate - moved];
         close(&row["target"], n as f64);
         close(&row["planned"], n as f64);
         assert_eq!((u(&row["started"]), u(&row["sent"])), (n, n), "{row}");

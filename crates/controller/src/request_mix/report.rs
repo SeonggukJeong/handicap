@@ -59,6 +59,7 @@ pub struct MixSecond {
 }
 
 /// `from`·`to` = 시점 번호. 첫 시점 앞은 `from` 없음, 시점이 하나면 `to` 없음.
+/// 구간의 목표와 보낸 수는 같은 초들(구간 안에서 시작한 초)을 센다.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MixSegment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,6 +75,7 @@ pub struct MixSegment {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MixSegmentRow {
+    /// `sent`가 세는 초들의 목표. 시점 사이의 넓이와 1초 미만만큼 어긋난 범위다.
     pub target: f64,
     pub planned: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -156,6 +158,8 @@ pub fn build(snapshot: &Snapshot, input: &MixInput<'_>) -> MixReport {
             out
         })
         .collect();
+    // 줄의 값은 위에서 시점의 넓이로 이미 정했다. 여기서는 구간 값만 옮긴다.
+    cover_held_seconds(&mut segments, snapshot, clock.lead_seconds());
 
     MixReport {
         flows: snapshot.flows.clone(),
@@ -213,6 +217,52 @@ fn empty_segments(snapshot: &Snapshot) -> Vec<MixSegment> {
         .collect()
 }
 
+/// 구간의 목표·나갈 횟수를 시점 사이의 넓이에서 그 구간에 든 초들의 넓이로 옮긴다. 초는 시작
+/// `lead`초(1초 미만) 뒤부터 1초씩이라, 경계마다 뒤 구간의 앞머리가 앞 구간에 든다.
+fn cover_held_seconds(segments: &mut [MixSegment], snapshot: &Snapshot, lead: f64) {
+    // 구간 앞 `lead`초의 (목표, 나갈 횟수).
+    let head = |segment: &MixSegment, row: usize| -> (f64, f64) {
+        let from = segment.from.or(segment.to);
+        let to = segment.to.or(segment.from);
+        let length = f64::from(segment.end_seconds - segment.start_seconds);
+        let area = |pick: fn(&SnapshotPoint) -> &[f64]| {
+            let value = |i: Option<u32>| {
+                i.and_then(|i| snapshot.points.get(i as usize))
+                    .and_then(|p| pick(p).get(row))
+                    .copied()
+                    .unwrap_or(0.0)
+            };
+            let (a, b) = (value(from), value(to));
+            lead * (a + (b - a) * lead / (2.0 * length))
+        };
+        (area(|p| &p.targets), area(|p| &p.actual))
+    };
+    let repeat = f64::from(snapshot.repeat);
+    let last = segments.len().saturating_sub(1);
+    for row in 0..snapshot.rows.len() {
+        let Some(first) = segments.first().map(|s| head(s, row)) else {
+            return;
+        };
+        let mut own = first;
+        for s in 0..segments.len() {
+            let next = segments.get(s + 1).map_or(first, |n| head(n, row));
+            let cell = &mut segments[s].rows[row];
+            cell.target += repeat * (next.0 - own.0);
+            cell.planned += repeat * (next.1 - own.1);
+            // 첫 구간은 시작보다 앞선 초를 품고, run 끝 뒤에는 도착이 없다.
+            if s == 0 {
+                cell.target += first.0;
+                cell.planned += first.1;
+            }
+            if s == last {
+                cell.target -= first.0;
+                cell.planned -= first.1;
+            }
+            own = next;
+        }
+    }
+}
+
 /// 초가 어느 구간에서 시작했는지.
 struct Clock {
     started_at_ms: i64,
@@ -223,6 +273,13 @@ struct Clock {
 }
 
 impl Clock {
+    /// 시작에서 그 뒤 첫 초의 시작까지(초, 1 미만). 시작 시각을 모르면 0.
+    fn lead_seconds(&self) -> f64 {
+        // 부호를 바꾸기 전에 나머지를 내야 `i64::MIN`에서 넘치지 않는다.
+        let ms = (1_000 - self.started_at_ms.rem_euclid(1_000)) % 1_000;
+        ms as f64 / 1_000.0
+    }
+
     /// 시작보다 앞선 초는 첫 구간, run 끝 뒤는 마지막 구간.
     fn segment(&self, ts_second: i64) -> usize {
         let last = self.ends_ms.len().saturating_sub(1);
@@ -565,14 +622,198 @@ mod tests {
             .map(|s| (s.from, s.to, s.start_seconds, s.end_seconds))
             .collect();
         assert_eq!(ends, [(None, Some(0), 0, 2), (Some(0), Some(1), 2, 6)]);
-        let targets: Vec<Vec<f64>> = got
-            .segments
-            .iter()
-            .map(|s| s.rows.iter().map(|r| r.target).collect())
-            .collect();
-        assert_eq!(targets, [[40.0, 80.0, 16.0], [160.0, 240.0, 48.0]]);
+        // 정각에 시작하면 구간 목표는 시점의 넓이 그대로다.
+        let on_the_second = build(
+            &snapshot(),
+            &MixInput {
+                windows: &[],
+                flow_starts: &FLOW_STARTS,
+                launched: &[],
+                started_at_ms: Some(100_000),
+                sample: sample(Sample::Passed, true),
+            },
+        );
+        assert_segment_targets(&on_the_second, &[[40.0, 80.0, 16.0], [160.0, 240.0, 48.0]]);
+        // 0.6초 뒤부터 센 초들의 넓이.
+        assert_segment_targets(&got, &[[47.8, 93.8, 18.76], [152.2, 226.2, 45.24]]);
         assert_eq!(got.started_at_ms, Some(STARTED_AT));
         assert_eq!(got.points, snapshot().points);
+    }
+
+    fn assert_segment_targets<const N: usize>(got: &MixReport, want: &[[f64; N]]) {
+        assert_eq!(got.segments.len(), want.len());
+        for (s, (segment, want)) in got.segments.iter().zip(want).enumerate() {
+            assert_eq!(segment.rows.len(), N);
+            for (i, (row, want)) in segment.rows.iter().zip(want).enumerate() {
+                assert!(
+                    (row.target - want).abs() <= 1e-9 * want,
+                    "segment {s} row {i}: {} != {want}",
+                    row.target
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn segment_targets_match_the_live_run() {
+        let values = [(0, 5.0), (27, 20.0), (48, 150.0), (54, 300.0), (60, 0.0)];
+        let snapshot = Snapshot {
+            flows: vec![None],
+            rows: vec![step_row(&["a"])],
+            points: values
+                .iter()
+                .map(|&(at, v)| point(at, &[v], &[v]))
+                .collect(),
+            length_seconds: 60,
+            repeat: 1,
+            counts: vec![vec![1]],
+        };
+        // 초는 시작 0.51초 뒤부터 1초씩이다.
+        let got = build(
+            &snapshot,
+            &MixInput {
+                windows: &[],
+                flow_starts: &[0],
+                launched: &[],
+                started_at_ms: Some(100_490),
+                sample: sample(Sample::Passed, true),
+            },
+        );
+        assert_segment_targets(
+            &got,
+            &[
+                [4_879_071.0 / 14_000.0],
+                [51_904_893.0 / 28_000.0],
+                [1_133_397.0 / 800.0],
+                [301_401.0 / 400.0],
+            ],
+        );
+        assert_eq!(got.rows[0].target, 4_372.5);
+    }
+
+    /// 비교하는 쪽은 초마다 `Clock`으로 구간을 고르고 그 초 동안의 초당 값을 직접 적분해 더한다.
+    #[test]
+    fn segment_targets_cover_the_seconds_they_hold() {
+        // 한 번 안의 `x`초에서의 초당 값.
+        fn rate(points: &[(u32, Vec<f64>)], row: usize, x: f64) -> f64 {
+            if x <= f64::from(points[0].0) {
+                return points[0].1[row];
+            }
+            for pair in points.windows(2) {
+                let (start, end) = (f64::from(pair[0].0), f64::from(pair[1].0));
+                if x <= end {
+                    let (a, b) = (pair[0].1[row], pair[1].1[row]);
+                    return a + (b - a) * (x - start) / (end - start);
+                }
+            }
+            points[points.len() - 1].1[row]
+        }
+
+        let mut state = 11u64;
+        let mut below = move |n: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % n
+        };
+        for case in 0..200 {
+            let n_rows = 1 + below(3) as usize;
+            let n_points = 1 + below(5) as usize;
+            let mut at = if n_points == 1 { 0 } else { below(4) as u32 };
+            let mut targets = Vec::new();
+            let mut actual = Vec::new();
+            for i in 0..n_points {
+                if i > 0 {
+                    at += 1 + below(7) as u32;
+                }
+                for list in [&mut targets, &mut actual] {
+                    let values: Vec<f64> =
+                        (0..n_rows).map(|_| below(5_000) as f64 / 97.0).collect();
+                    list.push((at, values));
+                }
+            }
+            let length_seconds = if n_points == 1 {
+                1 + below(20) as u32
+            } else {
+                at
+            };
+            let repeat = 1 + below(4) as u32;
+            let started_at_ms = if case % 10 == 0 {
+                99_000
+            } else {
+                99_000 + below(4_000) as i64
+            };
+            let snapshot = Snapshot {
+                flows: vec![None],
+                rows: (0..n_rows).map(|i| step_row(&[&format!("s{i}")])).collect(),
+                points: targets
+                    .iter()
+                    .zip(&actual)
+                    .map(|((at, t), (_, a))| point(*at, t, a))
+                    .collect(),
+                length_seconds,
+                repeat,
+                counts: vec![vec![1]; n_rows],
+            };
+            let got = build(
+                &snapshot,
+                &MixInput {
+                    windows: &[],
+                    flow_starts: &[0],
+                    launched: &[],
+                    started_at_ms: Some(started_at_ms),
+                    sample: sample(Sample::Passed, true),
+                },
+            );
+            let length = f64::from(length_seconds);
+            let total = length_seconds * repeat;
+            let clock = Clock {
+                started_at_ms,
+                length_ms: i64::from(length_seconds) * 1_000,
+                repeat: i64::from(repeat),
+                ends_ms: got
+                    .segments
+                    .iter()
+                    .map(|s| i64::from(s.end_seconds) * 1_000)
+                    .collect(),
+            };
+            let mut want = vec![vec![(0.0, 0.0); n_rows]; got.segments.len()];
+            let first = started_at_ms / 1_000 - 1;
+            for ts in first..=first + i64::from(total) + 3 {
+                let begin = (ts * 1_000 - started_at_ms) as f64 / 1_000.0;
+                // 시작 전과 run 끝 뒤에는 도착이 없다.
+                let lo = begin.max(0.0);
+                let hi = (begin + 1.0).min(f64::from(total));
+                if hi <= lo {
+                    continue;
+                }
+                // 시점과 반복 경계는 정수 초라 한 초에 많아야 하나다. 나눈 조각 안은 일직선이다.
+                let cut = lo.floor() + 1.0;
+                let pieces = if cut < hi {
+                    vec![(lo, cut), (cut, hi)]
+                } else {
+                    vec![(lo, hi)]
+                };
+                let segment = &mut want[clock.segment(ts)];
+                for (from, to) in pieces {
+                    let x = ((from + to) / 2.0) % length;
+                    for (row, cell) in segment.iter_mut().enumerate() {
+                        cell.0 += rate(&targets, row, x) * (to - from);
+                        cell.1 += rate(&actual, row, x) * (to - from);
+                    }
+                }
+            }
+            for (s, (segment, want)) in got.segments.iter().zip(&want).enumerate() {
+                for (i, (row, want)) in segment.rows.iter().zip(want).enumerate() {
+                    for (got, want) in [(row.target, want.0), (row.planned, want.1)] {
+                        assert!(
+                            (got - want).abs() <= (1e-9 * want.abs()).max(1e-6),
+                            "case {case} segment {s} row {i}: {got} != {want}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
