@@ -21,6 +21,7 @@ pub mod live_edge;
 pub mod monitor;
 pub mod percentile_name;
 pub mod report;
+pub mod request_mix;
 pub mod sample;
 pub mod schedule;
 pub mod settings;

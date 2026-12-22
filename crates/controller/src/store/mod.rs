@@ -112,6 +112,7 @@ pub async fn connect(db_url: &str) -> anyhow::Result<Db> {
     ensure_run_workers_clock_applied(&pool).await?; // migration 0035 (Rust-guarded; see fn)
     ensure_run_metrics_failure_kinds(&pool).await?; // migration 0036 (Rust-guarded; see fn)
     ensure_failure_fields(&pool).await?; // migration 0037 (Rust-guarded; see fn)
+    ensure_runs_request_mix_snapshot(&pool).await?; // migration 0038 (Rust-guarded; see fn)
     Ok(pool)
 }
 
@@ -188,6 +189,23 @@ async fn ensure_failure_fields(db: &Db) -> anyhow::Result<()> {
     )
     .execute(db)
     .await?;
+    Ok(())
+}
+
+/// migration 0038 (Rust-guarded): runs.request_mix_snapshot (nullable TEXT). run을 만들 때 고정한
+/// 요청별 목표의 계산 결과. NULL = 그 방식이 아닌 run·옛 run.
+/// ADD COLUMN은 SQLite에서 멱등이 아니므로 pragma로 가드.
+async fn ensure_runs_request_mix_snapshot(db: &Db) -> anyhow::Result<()> {
+    let has: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'request_mix_snapshot'",
+    )
+    .fetch_one(db)
+    .await?;
+    if has == 0 {
+        sqlx::query("ALTER TABLE runs ADD COLUMN request_mix_snapshot TEXT")
+            .execute(db)
+            .await?;
+    }
     Ok(())
 }
 
@@ -1218,5 +1236,50 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(w, None, "옛 창 행은 NULL");
+    }
+
+    #[tokio::test]
+    async fn ensure_request_mix_snapshot_is_idempotent_and_null_for_old_rows() {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query(MIGRATION_SQL_0001)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO scenarios(id,name,yaml,created_at,updated_at,version) VALUES('S1','n','y',1,1,1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runs(id,scenario_id,scenario_yaml,profile_json,env_json,status,created_at) \
+             VALUES('R1','S1','y','{}','{}','completed',1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        ensure_runs_request_mix_snapshot(&pool).await.unwrap();
+        ensure_runs_request_mix_snapshot(&pool).await.unwrap();
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'request_mix_snapshot'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 1);
+        let v: Option<String> =
+            sqlx::query_scalar("SELECT request_mix_snapshot FROM runs WHERE id='R1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(v, None, "옛 줄은 NULL");
     }
 }

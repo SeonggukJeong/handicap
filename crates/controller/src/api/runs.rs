@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use handicap_engine::request_mix::{MAX_TOTAL_SLOTS, MixPlan};
 use handicap_engine::{Scenario, Step, ThinkTime};
 use handicap_proto::v1 as pb;
 use serde::{Deserialize, Serialize};
@@ -311,6 +312,53 @@ fn fanout_worker_count(profile: &Profile, capacity: u32) -> u32 {
     }
 }
 
+/// 검사를 지난 run의 재료 — `spawn_run`이 다시 읽거나 계산하지 않고 그대로 쓴다.
+pub(crate) struct ValidatedRun {
+    /// `validate_run_config_with`가 돌려준 dataset meta(`profile.data_bindings()`와 같은 순서).
+    pub(crate) metas: Vec<datasets::DatasetMeta>,
+    /// `request_mix::validate`의 계산 결과. `request_mix`가 없는 run은 `None`.
+    pub(crate) mix: Option<Arc<MixPlan>>,
+}
+
+/// `request_mix`와 함께 쓸 수 없는 칸 가운데 순서상 처음 것.
+fn request_mix_conflict(p: &Profile) -> Option<&'static str> {
+    [
+        ("stair", p.stair.is_some()),
+        ("steady", p.steady.is_some()),
+        ("vu_stages", p.vu_stages.is_some()),
+        ("stages", p.stages.is_some()),
+        ("target_rps", p.target_rps.is_some()),
+        ("vus", p.vus > 0),
+        ("duration_seconds", p.duration_seconds > 0),
+        ("ramp_up_seconds", p.ramp_up_seconds > 0),
+        ("think_time", p.think_time.is_some()),
+    ]
+    .into_iter()
+    .find_map(|(name, used)| used.then_some(name))
+}
+
+fn check_slot_range(max_in_flight: u32) -> Result<(), ApiError> {
+    if max_in_flight == 0 || u64::from(max_in_flight) > MAX_TOTAL_SLOTS {
+        return Err(ApiError::BadRequest(
+            "max_in_flight must be between 1 and 10000".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// #3 워커당 ≥1 슬롯 (0-슬롯 워커는 자기 도착 전부 drop).
+fn check_worker_slots(profile: &Profile) -> Result<(), ApiError> {
+    if let Some(w) = profile.worker_count
+        && w > 1
+        && profile.max_in_flight.unwrap_or(0) < w
+    {
+        return Err(ApiError::BadRequest(format!(
+            "worker_count={w}이면 max_in_flight >= {w} 필요 (워커당 ≥1 슬롯)"
+        )));
+    }
+    Ok(())
+}
+
 /// Validate a run/preset config against the live datasets (spec §6). Returns one
 /// validated dataset meta per binding, in `profile.data_bindings()` order (so the
 /// caller resolves each binding from its meta without a second `get_meta` —
@@ -378,7 +426,22 @@ pub(crate) async fn validate_run_config_with(
     }
     // ── closed-loop VU curve (spec §3.2 ①–⑧): open-loop 분기보다 먼저 — curve
     //    규칙이 open-loop 필드 배제를 포함하므로 에러 메시지의 권위가 여기다 ──
-    if profile.is_vu_curve() {
+    if profile.request_mix.is_some() {
+        if let Some(field) = request_mix_conflict(profile) {
+            return Err(ApiError::BadRequest(format!(
+                "요청별 목표(request_mix)에는 {field}을 함께 쓸 수 없습니다"
+            )));
+        }
+        match profile.max_in_flight {
+            None => {
+                return Err(ApiError::BadRequest(
+                    "요청별 목표(request_mix)는 max_in_flight가 필요합니다".into(),
+                ));
+            }
+            Some(m) => check_slot_range(m)?,
+        }
+        check_worker_slots(profile)?;
+    } else if profile.is_vu_curve() {
         if profile.target_rps.is_some() {
             return Err(ApiError::BadRequest(
                 "vu_stages와 target_rps는 함께 쓸 수 없습니다 (VU 곡선 vs RPS 지정 충돌)".into(),
@@ -434,12 +497,7 @@ pub(crate) async fn validate_run_config_with(
                     },
                 ));
             }
-            Some(m) if m == 0 || m > 10_000 => {
-                return Err(ApiError::BadRequest(
-                    "max_in_flight must be between 1 and 10000".into(),
-                ));
-            }
-            _ => {}
+            Some(m) => check_slot_range(m)?,
         }
         // knob conflicts shared by both open-loop sub-modes
         if profile.ramp_up_seconds > 0 {
@@ -508,15 +566,9 @@ pub(crate) async fn validate_run_config_with(
             ));
         }
         // #3·#4 멀티워커 fan-out 분할 가능성 (worker_count > 1):
+        check_worker_slots(profile)?;
         if let Some(w) = profile.worker_count {
             if w > 1 {
-                // #3 워커당 ≥1 슬롯 (0-슬롯 워커는 자기 도착 전부 drop)
-                let mif = profile.max_in_flight.unwrap_or(0);
-                if mif < w {
-                    return Err(ApiError::BadRequest(format!(
-                        "worker_count={w}이면 max_in_flight >= {w} 필요 (워커당 ≥1 슬롯)"
-                    )));
-                }
                 // #4 고정모드: 워커당 ≥1 rps (엔진 .max(1)이 0-share를 왜곡). 곡선모드 면제.
                 let is_curve = profile.stages.as_ref().is_some_and(|s| !s.is_empty());
                 if !is_curve {
@@ -961,25 +1013,36 @@ impl Reserved {
 /// 백그라운드(`spawn_prepare`)가 한다.
 /// 배정 만들기·풀 사전 실패·배정 실패·dispatch 실패(생성 실패)는 `fail_run_start` 하나를 지난다: 코디네이터 항목을
 /// 정리하고 활성 run만 failed로 마크한 뒤 Err, 행이 이미 aborted면 그 행을 Ok로 돌려준다. REST `create`(권위 게이트 통과 후 호출)와 스케줄러
-/// 루프(34b)가 공유한다. `validated_metas`는 `validate_run_config`가 돌려준
-/// 검증된 dataset meta(TOCTOU 회피 재사용) — `profile.data_bindings()`와 같은
-/// 순서. binding 없으면 빈 vec.
+/// 루프(34b)가 공유한다. `validated`는 부르는 쪽의 검사 결과(dataset meta — TOCTOU 회피
+/// 재사용, 요청별 목표 계산 결과).
 pub(crate) async fn spawn_run(
     state: &AppState,
     scenario: &scenarios::ScenarioRow,
     profile: &Profile,
-    validated_metas: Vec<datasets::DatasetMeta>,
+    validated: ValidatedRun,
     env: &std::collections::HashMap<String, String>,
     force: bool,
     label: Option<&str>,
 ) -> Result<runs::RunRow, ApiError> {
+    let ValidatedRun { metas, mix } = validated;
+    if profile.request_mix.is_some() != mix.is_some() {
+        return Err(ApiError::Internal(anyhow::anyhow!(
+            "request_mix 검사 결과가 설정과 맞지 않습니다"
+        )));
+    }
+    if mix.is_some() {
+        return Err(ApiError::BadRequest(
+            "요청별 목표는 아직 실행할 수 없습니다".into(),
+        ));
+    }
+    let mix = mix.as_deref();
     // L3/L4/L5: pool capacity precheck (before any DB insert → 409 leaves no run row, R3).
     // Covers closed-loop, open-loop (fixed+curve), AND closed-loop VU curve.
     // Empty pool (idle 0) is NOT a 409 — falls through to existing empty-pool 400 below.
     if state.coord.is_pool_mode() && !force {
         let cap = state
             .coord
-            .pool_achievable_capacity(profile.pool_worker_cap())
+            .pool_achievable_capacity(profile.pool_worker_cap(mix))
             .await;
         let demand = profile.concurrency_demand();
         if cap.idle > 0 && demand > cap.achievable {
@@ -1006,14 +1069,18 @@ pub(crate) async fn spawn_run(
     )
     .map(Arc::new);
     let snapshot_json = failure_fields.as_deref().map(|s| s.to_json());
-    let row = runs::insert_with_failure_fields(
+    let mix_json = mix.map(crate::request_mix::snapshot_json);
+    let row = runs::insert_run(
         &state.db,
-        &scenario.id,
-        &scenario.yaml,
-        profile,
-        &env_value,
-        label,
-        snapshot_json.as_deref(),
+        runs::NewRun {
+            scenario_id: &scenario.id,
+            scenario_yaml: &scenario.yaml,
+            profile,
+            env: &env_value,
+            label,
+            failure_fields_snapshot: snapshot_json.as_deref(),
+            request_mix_snapshot: mix_json.as_deref(),
+        },
     )
     .await?;
     let mut launch = match build_launch(
@@ -1021,7 +1088,8 @@ pub(crate) async fn spawn_run(
         &scenario.yaml,
         &parsed,
         profile,
-        validated_metas,
+        metas,
+        mix,
         env,
         &row.id,
         failure_fields,
@@ -1042,7 +1110,7 @@ pub(crate) async fn spawn_run(
     if launch.setup.is_none() {
         start_jennifer(state, &row.id, profile);
     }
-    let reserved = match reserve_workers(state, &row.id, profile, &launch, force).await {
+    let reserved = match reserve_workers(state, &row.id, profile, mix, &launch, force).await {
         Ok(r) => r,
         Err((msg, err)) => {
             return fail_run_start(
@@ -1483,6 +1551,7 @@ fn build_launch(
     parsed: &Scenario,
     profile: &Profile,
     metas: Vec<datasets::DatasetMeta>,
+    mix: Option<&MixPlan>,
     env: &std::collections::HashMap<String, String>,
     run_id: &str,
     failure_fields: Option<Arc<crate::failure_fields::FailureFieldsSnapshot>>,
@@ -1510,7 +1579,7 @@ fn build_launch(
     // Resolve each binding for the workers (spec §4/§7): proto policy, a
     // deterministic seed folded from the run id, and the sliced row count.
     // Reuses the metas validate_run_config already fetched — no second DB call.
-    // `data_bindings()` and `validated_metas` are in lockstep order (the accessor
+    // `data_bindings()` and `metas` are in lockstep order (the accessor
     // is the single source of order — validate iterated it identically), so the
     // zip aligns each binding with its own meta.
     let seed = fold_seed(run_id);
@@ -1584,7 +1653,7 @@ fn build_launch(
         std::time::Duration::from_secs(state.settings.run_backstop_grace_seconds());
     // N = 곡선을 나눠 갖는 워커 수의 상한 (풀: 예약 ≤ pool_worker_cap, 비-풀: fan-out N).
     let n = if state.coord.is_pool_mode() {
-        profile.pool_worker_cap()
+        profile.pool_worker_cap(mix)
     } else {
         fanout_worker_count(profile, state.settings.worker_capacity_vus())
     };
@@ -1644,6 +1713,7 @@ async fn reserve_workers(
     state: &AppState,
     run_id: &str,
     profile: &Profile,
+    mix: Option<&MixPlan>,
     launch: &Launch,
     force: bool,
 ) -> Result<Reserved, (String, ApiError)> {
@@ -1657,7 +1727,7 @@ async fn reserve_workers(
             .coord
             .reserve_idle_pool_capacity(
                 run_id,
-                profile.pool_worker_cap(),
+                profile.pool_worker_cap(mix),
                 profile.concurrency_demand(),
             )
             .await
@@ -1836,6 +1906,10 @@ pub async fn create(
     .map_err(ApiError::BadRequest)?;
     let validated_meta = validate_run_config_with(&state, &body.profile, &setup).await?;
     validate_step_criteria_targets(&body.profile, &scenario.yaml).map_err(ApiError::BadRequest)?;
+    let validated = ValidatedRun {
+        metas: validated_meta,
+        mix: crate::request_mix::validate(&body.profile, &scenario.yaml).await?,
+    };
     let label = normalize_label(body.label).map_err(ApiError::BadRequest)?;
 
     // 클라이언트가 끊으면 이 핸들러는 버려진다 — 따로 띄운 태스크라 run 시작은 끝까지 간다.
@@ -1844,7 +1918,7 @@ pub async fn create(
             &state,
             &scenario,
             &body.profile,
-            validated_meta,
+            validated,
             &body.env,
             q.force,
             label.as_deref(),
@@ -3151,6 +3225,7 @@ mod tests {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         }
     }
 
@@ -3441,6 +3516,7 @@ steps:
                 jennifer: None,
                 latency_basis: None,
                 setup_share: None,
+                request_mix: None,
             }
         }
         let mk = |target: &str| {
@@ -3536,6 +3612,7 @@ steps:
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         };
         let err = validate_run_config(&state, &p).await.unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(_)), "0 must be rejected");
@@ -3593,6 +3670,7 @@ steps:
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         }
     }
 
@@ -3653,6 +3731,7 @@ steps:
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         }
     }
 
@@ -4445,6 +4524,7 @@ steps:
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         }
     }
 
@@ -4846,7 +4926,10 @@ steps:
             state,
             scenario,
             &plain_profile(vus),
-            vec![],
+            ValidatedRun {
+                metas: vec![],
+                mix: None,
+            },
             &std::collections::HashMap::new(),
             force,
             None,
@@ -4875,7 +4958,10 @@ steps:
             &state,
             &scenario,
             &jennifer_profile(),
-            vec![],
+            ValidatedRun {
+                metas: vec![],
+                mix: None,
+            },
             &std::collections::HashMap::new(),
             false,
             None,
@@ -5072,14 +5158,17 @@ steps:
             state,
             scenario,
             &unique_profile("ds".into(), vus),
-            vec![crate::store::datasets::DatasetMeta {
-                id: "ds".into(),
-                name: "d".into(),
-                columns: vec![],
-                row_count: rows,
-                byte_size: 0,
-                created_at: 0,
-            }],
+            ValidatedRun {
+                metas: vec![crate::store::datasets::DatasetMeta {
+                    id: "ds".into(),
+                    name: "d".into(),
+                    columns: vec![],
+                    row_count: rows,
+                    byte_size: 0,
+                    created_at: 0,
+                }],
+                mix: None,
+            },
             &std::collections::HashMap::new(),
             force,
             None,
@@ -5710,7 +5799,7 @@ steps:
                 state,
                 scenario,
                 profile,
-                metas,
+                ValidatedRun { metas, mix: None },
                 &HashMap::new(),
                 false,
                 None,
@@ -6596,6 +6685,7 @@ steps:
             &parsed,
             &profile,
             vec![],
+            None,
             &std::collections::HashMap::new(),
             "01HX00000000000000000000RR",
             None,
@@ -6621,6 +6711,7 @@ steps:
             &parsed,
             &plain_profile(2),
             vec![],
+            None,
             &std::collections::HashMap::new(),
             "01HX00000000000000000000RR",
             Some(snap.clone()),
@@ -6638,6 +6729,7 @@ steps:
             &parsed,
             &plain_profile(2),
             vec![],
+            None,
             &std::collections::HashMap::new(),
             "01HX00000000000000000000RR",
             None,
@@ -6660,7 +6752,10 @@ steps:
                 &state,
                 &scenario,
                 &plain_profile(1),
-                vec![],
+                ValidatedRun {
+                    metas: vec![],
+                    mix: None,
+                },
                 &std::collections::HashMap::new(),
                 false,
                 None,
@@ -6845,6 +6940,7 @@ steps:
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         }
     }
 

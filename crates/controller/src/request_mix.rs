@@ -1,0 +1,179 @@
+//! 요청별 목표(run 설정 `request_mix`, ADR-0073)의 컨트롤러 쪽: 저장 전 검사와 run에 고정하는
+//! 계산 결과 스냅샷. 계산은 `handicap_engine::request_mix::plan` 한 곳이다.
+
+use std::sync::Arc;
+
+use handicap_engine::Scenario;
+use handicap_engine::request_mix::{MixPlan, PlanRow, plan};
+use serde::{Deserialize, Serialize};
+
+use crate::error::ApiError;
+use crate::store::runs::Profile;
+
+/// `request_mix`가 있으면 시나리오와 맞춰 계산한다(없으면 `None`). 계산은 요청 하나에 한 번이라
+/// 부르는 쪽이 결과를 그대로 넘겨 쓴다.
+pub async fn validate(profile: &Profile, yaml: &str) -> Result<Option<Arc<MixPlan>>, ApiError> {
+    let Some(mix) = profile.request_mix.clone() else {
+        return Ok(None);
+    };
+    let yaml = yaml.to_owned();
+    let planned = tokio::task::spawn_blocking(move || {
+        let scenario =
+            Scenario::from_yaml(&yaml).map_err(|e| format!("시나리오 파싱 실패: {e}"))?;
+        plan(&scenario, &mix)
+    })
+    .await
+    .map_err(|_| ApiError::Internal(anyhow::anyhow!("요청별 목표 계산이 끝나지 못했습니다")))?;
+    planned
+        .map(|p| Some(Arc::new(p)))
+        .map_err(ApiError::BadRequest)
+}
+
+/// `runs.request_mix_snapshot`의 모양 — 리포트가 이것만 읽는다(계산법이 바뀌어도 옛 run은 그대로).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// 시나리오의 흐름 순서. 흐름 나누기가 없으면 `[null]`.
+    pub flows: Vec<Option<String>>,
+    pub rows: Vec<SnapshotRow>,
+    pub points: Vec<SnapshotPoint>,
+    /// 한 번의 길이.
+    pub length_seconds: u32,
+    pub repeat: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SnapshotRow {
+    Steps(Vec<SnapshotStep>),
+    /// 흐름 번호.
+    Flow(usize),
+    Start(bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotStep {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotPoint {
+    pub name: String,
+    pub at_seconds: u32,
+    /// 줄마다 적은 초당 횟수.
+    pub targets: Vec<f64>,
+    /// 줄마다 나갈 초당 횟수.
+    pub actual: Vec<f64>,
+    /// 흐름마다 초당 시작 횟수.
+    pub starts: Vec<f64>,
+}
+
+impl Snapshot {
+    pub fn parse(json: &str) -> Option<Self> {
+        serde_json::from_str(json).ok()
+    }
+}
+
+impl From<&MixPlan> for Snapshot {
+    fn from(plan: &MixPlan) -> Self {
+        let rows = plan
+            .rows
+            .iter()
+            .map(|row| match row {
+                PlanRow::Steps(steps) => SnapshotRow::Steps(
+                    steps
+                        .iter()
+                        .map(|s| SnapshotStep {
+                            id: s.id.clone(),
+                            name: s.name.clone(),
+                        })
+                        .collect(),
+                ),
+                PlanRow::Flow(f) => SnapshotRow::Flow(*f),
+                PlanRow::Start => SnapshotRow::Start(true),
+            })
+            .collect();
+        let points = plan
+            .points
+            .iter()
+            .map(|p| SnapshotPoint {
+                name: p.name.clone(),
+                at_seconds: p.at_seconds,
+                targets: p.targets.clone(),
+                actual: p.actual.clone(),
+                starts: p.starts.clone(),
+            })
+            .collect();
+        Snapshot {
+            flows: plan.flows.clone(),
+            rows,
+            points,
+            length_seconds: plan.length_seconds,
+            repeat: plan.repeat,
+        }
+    }
+}
+
+pub fn snapshot_json(plan: &MixPlan) -> String {
+    serde_json::to_string(&Snapshot::from(plan)).expect("serialize request mix snapshot")
+}
+
+#[cfg(test)]
+mod tests {
+    use handicap_engine::request_mix::{PlanStep, PointPlan};
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn snapshot_shape_and_round_trip() {
+        let plan = MixPlan {
+            flows: vec![Some("구매".into()), None],
+            rows: vec![
+                PlanRow::Steps(vec![PlanStep {
+                    id: "b".into(),
+                    name: "구매하기".into(),
+                }]),
+                PlanRow::Flow(1),
+                PlanRow::Start,
+            ],
+            points: vec![PointPlan {
+                name: "마감".into(),
+                at_seconds: 0,
+                targets: vec![2.0, 1.0, 0.5],
+                actual: vec![2.0, 1.0, 0.5],
+                starts: vec![2.0, 1.0],
+                problem: None,
+            }],
+            segments: vec![],
+            length_seconds: 10,
+            repeat: 2,
+            peak_starts: 3.0,
+            total_seconds: 20,
+            first_arrival_seconds: 1,
+        };
+        let text = snapshot_json(&plan);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            json!({
+                "flows": ["구매", null],
+                "rows": [
+                    { "steps": [{ "id": "b", "name": "구매하기" }] },
+                    { "flow": 1 },
+                    { "start": true }
+                ],
+                "points": [{
+                    "name": "마감",
+                    "at_seconds": 0,
+                    "targets": [2.0, 1.0, 0.5],
+                    "actual": [2.0, 1.0, 0.5],
+                    "starts": [2.0, 1.0]
+                }],
+                "length_seconds": 10,
+                "repeat": 2
+            })
+        );
+        assert_eq!(Snapshot::parse(&text), Some(Snapshot::from(&plan)));
+        assert_eq!(Snapshot::parse("{"), None);
+    }
+}

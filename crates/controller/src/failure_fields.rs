@@ -981,14 +981,17 @@ mod report_tests {
         let profile: crate::store::runs::Profile =
             serde_json::from_value(serde_json::json!({"vus": 1, "duration_seconds": 10})).unwrap();
         let json = snapshot.map(FailureFieldsSnapshot::to_json);
-        let run = crate::store::runs::insert_with_failure_fields(
+        let run = crate::store::runs::insert_run(
             &db,
-            "S-ff",
-            yaml,
-            &profile,
-            &serde_json::json!({}),
-            None,
-            json.as_deref(),
+            crate::store::runs::NewRun {
+                scenario_id: "S-ff",
+                scenario_yaml: yaml,
+                profile: &profile,
+                env: &serde_json::json!({}),
+                label: None,
+                failure_fields_snapshot: json.as_deref(),
+                request_mix_snapshot: None,
+            },
         )
         .await
         .unwrap();

@@ -121,6 +121,7 @@ mod tests {
             jennifer: None,
             latency_basis: Some("body".into()),
             setup_share: Some("once".into()),
+            request_mix: None,
         }
     }
 
@@ -257,6 +258,7 @@ mod tests {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         };
         let expected = pb::Profile {
             vus: 0,

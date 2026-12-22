@@ -195,6 +195,10 @@ async fn gate(
     crate::api::runs::validate_run_config_with(state, &body.profile, &setup).await?;
     crate::api::runs::validate_step_criteria_targets(&body.profile, &scenario.yaml)
         .map_err(ApiError::BadRequest)?;
+    // 켜기/끄기는 예약 전체를 PUT한다 — 꺼진 예약은 검사하지 않아야 시나리오와 어긋난 예약도 끌 수 있다.
+    if body.enabled {
+        crate::request_mix::validate(&body.profile, &scenario.yaml).await?;
+    }
     let trigger = body.trigger.to_trigger()?;
     let now = now_ms();
     validate_trigger(&trigger, now).map_err(ApiError::BadRequest)?;

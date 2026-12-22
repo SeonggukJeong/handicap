@@ -135,14 +135,17 @@ async fn seed(
         serde_json::json!({"vus": 1, "ramp_up_seconds": 0, "duration_seconds": secs}),
     )
     .unwrap();
-    let run = handicap_controller::store::runs::insert_with_failure_fields(
+    let run = handicap_controller::store::runs::insert_run(
         &db,
-        "S1",
-        yaml,
-        &profile,
-        &serde_json::json!({}),
-        None,
-        snapshot.as_deref(),
+        handicap_controller::store::runs::NewRun {
+            scenario_id: "S1",
+            scenario_yaml: yaml,
+            profile: &profile,
+            env: &serde_json::json!({}),
+            label: None,
+            failure_fields_snapshot: snapshot.as_deref(),
+            request_mix_snapshot: None,
+        },
     )
     .await
     .unwrap();

@@ -136,6 +136,7 @@ fn run_row() -> RunRow {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         },
         env: serde_json::Value::Object(serde_json::Map::new()),
         status: RunStatus::Completed,
@@ -150,6 +151,7 @@ fn run_row() -> RunRow {
         status_rule: STATUS_RULE_LEGACY,
         latency_rule: LATENCY_RULE_LEGACY,
         failure_fields_snapshot: None,
+        request_mix_snapshot: None,
     }
 }
 

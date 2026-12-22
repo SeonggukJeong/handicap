@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::api::runs::{spawn_run, validate_run_config_with, validate_step_criteria_targets};
+use crate::api::runs::{
+    ValidatedRun, spawn_run, validate_run_config_with, validate_step_criteria_targets,
+};
 use crate::app::AppState;
 use crate::schedule::trigger::{Trigger, next_fire_after};
 use crate::store::{now_ms, runs, scenarios, schedules};
@@ -228,6 +230,26 @@ pub(crate) async fn process_due_schedules(state: &AppState, now_ms: i64) -> Tick
             summary.errored += 1;
             continue;
         }
+        let mix = match crate::request_mix::validate(&profile, &scenario.yaml).await {
+            Ok(m) => m,
+            Err(e) => {
+                let d = format!("검증 실패: {e}");
+                record(
+                    state,
+                    &sched.id,
+                    "error",
+                    None,
+                    None,
+                    Some(&d),
+                    adv_next,
+                    adv_enabled,
+                    now_ms,
+                )
+                .await;
+                summary.errored += 1;
+                continue;
+            }
+        };
         let env: HashMap<String, String> = sched
             .env
             .iter()
@@ -238,7 +260,10 @@ pub(crate) async fn process_due_schedules(state: &AppState, now_ms: i64) -> Tick
             state,
             &scenario,
             &profile,
-            validated_meta,
+            ValidatedRun {
+                metas: validated_meta,
+                mix,
+            },
             &env,
             false,
             Some(&label),
@@ -370,6 +395,7 @@ mod tests {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         }
     }
 
@@ -426,6 +452,50 @@ mod tests {
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].kind, "fired");
         assert_eq!(evs[0].run_id.as_deref(), Some(run_id.as_str()));
+    }
+
+    #[tokio::test]
+    async fn schedule_fire_records_request_mix_mismatch() {
+        let state = test_state().await;
+        // 저장 뒤 시나리오가 바뀐 상황: 목표를 적은 스텝이 `if` 안으로 옮겨졌다.
+        let yaml = "version: 1\nname: s\nsteps:\n  - id: branch\n    name: 분기\n    type: if\n    cond: { left: \"a\", op: eq, right: \"a\" }\n    then:\n      - id: b\n        name: 구매하기\n        type: http\n        request: { method: POST, url: \"http://x/buy\" }\n";
+        let sc = handicap_engine::Scenario::from_yaml(yaml).unwrap();
+        let sid = store::scenarios::insert(&state.db, &sc, yaml)
+            .await
+            .unwrap()
+            .id;
+        let mut p = profile();
+        p.vus = 0;
+        p.duration_seconds = 0;
+        p.max_in_flight = Some(3);
+        p.request_mix = Some(
+            serde_json::from_value(serde_json::json!({
+                "entry": "rate",
+                "rows": [{ "steps": [{ "id": "b", "url": "POST http://x/buy" }] }],
+                "points": [{ "name": "", "at_seconds": 0, "values": [1.0] }],
+                "repeat": 1,
+                "length_seconds": 10
+            }))
+            .unwrap(),
+        );
+        let t = Trigger::Cron {
+            expr: "* * * * *".into(),
+        };
+        let id = insert_sched(&state.db, &sid, &p, &t, Some(NOW - 1_000)).await;
+
+        let sum = process_due_schedules(&state, NOW).await;
+        assert_eq!((sum.fired, sum.errored), (0, 1));
+        assert!(
+            runs::list_by_scenario(&state.db, &sid)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let evs = schedules::recent_events(&state.db, &id, 10).await.unwrap();
+        assert_eq!(evs[0].kind, "error");
+        let detail = evs[0].detail.as_deref().unwrap();
+        assert!(detail.starts_with("검증 실패: "), "{detail}");
+        assert!(detail.contains("조건에 따라 달라"), "{detail}");
     }
 
     #[test]

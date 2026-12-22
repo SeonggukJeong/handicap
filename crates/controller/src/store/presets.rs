@@ -228,6 +228,7 @@ mod tests {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         }
     }
 

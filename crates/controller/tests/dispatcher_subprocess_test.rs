@@ -76,6 +76,7 @@ async fn seed_pending_run(db: &Db) -> String {
         jennifer: None,
         latency_basis: None,
         setup_share: None,
+        request_mix: None,
     };
     runs::insert(db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
         .await

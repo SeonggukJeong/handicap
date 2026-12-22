@@ -84,14 +84,17 @@ async fn seed(db: &store::Db, with_snapshot: bool, steady: bool) -> String {
     .await
     .unwrap();
     let snap = with_snapshot.then(|| snapshot().to_json());
-    let row = store::runs::insert_with_failure_fields(
+    let row = store::runs::insert_run(
         db,
-        "S-ff",
-        yaml,
-        &profile,
-        &serde_json::json!({}),
-        None,
-        snap.as_deref(),
+        store::runs::NewRun {
+            scenario_id: "S-ff",
+            scenario_yaml: yaml,
+            profile: &profile,
+            env: &serde_json::json!({}),
+            label: None,
+            failure_fields_snapshot: snap.as_deref(),
+            request_mix_snapshot: None,
+        },
     )
     .await
     .unwrap();

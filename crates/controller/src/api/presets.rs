@@ -92,6 +92,7 @@ pub async fn create(
     crate::api::runs::validate_run_config_with(&state, &body.profile, &setup).await?;
     crate::api::runs::validate_step_criteria_targets(&body.profile, &scenario.yaml)
         .map_err(ApiError::BadRequest)?;
+    crate::request_mix::validate(&body.profile, &scenario.yaml).await?;
     let env_value = serde_json::to_value(&body.env).expect("env map serializes to a JSON object");
     let row = presets::insert(&state.db, &scenario_id, name, &body.profile, &env_value)
         .await
@@ -160,6 +161,7 @@ pub async fn update(
     crate::api::runs::validate_run_config_with(&state, &body.profile, &setup).await?;
     crate::api::runs::validate_step_criteria_targets(&body.profile, &scenario.yaml)
         .map_err(ApiError::BadRequest)?;
+    crate::request_mix::validate(&body.profile, &scenario.yaml).await?;
     let env_value = serde_json::to_value(&body.env).expect("env map serializes to a JSON object");
     let row = presets::update(&state.db, &id, name, &body.profile, &env_value)
         .await

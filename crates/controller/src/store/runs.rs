@@ -1,3 +1,4 @@
+use handicap_engine::request_mix::MixPlan;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use ulid::Ulid;
@@ -217,6 +218,9 @@ pub struct Profile {
     /// 한 번씩(지금 동작). 컨트롤러 전용 — proto로 나가지 않는다. 글자 칸이라 `setup_share::resolve_setup_share`가 검사한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_share: Option<String>,
+    /// 요청별 목표(ADR-0073). 있으면 도착률 방식이고 도착률은 계산 결과(`MixPlan`)가 정한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_mix: Option<handicap_engine::request_mix::RequestMix>,
 }
 
 impl Profile {
@@ -230,11 +234,13 @@ impl Profile {
         }
     }
 
-    /// S-D §3.5: open-loop when fixed rate OR a non-empty stage curve is set.
+    /// S-D §3.5: open-loop when fixed rate, a non-empty stage curve, OR a request mix is set.
     /// Empty `stages` ≡ absent. Single source of truth for every open-loop
     /// discriminator (validate + slot_count + worker count).
     pub fn is_open_loop(&self) -> bool {
-        self.target_rps.is_some() || self.stages.as_ref().is_some_and(|s| !s.is_empty())
+        self.target_rps.is_some()
+            || self.stages.as_ref().is_some_and(|s| !s.is_empty())
+            || self.request_mix.is_some()
     }
 
     /// Closed-loop VU curve (vu_stages 비어있지 않음). `Some(vec![])` ≡ absent.
@@ -270,8 +276,14 @@ impl Profile {
     /// 풀 N 상한(레이트-상한). 고정 모드서 0-share 워커(엔진 .max(1) 초과 발사)를
     /// 막으려면 N <= rate_peak이어야 한다. **풀 전용 — ADR-0038 `worker_count`
     /// (비-풀 fan-out) 노브와 무관.** closed: vus, open: min(max_in_flight, rate_peak).
-    pub fn pool_worker_cap(&self) -> u32 {
-        if self.is_vu_curve() {
+    /// 요청별 목표 run은 `mix`(계산 결과)의 최고 시작 횟수가 rate_peak다.
+    pub fn pool_worker_cap(&self, mix: Option<&MixPlan>) -> u32 {
+        if let Some(mix) = mix {
+            self.max_in_flight
+                .unwrap_or(1)
+                .min(mix.peak_starts_ceil())
+                .max(1)
+        } else if self.is_vu_curve() {
             self.vu_curve_max()
         } else if self.is_open_loop() {
             let rate_peak = self.target_rps.unwrap_or_else(|| {
@@ -346,6 +358,20 @@ pub struct RunRow {
     /// run 생성 때 고정한 실패 응답 칸 스냅샷 JSON(`failure_fields::FailureFieldsSnapshot`).
     /// NULL = 칸을 고른 본 스텝이 없는 run·옛 run.
     pub failure_fields_snapshot: Option<String>,
+    /// 요청별 목표의 계산 결과 JSON(`request_mix::Snapshot`). NULL = 그 방식이 아닌 run.
+    /// 커서 `get`만 읽는다(목록은 늘 `None`).
+    pub request_mix_snapshot: Option<String>,
+}
+
+/// `insert_run`에 넘기는 새 run 한 줄.
+pub struct NewRun<'a> {
+    pub scenario_id: &'a str,
+    pub scenario_yaml: &'a str,
+    pub profile: &'a Profile,
+    pub env: &'a serde_json::Value,
+    pub label: Option<&'a str>,
+    pub failure_fields_snapshot: Option<&'a str>,
+    pub request_mix_snapshot: Option<&'a str>,
 }
 
 pub async fn insert(
@@ -356,26 +382,39 @@ pub async fn insert(
     env: &serde_json::Value,
     label: Option<&str>,
 ) -> sqlx::Result<RunRow> {
-    insert_with_failure_fields(db, scenario_id, scenario_yaml, profile, env, label, None).await
+    insert_run(
+        db,
+        NewRun {
+            scenario_id,
+            scenario_yaml,
+            profile,
+            env,
+            label,
+            failure_fields_snapshot: None,
+            request_mix_snapshot: None,
+        },
+    )
+    .await
 }
 
-/// `insert` + 실패 응답 칸 스냅샷 JSON(없으면 NULL).
-pub async fn insert_with_failure_fields(
-    db: &Db,
-    scenario_id: &str,
-    scenario_yaml: &str,
-    profile: &Profile,
-    env: &serde_json::Value,
-    label: Option<&str>,
-    failure_fields_snapshot: Option<&str>,
-) -> sqlx::Result<RunRow> {
+/// `insert` + 생성 때 고정하는 스냅샷 둘(없으면 NULL).
+pub async fn insert_run(db: &Db, new: NewRun<'_>) -> sqlx::Result<RunRow> {
+    let NewRun {
+        scenario_id,
+        scenario_yaml,
+        profile,
+        env,
+        label,
+        failure_fields_snapshot,
+        request_mix_snapshot,
+    } = new;
     let id = Ulid::new().to_string();
     let now = super::now_ms();
     let profile_json = serde_json::to_string(profile).expect("serialize profile");
     let env_json = serde_json::to_string(env).expect("serialize env");
     sqlx::query(
-        "INSERT INTO runs(id,scenario_id,scenario_yaml,profile_json,env_json,status,created_at,label,status_rule,latency_rule,failure_fields_snapshot) \
-         VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO runs(id,scenario_id,scenario_yaml,profile_json,env_json,status,created_at,label,status_rule,latency_rule,failure_fields_snapshot,request_mix_snapshot) \
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(&id)
     .bind(scenario_id)
@@ -388,6 +427,7 @@ pub async fn insert_with_failure_fields(
     .bind(STATUS_RULE_CURRENT as i64)
     .bind(LATENCY_RULE_CURRENT as i64)
     .bind(failure_fields_snapshot)
+    .bind(request_mix_snapshot)
     .execute(db)
     .await?;
     Ok(RunRow {
@@ -408,6 +448,7 @@ pub async fn insert_with_failure_fields(
         status_rule: STATUS_RULE_CURRENT,
         latency_rule: LATENCY_RULE_CURRENT,
         failure_fields_snapshot: failure_fields_snapshot.map(str::to_string),
+        request_mix_snapshot: request_mix_snapshot.map(str::to_string),
     })
 }
 
@@ -417,7 +458,7 @@ fn parse_auto_stop(raw: Option<String>) -> Option<crate::auto_stop::AutoStopReco
 
 pub async fn get(db: &Db, id: &str) -> sqlx::Result<Option<RunRow>> {
     let row = sqlx::query(
-        "SELECT id,scenario_id,scenario_yaml,profile_json,env_json,status,started_at,ended_at,created_at,message,dropped,verdict_json,label,auto_stop_json,status_rule,latency_rule,failure_fields_snapshot \
+        "SELECT id,scenario_id,scenario_yaml,profile_json,env_json,status,started_at,ended_at,created_at,message,dropped,verdict_json,label,auto_stop_json,status_rule,latency_rule,failure_fields_snapshot,request_mix_snapshot \
          FROM runs WHERE id = ?",
     )
     .bind(id)
@@ -450,6 +491,7 @@ pub async fn get(db: &Db, id: &str) -> sqlx::Result<Option<RunRow>> {
         status_rule: narrow_status_rule(r.get::<i64, _>("status_rule")),
         latency_rule: narrow_latency_rule(r.get::<i64, _>("latency_rule")),
         failure_fields_snapshot: r.get("failure_fields_snapshot"),
+        request_mix_snapshot: r.get("request_mix_snapshot"),
     }))
 }
 
@@ -489,6 +531,7 @@ pub async fn list_by_scenario(db: &Db, scenario_id: &str) -> sqlx::Result<Vec<Ru
             status_rule: narrow_status_rule(r.get::<i64, _>("status_rule")),
             latency_rule: narrow_latency_rule(r.get::<i64, _>("latency_rule")),
             failure_fields_snapshot: r.get("failure_fields_snapshot"),
+            request_mix_snapshot: None,
         });
     }
     Ok(out)
@@ -765,6 +808,7 @@ mod tests {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         };
         f(&mut p);
         p
@@ -799,27 +843,27 @@ mod tests {
         let p = profile_fixture(|p| {
             p.vus = 50;
         });
-        assert_eq!(p.pool_worker_cap(), 50);
+        assert_eq!(p.pool_worker_cap(None), 50);
         // open fixed: min(max_in_flight, target_rps)
         let p = profile_fixture(|p| {
             p.vus = 0;
             p.target_rps = Some(3);
             p.max_in_flight = Some(30);
         });
-        assert_eq!(p.pool_worker_cap(), 3);
+        assert_eq!(p.pool_worker_cap(None), 3);
         let p = profile_fixture(|p| {
             p.vus = 0;
             p.target_rps = Some(100);
             p.max_in_flight = Some(20);
         });
-        assert_eq!(p.pool_worker_cap(), 20);
+        assert_eq!(p.pool_worker_cap(None), 20);
         // open curve: min(max_in_flight, max(stage.target))
         let p = profile_fixture(|p| {
             p.vus = 0;
             p.max_in_flight = Some(30);
             p.stages = Some(vec![stage(10, 5), stage(40, 5)]);
         });
-        assert_eq!(p.pool_worker_cap(), 30); // min(30, 40)
+        assert_eq!(p.pool_worker_cap(None), 30); // min(30, 40)
     }
 
     #[test]
@@ -861,7 +905,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn insert_with_failure_fields_round_trip() {
+    async fn insert_run_failure_fields_round_trip() {
         use crate::store::scenarios;
         use handicap_engine::Scenario;
 
@@ -872,14 +916,17 @@ mod tests {
         let profile = profile_fixture(|_| {});
         let snap = r#"{"max_values":7,"max_chars":9,"steps":[{"step_id":"S","code":"$.c","message":null}]}"#;
 
-        let with = insert_with_failure_fields(
+        let with = insert_run(
             &db,
-            &sc.id,
-            "y",
-            &profile,
-            &serde_json::json!({}),
-            None,
-            Some(snap),
+            NewRun {
+                scenario_id: &sc.id,
+                scenario_yaml: "y",
+                profile: &profile,
+                env: &serde_json::json!({}),
+                label: None,
+                failure_fields_snapshot: Some(snap),
+                request_mix_snapshot: None,
+            },
         )
         .await
         .unwrap();
@@ -898,6 +945,83 @@ mod tests {
             let want = if r.id == with.id { Some(snap) } else { None };
             assert_eq!(r.failure_fields_snapshot.as_deref(), want);
         }
+    }
+
+    fn request_mix() -> handicap_engine::request_mix::RequestMix {
+        serde_json::from_value(serde_json::json!({
+            "entry": "rate",
+            "rows": [{ "start": true }],
+            "points": [{ "name": "", "at_seconds": 0, "values": [1.0] }],
+            "repeat": 1,
+            "length_seconds": 10
+        }))
+        .unwrap()
+    }
+
+    fn mix_plan(peak_starts: f64) -> handicap_engine::request_mix::MixPlan {
+        handicap_engine::request_mix::MixPlan {
+            flows: vec![None],
+            rows: vec![],
+            points: vec![],
+            segments: vec![],
+            length_seconds: 1,
+            repeat: 1,
+            peak_starts,
+            total_seconds: 1,
+            first_arrival_seconds: 1,
+        }
+    }
+
+    #[test]
+    fn profile_without_request_mix_has_no_key() {
+        let p = profile_fixture(|_| {});
+        let v = serde_json::to_value(&p).unwrap();
+        assert!(!v.as_object().unwrap().contains_key("request_mix"));
+    }
+
+    #[test]
+    fn request_mix_profile_is_open_loop_and_caps_pool_by_peak() {
+        for (peak, slots, want) in [(540.000_000_000_1, 1_000, 540), (0.3, 10, 1), (540.0, 3, 3)] {
+            let p = profile_fixture(|p| {
+                p.vus = 0;
+                p.duration_seconds = 0;
+                p.max_in_flight = Some(slots);
+                p.request_mix = Some(request_mix());
+            });
+            assert!(p.is_open_loop());
+            assert_eq!(p.concurrency_demand(), slots);
+            assert_eq!(p.pool_worker_cap(Some(&mix_plan(peak))), want, "{peak}");
+        }
+    }
+
+    #[tokio::test]
+    async fn get_reads_request_mix_snapshot_and_list_does_not() {
+        use crate::store::scenarios;
+        use handicap_engine::Scenario;
+
+        let db = test_db().await;
+        let yaml = "version: 1\nname: mix-sc\nsteps: []";
+        let scenario: Scenario = serde_yaml::from_str(yaml).unwrap();
+        let sc = scenarios::insert(&db, &scenario, yaml).await.unwrap();
+        let row = insert_run(
+            &db,
+            NewRun {
+                scenario_id: &sc.id,
+                scenario_yaml: yaml,
+                profile: &profile_fixture(|_| {}),
+                env: &serde_json::json!({}),
+                label: None,
+                failure_fields_snapshot: None,
+                request_mix_snapshot: Some("{}"),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(row.request_mix_snapshot.as_deref(), Some("{}"));
+        let got = get(&db, &row.id).await.unwrap().unwrap();
+        assert_eq!(got.request_mix_snapshot.as_deref(), Some("{}"));
+        let listed = list_by_scenario(&db, &sc.id).await.unwrap();
+        assert_eq!(listed[0].request_mix_snapshot, None);
     }
 
     #[tokio::test]
@@ -937,6 +1061,7 @@ mod tests {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         };
 
         // Labeled insert -> get round-trip.
@@ -1026,6 +1151,7 @@ mod tests {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         };
         let run = insert(&db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1086,6 +1212,7 @@ mod tests {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         };
         insert(db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1363,6 +1490,7 @@ mod tests {
             jennifer: None,
             latency_basis: None,
             setup_share: None,
+            request_mix: None,
         };
         let s = serde_json::to_string(&p).unwrap();
         let back: Profile = serde_json::from_str(&s).unwrap();
