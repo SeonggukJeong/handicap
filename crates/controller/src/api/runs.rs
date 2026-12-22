@@ -676,25 +676,39 @@ fn pool_unique_floor_violation(
     })
 }
 
+/// 이 run이 부하기에게 바라는 능력 — `pool_old_worker_violation`이 본다.
+struct RunNeeds {
+    shares_setup: bool,
+    checks_body: bool,
+    decodes_charset: bool,
+    failure_fields: bool,
+    mix: bool,
+}
+
 /// Pool 경로 두 분기 공통 — 예약한 부하기 중 이 run을 할 수 없는 옛 부하기가 있으면 실패 글:
 /// 「본문까지」 run인데 본문까지를 재지 못하거나, 준비 결과를 나눠 보내는 run(`shares_setup`)인데
 /// 그것을 받지 못하거나, 부하기로 가는 스텝에 본문 검사 줄이 있는 run(`checks_body`)인데 그것을
 /// 판정하지 못하거나, 응답 글자 인코딩이 걸린(본문 검사 줄 또는 `response_charset`) run
 /// (`decodes_charset`)인데 자동 판단을 모르는 것, 부하기로 가는 본 스텝에 실패 응답 칸을 고른
-/// run(`failure_fields`)인데 그것을 모으지 못하는 것. unique floor 검사 뒤·enqueue *전* 호출.
-/// 다섯 다 아닌 run은 풀을 보지 않는다.
+/// run(`failure_fields`)인데 그것을 모으지 못하는 것, 흐름 나누기가 든 시나리오의 run(`mix`)인데
+/// 그것을 실행하지 못하는 것. unique floor 검사 뒤·enqueue *전* 호출.
+/// 여섯 다 아닌 run은 풀을 보지 않는다.
 async fn pool_old_worker_violation(
     coord: &crate::grpc::coordinator::CoordinatorState,
     profile: &Profile,
-    shares_setup: bool,
-    checks_body: bool,
-    decodes_charset: bool,
-    failure_fields: bool,
+    needs: RunNeeds,
     reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
 ) -> Option<String> {
     use crate::latency_basis::LatencyBasis;
+    let RunNeeds {
+        shares_setup,
+        checks_body,
+        decodes_charset,
+        failure_fields,
+        mix,
+    } = needs;
     let body = LatencyBasis::of(profile) == LatencyBasis::Body;
-    if !body && !shares_setup && !checks_body && !decodes_charset && !failure_fields {
+    if !body && !shares_setup && !checks_body && !decodes_charset && !failure_fields && !mix {
         return None;
     }
     let ids: Vec<String> = reserved.iter().map(|(id, _)| id.clone()).collect();
@@ -728,6 +742,14 @@ async fn pool_old_worker_violation(
         let old = coord.pool_workers_without_failure_fields(&ids).await;
         if !old.is_empty() {
             return Some(crate::grpc::coordinator::old_worker_failure_fields_message(
+                &old,
+            ));
+        }
+    }
+    if mix {
+        let old = coord.pool_workers_without_request_mix(&ids).await;
+        if !old.is_empty() {
+            return Some(crate::grpc::coordinator::old_worker_request_mix_message(
                 &old,
             ));
         }
@@ -1552,6 +1574,7 @@ fn build_launch(
         checks_body,
         decodes_charset,
         failure_fields,
+        has_mix: handicap_engine::mix::main_mix(&parsed.steps).is_some(),
     };
     // Per-run liveness grace (G1a), computed from the proto Profile. startup-A =
     // floor (CLI ?? 90s) raised to HTTP-timeout + margin + leading idle;
@@ -1687,21 +1710,14 @@ async fn reserve_workers(
         state.coord.release_pool_reservation(run_id, &workers).await;
         return Err((msg.clone(), ApiError::BadRequest(msg)));
     }
-    let shares_setup = launch.setup.is_some();
-    let checks_body = launch.assignment.checks_body;
-    let decodes_charset = launch.assignment.decodes_charset;
-    let failure_fields = launch.assignment.failure_fields.is_some();
-    if let Some(msg) = pool_old_worker_violation(
-        &state.coord,
-        profile,
-        shares_setup,
-        checks_body,
-        decodes_charset,
-        failure_fields,
-        &workers,
-    )
-    .await
-    {
+    let needs = RunNeeds {
+        shares_setup: launch.setup.is_some(),
+        checks_body: launch.assignment.checks_body,
+        decodes_charset: launch.assignment.decodes_charset,
+        failure_fields: launch.assignment.failure_fields.is_some(),
+        mix: launch.assignment.has_mix,
+    };
+    if let Some(msg) = pool_old_worker_violation(&state.coord, profile, needs, &workers).await {
         state.coord.release_pool_reservation(run_id, &workers).await;
         return Err((msg.clone(), ApiError::BadRequest(msg)));
     }
@@ -4529,6 +4545,7 @@ steps:
             checks_body: false,
             decodes_charset: false,
             failure_fields: None,
+            has_mix: false,
         }
     }
 
@@ -5377,6 +5394,7 @@ steps:
                 checks_body: false,
                 decodes_charset: false,
                 failure_fields: None,
+                has_mix: false,
             };
             state
                 .coord

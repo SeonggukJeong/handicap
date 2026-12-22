@@ -36,6 +36,7 @@ message Register {
   bool checks_body = 12;            // 응답 본문 검사 줄을 판정할 줄 안다; false = 옛 부하기
   bool decodes_charset = 13;        // 응답 글자 인코딩 자동 판단(A3)을 안다; false = 옛 부하기
   bool collects_failure_fields = 14;  // 실패 응답 칸을 모은다(B1); false = 옛 부하기
+  bool runs_request_mix = 15;         // 흐름 나누기(`type: mix`) 시나리오를 실행할 줄 안다; false = 옛 부하기
 }
 
 message ReportedThrough {

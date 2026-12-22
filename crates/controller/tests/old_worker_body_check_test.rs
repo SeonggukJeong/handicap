@@ -253,3 +253,109 @@ async fn old_worker_blocked_for_failure_fields_scenario() {
         body["id"].as_str().unwrap()
     );
 }
+
+const REQUEST_MIX_TAIL: &str = " 옛 버전이라 흐름 나누기가 든 시나리오를 실행할 수 없습니다 — 그 부하기를 새 버전으로 올리거나 흐름 나누기가 없는 시나리오로 실행하세요";
+
+const NO_REQUEST_MIX: Caps = Caps {
+    runs_request_mix: false,
+    ..Caps::CURRENT
+};
+
+/// 흐름 하나짜리 `mix`. `flow_extra`는 그 흐름의 http 스텝에 덧붙이는 글자.
+fn mix_yaml(flow_extra: &str) -> String {
+    format!(
+        "version: 1\nname: t\nsteps:\n  - {{ id: \"01HX0000000000000000000003\", name: m, type: mix, flows: [{{ name: buy, steps: [{{ id: \"01HX0000000000000000000002\", name: me, type: http, request: {{ method: GET, url: \"http://127.0.0.1:1/me\" }}, assert: [{{ status: 200 }}]{flow_extra} }}] }}] }}\n"
+    )
+}
+
+/// 흐름 나누기를 실행할 줄 모르는 풀 부하기는 부하 전에 막힌다. (request-mix A1 R7)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_worker_blocked_for_mix_scenario_in_pool() {
+    let env = boot(Mode::Pool).await;
+    let sid = create_scenario(&env, &mix_yaml("")).await;
+    let _new = HandWorker::connect(&env, "w-new", "", "h", Caps::CURRENT, true).await;
+    let mut old = HandWorker::connect(&env, "w-old", "", "h", NO_REQUEST_MIX, true).await;
+    wait_pool(&env, 2).await;
+
+    let want = format!("부하기 w-old이(가){REQUEST_MIX_TAIL}");
+    let profile = json!({ "vus": 20, "duration_seconds": 60 });
+    for (i, force) in [false, true].into_iter().enumerate() {
+        let (st, body) = post_run(&env, &sid, &profile, force).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "force={force}: {body}");
+        assert_eq!(body["error"], want.as_str());
+        assert!(assigned(&env).await.values().all(Option::is_none));
+        let rows = run_rows(&env).await;
+        assert_eq!(rows.len(), i + 1);
+        assert_eq!(rows[i].0, "failed");
+        assert_eq!(rows[i].1.as_deref(), Some(want.as_str()));
+    }
+    assert!(old.assignments.try_recv().is_err());
+}
+
+/// run마다 띄운 옛 부하기는 등록에서 `AbortRun`을 받고 run이 같은 글로 실패한다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_worker_blocked_for_mix_scenario_at_register() {
+    let env = boot(Mode::Plain).await;
+    let sid = create_scenario(&env, &mix_yaml("")).await;
+    let profile = json!({ "vus": 2, "duration_seconds": 60 });
+    let (st, body) = post_run(&env, &sid, &profile, false).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let run_id = body["id"].as_str().unwrap().to_string();
+
+    let mut old = HandWorker::connect(&env, "w-old", &run_id, "h", NO_REQUEST_MIX, true).await;
+    let reason = tokio::time::timeout(Duration::from_secs(5), old.abort_reasons.recv())
+        .await
+        .expect("no AbortRun within 5s")
+        .expect("stream closed");
+    let want = format!("부하기 w-old이(가){REQUEST_MIX_TAIL}");
+    assert_eq!(reason, want);
+    let rows = run_rows(&env).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "failed");
+    assert_eq!(rows[0].1.as_deref(), Some(want.as_str()));
+    assert!(old.assignments.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mixless_run_accepts_old_worker() {
+    let env = boot(Mode::Pool).await;
+    let sid = create_scenario(&env, &main_only_yaml(false)).await;
+    let mut old = HandWorker::connect(&env, "w-old", "", "h", NO_REQUEST_MIX, true).await;
+    wait_pool(&env, 1).await;
+
+    let profile = json!({ "vus": 2, "duration_seconds": 60 });
+    let (st, body) = post_run(&env, &sid, &profile, false).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        old.next_assignment().await.run_id,
+        body["id"].as_str().unwrap()
+    );
+}
+
+/// 실패 응답 칸과 흐름 나누기를 둘 다 못 하는 부하기에게는 실패 응답 칸 글이 먼저다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failure_fields_reason_comes_before_request_mix() {
+    let env = boot(Mode::Pool).await;
+    let sid = create_scenario(&env, &mix_yaml(", failure_fields: { code: $.code }")).await;
+    let _old = HandWorker::connect(
+        &env,
+        "w-old",
+        "",
+        "h",
+        Caps {
+            collects_failure_fields: false,
+            ..NO_REQUEST_MIX
+        },
+        true,
+    )
+    .await;
+    wait_pool(&env, 1).await;
+
+    let profile = json!({ "vus": 2, "duration_seconds": 60 });
+    let (st, body) = post_run(&env, &sid, &profile, false).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        format!("부하기 w-old이(가){FAILURE_FIELDS_TAIL}")
+    );
+}

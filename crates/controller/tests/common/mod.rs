@@ -115,6 +115,7 @@ pub struct Caps {
     pub checks_body: bool,
     pub decodes_charset: bool,
     pub collects_failure_fields: bool,
+    pub runs_request_mix: bool,
 }
 
 impl Caps {
@@ -125,6 +126,7 @@ impl Caps {
         checks_body: true,
         decodes_charset: true,
         collects_failure_fields: true,
+        runs_request_mix: true,
     };
 }
 
@@ -138,6 +140,8 @@ pub struct HandWorker {
     pub bundles: mpsc::UnboundedReceiver<pb::SetupBundle>,
     /// 받은 `Abort`의 run id.
     pub aborts: mpsc::UnboundedReceiver<String>,
+    /// 받은 `Abort`의 사유.
+    pub abort_reasons: mpsc::UnboundedReceiver<String>,
     max_nonce: Arc<AtomicU64>,
     reader: tokio::task::JoinHandle<()>,
 }
@@ -178,6 +182,7 @@ impl HandWorker {
                 checks_body: caps.checks_body,
                 decodes_charset: caps.decodes_charset,
                 collects_failure_fields: caps.collects_failure_fields,
+                runs_request_mix: caps.runs_request_mix,
             })),
         })
         .await
@@ -190,6 +195,7 @@ impl HandWorker {
         let (a_tx, assignments) = mpsc::unbounded_channel();
         let (b_tx, bundles) = mpsc::unbounded_channel();
         let (abort_tx, aborts) = mpsc::unbounded_channel();
+        let (reason_tx, abort_reasons) = mpsc::unbounded_channel();
         let max_nonce = Arc::new(AtomicU64::new(0));
         let reader = {
             let tx = tx.clone();
@@ -222,6 +228,7 @@ impl HandWorker {
                             }
                         }
                         Some(ServerPayload::Abort(a)) => {
+                            let _ = reason_tx.send(a.reason);
                             let _ = abort_tx.send(a.run_id);
                         }
                         _ => {}
@@ -235,6 +242,7 @@ impl HandWorker {
             assignments,
             bundles,
             aborts,
+            abort_reasons,
             max_nonce,
             reader,
         }
