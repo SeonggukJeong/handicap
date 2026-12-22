@@ -24,8 +24,8 @@ fn register_without_the_field_reads_false() {
 }
 
 /// 구간 하나(5초, 1.5 → 2.0), 반복 2, 부하기 몫 3·4 가운데 1번.
-const REQUEST_MIX: [u8; 35] = [
-    0x8A, 0x01, 0x20, // Profile 칸 17, 길이 32
+const REQUEST_MIX: [u8; 38] = [
+    0x8A, 0x01, 0x23, // Profile 칸 17, 길이 35
     0x0A, 0x16, // segments(1), 길이 22
     0x08, 0x05, // duration_seconds(1) = 5
     0x12, 0x08, 0, 0, 0, 0, 0, 0, 0xF8, 0x3F, // start(2) = [1.5]
@@ -33,6 +33,7 @@ const REQUEST_MIX: [u8; 35] = [
     0x10, 0x02, // repeat(2) = 2
     0x1A, 0x02, 0x03, 0x04, // owner_weights(3) = [3, 4]
     0x20, 0x01, // owner_index(4) = 1
+    0x28, 0xE8, 0x07, // start_at_ms(5) = 1000
 ];
 
 #[test]
@@ -47,6 +48,7 @@ fn profile_request_mix_is_field_17() {
             repeat: 2,
             owner_weights: vec![3, 4],
             owner_index: 1,
+            start_at_ms: Some(1000),
         }),
         ..Default::default()
     };

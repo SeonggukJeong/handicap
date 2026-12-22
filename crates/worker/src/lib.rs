@@ -402,7 +402,8 @@ async fn execute_assignment(
 
     // `run_duration_secs`가 길이를 고르는 순서와 같다.
     let run_res = if let Some(own) = own_arrivals {
-        run_scenario_request_mix(scenario, plan, own, win_tx, run_cancel).await
+        let start_at_ms = profile.request_mix.as_ref().and_then(|m| m.start_at_ms);
+        run_scenario_request_mix(scenario, plan, own, start_at_ms, win_tx, run_cancel).await
     } else if is_vu_curve {
         run_scenario_vu_curve(scenario, plan, win_tx, run_cancel).await
     } else if is_open_loop {
@@ -2748,9 +2749,32 @@ mod tests {
                 repeat: 1,
                 owner_weights: vec![5],
                 owner_index: 0,
+                start_at_ms: None,
             }),
             ..Default::default()
         }
+    }
+
+    /// 배정이 준 시작 시각이 엔진에 그대로 간다.
+    #[tokio::test]
+    async fn request_mix_starts_at_the_assigned_time() {
+        let requested = (handicap_engine::RunClock::default().now_ms() / 1_000 + 2) * 1_000;
+        let mut profile = request_mix_profile(&[10.0]);
+        profile.request_mix.as_mut().unwrap().start_at_ms = Some(requested);
+        let assignment = pb::RunAssignment {
+            profile: Some(profile),
+            ..Default::default()
+        };
+        let (sent, _, _) = run_until_load_ends(assignment, vec![], false).await;
+        let started: Vec<i64> = sent
+            .iter()
+            .filter_map(|m| match &m.payload {
+                Some(WorkerPayload::MetricBatch(b)) => Some(b.open_loop_started_at_ms),
+                _ => None,
+            })
+            .collect();
+        assert!(!started.is_empty(), "{sent:?}");
+        assert!(started.iter().all(|&ms| ms == requested), "{started:?}");
     }
 
     /// 계획이 시나리오와 어긋나면 데이터셋 행을 기다리지도, 부하를 걸지도 않고 Failed로 끝난다.

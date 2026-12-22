@@ -315,6 +315,7 @@ message RequestMix {
   uint32 repeat = 2;
   repeated uint32 owner_weights = 3;   // 부하기별 슬롯 수 — 배정 때 채운다
   uint32 owner_index = 4;              // 이 부하기의 자리(0부터) — 배정 때 채운다
+  optional int64 start_at_ms = 5;      // 부하를 시작할 시각(컨트롤러 시계 ms, 정각 초) — 배정 때 채운다
 }
 
 // 초당 시작 횟수가 start에서 end로 곧게 변하는 구간.

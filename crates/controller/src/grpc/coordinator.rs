@@ -372,6 +372,21 @@ struct RunWorkers {
     external_abort: bool,
     /// 감시가 판정 없이 버린(보류한) 초의 누계.
     suspended_seconds: u32,
+    /// 요청별 목표 run의 부하 시작 시각(ms). 첫 배정이 정하고 모든 배정이 같은 값을 싣는다 —
+    /// 부하기마다 따로 고르면 배정이 초 경계에 걸릴 때 시작이 1초 어긋난다.
+    request_mix_start_ms: Option<i64>,
+}
+
+/// 배정에서 부하 시작까지 두는 여유.
+const START_LEAD_MS: i64 = 500;
+
+/// `now_ms`에서 `START_LEAD_MS` 뒤 이상인 첫 정각 초(ms).
+fn request_mix_start_ms(now_ms: i64) -> i64 {
+    let at = now_ms.saturating_add(START_LEAD_MS);
+    match at.rem_euclid(1_000) {
+        0 => at,
+        r => at.saturating_add(1_000 - r),
+    }
 }
 
 /// Outcome of `reserve_idle_pool_capacity` (closed-loop capacity path). (spec R2/R3/R6.)
@@ -1807,6 +1822,7 @@ impl CoordinatorState {
                     auto_stop: None,
                     external_abort: false,
                     suspended_seconds: 0,
+                    request_mix_start_ms: None,
                 },
             );
         }
@@ -1911,8 +1927,12 @@ impl CoordinatorState {
         vu_count: u32,
         clock_offset_ms: Option<i64>,
     ) -> Option<(RunAssignment, Vec<WorkerStream>, Option<SetupSend>)> {
-        let g = self.runs.lock().await;
-        let rw = g.get(run_id)?;
+        let mut g = self.runs.lock().await;
+        let rw = g.get_mut(run_id)?;
+        let start_at_ms = rw.base.profile.request_mix.is_some().then(|| {
+            *rw.request_mix_start_ms
+                .get_or_insert_with(|| request_mix_start_ms(crate::store::now_ms()))
+        });
         let a = &rw.base;
         // Resolve this worker's slice for EACH binding (in order): unique
         // partitions disjointly (its own row_count → its own disjoint slice per
@@ -1965,6 +1985,7 @@ impl CoordinatorState {
                             .collect()
                     });
                     mix.owner_index = shard_index;
+                    mix.start_at_ms = start_at_ms;
                 }
                 reduce_pool_profile(
                     &mut p,
@@ -12471,8 +12492,103 @@ mod tests {
             repeat: 2,
             owner_weights: vec![],
             owner_index: 0,
+            start_at_ms: None,
         });
         base
+    }
+
+    #[test]
+    fn request_mix_start_is_the_first_whole_second_after_the_lead() {
+        // 여유 500 ms를 더한 시각 이상인 첫 정각 초.
+        assert_eq!(request_mix_start_ms(10_499), 11_000);
+        assert_eq!(request_mix_start_ms(10_500), 11_000);
+        assert_eq!(request_mix_start_ms(10_501), 12_000);
+        assert_eq!(request_mix_start_ms(i64::MAX), i64::MAX);
+    }
+
+    /// 등록·배정을 `n`대에 하고 각 배정의 `start_at_ms`를 돌려준다.
+    async fn start_times(
+        coord: &CoordinatorState,
+        run_id: &str,
+        n: u32,
+    ) -> Vec<Option<Option<i64>>> {
+        let mut out = Vec::new();
+        for i in 0..n {
+            let (tx, _rx) = fake_tx();
+            let (shard_index, shard_count, vu_offset, vu_count) =
+                match coord.register(run_id, &format!("w{i}"), tx).await {
+                    RegisterOutcome::Assigned {
+                        shard_index,
+                        shard_count,
+                        vu_offset,
+                        vu_count,
+                        ..
+                    }
+                    | RegisterOutcome::Resend {
+                        shard_index,
+                        shard_count,
+                        vu_offset,
+                        vu_count,
+                    } => (shard_index, shard_count, vu_offset, vu_count),
+                    other => panic!("expected a shard: {other:?}"),
+                };
+            let (a, _, _) = coord
+                .assignment_for(
+                    run_id,
+                    &format!("w{i}"),
+                    shard_index,
+                    shard_count,
+                    vu_offset,
+                    vu_count,
+                    None,
+                )
+                .await
+                .expect("assignment");
+            out.push(a.profile.unwrap().request_mix.map(|m| m.start_at_ms));
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn request_mix_start_is_chosen_once_per_run() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db);
+        coord
+            .enqueue(
+                run_id.clone(),
+                request_targets_assignment(30),
+                3,
+                30,
+                None,
+                LONG,
+                LONG,
+            )
+            .await;
+        let before = crate::store::now_ms();
+        let first = start_times(&coord, &run_id, 3).await;
+        let after = crate::store::now_ms();
+        let start = first[0].unwrap().expect("start time");
+        assert_eq!(start % 1_000, 0);
+        assert!(
+            (before + 500..after + 1_500).contains(&start),
+            "{before} {start} {after}"
+        );
+        assert_eq!(first, vec![Some(Some(start)); 3]);
+        // 새로 고른다면 다른 초가 나올 만큼 지난 뒤 다시 보낸다.
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        assert_eq!(start_times(&coord, &run_id, 3).await, first);
+    }
+
+    #[tokio::test]
+    async fn run_without_request_mix_gets_no_start_time() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db);
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 1, 4, None, LONG, LONG)
+            .await;
+        assert_eq!(start_times(&coord, &run_id, 1).await, vec![None]);
     }
 
     #[tokio::test]

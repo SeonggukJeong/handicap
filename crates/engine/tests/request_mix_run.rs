@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use handicap_engine::request_mix::{FlowSegment, OwnArrivals};
 use handicap_engine::{
     EngineError, FailureFieldLimits, LatencyBasis, MetricFlush, RampDown, RunClock, RunPlan,
-    Scenario, run_scenario_request_mix,
+    Scenario, run_scenario_open_loop, run_scenario_request_mix,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -96,19 +96,44 @@ struct Out {
     branches: BTreeMap<(String, String), u64>,
     launched: u64,
     dropped: u64,
+    /// `(초, 그 초의 시작 수)`, 받은 행 전부.
+    seconds: Vec<(i64, u64)>,
+    started_at_ms: Option<i64>,
 }
 
 async fn run(yaml: &str, plan: RunPlan, arrivals: OwnArrivals, cancel: CancellationToken) -> Out {
+    run_at(yaml, plan, arrivals, None, cancel).await
+}
+
+async fn run_at(
+    yaml: &str,
+    plan: RunPlan,
+    arrivals: OwnArrivals,
+    start_at_ms: Option<i64>,
+    cancel: CancellationToken,
+) -> Out {
     let scenario = Arc::new(Scenario::from_yaml(yaml).expect("parses"));
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(1024);
     let h = tokio::spawn(run_scenario_request_mix(
-        scenario, plan, arrivals, tx, cancel,
+        scenario,
+        plan,
+        arrivals,
+        start_at_ms,
+        tx,
+        cancel,
     ));
     let (mut branches, mut launched, mut dropped) = (BTreeMap::new(), 0, 0);
+    let (mut seconds, mut started_at_ms) = (Vec::new(), None);
     while let Some(f) = rx.recv().await {
         for b in f.branch_stats {
             *branches.entry((b.step_id, b.branch)).or_default() += b.count;
         }
+        seconds.extend(
+            f.open_loop_seconds
+                .iter()
+                .map(|s| (s.ts_second, s.launched)),
+        );
+        started_at_ms = f.open_loop_started_at_ms.or(started_at_ms);
         launched += f.open_loop_seconds.iter().map(|s| s.launched).sum::<u64>();
         dropped += f.dropped;
     }
@@ -117,7 +142,104 @@ async fn run(yaml: &str, plan: RunPlan, arrivals: OwnArrivals, cancel: Cancellat
         branches,
         launched,
         dropped,
+        seconds,
+        started_at_ms,
     }
+}
+
+/// 지금보다 1초 넘게, 2초 안쪽으로 뒤인 정각 초(ms).
+fn coming_second() -> i64 {
+    (RunClock::default().now_ms() / 1_000 + 2) * 1_000
+}
+
+#[tokio::test]
+async fn starts_at_the_requested_second_and_counts_each_second_exactly() {
+    let server = server(Duration::ZERO).await;
+    // 초당 10건은 50·150·…·950 ms에 놓여 초 경계에서 50 ms씩 떨어진다.
+    let segments = steady(3, &[6.0, 4.0]);
+    let requested = coming_second();
+    let out = run_at(
+        &mix_yaml(&server.uri(), 2, ""),
+        plan(&segments, 20),
+        OwnArrivals::new(&segments, 1, &[20], 0),
+        Some(requested),
+        CancellationToken::new(),
+    )
+    .await;
+    out.result.unwrap();
+    assert_eq!(out.started_at_ms, Some(requested));
+    let first = requested / 1_000;
+    assert!(
+        out.seconds.iter().all(|&(ts, _)| ts >= first),
+        "{:?}",
+        out.seconds
+    );
+    let mut by_second = BTreeMap::new();
+    for (ts, n) in out.seconds {
+        *by_second.entry(ts - first).or_insert(0) += n;
+    }
+    by_second.retain(|_, n| *n > 0);
+    assert_eq!(by_second, BTreeMap::from([(0, 10), (1, 10), (2, 10)]));
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_for_the_start_ends_at_once() {
+    let server = server(Duration::ZERO).await;
+    let segments = steady(2, &[20.0]);
+    let requested = coming_second();
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    let started = Instant::now();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        trigger.cancel();
+    });
+    let out = run_at(
+        &mix_yaml(&server.uri(), 1, ""),
+        plan(&segments, 5),
+        OwnArrivals::new(&segments, 1, &[5], 0),
+        Some(requested),
+        cancel,
+    )
+    .await;
+    assert!(matches!(out.result, Err(EngineError::Aborted)));
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert_eq!(out.started_at_ms, Some(requested));
+    assert_eq!((out.launched, out.dropped), (0, 0));
+    assert!(out.seconds.is_empty(), "{:?}", out.seconds);
+    assert_eq!(hits(&server).await, paths([]));
+}
+
+/// 고정 도착률 run은 시작을 정각 초로 옮기지 않는다.
+#[tokio::test]
+async fn fixed_rate_run_does_not_wait_for_a_whole_second() {
+    let server = server(Duration::ZERO).await;
+    let yaml = format!(
+        "version: 1\nname: t\nsteps: [{}]\n",
+        http(&server.uri(), "a")
+    );
+    let scenario = Arc::new(Scenario::from_yaml(&yaml).expect("parses"));
+    let wall = Duration::from_millis(1_765_000_000_500);
+    let plan = RunPlan {
+        clock: RunClock::new_at(0, Some(0), Some(wall), Instant::now()),
+        duration: Duration::from_secs(1),
+        target_rps: Some(10),
+        ..plan(&[], 5)
+    };
+    let (tx, mut rx) = mpsc::channel::<MetricFlush>(1024);
+    let h = tokio::spawn(run_scenario_open_loop(
+        scenario,
+        plan,
+        tx,
+        CancellationToken::new(),
+    ));
+    let mut started_at_ms = None;
+    while let Some(f) = rx.recv().await {
+        started_at_ms = f.open_loop_started_at_ms.or(started_at_ms);
+    }
+    h.await.expect("join").unwrap();
+    let ms = started_at_ms.expect("started").rem_euclid(1_000);
+    assert!((500..1_000).contains(&ms), "{ms}");
 }
 
 /// 부하기 한 대로 `segments`를 한 번 돌린다.

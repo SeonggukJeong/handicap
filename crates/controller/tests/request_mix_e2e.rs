@@ -42,6 +42,7 @@ async fn worker_bin_path() -> PathBuf {
 struct Env {
     rest_base: String,
     http: reqwest::Client,
+    db: store::Db,
 }
 
 async fn boot() -> Env {
@@ -59,7 +60,7 @@ async fn boot() -> Env {
         dispatcher: Arc::new(SubprocessDispatcher::new(
             worker_bin.to_string_lossy().to_string(),
             grpc_addr,
-            db,
+            db.clone(),
         )),
         ui_dir: None,
         settings: handicap_controller::settings::SettingsState::build(
@@ -82,6 +83,7 @@ async fn boot() -> Env {
     Env {
         rest_base: format!("http://{rest_addr}"),
         http: reqwest::Client::new(),
+        db,
     }
 }
 
@@ -230,13 +232,20 @@ async fn assert_run_sends_the_plan(profile: Value, think: &str, workers: usize) 
         .map(|s| (u(&s["start_seconds"]), u(&s["end_seconds"])))
         .collect();
     assert_eq!(ends, [(0, 2), (2, 4)]);
-    // 구간 목표는 그 구간에 든 초들의 넓이다. 초는 시작 `lead`초 뒤부터 1초씩이고, 초당 값은
-    // 0–2초 일정, 2–4초 일직선으로 0이 된다.
-    let lead = (-mix["started_at_ms"].as_i64().unwrap()).rem_euclid(1_000) as f64 / 1_000.0;
-    let want_rows = [(90, 30.0), (30, 10.0), (15, 5.0)];
-    for (i, (row, (n, rate))) in rows.iter().zip(want_rows).enumerate() {
-        let moved = rate * (lead - lead * lead / 4.0);
-        let by_segment = [2.0 * rate + moved, rate - moved];
+    // 부하가 정각 초에 시작해 초와 시점이 겹치므로 구간 목표는 시점 사이의 넓이다.
+    assert_eq!(mix["started_at_ms"].as_i64().unwrap() % 1_000, 0, "{mix}");
+    let starts = store::open_loop::worker_starts(&env.db, &run)
+        .await
+        .unwrap();
+    assert_eq!(starts.len(), workers);
+    assert!(
+        starts
+            .iter()
+            .all(|s| s.started_at_ms == mix["started_at_ms"].as_i64().unwrap()),
+        "{starts:?}"
+    );
+    let want_rows = [(90, [60.0, 30.0]), (30, [20.0, 10.0]), (15, [10.0, 5.0])];
+    for (i, (row, (n, by_segment))) in rows.iter().zip(want_rows).enumerate() {
         close(&row["target"], n as f64);
         close(&row["planned"], n as f64);
         assert_eq!((u(&row["started"]), u(&row["sent"])), (n, n), "{row}");

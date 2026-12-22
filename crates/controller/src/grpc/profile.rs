@@ -67,6 +67,7 @@ pub(crate) fn to_proto_profile(p: &Profile, mix: Option<&MixPlan>) -> pb::Profil
             // 부하기마다 다른 두 값은 배정 때 채운다(`assignment_for`).
             owner_weights: Vec::new(),
             owner_index: 0,
+            start_at_ms: None,
         }),
     }
 }
@@ -233,6 +234,7 @@ mod tests {
                 // 부하기별 칸은 배정 때 채운다.
                 owner_weights: vec![],
                 owner_index: 0,
+                start_at_ms: None,
             }),
         };
         assert_eq!(to_proto_profile(&c1_profile(), Some(&c1_mix())), expected);

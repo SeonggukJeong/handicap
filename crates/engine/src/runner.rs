@@ -2271,16 +2271,19 @@ pub async fn run_scenario_open_loop(
             Arrivals::Fixed(Duration::from_nanos(nanos))
         }
     };
-    run_open_loop(scenario, plan, arrivals, out, cancel).await
+    let start = (Instant::now(), plan.clock.now_ms());
+    run_open_loop(scenario, plan, arrivals, start, out, cancel).await
 }
 
 /// 요청별 목표로 부하를 건다: `arrivals`가 정한 때에 정한 흐름을 시작한다. `plan`의
 /// `target_rps`·`stages`는 보지 않고, `duration`은 구간 길이 합 × 반복이어야 한다.
 /// `arrivals`가 시나리오와 맞지 않으면 부하 없이 [`EngineError::RequestMixMismatch`].
+/// 부하는 `plan.clock`의 정각 초에 시작한다(`start_at_ms`는 [`RunClock::start_pair`]).
 pub async fn run_scenario_request_mix(
     scenario: Arc<Scenario>,
     plan: RunPlan,
     arrivals: OwnArrivals,
+    start_at_ms: Option<i64>,
     out: mpsc::Sender<MetricFlush>,
     cancel: CancellationToken,
 ) -> Result<()> {
@@ -2289,7 +2292,8 @@ pub async fn run_scenario_request_mix(
         return Err(EngineError::RequestMixMismatch);
     }
     let arrivals = Arrivals::Flows(Box::new(arrivals));
-    run_open_loop(scenario, plan, arrivals, out, cancel).await
+    let start = plan.clock.start_pair(start_at_ms);
+    run_open_loop(scenario, plan, arrivals, start, out, cancel).await
 }
 
 /// Schedule iteration *starts* from `arrivals` against a fixed pool of `max_in_flight`
@@ -2300,6 +2304,9 @@ async fn run_open_loop(
     scenario: Arc<Scenario>,
     plan: RunPlan,
     mut arrivals: Arrivals,
+    // 스케줄 t=0(고정 간격 첫 도착·`ArrivalSchedule` 시각의 기준)과 그 epoch ms. 미래일 수 있다.
+    // 계단 경계의 기준이라 ms는 모든 open-loop flush에 싣는다(계단 시험 a).
+    (started_at, started_at_ms): (Instant, i64),
     out: mpsc::Sender<MetricFlush>,
     cancel: CancellationToken,
 ) -> Result<()> {
@@ -2308,10 +2315,6 @@ async fn run_open_loop(
         Aggregator::with_basis(plan.loop_breakdown_cap, plan.latency_basis, plan.clock)
             .with_failure_field_limits(plan.failure_field_limits),
     ));
-    let started_at = Instant::now();
-    // 스케줄 t=0(`started_at`, 고정 간격 첫 도착·`ArrivalSchedule` 시각의 기준)의 epoch ms.
-    // 계단 경계의 기준이라 모든 open-loop flush에 싣는다(계단 시험 a).
-    let started_at_ms = plan.clock.now_ms();
     let deadline = started_at + plan.duration;
     let counters = Arc::new(std::sync::Mutex::new(OpenLoopCounters::new(
         started_at_ms.div_euclid(1000),

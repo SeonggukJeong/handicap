@@ -11,6 +11,12 @@ use tracing::warn;
 /// 맞춤 값으로 믿는 한도(ms). 이보다 크면 잘못 잰 값으로 보고 맞추지 않는다.
 pub const MAX_ABS_OFFSET_MS: i64 = 86_400_000;
 
+/// 요청받은 시작 시각을 기다리는 한도(ms).
+const MAX_START_WAIT_MS: u128 = 2_000;
+
+const NANOS_PER_MS: u128 = 1_000_000;
+const NANOS_PER_SECOND: u128 = 1_000_000_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunClock {
     /// PC 벽시계 + `skew_ms`(시험용 밀기, 보통 0).
@@ -113,6 +119,39 @@ impl RunClock {
 
     pub fn now_s(&self) -> i64 {
         i64::try_from(self.now().as_secs()).unwrap_or(i64::MAX)
+    }
+
+    /// 정각 초에 맞춘 부하 시작 `(Instant, 이 시계의 ms)`.
+    /// 벽시계를 먼저 읽는다 — `Instant`를 먼저 읽으면 첫 도착이 앞 초에 들 수 있다.
+    pub fn start_pair(&self, requested_ms: Option<i64>) -> (Instant, i64) {
+        let wall = match self {
+            RunClock::Wall { .. } => wall_since_epoch(),
+            RunClock::Aligned { .. } => None,
+        };
+        self.start_pair_at(requested_ms, wall, Instant::now())
+    }
+
+    /// 순수. `requested_ms`가 정각 초이고 지금부터 `MAX_START_WAIT_MS` 안이면 그 시각,
+    /// 아니면 지금 이상인 첫 정각 초.
+    pub fn start_pair_at(
+        &self,
+        requested_ms: Option<i64>,
+        wall: Option<Duration>,
+        now: Instant,
+    ) -> (Instant, i64) {
+        let now_ns = self.now_at(wall, now).as_nanos();
+        let target_ns = requested_ms
+            .and_then(|ms| u128::try_from(ms).ok())
+            .map(|ms| ms * NANOS_PER_MS)
+            .filter(|&ns| {
+                ns % NANOS_PER_SECOND == 0
+                    && ns >= now_ns
+                    && ns - now_ns <= MAX_START_WAIT_MS * NANOS_PER_MS
+            })
+            .unwrap_or_else(|| now_ns.div_ceil(NANOS_PER_SECOND) * NANOS_PER_SECOND);
+        let wait = Duration::from_nanos(u64::try_from(target_ns - now_ns).unwrap_or(0));
+        let target_ms = i64::try_from(target_ns / NANOS_PER_MS).unwrap_or(i64::MAX);
+        (now.checked_add(wait).unwrap_or(now), target_ms)
     }
 
     pub fn is_aligned(&self) -> bool {
@@ -235,6 +274,85 @@ mod tests {
         );
         let ms = wall0().now_ms();
         assert!(ms >= before * 1000);
+    }
+
+    #[test]
+    fn start_pair_takes_a_near_whole_second_or_the_next_one() {
+        const S: i64 = 1_765_000_000;
+        const WHOLE: i64 = S * 1_000;
+        let o = Instant::now();
+        let part = Duration::new(S as u64, 300_000_000);
+        let exact = Duration::from_secs(S as u64);
+        let ms = Duration::from_millis;
+        // (지금, 요청, 기대 시작 ms, 기대 기다림)
+        let cases = [
+            (part, None, WHOLE + 1_000, ms(700)),
+            (part, Some(WHOLE + 1_000), WHOLE + 1_000, ms(700)),
+            (part, Some(WHOLE + 2_000), WHOLE + 2_000, ms(1_700)),
+            // 지남
+            (part, Some(WHOLE), WHOLE + 1_000, ms(700)),
+            // 2,000 ms 뒤까지만
+            (exact, Some(WHOLE + 2_000), WHOLE + 2_000, ms(2_000)),
+            (exact - ms(1), Some(WHOLE + 2_000), WHOLE, ms(1)),
+            // 정각이 아님
+            (part, Some(WHOLE + 1_500), WHOLE + 1_000, ms(700)),
+            // 지금이 정각
+            (exact, None, WHOLE, Duration::ZERO),
+            (exact, Some(WHOLE), WHOLE, Duration::ZERO),
+            // 나노초 하나 모자람·넘침
+            (
+                exact - Duration::from_nanos(1),
+                None,
+                WHOLE,
+                Duration::from_nanos(1),
+            ),
+            (
+                exact + Duration::from_nanos(1),
+                Some(WHOLE),
+                WHOLE + 1_000,
+                Duration::from_nanos(999_999_999),
+            ),
+            (part, Some(i64::MAX), WHOLE + 1_000, ms(700)),
+            (part, Some(i64::MIN), WHOLE + 1_000, ms(700)),
+        ];
+        for (now, requested, want_ms, wait) in cases {
+            // 같은 「지금」을 두 변형으로 만든다.
+            let wall = (wall0(), Some(now));
+            let aligned = (
+                RunClock::Aligned {
+                    base: now,
+                    origin: o,
+                },
+                None,
+            );
+            for (clock, w) in [wall, aligned] {
+                assert_eq!(
+                    clock.start_pair_at(requested, w, o),
+                    (o + wait, want_ms),
+                    "{now:?} {requested:?} {clock:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn start_pair_saturates() {
+        let o = Instant::now();
+        let c = RunClock::Aligned {
+            base: Duration::MAX,
+            origin: o,
+        };
+        assert_eq!(c.start_pair_at(None, None, o).1, i64::MAX);
+        assert_eq!(c.start_pair_at(Some(i64::MAX), None, o).1, i64::MAX);
+    }
+
+    #[test]
+    fn start_pair_reads_the_wall_clock() {
+        let before = wall0().now_ms();
+        let (at, ms) = wall0().start_pair(None);
+        assert_eq!(ms % 1_000, 0);
+        assert!((before..=before + 1_100).contains(&ms), "{before} {ms}");
+        assert!(at.saturating_duration_since(Instant::now()) <= Duration::from_secs(1));
     }
 
     #[test]
