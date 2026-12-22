@@ -2081,8 +2081,8 @@ pub async fn build_report_for_run(
 }
 
 /// 리포트에 `latency_basis` 블록(스텝별 두 기준 통계를 위해 창 행을 한 번 더 읽는다)을 붙일지.
-/// `Skip`이면 `latency_basis`가 `None`이다. `worker_health`는 `Attach`일 때만 붙는다(`NameOnly`·`Skip`은 `None`).
-/// 나머지 필드(판정 포함)는 세 값 모두 같다.
+/// `Skip`이면 `latency_basis`가 `None`이다. `worker_health`와 `request_mix`는 `Attach`일 때만 붙는다
+/// (`NameOnly`·`Skip`은 `None`). 나머지 필드(판정 포함)는 세 값 모두 같다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BasisBlock {
     Attach,
@@ -2125,7 +2125,8 @@ pub async fn build_reports_for_run_with(
     block: BasisBlock,
 ) -> Result<(crate::report::ReportJson, Option<crate::report::ReportJson>), ApiError> {
     let row = runs::get(db, run_id).await?.ok_or(ApiError::NotFound)?;
-    let (first, second, steady_range) = build_reports_from_row(db, &row, basis, sample).await?;
+    let (first, second, steady_range) =
+        build_reports_from_row(db, &row, basis, sample, block).await?;
     match block {
         BasisBlock::Attach => {
             let (first, second) =
@@ -2268,12 +2269,67 @@ async fn attach_latency_basis(
     Ok((first, second))
 }
 
-/// 블록 없는 리포트(들)와 유지 구간 창(`[lo, hi)` 초 — 유지 구간 리포트가 있을 때만).
+/// 요청별 목표 run의 리포트 블록. 스냅샷이 없거나 못 읽으면 `None`(조회도 없다).
+async fn request_mix_report(
+    db: &crate::store::Db,
+    row: &runs::RunRow,
+    windows: Vec<crate::store::metrics::WindowWithHdr>,
+    launched: Vec<crate::store::open_loop::OpenLoopTotal>,
+    whole: &crate::report::ReportJson,
+) -> Result<Option<crate::request_mix::report::MixReport>, ApiError> {
+    let Some(snapshot) = row
+        .request_mix_snapshot
+        .as_deref()
+        .and_then(crate::request_mix::Snapshot::parse)
+    else {
+        return Ok(None);
+    };
+    // 흐름 나누기가 없으면 분기 통계가 없어, 시작 수는 초별 시작 수의 합이다.
+    let launched = if whole.flow_starts.is_none() && launched.is_empty() {
+        crate::store::open_loop::open_loop_totals(db, &row.id).await?
+    } else {
+        launched
+    };
+    let flow_starts: Vec<u64> = match &whole.flow_starts {
+        Some(flows) => flows.iter().map(|f| f.count).collect(),
+        None => vec![launched.iter().map(|t| t.launched.max(0) as u64).sum()],
+    };
+    let started_at_ms = crate::store::open_loop::worker_starts(db, &row.id)
+        .await?
+        .iter()
+        .map(|s| s.started_at_ms)
+        .min();
+    let sample = whole.sample;
+    // 줄과 창이 많으면 수십 초가 걸리는 계산이라 비동기 실행기 밖에서 돌린다.
+    tokio::task::spawn_blocking(move || {
+        crate::request_mix::report::build(
+            &snapshot,
+            &crate::request_mix::report::MixInput {
+                windows: &windows,
+                flow_starts: &flow_starts,
+                launched: &launched,
+                started_at_ms,
+                sample,
+            },
+        )
+    })
+    .await
+    .map(Some)
+    .map_err(|_| {
+        ApiError::Internal(anyhow::anyhow!(
+            "요청별 목표 리포트 계산이 끝나지 못했습니다"
+        ))
+    })
+}
+
+/// 리포트(들)와 유지 구간 창(`[lo, hi)` 초 — 유지 구간 리포트가 있을 때만).
+/// `block`이 `Attach`면 `request_mix`를 붙인다. 나머지 블록은 호출자가 붙인다.
 async fn build_reports_from_row(
     db: &crate::store::Db,
     row: &runs::RunRow,
     basis: Option<crate::steady::Basis>,
     sample: Option<crate::sample::Sample>,
+    block: BasisBlock,
 ) -> Result<
     (
         crate::report::ReportJson,
@@ -2384,6 +2440,10 @@ async fn build_reports_from_row(
     // 실패 응답 칸은 창 칸을 따로 흘려 읽는다(스냅샷이 NULL이면 읽지 않음) — 각 리포트의 범위로.
     crate::failure_fields::attach_failure_fields(db, row, None, &mut whole).await?;
     let Some((cfg, starts, open_loop_rows)) = steady_inputs else {
+        // 요청별 목표 run은 유지 구간이 없어 리포트가 이것 하나다. 창 행은 여기서 다 쓴다.
+        if block == self::BasisBlock::Attach {
+            whole.request_mix = request_mix_report(db, row, rows, open_loop_totals, &whole).await?;
+        }
         return Ok((whole, None, None));
     };
 

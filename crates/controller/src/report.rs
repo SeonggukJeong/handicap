@@ -32,6 +32,10 @@ pub struct ReportJson {
     /// `build_reports_for_run`이 붙인다(`build_report`는 늘 `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_starts: Option<Vec<crate::request_mix::report::FlowStart>>,
+    /// 요청별 목표의 목표·실제 숫자. 그 방식이 아닌 run은 키를 내지 않는다.
+    /// `build_reports_for_run`이 붙인다(`build_report`는 늘 `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_mix: Option<crate::request_mix::report::MixReport>,
     /// E1: run-level rollup of send-failure transport error kinds (count desc,
     /// kind asc on ties). Omitted entirely when empty (byte-identical for runs
     /// with no transport errors).
@@ -1983,6 +1987,7 @@ pub fn build_report(
         status_distribution: status_dist,
         if_breakdown,
         flow_starts: None,
+        request_mix: None,
         error_kinds: error_kinds_rolled,
         loop_exits: loop_exits_rolled,
         verdict,

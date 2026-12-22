@@ -1680,3 +1680,93 @@ async fn sample_param_on_unsplittable_run_reports_all() {
         serde_json::json!({"selected": "all", "default": "all", "split": false})
     );
 }
+
+/// `seed_run_with_metrics`의 run에 요청별 목표 스냅샷과 실패 분포(101초에 25 ms 하나)를 붙인다.
+async fn seed_request_mix_run(db: &handicap_controller::store::Db) -> String {
+    let (id, _) = seed_run_with_metrics(db).await;
+    let snapshot = serde_json::json!({
+        "flows": [null],
+        "rows": [{ "steps": [{ "id": "stepA", "name": "ping" }] }],
+        "points": [
+            { "name": "", "at_seconds": 0, "targets": [5.0], "actual": [5.0], "starts": [5.0] }
+        ],
+        "length_seconds": 2,
+        "repeat": 1,
+        "counts": [[1]]
+    });
+    set_snapshot(db, &id, &snapshot.to_string()).await;
+    for (ts, failed) in [(100_i64, &[][..]), (101, &[25_000][..])] {
+        sqlx::query(
+            "UPDATE run_metrics SET failed_hdr_histogram = ? WHERE run_id = ? AND ts_second = ?",
+        )
+        .bind(make_hdr_bytes(failed))
+        .bind(&id)
+        .bind(ts)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+    id
+}
+
+async fn set_snapshot(db: &handicap_controller::store::Db, id: &str, snapshot: &str) {
+    sqlx::query("UPDATE runs SET request_mix_snapshot = ? WHERE id = ?")
+        .bind(snapshot)
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn request_mix_block_only_on_the_report_screen_path() {
+    use handicap_controller::api::runs::{BasisBlock, build_report_for_run_with};
+
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = seed_request_mix_run(&db).await;
+    let build = |block| build_report_for_run_with(&db, &id, None, None, block);
+    let attached = build(BasisBlock::Attach).await.unwrap();
+    let mix = attached.request_mix.expect("request_mix");
+    assert_eq!(mix.started_at_ms, Some(100_000), "첫 창의 초");
+    assert_eq!((mix.rows[0].sent, mix.rows[0].errors), (7, Some(1)));
+    for block in [BasisBlock::NameOnly, BasisBlock::Skip] {
+        let report = build(block).await.unwrap();
+        assert!(report.request_mix.is_none(), "{block:?}");
+        let json = serde_json::to_value(&report).unwrap();
+        assert!(!json.as_object().unwrap().contains_key("request_mix"));
+    }
+
+    // 응답 시간은 리포트가 고른 표본의 것이다.
+    let url = format!("/api/runs/{id}/report");
+    let passed = report_json(&db, &url).await;
+    let failed = report_json(&db, &format!("{url}?sample=failed")).await;
+    for (json, selected, max_ms) in [(&passed, "passed", 30), (&failed, "failed", 25)] {
+        assert_eq!(json["sample"]["selected"], selected);
+        let stats = &json["request_mix"]["rows"][0]["stats"];
+        assert_eq!(stats["max_us"].as_u64().unwrap() / 1_000, max_ms, "{stats}");
+        assert_eq!(stats, &json["steps"][0]["stats"]);
+    }
+    // 실패 표본은 25 ms 하나뿐이라 최솟값도 그 칸이다(통과 표본이 섞이면 10 ms대).
+    let min_us = failed["request_mix"]["rows"][0]["stats"]["min_us"].as_u64();
+    assert_eq!(min_us.unwrap() / 100, 249, "{min_us:?}");
+
+    // 부하기 시작 시각이 있으면 가장 이른 것을 쓴다.
+    for (worker, at) in [("w-b", 100_700_i64), ("w-a", 99_800)] {
+        handicap_controller::store::open_loop::insert_worker_start(&db, &id, worker, at)
+            .await
+            .unwrap();
+    }
+    let mix = build(BasisBlock::Attach)
+        .await
+        .unwrap()
+        .request_mix
+        .unwrap();
+    assert_eq!(mix.started_at_ms, Some(99_800));
+
+    set_snapshot(&db, &id, "{broken").await;
+    for block in [BasisBlock::Attach, BasisBlock::NameOnly, BasisBlock::Skip] {
+        let report = build(block).await.unwrap();
+        assert!(report.request_mix.is_none(), "{block:?}");
+        assert_eq!(report.summary.count, 7);
+    }
+}

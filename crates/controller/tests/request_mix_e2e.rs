@@ -210,6 +210,140 @@ async fn assert_run_sends_the_plan(profile: Value, think: &str, workers: usize) 
     );
     let ms = v["ended_at"].as_i64().unwrap() - v["started_at"].as_i64().unwrap();
     assert!(ms >= 4_000, "run took {ms} ms");
+
+    assert_eq!(
+        report["flow_starts"],
+        json!([
+            { "flow": 0, "name": "list", "count": 90 },
+            { "flow": 1, "name": "odds", "count": 30 },
+            { "flow": 2, "name": "buy", "count": 15 },
+        ])
+    );
+    assert_eq!(report["if_breakdown"], json!([]));
+
+    let mix = &report["request_mix"];
+    let rows = mix["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{mix}");
+    let segments = mix["segments"].as_array().unwrap();
+    let ends: Vec<_> = segments
+        .iter()
+        .map(|s| (u(&s["start_seconds"]), u(&s["end_seconds"])))
+        .collect();
+    assert_eq!(ends, [(0, 2), (2, 4)]);
+    let want_rows = [(90, [60.0, 30.0]), (30, [20.0, 10.0]), (15, [10.0, 5.0])];
+    for (i, (row, (n, by_segment))) in rows.iter().zip(want_rows).enumerate() {
+        close(&row["target"], n as f64);
+        close(&row["planned"], n as f64);
+        assert_eq!((u(&row["started"]), u(&row["sent"])), (n, n), "{row}");
+        assert_eq!(u(&row["errors"]), 0);
+        assert!(row["stats"].is_object(), "{row}");
+        for (segment, target) in segments.iter().zip(by_segment) {
+            close(&segment["rows"][i]["target"], target);
+        }
+        assert_eq!(sum(row["seconds"].as_array().unwrap(), |s| &s["sent"]), n);
+        assert_eq!(sum(segments, |s| &s["rows"][i]["sent"]), n);
+    }
+    let started_at = mix["started_at_ms"].as_i64().unwrap();
+    assert!(
+        v["created_at"].as_i64().unwrap() <= started_at
+            && started_at <= v["ended_at"].as_i64().unwrap(),
+        "started_at_ms {started_at}: {v}"
+    );
+}
+
+fn u(v: &Value) -> u64 {
+    v.as_u64()
+        .unwrap_or_else(|| panic!("not a whole number: {v}"))
+}
+
+fn close(v: &Value, want: f64) {
+    let got = v.as_f64().unwrap();
+    assert!((got - want).abs() <= 1e-9 * want, "{got} != {want}");
+}
+
+fn sum(items: &[Value], pick: impl Fn(&Value) -> &Value) -> u64 {
+    items.iter().map(|item| u(pick(item))).sum()
+}
+
+/// run 하나를 끝까지 돌려 (run, 리포트, 응답기가 받은 건수)를 돌려준다.
+async fn run_to_report(
+    delay: Duration,
+    scenario: impl FnOnce(&str) -> String,
+    profile: Value,
+) -> (Value, Value, usize) {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_delay(delay))
+        .mount(&server)
+        .await;
+    let env = boot().await;
+    let sid = post(
+        &env,
+        "/api/scenarios",
+        json!({ "yaml": scenario(&server.uri()) }),
+    )
+    .await;
+    let run = post(
+        &env,
+        "/api/runs",
+        json!({ "scenario_id": sid, "profile": profile, "env": {} }),
+    )
+    .await;
+    let v = wait_terminal(&env, &run).await;
+    assert_eq!(v["status"], "completed", "{v}");
+    let report = get(&env, &format!("/api/runs/{run}/report")).await;
+    let received = server.received_requests().await.unwrap().len();
+    (v, report, received)
+}
+
+/// 흐름 나누기가 없는 run은 분기 통계가 없어 시작 수를 초별 시작 수에서 얻는다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_without_flows_counts_its_starts() {
+    let scenario = |base: &str| {
+        format!(
+            "version: 1\nname: plain\nsteps:\n  - {{ id: \"01HX0000000000000000000001\", name: ping, type: http, request: {{ method: GET, url: \"{base}/ping\" }}, assert: [{{ status: 200 }}] }}\n"
+        )
+    };
+    // 마지막 도착은 끝에서 316 ms 앞이라 마감에 걸리지 않는다.
+    let point = |at: u32, value: f64| json!({ "name": "", "at_seconds": at, "values": [value] });
+    let profile = json!({
+        "max_in_flight": 60,
+        "request_mix": {
+            "entry": "rate",
+            "rows": [{ "steps": [{ "id": "01HX0000000000000000000001", "url": "GET /ping" }] }],
+            "points": [point(0, 20.0), point(2, 20.0), point(4, 0.0)],
+            "repeat": 1
+        }
+    });
+    let (_, report, received) = run_to_report(Duration::ZERO, scenario, profile).await;
+    assert_eq!(received, 60);
+    assert!(
+        !report.as_object().unwrap().contains_key("flow_starts"),
+        "{report}"
+    );
+    let mix = &report["request_mix"];
+    assert_eq!(mix["flows"], json!([null]));
+    let row = &mix["rows"][0];
+    assert_eq!((u(&row["started"]), u(&row["sent"])), (60, 60), "{row}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_slots_show_as_not_started() {
+    let mut p = profile();
+    p["max_in_flight"] = json!(5);
+    let (_, report, _) = run_to_report(Duration::from_secs(1), |base| yaml(base, ""), p).await;
+    let dropped = u(&report["dropped"]);
+    assert!(dropped > 0, "{report}");
+    let rows = report["request_mix"]["rows"].as_array().unwrap();
+    let planned: f64 = rows.iter().map(|r| r["planned"].as_f64().unwrap()).sum();
+    assert!((planned - 135.0).abs() < 1e-6, "{planned}");
+    let started = sum(rows, |r| &r["started"]);
+    let by_flow = report["flow_starts"].as_array().unwrap();
+    assert_eq!(started, sum(by_flow, |f| &f["count"]));
+    assert_eq!(started, 135 - dropped);
+    for row in rows {
+        assert!(u(&row["sent"]) <= u(&row["started"]), "{row}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
