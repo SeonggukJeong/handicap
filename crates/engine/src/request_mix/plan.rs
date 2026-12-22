@@ -93,9 +93,9 @@ pub(super) struct SumSegment {
 }
 
 impl MixPlan {
-    /// 최고 초당 시작 횟수를 정수로 올린 값(최소 1). 계산 끝자리 때문에 하나 커지지 않게 한다.
+    /// `peak_starts`를 `starts_ceil`로 올린 값.
     pub fn peak_starts_ceil(&self) -> u32 {
-        (self.peak_starts * (1.0 - 1e-9)).ceil().max(1.0) as u32
+        starts_ceil(self.peak_starts)
     }
 
     /// 줄마다 run 전체에서 나갈 횟수.
@@ -117,6 +117,11 @@ impl MixPlan {
         }
         total
     }
+}
+
+/// 초당 시작 횟수를 정수로 올린 값(최소 1). 계산 끝자리 때문에 하나 커지지 않게 한다.
+pub fn starts_ceil(per_second: f64) -> u32 {
+    (per_second * (1.0 - 1e-9)).ceil().max(1.0) as u32
 }
 
 /// 시점 사이를 곧게 잇는다. 첫 시점 앞과 마지막 시점 뒤(`length_seconds`까지)는 그 값 그대로다.

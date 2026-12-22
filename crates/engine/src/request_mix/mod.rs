@@ -13,6 +13,7 @@ pub use counts::{Counts, FlowCounts, StepCount, StepCounts, step_counts};
 pub use explain::{Fixed, Problem, Reason};
 pub use plan::{
     FlowSegment, MixPlan, PlanRow, PlanStep, PointPlan, arrivals_until, plan, segments_of,
+    starts_ceil,
 };
 pub(crate) use schedule::ramp_tau;
 pub use schedule::{FlowSchedule, OwnArrivals, check_wire};

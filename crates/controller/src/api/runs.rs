@@ -742,8 +742,8 @@ struct RunNeeds {
 /// 그것을 받지 못하거나, 부하기로 가는 스텝에 본문 검사 줄이 있는 run(`checks_body`)인데 그것을
 /// 판정하지 못하거나, 응답 글자 인코딩이 걸린(본문 검사 줄 또는 `response_charset`) run
 /// (`decodes_charset`)인데 자동 판단을 모르는 것, 부하기로 가는 본 스텝에 실패 응답 칸을 고른
-/// run(`failure_fields`)인데 그것을 모으지 못하는 것, 흐름 나누기가 든 시나리오의 run(`mix`)인데
-/// 그것을 실행하지 못하는 것. unique floor 검사 뒤·enqueue *전* 호출.
+/// run(`failure_fields`)인데 그것을 모으지 못하는 것, 흐름 나누기가 든 시나리오나 요청별 목표의
+/// run(`mix`)인데 그것을 실행하지 못하는 것(글은 요청별 목표가 먼저다). unique floor 검사 뒤·enqueue *전* 호출.
 /// 여섯 다 아닌 run은 풀을 보지 않는다.
 async fn pool_old_worker_violation(
     coord: &crate::grpc::coordinator::CoordinatorState,
@@ -801,9 +801,11 @@ async fn pool_old_worker_violation(
     if mix {
         let old = coord.pool_workers_without_request_mix(&ids).await;
         if !old.is_empty() {
-            return Some(crate::grpc::coordinator::old_worker_request_mix_message(
-                &old,
-            ));
+            return Some(if profile.request_mix.is_some() {
+                crate::grpc::coordinator::old_worker_request_targets_message(&old)
+            } else {
+                crate::grpc::coordinator::old_worker_request_mix_message(&old)
+            });
         }
     }
     None
@@ -852,11 +854,13 @@ pub(crate) fn curve_first_arrival_secs(p: &pb::Profile, n_workers: u32) -> u64 {
 /// Effective startup grace: at least the CLI floor, but never below the run's
 /// HTTP timeout + margin (a black-hole SUT emits its first error-metric only
 /// after the timeout), plus any leading idle stages + the first-arrival delay of
-/// a slow open-loop curve ramp. Mirrors worker's 0→30 fallback.
+/// a slow open-loop curve ramp. A request-targets run (`mix`) adds the first arrival
+/// its plan already knows instead. Mirrors worker's 0→30 fallback.
 pub(crate) fn startup_grace_eff(
     p: &pb::Profile,
     startup_floor: std::time::Duration,
     n_workers: u32,
+    mix: Option<&MixPlan>,
 ) -> std::time::Duration {
     let http_to = if p.http_timeout_seconds == 0 {
         30
@@ -864,9 +868,11 @@ pub(crate) fn startup_grace_eff(
         p.http_timeout_seconds
     } as u64;
     let floor = startup_floor.max(std::time::Duration::from_secs(http_to + STARTUP_MARGIN));
-    floor
-        + std::time::Duration::from_secs(leading_idle_secs(p))
-        + std::time::Duration::from_secs(curve_first_arrival_secs(p, n_workers))
+    let first_load = match mix {
+        Some(mix) => mix.first_arrival_seconds,
+        None => leading_idle_secs(p) + curve_first_arrival_secs(p, n_workers),
+    };
+    floor + std::time::Duration::from_secs(first_load)
 }
 
 /// open-loop에서 시나리오 think를 무시할 때만, 워커-전송 YAML에서 think를 제거한다.
@@ -969,6 +975,8 @@ struct Launch {
     n: u32,
     total_vus: u32,
     startup_grace: std::time::Duration,
+    /// 부하가 걸리는 초(부하기에 보내는 profile에서 한 번 계산한다).
+    run_seconds: u64,
     backstop_total: std::time::Duration,
     /// 준비를 부하 전에 컨트롤러가 실행하는 run이면 그 재료. `spawn_run`이 꺼내 쓴다.
     setup: Option<SetupInputs>,
@@ -1029,11 +1037,6 @@ pub(crate) async fn spawn_run(
         return Err(ApiError::Internal(anyhow::anyhow!(
             "request_mix 검사 결과가 설정과 맞지 않습니다"
         )));
-    }
-    if mix.is_some() {
-        return Err(ApiError::BadRequest(
-            "요청별 목표는 아직 실행할 수 없습니다".into(),
-        ));
     }
     let mix = mix.as_deref();
     // L3/L4/L5: pool capacity precheck (before any DB insert → 409 leaves no run row, R3).
@@ -1108,7 +1111,7 @@ pub(crate) async fn spawn_run(
         }
     };
     if launch.setup.is_none() {
-        start_jennifer(state, &row.id, profile);
+        start_jennifer(state, &row.id, profile, launch.run_seconds);
     }
     let reserved = match reserve_workers(state, &row.id, profile, mix, &launch, force).await {
         Ok(r) => r,
@@ -1346,7 +1349,7 @@ async fn prepare_then_load(state: AppState, job: SetupJob) {
             return;
         }
     };
-    start_jennifer(&state, &run_id, &profile);
+    start_jennifer(&state, &run_id, &profile, launch.run_seconds);
     launch.assignment.setup_bundles = Some(bundles);
     #[cfg(test)]
     state
@@ -1503,8 +1506,9 @@ fn setup_plan(
     })
 }
 
-/// Jennifer 연결 설정이 있으면 수집 작업을 띄운다(없으면 아무 일 없음).
-fn start_jennifer(state: &AppState, run_id: &str, profile: &Profile) {
+/// Jennifer 연결 설정이 있으면 수집 작업을 띄운다(없으면 아무 일 없음). `run_seconds`는
+/// `Launch.run_seconds`다.
+fn start_jennifer(state: &AppState, run_id: &str, profile: &Profile, run_seconds: u64) {
     if let Some(cfg) = &profile.jennifer {
         crate::jennifer::collector::start(crate::jennifer::collector::StartArgs {
             db: state.db.clone(),
@@ -1512,7 +1516,8 @@ fn start_jennifer(state: &AppState, run_id: &str, profile: &Profile) {
             config: cfg.clone(),
             workers_local: state.dispatcher.workers_local() && !state.coord.is_pool_mode(),
             lifetime_cap: crate::jennifer::collector::lifetime_cap(
-                profile,
+                run_seconds,
+                profile.http_timeout_seconds,
                 state.settings.run_startup_grace_seconds(),
                 state.settings.run_backstop_grace_seconds(),
             ),
@@ -1635,7 +1640,7 @@ fn build_launch(
     // Enqueue the assignment so the coordinator can hand shards to N workers.
     let assignment = crate::grpc::coordinator::PendingAssignment {
         scenario_yaml: worker_yaml,
-        profile: crate::grpc::profile::to_proto_profile(profile),
+        profile: crate::grpc::profile::to_proto_profile(profile, mix),
         env: env.clone(),
         data_bindings,
         stair: profile.stair.clone(),
@@ -1657,10 +1662,9 @@ fn build_launch(
     } else {
         fanout_worker_count(profile, state.settings.worker_capacity_vus())
     };
-    let startup_grace = startup_grace_eff(&assignment.profile, startup_floor, n);
-    let backstop_total =
-        std::time::Duration::from_secs(handicap_proto::run_duration_secs(&assignment.profile))
-            + backstop_grace;
+    let startup_grace = startup_grace_eff(&assignment.profile, startup_floor, n, mix);
+    let run_seconds = handicap_proto::run_duration_secs(&assignment.profile);
+    let backstop_total = std::time::Duration::from_secs(run_seconds) + backstop_grace;
     // curve의 total_vus = max(stage.target); open-loop의 total_vus = max_in_flight(슬롯 풀).
     // profile.vus(=0)를 넘기면 register의 shard_split(0,…)이 vu_count=0을 만들어 §5 와이어
     // 약속과 모순 (spec §3.3). validate가 open-loop max_in_flight=Some 보장 → unwrap_or는 방어.
@@ -1699,6 +1703,7 @@ fn build_launch(
         n,
         total_vus,
         startup_grace,
+        run_seconds,
         backstop_total,
         setup,
     })
@@ -1750,18 +1755,7 @@ async fn reserve_workers(
         let n_cap: usize = if profile.is_vu_curve() {
             profile.vu_curve_max() as usize // R6: force curve fans out (even-split), was 1
         } else if profile.is_open_loop() {
-            let slots = profile.max_in_flight.unwrap_or(1);
-            let rate = profile.target_rps.unwrap_or_else(|| {
-                profile
-                    .stages
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|s| s.target)
-                    .max()
-                    .unwrap_or(1)
-            });
-            (slots as usize).min(rate as usize)
+            profile.pool_worker_cap(mix) as usize
         } else {
             profile.vus as usize
         };
@@ -1785,7 +1779,7 @@ async fn reserve_workers(
         checks_body: launch.assignment.checks_body,
         decodes_charset: launch.assignment.decodes_charset,
         failure_fields: launch.assignment.failure_fields.is_some(),
-        mix: launch.assignment.has_mix,
+        mix: launch.assignment.has_mix || profile.request_mix.is_some(),
     };
     if let Some(msg) = pool_old_worker_violation(&state.coord, profile, needs, &workers).await {
         state.coord.release_pool_reservation(run_id, &workers).await;
@@ -1808,6 +1802,7 @@ async fn begin_load(
         n,
         total_vus,
         startup_grace,
+        run_seconds: _,
         backstop_total,
         setup: _,
     } = launch;
@@ -3107,7 +3102,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            super::startup_grace_eff(&p, std::time::Duration::from_secs(90), 1),
+            super::startup_grace_eff(&p, std::time::Duration::from_secs(90), 1, None),
             std::time::Duration::from_secs(615)
         );
         // http_timeout 작으면(30) floor 90 채택 + leading idle 20
@@ -3126,7 +3121,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            super::startup_grace_eff(&p2, std::time::Duration::from_secs(90), 1),
+            super::startup_grace_eff(&p2, std::time::Duration::from_secs(90), 1, None),
             // + 첫 양 stage(T=50,D=10,N=1)의 첫 도착 지연 ceil(sqrt(10/50))=1
             std::time::Duration::from_secs(90 + 20 + 1)
         );
@@ -3170,7 +3165,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            super::startup_grace_eff(&p, std::time::Duration::from_secs(90), 1),
+            super::startup_grace_eff(&p, std::time::Duration::from_secs(90), 1, None),
             std::time::Duration::from_secs(90 + 104)
         );
     }
@@ -4617,7 +4612,7 @@ steps:
         profile.data_binding = None;
         crate::grpc::coordinator::PendingAssignment {
             scenario_yaml: "version: 1\nname: t\nsteps: []\n".to_string(),
-            profile: crate::grpc::profile::to_proto_profile(&profile),
+            profile: crate::grpc::profile::to_proto_profile(&profile, None),
             env: std::collections::HashMap::new(),
             data_bindings: vec![],
             stair: None,
@@ -5430,6 +5425,122 @@ steps:
         let row = call_spawn_run(&state, &scenario, 2, true).await.unwrap();
         assert_pool_released(&state, &mut rxs, &row).await;
     }
+
+    // ---- 요청별 목표 run 만들기 (request-mix A2) ----
+
+    const TARGETS_YAML: &str = "version: 1\nname: t\nsteps:\n  - { id: a, name: 목록, type: http, request: { method: GET, url: \"http://127.0.0.1:1/\" } }\n";
+
+    /// 스텝 `a`의 초당 횟수를 시점(초, 값)마다 적은 profile. 시점이 하나면 10초 동안 그대로다.
+    fn request_targets_profile(points: &[(u32, f64)], repeat: u32, slots: u32) -> Profile {
+        let mut p = plain_profile(0);
+        p.duration_seconds = 0;
+        p.max_in_flight = Some(slots);
+        let points: Vec<_> = points
+            .iter()
+            .map(|(at, value)| serde_json::json!({ "name": "", "at_seconds": at, "values": [value] }))
+            .collect();
+        let mut mix = serde_json::json!({
+            "entry": "rate",
+            "rows": [{ "steps": [{ "id": "a", "url": "GET http://127.0.0.1:1/" }] }],
+            "points": points,
+            "repeat": repeat
+        });
+        if points.len() == 1 {
+            mix["length_seconds"] = serde_json::json!(10);
+        }
+        p.request_mix = Some(serde_json::from_value(mix).unwrap());
+        p
+    }
+
+    #[tokio::test]
+    async fn startup_grace_covers_a_late_first_arrival() {
+        // 600초까지 0, 그 뒤 600초 동안 0 → 초당 10번: 첫 도착 = 600 + √60 = 607.7초.
+        let profile = request_targets_profile(&[(600, 0.0), (1200, 10.0)], 3, 5);
+        let mix = crate::request_mix::validate(&profile, TARGETS_YAML)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(mix.first_arrival_seconds, 608);
+
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let state = state_with(db, 100).await;
+        let launch = build_launch(
+            &state,
+            TARGETS_YAML,
+            &Scenario::from_yaml(TARGETS_YAML).unwrap(),
+            &profile,
+            vec![],
+            Some(&mix),
+            &std::collections::HashMap::new(),
+            "01HX0000000000000000000001",
+            None,
+        )
+        .unwrap();
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(launch.startup_grace, secs(90 + 608));
+        assert_eq!(launch.run_seconds, 3_600);
+        assert_eq!(launch.backstop_total, secs(3_600 + 120));
+        assert_eq!(launch.total_vus, 5);
+    }
+
+    /// 유휴 부하기 4대, 최고 초당 2번, 슬롯 100.
+    #[tokio::test]
+    async fn pool_precheck_and_force_use_the_same_cap() {
+        let profile = request_targets_profile(&[(0, 2.0)], 1, 100);
+        for (capacity, force) in [(100, false), (100, true), (40, false)] {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let sc = Scenario::from_yaml(TARGETS_YAML).unwrap();
+            let scenario = crate::store::scenarios::insert(&db, &sc, TARGETS_YAML)
+                .await
+                .unwrap();
+            let state = state_with(db, 100).await;
+            state.coord.set_pool_mode(true);
+            let mut rxs = Vec::new();
+            for w in ["w0", "w1", "w2", "w3"] {
+                let (tx, rx) = tokio::sync::mpsc::channel(8);
+                state
+                    .coord
+                    .pool_register_idle(w, tx, capacity, "host".into(), false)
+                    .await;
+                rxs.push(rx);
+            }
+            let got = super::spawn_run(
+                &state,
+                &scenario,
+                &profile,
+                ValidatedRun {
+                    metas: vec![],
+                    mix: crate::request_mix::validate(&profile, TARGETS_YAML)
+                        .await
+                        .unwrap(),
+                },
+                &std::collections::HashMap::new(),
+                force,
+                None,
+            )
+            .await;
+            let used = state
+                .coord
+                .pool_snapshot(tokio::time::Instant::now())
+                .await
+                .iter()
+                .filter(|w| w.assigned_run.is_some())
+                .count();
+            if capacity == 100 {
+                got.unwrap();
+                assert_eq!(used, 2, "force={force}");
+            } else {
+                // 두 대만 쓰므로 80 < 100이다(네 대면 160).
+                let Err(ApiError::ConflictJson(v)) = got else {
+                    panic!("409여야 한다");
+                };
+                assert_eq!(v["worker_count"], 2);
+                assert_eq!(v["achievable_vus"], 80);
+                assert_eq!(used, 0);
+            }
+        }
+    }
+
     // ---- 계단 실행 중 요약 (`auto_stop_live`) ----
 
     const LONG: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -5475,7 +5586,7 @@ steps:
         if enqueue {
             let assignment = crate::grpc::coordinator::PendingAssignment {
                 scenario_yaml: yaml.to_string(),
-                profile: crate::grpc::profile::to_proto_profile(&profile),
+                profile: crate::grpc::profile::to_proto_profile(&profile, None),
                 env: std::collections::HashMap::new(),
                 data_bindings: vec![],
                 stair: profile.stair.clone(),

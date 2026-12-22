@@ -1956,6 +1956,16 @@ impl CoordinatorState {
                     .precomputed_counts
                     .as_ref()
                     .map(|c| c.iter().map(|(_, cnt)| *cnt).collect());
+                // 한 대뿐인 run도 자기 자리를 알아야 하므로, 한 대면 바로 돌아오는
+                // `reduce_pool_profile` 안이 아니라 여기서 채운다.
+                if let Some(mix) = &mut p.request_mix {
+                    mix.owner_weights = slot_weights.clone().unwrap_or_else(|| {
+                        (0..shard_count)
+                            .map(|i| shard_split(rw.total_vus, shard_count, i).1)
+                            .collect()
+                    });
+                    mix.owner_index = shard_index;
+                }
                 reduce_pool_profile(
                     &mut p,
                     shard_index,
@@ -2329,8 +2339,9 @@ impl CoordinatorState {
     /// (`decodes_charset == false`; a body-check run with a pre-A1 worker gets the body check
     /// reason first), or the run's steps choose failure-response fields and the worker cannot collect
     /// them (`collects_failure_fields == false`; reported after the charset reason), or the run's
-    /// scenario has a `mix` step and the worker cannot run it (`runs_request_mix == false`;
-    /// reported after the failure-fields reason). Fails the run
+    /// scenario has a `mix` step or the run sends per-request targets (`Profile.request_mix`) and the
+    /// worker cannot run it (`runs_request_mix == false`; reported after the failure-fields reason,
+    /// with the targets text when the run has targets). Fails the run
     /// with that reason (the `fail_run_hung` teardown, after the runs lock is released) and returns
     /// it — the caller sends the worker an AbortRun carrying it instead of registering it.
     /// Otherwise (no such run, or a run the user aborted — `register`'s `Aborted` arm handles that
@@ -2350,7 +2361,7 @@ impl CoordinatorState {
         {
             return None;
         }
-        let (body, bundles, checks, decodes, fields, mix) = {
+        let (body, bundles, checks, decodes, fields, mix, targets) = {
             let g = self.runs.lock().await;
             let rw = g.get(run_id).filter(|rw| !rw.external_abort)?;
             (
@@ -2360,6 +2371,7 @@ impl CoordinatorState {
                 rw.base.decodes_charset,
                 rw.base.failure_fields.is_some(),
                 rw.base.has_mix,
+                rw.base.profile.request_mix.is_some(),
             )
         };
         let ids = [worker_id.to_string()];
@@ -2373,6 +2385,8 @@ impl CoordinatorState {
             old_worker_charset_message(&ids)
         } else if fields && !caps.collects_failure_fields {
             old_worker_failure_fields_message(&ids)
+        } else if targets && !caps.runs_request_mix {
+            old_worker_request_targets_message(&ids)
         } else if mix && !caps.runs_request_mix {
             old_worker_request_mix_message(&ids)
         } else {
@@ -2651,13 +2665,15 @@ fn reduce_pool_profile(
     vu_count: u32,
     slot_weights: Option<&[u32]>,
 ) {
-    let is_open_loop = profile.target_rps.is_some() || !profile.stages.is_empty();
+    let is_open_loop =
+        profile.target_rps.is_some() || !profile.stages.is_empty() || profile.request_mix.is_some();
     let is_curve = !profile.vu_stages.is_empty();
     if shard_count <= 1 || (!is_open_loop && !is_curve) {
         return;
     }
     if is_open_loop {
         // ── open-loop arm (L4, unchanged) ──
+        // 요청별 목표는 슬롯만 나눈다: 구간은 모든 부하기가 같고 `owner_weights`로 차례를 가른다.
         profile.max_in_flight = Some(vu_count);
         if let Some(total) = profile.target_rps {
             profile.target_rps = Some(match slot_weights {
@@ -2735,6 +2751,15 @@ pub fn old_worker_request_mix_message(worker_ids: &[String]) -> String {
     let subject = old_worker_subject(worker_ids);
     format!(
         "부하기 {subject} 옛 버전이라 흐름 나누기가 든 시나리오를 실행할 수 없습니다 — 그 부하기를 새 버전으로 올리거나 흐름 나누기가 없는 시나리오로 실행하세요"
+    )
+}
+
+/// 요청별 목표(`request_mix`) run에 그것을 모르는 옛 부하기가 꼈을 때의 실패 글. 시나리오에 흐름
+/// 나누기가 있어도 이 글이 먼저다. 이름은 `old_worker_message`와 같은 규칙으로 자른다.
+pub fn old_worker_request_targets_message(worker_ids: &[String]) -> String {
+    let subject = old_worker_subject(worker_ids);
+    format!(
+        "부하기 {subject} 옛 버전이라 요청별 목표로 실행할 수 없습니다 — 그 부하기를 새 버전으로 올리거나 다른 부하 방식으로 실행하세요"
     )
 }
 
@@ -12426,6 +12451,125 @@ mod tests {
             let row = runs::get(&db, &run_id).await.unwrap().unwrap();
             assert_eq!(row.status, RunStatus::Failed);
             assert_eq!(row.message.as_deref(), Some(want.as_str()));
+        }
+    }
+
+    // ---- 요청별 목표(request-mix A2): 부하기마다 자기 차례를 알게 하기 ----
+
+    /// 흐름 둘·60초짜리 `request_mix`가 든 배정(시나리오에는 `mix`가 없다).
+    fn request_targets_assignment(slots: u32) -> PendingAssignment {
+        let mut base = base_assignment();
+        base.profile.vus = 0;
+        base.profile.duration_seconds = 0;
+        base.profile.max_in_flight = Some(slots);
+        base.profile.request_mix = Some(pb::RequestMix {
+            segments: vec![pb::FlowSegment {
+                duration_seconds: 60,
+                start: vec![3.0, 1.0],
+                end: vec![5.0, 0.5],
+            }],
+            repeat: 2,
+            owner_weights: vec![],
+            owner_index: 0,
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn owner_weights_are_filled_for_every_shard_count() {
+        // (슬롯 수, 예약한 몫, 부하기별 슬롯). 한 대인 경우가 핵심이다 — 나누기가 한 대면 바로 돌아간다.
+        type Case = (u32, Option<Vec<(u32, u32)>>, Vec<u32>);
+        let cases: Vec<Case> = vec![
+            (30, None, vec![30]),
+            (30, Some(vec![(0, 30)]), vec![30]),
+            (30, Some(vec![(0, 6), (6, 24)]), vec![6, 24]),
+            (10, None, vec![4, 3, 3]),
+        ];
+        for (slots, counts, want) in cases {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let run_id = seed_run(&db).await;
+            let coord = CoordinatorState::new(db);
+            let base = request_targets_assignment(slots);
+            let sent = base.profile.request_mix.clone().unwrap();
+            coord
+                .enqueue(
+                    run_id.clone(),
+                    base,
+                    want.len() as u32,
+                    slots,
+                    counts.clone(),
+                    LONG,
+                    LONG,
+                )
+                .await;
+            for (i, own) in want.iter().enumerate() {
+                let w = format!("w{i}");
+                let (tx, _rx) = fake_tx();
+                let RegisterOutcome::Assigned {
+                    shard_index,
+                    shard_count,
+                    vu_offset,
+                    vu_count,
+                    ..
+                } = coord.register(&run_id, &w, tx).await
+                else {
+                    panic!("expected Assigned");
+                };
+                let (a, _, _) = coord
+                    .assignment_for(
+                        &run_id,
+                        &w,
+                        shard_index,
+                        shard_count,
+                        vu_offset,
+                        vu_count,
+                        None,
+                    )
+                    .await
+                    .expect("assignment");
+                let p = a.profile.unwrap();
+                let mix = p.request_mix.unwrap();
+                assert_eq!(mix.owner_weights, want, "slots={slots} counts={counts:?}");
+                assert_eq!(mix.owner_index, i as u32);
+                assert_eq!(p.max_in_flight, Some(*own));
+                assert_eq!(mix.segments, sent.segments, "구간은 나누지 않는다");
+                assert_eq!(mix.repeat, sent.repeat);
+            }
+        }
+    }
+
+    /// `request_mix` run은 시나리오에 `mix`가 있든 없든 요청별 목표 글이다.
+    #[tokio::test]
+    async fn reject_old_worker_request_targets_run() {
+        for has_mix in [false, true] {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let run_id = seed_run(&db).await;
+            let coord = CoordinatorState::new(db.clone());
+            let base = PendingAssignment {
+                has_mix,
+                ..request_targets_assignment(4)
+            };
+            coord
+                .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+                .await;
+            assert_eq!(
+                coord
+                    .reject_old_worker(&run_id, "w", WorkerCaps::CURRENT)
+                    .await,
+                None
+            );
+            let want = "부하기 w이(가) 옛 버전이라 요청별 목표로 실행할 수 없습니다 — 그 부하기를 새 버전으로 올리거나 다른 부하 방식으로 실행하세요";
+            assert_eq!(
+                coord
+                    .reject_old_worker(&run_id, "w", NO_REQUEST_MIX)
+                    .await
+                    .as_deref(),
+                Some(want),
+                "has_mix={has_mix}"
+            );
+            let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+            assert_eq!(row.status, RunStatus::Failed);
+            assert_eq!(row.message.as_deref(), Some(want));
         }
     }
 

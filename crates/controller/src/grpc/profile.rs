@@ -1,18 +1,20 @@
 //! `store::Profile` → `pb::Profile` 와이어 매핑. `spawn_run`에서 추출한 순수
-//! 함수라 와이어로 가는 16필드를 단위 테스트로 잠글 수 있다(추출 전엔 0건이었다).
+//! 함수라 와이어로 가는 17필드를 단위 테스트로 잠글 수 있다(추출 전엔 0건이었다).
 
 use crate::store::runs::Profile;
+use handicap_engine::request_mix::MixPlan;
 use handicap_proto::v1 as pb;
 
-/// `spawn_run`이 워커에 보낼 `PendingAssignment.profile`을 만든다.
+/// `spawn_run`이 워커에 보낼 `PendingAssignment.profile`을 만든다. `mix`는 `p.request_mix`를 계산한
+/// 결과다(`request_mix::validate`) — 부하기에는 적은 목표가 아니라 계산한 구간이 간다.
 ///
-/// store 25필드 중 16개가 와이어로 간다. 의도적 미매핑 9개:
+/// store 26필드 중 17개가 와이어로 간다. 의도적 미매핑 9개:
 /// `data_binding`/`data_bindings`(→ `PendingDataBinding` 경유) ·
 /// `criteria`(컨트롤러측 SLO 판정) · `worker_count`(컨트롤러가 register 시
 /// 분할) · `apply_scenario_think_time`(워커는 strip된 YAML을 받는다) ·
 /// `stair`(계단 설정 — 워커는 펼친 `stages`를 받는다) · `steady`(유지 구간,
 /// 리포트 쪽) · `jennifer`(컨트롤러가 수집) · `setup_share`(컨트롤러가 준비 스텝을 돌려 벌을 나눠 준다).
-pub(crate) fn to_proto_profile(p: &Profile) -> pb::Profile {
+pub(crate) fn to_proto_profile(p: &Profile, mix: Option<&MixPlan>) -> pb::Profile {
     pb::Profile {
         vus: p.vus,
         ramp_up_seconds: p.ramp_up_seconds,
@@ -51,7 +53,21 @@ pub(crate) fn to_proto_profile(p: &Profile) -> pb::Profile {
         graceful_ramp_down_seconds: p.graceful_ramp_down_seconds,
         connect_timeout_seconds: p.connect_timeout_seconds,
         latency_basis: crate::latency_basis::LatencyBasis::of(p).to_wire(),
-        request_mix: None,
+        request_mix: mix.map(|m| pb::RequestMix {
+            segments: m
+                .segments
+                .iter()
+                .map(|s| pb::FlowSegment {
+                    duration_seconds: s.duration_seconds,
+                    start: s.start.clone(),
+                    end: s.end.clone(),
+                })
+                .collect(),
+            repeat: m.repeat,
+            // 부하기마다 다른 두 값은 배정 때 채운다(`assignment_for`).
+            owner_weights: Vec::new(),
+            owner_index: 0,
+        }),
     }
 }
 
@@ -59,10 +75,11 @@ pub(crate) fn to_proto_profile(p: &Profile) -> pb::Profile {
 mod tests {
     // 테스트는 부모 모듈의 임포트(`Profile`·`pb`)를 glob으로 받는다.
     use super::*;
+    use handicap_engine::request_mix::{Entry, FlowSegment, RequestMix};
 
     /// C1 sentinel 픽스처 — **필드마다 서로 다른 값**.
     ///
-    /// ⚠ `..Default::default()`를 절대 추가하지 말 것. 25필드를 전부 명시하는
+    /// ⚠ `..Default::default()`를 절대 추가하지 말 것. 26필드를 전부 명시하는
     /// 것이 이 픽스처의 목적이다: `store::Profile`에 필드가 추가되면 여기서
     /// 컴파일 에러가 나서 "이 값이 와이어로 가야 하는가"를 판단하게 만든다.
     /// (`store::Profile`은 `Default`를 파생하지 않으므로 그 탈출구는 타입
@@ -121,7 +138,39 @@ mod tests {
             jennifer: None,
             latency_basis: Some("body".into()),
             setup_share: Some("once".into()),
-            request_mix: None,
+            request_mix: Some(RequestMix {
+                entry: Entry::Rate,
+                rows: vec![],
+                points: vec![],
+                repeat: 1,
+                length_seconds: Some(1),
+            }),
+        }
+    }
+
+    /// 와이어로 가는 것은 `Profile.request_mix`가 아니라 이 계산 결과의 구간과 반복이다.
+    fn c1_mix() -> MixPlan {
+        MixPlan {
+            flows: vec![Some("가".into()), Some("나".into())],
+            rows: vec![],
+            points: vec![],
+            segments: vec![
+                FlowSegment {
+                    duration_seconds: 222,
+                    start: vec![0.25, 1.5],
+                    end: vec![2.75, 3.125],
+                },
+                FlowSegment {
+                    duration_seconds: 233,
+                    start: vec![4.5, 5.25],
+                    end: vec![6.75, 0.0],
+                },
+            ],
+            length_seconds: 455,
+            repeat: 7,
+            peak_starts: 9.75,
+            total_seconds: 3185,
+            first_arrival_seconds: 1,
         }
     }
 
@@ -166,9 +215,26 @@ mod tests {
             graceful_ramp_down_seconds: Some(188),
             connect_timeout_seconds: Some(199),
             latency_basis: 1,
-            request_mix: None,
+            request_mix: Some(pb::RequestMix {
+                segments: vec![
+                    pb::FlowSegment {
+                        duration_seconds: 222,
+                        start: vec![0.25, 1.5],
+                        end: vec![2.75, 3.125],
+                    },
+                    pb::FlowSegment {
+                        duration_seconds: 233,
+                        start: vec![4.5, 5.25],
+                        end: vec![6.75, 0.0],
+                    },
+                ],
+                repeat: 7,
+                // 부하기별 칸은 배정 때 채운다.
+                owner_weights: vec![],
+                owner_index: 0,
+            }),
         };
-        assert_eq!(to_proto_profile(&c1_profile()), expected);
+        assert_eq!(to_proto_profile(&c1_profile(), Some(&c1_mix())), expected);
     }
 
     /// 통째 비교는 실패 시 구조체 전문을 뱉어 "어느 필드"를 지목하지 못한다.
@@ -176,7 +242,7 @@ mod tests {
     /// 병행한다 — exhaustive 리터럴(위)은 컴파일 강제용으로 유지.
     #[test]
     fn c1_per_field_assertions_name_the_field() {
-        let got = to_proto_profile(&c1_profile());
+        let got = to_proto_profile(&c1_profile(), Some(&c1_mix()));
         assert_eq!(got.vus, 11, "vus");
         assert_eq!(got.ramp_up_seconds, 22, "ramp_up_seconds");
         assert_eq!(got.duration_seconds, 33, "duration_seconds");
@@ -225,6 +291,23 @@ mod tests {
             "connect_timeout_seconds"
         );
         assert_eq!(got.latency_basis, 1, "latency_basis");
+        let mix = got.request_mix.expect("request_mix");
+        assert_eq!(mix.repeat, 7, "request_mix.repeat");
+        assert_eq!(mix.segments.len(), 2, "request_mix.segments.len");
+        assert_eq!(
+            mix.segments[0].duration_seconds, 222,
+            "request_mix.segments[0].duration_seconds"
+        );
+        assert_eq!(
+            mix.segments[0].start,
+            [0.25, 1.5],
+            "request_mix.segments[0].start"
+        );
+        assert_eq!(
+            mix.segments[0].end,
+            [2.75, 3.125],
+            "request_mix.segments[0].end"
+        );
     }
 
     /// C2: 전부 부재/기본 — 변환 규칙의 반대 방향.
@@ -279,7 +362,7 @@ mod tests {
             latency_basis: 0,
             request_mix: None,
         };
-        assert_eq!(to_proto_profile(&p), expected);
+        assert_eq!(to_proto_profile(&p, None), expected);
     }
 
     /// C3: `Option<RampDown>` 3상태 → `bool`.
@@ -291,19 +374,19 @@ mod tests {
 
         p.ramp_down = None;
         assert!(
-            !to_proto_profile(&p).ramp_down_immediate,
+            !to_proto_profile(&p, None).ramp_down_immediate,
             "ramp_down=None → false"
         );
 
         p.ramp_down = Some(handicap_engine::RampDown::Graceful);
         assert!(
-            !to_proto_profile(&p).ramp_down_immediate,
+            !to_proto_profile(&p, None).ramp_down_immediate,
             "ramp_down=Graceful → false"
         );
 
         p.ramp_down = Some(handicap_engine::RampDown::Immediate);
         assert!(
-            to_proto_profile(&p).ramp_down_immediate,
+            to_proto_profile(&p, None).ramp_down_immediate,
             "ramp_down=Immediate → true"
         );
     }

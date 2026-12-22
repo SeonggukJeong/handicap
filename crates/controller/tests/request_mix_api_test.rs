@@ -1,5 +1,7 @@
 //! run 설정 `request_mix`의 저장과 검사(run 생성·프리셋·예약).
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -255,6 +257,83 @@ async fn mismatch_is_400_everywhere() {
 
 fn mix_in(v: &Value) -> RequestMix {
     serde_json::from_value(v["profile"]["request_mix"].clone()).unwrap()
+}
+
+/// run에 남긴 스냅샷의 시작 횟수와 부하기가 받은 구간이 같은 계산 결과다.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_create_accepts_and_stores() {
+    use common::{Caps, HandWorker, Mode, boot, get_json};
+    use handicap_controller::request_mix::Snapshot;
+    use handicap_engine::request_mix::segments_of;
+
+    // `b`는 두 번째 시점에서 `a`보다 많다 — 흐름이 하나라 적은 그대로는 만들 수 없다(그래도 받는다).
+    let mix = json!({
+        "entry": "rate",
+        "rows": [row_a(), row_b()],
+        "points": [
+            { "name": "시작", "at_seconds": 0, "values": [2.0, 2.0] },
+            { "name": "마감", "at_seconds": 10, "values": [3.0, 6.0] }
+        ],
+        "repeat": 2
+    });
+    let sent: RequestMix = serde_json::from_value(mix.clone()).unwrap();
+
+    let env = boot(Mode::Plain).await;
+    let post = async |uri: &str, body: Value| {
+        let resp = env
+            .http
+            .post(format!("{}{uri}", env.rest_base))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status();
+        let v: Value = resp.json().await.unwrap();
+        assert_eq!(status, StatusCode::CREATED, "{v}");
+        v["id"].as_str().unwrap().to_string()
+    };
+    let sid = post("/api/scenarios", json!({ "yaml": YAML })).await;
+    let run_id = post(
+        "/api/runs",
+        run_body(&sid, json!({ "request_mix": mix, "max_in_flight": 3 })),
+    )
+    .await;
+
+    let got = get_json(&env, &format!("/api/runs/{run_id}")).await;
+    assert_eq!(mix_in(&got), sent);
+
+    let stored: String = sqlx::query_scalar("SELECT request_mix_snapshot FROM runs WHERE id = ?")
+        .bind(&run_id)
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    let snapshot = Snapshot::parse(&stored).unwrap();
+    // 줄 둘이 모두 흐름 하나에 1번씩 → 가장 가까운 답은 두 목표의 평균.
+    let starts: Vec<(u32, &[f64])> = snapshot
+        .points
+        .iter()
+        .map(|p| (p.at_seconds, p.starts.as_slice()))
+        .collect();
+    assert!((starts[0].1[0] - 2.0).abs() < 1e-9, "{starts:?}");
+    assert!((starts[1].1[0] - 4.5).abs() < 1e-9, "{starts:?}");
+
+    let mut worker = HandWorker::connect(&env, "w0", &run_id, "h", Caps::CURRENT, true).await;
+    let profile = worker.next_assignment().await.profile.unwrap();
+    let wire = profile.request_mix.unwrap();
+    let segments: Vec<_> = segments_of(&starts, snapshot.length_seconds)
+        .into_iter()
+        .map(|s| (s.duration_seconds, s.start, s.end))
+        .collect();
+    let received: Vec<_> = wire
+        .segments
+        .into_iter()
+        .map(|s| (s.duration_seconds, s.start, s.end))
+        .collect();
+    assert_eq!(received, segments);
+    assert_eq!(wire.repeat, 2);
+    assert_eq!(wire.owner_weights, [3]);
+    assert_eq!(wire.owner_index, 0);
+    assert_eq!(profile.max_in_flight, Some(3));
 }
 
 #[tokio::test]

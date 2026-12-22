@@ -316,6 +316,76 @@ async fn old_worker_blocked_for_mix_scenario_at_register() {
     assert!(old.assignments.try_recv().is_err());
 }
 
+const REQUEST_TARGETS_TAIL: &str = " 옛 버전이라 요청별 목표로 실행할 수 없습니다 — 그 부하기를 새 버전으로 올리거나 다른 부하 방식으로 실행하세요";
+
+/// `main_only_yaml`의 스텝을 초당 `rate`번 보내는 요청별 목표(시나리오에 `mix`가 없다).
+fn request_targets_profile(rate: f64) -> Value {
+    json!({
+        "max_in_flight": 20,
+        "request_mix": {
+            "entry": "rate",
+            "rows": [{ "steps": [{ "id": "01HX0000000000000000000002", "url": "GET http://127.0.0.1:1/me" }] }],
+            "points": [{ "name": "", "at_seconds": 0, "values": [rate] }],
+            "repeat": 1,
+            "length_seconds": 60
+        }
+    })
+}
+
+/// `mix` 없는 시나리오라도 요청별 목표 run이면 옛 풀 부하기를 부하 전에 막는다. (request-mix A2 R7)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_worker_blocked_for_request_targets_in_pool() {
+    let env = boot(Mode::Pool).await;
+    let sid = create_scenario(&env, &main_only_yaml(false)).await;
+    let mut new = HandWorker::connect(&env, "w-new", "", "h", Caps::CURRENT, true).await;
+    let mut old = HandWorker::connect(&env, "w-old", "", "h", NO_REQUEST_MIX, true).await;
+    wait_pool(&env, 2).await;
+
+    let want = format!("부하기 w-old이(가){REQUEST_TARGETS_TAIL}");
+    for (i, force) in [false, true].into_iter().enumerate() {
+        let (st, body) = post_run(&env, &sid, &request_targets_profile(20.0), force).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "force={force}: {body}");
+        assert_eq!(body["error"], want.as_str());
+        assert!(assigned(&env).await.values().all(Option::is_none));
+        let rows = run_rows(&env).await;
+        assert_eq!(rows.len(), i + 1);
+        assert_eq!(rows[i].0, "failed");
+        assert_eq!(rows[i].1.as_deref(), Some(want.as_str()));
+    }
+    assert!(old.assignments.try_recv().is_err());
+
+    // 초당 1번이면 한 대(이름순으로 w-new)만 쓴다 — 표지가 있는 부하기는 받는다.
+    let mut one = request_targets_profile(1.0);
+    one["max_in_flight"] = json!(10);
+    let (st, body) = post_run(&env, &sid, &one, false).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        new.next_assignment().await.run_id,
+        body["id"].as_str().unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_worker_blocked_for_request_targets_at_register() {
+    let env = boot(Mode::Plain).await;
+    let sid = create_scenario(&env, &main_only_yaml(false)).await;
+    let (st, body) = post_run(&env, &sid, &request_targets_profile(1.0), false).await;
+    assert_eq!(st, StatusCode::CREATED, "{body}");
+    let run_id = body["id"].as_str().unwrap().to_string();
+
+    let mut old = HandWorker::connect(&env, "w-old", &run_id, "h", NO_REQUEST_MIX, true).await;
+    let reason = tokio::time::timeout(Duration::from_secs(5), old.abort_reasons.recv())
+        .await
+        .expect("no AbortRun within 5s")
+        .expect("stream closed");
+    let want = format!("부하기 w-old이(가){REQUEST_TARGETS_TAIL}");
+    assert_eq!(reason, want);
+    let rows = run_rows(&env).await;
+    assert_eq!(rows[0].0, "failed");
+    assert_eq!(rows[0].1.as_deref(), Some(want.as_str()));
+    assert!(old.assignments.try_recv().is_err());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mixless_run_accepts_old_worker() {
     let env = boot(Mode::Pool).await;

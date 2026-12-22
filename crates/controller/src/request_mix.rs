@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use handicap_engine::Scenario;
-use handicap_engine::request_mix::{MixPlan, PlanRow, plan};
+use handicap_engine::request_mix::{
+    MixPlan, PlanRow, arrivals_until, plan, segments_of, starts_ceil,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
@@ -71,6 +73,27 @@ pub struct SnapshotPoint {
 impl Snapshot {
     pub fn parse(json: &str) -> Option<Self> {
         serde_json::from_str(json).ok()
+    }
+
+    /// 모든 흐름을 더한 초당 시작 횟수의 최댓값(정수로 올림).
+    pub fn peak_starts_ceil(&self) -> u32 {
+        let peak = self
+            .points
+            .iter()
+            .map(|p| p.starts.iter().sum())
+            .fold(0.0, f64::max);
+        starts_ceil(peak)
+    }
+
+    /// 시작부터 `seconds`까지 계획한 시작 횟수.
+    pub fn arrivals_until(&self, seconds: f64) -> f64 {
+        let starts: Vec<(u32, &[f64])> = self
+            .points
+            .iter()
+            .map(|p| (p.at_seconds, p.starts.as_slice()))
+            .collect();
+        let segments = segments_of(&starts, self.length_seconds);
+        arrivals_until(&segments, self.repeat, seconds)
     }
 }
 

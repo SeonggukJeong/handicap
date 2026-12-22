@@ -1756,13 +1756,23 @@ pub fn build_report(
         _ => None,
     };
     let open = scope.and_then(|s| s.open_loop.as_ref().map(|o| (s, o)));
-    let (insight_dropped, insight_target, insight_scheduled) = match open {
-        Some((_, o)) => (
+    // 스냅샷을 읽지 못하면 목표·예정이 비고, 진단은 버린 수만 낸다.
+    let mix = run
+        .request_mix_snapshot
+        .as_deref()
+        .and_then(crate::request_mix::Snapshot::parse);
+    let (insight_dropped, insight_target, insight_scheduled) = match (open, mix) {
+        (Some((_, o)), _) => (
             o.dropped.unwrap_or(0),
             Some(o.target),
             Some(f64::from(o.target) * scoped_seconds.unwrap_or(0) as f64),
         ),
-        None => (
+        (None, Some(mix)) => (
+            run.dropped as u64,
+            Some(mix.peak_starts_ceil()),
+            Some(mix.arrivals_until(summary.duration_seconds as f64)),
+        ),
+        (None, None) => (
             run.dropped as u64,
             run.profile.target_rps.or_else(|| {
                 run.profile
@@ -6525,6 +6535,91 @@ steps:
         assert_eq!(ins.count, Some(200));
         assert!(ins.achieved_per_sec.is_some());
         assert_eq!(ins.target_per_sec, Some(10_000.0));
+    }
+
+    /// 흐름 둘, 0초에 합 40 → 40초에 합 100(= 60 + 40), 두 번 되풀이(80초).
+    fn request_mix_snapshot() -> crate::request_mix::Snapshot {
+        let point = |at_seconds: u32, starts: [f64; 2]| crate::request_mix::SnapshotPoint {
+            name: String::new(),
+            at_seconds,
+            targets: vec![],
+            actual: vec![],
+            starts: starts.to_vec(),
+        };
+        crate::request_mix::Snapshot {
+            flows: vec![Some("가".into()), Some("나".into())],
+            rows: vec![],
+            points: vec![point(0, [30.0, 10.0]), point(40, [60.0, 40.0])],
+            length_seconds: 40,
+            repeat: 2,
+        }
+    }
+
+    /// 걸린 시간 60초, 버린 시작 600번인 요청별 목표 run의 슬롯 진단.
+    fn request_mix_saturation(snapshot: Option<String>) -> crate::insights::Insight {
+        let mut run = run_row();
+        run.ended_at = Some(160_000);
+        run.profile.vus = 0;
+        run.profile.duration_seconds = 0;
+        run.profile.max_in_flight = Some(100);
+        run.dropped = 600;
+        run.request_mix_snapshot = snapshot;
+        let rows = vec![win(100, "s", 100, 0, r#"{"200":100}"#, &[50_000; 100])];
+        let rep = build_report(
+            &run,
+            "",
+            &rows,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::stair::StairInputs::default(),
+            &[],
+            None,
+            None,
+            None,
+        );
+        assert_eq!(rep.summary.duration_seconds, 60);
+        rep.insights
+            .into_iter()
+            .find(|i| i.kind == "load_gen_saturated")
+            .expect("saturation insight")
+    }
+
+    #[test]
+    fn build_report_sizing_uses_request_mix_snapshot() {
+        // 처음 40초 = (40 + 100) ÷ 2 × 40 = 2,800번, 둘째 바퀴 20초(40 → 70) = 55 × 20 = 1,100번.
+        // 예정 3,900 → 보낸 (3,900 − 600) ÷ 60 = 55번/초 → 권장 ⌈100 × 100 ÷ 55⌉ = 182.
+        let snapshot = request_mix_snapshot();
+        let starts: Vec<(u32, &[f64])> = snapshot
+            .points
+            .iter()
+            .map(|p| (p.at_seconds, p.starts.as_slice()))
+            .collect();
+        let segments = handicap_engine::request_mix::segments_of(&starts, 40);
+        let scheduled = handicap_engine::request_mix::arrivals_until(&segments, 2, 60.0);
+        assert_eq!(scheduled, 3_900.0);
+
+        let ins = request_mix_saturation(Some(serde_json::to_string(&snapshot).unwrap()));
+        assert_eq!(ins.target_per_sec, Some(100.0));
+        assert_eq!(ins.achieved_per_sec, Some((scheduled - 600.0) / 60.0));
+        assert_eq!(ins.cause.as_deref(), Some("slots"));
+        assert_eq!(ins.recommended, Some(182.0));
+    }
+
+    #[test]
+    fn broken_request_mix_snapshot_only_drops_the_details() {
+        for snapshot in ["{", "{}"] {
+            let ins = request_mix_saturation(Some(snapshot.into()));
+            assert_eq!(ins.count, Some(600));
+            assert_eq!(ins.target_per_sec, None);
+            assert_eq!(ins.achieved_per_sec, None);
+            assert_eq!(ins.recommended, None);
+        }
     }
 
     #[test]

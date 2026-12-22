@@ -17,7 +17,7 @@ use super::{
     NOTE_CONNECTION_CHANGED, NOTE_DOMAINS_CAPPED, NOTE_LIFETIME_CAP, NOTE_NEVER_POLLED,
     NOTE_NO_CONNECTION, NOTE_NO_DOMAIN_LIST, NOTE_STATUS_READ_FAILED,
 };
-use crate::store::runs::{self, Profile, RunStatus};
+use crate::store::runs::{self, RunStatus};
 use crate::store::{self, Db, jennifer as js};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,10 +42,14 @@ impl Timing {
 }
 
 /// 수집 작업의 수명 상한(R21): 예상 run 길이 + max(시작 유예, HTTP 제한 시간 + 15) + 뒷 유예 + 180초.
-pub fn lifetime_cap(profile: &Profile, startup_grace_s: u64, backstop_grace_s: u64) -> Duration {
-    let run_s = handicap_proto::run_duration_secs(&crate::grpc::profile::to_proto_profile(profile));
-    let startup_s = startup_grace_s.max(u64::from(profile.http_timeout_seconds) + 15);
-    Duration::from_secs(run_s + startup_s + backstop_grace_s + 180)
+pub fn lifetime_cap(
+    run_seconds: u64,
+    http_timeout_seconds: u32,
+    startup_grace_s: u64,
+    backstop_grace_s: u64,
+) -> Duration {
+    let startup_s = startup_grace_s.max(u64::from(http_timeout_seconds) + 15);
+    Duration::from_secs(run_seconds + startup_s + backstop_grace_s + 180)
 }
 
 pub struct StartArgs {
@@ -496,25 +500,35 @@ impl PollJob {
 mod tests {
     use super::*;
 
-    fn profile(duration: u32, http_timeout: u32) -> Profile {
-        let mut p: Profile =
-            serde_json::from_value(serde_json::json!({"vus": 1, "duration_seconds": duration}))
-                .unwrap();
-        p.http_timeout_seconds = http_timeout;
-        p
-    }
-
     #[test]
     fn lifetime_cap_formula() {
         // 60 + max(90, 30 + 15) + 120 + 180 = 450
-        assert_eq!(
-            lifetime_cap(&profile(60, 30), 90, 120),
-            Duration::from_secs(450)
-        );
+        assert_eq!(lifetime_cap(60, 30, 90, 120), Duration::from_secs(450));
         // 60 + max(90, 100 + 15) + 120 + 180 = 475
+        assert_eq!(lifetime_cap(60, 100, 90, 120), Duration::from_secs(475));
+    }
+
+    /// 요청별 목표 run: 구간 60초 × 반복 3 = 180초.
+    #[test]
+    fn lifetime_cap_covers_every_repeat_of_a_request_mix() {
+        let profile = handicap_proto::v1::Profile {
+            request_mix: Some(handicap_proto::v1::RequestMix {
+                segments: vec![handicap_proto::v1::FlowSegment {
+                    duration_seconds: 60,
+                    start: vec![1.0],
+                    end: vec![1.0],
+                }],
+                repeat: 3,
+                owner_weights: vec![],
+                owner_index: 0,
+            }),
+            ..Default::default()
+        };
+        let run_seconds = handicap_proto::run_duration_secs(&profile);
+        // 180 + 90 + 120 + 180 = 570
         assert_eq!(
-            lifetime_cap(&profile(60, 100), 90, 120),
-            Duration::from_secs(475)
+            lifetime_cap(run_seconds, 30, 90, 120),
+            Duration::from_secs(570)
         );
     }
 
