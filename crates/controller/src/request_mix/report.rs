@@ -75,7 +75,7 @@ pub struct MixSegment {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MixSegmentRow {
-    /// `sent`가 세는 초들의 목표. 시점 사이의 넓이와 1초 미만만큼 어긋난 범위다.
+    /// `sent`가 세는 초들의 목표. 부하가 정각 초에 시작했으면 시점 사이의 넓이와 같다.
     pub target: f64,
     pub planned: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

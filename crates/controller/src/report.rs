@@ -1387,7 +1387,7 @@ pub fn build_report(
     };
     let profile_val = serde_json::to_value(&run.profile).unwrap_or(serde_json::Value::Null);
     let env_val = run.env.clone();
-    // runs.started_at / ended_at are wall-clock milliseconds (now_ms in store/runs.rs).
+    // runs.started_at / ended_at are wall-clock milliseconds.
     // Convert to seconds for the report; keep ms for rps so sub-second resolution survives.
     // 시작 시각이 없는 run(부하 시작 전 중단 등)은 측정 구간(첫~마지막 창, 양끝 포함)으로,
     // 끝 시각이 없는 실행 중 run은 0으로 둔다 — 0 기준 뺄셈은 epoch 기준 값이나 음수를 낳는다.
