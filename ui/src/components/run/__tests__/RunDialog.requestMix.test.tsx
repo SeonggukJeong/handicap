@@ -1,40 +1,89 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RunDialog } from "../RunDialog";
 import { ko } from "../../../i18n/ko";
-import { ProfileSchema } from "../../../api/schemas";
+import { ProfileSchema, type DataBinding, type RequestMix } from "../../../api/schemas";
+import { normalizeProfile } from "../../../api/runPrefill";
 import type { RunPrefill } from "../../../api/runPrefill";
 import { mixProfile } from "../../../api/__tests__/requestMixFixtures";
+import { parseScenarioDoc } from "../../../scenario/yamlDoc";
+import type { Scenario } from "../../../scenario/model";
 
 vi.mock("../VuSizingHelper", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../VuSizingHelper")>()),
   VuSizingHelper: () => null,
 }));
 vi.mock("../SlotSizingHelper", () => ({ SlotSizingHelper: () => null }));
-vi.mock("../WorkerSizingHelper", () => ({ WorkerSizingHelper: () => null }));
+vi.mock("../WorkerSizingHelper", () => ({
+  WorkerSizingHelper: () => <div data-testid="worker-sizing-helper" />,
+}));
 vi.mock("../../../api/hooks", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../api/hooks")>();
   return { ...actual, usePoolWorkers: () => ({ data: undefined }) };
 });
 
-const BLOCKED =
-  "이 설정은 요청별 목표로 실행합니다. 이 화면에서는 아직 고칠 수 없어 저장과 실행을 막았습니다.";
+const T = ko.mixRun;
 
-const fetchMock = vi.fn();
-const json = (body: unknown, status = 200) =>
-  Promise.resolve(
-    new Response(JSON.stringify(body), {
-      status,
-      headers: { "content-type": "application/json" },
-    }),
+const LIST = "01HX0000000000000000000A01";
+const ODDS = "01HX0000000000000000000A02";
+const BUY = "01HX0000000000000000000A03";
+const MINE = "01HX0000000000000000000A04";
+const MIX = "01HX0000000000000000000A05";
+
+const step = (id: string, name: string, method: string, url: string, extra = "") =>
+  `          - id: ${id}\n            name: ${name}\n            type: http\n${extra}` +
+  `            request:\n              method: ${method}\n              url: "${url}"\n`;
+
+function parse(yaml: string): Scenario {
+  const r = parseScenarioDoc(yaml);
+  if (!("model" in r)) throw new Error(`fixture must parse: ${r.error}`);
+  return r.model;
+}
+
+const THINK = "            think_time: { min_ms: 100, max_ms: 200 }\n";
+const HEAD = `version: 1\nname: 경마\nvariables:\n  base: "http://x"\nsteps:\n  - id: ${MIX}\n    name: 흐름 나누기\n    type: mix\n    flows:\n`;
+/** 흐름 둘, 요청 넷. */
+const race = ({ think = false, list = "/races?u={{user}}" } = {}) =>
+  parse(
+    HEAD +
+      `      - name: 목록 보기\n        steps:\n${step(LIST, "경주 목록", "GET", `{{base}}${list}`, think ? THINK : "")}` +
+      `      - name: 구매\n        steps:\n${step(ODDS, "배당률 조회", "GET", "{{base}}/odds")}` +
+      `${step(BUY, "구매하기", "POST", "{{base}}/bets")}${step(MINE, "구매 내역", "GET", "{{base}}/bets/mine")}`,
   );
+const RACE = race();
+const ONE_FLOW = parse(
+  `version: 1\nname: 하나\nsteps:\n  - id: ${LIST}\n    name: 경주 목록\n    type: http\n    request:\n      method: GET\n      url: "http://x/races"\n`,
+);
 
-const FIXED = { vus: 0, duration_seconds: 10, target_rps: 7, max_in_flight: 20 };
-const PRESETS: Record<string, { name: string; profile: unknown }> = {
-  M: { name: "mix", profile: mixProfile() },
-  F: { name: "fixed", profile: FIXED },
+const ROWS = [
+  { steps: [{ id: LIST, url: "GET {{base}}/races?u={{user}}" }] },
+  { steps: [{ id: ODDS, url: "GET {{base}}/odds" }] },
+  { steps: [{ id: BUY, url: "POST {{base}}/bets" }] },
+  { steps: [{ id: MINE, url: "GET {{base}}/bets/mine" }] },
+];
+const SAVED: RequestMix = {
+  entry: "rate",
+  rows: ROWS,
+  points: [
+    { name: "발매 시작", at_seconds: 0, values: [40, 20, 20, 20] },
+    { name: "마감", at_seconds: 60, values: [40, 100.5, 100.5, 100.5] },
+  ],
+  repeat: 2,
+};
+const FIXED = {
+  vus: 0,
+  duration_seconds: 10,
+  target_rps: 7,
+  max_in_flight: 20,
+  connect_timeout_seconds: 10,
+  latency_basis: "body",
+};
+
+const PRESETS: Record<string, { name: string; profile: object }> = {
+  M: { name: "요청별 하나", profile: mixProfile(SAVED) },
+  F: { name: "고정 하나", profile: FIXED },
 };
 const preset = (id: string) => ({
   id,
@@ -45,10 +94,76 @@ const preset = (id: string) => ({
   updated_at: 1,
 });
 
+const USERS = {
+  id: "D1",
+  name: "계정",
+  columns: ["user"],
+  row_count: 100,
+  byte_size: 1,
+  created_at: 1,
+};
+const ITEMS = { ...USERS, id: "D2", name: "상품", columns: ["item"] };
+
+const fetchMock = vi.fn();
+const json = (body: unknown, status = 200) =>
+  Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+const RUN = {
+  id: "R9",
+  scenario_id: "S1",
+  scenario_yaml: "",
+  status: "pending",
+  profile: FIXED,
+  env: {},
+  started_at: null,
+  ended_at: null,
+  created_at: 1,
+};
+
+/** 적은 대로 나간다고 답하는 서버. */
+function previewOf(mix: RequestMix) {
+  const rates = mix.points.map((p) => {
+    if (mix.entry === "rate") return p.values;
+    const sum = p.values.reduce((a, b) => a + b, 0);
+    return p.values.map((v) => ((p.total_rps ?? 0) * v) / sum);
+  });
+  return {
+    flows: [],
+    needs_start_row: false,
+    steps: [],
+    plan: {
+      points: mix.points.map((p, i) => ({
+        name: "",
+        at_seconds: p.at_seconds,
+        targets: rates[i],
+        actual: rates[i],
+        starts: [rates[i][0], rates[i][1]],
+      })),
+      peak_starts: 1,
+      total_seconds: 1,
+      expected_requests: rates[0].map(() => 1000),
+    },
+  };
+}
+
+let previewReply: (mix: RequestMix) => Promise<Response>;
+let runReplies: (() => Promise<Response>)[];
+
 beforeEach(() => {
+  previewReply = (mix) => json(previewOf(mix));
+  runReplies = [];
+  Element.prototype.scrollIntoView = vi.fn();
   fetchMock.mockReset();
-  fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+  fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+    const url = String(input);
     const method = init?.method ?? "GET";
+    if (url.endsWith("/request-mix/preview")) {
+      return previewReply(JSON.parse(init!.body as string).request_mix);
+    }
     if (url.endsWith("/api/scenarios/S1/presets") && method === "GET")
       return json({
         presets: Object.entries(PRESETS).map(([id, p]) => ({
@@ -61,114 +176,499 @@ beforeEach(() => {
         })),
       });
     const one = url.match(/\/api\/presets\/([MF])$/);
-    if (one && method === "GET") return json(preset(one[1]));
-    if (url.endsWith("/api/runs") && method === "POST")
-      return json(
-        {
-          id: "R9",
-          scenario_id: "S1",
-          scenario_yaml: "",
-          status: "pending",
-          profile: FIXED,
-          env: {},
-          started_at: null,
-          ended_at: null,
-          created_at: 1,
-        },
-        201,
-      );
+    if (one) {
+      if (method === "GET") return json(preset(one[1]));
+      return json({ ...preset(one[1]), ...JSON.parse(init!.body as string) });
+    }
+    if (url.endsWith("/api/scenarios/S1/runs")) return json({ runs: [] });
+    if (url.endsWith("/api/datasets")) return json({ datasets: [USERS, ITEMS] });
+    if (url.endsWith("/api/datasets/D1")) return json({ ...USERS, sample: [{ user: "a" }] });
+    if (url.endsWith("/api/datasets/D2")) return json({ ...ITEMS, sample: [{ item: "a" }] });
+    if (url.includes("/api/runs") && method === "POST")
+      return (runReplies.shift() ?? (() => json(RUN, 201)))();
     return json({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);
 });
 
-function renderDialog(initial?: RunPrefill) {
+function renderDialog(scenario: Scenario | null = RACE, initial?: RunPrefill) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
+  const ui = (s: Scenario | null) => (
     <QueryClientProvider client={qc}>
       <RunDialog
         scenarioId="S1"
         hasLoop={false}
-        scenario={null}
+        scenario={s}
         initial={initial}
         onCreated={vi.fn()}
         onCancel={vi.fn()}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  render(ui(scenario));
+  return userEvent.setup();
 }
 
-const writes = () =>
-  fetchMock.mock.calls.filter(
-    ([, i]) => ((i as RequestInit | undefined)?.method ?? "GET") !== "GET",
-  );
+const prefill = (mix: unknown = SAVED, extra: object = {}): RunPrefill => ({
+  // 새 run의 기본값과 같은 칸 — 「상세 설정 N개」가 목표만 세게
+  profile: normalizeProfile(
+    ProfileSchema.parse({
+      connect_timeout_seconds: 10,
+      latency_basis: "body",
+      ...mixProfile(mix),
+      ...extra,
+    }),
+  ),
+  env: {},
+});
 
+const callsTo = (end: string, method = "POST") =>
+  fetchMock.mock.calls.filter(
+    ([u, i]) =>
+      String(u).endsWith(end) && ((i as RequestInit | undefined)?.method ?? "GET") === method,
+  );
+const bodyOf = (call: unknown[]) => JSON.parse((call[1] as RequestInit).body as string);
+const previews = () => callsTo("/request-mix/preview").map((c) => bodyOf(c).request_mix);
+const mixGroup = () => screen.getByRole("radiogroup", { name: "프로파일" });
+const pick = (name: string) => screen.getByRole("radio", { name });
 const runButton = () => screen.getByRole("button", { name: ko.runDialog.run });
 const saveButton = () => screen.getByRole("button", { name: "프리셋으로 저장" });
+const mainText = () => document.body.textContent ?? "";
 
-async function expectBlocked(user: ReturnType<typeof userEvent.setup>) {
-  expect(await screen.findByRole("alert")).toHaveTextContent(BLOCKED);
-  expect(runButton()).toBeDisabled();
-  expect(screen.queryByText(ko.runDialog.recommendedNotice)).not.toBeInTheDocument();
-  const name = screen.getByLabelText("프리셋 이름");
-  await user.clear(name);
-  await user.type(name, "brand-new");
-  expect(saveButton()).toBeDisabled();
-  await user.clear(name);
-  await user.type(name, "fixed"); // 있는 이름 = 덮어쓰기
-  expect(saveButton()).toBeDisabled();
+type User = ReturnType<typeof userEvent.setup>;
+
+/** 「상세」 → 도착률 → 「요청별」. */
+async function chooseMix(user: User) {
+  await user.click(pick("상세"));
+  await user.click(pick("도착률 (iter/s)"));
+  await user.click(pick("요청별"));
 }
 
-describe("RunDialog — 요청별 목표", () => {
-  it("request_mix_blocks_run_and_save: 다시 실행", async () => {
-    const user = userEvent.setup();
-    renderDialog({ profile: ProfileSchema.parse(mixProfile()), env: {} });
-    await user.click(screen.getByRole("radio", { name: "상세" }));
-    await expectBlocked(user);
-    // 부하 방식을 바꿔도 풀리지 않는다
-    await user.click(screen.getByRole("radio", { name: new RegExp("동시 사용자") }));
-    expect(screen.getByRole("alert")).toHaveTextContent(BLOCKED);
+async function submit(user: User): Promise<{ profile: Record<string, unknown> }> {
+  const before = callsTo("/api/runs").length;
+  await waitFor(() => expect(runButton()).toBeEnabled());
+  await user.click(runButton());
+  await waitFor(() => expect(callsTo("/api/runs")).toHaveLength(before + 1));
+  return bodyOf(callsTo("/api/runs")[before]);
+}
+
+const loadPreset = async (user: User, id: string) =>
+  user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), id);
+
+const COMMON = {
+  loop_breakdown_cap: 0,
+  http_timeout_seconds: 30,
+  measure_phases: false,
+  vus: 0,
+  duration_seconds: 0,
+  ramp_up_seconds: 0,
+  max_in_flight: 200,
+  connect_timeout_seconds: 10,
+  latency_basis: "body",
+};
+const INITIAL: RequestMix = {
+  entry: "share",
+  rows: ROWS,
+  points: [{ name: "", at_seconds: 0, total_rps: 100, values: [25, 25, 25, 25] }],
+  repeat: 1,
+  length_seconds: 600,
+};
+
+describe("RunDialog — 요청별 목표를 적고 실행", () => {
+  it("처음 값 그대로 눌러도 된다 — 본문이 정확히 같다", async () => {
+    const user = renderDialog();
+    await chooseMix(user);
+    const { profile } = await submit(user);
+    expect(profile).toEqual({ ...COMMON, request_mix: INITIAL });
+  });
+
+  it("값을 적고 실행", async () => {
+    const user = renderDialog();
+    await chooseMix(user);
+    const total = screen.getByRole("textbox", { name: /^전체 RPS/ });
+    await user.clear(total);
+    await user.type(total, "400");
+    const list = screen.getByRole("textbox", { name: /^경주 목록/ });
+    await user.clear(list);
+    await user.type(list, "5");
+    const { profile } = await submit(user);
+    expect(profile).toEqual({
+      ...COMMON,
+      request_mix: {
+        ...INITIAL,
+        points: [{ name: "", at_seconds: 0, total_rps: 400, values: [5, 25, 25, 25] }],
+      },
+    });
+  });
+
+  it("시각 칸을 떠나지 않고 눌러도 화면에 적은 것이 시각 순으로 나간다", async () => {
+    const user = renderDialog(RACE, prefill());
+    const first = screen.getByRole("textbox", { name: "1번째 시점 분" });
+    await user.clear(first);
+    await user.type(first, "5"); // 발매 시작 → 5분, 마감(1분) 뒤
+    expect(first).toHaveFocus();
+    fireEvent.click(runButton()); // 초점을 옮기지 않는 누름
+    await waitFor(() => expect(callsTo("/api/runs")).toHaveLength(1));
+    const sent = bodyOf(callsTo("/api/runs")[0]).profile.request_mix as RequestMix;
+    expect(sent.points).toEqual([{ ...SAVED.points[1] }, { ...SAVED.points[0], at_seconds: 300 }]);
+  });
+
+  it("시나리오에 think가 있으면 체크박스와 apply_scenario_think_time", async () => {
+    const user = renderDialog(race({ think: true }));
+    await chooseMix(user);
+    const box = screen.getByRole("checkbox", { name: ko.loadModel.applyScenarioThinkLabel });
+    expect(box).not.toBeChecked();
+    expect((await submit(user)).profile.apply_scenario_think_time).toBe(false);
+    await user.click(box);
+    expect((await submit(user)).profile.apply_scenario_think_time).toBe(true);
+  });
+
+  it("think가 없으면 키도 없다", async () => {
+    const user = renderDialog();
+    await chooseMix(user);
+    expect("apply_scenario_think_time" in (await submit(user)).profile).toBe(false);
+  });
+
+  it("미리보기는 요청별을 고른 동안에만 부른다", async () => {
+    const user = renderDialog(RACE, undefined);
+    await user.click(pick("상세"));
+    for (const name of ["곡선", "고정"]) await user.click(pick(name));
+    await user.click(pick("도착률 (iter/s)"));
+    for (const name of ["곡선", "계단", "고정"]) await user.click(pick(name));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(previews()).toEqual([]);
+    await user.click(pick("요청별"));
+    await waitFor(() => expect(previews()).toHaveLength(1));
+    const total = screen.getByRole("textbox", { name: /^전체 RPS/ });
+    await user.clear(total);
+    await user.type(total, "300");
+    await user.click(pick("고정"));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(previews()).toHaveLength(1);
+  });
+
+  it("시점이 시각 순이 아닌 동안에는 미리보기를 부르지 않는다", async () => {
+    const user = renderDialog(RACE, prefill());
+    await waitFor(() => expect(previews()).toHaveLength(1));
+    const first = screen.getByRole("textbox", { name: "1번째 시점 분" });
+    await user.clear(first);
+    await user.type(first, "5");
+    await new Promise((r) => setTimeout(r, 600));
+    expect(previews()).toHaveLength(1);
+    await user.tab(); // 분 → 초: 아직 같은 시점
+    await user.tab();
+    await waitFor(() => expect(previews()).toHaveLength(2));
+    expect(previews()[1].points.map((p: { at_seconds: number }) => p.at_seconds)).toEqual([
+      60, 300,
+    ]);
+  });
+
+  it("오류가 있으면 실행·프리셋 저장·이름 변경이 막히고 이유가 보인다", async () => {
+    const user = renderDialog();
+    await user.click(pick("상세"));
+    await loadPreset(user, "M");
+    const cell = await screen.findByRole("textbox", { name: "구매하기 발매 시작" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "이름 변경" })).toBeEnabled());
+    await waitFor(() => expect(previews()).toHaveLength(1));
+    await user.clear(cell);
+    await user.type(cell, "x");
+    const reason = T.errorCell("발매 시작", "구매하기");
+    const list = screen
+      .getAllByRole("status")
+      .find((s) => s.textContent?.includes(ko.runDialog.blockedReasonsIntro))!;
+    expect(list).toHaveTextContent(reason);
+    expect(mainText()).toContain("요청별 목표를 확인하세요");
+    expect(mainText()).not.toContain(ko.runDialog.recommendedNotice);
     expect(runButton()).toBeDisabled();
     expect(saveButton()).toBeDisabled();
-    expect(writes()).toEqual([]);
-  });
-
-  it("request_mix_blocks_run_and_save: 프리셋 불러오기", async () => {
-    const user = userEvent.setup();
-    renderDialog();
-    await user.click(screen.getByRole("radio", { name: "상세" }));
-    await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "M");
-    expect(await screen.findByRole("alert")).toHaveTextContent(BLOCKED);
     expect(screen.getByRole("button", { name: "이름 변경" })).toBeDisabled();
-    await expectBlocked(user);
-    expect(writes()).toEqual([]);
+    await new Promise((r) => setTimeout(r, 600));
+    expect(previews()).toHaveLength(1);
+    // 「간단」에서도 이유가 보이고 막혀 있다
+    await user.click(pick("간단"));
+    expect(mainText()).toContain(reason);
+    expect(runButton()).toBeDisabled();
+    // 다른 방식의 실행은 막지 않는다
+    await user.click(pick("동시 사용자 (VU)"));
+    expect(mainText()).not.toContain(reason);
+    await user.type(screen.getByRole("spinbutton", { name: /^동시 사용자/ }), "3");
+    await user.type(screen.getByRole("spinbutton", { name: /^실행 시간/ }), "5");
+    expect(runButton()).toBeEnabled();
+    expect(callsTo("/api/runs")).toEqual([]);
+    expect(callsTo("/api/presets/M", "PUT")).toEqual([]);
   });
 
-  it("막힌 창은 실행 요약에 지어낸 부하를 적지 않는다", async () => {
-    const user = userEvent.setup();
-    renderDialog({ profile: ProfileSchema.parse(mixProfile()), env: {} });
-    // 저장본의 시간이 0이라, 숨기지 않으면 요약은 입력을 고치라는 글이 된다
-    expect(document.body.textContent).not.toContain(ko.runDialog.summaryInvalid);
-    expect(document.body.textContent).not.toContain(ko.runDialog.summaryWarnOpenSub);
-    await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "F");
-    await waitFor(() =>
-      expect(document.body.textContent).toContain(ko.runDialog.summaryOpenSub("20")),
+  it("상한 칸이 틀리면 실행이 막힌다", async () => {
+    const user = renderDialog(RACE, prefill());
+    const cap = screen.getByLabelText(ko.loadModel.maxInFlight);
+    await user.clear(cap);
+    expect(runButton()).toBeDisabled();
+    await user.type(cap, "20");
+    expect(runButton()).toBeEnabled();
+  });
+
+  it("미리보기가 실패(500)해도 실행할 수 있다", async () => {
+    previewReply = () => json({ error: "x" }, 500);
+    const user = renderDialog(RACE, prefill());
+    await screen.findByText(new RegExp(T.unchecked));
+    expect((await submit(user)).profile.request_mix).toEqual(SAVED);
+  });
+
+  it("워커 수를 펼쳐도 「워커 수 도우미」가 없다 — 곡선 칸에 값을 적어 둔 뒤에도", async () => {
+    const user = renderDialog();
+    await user.click(pick("상세"));
+    await user.click(pick("도착률 (iter/s)"));
+    await user.click(pick("곡선"));
+    const target = screen.getByLabelText(ko.loadModelFields.stageTargetAria(0));
+    await user.clear(target);
+    await user.type(target, "50");
+    await user.click(pick("요청별"));
+    await user.click(screen.getByRole("button", { name: /부하 생성기 워커 수/ }));
+    const workers = screen.getByLabelText(ko.loadModel.workerCount);
+    expect(screen.queryByTestId("worker-sizing-helper")).toBeNull();
+    await user.clear(workers);
+    await user.type(workers, "3");
+    expect((await submit(user)).profile).toEqual({
+      ...COMMON,
+      worker_count: 3,
+      request_mix: INITIAL,
+    });
+    await user.click(pick("고정"));
+    expect(screen.getByTestId("worker-sizing-helper")).toBeInTheDocument();
+  });
+
+  it("풀 용량 부족 → 「줄여 진행」은 max_in_flight만 다르다", async () => {
+    runReplies = [
+      () => json({ error: "capacity", achievable_vus: 7, requested_vus: 30 }, 409),
+      () => json(RUN, 201),
+    ];
+    const user = renderDialog(RACE, prefill());
+    const first = await submit(user);
+    const dialog = await screen.findByRole("dialog", { name: /풀 용량 부족/ });
+    await user.click(within(dialog).getByRole("button", { name: /줄여 진행/ }));
+    await waitFor(() => expect(callsTo("/api/runs")).toHaveLength(2));
+    const second = bodyOf(callsTo("/api/runs")[1]);
+    expect(first.profile.max_in_flight).toBe(30);
+    expect(second).toEqual({ ...first, profile: { ...first.profile, max_in_flight: 7 } });
+    expect(second.profile.request_mix).toEqual(SAVED);
+  });
+});
+
+describe("RunDialog — 저장한 요청별 목표", () => {
+  it("다시 실행: 「상세」로 열리고 손대지 않으면 저장된 값 그대로", async () => {
+    const user = renderDialog(RACE, prefill(SAVED, { worker_count: 2 }));
+    expect(pick("상세")).toBeChecked();
+    expect(within(mixGroup()).getByRole("radio", { name: "요청별" })).toBeChecked();
+    const { profile } = await submit(user);
+    expect(profile.request_mix).toEqual(SAVED);
+    expect(profile.max_in_flight).toBe(30);
+    expect(profile.worker_count).toBe(2);
+    expect("target_rps" in profile || "stages" in profile).toBe(false);
+  });
+
+  it("프리셋: 「상세」로 열리고 손대지 않으면 저장된 값 그대로, 이름도 그대로", async () => {
+    const user = renderDialog();
+    expect(pick("간단")).toBeChecked();
+    await loadPreset(user, "M");
+    await waitFor(() => expect(pick("상세")).toBeChecked());
+    await waitFor(() => expect(screen.getByLabelText("프리셋 불러오기")).toHaveValue("M"));
+    expect((await submit(user)).profile.request_mix).toEqual(SAVED);
+  });
+
+  it("이름만 바꿔도, 덮어써도 request_mix가 남는다", async () => {
+    vi.spyOn(window, "prompt").mockReturnValue("새 이름");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const user = renderDialog();
+    await loadPreset(user, "M");
+    await user.click(await screen.findByRole("button", { name: "이름 변경" }));
+    await waitFor(() => expect(callsTo("/api/presets/M", "PUT")).toHaveLength(1));
+    const renamed = bodyOf(callsTo("/api/presets/M", "PUT")[0]);
+    expect(renamed.name).toBe("새 이름");
+    expect(renamed.profile.request_mix).toEqual(SAVED);
+    const name = screen.getByLabelText(ko.runDialog.presetNameAria);
+    await user.clear(name);
+    await user.type(name, "요청별 하나");
+    await user.click(saveButton());
+    await waitFor(() => expect(callsTo("/api/presets/M", "PUT")).toHaveLength(2));
+    expect(bodyOf(callsTo("/api/presets/M", "PUT")[1]).profile.request_mix).toEqual(SAVED);
+  });
+
+  it("바뀐 시나리오: 알림이 보이고 이름은 그대로, 고치면 풀린다", async () => {
+    const user = renderDialog(race({ list: "/races/today" }));
+    await loadPreset(user, "M");
+    await screen.findByText(T.noticesTitle);
+    const select = screen.getByLabelText("프리셋 불러오기");
+    await waitFor(() => expect(select).toHaveValue("M"));
+    // 시나리오를 바꾼 것은 알림이 말한다 — 「간단」에서도
+    await user.click(pick("간단"));
+    expect(screen.getByText(T.noticesTitle)).toBeInTheDocument();
+    await user.click(pick("상세"));
+    expect(select).toHaveValue("M");
+    const cell = screen.getByRole("textbox", { name: "구매하기 마감" });
+    await user.type(cell, "1");
+    expect(select).toHaveValue("");
+    expect(screen.getByText(T.noticesTitle)).toBeInTheDocument();
+  });
+
+  it("고정 프리셋을 불러오면 초안이 비고, 다시 「요청별」을 고르면 처음 값", async () => {
+    const user = renderDialog();
+    await loadPreset(user, "M");
+    await waitFor(() => expect(within(mixGroup()).getByText("요청별")).toBeInTheDocument());
+    await screen.findByRole("textbox", { name: "구매하기 마감" });
+    await loadPreset(user, "F");
+    await waitFor(() => expect(screen.queryByText(T.editorTitle)).toBeNull());
+    const fixed = await submit(user);
+    expect("request_mix" in fixed.profile).toBe(false);
+    expect(fixed.profile.target_rps).toBe(7);
+    await user.click(pick("요청별"));
+    expect((await submit(user)).profile.request_mix).toEqual(INITIAL);
+  });
+
+  it("「동시 사용자」를 고르면 「고정」이 되고, 다시 「요청별」이면 적던 값", async () => {
+    const user = renderDialog();
+    await chooseMix(user);
+    const total = screen.getByRole("textbox", { name: /^전체 RPS/ });
+    await user.clear(total);
+    await user.type(total, "432");
+    await user.click(pick("동시 사용자 (VU)"));
+    expect(pick("고정")).toBeChecked();
+    const closed = await submit(user);
+    expect("request_mix" in closed.profile).toBe(false);
+    await user.click(pick("도착률 (iter/s)"));
+    await user.click(pick("요청별"));
+    expect(screen.getByRole("textbox", { name: /^전체 RPS/ })).toHaveValue("432");
+  });
+
+  it("「간단」: 카드와 한 줄, 실행 본문은 그대로", async () => {
+    const user = renderDialog(RACE, prefill());
+    const detailed = (await submit(user)).profile;
+    await user.click(pick("간단"));
+    expect(screen.getByText("요청별 목표가 설정되어 있습니다")).toBeInTheDocument();
+    expect(
+      screen.getByText("바꾸려면 「상세」로 여세요. 지금 실행하면 이 설정대로 나갑니다."),
+    ).toBeInTheDocument();
+    // 한 줄은 카드와 바닥에 하나씩
+    expect(screen.getAllByText("요청별 · 최고 341.5 RPS · 2분")).toHaveLength(2);
+    expect(
+      screen.getByRole("button", { name: new RegExp(ko.runDialog.appliedDetail(1)) }),
+    ).toBeInTheDocument();
+    expect((await submit(user)).profile).toEqual(detailed);
+  });
+
+  it("시나리오를 읽지 못하면 저장된 설정 그대로 실행한다", async () => {
+    const user = renderDialog(null, prefill());
+    expect(screen.getByText(T.noScenarioKept)).toBeInTheDocument();
+    expect((await submit(user)).profile.request_mix).toEqual(SAVED);
+    expect(previews()).toEqual([]);
+  });
+
+  it("시나리오를 읽지 못하고 저장된 것도 없으면 막고 이유를 말한다", async () => {
+    const user = renderDialog(null);
+    await chooseMix(user);
+    expect(screen.getAllByText(T.noScenario)).toHaveLength(2); // 편집기 자리와 막힘 목록
+    expect(runButton()).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+  });
+});
+
+describe("RunDialog — 흐름 안내", () => {
+  const LINE = "이 방식에서는 흐름 2개를 차례로 똑같이 실행합니다. 흐름마다 같은 횟수로 나갑니다.";
+
+  it("요청별이 아닌 모든 방식과 「간단」에서 보인다", async () => {
+    const user = renderDialog();
+    expect(pick("간단")).toBeChecked();
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+    await user.click(pick("상세"));
+    expect(screen.getByText(LINE)).toBeInTheDocument(); // 동시 사용자 고정
+    await user.click(pick("곡선"));
+    expect(screen.getByText(LINE)).toBeInTheDocument(); // 동시 사용자 곡선
+    await user.click(pick("도착률 (iter/s)"));
+    for (const name of ["고정", "곡선", "계단"]) {
+      await user.click(pick(name));
+      expect(screen.getByText(LINE)).toBeInTheDocument();
+    }
+    await user.click(pick("요청별"));
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("흐름이 하나면 없다", async () => {
+    const user = renderDialog(ONE_FLOW);
+    await user.click(pick("상세"));
+    expect(screen.queryByText(/차례로 똑같이 실행합니다/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "요청별로 바꾸기" })).toBeNull();
+  });
+
+  it("「요청별로 바꾸기」 → 상세·도착률·요청별, 초점은 「요청별」", async () => {
+    const user = renderDialog();
+    await user.click(screen.getByRole("button", { name: "요청별로 바꾸기" }));
+    expect(pick("상세")).toBeChecked();
+    expect(pick("도착률 (iter/s)")).toBeChecked();
+    expect(pick("요청별")).toBeChecked();
+    expect(pick("요청별")).toHaveFocus();
+    // 한 번만 옮긴다
+    await user.click(screen.getByLabelText(ko.loadModel.maxInFlight));
+    await user.keyboard("1");
+    expect(screen.getByLabelText(ko.loadModel.maxInFlight)).toHaveFocus();
+  });
+});
+
+describe("RunDialog — 데이터셋 안내", () => {
+  const user1: DataBinding = {
+    dataset_id: "D1",
+    policy: "iter_sequential",
+    mappings: [{ kind: "column", var: "user", column: "user" }],
+  };
+  const item: DataBinding = {
+    dataset_id: "D2",
+    policy: "per_vu",
+    mappings: [{ kind: "column", var: "item", column: "item" }],
+  };
+  const LINE =
+    "흐름이 둘 이상이면 「순서대로」는 흐름마다 데이터 일부만 되풀이할 수 있습니다. 모든 행을 고르게 쓰려면 「무작위」를 고르세요.";
+  const NAME = "무작위로 바꾸기";
+  const withBindings = (bindings: DataBinding[], base: object = FIXED): RunPrefill => ({
+    profile: normalizeProfile(ProfileSchema.parse({ ...base, data_bindings: bindings })),
+    env: {},
+  });
+  const policies = async () =>
+    (await screen.findAllByLabelText(ko.binding.policyLabel)).map(
+      (s) => (s as HTMLSelectElement).value,
     );
+  const RANDOM = [{ ...user1, policy: "iter_random" }, item];
+
+  it.each([
+    ["고정", FIXED],
+    ["요청별", mixProfile(SAVED)],
+  ])("%s: 순서대로인 것만 무작위로, 초점은 데이터셋 절의 첫 단추", async (_n, base) => {
+    const user = renderDialog(RACE, withBindings([user1, item], base));
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+    expect(await policies()).toEqual(["iter_sequential", "per_vu"]);
+    await user.click(screen.getByRole("button", { name: NAME }));
+    expect(screen.queryByText(LINE)).toBeNull();
+    const section = screen.getByRole("region", { name: ko.binding.sectionTitle });
+    expect(within(section).getAllByRole("button")[0]).toHaveFocus();
+    expect(await policies()).toEqual(["iter_random", "per_vu"]);
+    expect((await submit(user)).profile.data_bindings).toEqual(RANDOM);
   });
 
-  it("loading_another_preset_lifts_the_block", async () => {
-    const user = userEvent.setup();
-    renderDialog({ profile: ProfileSchema.parse(mixProfile()), env: {} });
-    expect(await screen.findByRole("alert")).toHaveTextContent(BLOCKED);
-    expect(screen.queryByText(ko.runDialog.recommendedNotice)).not.toBeInTheDocument();
-    await user.selectOptions(await screen.findByLabelText("프리셋 불러오기"), "F");
-    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-    await waitFor(() => expect(runButton()).toBeEnabled());
-    expect(screen.getByText(ko.runDialog.recommendedNotice)).toBeInTheDocument();
-    await user.click(runButton());
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    const body = JSON.parse((writes()[0][1] as RequestInit).body as string);
-    expect("request_mix" in body.profile).toBe(false);
-    expect(body.profile.target_rps).toBe(7);
+  it("「간단」에서 누른 뒤 「상세」로 바꿔도 무작위 그대로", async () => {
+    const user = renderDialog(RACE, withBindings([user1, item]));
+    await policies();
+    await user.click(pick("간단"));
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: NAME }));
+    expect(screen.queryByText(LINE)).toBeNull();
+    // 데이터셋 절이 없는 화면 — 그 설정이 들어 있는 상세를 여는 단추로
+    expect(screen.getByRole("button", { name: /상세 설정 1개 적용됨/ })).toHaveFocus();
+    await user.click(pick("상세"));
+    expect(await policies()).toEqual(["iter_random", "per_vu"]);
+    expect((await submit(user)).profile.data_bindings).toEqual(RANDOM);
+  });
+
+  it("흐름이 하나이거나 순서대로인 것이 없으면 안내가 없다", async () => {
+    renderDialog(ONE_FLOW, withBindings([user1]));
+    expect(screen.queryByText(LINE)).toBeNull();
+    renderDialog(RACE, withBindings([{ ...user1, policy: "iter_random" }, item]));
+    expect(screen.queryByText(LINE)).toBeNull();
   });
 });

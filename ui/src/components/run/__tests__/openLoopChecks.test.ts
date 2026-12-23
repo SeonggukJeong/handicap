@@ -136,6 +136,14 @@ describe("openLoopWarnings — ① 곡선 유휴 워커", () => {
   });
 });
 
+it("요청별 → 경고 없음(다른 방식의 칸에 남은 값으로 판정하지 않는다)", () => {
+  const leftover = { ...base, workerCount: "3", stairTargets: [1] };
+  expect(openLoopWarnings({ ...leftover, rateMode: "curve" })).not.toEqual([]);
+  expect(openLoopWarnings({ ...leftover, rateMode: "mix" })).toEqual([]);
+  expect(openLoopWarnings(base)).not.toEqual([]);
+  expect(openLoopWarnings({ ...base, rateMode: "mix" })).toEqual([]);
+});
+
 describe("openLoopWarnings — ② inert max_in_flight", () => {
   it("W≤1 && M ≥ ceil(R×T) → inert_slots (고정: R=target_rps)", () => {
     const w = openLoopWarnings({

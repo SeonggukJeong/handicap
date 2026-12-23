@@ -6,6 +6,13 @@ import type { LoadModelErrors } from "../loadModel";
 import type { Scenario, Step } from "../../../scenario/model";
 import { ko } from "../../../i18n/ko";
 import { STAIR_DEFAULTS } from "../stair";
+import type { MixPreviewState } from "../../../api/hooks";
+import { draftFromMix } from "../mix/mixDraft";
+import type { MixSlots } from "../mix/MixSlotHelper";
+import { answer, formOf, mixOf, RACE_TABLE, SURGE } from "../mix/__tests__/mixEditorFixtures";
+import { RACE_SCENARIO, SURGE_STARTS_PLAN } from "../mix/__tests__/mixFlowFixtures";
+
+type LoadModelProps = React.ComponentProps<typeof LoadModelFields>;
 
 vi.mock("../VuSizingHelper", () => ({
   VuSizingHelper: () => <div data-testid="sizing-helper" />,
@@ -36,6 +43,7 @@ const noErrs: LoadModelErrors = {
   gracefulCapInvalid: false,
   stairInvalid: false,
   steadyInvalid: false,
+  mixInvalid: false,
 };
 
 // These spies are needed for the new tests and must be stable references
@@ -1082,6 +1090,176 @@ describe("LoadModelFields — 계단", () => {
       expect(screen.getByRole("button", { name: "상승 시간 설명" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "앞부분 버림 설명" })).toBeInTheDocument();
     });
+  });
+});
+
+describe("LoadModelFields — 요청별", () => {
+  const idle: MixPreviewState = answer(null);
+  const slots: MixSlots = {
+    need: { slots: 340, point: 3 },
+    perStep: new Map(),
+    typed: new Map(),
+    source: "default",
+    setMs: vi.fn(),
+  };
+  const mixProps = (over: Partial<NonNullable<LoadModelProps["mix"]>> = {}) => ({
+    form: formOf(draftFromMix(mixOf(SURGE)), RACE_TABLE),
+    preview: answer(SURGE_STARTS_PLAN),
+    scenario: RACE_SCENARIO,
+    ...over,
+  });
+  const after = (a: Element, b: Element) =>
+    Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+  it("mix prop이 있고 도착률일 때만 「요청별」이 나온다 — 세그먼트·라디오 둘 다", async () => {
+    const user = userEvent.setup();
+    for (const loadModelTiles of [true, false]) {
+      setRateMode.mockClear();
+      const open = render(
+        <LoadModelFields {...baseProps({ loadModel: "open", loadModelTiles, mix: mixProps() })} />,
+      );
+      await user.click(screen.getByRole("radio", { name: "요청별" }));
+      expect(setRateMode).toHaveBeenCalledWith("mix");
+      open.unmount();
+      const none = render(
+        <LoadModelFields {...baseProps({ loadModel: "open", loadModelTiles })} />,
+      );
+      expect(screen.queryByRole("radio", { name: "요청별" })).toBeNull();
+      none.unmount();
+      const closed = render(
+        <LoadModelFields
+          {...baseProps({ loadModel: "closed", loadModelTiles, mix: mixProps() })}
+        />,
+      );
+      expect(screen.queryByRole("radio", { name: "요청별" })).toBeNull();
+      closed.unmount();
+    }
+  });
+
+  it("closed로 바꾸면 요청별은 고정으로 되돌린다", async () => {
+    const user = userEvent.setup();
+    setRateMode.mockClear();
+    const props = setup({ loadModel: "open", rateMode: "mix", mix: mixProps() });
+    await user.click(screen.getByRole("radio", { name: /closed-loop/ }));
+    expect(props.setLoadModel).toHaveBeenCalledWith("closed");
+    expect(setRateMode).toHaveBeenCalledWith("fixed");
+  });
+
+  it("mix prop이 없으면 상한 칸까지만 그린다", () => {
+    setup({
+      loadModel: "open",
+      rateMode: "mix",
+      stair: STAIR_DEFAULTS,
+      setStair: vi.fn(),
+      sizingScenarioId: "s1",
+      sizingScenario: twoStepScenario,
+      onApplyMaxInFlight: vi.fn(),
+    });
+    expect(screen.getByLabelText(ko.loadModel.maxInFlight)).toBeInTheDocument();
+    expect(screen.queryByLabelText(ko.loadModel.targetRps)).toBeNull();
+    expect(screen.queryByLabelText("부하 모양")).toBeNull();
+    expect(screen.queryByLabelText(ko.loadModel.stairTargetsLabel)).toBeNull();
+    expect(screen.queryByTestId("slot-sizing-helper")).toBeNull();
+    expect(screen.queryByText(ko.mixRun.editorTitle)).toBeNull();
+    expect(screen.queryByText(/초당 요청 [0-9]/)).toBeNull();
+  });
+
+  it("차례: 알림 → 그림 → 표 → 흐름 → 상한과 도우미 → 준비 줄 → 워커 수 → think", () => {
+    const form = { ...mixProps().form, notices: ["「공지」 알림 한 줄"] };
+    setup({
+      loadModel: "open",
+      rateMode: "mix",
+      mix: mixProps({ form, slots }),
+      setupLine: <p>준비 줄</p>,
+      setWorkerCount: vi.fn(),
+      workerCount: "1",
+      onApplyMaxInFlight: vi.fn(),
+      scenarioHasThink: true,
+      onApplyScenarioThinkChange: vi.fn(),
+      sizingScenarioId: "s1",
+    });
+    const seen = [
+      screen.getByText("「공지」 알림 한 줄"),
+      screen.getByRole("heading", { name: ko.mixRun.chartTitle }),
+      screen.getByRole("heading", { name: ko.mixRun.editorTitle }),
+      screen.getByRole("button", { name: ko.mixRun.flowsToggle(4) }),
+      screen.getByLabelText(ko.loadModel.maxInFlight),
+      screen.getByText(ko.slotSizing.title),
+      screen.getByText("준비 줄"),
+      screen.getByRole("button", { name: /부하 생성기 워커 수/ }),
+      screen.getByRole("checkbox", { name: ko.loadModel.applyScenarioThinkLabel }),
+    ];
+    for (let i = 1; i < seen.length; i++) expect(after(seen[i - 1], seen[i])).toBe(true);
+    expect(screen.queryByTestId("slot-sizing-helper")).toBeNull();
+  });
+
+  it("도우미의 「적용」은 상한 칸을 채운다. slots가 없으면(예약 폼) 도우미가 없다", async () => {
+    const user = userEvent.setup();
+    const onApplyMaxInFlight = vi.fn();
+    const props = { loadModel: "open", rateMode: "mix", onApplyMaxInFlight } as const;
+    const { unmount } = render(
+      <LoadModelFields {...baseProps({ ...props, mix: mixProps({ slots }) })} />,
+    );
+    await user.click(screen.getByRole("button", { name: ko.slotSizing.apply }));
+    expect(onApplyMaxInFlight).toHaveBeenCalledWith(340);
+    unmount();
+    render(<LoadModelFields {...baseProps({ ...props, mix: mixProps() })} />);
+    expect(screen.queryByText(ko.slotSizing.title)).toBeNull();
+  });
+
+  it("워커 수 칸은 있고 「워커 수 도우미」는 없다 — 곡선 칸에 값이 있어도", () => {
+    const props = {
+      loadModel: "open",
+      setWorkerCount: vi.fn(),
+      workerCount: "2",
+      onApplyWorkerCount: vi.fn(),
+      sizingScenarioId: "s1",
+      stages: [{ target: "1", duration_seconds: "30" }],
+    } as const;
+    const base = { ...props, stages: [...props.stages], mix: mixProps() };
+    const { rerender } = render(<LoadModelFields {...baseProps({ ...base, rateMode: "mix" })} />);
+    expect(screen.getByLabelText(ko.loadModel.workerCount)).toBeInTheDocument();
+    expect(screen.queryByTestId("worker-sizing-helper")).toBeNull();
+    expect(screen.queryByText(/할 일이 없어요/)).toBeNull();
+    rerender(<LoadModelFields {...baseProps({ ...base, rateMode: "fixed" })} />);
+    expect(screen.getByTestId("worker-sizing-helper")).toBeInTheDocument();
+  });
+
+  it("간단 모드: 편집기는 없고 상한과 도우미만", () => {
+    setup({
+      loadModel: "open",
+      rateMode: "mix",
+      simpleMode: true,
+      mix: mixProps({ slots }),
+      onApplyMaxInFlight: vi.fn(),
+    });
+    expect(screen.queryByText(ko.mixRun.editorTitle)).toBeNull();
+    expect(screen.queryByRole("button", { name: ko.mixRun.flowsToggle(4) })).toBeNull();
+    expect(screen.getByLabelText(ko.loadModel.maxInFlight)).toBeInTheDocument();
+    expect(screen.getByText(ko.slotSizing.title)).toBeInTheDocument();
+  });
+
+  it("시나리오를 못 읽으면 안내와 상한 칸", () => {
+    setup({
+      loadModel: "open",
+      rateMode: "mix",
+      mix: mixProps({
+        scenario: null,
+        preview: idle,
+        slots: { ...slots, need: null },
+        form: {
+          ...mixProps().form,
+          state: "no_scenario",
+          draft: null,
+          table: null,
+          config: mixOf(SURGE),
+        },
+      }),
+      onApplyMaxInFlight: vi.fn(),
+    });
+    expect(screen.getByText(ko.mixRun.noScenarioKept)).toBeInTheDocument();
+    expect(screen.getByLabelText(ko.loadModel.maxInFlight)).toBeInTheDocument();
+    expect(screen.queryByText(ko.slotSizing.title)).toBeNull();
   });
 });
 

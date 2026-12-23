@@ -2421,8 +2421,8 @@ export const ko = {
     openCurve: (peak: number, s: number) => `열린 곡선 최대 ${peak}/s · ${s}s`,
     openStair: (steps: number, peak: number) => `계단 ${steps}개 · 최대 ${peak}/s`,
     requestMix: "요청별",
-    peakRps: (n: number) => `최고 ${n} RPS`,
-    peakStarts: (n: number) => `최고 초당 ${n}번 시작`,
+    peakRps: (n: number | string) => `최고 ${n} RPS`,
+    peakStarts: (n: number | string) => `최고 초당 ${n}번 시작`,
     steadySuffix: (ramp: number, discard: number) =>
       [ramp > 0 ? `상승 ${ramp}초` : "", discard > 0 ? `버림 ${discard}초` : ""]
         .filter((x) => x !== "")
@@ -4893,5 +4893,26 @@ export const ko = {
       "· 고친 요청 말고는 최근 run의 응답 시간으로 계산, 기록이 없는 요청은 1,000ms",
     slotTimeLabel: (name: string) => `${name} 응답 시간(ms)`,
     slotTimeInvalid: "응답 시간을 1에서 1,000,000 사이의 수로 적으세요.",
+    // 실행 창 바닥의 요약
+    summaryInvalid: "요청별 목표를 확인하세요",
+    summaryRequests: (n: string) => `요청 모두 ${n}건`,
+    summaryStarts: (n: string) => `시작 모두 ${n}번`,
+    /** null이면 시점이 하나뿐이다. */
+    summaryCannotSend: (points: number | null) =>
+      `${points === null ? "" : `시점 ${points}개는 `}적은 대로 보낼 수 없습니다`,
+    summarySlotsLow: (least: string) => `동시 요청 상한이 권장 최소값 ${least}보다 작습니다`,
+    // 「간단」의 읽기 전용 카드
+    cardTitle: "요청별 목표가 설정되어 있습니다",
+    cardEdit: "바꾸려면 「상세」로 여세요.",
+    cardRuns: "지금 실행하면 이 설정대로 나갑니다.",
+    tab: "요청별",
+    // 흐름이 둘 이상인 시나리오의 안내
+    flowNotice: (flows: number) =>
+      `이 방식에서는 흐름 ${flows}개를 차례로 똑같이 실행합니다. 흐름마다 같은 횟수로 나갑니다.`,
+    flowNoticeAdvice: "요청마다 양을 다르게 보내려면 「요청별」을 고르세요.",
+    switchToMix: "요청별로 바꾸기",
+    sequentialNotice:
+      "흐름이 둘 이상이면 「순서대로」는 흐름마다 데이터 일부만 되풀이할 수 있습니다. 모든 행을 고르게 쓰려면 「무작위」를 고르세요.",
+    switchToRandom: "무작위로 바꾸기",
   },
 } as const;

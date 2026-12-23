@@ -26,6 +26,7 @@ const baseLoad: LoadModelState = {
   workerCount: "1",
   gracefulCap: "",
   stair: STAIR_DEFAULTS,
+  requestMix: null,
 };
 
 function build(loadState: LoadModelState): Profile {

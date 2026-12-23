@@ -37,6 +37,53 @@ describe("LoadShapePreview", () => {
     expect(n).toBeGreaterThanOrEqual(2); // 최소 두 stage → 비-수평
   });
 
+  describe("line: 점을 그대로 잇는다", () => {
+    const line = (points: { t: number; y: number }[]) => {
+      const { container } = render(
+        <LoadShapePreview kind="line" points={points} width={60} height={30} />,
+      );
+      return container
+        .querySelector("polyline")!
+        .getAttribute("points")!
+        .trim()
+        .split(/\s+/)
+        .map((p) => p.split(",").map(Number));
+    };
+
+    it("보통: 시간은 가로, 가장 큰 값이 맨 위 — (0,0)에서 시작하지 않는다", () => {
+      expect(
+        line([
+          { t: 0, y: 50 },
+          { t: 30, y: 100 },
+          { t: 120, y: 0 },
+        ]),
+      ).toEqual([
+        [2, 15],
+        [16, 2],
+        [58, 28],
+      ]);
+    });
+
+    it("점 하나: 끝까지 이은 수평선", () => {
+      expect(line([{ t: 0, y: 7 }])).toEqual([
+        [2, 2],
+        [58, 2],
+      ]);
+    });
+
+    it("모두 0: 바닥의 수평선(숫자가 아닌 좌표 없음)", () => {
+      expect(
+        line([
+          { t: 0, y: 0 },
+          { t: 60, y: 0 },
+        ]),
+      ).toEqual([
+        [2, 28],
+        [58, 28],
+      ]);
+    });
+  });
+
   it("role/aria-label passthrough + aria-hidden 지원", () => {
     const { container, rerender } = render(
       <LoadShapePreview kind="flat" width={60} height={30} role="img" aria-label="부하 모양" />,

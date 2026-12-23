@@ -4,7 +4,7 @@ import { draftToStairConfig, stairErrors, type StairDraft } from "./stair";
 /** RunDialog가 소유하는 부하-모델 관련 state(정규화 전 — 숫자/문자열 혼재). */
 export type LoadModelState = {
   loadModel: "closed" | "open";
-  rateMode: "fixed" | "curve" | "stair";
+  rateMode: "fixed" | "curve" | "stair" | "mix"; // stair·mix는 open 전용
   vus: number;
   duration: number;
   rampUp: number; // closed 고정의 상승
@@ -22,6 +22,7 @@ export type LoadModelState = {
   // graceful일 때만 유효.
   gracefulCap: string;
   stair: StairDraft; // rateMode "stair"(open 전용)일 때만 emit
+  requestMix: RequestMix | null; // 보낼 요청별 목표. null = 보낼 수 없는 값. rateMode "mix"일 때만 emit
 };
 
 /** buildLoadProfile이 채우는 Profile의 부분집합. 나머지(loop_breakdown_cap/
@@ -41,6 +42,7 @@ export type LoadProfileFields = Pick<Profile, "vus" | "duration_seconds" | "ramp
       | "graceful_ramp_down_seconds"
       | "worker_count"
       | "steady"
+      | "request_mix"
     >
   >;
 
@@ -53,6 +55,7 @@ export type LoadModelErrors = {
   gracefulCapInvalid: boolean; // closed+curve+graceful (optional — 빈칸=무제한 허용)
   stairInvalid: boolean; // open+stair (목표 목록·유지·상승·버림·상한)
   steadyInvalid: boolean; // 고정 모드의 상승·버림이 성립하지 않고 제출할 수 없음
+  mixInvalid: boolean; // open+mix (보낼 목표가 없음)
 };
 
 export type SteadyReason =
@@ -170,6 +173,16 @@ export function buildLoadProfile(s: LoadModelState): LoadProfileFields {
       // NO target_rps, NO max_in_flight, NO stages
     };
   }
+  if (s.loadModel === "open" && s.rateMode === "mix") {
+    return {
+      vus: 0,
+      duration_seconds: 0, // 총 길이는 request_mix가 정한다
+      ramp_up_seconds: 0,
+      max_in_flight: Number(s.maxInFlight),
+      ...(s.requestMix ? { request_mix: s.requestMix } : {}),
+      ...(Number(s.workerCount) > 1 ? { worker_count: Number(s.workerCount) } : {}),
+    };
+  }
   if (s.loadModel === "open" && s.rateMode === "stair") {
     const stair = draftToStairConfig(s.stair);
     return {
@@ -280,6 +293,7 @@ export function loadModelErrors(s: LoadModelState): LoadModelErrors {
     s.rateMode === "stair" &&
     Object.keys(stairErrors(s.stair)).length > 0;
   const steadyInvalid = steadyPlan(s).kind === "error";
+  const mixInvalid = s.loadModel === "open" && s.rateMode === "mix" && s.requestMix === null;
   return {
     rampInvalid,
     targetRpsInvalid,
@@ -289,14 +303,11 @@ export function loadModelErrors(s: LoadModelState): LoadModelErrors {
     gracefulCapInvalid,
     stairInvalid,
     steadyInvalid,
+    mixInvalid,
   };
 }
 
-export type LoadMode = {
-  loadModel: "closed" | "open";
-  /** "mix" = 요청별 목표. 폼에는 이 모드의 편집기가 없다(`formLoadMode`). */
-  rateMode: LoadModelState["rateMode"] | "mix";
-};
+export type LoadMode = Pick<LoadModelState, "loadModel" | "rateMode">;
 
 /** profile → (loadModel, rateMode) 역도출 — RunDialog init / RunDialog loadPreset /
  *  ScheduleForm init 3사이트가 공유. 한 곳이라도 빠지면 vu_stages 든 프리셋이
@@ -325,14 +336,10 @@ export function deriveLoadMode(p: {
 }
 
 /** 폼이 보여 줄 부하 모드. `blocked`면 폼이 그 설정을 담지 못하니 저장·실행을 막아야 한다. */
-export function formLoadMode(profile: Parameters<typeof deriveLoadMode>[0]): {
-  loadModel: LoadModelState["loadModel"];
-  rateMode: LoadModelState["rateMode"];
-  blocked: boolean;
-} {
-  const { loadModel, rateMode } = deriveLoadMode(profile);
-  if (rateMode === "mix") return { loadModel: "open", rateMode: "fixed", blocked: true };
-  return { loadModel, rateMode, blocked: false };
+export function formLoadMode(
+  profile: Parameters<typeof deriveLoadMode>[0],
+): LoadMode & { blocked: boolean } {
+  return { ...deriveLoadMode(profile), blocked: false };
 }
 
 /** 요청별 목표의 최고점. 요청 줄이 있으면 초당 요청 수(흐름 줄은 뺀다), 없으면 초당 시작 횟수. */

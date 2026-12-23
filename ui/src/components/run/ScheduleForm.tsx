@@ -123,7 +123,7 @@ export function ScheduleForm({
   // ── load model state (mirrors RunDialog EXACTLY, formLoadMode 단일화) ──────
   const initMode = formLoadMode(init ?? {});
   // 이 폼이 담지 못하는 설정(요청별 목표) — 저장하면 그 설정이 지워진다.
-  const [mixBlocked] = useState(initMode.blocked);
+  const [mixBlocked] = useState(initMode.rateMode === "mix");
   const [loadModel, setLoadModel] = useState<"closed" | "open">(initMode.loadModel);
   const [rateMode, setRateMode] = useState<LoadModelState["rateMode"]>(initMode.rateMode);
   const [stair, setStair] = useState<StairDraft>(
@@ -277,6 +277,7 @@ export function ScheduleForm({
     rampDown, // 실제 state 배선 (Task 7+8)
     workerCount,
     gracefulCap,
+    requestMix: init?.request_mix ?? null,
   };
   const loadErrs = loadModelErrors(loadState);
 

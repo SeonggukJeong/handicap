@@ -24,6 +24,20 @@ import { openLoopWarnings, type OpenLoopWarning } from "./openLoopChecks";
 import { Segmented } from "../ui/Segmented";
 import { StairFields } from "./StairFields";
 import { parseTargets, stairErrors, STAIR_DEFAULTS, type StairDraft } from "./stair";
+import type { MixPreviewState } from "../../api/hooks";
+import { MixChart } from "./mix/MixChart";
+import { MixFlows } from "./mix/MixFlows";
+import { MixSlotHelper, type MixSlots } from "./mix/MixSlotHelper";
+import { RequestMixEditor } from "./mix/RequestMixEditor";
+import { useMixCursor } from "./mix/useMixCursor";
+import type { MixForm } from "./mix/useMixForm";
+
+export type MixFields = {
+  form: MixForm;
+  preview: MixPreviewState;
+  scenario: Scenario | null;
+  slots?: MixSlots; // 없으면 상한 칸 옆의 도우미를 그리지 않는다
+};
 
 type StageRow = { target: string; duration_seconds: string };
 
@@ -88,7 +102,33 @@ type Props = {
   simpleMode?: boolean; // 프로파일/곡선/rampDown/워커/경고 숨김 — 주 수치·크기 chips·사이징 헬퍼 유지
   loadModelTiles?: boolean; // 부하 모델 라디오 → 타일(button[role=radio]) 전환
   numeric?: boolean; // 주 수치 Input + raw curve/worker input에 tabular-nums 추가
+  // 요청별 목표. 없으면 「요청별」을 고를 수 없고, 이미 그 방식이면 상한 칸까지만 그린다.
+  mix?: MixFields;
+  // 부하 모델·프로파일을 고르는 칸 바로 아래의 안내.
+  notice?: ReactNode;
 };
+
+function MixEditor({ form, preview, scenario }: MixFields) {
+  const cursor = useMixCursor();
+  const { draft, table } = form;
+  return (
+    <RequestMixEditor
+      form={form}
+      preview={preview}
+      chart={<MixChart form={form} preview={preview} cursor={cursor} />}
+    >
+      {scenario !== null && draft !== null && table !== null && (
+        <MixFlows
+          scenario={scenario}
+          draft={draft}
+          table={table}
+          preview={preview}
+          cursor={cursor}
+        />
+      )}
+    </RequestMixEditor>
+  );
+}
 
 const INPUT =
   "mt-1 block w-full rounded-md border border-slate-300 px-2 py-1 focus:border-accent-500 focus:outline-none focus:ring-2 focus:ring-accent-500/30";
@@ -139,6 +179,8 @@ export function LoadModelFields({
   setupLine,
   loadModelTiles,
   numeric,
+  mix,
+  notice,
 }: Props) {
   const ids = {
     vus: useId(),
@@ -271,11 +313,61 @@ export function LoadModelFields({
     (w): w is Extract<OpenLoopWarning, { kind: "inert_slots" }> => w.kind === "inert_slots",
   );
 
-  // 계단은 open-loop 전용 — closed로 가면 고정으로 되돌려 closed 쪽 토글에 선택 없음 상태가 남지 않게.
+  // 계단·요청별은 open-loop 전용 — closed로 가면 고정으로 되돌려 closed 쪽 토글에 선택 없음 상태가 남지 않게.
   const pickLoadModel = (m: "closed" | "open") => {
-    if (m === "closed" && rateMode === "stair") setRateMode("fixed");
+    if (m === "closed" && (rateMode === "stair" || rateMode === "mix")) setRateMode("fixed");
     setLoadModel(m);
   };
+
+  // 최대 동시 요청 칸 — open-loop 네 방식 공통, 1개
+  const capField = (
+    <>
+      <div className="max-w-xs">
+        <Field
+          label={ko.loadModel.maxInFlight}
+          htmlFor={ids.maxInFlight}
+          help={<HelpTip label="max in-flight 설명">{ko.glossary.maxInFlight}</HelpTip>}
+          hint={ko.loadModel.maxInFlightHint}
+          hintId={ids.maxInFlightHint}
+        >
+          <Input
+            id={ids.maxInFlight}
+            type="number"
+            min={1}
+            max={10000}
+            value={maxInFlight}
+            onChange={(e) => setMaxInFlight(e.target.value)}
+            aria-invalid={errs.maxInFlightInvalid}
+            aria-describedby={
+              errs.maxInFlightInvalid
+                ? `max-in-flight-error ${ids.maxInFlightHint}`
+                : ids.maxInFlightHint
+            }
+            numeric={numeric}
+          />
+        </Field>
+      </div>
+      {errs.maxInFlightInvalid && (
+        <p id="max-in-flight-error" className="mb-3 text-red-600 text-sm">
+          {ko.validation.maxInFlight}
+        </p>
+      )}
+    </>
+  );
+  const mixHelper =
+    rateMode === "mix" &&
+    mix?.slots !== undefined &&
+    mix.form.draft !== null &&
+    mix.form.table !== null &&
+    onApplyMaxInFlight !== undefined ? (
+      <MixSlotHelper
+        slots={mix.slots}
+        draft={mix.form.draft}
+        table={mix.form.table}
+        fresh={mix.preview.fresh}
+        onApply={onApplyMaxInFlight}
+      />
+    ) : null;
 
   // 곡선 에디터 블록 — open+curve / closed+curve 공유, 라벨만 모드 분기
   const curveEditor = (
@@ -546,6 +638,9 @@ export function LoadModelFields({
                   ...(loadModel === "open"
                     ? [{ value: "stair" as const, label: ko.loadModel.stairTab }]
                     : []),
+                  ...(loadModel === "open" && mix
+                    ? [{ value: "mix" as const, label: ko.mixRun.tab }]
+                    : []),
                 ]}
                 ariaLabel="프로파일"
               />
@@ -594,10 +689,24 @@ export function LoadModelFields({
                   {ko.loadModel.stairTab}
                 </label>
               )}
+              {loadModel === "open" && mix && (
+                <label className="flex items-center gap-1 text-sm cursor-pointer">
+                  <input
+                    type="radio"
+                    name="rate-mode"
+                    value="mix"
+                    checked={rateMode === "mix"}
+                    onChange={() => setRateMode("mix")}
+                  />
+                  {ko.mixRun.tab}
+                </label>
+              )}
             </div>
           )}
         </fieldset>
       )}
+
+      {notice}
 
       {loadModel === "closed" ? (
         rateMode === "curve" ? (
@@ -810,36 +919,14 @@ export function LoadModelFields({
         )
       ) : (
         <>
-          {/* Max in-flight — fixed/curve 공통, 1개 */}
-          <div className="max-w-xs">
-            <Field
-              label={ko.loadModel.maxInFlight}
-              htmlFor={ids.maxInFlight}
-              help={<HelpTip label="max in-flight 설명">{ko.glossary.maxInFlight}</HelpTip>}
-              hint={ko.loadModel.maxInFlightHint}
-              hintId={ids.maxInFlightHint}
-            >
-              <Input
-                id={ids.maxInFlight}
-                type="number"
-                min={1}
-                max={10000}
-                value={maxInFlight}
-                onChange={(e) => setMaxInFlight(e.target.value)}
-                aria-invalid={errs.maxInFlightInvalid}
-                aria-describedby={
-                  errs.maxInFlightInvalid
-                    ? `max-in-flight-error ${ids.maxInFlightHint}`
-                    : ids.maxInFlightHint
-                }
-                numeric={numeric}
-              />
-            </Field>
-          </div>
-          {errs.maxInFlightInvalid && (
-            <p id="max-in-flight-error" className="mb-3 text-red-600 text-sm">
-              {ko.validation.maxInFlight}
-            </p>
+          {!simpleMode && rateMode === "mix" && mix && <MixEditor {...mix} />}
+          {mixHelper ? (
+            <div className="mb-3 grid grid-cols-[320px_minmax(0,1fr)] items-start gap-4 max-[760px]:grid-cols-1 max-[760px]:gap-0">
+              <div className="[overflow-wrap:anywhere] [word-break:keep-all]">{capField}</div>
+              {mixHelper}
+            </div>
+          ) : (
+            capField
           )}
           {setupLine}
           {!simpleMode && inertWarn && (
@@ -849,7 +936,7 @@ export function LoadModelFields({
           )}
 
           {/* worker_count(수평 확장) 접이식 — RunDialog 전용(setWorkerCount 부재면 미렌더),
-              open 모드(고정·곡선) 공통. 기본 접힘 + 값>1이면 자동 펼침·접힌 채면 "N개 설정됨"
+              open 모드 공통. 기본 접힘 + 값>1이면 자동 펼침·접힌 채면 "N개 설정됨"
               힌트로 비기본값 노출 (ui-optional-sections-collapsible). */}
           {!simpleMode && setWorkerCount !== undefined && loadModel === "open" && (
             <div className="mb-3 max-w-xs">
@@ -892,7 +979,8 @@ export function LoadModelFields({
                       {ko.validation.workerCount}
                     </p>
                   )}
-                  {onApplyWorkerCount && sizingScenarioId !== undefined && (
+                  {/* 이 도우미는 도착률 하나로 계산한다 — 요청별에는 그 값이 없다 */}
+                  {onApplyWorkerCount && sizingScenarioId !== undefined && rateMode !== "mix" && (
                     <WorkerSizingHelper
                       scenarioId={sizingScenarioId}
                       targetRps={rateMode === "fixed" ? targetRps : peakOrStairStr}
@@ -1082,7 +1170,7 @@ export function LoadModelFields({
                 />
               )}
             </>
-          ) : (
+          ) : rateMode === "mix" ? null : (
             <>
               {/* simpleMode: 곡선 영역은 null — RunDialog R17 카드(T8)가 채움 */}
               {!simpleMode && curveEditor}

@@ -9,13 +9,14 @@ import {
   useEnvironment,
   usePoolWorkers,
   usePresets,
+  useRequestMixPreview,
   useUpdatePreset,
   queryKeys,
 } from "../../api/hooks";
 import type { DataBinding, Profile, SetupShare } from "../../api/schemas";
 import { DEFAULT_HTTP_TIMEOUT_SECONDS } from "../../api/schemas";
 import type { Scenario } from "../../scenario/model";
-import { flattenHttpSteps, scenarioHasThink, setupSteps } from "../../scenario/model";
+import { findMix, flattenHttpSteps, scenarioHasThink, setupSteps } from "../../scenario/model";
 import { NoMainStepsWarning } from "./NoMainStepsWarning";
 import { SetupNotices } from "./SetupNotices";
 import { SetupRunsLine, SetupShareField } from "./SetupShareField";
@@ -89,7 +90,13 @@ import { CapacityConflictDialog } from "./CapacityConflictDialog";
 import { useCapacityConflict } from "./capacityConflict";
 import { RUN_LABEL_MAX_CHARS } from "../../compare/runLabel";
 import { usePriorClosedRunAnchor } from "./VuSizingHelper";
-import { runSummary } from "./runSummary";
+import { FlowNotice, SequentialNotice } from "./mix/FlowNotices";
+import { draftFromMix, draftShapeKey, inTimeOrder, mixErrorText } from "./mix/mixDraft";
+import { useMixSlots } from "./mix/MixSlotHelper";
+import { mixTableKey } from "./mix/mixTable";
+import { MixNotices } from "./mix/MixWarning";
+import { useMixForm } from "./mix/useMixForm";
+import { mixLinePoints, runSummary } from "./runSummary";
 import { StageCurvePreview } from "./StageCurvePreview";
 import { LoadShapePreview } from "./LoadShapePreview";
 import { Section } from "../ui/Section";
@@ -144,14 +151,13 @@ export function RunDialog({
   // formLoadMode is the single source of truth for reverse-derivation (RunDialog init /
   // RunDialog loadPreset / ScheduleForm init).
   const initMode = formLoadMode(initial?.profile ?? {});
-  // 이 창이 담지 못하는 설정(요청별 목표) — 실행·저장하면 그 설정이 빠진 본문이 나간다.
-  // 다른 프리셋을 불러올 때만 바뀐다.
-  const [mixBlocked, setMixBlocked] = useState(initMode.blocked);
   const [loadModel, setLoadModel] = useState<"closed" | "open">(initMode.loadModel);
   const [rateMode, setRateMode] = useState<LoadModelState["rateMode"]>(initMode.rateMode);
   const [stair, setStair] = useState<StairDraft>(
     initial?.profile.stair ? stairDraftFromConfig(initial.profile.stair) : STAIR_DEFAULTS,
   );
+  // 다른 방식을 고른 동안에도 적던 목표가 남는다.
+  const mixForm = useMixForm(scenario, initial?.profile.request_mix ?? null);
   const seed = initial ? steadyFormSeed(initial.profile) : null;
   const seededTarget = initial ? fixedTarget(initial.profile) : null;
   const [targetRps, setTargetRps] = useState(seededTarget != null ? String(seededTarget) : "100");
@@ -259,8 +265,7 @@ export function RunDialog({
   function opensDetailed(profile: Profile, env: Record<string, string>): boolean {
     return (
       advancedPrefill({ profile, env }) ||
-      deriveLoadMode(profile).rateMode === "curve" ||
-      deriveLoadMode(profile).rateMode === "stair" ||
+      deriveLoadMode(profile).rateMode !== "fixed" ||
       (profile.steady?.discard_seconds ?? 0) > 0 ||
       profile.steady?.target != null ||
       Number(profile.worker_count ?? 1) > 1 ||
@@ -417,9 +422,9 @@ export function RunDialog({
       }
       // 모드 역도출은 formLoadMode 단일화 (vu_stages → closed+curve, stages → open+curve, etc.)
       const mode = formLoadMode(prof);
-      setMixBlocked(mode.blocked);
       setLoadModel(mode.loadModel);
       setRateMode(mode.rateMode);
+      mixForm.reset(prof.request_mix ?? null);
       setStair(prof.stair ? stairDraftFromConfig(prof.stair) : STAIR_DEFAULTS);
       const ptarget = fixedTarget(prof);
       if (ptarget != null) setTargetRps(String(ptarget));
@@ -522,7 +527,7 @@ export function RunDialog({
   // 간단 모드에서 숨겨진 상세 설정 수 (R6). measure는 advancedActiveCount 경유로만 — 이중 계수 금지.
   const detailedAppliedCount =
     advancedActiveCount +
-    (rateMode === "curve" || rateMode === "stair" ? 1 : 0) +
+    (rateMode !== "fixed" ? 1 : 0) +
     (Number(workerCount) > 1 ? 1 : 0) +
     (httpTimeout !== DEFAULT_HTTP_TIMEOUT_SECONDS ? 1 : 0) +
     (connectDiffersFromDefault(connectTimeout, httpTimeout) ? 1 : 0) +
@@ -559,11 +564,47 @@ export function RunDialog({
     rampDown, // 실제 state 배선 (Task 7+8)
     workerCount,
     gracefulCap,
+    requestMix: mixForm.config,
   };
   const loadErrs = loadModelErrors(loadState);
   const steadyBlock = steadyPlan(loadState);
+  const isMix = loadModel === "open" && rateMode === "mix";
+  const { draft: mixDraft, table: mixTable, config: mixConfig } = mixForm;
+  // 시각을 고치는 동안에는 열 차례와 보낼 차례가 다르다 — 답이 다른 열에 붙지 않게 정렬될 때까지 묻지 않는다.
+  const mixPreview = useRequestMixPreview(
+    scenarioId,
+    isMix && mixDraft !== null && inTimeOrder(mixDraft) ? mixConfig : null,
+    mixDraft === null ? "" : draftShapeKey(mixDraft),
+    mixTable === null ? "" : mixTableKey(mixTable),
+  );
+  const mixSlots = useMixSlots({
+    scenarioId: isMix ? scenarioId : undefined,
+    scenario: isMix ? scenario : null,
+    plan: mixPreview.plan,
+    workers: loadErrs.workerCountInvalid ? 1 : Math.max(1, Number(workerCount)),
+    applyThink: applyScenarioThink,
+  });
   // 실시간 요약 footer (R8). loadState가 곧 form 상태라 sum은 항상 라이브.
-  const sum = runSummary(loadState);
+  const sum = runSummary(loadState, { draft: mixDraft, preview: mixPreview, slots: mixSlots });
+  const mixLine = useMemo(
+    () =>
+      isMix && mixConfig !== null
+        ? mixLinePoints(mixDraft ?? draftFromMix(mixConfig), mixPreview.plan)
+        : null,
+    [isMix, mixConfig, mixDraft, mixPreview.plan],
+  );
+  /** 실행을 막는 요청별 목표의 이유. */
+  const mixBlock = (): string => {
+    if (mixDraft === null || mixTable === null) return ko.mixRun.noScenario;
+    const [first, ...rest] = mixForm.errors;
+    const text = mixErrorText(first, mixDraft, mixTable);
+    return rest.length > 0 ? `${text} ${ko.mixRun.more(rest.length)}` : text;
+  };
+  const flowCount = useMemo(
+    () => (scenario === null ? 0 : (findMix(scenario.steps)?.flows.length ?? 0)),
+    [scenario],
+  );
+  const sequential = flowCount >= 2 && bindings.some((b) => b.policy === "iter_sequential");
   // StageCurvePreview용 숫자 변환 (string-draft → Stage[], 유효 행만)
   const stairConfig = rateMode === "stair" ? draftToStairConfig(stair) : null;
   const previewStages = (
@@ -614,16 +655,51 @@ export function RunDialog({
       focusSetupChoice();
     }
   });
+  // 안내의 단추는 누르면 사라진다 — 바뀐 화면이 그려진 뒤 바꾼 것이 있는 칸으로 초점을 옮긴다.
+  const loadFieldsRef = useRef<HTMLDivElement>(null);
+  const datasetsRef = useRef<HTMLDivElement>(null);
+  const detailChipRef = useRef<HTMLButtonElement>(null);
+  const focusAfterNotice = useRef<"mix" | "datasets" | null>(null);
+  useEffect(() => {
+    const to = focusAfterNotice.current;
+    if (to === null) return;
+    focusAfterNotice.current = null;
+    if (to === "mix")
+      loadFieldsRef.current
+        ?.querySelector<HTMLElement>('[role="radiogroup"] [role="radio"][aria-checked="true"]')
+        ?.focus();
+    else
+      (
+        datasetsRef.current?.querySelector<HTMLElement>("button:not(:disabled)") ??
+        detailChipRef.current
+      )?.focus();
+  });
+  const switchToMix = () => {
+    focusAfterNotice.current = "mix";
+    setMode("detailed");
+    setLoadModel("open");
+    setRateMode("mix");
+  };
+  const switchToRandom = () => {
+    focusAfterNotice.current = "datasets";
+    const next = bindings.map((b) =>
+      b.policy === "iter_sequential" ? { ...b, policy: "iter_random" as const } : b,
+    );
+    setBindings(next);
+    setSeedBindings(next);
+    setPanelKey((k) => k + 1);
+  };
+  const sequentialNotice = sequential ? <SequentialNotice onSwitch={switchToRandom} /> : null;
   const canSubmit =
-    !mixBlocked &&
     !conflict &&
     !setupBlocked &&
     !criteriaInvalid &&
     jenErrors.length === 0 &&
     !savingBaselines &&
     (loadModel === "open"
-      ? rateMode === "stair"
+      ? rateMode === "stair" || rateMode === "mix"
         ? !loadErrs.stairInvalid &&
+          !loadErrs.mixInvalid &&
           !loadErrs.maxInFlightInvalid &&
           !loadErrs.workerCountInvalid &&
           !loopCapInvalid &&
@@ -715,7 +791,7 @@ export function RunDialog({
   // 오류 검사 → 고친 기준선 저장 → run 생성. 저장이 실패하면 run을 만들지 않는다.
   // 기준선은 저장에 성공하면 비우므로 풀 용량 부족 뒤의 다시 제출은 두 번 저장하지 않는다.
   async function startRun(profile: Profile, force = false) {
-    if (mixBlocked || jenErrors.length > 0) return;
+    if (loadErrs.mixInvalid || jenErrors.length > 0) return;
     setJenSaveError(null);
     const edits = jen.baselineEdits;
     if (Object.keys(edits).length > 0) {
@@ -762,7 +838,7 @@ export function RunDialog({
   }
 
   function savePreset() {
-    if (mixBlocked) return;
+    if (loadErrs.mixInvalid) return;
     const name = presetName.trim();
     if (!name) {
       setPresetError("프리셋 이름을 입력하세요");
@@ -798,7 +874,7 @@ export function RunDialog({
   // those edits ("save current state under a new name", not a pure metadata
   // rename). Intentional and safe (rename only offered when a preset is loaded).
   function renamePreset() {
-    if (mixBlocked || !loadedPresetId) return;
+    if (loadErrs.mixInvalid || !loadedPresetId) return;
     const next = window.prompt("새 이름", presetName)?.trim();
     if (!next) return;
     setPresetError(null);
@@ -900,71 +976,74 @@ export function RunDialog({
           프리셋 오류: {presetError}
         </Callout>
       )}
-      {mixBlocked && (
-        <Callout variant="warn" role="alert" className="mb-3">
-          {ko.runDialog.requestMixBlocked}
-        </Callout>
-      )}
       {/* 그룹 1: 부하 정의 — 항상 펼침 */}
       <Section
         index={1}
         title={<span className={eyebrowCls}>{ko.runDialog.sectionLoadTitle}</span>}
         badge={<Badge tone="required">{ko.common.required}</Badge>}
       >
-        {!mixBlocked && (
+        {!loadErrs.mixInvalid && (
           <p className="mb-2 text-xs text-accent-700">{ko.runDialog.recommendedNotice}</p>
         )}
-        <LoadModelFields
-          setupLine={
-            setupView ? (
-              <SetupRunsLine view={setupView} selected={setupShare} onChange={focusSetupChoice} />
-            ) : undefined
-          }
-          loadModel={loadModel}
-          setLoadModel={setLoadModel}
-          rateMode={rateMode}
-          setRateMode={setRateMode}
-          vus={vus}
-          setVus={setVus}
-          duration={duration}
-          setDuration={setDuration}
-          rampUp={rampUp}
-          setRampUp={setRampUp}
-          rampOpen={rampOpen}
-          setRampOpen={setRampOpen}
-          discard={discard}
-          setDiscard={setDiscard}
-          targetRps={targetRps}
-          setTargetRps={setTargetRps}
-          maxInFlight={maxInFlight}
-          setMaxInFlight={setMaxInFlight}
-          stages={stages}
-          setStages={setStages}
-          stair={stair}
-          setStair={setStair}
-          rampDown={rampDown}
-          setRampDown={setRampDown}
-          gracefulCap={gracefulCap}
-          setGracefulCap={setGracefulCap}
-          errs={loadErrs}
-          sizingScenarioId={scenarioId}
-          sizingScenario={scenario}
-          sizingEnv={env}
-          sizePresetAnchor={sizePresetAnchor}
-          onApplyVus={setVus}
-          onApplyMaxInFlight={(n) => setMaxInFlight(String(n))}
-          workerCount={workerCount}
-          setWorkerCount={setWorkerCount}
-          onApplyWorkerCount={(n) => setWorkerCount(String(n))}
-          httpTimeout={httpTimeout}
-          poolMode={pool.data?.pool_mode}
-          applyScenarioThink={applyScenarioThink}
-          onApplyScenarioThinkChange={setApplyScenarioThink}
-          scenarioHasThink={scHasThink}
-          simpleMode={mode === "simple"}
-          loadModelTiles
-          numeric
-        />
+        <div ref={loadFieldsRef}>
+          <LoadModelFields
+            mix={{ form: mixForm, preview: mixPreview, scenario, slots: mixSlots }}
+            notice={
+              flowCount >= 2 && !isMix ? (
+                <FlowNotice flows={flowCount} onSwitch={switchToMix} />
+              ) : undefined
+            }
+            setupLine={
+              setupView ? (
+                <SetupRunsLine view={setupView} selected={setupShare} onChange={focusSetupChoice} />
+              ) : undefined
+            }
+            loadModel={loadModel}
+            setLoadModel={setLoadModel}
+            rateMode={rateMode}
+            setRateMode={setRateMode}
+            vus={vus}
+            setVus={setVus}
+            duration={duration}
+            setDuration={setDuration}
+            rampUp={rampUp}
+            setRampUp={setRampUp}
+            rampOpen={rampOpen}
+            setRampOpen={setRampOpen}
+            discard={discard}
+            setDiscard={setDiscard}
+            targetRps={targetRps}
+            setTargetRps={setTargetRps}
+            maxInFlight={maxInFlight}
+            setMaxInFlight={setMaxInFlight}
+            stages={stages}
+            setStages={setStages}
+            stair={stair}
+            setStair={setStair}
+            rampDown={rampDown}
+            setRampDown={setRampDown}
+            gracefulCap={gracefulCap}
+            setGracefulCap={setGracefulCap}
+            errs={loadErrs}
+            sizingScenarioId={scenarioId}
+            sizingScenario={scenario}
+            sizingEnv={env}
+            sizePresetAnchor={sizePresetAnchor}
+            onApplyVus={setVus}
+            onApplyMaxInFlight={(n) => setMaxInFlight(String(n))}
+            workerCount={workerCount}
+            setWorkerCount={setWorkerCount}
+            onApplyWorkerCount={(n) => setWorkerCount(String(n))}
+            httpTimeout={httpTimeout}
+            poolMode={pool.data?.pool_mode}
+            applyScenarioThink={applyScenarioThink}
+            onApplyScenarioThinkChange={setApplyScenarioThink}
+            scenarioHasThink={scHasThink}
+            simpleMode={mode === "simple"}
+            loadModelTiles
+            numeric
+          />
+        </div>
         {/* R17: 간단 모드에서 곡선이 설정된 경우 읽기전용 카드 표시. rateMode는 절대 변경하지 않음. */}
         {mode === "simple" && rateMode === "curve" && previewStages.length > 0 && (
           <div className="mt-3 rounded border border-slate-200 bg-slate-50 p-3">
@@ -997,6 +1076,21 @@ export function RunDialog({
             <p className="text-sm text-slate-700">{autoStopSummary(stairConfig)}</p>
             <p className="text-xs text-slate-500">{ko.runDialog.stairCardHint}</p>
           </div>
+        )}
+        {/* 간단 모드에서 요청별 목표가 설정된 경우 읽기전용 카드. rateMode는 바꾸지 않는다. */}
+        {mode === "simple" && isMix && (
+          <>
+            <MixNotices notices={mixForm.notices} className="mt-3" />
+            <div className="mt-3 rounded border border-slate-200 bg-slate-50 p-3 [overflow-wrap:anywhere] [word-break:keep-all]">
+              <p className="text-sm font-semibold">{ko.mixRun.cardTitle}</p>
+              <p className="text-sm text-slate-700">{sum.main.map((seg) => seg.text).join("")}</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {loadErrs.mixInvalid
+                  ? ko.mixRun.cardEdit
+                  : `${ko.mixRun.cardEdit} ${ko.mixRun.cardRuns}`}
+              </p>
+            </div>
+          </>
         )}
       </Section>
       {pool.data?.pool_mode
@@ -1062,15 +1156,19 @@ export function RunDialog({
           title={<span className={eyebrowCls}>{ko.runDialog.sectionDatasetTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}
         >
-          <DataBindingPanel
-            key={panelKey}
-            scenario={scenario}
-            initialBindings={seedBindings}
-            onChange={setBindings}
-            onValidityChange={onBindingValidity}
-          />
+          {sequentialNotice}
+          <div ref={datasetsRef}>
+            <DataBindingPanel
+              key={panelKey}
+              scenario={scenario}
+              initialBindings={seedBindings}
+              onChange={setBindings}
+              onValidityChange={onBindingValidity}
+            />
+          </div>
         </Section>
       )}
+      {mode === "simple" && sequentialNotice}
 
       {/* 준비 스텝 칸 — 시나리오에 준비 스텝이 있을 때만(간단·상세 공통, setup-share) */}
       {setupView && (
@@ -1370,7 +1468,7 @@ export function RunDialog({
                 deletePreset.isPending ||
                 criteriaInvalid ||
                 setupBlocked ||
-                mixBlocked
+                loadErrs.mixInvalid
               }
               className="px-2 py-1 text-sm border border-slate-300 rounded disabled:opacity-50"
             >
@@ -1381,7 +1479,9 @@ export function RunDialog({
                 <button
                   type="button"
                   onClick={renamePreset}
-                  disabled={updatePreset.isPending || criteriaInvalid || setupBlocked || mixBlocked}
+                  disabled={
+                    updatePreset.isPending || criteriaInvalid || setupBlocked || loadErrs.mixInvalid
+                  }
                   className="text-slate-700 hover:underline text-sm disabled:opacity-50"
                 >
                   이름 변경
@@ -1416,6 +1516,7 @@ export function RunDialog({
       {/* 간단 모드 적용-요약 칩 — 클릭하면 상세 모드 (R3·R6) */}
       {mode === "simple" && (
         <button
+          ref={detailChipRef}
           type="button"
           onClick={() => setMode("detailed")}
           className="mb-3 inline-flex items-center gap-1.5 rounded-md bg-accent-50 px-2.5 py-1 text-xs text-accent-700 hover:bg-accent-100"
@@ -1430,6 +1531,7 @@ export function RunDialog({
         // advancedOpen(펼침)이면 인라인 에러가 이미 보이므로 중복 표시 안 함.
         // 간단 모드(mode==="simple")에서도 숨겨진 invalid 값을 표면화 (R5).
         const blockedReasons: string[] = [
+          ...(loadErrs.mixInvalid ? [mixBlock()] : []),
           ...(setupBlocked ? [ko.runDialog.setupShare.blockedReason] : []),
           ...(!bindingBlock.ok
             ? bindingBlock.reasons.map((r) => ko.runDialog.bindingReasonPrefix + r)
@@ -1510,49 +1612,51 @@ export function RunDialog({
       />
 
       {/* 실행 요약 footer (R8): 좌측 요약 시그니처 + 우측 Run/취소 버튼 */}
-      <div className="sticky bottom-0 bg-white border-t border-slate-200 pt-3 pb-3 mt-3 flex items-center justify-between gap-3">
+      <div className="sticky bottom-0 z-10 bg-white border-t border-slate-200 pt-3 pb-3 mt-3 flex flex-wrap items-center justify-between gap-3">
         {/* 좌측: 강조 바 + 선택적 곡선 미리보기 + 요약 텍스트 */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex min-w-[200px] flex-1 items-center gap-3">
           <span className="w-0.5 self-stretch rounded bg-accent-600" />
-          {!mixBlocked && (
-            <>
-              {sum.tone !== "warn" && (
-                <LoadShapePreview
-                  kind={sum.curve ? "curve" : "flat"}
-                  stages={sum.curve ? previewStages : undefined}
-                  width={60}
-                  height={30}
-                  role="img"
-                  aria-label={
-                    sum.curve
-                      ? loadModel === "closed"
-                        ? ko.loadModel.curvePreviewAriaVu
-                        : ko.loadModel.curvePreviewAriaRps
-                      : ko.runDialog.loadShapeAria
-                  }
-                  className="shrink-0"
-                />
-              )}
-              <span
-                className={
-                  sum.tone === "warn" ? "text-amber-700 text-sm" : "text-slate-900 text-sm"
-                }
-              >
-                <span>
-                  {sum.main.map((seg, i) =>
-                    seg.bold ? (
-                      <b key={i} className="font-bold tabular-nums">
-                        {seg.text}
-                      </b>
-                    ) : (
-                      <span key={i}>{seg.text}</span>
-                    ),
-                  )}
-                </span>
-                {sum.sub && <span className="block text-xs text-slate-500">{sum.sub}</span>}
-              </span>
-            </>
+          {sum.tone !== "warn" && (
+            <LoadShapePreview
+              kind={mixLine ? "line" : sum.curve ? "curve" : "flat"}
+              stages={sum.curve ? previewStages : undefined}
+              points={mixLine ?? undefined}
+              width={60}
+              height={30}
+              role="img"
+              aria-label={
+                sum.curve
+                  ? loadModel === "closed"
+                    ? ko.loadModel.curvePreviewAriaVu
+                    : ko.loadModel.curvePreviewAriaRps
+                  : ko.runDialog.loadShapeAria
+              }
+              className="shrink-0"
+            />
           )}
+          <span
+            className={`text-sm [overflow-wrap:anywhere] [word-break:keep-all] ${
+              sum.tone === "warn" ? "text-amber-700" : "text-slate-900"
+            }`}
+          >
+            <span>
+              {sum.main.map((seg, i) =>
+                seg.bold ? (
+                  <b key={i} className="font-bold tabular-nums">
+                    {seg.text}
+                  </b>
+                ) : (
+                  <span key={i}>{seg.text}</span>
+                ),
+              )}
+            </span>
+            {sum.sub && <span className="block text-xs text-slate-500">{sum.sub}</span>}
+            {sum.notes.map((note) => (
+              <span key={note} className="block text-xs text-amber-800">
+                {note}
+              </span>
+            ))}
+          </span>
         </div>
         {/* 우측: Run/취소 */}
         <div ref={footerActionsRef} className="flex gap-2 shrink-0">

@@ -9,7 +9,7 @@ export type SetupUnit = "slot" | "vu";
 export interface SetupShareInput {
   scenario: Scenario;
   loadModel: "open" | "closed";
-  rateMode: "fixed" | "curve" | "stair";
+  rateMode: "fixed" | "curve" | "stair" | "mix";
   vus: number | null;
   vuPeak: number | null;
   maxInFlight: number | null; // loadFieldsForNotices 결과

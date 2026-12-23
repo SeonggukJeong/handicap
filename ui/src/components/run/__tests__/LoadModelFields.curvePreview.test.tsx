@@ -28,6 +28,7 @@ const noErrs: LoadModelErrors = {
   gracefulCapInvalid: false,
   stairInvalid: false,
   steadyInvalid: false,
+  mixInvalid: false,
 };
 
 function renderCurve(loadModel: "closed" | "open") {

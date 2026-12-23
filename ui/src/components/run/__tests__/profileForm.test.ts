@@ -37,6 +37,7 @@ const closedLoad: LoadModelState = {
   workerCount: "1",
   gracefulCap: "",
   stair: STAIR_DEFAULTS,
+  requestMix: null,
 };
 
 describe("buildCriteria", () => {
@@ -263,6 +264,7 @@ const openFixedLoad: LoadModelState = {
   workerCount: "1",
   gracefulCap: "",
   stair: STAIR_DEFAULTS,
+  requestMix: null,
 };
 
 function base(loadState: LoadModelState, extra: Partial<ProfileFormInput> = {}) {

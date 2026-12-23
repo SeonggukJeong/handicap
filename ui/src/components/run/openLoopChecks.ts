@@ -15,7 +15,7 @@ export type OpenLoopWarning =
 
 export type OpenLoopInput = {
   loadModel: "closed" | "open";
-  rateMode: "fixed" | "curve" | "stair";
+  rateMode: "fixed" | "curve" | "stair" | "mix";
   targetRps: string;
   maxInFlight: string;
   stages: { target: string; duration_seconds: string }[];
@@ -85,6 +85,7 @@ export function openLoopWarnings(input: OpenLoopInput): OpenLoopWarning[] {
     poolMode,
   } = input;
   if (loadModel !== "open") return [];
+  if (rateMode === "mix") return []; // 두 경고 모두 이 방식에 없는 칸(도착률·단계)으로 계산한다
   if (poolMode === true) return []; // R13
 
   const out: OpenLoopWarning[] = [];

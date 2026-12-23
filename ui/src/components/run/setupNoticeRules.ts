@@ -11,7 +11,7 @@ export type SetupNotice =
 export interface SetupNoticeInput {
   scenario: Scenario | null;
   loadModel: "closed" | "open";
-  rateMode: "fixed" | "curve" | "stair"; // 폼의 타입 그대로. stair는 open-loop 전용
+  rateMode: "fixed" | "curve" | "stair" | "mix"; // 폼의 타입 그대로. stair·mix는 open-loop 전용
   vus: number | null; // VU 고정
   rampUpSeconds: number | null;
   vuPeak: number | null; // VU 곡선 최고점
@@ -58,7 +58,7 @@ export function setupNotices(input: SetupNoticeInput): SetupNotice[] {
 /** 폼 상태(문자열 초안 포함)를 `SetupNoticeInput`의 숫자 칸으로 옮긴다. RunDialog·ScheduleForm 공용. */
 export function loadFieldsForNotices(f: {
   loadModel: "closed" | "open";
-  rateMode: "fixed" | "curve" | "stair";
+  rateMode: "fixed" | "curve" | "stair" | "mix";
   vus: number;
   rampUp: number;
   stages: ReadonlyArray<{ target: string }>;

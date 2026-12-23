@@ -33,6 +33,14 @@ function base(): LoadModelState {
     workerCount: "1",
     gracefulCap: "",
     stair: STAIR_DEFAULTS,
+    // 적어 둔 요청별 목표 — 다른 방식의 본문에는 실리지 않아야 한다.
+    requestMix: {
+      entry: "rate",
+      rows: [{ start: true }],
+      points: [{ name: "", at_seconds: 0, values: [3] }],
+      repeat: 1,
+      length_seconds: 60,
+    },
   };
 }
 
@@ -61,6 +69,7 @@ describe("buildLoadProfile — 필드-형태 불변식 (§7.1)", () => {
     expect(p.duration_seconds).toBe(30);
     expect(p).not.toHaveProperty("vu_stages");
     expect(p).not.toHaveProperty("ramp_down");
+    expect(p).not.toHaveProperty("request_mix");
   });
 
   it("closed: think_time은 허용(open만 금지) — 둘 다 채우면 emit", () => {
@@ -83,6 +92,7 @@ describe("buildLoadProfile — 필드-형태 불변식 (§7.1)", () => {
     expect(p.vus).toBe(0);
     expect(p).not.toHaveProperty("vu_stages");
     expect(p).not.toHaveProperty("ramp_down");
+    expect(p).not.toHaveProperty("request_mix");
   });
 
   it("open+curve: target_rps/think_time 부재, ramp_up===0, duration===0, stages·max_in_flight 존재", () => {
@@ -96,6 +106,7 @@ describe("buildLoadProfile — 필드-형태 불변식 (§7.1)", () => {
     expect(p.vus).toBe(0);
     expect(p).not.toHaveProperty("vu_stages");
     expect(p).not.toHaveProperty("ramp_down");
+    expect(p).not.toHaveProperty("request_mix");
   });
 
   it("closed+curve: vu_stages·think_time 존재, vus===0, duration===0, ramp_up===0, target_rps/max_in_flight/stages 부재", () => {
@@ -117,6 +128,7 @@ describe("buildLoadProfile — 필드-형태 불변식 (§7.1)", () => {
     expect(p).not.toHaveProperty("max_in_flight");
     expect(p).not.toHaveProperty("stages");
     expect(p).not.toHaveProperty("ramp_down"); // graceful = absent (byte-minimal)
+    expect(p).not.toHaveProperty("request_mix");
   });
 
   it("closed+curve: rampDown=immediate일 때만 ramp_down emit", () => {
@@ -367,6 +379,7 @@ describe("stair (계단)", () => {
     });
     expect(p).not.toHaveProperty("stages");
     expect(p).not.toHaveProperty("target_rps");
+    expect(p).not.toHaveProperty("request_mix");
   });
   it("p99Cap이 있으면 p99_cap_ms로 실린다", () => {
     const s = stairState();
