@@ -1,0 +1,220 @@
+// 저장한 요청별 목표를 바뀐 시나리오에 맞추고, 바꾼 것마다 한 줄씩 알린다(spec R8).
+import { josa } from "../../../i18n/josa";
+import { ko } from "../../../i18n/ko";
+import { addressKey } from "./mixAddress";
+import {
+  cellOf,
+  cutUrl,
+  freshKey,
+  pointRates,
+  splitStoredUrl,
+  stepUrl,
+  stepsRowKey,
+  type MixDraft,
+  type MixRowDraft,
+} from "./mixDraft";
+import type { MixStepInfo, MixTable } from "./mixTable";
+
+type StepRef = { id: string; url: string };
+/** `from` = 값을 가져올 옛 줄 번호. null이면 모든 시점이 0인 새 줄. */
+type Draft = { row: MixRowDraft; from: number | null };
+
+const addressOf = (info: MixStepInfo) => addressKey(info.method, info.url);
+
+/** 저장된 줄 주소와 지금 주소를 견준다. 바뀌었으면 `?` 앞도 달라졌는지 함께 낸다. */
+function compare(stored: string, info: MixStepInfo) {
+  const { method, address } = splitStoredUrl(stored);
+  const now = method === null ? cutUrl(info.url) : stepUrl(info);
+  if (stored === now) return { changed: false, moved: false };
+  const before = addressKey(method ?? info.method, address).base;
+  const after = addressKey(info.method, splitStoredUrl(stepUrl(info)).address).base;
+  return { changed: true, moved: before !== after };
+}
+
+const amount = (v: number): string =>
+  Number(cellOf(v).text).toLocaleString("ko-KR", { maximumFractionDigits: 20 });
+
+/** 「목표는 (최고) 초당 n번(시작)이었습니다」 — 비율로 적었어도 초당 횟수로. */
+function wasText(d: MixDraft, row: number): string {
+  const rates = d.points.map((_, i) => pointRates(d, i)[row]);
+  const peak = Math.max(...rates);
+  const same = rates.every((r) => r === peak);
+  const starts = d.rows[row].kind !== "steps";
+  const say = starts
+    ? same
+      ? ko.mixRun.noticeWasStarts
+      : ko.mixRun.noticeWasStartsPeak
+    : same
+      ? ko.mixRun.noticeWas
+      : ko.mixRun.noticeWasPeak;
+  return say(amount(peak));
+}
+
+export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices: string[] } {
+  const info = new Map(t.steps.map((s) => [s.id, s]));
+  const countable = (id: string) => {
+    const s = info.get(id);
+    return s !== undefined && s.counts !== null ? s : undefined;
+  };
+  const added: string[] = [];
+  const moved: string[] = [];
+  const removed: string[] = [];
+  const rows: Draft[] = [];
+  const detached: Draft[] = [];
+  let dropped = false; // 요청 줄이 통째로 빠졌는가
+  let changed = false;
+
+  d.rows.forEach((row, from) => {
+    if (row.kind === "flow") {
+      const flow = t.flows.find((f) => f.name === row.flow);
+      if (flow?.needsFlowRow) rows.push({ row, from });
+      else {
+        const why = flow === undefined ? ko.mixRun.noticeFlowGone : ko.mixRun.noticeFlowCountable;
+        removed.push(`${why(row.flow)} ${wasText(d, from)}`);
+        changed = true;
+      }
+      return;
+    }
+    if (row.kind === "start") {
+      if (t.needsStartRow && t.steps.length > 0) rows.push({ row, from });
+      else {
+        removed.push(`${ko.mixRun.noticeStartGone} ${wasText(d, from)}`);
+        changed = true;
+      }
+      return;
+    }
+
+    const kept: { step: StepRef; now: MixStepInfo; changed: boolean; moved: boolean }[] = [];
+    const gone: string[] = [];
+    for (const step of row.steps) {
+      const now = countable(step.id);
+      if (now !== undefined) {
+        kept.push({ step, now, ...compare(step.url, now) });
+        continue;
+      }
+      changed = true;
+      const found = info.get(step.id);
+      if (found === undefined) {
+        const particle = josa(step.url, "이/가");
+        // 주소로 부를 때 끝이 영문이면 「(이)가」가 되므로 「가」로 적는다.
+        gone.push(ko.mixRun.noticeGone(step.url, particle === "(이)가" ? "가" : particle));
+      } else if (found.uncounted === "never") gone.push(ko.mixRun.noticeNever(found.name));
+      else gone.push(ko.mixRun.noticeConditional(found.name));
+    }
+
+    // 합친 줄에 남을 주소: 그대로인 스텝들의 것. 모두 바뀌었으면 가장 많은 쪽.
+    const still = kept.filter((k) => !k.moved);
+    let bases = new Set(still.map((k) => addressOf(k.now).base));
+    if (still.length === 0 && kept.length > 0) {
+      const count = new Map<string, number>();
+      for (const k of kept) {
+        const base = addressOf(k.now).base;
+        count.set(base, (count.get(base) ?? 0) + 1);
+      }
+      const most = [...count].reduce((a, b) => (b[1] > a[1] ? b : a));
+      bases = new Set([most[0]]);
+    }
+
+    const stay: StepRef[] = [];
+    const apart = new Map<string, StepRef[]>();
+    for (const k of kept) {
+      const url = k.changed ? stepUrl(k.now) : k.step.url;
+      const next = { id: k.step.id, url };
+      const leaves = k.moved && !bases.has(addressOf(k.now).base);
+      if (leaves) {
+        const key = addressOf(k.now).full;
+        apart.set(key, [...(apart.get(key) ?? []), next]);
+      } else stay.push(next);
+      if (k.changed) {
+        changed = true;
+        const say = leaves ? ko.mixRun.noticeDetached : ko.mixRun.noticeAddress;
+        moved.push(say(k.now.name, k.step.url, url));
+      }
+    }
+    for (const steps of apart.values()) {
+      detached.push({ row: { key: stepsRowKey(steps), kind: "steps", steps }, from: null });
+    }
+
+    if (stay.length === 0) {
+      dropped = true;
+      // 줄의 목표는 마지막 알림에 한 번만 붙인다.
+      gone.forEach((text, i) =>
+        removed.push(i === gone.length - 1 ? `${text} ${wasText(d, from)}` : text),
+      );
+      return;
+    }
+    const name = info.get(stay[0].id)?.name ?? stay[0].url;
+    for (const text of gone) removed.push(`${text} ${ko.mixRun.noticeRowKept(name)}`);
+    rows.push({ row: { ...row, steps: stay }, from });
+  });
+
+  // 새로 셀 수 있게 된 스텝: 같은 주소의 줄에 넣거나 0인 새 줄.
+  const used = new Set(
+    [...rows, ...detached].flatMap(({ row }) =>
+      row.kind === "steps" ? row.steps.map((s) => s.id) : [],
+    ),
+  );
+  const fresh: Draft[] = [];
+  for (const step of t.steps) {
+    if (step.counts === null || used.has(step.id)) continue;
+    changed = true;
+    const full = addressOf(step).full;
+    const ref = { id: step.id, url: stepUrl(step) };
+    const home = [...rows, ...detached, ...fresh].find(
+      ({ row }) =>
+        row.kind === "steps" &&
+        row.steps.some((s) => {
+          const other = info.get(s.id);
+          return other !== undefined && addressOf(other).full === full;
+        }),
+    );
+    if (home !== undefined && home.row.kind === "steps") {
+      const first = home.row.steps[0];
+      added.push(ko.mixRun.noticeJoined(step.name, info.get(first.id)?.name ?? first.url));
+      home.row = { ...home.row, steps: [...home.row.steps, ref] };
+    } else {
+      added.push(ko.mixRun.noticeNew(step.name));
+      fresh.push({
+        row: { key: stepsRowKey([ref]), kind: "steps", steps: [ref], isNew: true },
+        from: null,
+      });
+    }
+  }
+  const newFlows: Draft[] = [];
+  for (const f of t.flows) {
+    const name = f.name;
+    if (!f.needsFlowRow || name === null) continue;
+    if (rows.some(({ row }) => row.kind === "flow" && row.flow === name)) continue;
+    changed = true;
+    added.push(ko.mixRun.noticeFlowAdded(name));
+    newFlows.push({ row: { key: `f:${name}`, kind: "flow", flow: name, isNew: true }, from: null });
+  }
+  if (t.needsStartRow && t.steps.length > 0 && !rows.some(({ row }) => row.kind === "start")) {
+    changed = true;
+    added.push(ko.mixRun.noticeStartAdded);
+    newFlows.push({ row: { key: "start", kind: "start" }, from: null });
+  }
+
+  if (!changed) return { draft: d, notices: [] };
+
+  // 새 요청 줄은 요청 줄 끝에(흐름·시작 줄 앞).
+  const at = rows.reduce((last, x, i) => (x.row.kind === "steps" ? i + 1 : last), 0);
+  const all = [...rows.slice(0, at), ...detached, ...fresh, ...rows.slice(at), ...newFlows];
+  const nextRows: MixRowDraft[] = [];
+  for (const { row } of all) nextRows.push({ ...row, key: freshKey(nextRows, row.key) });
+
+  const requests = nextRows.some((r) => r.kind === "steps");
+  const entry = requests ? d.entry : "rate";
+  // 「남은 요청」은 저장돼 있던 요청 줄이 남았을 때만 있다.
+  const left = rows.some(({ row }) => row.kind === "steps");
+  if (entry === "share" && dropped && left) removed.push(ko.mixRun.noticeShareTotalKept);
+
+  const points = d.points.map((p) => ({
+    ...p,
+    cells: all.map(({ from }) => (from === null ? cellOf(0) : p.cells[from])),
+  }));
+  return {
+    draft: { ...d, entry, rows: nextRows, points },
+    notices: [...added, ...moved, ...removed],
+  };
+}

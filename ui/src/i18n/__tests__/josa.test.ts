@@ -51,6 +51,13 @@ describe("josa", () => {
     expect(josa("12ms", "이/가")).toBe("가");
   });
 
+  it("과/와: 받침이 있으면 과(ㄹ 포함), 없으면 와", () => {
+    expect(josa("「마감 1분 전」", "과/와")).toBe("과");
+    expect(josa("서울", "과/와")).toBe("과");
+    expect(josa("마감 1분 뒤", "과/와")).toBe("와");
+    expect(josa("abc", "과/와")).toBe("(과)와");
+  });
+
   it("읽을 수 없는 끝이면 두 꼴을 함께 쓴다", () => {
     expect(josa("abc", "으로/로")).toBe("(으)로");
     expect(josa("abc", "이/가")).toBe("(이)가");

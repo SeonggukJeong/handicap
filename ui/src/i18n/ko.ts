@@ -4684,4 +4684,59 @@ export const ko = {
     secondsFailed: "초별 값을 불러오지 못했습니다",
     secondsEmpty: "이 부하기는 판정받은 초가 없습니다",
   },
+  // 요청별 목표(실행 창). 이름은 「」 안에 그대로 넣고 조사는 josa()로 고른다.
+  mixRun: {
+    startRowName: "시나리오 시작",
+    pointName: (n: number) => `시점 ${n}`,
+    errorNoSteps: "본 스텝이 없는 시나리오는 요청별 목표로 실행할 수 없습니다.",
+    errorTooManyRows: "요청이 200가지를 넘어 이 방식으로 실행할 수 없습니다.",
+    errorAllZero: "보낼 요청이 없습니다. 한 시점에는 0보다 큰 값을 적으세요.",
+    /** `point`가 null이면 시점이 하나뿐이다. */
+    errorCell: (point: string | null, row: string) =>
+      `${point === null ? "" : `「${point}」 시점의 `}「${row}」 값을 0에서 1,000,000 사이의 수로 적으세요.`,
+    errorTotal: (point: string | null) =>
+      `${point === null ? "" : `「${point}」 시점의 `}전체 RPS를 0에서 1,000,000 사이의 수로 적으세요.`,
+    errorRatioZero: (point: string | null) =>
+      `${point === null ? "" : `「${point}」 시점은 `}전체 RPS가 있는데 비율이 모두 0입니다. 비율을 적거나 전체 RPS를 0으로 하세요.`,
+    errorSum: (point: string | null) =>
+      `${point === null ? "" : `「${point}」 시점의 `}합이 1,000,000을 넘습니다. 값을 줄이세요.`,
+    errorTime: (point: string) => `「${point}」 시점의 시각을 분과 초의 정수로 적으세요.`,
+    errorSameTime: (a: string, b: string, time: string) =>
+      `「${a}」${josa(a, "과/와")} 「${b}」의 시각이 둘 다 ${time}입니다. 하나를 바꾸세요.`,
+    errorNameLong: (n: number) => `${n}번째 시점의 이름은 100자 이하여야 합니다.`,
+    errorNameForbidden: (n: number) =>
+      `${n}번째 시점의 이름에 쓸 수 없는 글자(제어·방향 제어·줄 구분 문자)가 있습니다.`,
+    errorRepeat: "반복은 1에서 1,000 사이의 정수로 적으세요.",
+    errorLength: "실행 시간을 1초 이상으로 적으세요.",
+    errorTooLong: "전체 길이는 2,678,400초(31일) 이하여야 합니다. 시간이나 반복을 줄이세요.",
+    // 저장한 설정을 바뀐 시나리오에 맞춘 알림
+    noticeNew: (name: string) =>
+      `「${name}」${josa(name, "이/가")} 새로 생겼습니다. 목표 0으로 넣었습니다.`,
+    noticeJoined: (name: string, row: string) =>
+      `「${name}」${josa(name, "을/를")} 같은 주소의 「${row}」 줄에 넣었습니다.`,
+    noticeAddress: (name: string, before: string, after: string) =>
+      `「${name}」의 주소가 바뀌었습니다: ${before} → ${after}. 목표는 그대로 두었습니다.`,
+    noticeDetached: (name: string, before: string, after: string) =>
+      `「${name}」의 주소가 바뀌었습니다: ${before} → ${after}. 합친 줄에서 떼어 목표 0인 새 줄에 넣었습니다.`,
+    /** `particle`은 이름 뒤 「이/가」 — 이름을 몰라 주소로 부를 때는 josa가 고르지 못한다. */
+    noticeGone: (name: string, particle: string) =>
+      `「${name}」${particle} 시나리오에서 없어져 뺐습니다.`,
+    noticeConditional: (name: string) =>
+      `「${name}」${josa(name, "은/는")} 조건에 따라 나가는 횟수가 달라져 뺐습니다.`,
+    noticeNever: (name: string) =>
+      `「${name}」${josa(name, "은/는")} 반복 횟수가 0이라 나가지 않아 뺐습니다.`,
+    noticeWas: (rate: string) => `목표는 초당 ${rate}번이었습니다.`,
+    noticeWasPeak: (rate: string) => `목표는 최고 초당 ${rate}번이었습니다.`,
+    noticeWasStarts: (rate: string) => `목표는 초당 ${rate}번 시작이었습니다.`,
+    noticeWasStartsPeak: (rate: string) => `목표는 최고 초당 ${rate}번 시작이었습니다.`,
+    noticeRowKept: (row: string) => `「${row}」 줄의 목표는 그대로 두었습니다.`,
+    noticeShareTotalKept:
+      "비율로 적은 설정이라 전체 RPS는 그대로입니다. 남은 요청이 그만큼 더 나갑니다.",
+    noticeFlowAdded: (flow: string) => `「${flow}」 흐름의 줄을 목표 0으로 넣었습니다.`,
+    noticeFlowGone: (flow: string) => `「${flow}」 흐름이 없어져 그 줄을 뺐습니다.`,
+    noticeFlowCountable: (flow: string) =>
+      `「${flow}」 흐름에 요청 수를 셀 수 있는 요청이 생겨 그 흐름 줄을 뺐습니다.`,
+    noticeStartAdded: "「시나리오 시작」 줄을 목표 0으로 넣었습니다.",
+    noticeStartGone: "「시나리오 시작」 줄을 뺐습니다.",
+  },
 } as const;

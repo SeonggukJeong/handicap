@@ -1,6 +1,6 @@
 // 값 뒤 조사를 끝소리(마지막으로 읽히는 음절의 받침)에 맞춘다. 끝소리를 모르면 두 꼴을 함께 쓴다.
 
-export type JosaPair = "으로/로" | "이/가" | "은/는" | "을/를";
+export type JosaPair = "으로/로" | "이/가" | "은/는" | "을/를" | "과/와";
 
 type Final = "none" | "rieul" | "other";
 
@@ -9,6 +9,7 @@ const FORMS: Record<JosaPair, { withFinal: string; without: string; unknown: str
   "이/가": { withFinal: "이", without: "가", unknown: "(이)가" },
   "은/는": { withFinal: "은", without: "는", unknown: "(은)는" },
   "을/를": { withFinal: "을", without: "를", unknown: "(을)를" },
+  "과/와": { withFinal: "과", without: "와", unknown: "(과)와" },
 };
 
 // 0 영 · 1 일 · 2 이 · 3 삼 · 4 사 · 5 오 · 6 육 · 7 칠 · 8 팔 · 9 구
