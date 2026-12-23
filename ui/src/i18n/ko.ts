@@ -16,13 +16,15 @@ const STEP_LATENCY_TOGGLE = "스텝별로 보기";
 const SETUP_UNIT_WORD: Record<SetupUnit, string> = { slot: "슬롯", vu: "VU" };
 
 /** 문장 속에 이름을 늘어놓을 때 — 셋까지 적고 나머지는 「외 n개」. */
-function quotedNames(names: ReadonlyArray<string>, separator: string): string {
+function listNames(names: ReadonlyArray<string>, separator: string, quote: boolean): string {
   const shown = names
     .slice(0, 3)
-    .map((n) => `「${n}」`)
+    .map((n) => (quote ? `「${n}」` : n))
     .join(separator);
   return names.length > 3 ? `${shown} 외 ${names.length - 3}개` : shown;
 }
+const quotedNames = (names: ReadonlyArray<string>, separator: string) =>
+  listNames(names, separator, true);
 
 /** 저장·실행 막기 이유 글 — 스텝 이름은 둘까지, 나머지는 「외 N개」. */
 function blockedWithNames(base: string, names: ReadonlyArray<string>): string {
@@ -971,7 +973,7 @@ export const ko = {
     noticeOnlyFlowAdded: (stepName: string) =>
       `「${stepName}」만 보내는 흐름을 맨 아래에 만들었습니다`,
     partialVarWarn: (names: ReadonlyArray<string>) =>
-      `${names.slice(0, 3).join(", ")}${names.length > 3 ? ` 외 ${names.length - 3}개` : ""} 값이 없는 반복이 있습니다`,
+      `${listNames(names, ", ", false)} 값이 없는 반복이 있습니다`,
     partialVarStops: (flows: ReadonlyArray<string>) =>
       `${quotedNames(flows, "·")} 흐름에서만 뽑는 값입니다. 다른 흐름을 실행한 반복은 이 스텝에서 끝납니다. 동시 사용자(VU) 방식이면 그 사용자는 run이 끝날 때까지 멈춥니다.`,
     partialVarJudgedEmpty: (flows: ReadonlyArray<string>) =>

@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stringify } from "yaml";
@@ -457,6 +457,8 @@ it("끄는 미리보기는 머리와 흐름 수다", () => {
 describe("끌어 놓기", () => {
   const ROW = 40;
   let layout: Map<string, { top: number; height: number }>;
+  /** 키보드로 집은 스텝의 id. 포인터로 끌 때는 빈 글자(미리보기를 재지 않는다). */
+  let grabbed = "";
 
   /** 머리·행 = 40px, 카드 머리 두 줄 = 60px, 추가 줄 = 40px. 카드 아래 끝 = 「+ 흐름 추가」. */
   function measure(steps: ReadonlyArray<Step>) {
@@ -467,11 +469,15 @@ describe("끌어 놓기", () => {
       y += height;
     };
     for (const s of steps) {
+      const top = y;
       if (s.type !== "mix") {
         put(s.id, ROW);
+        if (s.type === "loop") {
+          for (const c of s.do) put(c.id, ROW);
+          layout.set(s.id, { top, height: y - top });
+        }
         continue;
       }
-      const top = y;
       y += 60;
       s.flows.forEach((f, i) => {
         const folded = st().foldedFlows.includes(f.name);
@@ -489,15 +495,23 @@ describe("끌어 놓기", () => {
   }
 
   beforeEach(() => {
+    grabbed = "";
+    HTMLElement.prototype.scrollIntoView ??= () => {}; // 키보드로 집을 때 dnd-kit이 부른다
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
       this: HTMLElement,
     ) {
-      const key = this.firstElementChild?.hasAttribute("data-mix-card")
+      const child = this.firstElementChild as HTMLElement | null;
+      const key = child?.hasAttribute("data-mix-card")
         ? MIX
         : this.dataset.flow !== undefined
           ? `flow-${this.dataset.flow}`
-          : (this.dataset.stepId ?? "");
-      const r = layout.get(key) ?? { top: 0, height: 0 };
+          : (this.dataset.stepId ?? child?.dataset.stepId ?? "");
+      let r = layout.get(key) ?? { top: 0, height: 0 };
+      // 끄는 미리보기: 흐름 나누기는 흐름을 그리지 않아 카드보다 훨씬 낮다.
+      if (grabbed !== "" && child?.getAttribute("aria-hidden") === "true" && key === "") {
+        const g = layout.get(grabbed)!;
+        r = { top: g.top, height: grabbed === MIX ? 62 : g.height };
+      }
       return new DOMRect(0, r.top, r.height === 0 ? 0 : 300, r.height);
     });
   });
@@ -520,7 +534,7 @@ describe("끌어 놓기", () => {
     load(steps, opts.setup);
     if (opts.folded) st().setFoldedFlows(opts.folded);
     measure(st().model!.steps);
-    render(<FlowOutline />);
+    render(<FlowOutline onActivateStep={() => {}} />);
   }
   async function pick(name: string, y: number) {
     await fire(button(`"${name}" 스텝 순서 이동 (드래그)`), "pointerdown", y);
@@ -646,5 +660,76 @@ describe("끌어 놓기", () => {
     await hover(footY());
     await release(footY());
     expect(top()).toEqual(["앞1", "앞2", "하는 일", "준비", "뒤1", "뒤2"]);
+  });
+
+  // ── 키보드 ──
+  type Arrow = "ArrowUp" | "ArrowDown";
+  const press = async (target: Element, code: string) => {
+    await act(async () => {
+      fireEvent.keyDown(target, { code });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  };
+  /** 손잡이에서 Space로 집고, 화살표를 누르고, Space로 놓는다. */
+  async function byKeyboard(name: string, ...arrows: Arrow[]) {
+    const handle = button(`"${name}" 스텝 순서 이동 (드래그)`);
+    grabbed = handle.closest<HTMLElement>("[data-step-id]")!.dataset.stepId!;
+    handle.focus();
+    await press(handle, "Space");
+    for (const a of arrows) await press(handle, a);
+    await press(handle, "Space");
+  }
+  const TOP = ["앞1", "앞2", "하는 일", "뒤1", "뒤2"];
+
+  it.each(["앞2", "하는 일", "뒤1", "조회"])(
+    "키보드로 집었다 그대로 놓으면 아무것도 바뀌지 않는다: %s",
+    async (name) => {
+      start(AROUND);
+      const before = st().yamlText;
+      await byKeyboard(name);
+      expect(st().yamlText).toBe(before);
+    },
+  );
+
+  it.each<[string, Arrow[], string[]]>([
+    ["하는 일", ["ArrowDown"], ["앞1", "앞2", "뒤1", "하는 일", "뒤2"]],
+    ["하는 일", ["ArrowDown", "ArrowDown"], ["앞1", "앞2", "뒤1", "뒤2", "하는 일"]],
+    ["하는 일", ["ArrowUp"], ["앞1", "하는 일", "앞2", "뒤1", "뒤2"]],
+    ["하는 일", ["ArrowUp", "ArrowUp"], ["하는 일", "앞1", "앞2", "뒤1", "뒤2"]],
+    ["하는 일", ["ArrowUp", "ArrowDown"], TOP],
+    ["앞2", ["ArrowDown"], ["앞1", "하는 일", "앞2", "뒤1", "뒤2"]],
+    ["앞2", ["ArrowDown", "ArrowDown"], ["앞1", "하는 일", "뒤1", "앞2", "뒤2"]],
+    ["앞2", ["ArrowDown", "ArrowUp"], TOP],
+    ["뒤1", ["ArrowUp"], ["앞1", "앞2", "뒤1", "하는 일", "뒤2"]],
+    ["뒤1", ["ArrowUp", "ArrowUp"], ["앞1", "뒤1", "앞2", "하는 일", "뒤2"]],
+    ["뒤2", ["ArrowDown"], TOP],
+    ["앞1", ["ArrowUp"], TOP],
+  ])("화살표 한 번에 형제 한 칸씩 옮긴다: %s %j", async (name, arrows, expected) => {
+    start(AROUND);
+    await byKeyboard(name, ...arrows);
+    expect(top()).toEqual(expected);
+    expect(inFlows()).toEqual([["목록"], ["조회", "사기"]]);
+  });
+
+  it("흐름 안 스텝은 화살표로 자기 흐름 안에서만 움직인다", async () => {
+    start(AROUND);
+    await byKeyboard("목록", "ArrowDown", "ArrowUp", "ArrowUp");
+    expect(inFlows()).toEqual([["목록"], ["조회", "사기"]]);
+    await byKeyboard("조회", "ArrowDown", "ArrowDown");
+    expect(inFlows()).toEqual([["목록"], ["사기", "조회"]]);
+    expect(top()).toEqual(TOP);
+  });
+
+  it("흐름 나누기가 없으면 화살표는 전처럼 펼친 반복의 안쪽 줄에서도 선다", async () => {
+    const LOOP = {
+      id: id(3),
+      name: "반복",
+      type: "loop",
+      repeat: 2,
+      do: [http(4, "a"), http(5, "b")],
+    };
+    start([http(1, "앞1"), http(2, "앞2"), LOOP, http(6, "뒤1")]);
+    await byKeyboard("앞2", "ArrowDown", "ArrowDown");
+    expect(top()).toEqual(["앞1", "반복", "앞2", "뒤1"]);
   });
 });

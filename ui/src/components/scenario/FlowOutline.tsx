@@ -66,6 +66,7 @@ import {
   TOP_DROP_ID,
   type BandRef,
 } from "../../scenario/dropRules";
+import { landingTop, siblingCoordinates } from "./keyboardDrag";
 import { METHOD_BADGE } from "./methodBadge";
 import { MixCard, WarnIcon } from "./MixCard";
 
@@ -777,10 +778,20 @@ export function FlowOutline({
   const all = useMemo(() => [...setup, ...steps], [setup, steps]);
   const addSetupStep = useScenarioEditor((s) => s.addSetupStep);
   const activeStep = activeId ? findStepById(all, activeId) : null;
+  const mix = useMemo(() => findMix(steps), [steps]);
 
   const sensors = useSensors(
     useSensor(PointerSensor),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    useSensor(
+      KeyboardSensor,
+      mix === null
+        ? { coordinateGetter: sortableKeyboardCoordinates }
+        : {
+            coordinateGetter: siblingCoordinates(steps, setup),
+            // 높은 카드를 넘으면 목록이 길게 스크롤된다 — 부드러운 스크롤이 끝나기 전에 누른 키는 사라진다.
+            scrollBehavior: "auto",
+          },
+    ),
   );
 
   // 포인터 = 합법 밴드 전체(경계 넘기, spec R3) / 키보드 = 기존 형제-그룹 제한.
@@ -803,7 +814,18 @@ export function FlowOutline({
       if (pointerY == null) {
         const kb = new Set(keyboardCandidateIds(steps, dragId, allIds, setup));
         const candidates = args.droppableContainers.filter((c) => kb.has(c.id as string));
-        return closestCenter({ ...args, droppableContainers: candidates });
+        const own = args.droppableRects.get(dragId);
+        if (mix === null || !own)
+          return closestCenter({ ...args, droppableContainers: candidates });
+        const items = candidates.flatMap((c) => {
+          const rect = args.droppableRects.get(c.id);
+          if (!rect) return [];
+          return [
+            { id: c.id as string, top: landingTop(own, rect), height: 0, isContainer: false },
+          ];
+        });
+        const nearest = nearestByHeader(items, args.collisionRect.top, HEADER_BAND_PX);
+        return nearest === null ? [] : [{ id: nearest }];
       }
       const calc = dragCalcRef.current;
       const candidateIds = new Set(
@@ -836,7 +858,7 @@ export function FlowOutline({
       }
       return [{ id: overId }];
     },
-    [steps, setup, all],
+    [steps, setup, all, mix],
   );
 
   const handleDragStart = (event: DragStartEvent) => {
@@ -960,7 +982,6 @@ export function FlowOutline({
   };
   const addSetupClick = () => selectAdded(addSetupStep(`Setup ${setup.length + 1}`));
 
-  const mix = useMemo(() => findMix(steps), [steps]);
   const partialVars = useMemo(() => {
     const out = new Map<string, string[]>();
     if (model === null) return out;

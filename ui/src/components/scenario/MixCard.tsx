@@ -73,7 +73,8 @@ export function MixCard({
         const folded = foldedFlows.includes(f.name);
         return (
           <Flow
-            key={f.name}
+            // 이름으로 묶으면 이름을 고친 뒤 이름 단추가 새로 그려져, 상세 창이 초점을 돌려줄 곳이 없다.
+            key={i}
             mix={step}
             index={i}
             folded={folded}

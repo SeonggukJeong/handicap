@@ -78,6 +78,21 @@ describe("흐름 이름 칸으로 초점 옮기기", () => {
     },
   );
 
+  it.each([ko.editor.wideToggleAria, ko.editor.varsWideToggleAria])(
+    "%s: 상세 창에서 이름을 바꾸고 닫으면 누른 흐름 이름으로 초점이 돌아온다",
+    async (toggle) => {
+      const user = userEvent.setup();
+      render(<EditorShell initialYaml={YAML} />);
+      await user.click(button(toggle));
+      await user.click(button("구매"));
+      await user.clear(nameField(2));
+      await user.type(nameField(2), "주문");
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(button("주문")).toHaveFocus();
+    },
+  );
+
   it("칸을 찾지 못해도 신호는 지운다", () => {
     render(<EditorShell initialYaml={YAML} />);
     act(() => st().requestFlowFocus({ kind: "name", index: 9 }));
