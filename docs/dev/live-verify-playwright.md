@@ -137,3 +137,10 @@ kill <그 Chrome PID>                        # 헬퍼 프로세스는 따라 죽
 ## 「글자가 두 줄로 꺾였다」 판정 — rect 높이 말고 `Range.getClientRects()` (steady-window-b 2026-11-22)
 
 flex 줄(`align-items: stretch` 기본)의 라벨 `span`은 옆 칸 값이 두 줄이 되면 rect 높이가 줄 높이를 따라 커진다 — `getBoundingClientRect().height`가 한 줄 높이의 두 배라고 「라벨이 꺾였다」고 읽으면 틀린다. `const r = document.createRange(); r.selectNodeContents(el); r.getClientRects().length`(줄마다 rect 하나)로 줄 수를 센다. 1em 폭 글꼴 흉내는 `letter-spacing: 0.12em` 주입(ui/CLAUDE.md 인쇄 보고서 절).
+
+## 끌기·키보드를 여러 번 되풀이 (request-mix B 2026-12-23)
+
+- **회차마다 새 탭(`context.newPage()`)으로 연다** — 바뀐 내용이 있는 편집 화면을 `goto`로 다시 열면 이탈 확인 창이 떠서 30초 뒤 시간 초과가 난다.
+- 탭 4–6개를 `Promise.all`로 돌리면 240회가 1분 남짓이다. 마우스는 탭마다 따로라 서로 섞이지 않는다.
+- `browser_run_code_unsafe`의 `filename`은 워크트리 안만 읽는다 — 긴 스크립트는 `.playwright-mcp/` 아래에 둔다(gitignore).
+- 잡을 손잡이가 스크롤 칸 밖에 있으면 `boundingBox()`는 값을 주지만 마우스는 다른 요소를 누른다. `document.elementFromPoint`로 먼저 확인.
