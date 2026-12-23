@@ -6,6 +6,7 @@ import {
   cellOf,
   cutUrl,
   freshKey,
+  pointLabel,
   pointRates,
   pointUnread,
   splitStoredUrl,
@@ -63,8 +64,16 @@ const sentence = (...parts: (string | null)[]): string => parts.filter(Boolean).
 /** 뺀 요청 줄만큼 전체 RPS를 줄여 남은 요청의 초당 횟수를 그대로 둔다. 비율 칸은 적은 그대로. */
 function cutTotals(d: MixDraft, kept: ReadonlySet<number>) {
   let cut = false;
+  /** 줄여야 했지만 읽지 못한 값 때문에 줄이지 못한 시점. */
+  const uncut: number[] = [];
   const points = d.points.map((p, i) => {
-    if (pointUnread(d, i)) return p;
+    if (pointUnread(d, i)) {
+      const owed = d.rows.some(
+        (row, k) => row.kind === "steps" && !kept.has(k) && p.cells[k].value !== 0,
+      );
+      if (owed) uncut.push(i);
+      return p;
+    }
     const rates = pointRates(d, i);
     let left = 0;
     let gone = 0;
@@ -77,7 +86,17 @@ function cutTotals(d: MixDraft, kept: ReadonlySet<number>) {
     cut = true;
     return { ...p, total: cellOf(left) };
   });
-  return { points, cut };
+  return { points, cut, uncut };
+}
+
+function totalNotices(d: MixDraft, cut: boolean, uncut: number[]): string[] {
+  if (uncut.length === 0) return cut ? [ko.mixRun.noticeShareTotalCut] : [];
+  const shown = uncut.slice(0, 3).map((i) => `「${pointLabel(d, i)}」`);
+  const rest = uncut.length > 3 ? ` 외 ${uncut.length - 3}개` : "";
+  // 시점이 하나뿐이면 부를 이름이 없다.
+  const names = d.points.length === 1 ? null : `${shown.join(", ")}${rest}`;
+  const left = ko.mixRun.noticeShareTotalUncut(names);
+  return cut ? [left, ko.mixRun.noticeShareTotalCutRest] : [left];
 }
 
 export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices: string[] } {
@@ -241,8 +260,8 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
   const totals =
     entry === "share"
       ? cutTotals(d, new Set(rows.flatMap(({ from }) => (from === null ? [] : [from]))))
-      : { points: d.points, cut: false };
-  if (totals.cut) removed.push(ko.mixRun.noticeShareTotalCut);
+      : { points: d.points, cut: false, uncut: [] };
+  removed.push(...totalNotices(d, totals.cut, totals.uncut));
 
   const points = totals.points.map((p) => ({
     ...p,

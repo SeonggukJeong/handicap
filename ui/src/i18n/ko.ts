@@ -4731,6 +4731,10 @@ export const ko = {
     noticeWasStartsPeak: (rate: string) => `목표는 최고 초당 ${rate}번 시작이었습니다.`,
     noticeRowKept: (row: string) => `「${row}」 줄의 목표는 그대로 두었습니다.`,
     noticeShareTotalCut: "뺀 만큼 전체 RPS를 줄였습니다. 다른 요청의 양은 그대로입니다.",
+    noticeShareTotalCutRest:
+      "나머지 시점은 뺀 만큼 전체 RPS를 줄였습니다. 다른 요청의 양은 그대로입니다.",
+    noticeShareTotalUncut: (points: string | null) =>
+      `${points === null ? "" : `${points} 시점은 `}읽지 못한 값이 있어 전체 RPS를 줄이지 못했습니다. 전체 RPS를 확인하세요.`,
     noticeEmptyRow: "스텝이 없는 줄을 뺐습니다.",
     noticeFlowAdded: (flow: string) => `「${flow}」 흐름의 줄을 목표 0으로 넣었습니다.`,
     noticeFlowGone: (flow: string) => `「${flow}」 흐름이 없어져 그 줄을 뺐습니다.`,

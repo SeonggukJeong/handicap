@@ -97,7 +97,7 @@ function seconds(min: string, sec: string): number | null {
   return Number(m) * 60 + Number(s);
 }
 
-const pointSeconds = (p: MixPointDraft): number | null => seconds(p.min, p.sec);
+export const pointSeconds = (p: MixPointDraft): number | null => seconds(p.min, p.sec);
 
 export function initialMixDraft(t: MixTable): MixDraft {
   const groups = new Map<string, MixStepInfo[]>();
@@ -166,14 +166,17 @@ export function draftFromMix(mix: RequestMix): MixDraft {
   // 꺼진 예약은 서버 검사를 건너뛰어 모양이 어긋난 설정이 있을 수 있다. 어긋난 곳은 틀린 칸으로.
   const source: RequestMix["points"] =
     mix.points.length > 0 ? mix.points : [{ name: "", at_seconds: 0, values: [] }];
+  // 범위 밖이거나 수가 아닌 저장 값은 적힌 그대로 보이고 읽지 못한 칸이 된다.
+  const stored = (v: number): MixCell =>
+    Number.isFinite(v) && v >= 0 && v <= MAX_RATE ? cellOf(v) : invalid(String(v));
   const cellsOf = (values: number[]): MixCell[] =>
     rows.map((_, k) => {
       if (k >= values.length) return invalid("");
       // 값이 줄보다 많으면 어느 값이 어느 줄의 것인지 모른다.
-      return values.length > rows.length ? invalid(cellOf(values[k]).text) : cellOf(values[k]);
+      return values.length > rows.length ? invalid(stored(values[k]).text) : stored(values[k]);
     });
   const totalOf = (total: number | undefined): MixCell => {
-    if (total !== undefined) return cellOf(total);
+    if (total !== undefined) return stored(total);
     return mix.entry === "share" ? invalid("") : cellOf(0);
   };
   return {

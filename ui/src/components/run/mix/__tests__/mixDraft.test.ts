@@ -434,6 +434,33 @@ describe("편집", () => {
     }
   });
 
+  it("out_of_range_stored_amounts_are_unreadable", () => {
+    const rows = [{ steps: [{ id: "01A", url: "GET /a" }] }, { start: true as const }];
+    const stored = (entry: "rate" | "share", values: number[], total?: number) =>
+      draftOf({
+        entry,
+        rows,
+        points: [
+          { name: "", at_seconds: 0, values, ...(total === undefined ? {} : { total_rps: total }) },
+        ],
+        repeat: 1,
+        length_seconds: 60,
+      });
+    const negative = stored("rate", [5, -1]);
+    expect(negative.points[0].cells).toEqual([cellOf(5), { text: "-1", value: null }]);
+    expect(kinds(negative)).toEqual(["cell"]);
+    const big = stored("share", [1, 0], 2_000_000);
+    expect(big.points[0].total).toEqual({ text: "2000000", value: null });
+    expect(kinds(big)).toContain("total");
+    expect(stored("rate", [Number.NaN, 1_000_000.5]).points[0].cells.map((c) => c.value)).toEqual([
+      null,
+      null,
+    ]);
+    expect(stored("rate", [0, 1_000_000]).points[0].cells.map((c) => c.value)).toEqual([
+      0, 1_000_000,
+    ]);
+  });
+
   it("in_time_order", () => {
     const d = rate(1, [[1], [2]], [0, 600]);
     expect(inTimeOrder(d)).toBe(true);

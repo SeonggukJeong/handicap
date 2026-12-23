@@ -169,6 +169,64 @@ describe("reopenMix", () => {
     ]);
   });
 
+  const sharePoints = (points: { name: string; typed?: [number, string] }[]) => {
+    let d = draftFromMix({
+      entry: "share",
+      rows: rowsOf([RACES], [ODDS], [NOTICE]),
+      points: points.map((p, i) => ({
+        name: p.name,
+        at_seconds: i * 60,
+        total_rps: 90,
+        values: [10, 20, 60],
+      })),
+      repeat: 1,
+      ...(points.length === 1 ? { length_seconds: 600 } : {}),
+    } as unknown as RequestMix);
+    points.forEach((p, i) => {
+      if (p.typed) d = setCell(d, i, p.typed[0], p.typed[1]);
+    });
+    return d;
+  };
+  const GONE = "「GET {{base}}/notices」가 시나리오에서 없어져 뺐습니다.";
+  const two = tableOf([RACES, ODDS]);
+
+  it("uncut_point_is_named_beside_the_cut_ones", () => {
+    const d = sharePoints([{ name: "" }, { name: "마감", typed: [0, "abc"] }]);
+    const out = reopenMix(d, two);
+    expect(out.notices).toEqual([
+      `${GONE} 목표는 초당 60번이었습니다.`,
+      "「마감」 시점은 읽지 못한 값이 있어 전체 RPS를 줄이지 못했습니다. 전체 RPS를 확인하세요.",
+      "나머지 시점은 뺀 만큼 전체 RPS를 줄였습니다. 다른 요청의 양은 그대로입니다.",
+    ]);
+    expect(out.draft.points[0].total.value).toBe(30);
+    expect(out.draft.points[1].total).toBe(d.points[1].total);
+  });
+
+  it("single_uncut_point_has_no_name", () => {
+    const uncut = "읽지 못한 값이 있어 전체 RPS를 줄이지 못했습니다. 전체 RPS를 확인하세요.";
+    expect(notices(sharePoints([{ name: "마감", typed: [0, "abc"] }]), two)).toEqual([GONE, uncut]);
+    // 뺀 줄의 비율을 못 읽어도 알린다
+    expect(notices(sharePoints([{ name: "", typed: [2, "abc"] }]), two)).toEqual([GONE, uncut]);
+    // 뺀 줄의 비율이 0이면 줄일 것이 없었다
+    expect(
+      notices(setCell(sharePoints([{ name: "", typed: [0, "abc"] }]), 0, 2, "0"), two),
+    ).toEqual([GONE]);
+  });
+
+  it("uncut_points_past_three_are_counted", () => {
+    const bad: [number, string] = [0, "abc"];
+    const d = sharePoints([
+      { name: "" },
+      { name: "마감", typed: bad },
+      { name: "", typed: bad },
+      { name: "끝", typed: bad },
+      { name: "밤", typed: bad },
+    ]);
+    expect(notices(d, two)[1]).toBe(
+      "「마감」, 「시점 3」, 「끝」 외 1개 시점은 읽지 못한 값이 있어 전체 RPS를 줄이지 못했습니다. 전체 RPS를 확인하세요.",
+    );
+  });
+
   it("broken_stored_config_is_fitted_without_throwing", () => {
     const t = tableOf([RACES]);
     for (const d of [
