@@ -40,6 +40,7 @@ describe("mixTable ↔ 엔진 공용 픽스처", () => {
       const parsed = parseScenarioDoc(c.yaml);
       if (!c.ui_parses) {
         // 화면 모델이 넓어지면 여기가 깨진다 — 그때 ui_parses를 true로 바꿔 짝 검사로 옮긴다.
+        expect("error" in parsed, c.name).toBe(true);
         expect("error" in parsed ? parsed.error : "", c.name).toMatch(REJECTIONS[c.name] ?? /^$/);
         continue;
       }

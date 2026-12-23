@@ -139,17 +139,17 @@ fn largest_first<T>(items: &mut [T], size: impl Fn(&T) -> f64, total: f64) {
 }
 
 /// `Tied`의 한쪽. 모두 `noise` 이하면 — 작은 차이가 여러 줄에 흩어진다 —
-/// `a`가 `b`보다 가장 많이 큰 줄 하나. 큰 줄이 없으면 빈 목록.
+/// `a`가 `b`보다 가장 많이 큰 줄. 그 차이와 같은 크기(`SAME_SIZE`)인 줄은 모두 적는다.
+/// 큰 줄이 없으면 빈 목록.
 fn tied_side(a: &[f64], b: &[f64], noise: f64, total: f64) -> Vec<usize> {
     let rows = larger(a, b, noise, total);
     if !rows.is_empty() {
         return rows;
     }
     let gap = |i: &usize| a[*i] - b[*i];
+    let largest = (0..a.len()).map(|i| gap(&i)).fold(0.0, f64::max);
     (0..a.len())
-        .filter(|i| gap(i) > 0.0)
-        .min_by(|i, j| gap(j).total_cmp(&gap(i)))
-        .into_iter()
+        .filter(|i| gap(i) > 0.0 && largest - gap(i) <= SAME_SIZE * total)
         .collect()
 }
 
@@ -222,6 +222,27 @@ mod tests {
             [Reason::Tied {
                 short: vec![1],
                 more: vec![0]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_side_below_noise_names_every_row_of_the_largest_size() {
+        // 끝자리만 다른 둘은 같은 크기, 그보다 작은 넷째 줄은 아니다.
+        let small = [1000.0, 1000.0, 10.0, 1000.0];
+        let large = [999.9999, 999.999_900_001, 15.0, 999.9999 + 5e-5];
+        assert_eq!(
+            reasons(&[], &small, &large),
+            [Reason::Tied {
+                short: vec![0, 1],
+                more: vec![2]
+            }]
+        );
+        assert_eq!(
+            reasons(&[], &large, &small),
+            [Reason::Tied {
+                short: vec![2],
+                more: vec![0, 1]
             }]
         );
     }

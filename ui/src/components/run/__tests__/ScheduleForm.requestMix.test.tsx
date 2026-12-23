@@ -166,7 +166,7 @@ const blockedList = () =>
     .queryAllByRole("status")
     .find((s) => s.textContent?.includes("저장하려면 다음을 해결하세요:"));
 const KEPT_NOTE =
-  "예약이 꺼져 있어 저장할 수 있습니다. 요청별 목표는 고치기 전까지 저장된 값 그대로 둡니다.";
+  "예약이 꺼져 있어 이 오류가 있어도 저장을 막지 않습니다. 요청별 목표는 고치기 전까지 저장된 값 그대로 둡니다.";
 const durationBox = () => screen.getByRole("spinbutton", { name: /^실행 시간/ });
 const previews = () =>
   fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/request-mix/preview"));
@@ -499,6 +499,47 @@ describe("ScheduleForm — 새 예약에서 「요청별」", () => {
     const back = await save(user, onSubmit);
     expect(back.scenario_id).toBe("s1");
     sameBytes(back, SAVED);
+  });
+
+  it("시나리오를 바꿨다가 되돌리면 데이터 바인딩·스텝 기준도 돌아와 본문이 처음과 같다", async () => {
+    const column = (id: string, name: string, policy: DataBinding["policy"]): DataBinding => ({
+      dataset_id: id,
+      policy,
+      mappings: [{ kind: "column", var: name, column: name }],
+    });
+    const { user, onSubmit } = renderForm({
+      profile: {
+        ...mixProfile(SAVED),
+        data_bindings: [column("D1", "user", "iter_random"), column("D2", "item", "unique")],
+        criteria: {
+          max_p95_ms: 300,
+          step_criteria: [
+            { target: ODDS, metric: "p95_ms", op: "max", threshold: 200 },
+            { target: LIST, metric: "error_rate", op: "max", threshold: 0.01 },
+          ],
+        },
+      },
+    });
+    await cell("배당률 조회 마감");
+    const policies = () => screen.findAllByLabelText(ko.binding.policyLabel);
+    expect(await policies()).toHaveLength(2);
+    const first = await save(user, onSubmit);
+    expect(first.profile.data_bindings).toHaveLength(2);
+    expect(first.profile.criteria?.step_criteria).toHaveLength(2);
+
+    // 고친 바인딩도 함께 저장된 값으로 돌아간다
+    await user.selectOptions((await policies())[0], "per_vu");
+    const choose = (id: string) => user.selectOptions(screen.getByLabelText("시나리오"), id);
+    await choose("s2");
+    await cell("공지 처음부터 끝까지");
+    const other = await save(user, onSubmit);
+    expect(other.profile.data_bindings).toBeUndefined();
+    expect(other.profile.criteria).toEqual({ max_p95_ms: 300 });
+
+    await choose("s1");
+    await cell("배당률 조회 마감");
+    expect(await policies()).toHaveLength(2);
+    expect(JSON.stringify(await save(user, onSubmit))).toBe(JSON.stringify(first));
   });
 
   it("상한 칸은 있고 슬롯 도우미는 없다", async () => {

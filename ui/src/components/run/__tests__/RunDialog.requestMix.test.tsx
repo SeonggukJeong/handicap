@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -836,6 +836,83 @@ describe("RunDialog — 데이터셋 안내", () => {
       await user.selectOptions(dataset, "");
       await user.selectOptions(dataset, "D1");
       await waitFor(async () => expect(await source()).toHaveValue("user"));
+    });
+
+    /** 데이터셋 `id`의 열 정보를 붙잡아 둔다. 돌려준 함수를 부르면 도착한다. */
+    const holdColumns = (id: string) => {
+      const answer = fetchMock.getMockImplementation()!;
+      let arrive!: () => void;
+      const held = new Promise<void>((resolve) => (arrive = resolve));
+      fetchMock.mockImplementation((input: string, init?: RequestInit) =>
+        String(input).endsWith(`/api/datasets/${id}`)
+          ? held.then(() => answer(input, init))
+          : answer(input, init),
+      );
+      return () => act(async () => arrive());
+    };
+    const choose = async (user: User, card: number, id: string) => {
+      await screen.findAllByRole("option", { name: /계정/ });
+      await user.selectOptions(screen.getAllByLabelText(ko.binding.datasetLabel)[card], id);
+    };
+    const bound = (id: string, column: string, policy = "per_vu") => ({
+      dataset_id: id,
+      policy,
+      mappings: [{ kind: "column", var: column, column }],
+    });
+
+    it("열 정보가 오기 전에 떠났다 돌아와도 자동으로 연결된다", async () => {
+      // user에 기본값이 있어 연결되지 않아도 실행이 막히지 않는다
+      const user = renderDialog(race({ userDefault: true }));
+      const arrive = holdColumns("D1");
+      await user.click(pick("상세"));
+      await choose(user, 0, "D1");
+      await user.click(pick("간단"));
+      await user.click(pick("상세"));
+      expect(await source()).toHaveValue("none");
+      await arrive();
+      await waitFor(async () => expect(await source()).toHaveValue("user"));
+      expect((await submit(user)).profile.data_bindings).toEqual([bound("D1", "user")]);
+    });
+
+    it("떠나 있는 동안 열 정보가 와도, 두 번 떠났다 와도 연결된다", async () => {
+      const user = renderDialog(race({ userDefault: true }));
+      const arrive = holdColumns("D1");
+      await user.click(pick("상세"));
+      await choose(user, 0, "D1");
+      for (let i = 0; i < 2; i++) {
+        await user.click(pick("간단"));
+        await user.click(pick("상세"));
+      }
+      await user.click(pick("간단"));
+      await arrive();
+      await user.click(pick("상세"));
+      await waitFor(async () => expect(await source()).toHaveValue("user"));
+      expect((await submit(user)).profile.data_bindings).toEqual([bound("D1", "user")]);
+    });
+
+    it("연결이 끝난 칸의 「없음」은 그대로고, 열 정보를 기다리던 칸만 연결된다", async () => {
+      const user = renderDialog(
+        race({ userDefault: true, list: "/races?u={{user}}&i={{item}}" }),
+        withBindings([user1]),
+      );
+      await within(await source()).findByRole("option", { name: /^user/ });
+      await user.selectOptions(await source(), "none");
+      const arrive = holdColumns("D2");
+      await user.click(screen.getByRole("button", { name: /데이터셋 추가/ }));
+      await choose(user, 1, "D2");
+      await user.click(pick("간단"));
+      await user.click(pick("상세"));
+      await arrive();
+      const sources = (name: string) =>
+        screen
+          .getAllByLabelText(ko.binding.sourceForAria(name))
+          .map((s) => (s as HTMLSelectElement).value);
+      await waitFor(() => expect(sources("item")).toEqual(["none", "item"]));
+      expect(sources("user")).toEqual(["none", "none"]);
+      expect((await submit(user)).profile.data_bindings).toEqual([
+        { dataset_id: "D1", policy: "iter_sequential", mappings: [] },
+        bound("D2", "item"),
+      ]);
     });
 
     it("「간단」에서 불러온 프리셋이 앞서 고치던 것을 이긴다", async () => {

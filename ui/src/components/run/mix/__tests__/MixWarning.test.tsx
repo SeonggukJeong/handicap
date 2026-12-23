@@ -81,6 +81,28 @@ describe("적은 대로 보낼 수 없을 때", () => {
     expect(fixButton()).toBeEnabled();
   });
 
+  it("says one or more of several rows must go out more", () => {
+    const [first, ...rest] = exact(SHORT);
+    const reasons = [{ kind: "tied" as const, short: [0], more: [2, 3] }];
+    const plan = planOf(
+      [
+        {
+          ...first,
+          actual: [39, 40, 6, 6],
+          problem: { reasons, fixed: { values: [40, 40, 6, 6] } },
+        },
+        ...rest,
+      ],
+      [],
+    );
+    show(mixOf(SHORT), answer(plan));
+    expect(
+      screen.getByText(
+        "「경주 목록」을 적은 만큼 보내려면 「구매하기」와 「구매 내역 조회」 가운데 하나 이상이 적은 것보다 더 나가야 합니다.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("stops at eight lines and counts the rest", () => {
     const steps = Array.from({ length: 10 }, (_, k) => stepInfo(`s${k}`, `/r${k}`, [1], `r${k}`));
     const tens = [steps.map(() => 10)];

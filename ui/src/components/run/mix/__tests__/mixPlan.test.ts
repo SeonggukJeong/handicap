@@ -253,6 +253,38 @@ describe("narrowestPeak", () => {
     expect(of([0, 10], [600, 10])).toBe(Infinity);
     expect(of([0, 10], [1, 10], [600, 10])).toBe(Infinity);
   });
+
+  describe("leaves out what is lower than the given height", () => {
+    const low = (...points: [t: number, total: number][]) =>
+      narrowestPeak(
+        points.map(([t, total]) => ({ t, v: [total] })),
+        ([total]) => total,
+        1,
+      );
+
+    it("a lone dent, and not one of exactly that height", () => {
+      expect(low([0, 100], [300, 100], [301, 99.5], [302, 100], [600, 100])).toBe(Infinity);
+      expect(low([0, 100], [300, 100], [301, 99], [302, 100], [600, 100])).toBe(1);
+      expect(low([0, 100], [300, 100], [301, 100.5], [302, 100], [600, 100])).toBe(Infinity);
+      expect(low([0, 100], [300, 100], [301, 101], [302, 100], [600, 100])).toBe(1);
+    });
+
+    it("but still finds a real peak whose top is uneven", () => {
+      // 꼭대기 2초 안의 0.5짜리 요철은 꼭대기의 일부다: 2 + (1 + 1) / 2
+      expect(
+        low([0, 10], [299, 10], [300, 100], [301, 99.5], [302, 100], [303, 10], [600, 10]),
+      ).toBe(3);
+      expect(
+        low([0, 10], [299, 10], [300, 99.5], [301, 100], [302, 99.5], [303, 10], [600, 10]),
+      ).toBe(3);
+    });
+
+    it("and does not take small steps on a slope for a flat", () => {
+      expect(low([0, 10], [1, 10.6], [2, 11.2], [3, 11.8], [300, 50], [600, 10])).toBeGreaterThan(
+        100,
+      );
+    });
+  });
 });
 
 describe("shownRows", () => {

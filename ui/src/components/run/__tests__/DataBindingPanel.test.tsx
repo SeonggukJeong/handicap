@@ -1083,6 +1083,23 @@ describe("var name column width (US2)", () => {
     expect(tokens(badge)).not.toContain("w-28");
   });
 
+  it("drops the no-dataset note to the next line instead of breaking it", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(DATASET_LIST))
+      .mockResolvedValueOnce(jsonResponse(DATASET_DETAIL));
+    const user = userEvent.setup();
+    renderPanel(makeScenarioWithMissing());
+    const note = await screen.findByText("데이터셋 선택 후 매핑 가능");
+    expect(tokens(note)).toContain("min-w-fit");
+    expect(tokens(note.parentElement!)).toContain("flex-wrap");
+
+    // 데이터셋을 고른 줄은 한 줄 그대로다
+    await screen.findByRole("option", { name: /users\.csv/i });
+    await user.selectOptions(screen.getByLabelText(/데이터셋/i), "DS1");
+    const source = await screen.findByLabelText(ko.binding.sourceForAria("missing"));
+    expect(tokens(source.parentElement!)).not.toContain("flex-wrap");
+  });
+
   it("keeps the error-hint indent in step with the badge width", async () => {
     // 힌트는 데이터셋이 선택돼야 렌더된다(`:641` "Error hints (only when dataset is selected)").
     fetchMock

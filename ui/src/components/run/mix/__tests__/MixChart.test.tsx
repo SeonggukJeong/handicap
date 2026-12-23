@@ -159,6 +159,22 @@ describe("MixChart", () => {
       expect(once()).toBeInTheDocument();
     });
 
+    it("draws every repeat when the only dent is too low to see", () => {
+      const level = (dent: number) =>
+        Array.from({ length: 100 }, (_, i): [number, number] => [i * 10, i === 57 ? dent : 100]);
+      const { unmount } = drawn(5, ...level(99.99));
+      expect(once()).toBeNull();
+      repeatTo(122);
+      expect(once()).toBeNull();
+      unmount();
+      // 세로 216px가 0–100이라 1px는 0.463 RPS
+      const lower = drawn(5, ...level(99.55));
+      expect(once()).toBeNull();
+      lower.unmount();
+      drawn(5, ...level(99.53));
+      expect(once()).toBeInTheDocument();
+    });
+
     it("draws every repeat of a shape that jumps in one second and stays", () => {
       drawn(2, [0, 110], [299, 110], [300, 870], [600, 870]);
       expect(once()).toBeNull();

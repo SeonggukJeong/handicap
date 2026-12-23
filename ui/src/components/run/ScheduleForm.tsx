@@ -389,7 +389,8 @@ export function ScheduleForm({
       latencyBasis,
       setupShare: hasSetupOrUnknown ? (setupShare ?? undefined) : undefined,
     });
-    // 이 폼에는 고르는 칸이 없다 — 저장된 값을 그대로 돌려보낸다(서버는 open-loop에서만 받는다).
+    // 이 폼에는 고르는 칸이 없다 — open-loop면 저장된 값을 그대로 돌려보낸다. 서버는 어느 방식에서나
+    // 받지만 open-loop에서만 쓴다.
     const applyThink = init?.apply_scenario_think_time;
     return loadModel === "open" && applyThink !== undefined
       ? { ...profile, apply_scenario_think_time: applyThink }
@@ -435,13 +436,16 @@ export function ScheduleForm({
             onChange={(e) => {
               const next = e.target.value;
               setScenarioId(next);
-              // 처음 시나리오로 돌아오면 저장된 목표도 돌아온다.
-              mix.form.reset(next === initial?.scenario_id ? (init?.request_mix ?? null) : null);
-              setBindings([]);
-              setSeedBindings([]);
+              // 시나리오에 매인 값은 비운다. 처음 시나리오로 돌아오면 저장된 값이 모두 돌아온다.
+              const saved = next === initial?.scenario_id ? init : undefined;
+              const savedBindings = seedBindingsFrom(saved);
+              mix.form.reset(saved?.request_mix ?? null);
+              setBindings(savedBindings);
+              setSeedBindings(savedBindings);
               setBindingBlock({ ok: true, reasons: [] });
               setPanelKey((k) => k + 1);
-              setCriteriaState((c) => ({ ...c, stepCriteria: [] }));
+              const { stepCriteria } = criteriaStateFrom(saved?.criteria);
+              setCriteriaState((c) => ({ ...c, stepCriteria }));
             }}
           >
             <option value="">선택…</option>

@@ -542,7 +542,7 @@ fn pair_reasons_are_reduced_sorted_and_capped() {
     );
 }
 
-/// 한쪽 차이가 모두 계산 끝자리 크기여도 그쪽에서 가장 큰 줄 하나는 적는다.
+/// 한쪽 차이가 모두 계산 끝자리 크기여도 그쪽에서 가장 큰 줄은 적는다.
 #[test]
 fn tied_reasons_name_a_row_on_both_sides() {
     let looped = |name: &str| repeat(1000, vec![http(name)]);

@@ -316,17 +316,24 @@ export function RunDialog({
   );
   // 다중 데이터 바인딩. 레거시 단일 data_binding은 한 카드로 복원(읽기 호환).
   const [bindings, setBindings] = useState<DataBinding[]>(seedBindingsFrom(initial?.profile));
-  // DataBindingPanel이 화면에 나올 때 읽는 값. `settled` = 패널이 마지막으로 알린 값이다.
+  // 패널이 마지막으로 알린 것: 바인딩마다 자동 연결이 끝났는가(열 정보를 기다리는 동안은 아니다).
+  const [bindingsSettled, setBindingsSettled] = useState<boolean[]>([]);
+  const onBindings = useCallback((next: DataBinding[], settled: boolean[]) => {
+    setBindings(next);
+    setBindingsSettled(settled);
+  }, []);
+  // DataBindingPanel이 화면에 나올 때 읽는 값.
   // bumping panelKey remounts the panel so it re-seeds from the loaded preset's bindings.
-  const [bindingSeed, setBindingSeed] = useState({ bindings, settled: false });
+  const [bindingSeed, setBindingSeed] = useState({ bindings, settled: bindingsSettled });
   const [panelKey, setPanelKey] = useState(0);
   /** 모드는 여기서만 바꾼다 — 「상세」를 떠나면 패널이 사라지므로 고친 바인딩을 남겨 둔다. */
   const changeMode = useCallback(
     (next: "simple" | "detailed") => {
-      if (mode === "detailed" && next === "simple") setBindingSeed({ bindings, settled: true });
+      if (mode === "detailed" && next === "simple")
+        setBindingSeed({ bindings, settled: bindingsSettled });
       setMode(next);
     },
-    [mode, bindings],
+    [mode, bindings, bindingsSettled],
   );
   // 설정이 mount 뒤에 도착하면 지금 값과 진짜 기본값을 그때 견준다(상세로만 단방향).
   const basisChecked = useRef(false);
@@ -409,7 +416,7 @@ export function RunDialog({
       );
       const b = seedBindingsFrom(prof);
       setBindings(b);
-      setBindingSeed({ bindings: b, settled: false });
+      setBindingSeed({ bindings: b, settled: [] });
       setPanelKey((k) => k + 1);
       const pc = criteriaStateFrom(prof.criteria ?? undefined);
       setCriteriaState(pc);
@@ -1155,7 +1162,7 @@ export function RunDialog({
               initialBindings={bindingSeed.bindings}
               settled={bindingSeed.settled}
               randomRequest={randomRequest}
-              onChange={setBindings}
+              onChange={onBindings}
               onValidityChange={onBindingValidity}
             />
           </div>

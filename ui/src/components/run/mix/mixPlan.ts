@@ -75,32 +75,33 @@ export function unrolled(s: MixSeries, repeat: number): MixSeries {
   ).flat();
 }
 
-/** 이어서 반복할 때 합의 가장 좁은 봉우리나 골의 폭(초). 값이 같은 이웃 점들은 하나로 묶고, 묶음이
- *  양옆보다 모두 높거나 모두 낮으면 봉우리·골이다. 폭은 묶음의 길이 + 양옆 점까지의 시간의 절반,
+/** 이어서 반복할 때 합의 가장 좁은 봉우리나 골의 폭(초). 점마다 값의 차이가 `minHeight`보다 작은
+ *  이웃 점들을 양쪽으로 묶고, 묶음 바로 밖의 두 점이 모두 낮거나 모두 높으면 봉우리·골이다 —
+ *  `minHeight`보다 낮은 것은 세지 않는다. 폭은 묶음의 길이 + 밖의 두 점까지의 시간의 절반,
  *  곧 양옆이 같은 높이일 때 그 절반 높이에서 잰 폭이다. 없으면 Infinity. */
-export function narrowestPeak(s: MixSeries, sum: (v: number[]) => number): number {
-  const cycle = s[s.length - 1].t;
-  const same = (a: number, b: number) => Math.abs(a - b) <= NOISE * Math.max(a, b);
-  const flats: { from: number; to: number; value: number }[] = [];
-  for (const p of s) {
-    const value = sum(p.v);
-    const last = flats[flats.length - 1];
-    if (last !== undefined && same(last.value, value)) last.to = p.t;
-    else flats.push({ from: p.t, to: p.t, value });
-  }
-  if (flats.length > 1 && same(flats[0].value, flats[flats.length - 1].value))
-    flats[0].from = flats.pop()!.from - cycle;
-  if (flats.length === 1) return Infinity;
+export function narrowestPeak(s: MixSeries, sum: (v: number[]) => number, minHeight = 0): number {
+  const n = s.length;
+  const cycle = s[n - 1].t;
+  const sums = s.map((p) => sum(p.v));
+  // 앞뒤로 이어진 반복의 점까지 -n ~ 2n번으로 센다.
+  const valueAt = (i: number) => sums[(i + n) % n];
+  const timeAt = (i: number) => s[(i + n) % n].t + Math.floor(i / n) * cycle;
 
-  const widths = flats.map((f, i) => {
-    const first = i === 0;
-    const last = i === flats.length - 1;
-    const before = flats[first ? flats.length - 1 : i - 1];
-    const after = flats[last ? 0 : i + 1];
-    if (f.value > before.value !== f.value > after.value) return Infinity;
-    const rise = f.from - before.to + (first ? cycle : 0);
-    const fall = after.from - f.to + (last ? cycle : 0);
-    return f.to - f.from + (rise + fall) / 2 || Infinity; // 폭이 0이면 그려지지 않는다
+  const widths = sums.map((value, i) => {
+    const near = (j: number) => {
+      const gap = Math.abs(valueAt(j) - value);
+      return gap < minHeight || gap <= NOISE * Math.max(valueAt(j), value);
+    };
+    let before = i - 1;
+    while (before > i - n && near(before)) before--;
+    if (before === i - n) return Infinity; // 한 바퀴가 모두 평평하다
+    let after = i + 1;
+    while (near(after)) after++;
+    if (value > valueAt(before) !== value > valueAt(after)) return Infinity;
+    const flat = timeAt(after - 1) - timeAt(before + 1);
+    const rise = timeAt(before + 1) - timeAt(before);
+    const fall = timeAt(after) - timeAt(after - 1);
+    return flat + (rise + fall) / 2 || Infinity; // 폭이 0이면 그려지지 않는다
   });
   return Math.min(...widths);
 }

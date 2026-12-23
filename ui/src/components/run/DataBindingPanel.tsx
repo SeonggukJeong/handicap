@@ -18,13 +18,15 @@ type Props = {
    *  changes, so this is read once per mount. A legacy single binding is passed
    *  as a one-element array. */
   initialBindings?: DataBinding[];
-  /** `initialBindings` came from this panel's own last `onChange`: a variable without a
-   *  mapping was left that way by the user, so it is not auto-matched again. */
-  settled?: boolean;
+  /** Which of `initialBindings` (same order) were already auto-matched, as last reported by
+   *  `onChange`: a variable without a mapping there was left that way by the user, so it is
+   *  not auto-matched again. */
+  settled?: boolean[];
   /** Each increase switches every `iter_sequential` card to `iter_random`; the cards keep
    *  everything else. The value at mount is ignored. */
   randomRequest?: number;
-  onChange: (bindings: DataBinding[]) => void;
+  /** `settled[i]`: auto-matching has run for `bindings[i]` (false while its columns load). */
+  onChange: (bindings: DataBinding[], settled: boolean[]) => void;
   onValidityChange: (ok: boolean, reasons: string[]) => void;
 };
 
@@ -86,34 +88,46 @@ function nextCardId(): string {
   return `bind-${cardSeq}`;
 }
 
-type CardState = { id: string; initial: DataBinding | null; defaultOpen: boolean };
+type CardState = {
+  id: string;
+  initial: DataBinding | null;
+  /** `initial` was already auto-matched. */
+  settled: boolean;
+  defaultOpen: boolean;
+};
 
 /** Build the panel's initial card list. An empty seed still renders one (empty)
  *  card so the user immediately sees the scenario's variables to map. The first
  *  card is expanded by default (primary editor); additional seeded cards expand
  *  only when they carry a dataset (collapsed-with-no-value otherwise). */
-function seedCards(initial: DataBinding[] | undefined): CardState[] {
+function seedCards(
+  initial: DataBinding[] | undefined,
+  settled: boolean[] | undefined,
+): CardState[] {
   if (initial && initial.length > 0) {
     return initial.map((b, i) => ({
       id: nextCardId(),
       initial: b,
+      settled: settled?.[i] ?? false,
       defaultOpen: i === 0 || !!b.dataset_id,
     }));
   }
-  return [{ id: nextCardId(), initial: null, defaultOpen: true }];
+  return [{ id: nextCardId(), initial: null, settled: false, defaultOpen: true }];
 }
 
 export function DataBindingPanel({
   scenario,
   initialBindings,
-  settled = false,
+  settled,
   randomRequest = 0,
   onChange,
   onValidityChange,
 }: Props) {
-  const [cards, setCards] = useState<CardState[]>(() => seedCards(initialBindings));
+  const [cards, setCards] = useState<CardState[]>(() => seedCards(initialBindings, settled));
   // Per-card emitted binding (null = card has no dataset selected → not bound).
   const [bindingById, setBindingById] = useState<Record<string, DataBinding | null>>({});
+  // Per-card: auto-matching has run for the selected dataset.
+  const [settledById, setSettledById] = useState<Record<string, boolean>>({});
   // Per-card validity reasons (from each card's own checks: uncovered / stale / gone).
   const [reasonsById, setReasonsById] = useState<Record<string, string[]>>({});
 
@@ -123,11 +137,12 @@ export function DataBindingPanel({
   // emit effect (whose deps include these callbacks) re-fires → infinite loop (the
   // documented "Maximum update depth" trap). The callbacks are stable (useCallback,
   // []) and skip the update when the serialized value is unchanged.
-  const handleCardChange = useCallback((id: string, b: DataBinding | null) => {
+  const handleCardChange = useCallback((id: string, b: DataBinding | null, done: boolean) => {
     setBindingById((prev) => {
       if (sameJson(prev[id] ?? null, b)) return prev;
       return { ...prev, [id]: b };
     });
+    setSettledById((prev) => ((prev[id] ?? false) === done ? prev : { ...prev, [id]: done }));
   }, []);
   const handleCardValidity = useCallback((id: string, reasons: string[]) => {
     setReasonsById((prev) => {
@@ -142,12 +157,16 @@ export function DataBindingPanel({
 
   const addCard = useCallback(() => {
     // The user explicitly asked for a new dataset → open it for immediate editing.
-    setCards((prev) => [...prev, { id: nextCardId(), initial: null, defaultOpen: true }]);
+    setCards((prev) => [
+      ...prev,
+      { id: nextCardId(), initial: null, settled: false, defaultOpen: true },
+    ]);
   }, []);
 
   const removeCard = useCallback((id: string) => {
     setCards((prev) => prev.filter((c) => c.id !== id));
     setBindingById((prev) => (id in prev ? omitKey(prev, id) : prev));
+    setSettledById((prev) => (id in prev ? omitKey(prev, id) : prev));
     setReasonsById((prev) => (id in prev ? omitKey(prev, id) : prev));
     // a11y: move focus to the add button so it stays inside the panel (not <body>).
     addBtnRef.current?.focus();
@@ -178,10 +197,22 @@ export function DataBindingPanel({
 
   // Emit onChange / onValidityChange whenever the aggregate changes.
   useEffect(() => {
-    onChange(bindings);
+    onChange(
+      bindings,
+      cards.filter((c) => bindingById[c.id] != null).map((c) => settledById[c.id] ?? false),
+    );
     const reasons = [...cards.flatMap((c) => reasonsById[c.id] ?? []), ...dupReasons];
     onValidityChange(reasons.length === 0, reasons);
-  }, [bindings, cards, reasonsById, dupReasons, onChange, onValidityChange]);
+  }, [
+    bindings,
+    cards,
+    bindingById,
+    settledById,
+    reasonsById,
+    dupReasons,
+    onChange,
+    onValidityChange,
+  ]);
 
   // Vars already mapped by a *prior* card — surfaced as a conflict hint inside the card.
   const claimedVarsByCard = useMemo(() => {
@@ -228,7 +259,7 @@ export function DataBindingPanel({
             index={idx + 1}
             scenario={scenario}
             initialBinding={card.initial}
-            settled={settled}
+            settled={card.settled}
             randomRequest={randomRequest}
             defaultOpen={card.defaultOpen}
             removable={cards.length > 1}
@@ -278,7 +309,7 @@ type CardProps = {
    *  sit in the emit-effect deps). Suppresses this card's "uncovered" false-alarm. */
   coveredByOthers: string;
   // Stable parent callbacks keyed by card id (avoids the inline-arrow re-render loop).
-  onChange: (id: string, b: DataBinding | null) => void;
+  onChange: (id: string, b: DataBinding | null, settled: boolean) => void;
   onValidityChange: (id: string, reasons: string[]) => void;
   onRemove: (id: string) => void;
 };
@@ -305,7 +336,10 @@ function BindingCard({
   // Bind the parent's id-keyed callbacks to this card's id once. The parent callbacks
   // are stable (useCallback, []), so these wrappers are stable for the card lifetime —
   // keeping the emit effect's deps from changing every render (loop avoidance).
-  const emitChange = useCallback((b: DataBinding | null) => onChange(id, b), [id, onChange]);
+  const emitChange = useCallback(
+    (b: DataBinding | null, done: boolean) => onChange(id, b, done),
+    [id, onChange],
+  );
   const emitValidity = useCallback(
     (reasons: string[]) => onValidityChange(id, reasons),
     [id, onValidityChange],
@@ -409,7 +443,7 @@ function BindingCard({
   // Emit onChange / onValidityChange whenever relevant state changes.
   useEffect(() => {
     if (!selectedId) {
-      emitChange(null);
+      emitChange(null, false);
       emitValidity([]);
       return;
     }
@@ -424,7 +458,10 @@ function BindingCard({
       }
     }
 
-    emitChange({ dataset_id: selectedId, policy, mappings });
+    emitChange(
+      { dataset_id: selectedId, policy, mappings },
+      autoMatchedFor !== "" || settledVars.current === scannedVars,
+    );
 
     // Validity checks with reason collection.
     const mappedVars = new Set(mappings.map((m) => m.var));
@@ -459,6 +496,7 @@ function BindingCard({
     coveredByOthersSet,
     columnSet,
     datasetGone,
+    autoMatchedFor,
     emitChange,
     emitValidity,
   ]);
@@ -500,7 +538,7 @@ function BindingCard({
 
     return (
       <li key={idx} className="flex flex-col gap-1">
-        <div className="flex items-center gap-2">
+        <div className={`flex items-center gap-2 ${selectedId ? "" : "flex-wrap"}`}>
           {/* Var name: read-only badge for scanned vars, editable for manual */}
           {row.manual ? (
             <input
@@ -572,7 +610,7 @@ function BindingCard({
               <option value="__literal__">literal…</option>
             </select>
           ) : (
-            <span className="flex-1 min-w-0 text-xs text-slate-400 italic px-2">
+            <span className="flex-1 min-w-fit text-xs text-slate-400 italic px-2">
               데이터셋 선택 후 매핑 가능
             </span>
           )}

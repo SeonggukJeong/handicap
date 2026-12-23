@@ -51,6 +51,8 @@ const LABEL_GAP = 8;
  *  달라 같은 봉우리의 높이가 반복마다 달라 보인다. */
 const MIN_DRAWN_ROUND = 8;
 const MIN_DRAWN_PEAK = 2;
+/** 이보다 낮은(px) 봉우리·골은 폭을 보지 않는다. */
+const MIN_DRAWN_HEIGHT = 1;
 /** 이보다 좁은 반복에는 봉우리 세로선을 하나만 긋는다. */
 const MIN_ROUND_WIDTH = 24;
 /** 시점 사이가 이보다 좁으면(px) 층 사이의 흰 선이 뾰족한 봉우리를 덮어 낮아 보인다. */
@@ -293,7 +295,11 @@ function Picture({
   const frame = useMemo(() => frameOf(whole, width), [whole, width]);
   const plotWidth = width - frame.left - RIGHT;
   const roundWidth = plotWidth / whole.rounds;
-  const narrowest = useMemo(() => narrowestPeak(whole.series, whole.sum), [whole]);
+  const pixel = frame.max / (frame.height - TOP - BOTTOM); // 세로 1px의 RPS
+  const narrowest = useMemo(
+    () => narrowestPeak(whole.series, whole.sum, pixel * MIN_DRAWN_HEIGHT),
+    [whole, pixel],
+  );
   const once =
     whole.rounds > 1 &&
     (roundWidth < MIN_DRAWN_ROUND || (roundWidth * narrowest) / whole.cycle < MIN_DRAWN_PEAK);
