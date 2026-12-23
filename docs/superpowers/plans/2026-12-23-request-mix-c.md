@@ -89,7 +89,7 @@ C가 끝나면 QA가 YAML도 API도 없이 화면에서 숫자를 적고 실행�
 | `ui/src/api/schemas.ts` · `client.ts` · `hooks.ts` | 미리보기 | 3 |
 | `ui/src/components/run/mix/mixPlan.ts`(새) | 답 읽기 — 시간에 따른 값·많은 7개·이유 문장·넘침 | 3 |
 | `crates/controller/src/api/request_mix.rs` · `api/runs.rs` | 동시 계산 2개 · 거절 글 | 3 |
-| `ui/src/components/run/mix/{RequestMixEditor,MixTable,MixWarning}.tsx`(새) | 표·적는 방식·경고 | 4 |
+| `ui/src/components/run/mix/{RequestMixEditor,MixTargetTable,MixWarning}.tsx`(새) | 표·적는 방식·경고 | 4 |
 | `ui/src/components/run/mix/{MixChart,MixFlows,MixSlotHelper}.tsx`(새) · `run/sizing.ts` | 그림·흐름·슬롯 권장 | 5 |
 | `ui/src/components/run/{loadModel.ts,LoadModelFields.tsx,RunDialog.tsx,runSummary.ts,openLoopChecks.ts,setupNoticeRules.ts,setupShareView.ts,LoadShapePreview.tsx}` · `ScheduleForm.tsx`(막음 판정만) · `mix/FlowNotices.tsx`(새) | 실행 창에 앉히기 | 6 |
 | `ui/src/components/run/ScheduleForm.tsx` | 예약 폼에 앉히기, 막음 제거 | 7 |
@@ -279,9 +279,9 @@ export function fixable(plan, d: MixDraft): boolean;                         // 
 ### Task 4: 편집기 — 표·적는 방식·경고
 
 **Files:**
-- Create: `ui/src/components/run/mix/RequestMixEditor.tsx`, `MixTable.tsx`, `MixWarning.tsx`
+- Create: `ui/src/components/run/mix/RequestMixEditor.tsx`, `MixTargetTable.tsx`(Task 1의 `mixTable.ts`와 대소문자만 다른 이름은 macOS에서 import가 엇갈린다), `MixWarning.tsx`
 - Modify: `ui/src/i18n/ko.ts`
-- Test: `ui/src/components/run/mix/__tests__/{RequestMixEditor,MixTable,MixWarning}.test.tsx`
+- Test: `ui/src/components/run/mix/__tests__/{RequestMixEditor,MixTargetTable,MixWarning}.test.tsx`
 
 **Interfaces — Consumes:** `MixForm`(Task 2), `MixPreviewState`·`mixPlan.ts`(Task 3). **Produces:** `RequestMixEditor({ form, preview, chart, children })` — `chart`는 「초당 요청 수」 상자 자리(Task 5가 채운다), `children`은 표 상자 아래(흐름 목록). 이 task에서는 어느 화면에도 붙이지 않고 테스트에서만 그린다.
 
@@ -298,7 +298,7 @@ export function fixable(plan, d: MixDraft): boolean;                         // 
   - 고친 합이 상한을 넘으면 비활성 + 이유. 넘침 문장(100 → 750, 7.5배). `rejected`는 빨간 상자에 서버 글, `unknown`은 노란 상자와 「다시 확인」.
   - 오류(`mixErrorText`)는 빨간 상자에 셋까지 + 「 외 n개」. 다시 열기 알림은 목록으로, 8개를 넘으면 높이를 묶고 `tabIndex={0}`으로 스크롤.
   - 목표를 적을 수 없는 요청 목록: 제목의 개수, 이유 셋(목업 탭 6).
-- [ ] **Step 3: 실패 확인 → 구현 → 통과** — `cd ui && pnpm test RequestMixEditor MixTable MixWarning`. 열과 줄의 React `key`는 초안의 `key`. 정렬은 분·초 칸의 `blur`에서 `relatedTarget`이 같은 시점의 짝 칸이 아닐 때만, 초점은 `useLayoutEffect`에서 정렬 앞의 `document.activeElement`로 되돌린다. 서버 답이 바뀔 때 표의 칸이 다시 만들어지지 않게 `MixTable`의 줄은 `memo`(200줄 × 100시점). 색 7개와 「그 밖」 색은 `mixPlan.ts`에 상수로.
+- [ ] **Step 3: 실패 확인 → 구현 → 통과** — `cd ui && pnpm test RequestMixEditor MixTargetTable MixWarning`. 열과 줄의 React `key`는 초안의 `key`. 정렬은 분·초 칸의 `blur`에서 `relatedTarget`이 같은 시점의 짝 칸이 아닐 때만, 초점은 `useLayoutEffect`에서 정렬 앞의 `document.activeElement`로 되돌린다. 서버 답이 바뀔 때 표의 칸이 다시 만들어지지 않게 `MixTargetTable`의 줄은 `memo`(200줄 × 100시점). 색 7개와 「그 밖」 색은 `mixPlan.ts`에 상수로.
 - [ ] **Step 4: 큰 표를 브라우저에서 잰다** — 커밋하지 않는 임시 진입 파일로 200줄 × 100시점을 `pnpm dev`에 띄워 처음 그리는 시간과 한 글자 적을 때의 시간을 잰다. 처음 1초 또는 한 글자 200ms를 넘으면 보이는 열과 줄만 그리게 고친다(머리·첫 열 고정과 초점은 그대로). 잰 값을 보고하고 임시 파일을 지운다.
 - [ ] **Step 5: UI 게이트 + 커밋** — `feat(ui): 요청별 목표를 적는 표와 경고 (request-mix C)`
 
