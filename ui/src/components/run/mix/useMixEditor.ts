@@ -53,9 +53,7 @@ function reasonOf({ state, draft, table, errors, config, touched }: MixForm): st
   if (config !== null) return null;
   if (state === "unpicked") return ko.mixRun.pickScenario;
   if (state === "loading") return ko.mixRun.loadingScenario;
-  if (draft === null || table === null) {
-    return touched ? ko.mixRun.noScenarioEdited : ko.mixRun.noScenario;
-  }
+  if (errors.length === 0) return touched ? ko.mixRun.noScenarioEdited : ko.mixRun.noScenario;
   const [first, ...rest] = errors;
   const text = mixErrorText(first, draft, table);
   return rest.length > 0 ? `${text} ${ko.mixRun.more(rest.length)}` : text;

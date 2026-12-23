@@ -1,9 +1,23 @@
 import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RequestMix } from "../../../../api/schemas";
 import type { Scenario, Step } from "../../../../scenario/model";
-import { setCell, sortPoints } from "../mixDraft";
+import { draftFromMix, initialMixDraft, setCell, sortPoints } from "../mixDraft";
+import { reopenMix } from "../mixReopen";
 import { useMixForm } from "../useMixForm";
+
+vi.mock("../mixDraft", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../mixDraft")>();
+  return {
+    ...real,
+    draftFromMix: vi.fn(real.draftFromMix),
+    initialMixDraft: vi.fn(real.initialMixDraft),
+  };
+});
+vi.mock("../mixReopen", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../mixReopen")>();
+  return { ...real, reopenMix: vi.fn(real.reopenMix) };
+});
 
 const http = (id: string, url: string) => ({
   id,
@@ -71,6 +85,77 @@ describe("useMixForm", () => {
     expect(result.current.config).toBeNull();
     rerender({ scenario: ONE, loading: false });
     expect(result.current.config?.repeat).toBe(3);
+  });
+
+  describe("저장된 설정이 한도를 넘으면", () => {
+    const stored = (rows: number, points: number): RequestMix => ({
+      entry: "rate",
+      rows: Array.from({ length: rows }, () => ({ start: true as const })),
+      points: Array.from({ length: points }, (_, i) => ({ name: "", at_seconds: i, values: [] })),
+      repeat: 1,
+    });
+    const HUGE = stored(5000, 5000);
+    beforeEach(() => {
+      vi.mocked(draftFromMix).mockClear();
+      vi.mocked(initialMixDraft).mockClear();
+      vi.mocked(reopenMix).mockClear();
+    });
+    const drafts = () => [
+      ...vi.mocked(draftFromMix).mock.calls,
+      ...vi.mocked(initialMixDraft).mock.calls,
+      ...vi.mocked(reopenMix).mock.calls,
+    ];
+
+    it("no_draft_is_made_and_the_stored_value_stays", () => {
+      const { result, rerender } = render(null, HUGE, true);
+      const expectKept = () => {
+        expect(result.current.draft).toBeNull();
+        expect(result.current.errors).toEqual([
+          { kind: "too_many_rows" },
+          { kind: "too_many_points" },
+        ]);
+        expect(result.current.config).toBeNull();
+        expect(result.current.saved).toBe(HUGE);
+        expect(result.current.touched).toBe(false);
+        expect(result.current.notices).toEqual([]);
+      };
+      expectKept();
+      rerender({ scenario: null, loading: false });
+      expectKept();
+      rerender({ scenario: ONE });
+      expectKept();
+      act(() => result.current.edit((d) => ({ ...d, repeat: "3" })));
+      expectKept();
+      expect(drafts()).toEqual([]);
+    });
+
+    it("either_limit_is_enough", () => {
+      expect(render(ONE, stored(201, 1)).result.current.errors).toEqual([
+        { kind: "too_many_rows" },
+      ]);
+      expect(render(ONE, stored(1, 101)).result.current.errors).toEqual([
+        { kind: "too_many_points" },
+      ]);
+      expect(drafts()).toEqual([]);
+      expect(render(ONE, stored(200, 100)).result.current.draft).not.toBeNull();
+    });
+
+    it("reset_starts_over", () => {
+      const { result } = render(ONE, HUGE);
+      act(() => result.current.reset(null));
+      expect(result.current.errors).toEqual([]);
+      expect(result.current.config?.points[0].values).toEqual([100]);
+      act(() => result.current.reset(HUGE));
+      expect(result.current.draft).toBeNull();
+      expect(result.current.saved).toBe(HUGE);
+    });
+
+    it("a_scenario_with_too_many_steps_still_shows_its_rows", () => {
+      const many = scenarioOf(...Array.from({ length: 201 }, (_, i) => http(`S${i}`, `/${i}`)));
+      const { result } = render(many, null);
+      expect(result.current.draft?.rows).toHaveLength(201);
+      expect(result.current.errors).toEqual([{ kind: "too_many_rows" }]);
+    });
   });
 
   it("without_scenario", () => {

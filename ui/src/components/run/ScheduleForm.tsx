@@ -390,8 +390,9 @@ export function ScheduleForm({
       setupShare: hasSetupOrUnknown ? (setupShare ?? undefined) : undefined,
     });
     // 이 폼에는 고르는 칸이 없다 — open-loop면 저장된 값을 그대로 돌려보낸다. 서버는 어느 방식에서나
-    // 받지만 open-loop에서만 쓴다.
-    const applyThink = init?.apply_scenario_think_time;
+    // 받지만 open-loop에서만 쓴다. 그 시나리오를 두고 고른 값이라 다른 시나리오에는 싣지 않는다.
+    const applyThink =
+      scenarioId === initial?.scenario_id ? init?.apply_scenario_think_time : undefined;
     return loadModel === "open" && applyThink !== undefined
       ? { ...profile, apply_scenario_think_time: applyThink }
       : profile;

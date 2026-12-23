@@ -70,7 +70,7 @@ export function MixWarning({
   const { draft, table, errors, edit } = form;
   if (draft === null || table === null) return null;
   if (errors.length > 0) {
-    return <Errors id={errorId} errors={errors} draft={draft} table={table} />;
+    return <MixErrors id={errorId} errors={errors} draft={draft} table={table} />;
   }
   const { failure, plan } = preview;
   if (failure?.kind === "rejected") {
@@ -113,7 +113,7 @@ export function MixWarning({
   );
 }
 
-function Errors({
+export function MixErrors({
   id,
   errors,
   draft,
@@ -121,8 +121,8 @@ function Errors({
 }: {
   id: string;
   errors: MixError[];
-  draft: MixDraft;
-  table: MixTable;
+  draft: MixDraft | null;
+  table: MixTable | null;
 }) {
   const shown = listedErrors(errors);
   const rest = errors.length - shown.length;
@@ -156,7 +156,8 @@ function changedLines(plan: Plan): Line[] {
   });
 }
 
-const raised = (l: Pick<Line, "written" | "fixed">) => rateText(l.fixed) !== rateText(l.written);
+const raised = (l: Pick<Line, "written" | "fixed">) =>
+  l.fixed !== l.written && rateText(l.fixed) !== rateText(l.written);
 
 function CannotSend({
   plan,

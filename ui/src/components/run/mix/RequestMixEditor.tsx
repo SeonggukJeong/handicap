@@ -7,7 +7,7 @@ import { Segmented } from "../../ui/Segmented";
 import { canSwitchEntry, setEntry, stepUrl, type MixDraft } from "./mixDraft";
 import { MixErrorBoxContext } from "./mixErrorBox";
 import { MixTargetTable } from "./MixTargetTable";
-import { MixNotices, MixWarning } from "./MixWarning";
+import { MixErrors, MixNotices, MixWarning } from "./MixWarning";
 import type { MixStepInfo, MixTable } from "./mixTable";
 import type { MixForm } from "./useMixForm";
 
@@ -30,12 +30,23 @@ export function RequestMixEditor({
   children?: ReactNode;
 }) {
   const errorId = useId();
-  const { draft, table } = form;
+  const { draft, table, errors } = form;
+  const note = errorNote !== undefined && errors.length > 0 && (
+    <p className="mt-2 text-sm text-slate-700">{errorNote}</p>
+  );
   if (form.state === "loading" || form.state === "unpicked") {
     return (
       <p className="mb-3 text-sm text-slate-500">
         {form.state === "loading" ? T.loadingScenario : T.pickScenario}
       </p>
+    );
+  }
+  if (draft === null && errors.length > 0) {
+    return (
+      <div className="mb-3">
+        <MixErrors id={errorId} errors={errors} draft={draft} table={table} />
+        {note}
+      </div>
     );
   }
   if (draft === null || table === null) {
@@ -57,7 +68,7 @@ export function RequestMixEditor({
           table={table}
           preview={preview}
           errorId={errorId}
-          errorNote={errorNote}
+          note={note}
         />
         {children}
       </div>
@@ -71,14 +82,15 @@ function Targets({
   table,
   preview,
   errorId,
-  errorNote,
+  note,
 }: {
   form: MixForm;
   draft: MixDraft;
   table: MixTable;
   preview: MixPreviewState;
   errorId: string;
-  errorNote: string | undefined;
+  /** 오류 상자 바로 아래. */
+  note: ReactNode;
 }) {
   const lockedId = useId();
   const computingId = useId();
@@ -119,7 +131,7 @@ function Targets({
           {T.entryLocked}
         </p>
       )}
-      {draft.rows.length > 0 && (
+      {draft.rows.length > 0 && !form.errors.some((e) => e.kind === "too_many_rows") && (
         <>
           <p className="mb-2 text-xs text-slate-500">
             {hint} {draft.points.length > 1 ? T.hintManyPoints : T.hintOnePoint}
@@ -134,9 +146,7 @@ function Targets({
         computingId={computingId}
         onButtonGone={() => title.current?.focus({ preventScroll: true })}
       />
-      {errorNote !== undefined && form.errors.length > 0 && (
-        <p className="mt-2 text-sm text-slate-700">{errorNote}</p>
-      )}
+      {note}
       {uncounted.length > 0 && <Uncounted steps={uncounted} />}
       <p className="mt-3 text-xs text-slate-500">{T.flowNote}</p>
     </section>

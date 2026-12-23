@@ -17,6 +17,20 @@ describe("rateText", () => {
   ])("%s → %s", (v, text) => expect(rateText(v)).toBe(text));
 });
 
+it("writes the same text as toLocaleString", () => {
+  const old = (v: number) => v.toLocaleString("ko-KR", { maximumFractionDigits: 20 });
+  const oldRate = (v: number) =>
+    old(Number(v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toPrecision(3)));
+  let s = 7;
+  const next = () => (s = (s * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648;
+  const values = Array.from({ length: 5_000 }, () => next() * 10 ** Math.floor(next() * 22 - 15));
+  for (const v of [0, -0, 1e-7, 1e-20, 1e-21, 0.1 + 0.2, 1e21, ...values]) {
+    expect(rateText(v)).toBe(oldRate(v));
+    expect(countText(v)).toBe(old(Math.round(v)));
+    expect(percentText(v)).toBe(`${old(Number(v >= 0.05 ? v.toFixed(1) : v.toPrecision(2)))}%`);
+  }
+});
+
 describe("percentText", () => {
   it.each([
     [44.444, "44.4%"],

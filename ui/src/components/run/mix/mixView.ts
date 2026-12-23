@@ -5,7 +5,9 @@ import { MIX_COLORS, MIX_OTHER_COLOR, mixSeries, shownRows } from "./mixPlan";
 
 type Plan = NonNullable<MixPreview["plan"]>;
 
-const localized = (v: number): string => v.toLocaleString("ko-KR", { maximumFractionDigits: 20 });
+// `toLocaleString`은 부를 때마다 이것을 새로 만든다. 한 답에서 수만 번 쓴다.
+const NUMBER = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 20 });
+const localized = (v: number): string => NUMBER.format(v);
 
 /** 초당 횟수. 1% 넘게 다른 두 값이 같은 글자가 되지 않게 작을수록 자세히 적는다. */
 export function rateText(v: number): string {

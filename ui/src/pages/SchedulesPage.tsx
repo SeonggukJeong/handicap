@@ -44,7 +44,7 @@ export function SchedulesPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editInitial, setEditInitial] = useState<ScheduleFormInitial | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
-  const [delError, setDelError] = useState<string | null>(null);
+  const [rowError, setRowError] = useState<string | null>(null); // 목록에서 켜고 끄기·삭제의 실패 글
   const [savingBaselines, setSavingBaselines] = useState(false);
   const formSession = useRef(0);
   const jenniferQ = useJenniferConnection();
@@ -124,7 +124,8 @@ export function SchedulesPage() {
   }
 
   const toggleEnabled = async (id: string) => {
-    setDelError(null);
+    setRowError(null);
+    const failed = (e: unknown) => setRowError(ko.schedule.toggleFailed((e as Error).message));
     try {
       const full = await qc.fetchQuery({
         queryKey: queryKeys.schedule(id),
@@ -138,16 +139,18 @@ export function SchedulesPage() {
         trigger: full.trigger,
         enabled: !full.enabled,
       };
-      updateSchedule.mutate({ id, input }, { onError: (e) => setDelError((e as Error).message) });
+      updateSchedule.mutate({ id, input }, { onError: failed });
     } catch (e) {
-      setDelError((e as Error).message);
+      failed(e);
     }
   };
 
   function handleDelete(id: string) {
-    setDelError(null);
+    setRowError(null);
     if (!window.confirm("이 스케줄을 삭제할까요? (예약/반복 발사가 중단됩니다)")) return;
-    deleteSchedule.mutate(id, { onError: (e) => setDelError((e as Error).message) });
+    deleteSchedule.mutate(id, {
+      onError: (e) => setRowError(ko.schedule.deleteFailed((e as Error).message)),
+    });
   }
 
   const submitting = createSchedule.isPending || updateSchedule.isPending || savingBaselines;
@@ -187,9 +190,9 @@ export function SchedulesPage() {
         </section>
       )}
 
-      {delError && (
+      {rowError && (
         <Callout variant="error" role="alert" className="mb-4">
-          삭제 실패: {delError}
+          {rowError}
         </Callout>
       )}
 

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { MixPreviewState } from "../../../../api/hooks";
 import type { RequestMix } from "../../../../api/schemas";
 import type { MixDraft } from "../mixDraft";
+import { rateText } from "../mixView";
 import { MixNotices, MixWarning } from "../MixWarning";
 import { Holder } from "./DraftHolder";
 import { stepInfo, tableOf } from "./mixDraftFixtures";
@@ -19,6 +20,11 @@ import {
   SURGE_PLAN,
   type Plan,
 } from "./mixEditorFixtures";
+
+vi.mock("../mixView", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../mixView")>();
+  return { ...real, rateText: vi.fn(real.rateText) };
+});
 
 function show(mix: RequestMix, preview: MixPreviewState, table = RACE_TABLE) {
   let latest!: MixDraft;
@@ -123,6 +129,59 @@ describe("적은 대로 보낼 수 없을 때", () => {
     expect(screen.getByText("외 2줄")).toBeInTheDocument();
     // 시점이 하나면 부를 이름이 없다.
     expect(screen.getByText("적은 대로 보낼 수 없습니다.")).toBeInTheDocument();
+  });
+
+  describe("줄과 시점이 많을 때", () => {
+    const ROWS = 40;
+    const steps = Array.from({ length: ROWS }, (_, k) => stepInfo(`s${k}`, `/r${k}`, [1], `r${k}`));
+    const written = Array.from({ length: 20 }, (_, i) => steps.map((_, k) => 10 + i + k / 7));
+    const mix: RequestMix = {
+      entry: "rate",
+      rows: steps.map((s) => ({ steps: [{ id: s.id, url: `GET ${s.url}` }] })),
+      points: written.map((values, i) => ({ name: `p${i}`, at_seconds: i * 10, values })),
+      repeat: 1,
+    };
+    const planWith = (fixed: (v: number, n: number) => number): Plan =>
+      planOf(
+        written.map((targets, i) => ({
+          name: "",
+          at_seconds: i * 10,
+          targets,
+          actual: targets,
+          starts: [],
+          problem: {
+            reasons: [],
+            fixed: { values: targets.map((v, k) => fixed(v, i * ROWS + k)) },
+          },
+        })),
+        [],
+      );
+
+    it("does not write out values that are the same", () => {
+      vi.mocked(rateText).mockClear();
+      show(mix, answer(planWith((v) => v)), tableOf(steps));
+      expect(screen.getByRole("status")).toBeInTheDocument();
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(rateText).not.toHaveBeenCalled();
+    });
+
+    it("still leaves out values that differ but read the same", () => {
+      // 일곱에 하나는 글자까지 다르고, 나머지는 글자가 같을 만큼만 다르다
+      const plan = planWith((v, n) => (n % 7 === 3 ? v + 5 : v + 1e-9));
+      show(mix, answer(plan), tableOf(steps));
+      const want = plan.points.flatMap((p, i) =>
+        p.targets.flatMap((v, k) => {
+          const fixed = p.problem!.fixed.values[k];
+          return rateText(fixed) === rateText(v)
+            ? []
+            : [[`p${i}`, `r${k}`, rateText(v), rateText(v), rateText(fixed)]];
+        }),
+      );
+      expect(want.length).toBeGreaterThan(100);
+      const rows = screen.getAllByRole("row").slice(1);
+      expect(rows.map((r) => [...r.children].map((c) => c.textContent))).toEqual(want.slice(0, 8));
+      expect(screen.getByText(`외 ${want.length - 8}줄`)).toBeInTheDocument();
+    });
   });
 
   it("names three points and counts the rest", () => {

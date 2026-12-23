@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -340,6 +340,34 @@ describe("ScheduleForm — 어긋난 요청별 목표", () => {
     sameBytes(await save(user, onSubmit), BROKEN);
   });
 
+  it("한도를 넘는 저장된 목표: 초안을 만들지 않고, 꺼져 있으면 이름만 바꿔 저장되고 켜면 막힌다", async () => {
+    const HUGE: RequestMix = {
+      entry: "rate",
+      rows: Array.from({ length: 5000 }, () => ({ start: true as const })),
+      points: Array.from({ length: 5000 }, (_, i) => ({ name: "", at_seconds: i, values: [] })),
+      repeat: 1,
+    };
+    const { user, onSubmit } = renderForm({ profile: mixProfile(HUGE), enabled: false });
+    const rows = "요청이 200가지를 넘어 이 방식으로 실행할 수 없습니다.";
+    const points = "시점이 100개를 넘어 이 방식으로 실행할 수 없습니다.";
+    const box = await screen.findByText(rows);
+    expect(screen.getByText(points)).toBeInTheDocument();
+    expect(box.closest("[role=alert]")).not.toBeNull();
+    expect(screen.getByText(KEPT_NOTE)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(blockedList()).toBeUndefined();
+    const name = screen.getByLabelText("이름");
+    await user.clear(name);
+    await user.type(name, "n2");
+    const off = await save(user, onSubmit);
+    expect(off.name).toBe("n2");
+    sameBytes(off, HUGE);
+    await user.click(enabledBox());
+    expect(saveButton()).toBeDisabled();
+    expect(blockedList()).toHaveTextContent(rows);
+    expect(screen.queryByText(KEPT_NOTE)).toBeNull();
+  });
+
   it("오류가 없는 꺼진 예약에는 저장된 값을 둔다는 말이 없다", async () => {
     renderForm({ profile: mixProfile(SAVED), enabled: false });
     await cell("배당률 조회 마감");
@@ -655,6 +683,29 @@ describe("ScheduleForm — 시나리오 think time 적용 여부", () => {
       const { profile } = await save(user, onSubmit);
       expect("apply_scenario_think_time" in profile).toBe(stored !== undefined);
       expect(profile.apply_scenario_think_time).toBe(stored);
+    },
+  );
+
+  it.each(FORMS)(
+    "%s: 다른 시나리오로 바꾸면 싣지 않고, 돌아오면 그대로 싣는다",
+    async (_n, base) => {
+      for (const stored of [false, true]) {
+        const { user, onSubmit } = renderForm({
+          profile: { ...base, apply_scenario_think_time: stored },
+        });
+        const choose = (id: string) => user.selectOptions(screen.getByLabelText("시나리오"), id);
+        await choose("s2");
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+        const moved = await save(user, onSubmit);
+        expect(moved.scenario_id).toBe("s2");
+        expect("apply_scenario_think_time" in moved.profile).toBe(false);
+        await choose("s1");
+        await waitFor(() => expect(saveButton()).toBeEnabled());
+        const back = await save(user, onSubmit);
+        expect(back.scenario_id).toBe("s1");
+        expect(back.profile.apply_scenario_think_time).toBe(stored);
+        cleanup();
+      }
     },
   );
 

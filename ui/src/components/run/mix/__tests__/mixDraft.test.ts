@@ -10,11 +10,13 @@ import {
   draftFromMix,
   draftShapeKey,
   initialMixDraft,
+  limitText,
   mergeRows,
   mergeTarget,
   mixErrors,
   mixErrorText,
   mixFromDraft,
+  overLimits,
   parseCell,
   pointLabel,
   pointLoad,
@@ -277,6 +279,53 @@ describe("mixErrors", () => {
     expect(kinds(d201)).toEqual(["too_many_rows"]);
     expect(mixErrorText({ kind: "too_many_rows" }, d201)).toBe(
       "요청이 200가지를 넘어 이 방식으로 실행할 수 없습니다.",
+    );
+  });
+
+  it("point_limit", () => {
+    const points = (n: number) => {
+      const seconds = Array.from({ length: n }, (_, i) => i);
+      return rate(
+        1,
+        seconds.map(() => [1]),
+        seconds,
+      );
+    };
+    expect(kinds(points(100))).toEqual([]);
+    expect(kinds(points(101))).toEqual(["too_many_points"]);
+    expect(mixErrorText({ kind: "too_many_points" }, points(101))).toBe(
+      "시점이 100개를 넘어 이 방식으로 실행할 수 없습니다.",
+    );
+  });
+
+  it("over_limits_reads_the_stored_mix_without_a_draft", () => {
+    const stored = (rows: number, points: number): RequestMix => ({
+      entry: "rate",
+      rows: Array.from({ length: rows }, () => ({ start: true as const })),
+      points: Array.from({ length: points }, (_, i) => ({ name: "", at_seconds: i, values: [] })),
+      repeat: 1,
+    });
+    expect(overLimits(stored(200, 100))).toEqual([]);
+    expect(overLimits(stored(201, 100))).toEqual([{ kind: "too_many_rows" }]);
+    expect(overLimits(stored(200, 101))).toEqual([{ kind: "too_many_points" }]);
+    expect(overLimits(stored(5000, 5000)).map(limitText)).toEqual([
+      "요청이 200가지를 넘어 이 방식으로 실행할 수 없습니다.",
+      "시점이 100개를 넘어 이 방식으로 실행할 수 없습니다.",
+    ]);
+  });
+
+  it("names_in_messages_drop_control_and_direction_characters", () => {
+    const dirty = tableOf([stepInfo("A", "/a", [1], "경\u0007주\u202e 목록")]);
+    const d = setCell(initialMixDraft(dirty), 0, 0, "x");
+    expect(mixErrorText({ kind: "cell", point: 0, row: 0 }, d, dirty)).toBe(
+      "「경주 목록」 값을 0에서 1,000,000 사이의 수로 적으세요.",
+    );
+    const flow = {
+      ...d,
+      rows: [{ key: "f", kind: "flow" as const, flow: "대\u2066기열" }],
+    };
+    expect(mixErrorText({ kind: "cell", point: 0, row: 0 }, flow)).toBe(
+      "「대기열」 값을 0에서 1,000,000 사이의 수로 적으세요.",
     );
   });
 

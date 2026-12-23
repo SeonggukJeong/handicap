@@ -2697,6 +2697,8 @@ export const ko = {
     colLastStatus: "최근 상태",
     colEnabled: "활성",
     toggleEnabledAria: (name: string) => `${name} 활성 전환`,
+    toggleFailed: (msg: string) => `활성 상태를 바꾸지 못했습니다: ${msg}`,
+    deleteFailed: (msg: string) => `삭제 실패: ${msg}`,
     editBtn: "편집",
     deleteBtn: "삭제",
   },
@@ -4692,6 +4694,7 @@ export const ko = {
     pointName: (n: number) => `시점 ${n}`,
     errorNoSteps: "본 스텝이 없는 시나리오는 요청별 목표로 실행할 수 없습니다.",
     errorTooManyRows: "요청이 200가지를 넘어 이 방식으로 실행할 수 없습니다.",
+    errorTooManyPoints: (most: number) => `시점이 ${most}개를 넘어 이 방식으로 실행할 수 없습니다.`,
     errorAllZero: "보낼 요청이 없습니다. 한 시점에는 0보다 큰 값을 적으세요.",
     /** `point`가 null이면 시점이 하나뿐이다. */
     errorCell: (point: string | null, row: string) =>

@@ -74,11 +74,18 @@ export const stepUrl = (s: MixStepInfo): string => cutUrl(`${s.method} ${s.url}`
 export const stepsRowKey = (steps: { id: string }[]): string =>
   `s:${steps.map((s) => s.id).join("+")}`;
 
-/** `base`가 이미 쓰이면 번호를 붙인다. */
-export function freshKey(taken: ReadonlyArray<{ key: string }>, base: string): string {
-  let key = base;
-  for (let n = 2; taken.some((t) => t.key === key); n++) key = `${base}#${n}`;
-  return key;
+/** 겹치지 않는 key를 차례로 준다 — `base`가 이미 쓰였으면 비어 있는 가장 작은 번호를 붙인다. */
+export function freshKeys(taken: ReadonlyArray<{ key: string }>): (base: string) => string {
+  const used = new Set(taken.map((t) => t.key));
+  const numbers = new Map<string, number>(); // base마다 다음에 볼 번호
+  return (base) => {
+    let key = base;
+    let n = numbers.get(base) ?? 2;
+    for (; used.has(key); n++) key = `${base}#${n}`;
+    numbers.set(base, n);
+    used.add(key);
+    return key;
+  };
 }
 
 // 지운 시점의 key를 다시 쓰면 앞 모양의 답이 새 시점에 붙는다.
@@ -149,16 +156,18 @@ export function initialMixDraft(t: MixTable): MixDraft {
   };
 }
 
+/** `overLimits`가 비었을 때만 부른다 — 저장된 크기만큼 칸을 만든다. */
 export function draftFromMix(mix: RequestMix): MixDraft {
   const rows: MixRowDraft[] = [];
+  const key = freshKeys([]);
   for (const row of mix.rows) {
     if (row.steps !== undefined) {
       const steps = row.steps.map((s) => ({ id: s.id, url: s.url }));
-      rows.push({ key: freshKey(rows, stepsRowKey(steps)), kind: "steps", steps });
+      rows.push({ key: key(stepsRowKey(steps)), kind: "steps", steps });
     } else if (row.flow !== undefined) {
-      rows.push({ key: freshKey(rows, `f:${row.flow}`), kind: "flow", flow: row.flow });
+      rows.push({ key: key(`f:${row.flow}`), kind: "flow", flow: row.flow });
     } else {
-      rows.push({ key: freshKey(rows, "start"), kind: "start" });
+      rows.push({ key: key("start"), kind: "start" });
     }
   }
   const length = mix.length_seconds ?? mix.points.at(-1)?.at_seconds ?? 0;
@@ -248,22 +257,59 @@ export function pointLoad(d: MixDraft, i: number): number {
   return valueOf(p.total) + sumOf(starts);
 }
 
+/** 글 속에 넣을 이름 — 제어·방향 글자를 뺀다. */
+export const visibleText = (s: string): string =>
+  [...s].filter((c) => !isForbiddenTextChar(c)).join("");
+
 export function pointLabel(d: Pick<MixDraft, "points">, i: number): string {
-  const name = [...d.points[i].name]
-    .filter((c) => !isForbiddenTextChar(c))
-    .join("")
-    .trim();
+  const name = visibleText(d.points[i].name).trim();
   return name === "" ? ko.mixRun.pointName(i + 1) : name;
+}
+
+const stepMaps = new WeakMap<MixTable, Map<string, MixStepInfo>>();
+
+/** 스텝 id → 횟수표의 줄. 횟수표마다 한 번 만든다. */
+export function stepsById(t: MixTable): ReadonlyMap<string, MixStepInfo> {
+  let map = stepMaps.get(t);
+  if (map === undefined) {
+    map = new Map();
+    for (const s of t.steps) if (!map.has(s.id)) map.set(s.id, s);
+    stepMaps.set(t, map);
+  }
+  return map;
 }
 
 export function rowLabel(row: MixRowDraft, t: MixTable): { name: string; url: string | null } {
   if (row.kind === "flow") return { name: row.flow, url: null };
   if (row.kind === "start") return { name: ko.mixRun.startRowName, url: null };
   const first = row.steps[0];
-  const found = t.steps.find((s) => s.id === first?.id);
+  const found = first && stepsById(t).get(first.id);
   return found === undefined
     ? { name: first?.url ?? "", url: first?.url ?? null }
     : { name: found.name, url: stepUrl(found) };
+}
+
+/** 줄 이름 칸의 글. */
+export function rowTexts(rows: ReadonlyArray<MixRowDraft>, t: MixTable) {
+  const labels = rows.map((r) => rowLabel(r, t));
+  const targets = mergeTargets(rows, t);
+  return rows.map((row, k) => {
+    const { name, url } = labels[k];
+    const target = targets[k];
+    const steps =
+      row.kind !== "steps"
+        ? [name]
+        : row.steps.map((s) => {
+            const found = stepsById(t).get(s.id);
+            return found === undefined ? s.url : `${found.name}\n${stepUrl(found)}`;
+          });
+    return {
+      name,
+      url,
+      title: steps.join("\n"),
+      mergeName: target === null ? null : labels[target].name,
+    };
+  });
 }
 
 export function totalSeconds(d: MixDraft): number | null {
@@ -312,9 +358,10 @@ export function canSwitchEntry(d: MixDraft): boolean {
   });
 }
 
+export type LimitError = { kind: "too_many_rows" } | { kind: "too_many_points" };
 export type MixError =
+  | LimitError
   | { kind: "no_steps" }
-  | { kind: "too_many_rows" }
   | { kind: "all_zero" }
   | { kind: "cell"; point: number; row: number }
   | { kind: "total"; point: number }
@@ -327,12 +374,24 @@ export type MixError =
   | { kind: "length" }
   | { kind: "too_long" };
 
+/** 줄과 시점의 수가 한도를 넘는가. 초안과 저장된 설정 어느 쪽이든 본다. */
+export function overLimits(m: { rows: unknown[]; points: unknown[] }): LimitError[] {
+  return [
+    ...(m.rows.length > MAX_ROWS ? [{ kind: "too_many_rows" as const }] : []),
+    ...(m.points.length > MAX_POINTS ? [{ kind: "too_many_points" as const }] : []),
+  ];
+}
+
+export const limitText = (e: LimitError): string =>
+  e.kind === "too_many_rows"
+    ? ko.mixRun.errorTooManyRows
+    : ko.mixRun.errorTooManyPoints(MAX_POINTS);
+
 export function mixErrors(d: MixDraft, t: MixTable): MixError[] {
   // 본 스텝이 빈 시나리오의 횟수표: 스텝도 흐름 나누기도 없다.
   const empty = t.steps.length === 0 && t.flows.every((f) => f.name === null);
   if (empty || d.rows.length === 0) return [{ kind: "no_steps" }];
-  const errors: MixError[] = [];
-  if (d.rows.length > MAX_ROWS) errors.push({ kind: "too_many_rows" });
+  const errors: MixError[] = overLimits(d);
   const share = d.entry === "share";
   const many = d.points.length > 1;
   const seen = new Map<number, number>();
@@ -374,26 +433,28 @@ export function mixErrors(d: MixDraft, t: MixTable): MixError[] {
   return errors;
 }
 
-/** `t`를 주면 요청을 표와 같은 이름으로, 없으면 저장된 주소로 부른다. */
-export function mixErrorText(e: MixError, d: MixDraft, t?: MixTable): string {
+/** `t`를 주면 요청을 표와 같은 이름으로, 없으면 저장된 주소로 부른다. 초안 없이 나오는 오류는
+ *  한도 오류뿐이다. */
+export function mixErrorText(e: MixError, d: MixDraft | null, t?: MixTable | null): string {
+  if (e.kind === "too_many_rows" || e.kind === "too_many_points") return limitText(e);
+  if (d === null) return "";
   const at = (point: number) => (d.points.length === 1 ? null : pointLabel(d, point));
   switch (e.kind) {
     case "no_steps":
       return ko.mixRun.errorNoSteps;
-    case "too_many_rows":
-      return ko.mixRun.errorTooManyRows;
     case "all_zero":
       return ko.mixRun.errorAllZero;
     case "cell": {
       const row = d.rows[e.row];
-      if (t !== undefined) return ko.mixRun.errorCell(at(e.point), rowLabel(row, t).name);
       const name =
-        row.kind === "steps"
-          ? (row.steps[0]?.url ?? "")
-          : row.kind === "flow"
-            ? row.flow
-            : ko.mixRun.startRowName;
-      return ko.mixRun.errorCell(at(e.point), name);
+        t != null
+          ? rowLabel(row, t).name
+          : row.kind === "steps"
+            ? (row.steps[0]?.url ?? "")
+            : row.kind === "flow"
+              ? row.flow
+              : ko.mixRun.startRowName;
+      return ko.mixRun.errorCell(at(e.point), visibleText(name));
     }
     case "total":
       return ko.mixRun.errorTotal(at(e.point));
@@ -546,7 +607,7 @@ export function mergeRows(d: MixDraft, into: number, from: number): MixDraft {
   const steps = [...a.steps, ...b.steps];
   const others = d.rows.filter((_, k) => k !== into && k !== from);
   const merged: MixRowDraft = {
-    key: freshKey(others, stepsRowKey(steps)),
+    key: freshKeys(others)(stepsRowKey(steps)),
     kind: "steps",
     steps,
     ...(a.isNew && b.isNew ? { isNew: true as const } : {}),
@@ -571,7 +632,7 @@ export function splitStoredUrl(url: string): { method: string | null; address: s
 }
 
 function stepAddress(step: { id: string; url: string }, t: MixTable) {
-  const found = t.steps.find((s) => s.id === step.id);
+  const found = stepsById(t).get(step.id);
   if (found !== undefined) return addressKey(found.method, found.url);
   const stored = splitStoredUrl(step.url);
   return addressKey(stored.method ?? "", stored.address);
@@ -589,12 +650,14 @@ export function splitRow(
   const byAddress = new Map<string, { id: string; url: string }[]>();
   for (const step of source.steps) {
     const key = stepAddress(step, t).full;
-    byAddress.set(key, [...(byAddress.get(key) ?? []), step]);
+    const found = byAddress.get(key);
+    if (found === undefined) byAddress.set(key, [step]);
+    else found.push(step);
   }
   const groups = byAddress.size > 1 ? [...byAddress.values()] : source.steps.map((s) => [s]);
 
   const countsOf = (group: { id: string }[]): number[][] =>
-    group.map((s) => t.steps.find((x) => x.id === s.id)?.counts ?? []);
+    group.map((s) => stepsById(t).get(s.id)?.counts ?? []);
   const byCounts = groups.map((g) => sumOf(countsOf(g).map(sumOf)));
   const weights = d.points.map((_, p) => {
     const flowStarts = starts?.[p];
@@ -607,11 +670,10 @@ export function splitRow(
     return sumOf(used) > 0 ? used : groups.map(() => 1);
   });
 
-  const others: { key: string }[] = d.rows.filter((_, k) => k !== row);
-  const rows: MixRowDraft[] = [];
-  for (const steps of groups) {
-    rows.push({ key: freshKey([...others, ...rows], stepsRowKey(steps)), kind: "steps", steps });
-  }
+  const key = freshKeys(d.rows.filter((_, k) => k !== row));
+  const rows = groups.map(
+    (steps): MixRowDraft => ({ key: key(stepsRowKey(steps)), kind: "steps", steps }),
+  );
   return {
     ...d,
     rows: [...d.rows.slice(0, row), ...rows, ...d.rows.slice(row + 1)],
@@ -650,17 +712,23 @@ export function applyFixed(
   return { ...d, points };
 }
 
-/** `?` 앞이 같은 첫 다른 줄. */
-export function mergeTarget(d: MixDraft, row: number, t: MixTable): number | null {
-  const source = d.rows[row];
-  if (source?.kind !== "steps" || source.steps.length === 0) return null;
-  const base = stepAddress(source.steps[0], t).base;
-  const at = d.rows.findIndex(
-    (r, k) =>
-      k !== row &&
-      r.kind === "steps" &&
-      r.steps.length > 0 &&
-      stepAddress(r.steps[0], t).base === base,
+/** 줄마다 `?` 앞이 같은 첫 다른 줄. */
+export function mergeTargets(rows: ReadonlyArray<MixRowDraft>, t: MixTable): (number | null)[] {
+  const bases = rows.map((r) =>
+    r.kind === "steps" && r.steps.length > 0 ? stepAddress(r.steps[0], t).base : null,
   );
-  return at < 0 ? null : at;
+  // 주소마다 앞의 두 줄이면 어느 줄에서든 첫 다른 줄을 안다.
+  const firstTwo = new Map<string, number[]>();
+  bases.forEach((base, k) => {
+    if (base === null) return;
+    const found = firstTwo.get(base);
+    if (found === undefined) firstTwo.set(base, [k]);
+    else if (found.length < 2) found.push(k);
+  });
+  return bases.map((base, k) =>
+    base === null ? null : (firstTwo.get(base)?.find((at) => at !== k) ?? null),
+  );
 }
+
+export const mergeTarget = (d: MixDraft, row: number, t: MixTable): number | null =>
+  mergeTargets(d.rows, t)[row] ?? null;

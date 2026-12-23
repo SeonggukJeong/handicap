@@ -185,6 +185,56 @@ describe("SchedulesPage", () => {
     });
   });
 
+  describe("목록에서 하다 실패한 일은 무엇이 실패했는지 말한다", () => {
+    const json = (b: unknown, status = 200) =>
+      Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(b) });
+    const row = {
+      id: "sch1",
+      name: "nightly",
+      scenario_id: "s1",
+      trigger: { kind: "cron", cron_expr: "0 2 * * *" },
+      enabled: false,
+    };
+    /** `fail`인 요청만 400 「안 됨」. */
+    const serve = (fail: (method: string) => boolean) =>
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+          if (url.endsWith("/api/schedules/sch1")) {
+            if (fail(init?.method ?? "GET")) return json({ error: "안 됨" }, 400);
+            const profile = { vus: 2, duration_seconds: 10 };
+            return json({ ...row, profile, env: {}, created_at: 1, updated_at: 2 });
+          }
+          return json(url.endsWith("/api/schedules") ? { schedules: [row] } : { scenarios: [] });
+        }),
+      );
+    const toggle = () =>
+      screen.findByRole("button", { name: ko.schedule.toggleEnabledAria("nightly") });
+
+    it.each([
+      ["저장", "PUT"],
+      ["읽기", "GET"],
+    ])("켜고 끄기 — %s 실패", async (_n, method) => {
+      serve((m) => m === method);
+      const user = userEvent.setup();
+      wrap(<SchedulesPage />);
+      await user.click(await toggle());
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /^활성 상태를 바꾸지 못했습니다: .*안 됨$/,
+      );
+    });
+
+    it("삭제", async () => {
+      serve((m) => m === "DELETE");
+      vi.spyOn(window, "confirm").mockReturnValue(true);
+      const user = userEvent.setup();
+      wrap(<SchedulesPage />);
+      await toggle();
+      await user.click(screen.getByRole("button", { name: ko.schedule.deleteBtn }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/^삭제 실패: .*안 됨$/);
+    });
+  });
+
   it("새 스케줄 버튼 클릭 시 폼 카드(region) 노출 — Callout 변환 가드 (ds-spread)", async () => {
     const user = userEvent.setup();
     wrap(<SchedulesPage />);

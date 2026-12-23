@@ -60,4 +60,71 @@ describe("addressKey", () => {
   it("separators_inside_a_token_in_the_query", () => {
     expect(full("/s?a=${X:-p&q=1}&b=2")).toBe(full("/s?b=2"));
   });
+
+  it("scanning_tokens_gives_the_same_answer_as_the_regex", () => {
+    let seed = 7;
+    const next = (n: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return Math.floor((seed / 2_147_483_648) * n);
+    };
+    const PARTS = ["{", "}", "$", "{{", "}}", "${", "/", "?", "#", "&", "=", "a", "b", "_", "://"];
+    let withToken = 0;
+    for (let i = 0; i < 40_000; i++) {
+      const url = Array.from({ length: next(16) }, () => PARTS[next(PARTS.length)]).join("");
+      if (regexHasToken(url)) withToken++;
+      expect(addressKey("get", url), url).toEqual(regexAddressKey("get", url));
+    }
+    expect(withToken).toBeGreaterThan(4_000);
+  });
+
+  it("unclosed_braces_cost_no_more_than_their_length", () => {
+    const time = (url: string) => {
+      const start = performance.now();
+      addressKey("GET", url);
+      return performance.now() - start;
+    };
+    const plain = Math.max(1, time(`/x/${"a".repeat(40_000)}`));
+    for (const open of ["{", "${"]) {
+      expect(time(`/x/${open.repeat(40_000)}`), open).toBeLessThan(plain * 300);
+    }
+  });
 });
+
+// 토큰을 정규식으로 찾던 앞 구현 — 견줄 때만 쓴다.
+const TOKEN = /\{\{[^}]*\}\}|\$\{[^}]*\}/g;
+const regexMask = (s: string): string => s.replace(TOKEN, (t) => "_".repeat(t.length));
+const regexHasToken = (s: string): boolean => regexMask(s) !== s;
+
+function regexSplit(s: string, sep: string): string[] {
+  let at = 0;
+  return regexMask(s)
+    .split(sep)
+    .map((piece) => {
+      const part = s.slice(at, at + piece.length);
+      at += piece.length + sep.length;
+      return part;
+    });
+}
+
+function regexAddressKey(method: string, url: string) {
+  const noFragment = regexSplit(url, "#")[0];
+  const [head, ...rest] = regexSplit(noFragment, "?");
+  const query = rest.join("?");
+  const masked = regexMask(head);
+  const scheme = /^[^/]*:\/\//.exec(masked);
+  let prefixEnd = 0;
+  if (scheme !== null || head.search(TOKEN) === 0) {
+    const slash = masked.indexOf("/", scheme === null ? 0 : scheme[0].length);
+    prefixEnd = slash < 0 ? head.length : slash;
+  }
+  const path = head.slice(prefixEnd).replace(TOKEN, "{}").replace(/\/$/, "");
+  const items = regexSplit(query, "&")
+    .filter((item) => {
+      if (item === "") return false;
+      const [name, ...value] = regexSplit(item, "=");
+      return !regexHasToken(value.length === 0 ? name : value.join("="));
+    })
+    .sort();
+  const base = `${method.toUpperCase()} ${head.slice(0, prefixEnd)}${path}`;
+  return { base, full: items.length === 0 ? base : `${base}?${items.join("&")}` };
+}

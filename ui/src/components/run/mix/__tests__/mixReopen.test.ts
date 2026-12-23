@@ -352,6 +352,40 @@ describe("reopenMix", () => {
     ]);
   });
 
+  it("notices_drop_control_and_direction_characters_from_names", () => {
+    const dirty = (id: string, url: string, name: string) =>
+      stepInfo(id, url, [1], `${name}\u202e\u0007`);
+    const d = mixOf(
+      [
+        ...rowsOf([dirty("A", "/a", "가"), dirty("B", "/a", "나")]),
+        { steps: [{ id: "GONE", url: "GET /go\u2066ne" }] },
+        { flow: "대\u202e기" },
+      ],
+      [[1, 2, 3]],
+    );
+    const t = tableOf(
+      [
+        dirty("A", "/a", "가"),
+        dirty("B", "/b\u2066", "나"),
+        dirty("N", "/a", "다"),
+        dirty("M", "/m", "라"),
+        { ...dirty("U", "/u", "마"), counts: null, uncounted: "if" },
+      ],
+      [flowOf("목록"), flowOf("새\u202e 흐름", true)],
+    );
+    const got = notices(d, t);
+    expect(got.join("")).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+    expect(got).toContain("「다」를 같은 주소의 「가」 줄에 넣었습니다.");
+    expect(got).toContain("「새 흐름」 흐름의 줄을 목표 0으로 넣었습니다.");
+    expect(got.some((n) => n.startsWith("「GET /gone」가 시나리오에서 없어져"))).toBe(true);
+    expect(got.some((n) => n.startsWith("「대기」 흐름이 없어져"))).toBe(true);
+    const conditional = tableOf([
+      { ...dirty("A", "/a", "가"), counts: null, uncounted: "if" },
+      { ...dirty("B", "/a", "나"), counts: null, uncounted: "never" },
+    ]);
+    expect(notices(d, conditional).join("")).not.toMatch(/[\p{Cc}\p{Cf}]/u);
+  });
+
   it("start_row_follows_the_scenario", () => {
     const d = mixOf([{ start: true }], [[20]]);
     const t = tableOf([RACES]);

@@ -25,14 +25,13 @@ import {
   pointSum,
   pointUnread,
   removePoint,
-  rowLabel,
+  rowTexts,
   setCell,
   setPointName,
   setPointTime,
   setTotal,
   sortPoints,
   splitRow,
-  stepUrl,
   type MixCell,
   type MixDraft,
   type MixError,
@@ -293,28 +292,6 @@ function marksOf(errors: MixError[]): Marks {
   return m;
 }
 
-/** 줄 이름 칸의 글. 초안에서 `rows`만 읽으므로 칸 값을 고칠 때는 바뀌지 않는다. */
-function rowTexts(d: MixDraft, t: MixTable) {
-  const labels = d.rows.map((r) => rowLabel(r, t));
-  return d.rows.map((row, k) => {
-    const { name, url } = labels[k];
-    const target = mergeTarget(d, k, t);
-    const steps =
-      row.kind !== "steps"
-        ? [name]
-        : row.steps.map((s) => {
-            const found = t.steps.find((x) => x.id === s.id);
-            return found === undefined ? s.url : `${found.name}\n${stepUrl(found)}`;
-          });
-    return {
-      name,
-      url,
-      title: steps.join("\n"),
-      mergeName: target === null ? null : labels[target].name,
-    };
-  });
-}
-
 export function MixTargetTable({
   form,
   preview,
@@ -495,7 +472,7 @@ function TargetTable({
   const ownError = (e: MixError | undefined) =>
     e === undefined || listed.has(e) ? null : mixErrorText(e, draft, table);
   const heights = useMemo(() => rowHeights(rows, plan), [rows, plan]);
-  const texts = useMemo(() => rowTexts({ ...latest.current, rows }, table), [rows, table]);
+  const texts = useMemo(() => rowTexts(rows, table), [rows, table]);
   const colors = useMemo(() => rowColors(draft, plan), [draft, plan]);
   const columns = new Map(
     cols.flatMap((c) => {

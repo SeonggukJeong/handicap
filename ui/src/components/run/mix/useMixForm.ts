@@ -7,6 +7,7 @@ import {
   initialMixDraft,
   mixErrors,
   mixFromDraft,
+  overLimits,
   type MixDraft,
   type MixError,
 } from "./mixDraft";
@@ -15,7 +16,7 @@ import { mixTable, mixTableKey, type MixTable } from "./mixTable";
 
 export type MixForm = {
   state: "ready" | "no_scenario" | "loading" | "unpicked"; // unpicked = 시나리오를 고르기 전(`useMixEditor`)
-  draft: MixDraft | null;
+  draft: MixDraft | null; // 시나리오를 모르거나, 저장된 값이 한도를 넘으면(`errors`에 이유) null
   table: MixTable | null;
   notices: string[];
   errors: MixError[];
@@ -40,8 +41,18 @@ const start = (saved: RequestMix | null): State => ({
   notices: [],
 });
 
+/** 고치지 않은 저장된 값이 한도를 넘는가. 넘으면 초안을 만들지 않는다 — 그 크기만큼 칸을 만들고
+ *  그리게 된다. */
+const limitsOf = (s: State): MixError[] =>
+  s.draft === null && s.saved !== null ? overLimits(s.saved) : [];
+
 /** 화면에 보일 초안 — 시나리오와 어긋날 수 있는 것은 지금 횟수표에 맞춘다. */
-function fit(s: State, table: MixTable, key: string): { draft: MixDraft; notices: string[] } {
+function fit(
+  s: State,
+  table: MixTable,
+  key: string,
+): { draft: MixDraft; notices: string[] } | null {
+  if (limitsOf(s).length > 0) return null;
   if (s.draft !== null && s.tableKey === key) return { draft: s.draft, notices: s.notices };
   const base = s.draft ?? (s.saved === null ? null : draftFromMix(s.saved));
   if (base === null) return { draft: initialMixDraft(table), notices: [] };
@@ -59,13 +70,14 @@ export function useMixForm(
   const key = useMemo(() => (table === null ? "" : mixTableKey(table)), [table]);
   const view = useMemo(() => (table === null ? null : fit(state, table, key)), [state, table, key]);
   const errors = useMemo(
-    () => (view === null || table === null ? [] : mixErrors(view.draft, table)),
-    [view, table],
+    () => (view === null || table === null ? limitsOf(state) : mixErrors(view.draft, table)),
+    [state, view, table],
   );
   const config = useMemo(() => {
+    if (errors.length > 0) return null;
     // 고친 값은 시나리오 없이 만들 수 없다. 저장된 값을 대신 보내면 고친 것이 말없이 사라진다.
     if (view === null) return state.draft === null ? state.saved : null;
-    return errors.length > 0 ? null : mixFromDraft(view.draft);
+    return mixFromDraft(view.draft);
   }, [view, errors, state.draft, state.saved]);
 
   const edit = useCallback(
@@ -73,6 +85,7 @@ export function useMixForm(
       if (table === null) return;
       setState((prev) => {
         const now = fit(prev, table, key);
+        if (now === null) return prev;
         const next = f(now.draft);
         if (next === now.draft) return prev;
         return { saved: prev.saved, draft: next, tableKey: key, notices: now.notices };

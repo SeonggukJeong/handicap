@@ -418,6 +418,39 @@ describe("reasonLines", () => {
     ]);
   });
 
+  it("drops control and direction characters from the names", () => {
+    const dirtyTable = tableOf(
+      [
+        stepInfo("s0", "/a", [1, 0], "구매\u202e하기"),
+        stepInfo("s1", "/b", [1, 0], "배당률\u0007 조회"),
+      ],
+      [flowOf("가"), flowOf("대기열\u2066 확인", true)],
+    );
+    const dirty = draftFromMix({
+      entry: "rate",
+      rows: [
+        { steps: [{ id: "s0", url: "GET /a" }] },
+        { steps: [{ id: "s1", url: "GET /b" }] },
+        { flow: "대기열\u2066 확인" },
+      ],
+      points: [{ name: "", at_seconds: 0, values: [1, 1, 1] }],
+      repeat: 1,
+      length_seconds: 10,
+    });
+    const reasons: MixReason[] = [
+      pair(0, [1, 1]),
+      { kind: "pair", row: 2, needs: 1, per: [1, 1], short: 1 },
+      { kind: "pair", row: 0, needs: 2, per: [1, 1], short: 1 },
+      { kind: "tied", short: [0], more: [2] },
+    ];
+    expect(reasonLines(planOf(pointOf([], [], problem(reasons))), dirty, dirtyTable)).toEqual([
+      "구매하기를 1번 보낼 때마다 배당률 조회가 적어도 1번 나갑니다.",
+      "「대기열 확인」 흐름을 1번 시작할 때마다 배당률 조회가 적어도 1번 나갑니다.",
+      "구매하기를 1번 보낼 때마다 「대기열 확인」 흐름이 적어도 1번 시작됩니다.",
+      "「구매하기」를 적은 만큼 보내려면 「대기열 확인」 흐름이 적은 것보다 더 나가야 합니다.",
+    ]);
+  });
+
   it("writes no line for a point that cannot be made but names no reason", () => {
     expect(lines()).toEqual([]);
   });

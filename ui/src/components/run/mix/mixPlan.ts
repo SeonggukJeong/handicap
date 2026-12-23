@@ -10,6 +10,7 @@ import {
   pointSeconds,
   rowLabel,
   totalSeconds,
+  visibleText,
   type MixDraft,
 } from "./mixDraft";
 import type { MixTable } from "./mixTable";
@@ -189,12 +190,11 @@ export function badCells(p: MixPreviewPoint): boolean[] {
 }
 
 function reasonText(r: MixReason, d: MixDraft, t: MixTable): string {
-  const nameOf = (k: number) => rowLabel(d.rows[k], t).name;
+  /** 흐름 줄은 흐름 이름, 요청 줄은 요청 이름. */
+  const nameOf = (k: number) => visibleText(rowLabel(d.rows[k], t).name);
   if (r.kind === "tied") {
-    const quoted = (k: number) => {
-      const row = d.rows[k];
-      return row.kind === "flow" ? ko.mixRun.quotedFlow(row.flow) : ko.mixRun.quotedName(nameOf(k));
-    };
+    const quoted = (k: number) =>
+      (d.rows[k].kind === "flow" ? ko.mixRun.quotedFlow : ko.mixRun.quotedName)(nameOf(k));
     return ko.mixRun.reasonTied(
       ko.mixRun.nameList(r.short.map(quoted)),
       ko.mixRun.nameList(r.more.map(quoted)),
@@ -206,13 +206,13 @@ function reasonText(r: MixReason, d: MixDraft, t: MixTable): string {
   const needs = d.rows[r.needs];
   const when =
     row.kind === "flow"
-      ? ko.mixRun.reasonWhenFlow(row.flow, sends)
+      ? ko.mixRun.reasonWhenFlow(nameOf(r.row), sends)
       : row.kind === "start"
         ? ko.mixRun.reasonWhenStart(sends)
         : ko.mixRun.reasonWhenRequest(nameOf(r.row), sends);
   const then =
     needs.kind === "flow"
-      ? ko.mixRun.reasonThenFlow(needs.flow, least)
+      ? ko.mixRun.reasonThenFlow(nameOf(r.needs), least)
       : needs.kind === "start"
         ? ko.mixRun.reasonThenStart(least)
         : ko.mixRun.reasonThenRequest(nameOf(r.needs), least);

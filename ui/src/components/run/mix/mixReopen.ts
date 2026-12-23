@@ -5,13 +5,14 @@ import { addressKey } from "./mixAddress";
 import {
   cellOf,
   cutUrl,
-  freshKey,
+  freshKeys,
   pointLabel,
   pointRates,
   pointUnread,
   splitStoredUrl,
   stepUrl,
   stepsRowKey,
+  visibleText,
   type MixDraft,
   type MixRowDraft,
 } from "./mixDraft";
@@ -20,8 +21,6 @@ import type { MixStepInfo, MixTable } from "./mixTable";
 type StepRef = { id: string; url: string };
 /** `from` = 값을 가져올 옛 줄 번호. null이면 모든 시점이 0인 새 줄. */
 type Draft = { row: MixRowDraft; from: number | null };
-
-const addressOf = (info: MixStepInfo) => addressKey(info.method, info.url);
 
 /** 저장된 줄 주소와 지금 주소를 견준다. 바뀌었으면 `?` 앞도 달라졌는지 함께 낸다. */
 function compare(stored: string, info: MixStepInfo) {
@@ -105,6 +104,15 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
     const s = info.get(id);
     return s !== undefined && s.counts !== null ? s : undefined;
   };
+  const addresses = new Map<MixStepInfo, ReturnType<typeof addressKey>>();
+  const addressOf = (s: MixStepInfo) => {
+    let address = addresses.get(s);
+    if (address === undefined) {
+      address = addressKey(s.method, s.url);
+      addresses.set(s, address);
+    }
+    return address;
+  };
   const added: string[] = [];
   const moved: string[] = [];
   const removed: string[] = [];
@@ -118,7 +126,7 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
       if (flow?.needsFlowRow) rows.push({ row, from });
       else {
         const why = flow === undefined ? ko.mixRun.noticeFlowGone : ko.mixRun.noticeFlowCountable;
-        removed.push(sentence(why(row.flow), wasText(d, from)));
+        removed.push(sentence(why(visibleText(row.flow)), wasText(d, from)));
         changed = true;
       }
       return;
@@ -148,11 +156,15 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
       changed = true;
       const found = info.get(step.id);
       if (found === undefined) {
-        const particle = josa(step.url, "이/가");
+        const url = visibleText(step.url);
+        const particle = josa(url, "이/가");
         // 주소로 부를 때 끝이 영문이면 「(이)가」가 되므로 「가」로 적는다.
-        gone.push(ko.mixRun.noticeGone(step.url, particle === "(이)가" ? "가" : particle));
-      } else if (found.uncounted === "never") gone.push(ko.mixRun.noticeNever(found.name));
-      else gone.push(ko.mixRun.noticeConditional(found.name));
+        gone.push(ko.mixRun.noticeGone(url, particle === "(이)가" ? "가" : particle));
+      } else {
+        const say =
+          found.uncounted === "never" ? ko.mixRun.noticeNever : ko.mixRun.noticeConditional;
+        gone.push(say(visibleText(found.name)));
+      }
     }
 
     // 합친 줄에 남을 주소: 그대로인 스텝들의 것. 모두 바뀌었으면 가장 많은 쪽.
@@ -176,12 +188,14 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
       const leaves = k.moved && !bases.has(addressOf(k.now).base);
       if (leaves) {
         const key = addressOf(k.now).full;
-        apart.set(key, [...(apart.get(key) ?? []), next]);
+        const group = apart.get(key);
+        if (group === undefined) apart.set(key, [next]);
+        else group.push(next);
       } else stay.push(next);
       if (k.changed) {
         changed = true;
         const say = leaves ? ko.mixRun.noticeDetached : ko.mixRun.noticeAddress;
-        moved.push(say(k.now.name, k.step.url, url));
+        moved.push(say(visibleText(k.now.name), visibleText(k.step.url), visibleText(url)));
       }
     }
     for (const steps of apart.values()) {
@@ -195,7 +209,7 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
       );
       return;
     }
-    const name = info.get(stay[0].id)?.name ?? stay[0].url;
+    const name = visibleText(info.get(stay[0].id)?.name ?? stay[0].url);
     for (const text of gone) removed.push(`${text} ${ko.mixRun.noticeRowKept(name)}`);
     rows.push({ row: { ...row, steps: stay }, from });
   });
@@ -207,30 +221,43 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
     ),
   );
   const fresh: Draft[] = [];
+  /** 주소마다 그 주소의 스텝이 있는 첫 줄과 그 줄의 첫 스텝. */
+  const homes = new Map<string, { at: Draft; first: StepRef }>();
+  for (const at of [...rows, ...detached]) {
+    if (at.row.kind !== "steps") continue;
+    for (const s of at.row.steps) {
+      const known = info.get(s.id);
+      if (known === undefined) continue;
+      const full = addressOf(known).full;
+      if (!homes.has(full)) homes.set(full, { at, first: at.row.steps[0] });
+    }
+  }
+  /** 줄마다 넣을 스텝, 시나리오 차례. */
+  const joins = new Map<Draft, StepRef[]>();
   for (const step of t.steps) {
     if (step.counts === null || used.has(step.id)) continue;
     changed = true;
     const full = addressOf(step).full;
     const ref = { id: step.id, url: stepUrl(step) };
-    const home = [...rows, ...detached, ...fresh].find(
-      ({ row }) =>
-        row.kind === "steps" &&
-        row.steps.some((s) => {
-          const other = info.get(s.id);
-          return other !== undefined && addressOf(other).full === full;
-        }),
-    );
-    if (home !== undefined && home.row.kind === "steps") {
-      const first = home.row.steps[0];
-      added.push(ko.mixRun.noticeJoined(step.name, info.get(first.id)?.name ?? first.url));
-      home.row = { ...home.row, steps: [...home.row.steps, ref] };
+    const home = homes.get(full);
+    if (home !== undefined) {
+      const first = info.get(home.first.id)?.name ?? home.first.url;
+      added.push(ko.mixRun.noticeJoined(visibleText(step.name), visibleText(first)));
+      const joined = joins.get(home.at);
+      if (joined === undefined) joins.set(home.at, [ref]);
+      else joined.push(ref);
     } else {
-      added.push(ko.mixRun.noticeNew(step.name));
-      fresh.push({
+      added.push(ko.mixRun.noticeNew(visibleText(step.name)));
+      const at: Draft = {
         row: { key: stepsRowKey([ref]), kind: "steps", steps: [ref], isNew: true },
         from: null,
-      });
+      };
+      fresh.push(at);
+      homes.set(full, { at, first: ref });
     }
+  }
+  for (const [at, joined] of joins) {
+    if (at.row.kind === "steps") at.row = { ...at.row, steps: [...at.row.steps, ...joined] };
   }
   const newFlows: Draft[] = [];
   for (const f of t.flows) {
@@ -238,7 +265,7 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
     if (!f.needsFlowRow || name === null) continue;
     if (rows.some(({ row }) => row.kind === "flow" && row.flow === name)) continue;
     changed = true;
-    added.push(ko.mixRun.noticeFlowAdded(name));
+    added.push(ko.mixRun.noticeFlowAdded(visibleText(name)));
     newFlows.push({ row: { key: `f:${name}`, kind: "flow", flow: name, isNew: true }, from: null });
   }
   if (t.needsStartRow && t.steps.length > 0 && !rows.some(({ row }) => row.kind === "start")) {
@@ -252,8 +279,8 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
   // 새 요청 줄은 요청 줄 끝에(흐름·시작 줄 앞).
   const at = rows.reduce((last, x, i) => (x.row.kind === "steps" ? i + 1 : last), 0);
   const all = [...rows.slice(0, at), ...detached, ...fresh, ...rows.slice(at), ...newFlows];
-  const nextRows: MixRowDraft[] = [];
-  for (const { row } of all) nextRows.push({ ...row, key: freshKey(nextRows, row.key) });
+  const key = freshKeys([]);
+  const nextRows = all.map(({ row }): MixRowDraft => ({ ...row, key: key(row.key) }));
 
   const requests = nextRows.some((r) => r.kind === "steps");
   const entry = requests ? d.entry : "rate";

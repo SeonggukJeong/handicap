@@ -540,6 +540,26 @@ describe("RunDialog — 저장한 요청별 목표", () => {
     expect(select).toHaveValue("");
   });
 
+  it("줄과 주소가 같고 반복 횟수만 바뀐 시나리오에서도 미리보기를 다시 부른다", async () => {
+    const looped = (repeat: number) =>
+      parse(
+        `version: 1\nname: 반복\nsteps:\n  - id: ${MIX}\n    name: 세 번\n    type: loop\n    repeat: ${repeat}\n    do:\n` +
+          `      - id: ${LIST}\n        name: 경주 목록\n        type: http\n        request:\n          method: GET\n          url: "http://x/races"\n`,
+      );
+    const { user, refetched } = openDialog(looped(3));
+    await chooseMix(user);
+    await waitFor(() => expect(previews()).toHaveLength(1));
+    // 같은 내용을 다시 받은 것만으로는 부르지 않는다
+    refetched(looped(3));
+    await act(async () => new Promise((r) => setTimeout(r, 700)));
+    expect(previews()).toHaveLength(1);
+    refetched(looped(5));
+    await waitFor(() => expect(previews()).toHaveLength(2), { timeout: 3000 });
+    const [before, after] = previews();
+    expect(after).toEqual(before);
+    expect(screen.queryByText(T.noticesTitle)).toBeNull();
+  });
+
   it("시나리오에서 변수가 빠져 매핑이 함께 빠져도 프리셋 이름이 남는다", async () => {
     const { user, refetched } = openDialog(RACE);
     await loadPreset(user, "B");
