@@ -452,6 +452,12 @@ pub async fn insert_run(db: &Db, new: NewRun<'_>) -> sqlx::Result<RunRow> {
     })
 }
 
+/// 요청별 목표 run의 `started_at`은 부하를 시작하는 정각 초라 배정 때는 앞날이다. 그보다 먼저
+/// 끝난 run은 부하를 시작한 적이 없으므로 `None`으로 준다.
+fn read_started_at(profile: &Profile, started: Option<i64>, ended: Option<i64>) -> Option<i64> {
+    started.filter(|s| profile.request_mix.is_none() || ended.is_none_or(|e| e >= *s))
+}
+
 fn parse_auto_stop(raw: Option<String>) -> Option<crate::auto_stop::AutoStopRecord> {
     raw.and_then(|s| serde_json::from_str(&s).ok())
 }
@@ -471,6 +477,8 @@ pub async fn get(db: &Db, id: &str) -> sqlx::Result<Option<RunRow>> {
         serde_json::from_str(r.get::<String, _>("env_json").as_str()).unwrap();
     let status =
         RunStatus::parse(r.get::<String, _>("status").as_str()).unwrap_or(RunStatus::Failed);
+    let ended_at = r.get("ended_at");
+    let started_at = read_started_at(&profile, r.get("started_at"), ended_at);
     Ok(Some(RunRow {
         id: r.get("id"),
         scenario_id: r.get("scenario_id"),
@@ -478,8 +486,8 @@ pub async fn get(db: &Db, id: &str) -> sqlx::Result<Option<RunRow>> {
         profile,
         env,
         status,
-        started_at: r.get("started_at"),
-        ended_at: r.get("ended_at"),
+        started_at,
+        ended_at,
         created_at: r.get("created_at"),
         message: r.get("message"),
         dropped: r.get("dropped"),
@@ -511,6 +519,8 @@ pub async fn list_by_scenario(db: &Db, scenario_id: &str) -> sqlx::Result<Vec<Ru
             serde_json::from_str(r.get::<String, _>("env_json").as_str()).unwrap();
         let status =
             RunStatus::parse(r.get::<String, _>("status").as_str()).unwrap_or(RunStatus::Failed);
+        let ended_at = r.get("ended_at");
+        let started_at = read_started_at(&profile, r.get("started_at"), ended_at);
         out.push(RunRow {
             id: r.get("id"),
             scenario_id: r.get("scenario_id"),
@@ -518,8 +528,8 @@ pub async fn list_by_scenario(db: &Db, scenario_id: &str) -> sqlx::Result<Vec<Ru
             profile,
             env,
             status,
-            started_at: r.get("started_at"),
-            ended_at: r.get("ended_at"),
+            started_at,
+            ended_at,
             created_at: r.get("created_at"),
             message: r.get("message"),
             dropped: r.get("dropped"),
@@ -1111,6 +1121,51 @@ mod tests {
             r.is_ok(),
             "set_status on missing run should be a warn-only no-op, not an error"
         );
+    }
+
+    /// 부하 시작을 기다리는 중에 끝난 요청별 목표 run은 시작 시각이 없는 것으로 읽힌다.
+    /// 다른 방식의 run은 저장한 값 그대로다.
+    #[tokio::test]
+    async fn request_mix_run_ended_before_its_start_reads_as_not_started() {
+        use crate::store::scenarios;
+
+        let db = test_db().await;
+        let yaml = "version: 1\nname: test\nsteps: []";
+        let scenario: handicap_engine::Scenario = serde_yaml::from_str(yaml).unwrap();
+        let sc = scenarios::insert(&db, &scenario, yaml).await.unwrap();
+        for request_mix in [true, false] {
+            let mut body = serde_json::json!({
+                "vus": 0, "ramp_up_seconds": 0, "duration_seconds": 0
+            });
+            if request_mix {
+                body["request_mix"] = serde_json::json!({
+                    "entry": "rate",
+                    "rows": [{ "steps": [{ "id": "a", "url": "GET /a" }] }],
+                    "points": [{ "name": "", "at_seconds": 0, "values": [1.0] }],
+                    "repeat": 1, "length_seconds": 10
+                });
+            }
+            let profile: Profile = serde_json::from_value(body).unwrap();
+            let run = insert(&db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
+                .await
+                .unwrap();
+            let start = super::super::now_ms() + 60_000;
+            set_status(&db, &run.id, RunStatus::Running, Some(start), None)
+                .await
+                .unwrap();
+            // 실행 중(끝 시각 없음)에는 앞날의 시작 시각도 그대로 읽힌다.
+            let running = get(&db, &run.id).await.unwrap().unwrap();
+            assert_eq!(running.started_at, Some(start));
+            assert!(abort_if_active(&db, &run.id).await.unwrap());
+
+            let want = (!request_mix).then_some(start);
+            let row = get(&db, &run.id).await.unwrap().unwrap();
+            assert_eq!(row.started_at, want, "request_mix={request_mix}");
+            assert!(row.ended_at.unwrap() < start);
+            let listed = list_by_scenario(&db, &sc.id).await.unwrap();
+            let listed = listed.iter().find(|r| r.id == run.id).unwrap();
+            assert_eq!(listed.started_at, want, "request_mix={request_mix}");
+        }
     }
 
     #[tokio::test]

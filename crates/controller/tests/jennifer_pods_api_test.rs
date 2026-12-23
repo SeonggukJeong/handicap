@@ -543,3 +543,62 @@ async fn b1_response_unchanged() {
         ])
     );
 }
+
+/// 요청별 목표 run을 부하 시작을 기다리는 중에 중단하면 리포트와 Jennifer 응답에 「시작 전」으로 나온다.
+/// 다른 방식의 run은 끝 시각이 시작보다 일러도 저장한 값 그대로다.
+#[tokio::test]
+async fn run_aborted_before_its_load_start_is_reported_as_not_started() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let scenario: handicap_engine::Scenario = serde_yaml::from_str(SCENARIO_YAML).unwrap();
+    let sc = scenarios::insert(&db, &scenario, SCENARIO_YAML)
+        .await
+        .unwrap();
+    let profile: runs::Profile = serde_json::from_value(json!({
+        "vus": 0, "duration_seconds": 0, "max_in_flight": 5,
+        "request_mix": {
+            "entry": "rate",
+            "rows": [{ "steps": [{ "id": "a", "url": "GET /a" }] }],
+            "points": [{ "name": "", "at_seconds": 0, "values": [1.0] }],
+            "repeat": 1, "length_seconds": 10
+        }
+    }))
+    .unwrap();
+    let id = runs::insert(&db, &sc.id, SCENARIO_YAML, &profile, &json!({}), None)
+        .await
+        .unwrap()
+        .id;
+    let start = store::now_ms() + 60_000;
+    runs::set_status(&db, &id, RunStatus::Running, Some(start), None)
+        .await
+        .unwrap();
+    js::insert_run(&db, &id, Some(&snapshot_json()), start, None, None)
+        .await
+        .unwrap();
+    insert_fixture_rows(&db, &id).await;
+    assert!(runs::abort_if_active(&db, &id).await.unwrap());
+    let app = make_app(db.clone());
+
+    let (status, text) = get(&app, &format!("/api/runs/{id}/report")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let report = parse(&text);
+    assert_eq!(report["run"]["started_at"], Value::Null, "{text}");
+    assert!(report["run"]["ended_at"].is_i64(), "{text}");
+    assert_eq!(report["summary"]["duration_seconds"], 0, "{text}");
+
+    let (status, text) = get(&app, &format!("/api/runs/{id}/jennifer")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let jennifer = parse(&text);
+    assert_eq!(jennifer["t0_ms"], Value::Null, "{text}");
+    assert_eq!(jennifer["end_ms"], Value::Null, "{text}");
+    let (status, text) = get(&app, &pods_uri(&id, DOMAIN)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{text}");
+
+    let other = make_run(&db).await;
+    runs::set_status(&db, &other, RunStatus::Completed, Some(T0), Some(T0 - 500))
+        .await
+        .unwrap();
+    let (_, text) = get(&app, &format!("/api/runs/{other}/report")).await;
+    let report = parse(&text);
+    assert_eq!(report["run"]["started_at"], T0, "{text}");
+    assert_eq!(report["run"]["ended_at"], T0 - 500, "{text}");
+}

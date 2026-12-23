@@ -389,6 +389,16 @@ fn request_mix_start_ms(now_ms: i64) -> i64 {
     }
 }
 
+/// `runs.started_at`에 적을 시각(ms): 배정에 부하 시작 시각이 실려 있으면 그 시각, 없으면 지금.
+fn run_started_at_ms(assignment: &RunAssignment) -> i64 {
+    assignment
+        .profile
+        .as_ref()
+        .and_then(|p| p.request_mix.as_ref())
+        .and_then(|m| m.start_at_ms)
+        .unwrap_or_else(crate::store::now_ms)
+}
+
 /// Outcome of `reserve_idle_pool_capacity` (closed-loop capacity path). (spec R2/R3/R6.)
 #[derive(Debug)]
 pub enum PoolReservation {
@@ -854,6 +864,7 @@ impl CoordinatorState {
                 .await;
                 return Err(PoolAssignFailed);
             };
+            let started_at_ms = run_started_at_ms(&assignment);
             if tx
                 .send(Ok(ServerMessage {
                     payload: Some(ServerPayload::Assignment(assignment)),
@@ -877,7 +888,7 @@ impl CoordinatorState {
                     &self.db,
                     run_id,
                     RunStatus::Running,
-                    Some(crate::store::now_ms()),
+                    Some(started_at_ms),
                     None,
                 )
                 .await;
@@ -3149,6 +3160,7 @@ impl Coordinator for CoordinatorService {
                             break;
                         };
 
+                        let started_at_ms = run_started_at_ms(&assignment);
                         let _ = tx
                             .send(Ok(ServerMessage {
                                 payload: Some(ServerPayload::Assignment(assignment)),
@@ -3160,7 +3172,7 @@ impl Coordinator for CoordinatorService {
                                 &state.db,
                                 &reg.run_id,
                                 RunStatus::Running,
-                                Some(crate::store::now_ms()),
+                                Some(started_at_ms),
                                 None,
                             )
                             .await;
@@ -12578,6 +12590,130 @@ mod tests {
         // 새로 고른다면 다른 초가 나올 만큼 지난 뒤 다시 보낸다.
         tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
         assert_eq!(start_times(&coord, &run_id, 3).await, first);
+    }
+
+    /// 풀 배정을 한 대에 하고 (배정에 실은 `start_at_ms`, 저장한 `runs.started_at`)을 돌려준다.
+    async fn started_by_pool_assignment(base: PendingAssignment) -> (Option<i64>, i64) {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let (tx, mut rx) = fake_tx();
+        coord
+            .pool_register_idle("w0", tx, 100, "host".into(), false)
+            .await;
+        let reserved = coord.reserve_idle_pool(&run_id, 1).await;
+        coord
+            .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+            .await;
+        coord
+            .assign_pool_workers(&run_id, reserved, 600_000)
+            .await
+            .unwrap();
+        let sent = loop {
+            let msg = rx.try_recv().expect("assignment").unwrap();
+            if let Some(ServerPayload::Assignment(a)) = msg.payload {
+                break a.profile.unwrap().request_mix.and_then(|m| m.start_at_ms);
+            }
+        };
+        let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+        assert_eq!(row.status, RunStatus::Running);
+        (sent, row.started_at.expect("started_at"))
+    }
+
+    /// run마다 띄운 부하기처럼 gRPC로 등록하고 (배정의 `start_at_ms`, `runs.started_at`)을 돌려준다.
+    async fn started_by_registration(base: PendingAssignment) -> (Option<i64>, i64) {
+        use pb::coordinator_client::CoordinatorClient;
+        use pb::coordinator_server::CoordinatorServer;
+
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        coord
+            .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+            .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let svc = CoordinatorService { state: coord };
+        tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_service(CoordinatorServer::new(svc))
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
+                .await
+        });
+        let mut client = CoordinatorClient::connect(format!("http://{addr}"))
+            .await
+            .unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: "w0".into(),
+                run_id: run_id.clone(),
+                capacity_vus: 100,
+                hostname: "h".into(),
+                runs_request_mix: true,
+                ..Default::default()
+            })),
+        })
+        .await
+        .unwrap();
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        let sent = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(5), stream.message())
+                .await
+                .expect("no assignment")
+                .unwrap()
+                .expect("stream closed");
+            if let Some(ServerPayload::Assignment(a)) = msg.payload {
+                break a.profile.unwrap().request_mix.and_then(|m| m.start_at_ms);
+            }
+        };
+        // 상태는 배정을 보낸 뒤에 적는다.
+        let started = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+                if row.status == RunStatus::Running {
+                    break row.started_at.expect("started_at");
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("run never became running");
+        drop(tx);
+        (sent, started)
+    }
+
+    #[tokio::test]
+    async fn pool_assignment_records_the_load_start_of_a_request_mix_run() {
+        let (sent, started) = started_by_pool_assignment(request_targets_assignment(30)).await;
+        assert_eq!(Some(started), sent);
+    }
+
+    #[tokio::test]
+    async fn registration_records_the_load_start_of_a_request_mix_run() {
+        let (sent, started) = started_by_registration(request_targets_assignment(30)).await;
+        assert_eq!(Some(started), sent);
+    }
+
+    #[tokio::test]
+    async fn run_without_request_mix_records_the_assignment_time() {
+        for pool in [true, false] {
+            let before = crate::store::now_ms();
+            let (sent, started) = if pool {
+                started_by_pool_assignment(base_assignment()).await
+            } else {
+                started_by_registration(base_assignment()).await
+            };
+            assert_eq!(sent, None);
+            assert!(
+                (before..=crate::store::now_ms()).contains(&started),
+                "pool={pool} {before} {started}"
+            );
+        }
     }
 
     #[tokio::test]

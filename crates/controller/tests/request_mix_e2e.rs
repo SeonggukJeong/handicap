@@ -244,6 +244,18 @@ async fn assert_run_sends_the_plan(profile: Value, think: &str, workers: usize) 
             .all(|s| s.started_at_ms == mix["started_at_ms"].as_i64().unwrap()),
         "{starts:?}"
     );
+    // run의 시작 시각은 배정한 순간이 아니라 부하를 시작하는 초다. 길이는 계획한 4초이고, 부하기가
+    // 늦게 시작하면 그만큼만 길어진다. 요청 수와 초당 요청 수는 그 길이에서 나온다.
+    let began = v["started_at"].as_i64().unwrap();
+    assert_eq!(began % 1_000, 0, "{v}");
+    let late = starts.iter().map(|s| s.started_at_ms).max().unwrap() - began;
+    assert!(late >= 0, "{began} {starts:?}");
+    assert_eq!(
+        report["summary"]["duration_seconds"],
+        4 + late / 1_000,
+        "{v} {starts:?}"
+    );
+    close(&report["summary"]["rps"], 135.0 * 1_000.0 / ms as f64);
     let want_rows = [(90, [60.0, 30.0]), (30, [20.0, 10.0]), (15, [10.0, 5.0])];
     for (i, (row, (n, by_segment))) in rows.iter().zip(want_rows).enumerate() {
         close(&row["target"], n as f64);
