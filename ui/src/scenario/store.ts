@@ -9,14 +9,26 @@ import {
   type Scenario,
   type Condition,
   type ThinkTime,
+  MAX_FLOWS,
+  findMix,
   findStepById,
+  flowIndexOf,
   allSteps,
   flattenHttpSteps,
   isParallelStep,
   isSetupStep,
   isInMix,
+  isTopPlace,
   topAncestorIndex,
 } from "./model";
+import { ko } from "../i18n/ko";
+import {
+  flowNameIssue,
+  isUntouchedRequest,
+  newRequest,
+  onlyFlowName,
+  uniqueFlowName,
+} from "./flows";
 import { newStepId } from "./ulid";
 import { applyEdit, parseScenarioDoc, serializeDoc, type Edit, type BranchSel } from "./yamlDoc";
 import type { GenSpec } from "./genVars";
@@ -32,6 +44,14 @@ import {
 } from "./scanVars";
 
 export type RenameVarError = "self" | "invalid" | "shadow" | "collision";
+
+export type FlowStepKind = "http" | "loop" | "if" | "parallel";
+/** `flowGone`의 name은 없어진 흐름, `onlyFlowAdded`의 name은 복사한 스텝의 이름. */
+export type FlowNotice =
+  | { kind: "flowGone"; name: string }
+  | { kind: "mixGone" }
+  | { kind: "onlyFlowAdded"; name: string };
+export type FlowFocus = { kind: "name"; index: number } | { kind: "afterDelete" };
 
 const STARTER_YAML = `version: 1
 name: "Untitled"
@@ -68,6 +88,12 @@ export interface ScenarioEditorState {
   /** 아직 건드리지 않은 초안의 키(「+ 본문 검사 추가」 직후의 빈 줄) — `bodyDraftIssues()`가 세지
    *  않는다(빨간 줄 없이 단추만 회색이 되는 일 방지). 한 번 건드리면 빠진다. */
   untouchedBodyDrafts: Record<string, true>;
+  /** 흐름에 저절로 일어난 일의 알림 — 같은 일이 다시 나도 새 객체다. */
+  flowNotice: FlowNotice | null;
+  /** 화면이 초점을 옮길 자리(한 번 쓰고 지운다). */
+  flowFocus: FlowFocus | null;
+  /** 접힌 흐름의 이름. 없어진 흐름의 이름은 편집과 함께 빠진다. */
+  foldedFlows: ReadonlyArray<string>;
 
   loadFromString(yaml: string): void;
   resetEmpty(): void;
@@ -119,8 +145,28 @@ export interface ScenarioEditorState {
     stepId: string,
     target: { parentId: string | null; band: string; index: number },
   ): void;
-  /** 최상위 http 스텝을 준비/본 구획 사이로 옮긴다(끝에 붙음). 선택은 그대로. */
+  /** 최상위(흐름 바로 아래 포함) http 스텝을 준비/본 구획 사이로 옮긴다(끝에 붙음). 선택은 그대로. */
   moveStepToSection(stepId: string, to: "setup" | "steps"): void;
+
+  // ── 흐름 나누기 ── 아래 편집은 모두 트랜잭션이고, 할 수 없으면 아무 일도 하지 않는다(null).
+  addMix(): string | null; // 새 mix id
+  addFlow(): number | null; // 새 흐름 번호
+  addStepInFlow(flowIndex: number, kind: FlowStepKind): string | null; // 새 스텝 id
+  /** http 스텝을 새 id로 복사해 그것만 든 흐름을 맨 뒤에 만든다. 복사한 스텝의 새 id를 돌려준다. */
+  addOnlyFlow(stepId: string): string | null;
+  /** 이름 규칙(`flowNameIssue`)에 어긋나면 아무 일도 하지 않는다. */
+  renameFlow(index: number, name: string): void;
+  moveFlow(index: number, toIndex: number): void;
+  /** 마지막 흐름이면 흐름 나누기까지 지운다. */
+  removeFlow(index: number): void;
+  /** 스텝은 흐름 나누기 자리에 차례로 남긴다. 손대지 않은 새 요청은 버린다. */
+  dissolveMix(): void;
+  /** 손대지 않은 새 요청이고 고치던 초안도 없는가. */
+  isUntouched(stepId: string): boolean;
+  clearFlowNotice(): void;
+  /** 이름 칸이면 흐름 나누기도 고른다. */
+  requestFlowFocus(f: FlowFocus | null): void;
+  setFoldedFlows(names: ReadonlyArray<string>): void;
   setStepField(stepId: string, path: ReadonlyArray<string>, value: unknown): void;
   /** 상태 코드 줄만 바꾼다 — 본문 검사 줄 노드(주석 포함)는 그대로. */
   setStepStatusLines(stepId: string, lines: ReadonlyArray<StatusLine>): void;
@@ -155,6 +201,7 @@ export interface ScenarioEditorState {
   insertTemplateSteps(prepared: { preparedYaml: string; firstId: string }): string;
 
   // UI state
+  /** 접힌 흐름 안의 스텝이면 그 흐름을 편다. */
   select(id: string | null): void;
 
   // Monaco-driven (debounced) sync
@@ -180,6 +227,9 @@ const INITIAL: Pick<
   | "bodyDrafts"
   | "failureFieldDrafts"
   | "untouchedBodyDrafts"
+  | "flowNotice"
+  | "flowFocus"
+  | "foldedFlows"
 > = {
   doc: null,
   model: null,
@@ -192,6 +242,9 @@ const INITIAL: Pick<
   bodyDrafts: {},
   failureFieldDrafts: {},
   untouchedBodyDrafts: {},
+  flowNotice: null,
+  flowFocus: null,
+  foldedFlows: [],
 };
 
 export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
@@ -210,6 +263,9 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
         bodyDrafts: {},
         failureFieldDrafts: {},
         untouchedBodyDrafts: {},
+        flowNotice: null,
+        flowFocus: null,
+        foldedFlows: [],
       });
       return;
     }
@@ -223,6 +279,9 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       bodyDrafts: {},
       failureFieldDrafts: {},
       untouchedBodyDrafts: {},
+      flowNotice: null,
+      flowFocus: null,
+      foldedFlows: [],
     });
   },
 
@@ -338,7 +397,6 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     return id;
   },
   addStepInLoop(loopId, name) {
-    if (lockedByMix(get(), loopId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     dispatch(set, get, { type: "addStepInLoop", loopId, id, name });
@@ -367,14 +425,12 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     dispatch(set, get, { type: "setElifCond", ifId, index, cond });
   },
   addStepInBranch(ifId, branch, name) {
-    if (lockedByMix(get(), ifId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     dispatch(set, get, { type: "addStepInBranch", ifId, branch, id, name });
     return id;
   },
   addLoopInBranch(ifId, branch, name) {
-    if (lockedByMix(get(), ifId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     const childId = newStepId();
@@ -382,7 +438,6 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     return id;
   },
   addIfInLoop(loopId, name) {
-    if (lockedByMix(get(), loopId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     const childId = newStepId();
@@ -390,12 +445,10 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     return id;
   },
   addElif(ifId) {
-    if (lockedByMix(get(), ifId)) return;
     const childId = newStepId();
     dispatch(set, get, { type: "addElif", ifId, childId });
   },
   removeElif(ifId, index) {
-    if (lockedByMix(get(), ifId)) return;
     dispatch(set, get, { type: "removeElif", ifId, index });
   },
   addParallelStep(name) {
@@ -407,7 +460,6 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     return id;
   },
   addBranch(parallelId) {
-    if (lockedByMix(get(), parallelId)) return;
     // Generate a non-colliding default name branch{N}
     const model = get().model;
     const found = model ? findStepById(model.steps, parallelId) : null;
@@ -421,11 +473,9 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     dispatch(set, get, { type: "addBranch", parallelId, name, childId });
   },
   removeBranch(parallelId, index) {
-    if (lockedByMix(get(), parallelId)) return;
     dispatch(set, get, { type: "removeBranch", parallelId, index });
   },
   addStepInParallelBranch(parallelId, branchIndex, name) {
-    if (lockedByMix(get(), parallelId)) return null;
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     dispatch(set, get, { type: "addStepInParallelBranch", parallelId, branchIndex, id, name });
@@ -435,56 +485,131 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     dispatch(set, get, { type: "setBranchName", parallelId, branchIndex, name });
   },
   removeStep(stepId) {
-    if (lockedByMix(get(), stepId)) return;
+    const { model } = get();
     if (get().yamlError !== null) return; // 편집 게이트(R1) — selection clear 이전
+    if (model !== null && isInMix(model.steps, stepId)) {
+      commitEdits(set, get, [{ type: "removeStep", stepId }]);
+      return;
+    }
     if (get().selectedStepId === stepId) set({ selectedStepId: null });
     dispatch(set, get, { type: "removeStep", stepId });
   },
   moveStep(stepId, toIndex) {
-    if (lockedByMix(get(), stepId)) return;
     dispatch(set, get, { type: "moveStep", stepId, toIndex });
   },
   reparentStep(stepId, target) {
-    const moved = target.parentId === null ? [stepId] : [stepId, target.parentId];
-    if (lockedByMix(get(), ...moved)) return;
-    const doc = get().doc;
-    if (!doc) return;
-    if (get().yamlError !== null) return; // 편집 게이트(R1)
-    // 트랜잭셔널(spec R6): clone에 적용 → 재파싱 성공 시에만 커밋. generic dispatch는
-    // in-place 변이 후 재파싱 실패 시 롤백이 없다(아래 dispatch 참조) — re-parent는
-    // 불법 상태를 만들 수 있는 첫 edit라 원본 doc을 직접 변이하지 않는다.
-    const clone = doc.clone();
-    applyEdit(clone, { type: "reparentStep", stepId, ...target });
-    const reparsed = parseScenarioDoc(serializeDoc(clone));
-    if ("error" in reparsed) return; // 합법성 게이트(R2) 뚫린 버그 가드 — 상태 무변이 no-op
-    set({
-      doc: reparsed.doc,
-      model: reparsed.model,
-      yamlText: serializeDoc(reparsed.doc),
-      yamlError: null,
-      ...pruneFailureFieldDrafts(get(), reparsed.model, false),
-    });
+    const { model } = get();
+    const moved = model ? findStepById(allSteps(model), stepId) : null;
+    // 자기 안으로 옮기면 스텝이 통째로 사라진다.
+    if (moved === null || findStepById([moved], target.parentId) !== null) return;
+    const blank = blankToReplace(get(), stepId, target);
+    commitEdits(
+      set,
+      get,
+      [
+        { type: "reparentStep", stepId, ...target },
+        ...(blank === null ? [] : [{ type: "removeStep" as const, stepId: blank }]),
+      ],
+      { notice: true },
+    );
   },
   moveStepToSection(stepId, to) {
-    const { doc, model } = get();
-    if (!doc || !model) return;
-    if (get().yamlError !== null) return;
+    const { model } = get();
+    if (!model) return;
     const ok =
       to === "setup"
-        ? model.steps.some((s) => s.id === stepId && s.type === "http")
+        ? isTopPlace(model.steps, stepId) && findStepById(model.steps, stepId)?.type === "http"
         : isSetupStep(model, stepId);
     if (!ok) return;
-    const clone = doc.clone();
-    applyEdit(clone, { type: "moveStepSection", stepId, to });
-    const reparsed = parseScenarioDoc(serializeDoc(clone));
-    if ("error" in reparsed) return;
-    set({
-      doc: reparsed.doc,
-      model: reparsed.model,
-      yamlText: serializeDoc(reparsed.doc),
-      yamlError: null,
-      ...pruneFailureFieldDrafts(get(), reparsed.model, false),
-    });
+    commitEdits(set, get, [{ type: "moveStepSection", stepId, to }], { notice: true });
+  },
+  addMix() {
+    const { model } = get();
+    if (!model || findMix(model.steps) !== null) return null;
+    const id = newStepId();
+    const flows = [1, 2].map((n) => ({
+      name: ko.editor.flowDefaultName(n),
+      steps: [newRequest(newStepId())],
+    }));
+    const name = ko.editor.mixDefaultName;
+    return commitEdits(set, get, [{ type: "addMix", id, name, flows }]) ? id : null;
+  },
+  addFlow() {
+    const names = flowNames(get().model);
+    if (names.length === 0 || names.length >= MAX_FLOWS) return null;
+    const name = uniqueFlowName(names, ko.editor.flowDefaultName(names.length + 1));
+    const step = newRequest(newStepId());
+    return commitEdits(set, get, [{ type: "addFlow", name, step }]) ? names.length : null;
+  },
+  addStepInFlow(flowIndex, kind) {
+    if (!(flowIndex in flowNames(get().model))) return null;
+    const id = newStepId();
+    const step = newFlowStep(id, kind);
+    return commitEdits(set, get, [{ type: "addStepInFlow", flowIndex, step }]) ? id : null;
+  },
+  addOnlyFlow(stepId) {
+    const { model } = get();
+    const source = model ? findStepById(model.steps, stepId) : null;
+    const names = flowNames(model);
+    if (source?.type !== "http" || names.length === 0 || names.length >= MAX_FLOWS) return null;
+    const newId = newStepId();
+    const name = onlyFlowName(names, source.name);
+    if (!commitEdits(set, get, [{ type: "copyStepToNewFlow", stepId, newId, name }])) return null;
+    set({ flowNotice: { kind: "onlyFlowAdded", name: source.name } });
+    return newId;
+  },
+  renameFlow(index, name) {
+    const names = flowNames(get().model);
+    const old = names[index];
+    if (old === undefined || old === name) return;
+    const others = names.flatMap((n, i) => (i === index ? [] : [{ index: i, name: n }]));
+    if (flowNameIssue(others, name) !== null) return;
+    const folded = get().foldedFlows.map((n) => (n === old ? name : n));
+    if (!commitEdits(set, get, [{ type: "renameFlow", index, name }])) return;
+    set({ foldedFlows: folded });
+  },
+  moveFlow(index, toIndex) {
+    const names = flowNames(get().model);
+    if (index === toIndex || !(index in names) || !(toIndex in names)) return;
+    commitEdits(set, get, [{ type: "moveFlow", index, toIndex }]);
+  },
+  removeFlow(index) {
+    if (!(index in flowNames(get().model))) return;
+    commitEdits(set, get, [{ type: "removeFlow", index }]);
+  },
+  dissolveMix() {
+    const { model } = get();
+    const mix = model ? findMix(model.steps) : null;
+    if (mix === null) return;
+    const skipIds = mix.flows
+      .flatMap((f) => f.steps.map((s) => s.id))
+      .filter((id) => get().isUntouched(id));
+    commitEdits(set, get, [{ type: "dissolveMix", skipIds }]);
+  },
+  isUntouched(stepId) {
+    const { model, bodyDrafts, failureFieldDrafts } = get();
+    const step = model ? findStepById(allSteps(model), stepId) : null;
+    return (
+      step !== null &&
+      isUntouchedRequest(step) &&
+      !(stepId in failureFieldDrafts) &&
+      !Object.keys(bodyDrafts).some((k) => k.startsWith(`${stepId}:`))
+    );
+  },
+  clearFlowNotice() {
+    set({ flowNotice: null });
+  },
+  requestFlowFocus(f) {
+    if (f?.kind !== "name") {
+      set({ flowFocus: f });
+      return;
+    }
+    const { model } = get();
+    const mix = model ? findMix(model.steps) : null;
+    if (mix !== null) set({ flowFocus: f, selectedStepId: mix.id });
+  },
+  setFoldedFlows(names) {
+    set({ foldedFlows: names });
   },
   setStepField(stepId, path, value) {
     dispatch(set, get, { type: "setStepField", stepId, path, value });
@@ -600,7 +725,11 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
   },
 
   select(id) {
-    set({ selectedStepId: id });
+    const { model, foldedFlows } = get();
+    const at = model && id !== null ? flowIndexOf(model.steps, id) : null;
+    const name = at === null ? undefined : flowNames(model)[at];
+    if (name === undefined || !foldedFlows.includes(name)) set({ selectedStepId: id });
+    else set({ selectedStepId: id, foldedFlows: foldedFlows.filter((n) => n !== name) });
   },
 
   // setPendingYamlText ONLY stores the text — it MUST NOT re-derive model.
@@ -623,6 +752,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       yamlText: serializeDoc(result.doc),
       yamlError: null,
       pendingYamlText: null,
+      foldedFlows: keepFolded(get().foldedFlows, result.model),
       ...pruneBodyDrafts(get(), result.model, true),
       ...pruneFailureFieldDrafts(get(), result.model, true),
     });
@@ -660,10 +790,99 @@ function dispatch(
   });
 }
 
-/** 흐름 나누기와 그 안의 스텝은 모양(옮기기·지우기·더하기)을 YAML에서만 바꾼다. */
-function lockedByMix(state: Pick<ScenarioEditorState, "model">, ...ids: string[]): boolean {
-  const { model } = state;
-  return model !== null && ids.some((id) => isInMix(model.steps, id));
+/** 편집 여럿을 한 트랜잭션으로. 사본에 차례로 적용하고 빈 흐름을 치운 뒤 다시 읽어, 성공할 때만
+ *  반영하고 true — 실패하면 상태는 그대로다. 없어진 스텝의 선택·초안, 없어진 흐름의 접힘도 함께
+ *  지운다. `notice`면 흐름이 없어졌을 때 알림을 세운다. */
+function commitEdits(
+  set: StoreApi<ScenarioEditorState>["setState"],
+  get: () => ScenarioEditorState,
+  edits: ReadonlyArray<Edit>,
+  opts: { notice?: boolean } = {},
+): boolean {
+  const { doc, model, yamlText, yamlError, selectedStepId, foldedFlows } = get();
+  if (!doc || !model || yamlError !== null) return false; // 편집 게이트(R1)
+  const clone = doc.clone();
+  for (const edit of edits) applyEdit(clone, edit);
+  applyEdit(clone, { type: "pruneEmptyFlows" });
+  const text = serializeDoc(clone);
+  if (text === yamlText) return false; // 바뀐 것이 없다
+  const next = parseScenarioDoc(text);
+  if ("error" in next) return false;
+  const notice = opts.notice ? goneFlowNotice(model, next.model) : null;
+  set({
+    doc: next.doc,
+    model: next.model,
+    yamlText: serializeDoc(next.doc),
+    yamlError: null,
+    selectedStepId: findStepById(allSteps(next.model), selectedStepId)?.id ?? null,
+    foldedFlows: keepFolded(foldedFlows, next.model),
+    ...(notice === null ? {} : { flowNotice: notice }),
+    ...pruneBodyDrafts(get(), next.model, false),
+    ...pruneFailureFieldDrafts(get(), next.model, false),
+  });
+  return true;
+}
+
+/** 흐름 이름을 차례대로. 흐름 나누기가 없으면 빈 배열. */
+function flowNames(model: Scenario | null): string[] {
+  return (model && findMix(model.steps))?.flows.map((f) => f.name) ?? [];
+}
+
+/** 접힌 이름 가운데 아직 있는 흐름만. 바뀐 것이 없으면 같은 배열. */
+function keepFolded(folded: ReadonlyArray<string>, next: Scenario): ReadonlyArray<string> {
+  const names = flowNames(next);
+  return folded.every((n) => names.includes(n)) ? folded : folded.filter((n) => names.includes(n));
+}
+
+function goneFlowNotice(before: Scenario, after: Scenario): FlowNotice | null {
+  if (findMix(before.steps) === null) return null;
+  if (findMix(after.steps) === null) return { kind: "mixGone" };
+  const left = flowNames(after);
+  const name = flowNames(before).find((n) => !left.includes(n));
+  return name === undefined ? null : { kind: "flowGone", name };
+}
+
+/** `stepId`가 흐름에 들어올 때 치울 스텝 — 그 흐름에 손대지 않은 새 요청 하나만 있으면 그것. */
+function blankToReplace(
+  state: Pick<ScenarioEditorState, "model" | "isUntouched">,
+  stepId: string,
+  target: { parentId: string | null; band: string },
+): string | null {
+  const mix = state.model ? findMix(state.model.steps) : null;
+  const flow = /^flow_(\d+)$/.exec(target.band);
+  if (mix === null || flow === null || target.parentId !== mix.id) return null;
+  const steps = mix.flows[Number(flow[1])]?.steps ?? [];
+  if (steps.length !== 1 || steps[0].id === stepId) return null;
+  return state.isUntouched(steps[0].id) ? steps[0].id : null;
+}
+
+/** 흐름에 새로 넣을 스텝(YAML에 쓰는 모양). 컨테이너는 새 요청으로 채운다. */
+function newFlowStep(id: string, kind: FlowStepKind): object {
+  const child = () => newRequest(newStepId());
+  switch (kind) {
+    case "http":
+      return newRequest(id);
+    case "loop":
+      return { id, name: ko.editor.newLoopName, type: "loop", repeat: 1, do: [child()] };
+    case "if":
+      return {
+        id,
+        name: ko.editor.newIfName,
+        type: "if",
+        cond: { left: "", op: "eq", right: "" },
+        then: [child()],
+      };
+    case "parallel":
+      return {
+        id,
+        name: ko.editor.newParallelName,
+        type: "parallel",
+        branches: [
+          { name: "branch1", steps: [child()] },
+          { name: "branch2", steps: [child()] },
+        ],
+      };
+  }
 }
 
 function draftKey(stepId: string, index: number): string {
@@ -804,6 +1023,18 @@ const actions = (() => {
     moveStep: s.moveStep,
     reparentStep: s.reparentStep,
     moveStepToSection: s.moveStepToSection,
+    addMix: s.addMix,
+    addFlow: s.addFlow,
+    addStepInFlow: s.addStepInFlow,
+    addOnlyFlow: s.addOnlyFlow,
+    renameFlow: s.renameFlow,
+    moveFlow: s.moveFlow,
+    removeFlow: s.removeFlow,
+    dissolveMix: s.dissolveMix,
+    isUntouched: s.isUntouched,
+    clearFlowNotice: s.clearFlowNotice,
+    requestFlowFocus: s.requestFlowFocus,
+    setFoldedFlows: s.setFoldedFlows,
     setStepField: s.setStepField,
     setStepStatusLines: s.setStepStatusLines,
     setStepBodyCheck: s.setStepBodyCheck,

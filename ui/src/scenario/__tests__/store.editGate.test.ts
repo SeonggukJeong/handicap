@@ -152,23 +152,32 @@ steps:
     ["removeStep flow step", (s) => s.removeStep(FLOW_A), FLOW_A],
     ["moveStep mix", (s) => s.moveStep(MIX, 0)],
     ["moveStep flow step", (s) => s.moveStep(FLOW_A, 1)],
-    ["moveStepToSection mix", (s) => s.moveStepToSection(MIX, "setup")],
     ["moveStepToSection flow step", (s) => s.moveStepToSection(FLOW_B, "setup")],
     ["reparentStep mix", (s) => s.reparentStep(MIX, { parentId: null, band: "top", index: 0 })],
   ];
 
-  it("shape_edits_in_mix_are_noops", () => {
+  it("shape_edits_in_mix_apply", () => {
     for (const [label, run, selected] of mixCases) {
       load();
       if (selected) useScenarioEditor.getState().select(selected);
-      const before = useScenarioEditor.getState().yamlText;
-      const result = run(useScenarioEditor.getState());
+      const before = useScenarioEditor.getState();
+      const result = run(before);
       const after = useScenarioEditor.getState();
-      expect(after.yamlText, label).toBe(before);
+      expect(after.yamlText, label).not.toBe(before.yamlText);
+      expect(after.model, label).not.toEqual(before.model);
       expect(after.yamlError, label).toBeNull();
-      if (idReturning.includes(label)) expect(result, label).toBeNull();
-      if (selected) expect(after.selectedStepId, label).toBe(selected);
+      if (idReturning.includes(label)) expect(after.yamlText, label).toContain(result);
+      if (selected) expect(after.selectedStepId, label).toBeNull();
     }
+  });
+
+  it("the mix itself never moves to the setup section", () => {
+    load();
+    const before = useScenarioEditor.getState();
+    before.moveStepToSection(MIX, "setup");
+    const after = useScenarioEditor.getState();
+    expect(after.yamlText).toBe(before.yamlText);
+    expect(after.yamlError).toBeNull();
   });
 
   it("the same edits outside the mix change the yaml", () => {

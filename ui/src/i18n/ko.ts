@@ -948,6 +948,14 @@ export const ko = {
     mixFlows: (n: number, names: ReadonlyArray<string>) => `흐름 ${n}개: ${names.join(", ")}`,
     mixYamlOnly: "YAML에서 고칩니다",
     mixLocked: "흐름 나누기 안의 스텝은 YAML에서 옮기거나 지웁니다",
+    // 흐름 화면이 만드는 이름 — YAML에 그대로 쓴다.
+    mixDefaultName: "하는 일",
+    flowDefaultName: (n: number) => `흐름 ${n}`,
+    onlyFlowSuffix: "만",
+    newRequestName: "새 요청",
+    newLoopName: "새 반복",
+    newIfName: "새 조건",
+    newParallelName: "새 동시 실행",
     gateMix: (path: string, reason: string) => `${path}: ${reason}`,
     // 엔진 `mix.rs`의 사유와 같은 글. 번호는 1부터.
     mixReasonFlowCount: "흐름은 1개 이상 50개 이하여야 합니다",

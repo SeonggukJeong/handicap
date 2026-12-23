@@ -1,7 +1,9 @@
 import {
   parseDocument,
   Document,
+  isAlias,
   isMap,
+  isNode,
   isSeq,
   isScalar,
   visit,
@@ -114,7 +116,24 @@ export type Edit =
     }
   | { type: "renameVariable"; oldName: string; newName: string }
   | { type: "renameParallelVar"; branchName: string; oldName: string; newName: string }
-  | { type: "insertSteps"; afterTopIndex: number | null; stepsYaml: string };
+  | { type: "insertSteps"; afterTopIndex: number | null; stepsYaml: string }
+  // ── 흐름 나누기 ── `index`·`flowIndex`는 0부터. `step`은 YAML에 쓰는 모양의 새 스텝.
+  | {
+      type: "addMix";
+      id: string;
+      name: string;
+      flows: ReadonlyArray<{ name: string; steps: ReadonlyArray<object> }>;
+    }
+  | { type: "addFlow"; name: string; step: object }
+  | { type: "addStepInFlow"; flowIndex: number; step: object }
+  | { type: "copyStepToNewFlow"; stepId: string; newId: string; name: string }
+  | { type: "renameFlow"; index: number; name: string }
+  | { type: "moveFlow"; index: number; toIndex: number }
+  | { type: "removeFlow"; index: number }
+  /** 흐름의 스텝을 흐름 나누기 자리에 차례로 놓는다. `skipIds`는 버린다. */
+  | { type: "dissolveMix"; skipIds: ReadonlyArray<string> }
+  /** 스텝이 없는 흐름을 지운다. 흐름이 하나도 남지 않으면 흐름 나누기까지. */
+  | { type: "pruneEmptyFlows" };
 
 export function parseScenarioDoc(yamlText: string): ParseResult {
   let doc: Document.Parsed;
@@ -516,15 +535,22 @@ export function applyEdit(doc: Document, edit: Edit): void {
     case "removeStep": {
       const path = findStepPath(doc, edit.stepId);
       if (path === null) return;
+      pinFlowComment(doc, path.slice(0, -1));
       doc.deleteIn(path);
       if (path[0] === "setup") dropEmptySetup(doc);
       return;
     }
     case "moveStepSection": {
       const path = findStepPath(doc, edit.stepId);
-      if (path === null || path.length !== (edit.to === "setup" ? 2 : 3)) return;
-      if ((path[0] === "setup") === (edit.to === "setup")) return;
-      const fromSeq = doc.getIn(path.slice(0, -1)) as YAMLSeq;
+      if (path === null) return;
+      const parentPath = path.slice(0, -1);
+      const movable =
+        edit.to === "setup"
+          ? path[0] === "steps" && (path.length === 2 || isFlowStepsPath(parentPath))
+          : path[0] === "setup" && path.length === 3;
+      if (!movable) return;
+      pinFlowComment(doc, parentPath);
+      const fromSeq = doc.getIn(parentPath) as YAMLSeq;
       const [node] = fromSeq.items.splice(path[path.length - 1] as number, 1);
       if (edit.to === "setup") {
         const target = ensureSetupSeq(doc);
@@ -541,6 +567,7 @@ export function applyEdit(doc: Document, edit: Edit): void {
       if (path === null) return;
       // Reorder within the step's own parent sequence (top-level or a loop body).
       const parentPath = path.slice(0, -1);
+      pinFlowComment(doc, parentPath);
       const fromIdx = path[path.length - 1] as number;
       const parent = doc.getIn(parentPath) as YAMLSeq;
       const node = parent.items[fromIdx];
@@ -554,6 +581,8 @@ export function applyEdit(doc: Document, edit: Edit): void {
       const targetSeqPath = bandSeqPath(doc, edit.parentId, edit.band);
       if (targetSeqPath === null) return;
       const parentPath = path.slice(0, -1);
+      pinFlowComment(doc, parentPath);
+      pinFlowComment(doc, targetSeqPath);
       const fromIdx = path[path.length - 1] as number;
       const parent = doc.getIn(parentPath) as YAMLSeq;
       // 타깃 seq *노드*를 splice-out 전에 잡는다 — splice-out이 형제 인덱스를
@@ -788,7 +817,162 @@ export function applyEdit(doc: Document, edit: Edit): void {
       steps.items.splice(at, 0, ...frag.contents.items);
       return;
     }
+    case "addMix": {
+      ensureSeq(doc, ["steps"]);
+      const steps = doc.getIn(["steps"]) as YAMLSeq;
+      steps.add(
+        doc.createNode({ id: edit.id, name: edit.name, type: "mix", flows: [...edit.flows] }),
+      );
+      return;
+    }
+    case "addFlow": {
+      const at = findMixFlows(doc);
+      if (at === null) return;
+      at.flows.add(doc.createNode({ name: edit.name, steps: [edit.step] }));
+      return;
+    }
+    case "addStepInFlow": {
+      const steps = flowSteps(findMixFlows(doc)?.flows.items[edit.flowIndex]);
+      if (steps === null) return;
+      steps.add(doc.createNode(edit.step));
+      return;
+    }
+    case "copyStepToNewFlow": {
+      const at = findMixFlows(doc);
+      const path = findStepPath(doc, edit.stepId);
+      if (at === null || path === null) return;
+      const parent = doc.getIn(path.slice(0, -1)) as YAMLSeq;
+      const index = path[path.length - 1] as number;
+      const copy = cloneWithoutAnchors(doc, parent.items[index] as YAMLMap);
+      if (index === 0) copy.commentBefore = joinComments(parent.commentBefore, copy.commentBefore);
+      reissueStepNode(copy, () => edit.newId);
+      const steps = new YAMLSeq();
+      steps.items.push(copy);
+      const flow = new YAMLMap();
+      flow.set("name", plainScalar(edit.name));
+      flow.set("steps", steps);
+      at.flows.items.push(flow);
+      return;
+    }
+    case "renameFlow": {
+      const flow = findMixFlows(doc)?.flows.items[edit.index];
+      if (isMap(flow)) flow.set("name", plainScalar(edit.name));
+      return;
+    }
+    case "moveFlow": {
+      const at = findMixFlows(doc);
+      if (at === null) return;
+      pinFirstComment(at.flows);
+      const [flow] = at.flows.items.splice(edit.index, 1);
+      at.flows.items.splice(edit.toIndex, 0, flow);
+      return;
+    }
+    case "removeFlow": {
+      const at = findMixFlows(doc);
+      if (at === null) return;
+      pinFirstComment(at.flows);
+      at.flows.items.splice(edit.index, 1);
+      return;
+    }
+    case "dissolveMix": {
+      const at = findMixFlows(doc);
+      if (at === null) return;
+      const { top, index, flows } = at;
+      top.items.splice(index, 1);
+      let next = index;
+      let tail: string | undefined;
+      for (const flow of flows.items) {
+        const steps = flowSteps(flow);
+        if (steps === null) continue;
+        pinFirstComment(steps);
+        for (const step of steps.items) {
+          if (isMap(step) && edit.skipIds.includes(String(step.get("id")))) continue;
+          top.items.splice(next, 0, step);
+          moveTailComment(top, next, tail);
+          tail = undefined;
+          next++;
+        }
+        tail = joinComments(tail, steps.comment);
+      }
+      moveTailComment(top, next, joinComments(tail, flows.comment));
+      return;
+    }
+    case "pruneEmptyFlows": {
+      const at = findMixFlows(doc);
+      if (at === null) return;
+      const { top, index, flows } = at;
+      for (let i = flows.items.length - 1; i >= 0; i--) {
+        const steps = flowSteps(flows.items[i]);
+        if (steps === null || steps.items.length > 0) continue;
+        pinFirstComment(flows);
+        flows.items.splice(i, 1);
+        moveTailComment(flows, i, steps.comment);
+      }
+      if (flows.items.length > 0) return;
+      top.items.splice(index, 1);
+      moveTailComment(top, index, flows.comment);
+      return;
+    }
   }
+}
+
+/** 맨 위의 흐름 나누기와 그 흐름 목록. */
+function findMixFlows(doc: Document): { top: YAMLSeq; index: number; flows: YAMLSeq } | null {
+  const top = doc.getIn(["steps"]);
+  if (!isSeq(top)) return null;
+  const index = top.items.findIndex((s) => isMap(s) && s.get("type") === "mix");
+  const mix = top.items[index];
+  const flows = isMap(mix) ? mix.get("flows") : null;
+  return isSeq(flows) ? { top, index, flows } : null;
+}
+
+function flowSteps(flow: unknown): YAMLSeq | null {
+  const steps = isMap(flow) ? flow.get("steps") : null;
+  return isSeq(steps) ? steps : null;
+}
+
+/** `["steps", i, "flows", j, "steps"]`인가. */
+function isFlowStepsPath(path: ReadonlyArray<string | number>): boolean {
+  return path.length === 5 && path[0] === "steps" && path[2] === "flows";
+}
+
+function joinComments(...parts: Array<string | null | undefined>): string | undefined {
+  return parts.filter((p) => p).join("\n") || undefined;
+}
+
+/** `yaml`은 첫 항목 위 주석을 목록에 붙인다. 첫 항목 노드로 옮겨 그 항목을 따라다니게 한다. */
+function pinFirstComment(seq: YAMLSeq): void {
+  const first = seq.items[0];
+  if (!seq.commentBefore || !isNode(first)) return;
+  first.commentBefore = joinComments(seq.commentBefore, first.commentBefore);
+  seq.commentBefore = undefined;
+}
+
+/** 흐름의 스텝 목록에만 `pinFirstComment` — 다른 목록에 하면 흐름 나누기가 없는 시나리오의 YAML이 바뀐다. */
+function pinFlowComment(doc: Document, seqPath: ReadonlyArray<string | number>): void {
+  if (isFlowStepsPath(seqPath)) pinFirstComment(doc.getIn(seqPath) as YAMLSeq);
+}
+
+/** 없어진 목록의 꼬리 주석을 `seq`의 `at`번째 항목 위로(없으면 `seq`의 꼬리로) 옮긴다. `yaml`은 꼬리
+ *  주석에 이어지는 바깥 항목의 주석까지 안쪽 목록에 붙이므로, 버리면 남은 스텝의 주석도 사라진다. */
+function moveTailComment(seq: YAMLSeq, at: number, text: string | null | undefined): void {
+  if (!text) return;
+  const next = seq.items[at];
+  if (isNode(next)) next.commentBefore = joinComments(text, next.commentBefore);
+  else seq.comment = joinComments(text, seq.comment);
+}
+
+/** 노드 사본(주석 포함). 별칭은 가리키는 값으로 풀고 앵커는 뗀다 — 사본이 앵커보다 앞에 놓이면
+ *  별칭을 읽을 수 없고, 같은 앵커가 둘이면 뒤 별칭이 사본을 가리킨다. */
+function cloneWithoutAnchors(doc: Document, node: YAMLMap): YAMLMap {
+  const copy = node.clone() as YAMLMap;
+  visit(copy, {
+    Alias: (_key, alias) => alias.resolve(doc)?.clone() as Node | undefined,
+    Node: (_key, n) => {
+      if (!isAlias(n)) delete n.anchor;
+    },
+  });
+  return copy;
 }
 
 // `body`도 가진 항목은 상태 줄이 아니다(모델이 거절하는 꼴 — 상태 단추가 지우지 않게).
@@ -925,7 +1109,7 @@ function branchPath(branch: BranchSel): Array<string | number> {
 }
 
 // 밴드 키 → doc 경로 (dropRules bandKey 계약과 1:1 — "do"/"then"/"else"/
-// "elif_{i}"(0-based)/"branch_{i}"; parentId null = 최상위 steps).
+// "elif_{i}"(0-based)/"branch_{i}"/"flow_{i}"; parentId null = 최상위 steps).
 function bandSeqPath(
   doc: Document,
   parentId: string | null,
@@ -940,6 +1124,11 @@ function bandSeqPath(
   if (elif) return [...p, "elif", Number(elif[1]), "then"];
   const br = /^branch_(\d+)$/.exec(band);
   if (br) return [...p, "branches", Number(br[1]), "steps"];
+  const flow = /^flow_(\d+)$/.exec(band);
+  if (flow) {
+    const at = [...p, "flows", Number(flow[1])];
+    return doc.hasIn(at) ? [...at, "steps"] : null;
+  }
   return null;
 }
 

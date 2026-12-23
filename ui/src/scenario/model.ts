@@ -3,7 +3,7 @@ import { jsonBodyCastErrors } from "./cast";
 import { GenSpecModel } from "./genVars";
 import { BODY_CHECK_LIMITS, bodyCheckIssue } from "./bodyCheck";
 import { failureFieldPathIssue } from "./failureFields";
-import { isForbiddenTextChar } from "./jsonPath";
+import { flowNameIssue, MAX_FLOW_NAME_CHARS, MAX_FLOWS } from "./flows";
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -442,9 +442,7 @@ const FlowStepModel = z.discriminatedUnion(
 );
 export type FlowStep = z.infer<typeof FlowStepModel>;
 
-/** 엔진 `mix::MAX_FLOWS`·`MAX_FLOW_NAME_CHARS`와 같은 값. */
-export const MAX_FLOWS = 50;
-export const MAX_FLOW_NAME_CHARS = 100;
+export { MAX_FLOWS, MAX_FLOW_NAME_CHARS };
 
 // 개수·이름 규칙은 흐름 번호를 실어야 해서 StepModel의 superRefine에 있다(checkFlows).
 export const MixFlowModel = z.object({ name: z.string(), steps: z.array(FlowStepModel) }).strict();
@@ -499,15 +497,15 @@ function checkFlows(mix: MixStep, ctx: z.RefinementCtx): void {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: `mix: ${message}`, path });
   };
   if (mix.flows.length < 1 || mix.flows.length > MAX_FLOWS) issue("flow_count", ["flows"]);
+  const before: Array<{ index: number; name: string }> = [];
   mix.flows.forEach((flow, i) => {
     const n = i + 1;
-    const at = ["flows", i, "name"];
-    const chars = [...flow.name];
-    const first = mix.flows.findIndex((f) => f.name === flow.name);
-    if (/^\p{White_Space}*$/u.test(flow.name)) issue(`name_empty ${n}`, at);
-    else if (chars.length > MAX_FLOW_NAME_CHARS) issue(`name_long ${n}`, at);
-    else if (chars.some(isForbiddenTextChar)) issue(`name_forbidden ${n}`, at);
-    else if (first < i) issue(`name_dup ${first + 1} ${n}`, at);
+    const bad = flowNameIssue(before, flow.name);
+    if (bad !== null) {
+      const which = bad.kind === "dup" ? `${bad.other + 1} ${n}` : `${n}`;
+      issue(`name_${bad.kind} ${which}`, ["flows", i, "name"]);
+    }
+    before.push({ index: i, name: flow.name });
     if (flow.steps.length === 0) issue(`no_steps ${n}`, ["flows", i, "steps"]);
     flow.steps.forEach((s, j) => checkStep(s, ["flows", i, "steps", j], ctx));
   });
@@ -565,6 +563,21 @@ export function findMix(steps: ReadonlyArray<Step>): MixStep | null {
 export function isInMix(steps: ReadonlyArray<Step>, stepId: string): boolean {
   const mix = findMix(steps);
   return mix !== null && findStepById([mix], stepId) !== null;
+}
+
+/** 맨 위이거나 흐름 바로 아래인가 — 흐름 바로 아래는 맨 위와 같은 스텝을 담을 수 있다. */
+export function isTopPlace(steps: ReadonlyArray<Step>, stepId: string): boolean {
+  const lists: ReadonlyArray<Step>[] = [
+    steps,
+    ...(findMix(steps)?.flows.map((f) => f.steps) ?? []),
+  ];
+  return lists.some((list) => list.some((s) => s.id === stepId));
+}
+
+/** 스텝이 든 흐름의 번호(0부터, 어느 깊이든). 흐름 밖이거나 흐름 나누기 자신이면 null. */
+export function flowIndexOf(steps: ReadonlyArray<Step>, stepId: string): number | null {
+  const at = findMix(steps)?.flows.findIndex((f) => findStepById(f.steps, stepId) !== null) ?? -1;
+  return at < 0 ? null : at;
 }
 
 /** 어느 깊이에든 loop가 있는가 — 회차별 집계 상한 칸을 보일지 정한다. */
