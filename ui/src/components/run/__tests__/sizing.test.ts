@@ -14,6 +14,7 @@ import {
   measuredIteration,
   flowPasses,
   recommendMixSlots,
+  recordedStepTimes,
 } from "../sizing";
 import { RATE_MIX } from "../../../api/__tests__/requestMixFixtures";
 import { iterationLeafAverage, testRunLeafCount } from "../../../scenario/model";
@@ -469,6 +470,23 @@ describe("recommendMixSlots", () => {
     expect(recommendMixSlots([[10]], [1000], 0)?.slots).toBe(11);
     expect(recommendMixSlots([], [], 1)).toBeNull();
     expect(recommendMixSlots([[10]], [NaN], 1)).toBeNull();
+  });
+});
+
+describe("recordedStepTimes", () => {
+  it("하나라도 보낸 스텝만, p50 그대로", () => {
+    const steps = [
+      { step_id: "a", p50_ms: 120, count: 5 },
+      { step_id: "fast", p50_ms: 0, count: 5 }, // 1ms 미만
+      { step_id: "some", p50_ms: 80, count: 5, not_sent: 4 },
+      { step_id: "none", p50_ms: 0, count: 0 },
+      { step_id: "blocked", p50_ms: 0, count: 5, not_sent: 5 },
+    ];
+    expect([...recordedStepTimes(steps)]).toEqual([
+      ["a", 120],
+      ["fast", 0],
+      ["some", 80],
+    ]);
   });
 });
 

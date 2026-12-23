@@ -34,7 +34,7 @@ const openRun = (created_at: number, maxInFlight: number | null) =>
 
 type ReportFixture = {
   insights?: unknown[];
-  steps?: unknown[];
+  steps?: { step_id: string; p50_ms: number; count?: number; not_sent?: number }[];
   summary?: { mean_ms: number };
 };
 
@@ -48,7 +48,10 @@ function setHooks(opts: {
     data: { runs: opts.runs ?? [] },
   });
   (useRunReport as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
-    data: opts.report,
+    data: opts.report && {
+      ...opts.report,
+      steps: opts.report.steps?.map((s) => ({ count: 10, ...s })),
+    },
   });
   (useScenario as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
     data: { yaml: opts.yaml ?? "version: 1\nsteps: []\n" },
@@ -128,6 +131,49 @@ describe("SlotSizingHelper", () => {
     expect(screen.getByText(/max_in_flight를 최소 ~100\(으\)로 설정하세요/)).toBeInTheDocument();
     expect(screen.getByText(/스텝별 응답시간으로 계산한 반복 1회 ~500ms/)).toBeInTheDocument();
     expect(screen.queryByText(/가장 정확한 추정/)).not.toBeInTheDocument();
+  });
+
+  it("보내지 않은 스텝은 0ms가 아니라 그 run의 평균으로 센다", () => {
+    const scenario = {
+      steps: [
+        {
+          type: "mix",
+          id: "m",
+          name: "흐름 나누기",
+          flows: [
+            { name: "짧음", steps: [http("a")] },
+            { name: "김", steps: [http("b"), http("c"), http("d")] },
+          ],
+        },
+      ],
+    } as unknown as Scenario;
+    setHooks({
+      runs: [
+        { id: "r1", status: "completed", profile: { vus: 0, request_mix: {} }, created_at: 1 },
+      ],
+      report: {
+        insights: [],
+        steps: [
+          { step_id: "a", p50_ms: 100 },
+          { step_id: "b", p50_ms: 0, count: 0 },
+          { step_id: "c", p50_ms: 0, count: 0 },
+          { step_id: "d", p50_ms: 0, count: 7, not_sent: 7 }, // 주소가 비어 막힌 것
+        ],
+        summary: { mean_ms: 120 },
+      },
+    });
+    render(
+      <SlotSizingHelper
+        scenarioId="s1"
+        scenario={scenario}
+        env={{}}
+        targetRps="100"
+        onApply={vi.fn()}
+      />,
+    );
+    // 0ms로 세면 긴 흐름이 0이 되어 짧은 흐름의 100ms → 10슬롯이었다.
+    expect(screen.getByText(/반복 1회 ~360ms/)).toBeInTheDocument();
+    expect(screen.getByText(/max_in_flight를 최소 ~36\(으\)로 설정하세요/)).toBeInTheDocument();
   });
 
   it("요청별 목표 run에서도 대상이 멈췄으면 권장하지 않는다", () => {

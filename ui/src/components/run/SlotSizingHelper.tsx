@@ -2,7 +2,13 @@ import { useMemo, useState } from "react";
 import { useScenario, useScenarioRuns, useRunReport, useTestRun } from "../../api/hooks";
 import type { Run } from "../../api/schemas";
 import type { Scenario } from "../../scenario/model";
-import { pickLatestOpenRun, recommendSlots, iterationHoldMs, measuredIteration } from "./sizing";
+import {
+  pickLatestOpenRun,
+  recommendSlots,
+  iterationHoldMs,
+  measuredIteration,
+  recordedStepTimes,
+} from "./sizing";
 import { ko } from "../../i18n/ko";
 import { HelpTip } from "../HelpTip";
 
@@ -21,7 +27,7 @@ type SlotAnchor =
  *  ⓐ 포화(cause=slots) 인사이트의 실측 achieved_per_sec + prior max_in_flight로
  *  hold = M ÷ achieved 복원(목표-독립 — 현재 목표가 달라도 정확, R9 parity). 요청별 목표 run은
  *  이 값이 그 run의 흐름 비율로 섞인 평균이라 ⓑ로 간다(가장 긴 흐름).
- *  ⓑ 아니면 scenario walk(iterationHoldMs, p50 ?? mean_ms). hold<=0이면 null. */
+ *  ⓑ 아니면 scenario walk(iterationHoldMs, 보낸 스텝은 p50, 아니면 mean_ms). hold<=0이면 null. */
 function usePriorOpenRunAnchor(
   scenarioId: string | undefined,
   scenario: Scenario | null | undefined,
@@ -49,10 +55,9 @@ function usePriorOpenRunAnchor(
       return { kind: "insight", holdMs: (priorMif / sat.achieved_per_sec) * 1000 };
     }
     if (scenario) {
-      const p50 = new Map(rep.steps.map((s) => [s.step_id, s.p50_ms] as const));
       const hold = iterationHoldMs(
         scenario.steps,
-        p50,
+        recordedStepTimes(rep.steps),
         rep.summary.mean_ms,
         scenario.default_think_time,
       );

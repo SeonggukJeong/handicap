@@ -45,8 +45,10 @@ const TOP = 26;
 const RIGHT = 12;
 const BOTTOM = 28;
 const LABEL_GAP = 8;
-/** 반복 하나가 이보다 좁으면(px) 한 번만 그린다. 다 그리면 없는 물결무늬가 보인다. */
+/** 반복 하나나 시점 사이가 이보다 좁으면(px) 한 번만 그린다. 다 그리면 화면 점에 걸리는 자리가 달라
+ *  같은 봉우리의 높이가 반복마다 달라 보인다. */
 const MIN_DRAWN_ROUND = 8;
+const MIN_DRAWN_GAP = 2;
 /** 이보다 좁은 반복에는 봉우리 세로선을 하나만 긋는다. */
 const MIN_ROUND_WIDTH = 24;
 /** 시점 사이가 이보다 좁으면(px) 층 사이의 흰 선이 뾰족한 봉우리를 덮어 낮아 보인다. */
@@ -128,6 +130,10 @@ function modelOf(d: MixDraft, table: MixTable, plan: MixPreviewState["plan"]): M
 }
 
 const layerValue = (layer: Layer, v: number[]): number => layer.rows.reduce((n, k) => n + v[k], 0);
+
+/** 이웃한 시점 사이의 가장 짧은 시간(초). 시각이 같은 둘은 세지 않는다. */
+const narrowestGap = (s: MixSeries): number =>
+  Math.min(...s.slice(1).flatMap((p, i) => (p.t > s[i].t ? [p.t - s[i].t] : [])));
 
 /** 1·2·2.5·5에 10의 거듭제곱을 곱한 수 가운데 `v` 이상인 가장 작은 것. */
 function nice(v: number): number {
@@ -284,7 +290,11 @@ function Picture({
   }, []);
   const frame = useMemo(() => frameOf(whole, width), [whole, width]);
   const plotWidth = width - frame.left - RIGHT;
-  const once = whole.rounds > 1 && plotWidth / whole.rounds < MIN_DRAWN_ROUND;
+  const roundWidth = plotWidth / whole.rounds;
+  const once =
+    whole.rounds > 1 &&
+    (roundWidth < MIN_DRAWN_ROUND ||
+      (roundWidth * narrowestGap(whole.series)) / whole.cycle < MIN_DRAWN_GAP);
   const model = useMemo(() => (once ? { ...whole, rounds: 1 } : whole), [whole, once]);
   const end = model.cycle * model.rounds;
   const drawable = model.layers.length > 0 && end > 0;
@@ -374,8 +384,7 @@ const Plot = memo(function Plot({ model, frame }: { model: Model; frame: Frame }
     const down = points.map((p, i) => at(p.t, from[i])).reverse();
     return { ...layer, d: `M${[...up, ...down].join("L")}Z` };
   });
-  const gaps = model.series.slice(1).map((p, i) => p.t - model.series[i].t);
-  const edges = (plotWidth * Math.min(...gaps)) / end >= MIN_GAP_FOR_EDGES;
+  const edges = (plotWidth * narrowestGap(model.series)) / end >= MIN_GAP_FOR_EDGES;
   const edgeWidth = model.layers.length > 4 ? 0.75 : 2;
 
   const peaks = peakTimes(model);

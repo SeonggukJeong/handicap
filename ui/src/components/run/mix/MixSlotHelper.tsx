@@ -8,7 +8,13 @@ import { Button } from "../../Button";
 import { HelpTip } from "../../HelpTip";
 import { Callout } from "../../ui/Callout";
 import { Input } from "../../ui/Input";
-import { flowPasses, iterationHoldMs, pickLatestOpenRun, recommendMixSlots } from "../sizing";
+import {
+  flowPasses,
+  iterationHoldMs,
+  pickLatestOpenRun,
+  recommendMixSlots,
+  recordedStepTimes,
+} from "../sizing";
 import { parseCell, pointLabel, type MixDraft } from "./mixDraft";
 import type { MixTable } from "./mixTable";
 import { countText } from "./mixView";
@@ -118,9 +124,8 @@ function recordedTimes(report: Report): Map<string, number> | null {
     (i) => i.kind === "load_gen_saturated" && i.cause === "stall",
   );
   if (stalled) return null;
-  // 보낸 요청이 없는 스텝도 0ms로 온다.
-  const sent = report.steps.filter((s) => s.count > (s.not_sent ?? 0));
-  return new Map(sent.map((s) => [s.step_id, Math.max(1, s.p50_ms)]));
+  // 응답 시간 칸은 1ms부터 받는다.
+  return new Map([...recordedStepTimes(report.steps)].map(([id, ms]) => [id, Math.max(1, ms)]));
 }
 
 export function MixSlotHelper({

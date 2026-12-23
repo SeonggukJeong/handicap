@@ -123,31 +123,51 @@ describe("MixChart", () => {
     expect(document.querySelector("[data-layer]")).toBe(first);
   });
 
-  it("draws every point, so a swap that keeps the total is not lost", () => {
-    // 100점 × 100번을 982px에 — 한 픽셀에 점이 열 개쯤 모인다. 한 점에서만 둘이 자리를 바꾼다.
-    const points = Array.from({ length: 100 }, (_, i) => ({
-      name: "",
-      at_seconds: i * 10,
-      values: i === 57 ? [90, 10, 0, 0] : [50, 50, 0, 0],
-    }));
-    show(mixOf([], { points, repeat: 100 }));
-    // 세로축은 0–100이 242–26.
-    const first = document.querySelector("[data-layer]")!.getAttribute("d")!;
-    expect(first.match(/,47\.60/g)).toHaveLength(100);
-  });
-
   describe("with very many repeats", () => {
     const repeat = () => screen.getByRole("textbox", { name: "반복 횟수" });
     const repeatTo = (n: number) => fireEvent.change(repeat(), { target: { value: String(n) } });
+    const once = () => screen.queryByText(/번 모두 같은 모양이라 한 번만 그렸습니다\.$/);
+    const pointsAt = (seconds: number[]) =>
+      seconds.map((at_seconds, i) => ({ name: "", at_seconds, values: [10 + i, 0, 0, 0] }));
 
     it("draws one repeat when each would be narrower than 8px", () => {
       // 그림 폭 982px: 122번이면 8.05px, 123번이면 7.98px
-      show(mixOf(SURGE, { repeat: 122 }), answer(SURGE_PLAN));
-      expect(slider()).toHaveAttribute("max", String(122 * 660));
-      expect(screen.queryByText(/한 번만 그렸습니다/)).toBeNull();
-
+      show(mixOf([], { points: pointsAt([0, 660]), repeat: 122 }));
+      expect(once()).toBeNull();
       repeatTo(123);
-      expect(screen.getByText("123번 모두 같은 모양이라 한 번만 그렸습니다.")).toBeInTheDocument();
+      expect(once()).toBeInTheDocument();
+    });
+
+    it("draws one repeat when two points in a row would be closer than 2px", () => {
+      // 10초 간격 100점: 4번이면 2.48px, 5번이면 1.98px
+      const points = pointsAt(Array.from({ length: 100 }, (_, i) => i * 10));
+      show(mixOf([], { points, repeat: 4 }));
+      expect(once()).toBeNull();
+      repeatTo(5);
+      expect(once()).toBeInTheDocument();
+    });
+
+    it("always draws the whole run when the shape runs once", () => {
+      show(mixOf([], { points: pointsAt([0, 1, 100_000]), repeat: 1 }));
+      expect(once()).toBeNull();
+      repeatTo(2);
+      expect(once()).toBeInTheDocument();
+    });
+
+    it("does not count two points at the same time as close together", () => {
+      // 시각을 고치는 동안 잠깐 겹친다.
+      show(mixOf([], { points: pointsAt([0, 300, 300, 600]), repeat: 2 }));
+      expect(once()).toBeNull();
+    });
+
+    it("says so and covers only that repeat", () => {
+      // 1분 간격: 44번이면 2.03px, 45번이면 1.98px
+      show(mixOf(SURGE, { repeat: 44 }), answer(SURGE_PLAN));
+      expect(slider()).toHaveAttribute("max", String(44 * 660));
+      expect(once()).toBeNull();
+
+      repeatTo(45);
+      expect(screen.getByText("45번 모두 같은 모양이라 한 번만 그렸습니다.")).toBeInTheDocument();
       expect(slider()).toHaveAttribute("max", "660");
       expect(screen.getByText("반복마다 · 10분 27초")).toBeInTheDocument();
       expect(slider()).toHaveAttribute("aria-valuetext", "반복마다 · 10분 27초");
@@ -182,10 +202,10 @@ describe("MixChart", () => {
       expect(slider()).toHaveValue("300");
       expect(screen.getByText("반복마다 · 5분")).toBeInTheDocument();
       expect(screen.getByText("전체 180 RPS")).toBeInTheDocument();
-      repeatTo(122);
+      repeatTo(44);
       expect(screen.getByText("2번째 반복 · 5분")).toBeInTheDocument();
-      move(99 * 660 + 300);
-      expect(screen.getByText("100번째 반복 · 5분")).toBeInTheDocument();
+      move(39 * 660 + 300);
+      expect(screen.getByText("40번째 반복 · 5분")).toBeInTheDocument();
       repeatTo(2);
       expect(screen.getByText("2번째 반복 · 5분")).toBeInTheDocument();
       // 모양의 끝도 처음으로 넘어가지 않는다.
@@ -211,7 +231,7 @@ describe("MixChart", () => {
         },
       );
       const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1040);
-      show(mixOf(SURGE, { repeat: 50 }), answer(SURGE_PLAN));
+      show(mixOf(SURGE, { repeat: 40 }), answer(SURGE_PLAN));
       move(960);
       width.mockReturnValue(356);
       act(resized);
@@ -467,9 +487,9 @@ describe("MixChart", () => {
     });
 
     it("is written once when the repeats are too close together", () => {
-      // 반복 하나가 16.4px, 이름이 24px
+      // 반복 하나가 22.3px, 이름이 24px
       vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(24);
-      show(mixOf(SURGE, { repeat: 60 }), answer(SURGE_PLAN));
+      show(mixOf(SURGE, { repeat: 44 }), answer(SURGE_PLAN));
       expect(screen.getAllByText("마감")).toHaveLength(1);
       expect(screen.getByText("· 반복마다")).toBeInTheDocument();
       expect(document.querySelectorAll("[data-peak]")).toHaveLength(1);

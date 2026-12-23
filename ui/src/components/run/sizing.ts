@@ -1,4 +1,4 @@
-import type { Run, ScenarioTrace } from "../../api/schemas";
+import type { Report, Run, ScenarioTrace } from "../../api/schemas";
 import {
   findMix,
   isConditionalLoop,
@@ -88,6 +88,16 @@ export function sizePresetsFor(
  *  점유시간**. post-hoc `load_gen_saturated` 인사이트의 `recommended = ceil(target_eff × M ÷
  *  achieved_arrival_rate)`(M=max_in_flight)와 같은 Little's law — 사후는 실측(hold = M ÷ achieved),
  *  사전(이 함수)은 `iterationHoldMs` 추정. 컨트롤러: crates/controller/src/insights.rs. */
+
+/** 리포트에서 `iterationHoldMs`에 넣는 스텝별 응답 시간. 요청을 하나도 보내지 않은 스텝도 리포트에는
+ *  0ms로 오므로 뺀다 — 기록이 없는 스텝으로 센다. */
+export function recordedStepTimes(
+  steps: ReadonlyArray<Pick<Report["steps"][number], "step_id" | "p50_ms" | "count" | "not_sent">>,
+): Map<string, number> {
+  return new Map(
+    steps.filter((s) => s.count > (s.not_sent ?? 0)).map((s) => [s.step_id, s.p50_ms]),
+  );
+}
 
 /** 반복 1회 점유시간(ms) 추정 — iterationTimeUpperBoundSeconds(openLoopChecks.ts:27) 구조 미러.
  *  용도가 다르다: 그쪽은 상한(스텝 timeout·think max, inert_slots 경고용), 이쪽은 추정
