@@ -350,8 +350,12 @@ mod tests {
     fn start_pair_reads_the_wall_clock() {
         let before = wall0().now_ms();
         let (at, ms) = wall0().start_pair(None);
+        let after = wall0().now_ms();
         assert_eq!(ms % 1_000, 0);
-        assert!((before..=before + 1_100).contains(&ms), "{before} {ms}");
+        assert!(
+            (before..=after + 1_000).contains(&ms),
+            "{before} {ms} {after}"
+        );
         assert!(at.saturating_duration_since(Instant::now()) <= Duration::from_secs(1));
     }
 

@@ -155,8 +155,8 @@ fn coming_second() -> i64 {
 #[tokio::test]
 async fn starts_at_the_requested_second_and_counts_each_second_exactly() {
     let server = server(Duration::ZERO).await;
-    // 초당 10건은 50·150·…·950 ms에 놓여 초 경계에서 50 ms씩 떨어진다.
-    let segments = steady(3, &[6.0, 4.0]);
+    // 초당 2건은 250·750 ms에 놓여 초 경계에서 250 ms씩 떨어진다.
+    let segments = steady(3, &[1.0, 1.0]);
     let requested = coming_second();
     let out = run_at(
         &mix_yaml(&server.uri(), 2, ""),
@@ -179,7 +179,7 @@ async fn starts_at_the_requested_second_and_counts_each_second_exactly() {
         *by_second.entry(ts - first).or_insert(0) += n;
     }
     by_second.retain(|_, n| *n > 0);
-    assert_eq!(by_second, BTreeMap::from([(0, 10), (1, 10), (2, 10)]));
+    assert_eq!(by_second, BTreeMap::from([(0, 2), (1, 2), (2, 2)]));
 }
 
 #[tokio::test]

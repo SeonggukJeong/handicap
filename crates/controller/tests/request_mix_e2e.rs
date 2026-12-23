@@ -238,10 +238,10 @@ async fn assert_run_sends_the_plan(profile: Value, think: &str, workers: usize) 
         .await
         .unwrap();
     assert_eq!(starts.len(), workers);
+    // 등록이 벌어진 부하기는 다음 초에 시작할 수 있다. 같은 시각을 나눠 주는 것은 컨트롤러의
+    // `request_mix_start_is_chosen_once_per_run`이 본다.
     assert!(
-        starts
-            .iter()
-            .all(|s| s.started_at_ms == mix["started_at_ms"].as_i64().unwrap()),
+        starts.iter().all(|s| s.started_at_ms % 1_000 == 0),
         "{starts:?}"
     );
     // run의 시작 시각은 배정한 순간이 아니라 부하를 시작하는 초다. 길이는 계획한 4초이고, 부하기가
