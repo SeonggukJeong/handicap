@@ -41,6 +41,14 @@ describe("addressKey", () => {
     expect(full("/a", "GET")).not.toBe(full("/a", "POST"));
   });
 
+  it("bare_token_item_is_a_variable", () => {
+    expect(full("/s?{{qs}}")).toBe(full("/s"));
+  });
+
+  it("token_name_with_a_literal_value_stays", () => {
+    expect(full("/s?{{k}}=1")).not.toBe(full("/s"));
+  });
+
   it("question_mark_inside_a_token", () => {
     const url = "${HOST:-http://x/?a}/p?b=1";
     expect(addressKey("GET", url)).toEqual({

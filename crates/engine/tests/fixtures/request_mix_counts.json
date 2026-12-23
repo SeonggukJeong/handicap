@@ -15,7 +15,7 @@
   {
     "name": "before_flows_after_without_setup",
     "ui_parses": true,
-    "yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - {id: 01HX00000000000000000000S1, name: s, type: http, request: {method: POST, url: /s}}\nsteps:\n  - {id: 01HX00000000000000000000P1, name: pre, type: http, request: {method: GET, url: /pre}}\n  - id: 01HX00000000000000000000M1\n    name: m\n    type: mix\n    flows:\n      - name: A\n        steps:\n          - {id: 01HX00000000000000000000A1, name: a, type: http, request: {method: GET, url: /a}}\n      - name: B\n        steps:\n          - {id: 01HX00000000000000000000B1, name: b, type: http, request: {method: GET, url: /b}}\n          - {id: 01HX00000000000000000000C1, name: c, type: http, request: {method: GET, url: /c}}\n  - {id: 01HX00000000000000000000Z1, name: post, type: http, request: {method: GET, url: /post}}\n",
+    "yaml": "version: 1\nname: t\nsetup:\n  steps:\n    - {id: 01HX00000000000000000000S1, name: s, type: http, request: {method: POST, url: /s}}\nsteps:\n  - {id: 01HX00000000000000000000P1, name: pre, type: http, request: {method: GET, url: /pre}}\n  - id: 01HX00000000000000000000M1\n    name: m\n    type: mix\n    flows:\n      - name: A\n        steps:\n          - {id: 01HX00000000000000000000A1, name: a, type: http, request: {method: GET, url: /a}}\n      - name: B\n        steps:\n          - {id: 01HX00000000000000000000B1, name: b, type: http, request: {method: GET, url: /b}}\n          - {id: 01HX00000000000000000000C1, name: c, type: http, request: {method: GET, url: /c}}\n          - {id: 01HX00000000000000000000C1, name: c, type: http, request: {method: GET, url: /c}}\n          - {id: 01HX00000000000000000000A1, name: a, type: http, request: {method: GET, url: /a}}\n  - {id: 01HX00000000000000000000Z1, name: post, type: http, request: {method: GET, url: /post}}\n",
     "expect": {
       "flows": [
         { "name": "A", "needs_flow_row": false },
@@ -24,9 +24,9 @@
       "needs_start_row": false,
       "steps": [
         { "id": "01HX00000000000000000000P1", "counts": [1, 1] },
-        { "id": "01HX00000000000000000000A1", "counts": [1, 0] },
+        { "id": "01HX00000000000000000000A1", "counts": [1, 1] },
         { "id": "01HX00000000000000000000B1", "counts": [0, 1] },
-        { "id": "01HX00000000000000000000C1", "counts": [0, 1] },
+        { "id": "01HX00000000000000000000C1", "counts": [0, 2] },
         { "id": "01HX00000000000000000000Z1", "counts": [1, 1] }
       ]
     }
@@ -103,16 +103,17 @@
     }
   },
   {
-    "name": "inside_repeat_zero_next_to_while",
+    "name": "inside_repeat_zero_alone_and_in_while",
     "ui_parses": false,
-    "yaml": "version: 1\nname: t\nsteps:\n  - {id: 01HX00000000000000000000A1, name: a, type: http, request: {method: GET, url: /a}}\n  - id: 01HX00000000000000000000M1\n    name: zero\n    type: loop\n    repeat: 0\n    do:\n      - {id: 01HX00000000000000000000B1, name: b, type: http, request: {method: GET, url: /b}}\n  - id: 01HX00000000000000000000M2\n    name: w\n    type: loop\n    while: {left: \"1\", op: eq, right: \"1\"}\n    do:\n      - {id: 01HX00000000000000000000C1, name: c, type: http, request: {method: GET, url: /c}}\n",
+    "yaml": "version: 1\nname: t\nsteps:\n  - {id: 01HX00000000000000000000A1, name: a, type: http, request: {method: GET, url: /a}}\n  - id: 01HX00000000000000000000M1\n    name: zero\n    type: loop\n    repeat: 0\n    do:\n      - {id: 01HX00000000000000000000B1, name: b, type: http, request: {method: GET, url: /b}}\n  - id: 01HX00000000000000000000M2\n    name: w\n    type: loop\n    while: {left: \"1\", op: eq, right: \"1\"}\n    do:\n      - {id: 01HX00000000000000000000C1, name: c, type: http, request: {method: GET, url: /c}}\n      - id: 01HX00000000000000000000M3\n        name: zero_in_while\n        type: loop\n        repeat: 0\n        do:\n          - {id: 01HX00000000000000000000D1, name: d, type: http, request: {method: GET, url: /d}}\n",
     "expect": {
       "flows": [{ "name": null, "needs_flow_row": false }],
       "needs_start_row": false,
       "steps": [
         { "id": "01HX00000000000000000000A1", "counts": [1] },
         { "id": "01HX00000000000000000000B1", "uncounted": "never" },
-        { "id": "01HX00000000000000000000C1", "uncounted": "conditional" }
+        { "id": "01HX00000000000000000000C1", "uncounted": "conditional" },
+        { "id": "01HX00000000000000000000D1", "uncounted": "never" }
       ]
     }
   },

@@ -26,6 +26,13 @@ const CASES = JSON.parse(
   ),
 ) as FixtureCase[];
 
+// `ui_parses: false` 사례가 거절돼야 하는 까닭 — 다른 파싱 오류로는 통과하지 않는다.
+const REJECTIONS: Record<string, RegExp> = {
+  repeat_inside_repeat: /^steps\.0\.do\.0\.type: Invalid discriminator value\. [^;]*$/,
+  inside_repeat_zero_alone_and_in_while:
+    /^steps\.1\.repeat: repeat must be >= 1; steps\.2\.do\.1\.type: Invalid discriminator value\. [^;]*$/,
+};
+
 describe("mixTable ↔ 엔진 공용 픽스처", () => {
   it("matches_the_engine_fixture", () => {
     expect(CASES).toHaveLength(11);
@@ -33,7 +40,7 @@ describe("mixTable ↔ 엔진 공용 픽스처", () => {
       const parsed = parseScenarioDoc(c.yaml);
       if (!c.ui_parses) {
         // 화면 모델이 넓어지면 여기가 깨진다 — 그때 ui_parses를 true로 바꿔 짝 검사로 옮긴다.
-        expect("error" in parsed, c.name).toBe(true);
+        expect("error" in parsed ? parsed.error : "", c.name).toMatch(REJECTIONS[c.name] ?? /^$/);
         continue;
       }
       if ("error" in parsed) throw new Error(`${c.name}: ${parsed.error}`);
@@ -111,6 +118,7 @@ describe("mixTable", () => {
     expect(only([ifStep("M1", [whileLoop("M2", [http("0A1")])])]).uncounted).toBe("if");
     expect(only([repeatLoop("M1", 0, [http("0A1")])]).uncounted).toBe("never");
     expect(only([ifStep("M1", [repeatLoop("M2", 0, [http("0A1")])])]).uncounted).toBe("never");
+    expect(only([whileLoop("M1", [repeatLoop("M2", 0, [http("0A1")])])]).uncounted).toBe("never");
     // 셀 수 없음 > 횟수 > 나가지 않음 — 순서와 무관
     const inIf = ifStep("M1", [http("0A1")]);
     for (const steps of [
