@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>흐름 나누기 — 에디터 목업</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8fafc;color:#0f172a;font:14px/1.45 ui-sans-serif,system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer}button:disabled{cursor:not-allowed;opacity:.45}
+input:focus-visible,button:focus-visible,select:focus-visible,.row:focus-visible{outline:2px solid #6366f1;outline-offset:1px}
+.wrap{max-width:1136px;margin:0 auto;padding:20px 16px 60px}h1{font-size:18px;margin:0 0 10px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}.tabs button{border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:6px 12px}.tabs button[aria-pressed=true]{background:#4f46e5;border-color:#4f46e5;color:#fff;font-weight:600}
+.about{background:#fff;border:1px solid #cbd5e1;border-left:4px solid #4f46e5;border-radius:6px;padding:10px 14px;margin:12px 0 16px}.about ul{margin:4px 0 0;padding-left:18px}
+.grid{display:grid;grid-template-columns:210px 300px minmax(0,1fr);gap:16px;align-items:stretch}@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
+.pane{background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:12px;min-width:0}
+/* 변수 */
+.vh{font-weight:600;margin:0 0 8px}.var{padding:7px 0;border-top:1px solid #f1f5f9;font-size:13px}.var:first-of-type{border-top:0}.var .t{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.var code{font:13px ui-monospace,Menlo,monospace}
+.use{border:0;background:none;padding:0;color:#4338ca;font-size:12px;text-align:left}.tag{margin-left:auto;font-size:12px;color:#64748b}.tag.w{background:#fffbeb;color:#b45309;border-radius:4px;padding:1px 6px}.vw{font-size:12px;color:#92400e;margin:3px 0 0}
+/* 아웃라인 */
+.setup{border:1px solid #c7d2fe;background:#eef2ff;border-radius:8px;padding:8px;margin-bottom:10px}.cap{font-size:11px;font-weight:600;color:#94a3b8;margin:0 0 4px 2px}.setup .cap{color:#3730a3}.setup .cap span{font-weight:400;color:#475569}
+.list{display:flex;flex-direction:column;gap:4px}
+.row{display:flex;gap:8px;align-items:center;border:1px solid #e2e8f0;border-radius:6px;background:#fff;padding:6px 8px;cursor:pointer;min-width:0;position:relative}.row.sel{border-color:#6366f1;box-shadow:0 0 0 1px #6366f1}
+.row .n{min-width:0;flex:1}.row .n b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row .n small{display:block;font-size:12px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.h{flex:none;color:#94a3b8;cursor:grab;user-select:none}.m{flex:none;font-size:11px;font-weight:700;border-radius:4px;padding:2px 6px;background:#d1fae5;color:#065f46}.m.POST{background:#dbeafe;color:#1d4ed8}.g{flex:none;font-size:11px;font-weight:600;color:#475569}.w1{flex:none;color:#d97706}
+.kids{border-left:2px solid #e2e8f0;padding-left:14px;margin-top:4px;display:flex;flex-direction:column;gap:4px}
+.mix{border:2px solid #6366f1;border-radius:8px;background:#fff;padding:7px;min-width:0}.mix.sel{box-shadow:0 0 0 2px #c7d2fe}
+.mh{display:flex;gap:8px;align-items:center;cursor:pointer;min-width:0;border-radius:4px}.mh b{font-weight:600;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mn{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:#475569;margin:3px 0 0 2px}
+.lk{border:0;background:none;padding:0;color:#4338ca;font-size:12px;white-space:nowrap}
+.flow{border-left:2px solid #c7d2fe;margin:9px 0 0 2px;padding-left:8px}.flow.over{background:#eef2ff;border-left-color:#6366f1}
+.fh{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:#3730a3;margin-bottom:4px;min-width:0}.fh .cv{flex:none;border:0;background:none;color:#4f46e5;width:20px;height:22px;padding:0;margin-left:-4px}.fh .nm{flex:1;min-width:0;border:0;background:none;padding:2px 0;text-align:left;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fh .nm:hover{text-decoration:underline}.fh .c{flex:none;font-weight:400;color:#64748b}
+.adds{display:flex;gap:4px;margin-top:5px;position:relative}.dash{border:1px dashed #a5b4fc;background:#fff;color:#3730a3;border-radius:6px;padding:3px 9px;font-size:12px}
+.menu{position:absolute;top:30px;left:0;z-index:5;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 6px 18px #0f172a22;padding:4px;display:flex;flex-direction:column;min-width:150px}.menu button{border:0;background:none;text-align:left;padding:6px 8px;border-radius:4px;font-size:13px}.menu button:hover{background:#eef2ff}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}.bar button{border:1px solid #cbd5e1;background:#fff;border-radius:4px;padding:6px 12px;color:#475569}.bar button.p{border-color:#94a3b8;color:#0f172a;font-weight:500}.bar button.new{border-color:#6366f1;color:#3730a3;font-weight:500}
+.foot{font-size:12px;color:#64748b;margin:6px 0 0}
+.above::before,.below::after{content:"";position:absolute;left:0;right:0;height:3px;border-radius:2px;background:#6366f1}.above::before{top:-4px}.below::after{bottom:-4px}.gone{font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:4px;padding:3px 7px;margin-bottom:4px}
+/* 설정 */
+.ph{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}.ph h2{font-size:14px;font-weight:600;color:#334155;margin:0}.sb{border:1px solid #cbd5e1;background:#fff;border-radius:4px;padding:3px 9px;font-size:12px}.sb.d{color:#b91c1c;border-color:#fecaca}
+.f{display:block;margin-bottom:12px}.f>span{display:block;font-size:12px;font-weight:600;color:#475569;margin-bottom:3px}.in{width:100%;border:1px solid #cbd5e1;border-radius:6px;padding:6px 9px;background:#fff;min-width:0}
+.note{color:#475569;font-size:13px;margin:0 0 12px}.fl{border:1px solid #e2e8f0;border-radius:6px;padding:7px 9px;margin-bottom:6px}.fl.on{border-color:#6366f1;background:#f5f7ff}.fr{display:flex;gap:6px;align-items:center}.fr .in{flex:1}.fr i{flex:none;font-style:normal;color:#64748b;font-size:12px;width:20px;text-align:right}.fs{font-size:12px;color:#64748b;margin:4px 0 0 27px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.er{font-size:12px;color:#b91c1c;margin:4px 0 0 27px}
+.strip{border:1px solid #c7d2fe;background:#eef2ff;border-radius:6px;padding:8px 10px;margin-bottom:12px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:13px}.strip label{display:flex;gap:7px;align-items:center;min-width:0}.strip select{border:1px solid #cbd5e1;border-radius:6px;background:#fff;padding:4px 8px;max-width:220px}.strip button{border:1px solid #a5b4fc;background:#fff;color:#3730a3;border-radius:6px;padding:4px 10px}
+.warn{border:1px solid #fcd34d;background:#fffbeb;border-radius:6px;padding:9px 12px;margin-bottom:12px;font-size:13px}.warn p{margin:3px 0 0}.fake{border:1px solid #e2e8f0;border-radius:6px;color:#64748b;padding:8px 11px;margin-bottom:6px;font-size:13px}.empty{color:#94a3b8;font-style:italic}
+/* 미리 실행 */
+.run{margin-top:16px}.run h2{font-size:17px;margin:0 0 6px}.go{border:0;border-radius:6px;background:#4f46e5;color:#fff;font-weight:600;padding:8px 16px}.go+span{color:#475569;margin-left:10px;font-size:13px}.rh{font-size:13px;font-weight:600;color:#334155;margin:14px 0 2px}.rr{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;border-bottom:1px solid #f1f5f9;padding:7px 0}.rr b{font-weight:600}.rr code{font:12px ui-monospace,Menlo,monospace;color:#475569}.rr em{font-style:normal;color:#64748b;font-size:12px;margin-left:auto}.s{border-radius:4px;background:#a7f3d0;color:#064e3b;font-size:12px;padding:1px 7px}.pz{background:#e0e7ff;color:#3730a3;border-radius:4px;font-size:11px;padding:1px 6px}
+dialog{border:0;border-radius:8px;padding:20px;width:min(460px,calc(100vw - 32px));box-shadow:0 20px 50px #0f172a55}dialog::backdrop{background:#0f172a66}dialog h2{font-size:16px;margin:0 0 8px}dialog p{margin:0 0 8px}dialog ul{margin:0 0 12px;padding-left:18px;max-height:150px;overflow:auto}.db{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:14px}.db button{border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:7px 13px}.db .d{background:#dc2626;border-color:#dc2626;color:#fff}.db .k{border-color:#6366f1;color:#3730a3}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#0f172a;color:#fff;border-radius:6px;padding:9px 16px;max-width:calc(100vw - 32px)}#toast:empty{display:none}
+</style></head><body><div class="wrap">
+<h1>흐름 나누기 — 시나리오 편집 화면 목업</h1>
+<div class="tabs" id="tabs"></div><div class="about" id="about"></div>
+<div class="grid"><div class="pane" id="vars"></div><div class="pane" id="out"></div><div class="pane" id="ins"></div></div>
+<div class="pane run" id="run" hidden></div></div><dialog id="dlg"></dialog><div id="toast" role="status"></div>
+<script>
+let seq=0;const $=i=>document.getElementById(i),esc=x=>String(x).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const H=(name,m,url,ex=[])=>({id:"s"+ ++seq,type:"http",name,m,url:"{{base}}"+url,ex});
+const blank=()=>({id:"s"+ ++seq,type:"http",name:"새 요청",m:"GET",url:"",ex:[],blank:true});
+const C=(type,name,sub,kids)=>({id:"s"+ ++seq,type,name,sub,kids});
+const F=(name,...steps)=>({name,steps});
+const M=(...flows)=>({id:"mix",type:"mix",name:"하는 일",flows});
+const login=()=>H("로그인","POST","/login",["token"]);
+const race=()=>M(F("경주 목록 보기",H("경주 목록","GET","/races")),F("배당률 보기",H("배당률 조회","GET","/odds")),F("구매",H("배당률 조회","GET","/odds",["odds_id"]),H("구매하기","POST","/buy?odds={{odds_id}}",["ticket"])));
+const SC=[
+ {t:"① 처음 만들기",a:["「+ 흐름 나누기」를 누르면 흐름 두 개가 생깁니다.","먼저 만들어 둔 스텝은 ⠿ 를 잡고 흐름 안으로 끌어 넣습니다. 비어 있던 「새 요청」은 그때 저절로 없어집니다.","시나리오에 하나만 둘 수 있어서, 만들고 나면 단추가 꺼지고 이유가 아래에 나옵니다."],
+  mk:()=>[H("경주 목록","GET","/races"),H("배당률 조회","GET","/odds",["odds_id"]),H("구매하기","POST","/buy?odds={{odds_id}}")]},
+ {t:"② 흐름 고치기",a:["목록에서 흐름 이름을 누르면 오른쪽에서 이름·순서를 고치거나 지울 수 있습니다.","스텝을 누르면 오른쪽 파란 줄에서 다른 흐름으로 옮기거나, 「이 요청만 보내는 흐름」을 만들 수 있습니다. 끌어서 옮겨도 됩니다.","흐름의 「▾」로 반복·조건·동시 실행도 흐름 안에 바로 넣습니다."],
+  mk:()=>[H("오늘 경주 확인","GET","/today"),race()],sel:"mix"},
+ {t:"③ 한 흐름에만 있는 값",a:["「구매」 흐름에서만 뽑는 ticket 값을, 흐름이 끝난 뒤의 「구매 내역」이 씁니다.","다른 흐름을 고른 반복에는 이 값이 없으므로 왼쪽 변수 · 목록의 ⚠ · 오른쪽 설정 세 곳에서 알립니다. 저장과 실행은 막지 않습니다.","「구매 내역」을 「구매」 흐름으로 옮기면 경고가 사라집니다."],
+  mk:()=>[race(),H("구매 내역","GET","/tickets/{{ticket}}")],pick:1},
+ {t:"④ 지우기",a:["흐름 지우기: 오른쪽 목록의 「지우기」. 안에 든 스텝을 보여 주고 확인받습니다.","흐름 나누기 전체 지우기: 스텝은 남길지, 함께 지울지 고릅니다.","흐름에 하나뿐인 스텝도 뺄 수 있습니다. 그러면 비게 된 흐름은 함께 없어지고, 끄는 동안 미리 알려 줍니다."],
+  mk:()=>[race(),H("로그 남기기","POST","/log")],sel:"mix"},
+ {t:"⑤ 미리 실행",run:1,a:["미리 실행은 모든 흐름을 한 번씩 돕니다. 몇 개 흐름, 몇 개 요청이 나가는지 단추 옆에 먼저 보입니다.","결과는 흐름마다 나뉘고, 줄마다 스텝 이름이 나옵니다."],
+  mk:()=>[H("오늘 경주 확인","GET","/today"),race()]},
+ {t:"⑥ 흐름이 많고 이름이 길 때",a:["흐름은 50개까지 둘 수 있습니다. 「모두 접기」로 흐름 이름만 볼 수 있습니다. 접은 흐름 안에 확인할 스텝이 있으면 이름 옆에 ⚠가 나옵니다.","긴 이름은 목록에서 …로 줄고, 오른쪽에서 전체를 봅니다."],sel:"mix",
+  mk:()=>{const x=race();x.flows[0].name="앱에서 들어와 오늘 경주 목록만 보고 바로 나가는 사용자";x.flows[1].steps=[C("loop","배당률이 바뀔 때까지 다시 조회","× 5",[H("배당률 조회 (단승·연승·복승 전체)","GET","/odds/all?race={{race_id}}&type=win,place,quinella")])];x.flows[2].steps.push(C("if","구매 한도를 넘었을 때","{{limit}} = 0",[H("한도 확인","GET","/limit")]));
+   for(let i=1;i<=9;i++)x.flows.push(F("이벤트 페이지 "+i,H("이벤트 "+i,"GET","/event/"+i)));return[x]}}];
+let cur=0,S,sel,fold,menu=null,focusF=null,ran=false,drag=null;
+const mix=()=>S.find(x=>x.type==="mix");
+function load(i){cur=i;const c=SC[i];S=c.mk();fold=new Set();menu=null;focusF=null;ran=false;$("toast").textContent="";sel=c.sel||(c.pick!=null?S[c.pick].id:null);draw()}
+const walk=(l,f,ctx)=>l.forEach(s=>{f(s,ctx,l);if(s.kids)walk(s.kids,f,ctx);if(s.flows)s.flows.forEach((fl,i)=>walk(fl.steps,f,i))});
+const each=f=>walk(S,f,null);
+const leaves=l=>{let n=0;walk(l,s=>{if(s.type==="http")n++},null);return n};
+function find(id){let r=null;each((s,c,l)=>{if(s.id===id)r={s,c,l}});return r}
+const uses=s=>[...((s.url||"")+(s.sub||"")).matchAll(/\{\{(\w+)\}\}/g)].map(m=>m[1]);
+// 변수가 어느 흐름에서 뽑히는가 → 그 밖에서 쓰면 경고
+function vars(){const v=new Map([["base",{d:1,fl:new Set(),us:[]}],["token",{o:1,fl:new Set(),us:[]}]]);const g=n=>{if(!v.has(n))v.set(n,{fl:new Set(),us:[]});return v.get(n)};
+ each((s,c)=>(s.ex||[]).forEach(n=>{const x=g(n);c==null?x.o=1:x.fl.add(c)}));each((s,c)=>new Set(uses(s)).forEach(n=>g(n).us.push({s,c})));
+ const N=mix()?mix().flows.length:0;v.forEach(x=>{x.bad=x.d||x.o||!x.fl.size?[]:x.us.filter(u=>u.c==null?x.fl.size<N:!x.fl.has(u.c))});return v}
+const badOf=(V,id)=>[...V].filter(([,x])=>x.bad.some(b=>b.s.id===id));
+const q=x=>`「${esc(x)}」`,fnames=x=>[...x.fl].map(i=>q(mix().flows[i].name)).join("·");
+function say(t){$("toast").textContent=t;clearTimeout(say.t);say.t=setTimeout(()=>$("toast").textContent="",4200)}
+
+function rowH(s,V,top){const b=badOf(V,s.id),cls=`row${s.id===sel?" sel":""}`;
+ const w=!s.url&&s.type==="http"?`<span class="w1" title="URL이 비어 있습니다">⚠</span>`:b.length?`<span class="w1" title="${b.map(([n])=>n).join(", ")} 값이 없는 반복이 있습니다">⚠</span>`:"";
+ const at=`data-row="${s.id}" draggable="true" tabindex="0"`;
+ if(s.type==="http")return`<div class="${cls}" ${at}><span class="h">⠿</span><span class="m ${s.m}">${s.m}</span><span class="n"><b title="${esc(s.name)}">${esc(s.name)}</b><small title="${esc(s.url)}">${esc(s.url)||"&nbsp;"}</small></span>${w}</div>`;
+ const g={loop:"⟳ 반복",if:"⎇ 조건",par:"⇉ 동시"}[s.type];
+ return`<div><div class="${cls}" ${at}><span class="h">⠿</span><span class="g">${g}</span><span class="n"><b title="${esc(s.name)}">${esc(s.name)}</b><small>${esc(s.sub)}</small></span></div><div class="kids">${s.kids.map(k=>rowH(k,V).replace('draggable="true"',"")).join("")}</div></div>`}
+const warnIn=(f,V)=>{let w=false;walk(f.steps,s=>{if((s.type==="http"&&!s.url)||badOf(V,s.id).length)w=true},null);return w};
+function mixH(x,V){const all=x.flows.every((_,i)=>fold.has(i));
+ return`<div class="mix${sel==="mix"?" sel":""}"><div class="mh" data-row="mix" draggable="true" tabindex="0"><span class="h">⠿</span><span class="g">⑂ 흐름 나누기</span><b title="${esc(x.name)}">${esc(x.name)}</b></div>
+ <div class="mn"><span>반복할 때마다 하나만 실행</span>${x.flows.length>1?`<button class="lk" data-a="foldall">${all?"모두 펼치기":"모두 접기"}</button>`:""}</div>
+ ${x.flows.map((f,i)=>{const o=!fold.has(i);return`<div class="flow" data-flow="${i}"><div class="fh"><button class="cv" data-a="fold" data-i="${i}" aria-expanded="${o}" aria-label="${esc(f.name)} ${o?"접기":"펼치기"}">${o?"▾":"▸"}</button><button class="nm" data-a="flow" data-i="${i}" title="${esc(f.name)}">${esc(f.name)}</button>${!o&&warnIn(f,V)?`<span class="w1" title="이 흐름 안에 확인할 스텝이 있습니다">⚠</span>`:""}<span class="c">요청 ${leaves(f.steps)}개</span></div>
+ ${o?`<div class="list">${f.steps.map(s=>rowH(s,V)).join("")}</div><div class="adds"><button class="dash" data-a="add" data-i="${i}" data-k="http">+ HTTP 스텝</button><button class="dash" data-a="menu" data-i="${i}" aria-label="${esc(f.name)}에 다른 스텝 넣기" aria-expanded="${menu===i}">▾</button>${menu===i?`<div class="menu">${[["loop","반복(loop)"],["if","조건(if)"],["par","동시 실행(parallel)"]].map(([k,t])=>`<button data-a="add" data-i="${i}" data-k="${k}">+ ${t}</button>`).join("")}</div>`:""}</div>`:""}</div>`}).join("")}
+ <div class="adds" style="margin-top:10px"><button class="dash" data-a="addflow" ${full()?"disabled":""}>+ 흐름 추가</button></div>${full()?FULL:""}</div>`}
+function draw(){const c=SC[cur],V=vars(),x=mix();
+ $("tabs").innerHTML=SC.map((s,i)=>`<button aria-pressed="${i===cur}" data-a="tab" data-i="${i}">${s.t}</button>`).join("");$("about").innerHTML=`<b>${c.t.slice(2)}</b><ul>${c.a.map(t=>`<li>${t}</li>`).join("")}</ul>`;
+ $("vars").innerHTML=`<p class="vh">변수</p>`+[...V].map(([n,v])=>`<div class="var"><div class="t"><code>${n}</code><span class="tag${v.bad.length?" w":""}">${v.d?"":v.bad.length?"일부 흐름만":v.o||v.fl.size?"추출됨":"정의안됨"}</span></div><button class="use" ${v.us.length?`data-a="go" data-id="${(v.bad[0]||v.us[0]).s.id}"`:"disabled"}>${v.us.length+(n==="base"?1:0)?`${v.us.length+(n==="base"?1:0)}개 스텝에서 사용`:"미사용"}</button>${v.bad.length?`<p class="vw">${fnames(v)} 흐름에서만 값이 생깁니다. ${v.bad.map(b=>q(b.s.name)).join(", ")}에서 쓰고 있습니다.</p>`:""}</div>`).join("");
+ $("out").innerHTML=`<div class="setup"><p class="cap">준비 스텝 <span>— 본 스텝보다 먼저 실행</span></p><div class="row" style="cursor:default"><span class="h">⠿</span><span class="m POST">POST</span><span class="n"><b>로그인</b><small>{{base}}/login</small></span></div></div><p class="cap">본 스텝 — 반복 실행</p><div class="list" id="top">${S.map(s=>s.type==="mix"?mixH(s,V):rowH(s,V)).join("")}</div>
+ <div class="bar"><button class="p" data-a="top" data-k="http">+ HTTP 스텝</button><button data-a="top" data-k="loop">+ 반복(loop)</button><button data-a="top" data-k="if">+ 조건(if)</button><button data-a="top" data-k="par">+ 동시 실행(parallel)</button><button class="${x?"":"new"}" data-a="mk" ${x?"disabled":""}>+ 흐름 나누기(mix)</button></div>
+ <p class="foot">${x?"흐름 나누기는 시나리오에 하나만 둘 수 있습니다. 흐름을 더하려면 「+ 흐름 추가」를 누르세요.":"흐름 나누기는 사용자마다 다른 일을 하게 할 때 씁니다. 예: 목록만 보는 사용자와 구매까지 하는 사용자"}</p>`;
+ $("ins").innerHTML=insp(V);runH(c);
+ if(focusF!=null){const e=document.querySelector(`[data-fn="${focusF}"]`);if(e){e.focus();e.select()}focusF=null}}
+const full=()=>mix()&&mix().flows.length>=50,FULL=`<p class="foot">흐름은 50개까지 둘 수 있습니다.</p>`;
+function insp(V){if(!sel)return`<p class="empty">아웃라인에서 스텝을 선택하면 여기서 설정합니다.</p>`;const x=mix();
+ if(sel==="mix"&&x)return`<div class="ph"><h2>흐름 나누기</h2><button class="sb d" data-a="delmix">삭제</button></div><label class="f"><span>이름</span><input class="in" data-mn value="${esc(x.name)}"></label>
+ <p class="note">시나리오를 한 번 반복할 때마다 아래 흐름 중 하나만 실행합니다. 요청을 얼마나 보낼지는 실행 창에서 정하고, 정하지 않으면 흐름을 차례로 똑같이 실행합니다.</p>
+ <div class="f" style="margin-bottom:4px"><span>흐름 ${x.flows.length}개</span></div>${x.flows.map((f,i)=>`<div class="fl"><div class="fr"><i>${i+1}</i><input class="in" data-fn="${i}" aria-label="${i+1}번째 흐름 이름" value="${esc(f.name)}"><button class="sb" data-a="up" data-i="${i}" ${i?"":"disabled"} aria-label="${esc(f.name)} 위로">↑</button><button class="sb" data-a="dn" data-i="${i}" ${i<x.flows.length-1?"":"disabled"} aria-label="${esc(f.name)} 아래로">↓</button><button class="sb d" data-a="delflow" data-i="${i}" aria-label="${esc(f.name)} 지우기">지우기</button></div><p class="fs">${f.steps.map(s=>esc(s.name)).join(" → ")}</p><p class="er" data-er="${i}" hidden></p></div>`).join("")}<button class="dash" data-a="addflow" ${full()?"disabled":""}>+ 흐름 추가</button>${full()?FULL:""}`;
+ const r=find(sel);if(!r)return"";const{s,c}=r,b=badOf(V,s.id),direct=S.includes(s)||(x&&x.flows.some(f=>f.steps.includes(s)));
+ return`<div class="ph"><h2>${{http:"HTTP 스텝",loop:"반복",if:"조건",par:"동시 실행"}[s.type]}</h2><button class="sb d" data-a="del">삭제</button></div>
+ ${b.map(([n,v])=>`<div class="warn"><b>${n} 값이 없는 반복이 있습니다</b><p>${fnames(v)} 흐름에서만 뽑는 값입니다. 다른 흐름을 실행한 반복은 이 스텝에서 끝납니다. 동시 사용자(VU) 방식이면 그 사용자는 run이 끝날 때까지 멈춥니다.</p><p>고치는 방법: 이 스텝을 ${fnames(v)} 흐름으로 옮기거나, 모든 흐름에서 ${n} 값을 뽑으세요.</p></div>`).join("")}
+ ${x&&direct?`<div class="strip"><label>실행하는 곳 <select data-mv><option value="top" ${c==null?"selected":""}>모든 흐름 (흐름 나누기 밖)</option>${x.flows.map((f,i)=>`<option value="${i}" ${c===i?"selected":""}>${esc(f.name)}</option>`).join("")}</select></label>${s.type==="http"&&s.url?`<button data-a="only" ${full()?"disabled":""}>이 요청만 보내는 흐름 추가</button>${full()?FULL:""}`:""}</div>`:""}
+ <label class="f"><span>이름</span><input class="in" data-sn value="${esc(s.name)}"></label>${s.type==="http"?`<label class="f"><span>URL *</span><input class="in" data-su value="${esc(s.url)}" placeholder="https://api.example.com/login 또는 \${BASE_URL}/login"></label>`:""}${["헤더","본문","검증","값 추출"+(s.ex&&s.ex.length?" — "+s.ex.join(", "):"")].map(t=>s.type==="http"?`<div class="fake">▸ ${t}</div>`:"").join("")}`}
+function runH(c){const e=$("run"),x=mix();e.hidden=!c.run;if(!c.run||!x)return;const out=S.filter(s=>s!==x),n=x.flows.length,tot=1+leaves(out)*n+x.flows.reduce((a,f)=>a+leaves(f.steps),0),wr=[];walk(S,s=>{if(s.type==="http"&&s.m!=="GET")wr.push(s.name)},null);
+ const rr=(s,p)=>`<div class="rr"><span class="m ${s.m}">${s.m}</span>${p?'<span class="pz">준비</span>':""}<b>${esc(s.name)}</b><code>${esc(s.url)}</code><span class="s">200</span><em>${20+s.name.length*7}ms</em></div>`;
+ e.innerHTML=`<h2>미리 실행</h2><p class="note">흐름 ${n}개를 한 번씩 모두 실행합니다.${wr.length?` ${[...new Set(wr)].map(q).join("·")} 요청도 실제로 나갑니다.`:""}</p><button class="go" data-a="run">미리 실행</button><span>흐름 ${n}개 · 요청 ${tot}개</span>${ran?`<p class="rh">준비</p>${rr({m:"POST",name:"로그인",url:"{{base}}/login"},1)}${x.flows.map((f,i)=>{const at=S.indexOf(x);return`<p class="rh">흐름 ${i+1}/${n}: ${esc(f.name)}</p>${[...S.slice(0,at),...f.steps,...S.slice(at+1)].filter(s=>s.type==="http").map(s=>rr(s)).join("")}`}).join("")}`:""}`}
+
+const mkStep=k=>k==="http"?blank():C(k,{loop:"새 반복",if:"새 조건",par:"새 동시 실행"}[k],{loop:"× 1",if:"조건을 적으세요",par:"분기 1개"}[k],[blank()]);
+function put(st,to,at){ // 원래 자리에서 빼고 to("top" | 흐름 번호)에 넣는다. 빈 흐름은 함께 없앤다.
+ const x=mix(),src=find(st.id),dst=to==="top"?S:x.flows[to].steps,from=src.l;let i=at==null?dst.length:at;const oi=from.indexOf(st);from.splice(oi,1);if(from===dst&&oi<i)i--;
+ if(dst!==S&&from!==dst&&dst.length===1&&dst[0].blank){dst.pop();i=0}dst.splice(i,0,st);sel=st.id;
+ const e=x?x.flows.findIndex(f=>!f.steps.length):-1;if(e>=0){const nm=x.flows[e].name;x.flows.splice(e,1);fold.clear();if(!x.flows.length){S.splice(S.indexOf(x),1);say("흐름이 하나도 남지 않아 흐름 나누기를 없앴습니다")}else say(`${"「"+nm+"」"} 흐름은 스텝이 없어 함께 없앴습니다`)}}
+function ask(h,body,btns){$("dlg").innerHTML=`<h2>${h}</h2>${body}<div class="db">${btns.map(([t,k],i)=>`<button class="${k||""}" data-b="${i}">${t}</button>`).join("")}</div>`;$("dlg").showModal();$("dlg").onclick=e=>{const b=e.target.closest("[data-b]");if(b){$("dlg").close();const fn=btns[b.dataset.b][2];if(fn){fn();draw()}}}}
+const uniq=n=>{const u=new Set(mix().flows.map(f=>f.name));let r=n,i=2;while(u.has(r))r=n+" "+i++;return r};
+const A={tab:d=>load(+d.i),go:d=>{sel=d.id;const r=find(d.id);if(r&&r.c!=null)fold.delete(r.c)},foldall(){const x=mix();x.flows.every((_,i)=>fold.has(i))?fold.clear():x.flows.forEach((_,i)=>fold.add(i))},fold:d=>{fold.has(+d.i)?fold.delete(+d.i):fold.add(+d.i)},flow:d=>{sel="mix";focusF=+d.i},menu:d=>{menu=menu===+d.i?null:+d.i},
+ add:d=>{const s=mkStep(d.k);mix().flows[d.i].steps.push(s);sel=s.id;menu=null},top:d=>{const s=mkStep(d.k);S.push(s);sel=s.id},mk(){S.push(M(F("흐름 1",blank()),F("흐름 2",blank())));sel="mix"},
+ addflow(){const x=mix();x.flows.push(F(uniq("흐름 "+(x.flows.length+1)),blank()));sel="mix";focusF=x.flows.length-1},up:d=>{const f=mix().flows,i=+d.i;[f[i-1],f[i]]=[f[i],f[i-1]];fold.clear()},dn:d=>{const f=mix().flows,i=+d.i;[f[i+1],f[i]]=[f[i],f[i+1]];fold.clear()},
+ only(){const{s}=find(sel),x=mix(),n={...s,id:"s"+ ++seq,ex:[...s.ex]};x.flows.push(F(uniq(s.name+"만"),n));sel=n.id;say(`「${s.name}」만 보내는 흐름을 맨 아래에 만들었습니다`)},run(){ran=true},
+ del(){const{s,l}=find(sel),x=mix(),f=x&&x.flows.find(f=>f.steps===l),rm=()=>{l.splice(l.indexOf(s),1);sel=null};
+  if(f&&l.length===1){const go=()=>{x.flows.splice(x.flows.indexOf(f),1);if(!x.flows.length)S.splice(S.indexOf(x),1);sel=null;fold.clear()};if(s.blank){go();return}ask("스텝과 흐름 지우기",`<p>${q(s.name)}은(는) ${q(f.name)} 흐름에 하나뿐인 스텝입니다. 지우면 흐름도 함께 지워집니다.</p>`,[["취소"],["스텝과 흐름 지우기","d",go]])}else rm()},
+ delflow:d=>{const x=mix(),f=x.flows[d.i],last=x.flows.length===1,go=()=>{x.flows.splice(+d.i,1);fold.clear();if(!x.flows.length){S.splice(S.indexOf(x),1);sel=null}};if(f.steps.every(s=>s.blank)&&!last){go();return}ask("흐름 지우기",`<p>${q(f.name)} 흐름과 안에 든 스텝을 지웁니다.${last?" 마지막 흐름이라 흐름 나누기도 함께 지워집니다.":""}</p><ul>${f.steps.map(s=>`<li>${esc(s.name)}</li>`).join("")}</ul><p class="note">남기고 싶은 스텝은 먼저 다른 흐름으로 옮기세요.</p>`,[["취소"],["흐름 지우기","d",go]])},
+ delmix(){const x=mix(),n=x.flows.reduce((a,f)=>a+f.steps.length,0);ask("흐름 나누기 지우기",`<p>흐름 ${x.flows.length}개에 스텝 ${n}개가 들어 있습니다.</p><p class="note">스텝을 남기면 그 자리에 차례로 놓이고, 반복할 때마다 모두 실행됩니다.</p>`,[["취소"],["스텝은 남기기","k",()=>{S.splice(S.indexOf(x),1,...x.flows.flatMap(f=>f.steps).filter(s=>!s.blank));sel=null}],["스텝까지 모두 지우기","d",()=>{S.splice(S.indexOf(x),1);sel=null}]])}};
+document.addEventListener("click",e=>{const b=e.target.closest("[data-a]");if(b&&!b.disabled){A[b.dataset.a](b.dataset);if(b.dataset.a!=="menu")menu=null;draw();return}const r=e.target.closest("[data-row]");if(r){sel=r.dataset.row;menu=null;draw()}else if(menu!=null&&!e.target.closest(".menu")){menu=null;draw()}});
+document.addEventListener("keydown",e=>{if((e.key==="Enter"||e.key===" ")&&e.target.matches("[data-row]")){e.preventDefault();sel=e.target.dataset.row;draw()}if(e.key==="Escape"&&menu!=null){menu=null;draw()}});
+document.addEventListener("change",e=>{const t=e.target,d=t.dataset,x=mix();if("mv"in d){put(find(sel).s,t.value==="top"?"top":+t.value,t.value==="top"?S.indexOf(x)+1:null);draw()}
+ if("fn"in d){const i=+d.fn,v=t.value.trim(),er=document.querySelector(`[data-er="${i}"]`),dup=x.flows.findIndex((f,j)=>j!==i&&f.name===v),m=!v?"흐름 이름을 적어 주세요":dup>=0?`${dup+1}번째 흐름과 이름이 같습니다`:[...v].length>100?"이름은 100자까지입니다":"";if(m){er.textContent=m+` — 지금 이름은 「${x.flows[i].name}」 그대로입니다`;er.hidden=false}else{x.flows[i].name=v;setTimeout(draw,150)}}
+ if("mn"in d&&t.value.trim()){x.name=t.value;setTimeout(draw,150)}if("sn"in d&&t.value.trim()||"su"in d){const s=find(sel).s;s["sn"in d?"name":"url"]=t.value;delete s.blank;setTimeout(draw,150)}});
+// 끌어 옮기기
+const clr=()=>document.querySelectorAll(".above,.below,.over").forEach(e=>e.classList.remove("above","below","over"));
+document.addEventListener("dragstart",e=>{const r=e.target.closest("[data-row]");if(!r)return;drag=r.dataset.row;e.dataTransfer.setData("text/plain",drag);e.dataTransfer.effectAllowed="move";const f=find(drag),x=mix();
+ if(f.c!=null&&f.l.length===1&&f.l===x.flows[f.c].steps)setTimeout(()=>{const h=document.querySelector(`[data-flow="${f.c}"] .fh`);if(h)h.insertAdjacentHTML("afterend",`<div class="gone">이 스텝을 밖으로 빼면 이 흐름은 없어집니다</div>`)},0)});
+function target(e){const r=e.target.closest("#top [data-row],#top [data-flow],#top .mix");if(!r||!drag)return null;const x=mix(),half=el=>{const b=el.getBoundingClientRect();return e.clientY<b.top+b.height/2};
+ if(r.dataset.flow!=null)return drag==="mix"?null:{to:+r.dataset.flow,at:null,el:r,c:"over"};const id=r.dataset.row;
+ if(id&&id!=="mix"){const f=find(id);if(f.s.id===drag||(f.l!==S&&!(x&&x.flows.some(q=>q.steps===f.l)))||(drag==="mix"&&f.c!=null))return null;const u=half(r);return{to:f.c==null?"top":f.c,at:f.l.indexOf(f.s)+(u?0:1),el:r,c:u?"above":"below"}}
+ if(drag==="mix")return null;return{to:"top",at:S.indexOf(x)+(half(document.querySelector(".mix"))?0:1),el:document.querySelector(".mh"),c:""}}
+document.addEventListener("dragover",e=>{const t=target(e);clr();if(t){e.preventDefault();if(t.c)t.el.classList.add(t.c);const fl=t.el.closest("[data-flow]");if(fl)fl.classList.add("over")}});
+document.addEventListener("drop",e=>{const t=target(e);clr();if(t){e.preventDefault();put(find(drag).s,t.to,t.at)}drag=null;draw()});
+document.addEventListener("dragend",()=>{clr();drag=null;draw()});
+load(0);
+</script></body></html>
