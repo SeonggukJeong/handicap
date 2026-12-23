@@ -15,6 +15,15 @@ const STEP_LATENCY_TOGGLE = "스텝별로 보기";
 // 준비 스텝 칸의 단위 낱말(setup-share B). 컴포넌트는 SetupUnit만 넘긴다.
 const SETUP_UNIT_WORD: Record<SetupUnit, string> = { slot: "슬롯", vu: "VU" };
 
+/** 문장 속에 이름을 늘어놓을 때 — 셋까지 적고 나머지는 「외 n개」. */
+function quotedNames(names: ReadonlyArray<string>, separator: string): string {
+  const shown = names
+    .slice(0, 3)
+    .map((n) => `「${n}」`)
+    .join(separator);
+  return names.length > 3 ? `${shown} 외 ${names.length - 3}개` : shown;
+}
+
 /** 저장·실행 막기 이유 글 — 스텝 이름은 둘까지, 나머지는 「외 N개」. */
 function blockedWithNames(base: string, names: ReadonlyArray<string>): string {
   if (names.length === 0) return base;
@@ -992,6 +1001,10 @@ export const ko = {
     variableUsage: (n: number) => `${n}개 스텝에서 사용`,
     variableValueAria: (name: string) => `${name} 값`,
     variableExtracted: "추출됨",
+    variablePartial: "일부 흐름만",
+    variablePartialHint: (flows: ReadonlyArray<string>, steps: ReadonlyArray<string>) =>
+      `${quotedNames(flows, "·")} 흐름에서만 값이 생깁니다. ${quotedNames(steps, ", ")}에서 쓰고 있습니다.`,
+    flowNames: (names: ReadonlyArray<string>) => quotedNames(names, "·"),
     variableBranch: "분기",
     variableBranchInfoTitle: "분기 변수 — 다운스트림에서 {{분기명.변수}}로 참조됩니다",
     variableBranchShadowTitle: "이름 충돌 — 이름 바꾸기 불가",

@@ -1,5 +1,6 @@
 import {
   allSteps,
+  findMix,
   flattenHttpSteps,
   isParallelStep,
   setupSteps,
@@ -173,6 +174,97 @@ export function countFlowVarUsage(scenario: Scenario): Map<string, number> {
   const counts = new Map<string, number>();
   for (const [name, ids] of buildVarRefIndex(scenario)) counts.set(name, ids.length);
   return counts;
+}
+
+/** 일부 흐름에서만 값이 생기는 이름 1건. */
+export type PartialFlowVar = {
+  /** `ticket` 또는 `분기.변수`. */
+  name: string;
+  /** 값을 뽑는 흐름 이름, 문서순. */
+  flows: string[];
+  /** 값이 없을 수 있는 참조만, 문서순. `strict`는 요청(url·헤더·본문)에 쓰는 참조. */
+  refs: { stepId: string; strict: boolean }[];
+};
+
+/**
+ * 흐름 나누기의 일부 흐름만 뽑는 값과, 그 값이 없는 반복에서 닿는 참조.
+ * 선언·준비 스텝·흐름 밖 스텝이 값을 주면 빠진다. 준비 스텝의 참조와 추출 순서는 보지 않는다.
+ * 아무 흐름도 뽑지 않는 이름은 `undefinedVarRefs`가 맡는다. 참조 자리는 `buildVarRefIndex`와 같다.
+ */
+export function partialFlowVars(scenario: Scenario): PartialFlowVar[] {
+  const mix = findMix(scenario.steps);
+  if (!mix) return [];
+
+  const producedBy = (steps: Step[]): Set<string> => {
+    const sub: Scenario = { ...scenario, setup: undefined, steps };
+    return new Set([...flatExtractNames(sub), ...collectNamespacedProducers(sub)]);
+  };
+  const flows = mix.flows.map((f) => ({ name: f.name, produced: producedBy(f.steps) }));
+  // 모든 반복에 있는 값: 선언 + 흐름 나누기 밖(준비 스텝 포함)의 추출.
+  const everywhere = new Set([
+    ...Object.keys(scenario.variables),
+    ...setupSteps(scenario).flatMap((s) => s.extract.map((e) => e.var)),
+    ...producedBy(scenario.steps.filter((s) => s !== mix)),
+  ]);
+
+  const found = new Map<string, PartialFlowVar>();
+  for (const f of flows) {
+    for (const name of f.produced) {
+      if (everywhere.has(name)) continue;
+      const hit = found.get(name);
+      if (!hit) found.set(name, { name, flows: [f.name], refs: [] });
+      else if (!hit.flows.includes(f.name)) hit.flows.push(f.name);
+    }
+  }
+
+  const record = (
+    stepId: string,
+    strict: Set<string>,
+    lenient: Set<string>,
+    has: ReadonlySet<string>,
+  ): void => {
+    for (const name of new Set([...strict, ...lenient])) {
+      if (has.has(name)) continue;
+      found.get(name)?.refs.push({ stepId, strict: strict.has(name) });
+    }
+  };
+  const NONE: Set<string> = new Set();
+  // `has` = 이 자리에 오는 반복이면 반드시 지나는 흐름·분기가 뽑는 이름.
+  const walk = (steps: ReadonlyArray<Step>, has: ReadonlySet<string>): void => {
+    for (const s of steps) {
+      if (s.type === "http") {
+        const strict = new Set<string>();
+        collectRequestRefs(s, strict);
+        const lenient = new Set<string>();
+        collectBodyCheckRefs(s, lenient);
+        record(s.id, strict, lenient, has);
+      } else if (s.type === "loop") {
+        walk(s.do, has);
+        if (s.while) {
+          const refs = new Set<string>();
+          collectCondRefs(s.while, refs);
+          record(s.id, NONE, refs, has);
+        }
+      } else if (s.type === "parallel") {
+        for (const b of s.branches)
+          walk(b.steps, new Set([...has, ...collectSubtreeExtractNames(b.steps)]));
+      } else if (s.type === "mix") {
+        s.flows.forEach((f, i) => walk(f.steps, flows[i].produced));
+      } else {
+        const refs = new Set<string>();
+        collectCondRefs(s.cond, refs);
+        for (const e of s.elif) collectCondRefs(e.cond, refs);
+        record(s.id, NONE, refs, has);
+        walk(s.then, has);
+        for (const e of s.elif) walk(e.then, has);
+        walk(s.else, has);
+      }
+    }
+  };
+  walk(scenario.steps, NONE);
+
+  // 반복마다 흐름 하나를 실행하므로, 모든 흐름이 뽑으면 없는 반복이 없다.
+  return [...found.values()].filter((v) => v.refs.length > 0 && v.flows.length < flows.length);
 }
 
 /** 선언 키 ∪ 모든 http 스텝(분기 포함)의 extract var bare 이름 (R2). */

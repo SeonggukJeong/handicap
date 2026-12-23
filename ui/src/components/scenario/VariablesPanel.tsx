@@ -16,8 +16,8 @@ import {
   type GenSpec,
   type PickArraySpec,
 } from "../../scenario/genVars";
-import { jsonCastVarNames } from "../../scenario/scanVars";
-import { allSteps } from "../../scenario/model";
+import { jsonCastVarNames, partialFlowVars } from "../../scenario/scanVars";
+import { allSteps, findStepById } from "../../scenario/model";
 import { GenSampleLine, GenVarEditor } from "./GenVarEditor";
 import { DeleteVariableDialog } from "./DeleteVariableDialog";
 import { PickArrayDialog } from "./PickArrayDialog";
@@ -125,6 +125,25 @@ export function VariablesPanel({ onJumpToStep }: { onJumpToStep?: (id: string) =
 
   const rows = useMemo<VarRow[]>(() => sortVarRows(buildVarRows(model)), [model]);
   const jsonCastNames = useMemo(() => (model ? jsonCastVarNames(model) : EMPTY_NAMES), [model]);
+
+  // 이름 → 안내 글. 일부 흐름에만 있는 값의 행에만 붙는다.
+  const partialHints = useMemo(() => {
+    const out = new Map<string, string>();
+    if (!model) return out;
+    for (const v of partialFlowVars(model)) {
+      const stepNames = v.refs.flatMap((r) => findStepById(model.steps, r.stepId)?.name ?? []);
+      out.set(v.name, ko.editor.variablePartialHint(v.flows, [...new Set(stepNames)]));
+    }
+    return out;
+  }, [model]);
+  const partialHint = (name: string) => {
+    const text = partialHints.get(name);
+    return text === undefined ? null : (
+      <p className="-mt-px w-full break-keep text-xs text-amber-800 [overflow-wrap:anywhere]">
+        {text}
+      </p>
+    );
+  };
 
   useEffect(() => {
     if (pickDialog !== null || focusPickEditRef.current === null) return;
@@ -393,10 +412,17 @@ export function VariablesPanel({ onJumpToStep }: { onJumpToStep?: (id: string) =
             return (
               <li key={`f:${row.name}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 {nameCell(row.name)}
-                <span className="shrink-0 text-xs text-slate-400">
-                  {ko.editor.variableExtracted}
-                </span>
+                {partialHints.has(row.name) ? (
+                  <span className="ml-auto shrink-0 rounded bg-amber-50 px-1.5 py-px text-xs text-amber-700">
+                    {ko.editor.variablePartial}
+                  </span>
+                ) : (
+                  <span className="shrink-0 text-xs text-slate-400">
+                    {ko.editor.variableExtracted}
+                  </span>
+                )}
                 {usageCell(`f:${row.name}`, row.name, row.refIds)}
+                {partialHint(row.name)}
               </li>
             );
           }
@@ -465,6 +491,7 @@ export function VariablesPanel({ onJumpToStep }: { onJumpToStep?: (id: string) =
                   {ko.editor.variableBranch}
                 </span>
                 {usageCell(`p:${row.display}`, row.display, row.refIds)}
+                {partialHint(row.display)}
               </li>
             );
           }
