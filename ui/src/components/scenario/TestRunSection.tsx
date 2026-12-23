@@ -76,8 +76,11 @@ export function TestRunSection({ yamlText }: { yamlText: string }) {
   // 행마다 도는 요청 수 = 본 스텝만. 준비 요청은 한 번뿐이라 setupCount로 따로 센다.
   const leafCount = flowRun ? flowRun.min : testRunLeafCount(bodySteps);
   // 데이터셋을 차례로 돌면 개수는 행 하나치이고, 상한 안내는 데이터셋 칸이 행 수를 곱해 낸다.
-  const perRow = dsState?.kind === "ready" && dsState.config.mode === "sequential";
+  const dsMode = dsState?.kind === "ready" ? dsState.config.mode : dsState?.mode;
+  const perRow = dsMode === "sequential";
   const flowRequests = flowRun ? flowRun.min + (perRow ? 0 : setupCount) : 0;
+  // 1 이상의 정수가 아닌 상한은 서버가 실행을 거절한다 — 흐름이 잘리는 일이 없다.
+  const capValid = Number.isInteger(maxRequests) && maxRequests >= 1;
   const isPending = testRun.isPending || testRunSeq.isPending;
   const dsIncomplete = dsState?.kind === "incomplete";
   // 고칠 곳이 있는 본문 검사 초안은 버퍼에 없다 — 그대로 돌리면 그 검사가 조용히 빠진다(US5).
@@ -217,7 +220,7 @@ export function TestRunSection({ yamlText }: { yamlText: string }) {
             <span className="text-xs text-amber-700">{dsState.reason}</span>
           )}
         </div>
-        {flowRun && !perRow && flowRequests > maxRequests && (
+        {flowRun && !perRow && capValid && flowRequests > maxRequests && (
           <p className="text-xs text-amber-700 [word-break:keep-all]">{ko.editor.flowRunOverCap}</p>
         )}
         {(testRun.error ?? testRunSeq.error) && (

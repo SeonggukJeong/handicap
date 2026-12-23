@@ -84,7 +84,7 @@ function collectBodyCheckRefs(step: HttpStep, out: Set<string>): void {
 }
 
 /** http 스텝 한 개가 렌더하는 모든 자리의 `{{var}}` 참조 — url·헤더·본문 + 본문 검사 값.
- *  엔진 `request_flow_refs`(executor.rs)와 같은 자리; 새 렌더 자리는 여기에만 더한다. */
+ *  엔진 `request_flow_refs`(executor.rs)와 같은 자리; 새 렌더 자리는 위의 두 함수 중 하나에 더한다. */
 export function collectHttpStepRefs(step: HttpStep, out: Set<string>): void {
   collectRequestRefs(step, out);
   collectBodyCheckRefs(step, out);
@@ -115,52 +115,68 @@ function collectCondRefs(c: Condition, out: Set<string>): void {
   if (c.right !== undefined) collectFromString(c.right, out);
 }
 
+/** 스텝 하나의 `{{var}}` 참조. */
+type StepRefs = {
+  stepId: string;
+  /** 요청(url·헤더·본문)에 쓰는 이름. */
+  strict: Set<string>;
+  /** 조건·본문 검사에 쓰는 이름. */
+  lenient: Set<string>;
+  /** 이 자리를 둘러싼 흐름·분기의 스텝들 — 이 자리에 오는 반복이면 거기서 뽑는 값이 있다. */
+  scopes: ReadonlyArray<ReadonlyArray<Step>>;
+};
+
+/** 참조가 놓일 수 있는 스텝(http·if·조건 반복)을 문서순으로 하나씩 `visit`에 준다. */
+function visitStepRefs(
+  steps: ReadonlyArray<Step>,
+  visit: (refs: StepRefs) => void,
+  scopes: StepRefs["scopes"] = [],
+): void {
+  for (const s of steps) {
+    const strict = new Set<string>();
+    const lenient = new Set<string>();
+    const refs = { stepId: s.id, strict, lenient, scopes };
+    if (s.type === "http") {
+      collectRequestRefs(s, strict);
+      collectBodyCheckRefs(s, lenient);
+      visit(refs);
+    } else if (s.type === "loop") {
+      visitStepRefs(s.do, visit, scopes);
+      // 조건 반복: 본문을 먼저 훑은 뒤 `while` 조건의 `{{…}}`를 이 loop 스텝의 참조로 센다.
+      if (s.while) {
+        collectCondRefs(s.while, lenient);
+        visit(refs);
+      }
+    } else if (s.type === "parallel") {
+      for (const b of s.branches) visitStepRefs(b.steps, visit, [...scopes, b.steps]);
+    } else if (s.type === "mix") {
+      for (const f of s.flows) visitStepRefs(f.steps, visit, [...scopes, f.steps]);
+    } else {
+      collectCondRefs(s.cond, lenient);
+      for (const e of s.elif) collectCondRefs(e.cond, lenient);
+      visit(refs);
+      visitStepRefs(s.then, visit, scopes);
+      for (const e of s.elif) visitStepRefs(e.then, visit, scopes);
+      visitStepRefs(s.else, visit, scopes);
+    }
+  }
+}
+
 /**
  * refName → 그 ref를 참조하는 STEP들의 문서순 stepId 배열. 표면 = 각 http 스텝의
- * url/header/body PLUS if/elif 조건 오퍼랜드(scanFlowVars가 건너뛰는). loop `do`,
- * if `then`/`elif[].then`/`else`, parallel `branches[].steps`, mix `flows[].steps`를 재귀한다. 한 스텝에서
+ * url/header/body·본문 검사 값 PLUS if/elif·while 조건 오퍼랜드(scanFlowVars가 건너뛰는). 한 스텝에서
  * 같은 ref를 여러 번 써도 그 스텝은 1회만 기록(Set). refName은 splitFlowToken.base로
  * 정규화되고 bare `{{x}}`→`x`, namespaced `{{b.v}}`→`b.v`로 등장 형태대로 키된다.
  */
 export function buildVarRefIndex(scenario: Scenario): Map<string, string[]> {
   const index = new Map<string, string[]>();
-  const record = (stepId: string, refs: Set<string>): void => {
-    for (const name of refs) {
+  visitStepRefs(allSteps(scenario), ({ stepId, strict, lenient }) => {
+    for (const name of new Set([...strict, ...lenient])) {
       const arr = index.get(name);
       if (arr) arr.push(stepId);
       else index.set(name, [stepId]);
     }
-  };
-  const walk = (steps: ReadonlyArray<Step>): void => {
-    for (const s of steps) {
-      if (s.type === "http") {
-        const refs = new Set<string>();
-        collectHttpStepRefs(s, refs);
-        record(s.id, refs);
-      } else if (s.type === "loop") {
-        walk(s.do);
-        // 조건 반복: 본문을 먼저 훑은 뒤 `while` 조건의 `{{…}}`를 이 loop 스텝의 참조로 센다.
-        if (s.while) {
-          const refs = new Set<string>();
-          collectCondRefs(s.while, refs);
-          record(s.id, refs);
-        }
-      } else if (s.type === "parallel") {
-        for (const b of s.branches) walk(b.steps);
-      } else if (s.type === "mix") {
-        for (const f of s.flows) walk(f.steps);
-      } else {
-        const refs = new Set<string>();
-        collectCondRefs(s.cond, refs);
-        for (const e of s.elif) collectCondRefs(e.cond, refs);
-        record(s.id, refs);
-        walk(s.then);
-        for (const e of s.elif) walk(e.then);
-        walk(s.else);
-      }
-    }
-  };
-  walk(allSteps(scenario));
+  });
   return index;
 }
 
@@ -195,11 +211,16 @@ export function partialFlowVars(scenario: Scenario): PartialFlowVar[] {
   const mix = findMix(scenario.steps);
   if (!mix) return [];
 
-  const producedBy = (steps: Step[]): Set<string> => {
-    const sub: Scenario = { ...scenario, setup: undefined, steps };
-    return new Set([...flatExtractNames(sub), ...collectNamespacedProducers(sub)]);
+  const cache = new Map<ReadonlyArray<Step>, ReadonlySet<string>>();
+  const producedBy = (steps: ReadonlyArray<Step>): ReadonlySet<string> => {
+    let names = cache.get(steps);
+    if (names === undefined) {
+      const sub: Scenario = { ...scenario, setup: undefined, steps: [...steps] };
+      names = new Set([...flatExtractNames(sub), ...collectNamespacedProducers(sub)]);
+      cache.set(steps, names);
+    }
+    return names;
   };
-  const flows = mix.flows.map((f) => ({ name: f.name, produced: producedBy(f.steps) }));
   // 모든 반복에 있는 값: 선언 + 흐름 나누기 밖(준비 스텝 포함)의 추출.
   const everywhere = new Set([
     ...Object.keys(scenario.variables),
@@ -208,63 +229,24 @@ export function partialFlowVars(scenario: Scenario): PartialFlowVar[] {
   ]);
 
   const found = new Map<string, PartialFlowVar>();
-  for (const f of flows) {
-    for (const name of f.produced) {
+  for (const f of mix.flows) {
+    for (const name of producedBy(f.steps)) {
       if (everywhere.has(name)) continue;
       const hit = found.get(name);
-      if (!hit) found.set(name, { name, flows: [f.name], refs: [] });
-      else if (!hit.flows.includes(f.name)) hit.flows.push(f.name);
+      if (hit) hit.flows.push(f.name);
+      else found.set(name, { name, flows: [f.name], refs: [] });
     }
   }
 
-  const record = (
-    stepId: string,
-    strict: Set<string>,
-    lenient: Set<string>,
-    has: ReadonlySet<string>,
-  ): void => {
+  visitStepRefs(scenario.steps, ({ stepId, strict, lenient, scopes }) => {
     for (const name of new Set([...strict, ...lenient])) {
-      if (has.has(name)) continue;
+      if (scopes.some((steps) => producedBy(steps).has(name))) continue;
       found.get(name)?.refs.push({ stepId, strict: strict.has(name) });
     }
-  };
-  const NONE: Set<string> = new Set();
-  // `has` = 이 자리에 오는 반복이면 반드시 지나는 흐름·분기가 뽑는 이름.
-  const walk = (steps: ReadonlyArray<Step>, has: ReadonlySet<string>): void => {
-    for (const s of steps) {
-      if (s.type === "http") {
-        const strict = new Set<string>();
-        collectRequestRefs(s, strict);
-        const lenient = new Set<string>();
-        collectBodyCheckRefs(s, lenient);
-        record(s.id, strict, lenient, has);
-      } else if (s.type === "loop") {
-        walk(s.do, has);
-        if (s.while) {
-          const refs = new Set<string>();
-          collectCondRefs(s.while, refs);
-          record(s.id, NONE, refs, has);
-        }
-      } else if (s.type === "parallel") {
-        for (const b of s.branches)
-          walk(b.steps, new Set([...has, ...collectSubtreeExtractNames(b.steps)]));
-      } else if (s.type === "mix") {
-        s.flows.forEach((f, i) => walk(f.steps, flows[i].produced));
-      } else {
-        const refs = new Set<string>();
-        collectCondRefs(s.cond, refs);
-        for (const e of s.elif) collectCondRefs(e.cond, refs);
-        record(s.id, NONE, refs, has);
-        walk(s.then, has);
-        for (const e of s.elif) walk(e.then, has);
-        walk(s.else, has);
-      }
-    }
-  };
-  walk(scenario.steps, NONE);
+  });
 
   // 반복마다 흐름 하나를 실행하므로, 모든 흐름이 뽑으면 없는 반복이 없다.
-  return [...found.values()].filter((v) => v.refs.length > 0 && v.flows.length < flows.length);
+  return [...found.values()].filter((v) => v.refs.length > 0 && v.flows.length < mix.flows.length);
 }
 
 /** 선언 키 ∪ 모든 http 스텝(분기 포함)의 extract var bare 이름 (R2). */

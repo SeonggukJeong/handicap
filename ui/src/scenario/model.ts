@@ -641,12 +641,9 @@ export function iterationLeafAverage(steps: ReadonlyArray<Step>): number {
   return outside + flattenHttpSteps([mix]).length / mix.flows.length;
 }
 
-/** 미리 실행 1회의 http 스텝 수. 흐름마다 앞 스텝 → 흐름 → 뒤 스텝을 한 번씩 돈다. */
+/** 흐름 나누기가 없는 시나리오의 미리 실행 1회 http 스텝 수. 있으면 `testRunRequestRange`가 센다. */
 export function testRunLeafCount(steps: ReadonlyArray<Step>): number {
-  const mix = findMix(steps);
-  if (mix === null) return flattenHttpSteps(steps).length;
-  const outside = flattenHttpSteps(steps.filter((s) => s !== mix)).length;
-  return outside * mix.flows.length + flattenHttpSteps([mix]).length;
+  return flattenHttpSteps(steps).length;
 }
 
 /** True when the scenario applies any think time — root default or any (nested)

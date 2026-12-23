@@ -615,9 +615,8 @@ describe("흐름 나누기 — 미리 실행은 흐름마다 한 번이라 더�
     leaf("post"),
   ];
 
-  it("iterationLeafAverage는 앞뒤 + 흐름 평균, testRunLeafCount는 앞뒤 × n + 흐름 합", () => {
+  it("iterationLeafAverage는 앞뒤 + 흐름 평균", () => {
     expect(iterationLeafAverage(mixed)).toBe(4);
-    expect(testRunLeafCount(mixed)).toBe(8);
   });
 
   it("mix가 없으면 둘 다 http 스텝 수", () => {

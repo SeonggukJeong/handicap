@@ -648,6 +648,58 @@ describe("buildVarRefIndex (R3/R10)", () => {
     expect(buildVarRefIndex(s).get("id")).toEqual(["01HX0000000000000000000001"]);
     expect(countFlowVarUsage(s).get("id")).toBe(1);
   });
+  it("컨테이너마다 문서순: loop는 본문 다음에 조건, if는 조건 다음에 가지", () => {
+    const id = (n: number) => `01HX00000000000000000000${n}`;
+    const use = (n: number) => ({
+      id: id(n),
+      name: `s${n}`,
+      type: "http",
+      request: { method: "GET", url: "/{{v}}" },
+    });
+    const cond = { left: "{{v}}", op: "exists" };
+    const r = parseScenarioDoc(
+      JSON.stringify({
+        version: 1,
+        name: "t",
+        setup: { steps: [use(10)] },
+        steps: [
+          { id: id(11), name: "l", type: "loop", repeat: 2, while: cond, do: [use(12)] },
+          {
+            id: id(13),
+            name: "i",
+            type: "if",
+            cond,
+            then: [use(14)],
+            elif: [{ cond, then: [use(15)] }],
+            else: [use(16)],
+          },
+          {
+            id: id(17),
+            name: "m",
+            type: "mix",
+            flows: [
+              { name: "a", steps: [use(18)] },
+              {
+                name: "b",
+                steps: [
+                  {
+                    id: id(19),
+                    name: "p",
+                    type: "parallel",
+                    branches: [{ name: "x", steps: [use(20)] }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    if ("error" in r) throw new Error(r.error);
+    expect(buildVarRefIndex(r.model).get("v")).toEqual(
+      [10, 12, 11, 13, 14, 15, 16, 18, 20].map(id),
+    );
+  });
 });
 
 // 로컬 헬퍼(기존 테스트에 parseScenarioDoc→model 뽑는 헬퍼가 이미 있으면 그걸 쓸 것).

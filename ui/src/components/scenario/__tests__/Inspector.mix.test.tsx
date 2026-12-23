@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stringify } from "yaml";
 import { ko } from "../../../i18n/ko";
 import { findMix, type Step } from "../../../scenario/model";
@@ -779,6 +779,45 @@ describe("실행하는 곳", () => {
     expect(st().selectedStepId).toBe(flows()[3].steps[0].id);
     expect(st().selectedStepId).not.toBe(id(5));
     expect(place()).toHaveValue("3");
+  });
+
+  describe("만들거나 옮긴 스텝의 아웃라인 줄이 보이게 스크롤한다", () => {
+    const proto = Element.prototype as { scrollIntoView?: unknown };
+    const before = proto.scrollIntoView;
+    let scrolled: [string | null, unknown][] = [];
+    beforeEach(() => {
+      scrolled = [];
+      proto.scrollIntoView = function (this: Element, opts: unknown) {
+        scrolled.push([this.getAttribute("data-step-id"), opts]);
+      };
+    });
+    afterEach(() => {
+      proto.scrollIntoView = before;
+    });
+    const NEAREST = { block: "nearest" };
+
+    it.each(MODES)("%s: 이 요청만 보내는 흐름 추가", async (_mode, toggle) => {
+      const user = await start(RACE, toggle, "구매하기");
+      await user.click(button(ONLY));
+      expect(scrolled).toEqual([[flows()[3].steps[0].id, NEAREST]]);
+      expect(button(ONLY)).toHaveFocus();
+    });
+
+    it("실행하는 곳을 접힌 흐름으로 바꾸면 그 흐름을 펴고 줄을 보인다", async () => {
+      const user = await start(RACE, null, "오늘 경주 확인");
+      await user.click(button("구매 접기"));
+      await user.selectOptions(place(), "구매");
+      expect(screen.getByRole("option", { name: "스텝: 오늘 경주 확인" })).toBeInTheDocument();
+      expect(scrolled).toEqual([[id(1), NEAREST]]);
+      expect(place()).toHaveFocus();
+    });
+
+    it("실행하는 곳을 모든 흐름으로 바꿔도 같다", async () => {
+      const user = await start(RACE, null, "구매하기");
+      await user.selectOptions(place(), "모든 흐름 (흐름 나누기 밖)");
+      expect(scrolled).toEqual([[id(5), NEAREST]]);
+      expect(place()).toHaveFocus();
+    });
   });
 
   it("URL이 비었거나 http가 아니면 그 단추가 없다", () => {

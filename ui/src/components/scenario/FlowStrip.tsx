@@ -3,6 +3,7 @@ import { ko } from "../../i18n/ko";
 import { findMix, flowIndexOf, isTopPlace, MAX_FLOWS, type Step } from "../../scenario/model";
 import { partialFlowVars } from "../../scenario/scanVars";
 import { useScenarioEditor } from "../../scenario/store";
+import { jumpToStep } from "./outlineRow";
 
 const FOCUS =
   "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent-500 disabled:cursor-not-allowed disabled:opacity-45";
@@ -14,7 +15,6 @@ export function FlowStrip({ step }: { step: Step }) {
   const locked = useScenarioEditor((s) => s.yamlError !== null);
   const reparentStep = useScenarioEditor((s) => s.reparentStep);
   const addOnlyFlow = useScenarioEditor((s) => s.addOnlyFlow);
-  const select = useScenarioEditor((s) => s.select);
   const requestFlowFocus = useScenarioEditor((s) => s.requestFlowFocus);
   const selectId = useId();
   const partial = useMemo(() => (model ? partialFlowVars(model) : []), [model]);
@@ -33,6 +33,7 @@ export function FlowStrip({ step }: { step: Step }) {
   const moveTo = (value: string) => {
     if (value === "top") {
       reparentStep(step.id, { parentId: null, band: "top", index: model.steps.indexOf(mix) + 1 });
+      jumpToStep(step.id);
       const after = useScenarioEditor.getState().model;
       // 마지막 흐름이 없어지면 이 띠도 사라진다.
       if (after !== null && findMix(after.steps) === null) requestFlowFocus({ kind: "stepName" });
@@ -41,6 +42,7 @@ export function FlowStrip({ step }: { step: Step }) {
     const i = Number(value);
     const index = mix.flows[i].steps.length;
     reparentStep(step.id, { parentId: mix.id, band: `flow_${i}`, index });
+    jumpToStep(step.id);
   };
 
   return (
@@ -90,7 +92,7 @@ export function FlowStrip({ step }: { step: Step }) {
                 className={`rounded-md border border-accent-300 bg-white px-2.5 py-1 text-accent-800 ${FOCUS}`}
                 onClick={() => {
                   const id = addOnlyFlow(step.id);
-                  if (id !== null) select(id);
+                  if (id !== null) jumpToStep(id);
                 }}
               >
                 {ko.editor.onlyFlowAdd}

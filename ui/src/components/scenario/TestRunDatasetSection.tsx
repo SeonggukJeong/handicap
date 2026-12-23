@@ -10,7 +10,7 @@ import { ko } from "../../i18n/ko";
 
 export type DatasetDraftState =
   | { kind: "ready"; config: TestRunDatasetConfig; requestedRows: number }
-  | { kind: "incomplete"; reason: string };
+  | { kind: "incomplete"; mode: TestRunDatasetMode; reason: string };
 
 interface SelectedDataset {
   id: string;
@@ -66,7 +66,7 @@ export function TestRunDatasetSection({
         ? mappingRows.map((r) => ({ kind: "column" as const, var: r.var, column: r.column }))
         : undefined;
     if (mode === "single_row") {
-      if (rowIndex == null) return { kind: "incomplete", reason: ko.editor.dsIncompleteRow };
+      if (rowIndex == null) return { kind: "incomplete", mode, reason: ko.editor.dsIncompleteRow };
       return {
         kind: "ready",
         requestedRows: 1,
@@ -85,7 +85,7 @@ export function TestRunDatasetSection({
       startN < 0 ||
       (limitN != null && (!Number.isFinite(limitN) || limitN < 1))
     ) {
-      return { kind: "incomplete", reason: ko.editor.dsIncompleteSeq };
+      return { kind: "incomplete", mode, reason: ko.editor.dsIncompleteSeq };
     }
     const remaining = Math.max(rowCount - startN, 0);
     return {

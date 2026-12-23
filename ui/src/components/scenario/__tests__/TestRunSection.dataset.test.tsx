@@ -648,6 +648,34 @@ describe("TestRunSection 데이터셋 섹션 (R11/R14/R15)", () => {
     ).toBeInTheDocument();
   });
 
+  it("흐름 나누기: 시작 행을 잘못 적은 동안에도 행마다 나가는 수로 적는다", async () => {
+    const user = userEvent.setup();
+    const yaml = `version: 1
+name: s
+setup:
+  steps:
+    - { id: "${STEP_A}", name: 준비, type: http, request: { method: GET, url: http://x/a } }
+steps:
+  - id: "01HX0000000000000000000009"
+    name: 하는 일
+    type: mix
+    flows:
+      - name: 조회
+        steps:
+          - { id: "${STEP_B}", name: 조회, type: http, request: { method: GET, url: http://x/b } }
+`;
+    renderSection(yaml);
+    await openDatasetSection(user);
+    await selectDataset(user);
+    // 한 행만 고르는 방식은 행을 고르기 전에도 준비까지 센다.
+    expect(screen.getByText("흐름 1개 · 요청 2개")).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: ko.editor.dsModeSeq }));
+    expect(screen.getByText("행마다 흐름 1개 · 요청 1개")).toBeInTheDocument();
+    await user.type(screen.getByLabelText(ko.editor.dsStartRowLabel), "0");
+    expect(screen.getByText(ko.editor.dsIncompleteSeq)).toBeInTheDocument();
+    expect(screen.getByText("행마다 흐름 1개 · 요청 1개")).toBeInTheDocument();
+  });
+
   // 순차 경로의 검증 기록 회귀 가드(T4 리뷰 fold). 기존 trust 테스트 3건은 단발
   // mutate만 태우므로 sequential onSuccess의 markVerified가 사라져도 못 잡는다.
   it("T6: sequential 성공(ok·!truncated) → 검증 기록 = verified (T4 리뷰 fold)", async () => {

@@ -26,8 +26,8 @@ export function Modal({
   size?: "sm" | "md";
   /** false면 Escape·바깥 클릭·✕로 닫히지 않는다(✕는 비활성). 처리 중인 창에 쓴다. */
   dismissible?: boolean;
-  /** 닫을 때 초점을 돌려줄 요소. null이거나 없으면 열기 직전 초점 요소로. */
-  restoreFocusTo?: () => HTMLElement | null;
+  /** 닫을 때 초점을 돌려줄 요소. null이거나 없으면 열기 직전 초점 요소(`opener`)로. */
+  restoreFocusTo?: (opener: HTMLElement | null) => HTMLElement | null;
   children: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -60,7 +60,7 @@ export function Modal({
       }
       if (e.key === "Tab" && panel) {
         const focusable = panel.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])',
+          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
         );
         if (focusable.length === 0) return;
         const first = focusable[0];
@@ -81,7 +81,7 @@ export function Modal({
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
       openModals.splice(openModals.indexOf(self), 1);
-      const target = restoreFocusToRef.current?.() ?? previouslyFocused;
+      const target = restoreFocusToRef.current?.(previouslyFocused) ?? previouslyFocused;
       target?.focus?.();
     };
   }, [open]);

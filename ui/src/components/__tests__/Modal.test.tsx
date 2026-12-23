@@ -171,6 +171,25 @@ describe("Modal 위에 Modal", () => {
     expect(inner.getByRole("button", { name: "닫기" })).toHaveFocus();
   });
 
+  it.each([
+    ["textarea", <textarea key="x" disabled />],
+    ["input", <input key="x" disabled />],
+    ["select", <select key="x" disabled />],
+  ])("마지막 칸이 비활성 %s이면 Shift+Tab은 그 앞의 칸으로 간다", async (_tag, field) => {
+    const user = userEvent.setup();
+    render(
+      <Modal open title="t" onClose={() => {}}>
+        <button type="button">끝</button>
+        {field}
+      </Modal>,
+    );
+    screen.getByRole("button", { name: "닫기" }).focus();
+    await user.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "끝" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "닫기" })).toHaveFocus();
+  });
+
   it("아래 창이 먼저 닫혀도 위 창은 Esc로 닫힌다", async () => {
     const user = userEvent.setup();
     const onA = vi.fn();
@@ -254,6 +273,34 @@ describe("Modal restoreFocusTo·size md", () => {
     await user.click(trigger);
     await user.keyboard("{Escape}");
     expect(trigger).toHaveFocus();
+  });
+
+  it("restoreFocusTo는 창을 연 요소를 받는다", async () => {
+    const user = userEvent.setup();
+    const restoreFocusTo = vi.fn(() => null);
+    function H() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            open
+          </button>
+          <Modal
+            open={open}
+            onClose={() => setOpen(false)}
+            title="t"
+            restoreFocusTo={restoreFocusTo}
+          >
+            <p>c</p>
+          </Modal>
+        </>
+      );
+    }
+    render(<H />);
+    const trigger = screen.getByRole("button", { name: "open" });
+    await user.click(trigger);
+    await user.keyboard("{Escape}");
+    expect(restoreFocusTo).toHaveBeenCalledWith(trigger);
   });
 
   it("size md는 max-w-xl", async () => {

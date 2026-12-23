@@ -93,6 +93,48 @@ describe("흐름 이름 칸으로 초점 옮기기", () => {
     },
   );
 
+  it.each([ko.editor.wideToggleAria, ko.editor.varsWideToggleAria])(
+    "%s: 누른 흐름 이름이 사라졌으면 고른 스텝의 아웃라인 줄로 초점이 간다",
+    async (toggle) => {
+      const user = userEvent.setup();
+      render(<EditorShell initialYaml={YAML} />);
+      await user.click(button(toggle));
+      await user.click(button("구매"));
+      await user.click(button("목록 보기 지우기"));
+      await user.click(button(ko.editor.flowDeleteTitle));
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("option", { name: "스텝: 하는 일" })).toHaveFocus();
+    },
+  );
+
+  it("고른 스텝도 없으면 추가 줄의 + HTTP 스텝으로 간다", async () => {
+    const user = userEvent.setup();
+    render(<EditorShell initialYaml={YAML} />);
+    await user.click(button(ko.editor.wideToggleAria));
+    await user.click(button("구매"));
+    // 누른 단추와 고른 스텝이 함께 없어지고 흐름 나누기는 남는 편집(YAML 창과 같은 길).
+    act(() => {
+      st().setPendingYamlText(YAML.replace(MIX, id(91)).replace(/ {6}- name: 구매\n[\s\S]*$/, ""));
+      st().commitPendingYaml();
+    });
+    expect(findMix(st().model!.steps)!.flows).toHaveLength(1);
+    expect(st().selectedStepId).toBeNull();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.activeElement).toHaveAttribute("data-add-http");
+  });
+
+  it("흐름 나누기가 없으면 연 줄이 사라져도 초점을 옮기지 않는다", async () => {
+    const user = userEvent.setup();
+    const plain = stringify({ version: 1, name: "t", steps: [http(1, "하나"), http(2, "둘")] });
+    render(<EditorShell initialYaml={plain} />);
+    await user.click(button(ko.editor.wideToggleAria));
+    await user.click(screen.getByRole("option", { name: "스텝: 둘" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "삭제" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+
   it("칸을 찾지 못해도 신호는 지운다", () => {
     render(<EditorShell initialYaml={YAML} />);
     act(() => st().requestFlowFocus({ kind: "name", index: 9 }));

@@ -121,7 +121,7 @@ function HttpRow({
         <span className="font-mono text-xs text-slate-400">{open ? "▾" : "▸"}</span>
         {isSetupRow && <SetupBadge />}
         {rowName !== undefined && (
-          <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{rowName}</span>
+          <span className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{rowName}</span>
         )}
         {step.loop_index !== null && chip(`#${step.loop_index}`, "bg-slate-100 text-slate-600")}
         {chip(req?.method ?? "—", "bg-slate-800 text-white")}

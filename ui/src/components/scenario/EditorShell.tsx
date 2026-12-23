@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { useParams } from "react-router-dom";
 import { useScenarioEditor } from "../../scenario/store";
 import { ko } from "../../i18n/ko";
@@ -17,7 +16,8 @@ import { ScenarioNotesCallout } from "./ScenarioNotesCallout";
 import { ThinkTimeBoard } from "./ThinkTimeBoard";
 import { evaluateTrust, isTrustApplicable } from "../../scenario/trust";
 import { DRAFT_KEY, testRunStateFor } from "../../scenario/trustPrefs";
-import { allSteps, setupSteps, type Step } from "../../scenario/model";
+import { allSteps, findMix, setupSteps, type Step } from "../../scenario/model";
+import { jumpToStep, outlineRow } from "./outlineRow";
 
 const EMPTY_STEPS: Step[] = []; // 셀렉터 안정 참조 — 인라인 `?? []` 금지(getSnapshot 함정)
 
@@ -34,7 +34,6 @@ export function EditorShell({
   const yamlText = useScenarioEditor((s) => s.yamlText);
   const commitPendingYaml = useScenarioEditor((s) => s.commitPendingYaml);
   const selectedStepId = useScenarioEditor((s) => s.selectedStepId);
-  const select = useScenarioEditor((s) => s.select);
 
   const [yamlOpen, setYamlOpen] = useState(false);
   const [thinkBoardOpen, setThinkBoardOpen] = useState(false);
@@ -143,11 +142,14 @@ export function EditorShell({
     setDetailOpen(false);
   };
 
-  const jumpToStep = (id: string) => {
-    // 접힌 흐름은 고를 때 펴진다 — 편 행이 화면에 있어야 찾을 수 있다.
-    flushSync(() => select(id));
-    // jsdom은 scrollIntoView 미구현 — 옵셔널 호출. block:nearest = 중첩 스크롤에서 페이지 이동 최소화.
-    document.querySelector(`[data-step-id="${id}"]`)?.scrollIntoView?.({ block: "nearest" });
+  // 창이 열린 동안 흐름을 지우면 창을 연 단추가 없어질 수 있다. 흐름 나누기가 있을 때만 대신할 곳을 준다.
+  const detailFocusTarget = (opener: HTMLElement | null) => {
+    const { model: now, selectedStepId: at } = useScenarioEditor.getState();
+    if (opener?.isConnected || now === null || findMix(now.steps) === null) return null;
+    return (
+      (at === null ? null : outlineRow(at)) ??
+      document.querySelector<HTMLElement>("[data-add-http]")
+    );
   };
 
   // C3: 접힘이면 크롬이 줄어 그리드가 세로를 되찾는다. 두 값 모두 소스 리터럴(JIT).
@@ -289,6 +291,7 @@ export function EditorShell({
         open={(wideOpen || varsWide) && detailOpen && selectedStepId !== null}
         onClose={closeDetail}
         title={ko.editor.stepDetailModalTitle}
+        restoreFocusTo={detailFocusTarget}
       >
         <Inspector />
       </Modal>

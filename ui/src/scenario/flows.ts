@@ -52,7 +52,7 @@ export function settleFlowNames(
   }
 }
 
-/** 쓰지 않는 이름 —`base`가 있으면 「base 2」부터. */
+/** 쓰지 않는 이름 — `base`가 있으면 「base 2」부터. */
 export function uniqueFlowName(taken: ReadonlyArray<string>, base: string): string {
   let name = base;
   for (let n = 2; taken.includes(name); n++) name = `${base} ${n}`;

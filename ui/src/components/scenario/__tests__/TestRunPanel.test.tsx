@@ -516,7 +516,7 @@ describe("TestRunPanel 준비 표지", () => {
   it("준비 행이 없는 목록에도 스텝 이름이 늘 나온다", () => {
     render(<TestRunPanel trace={{ ...SETUP_TRACE, steps: [row(B_ID)] }} steps={STEPS} />);
     const item = screen.getAllByRole("listitem")[0];
-    expect(within(item).getByText("조회")).toBeInTheDocument();
+    expect(within(item).getByText("조회")).toHaveClass("font-semibold");
   });
 
   it("차례 실행 결과의 행에도 스텝 이름이 나온다", () => {

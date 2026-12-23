@@ -220,6 +220,25 @@ describe("TestRunSection 흐름 나누기 안내", () => {
     expect(screen.queryByText(WARN)).not.toBeInTheDocument();
   });
 
+  it.each(["", "0", "-1", "1.5"])("최대 요청 수가 「%s」이면 노란 글이 없다", (value) => {
+    render(<TestRunSection yamlText={race()} />);
+    setMax(1);
+    expect(screen.getByText(WARN)).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("spinbutton"), { target: { value } });
+    expect(screen.queryByText(WARN)).not.toBeInTheDocument();
+  });
+
+  it("데이터셋 칸을 덜 채운 동안에도 고른 방식대로 센다", () => {
+    render(<TestRunSection yamlText={race()} />);
+    setMax(1);
+    act(() => setDataset({ kind: "incomplete", mode: "sequential", reason: "이유" }));
+    expect(countText()).toBe("행마다 흐름 3개 · 요청 7개");
+    expect(screen.queryByText(WARN)).not.toBeInTheDocument();
+    act(() => setDataset({ kind: "incomplete", mode: "single_row", reason: "이유" }));
+    expect(countText()).toBe("흐름 3개 · 요청 8개");
+    expect(screen.getByText(WARN)).toBeInTheDocument();
+  });
+
   it("dataset_hint_uses_the_same_count", () => {
     const text = yaml([
       http("앞"),
