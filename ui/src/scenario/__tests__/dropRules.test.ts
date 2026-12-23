@@ -308,9 +308,9 @@ steps:
   if ("error" in r) throw new Error(r.error);
   const steps = r.model.steps;
 
-  it("흐름 나누기와 그 안의 스텝은 끌 수 없다", () => {
-    expect([...legalTargetBands(steps, MIX)]).toEqual([]);
-    expect([...legalTargetBands(steps, INNER)]).toEqual([]);
+  it("흐름 나누기는 맨 위에서만 옮기고, 흐름 안 스텝은 밖으로 나올 수 있다", () => {
+    expect([...legalTargetBands(steps, MIX)]).toEqual(["top"]);
+    expect(legalTargetBands(steps, INNER)).toEqual(new Set([`${MIX}:flow_0`, "top", "setup"]));
   });
 
   it("맨 위 다른 스텝은 흐름 나누기 앞뒤로 옮길 수 있다", () => {

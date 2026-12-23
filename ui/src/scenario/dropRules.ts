@@ -2,9 +2,10 @@ import {
   findStepById,
   findStepSiblings,
   isIfStep,
-  isInMix,
   isLoopStep,
+  isMixStep,
   isParallelStep,
+  isTopPlace,
   type Step,
 } from "./model";
 
@@ -70,6 +71,11 @@ export function enumerateBands(
         s.branches.forEach((b, i) => {
           out.push({ ref: { parentId: s.id, band: `branch_${i}` }, children: b.steps });
           walk(b.steps);
+        });
+      } else if (isMixStep(s)) {
+        s.flows.forEach((f, i) => {
+          out.push({ ref: { parentId: s.id, band: `flow_${i}` }, children: f.steps });
+          walk(f.steps);
         });
       }
     }
@@ -137,27 +143,30 @@ function subtreeIds(step: Step): Set<string> {
     step.elif.forEach((e) => add(e.then));
     add(step.else);
   } else if (isParallelStep(step)) step.branches.forEach((b) => add(b.steps));
+  else if (isMixStep(step)) step.flows.forEach((f) => add(f.steps));
   return out;
 }
 
 function bandAccepts(steps: ReadonlyArray<Step>, ref: BandRef, dragged: Step): boolean {
   if (ref.parentId === null && ref.band === "setup") return dragged.type === "http"; // 준비 = http만
   if (ref.parentId === null) return true; // 최상위 = 전 유형
+  if (dragged.type === "mix") return false; // 흐름 나누기 = 맨 위만
   const parent = findStepById(steps, ref.parentId);
   if (!parent) return false;
+  if (isMixStep(parent)) return true; // 흐름 = 맨 위와 같은 유형
   if (isParallelStep(parent)) return dragged.type === "http"; // 레인 = http만
   if (dragged.type === "http") return true; // http는 모든 밴드
-  if (dragged.type === "parallel") return false; // parallel = 최상위-only
-  const parentIsTop = steps.some((s) => s.id === parent.id);
-  if (!parentIsTop) return false; // 중첩 컨테이너 밴드 = http만 (깊이 2 상한)
+  if (dragged.type === "parallel") return false; // parallel = 맨 위·흐름만
+  // 중첩 컨테이너 밴드 = http만 (깊이 2 상한). 흐름 바로 아래는 맨 위로 센다.
+  if (!isTopPlace(steps, parent.id)) return false;
   if (isLoopStep(parent)) return dragged.type === "if" && !hasNestedContainer(dragged);
   if (isIfStep(parent)) return dragged.type === "loop" && !hasNestedContainer(dragged);
   return false;
 }
 
 /** dragStart에 1회 계산하는 합법 드롭 밴드 집합(bandKey). 자기 밴드는 항상
- *  포함(그룹내 재정렬 보존). 소스 규칙: min(1) 밴드(do/then/elif_j/branch_i —
- *  model.ts:139-210)의 마지막 자식은 경계 밖 금지(else·최상위 소스 예외, spec §3-3). */
+ *  포함(그룹내 재정렬 보존). 소스 규칙: min(1) 밴드(do/then/elif_j/branch_i)의
+ *  마지막 자식은 경계 밖 금지(else·최상위·흐름 소스 예외 — 비게 된 흐름은 store가 없앤다). */
 export function legalTargetBands(
   steps: ReadonlyArray<Step>,
   activeId: string,
@@ -166,10 +175,10 @@ export function legalTargetBands(
   const out = new Set<string>();
   const dragged = findStepById([...setup, ...steps], activeId);
   const own = findParentBand(steps, activeId, setup);
-  if (!dragged || !own || isInMix(steps, activeId)) return out;
+  if (!dragged || !own) return out;
   out.add(bandKey(own));
   const siblings = bandChildren(steps, own, setup) ?? [];
-  const min1Source = own.parentId !== null && own.band !== "else";
+  const min1Source = own.parentId !== null && own.band !== "else" && !own.band.startsWith("flow_");
   if (min1Source && siblings.length === 1) return out;
   const excluded = subtreeIds(dragged);
   for (const b of enumerateBands(steps, setup)) {
@@ -177,6 +186,43 @@ export function legalTargetBands(
     if (bandAccepts(steps, b.ref, dragged)) out.add(bandKey(b.ref));
   }
   return out;
+}
+
+// ── 흐름 나누기 카드의 두 자리 ──
+// 카드가 커서 가장 가까운 줄이 흐름 안 스텝이 되기 쉽다. 머리(바로 앞)와 바닥(바로 뒤)을 따로 센다.
+
+export type DropItem = { id: string; top: number; height: number; isContainer: boolean };
+
+/** 카드 하나를 두 자리로 — id는 `{mixId}#head`·`{mixId}#foot`. ULID와 `band:`에는 `#`이 없다. */
+export function mixDropItems(id: string, top: number, height: number, bandPx: number): DropItem[] {
+  return [
+    { id: `${id}#head`, top, height: bandPx, isContainer: false },
+    { id: `${id}#foot`, top: top + height - bandPx, height: bandPx, isContainer: false },
+  ];
+}
+
+export type MixPart = { mixId: string; part: "head" | "foot" };
+
+export function parseMixPart(id: string): MixPart | null {
+  const m = /^([^#]+)#(head|foot)$/.exec(id);
+  return m ? { mixId: m[1], part: m[2] as MixPart["part"] } : null;
+}
+
+/** 고른 자리를 dnd-kit의 over id와 half로. half는 머리면 늘 above, 바닥이면 늘 below.
+ *  같은 밴드(맨 위)에서는 `resolveDrop`이 half를 버리고 over의 index로 옮기므로, 끄는 스텝이
+ *  `mix`의 어느 쪽에 있는지에 따라 over를 고른다. */
+export function mixDropTarget(
+  steps: ReadonlyArray<Step>,
+  activeId: string,
+  p: MixPart,
+): { overId: string; half: "above" | "below" } {
+  const head = p.part === "head";
+  const half = head ? "above" : "below";
+  const from = steps.findIndex((s) => s.id === activeId);
+  const mixAt = steps.findIndex((s) => s.id === p.mixId);
+  if (from !== -1 && from < mixAt && head) return { overId: steps[mixAt - 1].id, half };
+  if (from > mixAt && !head) return { overId: steps[mixAt + 1].id, half };
+  return { overId: p.mixId, half };
 }
 
 /** 포인터 충돌 후보 필터(순수): droppable id 중 합법 밴드의 행 +

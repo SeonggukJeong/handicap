@@ -39,7 +39,8 @@ export type DropResolution =
 
 /** 경계-넘기 드롭 해석(spec R4). 같은 밴드 = 기존 computeReorder 결과 verbatim
  *  (half 무시 — 슬라이스 1 재정렬 byte-identical, 리뷰 핀 N1). 교차 밴드 = over 행의
- *  above/below로 앞/뒤 인덱스. placeholder(`band:{parentId}:{band}`) = index 0.
+ *  above/below로 앞/뒤 인덱스. 놓을 자리(`band:{parentId}:{band}`) = 그 밴드의 끝
+ *  (빈 else·빈 준비는 0, 접힌 흐름 머리는 그 흐름 끝).
  *  합법성은 상류(충돌 후보 필터)가 보장 — 이 함수는 기계적 해석만. */
 export function resolveDrop(
   steps: Step[],
@@ -54,7 +55,11 @@ export function resolveDrop(
     return {
       kind: "reparent",
       stepId: activeId,
-      target: { parentId: ph.parentId, band: ph.band, index: 0 },
+      target: {
+        parentId: ph.parentId,
+        band: ph.band,
+        index: bandChildren(steps, ph, setup)?.length ?? 0,
+      },
     };
   }
   const ownBand = findParentBand(steps, activeId, setup);
