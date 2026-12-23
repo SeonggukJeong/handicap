@@ -228,6 +228,12 @@ describe("RequestMixEditor", () => {
       );
     });
 
+    it("asks for a scenario when none is picked", () => {
+      show(mixOf(SURGE), answer(null), RACE_TABLE, { ...none, state: "unpicked", config: null });
+      expect(screen.getByText("시나리오를 먼저 고르세요.")).toBeInTheDocument();
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
     it("says it is reading", () => {
       show(mixOf(SURGE), answer(null), RACE_TABLE, { ...none, state: "loading" });
       expect(screen.getByText("시나리오를 읽는 중…")).toBeInTheDocument();

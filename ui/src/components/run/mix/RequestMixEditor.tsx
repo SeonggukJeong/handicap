@@ -28,8 +28,12 @@ export function RequestMixEditor({
 }) {
   const errorId = useId();
   const { draft, table } = form;
-  if (form.state === "loading") {
-    return <p className="mb-3 text-sm text-slate-500">{T.loadingScenario}</p>;
+  if (form.state === "loading" || form.state === "unpicked") {
+    return (
+      <p className="mb-3 text-sm text-slate-500">
+        {form.state === "loading" ? T.loadingScenario : T.pickScenario}
+      </p>
+    );
   }
   if (draft === null || table === null) {
     return (

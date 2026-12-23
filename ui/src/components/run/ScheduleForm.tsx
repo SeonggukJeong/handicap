@@ -24,12 +24,14 @@ import { loadFieldsForNotices } from "./setupNoticeRules";
 import { LoadModelFields } from "./LoadModelFields";
 import {
   loadModelErrors,
-  formLoadMode,
+  deriveLoadMode,
   fixedTarget,
   steadyFormSeed,
   type LoadModelState,
 } from "./loadModel";
 import { STAIR_DEFAULTS, stairDraftFromConfig, type StairDraft } from "./stair";
+import { useFlowNotices } from "./mix/useFlowNotices";
+import { useMixEditor } from "./mix/useMixEditor";
 import { CriteriaFields } from "./CriteriaFields";
 import {
   buildProfile as buildProfileShared,
@@ -120,12 +122,18 @@ export function ScheduleForm({
   }, [scenarioQuery.data?.yaml]);
   const hasLoop = scenarioHasLoop(parsedScenario?.steps ?? []);
 
-  // ── load model state (mirrors RunDialog EXACTLY, formLoadMode 단일화) ──────
-  const initMode = formLoadMode(init ?? {});
-  // 이 폼이 담지 못하는 설정(요청별 목표) — 저장하면 그 설정이 지워진다.
-  const [mixBlocked] = useState(initMode.rateMode === "mix");
+  // ── load model state (mirrors RunDialog EXACTLY, deriveLoadMode 단일화) ────
+  const initMode = deriveLoadMode(init ?? {});
   const [loadModel, setLoadModel] = useState<"closed" | "open">(initMode.loadModel);
   const [rateMode, setRateMode] = useState<LoadModelState["rateMode"]>(initMode.rateMode);
+  const isMix = loadModel === "open" && rateMode === "mix";
+  const mix = useMixEditor({
+    scenarioId: scenarioId || undefined,
+    scenario: parsedScenario,
+    saved: init?.request_mix ?? null,
+    loading: scenarioQuery.isPending,
+    isMix,
+  });
   const [stair, setStair] = useState<StairDraft>(
     init?.stair ? stairDraftFromConfig(init.stair) : STAIR_DEFAULTS,
   );
@@ -258,7 +266,26 @@ export function ScheduleForm({
     initial ? Object.entries(initial.env).map(([key, value]) => ({ key, value })) : [],
   );
 
+  // 흐름이 둘 이상인 시나리오의 안내 — 단추는 이 폼의 값을 바꾼다.
+  const { loadFieldsRef, datasetsRef, flowNotice, sequentialNotice } = useFlowNotices({
+    flowCount: mix.flowCount,
+    isMix,
+    bindings,
+    onMix: () => {
+      setLoadModel("open");
+      setRateMode("mix");
+    },
+    onBindings: (next) => {
+      setBindings(next);
+      setSeedBindings(next);
+      setPanelKey((k) => k + 1);
+    },
+  });
+
   // ── derived values ────────────────────────────────────────────────────────
+  // 꺼진 스케줄은 서버도 요청별 목표를 검사하지 않는다 — 손대지 않았으면 오류가 있어도 저장된 값
+  // 그대로 저장한다. 고친 뒤에는 화면과 다른 값이 저장되므로 켜진 스케줄처럼 막는다.
+  const keptMix = !enabled && !mix.form.touched ? mix.form.saved : null;
   const loadState: LoadModelState = {
     loadModel,
     rateMode,
@@ -277,7 +304,7 @@ export function ScheduleForm({
     rampDown, // 실제 state 배선 (Task 7+8)
     workerCount,
     gracefulCap,
-    requestMix: init?.request_mix ?? null,
+    requestMix: mix.form.config ?? keptMix,
   };
   const loadErrs = loadModelErrors(loadState);
 
@@ -309,7 +336,6 @@ export function ScheduleForm({
   // 꺼진 스케줄은 서버도 이 검사를 하지 않는다(spec D1) — 켜진 채일 때만 막는다.
   const setupBlocked = enabled && setupView?.blocked === true;
   const canSubmit =
-    !mixBlocked &&
     !setupBlocked &&
     !criteriaInvalid &&
     name.trim() !== "" &&
@@ -321,8 +347,11 @@ export function ScheduleForm({
     !connectTimeoutInvalid &&
     jenErrs.length === 0 &&
     (loadModel === "open"
-      ? rateMode === "stair"
-        ? !loadErrs.stairInvalid && !loadErrs.maxInFlightInvalid && !loadErrs.workerCountInvalid
+      ? rateMode === "stair" || rateMode === "mix"
+        ? !loadErrs.stairInvalid &&
+          !loadErrs.mixInvalid &&
+          !loadErrs.maxInFlightInvalid &&
+          !loadErrs.workerCountInvalid
         : rateMode === "curve"
           ? !loadErrs.maxInFlightInvalid && !loadErrs.stagesInvalid
           : duration >= 1 &&
@@ -354,7 +383,7 @@ export function ScheduleForm({
   }
 
   const submit = () => {
-    if (mixBlocked || !canSubmit || !trigger) return;
+    if (!canSubmit || !trigger) return;
     onSubmit(
       {
         name: name.trim(),
@@ -372,12 +401,6 @@ export function ScheduleForm({
 
   return (
     <div className="border border-slate-200 rounded-md p-4 bg-white">
-      {mixBlocked && (
-        <Callout variant="warn" role="alert" className="mb-3">
-          {ko.runDialog.requestMixBlocked}
-        </Callout>
-      )}
-
       {/* 기본 정보 */}
       <div className="grid grid-cols-2 gap-3 mb-3 max-w-2xl">
         <label className="block text-sm">
@@ -397,6 +420,7 @@ export function ScheduleForm({
             value={scenarioId}
             onChange={(e) => {
               setScenarioId(e.target.value);
+              mix.form.reset(null);
               setBindings([]);
               setSeedBindings([]);
               setBindingBlock({ ok: true, reasons: [] });
@@ -414,37 +438,41 @@ export function ScheduleForm({
       <TriggerBuilder onChange={setTrigger} initial={triggerToInitial(initial?.trigger)} />
 
       {/* 부하 모델 */}
-      <LoadModelFields
-        loadModel={loadModel}
-        setLoadModel={setLoadModel}
-        rateMode={rateMode}
-        setRateMode={setRateMode}
-        vus={vus}
-        setVus={setVus}
-        duration={duration}
-        setDuration={setDuration}
-        rampUp={rampUp}
-        setRampUp={setRampUp}
-        rampOpen={rampOpen}
-        setRampOpen={setRampOpen}
-        discard={discard}
-        setDiscard={setDiscard}
-        targetRps={targetRps}
-        setTargetRps={setTargetRps}
-        maxInFlight={maxInFlight}
-        setMaxInFlight={setMaxInFlight}
-        stages={stages}
-        stair={stair}
-        setStair={setStair}
-        setStages={
-          setStages as Dispatch<SetStateAction<{ target: string; duration_seconds: string }[]>>
-        }
-        rampDown={rampDown}
-        setRampDown={setRampDown}
-        gracefulCap={gracefulCap}
-        setGracefulCap={setGracefulCap}
-        errs={loadErrs}
-      />
+      <div ref={loadFieldsRef}>
+        <LoadModelFields
+          mix={{ form: mix.form, preview: mix.preview, scenario: parsedScenario }}
+          notice={flowNotice}
+          loadModel={loadModel}
+          setLoadModel={setLoadModel}
+          rateMode={rateMode}
+          setRateMode={setRateMode}
+          vus={vus}
+          setVus={setVus}
+          duration={duration}
+          setDuration={setDuration}
+          rampUp={rampUp}
+          setRampUp={setRampUp}
+          rampOpen={rampOpen}
+          setRampOpen={setRampOpen}
+          discard={discard}
+          setDiscard={setDiscard}
+          targetRps={targetRps}
+          setTargetRps={setTargetRps}
+          maxInFlight={maxInFlight}
+          setMaxInFlight={setMaxInFlight}
+          stages={stages}
+          stair={stair}
+          setStair={setStair}
+          setStages={
+            setStages as Dispatch<SetStateAction<{ target: string; duration_seconds: string }[]>>
+          }
+          rampDown={rampDown}
+          setRampDown={setRampDown}
+          gracefulCap={gracefulCap}
+          setGracefulCap={setGracefulCap}
+          errs={loadErrs}
+        />
+      </div>
 
       {/* HTTP timeout */}
       <div className="mb-3 max-w-xs">
@@ -593,13 +621,18 @@ export function ScheduleForm({
 
       {/* 데이터 바인딩 (시나리오 파싱 완료 시) */}
       {parsedScenario && (
-        <DataBindingPanel
-          key={panelKey}
-          scenario={parsedScenario}
-          initialBindings={seedBindings}
-          onChange={setBindings}
-          onValidityChange={onBindingValidity}
-        />
+        <>
+          {sequentialNotice}
+          <div ref={datasetsRef}>
+            <DataBindingPanel
+              key={panelKey}
+              scenario={parsedScenario}
+              initialBindings={seedBindings}
+              onChange={setBindings}
+              onValidityChange={onBindingValidity}
+            />
+          </div>
+        </>
       )}
 
       {/* 준비 스텝 칸 — 준비 스텝이 있는 시나리오만 */}
@@ -637,6 +670,7 @@ export function ScheduleForm({
         // ScheduleForm은 접힘 섹션이 없어 인라인 aria-invalid만 있고 에러 p가 없다.
         // 따라서 httpTimeout/loopCap invalid도 블록에 포함(중복 없음).
         const blockedReasons: string[] = [
+          ...(loadErrs.mixInvalid && mix.blockedReason !== null ? [mix.blockedReason] : []),
           ...(setupBlocked ? [ko.runDialog.setupShare.blockedReason] : []),
           ...(!bindingBlock.ok
             ? bindingBlock.reasons.map((r) => ko.runDialog.bindingReasonPrefix + r)

@@ -197,8 +197,6 @@ export const ko = {
         "준비 스텝: '데이터 한 행에 한 번씩'을 지금은 쓸 수 없습니다 — 준비 스텝 칸의 안내를 보세요",
     },
     title: "실행 설정",
-    requestMixBlocked:
-      "이 설정은 요청별 목표로 실행합니다. 이 화면에서는 아직 고칠 수 없어 저장과 실행을 막았습니다.",
     run: "실행하기",
     running: "시작 중…",
     cancel: "취소",
@@ -4772,6 +4770,7 @@ export const ko = {
       "시나리오를 읽지 못해 요청별 목표를 고칠 수 없습니다. 저장된 설정 그대로 실행합니다.",
     noScenario: "시나리오를 읽지 못해 요청별 목표를 적을 수 없습니다.",
     loadingScenario: "시나리오를 읽는 중…",
+    pickScenario: "시나리오를 먼저 고르세요.",
     editorTitle: "얼마나 보낼지 적기",
     computing: "계산 중…",
     entryLabel: "적는 방식",

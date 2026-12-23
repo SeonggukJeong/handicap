@@ -335,13 +335,6 @@ export function deriveLoadMode(p: {
   return { loadModel: "closed", rateMode: "fixed" };
 }
 
-/** 폼이 보여 줄 부하 모드. `blocked`면 폼이 그 설정을 담지 못하니 저장·실행을 막아야 한다. */
-export function formLoadMode(
-  profile: Parameters<typeof deriveLoadMode>[0],
-): LoadMode & { blocked: boolean } {
-  return { ...deriveLoadMode(profile), blocked: false };
-}
-
 /** 요청별 목표의 최고점. 요청 줄이 있으면 초당 요청 수(흐름 줄은 뺀다), 없으면 초당 시작 횟수. */
 export function requestMixPeak(mix: RequestMix): { kind: "rps" | "starts"; value: number } {
   const isRequest = mix.rows.map((r) => r.steps !== undefined);

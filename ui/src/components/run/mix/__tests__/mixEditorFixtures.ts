@@ -134,6 +134,7 @@ export function formOf(
     notices: [],
     errors,
     touched: false,
+    saved: null,
     config: errors.length > 0 ? null : mixFromDraft(draft),
     edit,
     reset: () => {},

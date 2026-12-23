@@ -9,14 +9,13 @@ import {
   useEnvironment,
   usePoolWorkers,
   usePresets,
-  useRequestMixPreview,
   useUpdatePreset,
   queryKeys,
 } from "../../api/hooks";
 import type { DataBinding, Profile, SetupShare } from "../../api/schemas";
 import { DEFAULT_HTTP_TIMEOUT_SECONDS } from "../../api/schemas";
 import type { Scenario } from "../../scenario/model";
-import { findMix, flattenHttpSteps, scenarioHasThink, setupSteps } from "../../scenario/model";
+import { flattenHttpSteps, scenarioHasThink, setupSteps } from "../../scenario/model";
 import { NoMainStepsWarning } from "./NoMainStepsWarning";
 import { SetupNotices } from "./SetupNotices";
 import { SetupRunsLine, SetupShareField } from "./SetupShareField";
@@ -50,7 +49,6 @@ import { LoadModelFields } from "./LoadModelFields";
 import {
   loadModelErrors,
   deriveLoadMode,
-  formLoadMode,
   fixedTarget,
   steadyFormSeed,
   steadyPlan,
@@ -90,12 +88,11 @@ import { CapacityConflictDialog } from "./CapacityConflictDialog";
 import { useCapacityConflict } from "./capacityConflict";
 import { RUN_LABEL_MAX_CHARS } from "../../compare/runLabel";
 import { usePriorClosedRunAnchor } from "./VuSizingHelper";
-import { FlowNotice, SequentialNotice } from "./mix/FlowNotices";
-import { draftFromMix, draftShapeKey, inTimeOrder, mixErrorText } from "./mix/mixDraft";
+import { useFlowNotices } from "./mix/useFlowNotices";
+import { draftFromMix } from "./mix/mixDraft";
 import { useMixSlots } from "./mix/MixSlotHelper";
-import { mixTableKey } from "./mix/mixTable";
 import { MixNotices } from "./mix/MixWarning";
-import { useMixForm } from "./mix/useMixForm";
+import { useMixEditor } from "./mix/useMixEditor";
 import { mixLinePoints, runSummary } from "./runSummary";
 import { StageCurvePreview } from "./StageCurvePreview";
 import { LoadShapePreview } from "./LoadShapePreview";
@@ -148,16 +145,26 @@ export function RunDialog({
 }: Props) {
   const regConn = jenniferConnection.registered ? jenniferConnection : null;
   // Load model: "closed" = closed-loop (VUs), "open" = open-loop (arrival rate).
-  // formLoadMode is the single source of truth for reverse-derivation (RunDialog init /
+  // deriveLoadMode is the single source of truth for reverse-derivation (RunDialog init /
   // RunDialog loadPreset / ScheduleForm init).
-  const initMode = formLoadMode(initial?.profile ?? {});
+  const initMode = deriveLoadMode(initial?.profile ?? {});
   const [loadModel, setLoadModel] = useState<"closed" | "open">(initMode.loadModel);
   const [rateMode, setRateMode] = useState<LoadModelState["rateMode"]>(initMode.rateMode);
   const [stair, setStair] = useState<StairDraft>(
     initial?.profile.stair ? stairDraftFromConfig(initial.profile.stair) : STAIR_DEFAULTS,
   );
-  // 다른 방식을 고른 동안에도 적던 목표가 남는다.
-  const mixForm = useMixForm(scenario, initial?.profile.request_mix ?? null);
+  const isMix = loadModel === "open" && rateMode === "mix";
+  const {
+    form: mixForm,
+    preview: mixPreview,
+    blockedReason: mixReason,
+    flowCount,
+  } = useMixEditor({
+    scenarioId,
+    scenario,
+    saved: initial?.profile.request_mix ?? null,
+    isMix,
+  });
   const seed = initial ? steadyFormSeed(initial.profile) : null;
   const seededTarget = initial ? fixedTarget(initial.profile) : null;
   const [targetRps, setTargetRps] = useState(seededTarget != null ? String(seededTarget) : "100");
@@ -420,8 +427,8 @@ export function RunDialog({
       ) {
         setAdvancedOpen(true);
       }
-      // 모드 역도출은 formLoadMode 단일화 (vu_stages → closed+curve, stages → open+curve, etc.)
-      const mode = formLoadMode(prof);
+      // 모드 역도출은 deriveLoadMode 단일화 (vu_stages → closed+curve, stages → open+curve, etc.)
+      const mode = deriveLoadMode(prof);
       setLoadModel(mode.loadModel);
       setRateMode(mode.rateMode);
       mixForm.reset(prof.request_mix ?? null);
@@ -568,15 +575,7 @@ export function RunDialog({
   };
   const loadErrs = loadModelErrors(loadState);
   const steadyBlock = steadyPlan(loadState);
-  const isMix = loadModel === "open" && rateMode === "mix";
-  const { draft: mixDraft, table: mixTable, config: mixConfig } = mixForm;
-  // 시각을 고치는 동안에는 열 차례와 보낼 차례가 다르다 — 답이 다른 열에 붙지 않게 정렬될 때까지 묻지 않는다.
-  const mixPreview = useRequestMixPreview(
-    scenarioId,
-    isMix && mixDraft !== null && inTimeOrder(mixDraft) ? mixConfig : null,
-    mixDraft === null ? "" : draftShapeKey(mixDraft),
-    mixTable === null ? "" : mixTableKey(mixTable),
-  );
+  const { draft: mixDraft, config: mixConfig } = mixForm;
   const mixSlots = useMixSlots({
     scenarioId: isMix ? scenarioId : undefined,
     scenario: isMix ? scenario : null,
@@ -593,18 +592,6 @@ export function RunDialog({
         : null,
     [isMix, mixConfig, mixDraft, mixPreview.plan],
   );
-  /** 실행을 막는 요청별 목표의 이유. */
-  const mixBlock = (): string => {
-    if (mixDraft === null || mixTable === null) return ko.mixRun.noScenario;
-    const [first, ...rest] = mixForm.errors;
-    const text = mixErrorText(first, mixDraft, mixTable);
-    return rest.length > 0 ? `${text} ${ko.mixRun.more(rest.length)}` : text;
-  };
-  const flowCount = useMemo(
-    () => (scenario === null ? 0 : (findMix(scenario.steps)?.flows.length ?? 0)),
-    [scenario],
-  );
-  const sequential = flowCount >= 2 && bindings.some((b) => b.policy === "iter_sequential");
   // StageCurvePreview용 숫자 변환 (string-draft → Stage[], 유효 행만)
   const stairConfig = rateMode === "stair" ? draftToStairConfig(stair) : null;
   const previewStages = (
@@ -655,41 +642,23 @@ export function RunDialog({
       focusSetupChoice();
     }
   });
-  // 안내의 단추는 누르면 사라진다 — 바뀐 화면이 그려진 뒤 바꾼 것이 있는 칸으로 초점을 옮긴다.
-  const loadFieldsRef = useRef<HTMLDivElement>(null);
-  const datasetsRef = useRef<HTMLDivElement>(null);
   const detailChipRef = useRef<HTMLButtonElement>(null);
-  const focusAfterNotice = useRef<"mix" | "datasets" | null>(null);
-  useEffect(() => {
-    const to = focusAfterNotice.current;
-    if (to === null) return;
-    focusAfterNotice.current = null;
-    if (to === "mix")
-      loadFieldsRef.current
-        ?.querySelector<HTMLElement>('[role="radiogroup"] [role="radio"][aria-checked="true"]')
-        ?.focus();
-    else
-      (
-        datasetsRef.current?.querySelector<HTMLElement>("button:not(:disabled)") ??
-        detailChipRef.current
-      )?.focus();
+  const { loadFieldsRef, datasetsRef, flowNotice, sequentialNotice } = useFlowNotices({
+    flowCount,
+    isMix,
+    bindings,
+    onMix: () => {
+      setMode("detailed");
+      setLoadModel("open");
+      setRateMode("mix");
+    },
+    onBindings: (next) => {
+      setBindings(next);
+      setSeedBindings(next);
+      setPanelKey((k) => k + 1);
+    },
+    datasetsFallbackRef: detailChipRef,
   });
-  const switchToMix = () => {
-    focusAfterNotice.current = "mix";
-    setMode("detailed");
-    setLoadModel("open");
-    setRateMode("mix");
-  };
-  const switchToRandom = () => {
-    focusAfterNotice.current = "datasets";
-    const next = bindings.map((b) =>
-      b.policy === "iter_sequential" ? { ...b, policy: "iter_random" as const } : b,
-    );
-    setBindings(next);
-    setSeedBindings(next);
-    setPanelKey((k) => k + 1);
-  };
-  const sequentialNotice = sequential ? <SequentialNotice onSwitch={switchToRandom} /> : null;
   const canSubmit =
     !conflict &&
     !setupBlocked &&
@@ -988,11 +957,7 @@ export function RunDialog({
         <div ref={loadFieldsRef}>
           <LoadModelFields
             mix={{ form: mixForm, preview: mixPreview, scenario, slots: mixSlots }}
-            notice={
-              flowCount >= 2 && !isMix ? (
-                <FlowNotice flows={flowCount} onSwitch={switchToMix} />
-              ) : undefined
-            }
+            notice={flowNotice}
             setupLine={
               setupView ? (
                 <SetupRunsLine view={setupView} selected={setupShare} onChange={focusSetupChoice} />
@@ -1531,7 +1496,7 @@ export function RunDialog({
         // advancedOpen(펼침)이면 인라인 에러가 이미 보이므로 중복 표시 안 함.
         // 간단 모드(mode==="simple")에서도 숨겨진 invalid 값을 표면화 (R5).
         const blockedReasons: string[] = [
-          ...(loadErrs.mixInvalid ? [mixBlock()] : []),
+          ...(loadErrs.mixInvalid && mixReason !== null ? [mixReason] : []),
           ...(setupBlocked ? [ko.runDialog.setupShare.blockedReason] : []),
           ...(!bindingBlock.ok
             ? bindingBlock.reasons.map((r) => ko.runDialog.bindingReasonPrefix + r)

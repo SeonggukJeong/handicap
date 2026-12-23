@@ -14,12 +14,13 @@ import { reopenMix } from "./mixReopen";
 import { mixTable, mixTableKey, type MixTable } from "./mixTable";
 
 export type MixForm = {
-  state: "ready" | "no_scenario" | "loading";
+  state: "ready" | "no_scenario" | "loading" | "unpicked"; // unpicked = 시나리오를 고르기 전(`useMixEditor`)
   draft: MixDraft | null;
   table: MixTable | null;
   notices: string[];
   errors: MixError[];
   touched: boolean;
+  saved: RequestMix | null; // 열거나 `reset`할 때 받은 값 그대로
   config: RequestMix | null; // 보낼 값. null이면 실행할 수 없다
   edit: (f: (d: MixDraft) => MixDraft) => void;
   reset: (saved: RequestMix | null) => void; // 프리셋 불러오기·시나리오 바꾸기
@@ -87,6 +88,7 @@ export function useMixForm(
     notices: view?.notices ?? [],
     errors,
     touched: state.draft !== null,
+    saved: state.saved,
     config,
     edit,
     reset,

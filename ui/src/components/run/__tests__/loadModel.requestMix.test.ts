@@ -11,7 +11,6 @@ import type { Scenario } from "../../../scenario/model";
 import {
   buildLoadProfile,
   deriveLoadMode,
-  formLoadMode,
   loadModelErrors,
   profileVuDisplay,
   requestMixPeak,
@@ -29,20 +28,6 @@ describe("요청별 목표의 모드와 최고점", () => {
     const p = ProfileSchema.parse(mixProfile());
     expect(deriveLoadMode(p)).toEqual({ loadModel: "open", rateMode: "mix" });
     expect(profileVuDisplay(p)).toEqual({ kind: "open" });
-  });
-
-  it("formLoadMode는 mix를 그대로 준다", () => {
-    expect(formLoadMode(ProfileSchema.parse(mixProfile()))).toEqual({
-      loadModel: "open",
-      rateMode: "mix",
-      blocked: false,
-    });
-    expect(formLoadMode({ target_rps: 5 })).toEqual({
-      loadModel: "open",
-      rateMode: "fixed",
-      blocked: false,
-    });
-    expect(formLoadMode({})).toEqual({ loadModel: "closed", rateMode: "fixed", blocked: false });
   });
 
   it("requestMixPeak: rate는 요청 줄 합(흐름 줄 제외), share는 total_rps", () => {
