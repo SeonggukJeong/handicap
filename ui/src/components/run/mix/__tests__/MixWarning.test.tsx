@@ -22,10 +22,18 @@ import {
 
 function show(mix: RequestMix, preview: MixPreviewState, table = RACE_TABLE) {
   let latest!: MixDraft;
-  const onFixed = vi.fn();
+  const onButtonGone = vi.fn();
   const view = (p: MixPreviewState) => (
     <Holder mix={mix} table={table} onDraft={(d) => (latest = d)}>
-      {(form) => <MixWarning form={form} preview={p} errorId="errors" onFixed={onFixed} />}
+      {(form) => (
+        <MixWarning
+          form={form}
+          preview={p}
+          errorId="errors"
+          computingId="computing"
+          onButtonGone={onButtonGone}
+        />
+      )}
     </Holder>
   );
   const { rerender, container } = render(view(preview));
@@ -33,7 +41,7 @@ function show(mix: RequestMix, preview: MixPreviewState, table = RACE_TABLE) {
     user: userEvent.setup(),
     draft: () => latest,
     container,
-    onFixed,
+    onButtonGone,
     answerWith: (p: MixPreviewState) => rerender(view(p)),
   };
 }
@@ -112,7 +120,7 @@ describe("적은 대로 보낼 수 없을 때", () => {
   });
 
   it("fix_waits_for_a_fresh_answer", async () => {
-    const { user, draft, answerWith, onFixed } = show(
+    const { user, draft, answerWith, onButtonGone } = show(
       mixOf(SHORT),
       answer(SHORT_PLAN, { fresh: false, pending: true }),
     );
@@ -130,7 +138,7 @@ describe("적은 대로 보낼 수 없을 때", () => {
       ["40", "300", "300", "80"],
       ["40", "30", "0", "60"],
     ]);
-    expect(onFixed).toHaveBeenCalledTimes(1);
+    expect(onButtonGone).toHaveBeenCalledTimes(1);
   });
 
   it("does not offer a fix that goes over the limit", () => {
@@ -190,12 +198,16 @@ describe("서버가 거절했거나 답이 없을 때", () => {
 
   it("says it could not check and lets the person ask again", async () => {
     const retry = vi.fn();
-    const { user } = show(mixOf(SHORT), answer(null, { failure: { kind: "unknown" }, retry }));
+    const { user, onButtonGone } = show(
+      mixOf(SHORT),
+      answer(null, { failure: { kind: "unknown" }, retry }),
+    );
     expect(screen.getByRole("status")).toHaveTextContent(
       "적은 대로 보낼 수 있는지 확인하지 못했습니다. 실행은 할 수 있습니다.",
     );
     await user.click(screen.getByRole("button", { name: "다시 확인" }));
     expect(retry).toHaveBeenCalledTimes(1);
+    expect(onButtonGone).toHaveBeenCalledTimes(1);
   });
 });
 

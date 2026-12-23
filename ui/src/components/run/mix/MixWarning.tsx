@@ -1,5 +1,5 @@
 // 요청별 목표의 오류·경고·알림 상자.
-import { useId } from "react";
+import { useId, useMemo } from "react";
 import type { MixPreviewState } from "../../../api/hooks";
 import type { MixPreview } from "../../../api/schemas";
 import { ko } from "../../../i18n/ko";
@@ -13,7 +13,8 @@ import {
   type MixDraft,
   type MixError,
 } from "./mixDraft";
-import { badCells, fixable, overshoot, reasonLines } from "./mixPlan";
+import { listedErrors } from "./mixErrorBox";
+import { badCells, fixable, fixedValues, overshoot, reasonLines } from "./mixPlan";
 import type { MixTable } from "./mixTable";
 import type { MixForm } from "./useMixForm";
 import { rateText } from "./mixView";
@@ -21,7 +22,6 @@ import { rateText } from "./mixView";
 type Plan = NonNullable<MixPreview["plan"]>;
 
 const T = ko.mixRun;
-const SHOWN_ERRORS = 3;
 const SHOWN_NAMES = 3;
 const SHOWN_LINES = 8;
 /** 알림이 이보다 많으면 높이를 묶고 스크롤한다. */
@@ -56,13 +56,16 @@ export function MixWarning({
   form,
   preview,
   errorId,
-  onFixed,
+  computingId,
+  onButtonGone,
 }: {
   form: MixForm;
   preview: MixPreviewState;
   errorId: string;
-  /** 고친 값을 넣은 뒤. 단추가 사라지므로 부르는 쪽이 초점을 옮긴다. */
-  onFixed: () => void;
+  /** 「계산 중…」 글의 id. */
+  computingId: string;
+  /** 누른 단추가 상자와 함께 사라진다 — 부르는 쪽이 초점을 옮긴다. */
+  onButtonGone: () => void;
 }) {
   const { draft, table, errors, edit } = form;
   if (draft === null || table === null) return null;
@@ -81,7 +84,14 @@ export function MixWarning({
     return (
       <Callout variant="warn" role="status" className={`mt-3 ${BOX} ${WRAP}`}>
         {T.unchecked}{" "}
-        <Button variant="secondary" size="sm" onClick={preview.retry}>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            preview.retry();
+            onButtonGone();
+          }}
+        >
           {T.checkAgain}
         </Button>
       </Callout>
@@ -94,9 +104,10 @@ export function MixWarning({
       draft={draft}
       table={table}
       fresh={preview.fresh}
+      waitingId={preview.pending ? computingId : undefined}
       onFix={() => {
         edit((d) => applyFixed(d, fixedValues(plan)));
-        onFixed();
+        onButtonGone();
       }}
     />
   );
@@ -113,7 +124,7 @@ function Errors({
   draft: MixDraft;
   table: MixTable;
 }) {
-  const shown = errors.slice(0, SHOWN_ERRORS);
+  const shown = listedErrors(errors);
   const rest = errors.length - shown.length;
   return (
     <div id={id} role="alert" className="mt-3">
@@ -128,13 +139,6 @@ function Errors({
     </div>
   );
 }
-
-const fixedValues = (plan: Plan) =>
-  plan.points.flatMap((p, point) =>
-    p.problem === undefined
-      ? []
-      : [{ point, values: p.problem.fixed.values, total: p.problem.fixed.total_rps }],
-  );
 
 type Line = { point: number; row: number; written: number; actual: number; fixed: number };
 
@@ -159,12 +163,14 @@ function CannotSend({
   draft,
   table,
   fresh,
+  waitingId,
   onFix,
 }: {
   plan: Plan;
   draft: MixDraft;
   table: MixTable;
   fresh: boolean;
+  waitingId: string | undefined;
   onFix: () => void;
 }) {
   const reasonId = useId();
@@ -174,7 +180,7 @@ function CannotSend({
   const rest = short.length - names.length;
   const more = overshoot(plan, draft);
   const reasons = reasonLines(plan, draft, table);
-  const lines = changedLines(plan);
+  const lines = useMemo(() => changedLines(plan), [plan]);
   const possible = fixable(plan, draft);
   const number = "whitespace-nowrap pl-[18px] text-right tabular-nums max-[760px]:pl-2.5";
   return (
@@ -245,7 +251,7 @@ function CannotSend({
           variant="secondary"
           size="sm"
           disabled={!fresh || !possible}
-          aria-describedby={possible ? undefined : reasonId}
+          aria-describedby={!possible ? reasonId : fresh ? undefined : waitingId}
           onClick={onFix}
         >
           {T.fix}

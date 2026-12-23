@@ -1,9 +1,11 @@
-import { render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
-import type { MixPreviewState } from "../../../../api/hooks";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useRequestMixPreview, type MixPreviewState } from "../../../../api/hooks";
 import type { RequestMix } from "../../../../api/schemas";
-import type { MixDraft } from "../mixDraft";
+import { draftShapeKey, type MixDraft } from "../mixDraft";
+import { useMixErrorBoxId } from "../mixErrorBox";
 import type { MixTable } from "../mixTable";
 import { RequestMixEditor } from "../RequestMixEditor";
 import type { MixForm } from "../useMixForm";
@@ -118,6 +120,48 @@ describe("RequestMixEditor", () => {
     expect(
       screen.getByRole("heading", { name: "얼마나 보낼지 적기" }).parentElement,
     ).toHaveTextContent("얼마나 보낼지 적기계산 중…");
+    const fix = screen.getByRole("button", { name: "「고치면」 값으로 바꾸기" });
+    expect(fix).toBeDisabled();
+    expect(fix).toHaveAccessibleDescription("계산 중…");
+  });
+
+  it("lets a field in the chart box point at the error box", () => {
+    const Field = () => <input aria-label="반복" aria-describedby={useMixErrorBoxId()} />;
+    render(
+      <Holder mix={mixOf(SURGE, { repeat: 0 })}>
+        {(form) => <RequestMixEditor form={form} preview={answer(null)} chart={<Field />} />}
+      </Holder>,
+    );
+    expect(screen.getByRole("textbox", { name: "반복" })).toHaveAccessibleDescription(
+      "반복은 1에서 1,000 사이의 정수로 적으세요.",
+    );
+  });
+
+  describe("when the check got no answer", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    function Asking({ form }: { form: MixForm }) {
+      const preview = useRequestMixPreview("S", form.config, draftShapeKey(form.draft!), "t");
+      return <RequestMixEditor form={form} preview={preview} chart={null} />;
+    }
+
+    it("keeps the focus in the editor after asking again", async () => {
+      const fetch = vi
+        .fn()
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockReturnValue(new Promise(() => {}));
+      vi.stubGlobal("fetch", fetch);
+      const user = userEvent.setup();
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Holder mix={mixOf(SURGE)}>{(form) => <Asking form={form} />}</Holder>
+        </QueryClientProvider>,
+      );
+      await user.click(await screen.findByRole("button", { name: "다시 확인" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "다시 확인" })).toBeNull());
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("heading", { name: "얼마나 보낼지 적기" })).toHaveFocus();
+    });
   });
 
   it("puts the fixed values in the cells and keeps the focus in the editor", async () => {

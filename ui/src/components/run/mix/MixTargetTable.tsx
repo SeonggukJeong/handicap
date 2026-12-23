@@ -18,6 +18,7 @@ import {
   MAX_POINTS,
   mergeRows,
   mergeTarget,
+  mixErrorText,
   pointLabel,
   pointRates,
   pointSum,
@@ -36,6 +37,7 @@ import {
   type MixError,
   type MixRowDraft,
 } from "./mixDraft";
+import { listedErrors } from "./mixErrorBox";
 import { badCells } from "./mixPlan";
 import type { MixTable } from "./mixTable";
 import { countText, percentText, rateText, rowColors } from "./mixView";
@@ -57,6 +59,33 @@ const LINK = "text-left text-xs text-accent-700 underline";
 const boxWidth = (text: string) => (text.length > 7 ? "w-full" : "w-[88px]");
 
 type Edit = MixForm["edit"];
+type Plan = NonNullable<MixPreviewState["plan"]>;
+
+/** 「나갈 양 초당 n번」이 시점 열에서 한 줄에 들어가지 않을 수 있는가. */
+const longRate = (rate: string) => rate.length > 7;
+
+/** 칸 아래 글이 없는 줄 · 한 줄인 줄 · 두 줄인 줄의 높이(px). */
+const ROW_HEIGHT = [undefined, 65, 79];
+
+/** 줄마다의 높이. 칸을 그리지 않아도 그린 것과 같도록 글의 줄 수로 정한다. */
+function rowHeights(rows: MixRowDraft[], plan: Plan | null): (number | undefined)[] {
+  const lines = rows.map((r): number => (r.kind === "steps" ? 1 : 0));
+  for (const p of plan?.points ?? []) {
+    if (p.problem === undefined) continue;
+    badCells(p).forEach((bad, k) => {
+      if (bad && lines[k] < 2) lines[k] = longRate(rateText(p.actual[k])) ? 2 : 1;
+    });
+  }
+  return lines.map((n) => ROW_HEIGHT[n]);
+}
+
+/** 화면에는 빨간 칸만 보이고, 그 칸에 가면 읽힌다. */
+const OwnError = ({ id, text }: { id: string; text: string | null }) =>
+  text === null ? null : (
+    <span id={id} hidden>
+      {text}
+    </span>
+  );
 
 /** 값 칸 하나. 답이 바뀌어도 글자가 그대로면 다시 그리지 않는다. */
 const ValueCell = memo(function ValueCell({
@@ -66,8 +95,10 @@ const ValueCell = memo(function ValueCell({
   text,
   label,
   note,
+  wraps,
   bad,
   invalid,
+  ownError,
   errorId,
   edit,
 }: {
@@ -77,11 +108,18 @@ const ValueCell = memo(function ValueCell({
   text: string;
   label: string;
   note: string;
+  wraps: boolean; // 글이 두 줄이 될 수 있다
   bad: boolean;
   invalid: boolean;
+  ownError: string | null; // 아래 상자에 적히지 않은 오류
   errorId: string;
   edit: Edit;
 }) {
+  const id = useId();
+  const about = [
+    ...(invalid ? [ownError === null ? errorId : `${id}-error`] : []),
+    ...(bad ? [`${id}-note`] : []),
+  ];
   return (
     <td
       data-at={at}
@@ -93,7 +131,7 @@ const ValueCell = memo(function ValueCell({
           inputMode="decimal"
           aria-label={label}
           aria-invalid={invalid ? true : undefined}
-          aria-describedby={invalid ? errorId : undefined}
+          aria-describedby={about.length > 0 ? about.join(" ") : undefined}
           title={text.length > 12 ? text : undefined}
           value={text}
           onChange={(e) => {
@@ -107,11 +145,15 @@ const ValueCell = memo(function ValueCell({
       </div>
       {note !== "" && (
         <small
-          className={`mt-0.5 block text-xs ${bad ? "font-semibold text-amber-800" : "text-slate-600"}`}
+          id={bad ? `${id}-note` : undefined}
+          className={`mt-0.5 block text-xs ${bad ? "font-semibold text-amber-800" : "text-slate-600"} ${
+            wraps ? "" : "-ml-2 whitespace-nowrap"
+          }`}
         >
           {note}
         </small>
       )}
+      <OwnError id={`${id}-error`} text={invalid ? ownError : null} />
     </td>
   );
 });
@@ -123,6 +165,7 @@ const RowName = memo(function RowName({
   url,
   title,
   color,
+  height,
   mergeName,
   onSplit,
   onMerge,
@@ -133,16 +176,19 @@ const RowName = memo(function RowName({
   url: string | null;
   title: string;
   color: string | null;
+  height: number | undefined;
   mergeName: string | null;
   onSplit: (row: number) => void;
   onMerge: (row: number) => void;
 }) {
   const steps = row.kind === "steps" ? row.steps.length : 0;
   return (
-    // 높이는 칸의 입력과 아래 글이 차지하는 만큼 — 칸을 그리지 않는 줄도 같은 높이로 남는다.
-    <td
+    // 표의 칸이라 `height`는 줄의 최소 높이다 — 이름과 주소가 길면 줄이 더 높아진다.
+    <th
+      scope="row"
       title={title}
-      className={`${CELL} ${LINE} ${NAME} ${row.kind === "steps" ? "h-[65px]" : ""}`}
+      style={{ height }}
+      className={`${CELL} ${LINE} ${NAME} font-normal`}
     >
       <div className="flex gap-2">
         {color !== null && (
@@ -185,34 +231,45 @@ const RowName = memo(function RowName({
           )}
         </div>
       </div>
-    </td>
+    </th>
   );
 });
 
-/** 시점마다 빨갛게 할 칸. */
+/** 시점마다 빨갛게 할 칸과 그 오류. */
 type Marks = {
-  names: Set<number>;
-  times: Set<number>;
-  totals: Set<number>;
-  ratios: Set<number>; // 비율이 모두 0
-  sums: Set<number>; // 합이 상한을 넘음
+  names: Map<number, MixError>;
+  times: Map<number, MixError>;
+  totals: Map<number, MixError>;
+  ratios: Map<number, MixError>; // 비율이 모두 0
+  sums: Map<number, MixError>; // 합이 상한을 넘음
+  cells: Map<string, MixError>; // "시점 줄"
 };
+
+const cellKey = (point: number, row: number) => `${point} ${row}`;
 
 function marksOf(errors: MixError[]): Marks {
   const m: Marks = {
-    names: new Set(),
-    times: new Set(),
-    totals: new Set(),
-    ratios: new Set(),
-    sums: new Set(),
+    names: new Map(),
+    times: new Map(),
+    totals: new Map(),
+    ratios: new Map(),
+    sums: new Map(),
+    cells: new Map(),
+  };
+  // 한 칸에 오류가 둘이면 앞의 것 — 상자에는 앞에서부터 적힌다.
+  const time = (point: number, e: MixError) => {
+    if (!m.times.has(point)) m.times.set(point, e);
   };
   for (const e of errors) {
-    if (e.kind === "name") m.names.add(e.point);
-    else if (e.kind === "time") m.times.add(e.point);
-    else if (e.kind === "same_time") m.times.add(e.a).add(e.b);
-    else if (e.kind === "total") m.totals.add(e.point);
-    else if (e.kind === "ratio_zero") m.ratios.add(e.point);
-    else if (e.kind === "sum") m.sums.add(e.point);
+    if (e.kind === "name") m.names.set(e.point, e);
+    else if (e.kind === "time") time(e.point, e);
+    else if (e.kind === "same_time") {
+      time(e.a, e);
+      time(e.b, e);
+    } else if (e.kind === "total") m.totals.set(e.point, e);
+    else if (e.kind === "ratio_zero") m.ratios.set(e.point, e);
+    else if (e.kind === "sum") m.sums.set(e.point, e);
+    else if (e.kind === "cell") m.cells.set(cellKey(e.point, e.row), e);
   }
   return m;
 }
@@ -281,6 +338,7 @@ function TargetTable({
   const share = draft.entry === "share";
   const one = points.length === 1;
   const fullId = useId();
+  const headId = useId();
   const box = useRef<HTMLDivElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
 
@@ -335,6 +393,9 @@ function TargetTable({
   };
   const remove = (point: number) => {
     const next = Math.min(point, points.length - 2);
+    const neighbour = points[point + 1] ?? points[point - 1];
+    // 화면 밖에 있어도 초점이 갈 단추가 그려지게.
+    if (grid.window !== null) setActive({ row: "", point: neighbour.key });
     focusLater(() => (points.length === 2 ? addButton.current : inBox(`[data-remove="${next}"]`)));
     edit((d) => removePoint(d, point));
   };
@@ -410,6 +471,10 @@ function TargetTable({
 
   // ── 칸의 글 ──
   const marks = useMemo(() => marksOf(errors), [errors]);
+  const listed = useMemo(() => new Set(listedErrors(errors)), [errors]);
+  const ownError = (e: MixError | undefined) =>
+    e === undefined || listed.has(e) ? null : mixErrorText(e, draft, table);
+  const heights = useMemo(() => rowHeights(rows, plan), [rows, plan]);
   const texts = useMemo(() => rowTexts({ ...latest.current, rows }, table), [rows, table]);
   const colors = useMemo(() => rowColors(draft, plan), [draft, plan]);
   const columns = new Map(
@@ -448,21 +513,25 @@ function TargetTable({
       ),
     );
 
-  const noteOf = (k: number, i: number): { note: string; bad: boolean } => {
+  const noteOf = (k: number, i: number): { note: string; bad: boolean; wraps: boolean } => {
     const c = columns.get(i)!;
-    if (c.bad[k]) return { note: T.willSend(rateText(c.actual[k])), bad: true };
-    if (rows[k].kind !== "steps") return { note: "", bad: false };
-    if (c.unread || c.sum <= 0) return { note: T.unknown, bad: false };
+    if (c.bad[k]) {
+      const rate = rateText(c.actual[k]);
+      return { note: T.willSend(rate), bad: true, wraps: longRate(rate) };
+    }
+    const plain = { bad: false, wraps: false };
+    if (rows[k].kind !== "steps") return { note: "", ...plain };
+    if (c.unread || c.sum <= 0) return { note: T.unknown, ...plain };
     const note = share
       ? T.perSecond(rateText(c.rates[k]))
       : percentText((c.rates[k] / c.sum) * 100);
-    return { note, bad: false };
+    return { note, ...plain };
   };
-  const isInvalid = (cell: MixCell, k: number, i: number) => {
-    if (cell.value === null) return true;
+  const errorOf = (cell: MixCell, k: number, i: number): MixError | undefined => {
+    if (cell.value === null) return marks.cells.get(cellKey(i, k));
     const request = rows[k].kind === "steps";
-    if (marks.ratios.has(i) && request) return true;
-    return marks.sums.has(i) && cell.value > 0 && !(share && request);
+    if (marks.ratios.has(i) && request) return marks.ratios.get(i);
+    return cell.value > 0 && !(share && request) ? marks.sums.get(i) : undefined;
   };
 
   const expected = (k: number) => {
@@ -494,6 +563,7 @@ function TargetTable({
         url={texts[k].url}
         title={texts[k].title}
         color={colors[k]}
+        height={heights[k]}
         mergeName={texts[k].mergeName}
         onSplit={split}
         onMerge={merge}
@@ -501,6 +571,7 @@ function TargetTable({
       {drawnRows.has(pos) ? (
         across("gap", (i) => {
           const cell = points[i].cells[k];
+          const error = errorOf(cell, k, i);
           return (
             <ValueCell
               key={points[i].key}
@@ -510,7 +581,8 @@ function TargetTable({
               text={cell.text}
               label={T.cellLabel(texts[k].name, columns.get(i)!.label)}
               {...noteOf(k, i)}
-              invalid={isInvalid(cell, k, i)}
+              invalid={error !== undefined}
+              ownError={ownError(error)}
               errorId={errorId}
               edit={edit}
             />
@@ -567,7 +639,12 @@ function TargetTable({
                     </th>
                   );
                 }
-                const badTime = marks.times.has(i);
+                const describe = (e: MixError | undefined, id: string) =>
+                  e === undefined
+                    ? {}
+                    : { "aria-invalid": true, "aria-describedby": listed.has(e) ? errorId : id };
+                const timeError = marks.times.get(i);
+                const timeId = `${headId}-time-${i}`;
                 const time = (part: "min" | "sec", label: string) => (
                   <span className="w-[38px] flex-none" style={wide(p[part])}>
                     <Input
@@ -575,8 +652,7 @@ function TargetTable({
                       inputMode="numeric"
                       data-time={p.key}
                       aria-label={label}
-                      aria-invalid={badTime ? true : undefined}
-                      aria-describedby={badTime ? errorId : undefined}
+                      {...describe(timeError, timeId)}
                       value={p[part]}
                       onChange={(e) => {
                         const typed = e.target.value;
@@ -587,7 +663,8 @@ function TargetTable({
                     />
                   </span>
                 );
-                const badName = marks.names.has(i);
+                const nameError = marks.names.get(i);
+                const nameId = `${headId}-name-${i}`;
                 return (
                   <th
                     key={p.key}
@@ -598,8 +675,7 @@ function TargetTable({
                     <Input
                       data-name={i}
                       aria-label={T.pointNameLabel(i + 1)}
-                      aria-invalid={badName ? true : undefined}
-                      aria-describedby={badName ? errorId : undefined}
+                      {...describe(nameError, nameId)}
                       placeholder={T.pointName(i + 1)}
                       title={p.name === "" ? undefined : p.name}
                       value={p.name}
@@ -624,6 +700,8 @@ function TargetTable({
                         ×
                       </button>
                     </span>
+                    <OwnError id={nameId} text={ownError(nameError)} />
+                    <OwnError id={timeId} text={ownError(timeError)} />
                   </th>
                 );
               })}
@@ -638,11 +716,17 @@ function TargetTable({
           <tbody>
             {share && (
               <tr className="font-semibold">
-                <td className={`${CELL} ${NAME} border-slate-100 bg-accent-50`}>{T.totalRps}</td>
+                <th
+                  scope="row"
+                  className={`${CELL} ${NAME} border-slate-100 bg-accent-50 font-semibold`}
+                >
+                  {T.totalRps}
+                </th>
                 {across(
                   "total",
                   (i) => {
                     const { total } = points[i];
+                    const error = marks.totals.get(i) ?? marks.sums.get(i);
                     return (
                       <ValueCell
                         key={points[i].key}
@@ -653,7 +737,9 @@ function TargetTable({
                         label={T.cellLabel(T.totalRps, columns.get(i)!.label)}
                         note=""
                         bad={false}
-                        invalid={marks.totals.has(i) || marks.sums.has(i)}
+                        wraps={false}
+                        invalid={error !== undefined}
+                        ownError={ownError(error)}
                         errorId={errorId}
                         edit={edit}
                       />
@@ -667,7 +753,12 @@ function TargetTable({
             {order.requests.map((k, pos) => line(k, pos))}
             {order.requests.length > 0 && (
               <tr className="text-slate-600">
-                <td className={`${CELL} ${NAME} border-transparent bg-white`}>{T.sum}</td>
+                <th
+                  scope="row"
+                  className={`${CELL} ${NAME} border-transparent bg-white font-normal`}
+                >
+                  {T.sum}
+                </th>
                 {across(
                   "sum",
                   (i) => (

@@ -4,6 +4,7 @@ import { draftFromMix, type MixDraft } from "../mixDraft";
 import {
   badCells,
   fixable,
+  fixedValues,
   mixSeries,
   overshoot,
   reasonLines,
@@ -360,6 +361,20 @@ describe("overshoot", () => {
     const plan = planOf(pointOf([100, 0, 0], [500, 0, 0]), pointOf([0, 0, 10], [10, 0, 10]));
     expect(overshoot(plan, d)).toEqual({ point: 1, written: 0, actual: 10 });
     expect(overshoot(planOf(pointOf([0, 0, 10], [1e-12, 0, 10])), d)).toBeNull();
+  });
+});
+
+describe("fixedValues", () => {
+  it("takes the fixed values of the points that have a problem", () => {
+    const plan = planOf(
+      pointOf([1, 1], [1, 1]),
+      pointOf([1, 2], [1, 1], problem([], [2, 2])),
+      pointOf([1, 3], [1, 1], problem([], [50, 50], 6)),
+    );
+    expect(fixedValues(plan)).toEqual([
+      { point: 1, values: [2, 2], total: undefined },
+      { point: 2, values: [50, 50], total: 6 },
+    ]);
   });
 });
 

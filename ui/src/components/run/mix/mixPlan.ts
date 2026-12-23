@@ -197,15 +197,16 @@ export function overshoot(
   return worst;
 }
 
+/** 적은 대로 보낼 수 없는 시점들의 「고치면」 값 — `applyFixed`에 넣는 꼴. */
+export const fixedValues = (plan: Plan) =>
+  plan.points.flatMap((p, point) =>
+    p.problem === undefined
+      ? []
+      : [{ point, values: p.problem.fixed.values, total: p.problem.fixed.total_rps }],
+  );
+
 /** 「고치면」 값을 넣은 초안이 모든 시점에서 상한 안인가. */
 export function fixable(plan: Plan, d: MixDraft): boolean {
-  const fixed = applyFixed(
-    d,
-    plan.points.flatMap((p, point) =>
-      p.problem === undefined
-        ? []
-        : [{ point, values: p.problem.fixed.values, total: p.problem.fixed.total_rps }],
-    ),
-  );
+  const fixed = applyFixed(d, fixedValues(plan));
   return fixed.points.every((_, i) => pointLoad(fixed, i) <= MAX_RATE);
 }

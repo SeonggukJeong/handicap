@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MixPreviewState } from "../../../../api/hooks";
@@ -37,10 +37,7 @@ function show(mix: RequestMix, preview: MixPreviewState = answer(null), table = 
 }
 
 const rowOf = (name: string) => screen.getByText(name).closest("tr")!;
-const cellTexts = (tr: HTMLElement) =>
-  within(tr)
-    .getAllByRole("cell")
-    .map((c) => c.textContent);
+const cellTexts = (tr: HTMLElement) => [...tr.children].map((c) => c.textContent);
 const names = () =>
   screen
     .getAllByRole("textbox", { name: /번째 시점 이름$/ })
@@ -87,9 +84,18 @@ describe("요청별 횟수로 적은 표", () => {
     expect(cell).toHaveClass("!border-amber-600", "bg-amber-50");
     expect(cell).not.toHaveAttribute("aria-invalid");
     expect(cell.closest("td")).toHaveTextContent("나갈 양 초당 210번");
-    expect(screen.getByRole("textbox", { name: "배당률 조회 마감 5분 전" })).not.toHaveClass(
-      "bg-amber-50",
-    );
+    expect(cell).toHaveAccessibleDescription("나갈 양 초당 210번");
+    const exactCell = screen.getByRole("textbox", { name: "배당률 조회 마감 5분 전" });
+    expect(exactCell).not.toHaveClass("bg-amber-50");
+    expect(exactCell).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("reads each row's name as its header", () => {
+    show(mixOf(SURGE), answer(SURGE_PLAN));
+    const heads = screen.getAllByRole("rowheader").map((e) => e.textContent);
+    expect(heads).toHaveLength(5);
+    expect(heads[0]).toMatch(/^경주 목록/);
+    expect(heads[4]).toBe("합계");
   });
 
   it("keeps the same inputs when an answer arrives", () => {
@@ -141,7 +147,7 @@ describe("비율로 적은 표", () => {
   it("starts with the total, shows requests per second and says how the sum is fitted", () => {
     show(share([20, 40, 40, 20]));
     const rows = screen.getAllByRole("row");
-    expect(rows[1]).toHaveTextContent("전체 RPS");
+    expect(within(rows[1]).getByRole("rowheader")).toHaveTextContent("전체 RPS");
     expect(screen.getByRole("textbox", { name: "전체 RPS 처음부터 끝까지" })).toHaveValue("200");
     expect(rowOf("배당률 조회")).toHaveTextContent("초당 66.7번");
     expect(rowOf("합계")).toHaveTextContent("120 → 100%로 맞춤");
@@ -170,6 +176,28 @@ describe("잘못 적은 칸", () => {
       .getAllByRole("textbox")
       .filter((e) => e.getAttribute("aria-invalid") === "true")
       .map((e) => e.getAttribute("aria-label"));
+
+  it("gives a cell its own words when the box below does not list its error", async () => {
+    const { user } = show(mixOf(SURGE));
+    const field = (name: string) => screen.getByRole("textbox", { name });
+    for (const row of ["경주 목록", "배당률 조회", "구매하기", "구매 내역 조회"]) {
+      await user.type(field(`${row} 발매 시작`), "x");
+    }
+    await user.type(field("4번째 시점 초"), "x");
+    await user.type(field("5번째 시점 이름"), "\u202e");
+    for (const row of ["경주 목록", "배당률 조회", "구매하기"]) {
+      expect(field(`${row} 발매 시작`)).toHaveAttribute("aria-describedby", "errors");
+    }
+    expect(field("구매 내역 조회 발매 시작")).toHaveAccessibleDescription(
+      "「발매 시작」 시점의 「구매 내역 조회」 값을 0에서 1,000,000 사이의 수로 적으세요.",
+    );
+    expect(field("4번째 시점 분")).toHaveAccessibleDescription(
+      "「마감」 시점의 시각을 분과 초의 정수로 적으세요.",
+    );
+    expect(field("5번째 시점 이름")).toHaveAccessibleDescription(
+      "5번째 시점의 이름에 쓸 수 없는 글자(제어·방향 제어·줄 구분 문자)가 있습니다.",
+    );
+  });
 
   it("marks both points at the same time", () => {
     show(
@@ -338,7 +366,7 @@ describe("줄 이름", () => {
     const { user, draft } = show(mixOf(SURGE), answer(SURGE_PLAN));
     const row = rowOf("배당률 조회");
     expect(row).toHaveTextContent("스텝 2개를 합침 · 나누기");
-    expect(within(row).getAllByRole("cell")[0]).toHaveAttribute(
+    expect(within(row).getByRole("rowheader")).toHaveAttribute(
       "title",
       "배당률 조회\nGET {{base}}/odds\n구매 전 배당률\nGET {{base}}/odds?from=bet",
     );
@@ -437,6 +465,38 @@ describe("큰 표", () => {
       const span = [...tr.children].reduce((n, c) => n + (c as HTMLTableCellElement).colSpan, 0);
       expect(span).toBe(COLS + 2);
     }
+  });
+
+  it("keeps the focus on the neighbour when a point out of view is removed", async () => {
+    layout();
+    const { user, draft } = show(big, answer(null), bigTable);
+    act(() => screen.getByRole("button", { name: "점3 지우기" }).focus());
+    const box = screen.getByRole("table").parentElement!;
+    box.scrollLeft = 50 * 140;
+    fireEvent.scroll(box);
+    await user.keyboard("{Enter}");
+    expect(draft().points).toHaveLength(COLS - 1);
+    expect(screen.getByRole("button", { name: "점4 지우기" })).toHaveFocus();
+  });
+
+  it("keeps room for a two-line note in a row whose cells are not drawn", () => {
+    layout();
+    const values = big.points.map((p) => p.values);
+    const plan = planOf(
+      values.map((v, i) => ({
+        name: "",
+        at_seconds: i * 60,
+        targets: v,
+        actual: v.map((n, k) => (i === 50 && k === 40 ? 999_999.94 : i === 50 && k === 41 ? 7 : n)),
+        starts: [],
+        ...(i === 50 ? { problem: { reasons: [], fixed: { values: v } } } : {}),
+      })),
+      [],
+    );
+    show(big, answer(plan), bigTable);
+    expect(has(40, 50)).toBe(false);
+    const height = (k: number) => within(rowOf(`요청${k}`)).getByRole("rowheader").style.height;
+    expect([height(39), height(40), height(41)]).toEqual(["65px", "79px", "65px"]);
   });
 
   it("follows the scroll and never drops the cell being typed in", async () => {

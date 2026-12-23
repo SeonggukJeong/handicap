@@ -1,4 +1,4 @@
-// 큰 표에서 보이는 줄과 열의 칸만 그리기 위한 계산. 줄 이름과 끝 열은 늘 그리므로 줄 높이는 그대로다.
+// 큰 표에서 보이는 줄과 열의 칸만 그리기 위한 계산. 그리지 않는 줄의 높이는 표가 줄 이름 칸에 정해 둔다.
 import { useCallback, useLayoutEffect, useState, type RefObject } from "react";
 
 /** 칸이 이보다 적으면 모두 그린다. */

@@ -5,6 +5,7 @@ import { ko } from "../../../i18n/ko";
 import { Callout } from "../../ui/Callout";
 import { Segmented } from "../../ui/Segmented";
 import { canSwitchEntry, setEntry, stepUrl, type MixDraft } from "./mixDraft";
+import { MixErrorBoxContext } from "./mixErrorBox";
 import { MixTargetTable } from "./MixTargetTable";
 import { MixNotices, MixWarning } from "./MixWarning";
 import type { MixStepInfo, MixTable } from "./mixTable";
@@ -25,6 +26,7 @@ export function RequestMixEditor({
   /** 표 상자 아래. */
   children?: ReactNode;
 }) {
+  const errorId = useId();
   const { draft, table } = form;
   if (form.state === "loading") {
     return <p className="mb-3 text-sm text-slate-500">{T.loadingScenario}</p>;
@@ -37,12 +39,14 @@ export function RequestMixEditor({
     );
   }
   return (
-    <div className="[overflow-wrap:anywhere] [word-break:keep-all]">
-      <MixNotices notices={form.notices} className="mb-3" />
-      {chart}
-      <Targets form={form} draft={draft} table={table} preview={preview} />
-      {children}
-    </div>
+    <MixErrorBoxContext.Provider value={errorId}>
+      <div className="[overflow-wrap:anywhere] [word-break:keep-all]">
+        <MixNotices notices={form.notices} className="mb-3" />
+        {chart}
+        <Targets form={form} draft={draft} table={table} preview={preview} errorId={errorId} />
+        {children}
+      </div>
+    </MixErrorBoxContext.Provider>
   );
 }
 
@@ -51,14 +55,16 @@ function Targets({
   draft,
   table,
   preview,
+  errorId,
 }: {
   form: MixForm;
   draft: MixDraft;
   table: MixTable;
   preview: MixPreviewState;
+  errorId: string;
 }) {
-  const errorId = useId();
   const lockedId = useId();
+  const computingId = useId();
   const title = useRef<HTMLHeadingElement>(null);
   const requests = draft.rows.some((r) => r.kind === "steps");
   const locked = requests && !canSwitchEntry(draft);
@@ -72,7 +78,11 @@ function Targets({
           <h3 ref={title} tabIndex={-1} className="text-sm font-semibold outline-none">
             {T.editorTitle}
           </h3>
-          {preview.pending && <span className="text-xs text-slate-500">{T.computing}</span>}
+          {preview.pending && (
+            <span id={computingId} className="text-xs text-slate-500">
+              {T.computing}
+            </span>
+          )}
         </div>
         {requests && (
           <Segmented
@@ -104,7 +114,8 @@ function Targets({
         form={form}
         preview={preview}
         errorId={errorId}
-        onFixed={() => title.current?.focus({ preventScroll: true })}
+        computingId={computingId}
+        onButtonGone={() => title.current?.focus({ preventScroll: true })}
       />
       {uncounted.length > 0 && <Uncounted steps={uncounted} />}
       <p className="mt-3 text-xs text-slate-500">{T.flowNote}</p>
