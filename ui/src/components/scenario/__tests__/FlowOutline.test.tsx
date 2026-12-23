@@ -870,13 +870,14 @@ describe("FlowOutline 흐름 나누기", () => {
 
   it("mix_row_truncates_with_title", () => {
     const names = Array.from({ length: 50 }, (_, i) => `${i}`.padStart(100, "가"));
+    const mixName = "하는 일 ".repeat(30).trim();
     const stepId = (i: number) => `01HY${String(i).padStart(22, "0")}`;
     useScenarioEditor.getState().loadFromString(`version: 1
 name: m
 steps:
   - { id: "${stepId(98)}", name: 앞, type: http, request: { method: GET, url: /a } }
   - id: "${stepId(99)}"
-    name: 하는 일
+    name: ${mixName}
     type: mix
     flows:
 ${names
@@ -889,22 +890,12 @@ ${names
     expect(useScenarioEditor.getState().yamlError).toBeNull();
     render(<FlowOutline />);
 
-    const summary = ko.editor.mixFlows(50, names);
-    expect(summary.startsWith("흐름 50개: ")).toBe(true);
-    const el = screen.getByTitle((t) => t === summary, {
-      normalizer: (x) => x,
-    });
-    expect(el.className.split(/\s+/)).toContain("truncate");
-    expect(el.getAttribute("title")).toBe(summary);
-
-    const handle = screen.getByRole("button", { name: ko.editor.dragHandleAria("하는 일") });
-    expect(handle).toBeDisabled();
-    expect(handle).toHaveAttribute("title", ko.editor.mixLocked);
-    expect(screen.getByRole("button", { name: ko.editor.dragHandleAria("앞") })).toBeEnabled();
-
-    expect(screen.getAllByRole("option")).toHaveLength(2);
-
-    const note = screen.getByText(ko.editor.mixYamlOnly);
-    expect(el.contains(note)).toBe(false);
+    for (const n of names)
+      expect(screen.getByTitle(n).className.split(/\s+/), n).toContain("truncate");
+    expect(screen.getByRole("button", { name: ko.editor.dragHandleAria(mixName) })).toBeEnabled();
+    const head = screen.getByTitle(mixName);
+    expect(head.className.split(/\s+/)).toContain("truncate");
+    // 앞 · 흐름 나누기 머리 · 흐름마다 스텝 하나
+    expect(screen.getAllByRole("option")).toHaveLength(52);
   });
 });

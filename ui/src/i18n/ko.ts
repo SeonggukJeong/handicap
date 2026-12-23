@@ -954,7 +954,24 @@ export const ko = {
     containerIf: "조건",
     containerParallel: "동시",
     containerMix: "흐름 나누기",
-    mixFlows: (n: number, names: ReadonlyArray<string>) => `흐름 ${n}개: ${names.join(", ")}`,
+    mixOncePerIteration: "반복할 때마다 하나만 실행",
+    flowFoldAll: "모두 접기",
+    flowUnfoldAll: "모두 펼치기",
+    flowFoldAria: (name: string) => `${name} 접기`,
+    flowUnfoldAria: (name: string) => `${name} 펼치기`,
+    flowCount: (n: number) => `흐름 ${n}개`,
+    flowRequests: (n: number) => `요청 ${n}개`,
+    flowHasWarning: "이 흐름 안에 확인할 스텝이 있습니다",
+    flowAddOtherAria: (name: string) => `${name}에 다른 스텝 넣기`,
+    flowAdd: "+ 흐름 추가",
+    flowLimit: "흐름은 50개까지 둘 수 있습니다.",
+    flowLoneStepDragHint: "이 스텝을 밖으로 빼면 이 흐름은 없어집니다",
+    noticeFlowGone: (name: string) => `「${name}」 흐름은 스텝이 없어 함께 없앴습니다`,
+    noticeMixGone: "흐름이 하나도 남지 않아 흐름 나누기를 없앴습니다",
+    noticeOnlyFlowAdded: (stepName: string) =>
+      `「${stepName}」만 보내는 흐름을 맨 아래에 만들었습니다`,
+    partialVarWarn: (names: ReadonlyArray<string>) =>
+      `${names.slice(0, 3).join(", ")}${names.length > 3 ? ` 외 ${names.length - 3}개` : ""} 값이 없는 반복이 있습니다`,
     mixYamlOnly: "YAML에서 고칩니다",
     mixLocked: "흐름 나누기 안의 스텝은 YAML에서 옮기거나 지웁니다",
     // 흐름 화면이 만드는 이름 — YAML에 그대로 쓴다.
@@ -984,7 +1001,12 @@ export const ko = {
     addLoop: "+ 반복(loop)",
     addIf: "+ 조건(if)",
     addParallel: "+ 동시 실행(parallel)",
+    addMix: "+ 흐름 나누기(mix)",
     containerCaption: "반복·조건·동시 실행은 HTTP 스텝을 묶는 컨테이너입니다.",
+    mixCaption:
+      "흐름 나누기는 사용자마다 다른 일을 하게 할 때 씁니다. 예: 목록만 보는 사용자와 구매까지 하는 사용자",
+    mixOnlyOneCaption:
+      "흐름 나누기는 시나리오에 하나만 둘 수 있습니다. 흐름을 더하려면 「+ 흐름 추가」를 누르세요.",
     panelHint: "오른쪽 '스텝 설정' 패널에서 스텝을 설정하세요.",
     // ── 변수 표기 치트시트 (§5.3) ──
     varCheatSheetLabel: "변수 표기 도움말",

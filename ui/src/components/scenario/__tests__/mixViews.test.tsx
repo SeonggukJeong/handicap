@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ko } from "../../../i18n/ko";
 import { useScenarioEditor } from "../../../scenario/store";
@@ -20,7 +20,6 @@ steps:
         steps:
           - { id: "01HX0000000000000000000004", name: 구매하기, type: http, request: { method: GET, url: /buy } }
 `;
-const SUMMARY = "흐름 2개: 목록 보기, 구매";
 
 beforeEach(() => {
   useScenarioEditor.setState(useScenarioEditor.getInitialState());
@@ -28,13 +27,18 @@ beforeEach(() => {
 });
 
 describe("흐름 나누기 화면", () => {
-  it("아웃라인 줄은 이름과 흐름 요약이다", () => {
+  it("아웃라인은 흐름마다 이름과 그 안의 스텝 행이다", () => {
     render(<FlowOutline />);
-    const row = screen.getByRole("option", { name: "스텝: 하는 일" });
-    expect(row).toHaveTextContent("흐름 나누기");
-    expect(row.textContent).toContain(`하는 일${SUMMARY}`);
-    // 요약이 이름 아랫줄이라 잇는 줄표가 없다.
-    expect(row.textContent).not.toContain("—");
+    expect(screen.getByRole("option", { name: "스텝: 하는 일" })).toHaveTextContent("흐름 나누기");
+    for (const [flow, step] of [
+      ["목록 보기", "목록"],
+      ["구매", "구매하기"],
+    ])
+      expect(
+        within(screen.getByRole("group", { name: flow })).getByRole("option", {
+          name: `스텝: ${step}`,
+        }),
+      ).toBeInTheDocument();
   });
 
   it("칩은 흐름 이름 뒤에 그 흐름의 칩들이다", () => {

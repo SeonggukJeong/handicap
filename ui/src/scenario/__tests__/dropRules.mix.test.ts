@@ -220,6 +220,17 @@ describe("흐름 나누기 카드의 두 자리", () => {
   });
 
   it.each([
+    ["head", [s8, id(40), MIX]],
+    ["foot", [s8, MIX, id(40)]],
+  ] as const)("drops_land_right_beside_the_mix: 준비 스텝 %s", (part, expected) => {
+    const { steps } = load([http(8), mixOf(20, [[http(21)]])], [http(40)]);
+    const target = mixDropTarget(steps, id(40), { mixId: MIX, part });
+    drop(id(40), target.overId, target.half);
+    expect(ids(st().model!.steps)).toEqual(expected);
+    expect(setupSteps(st().model!)).toEqual([]);
+  });
+
+  it.each([
     ["head", [s8, s9, id(21), MIX, s14, s15]],
     ["foot", [s8, s9, MIX, id(21), s14, s15]],
   ] as const)("drops_land_right_beside_the_mix: 흐름 안 스텝 %s", (part, expected) => {

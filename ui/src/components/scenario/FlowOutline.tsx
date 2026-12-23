@@ -31,9 +31,11 @@ import {
   summarizeCondition,
   findStepById,
   setupSteps,
-  type LoopStep,
+  findMix,
   type Step,
+  type ThinkTime,
 } from "../../scenario/model";
+import { partialFlowVars } from "../../scenario/scanVars";
 import { resolveDrop } from "../../scenario/reorder";
 import { formatThink } from "../../scenario/thinkTime";
 import { statusMode } from "../../scenario/statusMode";
@@ -45,11 +47,15 @@ import {
   bandIndex,
   bandKey,
   dropId,
+  enumerateBands,
   filterDropCandidates,
   findParentBand,
   keyboardCandidateIds,
   legalTargetBands,
+  mixDropItems,
+  mixDropTarget,
   parseDropId,
+  parseMixPart,
   SETUP_BAND,
   SETUP_DROP_ID,
   setupZoneCollision,
@@ -61,12 +67,13 @@ import {
   type BandRef,
 } from "../../scenario/dropRules";
 import { METHOD_BADGE } from "./methodBadge";
+import { MixCard, WarnIcon } from "./MixCard";
 
 // 셀렉터 fallback은 모듈 스코프 안정 상수(M3 — 인라인 `?? []` 금지).
 const EMPTY_STEPS: Step[] = [];
 
 // 드래그 중 시각/판정 컨텍스트 — 행 트리에 prop으로 흘린다(store 미접촉).
-interface DragCtx {
+export interface DragCtx {
   activeId: string | null;
   legal: ReadonlySet<string> | null;
   over: { id: string; half: "above" | "below" } | null;
@@ -117,7 +124,37 @@ function SetupDropZone() {
 // wide 모드의 행 컨텍스트 — activate 훅 + wide 플래그를 트리 아래로 흘린다
 // (store 미접촉, prop-only). wide 미지정(undefined)이면 이 파일의 모든 렌더
 // 분기가 non-wide로 접혀 R9 byte-identical이 유지된다.
-type RowView = { wide: boolean; onActivate?: (id: string) => void };
+type RowView = RowInfo & {
+  wide: boolean;
+  onActivate?: (id: string) => void;
+  /** 확인할 스텝이 든 흐름의 번호. */
+  warnFlows: ReadonlySet<number>;
+  onOpenFlowName: (index: number) => void;
+};
+
+/** 흐름 나누기가 있는 시나리오에서만 행을 바꾸는 정보. 끄는 미리보기도 같은 것을 받는다. */
+type RowInfo = {
+  hasMix: boolean;
+  /** 스텝 id → 그 스텝이 쓰는, 일부 흐름에서만 생기는 값의 이름. */
+  partialVars: ReadonlyMap<string, string[]>;
+};
+const NO_MIX: RowInfo = { hasMix: false, partialVars: new Map() };
+
+/** 행에 붙는 ⚠의 글. 한 행에 하나만 — URL 빈 칸 · 반복 조건 · 일부 흐름 값 순. */
+function rowWarning(
+  step: Step,
+  partialVars: RowInfo["partialVars"],
+  defaultThink: ThinkTime | undefined,
+): string | null {
+  if (step.type === "http" && step.request.url.trim() === "") return ko.editor.urlMissingTitle;
+  if (isLoopStep(step)) {
+    const w = loopWarnings(step, defaultThink);
+    if (w.noThink || w.thinkNotKept || w.retryOnFailure)
+      return ko.editor.loopWarnIconAria(step.name);
+  }
+  const names = partialVars.get(step.id);
+  return names === undefined ? null : ko.editor.partialVarWarn(names);
+}
 
 // 조건 요약은 변수명이 길면 한없이 길어진다 — 이름과 함께 줄어들며 말줄임, 전체는 툴팁.
 function CondSummary({ text }: { text: string }) {
@@ -128,35 +165,53 @@ function CondSummary({ text }: { text: string }) {
   );
 }
 
-function LoopWarnIcon({ step }: { step: LoopStep }) {
+function RowWarnIcon({ step, info }: { step: Step; info: RowInfo }) {
   const defaultThink = useScenarioEditor((s) => s.model?.default_think_time);
   // 사용자 정규식을 평가하므로 무관한 재렌더마다 다시 계산하지 않는다.
-  const w = useMemo(() => loopWarnings(step, defaultThink), [step, defaultThink]);
-  if (!(w.noThink || w.thinkNotKept || w.retryOnFailure)) return null;
-  const label = ko.editor.loopWarnIconAria(step.name);
-  return (
-    <span role="img" aria-label={label} title={label} className="shrink-0 text-amber-500">
-      ⚠
-    </span>
+  const label = useMemo(
+    () => rowWarning(step, info.partialVars, defaultThink),
+    [step, info.partialVars, defaultThink],
   );
+  return label === null ? null : <WarnIcon label={label} />;
 }
 
 // 한 행 헤더의 "드래그 핸들 이후" 내용. 대화형 OutlineRow와 오버레이용
 // OutlineRowPreview가 공유 — 시각 드리프트 방지(spec §3.3).
-function RowContent({ step, wide = false }: { step: Step; wide?: boolean }) {
+function RowContent({ step, info, wide = false }: { step: Step; info: RowInfo; wide?: boolean }) {
+  const nameColumn = `flex min-w-0 flex-col${info.hasMix ? " flex-1" : ""}`;
+  // 흐름 안의 행은 더 좁아, 반복 횟수·조건을 이름과 한 줄에 두면 둘 다 잘린다.
+  if (info.hasMix && (isIfStep(step) || (isLoopStep(step) && step.while === undefined))) {
+    return (
+      <>
+        <ContainerTag
+          glyph={isIfStep(step) ? "⎇" : "⟳"}
+          label={isIfStep(step) ? ko.editor.containerIf : ko.editor.containerLoop}
+        />
+        <div className={nameColumn}>
+          <span className="truncate font-medium" title={step.name}>
+            {step.name}
+          </span>
+          <CondSummary
+            text={isIfStep(step) ? summarizeCondition(step.cond) : loopCountLabel(step)}
+          />
+        </div>
+        <RowWarnIcon step={step} info={info} />
+      </>
+    );
+  }
   if (isLoopStep(step)) {
     if (step.while !== undefined) {
       // 조건 반복: http 행처럼 두 줄 — 1줄 이름·개수 라벨·⚠, 2줄 조건 요약(좁은 행에서도 읽히게).
       return (
         <>
           <ContainerTag glyph="⟳" label={ko.editor.containerLoop} />
-          <div className="flex min-w-0 flex-col">
+          <div className={nameColumn}>
             <div className="flex min-w-0 items-center gap-2">
               <span className="min-w-0 truncate font-medium" title={step.name}>
                 {step.name}
               </span>
               <span className="shrink-0 text-xs text-slate-500">{loopCountLabel(step)}</span>
-              <LoopWarnIcon step={step} />
+              <RowWarnIcon step={step} info={info} />
             </div>
             <CondSummary text={summarizeCondition(step.while)} />
           </div>
@@ -181,6 +236,7 @@ function RowContent({ step, wide = false }: { step: Step; wide?: boolean }) {
           {step.name}
         </span>
         <CondSummary text={summarizeCondition(step.cond)} />
+        <RowWarnIcon step={step} info={info} />
       </>
     );
   }
@@ -195,27 +251,18 @@ function RowContent({ step, wide = false }: { step: Step; wide?: boolean }) {
     );
   }
   if (isMixStep(step)) {
-    const summary = ko.editor.mixFlows(
-      step.flows.length,
-      step.flows.map((f) => f.name),
-    );
     return (
       <>
-        <ContainerTag glyph="⑂" label={ko.editor.containerMix} />
-        <div className="flex min-w-0 flex-col">
-          <span className="truncate font-medium" title={step.name}>
-            {step.name}
-          </span>
-          <span className="truncate whitespace-pre text-xs text-slate-500" title={summary}>
-            {summary}
-          </span>
-          <span className="text-xs text-slate-400">{ko.editor.mixYamlOnly}</span>
-        </div>
+        <span className="shrink-0 text-[11px] font-semibold text-slate-600">
+          <span aria-hidden="true">⑂</span> {ko.editor.containerMix}
+        </span>
+        <b className="min-w-0 truncate font-semibold" title={step.name}>
+          {step.name}
+        </b>
       </>
     );
   }
   // http leaf
-  const urlMissing = step.request.url.trim() === "";
   const mode = statusMode(step.assert);
   const bodyCount = bodyLines(step.assert).length;
   return (
@@ -225,24 +272,16 @@ function RowContent({ step, wide = false }: { step: Step; wide?: boolean }) {
       >
         {step.request.method}
       </span>
-      <div className="flex min-w-0 flex-col">
+      <div className={nameColumn}>
         <span className="truncate font-medium" title={step.name}>
           {step.name}
         </span>
         <span className="truncate text-xs text-slate-500" title={step.request.url}>
-          {step.request.url}
+          {/* 새 요청은 URL이 비어 있다 — 적기 시작할 때 행 높이가 바뀌지 않게 줄을 지킨다. */}
+          {step.request.url || (info.hasMix ? "\u00a0" : "")}
         </span>
       </div>
-      {urlMissing && (
-        <span
-          role="img"
-          aria-label={ko.editor.urlMissingTitle}
-          title={ko.editor.urlMissingTitle}
-          className="shrink-0 text-amber-500"
-        >
-          ⚠
-        </span>
-      )}
+      <RowWarnIcon step={step} info={info} />
       {wide &&
         (mode.kind !== "default" ||
           bodyCount > 0 ||
@@ -364,6 +403,13 @@ function ContainerBands({
   return null;
 }
 
+const DROP_BAR = {
+  above:
+    "before:absolute before:inset-x-0 before:-top-1 before:h-[3px] before:rounded-sm before:bg-accent-500 before:content-['']",
+  below:
+    "after:absolute after:inset-x-0 after:-bottom-1 after:h-[3px] after:rounded-sm after:bg-accent-500 after:content-['']",
+};
+
 // loop `do` / if 밴드(then·elif[].then·else) / parallel 레인을 라벨 붙은
 // 들여쓴 그룹으로 렌더하는 재귀 함수. depth는 data-depth로 노출(테스트 결정성).
 function OutlineRow({
@@ -379,18 +425,16 @@ function OutlineRow({
   band?: BandRef;
   index?: number;
   drag?: DragCtx;
-  view?: RowView;
+  view: RowView;
 }) {
   const selectedStepId = useScenarioEditor((s) => s.selectedStepId);
   const select = useScenarioEditor((s) => s.select);
   const editLocked = useScenarioEditor((s) => s.yamlError) !== null; // 편집 게이트(R3)
-  const mixLocked = isMixStep(step); // 흐름 안 스텝은 아웃라인에 줄이 없다
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, isDragging } =
     useSortable({
       id: step.id,
       data: { parentId: band.parentId, band: band.band, index },
-      // 흐름 나누기 줄은 끌지 못해도 다른 스텝을 앞뒤에 놓는 자리는 된다.
-      disabled: { draggable: editLocked || mixLocked, droppable: editLocked },
+      disabled: editLocked,
     });
   const selected = step.id === selectedStepId;
   const accent = selected ? "border-accent-500 ring-1 ring-accent-500" : "border-slate-200";
@@ -407,7 +451,7 @@ function OutlineRow({
   const rowClassBase = `flex gap-2 rounded-md border bg-white px-2 py-1.5 text-sm cursor-pointer ${accent}`;
   const activate = (target: EventTarget) => {
     // 드래그 핸들(행 안의 유일한 <button>) 경유 활성화 제외 — select만(spec §4.4).
-    if (!(target as HTMLElement).closest("button")) view?.onActivate?.(step.id);
+    if (!(target as HTMLElement).closest("button")) view.onActivate?.(step.id);
   };
   // 헤더 행의 role/선택/키보드 속성(transform 제외 — transform 은 sortable 노드로).
   const rowAria = {
@@ -416,7 +460,7 @@ function OutlineRow({
     "aria-label": ko.editor.outlineRowAria(step.name),
     tabIndex: 0,
     "data-depth": String(depth),
-    ...(view?.wide || view?.onActivate || bandKey(band) === bandKey(SETUP_BAND)
+    ...(view.wide || view.onActivate || view.hasMix || bandKey(band) === bandKey(SETUP_BAND)
       ? { "data-step-id": step.id }
       : {}),
     onClick: (e: React.MouseEvent) => {
@@ -434,15 +478,12 @@ function OutlineRow({
   const dragHandle = (
     <button
       type="button"
-      disabled={editLocked || mixLocked}
-      title={mixLocked ? ko.editor.mixLocked : undefined}
+      disabled={editLocked}
       ref={setActivatorNodeRef}
       {...attributes}
       {...listeners}
       aria-label={ko.editor.dragHandleAria(step.name)}
-      className={`shrink-0 text-slate-400 ${
-        mixLocked ? "cursor-not-allowed opacity-40" : "cursor-grab hover:text-slate-600"
-      }`}
+      className="shrink-0 cursor-grab text-slate-400 hover:text-slate-600"
     >
       ⠿
     </button>
@@ -454,12 +495,57 @@ function OutlineRow({
   // half를 그리면 실제 착지와 모순될 수 있어 *교차-밴드일 때만* 렌더(최종리뷰 F1).
   // sortable shift 애니메이션이 same-band 재정렬의 신호를 이미 담당한다.
   const overHere = drag.over?.id === step.id && drag.overBandKey !== drag.activeBandKey;
-  const indicator = overHere
-    ? drag.over!.half === "above"
-      ? "border-t-2 border-t-accent-500"
-      : "border-b-2 border-b-accent-500"
-    : "";
+  // 흐름 나누기 카드와 흐름 바로 아래 줄은 줄 사이 틈에 막대를 그린다.
+  const inFlow = band.band.startsWith("flow_");
+  const indicator =
+    inFlow || isMixStep(step)
+      ? `relative ${overHere ? DROP_BAR[drag.over!.half] : ""}`
+      : overHere
+        ? drag.over!.half === "above"
+          ? "border-t-2 border-t-accent-500"
+          : "border-b-2 border-b-accent-500"
+        : "";
 
+  if (isMixStep(step)) {
+    return (
+      <div
+        ref={setNodeRef}
+        style={{ transform: nodeTransform }}
+        className={`${hidden} ${indicator}`}
+      >
+        <MixCard
+          step={step}
+          header={
+            <div {...rowAria} className="flex min-w-0 cursor-pointer items-center gap-2 rounded">
+              {dragHandle}
+              <RowContent step={step} info={view} />
+            </div>
+          }
+          renderFlowSteps={(i) => (
+            <SortableContext
+              items={step.flows[i].steps.map((s) => s.id)}
+              strategy={verticalListSortingStrategy}
+            >
+              {step.flows[i].steps.map((s, at) => (
+                <OutlineRow
+                  key={s.id}
+                  step={s}
+                  depth={0}
+                  band={{ parentId: step.id, band: `flow_${i}` }}
+                  index={at}
+                  drag={drag}
+                  view={view}
+                />
+              ))}
+            </SortableContext>
+          )}
+          drag={drag}
+          warnFlows={view.warnFlows}
+          onOpenFlowName={view.onOpenFlowName}
+        />
+      </div>
+    );
+  }
   if (isLoopStep(step) || isIfStep(step) || isParallelStep(step)) {
     const includeEmptyElse =
       isIfStep(step) &&
@@ -478,7 +564,7 @@ function OutlineRow({
           className={`${rowClassBase} items-center`}
         >
           {dragHandle}
-          <RowContent step={step} wide={view?.wide ?? false} />
+          <RowContent step={step} info={view} wide={view.wide} />
         </div>
         <ContainerBands
           step={step}
@@ -527,14 +613,22 @@ function OutlineRow({
       className={`${rowClassBase} items-center ${hidden} ${indicator}`}
     >
       {dragHandle}
-      <RowContent step={step} wide={view?.wide ?? false} />
+      <RowContent step={step} info={view} wide={view.wide} />
     </div>
   );
 }
 
 // DragOverlay 안에 띄우는 비대화형 재귀 프리뷰. useSortable/SortableContext/onClick
 // 없음(이중 등록·중복 핸들 방지), store 미접촉, 선택 accent 미표시(F3), aria-hidden 장식.
-export function OutlineRowPreview({ step, depth }: { step: Step; depth: number }) {
+export function OutlineRowPreview({
+  step,
+  depth,
+  info = NO_MIX,
+}: {
+  step: Step;
+  depth: number;
+  info?: RowInfo;
+}) {
   const rowStyle: React.CSSProperties = { marginLeft: `${depth * 16}px` };
   // 항상 중립 border-slate-200 — 선택 여부와 무관(store 미접촉).
   const rowClass =
@@ -544,10 +638,27 @@ export function OutlineRowPreview({ step, depth }: { step: Step; depth: number }
       ⠿
     </span>
   );
+  if (isMixStep(step)) {
+    // 흐름이 많으면 다 그린 미리보기가 놓을 자리를 가린다.
+    return (
+      <div
+        aria-hidden="true"
+        className="rounded-lg border-2 border-accent-500 bg-white p-[7px] text-sm shadow-lg"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {staticHandle}
+          <RowContent step={step} info={info} />
+        </div>
+        <p className="ml-0.5 mt-[3px] text-xs text-slate-600">
+          {ko.editor.flowCount(step.flows.length)}
+        </p>
+      </div>
+    );
+  }
   const headerRow = (
     <div style={rowStyle} className={rowClass}>
       {staticHandle}
-      <RowContent step={step} />
+      <RowContent step={step} info={info} />
     </div>
   );
   if (isLoopStep(step) || isIfStep(step) || isParallelStep(step)) {
@@ -558,7 +669,9 @@ export function OutlineRowPreview({ step, depth }: { step: Step; depth: number }
           step={step}
           depth={depth}
           renderGroup={(children, childDepth) =>
-            children.map((c) => <OutlineRowPreview key={c.id} step={c} depth={childDepth} />)
+            children.map((c) => (
+              <OutlineRowPreview key={c.id} step={c} depth={childDepth} info={info} />
+            ))
           }
         />
       </div>
@@ -568,7 +681,15 @@ export function OutlineRowPreview({ step, depth }: { step: Step; depth: number }
 }
 
 // 끄는 미리보기. 준비 놓을 자리가 열려 있으면 미리보기가 그 안내 글을 덮으므로 같은 안내를 미리보기 위에 붙인다.
-export function DragPreview({ step, toSetup }: { step: Step; toSetup: boolean }) {
+export function DragPreview({
+  step,
+  toSetup,
+  info,
+}: {
+  step: Step;
+  toSetup: boolean;
+  info?: RowInfo;
+}) {
   return (
     <div className="relative">
       {toSetup && (
@@ -576,7 +697,7 @@ export function DragPreview({ step, toSetup }: { step: Step; toSetup: boolean })
           {ko.editor.setupDropPreviewHint}
         </span>
       )}
-      <OutlineRowPreview step={step} depth={0} />
+      <OutlineRowPreview step={step} depth={0} info={info} />
     </div>
   );
 }
@@ -637,6 +758,9 @@ export function FlowOutline({
   const addParallelStep = useScenarioEditor((s) => s.addParallelStep);
   const moveStep = useScenarioEditor((s) => s.moveStep);
   const reparentStep = useScenarioEditor((s) => s.reparentStep);
+  const addMix = useScenarioEditor((s) => s.addMix);
+  const requestFlowFocus = useScenarioEditor((s) => s.requestFlowFocus);
+  const editLocked = useScenarioEditor((s) => s.yamlError !== null);
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const [overInfo, setOverInfo] = useState<{ id: string; half: "above" | "below" } | null>(null);
@@ -693,12 +817,18 @@ export function FlowOutline({
         const rect = args.droppableRects.get(c.id);
         if (!rect) return [];
         const cStep = findStepById(all, c.id as string);
-        const isContainer =
-          cStep != null && (isLoopStep(cStep) || isIfStep(cStep) || isParallelStep(cStep));
+        if (cStep?.type === "mix" && cStep.id !== dragId)
+          return mixDropItems(cStep.id, rect.top, rect.height, HEADER_BAND_PX);
+        const isContainer = cStep != null && cStep.type !== "http";
         return [{ id: c.id as string, top: rect.top, height: rect.height, isContainer }];
       });
       const overId = nearestByHeader(items, pointerY, HEADER_BAND_PX);
       if (overId == null) return [];
+      const part = parseMixPart(overId);
+      if (part !== null) {
+        halfRef.current = mixDropTarget(steps, dragId, part);
+        return [{ id: halfRef.current.overId }];
+      }
       const it = items.find((i) => i.id === overId);
       if (it) {
         const center = it.isContainer ? it.top + HEADER_BAND_PX / 2 : it.top + it.height / 2;
@@ -824,10 +954,42 @@ export function FlowOutline({
       : `${overBandKey === bandKey(SETUP_BAND) && activeBandKey !== bandKey(SETUP_BAND) ? " ring-2 ring-accent-300" : ""}${
           drag.legal && !drag.legal.has(bandKey(SETUP_BAND)) ? " opacity-[0.55]" : ""
         }`;
-  const addSetupClick = () => select(addSetupStep(`Setup ${setup.length + 1}`));
+  // 더하지 못했으면(null) 지금 선택을 그대로 둔다 — select(null)은 선택을 지운다.
+  const selectAdded = (id: string | null) => {
+    if (id !== null) select(id);
+  };
+  const addSetupClick = () => selectAdded(addSetupStep(`Setup ${setup.length + 1}`));
+
+  const mix = useMemo(() => findMix(steps), [steps]);
+  const partialVars = useMemo(() => {
+    const out = new Map<string, string[]>();
+    if (model === null) return out;
+    for (const v of partialFlowVars(model))
+      for (const { stepId } of v.refs) out.set(stepId, [...(out.get(stepId) ?? []), v.name]);
+    return out;
+  }, [model]);
+  const warnFlows = useMemo(() => {
+    const needsCheck = (s: Step) => rowWarning(s, partialVars, model?.default_think_time) !== null;
+    return new Set(
+      (mix?.flows ?? []).flatMap((f, i) =>
+        enumerateBands(f.steps).some((b) => b.children.some(needsCheck)) ? [i] : [],
+      ),
+    );
+  }, [mix, partialVars, model]);
+  const mixId = mix?.id ?? null;
   const view = useMemo<RowView>(
-    () => ({ wide, onActivate: onActivateStep }),
-    [wide, onActivateStep],
+    () => ({
+      wide,
+      onActivate: onActivateStep,
+      hasMix: mixId !== null,
+      partialVars,
+      warnFlows,
+      onOpenFlowName: (index) => {
+        requestFlowFocus({ kind: "name", index });
+        if (mixId !== null) onActivateStep?.(mixId);
+      },
+    }),
+    [wide, onActivateStep, mixId, partialVars, warnFlows, requestFlowFocus],
   );
 
   return (
@@ -843,7 +1005,8 @@ export function FlowOutline({
       <div className="flex h-full flex-col">
         <div
           data-testid="outline-blank"
-          className="flex-1 overflow-auto [overflow-anchor:none]"
+          // 고른 흐름 나누기 카드의 바깥 테두리(2px)가 양옆에서 잘리지 않게 한다.
+          className={`flex-1 overflow-auto [overflow-anchor:none]${mix === null ? "" : " -mx-0.5 px-0.5"}`}
           onClick={(e) => {
             if (e.target === e.currentTarget) select(null);
           }}
@@ -921,36 +1084,50 @@ export function FlowOutline({
         <div className="mt-3 flex flex-wrap gap-2">
           <button
             type="button"
+            data-add-http=""
             className="rounded border border-slate-400 px-3 py-1.5 text-sm font-medium text-slate-900 hover:bg-slate-100"
-            onClick={() => {
-              const id = selectedLoopId
-                ? addStepInLoop(selectedLoopId, `Step ${steps.length + 1}`)
-                : addStep(`Step ${steps.length + 1}`);
-              select(id);
-            }}
+            onClick={() =>
+              selectAdded(
+                selectedLoopId
+                  ? addStepInLoop(selectedLoopId, `Step ${steps.length + 1}`)
+                  : addStep(`Step ${steps.length + 1}`),
+              )
+            }
           >
             {selectedLoopId ? ko.editor.addHttpStepInLoop : ko.editor.addHttpStep}
           </button>
           <button
             type="button"
             className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-500 hover:bg-slate-100"
-            onClick={() => select(addLoopStep(`Loop ${steps.length + 1}`))}
+            onClick={() => selectAdded(addLoopStep(`Loop ${steps.length + 1}`))}
           >
             {ko.editor.addLoop}
           </button>
           <button
             type="button"
             className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-500 hover:bg-slate-100"
-            onClick={() => select(addIfStep(`If ${steps.length + 1}`))}
+            onClick={() => selectAdded(addIfStep(`If ${steps.length + 1}`))}
           >
             {ko.editor.addIf}
           </button>
           <button
             type="button"
             className="rounded border border-slate-300 px-3 py-1.5 text-sm text-slate-500 hover:bg-slate-100"
-            onClick={() => select(addParallelStep(`Parallel ${steps.length + 1}`))}
+            onClick={() => selectAdded(addParallelStep(`Parallel ${steps.length + 1}`))}
           >
             {ko.editor.addParallel}
+          </button>
+          <button
+            type="button"
+            disabled={mix !== null || editLocked}
+            className={`rounded border px-3 py-1.5 text-sm disabled:cursor-not-allowed disabled:opacity-45 ${
+              mix === null
+                ? "border-accent-500 font-medium text-accent-800 enabled:hover:bg-slate-100"
+                : "border-slate-300 text-slate-500"
+            }`}
+            onClick={() => selectAdded(addMix())}
+          >
+            {ko.editor.addMix}
           </button>
           {setup.length === 0 && (
             <button
@@ -963,10 +1140,17 @@ export function FlowOutline({
           )}
         </div>
         <p className="mt-1 text-xs text-slate-400">{ko.editor.containerCaption}</p>
+        <p className="mt-1.5 break-keep text-xs text-slate-500 [overflow-wrap:anywhere]">
+          {mix === null ? ko.editor.mixCaption : ko.editor.mixOnlyOneCaption}
+        </p>
       </div>
       <DragOverlay>
         {activeStep ? (
-          <DragPreview step={activeStep} toSetup={setupZoneShown && setup.length === 0} />
+          <DragPreview
+            step={activeStep}
+            toSetup={setupZoneShown && setup.length === 0}
+            info={view}
+          />
         ) : null}
       </DragOverlay>
     </DndContext>

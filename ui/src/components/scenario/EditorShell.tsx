@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useParams } from "react-router-dom";
 import { useScenarioEditor } from "../../scenario/store";
 import { ko } from "../../i18n/ko";
+import { FlowNotice } from "./FlowNotice";
 import { FlowOutline } from "./FlowOutline";
 import { Inspector } from "./Inspector";
 import { MonacoYamlView } from "./MonacoYamlView";
@@ -105,6 +107,26 @@ export function EditorShell({
     if (selectedStepId === null) setDetailOpen(false);
   }, [selectedStepId]);
 
+  // 여기 있어야 한다: 자식인 Modal의 effect(열 때 창으로, 닫을 때 원래 자리로 초점)가 먼저 돈다.
+  const flowFocus = useScenarioEditor((s) => s.flowFocus);
+  const requestFlowFocus = useScenarioEditor((s) => s.requestFlowFocus);
+  useEffect(() => {
+    if (flowFocus === null) return;
+    requestFlowFocus(null);
+    if (flowFocus.kind === "name") {
+      const field = document.querySelector<HTMLInputElement>(
+        `[data-flow-name="${flowFocus.index}"]`,
+      );
+      field?.focus();
+      field?.select();
+      return;
+    }
+    (
+      document.querySelector<HTMLElement>("[data-flow-add]") ??
+      document.querySelector<HTMLElement>("[data-add-http]")
+    )?.focus();
+  }, [flowFocus, requestFlowFocus]);
+
   const closeYaml = () => {
     commitPendingYaml(); // 디바운스 윈도 중 닫기 시 마지막 편집 flush (R8)
     setYamlOpen(false);
@@ -118,7 +140,8 @@ export function EditorShell({
   };
 
   const jumpToStep = (id: string) => {
-    select(id);
+    // 접힌 흐름은 고를 때 펴진다 — 편 행이 화면에 있어야 찾을 수 있다.
+    flushSync(() => select(id));
     // jsdom은 scrollIntoView 미구현 — 옵셔널 호출. block:nearest = 중첩 스크롤에서 페이지 이동 최소화.
     document.querySelector(`[data-step-id="${id}"]`)?.scrollIntoView?.({ block: "nearest" });
   };
@@ -281,6 +304,7 @@ export function EditorShell({
         }}
         onOpenVars={() => setVarsOpen(true)}
       />
+      <FlowNotice />
     </div>
   );
 }
