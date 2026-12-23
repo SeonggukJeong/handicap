@@ -1111,6 +1111,24 @@ describe("LoadModelFields — 요청별", () => {
   const after = (a: Element, b: Element) =>
     Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
+  it.each([true, false])("도착률의 프로파일 옆에 설명이 있다 (타일 %s)", async (loadModelTiles) => {
+    const user = userEvent.setup();
+    const props = { loadModelTiles, mix: mixProps() };
+    const open = render(<LoadModelFields {...baseProps({ loadModel: "open", ...props })} />);
+    const tip = screen.getByRole("button", { name: "프로파일 설명" });
+    if (loadModelTiles)
+      expect(screen.getByRole("radiogroup", { name: "프로파일" })).not.toContainElement(tip);
+    for (const name of ["고정", "곡선", "계단", "요청별"])
+      expect(screen.getByRole("radio", { name })).toBeInTheDocument();
+    await user.click(tip);
+    expect(screen.getByRole("note")).toHaveTextContent(
+      /^고정은 처음부터 끝까지 같은 속도로, 곡선은 시간에 따라 바뀌는 속도로, 계단은 한 단계씩 올리는 속도로 시나리오를 시작합니다\. 요청별은 요청마다 초당 몇 번 보낼지 따로 정합니다\.$/,
+    );
+    open.unmount();
+    render(<LoadModelFields {...baseProps({ loadModel: "closed", ...props })} />);
+    expect(screen.queryByRole("button", { name: "프로파일 설명" })).toBeNull();
+  });
+
   it("mix prop이 있고 도착률일 때만 「요청별」이 나온다 — 세그먼트·라디오 둘 다", async () => {
     const user = userEvent.setup();
     for (const loadModelTiles of [true, false]) {

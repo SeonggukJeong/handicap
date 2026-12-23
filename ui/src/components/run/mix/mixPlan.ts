@@ -6,6 +6,7 @@ import {
   applyFixed,
   MAX_RATE,
   pointLoad,
+  pointRates,
   pointSeconds,
   rowLabel,
   totalSeconds,
@@ -37,6 +38,16 @@ const VISIBLE_SHARE = 0.01;
 const OVERSHOOT = 1.01;
 
 const sumOf = (a: number[]): number => a.reduce((x, y) => x + y, 0);
+
+/** 줄마다의 값에서 요청 줄만 더하는 함수. */
+export function requestSum(d: MixDraft): (perRow: number[]) => number {
+  const isRequest = d.rows.map((r) => r.kind === "steps");
+  return (perRow) => perRow.reduce((sum, v, k) => (isRequest[k] ? sum + v : sum), 0);
+}
+
+/** 시점마다 나갈 값. 답이 없으면 적은 값. */
+export const sentValues = (d: MixDraft, plan: Plan | null): number[][] =>
+  plan === null ? d.points.map((_, i) => pointRates(d, i)) : plan.points.map((p) => p.actual);
 
 /** 한 번의 길이. 아직 읽지 못하면 0. */
 const cycleSeconds = (d: MixDraft): number => totalSeconds({ ...d, repeat: "1" }) ?? 0;
@@ -220,7 +231,7 @@ export function overshoot(
   plan: Plan,
   d: MixDraft,
 ): { point: number; written: number; actual: number } | null {
-  const requests = (values: number[]) => sumOf(values.filter((_, k) => d.rows[k].kind === "steps"));
+  const requests = requestSum(d);
   let worst: { point: number; written: number; actual: number } | null = null;
   let most = 0;
   plan.points.forEach((p, point) => {

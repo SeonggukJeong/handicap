@@ -6,6 +6,7 @@ import type { RequestMix } from "../../../../api/schemas";
 import { draftFromMix, MAX_POINTS, type MixDraft } from "../mixDraft";
 import { MixTargetTable } from "../MixTargetTable";
 import type { MixTable } from "../mixTable";
+import { nameColumn } from "../useGridWindow";
 import { Holder } from "./DraftHolder";
 import { flowOf, stepInfo, tableOf } from "./mixDraftFixtures";
 import {
@@ -408,6 +409,38 @@ describe("줄 이름", () => {
     );
     expect(rowOf("경주 목록")).toHaveTextContent("새로 생긴 요청");
     expect(rowOf("구매하기")).not.toHaveTextContent("새로 생긴 요청");
+  });
+});
+
+describe("첫 열의 폭", () => {
+  const POINT = 140;
+  /** 첫 열의 시작이 상자 안쪽 여백만큼 들어가 있는가 — 넓을 때만. */
+  const inset = (w: { width: number; narrow: boolean }) => (w.narrow ? 0 : 14);
+
+  it("자리가 있으면 222이고, 좁으면 첫 시점 열이 다 보이고 다음 열이 20px 넘게 보인다", () => {
+    expect(nameColumn(1068)).toEqual({ width: 222, narrow: false });
+    expect(nameColumn(0)).toEqual({ width: 222, narrow: false }); // 아직 재지 않음
+    for (let box = 256; box <= 1068; box++) {
+      const w = nameColumn(box);
+      expect(box - inset(w) - w.width - POINT).toBeGreaterThanOrEqual(20);
+      expect(w.width).toBeLessThanOrEqual(222);
+    }
+  });
+
+  it("더 좁으면 첫 시점 열을 먼저 지킨다", () => {
+    for (let box = 212; box < 256; box++) {
+      const w = nameColumn(box);
+      expect(box - w.width - POINT).toBeGreaterThanOrEqual(0);
+      expect(w.width).toBeGreaterThanOrEqual(72);
+    }
+  });
+
+  it("화면이 아니라 표 상자의 폭을 잰다", () => {
+    const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(272);
+    show(mixOf(SURGE));
+    const box = screen.getByRole("table").parentElement!;
+    expect(box.style.getPropertyValue("--name-width")).toBe(`${nameColumn(272).width}px`);
+    width.mockRestore();
   });
 });
 

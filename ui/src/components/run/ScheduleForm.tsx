@@ -267,20 +267,20 @@ export function ScheduleForm({
   );
 
   // 흐름이 둘 이상인 시나리오의 안내 — 단추는 이 폼의 값을 바꾼다.
-  const { loadFieldsRef, datasetsRef, flowNotice, sequentialNotice } = useFlowNotices({
-    flowCount: mix.flowCount,
-    isMix,
-    bindings,
-    onMix: () => {
-      setLoadModel("open");
-      setRateMode("mix");
-    },
-    onBindings: (next) => {
-      setBindings(next);
-      setSeedBindings(next);
-      setPanelKey((k) => k + 1);
-    },
-  });
+  const { loadFieldsRef, datasetsRef, flowNotice, sequentialNotice, randomRequest } =
+    useFlowNotices({
+      flowCount: mix.flowCount,
+      isMix,
+      bindings,
+      onMix: () => {
+        setLoadModel("open");
+        setRateMode("mix");
+      },
+      onBindings: (next) => {
+        setBindings(next);
+        setSeedBindings(next);
+      },
+    });
 
   // ── derived values ────────────────────────────────────────────────────────
   // 꺼진 스케줄은 서버도 요청별 목표를 검사하지 않는다 — 손대지 않았으면 오류가 있어도 저장된 값
@@ -628,6 +628,7 @@ export function ScheduleForm({
               key={panelKey}
               scenario={parsedScenario}
               initialBindings={seedBindings}
+              randomRequest={randomRequest}
               onChange={setBindings}
               onValidityChange={onBindingValidity}
             />

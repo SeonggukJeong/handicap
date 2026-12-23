@@ -499,6 +499,7 @@ export function LoadModelFields({
       })()}
     </div>
   );
+  const rateProfileTip = <HelpTip label="프로파일 설명">{ko.glossary.rateProfile}</HelpTip>;
 
   return (
     <>
@@ -644,63 +645,68 @@ export function LoadModelFields({
                 ]}
                 ariaLabel="프로파일"
               />
-              {loadModel === "closed" && (
+              {loadModel === "closed" ? (
                 <HelpTip label="VU 곡선 설명">{ko.glossary.vuCurve}</HelpTip>
+              ) : (
+                rateProfileTip
               )}
             </div>
           ) : (
             /* 기존 라디오 — ScheduleForm */
-            <div className="flex items-center gap-4">
-              <label className="flex items-center gap-1 text-sm cursor-pointer">
-                <input
-                  type="radio"
-                  name="rate-mode"
-                  value="fixed"
-                  checked={rateMode === "fixed"}
-                  onChange={() => setRateMode("fixed")}
-                />
-                고정
-              </label>
-              {/* HelpTip은 label 밖 형제 — label 안에 넣으면 곡선 라디오 accname 오염 (U3) */}
-              <span className="flex items-center gap-1">
+            <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                 <label className="flex items-center gap-1 text-sm cursor-pointer">
                   <input
                     type="radio"
                     name="rate-mode"
-                    value="curve"
-                    checked={rateMode === "curve"}
-                    onChange={() => setRateMode("curve")}
+                    value="fixed"
+                    checked={rateMode === "fixed"}
+                    onChange={() => setRateMode("fixed")}
                   />
-                  곡선
+                  고정
                 </label>
-                {loadModel === "closed" && (
-                  <HelpTip label="VU 곡선 설명">{ko.glossary.vuCurve}</HelpTip>
+                {/* HelpTip은 label 밖 형제 — label 안에 넣으면 곡선 라디오 accname 오염 (U3) */}
+                <span className="flex items-center gap-1">
+                  <label className="flex items-center gap-1 text-sm cursor-pointer">
+                    <input
+                      type="radio"
+                      name="rate-mode"
+                      value="curve"
+                      checked={rateMode === "curve"}
+                      onChange={() => setRateMode("curve")}
+                    />
+                    곡선
+                  </label>
+                  {loadModel === "closed" && (
+                    <HelpTip label="VU 곡선 설명">{ko.glossary.vuCurve}</HelpTip>
+                  )}
+                </span>
+                {loadModel === "open" && (
+                  <label className="flex items-center gap-1 text-sm cursor-pointer">
+                    <input
+                      type="radio"
+                      name="rate-mode"
+                      value="stair"
+                      checked={rateMode === "stair"}
+                      onChange={() => setRateMode("stair")}
+                    />
+                    {ko.loadModel.stairTab}
+                  </label>
                 )}
-              </span>
-              {loadModel === "open" && (
-                <label className="flex items-center gap-1 text-sm cursor-pointer">
-                  <input
-                    type="radio"
-                    name="rate-mode"
-                    value="stair"
-                    checked={rateMode === "stair"}
-                    onChange={() => setRateMode("stair")}
-                  />
-                  {ko.loadModel.stairTab}
-                </label>
-              )}
-              {loadModel === "open" && mix && (
-                <label className="flex items-center gap-1 text-sm cursor-pointer">
-                  <input
-                    type="radio"
-                    name="rate-mode"
-                    value="mix"
-                    checked={rateMode === "mix"}
-                    onChange={() => setRateMode("mix")}
-                  />
-                  {ko.mixRun.tab}
-                </label>
-              )}
+                {loadModel === "open" && mix && (
+                  <label className="flex items-center gap-1 text-sm cursor-pointer">
+                    <input
+                      type="radio"
+                      name="rate-mode"
+                      value="mix"
+                      checked={rateMode === "mix"}
+                      onChange={() => setRateMode("mix")}
+                    />
+                    {ko.mixRun.tab}
+                  </label>
+                )}
+              </div>
+              {loadModel === "open" && rateProfileTip}
             </div>
           )}
         </fieldset>

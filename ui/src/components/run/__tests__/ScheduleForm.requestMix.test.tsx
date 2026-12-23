@@ -453,4 +453,25 @@ describe("ScheduleForm — 흐름·데이터셋 안내", () => {
       BOUND[1],
     ]);
   });
+
+  it("「무작위로 바꾸기」는 정책만 바꾼다 — 「없음」으로 둔 변수와 덜 채운 칸이 그대로다", async () => {
+    // user·item에는 시나리오 기본값이 있어 매핑하지 않아도 된다
+    scenarios.s1 = scenario(
+      "s1",
+      race().replace("steps:\n", 'variables:\n  user: "guest"\n  item: "1"\nsteps:\n'),
+    );
+    const { user, onSubmit } = renderForm({
+      profile: { ...mixProfile(SAVED), data_bindings: [BOUND[0]] },
+    });
+    const source = () => screen.findByLabelText(ko.binding.sourceForAria("user"));
+    await user.selectOptions(await source(), "none");
+    await user.click(screen.getByRole("button", { name: /데이터셋 추가/ }));
+    await user.click(await screen.findByRole("button", { name: "무작위로 바꾸기" }));
+    expect(screen.queryByText(SEQUENTIAL)).toBeNull();
+    expect(await source()).toHaveValue("none");
+    expect(screen.getByRole("button", { name: /바인딩 2.*미설정/ })).toBeInTheDocument();
+    expect((await save(user, onSubmit)).profile.data_bindings).toEqual([
+      { dataset_id: "D1", policy: "iter_random", mappings: [] },
+    ]);
+  });
 });

@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FocusEvent,
   type ReactNode,
 } from "react";
@@ -41,22 +42,40 @@ import { listedErrors } from "./mixErrorBox";
 import { badCells } from "./mixPlan";
 import type { MixTable } from "./mixTable";
 import { countText, percentText, rateText, rowColors } from "./mixView";
-import { drawn, POINT_WIDTH, useGridWindow, withGaps } from "./useGridWindow";
+import {
+  BOX_INSET,
+  drawn,
+  POINT_WIDTH,
+  useGridWindow,
+  useNameColumn,
+  withGaps,
+  type NameColumn,
+} from "./useGridWindow";
 import type { MixForm } from "./useMixForm";
 
 const T = ko.mixRun;
 
 const CELL = "border-b px-2 py-[7px] align-top tabular-nums";
 const LINE = "border-slate-100 bg-white";
-/** 옆으로 밀어도 남는 첫 열. 상자의 안쪽 여백(14px)까지 덮는다. */
+/** 옆으로 밀어도 남는 첫 열. 상자의 안쪽 여백까지 덮는다. 폭과 여백은 상자가 정한다(`boxStyle`). */
 const NAME =
-  "sticky -left-3.5 z-[1] w-[222px] min-w-[222px] pl-3.5 text-left shadow-[1px_0_#e2e8f0] max-[760px]:w-[150px] max-[760px]:min-w-[150px]";
+  "sticky left-[var(--name-left)] z-[1] w-[var(--name-width)] min-w-[var(--name-width)] pl-3.5 text-left shadow-[1px_0_#e2e8f0]";
 const POINT = "w-[140px] min-w-[140px] max-w-[140px] text-right";
 const TOTAL = "min-w-[100px] whitespace-nowrap text-right";
 const LINK = "text-left text-xs text-accent-700 underline";
 
 /** 88px에 들어가지 않는 긴 수는 칸을 열 폭까지 넓힌다. */
 const boxWidth = (text: string) => (text.length > 7 ? "w-full" : "w-[88px]");
+
+function boxStyle({ width, narrow }: NameColumn): CSSProperties {
+  const inset = narrow ? 0 : BOX_INSET;
+  return {
+    "--name-width": `${width}px`,
+    "--name-left": `${-inset}px`,
+    paddingLeft: inset,
+    scrollPaddingLeft: inset + width,
+  } as CSSProperties;
+}
 
 type Edit = MixForm["edit"];
 type Plan = NonNullable<MixPreviewState["plan"]>;
@@ -340,6 +359,7 @@ function TargetTable({
   const fullId = useId();
   const headId = useId();
   const box = useRef<HTMLDivElement>(null);
+  const nameColumn = useNameColumn(box);
   const addButton = useRef<HTMLButtonElement>(null);
 
   // 요청 줄 먼저, 셀 수 없는 흐름은 아래에.
@@ -603,7 +623,8 @@ function TargetTable({
         onScroll={grid.onScroll}
         onFocus={onFocus}
         onPointerDown={onPress}
-        className="-mx-3.5 max-h-[600px] scroll-pl-[236px] scroll-pt-[84px] overflow-auto px-3.5 text-sm max-[760px]:scroll-pl-[164px]"
+        style={boxStyle(nameColumn)}
+        className="-mx-3.5 max-h-[600px] scroll-pt-[84px] overflow-auto pr-3.5 text-sm"
       >
         <table aria-label={T.tableLabel} className="w-max border-separate border-spacing-0">
           <thead>

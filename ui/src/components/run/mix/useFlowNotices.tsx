@@ -1,5 +1,5 @@
 // 실행 창과 예약 폼이 함께 쓰는 흐름 안내 배선 — 언제 보이는지, 단추가 무엇을 바꾸는지, 초점.
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { DataBinding } from "../../../api/schemas";
 import { FlowNotice, SequentialNotice } from "./FlowNotices";
 
@@ -24,6 +24,7 @@ export function useFlowNotices({
   bindings: DataBinding[];
   /** 「요청별」로 바꾼다. */
   onMix: () => void;
+  /** 폼이 가진 바인딩과, 데이터셋 칸이 다음에 화면에 나올 때 읽을 값을 바꾼다. */
   onBindings: (next: DataBinding[]) => void;
   /** 데이터셋 칸이 화면에 없을 때 초점을 받을 단추. */
   datasetsFallbackRef?: RefObject<HTMLButtonElement>;
@@ -32,6 +33,8 @@ export function useFlowNotices({
   datasetsRef: RefObject<HTMLDivElement>;
   flowNotice: ReactNode;
   sequentialNotice: ReactNode;
+  /** 데이터셋 칸에 넘긴다 — 늘어나면 칸들이 「순서대로」를 「무작위」로 바꾼다. */
+  randomRequest: number;
 } {
   const loadFieldsRef = useRef<HTMLDivElement>(null);
   const datasetsRef = useRef<HTMLDivElement>(null);
@@ -51,8 +54,10 @@ export function useFlowNotices({
     focusNext.current = "mix";
     onMix();
   };
+  const [randomRequest, setRandomRequest] = useState(0);
   const switchToRandom = () => {
     focusNext.current = "datasets";
+    setRandomRequest((n) => n + 1);
     onBindings(
       bindings.map((b) =>
         b.policy === "iter_sequential" ? { ...b, policy: "iter_random" as const } : b,
@@ -69,5 +74,6 @@ export function useFlowNotices({
       many && bindings.some((b) => b.policy === "iter_sequential") ? (
         <SequentialNotice onSwitch={switchToRandom} />
       ) : null,
+    randomRequest,
   };
 }

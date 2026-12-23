@@ -44,10 +44,10 @@ function parse(yaml: string): Scenario {
 
 const THINK = "            think_time: { min_ms: 100, max_ms: 200 }\n";
 const HEAD = `version: 1\nname: 경마\nvariables:\n  base: "http://x"\nsteps:\n  - id: ${MIX}\n    name: 흐름 나누기\n    type: mix\n    flows:\n`;
-/** 흐름 둘, 요청 넷. */
-const race = ({ think = false, list = "/races?u={{user}}" } = {}) =>
+/** 흐름 둘, 요청 넷. `userDefault` = 변수 `user`에 시나리오 기본값이 있다. */
+const race = ({ think = false, list = "/races?u={{user}}", userDefault = false } = {}) =>
   parse(
-    HEAD +
+    (userDefault ? HEAD.replace("variables:\n", 'variables:\n  user: "guest"\n') : HEAD) +
       `      - name: 목록 보기\n        steps:\n${step(LIST, "경주 목록", "GET", `{{base}}${list}`, think ? THINK : "")}` +
       `      - name: 구매\n        steps:\n${step(ODDS, "배당률 조회", "GET", "{{base}}/odds")}` +
       `${step(BUY, "구매하기", "POST", "{{base}}/bets")}${step(MINE, "구매 내역", "GET", "{{base}}/bets/mine")}`,
@@ -84,6 +84,19 @@ const FIXED = {
 const PRESETS: Record<string, { name: string; profile: object }> = {
   M: { name: "요청별 하나", profile: mixProfile(SAVED) },
   F: { name: "고정 하나", profile: FIXED },
+  B: {
+    name: "바인딩 하나",
+    profile: {
+      ...FIXED,
+      data_bindings: [
+        {
+          dataset_id: "D2",
+          policy: "unique",
+          mappings: [{ kind: "column", var: "user", column: "item" }],
+        },
+      ],
+    },
+  },
 };
 const preset = (id: string) => ({
   id,
@@ -175,7 +188,7 @@ beforeEach(() => {
           updated_at: 1,
         })),
       });
-    const one = url.match(/\/api\/presets\/([MF])$/);
+    const one = url.match(/\/api\/presets\/([MFB])$/);
     if (one) {
       if (method === "GET") return json(preset(one[1]));
       return json({ ...preset(one[1]), ...JSON.parse(init!.body as string) });
@@ -191,7 +204,11 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
 });
 
-function renderDialog(scenario: Scenario | null = RACE, initial?: RunPrefill) {
+const renderDialog = (scenario: Scenario | null = RACE, initial?: RunPrefill) =>
+  openDialog(scenario, initial).user;
+
+/** `refetched` = 창이 열린 채로 시나리오를 다시 받았다. */
+function openDialog(scenario: Scenario | null, initial?: RunPrefill) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ui = (s: Scenario | null) => (
     <QueryClientProvider client={qc}>
@@ -205,8 +222,8 @@ function renderDialog(scenario: Scenario | null = RACE, initial?: RunPrefill) {
       />
     </QueryClientProvider>
   );
-  render(ui(scenario));
-  return userEvent.setup();
+  const { rerender } = render(ui(scenario));
+  return { user: userEvent.setup(), refetched: (s: Scenario) => rerender(ui(s)) };
 }
 
 const prefill = (mix: unknown = SAVED, extra: object = {}): RunPrefill => ({
@@ -510,6 +527,47 @@ describe("RunDialog — 저장한 요청별 목표", () => {
     expect(screen.getByText(T.noticesTitle)).toBeInTheDocument();
   });
 
+  it("창이 열린 동안 시나리오가 바뀌어도, 손대지 않았으면 프리셋 이름이 남는다", async () => {
+    const { user, refetched } = openDialog(RACE);
+    await loadPreset(user, "M");
+    const select = screen.getByLabelText("프리셋 불러오기");
+    await waitFor(() => expect(select).toHaveValue("M"));
+    refetched(race({ list: "/races/today" }));
+    await screen.findByText(T.noticesTitle);
+    expect(select).toHaveValue("M");
+    // 그 뒤에 고치면 풀린다
+    await user.type(screen.getByRole("textbox", { name: "구매하기 마감" }), "1");
+    expect(select).toHaveValue("");
+  });
+
+  it("시나리오에서 변수가 빠져 매핑이 함께 빠져도 프리셋 이름이 남는다", async () => {
+    const { user, refetched } = openDialog(RACE);
+    await loadPreset(user, "B");
+    const select = screen.getByLabelText("프리셋 불러오기");
+    await waitFor(() => expect(select).toHaveValue("B"));
+    await screen.findByLabelText(ko.binding.sourceForAria("user"));
+    refetched(race({ list: "/races/today" }));
+    await waitFor(() =>
+      expect(screen.queryByLabelText(ko.binding.sourceForAria("user"))).toBeNull(),
+    );
+    await waitFor(() => expect(select).toHaveValue("B"));
+    await user.selectOptions(screen.getByLabelText(ko.binding.policyLabel), "per_vu");
+    expect(select).toHaveValue("");
+  });
+
+  it("고친 뒤에 시나리오가 바뀌면 프리셋 이름은 풀린 채다", async () => {
+    const { user, refetched } = openDialog(RACE);
+    await loadPreset(user, "M");
+    const select = screen.getByLabelText("프리셋 불러오기");
+    await waitFor(() => expect(select).toHaveValue("M"));
+    const cap = screen.getByLabelText(ko.loadModel.maxInFlight);
+    await user.type(cap, "1");
+    expect(select).toHaveValue("");
+    refetched(race({ list: "/races/today" }));
+    await screen.findByText(T.noticesTitle);
+    expect(select).toHaveValue("");
+  });
+
   it("고정 프리셋을 불러오면 초안이 비고, 다시 「요청별」을 고르면 처음 값", async () => {
     const user = renderDialog();
     await loadPreset(user, "M");
@@ -665,10 +723,101 @@ describe("RunDialog — 데이터셋 안내", () => {
     expect((await submit(user)).profile.data_bindings).toEqual(RANDOM);
   });
 
+  const source = (name = "user") => screen.findByLabelText(ko.binding.sourceForAria(name));
+  const policy = () => screen.findByLabelText(ko.binding.policyLabel);
+
+  it("「무작위로 바꾸기」는 정책만 바꾼다 — 「없음」으로 둔 변수와 덜 채운 칸이 그대로다", async () => {
+    // user에는 시나리오 기본값이 있어 매핑하지 않아도 된다
+    const user = renderDialog(race({ userDefault: true }), withBindings([user1]));
+    await user.selectOptions(await source(), "none");
+    await user.click(screen.getByRole("button", { name: /데이터셋 추가/ }));
+    await user.click(screen.getByRole("button", { name: NAME }));
+    expect(screen.queryByText(LINE)).toBeNull();
+    expect(await source()).toHaveValue("none");
+    expect(await policy()).toHaveValue("iter_random");
+    expect(screen.getByRole("button", { name: /바인딩 2.*미설정/ })).toBeInTheDocument();
+    expect((await submit(user)).profile.data_bindings).toEqual([
+      { dataset_id: "D1", policy: "iter_random", mappings: [] },
+    ]);
+  });
+
   it("흐름이 하나이거나 순서대로인 것이 없으면 안내가 없다", async () => {
     renderDialog(ONE_FLOW, withBindings([user1]));
     expect(screen.queryByText(LINE)).toBeNull();
     renderDialog(RACE, withBindings([{ ...user1, policy: "iter_random" }, item]));
     expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  describe("「상세」를 떠났다 돌아와도 고른 데이터셋이 남는다", () => {
+    const chooseUsers = async (user: User) => {
+      await user.click(pick("상세"));
+      await screen.findByRole("option", { name: /계정/ });
+      await user.selectOptions(screen.getByLabelText(ko.binding.datasetLabel), "D1");
+      await waitFor(async () => expect(await source()).toHaveValue("user"));
+    };
+
+    it("새 run: 고르고 「간단」 → 「요청별로 바꾸기」 → 실행", async () => {
+      const user = renderDialog();
+      await chooseUsers(user);
+      await user.click(pick("간단"));
+      await user.click(screen.getByRole("button", { name: "요청별로 바꾸기" }));
+      expect(await source()).toHaveValue("user");
+      const { profile } = await submit(user);
+      expect(profile.request_mix).toEqual(INITIAL);
+      expect(profile.data_bindings).toEqual([{ ...user1, policy: "per_vu" }]);
+    });
+
+    it("상세 → 간단 → 상세: 고친 매핑과 정책 그대로", async () => {
+      const user = renderDialog(RACE, withBindings([user1]));
+      await user.selectOptions(await source(), "__literal__");
+      await user.type(screen.getByLabelText(ko.binding.literalForAria("user")), "kim");
+      await user.selectOptions(await policy(), "unique");
+      await user.click(pick("간단"));
+      await user.click(pick("상세"));
+      expect(await source()).toHaveValue("__literal__");
+      expect(await policy()).toHaveValue("unique");
+      expect((await submit(user)).profile.data_bindings).toEqual([
+        {
+          dataset_id: "D1",
+          policy: "unique",
+          mappings: [{ kind: "literal", var: "user", value: "kim" }],
+        },
+      ]);
+    });
+
+    it("「없음」으로 둔 변수가 다시 연결되지 않고, 데이터셋을 다시 고르면 연결된다", async () => {
+      const user = renderDialog(race({ userDefault: true }), withBindings([user1]));
+      await user.selectOptions(await source(), "none");
+      await user.click(pick("간단"));
+      await user.click(screen.getByRole("button", { name: NAME }));
+      await user.click(pick("상세"));
+      expect(await source()).toHaveValue("none");
+      await within(await source()).findByRole("option", { name: /^user/ });
+      expect(await source()).toHaveValue("none");
+      expect((await submit(user)).profile.data_bindings).toEqual([
+        { dataset_id: "D1", policy: "iter_random", mappings: [] },
+      ]);
+      const dataset = screen.getByLabelText(ko.binding.datasetLabel);
+      await user.selectOptions(dataset, "");
+      await user.selectOptions(dataset, "D1");
+      await waitFor(async () => expect(await source()).toHaveValue("user"));
+    });
+
+    it("「간단」에서 불러온 프리셋이 앞서 고치던 것을 이긴다", async () => {
+      const user = renderDialog(RACE, withBindings([user1]));
+      await user.selectOptions(await policy(), "iter_random");
+      await user.click(pick("간단"));
+      await loadPreset(user, "B");
+      await waitFor(() => expect(pick("상세")).toBeChecked());
+      expect(await policy()).toHaveValue("unique");
+      const preset = PRESETS.B.profile as { data_bindings: unknown };
+      expect((await submit(user)).profile.data_bindings).toEqual(preset.data_bindings);
+      // 바인딩이 없는 프리셋도
+      await user.click(pick("간단"));
+      await loadPreset(user, "F");
+      await waitFor(() => expect(screen.getByLabelText("프리셋 불러오기")).toHaveValue("F"));
+      await user.click(pick("상세"));
+      expect("data_bindings" in (await submit(user)).profile).toBe(false);
+    });
   });
 });

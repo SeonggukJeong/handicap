@@ -4,8 +4,8 @@ import type { MixPreviewState } from "../../api/hooks";
 import { ko } from "../../i18n/ko";
 import { formatDurationKo } from "../../i18n/duration";
 import { draftToStairConfig, stairSummary } from "./stair";
-import { draftFromMix, pointLabel, pointRates, type MixDraft } from "./mix/mixDraft";
-import { mixSeries, overshoot, thinned } from "./mix/mixPlan";
+import { draftFromMix, pointLabel, type MixDraft } from "./mix/mixDraft";
+import { mixSeries, overshoot, requestSum, sentValues, thinned } from "./mix/mixPlan";
 import type { MixSlots } from "./mix/MixSlotHelper";
 import { countText, rateText } from "./mix/mixView";
 import { drawnSeconds } from "./mix/useMixCursor";
@@ -42,16 +42,12 @@ export type MixSummaryInput = {
 
 /** 요청 줄의 합. 요청 줄이 없으면(시작 횟수로만 적는 시나리오) 모든 줄의 합. */
 function mainSum(d: MixDraft): { requests: boolean; of: (perRow: number[]) => number } {
-  const isRequest = d.rows.map((r) => r.kind === "steps");
-  const requests = isRequest.includes(true);
+  const requests = d.rows.some((r) => r.kind === "steps");
   return {
     requests,
-    of: (perRow) => perRow.reduce((sum, v, k) => (!requests || isRequest[k] ? sum + v : sum), 0),
+    of: requests ? requestSum(d) : (perRow) => perRow.reduce((sum, v) => sum + v, 0),
   };
 }
-
-const sentRates = (d: MixDraft, plan: MixPreviewState["plan"]): number[][] =>
-  plan === null ? d.points.map((_, i) => pointRates(d, i)) : plan.points.map((p) => p.actual);
 
 /** 바닥 줄의 작은 꺾은선 — 나갈 합(답이 없으면 적은 합). */
 export function mixLinePoints(
@@ -60,7 +56,7 @@ export function mixLinePoints(
 ): { t: number; y: number }[] {
   const { of } = mainSum(d);
   const { rounds } = drawnSeconds(d);
-  return thinned(mixSeries(d, sentRates(d, plan)), rounds, LINE_COLUMNS, of).map((p) => ({
+  return thinned(mixSeries(d, sentValues(d, plan)), rounds, LINE_COLUMNS, of).map((p) => ({
     t: p.t,
     y: of(p.v),
   }));
@@ -73,7 +69,7 @@ function mixSummary(s: LoadModelState, mix: MixSummaryInput | undefined): RunSum
   const d = mix?.draft ?? draftFromMix(s.requestMix);
   const plan = mix?.preview.plan ?? null;
   const { requests, of } = mainSum(d);
-  const rates = sentRates(d, plan);
+  const rates = sentValues(d, plan);
   const peak = Math.max(...rates.map(of));
   const { cycle, rounds } = drawnSeconds(d);
   const series = mixSeries(d, rates);

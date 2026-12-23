@@ -16,7 +16,6 @@ import { Input } from "../../ui/Input";
 import {
   mixErrorText,
   pointLabel,
-  pointRates,
   pointSeconds,
   rowLabel,
   setLength,
@@ -30,6 +29,8 @@ import {
   mixSeries,
   narrowestPeak,
   repeatAt,
+  requestSum,
+  sentValues,
   unrolled,
   valuesAt,
   type MixSeries,
@@ -58,6 +59,7 @@ const MIN_GAP_FOR_EDGES = 20;
 type Layer = { name: string; color: string; rows: number[] };
 type Model = {
   layers: Layer[];
+  sum: (v: number[]) => number; // 모든 층의 합
   series: MixSeries; // 한 번의 줄 값. 줄 번호로 읽는다
   written: MixSeries | null; // 적은 합이 나갈 합과 다를 때만
   peak: { t: number; name: string } | null;
@@ -110,14 +112,15 @@ function modelOf(d: MixDraft, table: MixTable, plan: MixPreviewState["plan"]): M
   if (rest.length > 0)
     layers.push({ name: T.others(rest.length), color: MIX_OTHER_COLOR, rows: rest });
 
-  const sum = (v: number[]) => requests.reduce((n, k) => n + v[k], 0);
-  const amounts = plan?.points.map((p) => p.actual) ?? d.points.map((_, i) => pointRates(d, i));
+  const sum = requestSum(d);
+  const amounts = sentValues(d, plan);
   const sums = amounts.map(sum);
   const targets = plan?.points.map((p) => p.targets) ?? amounts;
   const highest = Math.max(...sums);
   const at = sums.indexOf(highest);
   return {
     layers,
+    sum,
     series: mixSeries(d, amounts),
     written: targets.some((v, i) => Math.abs(sum(v) - sums[i]) > 0.5)
       ? mixSeries(d, targets)
@@ -144,10 +147,8 @@ function nice(v: number): number {
 }
 
 function frameOf(model: Model, width: number): Frame {
-  const allRows = model.layers.flatMap((l) => l.rows);
-  const sum = (v: number[]) => allRows.reduce((n, k) => n + v[k], 0);
   const drawn = [...model.series, ...(model.written ?? [])];
-  const most = Math.max(...drawn.map((p) => sum(p.v))) || 1;
+  const most = Math.max(...drawn.map((p) => model.sum(p.v))) || 1;
   const step = nice(most / 4);
   const max = Math.ceil(most / step - 1e-9) * step;
   const longest = Math.max(...ticks(max, step).map((v) => rateText(v).length));
@@ -292,10 +293,7 @@ function Picture({
   const frame = useMemo(() => frameOf(whole, width), [whole, width]);
   const plotWidth = width - frame.left - RIGHT;
   const roundWidth = plotWidth / whole.rounds;
-  const narrowest = useMemo(() => {
-    const allRows = whole.layers.flatMap((l) => l.rows);
-    return narrowestPeak(whole.series, (v) => allRows.reduce((n, k) => n + v[k], 0));
-  }, [whole]);
+  const narrowest = useMemo(() => narrowestPeak(whole.series, whole.sum), [whole]);
   const once =
     whole.rounds > 1 &&
     (roundWidth < MIN_DRAWN_ROUND || (roundWidth * narrowest) / whole.cycle < MIN_DRAWN_PEAK);
@@ -376,8 +374,6 @@ const Plot = memo(function Plot({ model, frame }: { model: Model; frame: Frame }
   const x = (t: number) => left + (plotWidth * t) / end;
   const y = (v: number) => bottom - ((bottom - TOP) * v) / max;
   const at = (t: number, v: number) => `${x(t).toFixed(2)},${y(v).toFixed(2)}`;
-  const allRows = model.layers.flatMap((l) => l.rows);
-  const sum = (v: number[]) => allRows.reduce((n, k) => n + v[k], 0);
 
   const points = unrolled(model.series, model.rounds);
   let base = points.map(() => 0);
@@ -429,7 +425,7 @@ const Plot = memo(function Plot({ model, frame }: { model: Model; frame: Frame }
         <path
           data-written
           d={`M${unrolled(model.written, model.rounds)
-            .map((p) => at(p.t, sum(p.v)))
+            .map((p) => at(p.t, model.sum(p.v)))
             .join("L")}`}
           fill="none"
           strokeWidth={2}

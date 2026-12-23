@@ -18,6 +18,12 @@ type Props = {
    *  changes, so this is read once per mount. A legacy single binding is passed
    *  as a one-element array. */
   initialBindings?: DataBinding[];
+  /** `initialBindings` came from this panel's own last `onChange`: a variable without a
+   *  mapping was left that way by the user, so it is not auto-matched again. */
+  settled?: boolean;
+  /** Each increase switches every `iter_sequential` card to `iter_random`; the cards keep
+   *  everything else. The value at mount is ignored. */
+  randomRequest?: number;
   onChange: (bindings: DataBinding[]) => void;
   onValidityChange: (ok: boolean, reasons: string[]) => void;
 };
@@ -97,7 +103,14 @@ function seedCards(initial: DataBinding[] | undefined): CardState[] {
   return [{ id: nextCardId(), initial: null, defaultOpen: true }];
 }
 
-export function DataBindingPanel({ scenario, initialBindings, onChange, onValidityChange }: Props) {
+export function DataBindingPanel({
+  scenario,
+  initialBindings,
+  settled = false,
+  randomRequest = 0,
+  onChange,
+  onValidityChange,
+}: Props) {
   const [cards, setCards] = useState<CardState[]>(() => seedCards(initialBindings));
   // Per-card emitted binding (null = card has no dataset selected → not bound).
   const [bindingById, setBindingById] = useState<Record<string, DataBinding | null>>({});
@@ -215,6 +228,8 @@ export function DataBindingPanel({ scenario, initialBindings, onChange, onValidi
             index={idx + 1}
             scenario={scenario}
             initialBinding={card.initial}
+            settled={settled}
+            randomRequest={randomRequest}
             defaultOpen={card.defaultOpen}
             removable={cards.length > 1}
             conflictingVars={claimedVarsByCard[card.id] ?? EMPTY_SET}
@@ -253,6 +268,8 @@ type CardProps = {
   index: number;
   scenario: Scenario;
   initialBinding: DataBinding | null;
+  settled: boolean;
+  randomRequest: number;
   defaultOpen: boolean;
   removable: boolean;
   /** vars already mapped by an earlier card (cross-card conflict hint). */
@@ -275,6 +292,8 @@ function BindingCard({
   index,
   scenario,
   initialBinding,
+  settled,
+  randomRequest,
   defaultOpen,
   removable,
   conflictingVars,
@@ -295,6 +314,11 @@ function BindingCard({
   const [selectedId, setSelectedId] = useState<string>(initialBinding?.dataset_id ?? "");
   const dataset = useDataset(selectedId || undefined);
   const [policy, setPolicy] = useState<BindingPolicy>(initialBinding?.policy ?? "per_vu");
+  const [seenRequest, setSeenRequest] = useState(randomRequest);
+  if (randomRequest !== seenRequest) {
+    setSeenRequest(randomRequest);
+    if (policy === "iter_sequential") setPolicy("iter_random");
+  }
   const [rows, setRows] = useState<MappingRow[]>(() =>
     seedRows(scanFlowVars(scenario), initialBinding),
   );
@@ -309,6 +333,8 @@ function BindingCard({
 
   // Compute the set of vars this scenario references via {{var}} syntax.
   const scannedVars = useMemo(() => scanFlowVars(scenario), [scenario]);
+  // The variables this card's settled seed covers; null once the user picks a dataset again.
+  const settledVars = useRef(settled && initialBinding !== null ? scannedVars : null);
 
   // 네임스페이스 변수(`{{분기.변수}}`)는 엔진이 join_all 후 병합해 공급한다(ADR-0033,
   // runner.rs:690) — 데이터셋에서 매핑할 대상이 아니다. collectProducedVars는 bare
@@ -360,7 +386,7 @@ function BindingCard({
   // Auto-match: when a dataset is selected (and columns are loaded), default each row
   // whose var name equals a column name to that column — once per dataset selection.
   useEffect(() => {
-    if (!selectedId || columns.length === 0) return;
+    if (!selectedId || columns.length === 0 || settledVars.current === scannedVars) return;
     // Key that identifies "this dataset + columns combo" — avoid re-running on every
     // unrelated state change.
     const matchKey = selectedId + ":" + columns.join(",");
@@ -378,7 +404,7 @@ function BindingCard({
     );
     setAutoMatchedVars(newlyMatched);
     setAutoMatchedFor(matchKey);
-  }, [selectedId, columns, columnSet, autoMatchedFor]);
+  }, [selectedId, columns, columnSet, autoMatchedFor, scannedVars]);
 
   // Emit onChange / onValidityChange whenever relevant state changes.
   useEffect(() => {
@@ -645,6 +671,7 @@ function BindingCard({
               value={selectedId}
               onChange={(e) => {
                 setSelectedId(e.target.value);
+                settledVars.current = null;
                 setAutoMatchedFor("");
                 setAutoMatchedVars(new Set());
               }}

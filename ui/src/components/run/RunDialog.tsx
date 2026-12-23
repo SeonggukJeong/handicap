@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useCreatePreset,
@@ -312,16 +312,28 @@ export function RunDialog({
       ? "detailed"
       : "simple",
   );
+  // 다중 데이터 바인딩. 레거시 단일 data_binding은 한 카드로 복원(읽기 호환).
+  const [bindings, setBindings] = useState<DataBinding[]>(seedBindingsFrom(initial?.profile));
+  // DataBindingPanel이 화면에 나올 때 읽는 값. `settled` = 패널이 마지막으로 알린 값이다.
+  // bumping panelKey remounts the panel so it re-seeds from the loaded preset's bindings.
+  const [bindingSeed, setBindingSeed] = useState({ bindings, settled: false });
+  const [panelKey, setPanelKey] = useState(0);
+  /** 모드는 여기서만 바꾼다 — 「상세」를 떠나면 패널이 사라지므로 고친 바인딩을 남겨 둔다. */
+  const changeMode = useCallback(
+    (next: "simple" | "detailed") => {
+      if (mode === "detailed" && next === "simple") setBindingSeed({ bindings, settled: true });
+      setMode(next);
+    },
+    [mode, bindings],
+  );
   // 설정이 mount 뒤에 도착하면 지금 값과 진짜 기본값을 그때 견준다(상세로만 단방향).
   const basisChecked = useRef(false);
   const basisSeeded = useRef(false);
   useEffect(() => {
     if (!defaultReady || basisChecked.current) return;
     basisChecked.current = true;
-    if ((initial || basisSeeded.current) && latencyBasis !== defaultBasis) setMode("detailed");
-  }, [defaultReady, defaultBasis, latencyBasis, initial]);
-  // 다중 데이터 바인딩. 레거시 단일 data_binding은 한 카드로 복원(읽기 호환).
-  const [bindings, setBindings] = useState<DataBinding[]>(seedBindingsFrom(initial?.profile));
+    if ((initial || basisSeeded.current) && latencyBasis !== defaultBasis) changeMode("detailed");
+  }, [defaultReady, defaultBasis, latencyBasis, initial, changeMode]);
   // DataBindingPanel 막힘 사유(ok + reasons). 패널의 emit effect deps에 onValidityChange가
   // 있어 인라인 화살표를 넘기면 부모 렌더마다 effect 재발화 → setState → 재렌더 루프 —
   // 반드시 stable useCallback으로 넘긴다.
@@ -339,12 +351,6 @@ export function RunDialog({
   const selectedEnv = useEnvironment(selectedEnvId ?? undefined);
   const baseVars = selectedEnv.data?.vars ?? {};
 
-  // seedBindings drives the DataBindingPanel's initialBindings; bumping panelKey remounts
-  // the panel so it re-seeds from the loaded preset's bindings (explicit user action).
-  const [seedBindings, setSeedBindings] = useState<DataBinding[]>(
-    seedBindingsFrom(initial?.profile),
-  );
-  const [panelKey, setPanelKey] = useState(0);
   // loadedPresetId / presetName: used by save/rename/delete preset controls.
   const [loadedPresetId, setLoadedPresetId] = useState<string | null>(null);
   // 1b: 드롭다운 표시는 render-derived (loadedPresetId 미클리어 — rename/delete 보존).
@@ -401,7 +407,7 @@ export function RunDialog({
       );
       const b = seedBindingsFrom(prof);
       setBindings(b);
-      setSeedBindings(b);
+      setBindingSeed({ bindings: b, settled: false });
       setPanelKey((k) => k + 1);
       const pc = criteriaStateFrom(prof.criteria ?? undefined);
       setCriteriaState(pc);
@@ -457,7 +463,7 @@ export function RunDialog({
       );
       // Fix-1b: 프리셋이 상세-전용 설정(바인딩·곡선·멀티워커·env·고급)을 포함하면
       // 간단 모드였어도 상세로 단방향 전환. 역방향(상세→간단) 강제는 없음.
-      if (opensDetailed(prof, envValueToRecord(p.env))) setMode("detailed");
+      if (opensDetailed(prof, envValueToRecord(p.env))) changeMode("detailed");
       setLoadedPresetId(id);
       setPresetName(p.name);
       // run-identity §8: 라벨이 비어 있을 때만 프리셋 이름으로 시드 — 사용자가 이미
@@ -643,22 +649,22 @@ export function RunDialog({
     }
   });
   const detailChipRef = useRef<HTMLButtonElement>(null);
-  const { loadFieldsRef, datasetsRef, flowNotice, sequentialNotice } = useFlowNotices({
-    flowCount,
-    isMix,
-    bindings,
-    onMix: () => {
-      setMode("detailed");
-      setLoadModel("open");
-      setRateMode("mix");
-    },
-    onBindings: (next) => {
-      setBindings(next);
-      setSeedBindings(next);
-      setPanelKey((k) => k + 1);
-    },
-    datasetsFallbackRef: detailChipRef,
-  });
+  const { loadFieldsRef, datasetsRef, flowNotice, sequentialNotice, randomRequest } =
+    useFlowNotices({
+      flowCount,
+      isMix,
+      bindings,
+      onMix: () => {
+        changeMode("detailed");
+        setLoadModel("open");
+        setRateMode("mix");
+      },
+      onBindings: (next) => {
+        setBindings(next);
+        setBindingSeed((seed) => ({ ...seed, bindings: next }));
+      },
+      datasetsFallbackRef: detailChipRef,
+    });
   const canSubmit =
     !conflict &&
     !setupBlocked &&
@@ -881,17 +887,35 @@ export function RunDialog({
   useEffect(() => {
     setPresetSnapshotKey(keyRef.current);
   }, [presetLoadTick]);
+  const showsPreset = loadedPresetId !== null && currentProfileKey === presetSnapshotKey;
+  // 창이 열린 동안 시나리오가 바뀌면 폼이 새 시나리오에 맞춰진다(데이터셋 칸은 몇 번에 나눠 알린다).
+  // 사용자가 누르거나 고치기 전까지의 변화는 고친 것이 아니므로 스냅샷도 따라간다.
+  const refitting = useRef(false);
+  const before = useRef({ scenario, showsPreset });
+  useLayoutEffect(() => {
+    if (before.current.scenario !== scenario && before.current.showsPreset)
+      refitting.current = true;
+    if (refitting.current) setPresetSnapshotKey(currentProfileKey);
+    before.current = { scenario, showsPreset: showsPreset || refitting.current };
+  }, [scenario, currentProfileKey, showsPreset]);
+  const endRefit = () => {
+    refitting.current = false;
+  };
 
   // 정밀계기 룩 — 섹션 타이틀 eyebrow 스타일 (RunDialog 국소)
   const eyebrowCls = "text-[10px] font-semibold uppercase tracking-[0.15em] text-slate-500";
 
   return (
-    <div className="border border-slate-200 rounded-md p-4 bg-white shadow-sm">
+    <div
+      className="border border-slate-200 rounded-md p-4 bg-white shadow-sm"
+      onClickCapture={endRefit}
+      onChangeCapture={endRefit}
+    >
       <div className="flex items-center justify-between mb-3">
         <h3 className="text-lg font-semibold">{ko.runDialog.title}</h3>
         <Segmented
           value={mode}
-          onChange={setMode}
+          onChange={changeMode}
           options={[
             { value: "simple", label: ko.runDialog.modeSimple },
             { value: "detailed", label: ko.runDialog.modeDetail },
@@ -926,7 +950,7 @@ export function RunDialog({
           <Select
             id="load-preset"
             aria-label={ko.runDialog.loadPresetAria}
-            value={loadedPresetId && currentProfileKey === presetSnapshotKey ? loadedPresetId : ""}
+            value={showsPreset ? loadedPresetId : ""}
             onChange={(e) => {
               if (e.target.value) void loadPreset(e.target.value);
             }}
@@ -1126,7 +1150,9 @@ export function RunDialog({
             <DataBindingPanel
               key={panelKey}
               scenario={scenario}
-              initialBindings={seedBindings}
+              initialBindings={bindingSeed.bindings}
+              settled={bindingSeed.settled}
+              randomRequest={randomRequest}
               onChange={setBindings}
               onValidityChange={onBindingValidity}
             />
@@ -1151,7 +1177,7 @@ export function RunDialog({
               onSelect={(share) => setSetupChoice({ share })}
               onSwitchToDetailed={() => {
                 focusAfterSwitch.current = true;
-                setMode("detailed");
+                changeMode("detailed");
               }}
               radioName={setupRadioName}
               notices={
@@ -1483,7 +1509,7 @@ export function RunDialog({
         <button
           ref={detailChipRef}
           type="button"
-          onClick={() => setMode("detailed")}
+          onClick={() => changeMode("detailed")}
           className="mb-3 inline-flex items-center gap-1.5 rounded-md bg-accent-50 px-2.5 py-1 text-xs text-accent-700 hover:bg-accent-100"
         >
           <span aria-hidden="true">⚙</span>

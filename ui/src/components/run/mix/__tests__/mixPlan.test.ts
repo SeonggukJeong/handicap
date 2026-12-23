@@ -10,6 +10,8 @@ import {
   overshoot,
   reasonLines,
   repeatAt,
+  requestSum,
+  sentValues,
   shownRows,
   thinned,
   valuesAt,
@@ -44,6 +46,30 @@ const planOf = (...points: MixPreviewPoint[]): Plan => ({
   peak_starts: 0,
   total_seconds: 600,
   expected_requests: [],
+});
+
+describe("requestSum · sentValues", () => {
+  const rows = [
+    { steps: [{ id: "s0", url: "GET /a" }] },
+    { flow: "대기열" },
+    { steps: [{ id: "s1", url: "GET /b" }] },
+  ];
+  const d = draftFromMix({
+    entry: "rate",
+    rows,
+    points: [{ name: "", at_seconds: 0, values: [3, 100, 4] }],
+    repeat: 1,
+    length_seconds: 600,
+  });
+
+  it("adds the request rows only", () => {
+    expect(requestSum(d)([3, 100, 4])).toBe(7);
+  });
+
+  it("takes the answer when there is one, else what is written", () => {
+    expect(sentValues(d, null)).toEqual([[3, 100, 4]]);
+    expect(sentValues(d, planOf(pointOf([3, 100, 4], [2, 90, 5])))).toEqual([[2, 90, 5]]);
+  });
 });
 
 describe("mixSeries", () => {
