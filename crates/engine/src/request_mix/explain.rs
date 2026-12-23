@@ -140,7 +140,7 @@ fn largest_first<T>(items: &mut [T], size: impl Fn(&T) -> f64, total: f64) {
 
 /// `Tied`의 한쪽. 모두 `noise` 이하면 — 작은 차이가 여러 줄에 흩어진다 —
 /// `a`가 `b`보다 가장 많이 큰 줄. 그 차이와 같은 크기(`SAME_SIZE`)인 줄은 모두 적는다.
-/// 큰 줄이 없으면 빈 목록.
+/// 가장 큰 차이의 절반도 안 되는 줄은 같은 크기가 아니다. 큰 줄이 없으면 빈 목록.
 fn tied_side(a: &[f64], b: &[f64], noise: f64, total: f64) -> Vec<usize> {
     let rows = larger(a, b, noise, total);
     if !rows.is_empty() {
@@ -148,8 +148,9 @@ fn tied_side(a: &[f64], b: &[f64], noise: f64, total: f64) -> Vec<usize> {
     }
     let gap = |i: &usize| a[*i] - b[*i];
     let largest = (0..a.len()).map(|i| gap(&i)).fold(0.0, f64::max);
+    let same = (SAME_SIZE * total).min(largest / 2.0);
     (0..a.len())
-        .filter(|i| gap(i) > 0.0 && largest - gap(i) <= SAME_SIZE * total)
+        .filter(|i| gap(i) > 0.0 && largest - gap(i) <= same)
         .collect()
 }
 
@@ -243,6 +244,28 @@ mod tests {
             [Reason::Tied {
                 short: vec![2],
                 more: vec![0, 1]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_rounding_residue_is_not_the_same_size_as_a_small_gap() {
+        // 전체의 1e-9(= 0.001)보다 작은 진짜 차이 0.0005와 계산 끝자리 1e-16.
+        let targets = [999_990.0, 5.0, 0.3];
+        let actual = [999_996.0, 4.9995, 0.3 - 1e-16];
+        assert!(targets[2] > actual[2]);
+        assert_eq!(
+            reasons(&[], &targets, &actual),
+            [Reason::Tied {
+                short: vec![1],
+                more: vec![0]
+            }]
+        );
+        assert_eq!(
+            reasons(&[], &actual, &targets),
+            [Reason::Tied {
+                short: vec![0],
+                more: vec![1]
             }]
         );
     }

@@ -16,16 +16,18 @@ use crate::store::scenarios;
 /// 미리보기 계산의 동시 수. run 생성·예약의 계산은 여기에 들지 않는다.
 static PREVIEWS: Semaphore = Semaphore::const_new(2);
 
-/// 자리를 얻어 `compute`를 돌린다. 허가는 계산 클로저가 쥐므로 요청이 버려져도 계산이 끝날 때
-/// 풀리고, 차례를 기다리다 버려지면 계산은 시작하지 않는다.
-async fn limited<T: Send + 'static>(
+/// 자리를 얻은 뒤에 `read`로 입력을 읽고 `compute`를 돌린다. 허가는 계산 클로저가 쥐므로 요청이
+/// 버려져도 계산이 끝날 때 풀리고, 계산 전에 버려지면 허가도 함께 풀리고 계산은 시작하지 않는다.
+async fn limited<I: Send + 'static, T: Send + 'static>(
     sem: &'static Semaphore,
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    read: impl Future<Output = Result<I, ApiError>>,
+    work: impl FnOnce(I) -> Result<T, String> + Send + 'static,
 ) -> Result<T, ApiError> {
     let permit = sem.acquire().await.map_err(anyhow::Error::from)?;
+    let input = read.await?;
     compute(move || {
         let _permit = permit;
-        work()
+        work(input)
     })
     .await
 }
@@ -116,10 +118,12 @@ pub async fn preview(
     Path(scenario_id): Path<String>,
     Json(body): Json<PreviewRequest>,
 ) -> Result<Json<PreviewResponse>, ApiError> {
-    let row = scenarios::get(&state.db, &scenario_id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    limited(&PREVIEWS, move || {
+    let read = async {
+        scenarios::get(&state.db, &scenario_id)
+            .await?
+            .ok_or(ApiError::NotFound)
+    };
+    limited(&PREVIEWS, read, move |row| {
         let scenario = parse_scenario(&row.yaml)?;
         let plan = body
             .request_mix
@@ -234,7 +238,7 @@ mod tests {
         let (release, wait) = mpsc::channel::<()>();
         let started = started.clone();
         let task = tokio::spawn(async move {
-            limited(sem, move || {
+            limited(sem, async { Ok(()) }, move |()| {
                 started.send(i).ok();
                 wait.recv().ok();
                 Ok(())
@@ -269,6 +273,36 @@ mod tests {
 
         jobs[0].0.send(()).unwrap();
         assert_eq!(next(&mut rx).await, 2);
+    }
+
+    /// 없는 시나리오는 DB를 읽어야 404가 된다 — 자리가 없는 동안 답하지 않으면 아직 읽지 않은 것이다.
+    #[tokio::test]
+    async fn waiting_preview_has_not_read_the_scenario() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let state = AppState {
+            db: db.clone(),
+            coord: crate::grpc::coordinator::CoordinatorState::new(db),
+            dispatcher: std::sync::Arc::new(crate::dispatcher::NoopDispatcher),
+            ui_dir: None,
+            settings: crate::settings::SettingsState::seeded_for_test(),
+            scheduler_tz: chrono_tz::UTC,
+            monitor: crate::monitor::MonitorSupervisor::default(),
+        };
+        let seats = PREVIEWS.acquire_many(2).await.unwrap();
+        let mut asked = tokio::spawn(preview(
+            State(state),
+            Path("없는 시나리오".to_owned()),
+            Json(PreviewRequest { request_mix: None }),
+        ));
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut asked).await;
+        assert!(early.is_err(), "자리를 얻기 전에 답함: {early:?}");
+
+        drop(seats);
+        let answer = tokio::time::timeout(Duration::from_secs(5), asked)
+            .await
+            .expect("자리가 났는데 답하지 않음")
+            .unwrap();
+        assert!(matches!(answer, Err(ApiError::NotFound)), "{answer:?}");
     }
 
     #[tokio::test]
