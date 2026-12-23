@@ -85,6 +85,8 @@
 - **conn_timing 라이브 검증은 `localhost` 호스트명 URL + 외부 https 호스트 둘 다 필요** (트랜잭션 시간 분해 라이브): IP-literal `http://127.0.0.1:PORT`는 reqwest가 resolver를 우회(dns 미측정·`dns.count`도 0)→커스텀 resolver를 발동시키려면 **`http://localhost:PORT`** 호스트명(Task0 spike도 wiremock `localhost`로 검증·req0 dns 2251µs/connect 2554µs·req1+ =0). 번들 live-verify `responder.py`는 기본 keep-alive이고, 3번째 인자 `close` 모드가 매 요청 새 커넥션을 재현한다(`reuse_ratio=0`·`connections_opened==requests_total` — 산술 `1−opened/total`은 정확). 커넥션 타이밍 점검은 `close` 모드로, keep-alive amortization(reuse>0)은 기본 모드로 로컬에서도 보이지만 실 dns/connect ms값은 **외부 https 호스트로만**(example.com: dns p50 4ms·connect p50 79ms·reuse 0.9899). localhost는 dns/connect가 sub-ms라 `p50_ms=0`(`max_ms`로 측정됨 확인).
 - **open-loop `iter_id` = 글로벌 arrival 카운터** (S-C): closed-loop의 per-VU 단조 `iter_id`를 대체. `select_index(vu_id=슬롯, iter_id=arrival_index, …)` 시그니처 무변경. `iter_random`은 시드되지만 슬롯↔arrival 페어링이 런타임 스케줄링에 달려 정확한 per-arrival 행 할당은 비결정적(분포만 재현).
 
+- **`run_open_loop`의 시작은 `(Instant, epoch ms)` 한 쌍이고 앞날일 수 있다** (request-mix A3): 요청별 목표만 `RunClock::start_pair`로 정각 초에 시작하고(요청 시각이 지났거나 2초보다 멀면 다음 정각), 고정·곡선은 지금이다. 두 값을 따로 다시 읽지 말 것 — 도착은 `Instant`, 집계의 초는 ms를 따라 어긋난다. 시작을 정한 *뒤에* 슬롯 풀을 만들므로 그 시간이 대기보다 길면 첫 도착이 몰린다(디버그 슬롯 10,000개 106 ms, 대기 최소 500 ms).
+
 ## 다단계 ramp 곡선 (`runner.rs`, S-D)
 
 - **open-loop 곡선은 `run_scenario_open_loop`에 다음 도착 시각 산출만 주입 — 루프 body는 S-C와 동일** (S-D, §B34 갱신): 곡선이 정하는 건 다음 `next`뿐이고, 슬롯 try_recv→spawn / drop+yield 루프 body는 무변경. closed-loop 회귀 0 구조적 보장.
