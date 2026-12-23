@@ -4767,5 +4767,81 @@ export const ko = {
       `${short}${josa(short, "을/를")} 적은 만큼 보내려면 ${more}${
         moreCount === 1 ? josa(more, "이/가") : " 가운데 하나 이상이"
       } 적은 것보다 더 나가야 합니다.`,
+    // 편집기
+    noScenarioKept:
+      "시나리오를 읽지 못해 요청별 목표를 고칠 수 없습니다. 저장된 설정 그대로 실행합니다.",
+    noScenario: "시나리오를 읽지 못해 요청별 목표를 적을 수 없습니다.",
+    loadingScenario: "시나리오를 읽는 중…",
+    editorTitle: "얼마나 보낼지 적기",
+    computing: "계산 중…",
+    entryLabel: "적는 방식",
+    entryShare: "전체 RPS와 비율로",
+    entryRate: "요청별 횟수로",
+    entryLocked: "빨간 칸을 먼저 고치면 바꿀 수 있습니다.",
+    hintShare:
+      "전체 RPS를 적고 요청별로 비율을 나눕니다. 비율 칸에는 %나 건수 중 편한 것을 적으세요.",
+    hintRate: "요청별로 초당 몇 번 보낼지 적습니다.",
+    hintStarts: "흐름을 초당 몇 번 시작할지 적습니다.",
+    hintOnePoint: "시간에 따라 바꾸려면 시점을 추가하세요.",
+    hintManyPoints: "시점과 시점 사이는 조금씩 늘거나 줄어듭니다.",
+    flowNote:
+      "흐름에서 뒤에 있는 요청은 앞 요청의 응답 시간과 think time만큼 늦게 나갑니다. 실행이 끝날 때 돌고 있던 흐름은 중간에 멈춥니다.",
+    uncountedTitle: (n: number) => `목표를 적을 수 없는 요청 ${n}개`,
+    uncountedIf: "조건(if) 안에 있어 나가는 횟수가 그때마다 달라집니다.",
+    uncountedWhile: "조건 반복 안에 있어 나가는 횟수가 그때마다 달라집니다.",
+    uncountedNever: "반복 횟수가 0이라 나가지 않습니다.",
+    // 표
+    tableLabel: "요청별 목표",
+    headRequest: "요청",
+    headTotal: "실행 전체",
+    wholeRun: "처음부터 끝까지",
+    totalRps: "전체 RPS",
+    sum: "합계",
+    unknown: "–",
+    cellLabel: (row: string, point: string) => `${row} ${point}`,
+    pointNameLabel: (n: number) => `${n}번째 시점 이름`,
+    pointMinLabel: (n: number) => `${n}번째 시점 분`,
+    pointSecLabel: (n: number) => `${n}번째 시점 초`,
+    minute: "분",
+    second: "초",
+    removePoint: (point: string) => `${point} 지우기`,
+    addPoint: "+ 시점 추가",
+    pointsFull: "시점은 100개까지 적을 수 있습니다.",
+    willSend: (rate: string) => `나갈 양 초당 ${rate}번`,
+    perSecond: (rate: string) => `초당 ${rate}번`,
+    sumRps: (rate: string) => `${rate} RPS`,
+    sumFitted: (sum: string) => `${sum} → 100%로 맞춤`,
+    expectedRequests: (n: string) => `${n}건`,
+    expectedStarts: (n: string) => `${n}번 시작`,
+    uncountedFlows: "요청 수를 셀 수 없는 흐름",
+    uncountedFlowsNote: "합계와 RPS에는 넣지 않습니다.",
+    startsPerSecond: "초당 시작 횟수",
+    newRequest: "새로 생긴 요청",
+    newFlow: "새로 생긴 흐름",
+    mergedSteps: (n: number) => `스텝 ${n}개를 합침`,
+    split: "나누기",
+    splitLabel: (row: string) => `${row} 나누기`,
+    merge: (row: string) => `「${row}」${josa(row, "과/와")} 하나로 합치기`,
+    // 경고
+    noticesTitle: "저장한 뒤 시나리오가 바뀌어 목표를 맞췄습니다.",
+    more: (n: number) => `외 ${n}개`,
+    moreLines: (n: number) => `외 ${n}줄`,
+    /** `names`가 null이면 시점이 하나뿐이다. */
+    cannotSend: (names: string | null) =>
+      `${names === null ? "" : `${names} 시점은 `}적은 대로 보낼 수 없습니다.`,
+    /** `point`가 null이면 시점이 하나뿐이다. `times`가 null이면 적은 합이 0이다. */
+    overshoot: (point: string | null, written: string, actual: string, times: string | null) =>
+      `${point === null ? "" : `「${point}」 시점은 `}적은 합 ${written} RPS보다 많은 ${actual} RPS가 나갑니다${
+        times === null ? "" : `(${times}배)`
+      }.`,
+    fixPoint: "시점",
+    fixWritten: "적은 값",
+    fixActual: "그대로 실행하면",
+    fixValue: "고치면",
+    fix: "「고치면」 값으로 바꾸기",
+    fixOverLimit: "고친 값의 합이 1,000,000을 넘어 넣을 수 없습니다. 적은 값을 줄이세요.",
+    keepNote: "고치지 않아도 실행할 수 있습니다. 그때는 적은 값에 가장 가깝게 보냅니다.",
+    unchecked: "적은 대로 보낼 수 있는지 확인하지 못했습니다. 실행은 할 수 있습니다.",
+    checkAgain: "다시 확인",
   },
 } as const;

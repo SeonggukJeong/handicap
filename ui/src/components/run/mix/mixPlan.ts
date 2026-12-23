@@ -17,7 +17,19 @@ type Plan = NonNullable<MixPreview["plan"]>;
 
 export type MixSeries = { t: number; v: number[] }[];
 
-const SHOWN_ROWS = 7;
+/** 요청을 가리는 색 — 양이 많은 7개까지. 나머지는 「그 밖」 색 하나. */
+export const MIX_COLORS = [
+  "#257de0",
+  "#f47230",
+  "#00b894",
+  "#f2a600",
+  "#ee7fac",
+  "#008a17",
+  "#6a4ce2",
+] as const;
+export const MIX_OTHER_COLOR = "#94a3b8";
+
+const SHOWN_ROWS = MIX_COLORS.length;
 /** 엔진 explain.rs와 같은 값: 계산 끝자리로 보는 차이와 화면에서 볼 만한 차이. */
 const NOISE = 1e-6;
 const VISIBLE_RATE = 0.05;

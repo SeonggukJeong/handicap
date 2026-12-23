@@ -25,6 +25,7 @@ export function Segmented<T extends string>({
   onChange,
   options,
   ariaLabel,
+  ariaDescribedBy,
   className = "",
   busy,
   size = "md",
@@ -33,6 +34,8 @@ export function Segmented<T extends string>({
   onChange: (v: T) => void;
   options: ReadonlyArray<Option<T>>;
   ariaLabel: string;
+  /** 묶음 전체를 설명하는 글의 id(예: 한쪽을 고를 수 없는 이유). */
+  ariaDescribedBy?: string;
   className?: string;
   busy?: boolean;
   size?: "md" | "sm";
@@ -138,6 +141,7 @@ export function Segmented<T extends string>({
       ref={group}
       role="radiogroup"
       aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
       aria-busy={busy ? true : undefined}
       onKeyDown={onKeyDown}
       className={`inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 ${className}`}

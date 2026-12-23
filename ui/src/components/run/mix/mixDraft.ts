@@ -374,7 +374,8 @@ export function mixErrors(d: MixDraft, t: MixTable): MixError[] {
   return errors;
 }
 
-export function mixErrorText(e: MixError, d: MixDraft): string {
+/** `t`를 주면 요청을 표와 같은 이름으로, 없으면 저장된 주소로 부른다. */
+export function mixErrorText(e: MixError, d: MixDraft, t?: MixTable): string {
   const at = (point: number) => (d.points.length === 1 ? null : pointLabel(d, point));
   switch (e.kind) {
     case "no_steps":
@@ -385,6 +386,7 @@ export function mixErrorText(e: MixError, d: MixDraft): string {
       return ko.mixRun.errorAllZero;
     case "cell": {
       const row = d.rows[e.row];
+      if (t !== undefined) return ko.mixRun.errorCell(at(e.point), rowLabel(row, t).name);
       const name =
         row.kind === "steps"
           ? (row.steps[0]?.url ?? "")

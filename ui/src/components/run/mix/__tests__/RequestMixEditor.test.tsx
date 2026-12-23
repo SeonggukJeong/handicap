@@ -1,0 +1,193 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type { MixPreviewState } from "../../../../api/hooks";
+import type { RequestMix } from "../../../../api/schemas";
+import type { MixDraft } from "../mixDraft";
+import type { MixTable } from "../mixTable";
+import { RequestMixEditor } from "../RequestMixEditor";
+import type { MixForm } from "../useMixForm";
+import { Holder } from "./DraftHolder";
+import { flowOf, stepInfo, tableOf } from "./mixDraftFixtures";
+import {
+  answer,
+  mixOf,
+  RACE_TABLE,
+  SHORT,
+  SHORT_PLAN,
+  SURGE,
+  SURGE_PLAN,
+} from "./mixEditorFixtures";
+
+function show(
+  mix: RequestMix,
+  preview: MixPreviewState = answer(null),
+  table: MixTable = RACE_TABLE,
+  extra: Partial<MixForm> = {},
+) {
+  let latest!: MixDraft;
+  render(
+    <Holder mix={mix} table={table} extra={extra} onDraft={(d) => (latest = d)}>
+      {(form) => (
+        <RequestMixEditor form={form} preview={preview} chart={<div>그림 자리</div>}>
+          <div>흐름 자리</div>
+        </RequestMixEditor>
+      )}
+    </Holder>,
+  );
+  return { user: userEvent.setup(), draft: () => latest };
+}
+const entry = () => screen.getByRole("radiogroup", { name: "적는 방식" });
+const byShare = () => within(entry()).getByRole("radio", { name: "전체 RPS와 비율로" });
+const byRate = () => within(entry()).getByRole("radio", { name: "요청별 횟수로" });
+
+describe("RequestMixEditor", () => {
+  it("puts notices, the chart, the table and the rest in the mockup's order", () => {
+    show(mixOf(SURGE), answer(SURGE_PLAN), RACE_TABLE, { notices: ["바뀐 것"] });
+    const order = [
+      screen.getByText("바뀐 것"),
+      screen.getByText("그림 자리"),
+      screen.getByRole("heading", { name: "얼마나 보낼지 적기" }),
+      screen.getByRole("table"),
+      screen.getByText(/^흐름에서 뒤에 있는 요청은/),
+      screen.getByText("흐름 자리"),
+    ];
+    order.slice(1).forEach((el, i) => {
+      expect(order[i].compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+  });
+
+  it("switches how the numbers are written without changing the amounts", async () => {
+    const { user, draft } = show(mixOf([[40, 40, 5, 5]], { length_seconds: 600 }));
+    expect(
+      screen.getByText(
+        "요청별로 초당 몇 번 보낼지 적습니다. 시간에 따라 바꾸려면 시점을 추가하세요.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(byShare());
+    expect(draft().entry).toBe("share");
+    expect(draft().points[0].total.text).toBe("90");
+    expect(
+      screen.getByText(
+        "전체 RPS를 적고 요청별로 비율을 나눕니다. 비율 칸에는 %나 건수 중 편한 것을 적으세요. 시간에 따라 바꾸려면 시점을 추가하세요.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says the points are joined when there are several", () => {
+    show(mixOf(SURGE));
+    expect(
+      screen.getByText(
+        "요청별로 초당 몇 번 보낼지 적습니다. 시점과 시점 사이는 조금씩 늘거나 줄어듭니다.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("locks the other way of writing until the red cells are fixed", async () => {
+    const { user } = show(mixOf(SURGE));
+    const reason = "빨간 칸을 먼저 고치면 바꿀 수 있습니다.";
+    expect(screen.queryByText(reason)).toBeNull();
+    expect(entry()).not.toHaveAttribute("aria-describedby");
+    const cell = screen.getByRole("textbox", { name: "구매하기 마감" });
+    await user.type(cell, "x");
+    expect(byShare()).toBeDisabled();
+    expect(byRate()).toBeEnabled();
+    expect(screen.getByText(reason)).toBeVisible();
+    expect(entry()).toHaveAccessibleDescription(reason);
+    await user.type(cell, "{Backspace}");
+    expect(byShare()).toBeEnabled();
+  });
+
+  it("has no choice of writing when nothing can be counted", () => {
+    const table: MixTable = {
+      ...tableOf([{ ...stepInfo("a", "/a", []), counts: null, uncounted: "if" }]),
+      flows: [flowOf("대기", true)],
+    };
+    show(mixOf([[5]], { rows: [{ flow: "대기" }], length_seconds: 60 }), answer(null), table);
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByText("합계")).toBeNull();
+    expect(
+      screen.getByText(
+        "흐름을 초당 몇 번 시작할지 적습니다. 시간에 따라 바꾸려면 시점을 추가하세요.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says it is working next to the title", () => {
+    show(mixOf(SHORT), answer(SHORT_PLAN, { fresh: false, pending: true }));
+    expect(
+      screen.getByRole("heading", { name: "얼마나 보낼지 적기" }).parentElement,
+    ).toHaveTextContent("얼마나 보낼지 적기계산 중…");
+  });
+
+  it("puts the fixed values in the cells and keeps the focus in the editor", async () => {
+    const { user } = show(mixOf(SHORT), answer(SHORT_PLAN));
+    await user.click(screen.getByRole("button", { name: "「고치면」 값으로 바꾸기" }));
+    expect(screen.getByRole("textbox", { name: "배당률 조회 마감" })).toHaveValue("300");
+    expect(screen.getByRole("textbox", { name: "배당률 조회 마감 5분 전" })).toHaveValue("60");
+    expect(screen.getByRole("heading", { name: "얼마나 보낼지 적기" })).toHaveFocus();
+  });
+
+  it("lists the requests that cannot have a target, with the reason", () => {
+    const uncounted = (id: string, name: string, why: "if" | "while" | "never") => ({
+      ...stepInfo(id, `{{base}}/${id}`, [], name),
+      counts: null,
+      uncounted: why,
+    });
+    const table: MixTable = {
+      ...RACE_TABLE,
+      steps: [
+        ...RACE_TABLE.steps,
+        uncounted("stock", "재고 확인", "if"),
+        uncounted("queue", "대기 순번 조회", "while"),
+        uncounted("banner", "옛 배너", "never"),
+      ],
+    };
+    show(mixOf(SURGE), answer(null), table);
+    const list = screen.getByRole("list", { name: "목표를 적을 수 없는 요청 3개" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((e) => e.textContent),
+    ).toEqual([
+      "재고 확인 GET {{base}}/stock — 조건(if) 안에 있어 나가는 횟수가 그때마다 달라집니다.",
+      "대기 순번 조회 GET {{base}}/queue — 조건 반복 안에 있어 나가는 횟수가 그때마다 달라집니다.",
+      "옛 배너 GET {{base}}/banner — 반복 횟수가 0이라 나가지 않습니다.",
+    ]);
+  });
+
+  it("shows only the reason when the scenario has no step to send", () => {
+    const table = tableOf([], [flowOf(null, true)]);
+    show(mixOf([[]], { rows: [], length_seconds: 60 }), answer(null), table);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "본 스텝이 없는 시나리오는 요청별 목표로 실행할 수 없습니다.",
+    );
+  });
+
+  describe("without a readable scenario", () => {
+    const none = { draft: null, table: null, errors: [] };
+    const KEPT =
+      "시나리오를 읽지 못해 요청별 목표를 고칠 수 없습니다. 저장된 설정 그대로 실행합니다.";
+
+    it("says the saved plan runs as it is", () => {
+      show(mixOf(SURGE), answer(null), RACE_TABLE, { ...none, state: "no_scenario" });
+      expect(screen.getByRole("status")).toHaveTextContent(KEPT);
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(screen.queryByText("그림 자리")).toBeNull();
+    });
+
+    it("does not promise a run when nothing is saved", () => {
+      show(mixOf(SURGE), answer(null), RACE_TABLE, { ...none, state: "no_scenario", config: null });
+      expect(screen.getByRole("status")).toHaveTextContent(
+        /^시나리오를 읽지 못해 요청별 목표를 적을 수 없습니다\.$/,
+      );
+    });
+
+    it("says it is reading", () => {
+      show(mixOf(SURGE), answer(null), RACE_TABLE, { ...none, state: "loading" });
+      expect(screen.getByText("시나리오를 읽는 중…")).toBeInTheDocument();
+      expect(screen.queryByText(KEPT)).toBeNull();
+    });
+  });
+});
