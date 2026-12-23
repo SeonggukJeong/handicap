@@ -112,10 +112,12 @@ pub(super) fn reasons(pairs: &[Pair], targets: &[f64], actual: &[f64]) -> Vec<Re
         .filter(|(_, short)| *short > noise)
         .collect();
     if short.is_empty() {
-        return vec![Reason::Tied {
-            short: larger(targets, actual, noise, total),
-            more: larger(actual, targets, noise, total),
-        }];
+        let short = tied_side(targets, actual, noise, total);
+        let more = tied_side(actual, targets, noise, total);
+        if short.is_empty() || more.is_empty() {
+            return vec![];
+        }
+        return vec![Reason::Tied { short, more }];
     }
     largest_first(&mut short, |(_, short)| *short, total);
     short.truncate(MAX_PAIRS);
@@ -134,6 +136,21 @@ pub(super) fn reasons(pairs: &[Pair], targets: &[f64], actual: &[f64]) -> Vec<Re
 fn largest_first<T>(items: &mut [T], size: impl Fn(&T) -> f64, total: f64) {
     let rank = |item: &T| (size(item) / (SAME_SIZE * total)).round();
     items.sort_by(|a, b| rank(b).total_cmp(&rank(a)));
+}
+
+/// `Tied`의 한쪽. 모두 `noise` 이하면 — 작은 차이가 여러 줄에 흩어진다 —
+/// `a`가 `b`보다 가장 많이 큰 줄 하나. 큰 줄이 없으면 빈 목록.
+fn tied_side(a: &[f64], b: &[f64], noise: f64, total: f64) -> Vec<usize> {
+    let rows = larger(a, b, noise, total);
+    if !rows.is_empty() {
+        return rows;
+    }
+    let gap = |i: &usize| a[*i] - b[*i];
+    (0..a.len())
+        .filter(|i| gap(i) > 0.0)
+        .min_by(|i, j| gap(j).total_cmp(&gap(i)))
+        .into_iter()
+        .collect()
 }
 
 /// `a`가 `b`보다 `noise` 넘게 큰 줄, 차이가 큰 순서(같으면 앞).
@@ -181,4 +198,37 @@ pub(super) fn raise(
     }
     let sent = table.times(&x);
     targets.iter().zip(sent).map(|(t, s)| t.max(s)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_side_below_noise_names_its_largest_gap_only() {
+        let targets = [10_000.0, 2.0, 2.0];
+        let actual = [9_999.999, 5.0, 2.0];
+        assert_eq!(
+            reasons(&[], &targets, &actual),
+            [Reason::Tied {
+                short: vec![0],
+                more: vec![1]
+            }]
+        );
+        let targets = [10.0, 1000.0, 1000.0];
+        let actual = [15.0, 999.9999, 999.999999];
+        assert_eq!(
+            reasons(&[], &targets, &actual),
+            [Reason::Tied {
+                short: vec![1],
+                more: vec![0]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_side_with_no_gap_gives_no_tied_reason() {
+        assert_eq!(reasons(&[], &[1.0, 1.0], &[1.0, 2.0]), []);
+        assert_eq!(reasons(&[], &[2.0, 1.0], &[1.0, 1.0]), []);
+    }
 }

@@ -2,7 +2,15 @@
 // 줄 번호는 초안의 줄 번호다.
 import type { MixPreview, MixPreviewPoint, MixReason } from "../../../api/schemas";
 import { ko } from "../../../i18n/ko";
-import { applyFixed, MAX_RATE, pointLoad, rowLabel, totalSeconds, type MixDraft } from "./mixDraft";
+import {
+  applyFixed,
+  MAX_RATE,
+  pointLoad,
+  pointSeconds,
+  rowLabel,
+  totalSeconds,
+  type MixDraft,
+} from "./mixDraft";
 import type { MixTable } from "./mixTable";
 
 type Plan = NonNullable<MixPreview["plan"]>;
@@ -21,10 +29,6 @@ const sumOf = (a: number[]): number => a.reduce((x, y) => x + y, 0);
 /** 한 번의 길이. 아직 읽지 못하면 0. */
 const cycleSeconds = (d: MixDraft): number => totalSeconds({ ...d, repeat: "1" }) ?? 0;
 
-/** 그 열의 시각(초). 같은 시점 둘로 된 초안의 전체 길이가 그 시각이다. 읽지 못하면 0. */
-const secondsAt = (d: MixDraft, i: number): number =>
-  d.points.length === 1 ? 0 : cycleSeconds({ ...d, points: [d.points[i], d.points[i]] });
-
 /** 한 번의 모양만(반복은 펴지 않는다). `perPoint[i]`는 i번째 열의 값. */
 export function mixSeries(d: MixDraft, perPoint: number[][]): MixSeries {
   if (d.points.length === 1) {
@@ -34,7 +38,7 @@ export function mixSeries(d: MixDraft, perPoint: number[][]): MixSeries {
     ];
   }
   const series = d.points
-    .map((_, i) => ({ t: secondsAt(d, i), v: perPoint[i] }))
+    .map((p, i) => ({ t: pointSeconds(p) ?? 0, v: perPoint[i] }))
     .sort((a, b) => a.t - b.t);
   return series[0].t > 0 ? [{ t: 0, v: series[0].v }, ...series] : series;
 }
@@ -79,18 +83,32 @@ export function badCells(p: MixPreviewPoint): boolean[] {
 function reasonText(r: MixReason, d: MixDraft, t: MixTable): string {
   const nameOf = (k: number) => rowLabel(d.rows[k], t).name;
   if (r.kind === "tied") {
+    const quoted = (k: number) => {
+      const row = d.rows[k];
+      return row.kind === "flow" ? ko.mixRun.quotedFlow(row.flow) : ko.mixRun.quotedName(nameOf(k));
+    };
     return ko.mixRun.reasonTied(
-      ko.mixRun.nameList(r.short.map(nameOf)),
-      ko.mixRun.nameList(r.more.map(nameOf)),
+      ko.mixRun.nameList(r.short.map(quoted)),
+      ko.mixRun.nameList(r.more.map(quoted)),
       r.more.length,
     );
   }
   const [sends, least] = r.per;
   const row = d.rows[r.row];
-  const needs = nameOf(r.needs);
-  if (row.kind === "flow") return ko.mixRun.reasonPairFlow(row.flow, needs, sends, least);
-  if (row.kind === "start") return ko.mixRun.reasonPairStart(needs, sends, least);
-  return ko.mixRun.reasonPair(nameOf(r.row), needs, sends, least);
+  const needs = d.rows[r.needs];
+  const when =
+    row.kind === "flow"
+      ? ko.mixRun.reasonWhenFlow(row.flow, sends)
+      : row.kind === "start"
+        ? ko.mixRun.reasonWhenStart(sends)
+        : ko.mixRun.reasonWhenRequest(nameOf(r.row), sends);
+  const then =
+    needs.kind === "flow"
+      ? ko.mixRun.reasonThenFlow(needs.flow, least)
+      : needs.kind === "start"
+        ? ko.mixRun.reasonThenStart(least)
+        : ko.mixRun.reasonThenRequest(nameOf(r.needs), least);
+  return `${when} ${then}`;
 }
 
 /** 시점을 합쳐 겹치는 문장은 한 번. */

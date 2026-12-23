@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useRequestMixPreview } from "../hooks";
@@ -42,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -364,6 +365,55 @@ describe("useRequestMixPreview", () => {
     expect(h.result.current.pending).toBe(true);
     await settle();
     expect(calls).toHaveLength(2);
+  });
+
+  it("still asks while the browser says it is offline", async () => {
+    onlineManager.setOnline(false);
+    const h = setup();
+    await settle();
+    expect(calls).toHaveLength(1);
+    calls[0].fail();
+    await wait(10);
+    expect(h.result.current).toMatchObject({ failure: { kind: "unknown" }, pending: false });
+    act(() => h.result.current.retry());
+    await wait(10);
+    await reply(calls[1], answerOf(2));
+    expect(peakOf(h)).toBe(2);
+  });
+
+  it("retry does nothing unless the current value failed", async () => {
+    const h = await answered();
+    act(() => h.result.current.retry());
+    await wait(10);
+    expect(calls).toHaveLength(1);
+    h.rerender({ ...BASE, mix: null });
+    act(() => h.result.current.retry());
+    await wait(10);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("does not bring back the plan a failed refetch erased", async () => {
+    const client = new QueryClient();
+    const h = setup(BASE, client);
+    await settle();
+    await reply(calls[0], answerOf(1));
+    act(() => void client.invalidateQueries());
+    await wait(10);
+    calls[1].fail();
+    await wait(10);
+    expect(h.result.current).toMatchObject({ plan: null, failure: { kind: "unknown" } });
+    h.rerender({
+      ...BASE,
+      mix: mixOf([
+        [1, 2],
+        [3, 9],
+      ]),
+    });
+    expect(peakOf(h)).toBeNull();
+    await settle();
+    expect(peakOf(h)).toBeNull();
+    await reply(calls[2], answerOf(3));
+    expect(peakOf(h)).toBe(3);
   });
 
   it("does not use an answer from an earlier open dialog", async () => {

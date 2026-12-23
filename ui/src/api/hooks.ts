@@ -816,10 +816,13 @@ export function useRequestMixPreview(
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+    // 컨트롤러는 같은 PC에 있을 수 있다 — 브라우저가 오프라인이라 해도 요청을 멈추지 않는다.
+    networkMode: "always",
   });
   const currentAsked = current !== null && asked?.id === current.id;
 
-  const plan = query.data?.plan;
+  // 실패한 query에 남은 옛 data는 읽지 않는다 — 지운 답이 되살아난다.
+  const plan = query.isError ? undefined : query.data?.plan;
   if (asked !== null && plan !== undefined && held?.plan !== plan) held = { ask: asked, plan };
   // 지금 값의 요청이 실패하면 옛 숫자를 새 값 옆에 남기지 않는다.
   if (currentAsked && query.isError) held = null;
@@ -848,6 +851,9 @@ export function useRequestMixPreview(
     fresh: shown !== null && shown.ask.id === current?.id,
     pending: current !== null && !settled,
     failure,
-    retry: () => void refetch(),
+    // refetch는 enabled를 보지 않으므로 실패가 없을 때는 부르지 않는다.
+    retry: () => {
+      if (failure !== null) void refetch();
+    },
   };
 }

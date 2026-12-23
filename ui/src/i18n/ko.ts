@@ -4743,18 +4743,24 @@ export const ko = {
     noticeStartAdded: "「시나리오 시작」 줄을 목표 0으로 넣었습니다.",
     noticeStartGone: "「시나리오 시작」 줄을 뺐습니다.",
     // 적은 대로 보낼 수 없는 이유
-    reasonPair: (name: string, needs: string, sends: number, least: number) =>
-      `${name}${josa(name, "을/를")} ${sends}번 보낼 때마다 ${needs}${josa(needs, "이/가")} 적어도 ${least}번 나갑니다.`,
-    reasonPairFlow: (flow: string, needs: string, sends: number, least: number) =>
-      `「${flow}」 흐름을 ${sends}번 시작할 때마다 ${needs}${josa(needs, "이/가")} 적어도 ${least}번 나갑니다.`,
-    reasonPairStart: (needs: string, sends: number, least: number) =>
-      `시나리오를 ${sends}번 시작할 때마다 ${needs}${josa(needs, "이/가")} 적어도 ${least}번 나갑니다.`,
-    /** 이름은 셋까지 적고 나머지는 센다. 뒤에 조사를 붙여 쓴다. */
+    // 앞 절(`reasonWhen…`)과 뒤 절(`reasonThen…`)을 빈칸으로 잇는다 — 줄의 종류는 절마다 따로다.
+    reasonWhenRequest: (name: string, sends: number) =>
+      `${name}${josa(name, "을/를")} ${sends}번 보낼 때마다`,
+    reasonWhenFlow: (flow: string, sends: number) => `「${flow}」 흐름을 ${sends}번 시작할 때마다`,
+    reasonWhenStart: (sends: number) => `시나리오를 ${sends}번 시작할 때마다`,
+    reasonThenRequest: (name: string, least: number) =>
+      `${name}${josa(name, "이/가")} 적어도 ${least}번 나갑니다.`,
+    reasonThenFlow: (flow: string, least: number) =>
+      `「${flow}」 흐름이 적어도 ${least}번 시작됩니다.`,
+    reasonThenStart: (least: number) => `시나리오가 적어도 ${least}번 시작됩니다.`,
+    quotedName: (name: string) => `「${name}」`,
+    quotedFlow: (flow: string) => `「${flow}」 흐름`,
+    /** `quotedName`·`quotedFlow`의 글. 셋까지 적고 나머지는 센다. 뒤에 조사를 붙여 쓴다. */
     nameList: (names: string[]) => {
-      const quoted = names.slice(0, 3).map((n) => `「${n}」`);
-      if (names.length > 3) return `${quoted.join(", ")} 외 ${names.length - 3}개`;
-      if (names.length === 2) return `${quoted[0]}${josa(quoted[0], "과/와")} ${quoted[1]}`;
-      return quoted.join(", ");
+      const shown = names.slice(0, 3);
+      if (names.length > 3) return `${shown.join(", ")} 외 ${names.length - 3}개`;
+      if (names.length === 2) return `${shown[0]}${josa(shown[0], "과/와")} ${shown[1]}`;
+      return shown.join(", ");
     },
     /** `short`·`more`는 `nameList`의 글, `moreCount`는 `more`의 이름 수. */
     reasonTied: (short: string, more: string, moreCount: number) =>

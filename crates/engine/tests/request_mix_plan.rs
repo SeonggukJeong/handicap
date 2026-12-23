@@ -542,6 +542,38 @@ fn pair_reasons_are_reduced_sorted_and_capped() {
     );
 }
 
+/// 한쪽 차이가 모두 계산 끝자리 크기여도 그쪽에서 가장 큰 줄 하나는 적는다.
+#[test]
+fn tied_reasons_name_a_row_on_both_sides() {
+    let looped = |name: &str| repeat(1000, vec![http(name)]);
+    // 흐름마다 같은 item 1000번 + 자기 요청 1번. 줄 순서: item, a, b.
+    let own_once = scenario(vec![mix_step(vec![
+        vec![looped("item#0"), http("a#0")],
+        vec![looped("item#1"), http("b#1")],
+    ])]);
+    // 앞 요청 하나 + 흐름마다 자기 요청 1000번. 줄 순서: 앞, b, c.
+    let shared_first = scenario(vec![
+        http("앞"),
+        mix_step(vec![vec![looped("b#0")], vec![looped("c#1")]]),
+    ]);
+    for (s, targets, short_from, more_from) in [
+        (own_once, [10000.0, 2.0, 2.0], &[0][..], &[1, 2][..]),
+        (shared_first, [5.0, 2000.0, 2000.0], &[0][..], &[1, 2][..]),
+    ] {
+        let p = plan(&s, &rate(&s, &[(0, &targets)])).unwrap();
+        let reasons = &p.points[0].problem.as_ref().unwrap().reasons;
+        let [Reason::Tied { short, more }] = reasons.as_slice() else {
+            panic!("{targets:?}: {reasons:?}");
+        };
+        for (side, from) in [(short, short_from), (more, more_from)] {
+            assert!(
+                !side.is_empty() && side.iter().all(|row| from.contains(row)),
+                "{targets:?}: {reasons:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn tied_reasons() {
     let s = first_and_two();

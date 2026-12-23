@@ -216,6 +216,41 @@ describe("reasonLines", () => {
     ]);
   });
 
+  it("calls a needed flow or start row something that is started", () => {
+    const needs = (row: number, needsRow: number, per: [number, number]): MixReason => ({
+      kind: "pair",
+      row,
+      needs: needsRow,
+      per,
+      short: 1,
+    });
+    expect(lines(needs(2, 5, [1, 1]))).toEqual([
+      "상품 목록을 1번 보낼 때마다 「대기열 확인」 흐름이 적어도 1번 시작됩니다.",
+    ]);
+    expect(lines(needs(5, 6, [1, 2]))).toEqual([
+      "「대기열 확인」 흐름을 1번 시작할 때마다 시나리오가 적어도 2번 시작됩니다.",
+    ]);
+    expect(lines(needs(6, 5, [3, 1]))).toEqual([
+      "시나리오를 3번 시작할 때마다 「대기열 확인」 흐름이 적어도 1번 시작됩니다.",
+    ]);
+  });
+
+  it("names a tied flow row as a flow", () => {
+    expect(lines({ kind: "tied", short: [5], more: [2] })).toEqual([
+      "「대기열 확인」 흐름을 적은 만큼 보내려면 「상품 목록」이 적은 것보다 더 나가야 합니다.",
+    ]);
+    expect(lines({ kind: "tied", short: [0], more: [5] })).toEqual([
+      "「구매하기」를 적은 만큼 보내려면 「대기열 확인」 흐름이 적은 것보다 더 나가야 합니다.",
+    ]);
+    expect(lines({ kind: "tied", short: [0], more: [5, 2] })).toEqual([
+      "「구매하기」를 적은 만큼 보내려면 「대기열 확인」 흐름과 「상품 목록」 가운데 하나 이상이 적은 것보다 더 나가야 합니다.",
+    ]);
+  });
+
+  it("writes no line for a point that cannot be made but names no reason", () => {
+    expect(lines()).toEqual([]);
+  });
+
   it("lists three names and counts the rest", () => {
     expect(lines({ kind: "tied", short: [0, 1, 2, 3], more: [4] })).toEqual([
       "「구매하기」, 「배당률 조회」, 「상품 목록」 외 1개를 적은 만큼 보내려면 「상품 상세」가 적은 것보다 더 나가야 합니다.",
