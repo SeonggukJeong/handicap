@@ -16,7 +16,7 @@ import { ScenarioNotesCallout } from "./ScenarioNotesCallout";
 import { ThinkTimeBoard } from "./ThinkTimeBoard";
 import { evaluateTrust, isTrustApplicable } from "../../scenario/trust";
 import { DRAFT_KEY, testRunStateFor } from "../../scenario/trustPrefs";
-import { allSteps, findMix, setupSteps, type Step } from "../../scenario/model";
+import { allSteps, setupSteps, type Step } from "../../scenario/model";
 import { jumpToStep, outlineRow } from "./outlineRow";
 
 const EMPTY_STEPS: Step[] = []; // 셀렉터 안정 참조 — 인라인 `?? []` 금지(getSnapshot 함정)
@@ -142,10 +142,10 @@ export function EditorShell({
     setDetailOpen(false);
   };
 
-  // 창이 열린 동안 흐름을 지우면 창을 연 단추가 없어질 수 있다. 흐름 나누기가 있을 때만 대신할 곳을 준다.
+  // 창이 열린 동안 흐름이나 스텝을 지우면 창을 연 단추·줄이 없어질 수 있다.
   const detailFocusTarget = (opener: HTMLElement | null) => {
-    const { model: now, selectedStepId: at } = useScenarioEditor.getState();
-    if (opener?.isConnected || now === null || findMix(now.steps) === null) return null;
+    if (opener?.isConnected) return null;
+    const at = useScenarioEditor.getState().selectedStepId;
     return (
       (at === null ? null : outlineRow(at)) ??
       document.querySelector<HTMLElement>("[data-add-http]")

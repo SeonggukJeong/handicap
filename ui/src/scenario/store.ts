@@ -163,7 +163,8 @@ export interface ScenarioEditorState {
   addMix(): string | null; // 새 mix id
   addFlow(): number | null; // 새 흐름 번호
   addStepInFlow(flowIndex: number, kind: FlowStepKind): string | null; // 새 스텝 id
-  /** http 스텝을 새 id로 복사해 그것만 든 흐름을 맨 뒤에 만든다. 복사한 스텝의 새 id를 돌려준다. */
+  /** http 스텝을 새 id로, 아직 YAML에 쓰지 않은 초안까지 복사해 그것만 든 흐름을 맨 뒤에 만든다.
+   *  복사한 스텝의 새 id를 돌려준다. */
   addOnlyFlow(stepId: string): string | null;
   /** 한 번의 편집으로 이름을 바꾼다. 규칙에 어긋나는 것은 빼고 나머지만(`settleFlowNames`). */
   renameFlows(wanted: ReadonlyArray<{ index: number; name: string }>): void;
@@ -557,7 +558,10 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     const newId = newStepId();
     const name = onlyFlowName(names, source.name);
     if (!commitEdits(set, get, [{ type: "copyStepToNewFlow", stepId, newId, name }])) return null;
-    set({ flowNotice: { kind: "onlyFlowAdded", name: source.name } });
+    set({
+      flowNotice: { kind: "onlyFlowAdded", name: source.name },
+      ...copyDrafts(get(), stepId, newId),
+    });
     return newId;
   },
   renameFlows(wanted) {
@@ -968,6 +972,27 @@ function pruneBodyDrafts(
       .map((k) => [k, true as const]),
   );
   return { bodyDrafts: out, untouchedBodyDrafts: untouched };
+}
+
+/** `from` 스텝의 초안을 사본 `to`에도 둔다. 사본은 본문 줄이 같아 줄 번호도 그대로 맞고, 값은 새로
+ *  만들어 두 스텝을 따로 고칠 수 있다. */
+function copyDrafts(
+  state: Pick<ScenarioEditorState, "bodyDrafts" | "untouchedBodyDrafts" | "failureFieldDrafts">,
+  from: string,
+  to: string,
+): Pick<ScenarioEditorState, "bodyDrafts" | "untouchedBodyDrafts" | "failureFieldDrafts"> {
+  const prefix = `${from}:`;
+  const withCopies = <T>(m: Record<string, T>): Record<string, T> => {
+    const copies = Object.entries(m)
+      .filter(([k]) => k === from || k.startsWith(prefix))
+      .map(([k, v]) => [to + k.slice(from.length), structuredClone(v)] as const);
+    return copies.length === 0 ? m : { ...m, ...Object.fromEntries(copies) };
+  };
+  return {
+    bodyDrafts: withCopies(state.bodyDrafts),
+    untouchedBodyDrafts: withCopies(state.untouchedBodyDrafts),
+    failureFieldDrafts: withCopies(state.failureFieldDrafts),
+  };
 }
 
 function withoutKey<T>(m: Record<string, T>, key: string): Record<string, T> {

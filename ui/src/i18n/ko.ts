@@ -1068,7 +1068,6 @@ export const ko = {
     variablePartial: "일부 흐름만",
     variablePartialHint: (flows: ReadonlyArray<string>, steps: ReadonlyArray<string>) =>
       `${quotedNames(flows, "·")} 흐름에서만 값이 생깁니다. ${quotedNames(steps, ", ")}에서 쓰고 있습니다.`,
-    flowNames: (names: ReadonlyArray<string>) => quotedNames(names, "·"),
     variableBranch: "분기",
     variableBranchInfoTitle: "분기 변수 — 다운스트림에서 {{분기명.변수}}로 참조됩니다",
     variableBranchShadowTitle: "이름 충돌 — 이름 바꾸기 불가",

@@ -4,7 +4,6 @@ import {
   DragOverlay,
   PointerSensor,
   KeyboardSensor,
-  closestCenter,
   MeasuringStrategy,
   useSensor,
   useSensors,
@@ -14,12 +13,7 @@ import {
   type DragMoveEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import {
-  SortableContext,
-  useSortable,
-  verticalListSortingStrategy,
-  sortableKeyboardCoordinates,
-} from "@dnd-kit/sortable";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useScenarioEditor } from "../../scenario/store";
 import { ko } from "../../i18n/ko";
@@ -782,16 +776,11 @@ export function FlowOutline({
 
   const sensors = useSensors(
     useSensor(PointerSensor),
-    useSensor(
-      KeyboardSensor,
-      mix === null
-        ? { coordinateGetter: sortableKeyboardCoordinates }
-        : {
-            coordinateGetter: siblingCoordinates(steps, setup),
-            // 높은 카드를 넘으면 목록이 길게 스크롤된다 — 부드러운 스크롤이 끝나기 전에 누른 키는 사라진다.
-            scrollBehavior: "auto",
-          },
-    ),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: siblingCoordinates(steps, setup),
+      // 높은 카드나 컨테이너를 넘으면 목록이 길게 스크롤된다 — 부드러운 스크롤이 끝나기 전에 누른 키는 사라진다.
+      scrollBehavior: "auto",
+    }),
   );
 
   // 포인터 = 합법 밴드 전체(경계 넘기, spec R3) / 키보드 = 기존 형제-그룹 제한.
@@ -812,17 +801,12 @@ export function FlowOutline({
         .map((c) => c.id as string)
         .filter((id) => id !== SETUP_DROP_ID);
       if (pointerY == null) {
-        const kb = new Set(keyboardCandidateIds(steps, dragId, allIds, setup));
-        const candidates = args.droppableContainers.filter((c) => kb.has(c.id as string));
+        const siblings = keyboardCandidateIds(steps, dragId, allIds, setup);
         const own = args.droppableRects.get(dragId);
-        if (mix === null || !own)
-          return closestCenter({ ...args, droppableContainers: candidates });
-        const items = candidates.flatMap((c) => {
-          const rect = args.droppableRects.get(c.id);
-          if (!rect) return [];
-          return [
-            { id: c.id as string, top: landingTop(own, rect), height: 0, isContainer: false },
-          ];
+        if (!own) return [];
+        const items = siblings.flatMap((id) => {
+          const rect = args.droppableRects.get(id);
+          return rect ? [{ id, top: landingTop(own, rect), height: 0, isContainer: false }] : [];
         });
         const nearest = nearestByHeader(items, args.collisionRect.top, HEADER_BAND_PX);
         return nearest === null ? [] : [{ id: nearest }];
@@ -858,7 +842,7 @@ export function FlowOutline({
       }
       return [{ id: overId }];
     },
-    [steps, setup, all, mix],
+    [steps, setup, all],
   );
 
   const handleDragStart = (event: DragStartEvent) => {

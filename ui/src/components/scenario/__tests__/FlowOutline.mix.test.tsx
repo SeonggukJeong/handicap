@@ -456,42 +456,52 @@ it("끄는 미리보기는 머리와 흐름 수다", () => {
 // jsdom에는 배치가 없어 줄마다 자리를 정해 주고 실제 포인터 센서로 끈다.
 describe("끌어 놓기", () => {
   const ROW = 40;
-  let layout: Map<string, { top: number; height: number }>;
+  const BAND_LABEL = 16;
+  const EMPTY_ELSE = 50;
+  type Layout = Map<string, { top: number; height: number }>;
+  let layout: Layout;
+  /** 끄는 동안 빈 ELSE마다 놓을 자리가 열려 아래 줄이 밀린 배치. */
+  let elseOpen: Layout;
   /** 키보드로 집은 스텝의 id. 포인터로 끌 때는 빈 글자(미리보기를 재지 않는다). */
   let grabbed = "";
 
   /** 머리·행 = 40px, 카드 머리 두 줄 = 60px, 추가 줄 = 40px. 카드 아래 끝 = 「+ 흐름 추가」. */
-  function measure(steps: ReadonlyArray<Step>) {
-    layout = new Map();
+  function measure(steps: ReadonlyArray<Step>, emptyElse = 0): Layout {
+    const out: Layout = new Map();
     let y = 0;
-    const put = (key: string, height: number) => {
-      layout.set(key, { top: y, height });
-      y += height;
-    };
-    for (const s of steps) {
+    const put = (s: Step) => {
       const top = y;
-      if (s.type !== "mix") {
-        put(s.id, ROW);
-        if (s.type === "loop") {
-          for (const c of s.do) put(c.id, ROW);
-          layout.set(s.id, { top, height: y - top });
+      if (s.type === "mix") {
+        y += 60;
+        s.flows.forEach((f, i) => {
+          const flowTop = y;
+          y += 30;
+          if (!st().foldedFlows.includes(f.name)) {
+            f.steps.forEach(put);
+            y += 40;
+          }
+          out.set(`flow-${i}`, { top: flowTop, height: y - flowTop });
+        });
+        y += 50;
+      } else {
+        y += ROW;
+        if (s.type === "loop") s.do.forEach(put);
+        const bands: Step[][] =
+          s.type === "parallel"
+            ? s.branches.map((b) => b.steps)
+            : s.type === "if"
+              ? [s.then, ...s.elif.map((e) => e.then), ...(s.else.length > 0 ? [s.else] : [])]
+              : [];
+        for (const band of bands) {
+          y += BAND_LABEL;
+          band.forEach(put);
         }
-        continue;
+        if (s.type === "if" && s.else.length === 0) y += emptyElse;
       }
-      y += 60;
-      s.flows.forEach((f, i) => {
-        const folded = st().foldedFlows.includes(f.name);
-        const flowTop = y;
-        y += 30;
-        if (!folded) {
-          for (const c of f.steps) put(c.id, ROW);
-          y += 40;
-        }
-        layout.set(`flow-${i}`, { top: flowTop, height: y - flowTop });
-      });
-      y += 50;
-      layout.set(s.id, { top, height: y - top });
-    }
+      out.set(s.id, { top, height: y - top });
+    };
+    steps.forEach(put);
+    return out;
   }
 
   beforeEach(() => {
@@ -506,12 +516,15 @@ describe("끌어 놓기", () => {
         : this.dataset.flow !== undefined
           ? `flow-${this.dataset.flow}`
           : (this.dataset.stepId ?? child?.dataset.stepId ?? "");
-      let r = layout.get(key) ?? { top: 0, height: 0 };
-      // 끄는 미리보기: 흐름 나누기는 흐름을 그리지 않아 카드보다 훨씬 낮다.
-      if (grabbed !== "" && child?.getAttribute("aria-hidden") === "true" && key === "") {
-        const g = layout.get(grabbed)!;
-        r = { top: g.top, height: grabbed === MIX ? 62 : g.height };
-      }
+      const now = screen.queryAllByText("여기로 드롭").length > 0 ? elseOpen : layout;
+      let r = now.get(key) ?? { top: 0, height: 0 };
+      // 끄는 미리보기: 자리는 dnd-kit이 준 것, 흐름 나누기는 흐름을 그리지 않아 카드보다 훨씬 낮다.
+      const overlay = this.parentElement?.style;
+      if (grabbed !== "" && overlay?.position === "fixed")
+        r = {
+          top: parseFloat(overlay.top),
+          height: grabbed === MIX ? 62 : layout.get(grabbed)!.height,
+        };
       return new DOMRect(0, r.top, r.height === 0 ? 0 : 300, r.height);
     });
   });
@@ -533,7 +546,9 @@ describe("끌어 놓기", () => {
   function start(steps: unknown[], opts: { setup?: unknown[]; folded?: string[] } = {}) {
     load(steps, opts.setup);
     if (opts.folded) st().setFoldedFlows(opts.folded);
-    measure(st().model!.steps);
+    const rows = [...(st().model!.setup?.steps ?? []), ...st().model!.steps];
+    layout = measure(rows);
+    elseOpen = measure(rows, EMPTY_ELSE);
     render(<FlowOutline onActivateStep={() => {}} />);
   }
   async function pick(name: string, y: number) {
@@ -670,45 +685,93 @@ describe("끌어 놓기", () => {
       await new Promise((r) => setTimeout(r, 0));
     });
   };
-  /** 손잡이에서 Space로 집고, 화살표를 누르고, Space로 놓는다. */
-  async function byKeyboard(name: string, ...arrows: Arrow[]) {
+  async function grab(name: string) {
     const handle = button(`"${name}" 스텝 순서 이동 (드래그)`);
     grabbed = handle.closest<HTMLElement>("[data-step-id]")!.dataset.stepId!;
     handle.focus();
     await press(handle, "Space");
+    return handle;
+  }
+  /** 손잡이에서 Space로 집고, 화살표를 누르고, Space로 놓는다. */
+  async function byKeyboard(name: string, ...arrows: Arrow[]) {
+    const handle = await grab(name);
     for (const a of arrows) await press(handle, a);
     await press(handle, "Space");
   }
   const TOP = ["앞1", "앞2", "하는 일", "뒤1", "뒤2"];
 
-  it.each(["앞2", "하는 일", "뒤1", "조회"])(
-    "키보드로 집었다 그대로 놓으면 아무것도 바뀌지 않는다: %s",
-    async (name) => {
-      start(AROUND);
+  const cond = { left: "{{x}}", op: "eq", right: "1" };
+  const loop = (n: number, name: string, ...body: unknown[]) => ({
+    id: id(n),
+    name,
+    type: "loop",
+    repeat: 2,
+    do: body,
+  });
+  const when = (n: number, name: string, then: unknown[], rest: object = {}) => ({
+    id: id(n),
+    name,
+    type: "if",
+    cond,
+    then,
+    ...rest,
+  });
+  const parallel = (n: number, name: string, ...lanes: unknown[][]) => ({
+    id: id(n),
+    name,
+    type: "parallel",
+    branches: lanes.map((steps, i) => ({ name: `b${i}`, steps })),
+  });
+  const [A, B, C, D] = ["a", "b", "c", "d"].map((name, i) => http(10 + i, name));
+
+  /** 앞1 · 앞2 · 이 컨테이너 · 뒤1 · 뒤2. 접을 수 있는 것은 흐름뿐이다. */
+  const MIDDLES: Array<[string, unknown, string[]?]> = [
+    ["흐름 나누기", AROUND[2]],
+    ["모두 접은 흐름 나누기", AROUND[2], ["목록 보기", "구매"]],
+    ["반복", loop(20, "하는 일", A, B)],
+    ["조건", when(20, "하는 일", [A, B], { elif: [{ cond, then: [C] }], else: [D] })],
+    ["ELSE가 빈 조건", when(20, "하는 일", [A, B])],
+    ["동시 실행", parallel(20, "하는 일", [A, B], [C])],
+  ];
+
+  describe.each(MIDDLES)("%s 앞뒤에서 키보드로 옮기기", (_kind, middle, folded) => {
+    const begin = () => start([AROUND[0], AROUND[1], middle, AROUND[3], AROUND[4]], { folded });
+    const inner = () => st().model!.steps.find((s) => s.name === "하는 일");
+
+    it.each(TOP)("집었다 그대로 놓으면 아무것도 바뀌지 않는다: %s", async (name) => {
+      begin();
       const before = st().yamlText;
       await byKeyboard(name);
       expect(st().yamlText).toBe(before);
-    },
-  );
+    });
 
-  it.each<[string, Arrow[], string[]]>([
-    ["하는 일", ["ArrowDown"], ["앞1", "앞2", "뒤1", "하는 일", "뒤2"]],
-    ["하는 일", ["ArrowDown", "ArrowDown"], ["앞1", "앞2", "뒤1", "뒤2", "하는 일"]],
-    ["하는 일", ["ArrowUp"], ["앞1", "하는 일", "앞2", "뒤1", "뒤2"]],
-    ["하는 일", ["ArrowUp", "ArrowUp"], ["하는 일", "앞1", "앞2", "뒤1", "뒤2"]],
-    ["하는 일", ["ArrowUp", "ArrowDown"], TOP],
-    ["앞2", ["ArrowDown"], ["앞1", "하는 일", "앞2", "뒤1", "뒤2"]],
-    ["앞2", ["ArrowDown", "ArrowDown"], ["앞1", "하는 일", "뒤1", "앞2", "뒤2"]],
-    ["앞2", ["ArrowDown", "ArrowUp"], TOP],
-    ["뒤1", ["ArrowUp"], ["앞1", "앞2", "뒤1", "하는 일", "뒤2"]],
-    ["뒤1", ["ArrowUp", "ArrowUp"], ["앞1", "뒤1", "앞2", "하는 일", "뒤2"]],
-    ["뒤2", ["ArrowDown"], TOP],
-    ["앞1", ["ArrowUp"], TOP],
-  ])("화살표 한 번에 형제 한 칸씩 옮긴다: %s %j", async (name, arrows, expected) => {
+    it.each<[string, Arrow[], string[]]>([
+      ["하는 일", ["ArrowDown"], ["앞1", "앞2", "뒤1", "하는 일", "뒤2"]],
+      ["하는 일", ["ArrowDown", "ArrowDown"], ["앞1", "앞2", "뒤1", "뒤2", "하는 일"]],
+      ["하는 일", ["ArrowUp"], ["앞1", "하는 일", "앞2", "뒤1", "뒤2"]],
+      ["하는 일", ["ArrowUp", "ArrowUp"], ["하는 일", "앞1", "앞2", "뒤1", "뒤2"]],
+      ["하는 일", ["ArrowUp", "ArrowDown"], TOP],
+      ["앞2", ["ArrowDown"], ["앞1", "하는 일", "앞2", "뒤1", "뒤2"]],
+      ["앞2", ["ArrowDown", "ArrowDown"], ["앞1", "하는 일", "뒤1", "앞2", "뒤2"]],
+      ["앞2", ["ArrowDown", "ArrowUp"], TOP],
+      ["뒤1", ["ArrowUp"], ["앞1", "앞2", "뒤1", "하는 일", "뒤2"]],
+      ["뒤1", ["ArrowUp", "ArrowUp"], ["앞1", "뒤1", "앞2", "하는 일", "뒤2"]],
+      ["뒤2", ["ArrowDown"], TOP],
+      ["앞1", ["ArrowUp"], TOP],
+    ])("화살표 한 번에 형제 한 칸씩 옮긴다: %s %j", async (name, arrows, expected) => {
+      begin();
+      const before = inner();
+      await byKeyboard(name, ...arrows);
+      expect(top()).toEqual(expected);
+      expect(inner()).toEqual(before);
+    });
+  });
+
+  it("흐름 안 스텝도 집었다 그대로 놓으면 바뀌지 않는다", async () => {
     start(AROUND);
-    await byKeyboard(name, ...arrows);
-    expect(top()).toEqual(expected);
-    expect(inFlows()).toEqual([["목록"], ["조회", "사기"]]);
+    const before = st().yamlText;
+    await byKeyboard("조회");
+    expect(st().yamlText).toBe(before);
   });
 
   it("흐름 안 스텝은 화살표로 자기 흐름 안에서만 움직인다", async () => {
@@ -720,16 +783,97 @@ describe("끌어 놓기", () => {
     expect(top()).toEqual(TOP);
   });
 
-  it("흐름 나누기가 없으면 화살표는 전처럼 펼친 반복의 안쪽 줄에서도 선다", async () => {
-    const LOOP = {
-      id: id(3),
-      name: "반복",
-      type: "loop",
-      repeat: 2,
-      do: [http(4, "a"), http(5, "b")],
+  describe("컨테이너 안과 준비 구획의 스텝은 자기 자리 안에서만 한 칸씩 움직인다", () => {
+    const ONE = http(1, "앞1");
+    /** 스텝이 든 목록의 이름들(준비 구획 포함). */
+    const siblings = (name: string) => {
+      const found: string[][] = [];
+      const visit = (list: ReadonlyArray<Step>) => {
+        const names = list.map((s) => s.name);
+        if (names.includes(name)) found.push(names);
+        for (const s of list) {
+          if (s.type === "loop") visit(s.do);
+          if (s.type === "if") [s.then, ...s.elif.map((e) => e.then), s.else].forEach(visit);
+          if (s.type === "parallel") s.branches.forEach((b) => visit(b.steps));
+        }
+      };
+      visit(st().model!.setup?.steps ?? []);
+      visit(st().model!.steps);
+      expect(found).toHaveLength(1);
+      return found[0];
     };
-    start([http(1, "앞1"), http(2, "앞2"), LOOP, http(6, "뒤1")]);
-    await byKeyboard("앞2", "ArrowDown", "ArrowDown");
-    expect(top()).toEqual(["앞1", "반복", "앞2", "뒤1"]);
+    const abc = [A, B, C];
+    const tall = when(30, "b", [http(31, "안1"), http(32, "안2")]);
+    const PLACES: Array<[string, unknown[], unknown[]?]> = [
+      ["반복", [ONE, loop(20, "묶음", ...abc), D]],
+      ["반복 안에 조건", [ONE, loop(20, "묶음", A, tall, C), D]],
+      ["조건의 THEN", [ONE, when(20, "묶음", abc, { else: [D] })]],
+      ["조건의 ELIF", [ONE, when(20, "묶음", [D], { elif: [{ cond, then: abc }] })]],
+      ["조건의 ELSE", [ONE, when(20, "묶음", [D], { else: abc })]],
+      ["조건 안에 반복", [when(20, "묶음", [A, loop(30, "b", http(31, "안1")), C]), D]],
+      ["동시 실행의 분기", [ONE, parallel(20, "묶음", [D], abc)]],
+      ["준비 구획", [ONE, loop(20, "묶음", D)], abc],
+    ];
+
+    it.each(
+      PLACES.flatMap(([place, steps, setup]) =>
+        (
+          [
+            ["a", [], "abc"],
+            ["b", [], "abc"],
+            ["c", [], "abc"],
+            ["a", ["ArrowDown"], "bac"],
+            ["a", ["ArrowDown", "ArrowDown"], "bca"],
+            ["a", ["ArrowDown", "ArrowDown", "ArrowDown"], "bca"],
+            ["b", ["ArrowDown"], "acb"],
+            ["b", ["ArrowUp"], "bac"],
+            ["b", ["ArrowDown", "ArrowUp"], "abc"],
+            ["c", ["ArrowUp"], "acb"],
+            ["c", ["ArrowUp", "ArrowUp", "ArrowUp"], "cab"],
+          ] as Array<[string, Arrow[], string]>
+        ).map(([name, arrows, want]) => ({ place, steps, setup, name, arrows, want })),
+      ),
+    )("$place: $name $arrows", async ({ steps, setup, name, arrows, want }) => {
+      start(steps, { setup });
+      const [before, tops] = [st().yamlText, top()];
+      await byKeyboard(name, ...arrows);
+      expect(siblings(name).join("")).toBe(want);
+      expect(top()).toEqual(tops);
+      if (want === "abc") expect(st().yamlText).toBe(before);
+    });
+  });
+
+  // 요청을 집으면 위쪽 조건마다 빈 ELSE 자리가 열려 집은 줄까지 아래로 밀린다.
+  it.each<[string, Arrow[], string[]]>([
+    ["뒤2", [], ["조건1", "조건2", "조건3", "뒤1", "뒤2"]],
+    ["뒤2", ["ArrowUp"], ["조건1", "조건2", "조건3", "뒤2", "뒤1"]],
+    ["뒤1", ["ArrowUp"], ["조건1", "조건2", "뒤1", "조건3", "뒤2"]],
+    ["뒤1", ["ArrowDown"], ["조건1", "조건2", "조건3", "뒤2", "뒤1"]],
+  ])("ELSE가 빈 조건이 여럿 위에 있어도 정확하다: %s %j", async (name, arrows, expected) => {
+    start([
+      when(20, "조건1", [A]),
+      when(21, "조건2", [B]),
+      when(22, "조건3", [C]),
+      http(1, "뒤1"),
+      http(2, "뒤2"),
+    ]);
+    const handle = await grab(name);
+    expect(screen.getAllByText("여기로 드롭")).toHaveLength(3);
+    for (const a of arrows) await press(handle, a);
+    await press(handle, "Space");
+    expect(top()).toEqual(expected);
+  });
+
+  it("화면 밖 형제로 가는 스크롤은 바로 끝난다", async () => {
+    start([http(1, "앞1"), loop(20, "묶음", A, B), http(2, "뒤1")]);
+    const list = screen.getByTestId("outline-blank");
+    list.style.overflowY = "auto";
+    Object.defineProperties(list, { scrollHeight: { value: 1000 }, clientHeight: { value: 100 } });
+    const scrollTo = vi.fn();
+    list.scrollTo = scrollTo;
+    const handle = await grab("앞1");
+    await press(handle, "ArrowDown");
+    expect(scrollTo.mock.calls).toEqual([[{ top: 120, behavior: "auto" }]]);
+    await press(handle, "Escape");
   });
 });

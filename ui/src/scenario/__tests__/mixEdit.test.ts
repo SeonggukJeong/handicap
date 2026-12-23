@@ -1,6 +1,15 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { ko } from "../../i18n/ko";
 import { isUntouchedRequest } from "../flows";
-import { findMix, findStepById, type HttpStep, type MixStep, type Step } from "../model";
+import {
+  findMix,
+  findStepById,
+  type BodyLine,
+  type HttpStep,
+  type MixStep,
+  type Step,
+} from "../model";
+import { saveBlockedText } from "../saveBlocked";
 import { useScenarioEditor } from "../store";
 import { parseScenarioDoc, serializeDoc } from "../yamlDoc";
 
@@ -238,6 +247,78 @@ describe("흐름 만들기", () => {
     expect(st().addOnlyFlow("nope")).toBeNull();
     expect(st().yamlText).toBe(before);
     expect(st().flowNotice).toBeNull();
+  });
+
+  // 경로가 비어 있어 아직 YAML에 쓰이지 않은 줄.
+  const badLine = (): BodyLine => ({ kind: "body", path: "", op: "one_of", value: ["a", "b"] });
+
+  it("only_flow_takes_the_body_drafts_along", () => {
+    load();
+    const [first, second] = [badLine(), { ...badLine(), op: "exists" as const, value: undefined }];
+    st().setBodyDraft(BUY, 0, first);
+    st().setBodyDraft(BUY, 1, second);
+    st().setBodyDraft(ODDS, 0, badLine());
+    const made = st().addOnlyFlow(BUY)!;
+    expect(st().bodyDrafts).toEqual({
+      [`${BUY}:0`]: first,
+      [`${BUY}:1`]: second,
+      [`${ODDS}:0`]: badLine(),
+      [`${made}:0`]: first,
+      [`${made}:1`]: second,
+    });
+    expect(st().bodyDraftIssueStepIds()).toEqual([BUY, ODDS, made]);
+    expect(saveBlockedText(st())).toBe(
+      ko.editor.bodyDraftBlocked(["구매하기", "배당률", "구매하기"]),
+    );
+
+    const [from, to] = [st().bodyDrafts[`${BUY}:0`], st().bodyDrafts[`${made}:0`]];
+    expect(to).not.toBe(from);
+    expect(to.value).not.toBe(from.value);
+    st().setBodyDraft(made, 0, null);
+    expect(st().bodyDrafts[`${BUY}:0`]).toEqual(first);
+    st().setBodyDraft(BUY, 1, null);
+    expect(st().bodyDrafts[`${made}:1`]).toEqual(second);
+  });
+
+  it("only_flow_keeps_an_untouched_body_draft_untouched", () => {
+    load();
+    st().setBodyDraft(BUY, 0, badLine(), false);
+    const made = st().addOnlyFlow(BUY)!;
+    expect(st().bodyDrafts[`${made}:0`]).toEqual(badLine());
+    expect(st().isBodyDraftTouched(made, 0)).toBe(false);
+    expect(st().bodyDraftIssueStepIds()).toEqual([]);
+    st().setBodyDraft(made, 0, badLine());
+    expect(st().isBodyDraftTouched(made, 0)).toBe(true);
+    expect(st().isBodyDraftTouched(BUY, 0)).toBe(false);
+  });
+
+  it.each([
+    ["잘못된 경로", { code: "$[", message: "" }],
+    ["코드가 빈 메시지", { code: "", message: "$.m" }],
+  ])("only_flow_takes_the_failure_field_draft_along: %s", (_label, draft) => {
+    load();
+    st().editFailureFields(BUY, draft);
+    const made = st().addOnlyFlow(BUY)!;
+    expect(st().failureFieldDrafts).toEqual({ [BUY]: draft, [made]: draft });
+    expect(st().failureFieldDrafts[made]).not.toBe(st().failureFieldDrafts[BUY]);
+    expect(st().failureFieldDraftIssueStepIds()).toEqual(draft.code === "" ? [] : [BUY, made]);
+    st().clearFailureFields(made);
+    expect(st().failureFieldDrafts).toEqual({ [BUY]: draft });
+  });
+
+  it("a_refused_only_flow_leaves_no_drafts", () => {
+    load();
+    st().setBodyDraft(BUY, 0, badLine());
+    st().setBodyDraft(BUY, 1, badLine(), false);
+    st().editFailureFields(BUY, { code: "$[", message: "" });
+    st().setPendingYamlText("version: [");
+    st().commitPendingYaml();
+    const { bodyDrafts, untouchedBodyDrafts, failureFieldDrafts } = st();
+    expect(Object.keys(bodyDrafts)).toHaveLength(2);
+    expect(st().addOnlyFlow(BUY)).toBeNull();
+    expect(st().bodyDrafts).toBe(bodyDrafts);
+    expect(st().untouchedBodyDrafts).toBe(untouchedBodyDrafts);
+    expect(st().failureFieldDrafts).toBe(failureFieldDrafts);
   });
 });
 

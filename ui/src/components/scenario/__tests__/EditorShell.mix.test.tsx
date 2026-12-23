@@ -124,15 +124,47 @@ describe("흐름 이름 칸으로 초점 옮기기", () => {
     expect(document.activeElement).toHaveAttribute("data-add-http");
   });
 
-  it("흐름 나누기가 없으면 연 줄이 사라져도 초점을 옮기지 않는다", async () => {
-    const user = userEvent.setup();
-    const plain = stringify({ version: 1, name: "t", steps: [http(1, "하나"), http(2, "둘")] });
-    render(<EditorShell initialYaml={plain} />);
-    await user.click(button(ko.editor.wideToggleAria));
-    await user.click(screen.getByRole("option", { name: "스텝: 둘" }));
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "삭제" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(document.body).toHaveFocus();
+  describe("흐름 나누기가 없는 시나리오", () => {
+    const PLAIN = stringify({ version: 1, name: "t", steps: [http(1, "하나"), http(2, "둘")] });
+    const line = (name: string) => screen.getByRole("option", { name: `스텝: ${name}` });
+    const inDialog = (name: string) =>
+      within(screen.getByRole("dialog")).getByRole("button", { name });
+    const TOGGLES = [ko.editor.wideToggleAria, ko.editor.varsWideToggleAria];
+
+    it.each(TOGGLES)("%s: 연 스텝을 지우면 + HTTP 스텝으로 초점이 간다", async (toggle) => {
+      const user = userEvent.setup();
+      render(<EditorShell initialYaml={PLAIN} />);
+      await user.click(button(toggle));
+      await user.click(line("둘"));
+      await user.click(inDialog("삭제"));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(document.activeElement).toHaveAttribute("data-add-http");
+    });
+
+    it.each(TOGGLES)(
+      "%s: 준비 구간으로 옮겨 연 줄이 바뀌어도 고른 스텝의 줄로 초점이 간다",
+      async (toggle) => {
+        const user = userEvent.setup();
+        render(<EditorShell initialYaml={PLAIN} />);
+        await user.click(button(toggle));
+        const opener = line("둘");
+        await user.click(opener);
+        await user.click(inDialog(ko.editor.moveToSetup));
+        expect(opener).not.toBeInTheDocument();
+        await user.keyboard("{Escape}");
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(line("둘")).toHaveFocus();
+      },
+    );
+
+    it("연 줄이 그대로면 그 줄로 돌아온다", async () => {
+      const user = userEvent.setup();
+      render(<EditorShell initialYaml={PLAIN} />);
+      await user.click(button(ko.editor.wideToggleAria));
+      await user.click(line("하나"));
+      await user.keyboard("{Escape}");
+      expect(line("하나")).toHaveFocus();
+    });
   });
 
   it("칸을 찾지 못해도 신호는 지운다", () => {
