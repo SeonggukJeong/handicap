@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { stringify } from "yaml";
@@ -91,6 +91,20 @@ const nameValues = () =>
     .getAllByRole("textbox", { name: /번째 흐름 이름$/ })
     .map((e) => (e as HTMLInputElement).value);
 const tokens = (el: Element) => el.className.split(/\s+/);
+
+const MODES: [string, string | null][] = [
+  ["기본", null],
+  ["넓게 보기", ko.editor.wideToggleAria],
+  ["변수 넓게", ko.editor.varsWideToggleAria],
+];
+/** 에디터 전체를 그 보기로 열고 스텝을 고른다. */
+async function start(steps: unknown[], toggle: string | null, row: string, extra: object = {}) {
+  const user = userEvent.setup();
+  render(<EditorShell initialYaml={yamlOf(steps, extra)} />);
+  if (toggle !== null) await user.click(button(toggle));
+  await user.click(screen.getByRole("option", { name: `스텝: ${row}` }));
+  return user;
+}
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -191,6 +205,143 @@ describe("흐름 고치기", () => {
     fireEvent.blur(nameField(3));
     expect(nameField(3)).toHaveValue("구매까지");
     expect(st().yamlText).toBe(before);
+  });
+
+  describe("남겨 둔 이름", () => {
+    const AB = [mix(flow("A", http(2, "a")), flow("B", http(3, "b")))];
+    /** 칸에 적고 칸을 떠난다. */
+    async function leave(user: ReturnType<typeof userEvent.setup>, n: number, value: string) {
+      await user.clear(nameField(n));
+      await user.type(nameField(n), value);
+      await user.click(screen.getByRole("heading", { name: "흐름 나누기" }));
+    }
+    /** 저장된 이름이 이것이고, 칸도 같은 이름을 오류 없이 보인다. */
+    const expectSaved = (...want: string[]) => {
+      expect(flowNames()).toEqual(want);
+      expect(nameValues()).toEqual(want);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      want.forEach((_, i) => expect(nameField(i + 1)).toBeValid());
+    };
+
+    it("겹치던 흐름의 이름이 바뀌면 들어간다", async () => {
+      const user = userEvent.setup();
+      open(AB, 90);
+      await leave(user, 1, "B");
+      expect(flowNames()).toEqual(["A", "B"]);
+      expect(nameField(1)).toBeInvalid();
+      await leave(user, 2, "C");
+      expectSaved("B", "C");
+    });
+
+    it.each([
+      ["아래", [flow("A", http(2, "a")), flow("B", http(3, "b"))], 1],
+      ["위", [flow("B", http(3, "b")), flow("A", http(2, "a"))], 2],
+    ])("겹치던 %s 흐름을 지우면 들어간다", async (_where, two, row) => {
+      const user = userEvent.setup();
+      open([mix(...two)], 90);
+      await leave(user, row, "B");
+      await user.click(button("B 지우기"));
+      await user.click(
+        within(screen.getByRole("dialog")).getByRole("button", { name: "흐름 지우기" }),
+      );
+      expectSaved("B");
+      expect(names(flows()[0].steps)).toEqual(["a"]);
+    });
+
+    it.each([
+      [1, "B", 2, "A"],
+      [2, "A", 1, "B"],
+    ])("두 이름을 맞바꾼다: %i번째 먼저", async (first, a, second, b) => {
+      const user = userEvent.setup();
+      open(AB, 90);
+      await leave(user, first, a);
+      await leave(user, second, b);
+      expectSaved("B", "A");
+      expect(names(flows()[0].steps)).toEqual(["a"]);
+    });
+
+    it("둘이 같은 이름을 기다리면 하나만 들어가고 다른 하나는 오류를 보인다", async () => {
+      const user = userEvent.setup();
+      open([mix(...["A", "B", "C"].map((n, i) => flow(n, http(2 + i, n.toLowerCase()))))], 90);
+      await leave(user, 1, "C");
+      await leave(user, 2, "C");
+      await leave(user, 3, "D");
+      expect(flowNames()).toEqual(["C", "B", "D"]);
+      expect(nameValues()).toEqual(["C", "C", "D"]);
+      expect(nameField(2)).toHaveAccessibleDescription(
+        "1번째 흐름과 이름이 같습니다 — 지금 이름은 「B」 그대로입니다",
+      );
+      expect(nameField(1)).toBeValid();
+    });
+
+    it("YAML 창에서 겹치던 이름을 바꿔도 들어가고, 자기 이름을 바꾸면 초안을 버린다", async () => {
+      const user = userEvent.setup();
+      const rename = (from: string, to: string) =>
+        act(() => {
+          st().setPendingYamlText(st().yamlText.replace(`name: ${from}\n`, `name: ${to}\n`));
+          st().commitPendingYaml();
+        });
+      const { unmount } = open(AB, 90);
+      await leave(user, 1, "B");
+      rename("B", "C");
+      expectSaved("B", "C");
+      unmount();
+      open(AB, 90);
+      await leave(user, 1, "B");
+      rename("A", "Q");
+      expectSaved("Q", "B");
+      rename("Q", "A");
+      expectSaved("A", "B");
+    });
+
+    it("옛 이름을 다시 적으면 바뀌는 것이 없다", async () => {
+      const user = userEvent.setup();
+      open(AB, 90);
+      const before = st().yamlText;
+      await leave(user, 1, "B");
+      await leave(user, 1, "A");
+      expectSaved("A", "B");
+      expect(st().yamlText).toBe(before);
+    });
+
+    it("적고 있는 칸은 겹치던 이름이 없어져도 저장하지 않는다", async () => {
+      const user = userEvent.setup();
+      open(AB, 90);
+      await user.clear(nameField(1));
+      await user.type(nameField(1), "B");
+      act(() => st().renameFlows([{ index: 1, name: "C" }]));
+      expect(flowNames()).toEqual(["A", "C"]);
+      await user.type(nameField(1), "2");
+      await user.tab();
+      expectSaved("B2", "C");
+    });
+
+    it("문서가 받지 않는 이름이면 지금 이름으로 돌아온다", async () => {
+      const user = userEvent.setup();
+      st().loadFromString(
+        yamlOf(AB).replace("name: A\n", "name: &n A\n").replace("name: a\n", "name: *n\n"),
+      );
+      expect(st().yamlError).toBeNull();
+      st().select(MIX);
+      render(<Inspector />);
+      await leave(user, 1, "X");
+      expectSaved("A", "B");
+    });
+
+    it("적지 않고 칸을 떠나면 손으로 쓴 빈칸도 그대로다", async () => {
+      const user = userEvent.setup();
+      open([mix(flow("A ", http(2, "a")), flow("B", http(3, "b")))], 90);
+      const before = st().yamlText;
+      expect(flowNames()).toEqual(["A ", "B"]);
+      await user.click(nameField(1));
+      await user.tab();
+      expect(st().yamlText).toBe(before);
+      await user.type(nameField(1), "x{Backspace}");
+      await user.tab();
+      expect(st().yamlText).toBe(before);
+      await leave(user, 2, "C");
+      expect(flowNames()).toEqual(["A ", "C"]);
+    });
   });
 
   it("이름을 고치고 바로 같은 줄 단추를 눌러도 그 클릭이 먹는다", async () => {
@@ -334,7 +485,7 @@ describe("지우기", () => {
     await user.click(button("삭제"));
     expect(dialog("스텝과 흐름 지우기")).toBeInTheDocument();
     expect(dialogTexts()).toEqual([
-      "「하나」은(는) 「구매」 흐름에 하나뿐인 스텝입니다. 지우면 흐름도 함께 지워집니다.",
+      "「하나」는 「구매」 흐름에 하나뿐인 스텝입니다. 지우면 흐름도 함께 지워집니다.",
     ]);
     await user.click(inDialog("취소"));
     expect(flowNames()).toEqual(["목록", "구매"]);
@@ -344,6 +495,15 @@ describe("지우기", () => {
     noDialog();
     expect(flowNames()).toEqual(["목록"]);
     expect(st().selectedStepId).toBeNull();
+  });
+
+  it("이름이 받침으로 끝나면 「은」으로 묻는다", async () => {
+    const user = userEvent.setup();
+    open([mix(flow("목록", http(2, "a")), flow("구매", http(3, "배당률")))], 3);
+    await user.click(button("삭제"));
+    expect(dialogTexts()[0]).toBe(
+      "「배당률」은 「구매」 흐름에 하나뿐인 스텝입니다. 지우면 흐름도 함께 지워집니다.",
+    );
   });
 
   it("손대지 않은 요청 하나뿐이면 묻지 않고, 초안이 있으면 묻는다", async () => {
@@ -417,11 +577,6 @@ describe("지우기", () => {
   });
 
   describe("focus_after_delete", () => {
-    const MODES: [string, string | null][] = [
-      ["기본", null],
-      ["넓게 보기", ko.editor.wideToggleAria],
-      ["변수 넓게", ko.editor.varsWideToggleAria],
-    ];
     const LONE = [
       http(1, "앞"),
       mix(flow("목록", http(2, "a")), flow("구매", http(3, "구매하기"))),
@@ -430,13 +585,6 @@ describe("지우기", () => {
     const confirm = (name: string) =>
       within(screen.getAllByRole("dialog").at(-1)!).getByText(name, { selector: "button" });
 
-    async function start(steps: unknown[], toggle: string | null, row: string) {
-      const user = userEvent.setup();
-      render(<EditorShell initialYaml={yamlOf(steps)} />);
-      if (toggle !== null) await user.click(button(toggle));
-      await user.click(screen.getByRole("option", { name: `스텝: ${row}` }));
-      return user;
-    }
     const expectAddHttpFocused = () => {
       expect(document.activeElement).toHaveAttribute("data-add-http");
       expect(document.activeElement).toHaveTextContent("+ HTTP 스텝");
@@ -579,6 +727,50 @@ describe("실행하는 곳", () => {
     expect(st().flowNotice).toEqual({ kind: "flowGone", name: "경주 목록 보기" });
   });
 
+  describe("누른 칸·단추가 사라지면 스텝 이름 칸에 초점", () => {
+    const expectNameFocused = (name: string, toggle: string | null) => {
+      const field = document.activeElement as HTMLInputElement;
+      expect(field).toHaveAccessibleName("이름");
+      expect(field).toHaveValue(name);
+      expect(screen.getByRole("complementary", { name: ko.editor.inspectorAria })).toContainElement(
+        field,
+      );
+      if (toggle !== null) expect(screen.getByRole("dialog")).toContainElement(field);
+    };
+
+    it.each(MODES)("%s: 마지막 흐름을 밖으로 옮길 때", async (_mode, toggle) => {
+      const user = await start([mix(flow("A", http(2, "하나")))], toggle, "하나");
+      await user.selectOptions(place(), "모든 흐름 (흐름 나누기 밖)");
+      expect(top()).toEqual(["하나"]);
+      noStrip();
+      expectNameFocused("하나", toggle);
+    });
+
+    it.each(MODES)("%s: 준비 스텝으로, 다시 본 스텝으로", async (_mode, toggle) => {
+      const user = await start(RACE, toggle, "구매하기");
+      for (const name of [ko.editor.moveToSetup, ko.editor.moveToMain]) {
+        await user.click(button(name));
+        expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+        expectNameFocused("구매하기", toggle);
+      }
+    });
+
+    it("흐름 나누기가 없는 시나리오에서도 같다", async () => {
+      const user = await start([http(1, "a"), http(2, "b")], null, "b");
+      for (const name of [ko.editor.moveToSetup, ko.editor.moveToMain]) {
+        await user.click(button(name));
+        expectNameFocused("b", null);
+      }
+    });
+
+    it("띠가 남으면 초점도 고르기 칸에 남는다", async () => {
+      const user = await start(RACE, null, "경주 목록");
+      await user.selectOptions(place(), "모든 흐름 (흐름 나누기 밖)");
+      expect(flowNames()).toHaveLength(2);
+      expect(place()).toHaveFocus();
+    });
+  });
+
   it("이 요청만 보내는 흐름을 만들면 새 스텝이 골라진다", async () => {
     const user = userEvent.setup();
     open(RACE, 5);
@@ -614,6 +806,56 @@ describe("실행하는 곳", () => {
     render(<Inspector />);
     expect(place()).toBeDisabled();
     expect(button(ONLY)).toBeDisabled();
+  });
+
+  it("YAML이 깨져 있으면 흐름 안 스텝의 구조 단추가 꺼지고 이유가 보인다", () => {
+    const THEN = ko.editor.condThen;
+    const kinds = (at: number) => [
+      http(at, "요청"),
+      http(at + 1, "요청 2"),
+      loop(at + 2, "반복", http(at + 20, "a")),
+      iff(at + 3, "조건", [http(at + 30, "b")], {
+        elif: [{ cond: cond(), then: [http(at + 31, "c")] }],
+      }),
+      par(at + 4, "동시", [http(at + 40, "d")], [http(at + 41, "e")]),
+    ];
+    const extra: [number, string[]][] = [
+      [1, [ko.editor.moveToSetup]],
+      [2, [ko.editor.addStepToLoopBody, ko.editor.addIfToLoopBody]],
+      [
+        3,
+        [
+          ko.editor.addStepToLabel(THEN),
+          ko.editor.addLoopToLabel(THEN),
+          ko.editor.addStepToLabel(ko.editor.elifLabel(1)),
+          ko.editor.addStepToLabel(ko.editor.condElse),
+          ko.editor.removeElif(1),
+          ko.editor.addElif,
+        ],
+      ],
+      [4, [ko.editor.addStepToLabel("분기 0"), ko.editor.removeBranch(0), ko.editor.addBranch]],
+    ];
+    const WHY = "YAML 오류를 고칠 때까지 바꿀 수 없습니다";
+    for (const [n, more] of extra)
+      for (const base of [100, 200]) {
+        load([...kinds(200), mix(flow("A", ...kinds(100)))]);
+        st().select(id(base + n));
+        breakYaml();
+        const { unmount } = render(<Inspector />);
+        for (const name of ["↑", "↓", "삭제", ...more]) {
+          const label = `${base + n} ${name}`;
+          const el = button(name);
+          if (base === 100) {
+            expect(el, label).toBeDisabled();
+            expect(el, label).toHaveAttribute("title", WHY);
+          } else {
+            expect(el.title, label).not.toBe(WHY);
+            // 준비로 옮기는 단추는 흐름 밖에서도 원래 꺼진다.
+            expect((el as HTMLButtonElement).disabled, label).toBe(name === ko.editor.moveToSetup);
+          }
+        }
+        unmount();
+      }
   });
 
   it("흐름 안 스텝의 단추가 켜져 있다", async () => {

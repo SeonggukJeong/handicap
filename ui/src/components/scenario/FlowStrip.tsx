@@ -15,6 +15,7 @@ export function FlowStrip({ step }: { step: Step }) {
   const reparentStep = useScenarioEditor((s) => s.reparentStep);
   const addOnlyFlow = useScenarioEditor((s) => s.addOnlyFlow);
   const select = useScenarioEditor((s) => s.select);
+  const requestFlowFocus = useScenarioEditor((s) => s.requestFlowFocus);
   const selectId = useId();
   const partial = useMemo(() => (model ? partialFlowVars(model) : []), [model]);
 
@@ -32,6 +33,9 @@ export function FlowStrip({ step }: { step: Step }) {
   const moveTo = (value: string) => {
     if (value === "top") {
       reparentStep(step.id, { parentId: null, band: "top", index: model.steps.indexOf(mix) + 1 });
+      const after = useScenarioEditor.getState().model;
+      // 마지막 흐름이 없어지면 이 띠도 사라진다.
+      if (after !== null && findMix(after.steps) === null) requestFlowFocus({ kind: "stepName" });
       return;
     }
     const i = Number(value);

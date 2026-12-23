@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ko } from "../../i18n/ko";
 import { flowNameIssue, type FlowNameIssue } from "../../scenario/flows";
 import { findMix, MAX_FLOWS, type MixStep } from "../../scenario/model";
@@ -33,6 +33,7 @@ export function MixInspector({
   const locked = useScenarioEditor((s) => s.yamlError !== null);
   const addFlow = useScenarioEditor((s) => s.addFlow);
   const requestFlowFocus = useScenarioEditor((s) => s.requestFlowFocus);
+  const drafts = useNameDrafts(step.flows, locked);
   const full = step.flows.length >= MAX_FLOWS;
   return (
     <aside
@@ -57,7 +58,14 @@ export function MixInspector({
         </div>
         {step.flows.map((_, i) => (
           // 번호로 묶는다 — 이름으로 묶으면 이름을 고친 뒤 누른 단추가 새로 그려져 클릭이 사라진다.
-          <FlowRow key={i} flows={step.flows} index={i} locked={locked} onDelete={onDelete} />
+          <FlowRow
+            key={i}
+            flows={step.flows}
+            index={i}
+            locked={locked}
+            drafts={drafts}
+            onDelete={onDelete}
+          />
         ))}
         <button
           type="button"
@@ -77,32 +85,93 @@ export function MixInspector({
   );
 }
 
+type Flows = MixStep["flows"];
+
+/** 적었지만 아직 저장하지 않은 이름. `flow` = 그 흐름 첫 스텝의 id, `name` = 적을 때 저장돼 있던 이름 —
+ *  흐름의 자리가 바뀌어도 따라가고, 이름이 바뀌면(저장·YAML 창) 짝을 잃어 버려진다. */
+type Draft = { flow: string; name: string; text: string };
+
+const draftIndex = (flows: Flows, d: Draft) =>
+  flows.findIndex((f) => f.name === d.name && f.steps[0].id === d.flow);
+
+function nameIssue(flows: Flows, index: number, text: string): FlowNameIssue | null {
+  const others = flows.flatMap((f, i) => (i === index ? [] : [{ index: i, name: f.name }]));
+  return flowNameIssue(others, text.trim());
+}
+
+/** 이름 칸들의 초안. 칸을 떠날 때, 그리고 흐름이 다른 길로 바뀔 때마다 남은 초안을 함께 견줘 이제
+ *  맞는 것을 저장한다. 저장할 수 없는 초안은 칸에 남고 그 줄에 오류가 보인다. */
+function useNameDrafts(flows: Flows, locked: boolean) {
+  const renameFlows = useScenarioEditor((s) => s.renameFlows);
+  const [drafts, setDrafts] = useState<ReadonlyArray<Draft>>([]);
+
+  /** `typing` = 지금 적고 있는 칸의 번호 — 그 초안은 건드리지 않는다. */
+  const settle = (typing: number | null) => {
+    if (locked || drafts.length === 0) return;
+    renameFlows(
+      drafts.flatMap((d) => {
+        const index = draftIndex(flows, d);
+        return index === -1 || index === typing ? [] : [{ index, name: d.text.trim() }];
+      }),
+    );
+    const { model } = useScenarioEditor.getState();
+    const after = (model && findMix(model.steps)?.flows) ?? [];
+    // 오류가 없는데도 저장되지 않았으면 문서가 받지 않은 이름이다 — 지금 이름으로 돌아온다.
+    setDrafts((ds) =>
+      ds.filter((d) => {
+        const index = draftIndex(after, d);
+        return index !== -1 && (index === typing || nameIssue(after, index, d.text) !== null);
+      }),
+    );
+  };
+
+  const settleRef = useRef(settle);
+  useEffect(() => {
+    settleRef.current = settle;
+  });
+  useEffect(() => {
+    const typing = document.activeElement?.getAttribute("data-flow-name") ?? null;
+    settleRef.current(typing === null ? null : Number(typing));
+  }, [flows, locked]);
+
+  return {
+    textOf: (index: number) => drafts.find((d) => draftIndex(flows, d) === index)?.text,
+    /** 저장된 이름 그대로면 초안이 아니다. */
+    write: (index: number, text: string) => {
+      const { name, steps } = flows[index];
+      const flow = steps[0].id;
+      setDrafts((ds) => [
+        ...ds.filter((d) => d.flow !== flow),
+        ...(text === name ? [] : [{ flow, name, text }]),
+      ]);
+    },
+    drop: (indexes: ReadonlyArray<number>) =>
+      setDrafts((ds) => ds.filter((d) => !indexes.includes(draftIndex(flows, d)))),
+    leave: () => settle(null),
+  };
+}
+
 function FlowRow({
   flows,
   index,
   locked,
+  drafts,
   onDelete,
 }: {
-  flows: MixStep["flows"];
+  flows: Flows;
   index: number;
   locked: boolean;
+  drafts: ReturnType<typeof useNameDrafts>;
   onDelete: (target: DeleteTarget) => void;
 }) {
-  const renameFlow = useScenarioEditor((s) => s.renameFlow);
   const moveFlow = useScenarioEditor((s) => s.moveFlow);
   const errorId = useId();
   const { name, steps } = flows[index];
-  const [draft, setDraft] = useState(name);
-  useEffect(() => setDraft(name), [name]);
-
-  const others = flows.flatMap((f, i) => (i === index ? [] : [{ index: i, name: f.name }]));
-  const issue = flowNameIssue(others, draft.trim());
-  const commit = () => {
-    if (issue !== null) return;
-    renameFlow(index, draft.trim());
-    // 문서가 이름을 받지 않았으면 지금 이름으로 돌아온다.
-    const { model } = useScenarioEditor.getState();
-    setDraft((model && findMix(model.steps)?.flows[index]?.name) ?? name);
+  const draft = drafts.textOf(index);
+  const issue = draft === undefined ? null : nameIssue(flows, index, draft);
+  const move = (to: number) => {
+    drafts.drop([index, to]);
+    moveFlow(index, to);
   };
   const order = steps.map((s) => s.name).join(" → ");
 
@@ -116,17 +185,17 @@ function FlowRow({
           aria-invalid={issue !== null}
           aria-describedby={issue !== null ? errorId : undefined}
           disabled={locked}
-          value={draft}
+          value={draft ?? name}
           className={`min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-[9px] py-1.5 text-slate-900 ${FOCUS}`}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
+          onChange={(e) => drafts.write(index, e.target.value)}
+          onBlur={drafts.leave}
         />
         <button
           type="button"
           aria-label={ko.editor.flowMoveUpAria(name)}
           disabled={locked || index === 0}
           className={`${ROW_BUTTON} border-slate-300`}
-          onClick={() => moveFlow(index, index - 1)}
+          onClick={() => move(index - 1)}
         >
           ↑
         </button>
@@ -135,7 +204,7 @@ function FlowRow({
           aria-label={ko.editor.flowMoveDownAria(name)}
           disabled={locked || index === flows.length - 1}
           className={`${ROW_BUTTON} border-slate-300`}
-          onClick={() => moveFlow(index, index + 1)}
+          onClick={() => move(index + 1)}
         >
           ↓
         </button>

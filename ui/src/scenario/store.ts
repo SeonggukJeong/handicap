@@ -23,10 +23,10 @@ import {
 } from "./model";
 import { ko } from "../i18n/ko";
 import {
-  flowNameIssue,
   isUntouchedRequest,
   newRequest,
   onlyFlowName,
+  settleFlowNames,
   uniqueFlowName,
 } from "./flows";
 import { newStepId } from "./ulid";
@@ -58,7 +58,11 @@ export type FlowNotice =
   | { kind: "flowGone"; name: string }
   | { kind: "mixGone" }
   | { kind: "onlyFlowAdded"; name: string };
-export type FlowFocus = { kind: "name"; index: number } | { kind: "afterDelete" };
+/** `stepName` = 스텝 설정의 이름 칸(누른 칸·단추가 옮기기로 사라졌을 때). */
+export type FlowFocus =
+  | { kind: "name"; index: number }
+  | { kind: "afterDelete" }
+  | { kind: "stepName" };
 
 const STARTER_YAML = `version: 1
 name: "Untitled"
@@ -161,8 +165,8 @@ export interface ScenarioEditorState {
   addStepInFlow(flowIndex: number, kind: FlowStepKind): string | null; // 새 스텝 id
   /** http 스텝을 새 id로 복사해 그것만 든 흐름을 맨 뒤에 만든다. 복사한 스텝의 새 id를 돌려준다. */
   addOnlyFlow(stepId: string): string | null;
-  /** 이름 규칙(`flowNameIssue`)에 어긋나면 아무 일도 하지 않는다. */
-  renameFlow(index: number, name: string): void;
+  /** 한 번의 편집으로 이름을 바꾼다. 규칙에 어긋나는 것은 빼고 나머지만(`settleFlowNames`). */
+  renameFlows(wanted: ReadonlyArray<{ index: number; name: string }>): void;
   moveFlow(index: number, toIndex: number): void;
   /** 마지막 흐름이면 흐름 나누기까지 지운다. */
   removeFlow(index: number): void;
@@ -556,14 +560,15 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     set({ flowNotice: { kind: "onlyFlowAdded", name: source.name } });
     return newId;
   },
-  renameFlow(index, name) {
+  renameFlows(wanted) {
     const names = flowNames(get().model);
-    const old = names[index];
-    if (old === undefined || old === name) return;
-    const others = names.flatMap((n, i) => (i === index ? [] : [{ index: i, name: n }]));
-    if (flowNameIssue(others, name) !== null) return;
-    const folded = get().foldedFlows.map((n) => (n === old ? name : n));
-    if (!commitEdits(set, get, [{ type: "renameFlow", index, name }])) return;
+    const next = settleFlowNames(names, wanted);
+    const edits = next.flatMap((name, index): Edit[] =>
+      name === names[index] ? [] : [{ type: "renameFlow", index, name }],
+    );
+    if (edits.length === 0) return;
+    const folded = get().foldedFlows.map((n) => next[names.indexOf(n)] ?? n);
+    if (!commitEdits(set, get, edits)) return;
     set({ foldedFlows: folded });
   },
   moveFlow(index, toIndex) {
@@ -1050,7 +1055,7 @@ const actions = (() => {
     addFlow: s.addFlow,
     addStepInFlow: s.addStepInFlow,
     addOnlyFlow: s.addOnlyFlow,
-    renameFlow: s.renameFlow,
+    renameFlows: s.renameFlows,
     moveFlow: s.moveFlow,
     removeFlow: s.removeFlow,
     dissolveMix: s.dissolveMix,

@@ -1009,8 +1009,9 @@ export const ko = {
     mixDeleteAll: "스텝까지 모두 지우기",
     loneStepDeleteTitle: "스텝과 흐름 지우기",
     loneStepDeleteBody: (step: string, flow: string) =>
-      `「${step}」은(는) 「${flow}」 흐름에 하나뿐인 스텝입니다. 지우면 흐름도 함께 지워집니다.`,
+      `「${step}」${josa(step, "은/는")} 「${flow}」 흐름에 하나뿐인 스텝입니다. 지우면 흐름도 함께 지워집니다.`,
     flowStepRequired: "반복·조건·분기에는 스텝이 하나는 있어야 해서 지울 수 없습니다",
+    flowStepYamlBroken: "YAML 오류를 고칠 때까지 바꿀 수 없습니다",
     // ── 스텝이 실행되는 곳 ──
     stepPlaceLabel: "실행하는 곳",
     stepPlaceAll: "모든 흐름 (흐름 나누기 밖)",

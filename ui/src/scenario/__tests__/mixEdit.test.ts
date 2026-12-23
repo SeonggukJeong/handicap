@@ -80,6 +80,7 @@ const load = (yaml = TWO_FLOWS) => {
 const top = () => st().model!.steps;
 const mix = (): MixStep => findMix(top())!;
 const flowNames = () => mix().flows.map((f) => f.name);
+const rename = (index: number, name: string) => st().renameFlows([{ index, name }]);
 const names = (steps: ReadonlyArray<Step>) => steps.map((s) => s.name);
 const ids = (steps: ReadonlyArray<Step>) => steps.map((s) => s.id);
 const step = (x: string) => findStepById(top(), x) as HttpStep;
@@ -243,7 +244,7 @@ describe("흐름 만들기", () => {
 describe("흐름 고치기", () => {
   it("rename_reorder_remove", () => {
     load();
-    st().renameFlow(1, "사기");
+    rename(1, "사기");
     expectSynced();
     expect(flowNames()).toEqual(["목록", "사기"]);
 
@@ -254,9 +255,9 @@ describe("흐름 고치기", () => {
     expectOrder(st().yamlText, ["# 구매 흐름 위", "name: 사기", "name: 목록"]);
 
     const before = st().yamlText;
-    for (const bad of ["", "  ", "목록", "가".repeat(101), "a\u202eb"]) st().renameFlow(0, bad);
-    st().renameFlow(2, "없는 흐름");
-    st().renameFlow(0, "사기");
+    for (const bad of ["", "  ", "목록", "가".repeat(101), "a\u202eb"]) rename(0, bad);
+    rename(2, "없는 흐름");
+    rename(0, "사기");
     st().moveFlow(0, 2);
     st().moveFlow(-1, 0);
     st().removeFlow(2);
@@ -269,6 +270,19 @@ describe("흐름 고치기", () => {
     expectSynced();
     expect(ids(top())).toEqual([BEFORE, AFTER]);
     expect(st().flowNotice).toBeNull();
+  });
+
+  it("two_flows_swap_names_in_one_edit", () => {
+    load();
+    st().setFoldedFlows(["목록"]);
+    st().renameFlows([
+      { index: 0, name: "구매" },
+      { index: 1, name: "목록" },
+    ]);
+    expectSynced();
+    expect(flowNames()).toEqual(["구매", "목록"]);
+    expect(names(mix().flows[0].steps)).toEqual(["목록 보기"]);
+    expect(st().foldedFlows).toEqual(["구매"]);
   });
 
   it("a_flow_comment_stays_with_its_flow", () => {
@@ -288,7 +302,7 @@ describe("흐름 고치기", () => {
   it("a_name_yaml_would_misread_stays_text", () => {
     load();
     for (const name of ["123", "true", "null", "a: b", "0b101"]) {
-      st().renameFlow(0, name);
+      rename(0, name);
       expectSynced();
       expect(flowNames()[0]).toBe(name);
     }
@@ -592,7 +606,7 @@ ${http(1, "앞", "  ", "    # 앞 스텝 안 주석\n    timeout_seconds: 5\n")}
     expect(st().yamlError, label).toBeNull();
     expect(st().selectedStepId, label).toBe(LIST);
     expect(st().flowNotice, label).toBeNull();
-    st().renameFlow(0, "다음 편집");
+    rename(0, "다음 편집");
     st().setName("다음 이름");
     expectSynced();
     expect(flowNames()[0], label).toBe("다음 편집");
@@ -728,13 +742,13 @@ ${http(1, "앞", "  ", "    # 앞 스텝 안 주석\n    timeout_seconds: 5\n")}
   it("renaming_a_flow_keeps_its_comments", () => {
     load(mixYaml(flowOf("A # 까닭", http(3, "a", IN))));
     expect(flowNames()).toEqual(["A"]);
-    st().renameFlow(0, "Q");
+    rename(0, "Q");
     expectSynced();
     expect(st().yamlText).toContain("- name: Q # 까닭\n");
 
     load(mixYaml(flowOf("\n          # 이름 위\n          A", http(3, "a", IN))));
     expect(flowNames()).toEqual(["A"]);
-    st().renameFlow(0, "Q");
+    rename(0, "Q");
     expectSynced();
     expect(flowNames()).toEqual(["Q"]);
     expect(st().yamlText).toContain("# 이름 위\n");
@@ -750,7 +764,7 @@ ${http(1, "앞", "  ", "    # 앞 스텝 안 주석\n    timeout_seconds: 5\n")}
     expect(st().addFlow()).toBeNull();
     expect(st().addStepInFlow(0, "http")).toBeNull();
     expect(st().addOnlyFlow(BUY)).toBeNull();
-    st().renameFlow(0, "새 이름");
+    rename(0, "새 이름");
     st().moveFlow(0, 1);
     st().removeFlow(0);
     st().removeStep(LIST);
@@ -775,7 +789,7 @@ describe("화면 신호", () => {
     expect(st().selectedStepId).toBe(BUY);
     expect(st().foldedFlows).toEqual(["목록"]);
 
-    st().renameFlow(0, "보기");
+    rename(0, "보기");
     expect(st().foldedFlows).toEqual(["보기"]);
     st().moveFlow(0, 1);
     expect(st().foldedFlows).toEqual(["보기"]);

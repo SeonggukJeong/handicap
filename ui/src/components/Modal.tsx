@@ -65,10 +65,13 @@ export function Modal({
         if (focusable.length === 0) return;
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
+        const active = document.activeElement;
+        const outside = !panel.contains(active);
+        // 연 직후에는 초점이 창 자체에 있다. 거기서 앞으로 가면 브라우저가 창 안 첫 칸으로 보낸다.
+        if (e.shiftKey && (outside || active === panel || active === first)) {
           e.preventDefault();
           last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && (outside || active === last)) {
           e.preventDefault();
           first.focus();
         }

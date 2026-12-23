@@ -33,6 +33,7 @@ export function StepNameField({
   return (
     <Field label={ko.editor.fieldName}>
       <Input
+        data-step-name=""
         value={draft}
         disabled={disabled}
         onChange={(e) => {

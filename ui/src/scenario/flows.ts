@@ -30,7 +30,29 @@ export function flowNameIssue(
   return same ? { kind: "dup", other: same.index } : null;
 }
 
-/** 쓰지 않는 이름 — `base`가 있으면 「base 2」부터. */
+/** 바라는 이름(`wanted`) 가운데 한꺼번에 바꿔 규칙에 맞는 것만 넣은 이름 목록. 맞바꾸기도 된다.
+ *  빠진 것은 그 이름을 다른 흐름이 갖고 있거나(둘이 같은 이름을 바라면 앞 흐름이 갖는다) 이름 자체가
+ *  잘못된 것뿐이다. */
+export function settleFlowNames(
+  saved: ReadonlyArray<string>,
+  wanted: ReadonlyArray<{ index: number; name: string }>,
+): string[] {
+  let left = wanted.filter((w) => w.index in saved && flowNameIssue([], w.name) === null);
+  for (;;) {
+    const moving = new Map(left.map((w) => [w.index, w.name]));
+    const next = saved.map((name, i) => moving.get(i) ?? name);
+    const fits = left.filter(
+      (w) =>
+        !next.some(
+          (name, i) => i !== w.index && name === w.name && (i < w.index || !moving.has(i)),
+        ),
+    );
+    if (fits.length === left.length) return next;
+    left = fits;
+  }
+}
+
+/** 쓰지 않는 이름 —`base`가 있으면 「base 2」부터. */
 export function uniqueFlowName(taken: ReadonlyArray<string>, base: string): string {
   let name = base;
   for (let n = 2; taken.includes(name); n++) name = `${base} ${n}`;

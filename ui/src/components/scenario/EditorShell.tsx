@@ -121,6 +121,10 @@ export function EditorShell({
       field?.select();
       return;
     }
+    if (flowFocus.kind === "stepName") {
+      document.querySelector<HTMLElement>("[data-step-name]")?.focus();
+      return;
+    }
     (
       document.querySelector<HTMLElement>("[data-flow-add]") ??
       document.querySelector<HTMLElement>("[data-add-http]")

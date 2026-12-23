@@ -152,6 +152,25 @@ describe("Modal 위에 Modal", () => {
     expect(inner.getByRole("button", { name: "끝" })).toHaveFocus();
   });
 
+  it.each([
+    ["창을 연 직후", () => {}],
+    ["초점이 창 밖으로 빠진 뒤", () => (document.activeElement as HTMLElement).blur()],
+  ])("%s에 Tab을 눌러도 위 창 안에 남는다", async (_when, lose) => {
+    const user = userEvent.setup();
+    render(<Stacked onOuter={() => {}} onInner={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "지우기" }));
+    const dialog = screen.getByRole("dialog", { name: "안" });
+    const inner = within(dialog);
+    expect(dialog).toHaveFocus();
+    lose();
+    await user.tab({ shift: true });
+    expect(inner.getByRole("button", { name: "끝" })).toHaveFocus();
+    dialog.focus();
+    lose();
+    await user.tab();
+    expect(inner.getByRole("button", { name: "닫기" })).toHaveFocus();
+  });
+
   it("아래 창이 먼저 닫혀도 위 창은 Esc로 닫힌다", async () => {
     const user = userEvent.setup();
     const onA = vi.fn();

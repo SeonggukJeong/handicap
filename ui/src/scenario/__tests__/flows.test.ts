@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { flowNameIssue, isUntouchedRequest, onlyFlowName, uniqueFlowName } from "../flows";
+import {
+  flowNameIssue,
+  isUntouchedRequest,
+  onlyFlowName,
+  settleFlowNames,
+  uniqueFlowName,
+} from "../flows";
 import { flowIndexOf, isTopPlace, type HttpStep, type Step } from "../model";
 import { formatGateMessages } from "../problems";
 import { parseScenarioDoc } from "../yamlDoc";
@@ -49,6 +55,25 @@ describe("흐름 이름", () => {
     expect(uniqueFlowName([], "흐름 3")).toBe("흐름 3");
     expect(uniqueFlowName(["흐름 3"], "흐름 3")).toBe("흐름 3 2");
     expect(uniqueFlowName(["흐름 3", "흐름 3 2"], "흐름 3")).toBe("흐름 3 3");
+  });
+
+  it("settled_names_are_the_wanted_ones_that_fit_together", () => {
+    const settle = (saved: string[], wanted: Record<number, string>) =>
+      settleFlowNames(
+        saved,
+        Object.entries(wanted).map(([index, name]) => ({ index: Number(index), name })),
+      );
+    expect(settle(["A", "B"], {})).toEqual(["A", "B"]);
+    expect(settle(["A", "B"], { 0: "B" })).toEqual(["A", "B"]);
+    expect(settle(["A", "B"], { 0: "B", 1: "C" })).toEqual(["B", "C"]);
+    expect(settle(["A", "B"], { 0: "B", 1: "A" })).toEqual(["B", "A"]);
+    expect(settle(["A", "B", "C"], { 0: "B", 1: "C", 2: "A" })).toEqual(["B", "C", "A"]);
+    // 둘이 같은 이름을 바라면 앞 흐름이 가진다.
+    expect(settle(["A", "B"], { 0: "X", 1: "X" })).toEqual(["X", "B"]);
+    // 가운데가 잘못된 이름이면 그 이름을 기다리던 앞도 그대로다.
+    expect(settle(["A", "B", "C"], { 0: "B", 1: "", 2: "D" })).toEqual(["A", "B", "D"]);
+    expect(settle(["A", "B", "C"], { 0: "B", 1: "C" })).toEqual(["A", "B", "C"]);
+    expect(settle(["A"], { 3: "X" })).toEqual(["A"]);
   });
 
   it("only_flow_name_fits_the_rules", () => {
