@@ -574,6 +574,156 @@ ${http(1, "앞", "  ", "    # 앞 스텝 안 주석\n    timeout_seconds: 5\n")}
     expectSame();
   });
 
+  // 별칭(`*h`)이 앵커(`&h`)보다 앞에 놓이거나 앵커가 없어지면 문서를 글자로 쓸 수 없다.
+  const ANCHOR = 'headers: &h { a: "1" }';
+  const withHeaders = (n: number, name: string, pad: string, headers: string) =>
+    http(n, name, pad, `${pad}    ${headers}\n`);
+  /** `run`이 아무것도 바꾸지 않고, 그 뒤의 편집은 그대로 먹는지. */
+  const expectNothingThenWorks = (label: string, yaml: string, run: () => unknown) => {
+    load(yaml);
+    st().select(LIST);
+    const { doc, model, yamlText } = st();
+    const text = serializeDoc(doc!);
+    const result = run();
+    expect(result ?? null, label).toBeNull();
+    expect(serializeDoc(st().doc!), label).toBe(text);
+    expect(st().model, label).toBe(model);
+    expect(st().yamlText, label).toBe(yamlText);
+    expect(st().yamlError, label).toBeNull();
+    expect(st().selectedStepId, label).toBe(LIST);
+    expect(st().flowNotice, label).toBeNull();
+    st().renameFlow(0, "다음 편집");
+    st().setName("다음 이름");
+    expectSynced();
+    expect(flowNames()[0], label).toBe("다음 편집");
+    expect(st().model!.name, label).toBe("다음 이름");
+  };
+
+  it("an_edit_that_breaks_an_anchor_changes_nothing", () => {
+    const across = mixYaml(
+      flowOf("A", withHeaders(3, "a", IN, ANCHOR) + http(5, "c", IN)) +
+        flowOf("B", withHeaders(4, "b", IN, "headers: *h") + http(8, "d", IN)),
+    );
+    expectNothingThenWorks("removeFlow", across, () => st().removeFlow(0));
+    expectNothingThenWorks("moveFlow", across, () => st().moveFlow(0, 1));
+    expectNothingThenWorks("removeStep", across, () => st().removeStep(LIST));
+    expectNothingThenWorks("reparentStep", across, () =>
+      st().reparentStep(ODDS, { parentId: null, band: "top", index: 0 }),
+    );
+    expectNothingThenWorks("moveStepToSection", across, () =>
+      st().moveStepToSection(ODDS, "setup"),
+    );
+
+    const within = mixYaml(
+      flowOf("A", withHeaders(3, "a", IN, ANCHOR) + withHeaders(4, "b", IN, "headers: *h")),
+    );
+    expectNothingThenWorks("moveStep", within, () => st().moveStep(ODDS, 0));
+
+    const before = `version: 1\nname: m\nsteps:\n${withHeaders(1, "앞", "  ", ANCHOR)}${mixYaml(
+      flowOf("A", withHeaders(3, "a", IN, "headers: *h")),
+    )
+      .split("steps:\n")
+      .slice(1)
+      .join("steps:\n")}`;
+    expectNothingThenWorks("moveStep mix", before, () => st().moveStep(MIX, 0));
+    expectNothingThenWorks("moveStep past the mix", before, () => st().moveStep(BEFORE, 1));
+  });
+
+  it("a_shape_edit_that_breaks_the_rules_in_a_flow_changes_nothing", () => {
+    const req = (n: number, more = "") =>
+      `{ id: "${id(n)}", name: s, type: http, request: { method: GET, url: /${n}${more} } }`;
+    const cond = "cond: { left: a, op: eq, right: b }";
+    const yaml = mixYaml(
+      flowOf(
+        "A",
+        [
+          req(3),
+          `{ id: "${id(40)}", name: i, type: if, ${cond}, then: [{ id: "${id(41)}", name: l, type: loop, repeat: 1, do: [${req(42)}] }], elif: [{ ${cond}, then: [${req(43, ', headers: &h { a: "1" }')}] }] }`,
+          `{ id: "${id(44)}", name: l, type: loop, repeat: 1, do: [{ id: "${id(45)}", name: i, type: if, ${cond}, then: [${req(46, ", headers: *h")}] }] }`,
+          `{ id: "${id(47)}", name: p, type: parallel, branches: [{ name: a, steps: [${req(48)}] }] }`,
+        ]
+          .map((s) => `${IN}- ${s}\n`)
+          .join(""),
+      ),
+    );
+    expectNothingThenWorks("addIfInLoop", yaml, () => st().addIfInLoop(id(41), "n"));
+    expectNothingThenWorks("addLoopInBranch", yaml, () =>
+      st().addLoopInBranch(id(45), { kind: "then" }, "n"),
+    );
+    expectNothingThenWorks("removeElif", yaml, () => st().removeElif(id(40), 0));
+    expectNothingThenWorks("removeBranch", yaml, () => st().removeBranch(id(47), 0));
+  });
+
+  it("removing_a_flow_keeps_the_comment_of_what_follows", () => {
+    const yaml = mixYaml(
+      `${flowOf("A", http(3, "a", IN))}          # A 꼬리\n      # B 위\n${flowOf("B", http(4, "b", IN))}          # B 꼬리\n`,
+      `  # 뒤 스텝 위\n${http(6, "뒤", "  ")}`,
+    );
+    load(yaml);
+    st().removeFlow(0);
+    expectSynced();
+    expectOrder(st().yamlText, ["# B 위", "name: B", "# B 꼬리", "# 뒤 스텝 위", AFTER]);
+    st().removeFlow(0);
+    expectSynced();
+    expect(ids(top())).toEqual([AFTER]);
+    expectOrder(st().yamlText, ["# 뒤 스텝 위", AFTER]);
+
+    load(yaml);
+    st().removeFlow(1);
+    expectSynced();
+    expect(flowNames()).toEqual(["A"]);
+    expectOrder(st().yamlText, [LIST, "# 뒤 스텝 위", AFTER]);
+  });
+
+  it("only_flow_copies_the_value_the_alias_had", () => {
+    load(
+      mixYaml(
+        flowOf(
+          "A",
+          withHeaders(3, "a", IN, ANCHOR) +
+            withHeaders(4, "b", IN, "headers: *h") +
+            withHeaders(5, "c", IN, 'headers: &h { a: "2" }'),
+        ),
+      ),
+    );
+    const made = st().addOnlyFlow(ODDS)!;
+    expectSynced();
+    expect(step(ODDS).request.headers).toEqual({ a: "1" });
+    expect(step(made).request.headers).toEqual({ a: "1" });
+  });
+
+  it("only_flow_copies_an_alias_inside_an_aliased_value", () => {
+    load(
+      mixYaml(
+        flowOf(
+          "A",
+          withHeaders(3, "a", IN, "body: { json: &o { x: &i { v: 1 }, y: *i } }") +
+            withHeaders(4, "b", IN, "body: { json: *o }"),
+        ),
+      ),
+    );
+    const made = st().addOnlyFlow(ODDS)!;
+    expectSynced();
+    expect(step(made).request.body).toEqual({ kind: "json", value: { x: { v: 1 }, y: { v: 1 } } });
+    const copy = st().yamlText.slice(st().yamlText.indexOf(made));
+    expect(copy).not.toMatch(/[&*][oi]\b/);
+  });
+
+  it("renaming_a_flow_keeps_its_comments", () => {
+    load(mixYaml(flowOf("A # 까닭", http(3, "a", IN))));
+    expect(flowNames()).toEqual(["A"]);
+    st().renameFlow(0, "Q");
+    expectSynced();
+    expect(st().yamlText).toContain("- name: Q # 까닭\n");
+
+    load(mixYaml(flowOf("\n          # 이름 위\n          A", http(3, "a", IN))));
+    expect(flowNames()).toEqual(["A"]);
+    st().renameFlow(0, "Q");
+    expectSynced();
+    expect(flowNames()).toEqual(["Q"]);
+    expect(st().yamlText).toContain("# 이름 위\n");
+  });
+
   it("every_action_waits_while_the_yaml_is_broken", () => {
     load();
     st().setPendingYamlText("version: [");
@@ -588,6 +738,8 @@ ${http(1, "앞", "  ", "    # 앞 스텝 안 주석\n    timeout_seconds: 5\n")}
     st().moveFlow(0, 1);
     st().removeFlow(0);
     st().removeStep(LIST);
+    st().reparentStep(LIST, { parentId: null, band: "top", index: 0 });
+    st().moveStepToSection(LIST, "setup");
     st().dissolveMix();
     expect(st().model).toBe(model);
     expect(st().yamlText).toBe(yamlText);

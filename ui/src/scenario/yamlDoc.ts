@@ -856,7 +856,12 @@ export function applyEdit(doc: Document, edit: Edit): void {
     }
     case "renameFlow": {
       const flow = findMixFlows(doc)?.flows.items[edit.index];
-      if (isMap(flow)) flow.set("name", plainScalar(edit.name));
+      if (!isMap(flow)) return;
+      const old = flow.get("name", true);
+      const name = plainScalar(edit.name);
+      name.commentBefore = old?.commentBefore;
+      name.comment = old?.comment;
+      flow.set("name", name);
       return;
     }
     case "moveFlow": {
@@ -871,7 +876,9 @@ export function applyEdit(doc: Document, edit: Edit): void {
       const at = findMixFlows(doc);
       if (at === null) return;
       pinFirstComment(at.flows);
-      at.flows.items.splice(edit.index, 1);
+      const [flow] = at.flows.items.splice(edit.index, 1);
+      // 마지막 흐름이었으면 `pruneEmptyFlows`가 이 주석을 뒤 스텝으로 옮긴다.
+      moveTailComment(at.flows, edit.index, flowSteps(flow)?.comment);
       return;
     }
     case "dissolveMix": {
@@ -963,11 +970,22 @@ function moveTailComment(seq: YAMLSeq, at: number, text: string | null | undefin
 }
 
 /** 노드 사본(주석 포함). 별칭은 가리키는 값으로 풀고 앵커는 뗀다 — 사본이 앵커보다 앞에 놓이면
- *  별칭을 읽을 수 없고, 같은 앵커가 둘이면 뒤 별칭이 사본을 가리킨다. */
-function cloneWithoutAnchors(doc: Document, node: YAMLMap): YAMLMap {
-  const copy = node.clone() as YAMLMap;
+ *  별칭을 읽을 수 없고, 같은 앵커가 둘이면 뒤 별칭이 사본을 가리킨다. 별칭은 문서에 있는 원본 노드로
+ *  푼다 — 사본의 별칭으로 풀면 자리를 몰라 같은 이름의 마지막 앵커를 고른다. */
+function cloneWithoutAnchors<T extends Node>(doc: Document, node: T): T {
+  const targets: Array<Node | undefined> = [];
+  visit(node, {
+    Alias: (_key, alias) => {
+      targets.push(alias.resolve(doc));
+    },
+  });
+  const copy = node.clone() as T;
+  let next = 0;
   visit(copy, {
-    Alias: (_key, alias) => alias.resolve(doc)?.clone() as Node | undefined,
+    Alias: () => {
+      const target = targets[next++];
+      return target && cloneWithoutAnchors(doc, target);
+    },
     Node: (_key, n) => {
       if (!isAlias(n)) delete n.anchor;
     },

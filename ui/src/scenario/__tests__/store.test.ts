@@ -165,6 +165,79 @@ describe("setVariableGen (스칼라↔맵)", () => {
   });
 });
 
+describe("문서를 글자로 쓸 수 없게 만드는 편집", () => {
+  const A = "01HX0000000000000000000001";
+  const B = "01HX0000000000000000000002";
+  // B의 별칭은 A의 앵커 뒤에 있어야 한다.
+  const ANCHORED = `version: 1
+name: m
+steps:
+  - id: "${A}"
+    name: a
+    type: http
+    request: { method: GET, url: /a, headers: &h { a: "1" } }
+  - id: "${B}"
+    name: b
+    type: http
+    request: { method: GET, url: /b, headers: *h }
+`;
+  const st = () => useScenarioEditor.getState();
+
+  beforeEach(() => {
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+  });
+
+  it("changes nothing and later edits still work", () => {
+    const runs: Array<[string, () => unknown]> = [
+      ["moveStep", () => st().moveStep(B, 0)],
+      ["removeStep", () => st().removeStep(A)],
+      [
+        "insertTemplateSteps",
+        () =>
+          st().insertTemplateSteps({
+            preparedYaml: `- id: "01HX0000000000000000000003"\n  name: t\n  type: http\n  request: { method: GET, url: /t, headers: *gone }\n`,
+            firstId: "01HX0000000000000000000003",
+          }),
+      ],
+    ];
+    for (const [label, run] of runs) {
+      st().loadFromString(ANCHORED);
+      expect(st().model, label).not.toBeNull();
+      st().select(A);
+      const { model, yamlText } = st();
+      expect(run() ?? null, label).toBeNull();
+      expect(st().model, label).toBe(model);
+      expect(st().yamlText, label).toBe(yamlText);
+      expect(st().yamlError, label).toBeNull();
+      expect(st().selectedStepId, label).toBe(A);
+
+      st().setName("다음 편집");
+      expect(st().yamlText, label).toBe(yamlText.replace("name: m\n", "name: 다음 편집\n"));
+      expect(st().model!.name, label).toBe("다음 편집");
+      const added = st().addStep("c");
+      expect(
+        st().model!.steps.map((s) => s.id),
+        label,
+      ).toEqual([A, B, added]);
+    }
+  });
+
+  it("an edit that serializes but breaks the rules still shows the error", () => {
+    st().loadFromString(ANCHORED);
+    const loop = st().addLoopStep("l")!;
+    const { model, yamlText } = st();
+    const step = model!.steps[2];
+    if (step.type !== "loop") throw new Error("loop");
+    st().select(step.do[0].id);
+    st().removeStep(step.do[0].id);
+    expect(st().yamlError).not.toBeNull();
+    expect(st().model).toBe(model);
+    expect(st().yamlText).toBe(yamlText);
+    expect(st().selectedStepId).toBeNull();
+    expect(step.id).toBe(loop);
+  });
+});
+
 describe("store loop actions", () => {
   beforeEach(() => {
     useScenarioEditor.setState(useScenarioEditor.getInitialState());

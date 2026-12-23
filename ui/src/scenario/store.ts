@@ -30,7 +30,14 @@ import {
   uniqueFlowName,
 } from "./flows";
 import { newStepId } from "./ulid";
-import { applyEdit, parseScenarioDoc, serializeDoc, type Edit, type BranchSel } from "./yamlDoc";
+import {
+  applyEdit,
+  parseScenarioDoc,
+  serializeDoc,
+  type BranchSel,
+  type Edit,
+  type ParseResult,
+} from "./yamlDoc";
 import type { GenSpec } from "./genVars";
 import { bodyDraftIssue, bodyLines, opValueKind } from "./bodyCheck";
 import { resolveDraft, type FailureFieldsDraft } from "./failureFields";
@@ -197,8 +204,8 @@ export interface ScenarioEditorState {
   addStepExtract(stepId: string, extract: Extract): void;
 
   /** 준비된(재발급 완료) 템플릿 fragment를 선택 스텝의 최상위 조상 뒤(없으면 끝)에
-   *  삽입. add* 계열처럼 첫 삽입 스텝 id를 반환 — 호출부가 select(id)로 자동 선택. */
-  insertTemplateSteps(prepared: { preparedYaml: string; firstId: string }): string;
+   *  삽입. add* 계열처럼 첫 삽입 스텝 id를 반환(넣지 못했으면 null) — 호출부가 select(id)로 자동 선택. */
+  insertTemplateSteps(prepared: { preparedYaml: string; firstId: string }): string | null;
 
   // UI state
   /** 접힌 흐름 안의 스텝이면 그 흐름을 편다. */
@@ -380,27 +387,23 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
   addStep(name) {
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
-    dispatch(set, get, { type: "addStep", id, name });
-    return id;
+    return dispatch(set, get, { type: "addStep", id, name }) ? id : null;
   },
   addSetupStep(name) {
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
-    dispatch(set, get, { type: "addSetupStep", id, name });
-    return id;
+    return dispatch(set, get, { type: "addSetupStep", id, name }) ? id : null;
   },
   addLoopStep(name) {
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     const childId = newStepId();
-    dispatch(set, get, { type: "addLoopStep", id, name, childId });
-    return id;
+    return dispatch(set, get, { type: "addLoopStep", id, name, childId }) ? id : null;
   },
   addStepInLoop(loopId, name) {
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
-    dispatch(set, get, { type: "addStepInLoop", loopId, id, name });
-    return id;
+    return shapeEdit(set, get, loopId, { type: "addStepInLoop", loopId, id, name }) ? id : null;
   },
   setLoopRepeat(loopId, repeat) {
     dispatch(set, get, { type: "setLoopRepeat", loopId, repeat });
@@ -415,8 +418,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     const childId = newStepId();
-    dispatch(set, get, { type: "addIfStep", id, name, childId });
-    return id;
+    return dispatch(set, get, { type: "addIfStep", id, name, childId }) ? id : null;
   },
   setIfCond(ifId, cond) {
     dispatch(set, get, { type: "setIfCond", ifId, cond });
@@ -427,37 +429,37 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
   addStepInBranch(ifId, branch, name) {
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
-    dispatch(set, get, { type: "addStepInBranch", ifId, branch, id, name });
-    return id;
+    const edit: Edit = { type: "addStepInBranch", ifId, branch, id, name };
+    return shapeEdit(set, get, ifId, edit) ? id : null;
   },
   addLoopInBranch(ifId, branch, name) {
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     const childId = newStepId();
-    dispatch(set, get, { type: "addLoopInBranch", ifId, branch, id, name, childId });
-    return id;
+    const edit: Edit = { type: "addLoopInBranch", ifId, branch, id, name, childId };
+    return shapeEdit(set, get, ifId, edit) ? id : null;
   },
   addIfInLoop(loopId, name) {
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     const childId = newStepId();
-    dispatch(set, get, { type: "addIfInLoop", loopId, id, name, childId });
-    return id;
+    const edit: Edit = { type: "addIfInLoop", loopId, id, name, childId };
+    return shapeEdit(set, get, loopId, edit) ? id : null;
   },
   addElif(ifId) {
     const childId = newStepId();
-    dispatch(set, get, { type: "addElif", ifId, childId });
+    shapeEdit(set, get, ifId, { type: "addElif", ifId, childId });
   },
   removeElif(ifId, index) {
-    dispatch(set, get, { type: "removeElif", ifId, index });
+    shapeEdit(set, get, ifId, { type: "removeElif", ifId, index });
   },
   addParallelStep(name) {
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
     const branch1Id = newStepId();
     const branch2Id = newStepId();
-    dispatch(set, get, { type: "addParallelStep", id, name, branch1Id, branch2Id });
-    return id;
+    const edit: Edit = { type: "addParallelStep", id, name, branch1Id, branch2Id };
+    return dispatch(set, get, edit) ? id : null;
   },
   addBranch(parallelId) {
     // Generate a non-colliding default name branch{N}
@@ -470,32 +472,28 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
     while (existingNames.has(`branch${n}`)) n++;
     const name = `branch${n}`;
     const childId = newStepId();
-    dispatch(set, get, { type: "addBranch", parallelId, name, childId });
+    shapeEdit(set, get, parallelId, { type: "addBranch", parallelId, name, childId });
   },
   removeBranch(parallelId, index) {
-    dispatch(set, get, { type: "removeBranch", parallelId, index });
+    shapeEdit(set, get, parallelId, { type: "removeBranch", parallelId, index });
   },
   addStepInParallelBranch(parallelId, branchIndex, name) {
     if (get().yamlError !== null) return null; // 편집 게이트(R1) — phantom-select 방지
     const id = newStepId();
-    dispatch(set, get, { type: "addStepInParallelBranch", parallelId, branchIndex, id, name });
-    return id;
+    const edit: Edit = { type: "addStepInParallelBranch", parallelId, branchIndex, id, name };
+    return shapeEdit(set, get, parallelId, edit) ? id : null;
   },
   setBranchName(parallelId, branchIndex, name) {
     dispatch(set, get, { type: "setBranchName", parallelId, branchIndex, name });
   },
   removeStep(stepId) {
-    const { model } = get();
-    if (get().yamlError !== null) return; // 편집 게이트(R1) — selection clear 이전
-    if (model !== null && isInMix(model.steps, stepId)) {
-      commitEdits(set, get, [{ type: "removeStep", stepId }]);
-      return;
-    }
-    if (get().selectedStepId === stepId) set({ selectedStepId: null });
-    dispatch(set, get, { type: "removeStep", stepId });
+    const { yamlError, selectedStepId } = get();
+    if (yamlError !== null) return; // 편집 게이트(R1) — selection clear 이전
+    if (selectedStepId === stepId) set({ selectedStepId: null });
+    if (!shapeEdit(set, get, stepId, { type: "removeStep", stepId })) set({ selectedStepId });
   },
   moveStep(stepId, toIndex) {
-    dispatch(set, get, { type: "moveStep", stepId, toIndex });
+    shapeEdit(set, get, stepId, { type: "moveStep", stepId, toIndex });
   },
   reparentStep(stepId, target) {
     const { model } = get();
@@ -716,12 +714,8 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
   },
   insertTemplateSteps(prepared) {
     const afterTopIndex = topAncestorIndex(get().model?.steps ?? [], get().selectedStepId);
-    dispatch(set, get, {
-      type: "insertSteps",
-      afterTopIndex,
-      stepsYaml: prepared.preparedYaml,
-    });
-    return prepared.firstId;
+    const edit: Edit = { type: "insertSteps", afterTopIndex, stepsYaml: prepared.preparedYaml };
+    return dispatch(set, get, edit) ? prepared.firstId : null;
   },
 
   select(id) {
@@ -764,21 +758,31 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
   bumpTestRunEpoch: () => set({ testRunEpoch: get().testRunEpoch + 1 }),
 }));
 
+/** 편집 하나를 문서에 바로 적용한다. 편집이 없던 일이 되면 false(문서 없음·편집 게이트, 또는 별칭이
+ *  앵커보다 앞에 놓여 글자로 쓸 수 없을 때 — 이때 문서는 `yamlText`로 되돌린다). 글자로는 써지지만
+ *  규칙에 어긋나면 `yamlError`를 세우고 true. */
 function dispatch(
   set: StoreApi<ScenarioEditorState>["setState"],
   get: () => ScenarioEditorState,
   edit: Edit,
-): void {
-  const doc = get().doc;
-  if (!doc) return;
-  if (get().yamlError !== null) return; // 편집 게이트(R1): 깨진 YAML 버퍼 동안 무변이
-  applyEdit(doc, edit);
-  // Re-derive model from the mutated doc. This guarantees the model in state
-  // is always the Zod-validated canonical output, not a raw mutation.
-  const reparsed = parseScenarioDoc(serializeDoc(doc));
+): boolean {
+  const { doc, yamlText } = get();
+  if (!doc) return false;
+  if (get().yamlError !== null) return false; // 편집 게이트(R1): 깨진 YAML 버퍼 동안 무변이
+  let reparsed: ParseResult;
+  try {
+    applyEdit(doc, edit);
+    // Re-derive model from the mutated doc. This guarantees the model in state
+    // is always the Zod-validated canonical output, not a raw mutation.
+    reparsed = parseScenarioDoc(serializeDoc(doc));
+  } catch {
+    const last = parseScenarioDoc(yamlText);
+    if (!("error" in last)) set({ doc: last.doc });
+    return false;
+  }
   if ("error" in reparsed) {
     set({ yamlError: reparsed.error });
-    return;
+    return true;
   }
   set({
     doc: reparsed.doc,
@@ -788,11 +792,25 @@ function dispatch(
     ...pruneBodyDrafts(get(), reparsed.model, false),
     ...pruneFailureFieldDrafts(get(), reparsed.model, false),
   });
+  return true;
+}
+
+/** 스텝의 모양(옮기기·더하기·지우기)을 바꾸는 편집. 흐름 나누기와 그 안이면 트랜잭션이다. */
+function shapeEdit(
+  set: StoreApi<ScenarioEditorState>["setState"],
+  get: () => ScenarioEditorState,
+  targetId: string,
+  edit: Edit,
+): boolean {
+  const { model } = get();
+  return model !== null && isInMix(model.steps, targetId)
+    ? commitEdits(set, get, [edit])
+    : dispatch(set, get, edit);
 }
 
 /** 편집 여럿을 한 트랜잭션으로. 사본에 차례로 적용하고 빈 흐름을 치운 뒤 다시 읽어, 성공할 때만
- *  반영하고 true — 실패하면 상태는 그대로다. 없어진 스텝의 선택·초안, 없어진 흐름의 접힘도 함께
- *  지운다. `notice`면 흐름이 없어졌을 때 알림을 세운다. */
+ *  반영하고 true — 실패하면(글자로 쓸 수 없는 문서 포함) 상태는 그대로고 false. 없어진 스텝의
+ *  선택·초안, 없어진 흐름의 접힘도 함께 지운다. `notice`면 흐름이 없어졌을 때 알림을 세운다. */
 function commitEdits(
   set: StoreApi<ScenarioEditorState>["setState"],
   get: () => ScenarioEditorState,
@@ -801,12 +819,17 @@ function commitEdits(
 ): boolean {
   const { doc, model, yamlText, yamlError, selectedStepId, foldedFlows } = get();
   if (!doc || !model || yamlError !== null) return false; // 편집 게이트(R1)
-  const clone = doc.clone();
-  for (const edit of edits) applyEdit(clone, edit);
-  applyEdit(clone, { type: "pruneEmptyFlows" });
-  const text = serializeDoc(clone);
-  if (text === yamlText) return false; // 바뀐 것이 없다
-  const next = parseScenarioDoc(text);
+  let next: ParseResult;
+  try {
+    const clone = doc.clone();
+    for (const edit of edits) applyEdit(clone, edit);
+    applyEdit(clone, { type: "pruneEmptyFlows" });
+    const text = serializeDoc(clone);
+    if (text === yamlText) return false; // 바뀐 것이 없다
+    next = parseScenarioDoc(text);
+  } catch {
+    return false;
+  }
   if ("error" in next) return false;
   const notice = opts.notice ? goneFlowNotice(model, next.model) : null;
   set({
