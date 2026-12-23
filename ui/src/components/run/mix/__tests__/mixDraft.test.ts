@@ -4,6 +4,8 @@ import type { RequestMix } from "../../../../api/schemas";
 import {
   addPoint,
   applyFixed,
+  canSwitchEntry,
+  inTimeOrder,
   cellOf,
   draftFromMix,
   draftShapeKey,
@@ -348,11 +350,98 @@ describe("편집", () => {
     expect(setEntry(d, "rate")).toBe(d);
   });
 
-  it("switching_entry_keeps_what_was_typed_wrong", () => {
-    const bad = setCell(draftOf(RATE_MIX), 0, 0, "abc");
-    expect(setEntry(bad, "share").points[0].cells[0]).toEqual({ text: "abc", value: null });
-    const noTotal = setTotal(draftOf(SHARE_MIX), 0, "");
-    expect(kinds(setEntry(noTotal, "rate"))).toContain("cell");
+  it("unreadable_amounts_are_not_converted", () => {
+    const share = draftOf(SHARE_MIX);
+    const zeroRatio = setCell(setCell(share, 0, 0, "0"), 0, 1, "0");
+    const cases: MixDraft[] = [
+      setCell(draftOf(RATE_MIX), 0, 0, "abc"),
+      setTotal(share, 0, ""),
+      setTotal(share, 0, "abc"),
+      setCell(share, 1, 0, "abc"),
+      zeroRatio,
+      rate(2, [[800_000, 700_000]]),
+      setTotal(share, 1, "999999.5"),
+    ];
+    for (const d of cases) {
+      const other = d.entry === "share" ? "rate" : "share";
+      expect(canSwitchEntry(d)).toBe(false);
+      expect(setEntry(d, other)).toBe(d);
+    }
+    expect(canSwitchEntry(share)).toBe(true);
+    expect(canSwitchEntry(draftOf(RATE_MIX))).toBe(true);
+    // 횟수 방식의 전체 칸은 쓰지 않는 칸이다
+    expect(canSwitchEntry(setTotal(draftOf(RATE_MIX), 0, "abc"))).toBe(true);
+  });
+
+  it("commas_are_only_thousands_separators", () => {
+    expect(parseCell("1,200", false).value).toBe(1200);
+    expect(parseCell("12,345.5", false).value).toBe(12345.5);
+    expect(parseCell("1,000,000", false).value).toBe(1_000_000);
+    expect(parseCell("1,200.5", false).value).toBe(1200.5);
+    expect(parseCell("1,200%", true).value).toBe(1200);
+    for (const bad of ["1,5", "1,20", "1,,200", "12,34", ",", ",5", "1200,", "0,500", "1.000,5"]) {
+      expect(parseCell(bad, false).value, bad).toBeNull();
+    }
+    expect(parseCell("  ", false).value).toBe(0);
+    // 시각·실행 시간·반복도 같다
+    const d = rate(1, [[1], [2]]);
+    expect(kinds(setPointTime(d, 1, "min", "1,5"))).toEqual(["time"]);
+    expect(kinds({ ...d, repeat: "1,0" })).toEqual(["repeat"]);
+    expect(mixFromDraft({ ...d, repeat: "1,000" }).repeat).toBe(1000);
+    expect(kinds({ ...rate(1, [[1]]), lengthMin: "1,5" })).toEqual(["length"]);
+  });
+
+  it("broken_stored_config_does_not_throw", () => {
+    const row = (id: string) => ({ steps: [{ id, url: "GET /a" }] });
+    const make = (over: Record<string, unknown>) =>
+      draftOf({
+        entry: "rate",
+        rows: [row("01A"), row("01B")],
+        points: [{ name: "", at_seconds: 0, values: [1, 2] }],
+        repeat: 1,
+        length_seconds: 60,
+        ...over,
+      });
+    const point = (values: number[]) => [{ name: "", at_seconds: 0, values }];
+    const short = make({ points: point([1]) });
+    expect(short.points[0].cells).toEqual([cellOf(1), { text: "", value: null }]);
+    expect(kinds(short)).toContain("cell");
+    const long = make({ points: point([1, 2, 3]) });
+    expect(long.points[0].cells.map((c) => [c.text, c.value])).toEqual([
+      ["1", null],
+      ["2", null],
+    ]);
+    // 같은 글자를 다시 넣으면 읽힌다
+    expect(setCell(long, 0, 0, "1").points[0].cells[0]).toEqual(cellOf(1));
+    const noTotal = make({ entry: "share" });
+    expect(noTotal.points[0].total).toEqual({ text: "", value: null });
+    expect(kinds(noTotal)).toContain("total");
+    const noPoints = make({ points: [] });
+    expect(noPoints.points).toHaveLength(1);
+    expect(kinds(noPoints)).toContain("cell");
+    expect(addPoint(noPoints).points).toHaveLength(2);
+    const empty = make({ rows: [], points: [] });
+    expect(kinds(empty)).toEqual(["no_steps"]);
+    const noSteps = make({ rows: [{ steps: [] }, row("01B")], points: point([1, -1]) });
+    const bad = setCell(noSteps, 0, 0, "abc");
+    for (const d of [short, long, noTotal, noPoints, empty, noSteps, bad]) {
+      for (const e of mixErrors(d, RACE)) expect(mixErrorText(e, d)).not.toBe("");
+      d.points.forEach((_, i) => pointRates(d, i));
+      d.rows.forEach((r, i) => {
+        rowLabel(r, RACE);
+        mergeTarget(d, i, RACE);
+      });
+    }
+  });
+
+  it("in_time_order", () => {
+    const d = rate(1, [[1], [2]], [0, 600]);
+    expect(inTimeOrder(d)).toBe(true);
+    expect(inTimeOrder(setPointTime(d, 0, "min", "20"))).toBe(false);
+    expect(inTimeOrder(setPointTime(d, 0, "min", "10"))).toBe(false);
+    expect(inTimeOrder(setPointTime(d, 1, "sec", "x"))).toBe(false);
+    expect(inTimeOrder(sortPoints(setPointTime(d, 0, "min", "20")))).toBe(true);
+    expect(inTimeOrder(rate(1, [[1]]))).toBe(true);
   });
 
   it("added_point_copies_the_last_one", () => {

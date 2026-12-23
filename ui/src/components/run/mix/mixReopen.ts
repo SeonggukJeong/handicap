@@ -7,6 +7,7 @@ import {
   cutUrl,
   freshKey,
   pointRates,
+  pointUnread,
   splitStoredUrl,
   stepUrl,
   stepsRowKey,
@@ -34,9 +35,16 @@ function compare(stored: string, info: MixStepInfo) {
 const amount = (v: number): string =>
   Number(cellOf(v).text).toLocaleString("ko-KR", { maximumFractionDigits: 20 });
 
-/** 「목표는 (최고) 초당 n번(시작)이었습니다」 — 비율로 적었어도 초당 횟수로. */
-function wasText(d: MixDraft, row: number): string {
-  const rates = d.points.map((_, i) => pointRates(d, i)[row]);
+/** 이 줄의 초당 횟수를 이 시점에서 읽을 수 있는가. */
+function readable(d: MixDraft, i: number, row: number): boolean {
+  const share = d.entry === "share" && d.rows[row].kind === "steps";
+  return share ? !pointUnread(d, i) : d.points[i].cells[row].value !== null;
+}
+
+/** 「목표는 (최고) 초당 n번(시작)이었습니다」 — 비율로 적었어도 초당 횟수로. 읽히는 시점이 없으면 null. */
+function wasText(d: MixDraft, row: number): string | null {
+  const rates = d.points.flatMap((_, i) => (readable(d, i, row) ? [pointRates(d, i)[row]] : []));
+  if (rates.length === 0) return null;
   const peak = Math.max(...rates);
   const same = rates.every((r) => r === peak);
   const starts = d.rows[row].kind !== "steps";
@@ -50,6 +58,28 @@ function wasText(d: MixDraft, row: number): string {
   return say(amount(peak));
 }
 
+const sentence = (...parts: (string | null)[]): string => parts.filter(Boolean).join(" ");
+
+/** 뺀 요청 줄만큼 전체 RPS를 줄여 남은 요청의 초당 횟수를 그대로 둔다. 비율 칸은 적은 그대로. */
+function cutTotals(d: MixDraft, kept: ReadonlySet<number>) {
+  let cut = false;
+  const points = d.points.map((p, i) => {
+    if (pointUnread(d, i)) return p;
+    const rates = pointRates(d, i);
+    let left = 0;
+    let gone = 0;
+    d.rows.forEach((row, k) => {
+      if (row.kind !== "steps") return;
+      if (kept.has(k)) left += rates[k];
+      else gone += rates[k];
+    });
+    if (gone <= 0) return p;
+    cut = true;
+    return { ...p, total: cellOf(left) };
+  });
+  return { points, cut };
+}
+
 export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices: string[] } {
   const info = new Map(t.steps.map((s) => [s.id, s]));
   const countable = (id: string) => {
@@ -61,7 +91,6 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
   const removed: string[] = [];
   const rows: Draft[] = [];
   const detached: Draft[] = [];
-  let dropped = false; // 요청 줄이 통째로 빠졌는가
   let changed = false;
 
   d.rows.forEach((row, from) => {
@@ -70,7 +99,7 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
       if (flow?.needsFlowRow) rows.push({ row, from });
       else {
         const why = flow === undefined ? ko.mixRun.noticeFlowGone : ko.mixRun.noticeFlowCountable;
-        removed.push(`${why(row.flow)} ${wasText(d, from)}`);
+        removed.push(sentence(why(row.flow), wasText(d, from)));
         changed = true;
       }
       return;
@@ -78,9 +107,14 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
     if (row.kind === "start") {
       if (t.needsStartRow && t.steps.length > 0) rows.push({ row, from });
       else {
-        removed.push(`${ko.mixRun.noticeStartGone} ${wasText(d, from)}`);
+        removed.push(sentence(ko.mixRun.noticeStartGone, wasText(d, from)));
         changed = true;
       }
+      return;
+    }
+    if (row.steps.length === 0) {
+      removed.push(sentence(ko.mixRun.noticeEmptyRow, wasText(d, from)));
+      changed = true;
       return;
     }
 
@@ -136,10 +170,9 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
     }
 
     if (stay.length === 0) {
-      dropped = true;
       // 줄의 목표는 마지막 알림에 한 번만 붙인다.
       gone.forEach((text, i) =>
-        removed.push(i === gone.length - 1 ? `${text} ${wasText(d, from)}` : text),
+        removed.push(i === gone.length - 1 ? sentence(text, wasText(d, from)) : text),
       );
       return;
     }
@@ -205,11 +238,13 @@ export function reopenMix(d: MixDraft, t: MixTable): { draft: MixDraft; notices:
 
   const requests = nextRows.some((r) => r.kind === "steps");
   const entry = requests ? d.entry : "rate";
-  // 「남은 요청」은 저장돼 있던 요청 줄이 남았을 때만 있다.
-  const left = rows.some(({ row }) => row.kind === "steps");
-  if (entry === "share" && dropped && left) removed.push(ko.mixRun.noticeShareTotalKept);
+  const totals =
+    entry === "share"
+      ? cutTotals(d, new Set(rows.flatMap(({ from }) => (from === null ? [] : [from]))))
+      : { points: d.points, cut: false };
+  if (totals.cut) removed.push(ko.mixRun.noticeShareTotalCut);
 
-  const points = d.points.map((p) => ({
+  const points = totals.points.map((p) => ({
     ...p,
     cells: all.map(({ from }) => (from === null ? cellOf(0) : p.cells[from])),
   }));

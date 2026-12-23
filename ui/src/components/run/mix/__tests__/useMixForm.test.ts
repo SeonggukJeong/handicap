@@ -102,6 +102,27 @@ describe("useMixForm", () => {
     expect(result.current.notices).toHaveLength(2);
   });
 
+  it("a_second_removal_is_told_again", () => {
+    // 횟수 방식으로 — 초당 횟수가 그대로 알림에 나온다
+    const { result, rerender } = render(TWO, {
+      ...SAVED,
+      points: [{ name: "", at_seconds: 0, values: [3, 1] }],
+    });
+    const typeTarget = () => act(() => result.current.edit((d) => setCell(d, 0, 1, "4")));
+    typeTarget();
+    rerender({ scenario: ONE });
+    act(() => result.current.edit((d) => setCell(d, 0, 0, "7")));
+    rerender({ scenario: TWO });
+    typeTarget();
+    rerender({ scenario: ONE });
+    const gone = "「GET /b」(이)가 시나리오에서 없어져 뺐습니다. 목표는 초당 4번이었습니다.";
+    expect(result.current.notices).toEqual([
+      gone.replace("(이)가", "가"),
+      "「B」(이)가 새로 생겼습니다. 목표 0으로 넣었습니다.",
+      gone.replace("(이)가", "가"),
+    ]);
+  });
+
   it("notices_stay_after_an_edit_and_reset_takes_the_given_config", () => {
     const { result } = render(ONE, SAVED);
     act(() => result.current.edit((d) => setCell(d, 0, 0, "9")));

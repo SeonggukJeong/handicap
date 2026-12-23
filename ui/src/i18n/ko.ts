@@ -4730,8 +4730,8 @@ export const ko = {
     noticeWasStarts: (rate: string) => `목표는 초당 ${rate}번 시작이었습니다.`,
     noticeWasStartsPeak: (rate: string) => `목표는 최고 초당 ${rate}번 시작이었습니다.`,
     noticeRowKept: (row: string) => `「${row}」 줄의 목표는 그대로 두었습니다.`,
-    noticeShareTotalKept:
-      "비율로 적은 설정이라 전체 RPS는 그대로입니다. 남은 요청이 그만큼 더 나갑니다.",
+    noticeShareTotalCut: "뺀 만큼 전체 RPS를 줄였습니다. 다른 요청의 양은 그대로입니다.",
+    noticeEmptyRow: "스텝이 없는 줄을 뺐습니다.",
     noticeFlowAdded: (flow: string) => `「${flow}」 흐름의 줄을 목표 0으로 넣었습니다.`,
     noticeFlowGone: (flow: string) => `「${flow}」 흐름이 없어져 그 줄을 뺐습니다.`,
     noticeFlowCountable: (flow: string) =>

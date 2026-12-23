@@ -43,9 +43,17 @@ export function cellOf(value: number): MixCell {
   return { text: String(Number(shown)), value };
 }
 
+/** 빈칸과 천 단위 쉼표를 뗀 글자. 쉼표가 다른 자리에 있으면 null — `1,5`를 15로 읽지 않는다. */
+function plain(text: string): string | null {
+  const s = text.replace(/\s/g, "");
+  if (!s.includes(",")) return s;
+  return /^[1-9]\d{0,2}(,\d{3})+(\.\d*)?%?$/.test(s) ? s.replace(/,/g, "") : null;
+}
+
 export function parseCell(text: string, percent: boolean): MixCell {
-  let s = text.replace(/[,\s]/g, "");
-  if (s === "") return { text, value: 0 };
+  if (text.trim() === "") return { text, value: 0 };
+  let s = plain(text);
+  if (s === null) return { text, value: null };
   if (percent && s.endsWith("%")) s = s.slice(0, -1);
   if (!/^(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(s)) return { text, value: null };
   const value = Number(s);
@@ -83,8 +91,8 @@ const timeParts = (seconds: number) => ({
 
 /** 분·초 → 초. 둘 다 빈칸이거나 정수가 아니면 null. */
 function seconds(min: string, sec: string): number | null {
-  const [m, s] = [min, sec].map((t) => t.replace(/[,\s]/g, ""));
-  if (m === "" && s === "") return null;
+  const [m, s] = [min, sec].map(plain);
+  if (m === null || s === null || (m === "" && s === "")) return null;
   if (!/^\d*$/.test(m) || !/^\d*$/.test(s)) return null;
   return Number(m) * 60 + Number(s);
 }
@@ -155,15 +163,28 @@ export function draftFromMix(mix: RequestMix): MixDraft {
   }
   const length = mix.length_seconds ?? mix.points.at(-1)?.at_seconds ?? 0;
   const { min: lengthMin, sec: lengthSec } = timeParts(length);
+  // 꺼진 예약은 서버 검사를 건너뛰어 모양이 어긋난 설정이 있을 수 있다. 어긋난 곳은 틀린 칸으로.
+  const source: RequestMix["points"] =
+    mix.points.length > 0 ? mix.points : [{ name: "", at_seconds: 0, values: [] }];
+  const cellsOf = (values: number[]): MixCell[] =>
+    rows.map((_, k) => {
+      if (k >= values.length) return invalid("");
+      // 값이 줄보다 많으면 어느 값이 어느 줄의 것인지 모른다.
+      return values.length > rows.length ? invalid(cellOf(values[k]).text) : cellOf(values[k]);
+    });
+  const totalOf = (total: number | undefined): MixCell => {
+    if (total !== undefined) return cellOf(total);
+    return mix.entry === "share" ? invalid("") : cellOf(0);
+  };
   return {
     entry: mix.entry,
     rows,
-    points: mix.points.map((p, i) => ({
+    points: source.map((p, i) => ({
       key: `p${i}`,
       name: p.name,
       ...timeParts(p.at_seconds),
-      total: cellOf(p.total_rps ?? 0),
-      cells: p.values.map(cellOf),
+      total: totalOf(p.total_rps),
+      cells: cellsOf(p.values),
     })),
     repeat: String(mix.repeat),
     lengthMin,
@@ -191,7 +212,7 @@ export function mixFromDraft(d: MixDraft): RequestMix {
       return { start: true };
     }),
     points,
-    repeat: Number(d.repeat.replace(/[,\s]/g, "")),
+    repeat: repeatCount(d) ?? 0,
     ...(one ? { length_seconds: seconds(d.lengthMin, d.lengthSec) ?? 0 } : {}),
   };
 }
@@ -236,9 +257,9 @@ export function rowLabel(row: MixRowDraft, t: MixTable): { name: string; url: st
   if (row.kind === "flow") return { name: row.flow, url: null };
   if (row.kind === "start") return { name: ko.mixRun.startRowName, url: null };
   const first = row.steps[0];
-  const found = t.steps.find((s) => s.id === first.id);
+  const found = t.steps.find((s) => s.id === first?.id);
   return found === undefined
-    ? { name: first.url, url: first.url }
+    ? { name: first?.url ?? "", url: first?.url ?? null }
     : { name: found.name, url: stepUrl(found) };
 }
 
@@ -254,9 +275,38 @@ export function totalSeconds(d: MixDraft): number | null {
 }
 
 function repeatCount(d: MixDraft): number | null {
-  const s = d.repeat.replace(/[,\s]/g, "");
+  const s = plain(d.repeat) ?? "";
   const n = Number(s);
   return /^\d+$/.test(s) && n >= 1 && n <= MAX_REPEAT ? n : null;
+}
+
+/** 시점이 열 차례대로 늘어서 있는가. `mixFromDraft`는 시각 순으로 보내므로, 아니면 답의 시점과 열이 어긋난다. */
+export function inTimeOrder(d: MixDraft): boolean {
+  if (d.points.length < 2) return true;
+  let before = -1;
+  return d.points.every((p) => {
+    const at = pointSeconds(p);
+    if (at === null || at <= before) return false;
+    before = at;
+    return true;
+  });
+}
+
+const totalUnread = (p: MixPointDraft): boolean =>
+  p.total.value === null || p.total.text.trim() === "";
+
+/** 이 시점에 읽지 못한 양이 있는가. */
+export const pointUnread = (d: MixDraft, i: number): boolean =>
+  d.points[i].cells.some((c) => c.value === null) ||
+  (d.entry === "share" && totalUnread(d.points[i]));
+
+/** 읽지 못하는 양은 다른 방식으로 옮길 수 없다. */
+export function canSwitchEntry(d: MixDraft): boolean {
+  return d.points.every((p, i) => {
+    if (pointUnread(d, i)) return false;
+    if (d.entry === "share" && valueOf(p.total) > 0 && ratioSum(d, i) <= 0) return false;
+    return pointLoad(d, i) <= MAX_RATE;
+  });
 }
 
 export type MixError =
@@ -296,7 +346,7 @@ export function mixErrors(d: MixDraft, t: MixTable): MixError[] {
       else if (same === undefined) seen.set(at, point);
       else errors.push({ kind: "same_time", a: same, b: point });
     }
-    const badTotal = share && (p.total.value === null || p.total.text.trim() === "");
+    const badTotal = share && totalUnread(p);
     if (badTotal) errors.push({ kind: "total", point });
     let badCell = false;
     p.cells.forEach((c, row) => {
@@ -334,7 +384,7 @@ export function mixErrorText(e: MixError, d: MixDraft): string {
       const row = d.rows[e.row];
       const name =
         row.kind === "steps"
-          ? row.steps[0].url
+          ? (row.steps[0]?.url ?? "")
           : row.kind === "flow"
             ? row.flow
             : ko.mixRun.startRowName;
@@ -379,46 +429,42 @@ const withPoint = (d: MixDraft, i: number, next: MixPointDraft): MixDraft => ({
 });
 
 export function setEntry(d: MixDraft, entry: MixDraft["entry"]): MixDraft {
-  if (d.entry === entry) return d;
+  if (d.entry === entry || !canSwitchEntry(d)) return d;
   const points = d.points.map((p, i) => {
     const request = (k: number) => d.rows[k].kind === "steps";
     if (entry === "share") {
       const sum = ratioSum(d, i);
       return {
         ...p,
-        total: bounded(sum),
+        total: cellOf(sum),
         cells: p.cells.map((c, k) =>
-          !request(k) || c.value === null ? c : cellOf(sum > 0 ? (c.value / sum) * 100 : 0),
+          request(k) ? cellOf(sum > 0 ? (valueOf(c) / sum) * 100 : 0) : c,
         ),
       };
     }
-    // 전체 RPS를 읽지 못하면 횟수를 만들 수 없다 — 0으로 두지 않고 틀린 칸으로 남긴다.
-    const noTotal = p.total.value === null || p.total.text.trim() === "";
     const rates = pointRates(d, i);
-    return {
-      ...p,
-      cells: p.cells.map((c, k) => {
-        if (!request(k) || c.value === null) return c;
-        return noTotal ? invalid(p.total.text) : bounded(rates[k]);
-      }),
-    };
+    return { ...p, cells: p.cells.map((c, k) => (request(k) ? cellOf(rates[k]) : c)) };
   });
   return { ...d, entry, points };
 }
 
+/** 보이는 글자는 반올림한 것이라, 같은 글자면 가진 값을 둔다. 틀린 칸은 다시 읽는다. */
+const unchanged = (cell: MixCell, next: MixCell): boolean =>
+  cell.text === next.text && (cell.value !== null || next.value === null);
+
 export function setCell(d: MixDraft, point: number, row: number, text: string): MixDraft {
   const p = d.points[point];
-  // 보이는 글자는 반올림한 것이라, 그대로면 가진 값을 둔다.
-  if (p.cells[row].text === text) return d;
   const percent = d.entry === "share" && d.rows[row].kind === "steps";
-  const cells = p.cells.map((c, k) => (k === row ? parseCell(text, percent) : c));
+  const next = parseCell(text, percent);
+  if (unchanged(p.cells[row], next)) return d;
+  const cells = p.cells.map((c, k) => (k === row ? next : c));
   return withPoint(d, point, { ...p, cells });
 }
 
 export function setTotal(d: MixDraft, point: number, text: string): MixDraft {
   const p = d.points[point];
-  if (p.total.text === text) return d;
-  return withPoint(d, point, { ...p, total: parseCell(text, false) });
+  const next = parseCell(text, false);
+  return unchanged(p.total, next) ? d : withPoint(d, point, { ...p, total: next });
 }
 
 export function setPointName(d: MixDraft, point: number, name: string): MixDraft {
@@ -593,10 +639,14 @@ export function applyFixed(
 /** `?` 앞이 같은 첫 다른 줄. */
 export function mergeTarget(d: MixDraft, row: number, t: MixTable): number | null {
   const source = d.rows[row];
-  if (source?.kind !== "steps") return null;
+  if (source?.kind !== "steps" || source.steps.length === 0) return null;
   const base = stepAddress(source.steps[0], t).base;
   const at = d.rows.findIndex(
-    (r, k) => k !== row && r.kind === "steps" && stepAddress(r.steps[0], t).base === base,
+    (r, k) =>
+      k !== row &&
+      r.kind === "steps" &&
+      r.steps.length > 0 &&
+      stepAddress(r.steps[0], t).base === base,
   );
   return at < 0 ? null : at;
 }

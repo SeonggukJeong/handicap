@@ -45,9 +45,7 @@ function fit(s: State, table: MixTable, key: string): { draft: MixDraft; notices
   const base = s.draft ?? (s.saved === null ? null : draftFromMix(s.saved));
   if (base === null) return { draft: initialMixDraft(table), notices: [] };
   const fitted = reopenMix(base, table);
-  // 앞 맞춤에서 이미 말한 글만 뺀다 — 이번 맞춤 안의 같은 글(이름이 같은 스텝 둘)은 둘 다 둔다.
-  const added = fitted.notices.filter((n) => !s.notices.includes(n));
-  return { draft: fitted.draft, notices: [...s.notices, ...added] };
+  return { draft: fitted.draft, notices: [...s.notices, ...fitted.notices] };
 }
 
 export function useMixForm(

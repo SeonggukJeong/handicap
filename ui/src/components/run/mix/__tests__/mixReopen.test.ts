@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { RequestMix } from "../../../../api/schemas";
-import { draftFromMix, mixErrors, mixFromDraft, type MixDraft } from "../mixDraft";
+import {
+  draftFromMix,
+  mixErrors,
+  mixFromDraft,
+  pointRates,
+  setCell,
+  type MixDraft,
+} from "../mixDraft";
 import { reopenMix } from "../mixReopen";
 import type { MixTable } from "../mixTable";
 import { flowOf, stepInfo, tableOf } from "./mixDraftFixtures";
@@ -107,21 +114,75 @@ describe("reopenMix", () => {
     });
     const out = reopenMix(d, tableOf([RACES]));
     expect(out.notices[0]).toContain("목표는 초당 10번이었습니다.");
-    expect(out.notices[1]).toBe(
-      "비율로 적은 설정이라 전체 RPS는 그대로입니다. 남은 요청이 그만큼 더 나갑니다.",
-    );
+    expect(out.notices[1]).toBe("뺀 만큼 전체 RPS를 줄였습니다. 다른 요청의 양은 그대로입니다.");
     expect(out.draft.entry).toBe("share");
+    expect(out.draft.points[0].total).toEqual({ text: "190", value: 190 });
+    expect(out.draft.points[0].cells[0]).toBe(d.points[0].cells[0]);
+    expect(pointRates(out.draft, 0)[0]).toBeCloseTo(pointRates(d, 0)[0], 9);
   });
 
-  it("share_note_only_when_an_old_request_row_is_left", () => {
+  it("share_total_shrinks_only_where_the_removed_row_sent", () => {
     const d = draftFromMix({
       entry: "share",
-      rows: rowsOf([NOTICE]),
-      points: [{ name: "", at_seconds: 0, total_rps: 200, values: [100] }],
+      rows: rowsOf([RACES], [ODDS], [NOTICE]),
+      points: [
+        { name: "", at_seconds: 0, total_rps: 100, values: [3, 4, 0] },
+        { name: "", at_seconds: 60, total_rps: 90, values: [10, 20, 60] },
+        { name: "", at_seconds: 120, total_rps: 50, values: [0, 0, 7] },
+      ],
+      repeat: 1,
+    });
+    const unreadable = setCell(d, 1, 0, "abc");
+    const t = tableOf([RACES, ODDS]);
+    const out = reopenMix(d, t).draft;
+    expect(out.points[0].total).toBe(d.points[0].total);
+    expect(out.points[2].total.value).toBe(0);
+    for (const i of [0, 1, 2]) {
+      pointRates(out, i).forEach((v, k) => expect(v).toBeCloseTo(pointRates(d, i)[k], 9));
+    }
+    expect(mixErrors(out, t)).toEqual([]);
+    expect(reopenMix(unreadable, t).draft.points[1].total).toBe(unreadable.points[1].total);
+  });
+
+  it("share_note_only_when_a_total_changed", () => {
+    const d = draftFromMix({
+      entry: "share",
+      rows: rowsOf([RACES], [NOTICE]),
+      points: [{ name: "", at_seconds: 0, total_rps: 200, values: [100, 0] }],
       repeat: 1,
       length_seconds: 60,
     });
-    expect(notices(d, tableOf([RACES]))).toHaveLength(2);
+    expect(notices(d, tableOf([RACES]))).toHaveLength(1);
+  });
+
+  it("unreadable_points_are_left_out_of_the_removed_target", () => {
+    const d = mixOf(rowsOf([RACES], [NOTICE]), [
+      [1, 4],
+      [1, 9],
+    ]);
+    const t = tableOf([RACES]);
+    expect(notices(setCell(d, 1, 1, "abc"), t)).toEqual([
+      "「GET {{base}}/notices」가 시나리오에서 없어져 뺐습니다. 목표는 초당 4번이었습니다.",
+    ]);
+    expect(notices(setCell(setCell(d, 0, 1, "abc"), 1, 1, "x"), t)).toEqual([
+      "「GET {{base}}/notices」가 시나리오에서 없어져 뺐습니다.",
+    ]);
+  });
+
+  it("broken_stored_config_is_fitted_without_throwing", () => {
+    const t = tableOf([RACES]);
+    for (const d of [
+      mixOf([], []),
+      mixOf([{ steps: [] }], [[1]]),
+      mixOf(rowsOf([RACES], [NOTICE]), [[1]]),
+      mixOf(rowsOf([NOTICE]), [[1, 2]], { entry: "share" }),
+    ]) {
+      const out = reopenMix(d, t);
+      expect(out.draft.points.every((p) => p.cells.length === out.draft.rows.length)).toBe(true);
+    }
+    expect(notices(mixOf([{ steps: [] }, ...rowsOf([RACES])], [[0, 5]]), t)).toEqual([
+      "스텝이 없는 줄을 뺐습니다. 목표는 초당 0번이었습니다.",
+    ]);
   });
 
   it("two_new_steps_with_one_name_are_told_twice", () => {
