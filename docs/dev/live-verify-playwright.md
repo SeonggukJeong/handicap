@@ -144,3 +144,8 @@ flex 줄(`align-items: stretch` 기본)의 라벨 `span`은 옆 칸 값이 두 �
 - 탭 4–6개를 `Promise.all`로 돌리면 240회가 1분 남짓이다. 마우스는 탭마다 따로라 서로 섞이지 않는다.
 - `browser_run_code_unsafe`의 `filename`은 워크트리 안만 읽는다 — 긴 스크립트는 `.playwright-mcp/` 아래에 둔다(gitignore).
 - 잡을 손잡이가 스크롤 칸 밖에 있으면 `boundingBox()`는 값을 주지만 마우스는 다른 요소를 누른다. `document.elementFromPoint`로 먼저 확인.
+
+## 화면이 멈추는 시간 재기 (request-mix C 2026-12-24)
+
+- **잴 계산이 실제로 도는 상태인지 먼저 본다** — 극단값 표에 적은 값이 합 상한을 넘어 오류 상태였고, 그래서 미리보기가 나가지 않아 「최대 152 ms, 합격」으로 잘못 봤다. 응답 수(`waitForResponse`나 요청 기록)를 시간과 함께 적는다.
+- **글자 사이 간격을 여러 가지로** — 답이 온 뒤의 계산(0.33초)은 디바운스(400ms) + 응답 시간과 겹치는 550–700ms 간격에서만 글자 지연으로 보인다. 120·450·1,500ms에서는 멀쩡했다. `PerformanceObserver`의 `longtask`를 함께 본다.
