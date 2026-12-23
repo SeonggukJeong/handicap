@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ScenarioTraceSchema, type ScenarioTrace } from "../../../api/schemas";
 import type { Step } from "../../../scenario/model";
 import { TestRunPanel } from "../TestRunPanel";
+import { SequentialRunPanel } from "../SequentialRunPanel";
 import { ko } from "../../../i18n/ko";
 
 const TRACE: ScenarioTrace = {
@@ -512,10 +513,39 @@ describe("TestRunPanel 준비 표지", () => {
     expect(within(items[1]).queryByText("준비")).not.toBeInTheDocument();
   });
 
-  it("준비 행이 없는 목록에는 스텝 이름이 나오지 않는다", () => {
+  it("준비 행이 없는 목록에도 스텝 이름이 늘 나온다", () => {
     render(<TestRunPanel trace={{ ...SETUP_TRACE, steps: [row(B_ID)] }} steps={STEPS} />);
     const item = screen.getAllByRole("listitem")[0];
+    expect(within(item).getByText("조회")).toBeInTheDocument();
+  });
+
+  it("차례 실행 결과의 행에도 스텝 이름이 나온다", () => {
+    render(
+      <SequentialRunPanel
+        seq={{
+          ok: true,
+          truncated: false,
+          total_ms: 1,
+          rows: [{ row_index: 0, trace: { ...SETUP_TRACE, ok: true, steps: [row(B_ID)] } }],
+          setup_steps: [],
+          setup_failed: false,
+        }}
+        steps={STEPS}
+        requestedRows={1}
+        expandedRow={0}
+        onExpandRow={() => {}}
+      />,
+    );
+    expect(screen.getByText("조회")).toBeInTheDocument();
+  });
+
+  it("스텝을 못 찾으면 이름 없이 그대로 보인다", () => {
+    const GONE = "01HX0000000000000000000099";
+    render(<TestRunPanel trace={{ ...SETUP_TRACE, steps: [row(GONE)] }} steps={STEPS} />);
+    const item = screen.getAllByRole("listitem")[0];
     expect(within(item).queryByText("조회")).not.toBeInTheDocument();
+    expect(within(item).queryByText(GONE)).not.toBeInTheDocument();
+    expect(within(item).getByText("http://api/ping")).toBeInTheDocument();
   });
 
   it("구분선은 바로 다음이 본 행인 준비 행에만 있다", () => {

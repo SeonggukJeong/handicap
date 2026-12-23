@@ -1448,6 +1448,14 @@ export const ko = {
     testRunSetupFailed: "준비 스텝이 실패해 본 스텝을 실행하지 않았습니다",
     flowHead: (i: number, n: number, name: string | undefined) =>
       name === undefined ? `흐름 ${i}/${n}` : `흐름 ${i}/${n}: ${name}`,
+    flowRunNotice: (flows: number, writeNames: ReadonlyArray<string>) =>
+      `흐름 ${flows}개를 한 번씩 모두 실행합니다.` +
+      (writeNames.length > 0 ? ` ${quotedNames(writeNames, "·")} 요청도 실제로 나갑니다.` : ""),
+    flowRunCount: (flows: number, requests: number, exact: boolean, perRow: boolean) =>
+      (perRow ? "행마다 " : "") +
+      `흐름 ${flows}개` +
+      (requests > 0 ? ` · 요청 ${requests}개${exact ? "" : " 이상"}` : ""),
+    flowRunOverCap: "최대 요청 수보다 많아 뒤쪽 흐름은 실행되지 않을 수 있습니다",
     seqSetupTitle: "준비 스텝 — 첫 행 앞에 한 번 실행",
     seqRowTruncated: "이 행은 상한 도달로 중간에 잘렸습니다",
     // ── 테스트 흐름 칩 스트립 (B13 슬라이스 2) ──

@@ -56,7 +56,6 @@ function HttpRow({
   steps,
   onAddExtract,
   divider = false,
-  showName = false,
 }: {
   step: StepTrace;
   steps?: ReadonlyArray<Step>;
@@ -64,11 +63,9 @@ function HttpRow({
   /** 굵은 구분선을 그리는 행 — 바로 다음 행이 본 스텝 행인 준비 행, 그리고 `setupEndDivider`가
    *  넘어온 준비 행만 있는 목록의 마지막 행. */
   divider?: boolean;
-  /** 목록에 준비 행이 있을 때만 — 모든 행 앞에 스텝 이름을 보인다. */
-  showName?: boolean;
 }) {
   const isSetupRow = step.section === "setup";
-  const rowName = showName && steps ? findStepById(steps, step.step_id)?.name : undefined;
+  const rowName = steps ? findStepById(steps, step.step_id)?.name : undefined;
   const errorText = traceErrorText(step, (id) =>
     steps ? findStepById(steps, id)?.name : undefined,
   );
@@ -123,7 +120,9 @@ function HttpRow({
       >
         <span className="font-mono text-xs text-slate-400">{open ? "▾" : "▸"}</span>
         {isSetupRow && <SetupBadge />}
-        {rowName !== undefined && <span className="text-sm font-medium">{rowName}</span>}
+        {rowName !== undefined && (
+          <span className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{rowName}</span>
+        )}
         {step.loop_index !== null && chip(`#${step.loop_index}`, "bg-slate-100 text-slate-600")}
         {chip(req?.method ?? "—", "bg-slate-800 text-white")}
         <span className="font-mono text-xs break-all">{req?.url ?? "(no request)"}</span>
@@ -311,7 +310,6 @@ export function TraceStepList({
   if (trace.steps.length === 0 && flows.length === 0) {
     return <p className="text-sm text-slate-500">실행할 스텝이 없습니다.</p>;
   }
-  const hasSetupRow = trace.steps.some((s) => s.section === "setup");
   const mix = findMix(steps ?? []);
   // 분모는 시나리오의 흐름 수 — 잘려서 돌지 않은 흐름이 있음이 보인다.
   const flowCount = Math.max(mix?.flows.length ?? 0, flows.length);
@@ -350,7 +348,6 @@ export function TraceStepList({
         step={step}
         steps={steps}
         onAddExtract={onAddExtract}
-        showName={hasSetupRow}
         divider={
           step.section === "setup" &&
           (next !== undefined ? next.section !== "setup" : setupEndDivider || flows.length > 0)

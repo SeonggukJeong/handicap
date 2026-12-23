@@ -5,7 +5,15 @@ import { useEnvironment, useTestRun, useTestRunSequential } from "../../api/hook
 import { ko } from "../../i18n/ko";
 import { resolveEnv, type EnvEntry } from "../../api/envOverlay";
 import { parseScenarioDoc } from "../../scenario/yamlDoc";
-import { allSteps, setupSteps, testRunLeafCount, type Step } from "../../scenario/model";
+import {
+  allSteps,
+  findMix,
+  flattenHttpSteps,
+  setupSteps,
+  testRunLeafCount,
+  type Step,
+} from "../../scenario/model";
+import { testRunRequestRange } from "../run/sizing";
 import type { ScenarioTrace } from "../../api/schemas";
 import { useScenarioEditor } from "../../scenario/store";
 import { DRAFT_KEY, fingerprintHash, recordVerified } from "../../scenario/trustPrefs";
@@ -52,8 +60,24 @@ export function TestRunSection({ yamlText }: { yamlText: string }) {
       setupCount: setupSteps(parsed.model).length,
     };
   }, [yamlText]);
+  // 흐름 나누기가 있으면 누르기 전에 알릴 것: 흐름 수, 나갈 요청 수, 되돌릴 수 없는 요청의 이름.
+  const flowRun = useMemo(() => {
+    const mix = findMix(bodySteps);
+    if (mix === null) return null;
+    const writes = flattenHttpSteps(bodySteps)
+      .filter((s) => !["GET", "HEAD", "OPTIONS"].includes(s.request.method))
+      .map((s) => s.name);
+    return {
+      flows: mix.flows.length,
+      writeNames: [...new Set(writes)],
+      ...testRunRequestRange(bodySteps),
+    };
+  }, [bodySteps]);
   // 행마다 도는 요청 수 = 본 스텝만. 준비 요청은 한 번뿐이라 setupCount로 따로 센다.
-  const leafCount = useMemo(() => testRunLeafCount(bodySteps), [bodySteps]);
+  const leafCount = flowRun ? flowRun.min : testRunLeafCount(bodySteps);
+  // 데이터셋을 차례로 돌면 개수는 행 하나치이고, 상한 안내는 데이터셋 칸이 행 수를 곱해 낸다.
+  const perRow = dsState?.kind === "ready" && dsState.config.mode === "sequential";
+  const flowRequests = flowRun ? flowRun.min + (perRow ? 0 : setupCount) : 0;
   const isPending = testRun.isPending || testRunSeq.isPending;
   const dsIncomplete = dsState?.kind === "incomplete";
   // 고칠 곳이 있는 본문 검사 초안은 버퍼에 없다 — 그대로 돌리면 그 검사가 조용히 빠진다(US5).
@@ -174,15 +198,28 @@ export function TestRunSection({ yamlText }: { yamlText: string }) {
           />
           <span className="text-slate-600">{ko.editor.testRunThinkTime}</span>
         </label>
-        <div className="flex items-center gap-2">
+        {flowRun && (
+          <p className="text-[13px] text-slate-600 [overflow-wrap:anywhere] [word-break:keep-all]">
+            {ko.editor.flowRunNotice(flowRun.flows, flowRun.writeNames)}
+          </p>
+        )}
+        <div className={`flex items-center gap-2${flowRun ? " flex-wrap" : ""}`}>
           <Button onClick={fire} disabled={isPending || dsIncomplete || draftBlocked !== null}>
             {isPending ? ko.editor.testRunRunning : ko.editor.testRunRun}
           </Button>
+          {flowRun && (
+            <span className="ml-0.5 text-[13px] text-slate-600">
+              {ko.editor.flowRunCount(flowRun.flows, flowRequests, flowRun.exact, perRow)}
+            </span>
+          )}
           {draftBlocked !== null && <span className="text-xs text-amber-700">{draftBlocked}</span>}
           {dsState?.kind === "incomplete" && (
             <span className="text-xs text-amber-700">{dsState.reason}</span>
           )}
         </div>
+        {flowRun && !perRow && flowRequests > maxRequests && (
+          <p className="text-xs text-amber-700 [word-break:keep-all]">{ko.editor.flowRunOverCap}</p>
+        )}
         {(testRun.error ?? testRunSeq.error) && (
           <Callout variant="error">
             {((testRun.error ?? testRunSeq.error) as Error).message}

@@ -1,5 +1,11 @@
 import type { Run, ScenarioTrace } from "../../api/schemas";
-import { loopPassesForEstimate, type Step, type ThinkTime } from "../../scenario/model";
+import {
+  findMix,
+  isConditionalLoop,
+  loopPassesForEstimate,
+  type Step,
+  type ThinkTime,
+} from "../../scenario/model";
 import { formatDurationKo } from "../../i18n/duration";
 import { ko } from "../../i18n/ko";
 import { fixedTarget } from "./loadModel";
@@ -177,6 +183,72 @@ export function iterationRequestRange(steps: ReadonlyArray<Step>): RequestRange 
     }
   }
   return { min, max };
+}
+
+/** 어느 스텝부터 목록 끝까지 가장 적게 나가는 요청 수를, 그 목록 뒤에 남은 수 `rest`의 함수
+ *  `min(through + rest, cut)`로 적은 것. `cut`은 조건 반복에서 반복이 끝나 뒤를 보내지 않는 길 중
+ *  가장 적은 수(그런 길이 없으면 Infinity). */
+type MinTail = { through: number; cut: number };
+
+function minTail(steps: ReadonlyArray<Step>): MinTail {
+  let through = 0;
+  let cut = Infinity;
+  const append = (next: MinTail) => {
+    cut = Math.min(cut, through + next.cut);
+    through += next.through;
+  };
+  for (const s of steps) {
+    if (s.type === "http") {
+      append({ through: 1, cut: Infinity });
+    } else if (s.type === "loop") {
+      const body = minTail(s.do);
+      // 조건 반복은 최대 횟수까지 풀리지 않으면 그 자리에서 반복이 끝난다(엔진 `ended_by_loop`)
+      // → 첫 회차까지만 보낸다고 센다.
+      if (isConditionalLoop(s)) {
+        append({ through: Infinity, cut: Math.min(body.through, body.cut) });
+      } else {
+        append({ through: loopPassesForEstimate(s, "lower") * body.through, cut: body.cut });
+      }
+    } else if (s.type === "if") {
+      const tails = [s.then, ...s.elif.map((e) => e.then), s.else].map(minTail);
+      append({
+        through: Math.min(...tails.map((t) => t.through)),
+        cut: Math.min(...tails.map((t) => t.cut)),
+      });
+    } else if (s.type === "parallel") {
+      for (const b of s.branches) append(minTail(b.steps));
+    }
+  }
+  return { through, cut };
+}
+
+function hasConditionalLoop(steps: ReadonlyArray<Step>): boolean {
+  return steps.some((s) => {
+    if (s.type === "loop") return isConditionalLoop(s) || hasConditionalLoop(s.do);
+    if (s.type === "if")
+      return [s.then, ...s.elif.map((e) => e.then), s.else].some(hasConditionalLoop);
+    return false;
+  });
+}
+
+/** 미리 실행 1회가 본 스텝에서 보내는 요청 수(준비 제외). 흐름마다 앞 스텝 → 흐름 → 뒤 스텝을 한
+ *  번씩 돈다. `min`은 흐름마다 가장 적게 나가는 수의 합이고, `exact`는 조건에 따라 달라지지 않아
+ *  `min`이 곧 보내는 수일 때 참이다. 요청이 실패하는 경우는 따지지 않는다. */
+export function testRunRequestRange(steps: ReadonlyArray<Step>): { min: number; exact: boolean } {
+  const mix = findMix(steps);
+  const passes =
+    mix === null
+      ? [steps]
+      : mix.flows.map((f) => steps.flatMap((s) => (s === mix ? f.steps : [s])));
+  let min = 0;
+  let exact = true;
+  for (const pass of passes) {
+    const tail = minTail(pass);
+    min += Math.min(tail.through, tail.cut);
+    const range = iterationRequestRange(pass);
+    if (hasConditionalLoop(pass) || range.min !== range.max) exact = false;
+  }
+  return { min, exact };
 }
 
 /** test-run trace에서 반복 1회 측정값 — 준비 구간(행·시간)은 뺀다. 잘렸거나 준비가 실패한
