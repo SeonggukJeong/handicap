@@ -24,8 +24,10 @@ import {
   rowLabel,
   setCell,
   setEntry,
+  setLength,
   setPointName,
   setPointTime,
+  setRepeat,
   setTotal,
   sortPoints,
   splitRow,
@@ -487,6 +489,17 @@ describe("편집", () => {
     let many = three;
     for (let i = 0; i < 200; i++) many = addPoint(many);
     expect(many.points).toHaveLength(100);
+  });
+
+  it("repeat_and_length_take_the_typed_text", () => {
+    const d = rate(1, [[1]]);
+    expect(setRepeat(d, "3").repeat).toBe("3");
+    expect(setRepeat(d, "1")).toBe(d);
+    expect(setLength(d, "min", "7").lengthMin).toBe("7");
+    expect(setLength(d, "sec", "30").lengthSec).toBe("30");
+    expect(totalSeconds(setLength(setLength(d, "min", "7"), "sec", "30"))).toBe(450);
+    expect(setLength(d, "min", "10")).toBe(d);
+    expect(kinds(setLength(d, "min", "x"))).toEqual(["length"]);
   });
 
   it("removing_down_to_one_keeps_the_length", () => {

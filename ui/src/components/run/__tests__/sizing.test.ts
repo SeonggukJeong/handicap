@@ -12,6 +12,8 @@ import {
   iterationHoldMs,
   iterationRequestRange,
   measuredIteration,
+  flowPasses,
+  recommendMixSlots,
 } from "../sizing";
 import { RATE_MIX } from "../../../api/__tests__/requestMixFixtures";
 import { iterationLeafAverage, testRunLeafCount } from "../../../scenario/model";
@@ -100,7 +102,7 @@ describe("recommendSlots", () => {
 });
 
 describe("pickLatestOpenRun", () => {
-  // pickLatestOpenRun이 읽는 필드(status/profile.target_rps/profile.stages/created_at)만 가진 최소 fixture.
+  // pickLatestOpenRun이 읽는 필드(status/created_at/profile의 목표)만 가진 최소 fixture.
   const mk = (profile: Record<string, unknown>, created_at: number, status = "completed"): Run =>
     ({ id: `r${created_at}`, status, profile, created_at }) as unknown as Run;
 
@@ -120,7 +122,7 @@ describe("pickLatestOpenRun", () => {
   });
 
   it("closed+fixed가 stray max_in_flight를 달고 있어도 제외(양성 식)", () => {
-    // is_open_loop는 max_in_flight를 안 보고 target_rps/stages만 본다.
+    // 도착률 run인지는 목표(고정·stages·request_mix)로만 가른다. max_in_flight는 보지 않는다.
     const runs = [mk({ vus: 5, max_in_flight: 999 }, 100)];
     expect(pickLatestOpenRun(runs)).toBeNull();
   });
@@ -130,11 +132,13 @@ describe("pickLatestOpenRun", () => {
     expect(pickLatestOpenRun(runs)).toBeNull();
   });
 
-  it("요청별 목표 run은 고르지 않는다", () => {
+  it("요청별 목표 run도 고르고, 더 새것이 이긴다", () => {
     const mix = mk({ request_mix: RATE_MIX, max_in_flight: 30 }, 300);
-    const fixed = mk({ target_rps: 100, max_in_flight: 50 }, 100);
-    expect(pickLatestOpenRun([mix, fixed])?.created_at).toBe(100);
-    expect(pickLatestOpenRun([mix])).toBeNull();
+    const older = mk({ target_rps: 100, max_in_flight: 50 }, 100);
+    const newer = mk({ target_rps: 100, max_in_flight: 50 }, 500);
+    expect(pickLatestOpenRun([mix, older])?.created_at).toBe(300);
+    expect(pickLatestOpenRun([mix, newer])?.created_at).toBe(500);
+    expect(pickLatestOpenRun([mix])?.created_at).toBe(300);
   });
 
   it("해당 run 없으면 null", () => {
@@ -388,6 +392,103 @@ describe("iterationHoldMs — 시나리오 기본 think time (R15)", () => {
     expect(iterationHoldMs(steps, p50, 50)).toBe(300); // 기본값 없음: max(a=100) + b=200
     // 기본값 500/500: 분기 a엔 미적용(100 유지), 최상위 b에만 +500 → 100 + 700 = 800
     expect(iterationHoldMs(steps, p50, 50, { min_ms: 500, max_ms: 500 })).toBe(800);
+  });
+});
+
+describe("iterationHoldMs — think time을 최댓값이나 0으로 세기", () => {
+  const long = { min_ms: 1000, max_ms: 3000 };
+  const p50 = new Map([["a", 100]]);
+  const loopOf = (over: object, body: Step[]) =>
+    ({ type: "loop", id: "L", name: "L", do: body, ...over }) as unknown as Step;
+  const cond = { left: "a", op: "eq", right: "b" };
+  const parallelOf = (body: Step[]) =>
+    ({
+      type: "parallel",
+      id: "P",
+      name: "P",
+      branches: [{ name: "x", steps: body }],
+    }) as unknown as Step;
+
+  it("max: 스텝의 것과 기본값 모두 최댓값, 동시 실행 안에는 기본값이 없다", () => {
+    expect(iterationHoldMs([http("a", long)], p50, 50, undefined, "max")).toBe(3100);
+    expect(iterationHoldMs([http("a")], p50, 50, long, "max")).toBe(3100);
+    expect(iterationHoldMs([parallelOf([http("a")])], p50, 50, long, "max")).toBe(100);
+    expect(iterationHoldMs([parallelOf([http("a", long)])], p50, 50, undefined, "max")).toBe(3100);
+    expect(iterationHoldMs([loopOf({ repeat: 2 }, [http("a", long)])], p50, 50, long, "max")).toBe(
+      6200,
+    );
+  });
+
+  it("none: 일반 스텝은 0, think를 지키는 조건 반복 안만 최댓값", () => {
+    expect(iterationHoldMs([http("a", long)], p50, 50, long, "none")).toBe(100);
+    expect(iterationHoldMs([loopOf({ repeat: 2 }, [http("a", long)])], p50, 50, long, "none")).toBe(
+      200,
+    );
+    // keep_think는 적지 않으면 켜져 있다(엔진 기본값).
+    const kept = (over: object, body = [http("a", long)]) =>
+      iterationHoldMs([loopOf({ while: cond, ...over }, body)], p50, 50, undefined, "none");
+    expect(kept({})).toBe(3100);
+    expect(kept({ keep_think: true })).toBe(3100);
+    expect(kept({ keep_think: false })).toBe(100);
+    // 그 안의 갈림도 이어받고, 반복 밖으로는 새지 않는다.
+    expect(kept({}, [parallelOf([http("a", long)])])).toBe(3100);
+    expect(
+      iterationHoldMs(
+        [loopOf({ while: cond }, [http("a")]), http("a")],
+        p50,
+        50,
+        { min_ms: 0, max_ms: 10 },
+        "none",
+      ),
+    ).toBe(210);
+  });
+});
+
+describe("recommendMixSlots", () => {
+  it("시점마다 흐름의 시작 횟수 × 한 번의 시간을 더해 가장 큰 시점으로, 부하기마다 1개 더", () => {
+    const starts = [
+      [10, 5],
+      [40, 30],
+    ];
+    expect(recommendMixSlots(starts, [1000, 2000], 2)).toEqual({ slots: 102, point: 1 });
+    expect(recommendMixSlots([...starts].reverse(), [1000, 2000], 1)).toEqual({
+      slots: 101,
+      point: 0,
+    });
+  });
+
+  it("계산 끝자리 때문에 1이 더해지지 않는다", () => {
+    const slots = (flows: number, start: number, ms: number) =>
+      recommendMixSlots([Array(flows).fill(start)], Array(flows).fill(ms), 1)?.slots;
+    expect(slots(10, 0.1, 10_000)).toBe(11);
+    expect(slots(30, 0.1, 1000)).toBe(4); // 더하면 3.0000000000000013
+  });
+
+  it("부하기 수를 읽지 못하면 1대로 세고, 시점이 없거나 시간이 수가 아니면 null", () => {
+    expect(recommendMixSlots([[10]], [1000], NaN)?.slots).toBe(11);
+    expect(recommendMixSlots([[10]], [1000], 0)?.slots).toBe(11);
+    expect(recommendMixSlots([], [], 1)).toBeNull();
+    expect(recommendMixSlots([[10]], [NaN], 1)).toBeNull();
+  });
+});
+
+describe("flowPasses", () => {
+  const leaf = (id: string) => ({ id, type: "http" }) as unknown as Step;
+  it("흐름마다 앞 + 흐름 + 뒤, 흐름 나누기가 없으면 그대로 하나", () => {
+    const mix = {
+      id: "m",
+      type: "mix",
+      flows: [
+        { name: "가", steps: [leaf("a")] },
+        { name: "나", steps: [leaf("b"), leaf("c")] },
+      ],
+    } as unknown as Step;
+    const ids = (steps: Step[]) => flowPasses(steps).map((p) => p.map((s) => s.id));
+    expect(ids([leaf("pre"), mix, leaf("post")])).toEqual([
+      ["pre", "a", "post"],
+      ["pre", "b", "c", "post"],
+    ]);
+    expect(ids([leaf("x"), leaf("y")])).toEqual([["x", "y"]]);
   });
 });
 

@@ -9,6 +9,7 @@ import {
   reasonLines,
   repeatAt,
   shownRows,
+  thinned,
   valuesAt,
 } from "../mixPlan";
 import { flowOf, stepInfo, tableOf } from "./mixDraftFixtures";
@@ -113,6 +114,67 @@ describe("repeatAt", () => {
     expect(repeatAt(d, 600)).toEqual({ round: 2, inside: 0 });
     expect(repeatAt(d, 1200)).toEqual({ round: 3, inside: 0 });
     expect(repeatAt(d, 1800)).toEqual({ round: 3, inside: 600 });
+  });
+});
+
+describe("thinned", () => {
+  const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
+  /** 10초마다 하나씩 100점. 57번째가 가장 크고 23번째가 가장 작다. */
+  const hundred = Array.from({ length: 100 }, (_, i) => ({
+    t: i * 10,
+    v: i === 57 ? [900, 90] : i === 23 ? [0, 1] : [100 + (i % 7), 50 - (i % 5)],
+  }));
+
+  it("unrolls the repeats and drops nothing while there is room", () => {
+    const s = [
+      { t: 0, v: [1] },
+      { t: 60, v: [5] },
+      { t: 100, v: [2] },
+    ];
+    // 반복 경계에서는 한 시각에 점이 둘 — 마지막 값 → 첫 값.
+    expect(thinned(s, 2, 1000, sum)).toEqual([...s, ...s.map((p) => ({ t: p.t + 100, v: p.v }))]);
+    const whole = thinned(hundred, 3, 300, sum);
+    expect(whole).toHaveLength(300);
+    expect(whole[157]).toEqual({ t: 990 + 570, v: [900, 90] });
+    expect(whole[157].v).toBe(hundred[57].v); // 줄 값 배열은 반복끼리 함께 쓴다
+  });
+
+  it("keeps the highest and the lowest sum and both ends of 100,000 points", () => {
+    const thin = thinned(hundred, 1000, 982, sum);
+    expect(thin.length).toBeLessThanOrEqual(982 * 4);
+    expect(thin[0]).toEqual({ t: 0, v: hundred[0].v });
+    expect(thin[thin.length - 1]).toEqual({ t: 990_000, v: hundred[99].v });
+    expect(thin.every((p, i) => i === 0 || p.t >= thin[i - 1].t)).toBe(true);
+    // 가로 칸마다 원래 점들의 가장 큰 합과 가장 작은 합이 그대로 있다.
+    const span = (points: { t: number; v: number[] }[]) => {
+      const cols = new Map<number, [number, number]>();
+      for (const p of points) {
+        const c = Math.min(981, Math.floor((p.t / 990_000) * 982));
+        const [lo, hi] = cols.get(c) ?? [Infinity, -Infinity];
+        cols.set(c, [Math.min(lo, sum(p.v)), Math.max(hi, sum(p.v))]);
+      }
+      return cols;
+    };
+    expect(span(thin)).toEqual(span(thinned(hundred, 1000, Infinity, sum)));
+  });
+
+  it("keeps where a long line starts, so its slope does not change", () => {
+    // 앞 1%에 점이 몰려 있고 그 마지막 점에서 긴 직선이 시작된다.
+    const crowded = Array.from({ length: 50 }, (_, i) => ({
+      t: i / 10,
+      v: [i === 20 ? 100 : i === 30 ? 0 : 40],
+    }));
+    const s = [...crowded, { t: 1000, v: [90] }];
+    const thin = thinned(s, 1, 10, sum);
+    expect(thin.map((p) => p.t)).toEqual([0, 2, 3, 4.9, 1000]);
+  });
+
+  it("draws a run of no length as it is", () => {
+    const s = [
+      { t: 0, v: [1] },
+      { t: 0, v: [1] },
+    ];
+    expect(thinned(s, 1, 100, sum)).toEqual(s);
   });
 });
 

@@ -100,42 +100,54 @@ export function iterationHoldMs(
   /** 시나리오 기본 think time — 스텝이 자기 think_time을 안 가지면 이걸 쓴다.
    *  parallel 분기 재귀엔 **넘기지 않는다**(엔진 R4 규칙 미러). */
   defaultThink?: ThinkTime,
+  /** think time을 평균·최댓값·0 중 무엇으로 셀지. */
+  think: ThinkCount = "mean",
 ): number {
+  const hold = (list: ReadonlyArray<Step>, tt = defaultThink, count = think) =>
+    iterationHoldMs(list, perStepP50, fallbackMs, tt, count);
   let total = 0;
   for (const s of steps) {
     if (s.type === "http") {
       const lat = perStepP50.get(s.id) ?? fallbackMs;
-      const tt = s.think_time ?? defaultThink;
-      const think = tt ? (tt.min_ms + tt.max_ms) / 2 : 0;
-      total += lat + think;
+      total += lat + thinkMs(s.think_time ?? defaultThink, think);
     } else if (s.type === "loop") {
+      // think time을 끈 실행에서도 keep_think인 조건 반복 안에서는 그대로 쉰다.
+      const kept = isConditionalLoop(s) && s.keep_think !== false;
       total +=
         loopPassesForEstimate(s, "lower") *
-        iterationHoldMs(s.do, perStepP50, fallbackMs, defaultThink);
+        hold(s.do, defaultThink, think === "none" && kept ? "max" : think);
     } else if (s.type === "parallel") {
       // 시나리오 기본값은 분기 서브트리에 적용되지 않는다(엔진 runner/trace의 Parallel arm이
       // 분기 재귀에 None을 넘김 — spec R4). 분기 스텝의 명시 think_time은 위 http arm이 반영.
       let mx = 0;
       for (const b of s.branches) {
-        mx = Math.max(mx, iterationHoldMs(b.steps, perStepP50, fallbackMs));
+        mx = Math.max(mx, iterationHoldMs(b.steps, perStepP50, fallbackMs, undefined, think));
       }
       total += mx;
     } else if (s.type === "mix") {
       // 반복 한 번은 흐름 하나만 지난다 → 가장 긴 흐름.
-      total += Math.max(
-        ...s.flows.map((f) => iterationHoldMs(f.steps, perStepP50, fallbackMs, defaultThink)),
-      );
+      total += Math.max(...s.flows.map((f) => hold(f.steps)));
     } else {
       // if — 단일 분기만 실행 → max 분기 (iterationTimeUpperBoundSeconds와 동일 정책)
-      let mx = iterationHoldMs(s.then, perStepP50, fallbackMs, defaultThink);
-      for (const e of s.elif) {
-        mx = Math.max(mx, iterationHoldMs(e.then, perStepP50, fallbackMs, defaultThink));
-      }
-      mx = Math.max(mx, iterationHoldMs(s.else, perStepP50, fallbackMs, defaultThink));
-      total += mx;
+      const branches = [s.then, ...s.elif.map((e) => e.then), s.else];
+      total += Math.max(...branches.map((b) => hold(b)));
     }
   }
   return total;
+}
+
+type ThinkCount = "mean" | "max" | "none";
+
+function thinkMs(tt: ThinkTime | undefined, count: ThinkCount): number {
+  if (tt === undefined || count === "none") return 0;
+  return count === "max" ? tt.max_ms : (tt.min_ms + tt.max_ms) / 2;
+}
+
+/** 흐름마다 한 번 도는 스텝 목록(앞 스텝 → 흐름 → 뒤 스텝). 흐름 나누기가 없으면 하나. */
+export function flowPasses(steps: ReadonlyArray<Step>): Step[][] {
+  const mix = findMix(steps);
+  if (mix === null) return [[...steps]];
+  return mix.flows.map((f) => steps.flatMap((s) => (s === mix ? f.steps : [s])));
 }
 
 export type RequestRange = { min: number; max: number };
@@ -235,14 +247,9 @@ function hasConditionalLoop(steps: ReadonlyArray<Step>): boolean {
  *  번씩 돈다. `min`은 흐름마다 가장 적게 나가는 수의 합이고, `exact`는 조건에 따라 달라지지 않아
  *  `min`이 곧 보내는 수일 때 참이다. 요청이 실패하는 경우는 따지지 않는다. */
 export function testRunRequestRange(steps: ReadonlyArray<Step>): { min: number; exact: boolean } {
-  const mix = findMix(steps);
-  const passes =
-    mix === null
-      ? [steps]
-      : mix.flows.map((f) => steps.flatMap((s) => (s === mix ? f.steps : [s])));
   let min = 0;
   let exact = true;
-  for (const pass of passes) {
+  for (const pass of flowPasses(steps)) {
     const tail = minTail(pass);
     min += Math.min(tail.through, tail.cut);
     const range = iterationRequestRange(pass);
@@ -286,17 +293,36 @@ export function recommendSlots(targetRps: number, holdMs: number): SlotSizingRes
   return { recommendedSlots };
 }
 
-/** 가장 최근 종료(completed)된 도착률 고정·곡선 run(`fixedTarget(profile) != null` 또는
- *  stages가 비어있지 않음). 요청별 목표(request_mix) run은 고르지 않는다 — 실행 창이 그 방식을
- *  아직 고를 수 없으므로 기준으로 쓰지 않는다. max_in_flight는 판별자로 쓰지 않는다(closed+fixed가
- *  stray max_in_flight를 달 수 있음 — spec §5.1). closed+fixed(vus>0)·VU곡선(vu_stages)도 제외.
+/** 요청별 목표 run의 권장 슬롯(하한). `starts[시점][흐름]` = 초당 시작 횟수, `holdMs[흐름]` = 한 번의
+ *  시간. 시점마다 「시작 횟수 × 한 번의 시간」을 흐름끼리 더해 가장 큰 시점을 쓴다. 부하기마다 몫을
+ *  올림하므로 부하기 수만큼 더한다. 셀 수 없으면 null. */
+export function recommendMixSlots(
+  starts: number[][],
+  holdMs: number[],
+  workers: number,
+): { slots: number; point: number } | null {
+  if (starts.length === 0) return null;
+  const loads = starts.map((point) =>
+    point.reduce((sum, perSecond, flow) => sum + (perSecond * holdMs[flow]) / 1000, 0),
+  );
+  const most = Math.max(...loads);
+  if (!Number.isFinite(most)) return null;
+  const count = Number.isInteger(workers) && workers >= 1 ? workers : 1;
+  // 1e-6 = 더하면서 생긴 계산 끝자리. 그것 때문에 하나 더 올리지 않는다.
+  return { slots: Math.ceil(most - 1e-6) + count, point: loads.indexOf(most) };
+}
+
+/** 가장 최근 종료(completed)된 도착률 run — 고정(`fixedTarget(profile) != null`)·곡선·계단(stages)·
+ *  요청별 목표(request_mix). max_in_flight는 판별자로 쓰지 않는다(closed+fixed가 stray
+ *  max_in_flight를 달 수 있음 — spec §5.1). closed+fixed(vus>0)·VU곡선(vu_stages)은 제외.
  *  없으면 null. */
 export function pickLatestOpenRun(runs: Run[]): Run | null {
   let best: Run | null = null;
   for (const r of runs) {
     if (r.status !== "completed") continue;
     const p = r.profile;
-    const isOpen = fixedTarget(p) != null || (p.stages != null && p.stages.length > 0);
+    const isOpen =
+      fixedTarget(p) != null || (p.stages != null && p.stages.length > 0) || p.request_mix != null;
     if (!isOpen) continue;
     if (best === null || r.created_at > best.created_at) best = r;
   }

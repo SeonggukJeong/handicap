@@ -472,6 +472,15 @@ export function setTotal(d: MixDraft, point: number, text: string): MixDraft {
   return unchanged(p.total, next) ? d : withPoint(d, point, { ...p, total: next });
 }
 
+export function setRepeat(d: MixDraft, text: string): MixDraft {
+  return d.repeat === text ? d : { ...d, repeat: text };
+}
+
+export function setLength(d: MixDraft, part: "min" | "sec", text: string): MixDraft {
+  const key = part === "min" ? "lengthMin" : "lengthSec";
+  return d[key] === text ? d : { ...d, [key]: text };
+}
+
 export function setPointName(d: MixDraft, point: number, name: string): MixDraft {
   const p = d.points[point];
   return p.name === name ? d : withPoint(d, point, { ...p, name });

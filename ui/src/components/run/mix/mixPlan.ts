@@ -55,6 +55,51 @@ export function mixSeries(d: MixDraft, perPoint: number[][]): MixSeries {
   return series[0].t > 0 ? [{ t: 0, v: series[0].v }, ...series] : series;
 }
 
+/** 그릴 점 — 한 번의 모양 `s`를 `repeat`번 편다(경계에는 앞 번의 끝과 다음 번의 처음, 점이 둘).
+ *  점이 가로 칸 `columns`보다 많으면 칸마다 합이 가장 큰 점·가장 작은 점과 양 끝 점만 남긴다 —
+ *  끝 점이 있어야 칸 밖으로 이어지는 선의 기울기가 그대로다. `v` 배열은 새로 만들지 않는다. */
+export function thinned(
+  s: MixSeries,
+  repeat: number,
+  columns: number,
+  sum: (v: number[]) => number,
+): MixSeries {
+  const cycle = s[s.length - 1].t;
+  const at = (i: number) => ({
+    t: Math.floor(i / s.length) * cycle + s[i % s.length].t,
+    v: s[i % s.length].v,
+  });
+  const count = s.length * repeat;
+  const end = cycle * repeat;
+  if (count <= columns || end <= 0) return Array.from({ length: count }, (_, i) => at(i));
+
+  const sums = s.map((p) => sum(p.v));
+  const out: MixSeries = [];
+  let column = -1;
+  let keep: { first: number; low: number; high: number; last: number } | null = null;
+  const flush = () => {
+    if (keep === null) return;
+    const { first, low, high, last } = keep;
+    for (const i of [...new Set([first, low, high, last])].sort((a, b) => a - b)) out.push(at(i));
+  };
+  for (let i = 0; i < count; i++) {
+    const t = Math.floor(i / s.length) * cycle + s[i % s.length].t;
+    const here = Math.min(columns - 1, Math.floor((t / end) * columns));
+    if (keep === null || here !== column) {
+      flush();
+      column = here;
+      keep = { first: i, low: i, high: i, last: i };
+      continue;
+    }
+    const value = sums[i % s.length];
+    if (value < sums[keep.low % s.length]) keep.low = i;
+    if (value > sums[keep.high % s.length]) keep.high = i;
+    keep.last = i;
+  }
+  flush();
+  return out;
+}
+
 /** `t` = 한 번 안의 초. */
 export function valuesAt(s: MixSeries, t: number): number[] {
   const next = s.findIndex((p) => p.t >= t);
