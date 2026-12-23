@@ -57,6 +57,22 @@ describe("useMixForm", () => {
     expect(result.current.notices).toHaveLength(1);
   });
 
+  it("unreadable_scenario_keeps_the_stored_value_only_while_untouched", () => {
+    const { result, rerender } = render(ONE, null);
+    act(() => result.current.reset(result.current.config));
+    const stored = result.current.saved;
+    rerender({ scenario: null, loading: false });
+    expect(result.current.config).toBe(stored);
+    rerender({ scenario: ONE, loading: false });
+    act(() => result.current.edit((d) => ({ ...d, repeat: "3" })));
+    expect(result.current.config?.repeat).toBe(3);
+    rerender({ scenario: null, loading: false });
+    expect(result.current.touched).toBe(true);
+    expect(result.current.config).toBeNull();
+    rerender({ scenario: ONE, loading: false });
+    expect(result.current.config?.repeat).toBe(3);
+  });
+
   it("without_scenario", () => {
     const { result } = render(null, null);
     expect(result.current.state).toBe("no_scenario");

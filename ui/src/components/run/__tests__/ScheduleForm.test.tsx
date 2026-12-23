@@ -838,7 +838,7 @@ describe("ScheduleForm — 새 판정 항목 막기", () => {
     await user.type(screen.getByLabelText("기준 1"), "1");
     return p;
   }
-  const reasonsBox = () => screen.queryByText(ko.runDialog.blockedReasonsIntro)?.closest("div");
+  const reasonsBox = () => screen.queryByText("저장하려면 다음을 해결하세요:")?.closest("div");
 
   it("p=95·ms 1이면 저장이 막히고 이유가 보이며, p를 90으로 고치면 풀린다", async () => {
     const user = userEvent.setup();

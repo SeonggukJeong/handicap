@@ -632,6 +632,13 @@ describe("steady (상승·버림)", () => {
       duration: 30,
       discard: 0,
     });
+    // 곡선·계단·요청별의 0초는 새 폼의 기본값으로
+    expect(steadyFormSeed({ duration_seconds: 0 })).toEqual({
+      rampUp: 0,
+      rampOpen: 0,
+      duration: 5,
+      discard: 0,
+    });
   });
 
   // 서버가 정규화한 저장본을 ProfileSchema로 읽어 폼 칸으로 되돌린 뒤 다시 만들면 처음 보낸 모양이다.

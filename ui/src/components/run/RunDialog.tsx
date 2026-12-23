@@ -51,6 +51,8 @@ import {
   deriveLoadMode,
   fixedTarget,
   steadyFormSeed,
+  DEFAULT_DURATION_SECONDS,
+  DEFAULT_VUS,
   steadyPlan,
   type LoadModelState,
 } from "./loadModel";
@@ -202,8 +204,8 @@ export function RunDialog({
   );
   // run-identity §8: 생성 시 라벨(선택). trim → 빈 = 제출 시 payload에서 키 자체 생략(byte-identical).
   const [label, setLabel] = useState(initial?.label ?? "");
-  const [vus, setVus] = useState(initial?.profile.vus ?? 2);
-  const [duration, setDuration] = useState(seed?.duration ?? 5);
+  const [vus, setVus] = useState(initial?.profile.vus || DEFAULT_VUS);
+  const [duration, setDuration] = useState(seed?.duration ?? DEFAULT_DURATION_SECONDS);
   const [rampUp, setRampUp] = useState(seed?.rampUp ?? 0);
   const [rampOpen, setRampOpen] = useState(seed?.rampOpen ?? 0);
   const [discard, setDiscard] = useState(seed?.discard ?? 0);
@@ -391,7 +393,7 @@ export function RunDialog({
       basisSeeded.current = true;
       setBasisChoice(profileBasis(prof));
       setSetupChoice({ share: prof.setup_share ?? null });
-      setVus(prof.vus);
+      setVus(prof.vus || DEFAULT_VUS);
       const pseed = steadyFormSeed(prof);
       setDuration(pseed.duration);
       setRampUp(pseed.rampUp);
@@ -691,7 +693,7 @@ export function RunDialog({
             !connectTimeoutInvalid &&
             bindingBlock.ok &&
             !mutation.isPending
-          : duration >= 1 &&
+          : !loadErrs.durationInvalid &&
             !loadErrs.steadyInvalid &&
             !loadErrs.targetRpsInvalid &&
             !loadErrs.maxInFlightInvalid &&
@@ -710,8 +712,8 @@ export function RunDialog({
           !thinkInvalid &&
           bindingBlock.ok &&
           !mutation.isPending
-        : vus >= 1 &&
-          duration >= 1 &&
+        : !loadErrs.vusInvalid &&
+          !loadErrs.durationInvalid &&
           !loadErrs.rampInvalid &&
           !loadErrs.steadyInvalid &&
           !loopCapInvalid &&
@@ -1523,6 +1525,8 @@ export function RunDialog({
         // 간단 모드(mode==="simple")에서도 숨겨진 invalid 값을 표면화 (R5).
         const blockedReasons: string[] = [
           ...(loadErrs.mixInvalid && mixReason !== null ? [mixReason] : []),
+          ...(loadErrs.vusInvalid ? [ko.validation.vus] : []),
+          ...(loadErrs.durationInvalid ? [ko.mixRun.errorLength] : []),
           ...(setupBlocked ? [ko.runDialog.setupShare.blockedReason] : []),
           ...(!bindingBlock.ok
             ? bindingBlock.reasons.map((r) => ko.runDialog.bindingReasonPrefix + r)

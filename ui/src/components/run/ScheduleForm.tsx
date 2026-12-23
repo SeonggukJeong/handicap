@@ -27,6 +27,8 @@ import {
   deriveLoadMode,
   fixedTarget,
   steadyFormSeed,
+  DEFAULT_DURATION_SECONDS,
+  DEFAULT_VUS,
   type LoadModelState,
 } from "./loadModel";
 import { STAIR_DEFAULTS, stairDraftFromConfig, type StairDraft } from "./stair";
@@ -156,8 +158,8 @@ export function ScheduleForm({
       duration_seconds: String(s.duration_seconds),
     })) ?? [{ target: "100", duration_seconds: "30" }],
   );
-  const [vus, setVus] = useState(init?.vus ?? 2);
-  const [duration, setDuration] = useState(seed?.duration ?? 5);
+  const [vus, setVus] = useState(init?.vus || DEFAULT_VUS);
+  const [duration, setDuration] = useState(seed?.duration ?? DEFAULT_DURATION_SECONDS);
   const [rampUp, setRampUp] = useState(seed?.rampUp ?? 0);
   const [rampOpen, setRampOpen] = useState(seed?.rampOpen ?? 0);
   const [discard, setDiscard] = useState(seed?.discard ?? 0);
@@ -284,8 +286,12 @@ export function ScheduleForm({
 
   // ── derived values ────────────────────────────────────────────────────────
   // 꺼진 스케줄은 서버도 요청별 목표를 검사하지 않는다 — 손대지 않았으면 오류가 있어도 저장된 값
-  // 그대로 저장한다. 고친 뒤에는 화면과 다른 값이 저장되므로 켜진 스케줄처럼 막는다.
-  const keptMix = !enabled && !mix.form.touched ? mix.form.saved : null;
+  // 그대로 저장한다. 바뀐 시나리오에 맞춘 값(알림)이 보낼 수 있는 값이면 화면대로 저장한다.
+  // 고친 뒤에는 화면과 다른 값이 저장되므로 켜진 스케줄처럼 막는다.
+  const mixForm = mix.form;
+  const keepsMix = !enabled && !mixForm.touched && mixForm.saved !== null;
+  const keptMix =
+    keepsMix && (mixForm.config === null || mixForm.notices.length === 0) ? mixForm.saved : null;
   const loadState: LoadModelState = {
     loadModel,
     rateMode,
@@ -304,7 +310,7 @@ export function ScheduleForm({
     rampDown, // 실제 state 배선 (Task 7+8)
     workerCount,
     gracefulCap,
-    requestMix: mix.form.config ?? keptMix,
+    requestMix: keptMix ?? mixForm.config,
   };
   const loadErrs = loadModelErrors(loadState);
 
@@ -354,20 +360,23 @@ export function ScheduleForm({
           !loadErrs.workerCountInvalid
         : rateMode === "curve"
           ? !loadErrs.maxInFlightInvalid && !loadErrs.stagesInvalid
-          : duration >= 1 &&
+          : !loadErrs.durationInvalid &&
             !loadErrs.steadyInvalid &&
             !loadErrs.targetRpsInvalid &&
             !loadErrs.maxInFlightInvalid
       : rateMode === "curve"
         ? !loadErrs.stagesInvalid && !loadErrs.gracefulCapInvalid
-        : vus >= 1 && duration >= 1 && !loadErrs.rampInvalid && !loadErrs.steadyInvalid) &&
+        : !loadErrs.vusInvalid &&
+          !loadErrs.durationInvalid &&
+          !loadErrs.rampInvalid &&
+          !loadErrs.steadyInvalid) &&
     !submitting;
 
   // 시나리오를 못 읽으면(null) 시드된 값을 그대로, 준비 스텝이 없으면 키를 싣지 않는다.
   const hasSetupOrUnknown = parsedScenario === null || setupSteps(parsedScenario).length > 0;
 
   function buildProfile(): Profile {
-    return buildProfileShared({
+    const profile = buildProfileShared({
       hasLoop,
       loopCap,
       httpTimeout,
@@ -380,6 +389,11 @@ export function ScheduleForm({
       latencyBasis,
       setupShare: hasSetupOrUnknown ? (setupShare ?? undefined) : undefined,
     });
+    // 이 폼에는 고르는 칸이 없다 — 저장된 값을 그대로 돌려보낸다(서버는 open-loop에서만 받는다).
+    const applyThink = init?.apply_scenario_think_time;
+    return loadModel === "open" && applyThink !== undefined
+      ? { ...profile, apply_scenario_think_time: applyThink }
+      : profile;
   }
 
   const submit = () => {
@@ -419,8 +433,10 @@ export function ScheduleForm({
             className="mt-1"
             value={scenarioId}
             onChange={(e) => {
-              setScenarioId(e.target.value);
-              mix.form.reset(null);
+              const next = e.target.value;
+              setScenarioId(next);
+              // 처음 시나리오로 돌아오면 저장된 목표도 돌아온다.
+              mix.form.reset(next === initial?.scenario_id ? (init?.request_mix ?? null) : null);
               setBindings([]);
               setSeedBindings([]);
               setBindingBlock({ ok: true, reasons: [] });
@@ -440,7 +456,12 @@ export function ScheduleForm({
       {/* 부하 모델 */}
       <div ref={loadFieldsRef}>
         <LoadModelFields
-          mix={{ form: mix.form, preview: mix.preview, scenario: parsedScenario }}
+          mix={{
+            form: mixForm,
+            preview: mix.preview,
+            scenario: parsedScenario,
+            errorNote: keepsMix ? ko.mixRun.keptWhileOff : undefined,
+          }}
           notice={flowNotice}
           loadModel={loadModel}
           setLoadModel={setLoadModel}
@@ -672,6 +693,8 @@ export function ScheduleForm({
         // 따라서 httpTimeout/loopCap invalid도 블록에 포함(중복 없음).
         const blockedReasons: string[] = [
           ...(loadErrs.mixInvalid && mix.blockedReason !== null ? [mix.blockedReason] : []),
+          ...(loadErrs.vusInvalid ? [ko.validation.vus] : []),
+          ...(loadErrs.durationInvalid ? [ko.mixRun.errorLength] : []),
           ...(setupBlocked ? [ko.runDialog.setupShare.blockedReason] : []),
           ...(!bindingBlock.ok
             ? bindingBlock.reasons.map((r) => ko.runDialog.bindingReasonPrefix + r)
@@ -687,7 +710,7 @@ export function ScheduleForm({
             <NoMainStepsWarning scenario={parsedScenario} />
             {blockedReasons.length > 0 && (
               <Callout variant="warn" role="status" className="mb-3">
-                <p className="font-medium">{ko.runDialog.blockedReasonsIntro}</p>
+                <p className="font-medium">{ko.schedule.blockedReasonsIntro}</p>
                 <ul className="list-disc pl-5">
                   {blockedReasons.map((r, i) => (
                     <li key={i}>{r}</li>

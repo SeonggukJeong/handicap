@@ -67,8 +67,42 @@ const dataset = (id: string, name: string, column: string) => ({
   byte_size: 1,
   created_at: 1,
 });
+/** `SAVED`에 대한 컨트롤러의 실제 답(시점 이름은 빈칸으로 보낸다). */
+const SERVER_PREVIEW = {
+  flows: [
+    { name: "목록 보기", needs_flow_row: false },
+    { name: "구매", needs_flow_row: false },
+  ],
+  needs_start_row: false,
+  steps: [
+    { id: LIST, name: "경주 목록", counts: [1, 0] },
+    { id: ODDS, name: "배당률 조회", counts: [0, 1] },
+  ],
+  plan: {
+    points: [
+      {
+        name: "",
+        at_seconds: 0,
+        targets: [40, 20.123456789],
+        actual: [40, 20.123456789],
+        starts: [40, 20.123456789],
+      },
+      {
+        name: "",
+        at_seconds: 60,
+        targets: [40, 100.5],
+        actual: [40.00000000000001, 100.5],
+        starts: [40.00000000000001, 100.5],
+      },
+    ],
+    peak_starts: 140.5,
+    total_seconds: 120,
+    expected_requests: [4800, 7237.40740734],
+  },
+};
 const DATASETS = [dataset("D1", "계정", "user"), dataset("D2", "상품", "item")];
 
+let previewReply: () => Promise<Response>;
 let scenarios: Record<string, () => Promise<Response>>;
 const scenario = (id: string, yaml: string) => () =>
   json({ id, name: id, yaml, version: 1, created_at: 1, updated_at: 1, group: null });
@@ -77,9 +111,11 @@ const fetchMock = vi.fn();
 beforeEach(() => {
   vi.spyOn(schedApi, "previewNext").mockResolvedValue([1]);
   scenarios = { s1: scenario("s1", race()), s2: scenario("s2", ONE_FLOW) };
+  previewReply = () => json({}, 404);
   fetchMock.mockReset();
   fetchMock.mockImplementation((input: string) => {
     const url = String(input);
+    if (url.endsWith("/request-mix/preview")) return previewReply();
     const one = url.match(/\/api\/scenarios\/(s\d)$/);
     if (one) return scenarios[one[1]]();
     const set = url.match(/\/api\/datasets\/(D\d)$/);
@@ -117,7 +153,7 @@ function renderForm(saved?: Saved) {
       />
     </QueryClientProvider>,
   );
-  return { user: userEvent.setup(), onSubmit };
+  return { user: userEvent.setup(), onSubmit, qc };
 }
 
 type User = ReturnType<typeof userEvent.setup>;
@@ -128,7 +164,10 @@ const cell = (name: string) => screen.findByRole("textbox", { name });
 const blockedList = () =>
   screen
     .queryAllByRole("status")
-    .find((s) => s.textContent?.includes(ko.runDialog.blockedReasonsIntro));
+    .find((s) => s.textContent?.includes("저장하려면 다음을 해결하세요:"));
+const KEPT_NOTE =
+  "예약이 꺼져 있어 저장할 수 있습니다. 요청별 목표는 고치기 전까지 저장된 값 그대로 둡니다.";
+const durationBox = () => screen.getByRole("spinbutton", { name: /^실행 시간/ });
 const previews = () =>
   fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/request-mix/preview"));
 
@@ -206,10 +245,67 @@ describe("ScheduleForm — 저장한 요청별 목표", () => {
     const { user, onSubmit } = renderForm({ profile: mixProfile(SAVED) });
     await cell("배당률 조회 마감");
     await user.click(pick("고정"));
-    await user.type(screen.getByRole("spinbutton", { name: /^실행 시간/ }), "5"); // 요청별 예약의 고정 칸은 0초
     const { profile } = await save(user, onSubmit);
     expect("request_mix" in profile).toBe(false);
     expect(profile.target_rps).toBe(100);
+    expect(profile.duration_seconds).toBe(5);
+  });
+
+  it("「실행 전체」는 서버가 계산한 값이다", async () => {
+    previewReply = () => json(SERVER_PREVIEW);
+    renderForm({ profile: mixProfile(SAVED) });
+    await cell("배당률 조회 마감");
+    expect(await screen.findByRole("cell", { name: "4,800건" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "실행 전체" })).toBeInTheDocument();
+    const row = screen.getByRole("textbox", { name: "배당률 조회 마감" }).closest("tr")!;
+    expect(within(row).getByRole("cell", { name: "7,237건" })).toBeInTheDocument();
+  });
+
+  const POINT = { name: "", at_seconds: 0, values: [40, 20] };
+  it.each<[string, RequestMix]>([
+    ["시점이 시각 순이 아님", { ...SAVED, points: [SAVED.points[1], SAVED.points[0]] }],
+    ["시점 하나가 60초", { ...SAVED, points: [{ ...POINT, at_seconds: 60 }], length_seconds: 600 }],
+    ["시점 둘에 length_seconds", { ...SAVED, length_seconds: 60 }],
+    [
+      "요청별 횟수에 total_rps",
+      { ...SAVED, points: [{ ...POINT, total_rps: 60, values: [40, 20] }] },
+    ],
+  ])("꺼진 예약의 이름만 바꾸면 저장된 값 그대로: %s", async (_n, stored) => {
+    // ProfileSchema를 지난 값의 글자와 견준다 — 키 순서는 스키마가 정한다
+    const want = ProfileSchema.parse(mixProfile(stored)).request_mix!;
+    const { user, onSubmit } = renderForm({ profile: mixProfile(stored), enabled: false });
+    await screen.findByRole("heading", { name: "얼마나 보낼지 적기" });
+    await user.type(screen.getByLabelText("이름"), "2");
+    const off = await save(user, onSubmit);
+    expect(off.name).toBe("nightly2");
+    sameBytes(off, want);
+  });
+
+  it("켜진 예약은 화면에 보이는 값을 저장한다", async () => {
+    const swapped = { ...SAVED, points: [SAVED.points[1], SAVED.points[0]] };
+    const { user, onSubmit } = renderForm({ profile: mixProfile(swapped), enabled: false });
+    await cell("배당률 조회 마감");
+    await user.click(enabledBox());
+    sameBytes(await save(user, onSubmit), SAVED);
+  });
+
+  it("고친 뒤 시나리오를 읽지 못하면 저장된 값으로 돌아가지 않고 막는다", async () => {
+    const { user, qc } = renderForm({ profile: mixProfile(SAVED), enabled: false });
+    const target = await cell("배당률 조회 마감");
+    await user.clear(target);
+    await user.type(target, "250");
+    expect(saveButton()).toBeEnabled();
+    scenarios.s1 = scenario("s1", "steps: [");
+    await act(async () => qc.invalidateQueries());
+    const reason = "시나리오를 읽지 못해 고친 요청별 목표를 쓸 수 없습니다.";
+    await waitFor(() => expect(blockedList()).toHaveTextContent(reason));
+    expect(screen.getAllByText(reason)).toHaveLength(2); // 편집기 자리와 막힘 목록
+    expect(saveButton()).toBeDisabled();
+    // 다시 읽히면 고친 값이 살아 있다
+    scenarios.s1 = scenario("s1", race());
+    await act(async () => qc.invalidateQueries());
+    expect(await cell("배당률 조회 마감")).toHaveValue("250");
+    expect(saveButton()).toBeEnabled();
   });
 
   it("대조: 고정 RPS 예약은 막히지 않고 request_mix가 없다", async () => {
@@ -228,6 +324,8 @@ describe("ScheduleForm — 어긋난 요청별 목표", () => {
     const { user, onSubmit } = renderForm({ profile: mixProfile(BROKEN), enabled: false });
     await cell("배당률 조회 마감");
     expect(blockedList()).toBeUndefined();
+    expect(screen.getByText(BROKEN_REASON)).toBeInTheDocument();
+    expect(screen.getByText(KEPT_NOTE)).toBeInTheDocument();
     const off = await save(user, onSubmit);
     expect(off.enabled).toBe(false);
     sameBytes(off, BROKEN);
@@ -235,9 +333,17 @@ describe("ScheduleForm — 어긋난 요청별 목표", () => {
     await user.click(enabledBox());
     expect(saveButton()).toBeDisabled();
     expect(blockedList()).toHaveTextContent(BROKEN_REASON);
+    expect(screen.queryByText(KEPT_NOTE)).toBeNull();
     // 다시 끄면 저장된다
     await user.click(enabledBox());
+    expect(screen.getByText(KEPT_NOTE)).toBeInTheDocument();
     sameBytes(await save(user, onSubmit), BROKEN);
+  });
+
+  it("오류가 없는 꺼진 예약에는 저장된 값을 둔다는 말이 없다", async () => {
+    renderForm({ profile: mixProfile(SAVED), enabled: false });
+    await cell("배당률 조회 마감");
+    expect(screen.queryByText(KEPT_NOTE)).toBeNull();
   });
 
   it("켜진 예약을 끌 수 있다", async () => {
@@ -256,6 +362,7 @@ describe("ScheduleForm — 어긋난 요청별 목표", () => {
     const target = await cell("배당률 조회 마감");
     await user.clear(target);
     await user.type(target, "7");
+    expect(screen.queryByText(KEPT_NOTE)).toBeNull();
     expect(saveButton()).toBeDisabled();
     expect(blockedList()).toHaveTextContent(BROKEN_REASON);
     const name = screen.getByRole("textbox", { name: T.pointNameLabel(1) });
@@ -288,6 +395,7 @@ describe("ScheduleForm — 어긋난 요청별 목표", () => {
     scenarios.s1 = scenario("s1", race("http://x/races/today?u={{user}}&i={{item}}"));
     const { user, onSubmit } = renderForm({ profile: mixProfile(BROKEN), enabled: false });
     await screen.findByText(T.noticesTitle);
+    expect(screen.getByText(KEPT_NOTE)).toBeInTheDocument();
     sameBytes(await save(user, onSubmit), BROKEN);
   });
 
@@ -368,6 +476,31 @@ describe("ScheduleForm — 새 예약에서 「요청별」", () => {
     expect(screen.queryByText(T.noticesTitle)).toBeNull();
   });
 
+  it("저장한 예약에서 시나리오를 바꿨다가 되돌리면 저장된 목표가 돌아온다", async () => {
+    const { user, onSubmit } = renderForm({ profile: mixProfile(SAVED) });
+    const target = await cell("배당률 조회 마감");
+    await user.clear(target);
+    await user.type(target, "7");
+    const choose = (id: string) => user.selectOptions(screen.getByLabelText("시나리오"), id);
+    await choose("s2");
+    await cell("공지 처음부터 끝까지");
+    const other = await save(user, onSubmit);
+    expect(other.scenario_id).toBe("s2");
+    sameBytes(other, {
+      entry: "share",
+      rows: [{ steps: [{ id: NOTICE, url: "GET http://x/notice" }] }],
+      points: [{ name: "", at_seconds: 0, total_rps: 100, values: [100] }],
+      repeat: 1,
+      length_seconds: 600,
+    });
+    await choose("s1");
+    await cell("배당률 조회 마감");
+    expect(screen.queryByText(T.noticesTitle)).toBeNull();
+    const back = await save(user, onSubmit);
+    expect(back.scenario_id).toBe("s1");
+    sameBytes(back, SAVED);
+  });
+
   it("상한 칸은 있고 슬롯 도우미는 없다", async () => {
     const { user } = renderForm();
     await newMixSchedule(user);
@@ -392,6 +525,105 @@ describe("ScheduleForm — 새 예약에서 「요청별」", () => {
     await user.click(pick("요청별"));
     await waitFor(() => expect(previews()).toHaveLength(1));
     expect(String(previews()[0][0])).toContain("/api/scenarios/s1/");
+  });
+});
+
+const CURVE = [
+  { target: 10, duration_seconds: 30 },
+  { target: 50, duration_seconds: 60 },
+];
+const STAIR = {
+  targets: [10, 20],
+  hold_seconds: 60,
+  ramp_seconds: 5,
+  discard_seconds: 10,
+};
+const OPEN = { vus: 0, duration_seconds: 0, max_in_flight: 20 };
+
+describe("ScheduleForm — 「고정」으로 바꾸기", () => {
+  const LENGTH = "실행 시간을 1초 이상으로 적으세요.";
+  const VUS = "동시 사용자(VU)는 1명 이상이어야 합니다.";
+
+  it.each<[string, object, object]>([
+    ["요청별", mixProfile(SAVED), { vus: 0, duration_seconds: 5, target_rps: 100 }],
+    ["도착률 곡선", { ...OPEN, stages: CURVE }, { vus: 0, duration_seconds: 5, target_rps: 100 }],
+    [
+      "계단",
+      { ...OPEN, stages: CURVE, stair: STAIR },
+      { vus: 0, duration_seconds: 5, target_rps: 100 },
+    ],
+    ["VU 곡선", { vus: 0, duration_seconds: 0, vu_stages: CURVE }, { vus: 2, duration_seconds: 5 }],
+  ])("%s 예약 → 새 폼의 기본값으로 저장할 수 있다", async (_n, profile, want) => {
+    const { user, onSubmit } = renderForm({ profile });
+    await user.click(pick("고정"));
+    expect((await save(user, onSubmit)).profile).toMatchObject(want);
+  });
+
+  it("요청별 예약을 사용자 수 기준으로 바꿔도 저장할 수 있다", async () => {
+    const { user, onSubmit } = renderForm({ profile: mixProfile(SAVED) });
+    await user.click(pick(ko.loadModel.closedLoop));
+    await user.click(pick("고정"));
+    const { profile } = await save(user, onSubmit);
+    expect(profile).toMatchObject({ vus: 2, duration_seconds: 5 });
+  });
+
+  it.each<[string, object]>([
+    ["도착률 곡선", { ...OPEN, stages: CURVE }],
+    ["VU 곡선", { vus: 0, duration_seconds: 0, vu_stages: CURVE }],
+  ])("바꾸지 않은 %s 예약은 vus·실행 시간이 0인 채다", async (_n, profile) => {
+    const { user, onSubmit } = renderForm({ profile });
+    expect((await save(user, onSubmit)).profile).toMatchObject({ vus: 0, duration_seconds: 0 });
+  });
+
+  it.each(["", "0"])("실행 시간을 「%s」로 두면 이유가 보이고 칸이 붉다", async (text) => {
+    const { user } = renderForm({ profile: { ...OPEN, duration_seconds: 10, target_rps: 7 } });
+    expect(durationBox()).not.toHaveAttribute("aria-invalid", "true");
+    await user.clear(durationBox());
+    if (text !== "") await user.type(durationBox(), text);
+    expect(saveButton()).toBeDisabled();
+    expect(blockedList()).toHaveTextContent(LENGTH);
+    expect(durationBox()).toHaveAttribute("aria-invalid", "true");
+    // 곡선은 이 칸을 쓰지 않는다
+    await user.click(pick("곡선"));
+    expect(screen.queryByText(LENGTH)).toBeNull();
+  });
+
+  it("동시 사용자를 비우면 이유가 보이고 칸이 붉다", async () => {
+    const { user } = renderForm({ profile: { vus: 3, duration_seconds: 10 } });
+    const vus = screen.getByRole("spinbutton", { name: /^동시 사용자/ });
+    await user.clear(vus);
+    expect(saveButton()).toBeDisabled();
+    expect(blockedList()).toHaveTextContent(VUS);
+    expect(vus).toHaveAttribute("aria-invalid", "true");
+  });
+});
+
+describe("ScheduleForm — 시나리오 think time 적용 여부", () => {
+  const FORMS: [string, object][] = [
+    ["고정", { ...OPEN, duration_seconds: 10, target_rps: 7 }],
+    ["요청별", mixProfile(SAVED)],
+    ["곡선", { ...OPEN, stages: CURVE }],
+    ["계단", { ...OPEN, stages: CURVE, stair: STAIR }],
+  ];
+  it.each(FORMS.flatMap(([n, p]) => [false, true, undefined].map((v) => [n, v, p] as const)))(
+    "%s: 저장된 값 %s 그대로",
+    async (_n, stored, base) => {
+      const { user, onSubmit } = renderForm({
+        profile: stored === undefined ? base : { ...base, apply_scenario_think_time: stored },
+      });
+      const { profile } = await save(user, onSubmit);
+      expect("apply_scenario_think_time" in profile).toBe(stored !== undefined);
+      expect(profile.apply_scenario_think_time).toBe(stored);
+    },
+  );
+
+  it("사용자 수 기준으로 바꾸면 싣지 않는다", async () => {
+    const { user, onSubmit } = renderForm({
+      profile: { ...OPEN, duration_seconds: 10, target_rps: 7, apply_scenario_think_time: false },
+    });
+    await user.click(pick(ko.loadModel.closedLoop));
+    const { profile } = await save(user, onSubmit);
+    expect("apply_scenario_think_time" in profile).toBe(false);
   });
 });
 

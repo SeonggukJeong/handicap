@@ -37,6 +37,7 @@ export type MixFields = {
   preview: MixPreviewState;
   scenario: Scenario | null;
   slots?: MixSlots; // 없으면 상한 칸 옆의 도우미를 그리지 않는다
+  errorNote?: string; // 오류 상자 바로 아래의 한 줄
 };
 
 type StageRow = { target: string; duration_seconds: string };
@@ -108,7 +109,7 @@ type Props = {
   notice?: ReactNode;
 };
 
-function MixEditor({ form, preview, scenario }: MixFields) {
+function MixEditor({ form, preview, scenario, errorNote }: MixFields) {
   const cursor = useMixCursor();
   const { draft, table } = form;
   return (
@@ -116,6 +117,7 @@ function MixEditor({ form, preview, scenario }: MixFields) {
       form={form}
       preview={preview}
       chart={<MixChart form={form} preview={preview} cursor={cursor} />}
+      errorNote={errorNote}
     >
       {scenario !== null && draft !== null && table !== null && (
         <MixFlows
@@ -833,6 +835,7 @@ export function LoadModelFields({
                   min={1}
                   value={vus}
                   onChange={(e) => setVus(Number(e.target.value))}
+                  aria-invalid={errs.vusInvalid}
                   numeric={numeric}
                 />
               </Field>
@@ -849,6 +852,7 @@ export function LoadModelFields({
                   min={1}
                   value={duration}
                   onChange={(e) => setDuration(Number(e.target.value))}
+                  aria-invalid={errs.durationInvalid}
                   numeric={numeric}
                 />
               </Field>
@@ -1066,6 +1070,7 @@ export function LoadModelFields({
                     min={1}
                     value={duration}
                     onChange={(e) => setDuration(Number(e.target.value))}
+                    aria-invalid={errs.durationInvalid}
                     numeric={numeric}
                   />
                 </Field>

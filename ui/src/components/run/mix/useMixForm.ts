@@ -63,9 +63,10 @@ export function useMixForm(
     [view, table],
   );
   const config = useMemo(() => {
-    if (view === null) return state.saved;
+    // 고친 값은 시나리오 없이 만들 수 없다. 저장된 값을 대신 보내면 고친 것이 말없이 사라진다.
+    if (view === null) return state.draft === null ? state.saved : null;
     return errors.length > 0 ? null : mixFromDraft(view.draft);
-  }, [view, errors, state.saved]);
+  }, [view, errors, state.draft, state.saved]);
 
   const edit = useCallback(
     (f: (d: MixDraft) => MixDraft) => {

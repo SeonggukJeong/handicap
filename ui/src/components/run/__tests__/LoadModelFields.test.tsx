@@ -44,6 +44,8 @@ const noErrs: LoadModelErrors = {
   stairInvalid: false,
   steadyInvalid: false,
   mixInvalid: false,
+  durationInvalid: false,
+  vusInvalid: false,
 };
 
 // These spies are needed for the new tests and must be stable references

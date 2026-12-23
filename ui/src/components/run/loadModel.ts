@@ -56,6 +56,8 @@ export type LoadModelErrors = {
   stairInvalid: boolean; // open+stair (목표 목록·유지·상승·버림·상한)
   steadyInvalid: boolean; // 고정 모드의 상승·버림이 성립하지 않고 제출할 수 없음
   mixInvalid: boolean; // open+mix (보낼 목표가 없음)
+  durationInvalid: boolean; // 고정 (closed·open 공통)
+  vusInvalid: boolean; // closed+고정
 };
 
 export type SteadyReason =
@@ -120,6 +122,10 @@ export function fixedTarget(p: {
   return p.steady?.target ?? p.target_rps ?? null;
 }
 
+/** 새 폼의 VU 수와 실행 시간. 이 칸을 쓰지 않는 방식은 0으로 저장되므로, 그 저장본을 열 때도 쓴다. */
+export const DEFAULT_VUS = 2;
+export const DEFAULT_DURATION_SECONDS = 5;
+
 /** 저장본 → 폼 칸. steady가 있으면 그 값이 이긴다. */
 export function steadyFormSeed(p: {
   duration_seconds: number;
@@ -132,7 +138,7 @@ export function steadyFormSeed(p: {
     return {
       rampUp: p.ramp_up_seconds ?? 0,
       rampOpen: 0,
-      duration: p.duration_seconds,
+      duration: p.duration_seconds || DEFAULT_DURATION_SECONDS,
       discard: 0,
     };
   }
@@ -294,6 +300,8 @@ export function loadModelErrors(s: LoadModelState): LoadModelErrors {
     Object.keys(stairErrors(s.stair)).length > 0;
   const steadyInvalid = steadyPlan(s).kind === "error";
   const mixInvalid = s.loadModel === "open" && s.rateMode === "mix" && s.requestMix === null;
+  const durationInvalid = s.rateMode === "fixed" && !(s.duration >= 1);
+  const vusInvalid = s.loadModel === "closed" && s.rateMode === "fixed" && !(s.vus >= 1);
   return {
     rampInvalid,
     targetRpsInvalid,
@@ -304,6 +312,8 @@ export function loadModelErrors(s: LoadModelState): LoadModelErrors {
     stairInvalid,
     steadyInvalid,
     mixInvalid,
+    durationInvalid,
+    vusInvalid,
   };
 }
 

@@ -17,12 +17,15 @@ export function RequestMixEditor({
   form,
   preview,
   chart,
+  errorNote,
   children,
 }: {
   form: MixForm;
   preview: MixPreviewState;
   /** 「초당 요청 수」 상자. */
   chart: ReactNode;
+  /** 오류 상자 바로 아래의 한 줄. */
+  errorNote?: string;
   /** 표 상자 아래. */
   children?: ReactNode;
 }) {
@@ -36,9 +39,10 @@ export function RequestMixEditor({
     );
   }
   if (draft === null || table === null) {
+    const missing = form.touched ? T.noScenarioEdited : T.noScenario;
     return (
       <Callout variant="warn" role="status" className="mb-3 px-3 py-2.5">
-        {form.config === null ? T.noScenario : T.noScenarioKept}
+        {form.config === null ? missing : T.noScenarioKept}
       </Callout>
     );
   }
@@ -47,7 +51,14 @@ export function RequestMixEditor({
       <div className="[overflow-wrap:anywhere] [word-break:keep-all]">
         <MixNotices notices={form.notices} className="mb-3" />
         {chart}
-        <Targets form={form} draft={draft} table={table} preview={preview} errorId={errorId} />
+        <Targets
+          form={form}
+          draft={draft}
+          table={table}
+          preview={preview}
+          errorId={errorId}
+          errorNote={errorNote}
+        />
         {children}
       </div>
     </MixErrorBoxContext.Provider>
@@ -60,12 +71,14 @@ function Targets({
   table,
   preview,
   errorId,
+  errorNote,
 }: {
   form: MixForm;
   draft: MixDraft;
   table: MixTable;
   preview: MixPreviewState;
   errorId: string;
+  errorNote: string | undefined;
 }) {
   const lockedId = useId();
   const computingId = useId();
@@ -121,6 +134,9 @@ function Targets({
         computingId={computingId}
         onButtonGone={() => title.current?.focus({ preventScroll: true })}
       />
+      {errorNote !== undefined && form.errors.length > 0 && (
+        <p className="mt-2 text-sm text-slate-700">{errorNote}</p>
+      )}
       {uncounted.length > 0 && <Uncounted steps={uncounted} />}
       <p className="mt-3 text-xs text-slate-500">{T.flowNote}</p>
     </section>

@@ -477,6 +477,7 @@ export const ko = {
     observedRpsApply: "이 값으로",
   },
   validation: {
+    vus: "동시 사용자(VU)는 1명 이상이어야 합니다.",
     rampUp: "상승 시간은 실행 시간 이하여야 합니다.",
     targetRps: "도착률(iter/s)은 1 ~ 1,000,000 사이여야 합니다.",
     maxInFlight: "동시 요청 상한은 1 ~ 10,000 사이여야 합니다.",
@@ -2687,6 +2688,7 @@ export const ko = {
   },
   schedule: {
     formAria: "스케줄 폼",
+    blockedReasonsIntro: "저장하려면 다음을 해결하세요:",
     listAria: "스케줄 목록",
     eventsAria: "스케줄 이벤트",
     colName: "이름",
@@ -4771,6 +4773,10 @@ export const ko = {
     noScenarioKept:
       "시나리오를 읽지 못해 요청별 목표를 고칠 수 없습니다. 저장된 설정 그대로 실행합니다.",
     noScenario: "시나리오를 읽지 못해 요청별 목표를 적을 수 없습니다.",
+    noScenarioEdited: "시나리오를 읽지 못해 고친 요청별 목표를 쓸 수 없습니다.",
+    /** 꺼진 예약의 목표에 오류가 있어도 저장되는 이유. */
+    keptWhileOff:
+      "예약이 꺼져 있어 저장할 수 있습니다. 요청별 목표는 고치기 전까지 저장된 값 그대로 둡니다.",
     loadingScenario: "시나리오를 읽는 중…",
     pickScenario: "시나리오를 먼저 고르세요.",
     editorTitle: "얼마나 보낼지 적기",

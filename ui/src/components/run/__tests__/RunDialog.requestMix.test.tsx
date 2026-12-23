@@ -629,6 +629,41 @@ describe("RunDialog — 저장한 요청별 목표", () => {
   });
 });
 
+describe("RunDialog — 저장된 설정을 연 뒤 「고정」으로 바꾸기", () => {
+  it("다시 실행한 요청별 → 고정: 새 창의 기본값으로 실행할 수 있다", async () => {
+    const user = renderDialog(RACE, prefill());
+    await user.click(pick("고정"));
+    expect(runButton()).toBeEnabled();
+    expect((await submit(user)).profile).toMatchObject({ vus: 0, duration_seconds: 5 });
+    await user.click(pick("동시 사용자 (VU)"));
+    expect(runButton()).toBeEnabled();
+    expect((await submit(user)).profile).toMatchObject({ vus: 2, duration_seconds: 5 });
+  });
+
+  it("불러온 요청별 프리셋 → 고정·동시 사용자도 같다", async () => {
+    const user = renderDialog();
+    await loadPreset(user, "M");
+    await screen.findByRole("textbox", { name: "구매하기 마감" });
+    await user.click(pick("고정"));
+    expect((await submit(user)).profile).toMatchObject({ vus: 0, duration_seconds: 5 });
+    await user.click(pick("동시 사용자 (VU)"));
+    expect((await submit(user)).profile).toMatchObject({ vus: 2, duration_seconds: 5 });
+  });
+
+  it("실행 시간을 비우거나 0으로 두면 이유가 보이고 칸이 붉다", async () => {
+    const user = renderDialog(RACE, prefill());
+    await user.click(pick("고정"));
+    const box = screen.getByRole("spinbutton", { name: /^실행 시간/ });
+    for (const text of ["", "0"]) {
+      await user.clear(box);
+      if (text !== "") await user.type(box, text);
+      expect(runButton()).toBeDisabled();
+      expect(screen.getByText("실행 시간을 1초 이상으로 적으세요.")).toBeInTheDocument();
+      expect(box).toHaveAttribute("aria-invalid", "true");
+    }
+  });
+});
+
 describe("RunDialog — 흐름 안내", () => {
   const LINE = "이 방식에서는 흐름 2개를 차례로 똑같이 실행합니다. 흐름마다 같은 횟수로 나갑니다.";
 
