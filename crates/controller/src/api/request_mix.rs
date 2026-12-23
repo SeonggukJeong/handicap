@@ -6,11 +6,29 @@ use handicap_engine::request_mix::{
     Counts, MixPlan, PointPlan, Problem, Reason, RequestMix, StepCounts, plan, step_counts,
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 
 use crate::app::AppState;
 use crate::error::ApiError;
 use crate::request_mix::{compute, parse_scenario};
 use crate::store::scenarios;
+
+/// 미리보기 계산의 동시 수. run 생성·예약의 계산은 여기에 들지 않는다.
+static PREVIEWS: Semaphore = Semaphore::const_new(2);
+
+/// 자리를 얻어 `compute`를 돌린다. 허가는 계산 클로저가 쥐므로 요청이 버려져도 계산이 끝날 때
+/// 풀리고, 차례를 기다리다 버려지면 계산은 시작하지 않는다.
+async fn limited<T: Send + 'static>(
+    sem: &'static Semaphore,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, ApiError> {
+    let permit = sem.acquire().await.map_err(anyhow::Error::from)?;
+    compute(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -101,7 +119,7 @@ pub async fn preview(
     let row = scenarios::get(&state.db, &scenario_id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    compute(move || {
+    limited(&PREVIEWS, move || {
         let scenario = parse_scenario(&row.yaml)?;
         let plan = body
             .request_mix
@@ -190,5 +208,92 @@ fn problem_out(problem: Problem) -> ProblemOut {
             values: problem.fixed.values,
             total_rps: problem.fixed.total_rps,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+    use tokio::task::JoinHandle;
+
+    use super::*;
+
+    fn two_seats() -> &'static Semaphore {
+        Box::leak(Box::new(Semaphore::new(2)))
+    }
+
+    /// 시작하면 `started`에 번호를 보내고, 돌려받은 송신자에 값을 넣거나 버릴 때까지 막히는 일.
+    fn blocked(
+        sem: &'static Semaphore,
+        i: u8,
+        started: &UnboundedSender<u8>,
+    ) -> (mpsc::Sender<()>, JoinHandle<()>) {
+        let (release, wait) = mpsc::channel::<()>();
+        let started = started.clone();
+        let task = tokio::spawn(async move {
+            limited(sem, move || {
+                started.send(i).ok();
+                wait.recv().ok();
+                Ok(())
+            })
+            .await
+            .ok();
+        });
+        (release, task)
+    }
+
+    async fn next(rx: &mut UnboundedReceiver<u8>) -> u8 {
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("일이 시작하지 않음")
+            .expect("채널")
+    }
+
+    async fn assert_none_starts(rx: &mut UnboundedReceiver<u8>) {
+        let got = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await;
+        assert!(got.is_err(), "시작하면 안 되는 일이 시작함: {got:?}");
+    }
+
+    #[tokio::test]
+    async fn previews_run_two_at_a_time() {
+        let sem = two_seats();
+        let (tx, mut rx) = unbounded_channel();
+        let jobs: Vec<_> = (0..3).map(|i| blocked(sem, i, &tx)).collect();
+        let mut first = [next(&mut rx).await, next(&mut rx).await];
+        first.sort_unstable();
+        assert_eq!(first, [0, 1]);
+        assert_none_starts(&mut rx).await;
+
+        jobs[0].0.send(()).unwrap();
+        assert_eq!(next(&mut rx).await, 2);
+    }
+
+    #[tokio::test]
+    async fn dropped_request_keeps_its_place_until_done() {
+        let sem = two_seats();
+        let (tx, mut rx) = unbounded_channel();
+        let (release_a, a) = blocked(sem, 0, &tx);
+        let (_release_b, _b) = blocked(sem, 1, &tx);
+        next(&mut rx).await;
+        next(&mut rx).await;
+
+        // 기다리던 것을 버리면 그 일은 시작하지 않는다.
+        let (_release_c, c) = blocked(sem, 2, &tx);
+        assert_none_starts(&mut rx).await;
+        c.abort();
+        assert!(c.await.unwrap_err().is_cancelled());
+
+        // 도는 것을 버려도 계산이 끝날 때까지 자리는 비지 않는다.
+        a.abort();
+        assert!(a.await.unwrap_err().is_cancelled());
+        let (_release_d, _d) = blocked(sem, 3, &tx);
+        assert_none_starts(&mut rx).await;
+
+        release_a.send(()).unwrap();
+        assert_eq!(next(&mut rx).await, 3);
+        assert_none_starts(&mut rx).await;
     }
 }

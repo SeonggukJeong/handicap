@@ -5,7 +5,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { api } from "./client";
+import { api, ApiError } from "./client";
 import type { DatasetUploadOptions, TestRunBody } from "./client";
 import { cloneName } from "../scenario/cloneName";
 import { renameScenarioYaml } from "../scenario/yamlDoc";
@@ -50,10 +50,17 @@ import {
   postRunJenniferPodSeries,
   putJenniferConnection,
 } from "./jennifer";
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { PodQueueContext } from "../jennifer/report/podQueueContext";
 import { listPoolWorkers, patchPoolWorker, excludePoolWorker } from "./pool";
-import type { Profile, Report, ReportSampleName, RunStatus } from "./schemas";
+import type {
+  MixPreview,
+  Profile,
+  Report,
+  ReportSampleName,
+  RequestMix,
+  RunStatus,
+} from "./schemas";
 import { markRunCreated } from "../onboarding/state";
 import { hasPendingReports } from "../runs/pendingReports";
 import { TERMINAL_STATUSES } from "../runs/runStatus";
@@ -725,4 +732,122 @@ export function useExcludePoolWorker() {
     mutationFn: ({ id, reason }: { id: string; reason: string }) => excludePoolWorker(id, reason),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.poolWorkers() }),
   });
+}
+
+// ── 요청별 목표 미리보기 ──────────────────────────────────────────────────────
+
+type MixPreviewPlan = NonNullable<MixPreview["plan"]>;
+
+export type MixPreviewState = {
+  plan: MixPreviewPlan | null; // 줄·시점 짜임이 지금과 같은 가장 최근 답
+  fresh: boolean; // plan이 지금 값의 답인가
+  pending: boolean; // 멈추기를 기다리는 시간도 포함
+  failure: { kind: "rejected"; text: string } | { kind: "unknown" } | null;
+  retry: () => void;
+};
+
+/** 한 번의 물음. `structure`가 지금과 다른 답은 다른 줄·시점에 붙으므로 버린다. */
+type MixAsk = {
+  id: string; // 짜임 + 보내는 값
+  structure: string;
+  scenarioId: string;
+  shapeKey: string;
+  scenarioKey: string;
+  mix: RequestMix;
+};
+
+type MixAsked = { asked: MixAsk | null; held: { ask: MixAsk; plan: MixPreviewPlan } | null };
+
+const PREVIEW_PAUSE_MS = 400;
+
+/** `mix`가 null이면(오류가 있거나 요청별이 아님) 부르지 않는다. */
+export function useRequestMixPreview(
+  scenarioId: string | undefined,
+  mix: RequestMix | null,
+  shapeKey: string,
+  scenarioKey: string,
+): MixPreviewState {
+  // 시점 이름은 답을 바꾸지 않아 빈칸으로 보낸다 — 이름만 고칠 때는 다시 묻지 않는다.
+  const sent =
+    mix === null || scenarioId === undefined
+      ? null
+      : { ...mix, points: mix.points.map((p) => ({ ...p, name: "" })) };
+  const body = sent === null ? null : JSON.stringify(sent);
+  const structure =
+    sent === null
+      ? null
+      : JSON.stringify([
+          scenarioId,
+          scenarioKey,
+          shapeKey,
+          sent.rows,
+          sent.points.map((p) => p.at_seconds),
+        ]);
+  const current = useMemo<MixAsk | null>(
+    () =>
+      body === null || structure === null || scenarioId === undefined
+        ? null
+        : {
+            id: structure + body,
+            structure,
+            scenarioId,
+            shapeKey,
+            scenarioKey,
+            mix: JSON.parse(body) as RequestMix,
+          },
+    [body, structure, scenarioId, shapeKey, scenarioKey],
+  );
+
+  const [state, setState] = useState<MixAsked>({ asked: null, held: null });
+  const obsolete = (ask: MixAsk) =>
+    ask.scenarioId !== scenarioId ||
+    ask.shapeKey !== shapeKey ||
+    ask.scenarioKey !== scenarioKey ||
+    (current !== null && ask.structure !== current.structure);
+  const asked = state.asked !== null && !obsolete(state.asked) ? state.asked : null;
+  let held = state.held !== null && !obsolete(state.held.ask) ? state.held : null;
+
+  const query = useQuery({
+    queryKey: ["requestMixPreview", asked?.id ?? null],
+    queryFn: ({ signal }) => api.previewRequestMix(asked!.scenarioId, asked!.mix, signal),
+    enabled: asked !== null && current !== null,
+    retry: false,
+    gcTime: 0,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const currentAsked = current !== null && asked?.id === current.id;
+
+  const plan = query.data?.plan;
+  if (asked !== null && plan !== undefined && held?.plan !== plan) held = { ask: asked, plan };
+  // 지금 값의 요청이 실패하면 옛 숫자를 새 값 옆에 남기지 않는다.
+  if (currentAsked && query.isError) held = null;
+  if (asked !== state.asked || held?.plan !== state.held?.plan) setState({ asked, held });
+
+  useEffect(() => {
+    if (current === null) return;
+    const timer = setTimeout(
+      () => setState((s) => (s.asked?.id === current.id ? s : { ...s, asked: current })),
+      PREVIEW_PAUSE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [current]);
+
+  const settled = currentAsked && !query.isFetching && (query.isSuccess || query.isError);
+  const failure: MixPreviewState["failure"] = !(currentAsked && query.isError)
+    ? null
+    : query.error instanceof ApiError && query.error.status === 400
+      ? { kind: "rejected", text: query.error.message }
+      : { kind: "unknown" };
+  const shown = current === null ? null : held;
+  const { refetch } = query;
+
+  return {
+    plan: shown?.plan ?? null,
+    fresh: shown !== null && shown.ask.id === current?.id,
+    pending: current !== null && !settled,
+    failure,
+    retry: () => void refetch(),
+  };
 }

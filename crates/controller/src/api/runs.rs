@@ -418,7 +418,7 @@ pub(crate) async fn validate_run_config_with(
         }
         if w > 1 && !profile.is_open_loop() {
             return Err(ApiError::BadRequest(
-                "worker_count는 open-loop(target_rps/stages) 전용입니다 — \
+                "worker_count는 도착률 방식(고정·곡선·계단·요청별) 전용입니다 — \
                  closed-loop은 vus로 워커 수가 정해집니다"
                     .into(),
             ));
@@ -3881,7 +3881,14 @@ steps:
         closed.vus = 2;
         closed.max_in_flight = None;
         closed.worker_count = Some(2);
-        assert!(validate_run_config(&state, &closed).await.is_err());
+        let Err(ApiError::BadRequest(text)) = validate_run_config(&state, &closed).await else {
+            panic!("closed-loop worker_count=2는 400이어야 한다");
+        };
+        assert_eq!(
+            text,
+            "worker_count는 도착률 방식(고정·곡선·계단·요청별) 전용입니다 — \
+             closed-loop은 vus로 워커 수가 정해집니다"
+        );
 
         // #2 범위: 0·65 → Err
         let mut w0 = ol_profile();

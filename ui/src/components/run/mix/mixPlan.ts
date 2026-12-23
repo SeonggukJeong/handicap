@@ -1,0 +1,136 @@
+// 미리보기 답 읽기 — 시간에 따른 값·보일 줄·이유 문장·넘침. 답의 시점 번호는 초안의 열 번호,
+// 줄 번호는 초안의 줄 번호다.
+import type { MixPreview, MixPreviewPoint, MixReason } from "../../../api/schemas";
+import { ko } from "../../../i18n/ko";
+import { applyFixed, MAX_RATE, pointLoad, rowLabel, totalSeconds, type MixDraft } from "./mixDraft";
+import type { MixTable } from "./mixTable";
+
+type Plan = NonNullable<MixPreview["plan"]>;
+
+export type MixSeries = { t: number; v: number[] }[];
+
+const SHOWN_ROWS = 7;
+/** 엔진 explain.rs와 같은 값: 계산 끝자리로 보는 차이와 화면에서 볼 만한 차이. */
+const NOISE = 1e-6;
+const VISIBLE_RATE = 0.05;
+const VISIBLE_SHARE = 0.01;
+const OVERSHOOT = 1.01;
+
+const sumOf = (a: number[]): number => a.reduce((x, y) => x + y, 0);
+
+/** 한 번의 길이. 아직 읽지 못하면 0. */
+const cycleSeconds = (d: MixDraft): number => totalSeconds({ ...d, repeat: "1" }) ?? 0;
+
+/** 그 열의 시각(초). 같은 시점 둘로 된 초안의 전체 길이가 그 시각이다. 읽지 못하면 0. */
+const secondsAt = (d: MixDraft, i: number): number =>
+  d.points.length === 1 ? 0 : cycleSeconds({ ...d, points: [d.points[i], d.points[i]] });
+
+/** 한 번의 모양만(반복은 펴지 않는다). `perPoint[i]`는 i번째 열의 값. */
+export function mixSeries(d: MixDraft, perPoint: number[][]): MixSeries {
+  if (d.points.length === 1) {
+    return [
+      { t: 0, v: perPoint[0] },
+      { t: cycleSeconds(d), v: perPoint[0] },
+    ];
+  }
+  const series = d.points
+    .map((_, i) => ({ t: secondsAt(d, i), v: perPoint[i] }))
+    .sort((a, b) => a.t - b.t);
+  return series[0].t > 0 ? [{ t: 0, v: series[0].v }, ...series] : series;
+}
+
+/** `t` = 한 번 안의 초. */
+export function valuesAt(s: MixSeries, t: number): number[] {
+  const next = s.findIndex((p) => p.t >= t);
+  if (next === 0) return s[0].v;
+  if (next < 0) return s[s.length - 1].v;
+  const a = s[next - 1];
+  const b = s[next];
+  const f = (t - a.t) / (b.t - a.t);
+  return a.v.map((v, k) => v + (b.v[k] - v) * f);
+}
+
+/** 실행 시작부터 `t`초가 몇 번째 반복(1부터)의 몇 초인가. */
+export function repeatAt(d: MixDraft, t: number): { round: number; inside: number } {
+  const cycle = cycleSeconds(d);
+  if (cycle <= 0) return { round: 1, inside: 0 };
+  const rounds = (totalSeconds(d) ?? cycle) / cycle;
+  const before = Math.min(Math.floor(t / cycle), rounds - 1);
+  return { round: before + 1, inside: t - before * cycle };
+}
+
+/** `rows` 가운데 예상 건수가 큰 7개까지, 줄 번호 순. `expected`는 줄 번호로 읽는다. */
+export function shownRows(rows: number[], expected: number[]): number[] {
+  return [...rows]
+    .sort((a, b) => expected[b] - expected[a] || a - b)
+    .slice(0, SHOWN_ROWS)
+    .sort((a, b) => a - b);
+}
+
+export function badCells(p: MixPreviewPoint): boolean[] {
+  const total = sumOf(p.targets);
+  return p.targets.map((target, k) => {
+    if (p.problem === undefined) return false;
+    const gap = Math.abs(p.actual[k] - target);
+    return gap > NOISE * total && (gap >= VISIBLE_RATE || gap > VISIBLE_SHARE * target);
+  });
+}
+
+function reasonText(r: MixReason, d: MixDraft, t: MixTable): string {
+  const nameOf = (k: number) => rowLabel(d.rows[k], t).name;
+  if (r.kind === "tied") {
+    return ko.mixRun.reasonTied(
+      ko.mixRun.nameList(r.short.map(nameOf)),
+      ko.mixRun.nameList(r.more.map(nameOf)),
+      r.more.length,
+    );
+  }
+  const [sends, least] = r.per;
+  const row = d.rows[r.row];
+  const needs = nameOf(r.needs);
+  if (row.kind === "flow") return ko.mixRun.reasonPairFlow(row.flow, needs, sends, least);
+  if (row.kind === "start") return ko.mixRun.reasonPairStart(needs, sends, least);
+  return ko.mixRun.reasonPair(nameOf(r.row), needs, sends, least);
+}
+
+/** 시점을 합쳐 겹치는 문장은 한 번. */
+export function reasonLines(plan: Plan, d: MixDraft, t: MixTable): string[] {
+  const lines = plan.points.flatMap((p) =>
+    (p.problem?.reasons ?? []).map((r) => reasonText(r, d, t)),
+  );
+  return [...new Set(lines)];
+}
+
+/** 적은 합보다 1% 넘게 더 나가는 시점 가운데 배수가 가장 큰 하나. 요청 줄만 센다. */
+export function overshoot(
+  plan: Plan,
+  d: MixDraft,
+): { point: number; written: number; actual: number } | null {
+  const requests = (values: number[]) => sumOf(values.filter((_, k) => d.rows[k].kind === "steps"));
+  let worst: { point: number; written: number; actual: number } | null = null;
+  let most = 0;
+  plan.points.forEach((p, point) => {
+    const written = requests(p.targets);
+    const actual = requests(p.actual);
+    if (actual <= written * OVERSHOOT || actual - written <= NOISE * sumOf(p.targets)) return;
+    const times = actual / written; // 적은 합이 0이면 Infinity
+    if (times > most) {
+      most = times;
+      worst = { point, written, actual };
+    }
+  });
+  return worst;
+}
+
+/** 「고치면」 값을 넣은 초안이 모든 시점에서 상한 안인가. */
+export function fixable(plan: Plan, d: MixDraft): boolean {
+  const fixed = applyFixed(
+    d,
+    plan.points.flatMap((p, point) =>
+      p.problem === undefined
+        ? []
+        : [{ point, values: p.problem.fixed.values, total: p.problem.fixed.total_rps }],
+    ),
+  );
+  return fixed.points.every((_, i) => pointLoad(fixed, i) <= MAX_RATE);
+}

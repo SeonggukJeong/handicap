@@ -348,6 +348,54 @@ export const RequestMixSchema = z.object({
 });
 export type RequestMix = z.infer<typeof RequestMixSchema>;
 
+/** 요청별 목표 미리보기의 답. 줄 번호는 보낸 `rows`의 번호다. 서버는 없는 선택 키를 생략한다. */
+const MixReasonSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("pair"),
+    row: z.number(),
+    needs: z.number(),
+    per: z.tuple([z.number(), z.number()]),
+    short: z.number(),
+  }),
+  z.object({ kind: z.literal("tied"), short: z.array(z.number()), more: z.array(z.number()) }),
+]);
+const MixPreviewPointSchema = z.object({
+  name: z.string(),
+  at_seconds: z.number(),
+  targets: z.array(z.number()),
+  actual: z.array(z.number()),
+  starts: z.array(z.number()),
+  problem: z
+    .object({
+      reasons: z.array(MixReasonSchema),
+      fixed: z.object({ values: z.array(z.number()), total_rps: z.number().optional() }),
+    })
+    .optional(),
+});
+export const MixPreviewSchema = z.object({
+  flows: z.array(z.object({ name: z.string().nullable(), needs_flow_row: z.boolean() })),
+  needs_start_row: z.boolean(),
+  steps: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      counts: z.array(z.number()).optional(),
+      uncounted: z.enum(["conditional", "never"]).optional(),
+    }),
+  ),
+  plan: z
+    .object({
+      points: z.array(MixPreviewPointSchema),
+      peak_starts: z.number(),
+      total_seconds: z.number(),
+      expected_requests: z.array(z.number()),
+    })
+    .optional(),
+});
+export type MixPreview = z.infer<typeof MixPreviewSchema>;
+export type MixPreviewPoint = z.infer<typeof MixPreviewPointSchema>;
+export type MixReason = z.infer<typeof MixReasonSchema>;
+
 export const ProfileSchema = z.object({
   // 서버 skip_serializing_if → 옛 설정은 키 없음. .default()를 달면 옛 run이 다른 기준으로 다시 실행된다.
   latency_basis: LatencyBasisNameSchema.optional(),

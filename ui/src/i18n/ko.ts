@@ -4738,5 +4738,24 @@ export const ko = {
       `「${flow}」 흐름에 요청 수를 셀 수 있는 요청이 생겨 그 흐름 줄을 뺐습니다.`,
     noticeStartAdded: "「시나리오 시작」 줄을 목표 0으로 넣었습니다.",
     noticeStartGone: "「시나리오 시작」 줄을 뺐습니다.",
+    // 적은 대로 보낼 수 없는 이유
+    reasonPair: (name: string, needs: string, sends: number, least: number) =>
+      `${name}${josa(name, "을/를")} ${sends}번 보낼 때마다 ${needs}${josa(needs, "이/가")} 적어도 ${least}번 나갑니다.`,
+    reasonPairFlow: (flow: string, needs: string, sends: number, least: number) =>
+      `「${flow}」 흐름을 ${sends}번 시작할 때마다 ${needs}${josa(needs, "이/가")} 적어도 ${least}번 나갑니다.`,
+    reasonPairStart: (needs: string, sends: number, least: number) =>
+      `시나리오를 ${sends}번 시작할 때마다 ${needs}${josa(needs, "이/가")} 적어도 ${least}번 나갑니다.`,
+    /** 이름은 셋까지 적고 나머지는 센다. 뒤에 조사를 붙여 쓴다. */
+    nameList: (names: string[]) => {
+      const quoted = names.slice(0, 3).map((n) => `「${n}」`);
+      if (names.length > 3) return `${quoted.join(", ")} 외 ${names.length - 3}개`;
+      if (names.length === 2) return `${quoted[0]}${josa(quoted[0], "과/와")} ${quoted[1]}`;
+      return quoted.join(", ");
+    },
+    /** `short`·`more`는 `nameList`의 글, `moreCount`는 `more`의 이름 수. */
+    reasonTied: (short: string, more: string, moreCount: number) =>
+      `${short}${josa(short, "을/를")} 적은 만큼 보내려면 ${more}${
+        moreCount === 1 ? josa(more, "이/가") : " 가운데 하나 이상이"
+      } 적은 것보다 더 나가야 합니다.`,
   },
 } as const;

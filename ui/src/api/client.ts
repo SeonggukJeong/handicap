@@ -6,6 +6,7 @@ import {
   DatasetRowsSchema,
   DatasetSchema,
   MetricSummarySchema,
+  MixPreviewSchema,
   ReportSchema,
   RunListSchema,
   RunSchema,
@@ -19,6 +20,7 @@ import {
   type Dataset,
   type DatasetPreview,
   type Profile,
+  type RequestMix,
   type Run,
   type TestRunDatasetConfig,
   type ReportSampleName,
@@ -286,6 +288,12 @@ export const api = {
   ) => createRunImpl(scenario_id, profile, env, opts),
   createTestRun: (body: TestRunBody) =>
     request("/test-runs", { method: "POST", body: JSON.stringify(body) }, ScenarioTraceSchema),
+  previewRequestMix: (scenarioId: string, mix: RequestMix, signal?: AbortSignal) =>
+    request(
+      `/scenarios/${encodeURIComponent(scenarioId)}/request-mix/preview`,
+      { method: "POST", body: JSON.stringify({ request_mix: mix }), signal },
+      MixPreviewSchema,
+    ),
   createTestRunSequential: (body: TestRunBody) =>
     request("/test-runs", { method: "POST", body: JSON.stringify(body) }, SequentialTraceSchema),
   getRun: (id: string) => request(`/runs/${encodeURIComponent(id)}`, { method: "GET" }, RunSchema),
