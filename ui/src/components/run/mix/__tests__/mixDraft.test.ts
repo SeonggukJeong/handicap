@@ -24,6 +24,7 @@ import {
   pointSum,
   removePoint,
   rowLabel,
+  rowTexts,
   setCell,
   setEntry,
   setLength,
@@ -200,6 +201,29 @@ describe("계산", () => {
     expect(
       rowLabel({ key: "x", kind: "steps", steps: [{ id: "none", url: "GET /old" }] }, RACE),
     ).toEqual({ name: "GET /old", url: "GET /old" });
+  });
+
+  it("row names leave out direction characters but the address stays as saved", () => {
+    const t = tableOf([
+      stepInfo("A", "/a\u202E?p=1", [1], "목록\u202E"),
+      stepInfo("B", "/a\u202E?p=2", [1], "상세\u2066"),
+    ]);
+    const { rows } = initialMixDraft(t);
+    expect(rowTexts(rows, t)).toEqual([
+      {
+        name: "목록",
+        url: "GET /a\u202E?p=1",
+        title: "목록\nGET /a\u202E?p=1",
+        mergeName: "상세",
+      },
+      {
+        name: "상세",
+        url: "GET /a\u202E?p=2",
+        title: "상세\nGET /a\u202E?p=2",
+        mergeName: "목록",
+      },
+    ]);
+    expect(rowLabel({ key: "f", kind: "flow", flow: "대기열\u202E" }, t).name).toBe("대기열");
   });
 });
 

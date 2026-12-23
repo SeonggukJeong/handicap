@@ -99,6 +99,34 @@ describe("MixFlows", () => {
     ]);
   });
 
+  it("leaves out direction characters so the count after a name reads as written", async () => {
+    const loop = (over: object, body: Step[]) =>
+      ({ type: "loop", id: "L", name: "L", do: body, ...over }) as unknown as Step;
+    const scenario = scenarioOf([
+      mixStep([
+        ["가\u202E", [loop({ repeat: 12 }, [httpStep("A", "목록\u202E", "/a")])]],
+        [
+          "나",
+          [
+            loop({ while: { left: "a", op: "eq", right: "b" } }, [
+              httpStep("B", "순번\u202E", "/b"),
+            ]),
+          ],
+        ],
+      ]),
+    ]);
+    const { user } = show(
+      scenario,
+      answer(null),
+      mixOf([[1, 1, 1, 1]], { length_seconds: 60, repeat: 1 }),
+    );
+    await user.click(toggle(2));
+    expect(cards()).toEqual([
+      ["가", "이때 초당 –번 시작", "목록 × 12"],
+      ["나", "이때 초당 –번 시작", "순번 (횟수가 그때마다 다름)"],
+    ]);
+  });
+
   it("calls a scenario without flows by its whole", async () => {
     const { user } = show(
       scenarioOf([httpStep("A", "목록", "/a")]),

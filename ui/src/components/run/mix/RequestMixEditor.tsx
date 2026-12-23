@@ -4,7 +4,7 @@ import type { MixPreviewState } from "../../../api/hooks";
 import { ko } from "../../../i18n/ko";
 import { Callout } from "../../ui/Callout";
 import { Segmented } from "../../ui/Segmented";
-import { canSwitchEntry, setEntry, stepUrl, type MixDraft } from "./mixDraft";
+import { canSwitchEntry, setEntry, stepUrl, visibleText, type MixDraft } from "./mixDraft";
 import { MixErrorBoxContext } from "./mixErrorBox";
 import { MixTargetTable } from "./MixTargetTable";
 import { MixErrors, MixNotices, MixWarning } from "./MixWarning";
@@ -131,7 +131,7 @@ function Targets({
           {T.entryLocked}
         </p>
       )}
-      {draft.rows.length > 0 && !form.errors.some((e) => e.kind === "too_many_rows") && (
+      {draft.rows.length > 0 && (
         <>
           <p className="mb-2 text-xs text-slate-500">
             {hint} {draft.points.length > 1 ? T.hintManyPoints : T.hintOnePoint}
@@ -172,11 +172,11 @@ function Uncounted({ steps }: { steps: MixStepInfo[] }) {
         className={`mt-2 text-sm text-slate-600 ${many ? "max-h-60 overflow-y-auto" : ""}`}
       >
         {steps.map((s) => {
-          const url = [...stepUrl(s)];
+          const url = [...visibleText(stepUrl(s))];
           const cut = url.length > SHOWN_ADDRESS;
           return (
             <li key={s.id} className="py-0.5">
-              <b className="font-semibold">{s.name}</b>{" "}
+              <b className="font-semibold">{visibleText(s.name)}</b>{" "}
               <code className="font-mono text-xs" title={cut ? stepUrl(s) : undefined}>
                 {cut ? `${url.slice(0, SHOWN_ADDRESS).join("")}…` : url.join("")}
               </code>{" "}

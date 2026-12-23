@@ -195,6 +195,17 @@ describe("MixSlotHelper", () => {
     ).toBeInTheDocument();
   });
 
+  it("leaves out direction characters so the time next to a name reads as written", async () => {
+    const { user } = show({
+      scenario: scenarioOf([httpStep("A", "목록\u202E 12", "/a")]),
+      plan: one([1]),
+      mix: single,
+    });
+    await user.click(times());
+    const time = screen.getByRole("textbox", { name: "목록 12 응답 시간(ms)" });
+    expect(time.closest("label")).toHaveTextContent(/^목록 12ms$/);
+  });
+
   it("says so when some of a run's times were corrected", async () => {
     past([{ step_id: "01A", p50_ms: 500 }]);
     const { user } = show();

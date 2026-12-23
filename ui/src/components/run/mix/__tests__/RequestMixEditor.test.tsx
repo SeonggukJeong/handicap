@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRequestMixPreview, type MixPreviewState } from "../../../../api/hooks";
@@ -28,16 +28,20 @@ function show(
   extra: Partial<MixForm> = {},
 ) {
   let latest!: MixDraft;
+  let config: MixForm["config"] = null;
   render(
     <Holder mix={mix} table={table} extra={extra} onDraft={(d) => (latest = d)}>
-      {(form) => (
-        <RequestMixEditor form={form} preview={preview} chart={<div>그림 자리</div>}>
-          <div>흐름 자리</div>
-        </RequestMixEditor>
-      )}
+      {(form) => {
+        config = form.config;
+        return (
+          <RequestMixEditor form={form} preview={preview} chart={<div>그림 자리</div>}>
+            <div>흐름 자리</div>
+          </RequestMixEditor>
+        );
+      }}
     </Holder>,
   );
-  return { user: userEvent.setup(), draft: () => latest };
+  return { user: userEvent.setup(), draft: () => latest, config: () => config };
 }
 const entry = () => screen.getByRole("radiogroup", { name: "적는 방식" });
 const byShare = () => within(entry()).getByRole("radio", { name: "전체 RPS와 비율로" });
@@ -96,23 +100,42 @@ describe("RequestMixEditor", () => {
     over({ state: "no_scenario", table: null });
   });
 
-  it("does not draw the table for more than 200 rows", () => {
-    const steps = Array.from({ length: 201 }, (_, i) => stepInfo(`S${i}`, `/${i}`, [1]));
-    const mix = (n: number) =>
-      mixOf([steps.slice(0, n).map(() => 1)], {
-        rows: steps.slice(0, n).map((s) => ({ steps: [{ id: s.id, url: `GET ${s.url}` }] })),
-        length_seconds: 60,
-      });
-    show(mix(201), answer(null), tableOf(steps));
-    expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.queryByText(/^요청별로 초당 몇 번/)).toBeNull();
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "요청이 200가지를 넘어 이 방식으로 실행할 수 없습니다.",
+  describe("around 200 rows", () => {
+    const TOO_MANY = "요청이 200가지를 넘어 이 방식으로 실행할 수 없습니다.";
+    /** 앞의 둘은 쿼리만 다른 주소라 합칠 수 있다. */
+    const steps = Array.from({ length: 201 }, (_, i) =>
+      stepInfo(`S${i}`, i < 2 ? `/same?p=${i}` : `/${i}`, [1]),
     );
-    expect(screen.getByRole("heading", { name: "얼마나 보낼지 적기" })).toBeInTheDocument();
-    cleanup();
-    show(mix(200), answer(null), tableOf(steps.slice(0, 200)));
-    expect(screen.getByRole("table")).toBeInTheDocument();
+    const saved = (s: { id: string; url: string }) => ({ id: s.id, url: `GET ${s.url}` });
+    const open = (rows: RequestMix["rows"]) =>
+      show(mixOf([rows.map(() => 1)], { rows, length_seconds: 60 }), answer(null), tableOf(steps));
+
+    it("201 rows can be brought back to 200 by merging two of them", async () => {
+      const { user, draft, config } = open(steps.map((s) => ({ steps: [saved(s)] })));
+      expect(screen.getByRole("alert")).toHaveTextContent(TOO_MANY);
+      expect(config()).toBeNull();
+      await user.click(screen.getByRole("button", { name: "「S1」과 하나로 합치기" }));
+      expect(draft().rows).toHaveLength(200);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(config()?.rows).toHaveLength(200);
+    });
+
+    it("splitting a merged row at 200 rows keeps the table so it can be merged again", async () => {
+      const [a, b, ...rest] = steps;
+      const { user, draft, config } = open([
+        { steps: [saved(a), saved(b)] },
+        ...rest.map((s) => ({ steps: [saved(s)] })),
+      ]);
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(screen.getByRole("button", { name: "S0 나누기" }));
+      expect(draft().rows).toHaveLength(201);
+      expect(screen.getByRole("alert")).toHaveTextContent(TOO_MANY);
+      expect(screen.getByRole("table")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "「S1」과 하나로 합치기" }));
+      expect(draft().rows).toHaveLength(200);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(config()?.rows).toHaveLength(200);
+    });
   });
 
   it("switches how the numbers are written without changing the amounts", async () => {
@@ -254,6 +277,19 @@ describe("RequestMixEditor", () => {
       "대기 순번 조회 GET {{base}}/queue — 조건 반복 안에 있어 나가는 횟수가 그때마다 달라집니다.",
       "옛 배너 GET {{base}}/banner — 반복 횟수가 0이라 나가지 않습니다.",
     ]);
+  });
+
+  it("leaves out direction characters so the reason after a name reads as written", () => {
+    const step = { ...stepInfo("q", "/q\u202E1", [1], "대기\u202E 12"), counts: null };
+    show(mixOf(SURGE), answer(null), {
+      ...RACE_TABLE,
+      steps: [...RACE_TABLE.steps, { ...step, uncounted: "never" }],
+    });
+    expect(
+      within(screen.getByRole("list", { name: "목표를 적을 수 없는 요청 1개" })).getByRole(
+        "listitem",
+      ).textContent,
+    ).toBe("대기 12 GET /q1 — 반복 횟수가 0이라 나가지 않습니다.");
   });
 
   it("shows only the reason when the scenario has no step to send", () => {

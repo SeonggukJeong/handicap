@@ -15,7 +15,7 @@ import {
   recommendMixSlots,
   recordedStepTimes,
 } from "../sizing";
-import { parseCell, pointLabel, type MixDraft } from "./mixDraft";
+import { parseCell, pointLabel, visibleText, type MixDraft } from "./mixDraft";
 import type { MixTable } from "./mixTable";
 import { countText } from "./mixView";
 
@@ -210,17 +210,18 @@ export function MixSlotHelper({
         >
           {steps.map((s) => {
             const bad = typed.has(s.id) && !slots.perStep.has(s.id);
+            const name = visibleText(s.name);
             return (
               <label key={s.id} className="flex max-w-full items-center gap-1.5 text-[13px]">
                 <span title={`${s.method} ${s.url}`} className="min-w-0">
-                  {s.name}
+                  {name}
                 </span>
                 <span className="flex flex-none items-center gap-1.5">
                   <Input
                     numeric
                     compact
                     inputMode="numeric"
-                    aria-label={T.slotTimeLabel(s.name)}
+                    aria-label={T.slotTimeLabel(name)}
                     aria-invalid={bad || undefined}
                     aria-describedby={bad ? `${listId}-error` : undefined}
                     value={typed.get(s.id) ?? String(slots.perStep.get(s.id) ?? UNKNOWN_MS)}

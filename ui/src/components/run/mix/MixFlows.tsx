@@ -4,7 +4,7 @@ import type { MixPreviewState } from "../../../api/hooks";
 import { ko } from "../../../i18n/ko";
 import { flattenHttpSteps, type Scenario } from "../../../scenario/model";
 import { flowPasses } from "../sizing";
-import type { MixDraft } from "./mixDraft";
+import { visibleText, type MixDraft } from "./mixDraft";
 import { mixSeries, valuesAt } from "./mixPlan";
 import type { MixTable } from "./mixTable";
 import { rateText } from "./mixView";
@@ -59,7 +59,7 @@ function Cards({ scenario, draft, table, preview, cursor, id }: Props & { id: st
       {table.flows.map((flow, f) => (
         <li key={f} data-flow className="min-w-0 rounded-md border border-slate-200 px-2.5 py-2">
           <b data-part className="block text-sm font-semibold">
-            {flow.name ?? T.wholeScenario}
+            {flow.name === null ? T.wholeScenario : visibleText(flow.name)}
           </b>
           <small data-part className="text-xs text-slate-600 tabular-nums">
             {T.startsNow(starts[f] === undefined ? T.unknown : rateText(starts[f]))}
@@ -86,8 +86,10 @@ function flowRequests(scenario: Scenario, table: MixTable): { id: string; text: 
     [...new Set(flattenHttpSteps(pass).map((s) => s.id))].flatMap((id) => {
       const info = infos.get(id);
       if (info === undefined || info.uncounted === "never") return [];
-      if (info.counts === null) return [{ id, text: T.variesPerFlow(info.name) }];
-      return info.counts[f] > 0 ? [{ id, text: T.timesPerFlow(info.name, info.counts[f]) }] : [];
+      if (info.counts === null) return [{ id, text: T.variesPerFlow(visibleText(info.name)) }];
+      return info.counts[f] > 0
+        ? [{ id, text: T.timesPerFlow(visibleText(info.name), info.counts[f]) }]
+        : [];
     }),
   );
 }

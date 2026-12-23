@@ -279,14 +279,15 @@ export function stepsById(t: MixTable): ReadonlyMap<string, MixStepInfo> {
   return map;
 }
 
+/** 화면에 보일 줄 이름과 주소. 이름에서만 제어·방향 글자를 뺀다. */
 export function rowLabel(row: MixRowDraft, t: MixTable): { name: string; url: string | null } {
-  if (row.kind === "flow") return { name: row.flow, url: null };
+  if (row.kind === "flow") return { name: visibleText(row.flow), url: null };
   if (row.kind === "start") return { name: ko.mixRun.startRowName, url: null };
   const first = row.steps[0];
   const found = first && stepsById(t).get(first.id);
   return found === undefined
-    ? { name: first?.url ?? "", url: first?.url ?? null }
-    : { name: found.name, url: stepUrl(found) };
+    ? { name: visibleText(first?.url ?? ""), url: first?.url ?? null }
+    : { name: visibleText(found.name), url: stepUrl(found) };
 }
 
 /** 줄 이름 칸의 글. */
@@ -301,7 +302,7 @@ export function rowTexts(rows: ReadonlyArray<MixRowDraft>, t: MixTable) {
         ? [name]
         : row.steps.map((s) => {
             const found = stepsById(t).get(s.id);
-            return found === undefined ? s.url : `${found.name}\n${stepUrl(found)}`;
+            return found === undefined ? s.url : `${visibleText(found.name)}\n${stepUrl(found)}`;
           });
     return {
       name,

@@ -10,7 +10,6 @@ import {
   pointSeconds,
   rowLabel,
   totalSeconds,
-  visibleText,
   type MixDraft,
 } from "./mixDraft";
 import type { MixTable } from "./mixTable";
@@ -191,7 +190,7 @@ export function badCells(p: MixPreviewPoint): boolean[] {
 
 function reasonText(r: MixReason, d: MixDraft, t: MixTable): string {
   /** 흐름 줄은 흐름 이름, 요청 줄은 요청 이름. */
-  const nameOf = (k: number) => visibleText(rowLabel(d.rows[k], t).name);
+  const nameOf = (k: number) => rowLabel(d.rows[k], t).name;
   if (r.kind === "tied") {
     const quoted = (k: number) =>
       (d.rows[k].kind === "flow" ? ko.mixRun.quotedFlow : ko.mixRun.quotedName)(nameOf(k));
