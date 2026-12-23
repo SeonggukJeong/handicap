@@ -50,6 +50,7 @@ function show(mix: RequestMix, preview = answer(null), table = RACE_TABLE) {
   return {
     user: userEvent.setup(),
     draft: () => latest,
+    unmount: view.unmount,
     answerWith: (next: MixPreviewState) => view.rerender(<Chart {...props} preview={next} />),
   };
 }
@@ -127,37 +128,58 @@ describe("MixChart", () => {
     const repeat = () => screen.getByRole("textbox", { name: "반복 횟수" });
     const repeatTo = (n: number) => fireEvent.change(repeat(), { target: { value: String(n) } });
     const once = () => screen.queryByText(/번 모두 같은 모양이라 한 번만 그렸습니다\.$/);
-    const pointsAt = (seconds: number[]) =>
-      seconds.map((at_seconds, i) => ({ name: "", at_seconds, values: [10 + i, 0, 0, 0] }));
+    const drawn = (repeat: number, ...points: [t: number, rate: number][]) =>
+      show(
+        mixOf([], {
+          points: points.map(([at_seconds, rate]) => ({
+            name: "",
+            at_seconds,
+            values: [rate, 0, 0, 0],
+          })),
+          repeat,
+        }),
+      );
 
     it("draws one repeat when each would be narrower than 8px", () => {
       // 그림 폭 982px: 122번이면 8.05px, 123번이면 7.98px
-      show(mixOf([], { points: pointsAt([0, 660]), repeat: 122 }));
+      drawn(122, [0, 10], [660, 20]);
       expect(once()).toBeNull();
       repeatTo(123);
       expect(once()).toBeInTheDocument();
     });
 
-    it("draws one repeat when two points in a row would be closer than 2px", () => {
-      // 10초 간격 100점: 4번이면 2.48px, 5번이면 1.98px
-      const points = pointsAt(Array.from({ length: 100 }, (_, i) => i * 10));
-      show(mixOf([], { points, repeat: 4 }));
+    it("draws one repeat when one of 100 points stands out by less than 2px", () => {
+      // 봉우리 양쪽이 10초: 4번이면 2.48px, 5번이면 1.98px
+      drawn(
+        4,
+        ...Array.from({ length: 100 }, (_, i): [number, number] => [i * 10, i === 57 ? 100 : 50]),
+      );
       expect(once()).toBeNull();
       repeatTo(5);
       expect(once()).toBeInTheDocument();
     });
 
-    it("always draws the whole run when the shape runs once", () => {
-      show(mixOf([], { points: pointsAt([0, 1, 100_000]), repeat: 1 }));
+    it("draws every repeat of a shape that jumps in one second and stays", () => {
+      drawn(2, [0, 110], [299, 110], [300, 870], [600, 870]);
       expect(once()).toBeNull();
-      repeatTo(2);
+      repeatTo(60);
+      expect(once()).toBeNull();
+      expect(slider()).toHaveAttribute("max", "36000");
+    });
+
+    it("draws one repeat when the top lasts a second or less", () => {
+      const { unmount } = drawn(60, [0, 10], [299, 10], [300, 100], [301, 10], [600, 10]);
+      expect(once()).toBeInTheDocument();
+      unmount();
+      drawn(60, [0, 10], [299, 10], [300, 100], [301, 100], [302, 10], [600, 10]);
       expect(once()).toBeInTheDocument();
     });
 
-    it("does not count two points at the same time as close together", () => {
-      // 시각을 고치는 동안 잠깐 겹친다.
-      show(mixOf([], { points: pointsAt([0, 300, 300, 600]), repeat: 2 }));
+    it("always draws the whole run when the shape runs once", () => {
+      drawn(1, [0, 10], [49_999, 10], [50_000, 100], [50_001, 10], [100_000, 10]);
       expect(once()).toBeNull();
+      repeatTo(2);
+      expect(once()).toBeInTheDocument();
     });
 
     it("says so and covers only that repeat", () => {

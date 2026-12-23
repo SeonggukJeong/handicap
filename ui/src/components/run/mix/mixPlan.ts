@@ -64,6 +64,36 @@ export function unrolled(s: MixSeries, repeat: number): MixSeries {
   ).flat();
 }
 
+/** 이어서 반복할 때 합의 가장 좁은 봉우리나 골의 폭(초). 값이 같은 이웃 점들은 하나로 묶고, 묶음이
+ *  양옆보다 모두 높거나 모두 낮으면 봉우리·골이다. 폭은 묶음의 길이 + 양옆 점까지의 시간의 절반,
+ *  곧 양옆이 같은 높이일 때 그 절반 높이에서 잰 폭이다. 없으면 Infinity. */
+export function narrowestPeak(s: MixSeries, sum: (v: number[]) => number): number {
+  const cycle = s[s.length - 1].t;
+  const same = (a: number, b: number) => Math.abs(a - b) <= NOISE * Math.max(a, b);
+  const flats: { from: number; to: number; value: number }[] = [];
+  for (const p of s) {
+    const value = sum(p.v);
+    const last = flats[flats.length - 1];
+    if (last !== undefined && same(last.value, value)) last.to = p.t;
+    else flats.push({ from: p.t, to: p.t, value });
+  }
+  if (flats.length > 1 && same(flats[0].value, flats[flats.length - 1].value))
+    flats[0].from = flats.pop()!.from - cycle;
+  if (flats.length === 1) return Infinity;
+
+  const widths = flats.map((f, i) => {
+    const first = i === 0;
+    const last = i === flats.length - 1;
+    const before = flats[first ? flats.length - 1 : i - 1];
+    const after = flats[last ? 0 : i + 1];
+    if (f.value > before.value !== f.value > after.value) return Infinity;
+    const rise = f.from - before.to + (first ? cycle : 0);
+    const fall = after.from - f.to + (last ? cycle : 0);
+    return f.to - f.from + (rise + fall) / 2 || Infinity; // 폭이 0이면 그려지지 않는다
+  });
+  return Math.min(...widths);
+}
+
 /** 합만 그릴 때의 점 — `unrolled`에서, 점이 가로 칸 `columns`보다 많으면 칸마다 합이 가장 큰 점·
  *  가장 작은 점과 양 끝 점만 남긴다. 끝 점이 있어야 칸 밖으로 이어지는 선의 기울기가 그대로다.
  *  줄마다의 값은 지켜지지 않는다. */

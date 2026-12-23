@@ -6,6 +6,7 @@ import {
   fixable,
   fixedValues,
   mixSeries,
+  narrowestPeak,
   overshoot,
   reasonLines,
   repeatAt,
@@ -176,6 +177,55 @@ describe("thinned", () => {
       { t: 0, v: [1] },
     ];
     expect(thinned(s, 1, 100, sum)).toEqual(s);
+  });
+});
+
+describe("narrowestPeak", () => {
+  const of = (...points: [t: number, total: number][]) =>
+    narrowestPeak(
+      points.map(([t, total]) => ({ t, v: [total] })),
+      ([total]) => total,
+    );
+
+  it("is the width of a peak or a dip at half its height", () => {
+    // 양쪽 60초
+    expect(of([0, 110], [300, 180], [540, 530], [600, 870], [660, 130])).toBe(60);
+    expect(of([0, 50], [300, 50], [310, 10], [330, 50], [600, 50])).toBe(15);
+    expect(of([0, 10], [299, 10], [300, 100], [301, 10], [600, 10])).toBe(1);
+  });
+
+  it("adds a flat top to half of both sides", () => {
+    expect(of([0, 10], [299, 10], [300, 100], [301, 100], [302, 10], [600, 10])).toBe(2);
+    expect(of([0, 90], [299, 90], [300, 10], [301, 10], [302, 90], [600, 90])).toBe(2);
+    // 1초 만에 뛰어 5분 머문다. 처음의 낮은 구간이 299 + 0.5초로 가장 좁다.
+    expect(of([0, 110], [299, 110], [300, 870], [600, 870])).toBe(299.5);
+  });
+
+  it("goes on into the next repeat at the end", () => {
+    // 끝의 100과 처음의 100은 한 봉우리
+    expect(of([0, 100], [1, 10], [599, 10], [600, 100])).toBe(1);
+    // 끝에서 바로 떨어지는 봉우리
+    expect(of([0, 10], [590, 10], [600, 100])).toBe(5);
+    expect(of([0, 10], [300, 10], [301, 50], [599, 50], [600, 10])).toBe(299);
+  });
+
+  it("does not count short gaps on the way up or down", () => {
+    expect(of([0, 10], [299, 40], [300, 50], [301, 60], [600, 100])).toBeGreaterThan(100);
+  });
+
+  it("reads two points at the same time as a wall", () => {
+    expect(of([0, 10], [300, 10], [300, 50], [600, 50])).toBe(300);
+    // 폭이 0인 봉우리는 그려지지 않는다.
+    expect(of([0, 10], [300, 10], [300, 50], [300, 10], [600, 10])).toBe(600);
+  });
+
+  it("does not take the last digits of a sum for a peak", () => {
+    expect(of([0, 10], [299, 10], [300, 870.0000001], [301, 870], [600, 870])).toBe(299.5);
+  });
+
+  it("finds nothing in a level line", () => {
+    expect(of([0, 10], [600, 10])).toBe(Infinity);
+    expect(of([0, 10], [1, 10], [600, 10])).toBe(Infinity);
   });
 });
 

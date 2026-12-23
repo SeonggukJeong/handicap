@@ -28,6 +28,7 @@ import { listedErrors, useMixErrorBoxId } from "./mixErrorBox";
 import {
   MIX_OTHER_COLOR,
   mixSeries,
+  narrowestPeak,
   repeatAt,
   unrolled,
   valuesAt,
@@ -45,10 +46,10 @@ const TOP = 26;
 const RIGHT = 12;
 const BOTTOM = 28;
 const LABEL_GAP = 8;
-/** 반복 하나나 시점 사이가 이보다 좁으면(px) 한 번만 그린다. 다 그리면 화면 점에 걸리는 자리가 달라
- *  같은 봉우리의 높이가 반복마다 달라 보인다. */
+/** 반복 하나나 합의 봉우리·골이 이보다 좁으면(px) 한 번만 그린다. 다 그리면 화면 점에 걸리는 자리가
+ *  달라 같은 봉우리의 높이가 반복마다 달라 보인다. */
 const MIN_DRAWN_ROUND = 8;
-const MIN_DRAWN_GAP = 2;
+const MIN_DRAWN_PEAK = 2;
 /** 이보다 좁은 반복에는 봉우리 세로선을 하나만 긋는다. */
 const MIN_ROUND_WIDTH = 24;
 /** 시점 사이가 이보다 좁으면(px) 층 사이의 흰 선이 뾰족한 봉우리를 덮어 낮아 보인다. */
@@ -291,10 +292,13 @@ function Picture({
   const frame = useMemo(() => frameOf(whole, width), [whole, width]);
   const plotWidth = width - frame.left - RIGHT;
   const roundWidth = plotWidth / whole.rounds;
+  const narrowest = useMemo(() => {
+    const allRows = whole.layers.flatMap((l) => l.rows);
+    return narrowestPeak(whole.series, (v) => allRows.reduce((n, k) => n + v[k], 0));
+  }, [whole]);
   const once =
     whole.rounds > 1 &&
-    (roundWidth < MIN_DRAWN_ROUND ||
-      (roundWidth * narrowestGap(whole.series)) / whole.cycle < MIN_DRAWN_GAP);
+    (roundWidth < MIN_DRAWN_ROUND || (roundWidth * narrowest) / whole.cycle < MIN_DRAWN_PEAK);
   const model = useMemo(() => (once ? { ...whole, rounds: 1 } : whole), [whole, once]);
   const end = model.cycle * model.rounds;
   const drawable = model.layers.length > 0 && end > 0;
