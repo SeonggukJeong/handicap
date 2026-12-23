@@ -2,20 +2,23 @@
 import { useState, useSyncExternalStore } from "react";
 import { totalSeconds, type MixDraft } from "./mixDraft";
 
+/** 몇 번째 반복(1부터)의 몇 초. 반복 횟수가 바뀌어도 한 번 안의 자리는 그대로다. */
+export type MixMoment = { round: number; inside: number };
+
 export type MixCursor = {
-  get: () => number | null; // 실행 시작부터의 초. null = 아직 옮기지 않음
-  set: (t: number) => void;
+  get: () => MixMoment | null; // null = 아직 옮기지 않음
+  set: (m: MixMoment) => void;
   subscribe: (changed: () => void) => () => void;
 };
 
 function createCursor(): MixCursor {
-  let now: number | null = null;
+  let now: MixMoment | null = null;
   const listeners = new Set<() => void>();
   return {
     get: () => now,
-    set: (t) => {
-      if (t === now) return;
-      now = t;
+    set: (m) => {
+      if (m.round === now?.round && m.inside === now.inside) return;
+      now = m;
       listeners.forEach((changed) => changed());
     },
     subscribe: (changed) => {
@@ -36,10 +39,12 @@ export function drawnSeconds(d: MixDraft): { cycle: number; rounds: number } {
   return { cycle, rounds: cycle > 0 ? total / cycle : 1 };
 }
 
-/** 보고 있는 시각(초). 옮기기 전에는 시점이 여럿이면 한 번의 95% 자리, 하나면 0. */
-export function useMixTime(cursor: MixCursor, d: MixDraft): number {
+/** 보고 있는 시각과 실행 시작부터의 초 `at`. 옮기기 전에는 시점이 여럿이면 한 번의 95% 자리, 하나면 0. */
+export function useMixTime(cursor: MixCursor, d: MixDraft): MixMoment & { at: number } {
   const moved = useSyncExternalStore(cursor.subscribe, cursor.get);
   const { cycle, rounds } = drawnSeconds(d);
-  if (moved === null) return d.points.length > 1 ? Math.round(cycle * 0.95) : 0;
-  return Math.min(moved, cycle * rounds);
+  const first = d.points.length > 1 ? Math.round(cycle * 0.95) : 0;
+  const round = Math.min(moved?.round ?? 1, rounds);
+  const inside = Math.min(moved?.inside ?? first, cycle);
+  return { round, inside, at: (round - 1) * cycle + inside };
 }

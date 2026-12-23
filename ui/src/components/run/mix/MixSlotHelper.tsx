@@ -21,12 +21,20 @@ const MAX_IN_FLIGHT = 10_000;
 const UNKNOWN_MS = 1000;
 /** 이보다 많으면 높이를 묶고 스크롤한다. */
 const FREE_TIMES = 12;
+/** 출처 글 — [고친 것이 없을 때, 있을 때]. */
+const SOURCE_TEXT = {
+  run: [T.slotTimesRun, T.slotTimesRunEdited],
+  default: [T.slotTimesDefault, T.slotTimesDefaultEdited],
+  failed: [T.slotTimesFailed, T.slotTimesFailedEdited],
+  loading: [T.slotTimesLoading, T.slotTimesLoading],
+} as const;
 
 export type MixSlots = {
   need: { slots: number; point: number } | null;
   perStep: Map<string, number>; // 읽지 못하는 글자를 적은 스텝은 없다
   typed: Map<string, string>; // 사용자가 적은 글자
-  source: "run" | "default";
+  /** 응답 시간의 출처. default = 쓸 run이 없음, failed = 읽지 못함. loading이면 `need`도 아직 임시다. */
+  source: "run" | "default" | "loading" | "failed";
   setMs: (stepId: string, text: string) => void;
 };
 
@@ -45,7 +53,7 @@ export function useMixSlots({
   applyThink: boolean;
 }): MixSlots {
   const [typed, setTyped] = useState<Map<string, string>>(() => new Map());
-  const recorded = useRecordedTimes(scenarioId);
+  const { source, times: recorded } = useRecordedTimes(scenarioId);
   const setMs = useCallback(
     (stepId: string, text: string) => setTyped((old) => new Map(old).set(stepId, text)),
     [],
@@ -74,7 +82,7 @@ export function useMixSlots({
     const starts = plan.points.map((p) => p.starts);
     return recommendMixSlots(starts, holds, workers);
   }, [scenario, plan, perStep, workers, applyThink]);
-  return { need, perStep, typed, source: recorded === null ? "default" : "run", setMs };
+  return { need, perStep, typed, source, setMs };
 }
 
 function readMs(text: string): number | null {
@@ -82,13 +90,26 @@ function readMs(text: string): number | null {
   return value !== null && value >= 1 ? value : null;
 }
 
-/** 최근 도착률 run의 스텝별 응답 시간. 쓸 run이 없으면 null. */
-function useRecordedTimes(scenarioId: string | undefined): Map<string, number> | null {
+/** 최근 도착률 run의 스텝별 응답 시간. `source`가 "run"일 때만 있다. */
+function useRecordedTimes(scenarioId: string | undefined): {
+  source: MixSlots["source"];
+  times: Map<string, number> | null;
+} {
   const runs = useScenarioRuns(scenarioId);
   // 읽은 값은 온전한 Run[]이지만 Zod의 중첩 default 때문에 타입이 넓다.
   const latest = useMemo(() => pickLatestOpenRun((runs.data?.runs ?? []) as Run[]), [runs.data]);
-  const report = useRunReport(latest?.id, Boolean(latest), undefined, "all").data;
-  return useMemo(() => (report === undefined ? null : recordedTimes(report)), [report]);
+  const report = useRunReport(latest?.id, Boolean(latest), undefined, "all");
+  const times = useMemo(
+    () => (report.data === undefined ? null : recordedTimes(report.data)),
+    [report.data],
+  );
+  if (scenarioId === undefined) return { source: "default", times: null };
+  const waiting = runs.data === undefined ? runs : latest === null ? null : report;
+  if (waiting === null || waiting.data !== undefined)
+    return { source: times === null ? "default" : "run", times };
+  // 네트워크가 없으면 요청이 오류 없이 멈춰 있다.
+  const failed = waiting.isError || waiting.fetchStatus === "paused";
+  return { source: failed ? "failed" : "loading", times: null };
 }
 
 function recordedTimes(report: Report): Map<string, number> | null {
@@ -122,12 +143,9 @@ export function MixSlotHelper({
   const steps = table.steps.filter((s) => s.uncounted !== "never");
   const invalid = steps.some((s) => typed.has(s.id) && !slots.perStep.has(s.id));
   const many = steps.length > FREE_TIMES;
-  const source =
-    slots.source === "run"
-      ? T.slotTimesRun
-      : typed.size > 0
-        ? T.slotTimesDefaultEdited
-        : T.slotTimesDefault;
+  const loading = slots.source === "loading";
+  const [untouched, edited] = SOURCE_TEXT[slots.source];
+  const source = steps.some((s) => typed.has(s.id)) ? edited : untouched;
   return (
     <div className="rounded border border-slate-200 bg-slate-50 p-3 text-sm [overflow-wrap:anywhere] [word-break:keep-all]">
       <div className="flex items-center gap-1">
@@ -143,7 +161,7 @@ export function MixSlotHelper({
           <Button
             type="button"
             className="!px-2.5 !py-0.5"
-            disabled={!fresh}
+            disabled={!fresh || loading}
             onClick={() => onApply(need.slots)}
           >
             {ko.slotSizing.apply}
@@ -155,7 +173,7 @@ export function MixSlotHelper({
           )}
         </p>
       )}
-      {need !== null && need.slots > MAX_IN_FLIGHT && (
+      {need !== null && need.slots > MAX_IN_FLIGHT && !loading && (
         <Callout variant="warn" role="status" className="mt-1.5 px-3 py-2.5">
           {T.slotsOver(countText(need.slots), countText(MAX_IN_FLIGHT))}
         </Callout>

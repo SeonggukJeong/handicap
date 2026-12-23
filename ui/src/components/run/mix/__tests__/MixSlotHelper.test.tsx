@@ -28,6 +28,17 @@ function past(steps: StepFixture[] | null, insights: object[] = []) {
 }
 beforeEach(() => past(null));
 
+type Query = { data?: unknown; isError?: boolean; fetchStatus?: string };
+const RUNS = {
+  data: {
+    runs: [{ id: "r1", status: "completed", created_at: 1, profile: { request_mix: {} } }],
+  },
+};
+function reading(runs: Query, report: Query = {}) {
+  vi.mocked(useScenarioRuns).mockReturnValue(runs as ReturnType<typeof useScenarioRuns>);
+  vi.mocked(useRunReport).mockReturnValue(report as ReturnType<typeof useRunReport>);
+}
+
 function show({
   scenario = RACE_SCENARIO,
   plan = SURGE_STARTS_PLAN as Plan | null,
@@ -182,6 +193,60 @@ describe("MixSlotHelper", () => {
     expect(
       screen.getByText("· 최근 run의 응답 시간으로 계산, 기록이 없는 요청은 1,000ms"),
     ).toBeInTheDocument();
+  });
+
+  it("says so when some of a run's times were corrected", async () => {
+    past([{ step_id: "01A", p50_ms: 500 }]);
+    const { user } = show();
+    await user.click(times());
+    await user.type(screen.getByRole("textbox", { name: "경주 목록 응답 시간(ms)" }), "0");
+    expect(
+      screen.getByText(
+        "· 고친 요청 말고는 최근 run의 응답 시간으로 계산, 기록이 없는 요청은 1,000ms",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the runs", { fetchStatus: "fetching" }, {}],
+    ["the report", RUNS, { fetchStatus: "fetching" }],
+  ])("cannot be applied while %s are being read", (_, runs: Query, report: Query) => {
+    reading(runs, report);
+    const { slots } = show();
+    expect(slots().source).toBe("loading");
+    expect(screen.getByText("· 최근 run의 응답 시간을 불러오는 중…")).toBeInTheDocument();
+    expect(screen.queryByText(/run이 없어/)).toBeNull();
+    expect(apply()).toBeDisabled();
+  });
+
+  it("does not call the number too large before the times are read", () => {
+    reading({ fetchStatus: "fetching" });
+    show({ plan: one([14_199, 0, 0, 0]), mix: single });
+    expect(screen.queryByText(/넘어 적용할 수 없습니다/)).toBeNull();
+  });
+
+  it.each([
+    ["the runs", { isError: true }, {}],
+    ["the report", RUNS, { isError: true }],
+    ["the runs without a network", { fetchStatus: "paused" }, {}],
+  ])("counts 1,000ms and says why when %s cannot be read", async (_, runs: Query, report) => {
+    reading(runs, report as Query);
+    const { user, slots } = show();
+    expect(slots().source).toBe("failed");
+    expect(screen.getByText("· 최근 run을 읽지 못해 모두 1,000ms로 계산")).toBeInTheDocument();
+    expect(apply()).toBeEnabled();
+    await user.click(times());
+    await user.type(screen.getByRole("textbox", { name: "경주 목록 응답 시간(ms)" }), "0");
+    expect(
+      screen.getByText("· 최근 run을 읽지 못해 고친 요청 말고는 1,000ms로 계산"),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps using the times it has when reading them again fails", () => {
+    past([{ step_id: "01A", p50_ms: 500 }]);
+    const { data } = vi.mocked(useRunReport)(undefined, true);
+    reading({ ...RUNS, isError: true }, { data, isError: true });
+    expect(show().slots().source).toBe("run");
   });
 
   it("offers nothing to apply above the limit of a run", () => {

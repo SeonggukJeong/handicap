@@ -83,6 +83,64 @@ describe("SlotSizingHelper", () => {
     expect(screen.getByText(/max_in_flight를 최소 ~45\(으\)로 설정하세요/)).toBeInTheDocument();
   });
 
+  it("요청별 목표 run이 포화였으면 그 run의 평균이 아니라 가장 긴 흐름의 스텝 시간으로 계산한다", () => {
+    const scenario = {
+      steps: [
+        {
+          type: "mix",
+          id: "m",
+          name: "흐름 나누기",
+          flows: [
+            { name: "가", steps: [http("a")] },
+            { name: "나", steps: [http("b")] },
+          ],
+        },
+      ],
+    } as unknown as Scenario;
+    const run = {
+      id: "r100",
+      status: "completed",
+      profile: { vus: 0, request_mix: {}, max_in_flight: 48 },
+      created_at: 100,
+    };
+    const steps = [
+      { step_id: "a", p50_ms: 100 },
+      { step_id: "b", p50_ms: 500 },
+    ];
+    // 평균으로는 48 ÷ 20 = 2.4초가 되어 200 × 2.4 = 480슬롯이었다.
+    setHooks({
+      runs: [run],
+      report: {
+        insights: [{ kind: "load_gen_saturated", cause: "slots", achieved_per_sec: 20 }],
+        steps,
+        summary: { mean_ms: 300 },
+      },
+    });
+    render(
+      <SlotSizingHelper
+        scenarioId="s1"
+        scenario={scenario}
+        env={{}}
+        targetRps="200"
+        onApply={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/max_in_flight를 최소 ~100\(으\)로 설정하세요/)).toBeInTheDocument();
+    expect(screen.getByText(/스텝별 응답시간으로 계산한 반복 1회 ~500ms/)).toBeInTheDocument();
+    expect(screen.queryByText(/가장 정확한 추정/)).not.toBeInTheDocument();
+  });
+
+  it("요청별 목표 run에서도 대상이 멈췄으면 권장하지 않는다", () => {
+    setHooks({
+      runs: [
+        { id: "r1", status: "completed", profile: { vus: 0, request_mix: {} }, created_at: 1 },
+      ],
+      report: { insights: [{ kind: "load_gen_saturated", cause: "stall" }], steps: [] },
+    });
+    render(<SlotSizingHelper scenarioId="s1" env={{}} targetRps="20" onApply={vi.fn()} />);
+    expect(screen.getByText(ko.slotSizing.fromStallRun)).toBeInTheDocument();
+  });
+
   it("우선순위: 포화 인사이트(ⓐ)가 있으면 scenario walk(ⓑ)가 계산돼도 ⓐ가 이긴다", () => {
     const scenario = { steps: [http("a"), http("b")] } as unknown as Scenario;
     setHooks({

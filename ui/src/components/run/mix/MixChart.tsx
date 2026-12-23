@@ -2,6 +2,7 @@
 import {
   memo,
   useCallback,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -13,6 +14,7 @@ import { formatDurationKo } from "../../../i18n/duration";
 import { ko } from "../../../i18n/ko";
 import { Input } from "../../ui/Input";
 import {
+  mixErrorText,
   pointLabel,
   pointRates,
   pointSeconds,
@@ -22,9 +24,17 @@ import {
   totalSeconds,
   type MixDraft,
 } from "./mixDraft";
-import { MIX_OTHER_COLOR, mixSeries, repeatAt, thinned, valuesAt, type MixSeries } from "./mixPlan";
+import { listedErrors, useMixErrorBoxId } from "./mixErrorBox";
+import {
+  MIX_OTHER_COLOR,
+  mixSeries,
+  repeatAt,
+  unrolled,
+  valuesAt,
+  type MixSeries,
+} from "./mixPlan";
 import type { MixTable } from "./mixTable";
-import { percentText, rateText, rowColors } from "./mixView";
+import { countText, percentText, rateText, rowColors } from "./mixView";
 import { drawnSeconds, useMixTime, type MixCursor } from "./useMixCursor";
 import type { MixForm } from "./useMixForm";
 
@@ -35,6 +45,8 @@ const TOP = 26;
 const RIGHT = 12;
 const BOTTOM = 28;
 const LABEL_GAP = 8;
+/** 반복 하나가 이보다 좁으면(px) 한 번만 그린다. 다 그리면 없는 물결무늬가 보인다. */
+const MIN_DRAWN_ROUND = 8;
 /** 이보다 좁은 반복에는 봉우리 세로선을 하나만 긋는다. */
 const MIN_ROUND_WIDTH = 24;
 /** 시점 사이가 이보다 좁으면(px) 층 사이의 흰 선이 뾰족한 봉우리를 덮어 낮아 보인다. */
@@ -150,44 +162,46 @@ function Length({ form, draft }: { form: MixForm; draft: MixDraft }) {
   const one = draft.points.length === 1;
   // 시점 하나에 남아 있는 반복을 1로 고쳐도 적던 칸이 사라지지 않게.
   const [kept, setKept] = useState(false);
-  const wrong = (kind: "length" | "repeat") =>
-    form.errors.some((e) => e.kind === kind || e.kind === "too_long");
   const total = totalSeconds(draft);
-  const field = (label: string, value: string, invalid: boolean, edit: (text: string) => void) => (
-    <Input
-      numeric
-      compact
-      inputMode="numeric"
-      aria-label={label}
-      aria-invalid={invalid || undefined}
-      value={value}
-      onChange={(e) => edit(e.target.value)}
-      className="text-right"
-      style={{ width: `max(58px, calc(${value.length}ch + 20px))`, maxWidth: "100%" }}
-    />
-  );
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-sm text-slate-700">
       {one && (
         <>
           {T.runLength}
-          {field(T.lengthMinLabel, draft.lengthMin, wrong("length"), (text) =>
-            form.edit((d) => setLength(d, "min", text)),
-          )}
+          <LengthField
+            form={form}
+            draft={draft}
+            kind="length"
+            label={T.lengthMinLabel}
+            value={draft.lengthMin}
+            onType={(text) => form.edit((d) => setLength(d, "min", text))}
+          />
           {T.minute}
-          {field(T.lengthSecLabel, draft.lengthSec, wrong("length"), (text) =>
-            form.edit((d) => setLength(d, "sec", text)),
-          )}
+          <LengthField
+            form={form}
+            draft={draft}
+            kind="length"
+            label={T.lengthSecLabel}
+            value={draft.lengthSec}
+            onType={(text) => form.edit((d) => setLength(d, "sec", text))}
+          />
           {T.second}
         </>
       )}
       {(!one || kept || draft.repeat !== "1") && (
         <>
           <span>{T.repeatBefore}</span>
-          {field(T.repeatLabel, draft.repeat, wrong("repeat"), (text) => {
-            if (one) setKept(true);
-            form.edit((d) => setRepeat(d, text));
-          })}
+          <LengthField
+            form={form}
+            draft={draft}
+            kind="repeat"
+            label={T.repeatLabel}
+            value={draft.repeat}
+            onType={(text) => {
+              if (one) setKept(true);
+              form.edit((d) => setRepeat(d, text));
+            }}
+          />
           <span>{T.repeatAfter}</span>
           <b className="font-semibold tabular-nums">
             {total === null ? T.unknown : formatDurationKo(total)}
@@ -198,11 +212,55 @@ function Length({ form, draft }: { form: MixForm; draft: MixDraft }) {
   );
 }
 
+/** 틀렸을 때 가서 들을 글: 표 아래 상자에 적혀 있으면 그 상자, 아니면 칸이 가진 글. */
+function LengthField({
+  form,
+  draft,
+  kind,
+  label,
+  value,
+  onType,
+}: {
+  form: MixForm;
+  draft: MixDraft;
+  kind: "length" | "repeat";
+  label: string;
+  value: string;
+  onType: (text: string) => void;
+}) {
+  const boxId = useMixErrorBoxId();
+  const ownId = useId();
+  const error = form.errors.find((e) => e.kind === kind || e.kind === "too_long");
+  const inBox =
+    error !== undefined && boxId !== undefined && listedErrors(form.errors).includes(error);
+  return (
+    <>
+      <Input
+        numeric
+        compact
+        inputMode="numeric"
+        aria-label={label}
+        aria-invalid={error !== undefined || undefined}
+        aria-describedby={error === undefined ? undefined : inBox ? boxId : ownId}
+        value={value}
+        onChange={(e) => onType(e.target.value)}
+        className="text-right"
+        style={{ width: `max(58px, calc(${value.length}ch + 20px))`, maxWidth: "100%" }}
+      />
+      {error !== undefined && !inBox && (
+        <span id={ownId} hidden>
+          {mixErrorText(error, draft)}
+        </span>
+      )}
+    </>
+  );
+}
+
 // ── 그림 + 슬라이더 ─────────────────────────────────────────────────────────
 
 function Picture({
   draft,
-  model,
+  model: whole,
   cursor,
   caption,
 }: {
@@ -224,19 +282,23 @@ function Picture({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const frame = useMemo(() => frameOf(model, width), [model, width]);
+  const frame = useMemo(() => frameOf(whole, width), [whole, width]);
+  const plotWidth = width - frame.left - RIGHT;
+  const once = whole.rounds > 1 && plotWidth / whole.rounds < MIN_DRAWN_ROUND;
+  const model = useMemo(() => (once ? { ...whole, rounds: 1 } : whole), [whole, once]);
   const end = model.cycle * model.rounds;
   const drawable = model.layers.length > 0 && end > 0;
-  const plotWidth = width - frame.left - RIGHT;
 
-  const point = useCallback(
-    (e: PointerEvent<SVGSVGElement>) => {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const x = ((e.clientX - rect.left) / rect.width) * width - frame.left;
-      cursor.set(Math.round(Math.max(0, Math.min(1, x / plotWidth)) * end));
-    },
-    [cursor, width, frame.left, plotWidth, end],
+  /** 그림의 `t`초로 옮긴다. */
+  const moveTo = useCallback(
+    (t: number) => cursor.set(once ? { round: 1, inside: t } : repeatAt(draft, t)),
+    [cursor, once, draft],
   );
+  const point = (e: PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * width - frame.left;
+    moveTo(Math.round(Math.max(0, Math.min(1, x / plotWidth)) * end));
+  };
 
   return (
     <div ref={box}>
@@ -252,7 +314,7 @@ function Picture({
               className="block h-auto w-full touch-pan-y select-none text-xs"
             >
               <Plot model={model} frame={frame} />
-              <CursorLine draft={draft} cursor={cursor} frame={frame} end={end} />
+              <CursorLine draft={draft} cursor={cursor} once={once} frame={frame} end={end} />
             </svg>
             {model.peak !== null && (
               <PeakLabels
@@ -263,6 +325,9 @@ function Picture({
               />
             )}
           </div>
+          {once && (
+            <p className="mb-1 text-xs text-slate-500">{T.drawnOnce(countText(whole.rounds))}</p>
+          )}
           {caption !== null && <p className="mb-1 text-xs text-slate-500">{caption}</p>}
         </>
       ) : (
@@ -273,7 +338,15 @@ function Picture({
           {model.layers.length > 0 ? T.chartNoTime : T.chartNoRequests}
         </p>
       )}
-      <Now draft={draft} model={model} cursor={cursor} end={end} left={frame.left} />
+      <Now
+        draft={draft}
+        model={model}
+        cursor={cursor}
+        once={once}
+        end={end}
+        left={frame.left}
+        moveTo={moveTo}
+      />
     </div>
   );
 }
@@ -291,9 +364,8 @@ const Plot = memo(function Plot({ model, frame }: { model: Model; frame: Frame }
   const at = (t: number, v: number) => `${x(t).toFixed(2)},${y(v).toFixed(2)}`;
   const allRows = model.layers.flatMap((l) => l.rows);
   const sum = (v: number[]) => allRows.reduce((n, k) => n + v[k], 0);
-  const columns = Math.round(plotWidth);
 
-  const points = thinned(model.series, model.rounds, columns, sum);
+  const points = unrolled(model.series, model.rounds);
   let base = points.map(() => 0);
   const areas = model.layers.map((layer) => {
     const from = base;
@@ -343,7 +415,7 @@ const Plot = memo(function Plot({ model, frame }: { model: Model; frame: Frame }
       {model.written !== null && (
         <path
           data-written
-          d={`M${thinned(model.written, model.rounds, columns, sum)
+          d={`M${unrolled(model.written, model.rounds)
             .map((p) => at(p.t, sum(p.v)))
             .join("L")}`}
           fill="none"
@@ -386,16 +458,18 @@ const Plot = memo(function Plot({ model, frame }: { model: Model; frame: Frame }
 function CursorLine({
   draft,
   cursor,
+  once,
   frame,
   end,
 }: {
   draft: MixDraft;
   cursor: MixCursor;
+  once: boolean;
   frame: Frame;
   end: number;
 }) {
-  const t = useMixTime(cursor, draft);
-  const x = frame.left + ((frame.width - frame.left - RIGHT) * t) / end;
+  const { at, inside } = useMixTime(cursor, draft);
+  const x = frame.left + ((frame.width - frame.left - RIGHT) * (once ? inside : at)) / end;
   return (
     <line
       x1={x}
@@ -457,19 +531,22 @@ function Now({
   draft,
   model,
   cursor,
+  once,
   end,
   left,
+  moveTo,
 }: {
   draft: MixDraft;
   model: Model;
   cursor: MixCursor;
+  once: boolean;
   end: number;
   left: number;
+  moveTo: (t: number) => void;
 }) {
-  const t = useMixTime(cursor, draft);
-  const { round, inside } = repeatAt(draft, t);
+  const { round, inside, at } = useMixTime(cursor, draft);
   const time = formatDurationKo(inside);
-  const text = model.rounds > 1 ? T.roundTime(round, time) : time;
+  const text = once ? T.everyRoundTime(time) : model.rounds > 1 ? T.roundTime(round, time) : time;
   const values = valuesAt(model.series, inside);
   const amounts = model.layers.map((l) => ({ ...l, rate: layerValue(l, values) }));
   const total = amounts.reduce((n, a) => n + a.rate, 0);
@@ -480,9 +557,9 @@ function Now({
         min={0}
         max={end}
         step={1}
-        value={t}
+        value={once ? inside : at}
         disabled={end === 0}
-        onChange={(e) => cursor.set(Number(e.target.value))}
+        onChange={(e) => moveTo(Number(e.target.value))}
         aria-label={T.timeLabel}
         aria-valuetext={text}
         className="mt-1 block accent-accent-600"

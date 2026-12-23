@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { Scenario, Step } from "../../../../scenario/model";
 import { draftFromMix } from "../mixDraft";
 import { MixFlows } from "../MixFlows";
+import { repeatAt } from "../mixPlan";
 import { mixTable } from "../mixTable";
 import { useMixCursor, type MixCursor } from "../useMixCursor";
 import { answer, mixOf, planOf, SURGE } from "./mixEditorFixtures";
@@ -20,7 +21,10 @@ function show(scenario: Scenario, preview = answer(SURGE_STARTS_PLAN), mix = mix
     );
   }
   render(<Flows />);
-  return { user: userEvent.setup(), at: (t: number) => act(() => cursor.set(t)) };
+  return {
+    user: userEvent.setup(),
+    at: (t: number) => act(() => cursor.set(repeatAt(draft, t))),
+  };
 }
 const toggle = (n: number) => screen.getByRole("button", { name: `시나리오의 흐름 ${n}개` });
 const cards = () =>

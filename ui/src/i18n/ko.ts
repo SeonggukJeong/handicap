@@ -4854,6 +4854,8 @@ export const ko = {
     repeatAfter: "번 반복 · 모두",
     timeLabel: "볼 시각(초)",
     roundTime: (round: number, time: string) => `${round}번째 반복 · ${time}`,
+    everyRoundTime: (time: string) => `반복마다 · ${time}`,
+    drawnOnce: (n: string) => `${n}번 모두 같은 모양이라 한 번만 그렸습니다.`,
     allRps: (rate: string) => `전체 ${rate} RPS`,
     others: (n: number) => `그 밖 ${n}개`,
     /** 봉우리 이름을 한 번만 적을 때 그 뒤에. */
@@ -4883,7 +4885,12 @@ export const ko = {
     slotTimes: "계산에 쓴 응답 시간",
     slotTimesDefault: "· 쓸 수 있는 최근 run이 없어 모두 1,000ms로 계산",
     slotTimesDefaultEdited: "· 쓸 수 있는 최근 run이 없어 고친 요청 말고는 1,000ms로 계산",
+    slotTimesFailed: "· 최근 run을 읽지 못해 모두 1,000ms로 계산",
+    slotTimesFailedEdited: "· 최근 run을 읽지 못해 고친 요청 말고는 1,000ms로 계산",
+    slotTimesLoading: "· 최근 run의 응답 시간을 불러오는 중…",
     slotTimesRun: "· 최근 run의 응답 시간으로 계산, 기록이 없는 요청은 1,000ms",
+    slotTimesRunEdited:
+      "· 고친 요청 말고는 최근 run의 응답 시간으로 계산, 기록이 없는 요청은 1,000ms",
     slotTimeLabel: (name: string) => `${name} 응답 시간(ms)`,
     slotTimeInvalid: "응답 시간을 1에서 1,000,000 사이의 수로 적으세요.",
   },

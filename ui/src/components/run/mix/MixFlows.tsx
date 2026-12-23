@@ -5,7 +5,7 @@ import { ko } from "../../../i18n/ko";
 import { flattenHttpSteps, type Scenario } from "../../../scenario/model";
 import { flowPasses } from "../sizing";
 import type { MixDraft } from "./mixDraft";
-import { mixSeries, repeatAt, valuesAt } from "./mixPlan";
+import { mixSeries, valuesAt } from "./mixPlan";
 import type { MixTable } from "./mixTable";
 import { rateText } from "./mixView";
 import { useMixTime, type MixCursor } from "./useMixCursor";
@@ -52,7 +52,7 @@ function Cards({ scenario, draft, table, preview, cursor, id }: Props & { id: st
           ),
     [draft, preview.plan],
   );
-  const { inside } = repeatAt(draft, useMixTime(cursor, draft));
+  const { inside } = useMixTime(cursor, draft);
   const starts = series === null ? [] : valuesAt(series, inside);
   return (
     <ul id={id} className="mt-2 grid grid-cols-4 gap-2.5 max-[760px]:grid-cols-2">

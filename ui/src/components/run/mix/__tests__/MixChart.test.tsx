@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MixPreviewState } from "../../../../api/hooks";
@@ -7,6 +7,7 @@ import { MixChart } from "../MixChart";
 import type { MixDraft } from "../mixDraft";
 import * as mixPlan from "../mixPlan";
 import type { MixTable } from "../mixTable";
+import { RequestMixEditor } from "../RequestMixEditor";
 import { useMixCursor } from "../useMixCursor";
 import { Holder } from "./DraftHolder";
 import { flowOf, stepInfo, tableOf } from "./mixDraftFixtures";
@@ -76,7 +77,10 @@ const many = (values: number[]) => ({
   table: tableOf(values.map((_, k) => stepInfo(`s${k}`, `/${k}`, [1], `요청 ${k}`))),
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe("MixChart", () => {
   it("shows the amounts at the slider's time", () => {
@@ -108,14 +112,116 @@ describe("MixChart", () => {
   });
 
   it("does not draw the layers again when only the slider moves", () => {
-    const thinned = vi.spyOn(mixPlan, "thinned");
+    const unrolled = vi.spyOn(mixPlan, "unrolled");
     show(mixOf(SURGE), answer(SURGE_PLAN));
-    const drawn = thinned.mock.calls.length;
+    const drawn = unrolled.mock.calls.length;
+    expect(drawn).toBeGreaterThan(0);
     const [first] = document.querySelectorAll("[data-layer]");
     move(960);
     expect(screen.getByText("2번째 반복 · 5분")).toBeInTheDocument();
-    expect(thinned.mock.calls.length).toBe(drawn);
+    expect(unrolled.mock.calls.length).toBe(drawn);
     expect(document.querySelector("[data-layer]")).toBe(first);
+  });
+
+  it("draws every point, so a swap that keeps the total is not lost", () => {
+    // 100점 × 100번을 982px에 — 한 픽셀에 점이 열 개쯤 모인다. 한 점에서만 둘이 자리를 바꾼다.
+    const points = Array.from({ length: 100 }, (_, i) => ({
+      name: "",
+      at_seconds: i * 10,
+      values: i === 57 ? [90, 10, 0, 0] : [50, 50, 0, 0],
+    }));
+    show(mixOf([], { points, repeat: 100 }));
+    // 세로축은 0–100이 242–26.
+    const first = document.querySelector("[data-layer]")!.getAttribute("d")!;
+    expect(first.match(/,47\.60/g)).toHaveLength(100);
+  });
+
+  describe("with very many repeats", () => {
+    const repeat = () => screen.getByRole("textbox", { name: "반복 횟수" });
+    const repeatTo = (n: number) => fireEvent.change(repeat(), { target: { value: String(n) } });
+
+    it("draws one repeat when each would be narrower than 8px", () => {
+      // 그림 폭 982px: 122번이면 8.05px, 123번이면 7.98px
+      show(mixOf(SURGE, { repeat: 122 }), answer(SURGE_PLAN));
+      expect(slider()).toHaveAttribute("max", String(122 * 660));
+      expect(screen.queryByText(/한 번만 그렸습니다/)).toBeNull();
+
+      repeatTo(123);
+      expect(screen.getByText("123번 모두 같은 모양이라 한 번만 그렸습니다.")).toBeInTheDocument();
+      expect(slider()).toHaveAttribute("max", "660");
+      expect(screen.getByText("반복마다 · 10분 27초")).toBeInTheDocument();
+      expect(slider()).toHaveAttribute("aria-valuetext", "반복마다 · 10분 27초");
+      expect([...document.querySelectorAll("[data-x-tick]")].at(-1)).toHaveTextContent("10분");
+      expect(document.querySelectorAll("[data-peak]")).toHaveLength(1);
+      expect(screen.getByText("마감")).toBeInTheDocument();
+      expect(screen.queryByText("· 반복마다")).toBeNull();
+
+      repeatTo(1000);
+      expect(
+        screen.getByText("1,000번 모두 같은 모양이라 한 번만 그렸습니다."),
+      ).toBeInTheDocument();
+      expect(screen.getByText("183시간 20분")).toBeInTheDocument(); // 머리는 실행 전체
+    });
+
+    it("moves the pointer and the slider inside that one repeat", () => {
+      show(mixOf(SURGE, { repeat: 300 }), answer(SURGE_PLAN));
+      const svg = screen.getByRole("img", { name: "시간에 따른 요청별 초당 요청 수" });
+      vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({ left: 0, width: 1040 } as DOMRect);
+      fireEvent(svg, new MouseEvent("pointermove", { bubbles: true, clientX: 46 + 491 }));
+      expect(slider()).toHaveValue("330");
+      move(660);
+      expect(slider()).toHaveValue("660");
+      expect(screen.getByText("반복마다 · 11분")).toBeInTheDocument();
+      expect(screen.getByText("전체 130 RPS")).toBeInTheDocument();
+    });
+
+    it("stays at the same moment when the number of repeats changes", () => {
+      show(mixOf(SURGE), answer(SURGE_PLAN));
+      move(960);
+      repeatTo(300);
+      expect(slider()).toHaveValue("300");
+      expect(screen.getByText("반복마다 · 5분")).toBeInTheDocument();
+      expect(screen.getByText("전체 180 RPS")).toBeInTheDocument();
+      repeatTo(122);
+      expect(screen.getByText("2번째 반복 · 5분")).toBeInTheDocument();
+      move(99 * 660 + 300);
+      expect(screen.getByText("100번째 반복 · 5분")).toBeInTheDocument();
+      repeatTo(2);
+      expect(screen.getByText("2번째 반복 · 5분")).toBeInTheDocument();
+      // 모양의 끝도 처음으로 넘어가지 않는다.
+      repeatTo(300);
+      move(660);
+      repeatTo(400);
+      expect(slider()).toHaveValue("660");
+      repeatTo(2);
+      expect(screen.getByText("1번째 반복 · 11분")).toBeInTheDocument();
+      expect(screen.getByText("전체 130 RPS")).toBeInTheDocument();
+    });
+
+    it("stays at the same moment when the width changes", () => {
+      let resized!: () => void;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(changed: () => void) {
+            resized = changed;
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1040);
+      show(mixOf(SURGE, { repeat: 50 }), answer(SURGE_PLAN));
+      move(960);
+      width.mockReturnValue(356);
+      act(resized);
+      expect(screen.getByText("반복마다 · 5분")).toBeInTheDocument();
+      expect(slider()).toHaveValue("300");
+      width.mockReturnValue(1040);
+      act(resized);
+      expect(screen.getByText("2번째 반복 · 5분")).toBeInTheDocument();
+      expect(slider()).toHaveValue("960");
+    });
   });
 
   it("moves the time to where the pointer is on the chart", () => {
@@ -281,6 +387,64 @@ describe("MixChart", () => {
       expect(slider()).toHaveAttribute("max", "660");
     });
 
+    describe("tells what is wrong in the field itself", () => {
+      const type = (name: string, value: string) =>
+        fireEvent.change(screen.getByRole("textbox", { name }), { target: { value } });
+      /** 칸이 가리키는 글이 화면에 보이는 오류 상자인가. */
+      const inBox = (field: HTMLElement) =>
+        !document.getElementById(field.getAttribute("aria-describedby")!)!.hidden;
+      const editor = (mix: RequestMix) => {
+        const Editor = () => {
+          const cursor = useMixCursor();
+          return (
+            <Holder mix={mix}>
+              {(form) => (
+                <RequestMixEditor
+                  form={form}
+                  preview={answer(null)}
+                  chart={<MixChart form={form} preview={answer(null)} cursor={cursor} />}
+                />
+              )}
+            </Holder>
+          );
+        };
+        render(<Editor />);
+      };
+      const REPEAT = "반복은 1에서 1,000 사이의 정수로 적으세요.";
+
+      it("by the box below the table when the error is listed there", () => {
+        editor(mixOf(SURGE));
+        const repeat = screen.getByRole("textbox", { name: "반복 횟수" });
+        expect(repeat).not.toHaveAttribute("aria-describedby");
+        type("반복 횟수", "0");
+        expect(repeat).toHaveAccessibleDescription(REPEAT);
+        expect(inBox(repeat)).toBe(true);
+      });
+
+      it("by its own text when the box only counts the error", () => {
+        editor(mixOf(SURGE));
+        for (const at of ["발매 시작", "마감 5분 전", "마감 1분 전"]) type(`구매하기 ${at}`, "x");
+        type("반복 횟수", "0");
+        const repeat = screen.getByRole("textbox", { name: "반복 횟수" });
+        expect(repeat).toHaveAccessibleDescription(REPEAT);
+        expect(inBox(repeat)).toBe(false);
+      });
+
+      it("for both fields of the run length, and for a run that is too long", () => {
+        show(mixOf([SURGE[0]], { length_seconds: 600, repeat: 1 }));
+        const min = screen.getByRole("textbox", { name: "실행 시간 분" });
+        const sec = screen.getByRole("textbox", { name: "실행 시간 초" });
+        type("실행 시간 분", "0");
+        for (const field of [min, sec])
+          expect(field).toHaveAccessibleDescription("실행 시간을 1초 이상으로 적으세요.");
+        type("실행 시간 분", "99999");
+        for (const field of [min, sec])
+          expect(field).toHaveAccessibleDescription(
+            "전체 길이는 2,678,400초(31일) 이하여야 합니다. 시간이나 반복을 줄이세요.",
+          );
+      });
+    });
+
     it("says why there is no picture when the times cannot be read", async () => {
       const { user } = show(mixOf([SURGE[0]], { length_seconds: 600, repeat: 1 }));
       await user.clear(screen.getByRole("textbox", { name: "실행 시간 분" }));
@@ -303,7 +467,9 @@ describe("MixChart", () => {
     });
 
     it("is written once when the repeats are too close together", () => {
-      show(mixOf(SURGE, { repeat: 1000 }), answer(SURGE_PLAN));
+      // 반복 하나가 16.4px, 이름이 24px
+      vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockReturnValue(24);
+      show(mixOf(SURGE, { repeat: 60 }), answer(SURGE_PLAN));
       expect(screen.getAllByText("마감")).toHaveLength(1);
       expect(screen.getByText("· 반복마다")).toBeInTheDocument();
       expect(document.querySelectorAll("[data-peak]")).toHaveLength(1);
@@ -320,9 +486,14 @@ describe("MixChart", () => {
       expect(document.body.textContent).not.toContain("\u202e");
     });
 
-    it("is not written when there is one point or nothing goes out", () => {
-      show(mixOf([SURGE[0]], { length_seconds: 600 }));
+    it.each([
+      ["there is one point", mixOf([SURGE[0]], { length_seconds: 600 })],
+      ["nothing goes out at any point", mixOf(SURGE.map(() => [0, 0, 0, 0]))],
+    ])("is not written when %s", (_, mix) => {
+      show(mix);
+      expect(layers()).toHaveLength(4);
       expect(document.querySelectorAll("[data-peak]")).toHaveLength(0);
+      expect(document.querySelectorAll("[data-peak-name]")).toHaveLength(0);
     });
   });
 

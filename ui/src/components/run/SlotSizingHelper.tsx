@@ -19,7 +19,8 @@ type SlotAnchor =
 
 /** 최근 종료 open-loop run에서 반복 점유시간(hold) 앵커 도출(ADR-0046 R8).
  *  ⓐ 포화(cause=slots) 인사이트의 실측 achieved_per_sec + prior max_in_flight로
- *  hold = M ÷ achieved 복원(목표-독립 — 현재 목표가 달라도 정확, R9 parity).
+ *  hold = M ÷ achieved 복원(목표-독립 — 현재 목표가 달라도 정확, R9 parity). 요청별 목표 run은
+ *  이 값이 그 run의 흐름 비율로 섞인 평균이라 ⓑ로 간다(가장 긴 흐름).
  *  ⓑ 아니면 scenario walk(iterationHoldMs, p50 ?? mean_ms). hold<=0이면 null. */
 function usePriorOpenRunAnchor(
   scenarioId: string | undefined,
@@ -31,12 +32,14 @@ function usePriorOpenRunAnchor(
   const latest = useMemo(() => pickLatestOpenRun((runs.data?.runs ?? []) as Run[]), [runs.data]);
   const report = useRunReport(latest?.id, Boolean(latest), undefined, "all");
   const priorMif = latest?.profile.max_in_flight ?? null;
+  const mixed = latest?.profile.request_mix != null;
   return useMemo(() => {
     const rep = report.data;
     if (!rep) return null;
     const sat = rep.insights?.find((i) => i.kind === "load_gen_saturated");
     if (sat?.cause === "stall") return { kind: "stall" };
     if (
+      !mixed &&
       sat?.cause === "slots" &&
       sat.achieved_per_sec != null &&
       sat.achieved_per_sec > 0 &&
@@ -56,7 +59,7 @@ function usePriorOpenRunAnchor(
       if (hold > 0) return { kind: "walk", holdMs: hold };
     }
     return null;
-  }, [report.data, priorMif, scenario]);
+  }, [report.data, priorMif, mixed, scenario]);
 }
 
 type Props = {
