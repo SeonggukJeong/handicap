@@ -535,8 +535,15 @@ export function applyEdit(doc: Document, edit: Edit): void {
     case "removeStep": {
       const path = findStepPath(doc, edit.stepId);
       if (path === null) return;
+      const mix = findMixFlows(doc);
+      const removesMix = mix !== null && path.length === 2 && path[1] === mix.index;
       pinFlowComment(doc, path.slice(0, -1));
       doc.deleteIn(path);
+      if (removesMix) {
+        const { top, index, flows } = mix;
+        const last = flowSteps(flows.items[flows.items.length - 1]);
+        moveTailComment(top, index, joinComments(last?.comment, flows.comment));
+      }
       if (path[0] === "setup") dropEmptySetup(doc);
       return;
     }

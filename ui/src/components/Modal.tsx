@@ -1,6 +1,9 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+/** 열린 창들, 연 순서대로. 키는 맨 뒤(맨 위에 보이는) 창만 받는다. */
+const openModals: symbol[] = [];
+
 /**
  * Accessible modal dialog: portal into document.body, Escape + backdrop-click to
  * close, focus trap, and focus restore to the previously-focused element.
@@ -45,8 +48,11 @@ export function Modal({
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
     panel?.focus();
+    const self = Symbol();
+    openModals.push(self);
 
     function onKeyDown(e: KeyboardEvent) {
+      if (openModals[openModals.length - 1] !== self) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         if (dismissibleRef.current) onCloseRef.current();
@@ -71,6 +77,7 @@ export function Modal({
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
+      openModals.splice(openModals.indexOf(self), 1);
       const target = restoreFocusToRef.current?.() ?? previouslyFocused;
       target?.focus?.();
     };

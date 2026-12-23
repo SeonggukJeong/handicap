@@ -53,11 +53,14 @@ describe("흐름 나누기 화면", () => {
     expect(container.textContent).toMatch(/하는 일.*목록 보기:.*목록.*구매:.*구매하기/);
   });
 
-  it("Inspector는 이름과 안내 한 줄이다", () => {
+  it("Inspector는 이름 칸과 흐름마다 이름 칸이다", () => {
     useScenarioEditor.getState().select("01HX0000000000000000000002");
     render(<Inspector />);
-    expect(screen.getByText("하는 일")).toBeInTheDocument();
-    expect(screen.getByText(ko.editor.mixYamlOnly)).toBeInTheDocument();
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(ko.editor.fieldName)).toHaveValue("하는 일");
+    expect(screen.getAllByRole("textbox").map((e) => (e as HTMLInputElement).value)).toEqual([
+      "하는 일",
+      "목록 보기",
+      "구매",
+    ]);
   });
 });

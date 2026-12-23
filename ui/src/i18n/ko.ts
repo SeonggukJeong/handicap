@@ -972,8 +972,47 @@ export const ko = {
       `「${stepName}」만 보내는 흐름을 맨 아래에 만들었습니다`,
     partialVarWarn: (names: ReadonlyArray<string>) =>
       `${names.slice(0, 3).join(", ")}${names.length > 3 ? ` 외 ${names.length - 3}개` : ""} 값이 없는 반복이 있습니다`,
-    mixYamlOnly: "YAML에서 고칩니다",
-    mixLocked: "흐름 나누기 안의 스텝은 YAML에서 옮기거나 지웁니다",
+    partialVarStops: (flows: ReadonlyArray<string>) =>
+      `${quotedNames(flows, "·")} 흐름에서만 뽑는 값입니다. 다른 흐름을 실행한 반복은 이 스텝에서 끝납니다. 동시 사용자(VU) 방식이면 그 사용자는 run이 끝날 때까지 멈춥니다.`,
+    partialVarJudgedEmpty: (flows: ReadonlyArray<string>) =>
+      `${quotedNames(flows, "·")} 흐름에서만 뽑는 값입니다. 다른 흐름을 실행한 반복에서는 빈 값으로 판정합니다.`,
+    partialVarFix: (flows: ReadonlyArray<string>, name: string) =>
+      `고치는 방법: 이 스텝을 ${quotedNames(flows, "·")} 흐름으로 옮기거나, 모든 흐름에서 ${name} 값을 뽑으세요.`,
+    // ── 흐름 나누기 설정 ──
+    mixIntro:
+      "시나리오를 한 번 반복할 때마다 아래 흐름 중 하나만 실행합니다. 요청을 얼마나 보낼지는 실행 창에서 정하고, 정하지 않으면 흐름을 차례로 똑같이 실행합니다.",
+    flowNameAria: (n: number) => `${n}번째 흐름 이름`,
+    flowMoveUpAria: (name: string) => `${name} 위로`,
+    flowMoveDownAria: (name: string) => `${name} 아래로`,
+    flowDeleteAria: (name: string) => `${name} 지우기`,
+    flowDelete: "지우기",
+    flowNameKept: (problem: string, name: string) =>
+      `${problem} — 지금 이름은 「${name}」 그대로입니다`,
+    flowNameEmpty: "흐름 이름을 적어 주세요",
+    flowNameDup: (n: number) => `${n}번째 흐름과 이름이 같습니다`,
+    flowNameLong: "이름은 100자까지입니다",
+    flowNameForbidden: "쓸 수 없는 글자(제어·방향 제어·줄 구분 문자)가 있습니다",
+    // ── 흐름 나누기 지우기 창 ──
+    flowDeleteTitle: "흐름 지우기",
+    flowDeleteBody: (name: string, last: boolean) =>
+      `「${name}」 흐름과 안에 든 스텝을 지웁니다.${last ? " 마지막 흐름이라 흐름 나누기도 함께 지워집니다." : ""}`,
+    flowDeleteStepsAria: "함께 지워지는 스텝",
+    flowDeleteHint: "남기고 싶은 스텝은 먼저 다른 흐름으로 옮기세요.",
+    mixDelete: "흐름 나누기 삭제",
+    mixDeleteTitle: "흐름 나누기 지우기",
+    mixDeleteBody: (flows: number, steps: number) =>
+      `흐름 ${flows}개에 스텝 ${steps}개가 들어 있습니다.`,
+    mixDeleteHint: "스텝을 남기면 그 자리에 차례로 놓이고, 반복할 때마다 모두 실행됩니다.",
+    mixDeleteKeepSteps: "스텝은 남기기",
+    mixDeleteAll: "스텝까지 모두 지우기",
+    loneStepDeleteTitle: "스텝과 흐름 지우기",
+    loneStepDeleteBody: (step: string, flow: string) =>
+      `「${step}」은(는) 「${flow}」 흐름에 하나뿐인 스텝입니다. 지우면 흐름도 함께 지워집니다.`,
+    flowStepRequired: "반복·조건·분기에는 스텝이 하나는 있어야 해서 지울 수 없습니다",
+    // ── 스텝이 실행되는 곳 ──
+    stepPlaceLabel: "실행하는 곳",
+    stepPlaceAll: "모든 흐름 (흐름 나누기 밖)",
+    onlyFlowAdd: "이 요청만 보내는 흐름 추가",
     // 흐름 화면이 만드는 이름 — YAML에 그대로 쓴다.
     mixDefaultName: "하는 일",
     flowDefaultName: (n: number) => `흐름 ${n}`,
@@ -1509,6 +1548,7 @@ export const ko = {
     deleteAction: "삭제",
     deleteConfirm: (name: string) => `템플릿 "${name}"을(를) 삭제할까요?`,
     incompatible: "이 템플릿은 에디터 규칙과 호환되지 않습니다",
+    notInserted: "템플릿을 넣지 못했습니다. YAML에 오류가 있는지 확인하세요.",
     stepCount: (n: number) => `스텝 ${n}개`,
     // ── 삽입 시 파라미터화 ──
     paramTitle: "변수 조정 후 삽입",

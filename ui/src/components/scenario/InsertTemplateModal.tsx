@@ -78,6 +78,10 @@ export function InsertTemplateModal({ onClose }: Props) {
       return false;
     }
     const firstId = insertTemplateSteps({ preparedYaml: prep.preparedYaml, firstId: prep.firstId });
+    if (firstId === null) {
+      setError(ko.stepTemplates.notInserted);
+      return false;
+    }
     select(firstId);
     return true;
   };

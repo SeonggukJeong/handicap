@@ -675,6 +675,22 @@ ${http(1, "앞", "  ", "    # 앞 스텝 안 주석\n    timeout_seconds: 5\n")}
     expectOrder(st().yamlText, [LIST, "# 뒤 스텝 위", AFTER]);
   });
 
+  it("removing_the_whole_mix_keeps_the_comment_of_what_follows", () => {
+    const flows = `${flowOf("A", http(3, "a", IN))}          # A 꼬리\n      # B 위\n${flowOf("B", http(4, "b", IN))}          # B 꼬리\n`;
+    load(mixYaml(flows, `  # 뒤 스텝 위\n${http(6, "뒤", "  ")}`));
+    st().removeStep(MIX);
+    expectSynced();
+    expect(ids(top())).toEqual([AFTER]);
+    expectOrder(st().yamlText, ["# 뒤 스텝 위", AFTER]);
+    expect(st().yamlText).not.toContain("# B 위");
+
+    // 주석이 없으면 뒤 스텝에 아무것도 붙지 않는다.
+    load(mixYaml(flowOf("A", http(3, "a", IN)), http(6, "뒤", "  ")));
+    st().removeStep(MIX);
+    expectSynced();
+    expect(st().yamlText).not.toContain("#");
+  });
+
   it("only_flow_copies_the_value_the_alias_had", () => {
     load(
       mixYaml(

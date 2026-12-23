@@ -68,6 +68,125 @@ describe("Modal", () => {
   });
 });
 
+describe("Modal 위에 Modal", () => {
+  function Stacked({
+    onOuter,
+    onInner,
+    innerDismissible = true,
+  }: {
+    onOuter: () => void;
+    onInner: () => void;
+    innerDismissible?: boolean;
+  }) {
+    const [outer, setOuter] = useState(true);
+    const [inner, setInner] = useState(false);
+    return (
+      <>
+        <Modal
+          open={outer}
+          title="바깥"
+          onClose={() => {
+            onOuter();
+            setOuter(false);
+          }}
+        >
+          <button type="button" onClick={() => setInner(true)}>
+            지우기
+          </button>
+        </Modal>
+        <Modal
+          open={inner}
+          title="안"
+          dismissible={innerDismissible}
+          onClose={() => {
+            onInner();
+            setInner(false);
+          }}
+        >
+          <button type="button">첫째</button>
+          <button type="button">끝</button>
+        </Modal>
+      </>
+    );
+  }
+
+  it("escape_closes_only_the_top_modal", async () => {
+    const user = userEvent.setup();
+    const onOuter = vi.fn();
+    const onInner = vi.fn();
+    render(<Stacked onOuter={onOuter} onInner={onInner} />);
+    await user.click(screen.getByRole("button", { name: "지우기" }));
+    expect(screen.getAllByRole("dialog")).toHaveLength(2);
+    await user.keyboard("{Escape}");
+    expect(onInner).toHaveBeenCalledTimes(1);
+    expect(onOuter).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toHaveAccessibleName("바깥");
+    expect(screen.getByRole("button", { name: "지우기" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(onInner).toHaveBeenCalledTimes(1);
+    expect(onOuter).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("위 창을 닫을 수 없는 동안에는 아래 창도 닫히지 않는다", async () => {
+    const user = userEvent.setup();
+    const onOuter = vi.fn();
+    const onInner = vi.fn();
+    render(<Stacked onOuter={onOuter} onInner={onInner} innerDismissible={false} />);
+    await user.click(screen.getByRole("button", { name: "지우기" }));
+    await user.keyboard("{Escape}");
+    expect(onInner).not.toHaveBeenCalled();
+    expect(onOuter).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("dialog")).toHaveLength(2);
+  });
+
+  it("Tab은 위 창 안에서만 돈다", async () => {
+    const user = userEvent.setup();
+    render(<Stacked onOuter={() => {}} onInner={() => {}} />);
+    await user.click(screen.getByRole("button", { name: "지우기" }));
+    const inner = within(screen.getByRole("dialog", { name: "안" }));
+    inner.getByRole("button", { name: "끝" }).focus();
+    await user.tab();
+    expect(inner.getByRole("button", { name: "닫기" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(inner.getByRole("button", { name: "끝" })).toHaveFocus();
+  });
+
+  it("아래 창이 먼저 닫혀도 위 창은 Esc로 닫힌다", async () => {
+    const user = userEvent.setup();
+    const onA = vi.fn();
+    const onB = vi.fn();
+    const two = (a: boolean, b: boolean) => (
+      <>
+        <Modal open={a} title="A" onClose={onA}>
+          <p>a</p>
+        </Modal>
+        <Modal open={b} title="B" onClose={onB}>
+          <p>b</p>
+        </Modal>
+      </>
+    );
+    const { rerender } = render(two(true, false));
+    rerender(two(true, true));
+    rerender(two(false, true));
+    await user.keyboard("{Escape}");
+    expect(onB).toHaveBeenCalledTimes(1);
+    expect(onA).not.toHaveBeenCalled();
+  });
+
+  it("창 하나: dismissible={false}면 Esc로 닫히지 않는다", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(
+      <Modal open title="t" onClose={onClose} dismissible={false}>
+        <p>c</p>
+      </Modal>,
+    );
+    await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
 describe("Modal restoreFocusTo·size md", () => {
   it("restoreFocusTo가 요소를 주면 닫은 뒤 그 요소에 초점", async () => {
     const user = userEvent.setup();

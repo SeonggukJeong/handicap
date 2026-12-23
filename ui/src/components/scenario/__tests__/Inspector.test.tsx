@@ -2454,10 +2454,8 @@ steps:
     useScenarioEditor.getState().select(id(n));
     render(<Inspector />);
   };
-  const expectLocked = (name: string) => {
-    const b = screen.getByRole("button", { name });
-    expect(b, name).toBeDisabled();
-    expect(b, name).toHaveAttribute("title", ko.editor.mixLocked);
+  const expectEnabled = (name: string) => {
+    expect(screen.getByRole("button", { name }), name).toBeEnabled();
   };
 
   beforeEach(() => {
@@ -2465,40 +2463,25 @@ steps:
     useScenarioEditor.setState(useScenarioEditor.getInitialState());
   });
 
-  it("mix는 이름·흐름·스텝 이름을 보이고 지우기·옮기기 단추가 없다", async () => {
-    const user = userEvent.setup();
+  it("mix는 이름·흐름마다 안의 스텝 차례와 지우기 단추를 보인다", () => {
     open(90);
-    expect(screen.getByText("하는 일")).toBeInTheDocument();
-    expect(screen.getByText("목록 보기")).toBeInTheDocument();
-    expect(screen.getByText("구매")).toBeInTheDocument();
-    for (const name of ["list", "l", "i", "p"]) {
-      expect(screen.getByRole("button", { name: new RegExp(`^${name} `) })).toBeEnabled();
-    }
-    // 흐름이 많아도 보이도록 흐름 목록보다 앞이다.
-    const note = screen.getByText(ko.editor.mixYamlOnly);
-    expect(
-      note.compareDocumentPosition(screen.getByText("목록 보기")) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    for (const name of [ko.common.delete, "↑", "↓"]) {
-      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
-    }
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /^list / }));
-    expect(useScenarioEditor.getState().selectedStepId).toBe(id(10));
+    expect(screen.getByLabelText(ko.editor.fieldName)).toHaveValue("하는 일");
+    expect(screen.getByText("list → l")).toBeInTheDocument();
+    expect(screen.getByText("i → p")).toBeInTheDocument();
+    expectEnabled(ko.common.delete);
   });
 
-  it("흐름 안 http는 값을 고칠 수 있고 모양 단추는 막힌다", () => {
+  it("흐름 안 http는 값도 모양도 고칠 수 있다", () => {
     open(10);
-    for (const name of [ko.common.delete, "↑", "↓", ko.editor.moveToSetup]) expectLocked(name);
+    for (const name of [ko.common.delete, "↓", ko.editor.moveToSetup]) expectEnabled(name);
     fireEvent.change(screen.getByDisplayValue("/list"), { target: { value: "/changed" } });
     expect(useScenarioEditor.getState().yamlText).toContain("/changed");
   });
 
   it("흐름 안 loop의 더하기 단추", () => {
     open(20);
-    expectLocked(ko.editor.addStepToLoopBody);
-    expectLocked(ko.common.delete);
+    expectEnabled(ko.editor.addStepToLoopBody);
+    expectEnabled(ko.common.delete);
   });
 
   it("흐름 안 if의 더하기·빼기 단추", () => {
@@ -2511,7 +2494,7 @@ steps:
       ko.editor.addStepToLabel(ko.editor.condElse),
       ko.common.delete,
     ]) {
-      expectLocked(name);
+      expectEnabled(name);
     }
   });
 
@@ -2523,7 +2506,7 @@ steps:
       ko.editor.addStepToLabel("분기 0"),
       ko.common.delete,
     ]) {
-      expectLocked(name);
+      expectEnabled(name);
     }
     const nameInput = screen.getByRole("textbox", { name: ko.editor.branchNameAria(0) });
     expect(nameInput).toBeEnabled();

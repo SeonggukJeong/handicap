@@ -103,6 +103,22 @@ describe("InsertTemplateModal", () => {
     expect(useScenarioEditor.getState().model?.steps).toHaveLength(1);
   });
 
+  it("시나리오가 스텝을 받지 못하면 창을 닫지 않고 알리며 선택은 그대로다", async () => {
+    const user = userEvent.setup();
+    vi.mocked(getStepTemplate).mockResolvedValue(TPL_FULL);
+    const st = useScenarioEditor.getState();
+    st.select("01HX0000000000000000000001");
+    st.setPendingYamlText("version: [");
+    st.commitPendingYaml();
+    const onClose = mount();
+    await user.click(await screen.findByRole("button", { name: "삽입" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /^템플릿을 넣지 못했습니다\. YAML에 오류가 있는지 확인하세요\.$/,
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(useScenarioEditor.getState().selectedStepId).toBe("01HX0000000000000000000001");
+  });
+
   it("list fetch 실패 시 에러 배너 표시 + 빈 목록 문구 미표시 (Fix 2)", async () => {
     vi.mocked(listStepTemplates).mockRejectedValue(new Error("network down"));
     mount();

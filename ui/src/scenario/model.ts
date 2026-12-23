@@ -574,6 +574,27 @@ export function isTopPlace(steps: ReadonlyArray<Step>, stepId: string): boolean 
   return lists.some((list) => list.some((s) => s.id === stepId));
 }
 
+/** 비울 수 없는 목록(반복 본문·참 가지·elif 가지·분기)에 하나 남은 스텝인가. 흐름은 비면 함께
+ *  없어지므로 여기 들지 않는다. */
+export function isOnlyInRequiredList(steps: ReadonlyArray<Step>, stepId: string): boolean {
+  return steps.some((s) => {
+    const required: ReadonlyArray<Step>[] =
+      s.type === "loop"
+        ? [s.do]
+        : s.type === "if"
+          ? [s.then, ...s.elif.map((e) => e.then)]
+          : s.type === "parallel"
+            ? s.branches.map((b) => b.steps)
+            : [];
+    const others: ReadonlyArray<Step>[] =
+      s.type === "if" ? [s.else] : s.type === "mix" ? s.flows.map((f) => f.steps) : [];
+    return (
+      required.some((list) => list.length === 1 && list[0].id === stepId) ||
+      [...required, ...others].some((list) => isOnlyInRequiredList(list, stepId))
+    );
+  });
+}
+
 /** 스텝이 든 흐름의 번호(0부터, 어느 깊이든). 흐름 밖이거나 흐름 나누기 자신이면 null. */
 export function flowIndexOf(steps: ReadonlyArray<Step>, stepId: string): number | null {
   const at = findMix(steps)?.flows.findIndex((f) => findStepById(f.steps, stepId) !== null) ?? -1;

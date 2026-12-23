@@ -42,21 +42,14 @@ beforeEach(() => {
 });
 
 describe("흐름 이름 칸으로 초점 옮기기", () => {
-  // 이름 칸은 아직 없어 같은 속성을 가진 칸을 화면에 넣어 확인한다.
-  const renderWithField = () =>
-    render(
-      <>
-        <EditorShell initialYaml={YAML} />
-        <input data-flow-name="1" aria-label="이름 칸" defaultValue="구매" />
-      </>,
-    );
+  const nameField = (n: number) => screen.getByRole("textbox", { name: `${n}번째 흐름 이름` });
 
   it("흐름 이름을 누르면 흐름 나누기가 골라지고 그 이름 칸에 초점이 간다", async () => {
     const user = userEvent.setup();
-    renderWithField();
+    render(<EditorShell initialYaml={YAML} />);
     await user.click(button("구매"));
     expect(st().selectedStepId).toBe(MIX);
-    expect(screen.getByLabelText("이름 칸")).toHaveFocus();
+    expect(nameField(2)).toHaveFocus();
     expect(st().flowFocus).toBeNull();
   });
 
@@ -64,21 +57,31 @@ describe("흐름 이름 칸으로 초점 옮기기", () => {
     "%s에서는 상세 창이 열린 뒤 그 칸에 초점이 있다",
     async (toggle) => {
       const user = userEvent.setup();
-      renderWithField();
+      render(<EditorShell initialYaml={YAML} />);
       await user.click(button(toggle));
       await user.click(button("구매"));
       expect(screen.getByRole("dialog")).toHaveAccessibleName(ko.editor.stepDetailModalTitle);
-      expect(screen.getByLabelText("이름 칸")).toHaveFocus();
+      expect(nameField(2)).toHaveFocus();
     },
   );
 
-  it("칸을 찾지 못해도 신호는 지운다", async () => {
-    const user = userEvent.setup();
-    renderWithField();
-    await user.click(button("+ 흐름 추가"));
-    expect(findMix(st().model!.steps)!.flows).toHaveLength(3);
+  it.each([ko.editor.wideToggleAria, ko.editor.varsWideToggleAria])(
+    "%s: 카드에서 + 흐름 추가를 누르면 상세 창의 새 이름 칸에 초점이 있다",
+    async (toggle) => {
+      const user = userEvent.setup();
+      render(<EditorShell initialYaml={YAML} />);
+      await user.click(button(toggle));
+      await user.click(button("+ 흐름 추가"));
+      expect(findMix(st().model!.steps)!.flows).toHaveLength(3);
+      expect(nameField(3)).toHaveFocus();
+      expect(st().flowFocus).toBeNull();
+    },
+  );
+
+  it("칸을 찾지 못해도 신호는 지운다", () => {
+    render(<EditorShell initialYaml={YAML} />);
+    act(() => st().requestFlowFocus({ kind: "name", index: 9 }));
     expect(st().flowFocus).toBeNull();
-    expect(screen.getByLabelText("이름 칸")).not.toHaveFocus();
   });
 });
 
@@ -93,14 +96,11 @@ describe("지운 뒤 초점", () => {
   });
 
   it("Inspector에 + 흐름 추가가 있으면 그것으로 간다", () => {
-    render(
-      <>
-        <EditorShell initialYaml={YAML} />
-        <button data-flow-add>설정의 흐름 추가</button>
-      </>,
-    );
+    render(<EditorShell initialYaml={YAML} />);
+    act(() => st().select(MIX));
     act(() => st().requestFlowFocus({ kind: "afterDelete" }));
-    expect(button("설정의 흐름 추가")).toHaveFocus();
+    const inspector = screen.getByRole("complementary", { name: ko.editor.inspectorAria });
+    expect(within(inspector).getByRole("button", { name: "+ 흐름 추가" })).toHaveFocus();
   });
 });
 

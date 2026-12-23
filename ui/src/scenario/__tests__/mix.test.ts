@@ -5,6 +5,7 @@ import {
   findStepById,
   flattenHttpSteps,
   isInMix,
+  isOnlyInRequiredList,
   findMix,
   scenarioHasLoop,
   scenarioHasThink,
@@ -382,6 +383,24 @@ ${flows}`;
       AFTER,
     ]);
     expect(buildThinkRows(m)[1].path).toBe("하는 일·목록 보기");
+  });
+
+  it("isOnlyInRequiredList: 비울 수 없는 목록에 하나 남은 스텝만", () => {
+    const only = (yaml: string, stepId: string) => isOnlyInRequiredList(model(yaml).steps, stepId);
+    // 반복 안·분기 안 하나는 맞고, 맨 위와 흐름 바로 아래는 아니다(흐름은 비면 함께 없어진다).
+    for (const x of [BUY, PA, PB]) expect(only(YAML, x), x).toBe(true);
+    for (const x of [BEFORE, MIX, LIST, LOOP, AFTER, "nope"]) expect(only(YAML, x), x).toBe(false);
+
+    const s = (n: number) =>
+      `{ id: "${nthId(n)}", name: s, type: http, request: { method: GET, url: /s } }`;
+    const cond = "{ left: a, op: eq, right: b }";
+    const y = doc(
+      `  - { id: "${nthId(1)}", name: i, type: if, cond: ${cond}, then: [${s(2)}], elif: [{ cond: ${cond}, then: [${s(3)}] }], else: [{ id: "${nthId(4)}", name: l, type: loop, repeat: 1, do: [${s(5)}] }] }\n` +
+        `  - { id: "${nthId(6)}", name: l, type: loop, repeat: 1, do: [${s(7)}, ${s(8)}] }\n`,
+    );
+    for (const n of [2, 3, 5]) expect(only(y, nthId(n)), String(n)).toBe(true);
+    // 거짓 가지는 비울 수 있고, 둘이 있으면 하나를 지울 수 있다.
+    for (const n of [1, 4, 6, 7, 8]) expect(only(y, nthId(n)), String(n)).toBe(false);
   });
 
   it("loop inside an if only also counts as a loop", () => {

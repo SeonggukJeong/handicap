@@ -11,15 +11,15 @@ import type {
   HttpStep,
   IfStep,
   LoopStep,
-  MixStep,
   ParallelStep,
   Step,
 } from "../../scenario/model";
 import {
   findStepSiblings,
   findStepById,
-  findMix,
   isInMix,
+  isOnlyInRequiredList,
+  isTopPlace,
   isLoopStep,
   isIfStep,
   isMixStep,
@@ -36,6 +36,11 @@ import { loopCountLabel } from "../../scenario/loopLabel";
 import { assertHeadHint } from "../../scenario/statusMode";
 import { bodyLines } from "../../scenario/bodyCheck";
 import { AssertEditor } from "./AssertEditor";
+import { FlowDeleteDialog } from "./FlowDeleteDialog";
+import { FlowStrip } from "./FlowStrip";
+import { MixInspector } from "./MixInspector";
+import { needsConfirm, runDelete, type DeleteTarget } from "./flowDelete";
+import { Field, SmallButton, StepNameField } from "./inspectorParts";
 import { useThinkTimePair } from "./useThinkTimePair";
 import type { BranchSel } from "../../scenario/yamlDoc";
 import { KeyValueGrid } from "./KeyValueGrid";
@@ -95,22 +100,43 @@ export function Inspector() {
     saveSectionPrefs(next);
   };
 
-  if (step === null) {
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const requestDelete = (target: DeleteTarget) => {
+    if (needsConfirm(target)) setDeleteTarget(target);
+    else runDelete(target);
+  };
+
+  const body = () => {
+    if (step === null) {
+      return (
+        <aside aria-label={ko.editor.inspectorAria} className="text-sm text-slate-400 italic">
+          {ko.editor.inspectorEmpty}
+        </aside>
+      );
+    }
+    if (isMixStep(step)) return <MixInspector step={step} onDelete={requestDelete} />;
+    const topLevel = isTopPlace(model?.steps ?? EMPTY_STEPS, step.id);
+    if (isLoopStep(step))
+      return <LoopInspector step={step} topLevel={topLevel} onDelete={requestDelete} />;
+    if (isIfStep(step))
+      return <IfInspector step={step} topLevel={topLevel} onDelete={requestDelete} />;
+    if (isParallelStep(step)) return <ParallelInspector step={step} onDelete={requestDelete} />;
     return (
-      <aside aria-label={ko.editor.inspectorAria} className="text-sm text-slate-400 italic">
-        {ko.editor.inspectorEmpty}
-      </aside>
+      <HttpStepInspector
+        step={step}
+        topLevel={topLevel}
+        onDelete={requestDelete}
+        sectionPrefs={sectionPrefs}
+        onToggleSection={toggleSection}
+      />
     );
-  }
+  };
 
-  const topLevel = (model?.steps ?? EMPTY_STEPS).some((s) => s.id === step.id);
-
-  if (isLoopStep(step)) return <LoopInspector step={step} topLevel={topLevel} />;
-  if (isIfStep(step)) return <IfInspector step={step} topLevel={topLevel} />;
-  if (isParallelStep(step)) return <ParallelInspector step={step} topLevel={topLevel} />;
-  if (isMixStep(step)) return <MixInspector step={step} />;
   return (
-    <HttpStepInspector step={step} sectionPrefs={sectionPrefs} onToggleSection={toggleSection} />
+    <>
+      {body()}
+      <FlowDeleteDialog target={deleteTarget} onClose={() => setDeleteTarget(null)} />
+    </>
   );
 }
 
@@ -160,35 +186,30 @@ function removeAtPath(node: Condition, path: number[]): Condition {
   return { [key]: next } as Condition;
 }
 
-/** 이 스텝이 흐름 나누기 안(또는 그 자체)이라 모양을 바꿀 수 없는가. */
-function useMixLocked(stepId: string): boolean {
-  return useScenarioEditor((s) => s.model !== null && isInMix(s.model.steps, stepId));
-}
+const ADD_BUTTON = "px-2 py-1 text-xs border border-slate-300 rounded hover:bg-slate-100";
 
-const ADD_BUTTON =
-  "px-2 py-1 text-xs border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-40";
-
-function MixInspector({ step }: { step: MixStep }) {
-  const select = useScenarioEditor((s) => s.select);
+/** 스텝 설정 머리의 「삭제」. 흐름 안에서는 지울 수 없는 자리면 끄고 이유를 보인다. */
+function DeleteStepButton({
+  stepId,
+  title,
+  onDelete,
+}: {
+  stepId: string;
+  title: string;
+  onDelete: (target: DeleteTarget) => void;
+}) {
+  const model = useScenarioEditor((s) => s.model);
+  const yamlError = useScenarioEditor((s) => s.yamlError);
+  const inMix = model !== null && isInMix(model.steps, stepId);
+  const required = inMix && isOnlyInRequiredList(model.steps, stepId);
   return (
-    <aside aria-label={ko.editor.inspectorAria} className="flex min-w-0 flex-col gap-3 text-sm">
-      <h3 className="font-medium [overflow-wrap:anywhere]">{step.name}</h3>
-      <p className="text-slate-500">{ko.editor.mixYamlOnly}</p>
-      {step.flows.map((f, i) => (
-        <div key={i} className="min-w-0">
-          <div className="mb-1 text-xs font-semibold text-slate-600 [overflow-wrap:anywhere]">
-            {f.name}
-          </div>
-          <ul className="flex flex-col gap-1">
-            {f.steps.map((c) => (
-              <li key={c.id}>
-                <ChildStepButton step={c} onClick={() => select(c.id)} />
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
-    </aside>
+    <SmallButton
+      onClick={() => onDelete({ kind: "step", stepId })}
+      label={ko.common.delete}
+      title={required ? ko.editor.flowStepRequired : title}
+      disabled={required || (inMix && yamlError !== null)}
+      danger
+    />
   );
 }
 
@@ -200,7 +221,6 @@ function MixInspector({ step }: { step: MixStep }) {
 function MoveButtons({ stepId }: { stepId: string }) {
   const moveStep = useScenarioEditor((s) => s.moveStep);
   const model = useScenarioEditor((s) => s.model);
-  const locked = useMixLocked(stepId);
   const siblings = useMemo<ReadonlyArray<Step>>(() => {
     if (!model) return EMPTY_STEPS;
     return isSetupStep(model, stepId) ? setupSteps(model) : findStepSiblings(model.steps, stepId);
@@ -210,15 +230,15 @@ function MoveButtons({ stepId }: { stepId: string }) {
     <>
       <SmallButton
         onClick={() => moveStep(stepId, Math.max(0, index - 1))}
-        disabled={locked || index === 0}
+        disabled={index === 0}
         label="↑"
-        title={locked ? ko.editor.mixLocked : ko.common.moveUp}
+        title={ko.common.moveUp}
       />
       <SmallButton
         onClick={() => moveStep(stepId, Math.min(siblings.length - 1, index + 1))}
-        disabled={locked || index === siblings.length - 1}
+        disabled={index === siblings.length - 1}
         label="↓"
-        title={locked ? ko.editor.mixLocked : ko.common.moveDown}
+        title={ko.common.moveDown}
       />
     </>
   );
@@ -226,15 +246,18 @@ function MoveButtons({ stepId }: { stepId: string }) {
 
 function HttpStepInspector({
   step,
+  topLevel,
+  onDelete,
   sectionPrefs,
   onToggleSection,
 }: {
   step: HttpStep;
+  topLevel: boolean;
+  onDelete: (target: DeleteTarget) => void;
   sectionPrefs: SectionPrefs;
   onToggleSection: (k: SectionKey) => void;
 }) {
   const setStepField = useScenarioEditor((s) => s.setStepField);
-  const removeStep = useScenarioEditor((s) => s.removeStep);
   const moveStepToSection = useScenarioEditor((s) => s.moveStepToSection);
   const yamlError = useScenarioEditor((s) => s.yamlError);
 
@@ -251,12 +274,6 @@ function HttpStepInspector({
     step.response_charset,
     step.failure_fields === undefined ? undefined : inSetup ? "setup" : "collect",
   );
-  const topLevelMain = model ? model.steps.some((s) => s.id === step.id) : false;
-  const locked = useMixLocked(step.id);
-  // 흐름 바로 아래 스텝에도 「준비로」를 보이되 막는다 — 맨 위 스텝과 같은 자리다.
-  const directInFlow = model
-    ? (findMix(model.steps)?.flows.some((f) => f.steps.some((s) => s.id === step.id)) ?? false)
-    : false;
   // 판정 단일 소스 = thinkTime.ts(엔진 규칙 미러). insideParallel은 state에서 유도하면
   // 안 된다 — 분기 안에 값이 지정된 스텝은 override/no_wait라 amber 안내가 사라진다.
   const think = classifyThink(step, defaultThink, insideParallel);
@@ -315,15 +332,11 @@ function HttpStepInspector({
         <h3 className="font-semibold text-slate-700">{ko.editor.httpPanelTitle}</h3>
         <div className="flex gap-1">
           <MoveButtons stepId={step.id} />
-          <SmallButton
-            onClick={() => removeStep(step.id)}
-            label={ko.common.delete}
-            title={locked ? ko.editor.mixLocked : ko.editor.deleteStep}
-            disabled={locked}
-            danger
-          />
+          <DeleteStepButton stepId={step.id} title={ko.editor.deleteStep} onDelete={onDelete} />
         </div>
       </header>
+
+      <FlowStrip step={step} />
 
       {inSetup && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-accent-200 bg-accent-50 px-2 py-1.5">
@@ -338,13 +351,13 @@ function HttpStepInspector({
           />
         </div>
       )}
-      {(topLevelMain || directInFlow) && (
+      {topLevel && (
         <div className="flex justify-end">
           <SmallButton
             onClick={() => moveStepToSection(step.id, "setup")}
             label={ko.editor.moveToSetup}
-            title={locked ? ko.editor.mixLocked : ko.editor.moveToSetup}
-            disabled={locked || yamlError !== null}
+            title={ko.editor.moveToSetup}
+            disabled={yamlError !== null}
           />
         </div>
       )}
@@ -1075,7 +1088,6 @@ function ParallelBranchEditor({
   const setBranchName = useScenarioEditor((s) => s.setBranchName);
   const removeBranch = useScenarioEditor((s) => s.removeBranch);
   const select = useScenarioEditor((s) => s.select);
-  const locked = useMixLocked(parallelId);
 
   // F5 onBlur-commit pattern: local draft for the branch name input.
   // Per-branch draft keyed by branchIndex — avoids cross-field one-empty no-op issue.
@@ -1126,9 +1138,7 @@ function ParallelBranchEditor({
           <button
             type="button"
             aria-label={ko.editor.removeBranch(branchIndex)}
-            className="shrink-0 text-slate-500 hover:text-red-600 text-xs border border-slate-200 rounded px-2 py-1 disabled:opacity-40"
-            disabled={locked}
-            title={locked ? ko.editor.mixLocked : undefined}
+            className="shrink-0 text-slate-500 hover:text-red-600 text-xs border border-slate-200 rounded px-2 py-1"
             onClick={() => removeBranch(parallelId, branchIndex)}
           >
             ✕
@@ -1147,11 +1157,9 @@ function ParallelBranchEditor({
         type="button"
         aria-label={ko.editor.addStepToLabel(`분기 ${branchIndex}`)}
         className={`self-start ${ADD_BUTTON}`}
-        disabled={locked}
-        title={locked ? ko.editor.mixLocked : undefined}
         onClick={() => {
           const id = addStepInParallelBranch(parallelId, branchIndex, "Step");
-          select(id);
+          if (id !== null) select(id);
         }}
       >
         {ko.editor.addStepInBranch}
@@ -1160,10 +1168,14 @@ function ParallelBranchEditor({
   );
 }
 
-function ParallelInspector({ step }: { step: ParallelStep; topLevel: boolean }) {
+function ParallelInspector({
+  step,
+  onDelete,
+}: {
+  step: ParallelStep;
+  onDelete: (target: DeleteTarget) => void;
+}) {
   const addBranch = useScenarioEditor((s) => s.addBranch);
-  const locked = useMixLocked(step.id);
-  const removeStep = useScenarioEditor((s) => s.removeStep);
 
   const allBranchNames = step.branches.map((b) => b.name);
   const canRemove = step.branches.length > 1;
@@ -1174,15 +1186,11 @@ function ParallelInspector({ step }: { step: ParallelStep; topLevel: boolean }) 
         <h3 className="font-semibold text-slate-700">{ko.editor.parallelPanelTitle}</h3>
         <div className="flex gap-1">
           <MoveButtons stepId={step.id} />
-          <SmallButton
-            onClick={() => removeStep(step.id)}
-            label={ko.common.delete}
-            title={locked ? ko.editor.mixLocked : ko.editor.deleteParallel}
-            disabled={locked}
-            danger
-          />
+          <DeleteStepButton stepId={step.id} title={ko.editor.deleteParallel} onDelete={onDelete} />
         </div>
       </header>
+
+      <FlowStrip step={step} />
 
       <StepNameField stepId={step.id} name={step.name} />
 
@@ -1202,8 +1210,6 @@ function ParallelInspector({ step }: { step: ParallelStep; topLevel: boolean }) 
         <button
           type="button"
           className={`self-start ${ADD_BUTTON}`}
-          disabled={locked}
-          title={locked ? ko.editor.mixLocked : undefined}
           onClick={() => addBranch(step.id)}
         >
           {ko.editor.addBranch}
@@ -1237,10 +1243,16 @@ function ChildStepButton({ step, onClick }: { step: Step; onClick: () => void })
   );
 }
 
-function LoopInspector({ step, topLevel }: { step: LoopStep; topLevel: boolean }) {
+function LoopInspector({
+  step,
+  topLevel,
+  onDelete,
+}: {
+  step: LoopStep;
+  topLevel: boolean;
+  onDelete: (target: DeleteTarget) => void;
+}) {
   const setLoopRepeat = useScenarioEditor((s) => s.setLoopRepeat);
-  const locked = useMixLocked(step.id);
-  const removeStep = useScenarioEditor((s) => s.removeStep);
   const select = useScenarioEditor((s) => s.select);
   const addStepInLoop = useScenarioEditor((s) => s.addStepInLoop);
   const addIfInLoop = useScenarioEditor((s) => s.addIfInLoop);
@@ -1287,15 +1299,11 @@ function LoopInspector({ step, topLevel }: { step: LoopStep; topLevel: boolean }
         <h3 className="font-semibold text-slate-700">{ko.editor.loopPanelTitle}</h3>
         <div className="flex gap-1">
           <MoveButtons stepId={step.id} />
-          <SmallButton
-            onClick={() => removeStep(step.id)}
-            label={ko.common.delete}
-            title={locked ? ko.editor.mixLocked : ko.editor.deleteLoop}
-            disabled={locked}
-            danger
-          />
+          <DeleteStepButton stepId={step.id} title={ko.editor.deleteLoop} onDelete={onDelete} />
         </div>
       </header>
+
+      <FlowStrip step={step} />
 
       <StepNameField stepId={step.id} name={step.name} />
 
@@ -1393,11 +1401,9 @@ function LoopInspector({ step, topLevel }: { step: LoopStep; topLevel: boolean }
             type="button"
             aria-label={ko.editor.addStepToLoopBody}
             className={ADD_BUTTON}
-            disabled={locked}
-            title={locked ? ko.editor.mixLocked : undefined}
             onClick={() => {
               const id = addStepInLoop(step.id, "Step");
-              select(id);
+              if (id !== null) select(id);
             }}
           >
             {ko.editor.addStep}
@@ -1407,11 +1413,9 @@ function LoopInspector({ step, topLevel }: { step: LoopStep; topLevel: boolean }
               type="button"
               aria-label={ko.editor.addIfToLoopBody}
               className={ADD_BUTTON}
-              disabled={locked}
-              title={locked ? ko.editor.mixLocked : undefined}
               onClick={() => {
                 const id = addIfInLoop(step.id, "If");
-                select(id);
+                if (id !== null) select(id);
               }}
             >
               {ko.editor.addIfToLoopBody}
@@ -1677,7 +1681,6 @@ function BranchPanel({
   const addStepInBranch = useScenarioEditor((s) => s.addStepInBranch);
   const addLoopInBranch = useScenarioEditor((s) => s.addLoopInBranch);
   const select = useScenarioEditor((s) => s.select);
-  const locked = useMixLocked(ifId);
   return (
     <div>
       <div className="text-xs font-semibold text-slate-600 mb-1">{label}</div>
@@ -1696,11 +1699,9 @@ function BranchPanel({
           type="button"
           aria-label={ko.editor.addStepToLabel(label)}
           className={ADD_BUTTON}
-          disabled={locked}
-          title={locked ? ko.editor.mixLocked : undefined}
           onClick={() => {
             const id = addStepInBranch(ifId, branch, "Step");
-            select(id);
+            if (id !== null) select(id);
           }}
         >
           {ko.editor.addStep}
@@ -1710,11 +1711,9 @@ function BranchPanel({
             type="button"
             aria-label={ko.editor.addLoopToLabel(label)}
             className={ADD_BUTTON}
-            disabled={locked}
-            title={locked ? ko.editor.mixLocked : undefined}
             onClick={() => {
               const id = addLoopInBranch(ifId, branch, "Loop");
-              select(id);
+              if (id !== null) select(id);
             }}
           >
             {ko.editor.addLoopInBranch}
@@ -1725,13 +1724,19 @@ function BranchPanel({
   );
 }
 
-function IfInspector({ step, topLevel }: { step: IfStep; topLevel: boolean }) {
+function IfInspector({
+  step,
+  topLevel,
+  onDelete,
+}: {
+  step: IfStep;
+  topLevel: boolean;
+  onDelete: (target: DeleteTarget) => void;
+}) {
   const setIfCond = useScenarioEditor((s) => s.setIfCond);
   const setElifCond = useScenarioEditor((s) => s.setElifCond);
   const addElif = useScenarioEditor((s) => s.addElif);
   const removeElif = useScenarioEditor((s) => s.removeElif);
-  const locked = useMixLocked(step.id);
-  const removeStep = useScenarioEditor((s) => s.removeStep);
 
   return (
     <aside aria-label={ko.editor.inspectorAria} className="flex flex-col gap-4 text-sm">
@@ -1739,15 +1744,11 @@ function IfInspector({ step, topLevel }: { step: IfStep; topLevel: boolean }) {
         <h3 className="font-semibold text-slate-700">{ko.editor.ifPanelTitle}</h3>
         <div className="flex gap-1">
           <MoveButtons stepId={step.id} />
-          <SmallButton
-            onClick={() => removeStep(step.id)}
-            label={ko.common.delete}
-            title={locked ? ko.editor.mixLocked : ko.editor.deleteIf}
-            disabled={locked}
-            danger
-          />
+          <DeleteStepButton stepId={step.id} title={ko.editor.deleteIf} onDelete={onDelete} />
         </div>
       </header>
+
+      <FlowStrip step={step} />
 
       <StepNameField stepId={step.id} name={step.name} />
 
@@ -1777,9 +1778,7 @@ function IfInspector({ step, topLevel }: { step: IfStep; topLevel: boolean }) {
             <button
               type="button"
               aria-label={ko.editor.removeElif(i + 1)}
-              className="text-slate-500 hover:text-red-600 disabled:opacity-40"
-              disabled={locked}
-              title={locked ? ko.editor.mixLocked : undefined}
+              className="text-slate-500 hover:text-red-600"
               onClick={() => removeElif(step.id, i)}
             >
               ×
@@ -1796,13 +1795,7 @@ function IfInspector({ step, topLevel }: { step: IfStep; topLevel: boolean }) {
         </fieldset>
       ))}
 
-      <button
-        type="button"
-        className={`self-start ${ADD_BUTTON}`}
-        disabled={locked}
-        title={locked ? ko.editor.mixLocked : undefined}
-        onClick={() => addElif(step.id)}
-      >
+      <button type="button" className={`self-start ${ADD_BUTTON}`} onClick={() => addElif(step.id)}>
         {ko.editor.addElif}
       </button>
 
@@ -1814,75 +1807,5 @@ function IfInspector({ step, topLevel }: { step: IfStep; topLevel: boolean }) {
         loopAllowed={topLevel}
       />
     </aside>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1">
-      <span className="text-xs font-semibold text-slate-600">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-/** 이름 draft + 하이브리드 커밋(R12): 비-빈은 onChange 즉시 커밋(라이브 갱신),
- *  빈 값은 미커밋(draft 유지), blur 시 trim-빈이면 "Untitled" 폴백. store엔 빈
- *  이름이 절대 안 들어가 model min(1)/reparse 실패 경로 없음(R13). name dep
- *  재시드는 YAML 모달 등 외부 편집이 같은 스텝 이름을 바꿔도 draft가 따라가게 한다. */
-function StepNameField({ stepId, name }: { stepId: string; name: string }) {
-  const setStepField = useScenarioEditor((s) => s.setStepField);
-  const [draft, setDraft] = useState(name);
-  useEffect(() => {
-    setDraft(name);
-  }, [stepId, name]);
-  return (
-    <Field label={ko.editor.fieldName}>
-      <Input
-        value={draft}
-        onChange={(e) => {
-          const v = e.target.value;
-          setDraft(v);
-          if (v !== "") setStepField(stepId, ["name"], v); // raw 검사 — trim은 blur만 (R12)
-        }}
-        onBlur={() => {
-          if (draft.trim() === "") {
-            setStepField(stepId, ["name"], "Untitled");
-            setDraft("Untitled");
-          }
-        }}
-      />
-    </Field>
-  );
-}
-
-function SmallButton({
-  onClick,
-  label,
-  title,
-  disabled,
-  danger,
-}: {
-  onClick: () => void;
-  label: string;
-  title: string;
-  disabled?: boolean;
-  danger?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      disabled={disabled}
-      className={
-        "px-2 py-1 text-xs border rounded disabled:opacity-40 " +
-        (danger
-          ? "border-red-300 text-red-700 hover:bg-red-50"
-          : "border-slate-300 text-slate-700 hover:bg-slate-100")
-      }
-    >
-      {label}
-    </button>
   );
 }
