@@ -622,6 +622,89 @@ async fn comparison_insights_csv_returns_long_format() {
     );
 }
 
+async fn get(db: &handicap_controller::store::Db, uri: String) -> (StatusCode, String, Vec<u8>) {
+    let resp = make_app(db.clone())
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let disposition = resp
+        .headers()
+        .get("content-disposition")
+        .map(|v| v.to_str().unwrap().to_string())
+        .unwrap_or_default();
+    let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    (status, disposition, body.to_vec())
+}
+
+#[tokio::test]
+async fn request_mix_csv_route() {
+    use calamine::Reader;
+
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let (run_id, _) = seed_run_with_metrics(&db).await;
+    let csv_url = format!("/api/runs/{run_id}/report-request-mix.csv");
+    assert_eq!(get(&db, csv_url.clone()).await.0, StatusCode::NOT_FOUND);
+
+    let snapshot = serde_json::json!({
+        "flows": [null],
+        "rows": [{ "steps": [{ "id": "stepA", "name": "ping" }] }],
+        "points": [
+            { "name": "", "at_seconds": 0, "targets": [5.0], "actual": [5.0], "starts": [5.0] }
+        ],
+        "length_seconds": 2,
+        "repeat": 1,
+        "counts": [[1]]
+    });
+    sqlx::query("UPDATE runs SET request_mix_snapshot = ? WHERE id = ?")
+        .bind(snapshot.to_string())
+        .bind(&run_id)
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let (status, disposition, body) = get(&db, csv_url.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        disposition.contains(&format!("run-{run_id}-request-mix.csv")),
+        "{disposition}"
+    );
+    let text = String::from_utf8(body).unwrap();
+    assert_eq!(
+        text.lines().next(),
+        Some("request,segment,start_s,end_s,target,planned,sent,errors,p95_ms"),
+        "{text}"
+    );
+
+    let (status, _, body) = get(&db, format!("/api/runs/{run_id}/report.xlsx")).await;
+    assert_eq!(status, StatusCode::OK);
+    let wb: calamine::Xlsx<std::io::Cursor<Vec<u8>>> =
+        calamine::open_workbook_from_rs(std::io::Cursor::new(body)).unwrap();
+    for name in ["Request mix", "Request mix segments"] {
+        assert!(wb.sheet_names().iter().any(|n| n == name), "{name}");
+    }
+
+    sqlx::query("UPDATE runs SET status = 'running' WHERE id = ?")
+        .bind(&run_id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let mix = get(&db, csv_url).await.0;
+    let stairs = get(&db, format!("/api/runs/{run_id}/report-stairs.csv"))
+        .await
+        .0;
+    assert_eq!(mix, stairs);
+    assert_eq!(mix, StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn report_stairs_csv_404_for_non_stair() {
     let db = store::connect("sqlite::memory:").await.unwrap();

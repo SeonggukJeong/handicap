@@ -87,6 +87,10 @@ pub fn router(state: AppState) -> Router {
             "/runs/{id}/report-stairs.csv",
             get(runs_api::report_stairs_csv),
         )
+        .route(
+            "/runs/{id}/report-request-mix.csv",
+            get(runs_api::report_request_mix_csv),
+        )
         .route("/runs/{id}/abort", post(runs_api::abort_run))
         .route("/runs/{id}/label", put(runs_api::update_label))
         .route("/runs/{id}/jennifer", get(jennifer_api::run_metrics))

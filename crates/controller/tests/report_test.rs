@@ -1751,8 +1751,39 @@ async fn unreadable_scenario_leaves_the_request_mix_block_out() {
     assert_eq!(report.summary.count, 7);
 }
 
+/// XLSX·요청별 목표 CSV의 경로는 `request_mix`를 붙이되 다른 블록은 `NameOnly`처럼 둔다.
 #[tokio::test]
-async fn request_mix_block_only_on_the_report_screen_path() {
+async fn name_and_mix_attaches_only_the_mix() {
+    use handicap_controller::api::runs::{BasisBlock, build_report_for_run_with};
+
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = seed_request_mix_run(&db).await;
+    // 옛 run과 달리 기준 이름과 부하기 줄이 있어야 블록의 차이가 드러난다.
+    sqlx::query(
+        "UPDATE runs SET profile_json = json_set(profile_json, '$.latency_basis', 'header') \
+         WHERE id = ?",
+    )
+    .bind(&id)
+    .execute(&db)
+    .await
+    .unwrap();
+    handicap_controller::store::worker_health::insert_run_worker(&db, &id, "w-a", true)
+        .await
+        .unwrap();
+    let build = |block| build_report_for_run_with(&db, &id, None, None, block);
+    let attach = build(BasisBlock::Attach).await.unwrap();
+    let named = build(BasisBlock::NameOnly).await.unwrap();
+    let report = build(BasisBlock::NameAndMix).await.unwrap();
+    assert!(report.request_mix.is_some());
+    assert_eq!(report.request_mix, attach.request_mix);
+    assert!(named.latency_basis.is_some());
+    assert_eq!(report.latency_basis, named.latency_basis);
+    assert!(attach.worker_health.is_some());
+    assert!(report.worker_health.is_none());
+}
+
+#[tokio::test]
+async fn request_mix_block_skips_paths_that_do_not_show_it() {
     use handicap_controller::api::runs::{BasisBlock, build_report_for_run_with};
 
     let db = store::connect("sqlite::memory:").await.unwrap();

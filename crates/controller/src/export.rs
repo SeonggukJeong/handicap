@@ -3,6 +3,8 @@
 use crate::latency_basis::LatencyBasis;
 use crate::latency_stats::{CAP_US, LatencyStats};
 use crate::report::{ReportJson, SetupReport};
+use crate::request_mix::SnapshotRow;
+use crate::request_mix::report::{MixReport, MixSegment};
 use crate::sample::{Sample, SampleBlock};
 use crate::steady::{Basis, BasisState};
 use rust_xlsxwriter::{Color, Format, Workbook, Worksheet};
@@ -1519,6 +1521,10 @@ pub fn report_to_xlsx(report: &ReportJson, other: Option<&ReportJson>) -> Vec<u8
         write_stairs_sheet(&mut wb, st);
     }
 
+    if let Some(mix) = &report.request_mix {
+        write_request_mix_sheets(&mut wb, report, mix);
+    }
+
     if let Some(o) = other {
         let ws = wb.add_worksheet();
         ws.set_name("Other basis").expect("sheet name");
@@ -2027,6 +2033,198 @@ fn write_stairs_sheet(wb: &mut Workbook, st: &crate::stair::StairReport) {
         }
         put_text(ws, r, 13, stair_state_name(s.state));
         put_text(ws, r, 14, &stair_reasons_text(st, i));
+    }
+}
+
+const REQUEST_MIX_COLUMNS: [&str; 11] = [
+    "request", "url", "target", "planned", "started", "sent", "errors", "mean_ms", "p50_ms",
+    "p95_ms", "p99_ms",
+];
+
+const REQUEST_MIX_SEGMENT_COLUMNS: [&str; 9] = [
+    "request", "segment", "start_s", "end_s", "target", "planned", "sent", "errors", "p95_ms",
+];
+
+/// 요청별 목표 표의 칸. `Number`는 CSV에 적는 글자이고 XLSX에는 그 값을 숫자로 쓴다.
+enum MixCell {
+    Text(String),
+    Number(String),
+    Empty,
+}
+
+fn mix_count(v: Option<u64>) -> MixCell {
+    v.map_or(MixCell::Empty, |v| MixCell::Number(v.to_string()))
+}
+
+fn mix_ms(us: Option<u64>) -> MixCell {
+    us.map_or(MixCell::Empty, |us| MixCell::Number(ms3(us)))
+}
+
+/// 목표·나갈 수: 소수 셋째 자리로 반올림하고 뒤 0은 적지 않는다.
+fn mix_amount(v: f64) -> MixCell {
+    let fixed = format!("{v:.3}");
+    let trimmed = fixed.trim_end_matches('0').trim_end_matches('.');
+    // 0보다 아주 조금 작은 계산 끝자리는 「-0」이 된다.
+    MixCell::Number(if trimmed == "-0" { "0" } else { trimmed }.to_string())
+}
+
+/// 표에 싣는 순서(요청 줄, 그 뒤에 흐름 줄·시작 줄)의 (줄 번호, 요청 이름).
+fn mix_row_order(mix: &MixReport) -> Vec<(usize, String)> {
+    let mut requests = Vec::new();
+    let mut counts_only = Vec::new();
+    for (i, line) in mix.rows.iter().enumerate() {
+        match &line.row {
+            SnapshotRow::Steps(steps) => {
+                let first = steps.first().map_or("", |s| s.name.as_str());
+                let name = if steps.len() > 1 {
+                    format!("{first} 외 {}개", steps.len() - 1)
+                } else {
+                    first.to_string()
+                };
+                requests.push((i, name));
+            }
+            SnapshotRow::Flow(f) => {
+                let flow = mix.flows.get(*f).and_then(|n| n.as_deref()).unwrap_or("");
+                counts_only.push((i, format!("{flow} (시작 횟수)")));
+            }
+            SnapshotRow::Start(_) => {
+                counts_only.push((i, "시나리오 시작 (시작 횟수)".to_string()));
+            }
+        }
+    }
+    requests.append(&mut counts_only);
+    requests
+}
+
+/// run 전체의 줄마다 한 줄(`REQUEST_MIX_COLUMNS` 순서).
+fn request_mix_lines(report: &ReportJson, mix: &MixReport) -> Vec<Vec<MixCell>> {
+    mix_row_order(mix)
+        .into_iter()
+        .map(|(i, name)| {
+            let line = &mix.rows[i];
+            // 스냅샷의 줄은 실행 설정의 줄과 순서가 같다.
+            let url = match line.row {
+                SnapshotRow::Steps(_) => {
+                    report.run.profile["request_mix"]["rows"][i]["steps"][0]["url"]
+                        .as_str()
+                        .map_or(MixCell::Empty, |u| MixCell::Text(u.to_string()))
+                }
+                SnapshotRow::Flow(_) | SnapshotRow::Start(_) => MixCell::Empty,
+            };
+            let stats = line.stats.as_ref();
+            vec![
+                MixCell::Text(name),
+                url,
+                mix_amount(line.target),
+                mix_amount(line.planned),
+                mix_count(Some(line.started)),
+                mix_count(Some(line.sent)),
+                mix_count(line.errors),
+                mix_ms(stats.map(|s| s.mean_us)),
+                mix_ms(stats.map(|s| s.p50_us)),
+                mix_ms(stats.map(|s| s.p95_us)),
+                mix_ms(stats.map(|s| s.p99_us)),
+            ]
+        })
+        .collect()
+}
+
+/// 구간 이름. 이름 없는 시점은 「시점 N」.
+fn mix_segment_name(mix: &MixReport, segment: &MixSegment) -> String {
+    let point = |i: u32| match mix.points.get(i as usize) {
+        Some(p) if !p.name.is_empty() => p.name.clone(),
+        _ => format!("시점 {}", u64::from(i) + 1),
+    };
+    match (segment.from, segment.to) {
+        (Some(from), Some(to)) => format!("{} → {}", point(from), point(to)),
+        (None, Some(to)) => format!("시작 → {}", point(to)),
+        _ => "처음부터 끝까지".to_string(),
+    }
+}
+
+/// 줄마다 구간마다 한 줄(`REQUEST_MIX_SEGMENT_COLUMNS` 순서). CSV와 XLSX 둘째 시트가 함께 쓴다.
+fn request_mix_segment_lines(mix: &MixReport) -> Vec<Vec<MixCell>> {
+    let mut lines = Vec::new();
+    for (i, name) in mix_row_order(mix) {
+        for segment in &mix.segments {
+            let Some(cell) = segment.rows.get(i) else {
+                continue;
+            };
+            lines.push(vec![
+                MixCell::Text(name.clone()),
+                MixCell::Text(mix_segment_name(mix, segment)),
+                mix_count(Some(u64::from(segment.start_seconds))),
+                mix_count(Some(u64::from(segment.end_seconds))),
+                mix_amount(cell.target),
+                mix_amount(cell.planned),
+                mix_count(cell.sent),
+                mix_count(cell.errors),
+                mix_ms(cell.p95_us),
+            ]);
+        }
+    }
+    lines
+}
+
+/// 요청별 목표의 구간 표 CSV. 응답 시간 기준 블록이 있는 run은 표 뒤에 빈 줄과
+/// `latency_basis,<값>` 줄이 더 붙는다. 요청별 목표 숫자가 없는 run이면 `None`.
+pub fn report_to_request_mix_csv(report: &ReportJson) -> Option<Vec<u8>> {
+    let mix = report.request_mix.as_ref()?;
+    let mut w = csv::Writer::from_writer(Vec::new());
+    w.write_record(REQUEST_MIX_SEGMENT_COLUMNS)
+        .expect("csv header");
+    for line in request_mix_segment_lines(mix) {
+        let record: Vec<std::borrow::Cow<'_, str>> = line
+            .iter()
+            .map(|cell| match cell {
+                MixCell::Text(s) => csv_text(s),
+                MixCell::Number(n) => n.as_str().into(),
+                MixCell::Empty => "".into(),
+            })
+            .collect();
+        w.write_record(record.iter().map(|c| c.as_bytes()))
+            .expect("csv row");
+    }
+    Some(append_latency_basis_block(
+        w.into_inner().expect("csv flush"),
+        report,
+    ))
+}
+
+/// `Request mix`(줄마다 run 전체)·`Request mix segments`(줄마다 구간마다) 시트.
+fn write_request_mix_sheets(wb: &mut Workbook, report: &ReportJson, mix: &MixReport) {
+    write_mix_sheet(
+        wb,
+        "Request mix",
+        &REQUEST_MIX_COLUMNS,
+        &request_mix_lines(report, mix),
+    );
+    write_mix_sheet(
+        wb,
+        "Request mix segments",
+        &REQUEST_MIX_SEGMENT_COLUMNS,
+        &request_mix_segment_lines(mix),
+    );
+}
+
+fn write_mix_sheet(wb: &mut Workbook, name: &str, columns: &[&str], lines: &[Vec<MixCell>]) {
+    let ws = wb.add_worksheet();
+    ws.set_name(name).expect("sheet name");
+    for (c, h) in columns.iter().enumerate() {
+        put_text(ws, 0, c as u16, h);
+    }
+    for (r, line) in lines.iter().enumerate() {
+        let r = r as u32 + 1;
+        for (c, cell) in line.iter().enumerate() {
+            match cell {
+                MixCell::Text(s) => put_text(ws, r, c as u16, s),
+                MixCell::Number(n) => {
+                    ws.write_number(r, c as u16, n.parse::<f64>().expect("number cell"))
+                        .expect("w");
+                }
+                MixCell::Empty => {}
+            }
+        }
     }
 }
 
@@ -2808,6 +3006,176 @@ mod tests {
             dropped_whole_run: false,
             other: None,
         }
+    }
+
+    /// 요청 줄(스텝 둘을 합침) + 흐름 줄 하나, 구간 둘(`from` 없음 → 「마감」, 「마감」 → 이름 없음).
+    fn mix_report_sample() -> ReportJson {
+        use crate::request_mix::report::{MixReport, MixRow, MixSegment, MixSegmentRow};
+        use crate::request_mix::{SnapshotPoint, SnapshotRow, SnapshotStep};
+        let step_ref = |id: &str, name: &str| SnapshotStep {
+            id: id.into(),
+            name: name.into(),
+        };
+        let point = |name: &str, at_seconds: u32| SnapshotPoint {
+            name: name.into(),
+            at_seconds,
+            targets: vec![10.0, 1.0],
+            actual: vec![10.0, 1.0],
+            starts: vec![10.0, 1.0],
+        };
+        let row =
+            |row: SnapshotRow, sent: u64, errors: Option<u64>, stats: Option<(u64, u64, u64)>| {
+                MixRow {
+                    row,
+                    target: 200.0004,
+                    planned: 199.0,
+                    started: sent,
+                    sent,
+                    errors,
+                    stats: stats.map(|(a, b, c)| lat_stats(a, b, c)),
+                    seconds: Vec::new(),
+                }
+            };
+        let cell =
+            |target: f64, planned: f64, sent: Option<u64>, p95_us: Option<u64>| MixSegmentRow {
+                target,
+                planned,
+                sent,
+                errors: sent.map(|_| 3),
+                p95_us,
+                capped: false,
+            };
+        let segment =
+            |from: Option<u32>, to: u32, start: u32, rows: Vec<MixSegmentRow>| MixSegment {
+                from,
+                to: Some(to),
+                start_seconds: start,
+                end_seconds: start + 10,
+                rows,
+            };
+        let mut r = report_with_steps(vec![step("a", 10, 50)]);
+        r.run.profile = serde_json::json!({"request_mix": {"rows": [
+            {"steps": [
+                {"id": "a", "url": "GET http://x/odds?v=${V}"},
+                {"id": "b", "url": "GET http://x/other"}
+            ]},
+            {"flow": "보기만"}
+        ]}});
+        r.request_mix = Some(MixReport {
+            flows: vec![Some("보기만".into())],
+            points: vec![point("마감", 10), point("", 20)],
+            length_seconds: 20,
+            repeat: 1,
+            started_at_ms: Some(0),
+            rows: vec![
+                row(
+                    SnapshotRow::Steps(vec![step_ref("a", "=odds"), step_ref("b", "둘째")]),
+                    97,
+                    Some(3),
+                    Some((1, 2, 3)),
+                ),
+                row(SnapshotRow::Flow(0), 12, None, None),
+            ],
+            segments: vec![
+                segment(
+                    None,
+                    0,
+                    0,
+                    vec![
+                        cell(100.12345, 99.5, Some(97), Some(1_500)),
+                        cell(5.0, 5.0, None, None),
+                    ],
+                ),
+                segment(
+                    Some(0),
+                    1,
+                    10,
+                    vec![cell(0.0, 0.0, Some(0), None), cell(7.0, 7.0, None, None)],
+                ),
+            ],
+        });
+        r
+    }
+
+    #[test]
+    fn request_mix_csv_rows() {
+        assert!(report_to_request_mix_csv(&report_with_steps(vec![])).is_none());
+        let r = mix_report_sample();
+        let csv = String::from_utf8(report_to_request_mix_csv(&r).unwrap()).unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "request,segment,start_s,end_s,target,planned,sent,errors,p95_ms",
+                "'=odds 외 1개,시작 → 마감,0,10,100.123,99.5,97,3,1.500",
+                "'=odds 외 1개,마감 → 시점 2,10,20,0,0,0,3,",
+                "보기만 (시작 횟수),시작 → 마감,0,10,5,5,,,",
+                "보기만 (시작 횟수),마감 → 시점 2,10,20,7,7,,,",
+            ]
+        );
+        let with = with_basis(r, crate::latency_basis::LatencyBasis::Body);
+        let csv = String::from_utf8(report_to_request_mix_csv(&with).unwrap()).unwrap();
+        assert!(csv.ends_with("\n\nlatency_basis,body\n"), "{csv}");
+    }
+
+    #[test]
+    fn request_mix_sheets() {
+        use calamine::{Data, Reader};
+        let text = |s: &str| Data::String(s.into());
+        let mut r = mix_report_sample();
+        r.stair = Some(saturated_sample());
+        let other = report_with_steps(vec![]);
+        let mut wb = read_xlsx(report_to_xlsx(&r, Some(&other)));
+        assert_eq!(
+            wb.sheet_names(),
+            vec![
+                "Summary",
+                "Steps",
+                "Windows",
+                "Status",
+                "Stairs",
+                "Request mix",
+                "Request mix segments",
+                "Other basis"
+            ]
+        );
+        let ws = wb.worksheet_range("Request mix").unwrap();
+        let head = [
+            "request", "url", "target", "planned", "started", "sent", "errors", "mean_ms",
+            "p50_ms", "p95_ms", "p99_ms",
+        ];
+        for (c, h) in head.iter().enumerate() {
+            assert_eq!(cell(&ws, 0, c as u32), Some(&text(h)));
+        }
+        // 글자 칸은 수식으로 읽히지 않으므로 `'`를 붙이지 않는다.
+        assert_eq!(cell(&ws, 1, 0), Some(&text("=odds 외 1개")));
+        assert_eq!(cell(&ws, 1, 1), Some(&text("GET http://x/odds?v=${V}")));
+        let numbers = [200.0, 199.0, 97.0, 97.0, 3.0, 1.0, 1.0, 2.0, 3.0];
+        for (i, v) in numbers.iter().enumerate() {
+            assert_eq!(cell(&ws, 1, 2 + i as u32), Some(&Data::Float(*v)), "{i}");
+        }
+        assert_eq!(cell(&ws, 2, 0), Some(&text("보기만 (시작 횟수)")));
+        assert!(is_blank(cell(&ws, 2, 1)));
+        assert_eq!(cell(&ws, 2, 4), Some(&Data::Float(12.0)));
+        assert_eq!(cell(&ws, 2, 5), Some(&Data::Float(12.0)));
+        for c in 6..11 {
+            assert!(is_blank(cell(&ws, 2, c)), "{c}");
+        }
+
+        let ws = wb.worksheet_range("Request mix segments").unwrap();
+        assert_eq!(cell(&ws, 0, 8), Some(&text("p95_ms")));
+        assert_eq!(cell(&ws, 1, 1), Some(&text("시작 → 마감")));
+        assert_eq!(cell(&ws, 1, 4), Some(&Data::Float(100.123)));
+        assert_eq!(cell(&ws, 1, 8), Some(&Data::Float(1.5)));
+        assert_eq!(ws.height(), 5);
+
+        r.request_mix = None;
+        r.stair = None;
+        let wb = read_xlsx(report_to_xlsx(&r, None));
+        assert_eq!(
+            wb.sheet_names(),
+            vec!["Summary", "Steps", "Windows", "Status"]
+        );
     }
 
     fn read_xlsx(bytes: Vec<u8>) -> calamine::Xlsx<std::io::Cursor<Vec<u8>>> {

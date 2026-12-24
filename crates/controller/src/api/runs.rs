@@ -2081,13 +2081,15 @@ pub async fn build_report_for_run(
 }
 
 /// 리포트에 `latency_basis` 블록(스텝별 두 기준 통계를 위해 창 행을 한 번 더 읽는다)을 붙일지.
-/// `Skip`이면 `latency_basis`가 `None`이다. `worker_health`와 `request_mix`는 `Attach`일 때만 붙는다
-/// (`NameOnly`·`Skip`은 `None`). 나머지 필드(판정 포함)는 세 값 모두 같다.
+/// `Skip`이면 `latency_basis`가 `None`이다. `worker_health`는 `Attach`일 때만, `request_mix`는
+/// `Attach`·`NameAndMix`일 때만 붙는다. 나머지 필드(판정 포함)는 네 값 모두 같다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BasisBlock {
     Attach,
     /// 기준 이름만 붙인다 — 스텝별 통계를 위한 창 읽기는 하지 않는다.
     NameOnly,
+    /// `NameOnly`에 `request_mix`를 더한다.
+    NameAndMix,
     Skip,
 }
 
@@ -2133,7 +2135,7 @@ pub async fn build_reports_for_run_with(
                 attach_latency_basis(db, run_id, &row.profile, first, second, steady_range).await?;
             attach_worker_health(db, run_id, row.ended_at, steady_range, first, second).await
         }
-        BasisBlock::NameOnly => {
+        BasisBlock::NameOnly | BasisBlock::NameAndMix => {
             use crate::latency_basis::{LatencyBasis, LatencyBasisBlock};
             if !basis_block_wanted(db, run_id, &row.profile).await? {
                 return Ok((first, second));
@@ -2326,7 +2328,7 @@ async fn request_mix_report(
 }
 
 /// 리포트(들)와 유지 구간 창(`[lo, hi)` 초 — 유지 구간 리포트가 있을 때만).
-/// `block`이 `Attach`면 `request_mix`를 붙인다. 나머지 블록은 호출자가 붙인다.
+/// `block`이 `Attach`·`NameAndMix`면 `request_mix`를 붙인다. 나머지 블록은 호출자가 붙인다.
 async fn build_reports_from_row(
     db: &crate::store::Db,
     row: &runs::RunRow,
@@ -2444,7 +2446,10 @@ async fn build_reports_from_row(
     crate::failure_fields::attach_failure_fields(db, row, None, &mut whole).await?;
     let Some((cfg, starts, open_loop_rows)) = steady_inputs else {
         // 요청별 목표 run은 유지 구간이 없어 리포트가 이것 하나다. 창 행은 여기서 다 쓴다.
-        if block == self::BasisBlock::Attach {
+        if matches!(
+            block,
+            self::BasisBlock::Attach | self::BasisBlock::NameAndMix
+        ) {
             whole.request_mix = request_mix_report(db, row, rows, open_loop_totals, &whole).await?;
         }
         return Ok((whole, None, None));
@@ -2689,7 +2694,7 @@ pub async fn report_xlsx(
     let row = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
     ensure_terminal(&row)?;
     let (report, other) =
-        build_reports_for_run_with(&state.db, &id, basis, None, BasisBlock::NameOnly).await?;
+        build_reports_for_run_with(&state.db, &id, basis, None, BasisBlock::NameAndMix).await?;
     let bytes = crate::export::report_to_xlsx(&report, other.as_ref());
     Ok(file_response(
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -2728,6 +2733,22 @@ pub async fn report_stairs_csv(
     Ok(file_response(
         "text/csv; charset=utf-8",
         &format!("run-{id}-stairs.csv"),
+        bytes,
+    ))
+}
+
+pub async fn report_request_mix_csv(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<axum::response::Response, ApiError> {
+    let row = runs::get(&state.db, &id).await?.ok_or(ApiError::NotFound)?;
+    ensure_terminal(&row)?;
+    let report =
+        build_report_for_run_with(&state.db, &id, None, None, BasisBlock::NameAndMix).await?;
+    let bytes = crate::export::report_to_request_mix_csv(&report).ok_or(ApiError::NotFound)?;
+    Ok(file_response(
+        "text/csv; charset=utf-8",
+        &format!("run-{id}-request-mix.csv"),
         bytes,
     ))
 }
