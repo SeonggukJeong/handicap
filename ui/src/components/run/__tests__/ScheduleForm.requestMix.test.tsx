@@ -452,8 +452,28 @@ describe("ScheduleForm — 새 예약에서 「요청별」", () => {
       max_in_flight: 200,
       connect_timeout_seconds: 10,
       latency_basis: "body",
+      connection_mode: "reuse",
       request_mix: INITIAL,
     });
+  });
+
+  it("「반복마다 새 연결」의 포트 경고는 지금 값의 미리보기로만 낸다", async () => {
+    previewReply = () =>
+      json({
+        ...SERVER_PREVIEW,
+        plan: { ...SERVER_PREVIEW.plan, peak_starts: 330, total_seconds: 600 },
+      });
+    const { user } = renderForm({ profile: mixProfile(SAVED) });
+    const target = await cell("배당률 조회 마감");
+    await user.click(pick(ko.connectionMode.perIteration.title));
+    const warning = await screen.findByText(ko.connectionMode.portWarnTitle);
+    expect(warning.parentElement).toHaveTextContent("최고 초당 330번");
+    expect(warning.parentElement).toHaveTextContent("최대 79,200개");
+
+    previewReply = () => new Promise<Response>(() => {}); // 새 답이 오지 않는 동안
+    await user.clear(target);
+    await user.type(target, "250");
+    expect(screen.queryByText(ko.connectionMode.portWarnTitle)).toBeNull();
   });
 
   it("시나리오를 고르기 전에는 고르라고 말하고, 읽는 동안에는 읽는 중이라고 말한다", async () => {

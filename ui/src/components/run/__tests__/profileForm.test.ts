@@ -63,7 +63,14 @@ describe("buildProfile — latency_basis", () => {
     loadState: closedLoad,
     criteria: EMPTY_CRITERIA,
     measurePhases: false,
+    connectionMode: "reuse" as const,
   };
+  it("connection_mode를 늘 싣는다", () => {
+    expect(buildProfile(base).connection_mode).toBe("reuse");
+    expect(buildProfile({ ...base, connectionMode: "per_iteration" }).connection_mode).toBe(
+      "per_iteration",
+    );
+  });
   it("latencyBasis를 주지 않으면 latency_basis 키가 없다", () => {
     expect(buildProfile(base)).not.toHaveProperty("latency_basis");
   });
@@ -82,6 +89,7 @@ describe("buildProfile — setup_share", () => {
     loadState: closedLoad,
     criteria: EMPTY_CRITERIA,
     measurePhases: false,
+    connectionMode: "reuse" as const,
   };
   it("setup_share_is_spread_only_when_set", () => {
     expect(buildProfile({ ...base, setupShare: "per_row" }).setup_share).toBe("per_row");
@@ -101,6 +109,7 @@ describe("buildProfile", () => {
       loadState: closedLoad,
       criteria: EMPTY_CRITERIA,
       measurePhases: false,
+      connectionMode: "reuse" as const,
     });
     expect(p).toMatchObject({
       loop_breakdown_cap: 0, // hasLoop=false → 0
@@ -120,6 +129,7 @@ describe("buildProfile", () => {
       loadState: closedLoad,
       criteria: EMPTY_CRITERIA,
       measurePhases: false,
+      connectionMode: "reuse" as const,
     });
     expect(p.loop_breakdown_cap).toBe(99);
   });
@@ -146,6 +156,7 @@ describe("buildProfile data_bindings (multi)", () => {
       loadState: closedLoad,
       criteria: EMPTY_CRITERIA,
       measurePhases: false,
+      connectionMode: "reuse" as const,
     });
     expect(p.data_bindings).toHaveLength(2);
     expect(p.data_bindings).toEqual([bA, bB]);
@@ -162,6 +173,7 @@ describe("buildProfile data_bindings (multi)", () => {
       loadState: closedLoad,
       criteria: EMPTY_CRITERIA,
       measurePhases: false,
+      connectionMode: "reuse" as const,
     });
     expect(p.data_bindings).toBeUndefined();
     expect("data_binding" in p).toBe(false);
@@ -240,6 +252,7 @@ describe("buildProfile measure_phases", () => {
       bindings: [],
       loadState: closedLoad,
       criteria: EMPTY_CRITERIA,
+      connectionMode: "reuse" as const,
     };
     expect(buildProfile({ ...base, measurePhases: true }).measure_phases).toBe(true);
     expect(buildProfile({ ...base, measurePhases: false }).measure_phases).toBe(false);
@@ -276,6 +289,7 @@ function base(loadState: LoadModelState, extra: Partial<ProfileFormInput> = {}) 
     loadState,
     criteria: EMPTY_CRITERIA,
     measurePhases: false,
+    connectionMode: "reuse",
     ...extra,
   });
 }

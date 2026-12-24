@@ -50,6 +50,8 @@ import {
 } from "./profileForm";
 import { StepCriteriaFields, type StepOption } from "./StepCriteriaFields";
 import { DataBindingPanel } from "./DataBindingPanel";
+import { ConnectionModeField } from "./ConnectionModeField";
+import { availablePcs } from "./portLimit";
 import { EnvironmentPicker } from "./EnvironmentPicker";
 import { TriggerBuilder } from "./TriggerBuilder";
 import type { BuilderState } from "./triggerCron";
@@ -239,8 +241,9 @@ export function ScheduleForm({
   const [setupChoice, setSetupChoice] = useState<{ share: SetupShare | null } | null>(
     init ? { share: init.setup_share ?? null } : null,
   );
-  // 고르는 칸은 없다 — 저장된 값을 그대로 돌려보낸다.
-  const [connectionMode] = useState<ConnectionMode | undefined>(init?.connection_mode);
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>(
+    init?.connection_mode ?? "reuse",
+  );
   const [measurePhases, setMeasurePhases] = useState(init?.measure_phases ?? false);
   const [advancedOpen, setAdvancedOpen] = useState(() => init?.measure_phases ?? false);
 
@@ -689,6 +692,21 @@ export function ScheduleForm({
           />
         </fieldset>
       )}
+
+      {/* 연결 방식 */}
+      <fieldset className="mb-3">
+        <legend className="mb-1 text-sm font-semibold text-slate-900">
+          {ko.connectionMode.title}
+        </legend>
+        <ConnectionModeField
+          value={connectionMode}
+          onChange={setConnectionMode}
+          scenario={parsedScenario}
+          loadState={loadState}
+          mixPlan={mix.preview.fresh ? mix.preview.plan : null}
+          availablePcs={availablePcs(pool.data, "later")}
+        />
+      </fieldset>
 
       {/* 활성화 */}
       <label className="mb-3 flex items-center gap-2 text-sm">

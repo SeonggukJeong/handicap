@@ -38,6 +38,7 @@ function build(loadState: LoadModelState): Profile {
     loadState,
     criteria: EMPTY_CRITERIA,
     measurePhases: false,
+    connectionMode: "reuse",
   });
 }
 

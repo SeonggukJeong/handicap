@@ -1024,7 +1024,7 @@ describe("ScheduleForm — 준비 스텝 실행 방식 (setup-share B)", () => {
 
   it("schedule_pool_note", async () => {
     mockUsePoolWorkers.mockReturnValue({
-      data: { pool_mode: true },
+      data: { pool_mode: true, workers: [] },
     } as unknown as ReturnType<typeof usePoolWorkers>);
     stubScenarioYaml(SETUP_VAR_YAML);
     const user = userEvent.setup();
