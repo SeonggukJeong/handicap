@@ -147,7 +147,7 @@ impl LanePool {
         }))
     }
 
-    /// 이어 쓰기: 쉬는 통로를 꺼내고(없으면 새로 만든다) `jar`를 끼운다.
+    /// 이어 쓰기: 쉬는 통로를 꺼내고(없으면 새로 만든다) `jar`를 끼운다(`None`이면 빈 통).
     /// 반복마다 새 연결: `jar`를 단 새 클라이언트를 만든다.
     pub(crate) fn checkout(self: &Arc<Self>, jar: Option<&Arc<Jar>>) -> Result<Lane> {
         let channel = match self.mode {
@@ -157,8 +157,8 @@ impl LanePool {
                     Some(channel) => channel,
                     None => Channel::open(&self.spec)?,
                 };
-                if let (Some(lane_jar), Some(jar)) = (&channel.jar, jar) {
-                    lane_jar.set(jar.clone());
+                if let Some(lane_jar) = &channel.jar {
+                    lane_jar.set(jar.cloned().unwrap_or_default());
                 }
                 channel
             }
@@ -292,9 +292,8 @@ mod tests {
         lock(&pool.idle).len()
     }
 
-    fn current_jar(lane: &Lane) -> Arc<Jar> {
-        let lane_jar = lane.channel.as_ref().unwrap().jar.as_ref().unwrap();
-        lock(&lane_jar.jar).clone()
+    fn lane_jar(lane: &Lane) -> Arc<LaneJar> {
+        lane.channel.as_ref().unwrap().jar.clone().unwrap()
     }
 
     fn url() -> reqwest::Url {
@@ -312,11 +311,25 @@ mod tests {
         let (jar_a, jar_b) = (Arc::new(Jar::default()), Arc::new(Jar::default()));
         let a = pool.checkout(Some(&jar_a)).unwrap();
         let b = pool.checkout(Some(&jar_b)).unwrap();
+        let lane_b = lane_jar(&b);
         drop(a);
         drop(b);
-        // 쿠키 통을 주지 않고 꺼내면 통로에 마지막으로 끼운 통이 남아 있다.
-        let next = pool.checkout(None).unwrap();
-        assert!(Arc::ptr_eq(&current_jar(&next), &jar_b));
+        let next = pool.checkout(Some(&jar_a)).unwrap();
+        assert!(Arc::ptr_eq(&lane_jar(&next), &lane_b));
+    }
+
+    #[test]
+    fn lane_borrowed_without_a_jar_starts_with_no_cookies() {
+        let pool = pool();
+        let jar_a = Arc::new(Jar::default());
+        let lane = pool.checkout(Some(&jar_a)).unwrap();
+        put(&*lane_jar(&lane), "sid=a");
+        drop(lane);
+
+        let next = lane_jar(&pool.checkout(None).unwrap());
+        assert_eq!(next.cookies(&url()), None);
+        put(&*next, "other=b");
+        assert_eq!(jar_a.cookies(&url()).unwrap(), "sid=a");
     }
 
     #[test]

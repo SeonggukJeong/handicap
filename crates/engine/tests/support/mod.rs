@@ -160,6 +160,9 @@ impl ConnServer {
 /// `spawn_conn_server`의 첫 `/hang`이 답하기까지 걸리는 시간.
 pub const HANG: Duration = Duration::from_secs(3);
 
+/// `spawn_conn_server`의 `/late/<vu>`가 답하기까지 걸리는 시간.
+pub const LATE: Duration = Duration::from_millis(700);
+
 /// 요청 머리 하나를 읽어 (경로, `sid` 쿠키)를 돌려준다. 연결이 닫히면 `None`.
 async fn read_path_and_sid(
     sock: &mut TcpStream,
@@ -186,9 +189,10 @@ async fn read_path_and_sid(
     }
 }
 
-/// 모든 응답은 `delay` 뒤에 한다.
+/// `/hang`과 `/late/<vu>`가 아닌 응답은 `delay` 뒤에 한다.
 /// - `/login/<vu>`: `302` → `/home/<vu>`, `Set-Cookie: sid=s<vu>-<n>`(`n` = 서버 전체의 로그인 번호).
 /// - `/hang`: 서버가 받은 첫 것만 [`HANG`] 뒤에 답하고, 그다음부터는 바로 답한다.
+/// - `/late/<vu>`: [`LATE`] 뒤에 `200`, `Set-Cookie: sid=late-<vu>`.
 /// - 그 밖: `200`, 본문 `ok`.
 pub async fn spawn_conn_server(delay: Duration) -> ConnServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -223,6 +227,11 @@ pub async fn spawn_conn_server(delay: Duration) -> ConnServer {
                                 "HTTP/1.1 302 Found\r\nLocation: /home/{vu}\r\nSet-Cookie: sid=s{vu}-{n}; Path=/\r\nContent-Length: 0\r\n\r\n"
                             );
                             (delay, redirect)
+                        } else if let Some(vu) = path.strip_prefix("/late/") {
+                            let late = format!(
+                                "HTTP/1.1 200 OK\r\nSet-Cookie: sid=late-{vu}; Path=/\r\nContent-Length: 2\r\n\r\nok"
+                            );
+                            (LATE, late)
                         } else if path == "/hang" {
                             let first = !std::mem::replace(&mut log.hung, true);
                             (if first { HANG } else { Duration::ZERO }, ok)

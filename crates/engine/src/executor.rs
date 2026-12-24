@@ -38,9 +38,8 @@ impl VuClient {
     }
 
     /// Build a client with an explicit total request timeout and optional phase
-    /// instrumentation. `run_vu`/`run_arrival`/`run_vu_curve` thread `RunPlan.http_timeout`,
-    /// `RunPlan.measure_phases`, `RunPlan.connect_timeout`; `new` delegates here with
-    /// the 30s default + off + None.
+    /// instrumentation. Outside tests only `new` calls this (30s default + off + None);
+    /// load runs build their clients through `lanes::ClientSpec::build` → `with_provider`.
     pub fn with_timeout(
         cookie_mode: CookieJarMode,
         timeout: Duration,

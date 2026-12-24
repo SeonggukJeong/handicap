@@ -11,7 +11,7 @@ use handicap_engine::{
     ConnectionMode, MetricFlush, RampDown, RunPlan, Scenario, SetCookie, SetupBundle, Stage,
     ThinkTime, run_scenario, run_scenario_open_loop, run_scenario_vu_curve,
 };
-use support::{ConnServer, Seen, spawn_conn_server};
+use support::{ConnServer, LATE, Seen, spawn_conn_server};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -409,4 +409,75 @@ async fn per_iteration_open_loop_keeps_the_session_across_iterations() {
         assert!(sids.iter().all(|v| *v == sids[0]), "칸 {user}: {sids:?}");
     }
     assert_eq!(count(&seen, "/login/"), 5, "칸마다 로그인 한 번");
+}
+
+/// `GET /late/${vu_id}`(`parallel`이면 두 갈래에서 하나씩)를 초당 2번 · 4초, 칸 3개로 이어 쓰기 run한 요청들.
+async fn run_late(parallel: bool, http_timeout: Duration) -> Vec<Seen> {
+    let server = spawn_conn_server(Duration::ZERO).await;
+    let url = format!("http://{}/late/${{vu_id}}", server.addr);
+    let steps = if parallel {
+        let branch = |name: &str, id: u32| {
+            let step: String = http_step(id, url.clone())
+                .lines()
+                .map(|line| format!("        {line}\n"))
+                .collect();
+            format!("      - name: {name}\n        steps:\n{step}")
+        };
+        format!(
+            "  - id: 01HX0000000000000000000020\n    name: fan\n    type: parallel\n    branches:\n{}{}",
+            branch("a", 21),
+            branch("b", 22)
+        )
+    } else {
+        http_step(20, url)
+    };
+    let yaml = format!("version: 1\nname: late\nsteps:\n{steps}");
+    let mut plan = open_plan(2, 3, 4, ConnectionMode::Reuse);
+    plan.http_timeout = http_timeout;
+    run_open(Arc::new(serde_yaml::from_str(&yaml).unwrap()), plan).await;
+    server.seen()
+}
+
+/// 시간 초과 뒤에 온 응답의 쿠키는 어느 사용자에게도 남지 않는다. 시간 안에 오면 그 사용자에게만 남는다.
+async fn assert_late_cookie_stays_out(parallel: bool) {
+    let timeout = Duration::from_millis(300);
+    let (cut, kept) = tokio::join!(
+        run_late(parallel, timeout),
+        run_late(parallel, Duration::from_secs(30))
+    );
+
+    let users: BTreeSet<&str> = cut.iter().map(|s| s.path.as_str()).collect();
+    assert!(users.len() >= 2, "{cut:?}");
+    let answered_during_next = cut.iter().any(|a| {
+        cut.iter().any(|b| {
+            let answer = a.at + LATE;
+            a.path != b.path && b.at < answer && answer < b.at + timeout
+        })
+    });
+    assert!(answered_during_next, "{cut:?}");
+    let last = cut.last().unwrap();
+    assert!(
+        cut.iter()
+            .any(|s| s.path == last.path && s.at + LATE < last.at),
+        "늦은 응답 뒤에 같은 사용자가 다시 보낸다: {cut:?}"
+    );
+    assert!(cut.iter().all(|s| s.sid.is_none()), "{cut:?}");
+
+    let users: BTreeSet<&str> = kept.iter().map(|s| s.path.as_str()).collect();
+    assert!(users.len() >= 2, "{kept:?}");
+    assert!(kept.iter().any(|s| s.sid.is_some()), "{kept:?}");
+    for s in &kept {
+        let own = format!("late-{}", &s.path["/late/".len()..]);
+        assert!(s.sid.as_ref().is_none_or(|sid| *sid == own), "{s:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn late_response_cookie_never_reaches_the_next_user() {
+    assert_late_cookie_stays_out(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn late_response_cookie_never_reaches_the_next_user_from_parallel() {
+    assert_late_cookie_stays_out(true).await;
 }
