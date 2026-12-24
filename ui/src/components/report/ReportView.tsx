@@ -443,7 +443,11 @@ export function ReportView({
         <StatusDistribution distribution={report.status_distribution} />
         <ErrorKindTable kinds={report.error_kinds ?? []} wholeRunBadge={wholeRunBadge} />
         {report.connection && (
-          <ConnectionCostCard stats={report.connection} wholeRunBadge={wholeRunBadge} />
+          <ConnectionCostCard
+            stats={report.connection}
+            opened={report.connections?.opened}
+            wholeRunBadge={wholeRunBadge}
+          />
         )}
         <StepPhaseBreakdown
           steps={report.steps}

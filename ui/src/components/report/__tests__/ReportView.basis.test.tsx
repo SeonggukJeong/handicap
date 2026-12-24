@@ -307,6 +307,25 @@ describe("ReportView — 집계 기준", () => {
   });
 });
 
+describe("ReportView — 연결 카드의 새 연결 수", () => {
+  const connections = { mode: "reuse" as const, opened: 12 };
+
+  it("connections.opened가 있으면 카드에 그 수", () => {
+    render(<ReportView report={{ ...FIXTURE, connections }} profile={PROFILE} />);
+    const card = screen.getByRole("region", { name: "연결 비용" });
+    expect(within(card).getByText(/^요청을 12개 연결로 처리했어요/)).toBeInTheDocument();
+    expect(within(card).getByText("새로 연 연결").parentElement).toHaveTextContent(/12\s*개$/);
+  });
+
+  it("connection 없이 connections만 있으면 카드 없이 그려진다", () => {
+    const report: Report = { ...FIXTURE, connections };
+    delete report.connection;
+    render(<ReportView report={report} profile={PROFILE} />);
+    expect(screen.getByRole("heading", { name: "리포트" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "연결 비용" })).toBeNull();
+  });
+});
+
 describe("ReportView — steady 없는 상승 run의 한 줄", () => {
   const withProfile = (p: Partial<Profile>): Profile => ({ ...PROFILE, ...p });
 

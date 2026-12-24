@@ -2036,6 +2036,8 @@ export const ko = {
       `요청을 ${opened}개 연결로 처리했어요. 재사용률이 높을수록 연결 오버헤드가 줄어 좋습니다.`,
     connectionHelp:
       "DNS·TCP·TLS는 연결을 새로 맺을 때만 듭니다. keep-alive로 연결을 재사용하면 그 다음 요청들은 이 비용이 0이라, 요청당 평균이 아니라 연결 단위로 모아서 보여줍니다.",
+    connectionOpenedHelp:
+      "재사용률은 본 스텝 요청 기준이고, 새로 연 연결에는 준비 스텝과 배경에서 맺은 연결도 들어 있습니다.",
     connectionReuseHelp:
       "재사용률이 낮으면(90% 미만) keep-alive가 꺼졌거나 서버가 연결을 끊는 것일 수 있어요.",
     connectionDnsHelp: "DNS 조회가 느리면 리졸버나 네임서버가 느린 것입니다.",

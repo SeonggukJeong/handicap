@@ -57,6 +57,13 @@ describe("StairReportSchema", () => {
     expect(r.stair?.steps.length).toBe(golden.steps.length);
     expect(ReportSchema.parse(base).stair).toBeUndefined();
   });
+  it("accepts connections_opened on a stair step, or no key at all", () => {
+    const g = structuredClone(golden);
+    delete g.steps[0].connections_opened;
+    expect(StairReportSchema.parse(g).steps[0].connections_opened).toBeUndefined();
+    g.steps[0].connections_opened = 0;
+    expect(StairReportSchema.parse(g).steps[0].connections_opened).toBe(0);
+  });
   it("accepts null head_p99_ratio (always-serialized Option)", () => {
     const g = structuredClone(golden);
     g.steps[0].head_p99_ratio = null;

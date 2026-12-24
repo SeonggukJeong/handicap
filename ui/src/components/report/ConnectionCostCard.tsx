@@ -3,10 +3,16 @@ import { ko } from "../../i18n/ko";
 import { HelpTip } from "../HelpTip";
 import { WholeRunBadge } from "./WholeRunBadge";
 
-type Props = { stats: ConnectionStats; wholeRunBadge?: boolean };
+type Props = {
+  stats: ConnectionStats;
+  /** 부하기가 센 새 연결 수. null·생략이면 연결 표본 수(`stats.connections_opened`)를 보인다. */
+  opened?: number | null;
+  wholeRunBadge?: boolean;
+};
 
-export function ConnectionCostCard({ stats, wholeRunBadge }: Props) {
+export function ConnectionCostCard({ stats, opened, wholeRunBadge }: Props) {
   const reusePct = (stats.reuse_ratio * 100).toFixed(1);
+  const shownOpened = opened ?? stats.connections_opened;
   return (
     <section
       aria-label={ko.report.connectionLabel}
@@ -15,12 +21,13 @@ export function ConnectionCostCard({ stats, wholeRunBadge }: Props) {
       {/* HelpTip is a sibling of <h3>, NOT a child — nesting pollutes the heading accname (ui/CLAUDE.md U3). */}
       <div className="mb-1 flex items-center">
         <h3 className="text-base font-semibold">{ko.report.connectionLabel}</h3>
-        <HelpTip label={ko.report.connectionLabel}>{ko.report.connectionHelp}</HelpTip>
+        <HelpTip label={ko.report.connectionLabel}>
+          {ko.report.connectionHelp}
+          {typeof opened === "number" && ` ${ko.report.connectionOpenedHelp}`}
+        </HelpTip>
         {wholeRunBadge && <WholeRunBadge className="ml-2" />}
       </div>
-      <p className="mb-4 text-xs text-slate-500">
-        {ko.report.connectionBeginner(stats.connections_opened)}
-      </p>
+      <p className="mb-4 text-xs text-slate-500">{ko.report.connectionBeginner(shownOpened)}</p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
           <div className="flex items-center text-xs uppercase tracking-wide text-slate-500">
@@ -37,7 +44,7 @@ export function ConnectionCostCard({ stats, wholeRunBadge }: Props) {
             {ko.report.connectionsOpened}
           </div>
           <div className="mt-1 text-2xl font-bold">
-            {stats.connections_opened}
+            {shownOpened}
             <span className="ml-1 text-sm font-medium text-slate-500">
               {ko.report.connectionUnitCount}
             </span>

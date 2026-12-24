@@ -154,6 +154,8 @@ export const StairStepSchema = z
     slot_limited: z.boolean(),
     head_p99_ratio: z.number().nullish(),
     discard_warning: z.boolean(),
+    // 서버 skip_serializing_if → absent. null은 오지 않는다
+    connections_opened: z.number().int().nonnegative().optional(),
     // 서버 skip_serializing_if → absent
     partial: z
       .object({ seconds: z.number(), phase: z.enum(["ramp", "discard", "measure"]) })
@@ -1341,6 +1343,11 @@ export const ReportSchema = z
     dropped: z.number(),
     latency: LatencyDistributionSchema.nullish(),
     connection: ConnectionStatsSchema.optional(),
+    // 연결 방식이 저장되지 않은 run은 키 없음. `opened`는 셀 수 없으면 null
+    connections: z
+      .object({ mode: ConnectionModeSchema, opened: z.number().int().nonnegative().nullable() })
+      .strict()
+      .optional(),
     // 계단 run만. 서버 skip_serializing_if → absent → .optional()
     stair: StairReportSchema.optional(),
     // 표본이 없으면 서버가 키를 생략 → .optional()
