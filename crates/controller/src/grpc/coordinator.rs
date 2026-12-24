@@ -2434,7 +2434,8 @@ impl CoordinatorState {
                 rw.base.has_mix,
                 rw.base.profile.request_mix.is_some(),
                 crate::connection_mode::needs_capable_worker(&rw.base.profile),
-                rw.base.profile.connection_mode == 1,
+                crate::connection_mode::ConnectionMode::from_wire(rw.base.profile.connection_mode)
+                    == crate::connection_mode::ConnectionMode::PerIteration,
             )
         };
         let ids = [worker_id.to_string()];
@@ -2730,8 +2731,7 @@ fn reduce_pool_profile(
     vu_count: u32,
     slot_weights: Option<&[u32]>,
 ) {
-    let is_open_loop =
-        profile.target_rps.is_some() || !profile.stages.is_empty() || profile.request_mix.is_some();
+    let is_open_loop = crate::grpc::profile::is_open_loop(profile);
     let is_curve = !profile.vu_stages.is_empty();
     if shard_count <= 1 || (!is_open_loop && !is_curve) {
         return;

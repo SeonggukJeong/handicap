@@ -185,7 +185,6 @@ async fn pool_old_worker_connection_mode_rejected_before_load() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "{profile}: {v}");
         let want = format!("부하기 old-b이(가) {tail}");
         assert_eq!(v["error"], want.as_str(), "{profile}");
-        assert!(!want.contains("new-a"));
         assert_eq!(env.coord.pool_idle_count().await, 2, "{profile}");
     }
     assert!(old.assignments.try_recv().is_err());

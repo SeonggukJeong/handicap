@@ -832,7 +832,8 @@ async fn pool_old_worker_violation(
             return Some(
                 crate::grpc::coordinator::old_worker_connection_mode_message(
                     &old,
-                    wire.connection_mode == 1,
+                    crate::connection_mode::ConnectionMode::from_wire(wire.connection_mode)
+                        == crate::connection_mode::ConnectionMode::PerIteration,
                 ),
             );
         }

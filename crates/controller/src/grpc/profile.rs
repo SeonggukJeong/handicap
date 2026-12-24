@@ -73,6 +73,11 @@ pub(crate) fn to_proto_profile(p: &Profile, mix: Option<&MixPlan>) -> pb::Profil
     }
 }
 
+/// 부하기로 가는 설정이 도착률 방식인가: 고정 목표, 비어 있지 않은 도착률 곡선, 요청별 목표 가운데 하나.
+pub(crate) fn is_open_loop(p: &pb::Profile) -> bool {
+    p.target_rps.is_some() || !p.stages.is_empty() || p.request_mix.is_some()
+}
+
 #[cfg(test)]
 mod tests {
     // 테스트는 부모 모듈의 임포트(`Profile`·`pb`)를 glob으로 받는다.
@@ -297,6 +302,7 @@ mod tests {
             "connect_timeout_seconds"
         );
         assert_eq!(got.latency_basis, 1, "latency_basis");
+        assert_eq!(got.connection_mode, 1, "connection_mode");
         let mix = got.request_mix.expect("request_mix");
         assert_eq!(mix.repeat, 7, "request_mix.repeat");
         assert_eq!(mix.segments.len(), 2, "request_mix.segments.len");

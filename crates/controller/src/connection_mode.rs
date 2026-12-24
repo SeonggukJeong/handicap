@@ -21,6 +21,15 @@ impl ConnectionMode {
         }
     }
 
+    /// 와이어 값의 방식. 1만 새 연결이고 그 밖은 이어 쓰기.
+    pub fn from_wire(v: u32) -> ConnectionMode {
+        if v == 1 {
+            ConnectionMode::PerIteration
+        } else {
+            ConnectionMode::Reuse
+        }
+    }
+
     pub fn to_wire(self) -> u32 {
         match self {
             ConnectionMode::Reuse => 0,
@@ -46,10 +55,8 @@ pub fn fill_default(p: &mut Profile) {
 /// 연결 방식을 모르는 옛 부하기(`Register.applies_connection_mode` 거짓)로는 결과가 달라지는 run:
 /// 「반복마다 새 연결」 run 모두, 그리고 도착률 run.
 pub fn needs_capable_worker(p: &pb::Profile) -> bool {
-    p.connection_mode == ConnectionMode::PerIteration.to_wire()
-        || p.target_rps.is_some()
-        || !p.stages.is_empty()
-        || p.request_mix.is_some()
+    ConnectionMode::from_wire(p.connection_mode) == ConnectionMode::PerIteration
+        || crate::grpc::profile::is_open_loop(p)
 }
 
 #[cfg(test)]
@@ -109,5 +116,8 @@ mod tests {
         assert_eq!(ConnectionMode::parse("keep"), None);
         assert_eq!(ConnectionMode::Reuse.to_wire(), 0);
         assert_eq!(ConnectionMode::PerIteration.to_wire(), 1);
+        assert_eq!(ConnectionMode::from_wire(0), ConnectionMode::Reuse);
+        assert_eq!(ConnectionMode::from_wire(1), ConnectionMode::PerIteration);
+        assert_eq!(ConnectionMode::from_wire(2), ConnectionMode::Reuse);
     }
 }
