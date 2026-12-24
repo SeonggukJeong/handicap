@@ -201,6 +201,26 @@ describe("StairResultSection", () => {
     expect(nm[9]).toHaveTextContent("—");
   });
 
+  it("「새 연결」 칸은 측정 구간과 판정 사이", () => {
+    render(<StairResultSection stair={mk()} />);
+    const heads = within(rowsOf()[0])
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent);
+    expect(heads.slice(-3)).toEqual(["측정 구간", "새 연결", "판정"]);
+  });
+
+  it("새 연결 수: 쉼표, 0은 0, 키 없음은 「—」, 숫자를 안 보이는 계단은 값이 있어도 「—」", () => {
+    const st = mk();
+    withStep(st, 0, { connections_opened: 42 });
+    withStep(st, 1, { connections_opened: 1234567 });
+    withStep(st, 2, { connections_opened: 0 });
+    delete st.steps[3].connections_opened;
+    withStep(st, 4, { state: "not_measured", measured_seconds: 0, connections_opened: 7 });
+    render(<StairResultSection stair={st} />);
+    const cell = (i: number) => within(rowsOf()[i + 1]).getAllByRole("cell")[10].textContent;
+    expect([0, 1, 2, 3, 4].map(cell)).toEqual(["42", "1,234,567", "0", "—", "—"]);
+  });
+
   it("p99_relative: 기준 계단 p99가 1 ms 미만이면 절대 기준으로", () => {
     const st = mk();
     withStep(st, 2, { p99_us: 900 });

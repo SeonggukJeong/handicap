@@ -83,3 +83,59 @@ describe("ConnectionCostCard — 부하기가 센 새 연결 수", () => {
     expect(help).not.toContain(ADDED);
   });
 });
+
+const TAIL =
+  "반복마다 새로 연결하도록 고른 run이라 재사용률은 낮게 나오는 것이 정상입니다.";
+const PER_ITERATION_HELP =
+  "한 반복 안의 요청끼리만 연결을 다시 씁니다. 반복이 바뀌면 새로 맺으므로, 스텝이 하나면 0%에 가깝습니다.";
+
+function reuseBar() {
+  return screen.getByText("연결 재사용률").parentElement!.querySelector("[style]")!;
+}
+
+async function reuseHelp() {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "연결 재사용률" }));
+  return screen.getByRole("note").textContent ?? "";
+}
+
+describe("ConnectionCostCard — 반복마다 새 연결 run", () => {
+  it("머리글·회색 막대·수", () => {
+    render(<ConnectionCostCard stats={stats} mode="per_iteration" opened={48120} />);
+    expect(screen.getByText(`run 동안 연결 48,120개를 새로 맺었습니다. ${TAIL}`)).toBeInTheDocument();
+    expect(reuseBar()).toHaveClass("bg-slate-400");
+    expect(reuseBar()).not.toHaveClass("bg-green-500");
+    expect(within(openedCell()).getByText("48,120")).toBeInTheDocument();
+  });
+
+  it("재사용률 도움말이 바뀐다", async () => {
+    render(<ConnectionCostCard stats={stats} mode="per_iteration" opened={48120} />);
+    const help = await reuseHelp();
+    expect(help).toBe(PER_ITERATION_HELP);
+    expect(help).not.toContain("90% 미만");
+  });
+
+  it("실패·중단된 run은 받은 보고까지라고 적는다", () => {
+    render(<ConnectionCostCard stats={stats} mode="per_iteration" opened={48120} partial />);
+    expect(
+      screen.getByText(`받은 보고까지 연결 48,120개를 새로 맺었습니다. ${TAIL}`),
+    ).toBeInTheDocument();
+  });
+
+  it("수를 모르면 수 없는 머리글이고 칸은 연결 표본 수다", () => {
+    render(<ConnectionCostCard stats={stats} mode="per_iteration" opened={null} partial />);
+    expect(screen.getByText(TAIL)).toBeInTheDocument();
+    expect(screen.queryByText(/개를 새로 맺었습니다/)).toBeNull();
+    expect(within(openedCell()).getByText("5")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["reuse", "reuse" as const],
+    ["생략", undefined],
+  ])("mode가 %s이면 지금 머리글·초록 막대·지금 도움말", async (_name, mode) => {
+    render(<ConnectionCostCard stats={stats} mode={mode} opened={12} />);
+    expect(headSentence(12)).toBeInTheDocument();
+    expect(reuseBar()).toHaveClass("bg-green-500");
+    expect(await reuseHelp()).toContain("90% 미만");
+  });
+});

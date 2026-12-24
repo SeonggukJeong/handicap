@@ -46,6 +46,7 @@ export function StairTable({ stair }: { stair: StairReport }) {
                 t.cols.errorRate,
                 t.cols.dropped,
                 t.cols.window,
+                t.cols.connections,
                 t.cols.state,
               ].map((h) => (
                 <th key={h} scope="col" className={th}>
@@ -77,6 +78,11 @@ export function StairTable({ stair }: { stair: StairReport }) {
                   <td className={td}>
                     {measured
                       ? `${formatHms(s.measure_start_ms)}–${formatHms(s.measure_end_ms)}`
+                      : DASH}
+                  </td>
+                  <td className={td}>
+                    {measured && s.connections_opened !== undefined
+                      ? s.connections_opened.toLocaleString("en-US")
                       : DASH}
                   </td>
                   <td className="px-2 py-1">

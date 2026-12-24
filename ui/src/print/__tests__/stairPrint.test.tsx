@@ -213,7 +213,16 @@ describe("계단 인쇄 블록", () => {
     expect(m.columns).toEqual(Object.values(ko.report.stair.cols));
     expect(m.rows).toHaveLength(st.steps.length);
     expect(m.rows[0].cells[7]).toBe("<0.1%");
-    expect(m.rows[0].cells).toHaveLength(11);
+    expect(m.rows[0].cells).toHaveLength(12);
+  });
+
+  it("「새 연결」 칸: 수, 키 없음 「—」, 숫자를 안 보이는 계단 「—」", () => {
+    const st = structuredClone(golden);
+    st.steps[0] = { ...st.steps[0], connections_opened: 42 };
+    delete st.steps[1].connections_opened;
+    st.steps[2] = { ...st.steps[2], state: "partial", connections_opened: 7 };
+    const rows = buildStairRows(st).rows;
+    expect([0, 1, 2].map((i) => rows[i].cells[10])).toEqual(["42", "—", "—"]);
   });
 
   it("통과한 요청이 없는 계단(p99_us 0)은 p50·p95·p99 세 칸 모두 「—」 — 0을 찍지 않는다", () => {
@@ -247,6 +256,17 @@ describe("PrintDocument 계단", () => {
       expect(screen.getAllByText(line).length).toBeGreaterThan(0);
     const table = screen.getByRole("table", { name: ko.report.stair.tableLabel });
     expect(within(table).getAllByRole("row")).toHaveLength(51);
+  });
+
+  it("standard: 계단 표 열 12개의 폭 합은 본문 폭 180mm", async () => {
+    await renderKind(build(golden), "standard");
+    const table = screen.getAllByRole("table", { name: ko.report.stair.tableLabel })[0];
+    const widths = [...table.querySelectorAll("col")].map((c) => {
+      expect(c.style.width).toMatch(/mm$/);
+      return parseFloat(c.style.width);
+    });
+    expect(widths).toHaveLength(12);
+    expect(widths.reduce((a, b) => a + b, 0)).toBeCloseTo(180, 6);
   });
 
   it("standard: 계단 표 제목은 1절 아래 소제목 「계단 부하 판정 결과」(h3, 「단계별 결과」와 헷갈리지 않게)", async () => {
@@ -372,19 +392,19 @@ describe("자동 정지 인쇄 (stage-auto-stop)", () => {
   it("행 상태: partial·skipped는 숫자 칸 「—」, 문구는 화면과 같다", () => {
     const m = buildStairRows(autoStopGolden);
     for (const r of m.rows.filter((x) => x.state === "partial" || x.state === "skipped")) {
-      expect(r.cells.slice(2, 10)).toEqual(Array(8).fill("—"));
+      expect(r.cells.slice(2, 11)).toEqual(Array(9).fill("—"));
       expect(r.reasons).toEqual(reasonTexts(autoStopGolden, autoStopGolden.steps[r.index]));
     }
     expect(m.rows.map((r) => r.state)).toContain("partial");
     expect(m.rows.map((r) => r.state)).toContain("skipped");
-    expect(m.rows[4].cells[10]).toBe(stateLabel("partial"));
-    expect(m.rows[5].cells[10]).toBe(stateLabel("skipped"));
+    expect(m.rows[4].cells[11]).toBe(stateLabel("partial"));
+    expect(m.rows[5].cells[11]).toBe(stateLabel("skipped"));
   });
 
   it("emergency_stopped 행도 숫자 칸 「—」", () => {
     const st = structuredClone(autoStopGolden);
     st.steps[2] = { ...st.steps[2], state: "emergency_stopped" };
-    expect(buildStairRows(st).rows[2].cells.slice(2, 10)).toEqual(Array(8).fill("—"));
+    expect(buildStairRows(st).rows[2].cells.slice(2, 11)).toEqual(Array(9).fill("—"));
   });
 
   it("그려진 정지 줄 = stopLineText(clockText(stopped_at_ms)), 보류만이면 suspendedLineText", async () => {

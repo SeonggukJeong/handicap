@@ -17,7 +17,7 @@ const DASH = "—";
 export type StairPrintRow = {
   index: number;
   state: StairState;
-  /** 화면 표와 같은 11칸(마지막 = 판정 이름). */
+  /** 화면 표와 같은 12칸(마지막 = 판정 이름). */
   cells: string[];
   reasons: string[];
   /** 한눈에 찾는 표시 — 마지막 정상 행 · 포화(의심) 시작 행. */
@@ -39,6 +39,7 @@ export function buildStairRows(stair: StairReport): StairPrintModel {
     c.errorRate,
     c.dropped,
     c.window,
+    c.connections,
     c.state,
   ];
   const lastOk = lastOkStep(stair)?.index;
@@ -63,6 +64,9 @@ export function buildStairRows(stair: StairReport): StairPrintModel {
         dash(errorRateText(s.error_rate)),
         measured && s.dropped != null ? s.dropped.toLocaleString("en-US") : DASH,
         dash(`${formatHms(s.measure_start_ms)}–${formatHms(s.measure_end_ms)}`),
+        measured && s.connections_opened !== undefined
+          ? s.connections_opened.toLocaleString("en-US")
+          : DASH,
         stateLabel(s.state),
       ],
       reasons: reasonTexts(stair, s),

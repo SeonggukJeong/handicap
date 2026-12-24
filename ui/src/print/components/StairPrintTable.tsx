@@ -12,8 +12,8 @@ import {
 import { MEASURE_IDS } from "../buildPrintDoc";
 import { buildStairRows, discardWarningSteps, type StairPrintRow } from "../stairTable";
 
-/** 본문 폭 180mm 안의 열 폭(mm): # · 목표 · 달성 · 처리량 · p50 · p95 · p99 · 오류율 · dropped · 측정 구간 · 판정. */
-const WIDTHS = [7, 18, 18, 18, 12, 12, 12, 13, 17, 28, 25];
+/** 본문 폭 180mm 안의 열 폭(mm): # · 목표 · 달성 · 처리량 · p50 · p95 · p99 · 오류율 · dropped · 측정 구간 · 새 연결 · 판정. */
+const WIDTHS = [6.5, 15, 15.5, 16.5, 13.3, 13.3, 13.3, 13.5, 16.5, 17.6, 16.5, 22.5];
 
 const TONE: Record<StairState, string> = {
   ok: "p-ok",
@@ -138,12 +138,12 @@ export function StairPrintTable(props: {
             className={rowClass(r)}
             data-measure={measure ? MEASURE_IDS.stairRowId(r.index) : undefined}
           >
-            {r.cells.slice(0, 10).map((v, i) => (
+            {r.cells.slice(0, 11).map((v, i) => (
               <td key={i}>{v}</td>
             ))}
             <td className={TONE[r.state]}>
               {r.mark && <div className="p-stair-mark">{MARK_TEXT[r.mark]}</div>}
-              <div className="p-status">{r.cells[10]}</div>
+              <div className="p-status">{r.cells[11]}</div>
               {r.reasons.length > 0 && <small>{r.reasons.join(" · ")}</small>}
             </td>
           </tr>

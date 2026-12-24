@@ -1,3 +1,4 @@
+import type { ConnectionMode } from "../../api/connectionMode";
 import type { ConnectionStats } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
 import { HelpTip } from "../HelpTip";
@@ -8,10 +9,14 @@ type Props = {
   /** 부하기가 센 새 연결 수. null·생략이면 연결 표본 수(`stats.connections_opened`)를 보인다. */
   opened?: number | null;
   wholeRunBadge?: boolean;
+  mode?: ConnectionMode;
+  /** run이 실패·중단돼 `opened`가 받은 보고까지의 합이다. */
+  partial?: boolean;
 };
 
-export function ConnectionCostCard({ stats, opened, wholeRunBadge }: Props) {
+export function ConnectionCostCard({ stats, opened, wholeRunBadge, mode, partial = false }: Props) {
   const reusePct = (stats.reuse_ratio * 100).toFixed(1);
+  const perIteration = mode === "per_iteration";
   const shownOpened = opened ?? stats.connections_opened;
   return (
     <section
@@ -27,16 +32,27 @@ export function ConnectionCostCard({ stats, opened, wholeRunBadge }: Props) {
         </HelpTip>
         {wholeRunBadge && <WholeRunBadge className="ml-2" />}
       </div>
-      <p className="mb-4 text-xs text-slate-500">{ko.report.connectionBeginner(shownOpened)}</p>
+      <p className="mb-4 text-xs text-slate-500">
+        {perIteration
+          ? ko.report.connectionBeginnerPerIteration(opened ?? null, partial)
+          : ko.report.connectionBeginner(shownOpened)}
+      </p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
           <div className="flex items-center text-xs uppercase tracking-wide text-slate-500">
             {ko.report.connectionReuse}
-            <HelpTip label={ko.report.connectionReuse}>{ko.report.connectionReuseHelp}</HelpTip>
+            <HelpTip label={ko.report.connectionReuse}>
+              {perIteration
+                ? ko.report.connectionReuseHelpPerIteration
+                : ko.report.connectionReuseHelp}
+            </HelpTip>
           </div>
           <div className="mt-1 text-2xl font-bold">{reusePct}%</div>
           <div className="mt-2 h-2 overflow-hidden rounded bg-slate-200">
-            <div className="h-full bg-green-500" style={{ width: `${reusePct}%` }} />
+            <div
+              className={`h-full ${perIteration ? "bg-slate-400" : "bg-green-500"}`}
+              style={{ width: `${reusePct}%` }}
+            />
           </div>
         </div>
         <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
@@ -44,7 +60,7 @@ export function ConnectionCostCard({ stats, opened, wholeRunBadge }: Props) {
             {ko.report.connectionsOpened}
           </div>
           <div className="mt-1 text-2xl font-bold">
-            {shownOpened}
+            {perIteration ? shownOpened.toLocaleString("ko-KR") : shownOpened}
             <span className="ml-1 text-sm font-medium text-slate-500">
               {ko.report.connectionUnitCount}
             </span>

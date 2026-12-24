@@ -53,6 +53,7 @@ import { WorkerHealthSection } from "../workerHealth/WorkerHealthSection";
 import { BasisBar } from "./BasisBar";
 import { reportLatencyBasis } from "../../api/latencyBasis";
 import { LatencyBasisBar } from "./LatencyBasisBar";
+import { ConnectionModeBar } from "./ConnectionModeBar";
 import { SampleBar } from "./SampleBar";
 import { LatencyBasisCompare } from "./LatencyBasisCompare";
 import { noLatencyWord, sampleView } from "../../report/sampleView";
@@ -204,6 +205,7 @@ export function ReportView({
         onSelect={onSelectSample}
       />
       <LatencyBasisBar report={report} />
+      <ConnectionModeBar report={report} wholeRunBadge={wholeRunBadge} />
       <div className={pending ? "opacity-60 transition-opacity" : "transition-opacity"}>
         <ReportHeadline
           summary={report.summary}
@@ -446,6 +448,8 @@ export function ReportView({
           <ConnectionCostCard
             stats={report.connection}
             opened={report.connections?.opened}
+            mode={report.connections?.mode}
+            partial={report.run.status === "failed" || report.run.status === "aborted"}
             wholeRunBadge={wholeRunBadge}
           />
         )}

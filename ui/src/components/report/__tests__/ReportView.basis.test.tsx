@@ -326,6 +326,19 @@ describe("ReportView — 연결 카드의 새 연결 수", () => {
   });
 });
 
+describe("ReportView — 연결 방식 줄", () => {
+  it("응답 시간 기준 줄 바로 다음 형제다", () => {
+    render(
+      <ReportView
+        report={{ ...FIXTURE, windows: [WIN(1000)], connections: { mode: "reuse", opened: 12 } }}
+        profile={PROFILE}
+      />,
+    );
+    const basisRow = screen.getByText("응답 시간 기준").parentElement!;
+    expect(basisRow.nextElementSibling).toBe(screen.getByText("연결 방식").parentElement);
+  });
+});
+
 describe("ReportView — steady 없는 상승 run의 한 줄", () => {
   const withProfile = (p: Partial<Profile>): Profile => ({ ...PROFILE, ...p });
 

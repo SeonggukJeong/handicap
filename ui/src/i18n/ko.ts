@@ -1816,6 +1816,7 @@ export const ko = {
         errorRate: "오류율",
         dropped: "dropped",
         window: "측정 구간",
+        connections: "새 연결",
         state: "판정",
       },
       states: {
@@ -2034,6 +2035,14 @@ export const ko = {
     connectionPercentiles: (p50: number, p95: number) => `p50 ${p50}ms · p95 ${p95}ms`,
     connectionBeginner: (opened: number) =>
       `요청을 ${opened}개 연결로 처리했어요. 재사용률이 높을수록 연결 오버헤드가 줄어 좋습니다.`,
+    connectionBeginnerPerIteration: (opened: number | null, partial: boolean) => {
+      const tail = "반복마다 새로 연결하도록 고른 run이라 재사용률은 낮게 나오는 것이 정상입니다.";
+      if (opened === null) return tail;
+      const lead = partial ? "받은 보고까지" : "run 동안";
+      return `${lead} 연결 ${opened.toLocaleString("ko-KR")}개를 새로 맺었습니다. ${tail}`;
+    },
+    connectionReuseHelpPerIteration:
+      "한 반복 안의 요청끼리만 연결을 다시 씁니다. 반복이 바뀌면 새로 맺으므로, 스텝이 하나면 0%에 가깝습니다.",
     connectionHelp:
       "DNS·TCP·TLS는 연결을 새로 맺을 때만 듭니다. keep-alive로 연결을 재사용하면 그 다음 요청들은 이 비용이 0이라, 요청당 평균이 아니라 연결 단위로 모아서 보여줍니다.",
     connectionOpenedHelp:
@@ -4533,6 +4542,13 @@ export const ko = {
   },
   connectionMode: {
     title: "연결 방식",
+    name: { reuse: "연결 이어 쓰기", per_iteration: "반복마다 새 연결", none: "기록 없음" },
+    opened: (n: number) => `새 연결 ${n.toLocaleString("ko-KR")}개`,
+    openedUnknown: "새 연결 —",
+    partial: "(받은 보고까지)",
+    noRecord: "연결 방식을 기록하기 전 버전에서 돌린 run입니다.",
+    reportReuseDesc:
+      "연결을 다시 쓰도록 실행했습니다. 서버가 연결을 끊으면 새로 맺고, 그 시간은 응답 시간에 들어갑니다.",
     question: "시험할 주소에 실제로 누가 접속하나요?",
     questionHint: "잘 모르겠으면 「연결 이어 쓰기」를 그대로 두세요.",
     defaultTag: "기본",
