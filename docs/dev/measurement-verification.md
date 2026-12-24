@@ -1161,7 +1161,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 | 응답 시간 기준 줄 | 리포트에 `latency_basis`가 있을 때만 | — | `latency_basis.selected` |
 | 연결 방식 줄 | 리포트에 `connections`가 있을 때만 | `connection_mode` · `connections_opened_whole_run` | `connections.mode`·`connections.opened`(null이면 빈칸) |
 | XLSX · 시트 구성 | 늘 | 시트 이름 | 있어야 하는 시트(`Summary`·`Steps`·`Windows`·`Status`는 늘, `FailureKinds`는 `failure_kinds` 키를 가진 스텝이 있을 때, `Setup`은 `setup`이 있을 때, `Branches`는 `if_breakdown`이 비지 않을 때, `Insights`는 `insights`가 비지 않을 때, `Stairs`는 `stair`가 있을 때, `Other basis`는 `basis.window`가 있을 때) · 아는 이름 열 밖의 시트 · 같은 이름이 둘 |
-| XLSX · 요약 시트 | 늘 | 이름(첫 칸) | 요약 숫자 13줄, `validity_level`·`validity_reason_kinds`, 기준 이름·상태·구간 줄, `latency_sample`·`latency_basis` |
+| XLSX · 요약 시트 | 늘 | 이름(첫 칸) | 요약 숫자 13줄, `validity_level`·`validity_reason_kinds`, 기준 이름·상태·구간 줄, `latency_sample`·`latency_basis`·`connection_mode`·`connections_opened_whole_run` |
 | XLSX · 스텝 시트 | 늘 | `step_id`(전체 줄은 `*`) | CSV 스텝 표와 같다 |
 | XLSX · 실패 종류 시트 | CSV 실패 종류 묶음과 같은 때 | (`step_id`, `failure_kind`) | CSV 실패 종류 묶음과 같다(`count`는 숫자 칸, `not_recorded` 줄은 빈 칸). 머리글 5칸도 맞댄 칸으로 센다 |
 | XLSX · 준비 스텝 시트 | 리포트에 `setup`이 있을 때만 | `step_id` · 실패 종류 표는 `failure_kind` | 앞 세 줄, 스텝 줄 일곱 칸(`status_counts` 포함), 실패 종류 표 |

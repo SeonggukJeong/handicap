@@ -1496,4 +1496,46 @@ fn real_report_to_xlsx_matches_verify() {
     let mut r = jw.clone();
     r["steps"][0]["failure_kinds"]["timeout"] = serde_json::json!(2);
     only_bad(&r, &js, "run 전체 기준 XLSX · 실패 종류 시트");
+
+    // 연결 방식 두 줄: 요약 시트가 맞댄다. 새 연결 수를 모르면 빈 칸끼리 맞고, 응답 시간 기준과 서로
+    // 기대지 않는다.
+    for (opened, has_basis) in [
+        (Some(48120), true),
+        (None, true),
+        (Some(48120), false),
+        (None, false),
+    ] {
+        let (mut whole, mut steady) = xlsx_fixtures();
+        for r in [&mut whole, &mut steady] {
+            r.connections = Some(per_iteration(opened));
+            if !has_basis {
+                r.latency_basis = None;
+            }
+        }
+        let (jw, js) = (wire(&whole), wire(&steady));
+        let bytes = handicap_controller::export::report_to_xlsx(&whole, Some(&steady));
+        let book = read_xlsx(&bytes).unwrap();
+        let run = |report: &serde_json::Value| {
+            compare_xlsx(&book, report, Some(&js), Some(&frame), "whole", true, false).items
+        };
+        let items = run(&jw);
+        for i in &items {
+            assert_eq!(i.verdict, Verdict::Match, "{} {:?}", i.label, i.details);
+        }
+        let summary = "run 전체 기준 XLSX · 요약 시트";
+        let mut r = jw.clone();
+        r["connections"]["mode"] = serde_json::json!("reuse");
+        let items = run(&r);
+        assert_eq!(mismatched(&items), [summary]);
+        assert_eq!(item(&items, summary).measured, 1.0);
+        let mut r = jw.clone();
+        r["connections"]["opened"] = serde_json::json!(48121);
+        assert_eq!(mismatched(&run(&r)), [summary]);
+        // 파일에는 두 줄이 있고 리포트에는 블록이 없다.
+        let mut r = jw.clone();
+        r.as_object_mut().unwrap().remove("connections");
+        let items = run(&r);
+        assert_eq!(mismatched(&items), [summary]);
+        assert_eq!(item(&items, summary).measured, 2.0);
+    }
 }

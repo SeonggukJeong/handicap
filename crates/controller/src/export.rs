@@ -1435,9 +1435,19 @@ pub fn report_to_xlsx(report: &ReportJson, other: Option<&ReportJson>) -> Vec<u8
     }
     put_text(ws, next_row, 0, "latency_sample");
     put_text(ws, next_row, 1, sample_label(report.sample.default));
+    next_row += 1;
     if let Some(label) = latency_basis_label(report) {
-        put_text(ws, next_row + 1, 0, "latency_basis");
-        put_text(ws, next_row + 1, 1, label);
+        put_text(ws, next_row, 0, "latency_basis");
+        put_text(ws, next_row, 1, label);
+        next_row += 1;
+    }
+    if let Some(c) = &report.connections {
+        put_text(ws, next_row, 0, "connection_mode");
+        put_text(ws, next_row, 1, &c.mode);
+        put_text(ws, next_row + 1, 0, "connections_opened_whole_run");
+        if let Some(n) = c.opened {
+            ws.write_number(next_row + 1, 1, n as f64).expect("w");
+        }
     }
 
     // --- Steps sheet ---
@@ -1541,7 +1551,7 @@ pub fn report_to_xlsx(report: &ReportJson, other: Option<&ReportJson>) -> Vec<u8
     }
 
     if let Some(st) = &report.stair {
-        write_stairs_sheet(&mut wb, st);
+        write_stairs_sheet(&mut wb, st, report.connections.is_some());
     }
 
     if let Some(mix) = &report.request_mix {
@@ -2006,7 +2016,7 @@ pub fn report_to_stairs_csv(report: &ReportJson) -> Option<Vec<u8>> {
 }
 
 /// `Stairs` 시트: 머리말 줄들(CSV와 같은 `stair_headline_lines`) → 빈 행 → 머리글 → 표.
-fn write_stairs_sheet(wb: &mut Workbook, st: &crate::stair::StairReport) {
+fn write_stairs_sheet(wb: &mut Workbook, st: &crate::stair::StairReport, connections: bool) {
     let ws = wb.add_worksheet();
     ws.set_name("Stairs").expect("sheet name");
     let lines = stair_headline_lines(st);
@@ -2031,7 +2041,8 @@ fn write_stairs_sheet(wb: &mut Workbook, st: &crate::stair::StairReport) {
         "state",
         "reasons",
     ];
-    for (c, h) in cols.iter().enumerate() {
+    let extra = connections.then_some("connections_opened");
+    for (c, h) in cols.iter().copied().chain(extra).enumerate() {
         put_text(ws, header_row, c as u16, h);
     }
     for (i, s) in st.steps.iter().enumerate() {
@@ -2066,6 +2077,12 @@ fn write_stairs_sheet(wb: &mut Workbook, st: &crate::stair::StairReport) {
         }
         put_text(ws, r, 13, stair_state_name(s.state));
         put_text(ws, r, 14, &stair_reasons_text(st, i));
+        if connections
+            && measured
+            && let Some(n) = s.connections_opened
+        {
+            ws.write_number(r, 15, n as f64).expect("w");
+        }
     }
 }
 
@@ -6712,6 +6729,108 @@ steps:
         );
         assert_eq!(ws.get_value((r + 1, 1)), Some(&Data::String("body".into())));
         assert!(is_blank(ws.get_value((r + 2, 0))));
+    }
+
+    #[test]
+    fn connection_xlsx_summary_rows() {
+        use crate::latency_basis::LatencyBasis;
+        use calamine::{Data, Reader};
+        let summary = |r: &ReportJson| {
+            read_xlsx(report_to_xlsx(r, None))
+                .worksheet_range("Summary")
+                .unwrap()
+        };
+        let row_of = |ws: &calamine::Range<Data>, name: &str| {
+            (0..=ws.end().unwrap().0)
+                .find(|&r| ws.get_value((r, 0)) == Some(&Data::String(name.into())))
+        };
+        let plain = || report_with_steps(vec![]);
+        for (basis, opened, want) in [
+            (
+                Some(LatencyBasis::Body),
+                Some(312),
+                Some(Data::Float(312.0)),
+            ),
+            (None, Some(312), Some(Data::Float(312.0))),
+            (None, None, None),
+            (None, Some(0), Some(Data::Float(0.0))),
+        ] {
+            let mut r = with_connections(plain(), "reuse", opened);
+            if let Some(b) = basis {
+                r = with_basis(r, b);
+            }
+            let ws = summary(&r);
+            let before = if basis.is_some() {
+                "latency_basis"
+            } else {
+                "latency_sample"
+            };
+            let at = row_of(&ws, before).unwrap() + 1;
+            assert_eq!(
+                ws.get_value((at, 0)),
+                Some(&Data::String("connection_mode".into()))
+            );
+            assert_eq!(ws.get_value((at, 1)), Some(&Data::String("reuse".into())));
+            assert_eq!(
+                ws.get_value((at + 1, 0)),
+                Some(&Data::String("connections_opened_whole_run".into()))
+            );
+            match &want {
+                Some(v) => assert_eq!(ws.get_value((at + 1, 1)), Some(v)),
+                None => assert!(is_blank(ws.get_value((at + 1, 1)))),
+            }
+            assert!(is_blank(ws.get_value((at + 2, 0))));
+        }
+
+        for r in [plain(), with_basis(plain(), LatencyBasis::Body)] {
+            let ws = summary(&r);
+            assert_eq!(row_of(&ws, "connection_mode"), None);
+            assert_eq!(row_of(&ws, "connections_opened_whole_run"), None);
+        }
+    }
+
+    #[test]
+    fn connection_xlsx_stairs_column() {
+        use calamine::{Data, Reader};
+        let plain = || {
+            let mut st = saturated_sample();
+            st.steps[0].connections_opened = Some(42);
+            st.steps[1].connections_opened = None;
+            st.steps[2].connections_opened = Some(9);
+            let mut r = report_with_steps(vec![step("a", 1, 1)]);
+            r.stair = Some(st);
+            r
+        };
+        let stairs = |r: &ReportJson| {
+            read_xlsx(report_to_xlsx(r, None))
+                .worksheet_range("Stairs")
+                .unwrap()
+        };
+        let reasons = |ws: &calamine::Range<Data>| {
+            assert_eq!(ws.get_value((2, 14)), Some(&Data::String("reasons".into())));
+            assert_eq!(
+                ws.get_value((4, 14)),
+                Some(&Data::String(
+                    "달성 93.0% · dropped 12 · 오류 2.0% · p99 3.4×".into()
+                ))
+            );
+        };
+
+        let ws = stairs(&with_connections(plain(), "reuse", Some(312)));
+        reasons(&ws);
+        assert_eq!(
+            ws.get_value((2, 15)),
+            Some(&Data::String("connections_opened".into()))
+        );
+        assert_eq!(ws.get_value((3, 15)), Some(&Data::Float(42.0)));
+        assert!(is_blank(ws.get_value((4, 15))), "값 없음");
+        assert!(is_blank(ws.get_value((5, 15))), "측정 안 된 계단");
+
+        let ws = stairs(&plain());
+        reasons(&ws);
+        for r in 2..=5 {
+            assert!(is_blank(ws.get_value((r, 15))), "row {r}");
+        }
     }
 
     fn lb_trio() -> Vec<ReportJson> {

@@ -695,6 +695,14 @@ fn summary_lines(report: &Value, summary: &Value) -> Vec<NvLine> {
     if let Some(l) = non_null(report, "latency_basis") {
         lines.push(nv("latency_basis", str_text(l.get("selected"))));
     }
+    if let Some(c) = non_null(report, "connections") {
+        lines.push(nv("connection_mode", str_text(c.get("mode"))));
+        let opened = match c.get("opened") {
+            Some(Value::Null) => blank(),
+            v => int_text(v),
+        };
+        lines.push(nv("connections_opened_whole_run", opened));
+    }
     lines
 }
 
