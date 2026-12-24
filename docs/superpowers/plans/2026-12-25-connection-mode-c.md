@@ -16,7 +16,7 @@ REVIEW-GATE: APPROVED
 
 ## Global Constraints
 
-- 화면·인쇄의 글은 아래 「카피 표」가 정본이다. 모두 `ui/src/i18n/ko.ts`에 두고 컴포넌트에 한글을 적지 않는다(ADR-0035). 실행 창의 설명 둘(`ko.connectionMode.reuse.desc`·`perIteration.desc`)은 새로 적지 않고 그대로 쓴다.
+- 화면·인쇄의 글은 아래 「카피 표」가 정본이다. 모두 `ui/src/i18n/ko.ts`에 두고 컴포넌트에 한글을 적지 않는다(ADR-0035). 방식 줄의 설명은 「반복마다 새 연결」이면 실행 창의 `ko.connectionMode.perIteration.desc`를 그대로 쓰고, 「연결 이어 쓰기」이면 새 키 `reportReuseDesc`다. 실행 창의 `reuse.desc`는 바꾸지 않고 리포트에서 쓰지 않는다.
 - 옛 run만 든 내보내기 파일은 그대로다(CSV는 바이트, XLSX는 시트·칸 값). `crates/controller/tests/old_run_bytes_test.rs`가 `UPDATE_OLD_RUN_FIXTURES` 없이 통과해야 한다.
 - 내보내기는 저장된 값(`report.connections`)만 적는다. 없는 run을 「이어 쓰기」로 채우지 않는다. 화면의 비교 안내만 실효 방식을 쓴다.
 - `connections`가 있고 `latency_basis`가 없는 run이 있다. 두 블록·줄·칸은 서로 기대지 않는다.
@@ -39,6 +39,7 @@ N은 수 자리이고 쉼표를 넣는다. 화면의 방식 줄·카드는 `toLo
 | 새 연결 수 | 새 연결 N개 · 모르면 「새 연결 —」 |
 | 실패·중단된 run의 수 뒤(화면) | (받은 보고까지) — 「전체 구간」 표지보다 앞 |
 | 인쇄의 수 뒤 | 실패·중단: 「 (받은 보고까지)」 · 유지 구간 기준: 「 (전체 구간)」 · 둘 다: 「 (받은 보고까지, 전체 구간)」 |
+| 「연결 이어 쓰기」 설명(리포트) | 연결을 다시 쓰도록 실행했습니다. 서버가 연결을 끊으면 새로 맺고, 그 시간은 응답 시간에 들어갑니다. |
 | 옛 run 설명 | 연결 방식을 기록하기 전 버전에서 돌린 run입니다. |
 | 계단 표 머리글 | 새 연결 |
 | 카드 머리글, 새 연결 run | run 동안 연결 N개를 새로 맺었습니다. 반복마다 새로 연결하도록 고른 run이라 재사용률은 낮게 나오는 것이 정상입니다. |
@@ -227,6 +228,7 @@ opened: (n: number) => string;   // 「새 연결 N개」
 openedUnknown: string;           // 「새 연결 —」
 partial: string;                 // 「(받은 보고까지)」
 noRecord: string;                // 옛 run 설명
+reportReuseDesc: string;         // 「연결 이어 쓰기」 설명(리포트)
 // ko.report.stair.cols: window와 state 사이에 connections: "새 연결"
 
 // ui/src/api/connectionMode.ts
@@ -242,7 +244,7 @@ export function ConnectionModeBar(props: {
 ```
 
 - [ ] **Step 1: 실패하는 테스트**
-  - 방식 줄: `{mode:"reuse", opened:312}` → 「연결 방식」·「연결 이어 쓰기」(`bg-slate-100`)·「새 연결 312개」·`reuse.desc` 글. `{mode:"per_iteration", opened:1234567}` → 배지 `bg-accent-50 text-accent-800`, 「새 연결 1,234,567개」. `opened:0` → 「새 연결 0개」. `opened:null` → 「새 연결 —」이고 status가 `failed`이고 `wholeRunBadge`여도 「(받은 보고까지)」·「전체 구간」이 없다. `failed`·`aborted` + 수 → 「(받은 보고까지)」, `completed`는 없다. `connections` 없음(프로필은 VU run) → 「기록 없음」·옛 run 설명, `/새 연결/`과 「전체 구간」이 없다. `wholeRunBadge` + 수 → 「전체 구간」이 수와 「(받은 보고까지)」 뒤에 온다. `windows: []` → 빈 렌더.
+  - 방식 줄: `{mode:"reuse", opened:312}` → 「연결 방식」·「연결 이어 쓰기」(`bg-slate-100`)·「새 연결 312개」·「연결을 다시 쓰도록 실행했습니다. 서버가 연결을 끊으면 새로 맺고, 그 시간은 응답 시간에 들어갑니다.」, 실행 창의 `reuse.desc` 글은 없다. `{mode:"per_iteration", opened:1234567}` → 배지 `bg-accent-50 text-accent-800`, 「새 연결 1,234,567개」, `perIteration.desc`의 글(리터럴로). `opened:0` → 「새 연결 0개」. `opened:null` → 「새 연결 —」이고 status가 `failed`이고 `wholeRunBadge`여도 「(받은 보고까지)」·「전체 구간」이 없다. `failed`·`aborted` + 수 → 「(받은 보고까지)」, `completed`는 없다. `connections` 없음(프로필은 VU run) → 「기록 없음」·옛 run 설명, `/새 연결/`과 「전체 구간」이 없다. `wholeRunBadge` + 수 → 「전체 구간」이 수와 「(받은 보고까지)」 뒤에 온다. `windows: []` → 빈 렌더.
   - `ReportView`: 방식 줄이 「응답 시간 기준」 줄 바로 다음 형제다(`compareDocumentPosition`이 아니라 `nextElementSibling`).
   - 계단 표: 머리글 순서에서 「새 연결」이 「측정 구간」과 「판정」 사이, `42` → 「42」, `1234567` → 「1,234,567」, `0` → 「0」, 키 없음 → 「—」, 숫자를 보이지 않는 상태의 계단은 값이 있어도 「—」.
   - 카드: `mode="per_iteration" opened={48120}` → 카피 표의 머리글 전체, 막대가 `bg-slate-400`이고 `bg-green-500`이 아님, 재사용률 도움말을 누르면 새 글이고 「90% 미만」 글이 없음, 「새로 연 연결」 칸 「48,120」. `partial` → 「받은 보고까지 연결 48,120개를 …」 글 전체. `opened={null}` → 수 없는 머리글이고 「새로 연 연결」 칸은 지금처럼 연결 표본 수다. `mode="reuse"`와 `mode` 없음 → 지금 머리글·`bg-green-500`·지금 도움말.
