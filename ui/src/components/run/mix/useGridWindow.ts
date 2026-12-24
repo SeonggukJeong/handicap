@@ -53,11 +53,12 @@ export function useNameColumn(box: RefObject<HTMLElement>): NameColumn {
   return column;
 }
 
-/** `box` = 스크롤 상자. 줄은 `tr[data-pos]`를 화면 차례로 읽는다. */
+/** `box` = 스크롤 상자. 줄은 `tr[data-pos]`를 화면 차례로 읽는다. 열은 모두 `colWidth`px. */
 export function useGridWindow(
   box: RefObject<HTMLElement>,
   rowCount: number,
   colCount: number,
+  colWidth = POINT_WIDTH,
 ): { window: GridWindow; onScroll: () => void } {
   const large = rowCount * colCount > DRAW_ALL_CELLS;
   const [seen, setSeen] = useState(FIRST_DRAW);
@@ -68,8 +69,8 @@ export function useGridWindow(
     if (!large || !el || !head || el.clientHeight === 0) return;
     const nameWidth = head.querySelector("th")?.offsetWidth ?? 0;
     const cols = {
-      from: Math.floor(el.scrollLeft / POINT_WIDTH) - SPARE_COLS,
-      to: Math.ceil((el.scrollLeft + el.clientWidth - nameWidth) / POINT_WIDTH) + SPARE_COLS,
+      from: Math.floor(el.scrollLeft / colWidth) - SPARE_COLS,
+      to: Math.ceil((el.scrollLeft + el.clientWidth - nameWidth) / colWidth) + SPARE_COLS,
     };
     const top = el.scrollTop + head.offsetHeight;
     const bottom = el.scrollTop + el.clientHeight;
@@ -83,7 +84,7 @@ export function useGridWindow(
     setSeen((old) =>
       old !== null && same(old.rows, rows) && same(old.cols, cols) ? old : { rows, cols },
     );
-  }, [box, large]);
+  }, [box, large, colWidth]);
 
   useLayoutEffect(() => {
     read();

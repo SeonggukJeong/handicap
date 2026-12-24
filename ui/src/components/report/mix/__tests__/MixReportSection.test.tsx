@@ -115,6 +115,10 @@ describe("요청별·구간별 결과", () => {
     ).toHaveTextContent(
       "요청이 가장 몰린 구간은 「오픈 → 마감」입니다. 이 구간에서 목표 230번 가운데 220번을 보냈고 오류는 6번(2.7%)입니다. 응답이 가장 느린 요청은 「구매하기」이고 p95는 210 ms입니다.",
     );
+    // 숫자와 단위는 다른 줄로 갈라지지 않는다.
+    expect(screen.getByRole("region", { name: "요청별 목표와 실제" }).textContent).toContain(
+      "p95는 210\u00a0ms입니다.",
+    );
     expect(heads().map((h) => h.textContent)).toEqual([
       "요청",
       "전체20초",
@@ -285,6 +289,47 @@ describe("요청별·구간별 결과", () => {
     expect(screen.queryByText(/목표가 없는 요청/)).toBeNull();
   });
 
+  it("uncounted requests with the same name carry their address", () => {
+    const id = (n: number) => `01HX000000000000000000000${n}`;
+    const http = (n: number, name: string) =>
+      `      - { id: "${id(n)}", name: ${name}, type: http, request: { method: GET, url: "http://x/${n}" }, assert: [] }`;
+    const parsed = parseScenarioDoc(
+      [
+        "version: 1",
+        "name: x",
+        "cookie_jar: auto",
+        "variables: {}",
+        "steps:",
+        `  - id: "${id(1)}"`,
+        "    name: 갈림",
+        "    type: if",
+        '    cond: { left: "1", op: eq, right: "1" }',
+        "    then:",
+        http(2, "조회"),
+        http(3, "조회"),
+        http(4, "확인"),
+        "",
+      ].join("\n"),
+    );
+    if (!("model" in parsed)) throw new Error("시나리오를 읽지 못했다");
+    const meta = new Map(
+      [2, 3, 4].map((n) => [
+        id(n),
+        { id: id(n), name: "", method: "GET", url: `http://shop/${n}` },
+      ]),
+    );
+    render(
+      <MixReportSection
+        report={reportOf(mixReportFixture())}
+        stepMeta={meta}
+        scenario={parsed.model}
+      />,
+    );
+    expect(screen.getByText(/목표가 없는 요청/)).toHaveTextContent(
+      "목표가 없는 요청: 조회 (GET http://shop/2), 조회 (GET http://shop/3), 확인. 실제",
+    );
+  });
+
   it("the p95 note follows the sample", () => {
     const sample = (selected: "passed" | "failed") => ({
       sample: { selected, default: "passed", split: true } as Report["sample"],
@@ -313,8 +358,8 @@ describe("요청별·구간별 결과", () => {
   describe("큰 표", () => {
     afterEach(() => vi.restoreAllMocks());
 
-    it("draws only the cells in view, and the name and whole-run cell of every row", async () => {
-      // jsdom에는 배치가 없다 — 첫 열 230, 머리 80, 줄마다 90px로 둔다.
+    /** jsdom에는 배치가 없다 — 첫 열 230, 머리 80, 줄마다 90px로 둔다. */
+    function layout() {
       vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1100);
       vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(640);
       vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(230);
@@ -328,6 +373,42 @@ describe("요청별·구간별 결과", () => {
       ) {
         return this.dataset.pos === undefined ? 0 : 80 + Number(this.dataset.pos) * 90;
       });
+    }
+
+    it("keeps a focused name clear of the sticky head", () => {
+      layout();
+      show(mixReportFixture());
+      expect(resultTable().parentElement!.style.scrollPaddingTop).toBe("80px");
+    });
+
+    it("widens every segment column so that the largest numbers stay on one line", async () => {
+      layout();
+      const f = wide(40, 30);
+      const day = { target: 864_000_000, planned: 864_000_000, sent: 0, errors: 0 };
+      Object.assign(f.request_mix.segments[25].rows[0], day);
+      const { user } = show(f);
+      await user.click(screen.getByRole("button", { name: "모든 구간 보기 (30개)" }));
+      const head = (name: string) => within(resultTable()).queryByText(name)?.closest("th") ?? null;
+      const width = parseFloat(head("점1 → 점2")!.style.width);
+      expect(width).toBeGreaterThan(200);
+
+      const box = resultTable().parentElement!;
+      box.scrollLeft = 25 * width;
+      fireEvent.scroll(box);
+      expect(head("점25 → 점26")!.style.width).toBe(`${width}px`);
+      expect(head("점1 → 점2")).toBeNull();
+      const row = rowOf(/^요청0/);
+      const big = [...row.children].find((c) => /864,000,000/.test(c.textContent!)) as HTMLElement;
+      expect(lines(big)[1]).toBe("목표 864,000,000 · −864,000,000");
+      expect(big).toHaveClass("whitespace-nowrap");
+      expect(big.style.maxWidth).toBe(`${width}px`);
+      const gap = [...row.children].find((c) => (c as HTMLTableCellElement).colSpan > 1);
+      const { colSpan, style } = gap as HTMLTableCellElement;
+      expect(style.minWidth).toBe(`${colSpan * width}px`);
+    });
+
+    it("draws only the cells in view, and the name and whole-run cell of every row", async () => {
+      layout();
       const ROWS = 40;
       const COLS = 30;
       const { user } = show(wide(ROWS, COLS));
@@ -396,6 +477,20 @@ describe("목표와 다른 까닭", () => {
     expect(screen.queryByRole("button", { name: /목표와 다른 까닭/ })).toBeNull();
   });
 
+  it("folding and unfolding keep the focus on the same button", async () => {
+    const { user } = show(mixReportFixture());
+    const button = screen.getByRole("button", { name: "목표와 다른 까닭" });
+    button.focus();
+    await user.keyboard("{Enter}");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button).toHaveAccessibleName("목표와 다른 까닭 · 가장 큰 차이는 구매하기 −10번");
+    expect(button).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(button).toHaveFocus();
+    expect(reasonRows()).toHaveLength(1);
+  });
+
   it("many_reasons_show_five", async () => {
     const f = wide(7, 2);
     [-2, -30, -4, -50, -6, -7, -80].forEach((d, k) => {
@@ -405,9 +500,13 @@ describe("목표와 다른 까닭", () => {
     const { user } = show(f);
     const names = () => reasonRows().map((r) => r[0]);
     expect(names()).toEqual(["요청6", "요청3", "요청1", "요청5", "요청4"]);
-    await user.click(screen.getByRole("button", { name: "모두 보기 (7개)" }));
+    const more = screen.getByRole("button", { name: "모두 보기 (7개)" });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await user.click(more);
     expect(names()).toEqual(["요청0", "요청1", "요청2", "요청3", "요청4", "요청5", "요청6"]);
-    await user.click(screen.getByRole("button", { name: "차이가 큰 5개만 보기" }));
+    const fewer = screen.getByRole("button", { name: "차이가 큰 5개만 보기" });
+    expect(fewer).toHaveAttribute("aria-expanded", "true");
+    await user.click(fewer);
     expect(names()).toHaveLength(5);
   });
 });

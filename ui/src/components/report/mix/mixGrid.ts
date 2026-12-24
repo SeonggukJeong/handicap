@@ -11,7 +11,7 @@ export const HINT = "mt-2 text-xs leading-[1.45] text-slate-500";
 export const FRAME = "[container-type:inline-size]";
 const NAME_WIDTH = "[--name:230px] [@container_(max-width:760px)]:[--name:150px]";
 /** 상자의 안쪽 여백까지 쓰는 스크롤 상자. */
-export const SCROLL = `-mx-3.5 max-h-[640px] scroll-pt-[84px] overflow-auto px-3.5 ${NAME_WIDTH}`;
+export const SCROLL = `-mx-3.5 max-h-[640px] overflow-auto px-3.5 ${NAME_WIDTH}`;
 /** 스크롤하지 않는 작은 표. */
 export const PLAIN = NAME_WIDTH;
 

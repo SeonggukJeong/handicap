@@ -1,5 +1,5 @@
 // 리포트의 「요청별 목표와 실제」 절. 흐름만 나눈 run에는 흐름별 시작 횟수 한 줄만 보인다.
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import type { Report, ReportFlowStart, ReportRequestMix } from "../../../api/schemas";
 import { ko } from "../../../i18n/ko";
 import {
@@ -40,15 +40,25 @@ function firstRow({ requests }: MixReportModel): number | null {
   return first;
 }
 
-/** 조건에 따라 나가는 횟수가 달라 어느 줄에도 없는 요청의 이름. */
-function uncountedNames(mix: ReportRequestMix | undefined, scenario: Scenario | null): string[] {
+/** 조건에 따라 나가는 횟수가 달라 어느 줄에도 없는 요청의 이름. 이름이 같으면 주소를 덧붙인다. */
+function uncountedNames(
+  mix: ReportRequestMix | undefined,
+  scenario: Scenario | null,
+  addressOf: (stepId: string) => string | null,
+): string[] {
   if (mix === undefined || scenario === null) return [];
   const listed = new Set(
     mix.rows.flatMap(({ row }) => ("steps" in row ? row.steps.map((s) => s.id) : [])),
   );
-  return mixTable(scenario)
-    .steps.filter((s) => (s.uncounted === "if" || s.uncounted === "while") && !listed.has(s.id))
-    .map((s) => s.name);
+  const steps = mixTable(scenario).steps.filter(
+    (s) => (s.uncounted === "if" || s.uncounted === "while") && !listed.has(s.id),
+  );
+  const uses = new Map<string, number>();
+  for (const s of steps) uses.set(s.name, (uses.get(s.name) ?? 0) + 1);
+  return steps.map((s) => {
+    const address = (uses.get(s.name) ?? 0) > 1 ? addressOf(s.id) : null;
+    return address === null ? s.name : T.sameNameLabel(s.name, address);
+  });
 }
 
 export function MixReportSection({
@@ -60,17 +70,17 @@ export function MixReportSection({
   stepMeta: Map<string, { id: string; name: string; method: string; url: string }>;
   scenario: Scenario | null; // 목표 없는 요청의 이름을 찾는 데만. 읽지 못하면 null
 }) {
-  const model = useMemo(
-    () =>
-      mixReportModel(report, (id) => {
-        const step = stepMeta.get(id);
-        return step === undefined ? null : `${step.method} ${step.url}`;
-      }),
-    [report, stepMeta],
+  const addressOf = useCallback(
+    (id: string) => {
+      const step = stepMeta.get(id);
+      return step === undefined ? null : `${step.method} ${step.url}`;
+    },
+    [stepMeta],
   );
+  const model = useMemo(() => mixReportModel(report, addressOf), [report, addressOf]);
   const uncounted = useMemo(
-    () => uncountedNames(report.request_mix, scenario),
-    [report.request_mix, scenario],
+    () => uncountedNames(report.request_mix, scenario, addressOf),
+    [report.request_mix, scenario, addressOf],
   );
   const starts = report.flow_starts ?? [];
   if (model !== null) {

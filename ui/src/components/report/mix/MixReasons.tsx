@@ -44,43 +44,48 @@ export function MixReasons({ model }: { model: MixReportModel }) {
   }
 
   const sorted = byDistance(reasons);
-  if (!open) {
-    const worst = sorted[0].row;
-    const diff = difference(worst);
-    return (
-      <div className={BOX}>
-        <button
-          type="button"
-          aria-expanded={false}
-          onClick={() => setOpen(true)}
-          className="text-left text-slate-600"
-        >
-          <span aria-hidden="true">▸ </span>
-          {T.reasonsTitle}
-          {diff !== 0 && T.reasonsWorst(worst.label, signedText(diff))}
-        </button>
-      </div>
-    );
-  }
-
+  const worst = sorted[0].row;
+  const diff = difference(worst);
   const many = reasons.length > FOLD_OVER;
   const shown = many && !all ? sorted.slice(0, FOLDED) : reasons;
-  const head = `${HEAD} sticky top-0 z-[2] whitespace-pre bg-white`;
   return (
     <div className={BOX}>
-      <div className={BOX_HEAD}>
-        <h4 className={TITLE}>
-          <button type="button" aria-expanded={true} onClick={() => setOpen(false)}>
-            <span aria-hidden="true">▾ </span>
+      <div className={open ? BOX_HEAD : undefined}>
+        <h4 className={open ? TITLE : undefined}>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen(!open)}
+            className={open ? undefined : "text-left text-slate-600"}
+          >
+            <span aria-hidden="true">{open ? "▾" : "▸"} </span>
             {T.reasonsTitle}
+            {!open && diff !== 0 && T.reasonsWorst(worst.label, signedText(diff))}
           </button>
         </h4>
-        {many && (
-          <button type="button" onClick={() => setAll(!all)} className={BUTTON}>
+        {open && many && (
+          <button type="button" aria-expanded={all} onClick={() => setAll(!all)} className={BUTTON}>
             {all ? T.reasonsShowFewer(FOLDED) : T.reasonsShowAll(reasons.length)}
           </button>
         )}
       </div>
+      {open && <ReasonTable model={model} reasons={reasons} shown={shown} />}
+    </div>
+  );
+}
+
+function ReasonTable({
+  model,
+  reasons,
+  shown,
+}: {
+  model: MixReportModel;
+  reasons: MixReason[];
+  shown: MixReason[];
+}) {
+  const head = `${HEAD} sticky top-0 z-[2] whitespace-pre bg-white`;
+  return (
+    <>
       <div className={FRAME}>
         <div tabIndex={0} role="group" aria-label={T.reasonsTitle} className={SCROLL}>
           <table aria-label={T.reasonsTitle} className={TABLE}>
@@ -133,6 +138,6 @@ export function MixReasons({ model }: { model: MixReportModel }) {
           </li>
         ))}
       </ul>
-    </div>
+    </>
   );
 }

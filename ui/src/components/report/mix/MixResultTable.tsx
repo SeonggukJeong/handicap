@@ -1,5 +1,5 @@
 // 요청마다 구간마다의 목표와 실제 — 줄 = 요청, 열 = 전체와 구간.
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { formatDurationKo } from "../../../i18n/duration";
 import { ko } from "../../../i18n/ko";
 import {
@@ -12,9 +12,9 @@ import {
   type MixRowView,
 } from "../../../report/mixReport";
 import { countText } from "../../run/mix/mixView";
-import { drawn, POINT_WIDTH, useGridWindow, withGaps } from "../../run/mix/useGridWindow";
+import { drawn, useGridWindow, withGaps } from "../../run/mix/useGridWindow";
 import { BOX, BOX_HEAD, BUTTON, CELL, FRAME, HEAD, HINT, NAME, SCROLL, TABLE } from "./mixGrid";
-import { latencyText, signedText } from "./mixText";
+import { CELL_PADDING, columnWidth, latencyText, signedText } from "./mixText";
 
 const T = ko.mixReport;
 
@@ -24,8 +24,6 @@ const SEGMENTS_AT_ONCE = 5;
 const LINE = "border-slate-100";
 const SMALL = "block text-xs leading-[1.45]";
 const BADGE = "mb-0.5 inline-block rounded px-[5px] text-[11px] font-semibold leading-[1.45]";
-/** 보이는 칸만 그릴 때의 열. 열 자리를 폭으로 셈한다(`POINT_WIDTH`). */
-const FIXED = "w-[140px] min-w-[140px] max-w-[140px]";
 
 type Cell = Omit<MixNumbers, "planned" | "p95Us"> & {
   p95Us?: number | null; // undefined = p95 줄이 없다
@@ -40,13 +38,8 @@ function CellLines({ cell }: { cell: Cell }) {
       <small
         className={`${SMALL} ${isFar(diff, target) ? "font-semibold text-amber-800" : "text-slate-600"}`}
       >
-        <span className="whitespace-nowrap">{T.cellTarget(countText(target))}</span>
-        {diff !== 0 && (
-          <>
-            {" "}
-            <span className="whitespace-nowrap">{T.cellDifference(signedText(diff))}</span>
-          </>
-        )}
+        {T.cellTarget(countText(target))}
+        {diff !== 0 && ` ${T.cellDifference(signedText(diff))}`}
       </small>
       {errors !== null && (
         <small
@@ -124,6 +117,22 @@ function RowName({
   );
 }
 
+/** 초점을 받은 이름 단추가 붙박이 머리 밑에 가리지 않게, 머리 높이만큼 비워 두고 굴린다. */
+function useHeadClearance(box: RefObject<HTMLElement>) {
+  useLayoutEffect(() => {
+    const el = box.current;
+    const head = el?.querySelector("thead");
+    if (!el || !head) return;
+    const read = () => {
+      el.style.scrollPaddingTop = `${head.offsetHeight}px`;
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(head);
+    return () => observer.disconnect();
+  }, [box]);
+}
+
 export function MixResultTable({
   model,
   selected,
@@ -154,11 +163,14 @@ export function MixResultTable({
 
   // 0번 열은 「전체」, 그 뒤가 구간. 「전체」 칸은 화면 밖이어도 그려 줄 높이를 지킨다.
   const columnCount = shown.length + 1;
-  const grid = useGridWindow(box, rows.length, columnCount);
+  const columnPx = useMemo(() => columnWidth(model), [model]);
+  const grid = useGridWindow(box, rows.length, columnCount, columnPx);
+  useHeadClearance(box);
   const windowed = grid.window !== null;
   const columns = withGaps(drawn(grid.window?.cols ?? null, columnCount, [0]), columnCount);
   const drawnRows = new Set(drawn(grid.window?.rows ?? null, rows.length, []));
-  const width = windowed ? FIXED : "whitespace-nowrap";
+  // 보이는 칸만 그릴 때는 모든 열이 같은 폭이다 — 열 자리를 폭으로 셈한다.
+  const width = windowed ? { width: columnPx, minWidth: columnPx, maxWidth: columnPx } : undefined;
 
   const across = (line: string, cell: (column: number) => ReactNode, look: string) =>
     columns.map((c) =>
@@ -168,7 +180,7 @@ export function MixResultTable({
         <td
           key={`${line}-${c.from}`}
           colSpan={c.gap}
-          style={{ minWidth: c.gap * POINT_WIDTH }}
+          style={{ minWidth: c.gap * columnPx }}
           className={look}
         />
       ),
@@ -179,7 +191,11 @@ export function MixResultTable({
   const line = (row: MixRowView, pos: number) => {
     const on = row.index === selected;
     const cell = (column: number) => (
-      <td key={column} className={`${CELL} ${LINE} ${width} ${tint(column)}`}>
+      <td
+        key={column}
+        style={width}
+        className={`${CELL} ${LINE} whitespace-nowrap ${tint(column)}`}
+      >
         <CellLines cell={rowCell(row, column === 0 ? row : shown[column - 1].cells[row.index])} />
       </td>
     );
@@ -245,10 +261,10 @@ export function MixResultTable({
                 {across(
                   "head",
                   (column) => {
-                    const look = `${HEAD} sticky top-0 z-[2] ${width} ${tint(column)}`;
+                    const look = `${HEAD} sticky top-0 z-[2] ${windowed ? "" : "whitespace-nowrap"} ${tint(column)}`;
                     if (column === 0) {
                       return (
-                        <th key={column} scope="col" className={look}>
+                        <th key={column} scope="col" style={width} className={look}>
                           {T.headWhole}
                           <small className={`${SMALL} font-normal text-slate-600`}>
                             {formatDurationKo(model.total)}
@@ -258,7 +274,7 @@ export function MixResultTable({
                     }
                     const g = shown[column - 1];
                     return (
-                      <th key={column} scope="col" className={look}>
+                      <th key={column} scope="col" style={width} className={look}>
                         {g.index === busiest && (
                           <span className={`${BADGE} bg-accent-100 text-accent-800`}>
                             {model.reached ? T.busiestBadge : T.busiestBadgeAhead}
@@ -271,7 +287,8 @@ export function MixResultTable({
                         )}
                         <span
                           title={g.name}
-                          className={`${windowed ? "max-w-[120px]" : "max-w-[240px]"} ml-auto line-clamp-4 w-max whitespace-normal`}
+                          style={windowed ? { maxWidth: columnPx - CELL_PADDING } : undefined}
+                          className="ml-auto line-clamp-4 w-max max-w-[240px] whitespace-normal"
                         >
                           {g.name}
                         </span>
@@ -300,7 +317,8 @@ export function MixResultTable({
                     (column) => (
                       <td
                         key={column}
-                        className={`${CELL} border-transparent ${width} ${tint(column)}`}
+                        style={width}
+                        className={`${CELL} whitespace-nowrap border-transparent ${tint(column)}`}
                       >
                         <CellLines cell={sumCell(column)} />
                       </td>
