@@ -17,7 +17,7 @@ import { MIX_OTHER_COLOR } from "../../run/mix/mixPlan";
 import { rateText } from "../../run/mix/mixView";
 import { Select } from "../../ui/Select";
 import { SampleTag } from "../SampleTag";
-import { binsOf, plotColumns } from "./mixChartLayout";
+import { binsOf, centerOf, frameOf, plotColumns } from "./mixChartLayout";
 import { BOX, BOX_HEAD, HINT } from "./mixGrid";
 import { MixRequestChart } from "./MixRequestChart";
 import { MixSmallCharts } from "./MixSmallCharts";
@@ -35,6 +35,8 @@ const MAX_WIDTH = 1080;
 const HEIGHTS: [number, number, number] = [190, 96, 62];
 /** 옅게 겹쳐 그리는 다른 요청의 수. */
 const FAINT = 12;
+/** 막대 손잡이의 지름(px). */
+const THUMB = 16;
 
 /** 상자의 폭(px). 잴 수 없으면 가장 넓게. */
 function useWidth(box: RefObject<HTMLElement>): number {
@@ -119,6 +121,10 @@ export function MixPicture({
   const { requests } = model;
   const bins = binsOf(mix, model, selected, plotColumns(width, false));
   const cursor = binAt(bins, time);
+  // 막대의 손잡이가 그림의 세로선 아래에 서도록, 첫 칸과 마지막 칸의 가운데 사이를 움직이게 한다.
+  const frame = frameOf(width, HEIGHTS, false, bins);
+  const firstX = centerOf(bins.bins[0], model, frame);
+  const lastX = centerOf(bins.bins[bins.bins.length - 1], model, frame);
   const moveTo = useCallback((bin: number) => setTime(bins.bins[bin].from), [bins]);
   const context = useMemo(
     () =>
@@ -212,7 +218,11 @@ export function MixPicture({
               onChange={(e) => moveTo(Number(e.target.value))}
               aria-label={T.timeLabel}
               aria-valuetext={now.join(", ")}
-              className="ml-[44px] mt-0.5 block w-[calc(100%-46px)] accent-accent-600"
+              className="mt-0.5 block accent-accent-600"
+              style={{
+                marginLeft: `calc(${(firstX / width) * 100}% - ${THUMB / 2}px)`,
+                width: `calc(${((lastX - firstX) / width) * 100}% + ${THUMB}px)`,
+              }}
             />
           </>
         )}
@@ -282,6 +292,7 @@ const Chips = memo(function Chips({
 }) {
   const chips = requests.filter((r) => colorOf(r.index) !== MIX_OTHER_COLOR);
   const rest = requests.filter((r) => colorOf(r.index) === MIX_OTHER_COLOR);
+  const chosen = rest.find((r) => r.index === selected);
   return (
     <div data-chips="" className="flex flex-wrap gap-1.5">
       {chips.map((r) => {
@@ -313,7 +324,8 @@ const Chips = memo(function Chips({
         <div className="max-w-[260px]">
           <Select
             aria-label={T.otherRequests}
-            value={rest.some((r) => r.index === selected) ? selected : ""}
+            title={chosen?.label}
+            value={chosen?.index ?? ""}
             onChange={(e) => {
               if (e.target.value !== "") onSelect(Number(e.target.value));
             }}

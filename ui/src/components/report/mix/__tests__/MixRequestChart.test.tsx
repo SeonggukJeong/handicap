@@ -235,6 +235,16 @@ describe("MixRequestChart", () => {
     expect(edges.map((l) => l.hasAttribute("stroke-dasharray"))).toEqual([false, false]);
   });
 
+  it("of two points with the same name only the busiest is bold", () => {
+    const f = mixReportFixture();
+    f.request_mix.points[0].name = "마감";
+    draw(f);
+    expect(screen.getAllByText("마감").map((t) => t.getAttribute("font-weight"))).toEqual([
+      null,
+      "600",
+    ]);
+  });
+
   it("small charts have lines but no names", () => {
     draw(mixReportFixture(), { small: true, width: 470, heights: [84, 50, 30] });
     expect(screen.queryByText("마감")).toBeNull();

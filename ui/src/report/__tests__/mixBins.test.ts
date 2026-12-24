@@ -235,7 +235,7 @@ describe("mixMarks", () => {
     expect(marks(1, 1000)).toEqual([
       { t: 0, kind: "point", label: "평상시" },
       { t: 10, kind: "point", label: "오픈" },
-      { t: 20, kind: "peak", label: "마감" },
+      { t: 20, kind: "peak", label: "마감", strong: true },
     ]);
     expect(marks(1, 60).map((x) => x.label)).toEqual([null, null, "마감"]);
 

@@ -8,14 +8,14 @@ import {
   stoppedAt,
   type MixFixture,
 } from "../../../../report/__tests__/mixFixture";
-import { mixBins } from "../../../../report/mixBins";
+import { mixBins, mixMarks } from "../../../../report/mixBins";
 import { mixReportModel } from "../../../../report/mixReport";
 import { MIX_COLORS, MIX_OTHER_COLOR } from "../../../run/mix/mixPlan";
 import { MixPicture } from "../MixPicture";
 
 vi.mock("../../../../report/mixBins", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../../../report/mixBins")>();
-  return { ...real, mixBins: vi.fn(real.mixBins) };
+  return { ...real, mixBins: vi.fn(real.mixBins), mixMarks: vi.fn(real.mixMarks) };
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -166,12 +166,15 @@ describe("MixPicture", () => {
     await user.selectOptions(rest, "요청9");
     expect(screen.getByRole("img")).toHaveAccessibleName("요청9 목표와 실제");
     expect(rest).toHaveDisplayValue("요청9");
+    // 칸 폭보다 긴 이름도 볼 수 있게.
+    expect(rest).toHaveAttribute("title", "요청9");
     expect(chips().queryByRole("button", { pressed: true })).toBeNull();
     expect(faint()).toHaveLength(11);
 
     await user.click(screen.getByRole("button", { name: "요청2" }));
     expect(chips().getByRole("button", { pressed: true })).toHaveTextContent("요청2");
     expect(rest).toHaveDisplayValue("그 밖 5개");
+    expect(rest).not.toHaveAttribute("title");
 
     await user.click(screen.getByRole("checkbox", { name: "다른 요청도 옅게 보기" }));
     expect(faint()).toHaveLength(0);
@@ -195,6 +198,46 @@ describe("MixPicture", () => {
     await user.click(screen.getByRole("button", { name: "요청4" }));
     await user.click(screen.getByRole("checkbox"));
     expect(mixBins).toHaveBeenCalledTimes(12);
+  });
+
+  it("moving the time redraws only the line and the readout", async () => {
+    const { user } = show(many(12));
+    vi.mocked(mixMarks).mockClear();
+    moveTo(3);
+    moveTo(7);
+    expect(readout()[0]).toBe("7초");
+    expect(mixMarks).not.toHaveBeenCalled();
+    // 다른 요청을 고르면 그림을 다시 그린다.
+    await user.click(screen.getByRole("button", { name: "요청4" }));
+    expect(mixMarks).toHaveBeenCalledTimes(1);
+  });
+
+  it("the slider thumb stands under the line of the picture", () => {
+    const f = mixReportFixture();
+    f.request_mix.length_seconds = 10;
+    f.request_mix.points.forEach((p, i) => (p.at_seconds = i * 5));
+    f.request_mix.segments.forEach((g, i) => {
+      g.start_seconds = i * 5;
+      g.end_seconds = (i + 1) * 5;
+    });
+    for (const r of f.request_mix.rows) r.seconds = [];
+    f.run.ended_at = f.run.started_at! + 10_000;
+    show(f);
+    expect(slider()).toHaveAttribute("max", "9");
+    /** 폭 1080인 상자에서 `calc(a% ± bpx)`의 px. */
+    const px = (value: string) => {
+      const [, percent, sign, rest] = value.match(/^calc\(([\d.]+)% ([+-]) ([\d.]+)px\)$/)!;
+      return (1080 * Number(percent)) / 100 + (sign === "-" ? -1 : 1) * Number(rest);
+    };
+    const left = px(slider().style.marginLeft);
+    const width = px(slider().style.width);
+    for (const bin of [0, 4, 9]) {
+      moveTo(bin);
+      // 손잡이(지름 16px)의 중심은 막대의 양 끝에서 반지름만큼 안쪽 사이를 움직인다.
+      const thumb = left + 8 + ((width - 16) * bin) / 9;
+      const line = screen.getByRole("img").querySelector('line[stroke="#4f46e5"]')!;
+      expect(thumb).toBeCloseTo(Number(line.getAttribute("x1")), 1);
+    }
   });
 
   it("wide_bins_say_so", () => {

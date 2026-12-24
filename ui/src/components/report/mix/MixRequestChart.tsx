@@ -3,18 +3,17 @@
 import { memo, type PointerEvent, type ReactNode } from "react";
 import type { ReportRequestMix } from "../../../api/schemas";
 import { ko } from "../../../i18n/ko";
-import { binAt, mixMarks, targetCorners } from "../../../report/mixBins";
+import { binAt, labelWidth, mixMarks, targetCorners } from "../../../report/mixBins";
 import type { MixReportModel } from "../../../report/mixReport";
 import {
   binsOf,
+  centerOf,
   frameOf,
   linePath,
-  peakName,
   placeLabels,
   plotColumns,
   scaleOf,
   spanOf,
-  textWidth,
   TICK_GAP,
   timeTicks,
   type Panel,
@@ -64,16 +63,16 @@ export function MixRequestChart({
 }) {
   const { mix, model, row, width, heights, small } = drawing;
   const bins = binsOf(mix, model, row, plotColumns(width, small));
-  const { left, right, top, bottom, height } = frameOf(width, heights, small, bins);
-  const span = spanOf(model);
+  const frame = frameOf(width, heights, small, bins);
+  const { left, right, top, bottom, height } = frame;
 
   const point = (e: PointerEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - rect.left) / rect.width) * width;
-    onPoint?.(binAt(bins, ((x - left) / (right - left)) * span));
+    onPoint?.(binAt(bins, ((x - left) / (right - left)) * spanOf(model)));
   };
   const at = cursor === null ? undefined : bins.bins[cursor];
-  const x = at && left + ((right - left) * (at.from + at.to)) / 2 / span;
+  const x = at && centerOf(at, model, frame);
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
@@ -126,7 +125,7 @@ const Plot = memo(function Plot({
   for (const f of faint) for (const b of f.bins) mostRate = Math.max(mostRate, b.sent ?? 0);
 
   const marks = mixMarks(mix, model, right - left, small);
-  const labels = small ? [] : placeLabels(marks, x, left, right, peakName(mix, marks));
+  const labels = small ? [] : placeLabels(marks, x, left, right);
   const line = { fill: "none", strokeLinejoin: "round" } as const;
   const side = { left, right, small };
   return (
@@ -210,7 +209,7 @@ const Plot = memo(function Plot({
           key={t}
           x={x(t)}
           y={bottom + 17}
-          textAnchor={t === 0 ? "start" : x(t) + textWidth(text) / 2 > width ? "end" : "middle"}
+          textAnchor={t === 0 ? "start" : x(t) + labelWidth(text) / 2 > width ? "end" : "middle"}
         >
           {text}
         </text>

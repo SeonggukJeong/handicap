@@ -14,7 +14,12 @@ export type MixBin = {
 
 export type MixBins = { width: number; bins: MixBin[] };
 
-export type MixMark = { t: number; kind: "repeat" | "peak" | "point"; label: string | null };
+export type MixMark = {
+  t: number;
+  kind: "repeat" | "peak" | "point";
+  label: string | null;
+  strong?: true; // `label`이 목표가 가장 큰 시점의 이름. 반복의 경계(`repeat`)에도 붙는다
+};
 
 const WIDTHS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 3600, 7200, 21600, 43200, 86400];
 
@@ -135,7 +140,7 @@ export function targetCorners(mix: ReportRequestMix, row: number): { t: number; 
 }
 
 /** 그림 위 글자 폭의 어림(넓은 글자 12.5, 좁은 글자 7). */
-function labelWidth(text: string): number {
+export function labelWidth(text: string): number {
   let width = 0;
   for (const ch of text) width += ch > "\u2000" ? 12.5 : 7;
   return width;
@@ -195,6 +200,7 @@ export function mixMarks(
     if (taken.some(([a, b]) => left < b + 10 && left + width > a - 10)) return;
     taken.push([left, left + width]);
     mark.label = name;
+    if (j === peak) mark.strong = true;
   };
   // 목표가 가장 큰 시점의 이름이 자리를 먼저 잡는다.
   for (let i = 0; i < mix.repeat; i += 1) put(i * length + mix.points[peak].at_seconds, peak);

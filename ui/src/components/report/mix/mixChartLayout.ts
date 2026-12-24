@@ -3,6 +3,7 @@ import type { ReportRequestMix } from "../../../api/schemas";
 import { ko } from "../../../i18n/ko";
 import {
   binWidth,
+  labelWidth,
   mixBins,
   type MixBin,
   type MixBins,
@@ -86,6 +87,10 @@ export function frameOf(
   };
 }
 
+/** 칸 가운데의 x. */
+export const centerOf = (bin: MixBin, model: MixReportModel, { left, right }: Frame): number =>
+  left + ((right - left) * (bin.from + bin.to)) / 2 / spanOf(model);
+
 /** 세로 눈금. 맨 위 눈금이 `most` 이상이라 그래프가 칸 위로 넘지 않는다. */
 export function scaleOf(
   most: number,
@@ -128,7 +133,7 @@ export function linePath(
   return d;
 }
 
-/** 가로축 눈금. `count`개를 넘지 않게. */
+/** 가로축 눈금. 0에서 시작하고, 눈금 사이 간격이 `count`개를 넘지 않는다. */
 export function timeTicks(end: number, count: number): { t: number; text: string }[] {
   const T = ko.mixRun;
   const unit = end >= 14_400 ? 3600 : end >= 240 ? 60 : 1;
@@ -141,29 +146,14 @@ export function timeTicks(end: number, count: number): { t: number; text: string
   }));
 }
 
-/** 12px 글자 폭의 어림. `mixMarks`가 이름끼리 겹치는지 볼 때와 같은 값이다. */
-export function textWidth(text: string): number {
-  let width = 0;
-  for (const c of text) width += c > "\u2000" ? 12.5 : 7;
-  return width;
-}
-
 function shortened(text: string, room: number): string {
-  if (textWidth(text) <= room) return text;
+  if (labelWidth(text) <= room) return text;
   let out = "";
   for (const c of text) {
-    if (textWidth(`${out}${c}…`) > room) break;
+    if (labelWidth(`${out}${c}…`) > room) break;
     out += c;
   }
   return out === "" ? "" : `${out}…`;
-}
-
-/** 목표가 가장 큰 시점의 이름. 그 시점이 끝 시점이면 반복 경계 표시는 `repeat`이고 마지막 것만 `peak`이다. */
-export function peakName(mix: ReportRequestMix, marks: MixMark[]): string {
-  const t = marks.find((m) => m.kind === "peak")?.t ?? 0;
-  const inside = t > mix.length_seconds ? t - (mix.repeat - 1) * mix.length_seconds : t;
-  const at = mix.points.findIndex((p) => p.at_seconds === inside);
-  return mix.points[at]?.name || ko.mixRun.pointName(at + 1);
 }
 
 export type PlacedLabel = {
@@ -180,7 +170,6 @@ export function placeLabels(
   x: (t: number) => number,
   left: number,
   right: number,
-  peak: string, // 목표가 가장 큰 시점의 이름. 굵게
 ): PlacedLabel[] {
   const out: PlacedLabel[] = [];
   const taken: [number, number][] = [];
@@ -188,8 +177,8 @@ export function placeLabels(
   for (const m of marks) {
     if (m.label === null) continue;
     const at = x(m.t);
-    const width = textWidth(m.label);
-    const strong = m.label === peak;
+    const width = labelWidth(m.label);
+    const strong = m.strong === true;
     const anchor: PlacedLabel["anchor"] =
       at - width / 2 < left ? "start" : at + width / 2 > right ? "end" : "middle";
     const from = anchor === "start" ? at : anchor === "end" ? at - width : at - width / 2;
@@ -210,7 +199,7 @@ export function placeLabels(
     const start = after - at >= at - before;
     const text = shortened(full, start ? after - at : at - before);
     if (text === "") continue;
-    const width = textWidth(text);
+    const width = labelWidth(text);
     taken.push(start ? [at, at + width] : [at - width, at]);
     out.push({ x: at, anchor: start ? "start" : "end", text, full, strong });
   }
