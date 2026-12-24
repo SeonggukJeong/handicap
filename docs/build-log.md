@@ -2197,3 +2197,14 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 - **커밋 번호**: 현장 보고의 사내 수치를 가리느라 머지 전에 브랜치 이력을 다시 썼다(사용자 결정 2026-12-24). 두 문서만 바뀌었고 코드는 같다.
 - **확인하지 않은 것**: §B155 (2)의 「재지 않은 것」. 풀 부하기는 자동 시험으로만.
 - **함정**: 통로와 칸을 한 가드로 묶어 쥐는 순서 · 부하용 클라이언트 설정은 `lanes::ClientSpec::build` 한 곳(`crates/engine/CLAUDE.md`).
+
+## connection-mode A2 — 새 연결 수 세기 (2026-12-25, roadmap §B156, ADR-0074)
+
+- **파이프라인**: plan `b5457845`(앞 세션) → SDD 일곱 task. Task 1만 한 번 고쳤다(`53941376`, plan이 지정한 시험이 세 진입점 중 하나만 지킴). Task 2에서 요청당 CPU가 느려져 멈추고 사용자에게 물음 → 「늘 세기」. 마지막 `handicap-reviewer`(opus) APPROVED-WITH-NITS 하나(ADR의 CPU 평균 둘이 다른 회차 묶음, `a38df50a`) → APPROVED · `security-reviewer`(opus, 보안 grep이 `executor.rs`에 걸림) APPROVED, 지적 없음. 코드 `6bd57c2f`..`83f7675b`.
+- **무엇**: 부하기가 새로 맺은 연결을 reqwest 연결기 층(`conn_counter.rs`)에서 초마다 세어 따로 난 메시지 `ConnectionSeconds`로 보낸다. 컨트롤러는 표 `run_connection_seconds`(0039)·칸 `run_workers.counts_connections`(0040)에 두고, 리포트에 `connections: {mode, opened}`와 계단별 `connections_opened`를 싣는다. 못 세는 옛 부하기가 하나라도 섞이면 합계는 `null`. 연결 비용 카드의 「새로 연 연결」이 이 수로 바뀌었다. 계단별 수를 보여 주는 화면은 조각 C.
+- **라이브**(연결을 세는 응답기, 허용 폭 없이): 도착률 계단 254 = 254 · 고정 VU 반복마다 새 연결 1736 = 1736 · 유지 구간 run 36 = 36(두 기준 같음) · 풀 부하기 2대 중단 1072 = 1072 · 준비 스텝 run 8 = 4 + 4(옛 수는 4) · 답하지 않는 서버 9 = 9 · 없는 이름의 주소 0, 종류 `dns`뿐. 화면 넷(카드·「전체 구간」 표지·카드 없는 run·도움말) 확인.
+- **성능**(`/perf-ab`): 고정 VU 50에서 +3.6%·+1.6%(두 번 재서 둘 다 느려짐), 도착률 초당 5,000은 +4.6%, 95% 구간 -6.0% ~ +15.2%로 가리지 못함. 기계가 조용하지 않았다.
+- **US**: US4(차이가 연결 때문인지 가리기)의 재료까지 — run 전체의 새 연결 수는 화면에서 확인, 계단별 수는 리포트 JSON에서 확인. 화면의 계단별 수·방식 안내는 C에서. US1·US2는 A1, US3은 B.
+- **라이브에서 배운 것**: 처음 고른 run들은 옛 방식으로 센 수와 새 수가 같아서 카드가 어느 쪽을 쓰는지 가리지 못했다. 준비 스텝이 있는 run으로 두 수를 다르게 만들어 확인했다.
+- **함정**: 새 연결 수의 드레인·송신 가드 자리(`crates/engine/CLAUDE.md`) · `ConnectionSeconds`는 시작 감시를 건드리지 않음, 합계는 `opened_total` 한 곳(`crates/controller/CLAUDE.md`).
+- **측정 검증**: `verify-measurement` 전체 판(`a38df50a`) 1236 / 1236.
