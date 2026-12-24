@@ -285,7 +285,7 @@ describe("StairPrintTable 폭 다듬기", () => {
     const tds = renderTable(st).querySelector("tbody tr")!.querySelectorAll("td");
     expect(tds).toHaveLength(12);
     expect(tds[11]).toHaveClass("p-bad");
-    expect(tds[11].querySelector(".p-status")?.textContent).toBe(stateLabel("saturated"));
+    expect(tds[11].querySelector(".p-status")?.textContent).toBe("포화");
     expect([...tds].slice(0, 11).some((td) => td.classList.contains("p-bad"))).toBe(false);
   });
 });

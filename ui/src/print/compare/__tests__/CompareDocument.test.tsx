@@ -317,20 +317,38 @@ describe("CompareDocument 표준판", () => {
       { profile: { ...baseProfile, connection_mode: "reuse" } },
       { profile: { ...baseProfile, connection_mode: "per_iteration" }, latencyBasis: "body" },
     );
-    for (const kind of ["standard", "summary"] as const) {
-      const { root, container } = renderDoc(doc, kind);
-      await ready(root);
-      const notes = [...container.querySelectorAll(".p-cmp-connection")];
-      expect(notes.length, kind).toBe(1);
+    const expectNote = (page: HTMLElement) => {
+      const notes = [...page.querySelectorAll(".p-cmp-connection")];
+      expect(notes.length).toBe(1);
       expect(notes[0]).toHaveClass("p-cmp-sample");
       expect(notes[0].previousElementSibling).toHaveClass("p-cmp-latency-basis");
       expect(notes[0].textContent).toBe(
         "연결 방식이 다릅니다(이전: 연결 이어 쓰기, 이후: 반복마다 새 연결). 응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라지거나 느려졌다고 보기 어렵습니다.",
       );
-    }
-    const same = renderDoc(makeDoc());
-    await ready(same.root);
-    expect(same.container.querySelector(".p-cmp-connection")).toBeNull();
+    };
+
+    const cards = renderDoc(doc);
+    await ready(cards.root);
+    const cardsPage = cards.container.querySelector(".p-page") as HTMLElement;
+    expect(cardsPage.querySelector(".p-cmp-fair")).not.toBeNull();
+    expectNote(cardsPage);
+
+    // 한 줄판은 요약판이 넘쳐 사다리 4칸에 오를 때만 그려진다.
+    spyHeights((id) =>
+      id === "cmp:kpi:bars" || id === "cmp:lines:full" || id === "cmp:cards" ? 200 : 20,
+    );
+    const lineSummary = async (d: CompareDoc) => {
+      const onLadder = vi.fn();
+      const { root, container } = renderDoc(d, "summary", onLadder);
+      await ready(root);
+      await waitFor(() => expect(onLadder).toHaveBeenLastCalledWith(4));
+      const page = container.querySelector(".p-page") as HTMLElement;
+      expect(page.querySelector(".p-cmp-fairline")).not.toBeNull();
+      return page;
+    };
+    expectNote(await lineSummary(doc));
+    const same = await lineSummary(makeDoc());
+    expect(same.querySelector(".p-cmp-connection")).toBeNull();
   });
 
   it("공정 비교 카드 넷의 제목이 글로 있다", async () => {

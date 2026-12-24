@@ -470,6 +470,7 @@ pub struct ConnectionStats {
     /// Total requests this run (Σ step counts).
     pub requests_total: u64,
     /// Fraction of requests served by a reused connection = 1 − opened/total (0 if total 0).
+    /// Never below 0: a run cut short can report more connections than requests.
     pub reuse_ratio: f64,
 }
 
