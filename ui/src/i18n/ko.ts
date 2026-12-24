@@ -4531,6 +4531,65 @@ export const ko = {
       pctCell: (n: number) => `· ${n}%`,
     },
   },
+  connectionMode: {
+    title: "연결 방식",
+    question: "시험할 주소에 실제로 누가 접속하나요?",
+    questionHint: "잘 모르겠으면 「연결 이어 쓰기」를 그대로 두세요.",
+    defaultTag: "기본",
+    reuse: {
+      title: "다른 서버나 Gateway → 연결 이어 쓰기",
+      desc: "한 번 연 연결을 계속 다시 씁니다. 응답 시간에 연결을 맺는 시간이 거의 섞이지 않습니다.",
+      example: "예: 사내 시스템끼리 부르는 API, Gateway 뒤에 있는 서비스",
+    },
+    perIteration: {
+      title: "사용자의 브라우저나 앱 → 반복마다 새 연결",
+      desc: "시나리오를 한 번 돌 때마다 연결을 새로 엽니다. 응답 시간에 연결을 맺는 시간이 들어갑니다.",
+      example: "예: 사용자가 직접 여는 웹 사이트, 새 접속이 몰리는 행사 첫날",
+    },
+    vuNote: "VU가 많거나 응답이 빠르면 부하 PC의 포트가 모자랄 수 있습니다.",
+    portWarnTitle: "부하 PC가 먼저 막힐 수 있습니다.",
+    portWarnBody: (peak: number, pcs: number, count: number) =>
+      `최고 초당 ${peak.toLocaleString("ko-KR", { maximumFractionDigits: 1 })}번, 부하 PC ${pcs.toLocaleString("ko-KR")}대 기준으로 한 대가 4분 안에 연결을 최대 ${count.toLocaleString("ko-KR")}개 새로 엽니다. 시나리오가 여러 서버를 부르거나 요청을 동시에 보내면 더 열릴 수 있습니다. Windows PC 한 대는 약 16,000개부터 새 연결을 못 열 수 있습니다. 부하 PC를 늘리거나 목표를 낮추세요.`,
+    closeHeader: "Connection: close",
+    closeTitleLead: (steps: number) => `이 시나리오의 스텝 ${steps.toLocaleString("ko-KR")}개에 `,
+    closeTitleTail: " 헤더가 있습니다.",
+    closeBody:
+      "이 스텝은 「연결 이어 쓰기」를 골라도 서버가 요청마다 연결을 끊을 수 있습니다. 연결을 이어 쓰게 하려면 시나리오에서 이 헤더를 끄세요.",
+    closeStepsLabel: "스텝:",
+    closeStepsMore: (rest: number) => ` 외 ${rest.toLocaleString("ko-KR")}개`,
+    guideToggle: "무엇을 골라야 할지 모르겠어요",
+    guide: {
+      whatTitle: "연결이 뭔가요?",
+      what: "요청을 보내기 전에 서버와 길을 트는 일입니다. 전화로 치면 「이어 쓰기」는 전화를 끊지 않고 여러 용건을 이어서 묻는 것이고, 「새 연결」은 사람이 바뀔 때마다 끊고 다시 거는 것입니다. 다시 거는 만큼 시간이 더 들고, 서버도 할 일이 늘어납니다.",
+      casesTitle: "상황별로 고르기",
+      caseHead: "이런 시험이면",
+      pickHead: "이것을 고르세요",
+      rows: [
+        { when: "화면 뒤에서 서버끼리 주고받는 API를 시험한다", pick: "연결 이어 쓰기" },
+        {
+          when: "사용자가 Gateway로 접속하지만, 궁금한 것은 그 뒤 서비스의 성능이다",
+          pick: "연결 이어 쓰기",
+        },
+        {
+          when: "개선 전후의 처리 성능을 비교한다",
+          pick: "연결 이어 쓰기 (두 번 모두 같은 방식으로)",
+        },
+        {
+          when: "많은 사용자가 한꺼번에 접속할 때 앞단(Gateway·로드밸런서)이 버티는지 본다",
+          pick: "반복마다 새 연결",
+        },
+        {
+          when: "연결마다 사용자를 기억하는 서버를 시험한다 (예: Windows 통합 인증)",
+          pick: "반복마다 새 연결",
+        },
+      ],
+      wrongTitle: "잘못 고르면 어떻게 되나요?",
+      wrong:
+        "숫자의 뜻이 달라집니다. 서버끼리 부르는 API를 「새 연결」로 재면 실제보다 느리게 나옵니다. 고른 방식은 리포트에 적히니, 다르게 골라 한 번 더 돌려 비교해도 됩니다.",
+    },
+    picLoadgen: "부하기",
+    picServer: "서버",
+  },
   latencyBasis: {
     title: "응답 시간 기준",
     name: { header: "헤더까지", body: "본문 다 받을 때까지" },

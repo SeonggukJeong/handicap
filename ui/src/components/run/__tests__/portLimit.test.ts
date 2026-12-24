@@ -135,6 +135,7 @@ describe("newConnectionLoad", () => {
     ["VU 곡선", state({ rateMode: "curve" })],
     ["빈 목표", fixed("", 60)],
     ["실행 시간 NaN", fixed("100", NaN)],
+    ["상승이 실행 시간과 같은 고정", fixed("100", 60, { rampOpen: 60 })],
     ["곡선의 빈 목표 칸", curve([["", 10]])],
     ["빈 계단 목표", stair("")],
     ["요청별인데 미리 계산 없음", mix()],
