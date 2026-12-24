@@ -31,7 +31,7 @@ pub struct VuClient {
 
 impl VuClient {
     /// Back-compat constructor: 30s total request timeout, no phase instrumentation,
-    /// no separate connect timeout. trace/test-run 경로(`trace.rs:153,187`)가 이걸
+    /// no separate connect timeout. trace/test-run 경로(`trace.rs`)가 이걸
     /// 쓰므로 E3 노브는 그 경로에 자동으로 미적용된다(spec §2 Non-goal).
     pub fn new(cookie_mode: CookieJarMode) -> Result<Self> {
         Self::with_timeout(cookie_mode, Duration::from_secs(30), false, None)

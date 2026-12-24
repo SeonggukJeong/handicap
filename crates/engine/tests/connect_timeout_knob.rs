@@ -184,8 +184,8 @@ async fn kind_totals(
 }
 
 /// 3 모드 공통 ON-path 단언: connect_timeout이 집계돼야 하고, 일반 Timeout 버킷으로
-/// 새면 안 된다(새면 그 모드의 builder 사이트에서 4번째 `with_timeout` 인자가
-/// reqwest까지 도달하지 못했다는 뜻).
+/// 새면 안 된다(새면 그 모드에서 `connect_timeout`이 reqwest까지 도달하지
+/// 못했다는 뜻).
 fn assert_connect_timeout_only(totals: &[(ErrorKind, u64)]) {
     let ct = totals
         .iter()
@@ -222,7 +222,7 @@ async fn knob_on_classifies_connect_timeout_closed() {
 #[tokio::test]
 async fn knob_off_classifies_plain_timeout() {
     // 대조군: 노브 없이 전체 타임아웃만 2s → 단계 불명 `timeout`. closed-loop 하나로
-    // 충분하다 — OFF 의미론은 3경로가 공유하는 `VuClient::with_timeout`(None이면 빌더
+    // 충분하다 — OFF 의미론은 3경로가 공유하는 `VuClient::with_provider`(None이면 빌더
     // 호출 자체가 없음)과 `classify_send_error` 한 곳에서 결정되고, 그 판별은 이미 이
     // 테스트가 closed-loop로 검증한다(curve/open은 각자 ON 배선만 확인하면 된다).
     // spec 리뷰 R14: 전체-타임아웃이 먼저 터지면 is_connect가 성립하지 않는다.
@@ -266,8 +266,8 @@ async fn knob_on_classifies_connect_timeout_curve() {
 
 #[tokio::test]
 async fn knob_on_classifies_connect_timeout_open() {
-    // open-loop(`run_scenario_open_loop`) 슬롯-풀 배선 — 리뷰 B-1: 세 번째
-    // `VuClient::with_timeout` 4번째 인자 사이트(슬롯 풀 생성, curve/closed와 별개
+    // open-loop(`run_scenario_open_loop`) 슬롯-풀 배선 — 리뷰 B-1: 도착률은
+    // 통로 보관소(`lanes::LanePool`)가 클라이언트를 만든다(curve/closed와 별개
     // 코드 경로 — S-C 격리).
     // target_rps=50/max_in_flight=4 → 첫 arrival이 t≈0에 슬롯을 잡으므로 curve의 ramp
     // 지연이 없다. duration=900ms(< connect_timeout 1s 완료 시점)로 짧게 잡아 스케줄
