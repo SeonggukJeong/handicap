@@ -12,6 +12,7 @@ import {
 } from "../buildPrintDoc";
 import { PAGE_BODY_MM, paginate, type Block, type LadderLevel } from "../paginate";
 import { buildStairRows } from "../stairTable";
+import { StairPrintTable } from "../components/StairPrintTable";
 import { otherCriteriaRows } from "../verdict";
 import { shortSummary } from "../sentences";
 import {
@@ -234,6 +235,58 @@ describe("계단 인쇄 블록", () => {
     // 응답 시간 말고는 그대로 — 처리량·오류율 칸은 숫자.
     expect(cells[3]).not.toBe("—");
     expect(cells[7]).toBe("100.0%");
+  });
+});
+
+describe("StairPrintTable 폭 다듬기", () => {
+  const renderTable = (st: StairReport) =>
+    render(<StairPrintTable stair={st} from={0} to={st.steps.length} />).container;
+
+  it("머리글의 단위는 아래 줄 small, 단위 없는 머리글에는 small이 없다", () => {
+    const heads = [...renderTable(golden).querySelectorAll("th")];
+    expect(
+      heads.map((th) => [
+        th.firstChild?.textContent,
+        th.querySelector("small")?.textContent ?? null,
+      ]),
+    ).toEqual([
+      ["#", null],
+      ["목표", "iter/s"],
+      ["달성", "iter/s"],
+      ["처리량", "req/s"],
+      ["p50", null],
+      ["p95", null],
+      ["p99", null],
+      ["오류율", null],
+      ["dropped", null],
+      ["측정 구간", null],
+      ["새 연결", null],
+      ["판정", null],
+    ]);
+  });
+
+  it("측정 구간 칸은 두 줄(br 하나, 글자는 그대로), 「—」 칸에는 br이 없다", () => {
+    const st = structuredClone(golden);
+    st.steps[1] = { ...st.steps[1], state: "partial" };
+    const rows = [...renderTable(st).querySelectorAll("tbody tr")];
+    const cells = buildStairRows(st).rows;
+    const measured = rows[0].querySelectorAll("td")[9];
+    expect(measured.querySelectorAll("br")).toHaveLength(1);
+    expect(measured.textContent).toBe(cells[0].cells[9]);
+    expect(measured.firstChild?.textContent?.endsWith("–")).toBe(true);
+    const unmeasured = rows[1].querySelectorAll("td")[9];
+    expect(unmeasured.textContent).toBe("—");
+    expect(unmeasured.querySelector("br")).toBeNull();
+  });
+
+  it("판정 칸은 마지막이고 색 클래스가 거기 있다", () => {
+    const st = structuredClone(golden);
+    st.steps[0] = { ...st.steps[0], state: "saturated" };
+    const tds = renderTable(st).querySelector("tbody tr")!.querySelectorAll("td");
+    expect(tds).toHaveLength(12);
+    expect(tds[11]).toHaveClass("p-bad");
+    expect(tds[11].querySelector(".p-status")?.textContent).toBe(stateLabel("saturated"));
+    expect([...tds].slice(0, 11).some((td) => td.classList.contains("p-bad"))).toBe(false);
   });
 });
 

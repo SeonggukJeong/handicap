@@ -11,7 +11,15 @@ function docWith(meta: Partial<PrintDoc["meta"]>): PrintDoc {
     title: "t",
     shortId: "abc",
     createdDate: "2026-01-01",
-    meta: { targets: "a", window: "b", load: "c", ident: "d", latencyBasis: "헤더까지", ...meta },
+    meta: {
+      targets: "a",
+      window: "b",
+      load: "c",
+      ident: "d",
+      latencyBasis: "헤더까지",
+      connection: "기록 없음",
+      ...meta,
+    },
   } as PrintDoc;
 }
 
@@ -26,5 +34,24 @@ describe("ReportHeader 준비 스텝 안내", () => {
   it("없으면 줄이 없다", () => {
     render(<ReportHeader doc={docWith({})} />);
     expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+  });
+});
+
+describe("ReportHeader 연결 방식 줄", () => {
+  it("응답 시간 기준 다음 둘째 줄이고 집계 기준은 그 뒤", () => {
+    const { container } = render(
+      <ReportHeader
+        doc={docWith({ connection: "연결 이어 쓰기 · 새 연결 312개", basis: "유지 구간" })}
+      />,
+    );
+    const rows = [...container.querySelector(".p-meta-basis")!.children];
+    expect(rows.map((r) => r.querySelector("span")?.textContent)).toEqual([
+      "응답 시간 기준",
+      "연결 방식",
+      "집계 기준",
+    ]);
+    expect(rows[1].querySelector(".p-meta-basis-value")?.textContent).toBe(
+      "연결 이어 쓰기 · 새 연결 312개",
+    );
   });
 });

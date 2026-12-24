@@ -35,6 +35,10 @@ export function ReportHeader({ doc }: { doc: PrintDoc }) {
           <span>{D.metaLatencyBasis}</span>
           <div className="p-meta-basis-value">{doc.meta.latencyBasis}</div>
         </div>
+        <div>
+          <span>{ko.connectionMode.title}</span>
+          <div className="p-meta-basis-value">{doc.meta.connection}</div>
+        </div>
         {doc.meta.basis && (
           <div>
             <span>{D.metaBasis}</span>

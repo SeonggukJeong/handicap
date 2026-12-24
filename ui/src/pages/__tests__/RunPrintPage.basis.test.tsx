@@ -236,16 +236,17 @@ describe("RunPrintPage — 머리 격자와 집계 기준 줄", () => {
     }
   });
 
-  it("steady 기준 리포트: p-meta-basis에 집계 기준, 참고 두 줄", async () => {
+  it("steady 기준 리포트: p-meta-basis에 연결 방식 다음 집계 기준, 참고 줄", async () => {
     renderPage("/runs/R1/print?basis=steady");
     await waitFor(() => {
       expect(document.querySelectorAll(".p-meta-basis").length).toBeGreaterThan(0);
     });
     for (const block of document.querySelectorAll(".p-meta-basis")) {
-      expect(rowLabels(block)).toEqual(["응답 시간 기준", "집계 기준", "참고"]);
+      expect(rowLabels(block)).toEqual(["응답 시간 기준", "연결 방식", "집계 기준", "참고"]);
       expect(block.children[0].textContent).toBe("응답 시간 기준헤더까지");
-      expect(block.children[1].textContent).toMatch(/^집계 기준유지 구간 · /);
-      expect(block.children[2].textContent).toMatch(/^참고전체 구간: 초당 요청 40\.5/);
+      expect(block.children[1].textContent).toBe("연결 방식기록 없음");
+      expect(block.children[2].textContent).toMatch(/^집계 기준유지 구간 · /);
+      expect(block.children[3].textContent).toMatch(/^참고전체 구간: 초당 요청 40\.5/);
     }
   });
 
@@ -274,7 +275,7 @@ describe("RunPrintPage — 머리 격자와 집계 기준 줄", () => {
     expect(rule(".p-root .p-meta-basis-value")).toContain("min-width: 0");
   });
 
-  it("whole(not_reached) 리포트: 참고 줄 없이 두 줄", async () => {
+  it("whole(not_reached) 리포트: 참고 줄 없이 세 줄", async () => {
     getReport.mockImplementation((() =>
       Promise.resolve(
         reportOf(basisOf("whole", { state: "not_reached", window: null, other: null })),
@@ -284,11 +285,11 @@ describe("RunPrintPage — 머리 격자와 집계 기준 줄", () => {
       expect(document.querySelectorAll(".p-meta-basis").length).toBeGreaterThan(0);
     });
     for (const block of document.querySelectorAll(".p-meta-basis")) {
-      expect(rowLabels(block)).toEqual(["응답 시간 기준", "집계 기준"]);
+      expect(rowLabels(block)).toEqual(["응답 시간 기준", "연결 방식", "집계 기준"]);
     }
   });
 
-  it("basis 블록이 없는 리포트: 응답 시간 기준 한 줄만", async () => {
+  it("basis 블록이 없는 리포트: 응답 시간 기준과 연결 방식 두 줄", async () => {
     getReport.mockImplementation((() => {
       const r: Record<string, unknown> = { ...reportOf(basisOf("steady")) };
       delete r.basis;
@@ -299,7 +300,7 @@ describe("RunPrintPage — 머리 격자와 집계 기준 줄", () => {
       expect(document.querySelectorAll(".p-meta-basis").length).toBeGreaterThan(0);
     });
     for (const block of document.querySelectorAll(".p-meta-basis")) {
-      expect(rowLabels(block)).toEqual(["응답 시간 기준"]);
+      expect(rowLabels(block)).toEqual(["응답 시간 기준", "연결 방식"]);
     }
   });
 

@@ -638,9 +638,10 @@ describe("buildPrintDoc — 집계 기준", () => {
 
   const range = (a: number, b: number): number[] => Array.from({ length: b - a }, (_, i) => a + i);
 
-  it("basis 없는 리포트의 meta는 네 키와 latencyBasis", () => {
+  it("basis 없는 리포트의 meta는 네 키와 latencyBasis·connection", () => {
     const doc = build(mkRun(), mkReport());
     expect(Object.keys(doc.meta).sort()).toEqual([
+      "connection",
       "ident",
       "latencyBasis",
       "load",
@@ -656,6 +657,55 @@ describe("buildPrintDoc — 집계 기준", () => {
 
   it("latency_basis 블록 없는 리포트: meta.latencyBasis가 헤더까지", () => {
     expect(build(mkRun(), mkReport()).meta.latencyBasis).toBe("헤더까지");
+  });
+
+  describe("meta.connection", () => {
+    const connectionOf = (
+      connections: Report["connections"],
+      opts: { status?: Run["status"]; steady?: boolean } = {},
+    ): string => {
+      const base = mkReport(2, {
+        ...(connections ? { connections } : {}),
+        ...(opts.steady ? { basis: mkBasis("steady") } : {}),
+      });
+      const status = opts.status ?? "completed";
+      return build(mkRun({ status }), { ...base, run: { ...base.run, status } }).meta.connection;
+    };
+    const big = { mode: "per_iteration", opened: 1234567 } as const;
+
+    it("옛 run은 「기록 없음」", () => {
+      expect(connectionOf(undefined)).toBe("기록 없음");
+      expect(connectionOf(undefined, { status: "failed", steady: true })).toBe("기록 없음");
+    });
+
+    it("이어 쓰기는 이름과 수", () => {
+      expect(connectionOf({ mode: "reuse", opened: 312 })).toBe("연결 이어 쓰기 · 새 연결 312개");
+      expect(connectionOf({ mode: "reuse", opened: 0 })).toBe("연결 이어 쓰기 · 새 연결 0개");
+    });
+
+    it("유지 구간 기준이면 수 뒤에 (전체 구간)", () => {
+      expect(connectionOf(big, { steady: true })).toBe(
+        "반복마다 새 연결 · 새 연결 1,234,567개 (전체 구간)",
+      );
+    });
+
+    it.each(["failed", "aborted"] as const)("%s run이면 (받은 보고까지)", (status) => {
+      expect(connectionOf(big, { status })).toBe(
+        "반복마다 새 연결 · 새 연결 1,234,567개 (받은 보고까지)",
+      );
+    });
+
+    it("실패·중단이고 유지 구간 기준이면 한 괄호에 둘", () => {
+      expect(connectionOf(big, { status: "aborted", steady: true })).toBe(
+        "반복마다 새 연결 · 새 연결 1,234,567개 (받은 보고까지, 전체 구간)",
+      );
+    });
+
+    it("수를 모르면 「—」이고 괄호 글이 없다", () => {
+      expect(
+        connectionOf({ mode: "reuse", opened: null }, { status: "failed", steady: true }),
+      ).toBe("연결 이어 쓰기 · 새 연결 —");
+    });
   });
 
   it("steady 기준 리포트: meta.basis가 화면 기준 줄과 같은 글자, meta.basisOther가 참고 줄", () => {

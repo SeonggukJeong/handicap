@@ -4096,6 +4096,8 @@ export const ko = {
       metaLoad: "부하 조건",
       metaIdent: "측정 식별",
       metaLatencyBasis: "응답 시간 기준",
+      connectionWhole: "(전체 구간)",
+      connectionPartialWhole: "(받은 보고까지, 전체 구간)",
       metaBasis: "집계 기준",
       metaBasisOther: "참고",
       sampleNotePassed: "응답 시간 표본: 통과한 요청",

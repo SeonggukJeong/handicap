@@ -27,6 +27,33 @@ const TONE: Record<StairState, string> = {
   skipped: "p-muted",
 };
 
+/** 머리글 「이름(단위)」의 단위는 아래 줄에 둔다. */
+function headerContent(label: string) {
+  const m = /^(.+)\((.+)\)$/.exec(label);
+  if (!m) return label;
+  return (
+    <>
+      {m[1]}
+      <small>{m[2]}</small>
+    </>
+  );
+}
+
+/** 측정 구간 칸(「시작–끝」)은 두 줄로 나눈다. 값이 없는 칸(「—」)은 그대로. */
+function windowContent(value: string) {
+  const [from, to] = value.split("–");
+  if (to === undefined) return value;
+  return (
+    <>
+      {`${from}–`}
+      <br />
+      {to}
+    </>
+  );
+}
+
+const WINDOW_CELL = 9;
+
 /** 자동 정지 줄(노랑 = 정지, 회색 = 보류만) — 화면 StairStopLine과 같은 글자, 시각은 인쇄 시점 지역 시각. */
 export function StairStop({ stair }: { stair: StairReport }) {
   const stop = stair.auto_stop?.stop;
@@ -127,7 +154,7 @@ export function StairPrintTable(props: {
       <thead data-measure={measure ? MEASURE_IDS.stairHeader : undefined}>
         <tr>
           {model.columns.map((c) => (
-            <th key={c}>{c}</th>
+            <th key={c}>{headerContent(c)}</th>
           ))}
         </tr>
       </thead>
@@ -139,7 +166,7 @@ export function StairPrintTable(props: {
             data-measure={measure ? MEASURE_IDS.stairRowId(r.index) : undefined}
           >
             {r.cells.slice(0, 11).map((v, i) => (
-              <td key={i}>{v}</td>
+              <td key={i}>{i === WINDOW_CELL ? windowContent(v) : v}</td>
             ))}
             <td className={TONE[r.state]}>
               {r.mark && <div className="p-stair-mark">{MARK_TEXT[r.mark]}</div>}

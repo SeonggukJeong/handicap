@@ -13,6 +13,7 @@ import {
   type StairReport,
 } from "../api/schemas";
 import { hasLatency, summaryCounts } from "../report/hasLatency";
+import { isPartialRun } from "../report/partialRun";
 import { envValueToRecord } from "../api/runPrefill";
 import { runShortLabel } from "../compare/runLabel";
 import { fmtDate } from "./format";
@@ -79,6 +80,8 @@ export type PrintDoc = {
     ident: string;
     /** 응답 시간 기준 이름 — 옛 run(블록 없음)은 헤더까지. */
     latencyBasis: string;
+    /** 연결 방식과 새 연결 수 — 저장된 값이 없는 run은 「기록 없음」. */
+    connection: string;
     basis?: string;
     basisOther?: string;
     /** 준비 스텝이 있는 run의 머리 한 줄 안내. */
@@ -140,6 +143,20 @@ function boxText(box: BoxState): { big: string; sub: string } {
     case "noCriteria":
       return { big: V.noCriteria, sub: V.subNoCriteria };
   }
+}
+
+function connectionLine(status: Run["status"], report: Report): string {
+  const t = ko.connectionMode;
+  const c = report.connections;
+  if (!c) return t.name.none;
+  const name = t.name[c.mode];
+  if (c.opened === null) return `${name} · ${t.openedUnknown}`;
+  const line = `${name} · ${t.opened(c.opened)}`;
+  const partial = isPartialRun(status);
+  const whole = report.basis?.selected === "steady";
+  if (partial && whole) return `${line} ${D.connectionPartialWhole}`;
+  if (partial) return `${line} ${t.partial}`;
+  return whole ? `${line} ${D.connectionWhole}` : line;
 }
 
 const claimText = (map: Record<string, string>, code: string): string => map[code] ?? code;
@@ -258,6 +275,7 @@ export function buildPrintDoc(a: {
       load: parsed.success ? loadConditionLine(parsed.data) : ko.print.fmt.noTarget,
       ident: label ? D.identLabeled(shortId, label) : shortId,
       latencyBasis: ko.latencyBasis.name[reportLatencyBasis(report)],
+      connection: connectionLine(run.status, report),
       ...(basis ? { basis: basisLine(basis) } : {}),
       ...(basisOther !== null ? { basisOther } : {}),
       ...(report.setup && report.run.started_at !== null

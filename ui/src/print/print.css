@@ -412,6 +412,11 @@
 }
 
 /* 계단 표 — 포화 시작을 한눈에 (stair-feedback) */
+.p-root .p-stair th,
+.p-root .p-stair td {
+  padding-left: 0.7mm;
+  padding-right: 0.7mm;
+}
 .p-root .p-stair tr.p-stair-row--bad td {
   background: var(--badbg);
 }
