@@ -1,0 +1,1326 @@
+<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><title>연결 방식 리포트·비교 목업 (C)</title><style>/* 측정결과 보고서(A4) — 시안 v3/v1 이식. 모든 규칙은 .p-root 하위로만(앱 다른 화면 무영향).
+   @page 규칙은 여기 두지 않는다(인쇄 화면 컴포넌트가 <style>로 렌더). */
+
+.p-root {
+  --ink: #1a1d24;
+  --sub: #5b6170;
+  --line: #c9ccd3;
+  --faint: #eef0f3;
+  --ok: #1f7a4d;
+  --okbg: #e6f4ec;
+  --warn: #a15c00;
+  --warnbg: #fff3df;
+  --bad: #b42318;
+  --badbg: #fdecea;
+  --accent: #3b4bc8;
+  --hatch: #c77700;
+  background: #8a8f99;
+  min-height: 100vh;
+  color: var(--ink);
+  font-family: "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+}
+.p-root *,
+.p-root *::before,
+.p-root *::after {
+  box-sizing: border-box;
+}
+
+/* 쪽과 측정 시트는 같은 글자 크기·줄 높이(측정 = 미리보기) */
+.p-root .p-page,
+.p-root .p-sheet {
+  font-size: 9.5pt;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.p-root .p-page {
+  width: 210mm;
+  height: 297mm;
+  margin: 12px auto;
+  padding: 14mm 15mm 12mm;
+  position: relative;
+  background: #fff;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+  overflow: visible;
+}
+.p-root .p-foot {
+  position: absolute;
+  bottom: 7mm;
+  left: 15mm;
+  right: 15mm;
+  display: flex;
+  justify-content: space-between;
+  gap: 4mm;
+  font-size: 7.5pt;
+  color: var(--sub);
+  border-top: 1px solid var(--line);
+  padding-top: 2mm;
+}
+
+/* 블록: 위 간격은 margin이 아니라 padding(측정값에 포함), flow-root로 자식 margin 가둠 */
+.p-root .p-block {
+  display: flow-root;
+  padding-top: 4mm;
+}
+.p-root .p-block--header {
+  padding-top: 0;
+}
+.p-root .p-block--title {
+  padding-top: 5mm;
+}
+.p-root .p-block--legend,
+.p-root .p-block--notes {
+  padding-top: 1.5mm;
+}
+.p-root .p-block--callouts {
+  padding-top: 2.5mm;
+}
+
+/* 머리 */
+.p-root .p-head-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 4mm;
+}
+.p-root .p-kicker {
+  font-size: 8pt;
+  color: var(--sub);
+}
+.p-root .p-h1 {
+  font-size: 17pt;
+  font-weight: 800;
+  margin: 0 0 1mm;
+  word-break: break-all;
+}
+.p-root .p-head-right {
+  font-size: 8pt;
+  color: var(--sub);
+  text-align: right;
+  white-space: nowrap;
+}
+.p-root .p-meta {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border: 1px solid var(--line);
+  font-size: 8.5pt;
+  margin-top: 3mm;
+}
+.p-root .p-meta > div {
+  padding: 1.5mm 2mm;
+  border-right: 1px solid var(--line);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.p-root .p-meta > div:last-child {
+  border-right: 0;
+}
+.p-root .p-meta span {
+  display: block;
+  color: var(--sub);
+  font-size: 7.5pt;
+}
+.p-root .p-meta-basis,
+.p-root .p-meta-sample {
+  border: 1px solid var(--line);
+  border-top: 0;
+  font-size: 8.5pt;
+}
+.p-root .p-meta-basis > div,
+.p-root .p-meta-sample > div {
+  display: flex;
+  gap: 3mm;
+  padding: 1.5mm 2mm;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.p-root .p-meta-basis > div + div {
+  border-top: 1px solid var(--line);
+}
+.p-root .p-meta-basis span {
+  flex-shrink: 0;
+  min-width: 21mm;
+  white-space: nowrap;
+  color: var(--sub);
+  font-size: 7.5pt;
+}
+.p-root .p-meta-basis-value {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 절 제목 */
+.p-root .p-h2 {
+  font-size: 11pt;
+  font-weight: 700;
+  margin: 0 0 2mm;
+  padding-bottom: 1mm;
+  border-bottom: 1.5px solid var(--ink);
+}
+.p-root .p-h3 {
+  font-size: 8.8pt;
+  font-weight: 700;
+  margin: 0 0 1.5mm;
+}
+
+/* 판정 상자 + 요약 */
+.p-root .p-verdict {
+  display: flex;
+  gap: 4mm;
+  align-items: stretch;
+}
+/* 46mm: 한글 한 자가 1em인 글꼴(Windows 맑은 고딕 굵게 등)에서도 가장 긴 판정 문구
+   "기준 미설정"(20pt ≈ 37.4mm)이 안쪽 41mm에 한 줄로 들어간다(42mm=안쪽 37mm에선 "기준 미설/정") */
+.p-root .p-vbox {
+  flex: 0 0 46mm;
+  border: 2px solid var(--sub);
+  background: var(--faint);
+  color: var(--sub);
+  text-align: center;
+  padding: 3mm 2mm;
+  border-radius: 2mm;
+}
+.p-root .p-vbox--bad {
+  border-color: var(--bad);
+  background: var(--badbg);
+  color: var(--bad);
+}
+.p-root .p-vbox--ok {
+  border-color: var(--ok);
+  background: var(--okbg);
+  color: var(--ok);
+}
+.p-root .p-vbox-title {
+  font-size: 9pt;
+  font-weight: 700;
+}
+.p-root .p-vbox-big {
+  font-size: 20pt;
+  font-weight: 800;
+  line-height: 1.1;
+}
+/* 판정 상자 문구는 띄어쓰기에서만 줄바꿈("않았습니/다"·"미설/정" 방지), 한 단어가 칸보다 길 때만 글자 단위 */
+.p-root .p-vbox-big,
+.p-root .p-vbox-sub {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-vbox-sub {
+  font-size: 8pt;
+  margin-top: 1mm;
+}
+.p-root .p-summary {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  padding: 3mm 4mm;
+  border-radius: 2mm;
+}
+.p-root .p-summary-title {
+  font-weight: 700;
+  font-size: 9pt;
+  margin-bottom: 1mm;
+  color: var(--sub);
+}
+.p-root .p-summary ol {
+  margin: 0;
+  padding-left: 5mm;
+  list-style: decimal;
+}
+.p-root .p-summary li {
+  margin: 0.8mm 0;
+  overflow-wrap: anywhere;
+}
+
+/* 지표 4칸 */
+.p-root .p-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3mm;
+}
+.p-root .p-kpi {
+  border: 1px solid var(--line);
+  border-radius: 2mm;
+  padding: 2.5mm 3mm;
+  min-width: 0;
+}
+.p-root .p-kpi--bad {
+  border: 1.5px solid var(--bad);
+  background: var(--badbg);
+}
+.p-root .p-kpi-label {
+  font-size: 8pt;
+  color: var(--sub);
+  font-weight: 600;
+}
+.p-root .p-kpi-value {
+  font-size: 16pt;
+  font-weight: 800;
+  margin: 0.5mm 0;
+}
+.p-root .p-kpi--bad .p-kpi-value {
+  color: var(--bad);
+}
+.p-root .p-kpi-value small {
+  font-size: 9pt;
+  font-weight: 600;
+}
+.p-root .p-kpi-explain {
+  font-size: 7.5pt;
+  color: var(--sub);
+  line-height: 1.35;
+}
+.p-root .p-kpi-target {
+  margin-top: 1.5mm;
+  padding-top: 1.2mm;
+  border-top: 1px dashed var(--line);
+  font-size: 7.8pt;
+}
+
+/* 표 */
+.p-root .p-table {
+  table-layout: fixed;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 8.3pt;
+}
+.p-root .p-table th,
+.p-root .p-table td {
+  border: 1px solid var(--line);
+  padding: 1.3mm 1.2mm;
+  text-align: center;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+.p-root .p-table th {
+  background: var(--faint);
+  font-weight: 700;
+  /* 좁은 머리 칸은 공백에서 줄바꿈("95% 응|답" 방지), 한 단어가 칸보다 길 때만 글자 단위 */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-table th small,
+.p-root .p-table td small {
+  display: block;
+  font-weight: 400;
+  font-size: 6.8pt;
+  color: var(--sub);
+}
+.p-root .p-table .p-l {
+  text-align: left;
+}
+.p-root .p-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-all;
+}
+.p-root .p-req {
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 6.8pt;
+  color: var(--sub);
+}
+.p-root .p-kinds {
+  font-size: 7.5pt;
+  color: #334155;
+  margin-top: 0.6mm;
+}
+.p-root .p-kinds b {
+  font-weight: 600;
+  color: #b91c1c;
+}
+.p-root .p-codes {
+  font-size: 7.5pt;
+  color: #334155;
+  margin-top: 0.4mm;
+  overflow-wrap: anywhere;
+}
+.p-root .p-codes b {
+  font-weight: 600;
+  color: #b91c1c;
+}
+.p-root .p-codes code {
+  font-family: ui-monospace, monospace;
+  font-size: 7pt;
+}
+/* 코드·건수 짝: 건수는 늘 온전히, 좁은 칸에서는 코드만 말줄임(쌓인 결합 부호도 코드 상자가 자른다).
+   inline-flex는 코드·건수 사이 공백 글자를 그리지 않으므로 b의 margin-left가 그 공백을 대신한다. */
+.p-root .p-code-pair {
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+.p-root .p-code-pair code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.p-root .p-code-pair b {
+  flex: none;
+  margin-left: 0.25em;
+}
+.p-root .p-status {
+  font-weight: 700;
+}
+.p-root .p-row--bad td {
+  background: var(--badbg);
+}
+.p-root .p-row--warn td {
+  background: var(--warnbg);
+}
+.p-root .p-col-residual {
+  border-left: 2px solid var(--ink) !important;
+}
+.p-root .p-remainder td {
+  color: var(--sub);
+  font-size: 8pt;
+}
+
+/* 칸 분류 — 배경 없이도 테두리·글자로 남는다(흑백 생존) */
+.p-root .p-cell--counted {
+  background: #f6c9c4 !important;
+  color: var(--bad);
+  font-weight: 700;
+}
+.p-root .p-cell--strongest {
+  background: var(--bad) !important;
+  color: #fff;
+  font-weight: 800;
+  outline: 1.5px solid var(--ink);
+  outline-offset: -2px;
+}
+.p-root .p-cell--uncounted {
+  background: repeating-linear-gradient(135deg, #fff 0 3px, #f3d9a8 3px 5px) !important;
+  color: var(--warn);
+  font-weight: 700;
+  outline: 2px dashed var(--hatch);
+  outline-offset: -3px;
+}
+.p-root .p-cell--unknown {
+  color: var(--warn);
+  font-weight: 700;
+  outline: 2px dashed var(--hatch);
+  outline-offset: -3px;
+}
+.p-root .p-table td.p-cell--uncounted .p-cell-tag,
+.p-root .p-table td.p-cell--unknown .p-cell-tag {
+  color: var(--warn);
+  font-weight: 700;
+}
+
+/* 계단 표 — 포화 시작을 한눈에 (stair-feedback) */
+.p-root .p-stair tr.p-stair-row--bad td {
+  background: var(--badbg);
+}
+.p-root .p-stair tr.p-stair-row--warn td {
+  background: var(--warnbg);
+}
+.p-root .p-stair tr.p-stair-row--start td {
+  border-top: 2.5px solid var(--bad);
+}
+.p-root .p-stair tr.p-stair-row--start.p-stair-row--warn td {
+  border-top-color: var(--warn);
+}
+.p-root .p-stair tr.p-stair-row--lastok td {
+  background: var(--okbg);
+}
+.p-root .p-stair-mark {
+  font-size: 6.8pt;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.p-root .p-ok {
+  color: var(--ok);
+  font-weight: 700;
+}
+.p-root .p-warn {
+  color: var(--warn);
+  font-weight: 700;
+}
+.p-root .p-bad {
+  color: var(--bad);
+  font-weight: 700;
+}
+.p-root .p-muted {
+  color: #aab0bb;
+}
+
+/* 범례·경고·각주 */
+.p-root .p-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5mm 5mm;
+  font-size: 7.5pt;
+  color: var(--sub);
+  align-items: center;
+}
+.p-root .p-sw {
+  display: inline-block;
+  width: 4mm;
+  height: 3mm;
+  vertical-align: middle;
+  margin-right: 1mm;
+  border: 1px solid var(--line);
+}
+.p-root .p-sw--line {
+  height: 0;
+  border: 0;
+  border-top: 2px solid var(--accent);
+}
+.p-root .p-sw--solid {
+  height: 0;
+  border: 0;
+  border-top: 2px solid #000;
+}
+.p-root .p-sw--dash {
+  height: 0;
+  border: 0;
+  border-top: 2px dashed #000;
+}
+.p-root .p-sw--top {
+  background: var(--bad);
+}
+.p-root .p-sw--other {
+  background: #f6c9c4;
+}
+.p-root .p-callout {
+  border: 1.5px solid var(--warn);
+  background: var(--warnbg);
+  border-radius: 2mm;
+  padding: 2mm 3mm;
+  font-size: 8.2pt;
+  overflow-wrap: anywhere;
+}
+.p-root .p-callout + .p-callout {
+  margin-top: 1.5mm;
+}
+.p-root .p-bold {
+  font-weight: 700;
+}
+.p-root .p-note {
+  font-size: 7.5pt;
+  color: var(--sub);
+  margin-top: 1.5mm;
+  overflow-wrap: anywhere;
+}
+
+/* 차트 */
+.p-root .p-chart svg {
+  display: block;
+  font-family: inherit;
+}
+.p-root .p-chart .p-legend {
+  margin-top: 1mm;
+}
+
+/* 측정 조건·해석 상자 */
+.p-root .p-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4mm;
+}
+.p-root .p-box {
+  border: 1px solid var(--line);
+  border-radius: 2mm;
+  padding: 2.5mm 3mm;
+  font-size: 8.3pt;
+  min-width: 0;
+}
+.p-root .p-box-sub {
+  font-weight: 700;
+  color: var(--sub);
+  margin-top: 1mm;
+}
+.p-root .p-box ul {
+  margin: 0;
+  padding-left: 4.5mm;
+  list-style: disc;
+}
+.p-root .p-box li {
+  margin: 0.6mm 0;
+}
+.p-root .p-cond {
+  margin: 0;
+}
+.p-root .p-cond > div {
+  display: flex;
+  gap: 2mm;
+}
+.p-root .p-cond dt {
+  flex: 0 0 22mm;
+  color: var(--sub);
+}
+.p-root .p-cond dd {
+  margin: 0;
+}
+
+/* 용어 풀이 */
+.p-root .p-gloss {
+  margin: 0;
+  padding-left: 4.5mm;
+  list-style: disc;
+  font-size: 8pt;
+}
+.p-root .p-gloss li {
+  margin: 0.5mm 0;
+}
+
+/* 서명 */
+.p-root .p-sign {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  font-size: 8.5pt;
+}
+.p-root .p-sign > div {
+  border: 1px solid var(--line);
+  margin-left: -1px;
+  height: 18mm;
+  padding: 1.5mm 2mm;
+  color: var(--sub);
+}
+
+/* 준비 스텝 결과 — 시안 b2-screens 장면 1(.p-line·.p-small) 값 */
+.p-root .p-setup-lead {
+  margin: 0 0 2mm;
+}
+.p-root .p-setup-lead b {
+  font-weight: 700;
+}
+.p-root .p-setup-code {
+  white-space: nowrap;
+}
+.p-root .p-block--setup {
+  padding-top: 1.5mm;
+}
+.p-root .p-setup-kinds {
+  font-size: 8pt;
+  color: var(--sub);
+  margin: 0;
+}
+
+/* 단계별 응답 시간 통계 — 시안 b-screens 4번(.cap 8pt · 숫자 칸 오른쪽 맞춤 · 합계 행) */
+.p-root .p-stats-caption {
+  font-size: 8pt;
+  color: var(--sub);
+  margin: 0 0 2mm;
+}
+.p-root .p-block--stats {
+  padding-top: 1.5mm;
+}
+.p-root .p-stats .p-stats-num {
+  text-align: right;
+  padding: 1.3mm 1.6mm;
+}
+.p-root .p-stats td.p-stats-num {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.p-root .p-stats th {
+  white-space: nowrap;
+}
+.p-root .p-stats-row--total td {
+  border-top: 1.5px solid var(--ink);
+  font-weight: 700;
+}
+.p-root .p-stats-note {
+  font-size: 8pt;
+  color: var(--sub);
+  margin: 0;
+}
+
+/* 요청별 목표와 실제 — 목업 2026-12-24-mix-report 탭 6 값.
+   낱개 블록(mix:only·summary·whynotes)은 위 간격이 서로 달라 안쪽 요소가 가진다. */
+.p-root .p-block--mix {
+  padding-top: 0;
+}
+.p-root .p-mix-summary {
+  padding-top: 4mm;
+}
+.p-root .p-mix-lead,
+.p-root .p-mix-caption {
+  margin: 0 0 2mm;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-mix-caption {
+  font-size: 8pt;
+  color: var(--sub);
+}
+.p-root .p-mix-lead b,
+.p-root .p-mix-notes b {
+  font-weight: 700;
+}
+.p-root .p-mix {
+  font-size: 8.5pt;
+}
+.p-root .p-mix th,
+.p-root .p-mix td {
+  padding: 1mm 1.5mm;
+  text-align: right;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-mix th {
+  white-space: pre-line;
+}
+.p-root .p-mix td {
+  font-variant-numeric: tabular-nums;
+}
+.p-root .p-mix td small {
+  font-size: 7.5pt;
+}
+.p-root .p-mix .p-mix-address {
+  word-break: break-all;
+}
+.p-root .p-mix-charts {
+  display: grid;
+  grid-template-columns: 88mm 88mm;
+  gap: 4mm;
+  padding-top: 3mm;
+}
+.p-root .p-mix-caption--charts {
+  margin-bottom: 0;
+}
+.p-root .p-mix-charts b {
+  display: block;
+  font-size: 8.5pt;
+  font-weight: 700;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-mix-notes {
+  margin: 0;
+  padding: 1.5mm 0 0;
+  list-style: none;
+  font-size: 8pt;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-mix-notes li {
+  margin: 0.5mm 0;
+}
+
+/* 단계별 응답 속도 구간 — 시안 speed-bands-v2 값 그대로 */
+.p-root {
+  --b1: #d6e2f5;
+  --b2: #7f9fd6;
+  --b3: #27407f;
+}
+.p-root .p-block--speed {
+  padding-top: 1.8mm;
+}
+.p-root .p-speed {
+  font-size: 8.5pt;
+}
+.p-root .p-speed th,
+.p-root .p-speed td {
+  padding: 1.4mm 2mm;
+  text-align: right;
+}
+.p-root .p-speed th {
+  text-align: center;
+}
+.p-root .p-speed th small {
+  font-size: 7.3pt;
+}
+.p-root .p-speed td.p-l,
+.p-root .p-speed th.p-l {
+  text-align: left;
+}
+.p-root .p-speed .p-speed-own {
+  font-size: 7.3pt;
+}
+.p-root .p-speed td.p-speed-merged,
+.p-root .p-speed td.p-speed-dash {
+  text-align: center;
+}
+.p-root .p-speed-row--total td {
+  border-top: 1.5px solid var(--ink);
+  font-weight: 700;
+}
+.p-root .p-speed-row--bad td.p-l,
+.p-root .p-speed-row--bad td.p-speed-fail {
+  background: var(--badbg);
+}
+.p-root .p-speed-bar {
+  display: flex;
+  height: 4.4mm;
+  border: 1px solid var(--sub);
+  overflow: hidden;
+}
+.p-root .p-speed-seg {
+  display: block;
+  height: 100%;
+}
+.p-root .p-speed-seg--fast {
+  background: var(--b1);
+}
+.p-root .p-speed-seg--within {
+  background: var(--b2);
+}
+.p-root .p-speed-seg--over {
+  background: var(--b3);
+  background-image: repeating-linear-gradient(
+    45deg,
+    rgba(255, 255, 255, 0.55) 0 1px,
+    transparent 1px 4px
+  );
+}
+.p-root .p-speed-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1mm 5mm;
+  font-size: 7.6pt;
+  color: var(--sub);
+}
+.p-root .p-speed-sw {
+  display: inline-block;
+  width: 6mm;
+  height: 2.8mm;
+  border: 1px solid var(--sub);
+  vertical-align: -0.4mm;
+  margin-right: 1mm;
+}
+.p-root .p-speed-rule {
+  font-size: 8.3pt;
+  margin-top: 2mm;
+  padding: 1.6mm 2.5mm;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--ink);
+}
+.p-root .p-speed-rule--fail {
+  border-left-color: var(--bad);
+}
+.p-root .p-speed-note {
+  font-size: 7.6pt;
+  color: var(--sub);
+  margin-top: 1.5mm;
+}
+
+/* 비교 보고서(A4) — compare-report-v2.html 시안 이식. 값은 시안 그대로, 이름만 p-cmp- 접두 */
+.p-root {
+  --cmp-before: #9aa1ad;
+  --cmp-after: #3b4bc8;
+}
+.p-root .p-cmp-b--section {
+  padding-top: 5mm;
+}
+.p-root .p-cmp-b--lines {
+  padding-top: 1mm;
+}
+.p-root .p-cmp-b--cards {
+  padding-top: 3mm;
+}
+.p-root .p-cmp-b--note {
+  padding-top: 1.5mm;
+}
+.p-root .p-cmp-no {
+  display: inline-block;
+  color: var(--accent);
+  margin-right: 2mm;
+}
+.p-root .p-cmp-ok,
+.p-root .p-cmp-warn,
+.p-root .p-cmp-bad,
+.p-root .p-cmp-same {
+  font-weight: 700;
+}
+.p-root .p-cmp-ok {
+  color: var(--ok);
+}
+.p-root .p-cmp-warn {
+  color: var(--warn);
+}
+.p-root .p-cmp-bad {
+  color: var(--bad);
+}
+.p-root .p-cmp-same {
+  color: var(--sub);
+}
+
+/* 짝 상자 */
+.p-root .p-cmp-pair {
+  display: grid;
+  grid-template-columns: 1fr 8mm 1fr;
+  margin-top: 3mm;
+  align-items: stretch;
+}
+.p-root .p-cmp-run {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  padding: 2mm 3mm;
+  font-size: 8.3pt;
+  border-radius: 2mm;
+}
+.p-root .p-cmp-tag {
+  font-size: 7.5pt;
+  font-weight: 700;
+  color: #fff;
+  background: var(--cmp-before);
+  display: inline-block;
+  padding: 0 2mm;
+  border-radius: 1mm;
+}
+.p-root .p-cmp-run--after {
+  border-color: var(--cmp-after);
+}
+.p-root .p-cmp-run--after .p-cmp-tag {
+  background: var(--cmp-after);
+}
+.p-root .p-cmp-run b {
+  font-size: 9.5pt;
+}
+.p-root .p-cmp-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14pt;
+  color: var(--sub);
+}
+
+/* 비교 결과 상자 */
+.p-root .p-cmp-verdict {
+  display: flex;
+  gap: 4mm;
+}
+/* 46mm: 한글 한 자가 1em인 글꼴에서도 "– 비교 불가"(20pt ≈ 36.8mm)가 안쪽에 여유 있게 들어간다
+   (42mm=안쪽 37mm에선 0.2mm 여유뿐) — 측정 보고서 .p-vbox와 같은 폭 */
+.p-root .p-cmp-vbox {
+  flex: 0 0 46mm;
+  border: 2px solid var(--ok);
+  background: var(--okbg);
+  color: var(--ok);
+  text-align: center;
+  padding: 3mm 2mm;
+  border-radius: 2mm;
+}
+.p-root .p-cmp-vbox--bad {
+  border-color: var(--bad);
+  background: var(--badbg);
+  color: var(--bad);
+}
+.p-root .p-cmp-vbox--warn {
+  border-color: var(--warn);
+  background: var(--warnbg);
+  color: var(--warn);
+}
+.p-root .p-cmp-vbox--ref,
+.p-root .p-cmp-vbox--neutral {
+  border-color: var(--sub);
+  background: var(--faint);
+  color: var(--sub);
+}
+.p-root .p-cmp-vbox-title {
+  font-size: 9pt;
+  font-weight: 700;
+}
+.p-root .p-cmp-vbox-big {
+  font-size: 20pt;
+  font-weight: 800;
+  line-height: 1.1;
+}
+.p-root .p-cmp-vbox-small {
+  font-size: 8pt;
+  margin-top: 1.5mm;
+  color: var(--ink);
+}
+.p-root .p-cmp-vbox-ref {
+  font-size: 8pt;
+  font-weight: 700;
+  margin-top: 1mm;
+}
+.p-root .p-cmp-vbox-verdict {
+  white-space: nowrap;
+}
+.p-root .p-cmp-vbox-big,
+.p-root .p-cmp-vbox-small,
+.p-root .p-cmp-vbox-ref {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+/* 요약 문장 */
+.p-root .p-cmp-summary {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  padding: 2.5mm 4mm;
+  border-radius: 2mm;
+}
+.p-root .p-cmp-summary-title {
+  font-weight: 700;
+  font-size: 9pt;
+  margin-bottom: 1mm;
+  color: var(--sub);
+}
+.p-root .p-cmp-summary ol {
+  margin: 0;
+  padding-left: 5mm;
+  list-style: decimal;
+}
+.p-root .p-cmp-summary li {
+  margin: 0.6mm 0;
+  overflow-wrap: anywhere;
+}
+.p-root .p-cmp-reason {
+  font-size: 8pt;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+.p-root .p-cmp-reason-side {
+  font-weight: 700;
+}
+
+/* 공정 비교 카드 */
+.p-root .p-cmp-fair {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2mm;
+  font-size: 7.8pt;
+}
+.p-root .p-cmp-fair > div {
+  min-width: 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 1.5mm;
+  padding: 1.3mm 2mm;
+}
+.p-root .p-cmp-fair > div small {
+  display: block;
+  color: var(--sub);
+}
+.p-root .p-cmp-fair .p-cmp-warn-text {
+  color: var(--warn);
+}
+.p-root .p-cmp-fair > .p-cmp-fair--diff {
+  border-color: var(--warn);
+  background: var(--warnbg);
+}
+.p-root .p-cmp-fairline {
+  border: 1px solid var(--line);
+  border-radius: 1.5mm;
+  padding: 1.3mm 2mm;
+  font-size: 7.8pt;
+  overflow-wrap: anywhere;
+}
+.p-root .p-cmp-status {
+  margin-top: 1.5mm;
+  font-size: 7.8pt;
+  font-weight: 700;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
+.p-root .p-cmp-sample {
+  margin-top: 1.5mm;
+  font-size: 7.8pt;
+  overflow-wrap: anywhere;
+}
+
+/* 한 줄 고정 글자(「60초 이상」·「▲ 변화율 계산 불가」) — 칸 폭은 그 글자가 들어가도록 따로 잡는다 */
+.p-root .p-nowrap {
+  white-space: nowrap;
+}
+
+/* 핵심 지표 표 */
+.p-root .p-cmp-kpi th,
+.p-root .p-cmp-kpi td,
+.p-root .p-cmp-cond th,
+.p-root .p-cmp-cond td {
+  padding: 1.3mm 1.8mm;
+}
+.p-root .p-cmp-kpi td[class*="p-cmp-chg--"] {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-cmp-chg--better {
+  background: var(--okbg);
+}
+.p-root .p-cmp-chg--worse {
+  background: var(--badbg);
+}
+.p-root .p-cmp-chg--similar,
+.p-root .p-cmp-chg--flat {
+  background: #f4f5f7;
+}
+.p-root .p-cmp-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7mm;
+  min-width: 40mm;
+}
+.p-root .p-cmp-bar {
+  display: block;
+  height: 2.3mm;
+  border-radius: 0.5mm;
+}
+.p-root .p-cmp-bar--before {
+  background: var(--cmp-before);
+}
+.p-root .p-cmp-bar--after {
+  background: var(--cmp-after);
+}
+.p-root .p-cmp-note {
+  font-size: 7.5pt;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+.p-root .p-cmp-note + .p-cmp-note {
+  margin-top: 0.7mm;
+}
+
+/* 측정 조건 대조 표 */
+.p-root .p-cmp-row--diff {
+  background: var(--warnbg);
+}
+
+/* 남은 문제 상자 */
+.p-root .p-cmp-box {
+  border: 1px solid var(--line);
+  border-radius: 2mm;
+  padding: 2mm 3mm;
+  font-size: 8.3pt;
+}
+.p-root .p-cmp-issues--warn {
+  border-color: var(--warn);
+}
+.p-root .p-cmp-box ul {
+  margin: 0;
+  padding-left: 4.5mm;
+  list-style: disc;
+}
+.p-root .p-cmp-box li {
+  margin: 0.5mm 0;
+  overflow-wrap: anywhere;
+}
+.p-root .p-cmp-issues-body {
+  margin: 0;
+}
+.p-root .p-cmp-more {
+  margin-top: 1mm;
+  font-size: 7.5pt;
+  color: var(--sub);
+}
+
+/* 요약판 줄 수 자르기(말줄임) */
+.p-root .p-cmp-clamp1,
+.p-root .p-cmp-clamp2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.p-root .p-cmp-clamp1 {
+  -webkit-line-clamp: 1;
+}
+.p-root .p-cmp-clamp2 {
+  -webkit-line-clamp: 2;
+}
+/* 비교 보고서 꼬리말: 제목만 한 줄 말줄임, 측정 번호·가운데 글·쪽 번호는 줄지 않는다 */
+.p-root .p-cmp-foot-left {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.p-root .p-cmp-foot-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.p-root .p-cmp-foot-ids {
+  flex: none;
+  white-space: pre;
+}
+.p-root .p-cmp-foot-fixed {
+  flex: none;
+  white-space: nowrap;
+}
+.p-root .p-cmp-runlabel.p-cmp-clamp1 {
+  display: inline-block;
+  max-width: 50mm;
+  vertical-align: bottom;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 비교 보고서: 단계별 95% 응답 시간 변화(덤벨 표) — compare-report-v2.html 시안 값 */
+.p-root .p-cmp-db th,
+.p-root .p-cmp-db td {
+  padding: 1.3mm 1.8mm;
+}
+.p-root .p-cmp-db th.p-cmp-db-axis,
+.p-root .p-cmp-db td.p-cmp-db-plot {
+  position: relative;
+  padding: 0;
+}
+.p-root .p-cmp-db-plot svg {
+  position: relative;
+}
+.p-root .p-cmp-db-grid,
+.p-root .p-cmp-db-base {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+}
+.p-root .p-cmp-db-grid {
+  border-left: 1px solid #eceef1;
+}
+.p-root .p-cmp-db-base {
+  border-left: 1px dashed #b42318;
+}
+.p-root .p-cmp-db-text {
+  color: var(--sub);
+}
+.p-root .p-cmp-db-text > div {
+  white-space: nowrap;
+}
+.p-root .p-cmp-db-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2mm 5mm;
+  font-size: 7.5pt;
+  color: var(--sub);
+  align-items: center;
+}
+.p-root .p-cmp-db-sw {
+  display: inline-block;
+  width: 4mm;
+  height: 3mm;
+  vertical-align: middle;
+  margin-right: 1mm;
+  border-radius: 50%;
+}
+
+/* 겹쳐 보기 상자·범례 — 견본 규칙은 덤벨 범례(.p-cmp-db-legend/.p-cmp-db-sw)를 같이 쓴다 */
+.p-root .p-cmp-ov-box {
+  padding: 1.5mm 3mm;
+}
+.p-root .p-cmp-ov-legend {
+  margin-top: 1.5mm;
+}
+.p-root .p-cmp-ov-reading {
+  margin-top: 0.5mm;
+}
+.p-root .p-cmp-ov-sw--box {
+  border-radius: 0;
+}
+.p-root .p-cmp-ov-sw--hatch {
+  background: repeating-linear-gradient(45deg, #f0a49b 0 0.5mm, #b42318 0.5mm 0.75mm);
+}
+.p-root .p-cmp-ov-sw--line {
+  height: 0;
+  border-top: 0.5mm solid;
+}
+.p-root .p-cmp-ov-sw--dash {
+  border-top-style: dashed;
+}
+
+/* 비교 보고서: 단계별 오류 변화 표 — compare-report-v2.html 시안 값 */
+.p-root .p-cmp-err th,
+.p-root .p-cmp-err td {
+  padding: 1.3mm 1.8mm;
+}
+.p-root .p-cmp-err th small.p-cmp-err-sub {
+  display: inline;
+}
+/* 이전·이후 두 조각은 쪼개지지 않고, 줄은 조각 사이에서만 바뀐다 */
+.p-root .p-cmp-err-piece {
+  white-space: nowrap;
+}
+.p-root .p-cmp-err-cell--down {
+  background: var(--okbg);
+}
+.p-root .p-cmp-err-cell--up {
+  background: var(--badbg);
+}
+.p-root .p-cmp-err-cell--flat {
+  background: #f4f5f7;
+}
+
+@media print {
+  .p-root {
+    background: #fff;
+    min-height: 0;
+  }
+  .p-root .p-page {
+    margin: 0;
+    box-shadow: none;
+    break-after: page;
+  }
+  .p-root .p-page--last {
+    break-after: auto;
+  }
+  .p-root .p-noprint {
+    display: none;
+  }
+  .p-root * {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+}
+
+/* 비교 보고서: 응답 속도 구간 비교 — 표·막대·색은 측정 보고서 .p-speed 규칙 그대로 */
+.p-root .p-cmp-spd-box {
+  padding: 1.5mm 3mm;
+}
+.p-root .p-cmp-spd-legend {
+  margin-top: 1.5mm;
+}
+.p-root .p-cmp-spd-warn {
+  margin-top: 1mm;
+}
+
+/* 부록 — 단계별 평균 응답 시간: 카드 88mm 둘 + 간격 4mm = 본문 180mm */
+.p-root .p-steplat-row {
+  display: grid;
+  grid-template-columns: 88mm 88mm;
+  gap: 4mm;
+  padding-top: 3mm;
+}
+.p-root .p-steplat-card svg {
+  display: block;
+}
+.p-root .p-steplat-name {
+  font-size: 8.5pt;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+</style><style>.wide *{letter-spacing:.12em}
+.p-root .p-stair th,.p-root .p-stair td{padding-left:.7mm;padding-right:.7mm}
+*{box-sizing:border-box}body{margin:0;background:#f8fafc;color:#0f172a;font:14px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;padding:32px}
+h1{font-size:20px;margin:0}h2{font-size:16px;margin:44px 0 4px}h2 em{font-style:normal;font-size:12px;background:#4f46e5;color:#fff;border-radius:4px;padding:2px 7px;margin-left:6px}.cap{color:#475569;margin:0 0 12px;max-width:1040px}
+.w{width:1040px}.n390{width:358px}.w,.n390{word-break:keep-all;overflow-wrap:anywhere}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc;padding:8px 12px;margin-bottom:12px}
+.two{display:block}.two>div{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}.two>div+div{margin-top:6px;border-top:1px solid #e2e8f0;padding-top:6px}
+.bt{font-size:13px;font-weight:500;color:#475569}.bd{font-size:12px;font-weight:500;border-radius:99px;padding:1px 10px;background:#f1f5f9;color:#475569;white-space:nowrap}.bd.a{background:#eef2ff;color:#3730a3}
+.bh{font-size:12px;color:#64748b}.n1{font-size:13px;font-weight:600;color:#334155;font-variant-numeric:tabular-nums}.whole{font-size:11px;border:1px solid #cbd5e1;border-radius:4px;padding:0 6px;color:#475569;background:#fff}
+.st{margin:14px 0 4px;font-size:12px;color:#334155;font-weight:600}
+.ox{overflow-x:auto}.t{border-collapse:collapse;width:100%;font-size:14px}.t th{background:#f8fafc;color:#475569;font-weight:500;text-align:left}.t th,.t td{padding:4px 8px;white-space:nowrap;border-top:1px solid #e2e8f0;font-variant-numeric:tabular-nums}.t th:nth-child(11),.t td:nth-child(11){background:#eef2ff}
+.pill{font-size:12px;font-weight:500;border-radius:99px;padding:2px 8px;background:#d1fae5;color:#065f46}.pill.r{background:#fee2e2;color:#991b1b}
+.card{border:1px solid #e2e8f0;border-radius:12px;background:#fff;padding:20px;margin-bottom:12px}.ct{font-size:16px}.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.tile{border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;padding:12px}.tile p{margin:0 0 6px;font-size:13px}.big{font-size:24px;font-weight:700}.big small{font-size:14px;color:#64748b;margin-left:4px}.pr{height:8px;background:#e2e8f0;border-radius:4px;overflow:hidden;margin-top:6px}.pr div{height:100%}
+.q{font-style:normal;font-size:10px;border:1px solid #94a3b8;border-radius:99px;padding:0 4px;color:#64748b}.tip{border-top:1px dashed #cbd5e1;margin:12px 0 0;padding-top:8px}
+.warn{border:1px solid #fcd34d;background:#fffbeb;color:#78350f;border-radius:6px;padding:8px 12px;font-size:14px;margin-bottom:12px}.fold{margin-top:6px;font-weight:600;font-size:13px}.warn ul{margin:4px 0 0;padding-left:20px;font-size:13px}
+.p-root.pp{min-height:0;background:none}.p-root .p-page.pg{height:auto;margin:0;padding:6mm 15mm;box-shadow:0 1px 4px #0003}.p-root .hl>*,.p-root .p-table .hl td{background:#eef2ff}.p-root div.hl{background:#eef2ff}
+</style></head><body>
+<h1>연결 방식 리포트·비교 목업 (connection-mode C)</h1><p class="cap">2026-12-24에 고른 목업 2·3에 없던 화면을 그렸습니다. 숫자와 이름은 예시입니다. 옅은 파란 바탕의 표 칸·줄은 새로 생기는 자리이고, 실제 화면에는 이 바탕이 없습니다.</p>
+<h2>1-가. 리포트 방식 줄: 응답 시간 기준 아래에 따로 한 줄 (고름, 2026-12-25)</h2><p class="cap">모든 run에서 같은 자리입니다. 계단 상자 안에는 다시 적지 않습니다.</p><div class="w"><div class="bar"><span class="bt">응답 시간 기준</span><span class="bd g">헤더까지</span><span class="bh">응답 헤더를 받은 시각까지 잰 값입니다(본문을 받는 시간 제외). 요약·그래프·판정이 이 값을 씁니다.</span></div><div class="bar"><span class="bt">연결 방식</span><span class="bd g">연결 이어 쓰기</span><span class="n1">새 연결 312개</span><span class="bh">한 번 연 연결을 계속 다시 씁니다. 응답 시간에 연결을 맺는 시간이 거의 섞이지 않습니다.</span></div></div>
+<h2>1-나. 리포트 방식 줄: 응답 시간 기준과 한 상자 (고르지 않음)</h2><p class="cap">상자가 하나 줄어듭니다. 두 줄이 붙어 있어 하나씩 눈에 띄는 정도는 덜합니다.</p><div class="w"><div class="bar two"><div><span class="bt">응답 시간 기준</span><span class="bd g">헤더까지</span><span class="bh">응답 헤더를 받은 시각까지 잰 값입니다(본문을 받는 시간 제외). 요약·그래프·판정이 이 값을 씁니다.</span></div><div><span class="bt">연결 방식</span><span class="bd g">연결 이어 쓰기</span><span class="n1">새 연결 312개</span><span class="bh">한 번 연 연결을 계속 다시 씁니다. 응답 시간에 연결을 맺는 시간이 거의 섞이지 않습니다.</span></div></div></div>
+<h2>2. 방식 줄의 다른 모습</h2><p class="cap">2번부터 8번까지는 그린 대로 고름(2026-12-25). 고른 뒤 바뀐 것: 「(받은 보고까지)」를 중단된 run에도 붙인다(부하기가 끊겨도 「중단」으로 남아 합이 모자랄 수 있음).</p><div class="w"><p class="st">「반복마다 새 연결」 run</p><div class="bar"><span class="bt">연결 방식</span><span class="bd a">반복마다 새 연결</span><span class="n1">새 연결 48,120개</span><span class="bh">시나리오를 한 번 돌 때마다 연결을 새로 엽니다. 응답 시간에 연결을 맺는 시간이 들어갑니다.</span></div><p class="st">유지 구간 기준으로 보는 run: 새 연결 수는 run 전체의 합이라 「전체 구간」 표지가 붙음</p><div class="bar"><span class="bt">연결 방식</span><span class="bd g">연결 이어 쓰기</span><span class="n1">새 연결 312개</span><span class="whole">전체 구간</span><span class="bh">한 번 연 연결을 계속 다시 씁니다. 응답 시간에 연결을 맺는 시간이 거의 섞이지 않습니다.</span></div><p class="st">옛 버전 부하기가 섞여 수를 모르는 run</p><div class="bar"><span class="bt">연결 방식</span><span class="bd g">연결 이어 쓰기</span><span class="n1">새 연결 —</span><span class="bh">한 번 연 연결을 계속 다시 씁니다. 응답 시간에 연결을 맺는 시간이 거의 섞이지 않습니다.</span></div><p class="st">부하기가 도중에 끊겨 실패한 run: 받은 만큼만 더한 수라고 적음</p><div class="bar"><span class="bt">연결 방식</span><span class="bd g">연결 이어 쓰기</span><span class="n1">새 연결 1,204개 (받은 보고까지)</span><span class="bh">한 번 연 연결을 계속 다시 씁니다. 응답 시간에 연결을 맺는 시간이 거의 섞이지 않습니다.</span></div><p class="st">이 기능 전에 돌린 run</p><div class="bar"><span class="bt">연결 방식</span><span class="bd g">기록 없음</span><span class="bh">연결 방식을 기록하기 전 버전에서 돌린 run입니다.</span></div></div>
+<p class="st">좁은 창(390px)</p><div class="n390"><div class="bar"><span class="bt">연결 방식</span><span class="bd a">반복마다 새 연결</span><span class="n1">새 연결 1,234,567개</span><span class="whole">전체 구간</span><span class="bh">시나리오를 한 번 돌 때마다 연결을 새로 엽니다. 응답 시간에 연결을 맺는 시간이 들어갑니다.</span></div></div>
+<h2>3. 계단 표: 「새 연결」 칸</h2><p class="cap">판정 왼쪽입니다. 목업 2와 같은 자리이고, 옛 run은 「—」입니다. 측정 구간 안에서 맺은 수라 계단 값을 다 더해도 방식 줄의 수보다 작습니다.</p><div class="w"><div class="ox"><table class="t"><tr><th>#</th><th>목표(iter/s)</th><th>달성(iter/s)</th><th>처리량(req/s)</th><th>p50</th><th>p95</th><th>p99</th><th>오류율</th><th>dropped</th><th>측정 구간</th><th>새 연결</th><th>판정</th></tr><tr><td>1</td><td>640</td><td>640</td><td>3,200</td><td>31</td><td>44</td><td>52</td><td>0.0%</td><td>0</td><td>10:00:15–10:01:00</td><td>42</td><td><span class='pill '>정상</span> <span class=bh></span></td></tr><tr><td>2</td><td>1,280</td><td>1,279.8</td><td>6,399</td><td>32</td><td>47</td><td>58</td><td>0.0%</td><td>0</td><td>10:01:15–10:02:00</td><td>18</td><td><span class='pill '>정상</span> <span class=bh></span></td></tr><tr><td>3</td><td>2,560</td><td>1,902.4</td><td>9,512</td><td>240</td><td>1,850</td><td>60,000</td><td>100.0%</td><td>1,234,567</td><td>10:02:15–10:03:00</td><td>1,234,567</td><td><span class='pill r'>포화</span> <span class=bh>달성 74.3% · p99 1034.5×</span></td></tr></table></div></div>
+<h2>4. 연결 비용 카드: 「반복마다 새 연결」 run</h2><p class="cap">지금 글은 재사용률이 낮으면 문제라고 말합니다. 이 방식에서는 낮은 것이 정상이라 글을 바꾸고 막대를 회색으로 둡니다.</p><div class="w"><div class="card"><b class="ct">연결 비용</b> <i class="q">?</i><p class="bh" style="margin:2px 0 12px">run 동안 연결 48,120개를 새로 맺었습니다. 반복마다 새로 연결하도록 고른 run이라 재사용률은 낮게 나오는 것이 정상입니다.</p><div class="g3"><div class="tile"><span class="bh">연결 재사용률 <i class="q">?</i></span><div class="big">66.7%</div><div class="pr"><div style="width:66.7%;background:#94a3b8"></div></div></div><div class="tile"><span class="bh">새로 연 연결</span><div class="big">48,120<small>개</small></div></div><div class="tile"><p>DNS 조회 <span class="bh">p50 1ms · p95 3ms</span></p><p>connect (TCP+TLS) <span class="bh">p50 12ms · p95 31ms</span></p></div></div><p class="bh tip"><b>「재사용률」 ? 를 눌렀을 때:</b> 한 반복 안의 요청끼리만 연결을 다시 씁니다. 반복이 바뀌면 새로 맺으므로, 스텝이 하나면 0%에 가깝습니다.</p></div></div><p class="st">「연결 이어 쓰기」 run은 지금 그대로</p><div class="w"><div class="card"><b class="ct">연결 비용</b> <i class="q">?</i><p class="bh" style="margin:2px 0 12px">요청을 312개 연결로 처리했어요. 재사용률이 높을수록 연결 오버헤드가 줄어 좋습니다.</p><div class="g3"><div class="tile"><span class="bh">연결 재사용률 <i class="q">?</i></span><div class="big">99.7%</div><div class="pr"><div style="width:99.7%;background:#22c55e"></div></div></div><div class="tile"><span class="bh">새로 연 연결</span><div class="big">312<small>개</small></div></div><div class="tile"><p>DNS 조회 <span class="bh">p50 1ms · p95 3ms</span></p><p>connect (TCP+TLS) <span class="bh">p50 12ms · p95 31ms</span></p></div></div><p class="bh tip"><b>「재사용률」 ? 를 눌렀을 때:</b> 재사용률이 낮으면(90% 미만) keep-alive가 꺼졌거나 서버가 연결을 끊는 것일 수 있어요.</p></div></div>
+<h2>5. 비교 화면: 방식이 다를 때</h2><p class="cap">연결 방식이 기록된 run이 하나라도 있을 때만 견줍니다(고름, 2026-12-25). 모두 옛 run이면 안내가 없습니다. 「응답 시간 기준이 다릅니다」 안내 바로 아래입니다. 목업 3의 「이전·이후」는 이 화면이 쓰는 말인 「기준 run·비교 run」으로, 「빨라졌다고」는 「빨라지거나 느려졌다고」로 바꿨습니다.</p><div class="w"><p class="st">run 두 개</p><div class="warn"><b>두 run의 연결 방식이 다릅니다</b> (기준 run: 기록 없음, 비교 run: 연결 이어 쓰기). 응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라지거나 느려졌다고 보기 어렵습니다.</div><p class="st">run 세 개 이상 (펼친 모습, 처음에는 접힘)</p><div class="warn"><b>run마다 연결 방식이 다릅니다.</b> 응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라지거나 느려졌다고 보기 어렵습니다.<div class="fold">▾ run별 연결 방식 — 연결 이어 쓰기 2개 · 반복마다 새 연결 1개 · 기록 없음 1개</div><ul><li><b>기준 run</b> #A1B2C3 — 기록 없음</li><li>비교 run #D4E5F6 — 연결 이어 쓰기</li><li>비교 run #G7H8J9 (개선 후 1차) — 연결 이어 쓰기</li><li>비교 run #K1M2N3 — 반복마다 새 연결</li></ul></div></div>
+<h2>6. 인쇄: 첫 쪽 머리</h2><p class="cap">「응답 시간 기준」 아래 한 줄입니다. 유지 구간 기준이면 수 뒤에 「(전체 구간)」, 실패·중단된 run이면 「(받은 보고까지)」, 둘 다면 「(받은 보고까지, 전체 구간)」을 붙입니다. 옛 run은 「기록 없음」입니다.</p><div class="p-root pp" style=""><div class="p-page pg"><div class="p-meta"><div><span>대상 시스템</span>order.example.com</div><div><span>측정 시각</span>2026-12-25 10:00:00 ~ 10:03:00</div><div><span>부하 조건</span>계단 3개 · 640 → 2,560 iter/s</div><div><span>측정 식별</span>#D4E5F6</div></div><div class="p-meta-basis"><div><span>응답 시간 기준</span><div class="p-meta-basis-value">헤더까지</div></div><div class="hl"><span>연결 방식</span><div class="p-meta-basis-value">연결 이어 쓰기 · 새 연결 312개</div></div></div></div></div>
+<h2>7. 인쇄: 계단 표</h2><p class="cap">폭 180mm 안에 넣으려고 측정 구간의 시각을 두 줄로 나누고, 머리글의 단위를 아래 줄로 내리고, 칸 좌우 여백을 1.2mm에서 0.7mm로 줄였습니다. 아래 것은 Windows 글꼴처럼 글자가 넓을 때를 흉내 낸 것입니다.</p><div class="p-root pp" style=""><div class="p-page pg"><table class="p-table p-stair"><colgroup><col style="width:6.5mm"><col style="width:15mm"><col style="width:15.5mm"><col style="width:16.5mm"><col style="width:13.3mm"><col style="width:13.3mm"><col style="width:13.3mm"><col style="width:13.5mm"><col style="width:16.5mm"><col style="width:17.6mm"><col style="width:16.5mm"><col style="width:22.5mm"></colgroup><thead><tr><th>#</th><th>목표<small>iter/s</small></th><th>달성<small>iter/s</small></th><th>처리량<small>req/s</small></th><th>p50</th><th>p95</th><th>p99</th><th>오류율</th><th>dropped</th><th>측정 구간</th><th>새 연결</th><th>판정</th></tr></thead><tbody><tr class=""><td>1</td><td>640</td><td>640</td><td>3,200</td><td>31</td><td>44</td><td>52</td><td>0.0%</td><td>0</td><td>10:00:15–<br>10:01:00</td><td>42</td><td class="p-ok"><div class="p-status">정상</div></td></tr><tr class="p-stair-row--lastok"><td>2</td><td>1,280</td><td>1,279.8</td><td>6,399</td><td>32</td><td>47</td><td>58</td><td>0.0%</td><td>0</td><td>10:01:15–<br>10:02:00</td><td>18</td><td class="p-ok"><div class="p-stair-mark">▲ 마지막 정상</div><div class="p-status">정상</div></td></tr><tr class="p-stair-row--start p-stair-row--bad"><td>3</td><td>2,560</td><td>1,902.4</td><td>9,512</td><td>240</td><td>1,850</td><td>60,000</td><td>100.0%</td><td>1,234,567</td><td>10:02:15–<br>10:03:00</td><td>1,234,567</td><td class="p-bad"><div class="p-stair-mark">▼ 여기부터 포화</div><div class="p-status">포화</div><small>달성 74.3% · p99 1034.5×</small></td></tr></tbody></table></div></div><div style="height:12px"></div><div class="p-root pp wide" style=""><div class="p-page pg"><table class="p-table p-stair"><colgroup><col style="width:6.5mm"><col style="width:15mm"><col style="width:15.5mm"><col style="width:16.5mm"><col style="width:13.3mm"><col style="width:13.3mm"><col style="width:13.3mm"><col style="width:13.5mm"><col style="width:16.5mm"><col style="width:17.6mm"><col style="width:16.5mm"><col style="width:22.5mm"></colgroup><thead><tr><th>#</th><th>목표<small>iter/s</small></th><th>달성<small>iter/s</small></th><th>처리량<small>req/s</small></th><th>p50</th><th>p95</th><th>p99</th><th>오류율</th><th>dropped</th><th>측정 구간</th><th>새 연결</th><th>판정</th></tr></thead><tbody><tr class=""><td>1</td><td>640</td><td>640</td><td>3,200</td><td>31</td><td>44</td><td>52</td><td>0.0%</td><td>0</td><td>10:00:15–<br>10:01:00</td><td>42</td><td class="p-ok"><div class="p-status">정상</div></td></tr><tr class="p-stair-row--lastok"><td>2</td><td>1,280</td><td>1,279.8</td><td>6,399</td><td>32</td><td>47</td><td>58</td><td>0.0%</td><td>0</td><td>10:01:15–<br>10:02:00</td><td>18</td><td class="p-ok"><div class="p-stair-mark">▲ 마지막 정상</div><div class="p-status">정상</div></td></tr><tr class="p-stair-row--start p-stair-row--bad"><td>3</td><td>2,560</td><td>1,902.4</td><td>9,512</td><td>240</td><td>1,850</td><td>60,000</td><td>100.0%</td><td>1,234,567</td><td>10:02:15–<br>10:03:00</td><td>1,234,567</td><td class="p-bad"><div class="p-stair-mark">▼ 여기부터 포화</div><div class="p-status">포화</div><small>달성 74.3% · p99 1034.5×</small></td></tr></tbody></table></div></div>
+<h2>8. 비교 인쇄: 안내와 시험 조건 표</h2><p class="cap">지금은 「그 밖의 설정: 다름」으로만 나옵니다. 이름과 값을 적습니다.</p><div class="p-root pp" style=""><div class="p-page pg"><div class="p-cmp-sample p-cmp-latency-basis">연결 방식이 다릅니다(이전: 기록 없음, 이후: 연결 이어 쓰기). 응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라지거나 느려졌다고 보기 어렵습니다.</div><h3 class="p-h3" style="margin-top:5mm">시험 조건</h3><table class="p-table p-cmp-cond"><tr><th>항목</th><th>이전</th><th>이후</th></tr><tr><td class="p-l">부하 모델</td><td>도착률 (계단)</td><td>도착률 (계단)</td></tr><tr class="hl"><td class="p-l">연결 방식</td><td>기록 없음</td><td class="p-warn">연결 이어 쓰기</td></tr><tr><td class="p-l">응답 시간 기준</td><td>헤더까지</td><td>헤더까지</td></tr></table></div></div>
+</body></html>
