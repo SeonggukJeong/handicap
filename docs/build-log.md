@@ -2208,3 +2208,12 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 - **라이브에서 배운 것**: 처음 고른 run들은 옛 방식으로 센 수와 새 수가 같아서 카드가 어느 쪽을 쓰는지 가리지 못했다. 준비 스텝이 있는 run으로 두 수를 다르게 만들어 확인했다.
 - **함정**: 새 연결 수의 드레인·송신 가드 자리(`crates/engine/CLAUDE.md`) · `ConnectionSeconds`는 시작 감시를 건드리지 않음, 합계는 `opened_total` 한 곳(`crates/controller/CLAUDE.md`).
 - **측정 검증**: `verify-measurement` 전체 판(`a38df50a`) 1236 / 1236.
+
+## connection-mode B — 실행 창·스케줄에서 연결 방식 고르기 (2026-12-25, roadmap §B157, ADR-0074)
+
+- **파이프라인**: plan `e4a0aa92`(앞 세션) → SDD 네 task(구현·리뷰 Sonnet) + 라이브. Task 3만 한 번 고쳤다(`b066251e`, production 결함 없음 — PC 세는 방식·시나리오·요청별 계획 배선을 되돌려도 통과하던 시험). 마지막 `handicap-reviewer`(opus) CHANGES-REQUESTED 하나(코드 결함 아님 — 목업·plan·시험의 예시 숫자를 바꿈) → APPROVED. 보안 표면 무관(N/A, `finish-slice` §0 grep 매치 0). 코드 `54d5b491`..`39487093`.
+- **무엇**: `ConnectionModeField` 하나를 실행 창(간단·상세)과 스케줄 폼이 함께 쓴다. 두 폼이 보내는 profile에 `connection_mode`가 늘 실린다. 「반복마다 새 연결」이고 부하 PC 한 대가 240초 안에 16,000개를 넘게 열 어림이면 숫자와 함께 경고하고(`portLimit.ts`), 켜진 `Connection: close` 헤더가 있는 스텝은 이름을 보여 준다(`connectionClose.ts`). 둘 다 실행을 막지 않는다.
+- **라이브**(연결을 세는 응답기): 이어 쓰기 VU 4 → 요청 920에 연결 4 · 반복마다 새 연결 VU 4 → 888 = 888 · `Connection: close` 스텝 둘, 이어 쓰기 VU 2 → 448 = 448(실행 전에 알림과 스텝 이름). 셋 다 리포트의 새 연결 수와 같다. 도착률 100·600초 → 「최대 24,000개」 경고, 실행하기는 눌린다. 다시 실행·프리셋·스케줄 다시 열기에서 고른 값 유지.
+- **극단값**: 스텝 50개·이름 76자·목표 1,000,000에서 경고 둘과 안내를 펼치고 390·768·1110px × 실행 창 간단·상세·스케줄 폼 — 글 넘침·겹침·가로 스크롤 없음, 칸의 빈 곳을 눌러도 골라짐.
+- **US**: US3 확인. US4는 C에서.
+- **확인하지 않은 것**: 풀 부하기 여러 대에서 경고의 PC 수(자동 시험으로만) · 요청별 부하의 경고 화면(자동 시험으로만) · Windows.

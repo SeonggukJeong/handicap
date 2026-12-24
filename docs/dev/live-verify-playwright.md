@@ -67,6 +67,10 @@
 
 - **RunDialog 부하모델 타일 radio는 `<label>` 요소가 아니라 `label:has-text(...)` 셀렉터가 미매치하고, accname도 `aria-label`이 아니라 `input.labels[0]`에서 온다** — evaluate 안에서 `input[type=radio]`를 모아 `labels[0].textContent`로 이름을 뽑아 `.click()`. 카피 개명으로 타일 제목·입력 라벨·HelpTip이 같은 단어("도착률")를 공유하면 전체-input 스캔의 첫 매치가 radio일 수 있다 — **값 입력 대상은 `input[type="number"]`로 스코프**하고, 정확 라벨은 공백 유무로 구분(타일 "도착률 (초당 반복)" vs 입력 "도착률(초당 반복)" — ko 표 #13/#9의 의도적 구분·RTL 정규식 tightening과 같은 트릭). 다이얼로그 제출 버튼("실행하기")도 `[role="dialog"]` 스코프 셀렉터가 미매치할 수 있어 evaluate에서 텍스트 정확일치로 찾는 게 결정적.
 
+## 칸 전체가 label인 라디오는 제목 글을 눌러 고른다 (connection-mode B 2026-12-25)
+
+- **「연결 방식」 칸은 label이 라디오를 덮어, Playwright가 라디오를 직접 누르면(`getByRole("radio").click()`) 「다른 요소가 클릭을 가로챔」으로 30초 뒤 실패한다** — 결함이 아니다(사람은 label을 누른다). 제목 글을 `getByText(...)`로 누르고, 빈 곳까지 눌리는지는 칸 안쪽 모서리의 `document.elementFromPoint`가 `LABEL`인지로 본다. 스크립트 첫 줄에 `page.setDefaultTimeout(5000)`을 두면 못 찾을 때 빨리 멈춘다.
+
 ## useBlocker/beforeunload 이탈 가드 검증 (unsaved-changes-guard 2026-07-12)
 
 - **차단된 내비게이션에서 `browser_navigate_back`(=page.goBack)은 "waiting for navigation until commit" 60s 타임아웃으로 끝난다 — 이게 차단 *성공*의 정상 신호다**(에러로 오진 금지: useBlocker가 POP을 막아 commit할 내비게이션이 없다). 검증은 goBack 대신 `browser_evaluate`로 `history.back()`(즉시 반환) 발사 후 **별도 evaluate**에서 모달 존재/URL 잔류 단언.
