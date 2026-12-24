@@ -11,9 +11,11 @@ import { CompareOverlaySection } from "../components/compare/CompareOverlaySecti
 import { InsightCompareMatrix } from "../components/compare/InsightCompareMatrix";
 import { runDisplayLabel } from "../compare/runLabel";
 import { basisNotice } from "../compare/basisNotice";
+import { connectionModeNotice } from "../compare/connectionModeNotice";
 import { latencyBasisNotice } from "../compare/latencyBasisNotice";
 import { setupShareNotice } from "../compare/setupShareNotice";
 import { LatencyBasisNote } from "../components/compare/LatencyBasisNote";
+import { ConnectionModeNote } from "../components/compare/ConnectionModeNote";
 import { sampleNotice } from "../compare/sampleNotice";
 import { ruleNotice } from "../compare/statusRuleNotice";
 import { profileSummary } from "../runs/profileSummary";
@@ -196,6 +198,10 @@ function ScenarioCompareInner({
     () => latencyBasisNotice(reports, baseline),
     [reports, baseline],
   );
+  const connectionModeMismatch = useMemo(
+    () => connectionModeNotice(reports, baseline),
+    [reports, baseline],
+  );
   const setupShareMismatch = useMemo(
     () => setupShareNotice(reports, baseline),
     [reports, baseline],
@@ -304,6 +310,9 @@ function ScenarioCompareInner({
 
       {latencyBasisMismatch && (
         <LatencyBasisNote notice={latencyBasisMismatch} labels={runLabels} />
+      )}
+      {connectionModeMismatch && (
+        <ConnectionModeNote notice={connectionModeMismatch} labels={runLabels} />
       )}
       {setupShareMismatch && (
         <div className="mb-4">

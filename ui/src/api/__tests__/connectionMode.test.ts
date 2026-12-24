@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { effectiveConnectionMode } from "../connectionMode";
+import { comparedConnections, effectiveConnectionMode } from "../connectionMode";
 import { normalizeProfile } from "../runPrefill";
-import { ProfileSchema } from "../schemas";
+import { ProfileSchema, type Report } from "../schemas";
 
 const BASE = { vus: 2, duration_seconds: 5 };
 const STAGES = [{ target: 10, duration_seconds: 5 }];
@@ -40,5 +40,43 @@ describe("effectiveConnectionMode", () => {
     expect(eff({ stages: STAGES })).toBeNull();
     const mix = { entry: "rate", rows: [], points: [], repeat: 1 };
     expect(eff({ request_mix: mix })).toBeNull();
+  });
+});
+
+describe("comparedConnections", () => {
+  const report = (profile: unknown, mode?: "reuse" | "per_iteration") =>
+    ({
+      run: { id: "r", profile },
+      connections: mode ? { mode, opened: 1 } : undefined,
+    }) as unknown as Report;
+  const oldVu = report(BASE);
+  const oldRate = report({ ...BASE, target_rps: 10 });
+  const newReuse = report({ ...BASE, connection_mode: "reuse" }, "reuse");
+
+  it("저장된 방식이 하나도 없으면 null이다", () => {
+    expect(comparedConnections([oldVu, oldRate])).toBeNull();
+  });
+
+  it("옛 run은 실효 방식으로 순서대로 센다", () => {
+    expect(comparedConnections([oldVu, newReuse])).toEqual(["reuse", "reuse"]);
+    expect(comparedConnections([oldRate, newReuse])).toEqual(["none", "reuse"]);
+  });
+
+  it("프로필에만 저장된 값이 있어도 견준다", () => {
+    expect(comparedConnections([report({ ...BASE, connection_mode: "reuse" }), oldRate])).toEqual([
+      "reuse",
+      "none",
+    ]);
+  });
+
+  it("프로필을 읽지 못하고 connections도 없으면 그 칸만 null이다", () => {
+    expect(comparedConnections([report({ vus: "x" }), newReuse])).toEqual([null, "reuse"]);
+  });
+
+  it("프로필이 깨져도 connections가 있으면 그 mode다", () => {
+    expect(comparedConnections([report({ vus: "x" }, "per_iteration"), oldVu])).toEqual([
+      "per_iteration",
+      "reuse",
+    ]);
   });
 });

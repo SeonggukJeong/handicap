@@ -2747,6 +2747,14 @@ export const ko = {
       "run마다 준비 스텝 실행 방식이 다릅니다. 「준비 성공」·「준비 실패」는 방식에 따라 슬롯·VU 수이거나 실행 횟수라 그대로 비교할 수 없습니다.",
     latencyBasisBaseRun: "기준 run",
     latencyBasisOtherRun: "비교 run",
+    connectionModePairLead: "두 run의 연결 방식이 다릅니다",
+    connectionModePairRuns: (base: string, other: string) =>
+      `(기준 run: ${base}, 비교 run: ${other}).`,
+    connectionModeManyLead: "run마다 연결 방식이 다릅니다.",
+    connectionModeTail:
+      "응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라지거나 느려졌다고 보기 어렵습니다.",
+    connectionModeListToggle: (counts: Array<{ name: string; n: number }>) =>
+      `run별 연결 방식 — ${counts.map((c) => `${c.name} ${c.n.toLocaleString("ko-KR")}개`).join(" · ")}`,
     sampleNotice:
       "고른 run 중 일부는 실패한 요청을 포함해 응답 시간을 계산했습니다. 응답 시간을 그대로 비교하기 어렵습니다.",
     statusRuleNotice:

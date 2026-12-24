@@ -160,6 +160,37 @@ describe("ScenarioComparePage", () => {
     expect(screen.queryByText(/집계 기준이 다릅니다/)).not.toBeInTheDocument();
   });
 
+  it("응답 시간 기준도 연결 방식도 다르면 연결 방식 안내가 응답 시간 기준 안내 다음에 온다", async () => {
+    const b = {
+      ...reportB,
+      latency_basis: { selected: "body" },
+      connections: { mode: "per_iteration", opened: 10 },
+    };
+    vi.spyOn(api, "getRunReport").mockImplementation((id: string) =>
+      Promise.resolve((id === "A" ? baseReport : b) as never),
+    );
+    renderPage("/scenarios/S1/compare?runs=A,B&baseline=A");
+    await screen.findByText("p95_ms");
+    const latency = screen.getByText(/^응답 시간 기준이 다릅니다/).closest('[role="status"]');
+    const next = latency?.parentElement?.nextElementSibling as HTMLElement;
+    expect(within(next).getByRole("status").textContent).toBe(
+      "두 run의 연결 방식이 다릅니다 (기준 run: 연결 이어 쓰기, 비교 run: 반복마다 새 연결). 응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라지거나 느려졌다고 보기 어렵습니다.",
+    );
+  });
+
+  it("옛 VU run과 옛 도착률 run을 비교하면 연결 방식 안내가 없다", async () => {
+    const b = {
+      ...reportB,
+      run: { ...reportB.run, profile: { ...reportB.run.profile, target_rps: 10 } },
+    };
+    vi.spyOn(api, "getRunReport").mockImplementation((id: string) =>
+      Promise.resolve((id === "A" ? baseReport : b) as never),
+    );
+    renderPage("/scenarios/S1/compare?runs=A,B&baseline=A");
+    await screen.findByText("p95_ms");
+    expect(screen.queryByText(/연결 방식이 다릅니다/)).not.toBeInTheDocument();
+  });
+
   it("shows_setup_share_notice: 준비 스텝 실행 방식이 다르면 안내가 보인다", async () => {
     const setup = { ok: 3, failed: 0, interrupted: 0, steps: [] };
     const a = { ...baseReport, setup };
