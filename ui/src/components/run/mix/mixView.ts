@@ -22,6 +22,13 @@ export const percentText = (v: number): string =>
 
 export const countText = (v: number): string => localized(Math.round(v));
 
+/** 눈금 간격: 1·2·2.5·5에 10의 거듭제곱을 곱한 수 가운데 `v` 이상인 가장 작은 것. `v`는 0보다 크다. */
+export function nice(v: number): number {
+  const power = 10 ** Math.floor(Math.log10(v));
+  const lead = v / power;
+  return ([1, 2, 2.5, 5].find((n) => lead <= n + 1e-9) ?? 10) * power;
+}
+
 /** 줄마다의 색. 예상 건수(답이 없으면 적은 값으로 센 건수)가 많은 7개까지 다른 색을 쓰고,
  *  요청 수를 셀 수 없는 줄은 null. */
 export function rowColors(d: MixDraft, plan: Plan | null): (string | null)[] {

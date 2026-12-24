@@ -15,6 +15,7 @@ import { mixTable } from "../../run/mix/mixTable";
 import { PageSection } from "../../ui/PageSection";
 import { SampleTag } from "../SampleTag";
 import { MixFlowStarts } from "./MixFlowStarts";
+import { MixPicture } from "./MixPicture";
 import { MixReasons } from "./MixReasons";
 import { MixResultTable } from "./MixResultTable";
 import { latencyText } from "./mixText";
@@ -83,9 +84,10 @@ export function MixReportSection({
     [report.request_mix, scenario, addressOf],
   );
   const starts = report.flow_starts ?? [];
-  if (model !== null) {
+  if (report.request_mix && model !== null) {
     return (
       <TargetsAndActual
+        mix={report.request_mix}
         model={model}
         uncounted={uncounted}
         view={sampleView(report)}
@@ -102,11 +104,13 @@ export function MixReportSection({
 }
 
 function TargetsAndActual({
+  mix,
   model,
   uncounted,
   view,
   starts,
 }: {
+  mix: ReportRequestMix;
   model: MixReportModel;
   uncounted: string[];
   view: SampleView;
@@ -121,10 +125,13 @@ function TargetsAndActual({
       ),
     [model],
   );
-  const colorOf = (row: number): string => {
-    const at = colored.indexOf(row);
-    return at < 0 ? MIX_OTHER_COLOR : MIX_COLORS[at];
-  };
+  const colorOf = useCallback(
+    (row: number): string => {
+      const at = colored.indexOf(row);
+      return at < 0 ? MIX_OTHER_COLOR : MIX_COLORS[at];
+    },
+    [colored],
+  );
   return (
     <PageSection
       ariaLabel={T.title}
@@ -142,6 +149,16 @@ function TargetsAndActual({
           ),
         )}
       </p>
+      {model.loadStarted && selected !== null && (
+        <MixPicture
+          mix={mix}
+          model={model}
+          selected={selected}
+          onSelect={setSelected}
+          colorOf={colorOf}
+          sampleTag={view.tag}
+        />
+      )}
       <MixResultTable
         model={model}
         selected={model.loadStarted ? selected : null}

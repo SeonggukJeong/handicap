@@ -36,7 +36,7 @@ import {
   type MixSeries,
 } from "./mixPlan";
 import type { MixTable } from "./mixTable";
-import { countText, percentText, rateText, rowColors } from "./mixView";
+import { countText, nice, percentText, rateText, rowColors } from "./mixView";
 import { drawnSeconds, useMixTime, type MixCursor } from "./useMixCursor";
 import type { MixForm } from "./useMixForm";
 
@@ -140,13 +140,6 @@ const layerValue = (layer: Layer, v: number[]): number => layer.rows.reduce((n, 
 /** 이웃한 시점 사이의 가장 짧은 시간(초). 시각이 같은 둘은 세지 않는다. */
 const narrowestGap = (s: MixSeries): number =>
   Math.min(...s.slice(1).flatMap((p, i) => (p.t > s[i].t ? [p.t - s[i].t] : [])));
-
-/** 1·2·2.5·5에 10의 거듭제곱을 곱한 수 가운데 `v` 이상인 가장 작은 것. */
-function nice(v: number): number {
-  const power = 10 ** Math.floor(Math.log10(v));
-  const lead = v / power;
-  return ([1, 2, 2.5, 5].find((n) => lead <= n + 1e-9) ?? 10) * power;
-}
 
 function frameOf(model: Model, width: number): Frame {
   const drawn = [...model.series, ...(model.written ?? [])];

@@ -84,6 +84,7 @@ function ReasonTable({
   shown: MixReason[];
 }) {
   const head = `${HEAD} sticky top-0 z-[2] whitespace-pre bg-white`;
+  const notes = reasonNotes(model, reasons);
   return (
     <>
       <div className={FRAME}>
@@ -131,13 +132,15 @@ function ReasonTable({
           </table>
         </div>
       </div>
-      <ul className="mt-2.5 text-slate-700">
-        {reasonNotes(model, reasons).map((n) => (
-          <li key={n.title} className="py-0.5">
-            <b className="font-semibold">{n.title}</b> — {n.text}
-          </li>
-        ))}
-      </ul>
+      {notes.length > 0 && (
+        <ul className="mt-2.5 text-slate-700">
+          {notes.map((n) => (
+            <li key={n.title} className="py-0.5">
+              <b className="font-semibold">{n.title}</b> — {n.text}
+            </li>
+          ))}
+        </ul>
+      )}
     </>
   );
 }

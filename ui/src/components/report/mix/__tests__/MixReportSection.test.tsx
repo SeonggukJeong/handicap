@@ -150,7 +150,9 @@ describe("요청별·구간별 결과", () => {
   it("starts on the request with most errors, then on the farthest one", async () => {
     const { user, unmount } = show(mixReportFixture());
     const pressed = () =>
-      screen.getAllByRole("button", { pressed: true }).map((b) => b.textContent);
+      within(resultTable())
+        .getAllByRole("button", { pressed: true })
+        .map((b) => b.textContent);
     expect(pressed()).toEqual([expect.stringMatching(/^구매하기/)]);
     // 접근성 이름이 보이는 이름으로 시작하고, 무엇을 하는지로 끝난다.
     await user.click(screen.getByRole("button", { name: /^목록 조회.*그림에서 보기$/ }));
@@ -349,7 +351,8 @@ describe("요청별·구간별 결과", () => {
         /^구간 숫자는 2번 반복을 합친 것입니다\. p95는 실패한 요청의 응답 시간입니다\./,
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText("실패한 요청")).toBeInTheDocument();
+    // 절 제목 옆과 그림 제목 옆.
+    expect(screen.getAllByText("실패한 요청")).toHaveLength(2);
     failed.unmount();
     show(mixReportFixture());
     expect(screen.getByText(/^p95는 모든 요청의 응답 시간입니다\./)).toBeInTheDocument();
@@ -441,6 +444,62 @@ describe("요청별·구간별 결과", () => {
   });
 });
 
+describe("시간에 따른 목표와 실제", () => {
+  const picture = () => screen.queryByRole("img", { name: /목표와 실제$/ });
+  const chip = (name: string) => screen.getByRole("button", { name });
+
+  it("table_name_opens_it_in_the_picture", async () => {
+    const { user } = show(mixReportFixture());
+    expect(picture()).toHaveAccessibleName("구매하기 목표와 실제");
+    expect(chip("구매하기")).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(resultTable()).getByRole("button", { name: /^목록 조회/ }));
+    expect(picture()).toHaveAccessibleName("목록 조회 목표와 실제");
+    expect(chip("목록 조회")).toHaveAttribute("aria-pressed", "true");
+    expect(chip("구매하기")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("changing_the_sample_keeps_the_chosen_request", async () => {
+    const page = (selected: "passed" | "failed") => (
+      <MixReportSection
+        report={reportOf(mixReportFixture(), {
+          sample: { selected, default: "passed", split: true },
+        })}
+        stepMeta={META}
+        scenario={null}
+      />
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(page("passed"));
+    await user.click(chip("목록 조회"));
+    fireEvent.change(screen.getByRole("slider"), { target: { value: "4" } });
+    expect(screen.queryByText("실패한 요청")).toBeNull();
+    rerender(page("failed"));
+    expect(picture()).toHaveAccessibleName("목록 조회 목표와 실제");
+    expect(screen.getByRole("slider")).toHaveValue("4");
+    const title = screen.getByRole("heading", { name: "시간에 따른 목표와 실제" });
+    expect(within(title.parentElement!).getByText("실패한 요청")).toBeInTheDocument();
+  });
+
+  it("no_picture_without_a_start", () => {
+    const f = mixReportFixture();
+    delete f.request_mix.started_at_ms;
+    const { unmount } = show(f);
+    expect(picture()).toBeNull();
+    expect(screen.queryByText("시간에 따른 목표와 실제")).toBeNull();
+    unmount();
+
+    const starts = mixReportFixture();
+    starts.request_mix.rows = [
+      { row: { start: true }, target: 50, planned: 50, started: 50, sent: 50, seconds: [] },
+    ];
+    for (const g of starts.request_mix.segments) {
+      g.rows = [{ target: 25, planned: 25, sent: 25 }];
+    }
+    show(starts);
+    expect(screen.queryByText("시간에 따른 목표와 실제")).toBeNull();
+  });
+});
+
 describe("목표와 다른 까닭", () => {
   const reasonTable = () => screen.getByRole("table", { name: "목표와 다른 까닭" });
   const reasonRows = () =>
@@ -475,6 +534,14 @@ describe("목표와 다른 까닭", () => {
     show(equal);
     expect(screen.getByText("모든 요청이 목표만큼 나갔습니다(차이 1번 이하).")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /목표와 다른 까닭/ })).toBeNull();
+  });
+
+  it("leaves no empty list when there is nothing to explain", () => {
+    const f = mixReportFixture();
+    Object.assign(f.request_mix.rows[1], { started: 180, sent: 180 });
+    show(f);
+    expect(reasonRows()).toEqual([["구매하기", "160", "–", "+20", "–", "180"]]);
+    expect(screen.queryByRole("list")).toBeNull();
   });
 
   it("folding and unfolding keep the focus on the same button", async () => {
