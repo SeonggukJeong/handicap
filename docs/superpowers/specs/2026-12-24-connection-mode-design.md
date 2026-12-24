@@ -3,7 +3,8 @@
 - 날짜: 2026-12-24 · 유형: `correctness-bug` + `user-path` · 워크트리 `field-report`
 - 발단: 현장 보고 5번(`docs/reviews/2026-12-24-field-report-stair-run-findings.md`, 재현 결과 절). 같은 보고의 1–4번(문구·숫자)은 이 spec 밖이고 다음 슬라이스다.
 - 목업(시각 기준): `docs/superpowers/mockups/2026-12-24-connection-mode.html` — 사용자가 **안 A**를 골랐다(2026-12-24). 1–3번 화면은 그린 그대로. 목업의 숫자는 예시다.
-- 새 결정 기록: ADR-0074(조각 A1에서 쓴다).
+- 새 결정 기록: ADR-0074.
+- 상태: 조각 A1 구현 끝(2026-12-24, 코드 `557572e9`..`de799947`, 판단·연기 roadmap §B155). A2·B·C는 아직.
 
 ## 재현 / 기대 / 실측
 
