@@ -183,6 +183,7 @@ impl HandWorker {
                 decodes_charset: caps.decodes_charset,
                 collects_failure_fields: caps.collects_failure_fields,
                 runs_request_mix: caps.runs_request_mix,
+                applies_connection_mode: true,
             })),
         })
         .await

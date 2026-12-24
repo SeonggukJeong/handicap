@@ -4605,6 +4605,7 @@ mod tests {
                 connect_timeout_seconds: None,
                 latency_basis: 0,
                 request_mix: None,
+                connection_mode: 0,
             },
             env: HashMap::new(),
             data_bindings: vec![],
@@ -5965,6 +5966,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -6038,6 +6040,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -8736,6 +8739,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -9457,6 +9461,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -9520,6 +9525,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -9569,6 +9575,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -10309,6 +10316,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -10724,6 +10732,7 @@ mod tests {
                     decodes_charset: false,
                     collects_failure_fields: false,
                     runs_request_mix: false,
+                    applies_connection_mode: true,
                 })),
             })
             .await
@@ -10873,6 +10882,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -11027,6 +11037,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -11088,6 +11099,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await
@@ -11158,6 +11170,7 @@ mod tests {
                 decodes_charset: false,
                 collects_failure_fields: false,
                 runs_request_mix: false,
+                applies_connection_mode: true,
             })),
         })
         .await

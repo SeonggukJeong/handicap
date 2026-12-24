@@ -266,16 +266,26 @@ impl<S> ArrivalGuard<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::BTreeMap;
 
-    fn pool() -> Arc<LanePool> {
-        let spec = ClientSpec {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::executor::execute_step;
+    use crate::template::TemplateContext;
+
+    fn spec() -> ClientSpec {
+        ClientSpec {
             cookie_mode: CookieJarMode::Auto,
             http_timeout: Duration::from_secs(1),
             measure_phases: false,
             connect_timeout: None,
-        };
-        LanePool::new(spec, ConnectionMode::Reuse).unwrap()
+        }
+    }
+
+    fn pool() -> Arc<LanePool> {
+        LanePool::new(spec(), ConnectionMode::Reuse).unwrap()
     }
 
     fn idle_count(pool: &LanePool) -> usize {
@@ -355,5 +365,82 @@ mod tests {
         };
         drop(ArrivalGuard::new(pool.checkout(None).unwrap(), probe));
         assert_eq!(*lock(&idle_at_drop), Some(1));
+    }
+
+    /// 요청이 온 연결 번호(받은 순서)를 차례로 적는 keep-alive 수신기.
+    async fn receiver() -> (crate::scenario::HttpStep, Arc<Mutex<Vec<u32>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let conns = Arc::new(Mutex::new(Vec::new()));
+        let log = conns.clone();
+        tokio::spawn(async move {
+            for conn in 0.. {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while let Ok(n @ 1..) = sock.read(&mut chunk).await {
+                        head.extend_from_slice(&chunk[..n]);
+                        if !head.ends_with(b"\r\n\r\n") {
+                            continue;
+                        }
+                        head.clear();
+                        lock(&log).push(conn);
+                        let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                        if sock.write_all(ok).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let step = serde_yaml::from_str(&format!(
+            "id: 01HX0000000000000000000001\nname: x\nrequest:\n  method: GET\n  url: \"http://{addr}/\"\n"
+        ))
+        .unwrap();
+        (step, conns)
+    }
+
+    async fn send(client: &VuClient, step: &crate::scenario::HttpStep) {
+        let (vars, env) = (BTreeMap::new(), BTreeMap::new());
+        let ctx = TemplateContext {
+            vars: &vars,
+            env: &env,
+            vu_id: 0,
+            iter_id: 0,
+            loop_index: None,
+        };
+        let outcome = execute_step(client, step, &ctx).await.unwrap();
+        assert_eq!(outcome.status, 200);
+    }
+
+    #[tokio::test]
+    async fn per_iteration_vu_conn_replaces_only_a_used_client() {
+        let (step, conns) = receiver().await;
+        let mut conn = VuConn::new(spec(), ConnectionMode::PerIteration, None).unwrap();
+        // `new`가 만든 클라이언트로 연결을 열어 둔다.
+        send(conn.client.as_ref().unwrap(), &step).await;
+        send(conn.begin().unwrap(), &step).await;
+        assert_eq!(*lock(&conns), [0, 0], "첫 begin은 그 클라이언트를 준다");
+        // `end` 없이 다시 `begin`.
+        send(conn.begin().unwrap(), &step).await;
+        assert_eq!(*lock(&conns), [0, 0, 1]);
+        conn.end();
+        send(conn.begin().unwrap(), &step).await;
+        assert_eq!(*lock(&conns), [0, 0, 1, 2]);
+    }
+
+    #[tokio::test]
+    async fn reuse_vu_conn_keeps_its_client() {
+        let (step, conns) = receiver().await;
+        let mut conn = VuConn::new(spec(), ConnectionMode::Reuse, None).unwrap();
+        send(conn.begin().unwrap(), &step).await;
+        conn.end();
+        send(conn.begin().unwrap(), &step).await;
+        send(conn.begin().unwrap(), &step).await;
+        assert_eq!(*lock(&conns), [0, 0, 0]);
     }
 }

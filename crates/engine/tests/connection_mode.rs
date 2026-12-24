@@ -384,3 +384,29 @@ async fn reuse_keeps_one_connection_per_vu() {
         assert_eq!(server.conns(), 3);
     }
 }
+
+// 도착률에서는 칸이 곧 사용자다 — 반복마다 새 연결이어도 준비에서 받은 세션이 다음 반복에 실린다.
+#[tokio::test(flavor = "multi_thread")]
+async fn per_iteration_open_loop_keeps_the_session_across_iterations() {
+    let server = spawn_conn_server(Duration::from_millis(5)).await;
+    // 초당 20번 · 2초 = 도착 40번, 칸 5개.
+    let plan = open_plan(20, 5, 2, ConnectionMode::PerIteration);
+    run_open(login_scenario(&server, "auto"), plan).await;
+
+    let seen = server.seen();
+    let mut sids: BTreeMap<&str, Vec<Option<&str>>> = BTreeMap::new();
+    for s in seen.iter().filter(|s| s.path.starts_with("/m/")) {
+        sids.entry(&s.path[3..]).or_default().push(s.sid.as_deref());
+    }
+    assert_eq!(sids.len(), 5, "{sids:?}");
+    for (user, sids) in &sids {
+        assert!(sids.len() >= 2, "칸 {user}: 반복 {}번", sids.len());
+        let want = format!("s{user}-");
+        assert!(
+            sids[0].is_some_and(|v| v.starts_with(&want)),
+            "칸 {user}: {sids:?}"
+        );
+        assert!(sids.iter().all(|v| *v == sids[0]), "칸 {user}: {sids:?}");
+    }
+    assert_eq!(count(&seen, "/login/"), 5, "칸마다 로그인 한 번");
+}

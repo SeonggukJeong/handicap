@@ -279,6 +279,7 @@ async fn raw_register(
             decodes_charset: false,
             collects_failure_fields: false,
             runs_request_mix: false,
+            applies_connection_mode: true,
         })),
     })
     .await

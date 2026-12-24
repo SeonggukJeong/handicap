@@ -69,6 +69,7 @@ pub(crate) fn to_proto_profile(p: &Profile, mix: Option<&MixPlan>) -> pb::Profil
             owner_index: 0,
             start_at_ms: None,
         }),
+        connection_mode: 0,
     }
 }
 
@@ -236,6 +237,7 @@ mod tests {
                 owner_index: 0,
                 start_at_ms: None,
             }),
+            connection_mode: 0,
         };
         assert_eq!(to_proto_profile(&c1_profile(), Some(&c1_mix())), expected);
     }
@@ -364,6 +366,7 @@ mod tests {
             connect_timeout_seconds: None,
             latency_basis: 0,
             request_mix: None,
+            connection_mode: 0,
         };
         assert_eq!(to_proto_profile(&p, None), expected);
     }

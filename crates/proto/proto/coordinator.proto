@@ -37,6 +37,7 @@ message Register {
   bool decodes_charset = 13;        // 응답 글자 인코딩 자동 판단(A3)을 안다; false = 옛 부하기
   bool collects_failure_fields = 14;  // 실패 응답 칸을 모은다(B1); false = 옛 부하기
   bool runs_request_mix = 15;         // 흐름 나누기(`type: mix`) 시나리오를 실행할 줄 안다; false = 옛 부하기
+  bool applies_connection_mode = 16;  // Profile.connection_mode를 따를 줄 안다; false = 옛 부하기
 }
 
 message ReportedThrough {
@@ -307,6 +308,7 @@ message Profile {
   optional uint32 connect_timeout_seconds = 15;  // E3: connect 단계 전용 타임아웃(초); 부재 = 미설정
   uint32 latency_basis = 16;       // 응답 시간 기준: 0 = 헤더까지, 1 = 본문까지, 그 밖의 값 = 헤더까지
   optional RequestMix request_mix = 17;  // 요청별 목표의 흐름 시작 계획(ADR-0073); 부재 = 다른 부하 방식
+  uint32 connection_mode = 18;     // 연결 방식: 0 = 이어 쓰기, 1 = 반복마다 새 연결, 그 밖의 값 = 이어 쓰기
 }
 
 // 흐름별 초당 시작 횟수. 모든 부하기가 같은 계획을 받아 같은 순서를 계산하고 자기 차례만 보낸다.

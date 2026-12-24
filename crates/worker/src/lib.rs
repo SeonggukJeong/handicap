@@ -976,7 +976,10 @@ fn to_run_plan(
         // 로딩은 호출부(`execute_assignment`)가 한다 — 비면 지금 동작.
         setup_bundles,
         failure_field_limits: failure_field_limits_from_wire(failure_field_limits),
-        connection_mode: ConnectionMode::Reuse,
+        connection_mode: match profile.connection_mode {
+            1 => ConnectionMode::PerIteration,
+            _ => ConnectionMode::Reuse,
+        },
     }
 }
 
@@ -3391,6 +3394,7 @@ mod tests {
             connect_timeout_seconds: Some(199),
             latency_basis: 1,
             request_mix: None,
+            connection_mode: 1,
         }
     }
 
@@ -3466,7 +3470,11 @@ mod tests {
             },
             "failure_field_limits"
         );
-        assert_eq!(connection_mode, ConnectionMode::Reuse, "connection_mode");
+        assert_eq!(
+            connection_mode,
+            ConnectionMode::PerIteration,
+            "connection_mode"
+        );
         assert_eq!(setup_bundles.len(), 1, "setup_bundles.len");
         assert!(
             Arc::ptr_eq(&setup_bundles[0], &given_bundle),
@@ -3560,6 +3568,7 @@ mod tests {
             connect_timeout_seconds: None,
             latency_basis: 0,
             request_mix: None,
+            connection_mode: 0,
         };
         let plan = to_run_plan(
             &p,
@@ -3617,6 +3626,26 @@ mod tests {
         assert_eq!(plan.ramp_down, RampDown::Immediate, "true → Immediate");
         // 다른 bool이 이 자리를 대신 채우고 있지 않은지 교차 확인.
         assert!(plan.measure_phases, "measure_phases는 여전히 true");
+    }
+
+    #[test]
+    fn connection_mode_other_values_mean_reuse() {
+        for wire in [0, 7] {
+            let mut p = c1_pb_profile();
+            p.connection_mode = wire;
+            let plan = to_run_plan(
+                &p,
+                1,
+                0,
+                0,
+                BTreeMap::new(),
+                vec![],
+                RunClock::default(),
+                vec![],
+                None,
+            );
+            assert_eq!(plan.connection_mode, ConnectionMode::Reuse, "wire {wire}");
+        }
     }
 
     /// C4: `http_timeout_seconds == 0` → 30초 폴백(옛 컨트롤러 호환).
