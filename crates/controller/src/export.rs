@@ -2129,7 +2129,7 @@ fn distinct_mix_names(lines: Vec<MixName>) -> Vec<(usize, String)> {
     // 파일에 적힌 뒤에도 달라야 한다: 칸 한도에서 잘리고 CSV에서는 `'`가 붙는다.
     let written = |name: &str| csv_text(xlsx_text(name)).into_owned();
     let with_tail = |name: &str, tail: &str| match tail {
-        "" => name.to_string(),
+        "" => xlsx_text(name).to_string(),
         _ => setup_label(name, tail),
     };
     let mut uses: HashMap<String, usize> = HashMap::new();
@@ -3445,6 +3445,12 @@ mod tests {
         // CSV에서는 `=a`도 `'=a`로 적힌다.
         let r = mix_report_named(&[("=a", ""), ("'=a", "")], &[]);
         assert_eq!(mix_request_cells(&r), ["=a", "'=a 2번째"]);
+
+        // 칸 한도를 꽉 채운 `=…`와, 거기에 `'`를 붙여 한도를 한 글자 넘긴 이름.
+        let full = format!("={}", "a".repeat(32_766));
+        let over = format!("'{full}");
+        let r = mix_report_named(&[(&full, ""), (&over, "")], &[]);
+        assert_eq!(mix_request_cells(&r), [full.as_str(), xlsx_text(&over)]);
 
         // 한 칸에 들어가는 글자까지 같은 긴 이름.
         let long = "가".repeat(32_767);

@@ -28,6 +28,7 @@
   { "url": "http://${USER}:${PASS}@{{h}}/a", "path": "/a" },
   { "url": "https://u:pa/ss@h/x", "path": "/" },
   { "url": "https://u:pa/ss@{{h}}/x", "path": "/" },
+  { "url": "https://a.b@u:pa/ss@h/x", "path": "/" },
   { "url": "https://admin:pa?ss@{{h}}/x", "path": "/" },
   { "url": "https://admin:pa#ss@{{h}}/x", "path": "/" },
   { "url": "https://dXNlcjpwYXNz/abc==@host/x", "path": "/" },
@@ -47,6 +48,7 @@
   { "url": "https://h.ex\u0085ample/a@b", "path": "/a@b" },
   { "url": "http://[::1]:8080/a@b", "path": "/a@b" },
   { "url": "http://u:p@[2001:db8::1]/a", "path": "/a" },
+  { "url": "http://[2001:db8::1]/a@b", "path": "/a@b" },
   { "url": "http://[::1%25en0]/a@b", "path": "/" },
 
   { "url": "https://{{h}}#frag@leak", "path": "/" },
