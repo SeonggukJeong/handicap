@@ -5036,6 +5036,12 @@ export const ko = {
     noErrors: "이 요청에는 오류가 없습니다.",
     grouped: (time: string) =>
       `실행이 길어 ${time}씩 묶어 그렸습니다. 요청 수와 오류 수는 초당 평균, 응답 시간은 그 사이 가장 느린 초의 p95입니다.`,
+    viewGroup: "그림 보기",
+    viewBig: "하나씩 크게",
+    viewSmall: "모두 작게",
+    smallHint: "세로 눈금은 요청마다 다릅니다. 이름을 누르면 크게 봅니다.",
+    openBig: (name: string) => `${name} 크게 보기`,
+    drawRest: (n: number) => `나머지 ${n}개도 그리기`,
     // 표
     resultTitle: "요청별·구간별 결과",
     resultTitleWhole: "요청별 결과",

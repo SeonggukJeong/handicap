@@ -34,6 +34,10 @@ function Host({ f, first }: { f: MixFixture; first: number }) {
       onSelect={setSelected}
       colorOf={colorOf}
       sampleTag={null}
+      view="big"
+      onView={() => {}}
+      onOpen={setSelected}
+      opened={0}
     />
   );
 }
@@ -65,6 +69,8 @@ const moveTo = (bin: number) => fireEvent.change(slider(), { target: { value: St
 /** 읽는 줄의 조각들. */
 const readout = () =>
   [...screen.getByTestId("mix-readout").children].map((c) => c.textContent as string);
+/** 요청을 고르는 칩 줄(그림 보기 단추는 뺀다). */
+const chips = () => within(document.querySelector<HTMLElement>("[data-chips]")!);
 const faint = () => screen.getByRole("img").querySelectorAll('path[stroke-opacity="0.38"]');
 
 describe("MixPicture", () => {
@@ -147,9 +153,11 @@ describe("MixPicture", () => {
 
   it("more_than_seven_requests", async () => {
     const { user, unmount } = show(many(12));
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(
-      [0, 1, 2, 3, 4, 5, 6].map((k) => `요청${k}`),
-    );
+    expect(
+      chips()
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual([0, 1, 2, 3, 4, 5, 6].map((k) => `요청${k}`));
     const rest = screen.getByRole("combobox", { name: "그 밖의 요청" });
     expect(within(rest).getAllByRole("option")[0]).toHaveTextContent(/^그 밖 5개$/);
     expect(within(rest).getAllByRole("option")).toHaveLength(6);
@@ -158,11 +166,11 @@ describe("MixPicture", () => {
     await user.selectOptions(rest, "요청9");
     expect(screen.getByRole("img")).toHaveAccessibleName("요청9 목표와 실제");
     expect(rest).toHaveDisplayValue("요청9");
-    expect(screen.queryByRole("button", { pressed: true })).toBeNull();
+    expect(chips().queryByRole("button", { pressed: true })).toBeNull();
     expect(faint()).toHaveLength(11);
 
     await user.click(screen.getByRole("button", { name: "요청2" }));
-    expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("요청2");
+    expect(chips().getByRole("button", { pressed: true })).toHaveTextContent("요청2");
     expect(rest).toHaveDisplayValue("그 밖 5개");
 
     await user.click(screen.getByRole("checkbox", { name: "다른 요청도 옅게 보기" }));

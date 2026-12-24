@@ -1,4 +1,4 @@
-// 「시간에 따른 목표와 실제」 상자 — 요청 하나를 크게 그리고, 고른 시각의 숫자를 읽어 준다.
+// 「시간에 따른 목표와 실제」 상자 — 요청 하나를 크게 그려 고른 시각의 숫자를 읽어 주거나, 모두 작게 그린다.
 import {
   memo,
   useCallback,
@@ -20,9 +20,15 @@ import { SampleTag } from "../SampleTag";
 import { binsOf, plotColumns } from "./mixChartLayout";
 import { BOX, BOX_HEAD, HINT } from "./mixGrid";
 import { MixRequestChart } from "./MixRequestChart";
+import { MixSmallCharts } from "./MixSmallCharts";
 import { latencyText } from "./mixText";
 
 const T = ko.mixReport;
+
+export type MixView = "big" | "small";
+
+/** 작은 그림에서는 요청마다 색이 달라 범례의 「실제」는 색을 갖지 않는다. */
+const ANY_REQUEST = "#475569";
 
 const MIN_WIDTH = 320;
 const MAX_WIDTH = 1080;
@@ -37,9 +43,7 @@ function useWidth(box: RefObject<HTMLElement>): number {
     const el = box.current;
     if (el === null) return;
     const read = () => {
-      if (el.clientWidth > 0) {
-        setWidth(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, el.clientWidth)));
-      }
+      if (el.clientWidth > 0) setWidth(el.clientWidth);
     };
     read();
     const observer = new ResizeObserver(read);
@@ -80,6 +84,10 @@ export function MixPicture({
   onSelect,
   colorOf,
   sampleTag,
+  view,
+  onView,
+  onOpen,
+  opened,
 }: {
   mix: ReportRequestMix;
   model: MixReportModel;
@@ -87,10 +95,25 @@ export function MixPicture({
   onSelect: (row: number) => void;
   colorOf: (row: number) => string;
   sampleTag: string | null;
+  view: MixView;
+  onView: (view: MixView) => void;
+  onOpen: (row: number) => void; // 작은 그림의 이름: 그 요청을 크게 연다
+  opened: number; // 작은 보기에서 요청 하나를 크게 연 횟수
 }) {
+  const big = view === "big";
   const box = useRef<HTMLDivElement>(null);
-  const width = useWidth(box);
+  const boxWidth = useWidth(box);
+  const width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, boxWidth));
   const [othersShown, setOthersShown] = useState(true);
+  const [allSmall, setAllSmall] = useState(false);
+  // 작은 그림이 걷히면 누른 자리가 사라지거나 화면 밖으로 밀리므로, 열린 요청의 칩(없으면 선택 칸)으로 간다.
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (opened === 0) return;
+    root.current
+      ?.querySelector<HTMLElement>('[data-chips] [aria-pressed="true"], [data-chips] select')
+      ?.focus();
+  }, [opened]);
   // 칸 번호가 아니라 시각을 들고 있어 폭이 바뀌어도 같은 곳을 가리킨다.
   const [time, setTime] = useState(() => firstTime(model));
   const { requests } = model;
@@ -111,7 +134,7 @@ export function MixPicture({
   const now = readings(bins.bins[cursor], model);
   const color = colorOf(selected);
   return (
-    <div className={BOX}>
+    <div ref={root} className={BOX}>
       <div className={BOX_HEAD}>
         <div className="flex flex-wrap items-center gap-x-2">
           <h4 className="text-sm font-semibold leading-[1.45]">{T.pictureTitle}</h4>
@@ -119,8 +142,8 @@ export function MixPicture({
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs leading-[1.45] text-slate-600">
           <Key color="#0f172a" dashed text={T.headTarget} />
-          <Key color={color} text={T.keyActual} />
-          {requests.length > 1 && (
+          <Key color={big ? color : ANY_REQUEST} text={T.keyActual} />
+          {big && requests.length > 1 && (
             <label className="inline-flex items-center gap-[5px]">
               <input
                 type="checkbox"
@@ -131,52 +154,100 @@ export function MixPicture({
               {requests.length - 1 > FAINT ? T.showTopOthers(FAINT) : T.showOthers}
             </label>
           )}
+          <ViewSwitch view={view} onView={onView} />
         </div>
       </div>
-      <Chips requests={requests} selected={selected} onSelect={onSelect} colorOf={colorOf} />
+      {big && (
+        <Chips requests={requests} selected={selected} onSelect={onSelect} colorOf={colorOf} />
+      )}
+      {/* 두 보기가 같은 상자를 쓴다 — 폭은 여기서 한 번만 잰다. */}
       <div ref={box}>
-        <div
-          data-testid="mix-readout"
-          className="mb-1 mt-2.5 flex min-h-[45px] flex-wrap content-start items-baseline gap-x-[18px] gap-y-0.5 tabular-nums sm:min-h-[27px]"
-        >
-          {now.map((text, i) =>
-            i === 0 ? (
-              <b key={i} className="whitespace-nowrap text-base font-semibold leading-[1.45]">
-                {text}
-              </b>
-            ) : (
-              <span key={i} className="whitespace-nowrap text-slate-700">
-                {text}
-              </span>
-            ),
-          )}
-        </div>
-        <MixRequestChart
-          mix={mix}
-          model={model}
-          row={selected}
-          width={width}
-          heights={HEIGHTS}
-          small={false}
-          color={color}
-          context={context}
-          cursor={cursor}
-          onPoint={moveTo}
-        />
-        <input
-          type="range"
-          min={0}
-          max={bins.bins.length - 1}
-          step={1}
-          value={cursor}
-          onChange={(e) => moveTo(Number(e.target.value))}
-          aria-label={T.timeLabel}
-          aria-valuetext={now.join(", ")}
-          className="ml-[44px] mt-0.5 block w-[calc(100%-46px)] accent-accent-600"
-        />
+        {!big && (
+          <MixSmallCharts
+            mix={mix}
+            model={model}
+            boxWidth={boxWidth}
+            colorOf={colorOf}
+            all={allSmall}
+            onAll={() => setAllSmall(true)}
+            onOpen={onOpen}
+          />
+        )}
+        {big && (
+          <>
+            <div
+              data-testid="mix-readout"
+              className="mb-1 mt-2.5 flex min-h-[45px] flex-wrap content-start items-baseline gap-x-[18px] gap-y-0.5 tabular-nums sm:min-h-[27px]"
+            >
+              {now.map((text, i) =>
+                i === 0 ? (
+                  <b key={i} className="whitespace-nowrap text-base font-semibold leading-[1.45]">
+                    {text}
+                  </b>
+                ) : (
+                  <span key={i} className="whitespace-nowrap text-slate-700">
+                    {text}
+                  </span>
+                ),
+              )}
+            </div>
+            <MixRequestChart
+              mix={mix}
+              model={model}
+              row={selected}
+              width={width}
+              heights={HEIGHTS}
+              small={false}
+              color={color}
+              context={context}
+              cursor={cursor}
+              onPoint={moveTo}
+            />
+            <input
+              type="range"
+              min={0}
+              max={bins.bins.length - 1}
+              step={1}
+              value={cursor}
+              onChange={(e) => moveTo(Number(e.target.value))}
+              aria-label={T.timeLabel}
+              aria-valuetext={now.join(", ")}
+              className="ml-[44px] mt-0.5 block w-[calc(100%-46px)] accent-accent-600"
+            />
+          </>
+        )}
       </div>
-      {bins.bins.every((b) => (b.errors ?? 0) === 0) && <p className={HINT}>{T.noErrors}</p>}
-      {bins.width > 1 && <p className={HINT}>{T.grouped(formatDurationKo(bins.width))}</p>}
+      {big && bins.bins.every((b) => (b.errors ?? 0) === 0) && <p className={HINT}>{T.noErrors}</p>}
+      {big && bins.width > 1 && <p className={HINT}>{T.grouped(formatDurationKo(bins.width))}</p>}
+    </div>
+  );
+}
+
+const SWITCH =
+  "whitespace-nowrap px-3 py-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent-600";
+
+/** 「하나씩 크게 / 모두 작게」. */
+function ViewSwitch({ view, onView }: { view: MixView; onView: (view: MixView) => void }) {
+  const button = (value: MixView, text: string) => (
+    <button
+      type="button"
+      aria-pressed={view === value}
+      onClick={() => onView(value)}
+      className={`${SWITCH} ${value === "small" ? "border-l border-slate-300" : ""} ${
+        view === value ? "bg-accent-50 font-semibold text-accent-800" : "bg-white"
+      }`}
+    >
+      {text}
+    </button>
+  );
+  return (
+    <div
+      role="group"
+      aria-label={T.viewGroup}
+      className="inline-flex overflow-hidden rounded-md border border-slate-300 text-[13px] text-slate-900"
+    >
+      {button("big", T.viewBig)}
+      {button("small", T.viewSmall)}
     </div>
   );
 }
@@ -212,7 +283,7 @@ const Chips = memo(function Chips({
   const chips = requests.filter((r) => colorOf(r.index) !== MIX_OTHER_COLOR);
   const rest = requests.filter((r) => colorOf(r.index) === MIX_OTHER_COLOR);
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <div data-chips="" className="flex flex-wrap gap-1.5">
       {chips.map((r) => {
         const on = r.index === selected;
         return (

@@ -15,7 +15,7 @@ import { mixTable } from "../../run/mix/mixTable";
 import { PageSection } from "../../ui/PageSection";
 import { SampleTag } from "../SampleTag";
 import { MixFlowStarts } from "./MixFlowStarts";
-import { MixPicture } from "./MixPicture";
+import { MixPicture, type MixView } from "./MixPicture";
 import { MixReasons } from "./MixReasons";
 import { MixResultTable } from "./MixResultTable";
 import { latencyText } from "./mixText";
@@ -117,6 +117,13 @@ function TargetsAndActual({
   starts: ReportFlowStart[];
 }) {
   const [selected, setSelected] = useState(() => firstRow(model));
+  const [pictureView, setPictureView] = useState<MixView>("big");
+  const [opened, setOpened] = useState(0);
+  const openRow = (row: number) => {
+    if (pictureView === "small") setOpened((n) => n + 1);
+    setSelected(row);
+    setPictureView("big");
+  };
   const colored = useMemo(
     () =>
       shownRows(
@@ -157,12 +164,16 @@ function TargetsAndActual({
           onSelect={setSelected}
           colorOf={colorOf}
           sampleTag={view.tag}
+          view={pictureView}
+          onView={setPictureView}
+          onOpen={openRow}
+          opened={opened}
         />
       )}
       <MixResultTable
         model={model}
-        selected={model.loadStarted ? selected : null}
-        onSelect={setSelected}
+        selected={model.loadStarted && pictureView === "big" ? selected : null}
+        onSelect={openRow}
         sampleHint={T.p95Of[view.selected]}
         uncounted={uncounted}
         colorOf={colorOf}
