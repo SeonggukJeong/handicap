@@ -10,18 +10,13 @@ import { largest } from "./mixRows";
 const T = ko.mixReport;
 
 const HEIGHTS: [number, number, number] = [92, 56, 34];
-const MIN_WIDTH = 300;
-const MAX_WIDTH = 520;
 /** 처음에 그리는 그림의 수. */
 const AT_ONCE = 12;
-/** 상자가 이 폭 이하면 한 줄에 하나(아래 격자의 클래스와 같은 값). */
-const ONE_COLUMN = 760;
-const COLUMN_GAP = 22;
 
 export function MixSmallCharts({
   mix,
   model,
-  boxWidth,
+  width,
   colorOf,
   all,
   onAll,
@@ -29,7 +24,7 @@ export function MixSmallCharts({
 }: {
   mix: ReportRequestMix;
   model: MixReportModel;
-  boxWidth: number;
+  width: number; // 그림 하나의 폭
   colorOf: (row: number) => string;
   all: boolean;
   onAll: () => void;
@@ -38,19 +33,26 @@ export function MixSmallCharts({
   const { requests } = model;
   const first = useMemo(() => largest(requests, AT_ONCE), [requests]);
   const shown = all ? requests : first;
-  const column = boxWidth > ONE_COLUMN ? (boxWidth - COLUMN_GAP) / 2 : boxWidth;
-  const width = Math.floor(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, column)));
 
-  // 「나머지 그리기」 단추는 눌리면 사라지므로, 초점은 새로 그린 첫 그림의 이름으로 옮긴다.
+  // 「나머지 그리기」 단추는 눌리면 사라지므로, 초점은 새로 그린 첫 그림의 이름으로 옮긴다. 새 그림은
+  // 줄 순서대로 사이사이에 끼어들므로, 단추 바로 위에 있던 그림이 화면의 같은 자리에 남게 스크롤을 맞춘다.
   const grid = useRef<HTMLDivElement>(null);
-  const grown = useRef<number | null>(null);
+  const grown = useRef<{ first: number; anchor: Element; top: number } | null>(null);
   useLayoutEffect(() => {
     if (grown.current === null) return;
-    grid.current?.querySelector<HTMLElement>(`[data-row="${grown.current}"] button`)?.focus();
+    const { first: row, anchor, top } = grown.current;
     grown.current = null;
+    grid.current
+      ?.querySelector<HTMLElement>(`[data-row="${row}"] button`)
+      ?.focus({ preventScroll: true });
+    window.scrollBy(0, anchor.getBoundingClientRect().top - top);
   }, [all]);
   const drawRest = () => {
-    grown.current = requests.find((r) => !first.includes(r))?.index ?? null;
+    const added = requests.find((r) => !first.includes(r));
+    const anchor = grid.current?.lastElementChild;
+    if (added && anchor) {
+      grown.current = { first: added.index, anchor, top: anchor.getBoundingClientRect().top };
+    }
     onAll();
   };
 
@@ -62,7 +64,11 @@ export function MixSmallCharts({
           className="grid grid-cols-2 gap-x-[22px] gap-y-4 [@container_(max-width:760px)]:grid-cols-1"
         >
           {shown.map((r) => (
-            <div key={r.index} data-row={r.index} className="min-w-0">
+            <div
+              key={r.index}
+              data-row={r.index}
+              className="min-w-0 [@container_(max-width:760px)]:max-w-[520px]"
+            >
               <h5 className="mb-0.5 text-[13px] leading-[1.45]">
                 <button
                   type="button"

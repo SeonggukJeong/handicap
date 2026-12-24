@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Report } from "../../../../api/schemas";
 import { mixReportFixture, type MixFixture } from "../../../../report/__tests__/mixFixture";
 import { MixReportSection } from "../MixReportSection";
+
+afterEach(() => vi.restoreAllMocks());
 
 const BASE: Omit<Report, "run"> = {
   scenario_yaml: "",
@@ -104,6 +106,7 @@ describe("MixSmallCharts", () => {
   });
 
   it("twelve_first", async () => {
+    vi.spyOn(window, "scrollBy").mockImplementation(() => {});
     const user = show(many(14));
     await user.click(viewButton("모두 작게"));
     const of = (from: number) =>
@@ -117,6 +120,57 @@ describe("MixSmallCharts", () => {
     await user.click(viewButton("하나씩 크게"));
     await user.click(viewButton("모두 작게"));
     expect(charts()).toHaveLength(14);
+  });
+
+  it("drawing_the_rest_keeps_the_place", async () => {
+    // 늘 보이던 12개(요청2–13) 앞에 둘이 끼어들어 마지막 그림이 700 → 1,100으로 밀린 배치.
+    const top = (row: string | undefined) => {
+      if (row !== "13") return 0;
+      return document.querySelector('[data-row="0"]') === null ? 700 : 1_100;
+    };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return { top: top(this.dataset.row), width: 0, height: 0 } as DOMRect;
+    });
+    const scrollBy = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const user = show(many(14));
+    await user.click(viewButton("모두 작게"));
+    const rest = screen.getByRole("button", { name: "나머지 2개도 그리기" });
+    focus.mockClear();
+    await user.click(rest);
+    expect(scrollBy.mock.calls).toEqual([[0, 400]]);
+    expect(nameOnChart("요청0")).toHaveFocus();
+    // 초점을 옮기며 화면이 그 그림으로 따라가지 않는다.
+    expect(focus.mock.calls[focus.mock.calls.length - 1]).toEqual([{ preventScroll: true }]);
+  });
+
+  it("wide_bins_say_so", async () => {
+    const note = /^실행이 길어/;
+    const user = show(mixReportFixture());
+    await user.click(viewButton("모두 작게"));
+    expect(screen.queryByText(note)).toBeNull();
+    cleanup();
+
+    const long = mixReportFixture();
+    long.request_mix.length_seconds = 1_200;
+    long.request_mix.points.forEach((p, i) => (p.at_seconds = i * 600));
+    long.run.ended_at = long.run.started_at! + 1_200_000;
+    show(long);
+    // 큰 그림은 1,018칸, 작은 그림은 466칸이라 묶는 폭이 다르다.
+    const big = screen.getByText(note);
+    expect(big).toHaveTextContent(
+      "실행이 길어 2초씩 묶어 그렸습니다. 요청 수와 오류 수는 초당 평균, 응답 시간은 그 사이 가장 느린 초의 p95입니다.",
+    );
+    const box = big.parentElement!;
+    expect(box.lastElementChild).toBe(big);
+    await user.click(viewButton("모두 작게"));
+    const small = screen.getByText(note);
+    expect(small).toHaveTextContent(
+      "실행이 길어 5초씩 묶어 그렸습니다. 요청 수와 오류 수는 초당 평균, 응답 시간은 그 사이 가장 느린 초의 p95입니다.",
+    );
+    expect(box.lastElementChild).toBe(small);
   });
 
   it("small_view_from_the_table", async () => {

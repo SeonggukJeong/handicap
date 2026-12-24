@@ -1,6 +1,7 @@
 // 인쇄 「요청별 목표와 실제」 — 문장 · 요청별 표 · 구간별 합 · 작은 그림 · 까닭.
 import { Fragment, type ReactNode } from "react";
 import { MixRequestChart } from "../../components/report/mix/MixRequestChart";
+import { binSeconds } from "../../components/report/mix/mixChartLayout";
 import { rowColors } from "../../components/report/mix/mixRows";
 import { signedText } from "../../components/report/mix/mixText";
 import { countText } from "../../components/run/mix/mixView";
@@ -102,8 +103,15 @@ function underTitle(id: MixTableId, { lead, model }: MixPrintModel): ReactNode {
           {model.repeat > 1 && K.segmentsRepeat(countText(model.repeat))}
         </p>
       );
-    case "mixcharts":
-      return <p className="p-mix-caption p-mix-caption--charts">{K.chartsCaption(CHARTS_SHOWN)}</p>;
+    case "mixcharts": {
+      const grouped = binSeconds(model, CHART_WIDTH, true);
+      return (
+        <p className="p-mix-caption p-mix-caption--charts">
+          {K.chartsCaption(CHARTS_SHOWN)}
+          {grouped > 1 && ` ${T.grouped(formatDurationKo(grouped))}`}
+        </p>
+      );
+    }
     case "mixwhy":
       return null;
   }

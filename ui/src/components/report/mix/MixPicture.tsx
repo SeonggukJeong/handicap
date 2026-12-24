@@ -17,7 +17,14 @@ import { MIX_OTHER_COLOR } from "../../run/mix/mixPlan";
 import { rateText } from "../../run/mix/mixView";
 import { Select } from "../../ui/Select";
 import { SampleTag } from "../SampleTag";
-import { binsOf, centerOf, frameOf, plotColumns } from "./mixChartLayout";
+import {
+  binSeconds,
+  binsOf,
+  centerOf,
+  frameOf,
+  plotColumns,
+  smallChartWidth,
+} from "./mixChartLayout";
 import { BOX, BOX_HEAD, HINT } from "./mixGrid";
 import { MixRequestChart } from "./MixRequestChart";
 import { MixSmallCharts } from "./MixSmallCharts";
@@ -106,6 +113,8 @@ export function MixPicture({
   const box = useRef<HTMLDivElement>(null);
   const boxWidth = useWidth(box);
   const width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, boxWidth));
+  const smallWidth = smallChartWidth(boxWidth);
+  const grouped = binSeconds(model, big ? width : smallWidth, !big);
   const [othersShown, setOthersShown] = useState(true);
   const [allSmall, setAllSmall] = useState(false);
   // 작은 그림이 걷히면 누른 자리가 사라지거나 화면 밖으로 밀리므로, 열린 요청의 칩(없으면 선택 칸)으로 간다.
@@ -172,7 +181,7 @@ export function MixPicture({
           <MixSmallCharts
             mix={mix}
             model={model}
-            boxWidth={boxWidth}
+            width={smallWidth}
             colorOf={colorOf}
             all={allSmall}
             onAll={() => setAllSmall(true)}
@@ -228,7 +237,7 @@ export function MixPicture({
         )}
       </div>
       {big && bins.bins.every((b) => (b.errors ?? 0) === 0) && <p className={HINT}>{T.noErrors}</p>}
-      {big && bins.width > 1 && <p className={HINT}>{T.grouped(formatDurationKo(bins.width))}</p>}
+      {grouped > 1 && <p className={HINT}>{T.grouped(formatDurationKo(grouped))}</p>}
     </div>
   );
 }

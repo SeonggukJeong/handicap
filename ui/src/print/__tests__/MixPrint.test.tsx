@@ -180,6 +180,25 @@ describe("인쇄 「요청별 목표와 실제」", () => {
     });
   });
 
+  it("그림이 여러 초를 묶었으면 그림 안내에 적는다", async () => {
+    const caption = async (seconds: number) => {
+      const f = mixReportFixture();
+      f.request_mix.length_seconds = seconds;
+      f.request_mix.points[2].at_seconds = seconds;
+      f.run.ended_at = f.run.started_at! + seconds * 1000;
+      const { container, ready } = renderDoc(docOf(f));
+      await ready();
+      return [...container.querySelectorAll(".p-mix-caption--charts")].map((p) => p.textContent);
+    };
+    const always =
+      "점선은 목표, 실선은 실제입니다. 목표 건수가 많은 요청부터 6개까지 싣습니다. 세로 눈금은 요청마다 다릅니다.";
+    // 그림 안이 416칸이라 416초까지는 한 칸이 1초다.
+    expect(await caption(416)).toEqual([always]);
+    expect(await caption(417)).toEqual([
+      `${always} 실행이 길어 2초씩 묶어 그렸습니다. 요청 수와 오류 수는 초당 평균, 응답 시간은 그 사이 가장 느린 초의 p95입니다.`,
+    ]);
+  });
+
   it("반복한 run은 구간별 결과에 합친 횟수를 적는다", async () => {
     const f = mixReportFixture();
     const { container, ready } = renderDoc(

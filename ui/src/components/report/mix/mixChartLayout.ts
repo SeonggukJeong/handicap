@@ -26,6 +26,22 @@ export const plotColumns = (width: number, small: boolean): number => width - le
 /** 그림이 덮는 시간(초). 목표가 끝난 뒤 온 응답까지. */
 export const spanOf = (model: MixReportModel): number => Math.max(model.total, model.end);
 
+/** 폭 `width`인 그림의 한 칸이 덮는 시간(초). */
+export const binSeconds = (model: MixReportModel, width: number, small: boolean): number =>
+  binWidth(spanOf(model), plotColumns(width, small));
+
+const SMALL_MIN = 300;
+const SMALL_MAX = 520;
+/** 상자가 이 폭 이하면 작은 그림이 한 줄에 하나(`MixSmallCharts` 격자의 클래스와 같은 값). */
+const ONE_COLUMN = 760;
+const COLUMN_GAP = 22;
+
+/** 「모두 작게」의 그림 하나의 폭. */
+export function smallChartWidth(boxWidth: number): number {
+  const column = boxWidth > ONE_COLUMN ? (boxWidth - COLUMN_GAP) / 2 : boxWidth;
+  return Math.floor(Math.max(SMALL_MIN, Math.min(SMALL_MAX, column)));
+}
+
 const computed = new WeakMap<MixReportModel, Map<string, MixBins>>();
 
 /** 줄 하나의 시간 칸. 하루 run이면 줄마다 86,400초를 훑으므로 (줄, 칸 폭)마다 한 번만 셈한다. */

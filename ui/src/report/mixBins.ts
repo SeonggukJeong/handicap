@@ -34,39 +34,51 @@ function knots(mix: ReportRequestMix, row: number): { t: number; v: number }[] {
   return out;
 }
 
-/** 0초부터 t초까지의 목표 넓이를 내는 함수. */
-function cumulativeTarget(mix: ReportRequestMix, row: number): (t: number) => number {
+/**
+ * 줄 하나의 [from, to)초 목표 넓이를 내는 함수. 처음부터 쌓은 넓이끼리 빼지 않고 그 사이만 더하므로
+ * 실행이 길어도 소수 오차가 커지지 않고, 반복마다 같은 시각의 넓이가 똑같다.
+ */
+function areaOf(mix: ReportRequestMix, row: number): (from: number, to: number) => number {
   const line = knots(mix, row);
   const length = mix.length_seconds;
   const total = length * mix.repeat;
-  // 한 번 안에서 line[i]까지의 넓이
-  const upTo = [0];
-  for (let i = 1; i < line.length; i += 1) {
-    upTo.push(upTo[i - 1] + ((line[i - 1].v + line[i].v) / 2) * (line[i].t - line[i - 1].t));
-  }
-  const within = (t: number): number => {
-    let i = 0;
-    while (i + 1 < line.length && line[i + 1].t <= t) i += 1;
-    const a = line[i];
-    if (!a) return 0;
-    const b = line[i + 1];
-    const value = b ? a.v + ((b.v - a.v) * (t - a.t)) / (b.t - a.t) : a.v;
-    return upTo[i] + ((a.v + value) / 2) * (t - a.t);
+  // 한 번의 반복 안의 넓이
+  const within = (from: number, to: number): number => {
+    let area = 0;
+    for (let i = 0; i + 1 < line.length; i += 1) {
+      const a = line[i];
+      const b = line[i + 1];
+      const lo = Math.max(from, a.t);
+      const hi = Math.min(to, b.t);
+      if (lo >= hi) continue;
+      const at = (t: number) => a.v + ((b.v - a.v) * (t - a.t)) / (b.t - a.t);
+      area += ((at(lo) + at(hi)) / 2) * (hi - lo);
+    }
+    return area;
   };
-  const once = length > 0 ? within(length) : 0;
-  return (t) => {
-    if (length <= 0) return 0;
-    const at = Math.min(total, Math.max(0, t));
-    const done = Math.floor(at / length);
-    return done * once + within(at - done * length);
+  const once = within(0, length);
+  return (from, to) => {
+    const lo = Math.max(0, from);
+    const hi = Math.min(total, to);
+    if (lo >= hi) return 0;
+    const first = Math.floor(lo / length);
+    const last = Math.floor(hi / length);
+    if (first === last) return within(lo - first * length, hi - first * length);
+    return (
+      within(lo - first * length, length) +
+      (last - first - 1) * once +
+      within(0, hi - last * length)
+    );
   };
 }
 
 /** 줄 하나의 [from, to)초 목표 넓이. 반복을 넘어가도 정확하다. total 밖은 0. */
 export function targetArea(mix: ReportRequestMix, row: number, from: number, to: number): number {
-  const upTo = cumulativeTarget(mix, row);
-  return upTo(to) - upTo(from);
+  return areaOf(mix, row)(from, to);
 }
+
+/** 이진 소수 셈의 끝자리 오차를 지운다 — 66.24999999999997은 66.25다. */
+const withoutNoise = (v: number): number => Number(v.toPrecision(12));
 
 /** total ÷ 폭이 columns를 넘지 않는 가장 좁은 폭. */
 export function binWidth(total: number, columns: number): number {
@@ -93,7 +105,7 @@ export function mixBins(
 ): MixBins {
   const limit = Math.max(m.total, m.end);
   const width = binWidth(limit, columns);
-  const upTo = cumulativeTarget(mix, row);
+  const area = areaOf(mix, row);
   const bins: MixBin[] = [];
   for (let from = 0; from < limit; ) {
     let to = Math.min(limit, (Math.floor(from / width) + 1) * width);
@@ -103,7 +115,7 @@ export function mixBins(
     bins.push({
       from,
       to,
-      target: from < m.total ? (upTo(to) - upTo(from)) / (to - from) : null,
+      target: from < m.total ? withoutNoise(area(from, to) / (to - from)) : null,
       sent: ran ? 0 : null,
       errors: ran ? 0 : null,
       p95Us: null,

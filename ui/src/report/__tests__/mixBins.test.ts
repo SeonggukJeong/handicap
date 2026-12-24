@@ -103,6 +103,46 @@ describe("mixBins", () => {
     }
   });
 
+  it("same_time_has_the_same_target_in_every_repeat", () => {
+    const points: [number, number][] = [
+      [0, 60],
+      [12, 110],
+      [20, 300],
+      [25, 450],
+      [30, 30],
+    ];
+    const f = mixReportFixture();
+    f.request_mix = targetOnly(points, 30, 2);
+    f.run.ended_at = STARTED_AT_MS + 60_000;
+    const { width, bins: b } = bins(f, 0, 1018);
+    expect(width).toBe(1);
+    expect(b).toHaveLength(60);
+    expect(b[1].target).toBe(66.25);
+    expect(b[31].target).toBe(66.25);
+    expect(b.slice(30).map((x) => x.target)).toEqual(b.slice(0, 30).map((x) => x.target));
+  });
+
+  it("a_short_bin_late_in_a_long_run_has_an_exact_target", () => {
+    // 31일 동안 초당 70만 번 안팎. 실행이 멈춘 자리에서 끊긴 1초 칸도 값이 흐려지지 않는다.
+    const day = 86_400;
+    const f = mixReportFixture();
+    f.request_mix = targetOnly(
+      [
+        [0, 700_000.1],
+        [day, 700_000.4],
+      ],
+      day,
+      31,
+    );
+    f.run.status = "aborted";
+    f.run.ended_at = STARTED_AT_MS + (30 * day + 43_201) * 1000;
+    const b = bins(f, 0, 1018).bins;
+    const cut = b.find((x) => x.from === 30 * day + 43_200)!;
+    expect(cut.to).toBe(cut.from + 1);
+    // 700000.1 + 0.3 × 43200.5 ÷ 86400
+    expect(cut.target).toBeCloseTo(700_000.250001736, 6);
+  });
+
   it("stopped_run_bins", () => {
     const b = bins(stoppedAt(mixReportFixture(), 13, "aborted", 12_300), 1, 4);
     expect(b.width).toBe(5);
