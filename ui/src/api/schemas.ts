@@ -322,6 +322,7 @@ export type JenniferRunConfig = z.infer<typeof JenniferRunConfigSchema>;
 export const LatencyBasisNameSchema = z.enum(["header", "body"]);
 
 export const ConnectionModeSchema = z.enum(["reuse", "per_iteration"]);
+export type ConnectionMode = z.infer<typeof ConnectionModeSchema>;
 
 export const SetupShareSchema = z.enum(["once", "per_row"]);
 export type SetupShare = z.infer<typeof SetupShareSchema>;

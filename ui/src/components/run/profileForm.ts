@@ -291,7 +291,7 @@ export type ProfileFormInput = {
   latencyBasis?: LatencyBasis;
   /** 준비 스텝 실행 방식. 없으면 `setup_share` 키 자체를 싣지 않는다. */
   setupShare?: SetupShare;
-  /** 연결 방식. 없으면 `connection_mode` 키 자체를 싣지 않는다(서버가 채운다). */
+  /** 연결 방식. 없으면 `connection_mode` 키 자체를 싣지 않는다(run은 서버가 채우고, 프리셋·스케줄은 받은 대로 저장한다). */
   connectionMode?: ConnectionMode;
 };
 
