@@ -10,7 +10,6 @@ import {
 } from "../../../report/mixReport";
 import { sampleView, type SampleView } from "../../../report/sampleView";
 import type { Scenario } from "../../../scenario/model";
-import { MIX_COLORS, MIX_OTHER_COLOR, shownRows } from "../../run/mix/mixPlan";
 import { mixTable } from "../../run/mix/mixTable";
 import { PageSection } from "../../ui/PageSection";
 import { SampleTag } from "../SampleTag";
@@ -18,6 +17,7 @@ import { MixFlowStarts } from "./MixFlowStarts";
 import { MixPicture, type MixView } from "./MixPicture";
 import { MixReasons } from "./MixReasons";
 import { MixResultTable } from "./MixResultTable";
+import { rowColors } from "./mixRows";
 import { latencyText } from "./mixText";
 
 const T = ko.mixReport;
@@ -124,21 +124,7 @@ function TargetsAndActual({
     setSelected(row);
     setPictureView("big");
   };
-  const colored = useMemo(
-    () =>
-      shownRows(
-        model.requests.map((r) => r.index),
-        model.rows.map((r) => r.target),
-      ),
-    [model],
-  );
-  const colorOf = useCallback(
-    (row: number): string => {
-      const at = colored.indexOf(row);
-      return at < 0 ? MIX_OTHER_COLOR : MIX_COLORS[at];
-    },
-    [colored],
-  );
+  const colorOf = useMemo(() => rowColors(model), [model]);
   return (
     <PageSection
       ariaLabel={T.title}

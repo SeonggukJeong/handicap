@@ -2,9 +2,10 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { ReportRequestMix } from "../../../api/schemas";
 import { ko } from "../../../i18n/ko";
-import type { MixReportModel, MixRowView } from "../../../report/mixReport";
+import type { MixReportModel } from "../../../report/mixReport";
 import { BUTTON, HINT } from "./mixGrid";
 import { MixRequestChart } from "./MixRequestChart";
+import { largest } from "./mixRows";
 
 const T = ko.mixReport;
 
@@ -16,14 +17,6 @@ const AT_ONCE = 12;
 /** 상자가 이 폭 이하면 한 줄에 하나(아래 격자의 클래스와 같은 값). */
 const ONE_COLUMN = 760;
 const COLUMN_GAP = 22;
-
-/** 목표가 큰 요청 `AT_ONCE`개를 줄 순서대로. */
-function largest(requests: MixRowView[]): MixRowView[] {
-  return [...requests]
-    .sort((a, b) => b.target - a.target || a.index - b.index)
-    .slice(0, AT_ONCE)
-    .sort((a, b) => a.index - b.index);
-}
 
 export function MixSmallCharts({
   mix,
@@ -43,7 +36,7 @@ export function MixSmallCharts({
   onOpen: (row: number) => void;
 }) {
   const { requests } = model;
-  const first = useMemo(() => largest(requests), [requests]);
+  const first = useMemo(() => largest(requests, AT_ONCE), [requests]);
   const shown = all ? requests : first;
   const column = boxWidth > ONE_COLUMN ? (boxWidth - COLUMN_GAP) / 2 : boxWidth;
   const width = Math.floor(Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, column)));

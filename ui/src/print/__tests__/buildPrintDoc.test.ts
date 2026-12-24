@@ -17,6 +17,7 @@ import { PLOT_X1_MM, chartReadingLine, markerX } from "../chartModel";
 import { basisLine } from "../../components/report/basisText";
 import type { Report, ReportBasis, Run } from "../../api/schemas";
 import type { StepLatModel } from "../stepLatencyAppendix";
+import { mixReportFixture, type MixFixture } from "../../report/__tests__/mixFixture";
 import { ko } from "../../i18n/ko";
 
 const NOW = Date.UTC(2026, 10, 5, 3, 0, 0);
@@ -135,6 +136,7 @@ describe("buildPrintDoc", () => {
     expect(d1.speed).not.toBeNull();
     expect(d1.speed?.rows).toHaveLength(3);
     expect(d1.sectionNo).toEqual({
+      mix: null,
       stats: null,
       setup: null,
       speed: "3. 단계별 응답 속도 구간",
@@ -145,6 +147,7 @@ describe("buildPrintDoc", () => {
     const d2 = build(mkRun(), mkReport());
     expect(d2.speed).toBeNull();
     expect(d2.sectionNo).toEqual({
+      mix: null,
       stats: null,
       setup: null,
       speed: null,
@@ -155,7 +158,8 @@ describe("buildPrintDoc", () => {
   });
 
   it("sectionNumbers: four combinations", () => {
-    expect(sectionNumbers({ stats: false, setup: false, speed: false })).toEqual({
+    expect(sectionNumbers({ mix: false, stats: false, setup: false, speed: false })).toEqual({
+      mix: null,
       stats: null,
       setup: null,
       speed: null,
@@ -163,7 +167,8 @@ describe("buildPrintDoc", () => {
       conditions: "4. 측정 조건과 해석 범위",
       glossary: "5. 용어 풀이",
     });
-    expect(sectionNumbers({ stats: false, setup: false, speed: true })).toEqual({
+    expect(sectionNumbers({ mix: false, stats: false, setup: false, speed: true })).toEqual({
+      mix: null,
       stats: null,
       setup: null,
       speed: "3. 단계별 응답 속도 구간",
@@ -171,7 +176,8 @@ describe("buildPrintDoc", () => {
       conditions: "5. 측정 조건과 해석 범위",
       glossary: "6. 용어 풀이",
     });
-    expect(sectionNumbers({ stats: false, setup: true, speed: false })).toEqual({
+    expect(sectionNumbers({ mix: false, stats: false, setup: true, speed: false })).toEqual({
+      mix: null,
       stats: null,
       setup: "3. 준비 스텝 결과",
       speed: null,
@@ -179,7 +185,8 @@ describe("buildPrintDoc", () => {
       conditions: "5. 측정 조건과 해석 범위",
       glossary: "6. 용어 풀이",
     });
-    expect(sectionNumbers({ stats: false, setup: true, speed: true })).toEqual({
+    expect(sectionNumbers({ mix: false, stats: false, setup: true, speed: true })).toEqual({
+      mix: null,
       stats: null,
       setup: "3. 준비 스텝 결과",
       speed: "4. 단계별 응답 속도 구간",
@@ -191,7 +198,8 @@ describe("buildPrintDoc", () => {
 
   it("sectionNumbers: stats가 있으면 3절, 뒤 절이 한 칸씩 밀린다", () => {
     const T = "3. 단계별 응답 시간 통계";
-    expect(sectionNumbers({ stats: true, setup: false, speed: false })).toEqual({
+    expect(sectionNumbers({ mix: false, stats: true, setup: false, speed: false })).toEqual({
+      mix: null,
       stats: T,
       setup: null,
       speed: null,
@@ -199,13 +207,14 @@ describe("buildPrintDoc", () => {
       conditions: "5. 측정 조건과 해석 범위",
       glossary: "6. 용어 풀이",
     });
-    const sw = sectionNumbers({ stats: true, setup: true, speed: false });
+    const sw = sectionNumbers({ mix: false, stats: true, setup: true, speed: false });
     expect(sw.setup).toBe("4. 준비 스텝 결과");
     expect(sw.chart).toBe("5. 시간에 따른 변화");
-    const sp = sectionNumbers({ stats: true, setup: false, speed: true });
+    const sp = sectionNumbers({ mix: false, stats: true, setup: false, speed: true });
     expect(sp.speed).toBe("4. 단계별 응답 속도 구간");
     expect(sp.chart).toBe("5. 시간에 따른 변화");
-    expect(sectionNumbers({ stats: true, setup: true, speed: true })).toEqual({
+    expect(sectionNumbers({ mix: false, stats: true, setup: true, speed: true })).toEqual({
+      mix: null,
       stats: T,
       setup: "4. 준비 스텝 결과",
       speed: "5. 단계별 응답 속도 구간",
@@ -213,7 +222,8 @@ describe("buildPrintDoc", () => {
       conditions: "7. 측정 조건과 해석 범위",
       glossary: "8. 용어 풀이",
     });
-    expect(sectionNumbers({ stats: false, setup: true, speed: true })).toEqual({
+    expect(sectionNumbers({ mix: false, stats: false, setup: true, speed: true })).toEqual({
+      mix: null,
       stats: null,
       setup: "3. 준비 스텝 결과",
       speed: "4. 단계별 응답 속도 구간",
@@ -912,6 +922,119 @@ describe("통계 표 블록", () => {
     for (const l of [0, 1, 2, 3, 4, 5, 6, 7, 8] as LadderLevel[]) {
       expect(idsOf(summaryBlocks(doc, new Map(), l))).not.toContain("stats");
       expect(idsOf(summaryBlocks(doc, new Map(), l))).not.toContain("stats:note");
+    }
+  });
+});
+
+describe("요청별 목표와 실제 블록", () => {
+  const LEVELS: LadderLevel[] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const ST = {
+    min_us: 1_000,
+    mean_us: 2_000,
+    max_us: 9_000,
+    stdev_us: 500,
+    p50_us: 2_000,
+    p90_us: 3_000,
+    p95_us: 4_000,
+    p99_us: 5_000,
+    capped: false,
+  };
+  const mixDoc = (f: MixFixture | null): PrintDoc => {
+    const r = mkReport(2, f ?? {});
+    r.steps = r.steps.map((s) => ({ ...s, stats: ST }));
+    r.summary = { ...r.summary, stats: ST };
+    return build(mkRun(), r);
+  };
+  const mixIds = (d: PrintDoc): string[] =>
+    idsOf(standardBlocks(d, new Map())).filter((id) => id.startsWith("mix"));
+  const over = (f: MixFixture, mix: Partial<MixFixture["request_mix"]>): MixFixture => ({
+    ...f,
+    request_mix: { ...f.request_mix, ...mix },
+  });
+
+  it("section_numbers_with_mix", () => {
+    expect(sectionNumbers({ mix: true, stats: false, setup: false, speed: false })).toEqual({
+      mix: "3. 요청별 목표와 실제",
+      stats: null,
+      setup: null,
+      speed: null,
+      chart: "4. 시간에 따른 변화",
+      conditions: "5. 측정 조건과 해석 범위",
+      glossary: "6. 용어 풀이",
+    });
+    expect(sectionNumbers({ mix: true, stats: true, setup: true, speed: true })).toEqual({
+      mix: "3. 요청별 목표와 실제",
+      stats: "4. 단계별 응답 시간 통계",
+      setup: "5. 준비 스텝 결과",
+      speed: "6. 단계별 응답 속도 구간",
+      chart: "7. 시간에 따른 변화",
+      conditions: "8. 측정 조건과 해석 범위",
+      glossary: "9. 용어 풀이",
+    });
+    expect(mixDoc(mixReportFixture()).sectionNo.stats).toBe("4. 단계별 응답 시간 통계");
+  });
+
+  it("standard_blocks_order", () => {
+    const f = mixReportFixture();
+    const d = mixDoc(f);
+    const ids = idsOf(standardBlocks(d, new Map()));
+    const at = ids.indexOf("mix");
+    expect(ids.slice(at, at + 6)).toEqual([
+      "mix",
+      "mixseg",
+      "mixcharts",
+      "mixwhy",
+      "mix:whynotes",
+      "stats",
+    ]);
+    // 단계별 결과의 마지막 안내 바로 뒤
+    expect(ids[at - 1]).toBe("notes:kindsUnrecorded");
+
+    // 목표 160에 153을 보냄 = 4.4%
+    const [a, b] = f.request_mix.rows;
+    const near = over(f, { rows: [a, { ...b, sent: 153 }] });
+    expect(mixIds(mixDoc(near))).toEqual(["mix", "mixseg", "mixcharts"]);
+
+    const one = over(f, { segments: f.request_mix.segments.slice(0, 1) });
+    expect(mixIds(mixDoc(one))).not.toContain("mixseg");
+
+    const unstarted = over(f, { started_at_ms: undefined });
+    expect(mixIds(mixDoc(unstarted))).not.toContain("mixcharts");
+
+    expect(mixDoc(null).mix).toBeNull();
+    expect(idsOf(standardBlocks(mixDoc(null), new Map()))).toEqual(
+      ids.filter((id) => !id.startsWith("mix")),
+    );
+  });
+
+  it("더 나간 줄만 있어 설명이 없으면 mix:whynotes도 없다", () => {
+    const f = mixReportFixture();
+    const [a, b] = f.request_mix.rows;
+    const more = over(f, { rows: [a, { ...b, started: 180, sent: 180 }] });
+    expect(mixIds(mixDoc(more))).toEqual(["mix", "mixseg", "mixcharts", "mixwhy"]);
+  });
+
+  it("요청 줄이 없으면 제목과 문장만 싣는다", () => {
+    const f = mixReportFixture();
+    const [a, b] = f.request_mix.rows;
+    const flows = over(f, {
+      flows: ["둘러보기", "구매"],
+      rows: [
+        { ...a, row: { flow: 0 } },
+        { ...b, row: { flow: 1 } },
+      ],
+    });
+    expect(mixIds(mixDoc(flows))).toEqual(["mix:only"]);
+  });
+
+  it("summary_has_only_the_sentence", () => {
+    const d = mixDoc(mixReportFixture());
+    for (const l of LEVELS) {
+      const ids = idsOf(summaryBlocks(d, new Map(), l));
+      expect(ids.filter((id) => id.startsWith("mix"))).toEqual(["mix:summary"]);
+      expect(ids[ids.indexOf("mix:summary") - 1]).toBe("kpis");
+      const without = idsOf(summaryBlocks(mixDoc(null), new Map(), l));
+      expect(without).toEqual(ids.filter((id) => id !== "mix:summary"));
     }
   });
 });

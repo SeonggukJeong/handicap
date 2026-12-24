@@ -772,6 +772,7 @@ describe("단계별 응답 속도 구간 절", () => {
     ...makeDoc(coreFixture),
     speed: buildSpeed(case1Input()),
     sectionNo: {
+      mix: null,
       stats: null,
       setup: null,
       speed: "3. 단계별 응답 속도 구간",
@@ -848,6 +849,7 @@ describe("준비 스텝 결과 절", () => {
       open: false,
     }),
     sectionNo: {
+      mix: null,
       stats: null,
       setup: "3. 준비 스텝 결과",
       speed: null,

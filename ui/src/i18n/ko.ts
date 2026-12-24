@@ -4092,6 +4092,7 @@ export const ko = {
       overview: "1. 종합 결과",
       summaryBox: "요약 (자동 작성)",
       steps: "2. 단계별 결과",
+      mix: (n: number) => `${n}. 요청별 목표와 실제`,
       stats: (n: number) => `${n}. 단계별 응답 시간 통계`,
       setup: (n: number) => `${n}. 준비 스텝 결과`,
       speed: (n: number) => `${n}. 단계별 응답 속도 구간`,
@@ -4104,6 +4105,21 @@ export const ko = {
         no === null ? "부록. 단계별 평균 응답 시간" : `부록 ${no}. 단계별 평균 응답 시간`,
       appendixRef: (no: string | null) => (no === null ? "부록" : `부록 ${no}`),
       continued: " (이어짐)",
+    },
+    // 요청별 목표와 실제 절. 화면과 같은 글은 `mixReport`의 것을 쓴다.
+    mix: {
+      headDifference: "차이",
+      headErrors: "오류",
+      headP95: "p95",
+      errorCell: (n: string, share: string) => `${n} (${share})`,
+      segmentsTitle: "구간별 결과",
+      segmentsCaption: "모든 요청을 합친 수입니다.",
+      segmentsRepeat: (n: string) => ` ${n}번 반복을 합쳤습니다.`,
+      headSegment: "구간",
+      headSlowest: "가장 느린 요청 · p95",
+      slowestCell: (name: string, latency: string) => `${name} · ${latency}`,
+      chartsCaption: (n: number) =>
+        `점선은 목표, 실선은 실제입니다. 목표 건수가 많은 요청부터 ${n}개까지 싣습니다. 세로 눈금은 요청마다 다릅니다.`,
     },
     // 준비 스텝 결과 절(b2 spec §3.2–§3.3). 요약 줄은 조각으로 조립한다 — 단위 뒤 조사는 변형마다 고정.
     setup: {

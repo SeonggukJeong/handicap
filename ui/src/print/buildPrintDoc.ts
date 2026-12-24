@@ -58,6 +58,8 @@ import { buildSetupModel, type SetupPrintModel } from "./setupTable";
 import { buildStatsModel, type StatsModel } from "./statsTable";
 import { buildLatencyChart, type LatencyChartModel } from "./latencyChart";
 import { buildStepLatAppendix, type StepLatModel } from "./stepLatencyAppendix";
+import { mixPrintModel, type MixPrintModel, type MixTableId } from "./mixPrint";
+import { reasonNotes } from "../report/mixReport";
 import { deriveLoadMode } from "../components/run/loadModel";
 import type { Block, LadderLevel } from "./paginate";
 
@@ -105,6 +107,8 @@ export type PrintDoc = {
   stair: StairReport | null;
   speed: SpeedModel | null;
   setup: SetupPrintModel | null;
+  /** 요청별 목표와 실제 절 — 요청별 목표로 돈 run에만. */
+  mix: MixPrintModel | null;
   /** 단계별 응답 시간 통계 절 — 그릴 칸이 하나도 없으면 null(절 없음). */
   stats: StatsModel | null;
   sectionNo: SectionNo;
@@ -220,6 +224,8 @@ export function buildPrintDoc(a: {
       })
     : null;
 
+  const mix = mixPrintModel(report, table.rows);
+
   const stats = buildStatsModel({
     rows: table.rows,
     summary: report.summary,
@@ -302,8 +308,10 @@ export function buildPrintDoc(a: {
     stair: report.stair ?? null,
     speed,
     setup,
+    mix,
     stats,
     sectionNo: sectionNumbers({
+      mix: mix !== null,
       stats: stats !== null,
       setup: setup !== null,
       speed: speed !== null,
@@ -317,6 +325,7 @@ export function buildPrintDoc(a: {
 }
 
 export type SectionNo = {
+  mix: string | null;
   stats: string | null;
   setup: string | null;
   speed: string | null;
@@ -325,14 +334,21 @@ export type SectionNo = {
   glossary: string;
 };
 
-/** 있는 절만 통계 → 준비 → 속도 구간 → 그림 → 조건 → 용어 순서로 3부터 센다. */
-export function sectionNumbers(a: { stats: boolean; setup: boolean; speed: boolean }): SectionNo {
+/** 있는 절만 요청별 목표 → 통계 → 준비 → 속도 구간 → 그림 → 조건 → 용어 순서로 3부터 센다. */
+export function sectionNumbers(a: {
+  mix: boolean;
+  stats: boolean;
+  setup: boolean;
+  speed: boolean;
+}): SectionNo {
   const s = ko.print.section;
   let n = 3;
+  const mix = a.mix ? s.mix(n++) : null;
   const stats = a.stats ? s.stats(n++) : null;
   const setup = a.setup ? s.setup(n++) : null;
   const speed = a.speed ? s.speed(n++) : null;
   return {
+    mix,
     stats,
     setup,
     speed,
@@ -366,6 +382,9 @@ export const MEASURE_IDS = {
   statsTitle: "stats:title",
   statsHeader: "stats:header",
   statsRowId: (i: number): string => `stats:row:${i}`,
+  mixTitle: (table: MixTableId): string => `${table}:title`,
+  mixHeader: (table: MixTableId): string => `${table}:header`,
+  mixRowId: (table: MixTableId, i: number): string => `${table}:row:${i}`,
   stepLatTitle: "steplat:title",
   stepLatRowId: (i: number): string => `steplat:row:${i}`,
 } as const;
@@ -383,6 +402,27 @@ const hasCallouts = (doc: PrintDoc): boolean =>
 const hasStairStop = (doc: PrintDoc): boolean =>
   doc.stair !== null &&
   (doc.stair.auto_stop?.stop != null || suspendedLineText(doc.stair) !== null);
+
+/** 요청별 목표와 실제 절의 블록. 요청 줄이 없으면 제목과 문장만. */
+function mixBlocks({ model, charts, reasons }: MixPrintModel, h: Heights): Block[] {
+  if (model.requests.length === 0) return [atom(h, "mix:only")];
+  const table = (id: MixTableId, rows: number): Block => ({
+    kind: "table",
+    id,
+    titleMm: h.get(MEASURE_IDS.mixTitle(id)) ?? 0,
+    // 그림 줄에는 머리가 없다.
+    headerMm: id === "mixcharts" ? 0 : (h.get(MEASURE_IDS.mixHeader(id)) ?? 0),
+    rowsMm: Array.from({ length: rows }, (_, i) => h.get(MEASURE_IDS.mixRowId(id, i)) ?? 0),
+  });
+  const out = [table("mix", model.requests.length)];
+  if (model.segments.length > 1) out.push(table("mixseg", model.segments.length));
+  if (charts.length > 0) out.push(table("mixcharts", charts.length));
+  if (reasons.length > 0) {
+    out.push(table("mixwhy", reasons.length));
+    if (reasonNotes(model, reasons).length > 0) out.push(atom(h, "mix:whynotes"));
+  }
+  return out;
+}
 
 export function standardBlocks(doc: PrintDoc, h: Heights): Block[] {
   const out: Block[] = [atom(h, "header"), atom(h, "verdict:full"), atom(h, "kpis")];
@@ -413,6 +453,7 @@ export function standardBlocks(doc: PrintDoc, h: Heights): Block[] {
   if (doc.table.foldNotes.length > 0) out.push(atom(h, "notes:fold"));
   if (doc.table.scenarioUnreadable) out.push(atom(h, "notes:unreadable"));
   if (doc.table.kindsUnrecorded) out.push(atom(h, "notes:kindsUnrecorded"));
+  if (doc.mix !== null) out.push(...mixBlocks(doc.mix, h));
   if (doc.stats !== null) {
     out.push({
       kind: "table",
@@ -492,6 +533,7 @@ export function summaryBlocks(doc: PrintDoc, h: Heights, level: LadderLevel): Bl
     if (hasStairStop(doc)) out.push(atom(h, "stair:stop"));
     out.push(atom(h, "stair:headline:short"));
   }
+  if (doc.mix !== null) out.push(atom(h, "mix:summary"));
   if (doc.otherRows.some((r) => r.judgement === "fail")) {
     out.push(atom(h, level >= 5 ? "other:line" : level >= 4 ? "other:summary1" : "other:summary3"));
   }

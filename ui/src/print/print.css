@@ -632,6 +632,78 @@
   margin: 0;
 }
 
+/* 요청별 목표와 실제 — 목업 2026-12-24-mix-report 탭 6 값.
+   낱개 블록(mix:only·summary·whynotes)은 위 간격이 서로 달라 안쪽 요소가 가진다. */
+.p-root .p-block--mix {
+  padding-top: 0;
+}
+.p-root .p-mix-summary {
+  padding-top: 4mm;
+}
+.p-root .p-mix-lead,
+.p-root .p-mix-caption {
+  margin: 0 0 2mm;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-mix-caption {
+  font-size: 8pt;
+  color: var(--sub);
+}
+.p-root .p-mix-lead b,
+.p-root .p-mix-notes b {
+  font-weight: 700;
+}
+.p-root .p-mix {
+  font-size: 8.5pt;
+}
+.p-root .p-mix th,
+.p-root .p-mix td {
+  padding: 1mm 1.5mm;
+  text-align: right;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-mix th {
+  white-space: pre-line;
+}
+.p-root .p-mix td {
+  font-variant-numeric: tabular-nums;
+}
+.p-root .p-mix td small {
+  font-size: 7.5pt;
+}
+.p-root .p-mix .p-mix-address {
+  word-break: break-all;
+}
+.p-root .p-mix-charts {
+  display: grid;
+  grid-template-columns: 88mm 88mm;
+  gap: 4mm;
+  padding-top: 3mm;
+}
+.p-root .p-mix-caption--charts {
+  margin-bottom: 0;
+}
+.p-root .p-mix-charts b {
+  display: block;
+  font-size: 8.5pt;
+  font-weight: 700;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-mix-notes {
+  margin: 0;
+  padding: 1.5mm 0 0;
+  list-style: none;
+  font-size: 8pt;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.p-root .p-mix-notes li {
+  margin: 0.5mm 0;
+}
+
 /* 단계별 응답 속도 구간 — 시안 speed-bands-v2 값 그대로 */
 .p-root {
   --b1: #d6e2f5;

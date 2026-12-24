@@ -46,6 +46,8 @@ import { SpeedBandTable, SpeedNotes, SpeedTableTitle } from "./components/SpeedB
 import { SetupPrintTable, SetupTableTitle } from "./components/SetupPrintTable";
 import { StatsNote, StatsPrintTable, StatsTableTitle } from "./components/StatsPrintTable";
 import { StepLatencyRows, StepLatencyTitle } from "./components/StepLatencyAppendix";
+import { MixOnly, MixPrintTable, MixSummary, MixWhyNotes } from "./components/MixPrint";
+import { isMixTable } from "./mixPrint";
 import { ko } from "../i18n/ko";
 import { SignatureBlock } from "./components/SignatureBlock";
 import { PageFooter } from "./components/PageFooter";
@@ -119,6 +121,14 @@ function AtomicContent({ id, doc }: { id: string; doc: PrintDoc }): ReactNode {
       return <UnreadableNote />;
     case "notes:kindsUnrecorded":
       return <KindsUnrecordedNote />;
+    case "mix:only":
+      return doc.mix && doc.sectionNo.mix ? (
+        <MixOnly title={doc.sectionNo.mix} mix={doc.mix} />
+      ) : null;
+    case "mix:summary":
+      return doc.mix ? <MixSummary mix={doc.mix} /> : null;
+    case "mix:whynotes":
+      return doc.mix ? <MixWhyNotes mix={doc.mix} /> : null;
     case "setup:kinds":
       return doc.setup?.kindsLine ? <p className="p-setup-kinds">{doc.setup.kindsLine}</p> : null;
     case "stats:note":
@@ -228,6 +238,21 @@ function MeasureSheet({ doc, kind }: { doc: PrintDoc; kind: PrintKind }) {
                 measure
               />
             </div>
+          );
+        }
+        if (isMixTable(b.id)) {
+          if (!doc.mix || !doc.sectionNo.mix) return null;
+          return (
+            <MixPrintTable
+              key={b.id}
+              id={b.id}
+              sectionTitle={doc.sectionNo.mix}
+              mix={doc.mix}
+              from={0}
+              to={b.rowsMm.length}
+              continued={false}
+              measure
+            />
           );
         }
         if (b.id === "stats") {
@@ -360,6 +385,20 @@ function PageBody(props: {
                 to={it.to}
               />
             </div>
+          );
+        }
+        if (isMixTable(it.id)) {
+          if (!doc.mix || !doc.sectionNo.mix) return null;
+          return (
+            <MixPrintTable
+              key={`${it.id}:${it.from}`}
+              id={it.id}
+              sectionTitle={doc.sectionNo.mix}
+              mix={doc.mix}
+              from={it.from}
+              to={it.to}
+              continued={it.continued}
+            />
           );
         }
         if (it.id === "stats") {

@@ -258,7 +258,7 @@ export function mixReportModel(
 }
 
 /** 구간에서 p95가 가장 큰 요청(같으면 앞). */
-function slowest(
+export function slowest(
   segment: MixSegmentView,
   requests: MixRowView[],
 ): { row: MixRowView; us: number } | null {
