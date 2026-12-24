@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><title>연결 방식 목업</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f8fafc;color:#0f172a;font:14px/1.5 -apple-system,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;padding:32px}
+h1{font-size:20px;margin:0}h2{font-size:16px;margin:40px 0 4px}.cap{color:#475569;margin:0 0 12px}
+.box{background:#fff;border:1px solid #e2e8f0;border-radius:6px;padding:16px;width:1040px;box-shadow:0 1px 2px #0000000d}
+.eb{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;letter-spacing:.12em;color:#64748b;margin-bottom:10px}
+.no{width:20px;height:20px;border-radius:99px;background:#4f46e5;color:#fff;display:grid;place-items:center;font-size:12px;letter-spacing:0}
+.q{font-weight:600;margin:0 0 2px}.hint{color:#64748b;font-size:12px;margin:0 0 10px}
+.row{display:flex;gap:12px;border:1px solid #e2e8f0;border-radius:6px;padding:12px;margin-top:8px}.row.on{border-color:#6366f1;background:#eef2ff}
+.r{flex:none;width:16px;height:16px;border-radius:99px;border:1.5px solid #94a3b8;margin-top:3px;background:#fff}.on .r{border:5px solid #4f46e5}
+.t{font-weight:600}.d{color:#475569;margin:2px 0 0}.when{font-size:12px;color:#334155;margin:6px 0 0}
+.tag{font-size:11px;font-weight:500;background:#e0e7ff;color:#3730a3;border-radius:4px;padding:1px 6px;margin-left:6px}
+.pic{margin-left:auto;flex:none;width:230px}.pic text{font-size:11px;fill:#475569}
+.link{color:#4338ca;font-size:13px;margin-top:12px;font-weight:500}
+.guide{border:1px solid #e2e8f0;border-radius:6px;background:#f8fafc;padding:14px 16px;margin-top:8px}
+.guide h3{font-size:13px;margin:14px 0 4px}.guide h3:first-child{margin-top:0}.guide p{margin:0;color:#334155;font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:13px}th{font-weight:500;color:#64748b;text-align:left}th,td{padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top}.n{text-align:right;font-variant-numeric:tabular-nums}
+.warn{border:1px solid #fcd34d;background:#fffbeb;color:#78350f;border-radius:6px;padding:8px 12px;margin-top:10px;font-size:13px}
+.cards{display:grid;grid-template-columns:1fr 1fr;gap:12px}.cards .row{display:block;margin:0}.cards .pic{margin:0 0 8px;width:100%}.cards .hd{display:flex;gap:8px}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute"><defs>
+<g id="reuse"><rect x="1" y="14" width="62" height="24" rx="4" fill="#fff" stroke="#94a3b8"/><text x="32" y="30" text-anchor="middle">부하기</text><rect x="167" y="14" width="62" height="24" rx="4" fill="#fff" stroke="#94a3b8"/><text x="198" y="30" text-anchor="middle">서버</text><path d="M63 26H167" stroke="#4f46e5" stroke-width="3"/><circle cx="90" cy="26" r="4" fill="#4f46e5"/><circle cx="115" cy="26" r="4" fill="#4f46e5"/><circle cx="140" cy="26" r="4" fill="#4f46e5"/></g>
+<g id="fresh"><rect x="1" y="14" width="62" height="24" rx="4" fill="#fff" stroke="#94a3b8"/><text x="32" y="30" text-anchor="middle">부하기</text><rect x="167" y="14" width="62" height="24" rx="4" fill="#fff" stroke="#94a3b8"/><text x="198" y="30" text-anchor="middle">서버</text><path d="M63 18H167M63 26H167M63 34H167" stroke="#4f46e5" stroke-width="1.5"/><circle cx="90" cy="18" r="3.5" fill="#4f46e5"/><circle cx="115" cy="26" r="3.5" fill="#4f46e5"/><circle cx="140" cy="34" r="3.5" fill="#4f46e5"/></g>
+</defs></svg>
+<h1>연결 방식: 목업 (connection-mode)</h1>
+
+<h2>안 A. 질문에 답하는 세로 목록 (추천)</h2>
+<p class="cap">「누가 접속하나요?」에 답하면 골라집니다. 모르면 그대로 두면 됩니다. 아래 안내는 접혀 있고, 여기서는 펼친 모습입니다.</p>
+<div class="box" id="a">
+ <div class="eb"><span class="no">4</span>연결 방식</div>
+ <p class="q">시험할 주소에 실제로 누가 접속하나요?</p><p class="hint">잘 모르겠으면 「연결 이어 쓰기」를 그대로 두세요.</p>
+ <div class="row on"><span class="r"></span><div><div class="t">다른 서버나 Gateway → 연결 이어 쓰기<span class="tag">기본</span></div><p class="d">한 번 연 연결을 계속 다시 씁니다. 응답 시간에 연결을 맺는 시간이 거의 섞이지 않습니다.</p><p class="when">예: 사내 시스템끼리 부르는 API, Gateway 뒤에 있는 서비스</p></div><svg class="pic" viewBox="0 0 230 52"><use href="#reuse"/></svg></div>
+ <div class="row"><span class="r"></span><div><div class="t">사용자의 브라우저나 앱 → 반복마다 새 연결</div><p class="d">시나리오를 한 번 돌 때마다 연결을 새로 엽니다. 응답 시간에 연결을 맺는 시간이 들어갑니다.</p><p class="when">예: 사용자가 직접 여는 웹 사이트, 새 접속이 몰리는 행사 첫날</p></div><svg class="pic" viewBox="0 0 230 52"><use href="#fresh"/></svg></div>
+ <div class="link">▾ 무엇을 골라야 할지 모르겠어요</div>
+ <div class="guide">
+  <h3>연결이 뭔가요?</h3><p>요청을 보내기 전에 서버와 길을 트는 일입니다. 전화로 치면 「이어 쓰기」는 전화를 끊지 않고 여러 용건을 이어서 묻는 것이고, 「새 연결」은 사람이 바뀔 때마다 끊고 다시 거는 것입니다. 다시 거는 만큼 시간이 더 들고, 서버도 할 일이 늘어납니다.</p>
+  <h3>상황별로 고르기</h3>
+  <table><tr><th style="width:58%">이런 시험이면</th><th>이것을 고르세요</th></tr>
+  <tr><td>화면 뒤에서 서버끼리 주고받는 API를 시험한다</td><td>연결 이어 쓰기</td></tr>
+  <tr><td>사용자가 Gateway로 접속하지만, 궁금한 것은 그 뒤 서비스의 성능이다</td><td>연결 이어 쓰기</td></tr>
+  <tr><td>개선 전후의 처리 성능을 비교한다</td><td>연결 이어 쓰기 (두 번 모두 같은 방식으로)</td></tr>
+  <tr><td>많은 사용자가 한꺼번에 접속할 때 앞단(Gateway·로드밸런서)이 버티는지 본다</td><td>반복마다 새 연결</td></tr></table>
+  <h3>잘못 고르면 어떻게 되나요?</h3><p>시험이 실패하지는 않지만 숫자의 뜻이 달라집니다. 서버끼리 부르는 API를 「새 연결」로 재면 실제보다 느리게 나옵니다. 고른 방식은 리포트에 적히니, 다르게 골라 한 번 더 돌려 비교해도 됩니다.</p>
+ </div>
+</div>
+
+<h2>안 B. 그림이 큰 카드 두 장</h2>
+<p class="cap">차이가 한눈에 보이지만 자리를 더 차지하고, 좁은 창에서는 글이 여러 줄이 됩니다. 아래 안내는 안 A와 같습니다.</p>
+<div class="box" id="b"><div class="eb"><span class="no">4</span>연결 방식</div><p class="q">시험할 주소에 실제로 누가 접속하나요?</p><p class="hint">잘 모르겠으면 「연결 이어 쓰기」를 그대로 두세요.</p>
+<div class="cards"><div class="row on"><svg class="pic" viewBox="0 0 230 52" height="90"><use href="#reuse"/></svg><div class="hd"><span class="r"></span><div><div class="t">연결 이어 쓰기<span class="tag">기본</span></div><p class="d">다른 서버나 Gateway가 접속합니다. 한 번 연 연결을 계속 다시 씁니다.</p></div></div></div>
+<div class="row"><svg class="pic" viewBox="0 0 230 52" height="90"><use href="#fresh"/></svg><div class="hd"><span class="r"></span><div><div class="t">반복마다 새 연결</div><p class="d">사용자의 브라우저나 앱이 접속합니다. 시나리오를 한 번 돌 때마다 연결을 새로 엽니다.</p></div></div></div></div>
+<div class="link">▸ 무엇을 골라야 할지 모르겠어요</div></div>
+
+<h2>1. 「새 연결」을 골랐는데 PC 한 대에 많은 양일 때</h2><p class="cap">실행은 막지 않습니다. 숫자는 예시이고, 실제 기준은 측정해서 정합니다.</p>
+<div class="box"><div class="row on" style="margin:0"><span class="r"></span><div><div class="t">사용자의 브라우저나 앱 → 반복마다 새 연결</div><p class="d">시나리오를 한 번 돌 때마다 연결을 새로 엽니다. 응답 시간에 연결을 맺는 시간이 들어갑니다.</p></div></div>
+<div class="warn"><b>부하 PC가 먼저 막힐 수 있습니다.</b> 최고 초당 2,560번, 부하기 1대입니다. PC 한 대가 짧은 시간에 새로 열 수 있는 연결 수에는 한계가 있습니다. 부하기를 늘리거나 목표를 낮추세요.</div></div>
+
+<h2>2. 리포트: 계단별 새 연결</h2><p class="cap">계단 표에 칸 하나가 늘어납니다. 옛 run은 「—」로 나옵니다.</p>
+<div class="box"><p class="hint" style="margin-bottom:4px">연결 방식: <b style="color:#0f172a">연결 이어 쓰기</b></p><table><tr><th>계단</th><th class="n">목표 iter/s</th><th class="n">달성</th><th class="n">p99</th><th class="n">새 연결</th><th>판정</th></tr>
+<tr><td>1</td><td class="n">10</td><td class="n">10</td><td class="n">31 ms</td><td class="n">2</td><td>정상</td></tr><tr><td>2</td><td class="n">20</td><td class="n">20</td><td class="n">32 ms</td><td class="n">1</td><td>정상</td></tr><tr><td>3</td><td class="n">40</td><td class="n">40</td><td class="n">33 ms</td><td class="n">2</td><td>정상</td></tr></table></div>
+
+<h2>3. 비교: 연결 방식이 다를 때</h2><p class="cap"></p>
+<div class="box"><div class="warn" style="margin:0"><b>두 run의 연결 방식이 다릅니다</b> (이전: 기록 없음, 이후: 연결 이어 쓰기). 응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라졌다고 보기 어렵습니다.</div></div>
+</body></html>
