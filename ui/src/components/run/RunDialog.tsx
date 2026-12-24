@@ -23,6 +23,8 @@ import { autoSetupShare, setupShareView } from "./setupShareView";
 import { loadFieldsForNotices } from "./setupNoticeRules";
 import { bFailMode, evaluateTrust, isTrustApplicable } from "../../scenario/trust";
 import { DataBindingPanel } from "./DataBindingPanel";
+import { ConnectionModeField } from "./ConnectionModeField";
+import { availablePcs } from "./portLimit";
 import { Button } from "../Button";
 import type { RunPrefill } from "../../api/runPrefill";
 import { envValueToRecord, normalizeProfile, seedBindingsFrom } from "../../api/runPrefill";
@@ -270,9 +272,8 @@ export function RunDialog({
   const [setupChoice, setSetupChoice] = useState<{ share: SetupShare | null } | null>(
     initial ? { share: initial.profile.setup_share ?? null } : null,
   );
-  // 고르는 칸은 없다 — 저장된 값을 그대로 돌려보낸다.
-  const [connectionMode, setConnectionMode] = useState<ConnectionMode | undefined>(
-    initial?.profile.connection_mode,
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>(
+    initial?.profile.connection_mode ?? "reuse",
   );
 
   // 상세 모드를 열어야 하는지 판단 — profile + env 기준. loadPreset과 mode 초기값에서 공유.
@@ -406,7 +407,7 @@ export function RunDialog({
       basisSeeded.current = true;
       setBasisChoice(profileBasis(prof));
       setSetupChoice({ share: prof.setup_share ?? null });
-      setConnectionMode(prof.connection_mode);
+      setConnectionMode(prof.connection_mode ?? "reuse");
       setVus(prof.vus || DEFAULT_VUS);
       const pseed = steadyFormSeed(prof);
       setDuration(pseed.duration);
@@ -1219,10 +1220,26 @@ export function RunDialog({
         </Section>
       )}
 
+      {/* 연결 방식 — 간단·상세 공통 */}
+      <Section
+        index={(mode === "detailed" ? 4 : 3) + (hasSetup ? 1 : 0)}
+        divider
+        title={<span className={eyebrowCls}>{ko.connectionMode.title}</span>}
+      >
+        <ConnectionModeField
+          value={connectionMode}
+          onChange={setConnectionMode}
+          scenario={scenario}
+          loadState={loadState}
+          mixPlan={mixPreview.fresh ? mixPreview.plan : null}
+          availablePcs={availablePcs(pool.data, "now")}
+        />
+      </Section>
+
       {/* 그룹 4: 측정 — 상세-only (R13·R14③) */}
       {mode === "detailed" && (
         <Section
-          index={hasSetup ? 5 : 4}
+          index={hasSetup ? 6 : 5}
           divider
           title={<span className={eyebrowCls}>{ko.runDialog.sectionMeasureTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}
@@ -1262,7 +1279,7 @@ export function RunDialog({
       {/* 그룹 5: 판정·고급 — Section 접힘(Section이 open 게이트 소유) */}
       {mode === "detailed" && (
         <Section
-          index={hasSetup ? 6 : 5}
+          index={hasSetup ? 7 : 6}
           divider
           title={<span className={eyebrowCls}>{ko.runDialog.sectionAdvancedTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}
@@ -1428,7 +1445,7 @@ export function RunDialog({
       {/* 그룹 6: Jennifer 지표 수집 — 연결이 있거나 불러온 값이 있을 때만 */}
       {mode === "detailed" && jenShown && (
         <Section
-          index={hasSetup ? 7 : 6}
+          index={hasSetup ? 8 : 7}
           divider
           title={<span className={eyebrowCls}>{ko.jennifer.sectionTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}
@@ -1454,7 +1471,7 @@ export function RunDialog({
       {/* 그룹 6/7: 이 설정 저장 — 상세-only, 본문 최하단 (R7) */}
       {mode === "detailed" && (
         <Section
-          index={(jenShown ? 7 : 6) + (hasSetup ? 1 : 0)}
+          index={(jenShown ? 8 : 7) + (hasSetup ? 1 : 0)}
           divider
           title={<span className={eyebrowCls}>{ko.runDialog.sectionSaveTitle}</span>}
           badge={<Badge tone="optional">{ko.common.optional}</Badge>}

@@ -116,6 +116,20 @@ describe("ConnectionModeField 칸", () => {
     );
   });
 
+  it("꼬리표 「기본」은 첫째 칸에만 있다", () => {
+    setup();
+    expect(radio(REUSE).parentElement).toContainElement(screen.getByText("기본"));
+    expect(radio(FRESH).parentElement).not.toHaveTextContent("기본");
+  });
+
+  it("첫째 칸 그림은 굵은 선 하나, 둘째 칸 그림은 가는 선", () => {
+    setup();
+    const widths = [REUSE, FRESH].map((name) =>
+      radio(name).parentElement?.querySelector("svg path")?.getAttribute("stroke-width"),
+    );
+    expect(widths).toEqual(["3", "1.5"]);
+  });
+
   it("그림 둘은 읽기 도구에서 숨긴다", () => {
     const { container } = setup();
     const pics = container.querySelectorAll('svg[aria-hidden="true"]');
@@ -154,10 +168,7 @@ describe("ConnectionModeField 안내", () => {
     expect(rows).toEqual([
       ["이런 시험이면", "이것을 고르세요"],
       ["화면 뒤에서 서버끼리 주고받는 API를 시험한다", "연결 이어 쓰기"],
-      [
-        "사용자가 Gateway로 접속하지만, 궁금한 것은 그 뒤 서비스의 성능이다",
-        "연결 이어 쓰기",
-      ],
+      ["사용자가 Gateway로 접속하지만, 궁금한 것은 그 뒤 서비스의 성능이다", "연결 이어 쓰기"],
       ["개선 전후의 처리 성능을 비교한다", "연결 이어 쓰기 (두 번 모두 같은 방식으로)"],
       [
         "많은 사용자가 한꺼번에 접속할 때 앞단(Gateway·로드밸런서)이 버티는지 본다",
@@ -197,6 +208,15 @@ describe("ConnectionModeField 포트 경고", () => {
     });
     expect(screen.getByRole("status").textContent).toContain("최고 초당 330번");
     expect(screen.getByRole("status").textContent).toContain("최대 79,210개");
+  });
+
+  it("최고 초당 수는 소수 한 자리까지 적는다", () => {
+    setup({
+      value: "per_iteration",
+      loadState: state({ loadModel: "open", rateMode: "mix" }),
+      mixPlan: { peak_starts: 330.46, total_seconds: 600 },
+    });
+    expect(screen.getByRole("status").textContent).toContain("최고 초당 330.5번");
   });
 
   it("부하 PC 수로 나눈다", () => {

@@ -225,16 +225,16 @@ describe("RunDialog — Jennifer 지표 수집 칸", () => {
     await toDetailed(user);
     expect(sectionToggle()).toHaveAttribute("aria-expanded", "false");
     const section = within(sectionBox());
-    expect(section.getByText("6")).toBeInTheDocument();
+    expect(section.getByText("7")).toBeInTheDocument();
     expect(section.getByText(ko.common.optional)).toBeInTheDocument();
-    expect(within(saveBox()).getByText("7")).toBeInTheDocument();
+    expect(within(saveBox()).getByText("8")).toBeInTheDocument();
   });
 
   it("numbering_unchanged_when_unregistered", async () => {
     const user = userEvent.setup();
     renderDialog({ connection: UNREGISTERED });
     await toDetailed(user);
-    expect(within(saveBox()).getByText("6")).toBeInTheDocument();
+    expect(within(saveBox()).getByText("7")).toBeInTheDocument();
   });
 
   it("hidden_selection_counts_in_simple_mode", async () => {

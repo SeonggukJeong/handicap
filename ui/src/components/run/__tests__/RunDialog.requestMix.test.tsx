@@ -282,6 +282,7 @@ const COMMON = {
   max_in_flight: 200,
   connect_timeout_seconds: 10,
   latency_basis: "body",
+  connection_mode: "reuse",
 };
 const INITIAL: RequestMix = {
   entry: "share",

@@ -100,6 +100,7 @@ describe("RunDialog — 간단/상세 모드 토글 (T6)", () => {
     vus: 2,
     duration_seconds: 5,
     ramp_up_seconds: 0,
+    connection_mode: "reuse",
   };
 
   it("R11 golden: 간단 모드 기본 POST profile is byte-identical (toEqual)", async () => {
@@ -2345,6 +2346,7 @@ describe("RunDialog — U1b 재구성 불변식", () => {
         measure_phases: false,
         latency_basis: "body",
         connect_timeout_seconds: 10,
+        connection_mode: "reuse",
       },
       env: {},
     });

@@ -146,22 +146,23 @@ describe("RunDialog — 저장된 연결 방식", () => {
     expect(sent.connection_mode).toBe("per_iteration");
   });
 
-  it("새로 연 창은 키를 싣지 않는다", async () => {
+  it("새로 연 창은 이어 쓰기를 보낸다", async () => {
     const user = userEvent.setup();
     mockBackend();
     const onCreated = renderDialog();
     const sent = await runAndGetProfile(user, onCreated);
-    expect(sent).not.toHaveProperty("connection_mode");
+    expect(sent.connection_mode).toBe("reuse");
   });
 
-  it("값 있는 프리셋 다음에 키 없는 프리셋을 불러오면 키가 없다", async () => {
+  it("값 있는 프리셋 다음에 키 없는 프리셋을 불러오면 이어 쓰기가 된다", async () => {
     const user = userEvent.setup();
     mockBackend({ fresh: { ...BASE, connection_mode: "per_iteration" }, legacy: BASE });
     const onCreated = renderDialog();
     await loadPreset(user, "fresh");
     await loadPreset(user, "legacy");
+    expect(screen.getByRole("radio", { name: ko.connectionMode.reuse.title })).toBeChecked();
     const sent = await runAndGetProfile(user, onCreated);
-    expect(sent).not.toHaveProperty("connection_mode");
+    expect(sent.connection_mode).toBe("reuse");
   });
 });
 

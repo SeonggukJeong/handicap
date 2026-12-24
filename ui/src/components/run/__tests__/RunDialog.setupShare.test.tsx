@@ -124,7 +124,7 @@ describe("RunDialog — 준비 스텝 칸 (setup-share B)", () => {
     expect(badgeOf(/준비 스텝/)).toMatch(/^3/);
     await toDetailed(user);
     expect(badgeOf(/준비 스텝/)).toMatch(/^4/);
-    expect(badgeOf(/^측정/)).toMatch(/^5/);
+    expect(badgeOf(/^측정/)).toMatch(/^6/);
   });
 
   it("no_setup_steps_hides_section_and_drops_key", async () => {
@@ -132,7 +132,7 @@ describe("RunDialog — 준비 스텝 칸 (setup-share B)", () => {
     renderDialog(model(null), { profile: { ...BASE_PROFILE, setup_share: "once" }, env: {} });
     await toDetailed(user);
     expect(screen.queryByRole("group", { name: /준비 스텝/ })).not.toBeInTheDocument();
-    expect(badgeOf(/^측정/)).toMatch(/^4/);
+    expect(badgeOf(/^측정/)).toMatch(/^5/);
     await user.click(screen.getByRole("button", { name: "실행하기" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     await waitFor(() => expect(postedProfile()).not.toHaveProperty("setup_share"));
@@ -355,7 +355,8 @@ describe("RunDialog — 준비 방식을 미리 골라 둔다", () => {
       if (init?.method === "POST") return jsonResponse(RUN_RESPONSE);
       if (url.includes("/api/presets/P1"))
         return jsonResponse({ ...preset, scenario_id: "S1", profile: BASE_PROFILE, env: {} });
-      if (url.includes("/presets")) return jsonResponse({ presets: [{ ...preset, vus: 2, duration_seconds: 5 }] });
+      if (url.includes("/presets"))
+        return jsonResponse({ presets: [{ ...preset, vus: 2, duration_seconds: 5 }] });
       if (url.includes("/api/datasets")) return jsonResponse({ datasets: [] });
       return jsonResponse(RUN_RESPONSE);
     });
