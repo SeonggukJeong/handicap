@@ -490,6 +490,7 @@ pub async fn run_scenario(
         final_phases,
         final_error_kinds,
         final_loop_exits,
+        final_connection_seconds,
     ) = {
         let mut g = agg.lock().await;
         (
@@ -501,9 +502,10 @@ pub async fn run_scenario(
             g.drain_phase_deltas(),
             g.drain_error_kind_deltas(),
             g.drain_loop_exit_deltas(),
+            // 잠금 안에서 꺼낸다 — 주기 flusher가 먼저 꺼낸 채 abort되면 사라진다.
+            conn_counter.drain_all(),
         )
     };
-    let final_connection_seconds = conn_counter.drain_all();
     let (section_step_stats, section_outcomes) = drain_shared(&section_stats);
     if !final_windows.is_empty()
         || !final_connection_seconds.is_empty()
@@ -1842,6 +1844,7 @@ pub async fn run_scenario_vu_curve(
         final_active_vu,
         final_error_kinds,
         final_loop_exits,
+        final_connection_seconds,
     ) = {
         let mut g = agg.lock().await;
         (
@@ -1854,9 +1857,10 @@ pub async fn run_scenario_vu_curve(
             g.drain_active_vu(),
             g.drain_error_kind_deltas(),
             g.drain_loop_exit_deltas(),
+            // 잠금 안에서 꺼낸다 — 주기 flusher가 먼저 꺼낸 채 abort되면 사라진다.
+            conn_counter.drain_all(),
         )
     };
-    let final_connection_seconds = conn_counter.drain_all();
     let (section_step_stats, section_outcomes) = drain_shared(&section_stats);
     if !final_windows.is_empty()
         || !final_connection_seconds.is_empty()
@@ -2773,6 +2777,7 @@ async fn run_open_loop(
         final_phases,
         final_error_kinds,
         final_loop_exits,
+        final_connection_seconds,
     ) = {
         let mut g = agg.lock().await;
         (
@@ -2784,13 +2789,14 @@ async fn run_open_loop(
             g.drain_phase_deltas(),
             g.drain_error_kind_deltas(),
             g.drain_loop_exit_deltas(),
+            // 잠금 안에서 꺼낸다 — 주기 flusher가 먼저 꺼낸 채 abort되면 사라진다.
+            conn_counter.drain_all(),
         )
     };
     let final_open_loop_seconds = counters
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .drain_all();
-    let final_connection_seconds = conn_counter.drain_all();
     let (section_step_stats, section_outcomes) = drain_shared(&section_stats);
     // open-loop final flush is UNGUARDED (always sent — carries run-total `dropped`
     // unconditionally, pre-existing behavior). No `|| !error_kind_stats.is_empty()`

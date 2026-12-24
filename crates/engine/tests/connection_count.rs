@@ -181,15 +181,15 @@ async fn measuring_phases_does_not_count_twice() {
     plan.measure_phases = true;
     let flushes = run(one_step(&server, "/x"), plan).await;
 
-    assert_eq!(opened(&flushes), 3);
+    let n = opened(&flushes);
+    assert!(n > 0);
+    assert_eq!(settled(&server, n as usize).await as u64, n);
 }
 
-// 보내는 값의 꼴: 0인 초 없음, 같은 초가 두 번 나오지 않음, 신호가 말한 초보다 늦게 오지 않음.
-// 맨 마지막 flush는 신호 검사에서 뺀다(`reported_through_second` 주석의 예외).
-#[tokio::test(flavor = "multi_thread")]
-async fn seconds_are_sent_once_and_never_after_the_signal() {
+/// 보내는 값의 꼴: 주기 flush가 싣고, 0인 초가 없고, 같은 초가 두 번 나오지 않고, 신호가 말한
+/// 초보다 늦게 오지 않는다. 맨 마지막 flush는 신호 검사에서 뺀다(`reported_through_second` 주석의 예외).
+async fn assert_seconds_sent_once_and_never_after_the_signal(plan: RunPlan) {
     let server = spawn_conn_server(Duration::from_millis(20)).await;
-    let plan = closed_plan(2, 3, ConnectionMode::PerIteration);
     let flushes = run(one_step(&server, "/x"), plan).await;
 
     let mut seen = BTreeSet::new();
@@ -210,6 +210,30 @@ async fn seconds_are_sent_once_and_never_after_the_signal() {
         }
     }
     assert!(seen.len() >= 3, "{seen:?}");
+    assert!(
+        flushes[..last]
+            .iter()
+            .any(|f| !f.connection_seconds.is_empty()),
+        "주기 flush에 실린 초가 없다"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_loop_seconds_are_sent_once_and_never_after_the_signal() {
+    let plan = closed_plan(2, 3, ConnectionMode::PerIteration);
+    assert_seconds_sent_once_and_never_after_the_signal(plan).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_loop_seconds_are_sent_once_and_never_after_the_signal() {
+    let plan = open_plan(20, 10, 3, ConnectionMode::PerIteration);
+    assert_seconds_sent_once_and_never_after_the_signal(plan).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vu_curve_seconds_are_sent_once_and_never_after_the_signal() {
+    let plan = curve_plan(&[(0, 2), (3, 2)], ConnectionMode::PerIteration);
+    assert_seconds_sent_once_and_never_after_the_signal(plan).await;
 }
 
 // 서버가 3초 동안 답하지 않는 run: 응답이 오기 전에 연결 수가 나오고, 그 flush에는 창이 없다.
