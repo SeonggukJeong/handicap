@@ -348,7 +348,7 @@ export function reasonNotes(
   if (reasons.some((r) => r.unmatched !== 0)) {
     notes.push({ title: t.unmatchedTitle, text: t.unmatchedText });
   }
-  if (reasons.some((r) => r.notStarted !== 0)) {
+  if (reasons.some((r) => r.notStarted < 0)) {
     let text: string = t.notStartedText;
     if (m.loadStarted && m.ending !== "full") {
       const stop = { aborted: t.stopAborted, failed: t.stopFailed, early: t.stopEarly }[m.ending];
@@ -357,7 +357,7 @@ export function reasonNotes(
     if (m.dropped > 0 && m.slots !== null) text += t.slotsFull(count(m.slots), count(m.dropped));
     notes.push({ title: t.notStartedTitle, text });
   }
-  if (reasons.some((r) => r.cut !== null && r.cut !== 0)) {
+  if (reasons.some((r) => r.cut !== null && r.cut < 0)) {
     notes.push({ title: t.cutTitle, text: t.cutText });
   }
   return notes;

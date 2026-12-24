@@ -110,12 +110,16 @@ export function mixBins(
   for (const s of mix.rows[row]?.seconds ?? []) {
     const bin = bins[binAt(out, Math.max(0, s.ts_second - first))];
     if (!bin || bin.sent === null || bin.errors === null) continue;
-    const share = bin.to - bin.from;
-    bin.sent += s.sent / share;
-    bin.errors += (s.errors ?? 0) / share;
+    bin.sent += s.sent;
+    bin.errors += s.errors ?? 0;
     if (s.p95_us !== undefined && (bin.p95Us === null || s.p95_us > bin.p95Us)) {
       bin.p95Us = s.p95_us;
     }
+  }
+  // 합을 다 낸 뒤 한 번만 나눈다.
+  for (const bin of bins) {
+    if (bin.sent !== null) bin.sent /= bin.to - bin.from;
+    if (bin.errors !== null) bin.errors /= bin.to - bin.from;
   }
   return out;
 }

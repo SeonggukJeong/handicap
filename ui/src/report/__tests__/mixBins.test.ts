@@ -145,6 +145,17 @@ describe("mixBins", () => {
     expect(b.bins[0]).toMatchObject({ sent: 7, p95Us: 500_000 });
   });
 
+  it("averages a bin from whole counts", () => {
+    const f = mixReportFixture();
+    f.request_mix.rows[1].seconds = Array.from({ length: 10 }, (_, t) =>
+      second(t, 1, undefined, 1),
+    );
+    const b = bins(f, 1, 2);
+    expect(b.width).toBe(10);
+    expect(b.bins[0].sent).toBe(1);
+    expect(b.bins[0].errors).toBe(1);
+  });
+
   it("p95_of_a_bin_is_the_slowest_second", () => {
     const f = mixReportFixture();
     f.request_mix.rows[1].seconds = [second(0, 1, 90_000), second(1, 1), second(2, 1, 210_000)];
@@ -161,10 +172,7 @@ describe("mixBins", () => {
     const b = bins(f, 1, 1018);
     expect(b.width).toBe(300);
     expect(b.bins).toHaveLength(667);
-    expect(b.bins.reduce((n, x) => n + (x.sent ?? 0) * (x.to - x.from), 0)).toBeCloseTo(
-      2_000_000,
-      6,
-    );
+    expect(b.bins.reduce((n, x) => n + (x.sent ?? 0) * (x.to - x.from), 0)).toBe(2_000_000);
   });
 
   it("finds the bin of a second", () => {

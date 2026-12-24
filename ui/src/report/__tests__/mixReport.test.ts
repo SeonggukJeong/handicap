@@ -362,6 +362,24 @@ describe("reasons", () => {
     });
   });
 
+  it("starting more than planned is not a failure to start", () => {
+    const f = mixReportFixture({ dropped: 5 });
+    Object.assign(f.request_mix.rows[1], { planned: 180.4, started: 181, sent: 181 });
+    const m = model(stoppedAt(f, 12, "aborted", 12_000));
+    const reasons = mixReasons(m);
+    expect(reasons).toMatchObject([{ unmatched: 20, notStarted: 1, cut: 0 }]);
+    expect(reasonNotes(m, reasons).map((n) => n.title)).toEqual(["숫자를 함께 맞출 수 없음"]);
+  });
+
+  it("sending more than was started is not a broken flow", () => {
+    const f = mixReportFixture();
+    Object.assign(f.request_mix.rows[1], { started: 155, sent: 156 });
+    const m = model(f);
+    const reasons = mixReasons(m);
+    expect(reasons).toMatchObject([{ notStarted: -5, cut: 1 }]);
+    expect(reasonNotes(m, reasons).map((n) => n.title)).toEqual(["시작하지 못함"]);
+  });
+
   it("zero_target_has_no_ratio", () => {
     const d = difference({ target: 0, sent: 0 });
     expect(d).toBe(0);
