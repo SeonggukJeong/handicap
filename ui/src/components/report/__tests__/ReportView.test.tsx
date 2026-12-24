@@ -16,6 +16,7 @@ import { StairReportSchema, type Profile, type Report } from "../../../api/schem
 import { api } from "../../../api/client";
 
 import { ko } from "../../../i18n/ko";
+import { mixReportFixture } from "../../../report/__tests__/mixFixture";
 vi.mock("../../../api/downloadJson", () => ({
   downloadJson: vi.fn().mockResolvedValue(undefined),
 }));
@@ -390,6 +391,20 @@ describe("ReportView", () => {
     expect(screen.getByText(ko.report.cardTargetRatePeak)).toBeInTheDocument();
     expect(screen.getByText(ko.report.cardAchievedRate)).toBeInTheDocument();
     expect(screen.getByText(ko.report.cardDropped)).toBeInTheDocument();
+    // empty_block_is_silent: 줄이 없는 요청별 목표에는 절이 없다.
+    expect(screen.queryByRole("heading", { name: "요청별 목표와 실제" })).toBeNull();
+  });
+
+  it("요청별 목표와 실제 절은 판정 절 앞에 온다", () => {
+    const { request_mix } = mixReportFixture();
+    const verdict = {
+      passed: true,
+      criteria: [{ metric: "error_rate", direction: "max", threshold: 1, actual: 0, passed: true }],
+    } as Report["verdict"];
+    render(<ReportView report={{ ...FIXTURE, request_mix, verdict }} profile={TEST_PROFILE} />);
+    const mix = screen.getByRole("region", { name: "요청별 목표와 실제" });
+    const panel = screen.getByRole("region", { name: ko.report.verdictSectionLabel });
+    expect(mix.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("flow_starts만 있고 if_breakdown이 비면 분기 절이 없다", () => {
@@ -525,6 +540,33 @@ describe("ReportView", () => {
       render(<ReportView report={FIXTURE} profile={TEST_PROFILE} />);
       await user.click(screen.getByRole("button", { name: ko.report.downloadMenu }));
       expect(screen.queryByRole("menuitem", { name: ko.report.downloadStairsCsv })).toBeNull();
+    });
+
+    it("download_menu_has_the_csv: 요청별 목표 run에만 「요청별 목표 CSV」가 있다", async () => {
+      const user = userEvent.setup();
+      vi.mocked(downloadFile).mockClear();
+      const { request_mix } = mixReportFixture();
+      const help =
+        "요청별 목표 CSV — 요청마다 구간마다의 목표·보낸 수·오류·p95. XLSX에는 요청마다 한 줄인 시트도 함께 들어갑니다.";
+      const { unmount } = render(
+        <ReportView report={{ ...FIXTURE, request_mix }} profile={TEST_PROFILE} />,
+      );
+      await user.click(screen.getByRole("button", { name: ko.report.downloadHelpAria }));
+      expect(screen.getByRole("note")).toHaveTextContent(help);
+      await user.click(screen.getByRole("button", { name: ko.report.downloadMenu }));
+      await user.click(screen.getByRole("menuitem", { name: "요청별 목표 CSV" }));
+      expect(downloadFile).toHaveBeenCalledWith(
+        expect.stringMatching(/\/runs\/R1\/report-request-mix\.csv$/),
+        "run-R1-request-mix.csv",
+        "text/csv",
+      );
+      unmount();
+
+      render(<ReportView report={FIXTURE} profile={TEST_PROFILE} />);
+      await user.click(screen.getByRole("button", { name: ko.report.downloadHelpAria }));
+      expect(screen.getByRole("note")).not.toHaveTextContent("요청별 목표 CSV");
+      await user.click(screen.getByRole("button", { name: ko.report.downloadMenu }));
+      expect(screen.queryByRole("menuitem", { name: "요청별 목표 CSV" })).toBeNull();
     });
 
     it("downloads JSON via the downloadJson helper", async () => {

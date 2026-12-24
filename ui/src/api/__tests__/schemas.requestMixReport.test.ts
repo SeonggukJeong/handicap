@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { api } from "../client";
 import { ReportSchema } from "../schemas";
 
 const base = {
@@ -123,5 +124,11 @@ describe("ReportSchema request_mix·flow_starts", () => {
   it("서버가 보내지 않는 null은 거절한다", () => {
     expect(ReportSchema.safeParse({ ...base, request_mix: null }).success).toBe(false);
     expect(ReportSchema.safeParse({ ...base, flow_starts: null }).success).toBe(false);
+  });
+});
+
+describe("reportRequestMixCsvUrl", () => {
+  it("run id를 인코딩한 report-request-mix.csv 주소다", () => {
+    expect(api.reportRequestMixCsvUrl("a/b")).toMatch(/\/runs\/a%2Fb\/report-request-mix\.csv$/);
   });
 });

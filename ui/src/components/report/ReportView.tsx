@@ -35,6 +35,7 @@ import { VerdictPanel } from "./VerdictPanel";
 import { InsightPanel } from "./InsightPanel";
 import { ValidityBanner } from "./ValidityBanner";
 import { LoopRetryNotice } from "./LoopRetryNotice";
+import { MixReportSection } from "./mix/MixReportSection";
 import { StairResultSection } from "./stair/StairResultSection";
 import { LoopExitSummary } from "./LoopExitSummary";
 import { LoopExitPanel } from "./LoopExitPanel";
@@ -176,12 +177,12 @@ export function ReportView({
       : false; // 파싱 실패 = 꼬리 생략(fail-soft, spec §10)
   }, [report.scenario_yaml]);
 
-  const setupOnly = useMemo(() => {
+  const scenario = useMemo(() => {
     const parsed = parseScenarioDoc(report.scenario_yaml);
-    return "model" in parsed
-      ? parsed.model.steps.length === 0 && setupSteps(parsed.model).length > 0
-      : false;
+    return "model" in parsed ? parsed.model : null;
   }, [report.scenario_yaml]);
+  const setupOnly =
+    scenario !== null && scenario.steps.length === 0 && setupSteps(scenario).length > 0;
 
   const [dlErr, setDlErr] = useState<string | null>(null);
 
@@ -275,6 +276,19 @@ export function ReportView({
                       },
                     ]
                   : []),
+                ...(report.request_mix
+                  ? [
+                      {
+                        label: ko.mixReport.downloadCsv,
+                        onSelect: () =>
+                          downloadFile(
+                            api.reportRequestMixCsvUrl(report.run.id),
+                            `run-${report.run.id}-request-mix.csv`,
+                            "text/csv",
+                          ).catch((e) => setDlErr((e as Error).message)),
+                      },
+                    ]
+                  : []),
               ]}
             />
             <HelpTip label={ko.report.downloadHelpAria}>
@@ -293,6 +307,11 @@ export function ReportView({
               {report.stair && (
                 <span className="block">
                   <b>{ko.report.downloadStairsCsv}</b> — {ko.report.downloadHelp.stairs}
+                </span>
+              )}
+              {report.request_mix && (
+                <span className="block">
+                  <b>{ko.mixReport.downloadCsv}</b> — {ko.mixReport.downloadHelp}
                 </span>
               )}
             </HelpTip>
@@ -320,6 +339,12 @@ export function ReportView({
           notStarted={report.run.started_at === null}
         />
         <LoopRetryNotice views={loopExitViews} />
+        <MixReportSection
+          key={`mix-${report.run.id}`}
+          report={report}
+          stepMeta={stepMeta}
+          scenario={scenario}
+        />
         {report.stair ? <StairResultSection stair={report.stair} /> : null}
         {report.verdict ? <VerdictPanel verdict={report.verdict} steps={stepMeta} /> : null}
         <InsightPanel insights={report.insights ?? []} meta={stepMeta} />
