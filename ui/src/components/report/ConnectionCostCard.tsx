@@ -60,7 +60,7 @@ export function ConnectionCostCard({ stats, opened, wholeRunBadge, mode, partial
             {ko.report.connectionsOpened}
           </div>
           <div className="mt-1 text-2xl font-bold">
-            {perIteration ? shownOpened.toLocaleString("ko-KR") : shownOpened}
+            {shownOpened.toLocaleString("ko-KR")}
             <span className="ml-1 text-sm font-medium text-slate-500">
               {ko.report.connectionUnitCount}
             </span>

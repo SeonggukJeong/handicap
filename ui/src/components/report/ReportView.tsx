@@ -54,6 +54,7 @@ import { BasisBar } from "./BasisBar";
 import { reportLatencyBasis } from "../../api/latencyBasis";
 import { LatencyBasisBar } from "./LatencyBasisBar";
 import { ConnectionModeBar } from "./ConnectionModeBar";
+import { isPartialRun } from "../../report/partialRun";
 import { SampleBar } from "./SampleBar";
 import { LatencyBasisCompare } from "./LatencyBasisCompare";
 import { noLatencyWord, sampleView } from "../../report/sampleView";
@@ -449,7 +450,7 @@ export function ReportView({
             stats={report.connection}
             opened={report.connections?.opened}
             mode={report.connections?.mode}
-            partial={report.run.status === "failed" || report.run.status === "aborted"}
+            partial={isPartialRun(report.run.status)}
             wholeRunBadge={wholeRunBadge}
           />
         )}

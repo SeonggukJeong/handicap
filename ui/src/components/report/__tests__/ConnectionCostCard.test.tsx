@@ -139,3 +139,18 @@ describe("ConnectionCostCard — 반복마다 새 연결 run", () => {
     expect(await reuseHelp()).toContain("90% 미만");
   });
 });
+
+describe("ConnectionCostCard — 1,000 이상인 수의 쉼표", () => {
+  it.each([
+    ["센 수", { ...stats }, 1234567],
+    ["연결 표본 수", { ...stats, connections_opened: 1234567 }, null],
+  ])("%s: 머리글과 「새로 연 연결」 칸", (_name, s, opened) => {
+    render(<ConnectionCostCard stats={s} opened={opened} />);
+    expect(
+      screen.getByText(
+        "요청을 1,234,567개 연결로 처리했어요. 재사용률이 높을수록 연결 오버헤드가 줄어 좋습니다.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(openedCell()).getByText("1,234,567")).toBeInTheDocument();
+  });
+});

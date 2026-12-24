@@ -2034,7 +2034,7 @@ export const ko = {
     connectionConnect: "connect (TCP+TLS)",
     connectionPercentiles: (p50: number, p95: number) => `p50 ${p50}ms · p95 ${p95}ms`,
     connectionBeginner: (opened: number) =>
-      `요청을 ${opened}개 연결로 처리했어요. 재사용률이 높을수록 연결 오버헤드가 줄어 좋습니다.`,
+      `요청을 ${opened.toLocaleString("ko-KR")}개 연결로 처리했어요. 재사용률이 높을수록 연결 오버헤드가 줄어 좋습니다.`,
     connectionBeginnerPerIteration: (opened: number | null, partial: boolean) => {
       const tail = "반복마다 새로 연결하도록 고른 run이라 재사용률은 낮게 나오는 것이 정상입니다.";
       if (opened === null) return tail;

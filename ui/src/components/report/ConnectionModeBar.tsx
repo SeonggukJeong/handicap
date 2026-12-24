@@ -1,6 +1,7 @@
 import type { ConnectionName } from "../../api/connectionMode";
 import type { Report } from "../../api/schemas";
 import { ko } from "../../i18n/ko";
+import { isPartialRun } from "../../report/partialRun";
 import { WholeRunBadge } from "./WholeRunBadge";
 
 export function ConnectionModeBadge({ name }: { name: ConnectionName }) {
@@ -26,7 +27,7 @@ export function ConnectionModeBar({
   if (report.windows.length === 0) return null;
   const t = ko.connectionMode;
   const c = report.connections;
-  const partial = report.run.status === "failed" || report.run.status === "aborted";
+  const partial = isPartialRun(report.run.status);
   const desc =
     c === undefined ? t.noRecord : c.mode === "reuse" ? t.reportReuseDesc : t.perIteration.desc;
   return (

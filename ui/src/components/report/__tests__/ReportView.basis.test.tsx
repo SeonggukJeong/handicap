@@ -339,6 +339,32 @@ describe("ReportView — 연결 방식 줄", () => {
   });
 });
 
+describe("ReportView — 실패한 새 연결 run을 유지 구간 기준으로", () => {
+  it("카드와 방식 줄이 받은 보고까지·전체 구간을 알린다", () => {
+    render(
+      <ReportView
+        report={{
+          ...FIXTURE,
+          run: { ...FIXTURE.run, status: "failed" },
+          windows: [WIN(1000)],
+          basis: basisOf({ selected: "steady" }),
+          connections: { mode: "per_iteration", opened: 48120 },
+        }}
+        profile={PROFILE}
+      />,
+    );
+    const card = screen.getByRole("region", { name: "연결 비용" });
+    expect(
+      within(card).getByText(
+        "받은 보고까지 연결 48,120개를 새로 맺었습니다. 반복마다 새로 연결하도록 고른 run이라 재사용률은 낮게 나오는 것이 정상입니다.",
+      ),
+    ).toBeInTheDocument();
+    const row = screen.getByText("연결 방식").parentElement!;
+    expect(within(row).getByText("새 연결 48,120개 (받은 보고까지)")).toBeInTheDocument();
+    expect(within(row).getByText("전체 구간")).toBeInTheDocument();
+  });
+});
+
 describe("ReportView — steady 없는 상승 run의 한 줄", () => {
   const withProfile = (p: Partial<Profile>): Profile => ({ ...PROFILE, ...p });
 
