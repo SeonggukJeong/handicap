@@ -183,8 +183,8 @@ describe("ConnectionModeField 포트 경고", () => {
   const warn = () => screen.queryByRole("status");
 
   it("한 대가 16,000개를 넘게 열면 값을 넣은 글을 보인다", () => {
-    setup({ value: "per_iteration", loadState: open("2560", 600) });
-    expect(screen.getByRole("status").textContent).toBe(portText("2,560", "1", "614,400"));
+    setup({ value: "per_iteration", loadState: open("1000", 600) });
+    expect(screen.getByRole("status").textContent).toBe(portText("1,000", "1", "240,000"));
   });
 
   it("정확히 16,000이면 없고 16,100이면 있다", () => {
@@ -196,7 +196,7 @@ describe("ConnectionModeField 포트 경고", () => {
   });
 
   it("같은 부하라도 이어 쓰기면 없다", () => {
-    setup({ value: "reuse", loadState: open("2560", 600) });
+    setup({ value: "reuse", loadState: open("1000", 600) });
     expect(warn()).toBeNull();
   });
 
@@ -220,8 +220,8 @@ describe("ConnectionModeField 포트 경고", () => {
   });
 
   it("부하 PC 수로 나눈다", () => {
-    setup({ value: "per_iteration", loadState: open("2560", 600), availablePcs: 4 });
-    expect(screen.getByRole("status").textContent).toBe(portText("2,560", "4", "153,600"));
+    setup({ value: "per_iteration", loadState: open("1000", 600), availablePcs: 4 });
+    expect(screen.getByRole("status").textContent).toBe(portText("1,000", "4", "60,000"));
   });
 });
 
@@ -287,7 +287,7 @@ describe("ConnectionModeField 헤더 알림", () => {
   it("포트 경고가 먼저다", () => {
     setup({
       value: "per_iteration",
-      loadState: open("2560", 600),
+      loadState: open("1000", 600),
       scenario: scenario(["가"]),
     });
     const [port, header] = screen.getAllByRole("status");
