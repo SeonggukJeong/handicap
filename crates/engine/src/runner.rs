@@ -28,7 +28,7 @@ use crate::failure_fields::{
 };
 use crate::flush_progress::FlushProgress;
 use crate::iter_vars::{IterVars, VarLookup, VarStore};
-use crate::lanes::{ArrivalGuard, ClientSpec, ConnectionMode, LanePool};
+use crate::lanes::{ArrivalGuard, ClientSpec, ConnectionMode, LanePool, VuConn};
 use crate::latency_basis::LatencyBasis;
 use crate::mix;
 use crate::open_loop_counters::{CountKind, OpenLoopCounters};
@@ -95,7 +95,8 @@ pub struct RunPlan {
     /// (`run_scenario_open_loop`); `None` → closed-loop `run_scenario` (byte-identical).
     pub target_rps: Option<u32>,
     /// Open-loop concurrent in-flight cap = reusable slot-pool size. Required when
-    /// `target_rps` is set (controller-validated). Each slot = one `VuClient` + cookie jar.
+    /// `target_rps` is set (controller-validated). Each slot = one user (`vu_id`, cookie jar,
+    /// data row, setup state); HTTP clients are borrowed per arrival (`connection_mode`).
     pub max_in_flight: Option<u32>,
     /// Open-loop multi-stage rate curve (S-D). `Some(non-empty)` → the open-loop
     /// scheduler fires the k-th arrival attempt at Λ⁻¹(k + ½), Λ = ∫`rate_at(stages)`
@@ -145,31 +146,6 @@ pub(crate) fn bundle_for(bundles: &[Arc<SetupBundle>], i: usize) -> Option<&Arc<
         None
     } else {
         Some(&bundles[i % bundles.len()])
-    }
-}
-
-/// 벌이 있으면 그 쿠키를 담은 클라이언트, 없으면 지금처럼 빈 클라이언트.
-fn client_for(
-    scenario: &Scenario,
-    http_timeout: Duration,
-    measure_phases: bool,
-    connect_timeout: Option<Duration>,
-    bundle: Option<&Arc<SetupBundle>>,
-) -> Result<VuClient> {
-    match bundle {
-        Some(b) => VuClient::with_cookies(
-            scenario.cookie_jar,
-            http_timeout,
-            measure_phases,
-            connect_timeout,
-            &b.cookies,
-        ),
-        None => VuClient::with_timeout(
-            scenario.cookie_jar,
-            http_timeout,
-            measure_phases,
-            connect_timeout,
-        ),
     }
 }
 
@@ -270,6 +246,7 @@ pub async fn run_scenario(
     let think_time = plan.think_time;
     let think_seed = plan.think_seed;
     let measure_phases = plan.measure_phases;
+    let connection_mode = plan.connection_mode;
     let max_chars = plan.failure_field_limits.max_chars;
     // One shared worker-local counter per binding (IterSequential | Unique only),
     // created once per run; index = binding order.
@@ -439,6 +416,7 @@ pub async fn run_scenario(
                     bundle,
                     max_chars,
                     mix_at,
+                    connection_mode,
                 )
                 .await
                 {
@@ -601,14 +579,15 @@ async fn run_vu(
     max_chars: u32,
     // 흐름 나누기 run의 `(mix 자리, 흐름 수)`.
     mix_at: Option<(usize, usize)>,
+    connection_mode: ConnectionMode,
 ) -> Result<()> {
-    let client = client_for(
-        &scenario,
+    let spec = ClientSpec {
+        cookie_mode: scenario.cookie_jar,
         http_timeout,
         measure_phases,
         connect_timeout,
-        bundle.as_ref(),
-    )?;
+    };
+    let mut conn = VuConn::new(spec, connection_mode, spec.jar(bundle.as_deref()))?;
     let mut think_rng = match think_seed {
         Some(s) => StdRng::seed_from_u64(crate::dataset::mix(s, vu_id, 0)),
         None => StdRng::from_entropy(),
@@ -668,12 +647,13 @@ async fn run_vu(
         if stop {
             break;
         }
+        let client = conn.begin()?;
         if let (Some(stats), Some(mut rebuilt)) = (setup_stats, seed_vars) {
             let mut setup_vars = iter_vars.to_map();
             let run = run_section(
                 Section::Setup,
                 scenario.setup_steps(),
-                &client,
+                client,
                 &mut setup_vars,
                 &env,
                 vu_id,
@@ -719,7 +699,7 @@ async fn run_vu(
             record_flow(&mut *agg.lock().await, &scenario.steps, picked);
         }
         let flow = run_main_steps(
-            &client,
+            client,
             mix::segments(&scenario.steps, picked),
             &mut iter_vars,
             &mut blanked,
@@ -737,8 +717,9 @@ async fn run_vu(
             None,
             max_chars,
         )
-        .await?;
-        match flow {
+        .await;
+        conn.end();
+        match flow? {
             StepFlow::Continue | StepFlow::EndIteration => {}
             StepFlow::DeadlineReached => return Ok(()),
             StepFlow::Aborted => return Err(EngineError::Aborted),
@@ -1571,6 +1552,7 @@ pub async fn run_scenario_vu_curve(
     let think_time = plan.think_time;
     let think_seed = plan.think_seed;
     let measure_phases = plan.measure_phases;
+    let connection_mode = plan.connection_mode;
     let max_chars = plan.failure_field_limits.max_chars;
     let immediate = plan.ramp_down == RampDown::Immediate;
     let graceful_ramp_down = plan.graceful_ramp_down;
@@ -1749,6 +1731,7 @@ pub async fn run_scenario_vu_curve(
                     bundle,
                     max_chars,
                     mix_at,
+                    connection_mode,
                 )
                 .await
                 {
@@ -1993,16 +1976,18 @@ async fn run_vu_curve(
     max_chars: u32,
     // 흐름 나누기 run의 `(mix 자리, 흐름 수)`.
     mix_at: Option<(usize, usize)>,
+    connection_mode: ConnectionMode,
 ) -> Result<()> {
-    // Client + rng + iter_id persist across park (Park & 재사용, spec §2):
-    // the cookie jar IS the session, and iter_id stays monotonic.
-    let client = client_for(
-        &scenario,
+    // Cookie jar + rng + iter_id persist across park (Park & 재사용, spec §2): the cookie jar
+    // IS the session, and iter_id stays monotonic. HTTP 클라이언트가 park를 넘어 남는지는
+    // `connection_mode`가 정한다.
+    let spec = ClientSpec {
+        cookie_mode: scenario.cookie_jar,
         http_timeout,
         measure_phases,
         connect_timeout,
-        bundle.as_ref(),
-    )?;
+    };
+    let mut conn = VuConn::new(spec, connection_mode, spec.jar(bundle.as_deref()))?;
     let mut think_rng = match think_seed {
         Some(s) => StdRng::seed_from_u64(crate::dataset::mix(s, vu_id, 0)),
         None => StdRng::from_entropy(),
@@ -2097,12 +2082,19 @@ async fn run_vu_curve(
                 clear_slot(&slab, index);
                 return Ok(());
             }
+            let client = match conn.begin() {
+                Ok(c) => c,
+                Err(e) => {
+                    clear_slot(&slab, index);
+                    return Err(e);
+                }
+            };
             if let (Some(stats), Some(mut rebuilt)) = (setup_stats, seed_vars) {
                 let mut setup_vars = iter_vars.to_map();
                 let run = match run_section(
                     Section::Setup,
                     scenario.setup_steps(),
-                    &client,
+                    client,
                     &mut setup_vars,
                     &env,
                     vu_id,
@@ -2151,6 +2143,7 @@ async fn run_vu_curve(
                                 .unwrap_or_else(|e| e.into_inner())
                                 .record_interrupted(Section::Setup);
                         }
+                        conn.end();
                         break; // retire parks with setup undone; run-abort exits below
                     }
                 }
@@ -2164,7 +2157,7 @@ async fn run_vu_curve(
                 record_flow(&mut *agg.lock().await, &scenario.steps, picked);
             }
             let flow = match run_main_steps(
-                &client,
+                client,
                 mix::segments(&scenario.steps, picked),
                 &mut iter_vars,
                 &mut blanked,
@@ -2190,6 +2183,7 @@ async fn run_vu_curve(
                     return Err(e); // genuine engine error → permanent VU death
                 }
             };
+            conn.end();
             match flow {
                 StepFlow::Continue | StepFlow::EndIteration => {
                     // run_vu increments at the loop tail; doing it on Continue is
@@ -2596,7 +2590,8 @@ async fn run_open_loop(
             }
             Ok(slot) => {
                 // 준비가 안 된 슬롯의 도착은 준비에 성공한 뒤 태스크가 센다.
-                if open_setup.is_none() || slots[slot].ready.load(Ordering::Acquire) {
+                let launched = open_setup.is_none() || slots[slot].ready.load(Ordering::Acquire);
+                if launched {
                     counters
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -2633,6 +2628,16 @@ async fn run_open_loop(
                         Ok(lane) => lane,
                         Err(e) => {
                             warn!(vu_id, error = %log_safe_text(&e), "arrival failed");
+                            // 「시작」으로 센 도착은 흐름과 「완료」에도 센다.
+                            if launched {
+                                if let Some(picked) = picked {
+                                    record_flow(&mut *agg.lock().await, &scenario.steps, picked);
+                                }
+                                counters
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .record(CountKind::Completed);
+                            }
                             return;
                         }
                     };

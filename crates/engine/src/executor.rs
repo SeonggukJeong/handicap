@@ -20,7 +20,8 @@ use crate::status_rule::{StatusVerdict, judge_status, status_error_text};
 use crate::template::{TemplateContext, render, render_collecting};
 use crate::trace::{HttpTrace, TracedRequest, TracedResponse};
 
-/// Per-VU HTTP client. Holds its own cookie jar so sessions are isolated.
+/// HTTP 클라이언트(연결 보관함). 쿠키는 만들 때 단 쿠키 통에 쌓인다 — 도착률 run의 이어 쓰는
+/// 통로는 빌려 가는 사용자의 통을 바꿔 끼워 세션을 나눈다(`lanes`).
 pub struct VuClient {
     inner: reqwest::Client,
     /// When true, the client is instrumented (resolver+connector) and `execute_step`

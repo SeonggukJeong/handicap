@@ -140,6 +140,17 @@ impl ConnServer {
             .len()
     }
 
+    /// `at`까지 요청을 받았고 그때까지 닫히지 않은 연결 수.
+    pub fn open_at(&self, at: Instant) -> usize {
+        let log = self.log.lock().unwrap();
+        log.seen
+            .iter()
+            .filter(|s| s.at <= at && log.closed.get(&s.conn).is_none_or(|closed| *closed > at))
+            .map(|s| s.conn)
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
     /// 상대가 연결 `conn`을 닫은 것을 본 때.
     pub fn closed_at(&self, conn: u32) -> Option<Instant> {
         self.log.lock().unwrap().closed.get(&conn).copied()

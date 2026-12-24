@@ -1,6 +1,8 @@
 //! 연결 방식 — 사용자(쿠키 통·vu_id·데이터 행·준비 상태)와 연결(HTTP 클라이언트)을 나눈다.
 //!
 //! 「통로」는 클라이언트 하나다. 도착 하나가 통로를 빌려 사용자의 쿠키 통을 끼워 쓰고 돌려준다.
+//! VU는 [`VuConn`] 하나를 쥔다. 반복마다 새 연결이면 통로도 VU도 클라이언트를 반복마다 새로
+//! 만들고, 쿠키 통만 이어 간다.
 
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -106,7 +108,7 @@ impl CookieStore for LaneJar {
     }
 }
 
-/// 통로 하나: 클라이언트와 거기 달린 쿠키 자리(`Off`면 없음).
+/// 통로 하나: 클라이언트와 거기 달린 바꿔 끼우는 쿠키 자리(`Off`이거나 반복마다 새 연결이면 없음).
 struct Channel {
     client: VuClient,
     jar: Option<Arc<LaneJar>>,
@@ -123,9 +125,10 @@ impl Channel {
     }
 }
 
-/// 쉬는 통로 보관. 가장 최근에 돌려받은 통로를 먼저 내준다.
+/// 쉬는 통로 보관. 가장 최근에 돌려받은 통로를 먼저 내준다. 반복마다 새 연결이면 보관하지 않는다.
 pub(crate) struct LanePool {
     spec: ClientSpec,
+    mode: ConnectionMode,
     idle: Mutex<Vec<Channel>>,
 }
 
@@ -134,24 +137,36 @@ impl LanePool {
     pub(crate) fn new(spec: ClientSpec, mode: ConnectionMode) -> Result<Arc<Self>> {
         let first = Channel::open(&spec)?;
         let idle = match mode {
-            ConnectionMode::Reuse | ConnectionMode::PerIteration => vec![first],
+            ConnectionMode::Reuse => vec![first],
+            ConnectionMode::PerIteration => Vec::new(),
         };
         Ok(Arc::new(Self {
             spec,
+            mode,
             idle: Mutex::new(idle),
         }))
     }
 
-    /// 쉬는 통로를 꺼내고(없으면 새로 만든다) `jar`를 끼운다.
+    /// 이어 쓰기: 쉬는 통로를 꺼내고(없으면 새로 만든다) `jar`를 끼운다.
+    /// 반복마다 새 연결: `jar`를 단 새 클라이언트를 만든다.
     pub(crate) fn checkout(self: &Arc<Self>, jar: Option<&Arc<Jar>>) -> Result<Lane> {
-        let idle = lock(&self.idle).pop();
-        let channel = match idle {
-            Some(channel) => channel,
-            None => Channel::open(&self.spec)?,
+        let channel = match self.mode {
+            ConnectionMode::Reuse => {
+                let idle = lock(&self.idle).pop();
+                let channel = match idle {
+                    Some(channel) => channel,
+                    None => Channel::open(&self.spec)?,
+                };
+                if let (Some(lane_jar), Some(jar)) = (&channel.jar, jar) {
+                    lane_jar.set(jar.clone());
+                }
+                channel
+            }
+            ConnectionMode::PerIteration => Channel {
+                client: self.spec.build(jar.cloned())?,
+                jar: None,
+            },
         };
-        if let (Some(lane_jar), Some(jar)) = (&channel.jar, jar) {
-            lane_jar.set(jar.clone());
-        }
         Ok(Lane {
             channel: Some(channel),
             pool: self.clone(),
@@ -159,7 +174,7 @@ impl LanePool {
     }
 }
 
-/// 빌린 통로. 버려지면 보관소로 돌아간다(패닉 중이면 통로를 버린다).
+/// 빌린 통로. 버려지면 보관소로 돌아간다(반복마다 새 연결이거나 패닉 중이면 통로를 버린다).
 pub(crate) struct Lane {
     /// `drop`에서만 `None`이 된다.
     channel: Option<Channel>,
@@ -180,11 +195,59 @@ impl Deref for Lane {
 
 impl Drop for Lane {
     fn drop(&mut self) {
-        if std::thread::panicking() {
+        if std::thread::panicking() || self.pool.mode == ConnectionMode::PerIteration {
             return;
         }
         if let Some(channel) = self.channel.take() {
             lock(&self.pool.idle).push(channel);
+        }
+    }
+}
+
+/// VU 한 명의 연결. 쿠키 통은 run 내내 같고, 클라이언트의 수명은 [`ConnectionMode`]가 정한다.
+pub(crate) struct VuConn {
+    spec: ClientSpec,
+    mode: ConnectionMode,
+    jar: Option<Arc<Jar>>,
+    client: Option<VuClient>,
+    /// `client`를 `begin`이 내준 적이 있다.
+    used: bool,
+}
+
+impl VuConn {
+    /// 클라이언트를 만들 수 없는 설정이면 첫 반복 전에 실패한다.
+    pub(crate) fn new(
+        spec: ClientSpec,
+        mode: ConnectionMode,
+        jar: Option<Arc<Jar>>,
+    ) -> Result<Self> {
+        let client = spec.build(jar.clone())?;
+        Ok(Self {
+            spec,
+            mode,
+            jar,
+            client: Some(client),
+            used: false,
+        })
+    }
+
+    /// 이번 반복이 쓸 클라이언트. 반복마다 새 연결이면 앞 반복에서 쓴 것은 버린다.
+    pub(crate) fn begin(&mut self) -> Result<&VuClient> {
+        if self.used && self.mode == ConnectionMode::PerIteration {
+            self.client = None;
+        }
+        let client = match self.client.take() {
+            Some(client) => client,
+            None => self.spec.build(self.jar.clone())?,
+        };
+        self.used = true;
+        Ok(self.client.insert(client))
+    }
+
+    /// 반복이 끝났다. 반복마다 새 연결이면 클라이언트를 버려 연결을 닫는다.
+    pub(crate) fn end(&mut self) {
+        if self.mode == ConnectionMode::PerIteration {
+            self.client = None;
         }
     }
 }
