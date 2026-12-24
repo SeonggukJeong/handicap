@@ -34,25 +34,22 @@ export function MixSmallCharts({
   const first = useMemo(() => largest(requests, AT_ONCE), [requests]);
   const shown = all ? requests : first;
 
-  // 「나머지 그리기」 단추는 눌리면 사라지므로, 초점은 새로 그린 첫 그림의 이름으로 옮긴다. 새 그림은
-  // 줄 순서대로 사이사이에 끼어들므로, 단추 바로 위에 있던 그림이 화면의 같은 자리에 남게 스크롤을 맞춘다.
+  // 「나머지 그리기」를 누르면 새 그림이 줄 순서대로 사이사이에 끼어든다. 단추 바로 위에 있던 그림이
+  // 화면의 같은 자리에 남게 스크롤을 맞추고, 사라진 단추의 초점은 그 다음 그림(없으면 그 그림)의 이름으로 옮긴다.
   const grid = useRef<HTMLDivElement>(null);
-  const grown = useRef<{ first: number; anchor: Element; top: number } | null>(null);
+  const grown = useRef<{ anchor: Element; top: number } | null>(null);
   useLayoutEffect(() => {
     if (grown.current === null) return;
-    const { first: row, anchor, top } = grown.current;
+    const { anchor, top } = grown.current;
     grown.current = null;
-    grid.current
-      ?.querySelector<HTMLElement>(`[data-row="${row}"] button`)
+    (anchor.nextElementSibling ?? anchor)
+      .querySelector<HTMLElement>("button")
       ?.focus({ preventScroll: true });
     window.scrollBy(0, anchor.getBoundingClientRect().top - top);
   }, [all]);
   const drawRest = () => {
-    const added = requests.find((r) => !first.includes(r));
     const anchor = grid.current?.lastElementChild;
-    if (added && anchor) {
-      grown.current = { first: added.index, anchor, top: anchor.getBoundingClientRect().top };
-    }
+    if (anchor) grown.current = { anchor, top: anchor.getBoundingClientRect().top };
     onAll();
   };
 

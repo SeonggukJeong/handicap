@@ -115,7 +115,8 @@ describe("MixSmallCharts", () => {
     await user.click(screen.getByRole("button", { name: "나머지 2개도 그리기" }));
     expect(charts()).toEqual(of(0));
     expect(screen.queryByRole("button", { name: /개도 그리기$/ })).toBeNull();
-    expect(nameOnChart("요청0")).toHaveFocus();
+    // 새 그림 둘(요청0·1)이 모두 앞에 끼어들어 단추 위 그림 뒤에는 아무것도 없다.
+    expect(nameOnChart("요청13")).toHaveFocus();
     // 보기를 바꿔도 편 것은 그대로.
     await user.click(viewButton("하나씩 크게"));
     await user.click(viewButton("모두 작게"));
@@ -141,9 +142,23 @@ describe("MixSmallCharts", () => {
     focus.mockClear();
     await user.click(rest);
     expect(scrollBy.mock.calls).toEqual([[0, 400]]);
-    expect(nameOnChart("요청0")).toHaveFocus();
+    expect(nameOnChart("요청13")).toHaveFocus();
     // 초점을 옮기며 화면이 그 그림으로 따라가지 않는다.
     expect(focus.mock.calls[focus.mock.calls.length - 1]).toEqual([{ preventScroll: true }]);
+  });
+
+  it("drawing_the_rest_focuses_the_chart_after_the_last_one", async () => {
+    vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+    // 목표가 가장 작은 요청0과 요청13이 처음에 빠져, 새 그림이 맨 앞과 맨 뒤에 하나씩 선다.
+    const f = many(14);
+    f.request_mix.rows[13].target = 1;
+    const user = show(f);
+    await user.click(viewButton("모두 작게"));
+    expect(charts()[0]).toBe("요청1 목표와 실제");
+    expect(charts()[11]).toBe("요청12 목표와 실제");
+    await user.click(screen.getByRole("button", { name: "나머지 2개도 그리기" }));
+    expect(charts()).toHaveLength(14);
+    expect(nameOnChart("요청13")).toHaveFocus();
   });
 
   it("wide_bins_say_so", async () => {
