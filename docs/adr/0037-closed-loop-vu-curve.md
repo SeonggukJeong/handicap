@@ -37,6 +37,8 @@ ADR-0032)을 구현했고, closed+curve 조합("VU 곡선")을 disabled "곧 지
 
 ### Park & 재사용 (retire ≠ 종료)
 
+> ADR-0074에서 바뀜: 「반복마다 새 연결」 run에서는 `VuClient`를 반복마다 버리므로 park 중에 연결이 없고, 다시 켜지면 같은 `vu_id`·cookie jar에 새 클라이언트를 쓴다. 「연결 이어 쓰기」는 아래 그대로다.
+
 VU를 retire할 때 task를 종료하지 않고 **park 채널**로 재사용 슬랩에 돌려놓는다.
 같은 `vu_id`·cookie jar·`VuClient`가 다음 re-activation에 재사용된다.
 

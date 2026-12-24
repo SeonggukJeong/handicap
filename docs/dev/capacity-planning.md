@@ -88,7 +88,7 @@ POST /api/runs
 | 10,000 RPS | 50 ms | ~500 |
 | 10,000 RPS | 200 ms | ~2,000 |
 
-`max_in_flight`가 이보다 작으면 **SUT가 멀쩡해도** `dropped`가 뜬다(부하기가 스스로 막는 것). 슬롯풀 구현 = `runner.rs:1037` (`Vec<Arc<VuClient>>`, 슬롯=재사용 cookie jar).
+`max_in_flight`가 이보다 작으면 **SUT가 멀쩡해도** `dropped`가 뜬다(부하기가 스스로 막는 것). 슬롯마다 cookie jar를 하나씩 갖고, HTTP 클라이언트(연결)는 도착마다 빌려 쓴다(`lanes.rs`, ADR-0074).
 
 closed-loop에서도 같은 식이 역방향으로 쓰인다: **필요 VU = target_RPS × 평균 응답시간**.
 

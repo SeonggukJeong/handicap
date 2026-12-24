@@ -48,6 +48,8 @@ reserved-step-id 무마이그레이션 대안(sentinel `step_id`를 `run_metrics
 
 ### 4. 정체성: 재사용 슬롯 풀 (슬롯 = vu_id)
 
+> ADR-0074에서 바뀜: 슬롯은 cookie jar만 갖고, `VuClient`(연결)는 슬롯에 묶이지 않고 도착마다 빌려 쓰거나(「연결 이어 쓰기」) 새로 만든다(「반복마다 새 연결」).
+
 `max_in_flight: Option<u32>` 개의 **`Arc<VuClient>`를 풀**로 두고 사전 적재된
 `mpsc<usize>` free-index 큐로 permit 겸 슬롯 식별자를 제공한다. bare Semaphore는 permit에
 인덱스가 없어 "슬롯 = vu_id" 정체성을 못 만드므로 기각.
