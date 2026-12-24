@@ -201,14 +201,17 @@ function mostErrorsOf(
   return most;
 }
 
+/** 목표가 끝나고 이만큼(초) 넘게 지난 기록은 그림에 넣지 않는다. 시각이 잘못된 기록 하나에 그림이 끝없이 길어진다. */
+const LATEST_AFTER_END = 86_400;
+
 /** 기록이 있는 마지막 초의 다음 자리. 시작보다 앞선 초는 0번 초다. */
-function recordedSeconds(mix: ReportRequestMix, startedAtMs: number): number {
+function recordedSeconds(mix: ReportRequestMix, startedAtMs: number, total: number): number {
   const first = Math.floor(startedAtMs / 1000);
   let last = 0;
   for (const row of mix.rows) {
     for (const s of row.seconds) {
-      const next = Math.max(0, s.ts_second - first) + 1;
-      if (next > last) last = next;
+      const at = Math.max(0, s.ts_second - first);
+      if (at >= last && at <= total + LATEST_AFTER_END) last = at + 1;
     }
   }
   return last;
@@ -223,7 +226,7 @@ function endingOf(
     run.status === "aborted" ? "aborted" : run.status === "failed" ? "failed" : "early";
   const startedAtMs = mix.started_at_ms;
   if (startedAtMs === undefined) return { end: 0, ending: stopped };
-  const last = recordedSeconds(mix, startedAtMs);
+  const last = recordedSeconds(mix, startedAtMs, total);
   const ran = run.ended_at === null ? total : Math.ceil((run.ended_at - startedAtMs) / 1000);
   if (ran >= total || (run.status === "completed" && ran >= total - FULL_SLACK)) {
     return { end: Math.max(last, total), ending: "full" };

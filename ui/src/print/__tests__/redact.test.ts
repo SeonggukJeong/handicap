@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import nodePath from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   addressEllipsis,
@@ -63,16 +65,6 @@ describe("credential-safe authority parsing (F3)", () => {
   });
 
   // ── round 1 ──
-  it("display_path_skips_leading_token_with_default_url", () => {
-    const r = displayPath("${BASE:-http://svc:s3cret@api.local}/orders");
-    expect(r).toBe("/orders");
-    noSecret(r, "s3cret", "svc");
-  });
-  it("display_path_unclosed_leading_token_prints_root", () => {
-    const r = displayPath("${BASE:-http://svc:s3cret@api.local/orders");
-    expect(r).toBe("/");
-    noSecret(r, "s3cret");
-  });
   it("protocol_relative_userinfo", () => {
     const r = both("//svc:hunter2@host/api/x");
     expect(r).toEqual({ host: "host", path: "/api/x" });
@@ -119,7 +111,6 @@ describe("credential-safe authority parsing (F3)", () => {
     noSecret(`${r.host} ${r.path}`, "leak", "frag");
   });
   it("path_at_is_path", () => {
-    expect(displayPath("https://api.example.com/users/@me")).toBe("/users/@me");
     expect(both("https://{{h}}/x?e=a@b.com")).toEqual({ host: "{{h}}", path: "/x?…" });
     expect(both("https://{{h}}:8080/u/@me")).toEqual({ host: "{{h}}:8080", path: "/u/@me" });
   });
@@ -131,16 +122,10 @@ describe("credential-safe authority parsing (F3)", () => {
   it("host_like_authorities", () => {
     expect(both("http://localhost:8080/a@b")).toEqual({ host: "localhost:8080", path: "/a@b" });
     expect(hostOf("http://[::1]:8080/a", {})).toBe("[::1]:8080");
-    expect(displayPath("http://[::1]:8080/a@b")).toBe("/a@b");
     expect(both("https://{{sub}}.example.com/a@b")).toEqual({
       host: "{{sub}}.example.com",
       path: "/a@b",
     });
-  });
-  it("display_path_skips_two_leading_tokens", () => {
-    const r = displayPath("${A:-x}${B:-http://u:p@h}/x");
-    expect(r).toBe("/x");
-    noSecret(r, "u:p", "@h");
   });
   it("host_of_never_prints_placeholder_default", () => {
     const r = hostOf("${BASE:-http://svc:s3cret@api.local}/orders", { BASE: "zzz" });
@@ -165,13 +150,20 @@ describe("targetSystems", () => {
   });
 });
 
-describe("displayPath / ellipsis / requestLine", () => {
-  it("display_path_raw", () => {
-    expect(displayPath("${BASE_URL}/users/{{id}}?q=${TOKEN}#f")).toBe("/users/{{id}}?…");
-    expect(displayPath("https://h/x")).toBe("/x");
-    expect(displayPath("https://h")).toBe("/");
-    expect(displayPath("/a/b")).toBe("/a/b");
+// 내보내기 파일의 주소(`crates/controller/src/redact.rs`)가 같은 표를 읽는다.
+describe("displayPath ↔ 내보내기 파일", () => {
+  const cases = JSON.parse(
+    readFileSync(
+      nodePath.resolve(__dirname, "../../../../testdata/display_path_cases.json"),
+      "utf8",
+    ),
+  ) as { url: string; path: string }[];
+  it.each(cases)("$url", ({ url, path }) => {
+    expect(displayPath(url)).toBe(path);
   });
+});
+
+describe("ellipsis / requestLine", () => {
   it("middle_ellipsis", () => {
     expect(middleEllipsis("short", 20)).toBe("short");
     const s = "a".repeat(30) + "b".repeat(30);

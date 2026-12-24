@@ -185,6 +185,28 @@ describe("mixBins", () => {
     expect(b.bins[0]).toMatchObject({ sent: 7, p95Us: 500_000 });
   });
 
+  it("a second absurdly far away changes nothing", () => {
+    const plain = bins(mixReportFixture(), 1, 1018);
+    for (const at of [20 + 86_400 + 1, 1e8, 1e12, -1e12]) {
+      const f = mixReportFixture();
+      f.request_mix.rows[1].seconds.push(second(at, 0));
+      expect(model(f).end, `${at}`).toBe(20);
+      expect(bins(f, 1, 1018), `${at}`).toEqual(plain);
+    }
+    // 그림에 들지 않는 초의 수를 마지막 칸에 얹지 않는다.
+    const f = mixReportFixture();
+    f.request_mix.rows[1].seconds.push(second(1e8, 7, 900_000, 5));
+    expect(bins(f, 1, 1018)).toEqual(plain);
+  });
+
+  it("an answer up to a day after the end is still drawn", () => {
+    const f = mixReportFixture();
+    f.request_mix.rows[1].seconds.push(second(20 + 86_400, 3));
+    expect(model(f).end).toBe(20 + 86_400 + 1);
+    const last = bins(f, 1, 1018).bins.at(-1)!;
+    expect((last.sent ?? 0) * (last.to - last.from)).toBeCloseTo(3, 9);
+  });
+
   it("averages a bin from whole counts", () => {
     const f = mixReportFixture();
     f.request_mix.rows[1].seconds = Array.from({ length: 10 }, (_, t) =>

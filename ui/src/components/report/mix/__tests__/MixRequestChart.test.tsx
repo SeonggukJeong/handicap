@@ -184,6 +184,23 @@ describe("MixRequestChart", () => {
     }
   });
 
+  it("a target too small to draw is drawn as zero", () => {
+    const texts = (target: number) => {
+      const f = mixReportFixture();
+      for (const p of f.request_mix.points) p.targets[1] = target;
+      f.request_mix.rows[1].seconds = [];
+      const { unmount } = draw(f);
+      const all = [...svg().querySelectorAll("text")].map((t) => t.textContent);
+      expect(svg().innerHTML).not.toContain("NaN");
+      unmount();
+      return all;
+    };
+    const zero = texts(0);
+    for (const target of [5e-324, 1e-320, 1e-300, 9e-10]) {
+      expect(texts(target), `${target}`).toEqual(zero);
+    }
+  });
+
   it("writes ticks too wide for the margin in short form", () => {
     const f = mixReportFixture();
     f.request_mix.rows[1].seconds = [second(3, 1_000_000, 40_000)];

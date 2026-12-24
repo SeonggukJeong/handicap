@@ -20,6 +20,7 @@ pub mod launch;
 pub mod live_edge;
 pub mod monitor;
 pub mod percentile_name;
+mod redact;
 pub mod report;
 pub mod request_mix;
 pub mod sample;

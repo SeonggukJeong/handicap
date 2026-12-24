@@ -125,7 +125,9 @@ export function mixBins(
   const out = { width, bins };
   const first = Math.floor((mix.started_at_ms ?? 0) / 1000);
   for (const s of mix.rows[row]?.seconds ?? []) {
-    const bin = bins[binAt(out, Math.max(0, s.ts_second - first))];
+    const at = Math.max(0, s.ts_second - first);
+    if (at >= limit) continue;
+    const bin = bins[binAt(out, at)];
     if (!bin || bin.sent === null || bin.errors === null) continue;
     bin.sent += s.sent;
     bin.errors += s.errors ?? 0;

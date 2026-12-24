@@ -9,6 +9,7 @@ use crate::sample::{Sample, SampleBlock};
 use crate::steady::{Basis, BasisState};
 use rust_xlsxwriter::{Color, Format, Workbook, Worksheet};
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 
 mod failure_codes;
 
@@ -2070,53 +2071,119 @@ fn mix_amount(v: f64) -> MixCell {
     MixCell::Number(if trimmed == "-0" { "0" } else { trimmed }.to_string())
 }
 
-/// 표에 싣는 순서(요청 줄, 그 뒤에 흐름 줄·시작 줄)의 (줄 번호, 요청 이름).
-fn mix_row_order(mix: &MixReport) -> Vec<(usize, String)> {
+/// 표의 줄 하나의 이름. `tail`은 번호가 붙어도 맨 끝에 온다.
+struct MixName {
+    row: usize,
+    name: String,
+    /// 가린 주소. 요청 줄에만 있다.
+    address: Option<String>,
+    tail: &'static str,
+}
+
+/// 표에 싣는 순서(요청 줄, 그 뒤에 흐름 줄·시작 줄)의 (줄 번호, 요청 이름). 이름은 줄마다 다르다.
+fn mix_row_order(report: &ReportJson, mix: &MixReport) -> Vec<(usize, String)> {
+    const STARTS: &str = " (시작 횟수)";
     let mut requests = Vec::new();
     let mut counts_only = Vec::new();
-    for (i, line) in mix.rows.iter().enumerate() {
+    for (row, line) in mix.rows.iter().enumerate() {
+        let starts = |name: &str| MixName {
+            row,
+            name: name.to_string(),
+            address: None,
+            tail: STARTS,
+        };
         match &line.row {
             SnapshotRow::Steps(steps) => {
                 let first = steps.first().map_or("", |s| s.name.as_str());
-                let name = if steps.len() > 1 {
-                    format!("{first} 외 {}개", steps.len() - 1)
-                } else {
-                    first.to_string()
-                };
-                requests.push((i, name));
+                requests.push(MixName {
+                    row,
+                    name: if steps.len() > 1 {
+                        format!("{first} 외 {}개", steps.len() - 1)
+                    } else {
+                        first.to_string()
+                    },
+                    address: mix_address(report, row),
+                    tail: "",
+                });
             }
-            SnapshotRow::Flow(f) => {
-                let flow = mix.flows.get(*f).and_then(|n| n.as_deref()).unwrap_or("");
-                counts_only.push((i, format!("{flow} (시작 횟수)")));
-            }
-            SnapshotRow::Start(_) => {
-                counts_only.push((i, "시나리오 시작 (시작 횟수)".to_string()));
-            }
+            SnapshotRow::Flow(f) => counts_only.push(starts(
+                mix.flows.get(*f).and_then(|n| n.as_deref()).unwrap_or(""),
+            )),
+            SnapshotRow::Start(_) => counts_only.push(starts("시나리오 시작")),
         }
     }
     requests.append(&mut counts_only);
-    requests
+    distinct_mix_names(requests)
+}
+
+/// 요청 줄의 가린 주소. 스냅샷의 줄은 실행 설정의 줄과 순서가 같다.
+fn mix_address(report: &ReportJson, row: usize) -> Option<String> {
+    report.run.profile["request_mix"]["rows"][row]["steps"][0]["url"]
+        .as_str()
+        .and_then(crate::redact::stored_request_line)
+}
+
+/// 다른 줄과 겹치는 이름에만 주소를, 그래도 같으면 「 2번째」부터를 붙인다. 겹치지 않는 이름은 그대로
+/// 두고, 붙인 결과가 그 이름과 같아지면 다음 번호로 간다.
+fn distinct_mix_names(lines: Vec<MixName>) -> Vec<(usize, String)> {
+    // 파일에 적힌 뒤에도 달라야 한다: 칸 한도에서 잘리고 CSV에서는 `'`가 붙는다.
+    let written = |name: &str| csv_text(xlsx_text(name)).into_owned();
+    let with_tail = |name: &str, tail: &str| match tail {
+        "" => name.to_string(),
+        _ => setup_label(name, tail),
+    };
+    let mut uses: HashMap<String, usize> = HashMap::new();
+    for l in &lines {
+        *uses
+            .entry(written(&with_tail(&l.name, l.tail)))
+            .or_default() += 1;
+    }
+    let mut taken: HashSet<String> = uses
+        .iter()
+        .filter(|&(_, &n)| n == 1)
+        .map(|(name, _)| name.clone())
+        .collect();
+    // 같은 이름의 다음 번호. 줄마다 2부터 다시 세지 않는다.
+    let mut next: HashMap<String, usize> = HashMap::new();
+    lines
+        .into_iter()
+        .map(|l| {
+            let plain = with_tail(&l.name, l.tail);
+            if uses[&written(&plain)] == 1 {
+                return (l.row, plain);
+            }
+            let address = l.address.map_or(String::new(), |a| format!(" ({a})"));
+            let whole = with_tail(&l.name, &format!("{address}{}", l.tail));
+            let key = written(&whole);
+            if taken.insert(key.clone()) {
+                return (l.row, whole);
+            }
+            let number = next.entry(key).or_insert(2);
+            loop {
+                let numbered = setup_label(&l.name, &format!("{address} {number}번째{}", l.tail));
+                *number += 1;
+                if taken.insert(written(&numbered)) {
+                    return (l.row, numbered);
+                }
+            }
+        })
+        .collect()
 }
 
 /// run 전체의 줄마다 한 줄(`REQUEST_MIX_COLUMNS` 순서).
 fn request_mix_lines(report: &ReportJson, mix: &MixReport) -> Vec<Vec<MixCell>> {
-    mix_row_order(mix)
+    mix_row_order(report, mix)
         .into_iter()
         .map(|(i, name)| {
             let line = &mix.rows[i];
-            // 스냅샷의 줄은 실행 설정의 줄과 순서가 같다.
-            let url = match line.row {
-                SnapshotRow::Steps(_) => {
-                    report.run.profile["request_mix"]["rows"][i]["steps"][0]["url"]
-                        .as_str()
-                        .map_or(MixCell::Empty, |u| MixCell::Text(u.to_string()))
-                }
-                SnapshotRow::Flow(_) | SnapshotRow::Start(_) => MixCell::Empty,
+            let address = match line.row {
+                SnapshotRow::Steps(_) => mix_address(report, i),
+                SnapshotRow::Flow(_) | SnapshotRow::Start(_) => None,
             };
             let stats = line.stats.as_ref();
             vec![
                 MixCell::Text(name),
-                url,
+                address.map_or(MixCell::Empty, MixCell::Text),
                 mix_amount(line.target),
                 mix_amount(line.planned),
                 mix_count(Some(line.started)),
@@ -2146,9 +2213,9 @@ fn mix_segment_name(mix: &MixReport, segment: &MixSegment) -> String {
 }
 
 /// 줄마다 구간마다 한 줄(`REQUEST_MIX_SEGMENT_COLUMNS` 순서). CSV와 XLSX 둘째 시트가 함께 쓴다.
-fn request_mix_segment_lines(mix: &MixReport) -> Vec<Vec<MixCell>> {
+fn request_mix_segment_lines(report: &ReportJson, mix: &MixReport) -> Vec<Vec<MixCell>> {
     let mut lines = Vec::new();
-    for (i, name) in mix_row_order(mix) {
+    for (i, name) in mix_row_order(report, mix) {
         for segment in &mix.segments {
             let Some(cell) = segment.rows.get(i) else {
                 continue;
@@ -2178,7 +2245,7 @@ pub fn report_to_request_mix_csv(report: &ReportJson) -> Option<Vec<u8>> {
     let mut w = csv::Writer::from_writer(Vec::new());
     w.write_record(REQUEST_MIX_SEGMENT_COLUMNS)
         .expect("csv header");
-    for line in request_mix_segment_lines(mix) {
+    for line in request_mix_segment_lines(report, mix) {
         let record: Vec<std::borrow::Cow<'_, str>> = line
             .iter()
             .map(|cell| match cell {
@@ -2209,7 +2276,7 @@ fn write_request_mix_sheets(wb: &mut Workbook, report: &ReportJson, mix: &MixRep
         wb,
         "Request mix segments",
         &REQUEST_MIX_SEGMENT_COLUMNS,
-        &request_mix_segment_lines(mix),
+        &request_mix_segment_lines(report, mix),
     );
 }
 
@@ -3172,7 +3239,7 @@ mod tests {
         }
         // 글자 칸은 수식으로 읽히지 않으므로 `'`를 붙이지 않는다.
         assert_eq!(cell(&ws, 1, 0), Some(&text("=odds 외 1개")));
-        assert_eq!(cell(&ws, 1, 1), Some(&text("GET http://x/odds?v=${V}")));
+        assert_eq!(cell(&ws, 1, 1), Some(&text("GET /odds?…")));
         let numbers = [200.0, 199.0, 97.0, 97.0, 3.0, 1.0, 1.0, 2.0, 3.0];
         for (i, v) in numbers.iter().enumerate() {
             assert_eq!(cell(&ws, 1, 2 + i as u32), Some(&Data::Float(*v)), "{i}");
@@ -3216,6 +3283,221 @@ mod tests {
             wb.sheet_names(),
             vec!["Summary", "Steps", "Windows", "Status"]
         );
+    }
+
+    /// `mix_report_sample`의 줄을 바꾼다. 이름과 저장된 주소(빈 글자 = 설정에 주소가 없음)로 요청 줄을
+    /// 만들고, 그 뒤에 `flows`의 흐름 줄을 둔다.
+    fn mix_report_named(requests: &[(&str, &str)], flows: &[&str]) -> ReportJson {
+        use crate::request_mix::SnapshotStep;
+        let mut r = mix_report_sample();
+        let mix = r.request_mix.as_mut().unwrap();
+        let line = |row: SnapshotRow, like: &crate::request_mix::report::MixRow| {
+            crate::request_mix::report::MixRow {
+                row,
+                ..like.clone()
+            }
+        };
+        let (flow_line, request_line) = (mix.rows[1].clone(), mix.rows[2].clone());
+        mix.rows = requests
+            .iter()
+            .map(|(name, _)| {
+                let step = SnapshotStep {
+                    id: "a".into(),
+                    name: (*name).into(),
+                };
+                line(SnapshotRow::Steps(vec![step]), &request_line)
+            })
+            .chain((0..flows.len()).map(|f| line(SnapshotRow::Flow(f), &flow_line)))
+            .collect();
+        mix.flows = flows.iter().map(|f| Some((*f).to_string())).collect();
+        mix.segments.truncate(1);
+        let cell = mix.segments[0].rows[2].clone();
+        mix.segments[0].rows = vec![cell; mix.rows.len()];
+        let rows: Vec<serde_json::Value> = requests
+            .iter()
+            .map(|(_, url)| {
+                let mut step = serde_json::json!({ "id": "a" });
+                if !url.is_empty() {
+                    step["url"] = (*url).into();
+                }
+                serde_json::json!({ "steps": [step] })
+            })
+            .chain(flows.iter().map(|f| serde_json::json!({ "flow": f })))
+            .collect();
+        r.run.profile = serde_json::json!({ "request_mix": { "rows": rows } });
+        r
+    }
+
+    /// 두 시트와 CSV의 `request` 칸. 셋이 같고 줄마다 다른지도 본다(CSV의 수식 막기 `'`는 뗀다).
+    fn mix_request_cells(r: &ReportJson) -> Vec<String> {
+        use calamine::Reader;
+        let mut wb = read_xlsx(report_to_xlsx(r, None));
+        let mut sheet = |name: &str| -> Vec<String> {
+            let ws = wb.worksheet_range(name).unwrap();
+            ws.rows().skip(1).map(|row| row[0].to_string()).collect()
+        };
+        let whole = sheet("Request mix");
+        assert_eq!(sheet("Request mix segments"), whole);
+        let csv = report_to_request_mix_csv(r).unwrap();
+        let csv: Vec<String> = csv::Reader::from_reader(csv.as_slice())
+            .records()
+            .map(|line| line.unwrap()[0].to_string())
+            .collect();
+        for cells in [&whole, &csv] {
+            let distinct: std::collections::HashSet<&String> = cells.iter().collect();
+            assert_eq!(distinct.len(), cells.len(), "{cells:?}");
+        }
+        let guarded: Vec<String> = whole.iter().map(|s| csv_text(s).into_owned()).collect();
+        assert_eq!(csv, guarded);
+        whole
+    }
+
+    #[test]
+    fn requests_with_the_same_name_carry_their_address() {
+        let r = mix_report_named(
+            &[
+                ("조회", "GET https://h/a"),
+                ("상세", "GET https://h/c"),
+                ("조회", "GET https://h/b"),
+            ],
+            &[],
+        );
+        assert_eq!(
+            mix_request_cells(&r),
+            ["조회 (GET /a)", "상세", "조회 (GET /b)"]
+        );
+    }
+
+    #[test]
+    fn requests_still_alike_are_numbered() {
+        // 가린 주소가 같다.
+        let r = mix_report_named(
+            &[
+                ("조회", "GET https://h/a?type=a"),
+                ("조회", "GET https://h/a?type=b"),
+                ("조회", "GET https://h/a?type=c"),
+            ],
+            &[],
+        );
+        assert_eq!(
+            mix_request_cells(&r),
+            [
+                "조회 (GET /a?…)",
+                "조회 (GET /a?…) 2번째",
+                "조회 (GET /a?…) 3번째"
+            ]
+        );
+        // 주소가 없다. 이름이 같은 흐름은 「 (시작 횟수)」 앞에 번호가 온다.
+        let r = mix_report_named(&[("조회", ""), ("조회", "")], &["보기만", "보기만"]);
+        assert_eq!(
+            mix_request_cells(&r),
+            [
+                "조회",
+                "조회 2번째",
+                "보기만 (시작 횟수)",
+                "보기만 2번째 (시작 횟수)"
+            ]
+        );
+    }
+
+    #[test]
+    fn two_hundred_alike_requests_are_numbered_in_order() {
+        let r = mix_report_named(&[("새 요청", "GET /a"); 200], &[]);
+        let cells = mix_request_cells(&r);
+        assert_eq!(cells[0], "새 요청 (GET /a)");
+        for (i, cell) in cells.iter().enumerate().skip(1) {
+            assert_eq!(*cell, format!("새 요청 (GET /a) {}번째", i + 1));
+        }
+    }
+
+    #[test]
+    fn a_name_of_its_own_is_never_changed() {
+        // 겹친 줄에 붙인 결과가 다른 줄의 이름과 같아지면 겹친 줄이 비켜 간다.
+        let r = mix_report_named(
+            &[
+                ("조회", "GET https://h/a"),
+                ("조회", "GET https://h/b"),
+                ("조회 (GET /a)", "GET https://h/c"),
+                ("목록", ""),
+                ("목록", ""),
+                ("목록 2번째", ""),
+                ("보기만 (시작 횟수)", "GET https://h/d"),
+            ],
+            &["보기만"],
+        );
+        assert_eq!(
+            mix_request_cells(&r),
+            [
+                "조회 (GET /a) 2번째",
+                "조회 (GET /b)",
+                "조회 (GET /a)",
+                "목록",
+                "목록 3번째",
+                "목록 2번째",
+                "보기만 (시작 횟수) (GET /d)",
+                "보기만 (시작 횟수)",
+            ]
+        );
+    }
+
+    #[test]
+    fn request_cells_differ_after_the_cell_limit_and_the_formula_guard() {
+        // CSV에서는 `=a`도 `'=a`로 적힌다.
+        let r = mix_report_named(&[("=a", ""), ("'=a", "")], &[]);
+        assert_eq!(mix_request_cells(&r), ["=a", "'=a 2번째"]);
+
+        // 한 칸에 들어가는 글자까지 같은 긴 이름.
+        let long = "가".repeat(32_767);
+        let r = mix_report_named(
+            &[(&long, "GET /a"), (&long, "GET /b"), (&long, "GET /b")],
+            &[],
+        );
+        let cells = mix_request_cells(&r);
+        for (cell, tail) in cells
+            .iter()
+            .zip([" (GET /a)", " (GET /b)", " (GET /b) 2번째"])
+        {
+            assert_eq!(cell.chars().count(), 32_767);
+            assert!(cell.ends_with(tail), "{tail}");
+        }
+    }
+
+    /// XLSX를 이루는 모든 파일(`sharedStrings.xml` 포함)의 풀린 글자.
+    fn xlsx_text_of_every_part(bytes: &[u8]) -> String {
+        use std::io::Read;
+        let u16_at = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+        let mut text = String::new();
+        for at in 0..bytes.len() - 30 {
+            if !bytes[at..].starts_with(b"PK\x03\x04") {
+                continue;
+            }
+            let name = at + 30;
+            let data = name + u16_at(at + 26) + u16_at(at + 28);
+            text.push_str(std::str::from_utf8(&bytes[name..name + u16_at(at + 26)]).unwrap());
+            assert_eq!(u16_at(at + 8), 8, "deflate");
+            flate2::read::DeflateDecoder::new(&bytes[data..])
+                .read_to_string(&mut text)
+                .unwrap();
+        }
+        text
+    }
+
+    #[test]
+    fn exported_files_hold_no_secret_from_the_address() {
+        let address = "GET https://user:SECRET@h/a/${T:-SECRET3}/b?token=SECRET2";
+        let mut r = mix_report_named(&[("조회", address), ("조회", address)], &[]);
+        r.stair = Some(saturated_sample());
+        let other = report_with_steps(vec![]);
+        let xlsx = xlsx_text_of_every_part(&report_to_xlsx(&r, Some(&other)));
+        let csv = String::from_utf8(report_to_request_mix_csv(&r).unwrap()).unwrap();
+        assert!(xlsx.contains("xl/sharedStrings.xml"));
+        for (file, text) in [("xlsx", &xlsx), ("csv", &csv)] {
+            let leak: Option<String> = text
+                .find("SECRET")
+                .map(|at| text[at..].chars().take(30).collect());
+            assert_eq!(leak, None, "{file}");
+            assert!(text.contains("조회 (GET /a/${T}/b?…) 2번째"), "{file}");
+        }
     }
 
     fn read_xlsx(bytes: Vec<u8>) -> calamine::Xlsx<std::io::Cursor<Vec<u8>>> {

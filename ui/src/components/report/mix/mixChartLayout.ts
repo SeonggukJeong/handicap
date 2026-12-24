@@ -107,12 +107,16 @@ export function frameOf(
 export const centerOf = (bin: MixBin, model: MixReportModel, { left, right }: Frame): number =>
   left + ((right - left) * (bin.from + bin.to)) / 2 / spanOf(model);
 
-/** 세로 눈금. 맨 위 눈금이 `most` 이상이라 그래프가 칸 위로 넘지 않는다. */
+/** 이보다 작은 값은 0으로 본다. 5e-324쯤이면 눈금 간격(`nice`)이 0이 된다. */
+const SMALLEST = 1e-9;
+
+/** 세로 눈금. 맨 위 눈금이 `highest` 이상이라 그래프가 칸 위로 넘지 않는다. */
 export function scaleOf(
-  most: number,
+  highest: number,
   steps: number,
   left: number,
 ): { max: number; ticks: { v: number; text: string }[] } {
+  const most = highest < SMALLEST ? 0 : highest;
   const step = nice((most > 0 ? most : 1) / steps);
   const n = Math.max(1, Math.ceil(most / step - 1e-9));
   const values = Array.from({ length: n + 1 }, (_, i) => i * step);
