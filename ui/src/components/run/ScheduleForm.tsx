@@ -11,6 +11,7 @@ import {
   useScenario,
 } from "../../api/hooks";
 import { profileBasis, type LatencyBasis } from "../../api/latencyBasis";
+import type { ConnectionMode } from "../../api/connectionMode";
 import { LatencyBasisField } from "./LatencyBasisField";
 import { normalizeProfile, seedBindingsFrom } from "../../api/runPrefill";
 import { resolveEnv, type EnvEntry } from "../../api/envOverlay";
@@ -238,6 +239,8 @@ export function ScheduleForm({
   const [setupChoice, setSetupChoice] = useState<{ share: SetupShare | null } | null>(
     init ? { share: init.setup_share ?? null } : null,
   );
+  // 고르는 칸은 없다 — 저장된 값을 그대로 돌려보낸다.
+  const [connectionMode] = useState<ConnectionMode | undefined>(init?.connection_mode);
   const [measurePhases, setMeasurePhases] = useState(init?.measure_phases ?? false);
   const [advancedOpen, setAdvancedOpen] = useState(() => init?.measure_phases ?? false);
 
@@ -387,6 +390,7 @@ export function ScheduleForm({
       connectTimeout,
       jennifer: jen.config,
       latencyBasis,
+      connectionMode,
       setupShare: hasSetupOrUnknown ? (setupShare ?? undefined) : undefined,
     });
     // 이 폼에는 고르는 칸이 없다 — open-loop면 저장된 값을 그대로 돌려보낸다. 서버는 어느 방식에서나

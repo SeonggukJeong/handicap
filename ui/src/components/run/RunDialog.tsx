@@ -79,6 +79,7 @@ import {
   connectDiffersFromDefault,
 } from "./profileForm";
 import { profileBasis, type LatencyBasis } from "../../api/latencyBasis";
+import type { ConnectionMode } from "../../api/connectionMode";
 import { LatencyBasisField } from "./LatencyBasisField";
 import { CriteriaFields } from "./CriteriaFields";
 import { StepCriteriaFields, type StepOption } from "./StepCriteriaFields";
@@ -269,6 +270,11 @@ export function RunDialog({
   const [setupChoice, setSetupChoice] = useState<{ share: SetupShare | null } | null>(
     initial ? { share: initial.profile.setup_share ?? null } : null,
   );
+  // 고르는 칸은 없다 — 저장된 값을 그대로 돌려보낸다.
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode | undefined>(
+    initial?.profile.connection_mode,
+  );
+
   // 상세 모드를 열어야 하는지 판단 — profile + env 기준. loadPreset과 mode 초기값에서 공유.
   // 단방향 전환(상세→간단은 이 술어로 강제하지 않음).
   function opensDetailed(profile: Profile, env: Record<string, string>): boolean {
@@ -400,6 +406,7 @@ export function RunDialog({
       basisSeeded.current = true;
       setBasisChoice(profileBasis(prof));
       setSetupChoice({ share: prof.setup_share ?? null });
+      setConnectionMode(prof.connection_mode);
       setVus(prof.vus || DEFAULT_VUS);
       const pseed = steadyFormSeed(prof);
       setDuration(pseed.duration);
@@ -767,6 +774,7 @@ export function RunDialog({
       connectTimeout,
       jennifer: jen.config,
       latencyBasis,
+      connectionMode,
       // 시나리오를 못 읽으면(null) 시드된 값을 그대로, 준비 스텝이 없으면 키를 싣지 않는다.
       setupShare: hasSetupOrUnknown ? (setupShare ?? undefined) : undefined,
     });

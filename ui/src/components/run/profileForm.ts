@@ -6,6 +6,7 @@ import type {
   SetupShare,
 } from "../../api/schemas";
 import type { LatencyBasis } from "../../api/latencyBasis";
+import type { ConnectionMode } from "../../api/connectionMode";
 import { buildLoadProfile, type LoadModelState } from "./loadModel";
 import { parsePercentileMetric, percentileMetricName } from "../../api/percentileName";
 import { ko } from "../../i18n/ko";
@@ -290,6 +291,8 @@ export type ProfileFormInput = {
   latencyBasis?: LatencyBasis;
   /** 준비 스텝 실행 방식. 없으면 `setup_share` 키 자체를 싣지 않는다. */
   setupShare?: SetupShare;
+  /** 연결 방식. 없으면 `connection_mode` 키 자체를 싣지 않는다(서버가 채운다). */
+  connectionMode?: ConnectionMode;
 };
 
 export function buildProfile(i: ProfileFormInput): Profile {
@@ -315,6 +318,7 @@ export function buildProfile(i: ProfileFormInput): Profile {
     ...(i.jennifer ? { jennifer: i.jennifer } : {}),
     ...(i.latencyBasis ? { latency_basis: i.latencyBasis } : {}),
     ...(i.setupShare ? { setup_share: i.setupShare } : {}),
+    ...(i.connectionMode ? { connection_mode: i.connectionMode } : {}),
   };
 }
 

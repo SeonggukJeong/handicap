@@ -2,6 +2,7 @@ import { sampleNotice } from "../../compare/sampleNotice";
 import { ruleNotice } from "../../compare/statusRuleNotice";
 import { ko } from "../../i18n/ko";
 import { formatDurationKo } from "../../i18n/duration";
+import { effectiveConnectionMode } from "../../api/connectionMode";
 import { reportLatencyBasis } from "../../api/latencyBasis";
 import {
   reportLatencyRule,
@@ -234,9 +235,11 @@ function itemValues(
   };
 }
 
-function otherValues(p: Profile): Obj {
+function otherValues(p: Profile, showConnection: boolean): Obj {
   const out: Obj = {};
   for (const [k, v] of Object.entries(p)) if (!NAMED_PROFILE_KEYS.includes(k)) out[k] = v;
+  // 저장된 키가 아니라 실효 방식을 견준다 — 키 없는 VU run은 「이어 쓰기」와 같다.
+  if (showConnection) out.connection_mode = effectiveConnectionMode(p);
   return out;
 }
 
@@ -566,6 +569,8 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
   const profileReadable = pa !== null && pb !== null;
 
   const showShare = pa?.setup_share !== undefined || pb?.setup_share !== undefined;
+  // 연결 방식은 두 run 중 한쪽이라도 `connection_mode` 키가 있을 때만 견준다(옛 run끼리는 저장된 그대로).
+  const showConnection = pa?.connection_mode !== undefined || pb?.connection_mode !== undefined;
   const ctxA = { ...setupCtxOf(before), showShare };
   const ctxB = { ...setupCtxOf(after), showShare };
   const boxA = boxOf(before);
@@ -591,7 +596,7 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
     const differs = new Set<ItemKey>();
     for (const k of ITEM_ORDER) if (!deepEqualLoose(va[k], vb[k])) differs.add(k);
     if (va.model !== vb.model) differs.add("size");
-    const other = !deepEqualLoose(otherValues(pa), otherValues(pb));
+    const other = !deepEqualLoose(otherValues(pa, showConnection), otherValues(pb, showConnection));
     const names = ITEM_ORDER.filter((k) => differs.has(k)).map((k) => itemLabel(k, size));
     if (other) names.push(F.other);
     const same = names.length === 0;

@@ -1200,3 +1200,35 @@ steps:
     expect(card(a, "scenario").same).toBe(true);
   });
 });
+
+describe("연결 방식", () => {
+  const fixed = prof({});
+  const open = prof({ vus: 0, target_rps: 100, max_in_flight: 10 });
+  const reuse = { connection_mode: "reuse" };
+  const fresh = { connection_mode: "per_iteration" };
+  const hasOther = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+    fair({ profile: a }, { profile: b }).condRows.some((r) => r.label === ko.print.cmp.fair.other);
+
+  it("키 없는 고정 VU run과 reuse 고정 VU run은 다른 설정이 없다", () => {
+    expect(hasOther(fixed, { ...fixed, ...reuse })).toBe(false);
+  });
+
+  it("키 없는 도착률 run과 reuse 도착률 run은 그 밖의 설정이 다르다", () => {
+    expect(hasOther(open, { ...open, ...reuse })).toBe(true);
+  });
+
+  it("키 없는 고정 VU run과 키 없는 도착률 run은 그 밖의 설정 줄이 없다", () => {
+    expect(hasOther(fixed, open)).toBe(false);
+  });
+
+  it("키 없는 고정 VU run과 per_iteration 고정 VU run은 그 밖의 설정이 다르다", () => {
+    expect(hasOther(fixed, { ...fixed, ...fresh })).toBe(true);
+  });
+
+  it.each([
+    ["고정 VU", fixed],
+    ["도착률", open],
+  ])("같은 %s 모델의 reuse와 per_iteration은 그 밖의 설정이 다르다", (_, p) => {
+    expect(hasOther({ ...p, ...reuse }, { ...p, ...fresh })).toBe(true);
+  });
+});
