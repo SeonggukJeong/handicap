@@ -12,6 +12,8 @@
 
 **목업(시각 기준):** 고르는 화면·안내 글 = `docs/superpowers/mockups/2026-12-24-connection-mode.html` 안 A, 경고·알림·표의 새 줄·좁은 창 = `docs/superpowers/mockups/2026-12-25-connection-mode-b.html`(1-나는 고르지 않은 안). CSS와 마크업의 색·굵기·간격을 그대로 따른다.
 
+REVIEW-GATE: APPROVED
+
 ## Global Constraints
 
 - 화면 글은 아래 「카피 표」가 정본이다. 글자를 바꾸지 않는다. 모두 `ui/src/i18n/ko.ts`의 새 묶음 `connectionMode`에 두고 컴포넌트에 한글을 적지 않는다(ADR-0035).
@@ -133,8 +135,8 @@ it.each([
 - 계단 `targets "10, 20"`, `hold "60"`, `ramp "5"` → `{ peak: 20, pcs: 1, perPc: 1900 }`(25 + 600 + 75 + 1,200).
 - 짧은 최고점: 곡선 `[{10, 1초}, {10, 3600초}, {200, 1초}, {200, 10초}]` → `perPc 4395`(2,000 + 105 + 2,290).
 - 창이 구간 가운데서 시작: 곡선 `[{100, 300초}, {0, 300초}]` → `perPc 19200`(180초–420초, 9,600 × 2).
-- PC 수: `fixed("100", 3600)`에 `availablePcs` 8 → `{ peak: 100, pcs: 8, perPc: 3000 }`; `maxInFlight: "3"`이면 `pcs 3, perPc 8000`; 목표 2이면 `pcs 2`.
-- `availablePcs`: 풀 모드 아님·`undefined` → 1. 풀에 호스트 a(놀고 있음)·a(놀고 있음)·b(실행 중)·c(비우는 중) → `"now"` 1, `"later"` 2. 풀에 아무도 없음 → 1.
+- PC 수: `fixed("100", 3600)`에 `availablePcs` 8 → `{ peak: 100, pcs: 8, perPc: 3000 }`; `maxInFlight: "3"`이면 `pcs 3, perPc 8000`; 목표 2이면 `pcs 2`; `maxInFlight: ""`이면 `pcs 8`.
+- `availablePcs`: 풀 모드 아님·`undefined` → 1. 풀에 호스트 a(놀고 있음)·a(놀고 있음)·b(실행 중)·c(비우는 중) → `"now"` 1, `"later"` 2. 풀에 아무도 없음 → 1. `hostname`이 빈 글자인 놀고 있는 부하기 둘 → 2.
 - 요청별 `{ peak_starts: 330, total_seconds: 60 }` → `perPc 19800`, `total_seconds: 600` → `perPc 79200`. 두 경우 모두 `requestMix`에는 오류가 아닌 값을 준다.
 - null: VU run(고정·곡선) · `targetRps: ""` · `duration: NaN` · 곡선에 빈 목표 칸 · 계단 `targets: ""` · 요청별인데 `mixPlan` null · 요청별인데 `requestMix` null.
 
@@ -316,4 +318,4 @@ state는 `useState<ConnectionMode>(init?.connection_mode ?? "reuse")`. 칸은 �
 
 - [ ] **Step 3: 극단값** — 창 폭 390·768·1110px에서 실행 창(간단·상세)과 스케줄 폼을, 경고 둘이 함께 나오고 스텝 50개에 가장 긴 이름이 60자를 넘는 시나리오로 연다. 절 안의 모든 요소가 `scrollWidth <= clientWidth`이고 글·그림·라디오의 사각형이 서로 겹치지 않는다. 칸의 빈 곳을 눌러도 골라진다(`document.elementFromPoint`가 label). 스크린샷을 목업과 나란히 본다. 콘솔 오류 0.
 
-- [ ] **Step 4: 정리와 기록** — 띄운 프로세스를 끄고, `/finish-slice`에서 build-log·roadmap §B(새 번호)·현황판에 적는다. §B로 넘길 것: 재사용률 도움말이 「반복마다 새 연결」 run에서도 keep-alive를 말하는 것(C) · Windows의 16,000개·240초는 문서 값(spec §6) · K8s는 PC 1대로 세어 필요 없는 경고가 나올 수 있음(가르려면 `workers_local`을 API에 실어야 함) · 요청별 어림은 최고 속도가 240초 이어진다고 봄.
+- [ ] **Step 4: 정리와 기록** — 띄운 프로세스를 끄고, `/finish-slice`에서 build-log·roadmap §B(새 번호)·현황판에 적는다. §B로 넘길 것: 재사용률 도움말이 「반복마다 새 연결」 run에서도 keep-alive를 말하는 것(C) · Windows의 16,000개·240초는 문서 값(spec §6) · K8s는 PC 1대로 세어 필요 없는 경고가 나올 수 있음(가르려면 `workers_local`을 API에 실어야 함) · 요청별 어림은 최고 속도가 240초 이어진다고 봄 · 부하가 PC마다 고르게 나뉜다고 봄(용량 2000·50인 두 대, `max_in_flight` 200, 도착률 100이면 어림 12,000개인데 한 대가 18,000개를 연다).
