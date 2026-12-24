@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>현장 보고 1–4번 목업</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f8fafc;color:#0f172a;font:14px/1.5 "Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif}
+main{max-width:1240px;margin:0 auto;padding:24px 20px 60px}
+h1{font-size:20px;margin:0 0 4px}
+h2{font-size:16px;margin:36px 0 4px}
+h3{font-size:13px;margin:14px 0 6px;color:#475569;font-weight:600}
+.note{color:#475569;font-size:13px;margin:0 0 10px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.col{min-width:0}
+.tag{display:inline-block;font-size:12px;font-weight:600;border-radius:4px;padding:1px 8px;margin-bottom:8px;background:#e2e8f0;color:#334155}
+.tag.new{background:#e0e7ff;color:#3730a3}
+.box{border:1px solid;border-radius:6px;padding:12px;margin-bottom:10px;overflow-wrap:anywhere}
+.box p{margin:0}.box p+p{margin-top:4px;font-size:14px}
+.lead{font-size:16px;font-weight:600}
+.red{border-color:#fca5a5;background:#fef2f2;color:#991b1b}
+.amber{border-color:#fcd34d;background:#fffbeb;color:#92400e}
+.act{margin-top:4px;font-size:13px;color:#334155}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-bottom:10px}
+.card{display:flex;flex-direction:column;border:1px solid #e2e8f0;border-radius:6px;background:#fff;padding:12px}
+.card .l{font-size:12px;color:#64748b}
+.card .v{margin-top:auto;font-size:18px;font-weight:600}
+.card .s{font-size:12px;color:#64748b}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e2e8f0}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #e2e8f0;font-size:14px}
+th{font-size:12px;color:#64748b;font-weight:600}
+.s{font-size:12px;color:#64748b}
+@media(max-width:760px){.two{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>현장 보고 1–4번 목업</h1>
+<p class="note">왼쪽은 지금 화면, 오른쪽은 바꿀 화면입니다. 바뀌는 칸과 문장만 그렸습니다. 1·2번 숫자와 「보낸 비율」은 로컬 재현 run의 값이고, 3번은 계산으로 만든 예입니다.</p>
+
+<h2>1. 40까지 정상, 400에서 처음 무너져 자동 정지한 run</h2>
+<p class="note">계단 10·20·40·400 iter/s. 설정은 100초, 실제로는 82초에 멈춤. 못 보낸 요청 783개.</p>
+<div class="two">
+<div class="col"><span class="tag">지금</span>
+<h3>run 화면 머리 카드</h3>
+<div class="cards"><div class="card"><span class="l">실행 시간</span><span class="v">100s</span></div><div class="card"><span class="l">평균 RPS</span><span class="v">23.7</span></div></div>
+<h3>계단 결과</h3>
+<div class="box amber"><p class="lead">40 iter/s까지 정상 · 이후 계단은 측정 안 됨</p><p>부하기가 못 보낸 요청 783개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨</p></div>
+<h3>인사이트</h3>
+<div class="box amber"><p>목표한 부하를 다 걸지 못했어요 — … 보내려다 못 보낸 요청이 783건 있어요</p><p class="act">목표는 초당 400회 반복(시나리오 실행) 시작이었는데 실제로는 초당 33.7회만 시작됐어요(초당 ~366.3회 유실). 동시 실행 수(max_in_flight)가 부족한 것이니 최소 ~1,779(으)로 올려 다시 실행하세요.</p></div>
+<h3>요약 카드</h3>
+<div class="cards"><div class="card"><span class="l">목표 도착률(피크)</span><span class="v">400</span></div><div class="card"><span class="l">달성 도착률</span><span class="v">33.7</span></div></div>
+</div>
+<div class="col"><span class="tag new">바꿈</span>
+<h3>run 화면 머리 카드</h3>
+<div class="cards"><div class="card"><span class="l">실행 시간</span><span class="v">82s</span><span class="s">설정 100s</span></div><div class="card"><span class="l">평균 RPS</span><span class="v">28.7</span></div></div>
+<h3>계단 결과</h3>
+<div class="box amber"><p class="lead">포화 의심 — 한계는 40~400 iter/s 사이 · 마지막 정상 40 iter/s</p><p>400 iter/s 계단으로 올리는 중 무너져 자동 정지했습니다. 이 계단 하나만으로는 포화로 확정하지 않습니다.</p><p>부하기가 못 보낸 요청 783개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨</p></div>
+<h3>인사이트</h3>
+<div class="box amber"><p>목표한 부하를 다 걸지 못했어요 — … 보내려다 못 보낸 요청이 783건 있어요</p><p class="act">못 보낸 요청은 모두 지연·오류로 무너진 계단이나 그 뒤에서 나왔어요. 동시 실행 수(max_in_flight)를 올려도 해결되지 않으니 서버 용량·설정부터 점검하세요.</p></div>
+<h3>요약 카드 — 안 A: 보낸 비율 (2026-12-25 사용자가 고름)</h3>
+<div class="cards"><div class="card"><span class="l">목표 도착률(피크)</span><span class="v">400</span></div><div class="card"><span class="l">보낸 비율</span><span class="v">75.1%</span><span class="s">보내려던 반복 중 시작된 비율</span></div></div>
+<h3>요약 카드 — 안 B: 달성 도착률 칸을 뺌 (고르지 않음)</h3>
+<div class="cards"><div class="card"><span class="l">목표 도착률(피크)</span><span class="v">400</span></div><div class="card"><span class="l">드롭</span><span class="v">783</span></div></div>
+</div></div>
+
+<h2>2. 104에서 실패하고, 400으로 올리다 또 무너진 run</h2>
+<p class="note">계단 20·40·104·400 iter/s. 현장 사례와 같은 모양.</p>
+<div class="two">
+<div class="col"><span class="tag">지금</span><div class="box amber"><p class="lead">포화 의심 104 iter/s — 확인할 다음 계단 전에 run이 끝남 · 마지막 정상 40 iter/s</p></div></div>
+<div class="col"><span class="tag new">바꿈</span><div class="box red"><p class="lead">포화 계단 104 iter/s · 마지막 정상 40 iter/s — 한계는 40~104 iter/s 사이</p><p>다음 계단(400 iter/s)으로 올리는 중 정지 기준을 넘어 포화로 확정했습니다.</p></div></div>
+</div>
+
+<h2>3. 계단이 아닌 곡선 run에서 동시 실행 수가 정말 부족할 때</h2>
+<p class="note">계산 예: 60초 동안 0→200, 60초 유지. 반복 한 번에 0.5초, 동시 실행 수 50(초당 100회가 한계). 필요한 동시 실행 수는 200 × 0.5초 = 100.</p>
+<div class="two">
+<div class="col"><span class="tag">지금</span><div class="box amber"><p class="act">목표는 초당 200회 반복(시나리오 실행) 시작이었는데 실제로는 초당 87.5회만 시작됐어요(초당 ~112.5회 유실). 동시 실행 수(max_in_flight)가 부족한 것이니 최소 ~115(으)로 올려 다시 실행하세요. (곡선 run은 최고 단계 기준·상한 추정)</p></div></div>
+<div class="col"><span class="tag new">바꿈</span><div class="box amber"><p class="act">다 보내지 못한 90초 동안 초당 평균 183.3회를 시작해야 했는데 100회만 시작됐어요(초당 ~83.3회 유실). 동시 실행 수(max_in_flight)가 부족한 것이니 최고 목표 200에 맞춰 최소 ~100(으)로 올려 다시 실행하세요.</p></div></div>
+</div>
+
+<h2>4. 실행 목록의 「실행 시간」</h2>
+<div class="two">
+<div class="col"><span class="tag">지금</span><table><tr><th>상태</th><th>실행 시간</th></tr><tr><td>완료</td><td>100s</td></tr><tr><td>자동 정지</td><td>100s</td></tr><tr><td>실행 중</td><td>100s <span class="s">· 40초 경과</span></td></tr></table></div>
+<div class="col"><span class="tag new">바꿈</span><table><tr><th>상태</th><th>실행 시간</th></tr><tr><td>완료</td><td>100s</td></tr><tr><td>자동 정지</td><td>82s <span class="s">/ 설정 100s</span></td></tr><tr><td>실행 중</td><td>100s <span class="s">· 40초 경과</span></td></tr></table></div>
+</div>
+</main></body></html>
