@@ -137,15 +137,15 @@ fn write_request_mix_sheets(wb: &mut Workbook, report: &ReportJson, mix: &MixRep
 
 열: 「Request mix」 = `request,url,target,planned,started,sent,errors,mean_ms,p50_ms,p95_ms,p99_ms` · 「Request mix segments」와 CSV = `request,segment,start_s,end_s,target,planned,sent,errors,p95_ms`. CSV와 둘째 시트는 같은 함수가 만든 줄을 쓴다. 목표·나갈 수는 소수 셋째 자리로 반올림(뒤 0 없음), 시간은 `ms3`. 주소는 `report.run.profile["request_mix"]["rows"][k]["steps"][0]["url"]`(스냅샷의 줄은 설정의 줄과 순서가 같다 — `crates/engine/src/request_mix/plan.rs`가 `kinds` 순서로 만든다). 사용자 글자는 `csv_text`·`put_text`로. CSV 끝에 계단 CSV처럼 `append_latency_basis_block`.
 
-- [ ] **Step 1: 실패 테스트**
+- [x] **Step 1: 실패 테스트**
   - `request_mix_csv_rows`(export 인라인): 줄 = 요청 「=odds」(스텝 둘을 합침)와 흐름 줄 「보기만」. 구간 둘(`from` 없음 → `to` 0 이름 「마감」, `0 → 1` 이름 없음). 단언: 머리 줄이 위 열과 같다 · 첫 구간의 요청 칸(목표 100.12345, 나갈 수 99.5, 보냄 97, 오류 3, p95 1,500µs)이 `'=odds 외 1개,시작 → 마감,0,10,100.123,99.5,97,3,<ms3(1500)>` · 둘째 구간 이름 `마감 → 시점 2` · 흐름 줄은 `보기만 (시작 횟수)`이고 `sent`·`errors`·`p95_ms`가 빈칸.
   - `request_mix_sheets`(export 인라인, calamine): 두 시트가 있고 순서가 Stairs 자리 뒤 · 첫 시트의 `url`이 실행 설정의 것 · 통계 네 칸이 ms · `request_mix`가 없으면 두 시트가 없고 시트 이름 목록이 전과 같다.
   - `request_mix_csv_route`(`export_routes_test.rs`): 요청별 run 200·파일 이름·첫 줄, 보통 run 404, 실행 중 run은 계단 CSV와 같은 상태 코드.
   - `name_and_mix_attaches_only_the_mix`(`report_test.rs`): `NameAndMix`면 `request_mix`는 `Attach`와 같고 `latency_basis`는 `NameOnly`와 같고 `worker_health`는 `None`. 기존 `request_mix_block_only_on_the_report_screen_path`의 `NameOnly`·`Skip` 단언은 그대로 통과해야 한다(이름은 `request_mix_block_skips_paths_that_do_not_show_it`으로).
-- [ ] **Step 2: 실패 확인** — `cargo nextest run -p handicap-controller request_mix`
-- [ ] **Step 3: 구현** — `BasisBlock`의 설명 주석도 맞춘다. `report_xlsx`만 `NameAndMix`로 바꾼다(CSV·인사이트·계단·비교는 `NameOnly` 그대로).
-- [ ] **Step 4: 통과 + 되돌려 확인** — `report_xlsx`를 `NameOnly`로 되돌리면 경로 테스트가 실패해야 한다. `request_mix_csv_route`에 XLSX 응답이 「Request mix」 시트를 갖는다는 단언을 함께 둔다.
-- [ ] **Step 5: 커밋** — `feat(controller): 요청별 목표를 XLSX와 CSV로 내려받기 (request-mix D)`
+- [x] **Step 2: 실패 확인** — `cargo nextest run -p handicap-controller request_mix`
+- [x] **Step 3: 구현** — `BasisBlock`의 설명 주석도 맞춘다. `report_xlsx`만 `NameAndMix`로 바꾼다(CSV·인사이트·계단·비교는 `NameOnly` 그대로).
+- [x] **Step 4: 통과 + 되돌려 확인** — `report_xlsx`를 `NameOnly`로 되돌리면 경로 테스트가 실패해야 한다. `request_mix_csv_route`에 XLSX 응답이 「Request mix」 시트를 갖는다는 단언을 함께 둔다.
+- [x] **Step 5: 커밋** — `feat(controller): 요청별 목표를 XLSX와 CSV로 내려받기 (request-mix D)`
 
 ---
 
@@ -214,7 +214,7 @@ export type MixMark = { t: number; kind: "repeat" | "peak" | "point"; label: str
 export function mixMarks(mix: ReportRequestMix, m: MixReportModel, plotWidth: number, small: boolean): MixMark[];
 ```
 
-- [ ] **Step 1: 실패 테스트 `mixReport.test.ts`**(문장은 `partsText`로 견주고 `latencyText`는 화면 것을 넘긴다)
+- [x] **Step 1: 실패 테스트 `mixReport.test.ts`**(문장은 `partsText`로 견주고 `latencyText`는 화면 것을 넘긴다)
   - `lead_of_the_busiest_segment`: 픽스처 → `요청이 가장 몰린 구간은 「오픈 → 마감」입니다. 이 구간에서 목표 230번 가운데 220번을 보냈고 오류는 6번(2.7%)입니다. 응답이 가장 느린 요청은 「구매하기」이고 p95는 210 ms입니다.`
   - `lead_mentions_errors_elsewhere`: 앞 구간 오류 9(줄 1 전체 15) → 끝에 ` 실행 전체의 오류는 15번이고, 「평상시 → 오픈」 구간에 9번으로 가장 많습니다.` · 뒤 구간 오류 0, 앞 9(전체 9) → `… 오류는 없습니다. …`와 ` 실행 전체의 오류는 9번이고, 모두 「평상시 → 오픈」 구간에서 났습니다.` · 앞 구간 오류 2(전체 8) → `mostErrors` null, 끝에 ` 실행 전체의 오류는 8번입니다.` · 앞 구간도 6(전체 12) → `mostErrors` null
   - `lead_before_the_busiest_segment`: `aborted`, `ended_at` 1,008,000, 초별 줄 8개, 보냄 80·20 → `요청이 가장 몰리는 구간 「오픈 → 마감」에 이르기 전에 실행이 멈췄습니다. 전체 목표 360번 가운데 100번을 보냈습니다.` `ended_at` 1,010,000이면 여전히 이 문장(끝 = 시작), 1,010,001이면 보통 문장.
@@ -226,7 +226,7 @@ export function mixMarks(mix: ReportRequestMix, m: MixReportModel, plotWidth: nu
   - `share_text`: `(6, 220)` `2.7%` · `(1, 5000)` `0.1% 미만` · `(4999, 5000)` `99.9% 초과` · `(5000, 5000)` `100%` · `(1, 10)` `10%`.
   - `same_names_are_told_apart`: 두 줄 이름이 「조회」, 주소 `GET /a`·`GET /b` → `label`이 `조회 (GET /a)`·`조회 (GET /b)`, `name`은 그대로. 합친 줄(스텝 셋)은 `조회 외 2개`.
   - `nothing_was_sent`: `started_at_ms` 없음, 모든 보낸 수·시작 수 0, 초별 줄 없음, `failed` → 문장이 `부하가 시작되기 전에 실행이 끝났습니다. 목표 360번 가운데 0번을 보냈습니다.`, 까닭 설명에 「실패로 끝나서」가 없다, 모델에 `NaN`·`Infinity`가 없다(모델을 훑는 도우미로, `JSON.stringify` 글자 검색으로 하지 않는다). `rows: []`면 null.
-- [ ] **Step 2: 실패 테스트 `mixBins.test.ts`**
+- [x] **Step 2: 실패 테스트 `mixBins.test.ts`**
   - `target_area_is_exact`: 줄 1의 `[0,10)` 30 · `[10,20)` 130 · `[5,15)` 65 · 반복 2에서 `[15,25)` 95 · `[20,30)` 30 · `[40,50)` 0 · 시점이 하나면 값 × 초 · 첫 시점이 5초(값 4)면 `[0,5)` 20.
   - `bin_width_steps`: `(1200, 1018)` 2 · `(20, 1018)` 1 · `(1300, 258)` 10 · `(2_678_400, 246)` 21600.
   - `full_run_bins`: 폭 1, 20칸, 줄 1의 9번 칸 목표가 4.8, 기록 없는 0번 칸은 `sent` 0·`p95Us` null.
@@ -236,9 +236,9 @@ export function mixMarks(mix: ReportRequestMix, m: MixReportModel, plotWidth: nu
   - `p95_of_a_bin_is_the_slowest_second`: `[90_000, 없음, 210_000]` → 210,000.
   - `a_day_of_seconds_is_binned`: 길이 200초 × 반복 1,000, 초별 줄 200,000개(초마다 10), 1,018칸 → 던지지 않고 폭 300, 칸 667개, `sent × (to − from)`의 합이 2,000,000.
   - `marks_thin_out`: 너비 1000·반복 1 → 시점 셋 모두 이름이 있고 합이 가장 큰 「마감」이 `peak` · 이름이 겹치는 자리는 `label` null · 반복 100(한 번 10px) → `repeat`만 99개 · 반복 1,000 → 빈 배열 · `small`이면 `peak`과 `repeat`만, 이름 없음.
-- [ ] **Step 3: 실패 확인** — `cd ui && pnpm test mixReport mixBins`
-- [ ] **Step 4: 구현** — `targetArea`는 한 번의 넓이를 시점까지 누적해 두고 `몇 번 × 한 번의 넓이 + 나머지`로 셈한다(반복 수에 비례하지 않게). 초의 자리 = `ts_second − floor(started_at_ms / 1000)`, 음수면 0번 초에 넣는다. 이름 폭은 목업 `vl()`의 어림(넓은 글자 12.5, 좁은 글자 7)을 쓴다.
-- [ ] **Step 5: 통과 + UI 게이트 + 커밋** — `feat(ui): 요청별 목표 리포트의 읽기 모델 (request-mix D)`
+- [x] **Step 3: 실패 확인** — `cd ui && pnpm test mixReport mixBins`
+- [x] **Step 4: 구현** — `targetArea`는 한 번의 넓이를 시점까지 누적해 두고 `몇 번 × 한 번의 넓이 + 나머지`로 셈한다(반복 수에 비례하지 않게). 초의 자리 = `ts_second − floor(started_at_ms / 1000)`, 음수면 0번 초에 넣는다. 이름 폭은 목업 `vl()`의 어림(넓은 글자 12.5, 좁은 글자 7)을 쓴다.
+- [x] **Step 5: 통과 + UI 게이트 + 커밋** — `feat(ui): 요청별 목표 리포트의 읽기 모델 (request-mix D)`
 
 ---
 
@@ -263,7 +263,7 @@ api.reportRequestMixCsvUrl(runId: string): string;
 
 `ReportView`는 `<MixReportSection key={report.run.id} …/>`로 앉힌다. 고른 줄 번호는 `MixReportSection`이 든다(처음 값: 오류가 가장 많은 요청, 없으면 `|차이|`가 가장 큰 요청, 같으면 앞). Task 4 전에는 이름을 눌러도 표의 줄만 바뀐다. 목표 없는 요청 = `mixTable(scenario).steps` 가운데 `uncounted`가 `if`·`while`이고 어느 `steps` 줄에도 없는 것(`never`는 넣지 않는다 — 나가지 않는 요청이다).
 
-- [ ] **Step 1: 실패 테스트**
+- [x] **Step 1: 실패 테스트**
   - `shows_target_and_sent_per_segment`: 픽스처 → 「구매하기」 줄의 「오픈 → 마감」 칸에 `120번`·`목표 130 · −10`·`오류 6 (5%)`·`p95 210 ms`, 노란 클래스가 있다. 「목록 조회」의 같은 칸은 `목표 100`만(차이 글자 없음). 「모든 요청」 줄의 전체 칸 `350번`·`목표 360 · −10`이고 노랗지 않다.
   - `many_segments_start_folded`: 구간 11개, 몰리지 않은 구간 하나에 오류가 가장 많음 → 머리 칸 넷(요청·전체·몰린 구간·오류 구간), 「모든 구간 보기 (11개)」를 누르면 13, 단추는 「구간 줄여 보기」와 `aria-expanded="true"`. 오류가 몰린 구간에 가장 많으면 머리 칸 셋. 구간 5개면 단추가 없다.
   - `one_segment_has_no_segment_columns`: 제목 「요청별 결과」, 머리 칸 둘.
@@ -276,10 +276,10 @@ api.reportRequestMixCsvUrl(runId: string): string;
   - `another_run_starts_fresh`: 줄 12개 run에서 마지막 줄을 고르고 구간을 편 뒤 `ReportView`를 줄 2개인 다른 run으로 다시 그림 → 던지지 않고 처음 상태. 되돌려 확인: `key`를 빼면 실패.
   - `empty_block_is_silent`: 기존 `ReportView.test.tsx` 376의 `rows: []` 리포트에서 절이 없다.
   - `download_menu_has_the_csv`(`ReportView.test.tsx`): 요청별 run에만 「요청별 목표 CSV」와 도움말 줄이 있고 누르면 `…/report-request-mix.csv`를 부른다. 주소는 run id를 인코딩한다.
-- [ ] **Step 2: 실패 확인** — `cd ui && pnpm test MixReportSection ReportView`
-- [ ] **Step 3: 구현** — 표는 목업의 `.g`(첫 열 230px, 상자 760px 이하면 150px, 붙박이, 상자 높이 640px). `줄 × (구간 + 1) > 400`이면 `useGridWindow`·`drawn`·`withGaps`를 `MixTargetTable.tsx`와 같은 방식으로 쓴다(열 폭 140px, `tr[data-pos]`, 「전체」는 0번 열로 `drawn`의 `keep`에). 스크롤 상자는 `tabIndex={0}`. 이름 단추는 `title="그림에서 보기"`가 아니라 접근성 이름에 이름이 먼저 온다(WCAG 2.5.3).
-- [ ] **Step 4: 통과 + 목업 대조** — 첫 화면이 나오면 목업 탭 1·2·3·4와 나란히 놓고 폭·간격·색·글자를 맞춘다.
-- [ ] **Step 5: UI 게이트 + 커밋** — `feat(ui): 리포트에 요청별 목표와 실제 표를 보임 (request-mix D)`
+- [x] **Step 2: 실패 확인** — `cd ui && pnpm test MixReportSection ReportView`
+- [x] **Step 3: 구현** — 표는 목업의 `.g`(첫 열 230px, 상자 760px 이하면 150px, 붙박이, 상자 높이 640px). `줄 × (구간 + 1) > 400`이면 `useGridWindow`·`drawn`·`withGaps`를 `MixTargetTable.tsx`와 같은 방식으로 쓴다(열 폭 140px, `tr[data-pos]`, 「전체」는 0번 열로 `drawn`의 `keep`에). 스크롤 상자는 `tabIndex={0}`. 이름 단추는 `title="그림에서 보기"`가 아니라 접근성 이름에 이름이 먼저 온다(WCAG 2.5.3).
+- [x] **Step 4: 통과 + 목업 대조** — 첫 화면이 나오면 목업 탭 1·2·3·4와 나란히 놓고 폭·간격·색·글자를 맞춘다.
+- [x] **Step 5: UI 게이트 + 커밋** — `feat(ui): 리포트에 요청별 목표와 실제 표를 보임 (request-mix D)`
 
 ---
 
@@ -303,7 +303,7 @@ export const plotColumns = (width: number, small: boolean): number; // 그림 �
 export function MixPicture(p: { mix; model; selected: number; onSelect: (row: number) => void; colorOf; sampleTag: string | null }): JSX.Element;
 ```
 
-- [ ] **Step 1: 실패 테스트**
+- [x] **Step 1: 실패 테스트**
   - `target_is_dashed_and_actual_is_solid`: 요청 수 칸에 점선 하나(`#0f172a`)와 실선 하나(그 요청의 색), `role="img"`에 이름이 든 라벨.
   - `no_error_panel_without_errors`: 오류 0인 요청은 칸이 둘이고 안내 「이 요청에는 오류가 없습니다.」, 있으면 셋이고 막대.
   - `a_lonely_second_is_still_drawn`: p95가 한 칸에만 → 그 칸 폭의 선분(길이 > 0). 되돌려 확인.
@@ -315,10 +315,10 @@ export function MixPicture(p: { mix; model; selected: number; onSelect: (row: nu
   - `changing_the_sample_keeps_the_chosen_request`: 같은 run의 다른 표본 리포트로 다시 그림 → 고른 요청이 그대로, `SampleTag`가 보인다.
   - `wide_bins_say_so`: 20분 run을 좁은 폭에 → `실행이 길어 {폭}씩 묶어 그렸습니다. …`, 1초 칸이면 없다.
   - `no_picture_without_a_start`: `started_at_ms` 없음, 또는 요청 줄 없음 → 그림 상자가 없다.
-- [ ] **Step 2: 실패 확인** — `cd ui && pnpm test MixPicture MixRequestChart`
-- [ ] **Step 3: 구현** — 상자 폭은 `ResizeObserver`로 재어 320–1080, 잴 수 없으면(jsdom) 1080. 칸 계산은 요청·폭마다 `useMemo`, 마우스 이동은 그 자리 선과 읽는 줄만 다시 그린다. 세로 눈금은 목업의 `nice`(1·2·2.5·5·10 × 10ⁿ), 큰 값은 그려진 것에서만 고른다. 세로 그래프가 위로 넘지 않는다. 시점 이름은 그림 데이터 위에 배경색 테두리로 그린다.
-- [ ] **Step 4: 통과 + 되돌려 확인 + 목업 대조**(탭 1·2·5, 1440px와 390px)
-- [ ] **Step 5: UI 게이트 + 커밋** — `feat(ui): 요청별 목표와 실제를 한 시간 그림에 겹쳐 보임 (request-mix D)`
+- [x] **Step 2: 실패 확인** — `cd ui && pnpm test MixPicture MixRequestChart`
+- [x] **Step 3: 구현** — 상자 폭은 `ResizeObserver`로 재어 320–1080, 잴 수 없으면(jsdom) 1080. 칸 계산은 요청·폭마다 `useMemo`, 마우스 이동은 그 자리 선과 읽는 줄만 다시 그린다. 세로 눈금은 목업의 `nice`(1·2·2.5·5·10 × 10ⁿ), 큰 값은 그려진 것에서만 고른다. 세로 그래프가 위로 넘지 않는다. 시점 이름은 그림 데이터 위에 배경색 테두리로 그린다.
+- [x] **Step 4: 통과 + 되돌려 확인 + 목업 대조**(탭 1·2·5, 1440px와 390px)
+- [x] **Step 5: UI 게이트 + 커밋** — `feat(ui): 요청별 목표와 실제를 한 시간 그림에 겹쳐 보임 (request-mix D)`
 
 ---
 
@@ -328,13 +328,13 @@ export function MixPicture(p: { mix; model; selected: number; onSelect: (row: nu
 
 **Interfaces — Consumes:** `MixRequestChart`(`small`, 높이 `[92, 56, 34]`, 폭 300–520). **Produces:** `export type MixView = "big" | "small"` — `MixReportSection`이 든다.
 
-- [ ] **Step 1: 실패 테스트**
+- [x] **Step 1: 실패 테스트**
   - `switches_between_views`: 「그림 보기」 묶음(`role="group"`)의 단추 둘, 처음 「하나씩 크게」가 `aria-pressed="true"`. 「모두 작게」 → 요청마다 그림 하나, 칩·슬라이더·체크 칸이 없고 안내 `세로 눈금은 요청마다 다릅니다. 이름을 누르면 크게 봅니다.` 다시 돌아오면 고른 요청과 시각이 그대로.
   - `name_opens_big`: 작은 그림의 이름을 누르면 큰 보기로 그 요청이 열리고 초점이 그 요청의 칩에 있다(초점이 `<body>`로 떨어지지 않는다). 칩이 없는 요청이면 선택 칸에.
   - `twelve_first`: 요청 14개 → 목표가 큰 12개가 줄 순서대로, 「나머지 2개도 그리기」를 누르면 14개.
   - `small_view_from_the_table`: 작은 보기에서 표의 이름을 누르면 큰 보기로 바뀐다.
-- [ ] **Step 2: 실패 확인 → Step 3: 구현**(2열, 상자 760px 이하면 1열) **→ Step 4: 통과 + 목업 대조**(탭 1·3)
-- [ ] **Step 5: UI 게이트 + 커밋** — `feat(ui): 요청별 그림을 모두 작게도 보임 (request-mix D)`
+- [x] **Step 2: 실패 확인 → Step 3: 구현**(2열, 상자 760px 이하면 1열) **→ Step 4: 통과 + 목업 대조**(탭 1·3)
+- [x] **Step 5: UI 게이트 + 커밋** — `feat(ui): 요청별 그림을 모두 작게도 보임 (request-mix D)`
 
 ---
 
@@ -356,7 +356,7 @@ sectionNumbers(a: { mix: boolean; stats: boolean; setup: boolean; speed: boolean
 
 블록(상세본, 단계별 결과의 안내 뒤·통계 앞): 표 `mix`(제목 + 문장, 이어진 쪽에서는 문장을 뺀다) → 표 `mixseg`(구간이 둘 이상일 때) → 표 `mixcharts`(부하가 시작된 run만, 머리 0, 한 줄 = 그림 둘) → 표 `mixwhy`(까닭이 있을 때, 끝에 설명 줄을 담은 낱개 블록 `mix:whynotes`). 요청 줄이 없으면 낱개 블록 `mix:only`(제목 + 문장)만. 요약본은 낱개 블록 `mix:summary`(문장만). **새 표 id는 `MeasureSheet`와 `PageBody` 두 곳 모두에** 잇는다(빠지면 단계별 표로 그려진다).
 
-- [ ] **Step 1: 실패 테스트**
+- [x] **Step 1: 실패 테스트**
   - `section_numbers_with_mix`: `mix`만 참 → `3. 요청별 목표와 실제`, 그림 절 4. 모두 참 → 통계 4·준비 5·속도 6. 기존 호출의 기대 번호는 그대로(`mix: false`).
   - `standard_blocks_order`: 픽스처 → 블록 id에 `mix`·`mixseg`·`mixcharts`·`mixwhy`·`mix:whynotes`가 이 순서로 `stats` 앞에. 차이가 5% 이하면 `mixwhy`와 설명이 없다. 구간이 하나면 `mixseg`가 없다. 부하가 시작되지 않은 run은 `mixcharts`가 없다. `request_mix`가 없으면 블록 목록이 전과 같다.
   - `summary_has_only_the_sentence`: `mix:summary` 하나.
@@ -365,10 +365,10 @@ sectionNumbers(a: { mix: boolean; stats: boolean; setup: boolean; speed: boolean
   - `print_lead_uses_print_latency`: 픽스처 → 문장이 `… 「구매하기」이고 p95는 0.21초입니다.`로 끝난다.
   - `segment_row_names_the_slowest`: `구매하기 · 0.21초`, p95가 없으면 「–」.
   - `chart_pairs`: 요청 7개 → 쌍 셋(여섯 개), 줄 순서. 3개 → `[[0, 1], [2, null]]`.
-- [ ] **Step 2: 실패 확인** — `cd ui && pnpm test mixPrint MixPrint buildPrintDoc`
-- [ ] **Step 3: 구현** — 열 폭은 목업 탭 6. 그림은 `MixRequestChart`(`small`, 폭 470, 높이 `[84, 50, 30]`)를 88mm 칸에. 이름 칸은 `keep-all` + `overflow-wrap: anywhere`, 숫자 칸 머리는 `keep-all`.
-- [ ] **Step 4: 통과 + `just verify-print-test`** → 모두 통과
-- [ ] **Step 5: UI 게이트 + 커밋** — `feat(ui): 인쇄 보고서에 요청별 목표와 실제를 실음 (request-mix D)`
+- [x] **Step 2: 실패 확인** — `cd ui && pnpm test mixPrint MixPrint buildPrintDoc`
+- [x] **Step 3: 구현** — 열 폭은 목업 탭 6. 그림은 `MixRequestChart`(`small`, 폭 470, 높이 `[84, 50, 30]`)를 88mm 칸에. 이름 칸은 `keep-all` + `overflow-wrap: anywhere`, 숫자 칸 머리는 `keep-all`.
+- [x] **Step 4: 통과 + `just verify-print-test`** → 모두 통과
+- [x] **Step 5: UI 게이트 + 커밋** — `feat(ui): 인쇄 보고서에 요청별 목표와 실제를 실음 (request-mix D)`
 
 ---
 
@@ -376,12 +376,12 @@ sectionNumbers(a: { mix: boolean; stats: boolean; setup: boolean; speed: boolean
 
 리포트를 읽는 길을 건드리므로 필수다(`/live-verify`, 워크트리 자신의 바이너리). 재는 동안 다른 부하 시험을 함께 돌리지 않는다.
 
-- [ ] **run 다섯 개를 API로 만든다**: 급증(흐름 둘, 반복 2, 빠르게 몰리면 느려지고 503을 주는 응답기) · 만들 수 없는 숫자 + 낮은 상한(버린 수 > 0) · 요청 12개 × 시점 12개 × 반복 3 · 시점 하나 · 가장 몰리는 구간 전에 중단. 흐름만 나눈 run과 보통 run도 하나씩.
-- [ ] **US5**: 급증 run의 리포트에서 문장·그림·표만 보고 급증한 구간의 목표·실제·응답 시간·오류를 말할 수 있다. 그림의 칸 하나, 표의 칸 하나, 「모든 요청」의 합을 `GET /api/runs/{id}/report` 값에서 스크립트로 셈해 화면 글자와 맞춘다. 응답기가 센 요청 수와 「보냄」도 맞춘다.
-- [ ] **두 보기 전환·표본 바꾸기·run 옮겨 다니기**에서 콘솔 오류가 없다.
-- [ ] **극단값**: 이름 60자(빈칸 없음) 요청, 요청 200 × 시점 100(DB의 스냅샷을 고쳐 만든 큰 리포트), 24시간 × 요청 12개의 초별 줄(같은 방법). 첫 그리기와 구간 모두 펴기의 시간을 재어 1초를 넘으면 멈추고 보고한다. 1440px·390px에서 문서가 가로로 넘치지 않고 표 칸 글자가 겹치지 않는다(rect로 잰다).
-- [ ] **인쇄**: 상세본·요약본을 헤드리스 Chrome으로 PDF로 만들어 쪽 수 = 화면의 `.p-page` 수, 쪽마다 본문 한계 안, 요약본은 1쪽. 홀로 남은 p95 칸이 둘 이상인 run에서 PDF를 확대해 선분이 보인다. 고정 폭 칸은 `letter-spacing: 0.12em`을 넣고 다시 잰다. 인쇄 숫자 검사기를 급증 run과 보통 run에 돌린다: `node scripts/verify-print/run.mjs --controller http://127.0.0.1:<포트> --run <급증 run id> --run <보통 run id>`(먼저 `scripts/verify-print`에서 `pnpm install --frozen-lockfile`과 `pnpm exec playwright install chromium`. `just verify-print`는 띄워 둔 컨트롤러에 붙지 못한다).
-- [ ] **내려받기**: XLSX를 열어 시트 둘의 합이 화면과 같고, CSV가 둘째 시트와 같다. 보통 run의 XLSX 시트 이름 목록이 master와 같고, 비교 CSV·XLSX가 master와 같다.
-- [ ] 띄운 것을 모두 내린다. 결과는 build-log에, 확인 대기(「plan이 정한 것」)는 roadmap §B (0)에.
+- [x] **run 다섯 개를 API로 만든다**: 급증(흐름 둘, 반복 2, 빠르게 몰리면 느려지고 503을 주는 응답기) · 만들 수 없는 숫자 + 낮은 상한(버린 수 > 0) · 요청 12개 × 시점 12개 × 반복 3 · 시점 하나 · 가장 몰리는 구간 전에 중단. 흐름만 나눈 run과 보통 run도 하나씩.
+- [x] **US5**: 급증 run의 리포트에서 문장·그림·표만 보고 급증한 구간의 목표·실제·응답 시간·오류를 말할 수 있다. 그림의 칸 하나, 표의 칸 하나, 「모든 요청」의 합을 `GET /api/runs/{id}/report` 값에서 스크립트로 셈해 화면 글자와 맞춘다. 응답기가 센 요청 수와 「보냄」도 맞춘다.
+- [x] **두 보기 전환·표본 바꾸기·run 옮겨 다니기**에서 콘솔 오류가 없다.
+- [x] **극단값**: 이름 60자(빈칸 없음) 요청, 요청 200 × 시점 100(DB의 스냅샷을 고쳐 만든 큰 리포트), 24시간 × 요청 12개의 초별 줄(같은 방법). 첫 그리기와 구간 모두 펴기의 시간을 재어 1초를 넘으면 멈추고 보고한다. 1440px·390px에서 문서가 가로로 넘치지 않고 표 칸 글자가 겹치지 않는다(rect로 잰다).
+- [x] **인쇄**: 상세본·요약본을 헤드리스 Chrome으로 PDF로 만들어 쪽 수 = 화면의 `.p-page` 수, 쪽마다 본문 한계 안, 요약본은 1쪽. 홀로 남은 p95 칸이 둘 이상인 run에서 PDF를 확대해 선분이 보인다. 고정 폭 칸은 `letter-spacing: 0.12em`을 넣고 다시 잰다. 인쇄 숫자 검사기를 급증 run과 보통 run에 돌린다: `node scripts/verify-print/run.mjs --controller http://127.0.0.1:<포트> --run <급증 run id> --run <보통 run id>`(먼저 `scripts/verify-print`에서 `pnpm install --frozen-lockfile`과 `pnpm exec playwright install chromium`. `just verify-print`는 띄워 둔 컨트롤러에 붙지 못한다).
+- [x] **내려받기**: XLSX를 열어 시트 둘의 합이 화면과 같고, CSV가 둘째 시트와 같다. 보통 run의 XLSX 시트 이름 목록이 master와 같고, 비교 CSV·XLSX가 master와 같다.
+- [x] 띄운 것을 모두 내린다. 결과는 build-log에, 확인 대기(「plan이 정한 것」)는 roadmap §B (0)에.
 
 **최종 리뷰**: `handicap-reviewer`(초점: `BasisBlock` 새 값이 다른 경로에 번지지 않음, 다른 방식의 run의 화면·인쇄 0 변화, 초별 배열의 크기). 보안 표면은 `finish-slice` §0의 grep이 정한다 — 파일에 싣는 주소와 사용자 글자(수식 머리), 인쇄의 주소 가림을 `security-reviewer`에 넘긴다.

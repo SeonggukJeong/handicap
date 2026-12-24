@@ -149,3 +149,4 @@ flex 줄(`align-items: stretch` 기본)의 라벨 `span`은 옆 칸 값이 두 �
 
 - **잴 계산이 실제로 도는 상태인지 먼저 본다** — 극단값 표에 적은 값이 합 상한을 넘어 오류 상태였고, 그래서 미리보기가 나가지 않아 「최대 152 ms, 합격」으로 잘못 봤다. 응답 수(`waitForResponse`나 요청 기록)를 시간과 함께 적는다.
 - **글자 사이 간격을 여러 가지로** — 답이 온 뒤의 계산(0.33초)은 디바운스(400ms) + 응답 시간과 겹치는 550–700ms 간격에서만 글자 지연으로 보인다. 120·450·1,500ms에서는 멀쩡했다. `PerformanceObserver`의 `longtask`를 함께 본다.
+- **수백 MB 응답을 `page.route(...).fulfill({path})`로 넘기면 Playwright MCP 연결이 끊기고 그 세션에서 돌아오지 않는다** (request-mix D, 250 MB): 저장한 파일은 작은 node 서버로 흘려보내고(그 주소만 파일, 나머지는 컨트롤러로 넘김), 브라우저는 `scripts/verify-print/package.json`의 playwright를 스크립트로 띄운다. 새 절의 몫은 그 절의 자료를 뺀 같은 리포트와 `longtask` 합을 견줘 잰다.
