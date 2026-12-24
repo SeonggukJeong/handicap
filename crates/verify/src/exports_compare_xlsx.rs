@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use crate::compare::Item;
 use crate::exports::{
-    Budget, Bundle, CellCheck, Compared, ExpRow, REPORT_STEPS_TOO_MANY, clip_text, exp_cell,
-    no_rows_item, too_many_steps,
+    Budget, Bundle, CONNECTION_ROWS, CellCheck, Compared, ExpRow, REPORT_STEPS_TOO_MANY, clip_text,
+    exp_cell, no_rows_item, too_many_steps,
 };
 use crate::exports_compare::{
     Change, Dir, MAX_RUNS, REASON_NO_SUMMARY, REASON_STEP_ID_TOO_LONG, REASON_STEP_NO_ID, RUN_COLS,
@@ -299,7 +299,8 @@ fn setup_lines(reports: &[Value], base: usize) -> Vec<XLine> {
     out
 }
 
-/// `Runs` 시트의 머리글(파일의 칸 순서). `basis`·`latency_basis`는 그 블록이 있는 리포트가 있을 때만.
+/// `Runs` 시트의 머리글(파일의 칸 순서). `basis`·`latency_basis`·연결 방식 두 칸은 그 블록이 있는
+/// 리포트가 있을 때만.
 fn runs_columns(reports: &[Value]) -> Vec<&'static str> {
     let any = |key: &str| {
         reports
@@ -321,7 +322,15 @@ fn runs_columns(reports: &[Value]) -> Vec<&'static str> {
     if any("latency_basis") {
         cols.push("latency_basis");
     }
+    if any("connections") {
+        cols.extend(CONNECTION_ROWS);
+    }
     cols
+}
+
+/// 리포트의 `key` 블록. 없거나 null이면 None.
+fn field_of<'a>(report: &'a Value, key: &str) -> Option<&'a Value> {
+    report.get(key).filter(|v| !v.is_null())
 }
 
 /// `Runs` 시트에서 run 하나의 칸 하나가 기다리는 글자(`cell_text` 꼴). None = 리포트에서 읽지 못함.
@@ -344,6 +353,16 @@ fn run_want(report: &Value, id: &str, column: &str) -> Option<String> {
         "basis" => basis_text(report).map(|s| quoted(&s)),
         "latency_sample" => sample_default_text(report),
         "latency_basis" => latency_text(report).map(|s| quoted(&s)),
+        "connection_mode" => match field_of(report, "connections") {
+            None => Some(cell_text(None)),
+            Some(c) => str_text(c.get("mode")),
+        },
+        "connections_opened_whole_run" => {
+            match field_of(report, "connections").map(|c| c.get("opened")) {
+                None | Some(Some(Value::Null)) => Some(cell_text(None)),
+                Some(n) => uint_text(n),
+            }
+        }
         _ => None,
     }
 }

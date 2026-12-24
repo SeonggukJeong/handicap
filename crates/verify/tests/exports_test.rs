@@ -481,6 +481,31 @@ fn connection_block_extra_line_or_field() {
 }
 
 #[test]
+fn connection_block_second_line_with_another_name() {
+    let tail = CONNECTION.replace("connections_opened_whole_run,312", "opened,312");
+    let items = run(&format!("{CSV}{tail}"), &with_connections());
+    let i = bundle(&items, BUNDLE_CONNECTION);
+    // 없는 줄 하나 + 모르는 줄 하나.
+    assert_eq!((i.cells, i.measured), (Some(2), 2.0), "{:?}", i.details);
+    assert_eq!(
+        i.details,
+        [
+            "connections_opened_whole_run: 파일에 없는 줄",
+            "connection_mode: 모르는 줄 opened"
+        ]
+    );
+}
+
+#[test]
+fn connection_block_unknown_line_between() {
+    let tail = CONNECTION.replace("connection_mode,reuse\n", "connection_mode,reuse\nfoo,1\n");
+    let items = run(&format!("{CSV}{tail}"), &with_connections());
+    let i = bundle(&items, BUNDLE_CONNECTION);
+    assert_eq!((i.cells, i.measured), (Some(2), 1.0), "{:?}", i.details);
+    assert_eq!(i.details, ["connection_mode: 모르는 줄 foo"]);
+}
+
+#[test]
 fn connection_block_unreadable_report_value_is_mismatch() {
     let mut r = with_connections();
     r["connections"] = serde_json::json!({ "mode": "reuse" });

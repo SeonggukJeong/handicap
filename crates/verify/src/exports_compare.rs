@@ -9,9 +9,9 @@ use serde_json::Value;
 
 use crate::compare::{Item, Unit, Verdict};
 use crate::exports::{
-    Budget, Bundle, CellCheck, Compared, ExpRow, REPORT_STEPS_TOO_MANY, REST_ROW, STAT_COLUMNS,
-    absorb, analyze_header, capped_flag, clip_text, exp_cell, export_item, header_index, lookup,
-    no_rows_item, read_csv_rows, too_many_steps, xlsx_reason,
+    Budget, Bundle, CONNECTION_ROWS, CellCheck, Compared, ExpRow, REPORT_STEPS_TOO_MANY, REST_ROW,
+    STAT_COLUMNS, absorb, analyze_header, capped_flag, clip_text, connection_want, exp_cell,
+    export_item, header_index, lookup, no_rows_item, read_csv_rows, too_many_steps, xlsx_reason,
 };
 use crate::exports_compare_xlsx::{compare_compare_xlsx, xlsx_label};
 use crate::exports_insights::{COMPARE_INSIGHTS_TAG, compare_compare_insights_csv};
@@ -504,6 +504,12 @@ pub(crate) fn latency_text(report: &Value) -> Option<String> {
     }
 }
 
+/// 비교 파일의 (방식, 새 연결 수) 글자. `connections`가 없는 run은 둘 다 빈 글자,
+/// 안쪽 None = 리포트에서 읽지 못함.
+pub(crate) fn connection_cells(report: &Value) -> [Option<String>; 2] {
+    connection_want(report).unwrap_or_else(|| [Some(String::new()), Some(String::new())])
+}
+
 /// `steps`에 글자 `step_id`가 없는 줄이 있음.
 pub(crate) fn has_unnamed_step(steps: Option<&Value>) -> bool {
     steps.and_then(Value::as_array).is_some_and(|steps| {
@@ -947,6 +953,7 @@ pub fn compare_compare_csv(
     let latency_any = reports
         .iter()
         .any(|r| r.get("latency_basis").is_some_and(Value::is_object));
+    let connection_any = reports.iter().any(|r| connection_want(r).is_some());
 
     let mut lines: Vec<Line> = Vec::new();
     if !summary_dead {
@@ -963,6 +970,13 @@ pub fn compare_compare_csv(
     if latency_any {
         let texts = reports.iter().map(latency_text).collect();
         lines.push(text_line(KEY_LATENCY_BASIS, texts));
+    }
+    if connection_any {
+        let cells: Vec<_> = reports.iter().map(connection_cells).collect();
+        for (i, key) in CONNECTION_ROWS.into_iter().enumerate() {
+            let texts = cells.iter().map(|c| c[i].clone()).collect();
+            lines.push(text_line(key, texts));
+        }
     }
 
     let pair = |name_v: &'static str, name_c: &'static str, live: bool| {
@@ -982,7 +996,7 @@ pub fn compare_compare_csv(
         None => pair(BUNDLE_STEP_VALUES, BUNDLE_STEP_CHANGES, steps_live),
     };
     let (uv, uc) = pair(BUNDLE_SETUP_VALUES, BUNDLE_SETUP_CHANGES, setup_any);
-    let bs = if basis_any || latency_any {
+    let bs = if basis_any || latency_any || connection_any {
         Slot::Live(make(BUNDLE_BASIS))
     } else {
         Slot::Absent

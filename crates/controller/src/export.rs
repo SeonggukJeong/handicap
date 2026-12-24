@@ -421,6 +421,8 @@ pub fn report_to_insights_csv(report: &ReportJson) -> Vec<u8> {
 /// 헤더는 항상 기록(R11). baseline 무관(인사이트엔 run간 delta 의미가 없음).
 /// run 중 하나라도 응답 시간 기준 블록이 있으면 표 뒤에 빈 줄, `run_id,latency_basis` 머리글,
 /// run마다(고른 순서) 한 행이 더 붙는다(블록 없는 run은 `header`). 모두 없으면 붙지 않는다.
+/// 맨 끝에는 run 중 하나라도 `connections`가 있을 때 빈 줄, 연결 방식 머리글, run마다 한 행이
+/// 붙는다(`connections` 없는 run은 두 칸 빈칸).
 pub fn comparison_to_insights_csv(reports: &[ReportJson]) -> Vec<u8> {
     let mut w = csv::Writer::from_writer(Vec::new());
     let mut header = vec!["run_id"];
@@ -434,17 +436,35 @@ pub fn comparison_to_insights_csv(reports: &[ReportJson]) -> Vec<u8> {
         }
     }
     let mut out = w.into_inner().expect("flush");
-    if !reports.iter().any(|r| r.latency_basis.is_some()) {
-        return out;
+    if reports.iter().any(|r| r.latency_basis.is_some()) {
+        out.push(b'\n');
+        let mut w = csv::Writer::from_writer(out);
+        w.write_record(["run_id", "latency_basis"]).expect("hdr");
+        for r in reports {
+            w.write_record([r.run.id.as_str(), comparison_latency_basis_label(r)])
+                .expect("row");
+        }
+        out = w.into_inner().expect("flush");
     }
-    out.push(b'\n');
-    let mut w = csv::Writer::from_writer(out);
-    w.write_record(["run_id", "latency_basis"]).expect("hdr");
-    for r in reports {
-        w.write_record([r.run.id.as_str(), comparison_latency_basis_label(r)])
-            .expect("row");
+    if reports.iter().any(|r| r.connections.is_some()) {
+        out.push(b'\n');
+        let mut w = csv::Writer::from_writer(out);
+        w.write_record(["run_id", "connection_mode", "connections_opened_whole_run"])
+            .expect("hdr");
+        for r in reports {
+            let [mode, opened] = comparison_connection_cells(r);
+            w.write_record([&r.run.id, &mode, &opened]).expect("row");
+        }
+        out = w.into_inner().expect("flush");
     }
-    w.into_inner().expect("flush")
+    out
+}
+
+/// 비교 CSV의 (방식, 새 연결 수) 칸. `connections`가 없는 run은 둘 다 빈칸.
+fn comparison_connection_cells(r: &ReportJson) -> [String; 2] {
+    r.connections.as_ref().map_or_else(Default::default, |c| {
+        [csv_text(&c.mode).into_owned(), opened_text(c)]
+    })
 }
 
 /// 비교·내보내기에 찍는 집계 기준 글자. `basis` 블록이 없는 run은 전체 구간이다.
@@ -729,6 +749,18 @@ pub fn comparison_to_csv(reports: &[ReportJson], baseline_idx: usize) -> Vec<u8>
         );
         rec.extend((1..reports.len()).map(|_| String::new()));
         w.write_record(&rec).expect("latency_basis row");
+    }
+    if reports.iter().any(|r| r.connections.is_some()) {
+        let cells: Vec<[String; 2]> = reports.iter().map(comparison_connection_cells).collect();
+        for (i, name) in ["connection_mode", "connections_opened_whole_run"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut rec = vec![name.to_string()];
+            rec.extend(cells.iter().map(|c| c[i].clone()));
+            rec.extend((1..reports.len()).map(|_| String::new()));
+            w.write_record(&rec).expect("connection row");
+        }
     }
     w.into_inner().expect("flush")
 }
@@ -1342,10 +1374,23 @@ pub fn comparison_to_xlsx(reports: &[ReportJson], baseline_idx: usize) -> Vec<u8
     if mark_latency_basis {
         put_text(ws, 0, sample_col + 1, "latency_basis");
     }
+    let mark_connections = reports.iter().any(|r| r.connections.is_some());
+    let connection_col = sample_col + 1 + u16::from(mark_latency_basis);
+    if mark_connections {
+        put_text(ws, 0, connection_col, "connection_mode");
+        put_text(ws, 0, connection_col + 1, "connections_opened_whole_run");
+    }
     for (i, r) in reports.iter().enumerate() {
         let row = (i + 1) as u32;
         if mark_latency_basis {
             put_text(ws, row, sample_col + 1, comparison_latency_basis_label(r));
+        }
+        if let Some(c) = &r.connections {
+            put_text(ws, row, connection_col, &c.mode);
+            if let Some(n) = c.opened {
+                ws.write_number(row, connection_col + 1, n as f64)
+                    .expect("w");
+            }
         }
         if mark_basis {
             put_text(ws, row, 6, basis_label(r));
@@ -6915,6 +6960,107 @@ steps:
         for (c, h) in [(6, "basis"), (7, "latency_sample"), (8, "latency_basis")] {
             assert_eq!(runs.get_value((0, c)), Some(&Data::String(h.into())));
         }
+    }
+
+    /// A = 방식 없는 옛 run, B = 이어 쓰기 312개, C = 반복마다 새 연결(수 모름).
+    fn connection_trio() -> Vec<ReportJson> {
+        let mut trio: Vec<ReportJson> = lb_trio()
+            .into_iter()
+            .zip([
+                None,
+                Some(("reuse", Some(312))),
+                Some(("per_iteration", None)),
+            ])
+            .map(|(r, c)| match c {
+                Some((mode, opened)) => with_connections(r, mode, opened),
+                None => r,
+            })
+            .collect();
+        // `lb_trio`의 A만 기준 블록이 없다.
+        trio[0].latency_basis = trio[2].latency_basis.clone();
+        trio
+    }
+
+    /// `Runs` 시트에서 머리글 `name`의 열.
+    fn runs_col(runs: &calamine::Range<calamine::Data>, name: &str) -> Option<u32> {
+        (0..20u32).find(|&c| runs.get_value((0, c)) == Some(&calamine::Data::String(name.into())))
+    }
+
+    fn assert_connection_exports(reports: &[ReportJson], after: &str) {
+        use calamine::{Data, Reader};
+        let csv = String::from_utf8(comparison_to_csv(reports, 0)).unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(
+            lines[lines.len() - 2..],
+            [
+                "connection_mode,,reuse,per_iteration,,",
+                "connections_opened_whole_run,,312,,,",
+            ]
+        );
+        let ins = String::from_utf8(comparison_to_insights_csv(reports)).unwrap();
+        assert!(
+            ins.ends_with(
+                "\n\nrun_id,connection_mode,connections_opened_whole_run\nA,,\nB,reuse,312\nC,per_iteration,\n"
+            ),
+            "{ins}"
+        );
+        let mut wb = read_xlsx(comparison_to_xlsx(reports, 0));
+        let runs = wb.worksheet_range("Runs").unwrap();
+        let c = runs_col(&runs, after).expect(after);
+        let text = |s: &str| Some(Data::String(s.into()));
+        assert_eq!(runs.get_value((0, c + 1)).cloned(), text("connection_mode"));
+        assert_eq!(
+            runs.get_value((0, c + 2)).cloned(),
+            text("connections_opened_whole_run")
+        );
+        assert!(is_blank(runs.get_value((1, c + 1))));
+        assert!(is_blank(runs.get_value((1, c + 2))));
+        assert_eq!(runs.get_value((2, c + 1)).cloned(), text("reuse"));
+        assert_eq!(runs.get_value((2, c + 2)), Some(&Data::Float(312.0)));
+        assert_eq!(runs.get_value((3, c + 1)).cloned(), text("per_iteration"));
+        assert!(is_blank(runs.get_value((3, c + 2))));
+    }
+
+    #[test]
+    fn connection_comparison_exports() {
+        assert_connection_exports(&connection_trio(), "latency_basis");
+    }
+
+    #[test]
+    fn connection_comparison_follows_steady_basis_column() {
+        let mut reports = connection_trio();
+        reports[0].basis = Some(basis_block(
+            crate::steady::Basis::Steady,
+            crate::steady::BasisState::Measured,
+            None,
+        ));
+        assert_connection_exports(&reports, "latency_basis");
+    }
+
+    #[test]
+    fn connection_comparison_without_latency_basis() {
+        let mut reports = connection_trio();
+        for r in &mut reports {
+            r.latency_basis = None;
+        }
+        assert_connection_exports(&reports, "latency_sample");
+    }
+
+    #[test]
+    fn connection_comparison_old_runs_have_nothing_new() {
+        use calamine::Reader;
+        let reports = lb_trio();
+        for bytes in [
+            comparison_to_csv(&reports, 0),
+            comparison_to_insights_csv(&reports),
+        ] {
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(!text.contains("connection"), "{text}");
+        }
+        let mut wb = read_xlsx(comparison_to_xlsx(&reports, 0));
+        let runs = wb.worksheet_range("Runs").unwrap();
+        assert_eq!(runs_col(&runs, "connection_mode"), None);
+        assert_eq!(runs_col(&runs, "connections_opened_whole_run"), None);
     }
 
     // ---- 스텝별 실패 종류 묶음(CSV)·시트(XLSX) — A2 ----

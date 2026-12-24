@@ -212,7 +212,7 @@ pub(crate) const STAR: &str = "*";
 const SUMMARY_ROW: &str = "요약";
 const LATENCY_ROW: &str = "latency_basis";
 const LATENCY_COLUMN: &str = "값";
-const CONNECTION_ROWS: [&str; 2] = ["connection_mode", "connections_opened_whole_run"];
+pub(crate) const CONNECTION_ROWS: [&str; 2] = ["connection_mode", "connections_opened_whole_run"];
 pub(crate) const REST_ROW: &str = "보이지 않은 나머지";
 
 /// 한 호출이 남기는 맞댄 칸(`CellCheck`)의 상한. 넘는 칸은 `Compared::dropped`에 수만 센다.
@@ -970,18 +970,22 @@ pub(crate) fn is_connection_block(blk: &[Vec<String>]) -> bool {
     blk.first().and_then(|r| r.first()).map(String::as_str) == Some(CONNECTION_ROWS[0])
 }
 
-/// 연결 방식 블록의 두 줄을 맞댄다. 그보다 많은 줄과 칸은 남는 것이다.
+/// 연결 방식 블록의 두 줄을 이름으로 찾아 맞댄다. 쓰지 않은 줄과 셋째 칸부터는 남는 것이다.
 pub(crate) fn compare_connection(
     b: &mut Bundle<'_>,
     blk: Option<&[Vec<String>]>,
     want: &[Option<String>; 2],
 ) {
     let rows = blk.unwrap_or(&[]);
-    for (i, (name, want)) in CONNECTION_ROWS.into_iter().zip(want).enumerate() {
-        let row = rows
-            .get(i)
-            .filter(|r| r.first().map(String::as_str) == Some(name));
-        let Some(row) = row else {
+    let mut used = vec![false; rows.len()];
+    for (name, want) in CONNECTION_ROWS.into_iter().zip(want) {
+        let at = rows
+            .iter()
+            .position(|r| r.first().map(String::as_str) == Some(name));
+        if let Some(seen) = at.and_then(|i| used.get_mut(i)) {
+            *seen = true;
+        }
+        let Some(row) = at.and_then(|i| rows.get(i)) else {
             let exp = ExpRow {
                 key: name.to_string(),
                 cells: vec![exp_cell(LATENCY_COLUMN, want.clone())],
@@ -1003,9 +1007,16 @@ pub(crate) fn compare_connection(
             b.extra(name, || format!("{name}: 남는 칸"));
         }
     }
-    for _ in rows.iter().skip(CONNECTION_ROWS.len()) {
+    for (row, _) in rows.iter().zip(&used).filter(|(_, used)| !**used) {
         let name = CONNECTION_ROWS[0];
-        b.extra(name, || format!("{name}: 남는 줄"));
+        let got = row.first().map_or("", String::as_str);
+        b.extra(name, || {
+            if CONNECTION_ROWS.contains(&got) {
+                format!("{name}: 남는 줄")
+            } else {
+                format!("{name}: 모르는 줄 {}", clip_text(got))
+            }
+        });
     }
 }
 

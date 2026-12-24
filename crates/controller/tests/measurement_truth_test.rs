@@ -199,6 +199,7 @@ async fn short_suite_matches_truth() {
                     "비교 XLSX(기준 run 3) · run 목록 시트",
                     "비교 진단 CSV · 진단 줄",
                     "비교 진단 CSV · 응답 시간 기준 줄",
+                    "비교 진단 CSV · 연결 방식 줄",
                     "기다린 갈래",
                 ],
                 "cmp_change"
@@ -895,6 +896,45 @@ fn real_comparison_to_insights_csv_matches_verify() {
     let items = compare_compare_insights_csv(&rows, &other, &run_ids, false).items;
     assert_eq!(items[1].verdict, Verdict::Mismatch);
     assert_eq!(items[1].measured, 1.0);
+
+    // 연결 방식 블록: 응답 시간 기준 블록이 없어도 따로 맞댄다.
+    for keep_basis in [true, false] {
+        // `ReportJson`은 복제할 수 없어 와이어 글자에서 다시 읽는다.
+        let mut reports: Vec<handicap_controller::report::ReportJson> = jsons
+            .iter()
+            .map(|j| serde_json::from_value(j.clone()).expect("ReportJson"))
+            .collect();
+        reports[1].connections = Some(handicap_controller::connection_mode::ConnectionsReport {
+            mode: "reuse".into(),
+            opened: Some(312),
+        });
+        reports[2].connections = Some(per_iteration(None));
+        if !keep_basis {
+            for r in &mut reports {
+                r.latency_basis = None;
+            }
+        }
+        let jsons: Vec<serde_json::Value> = reports.iter().map(wire).collect();
+        let bytes = handicap_controller::export::comparison_to_insights_csv(&reports);
+        let rows = parse_csv(&bytes).unwrap();
+        let items = compare_compare_insights_csv(&rows, &jsons, &run_ids, false).items;
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        let mut want = vec!["비교 진단 CSV · 진단 줄"];
+        if keep_basis {
+            want.push("비교 진단 CSV · 응답 시간 기준 줄");
+        }
+        want.push("비교 진단 CSV · 연결 방식 줄");
+        assert_eq!(labels, want);
+        all_match(&items);
+        // 머리글 1줄 + run 3줄, 칸 3개씩.
+        assert_eq!(items.last().unwrap().cells, Some(12));
+
+        let mut other = jsons.clone();
+        other[1]["connections"]["opened"] = serde_json::json!(313);
+        let items = compare_compare_insights_csv(&rows, &other, &run_ids, false).items;
+        assert_eq!(mismatched(&items), ["비교 진단 CSV · 연결 방식 줄"]);
+        assert_eq!(items.last().unwrap().measured, 1.0);
+    }
 }
 
 #[test]
@@ -1026,7 +1066,7 @@ fn real_comparison_to_csv_matches_verify() {
     use handicap_controller::report::ReportJson;
     use handicap_verify::exports::parse_csv;
     use handicap_verify::exports_compare::{
-        BUNDLE_SUMMARY_CHANGES, BUNDLE_SUMMARY_VALUES, compare_compare_csv, csv_label,
+        BUNDLE_BASIS, BUNDLE_SUMMARY_CHANGES, BUNDLE_SUMMARY_VALUES, compare_compare_csv, csv_label,
     };
     let base_json = serde_json::to_value(export_fixture()).unwrap();
     let ids = [
@@ -1079,6 +1119,43 @@ fn real_comparison_to_csv_matches_verify() {
             Verdict::Mismatch,
             "{label}"
         );
+    }
+
+    // 연결 방식 두 줄은 「기준 줄」 묶음이다. 기준 블록이 없어도 그 묶음이 생긴다.
+    for keep_basis in [true, false] {
+        let mut jsons = jsons.clone();
+        add_connections(&mut jsons, keep_basis);
+        let reports: Vec<ReportJson> = jsons
+            .iter()
+            .map(|j| serde_json::from_value(j.clone()).expect("ReportJson"))
+            .collect();
+        for base in 0..3 {
+            let bytes = handicap_controller::export::comparison_to_csv(&reports, base);
+            let rows = parse_csv(&bytes).unwrap();
+            let (out, _) = compare_compare_csv(&rows, &jsons, &run_ids, base, false);
+            for i in &out.items {
+                assert_eq!(
+                    i.verdict,
+                    Verdict::Match,
+                    "기준 {base} {keep_basis}: {} {:?}",
+                    i.label,
+                    i.details
+                );
+            }
+            item(&out.items, &csv_label(base, BUNDLE_BASIS));
+        }
+        let bytes = handicap_controller::export::comparison_to_csv(&reports, 0);
+        let rows = parse_csv(&bytes).unwrap();
+        let mut other = jsons.clone();
+        other[1]["connections"]["opened"] = serde_json::json!(313);
+        let (out, _) = compare_compare_csv(&rows, &other, &run_ids, 0, false);
+        let bad: Vec<&str> = out
+            .items
+            .iter()
+            .filter(|i| i.verdict != Verdict::Match)
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(bad, [csv_label(0, BUNDLE_BASIS)]);
     }
 }
 
@@ -1234,6 +1311,47 @@ fn real_comparison_to_xlsx_matches_verify() {
     other[0]["run"]["label"] = serde_json::json!("x");
     let (out, _) = compare_compare_xlsx(&book, &other, &run_ids, 0, false);
     assert_eq!(mismatched(&out), [xlsx_label(0, BUNDLE_X_RUNS)]);
+
+    // 연결 방식: ⓐ 없음 ⓑ 이어 쓰기 312 ⓒ 새 연결(수 모름). 기준 블록이 없어도 따로 맞댄다.
+    for keep_basis in [true, false] {
+        let mut jsons = jsons.clone();
+        add_connections(&mut jsons, keep_basis);
+        let reports: Vec<ReportJson> = jsons
+            .iter()
+            .map(|j| serde_json::from_value(j.clone()).expect("ReportJson"))
+            .collect();
+        let wired: Vec<serde_json::Value> = reports.iter().map(wire).collect();
+        for base in 0..3 {
+            let bytes = handicap_controller::export::comparison_to_xlsx(&reports, base);
+            let book = read_xlsx_sheets(&bytes, &COMPARE_READ_SHEETS).unwrap();
+            let (out, _) = compare_compare_xlsx(&book, &wired, &run_ids, base, false);
+            assert!(
+                mismatched(&out).is_empty(),
+                "기준 {base} {keep_basis}: {:?}",
+                out.items.iter().map(|i| &i.details).collect::<Vec<_>>()
+            );
+        }
+        let bytes = handicap_controller::export::comparison_to_xlsx(&reports, 0);
+        let book = read_xlsx_sheets(&bytes, &COMPARE_READ_SHEETS).unwrap();
+        let mut other = wired.clone();
+        other[1]["connections"]["opened"] = serde_json::json!(313);
+        let (out, _) = compare_compare_xlsx(&book, &other, &run_ids, 0, false);
+        assert_eq!(mismatched(&out), [xlsx_label(0, BUNDLE_X_RUNS)]);
+    }
+}
+
+/// 비교 시험의 연결 방식: 첫 run은 `connections` 없음, 둘째는 이어 쓰기 312, 셋째는 새 연결(수 모름).
+/// `keep_basis`가 거짓이면 세 run 모두 `latency_basis`·`basis`를 뺀다.
+fn add_connections(jsons: &mut [serde_json::Value], keep_basis: bool) {
+    jsons[1]["connections"] = serde_json::json!({ "mode": "reuse", "opened": 312 });
+    jsons[2]["connections"] = serde_json::json!({ "mode": "per_iteration", "opened": null });
+    if !keep_basis {
+        for j in jsons {
+            let o = j.as_object_mut().unwrap();
+            o.remove("latency_basis");
+            o.remove("basis");
+        }
+    }
 }
 
 /// (run 전체 기준, 유지 구간 기준)

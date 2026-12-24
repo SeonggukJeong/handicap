@@ -5,11 +5,12 @@ use serde_json::Value;
 
 use crate::compare::{Item, SecondFrame};
 use crate::exports::{
-    BUNDLE_CONNECTION, BUNDLE_LATENCY_BASIS, Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow,
-    MAX_REPORT_STEPS, analyze_header, clip_text, compare_connection, compare_latency,
-    connection_want, exp_cell, file_label, is_connection_block, lookup, no_rows_item,
+    BUNDLE_CONNECTION, BUNDLE_LATENCY_BASIS, Budget, Bundle, CONNECTION_ROWS, CellCheck, Compared,
+    ExpCell, ExpRow, MAX_REPORT_STEPS, analyze_header, clip_text, compare_connection,
+    compare_latency, connection_want, exp_cell, file_label, is_connection_block, lookup,
+    no_rows_item,
 };
-use crate::exports_compare::{latency_text, masked, run_shape_item};
+use crate::exports_compare::{connection_cells, latency_text, masked, run_shape_item};
 use crate::exports_compare_xlsx::{x_file_tag, xlsx_label};
 use crate::exports_xlsx::{
     BLANK, add_stray, cell_text, float_text, guard_ranges, guard_ranges_of, headless_cells,
@@ -245,6 +246,12 @@ fn shown_row(row: &ExpRow, ids: &[String]) -> ExpRow {
             .collect(),
         dup: false,
     }
+}
+
+/// 비교 진단 CSV의 연결 방식 블록 머리글.
+fn connection_columns() -> [&'static str; 3] {
+    let [mode, opened] = CONNECTION_ROWS;
+    [RUN_ID, mode, opened]
 }
 
 /// 파일에 통째로 없는 기대 줄 하나.
@@ -604,34 +611,37 @@ pub fn compare_insights_csv(
     }
 }
 
-/// 응답 시간 기준 블록: 머리글 두 칸과 run마다 `run_id`·`latency_basis` 한 줄을 맞댄다.
-fn compare_latency_runs(
+/// run마다 한 줄인 뒤 블록: 머리글 칸과 run마다의 줄을 `run_id`로 짝지어 맞댄다.
+/// `columns`의 첫 칸은 `run_id`이고, `values`는 run마다 나머지 칸의 기대 글자다.
+fn compare_run_block(
     b: &mut Bundle<'_>,
     ids: &[String],
-    reports: &[Value],
+    columns: &[&'static str],
+    values: Vec<Vec<Option<String>>>,
     block: Option<&[Vec<String>]>,
 ) {
     let run_exps: Vec<ExpRow> = ids
         .iter()
-        .zip(reports)
+        .zip(values)
         .enumerate()
-        .map(|(k, (id, report))| ExpRow {
+        .map(|(k, (id, values))| ExpRow {
             key: format!("run {}", k + 1),
-            cells: vec![
-                exp_cell(RUN_ID, Some(id.clone())),
-                exp_cell(LATENCY_BASIS, latency_text(report)),
-            ],
+            cells: std::iter::once(Some(id.clone()))
+                .chain(values)
+                .zip(columns)
+                .map(|(want, &column)| exp_cell(column, want))
+                .collect(),
             dup: false,
         })
         .collect();
     let Some(block) = block else {
-        missing_row(b, ids, &header_exp(&LATENCY_COLUMNS));
+        missing_row(b, ids, &header_exp(columns));
         for exp in &run_exps {
             missing_row(b, ids, exp);
         }
         return;
     };
-    header_cells(b, &LATENCY_COLUMNS, |_| true);
+    header_cells(b, columns, |_| true);
     let mut found = vec![false; ids.len()];
     for row in block.iter().skip(1) {
         let slot = row
@@ -647,14 +657,10 @@ fn compare_latency_runs(
             continue;
         }
         put_cells(b, ids, exp, |c| {
-            let at = match c {
-                RUN_ID => 0,
-                LATENCY_BASIS => 1,
-                _ => return None,
-            };
+            let at = columns.iter().position(|&name| name == c)?;
             row.get(at).map(String::as_str)
         });
-        if row.len() > LATENCY_COLUMNS.len() {
+        if row.len() > columns.len() {
             b.extra(&exp.key, || format!("{}: 남는 칸", exp.key));
         }
     }
@@ -689,6 +695,12 @@ pub fn compare_compare_insights_csv(
             .is_some_and(|r| r.iter().map(String::as_str).eq(LATENCY_COLUMNS))
     };
     let (latency_block, rest) = split_tail(&later, wanted, is_latency);
+    let connection_wanted = reports.iter().any(|r| connection_want(r).is_some());
+    let is_connections = |blk: &[Vec<String>]| {
+        blk.first()
+            .is_some_and(|r| r.iter().map(String::as_str).eq(connection_columns()))
+    };
+    let (connection_block, rest) = split_tail(&rest, connection_wanted, is_connections);
     let tail_rows = block_rows(&rest);
 
     let budget = Budget::new();
@@ -727,7 +739,25 @@ pub fn compare_compare_insights_csv(
     }
     if wanted {
         let mut b = make(BUNDLE_LATENCY_BASIS);
-        compare_latency_runs(&mut b, run_ids, reports, latency_block);
+        let values = reports.iter().map(|r| vec![latency_text(r)]).collect();
+        compare_run_block(&mut b, run_ids, &LATENCY_COLUMNS, values, latency_block);
+        let (item, c) = b.finish();
+        items.push(item);
+        checks.extend(c);
+    }
+    if connection_wanted {
+        let mut b = make(BUNDLE_CONNECTION);
+        let values = reports
+            .iter()
+            .map(|r| connection_cells(r).to_vec())
+            .collect();
+        compare_run_block(
+            &mut b,
+            run_ids,
+            &connection_columns(),
+            values,
+            connection_block,
+        );
         let (item, c) = b.finish();
         items.push(item);
         checks.extend(c);
