@@ -1159,6 +1159,7 @@ cargo build -p handicap-controller -p handicap-worker -p handicap-verify
 | 실패 종류 묶음 | 리포트에 `failure_kinds` 키를 가진 스텝이 하나라도 있을 때만(없는 옛 run은 묶음이 없어야 한다) | (`step_id`, `failure_kind`) — 머리 첫 두 칸이 `step_id`·`failure_kind`인 블록 | 스텝별 `failure_kinds`의 건수, 키가 없고 `error_count` > 0인 스텝은 `not_recorded` 줄(건수 칸 비움). 머리글 3칸도 맞댄 칸으로 센다 |
 | 준비 스텝 블록 | 리포트에 `setup`이 있을 때만 | `setup_step_id` | `setup.ok`·`failed`·`interrupted`, `setup.steps[]` |
 | 응답 시간 기준 줄 | 리포트에 `latency_basis`가 있을 때만 | — | `latency_basis.selected` |
+| 연결 방식 줄 | 리포트에 `connections`가 있을 때만 | `connection_mode` · `connections_opened_whole_run` | `connections.mode`·`connections.opened`(null이면 빈칸) |
 | XLSX · 시트 구성 | 늘 | 시트 이름 | 있어야 하는 시트(`Summary`·`Steps`·`Windows`·`Status`는 늘, `FailureKinds`는 `failure_kinds` 키를 가진 스텝이 있을 때, `Setup`은 `setup`이 있을 때, `Branches`는 `if_breakdown`이 비지 않을 때, `Insights`는 `insights`가 비지 않을 때, `Stairs`는 `stair`가 있을 때, `Other basis`는 `basis.window`가 있을 때) · 아는 이름 열 밖의 시트 · 같은 이름이 둘 |
 | XLSX · 요약 시트 | 늘 | 이름(첫 칸) | 요약 숫자 13줄, `validity_level`·`validity_reason_kinds`, 기준 이름·상태·구간 줄, `latency_sample`·`latency_basis` |
 | XLSX · 스텝 시트 | 늘 | `step_id`(전체 줄은 `*`) | CSV 스텝 표와 같다 |
@@ -1214,6 +1215,7 @@ CSV 칸의 약속은 다음과 같다.
 | 통계 칸이 빈 때 | 그 줄에 `stats`가 없거나, 리포트의 `sample.default`가 `passed`이고 건수 = 오류 수이면 아홉 칸이 모두 비어야 하고, 아니면 모두 차 있어야 한다. `sample`이 없는 리포트(옛 컨트롤러)는 기본 표본을 `all`로 본다 |
 | 준비 스텝의 정수 ms 칸 | `p50_ms`·`p95_ms`·`max_ms`는 `min(리포트 값, 60000)`, `capped`는 세 값 가운데 하나라도 60,000 이상이면 참 |
 | 응답 시간 기준 줄 | `latency_basis,<리포트의 selected>` |
+| 연결 방식 줄 | 두 줄 `connection_mode,<리포트의 mode>` · `connections_opened_whole_run,<리포트의 opened>`(null이면 빈칸). 줄이 더 있거나 한 줄에 칸이 더 있으면 어긋난 칸 1씩. 응답 시간 기준 줄과 서로 기대지 않는다. CSV에만 해당한다 |
 | `over60`의 줄 둘 | 「CSV · 전체 줄의 최대」(기대값 `60000.000`) · 「CSV · 전체 줄의 잘림 표시」(기대값 참). 기대값은 리포트가 아니라 약속 값이다. 최대는 글자로 판정하므로 `60000.0`처럼 값이 같아도 글자가 다르면 불일치이고, 그때 덧말에 「파일 <글자>, 기대 60000.000」을 적는다 |
 
 ### 줄·칸이 어긋나는 여섯 가지와 세는 법
@@ -1415,6 +1417,7 @@ run별 값의 글자: 시간은 µs를 ms 소수 3자리로(`150.000`), `rps`·`
 |---|---|---|---|
 | 진단 CSV | `진단 CSV · 진단 줄` | 늘 | 21 × (1 + 진단 수) |
 | 진단 CSV | `진단 CSV · 응답 시간 기준 줄` | 리포트의 `latency_basis`가 `null`이 아닐 때 | 1 |
+| 진단 CSV | `진단 CSV · 연결 방식 줄` | 리포트의 `connections`가 `null`이 아닐 때 | 2 |
 | XLSX | `XLSX · 진단 시트` | 리포트의 `insights`가 비지 않았을 때 | 21 × (1 + 진단 수) |
 | 비교 진단 CSV | `비교 진단 CSV · 진단 줄` | 늘 | 22 × (1 + 모든 run의 진단 수 합) |
 | 비교 진단 CSV | `비교 진단 CSV · 응답 시간 기준 줄` | run 가운데 하나라도 `latency_basis`가 객체일 때 | 2 + 2 × run 수 |
@@ -1432,7 +1435,7 @@ run별 값의 글자: 시간은 µs를 ms 소수 3자리로(`150.000`), `rps`·`
 
 **리포트를 먼저 본다.** 리포트에 `insights`가 없거나 배열이 아니면 그 파일의 `진단 줄`·`진단 시트`는 줄·맞댄 칸 없이 불일치 한 줄이다(사유 「리포트에 진단 목록이 없음」) — 머리글이 같다는 것만으로 「일치」가 되지 않는다. 10,000개를 넘으면 같은 꼴로 「리포트의 진단이 너무 많음」이다. 비교는 run 가운데 하나라도 그러면 그 묶음 전체가 그렇다. `Insights` 시트가 있어야 하는데 없으면 「시트 구성」 줄이 1칸, `진단 시트` 줄이 기다린 칸 전부를 센다. 없어야 하는데(진단 없음) 있으면 「시트 구성」 줄만 세고 내용은 보지 않는다.
 
-**끝 블록.** 진단 CSV는 빈 줄로 블록을 나눈다. 첫 블록이 머리글과 본문이다. run 하나는 뒤 블록 가운데 줄이 하나이고 첫 칸이 `latency_basis`인 첫 블록을 `report.csv`와 같은 함수로 맞대고, 비교는 첫 줄이 `run_id`·`latency_basis` 두 칸인 첫 블록에서 run마다 `run_id` 칸과 값 칸을 맞댄다(블록이 없는 run의 값은 `header`). 그 밖의 뒤 블록의 줄은 `진단 줄` 묶음의 남는 줄이다 — 본문 가운데 빈 줄이 끼면 그 뒤 진단 줄이 남는 줄이 되고 리포트의 뒤 진단은 없는 줄이 된다.
+**끝 블록.** 진단 CSV는 빈 줄로 블록을 나눈다. 첫 블록이 머리글과 본문이다. run 하나는 뒤 블록 가운데 줄이 하나이고 첫 칸이 `latency_basis`인 첫 블록을 `report.csv`와 같은 함수로 맞대고, 남은 뒤 블록 가운데 첫 칸이 `connection_mode`인 첫 블록(연결 방식 줄)도 `report.csv`와 같은 함수로 맞댄다. 비교는 첫 줄이 `run_id`·`latency_basis` 두 칸인 첫 블록에서 run마다 `run_id` 칸과 값 칸을 맞댄다(블록이 없는 run의 값은 `header`). 그 밖의 뒤 블록의 줄은 `진단 줄` 묶음의 남는 줄이다 — 본문 가운데 빈 줄이 끼면 그 뒤 진단 줄이 남는 줄이 되고 리포트의 뒤 진단은 없는 줄이 된다.
 
 **실제 내보내기 함수와의 대조.** `crates/controller/tests/measurement_truth_test.rs`의 `real_report_to_insights_csv_matches_verify`·`real_comparison_to_insights_csv_matches_verify`와 XLSX 테스트 둘(`real_report_to_xlsx_matches_verify`·`real_comparison_to_xlsx_matches_verify`)이 컨트롤러의 `report_to_insights_csv`·`comparison_to_insights_csv`·`report_to_xlsx`·`comparison_to_xlsx`가 실제로 낸 바이트를 맞댄다. 진단 픽스처는 셋이다: 칸 21개를 모두 채운 것(가드 글자로 시작하는 `step_id` `=a,"b"\nc`·`error_kind` `-reset`, `972.0979928970337`, 음수 `onset_second`), `kind`·`severity`만 있는 것, `metric`이 빈 글자인 것. 검증 도구에 넘기는 리포트는 JSON 글자로 찍었다가 다시 읽은 값이다. 맞댄 칸: run 하나 CSV·XLSX 84(21 × 4), 비교 CSV·XLSX 110(22 × 5 — run 1 진단 셋, run 2 없음, run 3 하나), 비교 끝 블록 8(2 + 2 × 3). 테스트마다 리포트 값 하나를 바꾸면 그 묶음이 어긋난 칸 1로 불일치가 되는지도 본다(마지막 비트만 다른 `value`, `count` 7 → 8 등). 전체 판의 run은 칸 21개 가운데 9개만 내므로(spec §1.1 실측) 나머지 12칸의 형·빈 칸은 이 테스트들이 본다.
 

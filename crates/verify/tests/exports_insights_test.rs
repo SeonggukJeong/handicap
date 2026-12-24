@@ -252,6 +252,36 @@ fn latency_value_differs() {
 }
 
 #[test]
+fn connection_block_exactness() {
+    let mut rep = report(two());
+    rep["connections"] = json!({"mode": "per_iteration", "opened": null});
+    let block = "connection_mode,per_iteration\nconnections_opened_whole_run,";
+    let tail = format!("latency_basis,body\n\n{block}");
+    let c = run(&file(HEAD, &[r1(), r2()], Some(&tail)), &rep);
+    let labels: Vec<&str> = c.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "진단 CSV · 진단 줄",
+            "진단 CSV · 응답 시간 기준 줄",
+            "진단 CSV · 연결 방식 줄"
+        ]
+    );
+    assert_eq!(c.items[2].verdict, Verdict::Match);
+    assert_eq!(c.items[2].cells, Some(2));
+
+    for bad in [
+        format!("{tail}\nconnections_opened_whole_run,"),
+        tail.replace("per_iteration", "per_iteration,x"),
+    ] {
+        let c = run(&file(HEAD, &[r1(), r2()], Some(&bad)), &rep);
+        assert_eq!(c.items[0].verdict, Verdict::Match, "{bad:?}");
+        assert_eq!(c.items[2].verdict, Verdict::Mismatch, "{bad:?}");
+        assert_eq!(c.items[2].measured, 1.0, "{bad:?}");
+    }
+}
+
+#[test]
 fn latency_block_missing() {
     let text = file(HEAD, &[r1(), r2()], None);
     let c = run(&text, &report(two()));

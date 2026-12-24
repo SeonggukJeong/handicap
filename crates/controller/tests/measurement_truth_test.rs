@@ -229,8 +229,10 @@ async fn short_suite_matches_truth() {
                 "run 전체 기준 CSV · 스텝 표와 전체 줄",
                 "run 전체 기준 CSV · 실패 종류 묶음",
                 "run 전체 기준 CSV · 응답 시간 기준 줄",
+                "run 전체 기준 CSV · 연결 방식 줄",
                 "run 전체 기준 진단 CSV · 진단 줄",
                 "run 전체 기준 진단 CSV · 응답 시간 기준 줄",
+                "run 전체 기준 진단 CSV · 연결 방식 줄",
                 "run 전체 기준 XLSX · 시트 구성",
                 "run 전체 기준 XLSX · 요약 시트",
                 "run 전체 기준 XLSX · 스텝 시트",
@@ -241,8 +243,10 @@ async fn short_suite_matches_truth() {
                 "유지 구간 기준 CSV · 스텝 표와 전체 줄",
                 "유지 구간 기준 CSV · 실패 종류 묶음",
                 "유지 구간 기준 CSV · 응답 시간 기준 줄",
+                "유지 구간 기준 CSV · 연결 방식 줄",
                 "유지 구간 기준 진단 CSV · 진단 줄",
                 "유지 구간 기준 진단 CSV · 응답 시간 기준 줄",
+                "유지 구간 기준 진단 CSV · 연결 방식 줄",
                 "유지 구간 기준 XLSX · 시트 구성",
                 "유지 구간 기준 XLSX · 요약 시트",
                 "유지 구간 기준 XLSX · 스텝 시트",
@@ -256,8 +260,10 @@ async fn short_suite_matches_truth() {
                 "CSV · 스텝 표와 전체 줄",
                 "CSV · 실패 종류 묶음",
                 "CSV · 응답 시간 기준 줄",
+                "CSV · 연결 방식 줄",
                 "진단 CSV · 진단 줄",
                 "진단 CSV · 응답 시간 기준 줄",
+                "진단 CSV · 연결 방식 줄",
                 "XLSX · 시트 구성",
                 "XLSX · 요약 시트",
                 "XLSX · 스텝 시트",
@@ -758,6 +764,84 @@ fn real_report_to_insights_csv_matches_verify() {
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(labels, ["진단 CSV · 진단 줄"]);
     all_match(&items);
+
+    // 연결 방식 블록: 응답 시간 기준 줄 바로 뒤의 줄 하나. 새 연결 수를 모르면 빈칸끼리 맞댄다.
+    for opened in [Some(48120), None] {
+        let mut report = export_fixture();
+        report.insights = insights_of(&insight_fixture());
+        report.connections = Some(per_iteration(opened));
+        let rows = parse_csv(&handicap_controller::export::report_to_insights_csv(
+            &report,
+        ))
+        .unwrap();
+        let json = wire(&report);
+        let items = compare_insights_csv(&rows, &json, "", None, false).items;
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "진단 CSV · 진단 줄",
+                "진단 CSV · 응답 시간 기준 줄",
+                "진단 CSV · 연결 방식 줄",
+            ]
+        );
+        all_match(&items);
+        assert_eq!(items[2].cells, Some(2));
+    }
+
+    let mut report = export_fixture();
+    report.insights = insights_of(&insight_fixture());
+    report.connections = Some(per_iteration(Some(48120)));
+    let rows = parse_csv(&handicap_controller::export::report_to_insights_csv(
+        &report,
+    ))
+    .unwrap();
+    let json = wire(&report);
+    let mut other = json.clone();
+    other["connections"]["opened"] = serde_json::json!(48121);
+    let items = compare_insights_csv(&rows, &other, "", None, false).items;
+    assert_eq!(mismatched(&items), ["진단 CSV · 연결 방식 줄"]);
+    let mut other = json.clone();
+    other.as_object_mut().unwrap().remove("connections");
+    let items = compare_insights_csv(&rows, &other, "", None, false).items;
+    assert_eq!(mismatched(&items), ["진단 CSV · 진단 줄"]);
+
+    // 파일에는 블록이 없고 리포트에는 있다.
+    report.connections = None;
+    let rows = parse_csv(&handicap_controller::export::report_to_insights_csv(
+        &report,
+    ))
+    .unwrap();
+    let items = compare_insights_csv(&rows, &json, "", None, false).items;
+    assert_eq!(mismatched(&items), ["진단 CSV · 연결 방식 줄"]);
+    assert_eq!(item(&items, "진단 CSV · 연결 방식 줄").measured, 2.0);
+
+    // 응답 시간 기준이 없어도 연결 방식 블록은 따로 맞댄다.
+    report.latency_basis = None;
+    report.connections = Some(per_iteration(Some(48120)));
+    let rows = parse_csv(&handicap_controller::export::report_to_insights_csv(
+        &report,
+    ))
+    .unwrap();
+    let items = compare_insights_csv(&rows, &wire(&report), "", None, false).items;
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["진단 CSV · 진단 줄", "진단 CSV · 연결 방식 줄"]);
+    all_match(&items);
+}
+
+fn per_iteration(opened: Option<u64>) -> handicap_controller::connection_mode::ConnectionsReport {
+    handicap_controller::connection_mode::ConnectionsReport {
+        mode: "per_iteration".into(),
+        opened,
+    }
+}
+
+fn mismatched(items: &[Item]) -> Vec<&str> {
+    items
+        .iter()
+        .filter(|i| i.verdict != Verdict::Match)
+        .map(|i| i.label.as_str())
+        .collect()
 }
 
 #[test]
@@ -884,6 +968,57 @@ fn real_report_to_csv_matches_verify() {
     other["steps"][1]["failure_kinds"] = serde_json::json!({ "timeout": 10 });
     let items = compare_csv(&rows, &other, "", true, false).items;
     assert_eq!(items[1].verdict, Verdict::Mismatch);
+
+    // 연결 방식 블록: 응답 시간 기준 줄 바로 뒤의 줄 하나. 새 연결 수를 모르면 빈칸끼리 맞댄다.
+    let with_connection_labels = [
+        "CSV · 스텝 표와 전체 줄",
+        "CSV · 실패 종류 묶음",
+        "CSV · 준비 스텝 블록",
+        "CSV · 응답 시간 기준 줄",
+        "CSV · 연결 방식 줄",
+        "CSV · 전체 줄의 최대",
+        "CSV · 전체 줄의 잘림 표시",
+    ];
+    for opened in [Some(48120), None] {
+        let mut report = export_fixture();
+        report.connections = Some(per_iteration(opened));
+        let rows = parse_csv(&handicap_controller::export::report_to_csv(&report)).unwrap();
+        let json = serde_json::to_value(&report).unwrap();
+        let items = compare_csv(&rows, &json, "", true, false).items;
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, with_connection_labels);
+        all_match(&items);
+        assert_eq!(item(&items, "CSV · 연결 방식 줄").cells, Some(2));
+    }
+
+    let mut report = export_fixture();
+    report.connections = Some(per_iteration(Some(48120)));
+    let rows = parse_csv(&handicap_controller::export::report_to_csv(&report)).unwrap();
+    let json = serde_json::to_value(&report).unwrap();
+    let mut other = json.clone();
+    other["connections"]["opened"] = serde_json::json!(48121);
+    let items = compare_csv(&rows, &other, "", true, false).items;
+    assert_eq!(mismatched(&items), ["CSV · 연결 방식 줄"]);
+    let mut other = json.clone();
+    other.as_object_mut().unwrap().remove("connections");
+    let items = compare_csv(&rows, &other, "", true, false).items;
+    assert_eq!(mismatched(&items), ["CSV · 스텝 표와 전체 줄"]);
+
+    // 파일에는 블록이 없고 리포트에는 있다.
+    report.connections = None;
+    let rows = parse_csv(&handicap_controller::export::report_to_csv(&report)).unwrap();
+    let items = compare_csv(&rows, &json, "", true, false).items;
+    assert_eq!(mismatched(&items), ["CSV · 연결 방식 줄"]);
+    assert_eq!(item(&items, "CSV · 연결 방식 줄").measured, 2.0);
+
+    // 응답 시간 기준이 없어도 연결 방식 블록은 따로 맞댄다.
+    report.latency_basis = None;
+    report.connections = Some(per_iteration(Some(48120)));
+    let rows = parse_csv(&handicap_controller::export::report_to_csv(&report)).unwrap();
+    let json = serde_json::to_value(&report).unwrap();
+    let items = compare_csv(&rows, &json, "", true, false).items;
+    assert!(items.iter().any(|i| i.label == "CSV · 연결 방식 줄"));
+    all_match(&items);
 }
 
 #[test]

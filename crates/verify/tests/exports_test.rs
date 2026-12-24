@@ -1,9 +1,10 @@
 use handicap_verify::compare::{Item, Verdict};
 use handicap_verify::exports::Compared;
 use handicap_verify::exports::{
-    BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, CellCheck, ExportFile, MAX_CASE_CHECKS,
-    MAX_CSV_CELLS, MAX_REPORT_STEPS, REASON_CSV_TOO_MANY_CELLS, REASON_CSV_UNREADABLE, ReadError,
-    SECTION_EXPORTS, clip_text, compare_csv, export_items, exports_csv, parse_csv, unreadable_item,
+    BUNDLE_CONNECTION, BUNDLE_LATENCY_BASIS, BUNDLE_SETUP, BUNDLE_STEPS, CellCheck, ExportFile,
+    MAX_CASE_CHECKS, MAX_CSV_CELLS, MAX_REPORT_STEPS, REASON_CSV_TOO_MANY_CELLS,
+    REASON_CSV_UNREADABLE, ReadError, SECTION_EXPORTS, clip_text, compare_csv, export_items,
+    exports_csv, parse_csv, unreadable_item,
 };
 use std::sync::Arc;
 
@@ -441,6 +442,51 @@ fn latency_basis_wrong_value() {
     );
     let i = bundle(&items, BUNDLE_LATENCY_BASIS);
     assert_eq!(i.details, ["latency_basis · 값: 파일 header, 리포트 body"]);
+}
+
+const CONNECTION: &str = "\nconnection_mode,reuse\nconnections_opened_whole_run,312\n";
+
+fn with_connections() -> serde_json::Value {
+    let mut r = report();
+    r["connections"] = serde_json::json!({ "mode": "reuse", "opened": 312 });
+    r
+}
+
+#[test]
+fn connection_block_matches() {
+    let items = run(&format!("{CSV}{CONNECTION}"), &with_connections());
+    let i = bundle(&items, BUNDLE_CONNECTION);
+    assert_eq!(
+        (i.verdict, i.cells, i.measured),
+        (Verdict::Match, Some(2), 0.0)
+    );
+    assert_eq!(items.len(), 4);
+}
+
+#[test]
+fn connection_block_extra_line_or_field() {
+    for tail in [
+        format!("{CONNECTION}connections_opened_whole_run,312\n"),
+        CONNECTION.replace("connection_mode,reuse", "connection_mode,reuse,x"),
+        CONNECTION.replace("whole_run,312", "whole_run,312,"),
+    ] {
+        let items = run(&format!("{CSV}{tail}"), &with_connections());
+        let i = bundle(&items, BUNDLE_CONNECTION);
+        assert_eq!(
+            (i.verdict, i.measured),
+            (Verdict::Mismatch, 1.0),
+            "{tail:?}"
+        );
+    }
+}
+
+#[test]
+fn connection_block_unreadable_report_value_is_mismatch() {
+    let mut r = with_connections();
+    r["connections"] = serde_json::json!({ "mode": "reuse" });
+    let tail = CONNECTION.replace("whole_run,312", "whole_run,");
+    let items = run(&format!("{CSV}{tail}"), &r);
+    assert_eq!(bundle(&items, BUNDLE_CONNECTION).measured, 1.0);
 }
 
 #[test]

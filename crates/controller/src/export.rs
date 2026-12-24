@@ -1,5 +1,6 @@
 //! CSV/XLSX serialization of reports (single-run + N-run comparison).
 //! Pure functions over `ReportJson` (built via build_report_for_run).
+use crate::connection_mode::ConnectionsReport;
 use crate::latency_basis::LatencyBasis;
 use crate::latency_stats::{CAP_US, LatencyStats};
 use crate::report::{ReportJson, SetupReport};
@@ -413,7 +414,7 @@ pub fn report_to_insights_csv(report: &ReportJson) -> Vec<u8> {
     for ins in &report.insights {
         w.write_record(insight_csv_cells(ins)).expect("csv row");
     }
-    append_latency_basis_block(w.into_inner().expect("csv flush"), report)
+    append_tail_blocks(w.into_inner().expect("csv flush"), report)
 }
 
 /// 비교 인사이트 CSV = long-format, (run, insight)당 1행, 선두 `run_id` 열.
@@ -476,6 +477,27 @@ fn append_latency_basis_block(mut out: Vec<u8>, r: &ReportJson) -> Vec<u8> {
     out.push(b'\n');
     let mut w = csv::Writer::from_writer(out);
     w.write_record(["latency_basis", label]).expect("csv row");
+    w.into_inner().expect("csv flush")
+}
+
+/// `connections_opened_whole_run`의 글자. 모르면 빈 글자.
+fn opened_text(c: &ConnectionsReport) -> String {
+    c.opened.map(|n| n.to_string()).unwrap_or_default()
+}
+
+/// 단일 run CSV 끝의 블록들: 응답 시간 기준, 그다음 연결 방식. 각 블록은 그 값이 있는 run에만
+/// 빈 줄과 함께 붙는다.
+fn append_tail_blocks(out: Vec<u8>, r: &ReportJson) -> Vec<u8> {
+    let mut out = append_latency_basis_block(out, r);
+    let Some(c) = &r.connections else {
+        return out;
+    };
+    out.push(b'\n');
+    let mut w = csv::Writer::from_writer(out);
+    w.write_record(["connection_mode", &csv_text(&c.mode)])
+        .expect("csv row");
+    w.write_record(["connections_opened_whole_run", &opened_text(c)])
+        .expect("csv row");
     w.into_inner().expect("csv flush")
 }
 
@@ -1015,7 +1037,7 @@ pub fn report_to_csv(report: &ReportJson) -> Vec<u8> {
     }
     out = failure_codes::write_csv_block(out, report);
     let Some(s) = &report.setup else {
-        return append_latency_basis_block(out, report);
+        return append_tail_blocks(out, report);
     };
     out.push(b'\n');
     let mut w = csv::Writer::from_writer(out);
@@ -1054,7 +1076,7 @@ pub fn report_to_csv(report: &ReportJson) -> Vec<u8> {
         ])
         .expect("csv row");
     }
-    append_latency_basis_block(w.into_inner().expect("csv flush"), report)
+    append_tail_blocks(w.into_inner().expect("csv flush"), report)
 }
 
 /// Multi-run comparison XLSX: Summary + Steps + Runs sheets.
@@ -1932,8 +1954,9 @@ fn stair_rate(r: f64) -> String {
 
 /// 계단 표 CSV: 머리말 줄마다 한 행(칸 하나, `stair_headline_lines` — 화면 판정 상자와 같은
 /// 줄·순서 + 안내 줄), 빈 줄 하나, 그다음 머리글+표. 머리말 줄 수는 run마다 다르니 읽는 쪽은
-/// 첫 빈 줄까지 건너뛴다. 측정 안 된 계단의 숫자 칸은 빈 칸. 응답 시간 기준 블록이 있는 run은
-/// 표 뒤에 빈 줄과 `latency_basis,<값>` 줄이 더 붙는다. 계단 run이 아니면 `None`.
+/// 첫 빈 줄까지 건너뛴다. 측정 안 된 계단의 숫자 칸은 빈 칸. 연결 방식이 있는 run은 표에
+/// `connections_opened` 칸이 더 붙는다. 표 뒤에는 `append_tail_blocks`의 블록이 온다.
+/// 계단 run이 아니면 `None`.
 pub fn report_to_stairs_csv(report: &ReportJson) -> Option<Vec<u8>> {
     let st = report.stair.as_ref()?;
     let mut head = csv::Writer::from_writer(Vec::new());
@@ -1943,14 +1966,17 @@ pub fn report_to_stairs_csv(report: &ReportJson) -> Option<Vec<u8>> {
     let mut out = head.into_inner().expect("csv flush");
     out.push(b'\n');
     let mut w = csv::Writer::from_writer(out);
-    w.write_record(STAIR_CSV_COLUMNS).expect("csv header");
+    let with_connections = report.connections.is_some();
+    let extra = with_connections.then_some("connections_opened");
+    w.write_record(STAIR_CSV_COLUMNS.iter().copied().chain(extra))
+        .expect("csv header");
     for (i, s) in st.steps.iter().enumerate() {
         let measured = s.state.shows_numbers();
         let num = |v: String| if measured { v } else { String::new() };
         // 분포의 바닥이 1µs라 p99 0은 표본 없음뿐이다 — 화면 계단 표와 같은 규칙.
         let timed = measured && s.p99_us > 0;
         let ms = |us: u64| if timed { stair_ms(us) } else { String::new() };
-        w.write_record([
+        let mut record = vec![
             s.index.to_string(),
             s.target.to_string(),
             num(s.achieved.map(|a| format!("{a:.2}")).unwrap_or_default()),
@@ -1964,10 +1990,16 @@ pub fn report_to_stairs_csv(report: &ReportJson) -> Option<Vec<u8>> {
             num(stair_iso(s.measure_end_ms)),
             stair_state_name(s.state).to_string(),
             stair_reasons_text(st, i),
-        ])
-        .expect("csv row");
+        ];
+        if with_connections {
+            record.push(num(s
+                .connections_opened
+                .map(|n| n.to_string())
+                .unwrap_or_default()));
+        }
+        w.write_record(&record).expect("csv row");
     }
-    Some(append_latency_basis_block(
+    Some(append_tail_blocks(
         w.into_inner().expect("csv flush"),
         report,
     ))
@@ -2238,8 +2270,8 @@ fn request_mix_segment_lines(report: &ReportJson, mix: &MixReport) -> Vec<Vec<Mi
     lines
 }
 
-/// 요청별 목표의 구간 표 CSV. 응답 시간 기준 블록이 있는 run은 표 뒤에 빈 줄과
-/// `latency_basis,<값>` 줄이 더 붙는다. 요청별 목표 숫자가 없는 run이면 `None`.
+/// 요청별 목표의 구간 표 CSV. 표 뒤에는 `append_tail_blocks`의 블록이 온다. 요청별 목표 숫자가
+/// 없는 run이면 `None`.
 pub fn report_to_request_mix_csv(report: &ReportJson) -> Option<Vec<u8>> {
     let mix = report.request_mix.as_ref()?;
     let mut w = csv::Writer::from_writer(Vec::new());
@@ -2258,7 +2290,7 @@ pub fn report_to_request_mix_csv(report: &ReportJson) -> Option<Vec<u8>> {
         w.write_record(record.iter().map(|c| c.as_bytes()))
             .expect("csv row");
     }
-    Some(append_latency_basis_block(
+    Some(append_tail_blocks(
         w.into_inner().expect("csv flush"),
         report,
     ))
@@ -6545,6 +6577,85 @@ steps:
         let got =
             String::from_utf8(report_to_csv(&with_basis(plain, LatencyBasis::Header))).unwrap();
         assert_eq!(got, format!("{base}\nlatency_basis,header\n"));
+    }
+
+    fn with_connections(mut r: ReportJson, mode: &str, opened: Option<u64>) -> ReportJson {
+        r.connections = Some(crate::connection_mode::ConnectionsReport {
+            mode: mode.into(),
+            opened,
+        });
+        r
+    }
+
+    #[test]
+    fn connection_csv_block_is_last() {
+        use crate::latency_basis::LatencyBasis;
+        let plain = || report_with_steps(vec![]);
+        let base = String::from_utf8(report_to_csv(&plain())).unwrap();
+        let csv = |r: &ReportJson| String::from_utf8(report_to_csv(r)).unwrap();
+
+        assert_eq!(
+            csv(&with_connections(plain(), "reuse", Some(312))),
+            format!("{base}\nconnection_mode,reuse\nconnections_opened_whole_run,312\n")
+        );
+        assert_eq!(
+            csv(&with_connections(
+                with_basis(plain(), LatencyBasis::Body),
+                "per_iteration",
+                None
+            )),
+            format!(
+                "{base}\nlatency_basis,body\n\nconnection_mode,per_iteration\nconnections_opened_whole_run,\n"
+            )
+        );
+        assert_eq!(
+            csv(&with_connections(plain(), "reuse", Some(0))),
+            format!("{base}\nconnection_mode,reuse\nconnections_opened_whole_run,0\n")
+        );
+    }
+
+    #[test]
+    fn connection_csv_block_in_setup_insights_stairs_and_request_mix() {
+        let tail = "\n\nconnection_mode,reuse\nconnections_opened_whole_run,312\n";
+        let with = |r: ReportJson| with_connections(r, "reuse", Some(312));
+        let mut stairs = report_with_steps(vec![step("a", 10, 50)]);
+        stairs.stair = Some(saturated_sample());
+        for (name, csv) in [
+            ("setup", report_to_csv(&with(report_with_setup()))),
+            (
+                "insights",
+                report_to_insights_csv(&with(report_with_steps(vec![]))),
+            ),
+            ("stairs", report_to_stairs_csv(&with(stairs)).unwrap()),
+            (
+                "request mix",
+                report_to_request_mix_csv(&with(mix_report_sample())).unwrap(),
+            ),
+        ] {
+            let csv = String::from_utf8(csv).unwrap();
+            assert!(csv.ends_with(tail), "{name}: {csv}");
+        }
+    }
+
+    #[test]
+    fn stairs_csv_connections_column() {
+        let mut st = saturated_sample();
+        st.steps[0].connections_opened = Some(42);
+        st.steps[1].connections_opened = None;
+        st.steps[2].connections_opened = Some(9);
+        let mut r = report_with_steps(vec![step("a", 1, 1)]);
+        r.stair = Some(st);
+        let r = with_connections(r, "reuse", Some(312));
+        let csv = String::from_utf8(report_to_stairs_csv(&r).unwrap()).unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert!(
+            lines[2].ends_with(",state,reasons,connections_opened"),
+            "{}",
+            lines[2]
+        );
+        assert!(lines[3].ends_with(",ok,,42"), "{}", lines[3]);
+        assert!(lines[4].ends_with("p99 3.4×,"), "{}", lines[4]);
+        assert_eq!(lines[5], "2,300,,,,,,,,,,not_measured,,");
     }
 
     #[test]

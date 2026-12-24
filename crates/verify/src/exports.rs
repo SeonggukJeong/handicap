@@ -171,6 +171,7 @@ pub const SECTION_EXPORTS: &str = "내보낸 파일";
 pub const BUNDLE_STEPS: &str = "스텝 표와 전체 줄";
 pub const BUNDLE_SETUP: &str = "준비 스텝 블록";
 pub const BUNDLE_LATENCY_BASIS: &str = "응답 시간 기준 줄";
+pub const BUNDLE_CONNECTION: &str = "연결 방식 줄";
 
 pub(crate) const STEP_COLUMNS: [&str; 12] = [
     "step_id",
@@ -211,6 +212,7 @@ pub(crate) const STAR: &str = "*";
 const SUMMARY_ROW: &str = "요약";
 const LATENCY_ROW: &str = "latency_basis";
 const LATENCY_COLUMN: &str = "값";
+const CONNECTION_ROWS: [&str; 2] = ["connection_mode", "connections_opened_whole_run"];
 pub(crate) const REST_ROW: &str = "보이지 않은 나머지";
 
 /// 한 호출이 남기는 맞댄 칸(`CellCheck`)의 상한. 넘는 칸은 `Compared::dropped`에 수만 센다.
@@ -951,6 +953,62 @@ pub(crate) fn compare_latency(b: &mut Bundle<'_>, row: Option<&[String]>, want: 
     }
 }
 
+/// 리포트가 기다리는 (방식, 수) 글자. `connections`가 없거나 null이면 None. 안쪽 None = 리포트에서
+/// 읽지 못함. 새 연결 수의 null(모름)은 빈 글자다.
+pub(crate) fn connection_want(report: &Value) -> Option<[Option<String>; 2]> {
+    let c = report.get("connections").filter(|v| !v.is_null())?;
+    let mode = c.get("mode").and_then(Value::as_str).map(str::to_string);
+    let opened = match c.get("opened") {
+        Some(Value::Null) => Some(String::new()),
+        v => v.and_then(Value::as_u64).map(|n| n.to_string()),
+    };
+    Some([mode, opened])
+}
+
+/// 연결 방식 블록의 첫 줄인가(첫 칸이 `connection_mode`).
+pub(crate) fn is_connection_block(blk: &[Vec<String>]) -> bool {
+    blk.first().and_then(|r| r.first()).map(String::as_str) == Some(CONNECTION_ROWS[0])
+}
+
+/// 연결 방식 블록의 두 줄을 맞댄다. 그보다 많은 줄과 칸은 남는 것이다.
+pub(crate) fn compare_connection(
+    b: &mut Bundle<'_>,
+    blk: Option<&[Vec<String>]>,
+    want: &[Option<String>; 2],
+) {
+    let rows = blk.unwrap_or(&[]);
+    for (i, (name, want)) in CONNECTION_ROWS.into_iter().zip(want).enumerate() {
+        let row = rows
+            .get(i)
+            .filter(|r| r.first().map(String::as_str) == Some(name));
+        let Some(row) = row else {
+            let exp = ExpRow {
+                key: name.to_string(),
+                cells: vec![exp_cell(LATENCY_COLUMN, want.clone())],
+                dup: false,
+            };
+            b.missing_rows(
+                || format!("{name}: 파일에 없는 줄"),
+                std::slice::from_ref(&exp),
+            );
+            continue;
+        };
+        b.cell(
+            name,
+            LATENCY_COLUMN,
+            row.get(1).map(String::as_str),
+            want.as_deref(),
+        );
+        if row.len() > 2 {
+            b.extra(name, || format!("{name}: 남는 칸"));
+        }
+    }
+    for _ in rows.iter().skip(CONNECTION_ROWS.len()) {
+        let name = CONNECTION_ROWS[0];
+        b.extra(name, || format!("{name}: 남는 줄"));
+    }
+}
+
 /// `*` 줄의 `max_ms`·`capped` 칸.
 fn star_cells<'a>(
     idx: &HashMap<&str, usize>,
@@ -1009,6 +1067,8 @@ pub fn compare_csv(
     let mut kinds_block: Option<&[Vec<String>]> = None;
     let mut setup_block: Option<(usize, &[Vec<String>])> = None;
     let mut latency_row: Option<&[String]> = None;
+    let connection = connection_want(report);
+    let mut connection_block: Option<&[Vec<String>]> = None;
     // 파일의 블록 순서(`n`)와 함께 모르는 줄들을 모은다.
     let mut unknown: Vec<(usize, &[String])> = Vec::new();
     for (n, blk) in blocks.iter().copied().enumerate().skip(1) {
@@ -1034,6 +1094,8 @@ pub fn compare_csv(
             && latency_row.is_none()
         {
             latency_row = blk.first().map(Vec::as_slice);
+        } else if connection.is_some() && connection_block.is_none() && is_connection_block(blk) {
+            connection_block = Some(blk);
         } else {
             unknown.extend(blk.iter().map(|r| (n, r.as_slice())));
         }
@@ -1106,6 +1168,11 @@ pub fn compare_csv(
     if let Some(want) = latency_want {
         let mut b = Bundle::new("csv", BUNDLE_LATENCY_BASIS, basis, keep_checks, &budget);
         compare_latency(&mut b, latency_row, want);
+        take(b.finish());
+    }
+    if let Some(want) = &connection {
+        let mut b = Bundle::new("csv", BUNDLE_CONNECTION, basis, keep_checks, &budget);
+        compare_connection(&mut b, connection_block, want);
         take(b.finish());
     }
     if over60 {

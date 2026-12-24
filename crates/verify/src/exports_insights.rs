@@ -5,8 +5,9 @@ use serde_json::Value;
 
 use crate::compare::{Item, SecondFrame};
 use crate::exports::{
-    BUNDLE_LATENCY_BASIS, Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow, MAX_REPORT_STEPS,
-    analyze_header, clip_text, compare_latency, exp_cell, file_label, lookup, no_rows_item,
+    BUNDLE_CONNECTION, BUNDLE_LATENCY_BASIS, Budget, Bundle, CellCheck, Compared, ExpCell, ExpRow,
+    MAX_REPORT_STEPS, analyze_header, clip_text, compare_connection, compare_latency,
+    connection_want, exp_cell, file_label, is_connection_block, lookup, no_rows_item,
 };
 use crate::exports_compare::{latency_text, masked, run_shape_item};
 use crate::exports_compare_xlsx::{x_file_tag, xlsx_label};
@@ -351,7 +352,10 @@ fn pair_runs<R>(
 }
 
 /// CSV를 빈 줄로 나눈 블록들: 첫 블록의 머리글·본문, 뒤 블록들.
-type CsvBlocks<'a> = (&'a [String], &'a [Vec<String>], Vec<&'a [Vec<String>]>);
+type CsvBlocks<'a> = (&'a [String], &'a [Vec<String>], TailBlocks<'a>);
+
+/// 첫 블록 뒤의 블록들.
+type TailBlocks<'a> = Vec<&'a [Vec<String>]>;
 
 fn csv_blocks(rows: &[Vec<String>]) -> CsvBlocks<'_> {
     let mut blocks = rows.split(|r| r.is_empty()).filter(|b| !b.is_empty());
@@ -362,22 +366,29 @@ fn csv_blocks(rows: &[Vec<String>]) -> CsvBlocks<'_> {
     (head, body, blocks.collect())
 }
 
-/// 뒤 블록 가운데 `wanted`일 때 `is_latency`인 첫 블록과, 나머지 블록의 줄들.
+/// 뒤 블록 가운데 `wanted`일 때 `is_wanted`인 첫 블록과, 나머지 블록들.
 fn split_tail<'a>(
     later: &[&'a [Vec<String>]],
     wanted: bool,
-    is_latency: impl Fn(&[Vec<String>]) -> bool,
-) -> (Option<&'a [Vec<String>]>, Vec<&'a [String]>) {
+    is_wanted: impl Fn(&[Vec<String>]) -> bool,
+) -> (Option<&'a [Vec<String>]>, TailBlocks<'a>) {
     let mut found = None;
-    let mut tail = Vec::new();
+    let mut rest = Vec::new();
     for &blk in later {
-        if wanted && found.is_none() && is_latency(blk) {
+        if wanted && found.is_none() && is_wanted(blk) {
             found = Some(blk);
         } else {
-            tail.extend(blk.iter().map(Vec::as_slice));
+            rest.push(blk);
         }
     }
-    (found, tail)
+    (found, rest)
+}
+
+fn block_rows<'a>(blocks: &[&'a [Vec<String>]]) -> Vec<&'a [String]> {
+    blocks
+        .iter()
+        .flat_map(|blk| blk.iter().map(Vec::as_slice))
+        .collect()
 }
 
 /// 진단 줄 묶음: 머리글을 세고, 본문을 run마다 짝짓고, 뒤 블록의 줄은 모르는 줄로 센다.
@@ -530,8 +541,11 @@ pub fn compare_insights_csv(
         blk.len() == 1
             && blk.first().and_then(|r| r.first()).map(String::as_str) == Some(LATENCY_BASIS)
     };
-    let (latency_block, tail_rows) = split_tail(&later, latency_want.is_some(), is_latency);
+    let (latency_block, rest) = split_tail(&later, latency_want.is_some(), is_latency);
     let latency_row = latency_block.and_then(|blk| blk.first()).map(Vec::as_slice);
+    let connection = connection_want(report);
+    let (connection_block, rest) = split_tail(&rest, connection.is_some(), is_connection_block);
+    let tail_rows = block_rows(&rest);
 
     let budget = Budget::new();
     let mut items = Vec::new();
@@ -564,6 +578,20 @@ pub fn compare_insights_csv(
             &budget,
         );
         compare_latency(&mut b, latency_row, want);
+        let (item, c) = b.finish();
+        items.push(item);
+        checks.extend(c);
+    }
+    if let Some(want) = &connection {
+        let mut b = Bundle::with_label(
+            INSIGHTS_CSV_TAG,
+            BUNDLE_CONNECTION,
+            basis,
+            file_label(basis, "진단 CSV", BUNDLE_CONNECTION),
+            keep_checks,
+            &budget,
+        );
+        compare_connection(&mut b, connection_block, want);
         let (item, c) = b.finish();
         items.push(item);
         checks.extend(c);
@@ -660,7 +688,8 @@ pub fn compare_compare_insights_csv(
         blk.first()
             .is_some_and(|r| r.iter().map(String::as_str).eq(LATENCY_COLUMNS))
     };
-    let (latency_block, tail_rows) = split_tail(&later, wanted, is_latency);
+    let (latency_block, rest) = split_tail(&later, wanted, is_latency);
+    let tail_rows = block_rows(&rest);
 
     let budget = Budget::new();
     let make = |name: &'static str| {
