@@ -218,6 +218,7 @@ fn stair_inputs(secs: i64) -> (Vec<WindowWithHdr>, StairInputs) {
             open_loop,
             starts,
             auto_stop: None,
+            connections: None,
         },
     )
 }

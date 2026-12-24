@@ -2400,6 +2400,14 @@ async fn build_reports_from_row(
     };
     let error_kinds = crate::store::metrics::error_kind_breakdown(db, run_id).await?;
     let loop_exits = crate::store::metrics::loop_exit_breakdown(db, run_id).await?;
+    // 연결 방식이 저장된 run만 새 연결 수를 읽는다. 전체·유지 리포트에 같은 값이 붙는다.
+    let connections = match row.profile.connection_mode.as_ref() {
+        Some(mode) => Some(crate::connection_mode::ConnectionsReport {
+            mode: mode.clone(),
+            opened: crate::store::connections::opened_total(db, run_id).await?,
+        }),
+        None => None,
+    };
     // 계단 run만 초 단위 계수·워커 시작 시각을 읽는다(비계단 run은 조회 0회).
     let stair_inputs = if row.profile.stair.is_some() {
         crate::stair::StairInputs {
@@ -2410,6 +2418,11 @@ async fn build_reports_from_row(
                 .auto_stop
                 .clone()
                 .filter(|_| row.status == RunStatus::Completed),
+            connections: if connections.as_ref().is_some_and(|c| c.opened.is_some()) {
+                Some(crate::store::connections::connection_seconds(db, run_id).await?)
+            } else {
+                None
+            },
         }
     } else {
         crate::stair::StairInputs::default()
@@ -2472,6 +2485,7 @@ async fn build_reports_from_row(
             sample,
         );
         report.flow_starts = flow_starts.clone();
+        report.connections = connections.clone();
         report
     };
     let mut whole = build(None);

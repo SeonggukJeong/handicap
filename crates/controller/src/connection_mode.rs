@@ -3,8 +3,17 @@
 //! 와이어는 `pb::Profile.connection_mode`(0 = 이어 쓰기, 1 = 반복마다 새 연결, 그 밖 = 이어 쓰기).
 
 use handicap_proto::v1 as pb;
+use serde::{Deserialize, Serialize};
 
 use crate::store::runs::Profile;
+
+/// 리포트의 `connections` 칸: 저장된 방식과 그 run이 새로 맺은 연결 수(run 전체).
+/// `opened`는 합계를 낼 수 없으면 `null`이다(키는 늘 있다).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionsReport {
+    pub mode: String,
+    pub opened: Option<u64>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionMode {

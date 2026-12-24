@@ -11386,11 +11386,24 @@ mod tests {
             RegisterOutcome::Assigned { .. }
         ));
         st.note_run_member(&run_id, "w2", true, true, None).await;
-        send_on_w1_stream(st, &run_id, vec![connection_msg("w2", &run_id, 3)]).await;
+        send_on_w1_stream(
+            st,
+            &run_id,
+            vec![
+                connection_msg("w2", &run_id, 3),
+                connection_msg("w1", &run_id, 5),
+            ],
+        )
+        .await;
         let rows = crate::store::connections::connection_seconds(&db, &run_id)
             .await
             .unwrap();
-        assert!(rows.is_empty(), "{rows:?}");
+        // 자기 이름의 메시지는 저장된다.
+        let got: Vec<(&str, i64)> = rows
+            .iter()
+            .map(|r| (r.worker_id.as_str(), r.opened))
+            .collect();
+        assert_eq!(got, [("w1", 5)]);
     }
 
     /// run마다 띄운 스트림이 다른 run의 `run_id`로 보낸 연결 수는 받지 않는다.

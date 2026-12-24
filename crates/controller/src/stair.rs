@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::auto_stop::{AutoStopRecord, StopInfo, StopKind};
 use crate::sample::window_hist_per_window;
+use crate::store::connections::ConnectionSecondRow;
 use crate::store::metrics::WindowWithHdr;
 use crate::store::open_loop::{OpenLoopSecondRow, WorkerStartRow};
 use crate::store::runs::Profile;
@@ -422,6 +423,8 @@ pub struct StairInputs {
     pub starts: Vec<WorkerStartRow>,
     /// 자동 정지 기록(status `completed` run만 — 호출자가 거른다).
     pub auto_stop: Option<AutoStopRecord>,
+    /// 초별 새 연결 수. `None` = 합계를 낼 수 없는 run.
+    pub connections: Option<Vec<ConnectionSecondRow>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -457,6 +460,10 @@ pub struct StairStep {
     pub p99_us: u64,
     pub error_rate: f64,
     pub dropped: Option<u64>,
+    /// 워커별 측정 구간에서 새로 맺은 연결 수의 합. run 합계를 낼 수 없거나 숫자를 가리는
+    /// 계단은 키를 내지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connections_opened: Option<u64>,
     /// 워커별 측정 초의 최솟값.
     pub measured_seconds: u32,
     /// 가장 이른 t0 워커 기준 실제 포함한 첫 초 시작·마지막 초 끝(wall-clock ms).
@@ -998,6 +1005,22 @@ pub fn build_stair_report(
     }
     let j = judge(&numbers, cfg);
 
+    // 계단별 새 연결 수: 줄마다 보낸 부하기 자신의 측정 창으로 배정한다. 판정은 이 값을 읽지 않는다.
+    let connections_opened: Option<Vec<u64>> = inp.connections.as_ref().map(|lines| {
+        let mut sums = vec![0u64; n];
+        for line in lines {
+            for (i, sum) in sums.iter_mut().enumerate() {
+                if acc
+                    .window(&line.worker_id, i)
+                    .is_some_and(|(lo, hi)| (lo..hi).contains(&line.ts_second))
+                {
+                    add(sum, line.opened);
+                }
+            }
+        }
+        sums
+    });
+
     // 측정 시각 = 가장 이른 t0 워커의 실제 포함 초.
     let earliest = workers.iter().min_by_key(|w| w.t0_ms);
     // 행 상태: 판정 상태 위에 자동 정지 표시 상태를 얹는다(§5.2). 계단 시작 시각은 감시의 구간
@@ -1038,6 +1061,10 @@ pub fn build_stair_report(
                 p99_us: numbers[i].p99_us,
                 error_rate: numbers[i].error_rate,
                 dropped: numbers[i].dropped.filter(|_| shown),
+                connections_opened: connections_opened
+                    .as_ref()
+                    .map(|sums| sums[i])
+                    .filter(|_| shown),
                 measured_seconds,
                 measure_start_ms: lo.saturating_mul(1000),
                 measure_end_ms: hi.saturating_mul(1000),

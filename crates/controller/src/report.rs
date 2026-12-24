@@ -63,6 +63,11 @@ pub struct ReportJson {
     pub worker_breakdown: Vec<WorkerBreakdown>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<ConnectionStats>,
+    /// 연결 방식과 run 전체의 새 연결 수. 방식이 저장되지 않은 run은 키 자체를 내지 않는다.
+    /// `connection`(단계 시간을 켠 run의 연결 비용 통계)과는 다른 칸이다.
+    /// `build_reports_for_run`이 붙인다(`build_report`는 늘 `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connections: Option<crate::connection_mode::ConnectionsReport>,
     /// Soft validity (A11). Default = ok/empty for **deserialization only**;
     /// production `build_report` always recomputes.
     #[serde(default)]
@@ -1999,6 +2004,7 @@ pub fn build_report(
         active_vu_by_worker: worker_vu,
         worker_breakdown,
         connection,
+        connections: None,
         validity,
         narrative,
         stair,
@@ -7546,6 +7552,7 @@ steps:
             BandKind, HeadlineKind, ReasonKind, StairConfig, StairInputs, StairReport, StepState,
             build_stair_report, expand_stair,
         };
+        use crate::store::connections::ConnectionSecondRow;
         use crate::store::open_loop::{OpenLoopSecondRow, WorkerStartRow};
 
         /// 초 경계에 딱 맞는 t0(ms) = ts 1000.
@@ -8035,6 +8042,83 @@ steps:
             assert_eq!(r.steps[1].achieved, Some(200.0));
             assert_eq!(r.steps[1].dropped, Some(0));
             assert_eq!(r.headline.kind, HeadlineKind::AllOk);
+        }
+
+        fn crow(w: &str, ts: i64, opened: i64) -> ConnectionSecondRow {
+            ConnectionSecondRow {
+                worker_id: w.into(),
+                ts_second: ts,
+                opened,
+            }
+        }
+
+        #[test]
+        fn step_connections_use_each_workers_own_window() {
+            let c = scfg(&[100, 200], 1, 20, 5);
+            let mut fx = Fx::default();
+            fx.inp.starts.push(start("a", 1_000_000));
+            fx.inp.starts.push(start("b", 1_003_000));
+            half_worker(&mut fx, "a", 1000);
+            half_worker(&mut fx, "b", 1003);
+            // 계단 0의 측정 초: a = [1006, 1021), b = [1009, 1024).
+            let mut rows = Vec::new();
+            for (w, lo, hi) in [("a", 1006, 1021), ("b", 1009, 1024)] {
+                rows.extend([
+                    crow(w, lo - 1, 100),
+                    crow(w, lo, 1),
+                    crow(w, hi - 1, 10),
+                    crow(w, hi, 1000),
+                ]);
+            }
+            fx.inp.connections = Some(rows);
+            let r = fx.report(&c);
+            assert_eq!(r.steps[0].connections_opened, Some(22));
+            assert_eq!(r.steps[1].connections_opened, Some(0));
+        }
+
+        #[test]
+        fn step_connections_are_absent_without_a_total() {
+            let c = scfg(&[100, 200], 1, 20, 5);
+            let mut fx = Fx::default();
+            fx.inp.starts.push(start("a", T0));
+            half_worker(&mut fx, "a", 1000);
+            let keys = |r: &StairReport| {
+                r.steps
+                    .iter()
+                    .map(|s| {
+                        serde_json::to_value(s)
+                            .unwrap()
+                            .get("connections_opened")
+                            .cloned()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            fx.inp.connections = None;
+            assert_eq!(keys(&fx.report(&c)), [None, None]);
+            fx.inp.connections = Some(vec![]);
+            let zero = Some(serde_json::json!(0));
+            assert_eq!(keys(&fx.report(&c)), [zero.clone(), zero]);
+        }
+
+        #[test]
+        fn step_connections_are_absent_when_numbers_are_hidden() {
+            let c = scfg(&[100, 200], 1, 20, 5);
+            let mut fx = Fx::default();
+            fx.inp.starts.push(start("w", T0));
+            // 계단 1은 측정 구간 1/3에서 끊겨 측정 안 됨.
+            fx.fill("w", 1000, 32, |o| {
+                Some(sec(if o < 21 { 100 } else { 200 }, 2_000))
+            });
+            fx.inp.connections = Some(vec![crow("w", 1006, 3), crow("w", 1028, 5)]);
+            let r = fx.report(&c);
+            assert_eq!(r.steps[1].state, StepState::NotMeasured);
+            assert_eq!(r.steps[0].connections_opened, Some(3));
+            assert!(
+                serde_json::to_value(&r.steps[1])
+                    .unwrap()
+                    .get("connections_opened")
+                    .is_none()
+            );
         }
 
         #[test]

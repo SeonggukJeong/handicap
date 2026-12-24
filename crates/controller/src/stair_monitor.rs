@@ -1529,6 +1529,7 @@ mod tests {
             open_loop: g.ol.clone(),
             starts: g.starts.clone(),
             auto_stop,
+            connections: None,
         };
         build_stair_report(&profile, 0, &g.rows, &inp).unwrap()
     }
@@ -1553,6 +1554,7 @@ mod tests {
             open_loop: ol,
             starts,
             auto_stop: None,
+            connections: None,
         };
         let rep = build_stair_report(&profile, 0, &rows, &inp).unwrap();
         let mon: Vec<StepNumbers> = m.judged_numbers();

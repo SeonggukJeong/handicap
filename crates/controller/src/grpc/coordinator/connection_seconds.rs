@@ -135,6 +135,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connection_seconds_do_not_cancel_first_load() {
+        let (st, db, run) = member_run().await;
+        let t = now_s();
+        ingest_connection_seconds(&st, message("w1", &run, &[(t, 3)])).await;
+        assert_eq!(
+            connection_seconds(&db, &run).await.unwrap(),
+            vec![row("w1", t, 3)]
+        );
+        let g = st.runs.lock().await;
+        assert!(!g.get(&run).unwrap().first_load.is_cancelled());
+    }
+
+    #[tokio::test]
     async fn non_member_seconds_are_dropped() {
         let (st, db, run) = member_run().await;
         ingest_connection_seconds(&st, message("w9", &run, &[(now_s(), 3)])).await;
@@ -195,6 +208,13 @@ mod tests {
         // 시각이 서로 다른 601줄.
         let seconds: Vec<(i64, u64)> = (0..601).map(|i| (t - i, 1)).collect();
         ingest_connection_seconds(&st, message("w1", &run, &seconds)).await;
-        assert_eq!(connection_seconds(&db, &run).await.unwrap().len(), 600);
+        // 저장된 것은 앞의 600줄(t-599..=t)이고 601번째 줄의 초(t-600)는 없다.
+        let stored: Vec<i64> = connection_seconds(&db, &run)
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.ts_second)
+            .collect();
+        assert_eq!(stored, (t - 599..=t).collect::<Vec<_>>());
     }
 }
