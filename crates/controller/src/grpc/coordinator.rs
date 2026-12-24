@@ -11930,6 +11930,7 @@ mod tests {
                 worker_id: "w-old".into(),
                 run_id: run_id.clone(),
                 records_body: true,
+                applies_connection_mode: true,
                 ..Default::default()
             })),
         })
@@ -12241,6 +12242,7 @@ mod tests {
                 run_id: run_id.clone(),
                 records_body: true,
                 accepts_setup_bundles: true,
+                applies_connection_mode: true,
                 ..Default::default()
             })),
         })
@@ -12664,6 +12666,7 @@ mod tests {
                 capacity_vus: 100,
                 hostname: "h".into(),
                 runs_request_mix: true,
+                applies_connection_mode: true,
                 ..Default::default()
             })),
         })
