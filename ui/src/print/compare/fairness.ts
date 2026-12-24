@@ -2,7 +2,7 @@ import { sampleNotice } from "../../compare/sampleNotice";
 import { ruleNotice } from "../../compare/statusRuleNotice";
 import { ko } from "../../i18n/ko";
 import { formatDurationKo } from "../../i18n/duration";
-import { effectiveConnectionMode } from "../../api/connectionMode";
+import { comparedConnections, type ConnectionName } from "../../api/connectionMode";
 import { reportLatencyBasis } from "../../api/latencyBasis";
 import {
   reportLatencyRule,
@@ -38,6 +38,8 @@ export type Fairness = {
   ruleLine: string | null;
   /** 두 측정의 응답 시간 기준이 다를 때의 안내. */
   latencyBasisLine: string | null;
+  /** 두 측정의 연결 방식이 다를 때의 안내. */
+  connectionLine: string | null;
 };
 
 const F = ko.print.cmp.fair;
@@ -119,7 +121,8 @@ type ItemKey =
   | "workers"
   | "data"
   | "setupShare"
-  | "stair";
+  | "stair"
+  | "connection";
 
 const ITEM_ORDER: ItemKey[] = [
   "model",
@@ -135,6 +138,7 @@ const ITEM_ORDER: ItemKey[] = [
   "data",
   "setupShare",
   "stair",
+  "connection",
 ];
 
 const NAMED_PROFILE_KEYS = [
@@ -158,6 +162,7 @@ const NAMED_PROFILE_KEYS = [
   "data_bindings",
   "setup_share",
   "request_mix",
+  "connection_mode",
 ];
 
 function sizeValue(p: Profile): unknown {
@@ -183,6 +188,9 @@ type SetupCtx = {
   /** 「준비 스텝 실행」 행을 보인다 — 두 run 중 한쪽이라도 `setup_share` 키가 있을 때만(옛 run끼리는 행이 없다). */
   showShare: boolean;
 };
+
+/** 두 run을 함께 보고 정한 연결 방식의 이 run 몫. null = 견주지 않는다. */
+type ItemCtx = SetupCtx & { connection: ConnectionName | null };
 
 function setupCtxOf(m: RunModel): SetupCtx {
   const r = parseScenarioDoc(m.report.scenario_yaml);
@@ -212,7 +220,7 @@ function itemValues(
   p: Profile,
   workers: number,
   basis: string | null,
-  ctx: SetupCtx,
+  ctx: ItemCtx,
 ): Record<ItemKey, unknown> {
   const { loadModel, rateMode } = deriveLoadMode(p);
   // 글이 단위(슬롯·VU)로 갈리는 값은 단위도 값에 넣어야 「글이 다르면 다름」이 선다.
@@ -232,14 +240,13 @@ function itemValues(
     data: dataBindingsOf(p, ctx).map((x) => (x.setup ? { ...x.b, policy: sharedPolicy } : x.b)),
     setupShare: ctx.hasSetup && ctx.showShare ? (p.setup_share ?? `per_unit:${unit}`) : null,
     stair: p.stair,
+    connection: ctx.connection,
   };
 }
 
-function otherValues(p: Profile, showConnection: boolean): Obj {
+function otherValues(p: Profile): Obj {
   const out: Obj = {};
   for (const [k, v] of Object.entries(p)) if (!NAMED_PROFILE_KEYS.includes(k)) out[k] = v;
-  // 저장된 키가 아니라 실효 방식을 견준다 — 키 없는 VU run은 「이어 쓰기」와 같다.
-  if (showConnection) out.connection_mode = effectiveConnectionMode(p);
   return out;
 }
 
@@ -279,6 +286,8 @@ function itemLabel(key: ItemKey, size: string): string {
       return F.setupShare;
     case "stair":
       return F.stair;
+    case "connection":
+      return ko.connectionMode.title;
   }
 }
 
@@ -297,7 +306,7 @@ function itemText(
   p: Profile,
   key: ItemKey,
   basis: string | null,
-  ctx: SetupCtx,
+  ctx: ItemCtx,
 ): string | null {
   const boxRow = (label: string): string | null =>
     box.ok ? (box.rows.find((r) => r.label === label)?.value ?? null) : null;
@@ -338,6 +347,8 @@ function itemText(
       return p.stair
         ? C.stairLine(p.stair.targets.length, formatDurationKo(p.stair.hold_seconds))
         : null;
+    case "connection":
+      return ctx.connection && ko.connectionMode.name[ctx.connection];
   }
 }
 
@@ -569,10 +580,9 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
   const profileReadable = pa !== null && pb !== null;
 
   const showShare = pa?.setup_share !== undefined || pb?.setup_share !== undefined;
-  // 연결 방식은 두 run 중 한쪽이라도 `connection_mode` 키가 있을 때만 견준다(옛 run끼리는 저장된 그대로).
-  const showConnection = pa?.connection_mode !== undefined || pb?.connection_mode !== undefined;
-  const ctxA = { ...setupCtxOf(before), showShare };
-  const ctxB = { ...setupCtxOf(after), showShare };
+  const [connA = null, connB = null] = comparedConnections([before.report, after.report]) ?? [];
+  const ctxA = { ...setupCtxOf(before), showShare, connection: connA };
+  const ctxB = { ...setupCtxOf(after), showShare, connection: connB };
   const boxA = boxOf(before);
   const boxB = boxOf(after);
   const basisA = basisCondText(before);
@@ -596,7 +606,7 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
     const differs = new Set<ItemKey>();
     for (const k of ITEM_ORDER) if (!deepEqualLoose(va[k], vb[k])) differs.add(k);
     if (va.model !== vb.model) differs.add("size");
-    const other = !deepEqualLoose(otherValues(pa, showConnection), otherValues(pb, showConnection));
+    const other = !deepEqualLoose(otherValues(pa), otherValues(pb));
     const names = ITEM_ORDER.filter((k) => differs.has(k)).map((k) => itemLabel(k, size));
     if (other) names.push(F.other);
     const same = names.length === 0;
@@ -730,6 +740,7 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
       "data",
       "setupShare",
       "stair",
+      "connection",
     ]);
     for (const k of ITEM_ORDER) {
       addRow(
@@ -807,5 +818,9 @@ export function buildFairness(before: RunModel, after: RunModel): Fairness {
     sampleLine: sampleNotice([before.report, after.report]),
     ruleLine: ruleNotice([before.report, after.report]),
     latencyBasisLine: basisDiffers ? F.latencyBasisLine(basisNames.before, basisNames.after) : null,
+    connectionLine:
+      connA && connB && connA !== connB
+        ? F.connectionLine(ko.connectionMode.name[connA], ko.connectionMode.name[connB])
+        : null,
   };
 }

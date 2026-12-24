@@ -22,6 +22,7 @@ type Opts = {
   statusRule?: 1 | 2;
   latencyRule?: 1 | 2;
   latencyBasis?: "header" | "body";
+  connections?: Report["connections"];
 };
 
 function model(id: string, o: Opts = {}): RunModel {
@@ -41,6 +42,7 @@ function model(id: string, o: Opts = {}): RunModel {
     latencyRule: o.latencyRule,
   });
   if (o.latencyBasis) report.latency_basis = { selected: o.latencyBasis };
+  if (o.connections) report.connections = o.connections;
   expect(ReportSchema.safeParse(report).success).toBe(true);
   return buildRunModel(mkMeta(id, { status: o.status ?? "completed", ...o.meta }), report);
 }
@@ -1206,29 +1208,94 @@ describe("연결 방식", () => {
   const open = prof({ vus: 0, target_rps: 100, max_in_flight: 10 });
   const reuse = { connection_mode: "reuse" };
   const fresh = { connection_mode: "per_iteration" };
-  const hasOther = (a: Record<string, unknown>, b: Record<string, unknown>) =>
-    fair({ profile: a }, { profile: b }).condRows.some((r) => r.label === ko.print.cmp.fair.other);
+  const TAIL =
+    "응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라지거나 느려졌다고 보기 어렵습니다.";
+  const line = (before: string, after: string) =>
+    `연결 방식이 다릅니다(이전: ${before}, 이후: ${after}). ${TAIL}`;
+  const row = (f: Fairness) => f.condRows.find((r) => r.label === "연결 방식");
+  const hasOther = (f: Fairness) => f.condRows.some((r) => r.label === "그 밖의 설정");
 
-  it("키 없는 고정 VU run과 reuse 고정 VU run은 다른 설정이 없다", () => {
-    expect(hasOther(fixed, { ...fixed, ...reuse })).toBe(false);
+  it("키 없는 고정 VU run과 reuse 고정 VU run은 같은 방식이다", () => {
+    const f = fair({ profile: fixed }, { profile: { ...fixed, ...reuse } });
+    expect(row(f)).toEqual({
+      label: "연결 방식",
+      before: "연결 이어 쓰기",
+      after: "연결 이어 쓰기",
+      differs: false,
+    });
+    expect(f.connectionLine).toBeNull();
+    expect(card(f, "load").same).toBe(true);
+    expect(hasOther(f)).toBe(false);
   });
 
-  it("키 없는 도착률 run과 reuse 도착률 run은 그 밖의 설정이 다르다", () => {
-    expect(hasOther(open, { ...open, ...reuse })).toBe(true);
+  it("키 없는 도착률 run과 reuse 도착률 run은 방식이 다르다", () => {
+    const f = fair({ profile: open }, { profile: { ...open, ...reuse } });
+    expect(row(f)).toEqual({
+      label: "연결 방식",
+      before: "기록 없음",
+      after: "연결 이어 쓰기",
+      differs: true,
+    });
+    expect(f.connectionLine).toBe(line("기록 없음", "연결 이어 쓰기"));
+    expect(card(f, "load")).toMatchObject({ same: false, line: "연결 방식 다름" });
+    expect(hasOther(f)).toBe(false);
   });
 
-  it("키 없는 고정 VU run과 키 없는 도착률 run은 그 밖의 설정 줄이 없다", () => {
-    expect(hasOther(fixed, open)).toBe(false);
+  it("키 없는 고정 VU run과 키 없는 도착률 run은 방식 행도 안내도 없다", () => {
+    const f = fair({ profile: fixed }, { profile: open });
+    expect(row(f)).toBeUndefined();
+    expect(f.connectionLine).toBeNull();
+    expect(hasOther(f)).toBe(false);
   });
 
-  it("키 없는 고정 VU run과 per_iteration 고정 VU run은 그 밖의 설정이 다르다", () => {
-    expect(hasOther(fixed, { ...fixed, ...fresh })).toBe(true);
+  it("키 없는 고정 VU run과 per_iteration 고정 VU run은 방식이 다르다", () => {
+    const f = fair({ profile: fixed }, { profile: { ...fixed, ...fresh } });
+    expect(row(f)).toMatchObject({
+      before: "연결 이어 쓰기",
+      after: "반복마다 새 연결",
+      differs: true,
+    });
+    expect(f.connectionLine).toBe(line("연결 이어 쓰기", "반복마다 새 연결"));
+    expect(hasOther(f)).toBe(false);
   });
 
   it.each([
     ["고정 VU", fixed],
     ["도착률", open],
-  ])("같은 %s 모델의 reuse와 per_iteration은 그 밖의 설정이 다르다", (_, p) => {
-    expect(hasOther({ ...p, ...reuse }, { ...p, ...fresh })).toBe(true);
+  ])("같은 %s 모델의 reuse와 per_iteration은 방식이 다르다", (_, p) => {
+    const f = fair({ profile: { ...p, ...reuse } }, { profile: { ...p, ...fresh } });
+    expect(row(f)).toMatchObject({
+      before: "연결 이어 쓰기",
+      after: "반복마다 새 연결",
+      differs: true,
+    });
+    expect(f.connectionLine).toBe(line("연결 이어 쓰기", "반복마다 새 연결"));
+    expect(card(f, "load").line).toBe("연결 방식 다름");
+    expect(hasOther(f)).toBe(false);
+  });
+
+  it("이름 없는 다른 키가 다르면 「그 밖의 설정」 행은 그대로 있다", () => {
+    const f = fair(
+      { profile: { ...fixed, ...reuse } },
+      { profile: { ...fixed, ...reuse, loop_breakdown_cap: 7 } },
+    );
+    expect(hasOther(f)).toBe(true);
+    expect(row(f)?.differs).toBe(false);
+  });
+
+  it("한쪽 프로필이 깨졌어도 저장된 방식이 다르면 안내가 있고 방식 행은 없다", () => {
+    const f = fair(
+      { profile: { ...fixed, ...reuse } },
+      { profile: { vus: "x" }, connections: { mode: "per_iteration", opened: 3 } },
+    );
+    expect(f.connectionLine).toBe(line("연결 이어 쓰기", "반복마다 새 연결"));
+    expect(row(f)).toBeUndefined();
+    expect(card(f, "load").line).toBe("설정을 읽을 수 없음");
+  });
+
+  it("한쪽 프로필이 깨졌고 저장된 방식도 없으면 안내가 없다", () => {
+    const f = fair({ profile: { ...fixed, ...reuse } }, { profile: { vus: "x" } });
+    expect(f.connectionLine).toBeNull();
+    expect(row(f)).toBeUndefined();
   });
 });

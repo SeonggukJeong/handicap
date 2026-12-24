@@ -23,6 +23,10 @@ function LatencyBasisLine({ text }: { text: string | null }) {
   return text === null ? null : <div className="p-cmp-sample p-cmp-latency-basis">{text}</div>;
 }
 
+function ConnectionLine({ text }: { text: string | null }) {
+  return text === null ? null : <div className="p-cmp-sample p-cmp-connection">{text}</div>;
+}
+
 function SampleLine({ text }: { text: string | null }) {
   return text === null ? null : <div className="p-cmp-sample">{text}</div>;
 }
@@ -47,6 +51,7 @@ export function FairCards({
         <SampleLine text={fairness.sampleLine} />
         <RuleLine text={fairness.ruleLine} />
         <LatencyBasisLine text={fairness.latencyBasisLine} />
+        <ConnectionLine text={fairness.connectionLine} />
       </section>
     );
   }
@@ -67,6 +72,7 @@ export function FairCards({
       <SampleLine text={fairness.sampleLine} />
       <RuleLine text={fairness.ruleLine} />
       <LatencyBasisLine text={fairness.latencyBasisLine} />
+      <ConnectionLine text={fairness.connectionLine} />
     </section>
   );
 }

@@ -37,6 +37,10 @@ function blockedWithNames(base: string, names: ReadonlyArray<string>): string {
   return `${base} — 스텝 ${shown}${more}`;
 }
 
+/** 연결 방식이 다른 run을 견줄 때의 안내 뒷부분 — 비교 화면과 비교 인쇄가 함께 쓴다. */
+const CONNECTION_MODE_TAIL =
+  "응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라지거나 느려졌다고 보기 어렵습니다.";
+
 export const ko = {
   // 크로스커팅 UI 동작/상태 — 의미가 어디서나 동일한 것만(ADR-0035, spec R2).
   // 도메인 한정 라벨(Name/Method/VUs/표 헤더 등)은 여기 두지 말고 도메인 네임스페이스로.
@@ -2751,8 +2755,7 @@ export const ko = {
     connectionModePairRuns: (base: string, other: string) =>
       `(기준 run: ${base}, 비교 run: ${other}).`,
     connectionModeManyLead: "run마다 연결 방식이 다릅니다.",
-    connectionModeTail:
-      "응답 시간 차이에 연결을 맺는 시간이 섞여 있을 수 있어, 서버가 빨라지거나 느려졌다고 보기 어렵습니다.",
+    connectionModeTail: CONNECTION_MODE_TAIL,
     connectionModeListToggle: (counts: Array<{ name: string; n: number }>) =>
       `run별 연결 방식 — ${counts.map((c) => `${c.name} ${c.n.toLocaleString("ko-KR")}개`).join(" · ")}`,
     sampleNotice:
@@ -3426,6 +3429,8 @@ export const ko = {
         latencyBasisLine: (before: string, after: string) =>
           `응답 시간 기준이 다릅니다 — 이전 측정은 「${before}」, 이후 측정은 「${after}」입니다. 응답 시간 차이에는 본문을 받는 시간이 들어 있습니다.`,
         rulesName: "판정 규칙",
+        connectionLine: (before: string, after: string) =>
+          `연결 방식이 다릅니다(이전: ${before}, 이후: ${after}). ${CONNECTION_MODE_TAIL}`,
         checkModeNames: {
           legacyNone: "검사 없음",
           default: "400 이상은 오류",
