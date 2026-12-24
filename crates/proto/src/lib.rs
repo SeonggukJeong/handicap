@@ -51,6 +51,10 @@ pub const AUTH_FAILED_REASON: &str = "authentication failed";
 /// 부하기는 이 크기로 나눠 보내고, 컨트롤러는 앞의 이만큼만 읽는다.
 pub const WORKER_HEALTH_MAX_SECONDS: usize = 600;
 
+/// 새 연결 수 메시지(`ConnectionSeconds`) 하나가 실을 수 있는 `seconds` 줄 수의 상한.
+/// 부하기는 이 크기로 나눠 보내고, 컨트롤러는 앞의 이만큼만 읽는다.
+pub const CONNECTION_SECONDS_MAX: usize = 600;
+
 /// Total run duration the engine will run for: request-mix segment sum × repeat >
 /// VU-curve stage sum > rate-curve stage sum > flat `duration_seconds`.
 /// **Invariant: engine deadline = this value.**

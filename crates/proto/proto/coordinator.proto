@@ -2,7 +2,7 @@ syntax = "proto3";
 package handicap.coordinator.v1;
 
 // Single bidi stream:
-//   Worker  --> Register, MetricBatch, RunStatus, WorkerHealth
+//   Worker  --> Register, MetricBatch, RunStatus, WorkerHealth, ReportedThrough, ConnectionSeconds
 //   Server  --> RunAssignment, AbortRun, Pong
 service Coordinator {
   rpc Channel(stream WorkerMessage) returns (stream ServerMessage);
@@ -18,6 +18,7 @@ message WorkerMessage {
     RunStatus run_status = 4;
     WorkerHealth health = 5;
     ReportedThrough reported_through = 6;  // 지표 묶음 바로 뒤: 이 초까지 다 보냈다
+    ConnectionSeconds connection_seconds = 7;  // 초별 새 연결 수: 지표 묶음 뒤, ReportedThrough 앞
   }
 }
 
@@ -38,6 +39,7 @@ message Register {
   bool collects_failure_fields = 14;  // 실패 응답 칸을 모은다(B1); false = 옛 부하기
   bool runs_request_mix = 15;         // 흐름 나누기(`type: mix`) 시나리오를 실행할 줄 안다; false = 옛 부하기
   bool applies_connection_mode = 16;  // Profile.connection_mode를 따를 줄 안다; false = 옛 부하기
+  bool counts_connections = 17;       // 새로 맺은 연결 수(ConnectionSeconds)를 셀 줄 안다; false = 옛 부하기
 }
 
 message ReportedThrough {
@@ -45,6 +47,17 @@ message ReportedThrough {
   string worker_id = 2;
   // 이 초까지(포함)의 초별 값을 이 메시지 앞에 다 보냈다. 실행 끝의 마지막 묶음에는 이 값 이하의 초가 들 수 있다.
   int64 through_second = 3;
+}
+
+message ConnectionSecond {
+  int64 ts_second = 1;  // 그 초의 unix 초
+  uint64 opened = 2;    // 그 초에 새로 맺은 연결 수
+}
+
+message ConnectionSeconds {
+  string run_id = 1;
+  string worker_id = 2;
+  repeated ConnectionSecond seconds = 3;
 }
 
 message WorkerHealthSecond {
@@ -278,6 +291,7 @@ message RunAssignment {
   bool wants_reported_through = 13;  // 컨트롤러가 ReportedThrough를 받는다; false = 옛 컨트롤러
   uint32 setup_bundle_count = 14;    // 이 부하기가 데이터셋 행 뒤에 받을 벌 수; 0 = 없음(기다리지 않는다)
   optional FailureFieldLimits failure_field_limits = 15;  // 실패 응답 칸 값 사전 상한; 없음 = 부하기 기본값(100·200)
+  bool wants_connection_seconds = 16;  // 컨트롤러가 ConnectionSeconds를 받는다; false = 옛 컨트롤러
 }
 
 message ThinkTime {

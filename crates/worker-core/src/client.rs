@@ -206,6 +206,7 @@ fn register_message(
         collects_failure_fields: true,
         runs_request_mix: true,
         applies_connection_mode: true,
+        counts_connections: true,
     }
 }
 
@@ -1127,6 +1128,14 @@ mod setup_bundle_tests {
         assert!(r.applies_connection_mode);
         let idle = register_message("w", "", 1, "", "h", true);
         assert!(idle.applies_connection_mode);
+    }
+
+    #[test]
+    fn register_announces_counts_connections() {
+        let r = register_message("w", "r", 1, "", "h", false);
+        assert!(r.counts_connections);
+        let idle = register_message("w", "", 1, "", "h", true);
+        assert!(idle.counts_connections);
     }
 
     /// 이벤트의 이름·필드를 모두 글자로 모으는 subscriber.

@@ -190,6 +190,7 @@ async fn execute_assignment(
     let run_id = assignment.run_id.clone();
     let wants_health = assignment.wants_health;
     let wants_reported_through = assignment.wants_reported_through;
+    let wants_connection_seconds = assignment.wants_connection_seconds;
     // 한 번만 만들어 엔진 계획과 부하기 상태에 같이 넘긴다 — 두 번 만들면 기준이 달라진다.
     let run_clock = run_clock_for(&assignment, handicap_worker_core::clock::skew_ms());
     if let Some(o) = aligned_offset(&assignment, &run_clock) {
@@ -381,6 +382,7 @@ async fn execute_assignment(
                 &run_id_for_forwarder,
                 &worker_id_for_forwarder,
                 wants_reported_through,
+                wants_connection_seconds,
             ) {
                 if tx_metric.send(msg).await.is_err() {
                     debug!("controller stream closed mid-run, dropping batch");
@@ -1079,28 +1081,42 @@ fn split_windows(windows: &mut Vec<MetricWindow>) -> Vec<Vec<MetricWindow>> {
 }
 
 /// 엔진 flush 하나를 와이어 메시지로 옮긴다: 지표 묶음이 있으면 먼저, 그다음 (컨트롤러가 원했고
-/// flush에 값이 있으면) `ReportedThrough`. 신호는 묶음이 비어 건너뛰는 flush에서도 나간다.
+/// flush에 값이 있으면) 새 연결 수, 마지막에 (같은 조건으로) `ReportedThrough`. 새 연결 수와 신호는
+/// 묶음이 비어 건너뛰는 flush에서도 나간다.
 fn flush_to_messages(
     flush: MetricFlush,
     run_id: &str,
     worker_id: &str,
     wants_reported_through: bool,
+    wants_connection_seconds: bool,
 ) -> Vec<WorkerMessage> {
     let through = flush
         .reported_through_second
         .filter(|_| wants_reported_through);
+    let connections = flush
+        .connection_seconds
+        .iter()
+        .filter(|_| wants_connection_seconds)
+        .map(|c| pb::ConnectionSecond {
+            ts_second: c.ts_second,
+            opened: c.opened,
+        })
+        .collect();
     batch_to_messages(
         flush_to_batch(flush, run_id, worker_id),
+        connections,
         through,
         run_id,
         worker_id,
     )
 }
 
-/// 묶음 하나(있으면)를 받기 한도 안의 배치들로 나누고, 신호(있으면)를 맨 뒤에 붙인다.
-/// 순서 = 창만 든 배치(이른 초) → 가장 늦은 창·다른 칸 전부·들어가는 사전 항목 → 사전 항목만 든 배치.
+/// 묶음 하나(있으면)를 받기 한도 안의 배치들로 나누고, 그 뒤에 새 연결 수를
+/// `CONNECTION_SECONDS_MAX`줄씩, 신호(있으면)를 맨 뒤에 붙인다.
+/// 배치 순서 = 창만 든 배치(이른 초) → 가장 늦은 창·다른 칸 전부·들어가는 사전 항목 → 사전 항목만 든 배치.
 fn batch_to_messages(
     batch: Option<MetricBatch>,
+    connections: Vec<pb::ConnectionSecond>,
     through: Option<i64>,
     run_id: &str,
     worker_id: &str,
@@ -1127,6 +1143,15 @@ fn batch_to_messages(
         for values in rest_values {
             out.push(only(Vec::new(), values));
         }
+    }
+    for seconds in connections.chunks(handicap_proto::CONNECTION_SECONDS_MAX) {
+        out.push(WorkerMessage {
+            payload: Some(WorkerPayload::ConnectionSeconds(pb::ConnectionSeconds {
+                run_id: run_id.to_string(),
+                worker_id: worker_id.to_string(),
+                seconds: seconds.to_vec(),
+            })),
+        });
     }
     if let Some(through_second) = through {
         out.push(WorkerMessage {
@@ -2026,7 +2051,7 @@ mod tests {
             f.failure_field_values = (0..300).map(|i| value(i, 4_000)).collect();
             f.reported_through_second = Some(9);
             f.open_loop_started_at_ms = Some(1);
-            let msgs = flush_to_messages(f, "r", "w", true);
+            let msgs = flush_to_messages(f, "r", "w", true, false);
             let batches: Vec<&MetricBatch> = msgs
                 .iter()
                 .filter_map(|m| match &m.payload {
@@ -2150,7 +2175,7 @@ mod tests {
                 failure_field_values: values.clone(),
                 ..Default::default()
             };
-            let msgs = batch_to_messages(Some(batch.clone()), Some(9), "r", "w");
+            let msgs = batch_to_messages(Some(batch.clone()), Vec::new(), Some(9), "r", "w");
             let batches = metric_batches(&msgs);
             let blank = MetricBatch {
                 run_id: "r".into(),
@@ -2224,7 +2249,7 @@ mod tests {
                 dropped: 2,
                 ..Default::default()
             };
-            let msgs = batch_to_messages(Some(batch.clone()), None, "r", "w");
+            let msgs = batch_to_messages(Some(batch.clone()), Vec::new(), None, "r", "w");
             assert_eq!(msgs.len(), 1);
             let Some(WorkerPayload::MetricBatch(b)) = &msgs[0].payload else {
                 panic!("배치여야 한다");
@@ -2293,7 +2318,7 @@ mod tests {
         fn small_values_stay_in_one_batch() {
             let mut f = empty_flush();
             f.failure_field_values = (0..3).map(|i| value(i, 5)).collect();
-            let msgs = flush_to_messages(f, "r", "w", true);
+            let msgs = flush_to_messages(f, "r", "w", true, false);
             assert_eq!(msgs.len(), 1);
             let Some(WorkerPayload::MetricBatch(b)) = &msgs[0].payload else {
                 panic!("배치여야 한다");
@@ -2416,7 +2441,7 @@ mod tests {
 
     #[test]
     fn flush_messages_batch_then_signal() {
-        let msgs = flush_to_messages(window_flush(), "r", "w", true);
+        let msgs = flush_to_messages(window_flush(), "r", "w", true, false);
         assert_eq!(msgs.len(), 2);
         assert!(matches!(
             msgs[0].payload,
@@ -2432,12 +2457,93 @@ mod tests {
         }
     }
 
+    /// `n`개의 연결 초: 41초부터 1초 간격, 수는 2.
+    fn connection_seconds_of(n: i64) -> Vec<handicap_engine::ConnectionSecond> {
+        (0..n)
+            .map(|i| handicap_engine::ConnectionSecond {
+                ts_second: 41 + i,
+                opened: 2,
+            })
+            .collect()
+    }
+
+    fn sent_seconds(msg: &WorkerMessage) -> Vec<(i64, u64)> {
+        match &msg.payload {
+            Some(WorkerPayload::ConnectionSeconds(c)) => {
+                assert_eq!((c.run_id.as_str(), c.worker_id.as_str()), ("r", "w"));
+                c.seconds.iter().map(|s| (s.ts_second, s.opened)).collect()
+            }
+            other => panic!("연결 수 메시지여야 한다: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn connection_seconds_go_between_batch_and_signal() {
+        let mut f = window_flush();
+        f.connection_seconds = connection_seconds_of(1);
+        let msgs = flush_to_messages(f, "r", "w", true, true);
+        assert_eq!(msgs.len(), 3);
+        assert!(matches!(
+            msgs[0].payload,
+            Some(WorkerPayload::MetricBatch(_))
+        ));
+        assert_eq!(sent_seconds(&msgs[1]), vec![(41, 2)]);
+        assert!(matches!(
+            msgs[2].payload,
+            Some(WorkerPayload::ReportedThrough(_))
+        ));
+    }
+
+    #[test]
+    fn connection_seconds_alone_do_not_make_a_batch() {
+        let mut f = empty_flush();
+        f.connection_seconds = connection_seconds_of(1);
+        f.reported_through_second = Some(41);
+        f.open_loop_started_at_ms = Some(1);
+        let msgs = flush_to_messages(f, "r", "w", true, true);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(sent_seconds(&msgs[0]), vec![(41, 2)]);
+        assert!(matches!(
+            msgs[1].payload,
+            Some(WorkerPayload::ReportedThrough(_))
+        ));
+    }
+
+    #[test]
+    fn connection_seconds_are_not_sent_when_not_wanted() {
+        let mut f = empty_flush();
+        f.connection_seconds = connection_seconds_of(1);
+        f.reported_through_second = Some(41);
+        f.open_loop_started_at_ms = Some(1);
+        let msgs = flush_to_messages(f, "r", "w", true, false);
+        assert_eq!(msgs.len(), 1);
+        assert!(matches!(
+            msgs[0].payload,
+            Some(WorkerPayload::ReportedThrough(_))
+        ));
+    }
+
+    #[test]
+    fn connection_seconds_split_at_the_cap() {
+        let n = handicap_proto::CONNECTION_SECONDS_MAX as i64 + 1;
+        assert_eq!(n, 601);
+        let mut f = empty_flush();
+        f.connection_seconds = connection_seconds_of(n);
+        let msgs = flush_to_messages(f, "r", "w", false, true);
+        assert_eq!(msgs.len(), 2);
+        let (first, second) = (sent_seconds(&msgs[0]), sent_seconds(&msgs[1]));
+        assert_eq!((first.len(), second.len()), (600, 1));
+        let got: Vec<(i64, u64)> = first.into_iter().chain(second).collect();
+        let want: Vec<(i64, u64)> = (0..n).map(|i| (41 + i, 2)).collect();
+        assert_eq!(got, want);
+    }
+
     #[test]
     fn empty_flush_with_signal_sends_signal_only() {
         let mut f = empty_flush();
         f.reported_through_second = Some(41);
         f.open_loop_started_at_ms = Some(1);
-        let msgs = flush_to_messages(f, "r", "w", true);
+        let msgs = flush_to_messages(f, "r", "w", true, false);
         assert_eq!(msgs.len(), 1);
         assert!(matches!(
             msgs[0].payload,
@@ -2447,7 +2553,7 @@ mod tests {
 
     #[test]
     fn signal_is_not_sent_when_not_wanted() {
-        let msgs = flush_to_messages(window_flush(), "r", "w", false);
+        let msgs = flush_to_messages(window_flush(), "r", "w", false, false);
         assert_eq!(msgs.len(), 1);
         assert!(matches!(
             msgs[0].payload,
@@ -2456,7 +2562,7 @@ mod tests {
         let mut f = empty_flush();
         f.reported_through_second = Some(41);
         f.open_loop_started_at_ms = Some(1);
-        assert!(flush_to_messages(f, "r", "w", false).is_empty());
+        assert!(flush_to_messages(f, "r", "w", false, false).is_empty());
     }
 
     #[test]

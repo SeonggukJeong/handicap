@@ -106,6 +106,7 @@ impl HandWorker {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await

@@ -2059,6 +2059,7 @@ impl CoordinatorState {
             data_bindings: proto_bindings,
             wants_health: true,
             wants_reported_through: true,
+            wants_connection_seconds: false,
             // 0이면 부하기는 벌을 기다리지 않는다.
             setup_bundle_count: setup.as_ref().map_or(0, |s| s.count),
             failure_field_limits: a.failure_fields.as_ref().map(|s| pb::FailureFieldLimits {
@@ -3301,6 +3302,7 @@ impl Coordinator for CoordinatorService {
                             );
                         }
                     }
+                    Some(WorkerPayload::ConnectionSeconds(_)) => {}
                     Some(WorkerPayload::Health(h)) => {
                         // 지표 묶음과 같은 규칙: 이 스트림이 등록한 이름의 메시지만 받는다.
                         // 지표 경로(`ingest_and_forward`)는 지나지 않는다.
@@ -6021,6 +6023,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -6095,6 +6098,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -8795,6 +8799,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -9517,6 +9522,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -9581,6 +9587,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -9631,6 +9638,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -10372,6 +10380,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -10788,6 +10797,7 @@ mod tests {
                     collects_failure_fields: false,
                     runs_request_mix: false,
                     applies_connection_mode: true,
+                    counts_connections: false,
                 })),
             })
             .await
@@ -10938,6 +10948,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -11093,6 +11104,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -11155,6 +11167,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await
@@ -11226,6 +11239,7 @@ mod tests {
                 collects_failure_fields: false,
                 runs_request_mix: false,
                 applies_connection_mode: true,
+                counts_connections: false,
             })),
         })
         .await

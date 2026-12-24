@@ -186,6 +186,7 @@ impl HandWorker {
                 collects_failure_fields: caps.collects_failure_fields,
                 runs_request_mix: caps.runs_request_mix,
                 applies_connection_mode: caps.applies_connection_mode,
+                counts_connections: false,
             })),
         })
         .await

@@ -52,6 +52,7 @@ fn run_assignment_env_field_exists() {
         data_bindings: vec![],
         wants_health: false,
         wants_reported_through: false,
+        wants_connection_seconds: false,
         setup_bundle_count: 0,
         failure_field_limits: None,
     };
@@ -110,6 +111,7 @@ fn profile_stages_round_trip() {
         data_bindings: vec![],
         wants_health: false,
         wants_reported_through: false,
+        wants_connection_seconds: false,
         setup_bundle_count: 0,
         failure_field_limits: None,
     };
