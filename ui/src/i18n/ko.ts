@@ -4925,4 +4925,95 @@ export const ko = {
       "흐름이 둘 이상이면 「순서대로」는 흐름마다 데이터 일부만 되풀이할 수 있습니다. 모든 행을 고르게 쓰려면 「무작위」를 고르세요.",
     switchToRandom: "무작위로 바꾸기",
   },
+  // 리포트의 「요청별 목표와 실제」 절(request-mix D). 화면과 인쇄가 함께 읽는다.
+  mixReport: {
+    segmentFromStart: (to: string) => `시작 → ${to}`,
+    segmentBetween: (from: string, to: string) => `${from} → ${to}`,
+    segmentWhole: "처음부터 끝까지",
+    mergedLabel: (name: string, others: number) => `${name} 외 ${others}개`,
+    sameNameLabel: (label: string, address: string) => `${label} (${address})`,
+    shareTiny: "0.1% 미만",
+    shareNearlyAll: "99.9% 초과",
+    leadBusiest: (segment: string): LinePart[] => [
+      plain("요청이 가장 몰린 구간은 "),
+      strong(`「${segment}」`),
+      plain("입니다. 이 구간에서 "),
+    ],
+    leadSent: (target: string, sent: string): LinePart[] => [
+      plain(`목표 ${target}번 가운데 `),
+      strong(`${sent}번`),
+      plain("을 보냈고 "),
+    ],
+    leadErrors: (errors: string, share: string): LinePart[] => [
+      plain("오류는 "),
+      strong(`${errors}번(${share})`),
+      plain("입니다."),
+    ],
+    leadNoErrors: "오류는 없습니다.",
+    leadSlowest: (name: string, latency: string): LinePart[] => [
+      plain(" 응답이 가장 느린 요청은 "),
+      strong(`「${name}」`),
+      plain("이고 p95는 "),
+      strong(latency),
+      plain("입니다."),
+    ],
+    leadAllErrors: (all: string): LinePart[] => [
+      plain(" 실행 전체의 오류는 "),
+      strong(`${all}번`),
+      plain("입니다."),
+    ],
+    leadErrorsAllIn: (all: string, segment: string): LinePart[] => [
+      plain(" 실행 전체의 오류는 "),
+      strong(`${all}번`),
+      plain("이고, 모두 "),
+      strong(`「${segment}」`),
+      plain(" 구간에서 났습니다."),
+    ],
+    leadErrorsMostIn: (all: string, segment: string, most: string): LinePart[] => [
+      plain(" 실행 전체의 오류는 "),
+      strong(`${all}번`),
+      plain("이고, "),
+      strong(`「${segment}」`),
+      plain(" 구간에 "),
+      strong(`${most}번`),
+      plain("으로 가장 많습니다."),
+    ],
+    leadNotReached: (
+      segment: string,
+      endedEarly: boolean,
+      target: string,
+      sent: string,
+    ): LinePart[] => [
+      plain("요청이 가장 몰리는 구간 "),
+      strong(`「${segment}」`),
+      plain(
+        `에 이르기 전에 실행이 ${endedEarly ? "끝났습니다" : "멈췄습니다"}. 전체 목표 ${target}번 가운데 `,
+      ),
+      strong(`${sent}번`),
+      plain("을 보냈습니다."),
+    ],
+    leadNotStarted: (target: string): LinePart[] => [
+      plain(`부하가 시작되기 전에 실행이 끝났습니다. 목표 ${target}번 가운데 `),
+      strong("0번"),
+      plain("을 보냈습니다."),
+    ],
+    leadStartsOnly: (target: string, started: string): LinePart[] => [
+      plain(`목표를 요청이 아니라 시작 횟수로 적은 실행입니다. 목표 ${target}번 가운데 `),
+      strong(`${started}번`),
+      plain(" 시작했습니다."),
+    ],
+    unmatchedTitle: "숫자를 함께 맞출 수 없음",
+    unmatchedText:
+      "한 흐름에 든 요청은 함께 나가서, 적은 숫자를 모두 맞출 수 없었습니다. 가장 가까운 숫자로 보냈습니다.",
+    notStartedTitle: "시작하지 못함",
+    notStartedText: "시작할 차례에 흐름을 시작하지 못했습니다.",
+    stopAborted: (time: string) => ` 실행을 ${time}에 중단해서 그 뒤의 몫도 여기 들어 있습니다.`,
+    stopFailed: (time: string) =>
+      ` 실행이 ${time}에 실패로 끝나서 그 뒤의 몫도 여기 들어 있습니다.`,
+    stopEarly: (time: string) => ` 실행이 ${time}에 일찍 끝나서 그 뒤의 몫도 여기 들어 있습니다.`,
+    slotsFull: (slots: string, dropped: string) =>
+      ` 동시 요청 상한(${slots}개)이 모두 쓰이고 있어 시작하지 못한 것이 ${dropped}번입니다.`,
+    cutTitle: "흐름이 끊김",
+    cutText: "흐름이 이 요청까지 가지 못했습니다. 앞 요청이 실패했거나 실행이 끝났을 때입니다.",
+  },
 } as const;
