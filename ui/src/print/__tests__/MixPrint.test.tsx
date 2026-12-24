@@ -119,7 +119,7 @@ describe("인쇄 「요청별 목표와 실제」", () => {
     for (const kind of ["standard", "summary"] as const) {
       const read = new ReadHeights();
       if (kind === "standard") standardBlocks(doc, read);
-      else summaryBlocks(doc, read, 0);
+      else for (const level of [0, 8] as const) summaryBlocks(doc, read, level);
       const wanted = [...read.ids].filter(isMix).sort();
       expect(wanted.length).toBeGreaterThan(0);
 
@@ -267,7 +267,6 @@ describe("인쇄 「요청별 목표와 실제」", () => {
   it("print_address_is_redacted", async () => {
     const f = mixReportFixture();
     const [a, b] = f.request_mix.rows;
-    // 이름이 같으면 문장·그림 이름에도 주소가 붙는다
     const same = { ...b, row: { steps: [{ id: "b", name: "목록 조회" }] } };
     const doc = docOf({ ...f, request_mix: { ...f.request_mix, rows: [a, same] } }, [
       URLS[0],
@@ -276,8 +275,98 @@ describe("인쇄 「요청별 목표와 실제」", () => {
     for (const kind of ["standard", "summary"] as const) {
       const { container, ready } = renderDoc(doc, kind);
       await ready();
-      expect(container).toHaveTextContent("「목록 조회 (GET /a?…)」");
+      expect(container).toHaveTextContent("「② 목록 조회」");
+      if (kind === "standard") expect(container).toHaveTextContent("② 목록 조회GET /a?…");
       expect(container.innerHTML).not.toContain("SECRET");
+    }
+  });
+
+  it("same_names_are_told_apart_by_number_everywhere", async () => {
+    const f = mixReportFixture();
+    const [a, b] = f.request_mix.rows;
+    const rows = [a, b].map((r, i) => ({
+      ...r,
+      row: { steps: [{ id: ["a", "b"][i], name: "조회" }] },
+    }));
+    // 1,900자 주소이고 물음표 뒤만 다르다
+    const path = "abcdefghi/".repeat(189);
+    const doc = docOf({ ...f, request_mix: { ...f.request_mix, rows } }, [
+      `https://h/${path}x?type=a`,
+      `https://h/${path}x?type=b`,
+    ]);
+    const { container, ready } = renderDoc(doc);
+    await ready();
+    const names = (table: string) =>
+      [...screen.getByRole("table", { name: table }).querySelectorAll("tbody b")].map(
+        (n) => n.textContent,
+      );
+    expect(names("3. 요청별 목표와 실제")).toEqual(["① 조회", "② 조회"]);
+    expect(names("목표와 다른 까닭")).toEqual(["② 조회"]);
+    expect([...container.querySelectorAll(".p-mix-charts b")].map((n) => n.textContent)).toEqual([
+      "① 조회",
+      "② 조회",
+    ]);
+    const slowestCells = [
+      ...screen.getByRole("table", { name: "구간별 결과" }).querySelectorAll("tbody tr"),
+    ].map((r) => r.lastElementChild?.textContent);
+    expect(slowestCells).toEqual(["② 조회 · 0.09초", "② 조회 · 0.21초"]);
+    const lead = container.querySelector(".p-doc .p-mix-lead");
+    expect(lead).toHaveTextContent("응답이 가장 느린 요청은 「② 조회」이고 p95는 0.21초입니다.");
+    expect(lead).not.toHaveTextContent("abcdefghi");
+    for (const small of container.querySelectorAll(".p-mix-address")) {
+      expect(small.textContent!.length).toBe(114);
+    }
+  });
+
+  it("address_never_cuts_a_placeholder", async () => {
+    // 앞 67자 · 뒤 46자에서 자르면 {{userId}}와 {{orderId}}가 잘린다
+    const url = `https://h/${"p".repeat(56)}/{{userId}}/${"m".repeat(40)}/{{orderId}}/${"q".repeat(38)}`;
+    const { container, ready } = renderDoc(docOf(mixReportFixture(), [url, URLS[1]]));
+    await ready();
+    expect(container.querySelector(".p-doc .p-mix-address")).toHaveTextContent(
+      `GET /${"p".repeat(56)}/…/${"q".repeat(38)}`,
+    );
+  });
+
+  it("mixed_rows_say_what_they_count", async () => {
+    const f = mixReportFixture();
+    const [a, b] = f.request_mix.rows;
+    const flow = { ...b, row: { flow: 1 }, started: 100, sent: 100, errors: undefined };
+    const { container, ready } = renderDoc(
+      docOf({
+        ...f,
+        request_mix: {
+          ...f.request_mix,
+          flows: [null, "구매 내역 보기"],
+          rows: [{ ...a, started: 150, sent: 150 }, flow],
+        },
+      }),
+    );
+    await ready();
+    const rows = screen
+      .getByRole("table", { name: "목표와 다른 까닭" })
+      .querySelectorAll("tbody tr");
+    expect([...rows].map((r) => [...r.children].map((c) => c.textContent))).toEqual([
+      ["목록 조회", "200", "–", "−50", "–", "150"],
+      ["구매 내역 보기 (시작 횟수)", "160", "–", "−60", "–", "100"],
+    ]);
+    const requests = screen.getByRole("table", { name: "3. 요청별 목표와 실제" });
+    expect(requests).not.toHaveTextContent("구매 내역 보기");
+    expect(container).not.toHaveTextContent("목록 조회 (시작 횟수)");
+  });
+
+  it("요약본이 넘치면 짧은 문장을 싣는다", async () => {
+    const spy = spyHeights((id) =>
+      id === "kpis" ? 200 : id === "mix:summary" ? 60 : id === "mix:summary:short" ? 20 : 0,
+    );
+    try {
+      const { container, ready } = renderDoc(docOf(), "summary");
+      await ready();
+      expect(container.querySelector(".p-doc .p-mix-lead")).toHaveTextContent(
+        /^요청이 가장 몰린 구간은 「오픈 → 마감」입니다\. 이 구간에서 목표 230번 가운데 220번을 보냈고 오류는 6번\(2\.7%\)입니다\.$/,
+      );
+    } finally {
+      spy.mockRestore();
     }
   });
 

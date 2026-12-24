@@ -17,7 +17,7 @@ import {
   type MixPrintModel,
   type MixTableId,
 } from "../mixPrint";
-import { middleEllipsis, requestLineBudget } from "../redact";
+import { addressEllipsis, requestLineBudget } from "../redact";
 
 const T = ko.mixReport;
 const K = ko.print.mix;
@@ -58,10 +58,10 @@ export function MixOnly({ title, mix }: { title: string; mix: MixPrintModel }) {
 }
 
 /** 요약본에는 문장만. */
-export function MixSummary({ mix }: { mix: MixPrintModel }) {
+export function MixSummary({ parts }: { parts: LinePart[] }) {
   return (
     <div className="p-mix-summary">
-      <MixLead parts={mix.lead} />
+      <MixLead parts={parts} />
     </div>
   );
 }
@@ -222,9 +222,9 @@ function RequestTable({ title, mix, from, to, measure }: SliceProps & { title: s
           data-measure={measure ? MEASURE_IDS.mixRowId("mix", from + i) : undefined}
         >
           <td className="p-l">
-            <b>{r.merged > 1 ? T.mergedLabel(r.name, r.merged - 1) : r.name}</b>
+            <b>{r.label}</b>
             {r.address !== null && (
-              <small className="p-mix-address">{middleEllipsis(r.address, ADDRESS_CHARS)}</small>
+              <small className="p-mix-address">{addressEllipsis(r.address, ADDRESS_CHARS)}</small>
             )}
           </td>
           <CountCells target={r.target} sent={r.sent} errors={r.errors ?? 0} />
@@ -329,6 +329,7 @@ function ReasonTable({ title, mix, from, to, measure }: SliceProps & { title: st
         >
           <td className="p-l">
             <b>{r.row.label}</b>
+            {r.row.kind !== "request" && ` (${T.startCount})`}
           </td>
           <td>{countText(r.target)}</td>
           <td>{partText(r.unmatched)}</td>

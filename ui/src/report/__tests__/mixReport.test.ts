@@ -11,6 +11,7 @@ import {
   mixReportModel,
   reasonNotes,
   shareText,
+  shortLeadParts,
   sumCells,
   type MixReportModel,
 } from "../mixReport";
@@ -89,6 +90,17 @@ describe("leadParts", () => {
     const same = withErrors(6, 6);
     expect(model(same).mostErrors).toBeNull();
     expect(lead(same)).toContain(" 실행 전체의 오류는 12번입니다.");
+  });
+
+  it("short_lead_stops_at_the_busiest_segment", () => {
+    const short = (f: MixFixture) => partsText(shortLeadParts(model(f)));
+    expect(short(withErrors(9, 6))).toBe(`${HEAD}오류는 6번(2.7%)입니다.`);
+    expect(short(withErrors(9, 0))).toBe(`${HEAD}오류는 없습니다.`);
+    // 가장 몰린 구간을 말하지 않는 글은 짧은 꼴이 따로 없다
+    const stopped = stoppedAt(mixReportFixture(), 8, "aborted", 8_000);
+    for (const f of [stopped, onlyStarts(18, true), onlyStarts(0, false)]) {
+      expect(short(f)).toBe(lead(f));
+    }
   });
 
   it("lead_before_the_busiest_segment", () => {

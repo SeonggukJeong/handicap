@@ -4108,6 +4108,7 @@ export const ko = {
     },
     // 요청별 목표와 실제 절. 화면과 같은 글은 `mixReport`의 것을 쓴다.
     mix: {
+      numberedLabel: (no: string, label: string) => `${no} ${label}`,
       headDifference: "차이",
       headErrors: "오류",
       headP95: "p95",

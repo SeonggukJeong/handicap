@@ -126,7 +126,9 @@ function AtomicContent({ id, doc }: { id: string; doc: PrintDoc }): ReactNode {
         <MixOnly title={doc.sectionNo.mix} mix={doc.mix} />
       ) : null;
     case "mix:summary":
-      return doc.mix ? <MixSummary mix={doc.mix} /> : null;
+      return doc.mix ? <MixSummary parts={doc.mix.lead} /> : null;
+    case "mix:summary:short":
+      return doc.mix ? <MixSummary parts={doc.mix.shortLead} /> : null;
     case "mix:whynotes":
       return doc.mix ? <MixWhyNotes mix={doc.mix} /> : null;
     case "setup:kinds":

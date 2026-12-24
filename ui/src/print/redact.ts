@@ -7,27 +7,38 @@ const TOK = "\uE000";
 const OPEN = "\uE001";
 
 /**
- * 자리표시자 `${…}`(첫 `}`까지 — 엔진·`resolveForDisplay`와 같은 닫힘 규칙)·`{{…}}`(첫 `}}`까지)를
- * 같은 길이의 TOK으로 가린다(위치 보존). 닫히지 않은 자리표시자부터 끝까지는 OPEN(모호).
- * 가린 문자열에서 구분자·`@`를 찾으므로 자리표시자 기본값 속 `/`·`@`는 판정에 끼지 않는다.
+ * 자리표시자 `${…}`(첫 `}`까지 — 엔진·`resolveForDisplay`와 같은 닫힘 규칙)·`{{…}}`(첫 `}}`까지)의
+ * [start, end). 닫히지 않은 것은 글자 끝까지이고 마지막이다.
  */
-function maskPlaceholders(s: string): string {
-  let out = "";
+function placeholders(s: string): { start: number; end: number; closed: boolean }[] {
+  const out: { start: number; end: number; closed: boolean }[] = [];
   let i = 0;
   while (i < s.length) {
     const close = s.startsWith("${", i) ? "}" : s.startsWith("{{", i) ? "}}" : null;
     if (close === null) {
-      out += s[i];
       i += 1;
       continue;
     }
     const e = s.indexOf(close, i + 2);
-    if (e === -1) return out + OPEN.repeat(s.length - i);
-    const end = e + close.length;
-    out += TOK.repeat(end - i);
+    const end = e === -1 ? s.length : e + close.length;
+    out.push({ start: i, end, closed: e !== -1 });
     i = end;
   }
   return out;
+}
+
+/**
+ * 자리표시자를 같은 길이의 TOK으로 가린다(위치 보존). 닫히지 않은 자리표시자부터 끝까지는 OPEN(모호).
+ * 가린 문자열에서 구분자·`@`를 찾으므로 자리표시자 기본값 속 `/`·`@`는 판정에 끼지 않는다.
+ */
+function maskPlaceholders(s: string): string {
+  let out = "";
+  let from = 0;
+  for (const p of placeholders(s)) {
+    out += s.slice(from, p.start) + (p.closed ? TOK : OPEN).repeat(p.end - p.start);
+    from = p.end;
+  }
+  return out + s.slice(from);
 }
 
 /**
@@ -129,6 +140,19 @@ export function middleEllipsis(s: string, max: number): string {
   const head = Math.floor((max - 1) * 0.6);
   const tail = max - 1 - head;
   return s.slice(0, head) + "…" + s.slice(s.length - tail);
+}
+
+/** `middleEllipsis`와 같되, 자르는 자리에 걸린 자리표시자는 통째로 뺀다. */
+export function addressEllipsis(s: string, max: number): string {
+  if (s.length <= max) return s;
+  let head = Math.floor((max - 1) * 0.6);
+  let tail = s.length - (max - 1 - head);
+  for (const p of placeholders(s)) {
+    if (!p.closed) continue;
+    if (p.start < head && head < p.end) head = p.start;
+    if (p.start < tail && tail < p.end) tail = p.end;
+  }
+  return s.slice(0, head) + "…" + s.slice(tail);
 }
 
 export function requestLine(method: string, urlTemplate: string): string {

@@ -18,7 +18,7 @@ export type MixRowView = MixNumbers & {
   index: number; // request_mix.rows의 번호. 색·고르기의 열쇠
   kind: "request" | "flow" | "start";
   name: string; // 첫 스텝 이름 · 흐름 이름 · 「시나리오 시작」
-  label: string; // 한 줄 자리의 이름(「외 N개」, 이름이 같으면 주소를 덧붙임)
+  label: string; // 한 줄 자리의 이름(「외 N개」, 이름이 같으면 `SameName`이 만든 것)
   merged: number; // 합친 스텝 수(아니면 1)
   address: string | null;
   started: number;
@@ -62,6 +62,11 @@ export type MixReason = {
   cut: number | null;
 };
 
+type AddressOf = (stepId: string) => string | null;
+
+/** 다른 줄과 이름이 같은 요청 줄의 `label`을 첫 스텝을 보고 만든다. */
+export type SameName = (label: string, stepId: string) => string;
+
 /** 보통 이만큼까지는 일찍 끝나도 끝까지 돈 것으로 본다(초). */
 const FULL_SLACK = 5;
 
@@ -92,7 +97,14 @@ export const isFar = (diff: number, target: number): boolean =>
 
 const count = (v: number): string => Math.round(v).toLocaleString("en-US");
 
-function rowsOf(mix: ReportRequestMix, addressOf: (stepId: string) => string | null): MixRowView[] {
+const withAddress =
+  (addressOf: AddressOf): SameName =>
+  (label, stepId) => {
+    const address = addressOf(stepId);
+    return address === null ? label : ko.mixReport.sameNameLabel(label, address);
+  };
+
+function rowsOf(mix: ReportRequestMix, addressOf: AddressOf, sameName: SameName): MixRowView[] {
   const rows = mix.rows.map((line, index): MixRowView => {
     const { row } = line;
     const step = "steps" in row ? row.steps[0] : undefined;
@@ -122,11 +134,11 @@ function rowsOf(mix: ReportRequestMix, addressOf: (stepId: string) => string | n
   });
   const uses = new Map<string, number>();
   for (const r of rows) uses.set(r.label, (uses.get(r.label) ?? 0) + 1);
-  return rows.map((r) =>
-    r.address !== null && (uses.get(r.label) ?? 0) > 1
-      ? { ...r, label: ko.mixReport.sameNameLabel(r.label, r.address) }
-      : r,
-  );
+  return rows.map((r) => {
+    const { row } = mix.rows[r.index];
+    const step = "steps" in row ? row.steps[0] : undefined;
+    return step && (uses.get(r.label) ?? 0) > 1 ? { ...r, label: sameName(r.label, step.id) } : r;
+  });
 }
 
 function segmentsOf(mix: ReportRequestMix, rows: MixRowView[]): MixSegmentView[] {
@@ -224,14 +236,15 @@ function slotsOf(profile: unknown): number | null {
   return typeof profile.max_in_flight === "number" ? profile.max_in_flight : null;
 }
 
-/** request_mix가 없거나 줄·구간이 비면 null. */
+/** request_mix가 없거나 줄·구간이 비면 null. 이름이 같은 요청은 주소로 가르고, 인쇄는 `sameName`을 준다. */
 export function mixReportModel(
   report: MixSource,
-  addressOf: (stepId: string) => string | null,
+  addressOf: AddressOf,
+  sameName: SameName = withAddress(addressOf),
 ): MixReportModel | null {
   const mix = report.request_mix;
   if (!mix || mix.rows.length === 0 || mix.segments.length === 0) return null;
-  const rows = rowsOf(mix, addressOf);
+  const rows = rowsOf(mix, addressOf, sameName);
   const requests = rows.filter((r) => r.kind === "request");
   const segments = segmentsOf(mix, rows);
   const busiest = busiestOf(segments, requests);
@@ -270,8 +283,8 @@ export function slowest(
   return found;
 }
 
-/** 화면과 인쇄의 응답 시간 꼴이 달라 글자는 부르는 쪽이 만든다. */
-export function leadParts(m: MixReportModel, latencyText: (us: number) => string): LinePart[] {
+/** 가장 몰린 구간의 목표·보냄·오류까지. 그 구간이 없거나 이르지 못했으면 그 사정. */
+export function shortLeadParts(m: MixReportModel): LinePart[] {
   const t = ko.mixReport;
   if (m.requests.length === 0) {
     let target = 0;
@@ -291,6 +304,26 @@ export function leadParts(m: MixReportModel, latencyText: (us: number) => string
     );
   }
   const here = sumCells(requestCells(segment, m.requests));
+  return joinParts(
+    m.segments.length > 1 ? t.leadBusiest(segment.name) : [],
+    t.leadSent(count(here.target), count(here.sent)),
+    here.errors > 0
+      ? t.leadErrors(count(here.errors), shareText(here.errors, here.sent))
+      : [plain(t.leadNoErrors)],
+  );
+}
+
+/**
+ * 짧은 글에 가장 느린 요청과 실행 전체의 오류를 잇는다.
+ * 화면과 인쇄의 응답 시간 꼴이 달라 글자는 부르는 쪽이 만든다.
+ */
+export function leadParts(m: MixReportModel, latencyText: (us: number) => string): LinePart[] {
+  const short = shortLeadParts(m);
+  if (m.requests.length === 0 || !m.reached) return short;
+  const t = ko.mixReport;
+  const whole = sumCells(m.requests);
+  const segment = m.segments[m.busiest];
+  const here = sumCells(requestCells(segment, m.requests));
   const slow = here.sent > 0 ? slowest(segment, m.requests) : null;
   let elsewhere: LinePart[] = [];
   if (whole.errors > here.errors) {
@@ -307,11 +340,7 @@ export function leadParts(m: MixReportModel, latencyText: (us: number) => string
     }
   }
   return joinParts(
-    m.segments.length > 1 ? t.leadBusiest(segment.name) : [],
-    t.leadSent(count(here.target), count(here.sent)),
-    here.errors > 0
-      ? t.leadErrors(count(here.errors), shareText(here.errors, here.sent))
-      : [plain(t.leadNoErrors)],
+    short,
     slow ? t.leadSlowest(slow.row.label, latencyText(slow.us)) : [],
     elsewhere,
   );

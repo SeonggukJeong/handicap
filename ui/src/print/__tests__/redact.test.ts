@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  addressEllipsis,
   displayPath,
   hostOf,
   middleEllipsis,
@@ -177,6 +178,23 @@ describe("displayPath / ellipsis / requestLine", () => {
     const r = middleEllipsis(s, 20);
     expect(r.length).toBe(20);
     expect(r).toBe("a".repeat(11) + "…" + "b".repeat(8));
+  });
+  it("address_ellipsis_keeps_placeholders_whole", () => {
+    // 한도 21: 앞 12자 · 뒤 8자
+    expect(addressEllipsis("GET /{{userId}}/a/b/c/{{orderId}}", 21)).toBe("GET /…");
+    expect(addressEllipsis("GET /ab/${userId}/c/d/e/f${ID}/gh", 21)).toBe("GET /ab/…${ID}/gh");
+    expect(addressEllipsis("GET /ab/${userId}/c/d/e/f${ID}/ghi", 21)).toBe("GET /ab/…/ghi");
+    // 맞붙은 자리표시자는 서로 다른 것이다
+    expect(addressEllipsis("GET /{{abc}}{{defg}}/hijklmnopqr", 21)).toBe("GET /{{abc}}…klmnopqr");
+    // 자리표시자를 자르지 않으면 `middleEllipsis`와 같다
+    const plain = "GET /" + "abcdefghi/".repeat(9);
+    expect(addressEllipsis(plain, 21)).toBe(middleEllipsis(plain, 21));
+    expect(addressEllipsis("GET /{{userId}}", 21)).toBe("GET /{{userId}}");
+    // 한도보다 긴 자리표시자는 통째로 빠진다
+    expect(addressEllipsis(`GET /a/{{${"x".repeat(300)}}}/b`, 114)).toBe("GET /a/…/b");
+    // 닫히지 않은 것은 자리표시자가 아니라 보통 글자다
+    const open = `GET /{{${"x".repeat(40)}`;
+    expect(addressEllipsis(open, 21)).toBe(middleEllipsis(open, 21));
   });
   it("request_line", () => {
     expect(requestLine("GET", "/a?x")).toBe("GET /a?…");

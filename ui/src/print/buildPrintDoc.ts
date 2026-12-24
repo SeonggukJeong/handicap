@@ -533,7 +533,7 @@ export function summaryBlocks(doc: PrintDoc, h: Heights, level: LadderLevel): Bl
     if (hasStairStop(doc)) out.push(atom(h, "stair:stop"));
     out.push(atom(h, "stair:headline:short"));
   }
-  if (doc.mix !== null) out.push(atom(h, "mix:summary"));
+  if (doc.mix !== null) out.push(atom(h, level >= 6 ? "mix:summary:short" : "mix:summary"));
   if (doc.otherRows.some((r) => r.judgement === "fail")) {
     out.push(atom(h, level >= 5 ? "other:line" : level >= 4 ? "other:summary1" : "other:summary3"));
   }

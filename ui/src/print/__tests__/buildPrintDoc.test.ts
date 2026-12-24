@@ -11,7 +11,13 @@ import {
   type Heights,
   type PrintDoc,
 } from "../buildPrintDoc";
-import { totalHeight, type Block, type LadderLevel } from "../paginate";
+import {
+  PAGE_BODY_MM,
+  chooseSummaryLevel,
+  totalHeight,
+  type Block,
+  type LadderLevel,
+} from "../paginate";
 import { shortSummary } from "../sentences";
 import { PLOT_X1_MM, chartReadingLine, markerX } from "../chartModel";
 import { basisLine } from "../../components/report/basisText";
@@ -1031,10 +1037,30 @@ describe("요청별 목표와 실제 블록", () => {
     const d = mixDoc(mixReportFixture());
     for (const l of LEVELS) {
       const ids = idsOf(summaryBlocks(d, new Map(), l));
-      expect(ids.filter((id) => id.startsWith("mix"))).toEqual(["mix:summary"]);
-      expect(ids[ids.indexOf("mix:summary") - 1]).toBe("kpis");
+      // 판정 상자와 함께 6단계부터 짧은 문장
+      const sentence = l >= 6 ? "mix:summary:short" : "mix:summary";
+      expect(ids.filter((id) => id.startsWith("mix"))).toEqual([sentence]);
+      expect(ids[ids.indexOf(sentence) - 1]).toBe("kpis");
       const without = idsOf(summaryBlocks(mixDoc(null), new Map(), l));
-      expect(without).toEqual(ids.filter((id) => id !== "mix:summary"));
+      expect(without).toEqual(ids.filter((id) => id !== sentence));
     }
+  });
+
+  it("a_tall_sentence_shortens_before_rows_are_cut", () => {
+    const d = mixDoc(mixReportFixture());
+    const heights = (full: number): Heights =>
+      new Map([
+        ["kpis", 200],
+        ["mix:summary", full],
+        ["mix:summary:short", 20],
+      ]);
+    const chosen = (full: number) => {
+      const h = heights(full);
+      const r = chooseSummaryLevel((l) => summaryBlocks(d, h, l), PAGE_BODY_MM);
+      const ids = r.pages.flat().map((i) => i.id);
+      return { level: r.level, fits: r.fits, mix: ids.filter((id) => id.startsWith("mix")) };
+    };
+    expect(chosen(30)).toEqual({ level: 0, fits: true, mix: ["mix:summary"] });
+    expect(chosen(60)).toEqual({ level: 6, fits: true, mix: ["mix:summary:short"] });
   });
 });

@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { Report } from "../../api/schemas";
 import { partsText } from "../../i18n/lineParts";
 import { mixReportFixture, type MixFixture } from "../../report/__tests__/mixFixture";
+import { stepNo } from "../format";
 import { mixPrintModel, slowestText } from "../mixPrint";
 import type { StepRow } from "../stepTable";
 
-const stepRow = (stepId: string, requestLine: string | null) =>
-  ({ stepId, requestLine }) as StepRow;
-const STEPS = [stepRow("a", "GET /items"), stepRow("b", "POST /orders")];
+const stepRow = (stepId: string, requestLine: string | null, index: number) =>
+  ({ stepId, requestLine, index, no: stepNo(index) }) as StepRow;
+const STEPS = [stepRow("a", "GET /items", 0), stepRow("b", "POST /orders", 1)];
 
 const modelOf = (f: MixFixture, steps = STEPS) => mixPrintModel(f as unknown as Report, steps)!;
 
@@ -62,6 +63,45 @@ describe("mixPrintModel", () => {
   it("주소는 단계별 표의 가린 주소이고, 못 찾으면 비운다", () => {
     const { model } = modelOf(mixReportFixture(), [STEPS[0]]);
     expect(model.requests.map((r) => r.address)).toEqual(["GET /items", null]);
+  });
+
+  it("same_names_get_the_step_number", () => {
+    const f = mixReportFixture();
+    const named = (steps: { id: string; name: string }[][]): MixFixture => ({
+      ...f,
+      request_mix: {
+        ...f.request_mix,
+        rows: f.request_mix.rows.map((r, i) => ({ ...r, row: { steps: steps[i] } })),
+      },
+    });
+    const labels = (steps: { id: string; name: string }[][], rows = STEPS) =>
+      modelOf(named(steps), rows).model.rows.map((r) => r.label);
+    const [a, b] = [
+      { id: "a", name: "조회" },
+      { id: "b", name: "조회" },
+    ];
+    expect(labels([[a], [b]])).toEqual(["① 조회", "② 조회"]);
+    expect(labels([[b], [a]])).toEqual(["② 조회", "① 조회"]);
+    // 합친 줄은 첫 스텝의 번호
+    const c = { id: "c", name: "조회" };
+    const d = { id: "d", name: "조회" };
+    const four = [...STEPS, stepRow("c", null, 2), stepRow("d", null, 24)];
+    expect(
+      labels(
+        [
+          [b, c],
+          [d, a],
+        ],
+        four,
+      ),
+    ).toEqual(["② 조회 외 1개", "25. 조회 외 1개"]);
+    // 겹치지 않거나 번호를 모르면 이름만
+    expect(labels([[a], [b, c]])).toEqual(["조회", "조회 외 1개"]);
+    expect(labels([[a], [b]], [])).toEqual(["조회", "조회"]);
+
+    const m = modelOf(named([[a], [b]]));
+    expect(partsText(m.lead)).toContain("응답이 가장 느린 요청은 「② 조회」이고");
+    expect(slowestText(m.model, m.model.segments[1])).toBe("② 조회 · 0.21초");
   });
 
   it("request_mix가 없으면 null", () => {
