@@ -2036,19 +2036,21 @@ fn write_stairs_sheet(wb: &mut Workbook, st: &crate::stair::StairReport) {
     }
 }
 
-const REQUEST_MIX_COLUMNS: [&str; 11] = [
+const REQUEST_MIX_COLUMNS: [&str; 12] = [
     "request", "url", "target", "planned", "started", "sent", "errors", "mean_ms", "p50_ms",
-    "p95_ms", "p99_ms",
+    "p95_ms", "p99_ms", "capped",
 ];
 
-const REQUEST_MIX_SEGMENT_COLUMNS: [&str; 9] = [
+const REQUEST_MIX_SEGMENT_COLUMNS: [&str; 10] = [
     "request", "segment", "start_s", "end_s", "target", "planned", "sent", "errors", "p95_ms",
+    "capped",
 ];
 
 /// 요청별 목표 표의 칸. `Number`는 CSV에 적는 글자이고 XLSX에는 그 값을 숫자로 쓴다.
 enum MixCell {
     Text(String),
     Number(String),
+    Bool(bool),
     Empty,
 }
 
@@ -2124,6 +2126,7 @@ fn request_mix_lines(report: &ReportJson, mix: &MixReport) -> Vec<Vec<MixCell>> 
                 mix_ms(stats.map(|s| s.p50_us)),
                 mix_ms(stats.map(|s| s.p95_us)),
                 mix_ms(stats.map(|s| s.p99_us)),
+                stats.map_or(MixCell::Empty, |s| MixCell::Bool(s.capped)),
             ]
         })
         .collect()
@@ -2160,6 +2163,8 @@ fn request_mix_segment_lines(mix: &MixReport) -> Vec<Vec<MixCell>> {
                 mix_count(cell.sent),
                 mix_count(cell.errors),
                 mix_ms(cell.p95_us),
+                cell.p95_us
+                    .map_or(MixCell::Empty, |_| MixCell::Bool(cell.capped)),
             ]);
         }
     }
@@ -2179,6 +2184,7 @@ pub fn report_to_request_mix_csv(report: &ReportJson) -> Option<Vec<u8>> {
             .map(|cell| match cell {
                 MixCell::Text(s) => csv_text(s),
                 MixCell::Number(n) => n.as_str().into(),
+                MixCell::Bool(b) => b.to_string().into(),
                 MixCell::Empty => "".into(),
             })
             .collect();
@@ -2221,6 +2227,9 @@ fn write_mix_sheet(wb: &mut Workbook, name: &str, columns: &[&str], lines: &[Vec
                 MixCell::Number(n) => {
                     ws.write_number(r, c as u16, n.parse::<f64>().expect("number cell"))
                         .expect("w");
+                }
+                MixCell::Bool(b) => {
+                    ws.write_boolean(r, c as u16, *b).expect("w");
                 }
                 MixCell::Empty => {}
             }
@@ -3008,7 +3017,8 @@ mod tests {
         }
     }
 
-    /// 요청 줄(스텝 둘을 합침) + 흐름 줄 하나, 구간 둘(`from` 없음 → 「마감」, 「마감」 → 이름 없음).
+    /// 시작 줄 · 흐름 줄 · 요청 줄(스텝 둘을 합침) 순서의 세 줄, 구간 둘(`from` 없음 → 「마감」,
+    /// 「마감」 → 이름 없음).
     fn mix_report_sample() -> ReportJson {
         use crate::request_mix::report::{MixReport, MixRow, MixSegment, MixSegmentRow};
         use crate::request_mix::{SnapshotPoint, SnapshotRow, SnapshotStep};
@@ -3019,9 +3029,9 @@ mod tests {
         let point = |name: &str, at_seconds: u32| SnapshotPoint {
             name: name.into(),
             at_seconds,
-            targets: vec![10.0, 1.0],
-            actual: vec![10.0, 1.0],
-            starts: vec![10.0, 1.0],
+            targets: vec![1.0, 1.0, 10.0],
+            actual: vec![1.0, 1.0, 10.0],
+            starts: vec![1.0, 1.0, 10.0],
         };
         let row =
             |row: SnapshotRow, sent: u64, errors: Option<u64>, stats: Option<(u64, u64, u64)>| {
@@ -3036,15 +3046,19 @@ mod tests {
                     seconds: Vec::new(),
                 }
             };
-        let cell =
-            |target: f64, planned: f64, sent: Option<u64>, p95_us: Option<u64>| MixSegmentRow {
-                target,
-                planned,
-                sent,
-                errors: sent.map(|_| 3),
-                p95_us,
-                capped: false,
-            };
+        let cell = |target: f64,
+                    planned: f64,
+                    sent: Option<u64>,
+                    errors: Option<u64>,
+                    p95_us: Option<u64>| MixSegmentRow {
+            target,
+            planned,
+            sent,
+            errors,
+            p95_us,
+            // 60초 칸의 값만 걸린 것으로 표시한다.
+            capped: p95_us == Some(60_000_000),
+        };
         let segment =
             |from: Option<u32>, to: u32, start: u32, rows: Vec<MixSegmentRow>| MixSegment {
                 from,
@@ -3055,11 +3069,12 @@ mod tests {
             };
         let mut r = report_with_steps(vec![step("a", 10, 50)]);
         r.run.profile = serde_json::json!({"request_mix": {"rows": [
+            {"start": true},
+            {"flow": "보기만"},
             {"steps": [
                 {"id": "a", "url": "GET http://x/odds?v=${V}"},
                 {"id": "b", "url": "GET http://x/other"}
-            ]},
-            {"flow": "보기만"}
+            ]}
         ]}});
         r.request_mix = Some(MixReport {
             flows: vec![Some("보기만".into())],
@@ -3068,13 +3083,14 @@ mod tests {
             repeat: 1,
             started_at_ms: Some(0),
             rows: vec![
+                row(SnapshotRow::Start(true), 8, None, None),
+                row(SnapshotRow::Flow(0), 12, None, None),
                 row(
                     SnapshotRow::Steps(vec![step_ref("a", "=odds"), step_ref("b", "둘째")]),
                     97,
                     Some(3),
                     Some((1, 2, 3)),
                 ),
-                row(SnapshotRow::Flow(0), 12, None, None),
             ],
             segments: vec![
                 segment(
@@ -3082,15 +3098,20 @@ mod tests {
                     0,
                     0,
                     vec![
-                        cell(100.12345, 99.5, Some(97), Some(1_500)),
-                        cell(5.0, 5.0, None, None),
+                        cell(4.0, 4.0, Some(4), None, None),
+                        cell(5.0, 5.0, None, None, None),
+                        cell(100.12345, 99.5, Some(97), Some(3), Some(1_500)),
                     ],
                 ),
                 segment(
                     Some(0),
                     1,
                     10,
-                    vec![cell(0.0, 0.0, Some(0), None), cell(7.0, 7.0, None, None)],
+                    vec![
+                        cell(6.0, 6.0, Some(4), None, None),
+                        cell(7.0, 7.0, None, None, None),
+                        cell(0.0, 0.0, Some(7), Some(3), Some(60_000_000)),
+                    ],
                 ),
             ],
         });
@@ -3106,11 +3127,13 @@ mod tests {
         assert_eq!(
             lines,
             vec![
-                "request,segment,start_s,end_s,target,planned,sent,errors,p95_ms",
-                "'=odds 외 1개,시작 → 마감,0,10,100.123,99.5,97,3,1.500",
-                "'=odds 외 1개,마감 → 시점 2,10,20,0,0,0,3,",
-                "보기만 (시작 횟수),시작 → 마감,0,10,5,5,,,",
-                "보기만 (시작 횟수),마감 → 시점 2,10,20,7,7,,,",
+                "request,segment,start_s,end_s,target,planned,sent,errors,p95_ms,capped",
+                "'=odds 외 1개,시작 → 마감,0,10,100.123,99.5,97,3,1.500,false",
+                "'=odds 외 1개,마감 → 시점 2,10,20,0,0,7,3,60000.000,true",
+                "시나리오 시작 (시작 횟수),시작 → 마감,0,10,4,4,4,,,",
+                "시나리오 시작 (시작 횟수),마감 → 시점 2,10,20,6,6,4,,,",
+                "보기만 (시작 횟수),시작 → 마감,0,10,5,5,,,,",
+                "보기만 (시작 횟수),마감 → 시점 2,10,20,7,7,,,,",
             ]
         );
         let with = with_basis(r, crate::latency_basis::LatencyBasis::Body);
@@ -3142,7 +3165,7 @@ mod tests {
         let ws = wb.worksheet_range("Request mix").unwrap();
         let head = [
             "request", "url", "target", "planned", "started", "sent", "errors", "mean_ms",
-            "p50_ms", "p95_ms", "p99_ms",
+            "p50_ms", "p95_ms", "p99_ms", "capped",
         ];
         for (c, h) in head.iter().enumerate() {
             assert_eq!(cell(&ws, 0, c as u32), Some(&text(h)));
@@ -3154,20 +3177,37 @@ mod tests {
         for (i, v) in numbers.iter().enumerate() {
             assert_eq!(cell(&ws, 1, 2 + i as u32), Some(&Data::Float(*v)), "{i}");
         }
-        assert_eq!(cell(&ws, 2, 0), Some(&text("보기만 (시작 횟수)")));
-        assert!(is_blank(cell(&ws, 2, 1)));
-        assert_eq!(cell(&ws, 2, 4), Some(&Data::Float(12.0)));
-        assert_eq!(cell(&ws, 2, 5), Some(&Data::Float(12.0)));
-        for c in 6..11 {
-            assert!(is_blank(cell(&ws, 2, c)), "{c}");
+        assert_eq!(cell(&ws, 1, 11), Some(&Data::Bool(false)));
+        for (r, name, started) in [
+            (2, "시나리오 시작 (시작 횟수)", 8.0),
+            (3, "보기만 (시작 횟수)", 12.0),
+        ] {
+            assert_eq!(cell(&ws, r, 0), Some(&text(name)));
+            assert!(is_blank(cell(&ws, r, 1)));
+            assert_eq!(cell(&ws, r, 4), Some(&Data::Float(started)));
+            assert_eq!(cell(&ws, r, 5), Some(&Data::Float(started)));
+            for c in 6..12 {
+                assert!(is_blank(cell(&ws, r, c)), "{r},{c}");
+            }
         }
 
         let ws = wb.worksheet_range("Request mix segments").unwrap();
         assert_eq!(cell(&ws, 0, 8), Some(&text("p95_ms")));
+        assert_eq!(cell(&ws, 0, 9), Some(&text("capped")));
         assert_eq!(cell(&ws, 1, 1), Some(&text("시작 → 마감")));
         assert_eq!(cell(&ws, 1, 4), Some(&Data::Float(100.123)));
         assert_eq!(cell(&ws, 1, 8), Some(&Data::Float(1.5)));
-        assert_eq!(ws.height(), 5);
+        assert_eq!(cell(&ws, 1, 9), Some(&Data::Bool(false)));
+        assert_eq!(cell(&ws, 2, 9), Some(&Data::Bool(true)));
+        assert_eq!(cell(&ws, 3, 6), Some(&Data::Float(4.0)));
+        assert!(is_blank(cell(&ws, 3, 9)));
+        assert_eq!(ws.height(), 7);
+
+        let mix = r.request_mix.as_mut().unwrap();
+        mix.rows[2].stats.as_mut().unwrap().capped = true;
+        let mut wb = read_xlsx(report_to_xlsx(&r, None));
+        let ws = wb.worksheet_range("Request mix").unwrap();
+        assert_eq!(cell(&ws, 1, 11), Some(&Data::Bool(true)));
 
         r.request_mix = None;
         r.stair = None;

@@ -680,7 +680,7 @@ async fn request_mix_csv_route() {
     let text = String::from_utf8(body).unwrap();
     assert_eq!(
         text.lines().next(),
-        Some("request,segment,start_s,end_s,target,planned,sent,errors,p95_ms"),
+        Some("request,segment,start_s,end_s,target,planned,sent,errors,p95_ms,capped"),
         "{text}"
     );
 
