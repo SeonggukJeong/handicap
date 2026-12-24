@@ -2,7 +2,8 @@
 //!
 //! A custom reqwest [`Resolve`] times DNS; a [`tower::Layer`] over the connector times the
 //! whole connect (DNS+TCP+TLS). Both write into a `task_local` cell that `execute_step` sets
-//! around `send().await` and reads afterward. Installed ONLY when measuring → off = byte-identical.
+//! around `send().await` and reads afterward. Installed ONLY when measuring → off = no timing.
+//! Load-run clients always carry the connection-counting layer (`conn_counter`) underneath.
 //!
 //! Attribution is approximate: under hyper pool contention a background-spawned connect
 //! (`hyper-util client.rs:446`) escapes the task-local. Acceptable for a diagnostic.

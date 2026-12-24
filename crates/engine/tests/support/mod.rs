@@ -117,6 +117,9 @@ struct ConnLog {
     closed: BTreeMap<u32, Instant>,
     logins: u32,
     hung: bool,
+    accepted: usize,
+    inflight: usize,
+    peak_inflight: usize,
 }
 
 /// 연결마다 받은 요청과 닫힌 때를 적는 HTTP/1.1 시험 서버.
@@ -138,6 +141,16 @@ impl ConnServer {
             .map(|s| s.conn)
             .collect::<BTreeSet<_>>()
             .len()
+    }
+
+    /// 받아들인 연결 수(요청이 없는 연결도 센다).
+    pub fn accepted(&self) -> usize {
+        self.log.lock().unwrap().accepted
+    }
+
+    /// 머리를 읽은 뒤 답을 다 쓰기 전인 요청의 최대 동시 수.
+    pub fn peak_inflight(&self) -> usize {
+        self.log.lock().unwrap().peak_inflight
     }
 
     /// `at`까지 요청을 받았고 그때까지 닫히지 않은 연결 수.
@@ -206,6 +219,7 @@ pub async fn spawn_conn_server(delay: Duration) -> ConnServer {
                 return;
             };
             let log = server_log.clone();
+            log.lock().unwrap().accepted += 1;
             let this = conn;
             conn += 1;
             tokio::spawn(async move {
@@ -213,6 +227,8 @@ pub async fn spawn_conn_server(delay: Duration) -> ConnServer {
                 while let Some((path, sid)) = read_path_and_sid(&mut sock, &mut buf).await {
                     let (wait, response) = {
                         let mut log = log.lock().unwrap();
+                        log.inflight += 1;
+                        log.peak_inflight = log.peak_inflight.max(log.inflight);
                         log.seen.push(Seen {
                             conn: this,
                             path: path.clone(),
@@ -240,7 +256,9 @@ pub async fn spawn_conn_server(delay: Duration) -> ConnServer {
                         }
                     };
                     tokio::time::sleep(wait).await;
-                    if sock.write_all(response.as_bytes()).await.is_err() {
+                    let written = sock.write_all(response.as_bytes()).await;
+                    log.lock().unwrap().inflight -= 1;
+                    if written.is_err() {
                         break;
                     }
                 }

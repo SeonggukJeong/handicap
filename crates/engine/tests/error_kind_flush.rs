@@ -58,9 +58,19 @@ fn base_plan(dur_ms: u64) -> RunPlan {
 /// 모든 flush를 **개별로** 수집한다 — concat하면 periodic/final 경로 구분이 사라져
 /// 6드레인+5가드 회귀를 원리적으로 못 잡는다(리뷰 P5).
 async fn collect_flushes(mode: Mode, url: &str, dur_ms: u64) -> Vec<MetricFlush> {
+    collect_flushes_measuring(mode, url, dur_ms, false).await
+}
+
+async fn collect_flushes_measuring(
+    mode: Mode,
+    url: &str,
+    dur_ms: u64,
+    measure_phases: bool,
+) -> Vec<MetricFlush> {
     let yaml = YAML_TPL.replace("{URI}", url);
     let scenario = Arc::new(Scenario::from_yaml(&yaml).unwrap());
     let mut plan = base_plan(dur_ms);
+    plan.measure_phases = measure_phases;
     if let Mode::Open = mode {
         plan.target_rps = Some(50);
         plan.max_in_flight = Some(4);
@@ -112,63 +122,75 @@ fn refused_url() -> String {
 
 #[tokio::test]
 async fn closed_loop_flushes_error_kinds_periodically() {
-    // 3초 run: periodic(500ms 틱) + final 양쪽에 실려 ≥2 flush.
-    // periodic 드레인을 지우면 final 1개로 줄어 RED (리뷰 P5 축 b).
-    let flushes = collect_flushes(Mode::Closed, &refused_url(), 3000).await;
-    assert!(kind_total(&flushes, ErrorKind::ConnectRefused) > 0);
-    assert!(
-        loaded_flushes(&flushes) >= 2,
-        "expected error_kind_stats in >=2 flushes (periodic+final), got {}",
-        loaded_flushes(&flushes)
-    );
+    for measure_phases in [false, true] {
+        // 3초 run: periodic(500ms 틱) + final 양쪽에 실려 ≥2 flush.
+        // periodic 드레인을 지우면 final 1개로 줄어 RED (리뷰 P5 축 b).
+        let flushes =
+            collect_flushes_measuring(Mode::Closed, &refused_url(), 3000, measure_phases).await;
+        assert!(kind_total(&flushes, ErrorKind::ConnectRefused) > 0);
+        assert!(
+            loaded_flushes(&flushes) >= 2,
+            "expected error_kind_stats in >=2 flushes (periodic+final), got {}",
+            loaded_flushes(&flushes)
+        );
+    }
 }
 
 #[tokio::test]
 async fn open_loop_flushes_error_kinds_periodically() {
-    let flushes = collect_flushes(Mode::Open, &refused_url(), 3000).await;
-    assert!(kind_total(&flushes, ErrorKind::ConnectRefused) > 0);
-    assert!(
-        loaded_flushes(&flushes) >= 2,
-        "got {}",
-        loaded_flushes(&flushes)
-    );
+    for measure_phases in [false, true] {
+        let flushes =
+            collect_flushes_measuring(Mode::Open, &refused_url(), 3000, measure_phases).await;
+        assert!(kind_total(&flushes, ErrorKind::ConnectRefused) > 0);
+        assert!(
+            loaded_flushes(&flushes) >= 2,
+            "got {}",
+            loaded_flushes(&flushes)
+        );
+    }
 }
 
 #[tokio::test]
 async fn vu_curve_flushes_error_kinds_periodically() {
-    let flushes = collect_flushes(Mode::Curve, &refused_url(), 3000).await;
-    assert!(kind_total(&flushes, ErrorKind::ConnectRefused) > 0);
-    assert!(
-        loaded_flushes(&flushes) >= 2,
-        "got {}",
-        loaded_flushes(&flushes)
-    );
+    for measure_phases in [false, true] {
+        let flushes =
+            collect_flushes_measuring(Mode::Curve, &refused_url(), 3000, measure_phases).await;
+        assert!(kind_total(&flushes, ErrorKind::ConnectRefused) > 0);
+        assert!(
+            loaded_flushes(&flushes) >= 2,
+            "got {}",
+            loaded_flushes(&flushes)
+        );
+    }
 }
 
 #[tokio::test]
 async fn error_kind_totals_match_status0_window_counts() {
-    // 불변식: send-실패 1건 = 윈도 status "0" 1건 = error_kind 1건.
-    // (보내지 않은 요청 `blank_var`는 status가 없어 등식에서 뺀다 — 이 파일 시나리오엔 차단이 없다.)
-    // 새 send-guard 항(`|| !error_kind_stats.is_empty()`)을 지우면 "윈도는 비었는데
-    // 에러 delta만 있는" 틱(초 중간 틱)에서 드레인된 delta가 send 없이 버려져
-    // 등식이 깨진다 — 가드 삭제 회귀의 결정적 검출 (리뷰 P5 축 a).
-    let flushes = collect_flushes(Mode::Closed, &refused_url(), 3000).await;
-    let kinds: u64 = flushes
-        .iter()
-        .flat_map(|f| f.error_kind_stats.iter())
-        .filter(|s| s.kind != ErrorKind::BlankVar)
-        .map(|s| s.count)
-        .sum();
-    let status0: u64 = flushes
-        .iter()
-        .flat_map(|f| f.windows.iter())
-        .map(|w| w.status_counts.get(&0).copied().unwrap_or(0))
-        .sum();
-    assert!(kinds > 0);
-    assert_eq!(
-        kinds, status0,
-        "every classified failure must reach the wire exactly once"
-    );
+    for measure_phases in [false, true] {
+        // 불변식: send-실패 1건 = 윈도 status "0" 1건 = error_kind 1건.
+        // (보내지 않은 요청 `blank_var`는 status가 없어 등식에서 뺀다 — 이 파일 시나리오엔 차단이 없다.)
+        // 새 send-guard 항(`|| !error_kind_stats.is_empty()`)을 지우면 "윈도는 비었는데
+        // 에러 delta만 있는" 틱(초 중간 틱)에서 드레인된 delta가 send 없이 버려져
+        // 등식이 깨진다 — 가드 삭제 회귀의 결정적 검출 (리뷰 P5 축 a).
+        let flushes =
+            collect_flushes_measuring(Mode::Closed, &refused_url(), 3000, measure_phases).await;
+        let kinds: u64 = flushes
+            .iter()
+            .flat_map(|f| f.error_kind_stats.iter())
+            .filter(|s| s.kind != ErrorKind::BlankVar)
+            .map(|s| s.count)
+            .sum();
+        let status0: u64 = flushes
+            .iter()
+            .flat_map(|f| f.windows.iter())
+            .map(|w| w.status_counts.get(&0).copied().unwrap_or(0))
+            .sum();
+        assert!(kinds > 0);
+        assert_eq!(
+            kinds, status0,
+            "every classified failure must reach the wire exactly once"
+        );
+    }
 }
 
 #[tokio::test]

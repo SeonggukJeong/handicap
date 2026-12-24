@@ -11,6 +11,7 @@ use std::time::Duration;
 use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::HeaderValue;
 
+use crate::conn_counter::ConnCounter;
 use crate::error::Result;
 use crate::executor::VuClient;
 use crate::scenario::CookieJarMode;
@@ -46,12 +47,14 @@ pub(crate) fn jar_with(cookie_mode: CookieJarMode, cookies: &[SetCookie]) -> Opt
 }
 
 /// run의 부하용 클라이언트를 만드는 설정.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct ClientSpec {
     pub cookie_mode: CookieJarMode,
     pub http_timeout: Duration,
     pub measure_phases: bool,
     pub connect_timeout: Option<Duration>,
+    /// 이 설정으로 만든 클라이언트가 새로 맺은 연결을 기록하는 곳.
+    pub counter: Arc<ConnCounter>,
 }
 
 impl ClientSpec {
@@ -69,6 +72,7 @@ impl ClientSpec {
             self.http_timeout,
             self.measure_phases,
             self.connect_timeout,
+            Some(self.counter.clone()),
         )
     }
 }
@@ -281,6 +285,7 @@ mod tests {
             http_timeout: Duration::from_secs(1),
             measure_phases: false,
             connect_timeout: None,
+            counter: Arc::new(ConnCounter::new(crate::run_clock::RunClock::default())),
         }
     }
 

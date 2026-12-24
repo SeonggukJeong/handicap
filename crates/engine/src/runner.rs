@@ -18,6 +18,7 @@ use crate::aggregator::{
 };
 use crate::blank_guard::{self, BlankTable};
 use crate::condition::eval_condition;
+use crate::conn_counter::ConnCounter;
 use crate::dataset::{BindingPolicy, DataSet};
 use crate::error::{EngineError, Result, log_safe_text, safe_cause};
 use crate::error_kind::ErrorKind;
@@ -178,13 +179,16 @@ pub struct MetricFlush {
     /// open-loop 초 단위 시작·완료·버림 계수(계단 시험 a). 주기 flush는 끝난 초만,
     /// 최종 flush는 나머지 전부. closed-loop·VU 곡선 경로는 항상 빈 Vec.
     pub open_loop_seconds: Vec<OpenLoopSecond>,
+    /// 새로 맺은 연결 수(초 오름차순, `opened >= 1`). 주기 flush는 끝난 초만, 최종 flush는 나머지
+    /// 전부. 마지막 flush 뒤 배경에서 맺어진 연결은 들지 않는다.
+    pub connection_seconds: Vec<ConnectionSecond>,
     /// 스케줄 t=0의 epoch ms. open-loop 전 경로와 closed-loop 고정(`run_scenario`)이 모든 flush에 싣는다. VU 곡선 경로는 `None`.
     pub open_loop_started_at_ms: Option<i64>,
     /// 준비 구간의 스텝 통계 델타 (본 창과 별개). 준비가 없는 run은 항상 빈 Vec.
     pub section_step_stats: Vec<SectionStepStat>,
     /// 준비 구간 실행 결과 수 델타. 준비가 없는 run은 항상 빈 Vec.
     pub section_outcomes: Vec<SectionOutcome>,
-    /// `Some(t)`: `t`초까지(포함)의 창·open-loop 초는 이 flush와 그 앞 flush에 모두 들었다 —
+    /// `Some(t)`: `t`초까지(포함)의 창·open-loop 초·새 연결 초는 이 flush와 그 앞 flush에 모두 들었다 —
     /// 그 초에 기록이 없었어도 그렇다. 예외: 실행 끝에서 남은 값을 꺼낸 뒤 보내기 전에
     /// 플러셔가 한 번 더 돌면, 바로 이어 오는 마지막 flush에 `t` 이하 초가 들 수 있다.
     /// 실행이 끝날 때 보내는 마지막 flush는 늘 `None`.
@@ -200,6 +204,13 @@ pub struct OpenLoopSecond {
     pub launched: u64,
     pub completed: u64,
     pub dropped: u64,
+}
+
+/// 한 epoch 초에 새로 맺은 연결 수.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionSecond {
+    pub ts_second: i64,
+    pub opened: u64,
 }
 
 /// One shared worker-local cursor per binding, `Some` only for `IterSequential`
@@ -251,6 +262,7 @@ pub async fn run_scenario(
     // One shared worker-local counter per binding (IterSequential | Unique only),
     // created once per run; index = binding order.
     let seq_counters = make_seq_counters(&datasets);
+    let conn_counter = Arc::new(ConnCounter::new(plan.clock));
     // refresh: request 판정 — run당 1회, VU 공유(spec §4.3). None이면 요청 경로는 지금과 같다.
     let reqgen = RequestGenPlan::build(&scenario);
     // 준비 통계 누적기 — 준비 스텝이 있는 run만 만든다.
@@ -276,6 +288,7 @@ pub async fn run_scenario(
     let flush_agg = agg.clone();
     let flush_out = out.clone();
     let flush_sections = section_stats.clone();
+    let flush_conns = conn_counter.clone();
     let flusher = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -292,6 +305,7 @@ pub async fn run_scenario(
                 phase_stats,
                 error_kind_stats,
                 loop_exit_stats,
+                connection_seconds,
             ) = {
                 let mut g = flush_agg.lock().await;
                 // 사전 항목은 끝난 창과 함께만 나간다(`take_values_with`).
@@ -306,11 +320,14 @@ pub async fn run_scenario(
                     g.drain_phase_deltas(),
                     g.drain_error_kind_deltas(),
                     g.drain_loop_exit_deltas(),
+                    // 연결 수는 agg 잠금을 얻은 뒤에 꺼낸다(기다리는 동안 abort되면 사라진다).
+                    flush_conns.drain_completed(now_s),
                 )
             };
             let (section_step_stats, section_outcomes) = drain_shared(&flush_sections);
             let reported = progress.advance(now_s);
             if !drained.is_empty()
+                || !connection_seconds.is_empty()
                 || !loop_stats.is_empty()
                 || !branch_stats.is_empty()
                 || !group_stats.is_empty()
@@ -344,6 +361,7 @@ pub async fn run_scenario(
                         error_kind_stats,
                         loop_exit_stats,
                         open_loop_seconds: vec![],
+                        connection_seconds,
                         open_loop_started_at_ms: Some(started_at_ms),
                         section_step_stats,
                         section_outcomes,
@@ -395,6 +413,7 @@ pub async fn run_scenario(
             let seq_counters = seq_counters.clone();
             let reqgen = reqgen.clone();
             let section_stats = section_stats.clone();
+            let conn_counter = conn_counter.clone();
             let bundle = bundle_for(&plan.setup_bundles, spawned as usize).cloned();
             set.spawn(async move {
                 if let Err(e) = run_vu(
@@ -417,6 +436,7 @@ pub async fn run_scenario(
                     max_chars,
                     mix_at,
                     connection_mode,
+                    conn_counter,
                 )
                 .await
                 {
@@ -483,8 +503,10 @@ pub async fn run_scenario(
             g.drain_loop_exit_deltas(),
         )
     };
+    let final_connection_seconds = conn_counter.drain_all();
     let (section_step_stats, section_outcomes) = drain_shared(&section_stats);
     if !final_windows.is_empty()
+        || !final_connection_seconds.is_empty()
         || !final_values.is_empty()
         || !final_loops.is_empty()
         || !final_branches.is_empty()
@@ -508,6 +530,7 @@ pub async fn run_scenario(
                 error_kind_stats: final_error_kinds,
                 loop_exit_stats: final_loop_exits,
                 open_loop_seconds: vec![],
+                connection_seconds: final_connection_seconds,
                 open_loop_started_at_ms: Some(started_at_ms),
                 section_step_stats,
                 section_outcomes,
@@ -554,7 +577,8 @@ pub async fn run_scenario(
         seq_counters,
         reqgen,
         section_stats,
-        bundle
+        bundle,
+        counter
     ),
     fields(vu_id)
 )]
@@ -580,14 +604,17 @@ async fn run_vu(
     // 흐름 나누기 run의 `(mix 자리, 흐름 수)`.
     mix_at: Option<(usize, usize)>,
     connection_mode: ConnectionMode,
+    counter: Arc<ConnCounter>,
 ) -> Result<()> {
     let spec = ClientSpec {
         cookie_mode: scenario.cookie_jar,
         http_timeout,
         measure_phases,
         connect_timeout,
+        counter,
     };
-    let mut conn = VuConn::new(spec, connection_mode, spec.jar(bundle.as_deref()))?;
+    let jar = spec.jar(bundle.as_deref());
+    let mut conn = VuConn::new(spec, connection_mode, jar)?;
     let mut think_rng = match think_seed {
         Some(s) => StdRng::seed_from_u64(crate::dataset::mix(s, vu_id, 0)),
         None => StdRng::from_entropy(),
@@ -1557,6 +1584,7 @@ pub async fn run_scenario_vu_curve(
     let immediate = plan.ramp_down == RampDown::Immediate;
     let graceful_ramp_down = plan.graceful_ramp_down;
     let seq_counters = make_seq_counters(&datasets);
+    let conn_counter = Arc::new(ConnCounter::new(plan.clock));
     // refresh: request 판정 — run당 1회, VU 공유(spec §4.3). None이면 요청 경로는 지금과 같다.
     let reqgen = RequestGenPlan::build(&scenario);
     let section_stats: Option<SharedSectionStats> = if scenario.setup_steps().is_empty() {
@@ -1589,6 +1617,7 @@ pub async fn run_scenario_vu_curve(
     let flush_agg = agg.clone();
     let flush_out = out.clone();
     let flush_sections = section_stats.clone();
+    let flush_conns = conn_counter.clone();
     let flusher = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1606,6 +1635,7 @@ pub async fn run_scenario_vu_curve(
                 active_vu_samples,
                 error_kind_stats,
                 loop_exit_stats,
+                connection_seconds,
             ) = {
                 let mut g = flush_agg.lock().await;
                 // 사전 항목은 끝난 창과 함께만 나간다(`take_values_with`).
@@ -1621,11 +1651,13 @@ pub async fn run_scenario_vu_curve(
                     g.drain_active_vu_completed(now_s),
                     g.drain_error_kind_deltas(),
                     g.drain_loop_exit_deltas(),
+                    flush_conns.drain_completed(now_s),
                 )
             };
             let (section_step_stats, section_outcomes) = drain_shared(&flush_sections);
             let reported = progress.advance(now_s);
             if (!drained.is_empty()
+                || !connection_seconds.is_empty()
                 || !loop_stats.is_empty()
                 || !branch_stats.is_empty()
                 || !group_stats.is_empty()
@@ -1650,6 +1682,7 @@ pub async fn run_scenario_vu_curve(
                         error_kind_stats,
                         loop_exit_stats,
                         open_loop_seconds: vec![],
+                        connection_seconds,
                         open_loop_started_at_ms: None,
                         section_step_stats,
                         section_outcomes,
@@ -1704,6 +1737,7 @@ pub async fn run_scenario_vu_curve(
             let slab_vu = slab.clone();
             let reqgen = reqgen.clone();
             let section_stats = section_stats.clone();
+            let conn_counter = conn_counter.clone();
             let end_guard = ended.clone().map(VuEnded);
             let bundle = bundle_for(&plan.setup_bundles, index as usize).cloned();
             set.spawn(async move {
@@ -1732,6 +1766,7 @@ pub async fn run_scenario_vu_curve(
                     max_chars,
                     mix_at,
                     connection_mode,
+                    conn_counter,
                 )
                 .await
                 {
@@ -1821,8 +1856,10 @@ pub async fn run_scenario_vu_curve(
             g.drain_loop_exit_deltas(),
         )
     };
+    let final_connection_seconds = conn_counter.drain_all();
     let (section_step_stats, section_outcomes) = drain_shared(&section_stats);
     if !final_windows.is_empty()
+        || !final_connection_seconds.is_empty()
         || !final_values.is_empty()
         || !final_loops.is_empty()
         || !final_branches.is_empty()
@@ -1847,6 +1884,7 @@ pub async fn run_scenario_vu_curve(
                 error_kind_stats: final_error_kinds,
                 loop_exit_stats: final_loop_exits,
                 open_loop_seconds: vec![],
+                connection_seconds: final_connection_seconds,
                 open_loop_started_at_ms: None,
                 section_step_stats,
                 section_outcomes,
@@ -1977,6 +2015,7 @@ async fn run_vu_curve(
     // 흐름 나누기 run의 `(mix 자리, 흐름 수)`.
     mix_at: Option<(usize, usize)>,
     connection_mode: ConnectionMode,
+    counter: Arc<ConnCounter>,
 ) -> Result<()> {
     // Cookie jar + rng + iter_id persist across park (Park & 재사용, spec §2): the cookie jar
     // IS the session, and iter_id stays monotonic. HTTP 클라이언트가 park를 넘어 남는지는
@@ -1986,8 +2025,10 @@ async fn run_vu_curve(
         http_timeout,
         measure_phases,
         connect_timeout,
+        counter,
     };
-    let mut conn = VuConn::new(spec, connection_mode, spec.jar(bundle.as_deref()))?;
+    let jar = spec.jar(bundle.as_deref());
+    let mut conn = VuConn::new(spec, connection_mode, jar)?;
     let mut think_rng = match think_seed {
         Some(s) => StdRng::seed_from_u64(crate::dataset::mix(s, vu_id, 0)),
         None => StdRng::from_entropy(),
@@ -2351,6 +2392,7 @@ async fn run_open_loop(
     // refresh: request 판정 — run당 1회, VU 공유(spec §4.3). None이면 요청 경로는 지금과 같다.
     let reqgen = RequestGenPlan::build(&scenario);
 
+    let conn_counter = Arc::new(ConnCounter::new(plan.clock));
     // 슬롯(사용자)은 max_in_flight개이고 index = vu_id(offset applied at use). 쿠키 통은 슬롯의 것,
     // HTTP 클라이언트(통로)는 도착마다 빌린다.
     let setup_bundles = plan.setup_bundles;
@@ -2359,6 +2401,7 @@ async fn run_open_loop(
         http_timeout,
         measure_phases,
         connect_timeout,
+        counter: conn_counter.clone(),
     };
     let jars: Vec<_> = (0..max_in_flight)
         .map(|i| spec.jar(bundle_for(&setup_bundles, i).map(Arc::as_ref)))
@@ -2416,6 +2459,7 @@ async fn run_open_loop(
     let flush_counters = counters.clone();
     let flush_out = out.clone();
     let flush_sections = section_stats.clone();
+    let flush_conns = conn_counter.clone();
     let flusher = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2433,6 +2477,7 @@ async fn run_open_loop(
                 error_kind_stats,
                 loop_exit_stats,
                 open_loop_seconds,
+                connection_seconds,
             ) = {
                 let mut g = flush_agg.lock().await;
                 // 사전 항목은 끝난 창과 함께만 나간다(`take_values_with`).
@@ -2453,11 +2498,13 @@ async fn run_open_loop(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .drain_completed(now_s),
+                    flush_conns.drain_completed(now_s),
                 )
             };
             let (section_step_stats, section_outcomes) = drain_shared(&flush_sections);
             let reported = progress.advance(now_s);
             let has_data = !drained.is_empty()
+                || !connection_seconds.is_empty()
                 || !loop_stats.is_empty()
                 || !branch_stats.is_empty()
                 || !group_stats.is_empty()
@@ -2492,6 +2539,7 @@ async fn run_open_loop(
                         error_kind_stats,
                         loop_exit_stats,
                         open_loop_seconds,
+                        connection_seconds,
                         open_loop_started_at_ms: Some(started_at_ms),
                         section_step_stats,
                         section_outcomes,
@@ -2742,6 +2790,7 @@ async fn run_open_loop(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .drain_all();
+    let final_connection_seconds = conn_counter.drain_all();
     let (section_step_stats, section_outcomes) = drain_shared(&section_stats);
     // open-loop final flush is UNGUARDED (always sent — carries run-total `dropped`
     // unconditionally, pre-existing behavior). No `|| !error_kind_stats.is_empty()`
@@ -2760,6 +2809,7 @@ async fn run_open_loop(
             error_kind_stats: final_error_kinds,
             loop_exit_stats: final_loop_exits,
             open_loop_seconds: final_open_loop_seconds,
+            connection_seconds: final_connection_seconds,
             open_loop_started_at_ms: Some(started_at_ms),
             section_step_stats,
             section_outcomes,

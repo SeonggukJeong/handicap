@@ -66,19 +66,25 @@ impl VuClient {
             timeout,
             measure_phases,
             connect_timeout,
+            None,
         )
     }
 
-    /// 쿠키 통을 받아 만든다. `None`이면 쿠키를 쓰지 않는다.
+    /// 쿠키 통을 받아 만든다. `None`이면 쿠키를 쓰지 않는다. `counter`가 있으면 새로 맺은 연결을
+    /// 거기에 센다(부하 run만).
     pub(crate) fn with_provider<C: CookieStore + 'static>(
         provider: Option<Arc<C>>,
         timeout: Duration,
         measure_phases: bool,
         connect_timeout: Option<Duration>,
+        counter: Option<Arc<crate::conn_counter::ConnCounter>>,
     ) -> Result<Self> {
         let mut builder = Self::base_builder(timeout, connect_timeout);
         if let Some(provider) = provider {
             builder = builder.cookie_provider(provider);
+        }
+        if let Some(counter) = counter {
+            builder = crate::conn_counter::install(builder, counter);
         }
         if measure_phases {
             builder = crate::conn_timing::install(builder);

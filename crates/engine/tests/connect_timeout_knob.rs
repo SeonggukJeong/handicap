@@ -103,6 +103,7 @@ fn plan(
     dur_ms: u64,
     http_timeout: Duration,
     connect_timeout: Option<Duration>,
+    measure_phases: bool,
 ) -> RunPlan {
     let mut p = RunPlan {
         clock: handicap_engine::RunClock::default(),
@@ -124,7 +125,7 @@ fn plan(
         target_rps: None,
         max_in_flight: None,
         stages: None,
-        measure_phases: false,
+        measure_phases,
         vu_stages: None,
         ramp_down: RampDown::Graceful,
         graceful_ramp_down: None,
@@ -162,11 +163,12 @@ async fn kind_totals(
     dur_ms: u64,
     http_timeout: Duration,
     connect_timeout: Option<Duration>,
+    measure_phases: bool,
 ) -> Vec<(ErrorKind, u64)> {
     let stall = StalledListener::new().await;
     let scenario = Arc::new(Scenario::from_yaml(&yaml(&stall.url())).unwrap());
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
-    let p = plan(mode, dur_ms, http_timeout, connect_timeout);
+    let p = plan(mode, dur_ms, http_timeout, connect_timeout, measure_phases);
     let cancel = CancellationToken::new();
     let h = match mode {
         Mode::Closed => tokio::spawn(run_scenario(scenario, p, tx, cancel)),
@@ -209,14 +211,17 @@ async fn knob_on_classifies_connect_timeout_closed() {
     // 전체 타임아웃이 여유 있게 발화해 RED 분포가 결정적으로 [(Timeout, N)]이 된다
     // (5s면 마진 1s라 지터에 따라 []가 나와 예측이 어긋난다 — 이 파일의 http_timeout
     // 최댓값은 3s다, M-1).
-    let totals = kind_totals(
-        Mode::Closed,
-        6000,
-        Duration::from_secs(3),
-        Some(Duration::from_secs(1)),
-    )
-    .await;
-    assert_connect_timeout_only(&totals);
+    for measure_phases in [false, true] {
+        let totals = kind_totals(
+            Mode::Closed,
+            6000,
+            Duration::from_secs(3),
+            Some(Duration::from_secs(1)),
+            measure_phases,
+        )
+        .await;
+        assert_connect_timeout_only(&totals);
+    }
 }
 
 #[tokio::test]
@@ -226,19 +231,28 @@ async fn knob_off_classifies_plain_timeout() {
     // 호출 자체가 없음)과 `classify_send_error` 한 곳에서 결정되고, 그 판별은 이미 이
     // 테스트가 closed-loop로 검증한다(curve/open은 각자 ON 배선만 확인하면 된다).
     // spec 리뷰 R14: 전체-타임아웃이 먼저 터지면 is_connect가 성립하지 않는다.
-    let totals = kind_totals(Mode::Closed, 6000, Duration::from_secs(2), None).await;
-    let t = totals
-        .iter()
-        .find(|(k, _)| *k == ErrorKind::Timeout)
-        .map(|(_, c)| *c);
-    assert!(
-        t.is_some_and(|c| c > 0),
-        "노브 미설정이면 timeout이어야 한다. 실제 분포: {totals:?}"
-    );
-    assert!(
-        !totals.iter().any(|(k, _)| *k == ErrorKind::ConnectTimeout),
-        "노브 미설정인데 connect_timeout이 나오면 대조가 무의미. 실제 분포: {totals:?}"
-    );
+    for measure_phases in [false, true] {
+        let totals = kind_totals(
+            Mode::Closed,
+            6000,
+            Duration::from_secs(2),
+            None,
+            measure_phases,
+        )
+        .await;
+        let t = totals
+            .iter()
+            .find(|(k, _)| *k == ErrorKind::Timeout)
+            .map(|(_, c)| *c);
+        assert!(
+            t.is_some_and(|c| c > 0),
+            "노브 미설정이면 timeout이어야 한다. 실제 분포: {totals:?}"
+        );
+        assert!(
+            !totals.iter().any(|(k, _)| *k == ErrorKind::ConnectTimeout),
+            "노브 미설정인데 connect_timeout이 나오면 대조가 무의미. 실제 분포: {totals:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -254,14 +268,17 @@ async fn knob_on_classifies_connect_timeout_curve() {
     // 먼저 빠져나가고 `join_next()`가 남은 대기를 흡수하게 한다(리뷰 Minor 1: wall이
     // ~1.5s→~1.0s로 줄어든다). 1000ms를 넘기면 VU의 per-VU while 루프가 두 번째
     // iteration을 시작해 총 wall이 ~2.5s로 뛴다.
-    let totals = kind_totals(
-        Mode::Curve,
-        800,
-        Duration::from_secs(3),
-        Some(Duration::from_secs(1)),
-    )
-    .await;
-    assert_connect_timeout_only(&totals);
+    for measure_phases in [false, true] {
+        let totals = kind_totals(
+            Mode::Curve,
+            800,
+            Duration::from_secs(3),
+            Some(Duration::from_secs(1)),
+            measure_phases,
+        )
+        .await;
+        assert_connect_timeout_only(&totals);
+    }
 }
 
 #[tokio::test]
@@ -273,12 +290,15 @@ async fn knob_on_classifies_connect_timeout_open() {
     // 지연이 없다. duration=900ms(< connect_timeout 1s 완료 시점)로 짧게 잡아 스케줄
     // 루프가 먼저 빠지고 `join_next()`가 남은 대기를 흡수하게 한다(curve와 같은
     // "tick-until-deadline" 모델 — 위 curve 주석 참고).
-    let totals = kind_totals(
-        Mode::Open,
-        900,
-        Duration::from_secs(3),
-        Some(Duration::from_secs(1)),
-    )
-    .await;
-    assert_connect_timeout_only(&totals);
+    for measure_phases in [false, true] {
+        let totals = kind_totals(
+            Mode::Open,
+            900,
+            Duration::from_secs(3),
+            Some(Duration::from_secs(1)),
+            measure_phases,
+        )
+        .await;
+        assert_connect_timeout_only(&totals);
+    }
 }
