@@ -221,6 +221,11 @@ pub struct Profile {
     /// 요청별 목표(ADR-0073). 있으면 도착률 방식이고 도착률은 계산 결과(`MixPlan`)가 정한다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_mix: Option<handicap_engine::request_mix::RequestMix>,
+    /// 연결 방식: `"reuse"`(연결 이어 쓰기) | `"per_iteration"`(반복마다 새 연결). run에는 늘 적는다
+    /// (`connection_mode::fill_default`) — 없는 것은 이 설정 전의 run과 프리셋·스케줄이다.
+    /// 글자 칸이라 `validate_run_config_with`가 검사한다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_mode: Option<String>,
 }
 
 impl Profile {
@@ -819,6 +824,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         f(&mut p);
         p
@@ -1073,6 +1079,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
 
         // Labeled insert -> get round-trip.
@@ -1208,6 +1215,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         let run = insert(&db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1269,6 +1277,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         insert(db, &sc.id, yaml, &profile, &serde_json::json!({}), None)
             .await
@@ -1547,6 +1556,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         let s = serde_json::to_string(&p).unwrap();
         let back: Profile = serde_json::from_str(&s).unwrap();

@@ -103,6 +103,7 @@ async fn seed_run_with_metrics(db: &handicap_controller::store::Db) -> (String, 
         latency_basis: None,
         setup_share: None,
         request_mix: None,
+        connection_mode: None,
     };
     let row = store::runs::insert(db, "S-report-test", yaml, &profile, &env, None)
         .await

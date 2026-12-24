@@ -1,5 +1,5 @@
 //! `store::Profile` → `pb::Profile` 와이어 매핑. `spawn_run`에서 추출한 순수
-//! 함수라 와이어로 가는 17필드를 단위 테스트로 잠글 수 있다(추출 전엔 0건이었다).
+//! 함수라 와이어로 가는 18필드를 단위 테스트로 잠글 수 있다(추출 전엔 0건이었다).
 
 use crate::store::runs::Profile;
 use handicap_engine::request_mix::MixPlan;
@@ -8,7 +8,7 @@ use handicap_proto::v1 as pb;
 /// `spawn_run`이 워커에 보낼 `PendingAssignment.profile`을 만든다. `mix`는 `p.request_mix`를 계산한
 /// 결과다(`request_mix::validate`) — 부하기에는 적은 목표가 아니라 계산한 구간이 간다.
 ///
-/// store 26필드 중 17개가 와이어로 간다. 의도적 미매핑 9개:
+/// store 27필드 중 18개가 와이어로 간다. 의도적 미매핑 9개:
 /// `data_binding`/`data_bindings`(→ `PendingDataBinding` 경유) ·
 /// `criteria`(컨트롤러측 SLO 판정) · `worker_count`(컨트롤러가 register 시
 /// 분할) · `apply_scenario_think_time`(워커는 strip된 YAML을 받는다) ·
@@ -69,7 +69,7 @@ pub(crate) fn to_proto_profile(p: &Profile, mix: Option<&MixPlan>) -> pb::Profil
             owner_index: 0,
             start_at_ms: None,
         }),
-        connection_mode: 0,
+        connection_mode: crate::connection_mode::ConnectionMode::of(p).to_wire(),
     }
 }
 
@@ -81,7 +81,7 @@ mod tests {
 
     /// C1 sentinel 픽스처 — **필드마다 서로 다른 값**.
     ///
-    /// ⚠ `..Default::default()`를 절대 추가하지 말 것. 26필드를 전부 명시하는
+    /// ⚠ `..Default::default()`를 절대 추가하지 말 것. 27필드를 전부 명시하는
     /// 것이 이 픽스처의 목적이다: `store::Profile`에 필드가 추가되면 여기서
     /// 컴파일 에러가 나서 "이 값이 와이어로 가야 하는가"를 판단하게 만든다.
     /// (`store::Profile`은 `Default`를 파생하지 않으므로 그 탈출구는 타입
@@ -147,6 +147,7 @@ mod tests {
                 repeat: 1,
                 length_seconds: Some(1),
             }),
+            connection_mode: Some("per_iteration".into()),
         }
     }
 
@@ -237,7 +238,7 @@ mod tests {
                 owner_index: 0,
                 start_at_ms: None,
             }),
-            connection_mode: 0,
+            connection_mode: 1,
         };
         assert_eq!(to_proto_profile(&c1_profile(), Some(&c1_mix())), expected);
     }
@@ -347,6 +348,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         let expected = pb::Profile {
             vus: 0,

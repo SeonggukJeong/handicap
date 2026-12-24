@@ -167,6 +167,7 @@ pub(crate) async fn process_due_schedules(state: &AppState, now_ms: i64) -> Tick
             summary.errored += 1;
             continue;
         }
+        crate::connection_mode::fill_default(&mut profile);
         let setup = match crate::setup_share::resolve_setup_share(
             &mut profile,
             &scenario.yaml,
@@ -396,6 +397,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         }
     }
 
@@ -452,6 +454,26 @@ mod tests {
         assert_eq!(evs.len(), 1);
         assert_eq!(evs[0].kind, "fired");
         assert_eq!(evs[0].run_id.as_deref(), Some(run_id.as_str()));
+    }
+
+    /// 설정이 없는 스케줄의 발사: run에는 「이어 쓰기」가 적히고 스케줄 행은 그대로다.
+    #[tokio::test]
+    async fn fire_fills_connection_mode_in_the_run_only() {
+        let state = test_state().await;
+        let sid = seed_scenario(&state.db).await;
+        let t = Trigger::Cron {
+            expr: "* * * * *".into(),
+        };
+        let id = insert_sched(&state.db, &sid, &profile(), &t, Some(NOW - 1_000)).await;
+
+        let sum = process_due_schedules(&state, NOW).await;
+        assert_eq!(sum.fired, 1);
+
+        let g = schedules::get(&state.db, &id).await.unwrap().unwrap();
+        let run_id = g.last_run_id.clone().expect("run created");
+        let run = runs::get(&state.db, &run_id).await.unwrap().unwrap();
+        assert_eq!(run.profile.connection_mode.as_deref(), Some("reuse"));
+        assert_eq!(g.profile.connection_mode, None);
     }
 
     #[tokio::test]

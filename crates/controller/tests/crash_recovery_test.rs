@@ -52,6 +52,7 @@ fn profile() -> Profile {
         latency_basis: None,
         setup_share: None,
         request_mix: None,
+        connection_mode: None,
     }
 }
 

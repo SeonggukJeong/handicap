@@ -384,6 +384,13 @@ pub(crate) async fn validate_run_config_with(
             "latency_basis must be \"header\" or \"body\"".into(),
         ));
     }
+    if let Some(s) = &profile.connection_mode
+        && crate::connection_mode::ConnectionMode::parse(s).is_none()
+    {
+        return Err(ApiError::BadRequest(
+            "connection_mode must be \"reuse\" or \"per_iteration\"".into(),
+        ));
+    }
     // ── ramp_down은 VU 곡선 전용 노브 (spec §3.2 ⑨) ──
     if !profile.is_vu_curve() && profile.ramp_down.is_some() {
         return Err(ApiError::BadRequest(
@@ -743,11 +750,14 @@ struct RunNeeds {
 /// 판정하지 못하거나, 응답 글자 인코딩이 걸린(본문 검사 줄 또는 `response_charset`) run
 /// (`decodes_charset`)인데 자동 판단을 모르는 것, 부하기로 가는 본 스텝에 실패 응답 칸을 고른
 /// run(`failure_fields`)인데 그것을 모으지 못하는 것, 흐름 나누기가 든 시나리오나 요청별 목표의
-/// run(`mix`)인데 그것을 실행하지 못하는 것(글은 요청별 목표가 먼저다). unique floor 검사 뒤·enqueue *전* 호출.
-/// 여섯 다 아닌 run은 풀을 보지 않는다.
+/// run(`mix`)인데 그것을 실행하지 못하는 것(글은 요청별 목표가 먼저다), 부하기로 가는 설정(`wire`)이
+/// 연결 방식을 아는 부하기를 요구하는(`connection_mode::needs_capable_worker`) run인데 모르는 것.
+/// 적은 순서가 겹칠 때의 우선순위다. unique floor 검사 뒤·enqueue *전* 호출.
+/// 일곱 다 아닌 run은 풀을 보지 않는다.
 async fn pool_old_worker_violation(
     coord: &crate::grpc::coordinator::CoordinatorState,
     profile: &Profile,
+    wire: &pb::Profile,
     needs: RunNeeds,
     reserved: &[(String, crate::grpc::coordinator::WorkerTx)],
 ) -> Option<String> {
@@ -760,7 +770,15 @@ async fn pool_old_worker_violation(
         mix,
     } = needs;
     let body = LatencyBasis::of(profile) == LatencyBasis::Body;
-    if !body && !shares_setup && !checks_body && !decodes_charset && !failure_fields && !mix {
+    let connection = crate::connection_mode::needs_capable_worker(wire);
+    if !body
+        && !shares_setup
+        && !checks_body
+        && !decodes_charset
+        && !failure_fields
+        && !mix
+        && !connection
+    {
         return None;
     }
     let ids: Vec<String> = reserved.iter().map(|(id, _)| id.clone()).collect();
@@ -806,6 +824,17 @@ async fn pool_old_worker_violation(
             } else {
                 crate::grpc::coordinator::old_worker_request_mix_message(&old)
             });
+        }
+    }
+    if connection {
+        let old = coord.pool_workers_without_connection_mode(&ids).await;
+        if !old.is_empty() {
+            return Some(
+                crate::grpc::coordinator::old_worker_connection_mode_message(
+                    &old,
+                    wire.connection_mode == 1,
+                ),
+            );
         }
     }
     None
@@ -1795,7 +1824,9 @@ async fn reserve_workers(
         failure_fields: launch.assignment.failure_fields.is_some(),
         mix: launch.assignment.has_mix || profile.request_mix.is_some(),
     };
-    if let Some(msg) = pool_old_worker_violation(&state.coord, profile, needs, &workers).await {
+    let wire = &launch.assignment.profile;
+    if let Some(msg) = pool_old_worker_violation(&state.coord, profile, wire, needs, &workers).await
+    {
         state.coord.release_pool_reservation(run_id, &workers).await;
         return Err((msg.clone(), ApiError::BadRequest(msg)));
     }
@@ -1907,6 +1938,7 @@ pub async fn create(
 
     crate::stair::normalize_stair(&mut body.profile).map_err(ApiError::BadRequest)?;
     crate::steady::normalize_steady(&mut body.profile).map_err(ApiError::BadRequest)?;
+    crate::connection_mode::fill_default(&mut body.profile);
     let setup = crate::setup_share::resolve_setup_share(
         &mut body.profile,
         &scenario.yaml,
@@ -3324,6 +3356,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         }
     }
 
@@ -3615,6 +3648,7 @@ steps:
                 latency_basis: None,
                 setup_share: None,
                 request_mix: None,
+                connection_mode: None,
             }
         }
         let mk = |target: &str| {
@@ -3711,6 +3745,7 @@ steps:
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         let err = validate_run_config(&state, &p).await.unwrap_err();
         assert!(matches!(err, ApiError::BadRequest(_)), "0 must be rejected");
@@ -3769,6 +3804,7 @@ steps:
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         }
     }
 
@@ -3830,6 +3866,7 @@ steps:
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         }
     }
 
@@ -4630,6 +4667,7 @@ steps:
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         }
     }
 
@@ -7191,6 +7229,7 @@ steps:
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         }
     }
 

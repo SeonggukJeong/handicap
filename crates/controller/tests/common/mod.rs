@@ -116,6 +116,7 @@ pub struct Caps {
     pub decodes_charset: bool,
     pub collects_failure_fields: bool,
     pub runs_request_mix: bool,
+    pub applies_connection_mode: bool,
 }
 
 impl Caps {
@@ -127,6 +128,7 @@ impl Caps {
         decodes_charset: true,
         collects_failure_fields: true,
         runs_request_mix: true,
+        applies_connection_mode: true,
     };
 }
 
@@ -183,7 +185,7 @@ impl HandWorker {
                 decodes_charset: caps.decodes_charset,
                 collects_failure_fields: caps.collects_failure_fields,
                 runs_request_mix: caps.runs_request_mix,
-                applies_connection_mode: true,
+                applies_connection_mode: caps.applies_connection_mode,
             })),
         })
         .await

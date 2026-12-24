@@ -4,6 +4,7 @@ pub mod auto_stop;
 pub mod binding;
 #[cfg(feature = "bundle")]
 pub mod bundle;
+pub mod connection_mode;
 pub mod datasets;
 pub mod dispatcher;
 pub mod error;

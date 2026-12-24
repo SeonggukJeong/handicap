@@ -126,7 +126,7 @@ pub struct PendingAssignment {
 
 pub(crate) type WorkerTx = tokio::sync::mpsc::Sender<Result<ServerMessage, Status>>;
 
-/// 부하기가 `Register`에 실어 알리는 능력 아홉. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
+/// 부하기가 `Register`에 실어 알리는 능력 열. 풀 등록이 칸마다 bool을 받지 않도록 묶었다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerCaps {
     pub records_body: bool,
@@ -138,6 +138,7 @@ pub struct WorkerCaps {
     pub decodes_charset: bool,
     pub collects_failure_fields: bool,
     pub runs_request_mix: bool,
+    pub applies_connection_mode: bool,
 }
 
 impl WorkerCaps {
@@ -152,6 +153,7 @@ impl WorkerCaps {
         decodes_charset: true,
         collects_failure_fields: true,
         runs_request_mix: true,
+        applies_connection_mode: true,
     };
 }
 
@@ -240,6 +242,9 @@ struct PoolEntry {
     /// `Register.runs_request_mix`: the worker can run a scenario with a `mix` step.
     /// `false` = an older worker build; a run whose scenario has one must not reserve it.
     runs_request_mix: bool,
+    /// `Register.applies_connection_mode`: the worker applies `Profile.connection_mode`.
+    /// `false` = an older worker build; a run that `needs_capable_worker` must not reserve it.
+    applies_connection_mode: bool,
     /// Clock samples this registration's stream accepted (last `clock::RING`), for the
     /// assignment to pick the best fresh one. Cleared on every re-register (new generation).
     clock_samples: VecDeque<clock::ClockSample>,
@@ -946,6 +951,7 @@ impl CoordinatorState {
             decodes_charset,
             collects_failure_fields,
             runs_request_mix,
+            applies_connection_mode,
         } = caps;
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
@@ -990,6 +996,7 @@ impl CoordinatorState {
                 e.decodes_charset = decodes_charset;
                 e.collects_failure_fields = collects_failure_fields;
                 e.runs_request_mix = runs_request_mix;
+                e.applies_connection_mode = applies_connection_mode;
                 e.clock_samples.clear();
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
@@ -1022,6 +1029,7 @@ impl CoordinatorState {
                         decodes_charset,
                         collects_failure_fields,
                         runs_request_mix,
+                        applies_connection_mode,
                         clock_samples: VecDeque::with_capacity(clock::RING),
                     },
                 );
@@ -1325,6 +1333,24 @@ impl CoordinatorState {
         let mut out: Vec<String> = ids
             .iter()
             .filter(|id| g.entries.get(*id).is_some_and(|e| !e.runs_request_mix))
+            .cloned()
+            .collect();
+        drop(g);
+        out.sort();
+        out
+    }
+
+    /// Of the given pool worker ids, those registered without `applies_connection_mode`, sorted.
+    /// Ids not in the pool are skipped.
+    pub async fn pool_workers_without_connection_mode(&self, ids: &[String]) -> Vec<String> {
+        let g = self.pool.lock().await;
+        let mut out: Vec<String> = ids
+            .iter()
+            .filter(|id| {
+                g.entries
+                    .get(*id)
+                    .is_some_and(|e| !e.applies_connection_mode)
+            })
             .cloned()
             .collect();
         drop(g);
@@ -2373,7 +2399,9 @@ impl CoordinatorState {
     /// them (`collects_failure_fields == false`; reported after the charset reason), or the run's
     /// scenario has a `mix` step or the run sends per-request targets (`Profile.request_mix`) and the
     /// worker cannot run it (`runs_request_mix == false`; reported after the failure-fields reason,
-    /// with the targets text when the run has targets). Fails the run
+    /// with the targets text when the run has targets), or the run's assignment needs a worker that
+    /// applies the connection mode (`connection_mode::needs_capable_worker`) and the worker does not
+    /// (`applies_connection_mode == false`; reported after every other reason). Fails the run
     /// with that reason (the `fail_run_hung` teardown, after the runs lock is released) and returns
     /// it — the caller sends the worker an AbortRun carrying it instead of registering it.
     /// Otherwise (no such run, or a run the user aborted — `register`'s `Aborted` arm handles that
@@ -2390,10 +2418,11 @@ impl CoordinatorState {
             && caps.decodes_charset
             && caps.collects_failure_fields
             && caps.runs_request_mix
+            && caps.applies_connection_mode
         {
             return None;
         }
-        let (body, bundles, checks, decodes, fields, mix, targets) = {
+        let (body, bundles, checks, decodes, fields, mix, targets, connection, per_iteration) = {
             let g = self.runs.lock().await;
             let rw = g.get(run_id).filter(|rw| !rw.external_abort)?;
             (
@@ -2404,6 +2433,8 @@ impl CoordinatorState {
                 rw.base.failure_fields.is_some(),
                 rw.base.has_mix,
                 rw.base.profile.request_mix.is_some(),
+                crate::connection_mode::needs_capable_worker(&rw.base.profile),
+                rw.base.profile.connection_mode == 1,
             )
         };
         let ids = [worker_id.to_string()];
@@ -2421,6 +2452,8 @@ impl CoordinatorState {
             old_worker_request_targets_message(&ids)
         } else if mix && !caps.runs_request_mix {
             old_worker_request_mix_message(&ids)
+        } else if connection && !caps.applies_connection_mode {
+            old_worker_connection_mode_message(&ids, per_iteration)
         } else {
             return None;
         };
@@ -2795,6 +2828,22 @@ pub fn old_worker_request_targets_message(worker_ids: &[String]) -> String {
     )
 }
 
+/// 연결 방식을 적용하지 못하는 옛 부하기가 꼈을 때의 실패 글. `per_iteration`이 아니면 막힌 run은
+/// 이어 쓰기 도착률 run이다(`connection_mode::needs_capable_worker`). 이름은 `old_worker_message`와
+/// 같은 규칙으로 자른다.
+pub fn old_worker_connection_mode_message(worker_ids: &[String], per_iteration: bool) -> String {
+    let subject = old_worker_subject(worker_ids);
+    if per_iteration {
+        format!(
+            "부하기 {subject} 옛 버전이라 「반복마다 새 연결」로 실행할 수 없습니다 — 그 부하기를 새 버전으로 올리세요"
+        )
+    } else {
+        format!(
+            "부하기 {subject} 옛 버전이라 도착률 방식에서 연결을 이어 쓰지 못합니다 — 그 부하기를 새 버전으로 올리세요"
+        )
+    }
+}
+
 /// 옛 부하기 실패 글의 주어: 「a, b이(가)」 또는 「a, b, c, d, e 외 2개가」.
 /// 이름은 앞에서부터 `OLD_WORKER_IDS_SHOWN`개까지 싣고 나머지는 「외 K개」로 센다. 이름 하나는
 /// `OLD_WORKER_ID_MAX_CHARS`자에서 자르고 `…`를 붙인다 — 글 전체가 `MESSAGE_MAX_CHARS` 안에 든다.
@@ -2995,6 +3044,7 @@ impl Coordinator for CoordinatorService {
                             decodes_charset: reg.decodes_charset,
                             collects_failure_fields: reg.collects_failure_fields,
                             runs_request_mix: reg.runs_request_mix,
+                            applies_connection_mode: reg.applies_connection_mode,
                         };
                         if reg.run_id.is_empty() {
                             // 같은 이름의 옛 스트림이 아직 마지막 보고를 기다리는 줄에서 뺀다 —
@@ -4277,6 +4327,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         runs::insert(
             db,
@@ -4420,6 +4471,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         let run_id = runs::insert(
             &db,
@@ -4537,6 +4589,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         let run_id = runs::insert(
             &db,
@@ -4652,6 +4705,7 @@ mod tests {
             latency_basis: None,
             setup_share: None,
             request_mix: None,
+            connection_mode: None,
         };
         let row = runs::insert(
             db,
@@ -7865,6 +7919,7 @@ mod tests {
             decodes_charset: true,
             collects_failure_fields: true,
             runs_request_mix: true,
+            applies_connection_mode: true,
             clock_samples: VecDeque::new(),
         };
         assert_eq!(e.effective_capacity_vus(), 25);
@@ -12500,6 +12555,111 @@ mod tests {
             assert_eq!(row.status, RunStatus::Failed);
             assert_eq!(row.message.as_deref(), Some(want.as_str()));
         }
+    }
+
+    // ---- 연결 방식(connection-mode A1 R11): 옛 부하기 막기 ----
+
+    const NO_CONNECTION_MODE: WorkerCaps = WorkerCaps {
+        applies_connection_mode: false,
+        ..WorkerCaps::CURRENT
+    };
+
+    #[tokio::test]
+    async fn reject_old_worker_connection_mode_table() {
+        let stage = pb::Stage {
+            target: 3,
+            duration_seconds: 5,
+        };
+        let mut fixed_new = base_assignment();
+        fixed_new.profile.connection_mode = 1;
+        let mut curve = base_assignment();
+        curve.profile.vu_stages = vec![stage];
+        let mut curve_new = curve.clone();
+        curve_new.profile.connection_mode = 1;
+        let mut rate = base_assignment();
+        rate.profile.target_rps = Some(3);
+        let mut stages = base_assignment();
+        stages.profile.stages = vec![stage];
+        let mut rate_new = rate.clone();
+        rate_new.profile.connection_mode = 1;
+        for (name, base, per_iteration) in [
+            ("fixed reuse", base_assignment(), None),
+            ("curve reuse", curve, None),
+            ("fixed per_iteration", fixed_new, Some(true)),
+            ("curve per_iteration", curve_new, Some(true)),
+            ("target_rps reuse", rate, Some(false)),
+            ("stages reuse", stages, Some(false)),
+            (
+                "request_mix reuse",
+                request_targets_assignment(4),
+                Some(false),
+            ),
+            ("target_rps per_iteration", rate_new, Some(true)),
+        ] {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let run_id = seed_run(&db).await;
+            let coord = CoordinatorState::new(db.clone());
+            coord
+                .enqueue(run_id.clone(), base, 1, 4, None, LONG, LONG)
+                .await;
+            assert_eq!(
+                coord
+                    .reject_old_worker(&run_id, "w", WorkerCaps::CURRENT)
+                    .await,
+                None,
+                "{name}"
+            );
+            let want = per_iteration.map(|p| old_worker_connection_mode_message(&["w".into()], p));
+            assert_eq!(
+                coord
+                    .reject_old_worker(&run_id, "w", NO_CONNECTION_MODE)
+                    .await,
+                want,
+                "{name}"
+            );
+            let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+            assert_eq!(row.status == RunStatus::Failed, want.is_some(), "{name}");
+            assert_eq!(row.message, want, "{name}");
+        }
+    }
+
+    /// 모자란 능력이 여럿이면 연결 방식 글은 맨 뒤다.
+    #[tokio::test]
+    async fn old_worker_connection_mode_message_comes_after_older_reasons() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db);
+        coord
+            .enqueue(
+                run_id.clone(),
+                request_targets_assignment(4),
+                1,
+                4,
+                None,
+                LONG,
+                LONG,
+            )
+            .await;
+        let caps = WorkerCaps {
+            runs_request_mix: false,
+            ..NO_CONNECTION_MODE
+        };
+        assert_eq!(
+            coord.reject_old_worker(&run_id, "w", caps).await,
+            Some(old_worker_request_targets_message(&["w".to_string()]))
+        );
+    }
+
+    #[test]
+    fn old_worker_connection_mode_message_text() {
+        assert_eq!(
+            old_worker_connection_mode_message(&["w1".to_string()], true),
+            "부하기 w1이(가) 옛 버전이라 「반복마다 새 연결」로 실행할 수 없습니다 — 그 부하기를 새 버전으로 올리세요"
+        );
+        assert_eq!(
+            old_worker_connection_mode_message(&["w1".to_string()], false),
+            "부하기 w1이(가) 옛 버전이라 도착률 방식에서 연결을 이어 쓰지 못합니다 — 그 부하기를 새 버전으로 올리세요"
+        );
     }
 
     // ---- 요청별 목표(request-mix A2): 부하기마다 자기 차례를 알게 하기 ----
