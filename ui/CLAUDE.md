@@ -213,3 +213,5 @@ Vite + React + TS + Tailwind. 에디터 = `FlowOutline` 아웃라인 + dnd-kit �
 - **SVG 글자를 선 위에서 읽히게 하려면 `paint-order: stroke` + 배경색 테두리, 그리고 데이터 층 뒤에 그린다** (jennifer-metrics B2 라이브): 목업 데이터는 기준선에 닿지 않아 안 보였다 — 대조용 run은 값이 글자 자리를 지나게.
 - **첫 읽기가 도는 중의 `invalidateQueries`는 버려진다 — 다시 읽기는 사건이 아니라 상태로 판단할 것** (usage-fixes 2c, query-core 5.100.14): 데이터가 없는 query는 도는 요청을 그대로 쓰고 성공하면 `isInvalidated: false`가 된다. 꼭 다시 읽어야 하면 `cancelQueries` 뒤 무효화하거나, `usePendingReports`처럼 「지금 들고 있는 값이 덜 찼는가」로 정한다. `refetchInterval`은 실패 뒤에도 다시 걸리므로 멈춰야 하면 `q.state.status === "error"`를 직접 본다.
 - **인쇄에서 이름이 같은 요청은 주소가 아니라 스텝 번호(「② 조회」)로 가른다** (request-mix D): 가린 주소는 `?type=a`·`?type=b`가 같아지고, 1,900자 주소가 칸에 들어가면 한 행이 쪽보다 커진다. 새 블록이 요약본에도 들어가면 사다리의 높은 단계에서 줄어드는 꼴을 두고, 60자 이름으로 1쪽인지 잰다(평범한 이름은 통과한다).
+- **연결 방식은 자리마다 읽는 값이 다르다** (connection-mode C): 리포트 화면·단독 인쇄·내보내기는 저장된 `report.connections`(없으면 「기록 없음」·줄 없음), 비교 화면·비교 인쇄는 `comparedConnections`의 실효 방식(옛 VU run = 이어 쓰기). 새 화면에서 직접 `connections.mode`를 견주지 말 것.
+- **비교 인쇄의 한 줄판(`.p-cmp-fairline`)은 `kind="summary"`만으로 나오지 않는다** (connection-mode C): 사다리 4칸에서만 그려지니 테스트는 `spyHeights`로 넘치게 하고 `.p-cmp-fairline`이 있는지 먼저 단언한다. 안 그러면 카드판을 두 번 보고 통과한다.
