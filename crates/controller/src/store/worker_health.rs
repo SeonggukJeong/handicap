@@ -39,14 +39,14 @@ pub struct RunWorkerRow {
     pub clock_applied_ms: Option<i64>,
 }
 
-/// INSERT OR IGNORE — 다시 와도 첫 줄 유지. 시계 적용 값은 `None`(맞추지 않음).
+/// INSERT OR IGNORE — 다시 와도 첫 줄 유지. 새 연결 수는 세지 않고 시계 적용 값은 `None`(맞추지 않음).
 pub async fn insert_run_worker(
     db: &Db,
     run_id: &str,
     worker_id: &str,
     reports_health: bool,
 ) -> sqlx::Result<()> {
-    insert_run_member(db, run_id, worker_id, reports_health, None).await
+    insert_run_member(db, run_id, worker_id, reports_health, false, None).await
 }
 
 /// INSERT OR IGNORE — 다시 와도 첫 줄(첫 `clock_applied_ms` 포함) 유지.
@@ -55,15 +55,18 @@ pub async fn insert_run_member(
     run_id: &str,
     worker_id: &str,
     reports_health: bool,
+    counts_connections: bool,
     clock_applied_ms: Option<i64>,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT OR IGNORE INTO run_workers(run_id,worker_id,reports_health,clock_applied_ms) \
-         VALUES(?,?,?,?)",
+        "INSERT OR IGNORE INTO \
+         run_workers(run_id,worker_id,reports_health,counts_connections,clock_applied_ms) \
+         VALUES(?,?,?,?,?)",
     )
     .bind(run_id)
     .bind(worker_id)
     .bind(reports_health)
+    .bind(counts_connections)
     .bind(clock_applied_ms)
     .execute(db)
     .await?;
@@ -389,14 +392,14 @@ mod tests {
     #[tokio::test]
     async fn insert_run_member_stores_clock_applied() {
         let db = connect("sqlite::memory:").await.unwrap();
-        insert_run_member(&db, "R1", "w1", true, Some(2000))
+        insert_run_member(&db, "R1", "w1", true, false, Some(2000))
             .await
             .unwrap();
-        insert_run_member(&db, "R1", "w2", true, None)
+        insert_run_member(&db, "R1", "w2", true, false, None)
             .await
             .unwrap();
         // 같은 줄을 다시 넣어도 첫 값 유지(OR IGNORE).
-        insert_run_member(&db, "R1", "w1", true, Some(5))
+        insert_run_member(&db, "R1", "w1", true, false, Some(5))
             .await
             .unwrap();
         let rows = run_workers(&db, "R1").await.unwrap();

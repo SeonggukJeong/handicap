@@ -84,6 +84,7 @@ async fn old_worker_or_no_clock_has_no_edge() {
         collects_failure_fields: true,
         runs_request_mix: true,
         applies_connection_mode: true,
+        counts_connections: false,
     };
     let (env, a, b, run_id, _) = pool_run(old, true).await;
     for _ in 0..6 {

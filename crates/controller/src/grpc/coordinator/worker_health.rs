@@ -217,7 +217,7 @@ mod tests {
                 st.register(&run_id, w, tx).await,
                 RegisterOutcome::Assigned { .. }
             ));
-            st.note_run_member(&run_id, w, true, None).await;
+            st.note_run_member(&run_id, w, true, false, None).await;
         }
         (st, db, run_id)
     }

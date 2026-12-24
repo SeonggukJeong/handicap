@@ -257,6 +257,7 @@ pub async fn delete_cascade(db: &Db, id: &str) -> sqlx::Result<DeleteOutcome> {
         "run_jennifer_samples",
         "run_worker_health_seconds",
         "run_failure_field_values",
+        "run_connection_seconds",
         "run_workers",
     ] {
         sqlx::query(&format!(

@@ -117,6 +117,7 @@ pub struct Caps {
     pub collects_failure_fields: bool,
     pub runs_request_mix: bool,
     pub applies_connection_mode: bool,
+    pub counts_connections: bool,
 }
 
 impl Caps {
@@ -129,6 +130,7 @@ impl Caps {
         collects_failure_fields: true,
         runs_request_mix: true,
         applies_connection_mode: true,
+        counts_connections: true,
     };
 }
 
@@ -186,7 +188,7 @@ impl HandWorker {
                 collects_failure_fields: caps.collects_failure_fields,
                 runs_request_mix: caps.runs_request_mix,
                 applies_connection_mode: caps.applies_connection_mode,
-                counts_connections: false,
+                counts_connections: caps.counts_connections,
             })),
         })
         .await
@@ -294,6 +296,19 @@ impl HandWorker {
             run_id: run_id.into(),
             worker_id: worker_id.into(),
             through_second: second,
+        }))
+        .await;
+    }
+
+    /// 이 부하기의 이름으로 초별 새 연결 수 `(ts_second, opened)`.
+    pub async fn connections(&self, run_id: &str, seconds: &[(i64, u64)]) {
+        self.send(WorkerPayload::ConnectionSeconds(pb::ConnectionSeconds {
+            run_id: run_id.into(),
+            worker_id: self.worker_id.clone(),
+            seconds: seconds
+                .iter()
+                .map(|&(ts_second, opened)| pb::ConnectionSecond { ts_second, opened })
+                .collect(),
         }))
         .await;
     }

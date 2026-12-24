@@ -352,7 +352,7 @@ async fn note_with_workers(local: bool, applied: &[Option<i64>]) -> Value {
     let db = store::connect("sqlite::memory:").await.unwrap();
     let id = started_run(&db, Some(T0 + 20_000), local).await;
     for (i, a) in applied.iter().enumerate() {
-        store::worker_health::insert_run_member(&db, &id, &format!("w{i}"), true, *a)
+        store::worker_health::insert_run_member(&db, &id, &format!("w{i}"), true, false, *a)
             .await
             .unwrap();
     }

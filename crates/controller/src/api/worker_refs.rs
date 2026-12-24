@@ -48,7 +48,9 @@ mod tests {
     async fn db_with_rows() -> Db {
         let db = crate::store::connect("sqlite::memory:").await.unwrap();
         for w in ["b", "a", "c"] {
-            insert_run_member(&db, "R", w, true, None).await.unwrap();
+            insert_run_member(&db, "R", w, true, false, None)
+                .await
+                .unwrap();
         }
         set_worker_host(&db, "R", "b", "HOST-B", 4, 1)
             .await

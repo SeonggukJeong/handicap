@@ -1,3 +1,4 @@
+pub mod connections;
 pub mod datasets;
 pub mod environments;
 pub mod jennifer;
@@ -52,6 +53,7 @@ const MIGRATION_SQL_0027: &str = include_str!("migrations/0027_run_section_metri
 const MIGRATION_SQL_0031: &str = include_str!("migrations/0031_jennifer.sql");
 const MIGRATION_SQL_0032: &str = include_str!("migrations/0032_run_metrics_body.sql");
 const MIGRATION_SQL_0033: &str = include_str!("migrations/0033_run_worker_health.sql");
+const MIGRATION_SQL_0039: &str = include_str!("migrations/0039_run_connection_seconds.sql");
 // Inline literal (no migrations/*.sql file) — single trivial statement; grep MIGRATION_SQL_0017 to find it.
 const MIGRATION_SQL_0017: &str = "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)";
 
@@ -113,6 +115,8 @@ pub async fn connect(db_url: &str) -> anyhow::Result<Db> {
     ensure_run_metrics_failure_kinds(&pool).await?; // migration 0036 (Rust-guarded; see fn)
     ensure_failure_fields(&pool).await?; // migration 0037 (Rust-guarded; see fn)
     ensure_runs_request_mix_snapshot(&pool).await?; // migration 0038 (Rust-guarded; see fn)
+    sqlx::query(MIGRATION_SQL_0039).execute(&pool).await?; // migration 0039: run_connection_seconds
+    ensure_run_workers_counts_connections(&pool).await?; // migration 0040 (Rust-guarded; see fn)
     Ok(pool)
 }
 
@@ -483,6 +487,24 @@ async fn ensure_run_workers_clock_applied(db: &Db) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// migration 0040 (Rust-guarded): run_workers.counts_connections — 그 부하기가 새 연결 수를 세는가.
+/// 옛 행은 0. SQLite ADD COLUMN은 비멱등이라 먼저 감지.
+async fn ensure_run_workers_counts_connections(db: &Db) -> anyhow::Result<()> {
+    let has: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pragma_table_info('run_workers') WHERE name = 'counts_connections'",
+    )
+    .fetch_one(db)
+    .await?;
+    if has == 0 {
+        sqlx::query(
+            "ALTER TABLE run_workers ADD COLUMN counts_connections INTEGER NOT NULL DEFAULT 0",
+        )
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
 pub fn url_from_path(path: &str) -> String {
     if path.starts_with("sqlite:") {
         path.to_string()
@@ -796,6 +818,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(v, None, "옛 줄은 NULL");
+    }
+
+    #[tokio::test]
+    async fn migration_0040_is_idempotent() {
+        use sqlx::Connection;
+        let dir = tempfile::tempdir().unwrap();
+        let url = url_from_path(dir.path().join("m.db").to_str().unwrap());
+        let db = connect(&url).await.unwrap();
+        // 칸이 생기기 전의 옛 스키마를 흉내낸다: 풀을 닫고 단일 연결로 칸을 지우고 옛 줄을 넣는다.
+        db.close().await;
+        let mut c = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query("ALTER TABLE run_workers DROP COLUMN counts_connections")
+            .execute(&mut c)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO run_workers(run_id,worker_id,reports_health) VALUES('R','w',1)")
+            .execute(&mut c)
+            .await
+            .unwrap();
+        c.close().await.unwrap();
+        // 첫 connect = 진짜 ALTER 가지, 둘째 = 이미 있어 no-op 가지.
+        let db = connect(&url).await.unwrap();
+        db.close().await;
+        let db = connect(&url).await.unwrap();
+        let v: i64 = sqlx::query_scalar("SELECT counts_connections FROM run_workers")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(v, 0, "옛 줄은 0");
+    }
+
+    #[tokio::test]
+    async fn connection_seconds_table_survives_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = url_from_path(dir.path().join("m.db").to_str().unwrap());
+        let db = connect(&url).await.unwrap();
+        connections::insert_connection_seconds(&db, "R", "w", &[(10, 3)])
+            .await
+            .unwrap();
+        db.close().await;
+        let db = connect(&url).await.unwrap();
+        let rows = connections::connection_seconds(&db, "R").await.unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].opened, 3);
     }
 
     #[tokio::test]

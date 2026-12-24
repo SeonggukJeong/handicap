@@ -1322,6 +1322,8 @@ fn flush_to_batch(flush: MetricFlush, run_id: &str, worker_id: &str) -> Option<M
     // loop_exit_stats도 같은 이유. open_loop_seconds도 같은 이유(초 계수만 든 flush를 버리지 않음).
     // section_step_stats·section_outcomes: 준비 통계만 든 flush도 보낸다 — 준비가 첫 반복보다
     // 길면 그것이 첫 배치이고, 컨트롤러의 시작 감시는 첫 배치를 기다린다(spec §4 D7).
+    // connection_seconds는 따로 난 메시지로 나간다. `MetricBatch`는 컨트롤러의 시작 감시를 끄므로
+    // 이 가드에 넣지 않는다.
     if windows.is_empty()
         && loop_stats.is_empty()
         && branch_stats.is_empty()

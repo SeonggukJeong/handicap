@@ -32,6 +32,7 @@ use crate::store::Db;
 use crate::store::runs::{self, RunStatus};
 
 mod clock;
+mod connection_seconds;
 mod worker_health;
 pub(crate) use clock::pool_clock_max_age_ms;
 pub use worker_health::HealthLiveness;
@@ -139,6 +140,7 @@ pub struct WorkerCaps {
     pub collects_failure_fields: bool,
     pub runs_request_mix: bool,
     pub applies_connection_mode: bool,
+    pub counts_connections: bool,
 }
 
 impl WorkerCaps {
@@ -154,6 +156,7 @@ impl WorkerCaps {
         collects_failure_fields: true,
         runs_request_mix: true,
         applies_connection_mode: true,
+        counts_connections: true,
     };
 }
 
@@ -161,6 +164,7 @@ impl WorkerCaps {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PoolAssignInfo {
     reports_health: bool,
+    counts_connections: bool,
     clock_offset_ms: Option<i64>,
     /// `reports_through` 이고 시계 값을 실었다 — 신호를 `live_edge`에 믿고 넣어도 된다.
     edge_ok: bool,
@@ -245,6 +249,9 @@ struct PoolEntry {
     /// `Register.applies_connection_mode`: the worker applies `Profile.connection_mode`.
     /// `false` = an older worker build; a run that `needs_capable_worker` must not reserve it.
     applies_connection_mode: bool,
+    /// `Register.counts_connections`: the worker sends `ConnectionSeconds`. `false` = an
+    /// older worker build; its run member row records that its connections are not counted.
+    counts_connections: bool,
     /// Clock samples this registration's stream accepted (last `clock::RING`), for the
     /// assignment to pick the best fresh one. Cleared on every re-register (new generation).
     clock_samples: VecDeque<clock::ClockSample>,
@@ -819,6 +826,7 @@ impl CoordinatorState {
                     run_id,
                     &worker_id,
                     info.reports_health,
+                    info.counts_connections,
                     info.clock_offset_ms,
                 )
                 .await;
@@ -952,6 +960,7 @@ impl CoordinatorState {
             collects_failure_fields,
             runs_request_mix,
             applies_connection_mode,
+            counts_connections,
         } = caps;
         // Read persisted override BEFORE locking (R14 — no DB .await under the pool lock).
         // Applied only on the INSERT (entry-absent) branch: cold attach after a controller
@@ -997,6 +1006,7 @@ impl CoordinatorState {
                 e.collects_failure_fields = collects_failure_fields;
                 e.runs_request_mix = runs_request_mix;
                 e.applies_connection_mode = applies_connection_mode;
+                e.counts_connections = counts_connections;
                 e.clock_samples.clear();
                 // drained / capacity_override / label preserved in-memory (L7 R2; no DB re-apply).
             }
@@ -1030,6 +1040,7 @@ impl CoordinatorState {
                         collects_failure_fields,
                         runs_request_mix,
                         applies_connection_mode,
+                        counts_connections,
                         clock_samples: VecDeque::with_capacity(clock::RING),
                     },
                 );
@@ -1078,6 +1089,7 @@ impl CoordinatorState {
         let Some(e) = g.entries.get(worker_id) else {
             return PoolAssignInfo {
                 reports_health: false,
+                counts_connections: false,
                 clock_offset_ms: None,
                 edge_ok: false,
             };
@@ -1091,6 +1103,7 @@ impl CoordinatorState {
         };
         PoolAssignInfo {
             reports_health: e.reports_health,
+            counts_connections: e.counts_connections,
             clock_offset_ms: offset,
             edge_ok: e.reports_through && offset.is_some(),
         }
@@ -1244,13 +1257,15 @@ impl CoordinatorState {
         crate::live_edge::live_edge(&inputs, now_s)
     }
 
-    /// Record that `worker_id` is a member of `run_id` (and whether it reports health).
+    /// Record that `worker_id` is a member of `run_id` (and whether it reports health and
+    /// counts new connections).
     /// Must be awaited with no `runs`/`pool` lock guard alive: it awaits a DB write.
     pub(crate) async fn note_run_member(
         &self,
         run_id: &str,
         worker_id: &str,
         reports_health: bool,
+        counts_connections: bool,
         clock_applied_ms: Option<i64>,
     ) {
         if let Err(e) = crate::store::worker_health::insert_run_member(
@@ -1258,6 +1273,7 @@ impl CoordinatorState {
             run_id,
             worker_id,
             reports_health,
+            counts_connections,
             clock_applied_ms,
         )
         .await
@@ -2059,7 +2075,7 @@ impl CoordinatorState {
             data_bindings: proto_bindings,
             wants_health: true,
             wants_reported_through: true,
-            wants_connection_seconds: false,
+            wants_connection_seconds: true,
             // 0이면 부하기는 벌을 기다리지 않는다.
             setup_bundle_count: setup.as_ref().map_or(0, |s| s.count),
             failure_field_limits: a.failure_fields.as_ref().map(|s| pb::FailureFieldLimits {
@@ -3046,6 +3062,7 @@ impl Coordinator for CoordinatorService {
                             collects_failure_fields: reg.collects_failure_fields,
                             runs_request_mix: reg.runs_request_mix,
                             applies_connection_mode: reg.applies_connection_mode,
+                            counts_connections: reg.counts_connections,
                         };
                         if reg.run_id.is_empty() {
                             // 같은 이름의 옛 스트림이 아직 마지막 보고를 기다리는 줄에서 뺀다 —
@@ -3135,6 +3152,7 @@ impl Coordinator for CoordinatorService {
                                     &reg.run_id,
                                     &reg.worker_id,
                                     reg.reports_health,
+                                    reg.counts_connections,
                                     None,
                                 )
                                 .await;
@@ -3302,7 +3320,29 @@ impl Coordinator for CoordinatorService {
                             );
                         }
                     }
-                    Some(WorkerPayload::ConnectionSeconds(_)) => {}
+                    Some(WorkerPayload::ConnectionSeconds(c)) => {
+                        // 상태 메시지와 같은 두 검사: 이 스트림이 등록한 이름, run마다 띄운 스트림이면
+                        // 그 run. 지표 경로(`ingest_and_forward`)는 지나지 않는다.
+                        if worker_id.as_deref() == Some(c.worker_id.as_str()) {
+                            if run_id.as_deref().is_none_or(|r| r == c.run_id) {
+                                clock.run_known(&state, &tx, &c.worker_id, &c.run_id).await;
+                                connection_seconds::ingest_connection_seconds(&state, c).await;
+                            } else {
+                                warn!(
+                                    registered_run = ?run_id,
+                                    connections_run_id = ?c.run_id,
+                                    "dropping connection seconds: not for the run this stream registered on"
+                                );
+                            }
+                        } else {
+                            warn!(
+                                registered = ?worker_id,
+                                connections_worker_id = ?c.worker_id,
+                                run_id = ?c.run_id,
+                                "dropping connection seconds: not from the worker registered on this stream"
+                            );
+                        }
+                    }
                     Some(WorkerPayload::Health(h)) => {
                         // 지표 묶음과 같은 규칙: 이 스트림이 등록한 이름의 메시지만 받는다.
                         // 지표 경로(`ingest_and_forward`)는 지나지 않는다.
@@ -7924,6 +7964,7 @@ mod tests {
             collects_failure_fields: true,
             runs_request_mix: true,
             applies_connection_mode: true,
+            counts_connections: true,
             clock_samples: VecDeque::new(),
         };
         assert_eq!(e.effective_capacity_vus(), 25);
@@ -9565,7 +9606,7 @@ mod tests {
             st.register(&run_id, "w0", tx0).await,
             RegisterOutcome::Assigned { .. }
         ));
-        st.note_run_member(&run_id, "w0", true, None).await;
+        st.note_run_member(&run_id, "w0", true, false, None).await;
         let url = serve_coordinator(st.clone()).await;
         let mut client = CoordinatorClient::connect(url).await.unwrap();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
@@ -10613,6 +10654,7 @@ mod tests {
             coord.pool_assign_info("w", &tx1, now, 600_000).await,
             PoolAssignInfo {
                 reports_health: true,
+                counts_connections: true,
                 clock_offset_ms: Some(30),
                 edge_ok: true
             }
@@ -10623,6 +10665,7 @@ mod tests {
             coord.pool_assign_info("w", &tx2, now, 600_000).await,
             PoolAssignInfo {
                 reports_health: true,
+                counts_connections: true,
                 clock_offset_ms: None,
                 edge_ok: false
             }
@@ -11082,7 +11125,7 @@ mod tests {
             st.register(&run_id, "w2", tx2).await,
             RegisterOutcome::Assigned { .. }
         ));
-        st.note_run_member(&run_id, "w2", true, None).await;
+        st.note_run_member(&run_id, "w2", true, false, None).await;
         let url = serve_coordinator(st).await;
         let mut client = CoordinatorClient::connect(url).await.unwrap();
         let (tx, rx) = tokio::sync::mpsc::channel(4);
@@ -11269,6 +11312,251 @@ mod tests {
             .await
             .unwrap();
         assert!(health.is_empty(), "{health:?}");
+    }
+
+    fn register_msg(worker_id: &str, run_id: &str, counts_connections: bool) -> WorkerMessage {
+        WorkerMessage {
+            payload: Some(WorkerPayload::Register(pb::Register {
+                worker_id: worker_id.into(),
+                run_id: run_id.into(),
+                capacity_vus: 0,
+                hostname: String::new(),
+                stable_id: false,
+                token: String::new(),
+                records_body: true,
+                reports_health: true,
+                applies_clock_offset: false,
+                reports_through: false,
+                accepts_setup_bundles: false,
+                checks_body: false,
+                decodes_charset: false,
+                collects_failure_fields: false,
+                runs_request_mix: false,
+                applies_connection_mode: true,
+                counts_connections,
+            })),
+        }
+    }
+
+    fn connection_msg(worker_id: &str, run_id: &str, opened: u64) -> WorkerMessage {
+        WorkerMessage {
+            payload: Some(WorkerPayload::ConnectionSeconds(pb::ConnectionSeconds {
+                run_id: run_id.into(),
+                worker_id: worker_id.into(),
+                seconds: vec![pb::ConnectionSecond {
+                    ts_second: crate::store::now_ms() / 1000,
+                    opened,
+                }],
+            })),
+        }
+    }
+
+    /// run마다 띄운 `w1` 스트림으로 `messages`를 보내고 처리가 끝날 때까지 기다린다.
+    async fn send_on_w1_stream(st: CoordinatorState, run_id: &str, messages: Vec<WorkerMessage>) {
+        use pb::coordinator_client::CoordinatorClient;
+        let url = serve_coordinator(st).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(register_msg("w1", run_id, true)).await.unwrap();
+        for m in messages {
+            tx.send(m).await.unwrap();
+        }
+        drop(tx);
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        // 처리기가 입력 끝을 보고 끝나면 응답 스트림도 닫힌다.
+        while let Ok(Ok(Some(_))) =
+            tokio::time::timeout(Duration::from_secs(5), stream.message()).await
+        {}
+    }
+
+    /// 등록한 스트림이라도 다른 부하기 이름을 단 연결 수는 받지 않는다.
+    #[tokio::test]
+    async fn connection_seconds_with_other_worker_id_are_dropped() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, None).await;
+        st.enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
+            .await;
+        let (tx2, _r2) = fake_tx();
+        assert!(matches!(
+            st.register(&run_id, "w2", tx2).await,
+            RegisterOutcome::Assigned { .. }
+        ));
+        st.note_run_member(&run_id, "w2", true, true, None).await;
+        send_on_w1_stream(st, &run_id, vec![connection_msg("w2", &run_id, 3)]).await;
+        let rows = crate::store::connections::connection_seconds(&db, &run_id)
+            .await
+            .unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    /// run마다 띄운 스트림이 다른 run의 `run_id`로 보낸 연결 수는 받지 않는다.
+    #[tokio::test]
+    async fn connection_seconds_for_another_run_on_a_per_run_stream_are_dropped() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (st, run_id) = basis_run(&db, None).await;
+        crate::store::worker_health::insert_run_worker(&db, "other-run", "w1", true)
+            .await
+            .unwrap();
+        send_on_w1_stream(
+            st,
+            &run_id,
+            vec![
+                connection_msg("w1", "other-run", 3),
+                connection_msg("w1", &run_id, 5),
+            ],
+        )
+        .await;
+        let other = crate::store::connections::connection_seconds(&db, "other-run")
+            .await
+            .unwrap();
+        assert!(other.is_empty(), "{other:?}");
+        // 등록이 실패해 아무것도 안 받는 경우와 구별: 자기 run의 메시지는 저장된다.
+        let own = crate::store::connections::connection_seconds(&db, &run_id)
+            .await
+            .unwrap();
+        assert_eq!(own.len(), 1, "{own:?}");
+        assert_eq!(own[0].opened, 5);
+    }
+
+    /// 연결은 맺지만 지표가 없는 run은 시작 감시에 걸려 실패한다.
+    #[tokio::test]
+    async fn connection_seconds_do_not_stop_the_startup_watchdog() {
+        use pb::coordinator_client::CoordinatorClient;
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let st = CoordinatorState::new(db.clone());
+        st.enqueue(run_id.clone(), base_assignment(), 1, 4, None, TINY, LONG)
+            .await;
+        let url = serve_coordinator(st).await;
+        let mut client = CoordinatorClient::connect(url).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        tx.send(register_msg("w1", &run_id, true)).await.unwrap();
+        let mut stream = client
+            .channel(ReceiverStream::new(rx))
+            .await
+            .unwrap()
+            .into_inner();
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(first.payload, Some(ServerPayload::Assignment(_))));
+        tx.send(connection_msg("w1", &run_id, 3)).await.unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let stored = crate::store::connections::connection_seconds(&db, &run_id)
+                .await
+                .unwrap()
+                .len();
+            let row = runs::get(&db, &run_id).await.unwrap().unwrap();
+            if stored == 1 && row.status == RunStatus::Failed {
+                let message = row.message.unwrap();
+                assert!(message.contains("no metrics"), "{message}");
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "stored={stored} status={:?}",
+                row.status
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(tx);
+    }
+
+    #[tokio::test]
+    async fn assignment_wants_connection_seconds() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 1, 4, None, LONG, LONG)
+            .await;
+        let (tx, _rx) = fake_tx();
+        coord.register(&run_id, "w0", tx).await;
+        let (a, _streams, _setup) = coord
+            .assignment_for(&run_id, "w0", 0, 1, 0, 4, None)
+            .await
+            .unwrap();
+        assert!(a.wants_connection_seconds);
+    }
+
+    async fn counts_connections_column(db: &Db, run_id: &str, worker_id: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT counts_connections FROM run_workers WHERE run_id = ? AND worker_id = ?",
+        )
+        .bind(run_id)
+        .bind(worker_id)
+        .fetch_one(db)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn member_row_records_counts_connections() {
+        use pb::coordinator_client::CoordinatorClient;
+        // run마다 띄운 스트림.
+        for (counts, want) in [(true, 1), (false, 0)] {
+            let db = crate::store::connect("sqlite::memory:").await.unwrap();
+            let (st, run_id) = basis_run(&db, None).await;
+            let url = serve_coordinator(st).await;
+            let mut client = CoordinatorClient::connect(url).await.unwrap();
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            tx.send(register_msg("w-a", &run_id, counts)).await.unwrap();
+            let mut stream = client
+                .channel(ReceiverStream::new(rx))
+                .await
+                .unwrap()
+                .into_inner();
+            let first = tokio::time::timeout(Duration::from_secs(5), stream.message())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(matches!(first.payload, Some(ServerPayload::Assignment(_))));
+            assert_eq!(counts_connections_column(&db, &run_id, "w-a").await, want);
+            drop(tx);
+        }
+
+        // 풀 배정.
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let run_id = seed_run(&db).await;
+        let coord = CoordinatorState::new(db.clone());
+        let (tx_old, _r0) = fake_tx();
+        let (tx_new, _r1) = fake_tx();
+        coord
+            .pool_register_idle_with(
+                "old",
+                tx_old,
+                100,
+                "h0".into(),
+                false,
+                WorkerCaps {
+                    counts_connections: false,
+                    ..WorkerCaps::CURRENT
+                },
+            )
+            .await;
+        coord
+            .pool_register_idle_with("new", tx_new, 100, "h1".into(), false, WorkerCaps::CURRENT)
+            .await;
+        let reserved = coord.reserve_idle_pool(&run_id, 4).await;
+        assert_eq!(reserved.len(), 2);
+        coord
+            .enqueue(run_id.clone(), base_assignment(), 2, 4, None, LONG, LONG)
+            .await;
+        coord
+            .assign_pool_workers(&run_id, reserved, 600_000)
+            .await
+            .unwrap();
+        assert_eq!(counts_connections_column(&db, &run_id, "new").await, 1);
+        assert_eq!(counts_connections_column(&db, &run_id, "old").await, 0);
     }
 
     /// 부하기 하나(`w`)가 등록된 run — 신호를 믿는 부하기(`edge_ok`)로 둔다.
@@ -13206,7 +13494,7 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        crate::store::worker_health::insert_run_member(&db, &run_id, "w0", false, None)
+        crate::store::worker_health::insert_run_member(&db, &run_id, "w0", false, false, None)
             .await
             .unwrap();
         let coord = CoordinatorState::new(db.clone());
@@ -13275,7 +13563,7 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        crate::store::worker_health::insert_run_member(&db, &run_id, "w0", false, None)
+        crate::store::worker_health::insert_run_member(&db, &run_id, "w0", false, false, None)
             .await
             .unwrap();
         let coord = CoordinatorState::new(db.clone());
