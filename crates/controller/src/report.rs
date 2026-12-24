@@ -1594,7 +1594,8 @@ pub fn build_report(
         let reuse_ratio = if sent_total == 0 {
             0.0
         } else {
-            1.0 - (connect_count as f64 / sent_total as f64)
+            // 부하기가 갑자기 죽으면 연결 수가 받은 요청 수보다 많을 수 있다.
+            (1.0 - (connect_count as f64 / sent_total as f64)).max(0.0)
         };
         Some(ConnectionStats {
             dns: phase_stats(&dns_hist, dns_count),
@@ -7316,6 +7317,47 @@ steps:
             None,
         );
         assert_eq!(rep.steps[0].not_sent, None);
+    }
+
+    #[test]
+    fn reuse_ratio_is_never_below_zero() {
+        use crate::store::metrics::PhaseMetricRow;
+        // 보낸 요청 6개(10개 중 4개는 보내지 않음)에 연결 표본 `connects`개.
+        let ratio = |connects: i64| {
+            let r = run_row();
+            let rows = vec![win(100, "a", 10, 4, r#"{"200":6}"#, &[10_000])];
+            let eks = vec![blank_ek("a", "blank_var", 4)];
+            let phases = vec![PhaseMetricRow {
+                run_id: r.id.clone(),
+                step_id: "a".into(),
+                phase: "connect".into(),
+                hdr_histogram: make_hdr_bytes(&[15_000]),
+                count: connects,
+            }];
+            let rep = build_report(
+                &r,
+                "",
+                &rows,
+                &[],
+                &[],
+                &[],
+                &phases,
+                &[],
+                &[],
+                &eks,
+                &[],
+                &crate::stair::StairInputs::default(),
+                &[],
+                None,
+                None,
+                None,
+            );
+            rep.connection.expect("connection present").reuse_ratio
+        };
+        assert_eq!(ratio(7), 0.0);
+        assert_eq!(ratio(6), 0.0);
+        assert_eq!(ratio(3), 0.5);
+        assert_eq!(ratio(1), 1.0 - 1.0 / 6.0);
     }
 
     #[test]

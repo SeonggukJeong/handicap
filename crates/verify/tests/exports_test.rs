@@ -491,7 +491,7 @@ fn connection_block_second_line_with_another_name() {
         i.details,
         [
             "connections_opened_whole_run: 파일에 없는 줄",
-            "connection_mode: 모르는 줄 opened"
+            "연결 방식 줄: 모르는 줄 opened"
         ]
     );
 }
@@ -502,7 +502,7 @@ fn connection_block_unknown_line_between() {
     let items = run(&format!("{CSV}{tail}"), &with_connections());
     let i = bundle(&items, BUNDLE_CONNECTION);
     assert_eq!((i.cells, i.measured), (Some(2), 1.0), "{:?}", i.details);
-    assert_eq!(i.details, ["connection_mode: 모르는 줄 foo"]);
+    assert_eq!(i.details, ["연결 방식 줄: 모르는 줄 foo"]);
 }
 
 #[test]

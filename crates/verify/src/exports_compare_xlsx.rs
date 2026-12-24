@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::compare::Item;
 use crate::exports::{
     Budget, Bundle, CONNECTION_ROWS, CellCheck, Compared, ExpRow, REPORT_STEPS_TOO_MANY, clip_text,
-    exp_cell, no_rows_item, too_many_steps,
+    connection_want, exp_cell, no_rows_item, too_many_steps,
 };
 use crate::exports_compare::{
     Change, Dir, MAX_RUNS, REASON_NO_SUMMARY, REASON_STEP_ID_TOO_LONG, REASON_STEP_NO_ID, RUN_COLS,
@@ -322,7 +322,7 @@ fn runs_columns(reports: &[Value]) -> Vec<&'static str> {
     if any("latency_basis") {
         cols.push("latency_basis");
     }
-    if any("connections") {
+    if reports.iter().any(|r| connection_want(r).is_some()) {
         cols.extend(CONNECTION_ROWS);
     }
     cols

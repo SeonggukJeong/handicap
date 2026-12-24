@@ -1008,13 +1008,12 @@ pub(crate) fn compare_connection(
         }
     }
     for (row, _) in rows.iter().zip(&used).filter(|(_, used)| !**used) {
-        let name = CONNECTION_ROWS[0];
         let got = row.first().map_or("", String::as_str);
-        b.extra(name, || {
+        b.extra(CONNECTION_ROWS[0], || {
             if CONNECTION_ROWS.contains(&got) {
-                format!("{name}: 남는 줄")
+                format!("{BUNDLE_CONNECTION}: 남는 줄 {got}")
             } else {
-                format!("{name}: 모르는 줄 {}", clip_text(got))
+                format!("{BUNDLE_CONNECTION}: 모르는 줄 {}", clip_text(got))
             }
         });
     }

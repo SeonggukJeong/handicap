@@ -7047,6 +7047,24 @@ steps:
     }
 
     #[test]
+    fn connection_comparison_zero_opened_is_a_number() {
+        use calamine::{Data, Reader};
+        let mut reports = connection_trio();
+        reports[1].connections.as_mut().expect("B").opened = Some(0);
+        let csv = String::from_utf8(comparison_to_csv(&reports, 0)).unwrap();
+        assert_eq!(
+            csv.lines().last(),
+            Some("connections_opened_whole_run,,0,,,")
+        );
+        let ins = String::from_utf8(comparison_to_insights_csv(&reports)).unwrap();
+        assert!(ins.ends_with("\nB,reuse,0\nC,per_iteration,\n"), "{ins}");
+        let mut wb = read_xlsx(comparison_to_xlsx(&reports, 0));
+        let runs = wb.worksheet_range("Runs").unwrap();
+        let c = runs_col(&runs, "connections_opened_whole_run").expect("머리글");
+        assert_eq!(runs.get_value((2, c)), Some(&Data::Float(0.0)));
+    }
+
+    #[test]
     fn connection_comparison_old_runs_have_nothing_new() {
         use calamine::Reader;
         let reports = lb_trio();
