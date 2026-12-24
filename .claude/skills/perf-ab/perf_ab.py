@@ -18,6 +18,9 @@ Options:
   --warmup N        extra leading rounds per side, run but not counted (default 1)
   --vus N           closed-loop VUs (default 50)
   --seconds N       run length (default 20)
+  --target-rps N    open-loop (arrival rate) run at N per second instead of closed-loop VUs
+                    (--vus is then unused); must be given together with --max-in-flight
+  --max-in-flight M slot cap of the open-loop run
   --scenario FILE   scenario YAML; `{RESPONDER}` is replaced by the responder URL
                     (default: one GET step, no think time)
   --base-scenario FILE  run this scenario on the base side instead (head keeps --scenario);
@@ -165,11 +168,11 @@ class Side:
         die("%s controller not ready (see %s)" % (self.name, self.log))
 
 
-def one_run(side, sid, vus, secs, allow_errors=False):
+def one_run(side, sid, profile, allow_errors=False):
     """Returns (count, rps, cpu_seconds, problems)."""
     before = len(cpu_lines(side.log))
     rid = http("POST", side.base + "/api/runs",
-               {"scenario_id": sid, "profile": {"vus": vus, "duration_seconds": secs}, "env": {}})["id"]
+               {"scenario_id": sid, "profile": profile, "env": {}})["id"]
     while True:
         st = http("GET", side.base + "/api/runs/" + rid)
         if st["status"] in ("completed", "failed", "aborted"):
@@ -216,6 +219,8 @@ def main():
     ap.add_argument("--warmup", type=int, default=1)
     ap.add_argument("--vus", type=int, default=50)
     ap.add_argument("--seconds", type=int, default=20)
+    ap.add_argument("--target-rps", type=int)
+    ap.add_argument("--max-in-flight", type=int)
     ap.add_argument("--scenario")
     ap.add_argument("--base-scenario")
     ap.add_argument("--work")
@@ -224,6 +229,12 @@ def main():
     ap.add_argument("--responder-args", default="")
     ap.add_argument("--allow-errors", action="store_true")
     a = ap.parse_args()
+    if (a.target_rps is None) != (a.max_in_flight is None):
+        ap.error("--target-rps and --max-in-flight must be given together")
+    if a.target_rps is None:
+        profile = {"vus": a.vus, "duration_seconds": a.seconds}
+    else:
+        profile = {"target_rps": a.target_rps, "max_in_flight": a.max_in_flight, "duration_seconds": a.seconds}
     if sys.platform != "darwin":
         die("needs macOS `/usr/bin/time -l`")
     head_dir = os.path.abspath(a.head_dir)
@@ -267,6 +278,7 @@ def main():
     print("load average before: %.2f (%d cores)%s" % (load0, ncpu, note))
     if a.allow_errors:
         print("allow-errors: on")
+    print("profile: %s" % json.dumps(profile))
 
     procs, dirty_runs = [], []
     try:
@@ -284,7 +296,7 @@ def main():
         total = a.warmup + a.rounds
         for i in range(total):
             for k in (("base", "head") if i % 2 == 0 else ("head", "base")):
-                cnt, rps, cpu, problems = one_run(sides[k], sids[k], a.vus, a.seconds, a.allow_errors)
+                cnt, rps, cpu, problems = one_run(sides[k], sids[k], profile, a.allow_errors)
                 us = cpu / cnt * 1e6 if cnt else float("nan")
                 tag = "warmup" if i < a.warmup else "round %d" % (i - a.warmup + 1)
                 print("%-8s %-4s count=%d rps=%.0f cpu=%.2fs cpu/req=%.2f us%s" %
