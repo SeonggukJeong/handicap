@@ -416,7 +416,7 @@ pub fn judge(steps: &[StepNumbers], cfg: &StairConfig) -> Judgement {
 
 // ── 리포트 계단 집계 (spec §5.1–§5.7) ─────────────────────────────────────
 
-/// 계단 run만 읽는 두 테이블. 비계단 run은 `Default`(빈 값)로 넘긴다.
+/// 계단 run만 읽는 입력. 비계단 run은 `Default`(빈 값)로 넘긴다.
 #[derive(Debug, Default)]
 pub struct StairInputs {
     pub open_loop: Vec<OpenLoopSecondRow>,
