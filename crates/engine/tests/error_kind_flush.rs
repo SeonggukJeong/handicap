@@ -49,6 +49,7 @@ fn base_plan(dur_ms: u64) -> RunPlan {
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     }
 }
 // ↑ 리터럴은 작성 시점 RunPlan 필드 전수 — 컴파일 에러가 나면

@@ -50,6 +50,7 @@ steps:
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (tx, _rx) = mpsc::channel::<MetricFlush>(64);
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -112,6 +113,7 @@ steps:
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (tx, _rx) = mpsc::channel::<MetricFlush>(64);
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -190,6 +192,7 @@ steps:
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (tx, _rx) = mpsc::channel::<MetricFlush>(64);
     let cancel = tokio_util::sync::CancellationToken::new();

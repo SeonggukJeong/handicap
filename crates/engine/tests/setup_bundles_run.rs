@@ -163,6 +163,7 @@ fn plan(vus: u32, dur_ms: u64) -> RunPlan {
         latency_basis: LatencyBasis::Header,
         setup_bundles: vec![],
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     }
 }
 

@@ -1,8 +1,10 @@
 #![allow(dead_code)]
 //! 응답 시간을 단계별로 늦추는 손수 만든 HTTP/1.1 시험 서버(연결 유지, 연결마다 태스크).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -96,4 +98,135 @@ pub async fn spawn_cut_body(body_bytes: usize) -> SocketAddr {
         }
     });
     addr
+}
+
+/// 시험 서버가 받은 요청 하나.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    /// 연결 번호(받은 순서).
+    pub conn: u32,
+    pub path: String,
+    /// `Cookie` 머리의 `sid=` 값.
+    pub sid: Option<String>,
+    pub at: Instant,
+}
+
+#[derive(Default)]
+struct ConnLog {
+    seen: Vec<Seen>,
+    closed: BTreeMap<u32, Instant>,
+    logins: u32,
+    hung: bool,
+}
+
+/// 연결마다 받은 요청과 닫힌 때를 적는 HTTP/1.1 시험 서버.
+pub struct ConnServer {
+    pub addr: SocketAddr,
+    log: Arc<Mutex<ConnLog>>,
+}
+
+impl ConnServer {
+    pub fn seen(&self) -> Vec<Seen> {
+        self.log.lock().unwrap().seen.clone()
+    }
+
+    /// 요청을 하나라도 받은 연결 수.
+    pub fn conns(&self) -> usize {
+        let log = self.log.lock().unwrap();
+        log.seen
+            .iter()
+            .map(|s| s.conn)
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// 상대가 연결 `conn`을 닫은 것을 본 때.
+    pub fn closed_at(&self, conn: u32) -> Option<Instant> {
+        self.log.lock().unwrap().closed.get(&conn).copied()
+    }
+}
+
+/// `spawn_conn_server`의 첫 `/hang`이 답하기까지 걸리는 시간.
+pub const HANG: Duration = Duration::from_secs(3);
+
+/// 요청 머리 하나를 읽어 (경로, `sid` 쿠키)를 돌려준다. 연결이 닫히면 `None`.
+async fn read_path_and_sid(
+    sock: &mut TcpStream,
+    buf: &mut Vec<u8>,
+) -> Option<(String, Option<String>)> {
+    loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..pos]).into_owned();
+            buf.drain(..pos + 4);
+            let mut lines = head.split("\r\n");
+            let path = lines.next()?.split(' ').nth(1)?.to_string();
+            let sid = lines
+                .filter_map(|line| line.split_once(':'))
+                .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+                .flat_map(|(_, value)| value.split(';'))
+                .find_map(|pair| pair.trim().strip_prefix("sid=").map(str::to_string));
+            return Some((path, sid));
+        }
+        let mut chunk = [0u8; 1024];
+        match sock.read(&mut chunk).await {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+}
+
+/// 모든 응답은 `delay` 뒤에 한다.
+/// - `/login/<vu>`: `302` → `/home/<vu>`, `Set-Cookie: sid=s<vu>-<n>`(`n` = 서버 전체의 로그인 번호).
+/// - `/hang`: 서버가 받은 첫 것만 [`HANG`] 뒤에 답하고, 그다음부터는 바로 답한다.
+/// - 그 밖: `200`, 본문 `ok`.
+pub async fn spawn_conn_server(delay: Duration) -> ConnServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(Mutex::new(ConnLog::default()));
+    let server_log = log.clone();
+    tokio::spawn(async move {
+        let mut conn = 0u32;
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let log = server_log.clone();
+            let this = conn;
+            conn += 1;
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                while let Some((path, sid)) = read_path_and_sid(&mut sock, &mut buf).await {
+                    let (wait, response) = {
+                        let mut log = log.lock().unwrap();
+                        log.seen.push(Seen {
+                            conn: this,
+                            path: path.clone(),
+                            sid,
+                            at: Instant::now(),
+                        });
+                        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string();
+                        if let Some(vu) = path.strip_prefix("/login/") {
+                            log.logins += 1;
+                            let n = log.logins;
+                            let redirect = format!(
+                                "HTTP/1.1 302 Found\r\nLocation: /home/{vu}\r\nSet-Cookie: sid=s{vu}-{n}; Path=/\r\nContent-Length: 0\r\n\r\n"
+                            );
+                            (delay, redirect)
+                        } else if path == "/hang" {
+                            let first = !std::mem::replace(&mut log.hung, true);
+                            (if first { HANG } else { Duration::ZERO }, ok)
+                        } else {
+                            (delay, ok)
+                        }
+                    };
+                    tokio::time::sleep(wait).await;
+                    if sock.write_all(response.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+                log.lock().unwrap().closed.insert(this, Instant::now());
+            });
+        }
+    });
+    ConnServer { addr, log }
 }

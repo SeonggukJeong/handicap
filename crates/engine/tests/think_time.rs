@@ -60,6 +60,7 @@ async fn count_all(
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     tweak(&mut plan);
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
@@ -280,6 +281,7 @@ async fn count_requests(plan_think: Option<ThinkTime>, dur_ms: u64) -> u64 {
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let cancel = CancellationToken::new();
@@ -359,6 +361,7 @@ async fn per_step_think_time_reduces_requests() {
             latency_basis: handicap_engine::LatencyBasis::Header,
             setup_bundles: Vec::new(),
             failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+            connection_mode: Default::default(),
         };
         let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
         let h = tokio::spawn(run_scenario(scenario, plan, tx, CancellationToken::new()));

@@ -15,6 +15,7 @@ mod flush_progress;
 mod genvars;
 mod iter_vars;
 pub mod json_unwrap;
+mod lanes;
 pub mod latency_basis;
 pub mod mix;
 mod open_loop_counters;
@@ -71,6 +72,7 @@ pub use genvars::{
     GenSpec, PICK_ARRAY_MAX_LEN, POSITIONS_MAX_CHARS, PickArrayGen, RandomIntGen, RandomStringGen,
     Refresh, VarDecl, parse_positions, seed_iter_vars,
 };
+pub use lanes::ConnectionMode;
 pub use latency_basis::LatencyBasis;
 pub use pacing::{PaceOutcome, ThinkTime, pace};
 pub use run_clock::RunClock;

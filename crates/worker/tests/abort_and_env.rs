@@ -68,6 +68,7 @@ fn run_plan_env_and_ramp_up_wiring() {
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
 
     assert_eq!(plan.ramp_up, Duration::from_secs(5));
@@ -105,6 +106,7 @@ async fn cancelled_token_aborts_run() {
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (win_tx, _win_rx) = mpsc::channel::<MetricFlush>(8);
     let cancel = CancellationToken::new();

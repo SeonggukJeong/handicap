@@ -57,6 +57,7 @@ fn plan(segments: &[FlowSegment], slots: u32) -> RunPlan {
         latency_basis: LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     }
 }
 

@@ -62,6 +62,7 @@ steps:
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move {
@@ -154,6 +155,7 @@ steps:
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let cancel = CancellationToken::new();
     let run = tokio::spawn(async move {

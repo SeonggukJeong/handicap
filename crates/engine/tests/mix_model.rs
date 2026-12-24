@@ -348,6 +348,7 @@ async fn load_run_fails_on_nested_mix() {
         latency_basis: LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let run = tokio::spawn(run_scenario(

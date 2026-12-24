@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use reqwest::cookie::{CookieStore, Jar};
+use reqwest::cookie::CookieStore;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::cast::{Cast, coerce_bool, coerce_json, coerce_num, parse_cast_leaf};
@@ -61,19 +61,24 @@ impl VuClient {
         connect_timeout: Option<Duration>,
         cookies: &[crate::setup_bundle::SetCookie],
     ) -> Result<Self> {
+        Self::with_provider(
+            crate::lanes::jar_with(cookie_mode, cookies),
+            timeout,
+            measure_phases,
+            connect_timeout,
+        )
+    }
+
+    /// 쿠키 통을 받아 만든다. `None`이면 쿠키를 쓰지 않는다.
+    pub(crate) fn with_provider<C: CookieStore + 'static>(
+        provider: Option<Arc<C>>,
+        timeout: Duration,
+        measure_phases: bool,
+        connect_timeout: Option<Duration>,
+    ) -> Result<Self> {
         let mut builder = Self::base_builder(timeout, connect_timeout);
-        if let CookieJarMode::Auto = cookie_mode {
-            let jar = Arc::new(Jar::default());
-            for c in cookies {
-                let (Ok(url), Ok(value)) = (
-                    reqwest::Url::parse(&c.url),
-                    HeaderValue::from_bytes(&c.header),
-                ) else {
-                    continue;
-                };
-                jar.set_cookies(&mut std::iter::once(&value), &url);
-            }
-            builder = builder.cookie_provider(jar);
+        if let Some(provider) = provider {
+            builder = builder.cookie_provider(provider);
         }
         if measure_phases {
             builder = crate::conn_timing::install(builder);
@@ -85,7 +90,7 @@ impl VuClient {
         })
     }
 
-    /// `with_cookies`와 `recording`이 공유하는 builder 몫. `connect_timeout`이 `None`이면 호출하지 않는다.
+    /// `with_provider`와 `recording`이 공유하는 builder 몫. `connect_timeout`이 `None`이면 호출하지 않는다.
     fn base_builder(
         timeout: Duration,
         connect_timeout: Option<Duration>,

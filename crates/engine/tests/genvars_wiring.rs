@@ -67,6 +67,7 @@ async fn run_and_collect(mode: Mode, dur_ms: u64) -> Vec<HashMap<String, String>
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     match mode {
         Mode::Closed => {}
@@ -251,6 +252,7 @@ async fn pick_array_json_body_closed_loop() {
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(64);
     let h = tokio::spawn(run_scenario(scenario, plan, tx, CancellationToken::new()));

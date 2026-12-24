@@ -50,6 +50,7 @@ fn base_plan(clock: RunClock) -> RunPlan {
         setup_bundles: Vec::new(),
         clock,
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     }
 }
 

@@ -122,6 +122,7 @@ async fn in_flight_iterations_do_not_copy_bundle_values() {
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: vec![bundle.clone()],
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(32);
     let cancel = CancellationToken::new();

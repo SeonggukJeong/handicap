@@ -8,9 +8,9 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Args as ClapArgs;
 use handicap_engine::{
-    BindingPolicy, DataSet, EngineError, MetricFlush, RampDown, RunClock, RunPlan, Scenario,
-    SetupBundle, mix, request_mix, run_scenario, run_scenario_open_loop, run_scenario_request_mix,
-    run_scenario_vu_curve,
+    BindingPolicy, ConnectionMode, DataSet, EngineError, MetricFlush, RampDown, RunClock, RunPlan,
+    Scenario, SetupBundle, mix, request_mix, run_scenario, run_scenario_open_loop,
+    run_scenario_request_mix, run_scenario_vu_curve,
 };
 use handicap_proto::run_duration_secs;
 use handicap_proto::v1 as pb;
@@ -976,6 +976,7 @@ fn to_run_plan(
         // 로딩은 호출부(`execute_assignment`)가 한다 — 비면 지금 동작.
         setup_bundles,
         failure_field_limits: failure_field_limits_from_wire(failure_field_limits),
+        connection_mode: ConnectionMode::Reuse,
     }
 }
 
@@ -3454,6 +3455,7 @@ mod tests {
             setup_bundles,
             clock,
             failure_field_limits,
+            connection_mode,
         } = plan;
         assert_eq!(clock, given_clock, "clock");
         assert_eq!(
@@ -3464,6 +3466,7 @@ mod tests {
             },
             "failure_field_limits"
         );
+        assert_eq!(connection_mode, ConnectionMode::Reuse, "connection_mode");
         assert_eq!(setup_bundles.len(), 1, "setup_bundles.len");
         assert!(
             Arc::ptr_eq(&setup_bundles[0], &given_bundle),

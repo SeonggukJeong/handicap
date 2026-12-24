@@ -75,6 +75,7 @@ steps:
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
 
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(16);
@@ -155,6 +156,7 @@ steps:
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
 
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(16);
@@ -235,6 +237,7 @@ steps:
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
 
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(16);

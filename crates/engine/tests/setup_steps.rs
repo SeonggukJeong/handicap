@@ -193,6 +193,7 @@ fn plan(vus: u32, dur_ms: u64, bindings: Vec<Arc<DataSet>>) -> RunPlan {
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     }
 }
 

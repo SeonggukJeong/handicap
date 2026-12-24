@@ -234,6 +234,7 @@ async fn runner_flushes(yaml: &str) -> Vec<MetricFlush> {
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(1024);
     let h = tokio::spawn(run_scenario(scenario, plan, tx, CancellationToken::new()));

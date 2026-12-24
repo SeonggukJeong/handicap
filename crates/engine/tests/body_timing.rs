@@ -54,6 +54,7 @@ fn plan(mode: Mode, basis: LatencyBasis, dur_ms: u64) -> RunPlan {
         latency_basis: basis,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     match mode {
         Mode::Closed => {}

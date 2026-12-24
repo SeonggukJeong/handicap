@@ -62,6 +62,7 @@ async fn watermark_implies_windows_arrived() {
         latency_basis: handicap_engine::LatencyBasis::Header,
         setup_bundles: Vec::new(),
         failure_field_limits: handicap_engine::FailureFieldLimits::DEFAULT,
+        connection_mode: Default::default(),
     };
     let (tx, mut rx) = mpsc::channel::<MetricFlush>(256);
     let h = tokio::spawn(run_scenario_open_loop(

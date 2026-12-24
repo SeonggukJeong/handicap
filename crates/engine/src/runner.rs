@@ -28,6 +28,7 @@ use crate::failure_fields::{
 };
 use crate::flush_progress::FlushProgress;
 use crate::iter_vars::{IterVars, VarLookup, VarStore};
+use crate::lanes::{ArrivalGuard, ClientSpec, ConnectionMode, LanePool};
 use crate::latency_basis::LatencyBasis;
 use crate::mix;
 use crate::open_loop_counters::{CountKind, OpenLoopCounters};
@@ -134,6 +135,8 @@ pub struct RunPlan {
     pub setup_bundles: Vec<Arc<SetupBundle>>,
     /// 실패 응답 칸 상한(값 종류 수 K·값 길이 L, body-check B1). 할당에 없으면 `DEFAULT`(100·200).
     pub failure_field_limits: FailureFieldLimits,
+    /// HTTP 연결을 언제까지 쓰는지.
+    pub connection_mode: ConnectionMode,
 }
 
 /// 이 부하기의 `i`번째 VU·슬롯이 쓸 벌. `vu_offset`은 더하지 않은 번호다.
@@ -2232,6 +2235,24 @@ struct SlotState {
     setup: std::sync::Mutex<VuSetup>,
 }
 
+/// Return the slot on ALL exit paths (including panics) via Drop —
+/// except a slot retired by a failed setup, which leaves the pool.
+/// A permanently-leaked slot would shrink the pool, causing runaway drops.
+struct SlotGuard {
+    slot: usize,
+    tx: mpsc::Sender<usize>,
+    state: Arc<SlotState>,
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        if self.state.retired.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = self.tx.try_send(self.slot); // capacity guaranteed
+    }
+}
+
 /// 준비 스텝이 있는 open-loop run이 공유하는 상태.
 struct OpenSetup {
     stats: SharedSectionStats,
@@ -2297,7 +2318,7 @@ pub async fn run_scenario_request_mix(
 }
 
 /// Schedule iteration *starts* from `arrivals` against a fixed pool of `max_in_flight`
-/// reusable VU clients (slot index = vu_id, cookie jar persists per slot). Arrivals that
+/// reusable slots (slot index = vu_id, cookie jar persists per slot). Arrivals that
 /// find no free slot are dropped and counted. Isolated from `run_scenario` — closed-loop
 /// code is untouched.
 async fn run_open_loop(
@@ -2336,19 +2357,19 @@ async fn run_open_loop(
     // refresh: request 판정 — run당 1회, VU 공유(spec §4.3). None이면 요청 경로는 지금과 같다.
     let reqgen = RequestGenPlan::build(&scenario);
 
-    // Slot pool: max_in_flight reusable clients, index = vu_id (offset applied at use).
+    // 슬롯(사용자)은 max_in_flight개이고 index = vu_id(offset applied at use). 쿠키 통은 슬롯의 것,
+    // HTTP 클라이언트(통로)는 도착마다 빌린다.
     let setup_bundles = plan.setup_bundles;
-    let pool: Vec<Arc<VuClient>> = (0..max_in_flight)
-        .map(|i| {
-            Ok(Arc::new(client_for(
-                &scenario,
-                http_timeout,
-                measure_phases,
-                connect_timeout,
-                bundle_for(&setup_bundles, i),
-            )?))
-        })
-        .collect::<Result<_>>()?;
+    let spec = ClientSpec {
+        cookie_mode: scenario.cookie_jar,
+        http_timeout,
+        measure_phases,
+        connect_timeout,
+    };
+    let jars: Vec<_> = (0..max_in_flight)
+        .map(|i| spec.jar(bundle_for(&setup_bundles, i).map(Arc::as_ref)))
+        .collect();
+    let lanes = LanePool::new(spec, plan.connection_mode)?;
     // Free-slot queue: pre-loaded with every index. `try_recv` = acquire (Empty → drop),
     // send back on completion. The channel itself is the permit + the slot identity.
     let (slot_tx, mut slot_rx) = mpsc::channel::<usize>(max_in_flight);
@@ -2588,7 +2609,8 @@ async fn run_open_loop(
                     let turn = || mix::arrival_flow(shard_index, iter_id, n);
                     (at, next_flow.unwrap_or_else(turn))
                 });
-                let client = pool[slot].clone();
+                let jar = jars[slot].clone();
+                let lanes = lanes.clone();
                 let scenario = scenario.clone();
                 let agg = agg.clone();
                 let env = env.clone();
@@ -2602,33 +2624,25 @@ async fn run_open_loop(
                 let slot_state = slots[slot].clone();
                 let open_setup = open_setup.clone();
                 set.spawn(async move {
-                    // Return the slot on ALL exit paths (including panics) via Drop —
-                    // except a slot retired by a failed setup, which leaves the pool.
-                    // A permanently-leaked slot would shrink the pool, causing runaway drops.
-                    struct SlotGuard {
-                        slot: usize,
-                        tx: mpsc::Sender<usize>,
-                        state: Arc<SlotState>,
-                    }
-                    impl Drop for SlotGuard {
-                        fn drop(&mut self) {
-                            if self.state.retired.load(Ordering::Acquire) {
-                                return;
-                            }
-                            let _ = self.tx.try_send(self.slot); // capacity guaranteed
-                        }
-                    }
-                    let _slot_guard = SlotGuard {
+                    let slot_guard = SlotGuard {
                         slot,
                         tx: slot_tx,
                         state: slot_state.clone(),
                     };
+                    let lane = match lanes.checkout(jar.as_ref()) {
+                        Ok(lane) => lane,
+                        Err(e) => {
+                            warn!(vu_id, error = %log_safe_text(&e), "arrival failed");
+                            return;
+                        }
+                    };
+                    let arrival = ArrivalGuard::new(lane, slot_guard);
                     let mut rng = match think_seed {
                         Some(s) => StdRng::seed_from_u64(crate::dataset::mix(s, vu_id, iter_id)),
                         None => StdRng::from_entropy(),
                     };
                     match run_arrival(
-                        &client,
+                        &arrival.lane,
                         &scenario,
                         vu_id,
                         iter_id,
