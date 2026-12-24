@@ -987,7 +987,7 @@ export function RunDialog({
           프리셋 오류: {presetError}
         </Callout>
       )}
-      {/* 그룹 1: 부하 정의 — 항상 펼침 */}
+      {/* 부하 정의 — 항상 펼침 */}
       <Section
         index={1}
         title={<span className={eyebrowCls}>{ko.runDialog.sectionLoadTitle}</span>}
@@ -1138,7 +1138,7 @@ export function RunDialog({
           })()
         : null}
 
-      {/* 그룹 2: 환경 — 항상 펼침 */}
+      {/* 환경 — 항상 펼침 */}
       <Section
         index={2}
         divider
@@ -1155,7 +1155,7 @@ export function RunDialog({
         />
       </Section>
 
-      {/* 그룹 3: 데이터셋 바인딩 — 상세+시나리오 존재 시만 */}
+      {/* 데이터셋 바인딩 — 상세+시나리오 존재 시만 */}
       {mode === "detailed" && scenario && (
         <Section
           index={3}
@@ -1236,7 +1236,7 @@ export function RunDialog({
         />
       </Section>
 
-      {/* 그룹 4: 측정 — 상세-only (R13·R14③) */}
+      {/* 측정 — 상세-only (R13·R14③) */}
       {mode === "detailed" && (
         <Section
           index={hasSetup ? 6 : 5}
@@ -1276,7 +1276,7 @@ export function RunDialog({
         </Section>
       )}
 
-      {/* 그룹 5: 판정·고급 — Section 접힘(Section이 open 게이트 소유) */}
+      {/* 판정·고급 — Section 접힘(Section이 open 게이트 소유) */}
       {mode === "detailed" && (
         <Section
           index={hasSetup ? 7 : 6}
@@ -1442,7 +1442,7 @@ export function RunDialog({
         </Section>
       )}
 
-      {/* 그룹 6: Jennifer 지표 수집 — 연결이 있거나 불러온 값이 있을 때만 */}
+      {/* Jennifer 지표 수집 — 연결이 있거나 불러온 값이 있을 때만 */}
       {mode === "detailed" && jenShown && (
         <Section
           index={hasSetup ? 8 : 7}
@@ -1468,7 +1468,7 @@ export function RunDialog({
         </Section>
       )}
 
-      {/* 그룹 6/7: 이 설정 저장 — 상세-only, 본문 최하단 (R7) */}
+      {/* 이 설정 저장 — 상세-only, 본문 최하단 (R7) */}
       {mode === "detailed" && (
         <Section
           index={(jenShown ? 8 : 7) + (hasSetup ? 1 : 0)}

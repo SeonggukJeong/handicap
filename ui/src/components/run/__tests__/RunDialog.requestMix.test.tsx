@@ -432,6 +432,25 @@ describe("RunDialog — 요청별 목표를 적고 실행", () => {
     expect((await submit(user)).profile.request_mix).toEqual(SAVED);
   });
 
+  it("「반복마다 새 연결」의 포트 경고는 지금 값의 미리보기로만 낸다", async () => {
+    previewReply = (mix) => {
+      const body = previewOf(mix);
+      return json({ ...body, plan: { ...body.plan, peak_starts: 330, total_seconds: 600 } });
+    };
+    const user = renderDialog();
+    await chooseMix(user);
+    await user.click(pick(ko.connectionMode.perIteration.title));
+    const warning = await screen.findByText(ko.connectionMode.portWarnTitle);
+    expect(warning.parentElement).toHaveTextContent("최고 초당 330번");
+    expect(warning.parentElement).toHaveTextContent("최대 79,200개");
+
+    previewReply = () => new Promise<Response>(() => {}); // 새 답이 오지 않는 동안
+    const total = screen.getByRole("textbox", { name: /^전체 RPS/ });
+    await user.clear(total);
+    await user.type(total, "400");
+    expect(screen.queryByText(ko.connectionMode.portWarnTitle)).toBeNull();
+  });
+
   it("워커 수를 펼쳐도 「워커 수 도우미」가 없다 — 곡선 칸에 값을 적어 둔 뒤에도", async () => {
     const user = renderDialog();
     await user.click(pick("상세"));

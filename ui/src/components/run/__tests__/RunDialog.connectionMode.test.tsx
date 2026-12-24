@@ -68,12 +68,20 @@ function step(n: number): string {
   return `  - { id: "01HX000000000000000000000${n}", name: s${n}, type: http, request: { method: GET, url: "http://h/x" }, assert: [] }`;
 }
 
-function model(withSetup: boolean): Scenario {
-  const setup = withSetup ? `setup:\n  steps:\n${step(1)}\n` : "";
-  const r = parseScenarioDoc(`version: 1\nname: t\n${setup}steps:\n${step(2)}\n`);
+function parse(yaml: string): Scenario {
+  const r = parseScenarioDoc(yaml);
   if (!("model" in r)) throw new Error(`parse failed: ${r.error}`);
   return r.model;
 }
+
+function model(withSetup: boolean): Scenario {
+  const setup = withSetup ? `setup:\n  steps:\n${step(1)}\n` : "";
+  return parse(`version: 1\nname: t\n${setup}steps:\n${step(2)}\n`);
+}
+
+const CLOSING = parse(
+  `version: 1\nname: t\nsteps:\n  - { id: "01HX0000000000000000000003", name: "주문 생성", type: http, request: { method: GET, url: "http://h/x", headers: { Connection: close } }, assert: [] }\n`,
+);
 
 const CONN: JenniferConnection = {
   registered: true,
@@ -86,7 +94,12 @@ const CONN: JenniferConnection = {
 };
 
 function renderDialog(
-  opts: { initial?: RunPrefill; withSetup?: boolean; jennifer?: JenniferConnection } = {},
+  opts: {
+    initial?: RunPrefill;
+    withSetup?: boolean;
+    scenario?: Scenario;
+    jennifer?: JenniferConnection;
+  } = {},
 ) {
   const onCreated = vi.fn();
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -95,7 +108,7 @@ function renderDialog(
       <RunDialog
         scenarioId="S1"
         hasLoop={false}
-        scenario={model(opts.withSetup ?? false)}
+        scenario={opts.scenario ?? model(opts.withSetup ?? false)}
         initial={opts.initial}
         jenniferConnection={opts.jennifer}
         onCreated={onCreated}
@@ -134,6 +147,15 @@ describe("RunDialog — 연결 방식 절", () => {
     expect(screen.getByText(ko.connectionMode.title)).toBeInTheDocument();
     expect(radio(REUSE)).toBeChecked();
     expect(radio(FRESH)).not.toBeChecked();
+  });
+
+  it("Connection: close 스텝이 있으면 이름을 알리고 실행은 막지 않는다", () => {
+    renderDialog({ scenario: CLOSING });
+    expect(screen.getByText(ko.connectionMode.closeHeader)).toBeInTheDocument();
+    expect(screen.getByText(ko.connectionMode.closeStepsLabel).parentElement).toHaveTextContent(
+      "주문 생성",
+    );
+    expect(runButton()).toBeEnabled();
   });
 
   it("둘째를 고르고 실행하면 per_iteration을 보낸다", async () => {
@@ -251,7 +273,10 @@ describe("RunDialog — 포트 경고", () => {
 
   it("풀 모드는 놀고 있는 부하 PC 수로 나눈다", async () => {
     const user = userEvent.setup();
-    poolWorkers = [1, 2, 3, 4, 5, 6, 7, 8].map(idleWorker);
+    // 실행 중인 PC는 이 창의 나누는 수에 들지 않는다.
+    poolWorkers = [1, 2, 3, 4, 5, 6, 7, 8]
+      .map(idleWorker)
+      .concat({ ...idleWorker(9), busy: true, run_id: "R0" });
     renderDialog();
     await screen.findByText(/유휴 워커 8대/);
     await toOpenFresh(user, "100", "3600");
