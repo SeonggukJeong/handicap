@@ -273,7 +273,7 @@ impl<'a> BodyJson<'a> {
             .and_then(|n| p.query(n).first())
     }
 
-    /// 글자 경로의 첫 값(복사) — 경로를 읽을 수 없으면 `None`. 모니터 호환.
+    /// 글자 경로의 첫 값(복사) — 경로를 읽을 수 없거나 허용 문법 밖이면 `None`. 모니터 호환.
     pub fn path_first(&self, path: &str) -> Option<Value> {
         let p = crate::extract_path::parse_allowed(path).ok()?;
         self.find(&p).cloned()

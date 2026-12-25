@@ -87,7 +87,7 @@ impl Refusal {
 pub(crate) enum PathError {
     /// JSON 경로로 읽을 수 없다.
     Unreadable,
-    /// 읽을 수는 있어도 허용하지 않는다.
+    /// 허용 문법의 규칙을 어겼거나 정규식 준비에 실패했다.
     Refused(Refusal),
 }
 
@@ -454,6 +454,9 @@ impl Checker<'_> {
                 self.blanks();
                 self.eat(',')?;
                 self.blanks();
+                if matches!(self.it.peek(), None | Some(')')) {
+                    return Err(PathError::Unreadable);
+                }
                 if !matches!(self.it.peek(), Some('\'' | '"')) {
                     return Err(Refusal::RegexNotLiteral.into());
                 }
@@ -801,7 +804,8 @@ mod tests {
         }
     }
 
-    /// 마지막 쉼표 뒤에 항목이 없는 고르기는 읽을 수 없는 경로다. 개수 상한과 「한 번만」보다 먼저다.
+    /// 마지막 쉼표 뒤에 항목이 없는 고르기와 `match`·`search`는 읽을 수 없는 경로다. 고르기는
+    /// 개수 상한과 「한 번만」보다 먼저다.
     #[test]
     fn trailing_comma_is_unreadable_not_refused() {
         let sixteen = format!("$[{},]", vec!["0"; 16].join(","));
@@ -814,6 +818,16 @@ mod tests {
             }
         }
         assert_eq!(refusal(&list(17)), Some(Refusal::LongList));
+        let failing: Vec<&str> = [
+            "$.a[?search(@.n,)].id",
+            "$.a[?match(@.n, )].id",
+            "$.a[?search(@.n,",
+            "$.a[?match(@.n, ",
+        ]
+        .into_iter()
+        .filter(|p| refusal(p).is_some() || !matches!(check(p), Err(PathError::Unreadable)))
+        .collect();
+        assert_eq!(failing, Vec::<&str>::new());
     }
 
     /// 25겹·2,000개 괄호가 라이브러리에 닿으면 이 테스트는 끝나지 않거나 프로세스가 죽는다.
@@ -823,6 +837,15 @@ mod tests {
         for p in [nested(25), nested(200), deep] {
             assert!(refusal(&p).is_some(), "{p}");
             assert_eq!(jsonpath_first(&json!({"a": 1}), &p), None);
+        }
+    }
+
+    /// `\u` 이스케이프 중간에서 끝나는 이 글들은 라이브러리에 닿으면 `unreachable!`로 패닉한다.
+    #[test]
+    fn cut_unicode_escapes_never_reach_the_library() {
+        for p in [r"$['\u", r"$['\uD800\u"] {
+            assert!(matches!(check(p), Err(PathError::Unreadable)), "{p}");
+            assert_eq!(jsonpath_first(&json!({"a": 1}), p), None);
         }
     }
 
