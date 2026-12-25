@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use sqlx::Row;
 
 use super::Db;
@@ -129,6 +131,23 @@ pub async fn open_loop_totals(db: &Db, run_id: &str) -> sqlx::Result<Vec<OpenLoo
             dropped: r.get("dropped"),
         })
         .collect())
+}
+
+/// 초별 행이 있는 부하기 id.
+pub async fn open_loop_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<String>> {
+    let rows = sqlx::query("SELECT DISTINCT worker_id FROM run_open_loop_seconds WHERE run_id = ?")
+        .bind(run_id)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.iter().map(|r| r.get("worker_id")).collect())
+}
+
+/// 메트릭 행이 있는 부하기 모두에 초별 시작 기록이 있는가. 아니면 초별 합계로 버림을 셀 수 없다.
+pub fn all_workers_counted<'a>(
+    metric_workers: impl IntoIterator<Item = &'a str>,
+    counted: &HashSet<&str>,
+) -> bool {
+    metric_workers.into_iter().all(|w| counted.contains(w))
 }
 
 pub async fn worker_starts(db: &Db, run_id: &str) -> sqlx::Result<Vec<WorkerStartRow>> {

@@ -248,6 +248,12 @@ impl Profile {
             || self.request_mix.is_some()
     }
 
+    /// 요청별 목표이거나, `target_rps` 없이 비어 있지 않은 `stages`가 있다.
+    pub fn has_changing_target(&self) -> bool {
+        self.request_mix.is_some()
+            || (self.target_rps.is_none() && self.stages.as_ref().is_some_and(|s| !s.is_empty()))
+    }
+
     /// Closed-loop VU curve (vu_stages 비어있지 않음). `Some(vec![])` ≡ absent.
     /// 판별은 반드시 이 헬퍼로 — `vu_stages.is_some()` 직접 분기 금지 (spec §3.3).
     pub fn is_vu_curve(&self) -> bool {
@@ -972,6 +978,25 @@ mod tests {
             "length_seconds": 10
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn has_changing_target_is_request_mix_or_stages_without_target_rps() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<Profile>(v).unwrap();
+        let stages = serde_json::json!([{"target": 100, "duration_seconds": 5}]);
+        let closed = parse(serde_json::json!({"vus": 1, "duration_seconds": 5}));
+        assert!(!closed.has_changing_target());
+        let mut fixed = parse(serde_json::json!({"target_rps": 100, "duration_seconds": 5}));
+        assert!(!fixed.has_changing_target());
+        fixed.stages = Some(serde_json::from_value(stages.clone()).unwrap());
+        assert!(!fixed.has_changing_target());
+        let curve = parse(serde_json::json!({"stages": stages, "duration_seconds": 0}));
+        assert!(curve.has_changing_target());
+        let empty = parse(serde_json::json!({"stages": [], "duration_seconds": 5}));
+        assert!(!empty.has_changing_target());
+        let mut mix = parse(serde_json::json!({"duration_seconds": 0}));
+        mix.request_mix = Some(request_mix());
+        assert!(mix.has_changing_target());
     }
 
     fn mix_plan(peak_starts: f64) -> handicap_engine::request_mix::MixPlan {

@@ -44,6 +44,7 @@ pub struct Insight {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub onset_second: Option<i64>,
     /// 달성 도착률(반복/초) — open-loop 포화 인사이트에서 계산 가능할 때만 Some. (ADR-0046 R5)
+    /// 목표가 변하는 run은 못 보낸 것이 있던 초들의 평균이다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub achieved_per_sec: Option<f64>,
     /// 목표 도착률(반복/초, 곡선이면 peak) — 위와 동일 조건. (ADR-0046 R5)
@@ -70,7 +71,7 @@ pub struct Insight {
     /// `cause == "stall"`일 때만: 설정된 max_in_flight(M).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_in_flight: Option<u32>,
-    /// `cause == "stall"`일 때만: 버림이 있던 초 수.
+    /// `cause == "stall"`이거나 목표가 변하는 run일 때: 버림이 있던 초 수.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drop_seconds: Option<u64>,
     /// `cause == "stall"`일 때만: 도착(반복)을 시도한 초 수.
@@ -195,6 +196,78 @@ pub fn refine_saturation_stall(
             ins.max_in_flight = Some(m);
             ins.drop_seconds = Some(st.drop_seconds);
             ins.measured_seconds = Some(st.measured_seconds);
+        }
+    }
+}
+
+/// 달성 도착률로 점유 시간을 재서 필요한 슬롯 수를 낸다(ADR-0046). 1–10,000(validate 상한)으로
+/// 자르고, `achieved`가 0이면 「권장 불능」이 아니라 상한 신호다.
+fn recommended_slots(target: f64, max_in_flight: u32, achieved: f64) -> f64 {
+    let required = if achieved > 0.0 {
+        (target * f64::from(max_in_flight) / achieved).ceil()
+    } else {
+        10_000.0
+    };
+    required.clamp(1.0, 10_000.0)
+}
+
+/// 목표가 변하는 run의 포화 인사이트 숫자를 초별 합계로 채운다(간헐 멈춤 판정 포함).
+/// 초별 못 보낸 수의 합이 `dropped`와 다르면 숫자를 모두 비우고 원인은 그대로 둔다.
+pub fn fill_changing_target(
+    insights: &mut [Insight],
+    totals: &[OpenLoopTotal],
+    dropped: u64,
+    max_in_flight: Option<u32>,
+) {
+    let count = |n: i64| u64::try_from(n).unwrap_or(0);
+    // (시작, 못 보냄, 초 수) — run 전체와 못 보낸 초(D).
+    let mut all = (0u64, 0u64);
+    let mut short = (0u64, 0u64, 0u64);
+    for t in totals {
+        let (launched, missed) = (count(t.launched), count(t.dropped));
+        all.0 = all.0.saturating_add(launched);
+        all.1 = all.1.saturating_add(missed);
+        if missed > 0 {
+            short.0 = short.0.saturating_add(launched);
+            short.1 = short.1.saturating_add(missed);
+            short.2 += 1;
+        }
+    }
+    let trusted = all.1 == dropped && short.2 > 0;
+    if trusted {
+        refine_saturation_stall(insights, totals, max_in_flight);
+    }
+    for ins in insights.iter_mut() {
+        if ins.kind != "load_gen_saturated" {
+            continue;
+        }
+        if !trusted {
+            ins.attempted_per_sec = None;
+            ins.achieved_per_sec = None;
+            ins.drop_seconds = None;
+            ins.sent_ratio = None;
+            ins.recommended = None;
+            continue;
+        }
+        let seconds = short.2 as f64;
+        let achieved = short.0 as f64 / seconds;
+        ins.attempted_per_sec = Some(short.0.saturating_add(short.1) as f64 / seconds);
+        ins.achieved_per_sec = Some(achieved);
+        ins.drop_seconds = Some(short.2);
+        ins.sent_ratio = Some(all.0 as f64 / all.0.saturating_add(all.1) as f64);
+        ins.recommended = match (ins.cause.as_deref(), ins.target_per_sec, max_in_flight) {
+            (Some("slots"), Some(target), Some(m)) => Some(recommended_slots(target, m, achieved)),
+            _ => None,
+        };
+    }
+}
+
+/// 계단 결과가 못 보낸 요청을 모두 설명하면 원인 `slots`를 `sut`으로 바꾸고 권장값을 비운다.
+pub fn prefer_stair_cause(insights: &mut [Insight]) {
+    for ins in insights.iter_mut() {
+        if ins.kind == "load_gen_saturated" && ins.cause.as_deref() == Some("slots") {
+            ins.cause = Some("sut".to_string());
+            ins.recommended = None;
         }
     }
 }
@@ -615,14 +688,7 @@ pub fn derive_insights(
                 ins.cause = Some("sut".to_string());
             } else {
                 ins.cause = Some("slots".to_string());
-                // achieved 0(dropped ≥ scheduled)이면 validate 상한(10_000,
-                // api/runs.rs:290)으로 클램프 — "권장 불능"이 아니라 상한 신호.
-                let required = if achieved > 0.0 {
-                    (f64::from(target) * f64::from(m) / achieved).ceil()
-                } else {
-                    10_000.0
-                };
-                ins.recommended = Some(required.clamp(1.0, 10_000.0));
+                ins.recommended = Some(recommended_slots(f64::from(target), m, achieved));
             }
         }
         out.push(ins);
@@ -2529,6 +2595,131 @@ steps:
         let mut none = vec![slots_insight(), Insight::new("slo_pass", "info")];
         adopt_whole_saturation(&mut none, &[Insight::new("slo_pass", "info")]);
         assert_eq!(none.len(), 1);
+    }
+
+    /// 60초 동안 0→200, 60초 유지, M 50, 반복 0.5초(초당 100이 한계). 정수로 만든 초별 목표의 합은 18,000.
+    fn ramp_hold_totals() -> Vec<OpenLoopTotal> {
+        let target = |s: i64| {
+            if s < 60 {
+                200 * (s + 1) * (s + 1) / 120 - 200 * s * s / 120
+            } else {
+                200
+            }
+        };
+        let mut prev = 0;
+        (0..120)
+            .map(|s| {
+                let launched = target(s).min(100);
+                let in_flight = launched / 2;
+                let completed = launched + prev - in_flight;
+                prev = in_flight;
+                tot(1_000 + s, launched, completed, target(s) - launched)
+            })
+            .collect()
+    }
+
+    fn assert_no_numbers(i: &Insight) {
+        assert_eq!(i.attempted_per_sec, None);
+        assert_eq!(i.achieved_per_sec, None);
+        assert_eq!(i.drop_seconds, None);
+        assert_eq!(i.sent_ratio, None);
+        assert_eq!(i.recommended, None);
+    }
+
+    /// `derive_insights`가 run 전체 평균으로 채워 둔 모양.
+    fn averaged_insight(cause: &str) -> Insight {
+        let mut i = slots_insight();
+        i.cause = Some(cause.to_string());
+        i.count = Some(7_500);
+        i.target_per_sec = Some(200.0);
+        i.achieved_per_sec = Some(87.5);
+        i.recommended = (cause == "slots").then_some(115.0);
+        i
+    }
+
+    #[test]
+    fn changing_target_numbers_come_from_drop_seconds() {
+        let mut v = [slots_insight()];
+        v[0].target_per_sec = Some(200.0);
+        fill_changing_target(&mut v, &ramp_hold_totals(), 7_500, Some(50));
+        assert_eq!(v[0].cause.as_deref(), Some("slots"));
+        assert_eq!(v[0].drop_seconds, Some(90));
+        assert_eq!(v[0].attempted_per_sec, Some(16_500.0 / 90.0));
+        assert_eq!(v[0].achieved_per_sec, Some(100.0));
+        assert_eq!(v[0].recommended, Some(100.0));
+        assert_eq!(v[0].sent_ratio, Some(10_500.0 / 18_000.0));
+    }
+
+    #[test]
+    fn changing_target_unknown_when_totals_disagree() {
+        for (totals, dropped) in [(ramp_hold_totals(), 7_501), (Vec::new(), 7_500)] {
+            let mut v = [averaged_insight("slots")];
+            fill_changing_target(&mut v, &totals, dropped, Some(50));
+            assert_no_numbers(&v[0]);
+            assert_eq!(v[0].cause.as_deref(), Some("slots"));
+            assert_eq!(v[0].count, Some(7_500));
+            assert_eq!(v[0].target_per_sec, Some(200.0));
+        }
+        // 합이 다르면 간헐 멈춤도 판정하지 않는다.
+        let mut v = [slots_insight()];
+        fill_changing_target(&mut v, &repro_totals(), 18_001, Some(2500));
+        assert_eq!(v[0].cause.as_deref(), Some("slots"));
+        assert_eq!(v[0].typical_in_flight, None);
+        assert_eq!(v[0].measured_seconds, None);
+        assert_no_numbers(&v[0]);
+    }
+
+    #[test]
+    fn changing_target_sut_has_numbers_without_recommendation() {
+        let mut v = [averaged_insight("sut")];
+        fill_changing_target(&mut v, &ramp_hold_totals(), 7_500, Some(50));
+        assert_eq!(v[0].cause.as_deref(), Some("sut"));
+        assert_eq!(v[0].drop_seconds, Some(90));
+        assert_eq!(v[0].attempted_per_sec, Some(16_500.0 / 90.0));
+        assert_eq!(v[0].achieved_per_sec, Some(100.0));
+        assert_eq!(v[0].sent_ratio, Some(10_500.0 / 18_000.0));
+        assert_eq!(v[0].recommended, None);
+    }
+
+    #[test]
+    fn changing_target_stall_keeps_its_fields() {
+        let mut v = [slots_insight()];
+        v[0].target_per_sec = Some(7_000.0);
+        fill_changing_target(&mut v, &repro_totals(), 18_000, Some(2500));
+        assert_eq!(v[0].cause.as_deref(), Some("stall"));
+        assert_eq!(v[0].recommended, None);
+        assert_eq!(v[0].typical_in_flight, Some(14));
+        assert_eq!(v[0].max_in_flight, Some(2500));
+        assert_eq!(v[0].drop_seconds, Some(18));
+        assert_eq!(v[0].measured_seconds, Some(60));
+        assert_eq!(v[0].attempted_per_sec, Some(7_000.0));
+        assert_eq!(v[0].achieved_per_sec, Some(6_000.0));
+        assert!(v[0].sent_ratio.is_some());
+    }
+
+    #[test]
+    fn changing_target_recommendation_is_capped() {
+        let mut v = [slots_insight()];
+        v[0].target_per_sec = Some(200.0);
+        fill_changing_target(&mut v, &[tot(0, 0, 0, 200)], 200, Some(50));
+        assert_eq!(v[0].achieved_per_sec, Some(0.0));
+        assert_eq!(v[0].sent_ratio, Some(0.0));
+        assert_eq!(v[0].recommended, Some(10_000.0));
+    }
+
+    #[test]
+    fn prefer_stair_cause_only_replaces_slots() {
+        let mut v = [averaged_insight("slots")];
+        prefer_stair_cause(&mut v);
+        assert_eq!(v[0].cause.as_deref(), Some("sut"));
+        assert_eq!(v[0].recommended, None);
+        assert_eq!(v[0].achieved_per_sec, Some(87.5));
+        for cause in ["sut", "stall"] {
+            let mut v = [averaged_insight(cause)];
+            let orig = v[0].clone();
+            prefer_stair_cause(&mut v);
+            assert_eq!(v[0], orig);
+        }
     }
 
     fn refined(totals: &[OpenLoopTotal], m: Option<u32>) -> Insight {

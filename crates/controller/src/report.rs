@@ -1769,6 +1769,7 @@ pub fn build_report(
         .request_mix_snapshot
         .as_deref()
         .and_then(crate::request_mix::Snapshot::parse);
+    let has_mix = mix.is_some();
     let (insight_dropped, insight_target, insight_scheduled) = match (open, mix) {
         (Some((_, o)), _) => (
             o.dropped.unwrap_or(0),
@@ -1809,15 +1810,27 @@ pub fn build_report(
         &error_kinds_rolled,
         &no_sample_steps,
     );
-    crate::insights::refine_saturation_stall(
-        &mut insights,
-        match (scope, open) {
-            (_, Some((_, o))) => o.totals,
-            (Some(_), None) => &[],
-            (None, None) => open_loop_totals,
-        },
-        run.profile.max_in_flight,
-    );
+    let saturation_totals = match (scope, open) {
+        (_, Some((_, o))) => o.totals,
+        (Some(_), None) => &[],
+        (None, None) => open_loop_totals,
+    };
+    // 목표가 변하는 run은 run 전체 평균이 아니라 못 보낸 초의 합계로 셈한다.
+    if open.is_none() && insight_target.is_some() && (has_mix || run.profile.has_changing_target())
+    {
+        crate::insights::fill_changing_target(
+            &mut insights,
+            saturation_totals,
+            insight_dropped,
+            run.profile.max_in_flight,
+        );
+    } else {
+        crate::insights::refine_saturation_stall(
+            &mut insights,
+            saturation_totals,
+            run.profile.max_in_flight,
+        );
+    }
     if let (Some(first_scoped), Some(first_all)) = (scoped_windows.first(), occupancy.first()) {
         // 인사이트의 시점은 넘겨받은 창의 첫 초부터 센다 — 그림(run 전체)과 같은 축으로 옮긴다.
         let shift = first_scoped.ts_second - first_all.ts_second;
@@ -1959,6 +1972,9 @@ pub fn build_report(
         rows,
         stair_inputs,
     );
+    if stair.as_ref().is_some_and(|s| s.dropped_explained) {
+        crate::insights::prefer_stair_cause(&mut insights);
+    }
     let validity = crate::validity::derive_validity(
         &summary,
         &status_dist,
@@ -2791,6 +2807,50 @@ mod tests {
                 .any(|r| r.kind == "load_not_delivered")
         );
         assert_eq!(reasons(&rep), reasons(&whole));
+    }
+
+    /// 「도착률 고정 + 상승」 run: 유지 구간 버림을 다시 셀 수 없고 전체 구간의 초별 합계가 비면(F19),
+    /// 가져온 포화 인사이트는 원인만 있고 숫자가 없다.
+    #[test]
+    fn ramp_run_steady_basis_adopts_blank_numbers() {
+        use handicap_engine::Stage;
+        let mut run = open_run();
+        run.profile.target_rps = None;
+        run.profile.stages = Some(vec![
+            Stage {
+                target: 10,
+                duration_seconds: 10,
+            },
+            Stage {
+                target: 10,
+                duration_seconds: 20,
+            },
+        ]);
+        // 5xx·지연 상승이 없어 원인이 slots — 권장값이 비는 것이 합계 때문임을 본다.
+        let rows: Vec<WindowWithHdr> = (100..130)
+            .map(|ts| steady_row(ts, "a", "w", 10, 0, r#"{"200":10}"#, 20_000))
+            .collect();
+        let whole = build_whole(&run, &rows);
+        let sc = SteadyScope {
+            lo: 110,
+            hi: 130,
+            warmup_seconds: 0,
+            open_loop: Some(ScopedOpenLoop {
+                target: 10,
+                dropped: None,
+                totals: &[],
+            }),
+            whole: &whole,
+        };
+        let rep = build_steady(&run, &rows, &[], &[], &[], Some(&sc));
+        let sat = insight_of(&rep, "load_gen_saturated").expect("전체 리포트의 포화");
+        assert_eq!(sat.cause.as_deref(), Some("slots"));
+        assert_eq!(sat.count, Some(50));
+        assert_eq!(sat.attempted_per_sec, None);
+        assert_eq!(sat.achieved_per_sec, None);
+        assert_eq!(sat.drop_seconds, None);
+        assert_eq!(sat.sent_ratio, None);
+        assert_eq!(sat.recommended, None);
     }
 
     fn connect_phase(n: usize) -> PhaseMetricRow {
@@ -6605,23 +6665,86 @@ steps:
 
     #[test]
     fn build_report_sizing_uses_request_mix_snapshot() {
-        // 처음 40초 = (40 + 100) ÷ 2 × 40 = 2,800번, 둘째 바퀴 20초(40 → 70) = 55 × 20 = 1,100번.
-        // 예정 3,900 → 보낸 (3,900 − 600) ÷ 60 = 55번/초 → 권장 ⌈100 × 100 ÷ 55⌉ = 182.
-        let snapshot = request_mix_snapshot();
-        let starts: Vec<(u32, &[f64])> = snapshot
-            .points
-            .iter()
-            .map(|p| (p.at_seconds, p.starts.as_slice()))
-            .collect();
-        let segments = handicap_engine::request_mix::segments_of(&starts, 40);
-        let scheduled = handicap_engine::request_mix::arrivals_until(&segments, 2, 60.0);
-        assert_eq!(scheduled, 3_900.0);
-
-        let ins = request_mix_saturation(Some(serde_json::to_string(&snapshot).unwrap()));
+        let ins = request_mix_saturation(Some(
+            serde_json::to_string(&request_mix_snapshot()).unwrap(),
+        ));
         assert_eq!(ins.target_per_sec, Some(100.0));
-        assert_eq!(ins.achieved_per_sec, Some((scheduled - 600.0) / 60.0));
         assert_eq!(ins.cause.as_deref(), Some("slots"));
-        assert_eq!(ins.recommended, Some(182.0));
+        // 초별 합계가 없으면 run 전체 평균으로 되돌아가지 않는다.
+        assert_eq!(ins.achieved_per_sec, None);
+        assert_eq!(ins.recommended, None);
+    }
+
+    /// `(launched 100, dropped 100)`인 초 셋과 `(launched 50, dropped 0)`인 초 하나(버림 300, M 100).
+    fn saturation_from_seconds(mut run: RunRow) -> crate::insights::Insight {
+        run.profile.max_in_flight = Some(100);
+        run.dropped = 300;
+        let totals: Vec<crate::store::open_loop::OpenLoopTotal> = (100..104)
+            .map(|ts| {
+                let (launched, dropped) = if ts < 103 { (100, 100) } else { (50, 0) };
+                crate::store::open_loop::OpenLoopTotal {
+                    ts_second: ts,
+                    launched,
+                    completed: launched,
+                    dropped,
+                }
+            })
+            .collect();
+        let rows = vec![win(100, "s", 100, 0, r#"{"200":100}"#, &[50_000; 100])];
+        let rep = build_report(
+            &run,
+            "",
+            &rows,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &crate::stair::StairInputs::default(),
+            &totals,
+            None,
+            None,
+            None,
+        );
+        rep.insights
+            .into_iter()
+            .find(|i| i.kind == "load_gen_saturated")
+            .expect("saturation insight")
+    }
+
+    fn assert_numbers_from_seconds(ins: &crate::insights::Insight, recommended: f64) {
+        assert_eq!(ins.cause.as_deref(), Some("slots"));
+        assert_eq!(ins.attempted_per_sec, Some(200.0));
+        assert_eq!(ins.achieved_per_sec, Some(100.0));
+        assert_eq!(ins.drop_seconds, Some(3));
+        assert_eq!(ins.sent_ratio, Some(350.0 / 650.0));
+        assert_eq!(ins.recommended, Some(recommended));
+    }
+
+    #[test]
+    fn build_report_curve_uses_seconds() {
+        let mut run = run_row();
+        run.profile.stages = Some(vec![handicap_engine::Stage {
+            target: 200,
+            duration_seconds: 10,
+        }]);
+        let ins = saturation_from_seconds(run);
+        assert_eq!(ins.target_per_sec, Some(200.0));
+        assert_numbers_from_seconds(&ins, 200.0);
+    }
+
+    #[test]
+    fn build_report_request_mix_uses_seconds() {
+        let mut run = run_row();
+        run.profile.vus = 0;
+        run.profile.duration_seconds = 0;
+        run.request_mix_snapshot = Some(serde_json::to_string(&request_mix_snapshot()).unwrap());
+        let ins = saturation_from_seconds(run);
+        assert_eq!(ins.target_per_sec, Some(100.0));
+        assert_numbers_from_seconds(&ins, 100.0);
     }
 
     #[test]
@@ -6637,9 +6760,8 @@ steps:
 
     #[test]
     fn build_report_sizing_uses_stages_peak() {
-        // target_rps 없음, stages=[{4000,10},{12000,10}], dur=2(절단, 첫 stage 안) →
-        // scheduled=(0+800)/2×2=800 → achieved=(800-50)/2=375 → target_eff(peak)=12_000
-        // (유효목표 산출=report.rs 책임) → recommended=ceil(12_000×100/375)=3200.
+        // target_rps 없음, stages=[{4000,10},{12000,10}] → target_eff(peak)=12_000
+        // (유효목표 산출=report.rs 책임). 초별 합계가 없으면 달성·권장은 비운다.
         let mut run = run_row();
         run.profile.target_rps = None;
         run.profile.stages = Some(vec![
@@ -6678,7 +6800,8 @@ steps:
             .iter()
             .find(|i| i.kind == "load_gen_saturated")
             .expect("saturation insight");
-        assert_eq!(ins.recommended, Some(3200.0));
+        assert_eq!(ins.achieved_per_sec, None);
+        assert_eq!(ins.recommended, None);
         assert_eq!(ins.cause.as_deref(), Some("slots"));
         assert_eq!(ins.target_per_sec, Some(12_000.0));
     }
@@ -7756,7 +7879,7 @@ steps:
                     &[],
                     &[],
                     &self.inp,
-                    &[],
+                    &crate::store::open_loop::sum_by_second(&self.inp.open_loop),
                     None,
                     None,
                     None,
@@ -8354,6 +8477,67 @@ steps:
             assert!(!has_reason(&full, "load_not_delivered"));
         }
 
+        fn saturation_of(r: &ReportJson) -> &crate::insights::Insight {
+            r.insights
+                .iter()
+                .find(|i| i.kind == "load_gen_saturated")
+                .expect("saturation insight")
+        }
+
+        #[test]
+        fn stair_explained_drops_blame_the_server() {
+            use crate::auto_stop::{AutoStopRecord, EmergencyStats, StopInfo, StopKind};
+            let c = scfg(&[100, 200, 300], 1, 10, 0);
+            let mut fx = Fx::default();
+            fx.inp.starts.push(start("w", T0));
+            // 계단2: 5xx 없이 오류만, 지연은 그대로 — 인사이트 혼자서는 서버 탓을 알 수 없다.
+            fx.fill("w", 1000, 30, |o| {
+                Some(match o {
+                    0..11 => sec(100, 2_000),
+                    11..22 => sec(200, 2_000),
+                    _ => Sec {
+                        launched: 150,
+                        completed: 150,
+                        dropped: 150,
+                        errors: 75,
+                        lat_us: 2_000,
+                    },
+                })
+            });
+            fx.inp.auto_stop = Some(AutoStopRecord {
+                stop: Some(StopInfo {
+                    kind: StopKind::Emergency,
+                    mode: None,
+                    failed_steps: vec![],
+                    decided_step: 2,
+                    judged_through: 1,
+                    phase: Some(BandKind::Measure),
+                    decided_at_ms: 1_029_500,
+                    stopped_at_ms: 1_030_000,
+                    emergency: Some(EmergencyStats {
+                        max_error_rate: 0.5,
+                        max_p99_us: 2_000,
+                        seconds: 3,
+                        error_hit: true,
+                        p99_hit: false,
+                    }),
+                    slot_limited: false,
+                }),
+                suspended_seconds: 0,
+            });
+            let r = fx.full(&c);
+            let stair = r.stair.as_ref().expect("stair");
+            assert_eq!(stair.steps[2].state, StepState::EmergencyStopped);
+            assert!(stair.dropped_explained);
+            // 유효성 판정은 원인 교체의 영향을 받지 않는다.
+            assert!(!has_reason(&r, "load_not_delivered"));
+            assert_eq!(serde_json::to_value(&r.validity).unwrap()["level"], "ok");
+            let sat = saturation_of(&r);
+            assert_eq!(sat.cause.as_deref(), Some("sut"));
+            assert_eq!(sat.recommended, None);
+            assert_eq!(sat.drop_seconds, Some(8));
+        }
+
         #[test]
         fn stair_slot_limited_keeps_banner() {
             let (c, fx) = two_step(Sec {
@@ -8372,7 +8556,9 @@ steps:
             assert_eq!(r.dropped_total, Some(fx.dropped()));
 
             let full = fx.full(&c);
-            assert!(full.insights.iter().any(|i| i.kind == "load_gen_saturated"));
+            let sat = saturation_of(&full);
+            assert_eq!(sat.cause.as_deref(), Some("slots"));
+            assert!(sat.recommended.is_some());
             assert!(has_reason(&full, "load_not_delivered"));
         }
 

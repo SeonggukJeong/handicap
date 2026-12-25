@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+
 use handicap_controller::store;
 use handicap_controller::store::open_loop::{
-    OpenLoopTotal, insert_open_loop_seconds, open_loop_seconds, open_loop_totals, sum_by_second,
+    OpenLoopTotal, all_workers_counted, insert_open_loop_seconds, open_loop_seconds,
+    open_loop_totals, open_loop_workers, sum_by_second,
 };
 
 fn t(ts_second: i64, launched: i64, completed: i64, dropped: i64) -> OpenLoopTotal {
@@ -44,6 +47,24 @@ async fn sum_by_second_matches_sql() {
         sum_by_second(&rows),
         open_loop_totals(&db, "A").await.unwrap()
     );
+}
+
+#[tokio::test]
+async fn open_loop_workers_are_distinct_per_run() {
+    let db = seeded().await;
+    let mut workers = open_loop_workers(&db, "A").await.unwrap();
+    workers.sort();
+    assert_eq!(workers, ["w0", "w1"]);
+    assert!(open_loop_workers(&db, "nope").await.unwrap().is_empty());
+}
+
+#[test]
+fn all_workers_counted_requires_every_metric_worker() {
+    let counted: HashSet<&str> = ["w0", "w1"].into_iter().collect();
+    assert!(all_workers_counted(["w0", "w1"], &counted));
+    assert!(all_workers_counted(["w0"], &counted));
+    assert!(!all_workers_counted(["w0", "w2"], &counted));
+    assert!(all_workers_counted([], &counted));
 }
 
 #[tokio::test]

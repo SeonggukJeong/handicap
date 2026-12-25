@@ -2465,6 +2465,34 @@ async fn build_reports_from_row(
     };
     let setup_report =
         crate::report::build_setup_report(setup_steps, &section_steps, &section_outcomes);
+    // 목표가 변하는 run은 초별 기록이 빠진 부하기가 있으면 합계를 믿지 않는다(빈 합계를 넘긴다).
+    let uncounted =
+        if needs_open_loop_totals(&row.profile, row.dropped) && row.profile.has_changing_target() {
+            let queried;
+            let counted: std::collections::HashSet<&str> = if row.profile.stair.is_some() {
+                stair_inputs
+                    .open_loop
+                    .iter()
+                    .map(|r| r.worker_id.as_str())
+                    .collect()
+            } else if let Some((_, _, open_loop_rows)) = &steady_inputs {
+                open_loop_rows
+                    .iter()
+                    .map(|r| r.worker_id.as_str())
+                    .collect()
+            } else {
+                queried = crate::store::open_loop::open_loop_workers(db, run_id).await?;
+                queried.iter().map(String::as_str).collect()
+            };
+            !crate::store::open_loop::all_workers_counted(
+                crate::steady::worker_spans(&rows).keys().copied(),
+                &counted,
+            )
+        } else {
+            false
+        };
+    let report_totals: &[crate::store::open_loop::OpenLoopTotal] =
+        if uncounted { &[] } else { &open_loop_totals };
     let build = |scope: Option<&crate::report::SteadyScope<'_>>| {
         let mut report = crate::report::build_report(
             row,
@@ -2479,7 +2507,7 @@ async fn build_reports_from_row(
             &error_kinds,
             &loop_exits,
             &stair_inputs,
-            &open_loop_totals,
+            report_totals,
             setup_report.as_ref(),
             scope,
             sample,
@@ -2543,7 +2571,8 @@ async fn build_reports_from_row(
             .iter()
             .map(|r| r.worker_id.as_str())
             .collect();
-        let recountable = spans.keys().all(|w| counted_workers.contains(w));
+        let recountable =
+            crate::store::open_loop::all_workers_counted(spans.keys().copied(), &counted_workers);
         dropped_whole_run = row.profile.is_open_loop() && !recountable;
         let totals = if recountable {
             crate::store::open_loop::sum_by_second(in_window())
