@@ -51,14 +51,13 @@ impl P<'_> {
                     if after_list { return Err(AfterList); }
                     self.descended = true;
                     single = false;
-                    if self.at('[') { let had = self.listed; self.bracket()?; after_list |= self.listed && !had; continue; }
+                    if self.at('[') { after_list |= self.bracket()?.1; continue; }
                 }
                 if self.it.next_if_eq(&'*').is_some() { if after_list { return Err(AfterList); } single = false; } else { self.name()?; }
             } else if self.at('[') {
-                let had = self.listed;
-                let one = self.bracket()?;
+                let (one, list) = self.bracket()?;
                 if after_list && !one { return Err(AfterList); }
-                after_list |= self.listed && !had;
+                after_list |= list;
                 single &= one;
             } else { return Ok(single); }
         }
@@ -69,7 +68,8 @@ impl P<'_> {
         while self.it.next_if(|c| first(c) || c.is_ascii_digit()).is_some() {}
         Ok(())
     }
-    fn bracket(&mut self) -> R<bool> {
+    /// 돌려주는 값 = (한 자리인가, 이 대괄호가 고르기인가).
+    fn bracket(&mut self) -> R<(bool, bool)> {
         self.eat('[')?;
         let mut single = true;
         let mut n = 0;
@@ -102,7 +102,7 @@ impl P<'_> {
             self.ws();
             if self.it.next_if_eq(&',').is_some() { continue; }
             self.eat(']')?;
-            return Ok(single);
+            return Ok((single, n > 1));
         }
     }
     fn string(&mut self) -> R<String> {
