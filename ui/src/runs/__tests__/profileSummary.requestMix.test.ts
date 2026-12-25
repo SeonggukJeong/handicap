@@ -29,7 +29,10 @@ describe("요청별 목표의 목록 표시", () => {
   });
 
   it("길이 정렬은 요청별 run의 계산한 길이를 쓴다", () => {
-    const runs = [run("short", { vus: 1, duration_seconds: 60 }), run("m", prof())];
+    // 끝나지 않은 run은 계획 길이가 보이는 초다. id 순서와 반대라 동률이면 실패한다.
+    const runs = [run("a-short", { vus: 1, duration_seconds: 60 }), run("m", prof())].map(
+      (r): Run => ({ ...r, status: "pending" }),
+    );
     expect(sortRuns(runs, [{ field: "duration", dir: "desc" }])[0].id).toBe("m");
   });
 });

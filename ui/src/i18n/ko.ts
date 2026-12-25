@@ -2370,6 +2370,7 @@ export const ko = {
     // ── 카드 라벨 (R2: 도메인 한정) ──
     cardVus: "VU",
     cardDuration: "실행 시간",
+    plannedDuration: (s: number) => `설정 ${s}s`,
     cardTotalRequests: "총 요청 수",
     cardErrors: "에러",
     cardAvgRps: "평균 RPS",

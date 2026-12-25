@@ -55,6 +55,7 @@ import { useStickyLate } from "../runs/useStickyLate";
 import { LateReportNotice } from "../components/run/LateReportNotice";
 import { hasPendingReports } from "../runs/pendingReports";
 import { TERMINAL_STATUSES } from "../runs/runStatus";
+import { runAvgRpsText, runDuration } from "../runs/runDuration";
 import { usePendingReports } from "../runs/usePendingReports";
 import { PendingReportNotice } from "../components/run/PendingReportNotice";
 import { profileSummary } from "../runs/profileSummary";
@@ -192,10 +193,9 @@ export function RunDetailPage() {
   // startup(메트릭 0)·midrun(메트릭 흐른 뒤 침묵) stall 판정을 단일 헬퍼로(상호배제, 플래시 가드 포함).
   const stall = computeRunStall(r, metrics.data?.windows, now);
   const totalErrors = metrics.data?.windows.reduce((acc, w) => acc + w.error_count, 0) ?? 0;
-  // Curve runs (S-D) store duration_seconds: 0; the real length is the stage sum.
-  const durationSeconds = profileDurationSeconds(r.profile);
+  const duration = runDuration(r);
   const wholeCards = r.profile.steady != null;
-  const rps = durationSeconds > 0 ? Math.round((totalCount / durationSeconds) * 10) / 10 : 0;
+  const rps = runAvgRpsText(r, totalCount, now);
 
   function saveAsPreset() {
     const name = window.prompt("프리셋 이름")?.trim();
@@ -388,7 +388,12 @@ export function RunDetailPage() {
             <RunVuCell profile={r.profile} />
           </Card>
           <Card label={ko.runDetail.cardDuration} whole={wholeCards}>
-            {durationSeconds}s
+            {duration.seconds}s
+            {duration.planned != null && (
+              <div className="text-xs font-normal text-slate-500">
+                {ko.runDetail.plannedDuration(duration.planned)}
+              </div>
+            )}
           </Card>
           <Card label={ko.runDetail.cardTotalRequests} whole={wholeCards}>
             {totalCount}
@@ -497,7 +502,10 @@ export function RunDetailPage() {
             className="mb-6 text-sm"
           >
             <ul className="font-mono text-slate-700">
-              <ProfileLoadLines profile={r.profile} durationSeconds={durationSeconds} />
+              <ProfileLoadLines
+                profile={r.profile}
+                durationSeconds={profileDurationSeconds(r.profile)}
+              />
               {(() => {
                 const knobs = appliedTimeoutKnobs(r.profile);
                 return (

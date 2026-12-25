@@ -1,6 +1,6 @@
 import type { Profile, Run, Verdict } from "../api/schemas";
 import { deriveLoadMode } from "../components/run/loadModel";
-import { profileDurationSeconds } from "../api/runPrefill";
+import { runDuration } from "./runDuration";
 
 export type VerdictKey = "pass" | "fail" | "none";
 export type ModeKey =
@@ -154,7 +154,7 @@ function compareKey(a: Run, b: Run, k: SortKey): number {
     case "created":
       return sign * (a.created_at - b.created_at);
     case "duration":
-      return sign * (profileDurationSeconds(a.profile) - profileDurationSeconds(b.profile));
+      return sign * (runDuration(a).seconds - runDuration(b).seconds);
     case "vu": {
       const va = vuSortValue(a.profile);
       const vb = vuSortValue(b.profile);

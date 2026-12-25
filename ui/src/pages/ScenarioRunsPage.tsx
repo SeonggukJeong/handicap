@@ -12,10 +12,10 @@ import {
 } from "../api/hooks";
 import { formatDurationKo } from "../i18n/duration";
 import { useNow } from "../hooks/useNow";
+import { runDuration } from "../runs/runDuration";
 import {
   envValueToRecord,
   normalizeProfile,
-  profileDurationSeconds,
   type RunPrefill,
 } from "../api/runPrefill";
 import type { Run } from "../api/schemas";
@@ -385,6 +385,7 @@ export function ScenarioRunsPage() {
                     {visible.map((r) => {
                       const normalised = normalizeProfile(r.profile);
                       const env = envValueToRecord(r.env);
+                      const duration = runDuration(r);
                       const stall = classifyRunStall(
                         r.status,
                         r.started_at ?? r.created_at,
@@ -474,7 +475,12 @@ export function ScenarioRunsPage() {
                             <RunVuCell profile={r.profile} />
                           </td>
                           <td className="py-3 pr-4">
-                            {profileDurationSeconds(r.profile)}s
+                            {duration.seconds}s
+                            {duration.planned != null && (
+                              <span className="ml-1 text-xs text-slate-500">
+                                / {ko.runDetail.plannedDuration(duration.planned)}
+                              </span>
+                            )}
                             {r.status === "running" && (
                               <span className="ml-1 text-xs text-slate-500">
                                 ·{" "}

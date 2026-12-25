@@ -422,3 +422,20 @@ describe("modeKey stair", () => {
     expect(filterRuns(runs, f, Date.now()).map((r) => r.id)).toEqual(["R"]);
   });
 });
+
+describe("sortRuns duration은 보이는 초 (field-report-1-4 R17)", () => {
+  it("계획 100초·실제 30초 run보다 계획 60초·실제 60초 run이 길다", () => {
+    const runs = [
+      mkRun({
+        id: "stopped",
+        status: "aborted",
+        profile: { ...closedFixed(1), duration_seconds: 100 },
+        started_at: 1_000,
+        ended_at: 31_000,
+      }),
+      mkRun({ id: "full", profile: closedFixed(1), started_at: 1_000, ended_at: 61_000 }),
+    ];
+    const sorted = sortRuns(runs, [{ field: "duration", dir: "desc" }]);
+    expect(sorted.map((r) => r.id)).toEqual(["full", "stopped"]);
+  });
+});

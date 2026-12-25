@@ -2191,3 +2191,98 @@ describe("RunDetailPage — 재실행 풀 용량 팝업 (usage-fixes 1)", () => 
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/api/pool/workers"))).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+// 실행 시간·평균 RPS는 실제로 돈 시간 (field-report-1-4 R15–R16)
+// ---------------------------------------------------------------------------
+describe("RunDetailPage — 실행 시간과 평균 RPS", () => {
+  function mockEndedRun(over: Record<string, unknown>, requests: number) {
+    fetchMock.mockImplementation((url: string) => {
+      if (url.endsWith("/api/runs/D1")) {
+        return Promise.resolve(
+          jsonResponse({
+            id: "D1",
+            scenario_id: "S1",
+            scenario_yaml: "version: 1\nname: t\nsteps: []\n",
+            status: "aborted",
+            profile: { vus: 1, ramp_up_seconds: 0, duration_seconds: 100 },
+            env: {},
+            started_at: 1_000,
+            ended_at: 83_508,
+            created_at: 1_000,
+            ...over,
+          }),
+        );
+      }
+      if (url.endsWith("/api/runs/D1/metrics")) {
+        return Promise.resolve(
+          jsonResponse({
+            run_id: "D1",
+            windows: [
+              {
+                ts_second: 2,
+                step_id: "a",
+                count: requests,
+                error_count: 0,
+                status_counts: { "200": requests },
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+  }
+  async function cards() {
+    const box = await screen.findByTestId("run-cards");
+    await within(box).findByText("2371");
+    const card = (label: string) => within(box).getByText(label).closest("[data-card]")!;
+    return { box, card };
+  }
+
+  it("자동 정지 run: 실제로 돈 시간 82s와 설정 100s, 평균 RPS 28.7", async () => {
+    mockEndedRun({}, 2371);
+    renderWithRouter("D1");
+    const { card } = await cards();
+    expect(within(card("실행 시간") as HTMLElement).getByText("82s")).toBeInTheDocument();
+    expect(within(card("실행 시간") as HTMLElement).getByText("설정 100s")).toBeInTheDocument();
+    expect(within(card("평균 RPS") as HTMLElement).getByText("28.7")).toBeInTheDocument();
+    const profile = screen.getByRole("region", { name: "프로필" });
+    expect(within(profile).getByText("duration = 100s")).toBeInTheDocument();
+  });
+
+  it("끝까지 돈 run에는 「설정」 글이 없다", async () => {
+    mockEndedRun({ status: "completed", ended_at: 101_000 }, 2371);
+    renderWithRouter("D1");
+    const { box, card } = await cards();
+    expect(within(card("실행 시간") as HTMLElement).getByText("100s")).toBeInTheDocument();
+    expect(within(box).queryByText(/^설정/)).toBeNull();
+  });
+
+  it("부하 시작 전에 중단된 run: 0s · 설정 100s · 0.0", async () => {
+    mockEndedRun({ started_at: null }, 2371);
+    renderWithRouter("D1");
+    const { card } = await cards();
+    expect(within(card("실행 시간") as HTMLElement).getByText("0s")).toBeInTheDocument();
+    expect(within(card("실행 시간") as HTMLElement).getByText("설정 100s")).toBeInTheDocument();
+    expect(within(card("평균 RPS") as HTMLElement).getByText("0.0")).toBeInTheDocument();
+  });
+
+  it("상승·버림이 있는 run의 「전체 구간」 표지는 그대로 있다", async () => {
+    mockEndedRun(
+      {
+        profile: {
+          vus: 1,
+          ramp_up_seconds: 10,
+          duration_seconds: 100,
+          steady: { target: 1, ramp_seconds: 10, hold_seconds: 90, discard_seconds: 5 },
+        },
+      },
+      2371,
+    );
+    renderWithRouter("D1");
+    const { card } = await cards();
+    expect(within(card("실행 시간") as HTMLElement).getByText("전체 구간")).toBeInTheDocument();
+    expect(within(card("평균 RPS") as HTMLElement).getByText("전체 구간")).toBeInTheDocument();
+  });
+});

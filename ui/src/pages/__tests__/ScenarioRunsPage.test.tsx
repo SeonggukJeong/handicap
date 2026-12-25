@@ -1296,3 +1296,22 @@ describe("ScenarioRunsPage — 흐름·조건 안에만 있는 loop", () => {
     expect(body.profile.loop_breakdown_cap).toBe(256);
   });
 });
+
+describe("ScenarioRunsPage — 실행 시간은 실제로 돈 시간 (field-report-1-4 R15)", () => {
+  const profile = { vus: 1, ramp_up_seconds: 0, duration_seconds: 100, loop_breakdown_cap: 256 };
+
+  it("일찍 끝난 run은 실제 시간과 설정 시간", async () => {
+    mockApi({ status: "aborted", profile, started_at: 1_000, ended_at: 83_508 });
+    renderPage();
+    const cell = (await screen.findByText("82s", { exact: false })).closest("td")!;
+    expect(cell).toHaveTextContent(/^82s\/ 설정 100s$/);
+  });
+
+  it("실행 중인 줄은 설정 시간과 경과 그대로", async () => {
+    mockApi({ status: "running", profile, started_at: Date.now() - 40_000, ended_at: null });
+    renderPage();
+    const cell = (await screen.findByText(/경과/)).closest("td")!;
+    expect(cell).toHaveTextContent(/^100s· 경과 /);
+    expect(cell).not.toHaveTextContent("설정");
+  });
+});
