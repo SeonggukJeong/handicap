@@ -2260,6 +2260,25 @@ mod emergency_stop_tests {
         }
     }
 
+    #[test]
+    fn settled_headline_changes_nothing() {
+        // 정지한 계단까지 판정이 끝나 이미 포화이거나 모두 정상.
+        for (spec, headline) in [
+            ("off", HeadlineKind::Saturated),
+            ("ooo", HeadlineKind::AllOk),
+        ] {
+            let (before, targets) = jud(spec);
+            assert_eq!(before.headline, headline, "전제");
+            let mut j = before.clone();
+            let s = StopInfo {
+                judged_through: 2,
+                ..stop(2, Some(BandKind::Ramp), Some(2))
+            };
+            assert_eq!(apply_emergency_stop(&mut j, &targets, &s, never), None);
+            assert_eq!(j, before, "{spec}");
+        }
+    }
+
     /// 상승 5 · 유지 20 · 버림 5 → 계단 25초. 기준: 오류율 5 % · p99 2000 ms · 3초 연속 · 최소 20건.
     fn cfg25() -> StairConfig {
         StairConfig {

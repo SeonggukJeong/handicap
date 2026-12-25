@@ -581,7 +581,7 @@ impl StairMonitor {
                 suspended += 1;
                 // 모르는 초는 표본 적은 보류 초와 다르다 — 「N초 연속」이 그 초를 건너뛰지 않게 끊는다.
                 if let Some(e) = self.emergency.as_mut() {
-                    e.reset();
+                    e.skip(t);
                 }
             }
         }
@@ -2359,6 +2359,55 @@ mod tests {
         // T0+42: 계단 2 첫 초 → 상승.
         assert_eq!(stop.decided_step, 2);
         assert_eq!(stop.phase, Some(BandKind::Ramp));
+    }
+
+    /// 장애 한 번이 계단 1(T0+21..41)에서 시작해 계단 2까지 이어지는데, 계단 경계의 초를 감시가 늦은
+    /// 부하기 때문에 건너뛰었다. 건너뛴 뒤의 연속을 새 무너짐으로 보면 포화로 확정된다.
+    #[test]
+    fn outage_across_skipped_seconds_is_not_a_second_collapse() {
+        use crate::stair::apply_emergency_stop;
+        let f = |ts: i64| if ts >= T0 + 36 { ERR } else { OK };
+        // (늦은 부하기가 멈춘 초, 앞선 부하기의 마지막 초, 정지하는 초). 둘째는 연속 2초를 센 뒤 건너뛴다.
+        for (late, ahead, stop_at) in [(35, 72, 45), (37, 74, 47)] {
+            let c = cfg_em(None);
+            let mut m = StairMonitor::new(&c, 2);
+            let out = interleave(
+                &mut m,
+                &[
+                    ("w0", T0MS, T0, T0 + late, &f),
+                    ("w1", T0MS, T0, T0 + late, &f),
+                ],
+                10,
+            );
+            assert!(stops(&out).is_empty());
+            let o = m.on_msg(span("w0", T0MS, T0 + late + 1, T0 + ahead, f), NOW2);
+            assert!(o.stop.is_none());
+            assert_eq!(o.newly_suspended, 7);
+            let stop = m
+                .on_msg(span("w1", T0MS, T0 + late + 1, T0 + stop_at, f), NOW2)
+                .stop
+                .expect("건너뛴 뒤 기준을 넘은 초 3개에서 정지");
+            assert_eq!(m.last_second.unwrap().ts, T0 + stop_at, "정지하는 초");
+            assert_eq!(stop.emergency.as_ref().unwrap().seconds, 3);
+            assert_eq!((stop.decided_step, stop.judged_through), (2, 1));
+            assert_eq!(stop.first_bad_step, Some(1));
+
+            // 리포트 규칙과 실행 중 요약 모두 의심으로 둔다.
+            let mut j = m.judgement.clone().unwrap();
+            assert_eq!(j.saturation, Some(1), "전제: 계단 1 실패");
+            let limit = apply_emergency_stop(&mut j, &c.targets, &stop, || None).unwrap();
+            assert_eq!(j.headline, crate::stair::HeadlineKind::Unconfirmed);
+            assert!(!limit.confirmed);
+            m.set_stop(stop);
+            assert_eq!(
+                m.live().step_states[..3],
+                [
+                    LiveStepState::Ok,
+                    LiveStepState::Unconfirmed,
+                    LiveStepState::EmergencyStopped
+                ]
+            );
+        }
     }
 
     // ── 실행 중 요약(c) ──────────────────────────────────────────────────

@@ -9585,12 +9585,31 @@ steps:
                     stop: None,
                     suspended_seconds: 0,
                 };
-                let sat = rec(StopKind::Saturation, 1, 1, T0 + 25_000);
+                // 종류만 빼면 (가)에 맞는 기록.
+                let mut sat = em_rec(2, 1, Some(2));
+                sat.stop.as_mut().unwrap().kind = StopKind::Saturation;
+                // 정지한 계단까지 판정이 끝난 run.
+                let judged_all = || em_rec(2, 2, Some(2));
                 for (name, r, want) in [
                     (
                         "포화 정지",
                         emergency_report(&targets, 25, collapsed_twice, sat),
                         suspect,
+                    ),
+                    (
+                        "이미 포화",
+                        emergency_report(&targets, 33, collapsed_twice, judged_all()),
+                        (HeadlineKind::Saturated, Some(200), Some(100), None, false),
+                    ),
+                    (
+                        "모두 정상",
+                        emergency_report(
+                            &targets,
+                            33,
+                            |o| sec(100 * (o as u64 / 11 + 1), 2_000),
+                            judged_all(),
+                        ),
+                        (HeadlineKind::AllOk, None, Some(300), Some(300), false),
                     ),
                     (
                         "d ≤ k",
