@@ -117,10 +117,10 @@ impl EmergencyTracker {
         self.p99_hit = false;
     }
 
-    /// 판정하지 못하고 건너뛴 초. 연속 계수와 통계는 끊지만, 정상이었다는 증거는 없으므로 뒤에 시작하는
-    /// 연속은 이 초(이미 이어지던 연속이 있으면 그 첫 초)부터 이어진 것으로 본다.
-    pub fn skip(&mut self, ts: i64) {
-        let first = self.first_bad_ts.unwrap_or(ts);
+    /// `from`부터 판정하지 못하고 건너뛰었다. 연속 계수와 통계는 끊지만, 정상이었다는 증거는 없으므로 뒤에
+    /// 시작하는 연속은 `from`(이미 이어지던 연속이 있으면 그 첫 초)부터 이어진 것으로 본다.
+    pub fn skip(&mut self, from: i64) {
+        let first = self.first_bad_ts.unwrap_or(from);
         self.reset();
         self.first_bad_ts = Some(first);
     }

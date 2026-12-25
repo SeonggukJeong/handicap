@@ -576,12 +576,15 @@ impl StairMonitor {
             let Some((t, _)) = self.secs.pop_first() else {
                 break;
             };
+            // 버퍼에 없는 초도 늦은 부하기의 행이 아직 안 왔을 수 있고, `secs_done`이 지나면 그 행은 버려진다
+            // — 판정한 마지막 초 바로 다음부터 모르는 초다. 판정한 초가 없으면 처음부터 모른다.
+            let unknown_from = self.secs_done.map_or(i64::MIN, |d| d.saturating_add(1));
             self.secs_done = Some(t);
             if self.in_range(t) != Some(false) {
                 suspended += 1;
                 // 모르는 초는 표본 적은 보류 초와 다르다 — 「N초 연속」이 그 초를 건너뛰지 않게 끊는다.
                 if let Some(e) = self.emergency.as_mut() {
-                    e.skip(t);
+                    e.skip(unknown_from);
                 }
             }
         }
@@ -2365,12 +2368,10 @@ mod tests {
     /// 부하기 때문에 건너뛰었다. 건너뛴 뒤의 연속을 새 무너짐으로 보면 포화로 확정된다.
     #[test]
     fn outage_across_skipped_seconds_is_not_a_second_collapse() {
-        use crate::stair::apply_emergency_stop;
         let f = |ts: i64| if ts >= T0 + 36 { ERR } else { OK };
         // (늦은 부하기가 멈춘 초, 앞선 부하기의 마지막 초, 정지하는 초). 둘째는 연속 2초를 센 뒤 건너뛴다.
         for (late, ahead, stop_at) in [(35, 72, 45), (37, 74, 47)] {
-            let c = cfg_em(None);
-            let mut m = StairMonitor::new(&c, 2);
+            let mut m = StairMonitor::new(&cfg_em(None), 2);
             let out = interleave(
                 &mut m,
                 &[
@@ -2387,27 +2388,88 @@ mod tests {
                 .on_msg(span("w1", T0MS, T0 + late + 1, T0 + stop_at, f), NOW2)
                 .stop
                 .expect("건너뛴 뒤 기준을 넘은 초 3개에서 정지");
-            assert_eq!(m.last_second.unwrap().ts, T0 + stop_at, "정지하는 초");
-            assert_eq!(stop.emergency.as_ref().unwrap().seconds, 3);
-            assert_eq!((stop.decided_step, stop.judged_through), (2, 1));
-            assert_eq!(stop.first_bad_step, Some(1));
-
-            // 리포트 규칙과 실행 중 요약 모두 의심으로 둔다.
-            let mut j = m.judgement.clone().unwrap();
-            assert_eq!(j.saturation, Some(1), "전제: 계단 1 실패");
-            let limit = apply_emergency_stop(&mut j, &c.targets, &stop, || None).unwrap();
-            assert_eq!(j.headline, crate::stair::HeadlineKind::Unconfirmed);
-            assert!(!limit.confirmed);
-            m.set_stop(stop);
-            assert_eq!(
-                m.live().step_states[..3],
-                [
-                    LiveStepState::Ok,
-                    LiveStepState::Unconfirmed,
-                    LiveStepState::EmergencyStopped
-                ]
-            );
+            assert_suspect_stop(&mut m, stop, T0 + stop_at, 1);
         }
+    }
+
+    /// 앞선 부하기는 T0+40·41에 응답이 하나도 없고 늦은 부하기만 기준을 넘었다 — 늦은 행이 오기 전에
+    /// T0+42부터 버리면 40·41은 버퍼에 없던 초라 버린 초로 세지도 않는다.
+    #[test]
+    fn outage_seen_only_by_the_lagging_worker_is_not_a_second_collapse() {
+        let w0 = |ts: i64| match ts - T0 {
+            ..40 => OK,
+            40 | 41 => NO_ANSWER,
+            _ => ERR,
+        };
+        let w1 = |ts: i64| if ts >= T0 + 40 { ERR } else { OK };
+        // (앞선 부하기가 먼저 보낸 마지막 초, 버린 초 수, 정지하는 초). 둘째는 늦지 않은 같은 데이터.
+        for (ahead, dropped, stop_at) in [(75, 4, 48), (42, 0, 42)] {
+            let mut m = StairMonitor::new(&cfg_em(None), 2);
+            let out = interleave(
+                &mut m,
+                &[
+                    ("w0", T0MS, T0, T0 + 39, &w0),
+                    ("w1", T0MS, T0, T0 + 39, &w1),
+                ],
+                10,
+            );
+            assert!(stops(&out).is_empty());
+            let o = m.on_msg(span("w0", T0MS, T0 + 40, T0 + ahead, w0), NOW2);
+            assert!(o.stop.is_none());
+            assert_eq!(o.newly_suspended, dropped);
+            let stop = m
+                .on_msg(span("w1", T0MS, T0 + 40, T0 + stop_at, w1), NOW2)
+                .stop
+                .expect("기준을 넘은 초 3개에서 정지");
+            assert_suspect_stop(&mut m, stop, T0 + stop_at, 1);
+        }
+    }
+
+    /// 한 초도 판정하기 전에 버리기 시작했다 — 첫 계단부터 이어진 장애가 아니라는 증거가 없다.
+    #[test]
+    fn skip_before_any_judged_second_counts_from_the_first_step() {
+        // 계단 0(T0..20)의 끝에서 시작한 장애 하나. 앞선 부하기는 계단 1부터만 응답이 있다.
+        let w0 = |ts: i64| if ts >= T0 + 21 { ERR } else { NO_ANSWER };
+        let w1 = |ts: i64| if ts >= T0 + 15 { ERR } else { OK };
+        let mut m = StairMonitor::new(&cfg_em(None), 2);
+        let o = m.on_msg(span("w0", T0MS, T0, T0 + 54, w0), NOW2);
+        assert_eq!(o.newly_suspended, 4, "T0+21..24");
+        let stop = m
+            .on_msg(span("w1", T0MS, T0, T0 + 27, w1), NOW2)
+            .stop
+            .expect("기준을 넘은 초 3개에서 정지");
+        assert_suspect_stop(&mut m, stop, T0 + 27, 0);
+    }
+
+    /// 도착은 있는데 응답이 하나도 없는 초(서버가 멈춤).
+    const NO_ANSWER: Sec = Sec {
+        completed: 0,
+        count: 0,
+        ..OK
+    };
+
+    /// 계단 `k` 실패 뒤 다음 계단에서 정지했고, 연속은 `k`에서 시작했다 — 리포트 규칙과 실행 중 요약
+    /// 모두 의심으로 둔다.
+    fn assert_suspect_stop(m: &mut StairMonitor, stop: StopInfo, stop_ts: i64, k: usize) {
+        assert_eq!(m.last_second.unwrap().ts, stop_ts, "정지하는 초");
+        assert_eq!(stop.emergency.as_ref().unwrap().seconds, 3);
+        assert_eq!(
+            (stop.decided_step as usize, stop.judged_through),
+            (k + 1, k as i64)
+        );
+        let mut j = m.judgement.clone().unwrap();
+        assert_eq!(j.saturation, Some(k), "전제: 계단 {k} 실패");
+        assert_eq!(stop.first_bad_step, Some(k as u32));
+
+        let limit =
+            crate::stair::apply_emergency_stop(&mut j, &m.cfg.targets, &stop, || None).unwrap();
+        assert_eq!(j.headline, crate::stair::HeadlineKind::Unconfirmed);
+        assert!(!limit.confirmed);
+        m.set_stop(stop);
+        assert_eq!(
+            m.live().step_states[k..k + 2],
+            [LiveStepState::Unconfirmed, LiveStepState::EmergencyStopped]
+        );
     }
 
     // ── 실행 중 요약(c) ──────────────────────────────────────────────────
