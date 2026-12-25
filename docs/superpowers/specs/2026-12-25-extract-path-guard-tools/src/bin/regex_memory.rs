@@ -1,0 +1,4 @@
+//! 정규식 표가 가득 찼을 때 스레드 하나의 메모리(MiB). 인자: heavy | unicode | light
+use serde_json_path::JsonPath; use serde_json::json;
+fn rss()->u64{ let o=std::process::Command::new("ps").args(["-o","rss=","-p",&std::process::id().to_string()]).output().unwrap(); String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().unwrap()/1024 }
+fn main(){ g::assert_registered(); let kind=std::env::args().nth(1).unwrap_or_default(); let mut s=1u64; let t:String=(0..20_000).map(|_|{s^=s<<13;s^=s>>7;s^=s<<17;if s&1==1{'1'}else{'0'}}).collect(); let v=json!([t]); let a=rss(); for i in 0..64{ let r=match kind.as_str(){"heavy"=>format!("[01]*1[01]{{{}}}x",5900+i),"unicode"=>format!("\\\\w{{10}}x{i}"),_=>format!("\\\\w+x{i}")}; JsonPath::parse(&format!("$[?search(@,'{r}')]")).unwrap().query(&v).len(); } println!("{kind} 64 regexes: {a} -> {} MiB",rss()); }

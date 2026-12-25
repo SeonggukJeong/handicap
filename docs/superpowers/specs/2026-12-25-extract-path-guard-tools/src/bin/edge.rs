@@ -1,5 +1,5 @@
 use g::path::check; use serde_json_path::JsonPath; use serde_json::json; use std::time::Instant;
-fn main(){ let v=json!({"items":(0..20000).map(|i|json!({"id":i,"a":[[[[[1]]]]],"n":format!("user{i}"),"t":[{"k":"x"},{"k":"y"}]})).collect::<Vec<_>>()});
+fn main(){ g::assert_registered(); let v=json!({"items":(0..20000).map(|i|json!({"id":i,"a":[[[[[1]]]]],"n":format!("user{i}"),"t":[{"k":"x"},{"k":"y"}]})).collect::<Vec<_>>()});
  let mut deep=json!([1]); for _ in 0..120{deep=json!([deep])}
  let nest=|f:usize,q:usize,not:bool,cmp:bool|{ let o=if not{"!("}else{"("}; let each=q/f; let mut p=String::from("@"); for i in 0..f{ let k=each+if i==0{q%f}else{0}; let m=if cmp&&i==0{"@.a==1".to_string()}else{p}; p=format!("{}[?{}{}{}]",if i+1==f{"$"}else{"@"},o.repeat(k),m,")".repeat(k)); } p };
  let or=|t:&str,w:&str|{let mut p=format!("$..[?{t}"); while p.len()+w.len()+3<1000{p+="||";p+=w;} p+"]"};

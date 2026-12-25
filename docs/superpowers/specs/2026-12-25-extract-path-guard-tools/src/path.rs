@@ -4,26 +4,28 @@ use std::str::Chars;
 
 pub const MAX_FILTER_DEPTH: usize = 5;
 pub const MAX_PAREN_DEPTH: usize = 32;
-pub const MAX_REGEX_PER_PATH: usize = 8;
+pub const MAX_REGEX_PER_PATH: usize = 4;
+/// 어느 쪽도 직접 적은 값이 아닌 비교(`@.a == @.b`) 수 — 큰 값끼리는 통째로 견준다.
+pub const MAX_VALUE_COMPARE: usize = 4;
 pub const MAX_LIST: usize = 16;
 pub const MAX_CHARS: usize = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Reject { Syntax, FilterDepth, ParenDepth, Descend, DescendInFilter, ManyLists, LongList, TooLong, RootInFilter, RegexNotLiteral, RegexMany, RegexBad }
+pub enum Reject { Syntax, FilterDepth, ParenDepth, Descend, DescendInFilter, ManyLists, LongList, AfterList, ManyCompares, TooLong, RootInFilter, RegexNotLiteral, RegexMany, RegexBad }
 use Reject::*;
 type R<T> = Result<T, Reject>;
 
 #[derive(Default, Debug)]
 pub struct Shape { pub regexes: Vec<(bool, String)> }
 
-struct P<'a> { it: Peekable<Chars<'a>>, filter: usize, paren: usize, descended: bool, listed: bool, shape: Shape }
+struct P<'a> { it: Peekable<Chars<'a>>, filter: usize, paren: usize, descended: bool, listed: bool, compares: usize, shape: Shape }
 
 #[derive(PartialEq, Clone, Copy)]
 enum Operand { Literal, Rel, RootOne, RootMany, Func }
 
 pub fn check(path: &str) -> R<Shape> {
     if path.chars().nth(MAX_CHARS).is_some() { return Err(TooLong); }
-    let mut p = P { it: path.chars().peekable(), filter: 0, paren: 0, descended: false, listed: false, shape: Shape::default() };
+    let mut p = P { it: path.chars().peekable(), filter: 0, paren: 0, descended: false, listed: false, compares: 0, shape: Shape::default() };
     p.eat('$')?;
     p.segments()?;
     if p.it.next().is_some() { return Err(Syntax); }
@@ -38,6 +40,7 @@ impl P<'_> {
     /// 경로 조각들. 돌려주는 값 = 이름·번호만 있는 「한 자리」 경로인가.
     fn segments(&mut self) -> R<bool> {
         let mut single = true;
+        let mut after_list = false;
         loop {
             // 조각 앞 빈칸은 조각이 이어질 때만 뜻이 있지만, 먹어도 뒤 문법이 같다.
             self.ws();
@@ -45,13 +48,18 @@ impl P<'_> {
                 if self.it.next_if_eq(&'.').is_some() {
                     if self.filter > 0 { return Err(DescendInFilter); }
                     if self.descended { return Err(Descend); }
+                    if after_list { return Err(AfterList); }
                     self.descended = true;
                     single = false;
-                    if self.at('[') { self.bracket()?; continue; }
+                    if self.at('[') { let had = self.listed; self.bracket()?; after_list |= self.listed && !had; continue; }
                 }
-                if self.it.next_if_eq(&'*').is_some() { single = false; } else { self.name()?; }
+                if self.it.next_if_eq(&'*').is_some() { if after_list { return Err(AfterList); } single = false; } else { self.name()?; }
             } else if self.at('[') {
-                single &= self.bracket()?;
+                let had = self.listed;
+                let one = self.bracket()?;
+                if after_list && !one { return Err(AfterList); }
+                after_list |= self.listed && !had;
+                single &= one;
             } else { return Ok(single); }
         }
     }
@@ -147,6 +155,10 @@ impl P<'_> {
         }
         self.ws();
         let b = self.operand()?;
+        if a != Operand::Literal && b != Operand::Literal {
+            self.compares += 1;
+            if self.compares > MAX_VALUE_COMPARE { return Err(ManyCompares); }
+        }
         if b == Operand::RootMany || (a == Operand::RootOne && b == Operand::RootOne) { return Err(RootInFilter); }
         Ok(())
     }

@@ -1,0 +1,5 @@
+//! 통과하는 경로 가운데 읽는 시간이 가장 긴 모양. 2 MiB 스택에서 읽는다.
+use g::path::check; use serde_json_path::JsonPath; use std::time::Instant;
+fn main(){ g::assert_registered(); std::thread::Builder::new().stack_size(2<<20).spawn(||{
+ for (n,open,close,mid) in [("plain","@[?","]","@.a"),("count","count(@[?","])>1","@.a"),("value","length(value(@[?","]))>1","@.a"),("match","match(value(@[?","]),'x')","@.a")]{ for pad in [false,true]{ let mut p=mid.to_string(); if pad{ while p.len()<850{p+="||@.a"} } let d=if n=="match"{4}else{4}; for _ in 0..d{p=format!("{open}{p}{close}")} let p=format!("$[?{p}]"); let g=check(&p).map(|_|()); let t=Instant::now(); let ok=JsonPath::parse(&p).is_ok(); println!("{n:6} {:4}B check {g:?} library ok={ok} {:.2} ms",p.len(),t.elapsed().as_secs_f64()*1e3); } }
+ for (n,q) in [("(",32),("!(",32)]{ let p=format!("$[?@[?@[?@[?@[?{}@.a{}]]]]]",n.repeat(q),")".repeat(q)); let t=Instant::now(); let ok=JsonPath::parse(&p).is_ok(); println!("5 filters + 32 {n:3} check {:?} ok={ok} {:.2} ms",check(&p).map(|_|()),t.elapsed().as_secs_f64()*1e3) } }).unwrap().join().unwrap(); }
