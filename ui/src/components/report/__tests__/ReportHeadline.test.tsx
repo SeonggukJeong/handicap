@@ -60,6 +60,48 @@ describe("ReportHeadline", () => {
     expect(region).not.toHaveTextContent("0.21초");
   });
 
+  it.each([
+    [
+      "(다) 즉시 정지한 계단",
+      600,
+      "목표 600 iter/s 계단에서 무너져 자동 정지했습니다. 한계는 마지막 정상 계단 500 iter/s와 600 iter/s 사이로 보입니다(처리량 500 req/s · 95% 응답 시간 8 ms).",
+    ],
+    [
+      "(라) 실패 계단 뒤 정지",
+      1000,
+      "목표 600 iter/s 계단이 실패한 뒤 자동 정지했습니다. 한계는 마지막 정상 계단 500 iter/s와 600 iter/s 사이로 보입니다(처리량 500 req/s · 95% 응답 시간 8 ms).",
+    ],
+  ])("계단 run의 한계 구간 %s — 맨 위 문장", (_name, stopTarget, text) => {
+    const stair = structuredClone(STAIR);
+    stair.headline = {
+      kind: "unconfirmed",
+      saturated_target: 600,
+      last_ok_target: 500,
+      through_target: null,
+      first_fail_hint: false,
+      limit: {
+        above: 500,
+        below: 600,
+        stop_target: stopTarget,
+        stop_phase: "ramp",
+        confirmed: false,
+        next: false,
+        slot_target: null,
+      },
+    };
+    render(
+      <ReportHeadline
+        summary={SUMMARY}
+        profile={STAIR_PROFILE(CLOSED)}
+        verdict={null}
+        stair={stair}
+      />,
+    );
+    const region = screen.getByRole("region", { name: "쉬운 요약" });
+    expect(region).toHaveTextContent(text);
+    expect(region).not.toHaveTextContent("다음 계단으로 확인하지 못했습니다");
+  });
+
   it("계단 run이라도 판정할 계단이 없거나(no_data) 요청 0건이면 기존 문장", () => {
     const noData = { ...STAIR, headline: { ...STAIR.headline, kind: "no_data" as const } };
     const { unmount } = render(

@@ -89,11 +89,44 @@ export function reasonPartTexts(
   return out;
 }
 
-export type HeadlineLineKind = "hint" | "knee" | "spike" | "dropped" | "slot";
+export type HeadlineLineKind = "limit" | "hint" | "knee" | "spike" | "dropped" | "slot";
 export type HeadlineParts = {
   first: string;
   lines: { kind: HeadlineLineKind; text: string }[];
 };
+
+type StairLimit = NonNullable<StairReport["headline"]["limit"]>;
+
+/** 한계 구간의 갈래: 확정 / 앞 계단이 슬롯 부족 / 앞 계단 실패 뒤 정지 / 처음 무너짐. */
+export function limitBranch(l: StairLimit): "confirmed" | "slot" | "continued" | "collapsed" {
+  if (l.confirmed) return "confirmed";
+  if (l.slot_target != null) return "slot";
+  return l.below !== l.stop_target ? "continued" : "collapsed";
+}
+
+/** 한계 구간의 첫 줄 — Rust `export.rs::stair_limit_first`와 같은 글자. */
+function limitFirst(l: StairLimit): string {
+  const u = String(l.below);
+  if (l.above == null) return l.confirmed ? t.limitConfirmedNoLast(u) : t.limitSuspectNoLast(u);
+  const above = String(l.above);
+  return l.confirmed ? t.limitConfirmed(u, above) : t.limitSuspect(u, above);
+}
+
+/** 한계 구간의 둘째 줄 — Rust `export.rs::stair_limit_second`와 같은 글자. */
+function limitSecond(l: StairLimit): string {
+  const d = String(l.stop_target);
+  const ramp = l.stop_phase === "ramp";
+  switch (limitBranch(l)) {
+    case "confirmed":
+      return t.limitSecondConfirmed(d, l.next, ramp);
+    case "slot":
+      return `${t.limitSecondCollapsed(d, ramp)} ${t.limitSecondAfterSlot(String(l.slot_target))}`;
+    case "continued":
+      return t.limitSecondContinued(String(l.below), d, ramp);
+    case "collapsed":
+      return `${t.limitSecondCollapsed(d, ramp)} ${t.limitSecondAlone}`;
+  }
+}
 
 export function headlineParts(stair: StairReport): HeadlineParts {
   const h = stair.headline;
@@ -125,6 +158,10 @@ export function headlineParts(stair: StairReport): HeadlineParts {
     case "no_data":
       first = t.headlineNoData;
       break;
+  }
+  if (h.limit) {
+    first = limitFirst(h.limit);
+    lines.unshift({ kind: "limit", text: limitSecond(h.limit) });
   }
 
   if (stair.knee_target != null) {
@@ -296,6 +333,11 @@ export function saturationStartStep(stair: StairReport): StairStep | undefined {
   const h = stair.headline;
   if ((h.kind !== "saturated" && h.kind !== "unconfirmed") || h.saturated_target == null)
     return undefined;
+  // 위쪽 끝이 정지를 정한 계단이면 그 계단은 판정 전에 멈춘 「즉시 정지」 행이다.
+  if (h.limit && h.limit.below === h.limit.stop_target)
+    return stair.steps.find(
+      (s) => s.target === h.saturated_target && s.state === "emergency_stopped",
+    );
   return stair.steps.find(
     (s) =>
       s.target === h.saturated_target && (s.state === "saturated" || s.state === "unconfirmed"),

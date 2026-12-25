@@ -491,6 +491,76 @@ describe("자동 정지 인쇄 (stage-auto-stop)", () => {
   });
 });
 
+describe("즉시 정지의 한계 구간 인쇄 (field-report-1-4)", () => {
+  const FIRST = "포화 의심 — 한계는 500~600 iter/s 사이 · 마지막 정상 500 iter/s";
+  const SECOND =
+    "600 iter/s 계단으로 올리는 중 무너져 자동 정지했습니다. 이 계단 하나만으로는 포화로 확정하지 않습니다.";
+
+  /** (다): 600 계단으로 올리는 중 처음 무너짐. */
+  function firstCollapse(): StairReport {
+    const st = structuredClone(golden);
+    st.headline = {
+      kind: "unconfirmed",
+      saturated_target: 600,
+      last_ok_target: 500,
+      through_target: null,
+      first_fail_hint: false,
+      limit: {
+        above: 500,
+        below: 600,
+        stop_target: 600,
+        stop_phase: "ramp",
+        confirmed: false,
+        next: false,
+        slot_target: null,
+      },
+    };
+    st.steps[5] = { ...st.steps[5], state: "emergency_stopped", reasons: [] };
+    st.steps[6] = { ...st.steps[6], state: "skipped", reasons: [] };
+    return st;
+  }
+
+  async function ready(st: StairReport, kind: "standard" | "summary") {
+    const utils = render(
+      <div className="p-root">
+        <PrintDocument doc={build(st)} kind={kind} />
+      </div>,
+    );
+    await waitFor(() =>
+      expect(utils.container.querySelector(".p-doc")).toHaveAttribute("data-layout-ready", "true"),
+    );
+    return utils.container;
+  }
+
+  it("「▼ 포화 의심 시작」은 즉시 정지한 행에 붙는다", async () => {
+    const m = buildStairRows(firstCollapse());
+    expect(m.rows.map((r) => r.mark)).toEqual([
+      null,
+      null,
+      null,
+      null,
+      "lastOk",
+      "suspectStart",
+      null,
+    ]);
+    const c = await ready(firstCollapse(), "standard");
+    const marks = [...c.querySelectorAll(".p-doc .p-stair-mark")].filter(
+      (e) => e.textContent === "▼ 포화 의심 시작",
+    );
+    expect(marks.length).toBeGreaterThan(0);
+    for (const mark of marks) expect(mark.closest("tr")!.textContent).toContain("즉시 정지");
+  });
+
+  it("표준판은 첫 줄과 둘째 줄, 요약판은 구간이 든 첫 줄만", async () => {
+    const std = await ready(firstCollapse(), "standard");
+    expect(std.textContent).toContain(FIRST);
+    expect(std.textContent).toContain(SECOND);
+    const sum = await ready(firstCollapse(), "summary");
+    expect(sum.textContent).toContain(FIRST);
+    expect(sum.textContent).not.toContain(SECOND);
+  });
+});
+
 describe("계단 사용 피드백 (stair-feedback §B101)", () => {
   async function renderReady() {
     const utils = render(

@@ -24,6 +24,7 @@ const want = read("stair_export_text_golden.json") as {
   reasons: string[];
   reasons_all_kinds: string;
   reasons_fast_ref: string;
+  limit_variants: { name: string; headline: unknown; lines: string[] }[];
 };
 
 const exportLines = (st: StairReport) => [...headlineText(st), ...noteTexts(st)];
@@ -45,6 +46,27 @@ describe("계단 화면 ↔ 내보내기 문구 일치", () => {
       first_fail_hint: true,
     };
     expect(exportLines(st)).toEqual(want.headline_lines_variant);
+  });
+
+  it("한계 구간 변형 열한 개 — 머리글을 파일에서 읽어 같은 글", () => {
+    expect(want.limit_variants.map((v) => v.name)).toEqual([
+      "confirmed_ramp",
+      "confirmed_measure",
+      "confirmed_later_ramp",
+      "confirmed_later_discard_no_last",
+      "slot_ramp",
+      "slot_measure_no_last",
+      "first_ramp",
+      "first_discard",
+      "first_no_last",
+      "continued_ramp",
+      "continued_measure_no_last",
+    ]);
+    for (const v of want.limit_variants) {
+      const st = structuredClone(golden);
+      st.headline = StairReportSchema.shape.headline.parse(v.headline);
+      expect(exportLines(st), v.name).toEqual(v.lines);
+    }
   });
 
   it("계단별 사유 — 슬롯 부족·달성 94.96% 계단 포함", () => {

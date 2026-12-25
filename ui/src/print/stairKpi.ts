@@ -5,6 +5,7 @@ import {
   formatCount,
   formatMs,
   lastOkStep,
+  limitBranch,
   reasonTexts,
   saturationStartStep,
   showsNumbers,
@@ -71,7 +72,18 @@ export function stairKpiCards(stair: StairReport): KpiCard[] | null {
   const start = saturationStartStep(stair);
   const s = k.saturation;
   let saturation: KpiCard;
-  if (h.kind === "saturated" || h.kind === "unconfirmed") {
+  if (h.limit && !h.limit.confirmed) {
+    const l = h.limit;
+    saturation = {
+      key: "stairSaturation",
+      label: s.labelSuspect,
+      value: n(l.below),
+      unit: k.unitTarget,
+      explain: limitBranch(l) === "continued" ? s.explainContinued : s.explainCollapsed,
+      target: l.above != null ? s.between(n(l.above), n(l.below)) : s.below(n(l.below)),
+      bad: false,
+    };
+  } else if (h.kind === "saturated" || h.kind === "unconfirmed") {
     const suspect = h.kind === "unconfirmed";
     const reasons = start ? reasonTexts(stair, start) : [];
     saturation = {
@@ -110,6 +122,11 @@ export function stairSummaryText(stair: StairReport): string | null {
       : S.detail(formatCount(ok.throughput_rps))
     : null;
   const sat = n(h.saturated_target);
+  if (h.limit && !h.limit.confirmed) {
+    const continued = limitBranch(h.limit) === "continued";
+    if (ok && detail) return (continued ? S.continued : S.collapsed)(sat, n(ok.target), detail);
+    return (continued ? S.continuedNoLast : S.collapsedNoLast)(sat);
+  }
   switch (h.kind) {
     case "saturated":
       return ok && detail ? S.saturated(sat, n(ok.target), detail) : S.saturatedNoLast(sat);

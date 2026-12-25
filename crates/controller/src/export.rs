@@ -1667,6 +1667,9 @@ fn stair_headline_first(st: &crate::stair::StairReport) -> String {
     let h = &st.headline;
     let n = |v: Option<u32>| v.map_or("—".to_string(), |v| v.to_string());
     let last_or_through = h.last_ok_target.or(h.through_target);
+    if let Some(l) = &h.limit {
+        return stair_limit_first(l);
+    }
     match h.kind {
         Saturated => match h.last_ok_target {
             Some(l) => format!(
@@ -1697,6 +1700,57 @@ fn stair_headline_first(st: &crate::stair::StairReport) -> String {
             n(last_or_through)
         ),
         NoData => "판정할 수 없음 — 측정이 끝난 계단이 없습니다".to_string(),
+    }
+}
+
+/// 즉시 정지로 좁힌 한계 구간의 첫 줄. UI 짝 = `stairFormat.ts` `limitFirst`.
+fn stair_limit_first(l: &crate::stair::StairLimit) -> String {
+    let u = l.below;
+    match (l.confirmed, l.above) {
+        (true, Some(a)) => {
+            format!("포화 계단 {u} iter/s · 마지막 정상 {a} iter/s — 한계는 {a}~{u} iter/s 사이")
+        }
+        (true, None) => {
+            format!("포화 계단 {u} iter/s · 정상 계단 없음 — 한계는 {u} iter/s보다 아래")
+        }
+        (false, Some(a)) => {
+            format!("포화 의심 — 한계는 {a}~{u} iter/s 사이 · 마지막 정상 {a} iter/s")
+        }
+        (false, None) => {
+            format!("포화 의심 — 한계는 {u} iter/s보다 아래 · 정상으로 확인된 계단 없음")
+        }
+    }
+}
+
+/// 한계 구간의 둘째 줄 — 확정 / 앞 계단이 슬롯 부족 / 앞 계단 실패 뒤 정지 / 처음 무너짐.
+/// UI 짝 = `stairFormat.ts` `limitSecond`.
+fn stair_limit_second(l: &crate::stair::StairLimit) -> String {
+    let d = l.stop_target;
+    let during = if l.stop_phase == crate::stair::BandKind::Ramp {
+        "으로 올리는 중"
+    } else {
+        "에서"
+    };
+    if l.confirmed {
+        let which = if l.next {
+            "다음 계단"
+        } else {
+            "뒤 계단"
+        };
+        return format!("{which}({d} iter/s){during} 정지 기준을 넘어 포화로 확정했습니다.");
+    }
+    if l.slot_target.is_none() && l.below != d {
+        return format!(
+            "{} iter/s 계단이 실패한 뒤 {d} iter/s 계단{during} 자동 정지했습니다. 두 번 따로 무너진 것인지 알 수 없어 포화로 확정하지 않았습니다.",
+            l.below
+        );
+    }
+    let collapsed = format!("{d} iter/s 계단{during} 무너져 자동 정지했습니다.");
+    match l.slot_target {
+        Some(k) => format!(
+            "{collapsed} 앞의 {k} iter/s 계단은 지연·오류가 정상인데 다 보내지 못해, 포화로 확정하는 근거로 쓰지 않았습니다."
+        ),
+        None => format!("{collapsed} 이 계단 하나만으로는 포화로 확정하지 않습니다."),
     }
 }
 
@@ -1831,7 +1885,7 @@ pub(crate) fn stair_suspended_line(st: &crate::stair::StairReport) -> Option<Str
     ))
 }
 
-/// 계단 머리말 줄들 — 화면 판정 상자(`headlineParts`: 첫 줄 → 힌트 → 지연 상승 시작 →
+/// 계단 머리말 줄들 — 화면 판정 상자(`headlineParts`: 첫 줄 → 한계 구간 둘째 줄 → 힌트 → 지연 상승 시작 →
 /// 튄 계단 → dropped 설명 → 슬롯 부족)와 같은 순서·글자, 그 뒤 안내 줄(`t0_estimated`,
 /// `open_loop_unknown`). CSV·XLSX 시트 첫 줄들에 그대로 쓴다.
 pub fn stair_headline_lines(st: &crate::stair::StairReport) -> Vec<String> {
@@ -1845,6 +1899,7 @@ pub fn stair_headline_lines(st: &crate::stair::StairReport) -> Vec<String> {
         .and_then(|stop| stair_stop_line(st, &stair_iso(stop.stopped_at_ms)));
     out.extend(stop_line.or_else(|| stair_suspended_line(st)));
     out.push(stair_headline_first(st));
+    out.extend(h.limit.as_ref().map(stair_limit_second));
     if h.kind == HeadlineKind::Saturated && h.last_ok_target.is_none() && h.first_fail_hint {
         out.push(
             "첫 계단만 일시적으로 튀었을 수 있습니다 — 앞부분 버림을 늘려 다시 실행해 보세요"

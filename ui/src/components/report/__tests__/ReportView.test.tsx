@@ -413,9 +413,30 @@ describe("ReportView", () => {
         segments: [],
       },
     };
-    render(<ReportView report={report} profile={TEST_PROFILE} />);
+    const sentValue = () =>
+      screen.getByText("보낸 비율").parentElement!.querySelector(".text-lg")?.textContent;
+    const view = render(<ReportView report={report} profile={TEST_PROFILE} />);
     expect(screen.getByText(ko.report.cardTargetRatePeak)).toBeInTheDocument();
-    expect(screen.getByText("보낸 비율")).toBeInTheDocument();
+    // 못 보낸 것 0 + completed + 요청 15건 → 100%. 상태·요청 수가 카드에 그대로 닿는지 아래 두 갈래로 본다.
+    expect(sentValue()).toBe("100%");
+    view.rerender(
+      <MemoryRouter>
+        <ReportView
+          report={{ ...report, run: { ...report.run, status: "aborted" } }}
+          profile={TEST_PROFILE}
+        />
+      </MemoryRouter>,
+    );
+    expect(sentValue()).toBe("—");
+    view.rerender(
+      <MemoryRouter>
+        <ReportView
+          report={{ ...report, summary: { ...report.summary, count: 0, errors: 0 } }}
+          profile={TEST_PROFILE}
+        />
+      </MemoryRouter>,
+    );
+    expect(sentValue()).toBe("—");
     expect(screen.queryByText("달성 도착률")).toBeNull();
     expect(screen.getByText(ko.report.cardDropped)).toBeInTheDocument();
     // empty_block_is_silent: 줄이 없는 요청별 목표에는 절이 없다.

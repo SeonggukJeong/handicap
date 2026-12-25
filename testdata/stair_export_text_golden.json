@@ -16,6 +16,305 @@
     "ⓘ 부하기 일부가 예전 버전이라 계단 시작 시각을 첫 데이터로 추정했습니다(±1초). 측정 구간 경계가 조금 어긋날 수 있습니다.",
     "ⓘ 예전 버전 부하기라 계단별 달성·dropped를 모릅니다 — 판정은 지연·오류로만 했습니다."
   ],
+  "limit_variants": [
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "saturated",
+        "last_ok_target": 100,
+        "limit": {
+          "above": 100,
+          "below": 200,
+          "confirmed": true,
+          "next": true,
+          "slot_target": null,
+          "stop_phase": "ramp",
+          "stop_target": 300
+        },
+        "saturated_target": 200,
+        "through_target": null
+      },
+      "lines": [
+        "포화 계단 200 iter/s · 마지막 정상 100 iter/s — 한계는 100~200 iter/s 사이",
+        "다음 계단(300 iter/s)으로 올리는 중 정지 기준을 넘어 포화로 확정했습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "confirmed_ramp"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "saturated",
+        "last_ok_target": 100,
+        "limit": {
+          "above": 100,
+          "below": 200,
+          "confirmed": true,
+          "next": true,
+          "slot_target": null,
+          "stop_phase": "measure",
+          "stop_target": 300
+        },
+        "saturated_target": 200,
+        "through_target": null
+      },
+      "lines": [
+        "포화 계단 200 iter/s · 마지막 정상 100 iter/s — 한계는 100~200 iter/s 사이",
+        "다음 계단(300 iter/s)에서 정지 기준을 넘어 포화로 확정했습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "confirmed_measure"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "saturated",
+        "last_ok_target": 100,
+        "limit": {
+          "above": 100,
+          "below": 200,
+          "confirmed": true,
+          "next": false,
+          "slot_target": null,
+          "stop_phase": "ramp",
+          "stop_target": 400
+        },
+        "saturated_target": 200,
+        "through_target": null
+      },
+      "lines": [
+        "포화 계단 200 iter/s · 마지막 정상 100 iter/s — 한계는 100~200 iter/s 사이",
+        "뒤 계단(400 iter/s)으로 올리는 중 정지 기준을 넘어 포화로 확정했습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "confirmed_later_ramp"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "saturated",
+        "last_ok_target": null,
+        "limit": {
+          "above": null,
+          "below": 200,
+          "confirmed": true,
+          "next": false,
+          "slot_target": null,
+          "stop_phase": "discard",
+          "stop_target": 400
+        },
+        "saturated_target": 200,
+        "through_target": null
+      },
+      "lines": [
+        "포화 계단 200 iter/s · 정상 계단 없음 — 한계는 200 iter/s보다 아래",
+        "뒤 계단(400 iter/s)에서 정지 기준을 넘어 포화로 확정했습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "confirmed_later_discard_no_last"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "unconfirmed",
+        "last_ok_target": 100,
+        "limit": {
+          "above": 100,
+          "below": 300,
+          "confirmed": false,
+          "next": false,
+          "slot_target": 200,
+          "stop_phase": "ramp",
+          "stop_target": 300
+        },
+        "saturated_target": 300,
+        "through_target": null
+      },
+      "lines": [
+        "포화 의심 — 한계는 100~300 iter/s 사이 · 마지막 정상 100 iter/s",
+        "300 iter/s 계단으로 올리는 중 무너져 자동 정지했습니다. 앞의 200 iter/s 계단은 지연·오류가 정상인데 다 보내지 못해, 포화로 확정하는 근거로 쓰지 않았습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "slot_ramp"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "unconfirmed",
+        "last_ok_target": null,
+        "limit": {
+          "above": null,
+          "below": 300,
+          "confirmed": false,
+          "next": false,
+          "slot_target": 200,
+          "stop_phase": "measure",
+          "stop_target": 300
+        },
+        "saturated_target": 300,
+        "through_target": null
+      },
+      "lines": [
+        "포화 의심 — 한계는 300 iter/s보다 아래 · 정상으로 확인된 계단 없음",
+        "300 iter/s 계단에서 무너져 자동 정지했습니다. 앞의 200 iter/s 계단은 지연·오류가 정상인데 다 보내지 못해, 포화로 확정하는 근거로 쓰지 않았습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "slot_measure_no_last"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "unconfirmed",
+        "last_ok_target": 200,
+        "limit": {
+          "above": 200,
+          "below": 300,
+          "confirmed": false,
+          "next": false,
+          "slot_target": null,
+          "stop_phase": "ramp",
+          "stop_target": 300
+        },
+        "saturated_target": 300,
+        "through_target": null
+      },
+      "lines": [
+        "포화 의심 — 한계는 200~300 iter/s 사이 · 마지막 정상 200 iter/s",
+        "300 iter/s 계단으로 올리는 중 무너져 자동 정지했습니다. 이 계단 하나만으로는 포화로 확정하지 않습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "first_ramp"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "unconfirmed",
+        "last_ok_target": 200,
+        "limit": {
+          "above": 200,
+          "below": 300,
+          "confirmed": false,
+          "next": false,
+          "slot_target": null,
+          "stop_phase": "discard",
+          "stop_target": 300
+        },
+        "saturated_target": 300,
+        "through_target": null
+      },
+      "lines": [
+        "포화 의심 — 한계는 200~300 iter/s 사이 · 마지막 정상 200 iter/s",
+        "300 iter/s 계단에서 무너져 자동 정지했습니다. 이 계단 하나만으로는 포화로 확정하지 않습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "first_discard"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "unconfirmed",
+        "last_ok_target": null,
+        "limit": {
+          "above": null,
+          "below": 100,
+          "confirmed": false,
+          "next": false,
+          "slot_target": null,
+          "stop_phase": "ramp",
+          "stop_target": 100
+        },
+        "saturated_target": 100,
+        "through_target": null
+      },
+      "lines": [
+        "포화 의심 — 한계는 100 iter/s보다 아래 · 정상으로 확인된 계단 없음",
+        "100 iter/s 계단으로 올리는 중 무너져 자동 정지했습니다. 이 계단 하나만으로는 포화로 확정하지 않습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "first_no_last"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "unconfirmed",
+        "last_ok_target": 100,
+        "limit": {
+          "above": 100,
+          "below": 200,
+          "confirmed": false,
+          "next": false,
+          "slot_target": null,
+          "stop_phase": "ramp",
+          "stop_target": 300
+        },
+        "saturated_target": 200,
+        "through_target": null
+      },
+      "lines": [
+        "포화 의심 — 한계는 100~200 iter/s 사이 · 마지막 정상 100 iter/s",
+        "200 iter/s 계단이 실패한 뒤 300 iter/s 계단으로 올리는 중 자동 정지했습니다. 두 번 따로 무너진 것인지 알 수 없어 포화로 확정하지 않았습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "continued_ramp"
+    },
+    {
+      "headline": {
+        "first_fail_hint": false,
+        "kind": "unconfirmed",
+        "last_ok_target": null,
+        "limit": {
+          "above": null,
+          "below": 200,
+          "confirmed": false,
+          "next": false,
+          "slot_target": null,
+          "stop_phase": "measure",
+          "stop_target": 300
+        },
+        "saturated_target": 200,
+        "through_target": null
+      },
+      "lines": [
+        "포화 의심 — 한계는 200 iter/s보다 아래 · 정상으로 확인된 계단 없음",
+        "200 iter/s 계단이 실패한 뒤 300 iter/s 계단에서 자동 정지했습니다. 두 번 따로 무너진 것인지 알 수 없어 포화로 확정하지 않았습니다.",
+        "지연 상승 시작 ≈ 300 iter/s (p99가 아래 계단의 2.5배 — 판정 기준 안이지만 참고)",
+        "튄 계단 1개(400 iter/s) 넘김",
+        "부하기가 못 보낸 요청 8,500개는 모두 지연·오류로 무너진 계단에서 발생 — 시스템 포화로 판정에 반영됨",
+        "계단 1000 iter/s은(는) 지연·오류는 정상인데 요청을 다 못 보냄 — 동시 실행 한도(max_in_flight = 50)가 부족할 수 있어 시스템 한계로 단정할 수 없음. 한도를 늘려 다시 실행하세요"
+      ],
+      "name": "continued_measure_no_last"
+    }
+  ],
   "reasons": [
     "",
     "",

@@ -94,12 +94,18 @@ function renderDot({ cx, cy, payload, index }: DotProps) {
   );
 }
 
-type Props = { steps: StairStep[]; width?: number; height?: number };
+type Props = {
+  steps: StairStep[];
+  /** 붉은 바탕이 시작하는 행. 없으면 첫 「포화」·「확인 못 한 실패」 행. */
+  startIndex?: number;
+  width?: number;
+  height?: number;
+};
 
 const Y_AXIS_WIDTH = 72;
 const MARGIN = { top: 28, right: 16, bottom: 18, left: 5 };
 
-export function StairCurveChart({ steps, width, height }: Props) {
+export function StairCurveChart({ steps, startIndex, width, height }: Props) {
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const chartWidth = width ?? measuredWidth;
   const plotWidth =
@@ -122,7 +128,8 @@ export function StairCurveChart({ steps, width, height }: Props) {
     anchor: idx === 0 ? "start" : idx === steps.length - 1 ? "end" : "middle",
   }));
   const yDomain = logDomain(rows.flatMap((r) => [r.p99, r.p50]));
-  const sat = steps.find((s) => s.state === "saturated" || s.state === "unconfirmed");
+  const sat =
+    startIndex ?? steps.find((s) => s.state === "saturated" || s.state === "unconfirmed")?.index;
   const chart = (
     <ComposedChart width={width} height={height} data={rows} margin={MARGIN}>
       <CartesianGrid strokeDasharray="3 3" />
@@ -139,12 +146,12 @@ export function StairCurveChart({ steps, width, height }: Props) {
           범위(yDomain)가 모든 값을 담으므로 넘칠 값이 없어 끈다. */}
       <YAxis scale="log" width={Y_AXIS_WIDTH} domain={yDomain} />
       <YAxis yAxisId="bg" hide domain={[0, 1]} />
-      {sat ? (
+      {sat != null ? (
         <ReferenceArea
           yAxisId="bg"
           y1={0}
           y2={1}
-          x1={sat.index - 0.5}
+          x1={sat - 0.5}
           x2={steps.length - 0.5}
           fill="#ef4444"
           fillOpacity={0.08}

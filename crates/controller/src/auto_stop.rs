@@ -102,7 +102,7 @@ impl EmergencyTracker {
         }
     }
 
-    /// 지금까지 이어진 나쁜 초 수. 보류 초는 늘리지도 끊지도 않는다.
+    /// 지금까지 이어진 기준을 넘은 초 수. 보류 초는 늘리지도 끊지도 않는다.
     pub fn streak(&self) -> u32 {
         self.streak
     }
@@ -523,7 +523,7 @@ mod tests {
     #[test]
     fn hit_stats_are_max_or_and_reset_by_good_second() {
         let mut t = emergency(3, 20);
-        // p99만 나쁜 초 → 정상 초로 끊김(통계도 같이 초기화돼야 한다)
+        // p99만 기준을 넘은 초 → 정상 초로 끊김(통계도 같이 초기화돼야 한다)
         assert!(t.observe(1, 100, 0, 3_000_000).is_none());
         assert!(t.observe(2, 100, 0, 1_000).is_none());
         // 오류율만 나쁜 3초: 0.2, 0.5, 0.3 / p99는 한도 안에서 가운데가 최대

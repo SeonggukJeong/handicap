@@ -8963,6 +8963,7 @@ steps:
             let mut fast = r.clone();
             fast.steps[4].p99_us = 900;
             serde_json::json!({
+                "limit_variants": limit_variants(r),
                 "headline_lines": stair_headline_lines(r),
                 "headline_lines_variant": stair_headline_lines(&variant),
                 "reasons": (0..r.steps.len())
@@ -8971,6 +8972,80 @@ steps:
                 "reasons_all_kinds": stair_reasons_text(&all, 5),
                 "reasons_fast_ref": stair_reasons_text(&fast, 5),
             })
+        }
+
+        /// 한계 구간 머리글의 갈래 — 바탕 run은 골든 계단 run 그대로, `headline`만 바꾼다.
+        /// UI 테스트는 파일의 `headline`을 읽어 같은 바탕에 넣으므로 표는 여기 한 곳에만 있다.
+        fn limit_variants(r: &StairReport) -> Vec<serde_json::Value> {
+            use crate::export::stair_headline_lines;
+            use crate::stair::BandKind::{self, Discard, Measure, Ramp};
+            use crate::stair::{HeadlineKind, StairHeadline, StairLimit};
+            // (이름, 확정, 마지막 정상, 위쪽 목표, 정지 계단 목표, 구간, 다음 계단, 슬롯 목표)
+            type Row = (
+                &'static str,
+                bool,
+                Option<u32>,
+                u32,
+                u32,
+                BandKind,
+                bool,
+                Option<u32>,
+            );
+            #[rustfmt::skip]
+            let rows: [Row; 11] = [
+                ("confirmed_ramp", true, Some(100), 200, 300, Ramp, true, None),
+                ("confirmed_measure", true, Some(100), 200, 300, Measure, true, None),
+                ("confirmed_later_ramp", true, Some(100), 200, 400, Ramp, false, None),
+                ("confirmed_later_discard_no_last", true, None, 200, 400, Discard, false, None),
+                ("slot_ramp", false, Some(100), 300, 300, Ramp, false, Some(200)),
+                ("slot_measure_no_last", false, None, 300, 300, Measure, false, Some(200)),
+                ("first_ramp", false, Some(200), 300, 300, Ramp, false, None),
+                ("first_discard", false, Some(200), 300, 300, Discard, false, None),
+                ("first_no_last", false, None, 100, 100, Ramp, false, None),
+                ("continued_ramp", false, Some(100), 200, 300, Ramp, false, None),
+                ("continued_measure_no_last", false, None, 200, 300, Measure, false, None),
+            ];
+            rows.into_iter()
+                .map(
+                    |(
+                        name,
+                        confirmed,
+                        above,
+                        below,
+                        stop_target,
+                        stop_phase,
+                        next,
+                        slot_target,
+                    )| {
+                        let mut v = r.clone();
+                        v.headline = StairHeadline {
+                            kind: if confirmed {
+                                HeadlineKind::Saturated
+                            } else {
+                                HeadlineKind::Unconfirmed
+                            },
+                            saturated_target: Some(below),
+                            last_ok_target: above,
+                            through_target: None,
+                            first_fail_hint: false,
+                            limit: Some(StairLimit {
+                                above,
+                                below,
+                                stop_target,
+                                stop_phase,
+                                confirmed,
+                                next,
+                                slot_target,
+                            }),
+                        };
+                        serde_json::json!({
+                            "name": name,
+                            "headline": v.headline,
+                            "lines": stair_headline_lines(&v),
+                        })
+                    },
+                )
+                .collect()
         }
 
         #[test]
@@ -8988,6 +9063,43 @@ steps:
             assert_eq!(got, want.trim_end(), "골든이 바뀌면 의도적으로 갱신");
             let v: serde_json::Value = serde_json::from_str(&got).unwrap();
             assert_eq!(v["reasons"][6], "달성 94.9% · 슬롯 부족 의심");
+            let first_two = |name: &str| {
+                let variant = v["limit_variants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|x| x["name"] == name)
+                    .unwrap();
+                (
+                    variant["lines"][0].as_str().unwrap().to_string(),
+                    variant["lines"][1].as_str().unwrap().to_string(),
+                )
+            };
+            assert_eq!(
+                first_two("confirmed_ramp"),
+                (
+                    "포화 계단 200 iter/s · 마지막 정상 100 iter/s — 한계는 100~200 iter/s 사이"
+                        .to_string(),
+                    "다음 계단(300 iter/s)으로 올리는 중 정지 기준을 넘어 포화로 확정했습니다."
+                        .to_string()
+                )
+            );
+            assert_eq!(
+                first_two("first_ramp"),
+                (
+                    "포화 의심 — 한계는 200~300 iter/s 사이 · 마지막 정상 200 iter/s".to_string(),
+                    "300 iter/s 계단으로 올리는 중 무너져 자동 정지했습니다. 이 계단 하나만으로는 포화로 확정하지 않습니다."
+                        .to_string()
+                )
+            );
+            assert_eq!(
+                first_two("continued_ramp"),
+                (
+                    "포화 의심 — 한계는 100~200 iter/s 사이 · 마지막 정상 100 iter/s".to_string(),
+                    "200 iter/s 계단이 실패한 뒤 300 iter/s 계단으로 올리는 중 자동 정지했습니다. 두 번 따로 무너진 것인지 알 수 없어 포화로 확정하지 않았습니다."
+                        .to_string()
+                )
+            );
             assert!(
                 v["headline_lines"]
                     .as_array()
@@ -9720,7 +9832,7 @@ steps:
 
             #[test]
             fn emergency_judged_through_at_or_past_decided() {
-                // 뒤처진 워커가 나쁜 초와 같은 메시지로 계단을 완결 → judged_through ≥ decided_step.
+                // 뒤처진 워커가 기준을 넘은 초와 같은 메시지로 계단을 완결 → judged_through ≥ decided_step.
                 let c = c11(&[100, 200, 300]);
                 let mut fx = Fx::default();
                 fx.inp.starts.push(start("w", T0));

@@ -155,6 +155,21 @@ describe("StairCurveChart", () => {
     const { container } = render(<StairCurveChart steps={golden.steps} width={600} height={260} />);
     expect(container.querySelectorAll(".recharts-reference-area-rect")).toHaveLength(1);
   });
+
+  it("startIndex가 있으면 그 행부터, 없으면 첫 포화·확인 못 함 행부터 바탕", () => {
+    // 바탕의 왼쪽 끝 = 시작 행과 그 앞 행 점의 가운데.
+    const check = (startIndex: number | undefined, from: number) => {
+      const { container, unmount } = render(
+        <StairCurveChart steps={golden.steps} width={600} height={260} startIndex={startIndex} />,
+      );
+      const cx = dots(container).map((e) => Number(e.getAttribute("cx")));
+      const rect = container.querySelector(".recharts-reference-area-rect")!;
+      expect(Number(rect.getAttribute("x"))).toBeCloseTo((cx[from - 1] + cx[from]) / 2, 5);
+      unmount();
+    };
+    check(undefined, 5);
+    check(3, 3);
+  });
 });
 
 describe("StairBandChart", () => {

@@ -1784,7 +1784,7 @@ mod tests {
     }
 
     // ── 즉시 정지 — 초 버퍼·보류·두 정지 우선순위 ──────────────────────────
-    // 기준: 오류율 5 % · p99 2000 ms · 3초 연속 · 최소 20건. ERR = 오류율 50 %(나쁜 초).
+    // 기준: 오류율 5 % · p99 2000 ms · 3초 연속 · 최소 20건. ERR = 오류율 50 %(기준을 넘은 초).
 
     use crate::auto_stop::EmergencyStats;
     use crate::stair::{BandKind, EmergencyStop};
@@ -1949,7 +1949,7 @@ mod tests {
         let stop = m
             .on_msg(span("w", T0MS, T0 + 12, T0 + 12, |_| ERR), NOW2)
             .stop
-            .expect("나쁜 초 3개째에서 정지");
+            .expect("기준을 넘은 초 3개째에서 정지");
         assert_eq!(stop.kind, StopKind::Emergency);
         assert_eq!(stop.mode, None);
         assert!(stop.failed_steps.is_empty());
@@ -1970,13 +1970,13 @@ mod tests {
                 p99_hit: false,
             })
         );
-        // 정지는 한 번만 — 뒤이은 나쁜 초(계수기는 계속 Some)로 다시 정지하지 않는다.
+        // 정지는 한 번만 — 뒤이은 기준을 넘은 초(계수기는 계속 Some)로 다시 정지하지 않는다.
         assert!(
             m.on_msg(span("w", T0MS, T0 + 13, T0 + 16, |_| ERR), NOW2)
                 .stop
                 .is_none()
         );
-        // 한 배치 안에서도 첫 정지(3번째 나쁜 초 T0+12)만 쓴다 — 뒤 초(T0+25, 계단 1)가 덮지 않는다.
+        // 한 배치 안에서도 첫 정지(3번째 기준을 넘은 초 T0+12)만 쓴다 — 뒤 초(T0+25, 계단 1)가 덮지 않는다.
         let mut m = StairMonitor::new(&cfg_em(None), 1);
         let stop = m
             .on_msg(
@@ -2008,7 +2008,7 @@ mod tests {
         let mut m = StairMonitor::new(&cfg_em(None), 2);
         m.on_msg(span("w0", T0MS, T0, T0 + 9, |_| OK), NOW2);
         m.on_msg(span("w1", T0MS, T0, T0 + 9, |_| BIG), NOW2);
-        // w0만 나쁜 초 3개 — w1 수위(T0+9)가 그 초들보다 낮아 판정하지 않는다.
+        // w0만 기준을 넘은 초 3개 — w1 수위(T0+9)가 그 초들보다 낮아 판정하지 않는다.
         assert!(
             m.on_msg(span("w0", T0MS, T0 + 10, T0 + 12, |_| ERR), NOW2)
                 .stop
@@ -2056,7 +2056,7 @@ mod tests {
     fn buffer_over_30s_suspends_and_resumes() {
         let mut m = StairMonitor::new(&cfg_em(None), 2);
         let mut out = vec![m.on_msg(span("w1", T0MS, T0, T0, |_| OK), NOW2)];
-        // w0 끝 3초가 나쁜 초.
+        // w0 끝 3초가 기준을 넘은 초.
         let w0 = |ts: i64| if ts >= T0 + 38 { ERR } else { OK };
         for (a, b) in [(T0, T0 + 9), (T0 + 10, T0 + 19), (T0 + 20, T0 + 29)] {
             out.push(m.on_msg(span("w0", T0MS, a, b, w0), NOW2));
@@ -2222,7 +2222,7 @@ mod tests {
     fn emergency_wins_same_message() {
         let mut m = StairMonitor::new(&cfg_em(Some(TwoFails)), 2);
         let base = steps(&[OK, OK, SLOW, SLOW, OK]);
-        // 계단 3 측정 끝 3초는 나쁜 초(오류 50 %) — 계단 3도 여전히 실패.
+        // 계단 3 측정 끝 3초는 기준을 넘은 초(오류 50 %) — 계단 3도 여전히 실패.
         let f = move |ts: i64| {
             if (end(3) - 2..=end(3)).contains(&ts) {
                 Sec { errors: 30, ..SLOW }
@@ -2242,7 +2242,7 @@ mod tests {
                 .stop
                 .is_none()
         );
-        // w1의 한 배치가 계단 쌍 실패(2·3)와 3번째 나쁜 초를 함께 완결한다.
+        // w1의 한 배치가 계단 쌍 실패(2·3)와 3번째 기준을 넘은 초를 함께 완결한다.
         let stop = m
             .on_msg(span("w1", T0MS, end(2) + 1, end(3), &f), NOW2)
             .stop
@@ -2333,7 +2333,7 @@ mod tests {
 
     #[test]
     fn suspended_seconds_break_emergency_streak() {
-        // 나쁜 초 T0+10·11 관측(연속 2) → T0+12..21은 30초 상한으로 버려짐(보류) → T0+22 나쁜 초.
+        // 기준을 넘은 초 T0+10·11 관측(연속 2) → T0+12..21은 30초 상한으로 버려짐(보류) → T0+22 기준을 넘은 초.
         // 가운데 10초는 모르는 초라 연속이 아니다 — T0+22에서 정지하면 안 된다.
         let bad = [10, 11, 22, 40, 41, 42];
         let f = move |ts: i64| if bad.contains(&(ts - T0)) { ERR } else { OK };
@@ -2350,12 +2350,12 @@ mod tests {
             m.on_msg(span("w1", T0MS, T0 + 12, T0 + 30, f), NOW2)
                 .stop
                 .is_none(),
-            "버린 초를 사이에 둔 나쁜 초는 이어 세지 않는다"
+            "버린 초를 사이에 둔 기준을 넘은 초는 이어 세지 않는다"
         );
         let stop = m
             .on_msg(span("w1", T0MS, T0 + 31, T0 + 51, f), NOW2)
             .stop
-            .expect("새 나쁜 초 3개에서 정지");
+            .expect("새 기준을 넘은 초 3개에서 정지");
         assert_eq!(stop.emergency.unwrap().seconds, 3);
         // 새 연속은 T0+40(계단 1)에서 시작했다 — 버리기 전의 T0+10(계단 0)이 아니다.
         assert_eq!(stop.first_bad_step, Some(1));

@@ -6,6 +6,7 @@ import { StairHeadline } from "./StairHeadline";
 import { StairBandChart } from "./StairBandChart";
 import { StairCurveChart } from "./StairCurveChart";
 import { StairTable } from "./StairTable";
+import { saturationStartStep } from "./stairFormat";
 
 export function StairResultSection({ stair }: { stair: StairReport }) {
   return (
@@ -17,7 +18,10 @@ export function StairResultSection({ stair }: { stair: StairReport }) {
         ariaLabel={ko.report.stair.chart.curveTitle}
         title={ko.report.stair.chart.curveTitle}
       >
-        <StairCurveChart steps={stair.steps} />
+        <StairCurveChart
+          steps={stair.steps}
+          startIndex={stair.headline.limit ? saturationStartStep(stair)?.index : undefined}
+        />
       </PageSection>
       <StairTable stair={stair} />
       <PageSection

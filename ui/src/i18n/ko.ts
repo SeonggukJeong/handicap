@@ -1759,6 +1759,24 @@ export const ko = {
       headlineAllOk: (t: string) => `${t} iter/s까지 정상 (포화 못 찾음 — 더 높은 목표로 다시)`,
       headlineOkThenUnmeasured: (t: string) => `${t} iter/s까지 정상 · 이후 계단은 측정 안 됨`,
       headlineNoData: "판정할 수 없음 — 측정이 끝난 계단이 없습니다",
+      // 즉시 정지로 좁힌 한계 구간 — 내보내기(export.rs)와 같은 글자(stairExportParity 테스트가 잠근다)
+      limitConfirmed: (u: string, above: string) =>
+        `포화 계단 ${u} iter/s · 마지막 정상 ${above} iter/s — 한계는 ${above}~${u} iter/s 사이`,
+      limitConfirmedNoLast: (u: string) =>
+        `포화 계단 ${u} iter/s · 정상 계단 없음 — 한계는 ${u} iter/s보다 아래`,
+      limitSuspect: (u: string, above: string) =>
+        `포화 의심 — 한계는 ${above}~${u} iter/s 사이 · 마지막 정상 ${above} iter/s`,
+      limitSuspectNoLast: (u: string) =>
+        `포화 의심 — 한계는 ${u} iter/s보다 아래 · 정상으로 확인된 계단 없음`,
+      limitSecondConfirmed: (d: string, next: boolean, ramp: boolean) =>
+        `${next ? "다음 계단" : "뒤 계단"}(${d} iter/s)${ramp ? "으로 올리는 중" : "에서"} 정지 기준을 넘어 포화로 확정했습니다.`,
+      limitSecondContinued: (k: string, d: string, ramp: boolean) =>
+        `${k} iter/s 계단이 실패한 뒤 ${d} iter/s 계단${ramp ? "으로 올리는 중" : "에서"} 자동 정지했습니다. 두 번 따로 무너진 것인지 알 수 없어 포화로 확정하지 않았습니다.`,
+      limitSecondCollapsed: (d: string, ramp: boolean) =>
+        `${d} iter/s 계단${ramp ? "으로 올리는 중" : "에서"} 무너져 자동 정지했습니다.`,
+      limitSecondAlone: "이 계단 하나만으로는 포화로 확정하지 않습니다.",
+      limitSecondAfterSlot: (k: string) =>
+        `앞의 ${k} iter/s 계단은 지연·오류가 정상인데 다 보내지 못해, 포화로 확정하는 근거로 쓰지 않았습니다.`,
       knee: (k: string, x: string) =>
         `지연 상승 시작 ≈ ${k} iter/s (p99가 아래 계단의 ${x}배 — 판정 기준 안이지만 참고)`,
       kneeNoRatio: (k: string) => `지연 상승 시작 ≈ ${k} iter/s (판정 기준 안이지만 참고)`,
@@ -2357,7 +2375,7 @@ export const ko = {
         secs: number,
         streak: number,
       ) =>
-        `즉시 정지 감시: 오류율 ${rate} · p99 ${p99} (기준 ${limRate}% · ${limP99} ms 초과, ${secs}초 연속) 나쁜 초 ${streak}`,
+        `즉시 정지 감시: 오류율 ${rate} · p99 ${p99} (기준 ${limRate}% · ${limP99} ms 초과, ${secs}초 연속) · 연속 초과 ${streak}초`,
       /** 즉시 정지 줄의 p99 값(단위 포함). 통과한 요청이 없는 초는 값이 아니라 「—」(단위 없음). */
       emergencyP99: (ms: string | null) => (ms === null ? "—" : `${ms} ms`),
       emergencyHeld: (min: number, limRate: number, limP99: number, secs: number) =>
@@ -3344,6 +3362,14 @@ export const ko = {
           `목표 ${t} iter/s까지 모든 계단이 정상이었고 포화 지점은 찾지 못했습니다(${d}).`,
         okThenUnmeasured: (t: string, d: string) =>
           `목표 ${t} iter/s까지 정상이었고 이후 계단은 측정되지 않았습니다(${d}).`,
+        collapsed: (t: string, last: string, d: string) =>
+          `목표 ${t} iter/s 계단에서 무너져 자동 정지했습니다. 한계는 마지막 정상 계단 ${last} iter/s와 ${t} iter/s 사이로 보입니다(${d}).`,
+        collapsedNoLast: (t: string) =>
+          `목표 ${t} iter/s 계단에서 무너져 자동 정지했습니다. 정상으로 확인된 계단이 없습니다.`,
+        continued: (t: string, last: string, d: string) =>
+          `목표 ${t} iter/s 계단이 실패한 뒤 자동 정지했습니다. 한계는 마지막 정상 계단 ${last} iter/s와 ${t} iter/s 사이로 보입니다(${d}).`,
+        continuedNoLast: (t: string) =>
+          `목표 ${t} iter/s 계단이 실패한 뒤 자동 정지했습니다. 정상으로 확인된 계단이 없습니다.`,
       },
       kpi: {
         unitTarget: "iter/s",
@@ -3373,6 +3399,10 @@ export const ko = {
           labelSuspect: "포화 의심",
           explain: "이 목표부터 판정 기준을 넘었습니다.",
           explainSuspect: "다음 계단으로 확인하기 전에 측정이 끝났습니다.",
+          explainCollapsed: "이 계단에서 무너져 자동 정지했습니다.",
+          explainContinued: "이 계단이 실패한 뒤 자동 정지했습니다.",
+          between: (above: string, u: string) => `한계는 ${above}~${u} iter/s 사이`,
+          below: (u: string) => `한계는 ${u} iter/s보다 아래`,
           notFound: "못 찾음",
           explainAllOk: "모든 계단이 정상입니다. 더 높은 목표로 다시 측정하세요.",
           explainUnmeasured: "이후 계단은 측정되지 않았습니다.",
