@@ -1,0 +1,178 @@
+--- a/crates/controller/src/stair_monitor.rs
++++ b/crates/controller/src/stair_monitor.rs
+@@ -2191,6 +2191,175 @@
+         }
+     }
+ 
++    /// 요청은 나갔지만 응답이 하나도 없는 초 — 지표 행이 없다.
++    const SILENT: Sec = Sec {
++        completed: 0,
++        count: 0,
++        ..OK
++    };
++
++    /// w0은 늘 정상, w1은 `lag`초 늦게 시작해 `bad`초에만 실패한다. `silent`면 둘 다 실패하고 w1은
++    /// `bad`의 마지막 초에 응답이 없다. 초마다 한 번씩 보내고 `w0_first`가 같은 초의 순서를
++    /// 정한다. 반환 = (정지한 T0 기준 초, 종류).
++    fn kind_stop(
++        lag: i64,
++        bad: std::ops::RangeInclusive<i64>,
++        silent: bool,
++        w0_first: bool,
++    ) -> Option<(i64, StopKind)> {
++        let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 2);
++        for s in 0..=104 + lag {
++            let ts = T0 + s;
++            let mut w0 = Vec::new();
++            let hit = if bad.contains(&s) { ERR } else { OK };
++            let (sec0, sec1) = match silent {
++                false => (OK, hit),
++                true if s == *bad.end() => (hit, SILENT),
++                true => (hit, hit),
++            };
++            if s <= 104 || silent {
++                w0.push(span("w0", T0MS, ts, ts, |_| sec0));
++            }
++            w0.push(through("w0", ts));
++            let mut w1 = Vec::new();
++            if s >= lag {
++                w1.push(span("w1", T0MS + lag * 1000, ts, ts, |_| sec1));
++                w1.push(through("w1", ts));
++            }
++            let (a, b) = if w0_first { (w0, w1) } else { (w1, w0) };
++            for msg in a.into_iter().chain(b) {
++                if let Some(stop) = m.on_msg(msg, NOW2).stop {
++                    return Some((s, stop.kind));
++                }
++            }
++        }
++        None
++    }
++
++    #[test]
++    fn stop_kind_does_not_depend_on_report_order() {
++        // w1 계단의 마지막 3초만 나쁘다 — 그 초에 계단 실패와 즉시 정지가 함께 성립한다.
++        for (lag, step) in [(1, 1), (5, 3), (30, 3)] {
++            let end = lag + STEP * step + STEP - 1;
++            for (silent, w0_first) in [(false, true), (false, false), (true, true), (true, false)] {
++                assert_eq!(
++                    kind_stop(lag, end - 2..=end, silent, w0_first),
++                    Some((end, StopKind::Emergency)),
++                    "lag {lag} step {step} silent {silent} w0_first {w0_first}"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn stop_kind_does_not_depend_on_batch_size() {
++        // 계단 1은 T0+41에 끝난다. 나쁜 초 40–47의 셋째 초(42)는 그 뒤라 계단 1의 포화가 먼저다.
++        let sec = |ts: i64| {
++            if (T0 + 40..=T0 + 47).contains(&ts) {
++                ERR
++            } else {
++                OK
++            }
++        };
++        for size in [1, 8] {
++            let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 1);
++            let mut stop = None;
++            let mut from = T0;
++            while stop.is_none() && from <= T0 + 60 {
++                stop = m
++                    .on_msg(span("w0", T0MS, from, from + size - 1, sec), NOW2)
++                    .stop;
++                from += size;
++            }
++            let stop = stop.unwrap();
++            assert_eq!(
++                (stop.kind, stop.decided_step),
++                (StopKind::Saturation, 1),
++                "size {size}"
++            );
++        }
++    }
++
++    #[test]
++    fn step_waits_for_seconds_until_worker_end() {
++        // w0은 스케줄 끝에 닿은 뒤 신호가 끊겼다. w1의 계단 3 끝(T0+108)까지의 초가 모이지 않아 계단 3을
++        // 판정하지 않다가 w0의 끝 보고에서 판정한다.
++        let slow = |ts: i64| if ts > T0 + 87 { SLOW } else { OK };
++        let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 2);
++        let out = interleave(
++            &mut m,
++            &[
++                ("w0", T0MS, T0, T0 + 104, &|_| OK),
++                ("w1", T0MS + 25_000, T0 + 25, T0 + 109, &slow),
++            ],
++            10,
++        );
++        assert!(stops(&out).is_empty());
++        assert_eq!(m.judged_through(), 2);
++        let stop = m.on_msg(ended("w0"), NOW2).stop.unwrap();
++        assert_eq!((stop.kind, stop.decided_step), (StopKind::Saturation, 3));
++        assert_eq!(suspended(&out), 0);
++    }
++
++    #[test]
++    fn early_end_does_not_drop_a_step_complete_before_it() {
++        // 세 대: w1·w2는 5초 늦게 시작하고 계단 2가 느려 실패한다. w1은 계단 2를 다 보낸 뒤 데이터가
++        // 바닥난다. w0의 다음 보고보다 w1의 끝 보고가 먼저 와도 계단 2는 판정한다.
++        let last = T0 + 5 + STEP * 3 - 1;
++        let f = |ts: i64| {
++            if (T0 + 5 + STEP * 2..=last).contains(&ts) {
++                SLOW
++            } else {
++                OK
++            }
++        };
++        for end_first in [false, true] {
++            let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 3);
++            for ts in T0..=last {
++                for (w, lag) in [("w0", 0), ("w1", 5), ("w2", 5)] {
++                    let sent = ts >= T0 + lag && !(w == "w0" && ts == last);
++                    if sent {
++                        let out = m.on_msg(span(w, T0MS + lag * 1000, ts, ts, f), NOW2);
++                        assert!(out.stop.is_none());
++                    }
++                }
++            }
++            let next = span("w0", T0MS, last, last, f);
++            let msgs = if end_first {
++                [ended("w1"), next]
++            } else {
++                [next, ended("w1")]
++            };
++            let got: Vec<_> = msgs
++                .into_iter()
++                .filter_map(|x| m.on_msg(x, NOW2).stop)
++                .map(|s| (s.kind, s.decided_step))
++                .collect();
++            assert_eq!(got, [(StopKind::Saturation, 2)], "end_first {end_first}");
++        }
++    }
++
++    #[test]
++    fn silent_worker_delays_a_step_verdict_by_a_few_seconds() {
++        // w0은 계단 1을 다 보낸 뒤 소식이 없다. 5초 늦은 w1의 계단 1(T0+46까지)이 실패한다. 그 뒤 w1의
++        // 응답이 이어지든 끊기든 w1이 5초를 넘게 앞서는 초에 판정한다.
++        let last = T0 + 5 + STEP * 2 - 1;
++        for after in [OK, SILENT] {
++            let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 2);
++            m.on_msg(span("w0", T0MS, T0, T0 + STEP * 2 - 1, |_| OK), NOW2);
++            let stop = (T0 + 5..=T0 + 109).find_map(|ts| {
++                let sec = match ts {
++                    _ if ts > last => after,
++                    _ if ts >= T0 + 26 => SLOW,
++                    _ => OK,
++                };
++                let out = m.on_msg(span("w1", T0MS + 5000, ts, ts, |_| sec), NOW2);
++                out.stop.map(|s| (ts - last, s.kind, s.decided_step))
++            });
++            assert_eq!(stop, Some((6, StopKind::Saturation, 1)));
++        }
++    }
++
+     #[test]
+     fn drained_worker_with_signal_does_not_hold_seconds() {
+         // w0는 T0+30에 데이터가 바닥나 느린 응답 하나만 남았고 신호는 매초 보낸다.

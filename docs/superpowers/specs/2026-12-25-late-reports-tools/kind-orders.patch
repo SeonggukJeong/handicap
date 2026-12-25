@@ -1,0 +1,131 @@
+--- a/crates/controller/src/stair_monitor.rs
++++ b/crates/controller/src/stair_monitor.rs
+@@ -2408,6 +2408,128 @@
+         }
+     }
+ 
++    /// 무작위 부하 30가지를 보고 순서만 바꿔 8번씩 흘려, 정지 기록이 갈리는 부하가 없는지 본다. 한 번에
++    /// 1–`chunk_max`초를 보내고, 가장 앞선 부하기가 가장 뒤진 부하기를 5초 넘게 앞서지 않는다.
++    fn random_orders(chunk_max: u64, seed: u64) {
++        let mut rng = seed;
++        let mut next = move |n: u64| {
++            rng ^= rng << 13;
++            rng ^= rng >> 7;
++            rng ^= rng << 17;
++            rng % n
++        };
++        let mut split = Vec::new();
++        for case in 0..30 {
++            let n = 2 + next(2) as usize;
++            let mode = if next(2) == 1 { FirstFail } else { TwoFails };
++            let lags: Vec<i64> = (0..n)
++                .map(|i| if i == 0 { 0 } else { next(30) as i64 })
++                .collect();
++            let fin = T0 + 104 + lags.iter().max().unwrap();
++            // 나쁜 구간은 어느 부하기의 계단 끝 가까이(2초 전–5초 뒤)에서 끝난다.
++            let near = T0 + lags[next(n as u64) as usize] + STEP * (1 + next(4) as i64) - 1;
++            let to = near - 2 + next(8) as i64;
++            let from = to - 2 - next(8) as i64;
++            let bad = from..=to;
++            // 부하기마다 나쁜 구간의 모습: 정상 / 실패 / 느림, 나쁜 초 열 중 셋은 응답이 없다.
++            let secs: Vec<Vec<Sec>> = (0..n)
++                .map(|_| {
++                    let kind = next(3);
++                    (T0..=fin)
++                        .map(|ts| match (bad.contains(&ts), kind) {
++                            (false, _) | (_, 0) => OK,
++                            _ if next(10) < 3 => SILENT,
++                            (_, 1) => ERR,
++                            _ => Sec {
++                                p99_us: 3_000_000,
++                                ..OK
++                            },
++                        })
++                        .collect()
++                })
++                .collect();
++            let mut seen = std::collections::BTreeSet::new();
++            for _ in 0..8 {
++                let mut m = StairMonitor::new(&cfg_em(Some(mode)), n as u32);
++                let mut pos = vec![T0; n];
++                let mut got = None;
++                while pos.iter().any(|&p| p <= fin) {
++                    let low = *pos.iter().min().unwrap();
++                    let w = next(n as u64) as usize;
++                    let end = (pos[w] + next(chunk_max) as i64).min(fin).min(low + 4);
++                    if pos[w] > end {
++                        continue;
++                    }
++                    let (name, t0) = (["w0", "w1", "w2"][w], T0 + lags[w]);
++                    let sec = |ts: i64| secs[w][(ts - T0) as usize];
++                    let (a, b) = (pos[w].max(t0), end.min(t0 + 104));
++                    if a <= b {
++                        let msg = span(name, t0 * 1000, a, b, sec);
++                        got = got.or(m.on_msg(msg, NOW2).stop);
++                    }
++                    // 꼬리: 새 요청 없이 늦은 응답만 온다.
++                    let tail: Vec<i64> = (pos[w].max(t0 + 105)..=end)
++                        .filter(|&ts| sec(ts).count > 0)
++                        .collect();
++                    if !tail.is_empty() {
++                        let ol: Vec<_> = tail.iter().map(|&ts| (ts, 0, sec(ts).count, 0)).collect();
++                        let win: Vec<_> = tail
++                            .iter()
++                            .map(|&ts| (ts, sec(ts).count, sec(ts).errors, sec(ts).p99_us))
++                            .collect();
++                        got = got.or(m.on_msg(batch(name, t0 * 1000, &ol, &win), NOW2).stop);
++                    }
++                    got = got.or(m.on_msg(through(name, end), NOW2).stop);
++                    pos[w] = end + 1;
++                }
++                seen.insert(
++                    got.map(|s| (format!("{:?}", s.kind), s.decided_step, s.first_bad_step)),
++                );
++            }
++            if seen.len() > 1 {
++                split.push(format!(
++                    "{case}: {mode:?} {lags:?} {:?} {seen:?}",
++                    from - T0
++                ));
++            }
++        }
++        println!(
++            "ORDERS chunk<={chunk_max} split {}/30 {split:#?}",
++            split.len()
++        );
++        assert!(split.is_empty());
++    }
++
++    #[test]
++    fn random_orders_1a() {
++        random_orders(1, 7);
++    }
++
++    #[test]
++    fn random_orders_1b() {
++        random_orders(1, 99);
++    }
++
++    #[test]
++    fn random_orders_3a() {
++        random_orders(3, 7);
++    }
++
++    #[test]
++    fn random_orders_3b() {
++        random_orders(3, 99);
++    }
++
++    #[test]
++    fn random_orders_5a() {
++        random_orders(5, 7);
++    }
++
++    #[test]
++    fn random_orders_5b() {
++        random_orders(5, 99);
++    }
++
+     #[test]
+     fn drained_worker_with_signal_does_not_hold_seconds() {
+         // w0는 T0+30에 데이터가 바닥나 느린 응답 하나만 남았고 신호는 매초 보낸다.

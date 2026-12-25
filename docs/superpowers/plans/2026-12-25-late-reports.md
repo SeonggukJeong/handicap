@@ -10,20 +10,20 @@ REVIEW-GATE: APPROVED
 
 **Tech Stack:** Rust(tokio, tokio-util `CancellationToken`, tonic/prost), Python 3 표준 라이브러리(라이브 도구).
 
-**Spec:** `docs/superpowers/specs/2026-12-25-late-reports-design.md`(R1–R8). 이 plan과 spec이 다르면 spec이 맞다.
+**Spec:** `docs/superpowers/specs/2026-12-25-late-reports-design.md`(R1–R9). 이 plan과 spec이 다르면 spec이 맞다.
 
 ## Global Constraints
 
 - 고치는 기존 테스트는 셋뿐이다(R7): `finished_worker_does_not_hold_seconds`, `reported_through.rs`·`connection_count.rs`의 신호 검사(더 엄하게). 다른 기존 테스트가 깨지면 고치지 말고 멈춰 보고한다.
-- 계단 완결·동결 규칙(`step_complete_for`, `WorkerEnded`의 `natural`)과 `reached_end`의 본문은 고치지 않는다(R6). 신호를 계단 완결에 쓰지 않는다. spec §6의 거짓 「포화」는 이번에 고치지 않는다.
+- 계단 완결 규칙(`step_complete_for`)과 `WorkerEnded`의 `natural` 판단, `reached_end`의 본문은 고치지 않는다(R6). 완결된 계단을 언제 판정하는지와 동결을 적어 두는 모양은 Task 5가 바꾼다(R9). 신호를 계단 완결에 쓰지 않는다. spec §6의 거짓 「포화」는 이번에 고치지 않는다.
 - 와이어·DB 스키마·`ui/` 변화 없음. proto는 주석 한 줄만.
-- 새 테스트는 `docs/superpowers/specs/2026-12-25-late-reports-tools/`의 두 패치에 있다. 시제품에서 옛 코드 RED·새 코드 GREEN을 확인한 글이다. `git apply`가 실패하면 손으로 옮기되 단언의 값은 바꾸지 않는다.
+- 새 테스트는 `docs/superpowers/specs/2026-12-25-late-reports-tools/`의 `engine-tests`·`controller-tests`·`kind-tests` 패치에 있다. 시제품에서 옛 코드 RED·새 코드 GREEN을 확인한 글이다. `git apply`가 실패하면 손으로 옮기되 단언의 값은 바꾸지 않는다.
 - 결함을 변호하는 주석을 달지 않는다. 주석은 지금 코드의 사실만 적고 이 작업의 경위를 적지 않는다.
 - 현장 서비스의 수치를 코드·테스트·커밋 메시지에 쓰지 않는다.
 - 「되돌려 확인」 = 고친 줄을 되돌려 RED → 원복 GREEN. 보고에 두 출력의 Summary 줄을 적는다.
 - 줄번호는 `8c8990da`의 값이다. `grep -n`으로 다시 확정한다.
 - task마다 커밋 하나, FOREGROUND 단일 호출(600000 ms), 파이프·`--no-verify` 금지. 커밋 전 `cargo build -p handicap-worker`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`. 커밋 뒤 `git log -1 --oneline`.
-- 엔진·동시성 변경이라 Task 1·2의 code-quality 리뷰는 `model: opus`.
+- 엔진·동시성 변경이라 Task 1·2·5의 code-quality 리뷰는 `model: opus`.
 
 ## Review Focus
 
@@ -175,6 +175,134 @@ REVIEW-GATE: APPROVED
 
   Run: `just doc-budget` → FAIL 없음. 메시지 첫 줄 `docs: 즉시 정지의 초 완결 규칙과 플러셔 종료 순서 (late-reports)`.
 
+### Task 5: 컨트롤러 — 정지 종류가 보고 순서에 따라 갈리지 않는다 (R9)
+
+최종 리뷰 뒤에 더한 task다. Task 4의 Step 5보다 먼저 한다.
+
+**Files:** Modify `crates/controller/src/stair_monitor.rs`, `docs/adr/0059-stair-auto-stop-live-summary.md`, `crates/controller/CLAUDE.md`, `docs/superpowers/specs/2026-11-18-stage-auto-stop-design.md`.
+
+- [ ] **Step 1: 테스트를 넣고 RED를 확인한다**
+
+  `git apply docs/superpowers/specs/2026-12-25-late-reports-tools/kind-tests.patch`
+
+  `cargo nextest run -p handicap-controller --lib --no-fail-fast -E 'test(/stair/) + test(/auto_stop/) + test(/reported_through/)'` → 287개 중 정확히 5개 실패: `early_end_does_not_drop_a_step_complete_before_it`, `silent_worker_delays_a_step_verdict_by_a_few_seconds`, `step_waits_for_seconds_until_worker_end`, `stop_kind_does_not_depend_on_batch_size`, `stop_kind_does_not_depend_on_report_order`. (앞의 둘은 새 규칙에서만 생기는 기다림을 재므로 지금 코드에서는 「너무 일찍 판정」으로 실패한다.)
+
+- [ ] **Step 2: 고친다**
+
+  `SECOND_BUFFER_MAX` 아래:
+
+  ```rust
+  /// 완결된 계단의 판정을 다른 부하기의 보고 때문에 미루는 상한(초) — 가장 앞선 부하기의 수위·신호가
+  /// 그 계단의 마지막 측정 초를 이보다 더 넘으면 기다리지 않는다.
+  const STEP_WAIT_MAX_S: i64 = 5;
+  ```
+
+  `frozen: bool`을 바꾼다(`new`에서는 `None`, `live`·`live_key`의 `frozen`에는 `self.frozen_from.is_some()`):
+
+  ```rust
+      /// 시간 기준 끝 전에 end-phase를 보고한 워커가 있으면 그때 완결이 아니던 첫 계단 — 그 계단부터
+      /// 포화 판정 없음.
+      frozen_from: Option<usize>,
+  ```
+
+  `on_msg`의 `WorkerEnded`에서 `self.ended.insert` 앞:
+
+  ```rust
+                  if !natural && self.frozen_from.is_none() {
+                      let n = self.cfg.targets.len();
+                      let open = (self.released..n).find(|&i| !self.step_complete(i));
+                      self.frozen_from = Some(open.unwrap_or(n));
+                  }
+  ```
+
+  `step_complete` 아래에 더한다:
+
+  ```rust
+      /// 계단 `i`의 마지막 측정 초 — 부하기마다 다르면 가장 늦은 것.
+      fn step_last_second(&self, i: usize) -> Option<i64> {
+          self.workers
+              .keys()
+              .filter_map(|w| self.acc.window(w, i))
+              .map(|(_, hi)| hi - 1)
+              .max()
+      }
+
+      /// 완결된 계단 `i`를 지금 판정해도 되나: 즉시 정지가 켜져 있으면 그 계단의 마지막 측정 초까지
+      /// 완결돼야 두 정지 중 먼저 성립한 것을 고를 수 있다. 기다림은 `STEP_WAIT_MAX_S`까지다.
+      fn seconds_settled(&self, i: usize) -> bool {
+          if self.emergency.is_none() || self.stopped {
+              return true;
+          }
+          let Some(last) = self.step_last_second(i) else {
+              return true;
+          };
+          let ahead = self.workers.values().map(|st| st.level.max(st.through));
+          self.second_complete(last)
+              || ahead
+                  .max()
+                  .flatten()
+                  .is_some_and(|l| l > last + STEP_WAIT_MAX_S)
+      }
+  ```
+
+  `judge_steps`의 반복 조건:
+
+  ```rust
+          while self.released < n
+              && self.step_complete(self.released)
+              && self.seconds_settled(self.released)
+          {
+  ```
+
+  `judge_steps`의 `judging`은 `self.frozen_from.is_none_or(|f| i < f) && !self.stopped`.
+
+  `judge_seconds`는 `Option<(i64, StopInfo)>`를 돌려준다. 문서 주석에 「반환 = (정지가 성립한 초, 정지 기록).」을 더하고, 정지 자리는 `stop = Some((hit.last_bad_ts, self.emergency_info(&hit, now_ms)));`.
+
+  `on_msg`의 「같은 처리 순간 …」 주석과 `let stop = emergency.or(saturation);`을 바꾼다:
+
+  ```rust
+          let stop = match (emergency, saturation) {
+              // 계단이 끝난 뒤의 초에서야 성립한 즉시 정지보다 그 계단의 포화가 먼저다.
+              (Some((ts, _)), Some(s))
+                  if self
+                      .step_last_second(s.decided_step as usize)
+                      .is_some_and(|last| ts > last) =>
+              {
+                  Some(s)
+              }
+              // 그 밖에 둘 다 성립하면 즉시 정지가 이긴다.
+              (Some((_, e)), _) => Some(e),
+              (None, s) => s,
+          };
+  ```
+
+- [ ] **Step 3: GREEN과 되돌려 확인 넷**
+
+  Step 1의 명령 → 287개 통과. 하나씩 바꿔 실패를 보고 원복한다(워크트리에서 한 번에 하나).
+
+  | 바꾸는 것 | 실패하는 테스트 |
+  |---|---|
+  | `seconds_settled`의 `self.second_complete(last)`를 `self.secs.range(..=last).next_back().is_none_or(\|(&t, _)\| self.second_complete(t))`로 | `stop_kind_does_not_depend_on_report_order` 하나 |
+  | `STEP_WAIT_MAX_S`를 5000으로 | `silent_worker_delays_a_step_verdict_by_a_few_seconds` 하나 |
+  | `judging`의 첫 조건을 `self.frozen_from.is_none()`으로 | `early_end_does_not_drop_a_step_complete_before_it` 하나 |
+  | `on_msg`의 `match`를 `emergency.map(\|(_, e)\| e).or(saturation)`으로 | `stop_kind_does_not_depend_on_batch_size` 하나 |
+
+  원복 뒤 다시 287개 통과.
+
+- [ ] **Step 3-2: 무작위 비교**
+
+  `git apply docs/superpowers/specs/2026-12-25-late-reports-tools/kind-orders.patch` → `cargo test -p handicap-controller --lib random_orders`(약 50초) → 6개 통과. `git apply -R`로 뺀 뒤 `git diff`에 `random_orders`가 없는지 본다. 이 비교는 커밋하지 않는다.
+
+- [ ] **Step 4: 문서**
+
+  - ADR-0059 「덧붙임 (late-reports)」에 한 항목: R9의 규칙 ①–④와 비용(spec §5의 두 줄).
+  - `crates/controller/CLAUDE.md`의 late-reports 항목에 「즉시 정지가 켜져 있으면 완결된 계단도 그 마지막 측정 초가 완결된 뒤에 판정한다(지표가 온 초만 보면 응답 없는 초에서 갈린다). 기다림은 앞선 부하기가 5초 넘게 앞설 때까지(`STEP_WAIT_MAX_S`) — 늘리면 한 대가 조용할 때 포화 정지가 그만큼 늦는다. 두 정지 중 하나는 `on_msg`가 정지가 성립한 초로 고른다」.
+  - `2026-11-18-stage-auto-stop-design.md`의 「같은 처리 순간 두 정지가 다 성립하면 즉시 정지 기록이 이긴다.」 줄(§4.2) 끝에 【정정 2026-12-25 late-reports: …】로 R9 ④와 spec 경로. §4.4의 「계단 i 완결」 줄 끝에도 같은 모양으로 「완결된 계단을 판정하는 때는 R9 ①–③」.
+
+- [ ] **Step 5: 전체 테스트와 커밋**
+
+  Global Constraints의 게이트. 커밋 메시지 `fix(controller): 정지 종류가 보고 순서에 따라 갈리지 않게 함 (late-reports)`.
+
 ### Task 4: 라이브 검증과 최종 점검 (orchestrator가 직접)
 
 - [x] **Step 1: 바이너리**
@@ -194,6 +322,10 @@ REVIEW-GATE: APPROVED
 - [x] **Step 4: 평소 run**
 
   `/live-verify` 절차로 closed-loop 5초 run 하나와 고정 도착률 run 하나 → `completed`, 리포트의 요청 수 = 응답기가 센 수(`responder.py`의 `--body-file`과 `/__counts`).
+
+- [ ] **Step 4-2: Task 5 뒤 다시**
+
+  Step 2의 지연 `0`과 `1500`을 두 번씩, Step 3을 한 번씩, Step 4를 한 번 더 돌린다. 통과 기준은 같다. `live.py`는 포화 정지를 끄므로 이것은 R1–R8의 회귀 확인이고, R9는 단위 테스트와 무작위 비교로 지킨다.
 
 - [ ] **Step 5: 리뷰**
 
