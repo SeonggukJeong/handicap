@@ -2410,6 +2410,33 @@ mod emergency_stop_tests {
     }
 
     #[test]
+    fn recount_matches_the_monitor_when_the_outage_began_in_held_seconds() {
+        // 계단 1의 끝 2초(48·49)는 10건씩이라 보류, 계단 2의 첫 3초(50–52)에서 정지. 첫 사례는 보류 초부터
+        // 실패, 둘째는 보류 초가 정상.
+        let c = cfg25();
+        let starts = [WorkerStartRow {
+            worker_id: "w0".into(),
+            started_at_ms: T0 * 1000,
+        }];
+        for (held_errors, want) in [(10, 1), (0, 2)] {
+            let rows: Vec<WindowWithHdr> = (0..=52)
+                .map(|o| match o {
+                    ..48 => row("w0", T0 + o, 60, 0, 2000),
+                    48 | 49 => row("w0", T0 + o, 10, held_errors, 2000),
+                    _ => row("w0", T0 + o, 60, 60, 2000),
+                })
+                .collect();
+            let rec = monitor_stop(&c, &rows, &starts);
+            assert_eq!((rec.decided_step, rec.first_bad_step), (2, Some(want)));
+            let old = StopInfo {
+                first_bad_step: None,
+                ..rec
+            };
+            assert_eq!(recount_first_bad_step(&c, &old, &rows, &starts), Some(want));
+        }
+    }
+
+    #[test]
     fn recount_ignores_seconds_outside_the_monitored_range() {
         // 부하 시작 전과 마지막 계단 끝 뒤의 초는 감시가 세지 않는다.
         let c = cfg25();

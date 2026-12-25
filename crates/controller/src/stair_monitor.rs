@@ -576,15 +576,12 @@ impl StairMonitor {
             let Some((t, _)) = self.secs.pop_first() else {
                 break;
             };
-            // 버퍼에 없는 초도 늦은 부하기의 행이 아직 안 왔을 수 있고, `secs_done`이 지나면 그 행은 버려진다
-            // — 판정한 마지막 초 바로 다음부터 모르는 초다. 판정한 초가 없으면 처음부터 모른다.
-            let unknown_from = self.secs_done.map_or(i64::MIN, |d| d.saturating_add(1));
             self.secs_done = Some(t);
             if self.in_range(t) != Some(false) {
                 suspended += 1;
                 // 모르는 초는 표본 적은 보류 초와 다르다 — 「N초 연속」이 그 초를 건너뛰지 않게 끊는다.
                 if let Some(e) = self.emergency.as_mut() {
-                    e.skip(unknown_from);
+                    e.skip();
                 }
             }
         }
@@ -2067,7 +2064,7 @@ mod tests {
         assert_eq!(suspended(&out), 10);
         assert_eq!(m.sec_buffer_len(), 30);
         assert!(stops(&out).is_empty());
-        // w1이 따라잡는다. 버린 초(T0+5..T0+7)의 나쁜 행은 다시 쌓이지 않는다.
+        // w1이 따라잡는다. 버린 초(T0+5..T0+7)의 기준을 넘은 행은 다시 쌓이지 않는다.
         let w1 = |ts: i64| {
             if (T0 + 5..=T0 + 7).contains(&ts) || ts >= T0 + 38 {
                 ERR
@@ -2470,6 +2467,142 @@ mod tests {
             m.live().step_states[k..k + 2],
             [LiveStepState::Unconfirmed, LiveStepState::EmergencyStopped]
         );
+    }
+
+    /// 초마다 `n`건을 보내고 `errors`건이 실패, p99 `p99_us`.
+    fn answered(n: u64, errors: u64, p99_us: u64) -> Sec {
+        Sec {
+            launched: n,
+            completed: n,
+            count: n,
+            errors,
+            p99_us,
+        }
+    }
+    fn good(n: u64) -> Sec {
+        answered(n, 0, 2000)
+    }
+    fn failing(n: u64) -> Sec {
+        answered(n, n, 2000)
+    }
+
+    /// 상승 5 · 유지 60 · 버림 15(계단 65초, 측정 = 계단의 20–64초), 즉시 정지 기준은 `em`. 부하기 하나가
+    /// 목표대로(상승은 직선) 보내고 `f(T0부터 센 초, 그 초의 요청 수)`를 답으로 받는다. 정지할 때까지 10초씩.
+    fn run_until_stop(targets: [u32; 4], f: impl Fn(i64, u64) -> Sec) -> (StairMonitor, StopInfo) {
+        let mut c = cfg_em(None);
+        c.targets = targets.to_vec();
+        (c.ramp_seconds, c.hold_seconds, c.discard_seconds) = (5, 60, 15);
+        let sent = |o: i64| {
+            let (i, within) = ((o / 65) as usize, (o % 65) as u64);
+            let to = u64::from(targets[i]);
+            let from = if i == 0 { 0 } else { u64::from(targets[i - 1]) };
+            if within < 5 {
+                from + (to - from) * (2 * within + 1) / 10
+            } else {
+                to
+            }
+        };
+        let mut m = StairMonitor::new(&c, 1);
+        for from in (0..260).step_by(10) {
+            let msg = span("w", T0MS, T0 + from, T0 + from + 9, |ts| {
+                f(ts - T0, sent(ts - T0))
+            });
+            if let Some(stop) = m.on_msg(msg, NOW2).stop {
+                return (m, stop);
+            }
+        }
+        panic!("정지하지 않았다");
+    }
+
+    /// 계단 `k` 실패 뒤 정상이 확인된 초가 있고 다음 계단에서 다시 무너졌다 — `k`를 포화로 확정한다.
+    fn assert_confirmed_stop(m: &mut StairMonitor, stop: StopInfo, stop_ts: i64, k: usize) {
+        assert_eq!(m.last_second.unwrap().ts, stop_ts, "정지하는 초");
+        let mut j = m.judgement.clone().unwrap();
+        assert_eq!(j.saturation, Some(k), "전제: 계단 {k} 실패");
+        assert_eq!(
+            (stop.decided_step, stop.first_bad_step),
+            (k as u32 + 1, Some(k as u32 + 1))
+        );
+        let limit =
+            crate::stair::apply_emergency_stop(&mut j, &m.cfg.targets, &stop, || None).unwrap();
+        assert_eq!(j.headline, crate::stair::HeadlineKind::Saturated);
+        assert!(limit.confirmed);
+        assert_eq!(limit.below, m.cfg.targets[k]);
+        m.set_stop(stop);
+        assert_eq!(
+            m.live().step_states[k..k + 2],
+            [LiveStepState::Saturated, LiveStepState::EmergencyStopped]
+        );
+    }
+
+    /// 장애 한 번이 요청이 적어 보류하는 초(20건 미만)에서 시작했다 — 그 초들이 앞 계단을 실패로 만든다.
+    #[test]
+    fn outage_starting_in_held_seconds_is_not_a_second_collapse() {
+        // (목표, 장애 시작, 정지하는 초, 실패한 계단).
+        for (targets, outage, stop_at, k) in [
+            ([5, 10, 40, 400], 128, 134, 1),
+            ([10, 20, 40, 400], 63, 72, 0),
+        ] {
+            let (mut m, stop) =
+                run_until_stop(
+                    targets,
+                    |o, n| if o >= outage { failing(n) } else { good(n) },
+                );
+            assert_suspect_stop(&mut m, stop, T0 + stop_at, k);
+        }
+    }
+
+    /// 계단 1이 느려지다가 마지막 3초(127–129)에는 응답이 하나도 없고, 오류는 계단 2에서 나오기 시작한다.
+    #[test]
+    fn outage_starting_in_silent_seconds_is_not_a_second_collapse() {
+        let run = |slow_from: i64| {
+            run_until_stop([20, 40, 104, 400], move |o, n| match o {
+                127..130 => Sec {
+                    launched: n,
+                    ..NO_ANSWER
+                },
+                130.. => failing(n),
+                o if o >= slow_from => answered(n, 0, 100_000),
+                _ => good(n),
+            })
+        };
+        let (mut m, stop) = run(115);
+        assert!(!m.judgement.as_ref().unwrap().slot_limited[1]);
+        assert_suspect_stop(&mut m, stop, T0 + 132, 1);
+
+        // 느려진 초가 없으면 계단 1의 실패 이유는 달성 부족(42 ÷ 45초)뿐이라 슬롯 부족 의심이고, 연속이
+        // 어디서 시작했든 확정하지 않는다.
+        let (m, stop) = run(127);
+        let mut j = m.judgement.clone().unwrap();
+        assert_eq!((j.saturation, j.slot_limited[1]), (Some(1), true));
+        let limit =
+            crate::stair::apply_emergency_stop(&mut j, &m.cfg.targets, &stop, || None).unwrap();
+        assert_eq!((limit.confirmed, limit.slot_target), (false, Some(40)));
+    }
+
+    #[test]
+    fn collapse_after_confirmed_normal_seconds_is_confirmed() {
+        // 계단 1의 100·101초만 실패하고 회복한 뒤, 계단 2(130초부터)에서 따로 무너진다. 둘째는 계단 1의
+        // 모든 초가 20건 미만이라 회복도 보류 초로만 보인다.
+        for (targets, outage, stop_at) in
+            [([20, 40, 104, 400], 133, 135), ([5, 10, 40, 400], 130, 134)]
+        {
+            let (mut m, stop) = run_until_stop(targets, |o, n| {
+                if o >= outage || (100..102).contains(&o) {
+                    failing(n)
+                } else {
+                    good(n)
+                }
+            });
+            assert_confirmed_stop(&mut m, stop, T0 + stop_at, 1);
+        }
+        // 계단 2는 느려져 실패하고(즉시 정지 기준 안), 계단 3으로 올리는 중에 p99가 기준을 넘는다.
+        let (mut m, stop) = run_until_stop([20, 40, 104, 400], |o, n| match o {
+            ..130 => good(n),
+            130..197 => answered(n, 0, 100_000),
+            _ => answered(n, 0, 3_000_000),
+        });
+        assert_confirmed_stop(&mut m, stop, T0 + 199, 2);
     }
 
     // ── 실행 중 요약(c) ──────────────────────────────────────────────────

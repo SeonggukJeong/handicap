@@ -57,8 +57,8 @@ pub fn saturation_stop(
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmergencyHit {
-    /// 이 연속이 시작된 초. 정상 초를 보기 전에 건너뛴 초가 있으면 건너뛰기 전부터 이어진 것으로 본다
-    /// (`EmergencyTracker::skip`).
+    /// 이 연속이 시작된 초 — 정상이 확인된 마지막 초의 바로 다음 초. 그런 초가 없었으면 `i64::MIN`
+    /// (맨 처음부터).
     pub first_bad_ts: i64,
     pub last_bad_ts: i64,
     pub max_error_rate: f64,
@@ -69,6 +69,11 @@ pub struct EmergencyHit {
 }
 
 /// 즉시 정지 연속 계수기. 보류 초(`count < min_requests`)는 계수를 끊지도 늘리지도 않는다.
+///
+/// 연속은 정상이 확인된 마지막 초의 바로 다음 초에 시작한 것으로 본다. 정상이 확인된 초 = 요청이 1건 이상이고
+/// 두 기준 안인 초(보류 초 포함). 그래서 그 뒤의 기준을 넘은 보류 초·요청이 0건인 초(행이 없는 초 포함)·건너뛴
+/// 초는 모두 연속에 든다. 이어지는 연속 중의 보류 초와, 건너뛴 뒤 판정한 정상 초를 보기 전의 보류 초는 정상으로
+/// 치지 않는다.
 #[derive(Debug)]
 pub struct EmergencyTracker {
     error_rate_pct: f64,
@@ -76,8 +81,10 @@ pub struct EmergencyTracker {
     need: u32,
     min_requests: u64,
     streak: u32,
-    /// 마지막 정상 초 뒤로 처음 기준을 넘었거나 건너뛴 초. 정상 초만 지운다.
-    first_bad_ts: Option<i64>,
+    /// 정상이 확인된 마지막 초. 연속이 이어지는 동안에는 바뀌지 않는다.
+    last_normal: Option<i64>,
+    /// 건너뛴 뒤 판정한 정상 초를 아직 보지 못했다.
+    skipped: bool,
     last_bad_ts: i64,
     max_error_rate: f64,
     max_p99_us: u64,
@@ -93,7 +100,8 @@ impl EmergencyTracker {
             need: c.consecutive_seconds.max(1),
             min_requests: u64::from(c.min_requests),
             streak: 0,
-            first_bad_ts: None,
+            last_normal: None,
+            skipped: false,
             last_bad_ts: 0,
             max_error_rate: 0.0,
             max_p99_us: 0,
@@ -107,22 +115,19 @@ impl EmergencyTracker {
         self.streak
     }
 
-    /// 정상 초 — 연속 계수·통계·시작한 초를 처음으로.
+    /// 연속 계수·통계를 처음으로.
     fn reset(&mut self) {
         self.streak = 0;
-        self.first_bad_ts = None;
         self.max_error_rate = 0.0;
         self.max_p99_us = 0;
         self.error_hit = false;
         self.p99_hit = false;
     }
 
-    /// `from`부터 판정하지 못하고 건너뛰었다. 연속 계수와 통계는 끊지만, 정상이었다는 증거는 없으므로 뒤에
-    /// 시작하는 연속은 `from`(이미 이어지던 연속이 있으면 그 첫 초)부터 이어진 것으로 본다.
-    pub fn skip(&mut self, from: i64) {
-        let first = self.first_bad_ts.unwrap_or(from);
+    /// 판정하지 못하고 건너뛴 초가 있다. 연속 계수와 통계는 끊지만, 정상이 확인된 것은 아니다.
+    pub fn skip(&mut self) {
         self.reset();
-        self.first_bad_ts = Some(first);
+        self.skipped = true;
     }
 
     /// 표본이 적어(0건 포함) 이 초를 판정하지 않고 보류하는가.
@@ -138,17 +143,22 @@ impl EmergencyTracker {
         errors: u64,
         p99_us: u64,
     ) -> Option<EmergencyHit> {
-        if self.is_held(count) {
-            return None;
-        }
         // 엄격한 초과 — 같으면 정상.
         let err_bad = (errors as f64) * 100.0 > self.error_rate_pct * (count as f64);
         let p99_bad = p99_us > self.p99_us_limit;
-        if !(err_bad || p99_bad) {
-            self.reset();
+        let within = !(err_bad || p99_bad);
+        if self.is_held(count) {
+            if within && count > 0 && self.streak == 0 && !self.skipped {
+                self.last_normal = Some(ts);
+            }
             return None;
         }
-        let first_bad_ts = *self.first_bad_ts.get_or_insert(ts);
+        if within {
+            self.reset();
+            self.last_normal = Some(ts);
+            self.skipped = false;
+            return None;
+        }
         self.streak += 1;
         self.last_bad_ts = ts;
         self.max_error_rate = self.max_error_rate.max(errors as f64 / count as f64);
@@ -156,7 +166,7 @@ impl EmergencyTracker {
         self.error_hit |= err_bad;
         self.p99_hit |= p99_bad;
         (self.streak >= self.need).then_some(EmergencyHit {
-            first_bad_ts,
+            first_bad_ts: self.last_normal.map_or(i64::MIN, |t| t.saturating_add(1)),
             last_bad_ts: self.last_bad_ts,
             max_error_rate: self.max_error_rate,
             max_p99_us: self.max_p99_us,
@@ -358,57 +368,110 @@ mod tests {
         let mut t = emergency(3, 5);
         assert!(obs(&mut t, 10, BAD_ERR).is_none());
         assert!(t.observe(11, 100, 0, 1000).is_none());
-        // 요청 2건 = 보류: 모두 오류여도 연속을 시작하지 않는다.
+        // 요청 2건 = 보류: 모두 오류여도 연속 초 수를 올리지 않지만, 정상도 아니므로 시작은 이 초다.
         assert!(t.observe(12, 2, 2, 1000).is_none());
+        assert_eq!(t.streak(), 0);
         assert!(obs(&mut t, 13, BAD_ERR).is_none());
         // 연속 중의 보류 초는 연속을 끊지도 새로 시작하지도 않는다.
         assert!(t.observe(14, 2, 2, 1000).is_none());
         assert!(obs(&mut t, 15, BAD_ERR).is_none());
         let h = obs(&mut t, 16, BAD_ERR).unwrap();
-        assert_eq!((h.first_bad_ts, h.last_bad_ts), (13, 16));
-        t.reset();
+        assert_eq!((h.first_bad_ts, h.last_bad_ts), (12, 16));
+        assert!(t.observe(19, 100, 0, 1000).is_none());
         assert!(obs(&mut t, 20, BAD_ERR).is_none());
         assert!(obs(&mut t, 21, BAD_ERR).is_none());
         let h = obs(&mut t, 22, BAD_ERR).unwrap();
         assert_eq!((h.first_bad_ts, h.last_bad_ts), (20, 22));
     }
 
+    /// 요청 2건 — 보류 초. `FEW`는 기준을 넘고 `FEW_OK`는 기준 안이다.
+    const FEW: (u64, u64, u64) = (2, 2, 1000);
+    const FEW_OK: (u64, u64, u64) = (2, 0, 1000);
+    const GOOD: (u64, u64, u64) = (100, 0, 1000);
+
+    #[test]
+    fn streak_starts_right_after_the_last_confirmed_normal_second() {
+        // (이름, 기준을 넘은 초 20–21 전에 본 초들, 연속이 시작된 초).
+        type Case<'a> = (&'a str, &'a [(i64, (u64, u64, u64))], i64);
+        let cases: [Case; 9] = [
+            ("바로 앞이 정상", &[(19, GOOD)], 20),
+            (
+                "보류 초도 기준 안이면 정상",
+                &[(18, GOOD), (19, FEW_OK)],
+                20,
+            ),
+            (
+                "보류 초가 오류율을 넘음",
+                &[(17, GOOD), (18, FEW), (19, FEW)],
+                18,
+            ),
+            (
+                "보류 초가 p99를 넘음",
+                &[(18, GOOD), (19, (2, 0, 2_000_001))],
+                19,
+            ),
+            (
+                "넘은 보류 초 뒤의 정상 보류 초",
+                &[(17, FEW), (18, FEW_OK)],
+                19,
+            ),
+            ("행이 없는 초", &[(16, GOOD)], 17),
+            ("요청 0건인 행", &[(18, GOOD), (19, (0, 0, 0))], 19),
+            ("정상인 초가 없음", &[(18, FEW), (19, (0, 0, 0))], i64::MIN),
+            ("본 초가 없음", &[], i64::MIN),
+        ];
+        for (name, before, first) in cases {
+            let mut t = emergency(2, 20);
+            for &(ts, v) in before {
+                assert!(obs(&mut t, ts, v).is_none(), "{name}");
+            }
+            assert!(obs(&mut t, 20, BAD_ERR).is_none(), "{name}");
+            let h = obs(&mut t, 21, BAD_ERR).unwrap();
+            assert_eq!((h.first_bad_ts, h.seconds), (first, 2), "{name}");
+        }
+
+        // 연속이 이어지는 중의 보류 초는 기준 안이어도 시작을 옮기지 않는다.
+        let mut t = emergency(2, 20);
+        assert!(obs(&mut t, 19, GOOD).is_none());
+        assert!(obs(&mut t, 20, BAD_ERR).is_none());
+        assert!(obs(&mut t, 21, FEW_OK).is_none());
+        assert_eq!(obs(&mut t, 22, BAD_ERR).unwrap().first_bad_ts, 20);
+    }
+
     #[test]
     fn streak_after_skipped_seconds_began_before_the_skip() {
-        /// 요청 2건 — 보류 초.
-        const FEW: (u64, u64, u64) = (2, 2, 1000);
-        const GOOD: (u64, u64, u64) = (100, 0, 1000);
-        // (이름, 10초부터 본 초들, 건너뛴 초들, 연속이 시작된 초). 그 뒤는 늘 보류 19 · 초과 20–22.
-        type Case<'a> = (&'a str, &'a [(u64, u64, u64)], &'a [i64], i64);
+        // (이름, 10초부터 본 초들, 건너뛴 초 수, 연속이 시작된 초). 그 뒤는 늘 보류 18·19 · 초과 20–22.
+        type Case<'a> = (&'a str, &'a [(u64, u64, u64)], usize, i64);
         let cases: [Case; 6] = [
-            ("건너뜀 → 초과", &[GOOD], &[11, 12], 11),
+            ("건너뜀 → 초과", &[GOOD], 2, 11),
             (
                 "이어지던 연속 → 건너뜀 → 초과",
                 &[GOOD, BAD_ERR, BAD_ERR],
-                &[13],
+                1,
                 11,
             ),
             (
-                "연속 중 보류 → 건너뜀 → 초과",
+                "정상 없이 연속 중 보류 → 건너뜀 → 초과",
                 &[BAD_ERR, FEW],
-                &[12, 13],
-                10,
+                2,
+                i64::MIN,
             ),
-            ("끊긴 연속은 세지 않음", &[BAD_ERR, GOOD], &[12], 12),
-            ("맨 처음부터 건너뜀", &[], &[10, 11], 10),
-            ("보류 뒤 건너뜀", &[GOOD, FEW], &[12], 12),
+            ("끊긴 연속은 세지 않음", &[BAD_ERR, GOOD], 1, 12),
+            ("맨 처음부터 건너뜀", &[], 2, i64::MIN),
+            ("기준을 넘은 보류 초 뒤 건너뜀", &[GOOD, FEW], 1, 11),
         ];
         for (name, before, skipped, first) in cases {
             let mut t = emergency(3, 20);
             for (ts, &v) in (10..).zip(before) {
                 assert!(obs(&mut t, ts, v).is_none(), "{name}");
             }
-            for &ts in skipped {
-                t.skip(ts);
+            for _ in 0..skipped {
+                t.skip();
                 assert_eq!(t.streak(), 0, "{name}");
             }
-            // 보류 초는 기억을 지우지 않는다.
-            assert!(obs(&mut t, 19, FEW).is_none(), "{name}");
+            // 건너뛴 뒤의 보류 초는 기준 안이어도 정상으로 치지 않는다.
+            assert!(obs(&mut t, 18, FEW).is_none(), "{name}");
+            assert!(obs(&mut t, 19, FEW_OK).is_none(), "{name}");
             assert!(obs(&mut t, 20, BAD_ERR).is_none(), "{name}");
             assert!(obs(&mut t, 21, BAD_ERR).is_none(), "{name}");
             let h = obs(&mut t, 22, BAD_ERR).unwrap();
@@ -424,9 +487,10 @@ mod tests {
     #[test]
     fn skipped_seconds_twice_keep_the_earliest_start() {
         let mut t = emergency(2, 20);
-        t.skip(10);
+        assert!(obs(&mut t, 9, GOOD).is_none());
+        t.skip();
         assert!(obs(&mut t, 11, BAD_ERR).is_none());
-        t.skip(12);
+        t.skip();
         assert!(obs(&mut t, 13, BAD_ERR).is_none());
         assert_eq!(obs(&mut t, 14, BAD_ERR).unwrap().first_bad_ts, 10);
     }
@@ -435,17 +499,26 @@ mod tests {
     fn good_second_after_a_skip_starts_a_new_streak() {
         let mut t = emergency(2, 20);
         assert!(obs(&mut t, 9, BAD_ERR).is_none());
-        t.skip(10);
-        assert!(t.observe(11, 100, 0, 1000).is_none());
+        t.skip();
+        assert!(obs(&mut t, 11, GOOD).is_none());
         assert!(obs(&mut t, 12, BAD_ERR).is_none());
         assert_eq!(obs(&mut t, 13, BAD_ERR).unwrap().first_bad_ts, 12);
+
+        // 판정한 정상 초를 본 뒤로는 보류 초도 다시 정상으로 친다.
+        let mut t = emergency(2, 20);
+        t.skip();
+        assert!(obs(&mut t, 11, GOOD).is_none());
+        assert!(obs(&mut t, 12, FEW).is_none());
+        assert!(obs(&mut t, 13, FEW_OK).is_none());
+        assert!(obs(&mut t, 14, BAD_ERR).is_none());
+        assert_eq!(obs(&mut t, 15, BAD_ERR).unwrap().first_bad_ts, 14);
     }
 
     #[test]
     fn skip_drops_the_statistics_before_it() {
         let mut t = emergency(2, 20);
         assert!(obs(&mut t, 10, (100, 90, 9_000_000)).is_none());
-        t.skip(11);
+        t.skip();
         assert!(obs(&mut t, 12, BAD_ERR).is_none());
         let h = obs(&mut t, 13, BAD_ERR).unwrap();
         assert_eq!(
@@ -526,7 +599,7 @@ mod tests {
         // p99만 기준을 넘은 초 → 정상 초로 끊김(통계도 같이 초기화돼야 한다)
         assert!(t.observe(1, 100, 0, 3_000_000).is_none());
         assert!(t.observe(2, 100, 0, 1_000).is_none());
-        // 오류율만 나쁜 3초: 0.2, 0.5, 0.3 / p99는 한도 안에서 가운데가 최대
+        // 오류율만 기준을 넘은 3초: 0.2, 0.5, 0.3 / p99는 한도 안에서 가운데가 최대
         assert!(t.observe(3, 100, 20, 1_000).is_none());
         assert!(t.observe(4, 100, 50, 1_900_000).is_none());
         let h = t.observe(5, 100, 30, 500).unwrap();
