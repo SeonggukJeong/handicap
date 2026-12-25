@@ -10,6 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 
 use crate::error::{EngineError, Result};
+use crate::extract_path::{ExtractPath, parse_allowed, refused_item};
 use crate::iter_vars::VarStore;
 use crate::json_unwrap::{has_unwrappable, unwrap_in_place, unwrap_json_str};
 use crate::scenario::{Decode, Extract, HttpStep};
@@ -248,7 +249,7 @@ impl<'a> BodyCache<'a> {
 }
 
 /// 본문 항목이면 그 경로.
-fn body_path(e: &Extract) -> Option<&str> {
+fn body_path(e: &Extract) -> Option<&ExtractPath> {
     match e {
         Extract::Body { path, .. } => Some(path),
         _ => None,
@@ -260,9 +261,8 @@ fn body_path_first(
     cache: &BodyCache<'_>,
     facts: &ResponseFacts<'_>,
     idx: usize,
-    path: &str,
+    path: &ExtractPath,
 ) -> std::result::Result<Option<BodyHit>, String> {
-    use serde_json_path::JsonPath;
     let parsed = cache
         .parsed
         .get_or_init(|| {
@@ -286,7 +286,7 @@ fn body_path_first(
             Some(Early::Taken) => debug_assert!(false, "early slot consumed twice: idx={idx}"),
             Some(Early::Miss) | None => {}
         }
-        let Ok(p) = JsonPath::parse(path) else {
+        let Ok(p) = path.parsed() else {
             return Ok(None);
         };
         let Some(base) = cache.base(parsed) else {
@@ -295,10 +295,10 @@ fn body_path_first(
         let found = p.query(&base.borrow()).first().map(BodyHit::of);
         return Ok(found);
     }
-    let Ok(p) = JsonPath::parse(path) else {
+    let Ok(p) = path.parsed() else {
         return Ok(None);
     };
-    match cache.stage12(parsed, &p) {
+    match cache.stage12(parsed, p) {
         Stage::Found(v) => return Ok(Some(v)),
         Stage::NoRoot => return Ok(None),
         Stage::Miss => {}
@@ -324,8 +324,8 @@ fn body_path_first(
         early = cache.extracts.iter().map(|_| Early::Miss).collect();
         for (j, e) in cache.extracts.iter().enumerate().skip(idx + 1) {
             if let Some(path) = body_path(e)
-                && let Ok(pj) = JsonPath::parse(path)
-                && let Stage::Found(hit) = cache.stage12(parsed, &pj)
+                && let Ok(pj) = path.parsed()
+                && let Stage::Found(hit) = cache.stage12(parsed, pj)
             {
                 early[j] = Early::Found(hit);
             }
@@ -347,6 +347,9 @@ fn strict_item(
     body_json: &BodyCache<'_>,
     idx: usize,
 ) -> Result<String> {
+    if let Some(refused) = refused_item(e) {
+        return Err(refused);
+    }
     match e {
         Extract::Body {
             var,
@@ -358,7 +361,7 @@ fn strict_item(
             let hit = body_path_first(body_json, facts, idx, path)
                 .map_err(EngineError::ExtractFailed)?
                 .ok_or_else(|| EngineError::ExtractFailed(format!("no match: {path}")))?;
-            post_process(var, hit.text, *decode, claim.as_deref())
+            post_process(var, hit.text, *decode, claim.as_ref())
         }
         Extract::Header {
             var,
@@ -373,7 +376,7 @@ fn strict_item(
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.clone())
                 .ok_or_else(|| EngineError::ExtractFailed(format!("no header: {name}")))?;
-            post_process(var, value, *decode, claim.as_deref())
+            post_process(var, value, *decode, claim.as_ref())
         }
         Extract::Cookie {
             var,
@@ -387,7 +390,7 @@ fn strict_item(
                 .iter()
                 .find_map(|sc| parse_cookie_value(sc, name))
                 .ok_or_else(|| EngineError::ExtractFailed(format!("no cookie: {name}")))?;
-            post_process(var, value, *decode, claim.as_deref())
+            post_process(var, value, *decode, claim.as_ref())
         }
         Extract::Status { .. } => Ok(facts.status.to_string()),
     }
@@ -443,7 +446,7 @@ fn lenient_item(
                 .ok()
                 .flatten()
                 .filter(|h| !h.is_null)?;
-            post_process_lenient(var, hit.text, *decode, claim.as_deref())
+            post_process_lenient(var, hit.text, *decode, claim.as_ref())
         }
         Extract::Header {
             var,
@@ -457,7 +460,7 @@ fn lenient_item(
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.clone())?;
-            post_process_lenient(var, value, *decode, claim.as_deref())
+            post_process_lenient(var, value, *decode, claim.as_ref())
         }
         Extract::Cookie {
             var,
@@ -470,7 +473,7 @@ fn lenient_item(
                 .set_cookies
                 .iter()
                 .find_map(|sc| parse_cookie_value(sc, name))?;
-            post_process_lenient(var, value, *decode, claim.as_deref())
+            post_process_lenient(var, value, *decode, claim.as_ref())
         }
         Extract::Status { .. } => Some(facts.status.to_string()),
     }
@@ -596,14 +599,14 @@ pub fn fill_missing_extracts(
 }
 
 pub fn jsonpath_first(json: &serde_json::Value, path: &str) -> Option<serde_json::Value> {
-    use serde_json_path::JsonPath;
-    let p = JsonPath::parse(path).ok()?;
+    let p = parse_allowed(path).ok()?;
     p.query(json).first().cloned()
 }
 
-/// True when `path` parses as a JSONPath (RFC 9535).
+/// True when `path` parses as a JSONPath (RFC 9535) inside the grammar
+/// [`crate::extract_path`] allows.
 pub fn jsonpath_is_valid(path: &str) -> bool {
-    serde_json_path::JsonPath::parse(path).is_ok()
+    parse_allowed(path).is_ok()
 }
 
 /// True when `path` is in the small JSONPath subset that is safe to evaluate
@@ -787,7 +790,7 @@ fn post_process(
     var: &str,
     raw: String,
     decode: Option<Decode>,
-    claim: Option<&str>,
+    claim: Option<&ExtractPath>,
 ) -> Result<String> {
     Ok(match post_process_value(var, raw, decode, claim)? {
         Processed::Text(s) => s,
@@ -801,7 +804,7 @@ fn post_process_lenient(
     var: &str,
     raw: String,
     decode: Option<Decode>,
-    claim: Option<&str>,
+    claim: Option<&ExtractPath>,
 ) -> Option<String> {
     match post_process_value(var, raw, decode, claim).ok()? {
         Processed::Text(s) => Some(s),
@@ -819,7 +822,7 @@ fn post_process_value(
     var: &str,
     raw: String,
     decode: Option<Decode>,
-    claim: Option<&str>,
+    claim: Option<&ExtractPath>,
 ) -> Result<Processed> {
     let fail = |reason: &str| EngineError::ExtractFailed(format!("{var}: {reason}"));
     let Some(decode) = decode else {
@@ -844,7 +847,8 @@ fn post_process_value(
     let Some(claim) = claim else {
         return Ok(Processed::Text(text)); // jwt without claim → payload JSON text verbatim (R5)
     };
-    let path = serde_json_path::JsonPath::parse(claim)
+    let path = claim
+        .parsed()
         .map_err(|_| fail(&format!("invalid claim path: {claim}")))?;
     let first = path
         .query(&json)
@@ -924,10 +928,10 @@ mod reference {
             ..
         } = e
         {
-            let value = body_path_first(cache, facts, path)
+            let value = body_path_first(cache, facts, path.as_str())
                 .map_err(EngineError::ExtractFailed)?
                 .ok_or_else(|| EngineError::ExtractFailed(format!("no match: {path}")))?;
-            return post_process(var, stringify(&value), *decode, claim.as_deref());
+            return post_process(var, stringify(&value), *decode, claim.as_ref());
         }
         super::strict_item(e, facts, other, 0)
     }
@@ -946,11 +950,11 @@ mod reference {
             ..
         } = e
         {
-            let value = body_path_first(cache, facts, path)
+            let value = body_path_first(cache, facts, path.as_str())
                 .ok()
                 .flatten()
                 .filter(|v| !v.is_null())?;
-            return post_process_lenient(var, stringify(&value), *decode, claim.as_deref());
+            return post_process_lenient(var, stringify(&value), *decode, claim.as_ref());
         }
         super::lenient_item(e, facts, other, 0)
     }
@@ -1034,7 +1038,7 @@ mod tests {
         let facts = lenient_facts(body, &[]);
         let xs = [body_extract("p", "$.plain")];
         let cache = BodyCache::new(&xs);
-        let v = body_path_first(&cache, &facts, 0, "$.plain").unwrap();
+        let v = body_path_first(&cache, &facts, 0, &"$.plain".into()).unwrap();
         assert_eq!(v.map(|h| h.text).as_deref(), Some("1"));
         assert!(
             cache.root.get().is_none(),
@@ -1052,7 +1056,7 @@ mod tests {
         let facts = lenient_facts(body, &[]);
         let xs = [body_extract("p", "$")];
         let cache = BodyCache::new(&xs);
-        let v = body_path_first(&cache, &facts, 0, "$").unwrap();
+        let v = body_path_first(&cache, &facts, 0, &"$".into()).unwrap();
         assert_eq!(v.map(|h| h.text).as_deref(), Some("{\"id\":7}"));
         assert!(
             cache.root.get().is_none(),
@@ -1070,7 +1074,7 @@ mod tests {
         let facts = lenient_facts(body, &[]);
         let xs = [body_extract("p", "$.nope")];
         let cache = BodyCache::new(&xs);
-        let v = body_path_first(&cache, &facts, 0, "$.nope").unwrap();
+        let v = body_path_first(&cache, &facts, 0, &"$.nope".into()).unwrap();
         assert!(v.is_none());
         assert!(matches!(*cache.nested.borrow(), Nested::Nothing));
     }
@@ -1083,12 +1087,12 @@ mod tests {
         let facts = lenient_facts(body, &[]);
         let xs = [body_extract("a", "$.data.id"), body_extract("b", "$.data")];
         let cache = BodyCache::new(&xs);
-        let first = body_path_first(&cache, &facts, 0, "$.data.id").unwrap();
+        let first = body_path_first(&cache, &facts, 0, &"$.data.id".into()).unwrap();
         assert!(first.is_some());
         assert!(matches!(*cache.nested.borrow(), Nested::Unwrapped { .. }));
-        let b = body_path_first(&cache, &facts, 1, "$.data").unwrap();
+        let b = body_path_first(&cache, &facts, 1, &"$.data".into()).unwrap();
         assert_eq!(b.map(|h| h.text).as_deref(), Some("{\"id\":7}"));
-        let _ = body_path_first(&cache, &facts, 1, "$.data");
+        let _ = body_path_first(&cache, &facts, 1, &"$.data".into());
     }
 
     #[test]
@@ -1097,10 +1101,10 @@ mod tests {
         let facts = lenient_facts(body, &[]);
         let xs = [body_extract("b", "$.b"), body_extract("n", "$.nope")];
         let cache = BodyCache::new(&xs);
-        let first = body_path_first(&cache, &facts, 0, "$.b").unwrap();
+        let first = body_path_first(&cache, &facts, 0, &"$.b".into()).unwrap();
         assert_eq!(first.map(|h| h.text).as_deref(), Some("1"));
         assert!(
-            body_path_first(&cache, &facts, 1, "$.nope")
+            body_path_first(&cache, &facts, 1, &"$.nope".into())
                 .unwrap()
                 .is_none()
         );
@@ -2703,7 +2707,7 @@ mod tests {
         for i in 0..n {
             items.push(Extract::Body {
                 var: format!("v{i}"),
-                path: "$.zz".to_string(),
+                path: "$.zz".into(),
                 decode: None,
                 claim: None,
                 default: Some(format!("d{i}")),
@@ -2712,7 +2716,7 @@ mod tests {
                 // 같은 이름을 기본값 없이 다시 선언: 기본값 있는 마지막 항목이 이긴다.
                 items.push(Extract::Body {
                     var: format!("v{i}"),
-                    path: "$.zz".to_string(),
+                    path: "$.zz".into(),
                     decode: None,
                     claim: None,
                     default: None,
@@ -2722,7 +2726,7 @@ mod tests {
                 // 같은 이름을 다른 기본값으로 다시 선언: 마지막 기본값이 이긴다.
                 items.push(Extract::Body {
                     var: format!("v{i}"),
-                    path: "$.zz".to_string(),
+                    path: "$.zz".into(),
                     decode: None,
                     claim: None,
                     default: Some("last".to_string()),
@@ -2731,7 +2735,7 @@ mod tests {
         }
         items.push(Extract::Body {
             var: "plain".to_string(),
-            path: "$.p".to_string(),
+            path: "$.p".into(),
             decode: None,
             claim: None,
             default: None,

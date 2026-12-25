@@ -6,6 +6,7 @@ use std::fmt;
 
 use crate::checks::BodyCheck;
 use crate::error::{EngineError, Result};
+use crate::extract_path::ExtractPath;
 use crate::genvars::VarDecl;
 use crate::pacing::ThinkTime;
 
@@ -565,11 +566,11 @@ pub enum Decode {
 pub enum Extract {
     Body {
         var: String,
-        path: String,
+        path: ExtractPath,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decode: Option<Decode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        claim: Option<String>,
+        claim: Option<ExtractPath>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -583,7 +584,7 @@ pub enum Extract {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decode: Option<Decode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        claim: Option<String>,
+        claim: Option<ExtractPath>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -597,7 +598,7 @@ pub enum Extract {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decode: Option<Decode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        claim: Option<String>,
+        claim: Option<ExtractPath>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1878,7 +1879,7 @@ steps:
                 decode: None,
                 claim: None,
                 var: var.into(),
-                path: format!("$.{var}"),
+                path: format!("$.{var}").into(),
                 default: None,
             }],
             timeout_seconds: None,

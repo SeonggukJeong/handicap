@@ -14,6 +14,7 @@ use crate::extract::{
     evaluate_lenient_seeded, evaluate_seeded, evaluate_with_defaults,
     evaluate_with_defaults_seeded, has_default,
 };
+use crate::extract_path::refused_path;
 use crate::failure_fields::FailureBody;
 use crate::scenario::{Body, CookieJarMode, HttpMethod, HttpStep};
 use crate::status_rule::{StatusVerdict, judge_status, status_error_text};
@@ -244,6 +245,8 @@ fn render_json_value(
 /// `default` substitutes for a failed extraction.
 /// `Lenient` (conditional-loop bodies): failed items are simply absent from
 /// `extracted` and never become a step error.
+/// In every mode a path outside the allowed grammar ([`refused_path`]) is a step
+/// error, `default` or not: it is a scenario mistake, not a missing value.
 /// `StrictNoDefaults` (setup section): like `Strict`, but `default` never
 /// substitutes — the first failure errors the step.
 /// No mode extracts when an error already exists before extraction.
@@ -466,6 +469,9 @@ pub async fn execute_step_with(
                             None => evaluate_lenient(&step.extract, &facts),
                         }
                     }
+                }
+                if let Some(refused) = refused_path(&step.extract) {
+                    error = Some(refused.to_string());
                 }
                 if error.is_some() {
                     error_class = Some(ErrorClass::Extract);
@@ -944,6 +950,9 @@ pub(crate) async fn send_rendered_trace(
                     None => evaluate_lenient(&step.extract, &facts),
                 }
             }
+        }
+        if let Some(refused) = refused_path(&step.extract) {
+            error = Some(refused.to_string());
         }
     }
 

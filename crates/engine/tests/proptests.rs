@@ -60,9 +60,9 @@ fn arb_extract() -> impl Strategy<Value = Extract> {
         )
             .prop_map(|(var, path, decode, claim, default)| Extract::Body {
                 var,
-                path: format!("${path}"),
+                path: format!("${path}").into(),
                 decode,
-                claim,
+                claim: claim.map(Into::into),
                 default,
             }),
         (
@@ -76,7 +76,7 @@ fn arb_extract() -> impl Strategy<Value = Extract> {
                 var,
                 name,
                 decode,
-                claim,
+                claim: claim.map(Into::into),
                 default
             }),
         (
@@ -90,7 +90,7 @@ fn arb_extract() -> impl Strategy<Value = Extract> {
                 var,
                 name,
                 decode,
-                claim,
+                claim: claim.map(Into::into),
                 default
             }),
         arb_ident().prop_map(|var| Extract::Status { var }),

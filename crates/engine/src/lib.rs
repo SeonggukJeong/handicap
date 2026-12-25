@@ -11,6 +11,8 @@ pub mod error;
 pub mod error_kind;
 pub mod executor;
 pub mod extract;
+pub mod extract_path;
+mod extract_regex;
 pub mod failure_fields;
 mod flush_progress;
 mod genvars;
@@ -65,6 +67,7 @@ pub use extract::{
     Filled, ResponseFacts, StrictOutcome, evaluate as evaluate_extracts, evaluate_lenient,
     evaluate_with_defaults, fill_missing_extracts, has_default,
 };
+pub use extract_path::ExtractPath;
 pub use failure_fields::{
     CodeCell, FailureFieldLimits, FailureFieldValue, FailureFields, FailureFieldsSpec, FieldSource,
     MsgRef, Slot, WindowFields, collect_failure_fields, steps_have_failure_fields,
