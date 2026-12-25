@@ -4169,7 +4169,7 @@ v0.16.0 이후 바뀐 `crates/engine`·`crates/worker`·`crates/worker-core`·`c
   - 리포트·인쇄·CSV·XLSX에 연결 방식과 새 연결 수(계단별 포함)가 나옵니다. 방식이 다른 run을 비교하면 알려 줍니다.
   - 부하기가 갑자기 죽은 run에서 연결 재사용률이 음수로 나오던 문제를 고쳤습니다.
 
-### B159. 현장 보고 1–4번 — 리포트의 어긋난 원인·숫자·문구 (field-report-1-4, 2026-12-25, 코드 `8158051c`..`bcbbad28`, ADR-0046·0059 갱신, spec `docs/superpowers/specs/2026-12-25-field-report-1-4-design.md`, plan `docs/superpowers/plans/2026-12-25-field-report-1-4.md`) 판단·연기
+### B159. 현장 보고 1–4번 — 리포트의 어긋난 원인·숫자·문구 (field-report-1-4, 2026-12-25, 코드 `8158051c`..`0256c860`, ADR-0046·0059 갱신, spec `docs/superpowers/specs/2026-12-25-field-report-1-4-design.md`, plan `docs/superpowers/plans/2026-12-25-field-report-1-4.md`) 판단·연기
 - **(0) 확인 대기**(써 보며 판단)
   - 초당 20건보다 적은 계단이 처음부터 끝까지 정지 기준을 넘고 다음 계단도 넘으면 「포화」가 아니라 「포화 의심」이다(구간은 같다. 예: 5·10·40·400에서 10 계단 내내 p99 3초 → 5~10 「포화 의심」). 정상인 초가 한 번도 없어 두 번 무너졌다고 볼 근거가 없어서다.
 - **(1) 판단(비용 + 해소)**
