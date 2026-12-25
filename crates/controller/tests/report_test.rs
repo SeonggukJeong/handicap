@@ -655,9 +655,11 @@ async fn seed_run_missing_second_counts(
     db: &handicap_controller::store::Db,
     profile: Value,
 ) -> String {
-    use handicap_controller::store::open_loop::insert_open_loop_seconds;
+    use handicap_controller::store::open_loop::{insert_open_loop_seconds, insert_worker_start};
     let yaml = "version: 1\nname: ol\nsteps: []\n";
-    let profile: Profile = serde_json::from_value(profile).unwrap();
+    let mut profile: Profile = serde_json::from_value(profile).unwrap();
+    handicap_controller::stair::normalize_stair(&mut profile).unwrap();
+    handicap_controller::steady::normalize_steady(&mut profile).unwrap();
     sqlx::query(
         "INSERT INTO scenarios(id, name, yaml, created_at, updated_at, version) \
          VALUES('S-miss','ol',?,1,1,1)",
@@ -700,6 +702,11 @@ async fn seed_run_missing_second_counts(
         })
         .collect();
     insert_batch(db, &metric_rows).await.unwrap();
+    for w in ["w1", "w2"] {
+        insert_worker_start(db, &row.id, w, 1_000_000)
+            .await
+            .unwrap();
+    }
     insert_open_loop_seconds(
         db,
         &row.id,
@@ -715,24 +722,43 @@ async fn seed_run_missing_second_counts(
     row.id
 }
 
-async fn saturation_before_and_after_second_worker(profile: Value) -> (Value, Value) {
+fn saturation_insight(json: &Value) -> Value {
+    json["insights"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "load_gen_saturated")
+        .expect("load_gen_saturated")
+        .clone()
+}
+
+fn assert_cause_without_numbers(insight: &Value) {
+    let obj = insight.as_object().unwrap();
+    assert!(obj.contains_key("cause"));
+    for k in [
+        "attempted_per_sec",
+        "achieved_per_sec",
+        "drop_seconds",
+        "sent_ratio",
+        "recommended",
+    ] {
+        assert!(!obj.contains_key(k), "{k} must be absent");
+    }
+}
+
+async fn count_second_worker(db: &handicap_controller::store::Db, run_id: &str) {
     use handicap_controller::store::open_loop::insert_open_loop_seconds;
-    let db = store::connect("sqlite::memory:").await.unwrap();
-    let id = seed_run_missing_second_counts(&db, profile).await;
-    let saturation = |json: Value| {
-        json["insights"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|i| i["kind"] == "load_gen_saturated")
-            .expect("load_gen_saturated")
-            .clone()
-    };
-    let before = saturation(get_report_json(db.clone(), &id).await);
-    insert_open_loop_seconds(&db, &id, "w2", &[(1003, 50, 50, 0)])
+    insert_open_loop_seconds(db, run_id, "w2", &[(1003, 50, 50, 0)])
         .await
         .unwrap();
-    let after = saturation(get_report_json(db, &id).await);
+}
+
+async fn saturation_before_and_after_second_worker(profile: Value) -> (Value, Value) {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = seed_run_missing_second_counts(&db, profile).await;
+    let before = saturation_insight(&get_report_json(db.clone(), &id).await);
+    count_second_worker(&db, &id).await;
+    let after = saturation_insight(&get_report_json(db, &id).await);
     (before, after)
 }
 
@@ -744,16 +770,7 @@ async fn curve_run_needs_second_counts_from_every_metric_worker() {
         "stages": [{"target": 200, "duration_seconds": 4}]
     }))
     .await;
-    let obj = before.as_object().unwrap();
-    for k in [
-        "attempted_per_sec",
-        "achieved_per_sec",
-        "drop_seconds",
-        "sent_ratio",
-        "recommended",
-    ] {
-        assert!(!obj.contains_key(k), "{k} must be absent");
-    }
+    assert_cause_without_numbers(&before);
     assert_eq!(before["cause"], "slots");
     assert_eq!(before["count"], 300);
     assert_eq!(after["cause"], "slots");
@@ -765,15 +782,72 @@ async fn curve_run_needs_second_counts_from_every_metric_worker() {
 }
 
 #[tokio::test]
-async fn fixed_rate_run_ignores_missing_second_counts() {
+async fn stair_run_needs_second_counts_from_every_metric_worker() {
     let (before, after) = saturation_before_and_after_second_worker(serde_json::json!({
-        "duration_seconds": 4,
-        "target_rps": 200,
-        "max_in_flight": 100
+        "duration_seconds": 0,
+        "max_in_flight": 100,
+        "stair": {"targets": [100, 200], "hold_seconds": 20, "ramp_seconds": 1, "discard_seconds": 5}
     }))
     .await;
-    assert_eq!(before, after);
-    assert!(before.as_object().unwrap().contains_key("recommended"));
+    assert_cause_without_numbers(&before);
+    assert_eq!(after["attempted_per_sec"], 200.0);
+    assert_eq!(after["achieved_per_sec"], 100.0);
+    assert_eq!(after["drop_seconds"], 3);
+    assert_eq!(after["sent_ratio"], 350.0 / 650.0);
+}
+
+/// 「도착률 고정 + 상승」 run: 부하기 하나의 초별 기록이 없으면 두 기준 모두 원인만 있다(F19).
+#[tokio::test]
+async fn ramp_steady_run_needs_second_counts_from_every_metric_worker() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = seed_run_missing_second_counts(
+        &db,
+        serde_json::json!({
+            "max_in_flight": 100,
+            "steady": {"ramp_seconds": 1, "hold_seconds": 10, "discard_seconds": 0, "target": 200}
+        }),
+    )
+    .await;
+    let steady_uri = format!("/api/runs/{id}/report");
+    let whole_uri = format!("/api/runs/{id}/report?basis=whole");
+    for (uri, basis) in [(&steady_uri, "steady"), (&whole_uri, "whole")] {
+        let json = report_json(&db, uri).await;
+        assert_eq!(json["basis"]["selected"], basis);
+        assert_cause_without_numbers(&saturation_insight(&json));
+    }
+    count_second_worker(&db, &id).await;
+    let whole = saturation_insight(&report_json(&db, &whole_uri).await);
+    assert_eq!(whole["attempted_per_sec"], 200.0);
+    assert_eq!(whole["drop_seconds"], 3);
+}
+
+/// 도착률이 고정된 run은 초별 기록이 빠진 부하기가 있어도 합계로 간헐 멈춤을 가리고,
+/// 목표가 변하는 run의 숫자는 얻지 않는다.
+#[tokio::test]
+async fn fixed_rate_run_keeps_totals_despite_missing_second_counts() {
+    let db = store::connect("sqlite::memory:").await.unwrap();
+    let id = seed_open_loop_stall_run(&db).await;
+    insert_stall_repro_seconds(&db, &id).await;
+    let uncounted = MetricRow {
+        failure_fields: None,
+        failure_kinds: None,
+        failed_hdr_histogram: None,
+        run_id: id.clone(),
+        ts_second: 1000,
+        step_id: "s".to_string(),
+        worker_id: "w9".to_string(),
+        count: 1,
+        error_count: 0,
+        hdr_histogram: make_hdr_bytes(&[2_000]),
+        status_counts: r#"{"200":1}"#.to_string(),
+    };
+    insert_batch(&db, &[uncounted]).await.unwrap();
+    let insight = saturation_insight(&get_report_json(db, &id).await);
+    assert_eq!(insight["cause"], "stall");
+    assert_eq!(insight["typical_in_flight"], 14);
+    let obj = insight.as_object().unwrap();
+    assert!(!obj.contains_key("attempted_per_sec"));
+    assert!(!obj.contains_key("sent_ratio"));
 }
 
 #[tokio::test]

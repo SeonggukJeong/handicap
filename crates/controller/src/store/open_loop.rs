@@ -142,6 +142,11 @@ pub async fn open_loop_workers(db: &Db, run_id: &str) -> sqlx::Result<Vec<String
     Ok(rows.iter().map(|r| r.get("worker_id")).collect())
 }
 
+/// 이미 읽은 초별 행에 있는 부하기 id.
+pub fn worker_ids(rows: &[OpenLoopSecondRow]) -> HashSet<&str> {
+    rows.iter().map(|r| r.worker_id.as_str()).collect()
+}
+
 /// 메트릭 행이 있는 부하기 모두에 초별 시작 기록이 있는가. 아니면 초별 합계로 버림을 셀 수 없다.
 pub fn all_workers_counted<'a>(
     metric_workers: impl IntoIterator<Item = &'a str>,

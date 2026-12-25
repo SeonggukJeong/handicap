@@ -2465,29 +2465,27 @@ async fn build_reports_from_row(
     };
     let setup_report =
         crate::report::build_setup_report(setup_steps, &section_steps, &section_outcomes);
-    // 목표가 변하는 run은 초별 기록이 빠진 부하기가 있으면 합계를 믿지 않는다(빈 합계를 넘긴다).
+    // 메트릭 행이 있는 부하기 모두에 초별 기록이 있어야 초별 합계를 믿을 수 있다.
+    let spans = crate::steady::worker_spans(&rows);
+    let all_counted = |counted: &std::collections::HashSet<&str>| {
+        crate::store::open_loop::all_workers_counted(spans.keys().copied(), counted)
+    };
+    let steady_counted = steady_inputs.as_ref().map(|(_, _, open_loop_rows)| {
+        all_counted(&crate::store::open_loop::worker_ids(open_loop_rows))
+    });
+    // 목표가 변하는 run은 빠진 부하기가 있으면 빈 합계를 넘긴다.
     let uncounted =
         if needs_open_loop_totals(&row.profile, row.dropped) && row.profile.has_changing_target() {
-            let queried;
-            let counted: std::collections::HashSet<&str> = if row.profile.stair.is_some() {
-                stair_inputs
-                    .open_loop
-                    .iter()
-                    .map(|r| r.worker_id.as_str())
-                    .collect()
-            } else if let Some((_, _, open_loop_rows)) = &steady_inputs {
-                open_loop_rows
-                    .iter()
-                    .map(|r| r.worker_id.as_str())
-                    .collect()
+            !if row.profile.stair.is_some() {
+                all_counted(&crate::store::open_loop::worker_ids(
+                    &stair_inputs.open_loop,
+                ))
+            } else if let Some(counted) = steady_counted {
+                counted
             } else {
-                queried = crate::store::open_loop::open_loop_workers(db, run_id).await?;
-                queried.iter().map(String::as_str).collect()
-            };
-            !crate::store::open_loop::all_workers_counted(
-                crate::steady::worker_spans(&rows).keys().copied(),
-                &counted,
-            )
+                let queried = crate::store::open_loop::open_loop_workers(db, run_id).await?;
+                all_counted(&queried.iter().map(String::as_str).collect())
+            }
         } else {
             false
         };
@@ -2531,7 +2529,6 @@ async fn build_reports_from_row(
     };
 
     use crate::steady::{Basis, BasisBlock, BasisOther, BasisWindow};
-    let spans = crate::steady::worker_spans(&rows);
     // 준비 완료 시각은 VU 고정 부하에서만 유지 구간 시작을 민다(open-loop·VU 곡선은 그대로).
     let mut setup_done: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
     if !row.profile.is_open_loop() && !row.profile.is_vu_curve() {
@@ -2567,12 +2564,7 @@ async fn build_reports_from_row(
                 .iter()
                 .filter(move |r| r.ts_second >= lo && r.ts_second < hi)
         };
-        let counted_workers: std::collections::HashSet<&str> = open_loop_rows
-            .iter()
-            .map(|r| r.worker_id.as_str())
-            .collect();
-        let recountable =
-            crate::store::open_loop::all_workers_counted(spans.keys().copied(), &counted_workers);
+        let recountable = steady_counted == Some(true);
         dropped_whole_run = row.profile.is_open_loop() && !recountable;
         let totals = if recountable {
             crate::store::open_loop::sum_by_second(in_window())
