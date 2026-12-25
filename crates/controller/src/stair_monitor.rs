@@ -2236,7 +2236,7 @@ mod tests {
     }
 
     #[test]
-    fn signal_completes_seconds_but_not_steps_or_registration() {
+    fn signal_does_not_complete_steps_or_registration() {
         // 신호가 시작 시각보다 먼저 와도 등록으로 치지 않는다.
         let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 2);
         let _ = m.on_msg(through("w1", T0 + 104), NOW2);
@@ -2250,6 +2250,33 @@ mod tests {
         m.on_msg(span("w1", T0MS, T0, T0 + 10, |_| OK), NOW2);
         m.on_msg(through("w1", end(1)), NOW2);
         assert_eq!(m.judged_through(), -1);
+    }
+
+    #[test]
+    fn signal_alone_does_not_make_a_natural_end() {
+        let mut m = StairMonitor::new(&cfg5(Some(FirstFail)), 1);
+        m.on_msg(span("w0", T0MS, T0, T0 + 30, |_| OK), NOW2);
+        let o = m.on_msg(through("w0", T0 + 104), NOW2);
+        assert!(o.stop.is_none());
+        assert_eq!(m.judged_through(), 0);
+        // 시간 기준 끝 전의 끝 보고라 남은 계단은 판정하지 않는다.
+        m.on_msg(ended("w0"), NOW2);
+        assert_eq!(m.judged_through(), 0);
+    }
+
+    #[test]
+    fn signal_does_not_complete_a_zero_share_step() {
+        let mut m = StairMonitor::new(&cfg5(None), 1);
+        m.on_msg(
+            MonitorMsg::Worker {
+                worker_id: "w0".into(),
+                step_targets: vec![10, 0, 30, 40, 50],
+            },
+            NOW2,
+        );
+        m.on_msg(span("w0", T0MS, T0, T0 + 30, |_| OK), NOW2);
+        m.on_msg(through("w0", end(1)), NOW2);
+        assert_eq!(m.judged_through(), 0);
     }
 
     #[test]
