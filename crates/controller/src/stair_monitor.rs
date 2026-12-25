@@ -512,7 +512,8 @@ impl StairMonitor {
     }
 
     /// 완결된 계단 `i`를 지금 판정해도 되나: 즉시 정지가 켜져 있으면 그 계단의 마지막 측정 초까지
-    /// 완결돼야 두 정지 중 먼저 성립한 것을 고를 수 있다. 기다림은 `STEP_WAIT_MAX_S`까지다.
+    /// 완결돼야 두 정지 중 먼저 성립한 것을 고를 수 있다. 가장 앞선 부하기가 그 초를 `STEP_WAIT_MAX_S`
+    /// 넘게 지나면 더 기다리지 않는다.
     fn seconds_settled(&self, i: usize) -> bool {
         if self.emergency.is_none() || self.stopped {
             return true;
@@ -669,7 +670,7 @@ impl StairMonitor {
             mode: self.cfg.auto_stop.as_ref().and_then(|a| a.saturation),
             failed_steps: Vec::new(),
             decided_step: step,
-            // 동결됐으면 동결값 그대로.
+            // 이 정지까지 판정한 계단만.
             judged_through: self.judged_through(),
             phase: Some(phase),
             decided_at_ms: now_ms,

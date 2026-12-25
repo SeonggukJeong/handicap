@@ -181,13 +181,13 @@ REVIEW-GATE: APPROVED
 
 **Files:** Modify `crates/controller/src/stair_monitor.rs`, `docs/adr/0059-stair-auto-stop-live-summary.md`, `crates/controller/CLAUDE.md`, `docs/superpowers/specs/2026-11-18-stage-auto-stop-design.md`.
 
-- [ ] **Step 1: 테스트를 넣고 RED를 확인한다**
+- [x] **Step 1: 테스트를 넣고 RED를 확인한다**
 
   `git apply docs/superpowers/specs/2026-12-25-late-reports-tools/kind-tests.patch`
 
   `cargo nextest run -p handicap-controller --lib --no-fail-fast -E 'test(/stair/) + test(/auto_stop/) + test(/reported_through/)'` → 287개 중 정확히 5개 실패: `early_end_does_not_drop_a_step_complete_before_it`, `silent_worker_delays_a_step_verdict_by_a_few_seconds`, `step_waits_for_seconds_until_worker_end`, `stop_kind_does_not_depend_on_batch_size`, `stop_kind_does_not_depend_on_report_order`. (앞의 둘은 새 규칙에서만 생기는 기다림을 재므로 지금 코드에서는 「너무 일찍 판정」으로 실패한다.)
 
-- [ ] **Step 2: 고친다**
+- [x] **Step 2: 고친다**
 
   `SECOND_BUFFER_MAX` 아래:
 
@@ -276,7 +276,7 @@ REVIEW-GATE: APPROVED
           };
   ```
 
-- [ ] **Step 3: GREEN과 되돌려 확인 넷**
+- [x] **Step 3: GREEN과 되돌려 확인 넷**
 
   Step 1의 명령 → 287개 통과. 하나씩 바꿔 실패를 보고 원복한다(워크트리에서 한 번에 하나).
 
@@ -289,17 +289,17 @@ REVIEW-GATE: APPROVED
 
   원복 뒤 다시 287개 통과.
 
-- [ ] **Step 3-2: 무작위 비교**
+- [x] **Step 3-2: 무작위 비교**
 
   `git apply docs/superpowers/specs/2026-12-25-late-reports-tools/kind-orders.patch` → `cargo test -p handicap-controller --lib random_orders`(약 50초) → 6개 통과. `git apply -R`로 뺀 뒤 `git diff`에 `random_orders`가 없는지 본다. 이 비교는 커밋하지 않는다.
 
-- [ ] **Step 4: 문서**
+- [x] **Step 4: 문서**
 
   - ADR-0059 「덧붙임 (late-reports)」에 한 항목: R9의 규칙 ①–④와 비용(spec §5의 두 줄).
   - `crates/controller/CLAUDE.md`의 late-reports 항목에 「즉시 정지가 켜져 있으면 완결된 계단도 그 마지막 측정 초가 완결된 뒤에 판정한다(지표가 온 초만 보면 응답 없는 초에서 갈린다). 기다림은 앞선 부하기가 5초 넘게 앞설 때까지(`STEP_WAIT_MAX_S`) — 늘리면 한 대가 조용할 때 포화 정지가 그만큼 늦는다. 두 정지 중 하나는 `on_msg`가 정지가 성립한 초로 고른다」.
   - `2026-11-18-stage-auto-stop-design.md`의 「같은 처리 순간 두 정지가 다 성립하면 즉시 정지 기록이 이긴다.」 줄(§4.2) 끝에 【정정 2026-12-25 late-reports: …】로 R9 ④와 spec 경로. §4.4의 「계단 i 완결」 줄 끝에도 같은 모양으로 「완결된 계단을 판정하는 때는 R9 ①–③」.
 
-- [ ] **Step 5: 전체 테스트와 커밋**
+- [x] **Step 5: 전체 테스트와 커밋**
 
   Global Constraints의 게이트. 커밋 메시지 `fix(controller): 정지 종류가 보고 순서에 따라 갈리지 않게 함 (late-reports)`.
 
@@ -323,7 +323,7 @@ REVIEW-GATE: APPROVED
 
   `/live-verify` 절차로 closed-loop 5초 run 하나와 고정 도착률 run 하나 → `completed`, 리포트의 요청 수 = 응답기가 센 수(`responder.py`의 `--body-file`과 `/__counts`).
 
-- [ ] **Step 4-2: Task 5 뒤 다시**
+- [x] **Step 4-2: Task 5 뒤 다시**
 
   Step 2의 지연 `0`과 `1500`을 두 번씩, Step 3을 한 번씩, Step 4를 한 번 더 돌린다. 통과 기준은 같다. `live.py`는 포화 정지를 끄므로 이것은 R1–R8의 회귀 확인이고, R9는 단위 테스트와 무작위 비교로 지킨다.
 
