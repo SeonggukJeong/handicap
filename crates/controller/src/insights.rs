@@ -76,6 +76,12 @@ pub struct Insight {
     /// `cause == "stall"`일 때만: 도착(반복)을 시도한 초 수.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measured_seconds: Option<u64>,
+    /// 못 보낸 것이 있던 초들의 시도한 도착률(반복/초).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempted_per_sec: Option<f64>,
+    /// run 전체에서 시작한 반복 ÷ (시작 + 못 보냄), 0–1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_ratio: Option<f64>,
 }
 
 impl Insight {
@@ -102,6 +108,8 @@ impl Insight {
             max_in_flight: None,
             drop_seconds: None,
             measured_seconds: None,
+            attempted_per_sec: None,
+            sent_ratio: None,
         }
     }
 }

@@ -369,6 +369,8 @@ mod tests {
             max_in_flight: None,
             drop_seconds: None,
             measured_seconds: None,
+            attempted_per_sec: None,
+            sent_ratio: None,
         }
     }
 

@@ -701,7 +701,7 @@ fn sheet_set() {
     bk.names
         .extend(["Insights".to_string(), "Stairs".to_string()]);
     assert_eq!(bundle(&run(&bk, &r), BUNDLE_SHEETS).verdict, Verdict::Match);
-    assert_eq!(bad(&bk, &r, BUNDLE_X_INSIGHTS).0, 42.0);
+    assert_eq!(bad(&bk, &r, BUNDLE_X_INSIGHTS).0, 46.0);
 }
 
 #[test]

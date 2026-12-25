@@ -263,8 +263,8 @@ fn write_stat_cells(
 
 /// 모든 CSV/XLSX 인사이트 표면이 공유하는 정규 컬럼 순서(단일 소스).
 /// `Insight` 구조체(insights.rs) 필드 순서와 일치. 비교 표면은 `run_id` 열을
-/// 앞에 붙이고, 이 21열은 모든 표면에서 동일하다.
-const INSIGHT_COLUMNS: [&str; 21] = [
+/// 앞에 붙이고, 이 23열은 모든 표면에서 동일하다.
+const INSIGHT_COLUMNS: [&str; 23] = [
     "kind",
     "severity",
     "step_id",
@@ -286,6 +286,8 @@ const INSIGHT_COLUMNS: [&str; 21] = [
     "max_in_flight",
     "drop_seconds",
     "measured_seconds",
+    "attempted_per_sec",
+    "sent_ratio",
 ];
 
 /// 사용자 글자 칸이 `=`·`+`·`-`·`@`·탭·CR로 시작하면 스프레드시트가 수식으로 읽으므로 `'`를 앞에 붙인다.
@@ -297,7 +299,7 @@ fn csv_text(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// 인사이트 하나를 21개 CSV 셀로(None → 빈 문자열), `INSIGHT_COLUMNS` 순서.
+/// 인사이트 하나를 23개 CSV 셀로(None → 빈 문자열), `INSIGHT_COLUMNS` 순서.
 fn insight_csv_cells(ins: &crate::insights::Insight) -> Vec<String> {
     let f = |v: Option<f64>| v.map(|x| x.to_string()).unwrap_or_default();
     let i = |v: Option<i64>| v.map(|x| x.to_string()).unwrap_or_default();
@@ -333,10 +335,12 @@ fn insight_csv_cells(ins: &crate::insights::Insight) -> Vec<String> {
         ins.measured_seconds
             .map(|x| x.to_string())
             .unwrap_or_default(),
+        f(ins.attempted_per_sec),
+        f(ins.sent_ratio),
     ]
 }
 
-/// 인사이트 하나의 21개 타입별 셀을 `ws`의 (row, col_offset + i)에 기록.
+/// 인사이트 하나의 23개 타입별 셀을 `ws`의 (row, col_offset + i)에 기록.
 /// 숫자 필드는 number로, `None`은 빈 셀(미기록). col_offset = 0(단일) | 1(비교 run_id 뒤).
 fn write_insight_xlsx_row(
     ws: &mut Worksheet,
@@ -403,6 +407,12 @@ fn write_insight_xlsx_row(
     }
     if let Some(v) = ins.measured_seconds {
         ws.write_number(row, c(20), v as f64).expect("w");
+    }
+    if let Some(v) = ins.attempted_per_sec {
+        ws.write_number(row, c(21), v).expect("w");
+    }
+    if let Some(v) = ins.sent_ratio {
+        ws.write_number(row, c(22), v).expect("w");
     }
 }
 
@@ -2916,6 +2926,8 @@ mod tests {
                 max_in_flight: None,
                 drop_seconds: None,
                 measured_seconds: None,
+                attempted_per_sec: None,
+                sent_ratio: None,
             },
             // 사이징 3필드 + achieved/target_per_sec를 모두 채운 합성 행: 다섯 새 열
             // writer를 모두 운동시킨다. (실제 인사이트는 원인별로 이 필드 중 일부만
@@ -2943,6 +2955,8 @@ mod tests {
                 max_in_flight: None,
                 drop_seconds: None,
                 measured_seconds: None,
+                attempted_per_sec: None,
+                sent_ratio: None,
             },
         ];
         let bytes = report_to_xlsx(&r, None);
@@ -3924,6 +3938,8 @@ mod tests {
             max_in_flight: None,
             drop_seconds: None,
             measured_seconds: None,
+            attempted_per_sec: None,
+            sent_ratio: None,
         }
     }
 
@@ -3940,7 +3956,7 @@ mod tests {
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(
             lines[0],
-            "kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds"
+            "kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds,attempted_per_sec,sent_ratio"
         );
         assert_eq!(lines.len(), 2); // header + 1 insight
         assert!(lines[1].starts_with("slowest_step,info,a,p95_ms,50,,,,,,,,"));
@@ -3971,27 +3987,24 @@ mod tests {
     #[test]
     fn insight_error_kind_column_round_trips() {
         // E2: 17번째 열 `error_kind`. Some이면 셀에 kind 문자열, None이면 빈 셀.
-        // error_kind는 17번째 열(인덱스 16)이고, 이제 마지막 열은 `measured_seconds`다.
+        // error_kind는 17번째 열(인덱스 16)이고, 이제 마지막 열은 `sent_ratio`다.
         assert_eq!(
             INSIGHT_COLUMNS.len(),
-            21,
-            "stall이 숫자 4열을 더해 17→21이어야 한다"
+            23,
+            "도착률 2열을 더해 21→23이어야 한다"
         );
         assert_eq!(INSIGHT_COLUMNS[16], "error_kind");
-        assert_eq!(
-            *INSIGHT_COLUMNS.last().expect("non-empty"),
-            "measured_seconds"
-        );
+        assert_eq!(*INSIGHT_COLUMNS.last().expect("non-empty"), "sent_ratio");
 
         let mut ins = insight("midrun_error_onset", "critical");
         ins.error_kind = Some("connection_reset".to_string());
         let cells = insight_csv_cells(&ins);
-        assert_eq!(cells.len(), 21);
+        assert_eq!(cells.len(), 23);
         assert_eq!(cells[16], "connection_reset");
 
         let bare = insight("slo_pass", "info");
         let bare_cells = insight_csv_cells(&bare);
-        assert_eq!(bare_cells.len(), 21);
+        assert_eq!(bare_cells.len(), 23);
         assert_eq!(bare_cells[16], "", "None → 빈 문자열");
     }
 
@@ -4035,7 +4048,7 @@ mod tests {
         let stall = stall_insight();
         let slots = insight("load_gen_saturated", "warning");
         let cells = insight_csv_cells(&stall);
-        assert_eq!(cells.len(), 21);
+        assert_eq!(cells.len(), 23);
         assert_eq!(&cells[17..=20], ["14", "2500", "18", "60"]);
         let bare = insight_csv_cells(&slots);
         assert_eq!(&bare[17..=20], ["", "", "", ""]);
@@ -4087,12 +4100,58 @@ mod tests {
         // 비교 CSV
         let csv = String::from_utf8(comparison_to_insights_csv(&pair)).unwrap();
         let lines: Vec<&str> = csv.lines().collect();
-        assert!(lines[1].ends_with(",14,2500,18,60"), "{}", lines[1]);
+        assert!(lines[1].ends_with(",14,2500,18,60,,"), "{}", lines[1]);
         assert!(
-            lines[2].ends_with("warning,,,,,,,,,,,,,,,,,,,"),
+            lines[2].ends_with("warning,,,,,,,,,,,,,,,,,,,,,"),
             "{}",
             lines[2]
         );
+    }
+
+    #[test]
+    fn insight_rate_columns_round_trip() {
+        use calamine::{Data, Reader, Xlsx, open_workbook_from_rs};
+        use std::io::Cursor;
+        let filled = crate::insights::Insight {
+            attempted_per_sec: Some(287.25),
+            sent_ratio: Some(0.75),
+            ..insight("load_gen_saturated", "warning")
+        };
+        let blank = insight("load_gen_saturated", "warning");
+        assert_eq!(&insight_csv_cells(&filled)[21..], ["287.25", "0.75"]);
+        assert_eq!(&insight_csv_cells(&blank)[21..], ["", ""]);
+
+        let mut a = report_with_steps(vec![step("a", 10, 50)]);
+        a.run.id = "A".into();
+        a.insights = vec![filled, blank];
+        let mut b = report_with_steps(vec![step("a", 1, 50)]);
+        b.run.id = "B".into();
+        let single_xlsx = report_to_xlsx(&a, None);
+        let single_csv = String::from_utf8(report_to_insights_csv(&a)).unwrap();
+        let pair = [a, b];
+        let compare_xlsx = comparison_to_xlsx(&pair, 0);
+        let compare_csv = String::from_utf8(comparison_to_insights_csv(&pair)).unwrap();
+
+        // (바이트, 22번째 칸의 열 번호): 비교 표면은 run_id 열만큼 밀린다.
+        for (bytes, first) in [(single_xlsx, 21u32), (compare_xlsx, 22u32)] {
+            let mut wb: Xlsx<Cursor<Vec<u8>>> = open_workbook_from_rs(Cursor::new(bytes)).unwrap();
+            let ws = wb.worksheet_range("Insights").expect("Insights sheet");
+            for (c, name, value) in [
+                (first, "attempted_per_sec", 287.25),
+                (first + 1, "sent_ratio", 0.75),
+            ] {
+                assert_eq!(ws.get_value((0, c)), Some(&Data::String(name.into())));
+                assert_eq!(ws.get_value((1, c)), Some(&Data::Float(value)));
+                assert!(matches!(ws.get_value((2, c)), None | Some(Data::Empty)));
+            }
+        }
+
+        for (csv, first) in [(single_csv, 21), (compare_csv, 22)] {
+            let rows: Vec<Vec<&str>> = csv.lines().map(|l| l.split(',').collect()).collect();
+            assert_eq!(rows[0][first..], ["attempted_per_sec", "sent_ratio"]);
+            assert_eq!(rows[1][first..], ["287.25", "0.75"]);
+            assert_eq!(rows[2][first..], ["", ""]);
+        }
     }
 
     #[test]
@@ -4120,7 +4179,7 @@ mod tests {
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(
             lines[0],
-            "run_id,kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds"
+            "run_id,kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds,attempted_per_sec,sent_ratio"
         );
         assert_eq!(lines.len(), 3); // header + 2 rows (both from A)
         assert!(lines[1].starts_with("A,slowest_step,info,s,"));

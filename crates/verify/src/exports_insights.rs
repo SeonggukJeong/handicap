@@ -21,8 +21,8 @@ use crate::xlsx_read::{XBook, XCell};
 /// XLSX 글자 칸 하나가 담는 글자 수의 상한.
 const XLSX_TEXT_CHARS: usize = 32_767;
 
-/// 진단 칸 21개의 이름과 순서(검증 도구의 자기 상수).
-pub const INSIGHT_COLUMNS: [&str; 21] = [
+/// 진단 칸 23개의 이름과 순서(검증 도구의 자기 상수).
+pub const INSIGHT_COLUMNS: [&str; 23] = [
     "kind",
     "severity",
     "step_id",
@@ -44,6 +44,8 @@ pub const INSIGHT_COLUMNS: [&str; 21] = [
     "max_in_flight",
     "drop_seconds",
     "measured_seconds",
+    "attempted_per_sec",
+    "sent_ratio",
 ];
 
 pub const BUNDLE_INSIGHT_ROWS: &str = "진단 줄";
@@ -68,7 +70,7 @@ enum Kind {
     Int,
 }
 
-const KINDS: [Kind; 21] = [
+const KINDS: [Kind; 23] = [
     Kind::Text,
     Kind::Text,
     Kind::GuardedText,
@@ -90,6 +92,8 @@ const KINDS: [Kind; 21] = [
     Kind::Uint,
     Kind::Uint,
     Kind::Uint,
+    Kind::Float,
+    Kind::Float,
 ];
 
 /// 리포트의 진단 목록. 배열이 아니거나 너무 길면 사유를 돌려준다.
@@ -154,7 +158,7 @@ const XLSX_FORM: Form = Form {
     absent: BLANK,
 };
 
-/// 진단 하나의 기대 글자 21칸.
+/// 진단 하나의 기대 글자 23칸.
 fn insight_cells(insight: &Value, form: &Form) -> Vec<ExpCell> {
     INSIGHT_COLUMNS
         .iter()

@@ -1400,15 +1400,15 @@ fn insights_sheet_name_without_cells() {
     d.reports[1]["insights"] = json!([{}]);
     let (c, _) = run(&d);
     // 시트 구성은 이름이 없는 `Insights` 1칸이 어긋나고,
-    // 진단 시트 묶음은 시트가 없어 기다린 칸 44개(머리글 22 + run 2의 진단 하나 22)가 모두 어긋난다.
+    // 진단 시트 묶음은 시트가 없어 기다린 칸 48개(머리글 24 + run 2의 진단 하나 24)가 모두 어긋난다.
     assert_eq!(mismatched(&c), [label(0, SHEETS), label(0, INSIGHTS)]);
     assert_eq!(item(&c, 0, SHEETS).measured, 1.0);
-    assert_eq!(item(&c, 0, INSIGHTS).measured, 44.0);
-    assert_eq!(item(&c, 0, INSIGHTS).cells, Some(44));
-    // 이름만 있고 칸이 없는 시트도 시트 구성은 맞고, 진단 시트 묶음은 44칸 그대로 어긋난다.
+    assert_eq!(item(&c, 0, INSIGHTS).measured, 48.0);
+    assert_eq!(item(&c, 0, INSIGHTS).cells, Some(48));
+    // 이름만 있고 칸이 없는 시트도 시트 구성은 맞고, 진단 시트 묶음은 48칸 그대로 어긋난다.
     d.book.names.push("Insights".to_string());
     let (c, _) = run(&d);
-    only_bundle_off(&c, INSIGHTS, 44.0, 44);
+    only_bundle_off(&c, INSIGHTS, 48.0, 48);
 }
 
 #[test]

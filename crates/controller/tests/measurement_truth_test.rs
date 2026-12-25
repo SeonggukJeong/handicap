@@ -679,7 +679,7 @@ fn export_fixture() -> handicap_controller::report::ReportJson {
     .expect("픽스처가 ReportJson으로 읽힌다")
 }
 
-/// 진단 셋: 21칸 모두 채운 것 · 칸이 거의 없는 것 · 빈 글자 칸이 있는 것.
+/// 진단 셋: 23칸 모두 채운 것 · 칸이 거의 없는 것 · 빈 글자 칸이 있는 것.
 fn insight_fixture() -> Vec<serde_json::Value> {
     vec![
         serde_json::json!({
@@ -689,7 +689,8 @@ fn insight_fixture() -> Vec<serde_json::Value> {
             "recommended": 3.0, "cause": "stall", "recommended_workers": 2.5,
             "onset_second": -4, "achieved_per_sec": 12.5, "target_per_sec": 100.0,
             "runner_up_ms": 0.1, "error_kind": "-reset", "typical_in_flight": 3,
-            "max_in_flight": 50, "drop_seconds": 2, "measured_seconds": 16
+            "max_in_flight": 50, "drop_seconds": 2, "measured_seconds": 16,
+            "attempted_per_sec": 287.25, "sent_ratio": 0.75
         }),
         serde_json::json!({ "kind": "slo_pass", "severity": "info" }),
         serde_json::json!({ "kind": "slowest_step", "severity": "info", "metric": "" }),
@@ -740,9 +741,9 @@ fn real_report_to_insights_csv_matches_verify() {
         ["진단 CSV · 진단 줄", "진단 CSV · 응답 시간 기준 줄"]
     );
     all_match(&items);
-    // 머리글 1줄 + 진단 3줄, 칸 21개씩.
-    assert_eq!(items[0].cells, Some(21 * (1 + 3)));
-    assert_eq!(items[0].cells, Some(84));
+    // 머리글 1줄 + 진단 3줄, 칸 23개씩.
+    assert_eq!(items[0].cells, Some(23 * (1 + 3)));
+    assert_eq!(items[0].cells, Some(92));
 
     // 되돌려 확인: 리포트의 값 하나를 1 ULP 바꾼다.
     let mut other = json.clone();
@@ -877,9 +878,9 @@ fn real_comparison_to_insights_csv_matches_verify() {
         ]
     );
     all_match(&items);
-    // 머리글 1줄 + 진단 줄 (3 + 0 + 1) = 4, 칸 22개(run_id 포함)씩.
-    assert_eq!(items[0].cells, Some(22 * (1 + 4)));
-    assert_eq!(items[0].cells, Some(110));
+    // 머리글 1줄 + 진단 줄 (3 + 0 + 1) = 4, 칸 24개(run_id 포함)씩.
+    assert_eq!(items[0].cells, Some(24 * (1 + 4)));
+    assert_eq!(items[0].cells, Some(120));
     // 끝 블록: 머리글 1줄 + run 3줄, 칸 2개씩.
     assert_eq!(items[1].cells, Some(8));
 
@@ -1241,10 +1242,10 @@ fn real_comparison_to_xlsx_matches_verify() {
                 i.details
             );
         }
-        // 머리글 1줄 + 진단 줄 (3 + 0 + 1) = 4, 칸 22개(run_id 포함)씩.
+        // 머리글 1줄 + 진단 줄 (3 + 0 + 1) = 4, 칸 24개(run_id 포함)씩.
         let sheet = item(&out.items, &xlsx_label(base, BUNDLE_X_INSIGHTS));
-        assert_eq!(sheet.cells, Some(22 * (1 + 4)), "기준 {base}");
-        assert_eq!(sheet.cells, Some(110), "기준 {base}");
+        assert_eq!(sheet.cells, Some(24 * (1 + 4)), "기준 {base}");
+        assert_eq!(sheet.cells, Some(120), "기준 {base}");
     }
 
     // 되돌려 확인: 셋째 run의 진단 값 하나만 바꾸면 진단 시트 줄만 불일치다.
@@ -1536,10 +1537,10 @@ fn real_report_to_xlsx_matches_verify() {
     for i in &items {
         assert_eq!(i.verdict, Verdict::Match, "{} {:?}", i.label, i.details);
     }
-    // 머리글 1줄 + 진단 3줄, 칸 21개씩. 셋째 진단의 빈 글자 칸(`metric: ""`)은 빈 칸으로 맞는다.
+    // 머리글 1줄 + 진단 3줄, 칸 23개씩. 셋째 진단의 빈 글자 칸(`metric: ""`)은 빈 칸으로 맞는다.
     let sheet = item(&items, "run 전체 기준 XLSX · 진단 시트");
-    assert_eq!(sheet.cells, Some(21 * (1 + 3)));
-    assert_eq!(sheet.cells, Some(84));
+    assert_eq!(sheet.cells, Some(23 * (1 + 3)));
+    assert_eq!(sheet.cells, Some(92));
 
     // 되돌려 확인: 첫 진단의 count 하나만 바꾸면 진단 시트 줄만 불일치다.
     let mut r = jw.clone();

@@ -605,6 +605,12 @@ describe("InsightSchema achieved/target_per_sec (ADR-0046 R5)", () => {
     expect(parsed.achieved_per_sec).toBeUndefined();
     expect(parsed.target_per_sec).toBeUndefined();
   });
+
+  it("keeps attempted_per_sec/sent_ratio", () => {
+    const parsed = InsightSchema.parse({ ...base, attempted_per_sec: 287.25, sent_ratio: 0.75 });
+    expect(parsed.attempted_per_sec).toBe(287.25);
+    expect(parsed.sent_ratio).toBe(0.75);
+  });
 });
 
 describe("verdict wire", () => {

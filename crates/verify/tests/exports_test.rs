@@ -1292,7 +1292,7 @@ fn case_checks_are_capped() {
     );
 }
 
-const INSIGHTS_HEAD: &str = "kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds";
+const INSIGHTS_HEAD: &str = "kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds,attempted_per_sec,sent_ratio";
 
 fn insights_file(insights_csv: Result<Vec<u8>, String>) -> ExportFile {
     let mut r = report();

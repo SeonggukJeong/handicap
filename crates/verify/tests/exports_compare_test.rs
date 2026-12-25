@@ -866,7 +866,7 @@ fn header_column_order_is_free() {
     assert_eq!(cells(&c), cells(&plain));
 }
 
-const INSIGHTS_OK: &str = "run_id,kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds\n\nrun_id,latency_basis\nRUNID-ONE,body\nRUNID-TWO,body\n";
+const INSIGHTS_OK: &str = "run_id,kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds,attempted_per_sec,sent_ratio\n\nrun_id,latency_basis\nRUNID-ONE,body\nRUNID-TWO,body\n";
 
 /// 비교 진단 CSV를 받지 못한 채 `compare_export_items`를 부르고 그 줄을 뺀다.
 fn items_without_insights(

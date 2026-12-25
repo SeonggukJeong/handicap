@@ -1012,6 +1012,8 @@ export const InsightSchema = z.object({
   max_in_flight: z.number().int().nonnegative().optional(),
   drop_seconds: z.number().int().nonnegative().optional(),
   measured_seconds: z.number().int().nonnegative().optional(),
+  attempted_per_sec: z.number().optional(),
+  sent_ratio: z.number().optional(),
 });
 export type Insight = z.infer<typeof InsightSchema>;
 

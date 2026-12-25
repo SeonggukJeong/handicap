@@ -6,7 +6,7 @@ use handicap_verify::exports_xlsx::compare_xlsx;
 use handicap_verify::xlsx_read::{XBook, XCell, XSheet};
 use serde_json::{Value, json};
 
-const HEAD: &str = "kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds";
+const HEAD: &str = "kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds,attempted_per_sec,sent_ratio";
 
 fn report(insights: Value) -> Value {
     json!({"insights": insights, "latency_basis": {"selected": "body"}})
@@ -24,7 +24,7 @@ fn two() -> Value {
 }
 
 fn mk(pairs: &[(usize, &str)]) -> String {
-    let mut cells = vec![""; 21];
+    let mut cells = vec![""; 23];
     for (i, v) in pairs {
         cells[*i] = v;
     }
@@ -93,7 +93,7 @@ fn all_match_counts_cells() {
     );
     assert_eq!(c.items[0].verdict, Verdict::Match);
     assert_eq!(c.items[1].verdict, Verdict::Match);
-    assert_eq!(c.items[0].cells, Some(63));
+    assert_eq!(c.items[0].cells, Some(69));
     assert_eq!(c.items[1].cells, Some(1));
 }
 
@@ -108,7 +108,7 @@ fn no_insights_header_only() {
     let text = file(HEAD, &[], Some("latency_basis,body"));
     let c = run(&text, &report(json!([])));
     assert_eq!(c.items[0].verdict, Verdict::Match);
-    assert_eq!(c.items[0].cells, Some(21));
+    assert_eq!(c.items[0].cells, Some(23));
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn one_cell_differs() {
 fn last_row_missing() {
     let text = file(HEAD, &[r1()], Some("latency_basis,body"));
     let c = run(&text, &report(two()));
-    assert_eq!(c.items[0].measured, 21.0);
+    assert_eq!(c.items[0].measured, 23.0);
 }
 
 #[test]
@@ -240,7 +240,36 @@ fn null_key_is_unreadable() {
 fn non_object_insight() {
     let text = file(HEAD, &[mk(&[])], Some("latency_basis,body"));
     let c = run(&text, &report(json!([5])));
-    assert_eq!(c.items[0].measured, 21.0);
+    assert_eq!(c.items[0].measured, 23.0);
+}
+
+#[test]
+fn rate_cells_differing_from_report_are_counted() {
+    let rep = report(json!([
+        {"kind":"k","severity":"info","attempted_per_sec":287.25,"sent_ratio":0.75}
+    ]));
+    let row =
+        |attempted: &str, ratio: &str| mk(&[(0, "k"), (1, "info"), (21, attempted), (22, ratio)]);
+    for (attempted, ratio, wrong) in [
+        ("287.25", "0.75", 0.0),
+        ("287.5", "0.75", 1.0),
+        ("287.25", "0.5", 1.0),
+        ("", "", 2.0),
+    ] {
+        let text = file(HEAD, &[row(attempted, ratio)], Some("latency_basis,body"));
+        let c = run(&text, &rep);
+        assert_eq!(c.items[0].measured, wrong, "{attempted} {ratio}");
+    }
+    for (attempted, ratio, wrong) in [(287.25, 0.75, 0.0), (287.5, 0.5, 2.0)] {
+        let body = xrow(&[
+            (0, xt("k")),
+            (1, xt("info")),
+            (21, XCell::Num(attempted)),
+            (22, XCell::Num(ratio)),
+        ]);
+        let item = x_one(&sheet(&[&xhead(), &body]), &rep);
+        assert_eq!(item.measured, wrong, "{attempted} {ratio}");
+    }
 }
 
 #[test]
@@ -311,7 +340,7 @@ fn no_latency_in_report_makes_tail_extra() {
 fn blank_line_inside_body_splits_block() {
     let text = format!("{HEAD}\n{}\n\n{}\n\nlatency_basis,body\n", r1(), r2());
     let c = run(&text, &report(two()));
-    assert_eq!(c.items[0].measured, 22.0);
+    assert_eq!(c.items[0].measured, 24.0);
 }
 
 #[test]
@@ -332,7 +361,7 @@ fn many_extra_rows_are_capped() {
 #[test]
 fn empty_file() {
     let c = run("", &report(two()));
-    assert_eq!(c.items[0].measured, 63.0);
+    assert_eq!(c.items[0].measured, 69.0);
     assert_eq!(c.items[1].verdict, Verdict::Mismatch);
 }
 
@@ -377,7 +406,7 @@ fn xhead() -> XRow {
 }
 
 fn xrow(pairs: &[(usize, XCell)]) -> XRow {
-    let mut cells: XRow = vec![None; 21];
+    let mut cells: XRow = vec![None; 23];
     for (i, c) in pairs {
         cells[*i] = Some(c.clone());
     }
@@ -427,7 +456,7 @@ fn x_one(book: &XBook, rep: &Value) -> Item {
 fn xlsx_all_match() {
     let item = x_one(&xgood(), &report(two()));
     assert_eq!(item.verdict, Verdict::Match);
-    assert_eq!(item.cells, Some(63));
+    assert_eq!(item.cells, Some(69));
 }
 
 #[test]
@@ -453,7 +482,7 @@ fn xlsx_missing_list_is_mismatch() {
 fn xlsx_sheet_missing() {
     let item = x_one(&no_sheet(), &report(two()));
     assert_eq!(item.verdict, Verdict::Mismatch);
-    assert_eq!(item.measured, 63.0);
+    assert_eq!(item.measured, 69.0);
 }
 
 #[test]
@@ -558,9 +587,9 @@ fn xlsx_no_header_row_makes_every_row_body() {
     let book = sheet(&[&[], &xr1(), &xr2()]);
     let item = x_one(&book, &report(two()));
     assert_eq!(item.verdict, Verdict::Mismatch);
-    // 머리글 21칸이 모두 「없음」 21 + 본문 두 줄의 기대 칸 21 × 2 = 42(읽을 머리글이 없어 모두 어긋남)
+    // 머리글 23칸이 모두 「없음」 23 + 본문 두 줄의 기대 칸 23 × 2 = 46(읽을 머리글이 없어 모두 어긋남)
     // + 머리글 없이 놓인 칸 xr1 6개 + xr2 5개 = 11
-    assert_eq!(item.measured, 74.0);
+    assert_eq!(item.measured, 80.0);
 }
 
 #[test]
@@ -610,12 +639,12 @@ fn xlsx_extra_row() {
 #[test]
 fn xlsx_last_row_missing() {
     let item = x_one(&sheet(&[&xhead(), &xr1()]), &report(two()));
-    assert_eq!(item.measured, 21.0);
+    assert_eq!(item.measured, 23.0);
 }
 
 // ---- 비교 진단 CSV · 비교 XLSX의 `Insights` 시트 ----
 
-const CHEAD: &str = "run_id,kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds";
+const CHEAD: &str = "run_id,kind,severity,step_id,metric,value,pct,count,status_class,window_seconds,recommended,cause,recommended_workers,onset_second,achieved_per_sec,target_per_sec,runner_up_ms,error_kind,typical_in_flight,max_in_flight,drop_seconds,measured_seconds,attempted_per_sec,sent_ratio";
 const UNKNOWN: &str = "어느 run의 id와도 같지 않은 run_id";
 const CMP_CSV_LABEL: &str = "비교 진단 CSV · 진단 줄";
 const CMP_LATENCY_LABEL: &str = "비교 진단 CSV · 응답 시간 기준 줄";
@@ -725,7 +754,7 @@ fn compare_all_match() {
     assert_eq!(labels, [CMP_CSV_LABEL, CMP_LATENCY_LABEL]);
     assert_eq!(c.items[0].verdict, Verdict::Match);
     assert_eq!(c.items[1].verdict, Verdict::Match);
-    assert_eq!(c.items[0].cells, Some(88));
+    assert_eq!(c.items[0].cells, Some(96));
     assert_eq!(c.items[1].cells, Some(8));
 }
 
@@ -755,10 +784,10 @@ fn row_moved_to_other_run() {
     ];
     let c = crun(&cfile(CHEAD, &rows, &latency_tail()), &reports3());
     assert_eq!(c.items[0].verdict, Verdict::Mismatch);
-    // run 1의 둘째 진단이 파일에 없음 22칸
+    // run 1의 둘째 진단이 파일에 없음 24칸
     // + run 3의 첫 진단 자리에 옮겨 온 줄이 놓여 kind·severity·step_id·pct·count·status_class 6칸이 다름
-    // + run 3의 진짜 줄이 남음 1칸 = 29
-    assert_eq!(c.items[0].measured, 29.0);
+    // + run 3의 진짜 줄이 남음 1칸 = 31
+    assert_eq!(c.items[0].measured, 31.0);
 }
 
 #[test]
@@ -789,8 +818,8 @@ fn run_id_case_differs_is_unknown() {
         with_id(&id[2], &r3()),
     ];
     let c = crun_keep(&cfile(CHEAD, &rows, &latency_tail()), &reports3());
-    // 남는 줄 2칸 + run 1의 진단 둘이 파일에 없음 22 × 2칸
-    assert_eq!(c.items[0].measured, 46.0);
+    // 남는 줄 2칸 + run 1의 진단 둘이 파일에 없음 24 × 2칸
+    assert_eq!(c.items[0].measured, 50.0);
     let details = &c.items[0].details;
     assert_eq!(details.iter().filter(|d| *d == UNKNOWN).count(), 2);
     assert!(
@@ -829,8 +858,8 @@ fn no_run_id_header() {
         format!("{},body", id[0]),
     ];
     let c = crun(&cfile(&head, &rows, &tail), &reports3());
-    // 머리글 run_id 「없음」 1칸 + 모든 본문 줄이 남는 줄 3칸 + 기다린 줄 셋이 파일에 없음 22 × 3칸
-    assert_eq!(c.items[0].measured, 70.0);
+    // 머리글 run_id 「없음」 1칸 + 모든 본문 줄이 남는 줄 3칸 + 기다린 줄 셋이 파일에 없음 24 × 3칸
+    assert_eq!(c.items[0].measured, 76.0);
     assert!(
         c.items[0]
             .details
@@ -1062,7 +1091,7 @@ fn xc_one(book: &XBook, reports: &[Value]) -> Item {
 fn compare_xlsx_all_match() {
     let item = xc_one(&xc_book(&xcgood_rows()), &reports3());
     assert_eq!(item.verdict, Verdict::Match);
-    assert_eq!(item.cells, Some(88));
+    assert_eq!(item.cells, Some(96));
 }
 
 #[test]
@@ -1076,7 +1105,7 @@ fn compare_xlsx_all_empty_has_no_line() {
 fn compare_xlsx_sheet_missing() {
     let item = xc_one(&no_sheet(), &reports3());
     assert_eq!(item.verdict, Verdict::Mismatch);
-    assert_eq!(item.measured, 88.0);
+    assert_eq!(item.measured, 96.0);
 }
 
 #[test]
@@ -1107,8 +1136,8 @@ fn compare_xlsx_run_id_cell_is_text() {
     assert_eq!(item.verdict, Verdict::Mismatch);
     // run_id가 글자가 아닌 줄은 남는 줄 1칸
     // + run 1의 첫 진단 자리에 둘째 줄이 놓여 다른 칸 9개(xlsx_swapped_rows와 같은 9칸)
-    // + run 1의 둘째 진단이 파일에 없음 22칸 = 32
-    assert_eq!(item.measured, 32.0);
+    // + run 1의 둘째 진단이 파일에 없음 24칸 = 34
+    assert_eq!(item.measured, 34.0);
 }
 
 #[test]
