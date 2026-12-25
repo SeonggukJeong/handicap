@@ -21,7 +21,8 @@ use crate::grpc::coordinator::{CoordinatorState, plausible_second, plausible_sta
 use crate::latency_basis::LatencyBasis;
 use crate::sample::window_hist_per_window;
 use crate::stair::{
-    BandKind, Bound, Judgement, SaturationStopMode, StairAccumulator, StairConfig, band_at, judge,
+    BandKind, Bound, Judgement, SaturationStopMode, StairAccumulator, StairConfig, band_at,
+    in_monitored_range, judge, total_ms,
 };
 use crate::stair_live::{EmergencyNow, LiveInputs, LiveState, build_live};
 
@@ -258,10 +259,9 @@ struct LiveKey {
 impl StairMonitor {
     /// 계단 run이면 자동 정지 칸과 무관하게 만든다(칸이 꺼져 있으면 정지 없이 판정·요약만).
     pub fn new(cfg: &StairConfig, expected: u32) -> Self {
-        let step_ms = i64::from(cfg.ramp_seconds + cfg.hold_seconds) * 1000;
         Self {
             cfg: cfg.clone(),
-            total_ms: step_ms.saturating_mul(cfg.targets.len() as i64),
+            total_ms: total_ms(cfg),
             acc: StairAccumulator::new(cfg, false),
             expected,
             workers: BTreeMap::new(),
@@ -518,8 +518,7 @@ impl StairMonitor {
     /// 초 t가 감시 범위(첫 워커 t0 ~ 마지막 워커의 마지막 계단 끝)에 드나. 등록 미달이면 모름(None).
     fn in_range(&self, t: i64) -> Option<bool> {
         let (lo, hi) = self.registered_t0s()?;
-        let start = t.saturating_mul(1000);
-        Some(start.saturating_add(1000) > lo && start < hi.saturating_add(self.total_ms))
+        Some(in_monitored_range(t, lo, hi, self.total_ms))
     }
 
     /// 초 t의 데이터가 다 왔나: 등록 완료 ∧ 시작 시각을 보낸 워커마다 끝났거나 수위 ≥ t.
@@ -615,13 +614,7 @@ impl StairMonitor {
             phase: Some(phase),
             decided_at_ms: now_ms,
             stopped_at_ms: 0,
-            emergency: Some(EmergencyStats {
-                max_error_rate: hit.max_error_rate,
-                max_p99_us: hit.max_p99_us,
-                seconds: hit.seconds,
-                error_hit: hit.error_hit,
-                p99_hit: hit.p99_hit,
-            }),
+            emergency: Some(EmergencyStats::from(hit)),
             slot_limited: false,
         }
     }
@@ -1192,6 +1185,7 @@ mod tests {
         assert_eq!(stop.judged_through, 3);
         assert_eq!(stop.phase, None);
         assert_eq!(stop.emergency, None);
+        assert_eq!(stop.first_bad_step, None);
         assert_eq!(stop.decided_at_ms, NOW2);
         assert_eq!(stop.stopped_at_ms, 0);
         assert!(!stop.slot_limited);

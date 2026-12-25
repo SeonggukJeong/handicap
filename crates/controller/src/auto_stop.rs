@@ -175,6 +175,18 @@ pub struct EmergencyStats {
     pub p99_hit: bool,
 }
 
+impl From<&EmergencyHit> for EmergencyStats {
+    fn from(h: &EmergencyHit) -> Self {
+        Self {
+            max_error_rate: h.max_error_rate,
+            max_p99_us: h.max_p99_us,
+            seconds: h.seconds,
+            error_hit: h.error_hit,
+            p99_hit: h.p99_hit,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StopInfo {
     pub kind: StopKind,
@@ -338,12 +350,14 @@ mod tests {
         let mut t = emergency(3, 5);
         assert!(obs(&mut t, 10, BAD_ERR).is_none());
         assert!(t.observe(11, 100, 0, 1000).is_none());
-        assert!(obs(&mut t, 12, BAD_ERR).is_none());
-        // 요청 2건 = 보류: 연속을 끊지도 새로 시작하지도 않는다.
-        assert!(t.observe(13, 2, 2, 1000).is_none());
-        assert!(obs(&mut t, 14, BAD_ERR).is_none());
-        let h = obs(&mut t, 15, BAD_ERR).unwrap();
-        assert_eq!((h.first_bad_ts, h.last_bad_ts), (12, 15));
+        // 요청 2건 = 보류: 모두 오류여도 연속을 시작하지 않는다.
+        assert!(t.observe(12, 2, 2, 1000).is_none());
+        assert!(obs(&mut t, 13, BAD_ERR).is_none());
+        // 연속 중의 보류 초는 연속을 끊지도 새로 시작하지도 않는다.
+        assert!(t.observe(14, 2, 2, 1000).is_none());
+        assert!(obs(&mut t, 15, BAD_ERR).is_none());
+        let h = obs(&mut t, 16, BAD_ERR).unwrap();
+        assert_eq!((h.first_bad_ts, h.last_bad_ts), (13, 16));
         t.reset();
         assert!(obs(&mut t, 20, BAD_ERR).is_none());
         assert!(obs(&mut t, 21, BAD_ERR).is_none());

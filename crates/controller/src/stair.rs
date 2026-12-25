@@ -1,14 +1,14 @@
 //! 계단 시험(stage-saturation-table) — profile.stair 설정·stages 펼침·정규화.
 //! 와이어(proto)엔 없다: 워커는 펼쳐진 `stages`만 받는다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use handicap_engine::Stage;
 use handicap_engine::percentiles::merge_into;
 use hdrhistogram::Histogram;
 use serde::{Deserialize, Serialize};
 
-use crate::auto_stop::{AutoStopRecord, StopInfo, StopKind};
+use crate::auto_stop::{AutoStopRecord, EmergencyStats, EmergencyTracker, StopInfo, StopKind};
 use crate::sample::window_hist_per_window;
 use crate::store::connections::ConnectionSecondRow;
 use crate::store::metrics::WindowWithHdr;
@@ -494,6 +494,26 @@ pub struct StairHeadline {
     /// 「N iter/s까지 정상」의 N (`all_ok`·`ok_then_unmeasured`만).
     pub through_target: Option<u32>,
     pub first_fail_hint: bool,
+    /// 즉시 정지로 좁힌 한계 구간. 해당 없는 run은 키를 내지 않는다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<StairLimit>,
+}
+
+/// 한계가 있는 구간 `above`~`below` iter/s. `above`·`slot_target`은 없으면 `null`로 낸다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StairLimit {
+    /// 마지막 정상 계단의 목표.
+    pub above: Option<u32>,
+    pub below: u32,
+    /// 정지를 정한 계단의 목표와 그때의 구간.
+    pub stop_target: u32,
+    pub stop_phase: BandKind,
+    /// 두 계단에서 따로 무너져 포화로 확정했나.
+    pub confirmed: bool,
+    /// 확정했고, 정지한 계단이 실패 계단의 바로 다음인가.
+    pub next: bool,
+    /// 슬롯 부족 의심으로 실패해 근거로 쓰지 않은 계단의 목표.
+    pub slot_target: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -863,10 +883,143 @@ fn q(h: &Option<Histogram<u64>>, quantile: f64) -> u64 {
     h.as_ref().map_or(0, |h| h.value_at_quantile(quantile))
 }
 
+/// 전체 계단 길이(ms).
+pub(crate) fn total_ms(cfg: &StairConfig) -> i64 {
+    (i64::from(cfg.ramp_seconds + cfg.hold_seconds) * 1000).saturating_mul(cfg.targets.len() as i64)
+}
+
+/// 즉시 정지가 세는 초인가: 가장 이른 시작 시각 ~ 가장 늦은 시작 시각 + 전체 계단 길이.
+pub(crate) fn in_monitored_range(ts: i64, earliest_t0: i64, latest_t0: i64, total_ms: i64) -> bool {
+    let start = ts.saturating_mul(1000);
+    start.saturating_add(1000) > earliest_t0 && start < latest_t0.saturating_add(total_ms)
+}
+
+/// 저장된 초별 행을 감시와 같은 계수기로 다시 세어, 즉시 정지를 정한 연속이 시작된 계단(가장 늦게
+/// 시작한 부하기 기준)을 구한다. 다시 센 결과가 기록과 하나라도 다르면 None.
+/// `rows`는 계단 집계에서 빠지는 일 없는 부하기의 행까지 모두 받는다 — 감시가 그렇게 센다.
+pub(crate) fn recount_first_bad_step(
+    cfg: &StairConfig,
+    stop: &StopInfo,
+    rows: &[WindowWithHdr],
+    starts: &[WorkerStartRow],
+) -> Option<u32> {
+    let limits = cfg.auto_stop.as_ref()?.emergency.as_ref()?;
+    let recorded = stop.emergency.as_ref()?;
+    let earliest = starts.iter().map(|s| s.started_at_ms).min()?;
+    let latest = starts.iter().map(|s| s.started_at_ms).max()?;
+    let started: BTreeSet<&str> = starts.iter().map(|s| s.worker_id.as_str()).collect();
+    if rows.iter().any(|r| !started.contains(r.worker_id.as_str())) {
+        return None;
+    }
+
+    let total = total_ms(cfg);
+    let mut order: Vec<&WindowWithHdr> = rows
+        .iter()
+        .filter(|r| in_monitored_range(r.ts_second, earliest, latest, total))
+        .collect();
+    order.sort_by_key(|r| r.ts_second);
+    let mut tracker = EmergencyTracker::new(limits);
+    // 한 초씩 — 초의 분포는 다음 초로 넘어가기 전에 버린다.
+    let hit = order
+        .chunk_by(|a, b| a.ts_second == b.ts_second)
+        .find_map(|sec| {
+            let (mut count, mut errors, mut hist) = (0u64, 0u64, None);
+            for r in sec {
+                add(&mut count, r.count);
+                add(&mut errors, r.error_count);
+                if let Some(h) =
+                    window_hist_per_window(&r.hdr_histogram, r.failed_hdr_histogram.as_deref())
+                {
+                    merge_opt(&mut hist, &h);
+                }
+            }
+            tracker.observe(sec[0].ts_second, count, errors, q(&hist, 0.99))
+        })?;
+
+    // 최대 오류율은 같은 정수의 나눗셈이고 JSON을 오가도 비트가 같아(`float_roundtrip`) 그대로 견준다.
+    let same = band_at(cfg, earliest, hit.last_bad_ts).0 == stop.decided_step
+        && EmergencyStats::from(&hit) == *recorded;
+    same.then(|| band_at(cfg, latest, hit.first_bad_ts).0)
+}
+
+/// 즉시 정지를 판정에 반영하고 한계 구간을 낸다. 해당 없으면 None이고 `j`는 그대로다.
+///
+/// - 실패를 확인하지 못한 계단 `k` 뒤에서 정지: 기준을 넘은 초의 연속이 `k` 뒤에서 시작했으면 두 번 따로
+///   무너진 것이라 `k` 행과 머리글을 포화로 확정한다. `k`에서 이어졌거나 모르면 의심으로 둔다.
+/// - `k`가 슬롯 부족 의심이거나 실패 계단이 없으면 정지한 계단까지를 구간으로 하고 의심으로 둔다.
+///
+/// `j.saturation`은 바꾸지 않는다. `recount`는 연속이 시작된 계단이 기록에 없을 때만 부른다.
+pub(crate) fn apply_emergency_stop(
+    j: &mut Judgement,
+    targets: &[u32],
+    stop: &StopInfo,
+    recount: impl FnOnce() -> Option<u32>,
+) -> Option<StairLimit> {
+    if stop.kind != StopKind::Emergency {
+        return None;
+    }
+    let stop_phase = stop.phase?;
+    let d = stop.decided_step as usize;
+    let stop_target = *targets.get(d)?;
+    let suspect = StairLimit {
+        above: j.last_ok.map(|l| targets[l]),
+        below: stop_target,
+        stop_target,
+        stop_phase,
+        confirmed: false,
+        next: false,
+        slot_target: None,
+    };
+    match j.headline {
+        HeadlineKind::Unconfirmed => {
+            let k = j.saturation.filter(|&k| d > k)?;
+            if j.slot_limited[k] {
+                return Some(StairLimit {
+                    slot_target: Some(targets[k]),
+                    ..suspect
+                });
+            }
+            let confirmed = stop
+                .first_bad_step
+                .or_else(recount)
+                .is_some_and(|b| b as usize > k);
+            if confirmed {
+                j.states[k] = StepState::Saturated;
+                j.headline = HeadlineKind::Saturated;
+            }
+            Some(StairLimit {
+                below: targets[k],
+                confirmed,
+                next: confirmed && d == k + 1,
+                ..suspect
+            })
+        }
+        HeadlineKind::OkThenUnmeasured | HeadlineKind::NoData => {
+            if j.last_ok.is_some_and(|l| d <= l) {
+                return None;
+            }
+            j.headline = HeadlineKind::Unconfirmed;
+            Some(suspect)
+        }
+        HeadlineKind::Saturated | HeadlineKind::AllOk => None,
+    }
+}
+
 /// 머리말 숫자. 「첫 계단만 튀었을 수 있음」 힌트는 포화 머리말(정상 계단 없음)에만 둔다(§5.3).
-fn stair_headline(j: &Judgement, targets: &[u32]) -> StairHeadline {
+fn stair_headline(j: &Judgement, targets: &[u32], limit: Option<StairLimit>) -> StairHeadline {
     let t = |i: usize| targets[i];
+    if let Some(limit) = limit {
+        return StairHeadline {
+            kind: j.headline,
+            saturated_target: Some(limit.below),
+            last_ok_target: j.last_ok.map(t),
+            through_target: None,
+            first_fail_hint: false,
+            limit: Some(limit),
+        };
+    }
     StairHeadline {
+        limit: None,
         kind: j.headline,
         saturated_target: j.saturation.map(t),
         last_ok_target: j.last_ok.map(t),
@@ -1003,7 +1156,12 @@ pub fn build_stair_report(
             }
         }
     }
-    let j = judge(&numbers, cfg);
+    let mut j = judge(&numbers, cfg);
+    let limit = stop.and_then(|s| {
+        apply_emergency_stop(&mut j, &cfg.targets, s, || {
+            recount_first_bad_step(cfg, s, rows, &inp.starts)
+        })
+    });
 
     // 계단별 새 연결 수: 줄마다 보낸 부하기 자신의 측정 창으로 배정한다. 판정은 이 값을 읽지 않는다.
     let connections_opened: Option<Vec<u64>> = inp.connections.as_ref().map(|lines| {
@@ -1117,7 +1275,7 @@ pub fn build_stair_report(
     let dropped_explained = !unknown && any_dropped && all_explained;
 
     let t = |i: usize| cfg.targets[i];
-    let headline = stair_headline(&j, &cfg.targets);
+    let headline = stair_headline(&j, &cfg.targets, limit);
 
     let seconds = secs
         .into_iter()
@@ -1937,7 +2095,7 @@ mod judge_tests {
         let j = judge(&steps, &cfg(None));
         assert_eq!(j.headline, HeadlineKind::Unconfirmed);
         assert!(j.later_ok_after_first_fail);
-        assert!(!stair_headline(&j, &targets).first_fail_hint);
+        assert!(!stair_headline(&j, &targets, None).first_fail_hint);
         // 대조: 포화 머리말 + 뒤 정상이면 true.
         let steps = vec![
             s(100, 100.0, 1000, 0.5, 0),
@@ -1946,7 +2104,7 @@ mod judge_tests {
         ];
         let j = judge(&steps, &cfg(None));
         assert_eq!(j.headline, HeadlineKind::Saturated);
-        let h = stair_headline(&j, &targets);
+        let h = stair_headline(&j, &targets, None);
         assert!(h.first_fail_hint);
         assert_eq!(
             (h.saturated_target, h.last_ok_target, h.through_target),
@@ -1962,5 +2120,349 @@ mod judge_tests {
         let bad = judge(&p99s(&[1000, 3000]), &cfg(None));
         assert_eq!(bad.states, vec![Ok, Saturated]);
         assert_eq!(bad.reasons[1][0].kind, ReasonKind::P99Relative);
+    }
+}
+
+#[cfg(test)]
+mod emergency_stop_tests {
+    use super::*;
+    use crate::report::fresh_hist;
+    use crate::stair_monitor::{MonitorMsg, StairMonitor};
+    use handicap_proto::v1 as pb;
+    use hdrhistogram::serialization::{Serializer, V2Serializer};
+
+    const T0: i64 = 1_000_000; // 초
+
+    fn stop(decided: u32, phase: Option<BandKind>, first_bad_step: Option<u32>) -> StopInfo {
+        StopInfo {
+            kind: StopKind::Emergency,
+            mode: None,
+            failed_steps: vec![],
+            decided_step: decided,
+            judged_through: i64::from(decided) - 1,
+            phase,
+            decided_at_ms: 1,
+            stopped_at_ms: 2,
+            emergency: None,
+            slot_limited: false,
+            first_bad_step,
+        }
+    }
+
+    /// 'o' 정상 · 'f' 오류율 실패 · 'd' dropped만 실패 · 'n' 측정 안 됨. 목표는 100·200·….
+    fn jud(spec: &str) -> (Judgement, Vec<u32>) {
+        let nums: Vec<StepNumbers> = spec
+            .chars()
+            .zip(1u32..)
+            .map(|(c, i)| StepNumbers {
+                target: 100 * i,
+                achieved: None,
+                dropped: Some(if c == 'd' { 5 } else { 0 }),
+                error_rate: if c == 'f' { 0.5 } else { 0.0 },
+                p99_us: 1_000,
+                measured: c != 'n',
+            })
+            .collect();
+        let targets: Vec<u32> = nums.iter().map(|n| n.target).collect();
+        let cfg = StairConfig {
+            targets: targets.clone(),
+            hold_seconds: 60,
+            ramp_seconds: 5,
+            discard_seconds: 10,
+            p99_cap_ms: None,
+            auto_stop: None,
+        };
+        (judge(&nums, &cfg), targets)
+    }
+
+    fn never() -> Option<u32> {
+        panic!("다시 세지 않아야 한다")
+    }
+
+    #[test]
+    fn confirming_changes_only_the_failed_row_and_headline() {
+        let (before, targets) = jud("ofn");
+        let mut j = before.clone();
+        let limit = apply_emergency_stop(
+            &mut j,
+            &targets,
+            &stop(2, Some(BandKind::Ramp), Some(2)),
+            never,
+        )
+        .unwrap();
+        assert!(limit.confirmed && limit.next);
+        let want = Judgement {
+            states: vec![StepState::Ok, StepState::Saturated, StepState::NotMeasured],
+            headline: HeadlineKind::Saturated,
+            ..before
+        };
+        assert_eq!(j, want);
+    }
+
+    #[test]
+    fn suspect_rows_keep_the_judgement_and_saturation() {
+        // (나)와 (다): 머리글만 바뀐다.
+        for (spec, d) in [("odn", 2), ("oon", 2), ("n", 0)] {
+            let (before, targets) = jud(spec);
+            let mut j = before.clone();
+            let limit = apply_emergency_stop(
+                &mut j,
+                &targets,
+                &stop(d, Some(BandKind::Ramp), Some(d)),
+                never,
+            )
+            .unwrap();
+            assert!(!limit.confirmed && !limit.next, "{spec}");
+            assert_eq!(limit.below, targets[d as usize], "{spec}");
+            let want = Judgement {
+                headline: HeadlineKind::Unconfirmed,
+                ..before
+            };
+            assert_eq!(j, want, "{spec}");
+        }
+    }
+
+    #[test]
+    fn recount_runs_only_for_an_old_record_after_a_failed_step() {
+        // 슬롯 부족 의심·실패 계단 없음·d ≤ k는 옛 기록이어도 다시 세지 않는다.
+        for (spec, d) in [("odn", 2), ("oon", 2), ("ofn", 1)] {
+            let (mut j, targets) = jud(spec);
+            apply_emergency_stop(
+                &mut j,
+                &targets,
+                &stop(d, Some(BandKind::Ramp), None),
+                never,
+            );
+        }
+        for (b, confirmed) in [(Some(2), true), (Some(1), false), (None, false)] {
+            let (mut j, targets) = jud("ofn");
+            let l =
+                apply_emergency_stop(&mut j, &targets, &stop(2, Some(BandKind::Ramp), None), || b)
+                    .unwrap();
+            assert_eq!(l.confirmed, confirmed, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn unusable_record_changes_nothing() {
+        // 구간이 없는 기록, 계단 수를 넘는 정지 계단.
+        for s in [
+            stop(2, None, Some(2)),
+            stop(3, Some(BandKind::Ramp), Some(3)),
+            stop(u32::MAX, Some(BandKind::Ramp), Some(u32::MAX)),
+        ] {
+            for spec in ["ofn", "oon", "nnn"] {
+                let (before, targets) = jud(spec);
+                let mut j = before.clone();
+                assert_eq!(apply_emergency_stop(&mut j, &targets, &s, never), None);
+                assert_eq!(j, before);
+            }
+        }
+    }
+
+    /// 상승 5 · 유지 20 · 버림 5 → 계단 25초. 기준: 오류율 5 % · p99 2000 ms · 3초 연속 · 최소 20건.
+    fn cfg25() -> StairConfig {
+        StairConfig {
+            targets: vec![10, 20, 30, 40, 50],
+            hold_seconds: 20,
+            ramp_seconds: 5,
+            discard_seconds: 5,
+            p99_cap_ms: None,
+            auto_stop: Some(AutoStopConfig {
+                saturation: None,
+                emergency: Some(EmergencyStop {
+                    error_rate_pct: 5.0,
+                    p99_ms: 2000,
+                    consecutive_seconds: 3,
+                    min_requests: 20,
+                }),
+            }),
+        }
+    }
+
+    fn row(w: &str, ts: i64, count: i64, errors: i64, p99_us: u64) -> WindowWithHdr {
+        let mut h = fresh_hist();
+        h.record_n(p99_us, count as u64).unwrap();
+        let mut hdr = Vec::new();
+        V2Serializer::new().serialize(&h, &mut hdr).unwrap();
+        WindowWithHdr {
+            ts_second: ts,
+            step_id: "s".into(),
+            worker_id: w.into(),
+            count,
+            error_count: errors,
+            status_counts: "{}".into(),
+            hdr_histogram: hdr,
+            failed_hdr_histogram: None,
+            failure_kinds: None,
+        }
+    }
+
+    /// 부하기마다 (id, 시작 지연 ms) — `bad_from`(T0 기준 초)부터 3초가 기준을 넘는다.
+    /// 앞서 한 초(T0+30)도 넘지만 정상 초로 끊긴다. 부하기마다 오류 수가 달라 합쳐야만 기록과 같다.
+    fn fixture(ws: &[(&str, i64)], bad_from: i64) -> (Vec<WindowWithHdr>, Vec<WorkerStartRow>) {
+        let mut rows = Vec::new();
+        for (k, &(w, delay)) in ws.iter().enumerate() {
+            for o in delay / 1000..=bad_from + 2 {
+                let errors = match o {
+                    30 => 40,
+                    o if o >= bad_from => 17 + 6 * k as i64,
+                    _ => 0,
+                };
+                rows.push(row(w, T0 + o, 60, errors, 2000 + 100 * k as u64));
+            }
+        }
+        let starts = ws
+            .iter()
+            .map(|&(w, delay)| WorkerStartRow {
+                worker_id: w.into(),
+                started_at_ms: T0 * 1000 + delay,
+            })
+            .collect();
+        (rows, starts)
+    }
+
+    /// 같은 초를 감시에 보내 얻은 정지 기록(10초씩 번갈아).
+    fn monitor_stop(
+        cfg: &StairConfig,
+        rows: &[WindowWithHdr],
+        starts: &[WorkerStartRow],
+    ) -> StopInfo {
+        let mut m = StairMonitor::new(cfg, starts.len() as u32);
+        let mut stops = Vec::new();
+        let last = rows.iter().map(|r| r.ts_second).max().unwrap();
+        for from in (T0..=last).step_by(10) {
+            for s in starts {
+                let mine: Vec<_> = rows
+                    .iter()
+                    .filter(|r| r.worker_id == s.worker_id)
+                    .filter(|r| (from..from + 10).contains(&r.ts_second))
+                    .collect();
+                let b = pb::MetricBatch {
+                    run_id: "R".into(),
+                    worker_id: s.worker_id.clone(),
+                    windows: mine
+                        .iter()
+                        .map(|r| pb::MetricWindow {
+                            ts_second: r.ts_second,
+                            step_id: r.step_id.clone(),
+                            count: r.count as u64,
+                            error_count: r.error_count as u64,
+                            hdr_histogram: r.hdr_histogram.clone(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    open_loop_seconds: mine
+                        .iter()
+                        .map(|r| pb::OpenLoopSecond {
+                            ts_second: r.ts_second,
+                            launched: 60,
+                            completed: 60,
+                            dropped: 0,
+                        })
+                        .collect(),
+                    open_loop_started_at_ms: s.started_at_ms,
+                    ..Default::default()
+                };
+                stops.extend(m.on_msg(MonitorMsg::Batch(b), (T0 + 300) * 1000).stop);
+            }
+        }
+        assert_eq!(stops.len(), 1);
+        stops.remove(0)
+    }
+
+    #[test]
+    fn recount_first_bad_step_matches_the_monitor() {
+        let c = cfg25();
+        // 앞 계단 끝 2초 + 다음 계단 첫 초 / 셋 모두 다음 계단 / 2초 늦게 시작한 부하기.
+        let one = [("w0", 0)];
+        let two = [("w0", 0), ("w1", 2000)];
+        for (ws, bad_from, want) in [(&one[..], 48, 1), (&one[..], 50, 2), (&two[..], 50, 1)] {
+            let (mut rows, starts) = fixture(ws, bad_from);
+            let rec = monitor_stop(&c, &rows, &starts);
+            assert_eq!((rec.decided_step, rec.first_bad_step), (2, Some(want)));
+            // DB에 글자로 저장된 뒤에도 같은 값이어야 한다(최대 오류율은 끝없는 소수).
+            let text = serde_json::to_string(&rec).unwrap();
+            let rec: StopInfo = serde_json::from_str(&text).unwrap();
+            assert_eq!(recount_first_bad_step(&c, &rec, &rows, &starts), Some(want));
+            rows.reverse();
+            assert_eq!(recount_first_bad_step(&c, &rec, &rows, &starts), Some(want));
+        }
+    }
+
+    #[test]
+    fn recount_ignores_seconds_outside_the_monitored_range() {
+        // 부하 시작 전과 마지막 계단 끝 뒤의 초는 감시가 세지 않는다.
+        let c = cfg25();
+        let (mut rows, starts) = fixture(&[("w0", 0)], 50);
+        let rec = monitor_stop(&c, &rows, &starts);
+        for ts in [T0 - 3, T0 - 2, T0 - 1] {
+            rows.push(row("w0", ts, 60, 60, 2000));
+        }
+        assert_eq!(recount_first_bad_step(&c, &rec, &rows, &starts), Some(2));
+
+        // 전체 125초: 마지막 3초(122..=124)는 세고, 끝난 뒤 3초(125..=127)는 세지 않는다.
+        let last_step = StopInfo {
+            decided_step: 4,
+            ..rec
+        };
+        for (bad_from, want) in [(122, Some(4)), (125, None)] {
+            let (rows, starts) = fixture(&[("w0", 0)], bad_from);
+            let got = recount_first_bad_step(&c, &last_step, &rows, &starts);
+            assert_eq!(got, want, "{bad_from}");
+        }
+    }
+
+    #[test]
+    fn recount_is_unknown_when_anything_differs() {
+        let c = cfg25();
+        let (rows, starts) = fixture(&[("w0", 0), ("w1", 0)], 50);
+        let rec = monitor_stop(&c, &rows, &starts);
+        assert_eq!(
+            recount_first_bad_step(&c, &rec, &rows, &starts),
+            Some(2),
+            "대조"
+        );
+
+        let em = |f: fn(&mut EmergencyStats)| {
+            let mut s = rec.clone();
+            f(s.emergency.as_mut().unwrap());
+            s
+        };
+        let changed = [
+            em(|e| e.seconds += 1),
+            em(|e| e.max_p99_us += 1),
+            em(|e| e.max_error_rate = e.max_error_rate.next_up()),
+            em(|e| e.error_hit = !e.error_hit),
+            em(|e| e.p99_hit = !e.p99_hit),
+            StopInfo {
+                decided_step: 3,
+                ..rec.clone()
+            },
+            StopInfo {
+                emergency: None,
+                ..rec.clone()
+            },
+        ];
+        for (i, s) in changed.iter().enumerate() {
+            assert_eq!(recount_first_bad_step(&c, s, &rows, &starts), None, "{i}");
+        }
+        assert_eq!(recount_first_bad_step(&c, &rec, &rows, &[]), None);
+        assert_eq!(recount_first_bad_step(&c, &rec, &[], &starts), None);
+        // 행을 보낸 부하기의 시작 시각을 모르면 가장 늦은 시작도 모른다.
+        assert_eq!(recount_first_bad_step(&c, &rec, &rows, &starts[..1]), None);
+        for auto_stop in [
+            None,
+            Some(AutoStopConfig {
+                saturation: Some(SaturationStopMode::TwoFails),
+                emergency: None,
+            }),
+        ] {
+            let c = StairConfig {
+                auto_stop,
+                ..c.clone()
+            };
+            assert_eq!(recount_first_bad_step(&c, &rec, &rows, &starts), None);
+        }
     }
 }

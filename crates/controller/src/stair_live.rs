@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::auto_stop::{StopInfo, step_failed};
 use crate::stair::{
     BandKind, Judgement, P99_FAST_US, Reason, SaturationStopMode, StairConfig, StepState,
-    stop_row_state,
+    apply_emergency_stop, stop_row_state,
 };
 
 /// 리포트 `StepState` 9종과 같은 이름·같은 직렬화 + 실행 중 전용 3종.
@@ -94,9 +94,15 @@ pub fn live_step_state(s: StepState) -> LiveStepState {
 
 pub fn build_live(inp: &LiveInputs) -> LiveState {
     let n = inp.cfg.targets.len();
-    let judged_states: &[StepState] = inp
-        .judgement
-        .map_or(&[][..], |j| &j.states[..inp.judged.min(j.states.len())]);
+    // 정지 기록이 있으면 리포트와 같은 규칙을 판정 사본에 적용한다. 연속이 시작된 계단은 기록에 있다.
+    let stopped = inp.judgement.zip(inp.stop).map(|(j, stop)| {
+        let mut j = j.clone();
+        apply_emergency_stop(&mut j, &inp.cfg.targets, stop, || None);
+        j
+    });
+    let judgement = stopped.as_ref().or(inp.judgement);
+    let judged_states: &[StepState] =
+        judgement.map_or(&[][..], |j| &j.states[..inp.judged.min(j.states.len())]);
 
     let judged = judged_states.len();
     // 판정이 현재 구간을 앞질렀으면(감시가 구간 신호보다 먼저 판정) 다음 계단 상승 중으로 올려 보인다.
@@ -129,7 +135,7 @@ pub fn build_live(inp: &LiveInputs) -> LiveState {
 
     let mode = inp.cfg.auto_stop.as_ref().and_then(|a| a.saturation);
     let step_reasons = (0..n)
-        .map(|i| match inp.judgement {
+        .map(|i| match judgement {
             Some(j) if i < judged => LiveStepReasons {
                 reasons: j.reasons[i].clone(),
                 slot_limited: j.slot_limited[i],
@@ -153,7 +159,7 @@ pub fn build_live(inp: &LiveInputs) -> LiveState {
             && judged + 1 < n
             && !judged_states.contains(&StepState::NotMeasured)
             && (mode == SaturationStopMode::FirstFail
-                || (judged >= 1 && inp.judgement.is_some_and(|j| step_failed(j, judged - 1))))
+                || (judged >= 1 && judgement.is_some_and(|j| step_failed(j, judged - 1))))
     });
 
     LiveState {
@@ -161,7 +167,7 @@ pub fn build_live(inp: &LiveInputs) -> LiveState {
         phase: current.map(|c| c.1),
         step_states,
         step_reasons,
-        last_ok_step: inp.judgement.and_then(|j| j.last_ok).map(|i| i as u32),
+        last_ok_step: judgement.and_then(|j| j.last_ok).map(|i| i as u32),
         next_fail_stops,
         emergency_now: inp.emergency_now.clone(),
         suspended_seconds: inp.suspended_seconds,
@@ -461,6 +467,43 @@ mod tests {
                 L::Skipped
             ]
         );
+    }
+
+    #[test]
+    fn emergency_stop_after_failed_step_uses_report_rule() {
+        let c = cfg(3, None);
+        let j = jud("of", 3);
+        assert_eq!(j.states[1], StepState::Unconfirmed, "대조");
+        let live = |first_bad_step| {
+            let s = StopInfo {
+                phase: Some(BandKind::Ramp),
+                first_bad_step,
+                ..stop_info(StopKind::Emergency, 2, 1, T0 + 2 * step_ms(&c) + 1500)
+            };
+            let mut i = inp(&c, 2, Some(&j));
+            i.stop = Some(&s);
+            i.stopped = true;
+            i.stop_t0_ms = Some(T0);
+            build_live(&i)
+        };
+        let confirmed = live(Some(2));
+        assert_eq!(
+            confirmed.step_states,
+            vec![L::Ok, L::Saturated, L::EmergencyStopped]
+        );
+        for suspect in [live(Some(1)), live(None)] {
+            assert_eq!(
+                suspect.step_states,
+                vec![L::Ok, L::Unconfirmed, L::EmergencyStopped]
+            );
+            assert_eq!(suspect.step_reasons, confirmed.step_reasons);
+            assert_eq!(suspect.last_ok_step, confirmed.last_ok_step);
+        }
+        assert_eq!(confirmed.step_reasons[1].reasons, j.reasons[1]);
+        assert_eq!(confirmed.last_ok_step, Some(0));
+        // 정지 기록이 아직 없으면 판정 그대로.
+        let l = build_live(&inp(&c, 2, Some(&j)));
+        assert_eq!(l.step_states[1], L::Unconfirmed);
     }
 
     #[test]

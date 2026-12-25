@@ -4279,6 +4279,7 @@ mod tests {
                 last_ok_target: last,
                 through_target: through,
                 first_fail_hint: hint,
+                limit: None,
             },
             knee_target: None,
             spike_targets: vec![],

@@ -9150,7 +9150,9 @@ steps:
         mod auto_stop {
             use super::*;
             use crate::auto_stop::{AutoStopRecord, EmergencyStats, StopInfo, StopKind};
-            use crate::stair::{PartialRun, SaturationStopMode};
+            use crate::stair::{
+                AutoStopConfig, EmergencyStop, PartialRun, SaturationStopMode, StairLimit,
+            };
 
             fn bad(completed: u64) -> Sec {
                 Sec {
@@ -9202,6 +9204,420 @@ steps:
             /// 상승 1·유지 10·버림 0 = 계단 11초, 측정 10초(절반 5초).
             fn c11(targets: &[u32]) -> StairConfig {
                 scfg(targets, 1, 10, 0)
+            }
+
+            /// `c11` + 즉시 정지 기준(오류율 30 % · p99 1000 ms · 3초 연속 · 최소 5건).
+            fn c11e(targets: &[u32]) -> StairConfig {
+                let mut c = c11(targets);
+                c.auto_stop = Some(AutoStopConfig {
+                    saturation: None,
+                    emergency: Some(EmergencyStop {
+                        error_rate_pct: 30.0,
+                        p99_ms: 1000,
+                        consecutive_seconds: 3,
+                        min_requests: 5,
+                    }),
+                });
+                c
+            }
+
+            /// 계단 `decided`로 올리는 중에 정한 즉시 정지. `first_bad_step`이 None이면 옛 기록.
+            fn em_rec(decided: u32, judged: i64, first_bad_step: Option<u32>) -> AutoStopRecord {
+                let at = T0 + i64::from(decided) * 11_000 + 3_000;
+                let mut r = rec(StopKind::Emergency, decided, judged, at);
+                let s = r.stop.as_mut().unwrap();
+                s.phase = Some(BandKind::Ramp);
+                s.first_bad_step = first_bad_step;
+                r
+            }
+
+            /// 부하기 하나, 초 `0..len`을 `f`로 채운 run의 리포트.
+            fn emergency_report(
+                targets: &[u32],
+                len: i64,
+                f: impl Fn(i64) -> Sec,
+                record: AutoStopRecord,
+            ) -> StairReport {
+                let mut fx = Fx::default();
+                fx.inp.starts.push(start("w", T0));
+                fx.fill("w", 1000, len, |o| Some(f(o)));
+                fx.inp.auto_stop = Some(record);
+                fx.report(&c11e(targets))
+            }
+
+            /// 계단 0 정상, 1 전부 초과, 2 앞 3초 초과(목표 100·200·…, 완료 100).
+            fn collapsed_twice(o: i64) -> Sec {
+                if o < 11 { sec(100, 2_000) } else { bad(100) }
+            }
+
+            /// (종류, 포화 목표, 마지막 정상, 「까지 정상」, 첫 계단 힌트).
+            fn head(
+                r: &StairReport,
+            ) -> (HeadlineKind, Option<u32>, Option<u32>, Option<u32>, bool) {
+                let h = &r.headline;
+                (
+                    h.kind,
+                    h.saturated_target,
+                    h.last_ok_target,
+                    h.through_target,
+                    h.first_fail_hint,
+                )
+            }
+
+            #[test]
+            fn stop_confirms_second_collapse() {
+                let r =
+                    emergency_report(&[100, 200, 300], 25, collapsed_twice, em_rec(2, 1, Some(2)));
+                use StepState::*;
+                assert_eq!(states(&r), vec![Ok, Saturated, EmergencyStopped]);
+                assert_eq!(
+                    head(&r),
+                    (HeadlineKind::Saturated, Some(200), Some(100), None, false)
+                );
+                assert_eq!(
+                    r.headline.limit,
+                    Some(StairLimit {
+                        above: Some(100),
+                        below: 200,
+                        stop_target: 300,
+                        stop_phase: BandKind::Ramp,
+                        confirmed: true,
+                        next: true,
+                        slot_target: None,
+                    })
+                );
+                assert!(!r.steps[1].reasons.is_empty());
+                let back: StairReport =
+                    serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
+                assert_eq!(back, r);
+            }
+
+            #[test]
+            fn stop_confirms_the_field_shape() {
+                // 목표 넷, 계단 2가 p99로 실패하고 계단 3으로 올리는 중에 다시 무너짐.
+                let r = emergency_report(
+                    &[20, 40, 104, 400],
+                    36,
+                    |o| match o {
+                        0..11 => sec(20, 2_000),
+                        11..22 => sec(40, 2_000),
+                        22..33 => sec(104, 100_000),
+                        _ => bad(104),
+                    },
+                    em_rec(3, 2, Some(3)),
+                );
+                use StepState::*;
+                assert_eq!(states(&r), vec![Ok, Ok, Saturated, EmergencyStopped]);
+                assert_eq!(r.steps[2].reasons[0].kind, ReasonKind::P99Relative);
+                assert_eq!(
+                    head(&r),
+                    (HeadlineKind::Saturated, Some(104), Some(40), None, false)
+                );
+                let l = r.headline.limit.unwrap();
+                assert_eq!((l.above, l.below, l.stop_target), (Some(40), 104, 400));
+                assert!(l.confirmed && l.next);
+            }
+
+            #[test]
+            fn stop_continuing_from_failed_step_is_suspect() {
+                let r =
+                    emergency_report(&[100, 200, 300], 25, collapsed_twice, em_rec(2, 1, Some(1)));
+                use StepState::*;
+                assert_eq!(states(&r), vec![Ok, Unconfirmed, EmergencyStopped]);
+                assert_eq!(
+                    head(&r),
+                    (HeadlineKind::Unconfirmed, Some(200), Some(100), None, false)
+                );
+                assert_eq!(
+                    r.headline.limit,
+                    Some(StairLimit {
+                        above: Some(100),
+                        below: 200,
+                        stop_target: 300,
+                        stop_phase: BandKind::Ramp,
+                        confirmed: false,
+                        next: false,
+                        slot_target: None,
+                    })
+                );
+            }
+
+            #[test]
+            fn stop_after_slot_limited_step() {
+                let r = emergency_report(
+                    &[100, 200, 300],
+                    25,
+                    |o| match o {
+                        0..11 => sec(100, 2_000),
+                        11..22 => Sec {
+                            dropped: 50,
+                            ..sec(150, 2_000)
+                        },
+                        _ => bad(100),
+                    },
+                    em_rec(2, 1, Some(2)),
+                );
+                use StepState::*;
+                assert_eq!(states(&r), vec![Ok, Unconfirmed, EmergencyStopped]);
+                assert_eq!(r.slot_limited_targets, vec![200]);
+                assert!(!r.dropped_explained);
+                assert_eq!(
+                    head(&r),
+                    (HeadlineKind::Unconfirmed, Some(300), Some(100), None, false)
+                );
+                assert_eq!(
+                    r.headline.limit,
+                    Some(StairLimit {
+                        above: Some(100),
+                        below: 300,
+                        stop_target: 300,
+                        stop_phase: BandKind::Ramp,
+                        confirmed: false,
+                        next: false,
+                        slot_target: Some(200),
+                    })
+                );
+            }
+
+            #[test]
+            fn stop_after_ok_steps() {
+                let r = emergency_report(
+                    &[100, 200, 300],
+                    25,
+                    |o| match o {
+                        0..11 => sec(100, 2_000),
+                        11..22 => sec(200, 2_000),
+                        _ => bad(100),
+                    },
+                    em_rec(2, 1, Some(2)),
+                );
+                use StepState::*;
+                assert_eq!(states(&r), vec![Ok, Ok, EmergencyStopped]);
+                assert_eq!(
+                    head(&r),
+                    (HeadlineKind::Unconfirmed, Some(300), Some(200), None, false)
+                );
+                assert_eq!(
+                    r.headline.limit,
+                    Some(StairLimit {
+                        above: Some(200),
+                        below: 300,
+                        stop_target: 300,
+                        stop_phase: BandKind::Ramp,
+                        confirmed: false,
+                        next: false,
+                        slot_target: None,
+                    })
+                );
+            }
+
+            #[test]
+            fn stop_without_any_ok_step() {
+                use StepState::*;
+                // ① 첫 계단이 실패하고 다음 계단에서 다시 무너짐.
+                let r = emergency_report(&[100, 200], 14, |_| bad(100), em_rec(1, 0, Some(1)));
+                assert_eq!(states(&r), vec![Saturated, EmergencyStopped]);
+                assert_eq!(
+                    head(&r),
+                    (HeadlineKind::Saturated, Some(100), None, None, false)
+                );
+                // 없는 값은 키를 빼지 않고 null로 낸다.
+                assert_eq!(
+                    serde_json::to_value(&r.headline).unwrap()["limit"],
+                    serde_json::json!({
+                        "above": null, "below": 100, "stop_target": 200, "stop_phase": "ramp",
+                        "confirmed": true, "next": true, "slot_target": null
+                    })
+                );
+
+                // ② 첫 계단으로 올리는 중에 바로 정지.
+                let r = emergency_report(&[100, 200], 3, |_| bad(100), em_rec(0, -1, Some(0)));
+                assert_eq!(states(&r), vec![EmergencyStopped, Skipped]);
+                assert_eq!(
+                    head(&r),
+                    (HeadlineKind::Unconfirmed, Some(100), None, None, false)
+                );
+                assert_eq!(
+                    r.headline.limit,
+                    Some(StairLimit {
+                        above: None,
+                        below: 100,
+                        stop_target: 100,
+                        stop_phase: BandKind::Ramp,
+                        confirmed: false,
+                        next: false,
+                        slot_target: None,
+                    })
+                );
+            }
+
+            #[test]
+            fn stop_skipping_an_unmeasured_step() {
+                let r = emergency_report(
+                    &[100, 200, 300, 400],
+                    36,
+                    collapsed_twice,
+                    em_rec(3, 1, Some(3)),
+                );
+                use StepState::*;
+                assert_eq!(
+                    states(&r),
+                    vec![Ok, Saturated, NotMeasured, EmergencyStopped]
+                );
+                assert_eq!(
+                    head(&r),
+                    (HeadlineKind::Saturated, Some(200), Some(100), None, false)
+                );
+                let l = r.headline.limit.unwrap();
+                assert!(l.confirmed && !l.next);
+                assert_eq!((l.above, l.below, l.stop_target), (Some(100), 200, 400));
+            }
+
+            /// 옛 기록(계단 2에서 정지, 판정 1까지) — `over`가 참인 초만 기준을 넘는다.
+            fn old_record_report(over: impl Fn(i64) -> bool, seconds: u32) -> StairReport {
+                let mut record = em_rec(2, 1, None);
+                let s = record.stop.as_mut().unwrap();
+                s.emergency.as_mut().unwrap().seconds = seconds;
+                emergency_report(
+                    &[100, 200, 300],
+                    25,
+                    |o| match o {
+                        o if over(o) => bad(100),
+                        0..11 => sec(100, 2_000),
+                        11..22 => sec(200, 2_000),
+                        _ => sec(300, 2_000),
+                    },
+                    record,
+                )
+            }
+
+            /// (머리글, 확정, 계단 1의 행).
+            fn verdict(r: &StairReport) -> (HeadlineKind, bool, StepState) {
+                let l = r.headline.limit.as_ref().expect("구간");
+                assert_eq!((l.above, l.below, l.stop_target), (Some(100), 200, 300));
+                (r.headline.kind, l.confirmed, r.steps[1].state)
+            }
+            const CONFIRMED: (HeadlineKind, bool, StepState) =
+                (HeadlineKind::Saturated, true, StepState::Saturated);
+            const SUSPECT: (HeadlineKind, bool, StepState) =
+                (HeadlineKind::Unconfirmed, false, StepState::Unconfirmed);
+
+            #[test]
+            fn old_record_recounted_blip() {
+                // 계단 1의 마지막 2초와 계단 2의 첫 초 — 장애 한 번이다.
+                let r = old_record_report(|o| (20..=22).contains(&o), 3);
+                assert_eq!(verdict(&r), SUSPECT);
+            }
+
+            #[test]
+            fn old_record_recounted_second_collapse() {
+                let r = old_record_report(|o| [13, 15, 22, 23, 24].contains(&o), 3);
+                assert_eq!(verdict(&r), CONFIRMED);
+            }
+
+            #[test]
+            fn old_record_that_does_not_replay() {
+                let r = old_record_report(|o| [13, 15, 22, 23, 24].contains(&o), 4);
+                assert_eq!(verdict(&r), SUSPECT);
+            }
+
+            #[test]
+            fn old_record_recount_includes_idle_workers() {
+                // 도착을 만들지 않은 부하기 z의 행도 감시는 같은 초에 합쳤다:
+                // 오류율 (50 + 60) / 200. z를 빼면 0.5라 기록과 달라진다.
+                let mut fx = Fx::default();
+                fx.inp.starts = vec![start("w", T0), start("z", T0)];
+                fx.fill("w", 1000, 25, |o| {
+                    Some(match o {
+                        13 | 15 | 22..=24 => bad(100),
+                        0..11 => sec(100, 2_000),
+                        _ => sec(200, 2_000),
+                    })
+                });
+                for ts in 1022..=1024 {
+                    fx.inp.open_loop.push(ol("z", ts, 0, 0, 0));
+                    fx.rows.push(mrow("z", ts, "s", 100, 60, &[(2_000, 100)]));
+                }
+                let mut record = em_rec(2, 1, None);
+                let s = record.stop.as_mut().unwrap();
+                s.emergency.as_mut().unwrap().max_error_rate = 110.0 / 200.0;
+                fx.inp.auto_stop = Some(record);
+                assert_eq!(verdict(&fx.report(&c11e(&[100, 200, 300]))), CONFIRMED);
+            }
+
+            #[test]
+            fn staggered_workers_one_blip_is_suspect() {
+                // 2초 늦게 시작한 b는 초 1022·1023에 아직 계단 1을 잰다 — 장애 한 번이 두 계단에 걸친다.
+                let mut fx = Fx::default();
+                fx.inp.starts = vec![start("a", T0), start("b", T0 + 2_000)];
+                for (w, t0_s) in [("a", 1000), ("b", 1002)] {
+                    fx.fill(w, t0_s, 1025 - t0_s, |o| {
+                        Some(match (t0_s + o, o) {
+                            (1022..=1024, _) => bad(100),
+                            (_, 0..11) => sec(50, 2_000),
+                            _ => sec(100, 2_000),
+                        })
+                    });
+                }
+                fx.inp.auto_stop = Some(em_rec(2, 1, None));
+                assert_eq!(verdict(&fx.report(&c11e(&[100, 200, 300]))), SUSPECT);
+            }
+
+            #[test]
+            fn no_limit_outside_the_table() {
+                let ok_then_bad = |o: i64| match o {
+                    0..11 => sec(100, 2_000),
+                    11..22 => sec(200, 2_000),
+                    _ => bad(100),
+                };
+                let targets = [100, 200, 300];
+                let suspect = (HeadlineKind::Unconfirmed, Some(200), Some(100), None, false);
+                let through = (
+                    HeadlineKind::OkThenUnmeasured,
+                    None,
+                    Some(200),
+                    Some(200),
+                    false,
+                );
+                let mut no_phase = em_rec(2, 1, Some(2));
+                no_phase.stop.as_mut().unwrap().phase = None;
+                let none = AutoStopRecord {
+                    stop: None,
+                    suspended_seconds: 0,
+                };
+                let sat = rec(StopKind::Saturation, 1, 1, T0 + 25_000);
+                for (name, r, want) in [
+                    (
+                        "포화 정지",
+                        emergency_report(&targets, 25, collapsed_twice, sat),
+                        suspect,
+                    ),
+                    (
+                        "d ≤ k",
+                        emergency_report(&targets, 25, collapsed_twice, em_rec(1, 1, Some(1))),
+                        suspect,
+                    ),
+                    (
+                        "d ≤ l",
+                        emergency_report(&targets, 25, ok_then_bad, em_rec(1, 1, Some(1))),
+                        through,
+                    ),
+                    (
+                        "구간 없는 기록",
+                        emergency_report(&targets, 25, collapsed_twice, no_phase),
+                        suspect,
+                    ),
+                    (
+                        "정지 기록 없음",
+                        emergency_report(&targets, 22, collapsed_twice, none),
+                        suspect,
+                    ),
+                ] {
+                    assert_eq!(head(&r), want, "{name}");
+                    assert_eq!(r.headline.limit, None, "{name}");
+                    let v = serde_json::to_value(&r.headline).unwrap();
+                    assert!(!v.as_object().unwrap().contains_key("limit"), "{name}");
+                }
             }
 
             #[test]
@@ -9277,9 +9693,10 @@ steps:
                 assert!(blank(&r, 1));
                 assert!(r.steps[1].reasons.is_empty(), "판정 입력 밖");
                 assert_eq!(r.steps[1].partial, None);
-                assert_eq!(r.headline.kind, HeadlineKind::OkThenUnmeasured);
-                assert_eq!(r.headline.saturated_target, None);
+                assert_eq!(r.headline.kind, HeadlineKind::Unconfirmed);
+                assert_eq!(r.headline.saturated_target, Some(200));
                 assert_eq!(r.headline.last_ok_target, Some(100));
+                assert_eq!(r.headline.through_target, None);
             }
 
             #[test]
@@ -9366,8 +9783,9 @@ steps:
                 fx.inp.auto_stop = Some(rec(StopKind::Emergency, 2, 0, 1_030_000));
                 let r = fx.report(&c);
                 assert_eq!(r.headline.last_ok_target, Some(100));
-                assert_eq!(r.headline.kind, HeadlineKind::OkThenUnmeasured);
-                assert_eq!(r.headline.through_target, Some(100));
+                assert_eq!(r.headline.kind, HeadlineKind::Unconfirmed);
+                assert_eq!(r.headline.saturated_target, Some(300));
+                assert_eq!(r.headline.through_target, None);
             }
 
             #[test]

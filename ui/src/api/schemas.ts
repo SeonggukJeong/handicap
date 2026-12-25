@@ -172,6 +172,19 @@ export const StairHeadlineSchema = z
     last_ok_target: z.number().nullish(),
     through_target: z.number().nullish(),
     first_fail_hint: z.boolean(),
+    // 즉시 정지로 좁힌 한계 구간 — 서버 skip_serializing_if → absent. 안쪽 Option은 null로 온다.
+    limit: z
+      .object({
+        above: z.number().nullable(),
+        below: z.number(),
+        stop_target: z.number(),
+        stop_phase: z.enum(["ramp", "discard", "measure"]),
+        confirmed: z.boolean(),
+        next: z.boolean(),
+        slot_target: z.number().nullable(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -221,7 +234,8 @@ export const StopInfoSchema = z
   })
   .strict();
 
-// 자동 정지 기록. 내부 Option 필드는 항상 직렬화(null) → .nullable(); 기록 키 자체는 생략 가능.
+// 자동 정지 기록. 내부 Option 필드는 항상 직렬화(null) → .nullable(). 단 stop.first_bad_step은
+// 값이 없으면 키를 생략 → .optional(). 기록 키 자체도 생략 가능.
 export const AutoStopRecordSchema = z
   .object({
     stop: StopInfoSchema.nullable(),

@@ -198,6 +198,35 @@ describe("auto-stop schemas", () => {
     expect(parse({ ...stop, first_bad_step: 1 })?.first_bad_step).toBe(1);
     expect(parse(stop)?.first_bad_step).toBeUndefined();
   });
+  describe("headline.limit", () => {
+    const limit = {
+      above: 100,
+      below: 200,
+      stop_target: 300,
+      stop_phase: "ramp",
+      confirmed: true,
+      next: true,
+      slot_target: null,
+    };
+    const withLimit = (l: object) => ({
+      ...autoStopGolden,
+      headline: { ...autoStopGolden.headline, limit: l },
+    });
+    it("accepts limit, null above/slot_target, and an absent key", () => {
+      expect(StairReportSchema.parse(withLimit(limit)).headline.limit).toEqual(limit);
+      const other = { ...limit, above: null, confirmed: false, next: false, slot_target: 200 };
+      expect(StairReportSchema.parse(withLimit(other)).headline.limit).toEqual(other);
+      expect(StairReportSchema.parse(autoStopGolden).headline.limit).toBeUndefined();
+    });
+    it.each([
+      ["unknown key", { ...limit, bogus: 1 }],
+      ["unknown stop_phase", { ...limit, stop_phase: "hold" }],
+      ["missing above", { ...limit, above: undefined }],
+      ["missing slot_target", { ...limit, slot_target: undefined }],
+    ])("rejects %s", (_name, bad) => {
+      expect(StairReportSchema.safeParse(withLimit(bad)).success).toBe(false);
+    });
+  });
   const cfg = { targets: [100], hold_seconds: 30, ramp_seconds: 2, discard_seconds: 5 };
   it("profile stair.auto_stop round-trips with nulls", () => {
     const auto_stop = {
