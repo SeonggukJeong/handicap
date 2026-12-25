@@ -110,7 +110,7 @@ closed-loop에서도 같은 식이 역방향으로 쓰인다: **필요 VU = targ
 
 - §3 사이징(단일 워커의 `max_in_flight`·CPU limit)으로 **워커 *하나*의 RPS 천장**을 먼저 잰다.
 - 목표가 그 천장보다 높으면 `worker_count = ceil(목표 RPS / 워커당 천장)`으로 워커를 늘린다. 정확히 모르면 작게 시작해 올리며 측정.
-- 사후에도 도움받는다: 단일 워커가 포화(`dropped>0`)해 cause=capacity(슬롯은 충분)면 리포트 인사이트가 **권장 worker_count**(`peak`를 per-worker로 정규화한 `M`)를 직접 안내한다(`load_gen_saturated`).
+- 사후: 리포트의 포화 인사이트(`load_gen_saturated`)는 권장 worker_count를 내지 않는다(원인은 `slots`·`sut`·`stall`, ADR-0046) — 워커 수는 위처럼 측정으로 정한다.
 - **수평 확장이 필요하면 open-loop은 `worker_count`로**(정확한 레이트 유지) — closed-loop(§2)은 VU 기반 확장이라 RPS가 latency에 떠다닌다.
 
 > **주의 — 워커당 천장은 측정값이다.** 워커당 RPS 천장은 페이로드·TLS·keep-alive·응답 크기에 크게 좌우돼 고정 상수로 못 박을 수 없다(그래서 fan-out N을 `max_in_flight÷capacity`나 `target_rps÷예산`으로 자동 유도하지 않고 **명시 노브 + 측정**으로 둔다 — ADR-0038). 아래 §5 절차로 단정 말고 잰다.

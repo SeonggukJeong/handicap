@@ -31,3 +31,11 @@
 - 대상이 간헐로 멈추면 「M ÷ 달성」 항등식(포화 중 M개 슬롯 상시 사용)이 깨지므로 권장 슬롯 수를 내지 않는다(`recommended = None`).
 - 결과 해석 키는 `delivery_interrupted_by_stall`이다.
 - 설계: `docs/superpowers/specs/2026-11-20-stall-saturation-design.md`.
+
+## 덧붙임 (field-report-1-4)
+
+- 목표가 변하는 run(요청별 목표 run, 또는 `target_rps` 없이 `stages`가 있는 run)의 run 전체 기준 포화 인사이트는 run 전체 평균이 아니라 못 보낸 초의 합계로 셈한다. `attempted_per_sec` = 그 초들의 (시작 + 못 보냄) ÷ 초 수, `achieved_per_sec` = 그 초들의 시작 ÷ 초 수, `sent_ratio` = run 전체의 시작 ÷ (시작 + 못 보냄), `recommended`(원인 `slots`) = `ceil(최고 목표 × M ÷ achieved_per_sec)`.
+- 초별 못 보낸 수의 합이 `runs.dropped`와 다르거나 초별 시작 기록을 보내지 않은(세지 않은) 부하기가 있으면 `attempted_per_sec`·`achieved_per_sec`·`drop_seconds`·`sent_ratio`·`recommended`를 비운다. 원인과 못 보낸 개수는 남기고, `stall`은 판정하지 않는다.
+- 계단 결과가 못 보낸 요청을 모두 설명하면(`dropped_explained`) 원인 `slots`를 `sut`으로 바꾸고 권장값을 비운다(`stall`은 그대로).
+- 위 「결과」의 「곡선 run의 실측 점유시간은 … 상한 추정」 줄은 이 덧붙임으로 바뀌었다. 점유시간 `M ÷ achieved_per_sec`는 이제 못 보낸 초만으로 셈하고 「(상한 추정)」은 쓰지 않는다. 사전 권장(UI 헬퍼)은 같은 식을 그대로 쓰므로 곡선·계단 run에서는 새 `achieved_per_sec`를 따라간다. 요청별 목표 run이거나 인사이트에 그 값이 없거나 원인이 `slots`가 아니면(`stall`은 따로 안내) 시나리오 walk로 셈한다.
+- 설계: `docs/superpowers/specs/2026-12-25-field-report-1-4-design.md`.
