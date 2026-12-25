@@ -118,11 +118,11 @@ function limitSecond(l: StairLimit): string {
   const ramp = l.stop_phase === "ramp";
   switch (limitBranch(l)) {
     case "confirmed":
-      return t.limitSecondConfirmed(d, l.next, ramp);
+      return t.limitSecondConfirmed(d, ramp);
     case "slot":
       return `${t.limitSecondCollapsed(d, ramp)} ${t.limitSecondAfterSlot(String(l.slot_target))}`;
     case "continued":
-      return t.limitSecondContinued(String(l.below), d, ramp);
+      return t.limitSecondContinued(String(l.below), d, l.next, ramp);
     case "collapsed":
       return `${t.limitSecondCollapsed(d, ramp)} ${t.limitSecondAlone}`;
   }

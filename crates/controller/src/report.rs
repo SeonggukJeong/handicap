@@ -8992,18 +8992,19 @@ steps:
                 Option<u32>,
             );
             #[rustfmt::skip]
-            let rows: [Row; 11] = [
+            let rows: [Row; 12] = [
                 ("confirmed_ramp", true, Some(100), 200, 300, Ramp, true, None),
                 ("confirmed_measure", true, Some(100), 200, 300, Measure, true, None),
-                ("confirmed_later_ramp", true, Some(100), 200, 400, Ramp, false, None),
-                ("confirmed_later_discard_no_last", true, None, 200, 400, Discard, false, None),
+                ("confirmed_discard_no_last", true, None, 200, 300, Discard, true, None),
                 ("slot_ramp", false, Some(100), 300, 300, Ramp, false, Some(200)),
                 ("slot_measure_no_last", false, None, 300, 300, Measure, false, Some(200)),
                 ("first_ramp", false, Some(200), 300, 300, Ramp, false, None),
                 ("first_discard", false, Some(200), 300, 300, Discard, false, None),
                 ("first_no_last", false, None, 100, 100, Ramp, false, None),
-                ("continued_ramp", false, Some(100), 200, 300, Ramp, false, None),
-                ("continued_measure_no_last", false, None, 200, 300, Measure, false, None),
+                ("continued_ramp", false, Some(100), 200, 300, Ramp, true, None),
+                ("continued_measure_no_last", false, None, 200, 300, Measure, true, None),
+                ("unmeasured_between_ramp", false, Some(100), 200, 400, Ramp, false, None),
+                ("unmeasured_between_discard_no_last", false, None, 200, 400, Discard, false, None),
             ];
             rows.into_iter()
                 .map(
@@ -9099,6 +9100,10 @@ steps:
                     "200 iter/s 계단이 실패한 뒤 300 iter/s 계단으로 올리는 중 자동 정지했습니다. 두 번 따로 무너진 것인지 알 수 없어 포화로 확정하지 않았습니다."
                         .to_string()
                 )
+            );
+            assert_eq!(
+                first_two("unmeasured_between_ramp").1,
+                "200 iter/s 계단이 실패한 뒤 400 iter/s 계단으로 올리는 중 자동 정지했습니다. 사이의 계단을 재지 못해 포화로 확정하지 않았습니다."
             );
             assert!(
                 v["headline_lines"]
@@ -9448,7 +9453,7 @@ steps:
                         stop_target: 300,
                         stop_phase: BandKind::Ramp,
                         confirmed: false,
-                        next: false,
+                        next: true,
                         slot_target: None,
                     })
                 );
@@ -9564,7 +9569,7 @@ steps:
             }
 
             #[test]
-            fn stop_skipping_an_unmeasured_step() {
+            fn stop_after_an_unmeasured_step_is_suspect() {
                 let r = emergency_report(
                     &[100, 200, 300, 400],
                     36,
@@ -9574,14 +9579,14 @@ steps:
                 use StepState::*;
                 assert_eq!(
                     states(&r),
-                    vec![Ok, Saturated, NotMeasured, EmergencyStopped]
+                    vec![Ok, Unconfirmed, NotMeasured, EmergencyStopped]
                 );
                 assert_eq!(
                     head(&r),
-                    (HeadlineKind::Saturated, Some(200), Some(100), None, false)
+                    (HeadlineKind::Unconfirmed, Some(200), Some(100), None, false)
                 );
                 let l = r.headline.limit.unwrap();
-                assert!(l.confirmed && !l.next);
+                assert!(!l.confirmed && !l.next);
                 assert_eq!((l.above, l.below, l.stop_target), (Some(100), 200, 400));
             }
 

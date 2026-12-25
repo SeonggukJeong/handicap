@@ -48,12 +48,11 @@ describe("계단 화면 ↔ 내보내기 문구 일치", () => {
     expect(exportLines(st)).toEqual(want.headline_lines_variant);
   });
 
-  it("한계 구간 변형 열한 개 — 머리글을 파일에서 읽어 같은 글", () => {
+  it("한계 구간 변형 열두 개 — 머리글을 파일에서 읽어 같은 글", () => {
     expect(want.limit_variants.map((v) => v.name)).toEqual([
       "confirmed_ramp",
       "confirmed_measure",
-      "confirmed_later_ramp",
-      "confirmed_later_discard_no_last",
+      "confirmed_discard_no_last",
       "slot_ramp",
       "slot_measure_no_last",
       "first_ramp",
@@ -61,6 +60,8 @@ describe("계단 화면 ↔ 내보내기 문구 일치", () => {
       "first_no_last",
       "continued_ramp",
       "continued_measure_no_last",
+      "unmeasured_between_ramp",
+      "unmeasured_between_discard_no_last",
     ]);
     for (const v of want.limit_variants) {
       const st = structuredClone(golden);

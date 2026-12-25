@@ -510,7 +510,8 @@ pub struct StairLimit {
     pub stop_phase: BandKind,
     /// 두 계단에서 따로 무너져 포화로 확정했나.
     pub confirmed: bool,
-    /// 확정했고, 정지한 계단이 실패 계단의 바로 다음인가.
+    /// 실패 계단이 있고, 정지한 계단이 그 바로 다음인가. 거짓이면 사이에 재지 못한 계단이 있거나 실패 계단을
+    /// 근거로 쓰지 않은 갈래다.
     pub next: bool,
     /// 슬롯 부족 의심으로 실패해 근거로 쓰지 않은 계단의 목표.
     pub slot_target: Option<u32>,
@@ -944,8 +945,9 @@ pub(crate) fn recount_first_bad_step(
 
 /// 즉시 정지를 판정에 반영하고 한계 구간을 낸다. 해당 없으면 None이고 `j`는 그대로다.
 ///
-/// - 실패를 확인하지 못한 계단 `k` 뒤에서 정지: 기준을 넘은 초의 연속이 `k` 뒤에서 시작했으면 두 번 따로
-///   무너진 것이라 `k` 행과 머리글을 포화로 확정한다. `k`에서 이어졌거나 모르면 의심으로 둔다.
+/// - 실패를 확인하지 못한 계단 `k`의 바로 다음 계단에서 정지: 기준을 넘은 초의 연속이 `k` 뒤에서 시작했으면
+///   두 번 따로 무너진 것이라 `k` 행과 머리글을 포화로 확정한다. `k`에서 이어졌거나 모르면 의심으로 둔다.
+/// - `k`와 정지한 계단 사이에 재지 못한 계단이 있으면 그 계단의 결과를 모르므로 의심으로 둔다.
 /// - `k`가 슬롯 부족 의심이거나 실패 계단이 없으면 정지한 계단까지를 구간으로 하고 의심으로 둔다.
 ///
 /// `j.saturation`은 바꾸지 않는다. `recount`는 연속이 시작된 계단이 기록에 없을 때만 부른다.
@@ -979,10 +981,12 @@ pub(crate) fn apply_emergency_stop(
                     ..suspect
                 });
             }
-            let confirmed = stop
-                .first_bad_step
-                .or_else(recount)
-                .is_some_and(|b| b as usize > k);
+            let next = d == k + 1;
+            let confirmed = next
+                && stop
+                    .first_bad_step
+                    .or_else(recount)
+                    .is_some_and(|b| b as usize > k);
             if confirmed {
                 j.states[k] = StepState::Saturated;
                 j.headline = HeadlineKind::Saturated;
@@ -990,7 +994,7 @@ pub(crate) fn apply_emergency_stop(
             Some(StairLimit {
                 below: targets[k],
                 confirmed,
-                next: confirmed && d == k + 1,
+                next,
                 ..suspect
             })
         }
@@ -2225,7 +2229,8 @@ mod emergency_stop_tests {
     #[test]
     fn recount_runs_only_for_an_old_record_after_a_failed_step() {
         // 슬롯 부족 의심·실패 계단 없음·d ≤ k는 옛 기록이어도 다시 세지 않는다.
-        for (spec, d) in [("odn", 2), ("oon", 2), ("ofn", 1)] {
+        // 사이에 재지 못한 계단이 있으면(d > k + 1) 어차피 확정하지 않으므로 세지 않는다.
+        for (spec, d) in [("odn", 2), ("oon", 2), ("ofn", 1), ("ofnn", 3)] {
             let (mut j, targets) = jud(spec);
             apply_emergency_stop(
                 &mut j,

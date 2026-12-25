@@ -130,6 +130,7 @@ export function StairCurveChart({ steps, startIndex, width, height }: Props) {
   const yDomain = logDomain(rows.flatMap((r) => [r.p99, r.p50]));
   const sat =
     startIndex ?? steps.find((s) => s.state === "saturated" || s.state === "unconfirmed")?.index;
+  const suspect = sat != null && steps.find((s) => s.index === sat)?.state !== "saturated";
   const chart = (
     <ComposedChart width={width} height={height} data={rows} margin={MARGIN}>
       <CartesianGrid strokeDasharray="3 3" />
@@ -231,7 +232,7 @@ export function StairCurveChart({ steps, startIndex, width, height }: Props) {
         </li>
         <li>
           <span className="inline-block w-3 h-3 bg-red-100 align-middle mr-1" />
-          <span>{c.legendAfter}</span>
+          <span>{suspect ? c.legendSuspectAfter : c.legendAfter}</span>
         </li>
       </ul>
       <ul

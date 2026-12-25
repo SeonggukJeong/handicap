@@ -1768,10 +1768,10 @@ export const ko = {
         `포화 의심 — 한계는 ${above}~${u} iter/s 사이 · 마지막 정상 ${above} iter/s`,
       limitSuspectNoLast: (u: string) =>
         `포화 의심 — 한계는 ${u} iter/s보다 아래 · 정상으로 확인된 계단 없음`,
-      limitSecondConfirmed: (d: string, next: boolean, ramp: boolean) =>
-        `${next ? "다음 계단" : "뒤 계단"}(${d} iter/s)${ramp ? "으로 올리는 중" : "에서"} 정지 기준을 넘어 포화로 확정했습니다.`,
-      limitSecondContinued: (k: string, d: string, ramp: boolean) =>
-        `${k} iter/s 계단이 실패한 뒤 ${d} iter/s 계단${ramp ? "으로 올리는 중" : "에서"} 자동 정지했습니다. 두 번 따로 무너진 것인지 알 수 없어 포화로 확정하지 않았습니다.`,
+      limitSecondConfirmed: (d: string, ramp: boolean) =>
+        `다음 계단(${d} iter/s)${ramp ? "으로 올리는 중" : "에서"} 정지 기준을 넘어 포화로 확정했습니다.`,
+      limitSecondContinued: (k: string, d: string, next: boolean, ramp: boolean) =>
+        `${k} iter/s 계단이 실패한 뒤 ${d} iter/s 계단${ramp ? "으로 올리는 중" : "에서"} 자동 정지했습니다. ${next ? "두 번 따로 무너진 것인지 알 수 없어" : "사이의 계단을 재지 못해"} 포화로 확정하지 않았습니다.`,
       limitSecondCollapsed: (d: string, ramp: boolean) =>
         `${d} iter/s 계단${ramp ? "으로 올리는 중" : "에서"} 무너져 자동 정지했습니다.`,
       limitSecondAlone: "이 계단 하나만으로는 포화로 확정하지 않습니다.",
@@ -1800,6 +1800,7 @@ export const ko = {
         legendP50: "p50",
         legendKnee: "지연 상승 시작",
         legendAfter: "포화 이후",
+        legendSuspectAfter: "포화 의심 이후",
         labelSpike: "튐",
         labelSaturated: "포화",
         labelUnconfirmed: "확인 못 함",

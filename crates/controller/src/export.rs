@@ -1732,16 +1732,16 @@ fn stair_limit_second(l: &crate::stair::StairLimit) -> String {
         "에서"
     };
     if l.confirmed {
-        let which = if l.next {
-            "다음 계단"
-        } else {
-            "뒤 계단"
-        };
-        return format!("{which}({d} iter/s){during} 정지 기준을 넘어 포화로 확정했습니다.");
+        return format!("다음 계단({d} iter/s){during} 정지 기준을 넘어 포화로 확정했습니다.");
     }
     if l.slot_target.is_none() && l.below != d {
+        let why = if l.next {
+            "두 번 따로 무너진 것인지 알 수 없어"
+        } else {
+            "사이의 계단을 재지 못해"
+        };
         return format!(
-            "{} iter/s 계단이 실패한 뒤 {d} iter/s 계단{during} 자동 정지했습니다. 두 번 따로 무너진 것인지 알 수 없어 포화로 확정하지 않았습니다.",
+            "{} iter/s 계단이 실패한 뒤 {d} iter/s 계단{during} 자동 정지했습니다. {why} 포화로 확정하지 않았습니다.",
             l.below
         );
     }

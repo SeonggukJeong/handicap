@@ -51,14 +51,16 @@ function mk(limit: Partial<Limit>, states: Record<number, StairStep["state"]> = 
 }
 
 // 행: 0=100 1=200 2=300 3=400 4=500 5=600 6=1000.
-const confirmed = () => mk({ confirmed: true, stop_target: 1000 }, { 6: "emergency_stopped" });
+const confirmed = () =>
+  mk({ confirmed: true, next: true, stop_target: 1000 }, { 6: "emergency_stopped" });
 const slot = () =>
   mk(
     { below: 1000, stop_target: 1000, slot_target: 600 },
     { 5: "unconfirmed", 6: "emergency_stopped" },
   );
 const first = () => mk({}, { 5: "emergency_stopped", 6: "skipped" });
-const continued = () => mk({ stop_target: 1000 }, { 5: "unconfirmed", 6: "emergency_stopped" });
+const continued = () =>
+  mk({ stop_target: 1000, next: true }, { 5: "unconfirmed", 6: "emergency_stopped" });
 
 describe("saturationStartStep — 한계 구간", () => {
   it("(나)·(다)는 즉시 정지한 행", () => {
@@ -91,7 +93,7 @@ describe("판정 상자", () => {
       "포화 계단 600 iter/s · 마지막 정상 500 iter/s — 한계는 500~600 iter/s 사이",
     );
     const second = screen.getByText(
-      "뒤 계단(1000 iter/s)으로 올리는 중 정지 기준을 넘어 포화로 확정했습니다.",
+      "다음 계단(1000 iter/s)으로 올리는 중 정지 기준을 넘어 포화로 확정했습니다.",
     );
     expect(firstLine.nextElementSibling).toBe(second);
     expect(firstLine.parentElement).toHaveClass("bg-red-50");

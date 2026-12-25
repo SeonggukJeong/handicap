@@ -115,6 +115,29 @@ describe("StairCurveChart", () => {
     expect(screen.getByText(c.legendP50)).toBeInTheDocument();
   });
 
+  it("음영 이름은 시작 행이 포화면 「포화 이후」, 아니면 「포화 의심 이후」", () => {
+    const st = mk();
+    const legend = (steps: typeof st.steps, startIndex?: number) => {
+      const { unmount } = render(
+        <StairCurveChart steps={steps} startIndex={startIndex} width={600} height={260} />,
+      );
+      const seen = ["포화 이후", "포화 의심 이후"].filter((x) => screen.queryByText(x) != null);
+      unmount();
+      return seen;
+    };
+    expect(legend(st.steps)).toEqual(["포화 이후"]);
+    const un = st.steps.map((s) =>
+      s.state === "saturated" ? { ...s, state: "unconfirmed" as const } : s,
+    );
+    expect(legend(un)).toEqual(["포화 의심 이후"]);
+    const stopped = st.steps.map((s, i) =>
+      i === 5 ? { ...s, state: "emergency_stopped" as const } : s,
+    );
+    expect(legend(stopped, 5)).toEqual(["포화 의심 이후"]);
+    const ok = st.steps.map((s) => ({ ...s, state: "ok" as const }));
+    expect(legend(ok)).toEqual(["포화 이후"]);
+  });
+
   it("가로축 단위 라벨 「목표 (iter/s)」", () => {
     const { container } = render(<StairCurveChart steps={golden.steps} width={600} height={260} />);
     const texts = Array.from(container.querySelectorAll("svg text")).map((e) => e.textContent);
