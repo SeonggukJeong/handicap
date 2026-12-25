@@ -1184,6 +1184,29 @@ pub fn build_stair_report(
     })
 }
 
+/// 초 `ts`의 시작(`ts·1000`)이 `t0_ms` 기준 어느 계단·구간인가. t0 이전이면 계단 0 상승,
+/// 끝을 넘으면 마지막 계단(측정).
+pub(crate) fn band_at(cfg: &StairConfig, t0_ms: i64, ts: i64) -> (u32, BandKind) {
+    let elapsed = ts.saturating_mul(1000).saturating_sub(t0_ms);
+    if elapsed < 0 {
+        return (0, BandKind::Ramp);
+    }
+    let n = cfg.targets.len().max(1) as i64;
+    let step_ms = (i64::from(cfg.ramp_seconds + cfg.hold_seconds) * 1000).max(1);
+    let i = (elapsed / step_ms).min(n - 1);
+    let within = elapsed - i * step_ms;
+    let ramp_ms = i64::from(cfg.ramp_seconds) * 1000;
+    let discard_end_ms = ramp_ms + i64::from(cfg.discard_seconds) * 1000;
+    let kind = if within < ramp_ms {
+        BandKind::Ramp
+    } else if within < discard_end_ms {
+        BandKind::Discard
+    } else {
+        BandKind::Measure
+    };
+    (i as u32, kind)
+}
+
 /// `judged_through` 뒤 계단 `i`의 표시 상태. 계단 시작 = `t0 + i·계단 ms`.
 pub(crate) fn stop_row_state(
     cfg: &StairConfig,

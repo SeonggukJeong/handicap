@@ -4719,6 +4719,7 @@ mod tests {
             stopped_at_ms: 1_700_000_001_000,
             emergency: None,
             slot_limited: slot,
+            first_bad_step: None,
         }
     }
 
@@ -4746,6 +4747,7 @@ mod tests {
                 p99_hit: hits.1,
             }),
             slot_limited: false,
+            first_bad_step: None,
         }
     }
 

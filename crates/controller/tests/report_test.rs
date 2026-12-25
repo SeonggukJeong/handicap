@@ -409,6 +409,7 @@ async fn record_ignored_unless_completed() {
             phase: None,
             decided_at_ms: 1_021_000,
             stopped_at_ms: 1_023_000,
+            first_bad_step: None,
             emergency: None,
             slot_limited: false,
         }),

@@ -217,6 +217,7 @@ export const StopInfoSchema = z
       .strict()
       .nullable(),
     slot_limited: z.boolean(),
+    first_bad_step: z.number().int().optional(),
   })
   .strict();
 

@@ -400,6 +400,7 @@ mod tests {
             phase: None,
             decided_at_ms: stopped_at,
             stopped_at_ms: stopped_at,
+            first_bad_step: None,
             emergency: None,
             slot_limited: false,
         }

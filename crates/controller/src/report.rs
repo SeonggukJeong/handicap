@@ -8509,6 +8509,7 @@ steps:
                     kind: StopKind::Emergency,
                     mode: None,
                     failed_steps: vec![],
+                    first_bad_step: None,
                     decided_step: 2,
                     judged_through: 1,
                     phase: Some(BandKind::Measure),
@@ -9170,6 +9171,7 @@ steps:
                         kind,
                         mode: Some(SaturationStopMode::FirstFail),
                         failed_steps: if em { vec![] } else { vec![decided] },
+                        first_bad_step: None,
                         decided_step: decided,
                         judged_through: judged,
                         phase: em.then_some(BandKind::Measure),
@@ -9530,6 +9532,7 @@ steps:
                     stop: Some(StopInfo {
                         kind: StopKind::Saturation,
                         mode: Some(SaturationStopMode::TwoFails),
+                        first_bad_step: None,
                         failed_steps: vec![2, 3],
                         decided_step: 3,
                         judged_through: 3,

@@ -21,7 +21,7 @@ use crate::grpc::coordinator::{CoordinatorState, plausible_second, plausible_sta
 use crate::latency_basis::LatencyBasis;
 use crate::sample::window_hist_per_window;
 use crate::stair::{
-    BandKind, Bound, Judgement, SaturationStopMode, StairAccumulator, StairConfig, judge,
+    BandKind, Bound, Judgement, SaturationStopMode, StairAccumulator, StairConfig, band_at, judge,
 };
 use crate::stair_live::{EmergencyNow, LiveInputs, LiveState, build_live};
 
@@ -591,33 +591,21 @@ impl StairMonitor {
 
     /// 초 t 시작(`t·1000`)이 가장 이른 t0 워커 기준 어느 계단·구간인가. t0 이전이면 계단 0 상승.
     fn band_of(&self, t: i64) -> (u32, BandKind) {
-        let Some((t0, _)) = self.registered_t0s() else {
-            return (0, BandKind::Ramp);
-        };
-        let elapsed = t.saturating_mul(1000).saturating_sub(t0);
-        if elapsed < 0 {
-            return (0, BandKind::Ramp);
+        // 가장 이른 워커의 스케줄 끝을 넘은 꼬리 초(늦게 시작한 워커)는 마지막 계단(측정)으로 붙는다.
+        match self.registered_t0s() {
+            Some((t0, _)) => band_at(&self.cfg, t0, t),
+            None => (0, BandKind::Ramp),
         }
-        let n = self.cfg.targets.len().max(1) as i64;
-        let step_ms = (i64::from(self.cfg.ramp_seconds + self.cfg.hold_seconds) * 1000).max(1);
-        // 가장 이른 워커의 스케줄 끝을 넘은 꼬리 초(늦게 시작한 워커)는 마지막 계단(측정)으로 붙인다.
-        let i = (elapsed / step_ms).min(n - 1);
-        let within = elapsed - i * step_ms;
-        let ramp_ms = i64::from(self.cfg.ramp_seconds) * 1000;
-        let discard_end_ms = ramp_ms + i64::from(self.cfg.discard_seconds) * 1000;
-        let kind = if within < ramp_ms {
-            BandKind::Ramp
-        } else if within < discard_end_ms {
-            BandKind::Discard
-        } else {
-            BandKind::Measure
-        };
-        (i as u32, kind)
     }
 
     fn emergency_info(&self, hit: &EmergencyHit, now_ms: i64) -> StopInfo {
         let (step, phase) = self.band_of(hit.last_bad_ts);
+        // 늦게 시작한 부하기가 아직 앞 계단을 재는 초는 앞 계단에서 시작한 연속으로 본다.
+        let first_bad_step = self
+            .registered_t0s()
+            .map(|(_, latest)| band_at(&self.cfg, latest, hit.first_bad_ts).0);
         StopInfo {
+            first_bad_step,
             kind: StopKind::Emergency,
             mode: self.cfg.auto_stop.as_ref().and_then(|a| a.saturation),
             failed_steps: Vec::new(),
@@ -749,6 +737,7 @@ fn saturation_info(
         stopped_at_ms: 0,
         emergency: None,
         slot_limited: s.slot_limited,
+        first_bad_step: None,
     }
 }
 
@@ -2161,6 +2150,51 @@ mod tests {
         assert_eq!(s[0].phase, Some(BandKind::Ramp));
     }
 
+    /// `emergency_phase_and_step_from_earliest_t0`의 계단(25초) — 부하기마다 `t0` 지연(ms)을 주고
+    /// `bad_from`(T0 기준 초)부터 기준을 넘은 초. 정지는 하나여야 한다.
+    #[allow(clippy::type_complexity)]
+    fn first_bad_stop(delays_ms: &[i64], bad_from: i64) -> StopInfo {
+        let mut c = cfg_em(None);
+        c.ramp_seconds = 5;
+        let mut m = StairMonitor::new(&c, delays_ms.len() as u32);
+        let f = move |ts: i64| if ts >= T0 + bad_from { ERR } else { OK };
+        let ids = ["w0", "w1"];
+        let ws: Vec<(&str, i64, i64, i64, &dyn Fn(i64) -> Sec)> = delays_ms
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| {
+                (
+                    ids[i],
+                    T0MS + d,
+                    T0 + d / 1000,
+                    T0 + bad_from + 2,
+                    &f as &dyn Fn(i64) -> Sec,
+                )
+            })
+            .collect();
+        let out = interleave(&mut m, &ws, 10);
+        let s = stops(&out);
+        assert_eq!(s.len(), 1);
+        s[0].clone()
+    }
+
+    #[test]
+    fn emergency_records_step_where_streak_began() {
+        // 앞 계단(k=1)의 마지막 2초 + 다음 계단 첫 초.
+        let s = first_bad_stop(&[0], 48);
+        assert_eq!((s.decided_step, s.first_bad_step), (2, Some(1)));
+        // 셋이 모두 다음 계단.
+        let s = first_bad_stop(&[0], 50);
+        assert_eq!((s.decided_step, s.first_bad_step), (2, Some(2)));
+    }
+
+    #[test]
+    fn first_bad_step_uses_latest_started_worker() {
+        // 이른 부하기의 k+1 첫 3초 — 2초 늦게 시작한 부하기는 첫 초에 아직 k(1)를 잰다.
+        let s = first_bad_stop(&[0, 2000], 50);
+        assert_eq!((s.decided_step, s.first_bad_step), (2, Some(1)));
+    }
+
     #[test]
     fn emergency_records_judged_through_at_decision() {
         let mut m = StairMonitor::new(&cfg_em(Some(TwoFails)), 1);
@@ -2326,6 +2360,8 @@ mod tests {
             .stop
             .expect("새 나쁜 초 3개에서 정지");
         assert_eq!(stop.emergency.unwrap().seconds, 3);
+        // 새 연속은 T0+40(계단 1)에서 시작했다 — 버리기 전의 T0+10(계단 0)이 아니다.
+        assert_eq!(stop.first_bad_step, Some(1));
         // T0+42: 계단 2 첫 초 → 상승.
         assert_eq!(stop.decided_step, 2);
         assert_eq!(stop.phase, Some(BandKind::Ramp));
@@ -2374,6 +2410,7 @@ mod tests {
             phase: None,
             decided_at_ms: NOW2,
             stopped_at_ms: NOW2 + 20,
+            first_bad_step: None,
             emergency: None,
             slot_limited: false,
         }

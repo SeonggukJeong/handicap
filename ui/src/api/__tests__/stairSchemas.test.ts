@@ -180,6 +180,24 @@ describe("auto-stop schemas", () => {
     ).toBeNull();
     expect(RunSchema.parse(run).auto_stop).toBeUndefined();
   });
+  it("StopInfo accepts first_bad_step and its absence", () => {
+    const stop = {
+      kind: "emergency",
+      mode: null,
+      failed_steps: [],
+      decided_step: 2,
+      judged_through: 1,
+      phase: "ramp",
+      decided_at_ms: 1,
+      stopped_at_ms: 2,
+      emergency: null,
+      slot_limited: false,
+    };
+    const parse = (s: object) =>
+      RunSchema.parse({ ...run, auto_stop: { stop: s, suspended_seconds: 0 } }).auto_stop?.stop;
+    expect(parse({ ...stop, first_bad_step: 1 })?.first_bad_step).toBe(1);
+    expect(parse(stop)?.first_bad_step).toBeUndefined();
+  });
   const cfg = { targets: [100], hold_seconds: 30, ramp_seconds: 2, discard_seconds: 5 };
   it("profile stair.auto_stop round-trips with nulls", () => {
     const auto_stop = {

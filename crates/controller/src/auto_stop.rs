@@ -1,6 +1,6 @@
 //! 계단 시험 자동 정지의 순수 규칙(포화 정지·즉시 정지)과 정지 기록 타입 (spec §4.2·§4.6).
 //! 기록 타입의 직렬화는 `runs.auto_stop_json`·`RunResponse.auto_stop`의 와이어 계약이다 —
-//! `Option`은 키를 생략하지 않고 항상 `null`로 낸다.
+//! `Option`은 키를 생략하지 않고 항상 `null`로 낸다(`StopInfo::first_bad_step`만 `None`이면 키 생략).
 
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,8 @@ pub fn saturation_stop(
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmergencyHit {
+    /// 이 연속이 0에서 1이 된 초.
+    pub first_bad_ts: i64,
     pub last_bad_ts: i64,
     pub max_error_rate: f64,
     pub max_p99_us: u64,
@@ -73,6 +75,7 @@ pub struct EmergencyTracker {
     need: u32,
     min_requests: u64,
     streak: u32,
+    first_bad_ts: i64,
     last_bad_ts: i64,
     max_error_rate: f64,
     max_p99_us: u64,
@@ -88,6 +91,7 @@ impl EmergencyTracker {
             need: c.consecutive_seconds.max(1),
             min_requests: u64::from(c.min_requests),
             streak: 0,
+            first_bad_ts: 0,
             last_bad_ts: 0,
             max_error_rate: 0.0,
             max_p99_us: 0,
@@ -104,6 +108,7 @@ impl EmergencyTracker {
     /// 연속 계수와 그 통계를 처음으로 — 판정 못 하고 버린 초(감시 보류)가 연속을 끊는다.
     pub fn reset(&mut self) {
         self.streak = 0;
+        self.first_bad_ts = 0;
         self.max_error_rate = 0.0;
         self.max_p99_us = 0;
         self.error_hit = false;
@@ -133,6 +138,9 @@ impl EmergencyTracker {
             self.reset();
             return None;
         }
+        if self.streak == 0 {
+            self.first_bad_ts = ts;
+        }
         self.streak += 1;
         self.last_bad_ts = ts;
         self.max_error_rate = self.max_error_rate.max(errors as f64 / count as f64);
@@ -140,6 +148,7 @@ impl EmergencyTracker {
         self.error_hit |= err_bad;
         self.p99_hit |= p99_bad;
         (self.streak >= self.need).then_some(EmergencyHit {
+            first_bad_ts: self.first_bad_ts,
             last_bad_ts: self.last_bad_ts,
             max_error_rate: self.max_error_rate,
             max_p99_us: self.max_p99_us,
@@ -178,6 +187,9 @@ pub struct StopInfo {
     pub stopped_at_ms: i64,
     pub emergency: Option<EmergencyStats>,
     pub slot_limited: bool,
+    /// 즉시 정지를 정한 연속이 시작된 계단(가장 늦게 시작한 부하기 기준). 포화 정지는 `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_bad_step: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -322,6 +334,43 @@ mod tests {
     }
 
     #[test]
+    fn streak_remembers_its_first_second() {
+        let mut t = emergency(3, 5);
+        assert!(obs(&mut t, 10, BAD_ERR).is_none());
+        assert!(t.observe(11, 100, 0, 1000).is_none());
+        assert!(obs(&mut t, 12, BAD_ERR).is_none());
+        // 요청 2건 = 보류: 연속을 끊지도 새로 시작하지도 않는다.
+        assert!(t.observe(13, 2, 2, 1000).is_none());
+        assert!(obs(&mut t, 14, BAD_ERR).is_none());
+        let h = obs(&mut t, 15, BAD_ERR).unwrap();
+        assert_eq!((h.first_bad_ts, h.last_bad_ts), (12, 15));
+        t.reset();
+        assert!(obs(&mut t, 20, BAD_ERR).is_none());
+        assert!(obs(&mut t, 21, BAD_ERR).is_none());
+        let h = obs(&mut t, 22, BAD_ERR).unwrap();
+        assert_eq!((h.first_bad_ts, h.last_bad_ts), (20, 22));
+    }
+
+    #[test]
+    fn first_bad_step_is_optional_on_the_wire() {
+        let old = serde_json::json!({
+            "kind": "emergency", "mode": null, "failed_steps": [], "decided_step": 3,
+            "judged_through": 2, "phase": "ramp", "decided_at_ms": 1, "stopped_at_ms": 2,
+            "emergency": null, "slot_limited": false
+        });
+        let mut info: StopInfo = serde_json::from_value(old).unwrap();
+        assert_eq!(info.first_bad_step, None);
+        let v = serde_json::to_value(&info).unwrap();
+        assert!(!v.as_object().unwrap().contains_key("first_bad_step"));
+
+        info.first_bad_step = Some(0);
+        let v = serde_json::to_value(&info).unwrap();
+        assert_eq!(v["first_bad_step"], 0);
+        let back: StopInfo = serde_json::from_value(v).unwrap();
+        assert_eq!(back, info);
+    }
+
+    #[test]
     fn good_second_resets_streak() {
         let mut t = emergency(3, 20);
         obs(&mut t, 1, BAD_ERR);
@@ -413,6 +462,7 @@ mod tests {
             stopped_at_ms: 2,
             emergency: None,
             slot_limited: false,
+            first_bad_step: None,
         };
         let v = serde_json::to_value(&sat).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -453,6 +503,7 @@ mod tests {
                 p99_hit: false,
             }),
             slot_limited: false,
+            first_bad_step: None,
         };
         let rec = AutoStopRecord {
             stop: Some(em),

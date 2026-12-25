@@ -483,6 +483,7 @@ mod tests {
             stopped_at_ms: 0,
             emergency: None,
             slot_limited: false,
+            first_bad_step: None,
         };
         assert!(st.auto_stop(&run, stop).await.is_some());
         st.record_phase(&run, "w1", pb::run_status::Phase::Aborted as i32, "")

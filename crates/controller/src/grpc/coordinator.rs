@@ -8951,6 +8951,7 @@ mod tests {
         StopInfo {
             kind: StopKind::Saturation,
             mode: Some(SaturationStopMode::TwoFails),
+            first_bad_step: None,
             failed_steps: vec![decided_step - 1, decided_step],
             decided_step,
             judged_through: i64::from(decided_step),
@@ -9267,6 +9268,7 @@ mod tests {
             stopped_at_ms: 0,
             emergency: None,
             slot_limited: false,
+            first_bad_step: None,
         };
         assert_eq!(
             auto_stop_reason(&stop),
