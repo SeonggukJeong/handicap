@@ -306,3 +306,77 @@ async fn slow_receiver_keeps_the_signal_contract() {
         assert_signal_contract(&r.await.unwrap());
     }
 }
+
+/// 첫 flush를 받은 뒤 run(3초)보다 오래 쉬고 나머지를 받는다.
+async fn collect_after_stall(mut rx: mpsc::Receiver<MetricFlush>) -> Vec<MetricFlush> {
+    let first = rx.recv().await.expect("flush가 없다");
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    let mut flushes = vec![first];
+    flushes.extend(collect(rx).await);
+    flushes
+}
+
+/// 부하가 끝나는 때에 플러셔가 `send`에서 막혀 있어도, 그때 쥔 창은 받는 쪽에 닿는다.
+#[tokio::test]
+async fn flusher_blocked_at_run_end_loses_no_window() {
+    let servers = [server().await, server().await, server().await];
+    let sc = |i: usize| scenario(&format!("{}/", servers[i].uri()));
+    let think = Some(ThinkTime {
+        min_ms: 100,
+        max_ms: 100,
+    });
+    let mut closed = plan(3);
+    closed.think_time = think;
+    let mut open = plan(3);
+    open.vus = 0;
+    open.target_rps = Some(20);
+    open.max_in_flight = Some(20);
+    let mut curve = plan(3);
+    curve.vus = 0;
+    curve.think_time = think;
+    curve.vu_stages = Some(vec![Stage {
+        target: 2,
+        duration_seconds: 3,
+    }]);
+
+    let (closed_tx, closed_rx) = mpsc::channel(1);
+    let (open_tx, open_rx) = mpsc::channel(1);
+    let (curve_tx, curve_rx) = mpsc::channel(1);
+    let stop = CancellationToken::new;
+    let runs = async {
+        tokio::join!(
+            run_scenario(sc(0), closed, closed_tx, stop()),
+            run_scenario_open_loop(sc(1), open, open_tx, stop()),
+            run_scenario_vu_curve(sc(2), curve, curve_tx, stop()),
+        )
+    };
+    let all = async {
+        tokio::join!(
+            runs,
+            collect_after_stall(closed_rx),
+            collect_after_stall(open_rx),
+            collect_after_stall(curve_rx),
+        )
+    };
+    let ((a, b, c), closed, open, curve) = tokio::time::timeout(Duration::from_secs(20), all)
+        .await
+        .expect("run이 끝나지 않는다");
+    a.unwrap();
+    b.unwrap();
+    c.unwrap();
+
+    // [closed-loop, open-loop, VU 곡선]
+    let mut recorded = [0u64; 3];
+    let mut received = [0u64; 3];
+    for (i, flushes) in [closed, open, curve].iter().enumerate() {
+        assert_signal_contract(flushes);
+        recorded[i] = flushes
+            .iter()
+            .flat_map(|f| &f.windows)
+            .map(|w| w.count)
+            .sum();
+        received[i] = servers[i].received_requests().await.unwrap().len() as u64;
+    }
+    assert!(received.iter().all(|&n| n > 0), "요청이 없다: {received:?}");
+    assert_eq!(recorded, received, "창의 요청 수가 서버가 받은 수와 다르다");
+}

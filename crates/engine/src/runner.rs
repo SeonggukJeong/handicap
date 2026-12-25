@@ -325,7 +325,6 @@ pub async fn run_scenario(
                     g.drain_phase_deltas(),
                     g.drain_error_kind_deltas(),
                     g.drain_loop_exit_deltas(),
-                    // 연결 수는 agg 잠금을 얻은 뒤에 꺼낸다 — 창과 같은 시점의 값이 한 flush에 함께 실리게.
                     flush_conns.drain_completed(now_s),
                 )
             };
@@ -1844,10 +1843,10 @@ pub async fn run_scenario_vu_curve(
         }
     }
 
-    // Final flush (MetricFlush drain site #6, guarded — dropped always 0 here).
     flush_stop.cancel();
     let _ = flusher.await;
 
+    // Final flush (MetricFlush drain site #6, guarded — dropped always 0 here).
     let (
         final_windows,
         final_values,
@@ -2504,7 +2503,6 @@ async fn run_open_loop(
                 // 사전 항목은 끝난 창과 함께만 나간다(`take_values_with`).
                 let drained = g.drain_completed(now_s);
                 let failure_field_values = g.take_values_with(&drained);
-                // 계수 행은 agg 잠금을 얻은 뒤에 꺼낸다 — 창과 같은 시점의 값이 한 flush에 함께 실리게.
                 (
                     drained,
                     failure_field_values,
