@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+REVIEW-GATE: APPROVED
+
 **Goal:** QA가 추출 경로·claim 칸에서 실행하지 않고도 안 되는 까닭과 실행 결과를 보고, 화면 위 문제 목록에서 고칠 칸으로 바로 간다.
 
 **Architecture:** 순수 함수 `checkExtractPath`가 엔진 검사기의 규칙을 TS로 옮긴 답을 주고, `testdata/extract_path_cases.json`을 Rust·TS 테스트가 함께 읽어 답과 문장을 묶는다. 추출 구획은 초안에 「보여 줄 때가 되었는가」만 더 가지고, 문제 목록은 저장된 모델로 같은 함수를 부른다. 마우스를 누르는 동안 화면이 밀리지 않게 하는 훅 하나를 두 곳이 쓴다.
@@ -176,14 +178,15 @@ it("되는 경로를 앞에서부터 잘라도 막힘은 나오지 않는다", (
   4. `새 줄의 $.은 저장되지 않는다` — 「추가」 → var에 `t` → Tab → 저장된 추출 2줄.
   5. `YAML 창에서 고친 추출이 칸에 나오고 덮어써지지 않는다` — 스텝을 고른 채 `act`로 `setPendingYamlText`(둘째 경로 `$.c`) + `commitPendingYaml` → 둘째 경로 칸 값 `$.c`, 칸 클릭 → Tab 뒤에도 저장된 경로 `$.c`.
   6. `미리 실행 결과에서 더한 추출이 칸에 나온다` — `act`로 `addStepExtract(id, { var: "c", from: "status" })` → `var` 칸 3개, 첫 칸 클릭 → Tab 뒤에도 저장된 추출 3줄.
+  7. `저장된 헤더 줄을 본문으로 바꾸면 추출이 남고 경로가 $.이다` — 헤더 추출이 든 시나리오에서 종류를 「본문」으로 → 저장된 추출 수가 그대로이고 그 줄이 `{ from: "body", path: "$." }`.
 - [ ] **Step 2:** store 테스트 — `extractEpoch`는 고른 스텝의 추출이 바뀐 `commitPendingYaml`·`addStepExtract`에서만 1 는다. 안 느는 경우: 이름만 바뀐 YAML, 고르지 않은 스텝의 추출, 읽을 수 없는 YAML, `setStepExtract`.
-- [ ] **Step 3:** `pnpm --dir ui test Inspector.extract store.test` → 1·2·3·5·6과 store 테스트 FAIL, 4 PASS.
+- [ ] **Step 3:** `pnpm --dir ui test Inspector.extract store.test` → 1·2·3·5·6·7과 store 테스트 FAIL, 4 PASS.
 - [ ] **Step 4:** store: `extractEpoch`를 `INITIAL`(과 그 `Pick`)에 더하고, 앞뒤 모델에서 `selectedStepId` 스텝의 `extract`를 `JSON.stringify`로 견줘 다르면 1 올린다. `addStepExtract`는 앞 모델을 `commitPendingYaml`을 부르기 전이 아니라 `dispatch` 직전에 잡는다(앞의 것은 `commitPendingYaml`이 센다).
 - [ ] **Step 5:** `Inspector.tsx`:
   - 추출 초안의 재시드 `useEffect`를 지우고, `HttpStepInspector`가 `<ExtractEditor key={`${step.id}:${renameEpoch}:${extractEpoch}`} …>`로 새로 만든다. 같은 렌더에서 칸이 새 내용이어야 한다(Task 5가 기댄다).
   - `draftFromExtract`는 `saved: true`. `savable`은 지금의 거르기와 같되 경로 `$.`은 `saved`면 저장한다. `setFromKind`는 `saved`를 이어받는다.
   - `commitDrafts(next)`는 저장한 줄에 `saved: true`를 붙여 `setDrafts`하고, 쓸 목록이 `step.extract`와 같으면(둘 다 `toExtract`를 거쳐 견줌) `setStepExtract`를 부르지 않는다. `remove`도 `commitDrafts`를 쓴다.
-- [ ] **Step 6:** 같은 명령과 `pnpm --dir ui test Inspector` → PASS. 되돌려 확인: `key`에서 `extractEpoch`를 빼면 5·6이 RED.
+- [ ] **Step 6:** 같은 명령과 `pnpm --dir ui test Inspector` → PASS. 되돌려 확인: `key`에서 `extractEpoch`를 빼면 5·6이 RED, `setFromKind`가 `saved`를 이어받지 않으면 7이 RED.
 - [ ] **Step 7:** 전체 게이트 뒤 커밋 `fix(ui): 추출 칸이 YAML에서 고친 내용을 덮어쓰거나 줄을 빼지 않게`.
 
 ---
@@ -231,7 +234,7 @@ export function CodeText({ text }: { text: string }): JSX.Element; // 백틱 사
   2. `되는 경로를 한 글자씩 적는 동안 경고가 없다` — `$.items[?@.type=='A' && @.on==true].id`를 앞에서부터 한 글자씩.
   3. `읽을 수 없는 경로는 칸을 벗어날 때 뜨고 고치는 동안 남는다` — `data.id` 적는 중 없음 → blur 뜸 → `data.i` 그대로 → `$.data.i` 사라짐 → `$.data.` 없음 → blur 뜸.
   4. `저장돼 있던 읽을 수 없는 경로는 처음부터 뜬다` — 경로와 claim 둘 다.
-  5. `새 줄의 $.과 빈 칸에는 뜨지 않는다` — 「추가」 뒤 경로 칸을 그냥 벗어남, 비우고 벗어남. 저장돼 있던 `$.` 줄에는 뜬다.
+  5. `새 줄의 $.과 빈 칸에는 뜨지 않는다` — 「추가」 뒤 경로 칸을 그냥 벗어남, 비우고 벗어남. 저장돼 있던 `$.` 줄에는 뜬다. 저장돼 있던 줄의 경로를 비우고 벗어나면 뜨지 않는다.
   6. `기본값 칸에 저장되지 않는 글자만 있으면 기본값이 없는 것으로 적는다` — `data.id` 줄의 기본값 칸에 `{{x}}` → 「값을 뽑지 못합니다.」, `7`이면 「늘 기본값이 들어갑니다.」
   7. `누르는 동안에는 줄이 생기거나 사라지지 않는다` — `data.id`를 적고 `fireEvent.mouseDown(추가)` + `act(() => 칸.blur())` → 경고 없음 → `mouseUp`·`click` → 줄이 하나 늘고 `findBy…`로 경고가 뜸. 기본값 `{{x}}`의 빨간 글도 같은 순서로.
   8. 경고는 줄의 마지막 요소이고 × 단추보다 뒤다(`compareDocumentPosition`).
@@ -319,7 +322,7 @@ export function CodeText({ text }: { text: string }): JSX.Element; // 백틱 사
   - 앞에 저장되지 않은 줄이 있을 때: 추출 셋(셋째가 막힘)에서 첫 줄의 var를 지우고 벗어난 뒤 목록 줄을 누르면 화면의 셋째 줄 칸에 초점.
 - [ ] **Step 4:** 세 파일 테스트 → FAIL.
 - [ ] **Step 5:** `problems.ts`: 스텝마다 URL 다음 추출을 본다.
-- [ ] **Step 6:** `ValidationBanner.tsx`: `const shown = useWhenReleased(problems)`로 그린다(건수·게이트 단추 포함, `yamlError` 안내는 `shown`에 게이트가 있을 때). 누를 때 `problems`에 그 줄이 없으면 같은 `stepId`·`message`인 지금 줄의 번호를 쓰고, 그것도 없으면 스텝만 고른다. 글은 `CodeText`, 줄 단추에 `[overflow-wrap:anywhere]`.
+- [ ] **Step 6:** `ValidationBanner.tsx`: `const shown = useWhenReleased(problems)`로 그린다(건수·게이트 단추 포함, `yamlError` 안내는 `shown`에 게이트가 있을 때). 누를 때 `problems`에 그 줄이 없으면 같은 `stepId`·`message`인 지금 줄의 번호를 쓰고, 그것도 없으면 스텝만 고른다. `onSelectStep`을 먼저, `requestFlowFocus`를 나중에 부른다(`jumpToStep`의 `flushSync`가 상세 창이 열리기 전에 초점 처리를 끝내 버린다). 글은 `CodeText`, 줄 단추에 `[overflow-wrap:anywhere]`.
 - [ ] **Step 7:** `EditorShell.tsx`: TrustBoard의 `onSelectStep`을 이름 있는 함수로 빼 배너에도 넘긴다. `flowFocus` effect에 `extract` 갈래 — `[data-extract-field="{index}:{field}"]`를 `scrollIntoView?.({ block: "center" })` 뒤 `focus()`.
 - [ ] **Step 8:** `Inspector.tsx`: `flowFocus`가 `extract`면 **렌더 중에** `peekStep` 상태를 그 스텝으로 세운다(effect로 하면 `EditorShell`이 칸을 찾을 때 아직 없다). 「값 추출」은 `sectionPrefs.extract || peekStep === step.id`면 펼침. 누르면 `peekStep`을 지우고, 보이던 상태가 저장된 설정과 같을 때만 설정을 뒤집는다. 경로·claim 칸의 `data-extract-field` 번호는 `savable`인 줄만 센 번호이고, 아닌 줄에는 없다.
 - [ ] **Step 9:** PASS 확인. 되돌려 확인: `useWhenReleased`를 빼면 Step 2 둘째가 RED, `savable` 대신 화면 번호를 쓰면 Step 3 셋째가 RED.
