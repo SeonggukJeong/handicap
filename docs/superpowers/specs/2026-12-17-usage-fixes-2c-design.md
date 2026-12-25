@@ -91,7 +91,7 @@ US5는 「다 올 때까지 리포트를 막기」 대신 「바로 보이고 �
   - run마다 띄운 부하기: dispatcher의 `workers_local()`이 참(이 PC의 subprocess). K8s는 거짓.
 - 풀에서는 `reports_through`를 2b의 `applies_clock_offset`과 같은 길로 나른다(`Register` → `PoolEntry` → `pool_assign_info` → 할당하는 쪽). 예약 뒤 스트림이 바뀌었으면 시계 값이 없으므로 `edge_ok`도 거짓이다.
 - `edge_ok`는 `register` 뒤, 할당을 보내기 **전에** 적는다. 다시 등록(`Resend`)해도 다시 적는다.
-- `ReportedThrough` 갈래: 이 스트림이 등록한 이름이고(`MetricBatch`와 같은 규칙), run마다 띄운 스트림이면 그 run의 것이고(`Health`와 같은 규칙), `plausible_second`를 통과할 때만 받는다. 값은 커질 때만 바뀐다. DB 쓰기 없음. `first_load`·계단 감시·`last_metric_ts`에 닿지 않는다.
+- `ReportedThrough` 갈래: 이 스트림이 등록한 이름이고(`MetricBatch`와 같은 규칙), run마다 띄운 스트림이면 그 run의 것이고(`Health`와 같은 규칙), `plausible_second`를 통과할 때만 받는다. 값은 커질 때만 바뀐다. DB 쓰기 없음. `first_load`·계단 감시·`last_metric_ts`에 닿지 않는다. 【정정 2026-12-25 late-reports: 받아들인 신호는 그 run의 계단 감시에도 넘긴다(`first_load`·DB·`last_metric_ts`는 그대로) → 2026-12-25-late-reports-design.md】
 - **지표 행 쓰기가 실패하면**(`insert_batch_with_body`의 `Err`) 그 부하기의 `edge_ok`를 거짓으로 내린다 → 그 run은 지금 방식으로 돌아간다(늦음 판단을 끔). 「다 왔다」는 신호를 믿을 수 없게 됐기 때문이다.
 
 ### R5 `live_edge` 계산 (순수 함수)
@@ -150,7 +150,7 @@ US5는 「다 올 때까지 리포트를 막기」 대신 「바로 보이고 �
 
 - **run 맨 마지막 1초가 떨어져 보이는 것** — run이 1초 중간에 끝나 생기는 실제 값(예: 114건 뒤 18건)이고 원인이 다르다. 사용자 결정 2026-12-17: 다음 조각. roadmap §B 후보에 적는다.
 - 실행 중 화면의 카드 합계·스텝 표·초별 표 — 온 것까지의 값을 그대로 보인다.
-- 저장되는 값·판정·리포트 계산. 계단 자동 정지 감시(자체 완료 판단이 있음)와 그 결과.
+- 저장되는 값·판정·리포트 계산. 계단 자동 정지 감시(자체 완료 판단이 있음)와 그 결과. 【정정 2026-12-25 late-reports: 감시의 초 완결 판단이 이 신호를 듣고, 꼬리의 즉시 정지 결과가 달라질 수 있다 → 2026-12-25-late-reports-design.md】
 - 인쇄·CSV·XLSX·비교 화면에 「받는 중」 표시. 받는 중에 내려받은 파일은 그때까지의 값이다.
 - 터미널 모니터(`handicap-tui`) — run 실행 화면이 없다.
 

@@ -107,7 +107,7 @@
 
 ## 런타임 / 동시성
 
-- **mpsc 플러셔 종료** (Slice 1): 워커 self-cloned `Sender`를 가진 flusher 태스크는 `is_closed()`로 종료 감지가 안 된다 (자기 자신이 살아있으니까). 메인 루프가 끝나면 `flusher.abort()` 후 `flusher.await.ok()`. (`crates/engine/src/runner.rs::run_scenario` 참고.)
+- **mpsc 플러셔 종료** (Slice 1): 워커 self-cloned `Sender`를 가진 flusher 태스크는 `is_closed()`로 종료 감지가 안 된다 (자기 자신이 살아있으니까). 메인 루프가 끝나면 멈춤 신호(`CancellationToken`) → `flusher.await` → 남은 값을 마지막으로 꺼내 보낸다. 플러셔는 틱 대기에서만 멈춤을 본다(보내던 것은 마저 보낸다). 꺼낸 뒤에 플러셔를 끝내면 `reported_through_second` 신호가 마지막 값보다 먼저 나갈 수 있다. 순서를 되돌려도 그냥 돌려서는 안 드러나니 꺼냄과 보냄 사이에 1.2초 기다림을 넣어 확인한다. `tests/reported_through.rs::flusher_blocked_at_run_end_loses_no_window`는 플러셔가 `send`에서 막힌 채 끝나는 run에서 창 합 = 서버가 받은 수를 지킨다(`abort`로 되돌리면 RED). (late-reports, `crates/engine/src/runner.rs::run_scenario` 참고.)
 - **CancellationToken은 `tokio_util::sync` 모듈에서** (Slice 4): tonic이 transitively 가져오긴 하지만 dev에 명시적으로 의존 추가하는 게 안전 (tonic minor 업데이트로 token 사라질 위험 회피).
 - **`u32::div_ceil`은 Rust 1.79+** (Slice 4): workspace MSRV 1.85라 OK. `ceil_div(a, b)` 헬퍼를 손수 작성할 필요 없음.
 - **`select_index`는 `Option<usize>` 반환** (unique 바인딩): `Unique` 정책은 shared worker-local `AtomicU64`를 fetch_add하고 `next >= len`이면 wrap 없이 `None` 반환. 공유 카운터는 `IterSequential | Unique`에만 생성. `run_vu`의 `None → break`는 깨끗한 VU 완료(`failed`++ 없음, `AllVusFailed` 미트리거) — 소진이 run 실패가 아니라 VU 자연 종료임을 뜻한다.
