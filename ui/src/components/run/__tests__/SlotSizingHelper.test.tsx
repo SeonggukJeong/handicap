@@ -214,6 +214,29 @@ describe("SlotSizingHelper", () => {
     expect(screen.getByText(/max_in_flight를 최소 ~23\(으\)로 설정하세요/)).toBeInTheDocument();
   });
 
+  it("원인이 sut이면 달성 도착률이 있어도 스텝 시간으로 셈한다(목표 20 → 2)", () => {
+    const scenario = { steps: [http("a")] } as unknown as Scenario;
+    setHooks({
+      runs: [openRun(100, 150)],
+      report: {
+        insights: [{ kind: "load_gen_saturated", cause: "sut", achieved_per_sec: 91.5 }],
+        steps: [{ step_id: "a", p50_ms: 100 }],
+        summary: { mean_ms: 999 },
+      },
+    });
+    render(
+      <SlotSizingHelper
+        scenarioId="s1"
+        scenario={scenario}
+        env={{}}
+        targetRps="20"
+        onApply={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/직전 실행이 포화였어요/)).not.toBeInTheDocument();
+    expect(screen.getByText(/max_in_flight를 최소 ~2\(으\)로 설정하세요/)).toBeInTheDocument();
+  });
+
   it("stall prior run shows note and no recommendation", () => {
     const scenario = { steps: [http("a"), http("b")] } as unknown as Scenario;
     setHooks({

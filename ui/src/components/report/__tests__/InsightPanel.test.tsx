@@ -194,6 +194,93 @@ describe("InsightPanel", () => {
     expect(screen.queryByText(/worker_count를/)).toBeNull();
   });
 
+  describe("목표가 변하는 run의 원인별 글", () => {
+    const sut: Insight = {
+      kind: "load_gen_saturated",
+      severity: "warning",
+      value: 800,
+      count: 783,
+      cause: "sut",
+    };
+    const curveSlots: Insight = {
+      kind: "load_gen_saturated",
+      severity: "warning",
+      value: 100,
+      count: 7500,
+      cause: "slots",
+      attempted_per_sec: 183.33333,
+      achieved_per_sec: 100,
+      drop_seconds: 90,
+      target_per_sec: 200,
+      recommended: 100,
+    };
+    const rowText = () => screen.getByTestId("insight").textContent;
+
+    it("sut + 계단이 설명함 → T1, 올려 다시 실행하라는 말 없음", () => {
+      render(<InsightPanel insights={[sut]} meta={meta} stairExplainsDropped />);
+      expect(
+        screen.getByText(
+          "못 보낸 요청은 모두 지연·오류로 무너진 계단이나 그 뒤에서 나왔어요. 동시 실행 수(max_in_flight)를 올려도 해결되지 않으니 서버 용량·설정부터 점검하세요.",
+        ),
+      ).toBeInTheDocument();
+      expect(rowText()).not.toContain("올려 다시 실행하세요");
+    });
+
+    it("sut만이면 지금 글", () => {
+      render(<InsightPanel insights={[sut]} meta={meta} />);
+      expect(rowText()).toContain(
+        "대상 서버(SUT)가 응답 열화 신호를 보여요(에러·지연 상승) — 지금 슬롯·부하를 늘리면 서버만 더 힘들어져요. 서버 용량·설정부터 점검한 뒤 다시 실행하세요.",
+      );
+      expect(rowText()).not.toContain("무너진 계단");
+    });
+
+    it("slots + attempted_per_sec → T2 전문", () => {
+      render(<InsightPanel insights={[curveSlots]} meta={meta} />);
+      expect(
+        screen.getByText(
+          "다 보내지 못한 90초 동안 초당 평균 183.3회를 시작해야 했는데 100회만 시작됐어요(초당 ~83.3회 유실). 동시 실행 수(max_in_flight)가 부족한 것이니 최고 목표 200에 맞춰 최소 ~100(으)로 올려 다시 실행하세요.",
+        ),
+      ).toBeInTheDocument();
+      expect(rowText()).not.toContain("슬롯 상한");
+    });
+
+    it("권장 10,000이면 상한 글을 뒤에 붙인다", () => {
+      render(<InsightPanel insights={[{ ...curveSlots, recommended: 10_000 }]} meta={meta} />);
+      expect(rowText()).toContain(
+        "최소 ~10,000(으)로 올려 다시 실행하세요. 권장값이 단일 run 슬롯 상한(10,000)에 도달했어요",
+      );
+    });
+
+    it("고정 도착률 글은 「올려 다시 실행하세요.」로 끝난다", () => {
+      render(<InsightPanel insights={[saturatedWithSlots]} meta={meta} />);
+      expect(rowText()).toMatch(/최소 ~23\(으\)로 올려 다시 실행하세요\.$/);
+      expect(rowText()).not.toContain("곡선 run은");
+    });
+
+    it("숫자가 없는 slots는 토글을 켰을 때만 일반 안내", async () => {
+      render(
+        <InsightPanel
+          insights={[
+            {
+              kind: "load_gen_saturated",
+              severity: "warning",
+              value: 100,
+              count: 5,
+              cause: "slots",
+              target_per_sec: 200,
+            },
+          ]}
+          meta={meta}
+        />,
+      );
+      expect(rowText()).not.toContain("동시 실행 수");
+      await userEvent
+        .setup()
+        .click(screen.getByRole("checkbox", { name: ko.report.insightActionsToggle }));
+      expect(rowText()).toContain("동시 실행 수(max_in_flight)를 늘려 다시 실행하세요.");
+    });
+  });
+
   it("nonzero<0.05% pct는 '<0.1%'로 floor (R5)", () => {
     const insights: Insight[] = [
       { kind: "status_class", severity: "critical", status_class: "5xx", pct: 0.0003, count: 1 },

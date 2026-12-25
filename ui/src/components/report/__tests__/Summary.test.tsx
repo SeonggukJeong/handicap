@@ -34,7 +34,7 @@ describe("Summary", () => {
       <Summary
         summary={{ ...baseSummary, count: 88 }}
         dropped={12}
-        openLoop={{ target: 50, curve: false, achieved: 50 }}
+        openLoop={{ target: 50, curve: false, achieved: 50, sent: null }}
       />,
     );
     const region = screen.getByRole("region", { name: /리포트 요약/ });
@@ -56,7 +56,7 @@ describe("Summary", () => {
       <Summary
         summary={{ ...baseSummary, count: 0 }}
         dropped={0}
-        openLoop={{ target: 100, curve: false, achieved: 100 }}
+        openLoop={{ target: 100, curve: false, achieved: 100, sent: null }}
       />,
     );
     const region = screen.getByRole("region", { name: /리포트 요약/ });
@@ -68,7 +68,7 @@ describe("Summary", () => {
       <Summary
         summary={baseSummary}
         dropped={5}
-        openLoop={{ target: 100, curve: false, achieved: 95 }}
+        openLoop={{ target: 100, curve: false, achieved: 95, sent: null }}
       />,
     );
     const { container: closedContainer } = render(<Summary summary={baseSummary} />);
@@ -87,7 +87,7 @@ describe("Summary", () => {
       <Summary
         summary={baseSummary}
         dropped={0}
-        openLoop={{ target: 20, curve: false, achieved: 2.6667 }}
+        openLoop={{ target: 20, curve: false, achieved: 2.6667, sent: null }}
       />,
     );
     const region = screen.getByRole("region", { name: /리포트 요약/ });
@@ -100,12 +100,80 @@ describe("Summary", () => {
       <Summary
         summary={baseSummary}
         dropped={0}
-        openLoop={{ target: 30, curve: true, achieved: null }}
+        openLoop={{ target: 30, curve: true, achieved: null, sent: "—" }}
       />,
     );
     const region = screen.getByRole("region", { name: /리포트 요약/ });
     expect(screen.getByText(ko.report.cardTargetRatePeak)).toBeInTheDocument();
     expect(region).toHaveTextContent("—");
+  });
+
+  const cardByLabel = (label: string) =>
+    Array.from(
+      screen.getByRole("region", { name: /리포트 요약/ }).querySelectorAll(".grid > div"),
+    ).find((c) => c.children[0].childNodes[0].textContent === label);
+
+  it("curve_cards: 목표(피크)·보낸 비율·드롭(개수만), 달성 도착률 없음", async () => {
+    const user = userEvent.setup();
+    render(
+      <Summary
+        summary={{ ...baseSummary, count: 2371 }}
+        dropped={783}
+        openLoop={{ target: 400, curve: true, achieved: null, sent: "75.1%" }}
+      />,
+    );
+    expect(cardByLabel("목표 도착률(피크)")?.children[1].textContent).toBe("400");
+    expect(cardByLabel("보낸 비율")?.children[1].textContent).toBe("75.1%");
+    const note = screen.getByText("보내려던 반복 중 시작된 비율");
+    expect(note).toHaveClass("text-xs", "text-slate-500");
+    expect(cardByLabel("보낸 비율")?.lastElementChild).toBe(note);
+    expect(cardByLabel("드롭")?.children[1].textContent).toBe("783");
+    expect(screen.queryByText("달성 도착률")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "보낸 비율 설명" }));
+    expect(screen.getByRole("note").textContent).toBe(
+      "보내려던 반복 중 실제로 시작된 비율입니다. 나머지는 동시 실행 수가 다 차서 보내지 못했습니다.",
+    );
+  });
+
+  it("curve_cards: 값이 「—」여도 보낸 비율의 작은 글은 있다", () => {
+    render(
+      <Summary
+        summary={baseSummary}
+        dropped={0}
+        openLoop={{ target: 30, curve: true, achieved: null, sent: "—" }}
+      />,
+    );
+    expect(cardByLabel("보낸 비율")?.children[1].textContent).toBe("—");
+    expect(screen.getByText("보내려던 반복 중 시작된 비율")).toBeInTheDocument();
+  });
+
+  it("curve_cards: 「전체 구간」 표지는 보낸 비율과 드롭에 단다", () => {
+    render(
+      <Summary
+        summary={baseSummary}
+        dropped={5}
+        wholeRunBadge
+        openLoop={{ target: 30, curve: true, achieved: null, sent: "99.9%" }}
+      />,
+    );
+    expect(cardByLabel("보낸 비율")).toHaveTextContent("전체 구간");
+    expect(cardByLabel("드롭")).toHaveTextContent("전체 구간");
+    expect(cardByLabel("목표 도착률(피크)")).not.toHaveTextContent("전체 구간");
+  });
+
+  it("fixed_cards: 고정 도착률은 카드 셋과 「개수 (비율)」 그대로", () => {
+    render(
+      <Summary
+        summary={{ ...baseSummary, count: 2371 }}
+        dropped={783}
+        openLoop={{ target: 400, curve: false, achieved: 300, sent: null }}
+      />,
+    );
+    expect(cardByLabel("목표 도착률")?.children[1].textContent).toBe("400");
+    expect(cardByLabel("달성 도착률")?.children[1].textContent).toBe("300.0");
+    expect(cardByLabel("드롭")?.children[1].textContent).toBe("783 (24.8%)");
+    expect(screen.queryByText("보낸 비율")).toBeNull();
+    expect(screen.queryByText("보내려던 반복 중 시작된 비율")).toBeNull();
   });
 
   it("openLoop 미전달(closed) 시 카드는 8개(평균 카드 포함)", () => {
@@ -148,7 +216,7 @@ describe("Summary", () => {
       <Summary
         summary={baseSummary}
         dropped={5}
-        openLoop={{ target: 100, curve: false, achieved: 95 }}
+        openLoop={{ target: 100, curve: false, achieved: 95, sent: null }}
       />,
     );
     expect(screen.getByText("목표 도착률")).toBeInTheDocument();
@@ -162,7 +230,7 @@ describe("Summary", () => {
         summary={{ ...baseSummary, count: 400 }}
         dropped={100}
         dropBase={{ count: 1000 }}
-        openLoop={{ target: 80, curve: false, achieved: 80 }}
+        openLoop={{ target: 80, curve: false, achieved: 80, sent: null }}
       />,
     );
     expect(screen.getByRole("region", { name: /리포트 요약/ })).toHaveTextContent(/100 \(9\.1%\)/);
@@ -171,7 +239,7 @@ describe("Summary", () => {
       <Summary
         summary={{ ...baseSummary, count: 400 }}
         dropped={100}
-        openLoop={{ target: 80, curve: false, achieved: 80 }}
+        openLoop={{ target: 80, curve: false, achieved: 80, sent: null }}
       />,
     );
     expect(screen.getByRole("region", { name: /리포트 요약/ })).toHaveTextContent(/100 \(20\.0%\)/);
@@ -183,7 +251,7 @@ describe("Summary", () => {
       <Summary
         summary={{ ...baseSummary, count: 3000 }}
         dropped={1}
-        openLoop={{ target: 100, curve: false, achieved: 100 }}
+        openLoop={{ target: 100, curve: false, achieved: 100, sent: null }}
       />,
     );
     const region = screen.getByRole("region", { name: /리포트 요약/ });

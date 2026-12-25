@@ -42,7 +42,13 @@ export function Summary({
     mean === null
       ? "—"
       : (mean.kind !== "capped" && summary.stats?.capped ? "≥\u00a0" : "") + latencyUnitText(mean);
-  const cards: Array<{ label: string; value: string; help?: string; whole?: boolean }> = [
+  const cards: Array<{
+    label: string;
+    value: string;
+    help?: string;
+    whole?: boolean;
+    note?: string;
+  }> = [
     { label: ko.report.cardTotalRequests, value: summary.count.toLocaleString() },
     { label: ko.report.cardErrors, value: summary.errors.toLocaleString() },
     { label: ko.report.cardAvgRps, value: summary.rps.toFixed(1), help: ko.glossary.rps },
@@ -64,21 +70,35 @@ export function Summary({
         value: openLoop.target.toLocaleString(),
         help: ko.glossary.arrivalRate,
       },
-      {
-        label: ko.report.cardAchievedRate,
-        value: openLoop.achieved != null ? openLoop.achieved.toFixed(1) : "—",
-        help: ko.report.cardAchievedRateHelp,
-        whole: wholeRunBadge,
-      },
+      openLoop.curve
+        ? {
+            label: ko.report.cardSentRatio,
+            value: openLoop.sent ?? "—",
+            help: ko.report.cardSentRatioHelp,
+            note: ko.report.cardSentRatioNote,
+            whole: wholeRunBadge,
+          }
+        : {
+            label: ko.report.cardAchievedRate,
+            value: openLoop.achieved != null ? openLoop.achieved.toFixed(1) : "—",
+            help: ko.report.cardAchievedRateHelp,
+            whole: wholeRunBadge,
+          },
       {
         label: ko.report.cardDropped,
-        value: `${droppedCount.toLocaleString()} (${dropPct})`,
+        // 곡선은 개수만 — 비율은 「보낸 비율」과 분모가 달라 나란히 두면 맞지 않는다.
+        value: openLoop.curve
+          ? droppedCount.toLocaleString()
+          : `${droppedCount.toLocaleString()} (${dropPct})`,
         // 드롭 정의는 max in-flight 용어 정의가 단일 소스(초과분 drop 집계 설명 포함)
         help: ko.glossary.maxInFlight,
         whole: wholeRunBadge,
       },
     );
   }
+
+  // 작은 글이 달린 카드가 있으면 같은 줄의 다른 카드가 더 높아지므로 값을 아래에 맞춘다.
+  const hasNote = cards.some((c) => c.note);
 
   // 카드 하나가 8자리 쉼표 숫자(「12,345,678」 95px + 여백 26.5px)를 담으려면 ≥ 122px.
   // 1440px에서 11칸은 89px라 넘쳐서 폭별로 칸 수를 나눈다.
@@ -91,14 +111,18 @@ export function Summary({
     <PageSection ariaLabel={ko.report.summaryLabel} title={ko.report.summaryTitle}>
       <div className={`grid ${gridColsClass} gap-3 text-sm`}>
         {cards.map((c) => (
-          <div key={c.label} className="border border-slate-200 rounded-md p-3 bg-white">
+          <div
+            key={c.label}
+            className={`border border-slate-200 rounded-md p-3 bg-white${hasNote ? " flex flex-col" : ""}`}
+          >
             <div className="text-slate-500 text-xs">
               {c.label}
               {c.help && <HelpTip label={`${c.label} 설명`}>{c.help}</HelpTip>}
               {c.whole && <WholeRunBadge className="ml-1" />}
               {c.label === "p50" && sampleTag && <SampleTag name={sampleTag} className="ml-1" />}
             </div>
-            <div className="text-lg font-semibold">{c.value}</div>
+            <div className={`text-lg font-semibold${hasNote ? " mt-auto" : ""}`}>{c.value}</div>
+            {c.note && <div className="text-xs text-slate-500">{c.note}</div>}
           </div>
         ))}
       </div>

@@ -9,7 +9,12 @@ import { floorPct } from "./format";
 const ACTIONS: Record<string, string | undefined> = ko.insightActions;
 
 type StepMeta = { id: string; name: string; method: string; url: string };
-type Props = { insights: Insight[]; meta: Map<string, StepMeta> };
+type Props = {
+  insights: Insight[];
+  meta: Map<string, StepMeta>;
+  /** 계단 결과가 못 보낸 요청을 모두 무너진 계단과 그 뒤로 설명한다(`stair.dropped_explained`). */
+  stairExplainsDropped?: boolean;
+};
 
 const SEV_CLASS: Record<string, string> = {
   critical: "border-red-300 bg-red-50 text-red-800",
@@ -82,18 +87,25 @@ type Action = { text: string; computed: boolean };
 
 // computed=true는 측정값·계산된 권장치(ko.saturation.*)라 토글과 무관하게 항상 표시한다.
 // sut arm은 "슬롯을 늘리지 말라"는 역방향 경고라 숨기면 위험하다.
-function actionFor(i: Insight): Action | undefined {
+function actionFor(i: Insight, stairExplainsDropped: boolean): Action | undefined {
   if (i.kind === "load_gen_saturated") {
     if (i.cause === "slots") {
       const x = i.target_per_sec;
       const y = i.achieved_per_sec;
+      // 목표가 변하는 run: 서버가 못 보낸 초들만 모아 시도·시작을 준다.
+      const tried = i.attempted_per_sec;
       if (x != null && y != null && i.recommended != null) {
-        const base = ko.saturation.slots(
-          rate(x),
-          rate(y),
-          rate(Math.max(0, x - y)),
-          n(i.recommended),
-        );
+        const base =
+          tried != null
+            ? ko.saturation.slotsCurve(
+                n(i.drop_seconds),
+                rate(tried),
+                rate(y),
+                rate(Math.max(0, tried - y)),
+                rate(x),
+                n(i.recommended),
+              )
+            : ko.saturation.slots(rate(x), rate(y), rate(Math.max(0, x - y)), n(i.recommended));
         return {
           text: i.recommended >= 10_000 ? `${base} ${ko.saturation.slotsAtCap}` : base,
           computed: true,
@@ -114,7 +126,12 @@ function actionFor(i: Insight): Action | undefined {
       }
       return { text: ko.insightActions.load_gen_saturated, computed: false };
     }
-    if (i.cause === "sut") return { text: ko.saturation.sut, computed: true };
+    if (i.cause === "sut") {
+      return {
+        text: stairExplainsDropped ? ko.saturation.sutStair : ko.saturation.sut,
+        computed: true,
+      };
+    }
     return { text: ko.insightActions.load_gen_saturated, computed: false }; // 폴백(cause None)
   }
   // E2: 두 kind 모두 run-특정 진단이라 computed:true — 조치문 토글(기본 off)과
@@ -140,7 +157,7 @@ function actionFor(i: Insight): Action | undefined {
   return genericAction ? { text: genericAction, computed: false } : undefined;
 }
 
-export function InsightPanel({ insights, meta }: Props) {
+export function InsightPanel({ insights, meta, stairExplainsDropped = false }: Props) {
   const [showGeneric, setShowGeneric] = useState(readShowInsightActions);
   if (insights.length === 0) return null;
   return (
@@ -170,7 +187,7 @@ export function InsightPanel({ insights, meta }: Props) {
           >
             <div>{message(i, meta)}</div>
             {(() => {
-              const action = actionFor(i);
+              const action = actionFor(i, stairExplainsDropped);
               if (!action || (!action.computed && !showGeneric)) return null;
               return (
                 <div className="mt-0.5 text-xs opacity-90">

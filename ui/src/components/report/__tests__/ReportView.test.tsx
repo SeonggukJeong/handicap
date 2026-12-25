@@ -373,7 +373,33 @@ describe("ReportView", () => {
     expect(screen.getByText(/branchy/)).toBeInTheDocument();
   });
 
-  it("요청별 목표 리포트에 목표(피크)·달성 도착률·드롭 카드를 보인다", () => {
+  it("계단이 못 보낸 까닭을 설명하면 인사이트가 그렇게 말한다", () => {
+    const stair = StairReportSchema.parse(
+      JSON.parse(
+        readFileSync(
+          nodePath.resolve(__dirname, "../../../../../testdata/stair_report_golden.json"),
+          "utf8",
+        ),
+      ),
+    );
+    render(
+      <ReportView
+        report={{
+          ...FIXTURE,
+          stair: { ...stair, dropped_explained: true },
+          insights: [{ kind: "load_gen_saturated", severity: "warning", cause: "sut" }],
+        }}
+        profile={TEST_PROFILE}
+      />,
+    );
+    expect(
+      screen.getByText(
+        "못 보낸 요청은 모두 지연·오류로 무너진 계단이나 그 뒤에서 나왔어요. 동시 실행 수(max_in_flight)를 올려도 해결되지 않으니 서버 용량·설정부터 점검하세요.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("요청별 목표 리포트에 목표(피크)·보낸 비율·드롭 카드를 보인다", () => {
     const report: Report = {
       ...FIXTURE,
       run: { ...FIXTURE.run, profile: { max_in_flight: 10 } },
@@ -389,7 +415,8 @@ describe("ReportView", () => {
     };
     render(<ReportView report={report} profile={TEST_PROFILE} />);
     expect(screen.getByText(ko.report.cardTargetRatePeak)).toBeInTheDocument();
-    expect(screen.getByText(ko.report.cardAchievedRate)).toBeInTheDocument();
+    expect(screen.getByText("보낸 비율")).toBeInTheDocument();
+    expect(screen.queryByText("달성 도착률")).toBeNull();
     expect(screen.getByText(ko.report.cardDropped)).toBeInTheDocument();
     // empty_block_is_silent: 줄이 없는 요청별 목표에는 절이 없다.
     expect(screen.queryByRole("heading", { name: "요청별 목표와 실제" })).toBeNull();

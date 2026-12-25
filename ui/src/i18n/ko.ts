@@ -2224,7 +2224,11 @@ export const ko = {
     cardTargetRatePeak: "목표 도착률(피크)",
     cardAchievedRate: "달성 도착률",
     cardAchievedRateHelp:
-      "실제로 시작된 초당 반복 수입니다. 드롭(유실)이 있으면 목표보다 낮아집니다. 곡선 run은 포화 인사이트가 있을 때만 계산됩니다.",
+      "실제로 시작된 초당 반복 수입니다. 드롭(유실)이 있으면 목표보다 낮아집니다.",
+    cardSentRatio: "보낸 비율",
+    cardSentRatioHelp:
+      "보내려던 반복 중 실제로 시작된 비율입니다. 나머지는 동시 실행 수가 다 차서 보내지 못했습니다.",
+    cardSentRatioNote: "보내려던 반복 중 시작된 비율",
     cardDropped: "드롭",
     colStep: "스텝",
     colMethod: "메서드",
@@ -2540,8 +2544,17 @@ export const ko = {
   saturation: {
     slots: (target: string, achieved: string, lost: string, rec: string) =>
       `목표는 초당 ${target}회 반복(시나리오 실행) 시작이었는데 실제로는 초당 ${achieved}회만 시작됐어요` +
-      `(초당 ~${lost}회 유실). 동시 실행 수(max_in_flight)가 부족한 것이니 최소 ~${rec}(으)로 올려 다시 실행하세요. ` +
-      `(곡선 run은 최고 단계 기준·상한 추정)`,
+      `(초당 ~${lost}회 유실). 동시 실행 수(max_in_flight)가 부족한 것이니 최소 ~${rec}(으)로 올려 다시 실행하세요.`,
+    slotsCurve: (
+      seconds: string,
+      attempted: string,
+      achieved: string,
+      lost: string,
+      peak: string,
+      rec: string,
+    ) =>
+      `다 보내지 못한 ${seconds}초 동안 초당 평균 ${attempted}회를 시작해야 했는데 ${achieved}회만 시작됐어요` +
+      `(초당 ~${lost}회 유실). 동시 실행 수(max_in_flight)가 부족한 것이니 최고 목표 ${peak}에 맞춰 최소 ~${rec}(으)로 올려 다시 실행하세요.`,
     slotsAtCap:
       `권장값이 단일 run 슬롯 상한(10,000)에 도달했어요 — 달성률이 매우 낮아 정확한 추정이 어려워요. ` +
       `반복 1회 시간(생각 시간·스텝 수)을 줄이거나 목표를 낮춰 다시 측정하세요.`,
@@ -2555,6 +2568,9 @@ export const ko = {
     sut:
       `대상 서버(SUT)가 응답 열화 신호를 보여요(에러·지연 상승) — 지금 슬롯·부하를 늘리면 서버만 더 힘들어져요. ` +
       `서버 용량·설정부터 점검한 뒤 다시 실행하세요.`,
+    sutStair:
+      `못 보낸 요청은 모두 지연·오류로 무너진 계단이나 그 뒤에서 나왔어요. ` +
+      `동시 실행 수(max_in_flight)를 올려도 해결되지 않으니 서버 용량·설정부터 점검하세요.`,
   },
   // E2 원인 후보 안내(ADR-0050). 전부 computed:true로 렌더되므로 조치문 토글과
   // 무관하게 보인다. **단정 금지** — 지배 kind는 SUT가 유도할 수 있는 입력이고

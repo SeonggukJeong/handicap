@@ -350,7 +350,11 @@ export function ReportView({
         />
         {report.stair ? <StairResultSection stair={report.stair} /> : null}
         {report.verdict ? <VerdictPanel verdict={report.verdict} steps={stepMeta} /> : null}
-        <InsightPanel insights={report.insights ?? []} meta={stepMeta} />
+        <InsightPanel
+          insights={report.insights ?? []}
+          meta={stepMeta}
+          stairExplainsDropped={report.stair?.dropped_explained}
+        />
         <AppliedTimeouts profile={profile} hasStepTimeoutOverride={hasStepTimeoutOverride} />
         {showRampOnlyLine && (
           <p className="mb-2 text-sm text-slate-500">
@@ -369,6 +373,7 @@ export function ReportView({
             report.dropped,
             dropOther ? dropOther.duration_seconds : report.summary.duration_seconds,
             report.insights ?? [],
+            { status: report.run.status, requests: report.summary.count },
             report.basis,
             report.request_mix,
           )}

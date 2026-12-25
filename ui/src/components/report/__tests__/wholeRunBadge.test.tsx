@@ -119,7 +119,7 @@ describe("wholeRunBadge — 나눌 수 없는 표의 「전체 구간」 표지"
   });
 
   it("Summary: 버림 칸·달성 도착률 칸 옆에 표지", () => {
-    const openLoop = { target: 80, curve: false, achieved: 78 };
+    const openLoop = { target: 80, curve: false, achieved: 78, sent: null };
     const { rerender } = render(
       <Summary summary={summary} dropped={600} openLoop={openLoop} wholeRunBadge />,
     );
