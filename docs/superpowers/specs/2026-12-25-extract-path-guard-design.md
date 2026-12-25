@@ -173,4 +173,5 @@
 | `worst [0–3]`(인자 = 넷으로 나눈 몫, 없으면 전부)·`parse_worst` | 통과하는 경로의 가장 긴 찾기·읽기 시간 |
 | `regex_limits`·`regex_memory <light\|unicode\|heavy>` | 정규식 크기 상한별 시간, 표가 찼을 때 메모리 |
 | `overhead` | 검사기와 파싱의 시간 |
+| `engine.patch` | 구현 계획 Task 1의 코드(저장소 사본에서 테스트를 통과한 것) |
 | `reproduce_app.py <임시 폴더>` | 워크트리 루트에서 실행. 임시 DB로 컨트롤러를 띄워 ②를 재현 |

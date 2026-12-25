@@ -1,0 +1,2048 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 2dc8abc..527fc41 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1505,6 +1505,7 @@ dependencies = [
+  "serde",
+  "serde_json",
+  "serde_json_path",
++ "serde_json_path_macros",
+  "serde_yaml",
+  "thiserror 1.0.69",
+  "tokio",
+diff --git a/Cargo.toml b/Cargo.toml
+index 0437c45..f645f4b 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -42,6 +42,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
+ serde = { version = "1", features = ["derive"] }
+ serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+ serde_json_path = "0.7"
++serde_json_path_macros = "0.1.6"
+ serde_yaml = "0.9"
+ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+ thiserror = "1"
+diff --git a/crates/engine/Cargo.toml b/crates/engine/Cargo.toml
+index ffbf5a2..98d813c 100644
+--- a/crates/engine/Cargo.toml
++++ b/crates/engine/Cargo.toml
+@@ -21,6 +21,7 @@ reqwest.workspace = true
+ serde.workspace = true
+ serde_json.workspace = true
+ serde_json_path.workspace = true
++serde_json_path_macros.workspace = true
+ serde_yaml.workspace = true
+ thiserror.workspace = true
+ tokio.workspace = true
+diff --git a/crates/engine/src/checks/cmp.rs b/crates/engine/src/checks/cmp.rs
+index 544df76..3f0aef9 100644
+--- a/crates/engine/src/checks/cmp.rs
++++ b/crates/engine/src/checks/cmp.rs
+@@ -275,7 +275,7 @@ impl<'a> BodyJson<'a> {
+ 
+     /// 글자 경로의 첫 값(복사) — 경로를 읽을 수 없으면 `None`. 모니터 호환.
+     pub fn path_first(&self, path: &str) -> Option<Value> {
+-        let p = JsonPath::parse(path).ok()?;
++        let p = crate::extract_path::parse_allowed(path).ok()?;
+         self.find(&p).cloned()
+     }
+ }
+diff --git a/crates/engine/src/executor.rs b/crates/engine/src/executor.rs
+index 5848bce..cb09a1d 100644
+--- a/crates/engine/src/executor.rs
++++ b/crates/engine/src/executor.rs
+@@ -14,6 +14,7 @@ use crate::extract::{
+     evaluate_lenient_seeded, evaluate_seeded, evaluate_with_defaults,
+     evaluate_with_defaults_seeded, has_default,
+ };
++use crate::extract_path::refused_path;
+ use crate::failure_fields::FailureBody;
+ use crate::scenario::{Body, CookieJarMode, HttpMethod, HttpStep};
+ use crate::status_rule::{StatusVerdict, judge_status, status_error_text};
+@@ -244,6 +245,8 @@ fn render_json_value(
+ /// `default` substitutes for a failed extraction.
+ /// `Lenient` (conditional-loop bodies): failed items are simply absent from
+ /// `extracted` and never become a step error.
++/// In every mode a path outside the allowed grammar ([`refused_path`]) is a step
++/// error, `default` or not: it is a scenario mistake, not a missing value.
+ /// `StrictNoDefaults` (setup section): like `Strict`, but `default` never
+ /// substitutes — the first failure errors the step.
+ /// No mode extracts when an error already exists before extraction.
+@@ -467,6 +470,9 @@ pub async fn execute_step_with(
+                         }
+                     }
+                 }
++                if let Some(refused) = refused_path(&step.extract) {
++                    error = Some(refused.to_string());
++                }
+                 if error.is_some() {
+                     error_class = Some(ErrorClass::Extract);
+                 }
+@@ -945,6 +951,9 @@ pub(crate) async fn send_rendered_trace(
+                 }
+             }
+         }
++        if let Some(refused) = refused_path(&step.extract) {
++            error = Some(refused.to_string());
++        }
+     }
+ 
+     HttpTrace {
+diff --git a/crates/engine/src/extract.rs b/crates/engine/src/extract.rs
+index f51f3be..83d48af 100644
+--- a/crates/engine/src/extract.rs
++++ b/crates/engine/src/extract.rs
+@@ -10,6 +10,7 @@ use base64::Engine as _;
+ use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+ 
+ use crate::error::{EngineError, Result};
++use crate::extract_path::{ExtractPath, parse_allowed, refused_item};
+ use crate::iter_vars::VarStore;
+ use crate::json_unwrap::{has_unwrappable, unwrap_in_place, unwrap_json_str};
+ use crate::scenario::{Decode, Extract, HttpStep};
+@@ -248,7 +249,7 @@ impl<'a> BodyCache<'a> {
+ }
+ 
+ /// 본문 항목이면 그 경로.
+-fn body_path(e: &Extract) -> Option<&str> {
++fn body_path(e: &Extract) -> Option<&ExtractPath> {
+     match e {
+         Extract::Body { path, .. } => Some(path),
+         _ => None,
+@@ -260,9 +261,8 @@ fn body_path_first(
+     cache: &BodyCache<'_>,
+     facts: &ResponseFacts<'_>,
+     idx: usize,
+-    path: &str,
++    path: &ExtractPath,
+ ) -> std::result::Result<Option<BodyHit>, String> {
+-    use serde_json_path::JsonPath;
+     let parsed = cache
+         .parsed
+         .get_or_init(|| {
+@@ -286,7 +286,7 @@ fn body_path_first(
+             Some(Early::Taken) => debug_assert!(false, "early slot consumed twice: idx={idx}"),
+             Some(Early::Miss) | None => {}
+         }
+-        let Ok(p) = JsonPath::parse(path) else {
++        let Ok(p) = path.parsed() else {
+             return Ok(None);
+         };
+         let Some(base) = cache.base(parsed) else {
+@@ -295,10 +295,10 @@ fn body_path_first(
+         let found = p.query(&base.borrow()).first().map(BodyHit::of);
+         return Ok(found);
+     }
+-    let Ok(p) = JsonPath::parse(path) else {
++    let Ok(p) = path.parsed() else {
+         return Ok(None);
+     };
+-    match cache.stage12(parsed, &p) {
++    match cache.stage12(parsed, p) {
+         Stage::Found(v) => return Ok(Some(v)),
+         Stage::NoRoot => return Ok(None),
+         Stage::Miss => {}
+@@ -324,8 +324,8 @@ fn body_path_first(
+         early = cache.extracts.iter().map(|_| Early::Miss).collect();
+         for (j, e) in cache.extracts.iter().enumerate().skip(idx + 1) {
+             if let Some(path) = body_path(e)
+-                && let Ok(pj) = JsonPath::parse(path)
+-                && let Stage::Found(hit) = cache.stage12(parsed, &pj)
++                && let Ok(pj) = path.parsed()
++                && let Stage::Found(hit) = cache.stage12(parsed, pj)
+             {
+                 early[j] = Early::Found(hit);
+             }
+@@ -347,6 +347,9 @@ fn strict_item(
+     body_json: &BodyCache<'_>,
+     idx: usize,
+ ) -> Result<String> {
++    if let Some(refused) = refused_item(e) {
++        return Err(refused);
++    }
+     match e {
+         Extract::Body {
+             var,
+@@ -358,7 +361,7 @@ fn strict_item(
+             let hit = body_path_first(body_json, facts, idx, path)
+                 .map_err(EngineError::ExtractFailed)?
+                 .ok_or_else(|| EngineError::ExtractFailed(format!("no match: {path}")))?;
+-            post_process(var, hit.text, *decode, claim.as_deref())
++            post_process(var, hit.text, *decode, claim.as_ref())
+         }
+         Extract::Header {
+             var,
+@@ -373,7 +376,7 @@ fn strict_item(
+                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                 .map(|(_, v)| v.clone())
+                 .ok_or_else(|| EngineError::ExtractFailed(format!("no header: {name}")))?;
+-            post_process(var, value, *decode, claim.as_deref())
++            post_process(var, value, *decode, claim.as_ref())
+         }
+         Extract::Cookie {
+             var,
+@@ -387,7 +390,7 @@ fn strict_item(
+                 .iter()
+                 .find_map(|sc| parse_cookie_value(sc, name))
+                 .ok_or_else(|| EngineError::ExtractFailed(format!("no cookie: {name}")))?;
+-            post_process(var, value, *decode, claim.as_deref())
++            post_process(var, value, *decode, claim.as_ref())
+         }
+         Extract::Status { .. } => Ok(facts.status.to_string()),
+     }
+@@ -443,7 +446,7 @@ fn lenient_item(
+                 .ok()
+                 .flatten()
+                 .filter(|h| !h.is_null)?;
+-            post_process_lenient(var, hit.text, *decode, claim.as_deref())
++            post_process_lenient(var, hit.text, *decode, claim.as_ref())
+         }
+         Extract::Header {
+             var,
+@@ -457,7 +460,7 @@ fn lenient_item(
+                 .iter()
+                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                 .map(|(_, v)| v.clone())?;
+-            post_process_lenient(var, value, *decode, claim.as_deref())
++            post_process_lenient(var, value, *decode, claim.as_ref())
+         }
+         Extract::Cookie {
+             var,
+@@ -470,7 +473,7 @@ fn lenient_item(
+                 .set_cookies
+                 .iter()
+                 .find_map(|sc| parse_cookie_value(sc, name))?;
+-            post_process_lenient(var, value, *decode, claim.as_deref())
++            post_process_lenient(var, value, *decode, claim.as_ref())
+         }
+         Extract::Status { .. } => Some(facts.status.to_string()),
+     }
+@@ -596,14 +599,14 @@ pub fn fill_missing_extracts(
+ }
+ 
+ pub fn jsonpath_first(json: &serde_json::Value, path: &str) -> Option<serde_json::Value> {
+-    use serde_json_path::JsonPath;
+-    let p = JsonPath::parse(path).ok()?;
++    let p = parse_allowed(path).ok()?;
+     p.query(json).first().cloned()
+ }
+ 
+-/// True when `path` parses as a JSONPath (RFC 9535).
++/// True when `path` parses as a JSONPath (RFC 9535) inside the grammar
++/// [`crate::extract_path`] allows.
+ pub fn jsonpath_is_valid(path: &str) -> bool {
+-    serde_json_path::JsonPath::parse(path).is_ok()
++    parse_allowed(path).is_ok()
+ }
+ 
+ /// True when `path` is in the small JSONPath subset that is safe to evaluate
+@@ -787,7 +790,7 @@ fn post_process(
+     var: &str,
+     raw: String,
+     decode: Option<Decode>,
+-    claim: Option<&str>,
++    claim: Option<&ExtractPath>,
+ ) -> Result<String> {
+     Ok(match post_process_value(var, raw, decode, claim)? {
+         Processed::Text(s) => s,
+@@ -801,7 +804,7 @@ fn post_process_lenient(
+     var: &str,
+     raw: String,
+     decode: Option<Decode>,
+-    claim: Option<&str>,
++    claim: Option<&ExtractPath>,
+ ) -> Option<String> {
+     match post_process_value(var, raw, decode, claim).ok()? {
+         Processed::Text(s) => Some(s),
+@@ -819,7 +822,7 @@ fn post_process_value(
+     var: &str,
+     raw: String,
+     decode: Option<Decode>,
+-    claim: Option<&str>,
++    claim: Option<&ExtractPath>,
+ ) -> Result<Processed> {
+     let fail = |reason: &str| EngineError::ExtractFailed(format!("{var}: {reason}"));
+     let Some(decode) = decode else {
+@@ -844,7 +847,8 @@ fn post_process_value(
+     let Some(claim) = claim else {
+         return Ok(Processed::Text(text)); // jwt without claim → payload JSON text verbatim (R5)
+     };
+-    let path = serde_json_path::JsonPath::parse(claim)
++    let path = claim
++        .parsed()
+         .map_err(|_| fail(&format!("invalid claim path: {claim}")))?;
+     let first = path
+         .query(&json)
+@@ -924,10 +928,10 @@ mod reference {
+             ..
+         } = e
+         {
+-            let value = body_path_first(cache, facts, path)
++            let value = body_path_first(cache, facts, path.as_str())
+                 .map_err(EngineError::ExtractFailed)?
+                 .ok_or_else(|| EngineError::ExtractFailed(format!("no match: {path}")))?;
+-            return post_process(var, stringify(&value), *decode, claim.as_deref());
++            return post_process(var, stringify(&value), *decode, claim.as_ref());
+         }
+         super::strict_item(e, facts, other, 0)
+     }
+@@ -946,11 +950,11 @@ mod reference {
+             ..
+         } = e
+         {
+-            let value = body_path_first(cache, facts, path)
++            let value = body_path_first(cache, facts, path.as_str())
+                 .ok()
+                 .flatten()
+                 .filter(|v| !v.is_null())?;
+-            return post_process_lenient(var, stringify(&value), *decode, claim.as_deref());
++            return post_process_lenient(var, stringify(&value), *decode, claim.as_ref());
+         }
+         super::lenient_item(e, facts, other, 0)
+     }
+@@ -1034,7 +1038,7 @@ mod tests {
+         let facts = lenient_facts(body, &[]);
+         let xs = [body_extract("p", "$.plain")];
+         let cache = BodyCache::new(&xs);
+-        let v = body_path_first(&cache, &facts, 0, "$.plain").unwrap();
++        let v = body_path_first(&cache, &facts, 0, &"$.plain".into()).unwrap();
+         assert_eq!(v.map(|h| h.text).as_deref(), Some("1"));
+         assert!(
+             cache.root.get().is_none(),
+@@ -1052,7 +1056,7 @@ mod tests {
+         let facts = lenient_facts(body, &[]);
+         let xs = [body_extract("p", "$")];
+         let cache = BodyCache::new(&xs);
+-        let v = body_path_first(&cache, &facts, 0, "$").unwrap();
++        let v = body_path_first(&cache, &facts, 0, &"$".into()).unwrap();
+         assert_eq!(v.map(|h| h.text).as_deref(), Some("{\"id\":7}"));
+         assert!(
+             cache.root.get().is_none(),
+@@ -1070,7 +1074,7 @@ mod tests {
+         let facts = lenient_facts(body, &[]);
+         let xs = [body_extract("p", "$.nope")];
+         let cache = BodyCache::new(&xs);
+-        let v = body_path_first(&cache, &facts, 0, "$.nope").unwrap();
++        let v = body_path_first(&cache, &facts, 0, &"$.nope".into()).unwrap();
+         assert!(v.is_none());
+         assert!(matches!(*cache.nested.borrow(), Nested::Nothing));
+     }
+@@ -1083,12 +1087,12 @@ mod tests {
+         let facts = lenient_facts(body, &[]);
+         let xs = [body_extract("a", "$.data.id"), body_extract("b", "$.data")];
+         let cache = BodyCache::new(&xs);
+-        let first = body_path_first(&cache, &facts, 0, "$.data.id").unwrap();
++        let first = body_path_first(&cache, &facts, 0, &"$.data.id".into()).unwrap();
+         assert!(first.is_some());
+         assert!(matches!(*cache.nested.borrow(), Nested::Unwrapped { .. }));
+-        let b = body_path_first(&cache, &facts, 1, "$.data").unwrap();
++        let b = body_path_first(&cache, &facts, 1, &"$.data".into()).unwrap();
+         assert_eq!(b.map(|h| h.text).as_deref(), Some("{\"id\":7}"));
+-        let _ = body_path_first(&cache, &facts, 1, "$.data");
++        let _ = body_path_first(&cache, &facts, 1, &"$.data".into());
+     }
+ 
+     #[test]
+@@ -1097,10 +1101,10 @@ mod tests {
+         let facts = lenient_facts(body, &[]);
+         let xs = [body_extract("b", "$.b"), body_extract("n", "$.nope")];
+         let cache = BodyCache::new(&xs);
+-        let first = body_path_first(&cache, &facts, 0, "$.b").unwrap();
++        let first = body_path_first(&cache, &facts, 0, &"$.b".into()).unwrap();
+         assert_eq!(first.map(|h| h.text).as_deref(), Some("1"));
+         assert!(
+-            body_path_first(&cache, &facts, 1, "$.nope")
++            body_path_first(&cache, &facts, 1, &"$.nope".into())
+                 .unwrap()
+                 .is_none()
+         );
+@@ -2703,7 +2707,7 @@ mod tests {
+         for i in 0..n {
+             items.push(Extract::Body {
+                 var: format!("v{i}"),
+-                path: "$.zz".to_string(),
++                path: "$.zz".into(),
+                 decode: None,
+                 claim: None,
+                 default: Some(format!("d{i}")),
+@@ -2712,7 +2716,7 @@ mod tests {
+                 // 같은 이름을 기본값 없이 다시 선언: 기본값 있는 마지막 항목이 이긴다.
+                 items.push(Extract::Body {
+                     var: format!("v{i}"),
+-                    path: "$.zz".to_string(),
++                    path: "$.zz".into(),
+                     decode: None,
+                     claim: None,
+                     default: None,
+@@ -2722,7 +2726,7 @@ mod tests {
+                 // 같은 이름을 다른 기본값으로 다시 선언: 마지막 기본값이 이긴다.
+                 items.push(Extract::Body {
+                     var: format!("v{i}"),
+-                    path: "$.zz".to_string(),
++                    path: "$.zz".into(),
+                     decode: None,
+                     claim: None,
+                     default: Some("last".to_string()),
+@@ -2731,7 +2735,7 @@ mod tests {
+         }
+         items.push(Extract::Body {
+             var: "plain".to_string(),
+-            path: "$.p".to_string(),
++            path: "$.p".into(),
+             decode: None,
+             claim: None,
+             default: None,
+diff --git a/crates/engine/src/extract_path.rs b/crates/engine/src/extract_path.rs
+new file mode 100644
+index 0000000..35aaabd
+--- /dev/null
++++ b/crates/engine/src/extract_path.rs
+@@ -0,0 +1,1063 @@
++//! 추출에 적는 JSON 경로(`path`·`claim`)의 허용 문법과 한 번만 하는 준비 (ADR-0075).
++//!
++//! `serde_json_path`는 조건이 겹칠 때마다 읽는 시간이 두 배가 되고, 괄호가 많으면 스택이 넘쳐
++//! 프로그램이 죽는다. 그래서 글자를 앞에서 뒤로 한 번만 읽는 검사기를 먼저 통과한 경로만 넘긴다.
++//! 위험한 모양을 하나씩 막지 않고 되는 문법을 정한다.
++
++use std::fmt;
++use std::iter::Peekable;
++use std::str::Chars;
++use std::sync::{Arc, Once, OnceLock};
++
++use serde::{Deserialize, Deserializer, Serialize, Serializer};
++use serde_json_path::JsonPath;
++
++use crate::error::EngineError;
++use crate::extract_regex;
++use crate::scenario::Extract;
++
++/// 경로 글자 수(코드포인트).
++const MAX_CHARS: usize = 1000;
++/// 조건 `[?…]`이 겹치는 수.
++const MAX_FILTER_DEPTH: usize = 5;
++/// 괄호가 겹치는 수(함수 괄호 포함).
++const MAX_PAREN_DEPTH: usize = 32;
++/// 고르기 `['a','b']` 하나의 항목 수.
++const MAX_LIST: usize = 16;
++/// 어느 쪽도 직접 적은 값이 아닌 비교(`@.a == @.b`) 수. 큰 값끼리는 통째로 견준다.
++const MAX_VALUE_COMPARES: usize = 4;
++/// 정규식(`match`·`search`) 수.
++const MAX_REGEXES: usize = 4;
++
++/// 라이브러리에 넘기지 않는 경로의 이유.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub(crate) enum Refusal {
++    TooLong,
++    FilterDepth,
++    ParenDepth,
++    SecondDescend,
++    DescendInFilter,
++    SecondList,
++    AfterList,
++    LongList,
++    RootInFilter,
++    ManyCompares,
++    RegexNotLiteral,
++    ManyRegexes,
++    BadRegex,
++}
++
++impl Refusal {
++    /// `what` = 「추출 경로」 또는 「claim 경로」. 적힌 경로·받은 값·라이브러리 오류 글은 싣지 않는다.
++    fn reason(self, what: &str) -> String {
++        match self {
++            Refusal::TooLong => format!("{what}는 1,000자까지 쓸 수 있습니다"),
++            Refusal::FilterDepth => format!("{what}의 조건 `[?…]`은 5겹까지 쓸 수 있습니다"),
++            Refusal::ParenDepth => format!("{what}의 괄호는 32겹까지 쓸 수 있습니다"),
++            Refusal::SecondDescend => format!("{what}에는 `..`를 한 번만 쓸 수 있습니다"),
++            Refusal::DescendInFilter => {
++                format!("{what}의 조건 안에서는 `..`를 쓸 수 없습니다")
++            }
++            Refusal::SecondList => {
++                format!("{what}에서 여러 개 고르기 `[a, b]`는 한 번만 쓸 수 있습니다")
++            }
++            Refusal::AfterList => {
++                format!("{what}에서 여러 개 고르기 `[a, b]` 뒤에는 이름과 번호만 쓸 수 있습니다")
++            }
++            Refusal::LongList => {
++                format!("{what}에서 여러 개 고르기 `[a, b]`는 16개까지 쓸 수 있습니다")
++            }
++            Refusal::RootInFilter => format!(
++                "{what}의 조건 안에서 `$`는 `$.a.b`처럼 값 하나를 가리켜 한쪽에만 쓸 수 있습니다"
++            ),
++            Refusal::ManyCompares => {
++                format!("{what}에서 `@.a == @.b`처럼 값끼리 견주는 비교는 4번까지 쓸 수 있습니다")
++            }
++            Refusal::RegexNotLiteral => {
++                format!("{what}의 `match`·`search`에는 정규식을 따옴표로 직접 적어야 합니다")
++            }
++            Refusal::ManyRegexes => format!("{what}의 정규식은 4개까지 쓸 수 있습니다"),
++            Refusal::BadRegex => format!("{what}의 정규식이 잘못되었거나 너무 큽니다"),
++        }
++    }
++}
++
++/// 경로를 쓸 수 없는 까닭.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) enum PathError {
++    /// JSON 경로로 읽을 수 없다.
++    Unreadable,
++    /// 읽을 수는 있어도 허용하지 않는다.
++    Refused(Refusal),
++}
++
++impl From<Refusal> for PathError {
++    fn from(r: Refusal) -> Self {
++        PathError::Refused(r)
++    }
++}
++
++type Checked<T> = Result<T, PathError>;
++
++/// 경로에 직접 적은 정규식. `whole` = `match`.
++struct RegexText {
++    whole: bool,
++    pattern: String,
++}
++
++/// 허용 문법을 통과한 경로에 적힌 정규식들. 통과한 글자도 라이브러리가 못 읽을 수 있다
++/// (숫자 모양·함수 인자 형은 보지 않는다).
++fn check(path: &str) -> Checked<Vec<RegexText>> {
++    if path.chars().nth(MAX_CHARS).is_some() {
++        return Err(Refusal::TooLong.into());
++    }
++    let mut c = Checker {
++        it: path.chars().peekable(),
++        filters: 0,
++        parens: 0,
++        descended: false,
++        listed: false,
++        compares: 0,
++        regexes: Vec::new(),
++    };
++    c.eat('$')?;
++    c.segments()?;
++    if c.it.next().is_some() {
++        return Err(PathError::Unreadable);
++    }
++    Ok(c.regexes)
++}
++
++struct Checker<'a> {
++    it: Peekable<Chars<'a>>,
++    filters: usize,
++    parens: usize,
++    descended: bool,
++    listed: bool,
++    compares: usize,
++    regexes: Vec<RegexText>,
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Operand {
++    Literal,
++    Relative,
++    /// 이름·번호만 있는 `$` 경로.
++    RootOne,
++    RootMany,
++    Function,
++}
++
++impl Operand {
++    fn is_root(self) -> bool {
++        matches!(self, Operand::RootOne | Operand::RootMany)
++    }
++}
++
++/// 대괄호 하나를 읽은 결과.
++struct Bracket {
++    /// 이름이나 번호 하나.
++    single: bool,
++    /// 쉼표로 여러 개를 적은 고르기.
++    list: bool,
++}
++
++fn is_blank(c: char) -> bool {
++    matches!(c, ' ' | '\t' | '\r' | '\n')
++}
++
++fn is_name_first(c: char) -> bool {
++    c.is_ascii_alphabetic() || c == '_' || c >= '\u{80}'
++}
++
++impl Checker<'_> {
++    fn blanks(&mut self) {
++        while self.it.next_if(|c| is_blank(*c)).is_some() {}
++    }
++
++    fn eat(&mut self, c: char) -> Checked<()> {
++        self.it
++            .next_if_eq(&c)
++            .map(|_| ())
++            .ok_or(PathError::Unreadable)
++    }
++
++    fn at(&mut self, c: char) -> bool {
++        self.it.peek() == Some(&c)
++    }
++
++    /// 경로 조각들. 돌려주는 값 = 이름·번호만 있는가.
++    fn segments(&mut self) -> Checked<bool> {
++        let mut single = true;
++        let mut after_list = false;
++        loop {
++            self.blanks();
++            if self.it.next_if_eq(&'.').is_some() {
++                if self.it.next_if_eq(&'.').is_some() {
++                    if self.filters > 0 {
++                        return Err(Refusal::DescendInFilter.into());
++                    }
++                    if self.descended {
++                        return Err(Refusal::SecondDescend.into());
++                    }
++                    if after_list {
++                        return Err(Refusal::AfterList.into());
++                    }
++                    self.descended = true;
++                    single = false;
++                    if self.at('[') {
++                        after_list |= self.bracket()?.list;
++                        continue;
++                    }
++                }
++                if self.it.next_if_eq(&'*').is_some() {
++                    if after_list {
++                        return Err(Refusal::AfterList.into());
++                    }
++                    single = false;
++                } else {
++                    self.name()?;
++                }
++            } else if self.at('[') {
++                let b = self.bracket()?;
++                if after_list && !b.single {
++                    return Err(Refusal::AfterList.into());
++                }
++                after_list |= b.list;
++                single &= b.single;
++            } else {
++                return Ok(single);
++            }
++        }
++    }
++
++    fn name(&mut self) -> Checked<()> {
++        self.it
++            .next_if(|c| is_name_first(*c))
++            .ok_or(PathError::Unreadable)?;
++        while self
++            .it
++            .next_if(|c| is_name_first(*c) || c.is_ascii_digit())
++            .is_some()
++        {}
++        Ok(())
++    }
++
++    fn bracket(&mut self) -> Checked<Bracket> {
++        self.eat('[')?;
++        let mut single = true;
++        let mut items = 0;
++        loop {
++            self.blanks();
++            items += 1;
++            if items > MAX_LIST {
++                return Err(Refusal::LongList.into());
++            }
++            if items == 2 {
++                if self.listed {
++                    return Err(Refusal::SecondList.into());
++                }
++                self.listed = true;
++                single = false;
++            }
++            match self.it.peek().copied() {
++                Some('*') => {
++                    self.it.next();
++                    single = false;
++                }
++                Some('\'' | '"') => {
++                    self.string()?;
++                }
++                Some('?') => {
++                    self.it.next();
++                    single = false;
++                    self.filters += 1;
++                    if self.filters > MAX_FILTER_DEPTH {
++                        return Err(Refusal::FilterDepth.into());
++                    }
++                    self.conditions()?;
++                    self.filters -= 1;
++                }
++                Some(c) if c == '-' || c == ':' || c.is_ascii_digit() => {
++                    while let Some(c) = self
++                        .it
++                        .next_if(|c| matches!(c, '-' | ':') || is_blank(*c) || c.is_ascii_digit())
++                    {
++                        single &= c != ':';
++                    }
++                }
++                _ => return Err(PathError::Unreadable),
++            }
++            self.blanks();
++            if self.it.next_if_eq(&',').is_some() {
++                continue;
++            }
++            self.eat(']')?;
++            return Ok(Bracket {
++                single,
++                list: items > 1,
++            });
++        }
++    }
++
++    /// 따옴표 글자. 돌려주는 값 = 이스케이프를 푼 글자.
++    fn string(&mut self) -> Checked<String> {
++        let quote = self.it.next().ok_or(PathError::Unreadable)?;
++        let mut json = String::from("\"");
++        loop {
++            match self.it.next().ok_or(PathError::Unreadable)? {
++                c if c == quote => break,
++                '\\' => match self.it.next().ok_or(PathError::Unreadable)? {
++                    '\'' if quote == '\'' => json.push('\''),
++                    c => {
++                        json.push('\\');
++                        json.push(c);
++                    }
++                },
++                '"' => json.push_str("\\\""),
++                c => json.push(c),
++            }
++        }
++        json.push('"');
++        serde_json::from_str(&json).map_err(|_| PathError::Unreadable)
++    }
++
++    /// `&&`·`||`로 이은 조건들.
++    fn conditions(&mut self) -> Checked<()> {
++        loop {
++            self.blanks();
++            self.condition()?;
++            self.blanks();
++            let Some(c) = self.it.next_if(|c| matches!(c, '&' | '|')) else {
++                return Ok(());
++            };
++            self.eat(c)?;
++        }
++    }
++
++    fn open(&mut self) -> Checked<()> {
++        self.eat('(')?;
++        self.parens += 1;
++        if self.parens > MAX_PAREN_DEPTH {
++            return Err(Refusal::ParenDepth.into());
++        }
++        Ok(())
++    }
++
++    fn close(&mut self) -> Checked<()> {
++        self.blanks();
++        self.eat(')')?;
++        self.parens -= 1;
++        Ok(())
++    }
++
++    fn condition(&mut self) -> Checked<()> {
++        let negated = self.it.next_if_eq(&'!').is_some();
++        self.blanks();
++        if self.at('(') {
++            self.open()?;
++            self.conditions()?;
++            return self.close();
++        }
++        let left = self.operand()?;
++        if left == Operand::RootMany {
++            return Err(Refusal::RootInFilter.into());
++        }
++        if negated {
++            return Ok(());
++        }
++        self.blanks();
++        match self.it.peek() {
++            Some('=' | '!') => {
++                self.it.next();
++                self.eat('=')?;
++            }
++            Some('<' | '>') => {
++                self.it.next();
++                self.it.next_if_eq(&'=');
++            }
++            _ => return Ok(()),
++        }
++        self.blanks();
++        let right = self.operand()?;
++        if left != Operand::Literal && right != Operand::Literal {
++            self.compares += 1;
++            if self.compares > MAX_VALUE_COMPARES {
++                return Err(Refusal::ManyCompares.into());
++            }
++        }
++        if right == Operand::RootMany || (left.is_root() && right.is_root()) {
++            return Err(Refusal::RootInFilter.into());
++        }
++        Ok(())
++    }
++
++    fn operand(&mut self) -> Checked<Operand> {
++        match self.it.peek().copied().ok_or(PathError::Unreadable)? {
++            '@' => {
++                self.it.next();
++                self.segments()?;
++                Ok(Operand::Relative)
++            }
++            '$' => {
++                self.it.next();
++                Ok(if self.segments()? {
++                    Operand::RootOne
++                } else {
++                    Operand::RootMany
++                })
++            }
++            '\'' | '"' => {
++                self.string()?;
++                Ok(Operand::Literal)
++            }
++            c if c == '-' || c.is_ascii_digit() => {
++                while self
++                    .it
++                    .next_if(|c| matches!(c, '-' | '+' | '.' | 'e' | 'E') || c.is_ascii_digit())
++                    .is_some()
++                {}
++                Ok(Operand::Literal)
++            }
++            c if c.is_ascii_lowercase() => self.word(),
++            _ => Err(PathError::Unreadable),
++        }
++    }
++
++    /// 함수의 첫 인자.
++    fn argument(&mut self) -> Checked<()> {
++        self.open()?;
++        self.blanks();
++        if self.operand()?.is_root() {
++            return Err(Refusal::RootInFilter.into());
++        }
++        Ok(())
++    }
++
++    /// `true`·`false`·`null`이나 함수 하나.
++    fn word(&mut self) -> Checked<Operand> {
++        let mut word = String::new();
++        while let Some(c) = self
++            .it
++            .next_if(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
++        {
++            word.push(c);
++        }
++        match word.as_str() {
++            "true" | "false" | "null" => return Ok(Operand::Literal),
++            "length" | "count" | "value" => self.argument()?,
++            "match" | "search" => {
++                self.argument()?;
++                self.blanks();
++                self.eat(',')?;
++                self.blanks();
++                if !matches!(self.it.peek(), Some('\'' | '"')) {
++                    return Err(Refusal::RegexNotLiteral.into());
++                }
++                let pattern = self.string()?;
++                self.regexes.push(RegexText {
++                    whole: word == "match",
++                    pattern,
++                });
++                if self.regexes.len() > MAX_REGEXES {
++                    return Err(Refusal::ManyRegexes.into());
++                }
++            }
++            _ => return Err(PathError::Unreadable),
++        }
++        self.close()?;
++        Ok(Operand::Function)
++    }
++}
++
++/// 허용 문법을 통과한 경로만 라이브러리로 읽는다. 돌려주는 `bool` = 정규식이 있는가.
++fn read(path: &str) -> Checked<(JsonPath, bool)> {
++    let regexes = check(path)?;
++    let parsed = JsonPath::parse(path).map_err(|_| PathError::Unreadable)?;
++    for r in &regexes {
++        extract_regex::compile(r.whole, &r.pattern).map_err(|_| Refusal::BadRegex)?;
++    }
++    Ok((parsed, !regexes.is_empty()))
++}
++
++/// 라이브러리가 우리 `match`·`search`를 쓰는가 — 한 번 불러 보고 답한다.
++pub fn regex_functions_linked() -> bool {
++    extract_regex::called_during(|| {
++        if let Ok((p, _)) = read("$[?search(@,'a')]") {
++            p.query(&serde_json::json!(["a"])).len();
++        }
++    })
++}
++
++/// 경로를 검사하고 읽는다. 엔진의 제품 코드에서 `JsonPath::parse`를 부르는 길은 이것과 더 좁은
++/// 문법을 쓰는 `checks::compile_check_path` 둘뿐이다.
++pub(crate) fn parse_allowed(path: &str) -> Checked<JsonPath> {
++    static LINK_CHECK: Once = Once::new();
++    let (parsed, has_regex) = read(path)?;
++    if has_regex {
++        LINK_CHECK.call_once(|| {
++            if !regex_functions_linked() {
++                tracing::warn!(
++                    "extract path match()/search() use the slow built-in functions in this build"
++                );
++            }
++        });
++    }
++    Ok(parsed)
++}
++
++/// 추출에 적은 JSON 경로. 처음 쓸 때 한 번 준비하고 `Clone`한 것끼리 그 결과를 나눠 쓴다.
++/// 비교·직렬화·`Debug`는 적힌 글자만 본다. 허용하지 않는 경로도 시나리오를 읽고 쓰는 데는 지장이 없다.
++#[derive(Clone)]
++pub struct ExtractPath {
++    text: String,
++    prepared: Arc<OnceLock<Checked<JsonPath>>>,
++}
++
++impl ExtractPath {
++    pub fn as_str(&self) -> &str {
++        &self.text
++    }
++
++    pub(crate) fn parsed(&self) -> Result<&JsonPath, PathError> {
++        self.prepared
++            .get_or_init(|| {
++                #[cfg(test)]
++                PREPARES
++                    .lock()
++                    .unwrap()
++                    .entry(self.text.clone())
++                    .and_modify(|n| *n += 1)
++                    .or_insert(1);
++                parse_allowed(&self.text)
++            })
++            .as_ref()
++            .map_err(|e| *e)
++    }
++
++    fn refusal(&self) -> Option<Refusal> {
++        match self.parsed() {
++            Err(PathError::Refused(r)) => Some(r),
++            Ok(_) | Err(PathError::Unreadable) => None,
++        }
++    }
++}
++
++/// 테스트 전용: 경로 글자마다 준비한 횟수(여러 스레드 합).
++#[cfg(test)]
++pub(crate) static PREPARES: std::sync::Mutex<std::collections::BTreeMap<String, usize>> =
++    std::sync::Mutex::new(std::collections::BTreeMap::new());
++
++impl From<String> for ExtractPath {
++    fn from(text: String) -> Self {
++        Self {
++            text,
++            prepared: Arc::default(),
++        }
++    }
++}
++
++impl From<&str> for ExtractPath {
++    fn from(text: &str) -> Self {
++        text.to_string().into()
++    }
++}
++
++impl PartialEq for ExtractPath {
++    fn eq(&self, other: &Self) -> bool {
++        self.text == other.text
++    }
++}
++
++impl Eq for ExtractPath {}
++
++impl PartialEq<str> for ExtractPath {
++    fn eq(&self, other: &str) -> bool {
++        self.text == other
++    }
++}
++
++impl PartialEq<&str> for ExtractPath {
++    fn eq(&self, other: &&str) -> bool {
++        self.text == *other
++    }
++}
++
++impl fmt::Debug for ExtractPath {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        self.text.fmt(f)
++    }
++}
++
++impl fmt::Display for ExtractPath {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str(&self.text)
++    }
++}
++
++impl Serialize for ExtractPath {
++    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
++        self.text.serialize(s)
++    }
++}
++
++impl<'de> Deserialize<'de> for ExtractPath {
++    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
++        String::deserialize(d).map(Self::from)
++    }
++}
++
++/// 항목 하나의 허용되지 않는 추출 경로. 본문 경로가 `claim`보다 먼저다.
++pub(crate) fn refused_item(e: &Extract) -> Option<EngineError> {
++    let (var, path, claim) = match e {
++        Extract::Body {
++            var, path, claim, ..
++        } => (var, Some(path), claim.as_ref()),
++        Extract::Header { var, claim, .. } | Extract::Cookie { var, claim, .. } => {
++            (var, None, claim.as_ref())
++        }
++        Extract::Status { .. } => return None,
++    };
++    let reason = path
++        .and_then(ExtractPath::refusal)
++        .map(|r| r.reason("추출 경로"))
++        .or_else(|| {
++            claim
++                .and_then(ExtractPath::refusal)
++                .map(|r| r.reason("claim 경로"))
++        })?;
++    Some(EngineError::ExtractFailed(format!("{var}: {reason}")))
++}
++
++/// 적힌 순서로 첫 번째 허용되지 않는 추출 경로의 오류. 있으면 기본값·조건 반복과 상관없이 스텝 오류다.
++pub(crate) fn refused_path(extracts: &[Extract]) -> Option<EngineError> {
++    extracts.iter().find_map(refused_item)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::extract::{
++        ResponseFacts, evaluate, evaluate_lenient, evaluate_with_defaults, jsonpath_first,
++    };
++    use serde_json::json;
++
++    fn refusal(path: &str) -> Option<Refusal> {
++        ExtractPath::from(path).refusal()
++    }
++
++    fn nested(n: usize) -> String {
++        format!("${}@.a{}", "[?@".repeat(n - 1) + "[?", "]".repeat(n))
++    }
++
++    fn list(n: usize) -> String {
++        format!("$[{}]", vec!["0"; n].join(","))
++    }
++
++    fn joined(item: &str, n: usize) -> String {
++        format!("$[?{}]", vec![item; n].join("||"))
++    }
++
++    /// (이유, 막히는 경로, 같은 규칙의 경계에서 되는 경로).
++    fn table() -> Vec<(Refusal, Vec<String>, Vec<String>)> {
++        let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
++        let parens = |n: usize| format!("$[?{}@.a{}]", "(".repeat(n), ")".repeat(n));
++        vec![
++            (
++                Refusal::TooLong,
++                vec![format!("$.{}", "a".repeat(999))],
++                vec![
++                    format!("$.{}", "a".repeat(998)),
++                    format!("$.{}", "가".repeat(998)),
++                ],
++            ),
++            (
++                Refusal::FilterDepth,
++                vec![nested(6), nested(25)],
++                vec![nested(5)],
++            ),
++            (
++                Refusal::ParenDepth,
++                vec![parens(33), format!("$[?{}", "(".repeat(900))],
++                vec![parens(32)],
++            ),
++            (
++                Refusal::SecondDescend,
++                own(&["$..a..b", "$..*..a"]),
++                own(&["$..id", "$..[?@.id==5].id"]),
++            ),
++            (
++                Refusal::DescendInFilter,
++                own(&["$.items[?@..id]", "$.items[?@.id==$..selected].id"]),
++                own(&["$..items[?@.id]"]),
++            ),
++            (
++                Refusal::SecondList,
++                own(&[
++                    "$['a','b']['c','d']",
++                    "$[?@['a','b'],'c']",
++                    "$[?@[0,1]][0,1]",
++                ]),
++                own(&["$.items[*]['id','name']"]),
++            ),
++            (
++                Refusal::AfterList,
++                own(&[
++                    "$['a','b'][?@.x]",
++                    "$[0,1].*",
++                    "$[0,1][*]",
++                    "$[0,1]..a",
++                    "$[0,1][1:]",
++                ]),
++                own(&[
++                    "$['a','b'].c[0]",
++                    "$.items[?@['a','b']].tags[*].x",
++                    "$.items[?@['a','b']].tags[0:2]",
++                    "$[?@[?@[0,1]].*]",
++                ]),
++            ),
++            (Refusal::LongList, vec![list(17)], vec![list(16)]),
++            (
++                Refusal::RootInFilter,
++                own(&[
++                    "$[?$.*]",
++                    "$[?@.a==$[0:1]]",
++                    "$[?$.a==$.b]",
++                    "$[?length($.a)>1]",
++                ]),
++                own(&["$.items[?@.id==$.selected]", "$.items[?$.enabled]"]),
++            ),
++            (
++                Refusal::ManyCompares,
++                vec![joined("@.a==@.b", 5)],
++                vec![joined("@.a==@.b", 4), joined("@.a==1", 20)],
++            ),
++            (
++                Refusal::RegexNotLiteral,
++                own(&["$[?match(@.name,@.pattern)]"]),
++                own(&["$[?match(@.name,'a.*')]"]),
++            ),
++            (
++                Refusal::ManyRegexes,
++                vec![joined("search(@,'a')", 5)],
++                vec![joined("search(@,'a')", 4)],
++            ),
++            (
++                Refusal::BadRegex,
++                own(&["$[?search(@,'(')]", "$[?search(@,'(\\\\w{50}){20}')]"]),
++                own(&["$[?search(@,'\\\\w{10}')]"]),
++            ),
++        ]
++    }
++
++    #[test]
++    fn each_rule_refuses_and_allows() {
++        for (why, refused, allowed) in table() {
++            for p in refused {
++                assert_eq!(refusal(&p), Some(why), "{p}");
++            }
++            for p in allowed {
++                assert!(parse_allowed(&p).is_ok(), "{why:?}: {p}");
++            }
++        }
++    }
++
++    #[test]
++    fn everyday_paths_are_allowed() {
++        for p in [
++            "$",
++            "$.data.token",
++            "$..id",
++            "$.items[0].id",
++            "$.items[-1]",
++            "$.items[0:3].id",
++            "$['가 나']",
++            "$.a[*].b",
++            "$.items[?@.type=='A' && @.on==true].id",
++            "$.items[?@.tags[?@.k=='x']].id",
++            "$.items[?(@.a==1 || @.b==2) && @.c].id",
++            "$.items[?length(@.name)>4].id",
++            "$.items[?search(@.name,'할인')].id",
++            "$.items[?count(@.*)>1 && !@.off].id",
++        ] {
++            assert!(parse_allowed(p).is_ok(), "{p}");
++        }
++    }
++
++    /// 25겹·2,000개 괄호가 라이브러리에 닿으면 이 테스트는 끝나지 않거나 프로세스가 죽는다.
++    #[test]
++    fn dangerous_paths_never_reach_the_library() {
++        let deep = format!("$[?{}@.a{}]", "(".repeat(490), ")".repeat(490));
++        for p in [nested(25), nested(200), deep] {
++            assert!(refusal(&p).is_some(), "{p}");
++            assert_eq!(jsonpath_first(&json!({"a": 1}), &p), None);
++        }
++    }
++
++    /// 라이브러리가 읽는 경로를 「읽을 수 없음」으로 막지 않는다(R3).
++    #[test]
++    fn checker_reads_what_the_library_reads() {
++        let mut g = Gen(0x9e37_79b9_7f4a_7c15);
++        let mut both = 0;
++        let mut refused = 0;
++        for _ in 0..40_000 {
++            let mut p = String::from("$");
++            g.segments(3, &mut p);
++            if g.below(5) == 0 && p.len() > 2 {
++                let i = g.below(p.len());
++                if p.is_char_boundary(i) {
++                    p.remove(i);
++                }
++            }
++            if p.len() > 400 {
++                continue;
++            }
++            match check(&p) {
++                Ok(_) => both += usize::from(JsonPath::parse(&p).is_ok()),
++                Err(PathError::Refused(_)) => refused += 1,
++                Err(PathError::Unreadable) => {
++                    assert!(JsonPath::parse(&p).is_err(), "library reads {p}");
++                }
++            }
++        }
++        assert!(both > 10_000, "both={both}");
++        assert!(refused > 100, "refused={refused}");
++    }
++
++    /// 무작위 경로를 만드는 작은 생성기(고정 씨앗).
++    struct Gen(u64);
++
++    impl Gen {
++        fn below(&mut self, n: usize) -> usize {
++            self.0 ^= self.0 << 13;
++            self.0 ^= self.0 >> 7;
++            self.0 ^= self.0 << 17;
++            (self.0 % n as u64) as usize
++        }
++
++        fn push(&mut self, from: &[&str], out: &mut String) {
++            let i = self.below(from.len());
++            out.push_str(from[i]);
++        }
++
++        fn segments(&mut self, depth: usize, out: &mut String) {
++            for _ in 0..self.below(4) {
++                match self.below(14) {
++                    0..=4 => {
++                        self.push(&[".a", ".b", "['a']", "[\"b c\"]", " .c", ".가"], out);
++                    }
++                    5 => out.push_str(".*"),
++                    6 => self.push(&["[0]", "[-1]", "[ 1 ]"], out),
++                    7 => self.push(&["[1:3]", "[::2]", "[ 1 : 3 : -1 ]", "[:]"], out),
++                    8 => self.push(&["", "", "..a", "..*", "..[0]", "..['a',1]"], out),
++                    9 => self.push(&["['a','b']", "[0, 1]", "[*, 'a']"], out),
++                    _ if depth > 0 => {
++                        self.push(&["[?", "[ ? ", "[0,?"], out);
++                        self.conditions(depth - 1, out);
++                        self.push(&["]", " ]"], out);
++                    }
++                    _ => {}
++                }
++            }
++        }
++
++        fn query(&mut self, depth: usize, out: &mut String) {
++            self.push(&["@", "@", "@", "$"], out);
++            self.segments(depth, out);
++        }
++
++        fn operand(&mut self, depth: usize, out: &mut String) {
++            match self.below(5) {
++                0 | 1 => self.push(
++                    &[
++                        "1",
++                        "-2.5",
++                        "1e3",
++                        "'x'",
++                        "\"y'\"",
++                        "'\\u0041\\'\"'",
++                        "true",
++                        "null",
++                    ],
++                    out,
++                ),
++                2 => {
++                    self.push(&["length(", "count(", "value("], out);
++                    self.query(depth, out);
++                    out.push(')');
++                }
++                _ => self.query(depth, out),
++            }
++        }
++
++        fn conditions(&mut self, depth: usize, out: &mut String) {
++            self.condition(depth, out);
++            while self.below(3) == 0 {
++                self.push(&["&&", "||", " && ", " || "], out);
++                self.condition(depth, out);
++            }
++        }
++
++        fn condition(&mut self, depth: usize, out: &mut String) {
++            match self.below(8) {
++                0 => {
++                    self.push(&["(", "!( ", "! ("], out);
++                    self.conditions(depth.saturating_sub(1), out);
++                    self.push(&[")", " )"], out);
++                }
++                1 | 2 => {
++                    self.push(&["", "", "!"], out);
++                    self.query(depth, out);
++                }
++                3 => {
++                    self.push(&["match(", "search(", "!match("], out);
++                    self.query(depth, out);
++                    self.push(&[",'a.*'", ", \"x|y\" ", ",@.b", ",'\\\\d+'"], out);
++                    out.push(')');
++                }
++                _ => {
++                    self.operand(depth, out);
++                    self.push(&["==", " == ", "!=", "<", " >= "], out);
++                    self.operand(depth, out);
++                }
++            }
++        }
++    }
++
++    fn body(var: &str, path: &str, default: Option<&str>) -> Extract {
++        Extract::Body {
++            var: var.into(),
++            path: path.into(),
++            decode: None,
++            claim: None,
++            default: default.map(String::from),
++        }
++    }
++
++    fn message(extracts: &[Extract]) -> Option<String> {
++        refused_path(extracts).map(|e| e.to_string())
++    }
++
++    #[test]
++    fn reason_names_the_variable_and_nothing_received() {
++        assert_eq!(
++            message(&[body("tok", "$.items[?@.id==$..selected].id", None)]).as_deref(),
++            Some("extract failed: tok: 추출 경로의 조건 안에서는 `..`를 쓸 수 없습니다")
++        );
++        let claim = Extract::Header {
++            var: "sub".into(),
++            name: "x-token".into(),
++            decode: Some(crate::scenario::Decode::Jwt),
++            claim: Some("$..a..b".into()),
++            default: None,
++        };
++        assert_eq!(
++            message(&[body("ok", "$.a", None), claim]).as_deref(),
++            Some("extract failed: sub: claim 경로에는 `..`를 한 번만 쓸 수 있습니다")
++        );
++        // 적힌 정규식은 글에 싣지 않는다.
++        assert_eq!(
++            message(&[body("r", "$[?search(@,'(secret')]", None)]).as_deref(),
++            Some("extract failed: r: 추출 경로의 정규식이 잘못되었거나 너무 큽니다")
++        );
++        assert_eq!(
++            message(&[body("a", "$.a", None), body("b", "$[", None)]),
++            None
++        );
++    }
++
++    #[test]
++    fn limits_match_the_reason_text() {
++        for (r, n) in [
++            (Refusal::TooLong, "1,000자"),
++            (Refusal::FilterDepth, "5겹"),
++            (Refusal::ParenDepth, "32겹"),
++            (Refusal::LongList, "16개"),
++            (Refusal::ManyCompares, "4번"),
++            (Refusal::ManyRegexes, "4개"),
++        ] {
++            assert!(r.reason("추출 경로").contains(n), "{r:?}");
++        }
++        assert_eq!(
++            (MAX_CHARS, MAX_FILTER_DEPTH, MAX_PAREN_DEPTH, MAX_LIST),
++            (1000, 5, 32, 16)
++        );
++        assert_eq!((MAX_VALUE_COMPARES, MAX_REGEXES), (4, 4));
++    }
++
++    #[test]
++    fn unreadable_paths_keep_the_old_messages() {
++        let facts = ResponseFacts {
++            status: 200,
++            headers: &[],
++            set_cookies: &[],
++            body: br#"{"a":"eyJrIjoxfQ=="}"#,
++        };
++        let e = evaluate(&[body("a", "$[", None)], &facts).unwrap_err();
++        assert_eq!(e.to_string(), "extract failed: no match: $[");
++        let claim = Extract::Body {
++            var: "a".into(),
++            path: "$.a".into(),
++            decode: Some(crate::scenario::Decode::Base64),
++            claim: Some("$[".into()),
++            default: None,
++        };
++        let e = evaluate(&[claim], &facts).unwrap_err();
++        assert_eq!(e.to_string(), "extract failed: a: invalid claim path: $[");
++    }
++
++    #[test]
++    fn evaluators_called_directly_do_not_parse_a_refused_path() {
++        let facts = ResponseFacts {
++            status: 200,
++            headers: &[],
++            set_cookies: &[],
++            body: br#"{"a":1}"#,
++        };
++        let danger = nested(200);
++        let strict = evaluate(&[body("x", &danger, None)], &facts).unwrap_err();
++        assert!(strict.to_string().contains("5겹"), "{strict}");
++        let items = [body("x", &danger, Some("d")), body("a", "$.a", None)];
++        let with_default = evaluate_with_defaults(&items, &facts);
++        assert!(with_default.error.is_none());
++        assert_eq!(with_default.extracted.len(), 1);
++        assert_eq!(evaluate_lenient(&items, &facts).len(), 1);
++    }
++
++    /// 여러 스레드가 복제본을 함께 써도 한 번만 준비한다(R8).
++    #[test]
++    fn clones_share_one_preparation() {
++        const PATH: &str = "$.clones_share_one_preparation";
++        let items = vec![body("a", PATH, None)];
++        std::thread::scope(|s| {
++            for _ in 0..8 {
++                let items = items.clone();
++                s.spawn(move || {
++                    let facts = ResponseFacts {
++                        status: 200,
++                        headers: &[],
++                        set_cookies: &[],
++                        body: br#"{"clones_share_one_preparation":1}"#,
++                    };
++                    for _ in 0..50 {
++                        assert_eq!(evaluate(&items, &facts).unwrap()["a"], "1");
++                        assert!(refused_path(&items).is_none());
++                    }
++                });
++            }
++        });
++        assert_eq!(PREPARES.lock().unwrap().get(PATH), Some(&1));
++    }
++
++    #[test]
++    fn yaml_round_trip_keeps_a_refused_path() {
++        let yaml = "from: body\nvar: x\npath: $.items[?@.id==$..selected].id\nclaim: $..a..b\n";
++        let e: Extract = serde_yaml::from_str(yaml).unwrap();
++        assert!(refused_item(&e).is_some());
++        assert_eq!(serde_yaml::to_string(&e).unwrap(), yaml);
++        assert_eq!(
++            format!("{:?}", ExtractPath::from("$.a")),
++            format!("{:?}", "$.a")
++        );
++    }
++}
+diff --git a/crates/engine/src/extract_regex.rs b/crates/engine/src/extract_regex.rs
+new file mode 100644
+index 0000000..8341609
+--- /dev/null
++++ b/crates/engine/src/extract_regex.rs
+@@ -0,0 +1,186 @@
++//! 추출 경로 조건의 `match()`·`search()`. `serde_json_path`는 배열 항목마다 정규식을 새로
++//! 컴파일하므로, 같은 결과를 내면서 스레드마다 한 번만 준비하는 함수를 같은 이름으로 등록한다.
++//! 라이브러리는 등록된 함수를 제 함수보다 먼저 찾는다.
++
++use std::cell::RefCell;
++use std::collections::HashMap;
++
++use regex::{Regex, RegexBuilder};
++use serde_json_path_macros::serde_json_path_core::spec::functions::{LogicalType, ValueType};
++
++use crate::checks::limits::REGEX_SIZE_LIMIT;
++
++/// 스레드 하나가 쥐는 준비된 정규식 수(`match`·`search` 합쳐). 차면 비운다.
++const MAX_CACHED: usize = 32;
++
++/// `whole` = `match`(글자 전체), 아니면 `search`(일부). 라이브러리가 만드는 정규식과 같은 글이다.
++pub(crate) fn compile(whole: bool, pattern: &str) -> Result<Regex, regex::Error> {
++    let text = if whole {
++        format!("(?R)^({pattern})$")
++    } else {
++        format!("(?R)({pattern})")
++    };
++    RegexBuilder::new(&text)
++        .size_limit(REGEX_SIZE_LIMIT)
++        .build()
++}
++
++/// 준비된 정규식. 준비에 실패한 것은 `None`이고 「맞지 않음」이다.
++#[derive(Default)]
++struct Cache {
++    whole: HashMap<String, Option<Regex>>,
++    part: HashMap<String, Option<Regex>>,
++}
++
++impl Cache {
++    fn is_match(&mut self, whole: bool, pattern: &str, text: &str) -> bool {
++        let table = if whole { &self.whole } else { &self.part };
++        if let Some(found) = table.get(pattern) {
++            return found.as_ref().is_some_and(|r| r.is_match(text));
++        }
++        if self.whole.len() + self.part.len() >= MAX_CACHED {
++            self.whole.clear();
++            self.part.clear();
++        }
++        #[cfg(test)]
++        COMPILES.set(COMPILES.get() + 1);
++        let regex = compile(whole, pattern).ok();
++        let hit = regex.as_ref().is_some_and(|r| r.is_match(text));
++        let table = if whole {
++            &mut self.whole
++        } else {
++            &mut self.part
++        };
++        table.insert(pattern.to_string(), regex);
++        hit
++    }
++}
++
++thread_local! {
++    static CACHE: RefCell<Cache> = RefCell::default();
++    /// 이 스레드에서 우리 함수가 불린 적이 있는가([`linked`]의 확인용).
++    static CALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++#[cfg(test)]
++thread_local! {
++    pub(crate) static COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++}
++
++fn test(whole: bool, text: &ValueType<'_>, pattern: &ValueType<'_>) -> LogicalType {
++    CALLED.set(true);
++    let (Some(text), Some(pattern)) = (
++        text.as_value().and_then(serde_json::Value::as_str),
++        pattern.as_value().and_then(serde_json::Value::as_str),
++    ) else {
++        return LogicalType::False;
++    };
++    CACHE
++        .with_borrow_mut(|c| c.is_match(whole, pattern, text))
++        .into()
++}
++
++// 매크로가 만드는 코드가 `v`를 쓰므로 인자 이름으로 `v`를 쓰지 않는다.
++#[serde_json_path_macros::function(name = "match")]
++fn cached_match(text: ValueType, pattern: ValueType) -> LogicalType {
++    test(true, &text, &pattern)
++}
++
++#[serde_json_path_macros::function(name = "search")]
++fn cached_search(text: ValueType, pattern: ValueType) -> LogicalType {
++    test(false, &text, &pattern)
++}
++
++/// 우리 함수가 이 실행 파일에 실제로 들어 있는가. 등록이 빠지면 라이브러리의 함수가 조용히 쓰인다
++/// (결과는 같고 느리다). `probe`는 `search`가 든 경로를 한 번 찾는 일이다.
++pub(crate) fn called_during(probe: impl FnOnce()) -> bool {
++    CALLED.set(false);
++    probe();
++    CALLED.get()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++    use serde_json_path::JsonPath;
++
++    fn hits(path: &str, body: &serde_json::Value) -> usize {
++        JsonPath::parse(path).unwrap().query(body).len()
++    }
++
++    /// 라이브러리의 함수가 하는 일(`functions/registry.rs`) 그대로: 항목마다 새로 컴파일한다.
++    fn library(whole: bool, pattern: &str, text: &str) -> bool {
++        let p = if whole {
++            format!("(?R)^({pattern})$")
++        } else {
++            format!("(?R)({pattern})")
++        };
++        Regex::new(&p).is_ok_and(|r| r.is_match(text))
++    }
++
++    #[test]
++    fn same_result_as_library() {
++        const PARTS: [&str; 20] = [
++            "a", "b", ".", "\\d", "\\w", "\\s", "가", "[a-c]", "[^가]", "(", "a|b", ")", "*", "+",
++            "?", "{2}", "^", "$", "(?i)", "\\n",
++        ];
++        const TEXT: [&str; 10] = ["a", "b", "1", "가", " ", "\n", "\r", "é", "A", "z"];
++        let mut state = 99u64;
++        let mut next = |n: usize| {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            (state % n as u64) as usize
++        };
++        let mut matched = 0;
++        for _ in 0..1_000 {
++            let pattern: String = (0..1 + next(6)).map(|_| PARTS[next(20)]).collect();
++            let text: String = (0..next(6)).map(|_| TEXT[next(10)]).collect();
++            let body = json!([text]);
++            let quoted = pattern.replace('\\', "\\\\");
++            for (name, whole) in [("match", true), ("search", false)] {
++                let got = hits(&format!("$[?{name}(@,'{quoted}')]"), &body) == 1;
++                let want = library(whole, &pattern, &text);
++                assert_eq!(got, want, "{name} {pattern:?} {text:?}");
++                matched += usize::from(want);
++            }
++        }
++        assert!(matched > 30, "matched only {matched}");
++    }
++
++    #[test]
++    fn non_text_is_no_match() {
++        assert_eq!(hits("$[?search(@,'1')]", &json!([1, null, ["1"], "1"])), 1);
++    }
++
++    #[test]
++    fn one_compile_for_a_whole_array() {
++        let body: Vec<String> = (0..1300).map(|i| format!("user{i}")).collect();
++        let before = COMPILES.get();
++        assert_eq!(hits("$[?search(@,'user12[0-9]$')]", &json!(body)), 10);
++        assert_eq!(hits("$[?search(@,'user12[0-9]$')]", &json!(body)), 10);
++        assert_eq!(COMPILES.get() - before, 1);
++    }
++
++    #[test]
++    fn full_table_is_cleared_and_still_right() {
++        let mut c = Cache::default();
++        for i in 0..100 {
++            assert!(c.is_match(i % 2 == 0, &format!("a{i}"), &format!("a{i}")));
++            assert!(c.whole.len() + c.part.len() <= MAX_CACHED);
++        }
++        assert!(c.is_match(true, "a0", "a0"));
++        assert!(!c.is_match(true, "a0", "a01"));
++        assert!(c.is_match(false, "a0", "a01"));
++    }
++
++    #[test]
++    fn size_limit_applies() {
++        assert!(compile(false, r"\w{10}").is_ok());
++        // `regex`의 기본 상한(10 MiB)은 통과하고 우리 상한에만 걸린다.
++        assert!(Regex::new(r"(?R)(\w{30})").is_ok());
++        assert!(compile(false, r"\w{30}").is_err());
++        assert!(compile(false, "(").is_err());
++    }
++}
+diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
+index c0ed044..499e7c6 100644
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -11,6 +11,8 @@ pub mod error;
+ pub mod error_kind;
+ pub mod executor;
+ pub mod extract;
++pub mod extract_path;
++mod extract_regex;
+ pub mod failure_fields;
+ mod flush_progress;
+ mod genvars;
+@@ -65,6 +67,7 @@ pub use extract::{
+     Filled, ResponseFacts, StrictOutcome, evaluate as evaluate_extracts, evaluate_lenient,
+     evaluate_with_defaults, fill_missing_extracts, has_default,
+ };
++pub use extract_path::ExtractPath;
+ pub use failure_fields::{
+     CodeCell, FailureFieldLimits, FailureFieldValue, FailureFields, FailureFieldsSpec, FieldSource,
+     MsgRef, Slot, WindowFields, collect_failure_fields, steps_have_failure_fields,
+diff --git a/crates/engine/src/scenario.rs b/crates/engine/src/scenario.rs
+index 7c0fa23..d0efbcd 100644
+--- a/crates/engine/src/scenario.rs
++++ b/crates/engine/src/scenario.rs
+@@ -6,6 +6,7 @@ use std::fmt;
+ 
+ use crate::checks::BodyCheck;
+ use crate::error::{EngineError, Result};
++use crate::extract_path::ExtractPath;
+ use crate::genvars::VarDecl;
+ use crate::pacing::ThinkTime;
+ 
+@@ -565,11 +566,11 @@ pub enum Decode {
+ pub enum Extract {
+     Body {
+         var: String,
+-        path: String,
++        path: ExtractPath,
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         decode: Option<Decode>,
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+-        claim: Option<String>,
++        claim: Option<ExtractPath>,
+         #[serde(
+             default,
+             skip_serializing_if = "Option::is_none",
+@@ -583,7 +584,7 @@ pub enum Extract {
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         decode: Option<Decode>,
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+-        claim: Option<String>,
++        claim: Option<ExtractPath>,
+         #[serde(
+             default,
+             skip_serializing_if = "Option::is_none",
+@@ -597,7 +598,7 @@ pub enum Extract {
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         decode: Option<Decode>,
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+-        claim: Option<String>,
++        claim: Option<ExtractPath>,
+         #[serde(
+             default,
+             skip_serializing_if = "Option::is_none",
+@@ -1878,7 +1879,7 @@ steps:
+                 decode: None,
+                 claim: None,
+                 var: var.into(),
+-                path: format!("$.{var}"),
++                path: format!("$.{var}").into(),
+                 default: None,
+             }],
+             timeout_seconds: None,
+diff --git a/crates/engine/tests/extract_path_guard.rs b/crates/engine/tests/extract_path_guard.rs
+new file mode 100644
+index 0000000..5026760
+--- /dev/null
++++ b/crates/engine/tests/extract_path_guard.rs
+@@ -0,0 +1,279 @@
++//! 허용되지 않는 추출 경로는 기본값·조건 반복과 상관없이 스텝 오류이고, 같은 스텝의 다른 추출은
++//! 그대로다 (ADR-0075). 부하용·미리 실행용 두 실행 경로를 함께 본다.
++
++use std::collections::BTreeMap;
++use std::time::{Duration, Instant};
++
++use handicap_engine::scenario::{Decode, DisabledRows, Extract};
++use handicap_engine::{
++    CookieJarMode, ErrorClass, ExtractMode, HttpMethod, HttpStep, Request, Scenario,
++    TemplateContext, TraceOptions, VuClient, execute_step_traced_with, execute_step_with,
++    trace_scenario,
++};
++use wiremock::matchers::method;
++use wiremock::{Mock, MockServer, ResponseTemplate};
++
++const REFUSED: &str = "$.items[?@.id==$..selected].id";
++const ABSENT: &str = "$.absent";
++const REASON: &str = "extract failed: bad: 추출 경로의 조건 안에서는 `..`를 쓸 수 없습니다";
++const MODES: [ExtractMode; 3] = [
++    ExtractMode::Strict,
++    ExtractMode::Lenient,
++    ExtractMode::StrictNoDefaults,
++];
++
++async fn server(body: &str) -> MockServer {
++    let server = MockServer::start().await;
++    Mock::given(method("GET"))
++        .respond_with(ResponseTemplate::new(200).set_body_string(body))
++        .mount(&server)
++        .await;
++    server
++}
++
++fn body(var: &str, path: &str, default: Option<&str>) -> Extract {
++    Extract::Body {
++        var: var.into(),
++        path: path.into(),
++        decode: None,
++        claim: None,
++        default: default.map(String::from),
++    }
++}
++
++fn step(url: String, extract: Vec<Extract>) -> HttpStep {
++    HttpStep {
++        id: "01HX0000000000000000000010".into(),
++        name: "s".into(),
++        request: Request {
++            method: HttpMethod::Get,
++            url,
++            headers: BTreeMap::new(),
++            body: None,
++            disabled: DisabledRows::default(),
++        },
++        assert: vec![],
++        extract,
++        timeout_seconds: None,
++        think_time: None,
++        response_charset: None,
++        failure_fields: None,
++    }
++}
++
++struct Seen {
++    error: Option<String>,
++    extracted: BTreeMap<String, String>,
++}
++
++/// 새로 읽은 스텝(준비되지 않은 경로)의 첫 요청을 부하용·미리 실행용으로 하나씩 보낸다.
++async fn first_requests(url: &str, extract: &[Extract], mode: ExtractMode) -> [Seen; 2] {
++    let fresh = || {
++        let yaml = serde_yaml::to_string(&step(url.to_string(), extract.to_vec())).unwrap();
++        serde_yaml::from_str::<HttpStep>(&yaml).unwrap()
++    };
++    let (vars, env) = (BTreeMap::new(), BTreeMap::new());
++    let ctx = TemplateContext {
++        vars: &vars,
++        env: &env,
++        vu_id: 0,
++        iter_id: 0,
++        loop_index: None,
++    };
++    let client = VuClient::new(CookieJarMode::Off).unwrap();
++    let load = execute_step_with(&client, &fresh(), &ctx, mode)
++        .await
++        .unwrap();
++    assert_eq!(
++        load.error_class,
++        load.error.as_ref().map(|_| ErrorClass::Extract)
++    );
++    let trace = execute_step_traced_with(&client, &fresh(), &ctx, mode).await;
++    [
++        Seen {
++            error: load.error,
++            extracted: load.extracted,
++        },
++        Seen {
++            error: trace.error,
++            extracted: trace.extracted,
++        },
++    ]
++}
++
++#[tokio::test]
++async fn refused_path_is_an_error_and_neighbours_do_not_change() {
++    let srv = server(r#"{"items":[{"id":1}],"selected":1,"a":"A","b":"B"}"#).await;
++    for mode in MODES {
++        for bad_default in [None, Some("d")] {
++            for order in 0..2 {
++                let items = |bad: &str| {
++                    let mut v = vec![
++                        body("a", "$.a", Some("x")),
++                        body("bad", bad, bad_default),
++                        body("b", "$.b", None),
++                    ];
++                    if order == 1 {
++                        v.reverse();
++                    }
++                    v
++                };
++                let what = format!("{mode:?} default={bad_default:?} order={order}");
++                let refused = first_requests(&srv.uri(), &items(REFUSED), mode).await;
++                let absent = first_requests(&srv.uri(), &items(ABSENT), mode).await;
++                for (r, a) in refused.iter().zip(&absent) {
++                    assert_eq!(r.error.as_deref(), Some(REASON), "{what}");
++                    assert_eq!(r.extracted, a.extracted, "{what}");
++                }
++            }
++        }
++    }
++}
++
++#[tokio::test]
++async fn first_request_shows_the_reason_when_an_earlier_item_fails() {
++    let srv = server(r#"{"a":1}"#).await;
++    let items = [body("gone", ABSENT, None), body("bad", REFUSED, None)];
++    for mode in MODES {
++        for seen in first_requests(&srv.uri(), &items, mode).await {
++            assert_eq!(seen.error.as_deref(), Some(REASON), "{mode:?}");
++        }
++    }
++}
++
++#[tokio::test]
++async fn first_request_shows_the_reason_when_the_body_is_not_json() {
++    let srv = server("<html>").await;
++    for mode in MODES {
++        for seen in first_requests(&srv.uri(), &[body("bad", REFUSED, Some("d"))], mode).await {
++            assert_eq!(seen.error.as_deref(), Some(REASON), "{mode:?}");
++        }
++    }
++}
++
++#[tokio::test]
++async fn first_request_shows_the_claim_reason_when_the_header_is_missing() {
++    let srv = server("{}").await;
++    let items = [Extract::Header {
++        var: "bad".into(),
++        name: "x-token".into(),
++        decode: Some(Decode::Jwt),
++        claim: Some("$..a..b".into()),
++        default: Some("d".into()),
++    }];
++    for mode in MODES {
++        for seen in first_requests(&srv.uri(), &items, mode).await {
++            assert_eq!(
++                seen.error.as_deref(),
++                Some("extract failed: bad: claim 경로에는 `..`를 한 번만 쓸 수 있습니다"),
++                "{mode:?}"
++            );
++        }
++    }
++}
++
++async fn trace(yaml: &str) -> handicap_engine::ScenarioTrace {
++    let opts = TraceOptions {
++        env: BTreeMap::new(),
++        max_requests: 50,
++        max_wall: Duration::from_secs(20),
++        apply_think_time: false,
++    };
++    trace_scenario(&Scenario::from_yaml(yaml).unwrap(), &opts).await
++}
++
++#[tokio::test]
++async fn setup_step_with_a_refused_path_fails_the_setup() {
++    let srv = server("{}").await;
++    let url = srv.uri();
++    let t = trace(&format!(
++        r#"version: 1
++name: g
++setup:
++  steps:
++    - {{ id: "01HX0000000000000000000009", name: s, type: http, request: {{ method: GET, url: "{url}/s" }}, extract: [{{ var: bad, from: body, path: "{REFUSED}", default: d }}] }}
++steps:
++  - {{ id: "01HX0000000000000000000010", name: m, type: http, request: {{ method: GET, url: "{url}/m" }} }}
++"#
++    ))
++    .await;
++    assert!(t.setup_failed);
++    assert_eq!(t.steps.len(), 1);
++    assert_eq!(t.steps[0].error.as_deref(), Some(REASON));
++}
++
++/// 조건 반복 안: 스텝은 오류이고, 조건이 보는 이웃 값은 뽑혀 반복이 한 번에 끝난다.
++#[tokio::test]
++async fn loop_body_with_a_refused_path_shows_the_error_and_keeps_the_neighbour() {
++    let srv = server(r#"{"state":"DONE"}"#).await;
++    let url = srv.uri();
++    let t = trace(&format!(
++        r#"version: 1
++name: g
++variables: {{ state: "" }}
++steps:
++  - id: "01HX0000000000000000000001"
++    name: lp
++    type: loop
++    while: {{ left: "{{{{state}}}}", op: ne, right: "DONE" }}
++    repeat: 3
++    do:
++      - {{ id: "01HX0000000000000000000002", name: poll, type: http, request: {{ method: GET, url: "{url}/p" }}, extract: [{{ var: bad, from: body, path: "{REFUSED}", default: d }}, {{ var: state, from: body, path: "$.state" }}] }}
++"#
++    ))
++    .await;
++    let polls: Vec<_> = t
++        .steps
++        .iter()
++        .filter(|s| s.step_id == "01HX0000000000000000000002")
++        .collect();
++    assert_eq!(polls.len(), 1);
++    assert_eq!(polls[0].error.as_deref(), Some(REASON));
++    assert_eq!(polls[0].extracted["state"], "DONE");
++    assert_eq!(polls[0].defaulted, ["bad"]);
++}
++
++/// US2: 1,300개 배열에서 정규식으로 찾는 시간. 재는 값이라 손으로 돌린다:
++/// `cargo test -p handicap-engine --release --test extract_path_guard -- --ignored --nocapture`
++#[test]
++#[ignore = "timing; run by hand in release"]
++fn regex_lookup_over_1300_items_is_under_1ms_from_the_second_request() {
++    use handicap_engine::{ResponseFacts, evaluate_extracts};
++    let items: Vec<_> = (0..1300)
++        .map(|i| serde_json::json!({"id": i, "name": format!("상품{i}{}", if i % 100 == 7 { " 할인" } else { "" })}))
++        .collect();
++    let with = |path: &str| {
++        let bytes = serde_json::json!({ "items": items })
++            .to_string()
++            .into_bytes();
++        let extract = [body("id", path, None)];
++        let facts = ResponseFacts {
++            status: 200,
++            headers: &[],
++            set_cookies: &[],
++            body: &bytes,
++        };
++        let mut best = Duration::MAX;
++        for i in 0..50 {
++            let t = Instant::now();
++            assert_eq!(evaluate_extracts(&extract, &facts).unwrap()["id"], "7");
++            if i > 0 {
++                best = best.min(t.elapsed());
++            }
++        }
++        best
++    };
++    // 본문 읽기까지 든 시간이라, 같은 본문의 평범한 경로와의 차이가 정규식으로 찾는 시간이다.
++    let (search, plain) = (
++        with("$.items[?search(@.name,'할인')].id"),
++        with("$.items[7].id"),
++    );
++    println!("search {search:?} plain {plain:?}");
++    assert!(search - plain < Duration::from_millis(1));
++}
++
++/// 등록이 빠져도 결과는 같고 느리기만 하므로 실행 파일에서 직접 확인한다(R10).
++#[test]
++fn regex_functions_are_linked_into_this_binary() {
++    assert!(handicap_engine::extract_path::regex_functions_linked());
++}
+diff --git a/crates/engine/tests/proptests.rs b/crates/engine/tests/proptests.rs
+index 2327b21..9f6bffb 100644
+--- a/crates/engine/tests/proptests.rs
++++ b/crates/engine/tests/proptests.rs
+@@ -60,9 +60,9 @@ fn arb_extract() -> impl Strategy<Value = Extract> {
+         )
+             .prop_map(|(var, path, decode, claim, default)| Extract::Body {
+                 var,
+-                path: format!("${path}"),
++                path: format!("${path}").into(),
+                 decode,
+-                claim,
++                claim: claim.map(Into::into),
+                 default,
+             }),
+         (
+@@ -76,7 +76,7 @@ fn arb_extract() -> impl Strategy<Value = Extract> {
+                 var,
+                 name,
+                 decode,
+-                claim,
++                claim: claim.map(Into::into),
+                 default
+             }),
+         (
+@@ -90,7 +90,7 @@ fn arb_extract() -> impl Strategy<Value = Extract> {
+                 var,
+                 name,
+                 decode,
+-                claim,
++                claim: claim.map(Into::into),
+                 default
+             }),
+         arb_ident().prop_map(|var| Extract::Status { var }),
