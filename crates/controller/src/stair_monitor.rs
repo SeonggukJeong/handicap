@@ -32,6 +32,10 @@ pub const PENDING_MAX_SECONDS: usize = 30;
 /// 즉시 정지용 초 버퍼 상한 — 넘으면 가장 오래된 초부터 판정 없이 버리고 보류로 센다.
 pub const SECOND_BUFFER_MAX: usize = 30;
 
+/// 완결된 계단의 판정을 다른 부하기의 보고 때문에 미루는 상한(초) — 가장 앞선 부하기의 수위·신호가
+/// 그 계단의 마지막 측정 초를 이보다 더 넘으면 기다리지 않는다.
+const STEP_WAIT_MAX_S: i64 = 5;
+
 /// coordinator가 감시 채널로 보내는 메시지. 배치는 소유권째 옮겨 받는다(HDR 복사 없음, spec §4.5) — 그래서 상자에 넣지 않는다.
 #[allow(clippy::large_enum_variant)]
 pub enum MonitorMsg {
@@ -211,8 +215,9 @@ pub struct StairMonitor {
     judged: usize,
     /// 계수를 해제한 계단 수 — 동결·정지 뒤에도 완결되는 대로 해제한다(메모리 상한, spec §4.4).
     released: usize,
-    /// 시간 기준 끝 전에 end-phase를 보고한 워커가 있다 — 이후 포화 판정 없음.
-    frozen: bool,
+    /// 시간 기준 끝 전에 end-phase를 보고한 워커가 있으면 그때 완결이 아니던 첫 계단 — 그 계단부터
+    /// 포화 판정 없음.
+    frozen_from: Option<usize>,
     /// 정지(어느 쪽이든)를 이미 냈다 — 이후 정지·판정 없음.
     stopped: bool,
     /// 즉시 정지 계수기(칸이 꺼져 있으면 None — 초 버퍼도 쌓지 않는다).
@@ -276,7 +281,7 @@ impl StairMonitor {
             ended: BTreeSet::new(),
             judged: 0,
             released: 0,
-            frozen: false,
+            frozen_from: None,
             stopped: false,
             emergency: cfg
                 .auto_stop
@@ -316,7 +321,7 @@ impl StairMonitor {
             judged: self.judged,
             judgement: self.judgement.as_ref(),
             current: self.current(),
-            frozen: self.frozen,
+            frozen: self.frozen_from.is_some(),
             stopped: self.stopped,
             stop: self.stop_record.as_ref(),
             stop_t0_ms: self.stop_t0_ms(),
@@ -341,7 +346,7 @@ impl StairMonitor {
         LiveKey {
             judged: self.judged,
             current: self.current(),
-            frozen: self.frozen,
+            frozen: self.frozen_from.is_some(),
             stopped: self.stopped,
             stop_set: self.stop_record.is_some(),
             stop_t0_ms: self.stop_t0_ms(),
@@ -405,8 +410,10 @@ impl StairMonitor {
                     .workers
                     .get(&worker_id)
                     .is_some_and(|st| self.reached_end(st));
-                if !natural {
-                    self.frozen = true;
+                if !natural && self.frozen_from.is_none() {
+                    let n = self.cfg.targets.len();
+                    let open = (self.released..n).find(|&i| !self.step_complete(i));
+                    self.frozen_from = Some(open.unwrap_or(n));
                 }
                 self.ended.insert(worker_id);
             }
@@ -417,8 +424,19 @@ impl StairMonitor {
         }
         let saturation = self.judge_steps(now_ms);
         let emergency = self.judge_seconds(now_ms);
-        // 같은 처리 순간 두 정지가 다 성립하면 즉시 정지가 이긴다.
-        let stop = emergency.or(saturation);
+        let stop = match (emergency, saturation) {
+            // 계단이 끝난 뒤의 초에서야 성립한 즉시 정지보다 그 계단의 포화가 먼저다.
+            (Some((ts, _)), Some(s))
+                if self
+                    .step_last_second(s.decided_step as usize)
+                    .is_some_and(|last| ts > last) =>
+            {
+                Some(s)
+            }
+            // 그 밖에 둘 다 성립하면 즉시 정지가 이긴다.
+            (Some((_, e)), _) => Some(e),
+            (None, s) => s,
+        };
         if stop.is_some() {
             self.stopped = true;
         }
@@ -484,14 +502,43 @@ impl StairMonitor {
         registered > 0 && registered >= self.expected
     }
 
+    /// 계단 `i`의 마지막 측정 초 — 부하기마다 다르면 가장 늦은 것.
+    fn step_last_second(&self, i: usize) -> Option<i64> {
+        self.workers
+            .keys()
+            .filter_map(|w| self.acc.window(w, i))
+            .map(|(_, hi)| hi - 1)
+            .max()
+    }
+
+    /// 완결된 계단 `i`를 지금 판정해도 되나: 즉시 정지가 켜져 있으면 그 계단의 마지막 측정 초까지
+    /// 완결돼야 두 정지 중 먼저 성립한 것을 고를 수 있다. 기다림은 `STEP_WAIT_MAX_S`까지다.
+    fn seconds_settled(&self, i: usize) -> bool {
+        if self.emergency.is_none() || self.stopped {
+            return true;
+        }
+        let Some(last) = self.step_last_second(i) else {
+            return true;
+        };
+        let ahead = self.workers.values().map(|st| st.level.max(st.through));
+        self.second_complete(last)
+            || ahead
+                .max()
+                .flatten()
+                .is_some_and(|l| l > last + STEP_WAIT_MAX_S)
+    }
+
     /// 새로 완결된 계단을 한 계단씩 판정한다(첫 정지에서 멈춤). 완결된 계단은 계수를 해제한다 —
-    /// 동결·정지 뒤에는 판정 없이 해제만 하고 `judged`는 그대로 둔다.
+    /// 동결된 계단(`frozen_from`부터)과 정지 뒤에는 판정 없이 해제만 하고 `judged`는 그대로 둔다.
     fn judge_steps(&mut self, now_ms: i64) -> Option<StopInfo> {
         let n = self.cfg.targets.len();
         let mode = self.cfg.auto_stop.as_ref().and_then(|a| a.saturation);
-        while self.released < n && self.step_complete(self.released) {
+        while self.released < n
+            && self.step_complete(self.released)
+            && self.seconds_settled(self.released)
+        {
             let i = self.released;
-            let judging = !self.frozen && !self.stopped;
+            let judging = self.frozen_from.is_none_or(|f| i < f) && !self.stopped;
             let mut stop = None;
             if judging {
                 let done: Vec<bool> = (0..n).map(|k| k <= i).collect();
@@ -549,7 +596,8 @@ impl StairMonitor {
     }
 
     /// 완결된 초를 시각 순서로 계수기에 넣는다. 첫 정지만 쓴다(계수기는 그 뒤에도 Some을 낸다).
-    fn judge_seconds(&mut self, now_ms: i64) -> Option<StopInfo> {
+    /// 반환 = (정지가 성립한 초, 정지 기록).
+    fn judge_seconds(&mut self, now_ms: i64) -> Option<(i64, StopInfo)> {
         self.emergency.as_ref()?;
         let mut stop = None;
         while let Some(&t) = self.secs.keys().next() {
@@ -575,7 +623,7 @@ impl StairMonitor {
                 .as_mut()
                 .and_then(|e| e.observe(t, acc.count, acc.errors, p99));
             if let Some(hit) = hit {
-                stop = Some(self.emergency_info(&hit, now_ms));
+                stop = Some((hit.last_bad_ts, self.emergency_info(&hit, now_ms)));
             }
         }
         stop
@@ -2188,6 +2236,175 @@ mod tests {
             assert_eq!(tail_stop(sec(40, 40), sec(15, 0), w0_first), Some(107));
             // 합쳐서 3/90 = 3.3 % → 정지 없음(w1만 보면 10 %).
             assert_eq!(tail_stop(sec(60, 0), sec(30, 3), w0_first), None);
+        }
+    }
+
+    /// 요청은 나갔지만 응답이 하나도 없는 초 — 지표 행이 없다.
+    const SILENT: Sec = Sec {
+        completed: 0,
+        count: 0,
+        ..OK
+    };
+
+    /// w0은 늘 정상, w1은 `lag`초 늦게 시작해 `bad`초에만 실패한다. `silent`면 둘 다 실패하고 w1은
+    /// `bad`의 마지막 초에 응답이 없다. 초마다 한 번씩 보내고 `w0_first`가 같은 초의 순서를
+    /// 정한다. 반환 = (정지한 T0 기준 초, 종류).
+    fn kind_stop(
+        lag: i64,
+        bad: std::ops::RangeInclusive<i64>,
+        silent: bool,
+        w0_first: bool,
+    ) -> Option<(i64, StopKind)> {
+        let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 2);
+        for s in 0..=104 + lag {
+            let ts = T0 + s;
+            let mut w0 = Vec::new();
+            let hit = if bad.contains(&s) { ERR } else { OK };
+            let (sec0, sec1) = match silent {
+                false => (OK, hit),
+                true if s == *bad.end() => (hit, SILENT),
+                true => (hit, hit),
+            };
+            if s <= 104 || silent {
+                w0.push(span("w0", T0MS, ts, ts, |_| sec0));
+            }
+            w0.push(through("w0", ts));
+            let mut w1 = Vec::new();
+            if s >= lag {
+                w1.push(span("w1", T0MS + lag * 1000, ts, ts, |_| sec1));
+                w1.push(through("w1", ts));
+            }
+            let (a, b) = if w0_first { (w0, w1) } else { (w1, w0) };
+            for msg in a.into_iter().chain(b) {
+                if let Some(stop) = m.on_msg(msg, NOW2).stop {
+                    return Some((s, stop.kind));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn stop_kind_does_not_depend_on_report_order() {
+        // w1 계단의 마지막 3초만 나쁘다 — 그 초에 계단 실패와 즉시 정지가 함께 성립한다.
+        for (lag, step) in [(1, 1), (5, 3), (30, 3)] {
+            let end = lag + STEP * step + STEP - 1;
+            for (silent, w0_first) in [(false, true), (false, false), (true, true), (true, false)] {
+                assert_eq!(
+                    kind_stop(lag, end - 2..=end, silent, w0_first),
+                    Some((end, StopKind::Emergency)),
+                    "lag {lag} step {step} silent {silent} w0_first {w0_first}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stop_kind_does_not_depend_on_batch_size() {
+        // 계단 1은 T0+41에 끝난다. 나쁜 초 40–47의 셋째 초(42)는 그 뒤라 계단 1의 포화가 먼저다.
+        let sec = |ts: i64| {
+            if (T0 + 40..=T0 + 47).contains(&ts) {
+                ERR
+            } else {
+                OK
+            }
+        };
+        for size in [1, 8] {
+            let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 1);
+            let mut stop = None;
+            let mut from = T0;
+            while stop.is_none() && from <= T0 + 60 {
+                stop = m
+                    .on_msg(span("w0", T0MS, from, from + size - 1, sec), NOW2)
+                    .stop;
+                from += size;
+            }
+            let stop = stop.unwrap();
+            assert_eq!(
+                (stop.kind, stop.decided_step),
+                (StopKind::Saturation, 1),
+                "size {size}"
+            );
+        }
+    }
+
+    #[test]
+    fn step_waits_for_seconds_until_worker_end() {
+        // w0은 스케줄 끝에 닿은 뒤 신호가 끊겼다. w1의 계단 3 끝(T0+108)까지의 초가 모이지 않아 계단 3을
+        // 판정하지 않다가 w0의 끝 보고에서 판정한다.
+        let slow = |ts: i64| if ts > T0 + 87 { SLOW } else { OK };
+        let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 2);
+        let out = interleave(
+            &mut m,
+            &[
+                ("w0", T0MS, T0, T0 + 104, &|_| OK),
+                ("w1", T0MS + 25_000, T0 + 25, T0 + 109, &slow),
+            ],
+            10,
+        );
+        assert!(stops(&out).is_empty());
+        assert_eq!(m.judged_through(), 2);
+        let stop = m.on_msg(ended("w0"), NOW2).stop.unwrap();
+        assert_eq!((stop.kind, stop.decided_step), (StopKind::Saturation, 3));
+        assert_eq!(suspended(&out), 0);
+    }
+
+    #[test]
+    fn early_end_does_not_drop_a_step_complete_before_it() {
+        // 세 대: w1·w2는 5초 늦게 시작하고 계단 2가 느려 실패한다. w1은 계단 2를 다 보낸 뒤 데이터가
+        // 바닥난다. w0의 다음 보고보다 w1의 끝 보고가 먼저 와도 계단 2는 판정한다.
+        let last = T0 + 5 + STEP * 3 - 1;
+        let f = |ts: i64| {
+            if (T0 + 5 + STEP * 2..=last).contains(&ts) {
+                SLOW
+            } else {
+                OK
+            }
+        };
+        for end_first in [false, true] {
+            let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 3);
+            for ts in T0..=last {
+                for (w, lag) in [("w0", 0), ("w1", 5), ("w2", 5)] {
+                    let sent = ts >= T0 + lag && !(w == "w0" && ts == last);
+                    if sent {
+                        let out = m.on_msg(span(w, T0MS + lag * 1000, ts, ts, f), NOW2);
+                        assert!(out.stop.is_none());
+                    }
+                }
+            }
+            let next = span("w0", T0MS, last, last, f);
+            let msgs = if end_first {
+                [ended("w1"), next]
+            } else {
+                [next, ended("w1")]
+            };
+            let got: Vec<_> = msgs
+                .into_iter()
+                .filter_map(|x| m.on_msg(x, NOW2).stop)
+                .map(|s| (s.kind, s.decided_step))
+                .collect();
+            assert_eq!(got, [(StopKind::Saturation, 2)], "end_first {end_first}");
+        }
+    }
+
+    #[test]
+    fn silent_worker_delays_a_step_verdict_by_a_few_seconds() {
+        // w0은 계단 1을 다 보낸 뒤 소식이 없다. 5초 늦은 w1의 계단 1(T0+46까지)이 실패한다. 그 뒤 w1의
+        // 응답이 이어지든 끊기든 w1이 5초를 넘게 앞서는 초에 판정한다.
+        let last = T0 + 5 + STEP * 2 - 1;
+        for after in [OK, SILENT] {
+            let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 2);
+            m.on_msg(span("w0", T0MS, T0, T0 + STEP * 2 - 1, |_| OK), NOW2);
+            let stop = (T0 + 5..=T0 + 109).find_map(|ts| {
+                let sec = match ts {
+                    _ if ts > last => after,
+                    _ if ts >= T0 + 26 => SLOW,
+                    _ => OK,
+                };
+                let out = m.on_msg(span("w1", T0MS + 5000, ts, ts, |_| sec), NOW2);
+                out.stop.map(|s| (ts - last, s.kind, s.decided_step))
+            });
+            assert_eq!(stop, Some((6, StopKind::Saturation, 1)));
         }
     }
 
