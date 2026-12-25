@@ -1,0 +1,41 @@
+// `crates/engine/src/extract_path.rs`의 `mod tests` 안, `const SEED` 앞에 붙여 넣는다(저장소 사본에서).
+    #[test]
+    fn zz_gap() {
+        let hand = ["$.items[01].id","$.items[1 2].id","$.items[-0]","$.items[1:2:3:4]","$.items[?@.a==01].id","$.items[?@.a==1.].id","$.items[?@.a==.5].id",
+          "$.items[?@.tags[*]=='x'].id","$.items[?@.tags[?@.k=='a']=='x'].id","$.items[?@.a[0:1]==1].id","$.items[?@.*==1].id","$.items[?length(@.tags[*])>1].id","$.items[?search(@.tags[*],'x')].id","$.items[?length(@.name)].id","$.items[?count(@.a)].id","$.items[?count('a')>1].id","$.items[?length('abc')>1].id",
+          "$.items[?'x'].id","$.items[?1].id","$.items[?true].id","$.items[?match(@.a,'x')==true].id","$.items[?!@.a==1].id","$['\\x']","$['\\uD800']","$['\\uDC00']","$[\"\\'\"]","$['\t']","$.items[99999999999999999999]","$.items[?@.a = 1].id","$.items[?@.name=='a'","$.items[?@.name==a]","$.items.[0]","$.a-b","$.1a","$ .a","$.a ", " $.a","$. a","$.. a","$.items[?@.a=='x' and @.b]","$.items[(@.length-1)]","$.items[?(@.a>1)]","$.items.length()","$.items[?@.a=~'x']","$.items[?@.a in ['x']]","$.items[?!search(@.n,'x')].id","$.items[?@.a==1e400].id","$[?@.a==-0]","$[?@.a==-]","$[?@.a==1e]"];
+        for p in hand {
+            let c = match check(p) { Ok(_) => "ok".to_string(), Err(e) => format!("{e:?}") };
+            let l = match read(p) { Ok(_) => "ok".to_string(), Err(e) => format!("{e:?}") };
+            println!("HAND {} check={c} engine={l}   {p}", if c==l {"  "} else {"XX"});
+        }
+        use std::io::Write;
+        let mut out = std::io::BufWriter::new(std::fs::File::create(std::env::var("GAP_OUT").unwrap()).unwrap());
+        let mut put = |p: &str| { let e = match read(p) { Ok(_) => "ok".to_string(), Err(PathError::Unreadable) => "Unreadable".into(), Err(PathError::Refused(r)) => format!("{r:?}") };
+            writeln!(out, "{}", serde_json::to_string(&(p, e)).unwrap()).unwrap(); };
+        for p in hand { put(p); }
+        for n in [998usize,999,1000] { put(&format!("$.{}", "a".repeat(n-2))); put(&format!("$.{}", "가".repeat(n-1))); put(&format!("$.{}", "😀".repeat(n-2))); }
+        for n in 1..8 { let mut q=String::from("@.a"); for _ in 0..n { q=format!("@.b[?{q}]"); } put(&q.replacen('@',"$",1)); }
+        for n in [31,32,33] { put(&format!("$[?{}@.a{}]","(".repeat(n),")".repeat(n))); put(&format!("$[?{}length(@.a)==1{}]","(".repeat(n),")".repeat(n))); }
+        for n in [15,16,17] { put(&format!("$[{}]", vec!["'a'";n].join(","))); }
+        for n in 3..7 { put(&format!("$[?{}]", vec!["match(@.a,'x')";n].join("||"))); put(&format!("$[?{}]", vec!["@.a==@.b";n].join("&&"))); put(&format!("$[?{}]", vec!["length(@.a)==@.b";n].join("&&"))); put(&format!("$[?{}]", vec!["@.a==1";n].join("&&"))); }
+        for h in ["D83D","d83d","D83d","d83D","DA3D","Da3D","dA3D","DbFF","DBFF"] { for l in ["DE00","de00","dE00","De00"] { put(&format!("$['\\u{h}\\u{l}']")); } put(&format!("$['\\u{h}']")); }
+        for x in ["$['\\uDE00']","$['\\uD7FF']","$['\\ud7ff']","$['\\uE000']","$['\\u00e9']","$['\\/']","$[\"\\/\"]"] { put(x); }
+        let odd = ["01","-0","-01","1.","1.0","1e","1e+","1E-2","1e400","-","0.10","00","99999999999999999999","9007199254740991","9007199254740992","-9007199254740992","1:2:3:4","1 2","1 :2"," : : ","::-0","::0","length(@.a)","count(@.*)","value(@..a)","count('a')","length('a')","length(1)","length(@.*)","value(@.*)","length(value(@.*))","count(value(@.a))","match(@.*,'a')","search(value(@.*),'a')","match(length(@.a),'a')","'x'","true","null","!true","!'x'","!length(@.a)","!count(@.a)","!@.*","match(@.a,'(')","search(@.a,'[')","'\\ud83d\\ude00'","'\\ud83d'","'\\u00'","'\t'","'😀'","@.a ","$ "," ","(@.a)","@.a.*"];
+        let mut g = Gen(SEED);
+        for _ in 0..400_000 {
+            let mut p=String::from("$"); g.segments(3,&mut p);
+            for _ in 0..g.below(3) {
+                let cs: Vec<usize> = p.char_indices().map(|(i,_)| i).skip(1).chain([p.len()]).collect();
+                let i = cs[g.below(cs.len())];
+                match g.below(3) {
+                    0 => { if i < p.len() { p.remove(i); } }
+                    1 => p.insert_str(i, odd[g.below(odd.len())]),
+                    _ => { let o = odd[g.below(odd.len())]; let w = ["1","'x'","@.a","@","1e3","-2.5","0","length(@)","[1:3]"]; let t = w[g.below(w.len())];
+                        if let Some(j) = p[1..].find(t) { p.replace_range(1+j..1+j+t.len(), o); } }
+                }
+            }
+            if p.len() <= 400 { put(&p); }
+        }
+    }
+
