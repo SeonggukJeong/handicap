@@ -44,6 +44,11 @@ pub enum MonitorMsg {
     WorkerEnded {
         worker_id: String,
     },
+    /// 이 부하기는 `second`초까지(포함) 다 보냈다 — 기록이 없는 초도 든다.
+    ReportedThrough {
+        worker_id: String,
+        second: i64,
+    },
 }
 
 /// 감시 채널 송신 쪽 — 무제한이라 보내는 쪽이 막히거나 버리지 않는다(spec §4.5).
@@ -182,6 +187,8 @@ struct WorkerState {
     t0_ms: Option<i64>,
     /// 받은 open-loop 초의 최댓값.
     level: Option<i64>,
+    /// 부하기가 다 보냈다고 알린 초의 최댓값.
+    through: Option<i64>,
     /// launched > 0 ∨ dropped > 0 인 초의 최댓값.
     max_scheduled: Option<i64>,
     /// 이전 배치들까지 받은 최대 초(중복 제거 기준) — open-loop·metric 각각.
@@ -403,6 +410,10 @@ impl StairMonitor {
                 }
                 self.ended.insert(worker_id);
             }
+            MonitorMsg::ReportedThrough { worker_id, second } => {
+                let st = self.workers.entry(worker_id).or_default();
+                st.through = st.through.max(Some(second));
+            }
         }
         let saturation = self.judge_steps(now_ms);
         let emergency = self.judge_seconds(now_ms);
@@ -438,7 +449,7 @@ impl StairMonitor {
         st.level.is_some_and(|l| l >= end)
     }
 
-    /// 끝난 워커: 시간 기준 끝에 닿았거나 end-phase를 보고했다 — 이후 모든 초·계단 완결.
+    /// 끝난 워커: 시간 기준 끝에 닿았거나 end-phase를 보고했다 — 이후 모든 계단 완결.
     fn finished(&self, w: &str, st: &WorkerState) -> bool {
         self.ended.contains(w) || self.reached_end(st)
     }
@@ -521,7 +532,8 @@ impl StairMonitor {
         Some(in_monitored_range(t, lo, hi, self.total_ms))
     }
 
-    /// 초 t의 데이터가 다 왔나: 등록 완료 ∧ 시작 시각을 보낸 워커마다 끝났거나 수위 ≥ t.
+    /// 초 t의 데이터가 다 왔나: 등록이 다 찼고, 부하기마다 끝 보고를 했거나, 수위나 신호가 `t`
+    /// 이상이다. 스케줄 끝에 닿은 부하기도 늦은 응답을 더 보낼 수 있어 그것만으로는 완결이 아니다.
     fn second_complete(&self, t: i64) -> bool {
         let mut registered = 0u32;
         for (w, st) in &self.workers {
@@ -529,7 +541,7 @@ impl StairMonitor {
                 continue;
             }
             registered += 1;
-            if !(self.finished(w, st) || st.level.is_some_and(|l| l >= t)) {
+            if !(self.ended.contains(w) || st.level.max(st.through).is_some_and(|l| l >= t)) {
                 return false;
             }
         }
@@ -1120,6 +1132,13 @@ mod tests {
     fn ended(w: &str) -> MonitorMsg {
         MonitorMsg::WorkerEnded {
             worker_id: w.into(),
+        }
+    }
+
+    fn through(w: &str, second: i64) -> MonitorMsg {
+        MonitorMsg::ReportedThrough {
+            worker_id: w.into(),
+            second,
         }
     }
 
@@ -2088,9 +2107,9 @@ mod tests {
         let w1 = |ts: i64| if ts >= T0 + 105 { ERR } else { OK };
         let ok = |_: i64| OK;
 
-        // (a) w0가 시간 기준 끝(−1 경계)에 도달.
+        // (a) w0가 시간 기준 끝에 닿은 뒤 응답을 기다리며 신호만 보낸다.
         let mut m = StairMonitor::new(&cfg_em(None), 2);
-        let out = interleave(
+        let mut out = interleave(
             &mut m,
             &[
                 ("w0", T0MS, T0, T0 + 104, &ok),
@@ -2098,6 +2117,8 @@ mod tests {
             ],
             10,
         );
+        assert!(stops(&out).is_empty(), "w0가 다 보냈는지 아직 모른다");
+        out.push(m.on_msg(through("w0", T0 + 107), NOW2));
         assert_eq!(suspended(&out), 0);
         let s = stops(&out);
         assert_eq!(s.len(), 1, "w1 꼬리 초가 판정된다");
@@ -2120,6 +2141,115 @@ mod tests {
         let s = stops(&out);
         assert_eq!(s.len(), 1, "끝난 w0가 w1 꼬리를 막지 않는다");
         assert_eq!(s[0].kind, StopKind::Emergency);
+    }
+
+    /// w0의 스케줄 끝 = T0+104, w1은 5초 늦게 시작. 꼬리 초마다 두 부하기의 보고를 주어진 순서로
+    /// 보내고, 정지했으면 그 초(T0 기준)를 돌려준다.
+    fn tail_stop(w0_tail: Sec, w1_tail: Sec, w0_first: bool) -> Option<i64> {
+        let mut m = StairMonitor::new(&cfg_em(None), 2);
+        for s in 0..=112 {
+            let ts = T0 + s;
+            let tail = s >= 105;
+            let mut msgs = vec![span(
+                "w0",
+                T0MS,
+                ts,
+                ts,
+                |_| if tail { w0_tail } else { OK },
+            )];
+            if s >= 5 {
+                let w1 = span(
+                    "w1",
+                    T0MS + 5000,
+                    ts,
+                    ts,
+                    |_| if tail { w1_tail } else { OK },
+                );
+                msgs.insert(usize::from(w0_first), w1);
+            }
+            for msg in msgs {
+                if m.on_msg(msg, NOW2).stop.is_some() {
+                    return Some(s);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn tail_verdict_does_not_depend_on_report_order() {
+        let sec = |count, errors| Sec {
+            count,
+            errors,
+            ..OK
+        };
+        for w0_first in [true, false] {
+            // 합쳐서 40/55 = 72.7 % → 셋째 초에 정지.
+            assert_eq!(tail_stop(sec(40, 40), sec(15, 0), w0_first), Some(107));
+            // 합쳐서 3/90 = 3.3 % → 정지 없음(w1만 보면 10 %).
+            assert_eq!(tail_stop(sec(60, 0), sec(30, 3), w0_first), None);
+        }
+    }
+
+    #[test]
+    fn drained_worker_with_signal_does_not_hold_seconds() {
+        // w0는 T0+30에 데이터가 바닥나 느린 응답 하나만 남았고 신호는 매초 보낸다.
+        for tail in [55, 80] {
+            let mut m = StairMonitor::new(&cfg_em(None), 2);
+            let mut out = Vec::new();
+            let mut stopped_at = None;
+            for s in 0..=tail {
+                let ts = T0 + s;
+                let w1 = if s >= 35 { ERR } else { OK };
+                out.push(m.on_msg(span("w1", T0MS, ts, ts, |_| w1), NOW2));
+                if s < 30 {
+                    out.push(m.on_msg(span("w0", T0MS, ts, ts, |_| OK), NOW2));
+                }
+                out.push(m.on_msg(through("w0", ts), NOW2));
+                if stopped_at.is_none() && !stops(&out).is_empty() {
+                    stopped_at = Some(s);
+                }
+            }
+            assert_eq!(stopped_at, Some(37));
+            assert_eq!(suspended(&out), 0);
+        }
+    }
+
+    #[test]
+    fn tail_without_signal_waits_for_worker_end() {
+        // w0의 신호가 끊겼다: 스케줄 끝에 닿은 것만으로는 꼬리를 판정하지 않고, 끝 보고에서 풀린다.
+        let mut m = StairMonitor::new(&cfg_em(None), 2);
+        let bad = |ts: i64| if ts >= T0 + 105 { ERR } else { OK };
+        let mut out = interleave(
+            &mut m,
+            &[
+                ("w0", T0MS, T0, T0 + 104, &|_| OK),
+                ("w1", T0MS + 5000, T0 + 5, T0 + 109, &bad),
+            ],
+            10,
+        );
+        assert!(stops(&out).is_empty());
+        assert_eq!(m.sec_buffer_len(), 5);
+        out.push(m.on_msg(ended("w0"), NOW2));
+        assert_eq!(stops(&out).len(), 1);
+        assert_eq!(suspended(&out), 0);
+    }
+
+    #[test]
+    fn signal_completes_seconds_but_not_steps_or_registration() {
+        // 신호가 시작 시각보다 먼저 와도 등록으로 치지 않는다.
+        let mut m = StairMonitor::new(&cfg_em(Some(FirstFail)), 2);
+        let _ = m.on_msg(through("w1", T0 + 104), NOW2);
+        let o = m.on_msg(span("w0", T0MS, T0, T0 + 5, |_| ERR), NOW2);
+        assert!(o.stop.is_none());
+        assert_eq!(m.sec_buffer_len(), 6);
+
+        // w1은 계단 0 중간(T0+10)까지만 보냈다: 신호가 앞서도 계단은 완결이 아니다.
+        let mut m = StairMonitor::new(&cfg5(Some(FirstFail)), 2);
+        m.on_msg(span("w0", T0MS, T0, end(1), |_| OK), NOW2);
+        m.on_msg(span("w1", T0MS, T0, T0 + 10, |_| OK), NOW2);
+        m.on_msg(through("w1", end(1)), NOW2);
+        assert_eq!(m.judged_through(), -1);
     }
 
     #[test]

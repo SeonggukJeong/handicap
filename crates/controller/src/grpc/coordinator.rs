@@ -1138,7 +1138,8 @@ impl CoordinatorState {
     }
 
     /// `ReportedThrough`를 받아 부하기의 `through`를 키운다(커질 때만). 컨트롤러 시계에서 하루
-    /// 넘게 벗어난 값은 버린다. 모르는 run·부하기는 무시. DB·`first_load`·계단 감시에 닿지 않는다.
+    /// 넘게 벗어난 값은 버린다. 모르는 run·부하기는 무시. 계단 감시가 있으면 넘긴다.
+    /// DB·`first_load`에는 닿지 않는다.
     pub(crate) async fn note_reported_through(
         &self,
         run_id: &str,
@@ -1154,11 +1155,18 @@ impl CoordinatorState {
             return;
         }
         let mut g = self.runs.lock().await;
-        if let Some(e) = g
-            .get_mut(run_id)
-            .and_then(|rw| rw.workers.get_mut(worker_id))
-        {
-            e.through = Some(e.through.map_or(second, |t| t.max(second)));
+        let Some(rw) = g.get_mut(run_id) else {
+            return;
+        };
+        let Some(e) = rw.workers.get_mut(worker_id) else {
+            return;
+        };
+        e.through = Some(e.through.map_or(second, |t| t.max(second)));
+        if let Some(m) = &rw.monitor {
+            m.send(MonitorMsg::ReportedThrough {
+                worker_id: worker_id.to_string(),
+                second,
+            });
         }
     }
 
@@ -3291,8 +3299,8 @@ impl Coordinator for CoordinatorService {
                     }
                     Some(WorkerPayload::ReportedThrough(r)) => {
                         // 상태 메시지와 같은 두 검사: 이 스트림이 등록한 이름, run마다 띄운 스트림이면
-                        // 그 run. `note_reported_through`는 메모리만 고친다(DB 쓰기·`first_load`·
-                        // 계단 감시·`last_metric_ts` 무접촉) — `clock.run_known`은 시계 칸을 쓸 수 있다.
+                        // 그 run. `note_reported_through`는 메모리만 고치고 계단 감시에 넘긴다(DB
+                        // 쓰기·`first_load`·`last_metric_ts` 무접촉) — `clock.run_known`은 시계 칸을 쓸 수 있다.
                         if worker_id.as_deref() == Some(r.worker_id.as_str()) {
                             if run_id.as_deref().is_none_or(|x| x == r.run_id) {
                                 clock.run_known(&state, &tx, &r.worker_id, &r.run_id).await;
@@ -11608,6 +11616,37 @@ mod tests {
         coord.note_reported_through(&run_id, "nope", now, now).await;
         let e = coord.live_edge(&run_id, now).await.expect("edge");
         assert_eq!(e.complete_through, now - 1);
+    }
+
+    #[tokio::test]
+    async fn reported_through_reaches_monitor_after_its_batch() {
+        let db = crate::store::connect("sqlite::memory:").await.unwrap();
+        let (coord, run_id) = edge_run(&db, true).await;
+        let (handle, mut rx) = MonitorHandle::new();
+        coord.set_monitor_for_test(&run_id, handle).await;
+        let now = crate::store::now_ms().div_euclid(1000);
+
+        ingest_and_forward(
+            &coord,
+            stair_batch(&run_id, "w", 0, now - 1, now - 1, |_| 0),
+        )
+        .await;
+        coord
+            .note_reported_through(&run_id, "w", now - 1, now)
+            .await;
+        assert!(matches!(rx.try_recv(), Ok(MonitorMsg::Batch(_))));
+        match rx.try_recv() {
+            Ok(MonitorMsg::ReportedThrough { worker_id, second }) => {
+                assert_eq!((worker_id.as_str(), second), ("w", now - 1));
+            }
+            _ => panic!("ReportedThrough 기대"),
+        }
+        // 구성원 아닌 이름과 하루 넘게 벗어난 초는 감시에 닿지 않는다.
+        coord.note_reported_through(&run_id, "nope", now, now).await;
+        coord
+            .note_reported_through(&run_id, "w", now + 200_000, now)
+            .await;
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
