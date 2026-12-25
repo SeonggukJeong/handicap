@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust(axum, sqlx, serde, csv, rust_xlsxwriter), TypeScript, React, Zod, vitest + Testing Library.
 
-**Spec:** `docs/superpowers/specs/2026-12-25-field-report-1-4-design.md`(R1–R20, 문구 §4 T1–T8, 확인 §5)
+**Spec:** `docs/superpowers/specs/2026-12-25-field-report-1-4-design.md`(R1–R20, 문구 §4 T1–T9, 확인 §5)
 
 **목업(시각 기준):** `docs/superpowers/mockups/2026-12-25-field-report-1-4.html` — 요약 카드는 안 A.
 
@@ -41,7 +41,7 @@ REVIEW-GATE: APPROVED
 | `ui/src/runs/runDuration.ts` (새로) | run의 실행 시간과 평균 RPS 글 — 머리 카드·목록·정렬이 함께 씀 |
 | `crates/controller/src/insights.rs` | 새 칸 둘, 초별 합계로 셈하기, 계단이 설명한 원인으로 바꾸기 |
 | `crates/controller/src/store/open_loop.rs` | 「모든 부하기가 초별로 셌는가」 함수와 부하기 이름 조회 |
-| `crates/controller/src/stair.rs` | `band_at`, 나쁜 초 다시 세기, 즉시 정지를 판정에 반영하는 순수 함수, `StairLimit` |
+| `crates/controller/src/stair.rs` | `band_at`, 기준을 넘은 초 다시 세기, 즉시 정지를 판정에 반영하는 순수 함수, `StairLimit` |
 | `crates/controller/src/auto_stop.rs`·`stair_monitor.rs`·`stair_live.rs` | 연속이 시작된 초 기억, 정지 기록에 싣기, 실행 중 요약 |
 | `crates/controller/src/export.rs`·`crates/verify/src/exports_insights.rs` | 인사이트 23칸, 계단 첫 줄·둘째 줄 |
 | `ui/src/components/report/**`·`ui/src/print/**` | 인사이트·요약 카드·계단 글·곡선 바탕·인쇄 지표 |
@@ -272,9 +272,9 @@ stairExplainsDropped?: boolean;
 
 ## 덩어리 3 — 한계 구간 (US4)
 
-**사용자 결정(2026-12-25):** R10 (라)를 받아들였다. 나쁜 초가 앞 계단이 끝나기 전에 시작했거나 언제 시작했는지 모르면 「포화」로 확정하지 않고 「포화 의심」과 구간만 적는다. Task 5부터도 더 확인할 것 없이 진행한다.
+**사용자 결정(2026-12-25):** R10 (라)를 받아들였다. 기준을 넘은 초가 앞 계단이 끝나기 전에 시작했거나 언제 시작했는지 모르면 「포화」로 확정하지 않고 「포화 의심」과 구간만 적는다. Task 5부터도 더 확인할 것 없이 진행한다.
 
-### Task 5: 나쁜 초의 연속이 시작된 계단을 정지 기록에 남기기 (R10-1의 새 기록)
+### Task 5: 기준을 넘은 초의 연속이 시작된 계단을 정지 기록에 남기기 (R10-1의 새 기록)
 
 **Files:**
 - Modify: `crates/controller/src/auto_stop.rs`(`EmergencyHit`·`EmergencyTracker`·`StopInfo`), `crates/controller/src/stair_monitor.rs`(`band_of` 591, `emergency_info` 618, `saturation_info`), `crates/controller/src/stair.rs`, `ui/src/api/schemas.ts`(`StopInfoSchema`)
@@ -295,13 +295,13 @@ pub(crate) fn band_at(cfg: &StairConfig, t0_ms: i64, ts: i64) -> (u32, BandKind)
 ```
 
 - [ ] **Step 1: 실패하는 테스트를 쓴다**
-  - `auto_stop.rs` `streak_remembers_its_first_second`: 기준 3초, 최소 요청 5. 초 10 나쁨, 11 정상, 12 나쁨, 13 요청 2건(보류), 14 나쁨, 15 나쁨 → `first_bad_ts` 12, `last_bad_ts` 15. `reset()` 뒤 다시 채우면 새 첫 초.
-  - `stair_monitor.rs`: `emergency_phase_and_step_from_earliest_t0`(2143)의 fixture로 ① 부하기 하나, 나쁜 초 셋이 앞 계단 마지막 2초와 다음 계단 첫 초 → `decided_step` `k+1`, `first_bad_step` `Some(k)` ② 셋이 모두 다음 계단 → `Some(k+1)` ③ 부하기 둘, 시작이 2초 차이, 나쁜 초가 이른 부하기의 `k+1` 첫 3초 → `decided_step` `k+1`, `first_bad_step` `Some(k)`.
+  - `auto_stop.rs` `streak_remembers_its_first_second`: 기준 3초, 최소 요청 5. 초 10 초과, 11 정상, 12 초과, 13 요청 2건(보류), 14 초과, 15 초과 → `first_bad_ts` 12, `last_bad_ts` 15. `reset()` 뒤 다시 채우면 새 첫 초.
+  - `stair_monitor.rs`: `emergency_phase_and_step_from_earliest_t0`(2143)의 fixture로 ① 부하기 하나, 기준을 넘은 초 셋이 앞 계단 마지막 2초와 다음 계단 첫 초 → `decided_step` `k+1`, `first_bad_step` `Some(k)` ② 셋이 모두 다음 계단 → `Some(k+1)` ③ 부하기 둘, 시작이 2초 차이, 기준을 넘은 초가 이른 부하기의 `k+1` 첫 3초 → `decided_step` `k+1`, `first_bad_step` `Some(k)`.
   - `first_bad_step`이 없는 옛 기록 JSON이 `StopInfo`로 읽히고, `None`이면 직렬화한 JSON에 키가 없다(`contains_key`로 단언).
   - `stairSchemas.test.ts`: `first_bad_step`이 있는 기록과 없는 기록이 모두 통과한다.
 - [ ] **Step 2: 실패를 확인하고 구현한다** — `band_of`의 몸통을 `band_at`으로 옮기고 감시는 그것을 부른다.
 - [ ] **Step 3: 되돌려 확인** — `first_bad_step`을 정하는 「가장 늦은 t0」를 이른 쪽으로 바꾸면 ③이 RED.
-- [ ] **Step 4: 게이트(Rust·UI)를 돌리고 커밋한다** — `feat(controller): 자동 정지 기록에 나쁜 초가 시작된 계단을 남김 (field-report-1-4)`
+- [ ] **Step 4: 게이트(Rust·UI)를 돌리고 커밋한다** — `feat(controller): 자동 정지 기록에 기준을 넘은 초가 시작된 계단을 남김 (field-report-1-4)`
 
 ### Task 6: 즉시 정지를 판정과 구간에 반영하기 (R10–R12, R10-1의 옛 기록, C1, C6)
 
@@ -330,20 +330,20 @@ pub(crate) fn apply_emergency_stop(j: &mut Judgement, targets: &[u32], stop: &St
 
 `stair_headline`은 `limit: Option<StairLimit>`을 더 받고, 있으면 `saturated_target = Some(limit.below)`, `through_target = None`, `first_fail_hint = false`다. `stop.phase`가 없으면 `apply_emergency_stop`은 `None`을 돌려주고 아무것도 바꾸지 않는다.
 
-- [ ] **Step 1: 실패하는 테스트를 쓴다**(`mod auto_stop`, 상승 1·유지 10·버림 0의 `c11`, 즉시 정지 기준 `{error_rate_pct: 30, p99_ms: 1000, consecutive_seconds: 3, min_requests: 5}`). 아래에서 「나쁨」은 fixture의 `bad(100)`, 정지 기록은 `rec(..)`에 `first_bad_step`과 구간을 줄 수 있게 넓힌 것이다.
+- [ ] **Step 1: 실패하는 테스트를 쓴다**(`mod auto_stop`, 상승 1·유지 10·버림 0의 `c11`, 즉시 정지 기준 `{error_rate_pct: 30, p99_ms: 1000, consecutive_seconds: 3, min_requests: 5}`). 아래에서 「초과」는 fixture의 `bad(100)`, 정지 기록은 `rec(..)`에 `first_bad_step`과 구간을 줄 수 있게 넓힌 것이다.
 
 | 이름 | 초별 모양과 기록 | 기대 |
 |---|---|---|
-| `stop_confirms_second_collapse` | 목표 100·200·300. 계단 0 정상, 1 전부 나쁨, 2 앞 3초 나쁨. `d` 2, 판정 1까지, 상승, `first_bad_step` 2 | 머리글 `Saturated`·200·마지막 정상 100, 행 `[Ok, Saturated, EmergencyStopped]`, 구간 `{100, 200, 300, Ramp, true, next true, None}` |
+| `stop_confirms_second_collapse` | 목표 100·200·300. 계단 0 정상, 1 전부 초과, 2 앞 3초 초과. `d` 2, 판정 1까지, 상승, `first_bad_step` 2 | 머리글 `Saturated`·200·마지막 정상 100, 행 `[Ok, Saturated, EmergencyStopped]`, 구간 `{100, 200, 300, Ramp, true, next true, None}` |
 | `stop_continuing_from_failed_step_is_suspect` | 위와 같고 `first_bad_step` 1 | `Unconfirmed`·200, 행 1은 `Unconfirmed`, `confirmed`·`next` 거짓, 나머지 구간 같음 |
 | `stop_after_slot_limited_step` | 계단 1은 완료 150·못 보냄 50·지연 정상, `d` 2, `first_bad_step` 2 | `Unconfirmed`·300, 구간 `{100, 300, 300, …, false, false, Some(200)}`, 행 1 `Unconfirmed` |
 | `stop_after_ok_steps` | 계단 0·1 정상, `d` 2, 판정 1까지 | `Unconfirmed`·300·마지막 정상 200, `through_target` `None`, 구간 `{200, 300, 300, …}` |
-| `stop_without_any_ok_step` | ① 목표 100·200, 계단 0 나쁨, `d` 1, `first_bad_step` 1 ② `d` 0, 판정 −1까지 | ① `Saturated`·100, `above` `None` ② `Unconfirmed`·100, `above` `None` |
-| `stop_skipping_an_unmeasured_step` | 목표 넷, 계단 1 나쁨, `d` 3, 판정 1까지, `first_bad_step` 3 | `Saturated`·200, `next` 거짓 |
-| `old_record_recounted_blip` | `first_bad_step` 없음. 계단 1의 마지막 2초와 계단 2의 첫 초만 나쁨 | `Unconfirmed`, `confirmed` 거짓 |
-| `old_record_recounted_second_collapse` | `first_bad_step` 없음. 계단 1에서 초 13·15만 나쁨, 계단 2의 첫 3초 나쁨 | `Saturated`, `confirmed` 참 |
+| `stop_without_any_ok_step` | ① 목표 100·200, 계단 0 초과, `d` 1, `first_bad_step` 1 ② `d` 0, 판정 −1까지 | ① `Saturated`·100, `above` `None` ② `Unconfirmed`·100, `above` `None` |
+| `stop_skipping_an_unmeasured_step` | 목표 넷, 계단 1 초과, `d` 3, 판정 1까지, `first_bad_step` 3 | `Saturated`·200, `next` 거짓 |
+| `old_record_recounted_blip` | `first_bad_step` 없음. 계단 1의 마지막 2초와 계단 2의 첫 초만 초과 | `Unconfirmed`, `confirmed` 거짓 |
+| `old_record_recounted_second_collapse` | `first_bad_step` 없음. 계단 1에서 초 13·15만 초과, 계단 2의 첫 3초 초과 | `Saturated`, `confirmed` 참 |
 | `old_record_that_does_not_replay` | 바로 위에서 기록의 `seconds`만 4 | `Unconfirmed`, `confirmed` 거짓 |
-| `staggered_workers_one_blip_is_suspect` | 부하기 a(T0)·b(T0+2초), `first_bad_step` 없음, 절대 초 1022·1023·1024에 둘 다 나쁨 | `d` 2, 머리글 `Unconfirmed`, `confirmed` 거짓 |
+| `staggered_workers_one_blip_is_suspect` | 부하기 a(T0)·b(T0+2초), `first_bad_step` 없음, 절대 초 1022·1023·1024에 둘 다 초과 | `d` 2, 머리글 `Unconfirmed`, `confirmed` 거짓 |
 | `no_limit_outside_the_table` | `saturation` 정지, `d ≤ k`, `d ≤ l`, 정지 기록 없음 | `limit` `None`, JSON에 `limit` 키 없음, 머리글은 고치기 전과 같음 |
 
   재현 run 모양 하나도 넣는다: 목표 20·40·104·400, `d` 3, 계단 2가 p99로 실패, `first_bad_step` 3 → 104 확정, 구간 40~104.
@@ -354,11 +354,11 @@ pub(crate) fn apply_emergency_stop(j: &mut Judgement, targets: &[u32], stop: &St
 - [ ] **Step 5: 되돌려 확인** — `b > k` 조건을 빼면 `stop_continuing…`·`old_record_recounted_blip`·`staggered…`가 RED. 다시 세기의 「가장 늦은 t0」를 이른 쪽으로 바꾸면 `staggered…`와 다시 세기 테스트 ③이 RED.
 - [ ] **Step 6: 게이트(Rust·UI)를 돌리고 커밋한다** — `feat(controller): 즉시 정지한 계단 run에 한계 구간을 싣고 두 번째 무너짐이면 포화로 확정함 (field-report-1-4)`
 
-### Task 7: 계단 글·곡선·인쇄·내보내기 (R13, R14)
+### Task 7: 계단 글·곡선·인쇄·내보내기 (R13, R14, T9)
 
 **Files:**
-- Modify: `crates/controller/src/export.rs`(`stair_headline_first`, `stair_headline_lines`), `ui/src/components/report/stair/stairFormat.ts`(`headlineParts`, `saturationStartStep`), `StairCurveChart.tsx`, `StairResultSection.tsx:20`, `ui/src/print/stairKpi.ts`, `ui/src/i18n/ko.ts`(`report.stair`, `print.stair`)
-- Test: `crates/controller/src/report.rs`(`export_text_golden` 8754), `testdata/stair_export_text_golden.json`, `stairExportParity.test.ts`, `StairCharts.test.tsx`, `StairResultSection.test.tsx`, `ui/src/print/__tests__/stairKpi.test.ts`·`stairPrint.test.tsx`
+- Modify: `crates/controller/src/export.rs`(`stair_headline_first`, `stair_headline_lines`), `ui/src/components/report/stair/stairFormat.ts`(`headlineParts`, `saturationStartStep`), `StairCurveChart.tsx`, `StairResultSection.tsx:20`, `ui/src/print/stairKpi.ts`, `ui/src/i18n/ko.ts`(`report.stair`, `print.stair`, 즉시 정지 감시 줄 2356)
+- Test: `ui/src/components/run/__tests__/stairLive.test.ts`(330·340), `crates/controller/src/report.rs`(`export_text_golden` 8754), `testdata/stair_export_text_golden.json`, `stairExportParity.test.ts`, `StairCharts.test.tsx`, `StairResultSection.test.tsx`, `ui/src/print/__tests__/stairKpi.test.ts`·`stairPrint.test.tsx`
 
 **Interfaces:**
 - Consumes: `headline.limit`(Task 6). 갈래는 구간만 보고 가른다: `confirmed` → (가), `slot_target != null` → (나), `below !== stop_target` → (라), 나머지 → (다).
@@ -387,8 +387,10 @@ pub(crate) fn apply_emergency_stop(j: &mut Judgement, targets: &[u32], stop: &St
   - `StairCharts.test.tsx`: `startIndex` 3이면 바탕이 행 3부터 시작하고, 없으면 지금 자리다. `StairResultSection`은 `limit`이 있을 때만 `saturationStartStep(stair)?.index`를 넘긴다.
   - `stairPrint.test.tsx`: (다)에서 `emergency_stopped` 행에 「▼ 포화 의심 시작」이 붙고, 요약본은 첫 줄에 구간이 있고 둘째 줄은 없다.
   - `stairKpi.test.ts`: T8의 네 갈래 — (가)는 지금 글, (나)·(다)와 (라)의 이름·값·설명·아래 글, 요약 문장의 정상 있음·없음. 인쇄의 숫자는 지금처럼 `en-US` 쉼표를 넣는다(목표 1,000,000 → 「한계는 40~1,000,000 iter/s 사이」).
+  - `stairLive.test.ts:330·340`(T9): 끝이 「3초 연속) · 연속 초과 0초」, 「3초 연속) · 연속 초과 2초」.
 - [ ] **Step 4: 구현하고 되돌려 확인한다** — `saturationStartStep`의 `emergency_stopped` 갈래를 빼면 인쇄 표시 테스트가 RED. `stair_headline_lines`의 둘째 줄을 맨 뒤로 옮기면 골든이 RED.
-- [ ] **Step 5: 게이트(Rust·UI)를 돌리고 커밋한다** — `feat: 자동 정지한 계단 run의 첫 줄에 한계 구간을 적음 (field-report-1-4)`
+- [ ] **Step 5: 코드의 「나쁜 초」를 「기준을 넘은 초」로 바꾼다** — 주석과 테스트 메시지(`auto_stop.rs`·`stair_monitor.rs`·`report.rs`)다. `grep -rn "나쁜 초" crates ui/src`가 0건이어야 한다. 식별자(`bad_streak`·`first_bad_step`)는 그대로 둔다.
+- [ ] **Step 6: 게이트(Rust·UI)를 돌리고 커밋한다** — `feat: 자동 정지한 계단 run의 첫 줄에 한계 구간을 적음 (field-report-1-4)`
 
 ### Task 8: 결정 기록
 
