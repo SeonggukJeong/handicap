@@ -1,0 +1,4 @@
+//! spec §4의 「안 되는 예」 가운데 지금 라이브러리가 읽는 것.
+use serde_json_path::JsonPath;
+fn main(){ g::assert_registered(); let six=format!("${}@.a{}","[?@".repeat(5)+"[?","]".repeat(6)); let p33=format!("$[?{}@.a{}]","(".repeat(33),")".repeat(33)); let long=format!("$.{}","a".repeat(999)); let five=format!("$[?{}]",vec!["@.a==@.b";5].join("||")); let re5=format!("$[?{}]",vec!["search(@,'a')";5].join("||")); let l17=format!("$[{}]",vec!["0";17].join(","));
+ for p in ["$..a..b","$.items[?@..id]","$.items[?@..discount].id","$['a','b']['c','d']","$['a','b'][?@.x]","$[0,1].*","$[?@.id==$..x]","$[?@.id==$.*]","$[?@.id==$[0:1]]","$[?$.a==$.b]","$[?length($.a)>1]","$[?$..a]","$[?$.*]","$[?match(@.name,@.pattern)]","$[?search(@,'(')]","$[?search(@,'\\\\w{30}')]",&l17,&six,&p33,&five,&re5,&long]{ println!("{:5} {:?} {}",JsonPath::parse(p).is_ok(),g::path::check(p).map(|_|()).err(),&p[..p.len().min(45)]); } }

@@ -44,6 +44,17 @@
 
 ---
 
+### Task 0: 구현 전에 사용자에게 확인 (코드 없음)
+
+승인된 안과 달라진 것이 둘 있다. working-rules §13에 따라 구현 전에 답을 받는다. 두 번 알렸으나(2026-12-25) 아래 답 칸이 비어 있으면 아직 받지 않은 것이다.
+
+- [ ] ① 허용되지 않는 추출 경로는 기본값이 있어도 스텝 오류(처음 안: 기본값을 쓴다) — 답:
+- [ ] ② 상한과 규칙(1,000자·조건 5겹·괄호 32겹·고르기 16개와 그 뒤에는 이름·번호만·값끼리 비교 4번·정규식 4개) — 답:
+
+받은 답을 날짜와 함께 이 칸에 적는다. 바꾸라는 답이면 spec과 패치를 먼저 고친다.
+
+---
+
 ### Task 1: 엔진 — 허용 문법, 한 번만 준비, 이유 있는 오류 (R1–R10)
 
 검사와 실행기의 오류를 한 커밋에 넣는다. 나누면 그 사이 커밋에서 기본값이 있는 추출이 이유 없이 기본값만 보낸다.
@@ -87,7 +98,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run -p handicap-engine
 ```
 
-Expected: `extract_path`·`extract_regex`·`extract_path_guard` 테스트 23개가 PASS(시간 재는 1개는 skipped), 실패 0. `cargo build --workspace`를 빼면 워커를 띄우는 컨트롤러 테스트가 옛 워커로 돈다.
+Expected: `extract_path`·`extract_regex`·`extract_path_guard` 테스트 22개가 PASS(손으로 돌리는 2개는 skipped), 실패 0. `cargo build --workspace`를 빼면 워커를 띄우는 컨트롤러 테스트가 옛 워커로 돈다.
 
 - [ ] **Step 4: 전수 확인(R1)**
 
@@ -108,7 +119,7 @@ Expected: `mod tests`·`mod reference` 밖의 호출은 `extract_path.rs`의 `re
 | `refusal`이 준비된 칸만 읽음(`self.prepared.get()?`) | `first_request_shows_…` 셋, `each_rule_…` |
 | `strict_item` 앞의 `refused_item`을 지움 | `evaluators_called_directly_…` |
 | `Clone`이 새 칸을 만듦 | `clones_share_one_preparation` |
-| `search`의 등록 줄을 지움 | `regex_functions_are_linked_…`, `one_compile_for_a_whole_array` |
+| `match`나 `search`의 등록 줄을 지움(하나씩) | `regex_functions_are_linked_…`, `one_compile_for_a_whole_array` |
 | `size_limit`을 지움 | `size_limit_applies` |
 | 안쪽 고르기도 `after_list`로 셈(`b.list \|\| self.listed`) | `each_rule_refuses_and_allows` |
 | 상한 상수 여섯을 하나씩 1 늘림 / 거부 규칙 열을 하나씩 끔 | `each_rule_refuses_and_allows` |
@@ -116,12 +127,13 @@ Expected: `mod tests`·`mod reference` 밖의 호출은 `extract_path.rs`의 `re
 - [ ] **Step 6: 게이트 밖 확인(release)**
 
 ```bash
+cargo test -p handicap-engine --release --lib -- --ignored --nocapture checker_reads_what_the_library_reads_long
 cargo test -p handicap-engine --release --test extract_path_guard -- --ignored --nocapture
 cargo test -p handicap-engine --release --test nested_json_perf -- --ignored --nocapture --test-threads=1
 cargo test -p handicap-engine --release --test nested_json_depth
 ```
 
-Expected: 셋 다 통과. 첫째는 `search`와 `plain`의 차이가 1 ms 미만(저장소 사본에서 85.584 µs).
+Expected: 넷 다 통과. 첫째는 R3의 「머지 전 길게 한 번」이다(씨앗 넷 × 5,000,000개, 저장소 사본에서 4.74초, 라이브러리가 읽는데 「읽을 수 없음」인 것 0). 둘째는 `search`와 `plain`의 차이가 1 ms 미만(저장소 사본에서 85.584 µs).
 
 - [ ] **Step 7: 커밋**
 
@@ -139,7 +151,7 @@ Expected: 셋 다 통과. 첫째는 `search`와 `plain`의 차이가 1 ms 미만
   - Context: spec §1의 표 다섯 줄(재현 글자는 옮기지 않고 spec을 가리킨다).
   - Decision: ① 추출 `path`·`claim`은 허용 문법(spec §4의 표를 그대로)을 통과한 것만 읽는다 ② 실행할 때만 막고 저장·읽기는 막지 않는다 ③ 허용되지 않는 경로는 기본값·조건 반복과 상관없이 스텝 오류(`extract`)이고 같은 스텝의 다른 추출은 그대로다 ④ `match`·`search`를 같은 이름으로 다시 등록한다 ⑤ 경로 준비는 항목마다 한 번이다.
   - 기각: spec §2의 B–E.
-  - Consequences: 전에 되던 경로 일부가 실패한다(spec §4 오른쪽 칸) · 옛 부하기가 섞인 풀에서는 부하기마다 결과가 갈린다 · 받아들인 최악 시간(값 찾기 4.74 s, 정규식 하나 2.17 s, spec 비용 표) · 상한은 넓히기만 한다(좁히면 되던 시나리오가 깨진다).
+  - Consequences: 전에 되던 경로 일부가 실패한다(spec §4 오른쪽 칸 가운데 `$`를 비교에 쓴 `$..x`·`$.*`·`$[0:1]`은 원래도 못 읽던 것이라 따로 적는다, §5) · 옛 부하기가 섞인 풀에서는 부하기마다 결과가 갈린다 · 받아들인 최악 시간(값 찾기 4.74 s, 정규식 하나 2.17 s, spec 비용 표) · 상한은 넓히기만 한다(좁히면 되던 시나리오가 깨진다).
 - [ ] **Step 2: `crates/engine/CLAUDE.md` 28행** — 「`jsonpath_is_simple` 통과분만 `JsonPath::parse`」 뒤에 잇는다: 「추출 `path`·`claim`은 더 넓은 허용 문법 `extract_path::parse_allowed`(조건·고르기·정규식까지, ADR-0075). 제품 코드에서 `JsonPath::parse`를 부르는 자리는 그 안의 `read`와 `checks::compile_check_path` 둘뿐 — 새 자리를 만들지 말 것 (extract-path-guard)」
 - [ ] **Step 3: 같은 파일 134행 뒤에 새 줄 둘**
   - 「**허용되지 않는 추출 경로는 어느 방식에서도 스텝 오류다 — 기본값이 있어도, 조건 반복 안이어도.** 실행기 두 곳이 평가 뒤에 `refused_path`로 오류를 바꾼다(위의 「막힌 경로」 = 빈 변수로 보내지 않는 갈래와 다른 것). 이웃 추출 값은 그 항목이 응답에 없는 값일 때와 같다. `ExtractPath`는 일찍 끝난 평가 뒤에 준비되지 않은 칸이 남을 수 있어 `refused_path`가 그 자리에서 준비한다 (extract-path-guard)」
@@ -152,9 +164,9 @@ Expected: 셋 다 통과. 첫째는 `search`와 `plain`의 차이가 1 ms 미만
 ### Task 3: 성능과 라이브 확인 (orchestrator가 직접, 커밋 없음)
 
 - [ ] **Step 1: `/perf-ab master`** — 셋을 따로 돌린다. 동시에 돌리면 서로의 CPU 값을 흐리므로 차례로 한다.
-  1. 추출 없는 기본 시나리오.
-  2. `$.data.token`·`$..id`·`$.items[0].id`·`$.items[?@.type=='A' && @.on==true].id` 네 추출(US3). 응답기는 `--responder-args "--body-file <파일> --content-type application/json"`, 본문은 `{"data":{"token":"t"},"items":[{"id":1,"type":"A","on":true}]}`.
-  3. 상품 1,300개 본문에 `$.items[?search(@.name,'할인')].id`(US2).
+  1. 추출 없는 기본 시나리오(`--scenario` 없음).
+  2. `$.data.token`·`$..id`·`$.items[0].id`·`$.items[?@.type=='A' && @.on==true].id` 네 추출(US3). 추출이 든 시나리오 파일을 **`--scenario <yaml>`로 꼭 넘긴다**(주소는 `{RESPONDER}`; 빼면 추출 없는 기본 시나리오가 돌아 「차이 없음」이 나온다). 응답기는 `--responder-args "--body-file <파일> --content-type application/json"`, 본문은 `{"data":{"token":"t"},"items":[{"id":1,"type":"A","on":true}]}`.
+  3. 상품 1,300개 본문에 `$.items[?search(@.name,'할인')].id`(US2). 2와 같이 `--scenario`와 `--responder-args`를 함께 넘긴다.
 
   통과: 1·2에서 요청당 부하기 CPU가 master보다 늘지 않는다(스킬의 판정 기준), 3에서 준다. 1·2가 늘면 멈추고 원인을 찾는다.
 - [ ] **Step 2: 라이브 — `/live-verify`**, 컨트롤러·부하기는 release, 임시 DB. 포트가 비었는지 `lsof`로 먼저 본다.
@@ -164,9 +176,10 @@ Expected: 셋 다 통과. 첫째는 `search`와 `plain`의 차이가 1 ms 미만
 | US1 | 부하 run을 돌리면서 조건 25겹(`$` + `[?@` 25번 + `]` 25번)·괄호 2,000겹(`$[?` + `(` 2,000번 + `@.a` + `)` 2,000번 + `]`) 경로를 화면의 미리 실행으로 보낸다. 기본값을 적은 추출로도 한 번 | 1초 안에 끝나고 이유 글이 보임, 컨트롤러가 살아 있음, run이 `completed`·오류 0. `reproduce_app.py`(개발용 빌드)는 네 경우 모두 `alive` |
 | US2 | 1,300개 본문에 `search` 추출로 master·이 브랜치 각각 run 하나, 미리 실행 하나씩 | 뽑힌 id가 같음. 컨트롤러·부하기 로그에 `slow built-in functions` 0줄 |
 | US3 | US3의 네 경로가 든 시나리오를 master 컨트롤러로 저장 → 같은 DB를 이 브랜치로 열어 미리 실행·run | 뽑힌 값 같음, `GET /api/scenarios/{id}`의 `yaml` 바이트 같음 |
-| US4 | `$.items[?@.id==$..selected].id`가 든 시나리오를 화면에서 열기 → 저장 → 미리 실행 → `$.items[?@.id==$.selected].id`로 고쳐 저장·미리 실행 | 열리고 저장됨, 「조건 안에서는 `..`를 쓸 수 없습니다」가 보임, 고친 뒤 값이 뽑힘 |
+| US4 | 본문 `{"items":[{"id":1,"price":{"discount":10}},{"id":2,"price":{}}]}`. `$.items[?@..discount].id`가 든 시나리오를 master에서 저장해 미리 실행(값 `1`) → 같은 DB를 이 브랜치로 열어 저장 → 미리 실행 → `$.items[?@.price.discount].id`로 고쳐 저장·미리 실행 | master에서는 값이 뽑힘, 이 브랜치에서 열리고 저장됨, 「조건 안에서는 `..`를 쓸 수 없습니다」가 보임, 고친 뒤 값 `1`이 뽑힘 |
 
 - [ ] **Step 3: 정리** — 띄운 프로세스와 임시 DB만 지운다. `git status --porcelain` 빈 출력.
 - [ ] **Step 4: 최종 리뷰** — `handicap-reviewer`와 `security-reviewer`. 둘 다 `APPROVED`.
 - [ ] **Step 5: 마무리는 `/finish-slice`** — roadmap §B142 (2) 해소 표시와 새 §B161(아래), build-log, 상태 줄. 머지는 사용자가 말할 때.
-  - §B161에 적을 것: (0) 사용자 확인 대기 — 상한 값들, 허용되지 않는 경로는 기본값이 있어도 오류 · 본문 검사 `matches`도 1 MiB 정규식 하나로 100 KB 글자에 초 단위가 들 수 있음(선재) · Windows에서 등록 확인은 못 함(빠지면 경고 로그) · 풀에 옛 부하기가 섞이면 결과가 갈림 · 추출 항목 수에 상한이 없음 · `desktop/src-tauri/Cargo.lock`은 엔진의 새 직접 의존 한 줄이 빠져 있고 `just bump-version`이 채움 · 릴리즈 노트 줄(spec §9).
+  - 다음 작업은 에디터에서 바로 안내하기다(사용자 결정 2026-12-25, `docs/roadmap-status.md` 「추출 경로」 행). 두 작업을 같은 릴리즈에 넣는다.
+  - §B161에 적을 것: Task 0의 답 · 본문 검사 `matches`도 1 MiB 정규식 하나로 100 KB 글자에 초 단위가 들 수 있음(선재) · Windows에서 등록 확인은 못 함(빠지면 경고 로그) · 풀에 옛 부하기가 섞이면 결과가 갈림 · 추출 항목 수에 상한이 없음 · `desktop/src-tauri/Cargo.lock`은 엔진의 새 직접 의존 한 줄이 빠져 있고 `just bump-version`이 채움 · 릴리즈 노트 줄(spec §9).
