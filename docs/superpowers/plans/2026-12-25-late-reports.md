@@ -56,20 +56,20 @@ REVIEW-GATE: APPROVED
 **Interfaces:**
 - Produces: 「`reported_through_second: Some(t)`가 실린 flush 뒤의 어떤 flush에도 `t` 이하 초의 창·open-loop 초·새 연결 초가 없다(실행 시계가 뒤로 가지 않을 때)」. Task 2가 이것에 기댄다. 공개 시그니처 변화 없음.
 
-- [ ] **Step 1: 테스트를 넣는다**
+- [x] **Step 1: 테스트를 넣는다**
 
   `git apply docs/superpowers/specs/2026-12-25-late-reports-tools/engine-tests.patch`
 
   바뀌는 것: `assert_signal_contract`와 `assert_seconds_sent_once_and_never_after_the_signal`이 마지막 flush도 검사한다. 새 테스트 둘(세 진입점 모두, 1초 run): `run_ends_when_the_receiver_is_gone`(수신자를 버려도 20초 안에 `Ok`), `slow_receiver_keeps_the_signal_contract`(채널 1칸, 한 번 받을 때마다 700 ms 쉼).
 
-- [ ] **Step 2: 틈을 넓혀 RED를 확인한다**
+- [x] **Step 2: 틈을 넓혀 RED를 확인한다**
 
   이 틈은 그냥 돌리면 나오지 않는다. `runner.rs`에서 `    let (section_step_stats, section_outcomes) = drain_shared(&section_stats);`(정확히 세 곳, `&flush_sections`인 줄은 아님) 바로 앞에 임시로 `tokio::time::sleep(Duration::from_millis(1200)).await;`를 넣고:
 
   Run: `cargo nextest run -p handicap-engine --no-fail-fast --test reported_through --test connection_count`
   Expected: 16개 중 8개 FAIL(`connection_count`의 `*_never_after_the_signal` 셋, `reported_through`의 `open_loop_signal_contract`·`vu_curve_signal_contract`·`open_loop_signals_while_only_requests_in_flight`·`vu_curve_signals_while_only_requests_in_flight`·`slow_receiver_keeps_the_signal_contract`). 임시 줄은 Step 4까지 둔다.
 
-- [ ] **Step 3: 세 진입점의 종료 순서를 바꾼다**
+- [x] **Step 3: 세 진입점의 종료 순서를 바꾼다**
 
   세 곳이 같은 모양이다. 플러셔 `tokio::spawn` 앞에서 `let flush_stop = CancellationToken::new();`와 그 clone을 만들고, 플러셔의 `ticker.tick().await;`를 아래로 바꾼다. 멈춤은 이 자리에서만 본다 — 꺼낸 값을 쥔 채 멈추지 않게.
 
@@ -90,11 +90,11 @@ REVIEW-GATE: APPROVED
 
   끝의 `flusher.abort(); let _ = flusher.await;`는 지운다(`drop(out);`은 둔다).
 
-- [ ] **Step 4: 넓힌 틈으로 GREEN, 임시 줄 제거 뒤에도 GREEN**
+- [x] **Step 4: 넓힌 틈으로 GREEN, 임시 줄 제거 뒤에도 GREEN**
 
   Step 2의 명령 → 16 passed. 임시 `sleep` 세 줄을 지우고 다시 → 16 passed. `git diff crates/engine/src/runner.rs`에 `from_millis(1200)`이 없는지 눈으로 확인한다.
 
-- [ ] **Step 5: 거짓이 된 주석을 고친다**
+- [x] **Step 5: 거짓이 된 주석을 고친다**
 
   - `reported_through_second` 주석: 「예외: … 들 수 있다.」 문장을 지운다. 시계 조건 문장과 「마지막 flush는 늘 `None`」은 둔다.
   - proto 48행: 둘째 문장(「실행 끝의 마지막 묶음에는 …」)을 지운다.
@@ -103,7 +103,7 @@ REVIEW-GATE: APPROVED
 
   Run: `grep -n 'abort되면\|flusher.abort\|Drain remaining windows FIRST' crates/engine/src/runner.rs` → 0건. `grep -n '마지막 묶음에는' crates/proto/proto/coordinator.proto` → 0건.
 
-- [ ] **Step 6: 엔진 전체 테스트와 커밋**
+- [x] **Step 6: 엔진 전체 테스트와 커밋**
 
   Run: `cargo nextest run -p handicap-engine -p handicap-worker -p handicap-proto` → 모두 통과. 스테이지: 위 네 파일만. 메시지 첫 줄 `fix(engine): 플러셔를 끝낸 뒤 마지막 값을 꺼내 신호 순서를 지킴 (late-reports)`.
 
@@ -118,7 +118,7 @@ REVIEW-GATE: APPROVED
 - Consumes: Task 1의 신호 보장.
 - Produces: `MonitorMsg::ReportedThrough { worker_id: String, second: i64 }`. 시그니처 변화 없음(`note_reported_through` 그대로).
 
-- [ ] **Step 1: 테스트를 넣고 뼈대만 더해 RED를 확인한다**
+- [x] **Step 1: 테스트를 넣고 뼈대만 더해 RED를 확인한다**
 
   `git apply docs/superpowers/specs/2026-12-25-late-reports-tools/controller-tests.patch`
 
@@ -129,26 +129,27 @@ REVIEW-GATE: APPROVED
   | `tail_verdict_does_not_depend_on_report_order` | 40/55 실패는 두 순서 모두 T0+107에 정지, 3/90은 두 순서 모두 정지 없음(R2) |
   | `drained_worker_with_signal_does_not_hold_seconds` | 느린 응답이 +55·+80초여도 +37초에 정지, 보류 0(R2) |
   | `tail_without_signal_waits_for_worker_end` | 신호가 없으면 꼬리 5초를 쥐고 있다가 끝 보고에서 정지, 보류 0(R4) |
-  | `signal_completes_seconds_but_not_steps_or_registration` | 신호가 등록·계단 완결로 치이지 않음(R6) |
+  | `signal_does_not_complete_steps_or_registration`(패치에서는 `signal_completes_seconds_but_not_steps_or_registration`, 리뷰에서 이름을 고침) | 신호가 등록·계단 완결로 치이지 않음(R6) |
+  | `signal_alone_does_not_make_a_natural_end`·`signal_does_not_complete_a_zero_share_step`(리뷰에서 더함, 패치에 없음) | `reached_end`와 `level_ok`가 신호를 보지 않음(R6) |
   | `finished_worker_does_not_hold_seconds`(고침) | (a)를 신호로 풀리게(R5) |
   | `reported_through_reaches_monitor_after_its_batch` | 지표 → 신호 순서, 구성원 아닌 이름·먼 초는 안 넘김(R1) |
 
   Run: `cargo nextest run -p handicap-controller --no-fail-fast -E 'test(/stair_monitor::tests/) + test(/reported_through/)'`
   Expected: `signal_completes_…`을 뺀 다섯이 FAIL. `signal_completes_…`은 신호를 무시해도 통과하므로 Step 4에서 따로 되돌려 확인한다.
 
-- [ ] **Step 2: 감시를 고친다**
+- [x] **Step 2: 감시를 고친다**
 
   - `WorkerState.through: Option<i64>`(「부하기가 다 보냈다고 알린 초의 최댓값.」). 갈래는 `workers.entry(worker_id).or_default()`의 `through`를 큰 쪽으로만 바꾼다.
   - `second_complete`의 부하기 조건: `self.ended.contains(w) || st.level.max(st.through).is_some_and(|l| l >= t)`. 문서 주석은 「부하기마다 끝 보고를 했거나, 수위나 신호가 `t` 이상이다. 스케줄 끝에 닿은 부하기도 늦은 응답을 더 보낼 수 있어 그것만으로는 완결이 아니다.」
   - `finished` 주석의 「이후 모든 초·계단 완결」 → 「이후 모든 계단 완결」.
 
-- [ ] **Step 3: coordinator를 고친다**
+- [x] **Step 3: coordinator를 고친다**
 
   `note_reported_through`: 구성원의 `through`를 고친 뒤 같은 잠금 안에서 `rw.monitor`가 있으면 `MonitorMsg::ReportedThrough`를 보낸다(값은 받은 `second` 그대로 — 감시가 큰 쪽을 고른다). 함수 문서 주석의 「계단 감시에 닿지 않는다」를 「계단 감시가 있으면 넘긴다. DB·`first_load`에는 닿지 않는다」로, 갈래 주석의 「계단 감시·`last_metric_ts` 무접촉」에서 계단 감시를 뺀다.
 
   Step 1의 명령 → 모두 통과.
 
-- [ ] **Step 4: 되돌려 확인 셋**
+- [x] **Step 4: 되돌려 확인 셋**
 
   1. `second_complete`의 `self.ended.contains(w)`를 `self.finished(w, st)`로 → `tail_verdict_…`·`tail_without_signal_…`·`finished_worker_…` FAIL.
   2. `second_complete`에서 `.max(st.through)`를 빼기 → `drained_worker_…`·`finished_worker_…` FAIL.
@@ -156,7 +157,7 @@ REVIEW-GATE: APPROVED
 
   매번 원복하고 GREEN을 확인한다. 다른 결과가 나오면 멈춰 보고한다.
 
-- [ ] **Step 5: 전체 테스트와 커밋**
+- [x] **Step 5: 전체 테스트와 커밋**
 
   Run: `cargo build -p handicap-worker` 뒤 `cargo nextest run --workspace` → 실패 0(시제품: 5,932 passed, 28 skipped). 스테이지: 두 파일만. 메시지 첫 줄 `fix(controller): 즉시 정지가 끝난 부하기의 늦은 보고까지 기다려 판정 (late-reports)`.
 
@@ -164,33 +165,33 @@ REVIEW-GATE: APPROVED
 
 **Files:** Modify `docs/adr/0059-*.md`, `docs/adr/0069-worker-clock-offset.md`(「2c」 절, 47행 근처), `crates/controller/CLAUDE.md`(266행 근처), `crates/engine/CLAUDE.md:110`, `docs/superpowers/specs/2026-11-18-stage-auto-stop-design.md:130`, `docs/superpowers/specs/2026-12-17-usage-fixes-2c-design.md:94`·`:153`
 
-- [ ] **Step 1: 고친다**
+- [x] **Step 1: 고친다**
   - ADR-0059 끝에 한 줄: 즉시 정지의 초 완결 = 부하기마다 끝 보고 ∨ 수위 ∨ `ReportedThrough`. 스케줄 끝에 닿은 것만으로는 완결이 아니다. 비용: 꼬리의 판정이 가장 늦은 부하기의 보고까지 밀린다. 계단 완결에는 신호를 쓰지 않는다(증거 규칙).
   - ADR-0069 「2c」 끝에 한 줄: 계단 감시도 이 신호를 듣는다(ADR-0059). 엔진은 플러셔를 끝낸 뒤 마지막 값을 꺼내므로 마지막 flush도 신호를 어기지 않는다.
   - controller CLAUDE.md에 한 줄(`(late-reports)`): 감시의 초 완결 규칙과 「스케줄 끝 ≠ 다 보냄」, 재현은 `live.py`. 266행의 「진행 수준을 그 칸으로만 올리고」에는 「(초 완결은 `ReportedThrough`로도 풀리므로 신호도 묶음 맨 뒤)」를 붙인다.
   - engine CLAUDE.md 110행의 「`flusher.abort()` 후 …」를 새 순서(멈춤 신호 → `flusher.await` → 마지막 꺼냄, 멈춤은 틱 대기에서만)로 바꾸고, 순서를 되돌리면 그냥 돌려서는 안 드러나니 꺼냄과 보냄 사이에 1.2초를 넣어 확인하라고 적는다.
   - 앞 spec 세 곳에는 원문을 두고 바로 뒤에 `【정정 2026-12-25 late-reports: … → 2026-12-25-late-reports-design.md】`를 붙인다.
-- [ ] **Step 2: 확인과 커밋**
+- [x] **Step 2: 확인과 커밋**
 
   Run: `just doc-budget` → FAIL 없음. 메시지 첫 줄 `docs: 즉시 정지의 초 완결 규칙과 플러셔 종료 순서 (late-reports)`.
 
 ### Task 4: 라이브 검증과 최종 점검 (orchestrator가 직접)
 
-- [ ] **Step 1: 바이너리**
+- [x] **Step 1: 바이너리**
 
   `cargo build --workspace`. 옛 바이너리와 비교하려면 `git worktree`를 새로 만들지 말고 spec 「실측」의 옛 결과(3번 중 1번, 3번 중 0번)를 쓴다.
 
-- [ ] **Step 2: 꼬리에서 멈추는지**
+- [x] **Step 2: 꼬리에서 멈추는지**
 
   `lsof -nP -iTCP -sTCP:LISTEN`에 18097·18098·18099·19999가 없는지 보고, 임시 폴더 `T`를 만들어 `python3 docs/superpowers/specs/2026-12-25-late-reports-tools/live.py target/debug $T 0`을 3번, `… 1500`을 3번 돌린다(한 번에 약 65초).
 
   통과: 여섯 번 모두 `auto_stop`의 `kind`가 `emergency`이고 `suspended_seconds`가 0, `A late`가 100 이상(시제품은 매번 111), `B-A start`가 10초 근처. 한 번이라도 `null`이면 `$T/live.log`와 초별 줄을 보고 원인을 찾는다. 다시 돌려 통과한 것으로 넘기지 않는다.
 
-- [ ] **Step 3: 잘못 멈추지 않는지**
+- [x] **Step 3: 잘못 멈추지 않는지**
 
   같은 명령 끝에 `ok`를 붙여 지연 `0`과 `1500`으로 한 번씩(늦은 응답도 200) → 두 번 모두 `status completed`, `auto_stop null`(시제품에서 확인함).
 
-- [ ] **Step 4: 평소 run**
+- [x] **Step 4: 평소 run**
 
   `/live-verify` 절차로 closed-loop 5초 run 하나와 고정 도착률 run 하나 → `completed`, 리포트의 요청 수 = 응답기가 센 수(`responder.py`의 `--body-file`과 `/__counts`).
 
