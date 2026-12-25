@@ -1,0 +1,10 @@
+[package]
+name="g"
+version="0.0.0"
+edition="2024"
+[dependencies]
+serde_json_path="=0.7.2"
+serde_json_path_macros="=0.1.6"
+serde_json={version="1",features=["float_roundtrip"]}
+regex="1"
+[workspace]

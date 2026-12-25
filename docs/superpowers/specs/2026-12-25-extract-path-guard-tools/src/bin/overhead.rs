@@ -1,0 +1,2 @@
+use g::path::check; use serde_json_path::JsonPath; use std::{hint::black_box as b,time::Instant};
+fn main(){ for p in ["$.data.token","$..id","$.items[0].id","$.items[?@.type=='A' && @.on==true].id"]{ let n=300_000; let f=|g:&dyn Fn()|{(0..3).map(|_|{let t=Instant::now();for _ in 0..n{g()}t.elapsed().as_nanos() as f64/n as f64}).fold(f64::MAX,f64::min)}; println!("{p:42} check {:5.0} ns, parse {:5.0} ns",f(&||{b(check(b(p)).is_ok());}),f(&||{b(JsonPath::parse(b(p)).is_ok());})); } }

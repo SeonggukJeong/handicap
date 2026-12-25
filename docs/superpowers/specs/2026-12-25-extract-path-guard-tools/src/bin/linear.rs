@@ -1,0 +1,4 @@
+use g::path::check; use serde_json_path::JsonPath; use serde_json::{json,Value}; use std::time::Instant;
+fn t(p:&str,v:&Value)->f64{ check(p).unwrap(); let q=JsonPath::parse(p).unwrap(); (0..5).map(|_|{let t=Instant::now(); std::hint::black_box(q.query(v).len()); t.elapsed().as_secs_f64()*1e3}).fold(f64::MAX,f64::min) }
+fn main(){ let flat=|k:usize|json!({"sel":3,"items":(0..k).map(|i|json!({"id":i,"n":format!("user{i}"),"t":[{"k":"x"},{"k":"y"}]})).collect::<Vec<_>>()}); let(a,b)=(flat(2000),flat(20000)); println!("{} / {} bytes",a.to_string().len(),b.to_string().len());
+ for p in ["$.items[?@.id==$.sel].id","$.items[?$.sel].id","$..[?@==@]","$..[?@.*.*.*]","$..[?@[?@[?@[?@[?@.k=='zz']]]]]","$..*[?@.*]","$.items[?length(@.n)==count(@.*)].id","$.items[?search(@.n,'9$')].id","$..[?@==$.items]"]{ let(x,y)=(t(p,&a),t(p,&b)); println!("{x:8.3} ms {y:8.3} ms x{:5.1}  {p}",y/x) } }
