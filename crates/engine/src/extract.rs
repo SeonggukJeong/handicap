@@ -401,6 +401,8 @@ fn strict_item(
 /// a body path or decoded claim that finds JSON `null`, decode/claim failure)
 /// are simply absent.
 /// Never errors.
+/// A path outside the allowed grammar is treated as a failed item here; the step
+/// error comes from `crate::extract_path::refused_path`, which the caller asks.
 pub fn evaluate_lenient(
     extracts: &[Extract],
     facts: &ResponseFacts<'_>,
@@ -491,6 +493,8 @@ pub struct StrictOutcome {
 /// is evaluated in declaration order. Items without a `default` follow
 /// [`evaluate`]'s rules and messages; the first such failure becomes `error`.
 /// On error `extracted` keeps only values from `default` items.
+/// A path outside the allowed grammar is treated as a failed item here; the step
+/// error comes from `crate::extract_path::refused_path`, which the caller asks.
 pub fn evaluate_with_defaults(extracts: &[Extract], facts: &ResponseFacts<'_>) -> StrictOutcome {
     evaluate_with_defaults_seeded(extracts, facts, ParsedBody::new())
 }

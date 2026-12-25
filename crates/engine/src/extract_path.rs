@@ -249,6 +249,9 @@ impl Checker<'_> {
         let mut items = 0;
         loop {
             self.blanks();
+            if matches!(self.it.peek(), Some(']') | None) {
+                return Err(PathError::Unreadable);
+            }
             items += 1;
             if items > MAX_LIST {
                 return Err(Refusal::LongList.into());
@@ -701,8 +704,12 @@ mod tests {
                     "$['a','b']['c','d']",
                     "$[?@['a','b'],'c']",
                     "$[?@[0,1]][0,1]",
+                    "$[?@['a','b']]['c','d']",
                 ]),
-                own(&["$.items[*]['id','name']"]),
+                own(&[
+                    "$.items[*]['id','name']",
+                    "$.items[?(length(@.name)>4 && (count(@.*)>1))]['id','name']",
+                ]),
             ),
             (
                 Refusal::AfterList,
@@ -712,6 +719,7 @@ mod tests {
                     "$[0,1][*]",
                     "$[0,1]..a",
                     "$[0,1][1:]",
+                    "$['a','b'].c[?(length(@.x)>0)]",
                 ]),
                 own(&[
                     "$['a','b'].c[0]",
@@ -728,8 +736,13 @@ mod tests {
                     "$[?@.a==$[0:1]]",
                     "$[?$.a==$.b]",
                     "$[?length($.a)>1]",
+                    "$[?(@.b && (length($.a)>1))]",
                 ]),
-                own(&["$.items[?@.id==$.selected]", "$.items[?$.enabled]"]),
+                own(&[
+                    "$.items[?@.id==$.selected]",
+                    "$.items[?$.enabled]",
+                    "$[?(length(@.a)>1) && @.b==$.c]",
+                ]),
             ),
             (
                 Refusal::ManyCompares,
@@ -788,6 +801,21 @@ mod tests {
         }
     }
 
+    /// 마지막 쉼표 뒤에 항목이 없는 고르기는 읽을 수 없는 경로다. 개수 상한과 「한 번만」보다 먼저다.
+    #[test]
+    fn trailing_comma_is_unreadable_not_refused() {
+        let sixteen = format!("$[{},]", vec!["0"; 16].join(","));
+        let second = "$['a','b']['c',]".to_string();
+        for p in [sixteen, second] {
+            let cut = p.strip_suffix(']').unwrap().to_string();
+            for p in [p, cut] {
+                assert_eq!(refusal(&p), None, "{p}");
+                assert!(matches!(check(&p), Err(PathError::Unreadable)), "{p}");
+            }
+        }
+        assert_eq!(refusal(&list(17)), Some(Refusal::LongList));
+    }
+
     /// 25겹·2,000개 괄호가 라이브러리에 닿으면 이 테스트는 끝나지 않거나 프로세스가 죽는다.
     #[test]
     fn dangerous_paths_never_reach_the_library() {
@@ -817,13 +845,55 @@ mod tests {
             }
             match check(&p) {
                 Ok(_) => both += usize::from(JsonPath::parse(&p).is_ok()),
-                Err(PathError::Refused(_)) => refused += 1,
+                Err(PathError::Refused(why)) => {
+                    refused += 1;
+                    if JsonPath::parse(&p).is_ok() {
+                        assert!(can_break(why, &p), "{why:?} without its shape: {p}");
+                    }
+                }
                 Err(PathError::Unreadable) => {
                     assert!(JsonPath::parse(&p).is_err(), "library reads {p}");
                 }
             }
         }
         (both, refused)
+    }
+
+    /// 이유마다 그 글자에 반드시 있어야 하는 모양. 검사기와 따로 글자만 보고 센다.
+    fn can_break(why: Refusal, p: &str) -> bool {
+        let count = |s: &str| p.matches(s).count();
+        let regexes = count("match(") + count("search(");
+        match why {
+            Refusal::TooLong => p.chars().count() > 1000,
+            Refusal::FilterDepth => count("?") >= 6,
+            Refusal::ParenDepth => count("(") >= 33,
+            Refusal::SecondDescend => count("..") >= 2,
+            Refusal::DescendInFilter => p.contains('?') && p.contains(".."),
+            Refusal::SecondList | Refusal::AfterList => p.contains(','),
+            Refusal::LongList => count(",") >= 16,
+            Refusal::RootInFilter => count("$") >= 2,
+            Refusal::ManyCompares => comparisons(p) >= 5,
+            Refusal::RegexNotLiteral | Refusal::BadRegex => regexes >= 1,
+            Refusal::ManyRegexes => regexes >= 5,
+        }
+    }
+
+    /// `==`·`!=`·`<`·`<=`·`>`·`>=`의 수.
+    fn comparisons(p: &str) -> usize {
+        let mut it = p.chars().peekable();
+        let mut n = 0;
+        while let Some(c) = it.next() {
+            let found = match c {
+                '<' | '>' => {
+                    it.next_if_eq(&'=');
+                    true
+                }
+                '=' | '!' => it.next_if_eq(&'=').is_some(),
+                _ => false,
+            };
+            n += usize::from(found);
+        }
+        n
     }
 
     const SEED: u64 = 0x9e37_79b9_7f4a_7c15;

@@ -270,7 +270,7 @@ fn regex_lookup_over_1300_items_is_under_1ms_from_the_second_request() {
         with("$.items[7].id"),
     );
     println!("search {search:?} plain {plain:?}");
-    assert!(search - plain < Duration::from_millis(1));
+    assert!(search.saturating_sub(plain) < Duration::from_millis(1));
 }
 
 /// `match`나 `search`의 등록이 빠져도 결과는 같고 느리기만 하므로 실행 파일에서 직접 확인한다(R10).

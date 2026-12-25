@@ -244,11 +244,11 @@ fn render_json_value(
 /// `Strict` (default everywhere): the first failure errors the step; an item's
 /// `default` substitutes for a failed extraction.
 /// `Lenient` (conditional-loop bodies): failed items are simply absent from
-/// `extracted` and never become a step error.
-/// In every mode a path outside the allowed grammar ([`refused_path`]) is a step
-/// error, `default` or not: it is a scenario mistake, not a missing value.
+/// `extracted` and, apart from a refused path (below), never become a step error.
 /// `StrictNoDefaults` (setup section): like `Strict`, but `default` never
 /// substitutes — the first failure errors the step.
+/// In every mode a path outside the allowed grammar ([`refused_path`]) is a step
+/// error, `default` or not: it is a scenario mistake, not a missing value.
 /// No mode extracts when an error already exists before extraction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtractMode {
