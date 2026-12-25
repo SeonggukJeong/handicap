@@ -187,7 +187,7 @@ async fn measuring_phases_does_not_count_twice() {
 }
 
 /// 보내는 값의 꼴: 주기 flush가 싣고, 0인 초가 없고, 같은 초가 두 번 나오지 않고, 신호가 말한
-/// 초보다 늦게 오지 않는다. 맨 마지막 flush는 신호 검사에서 뺀다(`reported_through_second` 주석의 예외).
+/// 초보다 늦게 오지 않는다(마지막 flush도).
 async fn assert_seconds_sent_once_and_never_after_the_signal(plan: RunPlan) {
     let server = spawn_conn_server(Duration::from_millis(20)).await;
     let flushes = run(one_step(&server, "/x"), plan).await;
@@ -195,15 +195,11 @@ async fn assert_seconds_sent_once_and_never_after_the_signal(plan: RunPlan) {
     let mut seen = BTreeSet::new();
     let mut through = i64::MIN;
     let last = flushes.len() - 1;
-    for (i, f) in flushes.iter().enumerate() {
+    for f in &flushes {
         for s in &f.connection_seconds {
             assert!(s.opened >= 1);
             assert!(seen.insert(s.ts_second), "{}초가 두 번", s.ts_second);
-            assert!(
-                i == last || s.ts_second > through,
-                "신호 뒤에 온 {}초",
-                s.ts_second
-            );
+            assert!(s.ts_second > through, "신호 뒤에 온 {}초", s.ts_second);
         }
         if let Some(t) = f.reported_through_second {
             through = through.max(t);

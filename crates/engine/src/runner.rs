@@ -189,8 +189,7 @@ pub struct MetricFlush {
     /// 준비 구간 실행 결과 수 델타. 준비가 없는 run은 항상 빈 Vec.
     pub section_outcomes: Vec<SectionOutcome>,
     /// `Some(t)`: `t`초까지(포함)의 창·open-loop 초·새 연결 초는 이 flush와 그 앞 flush에 모두 들었다 —
-    /// 그 초에 기록이 없었어도 그렇다. 예외: 실행 끝에서 남은 값을 꺼낸 뒤 보내기 전에
-    /// 플러셔가 한 번 더 돌면, 바로 이어 오는 마지막 flush에 `t` 이하 초가 들 수 있다.
+    /// 그 초에 기록이 없었어도 그렇다.
     /// 실행이 끝날 때 보내는 마지막 flush는 늘 `None`.
     /// 위 보장은 실행 시계가 뒤로 가지 않을 때의 것이다(맞춘 시계는 뒤로 가지 않고, 벽시계는 PC 시각이 뒤로 바뀌면 그럴 수 있다).
     pub reported_through_second: Option<i64>,
@@ -289,12 +288,18 @@ pub async fn run_scenario(
     let flush_out = out.clone();
     let flush_sections = section_stats.clone();
     let flush_conns = conn_counter.clone();
+    let flush_stop = CancellationToken::new();
+    let flusher_stop = flush_stop.clone();
     let flusher = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut progress = FlushProgress::default();
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                biased;
+                _ = flusher_stop.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
             let now_s = plan.clock.now_s();
             let (
                 drained,
@@ -320,7 +325,7 @@ pub async fn run_scenario(
                     g.drain_phase_deltas(),
                     g.drain_error_kind_deltas(),
                     g.drain_loop_exit_deltas(),
-                    // 연결 수는 agg 잠금을 얻은 뒤에 꺼낸다(기다리는 동안 abort되면 사라진다).
+                    // 연결 수는 agg 잠금을 얻은 뒤에 꺼낸다 — 창과 같은 시점의 값이 한 flush에 함께 실리게.
                     flush_conns.drain_completed(now_s),
                 )
             };
@@ -481,6 +486,9 @@ pub async fn run_scenario(
         }
     }
 
+    flush_stop.cancel();
+    let _ = flusher.await;
+
     let (
         final_windows,
         final_values,
@@ -502,7 +510,6 @@ pub async fn run_scenario(
             g.drain_phase_deltas(),
             g.drain_error_kind_deltas(),
             g.drain_loop_exit_deltas(),
-            // 잠금 안에서 꺼낸다 — 주기 flusher가 먼저 꺼낸 채 abort되면 사라진다.
             conn_counter.drain_all(),
         )
     };
@@ -541,8 +548,6 @@ pub async fn run_scenario(
             .await;
     }
     drop(out);
-    flusher.abort();
-    let _ = flusher.await;
 
     if cancel.is_cancelled() {
         return Err(EngineError::Aborted);
@@ -1620,12 +1625,18 @@ pub async fn run_scenario_vu_curve(
     let flush_out = out.clone();
     let flush_sections = section_stats.clone();
     let flush_conns = conn_counter.clone();
+    let flush_stop = CancellationToken::new();
+    let flusher_stop = flush_stop.clone();
     let flusher = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut progress = FlushProgress::default();
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                biased;
+                _ = flusher_stop.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
             let now_s = plan.clock.now_s();
             let (
                 drained,
@@ -1834,6 +1845,9 @@ pub async fn run_scenario_vu_curve(
     }
 
     // Final flush (MetricFlush drain site #6, guarded — dropped always 0 here).
+    flush_stop.cancel();
+    let _ = flusher.await;
+
     let (
         final_windows,
         final_values,
@@ -1857,7 +1871,6 @@ pub async fn run_scenario_vu_curve(
             g.drain_active_vu(),
             g.drain_error_kind_deltas(),
             g.drain_loop_exit_deltas(),
-            // 잠금 안에서 꺼낸다 — 주기 flusher가 먼저 꺼낸 채 abort되면 사라진다.
             conn_counter.drain_all(),
         )
     };
@@ -1897,8 +1910,6 @@ pub async fn run_scenario_vu_curve(
             .await;
     }
     drop(out);
-    flusher.abort();
-    let _ = flusher.await;
 
     if cancel.is_cancelled() {
         return Err(EngineError::Aborted);
@@ -2464,12 +2475,18 @@ async fn run_open_loop(
     let flush_out = out.clone();
     let flush_sections = section_stats.clone();
     let flush_conns = conn_counter.clone();
+    let flush_stop = CancellationToken::new();
+    let flusher_stop = flush_stop.clone();
     let flusher = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut progress = FlushProgress::default();
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                biased;
+                _ = flusher_stop.cancelled() => break,
+                _ = ticker.tick() => {}
+            }
             let now_s = plan.clock.now_s();
             let (
                 drained,
@@ -2487,8 +2504,7 @@ async fn run_open_loop(
                 // 사전 항목은 끝난 창과 함께만 나간다(`take_values_with`).
                 let drained = g.drain_completed(now_s);
                 let failure_field_values = g.take_values_with(&drained);
-                // 계수 행은 agg 잠금을 얻은 뒤에 꺼낸다 — 잠금을 기다리는 동안 꺼낸 행을
-                // 들고 있으면, 그 사이 최종 drain·`flusher.abort()`가 끝나 행이 사라진다.
+                // 계수 행은 agg 잠금을 얻은 뒤에 꺼낸다 — 창과 같은 시점의 값이 한 flush에 함께 실리게.
                 (
                     drained,
                     failure_field_values,
@@ -2763,11 +2779,13 @@ async fn run_open_loop(
         }
     }
 
-    // Drain remaining windows FIRST (mirrors run_scenario shutdown sequence), then
-    // stop the flusher. This avoids losing windows the flusher had drained-but-not-yet-sent.
+    // 플러셔를 먼저 끝내고 남은 값을 꺼낸다 — 플러셔가 꺼낸 값은 모두 보낸 뒤다.
     // The final flush also carries the run-total `dropped` (flusher sent dropped: 0
     // throughout, so no double count).
     let total_dropped = dropped;
+    flush_stop.cancel();
+    let _ = flusher.await;
+
     let (
         final_windows,
         final_values,
@@ -2789,7 +2807,6 @@ async fn run_open_loop(
             g.drain_phase_deltas(),
             g.drain_error_kind_deltas(),
             g.drain_loop_exit_deltas(),
-            // 잠금 안에서 꺼낸다 — 주기 flusher가 먼저 꺼낸 채 abort되면 사라진다.
             conn_counter.drain_all(),
         )
     };
@@ -2823,8 +2840,6 @@ async fn run_open_loop(
         })
         .await;
     drop(out);
-    flusher.abort();
-    let _ = flusher.await;
 
     if cancel.is_cancelled() {
         return Err(EngineError::Aborted);

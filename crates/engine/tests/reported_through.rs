@@ -66,8 +66,7 @@ async fn collect(mut rx: mpsc::Receiver<MetricFlush>) -> Vec<MetricFlush> {
     flushes
 }
 
-/// 공통 신호 계약. 맨 마지막 flush는 (남은 값을 꺼낸 뒤 보내기 전에 플러셔가 한 번 더
-/// 도는 경우) 이전 신호 이하 초를 담을 수 있어 ② 검사에서 뺀다.
+/// 공통 신호 계약: 신호는 강하게 커지고, 신호 이하의 초는 그 뒤 어느 flush에도 없다(마지막도).
 fn assert_signal_contract(flushes: &[MetricFlush]) {
     assert!(!flushes.is_empty(), "flush가 없다");
     assert!(
@@ -83,9 +82,8 @@ fn assert_signal_contract(flushes: &[MetricFlush]) {
             last = Some(s);
         }
     }
-    let body = &flushes[..flushes.len() - 1];
     let mut signalled: Option<i64> = None;
-    for f in body {
+    for f in flushes {
         if let Some(s) = signalled {
             for w in &f.windows {
                 assert!(w.ts_second > s, "신호 {s} 뒤 flush에 {} 초 창", w.ts_second);
@@ -244,4 +242,67 @@ async fn vu_curve_signals_while_only_requests_in_flight() {
         has_empty_signal_flush(&flushes),
         "세 칸이 모두 빈 flush에 신호가 실리지 않았다"
     );
+}
+
+type Run = tokio::task::JoinHandle<Result<(), handicap_engine::EngineError>>;
+
+/// 세 진입점을 1초짜리 run으로 띄운다.
+fn spawn_each(url: &str, tx: impl Fn() -> mpsc::Sender<MetricFlush>) -> Vec<Run> {
+    let sc = scenario(url);
+    let mut open = plan(1);
+    open.vus = 0;
+    open.target_rps = Some(50);
+    open.max_in_flight = Some(20);
+    let mut curve = plan(1);
+    curve.vus = 0;
+    curve.vu_stages = Some(vec![Stage {
+        target: 2,
+        duration_seconds: 1,
+    }]);
+    let stop = CancellationToken::new;
+    vec![
+        tokio::spawn(run_scenario(sc.clone(), plan(1), tx(), stop())),
+        tokio::spawn(run_scenario_open_loop(sc.clone(), open, tx(), stop())),
+        tokio::spawn(run_scenario_vu_curve(sc, curve, tx(), stop())),
+    ]
+}
+
+#[tokio::test]
+async fn run_ends_when_the_receiver_is_gone() {
+    let server = server().await;
+    let runs = spawn_each(&format!("{}/", server.uri()), || mpsc::channel(1).0);
+    for h in runs {
+        let done = tokio::time::timeout(Duration::from_secs(20), h).await;
+        done.expect("run이 끝나지 않는다").unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn slow_receiver_keeps_the_signal_contract() {
+    let server = server().await;
+    let rxs = std::cell::RefCell::new(Vec::new());
+    let runs = spawn_each(&format!("{}/", server.uri()), || {
+        let (tx, rx) = mpsc::channel(1);
+        rxs.borrow_mut().push(rx);
+        tx
+    });
+    let readers: Vec<_> = rxs
+        .into_inner()
+        .into_iter()
+        .map(|mut rx| {
+            tokio::spawn(async move {
+                let mut flushes = Vec::new();
+                while let Some(f) = rx.recv().await {
+                    flushes.push(f);
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                }
+                flushes
+            })
+        })
+        .collect();
+    for (h, r) in runs.into_iter().zip(readers) {
+        let done = tokio::time::timeout(Duration::from_secs(20), h).await;
+        done.expect("run이 끝나지 않는다").unwrap().unwrap();
+        assert_signal_contract(&r.await.unwrap());
+    }
 }
