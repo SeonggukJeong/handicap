@@ -1,6 +1,6 @@
 --- a/crates/controller/src/stair_monitor.rs
 +++ b/crates/controller/src/stair_monitor.rs
-@@ -2191,6 +2191,175 @@
+@@ -2191,6 +2191,177 @@
          }
      }
  
@@ -143,12 +143,14 @@
 +            } else {
 +                [next, ended("w1")]
 +            };
-+            let got: Vec<_> = msgs
-+                .into_iter()
-+                .filter_map(|x| m.on_msg(x, NOW2).stop)
-+                .map(|s| (s.kind, s.decided_step))
-+                .collect();
++            let mut got = Vec::new();
++            for x in msgs {
++                got.extend(m.on_msg(x, NOW2).stop.map(|s| (s.kind, s.decided_step)));
++                // 계단 2를 판정하기 전에는 동결로 보이지 않는다.
++                assert!(!m.live().frozen || !got.is_empty(), "end_first {end_first}");
++            }
 +            assert_eq!(got, [(StopKind::Saturation, 2)], "end_first {end_first}");
++            assert!(m.live().frozen, "end_first {end_first}");
 +        }
 +    }
 +

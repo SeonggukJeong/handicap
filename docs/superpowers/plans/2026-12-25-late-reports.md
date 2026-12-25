@@ -197,7 +197,7 @@ REVIEW-GATE: APPROVED
   const STEP_WAIT_MAX_S: i64 = 5;
   ```
 
-  `frozen: bool`을 바꾼다(`new`에서는 `None`, `live`·`live_key`의 `frozen`에는 `self.frozen_from.is_some()`):
+  `frozen: bool`을 바꾼다(`new`에서는 `None`, `live`·`live_key`의 `frozen`에는 `self.frozen_reached()` — 최종 리뷰에서 바꿈: `self.frozen_from.is_some_and(|f| self.judged >= f)`):
 
   ```rust
       /// 시간 기준 끝 전에 end-phase를 보고한 워커가 있으면 그때 완결이 아니던 첫 계단 — 그 계단부터
@@ -327,10 +327,10 @@ REVIEW-GATE: APPROVED
 
   Step 2의 지연 `0`과 `1500`을 두 번씩, Step 3을 한 번씩, Step 4를 한 번 더 돌린다. 통과 기준은 같다. `live.py`는 포화 정지를 끄므로 이것은 R1–R8의 회귀 확인이고, R9는 단위 테스트와 무작위 비교로 지킨다.
 
-- [ ] **Step 5: 리뷰**
+- [x] **Step 5: 리뷰**
 
   `handicap-reviewer`(초점: 신호 순서에 기대는 자리 전부, 플러셔 종료가 막힐 수 있는 길, 옛 동작에 기대던 다른 크레이트의 소비자). `/finish-slice` §0의 보안 grep을 직접 돌려 매치하면 `security-reviewer`도. 둘 다 `APPROVED`만 통과.
 
-- [ ] **Step 6: 마무리 때 남길 것**(`/finish-slice`)
+- [x] **Step 6: 마무리 때 남길 것**(`/finish-slice`)
 
   roadmap 새 §B에: spec §6의 거짓 「포화」와 재현 숫자(계단 5개 × 21초, `first_fail`, A가 +75초에 바닥남, 꼬리 +103초 → 정지 없음, +104초 → 「계단 4 포화」), 비용, 해소 자리(`step_complete_for`·`WorkerEnded`의 `natural`). 달라지는 동작(spec §5)은 릴리즈 노트 줄로. §B159 (2)에 끝났다고 적는다.

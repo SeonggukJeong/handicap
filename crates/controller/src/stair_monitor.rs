@@ -321,7 +321,7 @@ impl StairMonitor {
             judged: self.judged,
             judgement: self.judgement.as_ref(),
             current: self.current(),
-            frozen: self.frozen_from.is_some(),
+            frozen: self.frozen_reached(),
             stopped: self.stopped,
             stop: self.stop_record.as_ref(),
             stop_t0_ms: self.stop_t0_ms(),
@@ -346,7 +346,7 @@ impl StairMonitor {
         LiveKey {
             judged: self.judged,
             current: self.current(),
-            frozen: self.frozen_from.is_some(),
+            frozen: self.frozen_reached(),
             stopped: self.stopped,
             stop_set: self.stop_record.is_some(),
             stop_t0_ms: self.stop_t0_ms(),
@@ -451,6 +451,11 @@ impl StairMonitor {
             stop,
             newly_suspended,
         }
+    }
+
+    /// 동결된 계단에 이르렀나 — 그 앞에 아직 판정할 계단이 남아 있으면 아니다.
+    fn frozen_reached(&self) -> bool {
+        self.frozen_from.is_some_and(|f| self.judged >= f)
     }
 
     /// 판정에 넣은 마지막 계단(없으면 −1).
@@ -2379,12 +2384,14 @@ mod tests {
             } else {
                 [next, ended("w1")]
             };
-            let got: Vec<_> = msgs
-                .into_iter()
-                .filter_map(|x| m.on_msg(x, NOW2).stop)
-                .map(|s| (s.kind, s.decided_step))
-                .collect();
+            let mut got = Vec::new();
+            for x in msgs {
+                got.extend(m.on_msg(x, NOW2).stop.map(|s| (s.kind, s.decided_step)));
+                // 계단 2를 판정하기 전에는 동결로 보이지 않는다.
+                assert!(!m.live().frozen || !got.is_empty(), "end_first {end_first}");
+            }
             assert_eq!(got, [(StopKind::Saturation, 2)], "end_first {end_first}");
+            assert!(m.live().frozen, "end_first {end_first}");
         }
     }
 
