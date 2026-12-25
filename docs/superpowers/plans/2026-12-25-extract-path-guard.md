@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+REVIEW-GATE: APPROVED
+
 **Goal:** 어떤 추출 경로(`path`·`claim`)를 적어도 컨트롤러와 부하기가 멈추거나 죽지 않고, 쓸 수 없는 경로는 이유와 함께 실패한다. `match`·`search`는 배열 항목마다 정규식을 새로 준비하지 않는다.
 
 **Architecture:** 글자를 한 번 훑는 검사기를 통과한 경로만 `serde_json_path`에 넘긴다. 경로는 `ExtractPath` 타입이 처음 쓸 때 한 번 준비해 모든 VU가 나눠 쓴다. `match`·`search`는 스레드마다 준비된 정규식 표를 쓰는 함수로 다시 등록한다. 실행기는 평가 뒤에 허용되지 않는 경로가 있으면 스텝 오류를 그 이유로 바꾼다. 와이어·DB·YAML 글자·화면은 그대로다.

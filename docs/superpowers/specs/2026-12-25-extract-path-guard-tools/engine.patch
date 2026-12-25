@@ -1777,7 +1777,7 @@ index 0000000..bfe6028
 +use wiremock::matchers::method;
 +use wiremock::{Mock, MockServer, ResponseTemplate};
 +
-+/// 허용되지 않지만 라이브러리는 읽고, 이 파일의 응답에서 값도 나오는 경로.
++/// 허용되지 않지만 라이브러리는 읽고, `items`가 든 응답에서는 값도 나오는 경로.
 +const REFUSED: &str = "$.items[?@..id].id";
 +const ABSENT: &str = "$.absent";
 +const REASON: &str = "extract failed: bad: 추출 경로의 조건 안에서는 `..`를 쓸 수 없습니다";
