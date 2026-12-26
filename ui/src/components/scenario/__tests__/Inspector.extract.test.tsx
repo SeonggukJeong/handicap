@@ -120,6 +120,23 @@ describe("Inspector 값 추출 — 저장된 내용 지키기", () => {
     expect(saved()[1]).toEqual({ var: "b", from: "body", path: "$.c" });
   });
 
+  it("펼친 「JSON 경로 쓰는 법」은 경로를 적고 벗어나거나 YAML에서 추출을 고쳐도 펼쳐져 있다", async () => {
+    const user = await open(scenario(A, B));
+    const toggle = () => screen.getByRole("button", { name: ko.editor.extractPathHelp.title });
+    await user.click(toggle());
+    await user.clear(paths()[0]);
+    await user.type(paths()[0], "$.z");
+    await user.tab();
+    expect(saved()[0]).toEqual({ var: "a", from: "body", path: "$.z" });
+    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+    act(() => {
+      st().setPendingYamlText(st().yamlText.replace("$.b", "$.c"));
+      st().commitPendingYaml();
+    });
+    expect(paths()[1]).toHaveValue("$.c");
+    expect(toggle()).toHaveAttribute("aria-expanded", "true");
+  });
+
   it("미리 실행 결과에서 더한 추출이 칸에 나온다", async () => {
     const user = await open(scenario(A, B));
     act(() => st().addStepExtract(S1, { var: "c", from: "status" }));

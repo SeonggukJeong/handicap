@@ -39,6 +39,7 @@ import { checkExtractPath, type PathVerdict } from "../../scenario/extractPath";
 import { pathWarnings, type PathField } from "../../scenario/extractPathText";
 import { AssertEditor } from "./AssertEditor";
 import { FlowDeleteDialog } from "./FlowDeleteDialog";
+import { ExtractPathHelp } from "./ExtractPathHelp";
 import { FlowStrip } from "./FlowStrip";
 import { MixInspector } from "./MixInspector";
 import { needsConfirm, runDelete, type DeleteTarget } from "./flowDelete";
@@ -523,6 +524,8 @@ function HttpStepInspector({
         open={sectionPrefs.extract}
         onToggle={() => onToggleSection("extract")}
       >
+        <p className="text-xs text-slate-500">{ko.editor.extractsHint}</p>
+        <ExtractPathHelp />
         <ExtractEditor
           key={`${step.id}:${renameEpoch}:${extractEpoch}`}
           step={step}
@@ -1014,7 +1017,6 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
 
   return (
     <div className="flex flex-col gap-2 min-w-0">
-      <p className="text-xs text-slate-500">{ko.editor.extractsHint}</p>
       <ul className="flex flex-col gap-2">
         {drafts.map((x, idx) => {
           const msg = drawn[idx];

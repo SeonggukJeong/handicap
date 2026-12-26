@@ -1532,6 +1532,28 @@ export const ko = {
       unreadable: "실행하면 값을 뽑지 못합니다.",
       unreadableDefault: "실행하면 늘 기본값이 들어갑니다.",
     },
+    extractPathHelp: {
+      title: "JSON 경로 쓰는 법",
+      lead: "여러 개가 맞으면 첫 번째 값을 씁니다.",
+      rows: [
+        { label: "이름을 따라가기", examples: ["$.data.token"] },
+        { label: "이름에 빈칸이나 `-`가 있을 때", examples: ["$['user name']"] },
+        { label: "목록의 첫째 · 마지막", examples: ["$.items[0].id", "$.items[-1].id"] },
+        { label: "어디에 있든 이름으로", examples: ["$..id"] },
+        { label: "조건에 맞는 항목", examples: ["$.items[?@.type=='A'].id"] },
+        { label: "조건 여러 개", examples: ["$.items[?@.type=='A' && @.on==true].id"] },
+        { label: "글자가 들어 있는 항목", examples: ["$.items[?search(@.name,'할인')].id"] },
+        { label: "글자 전체가 맞는 항목", examples: ["$.items[?match(@.code,'A[0-9]+')].id"] },
+      ],
+      cannotTitle: "쓸 수 없는 것",
+      cannot: [
+        "조건 `[?…]` 안의 `..`, `..` 두 번",
+        "`['a','b']`처럼 여러 개 고르기를 두 번, 또는 그 뒤에 `*`·`..`·자르기·조건",
+        "`match`·`search`의 정규식 자리에 응답 값(`@.code`)",
+        "조건 6겹, 괄호 33겹, 정규식 5개, 1,000자 초과",
+      ],
+      regex: "정규식이 올바른지는 여기서 확인하지 못합니다. 미리 실행으로 확인하세요.",
+    },
     removeVariableAria: (key: string) => `${key} 변수 제거`,
     // ── 시나리오 이름 인라인 편집 (scenario-delete-name-sync R8) ──
     renameAria: "시나리오 이름 편집",
