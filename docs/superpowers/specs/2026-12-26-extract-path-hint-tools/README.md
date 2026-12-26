@@ -9,4 +9,4 @@
 
 `rules.ts`는 규칙을 확인한 시제품이다. 제품 코드는 설계 문서대로 새로 쓰고, 다 쓴 뒤 `cmp.ts`의 import만 바꿔 같은 비교를 다시 한다.
 
-`extract_path_cases.json`은 두 테스트가 함께 읽을 목록이다(Task 1이 `testdata/`로 옮긴다). 답과 문장은 엔진이 낸 것이고, 경로 목록은 `cases.py.txt`가 만든다. 규칙을 하나씩 지운 시제품 27가지가 모두 이 목록에서 한 개 이상 틀린다.
+`testdata/extract_path_cases.json`은 Rust와 TS 테스트가 함께 읽는 목록이다. 답과 문장은 엔진이 낸 것이고, 경로 목록은 `cases.py.txt`가 만든다. 규칙을 하나씩 지운 시제품 27가지가 모두 이 목록에서 한 개 이상 틀린다.

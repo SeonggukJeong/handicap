@@ -1,6 +1,7 @@
 # 에디터에서 막힌 추출 경로 바로 안내하기 (extract-path-hint)
 
 - 날짜: 2026-12-26 · 유형: `user-path` · 워크트리 `extract-path-hint`
+- **상태**: 구현 끝(2026-12-26, 코드 `cc88a54c`..`38cda759`, 판단·연기 roadmap §B162)
 - 발단: roadmap §B161(앞 조각 extract-path-guard, ADR-0075). 사용자 결정 2026-12-25: 바로 다음에 하고 같은 릴리즈에 넣는다.
 - 목업(시각 기준): `docs/superpowers/mockups/2026-12-26-extract-path-hint.html` — ② 도움말은 **가. 펼치는 안내**(사용자, 2026-12-26). 문구는 §5 표가 기준이다.
 
