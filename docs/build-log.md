@@ -2277,3 +2277,9 @@ spec `docs/superpowers/specs/2026-11-23-verdict-stats-a-design.md`(③a = R1–R
 - **성능**: v0.19.0 대비 요청당 부하기 CPU +5.6%(고정 VU 50) · +8.4%(도착률 20,000/s). §B156 (3).
 - **확인 안 한 것**: 게시된 설치 파일을 내려받아 실행하지 않았다. Windows·Safari.
 - **함정**: ① `MIN_VERSION`을 올릴지는 새 검증 도구를 앞 판에 붙여 보면 안다 — 0.19.0은 인사이트 두 칸이 없어 짧은 판 412 / 428. ② 옛 부하기가 막히는 범위는 노트 줄만 모으면 좁게 적기 쉽다 — `reject_old_worker`와 `needs_capable_worker`를 읽을 것(도착률 run은 새 기능 없이도 모두 막힘). ③ 리포트 첫 문장이 아주 빠른 run에서 「95%가 0.00초 안에 응답」이라고 나온다(v0.19.0부터, 고치지 않음).
+
+## readme-v0.20.0 — README를 v0.20.0에 맞춤 (2026-12-27)
+
+- **무엇**: 새 기능(요청별 목표·본문 검사·실패 응답 코드·연결 방식·응답 시간 기준·부하기 상태·추출 경로 안내)을 더하고 옛 글을 고침(측정 검증 238 → 1,282항목, 「서버는 부하기 버전을 확인하지 않습니다」, 전송 실패 「8종」, 용량 초과 동작, 처리량 표, ADR 수, 깨진 Ubuntu 링크). 그림 11장을 다시 찍고 3장(`run-mix`·`mix-report`·`failure-codes`)을 새로 넣음. `monitor-*`·`desktop-*`·`jennifer-report`는 그대로 둠.
+- **예시가 틀려 있었다**: 시나리오 YAML 예시의 `variables: base: ${BASE_URL}`은 처음부터(`06e9c5ba`) 돌지 않았다 — 변수 값 안의 `${ENV}`는 풀리지 않아 주소가 `${BASE_URL}/api/login` 글자 그대로 나간다(미리 실행 「builder error」, run 「other」). 주소에 `${BASE_URL}`을 바로 쓰게 고치고, README에서 뽑은 YAML과 CI 예시 본문으로 미리 실행·run을 돌려 확인. CI 예시의 `summary`는 `GET /api/runs/{id}`가 아니라 `/report`에 있다.
+- **함정**: 그림을 128색 MEDIANCUT으로 줄이면 그래프 색이 바뀐다(초록 → 남색) → `quantize(colors=256, method=MAXCOVERAGE, kmeans=2)`. 처리량은 `docs/dev/perf-bench.md` 2026-12-27 줄.
