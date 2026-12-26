@@ -804,6 +804,37 @@ mod tests {
         }
     }
 
+    /// 화면 검사기(`ui/src/scenario/extractPath.ts`)와 함께 읽는 목록. 까닭의 `{무엇}`은 부르는 쪽 이름 자리다.
+    #[test]
+    fn shared_cases_match_the_engine() {
+        #[derive(serde::Deserialize)]
+        struct Shared {
+            reasons: std::collections::BTreeMap<String, String>,
+            cases: Vec<(String, String)>,
+        }
+        let shared: Shared = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/extract_path_cases.json"
+        )))
+        .expect("extract_path_cases.json");
+        let reasons: std::collections::BTreeMap<String, String> = table()
+            .into_iter()
+            .map(|(why, _, _)| (format!("{why:?}"), why.reason("{무엇}")))
+            .collect();
+        assert_eq!(shared.reasons, reasons);
+        for (path, want) in &shared.cases {
+            let got = match read(path) {
+                Ok(_) => "ok".to_string(),
+                Err(PathError::Unreadable) => "Unreadable".to_string(),
+                Err(PathError::Refused(why)) => format!("{why:?}"),
+            };
+            assert_eq!(&got, want, "{path}");
+        }
+        for why in reasons.keys() {
+            assert!(shared.cases.iter().any(|(_, a)| a == why), "{why}");
+        }
+    }
+
     /// 마지막 쉼표 뒤에 항목이 없는 고르기와 `match`·`search`는 읽을 수 없는 경로다. 고르기는
     /// 개수 상한과 「한 번만」보다 먼저다.
     #[test]

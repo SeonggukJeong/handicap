@@ -1,5 +1,6 @@
 import type { BindingPolicy } from "../api/schemas";
 import type { SetupUnit } from "../components/run/setupShareView";
+import type { PathRefusal, UnreadableHint } from "../scenario/extractPath";
 import { josa } from "./josa";
 import { plain, strong, type LinePart } from "./lineParts";
 
@@ -1496,6 +1497,34 @@ export const ko = {
     extractDecodeNone: "디코딩 없음",
     extractDecodeBase64: "base64",
     extractDecodeJwt: "JWT",
+    // 추출 경로·claim 경로 검사 — 까닭 문장은 엔진과 같다(testdata/extract_path_cases.json).
+    extractPathWhat: { path: "추출 경로", claim: "claim 경로" },
+    extractPathRefused: {
+      TooLong: (what: string) => `${what}는 1,000자까지 쓸 수 있습니다`,
+      FilterDepth: (what: string) => `${what}의 조건 \`[?…]\`은 5겹까지 쓸 수 있습니다`,
+      ParenDepth: (what: string) => `${what}의 괄호는 32겹까지 쓸 수 있습니다`,
+      SecondDescend: (what: string) => `${what}에는 \`..\`를 한 번만 쓸 수 있습니다`,
+      DescendInFilter: (what: string) => `${what}의 조건 안에서는 \`..\`를 쓸 수 없습니다`,
+      SecondList: (what: string) =>
+        `${what}에서 여러 개 고르기 \`[a, b]\`는 한 번만 쓸 수 있습니다`,
+      AfterList: (what: string) =>
+        `${what}에서 여러 개 고르기 \`[a, b]\` 뒤에는 이름과 번호만 쓸 수 있습니다`,
+      LongList: (what: string) => `${what}에서 여러 개 고르기 \`[a, b]\`는 16개까지 쓸 수 있습니다`,
+      RootInFilter: (what: string) =>
+        `${what}의 조건 안에서 \`$\`는 \`$.a.b\`처럼 값 하나를 가리켜 한쪽에만 쓸 수 있습니다`,
+      ManyCompares: (what: string) =>
+        `${what}에서 \`@.a == @.b\`처럼 값끼리 견주는 비교는 4번까지 쓸 수 있습니다`,
+      RegexNotLiteral: (what: string) =>
+        `${what}의 \`match\`·\`search\`에는 정규식을 따옴표로 직접 적어야 합니다`,
+      ManyRegexes: (what: string) => `${what}의 정규식은 4개까지 쓸 수 있습니다`,
+    } satisfies Record<PathRefusal, (what: string) => string>,
+    extractPathUnreadable: (what: string) => `${what}를 읽을 수 없습니다`,
+    extractPathHint: {
+      noDollar: "`$.data.token`처럼 `$`로 시작해 적으세요.",
+      manyCompared: "조건에서 견줄 때는 `@.a`처럼 값 하나를 가리켜야 합니다.",
+      trailingBlank: "끝에 있는 빈칸을 지우세요.",
+      other: "「JSON 경로 쓰는 법」을 확인하세요.",
+    } satisfies Record<UnreadableHint, string>,
     removeVariableAria: (key: string) => `${key} 변수 제거`,
     // ── 시나리오 이름 인라인 편집 (scenario-delete-name-sync R8) ──
     renameAria: "시나리오 이름 편집",
