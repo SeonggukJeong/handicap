@@ -41,8 +41,11 @@ describe("checkExtractPath (엔진 extract_path 이식, 공용 목록)", () => {
     ["$.items[?@.tags[*]=='x'].id", "manyCompared"],
     ["$.items[?'x'==@.tags[*]].id", "manyCompared"],
     ["$.items[?@.tags[*]=='x'].id ", "manyCompared"],
+    ["$.items[?@.tags[*]=='x'", "manyCompared"],
     ["$.a ", "trailingBlank"],
     ["$.a\n", "trailingBlank"],
+    ["$.a\t", "trailingBlank"],
+    ["$.a\r", "trailingBlank"],
     ["$.a-b ", "other"],
     ["$.items[", "other"],
     ["$[?length(@.*)>1]", "other"],
@@ -50,6 +53,18 @@ describe("checkExtractPath (엔진 extract_path 이식, 공용 목록)", () => {
   ])("%j의 갈래는 %s", (p, hint) => {
     expect(checkExtractPath(p)).toEqual({ kind: "unreadable", hint });
   });
+
+  it("겹치지 않은 괄호는 몇 개든 된다", () => {
+    const path = `$[?${Array(33).fill("(@.a)").join(" || ")}]`;
+    expect(checkExtractPath(path)).toEqual({ kind: "ok" });
+  });
+
+  it.each([`$[${"0,".repeat(16)}]`, "$['a','b']['c',]"])(
+    "%j의 끝 쉼표는 개수를 세기 전에 읽을 수 없음이다",
+    (path) => {
+      expect(checkExtractPath(path)).toEqual({ kind: "unreadable", hint: "other" });
+    },
+  );
 
   it("되는 경로를 앞에서부터 잘라도 막힘은 나오지 않는다", () => {
     for (const [p, a] of shared.cases) {

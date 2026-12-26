@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Inspector } from "../Inspector";
 import { useScenarioEditor } from "../../../scenario/store";
@@ -155,5 +155,211 @@ describe("Inspector 값 추출 — 저장된 내용 지키기", () => {
     await user.type(paths()[1], "$.");
     await user.tab();
     expect(saved()).toHaveLength(1);
+  });
+});
+
+const pathAt = (n: number) => screen.getByLabelText(`추출 ${n} 경로`) as HTMLInputElement;
+const claimAt = (n: number) => screen.getByLabelText(ko.editor.extractClaimAria(n));
+const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } });
+
+/** 칸의 `aria-describedby`가 가리키는 글. 속성이 없으면 null. */
+function warningOf(el: Element): string | null {
+  const id = el.getAttribute("aria-describedby");
+  if (id === null) return null;
+  const target = document.getElementById(id);
+  if (target === null) throw new Error("aria-describedby가 없는 요소를 가리킨다");
+  return target.textContent;
+}
+
+/** 칸에 들어가 있다가 키보드로 벗어난다. */
+async function leave(user: ReturnType<typeof userEvent.setup>, el: HTMLElement) {
+  act(() => el.focus());
+  await user.tab();
+}
+
+const NO_DOLLAR = "추출 경로를 읽을 수 없습니다. $.data.token처럼 $로 시작해 적으세요. ";
+const OTHER = "추출 경로를 읽을 수 없습니다. 「JSON 경로 쓰는 법」을 확인하세요. ";
+const NO_VALUE = "실행하면 값을 뽑지 못합니다.";
+
+describe("Inspector 값 추출 — 경로 경고", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+  });
+
+  it("막힌 경로는 적는 중에 까닭이 뜨고 고치면 사라진다", async () => {
+    const user = await open(scenario(A));
+    act(() => pathAt(0).focus());
+    type(pathAt(0), "$.items[?@..id].id");
+    expect(warningOf(pathAt(0))).toBe(
+      "추출 경로의 조건 안에서는 ..를 쓸 수 없습니다. 실행하면 이 스텝이 실패합니다.",
+    );
+    expect(screen.getByText("..").tagName).toBe("CODE");
+    type(pathAt(0), "$.id");
+    expect(warningOf(pathAt(0))).toBeNull();
+    expect(screen.queryByText(/추출 경로/)).toBeNull();
+
+    type(pathAt(0), "$.items[?@..id].id");
+    await user.tab();
+    expect(saved()).toEqual([{ var: "a", from: "body", path: "$.items[?@..id].id" }]);
+    expect(warningOf(pathAt(0))).toContain("실행하면 이 스텝이 실패합니다.");
+  });
+
+  it("되는 경로를 한 글자씩 적는 동안 경고가 없다", async () => {
+    await open(scenario(A));
+    const path = "$.items[?@.type=='A' && @.on==true].id";
+    for (let i = 1; i <= path.length; i++) {
+      type(pathAt(0), path.slice(0, i));
+      expect(warningOf(pathAt(0)), path.slice(0, i)).toBeNull();
+    }
+  });
+
+  it("읽을 수 없는 경로는 칸을 벗어날 때 뜨고 고치는 동안 남는다", async () => {
+    const user = await open(scenario(A));
+    type(pathAt(0), "data.id");
+    expect(warningOf(pathAt(0))).toBeNull();
+    await leave(user, pathAt(0));
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
+    expect(saved()).toEqual([{ var: "a", from: "body", path: "data.id" }]);
+
+    type(pathAt(0), "data.i");
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
+    type(pathAt(0), "$.data.i");
+    expect(warningOf(pathAt(0))).toBeNull();
+    type(pathAt(0), "$.data.");
+    expect(warningOf(pathAt(0))).toBeNull();
+    await leave(user, pathAt(0));
+    expect(warningOf(pathAt(0))).toBe(OTHER + NO_VALUE);
+  });
+
+  it("저장돼 있던 읽을 수 없는 경로는 처음부터 뜬다", async () => {
+    await open(scenario("- { var: a, from: body, path: data.id, decode: jwt, claim: sub }"));
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
+    expect(warningOf(claimAt(0))).toBe(
+      "claim 경로를 읽을 수 없습니다. $.data.token처럼 $로 시작해 적으세요. " + NO_VALUE,
+    );
+  });
+
+  it("새 줄의 $.과 빈 칸에는 뜨지 않는다", async () => {
+    const user = await open(scenario(A, "- { var: b, from: body, path: $. }"));
+    expect(warningOf(pathAt(1))).toBe(OTHER + NO_VALUE);
+    await addRow(user);
+    await leave(user, pathAt(2));
+    expect(warningOf(pathAt(2))).toBeNull();
+    type(pathAt(2), "");
+    await leave(user, pathAt(2));
+    expect(warningOf(pathAt(2))).toBeNull();
+    // 벗어난 적이 있어도 새로 적는 중에는 뜨지 않는다.
+    type(pathAt(2), "d");
+    expect(warningOf(pathAt(2))).toBeNull();
+
+    type(pathAt(0), "");
+    await leave(user, pathAt(0));
+    expect(warningOf(pathAt(0))).toBeNull();
+    expect(saved().map((e) => e.var)).toEqual(["b"]);
+  });
+
+  it("claim의 까닭은 종류와 디코딩을 바꿔도 남고 디코딩을 없애면 사라진다", async () => {
+    const user = await open(scenario("- { var: a, from: header, name: X, decode: jwt }"));
+    type(claimAt(0), "sub");
+    expect(warningOf(claimAt(0))).toBeNull();
+    await leave(user, claimAt(0));
+    expect(warningOf(claimAt(0))).toContain("claim 경로를 읽을 수 없습니다.");
+    await user.selectOptions(screen.getByLabelText(ko.editor.extractDecodeAria(0)), "base64");
+    await user.selectOptions(screen.getByLabelText(ko.editor.extractFromAria(0)), "본문");
+    expect(warningOf(claimAt(0))).toContain("claim 경로를 읽을 수 없습니다.");
+    expect(saved()).toEqual([
+      { var: "a", from: "body", path: "$.", decode: "base64", claim: "sub" },
+    ]);
+
+    const decode = screen.getByLabelText(ko.editor.extractDecodeAria(0));
+    await user.selectOptions(decode, "");
+    expect(screen.queryByText(/claim 경로를/)).toBeNull();
+    await user.selectOptions(decode, "jwt");
+    type(claimAt(0), "s");
+    expect(warningOf(claimAt(0))).toBeNull();
+  });
+
+  it("기본값 칸에 저장되지 않는 글자만 있으면 기본값이 없는 것으로 적는다", async () => {
+    const user = await open(scenario("- { var: a, from: body, path: data.id }"));
+    await user.click(screen.getByLabelText(ko.editor.extractDefaultAddAria(0)));
+    type(screen.getByLabelText(ko.editor.extractDefaultAria(0)), "{{x}}");
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
+    type(screen.getByLabelText(ko.editor.extractDefaultAria(0)), "7");
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + "실행하면 늘 기본값이 들어갑니다.");
+  });
+
+  it("준비 스텝은 기본값이 있어도 값을 뽑지 못한다고 적는다", async () => {
+    await open(`version: 1
+name: x
+setup:
+  steps:
+    - id: "${S1}"
+      name: 준비
+      type: http
+      request: { method: GET, url: "http://x/a" }
+      extract:
+        - { var: a, from: body, path: data.id, default: "7" }
+steps: []
+`);
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
+  });
+
+  it("누르는 동안에는 줄이 생기거나 사라지지 않는다", async () => {
+    const user = await open(scenario(A));
+    const add = within(screen.getByRole("group", { name: ko.editor.extractsLegend })).getByRole(
+      "button",
+      { name: ko.common.add },
+    );
+    const press = (field: HTMLElement) => {
+      fireEvent.mouseDown(add);
+      act(() => field.blur());
+    };
+    const release = () => {
+      fireEvent.mouseUp(add);
+      fireEvent.click(add);
+    };
+
+    act(() => pathAt(0).focus());
+    type(pathAt(0), "data.id");
+    press(pathAt(0));
+    expect(warningOf(pathAt(0))).toBeNull();
+    expect(screen.queryByText(/추출 경로를/)).toBeNull();
+    release();
+    expect(paths()).toHaveLength(2);
+    await screen.findByText(/추출 경로를 읽을 수 없습니다/);
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
+
+    // 사라질 때도 같다.
+    act(() => pathAt(0).focus());
+    fireEvent.mouseDown(add);
+    type(pathAt(0), "$.id");
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
+    release();
+    await waitFor(() => expect(warningOf(pathAt(0))).toBeNull());
+
+    await user.click(screen.getByLabelText(ko.editor.extractDefaultAddAria(0)));
+    const def = screen.getByLabelText(ko.editor.extractDefaultAria(0));
+    type(def, "{{x}}");
+    press(def);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(def).not.toHaveAttribute("aria-describedby");
+    release();
+    expect(await screen.findByRole("alert")).toHaveTextContent(ko.editor.extractDefaultErrVars);
+    expect(warningOf(def)).toBe(ko.editor.extractDefaultErrVars);
+    expect(paths()).toHaveLength(4);
+  });
+
+  it("경고는 줄의 맨 끝에 있다", async () => {
+    await open(
+      scenario("- { var: a, from: body, path: data.id, decode: jwt, claim: sub, default: '7' }"),
+    );
+    const row = pathAt(0).closest("li")!;
+    const path = document.getElementById(pathAt(0).getAttribute("aria-describedby")!)!;
+    const claim = document.getElementById(claimAt(0).getAttribute("aria-describedby")!)!;
+    const remove = screen.getByRole("button", { name: ko.editor.removeExtract(0) });
+    expect(row.lastElementChild).toBe(claim);
+    expect(claim.previousElementSibling).toBe(path);
+    expect(remove.compareDocumentPosition(path)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 });

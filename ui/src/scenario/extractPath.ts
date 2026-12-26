@@ -2,6 +2,7 @@
 // `crates/engine/src/extract_path.rs`의 `Checker`를 따르고, 엔진이 검사기를 통과한 경로를
 // 라이브러리로 읽을 때 못 읽는 모양(`odd`)을 더한다. 두 쪽의 답은
 // `testdata/extract_path_cases.json`으로 묶인다. 적힌 정규식은 실행하지도 컴파일하지도 않는다.
+// 정규식이 잘못된 경로는 엔진이 막지만(`BadRegex`) 여기서는 됨이다.
 
 export type PathRefusal =
   | "TooLong"

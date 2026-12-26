@@ -35,12 +35,15 @@ import { classifyThink, formatThink } from "../../scenario/thinkTime";
 import { loopCountLabel } from "../../scenario/loopLabel";
 import { assertHeadHint } from "../../scenario/statusMode";
 import { bodyLines } from "../../scenario/bodyCheck";
+import { checkExtractPath, type PathVerdict } from "../../scenario/extractPath";
+import { pathWarnings, type PathField } from "../../scenario/extractPathText";
 import { AssertEditor } from "./AssertEditor";
 import { FlowDeleteDialog } from "./FlowDeleteDialog";
 import { FlowStrip } from "./FlowStrip";
 import { MixInspector } from "./MixInspector";
 import { needsConfirm, runDelete, type DeleteTarget } from "./flowDelete";
 import { Field, SmallButton, StepNameField } from "./inspectorParts";
+import { useWhenReleased } from "./pressHold";
 import { useThinkTimePair } from "./useThinkTimePair";
 import type { BranchSel } from "../../scenario/yamlDoc";
 import { KeyValueGrid } from "./KeyValueGrid";
@@ -48,6 +51,7 @@ import { VarCheatSheet } from "./VarCheatSheet";
 import { HelpTip } from "../HelpTip";
 import { bareVarMatch, knownVarNames } from "../../scenario/condVarHint";
 import { COMMON_HEADERS } from "../../scenario/commonHeaders";
+import { CodeText } from "../ui/CodeText";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { Textarea } from "../ui/Textarea";
@@ -728,20 +732,74 @@ type DecodeDraft = {
   defaultTouched?: boolean;
   // 기본값 칸이 열려 있는가(편집 UI 상태 — YAML에는 안 간다). default가 있으면 열린 채 시드.
   defaultOpen?: boolean;
+  // claim을 읽을 수 없다는 글을 보일 때가 되었는가(편집 UI 상태).
+  claimShown?: boolean;
 };
+// pathShown = 경로를 읽을 수 없다는 글을 보일 때가 되었는가(편집 UI 상태).
 // saved = 한 번이라도 저장된 줄(편집 UI 상태 — YAML에는 안 간다).
 type DraftExtract = (
-  | ({ var: string; from: "body"; path: string } & DecodeDraft)
+  | ({ var: string; from: "body"; path: string; pathShown?: boolean } & DecodeDraft)
   | ({ var: string; from: "header"; name: string } & DecodeDraft)
   | ({ var: string; from: "cookie"; name: string } & DecodeDraft)
   | { var: string; from: "status" }
 ) & { saved?: boolean };
 
 function draftFromExtract(e: Extract): DraftExtract {
-  if (e.from !== "status" && e.default !== undefined) {
-    return { ...e, defaultOk: e.default, defaultOpen: true, saved: true } as DraftExtract;
-  }
-  return { ...e, saved: true } as DraftExtract;
+  const d = (
+    e.from !== "status" && e.default !== undefined
+      ? { ...e, defaultOk: e.default, defaultOpen: true, saved: true }
+      : { ...e, saved: true }
+  ) as DraftExtract;
+  return showUnreadable(showUnreadable(d, "path"), "claim");
+}
+
+// 경로·claim 칸의 답. 칸이 없거나, 비었거나, 저장된 적 없는 줄의 `$.`이면 null(저장되지 않는 글자다).
+function fieldVerdict(d: DraftExtract, field: PathField): PathVerdict | null {
+  const text =
+    field === "path"
+      ? d.from === "body"
+        ? d.path
+        : undefined
+      : d.from !== "status" && d.decode
+        ? d.claim
+        : undefined;
+  if (!text || (text === "$." && !d.saved)) return null;
+  return checkExtractPath(text);
+}
+
+// 읽을 수 없는 칸이면 그 글을 보이게 한다.
+function showUnreadable(d: DraftExtract, field: PathField): DraftExtract {
+  if (fieldVerdict(d, field)?.kind !== "unreadable") return d;
+  return { ...d, [field === "path" ? "pathShown" : "claimShown"]: true };
+}
+
+// 막힘은 늘, 읽을 수 없음은 보일 때가 된 칸만.
+function shownVerdict(d: DraftExtract, field: PathField): PathVerdict | null {
+  const v = fieldVerdict(d, field);
+  if (v?.kind !== "unreadable") return v;
+  const shown =
+    field === "path" ? d.from === "body" && d.pathShown : d.from !== "status" && d.claimShown;
+  return shown ? v : null;
+}
+
+// 고치는 동안 글이 남는가: 되는 경로가 되면 끈다.
+const keepShown = (shown: boolean | undefined, text: string) =>
+  shown && checkExtractPath(text).kind !== "ok";
+
+// 추출 한 줄 아래에 그리는 글.
+type RowMessages = { path: string | null; claim: string | null; default: string | null };
+const NO_MESSAGES: RowMessages = { path: null, claim: null, default: null };
+
+function rowMessages(d: DraftExtract, inSetup: boolean): RowMessages {
+  return {
+    ...pathWarnings({
+      path: shownVerdict(d, "path"),
+      claim: shownVerdict(d, "claim"),
+      hasDefault: defaultField(d).default !== undefined,
+      inSetup,
+    }),
+    default: d.from !== "status" && d.defaultTouched ? defaultMsg(d.default) : null,
+  };
 }
 
 // 못 뽑았을 때 값: 빈 칸 → 키 없음, 규칙 통과 → 그 값, 위반 → 직전 유효 값(없으면 키 없음).
@@ -789,6 +847,17 @@ function defaultMsg(v: string | undefined): string | null {
   return null;
 }
 
+function PathWarning({ id, text }: { id: string; text: string }) {
+  return (
+    <p
+      id={id}
+      className="-mt-1 mb-1 basis-full min-w-0 break-keep text-xs text-amber-700 [overflow-wrap:anywhere]"
+    >
+      <CodeText text={text} />
+    </p>
+  );
+}
+
 function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) {
   const setStepExtract = useScenarioEditor((s) => s.setStepExtract);
   const yamlError = useScenarioEditor((s) => s.yamlError);
@@ -797,11 +866,14 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
   // 저장된 내용으로 다시 채우는 것은 부모의 `key`(스텝·rename·밖에서 바뀐 추출)가 한다.
   const [drafts, setDrafts] = useState<DraftExtract[]>(() => step.extract.map(draftFromExtract));
 
+  // YAML 오류 중에는 store가 받지 않으므로 줄에 saved를 붙이지 않는다.
+  const markSaved = (d: DraftExtract): DraftExtract =>
+    yamlError === null && savable(d) ? { ...d, saved: true } : d;
+
   // 저장할 수 있는 줄만 store에 보낸다. 저장된 것과 같으면 보내지 않는다(YAML 글자를 다시 쓰지
-  // 않는다). YAML 오류 중에는 store가 받지 않으므로 줄에 saved를 붙이지 않는다.
+  // 않는다).
   const commitDrafts = (next: DraftExtract[]) => {
-    const marked =
-      yamlError === null ? next.map((d) => (savable(d) ? { ...d, saved: true } : d)) : next;
+    const marked = next.map(markSaved);
     setDrafts(marked);
     const valid = marked.filter(savable).map(toExtract);
     const stored = step.extract.map((e) => toExtract(draftFromExtract(e)));
@@ -821,7 +893,13 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
     commitDrafts(drafts);
   };
 
-  // 기본값 칸 blur: touched 표시 + 유효하면 defaultOk 갱신 후 커밋(유효하지 않으면 직전 값 유지).
+  // 경로·claim 칸 blur: 읽을 수 없으면 그 글을 보이게 하고 커밋한다.
+  const commitPathBlur = (idx: number, field: PathField) => {
+    const list = drafts.slice();
+    list[idx] = showUnreadable(markSaved(list[idx]), field);
+    commitDrafts(list);
+  };
+
   // 기본값 칸 blur: touched 표시 + 유효하면 defaultOk 갱신 후 커밋(유효하지 않으면 직전 값 유지).
   // 비어 있고 직전에 커밋된 기본값도 없으면 바뀐 게 없으므로 저장소에는 아무것도 보내지 않는다.
   const commitDefaultBlur = (idx: number) => {
@@ -873,6 +951,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
         ? { default: x.default, defaultOk: x.defaultOk, defaultTouched: x.defaultTouched }
         : {}),
       ...(x.from !== "status" && x.defaultOpen ? { defaultOpen: true } : {}),
+      ...(x.from !== "status" && x.claimShown ? { claimShown: true } : {}),
     };
     const list = drafts.slice();
     if (from === "body")
@@ -894,6 +973,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
     if (value === "") {
       delete next.decode;
       delete next.claim;
+      delete next.claimShown;
     } else {
       next.decode = value as ExtractDecode;
     }
@@ -905,6 +985,9 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
   const remove = (idx: number) => {
     commitDrafts(drafts.filter((_, i) => i !== idx));
   };
+
+  // 누르던 단추가 밀리지 않게, 줄 아래 글은 마우스 단추를 뗀 뒤에 바뀐다.
+  const messages = useWhenReleased(drafts.map((d) => rowMessages(d, inSetup)));
 
   const alertBase = useId();
   // 「+ 기본값」으로 열린 칸에 포커스를 주기 위한 표시(ref 콜백이 마운트 때 한 번 쓴다).
@@ -926,9 +1009,10 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
       <p className="text-xs text-slate-500">{ko.editor.extractsHint}</p>
       <ul className="flex flex-col gap-2">
         {drafts.map((x, idx) => {
-          const defaultAlert =
-            x.from !== "status" && x.defaultTouched ? defaultMsg(x.default) : null;
+          const msg = messages[idx] ?? NO_MESSAGES;
           const alertId = `${alertBase}-${idx}`;
+          const pathId = `${alertId}-path`;
+          const claimId = `${alertId}-claim`;
           return (
             <li
               key={idx}
@@ -964,10 +1048,18 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                   <Input
                     size="sm"
                     placeholder="$.path"
+                    aria-label={ko.editor.extractPathAria(idx)}
+                    aria-describedby={msg.path !== null ? pathId : undefined}
                     className="font-mono"
                     value={x.path}
-                    onChange={(e) => updateDraft(idx, { ...x, path: e.target.value })}
-                    onBlur={commitFromBlur}
+                    onChange={(e) =>
+                      updateDraft(idx, {
+                        ...x,
+                        path: e.target.value,
+                        pathShown: keepShown(x.pathShown, e.target.value),
+                      })
+                    }
+                    onBlur={() => commitPathBlur(idx, "path")}
                   />
                 </div>
               )}
@@ -1008,11 +1100,18 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                     size="sm"
                     placeholder="$.sub"
                     aria-label={ko.editor.extractClaimAria(idx)}
+                    aria-describedby={msg.claim !== null ? claimId : undefined}
                     className="font-mono"
                     value={x.claim ?? ""}
                     disabled={yamlError !== null}
-                    onChange={(e) => updateDraft(idx, { ...x, claim: e.target.value })}
-                    onBlur={commitFromBlur}
+                    onChange={(e) =>
+                      updateDraft(idx, {
+                        ...x,
+                        claim: e.target.value,
+                        claimShown: keepShown(x.claimShown, e.target.value),
+                      })
+                    }
+                    onBlur={() => commitPathBlur(idx, "claim")}
                   />
                 </div>
               )}
@@ -1034,8 +1133,8 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                       size="sm"
                       placeholder={ko.editor.extractDefaultPlaceholder}
                       aria-label={ko.editor.extractDefaultAria(idx)}
-                      aria-invalid={defaultAlert !== null ? true : undefined}
-                      aria-describedby={defaultAlert !== null ? alertId : undefined}
+                      aria-invalid={msg.default !== null ? true : undefined}
+                      aria-describedby={msg.default !== null ? alertId : undefined}
                       maxLength={EXTRACT_DEFAULT_MAX}
                       className="min-w-0"
                       value={x.default ?? ""}
@@ -1069,9 +1168,9 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
               >
                 ×
               </button>
-              {defaultAlert !== null && (
+              {msg.default !== null && (
                 <p id={alertId} role="alert" className="basis-full text-xs text-red-700">
-                  {defaultAlert}
+                  {msg.default}
                 </p>
               )}
               {x.from !== "status" && x.defaultOpen && inSetup && (
@@ -1079,6 +1178,8 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                   {ko.editor.setupDefaultUnused}
                 </span>
               )}
+              {msg.path !== null && <PathWarning id={pathId} text={msg.path} />}
+              {msg.claim !== null && <PathWarning id={claimId} text={msg.claim} />}
             </li>
           );
         })}

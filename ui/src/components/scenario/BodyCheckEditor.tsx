@@ -19,6 +19,7 @@ import {
   type HttpStep,
 } from "../../scenario/model";
 import { useScenarioEditor } from "../../scenario/store";
+import { CodeText } from "../ui/CodeText";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 
@@ -89,10 +90,9 @@ function withOp(line: BodyLine, op: BodyCheckOp): BodyLine {
 
 /** 역따옴표로 감싼 조각은 `<code>`로(사유 글의 `(?=` 같은 문법 조각). */
 function IssueText({ text }: { text: string }) {
-  const parts = text.split("`");
   return (
     <p className="pl-[26px] text-red-700">
-      {parts.map((p, i) => (i % 2 === 1 ? <code key={i}>{p}</code> : p))}
+      <CodeText text={text} />
     </p>
   );
 }

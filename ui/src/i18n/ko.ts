@@ -1485,6 +1485,7 @@ export const ko = {
     branchNameAria: (n: number) => `분기 ${n} 이름`,
     extractFromAria: (n: number) => `추출 ${n} 종류`,
     extractDecodeAria: (n: number) => `추출 ${n} 디코딩`,
+    extractPathAria: (n: number) => `추출 ${n} 경로`,
     extractClaimAria: (n: number) => `추출 ${n} claim 경로`,
     extractDefaultAdd: "+ 기본값",
     extractDefaultAddAria: (n: number) => `추출 ${n} 기본값 추가`,
@@ -1525,6 +1526,12 @@ export const ko = {
       trailingBlank: "끝에 있는 빈칸을 지우세요.",
       other: "「JSON 경로 쓰는 법」을 확인하세요.",
     } satisfies Record<UnreadableHint, string>,
+    extractPathResult: {
+      refused: "실행하면 이 스텝이 실패합니다.",
+      refusedDefault: "기본값이 있어도 실행하면 이 스텝이 실패합니다.",
+      unreadable: "실행하면 값을 뽑지 못합니다.",
+      unreadableDefault: "실행하면 늘 기본값이 들어갑니다.",
+    },
     removeVariableAria: (key: string) => `${key} 변수 제거`,
     // ── 시나리오 이름 인라인 편집 (scenario-delete-name-sync R8) ──
     renameAria: "시나리오 이름 편집",
