@@ -36,6 +36,8 @@ function listen(): void {
   window.addEventListener("mousedown", onMouseDown, true);
   window.addEventListener("mouseup", onMouseUp, true);
   window.addEventListener("mousemove", onMouseMove, true);
+  // `mouseup`을 받지 못했어도 키보드를 쓰면 바로 바뀐다.
+  window.addEventListener("keydown", release, true);
   window.addEventListener("dragend", release, true);
   window.addEventListener("contextmenu", release, true);
   // capture로 걸면 칸 하나하나의 blur도 여기로 온다. 창 자신의 blur만 받는다.
@@ -46,6 +48,7 @@ function unlisten(): void {
   window.removeEventListener("mousedown", onMouseDown, true);
   window.removeEventListener("mouseup", onMouseUp, true);
   window.removeEventListener("mousemove", onMouseMove, true);
+  window.removeEventListener("keydown", release, true);
   window.removeEventListener("dragend", release, true);
   window.removeEventListener("contextmenu", release, true);
   window.removeEventListener("blur", release);

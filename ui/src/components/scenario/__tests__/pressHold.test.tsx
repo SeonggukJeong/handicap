@@ -46,6 +46,7 @@ describe("useWhenReleased", () => {
   it.each([
     ["dragend", () => fireEvent.dragEnd(window)],
     ["contextmenu", () => fireEvent.contextMenu(window)],
+    ["keydown", () => fireEvent.keyDown(screen.getByLabelText("칸"), { key: "Tab" })],
     ["window blur", () => fireEvent.blur(window)],
     ["단추가 눌리지 않은 mousemove", () => fireEvent.mouseMove(window, { buttons: 0 })],
   ])("mouseup 없이 %s에서 풀린다", (_name, release) => {

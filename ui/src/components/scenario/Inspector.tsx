@@ -964,6 +964,8 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
     else if (from === "cookie")
       list[idx] = { var: x.var, from, name: (x as { name?: string }).name ?? "", ...keep };
     else list[idx] = { var: x.var, from: "status", ...(x.saved ? { saved: true } : {}) };
+    // 저장된 줄은 경로가 `$.`인 채로 바로 저장되므로 그 글도 바로 보인다.
+    list[idx] = showUnreadable(list[idx], "path");
     commitDrafts(list); // structural change — commit immediately
   };
 
@@ -1147,7 +1149,10 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                       className="min-w-0"
                       value={x.default ?? ""}
                       disabled={yamlError !== null}
-                      onChange={(e) => updateDraft(idx, { ...x, default: e.target.value })}
+                      onChange={(e) =>
+                        // 닫힐 칸을 붙잡아 그린 동안 적어도 뗀 뒤에 닫히지 않는다.
+                        updateDraft(idx, { ...x, default: e.target.value, defaultOpen: true })
+                      }
                       ref={(el) => {
                         if (el && focusDefaultIdx.current === idx) {
                           focusDefaultIdx.current = null;

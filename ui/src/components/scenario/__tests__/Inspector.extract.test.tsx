@@ -395,6 +395,53 @@ describe("Inspector 값 추출 — 경로 경고", () => {
     expect(screen.queryAllByText(ko.editor.setupDefaultUnused)).toHaveLength(0);
   });
 
+  it("줄 수가 그대로여도 빈 곳을 누르는 동안에는 경고가 바뀌지 않는다", async () => {
+    await open(scenario(A));
+    const leaveByPressing = () => {
+      fireEvent.mouseDown(document.body);
+      act(() => pathAt(0).blur());
+    };
+    act(() => pathAt(0).focus());
+    type(pathAt(0), "data.id");
+    leaveByPressing();
+    expect(warningOf(pathAt(0))).toBeNull();
+    fireEvent.mouseUp(document.body);
+    await waitFor(() => expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE));
+
+    fireEvent.mouseDown(document.body);
+    type(pathAt(0), "$.id");
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
+    fireEvent.mouseUp(document.body);
+    await waitFor(() => expect(warningOf(pathAt(0))).toBeNull());
+    expect(paths()).toHaveLength(1);
+  });
+
+  it("누르는 동안 열려 있는 기본값 칸에 적은 글자는 뗀 뒤에도 남는다", async () => {
+    const user = await open(scenario(A));
+    const field = () => screen.getByLabelText(ko.editor.extractDefaultAria(0));
+    await user.click(screen.getByLabelText(ko.editor.extractDefaultAddAria(0)));
+    fireEvent.mouseDown(document.body);
+    act(() => field().blur());
+    act(() => field().focus());
+    type(field(), "7");
+    fireEvent.mouseMove(document.body, { buttons: 0 });
+    expect(field()).toHaveValue("7");
+    await leave(user, field());
+    expect(saved()).toEqual([{ var: "a", from: "body", path: "$.a", default: "7" }]);
+  });
+
+  it("저장된 줄을 본문으로 바꾸면 $.의 경고가 바로 뜨고 새 줄은 뜨지 않는다", async () => {
+    const user = await open(scenario("- { var: a, from: header, name: X }"));
+    await user.selectOptions(screen.getByLabelText(ko.editor.extractFromAria(0)), "본문");
+    expect(warningOf(pathAt(0))).toBe(OTHER + NO_VALUE);
+
+    await addRow(user);
+    await user.selectOptions(screen.getByLabelText(ko.editor.extractFromAria(1)), "헤더");
+    await user.selectOptions(screen.getByLabelText(ko.editor.extractFromAria(1)), "본문");
+    expect(pathAt(1)).toHaveValue("$.");
+    expect(warningOf(pathAt(1))).toBeNull();
+  });
+
   it("줄을 지우면 뒤 줄이 지운 줄의 글과 열린 칸을 잠깐도 물려받지 않는다", async () => {
     const user = await open(scenario("- { var: a, from: body, path: data.id }", B));
     await user.click(screen.getByLabelText(ko.editor.extractDefaultAddAria(0)));
