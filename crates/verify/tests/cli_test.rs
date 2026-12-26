@@ -149,7 +149,7 @@ async fn version_floor_exits_2() {
                 if buf[..n].starts_with(b"POST") {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
-                let body = r#"{"version":"0.18.0","pool_mode":false}"#;
+                let body = r#"{"version":"0.19.0","pool_mode":false}"#;
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -165,7 +165,7 @@ async fn version_floor_exits_2() {
     let out = run(cmd).await;
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("0.19.0"), "{err}");
+    assert!(err.contains("0.20.0"), "{err}");
     assert_eq!(posts.load(Ordering::SeqCst), 0);
     assert!(!dir.exists());
 }

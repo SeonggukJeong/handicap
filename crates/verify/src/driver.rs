@@ -23,7 +23,7 @@ use crate::tools_proc::ScratchDir;
 use crate::tools_run::{RunState, ToolBin, ToolRun, run_tool_case};
 use crate::wake::{Stalls, WakeDelay, WakeProbe, stall_limit_us};
 
-pub const MIN_VERSION: (u64, u64, u64) = (0, 19, 0);
+pub const MIN_VERSION: (u64, u64, u64) = (0, 20, 0);
 
 pub(crate) const SETTLE_SLEEP: Duration = Duration::from_millis(500);
 pub(crate) const SETTLE_WITHIN: Duration = Duration::from_secs(5);
