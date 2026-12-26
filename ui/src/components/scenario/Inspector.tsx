@@ -273,6 +273,9 @@ function HttpStepInspector({
   const moveStepToSection = useScenarioEditor((s) => s.moveStepToSection);
   const requestFlowFocus = useScenarioEditor((s) => s.requestFlowFocus);
   const yamlError = useScenarioEditor((s) => s.yamlError);
+  // 추출 칸을 새로 만드는 키: rename(#5)과, 추출 칸 밖에서 바뀐 추출.
+  const renameEpoch = useScenarioEditor((s) => s.renameEpoch);
+  const extractEpoch = useScenarioEditor((s) => s.extractEpoch);
   const lock = useFlowLock(step.id);
   const moveTo = (to: "setup" | "steps") => {
     moveStepToSection(step.id, to);
@@ -516,7 +519,11 @@ function HttpStepInspector({
         open={sectionPrefs.extract}
         onToggle={() => onToggleSection("extract")}
       >
-        <ExtractEditor step={step} inSetup={inSetup} />
+        <ExtractEditor
+          key={`${step.id}:${renameEpoch}:${extractEpoch}`}
+          step={step}
+          inSetup={inSetup}
+        />
       </Section>
     </aside>
   );
@@ -722,17 +729,19 @@ type DecodeDraft = {
   // 기본값 칸이 열려 있는가(편집 UI 상태 — YAML에는 안 간다). default가 있으면 열린 채 시드.
   defaultOpen?: boolean;
 };
-type DraftExtract =
+// saved = 한 번이라도 저장된 줄(편집 UI 상태 — YAML에는 안 간다).
+type DraftExtract = (
   | ({ var: string; from: "body"; path: string } & DecodeDraft)
   | ({ var: string; from: "header"; name: string } & DecodeDraft)
   | ({ var: string; from: "cookie"; name: string } & DecodeDraft)
-  | { var: string; from: "status" };
+  | { var: string; from: "status" }
+) & { saved?: boolean };
 
 function draftFromExtract(e: Extract): DraftExtract {
   if (e.from !== "status" && e.default !== undefined) {
-    return { ...e, defaultOk: e.default, defaultOpen: true } as DraftExtract;
+    return { ...e, defaultOk: e.default, defaultOpen: true, saved: true } as DraftExtract;
   }
-  return e as DraftExtract;
+  return { ...e, saved: true } as DraftExtract;
 }
 
 // 못 뽑았을 때 값: 빈 칸 → 키 없음, 규칙 통과 → 그 값, 위반 → 직전 유효 값(없으면 키 없음).
@@ -763,6 +772,15 @@ function toExtract(d: DraftExtract): Extract {
   }
 }
 
+// 저장할 수 있는 줄: var와 종류별 둘째 칸이 차 있다. 「+ 추가」가 넣는 경로 `$.`은 저장된 적 있는
+// 줄에서만 저장한다.
+function savable(d: DraftExtract): boolean {
+  if (!d.var) return false;
+  if (d.from === "body") return d.path.length > 0 && (d.path !== "$." || d.saved === true);
+  if (d.from === "header" || d.from === "cookie") return d.name.length > 0;
+  return true; // status needs no extra field
+}
+
 function defaultMsg(v: string | undefined): string | null {
   if (v === undefined) return null;
   const issue = extractDefaultIssue(v);
@@ -773,31 +791,21 @@ function defaultMsg(v: string | undefined): string | null {
 
 function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) {
   const setStepExtract = useScenarioEditor((s) => s.setStepExtract);
-  // rename(#5)이 열린 스텝의 extract var draft를 실시간 재시드하게 reseed dep에 태운다.
-  const renameEpoch = useScenarioEditor((s) => s.renameEpoch);
   const yamlError = useScenarioEditor((s) => s.yamlError);
 
   // Local drafts let us show in-progress rows before they pass Zod validation.
+  // 저장된 내용으로 다시 채우는 것은 부모의 `key`(스텝·rename·밖에서 바뀐 추출)가 한다.
   const [drafts, setDrafts] = useState<DraftExtract[]>(() => step.extract.map(draftFromExtract));
 
-  // Reset drafts when the selected step changes (or a rename reseeds it).
-  useEffect(() => {
-    setDrafts(step.extract.map(draftFromExtract));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step.id, renameEpoch]);
-
-  // Push valid rows to the store after every draft change.
+  // 저장할 수 있는 줄만 store에 보낸다. 저장된 것과 같으면 보내지 않는다(YAML 글자를 다시 쓰지
+  // 않는다). YAML 오류 중에는 store가 받지 않으므로 줄에 saved를 붙이지 않는다.
   const commitDrafts = (next: DraftExtract[]) => {
-    // Rows that satisfy Zod (var non-empty + required second field non-empty and
-    // not just the bare "$." default sentinel that append() inserts).
-    const valid = next
-      .filter((d) => {
-        if (!d.var) return false;
-        if (d.from === "body") return d.path.length > 0 && d.path !== "$.";
-        if (d.from === "header" || d.from === "cookie") return d.name.length > 0;
-        return true; // status needs no extra field
-      })
-      .map(toExtract);
+    const marked =
+      yamlError === null ? next.map((d) => (savable(d) ? { ...d, saved: true } : d)) : next;
+    setDrafts(marked);
+    const valid = marked.filter(savable).map(toExtract);
+    const stored = step.extract.map((e) => toExtract(draftFromExtract(e)));
+    if (JSON.stringify(valid) === JSON.stringify(stored)) return;
     setStepExtract(step.id, valid);
   };
 
@@ -826,8 +834,10 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
     else if (extractDefaultIssue(cur) === null) next.defaultOk = cur;
     const list = drafts.slice();
     list[idx] = next;
-    setDrafts(list);
-    if (empty && x.defaultOk === undefined) return;
+    if (empty && x.defaultOk === undefined) {
+      setDrafts(list);
+      return;
+    }
     commitDrafts(list);
   };
 
@@ -857,6 +867,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
   const setFromKind = (idx: number, from: Extract["from"]) => {
     const x = drafts[idx];
     const keep = {
+      ...(x.saved ? { saved: true } : {}),
       ...decodeFields(x),
       ...(x.from !== "status" && x.default !== undefined
         ? { default: x.default, defaultOk: x.defaultOk, defaultTouched: x.defaultTouched }
@@ -870,8 +881,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
       list[idx] = { var: x.var, from, name: (x as { name?: string }).name ?? "", ...keep };
     else if (from === "cookie")
       list[idx] = { var: x.var, from, name: (x as { name?: string }).name ?? "", ...keep };
-    else list[idx] = { var: x.var, from: "status" };
-    setDrafts(list);
+    else list[idx] = { var: x.var, from: "status", ...(x.saved ? { saved: true } : {}) };
     commitDrafts(list); // structural change — commit immediately
   };
 
@@ -889,14 +899,11 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
     }
     const list = drafts.slice();
     list[idx] = next;
-    setDrafts(list);
     commitDrafts(list);
   };
 
   const remove = (idx: number) => {
-    const list = drafts.filter((_, i) => i !== idx);
-    setDrafts(list);
-    setStepExtract(step.id, list.map(toExtract));
+    commitDrafts(drafts.filter((_, i) => i !== idx));
   };
 
   const alertBase = useId();

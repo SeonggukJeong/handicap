@@ -561,3 +561,73 @@ steps:
     expect(st().bodyDrafts).toEqual({});
   });
 });
+
+describe("useScenarioEditor extractEpoch", () => {
+  const A = "01HX0000000000000000000001";
+  const B = "01HX0000000000000000000002";
+  const step = (id: string, name: string) => `  - id: "${id}"
+    name: ${name}
+    type: http
+    request:
+      method: GET
+      url: "http://x/${name}"
+    extract:
+      - { var: ${name}, from: body, path: $.${name} }
+`;
+  const YAML = `version: 1
+name: x
+steps:
+${step(A, "one")}${step(B, "two")}`;
+  const st = () => useScenarioEditor.getState();
+  const commitText = (from: string, to: string) => {
+    st().setPendingYamlText(st().yamlText.replace(from, to));
+    st().commitPendingYaml();
+  };
+
+  beforeEach(() => {
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+    st().loadFromString(YAML);
+    expect(st().model).not.toBeNull();
+    st().select(A);
+  });
+
+  it("고른 스텝의 추출이 바뀐 YAML 커밋에서 1 는다", () => {
+    expect(st().extractEpoch).toBe(0);
+    commitText("$.one", "$.other");
+    expect(st().extractEpoch).toBe(1);
+  });
+
+  it("addStepExtract에서 1 는다", () => {
+    st().addStepExtract(A, { var: "c", from: "status" });
+    expect(st().extractEpoch).toBe(1);
+  });
+
+  it("커밋 안 된 YAML이 있는 채 addStepExtract를 불러도 둘 다 센다", () => {
+    st().setPendingYamlText(st().yamlText.replace("$.one", "$.other"));
+    st().addStepExtract(A, { var: "c", from: "status" });
+    expect(st().extractEpoch).toBe(2);
+  });
+
+  it("이름만 바뀐 YAML에서는 늘지 않는다", () => {
+    commitText("name: one", "name: renamed");
+    expect(st().extractEpoch).toBe(0);
+  });
+
+  it("고르지 않은 스텝의 추출이 바뀌면 늘지 않는다", () => {
+    commitText("$.two", "$.other");
+    st().addStepExtract(B, { var: "c", from: "status" });
+    expect(st().extractEpoch).toBe(0);
+  });
+
+  it("읽을 수 없는 YAML에서는 늘지 않는다", () => {
+    st().setPendingYamlText("::\n:");
+    st().commitPendingYaml();
+    expect(st().yamlError).not.toBeNull();
+    expect(st().extractEpoch).toBe(0);
+  });
+
+  it("setStepExtract에서는 늘지 않는다", () => {
+    st().setStepExtract(A, [{ var: "c", from: "status" }]);
+    expect(st().extractEpoch).toBe(0);
+  });
+});

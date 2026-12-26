@@ -83,6 +83,9 @@ export interface ScenarioEditorState {
    *  이 값을 dep/resetKey에 넣어 재선택 없이 열린 스텝의 header/JSON-body/extract
    *  draft를 실시간 재시드(#5). 실패/no-op(shadow·collision·self 등)는 미증가. */
   renameEpoch: number;
+  /** 고른 스텝의 추출이 추출 칸 밖에서 바뀔 때마다(`commitPendingYaml`·`addStepExtract`) +1 —
+   *  와이어 무접촉, Inspector가 추출 칸의 `key`에 넣어 저장된 내용으로 새로 만든다. */
+  extractEpoch: number;
   /** test-run이 진짜로 성공(ok && !truncated)할 때마다 +1 — 와이어 무접촉, localStorage
    *  기반 신뢰 배지(Task 5)가 이 값을 dep에 넣어 재선택 없이 재조회한다(localStorage
    *  write는 React를 통지하지 않으므로 반응성은 이 카운터가 대신 짊어진다). */
@@ -235,6 +238,7 @@ const INITIAL: Pick<
   | "selectedStepId"
   | "pendingYamlText"
   | "renameEpoch"
+  | "extractEpoch"
   | "testRunEpoch"
   | "bodyDrafts"
   | "failureFieldDrafts"
@@ -250,6 +254,7 @@ const INITIAL: Pick<
   selectedStepId: null,
   pendingYamlText: null,
   renameEpoch: 0,
+  extractEpoch: 0,
   testRunEpoch: 0,
   bodyDrafts: {},
   failureFieldDrafts: {},
@@ -720,6 +725,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       stepId,
       extract: [...step.extract, extract],
     });
+    set({ extractEpoch: nextExtractEpoch(get(), model, get().model) });
   },
   insertTemplateSteps(prepared) {
     const afterTopIndex = topAncestorIndex(get().model?.steps ?? [], get().selectedStepId);
@@ -755,6 +761,7 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       yamlText: serializeDoc(result.doc),
       yamlError: null,
       pendingYamlText: null,
+      extractEpoch: nextExtractEpoch(get(), get().model, result.model),
       foldedFlows: keepFolded(get().foldedFlows, result.model),
       ...pruneBodyDrafts(get(), result.model, true),
       ...pruneFailureFieldDrafts(get(), result.model, true),
@@ -766,6 +773,22 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
 
   bumpTestRunEpoch: () => set({ testRunEpoch: get().testRunEpoch + 1 }),
 }));
+
+/** 고른 스텝의 추출이 `before`와 `after`에서 다르면 `extractEpoch`에 1을 더한 값, 같으면 그대로. */
+function nextExtractEpoch(
+  state: Pick<ScenarioEditorState, "extractEpoch" | "selectedStepId">,
+  before: Scenario | null,
+  after: Scenario | null,
+): number {
+  const extractOf = (model: Scenario | null): string => {
+    const step =
+      model && state.selectedStepId !== null
+        ? findStepById(allSteps(model), state.selectedStepId)
+        : null;
+    return JSON.stringify(step?.type === "http" ? step.extract : null);
+  };
+  return state.extractEpoch + (extractOf(before) === extractOf(after) ? 0 : 1);
+}
 
 /** 편집 하나를 문서에 바로 적용한다. 편집이 없던 일이 되면 false(문서 없음·편집 게이트, 또는 별칭이
  *  앵커보다 앞에 놓여 글자로 쓸 수 없을 때 — 이때 문서는 `yamlText`로 되돌린다). 글자로는 써지지만
