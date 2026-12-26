@@ -49,6 +49,7 @@ import {
   flatProducerNames,
   collectBranchInternalRefs,
 } from "./scanVars";
+import type { PathField } from "./extractPathText";
 
 export type RenameVarError = "self" | "invalid" | "shadow" | "collision";
 
@@ -58,11 +59,13 @@ export type FlowNotice =
   | { kind: "flowGone"; name: string }
   | { kind: "mixGone" }
   | { kind: "onlyFlowAdded"; name: string };
-/** `stepName` = 스텝 설정의 이름 칸(누른 칸·단추가 옮기기로 사라졌을 때). */
+/** `stepName` = 스텝 설정의 이름 칸(누른 칸·단추가 옮기기로 사라졌을 때).
+ *  `extract` = 그 스텝의 추출 칸(index = 저장된 추출 목록의 번호). */
 export type FlowFocus =
   | { kind: "name"; index: number }
   | { kind: "afterDelete" }
-  | { kind: "stepName" };
+  | { kind: "stepName" }
+  | { kind: "extract"; stepId: string; index: number; field: PathField };
 
 const STARTER_YAML = `version: 1
 name: "Untitled"

@@ -1238,6 +1238,8 @@ export const ko = {
       `"${stepName}" 스텝의 URL이 비어 있습니다 — 실행하면 요청이 실패합니다.`,
     problemUrlNeedsScheme: (stepName: string) =>
       `"${stepName}" 스텝의 URL은 http:// 또는 https:// 로 시작해야 합니다 — 예: https://api.example.com/path 또는 \${BASE_URL}/path`,
+    problemExtractPath: (stepName: string, varName: string, reason: string) =>
+      `"${stepName}" 스텝의 추출 ${varName}: ${reason}`,
     problemDuplicateStepId: (id: string) => `스텝 id가 겹칩니다: ${id}`,
     setupSectionName: "준비 스텝",
     setupSectionNote: "— 본 스텝보다 먼저 실행",

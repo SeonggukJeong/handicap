@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { stringify } from "yaml";
 import { ko } from "../../i18n/ko";
 import type { Step } from "../model";
 import { collectProblems, formatGateMessages, normalizeList } from "../problems";
@@ -601,5 +602,123 @@ steps:
   it("empty_code_one_banner_line", () => {
     const out = lines('""').filter((l) => l.includes("failure_fields.code"));
     expect(out).toHaveLength(1);
+  });
+});
+
+describe("collectProblems — 추출 경로", () => {
+  const id = (n: number) => `01HX${String(n).padStart(22, "0")}`;
+  const http = (n: number, name: string, extract: unknown[], url = "http://x/a") => ({
+    id: id(n),
+    name,
+    type: "http",
+    request: { method: "GET", url },
+    extract,
+  });
+  const refused = { var: "v", from: "body", path: "$..a..b" };
+  const problemsOf = (scenario: Record<string, unknown>, yamlError: string | null = null) => {
+    const parsed = parseScenarioDoc(stringify({ version: 1, name: "t", ...scenario }));
+    if (!("model" in parsed)) throw new Error(`fixture must parse: ${parsed.error}`);
+    return collectProblems(parsed.model.steps, yamlError, parsed.model.setup?.steps);
+  };
+
+  it("준비 스텝부터 문서 차례로, 모든 노드 안의 막힌 경로를 낸다", () => {
+    const cond = { left: "1", op: "eq", right: "1" };
+    const out = problemsOf({
+      setup: { steps: [http(1, "준비", [refused])] },
+      steps: [
+        http(2, "본", [refused]),
+        {
+          id: id(20),
+          name: "조건",
+          type: "if",
+          cond,
+          then: [http(3, "then", [refused])],
+          elif: [{ cond, then: [http(4, "elif", [refused])] }],
+          else: [http(5, "else", [refused])],
+        },
+        { id: id(21), name: "반복", type: "loop", repeat: 2, do: [http(6, "반복 안", [refused])] },
+        {
+          id: id(22),
+          name: "동시",
+          type: "parallel",
+          branches: [{ name: "가", steps: [http(7, "동시 안", [refused])] }],
+        },
+        {
+          id: id(23),
+          name: "나누기",
+          type: "mix",
+          flows: [
+            { name: "하나", steps: [http(8, "흐름 1", [refused])] },
+            { name: "둘", steps: [http(9, "흐름 2", [refused])] },
+          ],
+        },
+      ],
+    });
+    expect(out.map((p) => p.kind === "step" && p.stepId)).toEqual(
+      [1, 2, 3, 4, 5, 6, 7, 8, 9].map(id),
+    );
+    expect(out.every((p) => p.kind === "step" && p.extract?.index === 0)).toBe(true);
+  });
+
+  it("한 스텝에서 URL 다음에 추출을 저장된 번호와 함께 낸다", () => {
+    const out = problemsOf({
+      steps: [
+        http(
+          1,
+          "s",
+          [
+            { var: "a", from: "body", path: "$.a" },
+            { var: "b", from: "body", path: "$..a..b" },
+            { var: "c", from: "header", name: "X-T", decode: "jwt", claim: "sub" },
+          ],
+          "",
+        ),
+      ],
+    });
+    expect(out).toEqual([
+      { kind: "step", stepId: id(1), message: ko.editor.problemEmptyUrl("s") },
+      {
+        kind: "step",
+        stepId: id(1),
+        message: '"s" 스텝의 추출 b: 추출 경로에는 `..`를 한 번만 쓸 수 있습니다',
+        reason: "추출 경로에는 `..`를 한 번만 쓸 수 있습니다",
+        extract: { index: 1, field: "path" },
+      },
+      {
+        kind: "step",
+        stepId: id(1),
+        message: '"s" 스텝의 추출 c: claim 경로를 읽을 수 없습니다',
+        reason: "claim 경로를 읽을 수 없습니다",
+        extract: { index: 2, field: "claim" },
+      },
+    ]);
+  });
+
+  it("한 추출의 경로와 claim이 둘 다 문제면 두 줄이다", () => {
+    const out = problemsOf({
+      steps: [
+        http(1, "s", [{ var: "a", from: "body", path: "data", decode: "jwt", claim: "sub" }]),
+      ],
+    });
+    expect(out.map((p) => p.kind === "step" && p.extract)).toEqual([
+      { index: 0, field: "path" },
+      { index: 0, field: "claim" },
+    ]);
+  });
+
+  it("검사할 칸이 없거나 화면이 판정하지 않는 것은 내지 않는다", () => {
+    const steps = [
+      http(1, "s", [
+        { var: "a", from: "header", name: "X-T", decode: "jwt" },
+        { var: "b", from: "status" },
+        { var: "c", from: "body", path: "$[?search(@,'(')]" },
+      ]),
+    ];
+    expect(problemsOf({ steps })).toEqual([]);
+  });
+
+  it("YAML 오류가 있으면 추출 줄은 없다", () => {
+    const out = problemsOf({ steps: [http(1, "s", [refused])] }, "steps.0.name: Required");
+    expect(out.map((p) => p.kind)).toEqual(["gate"]);
   });
 });

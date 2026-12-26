@@ -99,7 +99,22 @@ export function Inspector() {
   }, [selectedStepId, step, select]);
 
   const [sectionPrefs, setSectionPrefs] = useState<SectionPrefs>(loadSectionPrefs);
+
+  // 문제 목록이 데려온 스텝의 「값 추출」은 저장된 설정과 상관없이 펼친다. 렌더 중에 세운다 —
+  // `EditorShell`의 effect가 칸을 찾을 때 이미 그려져 있어야 한다.
+  const [peekStep, setPeekStep] = useState<string | null>(null);
+  const focusStep = useScenarioEditor((s) =>
+    s.flowFocus?.kind === "extract" ? s.flowFocus.stepId : null,
+  );
+  if (focusStep !== null && focusStep !== peekStep) setPeekStep(focusStep);
+  const extractOpen = sectionPrefs.extract || (step !== null && peekStep === step.id);
+
   const toggleSection = (k: SectionKey) => {
+    if (k === "extract") {
+      setPeekStep(null);
+      // 설정은 접힘인데 데려와서 펼친 것이면 접기만 한다.
+      if (extractOpen !== sectionPrefs.extract) return;
+    }
     const next = { ...sectionPrefs, [k]: !sectionPrefs[k] };
     setSectionPrefs(next);
     saveSectionPrefs(next);
@@ -131,7 +146,7 @@ export function Inspector() {
         step={step}
         topLevel={topLevel}
         onDelete={requestDelete}
-        sectionPrefs={sectionPrefs}
+        sectionPrefs={{ ...sectionPrefs, extract: extractOpen }}
         onToggleSection={toggleSection}
       />
     );
@@ -1000,6 +1015,10 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
   const held = useWhenReleased(extras);
   const drawn = held.length === extras.length ? held : extras;
 
+  // 줄마다 저장된 추출 목록의 번호. 저장되지 않는 줄은 null.
+  let savedCount = 0;
+  const savedIdx = drafts.map((d) => (savable(d) ? savedCount++ : null));
+
   const alertBase = useId();
   // 「+ 기본값」으로 열린 칸에 포커스를 주기 위한 표시(ref 콜백이 마운트 때 한 번 쓴다).
   const focusDefaultIdx = useRef<number | null>(null);
@@ -1025,6 +1044,8 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
           const alertId = `${alertBase}-${idx}`;
           const pathId = `${alertId}-path`;
           const claimId = `${alertId}-claim`;
+          const fieldMark = (field: PathField) =>
+            savedIdx[idx] === null ? undefined : `${savedIdx[idx]}:${field}`;
           return (
             <li
               key={idx}
@@ -1061,6 +1082,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                     size="sm"
                     placeholder="$.path"
                     aria-label={ko.editor.extractPathAria(idx)}
+                    data-extract-field={fieldMark("path")}
                     aria-describedby={msg.path !== null ? pathId : undefined}
                     className="font-mono"
                     value={x.path}
@@ -1112,6 +1134,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                     size="sm"
                     placeholder="$.sub"
                     aria-label={ko.editor.extractClaimAria(idx)}
+                    data-extract-field={fieldMark("claim")}
                     aria-describedby={msg.claim !== null ? claimId : undefined}
                     className="font-mono"
                     value={x.claim ?? ""}

@@ -1,12 +1,22 @@
 import { ko } from "../i18n/ko";
-import { flattenHttpSteps, type HttpStep, type Step } from "./model";
+import { flattenHttpSteps, type Extract, type HttpStep, type Step } from "./model";
+import { checkExtractPath } from "./extractPath";
+import { pathReason, type PathField } from "./extractPathText";
 import { bodyCheckIssueText, isBodyCheckIssue } from "./bodyCheck";
 import { failureFieldPathIssueText, type FailureFieldPathIssue } from "./failureFields";
 
 /** 배너 한 줄 (spec §5.4). step 항목 = 모델-가용(클릭 시 해당 스텝 선택),
  *  gate 항목 = YAML 파싱/Zod 게이트 실패(모델 stale — 스텝 선택 비활성). */
 export type ScenarioProblem =
-  | { kind: "step"; stepId: string; message: string }
+  | {
+      kind: "step";
+      stepId: string;
+      message: string;
+      /** `message`의 끝부분이고 백틱이 코드 표시인 글. 그 앞에는 사용자가 적은 이름이 있다. */
+      reason?: string;
+      /** 문제가 있는 추출 칸. index = 저장된 추출 목록의 번호. */
+      extract?: { index: number; field: PathField };
+    }
   | { kind: "gate"; message: string }
   /** 모델은 유효하지만 스텝 선택으로 이어지지 않는 항목(준비 스텝 id 겹침). */
   | { kind: "plain"; message: string };
@@ -35,7 +45,7 @@ export function collectProblems(
       out.push({ kind: "plain", message: ko.editor.problemDuplicateStepId(id) });
     }
   }
-  const urlProblems = (list: ReadonlyArray<HttpStep>): void => {
+  const stepProblems = (list: ReadonlyArray<HttpStep>): void => {
     const push = (s: HttpStep, message: string): void => {
       out.push({ kind: "step", stepId: s.id, message });
     };
@@ -49,10 +59,31 @@ export function collectProblems(
         // 변수-prefix가 아닌 리터럴인데 http(s):// 스킴이 없음 → 엔진 fail-fast(status 0). /login·//host·example.com/api·api/users 포괄 (R5/R7).
         push(s, ko.editor.problemUrlNeedsScheme(s.name));
       }
+      s.extract.forEach((e, index) => {
+        for (const [field, text] of extractPaths(e)) {
+          const reason = pathReason(field, checkExtractPath(text));
+          if (reason === null) continue;
+          out.push({
+            kind: "step",
+            stepId: s.id,
+            message: ko.editor.problemExtractPath(s.name, e.var, reason),
+            reason,
+            extract: { index, field },
+          });
+        }
+      });
     }
   };
-  urlProblems(setupSteps);
-  urlProblems(flattenHttpSteps(steps));
+  stepProblems(setupSteps);
+  stepProblems(flattenHttpSteps(steps));
+  return out;
+}
+
+/** 이 추출이 읽는 경로들(칸 차례). */
+function extractPaths(e: Extract): [PathField, string][] {
+  const out: [PathField, string][] = [];
+  if (e.from === "body") out.push(["path", e.path]);
+  if (e.from !== "status" && e.decode && e.claim) out.push(["claim", e.claim]);
   return out;
 }
 

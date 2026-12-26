@@ -124,6 +124,15 @@ export function EditorShell({
       document.querySelector<HTMLElement>("[data-step-name]")?.focus();
       return;
     }
+    if (flowFocus.kind === "extract") {
+      const field = document.querySelector<HTMLElement>(
+        `[data-extract-field="${flowFocus.index}:${flowFocus.field}"]`,
+      );
+      // jsdom은 scrollIntoView 미구현 — 옵셔널 호출.
+      field?.scrollIntoView?.({ block: "center" });
+      field?.focus();
+      return;
+    }
     (
       document.querySelector<HTMLElement>("[data-flow-add]") ??
       document.querySelector<HTMLElement>("[data-add-http]")
@@ -142,14 +151,24 @@ export function EditorShell({
     setDetailOpen(false);
   };
 
-  // 창이 열린 동안 흐름이나 스텝을 지우면 창을 연 단추·줄이 없어질 수 있다.
+  // 창이 열린 동안 흐름이나 스텝을 지우면 창을 연 단추·줄이 없어질 수 있다. 문제를
+  // 고치면 창을 연 문제 목록의 줄도 없어진다.
   const detailFocusTarget = (opener: HTMLElement | null) => {
-    if (opener?.isConnected) return null;
+    if (opener?.isConnected && !opener.matches("[data-leaving]")) return null;
     const at = useScenarioEditor.getState().selectedStepId;
     return (
       (at === null ? null : outlineRow(at)) ??
       document.querySelector<HTMLElement>("[data-add-http]")
     );
+  };
+
+  // US2 "그 스텝으로 바로 이동" — select만 하면 긴 시나리오에서 선택 행이 화면 밖일 수
+  // 있고(형제 점프 사이트들이 jumpToStep을 쓰는 이유), 와이드 레이아웃에서는
+  // Inspector가 detailOpen 모달 뒤에만 있어 클릭이 아무 일도 안 한 것처럼 보인다.
+  // 게이트는 모달 자신의 게이트(`(wideOpen || varsWide) && detailOpen`)를 미러한다.
+  const openStep = (sid: string) => {
+    jumpToStep(sid);
+    if (wideOpen || varsWide) setDetailOpen(true);
   };
 
   // C3: 접힘이면 크롬이 줄어 그리드가 세로를 되찾는다. 두 값 모두 소스 리터럴(JIT).
@@ -161,7 +180,7 @@ export function EditorShell({
   return (
     <div className="flex flex-col gap-3">
       <ScenarioNotesCallout />
-      <ValidationBanner onOpenYaml={() => setYamlOpen(true)} />
+      <ValidationBanner onOpenYaml={() => setYamlOpen(true)} onSelectStep={openStep} />
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -301,14 +320,7 @@ export function EditorShell({
         onClose={() => setTrustOpen(false)}
         report={trustReport}
         testRun={trustTestRun}
-        onSelectStep={(sid) => {
-          // US2 "그 스텝으로 바로 이동" — select만 하면 긴 시나리오에서 선택 행이 화면 밖일 수
-          // 있고(형제 점프 사이트들이 jumpToStep을 쓰는 이유), 와이드 레이아웃에서는
-          // Inspector가 detailOpen 모달 뒤에만 있어 클릭이 아무 일도 안 한 것처럼 보인다.
-          // 게이트는 모달 자신의 게이트(`(wideOpen || varsWide) && detailOpen`)를 미러한다.
-          jumpToStep(sid);
-          if (wideOpen || varsWide) setDetailOpen(true);
-        }}
+        onSelectStep={openStep}
         onOpenVars={() => setVarsOpen(true)}
       />
       <FlowNotice />

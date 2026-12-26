@@ -1,9 +1,14 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ko } from "../../../i18n/ko";
 import { EditorShell } from "../EditorShell";
 import { useScenarioEditor } from "../../../scenario/store";
+import {
+  DEFAULT_SECTION_PREFS,
+  loadSectionPrefs,
+  saveSectionPrefs,
+} from "../../../scenario/editorPrefs";
 
 // YAML 탭 전환 시 Monaco 본체 import를 피한다(워커 모킹 불요 — 컴포넌트째 mock).
 vi.mock("../MonacoYamlView", () => ({ MonacoYamlView: () => <div data-testid="yaml-view" /> }));
@@ -496,5 +501,138 @@ steps:
       "true",
     );
     expect(screen.getByLabelText(ko.editor.fieldName)).toHaveValue("준비 요청");
+  });
+});
+
+describe("EditorShell 문제 목록에서 추출 칸으로 이동", () => {
+  const A = "01HX0000000000000000000001";
+  const B = "01HX0000000000000000000002";
+  const st = () => useScenarioEditor.getState();
+  const step = (id: string, name: string, url: string, extracts: string[]) => `  - id: "${id}"
+    name: ${name}
+    type: http
+    request: { method: GET, url: "${url}" }
+    extract: [${extracts.join(", ")}]
+`;
+  const ok = (v: string) => `{ var: ${v}, from: body, path: $.a }`;
+  const bad = (v: string) => `{ var: ${v}, from: body, path: $..a..b }`;
+  const yaml = (...steps: string[]) => `version: 1\nname: x\nsteps:\n${steps.join("")}`;
+  const TWO = yaml(
+    step(A, "가", "http://x/a", [ok("a")]),
+    step(B, "나", "", [
+      ok("b"),
+      bad("c"),
+      "{ var: d, from: header, name: X-T, decode: jwt, claim: sub }",
+    ]),
+  );
+  const problem = (name: RegExp) =>
+    within(screen.getByRole("status", { name: ko.editor.problemsBannerAria })).getByRole("button", {
+      name,
+    });
+  const pathField = (n: number) => screen.getByLabelText(ko.editor.extractPathAria(n));
+  const section = () => screen.getByRole("button", { name: ko.editor.extractsLegend });
+
+  function open(initialYaml: string) {
+    const user = userEvent.setup();
+    render(<EditorShell initialYaml={initialYaml} />);
+    return user;
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    useScenarioEditor.setState(useScenarioEditor.getInitialState());
+  });
+
+  it("줄을 누르면 스텝을 고르고 「값 추출」을 펼쳐 그 칸에 초점을 준다. 펼침은 저장하지 않는다", async () => {
+    const user = open(TWO);
+    act(() => st().select(A));
+    await user.click(problem(/추출 c/));
+    expect(st().selectedStepId).toBe(B);
+    expect(section()).toHaveAttribute("aria-expanded", "true");
+    expect(pathField(1)).toHaveFocus();
+    expect(st().flowFocus).toBeNull();
+    expect(loadSectionPrefs().extract).toBe(false);
+
+    // 펼친 것은 그 스텝뿐이다.
+    act(() => st().select(A));
+    expect(section()).toHaveAttribute("aria-expanded", "false");
+    act(() => st().select(B));
+
+    await user.click(section());
+    expect(section()).toHaveAttribute("aria-expanded", "false");
+    expect(loadSectionPrefs().extract).toBe(false);
+
+    await user.click(problem(/추출 d/));
+    expect(section()).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByLabelText(ko.editor.extractClaimAria(2))).toHaveFocus();
+  });
+
+  it("늘 펼쳐 두었으면 「값 추출」을 한 번 눌러 접고 그것을 저장한다", async () => {
+    saveSectionPrefs({ ...DEFAULT_SECTION_PREFS, extract: true });
+    const user = open(TWO);
+    await user.click(problem(/추출 c/));
+    await user.click(section());
+    expect(section()).toHaveAttribute("aria-expanded", "false");
+    expect(loadSectionPrefs().extract).toBe(false);
+  });
+
+  it.each([ko.editor.wideToggleAria, ko.editor.varsWideToggleAria])(
+    "%s에서는 상세 창이 열리고 그 칸에 초점이 있다. URL 줄도 창을 연다",
+    async (toggle) => {
+      const user = open(TWO);
+      await user.click(screen.getByRole("button", { name: toggle }));
+      await user.click(problem(/추출 c/));
+      const dialog = screen.getByRole("dialog", { name: ko.editor.stepDetailModalTitle });
+      expect(within(dialog).getByLabelText(ko.editor.extractPathAria(1))).toHaveFocus();
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      await user.click(problem(/URL이 비어/));
+      expect(
+        screen.getByRole("dialog", { name: ko.editor.stepDetailModalTitle }),
+      ).toBeInTheDocument();
+      expect(st().selectedStepId).toBe(B);
+    },
+  );
+
+  it.each([
+    ["✕", (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByLabelText("닫기"))],
+    ["Escape", (user: ReturnType<typeof userEvent.setup>) => user.keyboard("{Escape}")],
+  ])(
+    "상세 창에서 마지막 문제를 고치고 %s로 닫으면 고른 스텝의 줄로 초점이 간다",
+    async (_name, close) => {
+      const user = open(yaml(step(A, "가", "http://x/a", [bad("a")])));
+      await user.click(screen.getByRole("button", { name: ko.editor.wideToggleAria }));
+      await user.click(problem(/추출 a/));
+      await user.clear(pathField(0));
+      await user.type(pathField(0), "$.a");
+      await close(user);
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("status", { name: ko.editor.problemsBannerAria }),
+        ).not.toBeInTheDocument(),
+      );
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(screen.getByRole("option", { name: ko.editor.outlineRowAria("가") })).toHaveFocus();
+    },
+  );
+
+  it("앞에 저장되지 않은 줄이 있어도 문제가 있는 줄의 칸으로 간다", async () => {
+    const user = open(yaml(step(A, "가", "http://x/a", [ok("a"), ok("b"), bad("c")])));
+    await user.click(problem(/추출 c/));
+    expect(pathField(2)).toHaveFocus();
+    await user.clear(screen.getAllByPlaceholderText("var")[0]);
+    await user.tab();
+    expect(st().model!.steps[0]).toMatchObject({ extract: [{ var: "b" }, { var: "c" }] });
+    await user.click(problem(/추출 c/));
+    expect(pathField(2)).toHaveFocus();
+  });
+
+  it("칸을 벗어나며 앞줄이 빠지는 바로 그 누름에도 맞는 칸으로 간다", async () => {
+    const user = open(yaml(step(A, "가", "http://x/a", [ok("a"), ok("b"), bad("c")])));
+    await user.click(problem(/추출 c/));
+    await user.clear(screen.getAllByPlaceholderText("var")[0]);
+    await user.click(problem(/추출 c/));
+    expect(pathField(2)).toHaveFocus();
   });
 });
