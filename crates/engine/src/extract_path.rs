@@ -822,6 +822,20 @@ mod tests {
             .map(|(why, _, _)| (format!("{why:?}"), why.reason("{무엇}")))
             .collect();
         assert_eq!(shared.reasons, reasons);
+        // `table()`은 손으로 적으므로 규칙 이름은 선언에서 읽는다.
+        let names: Vec<&str> = include_str!("extract_path.rs")
+            .split_once("enum Refusal {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .expect("enum Refusal")
+            .0
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+        for name in &names {
+            assert!(shared.reasons.contains_key(*name), "{name}");
+        }
+        assert_eq!(names.len(), shared.reasons.len());
         for (path, want) in &shared.cases {
             let got = match read(path) {
                 Ok(_) => "ok".to_string(),

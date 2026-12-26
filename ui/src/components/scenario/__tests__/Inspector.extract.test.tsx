@@ -146,6 +146,31 @@ describe("Inspector 값 추출 — 저장된 내용 지키기", () => {
     expect(saved()).toHaveLength(3);
   });
 
+  it("구획을 펼친 채 다른 HTTP 스텝을 고르면 그 스텝의 줄을 그 스텝에 저장한다", async () => {
+    const S2 = "01HX0000000000000000000002";
+    const user = await open(
+      scenario(A) +
+        `  - id: "${S2}"
+    name: 상세
+    type: http
+    request:
+      method: GET
+      url: "http://x/b"
+    extract:
+      ${B}
+`,
+    );
+    act(() => st().select(S2));
+    expect(paths()[0]).toHaveValue("$.b");
+    await user.clear(paths()[0]);
+    await user.type(paths()[0], "$.b2");
+    await user.tab();
+    expect(st().model!.steps).toMatchObject([
+      { id: S1, extract: [{ var: "a", from: "body", path: "$.a" }] },
+      { id: S2, extract: [{ var: "b", from: "body", path: "$.b2" }] },
+    ]);
+  });
+
   it("저장된 헤더 줄을 본문으로 바꾸면 추출이 남고 경로가 $.이다", async () => {
     const user = await open(scenario("- { var: a, from: header, name: X-Id }", B));
     await user.selectOptions(screen.getByLabelText(ko.editor.extractFromAria(0)), "본문");
