@@ -753,7 +753,8 @@ function draftFromExtract(e: Extract): DraftExtract {
   return showUnreadable(showUnreadable(d, "path"), "claim");
 }
 
-// 경로·claim 칸의 답. 칸이 없거나, 비었거나, 저장된 적 없는 줄의 `$.`이면 null(저장되지 않는 글자다).
+// 경로·claim 칸의 답. 칸이 없거나 비었으면 null. 저장된 적 없는 줄의 경로 `$.`도 저장되지 않으므로
+// null이다(claim의 `$.`은 저장된다).
 function fieldVerdict(d: DraftExtract, field: PathField): PathVerdict | null {
   const text =
     field === "path"
@@ -763,7 +764,7 @@ function fieldVerdict(d: DraftExtract, field: PathField): PathVerdict | null {
       : d.from !== "status" && d.decode
         ? d.claim
         : undefined;
-  if (!text || (text === "$." && !d.saved)) return null;
+  if (!text || (field === "path" && text === "$." && !d.saved)) return null;
   return checkExtractPath(text);
 }
 
@@ -786,11 +787,15 @@ function shownVerdict(d: DraftExtract, field: PathField): PathVerdict | null {
 const keepShown = (shown: boolean | undefined, text: string) =>
   shown && checkExtractPath(text).kind !== "ok";
 
-// 추출 한 줄 아래에 그리는 글.
-type RowMessages = { path: string | null; claim: string | null; default: string | null };
-const NO_MESSAGES: RowMessages = { path: null, claim: null, default: null };
+// 추출 한 줄에서 높이를 바꾸는 것: 줄 아래의 글과 기본값 칸이 열려 있는가.
+type RowExtras = {
+  path: string | null;
+  claim: string | null;
+  default: string | null;
+  defaultOpen: boolean;
+};
 
-function rowMessages(d: DraftExtract, inSetup: boolean): RowMessages {
+function rowExtras(d: DraftExtract, inSetup: boolean): RowExtras {
   return {
     ...pathWarnings({
       path: shownVerdict(d, "path"),
@@ -799,6 +804,7 @@ function rowMessages(d: DraftExtract, inSetup: boolean): RowMessages {
       inSetup,
     }),
     default: d.from !== "status" && d.defaultTouched ? defaultMsg(d.default) : null,
+    defaultOpen: d.from !== "status" && d.defaultOpen === true,
   };
 }
 
@@ -866,14 +872,11 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
   // 저장된 내용으로 다시 채우는 것은 부모의 `key`(스텝·rename·밖에서 바뀐 추출)가 한다.
   const [drafts, setDrafts] = useState<DraftExtract[]>(() => step.extract.map(draftFromExtract));
 
-  // YAML 오류 중에는 store가 받지 않으므로 줄에 saved를 붙이지 않는다.
-  const markSaved = (d: DraftExtract): DraftExtract =>
-    yamlError === null && savable(d) ? { ...d, saved: true } : d;
-
   // 저장할 수 있는 줄만 store에 보낸다. 저장된 것과 같으면 보내지 않는다(YAML 글자를 다시 쓰지
-  // 않는다).
+  // 않는다). YAML 오류 중에는 store가 받지 않으므로 줄에 saved를 붙이지 않는다.
   const commitDrafts = (next: DraftExtract[]) => {
-    const marked = next.map(markSaved);
+    const marked =
+      yamlError === null ? next.map((d) => (savable(d) ? { ...d, saved: true } : d)) : next;
     setDrafts(marked);
     const valid = marked.filter(savable).map(toExtract);
     const stored = step.extract.map((e) => toExtract(draftFromExtract(e)));
@@ -896,7 +899,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
   // 경로·claim 칸 blur: 읽을 수 없으면 그 글을 보이게 하고 커밋한다.
   const commitPathBlur = (idx: number, field: PathField) => {
     const list = drafts.slice();
-    list[idx] = showUnreadable(markSaved(list[idx]), field);
+    list[idx] = showUnreadable(list[idx], field);
     commitDrafts(list);
   };
 
@@ -986,8 +989,11 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
     commitDrafts(drafts.filter((_, i) => i !== idx));
   };
 
-  // 누르던 단추가 밀리지 않게, 줄 아래 글은 마우스 단추를 뗀 뒤에 바뀐다.
-  const messages = useWhenReleased(drafts.map((d) => rowMessages(d, inSetup)));
+  // 누르던 단추가 밀리지 않게, 줄의 높이를 바꾸는 것은 마우스 단추를 뗀 뒤에 바뀐다. 줄 수가
+  // 달라졌으면 클릭이 이미 처리된 것이고 붙잡아 둔 값의 순서도 맞지 않으므로 지금 값을 그린다.
+  const extras = drafts.map((d) => rowExtras(d, inSetup));
+  const held = useWhenReleased(extras);
+  const drawn = held.length === extras.length ? held : extras;
 
   const alertBase = useId();
   // 「+ 기본값」으로 열린 칸에 포커스를 주기 위한 표시(ref 콜백이 마운트 때 한 번 쓴다).
@@ -1009,7 +1015,9 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
       <p className="text-xs text-slate-500">{ko.editor.extractsHint}</p>
       <ul className="flex flex-col gap-2">
         {drafts.map((x, idx) => {
-          const msg = messages[idx] ?? NO_MESSAGES;
+          const msg = drawn[idx];
+          // 여는 것은 바로, 닫는 것만 뗀 뒤에.
+          const defaultOpen = extras[idx].defaultOpen || msg.defaultOpen;
           const alertId = `${alertBase}-${idx}`;
           const pathId = `${alertId}-path`;
           const claimId = `${alertId}-claim`;
@@ -1115,7 +1123,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                   />
                 </div>
               )}
-              {x.from !== "status" && !x.defaultOpen && (
+              {x.from !== "status" && !defaultOpen && (
                 <button
                   type="button"
                   aria-label={ko.editor.extractDefaultAddAria(idx)}
@@ -1126,7 +1134,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                   {ko.editor.extractDefaultAdd}
                 </button>
               )}
-              {x.from !== "status" && x.defaultOpen && (
+              {x.from !== "status" && defaultOpen && (
                 <div className="flex min-w-0 flex-1 basis-[140px] items-center gap-1">
                   <div className="min-w-0 flex-1">
                     <Input
@@ -1173,7 +1181,7 @@ function ExtractEditor({ step, inSetup }: { step: HttpStep; inSetup: boolean }) 
                   {msg.default}
                 </p>
               )}
-              {x.from !== "status" && x.defaultOpen && inSetup && (
+              {x.from !== "status" && defaultOpen && inSetup && (
                 <span className="basis-full text-xs text-amber-700">
                   {ko.editor.setupDefaultUnused}
                 </span>

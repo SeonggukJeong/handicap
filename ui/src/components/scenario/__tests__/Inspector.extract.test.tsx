@@ -24,6 +24,20 @@ steps:
 ${lines.map((l) => `      ${l}`).join("\n")}
 `;
 
+/** 준비 스텝 하나만 있는 시나리오. */
+const setupScenario = (line: string) => `version: 1
+name: x
+setup:
+  steps:
+    - id: "${S1}"
+      name: 준비
+      type: http
+      request: { method: GET, url: "http://x/a" }
+      extract:
+        ${line}
+steps: []
+`;
+
 const saved = () => {
   const step = st().model!.steps[0];
   if (step.type !== "http") throw new Error("http 스텝이 아니다");
@@ -290,36 +304,41 @@ describe("Inspector 값 추출 — 경로 경고", () => {
   });
 
   it("준비 스텝은 기본값이 있어도 값을 뽑지 못한다고 적는다", async () => {
-    await open(`version: 1
-name: x
-setup:
-  steps:
-    - id: "${S1}"
-      name: 준비
-      type: http
-      request: { method: GET, url: "http://x/a" }
-      extract:
-        - { var: a, from: body, path: data.id, default: "7" }
-steps: []
-`);
+    await open(setupScenario('- { var: a, from: body, path: data.id, default: "7" }'));
     expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
   });
 
+  it("저장된 적 없는 줄이라도 claim의 $.은 칸을 벗어날 때 뜬다", async () => {
+    const user = await open(scenario(A));
+    await addRow(user);
+    await user.selectOptions(screen.getByLabelText(ko.editor.extractDecodeAria(1)), "jwt");
+    type(claimAt(1), "$.");
+    expect(warningOf(claimAt(1))).toBeNull();
+    await leave(user, claimAt(1));
+    expect(warningOf(claimAt(1))).toBe(
+      "claim 경로를 읽을 수 없습니다. 「JSON 경로 쓰는 법」을 확인하세요. " + NO_VALUE,
+    );
+    expect(warningOf(pathAt(1))).toBeNull();
+  });
+
+  const addButton = () =>
+    within(screen.getByRole("group", { name: ko.editor.extractsLegend })).getByRole("button", {
+      name: ko.common.add,
+    });
+  /** 「추가」를 누르기 시작한다: 칸을 벗어나지만 아직 떼지 않았다. */
+  const press = (field: HTMLElement) => {
+    fireEvent.mouseDown(addButton());
+    act(() => field.blur());
+  };
+  /** 단추를 뗀 뒤 다음 차례로 미뤄 둔 처리를 끝낸다. */
+  const settle = () => act(async () => new Promise((r) => setTimeout(r, 5)));
+  const release = () => {
+    fireEvent.mouseUp(addButton());
+    fireEvent.click(addButton());
+  };
+
   it("누르는 동안에는 줄이 생기거나 사라지지 않는다", async () => {
     const user = await open(scenario(A));
-    const add = within(screen.getByRole("group", { name: ko.editor.extractsLegend })).getByRole(
-      "button",
-      { name: ko.common.add },
-    );
-    const press = (field: HTMLElement) => {
-      fireEvent.mouseDown(add);
-      act(() => field.blur());
-    };
-    const release = () => {
-      fireEvent.mouseUp(add);
-      fireEvent.click(add);
-    };
-
     act(() => pathAt(0).focus());
     type(pathAt(0), "data.id");
     press(pathAt(0));
@@ -330,14 +349,6 @@ steps: []
     await screen.findByText(/추출 경로를 읽을 수 없습니다/);
     expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
 
-    // 사라질 때도 같다.
-    act(() => pathAt(0).focus());
-    fireEvent.mouseDown(add);
-    type(pathAt(0), "$.id");
-    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
-    release();
-    await waitFor(() => expect(warningOf(pathAt(0))).toBeNull());
-
     await user.click(screen.getByLabelText(ko.editor.extractDefaultAddAria(0)));
     const def = screen.getByLabelText(ko.editor.extractDefaultAria(0));
     type(def, "{{x}}");
@@ -347,7 +358,54 @@ steps: []
     release();
     expect(await screen.findByRole("alert")).toHaveTextContent(ko.editor.extractDefaultErrVars);
     expect(warningOf(def)).toBe(ko.editor.extractDefaultErrVars);
-    expect(paths()).toHaveLength(4);
+    expect(paths()).toHaveLength(3);
+  });
+
+  it("누르는 동안 사라질 경고는 뗄 때까지 남는다", async () => {
+    await open(scenario("- { var: a, from: body, path: data.id }"));
+    fireEvent.mouseDown(addButton());
+    type(pathAt(0), "$.id");
+    expect(warningOf(pathAt(0))).toBe(NO_DOLLAR + NO_VALUE);
+    release();
+    await waitFor(() => expect(warningOf(pathAt(0))).toBeNull());
+    expect(paths()).toHaveLength(2);
+  });
+
+  it.each([
+    ["본 스텝", scenario(A), 0],
+    ["준비 스텝", setupScenario(A), 1],
+  ])("빈 기본값 칸은 누르는 동안 열려 있고 뗀 뒤 접힌다 (%s)", async (_name, yaml, notes) => {
+    await open(yaml);
+    const field = () => screen.queryByLabelText(ko.editor.extractDefaultAria(0));
+    const opener = () => screen.queryByLabelText(ko.editor.extractDefaultAddAria(0));
+    // 여는 것은 단추를 떼는 처리를 기다리지 않는다.
+    fireEvent.mouseDown(opener()!);
+    fireEvent.mouseUp(opener()!);
+    fireEvent.click(opener()!);
+    expect(field()).toHaveFocus();
+    await settle();
+    press(field()!);
+    expect(field()).not.toBeNull();
+    expect(opener()).toBeNull();
+    expect(screen.queryAllByText(ko.editor.setupDefaultUnused)).toHaveLength(notes);
+    release();
+    expect(paths()).toHaveLength(2);
+    await waitFor(() => expect(field()).toBeNull());
+    expect(opener()).not.toBeNull();
+    expect(screen.queryAllByText(ko.editor.setupDefaultUnused)).toHaveLength(0);
+  });
+
+  it("줄을 지우면 뒤 줄이 지운 줄의 글과 열린 칸을 잠깐도 물려받지 않는다", async () => {
+    const user = await open(scenario("- { var: a, from: body, path: data.id }", B));
+    await user.click(screen.getByLabelText(ko.editor.extractDefaultAddAria(0)));
+    const remove = screen.getByRole("button", { name: ko.editor.removeExtract(0) });
+    fireEvent.mouseDown(remove);
+    fireEvent.mouseUp(remove);
+    fireEvent.click(remove);
+    expect(vars().map((v) => v.value)).toEqual(["b"]);
+    expect(warningOf(pathAt(0))).toBeNull();
+    expect(screen.queryByLabelText(ko.editor.extractDefaultAria(0))).toBeNull();
+    await settle();
   });
 
   it("경고는 줄의 맨 끝에 있다", async () => {
