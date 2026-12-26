@@ -682,14 +682,14 @@ describe("collectProblems — 추출 경로", () => {
         stepId: id(1),
         message: '"s" 스텝의 추출 b: 추출 경로에는 `..`를 한 번만 쓸 수 있습니다',
         reason: "추출 경로에는 `..`를 한 번만 쓸 수 있습니다",
-        extract: { index: 1, field: "path" },
+        extract: { index: 1, field: "path", var: "b" },
       },
       {
         kind: "step",
         stepId: id(1),
         message: '"s" 스텝의 추출 c: claim 경로를 읽을 수 없습니다',
         reason: "claim 경로를 읽을 수 없습니다",
-        extract: { index: 2, field: "claim" },
+        extract: { index: 2, field: "claim", var: "c" },
       },
     ]);
   });
@@ -701,8 +701,8 @@ describe("collectProblems — 추출 경로", () => {
       ],
     });
     expect(out.map((p) => p.kind === "step" && p.extract)).toEqual([
-      { index: 0, field: "path" },
-      { index: 0, field: "claim" },
+      { index: 0, field: "path", var: "a" },
+      { index: 0, field: "claim", var: "a" },
     ]);
   });
 

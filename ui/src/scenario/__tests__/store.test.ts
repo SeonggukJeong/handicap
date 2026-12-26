@@ -626,6 +626,16 @@ ${step(A, "one")}${step(B, "two")}`;
     expect(st().extractEpoch).toBe(0);
   });
 
+  it("YAML 오류가 풀리면 추출이 그대로여도 1 는다", () => {
+    const good = st().yamlText;
+    st().setPendingYamlText("::\n:");
+    st().commitPendingYaml();
+    st().setPendingYamlText(good);
+    st().commitPendingYaml();
+    expect(st().yamlError).toBeNull();
+    expect(st().extractEpoch).toBe(1);
+  });
+
   it("setStepExtract에서는 늘지 않는다", () => {
     st().setStepExtract(A, [{ var: "c", from: "status" }]);
     expect(st().extractEpoch).toBe(0);

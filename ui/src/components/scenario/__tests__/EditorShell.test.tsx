@@ -635,4 +635,91 @@ describe("EditorShell 문제 목록에서 추출 칸으로 이동", () => {
     await user.click(problem(/추출 c/));
     expect(pathField(2)).toHaveFocus();
   });
+
+  it.each([
+    [
+      "×로 지운",
+      (user: ReturnType<typeof userEvent.setup>) =>
+        user.click(screen.getByRole("button", { name: ko.editor.removeExtract(0) })),
+    ],
+    [
+      "변수 이름을 비운",
+      async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.clear(screen.getAllByPlaceholderText("var")[0]);
+        await user.tab();
+      },
+    ],
+  ])(
+    "YAML 오류 중에 %s 줄은 오류가 풀리면 되돌아오고 문제 줄은 맞는 칸으로 간다",
+    async (_name, drop) => {
+      const user = open(yaml(step(A, "가", "http://x/a", [ok("a"), bad("b"), bad("c")])));
+      await user.click(problem(/추출 b/));
+      const commitText = (text: string) =>
+        act(() => {
+          st().setPendingYamlText(text);
+          st().commitPendingYaml();
+        });
+      const good = st().yamlText;
+      commitText(good.replace("version: 1", "version: 2"));
+      expect(st().yamlError).not.toBeNull();
+      await drop(user);
+      commitText(good);
+      expect(st().yamlError).toBeNull();
+
+      await user.click(problem(/추출 b/));
+      const row = within(document.activeElement!.closest("li")!);
+      expect(row.getByPlaceholderText("var")).toHaveValue("b");
+      expect(row.getByLabelText(ko.editor.extractPathAria(1))).toHaveFocus();
+      expect(
+        screen.getAllByPlaceholderText("var").map((v) => (v as HTMLInputElement).value),
+      ).toEqual(["a", "b", "c"]);
+      await user.tab();
+      expect(st().model!.steps[0]).toMatchObject({
+        extract: [{ var: "a" }, { var: "b" }, { var: "c" }],
+      });
+    },
+  );
+
+  it.each([
+    ["다르게 막힌", "$.items[?@..id].id"],
+    ["읽을 수 없는", "data"],
+  ])("%s 경로로 고치고 바로 그 줄을 눌러도 그 칸으로 간다", async (_name, path) => {
+    const user = open(yaml(step(A, "가", "http://x/a", [ok("a"), bad("b"), bad("c")])));
+    await user.click(problem(/추출 b/));
+    await user.clear(pathField(1));
+    await user.paste(path);
+    await user.click(problem(/추출 b/));
+    expect(st().model!.steps[0]).toMatchObject({ extract: [{}, { var: "b", path }, {}] });
+    expect(pathField(1)).toHaveFocus();
+  });
+
+  it("누르면서 빠진 줄이면 그 번호로 당겨진 다른 추출로 가지 않는다", async () => {
+    const user = open(yaml(step(A, "가", "http://x/a", [bad("b"), bad("c")])));
+    await user.click(problem(/추출 b/));
+    await user.clear(screen.getAllByPlaceholderText("var")[0]);
+    await user.click(problem(/추출 b/));
+    expect(st().model!.steps[0]).toMatchObject({ extract: [{ var: "c" }] });
+    expect(pathField(0)).not.toHaveFocus();
+    expect(pathField(1)).not.toHaveFocus();
+  });
+
+  it("칸이 든 추출 줄이 보일 만큼만 스크롤한다", async () => {
+    const proto = HTMLElement.prototype as { scrollIntoView?: unknown };
+    const before = Object.getOwnPropertyDescriptor(proto, "scrollIntoView");
+    const calls: [Element, unknown][] = [];
+    proto.scrollIntoView = function (this: Element, opts: unknown) {
+      calls.push([this, opts]);
+    };
+    try {
+      const user = open(TWO);
+      await user.click(problem(/추출 c/));
+      const row = pathField(1).closest("li");
+      expect(row).not.toBeNull();
+      expect(calls[calls.length - 1][0]).toBe(row);
+      expect(calls[calls.length - 1][1]).toEqual({ block: "nearest" });
+    } finally {
+      if (before) Object.defineProperty(proto, "scrollIntoView", before);
+      else delete proto.scrollIntoView;
+    }
+  });
 });

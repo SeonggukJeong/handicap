@@ -12,12 +12,18 @@ type StepProblem = Extract<ScenarioProblem, { kind: "step" }>;
 function currentExtract(problems: ScenarioProblem[], pressed: StepProblem) {
   const at = pressed.extract;
   if (!at) return undefined;
-  const same = problems.flatMap((p) =>
-    p.kind === "step" && p.stepId === pressed.stepId && p.message === pressed.message && p.extract
-      ? [p.extract]
+  const inStep = problems.flatMap((p) =>
+    p.kind === "step" && p.stepId === pressed.stepId && p.extract
+      ? [{ ...p.extract, message: p.message }]
       : [],
   );
-  return same.find((e) => e.index === at.index && e.field === at.field) ?? same[0];
+  const inPlace = inStep.filter((e) => e.index === at.index && e.field === at.field);
+  return (
+    inPlace.find((e) => e.message === pressed.message) ??
+    inStep.find((e) => e.message === pressed.message) ??
+    // 누르면서 까닭이 바뀐 칸. 변수 이름이 다르면 앞줄이 빠져 당겨진 다른 추출이다.
+    inPlace.find((e) => e.var === at.var)
+  );
 }
 
 function ProblemText({ problem: { message, reason } }: { problem: StepProblem }) {
@@ -62,7 +68,9 @@ export function ValidationBanner({
     // 스텝을 고르는 쪽이 먼저다: 초점을 먼저 청하면 칸이 그려지기 전에 쓰인다.
     (onSelectStep ?? select)(p.stepId);
     const at = currentExtract(problems, p);
-    if (at) requestFlowFocus({ kind: "extract", stepId: p.stepId, ...at });
+    if (at) {
+      requestFlowFocus({ kind: "extract", stepId: p.stepId, index: at.index, field: at.field });
+    }
   };
 
   return (

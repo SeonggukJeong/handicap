@@ -86,7 +86,8 @@ export interface ScenarioEditorState {
    *  이 값을 dep/resetKey에 넣어 재선택 없이 열린 스텝의 header/JSON-body/extract
    *  draft를 실시간 재시드(#5). 실패/no-op(shadow·collision·self 등)는 미증가. */
   renameEpoch: number;
-  /** 고른 스텝의 추출이 추출 칸 밖에서 바뀔 때마다(`commitPendingYaml`·`addStepExtract`) +1 —
+  /** 고른 스텝의 추출이 추출 칸 밖에서 바뀔 때마다(`commitPendingYaml`·`addStepExtract`), 그리고
+   *  `commitPendingYaml`로 YAML 오류가 풀릴 때 +1 —
    *  와이어 무접촉, Inspector가 추출 칸의 `key`에 넣어 저장된 내용으로 새로 만든다. */
   extractEpoch: number;
   /** test-run이 진짜로 성공(ok && !truncated)할 때마다 +1 — 와이어 무접촉, localStorage
@@ -764,7 +765,11 @@ export const useScenarioEditor = create<ScenarioEditorState>((set, get) => ({
       yamlText: serializeDoc(result.doc),
       yamlError: null,
       pendingYamlText: null,
-      extractEpoch: nextExtractEpoch(get(), get().model, result.model),
+      // 오류 중에 추출 칸에서 고친 것은 저장되지 않았으므로 칸을 저장된 내용으로 다시 만든다.
+      extractEpoch:
+        get().yamlError !== null
+          ? get().extractEpoch + 1
+          : nextExtractEpoch(get(), get().model, result.model),
       foldedFlows: keepFolded(get().foldedFlows, result.model),
       ...pruneBodyDrafts(get(), result.model, true),
       ...pruneFailureFieldDrafts(get(), result.model, true),

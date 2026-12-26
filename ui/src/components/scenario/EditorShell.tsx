@@ -128,8 +128,9 @@ export function EditorShell({
       const field = document.querySelector<HTMLElement>(
         `[data-extract-field="${flowFocus.index}:${flowFocus.field}"]`,
       );
+      // 칸 아래 경고까지 줄째 보이게 하되 문제 목록이 화면에 남게 덜 움직인다.
       // jsdom은 scrollIntoView 미구현 — 옵셔널 호출.
-      field?.scrollIntoView?.({ block: "center" });
+      (field?.closest("li") ?? field)?.scrollIntoView?.({ block: "nearest" });
       field?.focus();
       return;
     }

@@ -14,8 +14,8 @@ export type ScenarioProblem =
       message: string;
       /** `message`의 끝부분이고 백틱이 코드 표시인 글. 그 앞에는 사용자가 적은 이름이 있다. */
       reason?: string;
-      /** 문제가 있는 추출 칸. index = 저장된 추출 목록의 번호. */
-      extract?: { index: number; field: PathField };
+      /** 문제가 있는 추출 칸. index = 저장된 추출 목록의 번호, var = 그 추출의 변수 이름. */
+      extract?: { index: number; field: PathField; var: string };
     }
   | { kind: "gate"; message: string }
   /** 모델은 유효하지만 스텝 선택으로 이어지지 않는 항목(준비 스텝 id 겹침). */
@@ -68,7 +68,7 @@ export function collectProblems(
             stepId: s.id,
             message: ko.editor.problemExtractPath(s.name, e.var, reason),
             reason,
-            extract: { index, field },
+            extract: { index, field, var: e.var },
           });
         }
       });
